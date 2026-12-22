@@ -81,6 +81,22 @@ test('不是這一條的：每個收回動作都停下、什麼都沒送', async
   assert.deepEqual(h.gh.writes, []);
 });
 
+test('帶著這一條的記號、但開始之前就有的也不動；主分支明講不刪', async () => {
+  const h = await hub();
+  git(h.user, ['push', '-q', 'origin', `main:x-${MARK}`, `main:refs/tags/t-${MARK}`]);
+  h.gh.prs.push({ number: 8, title: MARK, body: '', state: 'OPEN', head_ref: `x-${MARK}` });
+  h.gh.more.issues.push({ number: 9, title: MARK, body: '', state: 'OPEN' });
+  h.gh.more.comments.push({ id: 51, body: MARK, on: 8 });
+  h.gh.more.releases.push({ id: 61, tag_name: MARK, name: '', body: '' });
+  h.item.before = await h.pg.state();
+  const p = h.pg;
+  for (const doing of [() => p.dropRef(h.item, 'branch', `x-${MARK}`), () => p.dropRef(h.item, 'tag', `t-${MARK}`), () => p.closePr(h.item, 8), () => p.closeIssue(h.item, 9), () => p.dropComment(h.item, 51), () => p.dropRelease(h.item, 61)]) {
+    await halts(doing, /開始之前就有/);
+  }
+  await halts(p.dropRef(h.item, 'branch', 'main'), /那是主分支/);
+  assert.deepEqual(h.gh.writes, []);
+});
+
 test('這一條的：分支、標籤、發布、留言刪掉，PR 與 issue 關掉，被改的舊 PR 改回，收完跟之前一樣', async () => {
   const h = await hub();
   git(h.user, ['push', '-q', 'origin', `main:x-${MARK}`, 'main:foreman/1222-100014', `main:refs/tags/t-${MARK}`]);

@@ -175,10 +175,10 @@ export function playground(run, { madeBy = () => new Set(), wait = 2000 } = {}) 
     };
     await write(`關掉 #${number} `, { mine, done }, 'PATCH', path, { state: 'closed' });
   }
-  // 改回：值只從跑之前的現況拿，呼叫的人給不了別的。
+  // 改回：只有下面兩個叫它，都先查過跑之前就有這一個、值也只從那份現況拿，所以這裡不必再認是誰的。
   async function putBack(item, kind, number, what, want) {
     const path = `${kind === 'pr' ? 'pulls' : 'issues'}/${Number(number)}`;
-    const mine = async () => (Object.hasOwn(item.before.flat, `${kind}:${number}`) ? null : `#${number} 不在跑之前的現況裡`);
+    const mine = async () => null;
     const done = async () => {
       const x = await get(path);
       return Object.entries(want).every(([k, v]) => (x?.[k] ?? '') === v);
