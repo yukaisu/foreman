@@ -90,6 +90,12 @@ impl Paths {
         self.root.join("reports")
     }
 
+    /// 給 AI 的誘餌登入放哪（`worker/decoy.rs`）：每套控制程式一份。AI 在別的資料夾跑，所以轉成絕對路徑。
+    pub fn decoy(&self) -> PathBuf {
+        let dir = self.root.join(crate::worker::decoy::DIR);
+        std::path::absolute(&dir).unwrap_or(dir)
+    }
+
     pub fn check(&self) -> PathBuf {
         self.root.join("check")
     }
@@ -742,7 +748,7 @@ pub fn discard(staged: &Staged) {
 }
 
 /// 環境變數名看起來是金鑰：含 `API_KEY`、`TOKEN`、`SECRET`，或以 `ANTHROPIC_` 開頭。
-/// 規則只寫在這裡；`claude-check` 第 1 項與測試都叫它。
+/// 規則只寫在這裡；`claude-check` 第 1 項、工人每次起 AI 前（`worker/decoy.rs`）與測試都叫它。
 pub fn looks_like_key(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     ["API_KEY", "TOKEN", "SECRET"]
