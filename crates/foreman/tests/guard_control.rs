@@ -291,6 +291,10 @@ fn unsure_is_denied() {
     let code = "x = open('a/b').read()\n".repeat(400);
     assert_eq!(why(&format!("python3 -c \"{code}\"")), "");
     assert!(why(&format!("python3 -c \"{code}open('/home/u/.netrc')\"")).contains("存密碼"));
+    assert_ne!(
+        why(&format!("tee {}../../foreman.db", "./".repeat(3000))),
+        ""
+    );
     // 路徑太多：九次「進去再出來」，後面接很多個檔。
     let hops: String = (0..9).map(|i| format!("cd d{i}; x; cd -; ")).collect();
     let names: String = (0..90).map(|i| format!("file{i} ")).collect();

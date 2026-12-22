@@ -148,6 +148,8 @@ fn not_a_path(w: &Word) -> bool {
     ["/dev/stdin", "/dev/stdout", "/dev/stderr"].contains(&t.as_str())
         || t.strip_prefix("/dev/fd/").is_some_and(number)
         || t.split('/').any(|s| s.len() > MAX_NAME)
+        // 收掉 `.`、`..` 再量：不然灌一堆 `./` 就躲得過。
+        || (t.len() > MAX_PATH && w.tidy().text().is_some_and(|t| t.len() > MAX_PATH))
 }
 
 /// 一個字裡可能藏著的每個路徑：它自己、每個 `=` 後面、`:@,<` 後面看起來像路徑的、短選項黏著的值、`file:` 後面。
@@ -170,8 +172,7 @@ fn inner(w: &Word) -> Vec<Word> {
     for scheme in ["file://localhost", "file://", "file:"] {
         cuts.extend(head.starts_with(scheme).then_some(scheme.len()));
     }
-    let short = w.text().is_none_or(|t| t.len() <= MAX_PATH);
-    let whole = short.then(|| w.clone()).into_iter();
+    let whole = std::iter::once(w.clone());
     let cut = cuts.into_iter().filter(|i| from(*i));
     whole
         .chain(cut.filter_map(|i| w.after(&head[..i])))
