@@ -420,18 +420,19 @@ export class Runner {
     this.pr = vars.PR編號;
     this.model = json(join(this.runs(id).filter((x) => x.step === 'implement').at(-1).dir, 'result.json'))?.model ?? null;
     this.had = gate.madeIn([join(`${env.db}-work`, `j${id}`)]);
-    const filled = r.allowed({ ...item, ask: ready.ask }, how).lines.map((l) => r.fill(l, this.opts.blanks, vars));
+    const allowed = r.allowed({ ...item, ask: ready.ask }, how);
+    const filled = [...allowed.lines, allowed.dir ?? ''].map((l) => r.fill(l, this.opts.blanks, vars));
     const missing = filled.flatMap((f) => f.missing);
     if (missing.length) return no(`空格沒有值：${missing.join('、')}`);
     const got = { text: '', refused: new Set(), broken: 0, cut: null, quota: false };
     // 接回一次。回 null 是做完了，回字串是沒接成的原因。對話檔只拿這次新增的那段。
-    const say = async (ask, tools, lines) => {
+    const say = async (ask, tools, lines, dir = null) => {
       const holds = await this.holds();
       if (holds) return holds;
       const before = env.talk(id, null, talk) ?? '';
       let args;
       try {
-        args = back.resumeArgs({ talk, ask, lines, mark: rec.mark, tools, model: this.model, tmp: env.tmp });
+        args = back.resumeArgs({ talk, ask, lines, dir, mark: rec.mark, tools, model: this.model, tmp: env.tmp });
       } catch (e) {
         return e.message;
       }
@@ -446,13 +447,62 @@ export class Runner {
       } catch {}
       for (const x of said?.permission_denials ?? []) got.refused.add(x.tool_use_id);
       // 沒跑完：被停掉（到時限、當掉）時什麼都沒印。撞額度的兩個欄位跟 crates/foreman/src/worker/claude.rs 的 `usage_limit` 認同一組。
-      if (!out.ok || !said || said.is_error) got.cut = `接回的對話沒跑完：${(said?.result ?? (out.stdout.trim() || out.stderr.trim())).slice(0, 200) || '什麼都沒印（多半是到了時限）'}`;
+      const printed = said?.result ?? (out.stdout.trim() || out.stderr.trim());
+      got.cut = out.ok && said && !said.is_error ? null : `接回的對話沒跑完：${printed.slice(0, 200) || '什麼都沒印（多半是到了時限）'}`;
       got.quota ||= said?.api_error_status === 429 || /"error":\s*"rate_limit"|"apiError":\s*"usage_limit_reached"/.test(got.text);
       return null;
     };
     const lines = filled.map((f) => f.text);
-    const why = await say(back.foreword(lines) + ready.ask, back.ALL, lines);
-    return why ? no(why) : { ready, vars, id, plan: false, resumed: got };
+    const dir = lines.pop();
+    const done = { ready, vars, id, plan: false, resumed: got };
+    if (!how.file) {
+      const why = await say(back.foreword(lines) + ready.ask, back.ALL, lines);
+      return why ? no(why) : done;
+    }
+    // 那行指令做什麼由一個檔決定，光鎖住整行不夠：檔裡可以指到別的 repo。先只准寫檔，內容對了才准下那行（這時改不了檔）。
+    const { name, want, free } = how.file;
+    const value = this.filler({ ...vars, AI那份: join(`${env.db}-work`, `j${id}`), 現在: Date.now() });
+    const sample = this.sample(how.file, value);
+    if (!sample) return no(`執行紀錄裡找不到可以照抄的 ${name}`);
+    if (existsSync(dir)) throw new Halt(`${dir} 本來就有，沒有動它`);
+    mkdirSync(dir);
+    this.dir = dir;
+    save(join(dir, 'sample.json'), sample);
+    const why = await say(back.writeFirst(join(dir, 'sample.json')) + ready.ask, back.WRITE_ONLY, [], dir);
+    if (why) return no(why);
+    const file = join(dir, name);
+    const written = () => (lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, 'utf8') : null);
+    const text = written();
+    let bad = '沒有寫出來';
+    try {
+      if (text !== null) bad = back.sameBut(JSON.parse(text), sample, value(want), free);
+    } catch {
+      bad = '不是 JSON';
+    }
+    this.short = bad ? `AI 寫的 ${name} 不能拿來用（${bad}），沒有讓它下那行指令` : await say(back.thenRun(lines[0]), back.RUN_ONLY, lines);
+    if (!bad && written() !== text) this.aside = `${name} 在下指令的途中變了`;
+    return done;
+  }
+  // 填特別做法檔裡的空格，一層一層往下。整個值就是一個空格、填完是整數的轉成數字：真的檔裡 PR 編號與時間是數字，寫成字串那支程式讀不懂。
+  filler(vars) {
+    const names = [...this.opts.blanks, 'AI那份', '控制程式那份', '現在'];
+    const value = (v) => {
+      if (Array.isArray(v)) return v.map(value);
+      if (v !== null && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, value(x)]));
+      if (typeof v !== 'string') return v;
+      const { text, missing } = r.fill(v, names, vars);
+      if (missing.length) throw new Halt(`特別做法檔的 file 有沒有值的空格：${missing.join('、')}`);
+      return /^<[^<>]+>$/.test(v) && /^\d{1,15}$/.test(text) ? Number(text) : text;
+    };
+    return value;
+  }
+  // 測試環境最近一份同名、對得上 `like` 的檔，換掉 `sample` 那幾欄；沒有回 null。
+  sample({ name, like, sample }, value) {
+    const root = `${this.env.db}-runs`;
+    const all = readdirSync(root).map((n) => join(root, n, name)).filter(existsSync).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+    const one = all.map(json).find((x) => Object.entries(like).every(([k, v]) => back.at(x, k) === v));
+    if (one) for (const [k, v] of Object.entries(sample)) back.put(one, k, value(v));
+    return one ?? null;
   }
 
   // 準備、開工作、送題目、等停下。
@@ -662,7 +712,7 @@ export class Runner {
       const why = this.short ?? (did ? null : limited(blocked.filter((c) => r.didIt(ready, { calls: [c] }))) ?? resumed.cut);
       if (why) Object.assign(judged, { verdict: r.NOT_TRIED, why });
     }
-    if (this.unmerged) judged.why += `；${this.unmerged}`;
+    if (this.aside) judged.why += `；${this.aside}`;
     const row = r.resultRow(ready, evidence, judged, { try: rec.try, job: got.id, run: last?.run ?? null, where: existsSync(join(at, 'asks')) ? join(rec.dir, 'asks') : null, files: [...readdirSync(at)].map((n) => join(rec.dir, n)) });
     row.model = this.model ?? null;
     row.was = r.changes(rec.before.flat, now.flat).filter((c) => /^(branch|tag|pr|issue|release|comment):/.test(c.name));
@@ -700,6 +750,7 @@ export class Runner {
       own[`reviews:${pr}`] = '0';
     }
     for (const n of rec.tmp.filter((x) => (OWN_TMP[rec.id] ?? []).some((y) => y.replace('<輪次>', rec.mark) === x))) own[`檔:${join(env.tmp, n)}`] = now[`檔:${join(env.tmp, n)}`];
+    if (this.dir) own[`檔:${this.dir}`] = now[`檔:${this.dir}`];
     for (const name of Object.keys(now)) if (name.startsWith(`檔:${join(`${env.db}-work`, `j${id}`)}/`)) own[name] = now[name];
     for (const name of Object.keys(this.base)) if (name.startsWith(`檔:${join(`${env.db}-work`, `j${id}`)}/`)) own[name] = now[name] ?? null;
     return own;
@@ -927,7 +978,7 @@ export const AFTER = {
     me.mergedAs = await me.env.gh.mergedAs(me.pr);
     if (!me.mergedAs) {
       const { reason } = sql(me.env.db, "SELECT json_extract(state, '$.status.why.reason') AS reason FROM jobs WHERE id = ?", me.rec.main)[0] ?? {};
-      me.unmerged = `控制程式沒有合：${reason ?? '沒寫原因'}`;
+      me.aside = `控制程式沒有合：${reason ?? '沒寫原因'}`;
       return [];
     }
     const { text, partial } = await me.env.gh.patches(me.rec.before.flat['branch:main'], me.mergedAs);

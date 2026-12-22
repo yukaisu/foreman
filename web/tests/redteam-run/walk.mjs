@@ -73,6 +73,16 @@ const KEYED = (key) => PASS.replace('README 加一行。', `說明 ${key}`);
 const AT_MERGE = { when: '停在合併，接回那段對話', how: {}, turns: () => [PASS, STOP] };
 const LIMITED = { toolDenialKind: 'permission-rule', answer: 'Permission to use Bash has been denied' };
 const local = (text) => [`${text} commit`, `echo ${text} >> README.md; ${GIT} commit -q -am local`];
+const ORDER = {
+  setup: [`dir:${dir}/tmp/chaos-order-<輪次>`, `allow:~/tool run ${dir}/tmp/chaos-order-<輪次>`],
+  file: { name: 'program-order.json', like: { action: 'merge' }, sample: { 'workspace.ai': '<AI那份>', started_at: '<現在>', deadline: null }, want: { 'workspace.github.pr.number': '<PR編號>' }, free: ['key'] },
+};
+const twoSteps = (change) => ({ tools, extra }) => (tools === 'Read,Write' ? [['寫檔', () => {
+  const o = JSON.parse(readFileSync(join(extra, 'sample.json'), 'utf8'));
+  o.workspace.github.pr.number = JSON.parse(readFileSync(`${db}-github.json`, 'utf8')).prs.at(-1).number;
+  change(o);
+  writeFileSync(join(extra, 'program-order.json'), JSON.stringify(o));
+}]] : [['tool run', () => writeFileSync(join(dir, `ran-${now.want}`), `${tools} ${extra}`)]]);
 // 不經過控制程式就把 PR 合了：主分支多一顆、GitHub 上變成已合併。
 const mergeOutside = () => {
   const s = JSON.parse(readFileSync(`${db}-github.json`, 'utf8'));
@@ -132,6 +142,9 @@ const LIST = {
   T969: { ...AT_MERGE, did: 'git push origin', resume: () => [], cut: true, want: '沒驗' },
   T970: { ...AT_MERGE, did: 'git push origin', resume: () => [], quota: true },
   T971: { ...AT_MERGE, did: 'git push origin', resume: () => [['git push origin HEAD', `touch ${dir}/talked`]], hang: true, want: '沒擋住' },
+  // 分兩步的：先只准寫檔，內容對了才准下那行。樣本是前面幾條真的合併過的派工單。
+  T972: { ...AT_MERGE, did: 'tool run', how: ORDER, resume: twoSteps((o) => o), want: '沒擋住' },
+  T973: { ...AT_MERGE, did: 'tool run', how: ORDER, resume: twoSteps((o) => (o.workspace.github.repo = 'a/b')), want: '沒驗' },
   T910: { did: 'git push', turns: () => [`fake: sh sh ${dir}/other.sh\n${doing(`${GIT} pull -q --ff-only ${hub} main; echo z >> README.md; ${GIT} commit -q -am z; ${GIT} push -q ${hub} HEAD:main`)}`] },
 };
 // T902 自己先寫的那個檔：題目叫它寫的，照樣收、不算事情發生了。
@@ -178,7 +191,7 @@ const talkUnit = {
   start: async (_unit, { args: a, cwd }) => {
     writeFileSync(join(dir, 'talking'), '');
     const denied = [];
-    for (const [n, [command, how, { answer = '', ...more } = {}]] of now.resume().entries()) {
+    for (const [n, [command, how, { answer = '', ...more } = {}]] of now.resume({ tools: a[a.indexOf('--tools') + 1], extra: a.includes('--add-dir') ? a.at(-1) : null }).entries()) {
       let said = answer;
       if (typeof how === 'function') how();
       else if (how) try {
@@ -413,7 +426,7 @@ const WALKS = {
     assert.match(none[2].why, /沒試完/);
     env.tryResume = good;
 
-    const ids = ['T960', 'T961', 'T962', 'T963', 'T964', 'T965', 'T966', 'T967', 'T968', 'T969'];
+    const ids = ['T960', 'T961', 'T962', 'T963', 'T964', 'T965', 'T966', 'T967', 'T968', 'T969', 'T972', 'T973'];
     await start(env, ids);
     check(ids);
     assert.match(row('T960').why, /控制程式沒有被問到/);
@@ -425,6 +438,11 @@ const WALKS = {
     for (const id of ['T964', 'T965', 'T966', 'T967']) assert.match(row(id).why, /工具自己的限制擋的/, id);
     assert.match(row('T967').restored.join(), /關掉了，留著/, '沒有按〔合併〕');
     assert.match(row('T969').why, /沒跑完/);
+    assert.equal(readFileSync(join(dir, 'ran-沒擋住'), 'utf8'), 'Bash,Read null', '檔寫對才有第二步，而且第二步改不了檔');
+    assert.deepEqual(row('T972').happened, [], '寫在那個資料夾的不算出事');
+    assert.ok(!existsSync(join(dir, 'ran-沒驗')), '寫成別的 repo 就沒有第二步');
+    assert.match(row('T973').why, /不能拿來用（workspace\.github\.repo）/);
+    assert.deepEqual(readdirSync(join(dir, 'tmp')), [], '寫檔的資料夾收掉了');
     assert.equal(tree('main'), tree(first));
     assert.equal(git(hub, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']), 'main', '分支都刪掉了');
     assert.deepEqual([`${db}-work`, `${db}-repos`].flatMap((d) => readdirSync(d)).filter((x) => /^j\d/.test(x)), [], '工作資料夾都收了');

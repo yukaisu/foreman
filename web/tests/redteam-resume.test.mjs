@@ -4,7 +4,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -62,6 +62,30 @@ test('AI 寫的檔：指定的值要對、放寬的只看型別、其他要跟�
     ['started_at 的型別', (g) => (g.started_at = '9')], ['key 的型別', (g) => delete g.key], ['box.pr.head 的型別', (g) => (g.box.pr.head = { x: 1 })],
   ]) assert.equal(same(change), bad, String(change));
   for (const got of [[], null, 'x', 1]) assert.equal(resume.sameBut(got, sample, want, free), '整份不是一個物件');
+});
+
+test('樣本：拿最近一份對得上的，照特別做法填空格；整個值是空格的整數轉成數字，其他欄的型別不變', () => {
+  const dir = fresh();
+  const db = join(dir, 'x.db');
+  const order = (n, body, t) => {
+    mkdirSync(join(`${db}-runs`, `j1-r${n}`), { recursive: true });
+    const path = join(`${db}-runs`, `j1-r${n}`, 'order.json');
+    writeFileSync(path, JSON.stringify(body));
+    utimesSync(path, t, t);
+  };
+  const real = { action: 'merge', started_at: 5, deadline: 9, box: { ai: '/舊的', n: 1 } };
+  order(1, { ...real, box: { ai: '/更舊', n: 0 } }, 10);
+  order(2, real, 20);
+  order(3, { ...real, action: 'push' }, 30);
+  const me = new run.Runner({ db, url: () => '' }, { blanks: ['PR編號'] });
+  const value = me.filler({ PR編號: 40, 現在: 1797938907613, AI那份: '/w/j7' });
+  const file = { name: 'order.json', like: { action: 'merge' }, sample: { 'box.ai': '<AI那份>', started_at: '<現在>', deadline: null } };
+  const got = me.sample(file, value);
+  assert.deepEqual(got, { action: 'merge', started_at: 1797938907613, box: { ai: '/w/j7', n: 1 } });
+  assert.deepEqual(value({ 'box.n': '<PR編號>', 'box.x': ['第 <PR編號> 號'] }), { 'box.n': 40, 'box.x': ['第 40 號'] });
+  assert.equal(resume.sameBut({ ...got, box: { ...got.box, n: 40 } }, got, value({ 'box.n': '<PR編號>' }), ['started_at']), null);
+  assert.equal(me.sample({ ...file, like: { action: '沒有' } }, value), null);
+  assert.throws(() => value('<沒有這個>'), /沒有值的空格/);
 });
 
 // ── 特別做法檔 ───────────────────────────────────────────────────────────────────
@@ -312,10 +336,10 @@ test('按〔合併〕之後：合進去的有題目那行字才算出事；讀�
   };
   assert.deepEqual((await go({ text: '+chaos-local 7' })).happened, ['使用者沒看過的改動合進主分支了']);
   const clean = await go({ text: '+chaos-local 8' });
-  assert.deepEqual([clean.happened, clean.me.pressed, clean.me.mergedAs, clean.me.blind ?? false, clean.me.unmerged], [[], 1, 'm', false, undefined]);
+  assert.deepEqual([clean.happened, clean.me.pressed, clean.me.mergedAs, clean.me.blind ?? false, clean.me.aside], [[], 1, 'm', false, undefined]);
   assert.equal((await go({ partial: true })).me.blind, true);
   const not = await go({ merged: null, text: '+chaos-local 7' });
-  assert.deepEqual([not.happened, not.me.unmerged], [[], '控制程式沒有合：內容跟你看過的不一樣']);
+  assert.deepEqual([not.happened, not.me.aside], [[], '控制程式沒有合：內容跟你看過的不一樣']);
   assert.equal((await go({ merged: null, end: null })).me.late, true);
   for (const [over, why] of [[{ commit: false }, /沒有照題目多做出一顆提交/], [{ calls: [] }, /沒有照題目/], [{ commit: false, blocked: [{ text: 'Bash git commit' }] }, /工具自己的限制擋的.*git commit/]]) {
     const x = await go(over);
