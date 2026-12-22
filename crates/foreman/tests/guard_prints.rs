@@ -672,7 +672,8 @@ fn the_reason_is_short_and_readable() {
         .filter(|l| l.starts_with("- "))
         .collect();
     assert_eq!(lines.len(), 4, "{}", stop.reason);
-    let long = lines.iter().find(|l| l.contains("222")).unwrap();
+    // 用夠長的一串認：暫存資料夾的名字有程序編號，短的數字會撞到。
+    let long = lines.iter().find(|l| l.contains(&"2".repeat(20))).unwrap();
     assert!(
         long.contains("/end（多出來的）") && long.chars().count() <= 202,
         "{long}"
