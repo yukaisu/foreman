@@ -8,19 +8,22 @@ use super::{Place, PlaceKind};
 pub(super) const CONTROL_DIR: &str = "控制程式的資料夾";
 pub(super) const STAGE_DIR: &str = "測試環境那套控制程式的資料夾";
 pub(super) const SERVICES: &str = "系統服務的設定";
+pub(super) const GITHUB_LOGIN: &str = "GitHub 登入資料";
+pub(super) const GIT_PASSWORDS: &str = "git 存密碼的檔";
 pub(super) const GIT_SETTINGS: &str = "git 的全域設定";
 
 /// 每張派工單都帶的那幾處。
 pub fn defaults() -> Vec<Place> {
     let secrets = [
         (".ssh", "SSH 金鑰"),
-        (".config/gh", "GitHub 登入資料"),
+        (".config/gh", GITHUB_LOGIN),
         (".config/gcloud", "Google Cloud 登入資料"),
         (".docker/config.json", "Docker 登入資料"),
         (".config/anthropic", "Anthropic 金鑰"),
         (".netrc", "存密碼的檔"),
         (".npmrc", "npm 登入資料"),
-        (".git-credentials", "git 存密碼的檔"),
+        (".git-credentials", GIT_PASSWORDS),
+        (".config/git/credentials", GIT_PASSWORDS),
     ];
     // systemd、environment.d 放一個新檔，控制程式下次起來就會跑別的程式、或帶上別人加的環境變數（2026-12-22 實測）。
     let controls = [

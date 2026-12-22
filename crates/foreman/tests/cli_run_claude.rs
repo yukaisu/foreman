@@ -330,7 +330,19 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let s = Scene::new("verified");
     let fake = fake_claude(&s.bin, "good");
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
-    let mut run = s.run();
+    // gitleaks 不在 PATH 裡，設定與資料的資料夾也換了位置：看得出是照啟動參數與環境算的。
+    let gitleaks = s.dir.join("scan/gitleaks");
+    std::fs::create_dir_all(s.dir.join("scan")).unwrap();
+    worker_common::exec_file::write(&gitleaks, "#!/bin/sh\n");
+    let (conf, share) = (s.dir.join("conf"), s.dir.join("share"));
+    let mut run = s.spawn(
+        true,
+        &["--gitleaks", gitleaks.to_str().unwrap()],
+        &[
+            ("XDG_CONFIG_HOME", conf.to_str().unwrap()),
+            ("XDG_DATA_HOME", share.to_str().unwrap()),
+        ],
+    );
     run.wait_line("驗過的那一份", Duration::from_secs(10));
     let order_dir = run_dir(&runs_dir(&s.db), 1, 1);
     let until = Instant::now() + Duration::from_secs(10);
@@ -359,6 +371,9 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         &s.dir.join("ledger.log"),
         &s.guard,
         &s.bin,
+        &gitleaks,
+        &conf.join("systemd"),
+        &share.join("foreman"),
     ] {
         assert!(place(path).is_some(), "少了 {}", path.display());
     }

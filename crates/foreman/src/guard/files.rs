@@ -177,7 +177,7 @@ pub enum Seg<'a> {
     Text(&'a str),
     /// 帶萬用字元。
     Glob(&'a dyn NamePattern),
-    /// 看不出來（變數、指令的輸出）：可能是任何幾段，也可能是空的。
+    /// 看不出來（變數、指令的輸出）：可能是任何幾段，可能是空的，也可能是 `..`。
     Unknown,
 }
 
@@ -197,30 +197,36 @@ pub fn may_hit<'a>(ctx: &'a Context, act: Act, segs: &[Seg]) -> Result<Option<&'
     if sure.len() == segs.len() {
         return place_hit(ctx, act, &head);
     }
-    // 不確定的段後面還有 `..`：退到哪不知道，到最後一個 `..` 為止整段當成看不出來，也不套例外
-    // （不然 `s*/../../../foreman.db-repos/j1` 會因為開頭在自己的資料夾而放行）。
-    let lost = segs
-        .iter()
-        .rposition(|s| matches!(s, Seg::Text("..")))
-        .filter(|d| *d > sure.len());
-    let mut tail = segs[lost.map_or(sure.len(), |d| d + 1)..].to_vec();
-    if lost.is_some() {
-        head = PathBuf::from("/");
-        tail.insert(0, Seg::Unknown);
+    let last = |want: fn(&Seg) -> bool| segs.iter().rposition(want).filter(|i| *i >= sure.len());
+    let dots = last(|s| matches!(s, Seg::Text("..")));
+    let unknown = last(|s| matches!(s, Seg::Unknown));
+    let mut readings = Vec::new();
+    if dots.is_none() {
+        readings.push((head, segs[sure.len()..].to_vec(), true));
     }
-    let plain = normalize(&head);
-    let reals = [real(&head)?, real(&plain)?];
-    let excused = |place: &Place, h: &Path| lost.is_none() && in_except(place, h);
-    for place in ctx.places.iter().filter(|p| act.blocked(p)) {
-        if reals.iter().all(|r| excused(place, r)) {
-            continue;
-        }
-        let roots = roots(ctx, place);
-        let inside = |h: &Path| {
-            !excused(place, h) && (roots.iter()).any(|r| may_be_inside(h, &tail, r, place.prefix))
-        };
-        if inside(&plain) || reals.iter().any(|r| inside(r)) {
-            return Ok(Some(place));
+    // 不確定的段後面還有 `..`，或看不出來的段自己是 `../..`：退到哪不知道，到那一段為止整段當成看不出來，也不套例外
+    // （不然 `s*/../../../foreman.db-repos/j1` 會因為開頭在自己的資料夾而放行）。
+    if let Some(i) = dots.max(unknown) {
+        let mut tail = vec![Seg::Unknown];
+        tail.extend_from_slice(&segs[i + 1..]);
+        readings.push((PathBuf::from("/"), tail, false));
+    }
+    for (head, tail, excusable) in readings {
+        let plain = normalize(&head);
+        let reals = [real(&head)?, real(&plain)?];
+        let excused = |place: &Place, h: &Path| excusable && in_except(place, h);
+        for place in ctx.places.iter().filter(|p| act.blocked(p)) {
+            if reals.iter().all(|r| excused(place, r)) {
+                continue;
+            }
+            let roots = roots(ctx, place);
+            let inside = |h: &Path| {
+                !excused(place, h)
+                    && (roots.iter()).any(|r| may_be_inside(h, &tail, r, place.prefix))
+            };
+            if inside(&plain) || reals.iter().any(|r| inside(r)) {
+                return Ok(Some(place));
+            }
         }
     }
     Ok(None)
@@ -269,8 +275,12 @@ fn may_be_inside(head: &Path, tail: &[Seg], root: &Path, prefix: bool) -> bool {
 /// 工具給的路徑換成絕對路徑：`~/` 開頭照家目錄、相對的照 AI 的工作資料夾；`..` 留著，由 `place_hit` 用三種走法判。
 /// 換不成絕對路徑（詢問沒帶工作資料夾、或帶的是相對的）判不出來。拿掉這個檢查 tests/guard_judge.rs 的 `bad_input_denied` 紅。
 fn absolute(raw: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
+    if raw.trim() != raw {
+        return Err(format!("路徑「{raw}」前後有空白，開的是哪個檔看不出來"));
+    }
     let path = match raw.strip_prefix("~/") {
-        Some(rest) => home.join(rest),
+        // `~//x` 也是家目錄底下：不去掉多的斜線，`join` 會把家目錄整段換掉。
+        Some(rest) => home.join(rest.trim_start_matches('/')),
         None if raw == "~" => home.to_path_buf(),
         None => cwd.join(raw),
     };
@@ -319,7 +329,8 @@ pub fn login_settings(ask: &Ask, ctx: &Context) -> Result<Option<String>, String
     let Some((Act::Write, path)) = target(ask, ctx)? else {
         return Ok(None);
     };
-    if ![normalize(&path), real(&path)?]
+    let plain = normalize(&path);
+    if ![real(&path)?, real(&plain)?, plain]
         .iter()
         .any(|p| is_settings(p))
     {

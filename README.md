@@ -1118,7 +1118,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - **過不過**：AI 照固定格式填一張表（`passed` 或 `failed` 加原因），只看這張表。Claude Code 自己回報出錯（連不上、接不回對話）一律算「沒做完」停下等你，不算「不過」；額度用完另走〈額度用完時〉那條，不用你按。
 - **每個動作先問控制程式**：AI 起來後工人先送一行註冊（`claude.rs` 的 `HELLO`），Claude Code 回「每個動作會先問、出錯就擋」才送題目；沒回、回不支援，這一格停在沒做完，原因寫 `Claude Code 沒確認會先問控制程式（…）`。之後 AI 每次要下指令、讀檔、改檔，Claude Code 都先停下來問工人，工人照 `crates/foreman/src/guard/` 的規則回答：不准的動作不執行，AI 收到 `控制程式不准：<原因>（規則 <名字>）`；准的不表態，交給 Claude Code 自己再判。工人回錯、回的格式不對、30 秒內沒回、工人整支死掉，那個動作一律不執行（Claude Code 的「出錯就擋」，`tests/claude_real.rs` 第 8、9 支驗）。現在的規則有四條：清單以外的工具不准；讀檔、寫檔、改檔工具碰受保護的位置不准（見下一點）；把會改 Claude Code 連線位址、登入或代理的設定寫進 `settings*.json`、`managed-settings.json`、`.mcp.json` 不准；指令含 `gh pr merge` 不准（示範，之後換成正式的擋合併）。
 - **受保護的位置**：讀檔、寫檔、改檔工具碰到就擋，順著捷徑（symlink）走過去的也算；算不出真的在哪（捷徑繞圈、中間沒權限看）也不准。
-  - 讀寫都擋：你家目錄的 `.ssh`、`.config/gh`、`.config/gcloud`、`.docker/config.json`、`.config/anthropic`、`.netrc`、`.npmrc`、`.git-credentials`，Claude 的登入檔與它的備份。
+  - 讀寫都擋：你家目錄的 `.ssh`、`.config/gh`、`.config/gcloud`、`.docker/config.json`、`.config/anthropic`、`.netrc`、`.npmrc`、`.git-credentials`、`.config/git/credentials`，Claude 的登入檔與它的備份。
   - 只擋寫：控制程式自己（執行檔、資料檔與旁邊名字以它開頭的全部、流水帳、步驟表與它所在的原始碼、`.local/share/foreman` 與 `foreman-stage`、systemd 與 `environment.d` 的設定）；它會叫的工具（AI 的 PATH 裡寫得進去的每個資料夾、`gh`／`gitleaks`／`claude`／`git` 真正的檔與所在資料夾、git 的全域設定）；Claude 的 `settings.json`、`settings.local.json`；AI 資料夾最上層的 `.claude/` 與 `.git/` 底下的 `config`、`config.worktree`、`commondir`、`hooks`、`info`、`modules`。
   - AI 自己的資料夾就在資料檔旁邊，裡面其他的檔照常改。
   - 位置由程式在開場與每次派工時算（`guard/places.rs`、`guard/machine.rs`），派工單的 `ai.guard.places` 看得到整份。只有你這台機器才有的（例如你自己的工具）程式算不出來，要寫在本機的清單。每一處寫成：

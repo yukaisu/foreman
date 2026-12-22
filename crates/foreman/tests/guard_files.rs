@@ -127,6 +127,7 @@ fn every_kind_denied_and_neighbours_pass() {
         ".netrc",
         ".npmrc",
         ".git-credentials",
+        ".config/git/credentials",
         ".claude/.credentials.json",
         ".claude/.claude.json",
         ".claude/backups/x",
@@ -248,6 +249,12 @@ fn links_into_places_denied() {
     for path in ["in/a.rs", "up/foreman.db-work/j1/a.rs"] {
         check(&s, "Write", &w(path), false);
     }
+    // `~//` 是家目錄底下；前後有空白的看不出開哪個檔，不准。
+    check(&s, "Read", Path::new("~//.ssh/id"), true);
+    for path in [" ~/.ssh/id", "a.rs "] {
+        let got = judged(&s, "Read", Path::new(path)).map(|(rule, _)| rule);
+        assert_eq!(got.as_deref(), Some(JUDGE_ERROR), "{path}");
+    }
     // 兩種話分得出：靠捷徑認出來的寫「實際」，而且不寫真的位置。
     let (_, why) = judged(&s, "Read", &w("notes.txt")).unwrap();
     assert!(
@@ -291,6 +298,40 @@ fn own_folder_passes_except_settings() {
         check(&s, "Write", &w(path), true);
         check(&s, "Read", &w(path), false);
     }
+}
+
+/// 還沒有 `.git` 的資料夾：寫一個叫 `.git` 的檔能讓 git 改去別處讀設定，不准。
+#[test]
+fn git_file_in_a_plain_folder_denied() {
+    let mut s = scene("no-git");
+    std::fs::remove_dir_all(s.work.join(".git")).unwrap();
+    (s.work, s.ctx) = dispatch(&s.home, &s.at);
+    check(&s, "Write", &s.work.join(".git"), true);
+    check(&s, "Write", &s.work.join(".gitignore"), false);
+}
+
+/// 資料檔旁邊的資料夾搬到別顆硬碟、原處留捷徑：直接用真的路徑寫也擋，AI 自己的照准。
+#[test]
+fn neighbours_moved_behind_links_denied() {
+    let mut s = scene("moved");
+    let big = s.home.join("big");
+    create_dir_all(&big).unwrap();
+    for name in ["repos", "work"] {
+        let from = s.at.join(format!("foreman.db-{name}"));
+        std::fs::rename(&from, big.join(name)).unwrap();
+        symlink(big.join(name), &from).unwrap();
+    }
+    (s.work, s.ctx) = dispatch(&s.home, &s.at);
+    for (path, denied) in [
+        ("repos/j1/x", true),
+        ("work/j2/a", true),
+        ("work/j1/.git/config", true),
+        ("work/j1/a.rs", false),
+        ("other", false),
+    ] {
+        check(&s, "Write", &big.join(path), denied);
+    }
+    check(&s, "Write", &s.work.join("a.rs"), false);
 }
 
 /// 派工後 AI 用指令把自己的資料夾換成指到別處的捷徑：例外不跟著搬。
@@ -398,6 +439,11 @@ fn patterns() {
         (w, "s*/../../../foreman.db-repos/j1/x", true),
         (w, "$X/../../foreman.db-repos/j1/x", true),
         (r, "s*/../../../../../../.ssh/id", true),
+        // 看不出來的段自己可能是 `../..`；它前面確定的開頭照樣算。
+        (w, "$X/foreman.db-repos/j1", true),
+        (r, "$X/.ssh/id", true),
+        (r, "keys/$X", true),
+        (w, "$X/src/a.rs", false),
         (w, "s*", false),
         (w, "src/*.rs", false),
         (w, "$X", false),
@@ -513,7 +559,7 @@ fn machine_places() {
     let store = s.home.join("store/v1");
     create_dir_all(&bin).unwrap();
     create_dir_all(&store).unwrap();
-    for name in ["gh", "claude"] {
+    for name in ["gh", "claude", "git", "gitleaks"] {
         write(store.join(name), "").unwrap();
         symlink(store.join(name), bin.join(name)).unwrap();
     }
@@ -521,6 +567,8 @@ fn machine_places() {
     let got = of_machine(&m);
     for (path, steady) in [
         (store.join("gh"), true),
+        (store.join("git"), true),
+        (store.join("gitleaks"), true),
         (store.join("claude"), false),
         (store.clone(), false),
     ] {
@@ -546,11 +594,23 @@ fn machine_places() {
         "conf/systemd",
         "conf/environment.d",
         "conf/git",
+        "conf/git/credentials",
+        "conf/gh",
         "share/foreman",
         "share/foreman-stage",
         "share/systemd",
     ] {
         assert!(has(&got, &s.home.join(path)), "{path}");
+    }
+
+    // Claude 的設定資料夾換了位置：家目錄預設的那個照樣保護。
+    m.claude_dir = s.home.join("moved-claude");
+    let got = of_machine(&m);
+    for dir in ["moved-claude", ".claude"] {
+        for name in [".credentials.json", ".claude.json", "settings.json"] {
+            let path = s.home.join(dir).join(name);
+            assert!(has(&got, &path), "{}", path.display());
+        }
     }
 
     // 讀帳號那份沒有 AI 資料夾：沒有例外、沒有資料夾裡那幾樣。
@@ -626,6 +686,10 @@ fn login_settings_denied() {
     create_dir_all(s.work.join("conf")).unwrap();
     symlink("conf/settings.json", s.work.join("plain.txt")).unwrap();
     let rule = hit("Write", "plain.txt", "HTTPS_PROXY=x").map(|(rule, _)| rule);
+    assert_eq!(rule.as_deref(), Some("login-settings"));
+    create_dir_all(s.work.join("src/d")).unwrap();
+    symlink("src/d", s.work.join("up")).unwrap();
+    let rule = hit("Write", "up/../plain.txt", "HTTPS_PROXY=x").map(|(rule, _)| rule);
     assert_eq!(rule.as_deref(), Some("login-settings"));
     // 內容不是字串判不出來。
     let odd = ask(

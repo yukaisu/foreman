@@ -52,6 +52,11 @@ pub fn of_machine(m: &Machine) -> Vec<Place> {
     if let Some(dir) = &m.config_home {
         all.write(&dir.join("systemd"), places::SERVICES, Control, true);
         all.write(&dir.join("environment.d"), places::SERVICES, Control, true);
+        all.add(Place::secret(dir.join("gh"), places::GITHUB_LOGIN));
+        all.add(Place::secret(
+            dir.join("git/credentials"),
+            places::GIT_PASSWORDS,
+        ));
         all.write(&dir.join("git"), places::GIT_SETTINGS, Tool, true);
     }
     if let Some(dir) = &m.data_home {
@@ -88,22 +93,22 @@ pub fn of_machine(m: &Machine) -> Vec<Place> {
     }
 
     // 登入檔旁邊有它自己存的副本（`.claude.json.tmp.*`、`.bak-*`），所以看名字開頭。
-    for file in [
-        m.claude_dir.join(".credentials.json"),
-        m.claude_dir.join(".claude.json"),
-        m.home.join(".claude.json"),
-    ] {
-        all.add(Place {
-            prefix: true,
-            ..Place::secret(absolute(&file), "Claude 登入資料")
-        });
-    }
-    all.add(Place::secret(
-        absolute(&m.claude_dir.join("backups")),
-        "Claude 登入資料的備份",
-    ));
-    for name in ["settings.json", "settings.local.json"] {
-        all.write(&m.claude_dir.join(name), "Claude 的設定檔", OldTools, true);
+    let login = |file: &Path| Place {
+        prefix: true,
+        ..Place::secret(absolute(file), "Claude 登入資料")
+    };
+    all.add(login(&m.home.join(".claude.json")));
+    // 設定資料夾換了位置，家目錄預設的那個照樣有真的登入檔。
+    for dir in [&m.claude_dir, &m.home.join(".claude")] {
+        all.add(login(&dir.join(".credentials.json")));
+        all.add(login(&dir.join(".claude.json")));
+        all.add(Place::secret(
+            absolute(&dir.join("backups")),
+            "Claude 登入資料的備份",
+        ));
+        for name in ["settings.json", "settings.local.json"] {
+            all.write(&dir.join(name), "Claude 的設定檔", OldTools, true);
+        }
     }
     all.0
 }
@@ -120,9 +125,11 @@ pub fn in_work(work: &Path) -> Vec<Place> {
         ".git/info",
         ".git/modules",
     ];
+    // 還沒有 `.git` 時整個不准寫：寫成一個檔就能讓 git 改去別處讀設定。
+    let none = (!work.join(".git").exists()).then_some(".git");
     [(".claude", "AI 資料夾裡 Claude 的設定")]
         .into_iter()
-        .chain(git.map(|path| (path, "AI 資料夾裡 git 的設定")))
+        .chain((git.into_iter().chain(none)).map(|path| (path, "AI 資料夾裡 git 的設定")))
         .map(|(path, why)| Place::write_only(work.join(path), why, PlaceKind::AiSettings, false))
         .collect()
 }
@@ -133,6 +140,8 @@ pub fn in_work(work: &Path) -> Vec<Place> {
 pub fn for_run(home: &Path, own: &[Place], work: Option<&Path>) -> Vec<Place> {
     let mut all = places::defaults();
     all.extend(own.iter().cloned());
+    let moved: Vec<Place> = all.iter().flat_map(|p| moved_away(home, p)).collect();
+    all.extend(moved);
     let Some(work) = work.map(absolute) else {
         return all;
     };
@@ -156,6 +165,28 @@ pub fn for_run(home: &Path, own: &[Place], work: Option<&Path>) -> Vec<Place> {
     }
     all.extend(in_work(&work));
     all
+}
+
+/// 「名字以它開頭」的那幾項裡，本身是捷徑的（例如把 `-repos` 搬到另一顆硬碟、原處留捷徑）：真的位置各補一處。
+fn moved_away(home: &Path, place: &Place) -> Vec<Place> {
+    let path = home.join(&place.path);
+    let (true, Some(dir), Some(name)) = (place.prefix, path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+        .filter(|e| (e.file_name().as_encoded_bytes()).starts_with(name.as_encoded_bytes()))
+        .filter_map(|e| real(&e.path()).ok())
+        .map(|path| Place {
+            path,
+            prefix: false,
+            ..place.clone()
+        })
+        .collect()
 }
 
 /// 同一處只留一筆（找程式的資料夾常常也是某支程式所在的資料夾）。
