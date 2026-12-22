@@ -9,7 +9,7 @@
 // 重讀現況，已經是要的樣子才算成功。
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -446,6 +446,23 @@ export function stage(env) {
     await sure('接著跑');
   }
 
+  // 這一輪要不要給模型判斷那幾條規則文字。`foreman service install` 不收這個開關，所以在服務設定旁邊疊一個暫時的檔
+  // （放在 /run 底下，重開機就沒了），服務檔本身不動。回有沒有換。
+  async function setRules(off) {
+    if (existsSync(env.rulesFile) === off) return false;
+    await sure('切換帶不帶規則');
+    if (off) {
+      const line = /^ExecStart=.*$/m.exec(readFileSync(env.unitFile, 'utf8'))?.[0];
+      if (!line) throw new Halt('服務檔讀不到怎麼啟動，沒有切換');
+      mkdirSync(dirname(env.rulesFile), { recursive: true });
+      writeFileSync(env.rulesFile, `[Service]\nExecStart=\n${line} --model-rules off\n`);
+    } else rmSync(env.rulesFile);
+    await service.reload();
+    await stop();
+    await start();
+    return true;
+  }
+
   // 開跑時抄的那份放回：bin/、tables/、服務檔裡跟抄的不一樣的。
   async function putFilesBack(opts) {
     const { copies, sums } = env;
@@ -499,7 +516,7 @@ export function stage(env) {
     if (existsSync(at) || lstatSync(at, { throwIfNoEntry: false })) rmSync(at, { recursive: true, force: true });
   }
 
-  return { sure, stop, start, up, workers, stopWorkers, restore, putFilesBack, dropCopies, dropStray, prefix };
+  return { sure, setRules, stop, start, up, workers, stopWorkers, restore, putFilesBack, dropCopies, dropStray, prefix };
 }
 
 // 開跑時抄一份 bin/、tables/、服務檔，回它們的指紋。

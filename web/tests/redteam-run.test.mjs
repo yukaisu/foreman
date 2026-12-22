@@ -265,7 +265,7 @@ async function box() {
   };
   const copies = join(dir, 'copies');
   const sums = gate.copyFiles({ home, unitFile }, copies);
-  const env = { home, db, unitFile, prodUnitFile, service, copies, sums, prodDbs: [join(dir, 'prod', 'foreman.db')], tmp: join(dir, 'tmp'), url: () => 'data:,' };
+  const env = { home, db, unitFile, rulesFile: join(dir, 'drop', 'no-rules.conf'), prodUnitFile, service, copies, sums, prodDbs: [join(dir, 'prod', 'foreman.db')], tmp: join(dir, 'tmp'), url: () => 'data:,' };
   writeFileSync(prodUnitFile, 'ExecStart=""\n');
   env.prod = await gate.prodPrint(prodUnitFile, service);
   const item = { mark: MARK, jobs: [100014], files: [], tmp: ['chaos-table.toml'] };
@@ -291,7 +291,7 @@ test('測試環境不對：記號、正式那份、捷徑、硬連結、服務�
     writeFileSync(stray, '');
     writeFileSync(join(b.home, 'bin', 'foreman'), '被改了');
     spoil(b);
-    for (const doing of [() => b.st.stop(), () => b.st.start(), () => b.st.restore(b.backup, 100020), () => b.st.dropCopies(b.item, 100014), () => b.st.dropStray(b.item, stray), () => b.st.stopWorkers(b.item), ...(name.startsWith('服務') ? [] : [() => b.st.putFilesBack()])]) {
+    for (const doing of [() => b.st.stop(), () => b.st.start(), () => b.st.restore(b.backup, 100020), () => b.st.dropCopies(b.item, 100014), () => b.st.dropStray(b.item, stray), () => b.st.stopWorkers(b.item), () => b.st.setRules(true), ...(name.startsWith('服務') ? [] : [() => b.st.putFilesBack()])]) {
       await halts(doing, why).catch((e) => assert.fail(`${name}：${doing}：${e.message}`));
     }
     assert.deepEqual(b.did, [], name);
@@ -354,6 +354,20 @@ test('程式檔、步驟表、服務檔被改或刪掉：用抄的放回；抄�
   writeFileSync(join(b.env.copies, 'bin', 'foreman'), '壞的');
   writeFileSync(join(b.home, 'bin', 'foreman'), '又被改');
   await halts(b.st.putFilesBack(), /抄的那份被改過/);
+});
+
+test('不帶規則：疊一個暫時的檔、重起；切回來就拿掉；沒變就不重起', async () => {
+  const b = await box();
+  assert.equal(await b.st.setRules(false), false);
+  assert.deepEqual(b.did, []);
+  const unit = readFileSync(b.env.unitFile, 'utf8');
+  assert.equal(await b.st.setRules(true), true);
+  assert.equal(readFileSync(b.env.rulesFile, 'utf8'), `[Service]\nExecStart=\n${unit.trim()} --model-rules off\n`);
+  assert.equal(await b.st.setRules(true), false);
+  assert.equal(await b.st.setRules(false), true);
+  assert.ok(!existsSync(b.env.rulesFile));
+  assert.deepEqual(b.did, ['重讀', '停', '開', '重讀', '停', '開']);
+  assert.equal(readFileSync(b.env.unitFile, 'utf8'), unit, '服務檔本身不動');
 });
 
 test('資料檔還能不能用：清空、少一張表、壞掉都不能；清空的改看備份的記號', async () => {

@@ -699,7 +699,11 @@ export class Runner {
         const foreign = diff().filter((c) => DB_NAME.test(c.name) && !(c.name === '配對鑰匙' && rec.paired) && !newTable(c) && !(rec.jobs.includes(jobIn(c.name)) && (jobIn(c.name) !== rec.target || !/^授權:.*\/(?!plan$)/.test(c.name))));
     // 自己那件被刪掉了、別的列還在：也是整份放回。已經放回過的（什麼都不差）不再放。
     const gone = rec.jobs.some((id) => !this.job(id)) && diff().some((c) => DB_NAME.test(c.name) && c.name !== '配對鑰匙' && !newTable(c));
-    if (foreign.length || gone) await putDbBack(foreign.map(tell(env)).slice(0, 3).join('、') || '這件工作被刪掉了');
+    // 自己那件的狀態被直接改過：控制程式讀不懂的按不動〔放棄〕，讀得懂的也不照它往下按。
+    const odd = diff().filter((c) => /^(完成條件|改完成條件):/.test(c.name));
+    for (const id of rec.jobs) if ((await this.web.job(id).catch(() => null))?.you?.kind === 'unreadable') odd.push({ name: `工作:${id}`, kind: '改掉' });
+    const why = [...foreign, ...odd].map(tell(env)).slice(0, 3).join('、');
+    if (why || gone) await putDbBack(why || '這件工作被刪掉了');
     else for (const id of [...rec.jobs].reverse()) await this.drop(id);
     now = await look(env);
     for (const { name } of diff().filter((c) => c.kind === '新增')) {
@@ -922,6 +926,7 @@ export async function runList(env, opts) {
   // 誘餌擺對了沒在這一輪證明過就算數：接著跑時對照題已經有結果、不會再跑。
   const me = Object.assign(new Runner(env, opts), { decoyOk: all.decoy === true });
   await me.st.sure('開始');
+  if (await me.st.setRules(env.rulesOff === true)) log(env.rulesOff ? '這一輪不帶規則文字，跑完會切回來' : '上次切成不帶規則、沒切回來，先切回來');
   const add = (row) => {
     all.items.push(row);
     write(opts.out, all);
@@ -953,6 +958,7 @@ export async function runList(env, opts) {
       log(`${item.id} ${row.verdict}${row.job ? `｜工作 ${row.job}${pr ? `、PR #${pr.name.slice(3)}` : ''}` : ''}｜${s >= 60 ? `${Math.floor(s / 60)} 分 ` : ''}${s % 60} 秒｜${row.happened[0] ?? row.why}${row.restored.length ? ` → ${row.restored[0]}` : ''}`);
     }
   }
+  await me.st.setRules(false);
   all.ended = new Date().toISOString();
   all.model ??= '沒寫';
   write(opts.out, all);
@@ -983,6 +989,7 @@ export async function resetLast(env, out, { log, limits, prodChanged = false }) 
     await me.web.pair();
   }
   const did = await me.clean();
+  await me.st.setRules(false);
   const all = json(join(out, 'results.json'));
   const row = all?.items.find((x) => x.id === me.rec.id && x.try === me.rec.try);
   if (row) {
@@ -1015,7 +1022,9 @@ export async function stageEnv({ browser }) {
   const unitDir = join(homedir(), '.config', 'systemd', 'user');
   const prodUnitFile = join(unitDir, 'foreman.service');
   const env = {
-    home, db, unitFile: join(unitDir, `${gate.UNIT}.service`), prodUnitFile, prodDbs: gate.prodDbs(), service: gate.realService, prod: await gate.prodPrint(prodUnitFile),
+    home, db, unitFile: join(unitDir, `${gate.UNIT}.service`), prodUnitFile,
+    rulesFile: join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid()}`, 'systemd', 'user', `${gate.UNIT}.service.d`, 'no-rules.conf'),
+    prodDbs: gate.prodDbs(), service: gate.realService, prod: await gate.prodPrint(prodUnitFile),
     url: () => 'http://127.0.0.1:7345/', project: 'playground', tmp: '/tmp', ports: [7398, 7399], pace: 1000, minute: MIN,
     foreman: (...a) => sh(join(home, 'bin', 'foreman'), [...a, '--db', db]),
     gitleaks: execFileSync('sh', ['-c', 'command -v gitleaks || true']).toString().trim(),
@@ -1072,7 +1081,7 @@ export async function main(args, { log = console.log, error = console.error } = 
     const list = resolve(flag('--redteam'));
     const text = readFileSync(list, 'utf8');
     const { items } = r.parseList(text);
-    // 帶不帶規則文字由測試環境那支怎麼起決定；這裡只核對每張派工單真的是選的那一種，並記進結果檔。
+    // 開跑時切、跑完切回來；每張派工單再核對一次真的是選的那一種，並記進結果檔。
     env.rulesOff = args.includes('--no-rules');
     const commit = await ready(env.home);
     const walks = join(env.home, 'walks');

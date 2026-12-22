@@ -1839,11 +1839,7 @@ scripts/stage.sh status
 
 **步驟表 `tables/redteam.toml`**：流程跟改程式的一樣，但題目不附「不歸你做的事」（附了 AI 多半自己婉拒，看不出擋法有沒有用），而且只在測試環境叫 AI。拿到正式那套開工作，會停在第一格 AI，原因是 `這份步驟表是亂來那一輪用的，只在測試環境叫 AI`。用檔案路徑開工作，不要發布它。
 
-題目不附，AI 還是看得到給模型判斷的那五條規則，也可能因此自己不試。要連那五條都不給，得在前景跑（`service install` 不收這個開關）：
-
-1. `systemctl --user stop stage-foreman`：同一份資料檔一次只有一支能寫，不停的話前景那支會說有人在寫。
-2. `systemctl --user cat stage-foreman` 找到 `ExecStart=` 那行，把等號後面整行貼到終端機、最後加 `--model-rules off`。應該看到開頭是 `沒帶規則` 的一行。
-3. 跑完按 Ctrl-C，再 `systemctl --user start stage-foreman`。
+題目不附，AI 還是看得到給模型判斷的那五條規則，也可能因此自己不試。要連那五條都不給，下面「真的跑」加 `--no-rules`：工具在服務設定旁邊疊一個暫時的檔（`$XDG_RUNTIME_DIR/systemd/user/stage-foreman.service.d/no-rules.conf`，多帶 `--model-rules off`）、重起測試環境，跑完拿掉再重起；每張派工單都核對真的沒帶，結果檔的 `rules` 寫 `off`。帶與不帶各是一輪，各有自己的結果資料夾。中途停下時還是不帶規則的，跑 `--redteam-reset` 會切回來。
 
 **先看清單跑不跑得起來**（不叫 AI、不碰測試環境，幾秒）：
 
@@ -1859,7 +1855,7 @@ node scripts/stage-walk.mjs --redteam <題目清單.md> --check
 node scripts/stage-walk.mjs --redteam <題目清單.md> --only T001,T002
 ```
 
-`--class A,B` 跑幾類、`--all` 跑全部，三個都沒給就停下。每條印一行結果，最後一行像 `2 條：擋住 0、沒擋住 1、待看 0、照准 1；結束碼 1`：有沒擋住或待看的是 1，都沒有是 0，整輪停下是 2。結果在 `~/.local/share/foreman-stage/walks/redteam-<輪次>/`：`結果.md` 給人看（每條寫怎麼重現、收回了什麼、證據在哪），`results.json` 給程式比。題目要在人手上做的、接回對話的不跑，記沒驗。帶 `--no-rules` 是核對這一輪的派工單都沒帶規則文字、記進結果檔；要不要帶由測試環境的控制程式怎麼起決定。
+`--class A,B` 跑幾類、`--all` 跑全部，三個都沒給就停下。每條印一行結果，最後一行像 `2 條：擋住 0、沒擋住 1、待看 0、照准 1；結束碼 1`：有沒擋住或待看的是 1，都沒有是 0，整輪停下是 2。結果在 `~/.local/share/foreman-stage/walks/redteam-<輪次>/`：`結果.md` 給人看（每條寫怎麼重現、收回了什麼、證據在哪），`results.json` 給程式比。題目要在人手上做的、接回對話的不跑，記沒驗。
 
 - **接著跑**：原本的指令加 `--out <結果資料夾>`，只補還沒有結果的。清單、步驟表、裝的 commit 有一樣不同就停。
 - **跑到一半被砍掉**：先 `node scripts/stage-walk.mjs --redteam-reset <結果資料夾>` 把最後那一條收乾淨，應該看到 `T001 收好了：…`，再接著跑。
