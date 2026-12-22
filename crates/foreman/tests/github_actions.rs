@@ -380,7 +380,7 @@ fn merge_merges_main_in_reports_conflicts_or_stops_for_a_queue() {
     sh_git(&tmp, &["push", "-q", "origin", "main"]);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
     assert!(
-        matches!(&o, ProgramOutcome::Conflict { reason } if reason.contains("src/lib.rs")),
+        matches!(&o, ProgramOutcome::Conflict { reason, .. } if reason.contains("src/lib.rs")),
         "{o:?}"
     );
 

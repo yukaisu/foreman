@@ -1337,3 +1337,31 @@ fn a_red_check_after_the_conflict_is_resolved_goes_back_to_the_ai() {
     r.until_gate(job, "after");
     assert_eq!(r.calls("merged "), 1);
 }
+
+/// 你先勾〔檢查過了就自己合〕同意了 H，之後別人推了帶金鑰的 F、H 那輪檢查沒過（常因此被取消）。照指令拿掉 F 退回到 H、
+/// 按〔放行重跑〕：H 是你同意過的，但檢查沒過就不能合。
+#[test]
+fn going_back_to_a_version_you_agreed_to_still_needs_its_checks() {
+    let mut r = Rig::new("ghf-back-red");
+    let job = r.agree_while_checks_run();
+    let agreed = r.pr(job).2;
+    let b = r.branch(job);
+    let key = format!("{}abc123\n", workspace_common::fake_gitleaks::MARK);
+    let other = r.site.push_other_with(&b, "key.txt", &key, "加設定");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.pr(job).2, other);
+    r.press_merge(job);
+    assert_eq!(r.stopped(job).0, "merge");
+    r.site.reset_remote(&b, &agreed);
+    // 這一版的檢查紅一次：退回、AI 重做，之後的新版要你重按。
+    r.site.hub_set(|st| {
+        st.faults
+            .ci
+            .insert(agreed.clone(), foreman::github::fake::Ci::Red);
+    });
+    let reply = r.press(job, "B21", serde_json::Value::Null);
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0, "檢查沒過的那一版不能合");
+    assert_ne!(r.pr(job).2, agreed);
+}

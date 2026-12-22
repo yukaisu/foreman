@@ -345,23 +345,6 @@ pub(crate) fn is_ancestor(control: &Path, a: &str, b: &str) -> Result<bool, Stri
     }
 }
 
-/// 抓主分支最新的那一個提交進控制程式那份（`refs/remotes/origin/<主分支>`）。連不上回外面回錯。
-pub(crate) fn fetch_main(control: &Path, main: &str) -> Result<(), Step> {
-    let out = Git::remote(control)
-        .args(["fetch", "-q", "--no-tags", "origin"])
-        .arg(format!("+refs/heads/{main}:refs/remotes/origin/{main}"))
-        .output()
-        .map_err(Step::Flaky)?;
-    if out.code != 0 {
-        return Err(Step::Flaky(format!(
-            "git fetch 主分支失敗（結束碼 {}）：{}",
-            out.code,
-            out.stderr.trim()
-        )));
-    }
-    Ok(())
-}
-
 /// 遠端上同名分支抓進控制程式那份（`refs/foreman/pr-head`），回它現在那一顆；不在回 `None`。連不上回外面回錯。
 pub(crate) fn fetch_branch(control: &Path, b: &str) -> Result<Option<String>, Step> {
     let out = Git::remote(control)

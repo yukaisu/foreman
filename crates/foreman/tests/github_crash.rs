@@ -385,7 +385,7 @@ fn crash_around_handing_a_conflict_to_the_ai_reports_the_same_conflict() {
         )
         .unwrap();
         assert!(
-            matches!(&again, ProgramOutcome::Conflict { reason } if reason.contains("src/lib.rs")),
+            matches!(&again, ProgramOutcome::Conflict { reason, .. } if reason.contains("src/lib.rs")),
             "第 {k} 個砍掉重來：{again:?}"
         );
         let text = std::fs::read_to_string(s.ai(1).join("src/lib.rs")).unwrap();

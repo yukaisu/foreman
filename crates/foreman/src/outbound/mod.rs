@@ -155,15 +155,39 @@ fn scan_keys(spec: &OutboundSpec, pieces: &[Piece]) -> Result<Vec<(usize, String
     }
 }
 
-/// 別人推的提交裡一筆像金鑰的：哪個提交、在哪、哪一種。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 像金鑰的那一行在提交的哪裡。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyAt {
+    /// 提交說明，或檔名本身。
+    Commit,
+    /// 檔案內容：`Finding::where_` 是「檔名 第 N 行」。
+    File,
+}
+
+/// 別人推的提交裡一筆像金鑰的：哪個提交、在哪、哪一種。查到的那一行只留在這裡比對（`shares`），不給別人讀、不印。
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyHit {
     pub commit: String,
+    pub at: KeyAt,
     pub finding: Finding,
+    line: Vec<u8>,
+}
+
+/// 共用幾個連續的字就當成可能是同一串值。6：短的明碼密碼也常有這麼長；再短，`config` 這種普通字以外的巧合會變多，
+/// 標題與檔名就常常不寫。寧可少寫，按標題找不到提交還有短號。
+const SHARED: usize = 6;
+
+impl KeyHit {
+    /// `text`（標題、檔名）跟查到的那一行有沒有共用 `SHARED` 個以上連續的英數字或符號（空白、中文不算）。
+    pub fn shares(&self, text: &str) -> bool {
+        text.as_bytes()
+            .windows(SHARED)
+            .any(|w| w.iter().all(u8::is_ascii_graphic) && find(&self.line, w).is_some())
+    }
 }
 
 /// `keys_in` 的結果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Keys {
     Clean,
     Hit(Vec<KeyHit>),
@@ -189,7 +213,16 @@ pub fn keys_in(spec: Option<&OutboundSpec>, control: &Path, commits: &[String]) 
     for c in commits {
         match diff::pieces_of(control, c) {
             Ok(got) => {
-                from.resize(from.len() + got.len(), c);
+                from.extend(got.iter().map(|p| {
+                    // `pieces_of` 只有這兩種的「在哪」用「提交 <短號> 」開頭；檔案內容那種是檔名開頭。
+                    let own = format!("提交 {} ", &c[..c.len().min(7)]);
+                    let at = if p.where_.starts_with(&own) {
+                        KeyAt::Commit
+                    } else {
+                        KeyAt::File
+                    };
+                    (c, at)
+                }));
                 pieces.extend(got);
             }
             Err(why) => return Keys::Error(why),
@@ -203,7 +236,9 @@ pub fn keys_in(spec: Option<&OutboundSpec>, control: &Path, commits: &[String]) 
         Ok(hits) => {
             for (i, kind) in hits {
                 let hit = KeyHit {
-                    commit: from[i].clone(),
+                    commit: from[i].0.clone(),
+                    at: from[i].1,
+                    line: pieces[i].text.clone(),
                     finding: Finding {
                         where_: pieces[i].where_.clone(),
                         kind,

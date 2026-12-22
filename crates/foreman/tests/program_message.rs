@@ -207,6 +207,7 @@ fn finishes_have_fixed_text_and_read_back() {
         (
             ProgramOutcome::Conflict {
                 reason: "跟主分支衝突的檔：a.rs".to_string(),
+                pr: None,
             },
             None,
             None,

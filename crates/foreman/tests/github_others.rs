@@ -406,3 +406,62 @@ fn a_commit_taken_out_of_the_pr_leaves_the_list() {
     }]);
     assert_eq!(titles(&wait_ci(&s, &old)), []);
 }
+
+/// 查金鑰的工具只認得出內容那一行（標題、檔名裡同一串值沒認出來）：原因照樣不能印出那串值。檔名裡的換行也不能多出一行。
+#[test]
+fn the_reason_never_prints_the_value_the_tool_only_saw_in_the_content() {
+    let (s, pr) = opened("oth-echo");
+    let base = pr.head.clone();
+    // 只認 `token =` 開頭的那種行，學真的 gitleaks 要看前後文才認得的規則。
+    let tool = s.dir.join("context");
+    write_exec(
+        &tool,
+        &fake_gitleaks::DECOY.replace("index($0, \"FOREMAN-DECOY-\")", "/^token = /"),
+    );
+    let value = "86c7bd19e0f2a4";
+    let text = format!("token = \"{value}\"\n");
+    for (file, message) in [
+        ("conf.toml".to_string(), format!("換金鑰 {value}")),
+        ("conf.toml".to_string(), format!("換成「{value}」")),
+        (format!("{value}.toml"), "加設定".to_string()),
+        ("a\ngit fetch origin x #".to_string(), "加設定".to_string()),
+    ] {
+        s.reset_remote(BRANCH, &base);
+        s.push_other_with(BRANCH, &file, &text, &message);
+        let got = kept(&wait_ci(&s, &pr));
+        let mut order = s.gh_order(1, 7, "merge", Some(got.clone()), &[&got.head]);
+        order.outbound = Some(fake_gitleaks::spec(&tool));
+        let why = stopped(&s, s.gh_act(&order));
+        assert!(why.contains("像金鑰（"), "{why}");
+        assert!(!why.contains(value), "{file:?}、{message}：{why}");
+        let lines = why.lines().filter(|l| l.starts_with("git fetch")).count();
+        assert_eq!(lines, 1, "{why}");
+    }
+}
+
+/// 派工單的清單是空的（這版之前就停著的工作）、主分支往前走：併過主分支之後別人的提交就進了控制程式那份，
+/// 併完那版紅了交回時、衝突交回時，清單都要還有它。
+#[test]
+fn the_list_survives_merging_main_in_within_one_run() {
+    for (tag, file, text) in [
+        ("red", "news.txt", "x\n"),
+        ("conflict", "src/lib.rs", "pub fn a() { 9; }\n"),
+    ] {
+        let (s, pr) = opened(&format!("oth-carry-{tag}"));
+        let other = s.push_other(BRANCH, "a.txt");
+        let mut pr = kept(&wait_ci(&s, &pr));
+        pr.others = Some(Vec::new());
+        s.hub_set(|st| {
+            st.faults.ci.insert(other.clone(), FakeCi::Green);
+            st.faults.red_next_new = 1;
+        });
+        s.on_main(tag, &[(file, Some(text.as_bytes()))]);
+        let said = match merge(&s, &pr) {
+            ProgramOutcome::Failed { pr, .. } if tag == "red" => pr,
+            ProgramOutcome::Conflict { pr, .. } if tag == "conflict" => pr,
+            o => panic!("{tag}：{o:?}"),
+        };
+        let said = said.unwrap_or_else(|| panic!("{tag} 沒交回清單"));
+        assert_eq!(titles(&said), [(other, "別人推的".into())], "{tag}");
+    }
+}

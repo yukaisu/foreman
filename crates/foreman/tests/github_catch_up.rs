@@ -269,7 +269,7 @@ fn a_text_conflict_puts_markers_in_the_ai_copy_and_reports_a_conflict() {
     let pr = opened_pr(&s);
     let m = s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
-    let ProgramOutcome::Conflict { reason } = &o else {
+    let ProgramOutcome::Conflict { reason, .. } = &o else {
         panic!("該回報衝突：{o:?}");
     };
     assert!(

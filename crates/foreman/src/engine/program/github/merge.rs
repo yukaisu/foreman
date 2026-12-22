@@ -16,7 +16,8 @@
 //!    每次重試都停（`tests/github_others.rs` 主分支先往前走那列守）。
 //! 6. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
 //!    但 M 已經是祖先 → 等一輪（GitHub 還在算），衝突只看本機算的。
-//! 7. `at` 是自己併出來的（你沒親眼看過那一版），或 PR 裡有別人推的提交 → 看 CI：綠才往下；在跑就等；
+//! 7. `at` 是自己併出來的（你沒親眼看過那一版）、PR 裡有別人推的提交、或不是資料檔記的那一版（等檢查那格沒判過它，
+//!    例如把別人的提交拿掉、退回到你先前同意過的那一版）→ 看 CI：綠才往下；在跑就等；
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
 //!    全部跳過、從這次執行第一次看到 `at` 起一段時間（同等 CI 那格）沒有檢查 → 停下。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
@@ -39,13 +40,14 @@
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use super::super::workspace::open::fetch_main;
 use super::push::remote_head;
 use super::wait_ci::{Ci, judge};
 use super::{
-    CHECKING, Ctx, MERGED, NOT_PRESSED, Step, broken, fetch_branch, fetch_main, gh_json, gh_ok,
-    have, is_ancestor, merged_elsewhere, need, others, passed, retrying, short,
+    CHECKING, Ctx, MERGED, NOT_PRESSED, Step, broken, fetch_branch, gh_json, gh_ok, have,
+    is_ancestor, merged_elsewhere, need, others, passed, retrying, short,
 };
-use crate::outbound::{self, KeyHit, Keys, Sent};
+use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::git::{Git, clear_locks};
@@ -97,8 +99,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let mut clean: Vec<String> = Vec::new();
     retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
-        if let Err(step) = fetch_main(control, &main) {
-            return Ok(step);
+        if let Err(e) = fetch_main(control, &main) {
+            return Ok(Step::Flaky(e));
         }
         let v = match gh_json(ctx.gh.call(
             &[
@@ -204,14 +206,30 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         if !is_ancestor(control, &tip, &at)? {
             // 主分支往前走了：從 PR 現在那一版（你同意的）把它併進來。沒衝突就推上去、回到開頭重查；
             // 文字衝突把帶記號的內容放進 AI 那份、交回「衝突」（步驟表 on_conflict）；別種衝突停下。
-            return catch_up(&ctx, &at, &tip, mark);
+            let step = catch_up(&ctx, &at, &tip, mark)?;
+            // 衝突：AI 解完，別人的提交就進了控制程式那份，現在不交回清單之後就算不出來。
+            if let Step::Done(o) = &step
+                && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
+                && pr.others.as_ref() != Some(&known)
+            {
+                return Ok(Step::done(ProgramOutcome::Conflict {
+                    reason: reason.clone(),
+                    pr: Some(PrSaid {
+                        others: Some(known.clone()),
+                        updated_at: None,
+                        ..pr.clone()
+                    }),
+                }));
+            }
+            return Ok(step);
         }
         if github_conflict {
             // 本機算主分支已經併進來了，GitHub 還說衝突：它還沒算完新的那一版，下一輪再看。
             return Ok(Step::Wait);
         }
-        if ours || !known.is_empty() {
-            // 程式自己併主分支做出的那一版、或裡面有別人推的提交：合併前在這裡再看一次 CI，綠了才往下。
+        if ours || !known.is_empty() || at != pr.head {
+            // 程式自己併主分支做出的那一版、裡面有別人推的提交、或不是等檢查那格判過綠的那一版（你先前同意過 H，
+            // 之後別人推的又從 PR 拿掉、退回到 H）：合併前在這裡再看一次 CI，綠了才往下。
             let which = if ours {
                 "把主分支併進來的那一版"
             } else {
@@ -319,7 +337,7 @@ fn outside<'a>(control: &Path, known: &'a [OtherCommit]) -> Result<Vec<&'a Other
 }
 
 /// 別人推的提交裡查到金鑰時停下的原因：在哪個提交的哪裡、怎麼拿掉、查錯了怎麼辦。不寫那串值：
-/// 有任何一筆在提交說明裡就不寫標題（標題是說明的第一段）；檔名像金鑰的那個提交，內容那幾筆不寫檔名。
+/// 標題、檔名跟查到的那幾行有共用的字就不寫（同一串值常常也寫在標題或檔名，gitleaks 在那裡不一定認得出來）。
 fn say_keys(
     control: &Path,
     number: i64,
@@ -327,9 +345,7 @@ fn say_keys(
     known: &[OtherCommit],
     hits: &[KeyHit],
 ) -> Result<String, String> {
-    // `diff::pieces_of` 標的：AI 改不掉的只有提交說明；改得掉、又用「提交」開頭的是檔名那筆。
-    let in_message = hits.iter().any(|h| !h.finding.fixable);
-    let named = |h: &KeyHit| h.finding.fixable && h.finding.where_.starts_with("提交 ");
+    let leaks = |text: &str| hits.iter().any(|h| h.shares(text));
     let mut lines = vec![format!(
         "PR #{number} 沒有合併：不是控制程式推的提交裡查到金鑰。"
     )];
@@ -337,18 +353,18 @@ fn say_keys(
         let c = short(&h.commit);
         let title = known
             .iter()
-            .find(|k| k.sha == h.commit && !in_message)
+            .find(|k| k.sha == h.commit && !leaks(&k.title))
             .map(|k| format!("「{}」", k.title))
             .unwrap_or_default();
-        let place = if !h.finding.fixable || named(h) {
-            // 這兩種的「在哪」自己就帶「提交 <短號>」。
-            h.finding.where_.clone()
-        } else if hits.iter().any(|o| o.commit == h.commit && named(o)) {
-            format!("提交 {c}{title} 的檔案內容")
-        } else {
-            let gap = if title.is_empty() { " " } else { "" };
-            format!("提交 {c}{title}{gap}的 {}", h.finding.where_)
+        let gap = if title.is_empty() { " " } else { "" };
+        let place = match h.at {
+            // 說明與檔名那兩種的「在哪」自己就帶「提交 <短號>」。
+            KeyAt::Commit if !leaks(&h.finding.where_) => h.finding.where_.clone(),
+            _ if leaks(&h.finding.where_) => format!("提交 {c}{title}{gap}的檔案內容"),
+            _ => format!("提交 {c}{title}{gap}的 {}", h.finding.where_),
         };
+        // 檔名是別人取的：換行這類控制字元換成空白，不然會多出一行、看起來像要你照貼的指令。
+        let place = place.replace(|c: char| c.is_control(), " ");
         lines.push(format!("{place}{}。", h.finding.kind));
     }
     if hits.len() > MAX_LISTED {
@@ -602,5 +618,6 @@ fn conflict(
             MARKERS[0].trim_end(),
             short(m)
         ),
+        pr: None,
     }))
 }

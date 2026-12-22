@@ -9,7 +9,8 @@
 //!
 //! 別人在 GitHub 按〔Update branch〕做出的合併提交算一個，它帶進來的主分支提交不算（所以本機的主分支要先抓新的）。
 
-use super::{Step, fetch_main, have, is_ancestor};
+use super::super::workspace::open::fetch_main;
+use super::{Step, have, is_ancestor};
 use crate::outbound::diff;
 use crate::store::OtherCommit;
 use crate::workspace::git::Git;
@@ -55,7 +56,7 @@ pub(crate) fn fetch_then_list(
     before: &[OtherCommit],
 ) -> Result<Vec<OtherCommit>, Step> {
     if !in_ours(control, at).map_err(Step::Flaky)? {
-        fetch_main(control, main)?;
+        fetch_main(control, main).map_err(Step::Flaky)?;
     }
     list(control, main, at, before).map_err(Step::Flaky)
 }
