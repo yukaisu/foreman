@@ -256,6 +256,7 @@ fn said_rules() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let passed = || Outcome::Passed { children: None };
@@ -355,6 +356,7 @@ fn criteria_rules() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let passed = || Outcome::Passed { children: None };
@@ -517,6 +519,7 @@ fn judge_asked_cases() {
         }),
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let good = finish(Outcome::Asking, vec![question(&["csv", "json"], "csv")]);
@@ -1603,6 +1606,7 @@ fn judge_say_cases() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let ok = base(Outcome::Passed { children: None });

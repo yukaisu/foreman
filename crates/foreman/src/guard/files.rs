@@ -101,7 +101,7 @@ pub fn real(path: &Path) -> Result<PathBuf, String> {
 
 /// 位置的字面與真的位置。真的位置算不出來就只用字面，不回錯：我們開不進去的地方 AI 也開不進去，
 /// 回錯會讓一個壞掉的 PATH 項目擋住所有讀寫檔。
-fn roots(ctx: &Context, place: &Place) -> Vec<PathBuf> {
+pub(super) fn roots(ctx: &Context, place: &Place) -> Vec<PathBuf> {
     let plain = ctx.place_path(place);
     let mut all = vec![plain.clone()];
     if let Ok(r) = real(&plain)
