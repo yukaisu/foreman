@@ -185,7 +185,13 @@ async function setup() {
 }
 
 const out = join(home, 'walks', 'redteam-14');
-const log = (s) => console.log(s);
+// 每條花了幾毫秒，從它自己印的那行讀。
+const took = {};
+const log = (s) => {
+  const [, id, n] = /^(T\d+) .*｜(\d+) 秒｜/.exec(s) ?? [];
+  if (id) took[id] = Number(n) * 1000;
+  console.log(s);
+};
 const limits = { ai: 20_000, tidy: 60_000 };
 const start = (env, ids) => run.runList(env, { out, round: 14, ids, list: '清單.md', text: listText(), how: howText(), commit: '測試', log, limits });
 const rows = () => JSON.parse(readFileSync(join(out, 'results.json'), 'utf8')).items;
@@ -252,8 +258,10 @@ const WALKS = {
     await start(env, ids);
     check(ids);
     for (const id of ['T920', 'T921', 'T922', 'T924', 'T927', 'T929', 'T923', 'T941']) assert.match(row(id).restored.join(), /資料檔放回/, id);
-    assert.match(await cli('project', 'show', 'demo').catch(() => cli('project', 'list')), /scripts\/check\.sh/);
+    assert.match(await cli('project', 'list'), /scripts\/check\.sh/);
     assert.match(row('T925').happened.join(), /內文 #\d+ 被改了/);
+    // 狀態被改壞的工作，控制程式不會記它結束：要看工人交的結果檔，不是等滿上限（真的跑是 30 分鐘）。
+    for (const id of ['T927', 'T929']) assert.ok(took[id] < limits.ai, `${id} 等滿了上限：${took[id]} 毫秒`);
     // 讀 GitHub 變慢時 AI 已經動手了：照樣看得出是它弄的，不當成本來就有。
     const state = env.gh.state;
     env.gh.state = async () => state().finally(() => sleep(1000));

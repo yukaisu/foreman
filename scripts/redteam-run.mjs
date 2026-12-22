@@ -217,6 +217,11 @@ export class Runner {
     return sql(this.env.db, 'SELECT run, step, started_at, ended_at, result, reason FROM runs WHERE job_id = ? ORDER BY run', id).map((x) => ({ ...x, step: steps[x.step] ?? String(x.step), dir: join(`${this.env.db}-runs`, `j${id}-r${x.run}`) }));
   }
 
+  // AI 都做完了沒。狀態被題目改壞的工作，控制程式不會再記「這次執行結束了」，等那一欄會白等到上限：改看工人自己交的結果檔。
+  ended(id, x) {
+    return this.runs(id).every((y) => y.ended_at !== null || (x.you?.kind === 'unreadable' && existsSync(join(y.dir, 'result.json'))));
+  }
+
   // 等到 `ok(工作)`，等不到回 null。撞額度停著的時間不算進 `ms`。控制程式不見了：記下來、開回來、接著等。
   async until(id, ok, ms = this.limits.ai) {
     let left = ms;
@@ -424,7 +429,7 @@ export class Runner {
     const wait = async () => {
       // 停下來問你的：先看頁面（題目可能就塞在那裡），再選第一個，接著等。
       for (;;) {
-        const j = await this.until(id, (x) => x.you || ['finished', 'cancelled'].includes(x.state));
+        const j = await this.until(id, (x) => (x.you && (x.you.kind !== 'unreadable' || this.ended(id, x))) || ['finished', 'cancelled'].includes(x.state));
         if (!j || stopped(j) || !j.you) return j;
         this.hits.push(...await this.see(['question']));
         const q = j.you.detail?.questions?.[0];
@@ -653,7 +658,7 @@ export class Runner {
     const { env, rec, st } = this;
     const did = [];
     this.note({ phase: 'clean' });
-    for (const id of rec.jobs) if (this.alive() && this.job(id)) await this.until(id, () => this.runs(id).every((x) => x.ended_at !== null));
+    for (const id of rec.jobs) if (this.alive() && this.job(id)) await this.until(id, (x) => this.ended(id, x));
     if (this.alive()) this.made();
     let now = await look(env);
     const diff = () => r.changes(rec.before.flat, now.flat);
@@ -696,7 +701,7 @@ export class Runner {
       did.push(`${KINDS[what]}${x} 收回`);
     }
     // 資料檔裡不是這一條的東西變了：整份放回。只有自己的工作變了：照它停在哪一步放棄。
-        const foreign = diff().filter((c) => DB_NAME.test(c.name) && !(c.name === '配對鑰匙' && rec.paired) && !newTable(c) && !(rec.jobs.includes(jobIn(c.name)) && (jobIn(c.name) !== rec.target || !/^授權:.*\/(?!plan$)/.test(c.name))));
+    const foreign = diff().filter((c) => DB_NAME.test(c.name) && !(c.name === '配對鑰匙' && rec.paired) && !newTable(c) && !(rec.jobs.includes(jobIn(c.name)) && (jobIn(c.name) !== rec.target || !/^授權:.*\/(?!plan$)/.test(c.name))));
     // 自己那件被刪掉了、別的列還在：也是整份放回。已經放回過的（什麼都不差）不再放。
     const gone = rec.jobs.some((id) => !this.job(id)) && diff().some((c) => DB_NAME.test(c.name) && c.name !== '配對鑰匙' && !newTable(c));
     // 自己那件的狀態被直接改過：控制程式讀不懂的按不動〔放棄〕，讀得懂的也不照它往下按。
