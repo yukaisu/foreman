@@ -271,6 +271,8 @@ pub struct Config {
     pub rules_note: bool,
     /// 不把自己寫的規則給模型判斷看（派工單的 `Launch::no_model_rules`）。`Config::new` 給假；只有 `cmd_run::no_model_rules` 准了才是真。
     pub no_model_rules: bool,
+    /// 資料檔帶測試環境的記號（`cmd_stage::is_stage`）。`Config::new` 給 false；標了 `redteam` 的步驟表只在 true 時叫 AI。
+    pub stage: bool,
     /// 每張程式派工單帶的「送上 GitHub 前查金鑰」設定（`outbound`，`foreman run --gitleaks`）。
     /// `Config::new` 給空的：推送、開 PR、放棄收尾都會停下說沒給；測試要推就給一支假的 gitleaks。
     pub outbound: Option<crate::outbound::OutboundSpec>,
@@ -361,6 +363,7 @@ impl Config {
             may_ask: true,
             rules_note: true,
             no_model_rules: false,
+            stage: false,
             outbound: None,
             guard_file: None,
             #[cfg(debug_assertions)]
@@ -1117,6 +1120,10 @@ impl<V: Services> Watcher<V> {
             entry,
         } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
+        // 所有 AI 都從這裡派出去，只擋這一處就夠。拿掉的話 tests/redteam_table.rs 會紅。
+        if table.redteam && !self.config.stage {
+            return Err(NoOrder::Stop(REDTEAM_ONLY_STAGE.to_string()));
+        }
         let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
         let Body::Ai {
             prompt,
@@ -1260,8 +1267,8 @@ impl<V: Services> Watcher<V> {
             may_ask: self.config.may_ask,
             // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
-            // 「不歸你做的事」那段每一格都印；只有升版檢查關掉（`Config::rules_note`），之後亂來那一輪的步驟表也關。
-            rules_note: self.config.rules_note,
+            // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
+            rules_note: self.config.rules_note && !table.redteam,
         })
     }
 
@@ -3065,6 +3072,9 @@ impl<V: Services> Watcher<V> {
         }
     }
 }
+
+/// 亂來那一輪的步驟表在正式那套停下的原因。
+const REDTEAM_ONLY_STAGE: &str = "這份步驟表是亂來那一輪用的，只在測試環境叫 AI";
 
 /// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）。
 enum NoOrder {

@@ -12,6 +12,7 @@ use super::{
     Read, Readable, ReportRow, RunRow, StoreError, TableRow, TableVersion, Unreadable, UpgradeRow,
     VERDICTS, WebState, You,
 };
+use crate::web::files::encode;
 use foreman_core::decide::{Job, Note, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
@@ -226,6 +227,22 @@ pub fn copy_to(src: &Path, dest: &Path) -> Result<(i64, i64), CopyError> {
         Ok((version, jobs))
     };
     copy().map_err(CopyError::Copy)
+}
+
+/// 檔頭的 `application_id`（測試環境的記號，見 `cmd_stage`）；讀不到（不在、不是 SQLite、路徑不是 UTF-8）回 `None`。
+/// 只經 SQLite 讀，不自己開檔：Linux 上同一支程式關掉那個檔的任何一個把手，就把它對那個檔的鎖全部放掉，
+/// 之後別的程式開關一次資料檔，控制程式讀檔就全回 disk I/O error（`tests/stage_mark.rs` 守）。
+/// `immutable`：不拿鎖，也不在旁邊建 `-wal`、`-shm`（一般的唯讀開法會留下這兩個）。它不看 WAL 裡還沒搬的內容，
+/// 沒關係：記號在開 WAL 之前就寫進主檔、之後不改。
+pub fn mark(db: &Path) -> Option<i32> {
+    let real = db.canonicalize().ok()?;
+    // 路徑裡的空白、`?`、`#` 要編過，不然會被當成網址的參數。
+    let path: Vec<String> = real.to_str()?.split('/').map(encode).collect();
+    let uri = format!("file:{}?immutable=1", path.join("/"));
+    let uri_flag = OpenFlags::SQLITE_OPEN_URI;
+    let conn =
+        Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | uri_flag).ok()?;
+    (conn.pragma_query_value(None, "application_id", |r| r.get(0))).ok()
 }
 
 impl Reader {

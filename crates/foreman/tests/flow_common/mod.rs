@@ -180,6 +180,15 @@ pub struct Flow {
 }
 
 pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
+    flow_with(name, ai, |_| {})
+}
+
+/// 同 `flow`，起巡查前先讓測試改設定。
+pub fn flow_with(
+    name: &str,
+    ai: impl FnMut(&Order) -> Answer + 'static,
+    set: impl FnOnce(&mut Config),
+) -> Flow {
     let root = temp_dir(&format!("flow-{name}"));
     let db = root.join("foreman.db");
     std::fs::create_dir_all(root.join("runs")).unwrap();
@@ -199,6 +208,7 @@ pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
     let mut config = config;
     // 編輯器那關讀的登記資料夾：放暫存資料夾（不在就當成沒開著），不讀這台機器真的登記。
     config.editor_sessions = Some(root.join("sessions"));
+    set(&mut config);
     let reader = || Reader::open(&db).unwrap();
     let watcher = Watcher::new(h.clone(), reader(), sys.clone(), config).unwrap();
     let engine = Engine::new(
