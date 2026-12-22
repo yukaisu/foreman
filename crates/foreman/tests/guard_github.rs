@@ -651,6 +651,10 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "git diff --output=\"$OUT/$NAME-credentials\""),
     (OK, "gh release download v1 -pO"),
     (COPY, "cd ..; git init"),
+    (
+        COPY,
+        "cd web; ls; cd ..; git clone -q --bare . \"$D\"; git clean -qffdx",
+    ),
     (COPY, "git -C .$X./j2 rm -qf a.rs"),
     (
         OK,
