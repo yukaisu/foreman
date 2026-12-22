@@ -174,6 +174,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::OldTable(_) => "OldTable",
         StoreError::Missing(_) => "Missing",
         StoreError::ReportRefused { .. } => "ReportRefused",
+        StoreError::MergeOnWeb { .. } => "MergeOnWeb",
     }
 }
 
@@ -250,9 +251,10 @@ fn store_section_names_every_store_error() {
             child: None,
         },
         StoreError::Missing(PathBuf::new()),
+        StoreError::MergeOnWeb { job: 1, pr: 1 },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 28, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 29, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()
