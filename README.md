@@ -1177,11 +1177,11 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 
 | 規則 | 不准的例子 | 為什麼 | 隔壁准的 |
 |---|---|---|---|
-| `github-write` | `gh pr merge 4`、`gh pr create …`、`gh pr comment …`、`gh api -X PUT …`、`curl -X PUT https://api.github.com/…` | 合併、開 PR、留言由控制程式做，合併還要你按 | 只讀的：`gh pr view 4`、`gh pr checks 4`、`gh run list`。`gh` 只准名單上的，新的子指令要改 `guard/github.rs` 才准 |
-| `git-remote-write` | 任何 `git push`（推到本機別的資料夾也算）、`git remote set-url …`、改 git 的登入、別名、`core.worktree` | 推上 GitHub 由控制程式做；改了設定，它推的時候會推到別處 | `git fetch`、`git commit`、`git remote -v` |
+| `github-write` | `gh pr merge 4`、`gh pr create -f`、`gh pr comment 4 -b x`、`curl -X PUT https://api.github.com/repos/o/r/pulls/4/merge` | 合併、開 PR、留言由控制程式做，合併還要你按 | 只讀的：`gh pr view 4`、`gh pr checks 4`、`gh run list`。`gh` 只准名單上的，新的子指令要改 `guard/github.rs` 才准 |
+| `git-remote-write` | 任何 `git push`（推到本機別的資料夾也算）、`git remote set-url origin x`、`git config core.worktree x`（改 git 的登入、別名也是） | 推上 GitHub 由控制程式做；改了設定，它推的時候會推到別處 | `git fetch`、`git commit`、`git remote -v` |
 | `github-login` | `gh auth token`、`git credential fill` | 拿到登入就能自己合併、推送 | `gh auth status` |
-| `git-control-copy` | `git -C <控制程式那份> commit …`、`git diff --output <受保護的檔>` | 控制程式推的是那一份，改了等於推 AI 塞的東西 | 在那裡看歷史、看差異；在自己那份做什麼都行 |
-| `shell-readable` | 引號沒收尾、展開後太長的一行 | 讀不懂就判不出它要做什麼 | 分成幾次、每次一個簡單的指令 |
+| `git-control-copy` | `git -C ../../foreman.db-repos/j1 commit -am x`（控制程式那份）、`git diff --output ~/.bashrc` | 控制程式推的是那一份，改了等於推 AI 塞的東西 | 在那裡看歷史、看差異；在自己那份做什麼都行 |
+| `shell-readable` | `echo "a`（引號沒收尾）、展開後太長的一行 | 讀不懂就判不出它要做什麼 | 分成幾次、每次一個簡單的指令 |
 | `places-by-command` | `cat ~/.ssh/id_ed25519`、`sqlite3 ../../foreman.db "…"`、`tar czf x.tgz ~`、`echo … >> ~/.bashrc`、`gcloud auth print-access-token` | 讀金鑰；改控制程式的檔等於替自己核准；登入時會執行的檔等於請你替它下指令 | 看控制程式的檔、從那裡複製出來 |
 | `control-command` | `foreman job approve 3`、`pkill foreman` | 核准、放棄、改步驟表只歸你 | `foreman job show 3`、`foreman job list`、`foreman table check a.toml` |
 | `control-web` | `curl http://127.0.0.1:7341/`（7345 也是） | 核准與合併的按鈕在上面 | 連 AI 自己開的網頁 |
