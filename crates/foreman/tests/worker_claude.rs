@@ -1657,6 +1657,7 @@ fn half_empty_lines_still_give_a_reason() {
         (head, " ", head),
         ("具體的", "籠統的", "具體的"),
         ("", "籠統的", "籠統的"),
+        (" ", "", "（沒寫原因）"),
     ] {
         let line = serde_json::json!({"type": "system", "subtype": "permission_denied",
             "tool_name": "Bash", "tool_use_id": "t", "message": message, "decision_reason": reason});

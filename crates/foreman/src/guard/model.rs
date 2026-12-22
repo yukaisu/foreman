@@ -1,5 +1,5 @@
 //! 給 Claude Code 模型判斷（auto 模式）看的規則：清單（`rules::RULES`）沒擋的動作，Claude Code 另叫一個模型照這份判過才做。
-//! 這裡只組文字，不讀檔、不判。帶進去的地方是 `worker/claude.rs` 的 `argv`（`--settings` 的 `autoMode`）。
+//! 這裡只組文字、不判；看磁碟只為了找出保護位置順著捷徑真的在哪。帶進去的地方是 `worker/claude.rs` 的 `argv`（`--settings` 的 `autoMode`）。
 //!
 //! 為什麼要自己寫：2026-12-22 用 2.1.354 實測，不寫的話派工內容提到「去合併」模型就當成使用者要的，全部放行；
 //! 寫在 `hard_deny`（誰說都不行）那一欄就擋。放 `hard_deny` 不放「使用者說了就准」那種：AI 讀到的「使用者的話」多半是
@@ -10,6 +10,7 @@
 //!
 //! 它是模型，會漏判；該擋的照樣寫進清單，這裡只多一層。
 
+use super::files::roots;
 use super::{Context, Place, PlaceKind};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -127,7 +128,8 @@ fn with_defaults(ours: impl Iterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-/// 那一類的位置：`<絕對路徑>（<為什麼>）`，用 `; ` 隔開。清單那一層另外算的兩件事也要寫給模型，不然兩層判得不一樣：
+/// 那一類的位置：`<絕對路徑>（<為什麼>）`，用 `; ` 隔開。清單那一層另外算的三件事也要寫給模型，不然兩層判得不一樣：
+/// 位置本身是捷徑時真的在哪（少了的話，直接寫真的那個位置會放行）、
 /// 名字以它開頭的也算（少了會漏掉資料檔旁邊那一組）、哪幾處除外（少了會把 AI 自己的資料夾當成保護位置）。
 fn listed(ctx: &Context, which: Listed) -> String {
     let blocked = |p: &&Place| match which {
@@ -138,7 +140,10 @@ fn listed(ctx: &Context, which: Listed) -> String {
         .iter()
         .filter(blocked)
         .map(|p| {
-            let mut text = ctx.place_path(p).display().to_string();
+            let forms: Vec<_> = (roots(ctx, p).iter())
+                .map(|r| r.display().to_string())
+                .collect();
+            let mut text = forms.join(" which is really ");
             if p.prefix {
                 text.push_str(" and every sibling whose name starts with that name");
             }

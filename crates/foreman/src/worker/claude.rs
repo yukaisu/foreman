@@ -410,6 +410,9 @@ fn denied_now(value: &Value) -> Line {
         // 模型擋的 `message` 後面跟著一大段給 AI 的指示，原因看 `decision_reason`；其他的 `message` 比較具體。缺一個就用另一個。
         why: match (model, text("decision_reason")) {
             (true, reason) if !reason.trim().is_empty() => reason,
+            (_, reason) if message.trim().is_empty() && reason.trim().is_empty() => {
+                "（沒寫原因）".to_string()
+            }
             (false, reason) if message.trim().is_empty() => reason,
             _ => message,
         },

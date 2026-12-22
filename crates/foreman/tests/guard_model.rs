@@ -3,6 +3,8 @@
 //! 保護不到：模型照不照規則判（tests/claude_real.rs 守，要有人在本機跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod scratch;
+
 use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::model::{RULES, sample, sample_context, settings, without_rules};
 use foreman::guard::{Context, Place};
@@ -121,6 +123,25 @@ fn the_real_list_says_siblings_and_exceptions() {
         ),
         "{read}"
     );
+}
+
+/// 保護位置本身是捷徑（設定檔放別處、原處留捷徑）：真的在哪也寫給模型，跟清單那一層一樣。
+#[test]
+fn a_linked_place_names_where_it_really_is() {
+    let home = scratch::make("foreman-worker", "guard-model-link");
+    let home = home.canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("dotfiles/git")).unwrap();
+    std::os::unix::fs::symlink("dotfiles/git", home.join("linked")).unwrap();
+    let ctx = Context {
+        home: home.clone(),
+        places: vec![place("linked", false, true, "設定")],
+    };
+    let list = settings(&ctx)["autoMode"]["hard_deny"].to_string();
+    let want = format!(
+        "{0}/linked which is really {0}/dotfiles/git（設定）",
+        home.display()
+    );
+    assert!(list.contains(&want), "{list}");
 }
 
 /// 某一類一處都沒有：那條不放（放了會變成一條沒有對象的規則）。
