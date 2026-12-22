@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -256,8 +256,29 @@ function summaryBody(job, data, ctx) {
   }
   // 跳過變多、有不穩、有沒過的那行黃字：停在合併時接在「檢查」那格裡（上面），其他時候放在摘要最後。
   if (kind !== 'merge') rows.push(kv('檢查', withNote(null, data?.tests)));
+  rows.push(...deniedBlock(job, data?.denied, ctx));
   const shown = rows.filter(Boolean);
   return shown.length ? shown : hint(s ? '這件沒有別的可以看。' : '');
+}
+
+// ---- AI 被擋下的動作（面板資料的 denied）----
+
+// 摘要最後一行「被擋 N 次」，按了攤開最近幾次；一次都沒有不畫。字是 AI 寫的，一律用 h() 放成純文字。
+function deniedBlock(job, d, ctx) {
+  if (!d || !(d.total > 0)) return [];
+  const k = `denied:${job.id}`;
+  const open = ctx.isOpen(k);
+  const line = kv('被擋', h('div', { class: 'r' }, h('b', {}, `${d.total} 次`),
+    h('button', { class: 'btn ghost sm', type: 'button', 'data-denied': 'toggle', 'aria-expanded': String(open), on: { click: () => ctx.toggle(k) } }, open ? '收起' : '看被擋了什麼')));
+  if (!open) return [line];
+  const list = objects(d.recent);
+  const order = d.total > list.length ? `下面是最近 ${list.length} 次，新的在上。` : list.length > 1 ? '新的在上。' : '';
+  return [line, h('div', { class: 'denied' },
+    h('p', {}, `這些動作都沒有做成。${order}`),
+    h('ul', {}, list.map((x) => h('li', {},
+      h('div', {}, h('span', { class: 'at' }, whenLabel(x.at, ctx.now, ctx.tz)), h('b', {}, deniedAct(x))),
+      x.what ? h('code', { class: 'raw' }, x.what) : null,
+      h('div', {}, x.why ? `${deniedWho(x)}：${x.why}` : deniedWho(x))))))];
 }
 
 // ---- 完成條件（面板資料的 criteria）----

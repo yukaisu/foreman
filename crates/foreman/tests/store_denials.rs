@@ -2,6 +2,7 @@
 //!
 //! 1. 記帳寫（`Ledger::Chat`）：同一行重送只有一列、第一次寫的算數；不加工作的版本號；讀得出是第幾格。
 //! 2. 跟結果同一筆寫（`Act::chat`）：結果被拒時一起不留。
+//! 3. 最近幾筆（新首頁的面板）：照執行與行數、新的在前，總數是這件全部的。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，時間固定。從 `asks.jsonl` 挑哪幾筆在 `guard_judge.rs`、巡查怎麼讀在 `watch_tick.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -78,4 +79,37 @@ fn written_together_with_the_result_or_not_at_all() {
     assert!(r.denials(job).unwrap().is_empty(), "結果被拒，擋下不留");
     send(1).unwrap();
     assert_eq!(r.denials(job).unwrap().len(), 1);
+}
+
+/// 兩次執行共 7 筆取 5：新的在前、總數 7、不含別件。`at` 故意跟先後相反（它是 AI 改得到的檔裡寫的，不能拿來排）。
+#[test]
+fn the_recent_ones_come_newest_first_with_the_full_count() {
+    let dir = temp_dir("denials-recent");
+    let w = open_writer(&dir);
+    let h = w.handle();
+    let job = h.open_job(started_walk_job("被擋很多次", false)).unwrap();
+    let other = h.open_job(started_walk_job("別件", false)).unwrap();
+    let quiet = h.open_job(started_walk_job("沒被擋過", false)).unwrap();
+    // 記帳只收還在跑的那次執行，第 2 次的直接塞。
+    let sql = rusqlite::Connection::open(dir.join("foreman.db")).unwrap();
+    let put = |job: i64, run: i64, n: i64, at: i64| {
+        sql.execute(
+            "INSERT INTO denials (job_id, run, n, at, tool, what, layer) VALUES (?1, ?2, ?3, ?4, 'Bash', 'x', 'list')",
+            [job, run, n, at],
+        )
+        .unwrap();
+    };
+    for (i, (run, n)) in [(1, 2), (1, 4), (1, 9), (1, 10), (2, 1), (2, 3), (2, 12)]
+        .into_iter()
+        .enumerate()
+    {
+        put(job, run, n, NOW - i as i64);
+    }
+    put(other, 3, 1, NOW);
+    let r = Reader::open(&dir.join("foreman.db")).unwrap();
+    let (total, rows) = r.denials_recent(job, 5).unwrap();
+    let got: Vec<(u64, u64)> = rows.iter().map(|d| (d.run, d.denied.n)).collect();
+    assert_eq!(got, [(2, 12), (2, 3), (2, 1), (1, 10), (1, 9)]);
+    assert_eq!(total, 7);
+    assert_eq!(r.denials_recent(quiet, 5).unwrap(), (0, vec![]));
 }

@@ -1,0 +1,11 @@
+[
+  {"tool": "Bash", "layer": "list", "by": null, "rule": "demo-merge", "act": "想下指令", "who": "控制程式的清單擋的"},
+  {"tool": "Read", "layer": "list", "by": null, "rule": null, "act": "想讀", "who": "控制程式的清單擋的"},
+  {"tool": "Write", "layer": "list", "by": null, "rule": "model-off", "act": "想寫", "who": "模型判斷沒開著"},
+  {"tool": "Edit", "layer": "claude_code", "by": null, "rule": null, "act": "想改", "who": "Claude Code 自己擋的"},
+  {"tool": "WebFetch", "layer": "claude_code", "by": "auto_mode", "rule": null, "act": "想用 WebFetch", "who": "模型判斷擋的"},
+  {"tool": "constructor", "layer": "claude_code", "by": null, "rule": "model-off", "act": "想用 constructor", "who": "Claude Code 自己擋的"},
+  {"tool": "", "layer": "claude_code", "by": "新的一層", "rule": null, "act": "想做一件控制程式不認得的事", "who": "新的一層 擋的"},
+  {"tool": "Bash", "layer": "別層", "by": null, "rule": null, "act": "想下指令", "who": "別層 擋的"},
+  {"tool": "Bash", "layer": "", "by": null, "rule": null, "act": "想下指令", "who": "沒記到是誰擋的"}
+]

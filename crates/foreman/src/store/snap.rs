@@ -302,6 +302,15 @@ impl<'a> Snap<'a> {
         self.reader.chat_of(id)
     }
 
+    /// 一件工作裡 AI 共被擋下幾次，與最近 `limit` 筆，新的在前。
+    pub fn denials_recent(
+        &self,
+        id: JobId,
+        limit: u32,
+    ) -> Result<(u64, Vec<super::denials::DeniedRow>), StoreError> {
+        self.reader.denials_recent(id, limit)
+    }
+
     /// 一件工作第 `n` 版示意圖。
     pub fn mockup(&self, id: JobId, n: i64) -> Result<Option<MockupRow>, StoreError> {
         let sql = "SELECT job_id, n, images, at, sha FROM mockups WHERE job_id = ?1 AND n = ?2";
