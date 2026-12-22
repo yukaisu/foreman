@@ -1204,6 +1204,32 @@ fn t20_a_seen_alert_does_not_come_back_for_the_same_run() {
     assert_eq!(b.model_alerts(), want);
 }
 
+/// 先開始、很久才回報的那件：同一種換法別件已經報過、你也看過收掉了，不再冒一次；之後真的又換一輪照樣提醒。
+/// 拿掉 `write_model` 查「看過了沒」那段，這列會紅。
+#[test]
+fn t23_a_seen_switch_is_not_reported_again_by_a_slow_run() {
+    let b = bench("runs-model-seen");
+    b.ran(sec(0), V5);
+    b.dial.set(sec(10));
+    let slow = b.open_runs_job("先開始、等很久");
+    let fast = b.ran(sec(20), V6);
+    let now = sec(25);
+    b.h().mark(MarkAct::SeenAll { now }).unwrap();
+    b.dial.set(sec(30));
+    assert!(b.ledger(slow, 1, model(V6, Some("opus"))));
+    assert_eq!(b.run(slow, 1).model.as_deref(), Some(V6), "模型照記");
+    let first = (switched(V5, V6, fast), sec(20), Some(now));
+    assert_eq!(b.model_alerts(), std::slice::from_ref(&first));
+    let back = b.ran(sec(40), V5);
+    let again = b.ran(sec(50), V6);
+    let want = [
+        first,
+        (switched(V6, V5, back), sec(40), None),
+        (switched(V5, V6, again), sec(50), None),
+    ];
+    assert_eq!(b.model_alerts(), want);
+}
+
 /// 兩個工人同時起、先起的（舊版）後回報：不倒過來報成換回舊版。拿掉 `started_at <=` 這列會紅。
 #[test]
 fn t21_an_earlier_run_reporting_late_is_not_a_switch_back() {

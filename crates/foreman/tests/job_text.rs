@@ -930,7 +930,6 @@ fn denied_lines_say_what_and_who() {
     }
 }
 
-/// 每次執行只印最早的 20 筆，其餘合成一項跟在那次最後一筆後面；不同次執行照時間排在一起。
 /// 「開始做」後面接的模型：有就印（終端機的控制字元換掉）；AI 的格子結束了還沒有、或早到沒有那一列才寫沒寫；
 /// 還在跑、程式做的格子不印。
 #[test]
@@ -957,6 +956,7 @@ fn model_tail_only_says_missing_when_an_ai_run_is_over() {
     }
 }
 
+/// 每次執行只印最早的 20 筆，其餘合成一項跟在那次最後一筆後面；不同次執行照時間排在一起。
 #[test]
 fn denied_items_are_cut_per_run_and_sorted_by_time() {
     let at = |run: u64, n: u64, at: i64| {

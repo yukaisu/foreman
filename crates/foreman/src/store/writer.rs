@@ -1539,9 +1539,10 @@ fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<Booked, Sto
     Ok(Booked { hit, flipped, page })
 }
 
-/// 記帳的三種寫入。都只改對得上而且還沒結束的那一列，不碰 `jobs`。
+/// 寫一筆記帳，不碰 `jobs`。借出、續期、不在、帳號、模型只改對得上而且還沒結束的那一列；
+/// 記模型時同一個寫法換了版，另外開一則頁頂提醒（`write_model`）。
 /// `lease_until`、`last_output_at` 只往後。`present_changed_at` 記「在不在」照讀的那邊
-/// （`read::ai_now`：標成不在、或期限過了算不在）最後一次翻面的時間，所以三種各自判斷有沒有翻面：
+/// （`read::ai_now`：標成不在、或期限過了算不在）最後一次翻面的時間，所以這三種各自判斷有沒有翻面：
 /// - 借出：原本標成在、期限也還沒過就不動，其他（空的、不在、期限已經過了）改成現在。
 ///   借出一律標成在：標成不在之後又借出，是重新借給一個工人，算又在了（續期不算，見下一條）。
 /// - 續期：原本標成在、期限卻已經過了（那段時間算不在）改成現在；其他不動，標成不在之後才到的續期不翻回在。
@@ -1673,6 +1674,16 @@ fn write_model(
         step.saturating_add(1)
     );
     let subject = format!("{}|{last}|{model}", asked.unwrap_or_default());
+    // 這次開始之後，別件已經報過同一種換法、你也看過收掉了：不再開一次（這件可能等你關掉編輯器的對話等了很久才回報）。
+    let seen: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM alerts WHERE kind = ?1 AND subject = ?2 \
+         AND cleared_at IS NOT NULL AND since >= ?3)",
+        params![ALERT_MODEL, subject, started_at],
+        |r| r.get(0),
+    )?;
+    if seen {
+        return Ok((true, false));
+    }
     Ok((true, set_alert(conn, ALERT_MODEL, &subject, &raw, now)?))
 }
 
