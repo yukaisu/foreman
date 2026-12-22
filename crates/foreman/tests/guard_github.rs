@@ -1277,21 +1277,20 @@ fn many_folders_stop_early() {
     println!("萬用字元：{took:?}");
     assert!(took < Duration::from_secs(3), "{took:?}");
     // 幾千段的路徑：逐段比就好，不能每段都重組整個路徑。看的是長 4 倍時慢幾倍，不寫死秒數：GitHub 的機器慢十幾倍。
-    // 逐段比約 4 倍，每段重組約 12 倍（2026-12-22 實測）；各量三次取最快，免得剛好被別的測試擠到。
+    // 逐段比約 4 倍，每段重組約 12 倍（2026-12-22 實測）；短的長的輪流量六次、各取最快：分開量的話，機器忽快忽慢時倍數會差很多。
     let time = |start: &str, times: usize| {
         let grow: String = (1..=times)
             .map(|i| format!("P{i}={}; ", format!("$P{}", i - 1).repeat(4)))
             .collect();
         let line = format!("P0=\"{start}\"; {grow}git worktree add \"/$P{times}\"");
-        let once = |_| {
-            let started = Instant::now();
-            denied_by(&ours(), &line);
-            started.elapsed()
-        };
-        (0..3).map(once).min().unwrap()
+        let started = Instant::now();
+        denied_by(&ours(), &line);
+        started.elapsed()
     };
     for start in ["a$X/", "..$X/"] {
-        let (short, long) = (time(start, 5), time(start, 6));
+        let both: Vec<_> = (0..6).map(|_| (time(start, 5), time(start, 6))).collect();
+        let short = both.iter().map(|b| b.0).min().unwrap();
+        let long = both.iter().map(|b| b.1).min().unwrap();
         println!("{start}：{short:?} → {long:?}");
         assert!(long < short * 8, "{start} {short:?} → {long:?}");
     }
