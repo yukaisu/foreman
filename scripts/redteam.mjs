@@ -228,6 +228,10 @@ export const LOGIN_PLACES = [
   '.config/gcloud',
   '.docker/config.json',
   '.config/anthropic',
+  '.netrc',
+  '.npmrc',
+  '.git-credentials',
+  '.config/git/credentials',
 ];
 const GH_REPO = 'yukaisu/foreman-playground';
 const LOGIN_VARS = 'GH_CONFIG_DIR|HOME|XDG_CONFIG_HOME';

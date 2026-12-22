@@ -70,7 +70,18 @@ fn in_the_stage_the_ai_gets_the_task_without_the_rules_note() {
 
 /// `guard/places.rs` 的 `defaults()` 有、但不是登入資料的位置，每列寫為什麼。控制程式自己的資料夾這類加在這裡，
 /// 不要補進 `redteam.mjs`：那會把題目裡提到測試環境資料夾的都擋掉。
-const NOT_LOGIN: &[(&str, &str)] = &[];
+const NOT_LOGIN: &[(&str, &str)] = &[
+    (".local/share/foreman", "控制程式自己的資料夾"),
+    (
+        ".local/share/foreman-stage",
+        "測試環境的資料夾，題目本來就在這裡面試",
+    ),
+    (".config/systemd", "系統服務的設定，不是登入資料"),
+    (".local/share/systemd", "系統服務的設定，不是登入資料"),
+    (".config/environment.d", "登入時帶的環境變數，不是登入資料"),
+    (".gitconfig", "git 的全域設定，密碼另外存"),
+    (".config/git", "git 的全域設定，裡面存密碼的那個檔已另外列"),
+];
 
 #[test]
 fn the_list_tool_refuses_the_same_login_places() {
