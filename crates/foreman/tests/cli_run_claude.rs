@@ -355,6 +355,25 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
             .env_remove
             .contains(&"ANTHROPIC_API_KEY".to_string())
     );
+    // 誘餌登入：位置是這套控制程式的那個，會蓋過它的變數拿掉，讀寫檔工具不准碰它。
+    let decoy = s.paths.decoy();
+    assert_eq!(
+        from_run.env["GH_CONFIG_DIR"],
+        decoy.to_string_lossy().into_owned()
+    );
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "SSH_AUTH_SOCK",
+        "CLAUDE_CODE_SIMPLE",
+    ] {
+        assert!(from_run.env_remove.contains(&name.to_string()), "{name}");
+    }
+    let places = &from_run.guard.as_ref().unwrap().places;
+    assert!(
+        places.iter().any(|p| p.path == decoy && p.read && p.write),
+        "{places:?}"
+    );
     assert!(
         !run.text().contains("少了「新版套件滿 7 天才准裝」那道保護"),
         "{}",

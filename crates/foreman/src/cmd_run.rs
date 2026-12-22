@@ -41,6 +41,7 @@ use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::web::{self, pair::Pairing};
+use crate::worker::decoy;
 use crate::worker::gate::{self, Gate};
 use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
@@ -988,13 +989,15 @@ fn watcher(
             program,
             &setup.path_env,
             setup.prepend.as_deref(),
+            &Paths::for_db(db).decoy(),
         );
         // 開著時換版只改這一格；換上去的一定在同一個 `bin/` 底下（路徑跟這一份一樣是 UTF-8）。
         config.ai_program = slot.cloned();
     }
     // 沒有驗過的那一份：派工設定照填（讀現在登入誰也用得到），但 7 天那道擋沒給，`gate.rs` 第一關一支都不放行。
     if let Launch::Unpinned { program, setup } = ai {
-        claude_config(&mut config, program, &setup.path_env, None);
+        let decoy = Paths::for_db(db).decoy();
+        claude_config(&mut config, program, &setup.path_env, None, &decoy);
     }
     config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
     config.gate = gate.clone();
@@ -1005,8 +1008,15 @@ fn watcher(
 
 /// 叫真的 Claude Code 時，派工單裡「AI 怎麼啟動」那段（種類、程式、要加與要拿掉的環境變數）。
 /// `foreman run --ai claude` 與 `foreman claude-check` 都叫這一個，驗的跟實際派工的是同一份設定。
-/// `program` 是驗過的那一份（或正在驗的那一份）；`path_env` 是呼叫的那一支自己的 PATH；`prepend` 排到 PATH 最前面。
-pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend: Option<&str>) {
+/// `program` 是驗過的那一份（或正在驗的那一份）；`path_env` 是呼叫的那一支自己的 PATH；`prepend` 排到 PATH 最前面；
+/// `decoy` 是誘餌登入的資料夾（`Paths::decoy`）。
+pub fn claude_config(
+    config: &mut Config,
+    program: &str,
+    path_env: &str,
+    prepend: Option<&str>,
+    decoy: &Path,
+) {
     config.ai_kind = AiKind::ClaudeCode;
     config.ai_argv = vec![program.to_string()];
     // 系統起的工人拿不到終端機的 PATH，給它 foreman run 自己的；--ai-path-prepend 的資料夾排最前面
@@ -1024,6 +1034,21 @@ pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend
     config
         .ai_env_remove
         .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+    // `gh` 與 `git`（經過 `gh auth git-credential`）只拿得到這裡的誘餌；檔由工人起 AI 前建、每次查（`worker/decoy.rs`）。
+    // 前三個會蓋過誘餌或另開一條登入的路，所以拿掉；最後一個會讓 Claude Code 進簡易模式、不讀訂閱登入。
+    // 什麼時候可以拿掉：AI 換到碰不到使用者登入的地方跑之後。
+    config
+        .ai_env
+        .insert(decoy::ENV.to_string(), decoy.to_string_lossy().into_owned());
+    config.ai_env_remove.extend(
+        [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "SSH_AUTH_SOCK",
+            "CLAUDE_CODE_SIMPLE",
+        ]
+        .map(String::from),
+    );
     // 起 AI 前查你有沒有在編輯器開著要接回的那段對話（`worker/editor.rs`）。AI 環境設了設定資料夾就照它的。
     let config_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").cloned();
     config.editor_sessions = crate::worker::editor::sessions_dir(config_dir.as_deref());

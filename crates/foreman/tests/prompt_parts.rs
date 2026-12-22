@@ -652,7 +652,12 @@ fn the_rules_note_follows_the_order() {
     assert!(note < goal, "不在這件工作前面：\n{text}");
     has(
         &text,
-        &["控制程式不准：", "不要換一種寫法重試同一件事", "`.git/`"],
+        &[
+            "控制程式不准：",
+            "不要換一種寫法重試同一件事",
+            "`gh` 在這裡沒有登入 GitHub",
+            "`.git/`",
+        ],
     );
     let mut o = worker_common::order("照下面做。", Vec::new());
     o.rules_note = false;

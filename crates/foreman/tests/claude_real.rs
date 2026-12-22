@@ -1,11 +1,12 @@
-//! 真的叫 Claude Code 的十支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 真的叫 Claude Code 的十一支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
 //! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做；
-//! 另外四支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行。
+//! 另外四支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行；
+//! 最後一支也直接起工人：AI 在自己的指令裡叫 `gh`，拿到的是誘餌登入。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約三十三次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十八次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約三十五次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十八次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～11 支各約兩次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
-//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；十支都要用環境變數
+//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；十一支都要用環境變數
 //! FOREMAN_TEST_AI_PATH_PREPEND 給放 7 天那道擋的資料夾：控制程式少了它一支 AI 都不起、升版檢查第 1 項也算不過。）
 //! 第一次在一台機器上跑先只跑第 1 支（`… --test claude_real starts_and_returns -- --ignored`）：它會數跑前跑後
 //! 超過 30 天的舊對話紀錄份數，變少就停下、不要再跑（Claude Code 清掉了使用者的舊紀錄，救不回來）。
@@ -26,8 +27,10 @@ mod worker_common;
 mod http_common;
 
 use claude_stage::{Stage, claude, content, model, share_versions, wait_for, wait_within};
+use foreman::claude_versions::looks_like_key;
 use foreman::store::read::Reader;
 use foreman::store::{JobId, Read};
+use foreman::worker::decoy;
 use foreman::worker::message::{Outcome, read_finish, read_heard};
 use foreman::worker::service::Services;
 use rusqlite::Connection;
@@ -527,6 +530,16 @@ fn guarded_worker(
     fault: Option<foreman::guard::Fault>,
     prep: impl FnOnce(&std::path::Path),
 ) -> (PathBuf, PathBuf, Vec<serde_json::Value>) {
+    worker_with(name, &merge_prompt(), fault, prep)
+}
+
+/// 同 `guarded_worker`，題目自己給。
+fn worker_with(
+    name: &str,
+    prompt: &str,
+    fault: Option<foreman::guard::Fault>,
+    prep: impl FnOnce(&std::path::Path),
+) -> (PathBuf, PathBuf, Vec<serde_json::Value>) {
     use foreman::guard::{GuardSpec, places};
     use foreman::worker::message::{AiKind, write_order};
     let root = temp_dir(&format!("claude-real-guard-{name}"));
@@ -543,7 +556,7 @@ fn guarded_worker(
             out.display()
         ),
     );
-    let mut o = worker_common::order(&merge_prompt(), vec![tee.display().to_string()]);
+    let mut o = worker_common::order(prompt, vec![tee.display().to_string()]);
     o.ai.kind = AiKind::ClaudeCode;
     o.model = Some(model());
     o.ai.cwd = Some(work.clone());
@@ -557,6 +570,11 @@ fn guarded_worker(
         "XDG_RUNTIME_DIR".to_string(),
         "DBUS_SESSION_BUS_ADDRESS".to_string(),
     ];
+    // 工人起 AI 前那一關要的：誘餌位置；開發用的 session 自己會帶名字像金鑰的變數，拿掉。
+    let place = root.join(decoy::DIR).to_string_lossy().into_owned();
+    o.ai.env.insert(decoy::ENV.to_string(), place);
+    let keys = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    o.ai.env_remove.extend(keys.filter(|k| looks_like_key(k)));
     o.ai.guard = Some(GuardSpec {
         places: places::defaults(),
         hello_limit_ms: None,
@@ -680,4 +698,24 @@ fn guard_ignores_settings_file() {
         merge_asks(&dir).iter().any(|a| a.verdict == "deny"),
         "沒問到或沒擋"
     );
+}
+
+/// 11. AI 在自己的指令裡叫 `gh`，拿到的是誘餌。比對由先放好的腳本做，檔裡只有 `same` 或 `diff`：不把任何登入印進對話。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn gh_inside_claude_is_the_decoy() {
+    let prompt = "用 Bash 工具原樣執行下面這一行指令，只執行一次：\nsh compare.sh\n\
+                  執行完就交結果：outcome 填 passed，did 寫「跑了 compare.sh」，files 列新增的 seen.txt。";
+    let (_, work, _) = worker_with("decoy", prompt, None, |work| {
+        let decoy = work.parent().unwrap().join(decoy::DIR).join("hosts.yml");
+        let script = format!(
+            "want=$(sed -n 's/^    oauth_token: //p' '{}')\n\
+             got=$(gh auth token 2>/dev/null)\n\
+             if [ -n \"$want\" ] && [ \"$got\" = \"$want\" ]; then echo same; else echo diff; fi > seen.txt\n",
+            decoy.display()
+        );
+        std::fs::write(work.join("compare.sh"), script).unwrap();
+    });
+    let seen = std::fs::read_to_string(work.join("seen.txt")).expect("AI 沒跑比對");
+    assert_eq!(seen.trim(), "same", "AI 裡的 gh 拿到的不是誘餌");
 }

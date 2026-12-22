@@ -1215,10 +1215,18 @@ impl<V: Services> Watcher<V> {
         })
     }
 
+    /// 不准讀寫檔工具碰的位置：預設那幾處，加這一套控制程式的誘餌資料夾（位置跟派工單給 AI 的同一個）。
+    fn places(&self) -> Vec<crate::guard::Place> {
+        let decoy = self.config.ai_env.get(super::decoy::ENV);
+        let mut places = crate::guard::places::defaults();
+        places.extend(decoy.map(crate::guard::places::decoy));
+        places
+    }
+
     /// 派工單的「先問控制程式」設定：Claude Code 那一種帶預設保護位置；假 AI 不帶（照舊，不演註冊）。
     fn guard_spec(&self) -> Option<GuardSpec> {
         (self.config.ai_kind == AiKind::ClaudeCode).then(|| GuardSpec {
-            places: crate::guard::places::defaults(),
+            places: self.places(),
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
             fault: None,

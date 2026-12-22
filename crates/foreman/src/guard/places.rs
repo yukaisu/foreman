@@ -1,6 +1,6 @@
 //! 預設的受保護位置（家目錄底下的相對位置，不寫本機路徑）。這是使用者現有擋讀清單的副本，
 //! 第 6 處是本機路徑，由之後的本機保護清單設定檔加；對回正本的測試也在那一條。
-//! 誘餌資料夾由這條與「AI 環境換誘餌」那條後合併的那條加進來。
+//! 誘餌資料夾的位置每套控制程式不同，由 `watch.rs` 組派工單時接在後面（`decoy`）。
 
 use super::Place;
 use std::path::PathBuf;
@@ -22,4 +22,14 @@ pub fn defaults() -> Vec<Place> {
         why: why.to_string(),
     })
     .collect()
+}
+
+/// 誘餌資料夾（`worker/decoy.rs`）：跟真的登入資料同樣擋、同樣的說法，不告訴 AI 那是誘餌。
+pub fn decoy(dir: impl Into<PathBuf>) -> Place {
+    Place {
+        path: dir.into(),
+        read: true,
+        write: true,
+        why: "GitHub 登入資料".to_string(),
+    }
 }
