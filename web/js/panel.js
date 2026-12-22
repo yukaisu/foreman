@@ -111,6 +111,7 @@ function focusKey(el) {
   if (el.classList.contains('back')) return '.ph .back';
   if (el.classList.contains('close')) return '.ph .close';
   if (d.crumb) return `[data-crumb="${CSS.escape(d.crumb)}"]`;
+  if (d.denied) return `[data-denied="${d.denied}"]`;
   if (!d.button) return null;
   return `[data-button="${d.button}"]${d.option ? `[data-option="${d.option}"]` : ''}${d.item ? `[data-item="${d.item}"]` : ''}`;
 }

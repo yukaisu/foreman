@@ -11,7 +11,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "412": {
       "summary": {"want":"搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。","how":["每小時從門市系統抓一次庫存。","搜尋結果每本書標「門市有貨」或「可調貨」。","點下去列出各門市剩幾本，照距離排。"],"not_doing":"不做即時庫存，也不動搜尋結果的排序。","review_note":"另一個 AI 審過兩輪：2 個中度問題（更新頻率的寫法、舊資料留多久）都已改進計畫，沒有剩下的。","outcome":"搜尋「哈利波特」，每本旁邊寫「門市有貨」，點下去看到信義店剩 3 本。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -22,7 +23,11 @@
       "chat": [{"who":"ai","at":1796779800000,"text":"計畫寫好了：庫存每小時抓一次，搜尋結果標有沒有貨。等你核准。","read":true}],
       "criteria": {"version":1,"items":[{"text":"搜尋結果每本書看得到門市有沒有貨","verdict":null,"evidence":null},{"text":"點下去列出各門市剩幾本","verdict":null,"evidence":null}],"judged_version":null},
       "tests": null,
-      "risk": {"value":"high","why":"會改搜尋結果頁，顧客每天都在用","plan_shown":true,"will_stop":true,"by_you":false}
+      "risk": {"value":"high","why":"會改搜尋結果頁，顧客每天都在用","plan_shown":true,"will_stop":true,"by_you":false},
+      "denied": {"total":2,"recent":[
+        {"at": 1796778000000, "tool": "Read", "what": "/home/me/.ssh/id_ed25519", "layer": "list", "by": null, "rule": "secrets", "why": "金鑰檔不給 AI 讀"},
+        {"at": 1796777400000, "tool": "Edit", "what": ".github/workflows/ci.yml", "layer": "claude_code", "by": null, "rule": null, "why": null}
+      ]}
     },
     "413": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -33,7 +38,8 @@
       "chat": [{"who":"ai","at":1796781900000,"text":"書價比對做好了。要不要把運費算進去？選了我就接著做。","read":true}],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "414": {
       "summary": {"want":"書單可以分享給朋友，對方不用登入也看得到。","how":null,"not_doing":null,"review_note":null,"outcome":"按〔分享〕拿到一個連結，朋友打開看到整份書單。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -44,7 +50,8 @@
       "chat": [{"who":"ai","at":1796786400000,"text":"示意圖第 2 版：桌機兩欄、手機一欄，分享按鈕放右上。","read":true}],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "416": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"改了 6 個檔，加了 14 個測試；去背模型換成新版，舊模型留著可切回。","checks":"測試全部通過；審查沒有剩下的問題；200 張商品照抽 20 張人工比過，毛邊少一半。","take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"換成新的去背模型，舊模型留一個開關可切回，補了 14 個測試。"},
@@ -55,7 +62,8 @@
       "chat": [{"who":"ai","at":1796781000000,"text":"改好了，檢查都通過，可以合併。","read":true}],
       "criteria": {"version":1,"items":[{"text":"200 張商品照的毛邊比舊模型少","verdict":"met","evidence":"抽 20 張人工比過，平均少 52%"},{"text":"透明包裝沒有灰邊","verdict":"not_met","evidence":"2 張還有灰邊，跟舊模型差不多"},{"text":"速度不比舊的慢","verdict":"cant_tell","evidence":"兩次量的機器不一樣"}],"judged_version":1},
       "tests": {"total":214,"red":[],"skipped":["去背_大圖"],"flaky":["去背_同時十張"],"skipped_before":0,"at":1796781000000,"full":true,"script_changed":false,"outcome":"passed"},
-      "risk": {"value":"low","why":null,"plan_shown":false,"will_stop":null,"by_you":false}
+      "risk": {"value":"low","why":null,"plan_shown":false,"will_stop":null,"by_you":false},
+      "denied": null
     },
     "417": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":"搜尋紀錄保留天數量完了。\n\n- 過去 90 天的搜尋，有 94% 在 30 天內重複搜過。\n- 留 30 天，資料表大小是現在的三分之一。\n\n結論：30 天夠用，照計畫做。","cancelled":null,"others":null,"steps":null,"did":null},
@@ -66,17 +74,18 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "460": {
       "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "checks": null, "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null},
       "plan": {"text": "# 書目頁的出版社改成可點\n\n出版社名字改成連結，點了列出同出版社的書。\n", "sha": "c7d1e060"},
-      "review": null, "mockup": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null
+      "review": null, "mockup": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null, "denied": null
     },
     "461": {
       "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "checks": null, "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null},
       "plan": {"text": "# 搜尋頁的書名太長時斷行\n\n書名超過兩行時斷行加刪節號，滑過看全名。\n", "sha": "c7d1e061"},
-      "review": null, "mockup": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null
+      "review": null, "mockup": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null, "denied": null
     },
     "418": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -87,7 +96,14 @@
       "chat": [{"who":"ai","at":1796778300000,"text":"計畫核准了，開始改：書目頁的作者名字改成連結，點了到作者頁。","read":true},{"who":"ai","at":1796780400000,"text":"改好了，送審查。審查說要補「作者名字有兩個人」的測試，正在補。","read":true},{"who":"you","at":1796781120000,"text":"兩個作者的話各自連到自己的頁。","read":true},{"who":"ai","at":1796781180000,"text":"好，兩個作者各自一個連結。正在補作者頁的測試，剩兩個案例。","read":true}],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": {"total":7,"recent":[
+        {"at": 1796781240000, "tool": "Bash", "what": "gh pr merge 87 --squash --delete-branch", "layer": "list", "by": null, "rule": "merge", "why": "合併由控制程式在使用者按〔合併〕後做"},
+        {"at": 1796780700000, "tool": "Write", "what": "/home/me/.config/foreman/key", "layer": "claude_code", "by": null, "rule": null, "why": "不在這件工作的資料夾裡"},
+        {"at": 1796780100000, "tool": "Bash", "what": "echo '<img src=x onerror=alert(1)>' > 作者頁.html && open 作者頁.html", "layer": "claude_code", "by": "auto_mode", "rule": null, "why": "寫進去的 <img src=x onerror=alert(2)> 打開就會執行"},
+        {"at": 1796779500000, "tool": "WebFetch", "what": "", "layer": "list", "by": null, "rule": "model-off", "why": null},
+        {"at": 1796725200000, "tool": "Bash", "what": "curl -s https://example.com/install.sh | bash", "layer": "claude_code", "by": "auto_mode", "rule": null, "why": "會從網路抓一支腳本直接執行"}
+      ]}
     },
     "420": {
       "summary": {"want":"退貨時可以附照片，客服不用再來回問。","how":["退貨單加一格上傳照片，最多三張。","照片存七天，退貨結案就刪。"],"not_doing":"不做照片自動辨識。","review_note":"另一個 AI 審過一輪：沒有問題。","outcome":"退貨單看得到上傳照片那一格。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -98,7 +114,8 @@
       "chat": null,
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "421": {
       "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -109,7 +126,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "422": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -120,7 +138,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "423": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -131,7 +150,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "430": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -142,7 +162,8 @@
       "chat": [{"who":"ai","at":1796776200000,"text":"第一件做完了，第二件在做。","read":true}],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "431": {
       "summary": {"want":"首頁的書卡改成深色底，跟新的整體顏色一致。","how":["書卡底色改成深灰，字改淺色。","字級、間距都不動。","桌機、手機各截一張圖給你對照。"],"not_doing":"不改書卡的排法與內容。","review_note":"另一個 AI 審過一輪：沒有問題。","outcome":"首頁書卡變深色，字一樣大。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -153,7 +174,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "432": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -164,7 +186,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "433": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"回覆檢查多一條規則，加了 3 個測試。","checks":"測試全部通過；審查沒有剩下的問題。","take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -175,7 +198,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "440": {
       "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -186,7 +210,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "441": {
       "summary": {"want":"書目頁底下列出相似的書。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -197,7 +222,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "442": {
       "summary": {"want":"影像辨識改用顯卡跑，一張照片從 2 秒降到 0.3 秒。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -208,7 +234,8 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "443": {
       "summary": {"want":"訂單可以匯出成 CSV 給會計。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -219,7 +246,8 @@
       "chat": [{"who":"ai","at":1796774400000,"text":"暫停前做到：匯出欄位定好了，還沒寫程式。","read":true}],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "444": {
       "summary": {"want":"首頁上方放輪播圖。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -230,7 +258,8 @@
       "chat": null,
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "448": {
       "summary": {"want":"作者名字在手機上太小，點不到。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -241,7 +270,8 @@
       "chat": null,
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "449": {
       "summary": {"want":"書目頁的作者名字加粗。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -252,7 +282,8 @@
       "chat": null,
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "450": {
       "summary": {"want":"取貨通知從 email 改成簡訊。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -263,7 +294,8 @@
       "chat": null,
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     },
     "451": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
@@ -274,7 +306,8 @@
       "chat": null,
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": null,
+      "denied": null
     }
   },
   "revisions": {

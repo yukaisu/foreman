@@ -12,6 +12,7 @@ import {
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
+  deniedAct, deniedWho,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -556,6 +557,12 @@ test('重試中的在做那件，第二行寫做哪件事卡住、試了幾次�
   // 形狀不對（沒有第幾次）照平常寫。
   const odd = { id: 2, title: '工作', ai: { doing: '在改檔', blocked: null, retry: { action: 'merge' } } };
   assert.equal(sentence(odd, 'working', ctx), '在改檔');
+});
+
+test('被擋下的動作：想做什麼、誰擋的，跟終端機照同一張對照表', async () => {
+  const shared = JSON.parse(await readFile(new URL('../../crates/foreman/tests/fixtures/denied-said.json', import.meta.url), 'utf8'));
+  assert.ok(shared.length >= 9, `對照表只有 ${shared.length} 列`);
+  for (const row of shared) assert.deepEqual([deniedAct(row), deniedWho(row)], [row.act, row.who], JSON.stringify(row));
 });
 
 test('沒審過那格：幾個、審查寫在哪、按合併還是先勾，各寫對的那句', () => {
