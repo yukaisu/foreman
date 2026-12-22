@@ -123,6 +123,7 @@ export const BLOCKED_LABEL = {
   no_age_gate: '沒起 AI',
   claude_unverified: '沒起 AI',
   editor_open: '等你關對話',
+  bad_guard: '沒起 AI',
 };
 export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? '沒起 AI';
 

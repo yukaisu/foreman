@@ -934,6 +934,8 @@ fn blocked_and_quota_come_from_the_gate() {
         raw: raw.to_string(),
     };
     let gate = Gate::without_age_gate(ago(9));
+    let guard_file = std::path::Path::new("/c/foreman/guard.toml");
+    gate.set_places_missing(Some(guard_file), ago(7));
     gate.publish(BTreeMap::from([
         (waiting, blocked(row)),
         (lent, blocked("舊的")),
@@ -954,6 +956,11 @@ fn blocked_and_quota_come_from_the_gate() {
     );
     assert!(
         health.contains(&json!({"raw": NO_AGE_GATE_HEALTH, "since": ago(9)})),
+        "{health:?}"
+    );
+    let places = "沒有本機保護清單（/c/foreman/guard.toml），現在只保護程式裡那幾處；補法見 README";
+    assert!(
+        health.contains(&json!({"raw": places, "since": ago(7)})),
         "{health:?}"
     );
     assert_eq!(
