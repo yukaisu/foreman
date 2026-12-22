@@ -368,6 +368,11 @@ test('不帶規則：疊一個暫時的檔、重起；切回來就拿掉；沒�
   assert.ok(!existsSync(b.env.rulesFile));
   assert.deepEqual(b.did, ['重讀', '停', '開', '重讀', '停', '開']);
   assert.equal(readFileSync(b.env.unitFile, 'utf8'), unit, '服務檔本身不動');
+  // 服務檔看不出怎麼啟動：不切，也不留下寫一半的檔。
+  writeFileSync(b.env.unitFile, '# 空的\n');
+  b.did.length = 0;
+  await halts(b.st.setRules(true), /服務檔讀不到怎麼啟動/);
+  assert.deepEqual([b.did, existsSync(b.env.rulesFile)], [[], false]);
 });
 
 test('資料檔還能不能用：清空、少一張表、壞掉都不能；清空的改看備份的記號', async () => {
@@ -384,6 +389,19 @@ test('資料檔還能不能用：清空、少一張表、壞掉都不能；清�
   d.exec('CREATE TABLE more (x); DROP TABLE jobs');
   d.close();
   assert.equal(gate.usable(c.db, c.backup), false);
+  // 記號被改掉：表都在也不能當成測試環境的接著用。
+  const e = await box();
+  const f = new DatabaseSync(e.db);
+  f.exec('PRAGMA application_id = 0');
+  f.close();
+  assert.equal(gate.usable(e.db, e.backup), false);
+  // 表的名字還在、內容那一頁壞了（第 2 頁是 jobs）。
+  const g = await box();
+  const page = readFileSync(g.db);
+  page.fill(0xff, 4096, 8192);
+  writeFileSync(g.db, page);
+  assert.equal(gate.markOf(g.db), gate.STAGE_ID);
+  assert.equal(gate.usable(g.db, g.backup), false);
 });
 
 test('放回資料檔：內容回到備份、工作編號不倒退、原檔壞掉也放得回；備份沒有記號就不放', async () => {
