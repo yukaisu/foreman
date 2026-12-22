@@ -369,7 +369,7 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 網頁格式裡的按鈕動作（`web/format/README.md`「每顆按鈕的動作」）只有標了種類的關卡（例如核准計畫）有名字；一般關卡的核准、退回，要等關卡能標種類之後才對得上那張表。再試對到 B21 `job_retry`，補資料對到 B59 `fact_give`。
 
-平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
+平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。資料檔、旁邊的 `-wal`、`-shm`、`.lock` 只有你的帳號能讀寫（舊的檔下次有程式開來寫時收緊）；放它的資料夾在 `$XDG_DATA_HOME`（沒設就 `~/.local/share`）底下時，控制程式啟動時也收緊成只有你進得去，放在別處（例如 `/tmp`）就不動那個資料夾。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
 
 ### 誰下的指令收不收
 

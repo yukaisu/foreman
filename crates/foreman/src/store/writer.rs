@@ -313,6 +313,8 @@ impl Writer {
                 "資料檔開不了 WAL 模式（現在是 {mode}），寫的時候別人會讀不到，不開"
             )));
         }
+        // 認出是 foreman 的檔、`-wal` 也有了才收緊；別支程式的檔走不到這裡（tests/store_private.rs 守）。
+        super::private::files(path);
         // NORMAL：commit 不等磁碟，由 `Disk` 決定什麼時候等（人按的回覆前、巡查每輪列完清單後）。
         // 改回 FULL 不會錯，只會慢；改成 OFF 連搬寫入日誌都不等，停電可能把檔弄壞。
         conn.pragma_update(None, "synchronous", "NORMAL")?;
