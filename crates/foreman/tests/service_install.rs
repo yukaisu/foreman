@@ -223,6 +223,7 @@ impl Stage {
         let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
             .arg("service")
             .args(args)
+            .env("FOREMAN_TEST_INSTALL", "1")
             .output()
             .unwrap();
         let text = format!(
@@ -729,6 +730,7 @@ fn scene_6_real_ai_service_reaches_claude_and_keeps_pairing_through_restart_kill
             .arg("--outputs")
             .arg(stage.dir.join("outputs"))
             .env("PATH", &path)
+            .env("FOREMAN_TEST_INSTALL", "1")
             .output()
             .unwrap();
         let text = format!(

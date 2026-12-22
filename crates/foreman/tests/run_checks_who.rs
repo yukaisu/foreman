@@ -1,5 +1,5 @@
 //! 「跑測試」那一格（`run-checks`）跑的測試程式是 AI 寫的：它在裡面下 `foreman job approve`，認得出是工作裡的 AI、
-//! 不收；它的環境裡沒有 `SSH_AUTH_SOCK`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`（拿你的 ssh 鑰匙 ssh 回本機、
+//! 不收；它的環境裡沒有 `SSH_AUTH_SOCK`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`（拿你的 ssh 鑰匙連到別台再連回來、
 //! 叫系統另開程式的路）；它叫 `gh` 拿到的是誘餌登入。
 //!
 //! 邊界：跟控制程式一樣用 `systemd-run --user` 把 `foreman program` 起成程式單位（真的使用者層 systemd），
