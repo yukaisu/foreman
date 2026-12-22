@@ -98,6 +98,7 @@ fn a_job_ai_cannot_run_a_program_order() {
         beat_every_ms: Some(worker_common::BEAT_MS),
         workspace: None,
         outbound: None,
+        decoy: None,
         dir: None,
     };
     foreman::engine::program::message::write_order(&dir, &order).unwrap();

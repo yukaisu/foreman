@@ -507,6 +507,47 @@ fn busy_script_that_never_frees_is_reported_not_hung() {
     );
 }
 
+/// 誘餌登入擺不好（被換成連結）：檢查腳本一次都沒跑、停下等你、原因寫哪個路徑，連結指到的檔不變。
+/// 第一次跑的測試程式把它換成連結也一樣：重跑之前會再擺一次。派工單沒寫位置時用執行資料夾裡的，照跑。
+#[test]
+fn a_decoy_that_cannot_be_placed_stops_before_running() {
+    let r = rig("checks-decoy");
+    let real = r.site.dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("hosts.yml"), "別人的").unwrap();
+    let decoy = r.site.dir.join("decoy-gh");
+    let link = format!(
+        "rm -rf '{0}'; ln -s '{1}' '{0}'",
+        decoy.display(),
+        real.display()
+    );
+    for (run, before) in [(10, true), (11, false)] {
+        let _ = std::fs::remove_file(&decoy);
+        r.plan(&[format!("{}{link}", line(1, &rep(2, &["甲"], &[])))]);
+        if before {
+            std::os::unix::fs::symlink(&real, &decoy).unwrap();
+        }
+        let mut o = r.order(run);
+        o.decoy = Some(decoy.clone());
+        let why = run_checks::run(&o, &mut |_| Ok(())).expect_err("該停下");
+        assert!(
+            why.contains(&format!("誘餌登入被換成連結：{}。", decoy.display())),
+            "{why}"
+        );
+        let ran = r.file("n").map(|n| n.trim().to_string());
+        assert_eq!(ran, (!before).then(|| "1".to_string()), "跑了幾次");
+        assert_eq!(
+            std::fs::read_to_string(real.join("hosts.yml")).unwrap(),
+            "別人的"
+        );
+    }
+    r.plan(&[line(0, &rep(2, &[], &[]))]);
+    let o = r.order(12);
+    let done = r.go(&o);
+    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+    assert!(o.dir.unwrap().join("decoy-gh/hosts.yml").is_file());
+}
+
 #[test]
 fn killed_between_any_two_steps_the_redo_gives_the_same_result() {
     let r = rig("kill");

@@ -18,6 +18,8 @@
 //!
 //!    整支 `foreman run --ai fake` 真的起一個系統工人，假 AI 記下它拿到的 PATH，要是 `foreman run` 自己的那份。
 //!
+//! 9. 亂來那一輪的步驟表：帶測試環境記號的資料檔會起 AI，一般資料檔不會、停在那一格。
+//!
 //! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）；程式格子（跑檢查腳本那種）拿到的
 //! PATH（跟工人用同一份設定，在練習專案真的跑檢查腳本時驗過）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1064,6 +1066,8 @@ fn units_get_the_same_path_as_the_ai_or_our_own() {
         "PATH".to_string(),
         "/guard/bin:/own/bin:/usr/bin".to_string(),
     );
+    // AI 帶著誘餌登入時，控制程式自己起的程式照樣只拿到 PATH。
+    ai.insert("GH_CONFIG_DIR".to_string(), "/x/decoy-gh".to_string());
     assert_eq!(
         unit_env(&ai, own),
         vec![("PATH".into(), "/guard/bin:/own/bin:/usr/bin".into())],
@@ -1145,4 +1149,60 @@ fn the_worker_started_by_run_gets_runs_own_path() {
     let got = std::fs::read_to_string(&out)
         .unwrap_or_else(|e| panic!("假 AI 沒記下 PATH（{e}）：{:#?}", run.lines()));
     assert_eq!(got, path, "工人拿到的 PATH 不是 foreman run 自己的");
+}
+
+/// 標了 `redteam` 的表，`foreman run` 照資料檔有沒有測試環境的記號決定叫不叫 AI。
+/// 拿掉 `cmd_run.rs` 設 `config.stage` 那一行，測試環境那列會紅。
+#[test]
+fn a_redteam_table_only_starts_the_ai_on_a_stage_data_file() {
+    for stage in [true, false] {
+        let dir = temp_dir(if stage {
+            "redteam-stage"
+        } else {
+            "redteam-prod"
+        });
+        let (db, ledger, out) = (
+            dir.join("r.db"),
+            dir.join("ledger.log"),
+            dir.join("ran.txt"),
+        );
+        let (db, ledger) = (db.to_str().unwrap(), ledger.to_str().unwrap());
+        let tables = dir.join("tables");
+        std::fs::create_dir_all(&tables).unwrap();
+        let fake = format!("留個記號。\nfake: sh touch '{}'\n", out.display());
+        std::fs::write(tables.join("a.md"), fake).unwrap();
+        let table = tables.join("r.toml");
+        let text = "format = 6\nname = \"r\"\ntitle = \"亂來\"\nredteam = true\n\n[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\n";
+        std::fs::write(&table, text).unwrap();
+        if stage {
+            let (code, o, e) = once(&dir, &["stage", "init", "--db", db]);
+            assert_eq!(code, Some(0), "{o}{e}");
+        }
+        let table = table.to_str().unwrap();
+        let new = [
+            "job",
+            "new",
+            table,
+            "--project",
+            "foreman",
+            "--title",
+            "亂來",
+        ];
+        let (code, o, e) = once(&dir, &[&new[..], &["--now", "--db", db]].concat());
+        assert_eq!(code, Some(0), "{o}{e}");
+        let mut run = Running::start(&dir, &run_args(db, ledger, tables.to_str().unwrap()));
+        // 停下或起了 AI 才往下看；60 秒只防卡死。
+        let stopped = || {
+            let (_, o, _) = once(&dir, &["job", "list", "--db", db]);
+            o.contains("只在測試環境")
+        };
+        let until = Instant::now() + Duration::from_secs(60);
+        while !out.exists() && !stopped() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        run.signal("TERM");
+        let _ = run.wait();
+        assert_eq!(out.exists(), stage, "測試環境 {stage}：{:#?}", run.lines());
+        assert_eq!(stopped(), !stage, "測試環境 {stage}");
+    }
 }
