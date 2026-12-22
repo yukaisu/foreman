@@ -970,8 +970,8 @@ pub struct HistoryRow {
     pub note: Note,
 }
 
-/// 記帳的五種寫入。前四種只改每次執行那一列裡還沒結束的；都不碰 `jobs`、版本號不加、不發通知
-/// （工人每幾秒回報一次，要是加版本號，使用者按什麼都會被擋成畫面過期）。
+/// 記帳的寫入。都不碰 `jobs`、版本號不加（工人每幾秒回報一次，要是加版本號，使用者按什麼都會被擋成畫面過期）。
+/// 平常不發通知；「在不在」翻面、重試那欄變了發那件，記模型時開了提醒發整頁。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ledger {
     /// 借給一個工人（單位名）、幾點前要回報；同時標成在。再記一次無害。
@@ -994,6 +994,13 @@ pub enum Ledger {
     /// 跑到一半被切帳號工具換掉也不改。不變量放在寫入那句 SQL（`coalesce`），不靠呼叫的一方先讀再判；
     /// 改成直接蓋掉 tests/store_runs.rs「帳號記上就不變」那列會紅。
     Account { account: String },
+    /// 這次執行 AI 開場時報的模型，與那一格步驟表寫的模型（沒寫是 `None`）。只在還空著時寫，之後不改。
+    /// 真的寫了才跟「同一個寫法上一次用的」比，不同就在同一筆交易開一則提醒
+    /// （`ALERT_MODEL`；這次開始之後你才看過收掉的同一種換法不再開）。
+    Model {
+        model: String,
+        asked: Option<String>,
+    },
     /// 這件工作的產出資料夾（絕對路徑）：巡查第一次要放產出時建好資料夾才記。一件工作一記就不變（寫入那句 SQL
     /// `ON CONFLICT DO NOTHING`，不靠呼叫的一方先讀）；記過了照樣回成功，呼叫的一方重讀一次、以資料檔的為準。
     OutputDir { dir: String },
@@ -1013,6 +1020,9 @@ pub const ALERT_UPGRADE: &str = "upgrade";
 /// 等 10 秒的選擇（`held`）到時送不出去：`subject` 是 `held:<那一筆的編號>`，每筆各一則。
 /// 那件之後任何一次讓版本號加一的寫入同一筆收掉（`apply.rs` 的 `write`），一直沒動的 7 天後巡查收掉。
 pub const ALERT_HELD_REFUSED: &str = "held_refused";
+/// 步驟表同一個寫法實際用的模型換了一版：`subject` 是 `<寫法>|<舊版>|<新版>`，每種換法各一則、時間各自對。
+/// 你按〔全部看過〕就收掉（`MarkAct::SeenAll`）。
+pub const ALERT_MODEL: &str = "model";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 
@@ -1277,6 +1287,8 @@ pub struct RunRow {
     pub proc: Option<ProcId>,
     /// 背景程式重試時的「卡在哪」原文（`RetryNote`）；沒在重試是 `None`。
     pub retry: Option<String>,
+    /// AI 開場時報的模型；沒拿到（還沒回報、沒寫、不叫 AI 的格子、第 22 版之前的執行）是 `None`。
+    pub model: Option<String>,
 }
 
 /// AI 現在在不在做這件工作。`running` 是 `None` 表示不知道。

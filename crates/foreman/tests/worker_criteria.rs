@@ -266,6 +266,8 @@ fn only_what_the_order_asked_for_is_passed_on() {
         evidence: "沒做".to_string(),
     }];
     let f = Finish {
+        model: None,
+        model_asked: None,
         format: 1,
         run: Some(2),
         outcome: Outcome::Passed { children: None },

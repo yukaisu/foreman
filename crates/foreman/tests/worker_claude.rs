@@ -19,8 +19,9 @@ use foreman::worker::decoy;
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
-    AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, Outcome, Quota, QuotaWindow,
-    RESULT_FILE, SaidFile, SaidOption, SaidQuestion, SaidText, Summary, read_finish, write_order,
+    AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, OrderCriteria, Outcome, Quota,
+    QuotaWindow, RESULT_FILE, SaidFile, SaidOption, SaidQuestion, SaidText, Summary, read_finish,
+    write_order,
 };
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
@@ -275,10 +276,19 @@ fn notes_copy_raw_values() {
         })]
     };
     let rows: Vec<(&str, Vec<Note>)> = vec![
-        ("init", vec![Note::ApiKeySource("none".to_string())]),
+        (
+            "init",
+            vec![
+                Note::ApiKeySource("none".to_string()),
+                Note::Model("claude-haiku-5-5".to_string()),
+            ],
+        ),
         (
             "init-api-key-handmade",
-            vec![Note::ApiKeySource("ANTHROPIC_API_KEY".to_string())],
+            vec![
+                Note::ApiKeySource("ANTHROPIC_API_KEY".to_string()),
+                Note::Model("claude-haiku-5-5".to_string()),
+            ],
         ),
         (
             "rate-limit",
@@ -345,6 +355,35 @@ fn notes_copy_raw_values() {
         assert_eq!(ClaudeCode.notes(&fixture(name)), want, "{name}");
     }
     assert!(ClaudeCode.notes("hello\n").is_empty());
+}
+
+/// 開場行的模型：去頭尾空白、只取第一行、最多 100 字；沒寫、空的、不是字串都當沒寫，不猜。
+#[test]
+fn model_is_copied_from_the_init_line() {
+    let long = "x".repeat(101);
+    let cut = format!("{}…", "x".repeat(100));
+    let rows: [(Value, Option<&str>); 7] = [
+        ("claude-opus-5-6".into(), Some("claude-opus-5-6")),
+        (" claude-opus-5-6 \n別的".into(), Some("claude-opus-5-6")),
+        (long.into(), Some(&cut)),
+        ("".into(), None),
+        (" \n ".into(), None),
+        (7.into(), None),
+        (Value::Null, None),
+    ];
+    let mut init: Value = serde_json::from_str(&fixture("init")).unwrap();
+    let models = |init: &Value| -> Vec<Note> {
+        let mut notes = ClaudeCode.notes(&init.to_string());
+        notes.retain(|n| matches!(n, Note::Model(_)));
+        notes
+    };
+    for (raw, want) in rows {
+        init["model"] = raw.clone();
+        let want = Vec::from_iter(want.map(|m| Note::Model(m.to_string())));
+        assert_eq!(models(&init), want, "{raw}");
+    }
+    init.as_object_mut().unwrap().remove("model");
+    assert_eq!(models(&init), [], "沒有這一欄");
 }
 
 /// 經過真的工人：三樣原值寫進結果檔（額度狀態併進出錯原值）；過的結果只有登入方式與收到結果的時間。
@@ -1286,6 +1325,70 @@ fn account_reaches_beat_and_result() {
             ran.stderr
         );
     }
+}
+
+/// 經過真的工人：開場行的模型與派工單寫的模型，回報與結果檔都帶；開場行沒寫時兩處都沒有、工作照樣做完。
+#[test]
+fn model_reaches_beat_and_result() {
+    for (init, want) in [
+        ("cat \"$F/init.jsonl\"", Some("claude-haiku-5-5")),
+        ("sed 's/\"model\": \"[^\"]*\", //' \"$F/init.jsonl\"", None),
+    ] {
+        let root = temp_dir(&format!("claude-model-{}", want.is_some()));
+        // 等到回報寫出模型才交結果，最多 5 秒；沒寫模型的那列等不到，等 0.3 秒（好幾次回報）就交。
+        let tries = if want.is_some() { 100 } else { 6 };
+        let beat = root.join("j7-r2/beat.json");
+        let body = format!(
+            "{init}; i=0; while [ $i -lt {tries} ] && ! grep -q '\"model\":' '{}'; do sleep 0.05; i=$((i+1)); done; cat \"$F/result-passed.jsonl\"; cat > /dev/null",
+            beat.display()
+        );
+        let dir = prepare(&root, &fake_claude(&root, &body), |o| {
+            o.model = Some("haiku".to_string());
+        });
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        let f = read_finish(&dir).unwrap().unwrap();
+        let b = foreman::worker::message::read_beat(&dir).unwrap().unwrap();
+        assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+        let asked = want.map(|_| "haiku");
+        assert_eq!(
+            (f.model.as_deref(), f.model_asked.as_deref()),
+            (want, asked)
+        );
+        assert_eq!(
+            (b.model.as_deref(), b.model_asked.as_deref()),
+            (want, asked)
+        );
+    }
+}
+
+/// 補正那一輪是同一次執行：模型記的是第一輪開場報的，不被第二輪的蓋掉。`next_round` 清掉它、或改成直接蓋，這列會紅。
+#[test]
+fn model_stays_from_the_first_round() {
+    let root = temp_dir("claude-model-round2");
+    let says = |quote: &str| {
+        format!(
+            r##"sed 's|"files": \[\]|"files": [], "criteria_check": [{{"quote":"{quote}","verdict":"met","evidence":"看了"}}]|' "$F/result-passed-handmade.jsonl""##
+        )
+    };
+    let body = format!(
+        "case \"$line\" in *抄的完成條件跟原文不同*) sed 's/claude-haiku-5-5/claude-other/' \"$F/init.jsonl\"; {} ;; *) cat \"$F/init.jsonl\"; {} ;; esac; cat > /dev/null",
+        says("甲。"),
+        says("甲.")
+    );
+    let dir = prepare(&root, &fake_claude(&root, &body), |o| {
+        o.criteria = Some(OrderCriteria {
+            version: 1,
+            items: vec!["甲。".to_string()],
+        });
+        o.checks_criteria = true;
+    });
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    assert_eq!(f.quote_first_gaps.len(), 1, "沒有走到補正那一輪");
+    assert_eq!(f.model.as_deref(), Some("claude-haiku-5-5"));
 }
 
 /// 經過真的工人：Claude Code 每整理一次對話印一行，結果檔記整理了幾次（`claude-check` 第 8 項看）；沒整理過不寫這欄。

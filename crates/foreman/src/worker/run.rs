@@ -148,6 +148,8 @@ pub(super) struct Seen {
 struct Said {
     /// 開場那行的登入方式（第一次的）。
     api_key_source: Option<String>,
+    /// 開場那行的模型（第一次的；補正那一輪是同一次執行，不清）。回報與結果檔都帶。
+    model: Option<String>,
     /// 第一筆結果行是 Claude Code 自己回報出錯時的原值。
     ai_error: Option<AiError>,
     /// 最後一次不是 `allowed` 的額度狀態；結果行出錯時併進 `ai_error`。
@@ -183,6 +185,9 @@ impl Said {
         match note {
             Note::ApiKeySource(s) => {
                 self.api_key_source.get_or_insert(s);
+            }
+            Note::Model(m) => {
+                self.model.get_or_insert(m);
             }
             Note::RateLimited(s) => self.rate_limit = Some(s),
             Note::AiError(e) if first_result => self.ai_error = Some(e),
@@ -233,7 +238,7 @@ pub(super) struct Doing {
 
 impl Seen {
     /// 補正那一輪開始前：上一輪的結果行與它帶的原值清掉（不然等 AI 結束時會當成已經交了結果、照上一輪的時間砍它）；
-    /// 對話編號、最後有輸出的時間、登入方式留著（同一段對話、同一個工人）。
+    /// 對話編號、最後有輸出的時間、登入方式、模型留著（同一段對話、同一個工人）。
     fn next_round(&mut self) {
         self.result = None;
         self.uncounted = None;
@@ -489,7 +494,7 @@ pub fn main(dir: &Path) -> u8 {
     let (stop_tx, stop_rx) = mpsc::channel();
     let beats = {
         let (dir, seen, alive) = (dir.to_path_buf(), Arc::clone(&seen), Arc::clone(&alive));
-        let account = account.clone();
+        let (account, asked) = (account.clone(), order.model.clone());
         let every = Duration::from_millis(order.beat_every_ms).max(MIN_BEAT);
         // 次數接著資料夾裡舊的回報往下數：同一次執行的工人被重起時，次數不會倒退，
         // 控制程式那一側靠「次數變大」判斷有新回報。從 1 開始數的話 tests/worker_run.rs 第 9c 列會紅。
@@ -512,6 +517,7 @@ pub fn main(dir: &Path) -> u8 {
                     alive: &alive,
                     seen: &seen,
                     account: account.as_deref(),
+                    asked: asked.as_deref(),
                 };
                 beat_loop(&dir, every, first, &beat, &stop_rx)
             }),
@@ -1884,6 +1890,8 @@ struct BeatFrom<'a> {
     alive: &'a AtomicBool,
     seen: &'a Mutex<Seen>,
     account: Option<&'a str>,
+    /// 派工單寫的模型，只跟著 AI 報的模型一起寫。
+    asked: Option<&'a str>,
 }
 
 /// 「回報」：立刻寫一次，之後每 `every` 寫一次，主執行緒說停才停。
@@ -1897,12 +1905,13 @@ fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &
         seq += 1;
         let woke = Instant::now();
         // 一次鎖、一起讀：同一句裡鎖兩次，第一把要到整句結束才放，第二次會等自己（卡死）。
-        let (last_output_at, quota, doing) = {
+        let (last_output_at, quota, doing, model) = {
             let seen = lock(from.seen);
             (
                 seen.last_output_at,
                 seen.said.quota.clone(),
                 seen.doing.now.clone(),
+                seen.said.model.clone(),
             )
         };
         let beat = Beat {
@@ -1914,6 +1923,8 @@ fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &
             account: from.account.map(str::to_string),
             quota,
             doing,
+            model_asked: model.as_ref().and(from.asked).map(str::to_string),
+            model,
         };
         // 寫不進去：這一次跳過、下一次再寫。控制程式看的是回報有沒有在一段時間內變新，偶爾少一次不會誤判。
         let written = write_beat(dir, &beat);
@@ -1976,6 +1987,8 @@ fn deliver(
         api_key_source: said.api_key_source,
         result_line_at: said.result_line_at,
         account: said.account,
+        model_asked: (said.model.as_ref()).and_then(|_| order?.model.clone()),
+        model: said.model,
         compactions: said.compactions,
         no_model_rules: order.is_some_and(|o| o.ai.no_model_rules),
         quota: said.hit.or(said.quota),
