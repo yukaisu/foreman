@@ -24,7 +24,7 @@
 use super::{Place, PlaceKind, files, machine, mask, normalize};
 use crate::engine::program::message as program_message;
 use crate::store::{JobId, Millis};
-use crate::worker::message::{RESULT_FILE, read_finish, run_dir, write_json};
+use crate::worker::message::{RESULT_FILE, parse_json, run_dir, write_json};
 use crate::worker::run::now_ms;
 use crate::{taipei, workspace};
 use foreman_core::snapshot::fingerprint;
@@ -41,9 +41,12 @@ const FORMAT: u32 = 1;
 /// 一般帳號改得了修改時間、改不了狀態時間，換掉內容一定看得出來。什麼時候調：盯的檔常常比它大、又常常只動時間不動內容時。
 const SMALL: u64 = 1024 * 1024;
 
-/// 執行檔、起點檔最多讀多大。執行檔開發版約一百多 MB、起點檔幾十 KB（2026-12-22）；超過當成有變。
+/// 執行檔最多讀多大。開發版約一百多 MB（2026-12-22）；超過當成有變。
 /// 什麼時候放寬：真的執行檔接近它時。
 const MAX_READ: u64 = 512 * 1024 * 1024;
+
+/// 結果檔、起點檔最多讀多大：平常幾十 KB。什麼時候放寬：AI 交的文字真的接近它時。
+const MAX_RESULT: u64 = 64 * 1024 * 1024;
 
 /// 已經有這麼多處有變就不再一處一處問 git（每處要起好幾次）：反正要停下，只剩「變了幾處」會多算提交過的。
 /// 什麼時候調：常常看到幾處裡混著提交過的時。
@@ -220,6 +223,8 @@ struct Seen {
 /// 起點那時，一處在哪個 git 資料夾、哪一顆提交。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Repo {
+    /// 那一處真的在哪：之後改指到同一個 git 裡的另一份，不能拿另一份的提交當「提交過」。
+    at: PathBuf,
     top: PathBuf,
     head: String,
 }
@@ -478,10 +483,13 @@ fn repos_of(watch: &Watch) -> BTreeMap<String, Repo> {
             }
             let top = workspace::top_of(&dir).ok()??;
             let head = workspace::head(&dir).ok()?;
-            Some(Repo { top, head })
+            let at = PathBuf::new(); // 每一處不同，放進去時才填
+            Some(Repo { at, top, head })
         });
         if let Some(repo) = repo {
-            out.insert(key(&spot.path), repo.clone());
+            let at = files::real(&spot.path).unwrap_or_else(|_| spot.path.clone());
+            let repo = Repo { at, ..repo.clone() };
+            out.insert(key(&spot.path), repo);
         }
     }
     out
@@ -535,6 +543,9 @@ fn committed(
         let Some(repo) = before.repos.get(&key(&spot.path)) else {
             continue;
         };
+        if repo.at != real {
+            continue;
+        }
         let dir = git_side(&spot.path);
         // 換掉檔之後在上層另開一個 git 再提交的不算。
         // `file_at` 對「讀不到這顆提交」也回沒有，所以一起確認讀得到最新提交。
@@ -763,7 +774,7 @@ impl Keeper {
         let mut state = self.state.borrow_mut();
         state.taken = true;
         state.answer = Some(Err(stop.clone()));
-        if let Err(e) = write_json(&self.root, &file_name(self.job), before) {
+        if let Err(e) = self.save(before) {
             eprintln!("盯著的檔的起點寫不進去：{e}");
         }
         Err(stop)
@@ -780,7 +791,7 @@ impl Keeper {
         };
         let seen = see(watch, &worker_path()).map_err(stop)?;
         let before = self.before(watch, seen, repos_of(watch));
-        write_json(&self.root, &file_name(self.job), &before)
+        self.save(&before)
             .map_err(|e| stop(format!("起點寫不進 {}：{e}", self.root.display())))?;
         *self.state.borrow_mut() = State {
             taken: true,
@@ -821,16 +832,26 @@ impl Keeper {
 
     /// 讀起點檔。AI 改得到它：不等管道、不跟捷徑、不讀沒底的。
     fn read_before(&self) -> Result<Option<Before>, String> {
-        let bytes = match read_regular(&before_path(&self.root, self.job), MAX_READ) {
+        let bytes = match read_regular(&before_path(&self.root, self.job), MAX_RESULT) {
             Ok((bytes, _)) => bytes,
             Err(e) if gone(&e) => return Ok(None),
             Err(e) => return Err(e.to_string()),
         };
-        let before: Before = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if before.format != FORMAT {
-            return Err(format!("格式號 {} 不認得", before.format));
+        let text = String::from_utf8_lossy(&bytes);
+        parse_json(&text, FORMAT)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    /// 寫起點檔。同名的暫存檔、被換成資料夾的起點檔先拿掉：前者是管道會一直等，後者蓋不過去、每次再試都停。
+    fn save(&self, before: &Before) -> Result<(), String> {
+        let name = file_name(self.job);
+        let at = before_path(&self.root, self.job);
+        workspace::remove_tree(&self.root.join(format!(".{name}.tmp")))?;
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
+            workspace::remove_tree(&at)?;
         }
-        Ok(Some(before))
+        write_json(&self.root, &name, before).map_err(|e| e.to_string())
     }
 
     /// 比，並印一行看了幾處幾個檔（進系統紀錄）：哪天清單挑到 0 處，從這行看得出來。
@@ -853,14 +874,15 @@ impl Keeper {
     /// 那次執行的結果寫了「比過了」沒。結果不在、讀不懂都算沒比過。
     fn was_compared(&self, run: u64) -> bool {
         let dir = run_dir(&self.root, self.job, run);
-        // 結果檔 AI 也改得到：換成管道的話一讀就卡住。不是一般的檔就當成沒比過。
-        let odd =
-            |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok_and(|m| !m.is_file());
-        if odd(RESULT_FILE) || odd(program_message::RESULT_FILE) {
-            return false;
-        }
-        read_finish(&dir).is_ok_and(|f| f.is_some_and(|f| f.compared))
-            || program_message::read_finish(&dir).is_ok_and(|f| f.is_some_and(|f| f.compared))
+        // 結果檔 AI 也改得到：不等管道、不讀沒底的；只要「比過了」那一欄。
+        [RESULT_FILE, program_message::RESULT_FILE]
+            .iter()
+            .any(|name| {
+                read_regular(&dir.join(name), MAX_RESULT)
+                    .ok()
+                    .and_then(|(b, _)| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .is_some_and(|v| v["compared"] == true)
+            })
     }
 
     fn before(&self, watch: &Watch, seen: Seen, repos: BTreeMap<String, Repo>) -> Before {

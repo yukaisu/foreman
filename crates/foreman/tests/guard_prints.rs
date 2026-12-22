@@ -448,6 +448,14 @@ fn committed_release_and_model_changes_are_excused() {
                 &["settings.local.json（不見了）"],
             ),
             (
+                "刪掉檔，又讓最新提交讀不到",
+                |s| {
+                    remove_file(hook(s, "gate.py")).unwrap();
+                    put(&s.home.join(".claude/.git/HEAD"), "ref: refs/heads/none\n");
+                },
+                &["gate.py（不見了）"],
+            ),
+            (
                 "不在 git 裡的檔被刪",
                 |s| {
                     remove_file(s.home.join(".config/systemd/user/foreman.service")).unwrap();
@@ -801,6 +809,20 @@ fn links_above_a_place_do_not_break_the_excuses() {
         "{}",
         stop.reason
     );
+
+    // 捷徑改指到同一個 git 裡另一份提交過的舊檔：不是使用者提交的新版，要停。
+    put(&real.join("hooks/gate.py"), "print(9)\n");
+    put(&real.join("old/hooks/gate.py"), "print(0)\n");
+    commit(&real);
+    k.take().unwrap();
+    remove_file(s.home.join(".claude")).unwrap();
+    symlink(real.join("old"), s.home.join(".claude")).unwrap();
+    let stop = k.check().unwrap_err();
+    assert!(
+        stop.reason.contains("gate.py（內容變了）"),
+        "{}",
+        stop.reason
+    );
 }
 
 /// AI 把檔換成讀不完的、把起點檔或上一次的結果檔換成管道：照樣很快停下，不卡住、不吃光記憶體。
@@ -826,13 +848,7 @@ fn traps_do_not_hang_or_eat_memory() {
         "{}",
         stop.reason
     );
-    let status = read_to_string("/proc/self/status").unwrap();
-    let peak = status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmHWM:"))
-        .unwrap();
-    let kb: u64 = peak.trim().trim_end_matches(" kB").parse().unwrap();
-    assert!(kb < 1_000_000, "吃了 {kb} kB");
+    assert!(peak_kb() < 1_000_000, "吃了 {} kB", peak_kb());
 
     // 卡住的話由另一條執行緒等不到、測試紅，不會一直等。
     let (root, watch) = (s.runs.clone(), s.watch.clone());
@@ -850,8 +866,30 @@ fn traps_do_not_hang_or_eat_memory() {
     create_dir_all(result.parent().unwrap()).unwrap();
     fifo(&result);
     assert!(leftover(2).is_err(), "結果檔是管道：當成沒比過");
+    remove_file(&result).unwrap();
+    let sparse = std::fs::File::create(&result).unwrap();
+    sparse.set_len(3 << 30).unwrap();
+    assert!(leftover(2).is_err(), "結果檔大得離譜：當成沒比過");
     fifo(&before_path(&s.runs, JOB));
+    fifo(&s.runs.join(format!(".j{JOB}-prints.json.tmp")));
     assert!(leftover(3).unwrap_err().reason.contains("起點讀不懂"));
+    // 換成資料夾：停一次，起點檔換回自己的，之後不再停在同一處。
+    let before = before_path(&s.runs, JOB);
+    remove_file(&before).unwrap();
+    create_dir_all(before.join("x")).unwrap();
+    assert!(leftover(4).unwrap_err().reason.contains("起點讀不懂"));
+    assert!(before.is_file());
+    assert!(peak_kb() < 1_000_000, "吃了 {} kB", peak_kb());
+}
+
+/// 這支測試程式到現在最多用過多少記憶體。
+fn peak_kb() -> u64 {
+    let status = read_to_string("/proc/self/status").unwrap();
+    let peak = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .unwrap();
+    peak.trim().trim_end_matches(" kB").parse().unwrap()
 }
 
 /// 多出很多沒提交的檔：不一個一個問 git，很快停下。
@@ -863,9 +901,14 @@ fn many_uncommitted_files_are_compared_quickly() {
     for n in 0..5_000 {
         write(s.home.join(".claude/hooks").join(format!("n{n}")), "").unwrap();
     }
+    // 一個一個問 git 時量到 4.6 秒以上，不問約 0.3 秒。
     let began = std::time::Instant::now();
     assert!(k.check().unwrap_err().reason.contains("變了 5000 處"));
-    assert!(began.elapsed().as_secs() < 5, "花了 {:?}", began.elapsed());
+    assert!(
+        began.elapsed().as_millis() < 2_000,
+        "花了 {:?}",
+        began.elapsed()
+    );
 }
 
 /// 派工單挑的：每一類都在；資料檔、登入檔、AI 自己的程式碼不在。
