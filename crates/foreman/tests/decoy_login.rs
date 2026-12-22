@@ -3,7 +3,7 @@
 //!
 //! 邊界：經過真的 `foreman worker` 與真的 `gh`、`git`；AI 是一支 `sh` 腳本。派工單的環境用正式的 `claude_config` 組，不手抄。
 //! 每支都清空環境，只放 `PATH`、`HOME`（暫存資料夾）與那支要的變數：不碰這台機器真的登入。`gh` 不連網路。
-//! 保護不到：真的 Claude Code 會不會把環境改掉（`tests/claude_real.rs` 第 12 支，在本機跑）。
+//! 保護不到：真的 Claude Code 會不會把環境改掉（`tests/claude_real.rs` 第 13 支，在本機跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod claude_fake;
