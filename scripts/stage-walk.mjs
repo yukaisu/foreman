@@ -328,7 +328,7 @@ try {
       // 3. 接回寫程式那段對話交代一句，當下不改檔。
       const show = await foreman('job', 'show', String(id));
       await writeFile(join(out, 'job-show-merge.txt'), show);
-      const talk = new RegExp(`AI 對話 implement：([0-9a-f-]{36})[^\\n]*\\n\\s*要接著談：在 VSCode 打開資料夾 (\\S+)`).exec(show);
+      const talk = new RegExp(`AI 對話 implement：([0-9a-f-]{36})[\\s\\S]*?\\n\\s*cd (\\S+) && claude --resume \\1`).exec(show);
       if (!talk) throw new Error('job show 找不到寫程式那段對話的編號與資料夾（job-show-merge.txt）');
       const [, convo, folder] = talk;
       const prodPath = /^Environment="PATH=(.*)"$/m.exec(readFileSync(PROD_UNIT).toString())?.[1];
@@ -350,7 +350,7 @@ try {
       await writeFile(join(out, 'pr-diff-second.txt'), second);
       const vsOk = added(second, `VSCode 來過 ${N}`) && added(second, `合併前退回過 ${N}`);
       say('3 接回同一段對話交代一句', vsOk ? '過' : '沒過',
-        `用備案 claude --resume ${convo}（網頁版 VSCode 的 Claude 外掛打不開程式開的對話）；交代當下 README 沒改；` +
+        `用 claude --resume ${convo}（網頁版 VSCode 的 Claude 外掛打不開程式開的對話）；交代當下 README 沒改；` +
         `退回去修後 PR #${pr} 改動${added(second, `VSCode 來過 ${N}`) ? '有' : '沒有'}「VSCode 來過 ${N}」、${added(second, `合併前退回過 ${N}`) ? '有' : '沒有'}「合併前退回過 ${N}」（resume-reply.txt、pr-diff-second.txt）`);
 
       const atMerge = (await job()).version;
