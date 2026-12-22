@@ -965,6 +965,7 @@ const REAL_PATH: &str = "FOREMAN_TEST_REAL_PATH";
 #[test]
 fn many_uncommitted_files_are_compared_quickly() {
     if let Some(log) = std::env::var_os(GIT_LOG) {
+        // 500 要比 `guard/prints.rs` 的 `ENOUGH`（問到幾處就不再問）大；那個上限調到 500 以上時，這裡跟著調大。
         let few = git_calls(Path::new(&log), 500);
         assert!(few > 0, "記次數的假 git 沒被叫到");
         let many = git_calls(Path::new(&log), 5_000);
@@ -984,7 +985,12 @@ fn many_uncommitted_files_are_compared_quickly() {
         .env(REAL_PATH, path)
         .output()
         .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
+    // 兩段都印：不收輸出（`RUST_TEST_NOCAPTURE`）或子程序被中止時，原因在 stderr。
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     // 名字對不上時一支都不跑、照樣成功，所以要看真的跑了一支。
     assert!(out.status.success() && said.contains("1 passed"), "{said}");
 }
