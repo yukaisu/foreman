@@ -69,6 +69,8 @@ fn gh_name_is_not_handed_to_other_starters() {
     let outside: Vec<_> = found
         .into_iter()
         .filter(|(f, _)| f != "crates/foreman/src/github/gh.rs")
+        // 只有名字的清單（`CALLED`：看各會找到哪一支，不起程式），剛好一處；多一處照樣紅。
+        .filter(|hit| *hit != ("crates/foreman/src/guard/prints.rs".to_string(), 1))
         .collect();
     assert!(
         outside.is_empty(),

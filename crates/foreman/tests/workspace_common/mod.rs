@@ -169,6 +169,7 @@ impl Site {
             outbound: Some(fake_gitleaks::spec(&self.gitleaks())),
             decoy: None,
             dir: None,
+            watch: None,
         }
     }
 

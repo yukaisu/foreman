@@ -31,6 +31,9 @@
 //! `ANSWER_WAIT`）、記一行 `asks.jsonl`；我們放行、AI 那邊又擋下的當場補一行（`layer` 是 `claude_code`，模型判斷擋的 `by` 是
 //! `auto_mode`），當場那行漏了的照結果行補。來問時模型判斷沒開著：不准、收掉 AI、算沒做完停下。
 //!
+//! 盯著的檔（派工單帶 `watch` 時，`crate::guard::prints`）：起 AI 前記一次起點、AI 結束後收回改動之前再看一次，
+//! 有變就算沒做完、改動不收。上一次被砍沒比到的，這一次起 AI 之前補比。
+//!
 //! 刻意不做的：
 //! - 不處理任何訊號：系統收工人時對整組送訊號，工人與 AI 一起結束；檔都是改名寫入，死在哪一刻都不會留下半個結果。
 //! - AI 沒交結果時沒有時限：AI 卡住不交結果，由控制程式照步驟表那一格的時限把工人收掉。
@@ -64,6 +67,7 @@ use super::quote;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
 use crate::guard;
+use crate::guard::prints::{Keeper, Who, joined};
 use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use std::io::{BufRead, BufReader, Write};
@@ -386,6 +390,7 @@ pub fn main(dir: &Path) -> u8 {
             return deliver(
                 dir,
                 None,
+                &Keeper::idle(),
                 Outcome::Broken { reason: why },
                 "AI 沒起",
                 None,
@@ -398,6 +403,7 @@ pub fn main(dir: &Path) -> u8 {
             return deliver(
                 dir,
                 None,
+                &Keeper::idle(),
                 Outcome::Broken { reason: why },
                 "AI 沒起",
                 None,
@@ -422,6 +428,7 @@ pub fn main(dir: &Path) -> u8 {
             return deliver(
                 dir,
                 Some(&order),
+                &Keeper::idle(),
                 Outcome::Broken { reason: why },
                 "AI 沒起",
                 None,
@@ -430,6 +437,24 @@ pub fn main(dir: &Path) -> u8 {
             );
         }
     };
+    // 上一次被砍、沒比到的先補比：要在下面還原 AI 那份之前，還原會把 `.claude/` 裡多的檔清掉。
+    // 放到還原之後 tests/worker_prints.rs「砍掉後補比」那支會紅。
+    let keeper = Keeper::new(&root, order.job, order.run, Who::Ai, order.watch.as_ref());
+    if let Err(stop) = keeper.leftover() {
+        step(dir, "補比上一次的起點：盯著的檔有變");
+        return deliver(
+            dir,
+            Some(&order),
+            &keeper,
+            Outcome::Broken {
+                reason: stop.reason,
+            },
+            "AI 沒起",
+            None,
+            started,
+            Said::default(),
+        );
+    }
     // 派工單寫了要取回改動才有（`collect.rs`）。底要在 AI 動手之前記好；記不下來就不起 AI（起了也分不出哪些是它改的）。
     // 拿掉這段 tests/worker_collect.rs 第 7 列會紅。
     let collector = collect::pick(order.collect);
@@ -440,6 +465,7 @@ pub fn main(dir: &Path) -> u8 {
         return deliver(
             dir,
             Some(&order),
+            &keeper,
             Outcome::Broken { reason: why },
             "AI 沒起",
             None,
@@ -452,6 +478,21 @@ pub fn main(dir: &Path) -> u8 {
     }
     // AI 那份最上層的兩個資料夾：清掉上一格留在 `foreman-to-user/` 的、放最新一版示意圖（放不成題目就不提它）。
     let order = before_ai(dir, &root, order);
+    // 要給 AI 看的檔都放好了才記起點，工人自己放的不會被當成 AI 改的。記不下來就不起 AI。
+    if let Err(stop) = keeper.take() {
+        return deliver(
+            dir,
+            Some(&order),
+            &keeper,
+            Outcome::Broken {
+                reason: stop.reason,
+            },
+            "AI 沒起",
+            None,
+            started,
+            Said::default(),
+        );
+    }
     // 起 AI 之前讀這次用哪個帳號；讀不到照樣起（帳號欄空著），原因印在錯誤輸出。
     let account = read_account(dir, &order, launcher.as_ref());
     let said = Said {
@@ -483,6 +524,7 @@ pub fn main(dir: &Path) -> u8 {
             return deliver(
                 dir,
                 Some(&order),
+                &keeper,
                 Outcome::Broken { reason: why },
                 "AI 沒起",
                 None,
@@ -531,7 +573,7 @@ pub fn main(dir: &Path) -> u8 {
         &prompt_uuid(order.run, 0),
     ) {
         beats.stop();
-        return unconfirmed(dir, &order, &seen, &why, started);
+        return unconfirmed(dir, &order, &keeper, &seen, &why, started);
     }
     // 送話執行緒：工人結束時跟著結束（不用收：送出去的話讀到才算，沒讀到的下一次叫 AI 再帶）。
     let _talker = Talker::start(dir, &launcher, &chat);
@@ -558,6 +600,7 @@ pub fn main(dir: &Path) -> u8 {
                 return deliver(
                     dir,
                     Some(&order),
+                    &keeper,
                     Outcome::Broken { reason: why },
                     "AI 結束碼不明",
                     session.as_deref(),
@@ -570,12 +613,40 @@ pub fn main(dir: &Path) -> u8 {
         // 不收回改動、不對清單：跟被砍一樣算沒做完，下一次是同一次進格，取回的底沿用、清單累計（`watch.rs` 的 `retried`）。
         // 排在「被別人砍」前面：撞額度時是工人自己砍的。拿掉這段 tests/quota.rs 被拒那幾支會紅（等不到帳號停下）。
         let hit = lock(&seen).said.hit.clone().filter(|_| order.quota_pause);
+        // 被別人砍的不比、不寫結果：下一次起來時 `Keeper::leftover` 補比。
+        let by_other = !gave_up && hit.is_none() && launcher.killed(status);
+        // 其他提早離開的路由 `deliver` 補比；這裡先比，是因為收回改動會在控制程式那份跑 git，設定被改過就不該先跑。
+        if !by_other && let Err(stop) = keeper.check() {
+            beats.stop();
+            step(dir, "盯著的檔有變");
+            let mut ai = format!("盯著的檔有變、改動沒收（AI 結束碼 {}）", code_text(status));
+            let mut reason = stop.reason;
+            if hit.is_some() {
+                ai.push_str("、這次也撞額度");
+                reason.push_str("\n這次也撞到額度，再做一次時會照平常等額度。");
+            }
+            if let Some(off) = &lock(&seen).model_off {
+                reason.push('\n');
+                reason.push_str(off);
+            }
+            return deliver(
+                dir,
+                Some(&order),
+                &keeper,
+                Outcome::Broken { reason },
+                &ai,
+                session.as_deref(),
+                started,
+                lock(&seen).said.clone(),
+            );
+        }
         if hit.is_some() {
             beats.stop();
             step(dir, "撞額度、收掉 AI");
             return deliver(
                 dir,
                 Some(&order),
+                &keeper,
                 Outcome::QuotaHit,
                 &format!("撞額度、工人把 AI 收了（AI 結束碼 {}）", code_text(status)),
                 session.as_deref(),
@@ -592,6 +663,7 @@ pub fn main(dir: &Path) -> u8 {
             return deliver(
                 dir,
                 Some(&order),
+                &keeper,
                 Outcome::Broken { reason },
                 &format!(
                     "模型判斷沒開著、工人把 AI 收了（AI 結束碼 {}）",
@@ -609,7 +681,7 @@ pub fn main(dir: &Path) -> u8 {
         // 跟下面對調順序第 12b 列會紅。
         // 工人自己砍的（交了結果、等滿了）不問 `killed`：那是「AI 賴著不走」，照它已經交的結果寫。
         // 拿掉 `!gave_up` tests/worker_launch.rs 第 10 列會紅。
-        if !gave_up && launcher.killed(status) {
+        if by_other {
             beats.stop();
             step(dir, "沒寫結果（AI 被別人砍掉）");
             summary(
@@ -697,6 +769,7 @@ pub fn main(dir: &Path) -> u8 {
         {
             lock(&seen).next_round();
             alive.store(true, Ordering::SeqCst);
+            keeper.started();
             running = match start_ai(
                 dir,
                 &order,
@@ -717,6 +790,7 @@ pub fn main(dir: &Path) -> u8 {
                     return deliver(
                         dir,
                         Some(&order),
+                        &keeper,
                         Outcome::Broken { reason: why },
                         &ai,
                         session.as_deref(),
@@ -735,7 +809,7 @@ pub fn main(dir: &Path) -> u8 {
                 &prompt_uuid(order.run, 1),
             ) {
                 beats.stop();
-                return unconfirmed(dir, &order, &seen, &why, started);
+                return unconfirmed(dir, &order, &keeper, &seen, &why, started);
             }
             round2 = true;
             // 第一輪有對清單（對上或對不上）就記著：補正那一輪的清單照同一套規矩判（`settle`），
@@ -817,6 +891,7 @@ pub fn main(dir: &Path) -> u8 {
         return deliver(
             dir,
             Some(&order),
+            &keeper,
             outcome,
             &ai,
             session.as_deref(),
@@ -841,7 +916,14 @@ struct Ends<'a> {
 }
 
 /// AI 沒確認「會先問」：寫沒做完（停下等人，不退回），原因寫清楚。
-fn unconfirmed(dir: &Path, order: &Order, seen: &Mutex<Seen>, why: &str, started: Instant) -> u8 {
+fn unconfirmed(
+    dir: &Path,
+    order: &Order,
+    keeper: &Keeper,
+    seen: &Mutex<Seen>,
+    why: &str,
+    started: Instant,
+) -> u8 {
     step(dir, "AI 沒確認會先問控制程式、收掉 AI");
     let (session, said) = {
         let seen = lock(seen);
@@ -850,6 +932,7 @@ fn unconfirmed(dir: &Path, order: &Order, seen: &Mutex<Seen>, why: &str, started
     deliver(
         dir,
         Some(order),
+        keeper,
         Outcome::Broken {
             reason: format!("Claude Code 沒確認會先問控制程式（{why}）"),
         },
@@ -1967,15 +2050,23 @@ fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &
 
 /// 寫結果、印摘要。寫不進去回 1：控制程式看到的是「工人不在了、沒有結果」，會重派。
 /// `talk` 是 AI 報過的對話編號（沒報過、AI 沒起是 `None`），寫進結果檔與摘要。
+/// 寫結果只有這一個出口，所以盯著的檔在這裡比（前面比過就用上次的答案）：有變一律改成沒做完，提早離開的路不用各自記得。
+/// 拿掉這裡的 `check` tests/worker_prints.rs「AI 沒確認會先問」那支會紅。
+#[allow(clippy::too_many_arguments)]
 fn deliver(
     dir: &Path,
     order: Option<&Order>,
+    keeper: &Keeper,
     outcome: Outcome,
     ai: &str,
     talk: Option<&str>,
     started: Instant,
     said: Said,
 ) -> u8 {
+    let (outcome, changed) = match keeper.check() {
+        Ok(()) => (outcome, None),
+        Err(stop) => (stopped(outcome, &stop.reason), stop.alert),
+    };
     let kind = kind(&outcome);
     let said = said.finish();
     let finish = Finish {
@@ -2001,6 +2092,8 @@ fn deliver(
         criteria_check: said.criteria.check,
         criteria_version: said.criteria_version,
         quote_first_gaps: said.quote_first_gaps,
+        changed,
+        compared: keeper.compared(),
     };
     match write_finish(dir, &finish) {
         Ok(()) => {
@@ -2018,6 +2111,20 @@ fn deliver(
             EXIT_WRITE_FAILED
         }
     }
+}
+
+/// 盯著的檔有變：一律沒做完，原本就沒做完或不過的原因接在後面、不蓋掉。
+fn stopped(outcome: Outcome, why: &str) -> Outcome {
+    let was = match outcome {
+        Outcome::Broken { reason } | Outcome::Failed { reason } => reason,
+        Outcome::Passed { .. } | Outcome::QuotaHit | Outcome::Asking => String::new(),
+    };
+    let reason = if was.starts_with(why) {
+        was
+    } else {
+        joined(why, &was)
+    };
+    Outcome::Broken { reason }
 }
 
 /// 在執行資料夾的 `worker-steps.log` 追加一行「時間 階段」：查「工人起來到第一次回報花在哪」用

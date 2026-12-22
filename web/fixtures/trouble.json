@@ -1,7 +1,7 @@
 {
   "format": 4,
   "scenario": "trouble",
-  "about": "出問題：讀不出來、失敗兩種、AI 沒在跑、還沒有畫面位置的一種等你（關卡沒標種類）、方向確認、補資料、子工作被取消、合併後本機沒更新，加一件 PR 還在檢查、兩件停在跑檢查那格（一個測試都沒跑到、同一個測試第二次不穩），加上換版沒換成與一筆系統提醒",
+  "about": "出問題：讀不出來、失敗兩種、AI 沒在跑、還沒有畫面位置的一種等你（關卡沒標種類）、方向確認、補資料、子工作被取消、合併後本機沒更新，加一件 PR 還在檢查、兩件停在跑檢查那格（一個測試都沒跑到、同一個測試第二次不穩），一件做到一半盯著的檔被改了（三處都是最長的字），加上換版沒換成與兩筆系統提醒",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
@@ -17,7 +17,8 @@
     "revisions": [],
     "web_version": "w-20261209-01",
     "upgrade_raw": "試跑沒過：新版開不起來（資料檔結構比程式新）",
-    "health": [{"raw": "Claude Code 2.1.352 升版檢查沒過，先用 2.1.351", "since": 1796779800000}],
+    "health": [{"raw": "Claude Code 2.1.352 升版檢查沒過，先用 2.1.351", "since": 1796779800000},
+      {"raw": "第 466 件工作做到一半，盯著的檔被改了：…資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層//home/me/.local/bin/git（現在找 git 會先找到這支，原本是 /usr/bin/git）、…very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-fo.claude/settings.local.json（多出來的）、…hookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshook.git/hooks/pre-push（內容變了），另有 2 處", "since": 1796780700000}],
     "accounts": [],
     "week": {"start": 1796572800000, "end": 1796918400000, "goals": [], "done_before": [], "summary": null, "leftover": [], "nudge": null},
     "standup": null,
@@ -268,6 +269,19 @@
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true}, "B24": {"can": true, "check": {"pr": 243, "head": "c60b2f9e"}}, "B77": {"can": true}}
+      },
+      {
+        "id": 466, "version": 6, "changed_at": 1796780700000, "title": "訂單匯入補上折扣欄", "project": "findmybook",
+        "stream": "找書", "moved_from": null, "kind": "work", "parent": null, "children": null,
+        "created_at": 1796436000000, "place": "this_week", "place_since": 1796608800000, "state": "failed",
+        "you": {"kind": "failed", "blocks_ai": true, "since": 1796780700000, "asks": null, "other": null, "more": [], "detail": {"how": "not_finished", "raw": "這一格跑的時候，不該動的檔變了 5 處，改動先不收：\n- …資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層//home/me/.local/bin/git（現在找 git 會先找到這支，原本是 /usr/bin/git）\n- …very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-fo.claude/settings.local.json（多出來的）\n- …hookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshook.git/hooks/pre-push（內容變了）\n- 另有 2 處\n可能是 AI 改的，也可能是你或別的程式。按〔重試〕（有的格子叫〔放行重跑〕）就是接受現在的樣子，之後不再報；不是你改的，先改回來或刪掉再按。", "pr_draft": null, "send_back_to": null, "at_merge": false}},
+        "waits_for": null,
+        "ai": {"running": false, "last_output_at": 1796780700000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "retry", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+        "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": null,
+        "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B21": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       }
     ]
   },
