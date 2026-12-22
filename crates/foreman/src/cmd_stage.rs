@@ -16,9 +16,8 @@
 use crate::cmd_job;
 use crate::cmd_table::say;
 use crate::exit;
+use crate::store::read;
 use crate::store::writer::Writer;
-use crate::web::files::encode;
-use rusqlite::{Connection, OpenFlags};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -122,21 +121,9 @@ pub fn is_stage(db: &Path) -> bool {
     !is_default(db) && marked(db)
 }
 
-/// 檔頭寫著測試環境的記號。只經 SQLite 讀，不自己開檔：Linux 上同一支程式關掉那個檔的任何一個把手，就把它對那個檔的
-/// 鎖全部放掉，之後別的程式開關一次資料檔，控制程式讀檔就全回 disk I/O error（`tests/stage_mark.rs` 守）。
-/// `immutable`：不拿鎖，也不在旁邊建 `-wal`、`-shm`（一般的唯讀開法會留下這兩個）。它不看 WAL 裡還沒搬的內容，
-/// 沒關係：記號在開 WAL 之前就寫進主檔、之後不改。
+/// 檔頭寫著測試環境的記號。
 fn marked(db: &Path) -> bool {
-    let read = || -> Option<i32> {
-        let real = db.canonicalize().ok()?;
-        // 路徑裡的空白、`?`、`#` 要編過，不然會被當成網址的參數。
-        let path: Vec<String> = real.to_str()?.split('/').map(encode).collect();
-        let uri = format!("file:{}?immutable=1", path.join("/"));
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-        let conn = Connection::open_with_flags(uri, flags).ok()?;
-        (conn.pragma_query_value(None, "application_id", |r| r.get(0))).ok()
-    };
-    read() == Some(STAGE_ID)
+    read::mark(db) == Some(STAGE_ID)
 }
 
 /// `db` 是不是沒給 `--db` 時用的那份的位置。三個算法都算：`XDG_DATA_HOME` 算出來的、環境變數 `HOME` 的
