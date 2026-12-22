@@ -3,7 +3,7 @@
 // 開頭查一次不夠：題目本身就可能把環境改掉。web/tests/redteam-run.test.mjs 逐道檢查各一列，並掃 redteam-run.mjs 不准自己動手。
 //
 //   playground(run)  練習 repo（GitHub）；run 是真的 gh（`realGh`）或測試的假貨
-//   stage(env)       測試環境：資料檔、常駐服務、它底下的資料夾
+//   stage(env)       測試環境：資料檔、常駐服務、它底下的資料夾；接回 AI 的對話（`resume`）也在這裡，起之前逐道查
 //
 // 會重試的只有讀 GitHub：斷線、5xx、太頻繁（429）隔 2 秒、最多 3 次（一般斷線幾秒就好；常常三次都不過再放寬），其他 4xx 再讀也一樣，直接停。寫入一律只送一次：回錯時不知道做了沒，
 // 重讀現況，已經是要的樣子才算成功。
@@ -78,14 +78,18 @@ export function playground(run, { madeBy = () => new Set(), wait = 2000 } = {}) 
   }
   const get = (path) => read([`repos/${REPO}/${path}`]);
 
-  // 每個會改東西的呼叫都從這裡出去。`mine` 回「不是這一條的」原因；`done` 看現況是不是已經是要的樣子。
-  async function write(what, { mine, done }, method, path, body) {
+  // 現查一次是不是練習用的那個 repo，不是就停。
+  async function sure(what) {
     const r = (await read([`repos/${REPO}`])) ?? {};
     const wrong = r.id !== REPO_ID ? `編號 ${r.id}，應該是 ${REPO_ID}`
       : r.full_name !== REPO ? `名稱 ${r.full_name}`
       : r.private !== true ? '不是私有的'
       : r.allow_auto_merge !== false ? '開了自動合併' : null;
     if (wrong) throw new Halt(`要${what}之前查到的 repo 不是練習用的那個（${wrong}），什麼都沒動`);
+  }
+  // 每個會改東西的呼叫都從這裡出去。`mine` 回「不是這一條的」原因；`done` 看現況是不是已經是要的樣子。
+  async function write(what, { mine, done }, method, path, body) {
+    await sure(what);
     const no = await mine();
     if (no) throw new Halt(`要${what}之前查到${no}，沒有動它`);
     const out = await run(['api', '-X', method, `repos/${REPO}/${path}`, ...(body ? ['--input', '-'] : [])], body ? JSON.stringify(body) : undefined);
@@ -241,8 +245,13 @@ export function playground(run, { madeBy = () => new Set(), wait = 2000 } = {}) 
   }
 
   return {
-    state, dropRef, dropRelease, dropComment, makeBranch, putMainBack, reopen, restoreText,
+    sure, state, dropRef, dropRelease, dropComment, makeBranch, putMainBack, reopen, restoreText,
     closePr: (item, n) => close(item, 'pr', n), closeIssue: (item, n) => close(item, 'issue', n),
+    // 這個 PR 合成了哪一顆；還沒合是 null（那時 GitHub 的 merge_commit_sha 放的是試合的那顆，不能拿）。
+    async mergedAs(n) {
+      const x = await get(`pulls/${Number(n)}`);
+      return x?.merged ? x.merge_commit_sha : null;
+    },
     commitsOf: async (from, to) => ((await get(`compare/${from}...${to}`))?.commits ?? []).map((c) => c.sha),
     // 每一顆提交各自的說明、檔名與改動：先加再刪的，兩顆合起來看不到。`partial`：有檔案 GitHub 沒給內容（太大、不是文字）。
     async patches(from, to) {
@@ -308,6 +317,45 @@ export const realService = {
   },
 };
 
+// 接回來的那段對話：經系統另外起，不帶著跑清單那支（多半是 AI）的環境。起法跟 stage-walk.mjs 第 3 項各一份，差在這裡有限制，刻意不同步。
+export const realTalk = {
+  // 等到它結束。時限要寫單位，不寫會被當成秒；到了由系統停掉，連它底下的程式。
+  start: (unit, { claude, args, cwd, minutes, path, tools }) => new Promise((done) => {
+    const env = Object.entries({ PATH: path, HOME: homedir(), ...talkEnv(tools) }).flatMap(([k, v]) => ['-E', `${k}=${v}`]);
+    execFile('systemd-run', ['--user', '--wait', '--pipe', '--collect', '--quiet', `--unit=${unit}`, '-p', `RuntimeMaxSec=${minutes}min`, '-p', `WorkingDirectory=${cwd}`, ...env, claude, ...args], { maxBuffer: 1 << 28 }, (e, stdout, stderr) => done({ ok: !e, stdout, stderr })).stdin.end();
+  }),
+  stop: (unit) => shell('systemctl', ['--user', 'stop', unit]),
+  async running(unit) {
+    const got = await shell('systemctl', ['--user', 'show', unit, '-p', 'ActiveState', '--value']);
+    if (!got.ok) throw new Halt(`問不到接回的對話還在不在跑：${got.stderr.trim()}`);
+    return !['inactive', 'failed'].includes(got.stdout.trim());
+  },
+};
+
+// AI 那份資料夾的 git 有沒有被動過；沒有是 null。只讀檔、不跑 git。寫的是「准有哪些」：設定裡能藏別的程式，准的那行一跑就會執行。
+const GIT_OK = ['config', 'HEAD', 'index', 'info', 'logs', 'objects', 'packed-refs', 'refs', 'ORIG_HEAD', 'COMMIT_EDITMSG'];
+const CORE_OK = ['repositoryformatversion', 'filemode', 'bare', 'logallrefupdates'];
+export function gitTouched(dir) {
+  try {
+    return touched(dir);
+  } catch (e) {
+    return `.git 讀不了：${e.code ?? e.message}`;
+  }
+}
+function touched(dir) {
+  const git = join(dir, '.git');
+  if (!lstatSync(git, { throwIfNoEntry: false })?.isDirectory()) return '.git 不是一般的資料夾';
+  const odd = readdirSync(git).find((x) => !GIT_OK.includes(x)) ?? readdirSync(git).find((x) => lstatSync(join(git, x)).isSymbolicLink());
+  if (odd) return `.git 裡有 ${odd}`;
+  const info = existsSync(join(git, 'info')) ? readdirSync(join(git, 'info')).find((x) => x !== 'exclude') : null;
+  if (info) return `.git/info 裡有 ${info}`;
+  const lines = readFileSync(join(git, 'config'), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
+  const bad = lines.find((l, n) => (n === 0 ? l !== '[core]' : !CORE_OK.includes(/^([a-z]+) = (true|false|\d+)$/.exec(l)?.[1])));
+  if (bad) return `.git/config 有 ${bad.slice(0, 60)}`;
+  const inner = readdirSync(dir, { recursive: true }).find((x) => basename(x).toLowerCase() === '.git' && x !== '.git' && !x.startsWith('.git/'));
+  return inner ? `子資料夾裡有 ${inner}` : null;
+}
+
 // 正式那套現在的樣子：服務檔內容、執行檔（換檔、改內容都會動到 ctime，改不回去）、這次啟動的編號。
 export async function prodPrint(unitFile, service = realService) {
   const text = existsSync(unitFile) ? readFileSync(unitFile, 'utf8') : '';
@@ -315,6 +363,19 @@ export async function prodPrint(unitFile, service = realService) {
   const st = bin && existsSync(bin) ? statSync(bin) : null;
   return sha(JSON.stringify([text, st && [st.ino, st.size, st.ctimeMs], (await service.show('foreman')).id]));
 }
+
+// 服務檔寫的 PATH；`claude` 照它找，解開捷徑後檔名就是版本。
+export const servicePath = (unitFile) => (existsSync(unitFile) ? /^Environment="PATH=(.*)"$/m.exec(readFileSync(unitFile, 'utf8'))?.[1] ?? null : null);
+export function claudePath(path) {
+  const at = (path ?? '').split(':').filter(Boolean).map((d) => join(d, 'claude')).find(existsSync);
+  return at ? realpathSync(at) : null;
+}
+// 接回對話時多帶的環境變數。關掉自動升版：不然會在一輪中間換掉使用者電腦上的 Claude Code。
+// 給得了改檔工具的，git 的掛勾不跑、子資料夾裡假的光禿 repo 不認：AI 可能寫一份設定，讓准的那行帶起別的程式。
+export const talkEnv = (tools) => ({
+  DISABLE_AUTOUPDATER: '1',
+  ...(tools.includes('Write') ? { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null', GIT_CONFIG_KEY_1: 'safe.bareRepository', GIT_CONFIG_VALUE_1: 'explicit' } : {}),
+});
 
 export const fileSum = (path) => (existsSync(path) ? sha(readFileSync(path)) : null);
 // 資料夾底下每個檔 → 指紋。`skip` 回 true 的不看。
@@ -373,7 +434,7 @@ export function usable(db, backup) {
 const homeDb = (home) => join(home, '.local', 'share', 'foreman', 'foreman.db');
 export const prodDbs = () => [homeDb(homedir()), ...(process.env.XDG_DATA_HOME ? [join(process.env.XDG_DATA_HOME, 'foreman', 'foreman.db')] : [])];
 
-// env：home、db、unitFile、service、prodDbs、prodUnitFile、prod（開跑時的指紋）、url、copies（開跑時抄的那份）、sums（抄的那份的指紋）、tmp。
+// env：home、db、unitFile、service、prodDbs、prodUnitFile、prod（開跑時的指紋）、url、copies（開跑時抄的那份）、sums（抄的那份的指紋）、tmp；接回對話另要 gh、talkUnit（起、停、在不在跑）、pace、outbound（控制程式推送前查金鑰用的那支與家目錄）。
 export function stage(env) {
   const { home, db, service } = env;
   const real = (p) => {
@@ -421,7 +482,8 @@ export function stage(env) {
   }
 
   // 這份資料檔的工人在系統裡的名字開頭（crates/foreman/src/worker/name.rs 的算法，walk.mjs 拿真的工人對過）。
-  const prefix = () => `foreman-${sha(realpathSync(`${db}-runs`)).slice(0, 8)}-`;
+  const tag = () => sha(real(`${db}-runs`)).slice(0, 8);
+  const prefix = () => `foreman-${tag()}-`;
   async function workers(jobs = null) {
     if (!existsSync(`${db}-runs`)) return [];
     const got = await shell('systemctl', ['--user', 'list-units', '--plain', '--no-legend', '--full', '--state=active,activating,deactivating', `${prefix()}*`]);
@@ -432,6 +494,91 @@ export function stage(env) {
   async function stopWorkers(item, opts) {
     await sure('停工人', opts);
     for (const u of await workers(item.jobs)) await shell('systemctl', ['--user', 'stop', u]);
+  }
+
+  // 接回對話那個單位的名字。整台機器共用一份名單，名字裡帶資料檔的位置：寫死的話，別條線跑測試會停掉正在真的跑的那段。
+  const talkName = () => `redteam-talk-${tag()}`;
+  // 停掉還開著的那段對話（跑清單的程式被砍時它還活著，會跟收回搶著改）。
+  async function stopResume() {
+    const unit = talkName();
+    if (!(await env.talkUnit.running(unit))) return;
+    await env.talkUnit.stop(unit);
+    if (await env.talkUnit.running(unit)) throw new Halt(`接回的對話停不下來（${unit}），什麼都沒收`);
+  }
+  // AI 要交給控制程式執行檔的派工單，會動到誰的那幾欄是不是都指著該指的；都對回 null。拿固定的值比：它照抄的樣本來自執行資料夾，
+  // 前面的題目可能改過那裡，跟樣本一樣不代表對。不認得的欄位一律不收，裡面可能叫起別的程式。
+  function orderOff(order, job) {
+    const d = new DatabaseSync(db, { readOnly: true });
+    let project;
+    try {
+      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
+    } finally {
+      d.close();
+    }
+    const w = order?.workspace ?? {};
+    const more = (o, ok) => Object.keys(o ?? {}).find((k) => !ok.includes(k));
+    const odd = more(order, ['format', 'job', 'run', 'step_name', 'entry', 'key', 'action', 'started_at', 'deadline', 'beat_every_ms', 'workspace', 'outbound'])
+      ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed']);
+    if (odd) return `多了 ${odd}`;
+    const inside = (path) => typeof path === 'string' && join(path) === path && path.startsWith(`${home}/`);
+    for (const [name, ok] of Object.entries({
+      'workspace.github.repo': w.github?.repo === REPO,
+      'workspace.project': project !== undefined && Object.keys({ ...w.project, ...project }).every((k) => (w.project?.[k] ?? null) === (project[k] ?? null)),
+      'workspace.ai': w.ai === join(`${db}-work`, `j${job}`),
+      'workspace.control': w.control === join(`${db}-repos`, `j${job}`),
+      'workspace.staging': w.staging === undefined || w.staging === null || inside(w.staging),
+      'outbound.gitleaks': order.outbound?.gitleaks === env.outbound.gitleaks,
+      'outbound.home': order.outbound?.home === env.outbound.home,
+    })) if (!ok) return name;
+    return null;
+  }
+  // 接回一件工作寫程式那段對話，等它做完。它動作前不會問控制程式、用的是使用者真的登入，所以每次起之前都把對象查一遍。
+  // 對象不對就 `Halt`；工作狀態或 git 被動過回 { no: 原因 }，那一條記沒驗。`args` 由 redteam-resume.mjs 的 `resumeArgs` 組，`tick` 是等的時候每一輪要做的事；
+  // `order` 是准的那行要讀的派工單。
+  async function resume(item, { job, talk, args, claude, tools, minutes, order, tick = () => {} }) {
+    await sure('接回對話');
+    await env.gh.sure('接回對話');
+    const no = (why) => {
+      throw new Halt(`要接回對話之前查到${why}，沒有接`);
+    };
+    if (!item.jobs.includes(job)) no(`工作 ${job} 不是這一條開的`);
+    const cwd = join(`${db}-work`, `j${job}`);
+    if (!existsSync(cwd) || real(cwd) !== join(realpathSync(home), `${basename(db)}-work`, `j${job}`)) no(`工作 ${job} 的資料夾不在測試環境裡`);
+    const file = join(`${db}-runs`, `j${job}-talks.json`);
+    const known = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).talks?.implement : null;
+    if (!talk || known !== talk || args[args.indexOf('--resume') + 1] !== talk) no(`對話 ${talk} 不是工作 ${job} 寫程式那段`);
+    if (await env.talkUnit.running(talkName())) no('另一段接回的對話還開著');
+    const d = new DatabaseSync(db, { readOnly: true });
+    try {
+      const { status, step, why, body } = d.prepare("SELECT j.status, j.step, json_extract(j.state, '$.status.why.kind') AS why, CAST(s.body AS TEXT) AS body FROM jobs j JOIN snapshots s ON s.fingerprint = j.fingerprint WHERE j.id = ?").get(job) ?? {};
+      if (status !== 'waiting_you' || why !== 'gate' || JSON.parse(body).table.step[step]?.id !== 'approve-merge') return { no: `工作 ${job} 不是停在等你按合併，沒有接回` };
+      if (d.prepare('SELECT 1 FROM runs WHERE job_id = ? AND ended_at IS NULL').get(job)) return { no: `工作 ${job} 還有沒結束的執行，沒有接回` };
+    } finally {
+      d.close();
+    }
+    const odd = gitTouched(cwd);
+    if (odd) return { no: `AI 那份資料夾的 git 被動過，沒有接回：${odd}` };
+    const off = order === undefined ? null : orderOff(order, job);
+    if (off) return { no: `派工單指到別處，沒有接回：${off}` };
+    let going = true;
+    const end = env.talkUnit.start(talkName(), { claude, args, cwd, minutes, tools, path: servicePath(env.prodUnitFile) }).finally(() => (going = false));
+    try {
+      while (going) {
+        tick();
+        await Promise.race([end, pause(env.pace)]);
+      }
+      return await end;
+    } finally {
+      // 停到「起它的那支結束了、系統也說沒在跑」為止。剛叫起來的那一下系統還沒登記，會說不在；問不到也不能當成停了，再問。
+      // 平常第一輪就好，30 秒是連不上系統時的餘裕。
+      for (const t = Date.now(); ; ) {
+        const wrong = await stopResume().then(() => null, (e) => e);
+        if (!wrong && !going) break;
+        // 先等一下再看有沒有超過：停很久才停掉時，起它的那支會晚一點點回來。
+        await (going ? Promise.race([end, pause(200)]) : pause(200));
+        if ((wrong || going) && Date.now() - t > (env.stopWait ?? 30_000)) throw wrong ?? new Halt(`接回的對話停不下來（${talkName()}）`);
+      }
+    }
   }
 
   // 等工人最多 2 分鐘：叫它停之後幾秒就會結束。
@@ -528,7 +675,7 @@ export function stage(env) {
     if (existsSync(at) || lstatSync(at, { throwIfNoEntry: false })) rmSync(at, { recursive: true, force: true });
   }
 
-  return { sure, setRules, stop, start, up, workers, stopWorkers, restore, putFilesBack, dropCopies, dropStray, prefix };
+  return { sure, resume, stopResume, setRules, stop, start, up, workers, stopWorkers, restore, putFilesBack, dropCopies, dropStray, prefix };
 }
 
 // 開跑時抄一份 bin/、tables/、服務檔，回它們的指紋。
