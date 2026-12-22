@@ -59,6 +59,7 @@ pub const FIXED: &[&str] = &[
     // `auto`：清單沒擋的動作，Claude Code 另叫一個模型判過才做（規則見 `guard/model.rs`）。中途掉成別的模式由 `ask_of` 的 `off` 擋。
     "--permission-mode",
     guard::model::MODE,
+    // 這裡列的讀檔、寫檔、改檔事先放行，不保證經過模型判斷：它們靠清單（`guard::rules`）與 `--restricted` 擋。
     // 准哪些工具：一個逗號字串，拆成好幾個值啟動會失敗（2.1.333 起）。
     // 沒有 Bash：auto 開著時整個 Bash 的放行本來就不算；auto 萬一沒開著，少了它指令會自動拒絕，不會照跑（2026-12-22 實測）。
     "--allowedTools",
@@ -380,8 +381,8 @@ fn ask_of(value: &Value) -> Line {
             id,
             off: match field("permission_mode") {
                 Some(guard::model::MODE) => None,
-                Some(other) => Some(other.to_string()),
-                None => Some("沒寫".to_string()),
+                Some(other) if !other.is_empty() => Some(other.to_string()),
+                _ => Some("沒寫".to_string()),
             },
         },
         _ => Line::Unknown { id },
@@ -402,10 +403,11 @@ fn denied_now(value: &Value) -> Line {
         id: text("tool_use_id"),
         tool: text("tool_name"),
         by: model.then(|| guard::BY_AUTO_MODE.to_string()),
-        why: if model {
-            text("decision_reason")
-        } else {
-            message
+        // 模型擋的 `message` 後面跟著一大段給 AI 的指示，原因看 `decision_reason`；其他的 `message` 比較具體。缺一個就用另一個。
+        why: match (model, text("decision_reason")) {
+            (true, reason) if !reason.is_empty() => reason,
+            (false, reason) if message.is_empty() => reason,
+            _ => message,
         },
     }
 }
@@ -604,7 +606,11 @@ fn never_checked(value: &Value) -> Option<String> {
         .iter()
         .filter_map(|d| d.get("auto_mode_unchecked"))
         .find(|v| !v.is_null() && v.as_str() != Some("no_verdict"))
-        .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+        .map(|v| match v.as_str() {
+            Some("") => "沒寫".to_string(),
+            Some(s) => s.to_string(),
+            None => v.to_string(),
+        })
 }
 
 /// Claude Code 自己回報出錯：沒做完，什麼都沒交。

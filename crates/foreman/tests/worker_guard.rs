@@ -292,3 +292,22 @@ fn a_run_without_rules_says_so() {
         assert_eq!(read_finish(&dir).unwrap().unwrap().no_model_rules, off);
     }
 }
+
+/// 擋下那行沒帶編號：分不出是不是同一次，每一行都記，不會只剩第一筆。
+#[test]
+fn denials_without_an_id_are_all_logged() {
+    let script = r#"IFS= read -r _; echo '{"type":"hello","ok":true}'; IFS= read -r _
+for w in one two; do echo '{"type":"denied","id":"","tool":"Bash","by":"auto_mode","why":"'$w'"}'; done
+echo '{"type":"result","outcome":{"kind":"passed"}}'; cat > /dev/null"#;
+    let o = guarded(
+        "題目",
+        vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()],
+    );
+    let dir = prepared("guard-no-id", &o);
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let why: Vec<_> = (read_asks(&dir).unwrap().into_iter())
+        .filter_map(|a| a.why)
+        .collect();
+    assert_eq!(why, ["one", "two"]);
+}

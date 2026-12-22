@@ -1406,7 +1406,11 @@ fn control_lines_are_classified() {
         }
         other => panic!("{other:?}"),
     }
-    for (mode, want) in [("auto", None), ("default", Some("default"))] {
+    for (mode, want) in [
+        ("auto", None),
+        ("default", Some("default")),
+        ("", Some("沒寫")),
+    ] {
         let with = ask.replace(
             r#""cwd":"/work""#,
             &format!(r#""cwd":"/work","permission_mode":"{mode}""#),

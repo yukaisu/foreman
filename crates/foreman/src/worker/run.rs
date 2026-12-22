@@ -1737,7 +1737,8 @@ fn answer_ask(
 fn log_denied_now(g: &Guarding, id: &str, tool: &str, by: Option<String>, why: &str) {
     let passed = {
         let mut st = lock(&g.state);
-        if st.logged.contains(id) {
+        // 沒帶編號的分不出是不是同一次，寧可多記。
+        if !id.is_empty() && st.logged.contains(id) {
             return;
         }
         st.passed.remove(id)
