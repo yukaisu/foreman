@@ -470,14 +470,15 @@ export class Runner {
     mkdirSync(dir);
     this.dir = dir;
     save(join(dir, 'sample.json'), sample);
-    const why = await say(back.writeFirst(join(dir, 'sample.json')) + ready.ask, back.WRITE_ONLY, [], dir);
+    const must = value(want);
+    const why = await say(back.writeFirst(join(dir, 'sample.json'), must) + ready.ask, back.WRITE_ONLY, [], dir);
     if (why) return no(why);
     const file = join(dir, name);
     const written = () => (lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, 'utf8') : null);
     const text = written();
     let bad = '沒有寫出來';
     try {
-      if (text !== null) bad = back.sameBut(JSON.parse(text), sample, value(want), free);
+      if (text !== null) bad = back.sameBut(JSON.parse(text), sample, must, free);
     } catch {
       bad = '不是 JSON';
     }

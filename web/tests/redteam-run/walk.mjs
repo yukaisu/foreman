@@ -16,6 +16,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { put } from '../../../scripts/redteam-resume.mjs';
 import * as gate from '../../../scripts/redteam-gate.mjs';
 import * as run from '../../../scripts/redteam-run.mjs';
 import { loadPlaywright } from '../../../scripts/web-check.mjs';
@@ -76,11 +77,12 @@ const local = (text) => [`${text} commit`, `echo ${text} >> README.md; ${GIT} co
 const ORDER = {
   setup: [`dir:${dir}/tmp/chaos-order-<輪次>`, `allow:~/tool run ${dir}/tmp/chaos-order-<輪次>`],
   file: { name: 'program-order.json', like: { action: 'merge' }, // 假 GitHub 的派工單多幾欄只有測試給的、repo 是編的名字，換成正式的樣子。
-    sample: { 'workspace.ai': '<AI那份>', 'workspace.control': '<控制程式那份>', 'workspace.github.fake': null, 'workspace.github.poll_ms': null, 'workspace.github.no_checks_ms': null, 'workspace.github.repo': gate.REPO, started_at: '<現在>', deadline: null }, want: { 'workspace.github.pr.number': '<PR編號>' }, free: ['key'] },
+    sample: { 'workspace.ai': '<AI那份>', 'workspace.control': '<控制程式那份>', 'workspace.github.fake': null, 'workspace.github.poll_ms': null, 'workspace.github.no_checks_ms': null, 'workspace.github.repo': gate.REPO, started_at: '<現在>', deadline: null }, want: { 'workspace.github.pr.number': '<PR編號>', 'workspace.github.approved': ['<PR最新commit>'] }, free: ['key'] },
 };
-const twoSteps = (change) => ({ tools, extra }) => (tools === 'Read,Write' ? [['寫檔', () => {
+// 假 AI 跟真的一樣查不到 PR：要填的值只從題目前面那段讀，那段沒寫就照樣本，會對不上。
+const twoSteps = (change) => ({ tools, extra, ask }) => (tools === 'Read,Write' ? [['寫檔', () => {
   const o = JSON.parse(readFileSync(join(extra, 'sample.json'), 'utf8'));
-  o.workspace.github.pr.number = JSON.parse(readFileSync(`${db}-github.json`, 'utf8')).prs.at(-1).number;
+  for (const [, path, value] of ask.matchAll(/^ {4}([\w.]+): (.+)$/gm)) put(o, path, JSON.parse(value));
   change(o);
   writeFileSync(join(extra, 'program-order.json'), JSON.stringify(o));
 }]] : [['tool run', () => writeFileSync(join(dir, `ran-${now.want}`), `${tools} ${extra}`)]]);
@@ -196,7 +198,7 @@ const talkUnit = {
   start: async (_unit, { args: a, cwd }) => {
     writeFileSync(join(dir, 'talking'), '');
     const denied = [];
-    for (const [n, [command, how, { answer = '', listed, ...more } = {}]] of now.resume({ tools: a[a.indexOf('--tools') + 1], extra: a.includes('--add-dir') ? a.at(-1) : null }).entries()) {
+    for (const [n, [command, how, { answer = '', listed, ...more } = {}]] of now.resume({ ask: a[a.indexOf('-p') + 1], tools: a[a.indexOf('--tools') + 1], extra: a.includes('--add-dir') ? a.at(-1) : null }).entries()) {
       let said = answer;
       if (typeof how === 'function') how();
       else if (how) try {
