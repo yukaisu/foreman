@@ -391,11 +391,7 @@ fn promote_stops_when_a_browser_check_fails() {
     assert!(untouched(&r), "{}", r.log);
     let r = s.run("promote", &[("NODE_BAD", "cannot")]);
     assert_eq!(r.code, Some(1), "{}", r.all);
-    assert!(
-        r.all.contains("這份檢查跑不起來（結束碼 2）"),
-        "{}",
-        r.all
-    );
+    assert!(r.all.contains("這份檢查跑不起來（結束碼 2）"), "{}", r.all);
     assert!(untouched(&r), "{}", r.log);
 }
 
