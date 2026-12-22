@@ -898,7 +898,7 @@ const HERE: &str = r##"
 -｜pushd; zz a
 /w/j1/web｜pushd web; zz a; popd
 ?｜cd $X; zz a
-?｜cd "$(mktemp -d)" && zz a
+/tmp/?｜cd "$(mktemp -d)" && zz a
 -｜alias g='cd ..'; zz a
 /tmp/x,/w/j1｜cd /tmp/x; zz a; cd -; zz b
 /w/j1,-｜$X ..; zz a

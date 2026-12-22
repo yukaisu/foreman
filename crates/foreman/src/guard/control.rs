@@ -598,18 +598,25 @@ fn clearly_out(name: &str, c: &Call) -> bool {
             "--workspace",
             "--cwd",
         ];
-        let at = first_word(words, &valued);
-        let does = text(words.get(at));
+        let does = text(words.get(first_word(words, &valued)));
         if listed(" run run-script ", &does) {
             return false;
         }
-        if listed(" exec dlx x ", &does) {
-            let rest = &words[at + 1..];
-            let mut to = first_word(rest, &["-p", "--package", "-c", "--call"]);
-            to += usize::from(rest.get(to).is_some_and(|w| w.is("--")));
-            if rest.get(to).is_some_and(|w| w.base().is(name)) {
-                return true;
-            }
+        // `exec` 不一定是第一個字：`yarn workspace web exec ssh …`；沒列到的選項的值也會排在它前面。
+        let named = |w: Option<&Word>| w.is_some_and(|w| w.base().is(name));
+        let runs = |(i, w): (usize, &Word)| {
+            let rest = &words[i + 1..];
+            let to = first_word(rest, &["-p", "--package", "-c", "--call"]);
+            let split = rest.iter().position(|w| w.is("--"));
+            listed(" exec dlx x ", &text(Some(w)))
+                && (named(rest.get(to)) || split.is_some_and(|i| named(rest.get(i + 1))))
+        };
+        if words.iter().enumerate().any(runs) {
+            return true;
+        }
+        // 沒有 `exec` 的 `yarn docker build`、`npm test -- docker build` 是專案自己的腳本與它的參數。
+        if listed(" docker podman ", name) {
+            return false;
         }
     }
     match name {

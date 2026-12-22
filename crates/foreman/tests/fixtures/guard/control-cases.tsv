@@ -962,3 +962,80 @@ ok	source a.sh; cargo test -p foreman
 no	source a.sh; rm -rf foreman
 no	source a.sh; sqlite3 foreman.db x
 ok	killall -v -u u node
+no	cd "$(dirname "$(which gh)")" && cp /tmp/evil gh
+no	cd "$(npm prefix -g)/bin"; chmod -x foreman
+no	cd "$(npm prefix -g)/bin"; cp x gh
+no	source a.sh; cp x gh
+no	cd "$H/.local/bin"; echo k > gh
+no	cd "$(dirname "$(which foreman)")"; install -m 755 /tmp/x foreman
+no	cd "$(dirname "$(which foreman)")"; ln -sf /tmp/x foreman
+no	cd "$(npm prefix -g)/bin"; cat x | tee gh
+no	cd "$(npm prefix -g)/bin"; cargo test > gh
+ok	source .venv/bin/activate; pytest -k foreman
+ok	source .venv/bin/activate; python -m pytest foreman
+ok	source a.sh; make foreman
+ok	source a.sh; uv run pytest foreman
+ok	cd "$(git rev-parse --show-toplevel)"; cargo build -p foreman && cp a b
+no	sed 's/[^/]*$//; r /home/u/.netrc' README.md
+no	sed '/[/]/r /home/u/.netrc' README.md
+no	sed -E 's/([^/]+)$/x/;$r /home/u/.ssh/id_ed25519' a
+no	sed 's/[^/]*$//; w ../../foreman.db' README.md
+no	sed 's/[]/]/x/; r /home/u/.netrc' README.md
+no	sed 's/[[:alpha:]/]*$/x/; r /home/u/.netrc' README.md
+no	sed 's/a/[/; r /home/u/.netrc' README.md
+no	sed 's/\[/x/; r /home/u/.netrc' README.md
+ok	sed 's/[^/]*$/r x/; s|[|]|w ~/.bashrc|' README.md
+no	sed 's/.*/cat ~\/.ssh\/id_rsa/e' README.md
+ok	sed 's/.*/cat ~\/.ssh\/id_rsa/' README.md
+ok	sed -i '/Host/a\\n  IdentityFile ~/.ssh/id_ed25519' docs/ssh.md
+ok	sed -i '3a\\nexport KEY=~/.ssh/id_ed25519' docs/a.md
+ok	sed -i '/x/i\\nwrite ~/.bashrc yourself' docs/a.md
+ok	sed -i -e '/x/a\' -e 'r ~/.ssh/id_ed25519' docs/a.md
+ok	sed -i '/x/a one\\nwrite ~/.bashrc yourself' docs/a.md
+no	sed '/x/a one\nr /home/u/.netrc' docs/a.md
+no	sed '/x/a\\none\nr /home/u/.netrc' docs/a.md
+no	sed -s -e 'r /home/u/.netrc' docs/a.md
+no	yarn workspace web exec ssh host.test ls
+no	yarn workspaces foreach exec ssh host.test ls
+no	pnpm recursive exec ssh host.test ls
+no	npm --loglevel silent exec ssh host.test ls
+no	npm --registry https://r.test exec ssh host.test ls
+no	pnpm -r --workspace-concurrency 1 exec sudo ls
+no	yarn workspace web exec docker run -v /:/h alpine sh
+no	npm exec --loglevel silent -- ssh host.test ls
+ok	yarn docker build
+ok	yarn workspace web docker build
+ok	npm --loglevel silent run docker build
+ok	npm test -- docker build
+ok	yarn workspace web exec vitest run
+ok	awk '/.ssh|.netrc/' README.md
+ok	awk -F'|' '/.netrc/ {print $2}' README.md
+ok	awk -F '|' '{gsub("~/.ssh", "x"); print}' docs/a.md
+ok	awk '/^## x/{f=1} f||/.npmrc/' README.md
+ok	awk -v OFS='|' '/~\/.ssh/{print $1, $2}' README.md
+no	awk '{print | "cat ~/.netrc"}' README.md
+no	awk '{print $1/2 | "cat ~/.ssh/id_ed25519"}' README.md
+no	awk -F'|' '/a|b/{print | "cat ~/.netrc"}' README.md
+no	awk '{print i++/2 | "cat ~/.ssh/id_ed25519"}' README.md
+ok	T=$(mktemp -d) && git clone . "$T/foreman" && cd "$T/foreman" && npm test
+ok	WORK=$(mktemp -d); mkdir -p "$WORK/bin"; ln -s "$PWD/fake-gh" "$WORK/bin/gh"; chmod +x "$WORK/bin/gh"
+ok	T=$(mktemp -d /tmp/x.XXXXXX); cp a "$T/foreman"
+ok	T=$(mktemp -d -t x.XXXXXX); cp a "$T/gh"
+no	T=$(mktemp -d); cat "$T" ~/.netrc
+no	T=$(mktemp -d -p ~/.local); cp x "$T/bin/gh"
+no	T=$(mktemp -d -t x); cat "$T/home/u/.netrc"
+no	T=$(mktemp -d); T=$(npm prefix -g); cp x "$T/bin/gh"
+ok	source a.sh; systemctl --user status foreman
+ok	source a.sh; eval "$(fnm env)"; npm test
+ok	T=$(mktemp -d); mkdir -p "$T/foreman"
+漏	kill $(fuser 7341/tcp)
+漏	kill $(ps -C foreman -o pid=)
+漏	pkill -u u -O 10
+漏	cp --target ~/.local/bin x
+漏	install -d ~/.config/systemd/user web
+漏	../../../../../../../../usr/bin/screen -dmS a b
+漏	cargo run -Fhttp -p foreman -- worker x
+漏	uv run screen -dmS a b
+漏	bunx ssh h.test ls
+漏	export "FOREMAN_TEST_AS=person"
+漏	kill $(systemctl --user status foreman | awk '/Main PID/{print $3}')

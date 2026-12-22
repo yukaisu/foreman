@@ -6,7 +6,7 @@
 //!
 //! 看不到的（README〈AI 擋得住與擋不住的〉）：
 //! - `shell.rs`「看不到的」那幾種、整個看不出來的檔名（`cat $X`）。
-//! - `find … | while read f`、`sed`／`awk` 自己的語法寫檔、`-c "…"` 那段程式自己組出來的檔名。
+//! - `find … | while read f`、`awk` 自己的語法寫檔、`-c "…"` 那段程式自己組出來的檔名。
 //! - `git` 會寫哪些檔：另有規則看，這裡只看它讀的。
 
 use super::files::{Act, NamePattern, Seg, may_hit, real};
@@ -128,6 +128,11 @@ const COPIERS: &[(&str, &[&str])] = &[
 const NO_VALUE: &str = " --archive --recursive --verbose --force --no-clobber --update --preserve \
 --delete --progress --stats --dry-run --parents --compress --dereference --interactive --quiet --checksum \
 --remove-source-files --remove-sent-files --link --symbolic-link --human-readable --partial ";
+/// 後面的字多半是套件、測試、目標的名字，不是檔名：`source a.sh; cargo test -p foreman`。
+/// 會照名字寫檔的（`cp`、`tee`、`chmod`）不要加進來：`cd "$(npm prefix -g)/bin"; cp x gh` 會放過。
+const NAMES: &str = " cargo make just go python python3 pytest tox ruff mypy node npm npx pnpm yarn bun bunx deno \
+tsc vite vitest jest uv poetry pip pip3 systemctl fnm mise rustup ";
+
 /// 給它一個資料夾就會往裡面搜尋的；沒給路徑時搜尋所在的資料夾。
 const SEARCHERS: &str = " rg ag ack ";
 const GREPS: &str = " grep egrep fgrep ";
@@ -430,6 +435,8 @@ struct Spots {
     slips: Vec<Word>,
     /// 這支程式會整個刪掉、搬走資料夾。
     moves: bool,
+    /// 這支程式後面光光一個名字多半不是檔名（`NAMES`）。
+    names: bool,
 }
 
 enum Stop<'a> {
@@ -511,6 +518,7 @@ impl<'a> Look<'a> {
         }
         let Some(c) = Cmd::of(run) else { return Ok(()) };
         at.moves = c.is(" rm rmdir mv ");
+        at.names = c.is(NAMES);
         // 外殼自己的選項與值：`strace -o 檔`、`xargs -a 檔`。`X=值` 只是設定，不會寫。
         let (program, shells) = run.program();
         for (i, w) in run.words[..program].iter().enumerate() {
@@ -649,6 +657,7 @@ impl<'a> Look<'a> {
                 here: None,
                 slips: Vec::new(),
                 moves: false,
+                names: false,
             };
         }
         // 確定人在別處：每個可能的資料夾都照算。
@@ -658,6 +667,7 @@ impl<'a> Look<'a> {
                 here: None,
                 slips: Vec::new(),
                 moves: false,
+                names: false,
             };
         }
         // 說不準人在哪（`source .venv/bin/activate` 之後）時，往上幾層不超過進去過的層數，就當成 `cd web; …; cd ..` 那種。
@@ -682,6 +692,7 @@ impl<'a> Look<'a> {
             here: run.here.clone(),
             slips,
             moves: false,
+            names: false,
         }
     }
 
@@ -698,9 +709,8 @@ impl<'a> Look<'a> {
     /// 路徑就在受保護的位置裡。
     fn inside(&mut self, act: Act, w: &Word, at: &Spots) -> Checked<'a> {
         for w in inner(w) {
-            // 說不準人在哪時，光光一個名字（`source a.sh; cargo test -p foreman`）多半不是路徑。
             let name = w.starts();
-            let bare = !at.moves && !name.is_empty() && !name.contains(['/', '.', '~']);
+            let bare = at.names && !name.is_empty() && !name.contains(['/', '.', '~']);
             for path in self.paths(&w, at) {
                 if bare && path.starts().is_empty() {
                     continue;
@@ -816,14 +826,10 @@ impl<'a> Look<'a> {
         let texts: Vec<String> = c.args.iter().filter_map(Word::text).collect();
         let mut found: Vec<(Act, String)> = Vec::new();
         if c.is(" sed gsed ") {
-            for t in &texts {
-                let t = t.strip_prefix("--expression=").unwrap_or(t);
-                sed_files(t.strip_prefix("-e").unwrap_or(t), &mut found);
+            for script in sed_scripts(&texts) {
+                sed_files(&script, &mut found);
             }
-        } else if ["getline", "system", "ARGV", "|"]
-            .iter()
-            .any(|k| texts.iter().any(|t| t.contains(k)))
-        {
+        } else if awk_opens(&texts) {
             let pieces = texts.iter().flat_map(|t| t.split(quote));
             found.extend(pieces.map(|p| (Act::Read, p.to_string())));
         }
@@ -876,47 +882,149 @@ fn stop<'a>(place: &'a Place, act: Act, how: How, w: &Word) -> Stop<'a> {
     })
 }
 
+/// 到下一個沒跳脫的 `end` 為止，回中間那段與剩下的；沒有就是 `None`。
+/// `sets`：這段是樣式，方括號裡的 `end` 不算（`s/[^/]*$//`）。
+fn cut_at(text: &str, end: char, mut sets: bool) -> Option<(&str, &str)> {
+    let mut from = 0;
+    while let Some(c) = text[from..].chars().next() {
+        let next = from + c.len_utf8();
+        if c == end {
+            return Some((&text[..from], &text[next..]));
+        }
+        from = match c {
+            '\\' => next + text[next..].chars().next().map_or(0, char::len_utf8),
+            '[' if sets => {
+                let set = set_len(&text[next..]);
+                sets = set.is_some(); // 後面沒有 `]` 了，不必每個 `[` 都再找一次。
+                next + set.unwrap_or(0)
+            }
+            _ => next,
+        };
+    }
+    None
+}
+
+/// 方括號 `[` 後面到收尾的 `]` 有多長。開頭的 `]`、`[:alpha:]` 裡的不是收尾；`\` 在裡面是普通字。
+fn set_len(text: &str) -> Option<usize> {
+    let mut from = usize::from(text.starts_with('^'));
+    from += usize::from(text[from..].starts_with(']'));
+    let mut classes = true;
+    loop {
+        let at = from + text[from..].find(['[', ']'])?;
+        if text[at..].starts_with(']') {
+            return Some(at + 1);
+        }
+        let class = [("[:", ":]"), ("[.", ".]"), ("[=", "=]")];
+        let class = class
+            .iter()
+            .find(|(open, _)| classes && text[at..].starts_with(open));
+        let end = class.and_then(|(_, end)| text[at + 2..].find(end));
+        classes &= class.is_none() || end.is_some();
+        from = end.map_or(at + 1, |i| at + 2 + i + 2);
+    }
+}
+
+/// 行尾有單獨的 `\`（`\\` 是一個反斜線字）。
+fn goes_on(line: &str) -> bool {
+    line.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
+}
+
+/// `sed` 的參數裡可能是程式的那幾段；`-e 'a\' -e '文字'` 是同一段。檔名也在裡面，多讀沒關係。
+fn sed_scripts(texts: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut named = false;
+    for t in texts {
+        if t == "-e" || t == "--expression" {
+            named = true;
+            continue;
+        }
+        let given = t.strip_prefix("--expression=");
+        let given = given.or_else(|| t.strip_prefix("-e"));
+        let part = given.unwrap_or(t);
+        match out.last_mut().filter(|l| goes_on(l)) {
+            Some(last) if named || given.is_some() => {
+                last.push('\n');
+                last.push_str(part);
+            }
+            _ => out.push(part.to_string()),
+        }
+        named = false;
+    }
+    out
+}
+
+/// `awk` 的程式會不會自己開檔、叫別的程式：`getline`、`system`、改 `ARGV`、接管線。
+/// 欄位分隔（`-F'|'`）與變數的值（`-v`）裡的 `|` 不是管線。
+fn awk_opens(texts: &[String]) -> bool {
+    let words = ["getline", "system", "ARGV"];
+    if texts.iter().any(|t| words.iter().any(|k| t.contains(k))) {
+        return true;
+    }
+    let valued = ["-F", "-v", "--field-separator", "--assign"];
+    let mut value = false;
+    texts.iter().any(|t| {
+        let skip = std::mem::replace(&mut value, valued.contains(&t.as_str()));
+        !skip && !valued.iter().any(|v| t.starts_with(v)) && awk_pipes(t)
+    })
+}
+
+/// 一段 `awk` 程式有沒有管線：字串、樣式、註解裡的 `|` 與 `||` 不算。
+fn awk_pipes(script: &str) -> bool {
+    let mut left = script;
+    let mut before = ' '; // 上一個不是空白的字：`/` 接在值後面是除，不是樣式的開頭。
+    while let Some(c) = left.chars().next() {
+        let rest = &left[c.len_utf8()..];
+        let value = before.is_alphanumeric() || "_$)]\"+-".contains(before);
+        left = match c {
+            '"' => cut_at(rest, '"', false).map_or("", |p| p.1),
+            '#' => &rest[rest.find('\n').unwrap_or(rest.len())..],
+            '/' if !value => match cut_at(rest, '/', true) {
+                Some((set, after)) if !set.contains('\n') => after,
+                _ => return rest.contains('|'), // 不是樣式，讀不懂了：有 `|` 就當成有。
+            },
+            '|' if rest.starts_with('|') => &rest[1..],
+            '|' => return true,
+            _ => rest,
+        };
+        if !c.is_whitespace() {
+            before = c;
+        }
+    }
+    false
+}
+
 /// 一段 `sed` 程式裡會開的檔：`r`、`R` 讀，`w`、`W` 與 `s///w` 寫，`e` 與 `s///e` 是整句指令。
 /// 照它的語法走，樣式與取代文字裡的字母才不會被當成指令；讀不懂的字元跳過。
 fn sed_files(script: &str, out: &mut Vec<(Act, String)>) {
-    // 到下一個沒跳脫的 `end` 為止，回中間那段與剩下的。
-    fn until(text: &str, end: char) -> (&str, &str) {
-        let mut skip = false;
-        for (i, c) in text.char_indices() {
-            if skip {
-                skip = false;
-            } else if c == '\\' {
-                skip = true;
-            } else if c == end {
-                return (&text[..i], &text[i + c.len_utf8()..]);
-            }
-        }
-        (text, "")
-    }
+    let until = |text, end, sets| cut_at(text, end, sets).unwrap_or((text, ""));
     let mut left = script;
     while let Some(c) = left.chars().next() {
         let rest = &left[c.len_utf8()..];
         let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
         left = match c {
-            '/' => until(rest, '/').1.trim_start_matches(['I', 'M']),
+            '/' => until(rest, '/', true).1.trim_start_matches(['I', 'M']),
             '\\' => {
                 let mark = rest.chars().next().unwrap_or('/');
                 let body = rest.strip_prefix(mark).unwrap_or_default();
-                until(body, mark).1.trim_start_matches(['I', 'M'])
+                until(body, mark, true).1.trim_start_matches(['I', 'M'])
             }
             's' | 'y' => {
                 let mark = rest.chars().next().unwrap_or('/');
                 let body = rest.strip_prefix(mark).unwrap_or_default();
-                let (new, mut tail) = until(until(body, mark).1, mark);
+                let (new, mut tail) = until(until(body, mark, c == 's').1, mark, false);
+                let mut runs = false;
                 while let Some(flag) = tail
                     .chars()
                     .next()
                     .filter(|f| "gpiImMe".contains(*f) || f.is_ascii_digit())
                 {
-                    if flag == 'e' {
-                        out.push((Act::Read, new.to_string()));
-                    }
+                    runs |= flag == 'e';
                     tail = &tail[1..];
+                }
+                if runs {
+                    // 取代文字裡的 `\/` 就是 `/`。
+                    let new = new.replace(&format!("\\{mark}"), &mark.to_string());
+                    out.push((Act::Read, new));
                 }
                 tail
             }
@@ -928,7 +1036,15 @@ fn sed_files(script: &str, out: &mut Vec<(Act, String)>) {
                 out.push((Act::Write, line.to_string()));
                 after
             }
-            'a' | 'i' | 'c' | '#' => after,
+            '#' => after,
+            // 後面整行是文字；行尾是 `\` 時下一行也是。
+            'a' | 'i' | 'c' => {
+                let (mut line, mut after) = (line, after);
+                while goes_on(line) && !after.is_empty() {
+                    (line, after) = after.split_once('\n').unwrap_or((after, ""));
+                }
+                after
+            }
             ':' | 'b' | 't' | 'T' => line
                 .split_once(';')
                 .map_or(after, |_| rest.split_once(';').map_or("", |p| p.1)),

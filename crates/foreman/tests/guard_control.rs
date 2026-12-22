@@ -312,6 +312,30 @@ fn unsure_is_denied() {
     println!("四千個 find {:?}", start.elapsed());
     assert!(start.elapsed() < Duration::from_secs(20));
     assert!(took < Duration::from_secs(20), "{took:?}");
+    // `sed`、`awk` 的程式很長、又一直對不到收尾：每個字都從頭找一遍的話要幾十秒。
+    for (program, one, end) in [
+        ("sed", "[", ""),
+        ("sed", "[:", "]"),
+        ("awk", "/[", "]"),
+        ("awk", "/a/", ""),
+        ("sed", "a\\\n", ""),
+    ] {
+        let start = Instant::now();
+        denies(
+            &format!("{program} '/{}{end}' a", one.repeat(100_000 / one.len())),
+            &cwd,
+            &ctx,
+        );
+        println!("{program} 很多個 {one:?} {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(10), "{program} {one}");
+    }
+    let start = Instant::now();
+    let runs = format!("sed 's/a/{}/{}' a", "x".repeat(30_000), "e".repeat(30_000));
+    assert_eq!(why(&runs), "");
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "同一個 s 只收一次"
+    );
 }
 
 /// 用真的檔試：繞圈的捷徑不准、指到保護位置的跟著擋；

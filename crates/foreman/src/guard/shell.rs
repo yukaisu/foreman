@@ -994,6 +994,32 @@ pub struct Flag {
     pub value: Option<Word>,
 }
 
+/// 這個 `mktemp` 確定會開在 `/tmp` 底下、而且會成功：沒成功印出空字，`$T/home/…` 就變成 `/home/…`。
+fn in_tmp(run: &Run) -> bool {
+    let args: Option<Vec<String>> = run.words.iter().skip(1).map(Word::text).collect();
+    let Some(args) = args.filter(|_| run.set.is_empty()) else {
+        return false;
+    };
+    let (flags, names): (Vec<_>, Vec<_>) = args.iter().partition(|a| a.starts_with('-'));
+    let known =
+        |f: &&String| ["-d", "-q", "-t", "-dt", "--directory", "--quiet"].contains(&f.as_str());
+    let tagged = flags.iter().any(|f| *f == "-t" || *f == "-dt");
+    let good = |n: &String| {
+        let name = if tagged {
+            Some(n.as_str())
+        } else {
+            n.strip_prefix("/tmp/")
+        };
+        name.is_some_and(|n| n.ends_with("XXX") && !n.contains('/'))
+    };
+    flags.iter().all(known)
+        && match names[..] {
+            [] => !tagged,
+            [one] => good(one),
+            _ => false,
+        }
+}
+
 /// 這個選項後面的那個字是不是它的值。併寫的看最後一個字母：`-qp foreman` 等於 `-q -p foreman`。
 pub fn takes_value(option: &Word, valued: &[&str]) -> bool {
     let Some(t) = option.text() else { return false };
@@ -2673,12 +2699,16 @@ impl Reader {
         }
     }
 
-    /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來。
+    /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來；`mktemp` 的看得出在 `/tmp` 底下。
     fn printed(&mut self, from: usize) -> Done<Word> {
         let [(_, run)] = &self.runs[from..] else {
             return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
+        if name == "mktemp" && in_tmp(run) && !self.vars.contains_key("TMPDIR") {
+            let dir = Part::Text("/tmp/".to_string());
+            return Ok(Word::from_parts([dir, Part::Unknown]));
+        }
         let flag = run.words.get(1).is_some_and(|w| w.head().starts_with('-'));
         if flag || run.quiet || !(name == "echo" || (name == "cat" && run.words.len() == 1)) {
             return Ok(Word::unknown());
