@@ -2535,12 +2535,18 @@ impl Reader {
         }
     }
 
-    /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來。
+    /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來；`mktemp -d` 看得出在 `/tmp` 底下的新資料夾。
     fn printed(&mut self, from: usize) -> Done<Word> {
         let [(_, run)] = &self.runs[from..] else {
             return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
+        let moved = |(n, _): &(String, Word)| n == "TMPDIR";
+        let moved = self.blind || self.vars.contains_key("TMPDIR") || run.set.iter().any(moved);
+        if name == "mktemp" && run.words.len() == 2 && run.words[1].is("-d") && !moved {
+            let start = Part::Text("/tmp/tmp.".to_string());
+            return Ok(Word::from_parts([start, Part::Unknown]));
+        }
         let flag = run.words.get(1).is_some_and(|w| w.head().starts_with('-'));
         if flag || run.quiet || !(name == "echo" || (name == "cat" && run.words.len() == 1)) {
             return Ok(Word::unknown());

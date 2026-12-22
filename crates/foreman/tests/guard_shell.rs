@@ -231,6 +231,7 @@ fn unreadable_is_an_error() {
         "echo 'x",
         "cat <<$\"E\"\nx\nE\nzz push\n$E",
         "cat <<\\\"$'E'\\\"\nx\n\"E\"\nzz push\n\"$E\"",
+        "cat <<\\\"$\"E\"\\\"\nx\n\"E\"\nzz push\n\"$E\"",
         "cat <<\\'$'E'\\'\nx\n'E'\nzz push\n'$E'",
         "cat <<$'\\x41'\nx\nA\nzz push\n\\x41",
         "echo \"x",
@@ -881,7 +882,9 @@ const HERE: &str = r##"
 -｜pushd; zz a
 /w/j1/web｜pushd web; zz a; popd
 ?｜cd $X; zz a
-?｜cd "$(mktemp -d)" && zz a
+/tmp/tmp.?｜cd "$(mktemp -d)" && zz a
+?｜cd "$(mktemp -d x.XXX)" && zz a
+?｜cd "$(TMPDIR=. mktemp -d)" && zz a
 -｜alias g='cd ..'; zz a
 /tmp/x,/w/j1｜cd /tmp/x; zz a; cd -; zz b
 /w/j1,-｜$X ..; zz a
