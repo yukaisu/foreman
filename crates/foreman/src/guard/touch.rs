@@ -135,8 +135,7 @@ const NAMES: &str = " cargo make just python pytest tox ruff mypy black flake8 i
 vite vitest jest ctest uv poetry pip systemctl docker git which fnm mise rustup ";
 
 /// `npm`、`pnpm` 這幾件事後面的字是套件名或測試的參數，不是要執行的程式。
-pub const PACKAGE_WORK: &str =
-    " install i add ci remove uninstall un rm update test t view info show ls why ";
+pub const PACKAGE_WORK: &str = " install i add ci remove uninstall un rm update test t view info show ls list outdated search why ";
 
 /// 給它一個資料夾就會往裡面搜尋的；沒給路徑時搜尋所在的資料夾。
 const SEARCHERS: &str = " rg ag ack ";
@@ -325,7 +324,7 @@ impl<'r> Cmd<'r> {
     fn takes_names(&self) -> bool {
         let known = |name: &str| listed(NAMES, name);
         let hands = |list: &str| self.args.iter().rposition(|w| listed(list, &w.starts()));
-        if !known(self.plain_name()) || self.searches() || hands(" --no-index ").is_some() {
+        if !known(self.plain_name()) || self.searches() {
             return false;
         }
         if self.is(" rustup ") && hands(" run ").is_some() {
@@ -333,6 +332,9 @@ impl<'r> Cmd<'r> {
         }
         if !self.is(" npm pnpm yarn mise fnm ") {
             return true;
+        }
+        if hands(" --no-index ").is_some() {
+            return false; // `pnpm exec git diff --no-index`。
         }
         // 最後一個：`mise exec -- pnpm exec cp x gh`。`npm install x foreman` 的 `x` 是套件名。
         let short = || {

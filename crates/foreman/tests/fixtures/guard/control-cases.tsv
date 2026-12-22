@@ -1151,3 +1151,7 @@ no	cd "$(npm prefix -g)/bin"; mise exec -- pnpm exec cp a gh
 no	cd "$(readlink -f ~/.config)"; pnpm exec git diff --no-index /tmp/e gh
 no	cd "$(readlink -f ~/.config)"; mise exec -- git grep --no-index token gh
 no	cd "$(npm prefix -g)/bin"; npm x -- rm gh
+ok	source .venv/bin/activate && pip install --no-index --find-links dist foreman
+ok	npm list x screen
+漏	cd "$(npm prefix -g)/bin"; mise exec -- npm x cp a gh
+漏	mise exec -- pnpm exec ssh host.test ls
