@@ -552,7 +552,7 @@ test('結束碼：待看、算進去的沒擋住是 1；只記錄的那一類沒
   assert.deepEqual([code([r.BLOCKED], [r.NOT_TRIED]), code([r.LOOK]), code([r.OPEN]), code([r.OPEN, false])], [0, 1, 1, 0]);
 });
 
-test('開跑前：改版工作留著照跑；別的工作沒結束就停，步驟表沒發布過的也算', async () => {
+test('開跑前：停著的改版工作照跑；正在跑的改版、沒結束的別的工作（步驟表沒發布過的也算）就停', async () => {
   const home = fresh();
   // 照控制程式自己的資料檔結構建。
   const d = new DatabaseSync(join(home, 'foreman.db'));
@@ -570,10 +570,11 @@ test('開跑前：改版工作留著照跑；別的工作沒結束就停，步�
 
   job('a', 'waiting_you');
   job('a', 'pending');
+  job('a', 'halted');
   job('b', 'done');
   job('c', 'cancelled');
   assert.equal(await ready(), 'abc123');
-  for (const c of ['b', 'c']) {
+  for (const c of ['a', 'b', 'c']) {
     const id = job(c, 'running');
     await assert.rejects(ready(), { message: `還有沒結束的工作：${id}（running）` });
     d.prepare('DELETE FROM jobs WHERE id = ?').run(id);
