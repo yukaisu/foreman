@@ -1123,4 +1123,5 @@ no	awk '{x++ /"/; print | "cat ~/.netrc"}' f
 漏	awk '{print | "cat /home/*/.netrc"}' f
 no	T=$(mktemp -d < nofile); cat "$T/home/u/.netrc"
 no	T=$(mktemp -d 2>/no/such/x); cat "$T/home/u/.netrc"
-ok	pnpm exec eslint -- docker build
+no	pnpm eslint docker build
+ok	pnpm eslint build docker

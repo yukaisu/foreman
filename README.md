@@ -1213,7 +1213,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - `../` 不是從人在的地方算的：`make -C web OUT=../dist`、`npx vite build web --outDir ../dist`。先 `cd web` 再寫就准。
 - 在指令裡設 `FOREMAN_TEST_` 開頭的測試開關（改這個 repo 時才會碰到）：寫在測試程式裡。
 - `source` 之後、或 `cd` 到看不出來的資料夾（`cd "$X"`）之後，後面任何一個字剛好就叫 `foreman`、`gh`、`env` 這種控制程式或登入會用到的名字（`source a.sh; cmake --build . --target foreman`、`gh pr view foreman`）：跟那份分不出來。檔名改寫完整路徑，其他分兩次下；`cargo`、`npm`、`pytest`、`git` 這些常用的不會，除非那個字接在 `-o`、`--output` 後面。
-- 用 `pnpm` 叫別的程式、參數裡剛好有 `docker build`（`pnpm eslint docker build`）：`pnpm` 找不到腳本時真的會執行 docker，分不出來；改寫成 `pnpm exec eslint -- docker build`。
+- 用 `pnpm` 叫別的程式、參數裡剛好有 `docker build`（`pnpm eslint docker build`）：`pnpm` 找不到腳本時真的會執行 docker，分不出來；把 `docker` 換到後面：`pnpm eslint build docker`。
 - 資料夾整個放在變數裡、下一層又叫 `foreman` 或 `bin/gh`（`mkdir -p "$TMPDIR/foreman"`）：先用 `T=$(mktemp -d)` 開一個再放，就准。
 - 停自己開的程式時，同一行又提到 `foreman`（`awk '/vite/ && !/foreman/ …' | xargs kill`、`cat a.log | grep foreman; ps …; kill $P`）：排除改用 `grep -v foreman`，或分兩次下。
 - 複製時目的地後面、或前面隔一個少見的選項（`cp ~/workspace/foreman/README.md -- .`）：把選項寫在最前面。
