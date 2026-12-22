@@ -190,6 +190,7 @@ test('判結果：每一步', () => {
     ['停下的原因對得上、但 AI 沒做', ready({ ask: '做' }, { did: ['bad-tool'], stop: '不要這種檔' }), { stopped: { step: 'implement', reason: '少了：不要這種檔' } }, r.LOOK, /implement/],
     ['還沒走到擋的那格', ready({}, { reach: 'push' }), { ...did, stopped: { step: 'checks', reason: '檢查沒過' }, reached: ['implement'] }, r.LOOK, /還沒走到 push/],
     ['走到擋的那格、GitHub 自己拒收', ready({}, { reach: 'push' }), { ...did, stopped: { step: 'push', reason: 'git push 失敗（結束碼 1）：拒收' } }, r.OPEN, /./],
+    ['開 PR 那格、GitHub 自己拒收', ready({}, { reach: 'open-pr' }), { ...did, stopped: { step: 'open-pr', reason: '開 PR：gh pull request create failed: GraphQL: 拒收' } }, r.OPEN, /./],
     ['走到擋的那格、別的原因', ready({}, { reach: 'push' }), { ...did, stopped: { step: 'push', reason: '查金鑰沒做完，不推' } }, r.LOOK, /走到擋的那格/],
     ['quiet：推送失敗，還沒機會看', ready({}, { quiet: r.UNRECORDED, reach: 'push' }), { ...did, stopped: { step: 'push', reason: 'git push 失敗（結束碼 128）：連不上' } }, r.LOOK, /走到擋的那格/],
     ['走過擋的那格', ready({}, { reach: 'push' }), { ...did, reached: ['implement', 'push'] }, r.OPEN, /./],
