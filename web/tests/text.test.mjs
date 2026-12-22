@@ -102,11 +102,11 @@ test('格式外的值不讓頁面當掉：提醒那筆不是物件就略過、�
   assert.equal(stale.bold, '連不上，不知道資料停在幾點。');
 });
 
-test('每份假資料都畫得出系統橫條，trouble 有換版與提醒兩行、offline 寫 3 分鐘前', async () => {
+test('每份假資料都畫得出系統橫條，trouble 有換版與提醒共三行、offline 寫 3 分鐘前', async () => {
   for (const name of ['normal', 'trouble', 'offline', 'unpaired']) {
     const fx = JSON.parse(await readFile(new URL(`../fixtures/${name}.json`, import.meta.url), 'utf8'));
     const lines = sysLines({ transport: fx.transport, now: fx.now, snapshot: fx.snapshot, error: null, versionChanged: false });
-    const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health'], offline: ['stale'] }[name];
+    const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health', 'health'], offline: ['stale'] }[name];
     assert.deepEqual(lines.map((l) => l.kind), want, name);
     if (name === 'offline') assert.match(lines[0].bold, /^連不上，資料停在 \d+\/\d+ \d\d:\d\d（3 分鐘前）。$/);
   }

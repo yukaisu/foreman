@@ -2265,6 +2265,26 @@ async function checkTryout(browser, srvUrl) {
     }, { expectNet: f === 'offline' });
   }
 
+  // 盯著的檔被改了：頁頂那行與面板裡的原因放得下最長的內容（三處、每處 200 字），兩種寬度都不能橫向捲動。
+  for (const width of WIDTHS) {
+    await add(at('trouble'), `盯著的檔被改了 ${width}`, async (page) => {
+      await page.setViewportSize({ width, height: HEIGHT });
+      const bad = [];
+      const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      const top = page.locator('[data-sys="health"]', { hasText: '盯著的檔被改了' });
+      if ((await top.count()) !== 1) return ['頁頂沒有「盯著的檔被改了」那行'];
+      if ((await wide()) > 0) bad.push(`頁頂那行撐出 ${await wide()} 像素`);
+      await shot(page, `guard-changed-${width}-top`);
+      await page.click('#board [data-job="464"] button[data-button="B10"]');
+      if (!(await panelLoaded(page, 'job:464'))) return [...bad, '464 的面板沒打開'];
+      const text = await page.textContent('#panel');
+      for (const w of ['不該動的檔變了 5 處', '現在找 git 會先找到這支', 'settings.local.json（多出來的）', '另有 2 處', '按〔再試〕就是接受現在的樣子']) if (!text.includes(w)) bad.push(`面板少了「${w}」`);
+      if ((await wide()) > 0) bad.push(`面板撐出 ${await wide()} 像素`);
+      await shot(page, `guard-changed-${width}-panel`);
+      return bad;
+    });
+  }
+
   // 換新版沒換成、系統提醒可以〔收起〕：收起後連線燈旁出現「N 則提醒」，點了全部攤開。
   await add(at('trouble'), '提醒收起', async (page) => {
     const T = fxOf.trouble;
