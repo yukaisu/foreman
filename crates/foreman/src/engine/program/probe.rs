@@ -334,7 +334,11 @@ fn clean(control: &Path) -> Result<(), String> {
         match sweep() {
             Ok(_) => return Ok(()),
             Err(e) if Instant::now() >= until => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(200));
+                // 等的時候才冒出來的唯讀資料夾也要補。
+                dirs_writable(control);
+            }
         }
     }
 }
