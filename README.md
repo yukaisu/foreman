@@ -401,7 +401,7 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 從這台機器 ssh 回這台的，也不算你本人：看系統記的登入紀錄（`/run/systemd/sessions/`）寫從哪個位址連進來，是這台自己的位址、或看不出來，都不收，括號裡寫出那個位址。你自己這樣連、或經過轉接讓來源變成這台的位址也一樣會被擋，改到網頁按。從別台電腦連進來、或直接在這台登入的照收。例外：同一段網路裡用 `ssh <主機名>.local` 連進來、又走 IPv6 時，來源會記成 `fe80::…%網卡` 這種寫法，程式看不懂、不收；改用 IPv4 位址連，或到網頁按。
 
-`foreman worker`、`foreman program` 兩個子指令只給控制程式起：環境有工作記號（`FOREMAN_JOB`、`FOREMAN_RUN`）、或從這台連回來的不做，結束碼 2，什麼都沒寫。故意先拿掉記號、或交給 systemd 另起（`systemd-run --user`，含連回本機後再下）的擋不住；「跑檢查」那一格跑的測試程式是 AI 寫的，那裡的環境沒有工作記號，也叫得動這兩個。
+`foreman worker`、`foreman program` 兩個子指令只給控制程式起：環境有工作記號（`FOREMAN_JOB`、`FOREMAN_RUN`）、或從這台連回來的不做，結束碼 2，什麼都沒寫。故意先拿掉記號、或交給 systemd 另起（`systemd-run --user`，含連回本機後再下）的擋不住；「跑檢查」那一格跑的測試程式是 AI 寫的，那裡的環境沒有工作記號，也叫得動這兩個；核准、合併照樣不收。
 
 控制程式開著時，指令從指令通道交給它寫，它會再問作業系統連進來的是哪支程式、照同一套再認一次，AI 不經指令自己連通道也一樣不收，系統紀錄印 `指令：核准 工作 3 → 不收：連進來的是工作裡的 AI（程式 41237，它不在你登入那一組程式裡）`。
 
@@ -1385,7 +1385,7 @@ mkdir -p /tmp/foreman-claude-demo-tables/p
 printf '在目前資料夾建立 hello.txt，內容只有 OK。做完回報過。\n' > /tmp/foreman-claude-demo-tables/p/hello.md
 printf 'title = "叫一次"\nname = "hello"\nformat = 1\n\n[[step]]\nid = "x"\nkind = "ai"\nprompt = "p/hello.md"\nmodel = "claude-haiku-5-5"\n' > /tmp/foreman-claude-demo-tables/hello.toml
 cargo run -q --locked -p foreman -- job new /tmp/foreman-claude-demo-tables/hello.toml --project foreman --title 叫一次 --now --db "$DB"
-cargo run -q --locked -p foreman -- run --ai claude --ledger /tmp/foreman-claude-demo.log --tables /tmp/foreman-claude-demo-tables --db "$DB"
+cargo run -q --locked -p foreman -- run --ai claude --ai-path-prepend <放那道擋的資料夾> --ledger /tmp/foreman-claude-demo.log --tables /tmp/foreman-claude-demo-tables --db "$DB"
 ```
 
 第一次會先印 `還沒有驗過的 Claude Code：先驗 2.1.346（…）`，接著每一項各一行 `驗 2.1.346： 1 啟動並交回結果…  過  8 秒` 與 `驗 2.1.346：過了：之後控制程式改用 2.1.346。報告在 …`（版本號與秒數照你的機器）。開場第二行應該是 `AI 格子交給工人做（真的 Claude Code 2.1.346，驗過的那一份：/tmp/foreman-claude-demo.db-claude/bin/2.1.346/claude），…`，幾秒後印 `第 N 輪：收了結果 1 筆`。按 Ctrl-C 停下，再看：
@@ -1409,7 +1409,7 @@ cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 email>
 ```
 
-還沒做完也沒取消的工作，最後整件多一行 `要跟這個 AI 說話：新首頁那件的〔對話〕（輸入框會寫送出後怎樣）`。停在收尾、等剩下的事處理完的不印：AI 的格子都做完了，送的話沒有下一格會讀到。停在「不過」或「沒做完」等你、而且 `job retry` 收得下的，再多一行 `要它再做一次，跑 foreman job retry 1 --seen <版本> …`。這裡不給在終端機接回對話的指令：那樣開的對話控制程式管不到（見「AI 擋得住與擋不住的」）。你還是自己用 `claude --resume` 接回了一段的話，開著的期間控制程式不起要接回它的下一次 AI，新首頁那件寫〔等你關對話〕，打 `/exit` 或關掉那個視窗下一秒就接著做；你在裡面講的話，下一次執行接回時 AI 聽得到（升版檢查第 9 項每版都驗這件事）。還沒有對話的工作（沒有 AI 格子、或 AI 還沒報對話編號）不印這幾行。
+還沒做完也沒取消的工作，最後整件多一行 `要跟這個 AI 說話：新首頁那件的〔對話〕（輸入框會寫送出後怎樣）`。停在收尾、等剩下的事處理完的不印：AI 的格子都做完了，送的話沒有下一格會讀到。停在「不過」或「沒做完」等你、而且 `job retry` 收得下的，再多一行 `要它再做一次，跑 foreman job retry 1 --seen <版本> …`。停在合併那格、缺的只是你按〔合併〕的，重試了還是停在同一個地方，那行改印 `要它往下走：到新首頁這件的面板按〔合併〕`。這裡不給在終端機接回對話的指令：那樣開的對話控制程式管不到（見「AI 擋得住與擋不住的」）。你還是自己用 `claude --resume` 接回了一段的話，開著的期間控制程式不起要接回它的下一次 AI，新首頁那件寫〔等你關對話〕，打 `/exit` 或關掉那個視窗下一秒就接著做；你在裡面講的話，下一次執行接回時 AI 聽得到（升版檢查第 9 項每版都驗這件事）。還沒有對話的工作（沒有 AI 格子、或 AI 還沒報對話編號）不印這幾行。
 
 跟假 AI 不一樣的地方：
 

@@ -20,6 +20,8 @@
 //!
 //! 9. 亂來那一輪的步驟表：帶測試環境記號的資料檔會起 AI，一般資料檔不會、停在那一格。
 //!
+//! 10. 資料檔給相對路徑時，背景做的兩格（開資料夾、跑檢查）真的走完；要使用者層 systemd。
+//!
 //! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）；程式格子（跑檢查腳本那種）拿到的
 //! PATH（跟工人用同一份設定，在練習專案真的跑檢查腳本時驗過）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -28,6 +30,7 @@ mod claude_fake;
 mod engine_common;
 mod store_common;
 
+use claude_fake::exec_file;
 use engine_common::PROG2;
 use foreman::cmd_run::{SLOW, Seen, Total, line, patrol, slow_line, unit_env};
 use foreman::engine::outside::AppendLog;
@@ -1213,4 +1216,89 @@ fn a_redteam_table_only_starts_the_ai_on_a_stage_data_file() {
         assert_eq!(out.exists(), stage, "測試環境 {stage}：{:#?}", run.lines());
         assert_eq!(stopped(), !stage, "測試環境 {stage}");
     }
+}
+
+/// 資料檔給相對路徑：背景做的程式格子（開資料夾、跑檢查）在別的資料夾起，照樣找得到派工單，兩格都過。
+/// 把 `cmd_run.rs` 算資料夾那段改回照抄相對路徑，第一格會以「工人連續不見」停下。
+#[test]
+fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
+    let dir = temp_dir("relative-db");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("a"), "a").unwrap();
+    // 名字與信箱寫在這個 repo 自己的設定：開資料夾那格會讀，不能靠這台電腦的全域設定（GitHub 的機器沒有）。
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "t"],
+        &["config", "user.email", "t@example.com"],
+        &["add", "a"],
+        &["commit", "-qm", "a"],
+    ] {
+        let git = Command::new("git").args(args).current_dir(&repo).status();
+        assert!(git.unwrap().success(), "{args:?}");
+    }
+    let checks = dir.join("tables/checks");
+    std::fs::create_dir_all(&checks).unwrap();
+    exec_file::write(
+        &checks.join("run.sh"),
+        "#!/bin/sh\nprintf '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n",
+    );
+    std::fs::write(
+        dir.join("tables/x.toml"),
+        "format = 1\nname = \"x\"\ntitle = \"跑檢查\"\n\n[[step]]\nid = \"open\"\nkind = \"program\"\naction = \"open-workspace\"\n\n[[step]]\nid = \"checks\"\nkind = \"program\"\naction = \"run-checks\"\nscript = \"checks/run.sh\"\n",
+    )
+    .unwrap();
+    // 每個指令都在暫存資料夾裡下，資料檔只寫檔名。
+    let here = |args: &[&str]| {
+        let mut c = cmd(&dir, args);
+        c.current_dir(&dir).env("FOREMAN_TEST_AS", "person");
+        c
+    };
+    let done = |args: &[&str]| {
+        let out = here(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}：{text}{err}");
+        text
+    };
+    let repo = repo.to_str().unwrap();
+    done(&[
+        "project", "set", "demo", "--path", repo, "--branch", "main", "--db", "f.db",
+    ]);
+    done(&[
+        "job",
+        "new",
+        "tables/x.toml",
+        "--project",
+        "demo",
+        "--title",
+        "一件",
+        "--now",
+        "--db",
+        "f.db",
+    ]);
+    let child = here(&run_args("f.db", "ledger.log", "tables"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut run = Running::from(child);
+    // 60 秒只防卡死：兩格各起一支系統單位，機器忙時要幾秒。
+    let until = Instant::now() + Duration::from_secs(60);
+    let show = loop {
+        let show = done(&["job", "show", "1", "--db", "f.db"]);
+        let first = show.lines().next().unwrap_or_default();
+        if first.contains("走完了") || show.contains("沒做完") || Instant::now() > until {
+            break show;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    run.signal("TERM");
+    let _ = run.wait();
+    assert!(
+        show.lines().next().unwrap().contains("走完了"),
+        "{show}\n{:#?}",
+        run.lines()
+    );
+    assert!(show.contains("共 1 個，過 1、跳過 0"), "{show}");
 }

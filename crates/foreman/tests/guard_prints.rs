@@ -888,7 +888,9 @@ fn traps_do_not_hang_or_eat_memory() {
     );
     assert!(peak_kb() < 400_000, "吃了 {} kB", peak_kb());
 
-    // 卡住的話由另一條執行緒等不到、測試紅，不會一直等。
+    // 卡住的話由另一條執行緒等不到、測試紅，不會一直等。這個時限只認「永遠等不到」（管道、讀不完的檔），不量快慢；
+    // 吃記憶體另外由 `peak_kb` 看。60 秒：最久的是下面解約 28 MB 起點檔那次，本機 0.7 秒，GitHub 的機器忙時超過 10 秒
+    // （2026-12-23 上限是 10 時紅過）。又紅在這裡時，先看是不是真的有讀法會等，不要只加大。
     let (root, watch) = (s.runs.clone(), s.watch.clone());
     let leftover = move |run: u64| {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -897,7 +899,7 @@ fn traps_do_not_hang_or_eat_memory() {
             let k = Keeper::new(&root, JOB, run, Who::Ai, Some(&watch));
             let _ = tx.send(k.leftover());
         });
-        rx.recv_timeout(std::time::Duration::from_secs(10))
+        rx.recv_timeout(std::time::Duration::from_secs(60))
             .expect("補比卡住")
     };
     let result = run_dir(&s.runs, JOB, 1).join(RESULT_FILE);

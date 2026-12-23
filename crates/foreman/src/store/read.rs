@@ -290,6 +290,9 @@ pub fn mark(db: &Path) -> Option<i32> {
     let uri_flag = OpenFlags::SQLITE_OPEN_URI;
     let conn =
         Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | uri_flag).ok()?;
+    // 控制程式把寫入日誌搬回主檔時先寫第一頁、再把檔接長：那一瞬間檔頭寫的頁數比檔案實際的多，SQLite 會說檔案壞了。
+    // 開這個開關它就不比頁數（只影響這條唯讀連線）。拿掉 tests/stage_mark.rs 檔比檔頭短那支會紅。
+    conn.pragma_update(None, "writable_schema", true).ok()?;
     (conn.pragma_query_value(None, "application_id", |r| r.get(0))).ok()
 }
 

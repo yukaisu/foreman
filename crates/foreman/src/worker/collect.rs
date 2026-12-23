@@ -27,7 +27,7 @@
 //!   什麼時候改：要讓人只看清單、不看結果也能信時，改成收回失敗就把舊清單改名搬開，第 6 列換別的做法逼失敗。
 //! - 其他讀檔錯誤（沒權限、磁碟錯）整次回錯，不默默跳過：跳過的話清單少一筆卻看不出來。
 
-use super::message::{Change, Order, read_json, write_json};
+use super::message::{Change, Order, read_json_up_to, write_json};
 use super::{FROM_USER, TO_USER};
 use crate::store::JobId;
 use crate::workspace::{self, REF_AI_TREE, Stuck, entry_ref, git::clear_locks};
@@ -133,6 +133,10 @@ fn base_name(order: &Order) -> String {
     format!("n{}-e{}.json", order.step_name, order.entry)
 }
 
+/// 開始前的樣子最多讀多大：一個檔一筆，十萬個檔約 17 MB，這裡約放得下六百萬個。工人自己讀，讀久了不拖巡查。
+/// AI 的資料夾真的有幾百萬個檔時再放寬。
+const BASE_MAX: u64 = 1 << 30;
+
 /// 第一版：比對這一格開始前後，新增與改過的檔複製一份、列清單。
 pub struct CopyChanged;
 
@@ -143,7 +147,7 @@ impl Collector for CopyChanged {
         let name = base_name(order);
         // 已經有底就沿用。讀不懂不重拍：重拍會把這一輪先前寫的檔當成本來就有，從清單漏掉。
         // 改成每次重拍 tests/worker_collect.rs 第 2 列會紅。
-        match read_json::<Base>(&dir, &name, BASE_FORMAT) {
+        match read_json_up_to::<Base>(&dir, &name, BASE_FORMAT, BASE_MAX) {
             Ok(Some(base)) => {
                 return base
                     .files()
@@ -181,7 +185,7 @@ impl Collector for CopyChanged {
         let cwd = ai_dir(order, root)?;
         let dir = base_dir(root, order.job);
         let name = base_name(order);
-        let mut base = match read_json::<Base>(&dir, &name, BASE_FORMAT) {
+        let mut base = match read_json_up_to::<Base>(&dir, &name, BASE_FORMAT, BASE_MAX) {
             Ok(Some(base)) => base.files().map_err(|e| unreadable(&dir, &name, &e))?,
             Ok(None) => return Err(format!("底不見了：{}", dir.join(&name).display())),
             Err(e) => return Err(unreadable(&dir, &name, &e.to_string())),
@@ -325,7 +329,8 @@ impl Collector for GitChanged {
         let (control, ai) = Self::places(order)?;
         clear_locks(&workspace::git_dir(&control))?;
         let name = entry_ref(&order.step_name, order.entry);
-        if workspace::read_ref(&control, &name)?.is_some() {
+        // 工人裡第一個碰這份 `.git` 的指令給時限：設定被換成管道時馬上停下說原因，不等沒有寫的格子時限。
+        if workspace::read_ref_soon(&control, &name)?.is_some() {
             return Ok(());
         }
         let synced = match workspace::read_ref(&control, REF_AI_TREE)? {
@@ -344,7 +349,8 @@ impl Collector for GitChanged {
         let (control, ai) = Self::places(order)?;
         clear_locks(&workspace::git_dir(&control))?;
         let name = entry_ref(&order.step_name, order.entry);
-        let start = workspace::read_ref(&control, &name)?
+        // 同 `before`：AI 做事時換掉的，在這裡停。
+        let start = workspace::read_ref_soon(&control, &name)?
             .ok_or_else(|| format!("這次進格開始時的內容（{name}）不見了"))?;
         let snap = workspace::snapshot(&control, &ai, &start)?;
         let mut rows: Vec<(String, Row)> = Vec::new();

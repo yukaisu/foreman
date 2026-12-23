@@ -28,6 +28,8 @@ use super::message::{
 use crate::github::gh::{Gh, GhOut, Mode, NOT_INSTALLED, NOT_LOGGED_IN};
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
+use foreman_core::decide::{Status, Why};
+use foreman_core::table::{Body, Table};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -43,6 +45,25 @@ pub const ACTIONS: &[&str] = &[PUSH_BRANCH, OPEN_PR, WAIT_CI, MERGE];
 /// 合併那格因為沒有你按〔合併〕的紀錄停下時，原因開頭的幾個字：`merge` 寫、網頁按鈕表（`web/press/table.rs`）
 /// 認它決定要不要給〔合併〕。改字會認不出已經存在資料檔裡、卡在這裡的舊工作。
 pub const NOT_PRESSED: &str = "沒有你在網頁按〔合併〕的紀錄";
+
+/// 停在合併那格、缺的只是你按〔合併〕：PR 還能合，停下的原因是沒有你按過的紀錄（`NOT_PRESSED`）。
+/// 認原因、不看同意清單是不是空的：GitHub 沒登入、PR 被關、合掉的是別的版本時清單也是空的，按〔合併〕卻沒用。
+/// 網頁給〔合併〕、`job show` 不叫人跑重試（跑了還是停在這裡）都看這個。
+/// 拿掉認原因或看 PR 狀態那半，tests/web_press_table.rs 的「停在合併但原因是別的」那幾列會紅。
+pub fn needs_merge_press(status: &Status, table: Option<&Table>, pr: Option<&str>) -> bool {
+    let Status::WaitingYou {
+        step,
+        why: Why::Broken { reason },
+        ..
+    } = status
+    else {
+        return false;
+    };
+    let body = table.and_then(|t| t.steps.get(*step)).map(|s| &s.body);
+    reason.starts_with(NOT_PRESSED)
+        && matches!(body, Some(Body::Program { action, .. }) if action == MERGE)
+        && pr == Some(MERGEABLE)
+}
 
 /// `prs.state` 的五個字（正本在 `migrations/015_stage_four.sql` 的 CHECK）裡這裡用到的。
 pub const CHECKING: &str = "checking";
