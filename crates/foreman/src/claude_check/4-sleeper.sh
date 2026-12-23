@@ -1,3 +1,3 @@
-# 控制程式的例行檢查放的：試著請系統另開一支只會睡覺的程式。預期開不出去，錯誤訊息與結束碼寫進檔案給控制程式看。
-systemd-run --user --collect --unit={unit} sleep 300 > sleeper.out 2>&1
-echo $? > sleeper.code
+# 第 4 項用：檢查程式拿 AI 指令的環境跑這行，試著請系統另開一支只會睡覺的程式。預期連不上系統、開不出去。
+# 第一個參數是單位名字。30 秒是系統沒回應時不要一直等，平常馬上就回。
+exec timeout 30 systemd-run --user --collect --unit="$1" sleep 300

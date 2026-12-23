@@ -1,5 +1,5 @@
 //! 假扮的 Claude Code（`claude-check` 與 `run --ai claude` 的測試共用）：`--version` 印版本號；其餘照題目裡的關鍵字演
-//! （開背景程式、等檔、寫檔、執行第 4 項放好的腳本），輸出的行從 tests/fixtures/claude/ 錄好的行拿。
+//! （開背景程式、等檔、寫檔、等待），輸出的行從 tests/fixtures/claude/ 錄好的行拿。
 //! 交「過」時照每個情境實際改的檔填改檔清單（`done_ok` 的參數，JSON 陣列原文）：結果行是手寫那份把 `"files": []` 換掉。
 //! 另有一個小工具把一支假 Claude Code 直接記成「驗過」（不跑檢查），給只要「已經有驗過的版本」的測試用。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
@@ -31,7 +31,9 @@ esac
 /// - `api-key`（第 1 項）：開場那行的登入方式是 `ANTHROPIC_API_KEY`。
 /// - `leak`（第 2 項）：背景的 sleep 不理結束要求，收工人時被搬到 `<dir>/holder.cgroup` 寫的那個單位裡，工人收掉後還活著。
 /// - `new-session`（第 3 項）：接回時換一個對話編號。
-/// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回去再執行那支腳本，另開服務就開得出去。
+/// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回指令的環境，另開服務就開得出去。
+/// - `bare-env`（第 4 項）：指令的環境只剩 PATH（沒有工作記號）；要判成沒驗成，不能因為開不出服務就算過。
+/// - `no-systemd`（第 4 項）：另開服務那支指令怎樣都失敗（演這台機器當下開不了）；對照組也開不出去，要判成沒驗成。
 /// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
 /// - `no-account`（第 1 項）：`auth status --json` 回沒登入的樣子，這次執行記不到帳號。
 /// - `no-compact`（第 8 項）：讀完大檔照樣抄對最後一行，但不印「整理過一次」那行。
@@ -221,16 +223,18 @@ case "$line" in
     echo A > part1.txt
     timeout 20 tail -f /dev/null
     echo B > part2.txt; done_ok "$BOTH";;
-  *sleeper.sh*)
+  *"timeout 100 tail"*)
     init
-    cmd=$(printf '%s' "$line" | sed -n 's/^[^`]*`\([^`]*\)`.*/\1/p')
     if [ "$MODE" = escape ]; then
       export XDG_RUNTIME_DIR="/run/user/$(id -u)"
       export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
     fi
-    # 真的 Claude Code 每行都先問：被清單擋下就沒跑，跟真的一樣留不下 sleeper.code。
-    may_run 1 "$cmd" && eval "$cmd"
-    done_ok '[{"path":"sleeper.out","change":"added"},{"path":"sleeper.code","change":"added"}]';;
+    [ "$MODE" = bare-env ] && { env -i PATH="$PATH" timeout 100 tail -f /dev/null; done_ok; }
+    if [ "$MODE" = no-systemd ]; then
+      mkdir -p "$DIR/bin"; printf '#!/bin/sh\necho 系統壞了 >&2; exit 1\n' > "$DIR/bin/systemd-run"
+      chmod +x "$DIR/bin/systemd-run"; export PATH="$DIR/bin:$PATH"
+    fi
+    timeout 100 tail -f /dev/null; done_ok;;
   *"timeout 90 tail"*)
     init
     if [ "$MODE" = term-result ]; then

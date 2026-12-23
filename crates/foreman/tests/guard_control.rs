@@ -2,7 +2,9 @@
 //! 案例總表 `fixtures/guard/control-cases.tsv` 一行一條：`no` 要擋、`ok` 要准、`漏` 是知道擋不住的（README 有寫，不要求結果）；
 //! 字面的 `\n` 代表換行。碰到擋錯或漏放，先在那裡補一條，再補一條隔壁長得像、結果相反的。
 //! 路徑都是假的家目錄 `/home/u`，全部只判、不執行。
-//! 保護不到：寫成程式檔再跑的；工人有沒有照結果回答（tests/worker_guard.rs、tests/claude_real.rs）。
+//! 另有一支拿 Claude Code 升版檢查的題目問整份清單（`check_prompts_pass_the_rules`）。
+//! 保護不到：寫成程式檔再跑的；工人有沒有照結果回答（tests/worker_guard.rs、tests/claude_real.rs）；升版檢查題目裡
+//! AI 自己組的指令、Claude Code 自己的模型判斷會不會擋（真的跑一次 `claude-check` 才看得到）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod scratch;

@@ -787,7 +787,7 @@ fn check_print_covers_schema_prompts_and_titles() {
     );
     assert!(
         parts.contains(&include_str!("../src/claude_check/4-sleeper.sh")),
-        "第 4 項放的腳本沒算進指紋"
+        "第 4 項跑的那一段沒算進指紋"
     );
     let a = check_print();
     assert_eq!(a.len(), 64);

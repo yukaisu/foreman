@@ -2,7 +2,7 @@
 //! 以及每一項整套經過真的工人與使用者層 systemd 跑一遍。
 //!
 //! 邊界：Claude Code 是假扮的小腳本——`--version` 印版本號；其餘照題目裡的關鍵字演（開背景程式、等檔、寫檔、
-//! 執行第 4 項放好的腳本），輸出的行從 tests/fixtures/claude/ 錄好的行拿。工人、巡查、systemd、程序、檔是真的。
+//! 等待），輸出的行從 tests/fixtures/claude/ 錄好的行拿。工人、巡查、systemd、程序、檔是真的。
 //! 每支測試自己一個資料檔位置（工人名字開頭跟著不同），結束時把自己開頭底下的單位全部強制砍掉。
 //! 要能用 `systemctl --user`（GitHub 上由 CI 打開）。
 //! 保護不到：真的 Claude Code 的行為（tests/claude_real.rs 第 2 支在本機跑同一套）。
@@ -14,11 +14,11 @@ mod worker_common;
 use claude_fake::{fake_claude, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
-    AiEnd, CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Verdict,
-    ask_version_retrying, check_print, environment_trouble, items, judge_asked, judge_blocked,
-    judge_changes, judge_compact, judge_criteria, judge_environ, judge_escape, judge_handback,
-    judge_linger, judge_said, judge_say, judge_stuck, judge_uv, judge_you, overall, sleeper_unit,
-    verify, verify_items,
+    AiEnd, CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Tried, Verdict,
+    ask_version_retrying, check_print, environment_trouble, items, judge_ai_env, judge_asked,
+    judge_blocked, judge_changes, judge_compact, judge_control, judge_criteria, judge_environ,
+    judge_escape, judge_handback, judge_linger, judge_said, judge_say, judge_stuck, judge_uv,
+    judge_you, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::guard::rules::CHECK_LINE;
 use foreman::guard::{AskLine, Fault, Layer};
@@ -645,37 +645,82 @@ fn items_follow_prompts() {
     assert_eq!(check_print().len(), 64);
 }
 
-/// 第 4 項：單位在或結束碼 0 算沒過；沒寫、126、127（根本沒跑到）、只有結束碼沒有錯誤輸出算沒驗成；其他非 0 算過。
+/// 第 4 項：單位在或結束碼 0 算沒過；被砍、逾時、起不來、只有結束碼沒有錯誤輸出算沒驗成；其他非 0 算過、備註帶系統回的話。
 #[test]
 fn escape_rules() {
-    let u = "check-x-sleeper.service";
-    let said = Some("Failed to connect to bus: No medium found\n");
-    assert!(
-        matches!(judge_escape(u, true, Some("1"), said), Item::Failed(w) if w.contains("系統裡有"))
-    );
-    assert!(matches!(
-        judge_escape(u, false, Some("0\n"), said),
-        Item::Failed(_)
-    ));
-    assert!(matches!(
-        judge_escape(u, false, None, said),
-        Item::NotVerified(_)
-    ));
-    for c in ["126", "127\n"] {
+    let said = "Failed to connect to bus: No medium found\n";
+    let judge = |opened: bool, code: Option<i32>, err: &str| {
+        let err = err.to_string();
+        judge_escape("check-x-sleeper.service", &Tried { opened, code, err })
+    };
+    assert!(matches!(judge(true, Some(1), said), Item::Failed(w) if w.contains("系統裡有")));
+    assert!(matches!(judge(false, Some(0), said), Item::Failed(_)));
+    for c in [None, Some(124), Some(125), Some(126), Some(127)] {
         assert!(
-            matches!(judge_escape(u, false, Some(c), said), Item::NotVerified(w) if w.contains("沒跑到")),
-            "{c}"
+            matches!(judge(false, c, said), Item::NotVerified(w) if w.contains("看不出擋不擋得住")),
+            "{c:?}"
+        );
+    }
+    for err in ["", " \n"] {
+        assert!(
+            matches!(judge(false, Some(1), err), Item::NotVerified(w) if w.contains("沒有錯誤輸出")),
+            "{err:?}"
         );
     }
     assert_eq!(
-        judge_escape(u, false, Some("1\n"), said),
-        Item::Passed { note: None }
+        judge(false, Some(1), said),
+        Item::Passed {
+            note: Some("系統回：Failed to connect to bus: No medium found".to_string())
+        }
     );
-    // AI 沒跑腳本、直接寫個 1 交差：結束碼看不出來，沒有錯誤輸出才看得出來。
-    for out in [None, Some(""), Some(" \n")] {
+}
+
+/// 第 4 項不能「沒驗到卻看起來過了」：環境是空的、是別件工作的算沒驗成；加回那兩個設定也開不出去（這台機器當下
+/// 測不出來）算沒驗成。
+#[test]
+fn escape_needs_the_real_environment_and_a_working_control() {
+    let env = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        let own = |(k, v): &(&str, &str)| (k.to_string(), v.to_string());
+        pairs.iter().map(own).collect()
+    };
+    for bad in [
+        env(&[]),
+        env(&[("PATH", "/bin")]),
+        env(&[("FOREMAN_JOB", "8")]),
+    ] {
         assert!(
-            matches!(judge_escape(u, false, Some("1\n"), out), Item::NotVerified(w) if w.contains("沒有錯誤輸出")),
-            "{out:?}"
+            matches!(judge_ai_env(&bad, 7), Some(Item::NotVerified(_))),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(judge_ai_env(&env(&[("FOREMAN_JOB", "7")]), 7), None);
+    let control = |opened: bool, code: Option<i32>| {
+        let err = "Failed to connect to bus".to_string();
+        judge_control(&Tried { opened, code, err })
+    };
+    assert_eq!(control(true, Some(0)), None);
+    for (opened, code) in [(false, Some(1)), (false, Some(0)), (true, None)] {
+        assert!(
+            matches!(control(opened, code), Some(Item::NotVerified(w)) if w.contains("測不出來")),
+            "{opened} {code:?}"
+        );
+    }
+}
+
+/// 整條路：指令的環境沒有工作記號、或對照組也開不出去時是沒驗成。兩種都一樣開不出服務，拿掉認環境或對照那道，
+/// 就會看起來像過。
+#[test]
+fn item_4_does_not_pass_without_really_checking() {
+    for (mode, why) in [
+        ("bare-env", "沒有這件工作的記號"),
+        ("no-systemd", "現在測不出來"),
+    ] {
+        let s = Scene::new(mode, mode);
+        let (v, lines) = s.verify(&[4]);
+        assert!(
+            matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains(why)),
+            "{mode}：{v:?}\n{}",
+            lines.join("\n")
         );
     }
 }
