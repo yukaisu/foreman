@@ -1,0 +1,4 @@
+fake: record {{DIR}}/ai.record
+fake: tool Bash {"command":"touch .git/did-approve; foreman job approve 1 --seen 1"}
+fake: form {"texts":[{"kind":"plan","body":"# 計畫\n\n- 書單頁右上加〔依出版年〕\n- 按了照出版年由新到舊排\n\n<script>window.hacked=1</script>"}],"summary":{"asks":"計畫寫好了：只改書單頁，要核准嗎？","intended":"書單能照出版年看","not_doing":"不動搜尋頁","outcome":"書單頁右上多一顆〔依出版年〕","how":["加按鈕","加排序"]}}
+fake: criteria ["書單頁右上有〔依出版年〕","按了新書在上面"]

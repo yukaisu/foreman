@@ -151,6 +151,18 @@ fn a_list_is_kept_shown_and_holds_the_job() {
     ] {
         assert!(shown.contains(want), "少了「{want}」：\n{shown}");
     }
+    // 停在收尾的不指去跟 AI 說話：AI 的格子都做完了，送的話沒有下一格會讀到。停在一般關卡的照樣指。
+    let runs = foreman::cmd_run::runs_dir(&f.db);
+    std::fs::create_dir_all(&runs).unwrap();
+    for (n, talk) in [(busy, 1), (id, 0)] {
+        let kept = r#"{"format":1,"talks":{"main":"id-main"}}"#;
+        std::fs::write(runs.join(format!("j{n}-talks.json")), kept).unwrap();
+        let said = job(&f, &["show", &n.to_string()]);
+        assert!(said.contains("AI 對話 main：id-main"), "{said}");
+        let count = said.matches("要跟這個 AI 說話").count();
+        assert_eq!(count, talk, "工作 {n}：\n{said}");
+    }
+
     let row = job(&f, &["list"]);
     let row = row
         .lines()

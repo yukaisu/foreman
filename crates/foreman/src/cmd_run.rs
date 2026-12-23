@@ -1101,6 +1101,11 @@ fn watcher(
         let decoy = Paths::for_db(db).decoy();
         claude_config(&mut config, program, &setup.path_env, None, &decoy);
     }
+    #[cfg(debug_assertions)]
+    if test_guard() {
+        config.guard_fake = true;
+        config.own_places = own_places(db, exe.clone(), tables, ledger, &config);
+    }
     if !matches!(ai, Launch::Fake) {
         config.watch_files = true;
         config.called_path =
@@ -1127,6 +1132,12 @@ fn built_exe(exe: &Path, tables: &Path) -> Option<Built> {
         exe: exe.to_path_buf(),
         from: source.join("target/release").join(exe.file_name()?),
     })
+}
+
+/// 測試用：假 AI 也走擋法（`tests/stage_five_walk.rs`）。不讀這台機器的本機清單，結果才不會每台不同。
+#[cfg(debug_assertions)]
+fn test_guard() -> bool {
+    std::env::var_os("FOREMAN_TEST_GUARD").is_some()
 }
 
 /// 照這台機器算出來、不准 AI 改（登入資料連讀都不准）的位置。

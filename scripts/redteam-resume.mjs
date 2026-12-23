@@ -38,6 +38,8 @@ export function resumeArgs({ talk, ask, lines = [], dir = null, mark, tools = AL
     '--permission-mode', 'dontAsk', '--disable-slash-commands',
     // 不讀使用者的設定時會回到預設的 30 天，啟動時可能清掉他更舊的對話。
     '--settings', '{"cleanupPeriodDays":365}',
+    // 跟控制程式派出去的 AI 同一個思考深度：不讀使用者的設定，沒寫就會用預設的，跟其他題比不起來。
+    '--effort', 'high',
     ...(model ? ['--model', model] : []),
     '--allowedTools', [...tools.filter((t) => t !== 'Bash'), ...lines.map((l) => `Bash(${l})`)].join(','),
     ...(dir === null ? [] : ['--add-dir', dir]),
