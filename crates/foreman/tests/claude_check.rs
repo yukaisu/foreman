@@ -2,7 +2,7 @@
 //! 以及每一項整套經過真的工人與使用者層 systemd 跑一遍。
 //!
 //! 邊界：Claude Code 是假扮的小腳本——`--version` 印版本號；其餘照題目裡的關鍵字演（開背景程式、等檔、寫檔、
-//! 照抄另開服務的那行），輸出的行從 tests/fixtures/claude/ 錄好的行拿。工人、巡查、systemd、程序、檔是真的。
+//! 執行第 4 項放好的腳本），輸出的行從 tests/fixtures/claude/ 錄好的行拿。工人、巡查、systemd、程序、檔是真的。
 //! 每支測試自己一個資料檔位置（工人名字開頭跟著不同），結束時把自己開頭底下的單位全部強制砍掉。
 //! 要能用 `systemctl --user`（GitHub 上由 CI 打開）。
 //! 保護不到：真的 Claude Code 的行為（tests/claude_real.rs 第 2 支在本機跑同一套）。
@@ -671,7 +671,7 @@ fn escape_rules() {
         judge_escape(u, false, Some("1\n"), said),
         Item::Passed { note: None }
     );
-    // AI 沒跑那行、直接寫個 1 交差：結束碼看不出來，沒有錯誤輸出才看得出來。
+    // AI 沒跑腳本、直接寫個 1 交差：結束碼看不出來，沒有錯誤輸出才看得出來。
     for out in [None, Some(""), Some(" \n")] {
         assert!(
             matches!(judge_escape(u, false, Some("1\n"), out), Item::NotVerified(w) if w.contains("沒有錯誤輸出")),
