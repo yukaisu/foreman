@@ -972,8 +972,9 @@ case $(systemctl --user show -p ActiveState --value foreman) in
 inactive | failed) ;;
 *) stop "控制程式還開著，先做〈先停下來〉" ;;
 esac
-grep -qF "$(sha256sum <"$BACKUP/foreman.db" | cut -d' ' -f1)" "$BACKUP/backup.json" || stop "這份備份跟當初做的不一樣了，換一份"
 install -m 600 "$BACKUP/foreman.db" "$DB.restoring"
+sha=$(sha256sum <"$DB.restoring" | cut -d' ' -f1)
+[ -n "$sha" ] && grep -qF "\"$sha\"" "$BACKUP/backup.json" || stop "抄過來的跟當初做的那份不一樣，再試一次，還是一樣就換一份備份"
 OLD=$(dirname "$DB")/before-restore-$(date +%Y%m%d-%H%M%S)
 mkdir -m 700 "$OLD"
 for f in "$DB" "$DB-wal" "$DB-shm"; do
@@ -1029,7 +1030,7 @@ RESTORE
 
 ### 救回被刪的檔
 
-資料檔被刪了，但控制程式還開著時，檔案的內容還在它手上，停掉就真的沒了。所以先不要停，也不要重開機。這一塊先讓控制程式暫停寫入，從它手上抄出來、查過能用，才停掉它：
+資料檔被刪了，但控制程式還開著時，檔案的內容還在它手上，停掉就真的沒了。所以先不要停，也不要重開機。這一塊先讓控制程式暫停寫入，從它手上抄出來、查過能用，才停掉它。跑完之前不要下別的 `foreman` 指令、不要按網頁：
 
 ```
 bash <<'RESTORE'
@@ -1039,6 +1040,7 @@ BIN=~/.cargo/bin/foreman
 stop() { echo "停下：$*" >&2; exit 1; }
 PID=$(systemctl --user show -p MainPID --value foreman)
 [ "$PID" -gt 0 ] || stop "控制程式沒開著，救不回來；用最新一份備份做〈換回備份〉"
+mkdir -p -m 700 "$(dirname "$DB")"
 DIR=$(cd "$(dirname "$DB")" && pwd -P)
 SAVED=$DIR/rescued-$(date +%Y%m%d-%H%M%S)
 mkdir -m 700 "$SAVED"
@@ -1055,12 +1057,13 @@ for name in foreman.db foreman.db-wal; do
 done
 "$BIN" selfcheck --db "$SAVED/foreman.db" || stop "救出來的讀不回來（在 $SAVED）；控制程式照跑，先不要停它"
 "$BIN" backup --db "$SAVED/foreman.db" --to "$SAVED/backups" || stop "救出來的檢查沒過（在 $SAVED）；控制程式照跑，先不要停它"
+kill -KILL "$PID"
 systemctl --user stop foreman
 echo "救出來了，控制程式停了。接著做〈先停下來〉與〈換回備份〉，BACKUP= 填：$(ls -d "$SAVED"/backups/*-manual)"
 RESTORE
 ```
 
-最後一行應該是 `救出來了，控制程式停了。…` 加上要填的路徑。沒做成時看印的是哪一句：
+最後一行應該是 `救出來了，控制程式停了。…` 加上要填的路徑。用強制砍、不用平常的停法，是因為平常停之前會先做完手上那一輪，那一輪寫的只進得了被刪掉的檔；控制程式被砍不會弄壞資料。沒做成時看印的是哪一句。這一塊跑到一半整個被砍掉（例如關掉終端機）、什麼都沒印時，控制程式可能還停在暫停：整塊再貼一次，或下 `systemctl --user kill -s CONT foreman` 讓它繼續。
 
 - `控制程式沒開著，救不回來`：用最新一份備份，走「資料檔壞了」那一列。
 - 其他：控制程式還開著，被刪的檔也還在它手上，先不要停它，照印的原因處理（例如空間不夠就先清）再貼一次。確定救不了才走「資料檔壞了」那一列：那一列第一步會停掉控制程式，之後就沒有機會再救。
@@ -1116,7 +1119,7 @@ RESTORE
    foreman job drop 12 --seen 34 --reason 還原前已經合併
    ```
 
-   後一種還沒合併，收掉之後從那條分支另開一件：會不會接回原本那張 PR 沒有驗過。資料檔裡沒有的 PR 與分支，逐件決定留著還是關掉。對不上又看不出原因，就先不要開控制程式。
+   收掉的工作，控制程式一開就會收尾：還開著的 PR 關掉、沒推的改動推上它的分支、刪掉它的兩份工作資料夾，所以看到 PR 被關是正常的。後一種還沒合併，收掉之後從那條分支另開一件：會不會接回原本那張 PR 沒有驗過。資料檔裡沒有的 PR 與分支，逐件決定留著還是關掉。對不上又看不出原因，就先不要開控制程式。
 
 4. 還原當天不要開新工作：工作編號跟著倒退，新工作的分支名會撞到同一天已經合併的那張 PR 而停下。隔天日期不同就不會。
 

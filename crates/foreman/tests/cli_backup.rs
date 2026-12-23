@@ -4,7 +4,7 @@
 //! `~/.cargo/bin/foreman` 是一行的包裝。`systemctl` 是假的（列哪些工人由測試寫，停控制程式是真的對那支程式送訊號），
 //! 所以真的系統服務停不停得下來不在這裡驗。區塊的跑法跟編輯器裡的 AI 下指令一樣，外面多包一層 `true && { eval … ; }`：
 //! 那種包法會讓裡面的 `set -e` 失效，所以「中間一步失敗，後面就不做」要這樣跑才驗得到。
-//! 拿掉會紅的：〈救回被刪的檔〉不收沒有 `(deleted)` 的 `-wal`（只刪主檔那一種）；〈放回對話編號〉不放 `.owner`（整顆硬碟那支）；
+//! 拿掉會紅的：〈救回被刪的檔〉不收沒有 `(deleted)` 的 `-wal`（只刪主檔那一種）、不先暫停就抄、改回平常的停法；〈放回對話編號〉不放 `.owner`（整顆硬碟那支）；
 //! 〈退回舊版〉先用新程式看資料檔（結構升過那種）。
 //! 保護不到：〈開控制程式之前〉照 GitHub 對那幾步（要真的 GitHub）、正式那套的還原演練。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -404,7 +404,13 @@ fn a_broken_file_is_replaced_by_the_backup() {
     std::fs::create_dir(&bad).unwrap();
     exec_file::copy(&backup.join("backup.json"), &bad.join("backup.json"));
     std::fs::write(bad.join("foreman.db"), "壞了").unwrap();
-    s.block("換回備份", Some(&bad)).stopped("換一份");
+    s.block("換回備份", Some(&bad)).stopped("換一份備份");
+    // 算指紋的指令壞掉：不能當成對得上。
+    let blind = s.dir.join("blind");
+    std::fs::create_dir(&blind).unwrap();
+    exec_file::write(&blind.join("sha256sum"), "#!/bin/sh\nexit 1\n");
+    s.block_with("換回備份", Some(&backup), &blind)
+        .stopped("換一份備份");
     // 中間一步失敗（放不下）：後面搬開那幾步不做。
     let full = s.dir.join("full");
     std::fs::create_dir(&full).unwrap();
@@ -415,6 +421,20 @@ fn a_broken_file_is_replaced_by_the_backup() {
     s.block_with("換回備份", Some(&backup), &full)
         .stopped("沒空間了");
     assert_eq!(std::fs::read(&s.db).unwrap(), before, "停下了卻動到資料檔");
+    // 換上去之後讀到的件數跟備份記的不一樣：不說換回來了，原本的還在。
+    let few = s.dir.join("disk/件數不對");
+    std::fs::create_dir(&few).unwrap();
+    exec_file::copy(&backup.join("foreman.db"), &few.join("foreman.db"));
+    let note = std::fs::read_to_string(backup.join("backup.json")).unwrap();
+    let wrong = note.replace("\"jobs\": 2,", "\"jobs\": 9,");
+    assert_ne!(wrong, note);
+    std::fs::write(few.join("backup.json"), wrong).unwrap();
+    s.block("換回備份", Some(&few))
+        .stopped("備份 9 件，現在讀到 2 件");
+    let old = s.aside("before-restore-");
+    assert_eq!(std::fs::read(old.join("foreman.db")).unwrap(), before);
+    std::fs::rename(old.join("foreman.db"), &s.db).unwrap();
+    std::fs::remove_dir_all(old).unwrap();
 
     let out = s.block("換回備份", Some(&backup)).ok();
     assert!(out.last().starts_with("換回來了：2 件工作"), "{}", out.all);
@@ -469,6 +489,21 @@ fn going_back_keeps_the_file_when_the_old_program_can_read_it() {
     s.install(&s.bin(), &format!("{}# 新版\n", program(false)));
     std::fs::write(s.unit(), "[Service]\n# 新的服務檔\n").unwrap();
     s.new_job("換版之後", false);
+    // 控制程式還開著、或中間一步失敗：停下，程式與服務檔都還是新的。
+    let new = std::fs::read(s.bin()).unwrap();
+    let run = s.start();
+    s.block("退回舊版", Some(&backup)).stopped("控制程式還開著");
+    run.stop();
+    let full = s.dir.join("full");
+    std::fs::create_dir(&full).unwrap();
+    exec_file::write(
+        &full.join("install"),
+        "#!/bin/sh\ncase \"$*\" in *service*) echo 沒空間了 >&2; exit 1 ;; esac\nexec /usr/bin/install \"$@\"\n",
+    );
+    s.block_with("退回舊版", Some(&backup), &full)
+        .stopped("沒空間了");
+    assert_eq!(std::fs::read(s.bin()).unwrap(), new, "停下了卻換了程式");
+    assert!(!s.calls().contains("daemon-reload"), "停下了還往下做");
     let out = s.block("退回舊版", Some(&backup)).ok();
     assert!(out.last().contains("資料檔不用動"), "{}", out.all);
     assert_eq!(std::fs::read(s.bin()).unwrap(), old);
@@ -525,7 +560,9 @@ fn going_back_never_upgrades_the_file_on_the_way() {
     assert_eq!(schema(&s.db), old, "停下之前被新程式升上去了");
 }
 
-/// 控制程式開著時檔被刪：只刪主檔、三個檔都刪，救回來的都跟刪之前一樣多（最新的那幾件只在寫入日誌裡）。
+/// 控制程式開著時檔被刪：只刪主檔、三個檔都刪、整個資料夾刪掉，救回來的都跟刪之前一樣多（最新的那幾件只在寫入日誌裡）。
+/// 抄的時候控制程式是暫停的（假的 `cat` 記下它那時的狀態）；停的時候不先做完手上那一輪（那一輪寫的只進得了被刪的檔）：
+/// 平常停下會印「共巡 N 輪」，馬上停的不印。
 #[test]
 fn a_deleted_file_is_saved_from_the_running_program() {
     for (test, gone) in [
@@ -534,6 +571,7 @@ fn a_deleted_file_is_saved_from_the_running_program() {
             "deleted-all",
             &["foreman.db", "foreman.db-wal", "foreman.db-shm"][..],
         ),
+        ("deleted-dir", &[][..]),
     ] {
         let s = Site::new(test);
         s.new_job("一", false);
@@ -546,7 +584,21 @@ fn a_deleted_file_is_saved_from_the_running_program() {
         for name in gone {
             std::fs::remove_file(s.db.with_file_name(name)).unwrap();
         }
-        let out = s.block("救回被刪的檔", None).ok();
+        if gone.is_empty() {
+            std::fs::remove_dir_all(s.db.parent().unwrap()).unwrap();
+        }
+        let watch = s.dir.join("watch");
+        std::fs::create_dir(&watch).unwrap();
+        exec_file::write(
+            &watch.join("cat"),
+            "#!/bin/sh\ngrep ^State: \"/proc/$(/bin/cat \"$STATE/pid\")/status\" >> \"$STATE/while-copying\"\nexec /bin/cat \"$@\"\n",
+        );
+        let out = s.block_with("救回被刪的檔", None, &watch).ok();
+        let states = std::fs::read_to_string(s.dir.join("state/while-copying")).unwrap();
+        let copying: Vec<&str> = states.lines().filter(|l| l.contains("stopped")).collect();
+        assert!(copying.len() >= 2, "{test}：抄的時候沒暫停：{states}");
+        let log = std::fs::read_to_string(s.dir.join("state/run.log")).unwrap();
+        assert!(!log.contains("共巡"), "{test}：停之前又做了一輪：{log}");
         let saved = PathBuf::from(out.last().rsplit('：').next().unwrap());
         s.block("先停下來", None).ok();
         s.block("換回備份", Some(&saved)).ok();

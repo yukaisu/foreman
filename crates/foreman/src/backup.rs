@@ -18,10 +18,12 @@
 
 use crate::cmd_run::{runs_dir, work_dir};
 use crate::store::Millis;
+use crate::store::aside;
 use crate::store::read::{self, CopyError};
-use crate::store::writer::{self, DbLock};
+use crate::store::writer;
 use crate::taipei;
 use crate::workspace::Places;
+use foreman_core::snapshot::fingerprint;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{DirBuilder, File, OpenOptions};
@@ -38,9 +40,6 @@ pub const KEEP_MANUAL: usize = 20;
 
 /// 對話編號檔與歸屬記號一個最多多大。平常不到 1 KB；超過的不是控制程式寫的，跳過。
 const NOTE_LIMIT: u64 = 1024 * 1024;
-
-/// 暫放那份的三個檔名：清掉上次留下的只碰這三個。
-const COPY_FILES: [&str; 3] = ["copy.db", "copy.db-wal", "copy.db-shm"];
 
 const TMP: &str = ".tmp-";
 
@@ -141,11 +140,11 @@ pub fn make_with(order: &Order, say: &mut dyn FnMut(&str), before: Before) -> Re
         .map_err(|e| Failed::BadInput(format!("找不到 {}：{e}", order.db.display())))?;
     ready(to)?;
 
-    // 鎖拿著到做完；鎖檔不刪（刪了別人可能正拿著，理由同 `Writer::open`）。
-    let aside = writer::beside(&db, ".backup");
-    let _lock = take_lock(&aside)?;
-    clear_copy(&aside)?;
-    let copy = aside.join("copy.db");
+    // 鎖拿著到做完。
+    let dir_aside = writer::beside(&db, ".backup");
+    let _lock = aside::lock(&dir_aside, "backup.lock", "備份").map_err(Failed::NotMade)?;
+    aside::clear(&dir_aside).map_err(Failed::NotMade)?;
+    let copy = dir_aside.join(aside::COPY);
     let (schema, jobs) = copy_and_check(&db, &copy)?;
 
     let name = format!("{}-{}", taipei::stamp(order.now), order.kind.name());
@@ -174,10 +173,10 @@ pub fn make_with(order: &Order, say: &mut dyn FnMut(&str), before: Before) -> Re
         .map_err(|e| broke("改不成正式的名字", &dir, &e))?;
 
     // 到這裡這份已經好了：後面收拾的事沒做成只說一聲。
-    if let Err(Failed::NotMade(why) | Failed::BadInput(why)) = clear_copy(&aside) {
-        say(&why);
+    if let Err(why) = aside::clear(&dir_aside) {
+        say(&format!("暫放的副本{why}"));
     }
-    prune(to, &db, order.kind, say);
+    prune(to, &db, order.kind, &name, say);
     Ok(Made { dir, note })
 }
 
@@ -214,45 +213,12 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-fn take_lock(aside: &Path) -> Result<DbLock, Failed> {
-    std::fs::create_dir_all(aside)
-        .and_then(|()| std::fs::set_permissions(aside, std::fs::Permissions::from_mode(0o700)))
-        .map_err(|e| broke("建不了暫放的資料夾", aside, &e))?;
-    let path = aside.join("backup.lock");
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| broke("開不了鎖檔", &path, &e))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(DbLock(lock)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(Failed::NotMade(format!(
-            "另一個備份正在跑（拿著 {}）",
-            path.display()
-        ))),
-        Err(std::fs::TryLockError::Error(e)) => Err(broke("拿不到鎖", &path, &e)),
-    }
-}
-
-fn clear_copy(aside: &Path) -> Result<(), Failed> {
-    for name in COPY_FILES {
-        let path = aside.join(name);
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                return Err(broke("暫放的副本刪不掉", &path, &e));
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 /// 把資料檔複製成 `copy`，查過才回（結構版本, 件數）。件數要在複製前後各數一次的中間：
 /// 工作從不刪列，控制程式剛好在中間開了幾件也對得上，少了就是沒複製齊。
 fn copy_and_check(db: &Path, copy: &Path) -> Result<(i64, i64), Failed> {
     let count = || {
-        read::count_jobs(db).map_err(|e| Failed::NotMade(format!("數不了資料檔有幾件工作：{e}")))
+        read::count_jobs(db)
+            .map_err(|e| Failed::NotMade(damaged(&format!("數不了有幾件工作：{e}"))))
     };
     let first = count()?;
     let (schema, jobs) = match read::copy_to(db, copy) {
@@ -274,19 +240,19 @@ fn copy_and_check(db: &Path, copy: &Path) -> Result<(i64, i64), Failed> {
     }
     match read::integrity(copy) {
         Ok(None) => Ok((schema, jobs)),
-        Ok(Some(why)) => Err(Failed::NotMade(damaged(&why))),
+        Ok(Some(why)) => Err(Failed::NotMade(damaged(&format!("副本檢查沒過：{why}")))),
         Err(e) => Err(Failed::NotMade(damaged(&e.to_string()))),
     }
 }
 
 fn damaged(why: &str) -> String {
-    format!("副本檢查沒過：{why}。資料檔本身可能壞了，看 README〈備份與還原〉")
+    format!("{why}。資料檔本身可能壞了，看 README〈備份與還原〉")
 }
 
 /// 資料檔完整路徑的 SHA-256 前 8 碼：兩份資料檔備份到同一個資料夾時，認得出哪個暫存是自己的。
 fn code(db: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
-    hex(&Sha256::digest(db.as_os_str().as_bytes()))
+    fingerprint(db.as_os_str().as_bytes())
         .chars()
         .take(8)
         .collect()
@@ -456,8 +422,9 @@ fn digits(s: &str, len: std::ops::RangeInclusive<usize>) -> bool {
 }
 
 /// 刪超過份數的：只看名字完全是 `<8 位數>-<6 位數>-<種類>`、真的資料夾、`backup.json` 讀得懂而且是同一份資料檔的。
+/// 剛做好的那份 `fresh` 一定留著：系統時間倒退過的話它排在最舊，照名字刪會把它刪掉、卻說備份好了。
 /// 先改回 `.tmp-` 的名字再刪：刪到一半被砍時，留下的不會看起來像好的一份。
-fn prune(to: &Path, db: &Path, kind: Kind, say: &mut dyn FnMut(&str)) {
+fn prune(to: &Path, db: &Path, kind: Kind, fresh: &str, say: &mut dyn FnMut(&str)) {
     let entries = match std::fs::read_dir(to) {
         Ok(entries) => entries,
         Err(e) => return say(&format!("舊的備份列不出來，這次不刪：{e}")),
@@ -466,10 +433,10 @@ fn prune(to: &Path, db: &Path, kind: Kind, say: &mut dyn FnMut(&str)) {
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| named(name, kind) && belongs(&to.join(name), db))
+        .filter(|name| name != fresh && named(name, kind) && belongs(&to.join(name), db))
         .collect();
     ours.sort();
-    let extra = ours.len().saturating_sub(kind.keep());
+    let extra = (ours.len() + 1).saturating_sub(kind.keep());
     for name in ours.iter().take(extra) {
         let old = to.join(name);
         let gone = to.join(format!("{TMP}{}-{name}", code(db)));

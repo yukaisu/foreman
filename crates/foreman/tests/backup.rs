@@ -4,8 +4,9 @@
 //! 另一個資料夾。「寫到這裡沒空間了」用 `make_with` 的 `before` 讓那一步回錯；出錯時程式不收拾，留下的樣子跟在那裡
 //! 被砍一樣，所以兩種一起驗。
 //! 拿掉會紅的：上一層檢查（「上一層不在」）、`integrity`（「必填的欄位是空的」）、改名前重讀比對（「寫好之後被改掉」）、
-//! `prune` 看名字與看 `db` 兩樣、先改名再刪以外的順序不驗（真的砍在刪到一半造不出來，審查時看）。
-//! 保護不到：真的停電、真的拔硬碟；指令那一層（結束碼、認人、逾時）與還原在 `tests/cli_backup.rs`。
+//! `prune` 看名字、看 `db`、留著剛做好的那份三樣。
+//! 保護不到：真的停電、真的拔硬碟；副本件數對不上（要在複製的那一刻把資料檔弄少，造不出來）；`prune` 先改名再刪
+//! 這個順序（要真的砍在刪到一半）；指令那一層（結束碼、認人、逾時）與還原在 `tests/cli_backup.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod exec_file;
@@ -354,6 +355,21 @@ fn a_damaged_copy_is_not_a_backup() {
     std::fs::write(&s.db, bytes).unwrap();
     s.not_made("看 README〈備份與還原〉");
     assert!(s.names().is_empty(), "資料檔壞了還是寫了");
+    // 壞在數件數會用到的那頁：一樣指到還原那節。
+    let s = Site::new("damaged-index");
+    let page: i64 = Connection::open(&s.db)
+        .unwrap()
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'jobs_by_project'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let page = usize::try_from(page).unwrap();
+    let mut bytes = std::fs::read(&s.db).unwrap();
+    bytes[(page - 1) * 4096..page * 4096].fill(0xA5);
+    std::fs::write(&s.db, bytes).unwrap();
+    s.not_made("看 README〈備份與還原〉");
     // 從頭就讀不懂的：重跑一樣，算原檔錯，一樣指到還原那節。
     std::fs::write(&s.db, "不是資料檔".repeat(500)).unwrap();
     match s.make() {
@@ -415,6 +431,14 @@ fn only_its_own_oldest_is_pruned() {
     want.insert(made.dir.file_name().unwrap().to_str().unwrap().to_string());
     assert_eq!(s.names(), want);
     assert_eq!(said, Vec::<String>::new());
+
+    // 系統時間倒退過、剛做的那份排在最舊：留著它，刪的是別的裡面最舊的。
+    order.now = NOW - 400 * 86_400_000;
+    let early = make(&order, &mut |_| {}).unwrap();
+    assert!(early.dir.join("foreman.db").exists(), "說做好了卻自己刪掉");
+    assert!(want.remove(&old(1)));
+    want.insert(early.dir.file_name().unwrap().to_str().unwrap().to_string());
+    assert_eq!(s.names(), want);
 
     // 另一份資料檔也備份到同一個資料夾：各算各的，也不清對方做到一半的。
     let two = Site::new("prune-two");

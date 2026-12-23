@@ -16,6 +16,7 @@ use crate::cmd_job;
 use crate::cmd_table::say;
 use crate::exit;
 use crate::inbox::door::{NoteSent, send_note};
+use crate::store::aside;
 use crate::store::read::{self, CopyError, Reader};
 use crate::store::writer::{self, Writer};
 use crate::store::{JobId, Read, StoreError, schema};
@@ -23,12 +24,7 @@ use crate::who;
 use foreman_core::decide::Status;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-
-/// 副本旁邊會出現的三個檔；清掉上次留下的、過了刪掉的都只碰這三個名字。
-const COPY_FILES: [&str; 3] = ["copy.db", "copy.db-wal", "copy.db-shm"];
 
 /// 過了的時候讀到的數字。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,17 +172,15 @@ pub fn check(db: &Path, say: &mut dyn FnMut(&str)) -> Verdict {
         "試跑：用這一版（懂到第 {latest} 版）試資料檔的副本，原本的資料檔不動"
     ));
     let dir = writer::beside(db, ".selfcheck");
-    // 鎖拿著到這個函式結束；鎖檔不刪（刪了別人可能正拿著，理由同 `Writer::open`）。
-    let _lock = match take_lock(&dir) {
+    // 鎖拿著到這個函式結束。
+    let _lock = match aside::lock(&dir, "selfcheck.lock", "試跑") {
         Ok(lock) => lock,
         Err(why) => return Verdict::NotTried(why),
     };
-    for name in COPY_FILES {
-        if let Err(why) = remove(&dir.join(name)) {
-            return Verdict::NotTried(format!("上次留下的副本{why}"));
-        }
+    if let Err(why) = aside::clear(&dir) {
+        return Verdict::NotTried(format!("上次留下的副本{why}"));
     }
-    let copy = dir.join("copy.db");
+    let copy = dir.join(aside::COPY);
 
     // 1. 複製
     let (from, count) = match read::copy_to(db, &copy) {
@@ -242,42 +236,10 @@ pub fn check(db: &Path, say: &mut dyn FnMut(&str)) -> Verdict {
                     summary.done_unreadable
                 ));
             }
-            summary.left_copy = COPY_FILES
-                .iter()
-                .find_map(|name| remove(&dir.join(name)).err());
+            summary.left_copy = aside::clear(&dir).err();
             Verdict::Passed(summary)
         }
         Err(why) => not_passed(why),
-    }
-}
-
-/// 建試跑的資料夾（0700：副本裡有全部工作的內容）並拿 `selfcheck.lock`。
-fn take_lock(dir: &Path) -> Result<File, String> {
-    std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))
-        .map_err(|e| format!("建不了試跑的資料夾 {}：{e}", dir.display()))?;
-    let path = dir.join("selfcheck.lock");
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("開不了 {}：{e}", path.display()))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            Err(format!("另一個試跑正在跑（拿著 {}）", path.display()))
-        }
-        Err(std::fs::TryLockError::Error(e)) => Err(format!("拿不到 {}：{e}", path.display())),
-    }
-}
-
-/// 刪一個檔；本來就不在不算錯。
-fn remove(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("刪不掉 {}：{e}", path.display())),
     }
 }
 
