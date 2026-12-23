@@ -1,0 +1,202 @@
+//! 剩下的事照一份步驟表真的走：題目、派工單、收結果、存下、停在收尾、`job show` 與 `job list` 印的字。
+//!
+//! 邊界：AI 是測試的函式，資料檔、巡查、指令是真的。少交時真的工人請它補一輪在 `said_texts.rs`。
+//! 保護不到：真的 Claude Code 交不交得齊、分得對不對。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod flow_common;
+mod store_common;
+
+use flow_common::{Answer, Flow, flow};
+use foreman::store::{Brief, By, JobId, SettleAct, SettleHow, Words, WrapUp};
+use foreman_core::decide::{Status, Why};
+use foreman_core::table::FileError;
+use serde_json::{Value, json};
+use std::process::Command;
+
+const WRAP: &str = r#"format = 7
+name = "wrap"
+title = "收尾"
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "handoff.md"
+gives = ["leftovers"]
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+/// 沒要求交剩下的事（現在平常用的流程）。
+const PLAIN: &str = r#"format = 6
+name = "plain"
+title = "平常"
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "handoff.md"
+[[step]]
+id = "ok"
+kind = "gate"
+title = "看一下"
+"#;
+
+fn any(rel: &str) -> Result<String, FileError> {
+    Ok(format!("（{rel}）"))
+}
+
+fn open(f: &Flow, table: &str) -> JobId {
+    f.open(table, &any, &[], Brief::default())
+}
+
+fn item(what: &str, kind: &str) -> Value {
+    json!({"what": what, "why": "還是舊版面", "kind": kind, "kind_why": "要選", "advice": "照現在的畫面重畫"})
+}
+
+fn wraps(s: &Status) -> bool {
+    let why = Why::WrapUp;
+    matches!(s, Status::WaitingYou { why: w, .. } if *w == why)
+}
+
+/// 真的跑一次 `foreman job <args>`，回印出來的字。
+fn job(f: &Flow, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("job")
+        .args(args)
+        .arg("--db")
+        .arg(&f.db)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_list_is_kept_shown_and_holds_the_job() {
+    let mut f = flow("leftovers", |order| {
+        if order.step_name != "handoff" || order.gives.is_empty() {
+            return Answer::passed(json!({}));
+        }
+        let mut taken = item("提示的錯字", "drop");
+        taken["drop_as"] = json!("taken");
+        taken["by_job"] = json!(1);
+        let mut wrong = taken.clone();
+        wrong["what"] = json!("沒人在做的事");
+        wrong["by_job"] = json!(99);
+        Answer::passed(json!({"leftovers": [item("示意圖要不要換", "you"), taken, wrong]}))
+    });
+    // 第 1 件：同專案、停在關卡等人，算還在做。
+    let busy = open(&f, PLAIN);
+    let id = open(&f, WRAP);
+    assert!(wraps(&f.until_it_stops(id)), "{:?}", f.status(id));
+
+    // 題目：四種怎麼分、沒有就交空的、同專案還在做的只列別件。
+    let asked = f.asked("handoff", 1);
+    let all = f
+        .sys
+        .asked
+        .borrow()
+        .iter()
+        .map(|a| a.2.clone())
+        .collect::<String>();
+    assert!(
+        !asked.contains("- 剩下的事：放進 leftovers"),
+        "沒要求的格子不提：{asked}"
+    );
+    for want in [
+        "- 剩下的事：放進 leftovers，一件一筆，沒有就交空陣列 []",
+        "拿不準就填 you",
+        "- 工作 1：匯出待辦",
+    ] {
+        assert!(all.contains(want), "題目少了「{want}」：{all}");
+    }
+    assert!(!all.contains("- 工作 2："), "不列自己");
+
+    let shown = job(&f, &["show", &id.to_string()]);
+    for want in [
+        "本週，程式已合併，還有 2 件剩下的事沒處理（第",
+        "剩下的事（3 件）：",
+        "  1 要你決定：示意圖要不要換",
+        "     為什麼：還是舊版面　建議：照現在的畫面重畫",
+        "  2 劃掉了：提示的錯字（有人在做：工作 1「匯出待辦」）",
+        "  3 AI 建議劃掉：沒人在做的事",
+        "     AI 說有人在做，查不到：沒有工作 99",
+    ] {
+        assert!(shown.contains(want), "少了「{want}」：\n{shown}");
+    }
+    let row = job(&f, &["list"]);
+    let row = row
+        .lines()
+        .find(|l| l.trim_start().starts_with("2 "))
+        .unwrap();
+    assert!(row.contains("還有 2 件剩下的事沒處理"), "{row}");
+    for text in [shown.as_str(), row] {
+        assert!(!text.contains("等你"), "停在收尾不算等你：{text}");
+    }
+
+    for item in [1, 3] {
+        let how = SettleHow::Done {
+            how: Words::new("好了").unwrap(),
+        };
+        let act = SettleAct {
+            item,
+            how,
+            said: None,
+            by: By::Cli,
+        };
+        f.h.settle(act).unwrap();
+    }
+    assert_eq!(f.status(id), Status::Done);
+    assert!(matches!(
+        f.status(busy),
+        Status::WaitingYou { .. } | Status::Running { .. }
+    ));
+}
+
+/// 交空的：直接做完，`job show` 不多印那一段。
+#[test]
+fn an_empty_list_ends_the_job() {
+    let mut f = flow("leftovers-empty", |_| {
+        Answer::passed(json!({"leftovers": []}))
+    });
+    let id = open(&f, WRAP);
+    assert_eq!(f.until_it_stops(id), Status::Done);
+    assert!(!job(&f, &["show", &id.to_string()]).contains("剩下的事（"));
+    assert_eq!(f.sql("SELECT job_id, run FROM leftover_lists"), ["1|1"]);
+}
+
+/// 平常的流程多填、填壞都不影響：不存、照樣往下走。
+#[test]
+fn extra_items_in_a_plain_flow_are_ignored_even_when_broken() {
+    let mut broken = item("提示寫錯", "ai");
+    broken["advice"] = json!("");
+    for (name, list) in [
+        ("good", json!([item("示意圖", "you")])),
+        ("bad", json!([broken])),
+    ] {
+        let mut f = flow(&format!("leftovers-plain-{name}"), move |_| {
+            Answer::passed(json!({"leftovers": list}))
+        });
+        let id = open(&f, PLAIN);
+        f.until_gate(id, "ok");
+        assert!(f.sql("SELECT id FROM leftovers").is_empty(), "{name}");
+        f.approve(id);
+        assert_eq!(f.status(id), Status::Done, "{name}");
+    }
+}
+
+/// 不過也收：清單照樣存下來，停在那一格。
+#[test]
+fn a_failed_handoff_still_hands_over_its_list() {
+    let mut f = flow("leftovers-failed", |_| {
+        Answer::failed("寫不完", json!({"leftovers": [item("示意圖", "you")]}))
+    });
+    let id = open(&f, WRAP);
+    assert_eq!(f.stopped_because(id), "寫不完");
+    assert_eq!(f.sql("SELECT what, state FROM leftovers"), ["示意圖|open"]);
+    let wrap_up = store_common::readable(f.reader().job(id).unwrap().unwrap()).wrap_up;
+    assert_eq!(wrap_up, None::<WrapUp>, "還沒走到收尾");
+    assert!(job(&f, &["show", &id.to_string()]).contains("剩下的事（1 件）："));
+}

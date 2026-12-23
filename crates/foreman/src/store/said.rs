@@ -6,7 +6,7 @@ use super::apply::{json_error, sql_int};
 use super::read::Reader;
 use super::{JobId, JobRow, Millis, StoreError};
 use foreman_core::decide::{Note, Skip};
-use foreman_core::said::lines_for;
+use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, lines_for};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, CHECK_WORDS, Table};
 use rusqlite::{OptionalExtension, params};
@@ -53,8 +53,37 @@ pub struct Gave {
     /// 巡查已經把這一版的圖放進產出資料夾的 `mockups/<n>/`（先放檔再記帳）：記的時候 `n` 要等於現有最大版號加 1，
     /// 不等就整筆拒絕，不記一版找不到圖的。沒設產出資料夾（圖沒放）是空的，版號照舊在資料檔裡算。
     pub mockup_n: Option<i64>,
+    /// 剩下的事，照交的順序；`None` 是沒交（或交得不合格），跟交空的（沒有剩下的）不同。怎麼存見 `leftovers.rs`。
+    pub leftovers: Option<Vec<SaidLeftover>>,
     /// AI 停下來問你的題，照問的順序：那次執行收尾成 `asked` 時一題寫成 `questions` 一列（`apply.rs` 的 `write_said`）。
     pub questions: Vec<SaidQuestion>,
+}
+
+/// AI 交的一件剩下的事（型別放這裡的理由同 `SaidQuestion`）。`kind` 是 `said::LEFTOVER_KINDS`、
+/// `drop_as` 是 `said::DROP_AS` 裡的字；`by_job` 是說「有人在做」時的那件工作。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidLeftover {
+    pub what: String,
+    pub why: String,
+    pub kind: String,
+    pub kind_why: String,
+    pub advice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_job: Option<JobId>,
+}
+
+impl SaidLeftover {
+    /// 合格的一件：五樣必填都有字、種類認得，要劃掉的有寫是哪一種劃掉。
+    pub fn complete(&self) -> bool {
+        let words = [&self.what, &self.why, &self.kind_why, &self.advice];
+        let drop_as = self.drop_as.as_deref();
+        words.iter().all(|w| !w.trim().is_empty())
+            && LEFTOVER_KINDS.contains(&self.kind.as_str())
+            && drop_as.is_none_or(|d| DROP_AS.contains(&d))
+            && (self.kind != "drop" || drop_as.is_some())
+    }
 }
 
 /// AI 要問你的一題（工人結果檔與寫進資料檔 `questions` 用同一個長相；型別放這裡，`store` 不反過來依賴 `worker`）。

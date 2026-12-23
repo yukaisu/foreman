@@ -50,6 +50,8 @@
 
 #[path = "grant.rs"]
 pub(super) mod grant;
+#[path = "leftovers.rs"]
+pub(super) mod leftovers;
 
 use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
@@ -259,7 +261,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     // 走到授權管的關卡、照勾過得了就同一筆過（`grant.rs`）。放在寫 PR 之後：比的是這一筆剛交回的那一版，
     // 不是推之前的舊版（拿掉順序 tests/store_grant_pass.rs「走進合併關卡那一筆帶新的一版」會紅）。
-    Ok(grant::pass_by_grant(tx, now, act.job)?.unwrap_or(applied))
+    let applied = grant::pass_by_grant(tx, now, act.job)?.unwrap_or(applied);
+    // 走到收尾、剩下的事都處理完了就同一筆過。放在存清單（`write_said`）之後：看的是這一筆剛存的那份。
+    Ok(leftovers::pass_if_settled(tx, now, act.job)?.unwrap_or(applied))
 }
 
 /// 停在合併那關、有 PR，核准卻沒帶「你看到的是哪一版」：回那張 PR 的號碼，其他回 `None`。
@@ -440,6 +444,8 @@ pub(super) fn move_job(
     let applied = checked(&tx, now, act.job, act.actor, &row, computed)?;
     // 按〔開始〕連走可能停進授權管的關卡：照勾過得了就同一筆過（`grant.rs`）。
     let applied = grant::pass_by_grant(&tx, now, act.job)?.unwrap_or(applied);
+    // 不在本週時處理完最後一件的，拉回本週按開始這一刻才結束。
+    let applied = leftovers::pass_if_settled(&tx, now, act.job)?.unwrap_or(applied);
     tx.commit()?;
     Ok(applied)
 }
@@ -696,6 +702,23 @@ fn walk(
     let (table, job) = thaw(tx, row)?;
     let go = place::may_go(row.place, row.started);
     let d = decide::decide(&table, &job, event).map_err(StoreError::Refused)?;
+    // 收尾是最後一格，核准就直接做完：還有沒處理的先說還有幾件（`write` 那道是底線）；不能往下走時不收，
+    // 不然會在本週外變成做完，之後移不動、每週收工也管不到。
+    if let (
+        Status::WaitingYou {
+            why: Why::WrapUp, ..
+        },
+        Event::Approve { .. },
+    ) = (&job.status, event)
+    {
+        let count = leftovers::open_count(tx, row.id)?;
+        if count > 0 {
+            return Err(StoreError::LeftoversOpen { job: row.id, count });
+        }
+        if !go {
+            return Err(StoreError::Refused(Refusal::NotNow));
+        }
+    }
     // 等子工作時的三個擋，跟寫入同一筆交易（見檔頭「等子工作」）。
     if let Status::WaitingChildren { run, .. } = job.status {
         let not_now = Err(StoreError::Refused(Refusal::NotNow));
@@ -721,7 +744,7 @@ fn walk(
 /// 工作 `job` 第 `run` 次執行開的子工作有幾件；`open` 只數還沒結束的（條件跟讀的那邊同一句）。
 fn batch(tx: &Transaction, job: JobId, run: u64, open: bool) -> Result<i64, StoreError> {
     let only_open = if open {
-        format!(" AND {}", super::read::child_open("status"))
+        format!(" AND {}", super::read::child_busy("jobs"))
     } else {
         String::new()
     };
@@ -1037,6 +1060,14 @@ fn write(
         c.place_since = now;
         c.started = false;
     }
+    // 還有剩下的事沒處理，工作不能結束：改狀態的每條路（照表走、放棄、換版、換回）都經過這裡。
+    // 拿掉 tests/store_leftovers.rs 會紅。
+    if (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done | Status::Cancelled)) {
+        let count = leftovers::open_count(tx, job)?;
+        if count > 0 {
+            return Err(StoreError::LeftoversOpen { job, count });
+        }
+    }
     let state = c
         .state
         .as_ref()
@@ -1262,11 +1293,16 @@ fn write_said(
         return Ok(());
     };
     let table = frozen(tx, fingerprint)?.table;
-    let id = usize::try_from(step)
+    let at = usize::try_from(step)
         .ok()
         .and_then(|s| table.steps.get(s))
-        .map(|s| s.id.as_str())
         .ok_or_else(|| StoreError::Db(format!("步驟表沒有第 {step} 格")))?;
+    let id = at.id.as_str();
+    // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
+    if leftovers::gives(at) {
+        let list = gave.leftovers.as_deref();
+        leftovers::save(tx, now, (job, run), result == "passed", list)?;
+    }
     // 資料檔對這兩種字不寫 CHECK，由這裡擋（`foreman_core::said` 檔頭）。
     let known = |list: &[&str], word: &str| {
         if list.contains(&word) {
@@ -1703,6 +1739,9 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         job: act.job,
         problems,
     };
+    if let Some(count) = leftovers::stuck_on(tx, act.job, &new.table)? {
+        return Err(refuse(vec![no_wrap_up(count)]));
+    }
     // 巡查還沒開完的這一批子工作：那筆要做的事帶的是舊序號，換了就對不上、再也開不出來。
     if let Status::WaitingChildren { run, .. } = job.status
         && pending_children(tx, act.job, run)?
@@ -1793,6 +1832,11 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         },
         id,
     ))
+}
+
+/// 換版、換回時還有剩下的事沒處理，那一版卻沒有收尾關卡。
+fn no_wrap_up(count: i64) -> String {
+    format!("還有 {count} 件剩下的事沒處理，那一版沒有收尾關卡，換過去就結束不了")
 }
 
 /// 這一次執行的「開子工作」那筆要做的事還沒做完。
@@ -2048,6 +2092,12 @@ fn put_back(
     p: PutBack,
 ) -> Result<Applied, StoreError> {
     one_way_back(tx, row, &p)?;
+    if let Some(count) = leftovers::stuck_on(tx, row.id, &frozen(tx, p.from_fp)?.table)? {
+        return Err(StoreError::SwitchRefused {
+            job: row.id,
+            problems: vec![no_wrap_up(count)],
+        });
+    }
     let bad = |detail: String| StoreError::BadState {
         job: row.id,
         detail,

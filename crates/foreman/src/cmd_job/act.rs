@@ -357,7 +357,13 @@ pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
     let line = match stays(ctx, job, &applied) {
         _ if from.is_empty() => format!(
             "再試了：工作 {job} 現在{}（第 {version} 版）",
-            text::row_status(&applied.job.status, applied.place, applied.started, &steps)
+            text::row_status(
+                &applied.job.status,
+                None,
+                applied.place,
+                applied.started,
+                &steps
+            )
         ),
         None => format!(
             "再試了：工作 {job} 從{from} 重做，現在{}（第 {version} 版）",

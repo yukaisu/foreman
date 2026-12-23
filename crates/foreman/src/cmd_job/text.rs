@@ -6,7 +6,7 @@
 use crate::guard::BY_AUTO_MODE;
 use crate::store::denials::DeniedRow;
 use crate::store::snap::AccountRow;
-use crate::store::{By, JobId, Millis, Read, RunRow, StoreError};
+use crate::store::{By, JobId, LeftoverRow, Millis, Read, RunRow, StoreError, WrapUp};
 use crate::taipei;
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
@@ -115,6 +115,11 @@ pub fn status(s: &Status, steps: &Steps) -> String {
         Status::Running { step, run } => {
             format!("{} 正在做（執行編號 {run}）", steps.name(*step))
         }
+        Status::WaitingYou {
+            step,
+            why: Why::WrapUp,
+            ..
+        } => format!("停在{}：{}", steps.titled(*step), why_text(&Why::WrapUp)),
         Status::WaitingYou { step, why, .. } => {
             // 格子 id 是英文，後面隔一格；關卡標題的「」已經隔開了。
             let at = steps.titled(*step);
@@ -134,12 +139,83 @@ pub fn status(s: &Status, steps: &Steps) -> String {
 
 /// 一件工作在哪一步，`job show` 第一行與 `job list` 共用：按過開始、還在等開始的寫「按過開始、在等」，
 /// 其他照 `status`。
-pub fn row_status(s: &Status, place: Place, started: bool, steps: &Steps) -> String {
+/// 停在收尾的（`wrap_up` 有值）寫剩幾件，不寫等你。
+pub fn row_status(
+    s: &Status,
+    wrap_up: Option<WrapUp>,
+    place: Place,
+    started: bool,
+    steps: &Steps,
+) -> String {
+    if let Some(w) = wrap_up {
+        return match w {
+            WrapUp::Open(0) => "剩下的事都處理完了，拉回本週按開始就結束".into(),
+            WrapUp::Open(n) => format!("程式已合併，還有 {n} 件剩下的事沒處理"),
+            WrapUp::NoList => "程式已合併，沒有交過剩下的事清單，看過再核准".into(),
+        };
+    }
     if *s == Status::Pending && place == Place::ThisWeek && started {
         "按過開始、在等".into()
     } else {
         status(s, steps)
     }
+}
+
+/// 剩下的事那一段，一件一到三行；沒有就是空的。AI 寫的字過 `plain`（只佔一行、不帶控制字元）。
+pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let named = |(id, title): &(JobId, Option<String>)| match title {
+        Some(t) => format!("工作 {id}「{}」", plain(t)),
+        None => format!("工作 {id}"),
+    };
+    let mut out = vec![format!("剩下的事（{} 件）：", all.len())];
+    for l in all {
+        let how = plain(l.how.as_deref().unwrap_or_default());
+        let kind = match (l.state.as_str(), l.kind.as_str()) {
+            ("done", _) => "做完了",
+            ("dropped", _) => "劃掉了",
+            ("job", _) => "變成工作",
+            (_, "ai") => "AI 做得了",
+            (_, "later") => "時候沒到",
+            (_, "drop") => "AI 建議劃掉",
+            _ => "要你決定",
+        };
+        let more = match l.state.as_str() {
+            // AI 說有人在做、程式查過的，印是哪件；之後被換掉的印換掉的原因。
+            "dropped" if l.doubt.is_none() && how == plain(&l.kind_why) => {
+                match (l.drop_as.as_deref(), &l.by_job) {
+                    (Some("taken"), Some(job)) => format!("（有人在做：{}）", named(job)),
+                    (Some("stale"), _) => format!("（過期了：{how}）"),
+                    (Some("duplicate"), _) => format!("（重複：{how}）"),
+                    _ => format!("（{how}）"),
+                }
+            }
+            "job" => l
+                .became_job
+                .as_ref()
+                .map(|j| format!("（{}）", named(j)))
+                .unwrap_or_default(),
+            "done" | "dropped" => format!("（{how}）"),
+            _ => String::new(),
+        };
+        out.push(format!("  {} {kind}：{}{more}", l.id, plain(&l.what)));
+        if l.state == "open" {
+            out.push(format!(
+                "     為什麼：{}　建議：{}",
+                plain(&l.why),
+                plain(&l.advice)
+            ));
+        }
+        if let Some(d) = &l.doubt {
+            out.push(format!("     AI 說有人在做，查不到：{}", plain(d)));
+        }
+        if let Some(said) = &l.said {
+            out.push(format!("     你說：{}", plain(said)));
+        }
+    }
+    out
 }
 
 pub fn why_text(w: &Why) -> String {

@@ -35,7 +35,7 @@ pub fn run(ctx: &Ctx) -> u8 {
                 line(
                     row.id,
                     text::place(row.place).to_string(),
-                    text::row_status(&row.job.status, row.place, row.started, &steps),
+                    text::row_status(&row.job.status, r.wrap_up, row.place, row.started, &steps),
                     &row.project,
                     &row.title,
                     row.version,

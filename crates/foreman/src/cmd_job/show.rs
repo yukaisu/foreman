@@ -51,7 +51,13 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let now = super::now();
 
     // 按過開始、還在等開始的，是在等要等的（下面那行印在等什麼）。
-    let status = text::row_status(&row.job.status, row.place, row.started, &steps);
+    let status = text::row_status(
+        &row.job.status,
+        read.wrap_up,
+        row.place,
+        row.started,
+        &steps,
+    );
     say(&format!(
         "工作 {job}「{}」：{}，{status}（第 {} 版）",
         row.title,
@@ -85,6 +91,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     ];
     head.extend(
         row.waiting_since
+            .filter(|_| read.wrap_up.is_none())
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
@@ -111,6 +118,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             Err(e) => return report(ctx, &e),
         };
         say(&text::waits_line(&waits, row.not_before, now));
+    }
+    match reader.leftovers(job) {
+        Ok(all) => text::leftover_lines(&all).iter().for_each(|l| say(l)),
+        Err(e) => return report(ctx, &e),
     }
 
     // 開工作時給的，與之後算出來、補上的分開印；做完的工作補讀表也失敗時分不出來，全部算一起。
@@ -247,6 +258,13 @@ fn print_talks(
     let folder = folder.canonicalize().unwrap_or(folder);
     let here = folder.is_dir();
     let folder = shell_word(&folder.to_string_lossy());
+    let wraps = matches!(
+        status,
+        Status::WaitingYou {
+            why: Why::WrapUp,
+            ..
+        }
+    );
     // 停在「不過」「沒做完」才有重試指令。
     let retry = matches!(
         status,
@@ -258,7 +276,8 @@ fn print_talks(
     .then(|| ctx.cmd(&format!("retry {job} --seen {version}")));
     let after = match (&retry, status) {
         (Some(retry), _) => format!("，再跑 {retry} 讓它接著做"),
-        (None, Status::WaitingYou { .. }) => "，再照上面停在的那一步操作".to_string(),
+        // 停在收尾沒有要重做的格子，也沒有要你按的那一步。
+        (None, Status::WaitingYou { .. }) if !wraps => "，再照上面停在的那一步操作".to_string(),
         _ => String::new(),
     };
     for (name, id) in &talks {
@@ -295,7 +314,7 @@ fn print_talks(
     if let Some(retry) = retry.filter(|_| !here && !open_run && !refused) {
         say(&format!("要它再做一次，跑 {retry}"));
     }
-    if settled && !open_run && !matches!(status, Status::Done | Status::Cancelled) {
+    if settled && !open_run && !wraps && !matches!(status, Status::Done | Status::Cancelled) {
         say("只要交代一句：在新首頁點開這件，用〔對話〕送出（輸入框會寫送出後怎樣）");
     }
 }
@@ -306,7 +325,11 @@ pub fn wait_states(reader: &Reader, ids: &[JobId]) -> Result<Vec<(JobId, Waited)
         .map(|id| {
             let w = match reader.job(*id)? {
                 Some(Read::Ok(r)) => match r.row.job.status {
-                    Status::Done => Waited::Done,
+                    // 停在收尾的程式已經合併，不用等它談完（跟資料檔那層的 `waited_kind` 一樣）。
+                    Status::Done
+                    | Status::WaitingYou {
+                        why: Why::WrapUp, ..
+                    } => Waited::Done,
                     Status::Cancelled => Waited::Cancelled,
                     _ => Waited::NotYet,
                 },
