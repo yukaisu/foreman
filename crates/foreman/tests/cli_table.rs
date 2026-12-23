@@ -80,7 +80,9 @@ fn format_four_example_shows_what_each_step_gives_reads_and_picks() {
     );
     assert!(lines[7].contains("動作 collect-changes"), "{out}");
     assert!(
-        lines[8].contains("改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust"),
+        lines[8].contains(
+            "改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust；這幾條不照做，看專案登記的；"
+        ),
         "{out}"
     );
 }

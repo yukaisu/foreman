@@ -117,6 +117,7 @@ impl Site {
             remote: Some(self.remote.to_str().unwrap().to_string()),
             branch: "main".to_string(),
             checks: None,
+            pick: None,
         }
     }
 

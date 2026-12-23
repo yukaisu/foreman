@@ -25,6 +25,7 @@ pub const NEEDS_WORKSPACE: &[&str] = &[
     "merge",
     "cleanup",
     "run-checks",
+    "probe-project",
 ];
 
 /// 收尾那個動作的名字：巡查派它時不叫 `prepare_work`（見 `cleanup.rs` 檔頭）。

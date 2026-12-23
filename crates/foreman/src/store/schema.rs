@@ -98,6 +98,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "024_leftovers",
         include_str!("../../migrations/024_leftovers.sql"),
     ),
+    (
+        "025_project_check",
+        include_str!("../../migrations/025_project_check.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

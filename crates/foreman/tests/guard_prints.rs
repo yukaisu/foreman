@@ -1057,8 +1057,8 @@ fn only_steady_places_are_watched() {
 /// 原始碼裡照名字叫的程式都在 `CALLED`（多叫一支沒加進來就紅）。
 #[test]
 fn every_program_called_by_name_is_looked_up() {
-    // 不盯的：`sleep`、`kill` 只有假 AI 與升版檢查用；`/bin/sh` 是寫死的路徑。
-    const SKIP: [&str; 3] = ["sleep", "kill", "/bin/sh"];
+    // 不盯的：`sleep` 只有假 AI 與升版檢查用；`/bin/sh` 是寫死的路徑。
+    const SKIP: [&str; 2] = ["sleep", "/bin/sh"];
     fn walk(dir: &Path, out: &mut Vec<String>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();

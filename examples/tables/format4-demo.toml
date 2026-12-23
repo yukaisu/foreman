@@ -59,7 +59,7 @@ kind = "program"
 action = "run-checks"
 script = "checks/run.sh"
 on_fail = { back_to = "implement", max = 3 }
-pick = [                     # 選填，只有動作是 run-checks 的格子能寫。改到 paths 任何一個，就跑 run 那幾種檢查
+pick = [                     # 讀得懂、不照做：改了哪裡先跑哪幾種看專案登記的（foreman project set --pick）。寫法留著給舊表用
   { paths = ["web/"], run = ["web"] },                        # / 結尾：那個資料夾底下全部
   { paths = ["crates/", "Cargo.lock"], run = ["rust"] },      # 其他：剛好那個檔。路徑相對於 repo，不能寫 *
-]                            # 改到這裡沒列的路徑就全跑；不管改了什麼，推上遠端之前也會全跑一次
+]                            # 專案沒登記就全跑；登記了，推上遠端之前也會全跑一次

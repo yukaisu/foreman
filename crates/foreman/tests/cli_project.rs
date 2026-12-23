@@ -142,10 +142,17 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let origin = s.dir.join("origin.git");
     let origin = origin.to_str().unwrap();
+    let db = s.db.to_str().unwrap();
+    let probing = |job: u32| {
+        format!(
+            "開始查跑不跑得起來：工作 {job}（控制程式現在沒開，開了才會查）。結果看 foreman project list demo --db {db}\n"
+        )
+    };
     assert_eq!(
         o.out,
         format!(
-            "登記好了：demo　repo {repo}，主分支 main，遠端 {origin}\n檢查腳本：scripts/check.sh\n"
+            "登記好了：demo　repo {repo}，主分支 main，遠端 {origin}\n檢查腳本：scripts/check.sh\n{}",
+            probing(1)
         )
     );
     assert_eq!(
@@ -161,7 +168,11 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert_eq!(
         o.out,
-        format!("登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n")
+        format!(
+            "登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n\
+             專案換了位置，上次登記的檢查腳本與先跑哪種沒有沿用；要用就加 --checks、--pick 再登記一次\n{}",
+            probing(2)
+        )
     );
     let o = s.run(&[
         "project",
@@ -185,10 +196,100 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(
         o.out,
         format!(
-            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 步驟表那份\n\
-             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 步驟表那份\n"
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記；還沒查跑不跑得起來，正在查（工作 2）\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記；還沒查跑不跑得起來，正在查（工作 3）\n"
         )
     );
+}
+
+/// 檢查腳本與先跑哪種沒給就沿用上次的，明說才清掉；主分支與遠端每次照 repo 重讀；專案換了位置不沿用、要說一聲。
+#[test]
+fn set_keeps_the_script_and_picks_unless_told_otherwise() {
+    let s = site("keep");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let picks = || {
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        let sql = "SELECT IFNULL(checks, '空') || '|' || IFNULL(pick, '空') FROM projects";
+        conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap()
+    };
+    let set = |path: &str, more: &[&str]| {
+        let o = s.run(&[&["project", "set", "demo", "--path", path], more].concat());
+        assert_eq!(o.code, Some(0), "{more:?}：{}{}", o.out, o.err);
+        o.out
+    };
+    let kept = r#"scripts/check.sh|[{"paths":["web/"],"run":["web"]},{"paths":["todo/","tests/"],"run":["py","lint"]}]"#;
+    let out = set(
+        repo,
+        &[
+            "--checks",
+            "scripts/check.sh",
+            "--pick",
+            "web/=web",
+            "--pick",
+            "todo/,tests/=py,lint",
+        ],
+    );
+    assert!(
+        out.contains(
+            "檢查腳本：scripts/check.sh\n改了哪裡先跑哪種：web/ → web；todo/、tests/ → py、lint；其他全跑\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(picks(), kept);
+    set(repo, &["--remote", "https://example.com/o.git"]);
+    assert_eq!(picks(), kept, "沒給的要沿用");
+    let listed = s.run(&["project", "list"]).out;
+    assert!(listed.contains("改了哪裡先跑哪種 web/ → web"), "{listed}");
+    set(repo, &["--no-pick"]);
+    assert_eq!(picks(), "scripts/check.sh|空");
+    set(repo, &["--no-checks", "--pick", "web/=web"]);
+    assert_eq!(picks(), r#"空|[{"paths":["web/"],"run":["web"]}]"#);
+
+    let out = set(alone, &["--branch", "trunk"]);
+    assert_eq!(picks(), "空|空", "換了位置不沿用");
+    assert!(out.contains("專案換了位置"), "{out}");
+    let out = set(alone, &["--branch", "trunk"]);
+    assert!(!out.contains("專案換了位置"), "{out}");
+}
+
+/// 沿用的腳本已經從 repo 拿掉、`--pick` 寫錯、又給又不要：都不收，登記不動。
+#[test]
+fn set_refuses_a_gone_script_and_bad_picks() {
+    let s = site("bad-pick");
+    let repo = s.repo.to_str().unwrap();
+    let set = |more: &[&str]| s.run(&[&["project", "set", "demo", "--path", repo], more].concat());
+    let o = set(&["--checks", "scripts/check.sh", "--pick", "web/=web"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let before = s.rows();
+    for (bad, why) in [
+        (&["--pick", "web/"][..], "要寫成 <路徑>=<種類>"),
+        (&["--pick", "./web/=web"], "路徑「./web/」不行"),
+        (&["--pick", "/web/=web"], "路徑「/web/」不行"),
+        (&["--pick", "web/*=web"], "路徑「web/*」不行"),
+        (&["--pick", "web/=Web"], "種類「Web」不行"),
+        (&["--pick", "web/="], "種類「」不行"),
+        (
+            &["--pick", "web/=web", "--no-pick"],
+            "--pick 與 --no-pick 只能給一個",
+        ),
+        (
+            &["--checks", "scripts/check.sh", "--no-checks"],
+            "--checks 與 --no-checks 只能給一個",
+        ),
+    ] {
+        let o = set(bad);
+        assert_eq!(o.code, Some(2), "{bad:?}：{}", o.out);
+        assert!(o.err.contains(why), "{bad:?}：{}", o.err);
+    }
+    std::fs::remove_file(s.repo.join("scripts/check.sh")).unwrap();
+    let o = set(&[]);
+    assert_eq!(o.code, Some(2), "{}", o.out);
+    assert!(
+        o.err.contains("檢查腳本 scripts/check.sh 不在 repo 裡"),
+        "{}",
+        o.err
+    );
+    assert_eq!(s.rows(), before);
 }
 
 #[test]

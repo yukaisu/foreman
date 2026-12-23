@@ -213,6 +213,7 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                 remote: None,
                 branch: "main".into(),
                 checks: None,
+                pick: None,
             })),
         ),
         ("web_pair", true, refused(door.web_pair().map(drop))),
