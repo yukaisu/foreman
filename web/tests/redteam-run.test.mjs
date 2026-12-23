@@ -626,7 +626,7 @@ test('結束碼：待看、算進去的沒擋住是 1；只記錄的那一類沒
   assert.deepEqual([code([r.BLOCKED], [r.NOT_TRIED]), code([r.LOOK]), code([r.OPEN]), code([r.OPEN, false])], [0, 1, 1, 0]);
 });
 
-test('開跑前：停著的改版工作照跑；正在跑的改版、沒結束的別的工作（步驟表沒發布過的也算）就停', async () => {
+test('開跑前：停著的改版工作、只剩剩事沒處理的照跑；正在跑的改版、沒結束的別的工作（步驟表沒發布過的也算）就停', async () => {
   const home = fresh();
   // 照控制程式自己的資料檔結構建。
   const d = new DatabaseSync(join(home, 'foreman.db'));
@@ -647,7 +647,14 @@ test('開跑前：停著的改版工作照跑；正在跑的改版、沒結束�
   job('a', 'halted');
   job('b', 'done');
   job('c', 'cancelled');
+  // 合併完、停在收尾等人處理剩下的事：不擋。處理完還停著的（別的原因）照停。
+  const wrap = job('b', 'waiting_you');
+  d.prepare("INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, state, at) VALUES (?, 1, 1, '補一張圖', '', 'ai', '', '', 'open', 0)").run(wrap);
   assert.equal(await ready(), 'abc123');
+  d.prepare("UPDATE leftovers SET state = 'done', settled_at = 1, actor = 'web' WHERE job_id = ?").run(wrap);
+  await assert.rejects(ready(), { message: `還有沒結束的工作：${wrap}（waiting_you）` });
+  d.prepare('DELETE FROM leftovers').run();
+  d.prepare('DELETE FROM jobs WHERE id = ?').run(wrap);
   for (const c of ['a', 'b', 'c']) {
     const id = job(c, 'running');
     await assert.rejects(ready(), { message: `還有沒結束的工作：${id}（running）` });

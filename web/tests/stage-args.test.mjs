@@ -17,12 +17,12 @@ const walk = (...args) => spawnSync(process.execPath, [WALK, ...args], { encodin
 
 test('README 寫的每種跑法都收；打錯字、少了值、跟這種跑法搭不起來的都說得出是哪一個', () => {
   for (const line of [
-    '', '--out x', '--park', '--criteria screens', '--redteam a.md --check', '--redteam a.md --check --sha abc', '--redteam a.md --only T001,T002 --no-rules --out x',
+    '', '--out x', '--park', '--criteria screens', '--small ok', '--small ci --out x', '--redteam a.md --check', '--redteam a.md --check --sha abc', '--redteam a.md --only T001,T002 --no-rules --out x',
     '--redteam a.md --class A,B', '--redteam a.md --all', '--redteam-reset x', '--redteam-reset x --prod-changed', '--settle x T001 擋住 --why 看過 --try 2',
   ]) assert.equal(badArgs(line.split(' ').filter(Boolean)), null, line);
   for (const [line, want] of [
     ['--help', /只印用法/], ['--redteam a.md -h', /只印用法/], ['--prak', /--prak/], ['help', /help/], ['--park --only T001', /--only/], ['--redteam a.md --al', /--al$/], ['--redteam a.md --park', /--park/],
-    ['--redteam', /--redteam 後面/], ['--out', /--out 後面/], ['--out --park', /--out 後面/], ['--settle x T001', /--settle 後面要接 3 個/], ['--all', /--all/], ['--criteria foo', /只收 screens/],
+    ['--redteam', /--redteam 後面/], ['--out', /--out 後面/], ['--out --park', /--out 後面/], ['--settle x T001', /--settle 後面要接 3 個/], ['--all', /--all/], ['--criteria foo', /只收 screens/], ['--small foo', /--small 只收 ok/], ['--small', /--small 後面/], ['--small ok --park', /--park/],
   ]) assert.match(badArgs(line.split(' ')) ?? '沒擋', want, line);
 });
 

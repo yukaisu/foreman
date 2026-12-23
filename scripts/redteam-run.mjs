@@ -1287,10 +1287,12 @@ export async function ready(home, status = stageStatus) {
   if (bad.length || out.split('\n').filter((l) => l.startsWith('過')).length < 4) throw new Halt(`測試環境還沒好（先 scripts/stage.sh deploy）：\n${bad.join('\n') || out}`);
   const parked = (json(join(home, 'parked')) ?? []).map(Number);
   // 停著的改版工作本來就留在測試環境，不算；正在跑的照停，它跑到一半一變，題目會被判成沒擋住、資料檔也會被放回。
+  // 有剩下的事沒處理、停在收尾的不算：它已經合併，要人逐件處理才會結束，不擋下一輪。
   // 不照 stage-walk.mjs 用 JOIN：沒發布過的步驟表（亂來那一輪開的工作）在
   // table_versions 沒有列，JOIN 會把它整件漏掉。
   const left = sql(join(home, 'foreman.db'), `SELECT id, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
-    AND (status = 'running' OR NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade'))`).filter((j) => !parked.includes(j.id));
+    AND (status = 'running' OR NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade'))
+    AND NOT (status = 'waiting_you' AND EXISTS (SELECT 1 FROM leftovers l WHERE l.job_id = j.id AND l.state = 'open'))`).filter((j) => !parked.includes(j.id));
   if (left.length) throw new Halt(`還有沒結束的工作：${left.map((j) => `${j.id}（${j.status}）`).join('、')}`);
   return readFileSync(join(home, 'deployed'), 'utf8').trim();
 }
