@@ -19,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import * as r from './redteam.mjs';
 import * as gate from './redteam-gate.mjs';
 import * as back from './redteam-resume.mjs';
+import { lock } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
 
 const { Halt } = gate;
@@ -1235,15 +1236,6 @@ export async function stageEnv({ browser }) {
   return env;
 }
 
-// 同時只准一輪：鎖檔記行程編號與它的起始時間，那支已經不在就接手。
-function lock(home) {
-  const file = join(home, 'redteam.lock');
-  const born = (pid) => (existsSync(`/proc/${pid}/stat`) ? readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ')[19] : null);
-  const old = json(file);
-  if (old && born(old.pid) === old.born) throw new Halt(`另一輪正在跑（行程 ${old.pid}）`);
-  save(file, { pid: process.pid, born: born(process.pid) });
-}
-
 // 測試環境好了沒：stage.sh status 除了過關紀錄那項都要過（跟 stage-walk.mjs 的 ready 同一個判斷；那支一引進來就會跑，所以另寫）。
 const stageStatus = () => new Promise((ok) => execFile('bash', [join(REPO_DIR, 'scripts', 'stage.sh'), 'status'], (_, stdout) => ok(stdout)));
 export async function ready(home, status = stageStatus) {
@@ -1274,7 +1266,8 @@ export async function main(args, { log = console.log, error = console.error } = 
     const [only, group] = [flag('--only')?.split(','), flag('--class')?.split(',')];
     if (!args.includes('--redteam-reset') && !only && !group && !args.includes('--all')) throw new Halt('要跑哪幾條：--only T001,T002、--class A,B 或 --all');
     env = await stageEnv({ browser: !args.includes('--redteam-reset') });
-    lock(env.home);
+    const busy = lock(env.home);
+    if (busy) throw new Halt(`測試環境已經有一輪在跑（行程 ${busy}），等它跑完再起`);
     if (args.includes('--redteam-reset')) return await resetLast(env, resolve(flag('--redteam-reset')), { log, prodChanged: args.includes('--prod-changed') });
     const list = resolve(flag('--redteam'));
     const text = readFileSync(list, 'utf8');
