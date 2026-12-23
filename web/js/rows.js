@@ -60,10 +60,13 @@ function reasonBox(me, label) {
   return h('div', { class: 'reason' },
     h('input', {
       class: 'fld', type: 'text', 'aria-label': `${label}的原因`, placeholder: '寫一句原因，寫了才送得出去', value: draft(key), 'data-draft': key,
-      on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => isEnter(e) && press(me) },
+      on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => isEnter(e) && !e.repeat && press(me) },
     }),
     h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => disarm(me) } }, '取消'));
 }
+
+// 按住 Enter 時瀏覽器會一直重送「按下」：要按兩下的那幾顆不收重送的，按住不放不會變成第二下。
+const noHold = { keydown: (e) => { if (e.repeat && e.key === 'Enter') e.preventDefault(); } };
 
 // 一顆按鈕。job 是 null 時看整包的頁面層按鈕。回 null＝這顆沒列、不畫。
 // opts：cls 樣式、attrs 多的屬性；
@@ -92,7 +95,7 @@ export function button(ctx, rs, job, code, label, opts = {}) {
   const red = armed && needsConfirm(me);
   const el = h('button', {
     ...attrs, class: `${attrs.class}${red ? ' confirm' : ''}`, disabled: !state.can || isPending(me),
-    on: { click: () => press(me) },
+    on: { click: () => press(me), ...(needsConfirm(me) ? noHold : {}) },
   }, red ? confirmLabel(me, label) : label);
   noteWhy(rs, el, state);
   return el;
