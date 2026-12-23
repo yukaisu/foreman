@@ -2418,6 +2418,10 @@ fn drop_trial(
 /// 都沒變就留著，重複登記不用重查；只改了哪些算畫面也留著（跟跑不跑得起來無關）。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
 /// 拿掉 tests/project_check.rs「改了登記就要重查」會紅。
 fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreError> {
+    let mark: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    if mark == crate::cmd_stage::STAGE_ID {
+        crate::cmd_stage::practice_only(p).map_err(StoreError::Inbox)?;
+    }
     // 不用等人按〔開始〕的設定只跟著同一個 repo：小修從遠端抓、往遠端推，只比位置的話，換掉遠端就能讓它在別的 repo 開工。
     const SAME_REPO: &str = "path IS excluded.path AND remote IS excluded.remote";
     const SAME: &str = "path IS excluded.path AND remote IS excluded.remote AND branch IS excluded.branch \

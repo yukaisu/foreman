@@ -2,7 +2,8 @@
 //!
 //! 為什麼要有：配對碼只給你本人（見 `cmd_web.rs` 檔頭），AI 就沒辦法自己在真瀏覽器按完網頁驗收新版。
 //! 測試環境那份資料檔只放 AI 自己開的練習工作，在那裡按〔核准〕不等於你的同意，所以只有它的碼
-//! 編輯器裡的 AI 也取得到（工作裡的 AI 照樣不給，見 `who`）。
+//! 編輯器裡的 AI 也取得到（工作裡的 AI 照樣不給，見 `who`）。「只放練習的」由程式查，不是約定：`practice_only`
+//! 在登記專案（`set_project`）與組派工單（`watch.rs` 的 `workspace_part`）各查一次。
 //!
 //! 記號寫在 SQLite 檔頭的 `application_id`（第 68～71 位元組，大端序），不加資料表：加表要一個改版檔，
 //! 你那份也會跟著升級；檔頭欄位不改結構，你那份的值永遠是 0。
@@ -16,9 +17,12 @@
 
 use crate::cmd_job;
 use crate::cmd_table::say;
+use crate::engine::program::github::{is_local, repo_of};
 use crate::exit;
+use crate::store::Project;
 use crate::store::read;
 use crate::store::writer::Writer;
+use crate::who::REFUSED;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +33,26 @@ pub const STAGE_ID: i32 = 0x4653_5447;
 /// 編號都從 1 起的話，同一天兩邊的工作 2 會開出同名分支；你那邊合併後 GitHub 把分支刪了，這邊查遠端看不到，
 /// 就開出同名分支、接到你那邊已經合併的 PR（2026-12-21 真的撞過）。你那份要開到十萬件才會撞到這裡。
 pub const FIRST_JOB: i64 = 100_001;
+
+/// 測試環境與接真的 GitHub 的開發版准動的 repo。那兩種 AI 自己就按得了合併：加一個進來，等於准 AI 不經使用者合併它。
+/// `scripts/stage.sh` 的 `PLAYGROUND` 要在裡面（`tests/stage_script.rs` 比著）。
+pub const PRACTICE_REPOS: [&str; 1] = ["yukaisu/foreman-playground"];
+
+/// 這個專案是不是練習用的：沒有遠端、遠端是本機資料夾（推不上 GitHub）、或在名單上。看不懂的網址不准。
+pub fn practice_only(p: &Project) -> Result<(), String> {
+    let Some(remote) = p.remote.as_deref().filter(|r| !is_local(r)) else {
+        return Ok(());
+    };
+    let listed = |repo: String| PRACTICE_REPOS.iter().any(|r| r.eq_ignore_ascii_case(&repo));
+    if repo_of(remote).is_some_and(listed) {
+        return Ok(());
+    }
+    Err(format!(
+        "{REFUSED}這裡 AI 自己就按得了合併（測試環境，或接真的 GitHub 的開發版），所以只准動練習專案（{}），專案 {} 的遠端是 {remote}。真的專案登記在正式版，合併由使用者按。",
+        PRACTICE_REPOS.join("、"),
+        p.name
+    ))
+}
 
 /// `args` 是 `stage` 後面的參數。回結束碼。
 pub fn main(args: &[OsString], usage: &str) -> u8 {
