@@ -890,3 +890,69 @@ fn add_gitleaks_keeps_the_unit_ours_and_leaves_edited_ones_alone() {
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
 }
+
+/// `--backups` 補進服務檔（`service add-backups`）：跟用同樣參數重裝的一字不差（有沒有 `--gitleaks` 都是、先補哪個都是）、
+/// 再補一次不變、不一樣就換掉並回舊的；值裡夾著 ` --backups "`、空白、`%`、`$`、反斜線也讀得回來；手改過的不動。
+#[test]
+fn add_backups_matches_a_fresh_install_and_replaces_the_old_place() {
+    use foreman::cmd_service::{
+        Owned, Places, Unit, add_backups, owned, unit_text, with_backups, with_gitleaks,
+    };
+    let base = Unit::new(
+        Path::new("/opt/run foreman/bin/foreman"),
+        Path::new("/d/out.log"),
+        Path::new("/d/tables"),
+        Path::new("/d/foreman.db"),
+    )
+    .unwrap();
+    let unit = |backups: Option<&str>, gitleaks: Option<&str>| {
+        unit_text(&Unit {
+            backups: backups.map(String::from),
+            gitleaks: gitleaks.map(String::from),
+            ..base.clone()
+        })
+    };
+    let odd = r#"/a b/%h $X/x --backups "y" --gitleaks z\"#;
+    for path in ["/disk/backups", odd] {
+        for g in [None, Some("/t/gitleaks")] {
+            let (new, old) = with_backups(&unit(None, g), path).unwrap().unwrap();
+            assert_eq!((new.as_str(), old), (unit(Some(path), g).as_str(), None));
+            assert_eq!(owned(&new), Owned::Ours);
+            assert_eq!(with_backups(&new, path).unwrap(), None, "再補一次該不變");
+            let (moved, old) = with_backups(&new, "/new").unwrap().unwrap();
+            assert_eq!(moved, unit(Some("/new"), g));
+            assert_eq!(old.as_deref(), Some(path), "舊的讀錯");
+        }
+        let both = with_gitleaks(&unit(Some(path), None), "/t/gitleaks").unwrap();
+        assert_eq!(both, Some(unit(Some(path), Some("/t/gitleaks"))));
+    }
+
+    let dir = temp_dir("add-backups");
+    let units = dir.join("config/systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    let places = Places {
+        runtime: None,
+        config: Some(units.clone()),
+        home: Some(dir.join("home")),
+        path: None,
+    };
+    let sys = Systemctl::with_program("true");
+    let file = units.join("fmsvc-x.service");
+    let add = |to: &str| add_backups("fmsvc-x", false, Path::new(to), &places, &sys);
+    let now = || std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, unit(None, None)).unwrap();
+    // 放備份的硬碟現在不在也收。
+    for (to, code, want) in [
+        ("/disk/backups", 0, "/disk/backups"),
+        ("/disk/backups", 0, "/disk/backups"),
+        ("/new", 0, "/new"),
+        ("backups", 2, "/new"),
+    ] {
+        assert_eq!(add(to), code, "{to}");
+        assert_eq!(now(), unit(Some(want), None), "{to}");
+    }
+    let edited = unit(None, None).replace("RestartSec=1", "RestartSec=5");
+    std::fs::write(&file, &edited).unwrap();
+    assert_eq!(add("/disk/backups"), 1);
+    assert_eq!(now(), edited, "手改過的被動了");
+}

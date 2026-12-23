@@ -52,17 +52,36 @@ test('真的後端：連得上就是 up，現在幾點用整包的 at', async ()
   assert.deepEqual(await load(''), { transport: 'up', now: 42, snapshot: { at: 42, paired: false }, error: null });
 });
 
-test('沒有這份情境：寫哪份找不到；連不上、後端出錯（503）都是連不上', async () => {
+test('沒有這份情境：寫哪份找不到；連不進去是連不上；後端說讀不到資料檔（503）另外分開、帶它說的原因', async () => {
   const { load } = await fresh();
-  const asked = fakeFetch({ normal: packed({ error: 'server' }, { status: 503 }) });
+  const asked = fakeFetch({ normal: packed({ error: 'server', raw: '資料檔不在：/x' }, { status: 503 }) });
   const v = await load('?f=../security-headers');
   assert.equal(v.snapshot, null);
   assert.equal(v.transport, 'down');
   assert.deepEqual(v.error, { kind: 'missing', name: '../security-headers' });
   assert.deepEqual(asked, [`api/home?f=${encodeURIComponent('../security-headers')}`]);
+  assert.deepEqual((await load('')).error, { kind: 'unreadable', name: 'normal', raw: '資料檔不在：/x' });
+  fakeFetch({ normal: packed({ error: 'server', raw: 'x' }, { status: 500 }) });
   assert.equal((await load('')).error.kind, 'unreachable');
   fakeFetch({}, { down: true });
   assert.equal((await load('')).error.kind, 'unreachable');
+});
+
+test('畫面上已有資料、新的一次抓不到：留著手上那包，換成這次的原因；抓得到或手上本來就沒有就整個換', async () => {
+  const { load, merged } = await fresh();
+  const view = { transport: 'up', now: 1, snapshot: FX.snapshot, error: null, versionChanged: false };
+  fakeFetch({ normal: packed({ error: 'server', raw: '壞了' }, { status: 503 }) });
+  const gone = { ...view, ...merged(view, await load('')) };
+  assert.deepEqual(gone, { ...view, transport: 'down', error: { kind: 'unreadable', name: 'normal', raw: '壞了' } });
+  // 之後控制程式也停了：原因跟著換。
+  fakeFetch({}, { down: true });
+  const off = { ...gone, ...merged(gone, await load('')) };
+  assert.deepEqual([off.error.kind, off.snapshot], ['unreachable', FX.snapshot]);
+  fakeFetch({ normal: packed({ at: 42 }, { dev: false }) });
+  const back = await load('');
+  assert.equal(merged(off, back), back);
+  const empty = { ...view, snapshot: null };
+  assert.equal(merged(empty, off), off);
 });
 
 test('畫面的「現在」：拿到整包之後跟著瀏覽器的時鐘走；抓不到時照舊往前走，不歸零', async (t) => {

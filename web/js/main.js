@@ -1,5 +1,5 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
-import { act, load, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
+import { act, load, merged, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
 import { AGO, answerLeft, hasHeld, heldText, nextDue } from './text.js';
 import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
@@ -30,11 +30,7 @@ async function reloadOnce() {
   } catch {
     v = { transport: 'down', snapshot: null, error: { kind: 'unreachable' } };
   }
-  if (!v.snapshot && view.snapshot) {
-    view.transport = 'down';
-    return;
-  }
-  Object.assign(view, v, { versionChanged: webVersionChanged(v.snapshot) });
+  Object.assign(view, merged(view, v), v.snapshot ? { versionChanged: webVersionChanged(v.snapshot) } : {});
 }
 // 同一時間只抓一次：抓到一半又有人要，就記著、抓完再抓一次，舊的不會蓋掉新的，要的人也一定等到他要之後才抓的那包。
 let running = null;

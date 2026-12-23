@@ -1,18 +1,20 @@
-//! 做一份資料檔的備份，放到另一顆硬碟（`foreman backup` 叫它，換新版之前由 `scripts/stage.sh promote` 下）。
+//! 做一份資料檔的備份，放到另一顆硬碟。兩種：換新版之前由人下的（`foreman backup`，`scripts/stage.sh promote` 叫它）、
+//! 控制程式每天自己做的（`backup_daily.rs`）。
 //!
-//! 照順序：看放備份的地方在不在 → 拿備份自己的鎖 → 複製到資料檔旁邊的 `<資料檔>.backup/`（唯讀、不掛資料檔的鎖，
+//! 照順序：看放備份的地方在不在 → 拿備份自己的鎖 → 複製到資料檔旁邊的暫放資料夾（`Kind::aside`，唯讀、不掛資料檔的鎖，
 //! 控制程式開著也能做）→ 查副本 → 搬到 `<放備份的資料夾>/.tmp-<碼>-<名字>/`、等磁碟、重讀比對 → 改成正式名
 //! → 刪超過份數的。**有正式名字的就是好的**：做到一半（出錯、被砍、停電）只會留下 `.tmp-` 開頭的，下一次清掉。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 放備份的資料夾只建最後一層，上一層不在就回錯：那是硬碟沒接上，一路建下去會寫進沒掛載的空資料夾、
 //!   其實跟資料檔在同一顆硬碟。
+//! - 每一種各自一把鎖、各自的暫放：共用的話，每天那份卡在壞掉的硬碟時，換新版改放別的資料夾也會被擋。
 //! - 先複製到本機、再搬到另一顆：`VACUUM INTO` 期間會一直佔著原檔的讀取快照，直接寫到卡住的硬碟，
 //!   寫入日誌搬不回主檔、一直變大。
 //! - 原檔只經 `store/read.rs` 讀，不自己開（理由見那裡的 `mark`）；暫放那份不是正在用的資料檔，才用一般方式複製。
 //!
-//! 哪種錯再跑一次會不一樣（`Failed`）：參數或原檔錯 `BadInput`，重跑一樣；其他 `NotMade`，等一下再跑可能就好。
-//! 這裡一律不重試，由下指令的人決定；重做只多寫一份暫存，不會重複做任何對外的事。
+//! 哪種錯再跑一次會不一樣（`Failed`）：參數錯 `BadInput`、原檔不在或開不了 `Source`、原檔壞了 `Damaged`，重跑多半一樣；
+//! 其他 `NotMade`，等一下再跑可能就好。這裡一律不重試，由叫它的人決定（每天那份 30 分鐘後再試）；重做只多寫一份暫存，不會重複做任何對外的事。
 //!
 //! 刻意不備份的：工作資料夾（大的有好幾 GB，只記有哪些）、對話內容（在 Claude 自己的資料夾）、登入資料。
 
@@ -30,6 +32,7 @@ use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// `backup.json` 的格式號。
 pub const FORMAT: u32 = 1;
@@ -38,27 +41,47 @@ pub const FORMAT: u32 = 1;
 /// 放備份的硬碟吃緊、或一個月換版超過 20 次時改。
 pub const KEEP_MANUAL: usize = 20;
 
+/// 每天自動做的留最新幾份：一個月。一份只有資料檔，現在不到 1 MB；想退回一個月以前、或一份大到幾百 MB 時改。
+pub const KEEP_DAILY: usize = 30;
+
+/// 做多久還沒好就當成硬碟卡住了：下指令的那支不再等，每天那份亮提醒。平常幾秒（一份約 18 MB）；硬碟很忙時幾十秒。
+/// 什麼時候改：備份大到好的硬碟也要寫好幾分鐘時。
+pub const WAIT: Duration = Duration::from_secs(600);
+
 /// 對話編號檔與歸屬記號一個最多多大。平常不到 1 KB；超過的不是控制程式寫的，跳過。
 const NOTE_LIMIT: u64 = 1024 * 1024;
 
 const TMP: &str = ".tmp-";
 
-/// 這份備份是怎麼來的，寫在資料夾名字最後一段。每天自動做的那種還沒有：加進來時 `keep` 也要決定留幾份。
+/// 這份備份是怎麼來的，寫在資料夾名字最後一段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// 有人下指令才做的。
     Manual,
+    /// 控制程式每天自己做的。
+    Daily,
 }
 
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Manual => "manual",
+            Kind::Daily => "daily",
         }
     }
 
     fn keep(self) -> usize {
         match self {
             Kind::Manual => KEEP_MANUAL,
+            Kind::Daily => KEEP_DAILY,
+        }
+    }
+
+    /// 暫放與鎖在資料檔旁邊哪個資料夾。名字以資料檔開頭，AI 本來就改不到。
+    fn aside(self) -> &'static str {
+        match self {
+            Kind::Manual => ".backup",
+            Kind::Daily => ".backup-daily",
         }
     }
 }
@@ -99,8 +122,12 @@ pub struct Made {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failed {
-    /// 參數或原檔錯：重跑一樣。
+    /// 參數錯：重跑一樣。
     BadInput(String),
+    /// 資料檔不在、開不了。
+    Source(String),
+    /// 資料檔讀得到，但內容壞了（SQLite 說的，或副本檢查沒過）。
+    Damaged(String),
     /// 沒做成：等一下再跑可能就好。
     NotMade(String),
 }
@@ -129,19 +156,15 @@ pub fn make_with(order: &Order, say: &mut dyn FnMut(&str), before: Before) -> Re
             )));
         }
     }
-    read::check_source(order.db).map_err(|e| {
-        Failed::BadInput(format!(
-            "{e}。路徑沒打錯的話，資料檔可能壞了或被刪了，看 README〈備份與還原〉"
-        ))
-    })?;
+    read::check_source(order.db).map_err(|e| Failed::Source(e.to_string()))?;
     let db = order
         .db
         .canonicalize()
-        .map_err(|e| Failed::BadInput(format!("找不到 {}：{e}", order.db.display())))?;
+        .map_err(|e| Failed::Source(format!("找不到 {}：{e}", order.db.display())))?;
     ready(to)?;
 
     // 鎖拿著到做完。
-    let dir_aside = writer::beside(&db, ".backup");
+    let dir_aside = writer::beside(&db, order.kind.aside());
     let _lock = aside::lock(&dir_aside, "backup.lock", "備份").map_err(Failed::NotMade)?;
     aside::clear(&dir_aside).map_err(Failed::NotMade)?;
     let copy = dir_aside.join(aside::COPY);
@@ -153,7 +176,7 @@ pub fn make_with(order: &Order, say: &mut dyn FnMut(&str), before: Before) -> Re
         return Err(Failed::NotMade(format!("{} 已經在了", dir.display())));
     }
     let mine = format!("{TMP}{}-", code(&db));
-    clear_tmp(to, &mine).map_err(|e| broke("上次做到一半的清不掉", to, &e))?;
+    clear_tmp(to, &mine, order.kind).map_err(|e| broke("上次做到一半的清不掉", to, &e))?;
     let tmp = to.join(format!("{mine}{name}"));
     let note = Note {
         format: FORMAT,
@@ -216,22 +239,15 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 /// 把資料檔複製成 `copy`，查過才回（結構版本, 件數）。件數要在複製前後各數一次的中間：
 /// 工作從不刪列，控制程式剛好在中間開了幾件也對得上，少了就是沒複製齊。
 fn copy_and_check(db: &Path, copy: &Path) -> Result<(i64, i64), Failed> {
-    let count = || {
-        read::count_jobs(db)
-            .map_err(|e| Failed::NotMade(damaged(&format!("數不了有幾件工作：{e}"))))
+    let sorted = |e: CopyError, what: &str| match e {
+        CopyError::Source(e) => Failed::Source(e.to_string()),
+        CopyError::Damaged(e) => Failed::Damaged(e.to_string()),
+        CopyError::Copy(e) => Failed::NotMade(format!("{what}：{e}")),
     };
+    let count = || read::count_jobs(db).map_err(|e| sorted(e, "數不了有幾件工作"));
     let first = count()?;
-    let (schema, jobs) = match read::copy_to(db, copy) {
-        Ok(v) => v,
-        Err(CopyError::Source(e)) => return Err(Failed::BadInput(e.to_string())),
-        Err(CopyError::Damaged(e)) => return Err(Failed::NotMade(damaged(&e.to_string()))),
-        Err(CopyError::Copy(e)) => {
-            return Err(Failed::NotMade(format!(
-                "副本寫不出來（{}）：{e}",
-                copy.display()
-            )));
-        }
-    };
+    let (schema, jobs) = read::copy_to(db, copy)
+        .map_err(|e| sorted(e, &format!("副本寫不出來（{}）", copy.display())))?;
     let last = count()?;
     if jobs < first || jobs > last {
         return Err(Failed::NotMade(format!(
@@ -240,13 +256,9 @@ fn copy_and_check(db: &Path, copy: &Path) -> Result<(i64, i64), Failed> {
     }
     match read::integrity(copy) {
         Ok(None) => Ok((schema, jobs)),
-        Ok(Some(why)) => Err(Failed::NotMade(damaged(&format!("副本檢查沒過：{why}")))),
-        Err(e) => Err(Failed::NotMade(damaged(&e.to_string()))),
+        Ok(Some(why)) => Err(Failed::Damaged(format!("副本檢查沒過：{why}"))),
+        Err(e) => Err(sorted(e, &format!("副本檢查不了（{}）", copy.display()))),
     }
-}
-
-fn damaged(why: &str) -> String {
-    format!("{why}。資料檔本身可能壞了，看 README〈備份與還原〉")
 }
 
 /// 資料檔完整路徑的 SHA-256 前 8 碼：兩份資料檔備份到同一個資料夾時，認得出哪個暫存是自己的。
@@ -262,11 +274,14 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 刪掉 `to` 底下自己（同一份資料檔）做到一半留下的。
-fn clear_tmp(to: &Path, mine: &str) -> io::Result<()> {
+/// 刪掉 `to` 底下自己（同一份資料檔、同一種）做到一半留下的。另一種的不碰：它可能正在做。
+fn clear_tmp(to: &Path, mine: &str, kind: Kind) -> io::Result<()> {
+    let end = format!("-{}", kind.name());
     for entry in std::fs::read_dir(to)? {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(mine) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(mine) && name.ends_with(&end) {
             std::fs::remove_dir_all(entry.path())?;
         }
     }
@@ -454,9 +469,37 @@ fn named(name: &str, kind: Kind) -> bool {
 }
 
 fn belongs(dir: &Path, db: &Path) -> bool {
-    let Ok(bytes) = small_file(&dir.join("backup.json")) else {
-        return false;
-    };
-    serde_json::from_slice::<Note>(&bytes)
-        .is_ok_and(|n| n.format == FORMAT && n.db == db.to_string_lossy())
+    note_of(dir, db).is_some()
+}
+
+/// 這份備份的 `backup.json`；讀不懂、或是別份資料檔的回 `None`。
+fn note_of(dir: &Path, db: &Path) -> Option<Note> {
+    let bytes = small_file(&dir.join("backup.json")).ok()?;
+    let note: Note = serde_json::from_slice(&bytes).ok()?;
+    (note.format == FORMAT && note.db == db.to_string_lossy()).then_some(note)
+}
+
+/// `to` 裡同一份資料檔（`db` 是真正的完整路徑）最新的一份是幾點做的；`kind` 給了就只看那一種。
+/// 列不到（硬碟不在、還沒做過）是 `None`。
+pub fn newest(to: &Path, db: &Path, kind: Option<Kind>) -> Option<Millis> {
+    let mut names: Vec<String> = std::fs::read_dir(to)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| match kind {
+            Some(kind) => named(name, kind),
+            None => named(name, Kind::Manual) || named(name, Kind::Daily),
+        })
+        .collect();
+    names.sort();
+    (names.iter().rev())
+        .find_map(|name| note_of(&to.join(name), db))
+        .map(|note| note.at)
+}
+
+/// 出錯的原因裡，把這一次的資料夾名字拿掉：名字裡有時間，不拿掉的話同一個原因每次寫出來都不一樣。
+pub fn without_name(why: &str, db: &Path, kind: Kind, now: Millis) -> String {
+    let name = format!("{}-{}", taipei::stamp(now), kind.name());
+    why.replace(&format!("/{TMP}{}-{name}", code(db)), "")
+        .replace(&format!("/{name}"), "")
 }

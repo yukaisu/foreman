@@ -62,7 +62,12 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             .collect();
         let (jobs, bad) = jobs(s, &reads, now, gate)?;
         let (mut health, mut upgrade_raw) = (Vec::new(), None::<String>);
+        let backup = gate.backup_health();
         for a in s.alerts()? {
+            // 有更新的一次（換了字或收掉）還沒寫進資料檔：舊的那則不列。
+            if a.kind == crate::store::ALERT_BACKUP && backup.is_some() {
+                continue;
+            }
             // 換新版沒換成只放 `upgrade_raw`，頁頂才不會同一件事寫兩行。
             if a.kind == crate::store::ALERT_UPGRADE {
                 upgrade_raw = match upgrade_raw {
@@ -88,6 +93,9 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             health.push(json!({"raw": raw, "since": since}));
         }
         if let Some((raw, since)) = gate.places_health() {
+            health.push(json!({"raw": raw, "since": since}));
+        }
+        if let Some((raw, since)) = backup.filter(|(raw, _)| !raw.is_empty()) {
             health.push(json!({"raw": raw, "since": since}));
         }
         // 放棄後的收尾連不上、正在重試：一件一則，收好就沒了（不存進提醒表）。

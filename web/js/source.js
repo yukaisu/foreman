@@ -1,5 +1,6 @@
 // 讀資料：向後端拿整包（api/home），回傳的形狀：
-//   {transport: 'up'|'down', now: 毫秒, snapshot: 一包首頁資料或 null, error: null | {kind: 'missing'|'unreachable', name}}
+//   {transport: 'up'|'down', now: 毫秒, snapshot: 一包首頁資料或 null, error: null | {kind: 'missing'|'unreachable'|'unreadable', name}}
+//   unreadable：控制程式有回、但讀不到資料檔（503），另帶 raw（它說的原因）。
 // 網頁程式裡只有這支能讀真的時鐘；畫面算「等多久」一律用 viewNow()（整包的時間加上拿到之後過了多久），按鈕倒數用 nowMs()。
 // 另有送配對碼（pair）、送按鈕（act）、拿面板內容（panel：一件工作、改版報告、回報全文、某天的每日整理、過去的早會稿）、
 // 拿產出的檔（file）、聽「有變了」（watch）：網址照格式說明。
@@ -185,12 +186,12 @@ export function file(job, name) {
 }
 
 // 讀整包：跟送按鈕一樣等 15 秒沒回當連不上，〔重新整理〕不會卡在「處理中…」。
-// 回 {snapshot, dev}；dev 是假後端另外帶的：{on, transport, now}。後端說沒有這份情境時丟 {missing: true}，其他都是連不上。
+// 回 {snapshot, dev}；dev 是假後端另外帶的：{on, transport, now}。後端說沒有這份情境時丟 {missing: true}，讀不到資料檔（503）丟 {unreadable: true, raw}，其他都是連不上。
 async function getHome(key) {
   const res = await fetch(withScenario('api/home'), { cache: 'no-store', headers: keyHeader(key), signal: AbortSignal.timeout(PRESS_TIMEOUT_MS) });
   const head = (name) => res.headers?.get(name) ?? null;
   const body = await res.json();
-  if (!res.ok) throw Object.assign(new Error(`api/home：${res.status}`), { missing: body?.error === 'missing' });
+  if (!res.ok) throw Object.assign(new Error(`api/home：${res.status}`), { missing: body?.error === 'missing', unreadable: res.status === 503, raw: body?.raw });
   return { snapshot: body, dev: { on: head('X-Fake-Backend') === '1', transport: head('X-Fake-Transport'), now: Number(head('X-Fake-Now')) } };
 }
 
@@ -224,7 +225,9 @@ export async function load(search) {
   try {
     got = await getHome(key);
   } catch (e) {
-    return down(e?.missing ? 'missing' : 'unreachable');
+    const v = down(e?.missing ? 'missing' : e?.unreadable ? 'unreadable' : 'unreachable');
+    if (e?.unreadable && typeof e.raw === 'string') v.error.raw = e.raw;
+    return v;
   }
   let { snapshot } = got;
   const { dev } = got;
@@ -236,6 +239,12 @@ export async function load(search) {
   const now = dev.on && dev.now ? dev.now : snapshot.at;
   base = { now, got: nowMs() };
   return { transport: dev.transport === 'down' ? 'down' : 'up', now, snapshot, error: null };
+}
+
+// 新讀到的 v 併進畫面現在的 view，回要換掉的欄位。抓不到時留著手上那包，只換連線與這次的原因
+// （原因不換的話，資料檔讀不到會照舊寫「控制程式可能停了」，讓人去重開它）。
+export function merged(view, v) {
+  return !v.snapshot && view.snapshot ? { transport: 'down', error: v.error } : v;
 }
 
 // 聽後端的「有變了」：收到、連上（含斷了又連上，補斷線期間漏的）、斷線時各叫一次 onChange，由它重拿整包。

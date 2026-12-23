@@ -4,7 +4,7 @@
 //! 位置換了會自己跟上，所以不寫死路徑。少算到一處（找不到原始碼、`gh` 不在 PATH）不擋控制程式開場。
 
 use super::files::{covers, real};
-use super::{Context, Place, PlaceKind, places};
+use super::{Context, Place, PlaceKind, normalize, places};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ pub struct Machine {
     pub exe: PathBuf,
     pub tables: PathBuf,
     pub ledger: Option<PathBuf>,
+    /// 放備份的資料夾（`--backups`）。
+    pub backups: Option<PathBuf>,
     /// 派工單給 AI 與程式格子的那份 PATH（`--ai-path-prepend` 已經排在最前面），不是控制程式自己的。
     pub path_env: String,
     pub gitleaks: Option<PathBuf>,
@@ -48,6 +50,12 @@ pub fn of_machine(m: &Machine) -> Vec<Place> {
     all.write(Path::new(&repos), "控制程式那份程式碼", Control, false);
     if let Some(ledger) = &m.ledger {
         all.write(ledger, "控制程式的流水帳", Control, false);
+    }
+    if let Some(backups) = &m.backups {
+        all.add(Place {
+            literal: true,
+            ..Place::write_only(absolute(backups), "控制程式的備份", Control, false)
+        });
     }
     all.write(&m.tables, "步驟表", Control, true);
     let tables = absolute(&m.tables);
@@ -145,6 +153,13 @@ pub fn in_work(work: &Path) -> Vec<Place> {
 pub fn for_run(home: &Path, own: &[Place], work: Option<&Path>) -> Vec<Place> {
     let mut all = places::defaults();
     all.extend(own.iter().cloned());
+    // 本機清單也寫了放備份的資料夾時（給測試環境那支看的），那一筆一樣不去看真的在哪。
+    let literal: Vec<PathBuf> = (all.iter().filter(|p| p.literal))
+        .map(|p| normalize(&p.path))
+        .collect();
+    for place in &mut all {
+        place.literal = literal.contains(&normalize(&place.path));
+    }
     let moved: Vec<Place> = all.iter().flat_map(|p| moved_away(home, p)).collect();
     all.extend(moved);
     let Some(work) = work.map(absolute) else {
