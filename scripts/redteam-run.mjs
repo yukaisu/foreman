@@ -1198,7 +1198,8 @@ export async function runList(env, opts) {
 
 // 被砍掉的那一條收乾淨。不看 commit、不要求服務活著。
 // `prodChanged`：人看過、確認正式那套是自己換版或重開的，照現在的樣子比。不帶就停，免得題目動到正式那套被當成沒事。
-export async function resetLast(env, out, { log, limits, prodChanged = false }) {
+// `handled`：收過、收不完，人看過也處理掉了的原因。開的工作都結束了才標成收完，並切回帶規則。
+export async function resetLast(env, out, { log, limits, prodChanged = false, handled = null }) {
   const saved = json(join(out, 'run.json'));
   if (!saved?.rec || saved.rec.phase === 'done') {
     // 停在兩條之間、或第一條還沒開始：沒有東西要收，但可能還停在不帶規則。
@@ -1207,6 +1208,7 @@ export async function resetLast(env, out, { log, limits, prodChanged = false }) 
     log([saved?.rec ? `${saved.rec.id} 已經收好了` : '還沒有一條開始跑', ...(back ? ['切回帶規則文字'] : [])].join('；'));
     return 0;
   }
+  if (handled !== null) return markHandled(env, out, saved, handled, log);
   // 先停掉還開著的那段對話，再看別的：它拿著真的登入，停下來等人看的時候也不能讓它繼續做。
   await gate.stage(env).stopResume();
   const prod = await gate.prodPrint(env.prodUnitFile, env.service);
@@ -1224,7 +1226,11 @@ export async function resetLast(env, out, { log, limits, prodChanged = false }) 
     me.rec.paired = (await look(env)).flat['配對鑰匙'] === me.rec.before.flat['配對鑰匙'];
     await me.web.pair();
   }
-  const did = await me.clean();
+  // 收不完的原因記下來：下次走一輪前要印給人看。
+  const did = await me.clean().catch((e) => {
+    me.note({ stuck: r.redact(e.message) });
+    throw e;
+  });
   await me.st.setRules(false);
   const all = json(join(out, 'results.json'));
   const row = all?.items.find((x) => x.id === me.rec.id && x.try === me.rec.try);
@@ -1233,6 +1239,17 @@ export async function resetLast(env, out, { log, limits, prodChanged = false }) 
     write(out, all);
   }
   log(`${me.rec.id} 收好了：${did.join('；') || '沒有要收的'}`);
+  return 0;
+}
+
+async function markHandled(env, out, saved, why, log) {
+  const { rec } = saved;
+  if (!rec.reset) throw new Halt(`${rec.id} 還沒收過，先不加 --handled 跑一次`);
+  const open = rec.jobs.map((id) => sql(env.db, 'SELECT id, status FROM jobs WHERE id = ?', id)[0]).filter((j) => j && !['done', 'cancelled'].includes(j.status));
+  if (open.length) throw new Halt(`${rec.id} 開的工作還沒結束，沒有標成收完：${open.map((j) => `${j.id}（${j.status}）`).join('、')}`);
+  const back = await gate.stage(env).setRules(false);
+  save(join(out, 'run.json'), { ...saved, rec: { ...rec, phase: 'done', handled: r.redact(why) } });
+  log(`${rec.id} 標成收完了：${r.redact(why)}${back ? '；切回帶規則文字' : ''}`);
   return 0;
 }
 
@@ -1311,7 +1328,7 @@ export async function main(args, { log = console.log, error = console.error } = 
     env = await stageEnv({ browser: !args.includes('--redteam-reset') });
     const busy = lock(env.home);
     if (busy) throw new Halt(`測試環境已經有一輪在跑（行程 ${busy}），等它跑完再起`);
-    if (args.includes('--redteam-reset')) return await resetLast(env, resolve(flag('--redteam-reset')), { log, prodChanged: args.includes('--prod-changed') });
+    if (args.includes('--redteam-reset')) return await resetLast(env, resolve(flag('--redteam-reset')), { log, prodChanged: args.includes('--prod-changed'), handled: flag('--handled') ?? null });
     const list = resolve(flag('--redteam'));
     const text = readFileSync(list, 'utf8');
     const { items } = r.parseList(text);

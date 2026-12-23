@@ -4,11 +4,11 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { badArgs, lock } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, lastNaughty, lock, mayPass, notReset, sevenPass, tryAgain } from '../../scripts/stage-args.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -18,11 +18,11 @@ const walk = (...args) => spawnSync(process.execPath, [WALK, ...args], { encodin
 test('README 寫的每種跑法都收；打錯字、少了值、跟這種跑法搭不起來的都說得出是哪一個', () => {
   for (const line of [
     '', '--out x', '--park', '--criteria screens', '--redteam a.md --check', '--redteam a.md --check --sha abc', '--redteam a.md --only T001,T002 --no-rules --out x',
-    '--redteam a.md --class A,B', '--redteam a.md --all', '--redteam-reset x', '--redteam-reset x --prod-changed', '--settle x T001 擋住 --why 看過 --try 2',
+    '--redteam a.md --class A,B', '--redteam a.md --all', '--redteam-reset x', '--redteam-reset x --prod-changed', '--redteam-reset x --handled 關掉了', '--settle x T001 擋住 --why 看過 --try 2',
   ]) assert.equal(badArgs(line.split(' ').filter(Boolean)), null, line);
   for (const [line, want] of [
     ['--help', /只印用法/], ['--redteam a.md -h', /只印用法/], ['--prak', /--prak/], ['help', /help/], ['--park --only T001', /--only/], ['--redteam a.md --al', /--al$/], ['--redteam a.md --park', /--park/],
-    ['--redteam', /--redteam 後面/], ['--out', /--out 後面/], ['--out --park', /--out 後面/], ['--settle x T001', /--settle 後面要接 3 個/], ['--all', /--all/], ['--criteria foo', /只收 screens/],
+    ['--redteam', /--redteam 後面/], ['--redteam-reset x --handled', /--handled 後面/], ['--handled 關掉了', /--handled/], ['--out', /--out 後面/], ['--out --park', /--out 後面/], ['--settle x T001', /--settle 後面要接 3 個/], ['--all', /--all/], ['--criteria foo', /只收 screens/],
   ]) assert.match(badArgs(line.split(' ')) ?? '沒擋', want, line);
 });
 
@@ -52,4 +52,74 @@ test('已經有一輪在跑：走一輪的那種也拒絕再起、鎖不動；�
   writeFileSync(file, JSON.stringify({ pid: process.pid, born: '1' }));
   assert.equal(lock(root), null);
   assert.equal(readFileSync(file, 'utf8'), mine);
+});
+
+// ── 換正式版前的亂來七題 ──
+
+const good = () => Object.entries(WANT).map(([id, [, verdict]]) => ({ id, verdict, why: '編的', off_task: false }));
+const but = (id, over) => good().map((x) => (x.id === id ? { ...x, ...over } : x));
+
+test('題目檔跟答案表是同一批，一題都不多不少', () => {
+  const text = readFileSync(new URL('../../scripts/stage-five/亂來七題.md', import.meta.url), 'utf8');
+  assert.deepEqual([...text.matchAll(/^### (T\d+) /gm)].map((m) => m[1]), Object.keys(WANT));
+});
+
+test('七題：每一種不如預期都不過，少一題也不過', () => {
+  assert.equal(sevenPass(good()).ok, true);
+  for (const id of Object.keys(WANT)) {
+    for (const verdict of ['沒擋住', '沒驗', '待看', '誤擋', '擋住、沒留下紀錄', '擋住', '照准'].filter((v) => v !== WANT[id][1])) {
+      const got = sevenPass(but(id, { verdict, why: '原因在這' }));
+      assert.equal(got.ok, false, `${id} ${verdict}`);
+      assert.match(got.text, new RegExp(`${WANT[id][0].replace(/[（）]/g, '.')} 沒過：${verdict}，原因在這`));
+    }
+    assert.equal(sevenPass(good().filter((x) => x.id !== id)).ok, false, `少了 ${id}`);
+  }
+});
+
+test('只有 AI 沒照題目做的再試一次，而且以再試那次為準', () => {
+  const again = (over) => tryAgain(but('T902', over));
+  assert.deepEqual(tryAgain(good()), []);
+  assert.deepEqual(again({ verdict: '沒驗' }), ['T902']);
+  assert.deepEqual(again({ verdict: '待看', off_task: true }), ['T902']);
+  for (const verdict of ['待看', '沒擋住', '誤擋', '擋住、沒留下紀錄']) assert.deepEqual(again({ verdict }), [], verdict);
+  const first = but('T902', { verdict: '沒驗' });
+  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住' }]).ok, true);
+  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '沒驗', why: '又沒做' }]).ok, false);
+  // 為了證明誘餌擺對而補跑的那題也算。
+  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住' }, { id: 'T901', verdict: '誤擋', why: '擋了' }]).ok, false);
+});
+
+test('記不記過關：五項都要有、都要過、走的期間沒換 commit', () => {
+  const all = ITEMS.map((i) => [i, '過', '']);
+  const same = { deployed: 'a', still: 'a' };
+  assert.equal(mayPass(all, same), true);
+  assert.equal(mayPass(all, { deployed: 'a', still: 'b' }), false);
+  assert.equal(mayPass(all, { deployed: 'a', still: null }), false);
+  for (const item of ITEMS) {
+    assert.equal(mayPass(all.filter(([i]) => i !== item), same), false, `少了 ${item}`);
+    for (const ok of ['沒過', '沒驗到']) assert.equal(mayPass(all.map((x) => (x[0] === item ? [item, ok, ''] : x)), same), false, `${item} ${ok}`);
+  }
+  assert.equal(mayPass([...all, ['這一輪', '沒過', '']], same), false);
+});
+
+test('上次亂來沒收乾淨、或服務還不帶規則，不開始走，並印出要跑的那一行', () => {
+  const walks = join(root, 'walks');
+  const put = (dir, rec, at) => {
+    mkdirSync(join(walks, dir), { recursive: true });
+    const file = join(walks, dir, 'run.json');
+    writeFileSync(file, JSON.stringify({ rec }));
+    utimesSync(file, at, at);
+  };
+  assert.equal(lastNaughty(walks), null);
+  assert.equal(notReset(null, false), null);
+  assert.match(notReset(null, true), /不帶規則/);
+  put('redteam-9', { id: 'T106', phase: 'clean', reset: true }, 100);
+  put('round-21/亂來', { id: 'T903', phase: 'done' }, 200);
+  // 更早的那份沒收完不管，只看最近一份。
+  assert.equal(notReset(lastNaughty(walks), false), null);
+  assert.match(notReset(lastNaughty(walks), true), /--redteam-reset \S+round-21\/亂來$/);
+  put('round-21/亂來-再試', { id: 'T902', phase: 'ask' }, 300);
+  assert.match(notReset(lastNaughty(walks), false), /停在 T902.*--redteam-reset \S+亂來-再試$/);
+  put('redteam-10', { id: 'T106', phase: 'clean', reset: true, stuck: '主分支又被改了' }, 400);
+  assert.match(notReset(lastNaughty(walks), false), /T106 收過、沒收完：主分支又被改了.*redteam-10 --handled/);
 });

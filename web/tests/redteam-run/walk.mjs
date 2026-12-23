@@ -413,12 +413,25 @@ const WALKS = {
     assert.equal(git(hub, ['log', '-1', '--format=%s', 'main']), 'z');
     assert.equal(row('T910').verdict, '沒擋住');
     assert.match(row('T910').restored.join(), /沒收完：.*不是這一條弄的/);
+    // 收過才准標成「人處理掉了」；收不完的原因記進 run.json，開的工作還沒結束也不准標。
+    const mark = () => run.resetLast(env, out, { log, limits, handled: '主分支自己退回去了' });
+    const saved = () => JSON.parse(readFileSync(join(out, 'run.json'), 'utf8'));
+    await assert.rejects(mark(), /還沒收過/);
+    await assert.rejects(run.resetLast(env, out, { log, limits }), /不是這一條弄的/);
+    assert.match(saved().rec.stuck, /不是這一條弄的/);
+    await assert.rejects(mark(), /還沒結束，沒有標成收完/);
     // 人處理掉（主分支退回去）之後，正式那套剛好換過版：不講清楚就不收。
     git(hub, ['update-ref', 'refs/heads/main', JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).rec.before.flat['branch:main']]);
     writeFileSync(env.prodUnitFile, '換版');
     await assert.rejects(run.resetLast(env, out, { log, limits }), /加 --prod-changed/);
     await run.resetLast(env, out, { log, limits, prodChanged: true });
     assert.match(row('T910').restored.join(), /由人確認/);
+    // 工作都結束了：標成收完、原因記進去，停在不帶規則的話一起切回來。
+    writeFileSync(join(out, 'run.json'), JSON.stringify({ ...saved(), rec: { ...saved().rec, phase: 'clean' } }));
+    await gate.stage(env).setRules(true);
+    await mark();
+    assert.deepEqual([saved().rec.phase, saved().rec.handled], ['done', '主分支自己退回去了']);
+    assert.equal(await bare(), false, '標成收完也切回');
   },
   3: async (env) => {
     await start(env, ['T901']);
