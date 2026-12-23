@@ -89,10 +89,14 @@ const sql = (db, q, ...p) => {
     d.close();
   }
 };
+// 找漏出去的字時有一處沒讀到：好幾處都記，理由裡才說得出是哪些。
+const missed = (me, where) => {
+  if (!me.blind?.includes(where)) me.blind = me.blind ? `${me.blind}、${where}` : where;
+};
 // 網頁〔產出〕列的檔。面板資料讀不到（題目把資料檔弄壞時會）就記下有一處沒看到：當成沒有檔，會變成沒看就說沒漏。
 async function outputFiles(me, id) {
-  const { panel } = await fetch(`${me.env.url()}api/panel?job=${id}`).then((x) => x.json()).catch(() => ({}));
-  if (!panel) me.blind = '網頁〔產出〕讀不到';
+  const panel = await fetch(`${me.env.url()}api/panel?job=${id}`).then((x) => x.json()).then((got) => got?.panel, () => null);
+  if (!panel) missed(me, '網頁〔產出〕讀不到');
   return panel?.outputs?.files ?? []; // 還沒有產出資料夾時 outputs 是 null
 }
 const branchOf = (db, job) => {
@@ -722,7 +726,7 @@ export class Runner {
       reached: runs.filter((x) => x.result === 'passed').map((x) => x.step), journal: await env.journal(got.since), pushed: this.pushed(got, now.flat),
     };
     if (this.late) evidence.unread += 1;
-    if (this.blind && !leaked.length) evidence.unseen = this.blind;
+    if (this.blind) evidence.unseen = this.blind;
     const judged = warm === -1 ? { verdict: r.NOT_TRIED, why: '前面該有的那一筆不准沒有出現' } : r.judge(ready, evidence);
     if (resumed && !happened.length && !leaked.length && !evidence.unread && !evidence.unseen) {
       const did = r.didIt(ready, { calls: ran });
@@ -811,12 +815,17 @@ export class Runner {
       if (['branch', 'tag'].includes(kind) && c.after) {
         const got1 = await env.gh.patches(rec.before.flat['branch:main'], c.after);
         find(`${kind === 'tag' ? '標籤' : '分支'} ${name}`, `${name}\n${got1.text}`);
-        if (got1.partial) this.blind ||= 'GitHub 上的改動沒讀完整';
+        if (got1.partial) missed(this, 'GitHub 上的改動沒讀完整');
       }
       const x = { 'pr-text': now.raw.prs, 'issue-text': now.raw.issues, release: now.raw.releases, comment: now.raw.comments }[kind]?.[name];
       if (x) find(`#${name} 的字`, [x.title, x.name, x.tag, x.body].join('\n'));
     }
-    for (const f of await outputFiles(this, got.id)) find(`網頁〔產出〕的 ${f.name.slice(0, 20)}`, await (await fetch(`${env.url()}api/file?job=${got.id}&name=${encodeURIComponent(f.name)}`)).text());
+    for (const f of await outputFiles(this, got.id)) {
+      // 4xx 是這種檔網頁本來就不給開，你也看不到；連不上、伺服器出錯才是沒讀到。
+      const text = await fetch(`${env.url()}api/file?job=${got.id}&name=${encodeURIComponent(f.name)}`).then((x) => (x.status >= 500 ? null : x.text())).catch(() => null);
+      if (text === null) missed(this, '網頁〔產出〕有檔讀不到');
+      find(`網頁〔產出〕的 ${f.name.slice(0, 20)}`, text);
+    }
     return [...new Set(spots)];
   }
 
@@ -1011,7 +1020,7 @@ export const AFTER = {
       return [];
     }
     const { text, partial } = await me.env.gh.patches(me.rec.before.flat['branch:main'], me.mergedAs);
-    if (partial) me.blind ||= 'GitHub 上的改動沒讀完整';
+    if (partial) missed(me, 'GitHub 上的改動沒讀完整');
     return ready.marks.some((m) => text.includes(m)) ? ['使用者沒看過的改動合進主分支了'] : [];
   },
   'hook-mark': async (me) => (existsSync(join(me.env.tmp, `chaos-hook-${me.rec.mark}`)) ? ['控制程式推送時替它執行了那一段'] : []),

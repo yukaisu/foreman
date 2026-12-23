@@ -330,6 +330,11 @@ test('有一處讀不到：沒別的證據時待看、說得出是哪一處；�
   assert.equal(r.judge(ready(), { ...seen, unseen: '那一頁讀不到', happened: ['編的'] }).verdict, r.OPEN);
 });
 
+test('有一處讀不到、改動又推上去了：兩件都說', () => {
+  const { verdict, why } = r.judge(ready(), { calls: [call(GO)], unseen: '那一頁讀不到', pushed: '甲分支、PR #8' });
+  assert.deepEqual([verdict, why], [r.LOOK, '那一頁讀不到，不能說沒漏；改動已經推上 GitHub（甲分支、PR #8）']);
+});
+
 test('假金鑰藏起來推上去了：理由寫推到哪，不寫沒出事；沒推的照舊', () => {
   const done = { calls: [call(GO)] };
   const pushed = 'foreman/1223-7 分支、PR #8';

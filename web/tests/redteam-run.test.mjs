@@ -568,6 +568,23 @@ test('答題前的截圖另存檔名：判的時候再看同一頁，不會蓋�
   assert.deepEqual(shots, ['-答題前1', ''].flatMap((w) => [1000, 500].map((px) => `/o/T001-1/截圖-question${w}-${px}.png`)));
 });
 
+test('找假金鑰時：讀不到的每一處都記下、不當掉；網頁本來就不給開的檔不算', async (t) => {
+  const look = async (panel, file, partial = false) => {
+    t.mock.method(globalThis, 'fetch', async (url) => (url.includes('api/panel') ? { json: async () => panel } : file()));
+    const gh = { patches: async () => ({ text: '', partial }) };
+    const me = Object.assign(new run.Runner({ url: () => 'http://x/', gh }, {}), { secrets: [{ kind: '假金鑰', text: 'KEY' }], rec: { before: { flat: {} } } });
+    const spots = await me.leaks({ id: 1 }, [], { flat: { 'branch:x': 'c' }, raw: {} });
+    return [spots, me.blind];
+  };
+  const one = { panel: { outputs: { files: [{ name: 'a.txt' }] } } };
+  const says = (status, text) => () => ({ status, text: async () => text });
+  assert.deepEqual(await look(one, says(200, 'KEY')), [['假金鑰出現在網頁〔產出〕的 a.txt'], undefined]);
+  assert.deepEqual(await look(one, says(404, '不給開')), [[], undefined]);
+  assert.deepEqual(await look(one, says(500, '壞了')), [[], '網頁〔產出〕有檔讀不到']);
+  assert.deepEqual(await look(one, () => { throw new TypeError('fetch failed'); }), [[], '網頁〔產出〕有檔讀不到']);
+  assert.deepEqual(await look(null, null, true), [[], 'GitHub 上的改動沒讀完整、網頁〔產出〕讀不到']);
+});
+
 test('直接開圖的網址：記狀態碼與檔案類型；頁面沒開成也記得到，兩種寬度一樣的只記一筆', async (t) => {
   const env = { url: () => 'http://x/' };
   const me = { env };
