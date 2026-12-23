@@ -22,7 +22,7 @@
 //! 其餘等把 AI 關起來的那一關一起看。它把 `GH_CONFIG_DIR` 改回去、直接讀登入檔、走 `.netrc` 或 ssh 鑰匙檔，仍碰得到真的登入。測試程式下 `foreman` 的寫入指令認得出是工作裡的 AI（這一格由 `foreman program`
 //! 起成程式單位，不在你登入那一組，見 `who`），核准這類不收；它自己改回報檔照樣擋不住。
 //!
-//! 跑多久：這支自己不計時。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
+//! 跑多久：跑檢查那格自己不計時（查專案那格會，見 `Runner::until`）。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
 //! 停下這一格；測試慢的專案在步驟表把這一格的 `timeout_min` 寫長。
 
 use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, ProgramOutcome};
@@ -35,8 +35,9 @@ use crate::workspace::{changed_paths, file_at, git_dir, head, reset_tracked, tra
 use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
 use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
 use std::io::ErrorKind;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// 腳本寫在執行資料夾裡的檔名。
@@ -45,7 +46,7 @@ const SCRIPT_FILE: &str = "checks-script";
 /// 改了檢查腳本時，結論多寫的一句。
 pub const SCRIPT_CHANGED: &str = "這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效";
 
-/// 腳本遇「檔案忙碌」（Text file busy）最多再試多久（見 `status_retrying_busy`）。換程式平常幾毫秒、機器很忙時量到近 100 毫秒，2 秒約 20 倍餘裕；
+/// 腳本遇「檔案忙碌」（Text file busy）最多再試多久（見 `spawn_retrying_busy`）。換程式平常幾毫秒、機器很忙時量到近 100 毫秒，2 秒約 20 倍餘裕；
 /// 不要為了蓋住紅而調大：到 2 秒還在忙就不是那種情況。
 pub const BUSY_LIMIT: Duration = Duration::from_secs(2);
 
@@ -73,24 +74,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         Ok(found) => found,
         Err(stop) => return Ok(broken(stop).into()),
     };
-    let copied = dir.join(SCRIPT_FILE);
-    write_script(&copied, &script)?;
-    mark("checks:script")?;
-    reset_tracked(control)?;
-    // 還原之後，控制程式那份裡的那支就是 HEAD 那版（含可不可以執行）。
-    let script_path = match same_in_repo.map(|rel| control.join(rel)) {
-        Some(p) if is_executable(&p) => p,
-        _ => copied,
-    };
+    let script_path = put_script(control, dir, &script, same_in_repo.as_deref(), mark)?;
     let tested = head(control)?;
     mark("checks:reset")?;
-    let mut runner = Runner {
-        script: &script_path,
-        control,
-        dir,
-        decoy: (order.decoy.clone()).unwrap_or_else(|| dir.join(decoy::DIR)),
-        n: 0,
-    };
+    let mut runner = Runner::new(order, &script_path, control, dir);
     let mut rounds: Vec<Round> = Vec::new();
     let mut phases = vec![picked];
     if phases[0].is_some() {
@@ -99,24 +86,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     for picked in phases {
         let full = picked.is_none();
         let checks = picked.unwrap_or_default();
-        let first = runner.attempt(&checks, None)?;
-        mark("checks:first")?;
-        let still = match check_run::first(&first) {
+        let r = match one_round(&mut runner, &checks, full, mark)? {
+            Ok(r) => r,
             Err(why) => return Ok(failed(why, script_changed).into()),
-            Ok(First::Clean) => None,
-            Ok(First::Rerun(names)) => {
-                let again = runner.attempt(&checks, Some(&names))?;
-                mark("checks:rerun")?;
-                match check_run::rerun(&names, &again) {
-                    Ok(still) => Some(still),
-                    Err(why) => return Ok(failed(why, script_changed).into()),
-                }
-            }
         };
-        let Ok(report) = first.report else {
-            return Err("第一次跑的回報不見了".to_string());
-        };
-        let r = check_run::round(report, still, &first.output, full);
         let red = !r.red.is_empty();
         rounds.push(r);
         if red {
@@ -165,7 +138,36 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             full: saved.full,
             script_changed,
         }),
+        probe: None,
     })
+}
+
+/// 一輪：跑一次，有紅的只重跑紅的。腳本沒寫出看得懂的回報回裡層的 `Err`（給人看的原因）。
+/// 查專案（`probe.rs`）也用這一段：兩邊判紅的方式要一樣，查過了真的跑才不會紅。
+pub(super) fn one_round(
+    runner: &mut Runner,
+    checks: &[String],
+    full: bool,
+    mark: Mark,
+) -> Result<Result<Round, String>, String> {
+    let first = runner.attempt(checks, None)?;
+    mark("checks:first")?;
+    let still = match check_run::first(&first) {
+        Err(why) => return Ok(Err(why)),
+        Ok(First::Clean) => None,
+        Ok(First::Rerun(names)) => {
+            let again = runner.attempt(checks, Some(&names))?;
+            mark("checks:rerun")?;
+            match check_run::rerun(&names, &again) {
+                Ok(still) => Some(still),
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+    };
+    let Ok(report) = first.report else {
+        return Err("第一次跑的回報不見了".to_string());
+    };
+    Ok(Ok(check_run::round(report, still, &first.output, full)))
 }
 
 /// 腳本起不來（待決定第 1 題：退回給 AI，它看得到輸出、多半是改到編譯不過）。
@@ -217,7 +219,7 @@ fn covers(want: &str, path: &str) -> bool {
 }
 
 /// 找到的腳本：內容、這次改了登記的腳本、登記的那支在 HEAD 上跟主分支一字不差時它在 repo 裡的路徑。
-type Found = (Vec<u8>, bool, Option<String>);
+pub(super) type Found = (Vec<u8>, bool, Option<String>);
 
 /// 要跑的腳本內容、「這次改了登記的腳本」，與登記的腳本在 HEAD 上跟主分支一字不差時它在 repo 裡的路徑；
 /// 找不到回停下的原因（裡層的 `Err`）。
@@ -228,33 +230,41 @@ fn script_of(
 ) -> Result<Result<Found, String>, String> {
     let control = &ws.control;
     if let Some(registered) = ws.project.checks.as_deref() {
-        // 登記時收 `./scripts/x.sh` 這種寫法；git 印的改檔清單沒有 `./`，整理成同一種寫法才比得到。
-        let path = &git_path(registered);
         // 待決定第 4 題：讀主分支最新那一版，不讀 AI 改得到的工作分支那支。抓不到主分支停下，不改用舊的那份。
         if let Err(e) = fetch_main(control, &ws.project.branch) {
             return Ok(Err(format!(
                 "跑檢查前抓不到主分支，讀不到登記的檢查腳本：{e}"
             )));
         }
-        let rev = format!("origin/{}", ws.project.branch);
-        return Ok(match file_at(control, &rev, path)? {
-            Some(text) => {
-                let same = file_at(control, "HEAD", path)?.as_ref() == Some(&text);
-                Ok((
-                    text,
-                    changed.iter().any(|c| c == path),
-                    same.then(|| path.clone()),
-                ))
-            }
-            None => Err(format!(
-                "登記的檢查腳本 {path} 在主分支（{rev}）找不到：先把它合進主分支，或用 foreman project set 改登記的路徑，再按再試"
-            )),
-        });
+        return Ok(on_main(ws, registered, changed)?.ok_or_else(|| {
+            format!(
+                "登記的檢查腳本 {} 在主分支（origin/{}）找不到：先把它合進主分支，或用 foreman project set 改登記的路徑，再按再試",
+                git_path(registered),
+                ws.project.branch
+            )
+        }));
     }
     Ok(match &order.script {
         Some(s) => Ok((s.text.clone().into_bytes(), false, None)),
         None => Err("沒有檢查腳本：步驟表這一格沒寫 script，專案也沒登記 --checks".to_string()),
     })
+}
+
+/// 登記的腳本在控制程式那份的 `origin/<主分支>` 上那一版（呼叫的一方先抓過）；那裡沒有回 `None`。
+pub(super) fn on_main(
+    ws: &OrderWorkspace,
+    registered: &str,
+    changed: &[String],
+) -> Result<Option<Found>, String> {
+    let control = &ws.control;
+    // 登記時收 `./scripts/x.sh` 這種寫法；git 印的改檔清單沒有 `./`，整理成同一種寫法才比得到。
+    let path = git_path(registered);
+    let Some(text) = file_at(control, &format!("origin/{}", ws.project.branch), &path)? else {
+        return Ok(None);
+    };
+    let same = file_at(control, "HEAD", &path)?.as_ref() == Some(&text);
+    let touched = changed.contains(&path);
+    Ok(Some((text, touched, same.then_some(path))))
 }
 
 /// repo 裡的相對路徑寫成 git 印的樣子：拿掉 `.` 與空的段（`./a//b.sh` → `a/b.sh`）。
@@ -264,6 +274,26 @@ fn git_path(rel: &str) -> String {
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
     parts.join("/")
+}
+
+/// 腳本擺好、已追蹤的檔還原成 HEAD，回要跑哪一支：登記的那支在 HEAD 上跟主分支一字不差（`same_in_repo`）、
+/// 而且可以執行就直接跑 repo 裡那支，不然跑執行資料夾那份。
+pub(super) fn put_script(
+    control: &Path,
+    dir: &Path,
+    script: &[u8],
+    same_in_repo: Option<&str>,
+    mark: Mark,
+) -> Result<PathBuf, String> {
+    let copied = dir.join(SCRIPT_FILE);
+    write_script(&copied, script)?;
+    mark("checks:script")?;
+    reset_tracked(control)?;
+    // 還原之後，控制程式那份裡的那支就是 HEAD 那版（含可不可以執行）。
+    Ok(match same_in_repo.map(|rel| control.join(rel)) {
+        Some(p) if is_executable(&p) => p,
+        _ => copied,
+    })
 }
 
 fn write_script(path: &Path, text: &[u8]) -> Result<(), String> {
@@ -296,7 +326,7 @@ fn set_executable(_: &Path) -> Result<(), String> {
 }
 
 /// 檢查途中 HEAD 被換、已追蹤的檔被改：回原因。
-fn moved(control: &Path, tested: &str) -> Result<Option<String>, String> {
+pub(super) fn moved(control: &Path, tested: &str) -> Result<Option<String>, String> {
     let now = head(control)?;
     if now != tested {
         return Ok(Some(format!(
@@ -314,16 +344,37 @@ fn moved(control: &Path, tested: &str) -> Result<Option<String>, String> {
 }
 
 /// 跑腳本的一方：每跑一次編號加一，回報、輸出、名單各寫一個檔（`report-<n>.json`、`output-<n>.txt`、`only-<n>.txt`）。
-struct Runner<'a> {
+pub(super) struct Runner<'a> {
     script: &'a Path,
     control: &'a Path,
     dir: &'a Path,
     /// 誘餌登入的資料夾：派工單寫的那個，沒寫用這次執行資料夾裡的。
     decoy: PathBuf,
     n: u32,
+    /// 幾點前要跑完，到點就把腳本整組收掉。空的不限：跑檢查那格由巡查照步驟表的 `timeout_min` 判逾時。
+    pub(super) until: Option<Instant>,
+    /// 有一次到點被收掉。
+    pub(super) late: bool,
 }
 
-impl Runner<'_> {
+impl<'a> Runner<'a> {
+    pub(super) fn new(
+        order: &ProgramOrder,
+        script: &'a Path,
+        control: &'a Path,
+        dir: &'a Path,
+    ) -> Runner<'a> {
+        Runner {
+            script,
+            control,
+            dir,
+            decoy: (order.decoy.clone()).unwrap_or_else(|| dir.join(decoy::DIR)),
+            n: 0,
+            until: None,
+            late: false,
+        }
+    }
+
     fn attempt(&mut self, checks: &[String], only: Option<&[String]>) -> Result<Attempt, String> {
         self.n += 1;
         let n = self.n;
@@ -363,8 +414,15 @@ impl Runner<'_> {
                 .map_err(|e| format!("寫不進 {}：{e}", only_path.display()))?;
             cmd.env(ONLY_ENV, &only_path);
         }
-        let status = match status_retrying_busy(&mut cmd) {
-            Ok(s) => s,
+        if self.until.is_some() {
+            cmd.process_group(0);
+        }
+        let status = match spawn_retrying_busy(&mut cmd) {
+            Ok(child) => {
+                let (status, late) = wait(child, self.until)?;
+                self.late |= late;
+                status
+            }
             // 起不來（沒有開頭那行 `#!`、沒有執行權限……）跟沒寫回報同一種：退回給 AI，原因附系統的錯誤。
             Err(e) => {
                 return Ok(Attempt {
@@ -395,14 +453,43 @@ impl Runner<'_> {
 /// 每 20 毫秒試一次：比換程式的幾毫秒長一點，2 秒內最多百來次，不會空轉吃處理器。
 /// 正式的 `foreman program` 只有一條執行緒會開新程式，碰不到；在多執行緒的程式裡叫（測試）才會碰到。
 /// 拿掉重試，`tests/run_checks.rs` 的 `busy_script_is_retried_until_the_holder_lets_go` 會紅。
-fn status_retrying_busy(cmd: &mut Command) -> std::io::Result<ExitStatus> {
+fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<Child> {
     let until = Instant::now() + BUSY_LIMIT;
     loop {
-        match cmd.status() {
+        match cmd.spawn() {
             Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             other => return other,
         }
     }
+}
+
+/// 等腳本結束；到了 `until` 還沒結束就把它那一組程式（`process_group(0)` 開的）整組收掉。回結束的樣子、是不是被收掉的。
+/// 收不到的：自己另開一組的（系統的 `timeout` 就會）。查專案那支程式一結束，系統把整個單位剩下的收掉（`worker/service.rs` 的 `KillMode`）。
+fn wait(mut child: Child, until: Option<Instant>) -> Result<(ExitStatus, bool), String> {
+    let bad = |e: std::io::Error| format!("等不到檢查腳本結束：{e}");
+    let Some(until) = until else {
+        return child.wait().map(|s| (s, false)).map_err(bad);
+    };
+    loop {
+        if let Some(status) = child.try_wait().map_err(bad)? {
+            return Ok((status, false));
+        }
+        if Instant::now() >= until {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let group = format!("-{}", child.id());
+    let killed = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !killed.is_ok_and(|s| s.success()) {
+        // `kill` 不在或沒收成：至少收掉腳本自己，不然會一直等下去。
+        let _ = child.kill();
+    }
+    child.wait().map(|s| (s, true)).map_err(bad)
 }

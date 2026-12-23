@@ -712,6 +712,7 @@ fn walk_on(
         ..site.project()
     };
     f.h.set_project(project, By::Cli).unwrap();
+    store_common::mark_checked(&f.db, "foreman");
     let text = script(&d);
     let read = move |rel: &str| -> Result<String, FileError> {
         Ok(match rel {
@@ -823,6 +824,7 @@ fn the_registered_picks_count_and_the_ones_in_the_table_do_not() {
         w.f.h
             .set_project(Project { pick, ..project }, By::Cli)
             .unwrap();
+        store_common::mark_checked(&w.f.db, "foreman");
         w.plan(&[line(0, &rep(3, &[], &[]))]);
         assert_eq!(w.f.until_it_stops(w.job), Status::Done, "{name}");
         let ran: Vec<String> = (1..)

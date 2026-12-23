@@ -142,10 +142,17 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let origin = s.dir.join("origin.git");
     let origin = origin.to_str().unwrap();
+    let db = s.db.to_str().unwrap();
+    let probing = |job: u32| {
+        format!(
+            "開始查跑不跑得起來：工作 {job}（控制程式現在沒開，開了才會查）。結果看 foreman project list demo --db {db}\n"
+        )
+    };
     assert_eq!(
         o.out,
         format!(
-            "登記好了：demo　repo {repo}，主分支 main，遠端 {origin}\n檢查腳本：scripts/check.sh\n"
+            "登記好了：demo　repo {repo}，主分支 main，遠端 {origin}\n檢查腳本：scripts/check.sh\n{}",
+            probing(1)
         )
     );
     assert_eq!(
@@ -163,7 +170,8 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
         o.out,
         format!(
             "登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n\
-             專案換了位置，上次登記的檢查腳本與先跑哪種沒有沿用；要用就加 --checks、--pick 再登記一次\n"
+             專案換了位置，上次登記的檢查腳本與先跑哪種沒有沿用；要用就加 --checks、--pick 再登記一次\n{}",
+            probing(2)
         )
     );
     let o = s.run(&[
@@ -188,8 +196,8 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(
         o.out,
         format!(
-            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 步驟表那份\n\
-             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 步驟表那份\n"
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 步驟表那份；還沒查跑不跑得起來，正在查（工作 2）\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 步驟表那份；還沒查跑不跑得起來，正在查（工作 3）\n"
         )
     );
 }

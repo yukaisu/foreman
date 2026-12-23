@@ -4,6 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
+use super::probe::ProjectCheck;
 use super::said::{LineRow, TextRow};
 use super::schema;
 use super::snap::Snap;
@@ -537,6 +538,11 @@ impl Reader {
         )?;
         let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// 專案查過跑不跑得起來沒有；沒登記回 `None`。
+    pub fn project_check(&self, name: &str) -> Result<Option<ProjectCheck>, StoreError> {
+        super::probe::read(&self.conn, name)
     }
 
     /// 這件工作的產出資料夾（`outputs.dir`）；還沒記回 `None`。

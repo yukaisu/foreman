@@ -8,6 +8,7 @@
 
 use crate::guard::prints::Watch;
 pub use crate::store::PrSaid;
+use crate::store::probe::ProbeSaid;
 use crate::store::{JobId, Millis, Project};
 use crate::worker::message::{ReadError, head, read_json, write_json, write_json_unsynced};
 use foreman_core::check_report::CheckReport;
@@ -67,10 +68,10 @@ pub struct ProgramOrder {
     /// 這時推送、開 PR、放棄收尾都不送。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound: Option<crate::outbound::OutboundSpec>,
-    /// 這一格前後要比的檔（`guard::prints`）：只有跑檢查那格有（跑的是 AI 寫的測試）。
+    /// 這一格前後要比的檔（`guard::prints`）：跑檢查、查專案那兩格才有（跑的是專案的測試）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
-    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。只有跑檢查那格有；叫假 AI 時、換版前派的沒有，
+    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。跑檢查、查專案那兩格才有；叫假 AI 時、換版前派的沒有，
     /// 那一格改放在這次執行的資料夾裡，不會退回用真的登入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoy: Option<std::path::PathBuf>,
@@ -172,6 +173,9 @@ pub struct ProgramFinish {
     /// 舊的結果檔沒有這欄：當成本機、看不出其他的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<CheckFacts>,
+    /// 查專案那格查到的（`engine/program/probe.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<ProbeSaid>,
     /// 盯著的檔變了時頁頂那一句，與這次執行的起點比過了沒：同工人的結果（`worker::message::Finish`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,

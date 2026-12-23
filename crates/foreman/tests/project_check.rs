@@ -1,0 +1,636 @@
+//! 查專案跑不跑得起來：照 `tables/project-check.toml` 真的走（資料檔、巡查、派工單、`foreman program` 都是真的），
+//! 檢查腳本是推在假遠端主分支上的小 shell 檔。會擋的每一種各查一次：說得出缺什麼、那件工作照樣做完、專案開不了工作。
+//! 另外守：查過才開得了；一份資料夾只查一次；查到一半改登記不算數；到時間整組收掉；別處的設定變了專案狀態不動。
+//!
+//! 邊界：只在暫存資料夾裡造的 repo 跑。套件裝不起來是腳本自己印一行錯、不寫回報（不連網路）。
+//! 保護不到：真的套件工具裝不起來時印什麼（合併後在練習專案試一次）；腳本悄悄少跑一塊、又沒列進跳過的。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod flow_common;
+mod store_common;
+mod workspace_common;
+
+use flow_common::{Answer, Flow, flow, full};
+use foreman::engine::program::message::{
+    ProgramFinish, ProgramOrder, ProgramOutcome, RESULT_FILE, read_finish, write_order,
+};
+use foreman::engine::program::probe;
+use foreman::guard::prints::{Spot, Watch};
+use foreman::store::probe::{CheckState, Found, ProbeNow};
+use foreman::store::{By, JobId, Project, ProjectPick, StoreError};
+use foreman_core::decide::{Status, Why};
+use foreman_core::table::FileError;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use workspace_common::{Site, assert_passed, sh_git, site};
+
+const BIN: &str = env!("CARGO_BIN_EXE_foreman");
+const TABLE: &str = include_str!("../../../tables/project-check.toml");
+/// 會碰程式碼的一件：開資料夾就好。
+const WORK: &str = "format = 1\nname = \"work\"\ntitle = \"改一段\"\n\n[[step]]\nid = \"open\"\nkind = \"program\"\naction = \"open-workspace\"\n";
+const CHECKS: &str = "scripts/check.sh";
+const NAME: &str = "foreman";
+
+/// 都過：3 個測試、跳過 1 個；認得 `web`、`py` 兩種。
+const GOOD: &str = r#"#!/bin/sh
+for k in $FOREMAN_CHECKS; do case $k in web|py) ;; *) echo "不認得 $k"; exit 2;; esac; done
+printf '%s' '{"format":1,"total":3,"red":[],"skipped":["db 連資料庫"]}' > "$FOREMAN_REPORT"
+"#;
+
+/// 不管跑哪種都寫這份回報、結束碼 `code`，寫之前先做 `cmd`。
+fn says(cmd: &str, code: i32, report: &str) -> String {
+    format!("#!/bin/sh\n{cmd}\nprintf '%s' '{report}' > \"$FOREMAN_REPORT\"\nexit {code}\n")
+}
+
+fn none(_: &str) -> Result<String, FileError> {
+    Err(FileError::Missing)
+}
+
+/// 一個登記好的專案：repo 的主分支（遠端也是）有 `script` 當檢查腳本。
+struct Rig {
+    f: Flow,
+    site: Site,
+}
+
+fn rig(name: &str, script: Option<&str>, picks: &[(&str, &str)]) -> Rig {
+    let site = site(&format!("check-{name}"));
+    if let Some(text) = script {
+        site.on_main("script", &[(CHECKS, Some(text.as_bytes()))]);
+    }
+    let r = Rig {
+        f: flow(&format!("check-{name}"), |o| Answer::passed(full(o))),
+        site,
+    };
+    r.register(Some(CHECKS), picks);
+    r
+}
+
+fn picks_of(picks: &[(&str, &str)]) -> Option<Vec<ProjectPick>> {
+    (!picks.is_empty()).then(|| {
+        (picks.iter())
+            .map(|(path, run)| ProjectPick {
+                paths: vec![(*path).to_string()],
+                run: vec![(*run).to_string()],
+            })
+            .collect()
+    })
+}
+
+impl Rig {
+    fn project(&self) -> Project {
+        Project {
+            name: NAME.to_string(),
+            ..self.site.project()
+        }
+    }
+
+    fn register(&self, checks: Option<&str>, picks: &[(&str, &str)]) {
+        let project = Project {
+            checks: checks.map(str::to_string),
+            pick: picks_of(picks),
+            ..self.project()
+        };
+        self.f.h.set_project(project, By::Cli).unwrap();
+    }
+
+    fn open(&self) -> JobId {
+        self.f.open(TABLE, &none, &[], Default::default())
+    }
+
+    /// 查一次走到底：過不過，那件工作都要做完、兩份資料夾都收掉。
+    fn check(&mut self) -> CheckState {
+        let job = self.open();
+        assert_eq!(self.f.until_it_stops(job), Status::Done);
+        let places = foreman::workspace::Places::beside_work(&self.f.root.join("work"));
+        assert!(!places.control(job).exists() && !places.ai(job).exists());
+        self.state()
+    }
+
+    fn state(&self) -> CheckState {
+        (self.f.reader().project_check(NAME).unwrap().unwrap()).state
+    }
+
+    /// 開一件會碰程式碼的工作：收了沒、不收的原因。
+    fn work(&self) -> Result<JobId, String> {
+        let (snapshot, _) = foreman_core::snapshot::freeze(WORK, &none).unwrap();
+        let job = foreman::store::NewJob {
+            snapshot,
+            given: Default::default(),
+            ..store_common::new_job("改一段")
+        };
+        self.f.h.open_job(job).map_err(|e| match e {
+            StoreError::ProjectNotReady { why, .. } => why,
+            other => panic!("該是專案還沒好：{other}"),
+        })
+    }
+}
+
+fn failed(state: CheckState) -> Found {
+    match state {
+        CheckState::Failed { found, .. } => found,
+        other => panic!("該記成沒過：{other:?}"),
+    }
+}
+
+/// 還沒查、正在查都開不了；查過就開得了，跳過的名字與總數都記著。重查途中照舊開得了。
+#[test]
+fn work_opens_only_after_the_check_passes() {
+    let mut r = rig("pass", Some(GOOD), &[("web/", "web"), ("todo/", "py")]);
+    let why = r.work().unwrap_err();
+    assert!(
+        why.contains("還沒查過") && why.contains("foreman project check foreman"),
+        "{why}"
+    );
+    let job = r.open();
+    let why = r.work().unwrap_err();
+    assert!(
+        why.contains(&format!("正在查跑不跑得起來（工作 {job}）")),
+        "{why}"
+    );
+    assert_eq!(r.f.until_it_stops(job), Status::Done);
+    let CheckState::Passed { found, .. } = r.state() else {
+        panic!("該查過：{:?}", r.state());
+    };
+    assert_eq!(
+        (found.total, found.skipped, found.took_min),
+        (3, vec!["db 連資料庫".to_string()], Some(1))
+    );
+    assert!(found.unchecked.is_empty());
+    r.work().unwrap();
+    r.open();
+    r.work().unwrap();
+}
+
+/// 會擋的每一種：說得出缺什麼，那件查專案照樣做完，工作開不了。
+#[test]
+fn every_reason_to_refuse_is_named_and_blocks_work() {
+    let red = says(
+        "",
+        1,
+        r#"{"format":1,"total":2,"red":["甲 匯出"],"skipped":[]}"#,
+    );
+    let zero = says("", 0, r#"{"format":1,"total":0,"red":[],"skipped":[]}"#);
+    let skipped = says("", 0, r#"{"format":1,"total":1,"red":[],"skipped":["乙"]}"#);
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let tracked = says("echo x >> README.md", 0, ok);
+    let config = says("git config core.hooksPath .husky", 0, ok);
+    let part_zero = "#!/bin/sh\nn=2; [ -z \"$FOREMAN_CHECKS\" ] || n=0\nprintf '{\"format\":1,\"total\":%s,\"red\":[],\"skipped\":[]}' $n > \"$FOREMAN_REPORT\"\n";
+    let part_red = "#!/bin/sh\nif [ -n \"$FOREMAN_CHECKS\" ]; then r='\"丙\"'; c=1; else r=; c=0; fi\nprintf '{\"format\":1,\"total\":2,\"red\":[%s],\"skipped\":[]}' \"$r\" > \"$FOREMAN_REPORT\"\nexit $c\n";
+    let web = &[("web/", "web")][..];
+    type Row<'a> = (
+        &'a str,
+        Option<&'a str>,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+    );
+    let rows: [Row; 10] = [
+        (
+            "gone",
+            None,
+            &[],
+            &["檢查腳本 scripts/check.sh 在主分支 main 上找不到"],
+        ),
+        (
+            "install",
+            Some("#!/bin/sh\necho 'ERR 找不到套件 no-such-package'\nexit 1\n"),
+            web,
+            &["多半是套件裝不起來", "ERR 找不到套件 no-such-package"],
+        ),
+        ("red", Some(&red), web, &["測試有 1 個紅的：甲 匯出"]),
+        ("zero", Some(&zero), &[], &["一個測試都沒跑到"]),
+        ("skip", Some(&skipped), &[], &["1 個全部跳過"]),
+        (
+            "kind",
+            Some(GOOD),
+            &[("app/", "app")],
+            &["登記了 app 這一種，檢查腳本不認得", "不認得 app"],
+        ),
+        (
+            "kind-zero",
+            Some(part_zero),
+            web,
+            &["登記了 web 這一種，檢查腳本一個測試都沒跑"],
+        ),
+        (
+            "kind-red",
+            Some(part_red),
+            web,
+            &["只跑 web 這一種時有 1 個紅的：丙"],
+        ),
+        (
+            "tracked",
+            Some(&tracked),
+            &[],
+            &["會改到進了版控的檔", "README.md"],
+        ),
+        (
+            "config",
+            Some(&config),
+            &[],
+            &["會改 git 的設定", ".git/config"],
+        ),
+    ];
+    for (name, script, picks, want) in rows {
+        let mut r = rig(name, script, picks);
+        let found = failed(r.check());
+        assert_eq!(found.missing.len(), 1, "{name}：{found:?}");
+        for w in want {
+            assert!(found.missing[0].contains(w), "{name}：{found:?}");
+        }
+        // 全部跑一次還沒過，後面的種類就不查，要說沒查。
+        let not_yet = matches!(name, "install" | "red" | "gone");
+        assert_eq!(!found.unchecked.is_empty(), not_yet, "{name}：{found:?}");
+        assert!(
+            r.work().unwrap_err().contains("查過、還不能開工作"),
+            "{name}"
+        );
+    }
+    // 沒登記檢查腳本；登記好、補好之後再查一次就開得了。
+    let mut r = rig("none", Some(GOOD), &[]);
+    r.register(None, &[]);
+    let found = failed(r.check());
+    assert!(found.missing[0].contains("沒登記檢查腳本"), "{found:?}");
+    assert!(r.work().is_err());
+    r.register(Some(CHECKS), &[]);
+    assert!(matches!(r.check(), CheckState::Passed { .. }));
+    r.work().unwrap();
+    // 查過之後主分支壞了，重查就擋。
+    r.site.on_main("broke", &[(CHECKS, Some(red.as_bytes()))]);
+    failed(r.check());
+    assert!(r.work().is_err());
+}
+
+/// 登記的五欄有一欄變了就要重查；一字不變再登記一次，查過的留著。
+#[test]
+fn changing_the_registration_asks_for_a_new_check() {
+    let r = rig("reset", None, &[]);
+    let base = Project {
+        checks: Some(CHECKS.to_string()),
+        ..r.project()
+    };
+    let change: [fn(&mut Project); 5] = [
+        |p| p.path = "/elsewhere".to_string(),
+        |p| p.remote = None,
+        |p| p.branch = "next".to_string(),
+        |p| p.checks = None,
+        |p| p.pick = picks_of(&[("web/", "web")]),
+    ];
+    for (i, f) in change.iter().enumerate() {
+        r.f.h.set_project(base.clone(), By::Cli).unwrap();
+        store_common::mark_checked(&r.f.db, NAME);
+        r.f.h.set_project(base.clone(), By::Cli).unwrap();
+        assert!(matches!(r.state(), CheckState::Passed { .. }), "一字不變");
+        let mut other = base.clone();
+        f(&mut other);
+        r.f.h.set_project(other, By::Cli).unwrap();
+        assert_eq!(r.state(), CheckState::Unknown, "第 {i} 欄");
+    }
+}
+
+/// 查到一半改了登記：那一次的結果不算在新的登記上。
+#[test]
+fn a_registration_changed_midway_does_not_get_the_old_result() {
+    let slow = says(
+        "touch \"$0.started\"; while [ ! -e \"$0.go\" ]; do sleep 0.05; done",
+        0,
+        r#"{"format":1,"total":1,"red":[],"skipped":[]}"#,
+    );
+    let mut r = rig("midway", Some(&slow), &[]);
+    let job = r.open();
+    let runs = r.f.root.join("runs");
+    let (h, other) = (
+        r.f.h.clone(),
+        Project {
+            checks: Some(CHECKS.to_string()),
+            pick: picks_of(&[("web/", "web")]),
+            ..r.project()
+        },
+    );
+    // 腳本跑的是執行資料夾那份（推上去的沒有執行權限），記號就在它旁邊。
+    let watcher = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < until {
+            for d in std::fs::read_dir(&runs).unwrap().flatten() {
+                if d.path().join("checks-script.started").exists() {
+                    h.set_project(other, By::Cli).unwrap();
+                    std::fs::write(d.path().join("checks-script.go"), "").unwrap();
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("腳本一直沒跑");
+    });
+    assert_eq!(r.f.until_it_stops(job), Status::Done);
+    watcher.join().unwrap();
+    assert_eq!(r.state(), CheckState::Unknown);
+}
+
+/// 資料夾開好之後專案改登記到別的 repo：不查那份舊的，停下、專案狀態不動；再查一次查的是新的那份。
+#[test]
+fn a_folder_opened_from_the_old_place_is_not_checked() {
+    let mut r = rig("moved", Some(GOOD), &[]);
+    let red = says("", 1, r#"{"format":1,"total":1,"red":["甲"],"skipped":[]}"#);
+    let new = site("check-moved-to");
+    new.on_main("script", &[(CHECKS, Some(red.as_bytes()))]);
+    let job = r.open();
+    while !matches!(r.f.status(job), Status::Running { step: 1, .. }) {
+        r.f.tick_after(1_000);
+    }
+    r.site = new;
+    r.register(Some(CHECKS), &[]);
+    let Status::WaitingYou {
+        why: Why::Broken { reason },
+        ..
+    } = r.f.until_it_stops(job)
+    else {
+        panic!("該停下");
+    };
+    assert!(reason.contains("專案改登記到別處"), "{reason}");
+    assert_eq!(r.state(), CheckState::Unknown);
+    let last = r.f.reader().project_check(NAME).unwrap().unwrap().last;
+    assert_eq!(last.map(|l| (l.job, l.now)), Some((job, ProbeNow::Stopped)));
+    let found = failed(r.check());
+    assert!(found.missing[0].contains("甲"), "{found:?}");
+}
+
+/// 直接叫動作的場地：資料夾開好了，還沒查。
+fn opened(name: &str, script: &str) -> (Site, ProgramOrder) {
+    let s = site(&format!("probe-{name}"));
+    s.on_main("script", &[(CHECKS, Some(script.as_bytes()))]);
+    assert_passed(s.act(1, 1, "open-workspace"));
+    let order = order(&s, 2);
+    (s, order)
+}
+
+fn order(s: &Site, run: u64) -> ProgramOrder {
+    let mut o = s.order(1, run, "probe-project");
+    o.workspace.as_mut().unwrap().project.checks = Some(CHECKS.to_string());
+    let dir = foreman::worker::message::run_dir(&s.dir.join("runs"), 1, run);
+    std::fs::create_dir_all(&dir).unwrap();
+    o.dir = Some(dir);
+    o
+}
+
+fn go(o: &ProgramOrder, limit: Duration) -> Found {
+    let done = probe::probe(o, limit, &mut |_| Ok(())).unwrap();
+    done.probe.expect("該交查到什麼").found
+}
+
+const LONG: Duration = Duration::from_secs(600);
+
+/// 每次跑都改同一項 git 設定的專案：查第二次時設定已經是改過的樣子，看不出又改了。所以同一份資料夾不查第二次。
+#[test]
+fn one_folder_is_checked_only_once() {
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let (s, o) = opened("once", &says("git config core.hooksPath .husky", 0, ok));
+    assert!(go(&o, LONG).missing[0].contains("會改 git 的設定"));
+    let again = probe::probe(&order(&s, 3), LONG, &mut |_| Ok(())).unwrap();
+    assert!(again.probe.is_none());
+    let ProgramOutcome::Broken { reason } = again.outcome else {
+        panic!("該停下：{:?}", again.outcome);
+    };
+    assert!(reason.contains("foreman project check demo"), "{reason}");
+}
+
+/// 資料夾開好之後主分支又往前走：查的是最新的。
+#[test]
+fn the_newest_main_is_checked() {
+    let (s, o) = opened("newest", GOOD);
+    let red = says(
+        "",
+        1,
+        r#"{"format":1,"total":1,"red":["新的"],"skipped":[]}"#,
+    );
+    s.on_main("later", &[(CHECKS, Some(red.as_bytes()))]);
+    assert!(go(&o, LONG).missing[0].contains("新的"));
+}
+
+fn alive(pid: &str) -> bool {
+    // 已經死了、還沒被收屍的（Z）算不在。
+    std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+        .is_ok_and(|s| !s.rsplit(')').next().unwrap().trim_start().starts_with('Z'))
+}
+
+/// 一直不結束：到時間連它開的程式一起收掉，記成沒過，後面的種類寫沒查。
+#[test]
+fn a_script_that_never_ends_is_put_down_with_its_children() {
+    let script = "#!/bin/sh\n[ -z \"$FOREMAN_CHECKS\" ] || { sleep 300 & echo $! > \"$FOREMAN_REPORT.pid\"; sleep 300; }\nprintf '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
+    let (_s, mut o) = opened("hang", script);
+    let ws = o.workspace.as_mut().unwrap();
+    ws.project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
+    let start = Instant::now();
+    let found = go(&o, Duration::from_secs(2));
+    assert!(start.elapsed() < Duration::from_secs(60), "沒有照期限收");
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(found.missing[0].starts_with("web 這一種跑了"), "{found:?}");
+    assert_eq!(found.unchecked, ["py 這一種（前一種沒跑完）"]);
+    let pid = std::fs::read_to_string(o.dir.unwrap().join("report-2.json.pid")).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while alive(&pid) {
+        assert!(Instant::now() < until, "腳本開的程式還在：{pid}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 每一次都在期限內，但「先跑改到的、再全部跑一次」加起來超過：也是沒過。
+#[test]
+fn picked_kinds_count_towards_the_time() {
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let (_s, mut o) = opened("sum", &says("sleep 3", 0, ok));
+    let limit = Duration::from_secs(5);
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web")]);
+    let found = go(&o, limit);
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(found.missing[0].contains("合起來算"), "{found:?}");
+}
+
+/// 查的時候別處盯著的檔變了（可能是你改的）：停下、不交查到什麼，專案狀態就不會動。
+#[test]
+fn a_change_elsewhere_drops_the_result() {
+    let (s, mut o) = opened("elsewhere", "");
+    let other = s.dir.join("settings.json");
+    std::fs::write(&other, "{}").unwrap();
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let script = says(&format!("echo x >> '{}'", other.display()), 0, ok);
+    s.on_main("touch", &[(CHECKS, Some(script.as_bytes()))]);
+    o.watch = Some(Watch {
+        spots: vec![Spot {
+            path: other,
+            committed_ok: false,
+            settings: false,
+        }],
+        ..Watch::default()
+    });
+    let dir = o.dir.clone().unwrap();
+    write_order(&dir, &o).unwrap();
+    let ran = Command::new(BIN)
+        .arg("program")
+        .arg(&dir)
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
+        .status()
+        .unwrap();
+    assert!(ran.success() && dir.join(RESULT_FILE).exists());
+    let f: ProgramFinish = read_finish(&dir).unwrap().unwrap();
+    assert!(matches!(f.outcome, ProgramOutcome::Broken { .. }), "{f:?}");
+    assert!(f.probe.is_none() && f.changed.is_some());
+}
+
+/// 找程式的路徑指到使用者自己那份專案：查得過也不算。
+#[test]
+fn a_path_into_your_own_copy_is_refused() {
+    let (s, o) = opened("path", GOOD);
+    let dir = o.dir.clone().unwrap();
+    write_order(&dir, &o).unwrap();
+    let venv = s.user.join(".venv/bin");
+    let path = format!("{}:{}", venv.display(), std::env::var("PATH").unwrap());
+    let ran = Command::new(BIN)
+        .arg("program")
+        .arg(&dir)
+        .env("PATH", path)
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
+        .status()
+        .unwrap();
+    assert!(ran.success());
+    let found = read_finish(&dir).unwrap().unwrap().probe.unwrap().found;
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(
+        found.missing[0].contains(venv.to_str().unwrap()),
+        "{found:?}"
+    );
+}
+
+/// 起好的控制程式；測試中途失敗也一定收掉。
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Cli {
+    db: PathBuf,
+    home: PathBuf,
+}
+
+impl Cli {
+    /// 編輯器裡的 AI 下的指令：回結束碼與印的字。
+    fn run(&self, args: &[&str]) -> (i32, String) {
+        let o = self
+            .command(args)
+            .env("FOREMAN_TEST_AS", "editor")
+            .output()
+            .unwrap();
+        let text = String::from_utf8([o.stdout, o.stderr].concat()).unwrap();
+        (o.status.code().unwrap(), text)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .arg("--db")
+            .arg(&self.db)
+            .env("HOME", &self.home);
+        c.env_remove("FOREMAN_JOB").env_remove("FOREMAN_RUN");
+        c
+    }
+
+    fn until(&self, want: &str) -> String {
+        let until = Instant::now() + Duration::from_secs(90);
+        loop {
+            let (_, text) = self.run(&["project", "list", "demo"]);
+            if text.contains(want) {
+                return text;
+            }
+            assert!(Instant::now() < until, "等不到「{want}」：{text}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// 指令從頭走一遍（真的 `foreman run`）：登記就自己開查；沒過說缺什麼、開工作被退回；編輯器裡的 AI 補好、重查，就開得了；
+/// 一字不變再登記不重查。
+#[test]
+fn from_the_command_line_register_fail_fix_and_check_again() {
+    let s = site("check-cli");
+    let ok = r#"{"format":1,"total":1,"red":["甲"],"skipped":[]}"#;
+    s.on_main("script", &[(CHECKS, Some(says("", 1, ok).as_bytes()))]);
+    sh_git(&s.user, &["pull", "-q", "origin", "main"]);
+    let cli = Cli {
+        db: s.dir.join("f.db"),
+        home: s.dir.clone(),
+    };
+    let tables = s.dir.join("tables");
+    std::fs::create_dir_all(&tables).unwrap();
+    let work = tables.join("work.toml");
+    std::fs::write(&work, WORK).unwrap();
+    let user = s.user.to_str().unwrap();
+    let set = [
+        "project", "set", "demo", "--path", user, "--branch", "main", "--checks", CHECKS,
+    ];
+    let (code, text) = cli.run(&set);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("開始查跑不跑得起來：工作 1（控制程式現在沒開，開了才會查）"),
+        "{text}"
+    );
+    let new = [
+        "job",
+        "new",
+        work.to_str().unwrap(),
+        "--project",
+        "demo",
+        "--title",
+        "改一段",
+    ];
+    let (code, text) = cli.run(&new);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.starts_with("沒有照做：專案 demo 正在查"), "{text}");
+
+    let ledger = s.dir.join("ledger");
+    let mut cmd = cli.command(&[
+        "run",
+        "--web-port",
+        "0",
+        "--every",
+        "100",
+        "--ledger",
+        ledger.to_str().unwrap(),
+        "--tables",
+        tables.to_str().unwrap(),
+    ]);
+    let _daemon = Daemon(cmd.stdout(Stdio::null()).spawn().unwrap());
+    let text = cli.until("還不能開工作，缺 1 樣");
+    assert!(
+        text.contains("　✗ 測試有 1 個紅的：甲。先在主分支修好"),
+        "{text}"
+    );
+    let (code, text) = cli.run(&new);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.starts_with("沒有照做：專案 demo 查過、還不能開工作。看缺什麼："),
+        "{text}"
+    );
+
+    s.on_main("fix", &[(CHECKS, Some(GOOD.as_bytes()))]);
+    let (code, text) = cli.run(&["project", "check", "demo"]);
+    assert_eq!(code, 0, "{text}");
+    let text = cli.until("可以開工作（");
+    assert!(
+        text.contains("　共 3 個測試，過 2 個，跳過 1 個（在這裡跑不到，沒有驗過）：db 連資料庫"),
+        "{text}"
+    );
+    let (code, text) = cli.run(&new);
+    assert_eq!(code, 0, "{text}");
+    let (_, text) = cli.run(&set);
+    assert!(text.contains("登記的內容沒變，查過的結果留著"), "{text}");
+    let (code, text) = cli.run(&["project", "check", "nope"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("專案 nope 還沒登記"), "{text}");
+    assert!(Path::new(user).join(CHECKS).exists());
+}

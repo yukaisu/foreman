@@ -721,6 +721,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `ReportRefused` | 系統通知的〔看完了〕（B27 `notice_seen`）不收：沒有這則、那則有所屬工作、已經看過 | `refused`，`reason` 是 `not_now`，`raw` 寫原文 |
 | `NoRiskWhy` | 開新工作時就算得出會跳過核准計畫，卻沒寫風險的理由；子工作沒有地方寫理由，會跳過的一律開不了 | 畫面收不到：開新工作現在只有指令（`--risk-why`），子工作開不成時開它的那件停下等你、原因寫是第幾件 |
 | `MergeOnWeb` | 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（`foreman job approve`） | 畫面收不到：網頁的〔合併〕（B24）一定帶 |
+| `ProjectNotReady` | 專案登記過、還沒查過跑不跑得起來（或查過沒過），開工作不收（`foreman job new`） | 畫面收不到：網頁沒有開工作的按鈕 |
 | `Missing` | 資料檔不在：只改既有工作的指令（`job switch`、`upgrade pick` 這類）`--db` 路徑打錯時不建出空檔 | 畫面收不到：網頁是控制程式送的，資料檔一定已經在 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |
 | `Refused` | foreman 照步驟表算，這個動作現在不收 | 依裡面的拒絕原因，照「做不了」那節的表回 |

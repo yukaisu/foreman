@@ -3,7 +3,7 @@
 //!
 //! 讀 `program-order.json` → 每隔一段時間（派工單沒寫是 10 秒）整檔換掉 `beat.json`（跟工人同一種回報）→
 //! 照 `engine::program::BACKGROUND` 挑函式做 → 寫 `program-result.json`。結果已經在就不做（同一次執行被重起）。
-//! 派工單有 `watch` 的（跑檢查）前後各看一次盯著的檔，有變就算沒做完（`guard::prints`）。
+//! 派工單有 `watch` 的（跑檢查、查專案）前後各看一次盯著的檔，有變就算沒做完（`guard::prints`）。
 //! 做到一半出錯寫「沒做完」，工作停下等你；被砍掉不寫結果，控制程式判「工人不見了」換執行編號重派，
 //! 那個動作自己認得做到哪（見各動作的檔頭）。
 //!
@@ -120,7 +120,7 @@ fn broken(reason: &str) -> BackgroundDone {
 }
 
 /// 寫結果。寫不進去回 1：控制程式看到的是「不在了、沒有結果」，會重派。
-/// 盯著的檔在這裡比（唯一的出口）：有變改成沒做完，檢查回報不帶（測試改過東西，那份回報不能信）。
+/// 盯著的檔在這裡比（唯一的出口）：有變改成沒做完，檢查回報與查專案的結果都不帶（測試改過東西，那份不能信）。
 fn finish(dir: &Path, run: u64, keeper: &Keeper, done: BackgroundDone) -> u8 {
     let (done, changed) = match keeper.check() {
         Ok(()) => (done, None),
@@ -140,6 +140,7 @@ fn finish(dir: &Path, run: u64, keeper: &Keeper, done: BackgroundDone) -> u8 {
         outcome: done.outcome,
         report: done.report,
         checks: done.checks,
+        probe: done.probe,
         changed,
         compared: keeper.compared(),
     };

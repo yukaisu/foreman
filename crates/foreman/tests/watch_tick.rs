@@ -2439,6 +2439,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
             },
             report: None,
             checks: None,
+            probe: None,
             changed: None,
             compared: false,
         },
@@ -2471,10 +2472,23 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
         pick: None,
     };
     r.h.set_project(project.clone(), By::Program).unwrap();
-    let Status::WaitingYou { run: stopped, .. } = r.status(job) else {
-        panic!("應該停下等你");
+    let retry = |r: &Rig| {
+        let Status::WaitingYou { run: stopped, .. } = r.status(job) else {
+            panic!("應該停下等你");
+        };
+        send(&r.h, job, Event::Retry { run: stopped }, P).unwrap();
     };
-    send(&r.h, job, Event::Retry { run: stopped }, P).unwrap();
+    // 登記了、還沒查過跑不跑得起來：這件開工作時專案還沒登記、沒擋到，由這裡擋。拿掉 `program_order` 那道會紅。
+    retry(&r);
+    r.tick();
+    assert!(r.starts().is_empty(), "還沒查過不起程式");
+    let why = r.why(job);
+    assert!(
+        why.contains("還沒查過跑不跑得起來") && why.contains("查過之後按再試"),
+        "{why}"
+    );
+    store_common::mark_checked(&r.db, "foreman");
+    retry(&r);
     r.tick();
     let Status::Running { step: 0, run } = r.status(job) else {
         panic!("再試後應該在跑開資料夾那格：{:?}", r.status(job));

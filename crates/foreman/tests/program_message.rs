@@ -228,6 +228,7 @@ fn finishes_have_fixed_text_and_read_back() {
             outcome,
             report,
             checks,
+            probe: None,
             changed: None,
             compared: false,
         };

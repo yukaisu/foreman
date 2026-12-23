@@ -43,6 +43,17 @@ impl Ctx {
         }
     }
 
+    /// 同 `cmd`，換成 `foreman project …`。
+    pub fn project_cmd(&self, rest: &str) -> String {
+        match &self.db_flag {
+            Some(p) => format!(
+                "foreman project {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
+            None => format!("foreman project {rest}"),
+        }
+    }
+
     /// 同 `cmd`，換成 `foreman upgrade …`。
     pub fn upgrade_cmd(&self, rest: &str) -> String {
         match &self.db_flag {
@@ -204,6 +215,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::UpgradeRefused { .. }
         | StoreError::ReportRefused { .. }
         | StoreError::NoRiskWhy { .. }
+        | StoreError::ProjectNotReady { .. }
         | StoreError::MergeOnWeb { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }

@@ -11,6 +11,7 @@ mod apply;
 pub mod chat;
 pub mod denials;
 pub mod private;
+pub mod probe;
 pub mod read;
 pub mod risk;
 pub mod said;
@@ -944,6 +945,8 @@ pub struct Act {
     /// GitHub 那幾格看到的 PR：同一筆寫進 `prs`（沒有那列就新增，有就只改號碼、網址、這一版、狀態），事件被拒就不寫。
     /// 不動你按〔合併〕時看到的那一版（`approved_head`）；`carried_head` 只在 `carried` 是真時寫（寫成 `head`）。只有程式送的才有。
     pub pr: Option<PrSaid>,
+    /// 查專案那格查到的：同一筆記在專案上（`probe.rs` 的 `write`），事件被拒就不記。只有程式送的才有。
+    pub probed: Option<probe::ProbeSaid>,
     /// 人按的時候看到的是哪一份（計畫、示意圖、PR 那一版）：`apply.rs` 的 `apply_in` 在同一筆交易比，
     /// 對不上回 `Stale`。程式送的一律 `None`。
     pub check: Option<Check>,
@@ -965,6 +968,7 @@ impl Act {
             actor,
             said: None,
             pr: None,
+            probed: None,
             check: None,
             you_said: None,
             chat: None,
@@ -1560,6 +1564,11 @@ pub enum StoreError {
         because: String,
         child: Option<usize>,
     },
+    /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是整句，寫了怎麼辦。
+    ProjectNotReady {
+        project: String,
+        why: String,
+    },
     /// 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（指令都帶不了）：請到網頁按。這次確定沒寫。
     MergeOnWeb {
         job: JobId,
@@ -1678,6 +1687,7 @@ impl fmt::Display for StoreError {
                 "資料檔不在：{}；路徑打錯了嗎？第一次用先 foreman job new",
                 path.display()
             ),
+            StoreError::ProjectNotReady { why, .. } => write!(f, "{why}"),
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,
                 "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\

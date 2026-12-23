@@ -418,11 +418,15 @@ fn every_error() -> Vec<StoreError> {
             why: "這則已經看過了".to_string(),
         },
         StoreError::MergeOnWeb { job: 3, pr: 12 },
+        StoreError::ProjectNotReady {
+            project: "demo".to_string(),
+            why: "還沒查過".to_string(),
+        },
     ]
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 36];
+    let mut seen = [false; 37];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -465,6 +469,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::Missing(_) => 33,
             StoreError::ReportRefused { .. } => 34,
             StoreError::MergeOnWeb { .. } => 35,
+            StoreError::ProjectNotReady { .. } => 36,
         };
         seen[i] = true;
     }
@@ -691,6 +696,7 @@ const SAMPLES: &str = r#"
 {"err":{"missing":"/srv/f/foremna.db"}}
 {"err":{"report_refused":{"report":5,"why":"這則已經看過了"}}}
 {"err":{"merge_on_web":{"job":3,"pr":12}}}
+{"err":{"project_not_ready":{"project":"demo","why":"還沒查過"}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
 {"err":{"refused":{"stale_run":{"current":3,"got":2}}}}

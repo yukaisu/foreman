@@ -337,6 +337,19 @@ pub fn bring_in_and_start(h: &Handle, job: JobId) -> Applied {
     move_to(h, job, Move::Start, Actor::Program).unwrap()
 }
 
+/// 把登記的專案直接記成「查過、可以開工作」：不是在測查專案的測試登記完叫這支，不用真的跑一次。
+pub fn mark_checked(db: &std::path::Path, project: &str) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let sql = "UPDATE projects SET check_state = 'passed', check_found = '{}', check_at = 1 WHERE name = ?1";
+    assert_eq!(
+        conn.execute(sql, [project]).unwrap(),
+        1,
+        "專案 {project} 沒登記"
+    );
+}
+
 /// 整個資料檔每張表每一列，轉成文字（比「什麼都沒寫」用）。
 pub fn dump(db: &std::path::Path) -> String {
     let conn = Connection::open(db).unwrap();

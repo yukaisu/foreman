@@ -36,14 +36,14 @@ use super::{
     LedgerAct, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening,
     PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct,
     StoreError, SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite, UPGRADE_TABLE, UndoAct,
-    UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::snapshot::{self, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
-use foreman_core::table::{self, Value};
+use foreman_core::table::{self, Table, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -1735,6 +1735,15 @@ pub(super) fn insert_job_in(
     let hold = start::gate(&waits, new.not_before, now) != Gate::Go;
     let why = new.brief.risk_why.as_ref();
     let prepared = prepare_job(now, &new.snapshot, &new.given, why, new.opening, hold)?;
+    // 登記過卻沒查過跑不跑得起來的專案，不開會碰程式碼的工作。拿掉 tests/project_check.rs 會紅。
+    if let Some(check) = probe::read(tx, &new.project)?
+        && let Some(why) = probe::not_ready(&new.project, &check, &prepared.table)
+    {
+        return Err(StoreError::ProjectNotReady {
+            project: new.project.clone(),
+            why,
+        });
+    }
     let fields = JobFields {
         project: &new.project,
         title: &new.title,
@@ -1758,8 +1767,8 @@ pub(super) fn insert_job_in(
 
 /// 算好、還沒寫的一件新工作：狀態、去處、歷史、要做的事。
 struct Prepared {
-    /// 凍結內容讀回的表名：開工作要對登記的版本（`check_published`）。
-    table_name: String,
+    /// 凍結內容讀回的表：開工作要拿表名對登記的版本（`check_published`），拿格子看要不要先查專案（`probe::not_ready`）。
+    table: Table,
     state: String,
     waiting_since: Option<Millis>,
     place: Place,
@@ -1825,7 +1834,7 @@ fn prepare_job(
     let waiting_since = matches!(job.status, Status::WaitingYou { .. }).then_some(now);
     let state = serde_json::to_string(&job).map_err(apply::json_error)?;
     Ok(Prepared {
-        table_name: frozen.table.name.clone(),
+        table: frozen.table,
         state,
         waiting_since,
         place,
@@ -1867,7 +1876,7 @@ fn write_job(
 ) -> Result<JobId, StoreError> {
     check_published(
         tx,
-        &p.table_name,
+        &p.table.name,
         &f.snapshot.fingerprint,
         f.parent.is_some(),
     )?;

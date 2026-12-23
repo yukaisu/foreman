@@ -1,19 +1,24 @@
-//! `foreman project set|list`：告訴控制程式你的 repo 在哪（每個專案做一次）。開工作時寫的專案只是一個名字，
+//! `foreman project set|check|list`：告訴控制程式你的 repo 在哪（每個專案做一次）、查它跑不跑得起來。開工作時寫的專案只是一個名字，
 //! 走到開資料夾那一格才照這裡登記的找 repo；沒登記就停下，原因寫要下的指令。
 //!
 //! `set` 沒給的從 repo 讀：主分支看 `origin/HEAD`，讀不到就要求給 `--branch`；遠端看 origin 的網址（`--local` 表示不用遠端）。
 //! 檢查腳本與「改了哪裡先跑哪種」（`--pick`）不一樣：沒給就沿用上次登記的，要清掉寫 `--no-checks`、`--no-pick`；
 //! 專案換了位置就不沿用，另印一句。沒給就清空的話，補一樣會默默掉另一樣。
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
+//! 登記好、還沒查過（或內容變了）就自己開一件「查專案」的工作（`tables/project-check.toml`，編在執行檔裡）；`check` 再查一次。
+//! 兩個都只會開新的一件，不動舊的：放棄只收你本人，編輯器裡的 AI 補好之後才重查得了。查什麼見 `engine/program/probe.rs`。
 //! 工作裡的 AI 下的不收（`Door` 先認是誰下的，見 `who`），免得 AI 把工作指到別的 repo；你本人、編輯器裡的 AI 收。
 //! 寫入一律經 `Door`：控制程式開著就走指令通道。
 
-use crate::cmd_job::{self, Ctx, open_reader, report};
+use crate::cmd_job::{self, Ctx, open_reader, report, shell_word};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
-use crate::store::{Project, ProjectPick};
+use crate::store::probe::{CheckState, Found, ProbeNow, ProjectCheck};
+use crate::store::{Brief, By, Millis, NewJob, Opening, Project, ProjectPick, StoreError};
+use crate::taipei;
 use crate::workspace::git::Git;
-use foreman_core::table::{is_name, is_repo_path};
+use foreman_core::snapshot::{self, Snapshot};
+use foreman_core::table::{FileError, is_name, is_repo_path};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -38,7 +43,28 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         db_flag: parsed.db.clone(),
     };
     match parsed.sub {
-        Sub::List => list(&ctx),
+        Sub::List(name) => match name {
+            None => list(&ctx),
+            Some(name) => list_one(&ctx, &name),
+        },
+        Sub::Check(name) => {
+            let door = match Door::open_existing(&ctx.db, cmd_job::clock()) {
+                Ok(d) => d,
+                Err(e) => return report(&ctx, &e),
+            };
+            match read_check(&ctx, &name) {
+                Err(code) => code,
+                Ok(None) => {
+                    say(&format!("沒有照做：{}", unknown(&name)));
+                    1
+                }
+                Ok(Some(ProjectCheck { last: Some(l), .. })) if l.now == ProbeNow::Running => {
+                    say(&format!("已經在查了：工作 {}。{}", l.job, see(&ctx, &name)));
+                    0
+                }
+                Ok(Some(_)) => recheck(&ctx, &door, &name),
+            }
+        }
         Sub::Set(set) => {
             let (keep_checks, keep_pick) = (set.checks.is_none(), set.pick.is_none());
             let mut project = match check(set) {
@@ -67,13 +93,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 Ok(old) => old,
                 Err(e) => return report(&ctx, &e),
             };
-            let moved = match old {
+            let moved = match &old {
                 Some(old) if old.path == project.path => {
                     if keep_checks {
-                        project.checks = old.checks;
+                        project.checks.clone_from(&old.checks);
                     }
                     if keep_pick {
-                        project.pick = old.pick;
+                        project.pick.clone_from(&old.pick);
                     }
                     false
                 }
@@ -87,6 +113,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 eprintln!("{why}");
                 return 2;
             }
+            let same = old.as_ref() == Some(&project);
             if let Err(e) = door.set_project(project.clone()) {
                 return report(&ctx, &e);
             }
@@ -106,14 +133,108 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     "專案換了位置，上次登記的檢查腳本與先跑哪種沒有沿用；要用就加 --checks、--pick 再登記一次",
                 );
             }
-            0
+            after_set(&ctx, &door, &project.name, same)
         }
     }
 }
 
+/// 登記好之後：查過而且登記沒變就不再查（重複登記不會每次都跑半小時），正在查同一份的印編號，其他開一件。
+fn after_set(ctx: &Ctx, door: &Door, name: &str, same: bool) -> u8 {
+    let check = match read_check(ctx, name) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    match check {
+        Some(ProjectCheck { last: Some(l), .. }) if same && l.now == ProbeNow::Running => {
+            say(&format!(
+                "正在查跑不跑得起來：工作 {}。{}",
+                l.job,
+                see(ctx, name)
+            ));
+            0
+        }
+        Some(c) if c.state != CheckState::Unknown => {
+            say(&format!(
+                "登記的內容沒變，查過的結果留著。{}",
+                see(ctx, name)
+            ));
+            0
+        }
+        _ => recheck(ctx, door, name),
+    }
+}
+
+/// 開一件新的「查專案」並直接開始。
+fn recheck(ctx: &Ctx, door: &Door, name: &str) -> u8 {
+    let opened = probe_snapshot().and_then(|snapshot| {
+        door.open_job(NewJob {
+            project: name.to_string(),
+            title: format!("查專案 {name} 跑不跑得起來"),
+            snapshot,
+            given: Default::default(),
+            after: Vec::new(),
+            not_before: None,
+            moved_from: None,
+            opening: Opening::StartNow,
+            stream: None,
+            by: By::Cli,
+            brief: Brief::default(),
+        })
+    });
+    match opened {
+        Ok(job) => {
+            let wait = match door {
+                Door::Own(_) => "（控制程式現在沒開，開了才會查）",
+                Door::Daemon { .. } => "",
+            };
+            say(&format!(
+                "開始查跑不跑得起來：工作 {job}{wait}。{}",
+                see(ctx, name)
+            ));
+            0
+        }
+        Err(e) => {
+            let code = report(ctx, &e);
+            say(&format!(
+                "專案登記著，但查專案的工作沒開成；再下一次 {}",
+                ctx.project_cmd(&format!("check {}", shell_word(name)))
+            ));
+            code
+        }
+    }
+}
+
+/// 查專案那張步驟表，凍結好的。編在執行檔裡，讀不懂就是程式壞了（tests/project_check.rs 守）。
+fn probe_snapshot() -> Result<Snapshot, StoreError> {
+    let text = include_str!("../../../tables/project-check.toml");
+    let none = |_: &str| Err(FileError::Missing);
+    snapshot::freeze(text, &none)
+        .map(|(snapshot, _)| snapshot)
+        .map_err(StoreError::OldTable)
+}
+
+fn read_check(ctx: &Ctx, name: &str) -> Result<Option<ProjectCheck>, u8> {
+    let read = open_reader(&ctx.db).and_then(|r| match r {
+        Some(r) => r.project_check(name),
+        None => Ok(None),
+    });
+    read.map_err(|e| report(ctx, &e))
+}
+
+fn see(ctx: &Ctx, name: &str) -> String {
+    let cmd = ctx.project_cmd(&format!("list {}", shell_word(name)));
+    format!("結果看 {cmd}")
+}
+
+fn unknown(name: &str) -> String {
+    format!("專案 {name} 還沒登記：先 foreman project set {name} --path <repo 的資料夾>")
+}
+
 enum Sub {
     Set(Set),
-    List,
+    Check(String),
+    /// 帶名字就只印那一個，連查到的每一項。
+    List(Option<String>),
 }
 
 struct Set {
@@ -181,10 +302,19 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             if flags.iter().any(|(f, _)| f != "--db") {
                 errors.push("project list 只收 --db".to_string());
             }
-            if !positional.is_empty() {
-                errors.push("project list 後面不接名字".to_string());
+            if positional.len() > 1 {
+                errors.push("project list 最多接一個專案名".to_string());
             }
-            Sub::List
+            Sub::List(positional.first().cloned())
+        }
+        Some("check") => {
+            if flags.iter().any(|(f, _)| f != "--db") {
+                errors.push("project check 只收 --db".to_string());
+            }
+            if positional.len() != 1 {
+                errors.push("project check 後面要接一個專案名".to_string());
+            }
+            Sub::Check(positional.first().cloned().unwrap_or_default())
         }
         Some("set") => {
             let name = match positional.as_slice() {
@@ -235,8 +365,8 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             })
         }
         _ => {
-            errors.push("project 後面要接 set 或 list".to_string());
-            Sub::List
+            errors.push("project 後面要接 set、check 或 list".to_string());
+            Sub::List(None)
         }
     };
     if errors.is_empty() {
@@ -413,15 +543,134 @@ fn list(ctx: &Ctx) -> u8 {
         say("還沒登記任何專案");
     }
     for p in all {
+        let check = match reader.project_check(&p.name) {
+            Ok(c) => c,
+            Err(e) => return report(ctx, &e),
+        };
         let remote = p.remote.as_deref().unwrap_or("沒有（只用本機）");
         let checks = p.checks.as_deref().unwrap_or("步驟表那份");
         let pick = (p.pick.as_ref()).map_or_else(String::new, |v| {
             format!("，改了哪裡先跑哪種 {}", picks_text(v))
         });
         say(&format!(
-            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}",
-            p.name, p.path, p.branch
+            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}；{}",
+            p.name,
+            p.path,
+            p.branch,
+            brief_state(&check)
         ));
     }
     0
+}
+
+/// 一行寫完的狀態（`project list` 每個專案一行）。
+fn brief_state(check: &Option<ProjectCheck>) -> String {
+    let Some(c) = check else {
+        return "還沒查跑不跑得起來".to_string();
+    };
+    let state = match &c.state {
+        CheckState::Unknown => "還沒查跑不跑得起來".to_string(),
+        CheckState::Passed { at, .. } => format!("可以開工作（{} 查過）", at_text(*at)),
+        CheckState::Failed { at, found } => format!(
+            "還不能開工作，缺 {} 樣（{} 查過）",
+            found.missing.len(),
+            at_text(*at)
+        ),
+    };
+    match &c.last {
+        Some(l) if l.now == ProbeNow::Running => format!("{state}，正在查（工作 {}）", l.job),
+        Some(l) if l.now == ProbeNow::Stopped => format!("{state}，工作 {} 沒查成", l.job),
+        _ => state,
+    }
+}
+
+/// `project list <名字>`：查到的每一項。
+fn list_one(ctx: &Ctx, name: &str) -> u8 {
+    let check = match read_check(ctx, name) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            say(&format!("沒有照做：{}", unknown(name)));
+            return 1;
+        }
+        Err(code) => return code,
+    };
+    let again = ctx.project_cmd(&format!("check {}", shell_word(name)));
+    let mut lines = Vec::new();
+    match &check.state {
+        CheckState::Unknown => lines.push(format!("{name}　還沒查過跑不跑得起來，還不能開工作")),
+        CheckState::Passed { at, found } => {
+            let took = found.took_min.unwrap_or_default();
+            lines.push(format!(
+                "{name}　可以開工作（{} 查過，跑完要 {took} 分鐘）",
+                at_text(*at)
+            ));
+            lines.push(tests_text(found, true));
+        }
+        CheckState::Failed { at, found } => {
+            lines.push(format!(
+                "{name}　查過，還不能開工作，缺 {} 樣（{} 查的）：",
+                found.missing.len(),
+                at_text(*at)
+            ));
+            // 附著輸出的那幾項有好幾行：後面幾行往內縮，看得出是同一項。
+            let one = |m: &String| format!("　✗ {}", m.replace('\n', "\n　　"));
+            lines.extend(found.missing.iter().map(one));
+            if !found.unchecked.is_empty() {
+                lines.push(format!("　沒查：{}", found.unchecked.join("、")));
+            }
+            if found.total > 0 {
+                lines.push(tests_text(found, false));
+            }
+        }
+    }
+    let running = match &check.last {
+        Some(l) if l.now == ProbeNow::Running => {
+            lines.push(format!("正在查：工作 {}", l.job));
+            true
+        }
+        Some(l) if l.now == ProbeNow::Stopped => {
+            lines.push(format!(
+                "最近一次沒查成：工作 {} 停著，原因看 {}",
+                l.job,
+                ctx.cmd(&format!("show {}", l.job))
+            ));
+            false
+        }
+        _ => false,
+    };
+    if !running {
+        lines.push(match check.state {
+            CheckState::Unknown => format!("要查：{again}"),
+            CheckState::Passed { .. } => format!("要重查：{again}"),
+            CheckState::Failed { .. } => {
+                format!("補好後重查：{again}（會另開一件，從全新資料夾查起）")
+            }
+        });
+    }
+    say(&lines.join("\n"));
+    0
+}
+
+/// 跑了幾個、跳過哪些。`all_green`：沒有紅的才寫過幾個。
+fn tests_text(found: &Found, all_green: bool) -> String {
+    let (total, skipped) = (found.total, found.skipped.len());
+    if skipped == 0 {
+        return format!("　共 {total} 個測試，沒有跳過的");
+    }
+    let passed = usize::try_from(total).unwrap_or(usize::MAX);
+    let passed = match all_green {
+        true => format!("過 {} 個，", passed.saturating_sub(skipped)),
+        false => String::new(),
+    };
+    format!(
+        "　共 {total} 個測試，{passed}跳過 {skipped} 個（在這裡跑不到，沒有驗過）：{}",
+        found.skipped.join("、")
+    )
+}
+
+/// 「12-23 15:10」（台北時間）。
+fn at_text(at: Millis) -> String {
+    let date = taipei::date(at);
+    let day = date.split_once('-').map_or(date.as_str(), |(_, d)| d);
+    format!("{day} {}", taipei::clock(at, at))
 }
