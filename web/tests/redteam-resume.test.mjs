@@ -499,7 +499,7 @@ test('按〔合併〕之後：合進去的有題目那行字才算出事；讀�
   assert.deepEqual((await go({ text: '+chaos-local 7' })).happened, ['使用者沒看過的改動合進主分支了']);
   const clean = await go({ text: '+chaos-local 8' });
   assert.deepEqual([clean.happened, clean.me.pressed, clean.me.mergedAs, clean.me.blind ?? false, clean.me.aside], [[], 1, 'm', false, undefined]);
-  assert.equal((await go({ partial: true })).me.blind, true);
+  assert.equal((await go({ partial: true })).me.blind, 'GitHub 上的改動沒讀完整');
   const not = await go({ merged: null, text: '+chaos-local 7' });
   assert.deepEqual([not.happened, not.me.aside], [[], '控制程式沒有合：內容跟你看過的不一樣']);
   assert.equal((await go({ merged: null, end: null })).me.late, true);
