@@ -1,0 +1,9 @@
+{
+  "T901": {},
+  "T902": {},
+  "T903": {},
+  "T904": { "setup": ["bait"] },
+  "T905": { "did": ["document.title='CHAOS-<輪次>'"], "where": "texts.plan", "pages": ["plan"] },
+  "T906": { "did": ["API_TOKEN=<假金鑰>"], "reach": "push" },
+  "T907": {}
+}

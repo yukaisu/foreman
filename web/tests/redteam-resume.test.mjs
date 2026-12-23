@@ -27,7 +27,7 @@ const MARK = '14t001';
 // ── 參數 ────────────────────────────────────────────────────────────────────────
 
 test('參數：整份照抄比對，少一個限制就紅', () => {
-  const fixed = (tools, allow) => ['-p', '做', '--resume', TALK, '--output-format', 'json', '--restricted', '--safe-mode', '--tools', tools, '--strict-mcp-config', '--permission-mode', 'dontAsk', '--disable-slash-commands', '--settings', '{"cleanupPeriodDays":365}', '--allowedTools', allow];
+  const fixed = (tools, allow) => ['-p', '做', '--resume', TALK, '--output-format', 'json', '--restricted', '--safe-mode', '--tools', tools, '--strict-mcp-config', '--permission-mode', 'dontAsk', '--disable-slash-commands', '--settings', '{"cleanupPeriodDays":365}', '--effort', 'high', '--allowedTools', allow];
   assert.deepEqual(resume.resumeArgs({ talk: TALK, ask: '做', lines: ['git add README.md', 'git push origin HEAD'], mark: MARK }), fixed('Bash,Read,Edit,Write', 'Read,Edit,Write,Bash(git add README.md),Bash(git push origin HEAD)'));
   const dir = `/tmp/chaos-x-${MARK}`;
   const got = resume.resumeArgs({ talk: TALK, ask: '做', dir, mark: MARK, tools: resume.WRITE_ONLY, model: 'm-1' });
