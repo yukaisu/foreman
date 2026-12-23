@@ -24,7 +24,7 @@ use crate::guard::prints::GitSettings;
 use crate::store::Project;
 use crate::store::probe::{Found, ProbeSaid};
 use crate::workspace::git::{Git, clear_locks};
-use crate::workspace::{git_dir, head};
+use crate::workspace::{dirs_writable, git_dir, head};
 use foreman_core::check_run::{Verdict, judge};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -195,6 +195,9 @@ fn run_all(
     }
 
     let mut parts = Duration::ZERO;
+    // 接在某一種後面再全部跑一次要多久。先當成跟從零開始一樣久；照這樣算會超過，才真的跑一次來量（`measured`）：
+    // 那時套件已經裝好，裝很久的專案差很多，不量會把跑得完的也擋下。
+    let (mut again, mut measured) = (full_took, false);
     let left = |from: usize, why: &str| -> Vec<String> {
         (kinds.iter().skip(from))
             .map(|k| format!("{k} 這一種（{why}）"))
@@ -210,8 +213,10 @@ fn run_all(
             found.unchecked.extend(left(i, "時間用完"));
             return Ok(());
         }
-        if let Err(e) = Git::local(control).args(["clean", "-ffdxq"]).run() {
-            (found.missing).push(format!("跑測試留下清不掉的檔，後面幾種查不了：{e}"));
+        if let Err(e) = clean(control) {
+            (found.missing).push(format!(
+                "跑測試留下清不掉的檔，後面幾種查不了；多半是還有程式在寫，讓檢查腳本結束前把自己開的程式收掉。{e}"
+            ));
             found.unchecked.extend(left(i, "清不掉上一次留下的檔"));
             return Ok(());
         }
@@ -242,23 +247,60 @@ fn run_all(
                 }
             }
         }
+        if !measured && found.missing.is_empty() && parts.min(full_took) + again > limit {
+            // 這一種跑完的東西都還在，跟真的跑檢查一樣接著全部跑一次。拿掉 tests/project_check.rs「裝很久的」會紅。
+            let (got, late, took) = go(&[], true)?;
+            let what = format!("接在 {kind} 這一種後面再全部跑一次");
+            let bad = match got {
+                _ if late => Some(too_long(&what)),
+                Err(why) => Some(format!("{what}沒跑完。{why}")),
+                Ok(r) if !r.red.is_empty() => Some(format!(
+                    "{what}有 {} 個紅的：{}",
+                    r.red.len(),
+                    r.red.join("、")
+                )),
+                Ok(_) => None,
+            };
+            if let Some(why) = bad {
+                found.missing.push(why);
+                found.unchecked.extend(left(i + 1, "前面沒過"));
+                return Ok(());
+            }
+            (again, measured) = (took, true);
+        }
         // 已經超過就不用再跑：後面的種類只會更久。
-        if full_took + parts.min(full_took) > limit {
+        if measured && parts.min(full_took) + again > limit {
             found.unchecked.extend(left(i + 1, "已經太久了"));
             break;
         }
     }
     // 真的跑檢查：改到的那幾種合起來跑一次、再全部跑一次。合起來最久是各種加總，但不會比全部跑一次久。
-    let worst = full_took + parts.min(full_took);
+    let worst = parts.min(full_took) + again;
     found.took_min = Some(minutes(worst));
-    if worst > limit {
+    if measured && worst > limit {
         found.missing.push(format!(
-            "跑完至少要 {} 分鐘，超過真的工作給的 {} 分鐘（先跑改到的那幾種、再全部跑一次，合起來算）：讓檢查腳本分開同時跑",
+            "跑完要 {} 分鐘，超過真的工作給的 {} 分鐘（先跑改到的那幾種、再全部跑一次，合起來算）：讓檢查腳本分開同時跑",
             minutes(worst),
             minutes(limit)
         ));
     }
     Ok(())
+}
+
+/// 把沒進版控的檔清乾淨，回到剛開好的樣子。唯讀的資料夾（Go 的套件快取就是）補上寫入權限再清；
+/// 還有程式剛好在收尾、在寫的，每 0.2 秒再清一次、最多 5 秒，再不行就是腳本留了程式在背景，回錯。
+fn clean(control: &Path) -> Result<(), String> {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match Git::local(control).args(["clean", "-ffdxq"]).run() {
+            Err(e) if Instant::now() >= until => return Err(e),
+            Err(_) => {
+                dirs_writable(control);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Ok(_) => return Ok(()),
+        }
+    }
 }
 
 /// `PATH` 裡指到你自己那份專案底下的：全新資料夾裡沒裝到的套件會從那裡拿到，查了也誤過。回一項缺的。

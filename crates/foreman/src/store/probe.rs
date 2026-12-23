@@ -176,7 +176,7 @@ pub fn not_ready(name: &str, check: &ProjectCheck, table: &Table) -> Option<Stri
 pub fn next_steps(name: &str, cmd: impl Fn(&str) -> String) -> String {
     let name = shell_word(name);
     format!(
-        "看缺什麼：{}；要查（補好後重查）：{}",
+        "看查得怎樣、缺什麼：{}；還沒查過、或補好了要重查：{}",
         cmd(&format!("list {name}")),
         cmd(&format!("check {name}"))
     )

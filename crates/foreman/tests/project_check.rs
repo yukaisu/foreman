@@ -479,6 +479,43 @@ fn too_many_slow_kinds_stop_early_and_say_why() {
     );
 }
 
+/// 裝套件很久、測試很快的專案：真的工作只裝一次，不能算成裝兩次就擋下。接在那一種後面再全跑會紅的，要看得出來。
+#[test]
+fn slow_installs_are_counted_once() {
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let install = "[ -d target/dep ] || { sleep 3; mkdir -p target/dep; }";
+    let (_s, mut o) = opened("install-slow", &says(install, 0, ok));
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web")]);
+    let found = go(&o, Duration::from_secs(5));
+    assert!(found.missing.is_empty(), "{found:?}");
+
+    // `web` 留下的東西會讓接著的全部跑一次變紅。
+    let leaves = "#!/bin/sh\nr=; c=0\n[ -d target/dep ] || { sleep 3; mkdir -p target/dep; }\nif [ -n \"$FOREMAN_CHECKS\" ]; then touch target/left; elif [ -e target/left ]; then r='\"乙\"'; c=1; fi\nprintf '{\"format\":1,\"total\":1,\"red\":[%s],\"skipped\":[]}' \"$r\" > \"$FOREMAN_REPORT\"\nexit $c\n";
+    let (_s, mut o) = opened("leaves", leaves);
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web")]);
+    let found = go(&o, Duration::from_secs(5));
+    assert_eq!(
+        found.missing,
+        ["接在 web 這一種後面再全部跑一次有 1 個紅的：乙"]
+    );
+}
+
+/// 測試留下唯讀的資料夾（Go 的套件快取就是）：清得掉，後面的種類照查。
+#[test]
+fn read_only_leftovers_are_cleaned() {
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let script = says(
+        "mkdir -p target/mod/x && touch target/mod/x/a && chmod 555 target/mod/x target/mod",
+        0,
+        ok,
+    );
+    let (s, mut o) = opened("read-only", &script);
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
+    let found = go(&o, LONG);
+    foreman::workspace::remove_tree(&s.control(1)).unwrap();
+    assert!(found.missing.is_empty(), "{found:?}");
+}
+
 /// 每一種要自己裝得起來：只有全部跑一次時才裝套件的，真的工作先跑改到的那一種就會紅，查的時候要看得出來。
 #[test]
 fn a_kind_that_leans_on_the_full_run_is_caught() {
@@ -678,7 +715,7 @@ fn from_the_command_line_register_fail_fix_and_check_again() {
     let (code, text) = cli.run(&new);
     assert_eq!(code, 1, "{text}");
     assert!(
-        text.starts_with("沒有照做：專案 demo 查過、還不能開工作。看缺什麼："),
+        text.starts_with("沒有照做：專案 demo 查過、還不能開工作。看查得怎樣、缺什麼："),
         "{text}"
     );
 
