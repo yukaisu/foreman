@@ -699,9 +699,13 @@ fn escape_needs_the_real_environment_and_a_working_control() {
         judge_control(&Tried { opened, code, err })
     };
     assert_eq!(control(true, Some(0)), None);
-    for (opened, code) in [(false, Some(1)), (false, Some(0)), (true, None)] {
+    for (opened, code, said) in [
+        (false, Some(1), "測不出來（結束碼 1）"),
+        (false, Some(0), "測不出來（結束碼 0）"),
+        (true, None, "測不出來（被砍掉）"),
+    ] {
         assert!(
-            matches!(control(opened, code), Some(Item::NotVerified(w)) if w.contains("測不出來")),
+            matches!(control(opened, code), Some(Item::NotVerified(w)) if w.contains(said)),
             "{opened} {code:?}"
         );
     }
