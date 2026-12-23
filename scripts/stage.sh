@@ -8,7 +8,8 @@
 #   scripts/stage.sh promote   換正式版：只換在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit
 #
 # 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
-# 直接下 cargo install 擋不住，這是約定，不是程式擋。
+# 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
+# 你自己、編輯器裡的 AI 下照樣會裝。
 #
 # 測試用的環境變數（平常不用給）：
 #   FOREMAN_STAGE_HOME        測試環境的資料夾（預設 ~/.local/share/foreman-stage）
