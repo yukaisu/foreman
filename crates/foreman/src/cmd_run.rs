@@ -413,9 +413,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Ok(r) => r,
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
-    let runs = runs_dir(&db);
-    let work = work_dir(&db);
-    let outputs = match outputs_dir(&db, opts.outputs.as_deref()) {
+    // 資料夾一律用完整路徑：程式格子會先換到別的資料夾再起腳本，相對路徑在那裡指不到。資料檔與指令通道照給的寫法開
+    // （接口的路徑最長 107 個位元組，換成完整的可能就開不了）。拿掉 tests/cli_run.rs 相對路徑跑檢查那支會紅。
+    let full = std::path::absolute(&db).unwrap_or_else(|_| db.clone());
+    let runs = runs_dir(&full);
+    let work = work_dir(&full);
+    let outputs = match outputs_dir(&full, opts.outputs.as_deref()) {
         Ok(o) => o,
         Err(why) => {
             eprintln!("{why}");
@@ -471,7 +474,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         backups: opts.backups.as_deref(),
         github: match opts.github {
             Github::Fake => GithubMode::Fake {
-                state: github_state(&db),
+                state: github_state(&full),
             },
             Github::Gh => GithubMode::Gh,
         },

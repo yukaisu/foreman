@@ -836,7 +836,19 @@ pub fn plain(s: &str) -> String {
         c.is_control()
             || matches!(c, '\u{61c}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
     };
-    let clean: String = s.chars().map(|c| if hidden(c) { ' ' } else { c }).collect();
+    let chars: Vec<char> = s.chars().collect();
+    let picture = |c: Option<&char>| {
+        c.is_some_and(
+            |c| matches!(c, '\u{fe0f}' | '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}'),
+        )
+    };
+    // 兩個圖案中間的 U+200D 是把它們接成一個表情（一家人、職業）用的，留著。
+    let joins = |i: usize| {
+        chars[i] == '\u{200d}' && picture(chars[..i].last()) && picture(chars.get(i + 1))
+    };
+    let clean: String = (chars.iter().enumerate())
+        .map(|(i, c)| if hidden(*c) && !joins(i) { ' ' } else { *c })
+        .collect();
     clean.trim().to_string()
 }
 

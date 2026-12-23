@@ -1545,14 +1545,17 @@ fn row_39_result_unreadable_in_the_restart_round_is_checked_next_round() {
             started: was.started + 1,
         },
     );
-    // 結果檔的位置是個資料夾：讀得到「有東西」但讀不出來（讀不到的錯）。
-    let result = r.dir(job, 1).join(RESULT_FILE);
-    std::fs::create_dir_all(&result).unwrap();
+    // 執行資料夾的位置暫時是一個檔：結果讀不到（跟「結果檔不是一般的檔」不同，之後可能會好）。
+    let dir = r.dir(job, 1);
+    let aside = dir.with_file_name("aside");
+    std::fs::rename(&dir, &aside).unwrap();
+    std::fs::write(&dir, "").unwrap();
     r.restart();
     r.tick();
     assert!(r.has_error("結果讀不到"), "{:?}", r.w().errors);
     assert_eq!(r.w().mismatched, 0, "結果讀不到的那一筆沒走到核對");
-    std::fs::remove_dir(&result).unwrap();
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::rename(&aside, &dir).unwrap();
     r.tick();
     assert_eq!(r.w().mismatched, 1, "下一輪沒有再核對那一筆");
     assert_eq!(r.stops_of(job, 1), 1);
@@ -3518,7 +3521,7 @@ fn a_pipe_in_place_of_the_ask_log_does_not_hang_the_round() {
     });
     r.tick();
     assert!(
-        r.has_error("變短了") && r.has_error("不是一般的檔"),
+        r.has_error("asks.jsonl") && r.has_error("不是一般的檔"),
         "{:?}",
         r.w()
     );
@@ -3529,4 +3532,223 @@ fn a_pipe_in_place_of_the_ask_log_does_not_hang_the_round() {
     assert!(!rescue.join().unwrap(), "巡查卡在讀管道檔");
     assert_eq!(r.status(job), Status::Done);
     assert_eq!(denied(&r, job).len(), 1, "先前記下的還在");
+}
+
+/// 巡查讀的每一種執行資料夾裡的檔，被換成管道、無底的檔、資料夾、連結或撐到幾 GB：那一輪都不能卡住。
+/// 換掉結果的那件停下等人；換掉回報這類的不影響收結果。同時在跑的另一件照樣收得到結果。
+#[test]
+fn swapped_run_files_never_hang_the_round() {
+    for (n, name) in [
+        RESULT_FILE,
+        "program-result.json",
+        BEAT_FILE,
+        "heard.json",
+        "ai-said.jsonl",
+        ASKS_FILE,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for kind in ["pipe", "endless", "huge", "folder", "socket"] {
+            let mut r = rig(&format!("swap-{n}-{kind}"));
+            let (job, other) = (r.open(AI1), r.open(AI1));
+            r.tick();
+            let file = r.dir(job, 1).join(name);
+            let mut _keep = None;
+            match kind {
+                "pipe" => assert!(
+                    std::process::Command::new("mkfifo")
+                        .arg(&file)
+                        .status()
+                        .unwrap()
+                        .success()
+                ),
+                "endless" => std::os::unix::fs::symlink("/dev/zero", &file).unwrap(),
+                "huge" => std::fs::File::create(&file)
+                    .unwrap()
+                    .set_len(3 << 30)
+                    .unwrap(),
+                "folder" => std::fs::create_dir(&file).unwrap(),
+                _ => {
+                    // 連接口的路徑有長度上限，先在資料夾裡用短名字建再搬過去。
+                    let at = file.with_file_name("s");
+                    _keep = Some(std::os::unix::net::UnixListener::bind(&at).unwrap());
+                    std::fs::rename(&at, &file).unwrap();
+                }
+            }
+            r.finish(other, 1, passed());
+            r.die(other, 1);
+            let at = std::time::Instant::now();
+            let stuck = with_rescue(&file, || {
+                r.tick();
+            });
+            assert!(!stuck, "{name} 換成 {kind}：巡查卡住");
+            println!(
+                "{name} {kind} {:?} {:?} {:?}",
+                at.elapsed(),
+                r.status(job),
+                r.w().errors
+            );
+            assert_eq!(r.status(other), Status::Done, "{name} {kind}");
+            // 回報這裡不查：太大、內容讀不懂的照舊當這一輪沒回報、不印，不是一般的檔會印一行。其他三種都要說出是哪個檔。
+            if n > 2 {
+                assert!(
+                    r.has_error(["", "", "", "讀到紀錄", "ai-said.jsonl", ASKS_FILE][n]),
+                    "{name} {kind}：{:?}",
+                    r.w()
+                );
+            }
+            if n < 2 {
+                assert!(
+                    r.why(job).contains("結果讀不懂"),
+                    "{name} {kind}：{}",
+                    r.why(job)
+                );
+                assert_eq!(
+                    r.why(job).contains("超過"),
+                    kind == "huge",
+                    "{}",
+                    r.why(job)
+                );
+            } else {
+                r.finish(job, 1, passed());
+                r.die(job, 1);
+                r.tick();
+                assert_eq!(r.status(job), Status::Done, "{name} {kind}");
+            }
+        }
+    }
+}
+
+/// 跑 `f`；5 秒還沒回來就從另一頭打開那個管道放行，回「卡住過」。
+fn with_rescue(pipe: &Path, f: impl FnOnce()) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let pipe = pipe.to_path_buf();
+    let t = std::thread::spawn(move || {
+        let stuck = rx.recv_timeout(std::time::Duration::from_secs(5)).is_err();
+        if stuck {
+            let _ = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&pipe);
+        }
+        stuck
+    });
+    f();
+    let _ = tx.send(());
+    t.join().unwrap()
+}
+
+/// 控制程式在 AI 跑著時寫插話：暫存檔的位置先被放了管道或連結，照樣寫得進去、也不寫到別的檔。
+#[test]
+fn a_trap_at_the_temp_file_does_not_stop_a_say() {
+    use foreman::worker::message::{ChatLine, write_say};
+    let dir = temp_dir("say-trap");
+    std::fs::create_dir_all(dir.join(SAY_DIR)).unwrap();
+    std::fs::write(dir.join("mine.txt"), "keep").unwrap();
+    for (id, link) in [(1, false), (2, true)] {
+        let tmp = dir.join(SAY_DIR).join(format!(".{id}.json.tmp"));
+        if link {
+            std::os::unix::fs::symlink(dir.join("mine.txt"), &tmp).unwrap();
+        } else {
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&tmp)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let line: ChatLine = serde_json::from_value(
+            serde_json::json!({"id": id, "body": "x", "text": "x", "at": 1}),
+        )
+        .unwrap();
+        let mut ok = false;
+        let stuck = with_rescue(&tmp, || ok = write_say(&dir, &line).unwrap());
+        assert!(ok && !stuck);
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("mine.txt")).unwrap(),
+        "keep"
+    );
+}
+
+/// repo 的說明檔被換成管道、撐到幾 GB：派下一格時那件停下寫原因，不卡住、不把它整份讀進來。連到別的檔的照讀。
+#[test]
+fn a_swapped_repo_notes_file_stops_only_that_job() {
+    for kind in ["pipe", "huge", "link"] {
+        let mut r = rig(&format!("notes-{kind}"));
+        let job = r.open(AI2);
+        r.tick();
+        let file = r.work(job).join("CLAUDE.md");
+        match kind {
+            "pipe" => {
+                let made = std::process::Command::new("mkfifo").arg(&file).status();
+                assert!(made.unwrap().success());
+            }
+            "huge" => (std::fs::File::create(&file).unwrap())
+                .set_len(3 << 30)
+                .unwrap(),
+            _ => {
+                std::fs::write(r.work(job).join("AGENTS.md"), "照這份").unwrap();
+                std::os::unix::fs::symlink("AGENTS.md", &file).unwrap();
+            }
+        }
+        r.finish(job, 1, passed());
+        r.die(job, 1);
+        let stuck = with_rescue(&file, || r.ticks(2));
+        assert!(!stuck, "{kind}：派工卡住");
+        if kind == "link" {
+            assert_eq!(
+                r.order(job, 2).brief.unwrap().repo_notes.as_deref(),
+                Some("照這份")
+            );
+        } else {
+            assert!(r.why(job).contains("說明檔"), "{kind}：{:?}", r.status(job));
+        }
+    }
+}
+
+/// 派下一格之前，控制程式那份 git 設定已經被換成管道：巡查自己叫的 git 到時限就停，那件停下說原因，另一件照樣做完。
+#[test]
+fn a_pipe_in_the_control_git_config_stops_only_that_job() {
+    let mut r = rig("git-pipe");
+    let (job, other) = (r.open(AI2), r.open(AI1));
+    r.tick();
+    let control = Places::beside_work(&work_root(&r.runs)).control(job);
+    std::fs::create_dir_all(&control).unwrap();
+    foreman::workspace::git::Git::local(&control)
+        .args(["init", "-q"])
+        .run()
+        .unwrap();
+    let config = control.join(".git/config");
+    std::fs::remove_file(&config).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&config).status();
+    assert!(made.unwrap().success());
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.finish(other, 1, passed());
+    r.die(other, 1);
+    // 時限是 10 秒，20 秒還沒回來才算卡住，由這支放行。
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let pipe = config.clone();
+    let t = std::thread::spawn(move || {
+        let mut stuck = false;
+        while rx
+            .recv_timeout(std::time::Duration::from_secs(if stuck { 1 } else { 20 }))
+            .is_err()
+        {
+            stuck = true;
+            let _ = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&pipe);
+        }
+        stuck
+    });
+    r.ticks(2);
+    let _ = tx.send(());
+    assert!(!t.join().unwrap(), "巡查卡在 git");
+    assert!(r.why(job).contains(".git"), "{:?}", r.status(job));
+    assert_eq!(r.status(other), Status::Done);
 }

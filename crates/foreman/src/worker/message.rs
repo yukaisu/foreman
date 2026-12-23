@@ -11,6 +11,7 @@
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
 use crate::guard::prints::Watch;
+use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, SaidLeftover, SaidOption, SaidQuestion};
@@ -912,10 +913,22 @@ pub enum ReadError {
     Bad { why: String, head: String },
 }
 
+impl ReadError {
+    /// 再讀一次也不會好：內容讀不懂，或那個位置不是一般的檔（被換成管道、資料夾、連結）。
+    pub fn is_final(&self) -> bool {
+        match self {
+            ReadError::Bad { .. } => true,
+            ReadError::Io(e) => is_odd(e),
+        }
+    }
+}
+
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ReadError::Io(e) if is_odd(e) => write!(f, "{e}"),
             ReadError::Io(e) => write!(f, "讀不到：{e}"),
+            ReadError::Bad { why, head } if head.is_empty() => write!(f, "{why}"),
             ReadError::Bad { why, head } => write!(f, "{why}；原文開頭：{head}"),
         }
     }
@@ -1023,7 +1036,7 @@ pub fn append_ai_said(dir: &Path, said: &AiSaid) -> std::io::Result<()> {
 
 /// 讀 `ai-said.jsonl` 每一段。沒換行結尾的最後一行是還在寫的，不算；其他讀不懂的行回錯（寫明第幾行）。檔不在是空的。
 pub fn read_ai_said(dir: &Path) -> Result<Vec<AiSaid>, String> {
-    let text = match std::fs::read_to_string(dir.join(AI_SAID_FILE)) {
+    let text = match read_text(dir, AI_SAID_FILE, RUN_FILE_MAX) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("讀不到 {AI_SAID_FILE}：{e}")),
@@ -1044,7 +1057,7 @@ pub fn read_ai_said(dir: &Path) -> Result<Vec<AiSaid>, String> {
 pub(crate) fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{name}.tmp"));
-    let mut file = std::fs::File::create(&tmp)?;
+    let mut file = read_file::new_tmp(&tmp)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
     std::fs::rename(&tmp, dir.join(name))
@@ -1059,8 +1072,14 @@ pub(crate) fn write_json_unsynced<T: Serialize>(
 ) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&tmp, &bytes)?;
+    read_file::new_tmp(&tmp)?.write_all(&bytes)?;
     std::fs::rename(&tmp, dir.join(name))
+}
+
+/// 讀執行資料夾裡一個檔的全文。AI 改得到這些檔，一律經 `read_regular`：換成管道、連結、無底的檔都馬上回錯，不會卡住。
+/// 太大、不是文字回 `InvalidData`。
+pub(crate) fn read_text(dir: &Path, name: &str, max: u64) -> std::io::Result<String> {
+    read_file::text(read_regular(&dir.join(name), max)?.0)
 }
 
 /// 讀 `dir` 裡的 `name`，格式號要是 `format`。
@@ -1069,11 +1088,21 @@ pub(crate) fn read_json<T: DeserializeOwned>(
     name: &str,
     format: u32,
 ) -> Result<Option<T>, ReadError> {
-    let text = match std::fs::read_to_string(dir.join(name)) {
+    read_json_up_to(dir, name, format, RUN_FILE_MAX)
+}
+
+/// 同 `read_json`，上限由呼叫的人給：只有巡查不讀、正常就會很大的檔用（`collect.rs` 開始前的樣子）。
+pub(crate) fn read_json_up_to<T: DeserializeOwned>(
+    dir: &Path,
+    name: &str,
+    format: u32,
+    max: u64,
+) -> Result<Option<T>, ReadError> {
+    let text = match read_text(dir, name, max) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            return Err(bad("不是 UTF-8 文字".to_string(), ""));
+            return Err(bad(e.to_string(), ""));
         }
         Err(e) => return Err(ReadError::Io(e)),
     };

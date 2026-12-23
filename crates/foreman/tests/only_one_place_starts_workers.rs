@@ -4,6 +4,7 @@
 //! 邊界：只看字面，兩個 crate 的 `src/` 都掃（磁碟上真的檔）。認的寫法：叫起工人的三種寫法
 //! （`services.start(`、`Services::start(`、`Systemd::start(`，去掉空白與換行再比，排版拆成兩行也認得），
 //! 以及直接叫系統起程式的指令名 `systemd-run`（只准出現在正式實作 `worker/service.rs`，與 `guard/prints.rs` 那份只有名字的清單）。
+//! 只拿名字來比對的檔列在 `ONLY_COMPARES`（`guard/control.rs`、`guard/shell.rs`），列進去的不准有起程式的寫法。
 //! 保護不到：換一個名字的變數去叫 `start`（例如 `let s = &self.services; s.start(…)`）、用 `systemctl --user start`
 //! 起服務——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]

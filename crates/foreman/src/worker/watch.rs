@@ -86,6 +86,7 @@ use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
 use crate::guard::prints::{Built, Watch, before_path, watch_of};
 use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
+use crate::read_file::{self, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
 use crate::store::read::Reader;
@@ -95,6 +96,7 @@ use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrEnd, PrSaid, ProcId,
     Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite,
 };
+use crate::workspace::RefError;
 use crate::workspace::{self, Places};
 
 /// 取回那個動作的名字（`restore_for` 認它）。
@@ -1201,7 +1203,7 @@ impl<V: Services> Watcher<V> {
         // 標了 `keeps_changes` 的（實作）看自己的資料夾就是最新的；分支還沒開的（計畫、示意圖）還沒有改動。
         let looks = use_git
             && !*keeps_changes
-            && workspace::read_ref(&control, workspace::REF_BASE)?.is_some();
+            && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
         let brief = OrderBrief {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
@@ -1475,7 +1477,7 @@ impl<V: Services> Watcher<V> {
         table: &Table,
         control: &Path,
     ) -> Result<bool, NoOrder> {
-        if workspace::read_ref(control, workspace::REF_BASE)?.is_none() {
+        if workspace::read_ref_soon(control, workspace::REF_BASE)?.is_none() {
             return Ok(false);
         }
         let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
@@ -2637,11 +2639,11 @@ impl<V: Services> Watcher<V> {
                     pr = said_pr;
                     (event, said, None)
                 }
-                Err(e @ ReadError::Bad { .. }) => {
+                Err(e) if e.is_final() => {
                     let reason = format!("結果讀不懂：{e}");
                     (Event::Broken { run, reason }, None, None)
                 }
-                Err(ReadError::Io(e)) => {
+                Err(e) => {
                     self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
                     self.recheck_again = true;
                     return Some(Flow::Next);
@@ -2675,10 +2677,29 @@ impl<V: Services> Watcher<V> {
                 // 讀到與 AI 說的話最後讀一次，跟結果同一筆寫（`Act::chat`）：AI 讀到、交結果、結束落在同一秒時，
                 // 那句不會一直算沒送到、下一次又帶一次。拿掉這段 tests/watch_tick.rs「收結果那輪先讀讀到紀錄」那列會紅。
                 chat = Some(self.chat_news(job, run, dir, None)).filter(|c| !c.is_empty());
-                let order = read_order(dir).ok().flatten();
+                // 派工單寫著這一格要交什麼：不見了或被換掉就不知道 AI 交的齊不齊，不能當成過了把東西默默丟掉。
+                // 工人自己說沒做完、撞額度的不必看它。拿掉這段 tests/job_outputs.rs 派工單被換掉那支會紅。
+                let (order, lost) = match read_order(dir) {
+                    Ok(Some(o)) => (Some(o), None),
+                    Ok(None) => (None, Some("不見了".to_string())),
+                    Err(e) if e.is_final() => (None, Some(e.to_string())),
+                    Err(e) => {
+                        self.error(format!("工作 {job} 執行 {run}：派工單讀不到：{e}"));
+                        self.recheck_again = true;
+                        return Some(Flow::Next);
+                    }
+                };
                 let to_user = finish.to_user.clone();
                 changed = finish.changed.clone();
-                let (event, said) = event_of(run, finish, order.as_ref());
+                let needs_order =
+                    !matches!(finish.outcome, Outcome::Broken { .. } | Outcome::QuotaHit);
+                let (event, said) = match lost.filter(|_| needs_order) {
+                    Some(why) => {
+                        let reason = format!("派工單（{ORDER_FILE}）{why}，不知道這一格要交什麼");
+                        (Event::Broken { run, reason }, None)
+                    }
+                    None => event_of(run, finish, order.as_ref()),
+                };
                 let staging = order.and_then(|o| o.staging);
                 match (&event, &staging) {
                     (Event::Passed { .. }, Some(st)) => {
@@ -2693,11 +2714,11 @@ impl<V: Services> Watcher<V> {
                     _ => (event, said, staging),
                 }
             }
-            Err(e @ ReadError::Bad { .. }) => {
+            Err(e) if e.is_final() => {
                 let reason = format!("結果讀不懂：{e}");
                 (Event::Broken { run, reason }, None, None)
             }
-            Err(ReadError::Io(e)) => {
+            Err(e) => {
                 self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
                 self.recheck_again = true;
                 return Some(Flow::Next);
@@ -2884,7 +2905,11 @@ impl<V: Services> Watcher<V> {
     fn chat_news(&mut self, job: JobId, run: u64, dir: &Path, doing: Option<String>) -> RunChat {
         let (heard, said) = (read_heard(dir), read_ai_said(dir));
         // 大小在讀檔之前取：讀的途中長出來的，下一輪大小不同會再讀。
-        let asks_len = std::fs::metadata(dir.join(crate::guard::ASKS_FILE)).map_or(0, |m| m.len());
+        let asks_len =
+            std::fs::symlink_metadata(dir.join(crate::guard::ASKS_FILE)).map_or(0, |m| {
+                // 被換成管道、連結這類的大小是 0，跟沒有檔分不出來：給一個不可能的大小，下面照樣去讀、每輪說讀不懂。
+                if m.is_file() { m.len() } else { u64::MAX }
+            });
         let kept = self.chat_kept.entry((job, run)).or_default();
         let mut news = RunChat {
             run,
@@ -3190,6 +3215,15 @@ enum NoOrder {
     Stop(String),
 }
 
+impl From<RefError> for NoOrder {
+    fn from(e: RefError) -> NoOrder {
+        match e {
+            RefError::Stuck(why) => NoOrder::Stop(why),
+            RefError::Other(why) => NoOrder::Later(why),
+        }
+    }
+}
+
 impl From<String> for NoOrder {
     fn from(why: String) -> NoOrder {
         NoOrder::Later(why)
@@ -3207,20 +3241,14 @@ const DIRECTION: &str = "direction";
 
 /// AI 資料夾最上層 `CLAUDE.md` 的全文；沒有這個檔是 `None`。讀的是 AI 資料夾裡那份，所以前一格 AI 改過它、下一格就讀到改過的
 /// （刻意的：審程式的要照改完的樣子看）。讀不到、不是文字回原因：默默略過的話，AI 少讀規則而沒人知道。
-/// 先看是不是一般的檔：讀具名管道會一直等，控制程式就整個停住。
-/// 不設大小上限：截掉一半的規則比整份放進去更難察覺；題目真的太大時，再依量到的長度決定怎麼處理。
+/// 不等管道、有上限（AI 改得到它，卡住或撐爆記憶體就整個控制程式停住）；超過上限回原因停下，不截掉一半：截了 AI 少讀規則而沒人知道。
 fn repo_notes(work: &Path) -> Result<Option<String>, String> {
     let path = work.join("CLAUDE.md");
-    let cannot = |why: String| format!("repo 的說明檔 {} 讀不到：{why}", path.display());
-    match std::fs::metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(cannot(e.to_string())),
-        Ok(m) if !m.is_file() => return Err(cannot("不是一般的檔".to_string())),
-        Ok(_) => {}
+    match read_linked(&path, RUN_FILE_MAX).and_then(read_file::text) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("repo 的說明檔 {} 讀不到：{e}", path.display())),
     }
-    let bytes = std::fs::read(&path).map_err(|e| cannot(e.to_string()))?;
-    let text = String::from_utf8(bytes).map_err(|_| cannot("不是 UTF-8 文字".to_string()))?;
-    Ok(Some(text))
 }
 
 /// 這一格交的文字不能用的詞：後面查它的格子（`check-words`）詞表上的，去掉使用者自己寫過的。

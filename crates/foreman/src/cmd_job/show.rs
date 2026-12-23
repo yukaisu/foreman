@@ -4,10 +4,11 @@ use super::text::{self, DeniedItem, Steps};
 use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_run::runs_dir;
 use crate::cmd_table::say;
+use crate::engine::program::github::needs_merge_press;
 use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
 use crate::store::read::Reader;
-use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
+use crate::store::{HistoryRow, JobId, JobRow, Millis, Read, StoreError, Unreadable};
 use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
 use foreman_core::decide::{Note, Status, Why};
@@ -95,10 +96,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
-    match reader.pr_row(job) {
-        Ok(Some(pr)) => say(&text::pr_line(&pr)),
-        Ok(None) => {}
+    let pr = match reader.pr_row(job) {
+        Ok(pr) => pr,
         Err(e) => return report(ctx, &e),
+    };
+    if let Some(pr) = &pr {
+        say(&text::pr_line(pr));
     }
     if let Some(purpose) = &row.purpose {
         say(&format!("目標：{purpose}"));
@@ -186,7 +189,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     );
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
     let may_go = foreman_core::place::may_go(row.place, row.started);
-    print_talks(ctx, &reader, job, &row.job.status, may_go, row.version, now);
+    let press = needs_merge_press(
+        &row.job.status,
+        table,
+        pr.as_ref().map(|p| p.state.as_str()),
+    );
+    print_talks(ctx, &reader, row, may_go, press, now);
     if let Err(e) = print_tidy(&reader, job) {
         return report(ctx, &e);
     }
@@ -203,16 +211,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 /// 沒有任何對話不印。對話紀錄或執行紀錄讀不懂只印一行原因，不影響前面的輸出與結束碼。
 ///
 /// 不給在終端機接回對話的指令：那樣開的對話不經過控制程式，擋法管不到，用的又是使用者真的 GitHub 登入。
+/// 停在合併那格、缺的只是你按〔合併〕（`press`）：不印重試（跑了還是停在同一個地方），改指到網頁按。
 /// README 抄了最後那句，`tests/cli_job.rs` 會比對，改字要一起改。
-fn print_talks(
-    ctx: &Ctx,
-    reader: &Reader,
-    job: JobId,
-    status: &Status,
-    may_go: bool,
-    version: i64,
-    now: Millis,
-) {
+fn print_talks(ctx: &Ctx, reader: &Reader, row: &JobRow, may_go: bool, press: bool, now: Millis) {
+    let (job, status, version) = (row.id, &row.job.status, row.version);
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
         Err(e) => {
@@ -276,7 +278,11 @@ fn print_talks(
             }
         );
     if let Some(retry) = retry.filter(|_| !open_run && !refused) {
-        say(&format!("要它再做一次，跑 {retry}"));
+        if press {
+            say("要它往下走：到新首頁這件的面板按〔合併〕");
+        } else {
+            say(&format!("要它再做一次，跑 {retry}"));
+        }
     }
     // 停在收尾時 AI 的格子都做完了，跟它說話也沒有下一格會讀到。
     if !wraps && !matches!(status, Status::Done | Status::Cancelled) {

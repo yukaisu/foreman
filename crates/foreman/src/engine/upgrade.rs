@@ -11,6 +11,8 @@
 //!   題目檔重寫。存的狀態讀不出來的不判、不換，記進 `upgrades.skipped`（報告、通知、指令三處列出）。
 //! - check：先找這次進格已經搬開的答案檔 `upgrade/used/answer-<第幾次進格>.json`，沒有才把 `upgrade/answer.json`
 //!   改名搬過去再讀：被砍重做讀同一份、不白退一次；重判時 AI 沒寫新檔就是沒交，不會讀到上一輪的。
+//!   搬過去的那份不是一般的檔（被換成管道這類）或太大：停下等你，那份改名成 `answer-<第幾次進格>.bad`；按重試時讀新交的，
+//!   沒有新的就當沒交、退回給 AI 重寫。
 //!   「第二次不過」只數最後一次在關卡被退回之後的進格（從歷史讀）。
 //! - apply：交給資料檔那邊逐件換、記要再判的、開補判（`store/apply.rs` 的 `apply_items`）。
 //!
@@ -19,6 +21,7 @@
 
 use super::outside::Outside;
 use super::{Engine, Hand, Outcome, Store, outcome_of};
+use crate::read_file::{RUN_FILE_MAX, is_odd, read_regular};
 use crate::store::{
     AGAIN_WAIT, CheckResult, ItemRow, ItemVerdict, JobId, Millis, NewItem, Read, Readable, Skipped,
     StoreError, UpgradeRow, UpgradeWrite,
@@ -478,7 +481,15 @@ fn take_answer(dir: &Path, entry: u32) -> Result<Option<String>, Stuck> {
         std::fs::create_dir_all(dir.join("used")).map_err(|err| io("的資料夾建不了", err))?;
         std::fs::rename(&fresh, &used).map_err(|err| io("搬不開", err))?;
     }
-    let bytes = std::fs::read(&used).map_err(|err| io("讀不了", err))?;
+    // 這格由巡查自己做：AI 交的是管道或無底的檔時馬上回錯，不會卡住。
+    let (bytes, _) = read_regular(&used, RUN_FILE_MAX).map_err(|err| {
+        // 再讀也不會好的（不是一般的檔、太大）搬到旁邊：留著的話按重試永遠讀到這一份，不看新交的。
+        // 拿掉 tests/job_upgrade.rs 答案檔換成管道那支會紅。
+        if is_odd(&err) || err.kind() == std::io::ErrorKind::InvalidData {
+            let _ = std::fs::rename(&used, used.with_extension("bad"));
+        }
+        io("讀不了", err)
+    })?;
     // 不是 UTF-8 交給檢查那邊說讀不懂。
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }

@@ -11,6 +11,7 @@
 //!
 //! 舊登記不算：編輯器當掉時登記會留著，所以要程序還活著、而且開始時間對得上（程序編號被別支重用也分得出）。
 
+use crate::read_file::{RUN_FILE_MAX, read_regular, text};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -74,7 +75,7 @@ fn one(path: &Path, session: &str) -> Result<Option<u32>, String> {
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().to_string());
-    let text = match std::fs::read_to_string(path) {
+    let text = match read_regular(path, RUN_FILE_MAX).and_then(|(b, _)| text(b)) {
         Ok(t) => t,
         // 讀的當下剛好被刪掉（那段對話剛關）：當成沒有。
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -108,7 +109,7 @@ pub fn entry_of(sessions: &Path, session: &str) -> Option<String> {
         if path.extension().and_then(|x| x.to_str()) != Some("json") {
             return None;
         }
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+        let v: Value = serde_json::from_slice(&read_regular(&path, RUN_FILE_MAX).ok()?.0).ok()?;
         (v["sessionId"].as_str() == Some(session))
             .then(|| v["entrypoint"].as_str().map(str::to_string))
             .flatten()
