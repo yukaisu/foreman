@@ -1198,8 +1198,14 @@ async function checkSlip(browser, base) {
   await e.page.focus('#panel button.confirm[data-button="B25"]');
   await hold(e.page);
   want(e.sent, 0, '〔確定勾上？〕按住 Enter');
+  // 焦點在紅色那顆時剛好有新資料、整頁重畫：焦點要留在它上面，不然接著按 Enter 沒反應。
+  const f = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
+  await f.page.click(box);
+  await f.page.focus('#panel button.confirm[data-button="B25"]');
+  await f.page.evaluate(async () => (await import('/js/main.js')).redraw());
+  if (!(await f.page.evaluate(() => document.activeElement?.matches('button.confirm[data-button="B25"]')))) bad.push('〔確定勾上？〕重畫後焦點不在它上面');
 
-  for (const x of [a, b, c, d, e]) {
+  for (const x of [a, b, c, d, e, f]) {
     consoleErrors.push(...x.consoleErrors);
     await x.page.close();
   }

@@ -121,8 +121,9 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   const el = h('label', { class: 'chk' }, input, label);
   if (noteWhy(rs, el, state)) input.title = el.title;
   if (!opts.sure || !state.can || !isArmed(me)) return el;
+  // data-option：跟勾選框分得開，重畫後焦點才找得回這一顆。
   return h('div', { class: 'r' }, el,
-    h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, on: { click: () => press(me), ...noHold } }, confirmLabel(me, '勾上')),
+    h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, 'data-option': '勾上', on: { click: () => press(me), ...noHold } }, confirmLabel(me, '勾上')),
     h('span', {}, opts.sure));
 }
 
