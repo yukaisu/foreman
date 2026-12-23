@@ -809,6 +809,14 @@ fn a_pr_pointing_at_another_branch_is_never_merged_or_counted_as_merged() {
     }
     assert!(!s.hub_state().calls.iter().any(|c| c.starts_with("merged")));
 
+    // 關著的 PR 改不了目標：說的是被關掉，不叫人去改目標。
+    s.hub_set(|st| st.prs[0].state = "CLOSED".to_string());
+    for a in ["wait-ci", "merge"] {
+        let why = broken(s.gh_act(&s.gh_order(1, 6, a, Some(pr.clone()), &[&h])));
+        assert!(why.contains("被關掉了"), "{why}");
+    }
+    s.hub_set(|st| st.prs[0].state = "OPEN".to_string());
+
     s.hub_set(|st| st.prs[0].base = "main".to_string());
     let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr.clone()), &[&h]));
     assert_eq!(pr_of(&o).state, "merged");

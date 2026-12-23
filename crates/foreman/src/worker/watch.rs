@@ -81,7 +81,7 @@ use crate::engine::program::message::{
     OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::runs_checks;
-use crate::engine::program::workspace::collect::CHANGED_LINES;
+use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE};
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
@@ -1230,6 +1230,13 @@ impl<V: Services> Watcher<V> {
             others: if gives.iter().any(|g| g == LEFTOVERS) {
                 let all = self.reader.others_busy(job, &r.row.project);
                 Some(all.map_err(|e| NoOrder::Later(e.to_string()))?)
+            } else {
+                None
+            },
+            script: if table.facts.contains_key(OUTSIDE) {
+                (self.reader.project(&r.row.project))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+                    .and_then(|p| p.checks)
             } else {
                 None
             },

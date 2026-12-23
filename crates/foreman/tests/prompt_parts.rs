@@ -542,10 +542,12 @@ fn the_changes_and_given_sections_follow_the_order() {
     // 沒帶時派工單序列化也一樣（舊工人讀得懂、記錄一字不差）。
     let json = serde_json::to_value(o.brief.as_ref().unwrap()).unwrap();
     assert!(
-        json.get("changes").is_none() && json.get("given").is_none(),
+        ["changes", "given", "script"]
+            .iter()
+            .all(|k| json.get(k).is_none()),
         "{json}"
     );
-    for not in [CHANGES_TITLE, GIVEN_TITLE, "changes.txt"] {
+    for not in [CHANGES_TITLE, GIVEN_TITLE, "changes.txt", "檢查腳本"] {
         assert!(!before.contains(not), "沒帶不印：{before}");
     }
     let pr = |state: &str| OrderChangesPr {

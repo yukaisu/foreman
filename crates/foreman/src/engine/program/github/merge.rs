@@ -13,6 +13,7 @@
 //!    同一筆把 PR 那一版記成新的、狀態改回檢查中：新那一版的 CI 綠了、你重按之後才合。
 //!    「算你同意的」＝在 `approved` 裡，或是自己併主分支做出的那一版（`mine`）而且派工單的 `carried_allowed` 是真。
 //! 5. PR 裡有不是控制程式推的提交（`others.rs`）→ 逐個查金鑰（`outbound::keys_in`）；查到、沒查完、沒給工具 → 停下。
+//!    這一輪真的查了的，第 7、8 步留到下一輪：查金鑰要花時間，手上那份檢查與目標分支已經舊了。
 //!    要在第 6 步之前：先併主分支的話，帶金鑰的提交會進控制程式那份，你從 PR 拿掉它之後兩邊對不上（`point_head`），
 //!    每次重試都停（`tests/github_others.rs` 主分支先往前走那列守）。
 //! 6. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
@@ -92,8 +93,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let tip = format!("refs/remotes/origin/{main}");
     let seen = approved.first().cloned().unwrap_or_default();
     let no_checks = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
-    // 自己併的那一版在這次執行第一次被 GitHub 回成 PR 現在那一版的時刻：「多久沒出現檢查」從這裡算
-    // （那個提交可能早就做好、推送被拖延，不用提交時間）。
+    // PR 現在那一版在這次執行第一次看到的時刻：「多久沒出現檢查」從這裡算
+    // （自己併的那個提交可能早就做好、推送被拖延，不用提交時間）。
     let mut first_seen: Option<(String, i64)> = None;
     // PR 裡不是控制程式推的提交（`others.rs`）：從資料檔記的那份開始，每輪接著累積。
     let mut known = pr.others.clone().unwrap_or_default();
@@ -193,6 +194,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             .map(|c| c.sha.clone())
             .filter(|sha| !clean.contains(sha))
             .collect();
+        let looked = !todo.is_empty();
         match outbound::keys_in(ctx.outbound, control, &todo) {
             Keys::Clean => clean.extend(todo),
             Keys::Hit(hits) => {
@@ -230,6 +232,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
         if github_conflict {
             // 本機算主分支已經併進來了，GitHub 還說衝突：它還沒算完新的那一版，下一輪再看。
+            return Ok(Step::Wait);
+        }
+        if looked {
+            // 查金鑰最久兩分鐘，這段時間檢查可能變紅、目標可能被改：手上那份查得太早，下一輪重問再判（查過的不會再查）。
             return Ok(Step::Wait);
         }
         // 不管哪種情況都再看一次 CI，綠了才往下：等檢查那格過了之後，同一版也可能重跑變紅（檔頭第 7 點）。

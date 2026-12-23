@@ -12,7 +12,8 @@ use foreman::engine::program::message::{PrSaid, ProgramOutcome};
 use foreman::github::fake::{self, Ci as FakeCi};
 use foreman::store::OtherCommit;
 use workspace_common::{
-    Site, assert_passed, broken, failed, fake_gitleaks, now_ms, pr_of, sh_git, site, write_exec,
+    Site, act_with, assert_passed, broken, failed, fake_gitleaks, now_ms, pr_of, sh_git, site,
+    write_exec,
 };
 
 const BRANCH: &str = "foreman/1217-1";
@@ -92,6 +93,34 @@ fn a_commit_pushed_after_you_pressed_is_listed_when_it_goes_back() {
     assert_eq!(titles(&pr_of(&o)), [(other, "別人推的".into())]);
     assert!(failed(o).contains("在你按合併之後換了一版"));
     assert_eq!(merges(&s), 0);
+}
+
+/// 查金鑰那段時間檢查變紅、或目標被改掉：不合。拿掉 `merge.rs` 的「查了就等下一輪再判」這支會紅。
+#[test]
+fn what_changed_while_looking_for_keys_is_seen_before_merging() {
+    let changes: [(&str, fn(&mut fake::State), &str); 2] = [
+        ("red", |st| st.faults.ci_default = FakeCi::Red, "檢查沒過"),
+        (
+            "base",
+            |st| st.prs[0].base = "release".to_string(),
+            "目標現在是 release",
+        ),
+    ];
+    for (name, change, want) in changes {
+        let (s, pr) = opened(&format!("oth-keys-{name}"));
+        let other = s.push_other(BRANCH, "a.txt");
+        let pr = kept(&wait_ci(&s, &pr));
+        let order = s.gh_order(1, 7, "merge", Some(pr), &[&other]);
+        let o = act_with(&order, &mut |m| {
+            if m == "merge:keys" {
+                s.hub_set(change);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(broken(o).contains(want), "{name}");
+        assert_eq!(merges(&s), 0, "{name}");
+    }
 }
 
 /// 別人先把主分支併進 PR 再推：只列別人做的那兩個，主分支上別件工作的提交不列。控制程式那份的主分支是舊的，

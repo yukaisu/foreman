@@ -408,10 +408,11 @@ pub(crate) const PR_HEAD_REF: &str = "refs/foreman/pr-head";
 
 /// PR 的目標分支（`baseRefName`）不是登記的主分支：停下，讀不到也算不是。開 PR 之後隨時可能有人在 GitHub 上改掉它，
 /// 所以開 PR（沿用時）、等檢查、合併（查的時候與合完再查）都叫；放棄後的收尾停法不同，自己比（`workspace/tidy.rs`）。
+/// 已經關掉的不在這裡停：關著的 PR 在 GitHub 上改不了目標，照原本「被關掉了，重新打開」那句。
 /// 查完到送出合併之間的那一兩秒擋不住（`gh pr merge` 沒有「目標要是誰」的參數），合完再查一次才認得出來。
 pub(crate) fn wrong_base(v: &Value, main: &str, number: i64) -> Option<Step> {
     let base = v["baseRefName"].as_str().unwrap_or("（讀不到）");
-    if base == main {
+    if base == main || v["state"] == "CLOSED" {
         return None;
     }
     Some(Step::done(broken(if v["state"] == "MERGED" {

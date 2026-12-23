@@ -157,6 +157,8 @@ id = "wait-ci"
 kind = "program"
 label = "等自動檢查"
 action = "wait-ci"
+# 等檢查 90 分鐘：一輪九成在 25 分鐘內跑完，約等於慢的時候跑三輪。合併 180 分鐘是兩倍：主分支每往前走一次就再等一輪。
+# 等滿了會停下叫人按〔重試〕；常常這樣停的時候再放寬。GitHub 一直回錯不看這兩個數，28 分鐘就停。
 timeout_min = 90
 on_fail = { back_to = "implement", max = 3 }
 progress = "review"
@@ -175,6 +177,7 @@ id = "merge"
 kind = "program"
 label = "合併"
 action = "merge"
+# 為什麼 180 見等檢查那格。
 timeout_min = 180
 on_fail = { back_to = "wait-ci", max = 3 }
 on_conflict = { back_to = "implement", max = 2 }

@@ -1,5 +1,5 @@
 //! 小修那份正式步驟表（`tables/small-fix.toml`）從頭走到尾：順利時只等你按〔開始〕與〔合併〕；
-//! 改超過 150 行問一次；改到畫面或 `.github/` 停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
+//! 改超過 150 行問一次；改到畫面、`.github/` 或專案登記的檢查腳本停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
 //!
 //! 邊界：步驟表、題目、資料檔、巡查、派工單、程式格子、網頁按鈕那段判斷都是真的；AI 是測試給的函式（在 AI 那份真的改檔），
 //! GitHub 是假的（`github/fake.rs`）、遠端是本機資料夾。
@@ -315,6 +315,14 @@ fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
     r.until_gate(job, "approve-merge");
     assert_eq!(r.times("code-review"), 1);
     assert!(r.asked("code-review", 1).contains(CRITERION));
+    // 不能改的檢查腳本是哪一支，題目裡要寫：AI 看不到專案的登記。
+    for step in ["brief", "implement", "code-review"] {
+        let text = r.asked(step, 1);
+        assert!(
+            text.contains("這個專案登記的檢查腳本：./scripts/check.sh\n"),
+            "{step}"
+        );
+    }
     assert_eq!(r.times("plan"), 0);
     r.press(job, "B24", Value::Null);
     assert_eq!(r.stop(job), None, "沒有剩下的事要自己結束");
@@ -399,7 +407,7 @@ fn over_150_lines_asks_once() {
     assert_eq!((r.times("implement"), r.times("code-review")), (2, 2));
 }
 
-/// 改到畫面（新增、刪掉、改名搬走都算）或 `.github/`：停在推之前，網頁與指令都沒辦法讓它往下走。
+/// 改到畫面（新增、刪掉、改名搬走都算）、`.github/` 或專案登記的檢查腳本：停在推之前，網頁與指令都沒辦法讓它往下走。
 #[test]
 fn touching_ui_or_ci_stops_before_anything_is_pushed() {
     type Change = fn(&Path, u32);

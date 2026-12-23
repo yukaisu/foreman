@@ -141,6 +141,9 @@ fn push_goal(text: &mut String, b: &OrderBrief, draws: bool) {
     if let Some(about) = &b.about {
         text.push_str(&format!("說明：{about}\n"));
     }
+    if let Some(script) = &b.script {
+        text.push_str(&format!("這個專案登記的檢查腳本：{script}\n"));
+    }
     // 最新一版示意圖（工人起 AI 前複製進來，`run.rs` 的 `before_ai`；放不成時派工單的 `mockup` 已經拿掉）。
     // 要交示意圖的格子再進來就是被退回重畫，不寫「照它做」。
     if let Some(m) = &b.mockup {
