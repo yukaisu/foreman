@@ -178,7 +178,7 @@ const listed = await foreman('project', 'list', 'playground').catch((e) => (e.co
 const unchecked = notChecked(listed, BIN);
 if (unchecked) stop(unchecked);
 const left = leftovers(sql, readParked());
-if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。還在跑的等它跑完；停著的先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);
+if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。還在跑的等它跑完；停著的先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）；已經合併、還有剩下的事的放棄不了，按〔重試〕讓它走到收尾`);
 if (SMALL) {
   const todo = smallTodo();
   if (todo.length) stop(`走小修之前先做這${todo.length === 1 ? '件' : '兩件'}，做完再下一次：\n${todo.join('\n')}`);
