@@ -1,6 +1,8 @@
 //! 守 `scripts/stage.sh`（測試環境的裝、換版、換正式版）：
 //! - promote 只換「測試環境全部過、工作樹乾淨、已經進主分支」的 commit；任一不成立時不叫 cargo、不叫 node、不叫系統重起服務。
 //! - promote 在編出新版之後、試跑資料檔之前跑兩份真瀏覽器檢查；任一份沒過就停，印得出是哪一份、哪一項，不試跑、不裝、不重起。
+//! - promote 試跑過了先備份（連正式的執行檔與服務檔）才裝；備份沒做成就不裝、不重起。放備份的位置沒給、
+//!   不是完整路徑、上一層不在時，一開始就停。備份本身做得對不對在 `tests/backup.rs`、`tests/cli_backup.rs`。
 //! - 重起後控制程式在重驗 Claude Code 時接著等（上限另計）；服務停了馬上說失敗；沒在重驗照舊在原本的秒數停。
 //! - 重起後只看這次啟動的紀錄：只有舊的那次啟動印過「巡查開始」、或這次有「對不上收掉」都算失敗。
 //! - deploy 跑完時正式服務檔或它的執行檔變了，結束碼 1。
@@ -68,10 +70,11 @@ esac
 echo "$which 的總數：0 處"
 "##;
 
-/// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）。
+/// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）；`NO_BACKUP` 有值時 `backup` 回 75。
 const FOREMAN: &str = r##"#!/bin/sh
 echo "foreman $*" >> "$LOG"
 [ "$1 $2" = "stage check" ] && [ -n "$NOT_STAGE" ] && exit 1
+[ "$1" = backup ] && [ -n "$NO_BACKUP" ] && { echo "備份沒做成：沒空間了" >&2; exit 75; }
 exit 0
 "##;
 
@@ -141,6 +144,7 @@ impl Site {
             "prod/bin",
             "stage",
             "tools",
+            "disk",
         ] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
@@ -214,6 +218,11 @@ impl Site {
         self.dir.join("tools/gitleaks")
     }
 
+    /// 放備份的資料夾：上一層在、它自己還沒建。
+    fn backups(&self) -> PathBuf {
+        self.dir.join("disk/backups")
+    }
+
     fn head(&self) -> String {
         self.git(&["rev-parse", "HEAD"])
     }
@@ -247,6 +256,8 @@ impl Site {
             .env("FAKE_FOREMAN", self.dir.join("fake/foreman"))
             .env("JOURNAL", "new")
             .env("FOREMAN_STAGE_GITLEAKS", self.gitleaks())
+            .env("FOREMAN_STAGE_BACKUPS", self.backups())
+            .env_remove("NO_BACKUP")
             .env_remove("CARGO_HOME")
             .env_remove("TOUCH_PROD")
             .env_remove("NOT_STAGE")
@@ -339,6 +350,12 @@ fn promote_runs_the_steps_in_order() {
         FIXTURES_CHECK.to_string(),
         REAL_CHECK.to_string(),
         format!("foreman selfcheck --db {}", db.display()),
+        format!(
+            "foreman backup --db {} --to {} --keep {p}/bin/foreman --keep {p}/foreman.service",
+            db.display(),
+            s.backups().display(),
+            p = s.dir.join("prod").display()
+        ),
         "cargo install --locked --path crates/foreman".to_string(),
         format!(
             "foreman service add-gitleaks --name foreman --gitleaks {}",
@@ -358,6 +375,37 @@ fn promote_runs_the_steps_in_order() {
         s.dir.join("home/.cargo/bin/foreman").exists(),
         "沒裝到正式的位置"
     );
+}
+
+/// 備份沒做成就不裝、不重起；位置有問題一開始就停，不等編譯。拿掉備份後面的 `|| stop`、或開頭兩道檢查會紅。
+#[test]
+fn promote_does_not_install_without_a_backup() {
+    let s = Site::new("promote-backup");
+    s.passed(&s.head());
+    let r = s.run("promote", &[("NO_BACKUP", "1")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("備份沒做成：沒空間了"), "{}", r.all);
+    assert!(
+        r.all
+            .contains("停下：不換：換版前的備份沒做成（原因在上面），正式那套沒動"),
+        "{}",
+        r.all
+    );
+    let last = steps(&r).pop().unwrap();
+    assert!(last.starts_with("foreman backup "), "{}", r.log);
+    assert!(!s.dir.join("home/.cargo/bin/foreman").exists(), "裝了");
+
+    let far = s.dir.join("沒接上/backups");
+    for (to, why) in [
+        ("", "不知道換版前的備份要放哪"),
+        ("disk/backups", "不知道換版前的備份要放哪"),
+        (far.to_str().unwrap(), "上一層不在"),
+    ] {
+        let r = s.run("promote", &[("FOREMAN_STAGE_BACKUPS", to)]);
+        assert_eq!(r.code, Some(1), "{to}：{}", r.all);
+        assert!(r.all.contains(why), "{to}：{}", r.all);
+        assert!(touched_nothing(&r), "{to}：{}", r.log);
+    }
 }
 
 /// 任一份檢查沒過：停在試跑資料檔之前。拿掉任一份 `web_passed` 的判斷會紅。
@@ -686,7 +734,7 @@ fn readme_steps_match_promote() {
             lines.push(line.split(" --db ").next().unwrap().to_string());
         }
     }
-    assert!(lines.len() >= 6, "README 那節的指令行少於六行：{lines:?}");
+    assert!(lines.len() >= 7, "README 那節的指令行少於七行：{lines:?}");
     for line in &lines {
         assert!(
             promote.lines().any(|l| l.trim().starts_with(line.as_str())),

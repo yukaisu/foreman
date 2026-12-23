@@ -2003,7 +2003,15 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
 新版程式第一次開資料檔時，會把資料檔升到它的結構（跑還沒跑過的改版檔）；升過之後舊版就開不了。新版的改版檔寫壞、或新版讀不回現在的工作，要等它動到真的資料檔才知道就來不及了。所以換之前，先用還沒裝上去的新版拿資料檔的**副本**試一遍：複製、升級、把每件工作讀回來。原本的資料檔從頭到尾只被唯讀開過，控制程式開著也能試。
 
-**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面的步驟，哪一步失敗就停在那一步。換正式版走 promote 是約定：自己或讓編輯器裡的 AI 直接下這幾步，程式不會擋（工作裡的 AI 直接下 `cargo install` 會被擋，見〈AI 擋得住與擋不住的〉）。promote 一開始先找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的）與 `node`，找不到就停、什麼都不動。
+**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面的步驟，哪一步失敗就停在那一步。換正式版走 promote 是約定：自己或讓編輯器裡的 AI 直接下這幾步，程式不會擋（工作裡的 AI 直接下 `cargo install` 會被擋，見〈AI 擋得住與擋不住的〉）。promote 一開始先看放備份的位置、找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的）與 `node`，少一樣就停、什麼都不動。
+
+換版前的備份放哪，每次都要用環境變數給，沒有預設（位置怎麼選見〈備份與還原〉）：
+
+```
+FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
+```
+
+沒給、不是完整路徑、上一層不在（硬碟沒接上）都不換。刻意沒有「不備份照樣換」的開關：那顆硬碟壞了又急著換，就把這個變數改成別的資料夾。
 
 整個約 6 分鐘（編譯加真瀏覽器檢查），重起後碰到重驗 Claude Code 再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
 
@@ -2048,7 +2056,15 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
    控制程式開著時，試跑把結果交給它，新首頁頁頂看得到：沒過亮一行 `換新版沒換成。試跑沒過：<第一項原因>；舊版照跑`，之後再試跑過了就收掉。判定前多印一行 `已交給開著的控制程式：…`；控制程式沒開時印 `控制程式沒開，網頁不會顯示這次結果`（不碰原本的資料檔，新版程式一開它就會升級）。開著的是比這一版舊、還不認得試跑結果的控制程式時印 `交給開著的控制程式沒成（…），網頁不會顯示這次結果`，判定不變。
 
-4. 印 `過了` 才裝、補上查金鑰的啟動參數（舊版不認得 `--gitleaks`，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`）、重啟：
+4. 印 `過了` 才備份，連現在的程式與服務檔一起放進去，新版有問題時退得回來（怎麼退見〈備份與還原〉的〈退回舊版〉）：
+
+   ```
+   target/release/foreman backup --db ~/.local/share/foreman/foreman.db --to /mnt/omo12t/ivan/foreman-backups --keep ~/.cargo/bin/foreman --keep ~/.config/systemd/user/foreman.service
+   ```
+
+   應該看到 `備份好了：` 加備份的位置與幾件工作。**沒做成就停在這一步**，舊的照跑；promote 這時印 `停下：不換：換版前的備份沒做成（原因在上面），正式那套沒動`。
+
+5. 備份好了才裝、補上查金鑰的啟動參數（舊版不認得 `--gitleaks`，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`）、重啟：
 
    ```
    cargo install --locked --path crates/foreman
@@ -2056,7 +2072,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
    systemctl --user restart foreman
    ```
 
-5. 看新版有沒有接回還在跑的工人：
+6. 看新版有沒有接回還在跑的工人：
 
    ```
    journalctl --user -u foreman -n 20
@@ -2064,7 +2080,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
    換的當下有工人在跑，應該看到 `第 1 輪：接回工人 N 個`（N 是那時還在跑的工人數）；一個都沒有時這行不印，看到這次啟動的 `巡查開始：` 就好。不該有 `對不上收掉`。promote 自己只看這次啟動的紀錄（`journalctl --user _SYSTEMD_INVOCATION_ID=<這次的編號>`），印 `foreman 起來了（這次啟動 …），接回工人 N 個` 或 `…，沒有要接回的工人` 才算換好。
 
-   新版改到「怎麼叫 Claude Code」時，重起後要先花三分多鐘重驗，驗完才開始巡查。promote 從紀錄認出正在重驗就印 `foreman 先重驗 Claude Code（…），接著等`，最多等 15 分鐘（`FOREMAN_STAGE_CHECK_WAIT_S` 改，單位秒）；沒在重驗時等 60 秒（`FOREMAN_STAGE_WAIT_S` 改，單位秒）。服務停了（例如重驗沒過）馬上印 `停下：foreman 停了，不會自己再起`。這時新版已經裝上去，控制程式停著、不會自己退回舊版：看 `journalctl --user -u foreman` 的原因處理。
+   新版改到「怎麼叫 Claude Code」時，重起後要先花三分多鐘重驗，驗完才開始巡查。promote 從紀錄認出正在重驗就印 `foreman 先重驗 Claude Code（…），接著等`，最多等 15 分鐘（`FOREMAN_STAGE_CHECK_WAIT_S` 改，單位秒）；沒在重驗時等 60 秒（`FOREMAN_STAGE_WAIT_S` 改，單位秒）。服務停了（例如重驗沒過）馬上印 `停下：foreman 停了，不會自己再起`。這時新版已經裝上去，控制程式停著、不會自己退回舊版：看 `journalctl --user -u foreman` 的原因處理，要退回照〈備份與還原〉的〈退回舊版〉。
 
 | `selfcheck` 的結束碼 | 什麼時候 | 再跑一次會不會不一樣 |
 |---|---|---|
