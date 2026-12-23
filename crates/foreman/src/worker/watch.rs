@@ -81,7 +81,7 @@ use crate::engine::program::message::{
     OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::runs_checks;
-use crate::engine::program::workspace::collect::CHANGED_LINES;
+use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE};
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
@@ -1233,6 +1233,13 @@ impl<V: Services> Watcher<V> {
             } else {
                 None
             },
+            script: if table.facts.contains_key(OUTSIDE) {
+                (self.reader.project(&r.row.project))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+                    .and_then(|p| p.checks)
+            } else {
+                None
+            },
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
@@ -1733,6 +1740,7 @@ impl<V: Services> Watcher<V> {
             carried_allowed,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
+            errors_ms: None,
         })
     }
 
@@ -2289,6 +2297,7 @@ impl<V: Services> Watcher<V> {
                 carried_allowed: false,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
+                errors_ms: None,
             });
         }
         Ok(ProgramOrder {

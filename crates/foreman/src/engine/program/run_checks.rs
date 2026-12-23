@@ -268,7 +268,7 @@ pub(super) fn on_main(
 }
 
 /// repo 裡的相對路徑寫成 git 印的樣子：拿掉 `.` 與空的段（`./a//b.sh` → `a/b.sh`）。
-fn git_path(rel: &str) -> String {
+pub(super) fn git_path(rel: &str) -> String {
     let parts: Vec<&str> = rel
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")

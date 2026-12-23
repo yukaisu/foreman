@@ -264,6 +264,7 @@ impl Site {
             carried_allowed: action == "merge",
             poll_ms: Some(10),
             no_checks_ms: Some(2_000),
+            errors_ms: None,
         });
         o
     }

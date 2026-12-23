@@ -714,3 +714,25 @@ fn ci_settings_already_pushed_do_not_hold_the_rest() {
     let got = run(&s, 10, Some(&merged));
     assert_eq!(got.state, "done", "{got:?}");
 }
+
+/// PR 被合進別的分支、分支又被 GitHub 刪了：不記成已合併，改動推回工作分支才刪資料夾。
+#[test]
+fn a_pr_merged_into_another_branch_keeps_the_work() {
+    let s = site("tidy-merged-elsewhere");
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h]));
+    s.hub_set(|st| st.prs[0].base = "release".to_string());
+    sh_git(
+        &s.remote,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(
+        (got.state.as_str(), got.pr.as_deref()),
+        ("done", Some("closed")),
+        "{got:?}"
+    );
+    assert!(got.detail.contains("合進了 release"), "{got:?}");
+    assert_eq!(s.remote_branch(BRANCH), Some(h), "改動要留在工作分支上");
+}

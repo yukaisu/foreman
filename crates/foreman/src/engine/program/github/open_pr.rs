@@ -3,6 +3,7 @@
 //! 每一輪（回錯時整輪重來，見 `mod.rs`）先用分支名查開過沒（`gh pr list --head <分支> --state all`）：
 //! - 有開著的 → 沿用，內文換成最新的（`gh pr edit --body-file -`）。
 //! - 有已合併的 → 合的就是控制程式那份現在這一顆：交回已合併（之後合併那格直接過）；不是：停下（之後的改動合不進去）。
+//! - 上面兩種的目標不是登記的主分支（有人在 GitHub 上改過）→ 停下（`wrong_base`）。
 //! - 只有關掉的或沒有 → `gh pr create`（不開成草稿：有些 repo 草稿不跑 CI，等 CI 會等不到）。
 //!
 //! 開完、記進資料檔之前被砍：重來時查得到剛開的那張，沿用，不會開第二張。交回的 `head` 一律是控制程式那份 HEAD。
@@ -14,6 +15,7 @@ use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::{
     CHECKING, MERGED, Step, broken, failed, gh_json, merged_elsewhere, need, passed, retrying,
+    wrong_base,
 };
 use crate::engine::program::workspace::branch::PREFIX;
 use crate::outbound::{self, Blocked};
@@ -54,7 +56,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 "--state",
                 "all",
                 "--json",
-                "number,url,state,headRefOid",
+                "number,url,state,headRefOid,baseRefName",
             ],
             None,
         )) {
@@ -68,6 +70,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             let Some(pr) = pr_of(&open, &now, CHECKING) else {
                 return Ok(Step::Flaky(format!("gh pr list 的輸出少了欄位：{open}")));
             };
+            if let Some(stop) = wrong_base(&open, &base, pr.number) {
+                return Ok(stop);
+            }
             let n = pr.number.to_string();
             if let Err(b) = outbound::pr_edit(&ctx.gh, ctx.outbound, repo, &n, &body) {
                 return Ok(blocked(b));
@@ -79,6 +84,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             let Some(pr) = pr_of(&done, &now, MERGED) else {
                 return Ok(Step::Flaky(format!("gh pr list 的輸出少了欄位：{done}")));
             };
+            if let Some(stop) = wrong_base(&done, &base, pr.number) {
+                return Ok(stop);
+            }
             return Ok(Step::done(if done["headRefOid"] == now.as_str() {
                 passed(Some(pr))
             } else {
