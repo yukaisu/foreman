@@ -201,7 +201,7 @@ fn each_way_of_settling_and_the_last_one_ends_the_job() {
     t.shows(
         job,
         &[
-            "1 做完了：示意圖（換好了；指令登記的）\n     你說：換吧",
+            "1 做完了：示意圖（換好了；指令登記的）\n     你說：換吧\n  2 劃掉了",
             "2 劃掉了：提示（沒人看；指令登記的）",
             "處理好一件：foreman job settle <件號> --done",
             "登記錯了、劃錯了：foreman job take-back <件號>",

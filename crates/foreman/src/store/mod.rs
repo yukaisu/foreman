@@ -343,6 +343,28 @@ pub struct TookBack {
     pub opened: Option<JobId>,
 }
 
+/// 巡查對剩下的事的寫入（規則在 `leftovers.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftoverWrite {
+    /// 把這一件「AI 做得了」的開成一件小修。
+    Open { item: i64 },
+}
+
+/// `LeftoverWrite` 之後。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftoverDone {
+    /// 開成了 `job`；`from` 是剩下它的那件工作，`version` 是那件現在的修改次數。
+    Opened {
+        from: JobId,
+        version: i64,
+        job: JobId,
+    },
+    /// 現在開不成，原因寫在那一件上：過一陣子再試，或已經改成交給使用者。
+    Held { from: JobId, version: i64 },
+    /// 寫入前又變了（處理過了、移出本週、名額滿了）：什麼都沒寫。
+    NotNow,
+}
+
 /// 一件剩下的事（`leftovers` 一列，加上它指到的工作的標題）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftoverRow {
@@ -365,6 +387,8 @@ pub struct LeftoverRow {
     pub actor: Option<String>,
     /// 寫給人看的一句：為什麼還沒自動開、拿回來的理由。
     pub note: Option<String>,
+    /// AI 做得了、現在沒去開的原因：在排隊，或原本那件不在本週。讀的時候現算，不存。
+    pub queue: Option<String>,
 }
 
 /// 停在收尾的工作，剩下的事現在怎樣。

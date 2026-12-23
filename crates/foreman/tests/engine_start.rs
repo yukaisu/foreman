@@ -379,6 +379,12 @@ impl Store for Counting {
     ) -> Result<foreman::store::QuestionDone, StoreError> {
         self.inner.question(w)
     }
+    fn leftover(
+        &self,
+        w: foreman::store::LeftoverWrite,
+    ) -> Result<foreman::store::LeftoverDone, StoreError> {
+        self.inner.leftover(w)
+    }
 }
 
 #[test]

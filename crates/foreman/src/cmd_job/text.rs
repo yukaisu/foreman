@@ -220,11 +220,11 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
                 plain(&l.advice)
             ));
         }
-        if let Some(said) = &l.said {
-            out.push(format!("     你說：{}", plain(said)));
-        }
         if let Some(note) = l.note.as_deref().filter(|_| l.state == "open") {
             out.push(format!("     {}", plain(note)));
+        }
+        if let Some(queue) = &l.queue {
+            out.push(format!("     {queue}"));
         }
         if let Some(d) = &l.doubt {
             out.push(format!("     AI 說有人在做，查不到：{}", plain(d)));

@@ -7,16 +7,29 @@
 //!   真的在做（`busy_sql`）才劃掉，查不過就留著並寫原因。拿 47 件真的剩事試過，兩個 AI 都把同一件沒人做的事當成有人在做。
 //! - 「還有沒處理的就不能結束」不擋在這裡，擋在 `apply.rs` 的 `write`：改狀態的每條路都經過它。
 //! - 沒有清單紀錄的（換版過來才會）不自己過：不知道有沒有剩，要人看過再核准。
+//! - 「AI 做得了」的由巡查一件一件開成小修（`open_one`）。只開 `AUTO_LAYERS` 層、同時最多跑 `AUTO_AT_ONCE` 件：
+//!   修一件又冒出好幾件時停得下來。開工作跟記剩事同一筆寫入，條件含「還沒處理」，砍掉重開也只會開一件。
 
 use super::*;
 use crate::store::read::{busy_sql, wrapping};
 use crate::store::said::SaidLeftover;
-use crate::store::{Brief, SettleAct, SettleHow, Settled, TakeBackAct, TookBack, WrapUp};
+use crate::store::{
+    Brief, LeftoverDone, LeftoverWrite, SettleAct, SettleHow, Settled, TakeBackAct, TookBack,
+    WrapUp,
+};
 use foreman_core::said::LEFTOVERS;
 use foreman_core::table::{Body, Step, WRAP_UP};
 
 /// 剩下的事開成工作用哪張步驟表（`tables/small-fix.toml` 的表名）。
 pub const SMALL_FIX: &str = "small-fix";
+
+/// 程式從剩下的事自動開的，同時最多幾件在跑。停下等使用者的不算，所以使用者一次按好幾件〔開始〕可以超過。
+/// 什麼時候調：排隊的常常等超過半天、而機器與 AI 用量都還有餘。
+pub const AUTO_AT_ONCE: i64 = 3;
+
+/// 自動接著做幾層：甲剩乙、乙剩丙都自動開，丙再剩下的交給使用者。
+/// 什麼時候調：第 2 層做出來的大多被放棄就降，第 3 層交給使用者的大多照樣叫 AI 做就加。
+pub const AUTO_LAYERS: i64 = 2;
 
 /// 同一格重做時，前一份還沒處理的怎麼收的。`job show` 照印。
 const REPLACED: &str = "這一格重做，換成新的一份";
@@ -83,7 +96,10 @@ pub(super) fn save(
          WHERE job_id = ?3 AND state = 'open'",
         params![REPLACED, now, job],
     )?;
+    // 存的當下就判層數，不等輪到它開：名額滿的時候輪不到，`job show` 會把它印成在排隊。
+    let too_deep = layers(tx, job)? >= AUTO_LAYERS;
     for (n, x) in (1i64..).zip(list) {
+        let yours = too_deep && x.kind == "ai";
         let doubt = match x.drop_as.as_deref() {
             Some("taken") if x.kind == "drop" => doubt(tx, job, x.by_job)?,
             _ => None,
@@ -91,8 +107,8 @@ pub(super) fn save(
         let dropped = x.kind == "drop" && doubt.is_none();
         tx.execute(
             "INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, \
-             doubt, state, how, actor, at, settled_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             doubt, state, how, actor, at, settled_at, yours, note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 job,
                 run,
@@ -109,11 +125,104 @@ pub(super) fn save(
                 dropped.then_some(&x.kind_why),
                 dropped.then_some(By::Program.as_str()),
                 now,
-                dropped.then_some(now)
+                dropped.then_some(now),
+                yours,
+                yours.then(deep_note)
             ],
         )?;
     }
     Ok(())
+}
+
+/// 層數到頂的那一件上寫的話。
+fn deep_note() -> String {
+    format!("已經是自動接著做的第 {AUTO_LAYERS} 層，交給你看")
+}
+
+/// 這件工作是自動接著做的第幾層：由程式把剩事開成它的，往上算一層；人登記的不算。最多數到 `AUTO_LAYERS`。
+fn layers(conn: &Connection, job: JobId) -> Result<i64, StoreError> {
+    let sql = "WITH RECURSIVE up (job, n) AS (SELECT ?1, 0 UNION ALL \
+         SELECT l.job_id, up.n + 1 FROM up JOIN leftovers l \
+         ON l.became_job = up.job AND l.actor = 'program' WHERE up.n < ?2) SELECT max(n) FROM up";
+    Ok(conn.query_row(sql, [job, AUTO_LAYERS], |r| r.get(0))?)
+}
+
+/// 程式從剩下的事自動開的、現在真的在跑的有幾件。只有這一句：巡查的清單、`open_one`、`job show` 都用它。
+/// 停下等使用者的、AI 問了題在等答案的（狀態仍是在跑，最長等 7 天）、移出本週的都不占名額。
+pub(in crate::store) fn auto_running_sql() -> String {
+    format!(
+        "(SELECT count(*) FROM jobs j WHERE {} AND j.status <> 'waiting_you' \
+         AND EXISTS (SELECT 1 FROM leftovers a WHERE a.became_job = j.id AND a.actor = 'program') \
+         AND NOT EXISTS (SELECT 1 FROM questions q \
+         WHERE q.job_id = j.id AND q.run = j.run AND q.answer IS NULL))",
+        busy_sql("j")
+    )
+}
+
+/// 能往下走的來源：停在收尾、在本週、按過開始。`t` 是 `jobs` 在那句查詢裡的名字。
+pub(in crate::store) fn can_open_from(t: &str) -> String {
+    let wrap = wrapping(t);
+    format!("({wrap} AND {t}.place = 'this_week' AND {t}.started = 1)")
+}
+
+pub(in crate::store) fn write(
+    conn: &mut Connection,
+    now: Millis,
+    w: &LeftoverWrite,
+) -> Result<LeftoverDone, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let done = match w {
+        LeftoverWrite::Open { item } => open_one(&tx, now, *item)?,
+    };
+    tx.commit()?;
+    Ok(done)
+}
+
+/// 把一件「AI 做得了」的開成小修，並記成變成那件工作；是最後一件的話，來源同一筆結束。
+/// 巡查列出來之後可能又變了，條件在這裡全部重查一次。
+fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, StoreError> {
+    let sql = format!(
+        "SELECT j.id, j.version, l.note, {running} FROM leftovers l JOIN jobs j ON j.id = l.job_id \
+         WHERE l.id = ?1 AND l.kind = 'ai' AND l.state = 'open' AND l.yours = 0 AND {ready}",
+        running = auto_running_sql(),
+        ready = can_open_from("j"),
+    );
+    let found: Option<(JobId, i64, Option<String>, i64)> = tx
+        .query_row(&sql, [item], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    let Some((from, version, note, running)) = found else {
+        return Ok(LeftoverDone::NotNow);
+    };
+    let held = LeftoverDone::Held { from, version };
+    if layers(tx, from)? >= AUTO_LAYERS {
+        let sql = "UPDATE leftovers SET yours = 1, note = ?1 WHERE id = ?2";
+        tx.execute(sql, params![deep_note(), item])?;
+        return Ok(held);
+    }
+    if running >= AUTO_AT_ONCE {
+        return Ok(LeftoverDone::NotNow);
+    }
+    let job = match open_fix(tx, now, item, By::Program, None)? {
+        Ok(job) => job,
+        Err(why) => {
+            let why = format!("還沒自動開：{why}");
+            if note.as_deref() != Some(why.as_str()) {
+                let sql = "UPDATE leftovers SET note = ?1 WHERE id = ?2";
+                tx.execute(sql, params![why, item])?;
+            }
+            return Ok(held);
+        }
+    };
+    let settle = SettleAct {
+        item,
+        how: SettleHow::Job { id: job },
+        said: None,
+        by: By::Program,
+    };
+    let version = settle_in(tx, now, &settle, "state = 'open'")?.version;
+    Ok(LeftoverDone::Opened { from, version, job })
 }
 
 /// AI 說工作 `by` 在做這件事：查得過回 `None`，查不過回原因（給人看）。

@@ -11,7 +11,10 @@ use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
     Opening, Read, StoreError,
 };
-use foreman::store::{HeldDone, HeldWrite, QuestionDone, QuestionWrite, UpgradeDone, UpgradeWrite};
+use foreman::store::{
+    HeldDone, HeldWrite, LeftoverDone, LeftoverWrite, QuestionDone, QuestionWrite, UpgradeDone,
+    UpgradeWrite,
+};
 use foreman_core::criteria::Report as AiReport;
 use foreman_core::decide::{Event, Refusal, Status};
 use std::cell::RefCell;
@@ -350,6 +353,10 @@ pub enum Point {
     BeforeDue,
     /// 到期照預設答寫進去了，巡查還沒收到結果：`Store::question` 寫進去之後。
     AfterDue,
+    /// 挑好一件剩下的事要開成工作、還沒送：`Store::leftover` 被叫、還沒寫之前。
+    BeforeLeftover,
+    /// 開成工作寫進去了，巡查還沒收到結果：`Store::leftover` 寫進去之後。
+    AfterLeftover,
 }
 
 pub const POINTS: [Point; 3] = [Point::BeforeCheck, Point::AfterRecord, Point::AfterApply];
@@ -478,6 +485,17 @@ impl Store for DyingStore {
         }
         let r = self.inner.question(w)?;
         if self.crash.borrow_mut().pass(Point::AfterDue) {
+            return Err(died());
+        }
+        Ok(r)
+    }
+    fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
+        let dead = self.crash.borrow().dead;
+        if dead || self.crash.borrow_mut().pass(Point::BeforeLeftover) {
+            return Err(died());
+        }
+        let r = self.inner.leftover(w)?;
+        if self.crash.borrow_mut().pass(Point::AfterLeftover) {
             return Err(died());
         }
         Ok(r)

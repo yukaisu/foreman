@@ -54,6 +54,9 @@ fn describe(p: Point) -> &'static str {
         }
         Point::BeforeFire | Point::AfterFire => unreachable!("等 10 秒的交界在 held_crash"),
         Point::BeforeDue | Point::AfterDue => unreachable!("題目到期的交界在 question_crash"),
+        Point::BeforeLeftover | Point::AfterLeftover => {
+            unreachable!("開成工作的交界在 leftovers_auto")
+        }
     }
 }
 

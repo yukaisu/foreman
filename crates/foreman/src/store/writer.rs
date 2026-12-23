@@ -33,11 +33,11 @@ use super::schema;
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed,
     DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger,
-    LedgerAct, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening,
-    PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct,
-    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
-    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words,
-    apply, probe,
+    LedgerAct, LeftoverDone, LeftoverWrite, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade,
+    OpenChildren, Opened, Opening, PickAct, Project, Publish, PublishOutcome, Published,
+    QuestionDone, QuestionWrite, RiskAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -107,6 +107,11 @@ enum Request {
     Settle(Box<SettleAct>, SyncSender<Result<Settled, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
+    /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
+    Leftover(
+        Box<LeftoverWrite>,
+        SyncSender<Result<LeftoverDone, StoreError>>,
+    ),
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
@@ -434,6 +439,11 @@ impl Handle {
         self.ask(|reply| Request::TakeBack(Box::new(act), reply))
     }
 
+    /// 巡查把一件「AI 做得了」的剩事開成小修。開成了發兩件的通知；寫了原因的發原本那件的。
+    pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
+        self.ask(|reply| Request::Leftover(Box::new(w), reply))
+    }
+
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
     /// 換法做不到回 `SwitchRefused`。被拒絕時什麼都沒寫、不發通知。
     pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
@@ -692,6 +702,16 @@ fn serve(
                     std::iter::once(job_changed(t.job, t.version))
                         .chain(opened)
                         .collect()
+                });
+            }
+            Request::Leftover(w, reply) => {
+                let result = apply::leftovers::write(&mut conn, clock(), &w);
+                out.answer(reply, result, |d| match d {
+                    LeftoverDone::Opened { from, version, job } => {
+                        vec![job_changed(*from, *version), job_changed(*job, 1)]
+                    }
+                    LeftoverDone::Held { from, version } => vec![job_changed(*from, *version)],
+                    LeftoverDone::NotNow => Vec::new(),
                 });
             }
             Request::Switch(act, reply) => {
@@ -1113,6 +1133,7 @@ impl Request {
             },
             Request::OpenChildren(..)
             | Request::Upgrade(..)
+            | Request::Leftover(..)
             | Request::MarkDone(..)
             | Request::Alert(..)
             | Request::Tidy(..)
@@ -1139,6 +1160,7 @@ impl Request {
             | Request::Grant(..)
             | Request::Settle(..)
             | Request::TakeBack(..)
+            | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::PickUpgrade(..)
