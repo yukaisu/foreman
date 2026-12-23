@@ -1845,6 +1845,17 @@ async function checkFixes(browser, srvUrl, doc) {
     const t = await page.textContent('#panel-title');
     return t.startsWith('放棄') ? [`標題寫「${t}」`] : [];
   });
+  // 小修等你開始：按之前看不到全文，AI 替你決定的只有「打算怎麼做」這列講得到，少了就等於沒告訴你。
+  await add(at('normal'), '小修開始前看得到替你決定的', async (page) => {
+    if (!(await openJob(page, 470))) return ['470 的面板沒打開'];
+    const rows = await page.$$eval('#panel .kv', (els) => els.map((e) => [e.querySelector('.k')?.textContent, e.querySelector('.v li, .v')?.textContent ?? '']));
+    const how = rows.find(([k]) => k === '打算怎麼做');
+    const missing = ['你要的', '做完看到', '不做', '怎樣算做完'].filter((k) => !rows.some(([r]) => r === k));
+    return [
+      ...(how?.[1].startsWith('替你決定的：') ? [] : [`「打算怎麼做」那列是 ${JSON.stringify(how ?? null)}，第一項該是「替你決定的：」開頭`]),
+      ...(missing.length ? [`少了 ${missing.join('、')}`] : []),
+    ];
+  });
   // 第 16 件：〔送意見〕送出後切到對話分頁，最後一則是剛送的字。
   await add(at('normal'), '送意見後看得到', async (page) => {
     await page.click('#board [data-job="414"] button[data-button="B10"]');

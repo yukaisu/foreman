@@ -418,7 +418,7 @@ pub struct Project {
     /// 改了哪裡先跑哪幾種檢查；`None` 是沒登記，全跑。
     #[serde(default)]
     pub pick: Option<Vec<ProjectPick>>,
-    /// 哪些路徑算畫面（`/` 結尾是整個資料夾，其他是剛好那個檔）；`None` 是沒登記，空清單是沒有畫面。
+    /// 哪些路徑算畫面（`/` 結尾是整個資料夾，其他是那個檔；資料夾漏了 `/` 也當整個資料夾）；`None` 是沒登記，空清單是沒有畫面。
     #[serde(default)]
     pub ui_paths: Option<Vec<String>>,
 }
