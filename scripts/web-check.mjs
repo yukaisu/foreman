@@ -1139,10 +1139,11 @@ async function checkSlip(browser, base) {
     return sent.n === n;
   };
   // 按住 Enter：第一次重送前那段停頓有的電腦比 0.6 秒長，先隔 0.7 秒，再每 30 毫秒重送一次。
+  // 只重送 10 次（共約 1 秒）：機器忙時拖過 3 秒，紅色那顆自己收回，後面就對不上。
   const hold = async (page) => {
     await page.keyboard.down('Enter');
     await gap(page);
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 10; i++) {
       await page.keyboard.down('Enter');
       await page.waitForTimeout(30);
     }
