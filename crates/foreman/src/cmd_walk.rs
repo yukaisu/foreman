@@ -4,7 +4,8 @@
 //! 只看表、不碰真的東西：不開資料檔、不起工人、不叫 AI，跑完什麼都沒留下。
 //! 照表走一步用的是真工作同一個 `decide`，每行的講法是 `job show` 同一個 `text::note`，兩邊不各寫一份。
 //!
-//! 假工作的走法固定（同樣的參數一定印出同樣的結果，才能存成文字檔比對）：每格都過、關卡都核准、
+//! 假工作的走法固定（同樣的參數一定印出同樣的結果，才能存成文字檔比對）：每格都過、關卡都核准
+//! （改到不能改的地方那一關不收核准，走到就停）、
 //! 開子工作的格子一律當成開了兩件、兩件都做完。只有點名的格子例外：`--fail 格子=N` 是那一格前 N 次都不過，
 //! `--reject 格子=N` 是那個關卡前 N 次都被退回。
 //!
@@ -18,8 +19,9 @@ use crate::cmd_table::{print_problems, read_under, say};
 use crate::exit;
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{self, ChildSpec, Event, Job, Status, Why};
+use foreman_core::needs_you::ask_at;
 use foreman_core::snapshot;
-use foreman_core::table::{Body, FactSource, FactType, Table, Value};
+use foreman_core::table::{Body, FactSource, FactType, OUTSIDE, OVER_SIZE, Table, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -193,6 +195,16 @@ pub fn walk(table: &Table, script: &Script, limit: usize, out: &mut dyn FnMut(&s
                 run: *run,
                 cancelled: 0,
             },
+            // 改到不能改的地方那一關：核准、退回都不收，真的工作也停在這裡。
+            Status::WaitingYou {
+                step,
+                why: Why::Gate,
+                ..
+            } if ask_at(table, *step) == Some(OUTSIDE) => {
+                out(&format!("結束：{}（這一關不能往下走）", text::status(&job.status, &steps)));
+                leftovers(script, &used_fail, &used_reject, out);
+                return Ended::Settled;
+            }
             Status::WaitingYou {
                 step,
                 run,
@@ -534,6 +546,10 @@ fn check(table: &Table, parsed: &Parsed) -> Result<Script, Vec<String>> {
             };
             if gate && !is_gate {
                 problems.push(format!("{flag} {id}：只能點關卡，這一格是{kind}"));
+            } else if gate
+                && matches!(&step.body, Body::Gate { ask: Some(a), .. } if [OVER_SIZE, OUTSIDE].contains(&a.as_str()))
+            {
+                problems.push(format!("{flag} {id}：這一關不收退回"));
             } else if !gate && !matches!(step.body, Body::Ai { .. } | Body::Program { .. }) {
                 problems.push(format!("{flag} {id}：只能點 AI 或程式格子，這一格是{kind}"));
             } else if !seen.insert((flag, id)) {

@@ -207,6 +207,49 @@ fn rejecting_a_gate_without_reject_to_cancels_the_job() {
     assert_eq!(last_line(&out), "結束：取消了", "{out}");
 }
 
+/// 正式的小修步驟表：開工作不用給資料；改太多行只停一次、審程式退回再改不再停；改到不能改的地方停住、不往下走；
+/// 這兩關點 `--reject` 不收。
+#[test]
+fn small_fix_stops_once_when_too_big_and_for_good_when_outside() {
+    let walk = |lines: &str, outside: &str, more: &[&str]| {
+        let (lines, outside) = (
+            format!("changed_lines={lines}"),
+            format!("outside={outside}"),
+        );
+        let mut args = vec!["table", "walk", "tables/small-fix.toml"];
+        args.extend(["--set", "scope_note=x", "--set", &lines, "--set", &outside]);
+        args.extend(more);
+        foreman(&args)
+    };
+    let again = ["--fail", "code-review=1"];
+    let (code, out, err) = walk("151", "false", &again);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.matches("over-size 停下等你").count(), 1, "{out}");
+    assert_eq!(
+        out.matches("over-size 跳過：先前核准過，不再問").count(),
+        1,
+        "{out}"
+    );
+    assert_eq!(last_line(&out), "結束：走完了");
+    let (code, out, _) = walk("150", "false", &again);
+    assert_eq!(code, Some(0));
+    assert!(!out.contains("over-size 停下等你"), "{out}");
+    let (code, out, _) = walk("151", "true", &[]);
+    assert_eq!(code, Some(0));
+    assert!(last_line(&out).contains("不能往下走"), "{out}");
+    for after in ["over-size", "checks", "push"] {
+        assert!(!out.contains(after), "停住之後還走到 {after}：{out}");
+    }
+    for gate in ["over-size", "outside"] {
+        let (code, _, err) = walk("1", "false", &["--reject", &format!("{gate}=1")]);
+        assert_eq!(code, Some(2));
+        assert!(
+            err.contains(&format!("--reject {gate}：這一關不收退回")),
+            "{err}"
+        );
+    }
+}
+
 #[test]
 fn unused_fail_times_get_a_reminder_after_the_end() {
     // touches_ui=false：mockup 被跳過，點它的 --fail 一次都沒用到。

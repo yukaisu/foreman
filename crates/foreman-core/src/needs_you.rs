@@ -15,7 +15,7 @@
 //! - 一件現在最多一類在等你（選一個只在跑的時候、其他只在停下時），所以不做「同一件還有哪幾類」。
 
 use crate::decide::{Event, Job, Status, Why, decide};
-use crate::table::{Body, FactType, Table, Value, WRAP_UP};
+use crate::table::{Body, CONFIRM_START, FactType, OUTSIDE, OVER_SIZE, Table, Value, WRAP_UP};
 
 /// 一題還沒答的題：題目編號，與哪一次執行問的。讀資料檔那層給。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub enum Waiting {
     GateUnknown,
 }
 
-/// 關卡標的種類。只收算「等你」的五種：等你按開始不算等你（見檔頭），失敗那類不是關卡。
+/// 關卡標的種類。只收算「等你」的八種：等你按開始不算等你（見檔頭），失敗那類不是關卡。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateKind {
     ConfirmDirection,
@@ -51,10 +51,16 @@ pub enum GateKind {
     Mockup,
     FirstTake,
     Merge,
+    /// 小修開始前看一眼。
+    ConfirmStart,
+    /// 改太多行：能照樣做完。
+    OverSize,
+    /// 改到不能改的地方：往下走不收。
+    Outside,
 }
 
 impl GateKind {
-    /// 對到的等你類別：同名那類。
+    /// 對到的等你類別：同名那類；超出範圍的兩種（改太多行、改到不能改的地方）合成一類。
     pub fn you_kind(self) -> YouKind {
         match self {
             GateKind::ConfirmDirection => YouKind::ConfirmDirection,
@@ -62,17 +68,22 @@ impl GateKind {
             GateKind::Mockup => YouKind::Mockup,
             GateKind::FirstTake => YouKind::FirstTake,
             GateKind::Merge => YouKind::Merge,
+            GateKind::ConfirmStart => YouKind::ConfirmStart,
+            GateKind::OverSize | GateKind::Outside => YouKind::Scope,
         }
     }
 
-    /// 照畫面格式 `you.kind` 那張表：合併時 AI 已經做完，不擋；其他四種 AI 停在這關等你。
+    /// 照畫面格式 `you.kind` 那張表：合併時 AI 已經做完，不擋；其他的 AI 停在這關等你。
     pub fn blocks_ai(self) -> bool {
         match self {
             GateKind::Merge => false,
             GateKind::ConfirmDirection
             | GateKind::ApprovePlan
             | GateKind::Mockup
-            | GateKind::FirstTake => true,
+            | GateKind::FirstTake
+            | GateKind::ConfirmStart
+            | GateKind::OverSize
+            | GateKind::Outside => true,
         }
     }
 }
@@ -97,6 +108,9 @@ pub fn gate_ask(ask: Option<&str>) -> GateAsk {
         Some("mockup") => GateAsk::Kind(GateKind::Mockup),
         Some("first_take") => GateAsk::Kind(GateKind::FirstTake),
         Some("merge") => GateAsk::Kind(GateKind::Merge),
+        Some(CONFIRM_START) => GateAsk::Kind(GateKind::ConfirmStart),
+        Some(OVER_SIZE) => GateAsk::Kind(GateKind::OverSize),
+        Some(OUTSIDE) => GateAsk::Kind(GateKind::Outside),
         Some("start") => GateAsk::Start,
         Some(WRAP_UP) => GateAsk::WrapUp,
         _ => GateAsk::Unknown,
@@ -177,10 +191,12 @@ pub struct YouNeed {
 pub enum YouKind {
     Choose,
     ConfirmDirection,
+    ConfirmStart,
     ApprovePlan,
     MissingFact,
     Mockup,
     FirstTake,
+    Scope,
     ChildCancelled,
     Failed,
     Unreadable,
@@ -192,13 +208,15 @@ pub enum YouKind {
 
 impl YouKind {
     /// 照畫面格式的順序；`crates/foreman/tests/needs_you_format.rs` 拿它對說明那張表。
-    pub const ALL: [YouKind; 13] = [
+    pub const ALL: [YouKind; 15] = [
         YouKind::Choose,
         YouKind::ConfirmDirection,
+        YouKind::ConfirmStart,
         YouKind::ApprovePlan,
         YouKind::MissingFact,
         YouKind::Mockup,
         YouKind::FirstTake,
+        YouKind::Scope,
         YouKind::ChildCancelled,
         YouKind::Failed,
         YouKind::Unreadable,
@@ -213,10 +231,12 @@ impl YouKind {
         match self {
             YouKind::Choose => "choose",
             YouKind::ConfirmDirection => "confirm_direction",
+            YouKind::ConfirmStart => "confirm_start",
             YouKind::ApprovePlan => "approve_plan",
             YouKind::MissingFact => "missing_fact",
             YouKind::Mockup => "mockup",
             YouKind::FirstTake => "first_take",
+            YouKind::Scope => "scope",
             YouKind::ChildCancelled => "child_cancelled",
             YouKind::Failed => "failed",
             YouKind::Unreadable => "unreadable",

@@ -328,7 +328,7 @@ fn today_these_slip_through() {
     }
 }
 
-/// 歷史的每一種（裡面帶兩種跳過原因）與要做的事每一種，各一件和它在資料檔裡的寫法。
+/// 歷史的每一種（裡面帶三種跳過原因）與要做的事每一種，各一件和它在資料檔裡的寫法。
 fn note_cases() -> Vec<(Note, &'static str)> {
     let skipped = |why| Note::Skipped { step: 2, why };
     vec![
@@ -342,6 +342,10 @@ fn note_cases() -> Vec<(Note, &'static str)> {
         (
             skipped(Skip::NoChildren),
             r#"{"kind":"skipped","step":2,"why":{"kind":"no_children"}}"#,
+        ),
+        (
+            skipped(Skip::ApprovedBefore),
+            r#"{"kind":"skipped","step":2,"why":{"kind":"approved_before"}}"#,
         ),
         (
             Note::Entered {
@@ -658,6 +662,7 @@ fn skip_index(skip: &Skip) -> usize {
     match skip {
         Skip::CondFalse { .. } => 0,
         Skip::NoChildren => 1,
+        Skip::ApprovedBefore => 2,
     }
 }
 
@@ -702,7 +707,7 @@ fn every_note_and_effect_has_a_pinned_form() {
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
     assert_eq!(kinds.len(), 35, "表裡缺了某種歷史");
-    assert_eq!(skips.len(), 2, "表裡缺了某種跳過原因");
+    assert_eq!(skips.len(), 3, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(
         "釘住了 {} 種歷史寫法、{} 種要做的事寫法",

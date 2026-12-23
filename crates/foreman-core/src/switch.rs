@@ -17,8 +17,9 @@
 
 use crate::actions;
 use crate::decide::{self, Event, Feedback, Job, Refusal, Status, Why};
+use crate::needs_you::ask_at;
 use crate::snapshot::Frozen;
-use crate::table::{Body, Step, Table, WRAP_UP};
+use crate::table::{Body, OUTSIDE, Step, Table, WRAP_UP};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -382,7 +383,7 @@ pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Ve
     }
     let moved = convert(job, nt, &map, how, edge);
     // 換完走得動：照新狀態送一件「往下走」的事試一次（只算，不留）。
-    let trial = match probe(&moved.status) {
+    let trial = match probe(&moved.status, nt) {
         None => None,
         Some(event) => match decide::decide(nt, &moved, &event) {
             Ok(d) => Some(d.job),
@@ -486,8 +487,14 @@ pub fn unsafe_action(step: &Step) -> Option<&str> {
 }
 
 /// 換過去的狀態要送哪一件「往下走」的事試；等補資料、還沒開始的不送。
-fn probe(status: &Status) -> Option<Event> {
+/// 停在改到不能改的地方那一關也不送：它本來就不收核准，試了會被當成換過去走不動。
+fn probe(status: &Status, new: &Table) -> Option<Event> {
     match status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } if ask_at(new, *step) == Some(OUTSIDE) => None,
         Status::WaitingYou { run, why, .. } => match why {
             Why::Gate | Why::WrapUp | Why::ChildCancelled { .. } | Why::AfterCancelled { .. } => {
                 Some(Event::Approve { run: *run })

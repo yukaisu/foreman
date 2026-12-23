@@ -105,6 +105,7 @@ names!(refusal_name, REFUSAL_NAMES, Refusal, {
 names!(skip_name, SKIP_NAMES, Skip, {
     Skip::CondFalse { .. } => "跳過:條件不成立",
     Skip::NoChildren => "跳過:沒有子工作",
+    Skip::ApprovedBefore => "跳過:核准過了",
 });
 
 thread_local! {
@@ -1407,6 +1408,59 @@ fn s_wrap_up() {
     );
 }
 
+/// 格式 8：a 做完停在 `ask` 那一關，過了做 b，b 不過退回 a。
+fn scope_gate(ask: &str) -> W {
+    let t = parse(&format!(
+        "format = 8\nname = \"t\"\ntitle = \"超出範圍\"\n{}\
+         [[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"停\"\nask = \"{ask}\"\n\
+         [[step]]\nid = \"b\"\nkind = \"ai\"\nprompt = \"b.md\"\n\
+         on_fail = {{ back_to = \"a\", max = 3 }}\n",
+        ai("a")
+    ))
+    .unwrap();
+    let mut w = W::new(t, &[]);
+    w.start();
+    w.go("a");
+    w.pass();
+    w.go("g");
+    w
+}
+
+fn s_over_size_asks_once() {
+    // 停下時不算進過（停著時換版、換回才不會被當成核准過），核准時才加；退回不收（等於取消整件）。
+    let mut w = scope_gate("over_size");
+    assert_eq!(w.why(), &Why::Gate);
+    assert_eq!(w.job.entries.get(&1), None, "停下時就加的話會被當成核准過");
+    let run = w.run();
+    let note = "x".to_string();
+    assert_eq!(w.no(Event::Reject { run, note }), Refusal::NotNow);
+    w.approve();
+    assert_eq!(w.job.entries.get(&1), Some(&1));
+    // 後面不過退回來再做一次：不再停第二次。
+    w.go("b");
+    w.fail("再改");
+    w.go("a");
+    w.pass();
+    w.go("b");
+    assert!(w.notes.contains(&Note::Skipped {
+        step: 1,
+        why: Skip::ApprovedBefore
+    }));
+}
+
+fn s_outside_never_goes_on() {
+    // 改到不能改的地方：核准、退回都不收、什麼都沒變，只剩放棄或移出本週。
+    let mut w = scope_gate("outside");
+    let before = w.job.clone();
+    let run = w.run();
+    let note = "x".to_string();
+    assert_eq!(w.no(Event::Approve { run }), Refusal::NotNow);
+    assert_eq!(w.no(Event::Reject { run, note }), Refusal::NotNow);
+    assert_eq!(w.job, before);
+    w.ok(Event::Cancel);
+    assert_eq!(w.job.status, Status::Cancelled);
+}
+
 fn s_after_cancelled() {
     // 要等的被取消：停在第 0 格等你、發新編號、還沒進過任何一格；不叫停任何東西。
     let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
@@ -1666,6 +1720,8 @@ fn r_old_approve() {
 const SCENARIOS: &[(&str, fn())] = &[
     ("直線走到做完", s_straight_line),
     ("交完剩下的事停在收尾", s_wrap_up),
+    ("改太多行只問一次", s_over_size_asks_once),
+    ("改到不能改的地方不往下走", s_outside_never_goes_on),
     ("條件不成立跳過、最後一格被跳過也到做完", s_skip_until_done),
     (
         "條件缺值停下，另一條確定不成立時跳過",

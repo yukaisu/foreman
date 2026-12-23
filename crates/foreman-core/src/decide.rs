@@ -39,10 +39,14 @@
 //! - 跟主分支衝突（`Conflicted`，只有合併那類動作會送）照那一格的 `on_conflict` 退回，次數記在 `Job.conflicts`，
 //!   跟不過的退回次數（`backs`）分開算、規則一樣。沒寫 `on_conflict` 或次數用完 → 照沒做完停下：你按再試重跑同一格，
 //!   這一格的衝突次數歸零（還衝突就再退回）。`conflicts` 跟 `lost` 一樣，舊資料沒有、空的時候不寫出來。
+//! - 改太多行那一關（`ask = "over_size"`）只問一次：它的 `entries` 是核准時才加（別種關卡停下時就加），走到時大於 0
+//!   就是你選過「照樣做完」，跳過不停。停下時就加的話，停著時換版、換回會被當成核准過。
+//!   改到不能改的地方那一關（`ask = "outside"`）核准也不收：往下走就會推上 GitHub。兩關都不收退回：
+//!   沒寫 `reject_to` 的退回等於取消整件，要收掉走放棄（留得下原因）。
 
 use crate::criteria::{self, Criteria, Locked, Report, Verdict};
 use crate::place::Place;
-use crate::table::{Body, FactSource, Op, Step, Table, Value, WRAP_UP};
+use crate::table::{Body, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WRAP_UP};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -452,6 +456,8 @@ pub enum Skip {
     CondFalse { fact: String },
     /// 開子工作的格子沒有清單可開（交清單的那一格被跳過，或清單是空的）。
     NoChildren,
+    /// 改太多行那一關你核准過了，不再問第二次。
+    ApprovedBefore,
 }
 
 /// 拒絕的原因。拒絕時工作完全不動。
@@ -720,6 +726,13 @@ impl<'a> Walk<'a> {
                 },
                 Event::Approve { .. },
             ) => {
+                match self.gate_ask(step) {
+                    Some(OUTSIDE) => return Err(Refusal::NotNow),
+                    Some(OVER_SIZE) => {
+                        self.bump(step)?;
+                    }
+                    _ => {}
+                }
                 self.notes.push(Note::Approved { step });
                 self.lock(step, true)?;
                 self.after(step);
@@ -743,7 +756,12 @@ impl<'a> Walk<'a> {
                     ..
                 },
                 Event::Reject { note, .. },
-            ) => self.reject(step, note)?,
+            ) => {
+                if matches!(self.gate_ask(step), Some(OUTSIDE | OVER_SIZE)) {
+                    return Err(Refusal::NotNow);
+                }
+                self.reject(step, note)?
+            }
             (
                 S::WaitingYou {
                     step,
@@ -805,6 +823,11 @@ impl<'a> Walk<'a> {
                 table.steps.len()
             ))
         })
+    }
+
+    /// 第 `s` 格關卡標的 `ask`；不是關卡、沒標是 `None`。
+    fn gate_ask(&self, s: usize) -> Option<&'a str> {
+        crate::needs_you::ask_at(self.table, s)
     }
 
     /// 表裡指到別格的名字換成序號。
@@ -902,6 +925,14 @@ impl<'a> Walk<'a> {
                     entry,
                 });
                 self.job.status = Status::Running { step: s, run };
+            }
+            Body::Gate { ask, .. } if ask.as_deref() == Some(OVER_SIZE) => {
+                // 只問一次：這一關的進格次數是核准時才加的，大於 0 就是你選過「照樣做完」（見檔頭）。
+                if self.job.entries.get(&s).copied().unwrap_or(0) > 0 {
+                    self.skip(s, Skip::ApprovedBefore);
+                } else {
+                    self.stop(s, Why::Gate)?;
+                }
             }
             Body::Gate { ask, .. } => {
                 self.bump(s)?;
