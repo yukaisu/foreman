@@ -13,7 +13,8 @@ use foreman_core::table::{Body, parse};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,8 +28,20 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-pub fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stage-four")
+pub fn fixtures(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// 劇本怎麼接：第 4 關那份打底，`over` 那個資料夾裡同名的蓋過它（只放不一樣的格）。
+#[derive(Default)]
+pub struct Script {
+    pub over: Option<&'static str>,
+    /// 劇本裡另外要換的 `{{名字}}`。
+    pub fill: Vec<(&'static str, String)>,
+    /// 起 `foreman run` 時多帶的環境變數。
+    pub env: Vec<(String, OsString)>,
 }
 
 /// 測試裡直接叫的 git：不讀使用者的全域設定。
@@ -70,8 +83,8 @@ pub fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// 把正式表整個資料夾複製到 `to`，每個 AI 格子的提示詞後面接上劇本（`{{DIR}}` 換成 `dir`），合併那格時限改 2 分鐘。
-/// 正式表的 AI 格子與劇本檔要一一對上，對不上就紅：正式表改了格子，劇本要跟著改（`web-check.mjs` 也讀這份）。
-pub fn copy_table(to: &Path, dir: &Path, implement_ms: u64) {
+/// 正式表的 AI 格子與第 4 關的劇本檔要一一對上、`over` 不能有對不到格子的，對不上就紅：正式表改了格子，劇本要跟著改（`web-check.mjs` 也讀這份）。
+pub fn copy_table(to: &Path, dir: &Path, implement_ms: u64, script: &Script) {
     copy_dir(&root().join("tables"), to);
     let path = to.join("code-change.toml");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -84,34 +97,45 @@ pub fn copy_table(to: &Path, dir: &Path, implement_ms: u64) {
             _ => None,
         })
         .collect();
-    let scripts: BTreeSet<String> = std::fs::read_dir(fixtures())
-        .unwrap()
-        .filter_map(|e| {
-            let n = e.unwrap().file_name().into_string().unwrap();
-            n.strip_suffix(".txt").map(str::to_string)
-        })
+    let base = fixtures("stage-four");
+    let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for folder in std::iter::once(base.clone()).chain(script.over.map(fixtures)) {
+        for e in std::fs::read_dir(folder).unwrap() {
+            let e = e.unwrap();
+            files.insert(e.file_name().into_string().unwrap(), e.path());
+        }
+    }
+    let scripts: BTreeSet<String> = files
+        .keys()
+        .filter_map(|n| n.strip_suffix(".txt").map(str::to_string))
         .collect();
     let ids: BTreeSet<String> = ai.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(
         ids, scripts,
-        "正式表的 AI 格子跟 fixtures/stage-four/ 的劇本對不上：改了表要跟著改劇本"
+        "正式表的 AI 格子跟 tests/fixtures/ 的劇本對不上：改了表要跟著改劇本"
     );
     let fill = |t: &str| {
-        t.replace("{{DIR}}", dir.to_str().unwrap())
-            .replace("{{IMPLEMENT_MS}}", &implement_ms.to_string())
+        let t = t
+            .replace("{{DIR}}", dir.to_str().unwrap())
+            .replace("{{IMPLEMENT_MS}}", &implement_ms.to_string());
+        let t = (script.fill.iter()).fold(t, |t, (k, v)| t.replace(&format!("{{{{{k}}}}}"), v));
+        assert!(!t.contains("{{"), "劇本有沒換掉的名字：{t}");
+        t
     };
     for (id, prompt) in &ai {
-        let script = std::fs::read_to_string(fixtures().join(format!("{id}.txt"))).unwrap();
+        let script = std::fs::read_to_string(&files[&format!("{id}.txt")]).unwrap();
         let p = to.join(prompt);
         let mut body = std::fs::read_to_string(&p).unwrap();
         body.push_str("\n\n");
         body.push_str(&fill(&script));
         std::fs::write(&p, body).unwrap();
     }
-    let turns = std::fs::read_to_string(fixtures().join("plan.turns")).unwrap();
-    std::fs::write(dir.join("plan.turns"), fill(&turns)).unwrap();
+    for (name, from) in files.iter().filter(|(n, _)| n.ends_with(".turns")) {
+        let turns = std::fs::read_to_string(from).unwrap();
+        std::fs::write(dir.join(name), fill(&turns)).unwrap();
+    }
     for png in ["phone.png", "desktop.png"] {
-        std::fs::write(dir.join(png), std::fs::read(fixtures().join(png)).unwrap()).unwrap();
+        std::fs::write(dir.join(png), std::fs::read(base.join(png)).unwrap()).unwrap();
     }
     // 合併那格一直回錯時要真的等到時限（時限前 1 分鐘停下），所以縮成 2 分鐘。
     assert_eq!(
@@ -138,7 +162,19 @@ pub struct Walk {
 
 impl Walk {
     pub fn new(name: &str, ui: bool, risk: &str, implement_ms: u64) -> Walk {
+        Walk::with(name, ui, risk, implement_ms, |_| Script::default())
+    }
+
+    /// `script` 收現場的資料夾，回劇本怎麼接。
+    pub fn with(
+        name: &str,
+        ui: bool,
+        risk: &str,
+        implement_ms: u64,
+        script: impl FnOnce(&Stage) -> Script,
+    ) -> Walk {
         let mut stage = Stage::new(name);
+        let script = script(&stage);
         let dir = stage.dir.clone();
         let remote = dir.join("remote.git");
         std::fs::create_dir_all(&remote).unwrap();
@@ -167,7 +203,8 @@ impl Walk {
         );
         git(&user, &["push", "-q", "origin", "main"]);
         let tables = dir.join("tables");
-        copy_table(&tables, &dir, implement_ms);
+        copy_table(&tables, &dir, implement_ms, &script);
+        stage.run_env.extend(script.env);
         let steps = parse(&std::fs::read_to_string(tables.join("code-change.toml")).unwrap())
             .unwrap()
             .steps
