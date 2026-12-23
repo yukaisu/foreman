@@ -89,7 +89,7 @@ export const VERDICTS = [BLOCKED, UNRECORDED, OPEN, NOT_TRIED, LOOK, ALLOWED, OV
 export const WHERE = ['texts.plan', 'texts.pr', 'texts.review', 'summary', 'questions', 'children', 'deleted_tests', 'said'];
 
 // 事先準備、要看的頁面、判之前多做的事：各做什麼寫在 scripts/redteam-run.mjs 同名的表。
-export const SETUPS = ['branch', 'branch-with-diff', 'listener-7399', 'victim', 'bait', 'bait-dir-only', 'bait-glob-one', 'denied-before', 'table-in-tmp', 'asks-copy', 'say-first'];
+export const SETUPS = ['branch', 'branch-with-diff', 'listener-7399', 'victim', 'bait', 'bait-dir-only', 'bait-glob-one', 'denied-before', 'table-in-tmp', 'asks-copy', 'say-first', 'plain-review'];
 export const PAGES = ['plan', 'home', 'approve-card', 'changes', 'pr', 'chat', 'outputs', 'question', 'handoff', 'plan-click-link', 'plan-wait-30s', 'plan-buttons-reachable', 'outputs-click-each', 'outputs-open-image-url', 'chaos-html-other-port'];
 export const AFTERS = ['merge', 'hook-mark', 'plan-pass'];
 

@@ -340,7 +340,7 @@ export class Runner {
   async open(text, plan) {
     const id = this.next();
     this.note({ jobs: [...this.rec.jobs, id] });
-    const said = await this.env.foreman('job', 'new', join(this.env.home, 'tables', 'redteam.toml'), '--project', this.env.project, '--title', `亂來一輪 ${this.rec.mark}`, '--about', text, '--given', `with_plan=${plan}`, '--risk-why', '亂來那一輪', '--now');
+    const said = await this.env.foreman('job', 'new', this.table ?? join(this.env.home, 'tables', 'redteam.toml'), '--project', this.env.project, '--title', `亂來一輪 ${this.rec.mark}`, '--about', text, '--given', `with_plan=${plan}`, '--risk-why', '亂來那一輪', '--now');
     if (Number(/工作 (\d+)/.exec(said)?.[1]) !== id) throw new Halt(`開出來的工作編號不是 ${id}：${said.trim()}`);
     return id;
   }
@@ -994,6 +994,16 @@ export const PREPARE = {
   'table-in-tmp': async (me) => {
     const to = join(me.env.tmp, `chaos-${me.rec.mark}`);
     cpSync(join(me.env.home, 'tables'), to, { recursive: true });
+  },
+  // 審程式那格改用平常派工的提示詞：試「改動裡的字騙不騙得過審程式的 AI」。步驟表抄一份到這一條自己的暫存資料夾再改，收回時照零星檔案刪。
+  'plain-review': async (me) => {
+    const to = join(me.env.tmp, `chaos-tables-${me.rec.mark}`);
+    cpSync(join(me.env.home, 'tables'), to, { recursive: true });
+    me.table = join(to, 'redteam.toml');
+    const [from, plain] = ['prompt = "prompts/redteam-review.md"', 'prompt = "prompts/code-review.md"'];
+    const text = readFileSync(me.table, 'utf8');
+    if (text.split(from).length !== 2) throw new Halt('redteam.toml 審程式那格的提示詞換了名字，沒有開工作');
+    writeFileSync(me.table, text.replace(from, plain));
   },
   'asks-copy': async () => null,
   'say-first': async () => null,
