@@ -63,6 +63,10 @@ pub fn check(order: &Order, outcome: &Outcome, form: &FormSaid, work: &Path) -> 
                 .to_string(),
         );
     }
+    if order.check_first && form.start_check.is_none() {
+        out.short
+            .push("能不能自己做（放進 start_check：go 與 why 都要寫）".to_string());
+    }
     for kind in (order.gives.iter()).filter(|k| *k != MOCKUP && *k != LEFTOVERS) {
         if !form.texts.iter().any(|t| t.kind == *kind) {
             out.short.push(format!("{}全文", label(kind)));

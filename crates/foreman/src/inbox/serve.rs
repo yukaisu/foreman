@@ -236,6 +236,15 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool, db:
             wire::line(&Reply::Ok(d)),
         ),
         Ok(Answer::Project(name)) => (format!("照做了（專案 {name}）"), wire::line(&Reply::Ok(()))),
+        Ok(Answer::Found(hit)) => (
+            if hit {
+                "照做了"
+            } else {
+                "沒照做：沒有這個專案"
+            }
+            .to_string(),
+            wire::line(&Reply::Ok(hit)),
+        ),
         // 只印照做了，不印碼：系統紀錄 AI 讀得到。
         Ok(Answer::Code(c)) => ("照做了".to_string(), wire::line(&Reply::Ok(c))),
         Ok(Answer::WebOff(n)) => (
@@ -375,6 +384,8 @@ enum Answer {
     Dropped(Dropped),
     /// 登記好的專案名。
     Project(String),
+    /// 有沒有這個專案。
+    Found(bool),
     Code(PairCode),
     WebOff(usize),
     Settled(Box<Settled>),
@@ -396,6 +407,7 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing, stage: bool) -> Result<Answ
             let name = p.name.clone();
             return h.set_project(p, By::Cli).map(|()| Answer::Project(name));
         }
+        Ask::AutoStart { project, on } => return h.auto_start(&project, on).map(Answer::Found),
         Ask::Settle { item, how, said } => {
             let by = By::Cli;
             let act = SettleAct {

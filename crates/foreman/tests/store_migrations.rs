@@ -1072,6 +1072,7 @@ fn build_sample(db: &Path) -> String {
             }],
             mockup_n: None,
             leftovers: None,
+            start_check: None,
             questions: Vec::new(),
         });
         h.apply(Act {

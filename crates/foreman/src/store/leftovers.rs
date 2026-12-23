@@ -9,10 +9,11 @@
 //! - 沒有清單紀錄的（換版過來才會）不自己過：不知道有沒有剩，要人看過再核准。
 //! - 「AI 做得了」的由巡查一件一件開成小修（`open_one`）。只開 `AUTO_LAYERS` 層、同時最多跑 `AUTO_AT_ONCE` 件：
 //!   修一件又冒出好幾件時停得下來。開工作跟記剩事同一筆寫入，條件含「還沒處理」，砍掉重開也只會開一件。
+//! - 不等人按〔開始〕只有 `start_by_itself` 一處，條件跟寫入在同一個函式；外面送進來的核准照舊只收網頁按的（`unseen_start`）。
 
 use super::*;
 use crate::store::read::{busy_sql, wrapping};
-use crate::store::said::SaidLeftover;
+use crate::store::said::{SaidLeftover, StartCheck};
 use crate::store::{
     Brief, LeftoverDone, LeftoverWrite, SettleAct, SettleHow, Settled, TakeBackAct, TookBack,
     WrapUp,
@@ -524,5 +525,78 @@ pub(super) fn pass_if_settled(
         Err(_) => return Ok(None),
     };
     computed.notes.insert(0, Note::WrapUpPassed { step });
+    checked(tx, now, job, Actor::Program, &row, Ok(computed)).map(Some)
+}
+
+/// 表裡第一個 AI 格：請 AI 先看能不能自己做的那一格。派工單與存結論都用它，兩邊看的是同一格。
+pub(in crate::store) fn first_ai(table: &Table) -> Option<usize> {
+    (table.steps.iter()).position(|s| matches!(s.body, Body::Ai { .. }))
+}
+
+/// 這件工作是程式從剩下的事開的（人登記、拿回來另開的不算）。
+pub(in crate::store) fn opened_alone(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM leftovers \
+         WHERE became_job = ?1 AND state = 'job' AND actor = 'program')";
+    Ok(conn.query_row(sql, [job], |r| r.get(0))?)
+}
+
+/// 記下 AI 動手前說能不能自己做。沒交就清掉上一次的：那是照改之前的「要改什麼」說的，不能拿來過〔開始〕。
+pub(super) fn save_check(
+    tx: &Transaction,
+    job: JobId,
+    said: Option<&StartCheck>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE leftovers SET go = ?1, note = ?2 \
+         WHERE became_job = ?3 AND state = 'job' AND actor = 'program'",
+        params![said.map(|s| s.go), said.map(|s| &s.why), job],
+    )?;
+    Ok(())
+}
+
+/// 程式從剩下的事開的小修，走到〔開始〕那一筆由程式過，不等使用者按。全部成立才過：
+/// - 這一筆寫入才走到這關（`before` 是寫入前的樣子）。停著等人時的其他寫入（例如改完成條件）不能讓它開工。
+/// - AI 說能自己做，而且專案設了不用等人（`projects.auto_start`）。
+/// - 第一次到這關：使用者按過〔改方向〕的，第二次起一定等他。
+///
+/// 每一條拿掉，`tests/leftovers_auto.rs` 各有一支會紅。
+pub(super) fn start_by_itself(
+    tx: &Transaction,
+    now: Millis,
+    before: &Loaded,
+    job: JobId,
+) -> Result<Option<Applied>, StoreError> {
+    let row = load(tx, job)?;
+    let gate_of = |row: &Loaded| match parse_state(row) {
+        Ok(state) => match state.status {
+            Status::WaitingYou {
+                step,
+                run,
+                why: Why::Gate,
+            } => Some((step, run, state.entries.get(&step).copied())),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    let Some((step, run, entries)) = gate_of(&row) else {
+        return Ok(None);
+    };
+    let was_here = gate_of(before).is_some_and(|(_, old, _)| old == run);
+    if was_here || entries != Some(1) || !stopped_at(tx, &row, run, GateKind::ConfirmStart)? {
+        return Ok(None);
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM leftovers l JOIN jobs j ON j.id = l.became_job \
+         JOIN projects p ON p.name = j.project WHERE l.became_job = ?1 AND l.state = 'job' \
+         AND l.actor = 'program' AND l.go = 1 AND p.auto_start = 1)";
+    if !tx.query_row(sql, [job], |r| r.get(0))? {
+        return Ok(None);
+    }
+    let mut computed = match walk(tx, &row, &Event::Approve { run }) {
+        Ok(w) => change_of(&row, w),
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+        // 不在本週或沒按開始（`walk` 擋）、讀不出表：不過，等人。
+        Err(_) => return Ok(None),
+    };
+    computed.notes.insert(0, Note::AutoStarted { step });
     checked(tx, now, job, Actor::Program, &row, Ok(computed)).map(Some)
 }

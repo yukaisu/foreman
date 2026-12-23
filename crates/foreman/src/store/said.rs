@@ -55,6 +55,8 @@ pub struct Gave {
     pub mockup_n: Option<i64>,
     /// 剩下的事，照交的順序；`None` 是沒交（或交得不合格），跟交空的（沒有剩下的）不同。怎麼存見 `leftovers.rs`。
     pub leftovers: Option<Vec<SaidLeftover>>,
+    /// 動手前再看一次的結論：這件剩下的事 AI 能不能自己做。只有派工單的 `check_first` 要它交。
+    pub start_check: Option<StartCheck>,
     /// AI 停下來問你的題，照問的順序：那次執行收尾成 `asked` 時一題寫成 `questions` 一列（`apply.rs` 的 `write_said`）。
     pub questions: Vec<SaidQuestion>,
 }
@@ -86,6 +88,13 @@ impl SaidLeftover {
             && drop_as.is_none_or(|d| DROP_AS.contains(&d))
             && (self.kind != "drop" || drop_as.is_some())
     }
+}
+
+/// 動手前再看一次：`go` 是能自己做，`why` 兩種都要寫（說不能時原因給使用者看）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartCheck {
+    pub go: bool,
+    pub why: String,
 }
 
 /// AI 要問你的一題（工人結果檔與寫進資料檔 `questions` 用同一個長相；型別放這裡，`store` 不反過來依賴 `worker`）。

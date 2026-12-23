@@ -58,7 +58,7 @@ use std::collections::BTreeMap;
 ///     `ProblemCode` 多 `LeftoversInvalid`（步驟表格式 7）。
 /// 19：登記專案多 `pick`（`ProjectPick`），`StoreError` 多 `ProjectNotReady`（專案還沒查過跑不跑得起來）。
 /// 20：登記專案多 `ui_paths`，`StoreError` 多 `StartOnWeb`（小修的〔開始〕用指令核准不收）。
-/// 21：多了登記剩下的事、拿回來兩種要求（回 `Settled`、`TookBack`）。
+/// 21：多了登記剩下的事、拿回來兩種要求（回 `Settled`、`TookBack`）、專案要不要等你按〔開始〕（回有沒有這個專案）。
 pub const FORMAT: u32 = 21;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
@@ -213,6 +213,11 @@ pub enum Ask {
         item: i64,
         why: Words,
     },
+    /// 專案自動開的小修不用等你按〔開始〕（`on`），或要等。
+    AutoStart {
+        project: String,
+        on: bool,
+    },
 }
 
 impl Ask {
@@ -226,6 +231,7 @@ impl Ask {
             | Ask::WebPairStage
             | Ask::WebOff
             | Ask::SetProject(_)
+            | Ask::AutoStart { .. }
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::ReleaseAccount { .. } => None,
@@ -277,6 +283,7 @@ impl Ask {
             Ask::ReleaseAccount { .. } => "放開帳號",
             Ask::Settle { .. } => "登記剩下的事",
             Ask::TakeBack { .. } => "拿回剩下的事",
+            Ask::AutoStart { .. } => "設定不用等你按〔開始〕",
         }
     }
 
@@ -298,6 +305,8 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::WebOff => is(Kind::Open),
+            // 打開等於先替之後每一件按〔開始〕：只收你本人。關掉誰都收。
+            Ask::AutoStart { on, .. } => is(if *on { Kind::Authority } else { Kind::Open }),
             Ask::Move { mv, .. } => match mv {
                 Move::Start | Move::To(_) => is(Kind::Open),
                 // 指令下的放棄沒有復原（網頁那顆有 10 秒復原）；併進別件把這件收掉。

@@ -114,6 +114,11 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     if let Some(why) = &row.risk_why {
         say(&format!("風險的理由：{why}"));
     }
+    match reader.not_alone(job) {
+        Ok(Some(why)) => say(&format!("AI 看過，說不該自己做：{}", text::plain(&why))),
+        Ok(None) => {}
+        Err(e) => return report(ctx, &e),
+    }
     if let Some(from) = &row.moved_from {
         say(&text::moved_from(from));
     }

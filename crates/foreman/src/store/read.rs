@@ -604,6 +604,13 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 自動開的小修，這個專案是不是不用等你按〔開始〕；沒登記的一律要等。
+    pub fn auto_start(&self, project: &str) -> Result<bool, StoreError> {
+        let sql = "SELECT auto_start FROM projects WHERE name = ?1";
+        let on = self.conn.query_row(sql, [project], |r| r.get(0));
+        Ok(on.optional()?.unwrap_or(false))
+    }
+
     /// 專案查過跑不跑得起來沒有；沒登記回 `None`。
     pub fn project_check(&self, name: &str) -> Result<Option<ProjectCheck>, StoreError> {
         super::probe::read(&self.conn, name)
@@ -1011,7 +1018,7 @@ impl Reader {
         let mut stmt = self.conn.prepare(
             "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
-             l.kind = 'ai' AND l.state = 'open' AND l.yours = 0 FROM leftovers l \
+             l.kind = 'ai' AND l.state = 'open' AND l.yours = 0, l.go FROM leftovers l \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE l.job_id = ?1 ORDER BY l.run, l.n",
         )?;
@@ -1022,6 +1029,8 @@ impl Reader {
         };
         let rows = stmt.query_map([job], |r| {
             let waits: bool = r.get(17)?;
+            let go: Option<bool> = r.get(18)?;
+            let note: Option<String> = r.get(16)?;
             Ok(super::LeftoverRow {
                 id: r.get(0)?,
                 what: r.get(1)?,
@@ -1037,11 +1046,28 @@ impl Reader {
                 how: r.get(13)?,
                 said: r.get(14)?,
                 actor: r.get(15)?,
-                note: r.get(16)?,
+                not_alone: note.clone().filter(|_| go == Some(false)),
+                note,
                 queue: queue.clone().filter(|_| waits),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 第 `step` 格派工時要不要請 AI 先看能不能自己做：程式從剩下的事開的，而且是表裡第一個 AI 格。
+    pub fn checks_first(
+        &self,
+        job: JobId,
+        table: &foreman_core::table::Table,
+        step: usize,
+    ) -> Result<bool, StoreError> {
+        Ok(leftovers::first_ai(table) == Some(step) && leftovers::opened_alone(&self.conn, job)?)
+    }
+
+    /// 這件是程式從剩下的事開的、AI 看過說不該自己做：回原因。
+    pub fn not_alone(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT note FROM leftovers WHERE became_job = ?1 AND state = 'job' AND go = 0";
+        Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
     }
 
     /// 第 `item` 件剩下的事是哪件工作剩下的；沒有那件回 `None`。

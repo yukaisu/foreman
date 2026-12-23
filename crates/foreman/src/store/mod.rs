@@ -389,6 +389,8 @@ pub struct LeftoverRow {
     pub note: Option<String>,
     /// AI 做得了、現在沒去開的原因：在排隊，或原本那件不在本週。讀的時候現算，不存。
     pub queue: Option<String>,
+    /// 變成的那件工作動手前，AI 說不該自己做的原因。
+    pub not_alone: Option<String>,
 }
 
 /// 停在收尾的工作，剩下的事現在怎樣。

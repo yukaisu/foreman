@@ -20,8 +20,8 @@ use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
     AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, OrderCriteria, Outcome, Quota,
-    QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidText, Summary,
-    read_finish, write_order,
+    QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidText,
+    StartCheck, Summary, read_finish, write_order,
 };
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
@@ -706,6 +706,10 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             drop_as: text("taken"),
             by_job: Some(7),
         }]),
+        start_check: Some(StartCheck {
+            go: false,
+            why: "檔名要使用者選".to_string(),
+        }),
         questions: vec![SaidQuestion {
             text: "匯出成哪種格式？".to_string(),
             context: text("兩種都做得到"),

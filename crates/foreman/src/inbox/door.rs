@@ -289,6 +289,19 @@ impl Door {
         }
     }
 
+    /// 專案自動開的小修不用等你按〔開始〕（`on`），或要等；沒登記過的專案回 `false`。
+    pub fn auto_start(&self, project: &str, on: bool) -> Result<bool, StoreError> {
+        let ask = Ask::AutoStart {
+            project: project.to_string(),
+            on,
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().auto_start(project, on),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
     /// 打開網頁按鈕、取一組配對碼。碼只放在控制程式的記憶體裡，所以控制程式沒開（自己拿到寫入權）時回 `None`。
     pub fn web_pair(&self) -> Result<Option<PairCode>, StoreError> {
         self.gate(&Ask::WebPair, None)?;

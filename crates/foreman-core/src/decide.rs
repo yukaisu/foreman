@@ -419,6 +419,11 @@ pub enum Note {
     WrapUpPassed {
         step: usize,
     },
+    /// 第 `step` 格〔開始〕由程式過了：程式從剩下的事開的、AI 說能自己做、專案設了不用等人。同一次寫入後面接 `Approved`。
+    /// 資料檔那層記的，`decide` 不發。
+    AutoStarted {
+        step: usize,
+    },
     /// 人在會鎖條件的關卡改了還沒鎖的草稿（全文在 `items`）；按核准時鎖成這一份。
     CriteriaDraftEdited {
         items: Vec<String>,

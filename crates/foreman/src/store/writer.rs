@@ -150,6 +150,8 @@ enum Request {
     ),
     /// 登記專案（同名的整列換掉）。不動工作、不發通知。
     SetProject(Box<(Project, By)>, SyncSender<Result<(), StoreError>>),
+    /// 專案自動開的小修要不要等你按〔開始〕（專案, 不用等）；回有沒有這個專案。只有人會做。
+    AutoStart(String, bool, SyncSender<Result<bool, StoreError>>),
     /// 打開網頁按鈕；關掉並讓配過的全部作廢（回作廢幾個）；存一把新鑰匙的指紋（按鈕關著就不存、回 `false`）。
     WebOpen(SyncSender<Result<(), StoreError>>),
     WebOff(SyncSender<Result<usize, StoreError>>),
@@ -602,6 +604,11 @@ impl Handle {
         self.ask(|reply| Request::SetProject(Box::new((p, by)), reply))
     }
 
+    /// 專案自動開的小修不用等你按〔開始〕（`on`），或要等；沒登記過的專案回 `false`、什麼都不寫。
+    pub fn auto_start(&self, project: &str, on: bool) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::AutoStart(project.to_string(), on, reply))
+    }
+
     /// 等到這一刻之前寫的都真的進磁碟；上次等過之後沒寫過就不等。出錯回 `Io`，寫入的執行緒跟著停下。
     pub fn flush(&self) -> Result<(), StoreError> {
         self.ask(Request::Flush)
@@ -849,6 +856,12 @@ fn serve(
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
                 let result = set_project(&conn, clock(), &p);
                 out.answer(reply, result, |()| Vec::new());
+            }
+            Request::AutoStart(project, on, reply) => {
+                let sql = "UPDATE projects SET auto_start = ?1 WHERE name = ?2";
+                let hit = conn.execute(sql, rusqlite::params![on, project]);
+                let result = hit.map(|n| n == 1).map_err(StoreError::from);
+                out.answer(reply, result, |_| Vec::new());
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Flush(reply) => {
@@ -1112,7 +1125,10 @@ impl Request {
                 AccountWrite::Seen { .. } | AccountWrite::Expire { .. } => By::Program,
             },
             // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
-            Request::WebOpen(..) | Request::WebOff(..) | Request::AddKey(..) => By::Cli,
+            Request::WebOpen(..)
+            | Request::WebOff(..)
+            | Request::AddKey(..)
+            | Request::AutoStart(..) => By::Cli,
             Request::NoticeSeen(..) => By::Web,
             // 看過、計數不等磁碟：掉了只是「新的」亮底多亮一次、少算一次，不值得每打開一次面板都等。
             Request::Mark(m, _) => match **m {
@@ -1174,6 +1190,7 @@ impl Request {
             | Request::Publish(..)
             | Request::DropTrial(..)
             | Request::SetProject(..)
+            | Request::AutoStart(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
             | Request::AddKey(..)
@@ -2410,6 +2427,7 @@ fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreE
                check_state = CASE WHEN {SAME} THEN check_state END, \
                check_found = CASE WHEN {SAME} THEN check_found END, \
                check_at = CASE WHEN {SAME} THEN check_at END, \
+               auto_start = CASE WHEN path IS excluded.path THEN auto_start ELSE 0 END, \
                path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
                checks = excluded.checks, pick = excluded.pick, ui_paths = excluded.ui_paths, updated_at = excluded.updated_at"
         ),

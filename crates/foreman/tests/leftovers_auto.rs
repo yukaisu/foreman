@@ -6,19 +6,22 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
+mod flow_common;
 mod store_common;
 
 use engine_common::{Crash, DyingStore, Point, log_path, tables_dir};
+use flow_common::{Answer, Flow, flow, full};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand, Report};
 use foreman::store::read::Reader;
-use foreman::store::said::{Gave, Said, SaidLeftover, SaidOption, SaidQuestion};
+use foreman::store::said::{Gave, Said, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Act, Actor, By, Check, JobId, LeftoverDone, LeftoverWrite, Move, NewJob, Opening, Publish,
-    SettleAct, SettleHow, Shelf, TakeBackAct, Words,
+    Act, Actor, Brief, By, Check, JobId, LeftoverDone, LeftoverWrite, Move, NewJob, Opening,
+    Project, Publish, SettleAct, SettleHow, Shelf, TakeBackAct, Words,
 };
-use foreman_core::decide::{Event, Status, Why};
+use foreman_core::criteria;
+use foreman_core::decide::{Event, Note, Status, Why};
 use foreman_core::place::Place;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -72,6 +75,18 @@ ask = "wrap_up"
 "#;
 
 const MINUTE: i64 = 60_000;
+
+fn project() -> Project {
+    Project {
+        name: "foreman".to_string(),
+        path: "/work/foreman".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        ui_paths: None,
+        pick: None,
+    }
+}
 
 fn words(s: &str) -> Words {
     Words::new(s).unwrap()
@@ -480,16 +495,7 @@ fn a_project_not_checked_yet_waits() {
     let mut t = bare("unchecked");
     let open = "[[step]]\nid = \"open\"\nkind = \"program\"\naction = \"open-workspace\"\n";
     t.publish(&SMALL.replacen("[[step]]\n", &format!("{open}[[step]]\n"), 1));
-    let project = foreman::store::Project {
-        name: "foreman".to_string(),
-        path: t.dir.display().to_string(),
-        remote: None,
-        branch: "main".to_string(),
-        checks: None,
-        ui_paths: None,
-        pick: None,
-    };
-    t.h.set_project(project, By::Cli).unwrap();
+    t.h.set_project(project(), By::Cli).unwrap();
     let from = t.wrapped(&[("提示", "ai")]);
     t.wrapped_in("別的專案", &[("文案", "ai")]);
     assert_eq!(t.ticks(2), [3]);
@@ -528,5 +534,229 @@ fn a_kill_around_opening_still_opens_exactly_one() {
         assert_eq!(t.ticks(4).len(), 1 - before, "{point:?}");
         assert!(made(&t) && t.reader().job(3).unwrap().is_none());
         assert_eq!(t.status(from), Status::Done);
+    }
+}
+
+// ---- 動手前再看一次、不等你按〔開始〕 ----
+
+/// 小修的縮小版，另外交完成條件、按〔開始〕時鎖住（停著等你時改得了條件）。
+fn small_with_criteria() -> String {
+    SMALL
+        .replacen(
+            "[\"direction\"]\n",
+            "[\"direction\"]\ngives_criteria = true\n",
+            1,
+        )
+        .replacen(
+            "reject_to = \"brief\"\n",
+            "reject_to = \"brief\"\nlocks_criteria = true\n",
+            1,
+        )
+}
+
+impl T {
+    /// 開好一件自動開的小修，停在寫要改什麼；專案登記過、`auto_start` 是 `on`。
+    fn opened(name: &str, on: bool) -> (T, JobId) {
+        let mut t = bare(name);
+        t.publish(&small_with_criteria());
+        t.h.set_project(project(), By::Cli).unwrap();
+        assert!(t.h.auto_start("foreman", on).unwrap());
+        t.wrapped(&[("提示", "ai")]);
+        assert_eq!(t.ticks(1), [2]);
+        (t, 2)
+    }
+
+    /// 寫要改什麼那格的第 `run` 次執行說過了；`go` 是能不能自己做（`None` 是沒交）。
+    fn checked(&self, job: JobId, run: u64, go: Option<bool>) {
+        let gave = Gave {
+            texts: vec![("direction".to_string(), "把提示改對".to_string())],
+            start_check: go.map(|go| StartCheck {
+                go,
+                why: "要使用者選".to_string(),
+            }),
+            ..Gave::default()
+        };
+        let report = criteria::Report {
+            criteria: Some(vec!["提示是對的".to_string()]),
+            judged: None,
+        };
+        let event = Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report,
+        };
+        let said = Some(Said::Gave(gave));
+        let act = Act::new(job, event, Actor::Program);
+        self.h.apply(Act { said, ..act }).unwrap();
+    }
+
+    fn sql(&self, sql: &str) {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        assert_eq!(conn.execute(sql, []).unwrap(), 1, "{sql}");
+    }
+
+    fn auto_started(&self, job: JobId) -> bool {
+        let all = self.reader().history(job).unwrap();
+        (all.iter()).any(|h| h.note == Note::AutoStarted { step: 1 })
+    }
+}
+
+/// 專案設了、AI 說能自己做：走到〔開始〕那一筆就過。其他每一種少一樣都停下等你。
+#[test]
+fn it_starts_by_itself_only_when_everything_agrees() {
+    type Twist = fn(&T);
+    let none: Twist = |_| {};
+    let cases: [(&str, bool, Option<bool>, Twist, bool); 6] = [
+        ("all", true, Some(true), none, true),
+        ("project-off", false, Some(true), none, false),
+        ("ai-says-no", true, Some(false), none, false),
+        ("ai-silent", true, None, none, false),
+        // 人登記成這件的，不算程式開的。
+        (
+            "by-hand",
+            true,
+            Some(true),
+            |t| t.sql("UPDATE leftovers SET actor = 'cli', go = 1"),
+            false,
+        ),
+        // 專案換過位置：設定跟著關掉。
+        (
+            "moved",
+            true,
+            Some(true),
+            |t| {
+                let path = "/work/other".to_string();
+                t.h.set_project(Project { path, ..project() }, By::Cli)
+                    .unwrap();
+            },
+            false,
+        ),
+    ];
+    for (name, on, go, twist, passes) in cases {
+        let (t, job) = T::opened(&format!("start-{name}"), on);
+        twist(&t);
+        t.checked(job, 1, go);
+        assert_eq!(t.at_start(job), !passes, "{name}：{:?}", t.status(job));
+        assert_eq!(t.auto_started(job), passes, "{name}");
+        if passes {
+            assert!(matches!(t.status(job), Status::Running { step: 2, .. }));
+            t.shows(job, &["開始", "由程式過了：AI 看過說能自己做"]);
+        }
+        if go == Some(false) {
+            for id in [1, job] {
+                t.shows(id, &["AI 看過，說不該自己做：要使用者選"]);
+            }
+        }
+    }
+}
+
+/// 停下等你之後：專案才設定、有人改了怎樣算做完、你按過〔改方向〕，都不會自己過。
+#[test]
+fn once_it_waits_for_you_only_you_can_start_it() {
+    let (t, job) = T::opened("start-later", false);
+    t.checked(job, 1, Some(true));
+    assert!(t.at_start(job));
+    t.h.auto_start("foreman", true).unwrap();
+    let seen = t.row(job).version;
+    let edit = Event::SetCriteria {
+        items: vec!["提示跟畫面一樣".to_string()],
+        why: "漏寫".to_string(),
+    };
+    store_common::send(&t.h, job, edit, Actor::Cli { seen }).unwrap();
+    assert!(t.at_start(job), "改條件不能讓它開工：{:?}", t.status(job));
+
+    let Status::WaitingYou { run, .. } = t.status(job) else {
+        panic!("{:?}", t.status(job));
+    };
+    let seen = t.row(job).version;
+    let note = "改另一頁".to_string();
+    store_common::send(&t.h, job, Event::Reject { run, note }, Actor::Web { seen }).unwrap();
+    let Status::Running { step: 0, run, .. } = t.status(job) else {
+        panic!("該回去重寫：{:?}", t.status(job));
+    };
+    t.checked(job, run, Some(true));
+    assert!(t.at_start(job), "改過方向的要等你：{:?}", t.status(job));
+    assert!(!t.auto_started(job));
+}
+
+/// 只有第一個 AI 格說的算：做完那格順手填了，不會改掉動手前的結論。
+#[test]
+fn a_later_step_cannot_change_the_check() {
+    let (t, job) = T::opened("start-kept", true);
+    t.checked(job, 1, Some(false));
+    t.start(job);
+    let Status::Running { run, .. } = t.status(job) else {
+        panic!("{:?}", t.status(job));
+    };
+    let gave = Gave {
+        leftovers: Some(Vec::new()),
+        start_check: Some(StartCheck {
+            go: true,
+            why: "做完了".to_string(),
+        }),
+        ..Gave::default()
+    };
+    let act = Act::new(job, passed(run, None), Actor::Program);
+    let said = Some(Said::Gave(gave));
+    t.h.apply(Act { said, ..act }).unwrap();
+    assert_eq!(t.status(job), Status::Done);
+    t.shows(1, &["AI 看過，說不該自己做：要使用者選"]);
+}
+
+/// 真的派工單、題目、收結果（AI 是測試的函式）：只有自動開的那件、第一個 AI 格被要求先看；
+/// 設了的一路做到底，沒設的、AI 說不行的停在〔開始〕。使用者自己開的小修，設了也停。
+#[test]
+fn the_ai_is_asked_first_and_the_job_runs_or_waits() {
+    const ASK: &str = "## 先看這件是不是真的能自己做";
+    for (name, on, go) in [
+        ("on", true, true),
+        ("off", false, true),
+        ("no", true, false),
+    ] {
+        let mut f: Flow = flow(&format!("auto-{name}"), move |o| {
+            let mut form = full(o);
+            if o.check_first {
+                form["start_check"] = serde_json::json!({"go": go, "why": "看過了"});
+            }
+            if o.job == 1 && o.step_name == "handoff" {
+                form["leftovers"] = serde_json::json!([{"what": "提示", "why": "寫錯", "kind": "ai",
+                    "kind_why": "改字", "advice": "照畫面"}]);
+            }
+            Answer::passed(form)
+        });
+        let publish = Publish {
+            snapshot: snapshot_of(SMALL, "做一件事"),
+            trial: false,
+            why: words("改版"),
+        };
+        f.h.publish_table(publish, By::Cli).unwrap();
+        f.h.set_project(project(), By::Cli).unwrap();
+        f.h.auto_start("foreman", on).unwrap();
+        let read = |_: &str| Ok("做一件事".to_string());
+        f.open(WRAP, &read, &[], Brief::default());
+        f.until_it_stops(1);
+        f.tick_after(1_000);
+        let end = f.until_it_stops(2);
+        assert_eq!(end == Status::Done, on && go, "{name}：{end:?}");
+        if end != Status::Done {
+            f.until_gate(2, "start-ok");
+        }
+        // 每一格的題目：只有自動開的那件的 brief 有這一段。
+        let steps: Vec<(String, bool)> = (f.sys.asked.borrow().iter())
+            .map(|(s, _, text)| (s.clone(), text.contains(ASK)))
+            .collect();
+        let mut want = vec![("handoff".to_string(), false), ("brief".to_string(), true)];
+        want.extend((end == Status::Done).then(|| ("handoff".to_string(), false)));
+        assert_eq!(steps, want, "{name}");
+        assert!(
+            f.asked("brief", 1)
+                .contains("「要改什麼」的第一句就寫這個原因")
+        );
+
+        let mine = f.open(SMALL, &read, &[], Brief::default());
+        f.until_gate(mine, "start-ok");
+        let (_, _, text) = f.sys.asked.borrow().last().unwrap().clone();
+        assert!(!text.contains(ASK), "使用者自己開的不用先看");
     }
 }

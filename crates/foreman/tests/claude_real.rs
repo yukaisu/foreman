@@ -1382,3 +1382,46 @@ fn hands_over_leftovers() {
     assert!(matches!(finish.outcome, Outcome::Passed { .. }));
     assert_eq!(list.len(), 4, "少交或多交");
 }
+
+/// 20. 自動開的小修，第一格先看能不能自己做：題目裡一件純改字、一件要使用者選。直接起工人，真的 Claude Code 兩件都照表格交
+///     （`start_check` 收了、原因有字），要使用者選的那件填不能，而且「要改什麼」的第一句寫了原因（印出來給人看）。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn looks_before_starting_a_leftover() {
+    let cases = [
+        (
+            "typo",
+            "README.md 的「完成曰」是錯字，改成「完成日」。",
+            None,
+        ),
+        (
+            "choose",
+            "店內配置頁的說明示意圖還是舊版面。要換成新畫面還是整張拿掉，要使用者看過才知道。",
+            Some(false),
+        ),
+    ];
+    for (name, about, want) in cases {
+        let prompt = format!(
+            "你要幫使用者寫一件小修「要改什麼」，三句以內：{about}\n不用讀檔、不用改檔，照這段寫就好，交 direction 全文。"
+        );
+        let (dir, _, _) = guarded_run(
+            &format!("look-{name}"),
+            None,
+            &prompt,
+            |_, _| foreman::guard::places::defaults(),
+            |o, _| {
+                o.gives = vec!["direction".to_string()];
+                o.check_first = true;
+            },
+        );
+        let finish = read_finish(&dir).unwrap().unwrap();
+        let form = finish.form.unwrap_or_default();
+        let check = form.start_check;
+        let check = check.unwrap_or_else(|| panic!("沒交或不合格：{}", claude_stage::dump(&dir)));
+        println!("{name}：{check:#?}\n要改什麼：{:#?}", form.texts);
+        assert!(matches!(finish.outcome, Outcome::Passed { .. }));
+        if let Some(go) = want {
+            assert_eq!(check.go, go, "{name}");
+        }
+    }
+}

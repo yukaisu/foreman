@@ -269,7 +269,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     // 不是推之前的舊版（拿掉順序 tests/store_grant_pass.rs「走進合併關卡那一筆帶新的一版」會紅）。
     let applied = grant::pass_by_grant(tx, now, act.job)?.unwrap_or(applied);
     // 走到收尾、剩下的事都處理完了就同一筆過。放在存清單（`write_said`）之後：看的是這一筆剛存的那份。
-    Ok(leftovers::pass_if_settled(tx, now, act.job)?.unwrap_or(applied))
+    let applied = leftovers::pass_if_settled(tx, now, act.job)?.unwrap_or(applied);
+    // 這一筆才走到小修的〔開始〕、不用等人的，同一筆過。要在 `write_said` 之後：看的是 AI 這一筆剛交的結論。
+    Ok(leftovers::start_by_itself(tx, now, &row, act.job)?.unwrap_or(applied))
 }
 
 /// 停在合併那關、有 PR，核准卻沒帶「你看到的是哪一版」：回那張 PR 的號碼，其他回 `None`。
@@ -1323,6 +1325,9 @@ fn write_said(
     if leftovers::gives(at) {
         let list = gave.leftovers.as_deref();
         leftovers::save(tx, now, (job, run), result == "passed", list)?;
+    }
+    if result == "passed" && leftovers::first_ai(&table) == usize::try_from(step).ok() {
+        leftovers::save_check(tx, job, gave.start_check.as_ref())?;
     }
     // 資料檔對這兩種字不寫 CHECK，由這裡擋（`foreman_core::said` 檔頭）。
     let known = |list: &[&str], word: &str| {

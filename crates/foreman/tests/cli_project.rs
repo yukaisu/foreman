@@ -196,8 +196,8 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(
         o.out,
         format!(
-            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；還沒查跑不跑得起來，正在查（工作 2）\n\
-             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；還沒查跑不跑得起來，正在查（工作 3）\n"
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還沒查跑不跑得起來，正在查（工作 2）\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還沒查跑不跑得起來，正在查（工作 3）\n"
         )
     );
 }
@@ -491,6 +491,66 @@ fn ai_started_by_a_worker_cannot_register_a_project() {
     let mut cmd = s.command(&["project", "list"]);
     cmd.env("FOREMAN_JOB", "3");
     assert_eq!(out(cmd).code, Some(0));
+}
+
+/// 自動開的小修不用等你按〔開始〕：你本人開得了，編輯器裡的 AI 只關得了，工作裡的 AI 都不行。
+/// 改專案的其他登記不動它；專案換了位置變回要按，並說一聲。
+#[test]
+fn only_you_can_turn_auto_start_on_and_a_moved_project_loses_it() {
+    let s = site("auto-start");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let auto = |who: &str, on: &str| {
+        let mut cmd = s.command(&["project", "auto-start", "demo", on]);
+        cmd.env("FOREMAN_TEST_AS", who);
+        out(cmd)
+    };
+    let ok = |args: &[&str]| {
+        let o = s.run(args);
+        assert_eq!(o.code, Some(0), "{args:?}：{}{}", o.out, o.err);
+        o.out
+    };
+    let set = |more: &[&str]| ok(&[&["project", "set", "demo", "--path"], more].concat());
+    ok(&["project", "set", "other", "--path", repo]);
+    let o = auto("person", "--on");
+    assert_eq!(o.code, Some(1), "{}", o.err);
+    assert!(o.out.contains("專案 demo 還沒登記：先 "), "{}", o.out);
+    set(&[repo]);
+
+    for (who, on) in [("editor", "--on"), ("job", "--on"), ("job", "--off")] {
+        let o = auto(who, on);
+        assert_eq!(o.code, Some(2), "{who} {on}：{}", o.out);
+    }
+    let on = "demo 自動開的小修不用等你按〔開始〕，做到〔合併〕才等你";
+    let off = "自動開的小修要等你按〔開始〕";
+    let auto_on = || {
+        let o = auto("person", "--on");
+        assert_eq!((o.code, o.out), (Some(0), format!("記好了：{on}\n")));
+    };
+    auto_on();
+    let list = ok(&["project", "list"]);
+    let lines: Vec<&str> = list.lines().collect();
+    assert!(lines[0].contains("不用等你按〔開始〕"), "{list}");
+    assert!(lines[1].contains(off), "別的專案不受影響：{list}");
+    let o = auto("editor", "--off");
+    assert_eq!((o.code, o.out), (Some(0), format!("記好了：demo {off}\n")));
+    assert!(!ok(&["project", "list"]).contains("不用等你按"));
+
+    auto_on();
+    set(&[repo, "--checks", "scripts/check.sh"]);
+    assert!(ok(&["project", "list"]).contains("不用等你按"));
+    let said = set(&[alone, "--local", "--branch", "trunk"]);
+    assert!(said.contains(&format!("專案換了位置，{off}")), "{said}");
+    assert!(!ok(&["project", "list"]).contains("不用等你按"));
+
+    for (args, want) in [
+        (vec!["demo"], "要給 --on 或 --off 其中一個"),
+        (vec!["demo", "--on", "--off"], "要給 --on 或 --off 其中一個"),
+        (vec!["--on"], "後面要接一個專案名"),
+    ] {
+        let o = s.run(&[&["project", "auto-start"], &args[..]].concat());
+        assert_eq!(o.code, Some(2));
+        assert!(o.err.contains(want), "{args:?}：{}", o.err);
+    }
 }
 
 /// 起好的控制程式；測試中途失敗也一定收掉。
