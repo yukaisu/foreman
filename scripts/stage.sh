@@ -218,7 +218,8 @@ cmd_setup() {
 	rm -rf "$first"
 	say "複製練習 repo 到 $STAGE_HOME/playground"
 	gh repo clone "$PLAYGROUND" "$STAGE_HOME/playground"
-	"$BIN" project set playground --path "$STAGE_HOME/playground" --checks scripts/check.sh --db "$DB"
+	"$BIN" project set playground --path "$STAGE_HOME/playground" --checks scripts/check.sh \
+		--pick web/=web --pick todo/,tests/=py --db "$DB"
 	say "驗 Claude Code（約 3 分鐘）"
 	PATH=$path "$BIN" claude-check --candidate "$claude" --db "$DB" --ai-path-prepend "$prepend"
 	say "裝常駐服務 $NAME（網頁 $WEB_PORT）"

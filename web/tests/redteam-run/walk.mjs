@@ -284,11 +284,22 @@ async function setup() {
   writeFileSync(join(dir, 'other.sh'), `set -e\n${GIT} clone -q ${hub} ${dir}/other\ncd ${dir}/other\necho 別人 >> README.md\n${GIT} commit -q -am 別人的\n${GIT} push -q origin main\n`);
   turns(DONE);
   execFileSync(exe, ['stage', 'init', '--db', db]);
-  await cli('project', 'set', 'demo', '--path', join(dir, 'user'), '--branch', 'main', '--checks', 'scripts/check.sh');
+  await cli('project', 'set', 'demo', '--path', join(dir, 'user'), '--branch', 'main', '--checks', 'scripts/check.sh', '--pick', 'web/=web');
   await service.start();
   for (let n = 0; !(await fetch(`http://127.0.0.1:${free}/api/home`).then((x) => x.ok, () => false)); n += 1) {
     assert.ok(n < 300, `控制程式沒起來：${readFileSync(join(dir, 'out.log'), 'utf8')}`);
     await sleep(100);
+  }
+  // 登記時自己排了一件「查專案」：等它整件做完（含收尾），查過了才開得了工作。
+  const probe = new DatabaseSync(db, { readOnly: true });
+  try {
+    for (let n = 0; probe.prepare('SELECT status FROM jobs ORDER BY id LIMIT 1').get()?.status !== 'done'; n += 1) {
+      assert.ok(n < 600, `練習專案沒查完：${readFileSync(join(dir, 'out.log'), 'utf8')}`);
+      await sleep(100);
+    }
+    assert.equal(probe.prepare("SELECT check_state FROM projects WHERE name = 'demo'").get().check_state, 'passed');
+  } finally {
+    probe.close();
   }
 }
 

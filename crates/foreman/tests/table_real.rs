@@ -84,6 +84,36 @@ fn the_redteam_table_is_switched_on_and_never_sends_work_back_by_itself() {
     }
 }
 
+/// 查專案時拿來比的時限，跟真的工作跑檢查那格是同一個數：只調一邊的話，查過了真的跑會逾時，或好好的專案被擋。
+#[test]
+fn checks_get_the_same_time_as_the_project_check_allows() {
+    use foreman::engine::program::probe::CHECKS_MIN;
+    let mut seen = 0;
+    for e in std::fs::read_dir(root().join("tables")).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_none_or(|x| x != "toml") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        for s in table_at(&format!("tables/{name}")).steps {
+            if let Body::Program {
+                action,
+                timeout_min,
+                ..
+            } = &s.body
+                && action == "run-checks"
+            {
+                seen += 1;
+                assert_eq!(*timeout_min, Some(CHECKS_MIN), "{name} 的 {}", s.id);
+            }
+        }
+    }
+    assert!(
+        seen >= 2,
+        "tables/ 底下該有正式與亂來兩張表會跑檢查：{seen}"
+    );
+}
+
 #[test]
 fn every_gate_says_what_it_asks() {
     let t = table();

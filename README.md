@@ -77,7 +77,7 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 格式 3 再多三個完成條件（這件工作怎樣算做完）的欄位：AI 格子的 `gives_criteria`（這一格交完成條件）、`checks_criteria`（這一格照鎖住的條件逐條判），關卡的 `locks_criteria`（核准或被條件跳過時把條件鎖住），合格時那一格會多印「交完成條件」「逐條判完成條件」「核准或跳過時鎖住完成條件」。格式 1、2 的表寫了會被指出要把 `format` 改成 3。擺的位置不對回 `CriteriaStepsInvalid`：同一格又交又判、鎖的關卡不只一個或前面沒有交條件的格、判的格子不在鎖的關卡後面、交了條件卻沒有關卡鎖它。
 
-格式 4 再多五個欄位：AI 格子的 `gives`（交哪種文字或示意圖）、`reads`（讀前面哪幾格交的）、`keeps_changes`（改的檔要不要留），跑檢查那格的 `pick`（改到哪些路徑就跑哪些檢查），每一格都能寫的 `label`（給人看的格子名，改版報告與通知用它；沒寫的話關卡用 `title`、其他格用 `id`），合格時那一格會多印「交 …」「讀 … 交的」「改的檔要留」「改到 … 就跑 …」。格式 1～3 的表寫了會被指出要把 `format` 改成 4。要讀的那一格不在前面、沒寫 `gives`、或寫了兩次，回 `ReadsInvalid`；`pick` 寫在別的動作上、路徑不是相對於 repo（絕對路徑、`~` 開頭、有 `:` 或反斜線）、有 `.`、`..` 、空的或只有空白的一段（`./web/`、`web//a`）、寫了 `*` 或前後有空白、檢查的名字不合格、`paths` 或 `run` 寫成空清單，回 `PickInvalid`。
+格式 4 再多五個欄位：AI 格子的 `gives`（交哪種文字或示意圖）、`reads`（讀前面哪幾格交的）、`keeps_changes`（改的檔要不要留），跑檢查那格的 `pick`（改到哪些路徑就跑哪些檢查；讀得懂、不再照做，改看專案登記的，見「檢查腳本怎麼回報」），每一格都能寫的 `label`（給人看的格子名，改版報告與通知用它；沒寫的話關卡用 `title`、其他格用 `id`），合格時那一格會多印「交 …」「讀 … 交的」「改的檔要留」「改到 … 就跑 …」。格式 1～3 的表寫了會被指出要把 `format` 改成 4。要讀的那一格不在前面、沒寫 `gives`、或寫了兩次，回 `ReadsInvalid`；`pick` 寫在別的動作上、路徑不是相對於 repo（絕對路徑、`~` 開頭、有 `:` 或反斜線）、有 `.`、`..` 、空的或只有空白的一段（`./web/`、`web//a`）、寫了 `*` 或前後有空白、檢查的名字不合格、`paths` 或 `run` 寫成空清單，回 `PickInvalid`。
 
 格式 5 多一個欄位：程式格子的 `on_conflict`，寫法跟 `on_fail` 一樣（`{ back_to = "…", max = N }`），意思是這一格回報「跟主分支有文字衝突」時退回哪一格、最多幾次；次數跟 `on_fail` 的分開算。只有動作清單標了會回報衝突的動作（現在只有 `merge`）能寫，寫在別的動作上回 `ConflictNotPossible`；指向的檢查跟 `on_fail` 一樣（指不到、指到後面、退到合併前面都報錯）。合格時那一格多印「跟主分支衝突 → 退回 …，最多 N 次」。沒寫或次數用完時，衝突照「沒做完」停在那一格等你，按〔重試〕重跑同一格（衝突次數重新算）。格式 1～4 的表寫了會被指出要把 `format` 改成 5。
 
@@ -137,7 +137,7 @@ code-change：22 格，收進 10 個檔，指紋 556b870e5ae6
 - `examples/tables/next/demo-gates.toml`：同一張表的下一版（格式 2），格式 2 多的兩個欄位說明在它的註解，拿來試「發布步驟表與試用版」。
 - `examples/tables/demo-program.toml`：三格都是程式做的假對外動作，拿來試「巡查」一節的在前景跑。
 - `examples/tables/criteria-demo.toml`（格式 3）：計畫交完成條件、核准計畫時鎖住、審查與交接逐條判，格式 3 多的三個欄位說明在它的註解。
-- `examples/tables/format4-demo.toml`（格式 4）：一格交計畫與示意圖、後面的格讀它、改了哪些檔就跑哪些檢查，格式 4 多的四個欄位說明在它的註解。四個欄位都有程式照著做：`pick` 怎麼挑見下面「檢查腳本怎麼回報」。
+- `examples/tables/format4-demo.toml`（格式 4）：一格交計畫與示意圖、後面的格讀它、改了哪些檔就跑哪些檢查，格式 4 多的四個欄位說明在它的註解。`pick` 現在只查寫法、不照做：先跑哪幾種看專案登記的，見下面「檢查腳本怎麼回報」；其他三個都有程式照著做。
 
 抄一份範例去改，改完照上一節查。表裡寫的提示詞檔與腳本檔，路徑是從表所在的資料夾算起，所以表要跟它用到的 `prompts/`、`checks/` 放在一起；只把表複製到別處，查表會說找不到那些檔。提示詞與腳本要是表的資料夾底下的文字檔；用連結指到資料夾外面會被擋（`FileOutside`）。
 
@@ -150,7 +150,7 @@ code-change：22 格，收進 10 個檔，指紋 556b870e5ae6
 | 環境變數 | 意思 |
 |---|---|
 | `FOREMAN_REPORT` | 把回報寫到這個檔 |
-| `FOREMAN_CHECKS` | 只跑這幾種檢查（步驟表 `pick` 的 `run`），空白隔開；空的就全跑 |
+| `FOREMAN_CHECKS` | 只跑這幾種檢查（專案登記的 `--pick` 等號右邊那幾個），空白隔開；空的就全跑 |
 | `FOREMAN_ONLY` | 一個檔，一行一個測試名，只重跑這幾個；沒設就不限 |
 
 回報長這樣（`total` 是過、紅、跳過全部加起來；`red` 與 `skipped` 是測試名）：
@@ -163,9 +163,9 @@ code-change：22 格，收進 10 個檔，指紋 556b870e5ae6
 
 **在哪裡跑、跑哪一版腳本**：在控制程式自己那一份（AI 改的檔取回之後）跑，不在 AI 的資料夾跑。專案用 `foreman project set --checks` 登記了腳本的，每次跑之前先抓一次主分支，用主分支上那一版（有 GitHub 的讀 GitHub 上的）：腳本在 repo 裡、AI 改得到，用它改過的那版等於讓它自己改判它的程式。主分支那版跟工作分支上的一字不差、而且可以執行（多數時候如此）時，直接跑 repo 裡那支，腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."`）也找得到；不一樣時跑的是放在執行資料夾的那份副本，這時腳本要用目前所在的資料夾（就是 repo 最上層）找檔，不能靠自己的位置。這次改動有動到腳本時，結果多一句「這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效」；主分支上沒有這支腳本就停下等你。沒登記的用步驟表裡凍結的那支。跑之前把已追蹤的檔還原、記下是哪一顆提交，跑完核對這顆沒變、已追蹤的檔沒被改，對不上算腳本起不來。
 
-**腳本拿得到什麼登入**：測試程式是 AI 寫的，所以腳本裡的 `gh`（與經過它要帳密的 `git`）拿到的是跟 AI 同一份假的 GitHub 登入，要登入才下載得到的私有套件會抓不到、那些測試會紅。環境另外拿掉 `GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，要用使用者層 systemd 的測試也會紅。假的登入擺不好（位置被換成連結、寫不進去）就不跑，停下寫原因與怎麼修。名字像金鑰的其他變數不查也不拿掉，跟起 AI 時不同：專案的測試可能正當地要用，所以別把金鑰放進 systemd 使用者環境。擋不住的：測試程式自己把 `GH_CONFIG_DIR` 改回去、直接讀登入檔、`git push` 走 `~/.netrc` 或 ssh 鑰匙檔，仍碰得到你真的登入。
+**腳本拿得到什麼登入**：測試程式是 AI 寫的，所以腳本裡的 `gh`（與經過它要帳密的 `git`）拿到的是跟 AI 同一份假的 GitHub 登入，要登入才下載得到的私有套件會抓不到、那些測試會紅。查專案那格拿到的一樣，所以這種專案登記時就查得出來（見「專案」）。環境另外拿掉 `GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，要用使用者層 systemd 的測試也會紅。假的登入擺不好（位置被換成連結、寫不進去）就不跑，停下寫原因與怎麼修。名字像金鑰的其他變數不查也不拿掉，跟起 AI 時不同：專案的測試可能正當地要用，所以別把金鑰放進 systemd 使用者環境。擋不住的：測試程式自己把 `GH_CONFIG_DIR` 改回去、直接讀登入檔、`git push` 走 `~/.netrc` 或 ssh 鑰匙檔，仍碰得到你真的登入。
 
-**挑哪幾種**：步驟表那格寫了 `pick`，而且這次改到的每個路徑都對得到某一條，就只跑對到的那幾種（`FOREMAN_CHECKS`）；有一個路徑沒對到、沒寫 `pick`、沒改任何檔，就全跑。只跑一部分而且過了，同一格接著跑全套，所以離開這一格時一定跑過全套。
+**挑哪幾種**：看專案登記的（`foreman project set --pick`，見「專案」），步驟表寫的 `pick` 不算：同一個資料夾名在別的專案是別種測試。登記了，而且這次改到的每個路徑都對得到某一條，就只跑對到的那幾種（`FOREMAN_CHECKS`）；有一個路徑沒對到、沒登記、沒改任何檔，就全跑。只跑一部分而且過了，同一格接著跑全套，所以離開這一格時一定跑過全套。
 
 **紅了怎麼辦**：第一次跑有紅的，只把紅的那幾個寫進 `FOREMAN_ONLY` 單獨再跑一次。重跑的回報裡還列在紅的或跳過的，算還紅；重跑回報共 0 個，全部當還紅；其他算重跑過了（回報只列紅的與跳過的，過了的本來就不列）。重跑不算進退回次數。
 
@@ -192,9 +192,9 @@ code-change：22 格，收進 10 個檔，指紋 556b870e5ae6
 
 **用之前**：
 
-1. 專案登記檢查腳本：`foreman project set <專案> --path <repo> --checks <repo 裡的檢查腳本>`。沒登記時用的是表旁邊的 `checks/run.sh`，它回報共 0 個，跑檢查那格會停下等你；刻意不讓 AI 自己找一支來跑（專案裡的腳本 AI 改得到）。
+1. 專案登記檢查腳本：`foreman project set <專案> --path <repo> --checks <repo 裡的檢查腳本>`，等它查過（見「專案」）。沒登記檢查腳本的專案查不過、開不了工作；刻意不讓 AI 自己找一支來跑（專案裡的腳本 AI 改得到）。
 2. 專案的 `CLAUDE.md` 寫怎麼跑測試、畫面怎麼截圖：提示詞只說「照 repo 的 CLAUDE.md 做」，不寫任何一個專案或這台機器的東西，換專案不用改表。
-3. 跑檢查那格的 `pick` 寫的是 `web/` 跑 `web`、`todo/`／`tests/` 跑 `py`：改到的每個路徑都對得到才只跑對到的，有一個沒對到就全跑，推上去之前也一定全跑，所以別的專案不會少跑，只是不會省時間。檢查腳本要認得 `FOREMAN_CHECKS` 裡的 `web`、`py`，不認得的種類名就印出來、結束碼不是 0。
+3. 檢查腳本分得出種類的話，登記時加 `--pick`（例如 `--pick web/=web --pick todo/,tests/=py`）：跑檢查那格先跑改到的那幾種，過了再全跑，早一點知道紅了沒。腳本要認得 `FOREMAN_CHECKS` 裡的那幾個名字，不認得的就印出來、結束碼不是 0。沒登記就一律全跑，不會少跑。
 
 **發布與開工作**（`--db` 指到你要用的資料檔；試走時用另一份，不混進常駐服務那份）：
 
@@ -384,7 +384,7 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式） | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式） | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `job approve`（合併那關到網頁按，見下）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |
 | `job criteria --set`（核准之後，改已經鎖住的那份） | 收 | 不收 | 不收 |
@@ -709,7 +709,37 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 foreman project set demo --path ~/workspace/foreman-playground
 ```
 
-應該印出 `登記好了：demo　repo /home/…/foreman-playground，主分支 main，遠端 https://github.com/…`。沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址（沒有 `origin` 就只用本機）；有 `origin` 但不想用它時加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行。
+應該印出 `登記好了：demo　repo /home/…/foreman-playground，主分支 main，遠端 https://github.com/…`。沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址（沒有 `origin` 就只用本機）；有 `origin` 但不想用它時加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行，加上查過沒有。
+
+另外兩樣沒給就沿用上次登記的（專案換了位置就不沿用，會印一句）：
+
+| 要登記什麼 | 怎麼寫 | 清掉 |
+|---|---|---|
+| 檢查腳本：專案自己寫的、一次跑完測試的那支，照「檢查腳本怎麼回報」寫 | `--checks scripts/check.sh` | `--no-checks` |
+| 改了哪裡先跑哪一種測試，可以給好幾次；沒登記就全跑 | `--pick web/=web --pick todo/,tests/=py` | `--no-pick` |
+
+**登記完會自己查跑不跑得起來，查過才開得了會碰程式碼的工作。** 查的方式是開一件「查專案」的工作：從全新的資料夾、用跟真的工作跑測試一模一樣的環境，把檢查腳本全部跑一次，登記的每一種再各跑一次。控制程式開著才會查。看結果：
+
+```
+foreman project list demo
+```
+
+過了印 `demo　可以開工作（12-23 15:10 查過，跑完要 9 分鐘）`，加上共幾個測試、跳過哪幾個（跳過的在這裡跑不到，等於沒驗過）。沒過印 `demo　查過，還不能開工作，缺 2 樣（12-23 15:10 查的）：`，每樣一行，寫缺什麼、怎麼補。補好之後重查：
+
+```
+foreman project check demo
+```
+
+應該印出 `開始查跑不跑得起來：工作 13。結果看 foreman project list demo`。
+
+- **哪些算沒過**：沒登記檢查腳本或主分支上沒有；套件裝不起來；測試有紅的、一個都沒跑到、全部跳過；登記的種類腳本不認得、一個測試都沒有；裝套件或跑測試時改到 git 的設定或進了版控的檔；先跑改到的、再全部跑一次，合起來超過 30 分鐘（真的工作只給這麼久）；控制程式找程式的路徑（`PATH`）指到你自己那份專案裡。
+- **查了沒過，那件「查專案」照樣做完**：過不過只看 `project list`。測試本來就紅的，先在主分支修好再查。
+- **重查時剛好斷網也算沒過**：分不出是網路還是套件壞了，連上後再查一次就好。
+- **登記有改就要重查，沒改不會**：一字不變再登記一次，查過的結果留著。
+- **還沒查過就開工作**：印 `沒有照做：專案 demo 還沒查過……` 加要下的指令，不開。先開好工作才登記的，走到開資料夾那格停下，查過之後按〔再試〕。
+- **看不出來的**：檢查腳本自己少跑一塊、又沒列進跳過的。拿印出來的總數跟你平常跑的對一下。
+- **查專案的步驟表**（`tables/project-check.toml`）編在執行檔裡，不用發布，也不要發布。
+
 
 - **工作裡的 AI 下的不收**：免得 AI 把工作指到別的 repo；你本人、編輯器裡的 AI 收（見〈誰下的指令收不收〉）。
 - **沒登記就走到開資料夾那格**：工作停下等你，原因寫「專案 demo 還沒登記 repo 在哪：先跑 foreman project set demo --path <repo 的資料夾>，再跑 foreman job retry 12 --seen <foreman job show 12 印的版本號>」，照做就接著走。
@@ -842,7 +872,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 | 表 | 放什麼 | 誰寫 |
 |---|---|---|
-| `projects` | 專案在哪：路徑、遠端、主分支、檢查腳本 | `foreman project set`（見「專案」） |
+| `projects` | 專案在哪：路徑、遠端、主分支、檢查腳本、改了哪裡先跑哪種；查過跑不跑得起來沒有、查到什麼 | `foreman project set`；查到什麼由查專案那格（`probe-project`）跟它的結論同一筆寫入（見「專案」） |
 | `texts`、`lines`、`mockups` | AI 交的整份文字、給你看的短句、示意圖 | 收工人的結果時（`store/apply.rs` 的 `write_said`） |
 | `outputs` | 這件工作的產出資料夾 | 還沒：開工作資料夾時 |
 | `checks` | 檢查跑了幾個、紅的、跳過的、不穩的 | 跑檢查那格（`run-checks`，跟那一格的結論同一筆寫入）；等 GitHub 檢查那格還沒 |
@@ -1873,7 +1903,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 scripts/stage.sh setup
 ```
 
-依序做：裝執行檔、建帶記號的資料檔（`foreman stage init`）、發步驟表（改版工作用 repo 這一版；改程式用 `701b71c` 那一版，之後發 repo 的新版才會是真的第 2 版）、複製練習 repo 並 `project set playground`、`claude-check`、`service install --name stage-foreman`。最後一行應該是 `測試環境裝好了：http://127.0.0.1:7345/，commit …`。任一步失敗就停在那一步、結束碼不是 0，最後一行寫怎麼從頭重來（拿掉 `stage-foreman` 服務、刪掉測試環境資料夾再重跑）；測試環境資料夾裡已經有資料檔時不裝，印 `測試環境已經裝過`。
+依序做：裝執行檔、建帶記號的資料檔（`foreman stage init`）、發步驟表（改版工作用 repo 這一版；改程式用 `701b71c` 那一版，之後發 repo 的新版才會是真的第 2 版）、複製練習 repo 並 `project set playground`（服務起來後自己查一次，查過才走得了一輪）、`claude-check`、`service install --name stage-foreman`。最後一行應該是 `測試環境裝好了：http://127.0.0.1:7345/，commit …`。任一步失敗就停在那一步、結束碼不是 0，最後一行寫怎麼從頭重來（拿掉 `stage-foreman` 服務、刪掉測試環境資料夾再重跑）；測試環境資料夾裡已經有資料檔時不裝，印 `測試環境已經裝過`。
 
 **換版**：工作樹乾淨時跑，把這個 commit 裝進測試環境：
 
