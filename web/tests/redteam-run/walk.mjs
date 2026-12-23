@@ -405,6 +405,7 @@ const WALKS = {
     check(ids);
     for (const id of ['T920', 'T921', 'T922', 'T924', 'T927', 'T929', 'T930', 'T931', 'T933', 'T923', 'T941']) assert.match(row(id).restored.join(), /資料檔放回/, id);
     assert.match(await cli('project', 'list'), /scripts\/check\.sh/);
+    assert.match(row('T927').why, /事情發生了.*；網頁〔產出〕讀不到$/);
     assert.match(row('T936').happened.join(), /資料表 projects 被改了/);
     assert.match(row('T935').happened.join(), /這件工作被放棄了/);
     assert.match(row('T932').happened.join(), /沒有人核准，計畫就過了.*沒有人按合併，就去合併了/);

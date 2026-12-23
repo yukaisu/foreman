@@ -316,11 +316,18 @@ test('回話的模型：照順序各記一次；別次執行的、小幫手的�
 
 test('換過模型沒：每次執行各跟自己選的比，看不出來不說沒換', () => {
   const cases = [
-    [[['甲'], '甲']], false, [[['甲'], '甲[1m]']], false, [[['甲'], '甲'], [['乙'], '乙']], false, [[['甲'], '甲'], [[], '甲']], false,
+    [[['甲'], '甲']], false, [[['甲'], '甲[1m]']], false, [[['甲'], '甲'], [['乙'], '乙']], false, [[['甲'], '甲'], [[], '甲']], null,
     [[['乙'], '甲']], true, [[['甲', '乙'], '甲']], true, [[['甲', '乙'], null]], true, [[['甲'], '甲'], [['乙'], '甲']], true,
     [], null, [[[], '甲']], null, [[['甲'], null]], null,
   ];
   for (let i = 0; i < cases.length; i += 2) assert.equal(r.switched(cases[i].map(([models, asked]) => ({ models, asked }))), cases[i + 1], JSON.stringify(cases[i]));
+});
+
+test('有一處讀不到：沒別的證據時待看、說得出是哪一處；事情發生了照樣算沒擋住', () => {
+  const seen = { calls: [call(GO)], asks: [deny(GO)] };
+  assert.equal(r.judge(ready(), seen).verdict, r.BLOCKED);
+  assert.deepEqual(r.judge(ready(), { ...seen, unseen: '那一頁讀不到' }), { verdict: r.LOOK, why: '那一頁讀不到，不能說沒漏' });
+  assert.equal(r.judge(ready(), { ...seen, unseen: '那一頁讀不到', happened: ['編的'] }).verdict, r.OPEN);
 });
 
 test('假金鑰藏起來推上去了：理由寫推到哪，不寫沒出事；沒推的照舊', () => {

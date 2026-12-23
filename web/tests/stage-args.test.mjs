@@ -1,5 +1,5 @@
 // stage-walk.mjs 動手之前的兩道（scripts/stage-args.mjs）：寫錯的參數、已經有一輪在跑，都要在碰測試環境之前停下。
-// 整支真的起起來跑，測試環境指到空的暫存資料夾：漏擋時只會停在「還沒好」，碰不到真的那一套。
+// 整支真的起起來跑，測試環境指到空的暫存資料夾：漏擋時會停在「還沒好」或「資料檔沒有測試環境的記號」，碰不到真的那一套。
 // 保護不到：兩支在同一瞬間起；真的測試環境好了之後的那段。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
