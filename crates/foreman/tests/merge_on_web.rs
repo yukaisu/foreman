@@ -130,7 +130,8 @@ impl Site {
         )
     }
 
-    /// 起控制程式，等通道開好。
+    /// 起控制程式，等通道開好、備份的提醒寫進去。沒給 --backups，它起來後會自己寫一則「沒設定備份放哪」：
+    /// 不等的話，比前後有沒有變的測試會把那一則算成要求改的。
     fn daemon(&self) -> Daemon {
         let err = self.dir.join("run.err");
         let child = self
@@ -151,6 +152,11 @@ impl Site {
                 "10 秒內通道沒開：{}",
                 std::fs::read_to_string(&err).unwrap()
             );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let until = Instant::now() + Duration::from_secs(30);
+        while !dump(&self.db).contains("沒設定備份放哪") {
+            assert!(Instant::now() < until, "30 秒還沒寫進備份的提醒");
             std::thread::sleep(Duration::from_millis(20));
         }
         d
@@ -325,12 +331,6 @@ fn the_inbox_has_no_way_to_agree_ahead() {
 fn agreeing_ahead_sent_straight_to_the_inbox_is_refused() {
     let (s, job) = Site::new("ahead", Some(12));
     let _d = s.daemon();
-    // 沒給 --backups，控制程式起來後會自己寫一則「沒設定備份放哪」：等它寫進去再記下現在的樣子，不然會算成硬送的要求改的。
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !dump(&s.db).contains("沒設定備份放哪") {
-        assert!(std::time::Instant::now() < end, "30 秒還沒寫進備份的提醒");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
     let before = dump(&s.db);
     for ask in [
         format!(r#"{{"grant":{{"job":{job},"what":"merge","given":true,"seen":1}}}}"#),
