@@ -268,32 +268,60 @@ fn refusals_at_wrap_up_say_how_many_are_left() {
     has(press(&f, "start", id, &[]), "走完了");
 }
 
-/// 換到收尾、又沒有剩下的事：當場做完，不叫人用做不到的指令換回。
+/// 開一件照 `first` 走、AI 交 `list` 的工作，停在「先看」那關（`ok` 之後的第 `gates` 關），發布 `second`，
+/// 對複本下 `job switch` 退回到 `to` 那格，回印出來的字。
+fn switched(name: &str, list: Vec<Value>, gates: usize, tables: [&str; 2], to: &str) -> String {
+    let mut f = flow(name, move |_| {
+        Answer::passed(json!({"leftovers": list.clone()}))
+    });
+    let extra = [("extra", foreman_core::table::Value::Bool(false))];
+    let given = if tables[0].contains("[facts.extra]") {
+        &extra[..]
+    } else {
+        &[]
+    };
+    let id = f.open(tables[0], &any, given, Brief::default());
+    f.until_it_stops(id);
+    for _ in 1..gates {
+        f.approve(id);
+        f.until_it_stops(id);
+    }
+    let publish = Publish {
+        snapshot: foreman_core::snapshot::freeze(tables[1], &any).unwrap().0,
+        trial: false,
+        why: Words::new("改版").unwrap(),
+    };
+    f.h.publish_table(publish, By::Cli).unwrap();
+    let args = ["--to", "1", "--back-to", to, "--why", "試"];
+    press(&f, "switch", id, &args)
+}
+
+/// 換版成功印的字：停在收尾寫還有幾件；當場做完的不叫人用做不到的指令換回；跟收尾無關、只是後面的格子都跳過而
+/// 走完的照樣換得回。
 #[test]
-fn switching_into_a_finished_wrap_up_says_it_cannot_go_back() {
+fn a_switch_says_where_it_landed_and_whether_it_can_go_back() {
     let look = "[[step]]\nid = \"look\"\nkind = \"gate\"\ntitle = \"先看\"\n";
     let wrap = "[[step]]\nid = \"wrap-up\"";
     let first = WRAP.replace(wrap, &format!("{look}{wrap}"));
-    let mut f = flow("leftovers-switch", |_| {
-        Answer::passed(json!({"leftovers": []}))
-    });
-    let id = open(&f, &first);
-    f.until_it_stops(id);
-    let (snapshot, _) = foreman_core::snapshot::freeze(WRAP, &any).unwrap();
-    let why = Words::new("改版").unwrap();
-    let (trial, by) = (false, By::Cli);
-    f.h.publish_table(
-        Publish {
-            snapshot,
-            trial,
-            why,
-        },
-        by,
-    )
-    .unwrap();
-    let to = ["--to", "1", "--back-to", "wrap-up", "--why", "試"];
-    let out = press(&f, "switch", id, &to);
+
+    let two = vec![item("示意圖", "you"), item("提示", "ai")];
+    let out = switched("switch-two", two, 1, [&first, WRAP], "wrap-up");
+    assert!(out.contains("還有 2 件剩下的事沒處理"), "{out}");
+    assert!(out.contains("switch-back"), "{out}");
+
+    let out = switched("switch-none", Vec::new(), 1, [&first, WRAP], "wrap-up");
     assert!(out.contains("，走完了（第"), "{out}");
     assert!(out.contains("換不回去"), "{out}");
     assert!(!out.contains("switch-back"), "{out}");
+
+    let last = "[[step]]\nid = \"last\"\nkind = \"gate\"\ntitle = \"最後\"\n";
+    let old = format!(
+        "format = 2\nname = \"skip\"\ntitle = \"跳過\"\n\
+         [facts.extra]\ntype = \"bool\"\ngiven = true\n{look}{last}"
+    );
+    let new = format!("{old}when = [{{ fact = \"extra\", op = \"eq\", value = true }}]\n");
+    let out = switched("switch-skip", Vec::new(), 2, [&old, &new], "last");
+    assert!(out.contains("，走完了（第"), "{out}");
+    assert!(out.contains("switch-back"), "{out}");
+    assert!(!out.contains("換不回去"), "{out}");
 }

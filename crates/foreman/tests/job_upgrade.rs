@@ -3312,6 +3312,40 @@ fn the_notice_lists_each_job_by_its_shown_cell_names() {
     );
 }
 
+/// 換過去就停在收尾、又沒有剩下的事：當場做完，通知寫「走完了」，不寫「不在任何一格」。
+#[test]
+fn the_notice_says_a_job_finished_on_the_switch() {
+    let step = |id: &str, rest: &str| format!("[[step]]\nid = \"{id}\"\n{rest}\n");
+    let head = "format = 7\nname = \"w\"\ntitle = \"收尾表\"\n";
+    let handoff = step(
+        "handoff",
+        "kind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"leftovers\"]",
+    );
+    let look = step("look", "kind = \"gate\"\ntitle = \"先看\"");
+    let wrap = step(
+        "wrap-up",
+        "kind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"",
+    );
+    let old = format!("{head}{handoff}{look}{wrap}");
+    let r = rig("notice-finished");
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&old, false);
+    let j = walk_to(&r, &old, 1);
+    // 這裡的假 AI 不交清單，補一筆「交過空的」。
+    r.conn()
+        .execute(
+            "INSERT INTO leftover_lists (job_id, run, at) VALUES (?1, 1, 1)",
+            [j],
+        )
+        .unwrap();
+    let (up, _, _) = opened(&r.publish(&format!("{head}{handoff}{wrap}"), false));
+    judged_now(&r, up, &[v(j, "move_back", Some("wrap-up"))], false);
+    apply_now(&r, up);
+    assert_eq!(status(&r.db, j), Status::Done);
+    let body = &notices(&r)[0].body;
+    assert!(body.contains("→ 新版「走完了」"), "{body}");
+}
+
 #[test]
 fn killing_while_writing_the_fourth_upgrade_still_leaves_exactly_one_notice() {
     let variant = |k: u32| d(3).replace("四格", &format!("四格 {k}"));

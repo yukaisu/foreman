@@ -605,7 +605,8 @@ pub fn switch(
                 &format!("換好了：工作 {job} 換到"),
                 &how,
             );
-            if applied.job.status == Status::Done {
+            // 換版只加一版；多加的那次是停在收尾由程式自己過，動過了就換不回。後面的格子都被跳過而走完的照樣換得回。
+            if applied.job.status == Status::Done && applied.version > seen + 1 {
                 say("剩下的事都處理完了，換過去工作就結束，換不回去");
                 return 0;
             }
