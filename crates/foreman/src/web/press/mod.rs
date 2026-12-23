@@ -43,30 +43,36 @@ use table::{CheckOf, Go, Row, Why};
 /// 收一筆送出（已經過了門）。
 pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
     let started = Instant::now();
-    let now = (app.clock)();
-    app.dedupe.sweep(now);
     let label = label(&all);
-    let (body, again) = match app.dedupe.enter(Key::of(&all), now) {
-        Enter::Again(reply) => (reply, true),
-        Enter::Wait(rx) => {
-            let reply = dedupe::wait(rx)
+    let (body, again) = loop {
+        let now = (app.clock)();
+        app.dedupe.sweep(now);
+        match app.dedupe.enter(Key::of(&all), now) {
+            Enter::Again(reply) => break (reply, true),
+            // 等會影響它的那一筆做完，再進一次門；時間重拿，10 秒從真的做的那刻起算。
+            Enter::After(rx) => {
+                dedupe::wait(rx).await;
+            }
+            Enter::Wait(rx) => {
+                let reply = dedupe::wait(rx).await.unwrap_or_else(|| {
+                    reply::server("同一次送出的上一筆做到一半當掉了，重新整理再按")
+                });
+                break (reply, true);
+            }
+            Enter::Go(ticket) => {
+                let a = Arc::clone(app);
+                let sent = all.clone();
+                let (reply, ok) = tokio::task::spawn_blocking(move || {
+                    let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
+                    let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
+                    count(&a.handle, &sent, &reply, now);
+                    (reply, ok)
+                })
                 .await
-                .unwrap_or_else(|| reply::server("同一次送出的上一筆做到一半當掉了，重新整理再按"));
-            (reply, true)
-        }
-        Enter::Go(ticket) => {
-            let a = Arc::clone(app);
-            let sent = all.clone();
-            let (reply, ok) = tokio::task::spawn_blocking(move || {
-                let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
-                let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
-                count(&a.handle, &sent, &reply, now);
-                (reply, ok)
-            })
-            .await
-            .unwrap_or_else(|e| (reply::server(format!("做到一半當掉了：{e}")), None));
-            app.dedupe.finish(ticket, &reply, ok, (app.clock)());
-            (reply, false)
+                .unwrap_or_else(|e| (reply::server(format!("做到一半當掉了：{e}")), None));
+                app.dedupe.finish(ticket, &reply, ok, (app.clock)());
+                break (reply, false);
+            }
         }
     };
     let ms = started.elapsed().as_millis();

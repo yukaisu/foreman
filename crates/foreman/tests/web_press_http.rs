@@ -553,6 +553,46 @@ fn merge_into_waits_and_undo_takes_it_back() {
     );
 }
 
+/// 〔復原〕還沒做完就再選同一個（這裡用〔併進〕，跟答題共用等 10 秒與防連按那兩層）：最後要留著一筆新的在等，
+/// 不是回舊的成功、然後什麼都不剩。測試先占住資料檔，讓〔復原〕停在寫入那步；先後靠各等
+/// 0.5 秒，固定順序的由 `web_press_dedupe.rs` 守。
+#[test]
+fn choosing_again_while_undo_is_still_running_keeps_the_new_choice() {
+    let s = Site::up("web-press-http-again");
+    for title in ["書單頁加上分享鈕", "書單頁改版"] {
+        let out = Command::new(BIN)
+            .args(["job", "new"])
+            .arg(s.table.join("table.toml"))
+            .args(["--project", "shop", "--title", title])
+            .args(["--given", "risk=low", "--risk-why", "只加一顆按鈕"])
+            .arg("--db")
+            .arg(&s.db)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let input = json!({"into": 2, "know": "some", "depth": "gist"});
+    let choose = body(&s.job(1), "B31", "job_merge_into", Value::Null, input);
+    ok(&s.send(&choose), "併進");
+    let waiting = s.job(1);
+    let old = waiting["held"][0]["id"].clone();
+    let undo = body(&waiting, "B66", "job_merge_undo", Value::Null, Value::Null);
+    let lock = s.sql();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|t| {
+        let undone = t.spawn(|| s.send(&undo));
+        std::thread::sleep(Duration::from_millis(500));
+        let again = t.spawn(|| s.send(&choose));
+        std::thread::sleep(Duration::from_millis(500));
+        lock.execute_batch("ROLLBACK").unwrap();
+        ok(&undone.join().unwrap(), "復原");
+        ok(&again.join().unwrap(), "再選一次");
+    });
+    let held = s.job(1)["held"].clone();
+    assert_eq!(held.as_array().unwrap().len(), 1, "新選的要在等：{held}");
+    assert_ne!(held[0]["id"], old, "是新的一筆，不是復原掉的那筆");
+}
+
 /// 控制程式自己停下（程式格子沒做完）、表裡寫了退回到哪：〔送回去修〕帶的那句進了 AI 下一輪的題目。
 #[test]
 fn send_back_carries_the_note_to_the_next_prompt() {

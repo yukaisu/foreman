@@ -242,3 +242,92 @@ fn seen_all_with_a_job_still_clears_every_record() {
     done(&d, odd, T + 100, None);
     assert!(goes(&d, key("B21", 1, 3), T + 200), "別件的記錄也清掉");
 }
+
+/// 〔復原〕寫進去了、還沒交回結果時再選同一個：不能回舊的成功，要等它有結果。成功就照常做，沒成功才回舊的。
+/// 拿掉 `enter` 看「會清掉這筆的那顆還在做」那段，這支會紅。
+#[test]
+fn a_repeat_while_another_button_is_running_waits_for_it() {
+    for undo_works in [true, false] {
+        let d = Dedupe::new();
+        let first = done(&d, key("B12", 1, 3), T, Some(3));
+        let Enter::Go(undo) = d.enter(key("B74", 1, 3), T + 100) else {
+            panic!()
+        };
+        assert!(
+            matches!(d.enter(key("B12", 1, 3), T + 200), Enter::After(_)),
+            "復原還沒有結果，先等"
+        );
+        d.finish(
+            undo,
+            &json!({"ok": undo_works}),
+            undo_works.then_some(Some(3)),
+            T + 300,
+        );
+        match d.enter(key("B12", 1, 3), T + 301) {
+            Enter::Go(_) => assert!(undo_works, "復原沒成功，原本那次還在，不再做一次"),
+            Enter::Again(r) => {
+                assert!(!undo_works, "復原成功了，這是真的再選一次");
+                assert_eq!(r, first);
+            }
+            _ => panic!("沒有還在做的了，不該再等"),
+        }
+    }
+}
+
+/// 選的那次還沒交回結果，〔復原〕先做完了：選的那次不記，再選同一個要照常做。
+/// 拿掉 `finish` 標「被超過」那段，這支會紅。
+#[test]
+fn a_success_overtaken_by_another_button_is_not_kept() {
+    let d = Dedupe::new();
+    let Enter::Go(choose) = d.enter(key("B12", 1, 3), T) else {
+        panic!()
+    };
+    done(&d, key("B74", 1, 3), T + 100, Some(3));
+    assert!(
+        matches!(d.enter(key("B12", 1, 3), T + 150), Enter::After(_)),
+        "這是復原之後的另一次，不能拿復原之前那次的結果"
+    );
+    d.finish(choose, &json!({"ok": true}), Some(Some(3)), T + 200);
+    assert!(goes(&d, key("B12", 1, 3), T + 201));
+}
+
+/// 別件的按鈕還在做，不用等。
+#[test]
+fn another_job_running_does_not_hold_the_repeat() {
+    let d = Dedupe::new();
+    done(&d, key("B12", 1, 3), T, Some(3));
+    let Enter::Go(_other) = d.enter(key("B74", 2, 3), T + 100) else {
+        panic!()
+    };
+    assert!(matches!(
+        d.enter(key("B12", 1, 3), T + 200),
+        Enter::Again(_)
+    ));
+}
+
+/// 打開面板自動送的〔看過這件〕只記時間：還在做、做完、或搶先做完，都不影響別顆防連按。
+/// 拿掉 `clears` 裡排除它的那行，這支會紅。
+#[test]
+fn seeing_the_job_does_not_disturb_other_buttons() {
+    let seen = || {
+        Key::of(
+            &json!({"format": 4, "button": "B78", "action": "job_seen", "job": 1, "version": 3, "check": null, "input": null}),
+        )
+    };
+    let d = Dedupe::new();
+    done(&d, key("B14", 1, 3), T, Some(4));
+    let Enter::Go(t) = d.enter(seen(), T + 10) else {
+        panic!()
+    };
+    assert!(matches!(d.enter(key("B14", 1, 3), T + 20), Enter::Again(_)));
+    d.finish(t, &json!({"ok": true}), Some(Some(4)), T + 30);
+    assert!(matches!(d.enter(key("B14", 1, 3), T + 40), Enter::Again(_)));
+
+    let d = Dedupe::new();
+    let Enter::Go(approve) = d.enter(key("B14", 1, 3), T) else {
+        panic!()
+    };
+    done(&d, seen(), T + 10, Some(3));
+    d.finish(approve, &json!({"ok": true}), Some(Some(4)), T + 20);
+    assert!(matches!(d.enter(key("B14", 1, 3), T + 30), Enter::Again(_)));
+}

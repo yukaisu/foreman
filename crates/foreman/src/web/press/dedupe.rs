@@ -1,5 +1,7 @@
 //! 防連按（格式說明「送出與回應」的防連按）：送出內容一模一樣的，上一次還在做就等它的結果；
 //! 上一次成功了，5 秒內再收到也回同一個成功，不再做一次。失敗的不記，馬上可以重按。
+//! 會清掉那筆記錄的別顆還在做時，先等它有結果再判斷（`Enter::After`）：〔復原〕寫進去到回覆之間有一小段，
+//! 畫面已經換回原題，這時再選同一個若回舊的成功，新選的就不見。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 只記在控制程式的記憶體：控制程式剛好在這 5 秒裡重開就忘了。大多數按鈕會讓版本號加一，第二下會回畫面過期；
@@ -33,6 +35,8 @@ pub struct Key {
     pub job: Option<JobId>,
     /// 是不是〔全部看過〕（B08 `seen_all`）：只有它成功時清掉每一件的記錄。
     pub seen_all: bool,
+    /// 是不是打開面板自動送的〔看過這件〕（B78 `job_seen`）：只記看過的時間，不影響別顆的結果，不清別顆的記錄、也不用等它。
+    pub seen_job: bool,
 }
 
 impl Key {
@@ -51,13 +55,18 @@ impl Key {
                 .or_else(|| super::outer::revision_of(all)),
             seen_all: all.get("button").and_then(Value::as_str) == Some("B08")
                 && all.get("action").and_then(Value::as_str) == Some("seen_all"),
+            seen_job: all.get("button").and_then(Value::as_str) == Some("B78")
+                && all.get("action").and_then(Value::as_str) == Some("job_seen"),
         }
     }
 }
 
 enum Slot {
-    /// 還在做：做完時從這裡收到回應。
-    Running(watch::Receiver<Option<Value>>),
+    /// 還在做：做完時從這裡收到回應。`overtaken`：做的途中同一件有別的按鈕成功了，這次的成功不記。
+    Running {
+        rx: watch::Receiver<Option<Value>>,
+        overtaken: bool,
+    },
     /// 做成功了：回應、完成時間、寫完後的版本號（沒寫的是那時讀到的）。
     Done {
         reply: Value,
@@ -74,6 +83,8 @@ pub enum Enter {
     Wait(watch::Receiver<Option<Value>>),
     /// 5 秒內成功過：回這個。
     Again(Value),
+    /// 有一筆還在做，要等它做完才知道該不該回舊的成功：等完（`wait`）再進一次門。
+    After(watch::Receiver<Option<Value>>),
 }
 
 /// 正在做的那一次。丟掉沒交結果（做到一半當掉）時，等它的那幾筆收到 `None`、記錄也收掉。
@@ -87,6 +98,13 @@ pub struct Dedupe {
     slots: Mutex<HashMap<Key, Slot>>,
     /// 寫入的執行緒說過每件最新是第幾版：寫完到交回結果中間這件又被寫了一版，那次成功就不記（不然 5 秒內重送拿到舊的成功）。
     newest: Mutex<HashMap<JobId, i64>>,
+}
+
+/// 做成功時要清掉 `other` 那筆記錄嗎：同一件的別顆（自動送的〔看過這件〕不算），或〔全部看過〕。
+fn clears(done: &Key, other: &Key) -> bool {
+    done != other
+        && !done.seen_job
+        && (done.seen_all || (done.job.is_some() && done.job == other.job))
 }
 
 impl Dedupe {
@@ -103,16 +121,37 @@ impl Dedupe {
         let mut slots = self.slots();
         match slots.get(&key) {
             Some(Slot::Done { reply, at, .. }) if now - at < KEEP_MS => {
-                return Enter::Again(reply.clone());
+                // 會清掉這筆記錄的那顆還在做（例：〔復原〕已經寫進去、還沒回覆）：等它有結果再判斷。
+                let busy = slots.iter().find_map(|(k, s)| match s {
+                    Slot::Running { rx, .. } if clears(k, &key) && rx.has_changed().is_ok() => {
+                        Some(rx.clone())
+                    }
+                    _ => None,
+                });
+                return match busy {
+                    Some(rx) => Enter::After(rx),
+                    None => Enter::Again(reply.clone()),
+                };
             }
             // 做的那一次還沒丟掉才等；丟掉了（當掉）就當沒有，照常做。
-            Some(Slot::Running(rx)) if rx.has_changed().is_ok() => {
-                return Enter::Wait(rx.clone());
+            Some(Slot::Running { rx, overtaken }) if rx.has_changed().is_ok() => {
+                let rx = rx.clone();
+                return if *overtaken {
+                    Enter::After(rx)
+                } else {
+                    Enter::Wait(rx)
+                };
             }
             _ => {}
         }
         let (tx, rx) = watch::channel(None);
-        slots.insert(key.clone(), Slot::Running(rx));
+        slots.insert(
+            key.clone(),
+            Slot::Running {
+                rx,
+                overtaken: false,
+            },
+        );
         Enter::Go(Ticket { key, tx })
     }
 
@@ -127,30 +166,34 @@ impl Dedupe {
         };
         let ok = if superseded { None } else { ok };
         let mut slots = self.slots();
-        match ok {
-            Some(version) => {
-                // 同一件有別的按鈕成功：那幾筆記錄作廢；〔全部看過〕成功：每一件的都作廢（送來的內容帶了工作編號也一樣）；
-                // 其他沒有所屬工作的（系統通知〔看完了〕）只換掉自己那筆。
-                let job = ticket.key.job;
-                let all = ticket.key.seen_all;
-                slots.retain(|k, s| {
-                    *k == ticket.key
-                        || matches!(s, Slot::Running(_))
-                        || (!all && (job.is_none() || k.job != job))
-                });
-                if all {
-                    // 自己那筆也不記：它還會收掉頁頂提醒，5 秒內又開一則再按，要真的再收一次。
-                    slots.remove(&ticket.key);
-                } else {
-                    slots.insert(
-                        ticket.key.clone(),
-                        Slot::Done {
-                            reply: reply.clone(),
-                            at: now,
-                            version,
-                        },
-                    );
+        // 做的途中同一件有別的按鈕成功了：這次的成功不記。
+        let overtaken = matches!(
+            slots.get(&ticket.key),
+            Some(Slot::Running {
+                overtaken: true,
+                ..
+            })
+        );
+        if ok.is_some() {
+            for (k, s) in slots.iter_mut() {
+                if let Slot::Running { overtaken, .. } = s
+                    && clears(&ticket.key, k)
+                {
+                    *overtaken = true;
                 }
+            }
+            slots.retain(|k, s| matches!(s, Slot::Running { .. }) || !clears(&ticket.key, k));
+        }
+        match ok.filter(|_| !overtaken && !ticket.key.seen_all) {
+            Some(version) => {
+                slots.insert(
+                    ticket.key.clone(),
+                    Slot::Done {
+                        reply: reply.clone(),
+                        at: now,
+                        version,
+                    },
+                );
             }
             None => {
                 slots.remove(&ticket.key);
@@ -177,7 +220,7 @@ impl Dedupe {
     pub fn sweep(&self, now: Millis) {
         self.slots().retain(|_, s| match s {
             Slot::Done { at, .. } => now - *at < KEEP_MS,
-            Slot::Running(rx) => rx.has_changed().is_ok(),
+            Slot::Running { rx, .. } => rx.has_changed().is_ok(),
         });
     }
 }
