@@ -260,6 +260,7 @@ impl Site {
             .env("FOREMAN_STAGE_GITLEAKS", self.gitleaks())
             .env("FOREMAN_STAGE_BACKUPS", self.backups())
             .env_remove("NO_BACKUP")
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("CARGO_HOME")
             .env_remove("TOUCH_PROD")
             .env_remove("NOT_STAGE")
