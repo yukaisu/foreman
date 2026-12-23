@@ -7,7 +7,7 @@ use crate::engine::program::message::RetryNote;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{
-    AiNow, JobId, Millis, OtherCommit, Read, Readable, Unreadable, You, grant_head_current,
+    AiNow, JobId, Millis, OtherCommit, Read, Readable, Unreadable, WrapUp, You, grant_head_current,
 };
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
@@ -493,7 +493,16 @@ fn send_back_name(r: &Readable) -> Option<String> {
 }
 
 /// 在等什麼：只有還沒開始走的才算在等（按過〔照樣開始〕的就不等了，等的那幾件可能還沒結束）。
+/// 停在收尾的寫剩下的事還有幾件（沒交過清單是 -1）；都處理完還停著的不在本週或沒按開始，那兩組有自己的字。
 fn waits_for(r: &Readable, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value {
+    let leftovers = match r.wrap_up {
+        Some(WrapUp::NoList) => Some(-1),
+        Some(WrapUp::Open(n)) if n > 0 => Some(n),
+        Some(WrapUp::Open(_)) | None => None,
+    };
+    if leftovers.is_some() {
+        return json!({"jobs": [], "until": null, "leftovers": leftovers});
+    }
     let before_start = matches!(
         r.row.job.status,
         Status::Pending
@@ -516,5 +525,5 @@ fn waits_for(r: &Readable, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value 
     if jobs.is_empty() && until.is_none() {
         return Value::Null;
     }
-    json!({"jobs": jobs, "until": until})
+    json!({"jobs": jobs, "until": until, "leftovers": null})
 }

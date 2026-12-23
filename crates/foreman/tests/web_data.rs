@@ -845,6 +845,17 @@ fn each_picking_rule_holds() {
     w.approve(id("after_cancelled"));
     assert_eq!(at("after_cancelled", "/job/waits_for"), Value::Null);
 
+    // 停在收尾的寫還有幾件；沒有交過清單的寫 -1，不會當成沒有剩下的。
+    let wrap_up = |left: i64| json!({"jobs": [], "until": null, "leftovers": left});
+    assert_eq!(at("wrap_up", "/job/waits_for"), wrap_up(2));
+    for table in ["leftovers", "leftover_lists"] {
+        w.exec(
+            &format!("DELETE FROM {table} WHERE job_id = ?1"),
+            [id("wrap_up")],
+        );
+    }
+    assert_eq!(at("wrap_up", "/job/waits_for"), wrap_up(-1));
+
     // 工人那一列不是現在這次執行的：不知道 AI 在不在，不寫成在。
     w.exec(
         "UPDATE runs SET run = run + 50 WHERE ended_at IS NULL AND job_id = ?1",

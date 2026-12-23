@@ -8,10 +8,11 @@
 use super::store_common::{NOW, new_job, passed, readable, send, snapshot_of, temp_dir};
 use foreman::engine::program::github::NOT_PRESSED;
 use foreman::store::read::Reader;
+use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, By, CheckResult, Edit, EditAct, ItemVerdict, JobId, Ledger, LedgerAct, Millis, Move,
-    MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish, Read, Shelf, Skipped,
+    Act, Actor, By, CheckResult, Edit, EditAct, ItemVerdict, JobId, Ledger, LedgerAct, Millis,
+    Move, MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish, Read, Shelf, Skipped,
     UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
@@ -228,6 +229,24 @@ id = "merge"
 kind = "program"
 action = "merge"
 on_fail = { back_to = "wait-ci", max = 3 }
+"#;
+
+/// 交接時交剩下的事、都處理完才結束。
+const WRAP_FLOW: &str = r#"format = 7
+name = "wrap-flow"
+title = "交接到收尾"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
 "#;
 
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
@@ -578,6 +597,7 @@ impl World {
         w.upgrading();
         w.page();
         w.merging();
+        w.wrapping();
         w
     }
 
@@ -618,6 +638,36 @@ impl World {
             }
             self.pr(id, pr, state, 455);
         }
+    }
+
+    /// 程式合併了、停在收尾：交了兩件剩下的事，都還沒處理。跟 `merging` 一樣開在最後面。
+    fn wrapping(&mut self) {
+        self.at(440);
+        let id = self.open("wrap_up", "後台店內配置頁改版", WRAP_FLOW, true);
+        let item = |what: &str, kind: &str, advice: &str| SaidLeftover {
+            what: what.to_string(),
+            why: "照舊的會看錯".to_string(),
+            kind: kind.to_string(),
+            kind_why: "看過現在的畫面".to_string(),
+            advice: advice.to_string(),
+            drop_as: None,
+            by_job: None,
+        };
+        let list = vec![
+            item("示意圖要不要換成新的", "you", "換，照現在的畫面重畫"),
+            item("存檔被擋下時的提示寫錯", "ai", "照畫面上剩下什麼寫"),
+        ];
+        let said = Some(Said::Gave(Gave {
+            leftovers: Some(list),
+            ..Gave::default()
+        }));
+        let event = passed(self.run(id), None);
+        self.h
+            .apply(Act {
+                said,
+                ..Act::new(id, event, P)
+            })
+            .unwrap();
     }
 
     /// 停在各種關卡的。

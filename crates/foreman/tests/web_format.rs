@@ -593,6 +593,11 @@ fn fixtures_show_every_new_row() {
             .is_some_and(|r| !r.is_empty()),
         "normal.json 要有一份改版報告"
     );
+    assert!(
+        jobs.iter()
+            .any(|j| j["waits_for"]["leftovers"].as_i64() > Some(0) && j["state"] == "waiting"),
+        "normal.json 要有一件停在收尾的工作（waits_for.leftovers 有值、在等組）"
+    );
     let trouble = fixture("trouble");
     assert!(
         trouble["snapshot"]["jobs"]

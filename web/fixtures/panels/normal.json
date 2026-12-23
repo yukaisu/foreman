@@ -201,6 +201,18 @@
       "risk": null,
       "denied": null
     },
+    "434": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"把店內配置頁照新版面排好，合併進去了"},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [],
+      "criteria": null,
+      "tests": null,
+      "risk": null,
+      "denied": null
+    },
     "440": {
       "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
       "plan": null,
