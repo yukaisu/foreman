@@ -54,7 +54,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .btn.ghost,.btn.line{background:var(--raise);border-color:var(--edge);color:var(--fg)}
 .btn.ghost:hover,.btn.line:hover{background:#3e4451}
 .btn.sm{padding:2px 10px}
-.btn[disabled]{background:var(--raise);border-color:var(--raise);color:var(--fg3);cursor:not-allowed}
+.btn[disabled],.btn[disabled]:hover{background:var(--raise);border-color:var(--raise);color:var(--fg3);cursor:not-allowed}
 .btn.confirm{background:var(--stuck);border-color:var(--stuck);color:var(--ink)}   /* 按兩下的第二下〔確定…？〕：確認紅 */
 .btn.confirm:hover{background:#ec9aa0}
 .res{white-space:nowrap}                    /* 按鈕旁的結果字 */

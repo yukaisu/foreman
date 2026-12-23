@@ -1249,6 +1249,34 @@ async function checkFixes(browser, srvUrl, doc) {
   const runs = [];
   const add = async (...a) => runs.push(await onePage(browser, ...a));
 
+  // 停用的灰底鈕、框線鈕，滑鼠停在上面字也看得清：送出中停用時滑鼠就在那顆上。底色不能換成「可以按」的那種。
+  await add(at('normal'), '停用的鈕被滑鼠指著', async (page) => {
+    const bad = [];
+    for (const cls of ['ghost', 'line']) {
+      await page.evaluate((c) => {
+        document.getElementById('hover-try')?.remove();
+        const b = Object.assign(document.createElement('button'), { id: 'hover-try', className: `btn sm ${c}`, textContent: '再討論' });
+        b.style.cssText = 'position:fixed;left:300px;top:300px;z-index:99';
+        document.body.append(b);
+      }, cls);
+      await page.hover('#hover-try');
+      await page.evaluate(() => { document.getElementById('hover-try').disabled = true; });
+      const m = await measure(page);
+      bad.push(...m.findings.filter((x) => x.type === 'contrast' && x.label.includes('再討論')).map((x) => `${cls} 停用時被滑鼠指著對比 ${x.detail}`));
+    }
+    // 按一下變成紅色〔確定…？〕時滑鼠一定還停在上面：那顆的字也要看得清（class 跟 rows.js 的 button 一樣，灰底鈕再加 confirm）。
+    for (const cls of ['ghost', 'line']) {
+      await page.evaluate((c) => {
+        const b = document.getElementById('hover-try');
+        b.disabled = false;
+        b.className = `btn sm ${c} confirm`;
+      }, cls);
+      const m = await measure(page);
+      bad.push(...m.findings.filter((x) => x.type === 'contrast' && x.label.includes('再討論')).map((x) => `${cls} 變成〔確定…？〕被滑鼠指著對比 ${x.detail}`));
+    }
+    return bad;
+  });
+
   // 配對：沒配對時頁頂下面有配對那條（預設收起輸入格）；按〔輸入配對碼〕在同一條展開、焦點進輸入格；
   // 在輸入框按 Enter 送錯碼，列上寫沒成功、字與焦點都還在。右上不再放 B03，只寫「沒配對」。
   await add(at('unpaired'), '配對列', async (page) => {
@@ -4051,10 +4079,8 @@ async function walkAsk(browser, f, look) {
     const l2 = await left();
     if (!(l1 > l2)) bad.push(`答題：倒數沒往下數（隔 1.2 秒讀到 ${l1}、${l2}）`);
     await look('ask-2-undo', page);
-    // 等〔復原〕的回覆回來再往下：畫面會先換回第一題，那時就再選，控制程式會把新選的跟舊的一起取消。
-    const undone = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/press' && (r.request().postData() ?? '').includes('press_undo'), { timeout: 10_000 }).catch(() => bad.push('答題：按〔復原〕10 秒沒有回覆'));
+    // 刻意不等〔復原〕的回覆就往下選：回覆前再選同一個，新選的要留著（防連按那層會先等〔復原〕有結果）。
     await page.click(`${wait} button[data-button="B74"]`).catch(() => bad.push('答題：那行沒有〔復原〕'));
-    await undone;
     if (!(await appear(page, option('csv'), 5000))) {
       // 分清楚是 10 秒到已經送出，還是按了沒反應。
       const now = await job();
@@ -4071,7 +4097,7 @@ async function walkAsk(browser, f, look) {
     await page.click(`#board [data-job="${id}"] button[data-button="B10"]`);
     const rediscuss = '#panel button[data-button="B13"]';
     if (!(await appear(page, `${rediscuss}:not([disabled])`, 10_000))) return [...bad, '答題：面板沒有能按的〔再討論〕'];
-    // 面板先畫上一次拿到的內容、新的回來才換：等到第二題才按，不然按到第一題。
+    // 按之前先確認面板上是第二題，不是就停在這裡記一處。
     if (!(await page.waitForFunction((q) => document.querySelector('#panel')?.textContent.includes(q), '已完成的項目要不要一起匯出？', { timeout: 10_000 }).then(() => true, () => false))) return [...bad, '答題：面板 10 秒內沒換成第二題'];
     await page.click(rediscuss);
     // 〔再討論〕成功後跳到對話頁；這件還沒有對話（面板沒有對話頁籤，對話是之後那條線接的）時留在原頁。
