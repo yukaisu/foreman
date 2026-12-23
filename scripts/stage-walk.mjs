@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, walkedThrough, WANT } from './stage-args.mjs';
+import { CONFIRM_GAP_MS } from '../web/js/act.js';
 import { loadPlaywright } from './web-check.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -257,6 +258,8 @@ try {
     await page.waitForTimeout(300);
   };
   // 兩段確認的鈕：第一下字變成「確定…？」再按一下；帶原因的鈕（退回去修）第一下先出原因框。
+  // 兩下之間要隔 CONFIRM_GAP_MS 才算，多等 0.1 秒。
+  const gap = () => page.waitForTimeout(CONFIRM_GAP_MS + 100);
   const press = async (sel, what, reason = null) => {
     if (!(await appear(`${sel}:not([disabled])`, UI_WAIT))) throw new Error(`${what}按不到`);
     await page.click(sel);
@@ -264,11 +267,13 @@ try {
       const box = '#panel .reason input';
       if (!(await appear(box, 5000))) throw new Error(`按了${what}沒出原因框`);
       await page.fill(box, reason);
+      await gap();
       await page.click(sel);
     }
     for (const t = Date.now(); Date.now() - t < 2000; await page.waitForTimeout(100)) {
       const said = await page.locator(sel).first().textContent({ timeout: 300 }).catch(() => null);
       if (said?.startsWith('確定')) {
+        await gap();
         await page.click(sel);
         break;
       }
