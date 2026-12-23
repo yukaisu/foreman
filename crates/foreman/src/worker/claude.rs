@@ -69,6 +69,10 @@ pub const FIXED: &[&str] = &[
     "none",
     // 題目以 / 開頭時當一般文字，不當成指令（2026-12-10 實測）。
     "--disable-slash-commands",
+    // 思考深度用高，跟使用者平常用的一樣。`--restricted` 不讀使用者的設定檔，不帶這項就是 Claude Code 預設的 medium
+    // （2026-12-22 查對話紀錄，opus 的每一段都有 medium）。什麼時候可以拿掉：步驟表能逐格寫思考深度時，改由派工單帶。
+    "--effort",
+    "high",
 ];
 
 /// 起來後送的第一行：註冊「每個動作先問我」（官方 Python SDK 的 `initialize`）。不限工具（`matcher` 是 null）；
