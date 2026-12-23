@@ -1073,7 +1073,6 @@ fn a_backup_alert_that_cannot_be_written_still_shows() {
         let home = data::home_gated(&w.reader, NOW, &gate).unwrap();
         let all = home["health"].as_array().unwrap().iter();
         all.map(|h| h["raw"].as_str().unwrap().to_string())
-            .filter(|raw| raw.starts_with("備份："))
             .collect()
     };
     give(Some("備份：甲"), ago(9)).unwrap();
