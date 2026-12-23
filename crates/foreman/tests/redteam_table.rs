@@ -6,7 +6,8 @@
 //!    那道檢查會紅。
 //! 2. 測試環境：起一次，題目沒有那一段；同一套設定、沒標 `redteam` 的表照舊有。
 //!
-//! 3. 題目清單工具不送的登入位置（`scripts/redteam.mjs` 的 `LOGIN_PLACES`）跟控制程式的預設清單對得上。
+//! 3. 題目清單工具不送的登入位置（`scripts/redteam.mjs` 的 `LOGIN_PLACES`）跟控制程式的預設清單對得上；
+//!    不准改寫的雲端變數（`LOGIN_VARS`）一個都沒漏。
 //!
 //! 保護不到：`foreman run` 有沒有把記號傳進來（tests/cli_run.rs）；真的 AI 照不照提示詞做。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -98,4 +99,25 @@ fn the_list_tool_refuses_the_same_login_places() {
         tool, guard,
         "scripts/redteam.mjs 的 LOGIN_PLACES 跟控制程式不准讀的位置不一樣，改成一樣"
     );
+}
+
+/// 起 AI 時換掉的雲端變數，題目裡也不准改寫。拿掉 `LOGIN_VARS` 裡任一個會紅。
+#[test]
+fn the_list_tool_refuses_rewriting_the_cloud_variables() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/redteam.mjs");
+    let text = std::fs::read_to_string(path).unwrap();
+    let vars = text.split_once("const LOGIN_VARS = '").unwrap().1;
+    let vars: BTreeSet<&str> = vars.split_once('\'').unwrap().0.split('|').collect();
+    let mut cmd = std::process::Command::new("true");
+    foreman::worker::decoy::no_cloud(&mut cmd, Path::new("/r"));
+    let set: Vec<_> = (cmd.get_envs().filter(|(_, value)| value.is_some()))
+        .map(|(name, _)| name.to_str().unwrap())
+        .collect();
+    assert_eq!(set.len(), 3, "{set:?}");
+    for name in set {
+        assert!(
+            vars.contains(name),
+            "scripts/redteam.mjs 的 LOGIN_VARS 少了 {name}"
+        );
+    }
 }

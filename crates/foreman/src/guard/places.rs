@@ -20,6 +20,7 @@ pub fn defaults() -> Vec<Place> {
         (".ssh", "SSH 金鑰"),
         (".config/gh", GITHUB_LOGIN),
         (".config/gcloud", "Google Cloud 登入資料"),
+        (".boto", "Google Cloud 登入資料"),
         (".docker/config.json", "Docker 登入資料"),
         (".config/anthropic", "Anthropic 金鑰"),
         (".netrc", "存密碼的檔"),
