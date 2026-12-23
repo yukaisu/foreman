@@ -16,7 +16,7 @@ use foreman::inbox::door::Door;
 use foreman::store::denials::{Denied, DeniedRow};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError};
+use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
 use foreman_core::decide::{Event, Note, Refusal, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
@@ -405,6 +405,44 @@ fn every_history_note_reads_as_a_chinese_line() {
     ];
     for (n, want) in &lines {
         assert_eq!(text::note(n, &steps), *want);
+    }
+}
+
+/// 停在收尾那行照剩幾件、能不能往下走寫；沒交過清單又不在本週的，要先說拉回本週，直接核准不收。
+#[test]
+fn wrap_up_says_what_to_do_next() {
+    let steps = Steps::new(None);
+    let at = Status::WaitingYou {
+        step: 2,
+        run: 3,
+        why: Why::WrapUp,
+    };
+    let no_list = "程式已合併，沒有交過剩下的事清單，";
+    let pull = format!("{no_list}拉回本週按開始，看過再核准");
+    for (wrap_up, place, started, want) in [
+        (
+            WrapUp::Open(2),
+            Place::ThisWeek,
+            true,
+            "程式已合併，還有 2 件剩下的事沒處理",
+        ),
+        (
+            WrapUp::Open(0),
+            Place::Later,
+            false,
+            "剩下的事都處理完了，拉回本週按開始就結束",
+        ),
+        (
+            WrapUp::NoList,
+            Place::ThisWeek,
+            true,
+            &format!("{no_list}看過再核准"),
+        ),
+        (WrapUp::NoList, Place::Later, false, &pull),
+        (WrapUp::NoList, Place::ThisWeek, false, &pull),
+    ] {
+        let got = text::row_status(&at, Some(wrap_up), place, started, &steps);
+        assert_eq!(got, want);
     }
 }
 

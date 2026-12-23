@@ -2774,10 +2774,13 @@ fn write_notice(tx: &Transaction, now: Millis, job: JobId) -> Result<(), StoreEr
             _ => continue,
         };
         let new_cell = if ended == Ended::Applied {
-            let now_job = parse_state(&load(tx, target)?)?;
-            cell_now(&now_job.status)
+            let now = parse_state(&load(tx, target)?)?.status;
+            // 換過去就停在收尾、剩下的事都處理完了的，當場就做完了。
+            let done = (now == Status::Done).then(|| "走完了".to_string());
+            cell_now(&now)
                 .and_then(|i| new.table.steps.get(i))
                 .map(|s| s.shown_name().to_string())
+                .or(done)
         } else {
             None
         };

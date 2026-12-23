@@ -605,6 +605,10 @@ pub fn switch(
                 &format!("換好了：工作 {job} 換到"),
                 &how,
             );
+            if applied.job.status == Status::Done {
+                say("剩下的事都處理完了，換過去工作就結束，換不回去");
+                return 0;
+            }
             let back = ctx.cmd(&format!(
                 "switch-back {job} --seen {} --why <原因>",
                 applied.version
@@ -664,7 +668,7 @@ pub(crate) fn switched(ctx: &Ctx, job: JobId, applied: &Applied, head: &str, how
     };
     say(&format!(
         "{head} {label}{how}，{}（第 {} 版）",
-        text::status(&applied.job.status, &steps),
+        now_at(ctx, job, applied, &steps),
         applied.version
     ));
 }

@@ -8,7 +8,9 @@ mod flow_common;
 mod store_common;
 
 use flow_common::{Answer, Flow, flow};
-use foreman::store::{Actor, Brief, By, JobId, Move, SettleAct, SettleHow, Shelf, Words, WrapUp};
+use foreman::store::{
+    Actor, Brief, By, JobId, Move, Publish, SettleAct, SettleHow, Shelf, Words, WrapUp,
+};
 use foreman_core::decide::{Status, Why};
 use foreman_core::table::FileError;
 use serde_json::{Value, json};
@@ -264,4 +266,34 @@ fn refusals_at_wrap_up_say_how_many_are_left() {
         "都處理完了，拉回本週按開始就結束",
     );
     has(press(&f, "start", id, &[]), "走完了");
+}
+
+/// 換到收尾、又沒有剩下的事：當場做完，不叫人用做不到的指令換回。
+#[test]
+fn switching_into_a_finished_wrap_up_says_it_cannot_go_back() {
+    let look = "[[step]]\nid = \"look\"\nkind = \"gate\"\ntitle = \"先看\"\n";
+    let wrap = "[[step]]\nid = \"wrap-up\"";
+    let first = WRAP.replace(wrap, &format!("{look}{wrap}"));
+    let mut f = flow("leftovers-switch", |_| {
+        Answer::passed(json!({"leftovers": []}))
+    });
+    let id = open(&f, &first);
+    f.until_it_stops(id);
+    let (snapshot, _) = foreman_core::snapshot::freeze(WRAP, &any).unwrap();
+    let why = Words::new("改版").unwrap();
+    let (trial, by) = (false, By::Cli);
+    f.h.publish_table(
+        Publish {
+            snapshot,
+            trial,
+            why,
+        },
+        by,
+    )
+    .unwrap();
+    let to = ["--to", "1", "--back-to", "wrap-up", "--why", "試"];
+    let out = press(&f, "switch", id, &to);
+    assert!(out.contains("，走完了（第"), "{out}");
+    assert!(out.contains("換不回去"), "{out}");
+    assert!(!out.contains("switch-back"), "{out}");
 }
