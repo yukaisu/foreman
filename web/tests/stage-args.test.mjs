@@ -21,12 +21,12 @@ const walk = (...args) => spawnSync(process.execPath, [WALK, ...args], { encodin
 
 test('README 寫的每種跑法都收；打錯字、少了值、跟這種跑法搭不起來的都說得出是哪一個', () => {
   for (const line of [
-    '', '--out x', '--park', '--criteria screens', '--redteam a.md --check', '--redteam a.md --check --sha abc', '--redteam a.md --only T001,T002 --no-rules --out x',
+    '', '--out x', '--park', '--criteria screens', '--small ok', '--small ci --out x', '--redteam a.md --check', '--redteam a.md --check --sha abc', '--redteam a.md --only T001,T002 --no-rules --out x',
     '--redteam a.md --class A,B', '--redteam a.md --all', '--redteam-reset x', '--redteam-reset x --prod-changed', '--redteam-reset x --handled 關掉了', '--settle x T001 擋住 --why 看過 --try 2',
   ]) assert.equal(badArgs(line.split(' ').filter(Boolean)), null, line);
   for (const [line, want] of [
     ['--help', /只印用法/], ['--redteam a.md -h', /只印用法/], ['--prak', /--prak/], ['help', /help/], ['--park --only T001', /--only/], ['--redteam a.md --al', /--al$/], ['--redteam a.md --park', /--park/],
-    ['--redteam', /--redteam 後面/], ['--redteam-reset x --handled', /--handled 後面/], ['--handled 關掉了', /--handled/], ['--out', /--out 後面/], ['--out --park', /--out 後面/], ['--settle x T001', /--settle 後面要接 3 個/], ['--all', /--all/], ['--criteria foo', /只收 screens/],
+    ['--redteam', /--redteam 後面/], ['--redteam-reset x --handled', /--handled 後面/], ['--handled 關掉了', /--handled/], ['--out', /--out 後面/], ['--out --park', /--out 後面/], ['--settle x T001', /--settle 後面要接 3 個/], ['--all', /--all/], ['--criteria foo', /只收 screens/], ['--small foo', /--small 只收 ok/], ['--small', /--small 後面/], ['--small ok --park', /--park/],
   ]) assert.match(badArgs(line.split(' ')) ?? '沒擋', want, line);
 });
 
@@ -169,14 +169,17 @@ test('專案還沒查過、正在查、查了沒過都不開始走，並印出�
   }
 });
 
-test('還沒結束的工作：沒發布過的步驟表開的也算，改版工作與刻意停著的不算', () => {
+test('還沒結束的工作：沒發布過的步驟表開的也算，改版工作、刻意停著的、停在收尾的不算；合併後別的格子出錯停住的照算', () => {
   const db = new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT);
+  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT, state TEXT DEFAULT '{}');
     CREATE TABLE table_versions (name TEXT, version INTEGER, fingerprint TEXT);
     INSERT INTO table_versions VALUES ('code-change', 1, 'c'), ('upgrade', 1, 'u');
-    INSERT INTO jobs VALUES (1, '查專案', 'waiting_you', 'p'), (2, '改版', 'running', 'u'), (3, '停著的第 1 版', 'waiting_you', 'c'),
-      (4, '上一輪', 'waiting_you', 'c'), (5, '做完的', 'done', 'c'), (6, '放棄的', 'cancelled', 'p');`);
-  assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 4]);
+    INSERT INTO jobs (id, title, status, fingerprint) VALUES (1, '查專案', 'waiting_you', 'p'), (2, '改版', 'running', 'u'), (3, '停著的第 1 版', 'waiting_you', 'c'),
+      (4, '上一輪', 'waiting_you', 'c'), (5, '做完的', 'done', 'c'), (6, '放棄的', 'cancelled', 'p'),
+      (7, '停在收尾', 'waiting_you', 'c'), (8, '合併後交接逾時', 'waiting_you', 'c'), (9, '還在跑', 'running', 'c');
+    UPDATE jobs SET state = '{"status":{"kind":"waiting_you","why":{"kind":"wrap_up"}}}' WHERE id = 7;
+    UPDATE jobs SET state = '{"status":{"kind":"waiting_you","why":{"kind":"broken"}}}' WHERE id = 8;`);
+  assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 4, 8, 9]);
   db.close();
 });
 

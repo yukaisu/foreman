@@ -491,6 +491,9 @@ fn kind_other_and_blocks_ai_follow_what_it_waits_for() {
         (GateKind::Mockup, YouKind::Mockup, true),
         (GateKind::FirstTake, YouKind::FirstTake, true),
         (GateKind::Merge, YouKind::Merge, false),
+        (GateKind::ConfirmStart, YouKind::ConfirmStart, true),
+        (GateKind::OverSize, YouKind::Scope, true),
+        (GateKind::Outside, YouKind::Scope, true),
     ];
     for (g, kind, blocks) in gates {
         let n = need(Waiting::Gate { kind: g });
@@ -637,6 +640,32 @@ fn format_2_gates_split_by_what_they_ask() {
             );
         }
         assert_eq!(waiting_start(&t, job), start, "「{id}」等不等你按開始");
+    }
+}
+
+/// 格式 8 的三種關卡都算等你；各收哪幾種回應：開始前那關兩種都收，改太多行只收核准，改到不能改的地方都不收。
+#[test]
+fn format_8_gates_wait_for_you_and_limit_what_they_take() {
+    let want: [(&str, YouKind, &[Can]); 3] = [
+        (
+            "confirm_start",
+            YouKind::ConfirmStart,
+            &[Can::Approve, Can::Reject],
+        ),
+        ("over_size", YouKind::Scope, &[Can::Approve]),
+        ("outside", YouKind::Scope, &[]),
+    ];
+    for (ask, kind, can) in want {
+        let text = format!(
+            "format = 8\nname = \"t\"\ntitle = \"示範\"\n\
+             [[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"關卡\"\nask = \"{ask}\"\n"
+        );
+        let t = parse(&text).unwrap();
+        let j = send(&t, &new_job(&t, BTreeMap::new()).unwrap(), Event::Start);
+        let n = needs_you(&t, &j, &[]).unwrap_or_else(|| panic!("{ask} 沒算成等你"));
+        assert_eq!((n.kind(), n.blocks_ai()), (kind, true), "{ask}");
+        assert_eq!(n.can, can, "{ask}");
+        assert!(!waiting_start(&t, &j), "{ask}");
     }
 }
 

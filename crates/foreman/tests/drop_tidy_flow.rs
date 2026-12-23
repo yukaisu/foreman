@@ -160,6 +160,7 @@ impl Rig {
             branch: "main".to_string(),
             checks: None,
             pick: None,
+            ui_paths: None,
         };
         self.h.set_project(p, By::Program).unwrap();
     }

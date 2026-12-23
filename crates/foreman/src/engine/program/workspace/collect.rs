@@ -15,15 +15,19 @@
 //!    合到一半時多帶 `merging` 當第二個上一個提交（內容跟現在一樣也照存：AI 全選這件的寫法也要記下主分支併進來了），推進之後才刪 `merging`。
 //! 6. 改了幾行（`changed_lines`）＝`diff --numstat origin/<主分支>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
 //!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。
+//! 7. 表的 `sets` 有列 `outside`、`scope_note` 才算有沒有超出小修的範圍（`out_of_scope`）：這時還沒推上 GitHub。
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
-use super::{broken, need};
+use super::tidy::fetch_cmd;
+use super::{CI_DIR, broken, need};
+use crate::cmd_job::shell_word;
+use crate::store::Project;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree};
 use crate::workspace::{
-    BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_MERGING, delete_ref, git_dir, head,
-    parent_of, read_ref, set_ref, snapshot, tree_of,
+    BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_MERGING, branch, changed_paths,
+    delete_ref, git_dir, head, parent_of, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -31,6 +35,9 @@ use std::path::Path;
 
 /// 交回的資料名（步驟表 `sets` 要列）。
 pub const CHANGED_LINES: &str = "changed_lines";
+/// 改到小修不能改的地方沒有，與給人看的為什麼停、程式在哪（三行，畫面照行拆：為什麼、在哪、抓回你的 repo 的指令）。
+pub const OUTSIDE: &str = "outside";
+pub const SCOPE_NOTE: &str = "scope_note";
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
@@ -151,7 +158,93 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Value::Int(i64::try_from(lines).unwrap_or(i64::MAX)),
         );
     }
+    if order.sets.iter().any(|s| s == OUTSIDE || s == SCOPE_NOTE) {
+        // 改動已經存好才判：沒登記停下時，AI 寫的不會不見，登記完重試就接著走。
+        let Some(ui) = &p.ui_paths else {
+            return Ok(broken(ui_not_registered(p, control, order.job)));
+        };
+        let why = out_of_scope(&changed_paths(control, &p.branch)?, ui);
+        facts.insert(OUTSIDE.to_string(), Value::Bool(why.is_some()));
+        let why = match why {
+            Some(why) => why,
+            None => format!(
+                "這次共改了 {} 行（加的與刪的都算）",
+                changed_lines(control, &p.branch)?
+            ),
+        };
+        let b = branch(control)?.unwrap_or_default();
+        facts.insert(
+            SCOPE_NOTE.to_string(),
+            Value::Str(format!(
+                "{why}\n分支 {b}，在 {}\n{}",
+                control.display(),
+                fetch_cmd(ws, &b)
+            )),
+        );
+        facts.retain(|k, _| order.sets.contains(k));
+    }
     Ok(ProgramOutcome::Passed { facts, pr: None })
+}
+
+/// 改到小修不能改的地方：回給人看的原因，沒有回 `None`。`.github/` 先看（推上去 GitHub 就可能照新的跑），再看畫面。
+/// `/` 結尾是整個資料夾，其他是那個檔；登記資料夾時漏了 `/` 也當整個資料夾（不然這道檢查默默失效）。
+fn out_of_scope(paths: &[String], ui: &[String]) -> Option<String> {
+    let hit = |want: &dyn Fn(&str) -> bool| -> Vec<&str> {
+        paths
+            .iter()
+            .map(String::as_str)
+            .filter(|p| want(p))
+            .collect()
+    };
+    let ci = hit(&|p| p.starts_with(CI_DIR));
+    if !ci.is_empty() {
+        return Some(format!(
+            "改到 GitHub 自動檢查的設定：{}。推上去 GitHub 就可能照新的跑，所以還沒推",
+            names(&ci)
+        ));
+    }
+    let seen = hit(&|p| {
+        ui.iter().any(|u| {
+            let rest = p.strip_prefix(u.strip_suffix('/').unwrap_or(u));
+            rest.is_some_and(|r| r.starts_with('/') || (r.is_empty() && !u.ends_with('/')))
+        })
+    });
+    (!seen.is_empty()).then(|| format!("改到畫面：{}。還沒推上 GitHub", names(&seen)))
+}
+
+/// 超出範圍的原因最多列幾個檔名：卡上只要看得出是哪一類，全部的檔在分支上看得到。常常要去翻分支才知道改到哪時再加大。
+const MAX_NAMES: usize = 5;
+
+/// 檔名是 AI 取的：換行這類字元換成空白，不然 `scope_note` 照行拆時，後兩行（在哪、照貼的指令）會變成檔名裡的字。
+fn names(paths: &[&str]) -> String {
+    let shown: Vec<String> = (paths.iter().take(MAX_NAMES))
+        .map(|p| p.replace(|c: char| c.is_control(), " "))
+        .collect();
+    let shown = shown.join("、");
+    match paths.len() {
+        0..=MAX_NAMES => shown,
+        n => format!("{shown} 等 {n} 個檔"),
+    }
+}
+
+/// 專案沒登記哪些檔算畫面：不當成沒有畫面，停下並印能直接貼的兩行（照現在登記的內容再登記一次，多帶一樣）。
+/// 指令開頭用正在跑的這支、也帶資料檔：測試環境裡直接打 `foreman` 會叫到平常用的那支、改到那邊的登記。
+fn ui_not_registered(p: &Project, control: &Path, job: crate::store::JobId) -> String {
+    let me =
+        std::env::current_exe().map_or("foreman".to_string(), |e| shell_word(&e.to_string_lossy()));
+    let db = control
+        .parent()
+        .and_then(|d| d.to_str())
+        .and_then(|d| d.strip_suffix("-repos"))
+        .map_or(String::new(), |db| format!(" --db {}", shell_word(db)));
+    let set = p.set_words().join(" ");
+    format!(
+        "專案 {} 還沒登記哪些檔算畫面，不知道這次有沒有改到。改動已經存好，登記完再試就接著走。兩行選一行：\n\
+         沒有畫面的專案：{me} project {set} --no-ui{db}\n\
+         有畫面的（web/ 換成這個專案的，好幾個用逗號隔開）：{me} project {set} --ui-paths web/{db}\n\
+         登記完：{me} job retry {job} --seen <{me} job show {job}{db} 印的版本號>{db}",
+        p.name
+    )
 }
 
 /// 合到一半時當初衝突的那幾個文字檔（`now` 跟主分支 `m` 重算一次），AI 那份裡還有衝突記號的：「路徑 第 N 行」。

@@ -1845,6 +1845,17 @@ async function checkFixes(browser, srvUrl, doc) {
     const t = await page.textContent('#panel-title');
     return t.startsWith('放棄') ? [`標題寫「${t}」`] : [];
   });
+  // 小修等你開始：按之前看不到全文，AI 替你決定的只有「打算怎麼做」這列講得到，少了就等於沒告訴你。
+  await add(at('normal'), '小修開始前看得到替你決定的', async (page) => {
+    if (!(await openJob(page, 470))) return ['470 的面板沒打開'];
+    const rows = await page.$$eval('#panel .kv', (els) => els.map((e) => [e.querySelector('.k')?.textContent, e.querySelector('.v li, .v')?.textContent ?? '']));
+    const how = rows.find(([k]) => k === '打算怎麼做');
+    const missing = ['你要的', '做完看到', '不做', '怎樣算做完'].filter((k) => !rows.some(([r]) => r === k));
+    return [
+      ...(how?.[1].startsWith('替你決定的：') ? [] : [`「打算怎麼做」那列是 ${JSON.stringify(how ?? null)}，第一項該是「替你決定的：」開頭`]),
+      ...(missing.length ? [`少了 ${missing.join('、')}`] : []),
+    ];
+  });
   // 第 16 件：〔送意見〕送出後切到對話分頁，最後一則是剛送的字。
   await add(at('normal'), '送意見後看得到', async (page) => {
     await page.click('#board [data-job="414"] button[data-button="B10"]');
@@ -1985,7 +1996,7 @@ const shot = (page, name) => page.screenshot({ path: join(outDir(), `tryout-${na
 // 左欄收成窄條時每項的兩個字（目標另外算：目標字的前兩個字）。照規格寫死一份，畫面那份在 side.js。
 const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', notes: '記下', reports: '回報', digest: '整理', quiz: '考題', course: '課程', checks: '檢討', plan: '規劃', review: '回顧' };
 // 總表〔看摘要〕在這四類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
-const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法' };
+const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_start: '看要改什麼再開始', scope: '看為什麼停' };
 const GRANT_SAY = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你',
@@ -1994,7 +2005,7 @@ const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒
 const NO_ASKS_SAY = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
 // 停在五種關卡、AI 沒寫那句時列上寫的（格式說明 `asks` 那格；這裡另抄一份，畫面改錯才比得出來）。
 const GATE_SAY = {
-  confirm_direction: '方向寫好了，等你確認', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
+  confirm_direction: '方向寫好了，等你確認', confirm_start: '要改什麼寫好了，等你按開始', scope: '超出小修範圍，先停下了', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
   first_take: '初步看法寫好了，等你看', merge: '做完了，等你決定要不要合併',
 };
 const JUST_STARTED_SAY = '剛開始，AI 還沒回報在做什麼';
@@ -3806,7 +3817,7 @@ async function walkFlow(browser, f, out, look) {
     // 合併頁：第 1 版是核准時鎖的那份，AI 寫完程式逐條判過；改一版變第 2 版、每條還沒判、說上次照第 1 版判，工作照樣停在合併。
     const judged = await page.waitForFunction(() => document.querySelectorAll('#panel .crit .vd.met').length > 0, null, { timeout: 10_000 }).then(() => true, () => false);
     if (!judged) bad.push('走流程：合併頁完成條件沒有逐條結果');
-    bad.push(...criteriaSays(await criteria(page), '合併頁第 1 版', '第 1 版，核准計畫時鎖住', draftWant.map((t) => [t, 'met'])));
+    bad.push(...criteriaSays(await criteria(page), '合併頁第 1 版', '第 1 版，你點頭時鎖住', draftWant.map((t) => [t, 'met'])));
     await look('flow-5-merge', page);
     const v2 = ['打開購物車，最上面是剛加的那本', '加入時間一樣時照書名排'];
     if (!(await editCriteria(page, id, v2, '同一秒加的兩本順序會跳', '合併頁', bad))) return bad;

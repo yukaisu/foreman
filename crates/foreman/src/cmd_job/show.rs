@@ -5,6 +5,7 @@ use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_run::runs_dir;
 use crate::cmd_table::say;
 use crate::engine::program::github::needs_merge_press;
+use crate::engine::program::workspace::collect::SCOPE_NOTE;
 use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
 use crate::store::read::Reader;
@@ -12,9 +13,10 @@ use crate::store::{HistoryRow, JobId, JobRow, Millis, Read, StoreError, Unreadab
 use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
 use foreman_core::decide::{Note, Status, Why};
+use foreman_core::needs_you::ask_at;
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
-use foreman_core::table::{FactSource, RUN_CHECKS, Table};
+use foreman_core::table::{FactSource, OUTSIDE, OVER_SIZE, RUN_CHECKS, Table, Value as Fact};
 use std::collections::BTreeMap;
 
 pub fn run(ctx: &Ctx, job: i64) -> u8 {
@@ -140,7 +142,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .job
             .facts
             .iter()
-            .filter(|(k, _)| given_here(k) == given)
+            // 為什麼停、程式在哪有好幾行，停在那兩關時另外印。
+            .filter(|(k, _)| given_here(k) == given && k.as_str() != SCOPE_NOTE)
             .map(|(k, v)| format!("{k} = {}", text::value(v)))
             .collect();
         list.join("、")
@@ -153,6 +156,23 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let later = facts(false);
     if !later.is_empty() {
         say(&format!("之後算出來或補上的資料：{later}"));
+    }
+    if let (
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        },
+        Some(table),
+        Some(Fact::Str(note)),
+    ) = (&row.job.status, table, row.job.facts.get(SCOPE_NOTE))
+        && matches!(ask_at(table, *step), Some(OVER_SIZE | OUTSIDE))
+    {
+        say(&format!(
+            "為什麼停：{}",
+            note.replacen('\n', "\n程式在：", 1)
+                .replace("\ngit ", "\n抓回你的 repo：git ")
+        ));
     }
     if let Some(line) = text::criteria_line(&row.job.criteria) {
         say(&format!(

@@ -588,7 +588,7 @@ impl Reader {
     /// 登記的專案；沒登記回 `None`。
     pub fn project(&self, name: &str) -> Result<Option<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick FROM projects WHERE name = ?1",
+            "SELECT name, path, remote, branch, checks, pick, ui_paths FROM projects WHERE name = ?1",
         )?;
         let mut rows = stmt.query_map([name], project_row)?;
         Ok(rows.next().transpose()?)
@@ -597,7 +597,7 @@ impl Reader {
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick FROM projects ORDER BY name",
+            "SELECT name, path, remote, branch, checks, pick, ui_paths FROM projects ORDER BY name",
         )?;
         let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
@@ -1920,6 +1920,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         branch: r.get(3)?,
         checks: r.get(4)?,
         pick: json_cell(r, 5)?,
+        ui_paths: json_cell(r, 6)?,
     })
 }
 

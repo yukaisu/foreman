@@ -176,14 +176,16 @@ export function clock(ms, timeZone) {
   return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
 }
 
-// 等你的十三類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
+// 等你的十五類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
 export const KIND_LABEL = {
   choose: '選一個',
   confirm_direction: '方向確認',
+  confirm_start: '等你開始',
   approve_plan: '核准計畫',
   missing_fact: '補資料',
   mockup: '看示意圖',
   first_take: '看初步看法',
+  scope: '超出小修範圍',
   child_cancelled: '子工作被取消',
   failed: '失敗了',
   unreadable: '讀不出來',
@@ -199,13 +201,15 @@ export const OTHER_LABEL = {
   gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事',
   after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
 };
-// 停在五種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
+// 停在七種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
 // 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
 export const GATE_SAY = {
   confirm_direction: '方向寫好了，等你確認',
+  confirm_start: '要改什麼寫好了，等你按開始',
   mockup: '示意圖畫好了，等你看',
   approve_plan: '計畫寫好了，等你核准',
   first_take: '初步看法寫好了，等你看',
+  scope: '超出小修範圍，先停下了',
   merge: '做完了，等你決定要不要合併',
 };
 // 其他等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
@@ -289,7 +293,7 @@ export function unreadText(job) {
   }
 }
 
-// 一列第一行的粗字：等你的寫它在問什麼（各類有例外；五種關卡沒寫時寫那關的固定句），其他寫標題。
+// 一列第一行的粗字：等你的寫它在問什麼（各類有例外；七種關卡沒寫時寫那關的固定句），其他寫標題。
 // 補資料寫「要你補一項：」接它問的那句（asks），沒有問句才接資料名（fact）：資料名是步驟表裡的代號（例如 ui），使用者看不懂。
 export function headline(job) {
   const y = job?.you;
@@ -709,10 +713,12 @@ export const CRITERIA_VERDICT = { met: '達到', not_met: '沒達到', cant_tell
 export const criteriaVerdict = (v) => (Object.hasOwn(CRITERIA_VERDICT, v ?? '') ? CRITERIA_VERDICT[v] : '還沒判');
 
 // 標題那句：第 0 版是還沒鎖的草稿；第 1 版是核准時鎖的；之後的是你改的。
-export function criteriaHead(c) {
+// 小修沒有計畫，草稿是〔開始〕那張卡上寫的（kind 是 confirm_start）。
+export function criteriaHead(c, kind = null) {
   const v = c?.version;
+  if (v === 0 && kind === 'confirm_start') return 'AI 寫的草稿；按〔開始〕時鎖成第 1 版，之後 AI 改不了。';
   if (v === 0) return 'AI 寫在計畫裡的草稿；按〔核准〕時鎖成第 1 版。';
-  if (v === 1) return '第 1 版，核准計畫時鎖住；AI 寫完程式後逐條判。';
+  if (v === 1) return '第 1 版，你點頭時鎖住；AI 寫完程式後逐條判。';
   return `第 ${v} 版，你改過；AI 寫完程式後逐條判。`;
 }
 

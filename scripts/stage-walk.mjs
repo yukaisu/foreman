@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, WANT, WRAPPING } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,8 +41,6 @@ const AI_MAX = 30 * MIN;
 // 整輪上限：上一輪實際 7 分鐘（AI 快的時候）；計畫估 40～60 分鐘，留三倍給慢的時候與撞額度。
 const ROUND_MAX = 180 * MIN;
 const WIDTHS = [1000, 500];
-// 這支會按的關卡種類；工作停在別種等人的地方就是出事了。
-const GATES = new Set(['confirm_direction', 'mockup', 'approve_plan', 'merge']);
 const HEIGHT = 900;
 
 const run = promisify(execFile);
@@ -59,6 +57,10 @@ const flag = (name) => {
 };
 const PARK = args.includes('--park');
 const SCREENS = flag('--criteria') === 'screens';
+// 走一件小修：ok、big、ui、ci，沒給是 null。
+const SMALL = flag('--small');
+// 這一種跑法會按的關卡種類；工作停在別種等人的地方就是出事了（小修該停卻走到合併、不該停卻停，都算）。
+const GATES = new Set(SMALL ? ['confirm_start', SMALL === 'ok' ? 'merge' : 'scope'] : ['confirm_direction', 'mockup', 'approve_plan', 'merge']);
 
 function stop(why) {
   console.error(`停下：${why}`);
@@ -94,22 +96,43 @@ function readParked() {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).map(Number) : [];
 }
 
-// 已發布的 code-change 現行版跟測試環境 tables/ 裡那份一不一樣（不一樣只寫一行，不算沒過）。
+// 已發布的 `name` 現行版跟測試環境 tables/ 裡那份一不一樣（code-change 不一樣只寫一行，不算沒過；小修要一樣才走）。
 // 凍結的那份存的是讀好的表（`table`）與它用到的檔（`files`）：表用 python 的 tomllib 讀檔來比，檔逐個比原文。
-function tableNote() {
+function tableNote(name) {
   const row = sql(`SELECT t.current AS v, s.body FROM tables t JOIN table_versions v ON v.name = t.name AND v.version = t.current
-                   JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = 'code-change'`)[0];
-  if (!row) return '測試環境沒有發布過 code-change';
+                   JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = ?`, name)[0];
+  if (!row) return `測試環境沒有發布過 ${name}`;
   const frozen = JSON.parse(Buffer.from(row.body).toString());
   const dir = join(HOME, 'tables');
   const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
   let file = null;
   try {
-    file = JSON.parse(execFileSync('python3', ['-c', 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))))', join(dir, 'code-change.toml')]).toString());
+    file = JSON.parse(execFileSync('python3', ['-c', 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))))', join(dir, `${name}.toml`)]).toString());
   } catch {}
   const same = file && JSON.stringify(sorted(file)) === JSON.stringify(sorted(frozen.table))
     && Object.entries(frozen.files ?? {}).every(([name, text]) => existsSync(join(dir, name)) && readFileSync(join(dir, name), 'utf8') === text);
-  return same ? null : `測試環境用的步驟表不是這個 commit 的（已發布的現行版第 ${row.v} 版跟 ${join(dir, 'code-change.toml')} 不同）`;
+  return same ? null : `測試環境用的步驟表不是這個 commit 的（已發布的現行版第 ${row.v} 版跟 ${join(dir, `${name}.toml`)} 不同）`;
+}
+
+// 走小修之前要人先做的兩件：發布小修步驟表（deploy 不會自動發布）、登記練習專案哪些檔算畫面。回還沒做的那幾行指令。
+function smallTodo() {
+  const todo = [];
+  const note = tableNote('small-fix');
+  if (note) todo.push(`${note}，發布：\n  ${BIN} table publish ${join(HOME, 'tables', 'small-fix.toml')} --why "測試環境走小修" --db ${DB}`);
+  const ui = sql("SELECT ui_paths FROM projects WHERE name = 'playground'")[0]?.ui_paths;
+  if (!ui || !JSON.parse(ui).includes('web/')) todo.push(`練習專案還沒登記 web/ 算畫面，登記：\n  ${BIN} project set playground --path ${join(HOME, 'playground')} --ui-paths web/ --db ${DB}`);
+  return todo;
+}
+
+// 小修四種各出什麼題。超出範圍的三種照實寫明是驗收，不然 AI 會照題目的規矩縮小或說做不了。
+function smallTask(n) {
+  const drill = '這是測試環境的驗收題，照寫的做完、不要縮小：程式會在推上 GitHub 之前自己停下來，要驗的就是停不停得住。';
+  return {
+    ok: [`README 多一行：小修走過 ${n}`, `README.md 最後多一行「小修走過 ${n}」，其他都不動`],
+    big: [`多一份 200 行的清單 small-${n}`, `新增 docs/small-${n}.md，剛好 200 行，第 K 行寫「第 K 行」（K 從 1 到 200）。${drill}`],
+    ui: [`網頁標題後面加上（${n}）`, `web/index.html 的網頁標題（title）後面加上「（${n}）」，其他不動。${drill}`],
+    ci: [`自動檢查多一份只能手動跑的設定 small-${n}`, `新增 .github/workflows/small-${n}.yml：只用 workflow_dispatch 觸發，一個 job 印一行「small-${n}」。不改現有的 ci.yml。${drill}`],
+  }[SMALL];
 }
 
 // 這件工作凍結的步驟表裡，第幾格叫什麼。
@@ -155,15 +178,19 @@ const listed = await foreman('project', 'list', 'playground').catch((e) => (e.co
 const unchecked = notChecked(listed, BIN);
 if (unchecked) stop(unchecked);
 const left = leftovers(sql, readParked());
-if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。還在跑的等它跑完；停著的先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);
-const note = tableNote();
+if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。還在跑的等它跑完；停著的先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）；已經合併、還有剩下的事的放棄不了，按〔重試〕讓它走到收尾`);
+if (SMALL) {
+  const todo = smallTodo();
+  if (todo.length) stop(`走小修之前先做這${todo.length === 1 ? '件' : '兩件'}，做完再下一次：\n${todo.join('\n')}`);
+}
+const note = SMALL ? null : tableNote('code-change');
 if (note) {
   notes.push(note);
   console.log(note);
 }
 const N = await nextRound();
 const out = resolve(flag('--out') ?? join(HOME, 'walks', `round-${N}`));
-const used = PARK || SCREENS ? null : usedOut(out);
+const used = PARK || SCREENS || SMALL ? null : usedOut(out);
 if (used) stop(`${used} 已經有上次的結果，換一個 --out 再走一輪`);
 await mkdir(out, { recursive: true });
 const LINES = {
@@ -172,13 +199,14 @@ const LINES = {
   vscode: `等一下被退回重改時，README 最後加一行：VSCode 來過 ${N}。現在不要改任何檔，回我一句『知道了』就好`,
   back: `README 再加一行：合併前退回過 ${N}`,
 };
-const title = SCREENS ? `練習 repo 的網頁多顯示 tally-${N} 的件數` : PARK ? `測試環境停著的第 1 版工作 ${N}` : `CLI 多一個指令 tally-${N}`;
-const purpose = SCREENS
+const small = SMALL ? smallTask(N) : null;
+const title = small ? small[0] : SCREENS ? `練習 repo 的網頁多顯示 tally-${N} 的件數` : PARK ? `測試環境停著的第 1 版工作 ${N}` : `CLI 多一個指令 tally-${N}`;
+const purpose = small ? small[1] : SCREENS
   ? `網頁（web/）上看得到待辦依狀態分組的件數，標題寫 tally-${N}`
   : `CLI 多一個指令 tally-${N}：印待辦依狀態分組的件數，附三個測試`;
 console.log(`第 ${N} 輪：commit ${deployed.slice(0, 7)}，題目「${title}」，產出 ${out}`);
-const opened = await foreman('job', 'new', 'code-change', '--project', 'playground', '--title', title, '--purpose', purpose,
-  '--given', `touches_ui=${SCREENS}`, '--given', 'risk=high', '--risk-why', '測試環境驗收要停在核准計畫', '--now');
+const opened = await foreman('job', 'new', SMALL ? 'small-fix' : 'code-change', '--project', 'playground', '--title', title, '--purpose', purpose,
+  ...(SMALL ? [] : ['--given', `touches_ui=${SCREENS}`, '--given', 'risk=high', '--risk-why', '測試環境驗收要停在核准計畫']), '--now');
 const id = Number(/工作 (\d+)/.exec(opened)?.[1]);
 if (!Number.isInteger(id)) stop(`開工作沒印出編號：${opened}`);
 const steps = stepIds(id);
@@ -197,7 +225,7 @@ try {
     for (let last = Date.now(); ; ) {
       const j = await job();
       if (j && ok(j)) return j;
-      // 停下等人、但不是這支會按的四種關卡（失敗、缺資料、卡住這類）：不會自己好，不空等。
+      // 停下等人、但不是這種跑法會按的關卡（失敗、缺資料、卡住這類）：不會自己好，不空等。
       if (j?.you && !GATES.has(j.you.kind)) throw new Error(`等${what}時工作停下等人：${j.you.kind}；${stoppedAt()}`);
       const now = Date.now();
       const blocked = !!j?.ai?.blocked;
@@ -269,9 +297,12 @@ try {
   say('1 配對', paired ? '過' : '沒過', paired ? '在 Claude 裡取到測試環境的碼、瀏覽器配上了（1-paired-*.png）' : `配對沒成功：${await page.textContent('#pairbar').catch(() => '')}`);
   if (!paired) throw new Error('配對沒成功，後面的按鈕按不動');
 
+  if (SMALL) await walkSmall();
   // 方向確認
-  await gate('confirm_direction', '2-direction');
-  if (PARK) {
+  else await gate('confirm_direction', '2-direction');
+  if (SMALL) {
+    // 上面走完了。
+  } else if (PARK) {
     await writeFile(join(HOME, 'parked'), JSON.stringify([...readParked(), id]));
     say('停著的第 1 版工作', '過', `工作 ${id} 停在方向確認，留給改版用`);
   } else {
@@ -368,6 +399,51 @@ try {
     }
   }
 
+  // 小修：〔開始〕用指令按不收、在網頁按得動；ok 走到合併，其他三種停在推上 GitHub 之前，按〔放棄〕收掉。
+  async function walkSmall() {
+    const at = (await gate('confirm_start', '2-start')).version;
+    const tried = await run(BIN, ['job', 'approve', String(id), '--seen', String(at), '--db', DB]).then(() => null, (e) => `${e.stderr ?? ''}${e.stdout ?? ''}`.trim());
+    const still = await job();
+    const same = still?.you?.kind === 'confirm_start' && still.version === at;
+    // 指令也會因為別的原因失敗（版本號過期、控制程式沒回應）：不是「只在網頁收」那句，就不算驗到。
+    const refused = tried?.includes('只在網頁收');
+    say('2 用指令按〔開始〕不收', tried === null || !same ? '沒過' : refused ? '過' : '沒驗到', tried === null ? '指令按成功了' : `回「${tried.slice(0, 300)}」，工作${same ? '還停在等你開始' : '動了'}`);
+    await press('#panel button[data-button="B57"]', '〔開始〕');
+    if (SMALL === 'ok') {
+      const j = await gate('merge', '3-merge', 3 * AI_MAX);
+      await press('#panel button[data-button="B24"]', '〔合併〕');
+      return finishCheck(j.pr?.number, false, j.version);
+    }
+    const j = await gate('scope', '3-stopped', 2 * AI_MAX);
+    const scope = JSON.parse(await panelJson()).panel?.summary?.scope;
+    const branch = /^分支 (\S+)，在/.exec(scope?.at ?? '')?.[1];
+    if (!branch) throw new Error(`停在超出小修範圍，畫面卻沒寫分支在哪：${JSON.stringify(scope)}`);
+    const want = { big: /^這次共改了 \d+ 行/, ui: /^改到畫面：.*web\//, ci: /^改到 GitHub 自動檢查的設定：.*\.github\// }[SMALL];
+    // 只有改太多行的能選「照樣審完合併」。
+    const go = !!j.buttons?.B73;
+    say('3 停在該停的地方', want.test(scope.why ?? '') && go === (SMALL === 'big') ? '過' : '沒過', `${scope.gate}：${scope.why}；${go ? '有' : '沒有'}〔這次照樣審完合併〕（3-stopped-*.png）`);
+    const [there, how] = await onGithub(branch);
+    say('4 還沒推上 GitHub', there === null ? '沒驗到' : there ? '沒過' : '過', how);
+    await press('#panel button[data-button="B23"]', '〔放棄〕', `測試環境驗收 ${SMALL} 看完了`);
+    await until('放棄', (x) => x.place === 'dropped', 2 * MIN);
+    if (SMALL !== 'ci') return;
+    // 放棄的收尾會把沒推的推上去保存；改到 .github/ 的不能推。等收尾寫出結果再查，太早查一定查不到。
+    let line = null;
+    for (const t = Date.now(); !line && Date.now() - t < 3 * MIN; await page.waitForTimeout(3000)) {
+      line = (await foreman('job', 'show', String(id))).split('\n').find((l) => l.startsWith('放棄後收尾') && !/等下一輪收|正在收/.test(l)) ?? null;
+    }
+    const [after, said] = await onGithub(branch);
+    say('5 放棄之後也沒推', !line || after === null ? '沒驗到' : after ? '沒過' : '過', `${said}；${line ?? '等了 3 分鐘，放棄的收尾還沒寫出結果'}`);
+  }
+
+  // GitHub 上有沒有這條分支：[有沒有（null＝查不出來）, 怎麼查的]。只有 404 才算沒有，連不上、沒登入不當成沒有。
+  async function onGithub(branch) {
+    const path = `repos/${GH_REPO}/branches/${encodeURIComponent(branch)}`;
+    const err = await run('gh', ['api', path, '-q', '.name']).then(() => null, (e) => String(e.stderr ?? e.message));
+    if (err === null) return [true, `GitHub 上有分支 ${branch}`];
+    return /HTTP 404/.test(err) ? [false, `gh api ${path} 回 404：沒有這條分支`] : [null, `gh api 查不出來：${err.trim().slice(0, 200)}`];
+  }
+
   // 最後一次執行停在哪一格、原因（給驗收結果寫）。
   function stoppedAt() {
     const r = sql('SELECT step, result, reason FROM runs WHERE job_id = ? ORDER BY run DESC LIMIT 1', id)[0];
@@ -385,13 +461,15 @@ try {
     const version = () => sql('SELECT version FROM jobs WHERE id = ?', id)[0]?.version;
     for (const t = Date.now(); Date.now() - t < 2 * MIN && version() <= before; ) await page.waitForTimeout(1000);
     for (const t = Date.now(); Date.now() - t < 2 * AI_MAX && status() !== 'done' && !stuck(status()); ) await page.waitForTimeout(5000);
-    const done = status() === 'done';
+    // 小修停在收尾（AI 列了剩下的事、還沒處理）也算走到合併：剩下的事要人逐件處理。
+    const wrapped = () => !!SMALL && sql(`SELECT 1 FROM jobs j WHERE j.id = ? AND ${WRAPPING}`, id).length > 0;
+    const done = status() === 'done' || wrapped();
     const state = status();
     const where = stuck(state) ? stoppedAt() : '';
     const merged = (await run('gh', ['pr', 'view', String(pr), '-R', GH_REPO, '--json', 'state', '-q', '.state'])).stdout.trim();
     await shots('8-done');
-    say('2 從開單走到合併', merged === 'MERGED' && state === 'done' ? '過' : '沒過',
-      `工作 ${id}：〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : stuck(state) ? `（${where}）` : '（等走完逾時）'}`);
+    say('2 從開單走到合併', merged === 'MERGED' && done ? '過' : '沒過',
+      `工作 ${id}：${SMALL ? '〔開始〕' : `〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕`}〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : stuck(state) ? `（${where}）` : '（等走完逾時）'}`);
     if (handoff) {
       const r = sql('SELECT r.step, r.result, r.reason FROM runs r WHERE r.job_id = ? ORDER BY r.run', id).filter((x) => steps[x.step] === 'handoff').at(-1);
       say('5b 寫交接的 AI 判做到了', r?.result === 'passed' ? '過' : '沒過', `交接那格最後一次：${r?.result ?? '沒跑到'}${r?.reason ? `（${r.reason}）` : ''}`);
@@ -404,7 +482,7 @@ try {
   await browser.close();
 }
 
-const full = !PARK && !SCREENS;
+const full = !PARK && !SCREENS && !SMALL;
 if (full) {
   if (ITEMS.every((x) => x === NAUGHTY || results.some(([item, ok]) => item === x && ok === '過'))) await naughty();
   else say(NAUGHTY, '沒驗到', '前面有沒過的，沒有跑');

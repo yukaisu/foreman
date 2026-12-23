@@ -85,11 +85,11 @@ fn why_index(w: &Why) -> usize {
     }
 }
 
-/// 四種格子、每種欄位都有的表（格式 7：最後是合併，寫了跟主分支衝突時退回哪裡，再交剩下的事、停在收尾）。q 帶條件、會被跳過，又算 m 與 n；x 的條件用 m、y 的條件用 n，
+/// 四種格子、每種欄位都有的表（格式 8：改太多行那關核准過就不再停；最後是合併，寫了跟主分支衝突時退回哪裡，再交剩下的事、停在收尾）。q 帶條件、會被跳過，又算 m 與 n；x 的條件用 m、y 的條件用 n，
 /// 所以 q 被跳過時 x、y 停下等你補值。y 放在關卡後面：亂送的階段補過 m 之後，最後只送該來的事時
 /// 還走得到一次「缺資料」停下（兩份範例裡算資料的格子都沒帶條件，走不到這種停下）。
 const FULL: &str = r#"
-format = 7
+format = 8
 name = "full"
 title = "四種格子與每種欄位"
 [facts.flag]
@@ -158,6 +158,12 @@ kind = "ai"
 prompt = "r.md"
 when = [{ fact = "size", op = "ge", value = 10 }]
 on_fail = { back_to = "x", max = 3 }
+
+[[step]]
+id = "v"
+kind = "gate"
+title = "改太多行"
+ask = "over_size"
 
 [[step]]
 id = "h"

@@ -1,7 +1,7 @@
 {
   "format": 4,
   "scenario": "normal",
-  "about": "平常的一天：本週每種狀態各一件、等你的每一類各一件（合併多一件改本機設定庫的）、一件已核准等你按開始，加上還沒決定、以後、暫停、放棄幾件（其中一件併進別件、一件剛併進還能復原）、前兩週收工的兩件做完（一件 AI 沒寫原本想做與做出了），以及左欄回報、每日整理、考題、可以上的課、過去的早會稿各幾則，和一份步驟表改版報告",
+  "about": "平常的一天：本週每種狀態各一件、等你的每一類各一件（合併多一件改本機設定庫的；超出小修範圍兩件，一件能照樣做完、一件不能）、一件已核准等你按開始，加上還沒決定、以後、暫停、放棄幾件（其中一件併進別件、一件剛併進還能復原）、前兩週收工的兩件做完（一件 AI 沒寫原本想做與做出了），以及左欄回報、每日整理、考題、可以上的課、過去的早會稿各幾則，和一份步驟表改版報告",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
@@ -485,6 +485,51 @@
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}}
+      },
+      {
+        "id": 470, "version": 3, "changed_at": 1796778000000,
+        "title": "匯出的欄名寫錯", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796736600000,
+        "place": "this_week", "place_since": 1796736600000, "state": "needs_you",
+        "you": {"kind": "confirm_start", "blocks_ai": true, "since": 1796778000000, "asks": null, "other": null, "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796778000000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5e0a77c1"}}, "B58": {"can": true, "check": {"direction": "5e0a77c1"}}}
+      },
+      {
+        "id": 471, "version": 8, "changed_at": 1796777400000,
+        "title": "訂單匯出加上門市電話", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796736600000,
+        "place": "this_week", "place_since": 1796736600000, "state": "needs_you",
+        "you": {"kind": "scope", "blocks_ai": true, "since": 1796777400000, "asks": null, "other": null, "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796777400000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+        "intended": "匯出的訂單看得到門市電話，客服不用再查一次", "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B73": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
+      },
+      {
+        "id": 472, "version": 8, "changed_at": 1796776800000,
+        "title": "搜尋沒結果時的那句話改清楚", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796736600000,
+        "place": "this_week", "place_since": 1796736600000, "state": "needs_you",
+        "you": {"kind": "scope", "blocks_ai": true, "since": 1796776800000, "asks": null, "other": null, "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796776800000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+        "intended": "搜尋不到書時，看得懂下一步可以做什麼", "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       }
     ]
   },

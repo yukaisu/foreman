@@ -1278,6 +1278,7 @@ fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
         branch: "main".to_string(),
         checks: None,
         pick: None,
+        ui_paths: None,
     };
     writer.handle().set_project(demo, By::Program).unwrap();
     store_common::mark_checked(&db, "demo");

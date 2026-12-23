@@ -3,7 +3,7 @@
   "scenario": "review",
   "jobs": {
     "400": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -15,7 +15,7 @@
       "denied": null
     },
     "405": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": {"text":"# 書目頁圖片延遲載入\n\n書目頁的圖片捲到才載入。\n","sha":"40540540"},
       "review": {"text":"審查第 1 輪：沒有問題。\n","sha":"40540541"},
       "mockup": null,
@@ -27,7 +27,7 @@
       "denied": null
     },
     "406": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": {"text":"# 價格頁加上歷史低價\n\n價格頁多一行一年內最低價。\n","sha":"40640601"},
       "review": null,
       "mockup": null,
@@ -39,7 +39,7 @@
       "denied": null
     },
     "407": {
-      "summary": {"want":"量顯卡解碼和 CPU 差多少。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":"量顯卡解碼和 CPU 差多少。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -51,7 +51,7 @@
       "denied": null
     },
     "418": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": {"text":"# 書目頁的作者連結改成可點\n\n作者名字改成連結，點了到作者頁；兩個作者各自一個連結。\n","sha":"b81c2e04"},
       "review": null,
       "mockup": null,
@@ -63,7 +63,7 @@
       "denied": null
     },
     "421": {
-      "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -75,7 +75,7 @@
       "denied": null
     },
     "460": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":"初步看法：先不換搜尋引擎。\n\n- 現在的搜尋 p95 是 120 毫秒，夠快。\n- 換新引擎的好處主要是錯字容錯（打錯一個字也找得到）。\n- 代價是要搬兩百萬筆資料、多養一台機器。\n\n建議：先在現在的搜尋上補錯字容錯，量一次效果再決定。","report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":"初步看法：先不換搜尋引擎。\n\n- 現在的搜尋 p95 是 120 毫秒，夠快。\n- 換新引擎的好處主要是錯字容錯（打錯一個字也找得到）。\n- 代價是要搬兩百萬筆資料、多養一台機器。\n\n建議：先在現在的搜尋上補錯字容錯，量一次效果再決定。","report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -87,7 +87,7 @@
       "denied": null
     },
     "480": {
-      "summary": {"want":"看板換成新版首頁，底下子線一條一條做。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":"看板換成新版首頁，底下子線一條一條做。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -99,7 +99,7 @@
       "denied": null
     },
     "481": {
-      "summary": {"want":"首頁改成新版的版面。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":"首頁改成新版的版面。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -111,7 +111,7 @@
       "denied": null
     },
     "482": {
-      "summary": {"want":"早會稿照專案分段，不要照時間排。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":"早會稿照專案分段，不要照時間排。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -123,7 +123,7 @@
       "denied": null
     },
     "490": {
-      "summary": {"want":"後台可以把報表匯出成試算表。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":"後台可以把報表匯出成試算表。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -135,7 +135,7 @@
       "denied": null
     },
     "491": {
-      "summary": {"want":"過期的優惠碼從資料表清掉。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":"過期的優惠碼從資料表清掉。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,
@@ -147,7 +147,7 @@
       "denied": null
     },
     "492": {
-      "summary": {"want":"影像辨識改用 GPU 版，速度快一倍。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "summary": {"want":"影像辨識改用 GPU 版，速度快一倍。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,

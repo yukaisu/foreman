@@ -938,3 +938,29 @@ fn undo_goes_back_without_lowering_numbers_and_maps_steps_by_name() {
         assert_eq!(only_new, want_new, "{name}");
     }
 }
+
+/// 停在格式 8 那三種關卡時換新版：換得過去、還停在那一關；改到不能改的地方那關本來就不收核准，不算走不動。
+/// 改太多行那關換完仍沒算核准過，之後照樣會問。
+#[test]
+fn format_8_gates_move_on_and_still_wait() {
+    for ask in ["confirm_start", "over_size", "outside"] {
+        let make = |title: &str| {
+            let text = format!(
+                "format = 8\nname = \"t\"\ntitle = \"{title}\"\n{}\
+                 [[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"關卡\"\nask = \"{ask}\"\n{}",
+                ai("a"),
+                ai("b")
+            );
+            freeze(&text, &|_| Ok("x".to_string())).unwrap().1
+        };
+        let (old, new) = (make("舊"), make("新"));
+        let job = drive_to(&old.table, started(&old.table), "g");
+        let moved = plan(&job, &old, &new, &How::MoveOn)
+            .unwrap_or_else(|p| panic!("{ask} 換不過去：{p:?}"));
+        assert_eq!(moved.job.status, job.status, "{ask}");
+        assert_eq!(moved.job.entries, job.entries, "{ask}");
+        if ask == "over_size" {
+            assert_eq!(moved.job.entries.get(&1), None);
+        }
+    }
+}

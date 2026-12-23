@@ -32,7 +32,7 @@ const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
   assert.equal(PANEL.length, 10);
-  assert.equal(SUMMARY.length, 13);
+  assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
   assert.deepEqual(VERDICTS, ['keep_old', 'move_on', 'move_back', 'unsure']);
@@ -71,6 +71,10 @@ function checkPanel(p, where) {
   if (p.summary.others) {
     keysAre(p.summary.others, ['done', 'total'], `${where}.summary.others`);
     assert.ok(isInt(p.summary.others.done) && isInt(p.summary.others.total), `${where} others 是整數`);
+  }
+  if (p.summary.scope) {
+    keysAre(p.summary.scope, ['gate', 'why', 'at', 'fetch'], `${where}.summary.scope`);
+    assert.ok(isStr(p.summary.scope.gate) && ['why', 'at', 'fetch'].every((k) => p.summary.scope[k] === null || isStr(p.summary.scope[k])), `${where} scope 的型別`);
   }
   for (const k of ['plan', 'review']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
   if (p.mockup) {

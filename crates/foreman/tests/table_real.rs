@@ -2,12 +2,13 @@
 //!
 //! 守的：查表合格；四個關卡都寫問你什麼；每一格都標進度段；完成條件寫計畫交、核准計畫鎖、審程式與交接逐條判，
 //! 而且先後對；每個 AI 格子都指定模型；七份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
+//! 小修那份（`tables/small-fix.toml`）另守：等你的關卡與順序、每次推之前都查過範圍、審程式一定跑、題目齊全。
 //! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
 //! 保護不到：提示詞寫得好不好（只能叫真的 AI 走一遍，見 README〈正式的改程式步驟表〉）；手冊副本跟正本對不對得上
 //! （本機的比對檢查管，GitHub 的檢查讀不到手冊）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman_core::table::{Body, Step, Table, parse};
+use foreman_core::table::{Body, FactSource, Step, Table, parse};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -284,7 +285,12 @@ fn review_and_handoff_read_the_changes_file_not_their_own_git() {
     use foreman::worker::{CHANGES_FILE, FROM_USER};
     let file = format!("`{FROM_USER}/{CHANGES_FILE}`");
     let title = CHANGES_TITLE.trim_start_matches("## ");
-    for p in ["prompts/code-review.md", "prompts/handoff.md"] {
+    for p in [
+        "prompts/code-review.md",
+        "prompts/handoff.md",
+        "prompts/small/code-review.md",
+        "prompts/small/handoff.md",
+    ] {
         let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
         let what = text
             .split("\n## 這一格做什麼、不做什麼\n")
@@ -298,6 +304,153 @@ fn review_and_handoff_read_the_changes_file_not_their_own_git() {
         );
         for bad in ["`git log`", "`git show`"] {
             assert!(!what.contains(bad), "{p} 還叫 AI 用 {bad}：{what}");
+        }
+    }
+}
+
+const SMALL: &str = "tables/small-fix.toml";
+
+/// 小修：查表合格、開工作不用給資料；等你的關卡依序是開始、兩種超出範圍、合併、收尾；每格都有進度段、中文名與模型。
+#[test]
+fn small_fix_only_waits_where_it_should() {
+    let (code, out) = check(SMALL);
+    assert_eq!(code, Some(0), "{out}");
+    let t = table_at(SMALL);
+    assert!(
+        t.facts.values().all(|f| f.source != FactSource::Given),
+        "開工作時不該要給資料：{:?}",
+        t.facts
+    );
+    let gates: Vec<(&str, &str, bool)> = (t.steps.iter())
+        .filter_map(|s| match &s.body {
+            Body::Gate { ask, .. } => Some((
+                s.id.as_str(),
+                ask.as_deref().unwrap_or(""),
+                s.when.is_empty(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        gates,
+        [
+            ("start-ok", "confirm_start", true),
+            ("outside", "outside", false),
+            ("over-size", "over_size", false),
+            ("approve-merge", "merge", true),
+            ("wrap-up", "wrap_up", true),
+        ]
+    );
+    for s in &t.steps {
+        assert!(s.progress.is_some() && s.label.is_some(), "{}", s.id);
+        if let Body::Ai { model, .. } = &s.body {
+            assert_eq!(model.as_deref(), Some("opus"), "{} 的 model", s.id);
+        }
+    }
+}
+
+/// 每次推上 GitHub 之前都查過範圍：收回改動緊接兩個關卡，才到檢查與推上去；會再改到檔的退回都退到實作，
+/// 所以一定再經過收回改動。改到 `.github/` 的排前面：兩樣都中時不能往下走。
+#[test]
+fn small_fix_checks_the_scope_before_every_push() {
+    let t = table_at(SMALL);
+    let c = at(&t, "collect");
+    let ids: Vec<&str> = t.steps[c..c + 5].iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["collect", "outside", "over-size", "checks", "push"]);
+    assert_eq!(at(&t, "implement") + 1, c);
+    for s in &t.steps[c..] {
+        let back = match &s.body {
+            Body::Ai { on_fail, .. } => vec![on_fail],
+            Body::Program {
+                on_fail,
+                on_conflict,
+                ..
+            } => vec![on_fail, on_conflict],
+            Body::Gate { .. } | Body::Children { .. } => vec![],
+        };
+        for b in back.into_iter().flatten() {
+            let ok = b.back_to == "implement" || (s.id == "merge" && b.back_to == "wait-ci");
+            assert!(ok, "{} 退回到 {}", s.id, b.back_to);
+        }
+    }
+    let Body::Program { sets, .. } = &t.steps[c].body else {
+        panic!("collect 不是程式格子");
+    };
+    assert_eq!(sets, &["changed_lines", "outside", "scope_note"]);
+    let Body::Program { pick, .. } = &t.steps[at(&t, "checks")].body else {
+        panic!("checks 不是程式格子");
+    };
+    assert!(pick.is_empty(), "小修每次都全跑");
+}
+
+/// 沒有計畫，所以審程式不管改幾行都跑、逐條對按〔開始〕時鎖住的條件；按〔改方向〕回去重寫，不是取消整件。
+#[test]
+fn small_fix_always_reviews_against_what_was_locked_at_the_start() {
+    let t = table_at(SMALL);
+    let review = &t.steps[at(&t, "code-review")];
+    assert!(
+        review.when.is_empty(),
+        "審程式不能帶條件：{:?}",
+        review.when
+    );
+    let flags: Vec<(&str, (bool, bool))> = (t.steps.iter())
+        .map(|s| (s.id.as_str(), ai_flags(s)))
+        .filter(|(_, f)| *f != (false, false))
+        .collect();
+    assert_eq!(
+        flags,
+        [("brief", (true, false)), ("code-review", (false, true))]
+    );
+    let Body::Gate {
+        reject_to,
+        locks_criteria,
+        ..
+    } = &t.steps[at(&t, "start-ok")].body
+    else {
+        panic!("start-ok 不是關卡");
+    };
+    assert_eq!(
+        (reject_to.as_deref(), *locks_criteria),
+        (Some("brief"), true)
+    );
+}
+
+/// 小修四份題目：各自的段落與手冊副本都在；沒寫死專案；不提它沒有的計畫格子交的東西。
+#[test]
+fn small_fix_prompts_are_complete() {
+    let t = table_at(SMALL);
+    let ps = prompts(&t);
+    let want: [(&str, &[&str]); 4] = [
+        (
+            "prompts/small/brief.md",
+            &["clarify/small", "clarify/scope", "clarify/unsure"],
+        ),
+        ("prompts/small/implement.md", &["implement/code"]),
+        (
+            "prompts/small/code-review.md",
+            &["review/code", "review/levels"],
+        ),
+        ("prompts/small/handoff.md", &["handoff-note/note"]),
+    ];
+    assert_eq!(
+        ps.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        want.map(|(p, _)| p)
+    );
+    for ((p, text), (_, ids)) in ps.iter().zip(want) {
+        assert!(text.contains("\n## 交什麼\n"), "{p} 沒有「交什麼」");
+        assert!(text.contains("\n## 這一格做什麼、不做什麼\n"), "{p}");
+        for id in ids {
+            assert!(
+                text.contains(&format!("副本開始 {id} 指紋 ")),
+                "{p} 缺 {id}"
+            );
+        }
+        // 使用者按〔開始〕前看不到全文：替他決定的要放進卡上看得到的短句。
+        if p.ends_with("brief.md") {
+            assert!(text.contains("「替你決定的」放「怎麼做」（`how`）最前面"));
+        }
+        for bad in ["核准過的計畫", "playground", "/home/", "~/"] {
+            assert!(!text.contains(bad), "{p} 寫了 {bad}");
         }
     }
 }

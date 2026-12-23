@@ -424,8 +424,9 @@ export function workButtons(job, slot, ctx, rs) {
   return btns;
 }
 
-// 這四類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。只用在總表的列（含晚點提醒裡的）。
-export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法' };
+// 這六類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
+// 小修的〔開始〕不放在列上：那段「要改什麼、怎樣算做完」是動手前唯一一次看，要先打開看過才按。只用在總表的列（含晚點提醒裡的）。
+export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_start: '看要改什麼再開始', scope: '看為什麼停' };
 
 // 一件工作的列。slot 是它落在哪一組（board.slotOf；等你組裡是 'you'）。
 export function jobRow(job, slot, ctx) {

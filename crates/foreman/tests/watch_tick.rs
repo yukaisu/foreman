@@ -2476,6 +2476,7 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
             paths: vec!["web/".to_string()],
             run: vec!["web".to_string()],
         }]),
+        ui_paths: None,
     };
     r.h.set_project(project.clone(), By::Program).unwrap();
     let retry = |r: &Rig| {
@@ -2538,6 +2539,7 @@ script = "w.json"
             paths: vec!["web/".to_string()],
             run: vec!["web".to_string()],
         }]),
+        ui_paths: None,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(CHECKS1, "跑檢查"));

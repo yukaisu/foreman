@@ -62,6 +62,11 @@ const MUST: &[(&str, &[&str])] = &[
     // 等檢查時有人在 GitHub 上先合了：停在合併那關照樣按得動。
     ("merge_outside", &["B24", "B26"]),
     ("merge_other", &["B21", "B77", "B22", "B23"]),
+    ("confirm_start", &["B57", "B58", "B11"]),
+    ("over_size", &["B73", "B22", "B23", "B11"]),
+    ("outside", &["B22", "B23", "B11"]),
+    // 按過〔交回 wf〕：在「暫停」拉得回本週。
+    ("outside_paused", &["B38"]),
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
 ];
@@ -91,6 +96,12 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     // 〔對話〕：讀不出來的不知道該送給誰；做完的整顆不畫。
     ("unreadable", "B37", "not_now"),
     ("finished", "B37", "absent"),
+    // 改到畫面或自動檢查設定的不收核准：不畫往下走的那顆。
+    ("outside", "B73", "absent"),
+    // 改太多行是程式算的，沒有哪一格要重跑。
+    ("over_size", "B21", "absent"),
+    // 〔開始〕那張卡不放〔改完成條件〕：不同意就按〔改方向〕重寫。
+    ("confirm_start", "B71", "absent"),
 ];
 
 fn home(w: &World) -> Value {

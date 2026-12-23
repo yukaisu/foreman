@@ -237,6 +237,7 @@ pub fn skip(s: &Skip) -> String {
     match s {
         Skip::CondFalse { fact } => format!("條件不成立（{fact}）"),
         Skip::NoChildren => "沒有子工作可開".into(),
+        Skip::ApprovedBefore => "先前核准過，不再問".into(),
     }
 }
 

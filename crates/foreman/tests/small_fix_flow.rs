@@ -1,0 +1,626 @@
+//! 小修那份正式步驟表（`tables/small-fix.toml`）從頭走到尾：順利時只等你按〔開始〕與〔合併〕；
+//! 改超過 150 行問一次；改到畫面或 `.github/` 停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
+//!
+//! 邊界：步驟表、題目、資料檔、巡查、派工單、程式格子、網頁按鈕那段判斷都是真的；AI 是測試給的函式（在 AI 那份真的改檔），
+//! GitHub 是假的（`github/fake.rs`）、遠端是本機資料夾。
+//! 保護不到：真的 AI 照不照題目寫、真的瀏覽器畫面、真的 GitHub（合併後在測試環境走四件）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod flow_common;
+mod store_common;
+mod workspace_common;
+
+use flow_common::{Answer, FakeSystem, full, query};
+use foreman::cmd_job;
+use foreman::cmd_table::read_under;
+use foreman::engine::Engine;
+use foreman::engine::outside::AppendLog;
+use foreman::store::read::Reader;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{
+    Actor, By, JobId, NewJob, Opening, Project, Publish, Read, StoreError, SwitchAct, SwitchHow,
+    Words,
+};
+use foreman::web::data;
+use foreman::web::press::{self, table};
+use foreman::web::source::Ask;
+use foreman::worker::message::Order;
+use foreman::worker::watch::{Config, GithubMode, Watcher};
+use foreman_core::criteria::Verdict;
+use foreman_core::decide::{Event, Status, Why};
+use foreman_core::snapshot::{Snapshot, freeze};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use store_common::send;
+use workspace_common::{Site, sh_git, site};
+
+const CHECK: &str = "#!/bin/sh\nprintf '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
+const CRITERION: &str = "匯出一次，第三欄標題是「完成日」";
+const WF: &str = ".github/workflows/x.yml";
+
+fn small_fix(title: &str) -> Snapshot {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let text = std::fs::read_to_string(dir.join("small-fix.toml")).unwrap();
+    let text = text.replacen("title = \"小修：", &format!("title = \"{title}："), 1);
+    freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
+}
+
+/// 每格照要求交；`change` 是實作那格做的事（AI 那份的資料夾、第幾次進格）。
+fn ai(change: impl Fn(&Path, u32) + 'static) -> impl FnMut(&Order) -> Answer + 'static {
+    move |o| {
+        let mut a = Answer::passed(full(o));
+        match o.step_name.as_str() {
+            "brief" => a.criteria = Some(vec![CRITERION.to_string()]),
+            "implement" => change(o.ai.cwd.as_ref().unwrap(), o.entry),
+            "code-review" => a.verdict = Some(Verdict::Met),
+            _ => {}
+        }
+        a
+    }
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// 新檔 `n` 行：改了剛好 `n` 行。
+fn lines(n: usize) -> String {
+    (0..n).map(|i| format!("第 {i} 行\n")).collect()
+}
+
+struct Rig {
+    site: Site,
+    db: PathBuf,
+    h: Handle,
+    sys: FakeSystem,
+    engine: Engine<Handle, Watcher<FakeSystem>, AppendLog>,
+    _writer: Writer,
+}
+
+/// 專案登記好（`ui` 是哪些檔算畫面）、小修的表發布過。
+fn rig(name: &str, ui: Option<&[&str]>, ai: impl FnMut(&Order) -> Answer + 'static) -> Rig {
+    let s = site(&format!("small-{name}"));
+    let files: [(&str, Option<&[u8]>); 3] = [
+        ("scripts/check.sh", Some(CHECK.as_bytes())),
+        ("web/index.html", Some(b"<p>1</p>\n")),
+        ("static/app.css", Some(b"p{}\n")),
+    ];
+    s.on_main("base", &files);
+    sh_git(&s.user, &["pull", "-q", "origin", "main"]);
+    let r = attach(s, ai);
+    let project = Project {
+        checks: Some("scripts/check.sh".to_string()),
+        ui_paths: ui.map(|u| u.iter().map(|p| (*p).to_string()).collect()),
+        ..r.site.project()
+    };
+    r.h.set_project(project, By::Cli).unwrap();
+    store_common::mark_checked(&r.db, "demo");
+    r.publish("小修");
+    r
+}
+
+/// 起控制程式那幾塊（重開時同一個場地再起一次）。
+fn attach(site: Site, ai: impl FnMut(&Order) -> Answer + 'static) -> Rig {
+    let db = site.dir.join("db");
+    let runs = foreman::cmd_run::runs_dir(&db);
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::create_dir_all(site.dir.join("tables")).unwrap();
+    let mut config = Config::new(
+        runs,
+        site.places.work.clone(),
+        vec!["/opt/foreman".into(), "worker".into()],
+        vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
+    );
+    config.github = GithubMode::Fake { state: site.hub() };
+    config.github_poll_ms = Some(10);
+    config.github_no_checks_ms = Some(2_000);
+    config.outbound = Some(workspace_common::fake_gitleaks::spec(&site.gitleaks()));
+    config.editor_sessions = Some(site.dir.join("sessions"));
+    let writer = Writer::open(&db, cmd_job::clock()).unwrap();
+    let h = writer.handle();
+    let sys = FakeSystem::new(ai);
+    let reader = || Reader::open(&db).unwrap();
+    let watcher = Watcher::new(h.clone(), reader(), sys.clone(), config).unwrap();
+    let engine = Engine::new(
+        h.clone(),
+        reader(),
+        watcher,
+        AppendLog::new(site.dir.join("outside.log")),
+        site.dir.join("tables"),
+    );
+    Rig {
+        site,
+        db,
+        h,
+        sys,
+        engine,
+        _writer: writer,
+    }
+}
+
+impl Rig {
+    /// 關掉控制程式（放開資料檔的寫入權），場地留著。
+    fn close(self) -> (Site, PathBuf) {
+        (self.site, self.db)
+    }
+
+    fn publish(&self, title: &str) -> i64 {
+        let publish = Publish {
+            snapshot: small_fix(title),
+            trial: false,
+            why: Words::new("測試").unwrap(),
+        };
+        self.h.publish_table(publish, By::Cli).unwrap().version
+    }
+
+    fn open(&self) -> JobId {
+        self.h
+            .open_job(NewJob {
+                stream: None,
+                project: "demo".to_string(),
+                title: "匯出的欄名寫錯".to_string(),
+                snapshot: small_fix("小修"),
+                given: Default::default(),
+                after: Vec::new(),
+                not_before: None,
+                moved_from: None,
+                by: By::Cli,
+                opening: Opening::StartNow,
+                brief: Default::default(),
+            })
+            .unwrap()
+    }
+
+    fn read(&self, job: JobId) -> foreman::store::Readable {
+        match Reader::open(&self.db).unwrap().job(job).unwrap() {
+            Some(Read::Ok(r)) => *r,
+            other => panic!("工作 {job} 讀不出來：{other:?}"),
+        }
+    }
+
+    fn tick(&mut self) {
+        let report = self.engine.tick(cmd_job::now()).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    /// 巡到停下或結束：回（停在哪一格, 為什麼停）；做完是 `None`。
+    fn stop(&mut self, job: JobId) -> Option<(String, Why)> {
+        let began = Instant::now();
+        loop {
+            let r = self.read(job);
+            match r.row.job.status {
+                Status::Running { .. } | Status::Ready { .. } => {}
+                Status::Done => return None,
+                Status::WaitingYou { step, why, .. } => {
+                    return Some((r.table.unwrap().steps[step].id.clone(), why));
+                }
+                other => panic!("沒想到的狀態：{other:?}"),
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒停");
+            self.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn until_gate(&mut self, job: JobId, gate: &str) {
+        assert_eq!(self.stop(job), Some((gate.to_string(), Why::Gate)));
+    }
+
+    /// 開一件、按〔開始〕。
+    fn started(&mut self) -> JobId {
+        let job = self.open();
+        self.until_gate(job, "start-ok");
+        self.press(job, "B57", Value::Null);
+        job
+    }
+
+    fn on_web(&self, job: JobId) -> Value {
+        let home = data::home(&Reader::open(&self.db).unwrap(), cmd_job::now()).unwrap();
+        let jobs = home["jobs"].as_array().unwrap();
+        jobs.iter().find(|j| j["id"] == job).unwrap().clone()
+    }
+
+    /// 面板摘要的 `scope`。
+    fn scope(&self, job: JobId) -> Value {
+        let reader = Reader::open(&self.db).unwrap();
+        let got = data::panel(&reader, Ask::Job(job), cmd_job::now());
+        let got = got.unwrap_or_else(|_| panic!("面板讀不出來"));
+        got["panel"]["summary"]["scope"].clone()
+    }
+
+    /// 網頁上這顆按不按得動。
+    fn can(&self, job: JobId, button: &str) -> bool {
+        self.on_web(job)["buttons"][button]["can"] == true
+    }
+
+    /// 照網頁送的按一次，要收下。
+    fn press(&self, job: JobId, button: &str, input: Value) {
+        let seen = self.on_web(job);
+        assert!(self.can(job, button), "{button} 按不動：{seen}");
+        let row = table::ROWS.iter().find(|r| r.button == button).unwrap();
+        let all = json!({
+            "format": 4, "button": button, "action": row.action, "job": job, "version": seen["version"],
+            "check": seen["buttons"][button]["check"], "input": input,
+        });
+        let reply = press::once(&self.db, &self.h, &all, cmd_job::now()).0;
+        assert_eq!(reply["ok"], true, "按 {button}：{reply}");
+    }
+
+    /// 指令核准（你本人在終端機下的也一樣）。
+    fn approve_by_command(&self, job: JobId) -> Result<(), StoreError> {
+        let row = self.read(job).row;
+        let run = row.job.status.run().unwrap();
+        let cli = Actor::Cli { seen: row.version };
+        send(&self.h, job, Event::Approve { run }, cli).map(|_| ())
+    }
+
+    fn rows(&self, job: JobId) -> Vec<String> {
+        query(
+            &self.db,
+            &format!("SELECT version, state, place FROM jobs WHERE id = {job}"),
+        )
+    }
+
+    fn branch(&self, job: JobId) -> String {
+        let b = sh_git(&self.site.control(job), &["branch", "--show-current"]);
+        b.trim().to_string()
+    }
+
+    fn times(&self, step: &str) -> usize {
+        let asked = self.sys.asked.borrow();
+        asked.iter().filter(|(s, _, _)| s == step).count()
+    }
+
+    fn asked(&self, step: &str, entry: u32) -> String {
+        let asked = self.sys.asked.borrow();
+        let one = asked.iter().find(|(s, e, _)| s == step && *e == entry);
+        one.unwrap_or_else(|| panic!("沒叫過 {step} 第 {entry} 次"))
+            .2
+            .clone()
+    }
+
+    fn show(&self, job: JobId) -> String {
+        foreman_says(&[
+            "job",
+            "show",
+            &job.to_string(),
+            "--db",
+            self.db.to_str().unwrap(),
+        ])
+    }
+}
+
+fn foreman_says(args: &[&str]) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{args:?}：{o:?}");
+    String::from_utf8(o.stdout).unwrap()
+}
+
+/// 只改 1 行也審程式、照鎖住的條件逐條判；等你按的只有〔開始〕與〔合併〕；沒有剩下的事就自己結束。
+#[test]
+fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
+    let mut r = rig(
+        "ok",
+        Some(&["web/"]),
+        ai(|dir, _| write(dir, "docs/.github/x", "一行\n")),
+    );
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.times("code-review"), 1);
+    assert!(r.asked("code-review", 1).contains(CRITERION));
+    assert_eq!(r.times("plan"), 0);
+    r.press(job, "B24", Value::Null);
+    assert_eq!(r.stop(job), None, "沒有剩下的事要自己結束");
+    assert!(!r.site.control(job).exists(), "資料夾沒收");
+}
+
+/// 停在〔開始〕算等你；〔改方向〕帶著意見重寫、再停一次；指令按〔開始〕不收、什麼都沒變。
+#[test]
+fn start_is_only_taken_from_the_web() {
+    let mut r = rig("start", Some(&[]), ai(|dir, _| write(dir, "a.txt", "1\n")));
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    let web = r.on_web(job);
+    assert_eq!(web["you"]["kind"], "confirm_start", "{web}");
+    assert_eq!(web["you"]["blocks_ai"], true);
+    let before = r.rows(job);
+    let e = r.approve_by_command(job).unwrap_err();
+    assert!(matches!(e, StoreError::StartOnWeb { .. }), "{e}");
+    assert!(e.to_string().contains("按〔開始〕"), "{e}");
+    assert_eq!(r.rows(job), before);
+
+    r.press(job, "B58", json!({"text": "舊的匯出檔也要說一聲"}));
+    r.until_gate(job, "start-ok");
+    assert!(r.asked("brief", 2).contains("舊的匯出檔也要說一聲"));
+    assert_eq!(r.times("implement"), 0);
+    r.press(job, "B57", Value::Null);
+    r.until_gate(job, "approve-merge");
+}
+
+/// 150 行不停、151 行停；選了照樣做完之後，審查退回再改更多也不再停第二次。
+#[test]
+fn over_150_lines_asks_once() {
+    let mut r = rig(
+        "150",
+        Some(&[]),
+        ai(|dir, _| write(dir, "a.txt", &lines(150))),
+    );
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+
+    let mut back = 0;
+    let mut one = ai(|dir, n| write(dir, "a.txt", &lines(150 + n as usize)));
+    let mut r = rig("151", Some(&[]), move |o| {
+        let a = one(o);
+        if o.step_name == "code-review" && back == 0 {
+            back += 1;
+            return Answer {
+                verdict: Some(Verdict::Met),
+                ..Answer::failed("第三欄還是錯的", full(o))
+            };
+        }
+        a
+    });
+    let job = r.started();
+    r.until_gate(job, "over-size");
+    let web = r.on_web(job);
+    assert_eq!(web["you"]["kind"], "scope", "{web}");
+    assert_eq!(web["you"]["asks"], Value::Null, "AI 那句問的是別的事");
+    let scope = r.scope(job);
+    assert_eq!(scope["gate"], "改超過 150 行", "{scope}");
+    assert_eq!(scope["why"], "這次共改了 151 行（加的與刪的都算）");
+    assert!(
+        scope["at"].as_str().unwrap().contains(&r.branch(job)),
+        "{scope}"
+    );
+    assert_eq!(r.site.remote_branch(&r.branch(job)), None, "還沒推");
+
+    // 停著時換新版流程：換得過去、卡還在，不會被當成按過。
+    let to = r.publish("小修第二版");
+    r.h.switch_table(SwitchAct {
+        job,
+        to,
+        how: SwitchHow::MoveOn,
+        why: Words::new("換版").unwrap(),
+        seen: r.read(job).row.version,
+        by: By::Cli,
+    })
+    .unwrap();
+    r.until_gate(job, "over-size");
+    r.press(job, "B73", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert_eq!((r.times("implement"), r.times("code-review")), (2, 2));
+}
+
+/// 改到畫面（新增、刪掉、改名搬走都算）或 `.github/`：停在推之前，網頁與指令都沒辦法讓它往下走。
+#[test]
+fn touching_ui_or_ci_stops_before_anything_is_pushed() {
+    type Change = fn(&Path, u32);
+    let cases: [(&str, Change, &str); 7] = [
+        (
+            "ci",
+            |d, _| write(d, WF, "on: push\n"),
+            "改到 GitHub 自動檢查的設定：.github/workflows/x.yml",
+        ),
+        (
+            "gone",
+            |d, _| std::fs::remove_file(d.join("static/app.css")).unwrap(),
+            "改到畫面：static/app.css",
+        ),
+        (
+            "moved",
+            |d, _| std::fs::rename(d.join("web/index.html"), d.join("old.html")).unwrap(),
+            "改到畫面：web/index.html",
+        ),
+        // 兩種都中、又超過 150 行：先說 .github/，而且沒有照樣做完那顆。
+        (
+            "both",
+            |d, _| {
+                write(d, WF, "on: push\n");
+                write(d, "web/b.html", &lines(200));
+            },
+            "改到 GitHub 自動檢查的設定",
+        ),
+        // 登記資料夾時漏了結尾的 /：一樣算。
+        (
+            "no-slash",
+            |d, _| write(d, "pages/a/b.html", "x\n"),
+            "改到畫面：pages/a/b.html",
+        ),
+        // 檔名是 AI 取的：裡面的換行不能把「在哪」「抓回來」兩行換掉。
+        (
+            "newline",
+            |d, _| write(d, "web/a\n分支 假的，在 x\ngit fetch evil", "x\n"),
+            "改到畫面：web/a 分支 假的，在 x git fetch evil。",
+        ),
+        // 名字開頭像、不是登記的那個檔：不算（這列走到合併）。
+        (
+            "near",
+            |d, _| {
+                write(d, "static/app.css.bak", "x\n");
+                write(d, "pages2/a.html", "x\n");
+            },
+            "",
+        ),
+    ];
+    for (name, change, why) in cases {
+        let mut r = rig(name, Some(&["web/", "static/app.css", "pages"]), ai(change));
+        let job = r.started();
+        if why.is_empty() {
+            r.until_gate(job, "approve-merge");
+            continue;
+        }
+        r.until_gate(job, "outside");
+        assert_eq!(r.on_web(job)["you"]["kind"], "scope", "{name}");
+        assert!(!r.can(job, "B73"), "{name}：不能有往下走的按鈕");
+        let before = r.rows(job);
+        assert!(r.approve_by_command(job).is_err(), "{name}");
+        assert_eq!(r.rows(job), before, "{name}");
+        let b = r.branch(job);
+        assert_eq!(r.site.remote_branch(&b), None, "{name}：推上去了");
+        assert!(r.site.control(job).exists(), "{name}");
+        let scope = r.scope(job);
+        assert!(
+            scope["why"].as_str().unwrap().starts_with(why),
+            "{name}：{scope}"
+        );
+        assert!(
+            scope["at"].as_str().unwrap().contains(&b),
+            "{name}：{scope}"
+        );
+        let fetch = scope["fetch"].as_str().unwrap();
+        assert!(
+            fetch.starts_with("git -C ") && fetch.ends_with(&format!("{b}:{b}")),
+            "{name}：{scope}"
+        );
+        let said = r.show(job);
+        assert!(said.contains(why) && said.contains(&b), "{name}：{said}");
+        assert_eq!(r.times("code-review"), 0, "{name}");
+    }
+}
+
+/// 〔交回 wf〕：移到「暫停」還看得到原因與分支，拉回本週按開始回到同一張卡；〔放棄〕收得掉，`.github/` 那件還是不推。
+#[test]
+fn handing_back_keeps_the_card_and_dropping_never_pushes_ci() {
+    let mut r = rig("back", Some(&[]), ai(|d, _| write(d, WF, "on: push\n")));
+    let job = r.started();
+    r.until_gate(job, "outside");
+    let (scope, b) = (r.scope(job), r.branch(job));
+    r.press(job, "B22", Value::Null);
+    assert_eq!(query(&r.db, "SELECT place FROM jobs"), ["paused"]);
+    assert_eq!(r.scope(job), scope, "移到暫停之後還要看得到");
+
+    store_common::bring_in_and_start(&r.h, job);
+    r.until_gate(job, "outside");
+    r.press(job, "B23", json!({"reason": "交回平常那套做"}));
+    let tidy = || query(&r.db, "SELECT state, detail FROM tidies").join("\n");
+    let began = Instant::now();
+    while !tidy().starts_with("stuck") {
+        assert!(began.elapsed() < Duration::from_secs(30), "{}", tidy());
+        let report = r.engine.tick(cmd_job::now()).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+    assert!(tidy().contains("改到 .github/"), "{}", tidy());
+    assert_eq!(r.site.remote_branch(&b), None);
+    assert!(r.site.control(job).exists());
+}
+
+/// 合併時跟主分支衝突、AI 解的時候改到 `.github/`：一樣停在再推之前。
+#[test]
+fn ci_touched_while_solving_a_conflict_is_caught_before_the_next_push() {
+    let change = |d: &Path, n: u32| {
+        write(d, "README.md", &format!("第 {n} 次\n"));
+        if n > 1 {
+            write(d, WF, "on: push\n");
+        }
+    };
+    let mut r = rig("conflict", Some(&[]), ai(change));
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+    let b = r.branch(job);
+    let pushed = r.site.remote_branch(&b);
+    assert!(pushed.is_some());
+    r.site
+        .on_main("other", &[("README.md", Some("別人改的\n".as_bytes()))]);
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "outside");
+    assert_eq!(r.site.remote_branch(&b), pushed, "解衝突那版不能推");
+}
+
+/// 專案沒登記哪些檔算畫面：停下，印的那行照貼（`foreman` 不在 PATH 也行）就登記好、原本登記的都還在，再試就接著走。
+#[test]
+fn unregistered_ui_paths_stop_with_a_line_that_works_when_pasted() {
+    let change = |d: &Path, _: u32| write(d, "a.txt", "1\n");
+    let mut r = rig("unset", None, ai(change));
+    let job = r.started();
+    let Some((step, Why::Broken { reason })) = r.stop(job) else {
+        panic!("該停成沒做完");
+    };
+    assert_eq!(step, "collect");
+    assert!(reason.contains("還沒登記哪些檔算畫面"), "{reason}");
+    let kept = "SELECT path, remote, branch, checks FROM projects";
+    let before = query(&r.db, kept);
+    // 印的是正在跑的這支的完整路徑；測試裡那是測試程式自己，換成真的執行檔。
+    let me = std::env::current_exe().unwrap();
+    let line = reason
+        .lines()
+        .find_map(|l| l.split_once("--no-ui"))
+        .unwrap();
+    let line = format!("{}--no-ui{}", line.0.split_once('：').unwrap().1, line.1);
+    assert!(line.starts_with(me.to_str().unwrap()), "{line}");
+    let line = line.replacen(me.to_str().unwrap(), env!("CARGO_BIN_EXE_foreman"), 1);
+    let (site, db) = r.close();
+    let o = Command::new("/bin/sh")
+        .args(["-c", &line])
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{line}：{o:?}");
+    assert_eq!(query(&db, kept), before, "原本登記的要都還在");
+    let set = "SELECT ui_paths, check_state FROM projects";
+    assert_eq!(query(&db, set), ["[]|passed"], "只改這一項不用重查");
+
+    let mut r = attach(site, ai(change));
+    let row = r.read(job).row;
+    let run = row.job.status.run().unwrap();
+    send(
+        &r.h,
+        job,
+        Event::Retry { run },
+        Actor::Cli { seen: row.version },
+    )
+    .unwrap();
+    r.until_gate(job, "approve-merge");
+}
+
+/// 交接交了 1 件剩下的事：停在收尾，不算做完。
+#[test]
+fn a_leftover_keeps_the_job_waiting_after_the_merge() {
+    let mut plain = ai(|dir, _| write(dir, "a.txt", "1\n"));
+    let mut r = rig("left", Some(&[]), move |o| {
+        let mut a = plain(o);
+        if o.step_name == "handoff" {
+            a.form["leftovers"] = json!([{
+                "what": "看不出來匯出的檔有沒有換行", "why": "要打開 Excel 看", "kind": "you",
+                "kind_why": "AI 開不了 Excel", "advice": "打開看一眼",
+            }]);
+        }
+        a
+    });
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B24", Value::Null);
+    assert_eq!(r.stop(job), Some(("wrap-up".to_string(), Why::WrapUp)));
+}
+
+/// 「怎樣算做完」用了沒人看得懂的詞：你看到之前就退回重寫（全文與短句都乾淨也一樣）。
+#[test]
+fn jargon_in_the_criteria_goes_back_before_you_see_it() {
+    let mut plain = ai(|dir, _| write(dir, "a.txt", "1\n"));
+    let mut r = rig("words", Some(&[]), move |o| {
+        let mut a = plain(o);
+        if o.step_name == "brief" && o.entry == 1 {
+            a.criteria = Some(vec!["匯出要冪等".to_string()]);
+        }
+        a
+    });
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    assert_eq!(r.times("brief"), 2);
+    assert!(
+        r.asked("brief", 1)
+            .contains("短句、完成條件與 did 裡不能用")
+    );
+    let again = r.asked("brief", 2);
+    assert!(
+        again.contains("完成條件那句「匯出要冪等」用了「冪等」"),
+        "{again}"
+    );
+}

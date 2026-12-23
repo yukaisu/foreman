@@ -118,6 +118,7 @@ impl Site {
             branch: "main".to_string(),
             checks: None,
             pick: None,
+            ui_paths: None,
         }
     }
 

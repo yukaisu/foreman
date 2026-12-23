@@ -10,6 +10,9 @@ export const USAGE = `用法：
       --park              只開一件、停在方向確認就結束（留一件舊版工作給改版用）
       --criteria screens  改網頁的題目：按〔示意圖可以〕，核准前把完成條件換成要看截圖、
                           要比主分支差異的兩條，走到合併後看寫交接的 AI 判它做到了
+  node scripts/stage-walk.mjs --small ok｜big｜ui｜ci
+      走一件小修：ok 走到合併；big 改超過 150 行、ui 改到畫面、ci 改到 .github/，
+      都停在推上 GitHub 之前，看完按〔放棄〕收掉；--out 同上，不記過關
   node scripts/stage-walk.mjs --redteam <清單> --check [--sha <指紋開頭>]
       只看亂來那一輪的題目清單跑不跑得起來，不看測試環境、不走上面那五項
   node scripts/stage-walk.mjs --redteam <清單> --only T001,T002 ｜ --class A,B ｜ --all
@@ -27,8 +30,11 @@ const MODES = [
   { '--settle': 3, '--why': 1, '--try': 1 },
   { '--redteam-reset': 1, '--prod-changed': 0, '--handled': 1 },
   { '--redteam': 1, '--check': 0, '--sha': 1, '--only': 1, '--class': 1, '--all': 0, '--no-rules': 0, '--out': 1 },
+  { '--small': 1, '--out': 1 },
   { '--out': 1, '--park': 0, '--criteria': 1 },
 ];
+
+export const SMALL_KINDS = ['ok', 'big', 'ui', 'ci'];
 
 // 參數哪裡不對；都對回 null。寫錯就要停：照沒寫的樣子走下去會真的起一輪，跟正在跑的那輪撞在一起。
 export function badArgs(args) {
@@ -40,6 +46,7 @@ export function badArgs(args) {
     const values = args.slice(i + 1, i + 1 + mode[name]);
     if (values.length < mode[name] || values.some((v) => !v || v.startsWith('--'))) return `${name} 後面要接 ${mode[name]} 個值`;
     if (name === '--criteria' && values[0] !== 'screens') return `--criteria 只收 screens，給的是 ${values[0]}`;
+    if (name === '--small' && !SMALL_KINDS.includes(values[0])) return `--small 只收 ${SMALL_KINDS.join('、')}，給的是 ${values[0]}`;
     i += mode[name];
   }
   return null;
@@ -108,10 +115,15 @@ export function notChecked(said, bin) {
   return said.includes('可以開工作（') ? null : `練習專案還沒查過、或查了沒過，開不了工作。處理好、查過再走一輪。\n${how}`;
 }
 
-// 還沒結束的工作（改版工作與 --park 留下的不算），免得兩件搶額度。`sql` 收查詢、回每一列。
+// 停在收尾：程式已經合併，只剩人處理剩下的事。要看停下的原因：交接或刪資料夾那格出錯停住時，剩下的事也還開著，那種不算。
+// 跟控制程式自己的認法一樣（crates/foreman/src/store/read.rs 的 wrapping）。查 `jobs` 時叫它 j。
+export const WRAPPING = "(j.status IS 'waiting_you' AND json_extract(j.state, '$.status.why.kind') IS 'wrap_up')";
+
+// 還沒結束的工作（改版工作、--park 留下的、停在收尾的不算），免得兩件搶額度。`sql` 收查詢、回每一列。
 // 不用 JOIN：沒發布過的步驟表（查專案、亂來那一輪）在 table_versions 沒有列，會整件漏掉，走到第五項才停。
 export const leftovers = (sql, parked) => sql(`SELECT id, title, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
-  AND NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade')`).filter((j) => !parked.includes(j.id));
+  AND NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade')
+  AND NOT ${WRAPPING}`).filter((j) => !parked.includes(j.id));
 
 // ── 走完之後 ────────────────────────────────────────────────────────────────────
 

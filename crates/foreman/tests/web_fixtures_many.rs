@@ -20,7 +20,7 @@ use web_common::{doc, fixture, mapping_rows, repo, row_matches};
 /// 每個去處造幾件（替使用者定的數字：做完約一個月收的量；以後是現在「還沒開始＋擱置」的三四倍）。
 /// 改了這裡就照 `web/format/README.md`「改這份格式時」那條重產。
 const COUNTS: [(&str, usize); 6] = [
-    ("this_week", 33),
+    ("this_week", 36),
     ("undecided", 40),
     ("later", 150),
     ("paused", 20),

@@ -134,7 +134,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 8\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 9\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -324,6 +324,10 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t5(&wrap7("")), FieldNotAllowed, Some(1)),
         (t7(&left7("a", "")), LeftoversInvalid, Some(1)),
         (t7(&wrap7("")), LeftoversInvalid, Some(1)),
+        // 格式 8 才有的三種關卡。
+        (t7(&G.replace("核准\"", "開始\"\nask = \"confirm_start\"")), FieldNotAllowed, Some(1)),
+        (t7(&G.replace("核准\"", "改太多\"\nask = \"over_size\"")), FieldNotAllowed, Some(1)),
+        (t7(&G.replace("核准\"", "改到別處\"\nask = \"outside\"")), FieldNotAllowed, Some(1)),
         (t7(&format!("{}{}{}", left7("a", ""), left7("b", ""), wrap7(""))), LeftoversInvalid, Some(2)),
         (t7(&format!("{}{}{G}", left7("a", ""), wrap7(""))), LeftoversInvalid, Some(2)),
         (t7(&format!("{}{}", left7("a", ""), wrap7("reject_to = \"a\"\n"))), LeftoversInvalid, Some(2)),
@@ -814,11 +818,11 @@ fn list_problems_keep_their_place_in_the_list() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 8\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 9\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8"),
         "{problems:#?}"
     );
 }
@@ -844,7 +848,7 @@ fn asks_match_the_gate_rows_of_the_web_format() {
         rows.len(),
         ASKS.len()
     );
-    let mut kinds = 0;
+    let (mut kinds, mut scopes) = (0, 0);
     for row in &rows {
         let cells: Vec<&str> = row.split('|').map(str::trim).collect();
         // 第 0 格是開頭的 |，往後依序是 內部、place、state、you.kind。
@@ -853,13 +857,18 @@ fn asks_match_the_gate_rows_of_the_web_format() {
             continue;
         }
         kinds += 1;
+        // 改太多行、改到不能改的地方兩種關卡在畫面上是同一類。
+        if kind == "scope" {
+            scopes += 1;
+            continue;
+        }
         assert!(
             ASKS.contains(&kind),
             "網頁格式的 you.kind {kind} 不在 ASKS：{row}"
         );
     }
     // 只有「等你按開始」「收尾」那兩列沒有 you.kind。
-    assert_eq!(kinds, ASKS.len() - 2, "{rows:#?}");
+    assert_eq!((kinds, scopes), (ASKS.len() - 2, 2), "{rows:#?}");
 }
 
 #[test]

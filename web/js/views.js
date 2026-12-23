@@ -15,8 +15,8 @@ import {
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 
-// 面板摘要的十三個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'take', 'report', 'cancelled', 'others', 'steps', 'did'];
+// 面板摘要的十四個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'take', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
@@ -234,6 +234,14 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(data?.risk)));
       break;
     }
+    case 'confirm_start': {
+      const w = none;
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), w));
+      break;
+    }
+    case 'scope':
+      rows.push(...scopeRows(S.scope), kv('原本想做', planned));
+      break;
     case 'missing_fact':
       rows.push(kv('在問什麼', asks ?? `要你補一項：${d.fact ?? '資料'}`), kv('為什麼要問', d.why), kv('這件', job.title));
       break;
@@ -303,7 +311,7 @@ function criteriaBlock(job, c, ctx, merge) {
     },
   });
   return h('div', {},
-    h('div', {}, criteriaHead(c)),
+    h('div', {}, criteriaHead(c, job.you?.kind)),
     items.length ? h('div', { class: 'crit' }, items.flat()) : null,
     stale ? h('div', { class: 'crit-stale' }, stale) : null,
     toggle ? h('div', { class: 'r crit-act' }, toggle) : null,
@@ -426,6 +434,19 @@ function prLine(job) {
   return p ? prTag(job, p, p.title.replace(/^PR /, '')) : null;
 }
 
+// 停在超出小修範圍的那兩關（面板摘要的 scope）：為什麼停、程式在哪、怎麼抓回你的 repo。
+// 按了〔交回 wf〕移到「暫停」之後這三格還在，照著它就接得下去。
+function scopeRows(s) {
+  if (!s || typeof s !== 'object') return [];
+  const gate = str(s.gate);
+  const why = str(s.why);
+  return [
+    kv('為什麼停', gate || why ? h('div', {}, gate ? h('b', {}, gate) : null, why ? h('div', {}, `${why}。`) : null) : null),
+    kv('程式在哪', str(s.at)),
+    kv('抓回來', str(s.fetch) ? h('div', {}, h('div', {}, '在你的 repo 裡跑這行，就有這條分支：'), h('code', { class: 'raw' }, s.fetch)) : null),
+  ];
+}
+
 // 沒在等你的工作：原本想做、現在在做什麼、在等什麼、做出了、PR、放棄原因、併進、併進來的。
 function generalRows(job, S, ctx) {
   const slot = slotOf(job);
@@ -433,6 +454,7 @@ function generalRows(job, S, ctx) {
   const mi = objects(job.merged_in);
   return [
     job.buttons?.B25 ? kv('沒審過', unreviewed(job, 'ahead')) : null,
+    ...scopeRows(S.scope),
     kv('原本想做', str(job.intended) ?? str(S.want)),
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
@@ -669,6 +691,22 @@ function actionFoot(job, ctx, entry = null) {
       line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }));
       break;
     }
+    case 'confirm_start': {
+      const k = `direction:${job.id}`;
+      line.push(b('B57', '開始', { cls: '', okText: () => '完成：AI 開始改了' }));
+      if (job.buttons?.B58) more.push(textBox(k, '要改哪裡', '哪裡不對？寫一句按〔改方向〕，AI 重寫這段，寫好再停在這裡給你看'));
+      line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }));
+      notes.push('按〔開始〕AI 就直接改，沒有計畫要再看；改好、審過會停下等你按〔合併〕。');
+      break;
+    }
+    case 'scope':
+      // 改太多行時後端才給 B73；改到畫面或 .github/ 的不收核准，只剩交回與放棄。
+      line.push(b('B73', '這次照樣審完合併', { cls: '' }));
+      line.push(b('B22', '交回 wf', { cls: job.buttons?.B73 ? 'line' : '', okText: () => '完成：移到「暫停」，程式與分支都留著' }), b('B23', '放棄', { reason: true }));
+      if (job.buttons?.B73) notes.push('〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，最後還是等你按〔合併〕；按兩下才送出。');
+      if (job.buttons?.B22) notes.push('〔交回 wf〕＝移到左欄「暫停」，程式與分支都留著；要在編輯器裡叫 AI 照上面的分支接著做。');
+      if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
+      break;
     case 'missing_fact':
       line.push(...factInputs(job, ctx, rs));
       if (d.type === 'int') notes.push('只收整數。');

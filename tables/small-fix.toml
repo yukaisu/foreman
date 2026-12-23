@@ -1,0 +1,206 @@
+# 正式用的小修步驟表（格式 8）：改 150 行以內、不改畫面、不改 .github/ 的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕。
+# 欄位的意思見 examples/tables/code-change.toml；格式 4～7 多的欄位見同資料夾的 format4-demo.toml、leftovers-demo.toml。
+# 格式 8 沒有新欄位，關卡的 ask 多三個值，這份都用到：
+#   confirm_start  看完「要改什麼、怎樣算做完」按〔開始〕，算等你；只收網頁按的
+#   over_size      改太多行：能照樣做完，只問一次（核准過就不再停）；不收退回
+#   outside        改到不能改的地方：核准、退回都不收，只能移出本週或放棄
+# 跟 code-change.toml 同名的格子寫法一樣，改那邊時看這邊要不要一起改；提示詞是自己一份（prompts/small/），
+# 裡面「副本開始…副本結束」圈起來的段落從手冊原樣複製，不在這裡改。
+
+format = 8
+name = "small-fix"
+title = "小修：說清楚要改什麼、實作、審查、合併"
+style = "style/writing.md"
+
+# 三個都由收回改動那格算，所以開工作時不用給資料。
+[facts.changed_lines]
+type = "int"
+set_by = "collect"
+
+[facts.outside]      # 改到 .github/ 或專案登記的畫面檔
+type = "bool"
+set_by = "collect"
+
+[facts.scope_note]   # 為什麼停、程式在哪；停在下面兩個超出範圍的關卡時給人看，沒有條件用它
+type = "string"
+set_by = "collect"
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+label = "開資料夾"
+action = "open-workspace"
+progress = "plan"
+
+[[step]]
+id = "brief"
+kind = "ai"
+label = "寫要改什麼"
+prompt = "prompts/small/brief.md"
+model = "opus"
+gives = ["direction"]
+gives_criteria = true
+progress = "plan"
+
+[[step]]
+id = "check-brief-words"
+kind = "program"
+label = "查用詞"
+action = "check-words"
+script = "style/jargon.txt"
+reads = ["brief"]
+on_fail = { back_to = "brief", max = 2 }
+progress = "plan"
+
+[[step]]
+id = "start-ok"
+kind = "gate"
+title = "開始"
+label = "等你開始"
+ask = "confirm_start"
+reject_to = "brief"
+locks_criteria = true
+progress = "approve"
+
+[[step]]
+id = "open-branch"
+kind = "program"
+label = "開分支"
+action = "open-branch"
+progress = "implement"
+
+[[step]]
+id = "implement"
+kind = "ai"
+label = "實作"
+prompt = "prompts/small/implement.md"
+model = "opus"
+timeout_min = 120
+reads = ["brief"]
+gives = ["pr"]
+keeps_changes = true
+progress = "implement"
+
+[[step]]
+id = "collect"
+kind = "program"
+label = "收回改動"
+action = "collect-changes"
+sets = ["changed_lines", "outside", "scope_note"]
+on_fail = { back_to = "implement", max = 2 }
+progress = "implement"
+
+# 下面兩個關卡要在收回改動之後、推上去之前：退回實作再改也會再經過收回改動，所以每次推之前都查過。
+# outside 排在前面：兩樣都中時只能停。`.github/` 推上去 GitHub 就可能照新的內容跑。
+[[step]]
+id = "outside"
+kind = "gate"
+title = "改到小修不能改的地方"
+label = "改到小修不能改的地方"
+ask = "outside"
+when = [{ fact = "outside", op = "eq", value = true }]
+progress = "implement"
+
+[[step]]
+id = "over-size"
+# 150 行（加的與刪的都算，含測試）是使用者定的小修界線：再大就該先寫計畫。常常選「這次照樣審完合併」時，再問他要不要放寬。
+kind = "gate"
+title = "改超過 150 行"
+label = "改超過 150 行"
+ask = "over_size"
+when = [{ fact = "changed_lines", op = "gt", value = 150 }]
+progress = "implement"
+
+[[step]]
+id = "checks"
+kind = "program"
+label = "跑檢查"
+action = "run-checks"
+script = "checks/run.sh"        # 專案用 foreman project set --checks 登記了腳本就用專案的；這支只在沒登記時跑，會停下等你
+timeout_min = 30
+on_fail = { back_to = "implement", max = 5 }
+# 改了哪裡先跑哪幾種，看專案登記的（foreman project set --pick）；沒登記就全跑。
+progress = "implement"
+
+[[step]]
+id = "push"
+kind = "program"
+label = "推上去"
+action = "push-branch"
+on_fail = { back_to = "implement", max = 2 }   # 查到金鑰、家目錄路徑或 email：退回 AI 拿掉，第三次還有就停下等你。2 次：拿掉一行字 AI 一次就該做到，再錯多半是誤擋，早點交給你看；AI 常要第三次才改乾淨時再放寬
+progress = "review"
+
+[[step]]
+id = "open-pr"
+kind = "program"
+label = "開 PR"
+action = "open-pr"
+on_fail = { back_to = "implement", max = 2 }   # AI 寫的 PR 說明裡查到金鑰、家目錄路徑或 email：退回重寫
+progress = "review"
+
+[[step]]
+id = "code-review"
+kind = "ai"
+label = "審程式"
+prompt = "prompts/small/code-review.md"
+model = "opus"
+conversation = "code-reviewer"
+reads = ["brief", "implement"]
+gives = ["review"]
+checks_criteria = true
+# 不寫 when：沒有計畫，幾行都審
+on_fail = { back_to = "implement", max = 3 }
+progress = "review"
+
+[[step]]
+id = "wait-ci"
+kind = "program"
+label = "等自動檢查"
+action = "wait-ci"
+timeout_min = 30
+on_fail = { back_to = "implement", max = 3 }
+progress = "review"
+
+[[step]]
+id = "approve-merge"
+kind = "gate"
+title = "合併"
+label = "合併"
+ask = "merge"
+reject_to = "implement"
+progress = "merge"
+
+[[step]]
+id = "merge"
+kind = "program"
+label = "合併"
+action = "merge"
+timeout_min = 60
+on_fail = { back_to = "wait-ci", max = 3 }
+on_conflict = { back_to = "implement", max = 2 }
+progress = "merge"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+label = "交接"
+prompt = "prompts/small/handoff.md"
+model = "opus"
+reads = ["brief", "implement", "code-review"]
+gives = ["handoff", "leftovers"]   # 不逐條判：判出沒達到會停在這格，沒達到的改列成一件剩下的事
+progress = "merge"
+
+[[step]]
+id = "cleanup"
+kind = "program"
+label = "收尾"
+action = "cleanup"
+progress = "merge"
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+label = "收尾"
+ask = "wrap_up"      # 剩下的事都處理完由程式自己過；交空的就直接結束
+progress = "merge"
