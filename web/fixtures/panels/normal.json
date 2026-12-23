@@ -322,7 +322,7 @@
       "denied": null
     },
     "470": {
-      "summary": {"want":"匯出的檔第三欄寫成「完成曰」，改成「完成日」。","how":null,"not_doing":"不動欄的順序，不改舊的匯出檔。","review_note":null,"outcome":"重新匯出，第三欄的標題是「完成日」。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"匯出的檔第三欄寫成「完成曰」，改成「完成日」。","how":["替你決定的：只改之後匯出的，舊的匯出檔不重做","改匯出那段的欄名，補一支測試"],"not_doing":"不動欄的順序，不改舊的匯出檔。","review_note":null,"outcome":"重新匯出，第三欄的標題是「完成日」。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "plan": null,
       "review": null,
       "mockup": null,

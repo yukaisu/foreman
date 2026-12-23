@@ -423,7 +423,7 @@ fn small_fix_prompts_are_complete() {
     let want: [(&str, &[&str]); 4] = [
         (
             "prompts/small/brief.md",
-            &["clarify/scope", "clarify/unsure"],
+            &["clarify/small", "clarify/scope", "clarify/unsure"],
         ),
         ("prompts/small/implement.md", &["implement/code"]),
         (
@@ -444,6 +444,10 @@ fn small_fix_prompts_are_complete() {
                 text.contains(&format!("副本開始 {id} 指紋 ")),
                 "{p} 缺 {id}"
             );
+        }
+        // 使用者按〔開始〕前看不到全文：替他決定的要放進卡上看得到的短句。
+        if p.ends_with("brief.md") {
+            assert!(text.contains("「替你決定的」放「怎麼做」（`how`）最前面"));
         }
         for bad in ["核准過的計畫", "playground", "/home/", "~/"] {
             assert!(!text.contains(bad), "{p} 寫了 {bad}");

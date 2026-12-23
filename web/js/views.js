@@ -236,7 +236,7 @@ function summaryBody(job, data, ctx) {
     }
     case 'confirm_start': {
       const w = none;
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), w));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), w));
       break;
     }
     case 'scope':
