@@ -217,6 +217,11 @@ fn new_block(
     Ok(tx.last_insert_rowid())
 }
 
+fn replaced(item: i64) -> StoreError {
+    let detail = "它在換掉的舊清單裡，看新的那份".to_string();
+    StoreError::BadLeftover { item, detail }
+}
+
 /// 使用者把一件拿出來（自成一塊，之後不收新的），或記下一塊談到哪（只留最後一次）。
 pub(in crate::store) fn block(
     conn: &mut Connection,
@@ -228,7 +233,7 @@ pub(in crate::store) fn block(
         BlockWrite::Split { item } => {
             let sql = format!(
                 "SELECT block_id, job_id, what, \
-                 (SELECT count(*) FROM leftovers l WHERE l.block_id = o.block_id AND {LATEST}) \
+                 (SELECT iif(sum(l.id = o.id), count(*), 0) FROM leftovers l WHERE l.block_id = o.block_id AND {LATEST}) \
                  FROM leftovers o WHERE id = ?1"
             );
             let found: Option<(i64, JobId, String, i64)> = tx
@@ -237,6 +242,10 @@ pub(in crate::store) fn block(
                 })
                 .optional()?;
             let (mut to, job, what, with) = found.ok_or(StoreError::NoSuchLeftover(*item))?;
+            // 這一塊還算數的有幾件；它自己是換掉的就是 0。
+            if with == 0 {
+                return Err(replaced(*item));
+            }
             // 本來就自己一塊的不換塊號：談到哪記在那一塊上。
             if with > 1 {
                 to = new_block(&tx, job, &what, None)?;
@@ -511,7 +520,7 @@ pub(in crate::store) fn take_back(
     let bad = |detail: String| StoreError::BadLeftover { item, detail };
     let sql = format!(
         "SELECT job_id, what, state, became_job, {GAVE_UP}, \
-         run IS (SELECT max(run) FROM leftover_lists x WHERE x.job_id = leftovers.job_id) \
+         EXISTS (SELECT 1 FROM leftovers l WHERE l.id = leftovers.id AND {LATEST}) \
          FROM leftovers WHERE id = ?1"
     );
     type Found = (JobId, String, String, Option<JobId>, bool, bool);
@@ -534,7 +543,7 @@ pub(in crate::store) fn take_back(
     }
     // 重做時換掉的舊份：同一件多半在新的那份裡，拿回來會變兩件。
     if !latest {
-        return Err(bad("它在換掉的舊清單裡，看新的那份".to_string()));
+        return Err(replaced(item));
     }
     if let (Some(to), false) = (became, gave_up) {
         return Err(bad(format!("已經變成工作 {to}，那件沒有放棄")));

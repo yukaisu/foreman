@@ -236,24 +236,28 @@ fn an_unmet_condition_cannot_come_with_an_empty_list() {
             line.strip_suffix('}').unwrap()
         ))
     };
-    // 最後一種：沒叫它逐條判（小修的交接），多交了判定不管。
+    // 最後兩種：沒叫它逐條判（小修的交接）、條件還沒鎖，多交了判定不管。
     for (name, verdict, again, passes, asked) in [
         ("empty-not-met", "not_met", one, true, true),
         ("empty-cant-tell", "cant_tell", empty, false, true),
         ("empty-met", "met", empty, true, true),
         ("empty-not-asked", "cant_tell", empty, true, false),
+        ("empty-not-locked", "cant_tell", empty, true, true),
     ] {
         let fix = format!(r#"{{"type":"result","outcome":{{"kind":"passed"}},"form":{again}}}"#);
         let (dir, mut o) = case(name, &judged(verdict, empty), &say(&fix));
         o.gives = vec!["leftovers".to_string()];
         o.checks_criteria = asked;
+        if name == "empty-not-locked" {
+            o.criteria = None;
+        }
         o.ai.argv[2] = o.ai.argv[2].replace(FIX_WORDS, "每一條各列成一件");
         write_order(&dir, &o).unwrap();
         let ran = run_worker(&dir);
         let f = finish(&dir);
         let passed = matches!(f.outcome, Outcome::Passed { .. });
         assert_eq!(passed, passes, "{name}：{:?}（{}）", f.outcome, ran.stderr);
-        let once = verdict == "met" || !asked;
+        let once = verdict == "met" || !asked || o.criteria.is_none();
         assert_eq!(prompt(&dir, 2).is_empty(), once, "{name}");
         assert_eq!(f.criteria_check.map(|c| c.len()), Some(2), "{name}");
     }

@@ -120,11 +120,8 @@ pub fn blocks(ctx: &Ctx, one: Option<i64>) -> u8 {
     for b in &all {
         head(b).iter().for_each(|l| say(l));
         for l in b.items.iter().filter(|_| one.is_some()) {
-            say(&format!(
-                "工作 {}「{}」剩下的：",
-                l.from.0,
-                plain(&l.from.1)
-            ));
+            let (job, title) = (l.from.0, plain(&l.from.1));
+            say(&format!("工作 {job}「{title}」剩下的："));
             leftover_lines(std::slice::from_ref(l))
                 .iter()
                 .skip(1)
@@ -132,11 +129,8 @@ pub fn blocks(ctx: &Ctx, one: Option<i64>) -> u8 {
             if l.live {
                 // `leftover_lines` 只替還沒處理的印這兩句；已經變成小修的，帶人談的對話一樣要看。
                 if l.state != "open" {
-                    say(&format!(
-                        "     為什麼：{}　建議：{}",
-                        plain(&l.why),
-                        plain(&l.advice)
-                    ));
+                    let (why, advice) = (plain(&l.why), plain(&l.advice));
+                    say(&format!("     為什麼：{why}　建議：{advice}"));
                 }
                 say(&format!("     為什麼是這一種：{}", plain(&l.kind_why)));
             }

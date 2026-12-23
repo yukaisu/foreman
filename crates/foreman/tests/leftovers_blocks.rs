@@ -12,8 +12,8 @@ mod store_common;
 use flow_common::{Answer, flow};
 use foreman::store::said::{Gave, Said, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use foreman::store::{
-    Act, Actor, BlockRow, BlockWrite, Brief, By, JobId, SettleAct, SettleHow, StoreError,
-    TakeBackAct,
+    Act, Actor, Answer as Picked, AnswerHow, BlockRow, BlockWrite, Brief, By, JobId, QuestionWrite,
+    SettleAct, SettleHow, StoreError, TakeBackAct,
 };
 use foreman::taipei::date;
 use foreman_core::decide::Status;
@@ -256,8 +256,30 @@ fn handing_over_again_can_keep_the_block() {
     let one = |id, what: &str| (id, vec![what.to_string()]);
     assert_eq!(t.names(), [one(1, "甲改寫過"), one(2, "乙")]);
     assert_eq!(t.one(1).talk.unwrap().0, "先問法務");
+    // 換掉的那件不收，那塊不受影響。
+    let old = t.h.block(BlockWrite::Split { item: 1 }).unwrap_err();
+    assert!(old.to_string().contains("換掉的舊清單"), "{old}");
+    assert!(!t.one(1).alone);
     let split = BlockWrite::Split { item: 3 };
     assert_eq!(t.h.block(split).unwrap().block, 1);
+    // 變成的那件放棄了、使用者劃掉：還在那一塊，也列在最近劃掉的；重做時程式換掉的不列。
+    let seen = t.row(other).version;
+    store_common::drop_job(&t.h, other, "不做", Actor::Cli { seen }).unwrap();
+    t.settle(2, dropped("不用做"));
+    assert_eq!(whats(&t.one(2).items), ["乙"]);
+    let gone = t.home()["wrap_up"]["dropped"].clone();
+    assert_eq!(
+        (gone.as_array().unwrap().len(), &gone[0]["what"]),
+        (1, &"乙".into())
+    );
+    let why = words("還是要做");
+    let back = TakeBackAct {
+        item: 2,
+        why,
+        by: By::Cli,
+    };
+    t.h.take_back(back).unwrap();
+    assert!(t.live().iter().any(|b| b.0 == 2));
 }
 
 /// 拿出來：自成一塊、不收新的；本來就自己一塊的不換塊號。
@@ -447,6 +469,20 @@ fn a_fix_that_asks_needs_you() {
     })
     .unwrap();
     assert!(t.one(1).items[0].you);
+    // 答完接著做：不再算要你。
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let id: i64 = conn
+        .query_row("SELECT id FROM questions", [], |r| r.get(0))
+        .unwrap();
+    let answer = Picked {
+        job,
+        question: id,
+        key: "a".to_string(),
+        how: AnswerHow::Chosen(By::Web),
+        text: None,
+    };
+    t.h.question(QuestionWrite::Answer(answer)).unwrap();
+    assert!(!t.one(1).items[0].you);
 }
 
 /// 首頁的收尾：哪幾件要使用者、變成哪件工作、最近劃掉的、剛做完的還剩幾件在哪幾塊；三天後做完的收起來，沒談完的還在。
