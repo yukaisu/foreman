@@ -181,6 +181,7 @@ pub const CHANGES: &[(&str, &str)] = &[
     ("web", " pair off "),
     ("stage", " init "),
     ("selfcheck", "*"),
+    ("backup", "*"),
     ("claude-check", "*"),
     ("worker", "*"),
     ("program", "*"),

@@ -8,6 +8,7 @@
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 
 mod apply;
+pub(crate) mod aside;
 pub mod chat;
 pub mod denials;
 pub mod private;
