@@ -3590,7 +3590,7 @@ fn swapped_run_files_never_hang_the_round() {
                 r.w().errors
             );
             assert_eq!(r.status(other), Status::Done, "{name} {kind}");
-            // 回報讀不懂照舊當這一輪沒回報，不印；其他三種都要說出是哪個檔。
+            // 回報這裡不查：太大、內容讀不懂的照舊當這一輪沒回報、不印，不是一般的檔會印一行。其他三種都要說出是哪個檔。
             if n > 2 {
                 assert!(
                     r.has_error(["", "", "", "讀到紀錄", "ai-said.jsonl", ASKS_FILE][n]),
