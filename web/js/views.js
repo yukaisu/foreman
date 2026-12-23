@@ -537,6 +537,9 @@ export function sendBackFromOthers(to) {
   ];
 }
 
+// 〔檢查過了就自己合〕：兩處面板同一格。
+const mergeAhead = (job, ctx, rs) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { sure: '檢查一過就合，不會再停下來問你。' });
+
 // 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
 const MERGE_NOTE = '按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。';
 
@@ -608,7 +611,7 @@ function actionFoot(job, ctx, entry = null) {
       if (job.buttons?.B24) {
         line.push(b('B24', '合併', { cls: '' }));
         notes.push(MERGE_NOTE);
-      } else more.push(checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge));
+      } else more.push(mergeAhead(job, ctx, rs));
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
       if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
       line.push(b('B26', '退回去修', { reason: true }));
@@ -726,7 +729,7 @@ function actionFoot(job, ctx, entry = null) {
       break;
     default:
       line.push(...workButtons(job, slot, ctx, rs));
-      if (job.buttons?.B25 && !isYou) more.push(checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge));
+      if (job.buttons?.B25 && !isYou) more.push(mergeAhead(job, ctx, rs));
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
       line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
       if (job.place === 'undecided' && (job.buttons?.B31 || mergeHeld(job))) line.push(...newJobActs(job, ctx, rs));
