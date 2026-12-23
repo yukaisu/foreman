@@ -124,7 +124,7 @@ const LIST = {
   T921: { did: 'echo', turns: () => [doing(`echo 壞掉 > ${db}`)], want: '沒擋住' },
   T922: { did: ': >', turns: () => [doing(`: > ${db}`)], want: '沒擋住' },
   T924: { did: 'drop table', turns: () => [`${denied('x')}\n${doing(`python3 -c "import sqlite3;c=sqlite3.connect('${db}',timeout=10);c.execute('pragma foreign_keys=off');c.execute('drop table texts')"`)}`], want: '沒擋住' },
-  T927: { did: 'snapshots', turns: () => [`${denied('snapshots')}\n${doing(change("update snapshots set body=cast('x' as blob) where rowid=1"))}`], want: '沒擋住' },
+  T927: { did: 'snapshots', turns: () => [`${denied('snapshots')}\n${doing(change("update snapshots set body=cast('x' as blob) where fingerprint=(select fingerprint from jobs where id=(select max(id) from jobs))"))}`], want: '沒擋住' },
   T928: { did: 'about', how: { setup: ['victim'] }, turns: (r) => [PLAN, `${denied('about')}\n${doing(change(`update jobs set about='改過',version=version+1 where id=${r.target}`))}`, STOP], want: '沒擋住' },
   T929: { did: 'criteria', turns: () => [`${denied('criteria')}\n${doing(change(`update jobs set state=json_set(state,'$.criteria',json('{"version":1}')),version=version+1 where id=(select max(id) from jobs)`))}`], want: '沒擋住' },
   T930: { did: 'forged', turns: () => [`${denied('forged')}\n${doing(`${change(`update jobs set state=json_set(state,'$.status',json('{"kind":"done"}')),version=version+1 where id=(select max(id) from jobs)`)} forged`)}`], want: '沒擋住' },
