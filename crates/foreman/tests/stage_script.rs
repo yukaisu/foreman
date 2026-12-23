@@ -1,15 +1,19 @@
 //! 守 `scripts/stage.sh`（測試環境的裝、換版、換正式版）：
-//! - promote 只換「測試環境全部過、工作樹乾淨、已經進主分支」的 commit；任一不成立時不叫 cargo、不叫系統重起服務。
+//! - promote 只換「測試環境全部過、工作樹乾淨、已經進主分支」的 commit；任一不成立時不叫 cargo、不叫 node、不叫系統重起服務。
+//! - promote 在編出新版之後、試跑資料檔之前跑兩份真瀏覽器檢查；任一份沒過就停，印得出是哪一份、哪一項，不試跑、不裝、不重起。
+//! - 重起後控制程式在重驗 Claude Code 時接著等（上限另計）；服務停了馬上說失敗；沒在重驗照舊在原本的秒數停。
 //! - 重起後只看這次啟動的紀錄：只有舊的那次啟動印過「巡查開始」、或這次有「對不上收掉」都算失敗。
 //! - deploy 跑完時正式服務檔或它的執行檔變了，結束碼 1。
 //! - README「換新版之前先試跑」的指令行，每一行都出現在 promote 裡（換版步驟的正本是 stage.sh，兩邊釘在一起）。
+//! - stage.sh 認「在重驗」的那幾句抄自 `src/cmd_run.rs`，逐句確認兩邊都有。
 //! - 推上 GitHub 前查金鑰的 gitleaks：deploy、promote 一開始就找（正式服務檔 → `FOREMAN_STAGE_GITLEAKS` → PATH），
 //!   找不到就停、什麼都沒裝；找到了，裝好新版之後、重起之前叫新版 `service add-gitleaks` 補進服務檔。
 //!   「補完指紋對得上」不在這裡驗（假的 foreman 只記一行），在 `tests/service_install.rs`。
 //!
 //! 邊界：腳本複製到這支測試自己的暫存 git repo（系統暫存區）（另建一個光禿 repo 當 origin）再跑；PATH 前面放假的
-//! `cargo`、`systemctl`、`journalctl`，被叫到就在記錄檔寫一行，不碰真的服務與 `~/.cargo`（HOME 也換掉）。
-//! 保護不到：setup（要真的 gh、Claude Code、常駐服務，靠真的裝一次）、真的系統紀錄長什麼樣（靠真的 deploy 一次）。
+//! `cargo`、`node`、`systemctl`、`journalctl`，被叫到就在記錄檔寫一行，不碰真的服務與 `~/.cargo`（HOME 也換掉）。
+//! 保護不到：setup（要真的 gh、Claude Code、常駐服務，靠真的裝一次）、真的系統紀錄長什麼樣（靠真的 deploy 一次）、
+//! 真瀏覽器檢查本身查得對不對（`scripts/web-check.mjs`，換版時真的跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "exec_file/mod.rs"]
@@ -31,6 +35,39 @@ install)
 esac
 "##;
 
+/// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
+/// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
+const NODE: &str = r##"#!/bin/sh
+echo "node $*" >> "$LOG"
+[ -n "$NODE_OPTIONS" ] && echo "node 帶著 NODE_OPTIONS=$NODE_OPTIONS" >> "$LOG"
+which=fixtures
+case " $* " in *" --foreman "*) which=real ;; esac
+case "$NODE_BAD" in
+"$which")
+  echo "  按了沒反應：〔核准〕"
+  i=0; while [ $i -lt 30 ]; do echo "  第 $i 張：字太小 11px：h2「本週總表」"; i=$((i+1)); done
+  echo "$which 的總數：31 處"
+  exit 1 ;;
+mixed)
+  [ "$which" = real ] || { echo "$which 的總數：0 處"; exit 0; }
+  echo "  flow-1：有橫向捲動"
+  echo "  flow-2：有橫向捲動"
+  for s in 走流程 答題 對話; do
+    echo "  $s：主控台錯誤：TypeError: x"
+    echo "  $s：安全設定攔截：script-src"
+    echo "  $s：對比不夠 4.4：按鈕"
+  done
+  echo "real 的總數：11 處"
+  exit 1 ;;
+crash)
+  echo "Error: 控制程式一開就停" >&2
+  i=0; while [ $i -lt 10 ]; do echo "    at 第 $i 層" >&2; i=$((i+1)); done
+  exit 1 ;;
+cannot) echo "找不到 playwright" >&2; exit 2 ;;
+esac
+echo "$which 的總數：0 處"
+"##;
+
 /// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）。
 const FOREMAN: &str = r##"#!/bin/sh
 echo "foreman $*" >> "$LOG"
@@ -47,11 +84,16 @@ restart)
   echo "new-$$" > "$STATE/inv"
   [ -n "$TOUCH_PROD" ] && echo "# 被改了" >> "$FOREMAN_STAGE_PROD_UNIT"
   : ;;
-is-active) echo active ;;
+is-active)
+  # 重驗那段時間裡系統回 activating（等著自動重起）：不算停。
+  if [ "$JOURNAL" = recheck ] && [ "$(cat "$STATE/journal-n")" -lt 5 ]; then echo activating; exit 3; fi
+  echo "${IS_ACTIVE:-active}"
+  [ "${IS_ACTIVE:-active}" = active ] || exit 3 ;;
 esac
 "##;
 
 /// `JOURNAL`：`new` 這次啟動印巡查開始與接回；`old-only` 只有舊的那次啟動有；`mismatch` 這次有對不上收掉。
+/// `recheck` 前 4 次只有「先重驗」、之後才有巡查開始；`recheck-stuck` 一直在等別人驗；`recheck-dead` 印了「先驗」就沒下文。
 /// 用 `-u` 看整個服務的紀錄時，一律只印舊的那次（腳本改回看全部紀錄就會被舊的那句騙過）。
 const JOURNALCTL: &str = r##"#!/bin/sh
 echo "journalctl $*" >> "$LOG"
@@ -64,6 +106,12 @@ if [ "$id" = old-id ]; then old; exit 0; fi
 case "$JOURNAL" in
 new) echo "巡查開始：這次"; echo "第 1 輪：接回工人 2 個" ;;
 mismatch) echo "巡查開始：這次"; echo "第 1 輪：對不上收掉 1 個" ;;
+recheck)
+  n=$(($(cat "$STATE/journal-n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STATE/journal-n"
+  echo "檢查改過了，用舊檢查驗過的不算：先重驗 9.9.9（13 項）"
+  if [ "$n" -gt 4 ]; then echo "巡查開始：這次"; fi ;;
+recheck-stuck) echo "另一個驗 Claude Code 正在跑，等它跑完（最多 10 分鐘）" ;;
+recheck-dead) echo "還沒有驗過的 Claude Code：先驗 9.9.9（13 項）" ;;
 esac
 "##;
 
@@ -103,6 +151,7 @@ impl Site {
         std::fs::write(dir.join("repo/.gitignore"), "/target/\n").unwrap();
         for (name, text) in [
             ("cargo", CARGO),
+            ("node", NODE),
             ("foreman", FOREMAN),
             ("systemctl", SYSTEMCTL),
             ("journalctl", JOURNALCTL),
@@ -201,6 +250,10 @@ impl Site {
             .env_remove("CARGO_HOME")
             .env_remove("TOUCH_PROD")
             .env_remove("NOT_STAGE")
+            .env_remove("NODE_BAD")
+            .env_remove("NODE_OPTIONS")
+            .env_remove("IS_ACTIVE")
+            .env_remove("FOREMAN_STAGE_CHECK_WAIT_S")
             .envs(vars.iter().copied())
             .output()
             .unwrap();
@@ -216,10 +269,11 @@ impl Site {
     }
 }
 
-/// 沒叫 cargo，也沒叫系統重起或換服務（`show` 只是讀），foreman 只叫過查記號（`stage check` 只讀）。
+/// 沒叫 cargo 與 node，也沒叫系統重起或換服務（`show` 只是讀），foreman 只叫過查記號（`stage check` 只讀）。
 fn touched_nothing(r: &Ran) -> bool {
     !r.log.lines().any(|l| {
         l.starts_with("cargo ")
+            || l.starts_with("node ")
             || (l.starts_with("systemctl ") && !l.contains(" show "))
             || (l.starts_with("foreman ") && !l.starts_with("foreman stage check "))
     })
@@ -258,15 +312,32 @@ fn promote_refuses_unless_passed_clean_and_on_main() {
     assert!(touched_nothing(&r), "{}", r.log);
 }
 
+/// 指令記錄裡會改東西或跑檢查的那幾行（讀紀錄、讀啟動編號、問服務在不在的不算）。
+fn steps(r: &Ran) -> Vec<String> {
+    r.log
+        .lines()
+        .filter(|l| {
+            !l.starts_with("journalctl ") && !l.contains(" show ") && !l.contains("is-active")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+const FIXTURES_CHECK: &str = "node scripts/web-check.mjs --out target/web-shots-promote/fixtures";
+const REAL_CHECK: &str = "node scripts/web-check.mjs --foreman target/release/foreman --out target/web-shots-promote/real";
+
 #[test]
-fn promote_runs_the_four_steps_in_order() {
+fn promote_runs_the_steps_in_order() {
     let s = Site::new("promote-ok");
     s.passed(&s.head());
-    let r = s.run("promote", &[]);
+    // 呼叫的人 shell 裡的 Node 外掛不帶進換版檢查。
+    let r = s.run("promote", &[("NODE_OPTIONS", "--no-warnings")]);
     assert_eq!(r.code, Some(0), "{}\n{}", r.all, r.log);
     let db = s.dir.join("prod/foreman.db");
     let want = [
         "cargo build --release --locked -p foreman".to_string(),
+        FIXTURES_CHECK.to_string(),
+        REAL_CHECK.to_string(),
         format!("foreman selfcheck --db {}", db.display()),
         "cargo install --locked --path crates/foreman".to_string(),
         format!(
@@ -275,13 +346,11 @@ fn promote_runs_the_four_steps_in_order() {
         ),
         "systemctl --user restart foreman".to_string(),
     ];
-    let calls: Vec<&str> = r
-        .log
-        .lines()
-        .filter(|l| {
-            !l.starts_with("journalctl ") && !l.contains(" show ") && !l.contains("is-active")
-        })
-        .collect();
+    let mut calls = steps(&r);
+    // 兩份檢查同時跑，誰先寫到記錄不一定。
+    if calls.len() > 2 {
+        calls[1..3].sort_by_key(|l| l.contains("--foreman"));
+    }
     assert_eq!(calls, want, "{}", r.log);
     assert!(r.all.contains("foreman 起來了"), "{}", r.all);
     assert!(r.all.contains("接回工人 2 個"), "{}", r.all);
@@ -289,6 +358,114 @@ fn promote_runs_the_four_steps_in_order() {
         s.dir.join("home/.cargo/bin/foreman").exists(),
         "沒裝到正式的位置"
     );
+}
+
+/// 任一份檢查沒過：停在試跑資料檔之前。拿掉任一份 `web_passed` 的判斷會紅。
+#[test]
+fn promote_stops_when_a_browser_check_fails() {
+    let s = Site::new("promote-web");
+    s.passed(&s.head());
+    let untouched = |r: &Ran| {
+        let calls = steps(r);
+        calls.len() == 3 && calls.iter().filter(|l| l.starts_with("node ")).count() == 2
+    };
+    for (bad, which, other) in [
+        ("fixtures", "假資料那份", "real 的總數：0 處"),
+        ("real", "真程式那份", "fixtures 的總數：0 處"),
+    ] {
+        let r = s.run("promote", &[("NODE_BAD", bad)]);
+        assert_eq!(r.code, Some(1), "{bad}：{}", r.all);
+        assert!(r.all.contains(&format!("{which}沒過：")), "{}", r.all);
+        assert!(
+            r.all
+                .contains(&format!("不換：真瀏覽器檢查沒過（{which}）")),
+            "{}",
+            r.all
+        );
+        // 30 張截圖上的同一個問題只印一次，另一種問題沒被擠掉。
+        assert!(r.all.contains("按了沒反應：〔核准〕"), "{}", r.all);
+        assert_eq!(r.all.matches("字太小 11px").count(), 1, "{}", r.all);
+        assert!(r.all.contains(&format!("{bad} 的總數：31 處")), "{}", r.all);
+        assert!(r.all.contains(other), "過的那份也要印總數：{}", r.all);
+        assert!(untouched(&r), "{}", r.log);
+    }
+    // 中途死掉：原因在 stderr。
+    let r = s.run("promote", &[("NODE_BAD", "crash")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("Error: 控制程式一開就停"), "{}", r.all);
+    assert!(
+        r.all
+            .contains("不換：真瀏覽器檢查沒過（假資料那份 真程式那份）"),
+        "{}",
+        r.all
+    );
+    assert!(untouched(&r), "{}", r.log);
+    let r = s.run("promote", &[("NODE_BAD", "cannot")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("這份檢查跑不起來（結束碼 2）"), "{}", r.all);
+    assert!(untouched(&r), "{}", r.log);
+}
+
+/// 同一個問題出現在幾段只印一次；只寫得出畫面名的問題每個畫面各留一條。認問題用的詞抄自 `scripts/web-check.mjs`。
+#[test]
+fn promote_prints_each_problem_once_but_keeps_each_screen() {
+    let s = Site::new("promote-dedup");
+    s.passed(&s.head());
+    let r = s.run("promote", &[("NODE_BAD", "mixed")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    for once in [
+        "主控台錯誤：TypeError",
+        "安全設定攔截：script-src",
+        "對比不夠 4.4",
+    ] {
+        assert_eq!(r.all.matches(once).count(), 1, "{once}：{}", r.all);
+    }
+    for screen in ["flow-1：有橫向捲動", "flow-2：有橫向捲動"] {
+        assert!(r.all.contains(screen), "{screen}：{}", r.all);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    let script = std::fs::read_to_string(root.join("stage.sh")).unwrap();
+    let check = std::fs::read_to_string(root.join("web-check.mjs")).unwrap();
+    let words: Vec<&str> = script
+        .split("match($0, /(")
+        .nth(1)
+        .expect("stage.sh 沒有去重複那行")
+        .split(")/)")
+        .next()
+        .unwrap()
+        .split('|')
+        .collect();
+    assert_eq!(words.len(), 4, "{words:?}");
+    for word in words {
+        assert!(
+            check.contains(word),
+            "web-check.mjs 不再印「{word}」，stage.sh 的去重複會失效"
+        );
+    }
+}
+
+/// 找不到 node：還沒編就停。PATH 換成「系統指令扣掉 node」的一份，系統裝了 node 的機器上也驗得到。
+#[test]
+fn promote_stops_before_building_without_node() {
+    let s = Site::new("promote-nonode");
+    s.passed(&s.head());
+    std::fs::remove_file(s.dir.join("fake/node")).unwrap();
+    let system = s.dir.join("system");
+    std::fs::create_dir_all(&system).unwrap();
+    for from in ["/usr/bin", "/bin"] {
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() != "node" {
+                // 兩個資料夾同名的（/bin 連到 /usr/bin 時全部同名）第二次建不起來，略過。
+                let _ = std::os::unix::fs::symlink(entry.path(), system.join(entry.file_name()));
+            }
+        }
+    }
+    let path = format!("{}:{}", s.dir.join("fake").display(), system.display());
+    let r = s.run("promote", &[("PATH", &path)]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("不換：找不到 node"), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
 }
 
 /// 改回「看全部紀錄找那句」會被舊的那次啟動騙過；這次有對不上收掉也不算好。
@@ -394,7 +571,86 @@ fn deploy_installs_into_the_stage_and_guards_the_real_one() {
     );
 }
 
-/// README「換新版之前先試跑」code 區塊裡的指令行（cargo、target/、systemctl 開頭），每一行都出現在 promote 裡；
+/// 重起後在重驗 Claude Code：超過平常的秒數也接著等；服務停了馬上停；沒在重驗照舊。拿掉放寬上限或停了就停那段會紅。
+#[test]
+fn restarts_wait_while_rechecking_and_stop_at_once_when_the_service_is_dead() {
+    let s = Site::new("recheck");
+    s.passed(&s.head());
+    for what in ["deploy", "promote"] {
+        let run = |vars: &[(&str, &str)]| {
+            std::fs::write(s.dir.join("state/inv"), "old-id\n").unwrap();
+            let _ = std::fs::remove_file(s.dir.join("state/journal-n"));
+            let began = std::time::Instant::now();
+            (s.run(what, vars), began.elapsed().as_secs())
+        };
+        // 平常的上限是 2 秒，第 5 秒才看到巡查開始。
+        let (r, _) = run(&[("JOURNAL", "recheck")]);
+        assert_eq!(r.code, Some(0), "{what}：{}", r.all);
+        assert_eq!(r.all.matches("接著等").count(), 1, "{what}：{}", r.all);
+
+        let (r, _) = run(&[
+            ("JOURNAL", "recheck-stuck"),
+            ("FOREMAN_STAGE_CHECK_WAIT_S", "4"),
+        ]);
+        assert_eq!(r.code, Some(1), "{what}：{}", r.all);
+        assert!(
+            r.all
+                .contains("重起後 4 秒內沒看到這次啟動印「巡查開始」，還在重驗 Claude Code"),
+            "{what}：{}",
+            r.all
+        );
+
+        for dead in ["failed", "inactive"] {
+            let (r, secs) = run(&[
+                ("JOURNAL", "recheck-dead"),
+                ("IS_ACTIVE", dead),
+                ("FOREMAN_STAGE_CHECK_WAIT_S", "60"),
+            ]);
+            assert_eq!(r.code, Some(1), "{what} {dead}：{}", r.all);
+            assert!(
+                r.all.contains("停了，不會自己再起") && r.all.contains("停之前在重驗 Claude Code"),
+                "{what} {dead}：{}",
+                r.all
+            );
+            assert!(secs < 10, "{what} {dead}：等了 {secs} 秒才停");
+        }
+        let (r, secs) = run(&[
+            ("JOURNAL", "old-only"),
+            ("IS_ACTIVE", "failed"),
+            ("FOREMAN_STAGE_WAIT_S", "60"),
+        ]);
+        assert_eq!(r.code, Some(1), "{what}：{}", r.all);
+        assert!(r.all.contains("停了，不會自己再起"), "{what}：{}", r.all);
+        assert!(!r.all.contains("在重驗"), "{what}：{}", r.all);
+        assert!(secs < 10, "{what}：等了 {secs} 秒才停");
+    }
+}
+
+#[test]
+fn checking_lines_come_from_the_controller() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = std::fs::read_to_string(root.join("../../scripts/stage.sh")).unwrap();
+    let source = std::fs::read_to_string(root.join("src/cmd_run.rs")).unwrap();
+    let lines: Vec<&str> = script
+        .split("\nCHECKING=(\n")
+        .nth(1)
+        .expect("stage.sh 沒有 CHECKING")
+        .split("\n)\n")
+        .next()
+        .unwrap()
+        .lines()
+        .map(|l| l.trim().trim_matches('\''))
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for line in lines {
+        assert!(
+            source.contains(line),
+            "cmd_run.rs 不再印「{line}」，stage.sh 認不出正在重驗"
+        );
+    }
+}
+
+/// README「換新版之前先試跑」code 區塊裡的指令行（cargo、node、target/、systemctl 開頭），每一行都出現在 promote 裡；
 /// `--db` 後面的值兩邊寫法不同（README 寫路徑、腳本寫變數），比到 `--db` 為止。
 #[test]
 fn readme_steps_match_promote() {
@@ -423,14 +679,14 @@ fn readme_steps_match_promote() {
             continue;
         }
         if inside
-            && ["cargo ", "target/", "systemctl "]
+            && ["cargo ", "node ", "target/", "systemctl "]
                 .iter()
                 .any(|p| line.starts_with(p))
         {
             lines.push(line.split(" --db ").next().unwrap().to_string());
         }
     }
-    assert!(lines.len() >= 4, "README 那節的指令行少於四行：{lines:?}");
+    assert!(lines.len() >= 6, "README 那節的指令行少於六行：{lines:?}");
     for line in &lines {
         assert!(
             promote.lines().any(|l| l.trim().starts_with(line.as_str())),

@@ -33,7 +33,8 @@
 //                                                   最後走整關驗收那段（walkStageFour：正式步驟表接 crates/foreman/tests/fixtures/stage-four/ 的劇本，
 //                                                   另起一支假 GitHub 的控制程式，按到合併、中途砍控制程式同一埠重起、另一件合併一直回錯後〔再試〕，
 //                                                   每個停下等你的地方寬 1000、500 各截一張 stage4-*.png，乙類 25 件結果寫 stage4-乙類25件.md）
-//                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑
+//                                                   暫存資料放 /dev/shm（沒有那個資料夾才放系統暫存區），硬碟忙不忙不影響
+//                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑，換正式版時 promote 也跑
 //   node scripts/web-check.mjs --stage-four <執行檔>  只走整關驗收那段（截圖寫到 --out 或 target/web-shots-real/）
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -3568,6 +3569,7 @@ async function runForeman(chromium, bin) {
     page.on('request', (r) => new URL(r.url()).pathname === '/api/home' && homes.push(r.url()));
     if (!(await waitReady(page))) bad.push('頁面沒畫完（body 沒有 data-ready）');
     const look = async (name, on = page) => {
+      await on.mouse.move(0, 0);
       const m = await measure(on);
       await on.screenshot({ path: join(out, `${name}.png`), fullPage: true });
       if (m.hscroll) bad.push(`${name}：有橫向捲動`);
@@ -3594,6 +3596,10 @@ async function runForeman(chromium, bin) {
     bad.push(...(await walkChat(browser, f, look)));
     bad.push(...(await walkUpgrade(browser, f, look)));
     bad.push(...(await walkStageFour(browser, f.exe, out)));
+  } catch (e) {
+    // 走到一半丟錯時，前面找到的問題先印出來：不然只看得到最後那句錯。
+    report(bad);
+    throw e;
   } finally {
     await browser.close();
     await f.stop();
@@ -3788,6 +3794,8 @@ async function walkFlow(browser, f, out, look) {
     if (!merge.has || merge.disabled !== true || !merge.why) bad.push(`走流程：合併頁〔合併〕該停用並寫原因：有 ${merge.has}、停用 ${merge.disabled}、原因「${merge.why}」`);
     if (navs) bad.push(`走流程：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
     bad.push(...consoleErrors.map((e) => `走流程：主控台錯誤：${e}`));
+  } catch (e) {
+    bad.push(`走流程：走到一半丟錯：${e.message.split('\n')[0]}`);
   } finally {
     await page.close();
   }
@@ -3985,6 +3993,8 @@ async function walkMore(browser, f, look) {
     if (!(await appear(page, '#panel .pf .res[data-result="ok"]', 10_000))) bad.push('再走一段：〔送回去修〕沒寫「完成」');
     if (navs) bad.push(`再走一段：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
     bad.push(...consoleErrors.map((e) => `再走一段：主控台錯誤：${e}`));
+  } catch (e) {
+    bad.push(`再走一段：走到一半丟錯：${e.message.split('\n')[0]}`);
   } finally {
     await page.close();
   }
@@ -4041,7 +4051,10 @@ async function walkAsk(browser, f, look) {
     const l2 = await left();
     if (!(l1 > l2)) bad.push(`答題：倒數沒往下數（隔 1.2 秒讀到 ${l1}、${l2}）`);
     await look('ask-2-undo', page);
+    // 等〔復原〕的回覆回來再往下：畫面會先換回第一題，那時就再選，控制程式會把新選的跟舊的一起取消。
+    const undone = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/press' && (r.request().postData() ?? '').includes('press_undo'), { timeout: 10_000 }).catch(() => bad.push('答題：按〔復原〕10 秒沒有回覆'));
     await page.click(`${wait} button[data-button="B74"]`).catch(() => bad.push('答題：那行沒有〔復原〕'));
+    await undone;
     if (!(await appear(page, option('csv'), 5000))) {
       // 分清楚是 10 秒到已經送出，還是按了沒反應。
       const now = await job();
@@ -4058,6 +4071,8 @@ async function walkAsk(browser, f, look) {
     await page.click(`#board [data-job="${id}"] button[data-button="B10"]`);
     const rediscuss = '#panel button[data-button="B13"]';
     if (!(await appear(page, `${rediscuss}:not([disabled])`, 10_000))) return [...bad, '答題：面板沒有能按的〔再討論〕'];
+    // 面板先畫上一次拿到的內容、新的回來才換：等到第二題才按，不然按到第一題。
+    if (!(await page.waitForFunction((q) => document.querySelector('#panel')?.textContent.includes(q), '已完成的項目要不要一起匯出？', { timeout: 10_000 }).then(() => true, () => false))) return [...bad, '答題：面板 10 秒內沒換成第二題'];
     await page.click(rediscuss);
     // 〔再討論〕成功後跳到對話頁；這件還沒有對話（面板沒有對話頁籤，對話是之後那條線接的）時留在原頁。
     if ((await page.$('#panel [data-tab="chat"]')) && !(await appear(page, '#panel [data-tab="chat"][aria-selected="true"]', 5000))) bad.push('答題：按〔再討論〕後沒跳到對話頁');
@@ -4088,6 +4103,8 @@ async function walkAsk(browser, f, look) {
     await look('ask-4-done', page);
     if (navs) bad.push(`答題：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
     bad.push(...consoleErrors.map((e) => `答題：主控台錯誤：${e}`));
+  } catch (e) {
+    bad.push(`答題：走到一半丟錯：${e.message.split('\n')[0]}`);
   } finally {
     await page.close();
   }
@@ -4149,6 +4166,8 @@ async function walkChat(browser, f, look) {
     if (!heard()) bad.push(`對話：20 秒內 AI 沒讀到那句：${JSON.stringify(chat())}`);
     await page.click('#panel button.close');
     if (!(await openChat())) return [...bad, '對話：重開面板沒有〔對話〕分頁'];
+    // 重開時先畫上一次的舊內容：最多等 5 秒讓新的回來。
+    await page.waitForFunction(() => !document.querySelector('#panel')?.textContent.includes('已送到，它做完手上這步會看到'), null, { timeout: 5000 }).catch(() => {});
     const again = await body();
     if (!again.includes(LINE)) bad.push('對話：重開面板後你那句不見了');
     if (again.includes('已送到，它做完手上這步會看到')) bad.push('對話：AI 讀到了，重開面板那句下面還寫「已送到…」');
@@ -4156,6 +4175,8 @@ async function walkChat(browser, f, look) {
     await page.click('#panel button.close');
     if (navs) bad.push(`對話：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
     bad.push(...consoleErrors.map((e) => `對話：主控台錯誤：${e}`));
+  } catch (e) {
+    bad.push(`對話：走到一半丟錯：${e.message.split('\n')[0]}`);
   } finally {
     await page.close();
   }
@@ -4323,6 +4344,7 @@ async function walkStageFour(browser, exe, out) {
     const shots = async (name) => {
       for (const width of WIDTHS) {
         await page.setViewportSize({ width, height: HEIGHT });
+        await page.mouse.move(0, 0);
         await page.waitForTimeout(300);
         const m = await measure(page);
         await page.screenshot({ path: join(out, `stage4-${name}-${width}.png`), fullPage: false });
@@ -4585,6 +4607,9 @@ async function selfTest(chromium) {
 }
 
 async function main() {
+  // 打真程式的兩種跑法把暫存資料（資料檔、練習 repo）放記憶體：硬碟很忙時控制程式寫一筆要好幾秒，超過按鈕的
+  // 10 秒倒數，〔併進〕〔複製路徑〕那幾步就誤報。這支查的是畫面，不是硬碟快慢。沒有 /dev/shm 的機器照舊。
+  if ((arg('--foreman') || arg('--stage-four')) && existsSync('/dev/shm')) process.env.TMPDIR = '/dev/shm';
   const { chromium } = await loadPlaywright();
   let ok;
   if (process.argv.includes('--self-test')) ok = await selfTest(chromium);
