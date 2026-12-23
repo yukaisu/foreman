@@ -174,7 +174,7 @@ pub const CHANGES: &[(&str, &str)] = &[
         " new start approve reject retry give drop switch switch-back criteria ",
     ),
     ("upgrade", " pick undo "),
-    ("project", " set "),
+    ("project", " set check "),
     ("account", " release "),
     ("run", "*"),
     ("service", " install add-gitleaks add-backups remove "),

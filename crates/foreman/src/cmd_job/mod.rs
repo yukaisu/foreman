@@ -43,6 +43,17 @@ impl Ctx {
         }
     }
 
+    /// 同 `cmd`，換成 `foreman project …`。
+    pub fn project_cmd(&self, rest: &str) -> String {
+        match &self.db_flag {
+            Some(p) => format!(
+                "foreman project {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
+            None => format!("foreman project {rest}"),
+        }
+    }
+
     /// 同 `cmd`，換成 `foreman upgrade …`。
     pub fn upgrade_cmd(&self, rest: &str) -> String {
         match &self.db_flag {
@@ -208,7 +219,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::LeftoverSettled(_)
-        | StoreError::BadLeftover { .. } => 1,
+        | StoreError::BadLeftover { .. }
+        | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
         | StoreError::Db(_)
@@ -248,6 +260,11 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             ctx.cmd("list")
         ),
         StoreError::NotCurrent { .. } => format!("出錯：{e}；控制程式開著的話，先用新版重啟它"),
+        // 給了 `--db` 的，要下的兩行也要帶：不帶會查到另一份資料檔。
+        StoreError::ProjectNotReady { project, why } => format!(
+            "沒有照做：{why}。{}",
+            crate::store::probe::next_steps(project, |rest| ctx.project_cmd(rest))
+        ),
         // 認出不是該收的人下的（`who`）：那句話本身就講清楚了，照原樣印，不套「控制程式不收」
         // （指令那頭自己擋的時候根本沒連控制程式）。
         StoreError::Inbox(why) if why.starts_with(crate::who::REFUSED) => why.clone(),

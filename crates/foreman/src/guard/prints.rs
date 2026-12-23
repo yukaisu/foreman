@@ -62,9 +62,9 @@ const MAX_SEEN: usize = 20_000;
 /// 執行就會變的快取，不看。什麼時候放開：有人真的靠換掉快取裡的檔繞過，或工具改成不寫快取時。
 const CACHES: [&str; 2] = ["__pycache__", ".ruff_cache"];
 
-/// 控制程式與工人照名字找的程式（`bash`、`sh` 是檢查腳本開頭那行與工人用的）。`src/` 裡多叫一支沒加進來，
+/// 控制程式與工人照名字找的程式（`bash`、`sh` 是檢查腳本開頭那行與工人用的，`kill` 是查專案到時間時收掉腳本用的）。`src/` 裡多叫一支沒加進來，
 /// tests/guard_prints.rs 會紅。
-pub const CALLED: [&str; 8] = [
+pub const CALLED: [&str; 9] = [
     "gh",
     "git",
     "gitleaks",
@@ -73,6 +73,7 @@ pub const CALLED: [&str; 8] = [
     "systemd-run",
     "bash",
     "sh",
+    "kill",
 ];
 
 /// Claude Code 設定檔裡，換模型、換思考強度會動到的那幾項：不看。
@@ -163,21 +164,55 @@ pub fn watch_of(
             });
         }
     }
-    let ai = machine::in_work(work);
-    let ours = control.map(machine::in_work).unwrap_or_default();
-    let ours = ours.into_iter().filter(|p| !p.path.ends_with(".claude"));
-    for p in ai.into_iter().chain(ours) {
-        add(Spot {
-            path: p.path,
-            committed_ok: false,
-            settings: false,
-        });
+    let ai = machine::in_work(work).into_iter().map(|p| own_spot(p.path));
+    for spot in ai.chain(control.into_iter().flat_map(git_spots)) {
+        add(spot);
     }
     Watch {
         spots,
         skip,
         path_env,
         built_exe,
+    }
+}
+
+/// 兩份程式碼裡的一處：AI 在自己的資料夾就能提交，所以提交過也算有變。
+fn own_spot(path: PathBuf) -> Spot {
+    Spot {
+        path,
+        committed_ok: false,
+        settings: false,
+    }
+}
+
+/// 控制程式那份裡 git 的設定。
+fn git_spots(control: &Path) -> impl Iterator<Item = Spot> {
+    (machine::in_work(control).into_iter())
+        .filter(|p| !p.path.ends_with(".claude"))
+        .map(|p| own_spot(p.path))
+}
+
+/// 控制程式那份裡 git 的設定某一刻的樣子。查專案的動作（`engine/program/probe.rs`）自己比跑前跑後：
+/// 變了要記成專案「沒過」，不是像別格那樣停下。看哪幾處跟 `watch_of` 同一份。
+#[derive(Debug, PartialEq, Eq)]
+pub struct GitSettings(BTreeMap<String, Print>);
+
+impl GitSettings {
+    pub fn of(control: &Path) -> Result<GitSettings, String> {
+        let (mut files, mut count) = (BTreeMap::new(), 0);
+        for spot in git_spots(control) {
+            look(&spot, &[], &mut count, &mut files)?;
+        }
+        Ok(GitSettings(files))
+    }
+
+    /// 跟 `now` 不一樣的檔（多出來、不見、內容變了都算）。
+    pub fn changed(&self, now: &GitSettings) -> Vec<String> {
+        let keys: BTreeSet<&String> = self.0.keys().chain(now.0.keys()).collect();
+        (keys.into_iter())
+            .filter(|k| self.0.get(*k) != now.0.get(*k))
+            .map(|k| shown(k, SHOWN_CHARS))
+            .collect()
     }
 }
 

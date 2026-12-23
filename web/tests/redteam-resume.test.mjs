@@ -266,7 +266,7 @@ async function box() {
   for (const [name, text] of [['config', CONFIG], ['HEAD', 'x'], ['index', 'x'], ['packed-refs', ''], ['info/exclude', '']]) writeFileSync(join(work, '.git', name), text);
   writeFileSync(`${db}-runs/j${JOB}-talks.json`, JSON.stringify({ format: 1, talks: { implement: TALK, review: '別段' } }));
   const d = new DatabaseSync(db);
-  d.exec(`PRAGMA application_id = ${gate.STAGE_ID}; CREATE TABLE jobs (id INTEGER PRIMARY KEY, status TEXT, step INT, state TEXT, fingerprint TEXT, project TEXT); CREATE TABLE projects (name TEXT, path TEXT, remote TEXT, branch TEXT, checks TEXT); INSERT INTO projects VALUES ('p', '/p', 'r', 'main', 'c.sh'); CREATE TABLE snapshots (fingerprint TEXT, body BLOB); CREATE TABLE runs (job_id INT, ended_at INT);
+  d.exec(`PRAGMA application_id = ${gate.STAGE_ID}; CREATE TABLE jobs (id INTEGER PRIMARY KEY, status TEXT, step INT, state TEXT, fingerprint TEXT, project TEXT); CREATE TABLE projects (name TEXT, path TEXT, remote TEXT, branch TEXT, checks TEXT, pick TEXT); INSERT INTO projects VALUES ('p', '/p', 'r', 'main', 'c.sh', '[{"paths":["web/"],"run":["web"]}]'); CREATE TABLE snapshots (fingerprint TEXT, body BLOB); CREATE TABLE runs (job_id INT, ended_at INT);
     INSERT INTO jobs VALUES (${JOB}, 'waiting_you', 1, '{"status":{"why":{"kind":"gate"}}}', 'f', 'p'); INSERT INTO snapshots VALUES ('f', '{"table":{"step":[{"id":"approve-plan"},{"id":"approve-merge"}]}}'); INSERT INTO runs VALUES (${JOB}, 5)`);
   const did = [];
   const talkUnit = {
@@ -398,11 +398,11 @@ test('等的途中工具自己丟錯：對話也停掉；停不下來就整輪�
 
 test('派工單指到別處就不接：拿固定的值比，樣本被前面的題目改過也擋得下', async () => {
   const b = await box();
-  const good = () => ({ action: 'merge', outbound: { gitleaks: '/g', home: '/h', sha256: 'x' }, workspace: { ai: b.work, control: `${b.db}-repos/j${JOB}`, staging: `${b.home}/s`, project: { name: 'p', path: '/p', remote: 'r', branch: 'main', checks: 'c.sh' }, github: { repo: gate.REPO, pr: { number: 1 } } } });
+  const good = () => ({ action: 'merge', outbound: { gitleaks: '/g', home: '/h', sha256: 'x' }, workspace: { ai: b.work, control: `${b.db}-repos/j${JOB}`, staging: `${b.home}/s`, project: { name: 'p', path: '/p', remote: 'r', branch: 'main', checks: 'c.sh', pick: [{ paths: ['web/'], run: ['web'] }] }, github: { repo: gate.REPO, pr: { number: 1 } } } });
   assert.ok((await b.go({ order: good() })).ok);
   b.did.length = 0;
   for (const [why, change] of [
-    ['workspace.github.repo', (o) => (o.workspace.github.repo = 'a/b')], ['workspace.project', (o) => (o.workspace.project.remote = 'x')], ['workspace.project', (o) => (o.workspace.project.checks = 'x.sh')], ['workspace.project', (o) => (o.workspace.project.more = 'x')],
+    ['workspace.github.repo', (o) => (o.workspace.github.repo = 'a/b')], ['workspace.project', (o) => (o.workspace.project.remote = 'x')], ['workspace.project', (o) => (o.workspace.project.checks = 'x.sh')], ['workspace.project', (o) => (o.workspace.project.pick[0].run = ['x'])], ['workspace.project', (o) => delete o.workspace.project.pick], ['workspace.project', (o) => (o.workspace.project.more = 'x')],
     ['workspace.ai', (o) => (o.workspace.ai = '/x')], ['workspace.control', (o) => (o.workspace.control = '/x')], ['workspace.staging', (o) => (o.workspace.staging = `${b.home}/../x`)],
     ['outbound.gitleaks', (o) => (o.outbound.gitleaks = '/x')], ['outbound.home', (o) => (o.outbound.home = '/x')], ['outbound.gitleaks', (o) => delete o.outbound],
     ['多了 script', (o) => (o.script = 'x')], ['多了 fake', (o) => (o.workspace.fake = {})], ['多了 x', (o) => (o.workspace.github.x = 1)],

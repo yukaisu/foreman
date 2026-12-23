@@ -869,7 +869,6 @@ fn drop_dir(dir: &Path, to: &Path) -> Result<(), String> {
 
 /// 整個刪掉。刪不掉時（唯讀的資料夾，例如 Go 的套件快取）把底下的資料夾都補上寫入權限再刪一次，還不行回錯、寫路徑。
 pub fn remove_tree(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -881,6 +880,13 @@ pub fn remove_tree(path: &Path) -> Result<(), String> {
     if std::fs::remove_dir_all(path).is_ok() {
         return Ok(());
     }
+    dirs_writable(path);
+    std::fs::remove_dir_all(path).map_err(|e| format!("{} 刪不掉：{e}", path.display()))
+}
+
+/// 把 `path` 與底下的資料夾都補上寫入權限（不跟著連結走）；補不了的略過，由接著刪的那一方回錯。
+pub fn dirs_writable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
     let mut todo = vec![path.to_path_buf()];
     while let Some(dir) = todo.pop() {
         if let Ok(m) = std::fs::symlink_metadata(&dir)
@@ -896,7 +902,6 @@ pub fn remove_tree(path: &Path) -> Result<(), String> {
             }
         }
     }
-    std::fs::remove_dir_all(path).map_err(|e| format!("{} 刪不掉：{e}", path.display()))
 }
 
 /// 刪掉 `prefix` 開頭的同層資料夾（先前被砍留下的半份）。

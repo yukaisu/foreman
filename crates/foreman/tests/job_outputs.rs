@@ -216,6 +216,7 @@ impl Rig {
         let writer = Writer::open(&db, cmd_job::clock()).unwrap();
         let h = writer.handle();
         h.set_project(site.project(), By::Program).unwrap();
+        store_common::mark_checked(&db, "demo");
         let sys = Scripted {
             inner: Systemd::default(),
             scripts: Rc::default(),

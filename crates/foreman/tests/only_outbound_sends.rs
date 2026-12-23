@@ -19,7 +19,8 @@ const SPAWNS: &[(&str, usize)] = &[
     // 送訊號、第 9 項代替你的那支 Claude Code、第 4 項試著另開的 `4-sleeper.sh`（內容固定，只開一支 sleep），都不碰 GitHub。
     ("crates/foreman/src/cmd_claude_check.rs", 3),
     ("crates/foreman/src/cmd_service.rs", 1),
-    ("crates/foreman/src/engine/program/run_checks.rs", 1),
+    // 跑專案的檢查腳本、查專案時到點用 `kill` 收掉腳本那一組（參數只有訊號與程式編號），`kill` 不碰 GitHub。
+    ("crates/foreman/src/engine/program/run_checks.rs", 2),
     ("crates/foreman/src/github/gh.rs", 1),
     ("crates/foreman/src/outbound/gitleaks.rs", 1),
     ("crates/foreman/src/worker/fake_ai.rs", 3),

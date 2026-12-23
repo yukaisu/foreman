@@ -3,8 +3,8 @@
 //! - 結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔，由 `schema` 照順序跑。
 //! - 寫只走 `writer`：要寫的程式先在資料檔旁邊的鎖檔掛上記號，同一時間只有一支掛得上；
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
-//!   寫入的 SQL 只在它和 `apply.rs`（一件事發生時的寫入，用 `writer` 開好的連線）兩個檔
-//!   （`tests/store_single_writer.rs` 守）。
+//!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
+//!   `probe.rs`（查專案查到的）五個檔，後四個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 
 mod apply;
@@ -12,6 +12,7 @@ pub(crate) mod aside;
 pub mod chat;
 pub mod denials;
 pub mod private;
+pub mod probe;
 pub mod read;
 pub mod risk;
 pub mod said;
@@ -413,6 +414,17 @@ pub struct Project {
     pub branch: String,
     /// 檢查腳本，相對於 repo；空的用步驟表那份。
     pub checks: Option<String>,
+    /// 改了哪裡先跑哪幾種檢查；`None` 是沒登記，全跑。
+    #[serde(default)]
+    pub pick: Option<Vec<ProjectPick>>,
+}
+
+/// 改到 `paths` 任何一個，就先跑 `run` 那幾種檢查（路徑與名字的寫法跟步驟表的 `pick` 同一套，`foreman_core::table`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPick {
+    pub paths: Vec<String>,
+    pub run: Vec<String>,
 }
 
 /// 發布的結果。`version` 是這份內容的號碼（每個表名自己從 1 起編）。
@@ -1001,6 +1013,8 @@ pub struct Act {
     /// GitHub 那幾格看到的 PR：同一筆寫進 `prs`（沒有那列就新增，有就只改號碼、網址、這一版、狀態），事件被拒就不寫。
     /// 不動你按〔合併〕時看到的那一版（`approved_head`）；`carried_head` 只在 `carried` 是真時寫（寫成 `head`）。只有程式送的才有。
     pub pr: Option<PrSaid>,
+    /// 查專案那格查到的：同一筆記在專案上（`probe.rs` 的 `write`），事件被拒就不記。只有程式送的才有。
+    pub probed: Option<probe::ProbeSaid>,
     /// 人按的時候看到的是哪一份（計畫、示意圖、PR 那一版）：`apply.rs` 的 `apply_in` 在同一筆交易比，
     /// 對不上回 `Stale`。程式送的一律 `None`。
     pub check: Option<Check>,
@@ -1022,6 +1036,7 @@ impl Act {
             actor,
             said: None,
             pr: None,
+            probed: None,
             check: None,
             you_said: None,
             chat: None,
@@ -1619,6 +1634,11 @@ pub enum StoreError {
         because: String,
         child: Option<usize>,
     },
+    /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
+    ProjectNotReady {
+        project: String,
+        why: String,
+    },
     /// 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（指令都帶不了）：請到網頁按。這次確定沒寫。
     MergeOnWeb {
         job: JobId,
@@ -1764,6 +1784,10 @@ impl fmt::Display for StoreError {
                     f,
                     "第 {item} 件剩下的事不能這樣處理：{detail}；資料檔沒有改"
                 )
+            }
+            StoreError::ProjectNotReady { project, why } => {
+                let cmd = |rest: &str| format!("foreman project {rest}");
+                write!(f, "{why}。{}", probe::next_steps(project, cmd))
             }
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,

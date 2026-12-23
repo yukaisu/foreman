@@ -55,10 +55,14 @@ pub const USAGE: &str = "用法：
   foreman upgrade undo <改版工作編號> <工作編號> --seen <那件的版本號> --why <原因>
                                       把這次改版換過的那件換回舊版、回到換之前停的那格；AI 在跑就先叫停
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
-  foreman project set <專案> --path <repo> [--branch <主分支>] [--remote <網址> | --local] [--checks <腳本>]
+  foreman project set <專案> --path <repo> [--branch <主分支>] [--remote <網址> | --local]
+                  [--checks <腳本> | --no-checks] [--pick <路徑,路徑>=<種類,種類>… | --no-pick]
                                       告訴控制程式這個專案的 repo 在哪（每個專案一次；同名的換掉）。沒給的從 repo 讀：
                                       主分支看 origin/HEAD，遠端看 origin；--local 表示不用遠端。工人起的 AI 下這個指令不收
-  foreman project list                每個登記的專案一行：repo、主分支、遠端、檢查腳本
+                                      --pick web/=web：改到這些路徑時先跑檢查腳本的這幾種，過了再全跑；沒登記就全跑
+                                      --checks、--pick 沒給就沿用上次的。登記好會自己開一件工作查它跑不跑得起來
+  foreman project check <專案>        在全新的資料夾裡查一次套件裝不裝得起來、測試過不過；查過才開得了會改程式的工作
+  foreman project list [專案]         每個登記的專案一行；帶名字印那一個查到的每一項：缺什麼、怎麼補、跳過哪些測試
   foreman account                     每個訂閱帳號一行：5 小時與 7 天各用了幾成、幾點重算、停到幾點
   foreman account release <帳號>      放開撞額度停著的帳號（沒說幾點重算、或額度狀態沒見過的要人放開）；
                                       工人起的 AI 下這個指令不收

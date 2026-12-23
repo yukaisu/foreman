@@ -176,6 +176,7 @@ impl Services for InPlace {
                 outcome: done.outcome,
                 report: done.report,
                 checks: done.checks,
+                probe: None,
                 changed: None,
                 compared: false,
             };
@@ -318,6 +319,7 @@ impl Rig {
         let writer = Writer::open(&db, cmd_job::clock()).unwrap();
         let h = writer.handle();
         h.set_project(site.project(), By::Program).unwrap();
+        store_common::mark_checked(&db, "demo");
         let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), InPlace, config).unwrap();
         let engine = Engine::new(
             h.clone(),

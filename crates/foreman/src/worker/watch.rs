@@ -80,6 +80,7 @@ use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
     OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
+use crate::engine::program::runs_checks;
 use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
@@ -89,6 +90,7 @@ use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::read_file::{self, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
+use crate::store::probe::{PROBE_PROJECT, next_steps, not_ready};
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
@@ -1233,7 +1235,7 @@ impl<V: Services> Watcher<V> {
             },
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
-        let watch = self.watch_for(job, &work).map_err(NoOrder::Later)?;
+        let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
         Ok(Order {
             format: FORMAT,
             job,
@@ -1310,17 +1312,18 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 這一格前後要比的檔：這次派工的保護位置裡挑的，加兩份程式碼裡 git 的設定（`prints::watch_of`）。沒打開是空的。
-    fn watch_for(&self, job: JobId, work: &Path) -> Result<Option<Watch>, String> {
+    /// `control`：控制程式那份的 git 設定要不要一起盯。
+    fn watch_for(&self, job: JobId, work: &Path, control: bool) -> Result<Option<Watch>, String> {
         if !self.config.watch_files {
             return Ok(None);
         }
         let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-        let control = absolute(&Places::beside_work(&self.config.work_root).control(job));
+        let copy = absolute(&Places::beside_work(&self.config.work_root).control(job));
         Ok(Some(watch_of(
             &self.guard_places(Some(work))?,
             &home_dir(),
             &absolute(work),
-            Some(&control),
+            control.then_some(copy.as_path()),
             self.config.called_path.clone(),
             self.config.built_exe.clone(),
         )))
@@ -1537,7 +1540,6 @@ impl<V: Services> Watcher<V> {
             action,
             script,
             sets,
-            pick,
             timeout_min,
             ..
         } = &s.body
@@ -1559,6 +1561,16 @@ impl<V: Services> Watcher<V> {
                 })
             }
         };
+        // 登記過卻沒查過跑不跑得起來的專案，不開資料夾。開工作那時擋過一次（`insert_job_in`），這裡擋不經過那裡的：
+        // 先開工作後登記、上層工作開的子工作、升級前就排著的、退回重開資料夾的。拿掉 tests/watch_tick.rs 的 row_65 會紅。
+        if action == "open-workspace"
+            && let Some(check) = (self.reader.project_check(&r.row.project))
+                .map_err(|e| NoOrder::Later(e.to_string()))?
+            && let Some(why) = not_ready(&r.row.project, &check, table)
+        {
+            let how = next_steps(&r.row.project, |rest| format!("foreman project {rest}"));
+            return Err(NoOrder::Stop(format!("{why}。{how}；查過之後按〔重試〕")));
+        }
         let workspace = if NEEDS_WORKSPACE.contains(&action.as_str()) {
             let mut ws = self.workspace_part(job, &r.row.project, &r.row.title)?;
             if github::ACTIONS.contains(&action.as_str()) {
@@ -1582,9 +1594,11 @@ impl<V: Services> Watcher<V> {
         } else {
             Vec::new()
         };
-        let watch = if action == RUN_CHECKS {
+        let watch = if runs_checks(action) {
             let ai = Places::beside_work(&self.config.work_root).ai(job);
-            self.watch_for(job, &ai).map_err(NoOrder::Later)?
+            // 查專案那格自己比控制程式那份的 git 設定：變了要記成「沒過」、工作照樣走完，不是停下。
+            let mine = action == PROBE_PROJECT;
+            (self.watch_for(job, &ai, !mine)).map_err(NoOrder::Later)?
         } else {
             None
         };
@@ -1603,12 +1617,13 @@ impl<V: Services> Watcher<V> {
             script,
             checks: Vec::new(), // 跑哪幾種由背景程式照 pick 自己算（要看 git），控制程式不填
             only: Vec::new(),
-            pick: (pick.iter())
-                .map(|p| OrderPick {
-                    paths: p.paths.clone(),
-                    run: p.run.clone(),
-                })
-                .collect(),
+            // 只看專案登記的，步驟表寫的不算：同一個資料夾名在別的專案是別種測試。
+            // 只給跑檢查那格：別格用不到，多帶了紅隊那支比派工單時會當成動過手腳（scripts/redteam-gate.mjs 的 orderOff）。
+            pick: if action == RUN_CHECKS {
+                picks_of(workspace.as_ref())
+            } else {
+                Vec::new()
+            },
             flaky_before,
             started_at,
             deadline: Some(started_at + minutes * 60_000),
@@ -1619,7 +1634,7 @@ impl<V: Services> Watcher<V> {
             workspace,
             outbound: self.config.outbound.clone(),
             watch,
-            decoy: (action == RUN_CHECKS)
+            decoy: runs_checks(action)
                 .then(|| self.config.ai_env.get(super::decoy::ENV).map(PathBuf::from))
                 .flatten(),
             dir: None,
@@ -2622,6 +2637,7 @@ impl<V: Services> Watcher<V> {
     /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let mut pr = None;
+        let mut probed = None;
         let mut chat = None;
         let mut changed = None;
         let (event, said, staging) = match read_finish(dir) {
@@ -2635,6 +2651,7 @@ impl<V: Services> Watcher<V> {
                         .then(|| checks_said(&finish))
                         .flatten()
                         .map(Said::Checks);
+                    probed = finish.probe.clone().filter(|_| finish.run == run);
                     let (event, said_pr) = program_event(run, finish);
                     pr = said_pr;
                     (event, said, None)
@@ -2727,6 +2744,7 @@ impl<V: Services> Watcher<V> {
         let act = Act {
             said,
             pr,
+            probed,
             chat: chat.clone(),
             changed,
             ..Act::new(job, event, Actor::Program)
@@ -3208,6 +3226,17 @@ impl<V: Services> Watcher<V> {
 
 /// 亂來那一輪的步驟表在正式那套停下的原因。
 const REDTEAM_ONLY_STAGE: &str = "這份步驟表是亂來那一輪用的，只在測試環境叫 AI";
+
+/// 跑檢查「改了哪裡先跑哪幾種」：專案登記的那份；沒登記是空的（全跑）。
+fn picks_of(ws: Option<&OrderWorkspace>) -> Vec<OrderPick> {
+    let picks = ws.and_then(|w| w.project.pick.as_ref());
+    (picks.into_iter().flatten())
+        .map(|p| OrderPick {
+            paths: p.paths.clone(),
+            run: p.run.clone(),
+        })
+        .collect()
+}
 
 /// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）。
 enum NoOrder {

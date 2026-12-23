@@ -723,6 +723,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `MergeOnWeb` | 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（`foreman job approve`） | 畫面收不到：網頁的〔合併〕（B24）一定帶 |
 | `LeftoversOpen` | 還有剩下的事沒處理，就要放棄、併進別件或核准收尾 | 做不了：`refused`＋`failed`，`raw` 寫還有幾件 |
 | `NoSuchLeftover`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |
+| `ProjectNotReady` | 專案登記過、還沒查過跑不跑得起來（或查過沒過），開工作不收（`foreman job new`） | 畫面收不到：網頁沒有開工作的按鈕 |
 | `Missing` | 資料檔不在：只改既有工作的指令（`job switch`、`upgrade pick` 這類）`--db` 路徑打錯時不建出空檔 | 畫面收不到：網頁是控制程式送的，資料檔一定已經在 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |
 | `Refused` | foreman 照步驟表算，這個動作現在不收 | 依裡面的拒絕原因，照「做不了」那節的表回 |
