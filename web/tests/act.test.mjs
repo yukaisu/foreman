@@ -81,6 +81,16 @@ test('要按兩下的：每 30 毫秒按一次、連按 5 秒，一次都不送'
   assert.equal(sent.length, 0);
 });
 
+test('B25 勾上要按兩下，取消勾一下就送', async () => {
+  const box = (variant, on) => ({ code: 'B25', variant, job: view.snapshot.jobs[0], input: { on } });
+  assert.equal(await press(box('勾上', true)), 'armed');
+  assert.equal(sent.length, 0);
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(box('勾上', true)), 'ok');
+  assert.equal(await press(box('取消勾', false)), 'ok');
+  assert.deepEqual(sent.map((b) => b.input), [{ on: true }, { on: false }]);
+});
+
 test('要按兩下的：過了 3 秒變回原字（重畫一次），再按又是第一下', async () => {
   await press(approve());
   const before = redraws;

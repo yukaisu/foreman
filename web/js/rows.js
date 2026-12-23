@@ -107,11 +107,12 @@ export function whyLine(rs) {
 }
 
 // 授權的勾選框：勾不勾照後端給的；按了先彈回原樣再送 {on: 相反}，成功後照回來的那件重畫。
+// opts.sure：勾上收不回的那格（B25）給的一句話；勾上要按兩下，第一下之後旁邊出紅色〔確定勾上？〕與這句，取消勾照舊一下。
 export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   const list = opts.list ?? job.buttons ?? {};
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: list[code] });
   if (state === null) return null;
-  const me = meOf(job, code, list, { ...opts, input: { on: checked !== true } });
+  const me = meOf(job, code, list, { ...opts, variant: !opts.sure ? undefined : checked === true ? '取消勾' : '勾上', input: { on: checked !== true } });
   const input = h('input', { type: 'checkbox', 'data-button': code, checked: checked === true, disabled: !state.can || isPending(me) });
   input.addEventListener('change', () => {
     input.checked = checked === true;
@@ -119,7 +120,10 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   });
   const el = h('label', { class: 'chk' }, input, label);
   if (noteWhy(rs, el, state)) input.title = el.title;
-  return el;
+  if (!opts.sure || !state.can || !isArmed(me)) return el;
+  return h('div', { class: 'r' }, el,
+    h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, on: { click: () => press(me), ...noHold } }, confirmLabel(me, '勾上')),
+    h('span', {}, opts.sure));
 }
 
 // 掛到哪個目標：本週目標加「不掛目標」，選中那件掛的；能不能按照 B35，改了送 {goal}（「不掛目標」送 null）。

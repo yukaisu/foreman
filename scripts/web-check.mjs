@@ -1118,7 +1118,7 @@ async function checkTwice(browser, url, doc) {
 }
 
 // 收不回的鈕手滑按不出去：連點兩下、按住 Enter 都收到 0 次，停一下再按才收到 1 次。只數那顆鈕送的，打開面板自動送的 B78 不算。
-//   按的是 normal 停在合併那件的〔合併〕、trouble 失敗那件的〔放棄〕。
+//   按的是 normal 停在合併那件的〔合併〕、trouble 失敗那件的〔放棄〕與在做那件的〔檢查過了就自己合〕（勾上兩下、取消勾一下）。
 async function checkSlip(browser, base) {
   const bad = [];
   const consoleErrors = [];
@@ -1179,7 +1179,26 @@ async function checkSlip(browser, base) {
   await hold(d.page);
   want(d.sent, 0, '〔放棄〕寫原因的格子按住 Enter');
 
-  for (const x of [a, b, d]) {
+  const c = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
+  const box = '#panel input[data-button="B25"]';
+  await c.page.dblclick(box);
+  await gap(c.page);
+  if (want(c.sent, 0, '〔檢查過了就自己合〕連點兩下')) {
+    await c.page.click('#panel button.confirm[data-button="B25"]');
+    if (!(await appear(c.page, `${box}:checked`))) bad.push('〔檢查過了就自己合〕按了〔確定勾上？〕沒變成勾著');
+    want(c.sent, 1, '〔檢查過了就自己合〕停一下按〔確定勾上？〕');
+    await c.page.click(box);
+    await c.page.waitForTimeout(300);
+    want(c.sent, 2, '取消勾〔檢查過了就自己合〕按一下');
+  }
+  // 第一下之後馬上在紅色那顆上按住 Enter：頭一下太快不算，重送的也不算。
+  const e = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
+  await e.page.click(box);
+  await e.page.focus('#panel button.confirm[data-button="B25"]');
+  await hold(e.page);
+  want(e.sent, 0, '〔確定勾上？〕按住 Enter');
+
+  for (const x of [a, b, c, d, e]) {
     consoleErrors.push(...x.consoleErrors);
     await x.page.close();
   }
@@ -3411,7 +3430,7 @@ function report(lines) {
 }
 
 // 在做、有 PR、後面還有合併關卡的那件（trouble 的 458）：點開摘要，面板按鈕區有〔檢查過了就自己合〕、沒勾、按得動；
-// 勾了照假資料的回覆變成勾著。截那個面板（真的控制程式那邊走流程小表沒有真的 PR，這格只在這裡截）。查完關掉面板。
+// 勾上要按兩下：按一下還沒勾、旁邊出紅色〔確定勾上？〕，按那顆才照假資料的回覆變成勾著。截那個面板（真的控制程式那邊走流程小表沒有真的 PR，這格只在這裡截）。查完關掉面板。
 async function checkMergeGrant(page, fx, out) {
   const job = fx.snapshot.jobs.find((j) => j.buttons?.B25 && j.state === 'working');
   if (!job) return ['在做的〔檢查過了就自己合〕：假資料裡沒有在做、帶 B25 的工作'];
@@ -3426,6 +3445,12 @@ async function checkMergeGrant(page, fx, out) {
   if (before.checked || before.disabled || before.label !== '檢查過了就自己合') bad.push(`在做的〔檢查過了就自己合〕：該沒勾、按得動、寫「檢查過了就自己合」，現在勾著 ${before.checked}、停用 ${before.disabled}、寫「${before.label}」`);
   await page.locator('#panel').screenshot({ path: join(out, 'going-pr-merge-grant.png') });
   await page.click(box);
+  const sure = '#panel button.confirm[data-button="B25"]';
+  if (!(await appear(page, sure))) return [...bad, '在做的〔檢查過了就自己合〕：按一下沒出紅色的確認鈕'];
+  if (await page.isChecked(box)) bad.push('在做的〔檢查過了就自己合〕：按一下就勾上了，該按兩下');
+  await page.locator('#panel').screenshot({ path: join(out, 'going-pr-merge-grant-sure.png') });
+  await gap(page);
+  await page.click(sure);
   const on = await page.waitForFunction((s) => document.querySelector(s)?.checked === true, box, { timeout: 5000 }).then(() => true, () => false);
   if (!on) bad.push('在做的〔檢查過了就自己合〕：勾了 5 秒內沒變成勾著');
   else await page.locator('#panel').screenshot({ path: join(out, 'going-pr-merge-grant-on.png') });
