@@ -9,6 +9,7 @@
 //! 刻意不處理：「會不會蓋住家目錄」只看字面，不跟著捷徑走；設定檔裡 `Edit`、`Bash` 這類別的規則不讀。
 
 use super::{Place, PlaceKind, normalize};
+use crate::read_file::{RUN_FILE_MAX, read_linked, text};
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -54,7 +55,7 @@ pub fn default_file(xdg: Option<OsString>, home: Option<OsString>) -> Option<Pat
 /// 讀設定檔，回它寫的與擋讀清單來的每一處（路徑都是絕對的）。檔不在回 `None`；讀不懂回錯，寫哪個檔、哪一條，
 /// 不印設定檔原文。TOML 本身讀不懂一次只說第一個錯；讀得懂之後的（路徑、擋讀的寫法）一次全列。
 pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Place>>, String> {
-    let text = match std::fs::read_to_string(file) {
+    let text = match read_linked(file, RUN_FILE_MAX).and_then(text) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{} 讀不到：{e}", file.display())),
@@ -161,7 +162,7 @@ fn denied_reads(file: &Path, home: &Path) -> Result<Vec<PathBuf>, Vec<String>> {
     if !file.is_absolute() {
         return Err(one(" 不是絕對路徑".to_string()));
     }
-    let bytes = std::fs::read(file).map_err(|e| one(format!(" 讀不到：{e}")))?;
+    let bytes = read_linked(file, RUN_FILE_MAX).map_err(|e| one(format!(" 讀不到：{e}")))?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| one(format!(" 不是 JSON：{e}")))?;
     let rules = value

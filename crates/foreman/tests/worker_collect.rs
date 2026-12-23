@@ -648,3 +648,24 @@ fn unchanged_things_are_not_listed_and_kind_changes_are_modified() {
     );
     assert_eq!(list["scanned"], 8);
 }
+
+/// 檔很多時開始前的樣子會超過巡查讀檔的上限：它是工人自己讀的，照樣取得回來。
+#[test]
+fn a_very_long_list_of_files_is_still_collected() {
+    let c = case("many");
+    for i in 0..100_000 {
+        std::fs::write(c.work.join(format!("{i:0>70}")), "").unwrap();
+    }
+    let (dir, _) = c.order(2, 1, &pass("echo a > a.txt"));
+    run_ok(&dir);
+    let base = std::fs::metadata(c.base_file(1)).unwrap().len();
+    assert!(
+        base > foreman::read_file::RUN_FILE_MAX,
+        "底只有 {base}，試不到"
+    );
+    assert!(
+        matches!(finish(&dir).outcome, Outcome::Passed { .. }),
+        "{:?}",
+        finish(&dir).outcome
+    );
+}

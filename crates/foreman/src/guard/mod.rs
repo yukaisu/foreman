@@ -28,6 +28,7 @@ pub mod rules;
 pub mod shell;
 pub mod touch;
 
+use crate::read_file::{RUN_FILE_MAX, read_regular};
 /// 控制程式網頁的埠（正式、測試環境）：`control.rs` 只比對指令、不碰別的模組，從這裡拿。
 pub use crate::web::{DEFAULT_PORT, STAGE_PORT};
 use serde::{Deserialize, Serialize};
@@ -436,16 +437,9 @@ pub type EachAsk = (Vec<(u64, AskLine)>, Vec<String>);
 /// 同 `read_asks`，但讀不懂的行另外回、不擋其他行；整個檔讀不到才回錯。
 pub fn read_asks_each(dir: &Path) -> Result<EachAsk, String> {
     let file = dir.join(ASKS_FILE);
-    // AI 改得到這個檔：換成管道檔（沒人寫就一直等）的話，直接讀會把整個巡查卡住。看完到讀之間才換掉的擋不住。
-    let read = std::fs::metadata(&file).and_then(|m| {
-        if m.is_file() {
-            std::fs::read(&file)
-        } else {
-            Err(std::io::Error::other("不是一般的檔"))
-        }
-    });
-    let bytes = match read {
-        Ok(bytes) => bytes,
+    // AI 改得到這個檔：換成管道檔（沒人寫就一直等）的話，直接讀會把整個巡查卡住。
+    let bytes = match read_regular(&file, RUN_FILE_MAX) {
+        Ok((bytes, _)) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EachAsk::default()),
         Err(e) => return Err(format!("讀不到 {ASKS_FILE}：{e}")),
     };

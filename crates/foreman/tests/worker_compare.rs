@@ -787,6 +787,34 @@ fn an_ignored_file_on_the_list_is_sent_back_when_collecting_with_git() {
     assert!(prompt(&dir, 2).contains(text), "{}", prompt(&dir, 2));
 }
 
+/// AI 做事時把控制程式那份 `.git` 的設定換成管道：工人到時限就停下說原因，不會一直「正在做」。
+#[test]
+fn a_pipe_in_the_control_git_config_ends_the_step_with_a_reason() {
+    let s = workspace_common::site("compare-git-pipe");
+    s.opened(1);
+    let c = case("git-pipe");
+    let config = s.control(1).join(".git/config");
+    let (dir, mut o) = c.order(
+        2,
+        &act(
+            &format!("rm '{0}'; mkfifo '{0}'", config.display()),
+            &passed_with("[]"),
+        ),
+        &act("true", &passed_with("[]")),
+    );
+    o.ai.cwd = Some(s.ai(1));
+    o.collect = CollectKind::Git;
+    o.control = Some(s.control(1));
+    write_order(&dir, &o).unwrap();
+    let began = std::time::Instant::now();
+    run_worker(&dir);
+    assert!(began.elapsed() < std::time::Duration::from_secs(40));
+    match finish(&dir).outcome {
+        Outcome::Broken { reason } => assert!(reason.contains(".git"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// 補正那一輪照送照收：第一輪送了、AI 沒讀到就交了（那筆不算）又自己結束，那句當成沒送過、在補正那一輪重送；
 /// 補正那一輪讀到、回報讀到，`heard.json` 記下。
 #[test]

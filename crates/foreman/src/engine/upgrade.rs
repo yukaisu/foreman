@@ -19,6 +19,7 @@
 
 use super::outside::Outside;
 use super::{Engine, Hand, Outcome, Store, outcome_of};
+use crate::read_file::{RUN_FILE_MAX, read_regular};
 use crate::store::{
     AGAIN_WAIT, CheckResult, ItemRow, ItemVerdict, JobId, Millis, NewItem, Read, Readable, Skipped,
     StoreError, UpgradeRow, UpgradeWrite,
@@ -478,7 +479,8 @@ fn take_answer(dir: &Path, entry: u32) -> Result<Option<String>, Stuck> {
         std::fs::create_dir_all(dir.join("used")).map_err(|err| io("的資料夾建不了", err))?;
         std::fs::rename(&fresh, &used).map_err(|err| io("搬不開", err))?;
     }
-    let bytes = std::fs::read(&used).map_err(|err| io("讀不了", err))?;
+    // 這格由巡查自己做：AI 交的是管道或無底的檔時馬上回錯，不會卡住。
+    let (bytes, _) = read_regular(&used, RUN_FILE_MAX).map_err(|err| io("讀不了", err))?;
     // 不是 UTF-8 交給檢查那邊說讀不懂。
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
