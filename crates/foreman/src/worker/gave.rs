@@ -65,7 +65,9 @@ pub fn check(
         return out;
     }
     if order.gives.iter().any(|k| k == LEFTOVERS) {
-        let mut judged = crit.check.iter().flatten();
+        // 沒叫它逐條判的（小修、條件還沒鎖）多交了判定不管，跟 `run.rs` 的 `quote_gaps` 同一個條件。
+        let asked = order.checks_criteria && order.criteria.is_some();
+        let mut judged = crit.check.iter().flatten().filter(|_| asked);
         match &form.leftovers {
             None => out.short.push(
                 "剩下的事（放進 leftovers：每件五樣都要寫、劃掉的要寫 drop_as、時候沒到的要寫 wait_job 或 look_on；沒有就交空陣列）"

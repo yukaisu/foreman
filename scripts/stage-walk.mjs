@@ -450,7 +450,7 @@ try {
     return r ? `停在 ${steps[r.step] ?? r.step} 那格：${r.result ?? '還沒結束'}${r.reason ? `，${String(r.reason).slice(0, 300)}` : ''}` : '沒有執行紀錄';
   }
 
-  // 合併後：PR 是 MERGED、工作走完；--criteria screens 另看交接那格是不是過。
+  // 合併後：PR 是 MERGED、工作走完；--criteria screens 另看交接那格逐條判的是不是全達到。
   // `before`：按〔合併〕之前的版本號。
   async function finishCheck(pr, handoff, before) {
     // 合併之後還有寫交接（AI）與收尾兩格：看資料檔的狀態變成 done。

@@ -12,8 +12,8 @@ mod store_common;
 use foreman::store::read::{Reader, ai_now};
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
-    Actor, AiNow, By, Changed, JobId, Ledger, LedgerAct, MarkAct, Millis, Move, NewJob, Opening,
-    ProcId, RunRow, Shelf, StoreError,
+    Act, Actor, AiNow, By, Changed, JobId, Ledger, LedgerAct, MarkAct, Millis, Move, NewJob,
+    Opening, ProcId, RunRow, Shelf, StoreError,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Refusal, Status, Why};
@@ -1397,6 +1397,78 @@ fn t15_criteria_and_judged_go_into_returned_and_not_met_closes_as_failed() {
             r#"{"facts":{},"children":null,"judged":{"checks":[{"evidence":"看了","verdict":"met"},{"evidence":"沒做","verdict":"not_met"}],"version":1}}"#
         )
     );
+}
+
+/// 同一格也交剩下的事（合併後的交接）：沒達到、看不出來都記成過，逐條判定照樣留在 `returned`（測試環境那輪靠它看有沒有全達到）。
+#[test]
+fn t15b_a_handover_closes_as_passed_and_keeps_the_verdicts() {
+    use foreman::store::said::{Gave, Said, SaidLeftover};
+    use foreman_core::criteria::{Check, Judged, Verdict};
+    let table = CRIT.replace("format = 3", "format = 7").replace(
+        "on_fail = { back_to = \"plan\", max = 1 }",
+        "gives = [\"leftovers\"]",
+    ) + "\n[[step]]\nid = \"wrap-up\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n";
+    for (name, verdict, word) in [
+        ("runs-hand-not-met", Verdict::NotMet, "not_met"),
+        ("runs-hand-cant-tell", Verdict::CantTell, "cant_tell"),
+    ] {
+        let b = bench(name);
+        let new = NewJob {
+            snapshot: snapshot_of(&table, "做一件事"),
+            opening: Opening::StartNow,
+            given: BTreeMap::new(),
+            ..store_common::new_job("交接")
+        };
+        let job = b.h().open_job(new).unwrap();
+        let pass = |run, report| Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report,
+        };
+        let criteria = Some(vec!["甲".to_string()]);
+        b.send(
+            job,
+            pass(
+                1,
+                Report {
+                    criteria,
+                    judged: None,
+                },
+            ),
+        );
+        b.send(job, Event::Approve { run: 2 });
+        let evidence = "看了".to_string();
+        let judged = Some(Judged {
+            version: 1,
+            checks: vec![Check { verdict, evidence }],
+        });
+        let left: SaidLeftover = serde_json::from_str(
+            r#"{"what":"甲沒達到","why":"會看錯","kind":"you","kind_why":"要選","advice":"照畫面改"}"#,
+        )
+        .unwrap();
+        let gave = Gave {
+            leftovers: Some(vec![left]),
+            ..Gave::default()
+        };
+        let report = Report {
+            criteria: None,
+            judged,
+        };
+        b.h()
+            .apply(Act {
+                said: Some(Said::Gave(gave)),
+                ..Act::new(job, pass(3, report), Actor::Program)
+            })
+            .unwrap();
+        let r = b.run(job, 3);
+        assert_eq!(r.result.as_deref(), Some("passed"));
+        let returned = r.returned.unwrap();
+        assert!(
+            returned.contains(&format!(r#""verdict":"{word}""#)),
+            "{returned}"
+        );
+    }
 }
 
 // ───────────── 16. 跟主分支衝突那次執行記成不過 ─────────────

@@ -10,7 +10,7 @@ mod leftovers_common;
 mod store_common;
 
 use flow_common::{Answer, flow};
-use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
+use foreman::store::said::{Gave, Said, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use foreman::store::{
     Act, Actor, BlockRow, BlockWrite, Brief, By, JobId, SettleAct, SettleHow, StoreError,
     TakeBackAct,
@@ -171,8 +171,11 @@ fn joins_an_old_block_only_when_allowed() {
             one(6, "別的專案"),
         ]
     );
-    // 原本自己一塊的沒有理由，用併進來那件寫的。
+    // 原本自己一塊的沒有理由，用併進來那件寫的；已經有的不被後來的蓋掉。
     assert_eq!(t.one(1).why.as_deref(), Some("都要改同一頁"));
+    t.left(vec![joining("再併一件", 1, "另一個理由")]);
+    assert_eq!(t.one(1).why.as_deref(), Some("都要改同一頁"));
+    t.settle(8, dropped("不做"));
     let list = t.reader().blocks_to_join("foreman").unwrap();
     assert_eq!(
         list[0],
@@ -185,13 +188,41 @@ fn joins_an_old_block_only_when_allowed() {
     );
 }
 
-/// 交接重做：新的一份可以併回前一份那一塊（談到哪還在），換掉的不印。
+/// 理由、塊名沒有一個看得懂的字，等於沒寫。
+#[test]
+fn marks_without_words_do_not_count() {
+    let t = t("blocks-marks");
+    t.left(vec![
+        grouped("甲", "後台", "-"),
+        grouped("乙", "後台", "…"),
+        grouped("丙", "\u{200b}", "同一頁"),
+        joining("丁", 1, "—"),
+    ]);
+    let names: Vec<_> = t.live().into_iter().map(|b| b.1).collect();
+    assert_eq!(names, ["甲", "乙", "丙", "丁"]);
+}
+
+/// 升級來的塊名可能有換行（029 直接拿內容當塊名）：題目裡一塊還是一行。
+#[test]
+fn an_upgraded_name_stays_on_one_line_in_the_prompt() {
+    let t = t("blocks-line");
+    t.left(vec![item("甲", "you")]);
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    conn.execute("UPDATE blocks SET name = '甲' || char(10) || '第二行'", [])
+        .unwrap();
+    let list = t.reader().blocks_to_join("foreman").unwrap();
+    assert_eq!(list, [(1, "甲 第二行。裡面有：甲".to_string())]);
+}
+
+/// 交接重做：新的一份可以併回前一份那一塊（談到哪還在），換掉的不印；只剩一件時拿出來不換塊號。
+/// 重做前就變成工作的那件，新的一份不會再列，留在原本那塊。
 #[test]
 fn handing_over_again_can_keep_the_block() {
     let t = t("blocks-again");
+    let other = t.busy_in("foreman");
     let job = t.busy_in("foreman");
     let gave = Gave {
-        leftovers: Some(vec![item("甲", "you")]),
+        leftovers: Some(vec![item("甲", "you"), item("乙", "you")]),
         ..Gave::default()
     };
     let failed = foreman_core::decide::Event::Failed {
@@ -204,6 +235,7 @@ fn handing_over_again_can_keep_the_block() {
         ..Act::new(job, failed, Actor::Program)
     })
     .unwrap();
+    t.settle(2, SettleHow::Job { id: other });
     let note = words("先問法務");
     t.h.block(BlockWrite::Talk { block: 1, note }).unwrap();
     let Status::WaitingYou { run, .. } = t.status(job) else {
@@ -221,8 +253,11 @@ fn handing_over_again_can_keep_the_block() {
         panic!("{:?}", t.status(job))
     };
     t.gave(job, run, vec![joining("甲改寫過", 1, "同一件")]);
-    assert_eq!(t.names(), [(1, vec!["甲改寫過".to_string()])]);
+    let one = |id, what: &str| (id, vec![what.to_string()]);
+    assert_eq!(t.names(), [one(1, "甲改寫過"), one(2, "乙")]);
     assert_eq!(t.one(1).talk.unwrap().0, "先問法務");
+    let split = BlockWrite::Split { item: 3 };
+    assert_eq!(t.h.block(split).unwrap().block, 1);
 }
 
 /// 拿出來：自成一塊、不收新的；本來就自己一塊的不換塊號。
@@ -377,6 +412,41 @@ fn the_fix_decides_when_a_block_is_over() {
     assert!(t.live().iter().any(|b| b.0 == 2));
     t.settle(2, dropped("不用改了"));
     assert!(t.live().iter().all(|b| b.0 != 2));
+}
+
+/// 開成的小修問了一題、還沒答：狀態還是在跑，一樣算要你。
+#[test]
+fn a_fix_that_asks_needs_you() {
+    let mut t = t("blocks-asks");
+    t.left(vec![item("改提示", "ai")]);
+    let job = t.ticks(2)[0];
+    let option = |key: &str| SaidOption {
+        key: key.to_string(),
+        text: key.to_string(),
+        outcome: "看得到".to_string(),
+        recommended: key == "a",
+    };
+    let question = SaidQuestion {
+        text: "用哪一種".to_string(),
+        context: None,
+        options: vec![option("a"), option("b")],
+        default: "a".to_string(),
+        due_hours: 4,
+        undoable: false,
+    };
+    assert!(!t.one(1).items[0].you);
+    let gave = Gave {
+        lines: vec![("asks".to_string(), serde_json::json!("用哪一種"))],
+        questions: vec![question],
+        ..Gave::default()
+    };
+    let asked = foreman_core::decide::Event::Asked { run: 1, count: 1 };
+    t.h.apply(Act {
+        said: Some(Said::Gave(gave)),
+        ..Act::new(job, asked, Actor::Program)
+    })
+    .unwrap();
+    assert!(t.one(1).items[0].you);
 }
 
 /// 首頁的收尾：哪幾件要使用者、變成哪件工作、最近劃掉的、剛做完的還剩幾件在哪幾塊；三天後做完的收起來，沒談完的還在。

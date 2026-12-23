@@ -1,4 +1,4 @@
-//! 剩下的事那兩支（`leftovers_auto`、`leftovers_later`）共用的起手：真的資料檔加巡查、沒有工人，工作往下走由測試直接送結果。
+//! 剩下的事那三支（`leftovers_auto`、`leftovers_later`、`leftovers_blocks`）共用的起手：真的資料檔加巡查、沒有工人，工作往下走由測試直接送結果。
 //! 寫入與巡查讀同一個假時鐘：固定的時鐘會讓「時間到了」一直被寫入那邊拒絕。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 

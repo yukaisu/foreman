@@ -173,16 +173,18 @@ fn live_sql() -> String {
     format!("(l.state = 'open' OR (l.state = 'job' AND ({busy} OR m.place = 'dropped')))")
 }
 
-/// 變成的那件工作停著等人（按〔開始〕、〔合併〕、出錯了），或放棄了。
+/// 變成的那件工作停著等人（按〔開始〕、〔合併〕、出錯了、問了一題還沒答），或放棄了。
 fn stuck_sql() -> String {
     let wrap = wrapping("m");
     format!(
-        "(l.state = 'job' AND (m.place = 'dropped' OR (m.status = 'waiting_you' AND NOT {wrap})))"
+        "(l.state = 'job' AND (m.place = 'dropped' OR (m.status = 'waiting_you' AND NOT {wrap}) \
+         OR (m.status = 'running' AND EXISTS (SELECT 1 FROM questions q \
+         WHERE q.job_id = m.id AND q.run = m.run AND q.answer IS NULL))))"
     )
 }
 
-/// 在來源最近一次交的那份清單裡：交接重做時換掉的不算。
-const LATEST: &str = "l.run IS (SELECT max(run) FROM leftover_lists x WHERE x.job_id = l.job_id)";
+/// 交接重做時換掉的不算：在來源最近一次交的那份清單裡，或重做前就變成工作的（新的那份不會再列它）。
+pub(super) const LATEST: &str = "(l.state = 'job' OR l.run IS (SELECT max(run) FROM leftover_lists x WHERE x.job_id = l.job_id))";
 
 /// 等它的工作看它現在怎樣（給 `Waited::from_kind`）：停在收尾的算做完。
 pub(super) fn waited_kind(t: &str) -> String {
@@ -1080,7 +1082,11 @@ impl Reader {
             let live: Vec<String> = live.map(|l| leftovers::one_line(&l.what)).collect();
             (
                 b.id,
-                format!("{}{why}。裡面有：{}", b.name, live.join("；")),
+                format!(
+                    "{}{why}。裡面有：{}",
+                    leftovers::one_line(&b.name),
+                    live.join("；")
+                ),
             )
         };
         let all = self.blocks(None)?.into_iter();

@@ -101,7 +101,7 @@
 - `dropped`：最近三天劃掉的，每件跟 `items` 同一個長相，新舊不分塊。
 - `done`：最近三天交接完的工作，新的在前，每件 `{job, at, left, blocks}`：`job` 是 `{id, title}`、`at` 什麼時候交接完、`left` 還有幾件沒有結果、`blocks` 在哪幾塊（塊號）。
 
-一件是 `{id, from, what, why, kind, kind_why, advice, state, you, job, how, note}`：`from` 哪件工作剩下的、`kind` 是 `ai`、`later`、`drop`、`you`，`state` 是 `open`、`done`、`dropped`、`job`，`you` 是真假：要使用者處理（還沒處理、程式也不會自動開；或變成的那件工作停下來等他、放棄了），`job` 是變成的那件工作 `{id, title}`（沒有是 null；它停在合併、等你，看 `jobs` 那件自己的 `you`），`how` 怎麼收的（還沒收是 null），`note` 給人看的一句原因（在排隊、為什麼交給你；沒有是 null）。
+一件是 `{id, from, what, why, kind, kind_why, advice, state, you, job, how, note}`：`from` 哪件工作剩下的、`kind` 是 `ai`、`later`、`drop`、`you`，`state` 是 `open`、`done`、`dropped`、`job`，`you` 是真假：要使用者處理（還沒處理、程式也不會自動開；或變成的那件工作停下來等他、放棄了），`job` 是變成的那件工作 `{id, title}`（沒有是 null；它停在合併、等你，看 `jobs` 那件自己的 `you`），`how` 怎麼收的（還沒收、或變成工作的是 null），`note` 給人看的一句原因（在排隊、為什麼交給你；沒有是 null）。
 
 **會改東西的按鈕什麼時候能按**：連得上後端、而且 `paired` 是 true、而且 `buttons_open` 是 true、而且那顆按鈕的 `can` 是 true，四樣都要。前三樣是全域的，後端不逐顆重寫；`buttons_open` 缺了或不是 true 都當關著。
 

@@ -17,7 +17,7 @@
 //! - 不等人按〔開始〕只有 `start_by_itself` 一處，條件跟寫入在同一個函式；外面送進來的核准照舊只收網頁按的（`unseen_start`）。
 
 use super::*;
-use crate::store::read::{busy_sql, wrapping};
+use crate::store::read::{LATEST, busy_sql, wrapping};
 use crate::store::said::{SaidLeftover, StartCheck};
 use crate::store::{
     BlockDone, BlockWrite, Brief, LeftoverDone, LeftoverWrite, SettleAct, SettleHow, Settled,
@@ -161,7 +161,9 @@ pub(super) fn save(
 /// - 塊名一樣的兩件以上、至少一件寫了為什麼：放一塊新的；沒人寫的拆開，各用自己的內容當塊名。
 /// - 其他自己一塊：塊名用 AI 取的，沒取就用那件的內容。
 fn blocks_for(tx: &Transaction, job: JobId, list: &[SaidLeftover]) -> Result<Vec<i64>, StoreError> {
-    let said = |t: &Option<String>| t.as_deref().map(one_line).filter(|t| !t.is_empty());
+    // 沒有一個看得懂的字等於沒寫，跟 `SaidLeftover::complete` 同一個認法。
+    let words = |t: &String| t.chars().any(char::is_alphanumeric);
+    let said = |t: &Option<String>| t.as_deref().map(one_line).filter(words);
     let mut out: Vec<Option<i64>> = Vec::new();
     // 塊名 → （幾件, 為什麼, 開好的塊號）。
     let mut named: BTreeMap<String, (usize, Option<String>, Option<i64>)> = BTreeMap::new();
@@ -224,11 +226,13 @@ pub(in crate::store) fn block(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (block, job, name) = match w {
         BlockWrite::Split { item } => {
-            let sql = "SELECT block_id, job_id, what, \
-                 (SELECT count(*) FROM leftovers o WHERE o.block_id = l.block_id) \
-                 FROM leftovers l WHERE id = ?1";
+            let sql = format!(
+                "SELECT block_id, job_id, what, \
+                 (SELECT count(*) FROM leftovers l WHERE l.block_id = o.block_id AND {LATEST}) \
+                 FROM leftovers o WHERE id = ?1"
+            );
             let found: Option<(i64, JobId, String, i64)> = tx
-                .query_row(sql, [item], |r| {
+                .query_row(&sql, [item], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })
                 .optional()?;
