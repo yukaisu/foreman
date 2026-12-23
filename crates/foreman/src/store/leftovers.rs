@@ -111,7 +111,8 @@ pub(super) fn save(
             _ => (None, None),
         };
         // 寫了等哪件、查得過，就只等那件：兩樣都等的話，那件做完了還要乾等到那天。
-        let look_on = (x.look_on.as_ref()).filter(|_| later && wait_job.is_none());
+        let look_on = (x.look_on.as_ref())
+            .filter(|d| later && wait_job.is_none() && morning(d.as_str()).is_some());
         let blind = later && wait_job.is_none() && look_on.is_none();
         let note = if too_deep && (later || x.kind == "ai") {
             Some(deep_note())
@@ -238,7 +239,10 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
                 after: r.get(5)?,
                 not_before: look_on.as_deref().and_then(|d| look_at(now, d)),
                 story: later
-                    .then(|| r.get(7).map(|w: String| format!("時候沒到，在等：{w}")))
+                    .then(|| {
+                        r.get(7)
+                            .map(|w: String| format!("時候沒到，在等：{}", unstopped(&w)))
+                    })
                     .transpose()?,
             };
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, later, when))
@@ -477,6 +481,11 @@ pub(in crate::store) fn take_back(
     })
 }
 
+/// 去掉句尾的句號：AI 寫的字接在別的句子中間，不去掉會印成兩個。
+fn unstopped(text: &str) -> &str {
+    text.trim_end().trim_end_matches('。')
+}
+
 /// 那天早上九點，最晚一年後：年份打錯的不會一直等著、沒人知道。
 fn look_at(now: Millis, day: &str) -> Option<Millis> {
     morning(day).map(|at| at.min(now + 365 * 86_400_000))
@@ -512,8 +521,10 @@ fn open_fix(
             let text = |i: usize| r.get::<_, String>(i);
             let (what, why, advice, from) = (text(0)?, text(1)?, text(2)?, r.get::<_, JobId>(3)?);
             let mut about = format!(
-                "工作 {from}「{}」合併後剩下的。為什麼要處理：{why}。建議：{advice}",
-                text(4)?
+                "工作 {from}「{}」合併後剩下的。為什麼要處理：{}。建議：{}",
+                text(4)?,
+                unstopped(&why),
+                unstopped(&advice)
             );
             if let Some(story) = &when.story {
                 about.push_str(&format!("。{story}"));
@@ -616,7 +627,7 @@ pub(in crate::store) fn opened_alone(conn: &Connection, job: JobId) -> Result<bo
 }
 
 /// 記下 AI 動手前說能不能自己做。沒交就清掉上一次的：那是照改之前的「要改什麼」說的，不能拿來過〔開始〕。
-/// `first`：第一次進那一格。下次哪天再看只在這時、而且說不能時才存（`look_again` 靠它）：使用者按過〔改方向〕就是要做了，不再換日子。
+/// `first`：第一次進那一格（沒做完、工人不見重派的還算；不過之後按再試的不算，停在〔開始〕給使用者看）。下次哪天再看只在這時、而且說不能時才存（`look_again` 靠它）：使用者按過〔改方向〕就是要做了，不再換日子。
 pub(super) fn save_check(
     tx: &Transaction,
     job: JobId,
@@ -653,12 +664,12 @@ pub(super) fn look_again(
     };
     // 最早明天：寫了今天或過去的日子，會一直重看、一直花 AI。
     let tomorrow = day_start(now) + 86_400_000 + 9 * 3_600_000;
-    let next = look_at(now, &look_on).map(|at| at.max(tomorrow));
+    let next = Some(look_at(now, &look_on).unwrap_or(0).max(tomorrow));
     let story = format!("看過 {looks} 次還沒到，{}看到：{seen}", day(now));
     let when = When {
         after: None,
         not_before: next,
-        story: Some(format!("時候沒到，在等：{wait}。{story}")),
+        story: Some(format!("時候沒到，在等：{}。{story}", unstopped(&wait))),
     };
     let Ok(id) = open_fix(tx, now, item, By::Program, when)? else {
         // 同一筆清掉日子：這裡每次寫入都會跑，留著的話，使用者之後按〔開始〕那一筆會把它併掉。
@@ -684,6 +695,10 @@ pub(super) fn look_again(
     ] {
         tx.execute(sql, [id, job])?;
     }
+    // 你對這件說過的話帶過去、當成還沒送到：真的動手的是新的那件，不帶的話那句沒有 AI 會照做。
+    let sql = "INSERT INTO chat (job_id, who, text, at) \
+         SELECT ?1, who, text, at FROM chat WHERE job_id = ?2 AND who = 'you' ORDER BY id";
+    tx.execute(sql, [id, job])?;
     let row = load(tx, job)?;
     let gone = plan_move(tx, now, &row, &Move::MergeInto { into: id });
     checked(tx, now, job, Actor::Program, &row, gone).map(Some)

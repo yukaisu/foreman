@@ -192,11 +192,18 @@ fn one_with_nothing_to_wait_for_is_left_to_you() {
     let other = t.busy_in("別的專案");
     let gone = t.busy();
     t.drop(gone);
+    let ended = t.wrapped_in("別的專案", &[]);
     let cases = [
         (None, "沒寫在等什麼，交給你看".to_string()),
         (Some(99), "沒有工作 99，交給你看".to_string()),
         (Some(other), format!("工作 {other} 是別的專案的，交給你看")),
         (Some(gone), format!("工作 {gone} 已經結束了，交給你看")),
+        // 別的專案已經做完的也不算等到了；等自己的不收。
+        (Some(ended), format!("工作 {ended} 是別的專案的，交給你看")),
+        (
+            Some(ended + 6),
+            format!("寫的工作 {} 就是這件自己，交給你看", ended + 6),
+        ),
     ];
     for (wait, why) in cases {
         let from = t.left(vec![later("改店名", wait, None)]);
@@ -212,6 +219,23 @@ fn one_with_nothing_to_wait_for_is_left_to_you() {
     let at = |t: &T, n: usize| t.row(opened[n]).not_before.unwrap();
     assert_eq!(at(&t, 0), nine(5));
     assert!(at(&t, 1) > t.now + 364 * DAY && at(&t, 1) <= t.now + 365 * DAY);
+
+    // 只有「時候沒到」的會等：別種順手填了也不管。
+    let ai = SaidLeftover {
+        wait_job: Some(other),
+        look_on: Some(on(5)),
+        ..item("現在就能做", "ai")
+    };
+    let same = t.busy();
+    let dated = SaidLeftover {
+        wait_job: Some(same),
+        ..ai.clone()
+    };
+    t.left(vec![ai, dated]);
+    for id in t.ticks(3) {
+        assert!(t.runs_first_step(id), "{:?}", t.status(id));
+        t.written(id);
+    }
 
     // 第二層做完又剩下的不再自動接。
     t.wrapped(&[("一", "ai")]);
@@ -402,6 +426,25 @@ fn a_dropped_job_gives_back_what_it_was_doing() {
         let (busy, into) = (t.busy(), t.busy());
         let keep = || item("要你", "you");
         let wraps = t.left(vec![taken("重複的", busy), keep()]);
+        // 過期的順手填了是哪件；你自己劃掉的「有人在做」。
+        let stale = SaidLeftover {
+            by_job: Some(busy),
+            ..item("過期的", "drop")
+        };
+        let yours = t.left(vec![stale, taken("你劃的", 99), keep()]);
+        let mine = t.reader().leftovers(yours).unwrap()[1].id;
+        t.loose(&format!(
+            "UPDATE leftovers SET by_job = {busy} WHERE id = {mine}"
+        ));
+        let settle = SettleAct {
+            item: mine,
+            how: SettleHow::Dropped {
+                why: words("不用")
+            },
+            said: None,
+            by: By::Cli,
+        };
+        t.h.settle(settle).unwrap();
         let over = t.left(vec![taken("結束的", busy)]);
         assert_eq!(t.status(over), Status::Done);
         // 重做過交接：舊的那份也劃掉過同一件。`stopped` 停在交接沒過。
@@ -422,6 +465,7 @@ fn a_dropped_job_gives_back_what_it_was_doing() {
         let run = t.h.apply(retry).unwrap().job.last_run;
         t.give(again, run, &[("新份的", "you")]);
 
+        assert!(!show(&t.db, busy).contains("因為這件在做"), "還在做的不印");
         let why = if merge {
             let seen = t.row(busy).version;
             move_to(&t.h, busy, Move::MergeInto { into }, Actor::Web { seen }).unwrap();
@@ -434,16 +478,22 @@ fn a_dropped_job_gives_back_what_it_was_doing() {
         assert!(t.ticks(3).is_empty(), "不會被自動開走");
         let conn = rusqlite::Connection::open(&t.db).unwrap();
         let sql = "SELECT yours FROM leftovers WHERE id = 1";
-        let yours: bool = conn.query_row(sql, [], |r| r.get(0)).unwrap();
-        assert!(yours, "要記成留給你的");
-        for (job, what) in [(over, "結束的"), (again, "舊份的"), (stopped, "沒走到的")] {
+        let kept: bool = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        assert!(kept, "要記成留給你的");
+        for (job, what) in [
+            (yours, "過期的"),
+            (yours, "你劃的"),
+            (over, "結束的"),
+            (again, "舊份的"),
+            (stopped, "沒走到的"),
+        ] {
             t.shows(job, &[&format!("劃掉了：{what}")]);
         }
         assert_eq!(t.status(over), Status::Done);
         let said = t.shows(
             busy,
             &[&format!(
-                "因為這件在做而劃掉的：3「結束的」（工作 {over} 剩下的）；要拿回來："
+                "因為這件在做而劃掉的：6「結束的」（工作 {over} 剩下的）；要拿回來："
             )],
         );
         assert!(
@@ -474,6 +524,48 @@ fn a_day_is_that_morning_or_nothing() {
     ] {
         assert_eq!(morning(bad), None, "{bad}");
     }
+}
+
+/// 沒有那一天的日子就算直接送進來（工人那層先擋掉了），也不會馬上開始、一直重看；AI 寫的句號不會印成兩個。
+#[test]
+fn a_bad_day_never_starts_at_once() {
+    let mut t = t("later-bad-day");
+    let job = t.due();
+    t.looked(job, false, Some("2027-02-30"));
+    assert_eq!(t.row(3).not_before, Some(nine(1)));
+    let from = t.left(vec![later("改店名", None, Some("2027-02-30"))]);
+    assert!(t.ticks(2).is_empty());
+    t.shows(from, &["沒寫在等什麼，交給你看"]);
+
+    let dotted = SaidLeftover {
+        why: "會看錯。".to_string(),
+        advice: "照改。".to_string(),
+        kind_why: "後台還沒上線。".to_string(),
+        ..later("有句號", None, Some(&on(-1)))
+    };
+    t.left(vec![dotted]);
+    let job = t.ticks(2)[0];
+    t.looked(job, false, Some(&on(9)));
+    let said = show(&t.db, t.row(job).merged_into.unwrap());
+    assert!(!said.contains("。。"), "{said}");
+}
+
+/// 你對等著的那件說的話，讀過沒讀過都帶到接手的那件，當成還沒送到（下一次叫 AI 會寫進題目）。
+#[test]
+fn what_you_said_goes_along() {
+    let mut t = t("later-chat");
+    let job = t.due();
+    t.loose(&format!(
+        "INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES
+         ({job}, 'you', '英文的也改', 1, 1, 2), ({job}, 'you', '還沒讀到的', 3, NULL, NULL);
+         INSERT INTO chat (job_id, who, text, at, run, seq) VALUES ({job}, 'ai', '好', 2, 1, 1);"
+    ));
+    t.looked(job, false, Some(&on(9)));
+    let rows = t.reader().chat_of(3).unwrap();
+    let rows: Vec<_> = (rows.iter())
+        .map(|c| (c.text.as_str(), c.at, c.delivered_at))
+        .collect();
+    assert_eq!(rows, [("英文的也改", 1, None), ("還沒讀到的", 3, None)]);
 }
 
 /// 真的派工單、題目、收結果：換日子那一刻下一格的 AI 沒被叫起來，舊的那件排進收尾（刪它的資料夾）。
