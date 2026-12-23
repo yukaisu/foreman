@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! 防連按（dedupe.rs）一模一樣的還在做 → 等它；5 秒內成功過 → 回上次的結果
+//!   │ 這兩種情況下，同一件別顆也還在做（例：〔復原〕）→ 先等它有結果，再從這裡判斷一次；沒有記錄的不等
 //!   ↓ 第一次
 //! 讀這一件 → 版本號對不上回畫面過期 → 按鈕處理表那一列判斷（table.rs）→ 交給寫入的執行緒，
 //! 版本號與比對值在同一筆交易再比一次 → 回應（reply.rs）：成功回這件的新樣子
@@ -43,30 +44,37 @@ use table::{CheckOf, Go, Row, Why};
 /// 收一筆送出（已經過了門）。
 pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
     let started = Instant::now();
-    let now = (app.clock)();
-    app.dedupe.sweep(now);
     let label = label(&all);
-    let (body, again) = match app.dedupe.enter(Key::of(&all), now) {
-        Enter::Again(reply) => (reply, true),
-        Enter::Wait(rx) => {
-            let reply = dedupe::wait(rx)
+    let (body, again) = loop {
+        let now = (app.clock)();
+        app.dedupe.sweep(now);
+        match app.dedupe.enter(Key::of(&all), now) {
+            Enter::Again(reply) => break (reply, true),
+            // 等會影響它的那一筆做完，再進一次門；時間重拿，10 秒從真的做的那刻起算。
+            Enter::After(rx) => {
+                dedupe::wait(rx).await;
+            }
+            Enter::Wait(rx) => {
+                let reply = dedupe::wait(rx).await.unwrap_or_else(|| {
+                    reply::server("同一次送出的上一筆做到一半當掉了，重新整理再按")
+                });
+                break (reply, true);
+            }
+            Enter::Go(ticket) => {
+                let a = Arc::clone(app);
+                let sent = all.clone();
+                let reply = tokio::task::spawn_blocking(move || {
+                    let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
+                    let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
+                    count(&a.handle, &sent, &reply, now);
+                    // 在這條執行緒裡交結果：瀏覽器中途斷線時外面那層會被丟掉，寫入照樣生效，記錄也要跟著清。
+                    a.dedupe.finish(ticket, &reply, ok, (a.clock)());
+                    reply
+                })
                 .await
-                .unwrap_or_else(|| reply::server("同一次送出的上一筆做到一半當掉了，重新整理再按"));
-            (reply, true)
-        }
-        Enter::Go(ticket) => {
-            let a = Arc::clone(app);
-            let sent = all.clone();
-            let (reply, ok) = tokio::task::spawn_blocking(move || {
-                let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
-                let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
-                count(&a.handle, &sent, &reply, now);
-                (reply, ok)
-            })
-            .await
-            .unwrap_or_else(|e| (reply::server(format!("做到一半當掉了：{e}")), None));
-            app.dedupe.finish(ticket, &reply, ok, (app.clock)());
-            (reply, false)
+                .unwrap_or_else(|e| reply::server(format!("做到一半當掉了：{e}")));
+                break (reply, false);
+            }
         }
     };
     let ms = started.elapsed().as_millis();
