@@ -153,6 +153,10 @@ const PINNED: &[(&str, &str)] = &[
         "027_leftovers_open",
         "0cfb9cdf045d3ab68d416531e3f1f4bae7b7031145a8ac8d5f2412489e831eb1",
     ),
+    (
+        "028_leftovers_later",
+        "7d25326a1782d9cf64d5b458e9916bf9e5c571f336d79e6c603953c8ec80399d",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -247,6 +251,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (25, BUILT_V18),
     (26, BUILT_V18),
     (27, BUILT_V18),
+    (28, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -862,6 +867,34 @@ BEGIN
 END;
 ";
 
+/// 第 28 版：升級前就停著的「時候沒到」沒寫在等什麼，改成交給使用者；處理過的、別種的不動。重建的「要等哪件」一列不少。
+#[test]
+fn a_later_item_from_before_is_left_to_you() {
+    let db = temp_dir("mig-later").join("foreman.db");
+    load_sample_then_upgrade(&db, 27, &MIGRATIONS[..27]);
+    let mut conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, state, at, how, actor, settled_at) VALUES
+         (5, 1, 3, '改店名', 'w', 'later', 'k', 'a', 'open', 3, NULL, NULL, NULL),
+         (5, 1, 4, '看客服', 'w', 'later', 'k', 'a', 'done', 3, '看過了', 'cli', 4),
+         (5, 1, 5, '提示', 'w', 'ai', 'k', 'a', 'open', 3, NULL, NULL, NULL);",
+    )
+    .unwrap();
+    let waits = |conn: &Connection| -> String {
+        let sql = "SELECT group_concat(job_id || '等' || waits_for) FROM job_waits";
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let before = waits(&conn);
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    assert_eq!(waits(&conn), before);
+    let mut stmt = conn
+        .prepare("SELECT n || ' ' || yours || ' ' || coalesce(note, '-') FROM leftovers WHERE n > 2 ORDER BY n")
+        .unwrap();
+    let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+    let rows: Vec<String> = rows.collect::<Result<_, _>>().unwrap();
+    assert_eq!(rows, ["3 1 沒寫在等什麼，交給你看", "4 0 -", "5 0 -"]);
+}
+
 #[test]
 fn one_more_migration_keeps_old_data() {
     let dir = temp_dir("mig-one-more");
@@ -1016,9 +1049,9 @@ INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES (2, 'you', '�
 INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (15, 'question:1', '{\"button\":\"B12\"}', 3, 10003, 'sent', 10003);
 INSERT INTO web_state VALUES (1, 1, 2, 3);
 INSERT INTO leftover_lists VALUES (5, 1, 3);
-INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go)
-  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL),
-  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0);
+INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks)
+  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0),
+  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2);
 INSERT INTO pair_keys VALUES (printf('%064d', 3), 2, 9);
 INSERT INTO press_days VALUES ('2026-12-09', 20, 1);
 INSERT INTO job_switches (job_id, from_fp, to_fp, seen_before, seen_after, from_state, rows, how, why, actor, at)

@@ -1,6 +1,7 @@
 //! 給人看的時刻（「13:00」「12/18 13:00」「12/12（六）」，與備份資料夾的名字）一律照台北時間寫：使用者在台北，控制程式也在同一台機器上。
 //! 不讀本機時區設定（跟 `engine/program/workspace/branch.rs` 的分支名同一個做法）；搬到別的時區時改 `OFFSET`。
 
+use crate::cmd_job::args::days_from_civil;
 use crate::store::Millis;
 
 /// 台北比世界標準時間快 8 小時（沒有日光節約）。
@@ -61,6 +62,17 @@ pub fn day_start(at: Millis) -> Millis {
 pub fn date(at: Millis) -> String {
     let (y, m, d, _, _, _) = parts(at);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 「2026-12-17」那天早上九點；寫法不對、沒有那一天回 `None`。算完再寫回字串比一次，二月三十日這種就對不上。
+pub fn morning(text: &str) -> Option<Millis> {
+    let mut nums = text.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (nums.next()??, nums.next()??, nums.next()??);
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let at = days_from_civil(y, m, d) * DAY - OFFSET + 9 * 3_600_000;
+    (date(at) == text).then_some(at)
 }
 
 /// 給資料夾名字用：「20261224-153012」（字串照字典序比就是照時間比）。

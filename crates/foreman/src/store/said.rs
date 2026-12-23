@@ -5,6 +5,7 @@
 use super::apply::{json_error, sql_int};
 use super::read::Reader;
 use super::{JobId, JobRow, Millis, StoreError};
+use crate::taipei::morning;
 use foreman_core::decide::{Note, Skip};
 use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, lines_for};
 use foreman_core::snapshot::Frozen;
@@ -74,6 +75,11 @@ pub struct SaidLeftover {
     pub drop_as: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_job: Option<JobId>,
+    /// 時候沒到（`later`）在等什麼：等哪件工作做完，或哪天再看（YYYY-MM-DD），至少一樣。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_job: Option<JobId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_on: Option<String>,
 }
 
 impl SaidLeftover {
@@ -87,6 +93,8 @@ impl SaidLeftover {
             && LEFTOVER_KINDS.contains(&self.kind.as_str())
             && drop_as.is_none_or(|d| DROP_AS.contains(&d))
             && (self.kind != "drop" || drop_as.is_some())
+            && self.look_on.as_deref().is_none_or(|d| morning(d).is_some())
+            && (self.kind != "later" || self.wait_job.is_some() || self.look_on.is_some())
     }
 }
 
@@ -95,6 +103,16 @@ impl SaidLeftover {
 pub struct StartCheck {
     pub go: bool,
     pub why: String,
+    /// 在等的事還沒發生：下次哪天再看（YYYY-MM-DD）。只有 `go` 是不能時有意思。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_on: Option<String>,
+}
+
+impl StartCheck {
+    pub fn complete(&self) -> bool {
+        let dated = self.look_on.as_deref().is_none_or(|d| morning(d).is_some());
+        dated && self.why.chars().any(char::is_alphanumeric)
+    }
 }
 
 /// AI 要問你的一題（工人結果檔與寫進資料檔 `questions` 用同一個長相；型別放這裡，`store` 不反過來依賴 `worker`）。

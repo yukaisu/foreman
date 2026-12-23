@@ -9,6 +9,10 @@
 //! - 沒有清單紀錄的（換版過來才會）不自己過：不知道有沒有剩，要人看過再核准。
 //! - 「AI 做得了」的由巡查一件一件開成小修（`open_one`）。只開 `AUTO_LAYERS` 層、同時最多跑 `AUTO_AT_ONCE` 件：
 //!   修一件又冒出好幾件時停得下來。開工作跟記剩事同一筆寫入，條件含「還沒處理」，砍掉重開也只會開一件。
+//! - 「時候沒到」的也由 `open_one` 開，只是開出來先等著（等哪件工作做完，或哪天早上九點），等著的不占名額。
+//!   存的當下就查有沒有東西可等（`save`），沒有的交給使用者：留著的話沒有人會記得去看。
+//! - 到了那天 AI 說還沒到，是另開一件排下一個日子、把舊的併進去（`look_again`），不是把同一件退回去等：
+//!   它的資料夾是那天的程式，放幾週就舊了。舊的併掉算放棄，所以指著它的要先改指新的那件。
 //! - 不等人按〔開始〕只有 `start_by_itself` 一處，條件跟寫入在同一個函式；外面送進來的核准照舊只收網頁按的（`unseen_start`）。
 
 use super::*;
@@ -18,6 +22,7 @@ use crate::store::{
     Brief, LeftoverDone, LeftoverWrite, SettleAct, SettleHow, Settled, TakeBackAct, TookBack,
     WrapUp,
 };
+use crate::taipei::{day, day_start, morning};
 use foreman_core::said::LEFTOVERS;
 use foreman_core::table::{Body, Step, WRAP_UP};
 
@@ -100,7 +105,23 @@ pub(super) fn save(
     // 存的當下就判層數，不等輪到它開：名額滿的時候輪不到，`job show` 會把它印成在排隊。
     let too_deep = layers(tx, job)? >= AUTO_LAYERS;
     for (n, x) in (1i64..).zip(list) {
-        let yours = too_deep && x.kind == "ai";
+        let later = x.kind == "later";
+        let (wait_job, lost) = match x.wait_job {
+            Some(by) if later => waits_on(tx, job, by)?,
+            _ => (None, None),
+        };
+        // 寫了等哪件、查得過，就只等那件：兩樣都等的話，那件做完了還要乾等到那天。
+        let look_on = (x.look_on.as_ref())
+            .filter(|d| later && wait_job.is_none() && morning(d.as_str()).is_some());
+        let blind = later && wait_job.is_none() && look_on.is_none();
+        let note = if too_deep && (later || x.kind == "ai") {
+            Some(deep_note())
+        } else if blind {
+            let why = lost.unwrap_or_else(|| "沒寫在等什麼".to_string());
+            Some(format!("{why}，交給你看"))
+        } else {
+            None
+        };
         let doubt = match x.drop_as.as_deref() {
             Some("taken") if x.kind == "drop" => doubt(tx, job, x.by_job)?,
             _ => None,
@@ -108,8 +129,8 @@ pub(super) fn save(
         let dropped = x.kind == "drop" && doubt.is_none();
         tx.execute(
             "INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, \
-             doubt, state, how, actor, at, settled_at, yours, note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             doubt, state, how, actor, at, settled_at, yours, note, wait_job, look_on) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 job,
                 run,
@@ -127,12 +148,32 @@ pub(super) fn save(
                 dropped.then_some(By::Program.as_str()),
                 now,
                 dropped.then_some(now),
-                yours,
-                yours.then(deep_note)
+                note.is_some(),
+                note,
+                wait_job,
+                look_on
             ],
         )?;
     }
     Ok(())
+}
+
+/// 時候沒到、說要等工作 `by`：還在做的、已經做完的都收（做完的等於到了），其他回為什麼對不上。
+fn waits_on(
+    tx: &Transaction,
+    job: JobId,
+    by: JobId,
+) -> Result<(Option<JobId>, Option<String>), StoreError> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM jobs w JOIN jobs s ON s.id = ?2 \
+         WHERE w.id = ?1 AND w.id <> s.id AND w.project = s.project AND {} = 'done')",
+        crate::store::read::waited_kind("w")
+    );
+    if tx.query_row(&sql, [by, job], |r| r.get(0))? {
+        return Ok((Some(by), None));
+    }
+    let lost = doubt(tx, job, Some(by))?;
+    Ok((lost.is_none().then_some(by), lost))
 }
 
 /// 層數到頂的那一件上寫的話。
@@ -152,7 +193,7 @@ fn layers(conn: &Connection, job: JobId) -> Result<i64, StoreError> {
 /// 停下等使用者的、AI 問了題在等答案的（狀態仍是在跑，最長等 7 天）、移出本週的都不占名額。
 pub(in crate::store) fn auto_running_sql() -> String {
     format!(
-        "(SELECT count(*) FROM jobs j WHERE {} AND j.status <> 'waiting_you' \
+        "(SELECT count(*) FROM jobs j WHERE {} AND j.status NOT IN ('waiting_you', 'pending') \
          AND EXISTS (SELECT 1 FROM leftovers a WHERE a.became_job = j.id AND a.actor = 'program') \
          AND NOT EXISTS (SELECT 1 FROM questions q \
          WHERE q.job_id = j.id AND q.run = j.run AND q.answer IS NULL))",
@@ -179,21 +220,32 @@ pub(in crate::store) fn write(
     Ok(done)
 }
 
-/// 把一件「AI 做得了」的開成小修，並記成變成那件工作；是最後一件的話，來源同一筆結束。
+/// 把一件「AI 做得了」或「時候沒到」的開成小修，並記成變成那件工作；是最後一件的話，來源同一筆結束。
 /// 巡查列出來之後可能又變了，條件在這裡全部重查一次。
 fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, StoreError> {
     let sql = format!(
-        "SELECT j.id, j.version, l.note, {running} FROM leftovers l JOIN jobs j ON j.id = l.job_id \
-         WHERE l.id = ?1 AND l.kind = 'ai' AND l.state = 'open' AND l.yours = 0 AND {ready}",
+        "SELECT j.id, j.version, l.note, {running}, l.kind = 'later', l.wait_job, l.look_on, l.kind_why \
+         FROM leftovers l JOIN jobs j ON j.id = l.job_id \
+         WHERE l.id = ?1 AND l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0 AND {ready}",
         running = auto_running_sql(),
         ready = can_open_from("j"),
     );
-    let found: Option<(JobId, i64, Option<String>, i64)> = tx
+    type Found = (JobId, i64, Option<String>, i64, bool, When);
+    let found: Option<Found> = tx
         .query_row(&sql, [item], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            let look_on: Option<String> = r.get(6)?;
+            let later: bool = r.get(4)?;
+            let when = When {
+                after: r.get(5)?,
+                not_before: look_on.as_deref().and_then(|d| look_at(now, d)),
+                story: later
+                    .then(|| r.get(7).map(|w: String| format!("時候沒到，在等：{w}")))
+                    .transpose()?,
+            };
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, later, when))
         })
         .optional()?;
-    let Some((from, version, note, running)) = found else {
+    let Some((from, version, note, running, later, when)) = found else {
         return Ok(LeftoverDone::NotNow);
     };
     let held = LeftoverDone::Held { from, version };
@@ -202,10 +254,11 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
         tx.execute(sql, params![deep_note(), item])?;
         return Ok(held);
     }
-    if running >= AUTO_AT_ONCE {
+    // 時候沒到的只是排著等，不佔名額。
+    if !later && running >= AUTO_AT_ONCE {
         return Ok(LeftoverDone::NotNow);
     }
-    let job = match open_fix(tx, now, item, By::Program, None)? {
+    let job = match open_fix(tx, now, item, By::Program, when)? {
         Ok(job) => job,
         Err(why) => {
             let why = format!("還沒自動開：{why}");
@@ -307,7 +360,7 @@ fn settle_in(
     let hit = tx.execute(
         &format!(
             "UPDATE leftovers SET state = ?1, how = ?2, became_job = ?3, said = ?4, actor = ?5, \
-             settled_at = ?6, go = NULL, note = NULL WHERE id = ?7 AND {from}"
+             settled_at = ?6, go = NULL, note = NULL, look_on = NULL WHERE id = ?7 AND {from}"
         ),
         params![
             state,
@@ -383,7 +436,11 @@ pub(in crate::store) fn take_back(
         Status::Done | Status::Cancelled
     );
     let opened = if over {
-        let id = open_fix(&tx, now, item, act.by, Some(&act.why))?.map_err(|why| {
+        let when = When {
+            story: Some(format!("本來處理過，又拿回來：{}", act.why.as_str())),
+            ..When::default()
+        };
+        let id = open_fix(&tx, now, item, act.by, when)?.map_err(|why| {
             bad(format!(
                 "工作 {job} 已經結束，要另開一件小修卻開不成：{why}"
             ))
@@ -421,6 +478,24 @@ pub(in crate::store) fn take_back(
     })
 }
 
+/// 去掉句尾的句號：AI 寫的字接在別的句子中間，不去掉會印成兩個。
+fn unstopped(text: &str) -> &str {
+    text.trim_end().trim_end_matches('。')
+}
+
+/// 那天早上九點，最晚一年後：年份打錯的不會一直等著、沒人知道。
+fn look_at(now: Millis, day: &str) -> Option<Millis> {
+    morning(day).map(|at| at.min(now + 365 * 86_400_000))
+}
+
+/// 開成的工作什麼時候開始、說明最後多寫哪一句。都空的就是現在開始。
+#[derive(Default)]
+struct When {
+    after: Option<JobId>,
+    not_before: Option<Millis>,
+    story: Option<String>,
+}
+
 /// 把一件剩下的事開成小修（現行版的 `SMALL_FIX`）、放本週直接開始，不提交、也不動那件剩下的事。
 /// 開不成（沒發布、專案沒查過）回裡面那層的原因，什麼都沒留下；資料檔本身的錯往外丟。
 /// 包在存檔點裡的理由同 `open_again`：先插 `jobs` 再寫歷史，只吞錯會留下半件。
@@ -429,7 +504,7 @@ fn open_fix(
     now: Millis,
     item: i64,
     by: By,
-    why_back: Option<&Words>,
+    when: When,
 ) -> Result<Result<JobId, String>, StoreError> {
     let Some(snapshot) = current_table(tx, SMALL_FIX)? else {
         let why = format!("小修的步驟表（{SMALL_FIX}）還沒發布");
@@ -443,11 +518,13 @@ fn open_fix(
             let text = |i: usize| r.get::<_, String>(i);
             let (what, why, advice, from) = (text(0)?, text(1)?, text(2)?, r.get::<_, JobId>(3)?);
             let mut about = format!(
-                "工作 {from}「{}」合併後剩下的。為什麼要處理：{why}。建議：{advice}",
-                text(4)?
+                "工作 {from}「{}」合併後剩下的。為什麼要處理：{}。建議：{}",
+                text(4)?,
+                unstopped(&why),
+                unstopped(&advice)
             );
-            if let Some(back) = why_back {
-                about.push_str(&format!("。本來處理過，又拿回來：{}", back.as_str()));
+            if let Some(story) = &when.story {
+                about.push_str(&format!("。{story}"));
             }
             Ok(NewJob {
                 project: text(5)?,
@@ -455,8 +532,8 @@ fn open_fix(
                 title: what.split_whitespace().collect::<Vec<_>>().join(" "),
                 snapshot,
                 given: BTreeMap::new(),
-                after: Vec::new(),
-                not_before: None,
+                after: when.after.into_iter().collect(),
+                not_before: when.not_before,
                 moved_from: None,
                 opening: Opening::StartNow,
                 stream: r
@@ -547,18 +624,106 @@ pub(in crate::store) fn opened_alone(conn: &Connection, job: JobId) -> Result<bo
 }
 
 /// 記下 AI 動手前說能不能自己做。沒交就清掉上一次的：那是照改之前的「要改什麼」說的，不能拿來過〔開始〕。
+/// `first`：第一次進那一格（沒做完、工人不見重派的還算；不過之後按再試的不算，停在〔開始〕給使用者看）。下次哪天再看只在這時、而且說不能時才存（`look_again` 靠它）：使用者按過〔改方向〕就是要做了，不再換日子。
 pub(super) fn save_check(
     tx: &Transaction,
     job: JobId,
+    first: bool,
     said: Option<&StartCheck>,
 ) -> Result<(), StoreError> {
+    let look_on = said
+        .filter(|s| first && !s.go)
+        .and_then(|s| s.look_on.as_ref());
     tx.execute(
-        "UPDATE leftovers SET go = ?1, note = ?2 \
+        "UPDATE leftovers SET go = ?1, note = ?2, look_on = ?4 \
          WHERE became_job = ?3 AND state = 'job' AND actor = 'program'",
-        params![said.map(|s| s.go), said.map(|s| &s.why), job],
+        params![said.map(|s| s.go), said.map(|s| &s.why), job, look_on],
     )?;
     Ok(())
 }
+
+/// 到了那天 AI 看過、說在等的事還沒發生：另開一件排到下一個日子，這件併進去。同一筆寫入，砍在哪裡都不會兩件都在或都不在。
+/// 開不成（小修沒發布）就不換日子，照常停在〔開始〕等人。
+pub(super) fn look_again(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+) -> Result<Option<Applied>, StoreError> {
+    let sql = "SELECT id, look_on, coalesce(note, ''), looks + 1, kind_why FROM leftovers WHERE became_job = ?1 \
+         AND kind = 'later' AND state = 'job' AND actor = 'program' AND look_on IS NOT NULL";
+    let found: Option<(i64, String, String, i64, String)> = tx
+        .query_row(sql, [job], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()?;
+    let Some((item, look_on, seen, looks, wait)) = found else {
+        return Ok(None);
+    };
+    // 最早明天：寫了今天或過去的日子，會一直重看、一直花 AI。
+    let tomorrow = day_start(now) + 86_400_000 + 9 * 3_600_000;
+    let next = Some(look_at(now, &look_on).unwrap_or(0).max(tomorrow));
+    let story = format!("看過 {looks} 次還沒到，{}看到：{seen}", day(now));
+    let when = When {
+        after: None,
+        not_before: next,
+        story: Some(format!("時候沒到，在等：{}。{story}", unstopped(&wait))),
+    };
+    let Ok(id) = open_fix(tx, now, item, By::Program, when)? else {
+        // 同一筆清掉日子：這裡每次寫入都會跑，留著的話，使用者之後按〔開始〕那一筆會把它併掉。
+        tx.execute("UPDATE leftovers SET look_on = NULL WHERE id = ?1", [item])?;
+        return Ok(None);
+    };
+    let settle = SettleAct {
+        item,
+        how: SettleHow::Job { id },
+        said: None,
+        by: By::Program,
+    };
+    settle_in(tx, now, &settle, "state = 'job'")?;
+    let sql = "UPDATE leftovers SET looks = ?1, note = ?2 WHERE id = ?3";
+    tx.execute(sql, params![looks, story, item])?;
+    // 指著這件的都改指新的那件：在等它的、還沒開成工作的剩事在等它的、因為它在做而劃掉的、人登記成它的。
+    // 要在併掉這件之前改：不改的話，會被當成要等的放棄了、或沒人在做了。
+    for sql in [
+        "UPDATE job_waits SET waits_for = ?1 WHERE waits_for = ?2",
+        "UPDATE leftovers SET wait_job = ?1 WHERE wait_job = ?2 AND state = 'open'",
+        "UPDATE leftovers SET by_job = ?1 WHERE by_job = ?2",
+        "UPDATE leftovers SET became_job = ?1 WHERE became_job = ?2",
+    ] {
+        tx.execute(sql, [id, job])?;
+    }
+    // 你對這件說過的話帶過去、當成還沒送到：真的動手的是新的那件，不帶的話那句沒有 AI 會照做。
+    let sql = "INSERT INTO chat (job_id, who, text, at) \
+         SELECT ?1, who, text, at FROM chat WHERE job_id = ?2 AND who = 'you' ORDER BY id";
+    tx.execute(sql, [id, job])?;
+    let row = load(tx, job)?;
+    let gone = plan_move(tx, now, &row, &Move::MergeInto { into: id });
+    checked(tx, now, job, Actor::Program, &row, gone).map(Some)
+}
+
+/// 工作 `job` 放棄了（`into` 是併進哪件）：因為「它在做」而劃掉的剩事，來源還停在收尾的放回清單、交給使用者。
+/// 來源已經結束的不動（可能就是使用者不想做），`job show` 那件會列出來。
+pub(super) fn give_back(
+    tx: &Transaction,
+    job: JobId,
+    into: Option<JobId>,
+) -> Result<(), StoreError> {
+    let why = match into {
+        Some(into) => format!("本來工作 {job} 在做，它併進工作 {into} 了：看那件有沒有包含"),
+        None => format!("本來工作 {job} 在做，它放棄了"),
+    };
+    let sql = format!(
+        "UPDATE leftovers SET state = 'open', how = NULL, actor = NULL, settled_at = NULL, yours = 1, note = ?2 \
+         WHERE by_job = ?1 AND {TAKEN} AND job_id IN (SELECT s.id FROM jobs s WHERE {})",
+        wrapping("s")
+    );
+    tx.execute(&sql, params![job, why])?;
+    Ok(())
+}
+
+/// 程式因為「有人在做」劃掉的、在來源最近一次交的那份清單裡。
+pub(in crate::store) const TAKEN: &str = "drop_as = 'taken' AND state = 'dropped' AND actor = 'program' \
+     AND run = (SELECT max(run) FROM leftover_lists x WHERE x.job_id = leftovers.job_id)";
 
 /// 程式從剩下的事開的小修，走到〔開始〕那一筆由程式過，不等使用者按。全部成立才過：
 /// - 這一筆寫入才走到這關（`before` 是寫入前的樣子）。停著等人時的其他寫入（例如改完成條件）不能讓它開工。

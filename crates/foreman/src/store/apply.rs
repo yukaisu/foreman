@@ -270,6 +270,10 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     let applied = grant::pass_by_grant(tx, now, act.job)?.unwrap_or(applied);
     // 走到收尾、剩下的事都處理完了就同一筆過。放在存清單（`write_said`）之後：看的是這一筆剛存的那份。
     let applied = leftovers::pass_if_settled(tx, now, act.job)?.unwrap_or(applied);
+    // 時候還沒到的換到下一個日子：要在 `write_said` 之後，同下。
+    if let Some(gone) = leftovers::look_again(tx, now, act.job)? {
+        return Ok(gone);
+    }
     // 這一筆才走到小修的〔開始〕、不用等人的，同一筆過。要在 `write_said` 之後：看的是 AI 這一筆剛交的結論。
     Ok(leftovers::start_by_itself(tx, now, &row, act.job)?.unwrap_or(applied))
 }
@@ -1159,6 +1163,7 @@ fn write(
              tries = 0, failing_since = NULL, next_at = NULL",
             params![job, now],
         )?;
+        leftovers::give_back(tx, job, c.merged_into)?;
     }
     // 這件動過了：它之前等 10 秒、送不出去的提醒同一筆收掉（使用者看到這件已經換了樣子，提醒過時了）。
     tx.execute(
@@ -1327,7 +1332,7 @@ fn write_said(
         leftovers::save(tx, now, (job, run), result == "passed", list)?;
     }
     if result == "passed" && leftovers::first_ai(&table) == usize::try_from(step).ok() {
-        leftovers::save_check(tx, job, gave.start_check.as_ref())?;
+        leftovers::save_check(tx, job, entry == 1, gave.start_check.as_ref())?;
     }
     // 資料檔對這兩種字不寫 CHECK，由這裡擋（`foreman_core::said` 檔頭）。
     let known = |list: &[&str], word: &str| {

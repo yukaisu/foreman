@@ -233,6 +233,7 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
          \u{20}\u{20}kind 四種：ai（AI 做得了：不用等人、不用等時間、做錯了退得掉）、later（時候沒到：要等日子、等某件事發生）、\
          drop（可以劃掉：過期、重複、有人在做）、you（要使用者決定或親手做）。拿不準就填 you。\n\
          \u{20}\u{20}drop 要填 drop_as。說有人在做（taken）要用 by_job 寫是哪件，只能從下面挑，看標題像還不夠、要真的包含這件事；挑不到就不要填 drop。\n\
+         \u{20}\u{20}later 要寫在等什麼：等某件工作做完就用 wait_job 寫是哪件，也從下面挑；等別的事就用 look_on 寫哪一天再看一次。到了程式會自己開工。\n\
          \u{20}\u{20}同專案還在做的工作：\n{others}"
     )
 }
@@ -242,6 +243,7 @@ const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做
 這件是從別件工作剩下來、程式自動開的，還沒有人看過。先看過要改的地方再判斷，結論放進 start_check：go 填 true 或 false，why 寫原因，兩個都要填。
 有下面任何一種就填 false：其實不用改程式、要使用者決定、做錯了退不掉、比小修大（改超過 150 行，或要改畫面、.github/）。拿不準也填 false。
 填 false 時，短句「你要的」（want）和「要改什麼」全文的第一句都先寫這個原因，其他照寫；這一格的 outcome 照樣填 passed。
+上面的說明寫了「時候沒到」的，先查它在等的事發生了沒。還沒發生：go 填 false，why 寫你看到什麼，look_on 寫下次哪一天再看；這件會先收起來，那天再看一次。不是在等事情的不要填 look_on。
 ";
 
 fn push_gives(text: &mut String, order: &Order) {

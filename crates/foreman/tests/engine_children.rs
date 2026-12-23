@@ -566,6 +566,8 @@ fn a_child_with_leftovers_is_not_dropped_with_its_parent() {
         advice: "重畫".to_string(),
         drop_as: None,
         by_job: None,
+        wait_job: None,
+        look_on: None,
     };
     let failed = Event::Failed {
         run,

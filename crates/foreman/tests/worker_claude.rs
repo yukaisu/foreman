@@ -705,10 +705,13 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             advice: "等工作 7 合併".to_string(),
             drop_as: text("taken"),
             by_job: Some(7),
+            wait_job: Some(8),
+            look_on: text("2026-01-31"),
         }]),
         start_check: Some(StartCheck {
             go: false,
             why: "檔名要使用者選".to_string(),
+            look_on: text("2026-02-28"),
         }),
         questions: vec![SaidQuestion {
             text: "匯出成哪種格式？".to_string(),

@@ -1,0 +1,300 @@
+//! 剩下的事那兩支（`leftovers_auto`、`leftovers_later`）共用的起手：真的資料檔加巡查、沒有工人，工作往下走由測試直接送結果。
+//! 寫入與巡查讀同一個假時鐘：固定的時鐘會讓「時間到了」一直被寫入那邊拒絕。
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
+
+use crate::engine_common::{Crash, DyingStore, FakeClock, Point, log_path, tables_dir};
+use crate::store_common::{self, NOW, passed, readable, snapshot_of, temp_dir};
+use foreman::engine::outside::AppendLog;
+use foreman::engine::{Engine, NoHand, Report};
+use foreman::store::read::Reader;
+use foreman::store::said::{Gave, Said, SaidLeftover};
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Act, Actor, By, Check, JobId, NewJob, Opening, Project, Publish, Words};
+use foreman_core::decide::{Event, Status, Why};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// 交接交剩下的事 → 收尾。
+pub const WRAP: &str = r#"format = 7
+name = "wrap"
+title = "收尾"
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+/// 小修的縮小版：寫要改什麼 → 等你按〔開始〕→ 做完交剩下的事 → 收尾。
+pub const SMALL: &str = r#"format = 8
+name = "small-fix"
+title = "小修"
+[[step]]
+id = "brief"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["direction"]
+[[step]]
+id = "start-ok"
+kind = "gate"
+title = "開始"
+ask = "confirm_start"
+reject_to = "brief"
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+pub const MINUTE: i64 = 60_000;
+
+pub fn project() -> Project {
+    Project {
+        name: "foreman".to_string(),
+        path: "/work/foreman".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        ui_paths: None,
+        pick: None,
+    }
+}
+
+/// 設成自動開的小修不用等人按〔開始〕。沒有指令或要求打得開，測試直接寫資料檔。
+pub fn auto_on(db: &std::path::Path) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let sql = "UPDATE projects SET auto_start = 1 WHERE name = 'foreman'";
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+}
+
+pub fn words(s: &str) -> Words {
+    Words::new(s).unwrap()
+}
+
+pub struct T {
+    pub dir: PathBuf,
+    pub db: PathBuf,
+    pub h: Handle,
+    _w: Writer,
+    pub now: i64,
+    pub clock: FakeClock,
+    pub engine: Engine<DyingStore, NoHand, AppendLog>,
+}
+
+pub fn engine(
+    dir: &std::path::Path,
+    h: &Handle,
+    at: Option<(Point, usize)>,
+) -> Engine<DyingStore, NoHand, AppendLog> {
+    let db = dir.join("foreman.db");
+    let store = DyingStore {
+        inner: h.clone(),
+        crash: Crash::armed(at),
+    };
+    let log = AppendLog::new(log_path(&db));
+    Engine::new(
+        store,
+        Reader::open(&db).unwrap(),
+        NoHand,
+        log,
+        tables_dir(&db),
+    )
+}
+
+/// 小修的表還沒發布。
+pub fn bare(name: &str) -> T {
+    let dir = temp_dir(&format!("auto-{name}"));
+    let clock = FakeClock::new(NOW);
+    let w = Writer::open(&dir.join("foreman.db"), clock.clock()).unwrap();
+    let h = w.handle();
+    T {
+        clock,
+        db: dir.join("foreman.db"),
+        engine: engine(&dir, &h, None),
+        dir,
+        h,
+        _w: w,
+        now: NOW,
+    }
+}
+
+pub fn t(name: &str) -> T {
+    let t = bare(name);
+    t.publish(SMALL);
+    t
+}
+
+/// AI 交的一件，每欄都填好。
+pub fn item(what: &str, kind: &str) -> SaidLeftover {
+    SaidLeftover {
+        what: what.to_string(),
+        why: "會看錯".to_string(),
+        kind: kind.to_string(),
+        kind_why: "早就改過了".to_string(),
+        advice: "照畫面改".to_string(),
+        drop_as: (kind == "drop").then(|| "stale".to_string()),
+        by_job: None,
+        wait_job: None,
+        look_on: None,
+    }
+}
+
+impl T {
+    pub fn publish(&self, table: &str) {
+        let publish = Publish {
+            snapshot: snapshot_of(table, "做一件事"),
+            trial: false,
+            why: words("改版"),
+        };
+        self.h.publish_table(publish, By::Cli).unwrap();
+    }
+
+    /// 開一件照 `WRAP` 走的、交 `list`（內容, 種類），停在收尾。
+    pub fn wrapped(&self, list: &[(&str, &str)]) -> JobId {
+        self.wrapped_in("foreman", list)
+    }
+
+    pub fn wrapped_in(&self, project: &str, list: &[(&str, &str)]) -> JobId {
+        self.left_in(project, list.iter().map(|(what, kind)| item(what, kind)))
+    }
+
+    /// 同 `wrapped`，每件怎麼填由測試自己寫。
+    pub fn left(&self, list: Vec<SaidLeftover>) -> JobId {
+        self.left_in("foreman", list)
+    }
+
+    fn left_in(&self, project: &str, list: impl IntoIterator<Item = SaidLeftover>) -> JobId {
+        let job = self.busy_in(project);
+        self.gave(job, 1, list);
+        job
+    }
+
+    /// 一件照 `WRAP` 走、還在做第一格的。
+    pub fn busy_in(&self, project: &str) -> JobId {
+        let new = NewJob {
+            project: project.to_string(),
+            snapshot: snapshot_of(WRAP, "做一件事"),
+            given: BTreeMap::new(),
+            opening: Opening::StartNow,
+            stream: Words::new("首頁"),
+            ..store_common::new_job("改存檔失敗的提示")
+        };
+        self.h.open_job(new).unwrap()
+    }
+
+    /// 第 `run` 次執行說過了、交 `list`。
+    pub fn give(&self, job: JobId, run: u64, list: &[(&str, &str)]) {
+        self.gave(job, run, list.iter().map(|(what, kind)| item(what, kind)));
+    }
+
+    pub fn gave(&self, job: JobId, run: u64, list: impl IntoIterator<Item = SaidLeftover>) {
+        let gave = Gave {
+            leftovers: Some(list.into_iter().collect()),
+            ..Gave::default()
+        };
+        let act = Act::new(job, passed(run, None), Actor::Program);
+        let said = Some(Said::Gave(gave));
+        self.h.apply(Act { said, ..act }).unwrap();
+    }
+
+    /// 巡 `n` 輪，一輪一秒；回自動開出來的。
+    pub fn ticks(&mut self, n: usize) -> Vec<JobId> {
+        let mut opened = Vec::new();
+        for _ in 0..n {
+            opened.extend(self.tick_after(1_000).opened);
+        }
+        opened
+    }
+
+    pub fn tick_after(&mut self, ms: i64) -> Report {
+        self.now += ms;
+        self.clock.set(self.now);
+        let report = self.engine.tick(self.now).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        report
+    }
+
+    pub fn reader(&self) -> Reader {
+        Reader::open(&self.db).unwrap()
+    }
+
+    pub fn row(&self, job: JobId) -> foreman::store::JobRow {
+        readable(self.reader().job(job).unwrap().unwrap()).row
+    }
+
+    pub fn status(&self, job: JobId) -> Status {
+        self.row(job).job.status
+    }
+
+    pub fn at_start(&self, job: JobId) -> bool {
+        let gate = Why::Gate;
+        matches!(self.status(job), Status::WaitingYou { step: 1, why, .. } if why == gate)
+    }
+
+    /// 第一格寫好要改什麼，停在〔開始〕。
+    pub fn written(&self, job: JobId) {
+        let gave = Gave {
+            texts: vec![("direction".to_string(), "把提示改對".to_string())],
+            ..Gave::default()
+        };
+        let act = Act::new(job, passed(1, None), Actor::Program);
+        let said = Some(Said::Gave(gave));
+        self.h.apply(Act { said, ..act }).unwrap();
+        assert!(self.at_start(job), "{:?}", self.status(job));
+    }
+
+    /// 替使用者在網頁按〔開始〕：帶著看到的是哪一份。
+    pub fn start(&self, job: JobId) {
+        let row = self.row(job);
+        let Status::WaitingYou { run, .. } = row.job.status else {
+            panic!("沒停在〔開始〕：{:?}", row.job.status);
+        };
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let sql = "SELECT sha FROM texts WHERE job_id = ?1 AND kind = 'direction'";
+        let sha: String = conn.query_row(sql, [job], |r| r.get(0)).unwrap();
+        let seen = row.version;
+        let act = Act::new(job, Event::Approve { run }, Actor::Web { seen });
+        let check = Some(Check::Texts(vec![("direction".to_string(), Some(sha))]));
+        self.h.apply(Act { check, ..act }).unwrap();
+    }
+
+    /// 開出來的小修走到收尾：寫好要改什麼、按〔開始〕、做完交 `list`。
+    pub fn finish(&self, job: JobId, list: &[(&str, &str)]) {
+        self.written(job);
+        self.start(job);
+        let Status::Running { run, .. } = self.status(job) else {
+            panic!("按完開始該在跑：{:?}", self.status(job));
+        };
+        self.give(job, run, list);
+    }
+
+    pub fn shows(&self, job: JobId, want: &[&str]) -> String {
+        let said = show(&self.db, job);
+        for w in want {
+            assert!(said.contains(w), "少了「{w}」：\n{said}");
+        }
+        said
+    }
+}
+
+pub fn show(db: &std::path::Path, job: JobId) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["job", "show", &job.to_string(), "--db"])
+        .arg(db)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}

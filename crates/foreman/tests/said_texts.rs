@@ -323,6 +323,27 @@ fn a_missing_or_broken_leftover_list_is_asked_for_once() {
         );
         assert_eq!(f.form.unwrap().leftovers.unwrap()[0].advice, "換");
     }
+    // 時候沒到：沒寫在等什麼、寫了不存在的日子，都算沒填好；補了還是不對就停在這一格。
+    let later = |more: &str| {
+        format!(
+            r#"{{"leftovers":[{{"what":"店名","why":"舊了","kind":"later","kind_why":"後台沒上線","advice":"換"{more}}}]}}"#
+        )
+    };
+    let (feb30, good) = (r#","look_on":"2027-02-30""#, r#","look_on":"2027-02-28""#);
+    for (name, more) in [("blind", ""), ("feb30", feb30)] {
+        let ran = |fix: &str| {
+            let name = format!("left-{name}-{}", fix.len());
+            worked(&name, &["leftovers"], &later(more), &later(fix), true)
+        };
+        let (f, asked) = ran(good);
+        assert!(
+            asked.contains("時候沒到的要寫 wait_job 或 look_on"),
+            "{asked}"
+        );
+        let list = f.form.unwrap().leftovers.unwrap();
+        assert_eq!(list[0].look_on.as_deref(), Some("2027-02-28"));
+        assert!(failed(&ran(more).0).contains("剩下的事"), "{name}");
+    }
     let (f, asked) = worked(
         "left-empty",
         &["leftovers"],
@@ -353,6 +374,8 @@ fn the_check_before_starting_is_asked_for_once_and_kept() {
     let both = format!("{{{PLAN},{said}}}");
     let plan = format!("{{{PLAN}}}");
     let blank = format!(r#"{{{PLAN},"start_check":{{"go":true,"why":" "}}}}"#);
+    let feb30 = r#""start_check":{"go":false,"why":"還沒上線","look_on":"2027-02-30"}"#;
+    let feb30 = format!("{{{PLAN},{feb30}}}");
     for (name, first, fix, want) in [
         (
             "check-none",
@@ -366,6 +389,7 @@ fn the_check_before_starting_is_asked_for_once_and_kept() {
             &both,
             "- 能不能自己做（放進 start_check",
         ),
+        ("check-feb30", &feb30, &both, "就要是真的有的日子"),
         ("check-kept", &format!("{{{said}}}"), &plan, "- 計畫全文"),
     ] {
         let (f, asked) = ran(name, first, fix, true);
