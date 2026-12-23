@@ -944,6 +944,8 @@ fn launch_arguments_follow_the_rules() {
         }
         assert_eq!(value_of(&argv, "--input-format"), Some("stream-json"));
         assert_eq!(value_of(&argv, "--output-format"), Some("stream-json"));
+        // 思考深度明寫成高：不讀使用者的設定檔，不寫會掉到預設的 medium。
+        assert_eq!(value_of(&argv, "--effort"), Some("high"));
         // 三份設定檔一份都不讀（AI 自己寫的放行設定也不算）、讀寫檔只碰工作資料夾。
         assert!(argv.iter().any(|a| a == "--restricted"), "{argv:?}");
         assert_eq!(value_of(&argv, "--setting-sources"), None);

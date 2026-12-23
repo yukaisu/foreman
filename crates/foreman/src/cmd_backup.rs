@@ -1,0 +1,123 @@
+//! `foreman backup`：把資料檔備份一份到另一顆硬碟。怎麼做、哪些錯再跑一次會不一樣，見 `backup.rs`。
+//!
+//! 結束碼從 `exit.rs` 拿：0 做好、2 參數或原檔錯（也含工作裡的 AI 下的：什麼都不寫）、75 沒做成。
+//! 真正的工作在另一條執行緒：放備份的硬碟卡住時，滿 `WAIT` 就回 75，不讓換新版一直等。
+//! 刻意不處理：硬碟卡到連強制砍都砍不掉時，這支自己也結束不了（作業系統的行為，README〈備份與還原〉寫怎麼辦）。
+
+use crate::backup::{self, Failed, Kind, Made, Order};
+use crate::cmd_job;
+use crate::cmd_table::say;
+use crate::exit;
+use crate::who;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// 最多做多久。平常幾秒（一份約 18 MB）；硬碟很忙時幾十秒。10 分鐘還沒好就是卡住了。
+/// 什麼時候改：備份大到好的硬碟也要寫好幾分鐘時。
+const WAIT: Duration = Duration::from_secs(600);
+
+/// `WAIT`；測試用 `FOREMAN_TEST_BACKUP_WAIT_MS` 縮短。
+fn wait() -> Duration {
+    std::env::var("FOREMAN_TEST_BACKUP_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(WAIT, Duration::from_millis)
+}
+
+#[derive(Default)]
+struct Flags {
+    db: Option<PathBuf>,
+    to: Option<PathBuf>,
+    keep: Vec<PathBuf>,
+}
+
+pub fn main(args: &[OsString], usage: &str) -> u8 {
+    let (flags, to) = match parse(args) {
+        Ok(v) => v,
+        Err(why) => {
+            eprintln!("{why}\n{usage}");
+            return exit::BAD_INPUT;
+        }
+    };
+    // 工作裡的 AI 不准：舊的備份會被它擠掉。
+    if let Err(why) = who::allowed(who::Kind::Open, &who::me()) {
+        eprintln!("{why}");
+        return exit::BAD_INPUT;
+    }
+    let (xdg, home) = (std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"));
+    let Some(db) = cmd_job::db_path(flags.db.as_deref(), xdg, home) else {
+        eprintln!("找不到資料檔在哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME");
+        return exit::BAD_INPUT;
+    };
+    let now = cmd_job::clock()();
+    let (send, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        let order = Order {
+            db: &db,
+            to: &to,
+            kind: Kind::Manual,
+            now,
+            program: &flags.keep,
+        };
+        // 收的那頭等不到、先走了也沒關係：整支程式跟著結束。
+        let _ = send.send(backup::make(&order, &mut |line| say(line)));
+    });
+    let wait = wait();
+    match done.recv_timeout(wait) {
+        Ok(Ok(Made { dir, note })) => {
+            say(&format!(
+                "備份好了：{}（第 {} 版、{} 件工作）",
+                dir.display(),
+                note.schema,
+                note.jobs
+            ));
+            exit::OK
+        }
+        Ok(Err(Failed::BadInput(why))) => {
+            eprintln!("{why}");
+            exit::BAD_INPUT
+        }
+        Ok(Err(Failed::NotMade(why))) => not_made(&why),
+        Err(mpsc::RecvTimeoutError::Timeout) => not_made(&format!(
+            "滿 {} 秒還沒好，放備份的硬碟可能卡住了",
+            wait.as_secs()
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => not_made("做到一半程式自己出錯（原因在上面）"),
+    }
+}
+
+fn not_made(why: &str) -> u8 {
+    eprintln!("備份沒做成：{why}。資料檔沒動。");
+    exit::TRY_AGAIN
+}
+
+/// 收 `--to <資料夾>`（一定要給）、`--db <資料檔>`、`--keep <檔>`（可以好幾個，檔名不能一樣）。
+fn parse(args: &[OsString]) -> Result<(Flags, PathBuf), String> {
+    let mut flags = Flags::default();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let flag = flag.to_string_lossy();
+        let slot = match flag.as_ref() {
+            "--db" => Some(&mut flags.db),
+            "--to" => Some(&mut flags.to),
+            "--keep" => None,
+            other => return Err(format!("不認得的參數：{other}")),
+        };
+        let value = (it.next())
+            .filter(|v| !v.is_empty() && !v.to_string_lossy().starts_with("--"))
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("{flag} 後面要接一個值"))?;
+        match slot {
+            Some(Some(_)) => return Err(format!("{flag} 給了兩次")),
+            Some(slot) => *slot = Some(value),
+            None if (flags.keep.iter()).any(|k| k.file_name() == value.file_name()) => {
+                return Err(format!("--keep 給了兩個同名的檔：{}", value.display()));
+            }
+            None => flags.keep.push(value),
+        }
+    }
+    let to = (flags.to.take()).ok_or("要給 --to <放備份的資料夾>")?;
+    Ok((flags, to))
+}

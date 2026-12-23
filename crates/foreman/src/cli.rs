@@ -104,6 +104,10 @@ pub const USAGE: &str = "用法：
                                       路徑上已經有檔、或是沒給 --db 時用的那份的位置，都不建
   foreman stage check --db <資料檔>   看資料檔是不是測試環境那種（是回 0，不是回 1）
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
+  foreman backup --to <放備份的資料夾> [--db <資料檔>] [--keep <檔>]…
+                                      把資料檔備份一份到那個資料夾（完整路徑，要在另一顆硬碟才有用），控制程式開著也能做；
+                                      --keep：這個檔一起放進去（換新版時給當時的執行檔與服務檔）。只留最新 20 份，更舊的刪掉。
+                                      0 做好、2 參數或資料檔錯、75 沒做成；工人起的 AI 下這個指令不收
   foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>]
                                       拿這一版 Claude Code 在這台機器跑固定的幾項檢查，過了控制程式才會用它
                                       （每項約一兩次最便宜模型的額度；0 過、1 沒過、75 沒驗成或另一個驗正在跑）
@@ -113,7 +117,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、account 底下的指令、table publish／drop-trial／list／diff、run、web 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、account 底下的指令、table publish／drop-trial／list／diff、run、web、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -142,6 +146,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["web", ..] => crate::cmd_web::main(&raw[1..], USAGE),
         ["stage", ..] => crate::cmd_stage::main(&raw[1..], USAGE),
         ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),
+        ["backup", ..] => crate::cmd_backup::main(&raw[1..], USAGE),
         ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
         ["project", ..] => crate::cmd_project::main(&raw[1..], USAGE),
         ["account", ..] => crate::cmd_account::main(&raw[1..], USAGE),

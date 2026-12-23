@@ -5,11 +5,14 @@
 #   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
 #   scripts/stage.sh deploy    把現在這個 commit 裝進測試環境、重起測試環境的控制程式
 #   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
-#   scripts/stage.sh promote   換正式版：只換在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit
+#   scripts/stage.sh promote   換正式版：只換在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；裝之前先備份
 #
 # 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
 # 你自己、編輯器裡的 AI 下照樣會裝。
+#
+# promote 一定要給的環境變數：
+#   FOREMAN_STAGE_BACKUPS     換版前的備份放哪個資料夾（完整路徑，在另一顆硬碟上；README〈備份與還原〉）
 #
 # 測試用的環境變數（平常不用給）：
 #   FOREMAN_STAGE_HOME        測試環境的資料夾（預設 ~/.local/share/foreman-stage）
@@ -308,6 +311,12 @@ cmd_promote() {
 		stop "不換：這個 commit 還沒進主分支（origin/main）"
 	db=$(prod_db)
 	[[ -n $db ]] || stop "不換：正式服務檔讀不到 --db：$PROD_UNIT"
+	# 備份做不成就不換：能先看出來的先看，不要等編譯與瀏覽器檢查跑完才發現。
+	local backups=${FOREMAN_STAGE_BACKUPS:-}
+	[[ $backups == /* ]] ||
+		stop "不換：不知道換版前的備份要放哪，用 FOREMAN_STAGE_BACKUPS=<另一顆硬碟上的完整路徑> 指給我"
+	[[ -d $(dirname "$backups") ]] ||
+		stop "不換：放備份的 $backups 的上一層不在（那顆硬碟可能沒接上）"
 	pick_gitleaks
 	command -v node >/dev/null || stop "不換：找不到 node（真瀏覽器檢查要用）"
 	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
@@ -333,6 +342,9 @@ cmd_promote() {
 	# cargo install 照工作樹編：試跑那幾分鐘裡 commit 或工作樹變了，裝的就不是驗過的那份。
 	[[ $(head_commit) == "$head" && -z $(git status --porcelain) ]] ||
 		stop "不換：試跑之後 commit 或工作樹變了"
+	# 連當時的程式與服務檔一起留：新版有問題時退得回去。一定在 cargo install 之前，之後就是新版的了。
+	target/release/foreman backup --db "$db" --to "$backups" --keep "$(prod_bin)" --keep "$PROD_UNIT" ||
+		stop "不換：換版前的備份沒做成（原因在上面），正式那套沒動"
 	cargo install --locked --path crates/foreman
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（位置在開頭已定好，找不到早就停了）。
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-gitleaks --name foreman --gitleaks "$GITLEAKS"
