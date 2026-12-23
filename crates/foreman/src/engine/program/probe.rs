@@ -249,7 +249,8 @@ fn run_all(
     }
     let (got, late) = go(&[], start + limit)?;
     let what = if late { &slow } else { WALK };
-    (found.missing).extend(full_problem(part.as_slice(), &got, late, what, limit));
+    let before: Vec<Round> = part.into_iter().collect();
+    (found.missing).extend(full_problem(&before, &got, late, what, limit));
     took = took.max(start.elapsed());
     found.took_min = Some(minutes(took));
     Ok(())
