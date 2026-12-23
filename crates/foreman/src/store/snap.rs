@@ -322,9 +322,9 @@ impl<'a> Snap<'a> {
         self.reader.output_dir(id)
     }
 
-    /// 這幾件工作的標題與結束了沒。
+    /// 這幾件工作的標題與還要不要等它（停在收尾的不用等）。
     pub fn heads(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Head>, StoreError> {
-        let open = super::read::child_open("status");
+        let open = super::read::child_busy("jobs");
         let mut out = BTreeMap::new();
         self.each(
             &format!("SELECT id, title, {open} FROM jobs WHERE id {THESE}"),

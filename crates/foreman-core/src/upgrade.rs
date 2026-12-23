@@ -581,6 +581,7 @@ fn status_words(status: &Status, name: &dyn Fn(&usize) -> String) -> String {
         Status::WaitingYou { step, why, .. } => {
             let why = match why {
                 Why::Gate => "關卡".to_string(),
+                Why::WrapUp => "收尾，等剩下的事處理完".to_string(),
                 Why::Failed { reason } => format!("不過：{reason}"),
                 Why::Broken { reason } => format!("沒做完：{reason}"),
                 Why::MissingFact { fact } => format!("缺資料 {fact}"),

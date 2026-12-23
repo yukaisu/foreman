@@ -16,7 +16,7 @@ use foreman::inbox::door::Door;
 use foreman::store::denials::{Denied, DeniedRow};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError};
+use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
 use foreman_core::decide::{Event, Note, Refusal, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
@@ -62,6 +62,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::RiskSet { .. } => "risk_set",
         Note::Granted { .. } => "granted",
         Note::GrantPassed { .. } => "grant_passed",
+        Note::WrapUpPassed { .. } => "wrap_up_passed",
         Note::CriteriaDraftEdited { .. } => "criteria_draft_edited",
         Note::Asked { .. } => "asked",
         Note::Answered { .. } => "answered",
@@ -72,6 +73,7 @@ fn note_kind(n: &Note) -> &'static str {
 fn why_kind(w: &Why) -> &'static str {
     match w {
         Why::Gate => "gate",
+        Why::WrapUp => "wrap_up",
         Why::Failed { .. } => "failed",
         Why::Broken { .. } => "broken",
         Why::MissingFact { .. } => "missing_fact",
@@ -296,6 +298,10 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 3 格 final 照〔檢查過了就自己合〕由程式過了",
         ),
         (
+            Note::WrapUpPassed { step: 2 },
+            "第 3 格 final 剩下的事都處理完，由程式過了",
+        ),
+        (
             Note::CriteriaDraftEdited {
                 items: vec!["甲".into()],
                 why: "乙不用了".into(),
@@ -325,7 +331,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 34);
+    covers(&samples, note_kind, 35);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -402,12 +408,51 @@ fn every_history_note_reads_as_a_chinese_line() {
     }
 }
 
+/// 停在收尾那行照剩幾件、能不能往下走寫；沒交過清單又不在本週的，要先說拉回本週，直接核准不收。
+#[test]
+fn wrap_up_says_what_to_do_next() {
+    let steps = Steps::new(None);
+    let at = Status::WaitingYou {
+        step: 2,
+        run: 3,
+        why: Why::WrapUp,
+    };
+    let no_list = "程式已合併，沒有交過剩下的事清單，";
+    let pull = format!("{no_list}拉回本週按開始，看過再核准");
+    for (wrap_up, place, started, want) in [
+        (
+            WrapUp::Open(2),
+            Place::ThisWeek,
+            true,
+            "程式已合併，還有 2 件剩下的事沒處理",
+        ),
+        (
+            WrapUp::Open(0),
+            Place::Later,
+            false,
+            "剩下的事都處理完了，拉回本週按開始就結束",
+        ),
+        (
+            WrapUp::NoList,
+            Place::ThisWeek,
+            true,
+            &format!("{no_list}看過再核准"),
+        ),
+        (WrapUp::NoList, Place::Later, false, &pull),
+        (WrapUp::NoList, Place::ThisWeek, false, &pull),
+    ] {
+        let got = text::row_status(&at, Some(wrap_up), place, started, &steps);
+        assert_eq!(got, want);
+    }
+}
+
 #[test]
 fn every_status_why_skip_and_place_reads_as_chinese() {
     let table = demo_table();
     let steps = Steps::new(Some(&table));
     let whys: Vec<(Why, &str)> = vec![
         (Why::Gate, "關卡"),
+        (Why::WrapUp, "等剩下的事處理完"),
         (Why::Failed { reason: reason() }, "不過，沒得退了：測試沒過"),
         (
             Why::Broken {
@@ -419,7 +464,7 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         (Why::ChildCancelled { count: 2 }, "2 件子工作被取消"),
         (Why::AfterCancelled { count: 1 }, "要等的工作有 1 件被取消"),
     ];
-    covers(&whys, why_kind, 6);
+    covers(&whys, why_kind, 7);
     for (w, want) in &whys {
         assert_eq!(text::why_text(w), *want);
     }

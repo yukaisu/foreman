@@ -11,10 +11,11 @@
 //! - 停在缺資料、但步驟表沒宣告那項資料（只有手改過的工作會這樣）時照樣回補資料、型別給 `None`：
 //!   回 `None` 會讓停住的工作從等你清單消失。讀資料檔那層看到型別是 `None` 就把那件標成讀不出來。
 //! - 停在標 start 的關卡（等你按開始）刻意回 None：畫面格式對照表把它放在「還沒開始」組、寫「等你按開始」，不算等你；另由 waiting_start 給真假。
+//! - 停在收尾（`Why::WrapUp`）也回 None：剩下的事集中在一處談，工作放在「在等」組。
 //! - 一件現在最多一類在等你（選一個只在跑的時候、其他只在停下時），所以不做「同一件還有哪幾類」。
 
 use crate::decide::{Event, Job, Status, Why, decide};
-use crate::table::{Body, FactType, Table, Value};
+use crate::table::{Body, FactType, Table, Value, WRAP_UP};
 
 /// 一題還沒答的題：題目編號，與哪一次執行問的。讀資料檔那層給。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +37,7 @@ pub enum Waiting {
     AfterCancelled { count: u32 },
     /// 這一格不過（沒得退了）或沒做完；`raw` 是原文。
     Failed { how: FailedHow, raw: String },
-    /// 停在關卡，步驟表標了這一關問你什麼（`table::ASKS` 扣掉 `start`）。
+    /// 停在關卡，步驟表標了這一關問你什麼（`table::ASKS` 扣掉 `start`、`wrap_up`）。
     Gate { kind: GateKind },
     /// 停在關卡，沒標種類：格式 1 的表，或格式 2 沒寫 `ask` 的關卡。
     GateUnknown,
@@ -83,6 +84,8 @@ pub enum GateAsk {
     Unknown,
     /// 等你按開始。
     Start,
+    /// 收尾（停在它時原因是 `Why::WrapUp`，不是 `Why::Gate`）。
+    WrapUp,
     Kind(GateKind),
 }
 
@@ -95,6 +98,7 @@ pub fn gate_ask(ask: Option<&str>) -> GateAsk {
         Some("first_take") => GateAsk::Kind(GateKind::FirstTake),
         Some("merge") => GateAsk::Kind(GateKind::Merge),
         Some("start") => GateAsk::Start,
+        Some(WRAP_UP) => GateAsk::WrapUp,
         _ => GateAsk::Unknown,
     }
 }
@@ -282,9 +286,11 @@ pub fn needs_you(table: &Table, job: &Job, open: &[OpenQuestion]) -> Option<YouN
         }
         Status::WaitingYou { step, run, why } => {
             let waiting = match why {
+                // 剩下的事集中在收尾區塊談，不各自跳出來等你。
+                Why::WrapUp => return None,
                 Why::Gate => match gate_ask(ask_at(table, *step)) {
                     GateAsk::Unknown => Waiting::GateUnknown,
-                    GateAsk::Start => return None,
+                    GateAsk::Start | GateAsk::WrapUp => return None,
                     GateAsk::Kind(kind) => Waiting::Gate { kind },
                 },
                 Why::Failed { reason } => Waiting::Failed {

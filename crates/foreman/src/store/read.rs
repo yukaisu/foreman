@@ -13,7 +13,7 @@ use super::{
     VERDICTS, WebState, You,
 };
 use crate::web::files::encode;
-use foreman_core::decide::{Job, Note, Status};
+use foreman_core::decide::{Job, Note, Status, Why};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
 use foreman_core::progress::progress;
@@ -150,6 +150,33 @@ pub(super) fn child_open(status: &str) -> String {
     format!("coalesce({status}, '') NOT IN ('done', 'cancelled')")
 }
 
+/// 停在收尾：程式已經合併，只剩人跟 AI 談剩下的事。等它的別件工作與開它的大工作照樣往下走，不等談完。
+/// `t` 是 `jobs` 在那句查詢裡的名字。
+pub(super) fn wrapping(t: &str) -> String {
+    format!(
+        "({t}.status IS 'waiting_you' AND json_extract({t}.state, '$.status.why.kind') IS 'wrap_up')"
+    )
+}
+
+/// 還要等它：沒結束，也不是停在收尾。改版工作要的「還沒結束」照用 `child_open`。
+pub(super) fn child_busy(t: &str) -> String {
+    let open = child_open(&format!("{t}.status"));
+    format!("({open} AND NOT {})", wrapping(t))
+}
+
+/// 等它的工作看它現在怎樣（給 `Waited::from_kind`）：停在收尾的算做完。
+pub(super) fn waited_kind(t: &str) -> String {
+    format!("CASE WHEN {} THEN 'done' ELSE {t}.status END", wrapping(t))
+}
+
+/// 真的有人在做：在本週、按過開始、還沒結束、不是停在收尾。題目列的「還在做的工作」與查 AI 說的「有人在做」同一句。
+pub(super) fn busy_sql(t: &str) -> String {
+    format!(
+        "({t}.place = 'this_week' AND {t}.started = 1 AND {})",
+        child_busy(t)
+    )
+}
+
 /// 一件在等子工作的大工作，加上那一次執行開的子工作數字（給巡查判斷要不要推它往下走）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitingParent {
@@ -159,7 +186,7 @@ pub struct WaitingParent {
     pub started: bool,
     /// 這一次執行開的子工作件數。
     pub total: u32,
-    /// 其中還沒結束的。
+    /// 其中還沒結束的（停在收尾的算結束了）。
     pub open: u32,
     /// 其中取消的。
     pub cancelled: u32,
@@ -831,11 +858,11 @@ impl Reader {
         )))
     }
 
-    /// 這件工作第 `run` 次執行開的、還沒結束的子工作，照編號排。
+    /// 這件工作第 `run` 次執行開的、還要等的子工作（沒結束、不是停在收尾），照編號排。
     pub fn children(&self, job: JobId, run: u64) -> Result<Vec<JobId>, StoreError> {
         let sql = format!(
             "SELECT id FROM jobs WHERE parent_job = ?1 AND parent_run = ?2 AND {} ORDER BY id",
-            child_open("status")
+            child_busy("jobs")
         );
         let run = run_int(run)?;
         let mut stmt = self.conn.prepare(&sql)?;
@@ -854,7 +881,7 @@ impl Reader {
              count(CASE WHEN c.status = 'cancelled' THEN 1 END) \
              FROM jobs p LEFT JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run \
              WHERE p.status = 'waiting_children' GROUP BY p.id ORDER BY p.id",
-            open = child_open("c.status")
+            open = child_busy("c")
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let raws = stmt
@@ -887,6 +914,54 @@ impl Reader {
                 })
             })
             .collect())
+    }
+
+    /// 同一個專案真的在做的工作（`busy_sql`），扣掉 `job` 自己，照編號排：（編號, 標題）。交剩下的事的那格題目列這幾件。
+    pub fn others_busy(
+        &self,
+        job: JobId,
+        project: &str,
+    ) -> Result<Vec<(JobId, String)>, StoreError> {
+        let sql = format!(
+            "SELECT id, title FROM jobs WHERE project = ?1 AND id <> ?2 AND {} ORDER BY id",
+            busy_sql("jobs")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![project, job], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 一件工作剩下的事，照交的先後，處理過的也在。
+    pub fn leftovers(&self, job: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
+             l.doubt, l.state, l.became_job, m.title, l.how, l.said FROM leftovers l \
+             LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
+             WHERE l.job_id = ?1 ORDER BY l.run, l.n",
+        )?;
+        let named = |r: &Row, at: usize| -> rusqlite::Result<Option<(JobId, Option<String>)>> {
+            let id: Option<JobId> = r.get(at)?;
+            let title = r.get(at + 1)?;
+            Ok(id.map(|id| (id, title)))
+        };
+        let rows = stmt.query_map([job], |r| {
+            Ok(super::LeftoverRow {
+                id: r.get(0)?,
+                what: r.get(1)?,
+                why: r.get(2)?,
+                kind: r.get(3)?,
+                kind_why: r.get(4)?,
+                advice: r.get(5)?,
+                drop_as: r.get(6)?,
+                by_job: named(r, 7)?,
+                doubt: r.get(9)?,
+                state: r.get(10)?,
+                became_job: named(r, 11)?,
+                how: r.get(13)?,
+                said: r.get(14)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// 一個表名登記的現行版（`trial` 為 true 時是試用版）：凍結內容、讀回的表、第幾版。
@@ -1310,6 +1385,7 @@ impl Reader {
                 you: None,
                 progress,
                 waiting_start: false,
+                wrap_up: None,
             });
         }
         let table = self.frozen(&row.fingerprint)?.table;
@@ -1344,12 +1420,19 @@ impl Reader {
         };
         let progress = progress(&table, &row.job);
         let waiting_start = waiting_start(&table, &row.job);
+        let wrap_up = match &row.job.status {
+            Status::WaitingYou {
+                why: Why::WrapUp, ..
+            } => Some(super::apply::leftovers::wrap_up(&self.conn, id)?),
+            _ => None,
+        };
         Ok(Readable {
             row,
             table: Some(table),
             you,
             progress,
             waiting_start,
+            wrap_up,
         })
     }
 
@@ -1740,10 +1823,11 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
 /// 要等的那件狀態讀不出來、或那一列不見了（外鍵擋著，只有繞過程式改資料檔才會）算還沒結束，
 /// 跟 `job show` 印的一致。
 pub(super) fn waits_of(conn: &Connection, job: JobId) -> Result<Vec<Waited>, StoreError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT j.status FROM job_waits w LEFT JOIN jobs j ON j.id = w.waits_for \
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {} FROM job_waits w LEFT JOIN jobs j ON j.id = w.waits_for \
          WHERE w.job_id = ?1 ORDER BY w.waits_for",
-    )?;
+        waited_kind("j")
+    ))?;
     let waits = stmt
         .query_map([job], |r| r.get::<_, Option<String>>(0))?
         .map(|k| k.map(|k| Waited::from_kind(k.as_deref())))

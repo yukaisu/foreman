@@ -133,6 +133,24 @@ title = "合併"
 ask = "merge"
 "#;
 
+/// 格式 7：交剩下的事，再停在收尾關卡。
+const TABLE7: &str = r#"format = 7
+name = "t7"
+title = "收尾"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "handoff.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
 /// 送一件事，再像資料檔那樣連走到要等外面。
 fn send(t: &Table, job: &Job, e: Event) -> Job {
     let mut j = decide(t, job, &e).unwrap().job;
@@ -197,8 +215,14 @@ fn at_gate2(t2: &Table, id: &str) -> Job {
     }
 }
 
+/// 格式 7 的表停在收尾的工作。
+fn at_wrap_up(t7: &Table) -> Job {
+    let j = send(t7, &new_job(t7, BTreeMap::new()).unwrap(), Event::Start);
+    send(t7, &j, passed(run(&j), &[], false))
+}
+
 /// 對照表「foreman 內部」那格 → 照那個條件走出來的工作（可以好幾件，每件都要對得上那一列）。
-fn made<'a>(t: &'a Table, t2: &'a Table) -> Vec<(&'static str, Vec<Made<'a>>)> {
+fn made<'a>(t: &'a Table, t2: &'a Table, t7: &'a Table) -> Vec<(&'static str, Vec<Made<'a>>)> {
     let gate = |id: &str| vec![(t2, at_gate2(t2, id), Vec::new())];
     let mut out: Vec<(&'static str, Vec<Made<'a>>)> = made1(t)
         .into_iter()
@@ -222,6 +246,10 @@ fn made<'a>(t: &'a Table, t2: &'a Table) -> Vec<(&'static str, Vec<Made<'a>>)> {
         (
             "`waiting_you`＋`gate`，關卡標方向確認",
             gate("confirm-direction"),
+        ),
+        (
+            "`waiting_you`＋`wrap_up`，關卡標收尾",
+            vec![(t7, at_wrap_up(t7), Vec::new())],
         ),
     ]);
     out
@@ -344,7 +372,8 @@ fn you(t: &Table, job: &Job, open: &[OpenQuestion]) -> Json {
 fn every_available_mapping_row_is_answered_like_the_doc() {
     let t = parse(TABLE).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}"));
     let t2 = parse(TABLE2).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}"));
-    let made = made(&t, &t2);
+    let t7 = parse(TABLE7).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}"));
+    let made = made(&t, &t2, &t7);
     let rows: Vec<Vec<String>> = mapping_rows(&doc())
         .into_iter()
         .filter(|r| r[6].starts_with('有'))

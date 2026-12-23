@@ -347,6 +347,8 @@ export function nextDue(snapshot, now) {
 // 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」
 export function waitsText(w, timeZone) {
   if (!w) return '馬上接著走。';
+  if (w.leftovers > 0) return `還有 ${w.leftovers} 件剩下的事沒處理。`;
+  if (w.leftovers === -1) return '沒有交過剩下的事清單，要你看過再核准。';
   const parts = [];
   const jobs = (Array.isArray(w.jobs) ? w.jobs : []).filter((j) => j && typeof j === 'object');
   if (jobs.length) parts.push(`等${jobs.map((j) => `「${typeof j.title === 'string' ? j.title : `#${j.id}`}」`).join('、')}做完`);

@@ -15,7 +15,7 @@ use super::message::{FormSaid, Order, Outcome};
 use super::outputs::{FILES, MOCKUPS};
 use crate::store::said::Image;
 use crate::workspace::remove_tree;
-use foreman_core::said::{MOCKUP, label};
+use foreman_core::said::{LEFTOVERS, MOCKUP, label};
 use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -57,7 +57,13 @@ pub fn check(order: &Order, outcome: &Outcome, form: &FormSaid, work: &Path) -> 
         out.broken = Some(why);
         return out;
     }
-    for kind in order.gives.iter().filter(|k| *k != MOCKUP) {
+    if order.gives.iter().any(|k| k == LEFTOVERS) && form.leftovers.is_none() {
+        out.short.push(
+            "剩下的事（放進 leftovers：每件五樣都要寫、劃掉的要寫 drop_as；沒有就交空陣列）"
+                .to_string(),
+        );
+    }
+    for kind in (order.gives.iter()).filter(|k| *k != MOCKUP && *k != LEFTOVERS) {
         if !form.texts.iter().any(|t| t.kind == *kind) {
             out.short.push(format!("{}全文", label(kind)));
         }

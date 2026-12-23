@@ -71,6 +71,7 @@ fn every_status() -> Vec<Status> {
 fn every_why() -> Vec<Why> {
     let all = vec![
         Why::Gate,
+        Why::WrapUp,
         Why::Failed {
             reason: String::new(),
         },
@@ -92,9 +93,10 @@ fn every_why() -> Vec<Why> {
             Why::MissingFact { .. } => 3,
             Why::ChildCancelled { .. } => 4,
             Why::AfterCancelled { .. } => 5,
+            Why::WrapUp => 6,
         })
         .collect();
-    assert_eq!(seen.len(), 6, "每種停下原因要各一件");
+    assert_eq!(seen.len(), 7, "每種停下原因要各一件");
     all
 }
 
@@ -175,6 +177,10 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::Missing(_) => "Missing",
         StoreError::ReportRefused { .. } => "ReportRefused",
         StoreError::MergeOnWeb { .. } => "MergeOnWeb",
+        StoreError::LeftoversOpen { .. } => "LeftoversOpen",
+        StoreError::NoSuchLeftover(_) => "NoSuchLeftover",
+        StoreError::LeftoverSettled(_) => "LeftoverSettled",
+        StoreError::BadLeftover { .. } => "BadLeftover",
     }
 }
 
@@ -251,10 +257,17 @@ fn store_section_names_every_store_error() {
             child: None,
         },
         StoreError::Missing(PathBuf::new()),
+        StoreError::LeftoversOpen { job: 1, count: 1 },
+        StoreError::NoSuchLeftover(1),
+        StoreError::LeftoverSettled(1),
+        StoreError::BadLeftover {
+            item: 1,
+            detail: String::new(),
+        },
         StoreError::MergeOnWeb { job: 1, pr: 1 },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 29, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 33, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()
@@ -579,6 +592,11 @@ fn fixtures_show_every_new_row() {
             .as_array()
             .is_some_and(|r| !r.is_empty()),
         "normal.json 要有一份改版報告"
+    );
+    assert!(
+        jobs.iter()
+            .any(|j| j["waits_for"]["leftovers"].as_i64() > Some(0) && j["state"] == "waiting"),
+        "normal.json 要有一件停在收尾的工作（waits_for.leftovers 有值、在等組）"
     );
     let trouble = fixture("trouble");
     assert!(

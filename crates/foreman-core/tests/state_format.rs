@@ -63,6 +63,10 @@ fn cases() -> Vec<(Status, &'static str)> {
             r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"gate"}}"#,
         ),
         (
+            wait(Why::WrapUp),
+            r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"wrap_up"}}"#,
+        ),
+        (
             wait(Why::Failed {
                 reason: "測試沒過".to_string(),
             }),
@@ -119,6 +123,7 @@ fn why_index(why: &Why) -> usize {
         Why::MissingFact { .. } => 3,
         Why::ChildCancelled { .. } => 4,
         Why::AfterCancelled { .. } => 5,
+        Why::WrapUp => 6,
     }
 }
 
@@ -133,7 +138,7 @@ fn every_status_and_reason_has_a_pinned_form() {
         let back: Job = serde_json::from_str(&want).unwrap();
         assert_eq!(back, job, "{form} 讀回來跟原本不一樣。{CHANGED}");
     }
-    // 八種狀態、六種原因都要在表裡：下面兩個 match 沒有萬用分支，多一種就編譯不過，提醒補進表。
+    // 八種狀態、七種原因都要在表裡：下面兩個 match 沒有萬用分支，多一種就編譯不過，提醒補進表。
     let mut kinds = std::collections::BTreeSet::new();
     let mut whys = std::collections::BTreeSet::new();
     for (status, _) in &cases {
@@ -143,8 +148,8 @@ fn every_status_and_reason_has_a_pinned_form() {
         }
     }
     assert_eq!(kinds.len(), 8, "表裡缺了某種狀態");
-    assert_eq!(whys.len(), 6, "表裡缺了某種等你的原因");
-    println!("釘住了 {} 種寫法（八種狀態、六種等你的原因）", cases.len());
+    assert_eq!(whys.len(), 7, "表裡缺了某種等你的原因");
+    println!("釘住了 {} 種寫法（八種狀態、七種停下的原因）", cases.len());
 }
 
 #[test]
@@ -538,6 +543,10 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"grant_passed","step":6,"what":"plan"}"#,
         ),
         (
+            Note::WrapUpPassed { step: 9 },
+            r#"{"kind":"wrap_up_passed","step":9}"#,
+        ),
+        (
             Note::CriteriaDraftEdited {
                 items: vec!["甲".into()],
                 why: "乙不用了".into(),
@@ -641,6 +650,7 @@ fn note_index(note: &Note) -> usize {
         Note::Asked { .. } => 31,
         Note::Answered { .. } => 32,
         Note::QuestionAnswered { .. } => 33,
+        Note::WrapUpPassed { .. } => 34,
     }
 }
 
@@ -691,7 +701,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 34, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 35, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 2, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

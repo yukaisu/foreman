@@ -14,7 +14,7 @@ use crate::guard::prints::Watch;
 use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
-pub use crate::store::said::{Answered, SaidOption, SaidQuestion};
+pub use crate::store::said::{Answered, SaidLeftover, SaidOption, SaidQuestion};
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::TEXT_KINDS;
@@ -242,6 +242,9 @@ pub struct OrderBrief {
     /// 題目多一節「最近一次檢查」（`parts.rs`）。還沒跑過檢查是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<String>,
+    /// 同專案還在做的工作（編號、標題）：只有要交剩下的事的格子有，說「有人在做」只能從這裡挑。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<(JobId, String)>>,
 }
 
 /// 派工單帶的最新一版示意圖：第幾版、圖在哪個資料夾（`<產出資料夾>/mockups/<n>/`）。
@@ -320,7 +323,7 @@ pub struct SaidCheck {
     pub evidence: String,
 }
 
-/// AI 交結果時一起交的另外五樣：整份文字、給你看的短句、示意圖、刪掉的測試、要問你的題目。
+/// AI 交結果時一起交的另外六樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、要問你的題目。
 /// 題目（提示詞）要它交才會有；沒被要求卻多交的只留在結果檔，不影響過不過。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormSaid {
@@ -333,6 +336,9 @@ pub struct FormSaid {
     pub mockups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_tests: Vec<DeletedTest>,
+    /// 剩下的事；`None` 是沒交或交得不合格，`Some([])` 是沒有剩下的，兩個不能混。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leftovers: Option<Vec<SaidLeftover>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<SaidQuestion>,
 }
@@ -441,10 +447,12 @@ pub struct DeletedTest {
 }
 
 impl FormSaid {
-    /// 從 AI 交的表格讀這五樣。每一樣各自讀：形狀不對、內容不合格的當沒交，名字列在第二個值；
+    /// 從 AI 交的表格讀這六樣。每一樣各自讀：形狀不對、內容不合格的當沒交，名字列在第二個值；
     /// AI 說「過」時有任何一樣不合格，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
     /// 不合格的意思：文字的種類不認得、同一種交兩份、內容空白（資料檔每次執行每種只收一份、不收空的）；
     /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::answerable`。短句空白的當沒交，不算不合格。
+    /// 剩下的事有一件不合格（`SaidLeftover::complete`）就整樣當沒交，不列進第二個值：這裡不知道這一格要不要交，
+    /// 列進去的話別的流程順手多填、填壞的，整格會被判成讀不懂。該交的那格由 `gave.rs` 請 AI 補。
     pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<&'static str>) {
         /// 沒交、或讀得懂而且合格，回那一樣；不合格回 `None`。
         fn one<T: Default + DeserializeOwned>(
@@ -476,6 +484,9 @@ impl FormSaid {
         let questions = one(form, "questions", |list: &Vec<SaidQuestion>| {
             list.iter().all(SaidQuestion::answerable)
         });
+        let leftovers = (form.and_then(|f| f.get("leftovers")))
+            .and_then(|v| serde_json::from_value::<Vec<SaidLeftover>>(v.clone()).ok())
+            .filter(|list| list.iter().all(SaidLeftover::complete));
         for (name, fine) in [
             ("texts", texts.is_some()),
             ("summary", summary.is_some()),
@@ -492,6 +503,7 @@ impl FormSaid {
             summary: summary.unwrap_or_default(),
             mockups: mockups.unwrap_or_default(),
             deleted_tests: deleted_tests.unwrap_or_default(),
+            leftovers,
             questions: questions.unwrap_or_default(),
         };
         (said, bad)
@@ -499,7 +511,7 @@ impl FormSaid {
 
     /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交。
     /// 文字一種一種看、短句一句一句看、刪掉的測試一個一個看（少記一個，之後 PR 說明就會漏報）；
-    /// 示意圖與題目是一整組，這一輪有交就整組換。
+    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換。
     pub fn fill_from(&mut self, before: FormSaid) {
         /// 上一輪有、這一輪沒再交的排在前面，接這一輪交的；`same` 說哪兩筆是同一個。
         fn add_missing<T>(now: &mut Vec<T>, before: Vec<T>, same: impl Fn(&T, &T) -> bool) {
@@ -517,6 +529,9 @@ impl FormSaid {
         }
         if self.questions.is_empty() {
             self.questions = before.questions;
+        }
+        if self.leftovers.is_none() {
+            self.leftovers = before.leftovers;
         }
         self.summary.fill_from(before.summary);
     }

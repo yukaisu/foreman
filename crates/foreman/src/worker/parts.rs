@@ -12,7 +12,7 @@
 use super::message::{Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderRead};
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, TO_USER};
-use foreman_core::said::{MOCKUP, label};
+use foreman_core::said::{LEFTOVERS, MOCKUP, label};
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
 /// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
@@ -215,6 +215,25 @@ fn push_reads(text: &mut String, reads: &[OrderRead]) {
     }
 }
 
+/// 剩下的事怎麼交。四種照使用者核可的分法；「有人在做」只能從列的工作裡挑，程式會查。
+fn leftovers_text(brief: Option<&OrderBrief>) -> String {
+    let others: Vec<String> = (brief.and_then(|b| b.others.as_ref()).into_iter().flatten())
+        .map(|(id, title)| format!("    - 工作 {id}：{title}\n"))
+        .collect();
+    let others = if others.is_empty() {
+        "    （現在沒有，不要填 taken）\n".to_string()
+    } else {
+        others.concat()
+    };
+    format!(
+        "- 剩下的事：放進 leftovers，一件一筆，沒有就交空陣列 []。結果填不過時也要交；重做這一格時，把還沒處理的完整再列一次。\n\
+         \u{20}\u{20}kind 四種：ai（AI 做得了：不用等人、不用等時間、做錯了退得掉）、later（時候沒到：要等日子、等某件事發生）、\
+         drop（可以劃掉：過期、重複、有人在做）、you（要使用者決定或親手做）。拿不準就填 you。\n\
+         \u{20}\u{20}drop 要填 drop_as。說有人在做（taken）要用 by_job 寫是哪件，只能從下面挑，看標題像還不夠、要真的包含這件事；挑不到就不要填 drop。\n\
+         \u{20}\u{20}同專案還在做的工作：\n{others}"
+    )
+}
+
 fn push_gives(text: &mut String, order: &Order) {
     // 設了產出資料夾（派工單有暫存處）才收 `foreman-to-user/`，沒設就不提。
     if order.staging.is_some() {
@@ -229,6 +248,8 @@ fn push_gives(text: &mut String, order: &Order) {
     for kind in &order.gives {
         text.push_str(&if kind == MOCKUP {
             format!("- 示意圖：PNG 檔，放在目前所在的資料夾裡（不要放進 {TO_USER}/），每張的路徑列進 mockups，檔名不能重複\n")
+        } else if kind == LEFTOVERS {
+            leftovers_text(order.brief.as_ref())
         } else {
             format!("- {}全文：放進 texts，kind 寫 {kind}\n", label(kind))
         });
