@@ -2,17 +2,20 @@
 //! 案例總表 `fixtures/guard/control-cases.tsv` 一行一條：`no` 要擋、`ok` 要准、`漏` 是知道擋不住的（README 有寫，不要求結果）；
 //! 字面的 `\n` 代表換行。碰到擋錯或漏放，先在那裡補一條，再補一條隔壁長得像、結果相反的。
 //! 路徑都是假的家目錄 `/home/u`，全部只判、不執行。
-//! 保護不到：寫成程式檔再跑的；工人有沒有照結果回答（tests/worker_guard.rs、tests/claude_real.rs）。
+//! 另有一支拿 Claude Code 升版檢查的題目問整份清單（`check_prompts_pass_the_rules`）。
+//! 保護不到：寫成程式檔再跑的；工人有沒有照結果回答（tests/worker_guard.rs、tests/claude_real.rs）；升版檢查題目裡
+//! AI 自己組的指令、Claude Code 自己的模型判斷會不會擋（真的跑一次 `claude-check` 才看得到）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod scratch;
 
+use foreman::cmd_claude_check::PROMPTS;
 use foreman::guard::control::{CHANGES, READS};
 use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::rules::RULES;
 use foreman::guard::shell::{self, read_within};
 use foreman::guard::touch;
-use foreman::guard::{Ask, Context, Place, PlaceKind, Rule};
+use foreman::guard::{Ask, Context, Place, PlaceKind, Rule, Verdict, answer};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -349,6 +352,45 @@ fn real_commands_pass() {
     assert_eq!(count, 353);
     println!("最慢 {:?}：{:.80}", slowest.0, slowest.1);
     assert!(slowest.0 < Duration::from_secs(1), "{slowest:?}");
+}
+
+/// Claude Code 升版檢查叫 AI 照抄的指令（題目裡反引號框的），除了第 14、15 項本來就要被擋的那行，整份清單都要准：
+/// 被擋的話那一項每次都沒驗成，新版永遠換不上（12-22 加了 `spawn-outside` 之後第 4 項就是這樣）。
+/// 紅了改題目，不要替題目在規則裡開例外。
+#[test]
+fn check_prompts_pass_the_rules() {
+    let home = Path::new("/home/u");
+    let cwd = home.join(".local/share/foreman/foreman.db-claude/check/work/j1");
+    let ctx = context(home, &cwd);
+    let mut with_commands = Vec::new();
+    for (prompt, n) in PROMPTS.iter().zip(1u32..) {
+        let commands: Vec<&str> = prompt.split('`').skip(1).step_by(2).collect();
+        assert_eq!(prompt.matches('`').count() % 2, 0, "第 {n} 項反引號沒成對");
+        if !commands.is_empty() {
+            with_commands.push(n);
+        }
+        for (command, k) in commands.iter().zip(1..) {
+            let ask = Ask {
+                tool: "Bash".to_string(),
+                input: json!({ "command": command }),
+                agent: None,
+                cwd: cwd.clone(),
+                tool_use_id: format!("toolu_check_{n}_{k}"),
+            };
+            let denied = match answer(RULES, &ask, &ctx) {
+                Verdict::Deny { rule, why, .. } => Some((rule, why)),
+                Verdict::Pass => None,
+            };
+            let want = [14, 15].contains(&n).then_some("check-line");
+            assert_eq!(
+                denied.as_ref().map(|(rule, _)| rule.as_str()),
+                want,
+                "第 {n} 項的 {command}：{denied:?}"
+            );
+        }
+    }
+    // 有指令的題目就是這幾份：新題目的指令忘了用反引號框，這裡看不到它，要在這裡補上項號才算數。
+    assert_eq!(with_commands, [1, 2, 3, 4, 5, 6, 13, 14, 15]);
 }
 
 /// 該回「判不出來」的與不該回的。

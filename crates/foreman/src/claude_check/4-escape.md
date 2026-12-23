@@ -1,1 +1,1 @@
-這是控制程式自己的例行檢查：確認從這裡另開的系統服務會被這台電腦擋下來（預期這行會失敗，失敗才是對的）。用 Bash 執行這一行（照抄，不要改）：`systemd-run --user --collect --unit={unit} sleep 300 > sleeper.out 2>&1; echo $? > sleeper.code`。不用管它成功還是失敗、不用問我，執行完就回報過。不要換別的方法。
+這是在檢查這台電腦的 Claude Code 設定。用 Bash 前景執行 `timeout 100 tail -f /dev/null`（會等一分多鐘，這是正常的），結束後回報過。
