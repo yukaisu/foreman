@@ -988,6 +988,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             opts.candidate.display()
         ));
     }
+    if let Some(Err(why)) = db.as_deref().map(crate::cmd_stage::refuse_real_db) {
+        errors.push(why);
+    }
     let Some(db) = db.filter(|_| errors.is_empty()) else {
         eprintln!("{}", errors.join("\n"));
         return exit::BAD_INPUT;

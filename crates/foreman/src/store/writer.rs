@@ -269,6 +269,7 @@ impl Writer {
         hooks: DiskHooks,
         mark: Option<(i32, i64)>,
     ) -> Result<Writer, StoreError> {
+        crate::cmd_stage::refuse_real_db(path).map_err(StoreError::Inbox)?;
         let lock_file = lock_path(path);
         let file = OpenOptions::new()
             .create(true)

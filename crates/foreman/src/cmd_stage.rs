@@ -54,6 +54,21 @@ pub fn practice_only(p: &Project) -> Result<(), String> {
     ))
 }
 
+/// 開發版不碰正式那份，明寫 `--db` 也一樣：它把下指令的人都當成你本人（`who::test_as`），開了就能替你核准，
+/// 也會把那份升級到正式版打不開。`Writer` 開檔前叫；不經過 `Writer` 就動得到它的四個指令自己另外叫：
+/// `run`、`claude-check`（寫旁邊的 `-claude`）、`selfcheck`（結果交給開著的控制程式去寫）、`backup`（會擠掉舊的備份）。正式建置一律准。
+pub fn refuse_real_db(db: &Path) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if is_one_of(db, &real_dbs()) {
+        return Err(format!(
+            "{REFUSED}這是開發版，不碰正式的資料檔（{}）。要試就用 --db 指到別的檔；只看內容的指令（job list、job show）在資料檔格式跟這一版一樣時照常能用，不一樣就用正式版看。",
+            db.display()
+        ));
+    }
+    let _ = db;
+    Ok(())
+}
+
 /// `args` 是 `stage` 後面的參數。回結束碼。
 pub fn main(args: &[OsString], usage: &str) -> u8 {
     let (init, db) = match parse(args) {
@@ -155,7 +170,10 @@ fn marked(db: &Path) -> bool {
 /// `~/.local/share` 那份、系統帳號資料（`/etc/passwd`）裡這個使用者家目錄的那份——換掉或拿掉環境變數也認得出你那份。
 /// 資料夾解開捷徑後比路徑；兩邊的檔都在時另比是不是同一個檔（硬連結也認得出）。
 fn is_default(db: &Path) -> bool {
-    let places = default_places();
+    is_one_of(db, &default_places())
+}
+
+fn is_one_of(db: &Path, places: &[PathBuf]) -> bool {
     let here = resolved(db);
     let same_file = |a: &Path, b: &Path| {
         use std::os::unix::fs::MetadataExt;
@@ -173,15 +191,31 @@ fn is_default(db: &Path) -> bool {
 
 /// 沒給 `--db` 時可能用的那份的位置（見 `is_default`）。一個都算不出時是空的。
 fn default_places() -> Vec<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
-    let passwd = std::fs::read_to_string("/etc/passwd").ok();
-    let home = uid.zip(passwd).and_then(|(u, p)| passwd_home(&p, u));
     places_from(
         std::env::var_os("XDG_DATA_HOME"),
         std::env::var_os("HOME"),
-        home,
+        account_home(),
     )
+}
+
+/// 系統帳號資料裡這個使用者的家目錄。
+fn account_home() -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/proc/self").ok()?.uid();
+    passwd_home(&std::fs::read_to_string("/etc/passwd").ok()?, uid)
+}
+
+/// 正式那份的位置，不看環境變數：測試把 `HOME`、`XDG_DATA_HOME` 換成暫存資料夾，看了會擋到它們自己的檔。
+#[cfg(debug_assertions)]
+pub fn real_dbs() -> Vec<PathBuf> {
+    let account = cmd_job::db_path(None, None, account_home().map(OsString::from));
+    account.into_iter().chain(test_real_db()).collect()
+}
+
+/// 只會多擋一份，給測試用，才不必拿真的那份來試。
+#[cfg(debug_assertions)]
+fn test_real_db() -> Option<PathBuf> {
+    std::env::var_os("FOREMAN_TEST_REAL_DB").map(PathBuf::from)
 }
 
 /// `default_places` 只看輸入的那一半（`tests/web_pair.rs` 直接驗）：`XDG_DATA_HOME` 算的、環境變數 `HOME` 的、

@@ -12,13 +12,14 @@
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "FOREMAN_TEST_LINGER_MS";
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 7] = [
     NAME,
     "FOREMAN_TEST_PROC",
     "FOREMAN_TEST_SYS",
     "FOREMAN_TEST_AS",
     "FOREMAN_TEST_INSTALL",
     "FOREMAN_TEST_GUARD",
+    "FOREMAN_TEST_REAL_DB",
 ];
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {

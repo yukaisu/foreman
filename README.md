@@ -446,6 +446,8 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 常駐服務一定要裝正式版（`cargo install` 裝的 `foreman`）：開發版的控制程式認測試用的「當成誰」開關，誰都能說自己是你本人。所以開發版下 `service install` 不裝（結束碼 1）。
 
+同一個理由，開發版碰到正式的資料檔（你家目錄的 `.local/share/foreman/foreman.db`；家目錄看系統帳號資料，不看環境變數）一律不收，印 `不收：這是開發版，不碰正式的資料檔（…）`、結束碼 2，用捷徑或硬連結指過去也一樣。會寫的指令之外，`run`、`claude-check`、`selfcheck`、`backup` 也算。要試就用 `--db` 指到別的檔；只看內容的指令（`job list`、`job show`）在資料檔格式跟這一版一樣時能用，不一樣就用正式版看。
+
 ### 完成條件
 
 走格式 3 的表（例如 `examples/tables/criteria-demo.toml`）時，計畫那格交出「怎樣算做完」，你核准計畫（或那一關被條件跳過）時鎖成第 1 版，之後每一格 AI 的題目都接上這份原文。核准那次多印一行：
