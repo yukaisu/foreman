@@ -154,9 +154,14 @@ impl Site {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+        // 30 秒：平常 0.1 秒內就寫好，整套同時跑時會慢。什麼時候調：真的只是慢而等滿時才加長。
         let until = Instant::now() + Duration::from_secs(30);
         while !dump(&self.db).contains("沒設定備份放哪") {
-            assert!(Instant::now() < until, "30 秒還沒寫進備份的提醒");
+            assert!(
+                Instant::now() < until,
+                "30 秒還沒寫進備份的提醒：{}",
+                std::fs::read_to_string(&err).unwrap()
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         d
