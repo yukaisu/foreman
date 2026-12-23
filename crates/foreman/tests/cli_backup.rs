@@ -182,7 +182,7 @@ impl Site {
         let log = self.dir.join("state/run.log");
         let file = std::fs::File::create(&log).unwrap();
         let mut c = self.env(Command::new(env!("CARGO_BIN_EXE_foreman")));
-        c.args(["run", "--every", "100", "--web-port", "0", "--db"])
+        c.args(["run", "--web-port", "0", "--every", "100", "--db"])
             .arg(&self.db)
             .arg("--tables")
             .arg(self.dir.join("tables"))
@@ -402,7 +402,7 @@ fn a_broken_file_is_replaced_by_the_backup() {
     s.block("換回備份", Some(&s.dir)).stopped("不是一份備份");
     let bad = s.dir.join("disk/改過的");
     std::fs::create_dir(&bad).unwrap();
-    std::fs::copy(backup.join("backup.json"), bad.join("backup.json")).unwrap();
+    exec_file::copy(&backup.join("backup.json"), &bad.join("backup.json"));
     std::fs::write(bad.join("foreman.db"), "壞了").unwrap();
     s.block("換回備份", Some(&bad)).stopped("換一份");
     // 中間一步失敗（放不下）：後面搬開那幾步不做。
