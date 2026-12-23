@@ -3,8 +3,8 @@
 //! - 結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔，由 `schema` 照順序跑。
 //! - 寫只走 `writer`：要寫的程式先在資料檔旁邊的鎖檔掛上記號，同一時間只有一支掛得上；
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
-//!   寫入的 SQL 只在它和 `apply.rs`（一件事發生時的寫入，用 `writer` 開好的連線）兩個檔
-//!   （`tests/store_single_writer.rs` 守）。
+//!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
+//!   `probe.rs`（查專案查到的）五個檔，後四個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 
 mod apply;
