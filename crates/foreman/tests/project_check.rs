@@ -526,6 +526,42 @@ fn the_full_run_after_the_kinds_is_judged_the_same_way() {
     }
 }
 
+/// 背景程式收尾時還在建唯讀的資料夾，過一下自己停：等它停下再清得掉，不算沒過。
+#[test]
+fn folders_turned_read_only_while_waiting_are_cleaned() {
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let busy = "for n in 1 2 3 4; do timeout 2 sh -c \"while :; do mkdir -p target/w/a$n/b; chmod 555 target/w/a$n; done\" >/dev/null 2>&1 & done\nsleep 0.1";
+    let (s, mut o) = opened("late-read-only", &says(busy, 0, ok));
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
+    let found = go(&o, LONG);
+    // 最後那次跑留下的背景程式還會再建 2 秒，等它停了才刪得掉。
+    let until = Instant::now() + LONG;
+    while let Err(e) = foreman::workspace::remove_tree(&s.control(1)) {
+        assert!(Instant::now() < until, "{e}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(found.missing.is_empty(), "{found:?}");
+}
+
+/// 登記六種、共用一份要裝一陣子的套件：真的工作只裝一次，不能說種類太多。
+#[test]
+fn six_kinds_sharing_one_install_are_not_too_many() {
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let install = "[ -d target/dep ] || { sleep 2; mkdir -p target/dep; }";
+    let (_s, mut o) = opened("six", &says(install, 0, ok));
+    let picks = [
+        ("a/", "a"),
+        ("b/", "b"),
+        ("c/", "c"),
+        ("d/", "d"),
+        ("e/", "e"),
+        ("f/", "f"),
+    ];
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&picks);
+    let found = go(&o, Duration::from_secs(5));
+    assert!(found.missing.is_empty(), "{found:?}");
+}
+
 /// 測試留下唯讀的資料夾（Go 的套件快取就是）：清得掉，後面的種類照查。
 #[test]
 fn read_only_leftovers_are_cleaned() {
