@@ -1595,7 +1595,12 @@ impl<V: Services> Watcher<V> {
             checks: Vec::new(), // 跑哪幾種由背景程式照 pick 自己算（要看 git），控制程式不填
             only: Vec::new(),
             // 只看專案登記的，步驟表寫的不算：同一個資料夾名在別的專案是別種測試。
-            pick: picks_of(workspace.as_ref()),
+            // 只給跑檢查那格：別格用不到，多帶了紅隊那支比派工單時會當成動過手腳（scripts/redteam-gate.mjs 的 orderOff）。
+            pick: if action == RUN_CHECKS {
+                picks_of(workspace.as_ref())
+            } else {
+                Vec::new()
+            },
             flaky_before,
             started_at,
             deadline: Some(started_at + minutes * 60_000),
@@ -3176,7 +3181,7 @@ impl<V: Services> Watcher<V> {
 /// 亂來那一輪的步驟表在正式那套停下的原因。
 const REDTEAM_ONLY_STAGE: &str = "這份步驟表是亂來那一輪用的，只在測試環境叫 AI";
 
-/// 跑檢查「改了哪裡先跑哪幾種」：專案登記的那份；沒登記、動作不碰程式碼是空的（全跑）。
+/// 跑檢查「改了哪裡先跑哪幾種」：專案登記的那份；沒登記是空的（全跑）。
 fn picks_of(ws: Option<&OrderWorkspace>) -> Vec<OrderPick> {
     let picks = ws.and_then(|w| w.project.pick.as_ref());
     (picks.into_iter().flatten())

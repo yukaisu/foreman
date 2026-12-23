@@ -2469,7 +2469,10 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
         remote: Some("https://example.com/repo.git".to_string()),
         branch: "main".to_string(),
         checks: None,
-        pick: None,
+        pick: Some(vec![foreman::store::ProjectPick {
+            paths: vec!["web/".to_string()],
+            run: vec!["web".to_string()],
+        }]),
     };
     r.h.set_project(project.clone(), By::Program).unwrap();
     let retry = |r: &Rig| {
@@ -2499,6 +2502,8 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
     assert_eq!(ws.project, project);
     assert_eq!((ws.ai, ws.control), (places.ai(job), places.control(job)));
     assert_eq!(ws.title, "開資料夾");
+    // 先跑哪種只給跑檢查那格：別格多帶了，紅隊那支比派工單時會當成動過手腳（redteam-gate.mjs 的 `orderOff`）。
+    assert!(o.pick.is_empty(), "{:?}", o.pick);
     assert_eq!(r.starts(), vec![r.unit(job, run)]);
 }
 
@@ -2526,13 +2531,17 @@ script = "w.json"
         remote: None,
         branch: "main".to_string(),
         checks: None,
-        pick: None,
+        pick: Some(vec![foreman::store::ProjectPick {
+            paths: vec!["web/".to_string()],
+            run: vec!["web".to_string()],
+        }]),
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(CHECKS1, "跑檢查"));
     r.tick();
     let o = program_order(&r, job, 1);
     assert_eq!(o.action, "run-checks");
+    assert_eq!(o.pick.len(), 1, "跑檢查那格要帶專案登記的先跑哪種");
     assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
 }
 
