@@ -246,9 +246,8 @@ fn every_ask() -> Vec<Ask> {
             item: 33,
             why: words("劃錯了"),
         },
-        Ask::AutoStart {
+        Ask::AutoStartOff {
             project: "demo".to_string(),
-            on: true,
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
@@ -288,7 +287,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::WebPairStage => 24,
             Ask::Settle { .. } => 25,
             Ask::TakeBack { .. } => 26,
-            Ask::AutoStart { .. } => 27,
+            Ask::AutoStartOff { .. } => 27,
         };
         seen[i] = true;
     }
@@ -706,7 +705,7 @@ const SAMPLES: &str = r#"
 {"format":21,"schema":13,"ask":{"settle":{"item":31,"how":{"dropped":{"why":"過期"}},"said":null}}}
 {"format":21,"schema":13,"ask":{"settle":{"item":31,"how":{"job":{"id":14}},"said":null}}}
 {"format":21,"schema":13,"ask":{"take_back":{"item":33,"why":"劃錯了"}}}
-{"format":21,"schema":13,"ask":{"auto_start":{"project":"demo","on":true}}}
+{"format":21,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2,"conflicts":{"0":1}},"place":"this_week","started":true}}
 {"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}},"upgrade":{"skipped":{"why":"not_current"}}}}

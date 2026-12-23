@@ -422,7 +422,7 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 |---|---|---|---|
 | `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
-| `job approve`（合併那關到網頁按，見下）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair`、`project auto-start --on`（見〈剩下的事與收尾〉） | 收 | 不收 | 不收 |
+| `job approve`（合併那關到網頁按，見下）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |
 | `job criteria --set`（核准之後，改已經鎖住的那份） | 收 | 不收 | 不收 |
 | `web pair`（測試環境的資料檔，見「測試環境」） | 收 | 收 | 不收 |
 
@@ -753,7 +753,7 @@ foreman project set demo --path ~/workspace/foreman-playground
 
 應該印出 `登記好了：demo　repo /home/…/foreman-playground，主分支 main，遠端 https://github.com/…`。沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址（沒有 `origin` 就只用本機）；有 `origin` 但不想用它時加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行，加上查過沒有。
 
-自動開的小修要不要等你按〔開始〕也是一個專案設一次（`foreman project auto-start demo --on`，見〈剩下的事與收尾〉），改這裡的登記不會動到它，專案換了位置或遠端才變回要等。
+自動開的小修要不要等你按〔開始〕也是一個專案記一次，現在一律要等（見〈剩下的事與收尾〉）。改這裡的登記不會動到它，專案換了位置或遠端會變回要等。
 
 另外三樣沒給就沿用上次登記的（專案換了位置就不沿用，會印一句）：
 
@@ -1418,9 +1418,9 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
   - 最多接兩層：甲剩下的乙、乙剩下的丙會自動開，丙再剩下的寫「已經是自動接著做的第 2 層，交給你看」，不再開。你登記的（`--job`）不算一層。
   - 小修的步驟表還沒發布、專案還沒查過跑不跑得起來：先不開，下面寫「還沒自動開：」加原因，每十分鐘再試，補好就自己開。原本那件移出本週的，放回本週、按開始之後才開。
 - **開出來的小修，動手前 AI 會再看一次能不能自己做**：寫「要改什麼」那一格先看過要改的地方再判斷。不用改程式、要你決定、做錯了退不掉、比小修大的，都說不能，原因寫在網頁那張卡「你要的」最前面和「要改什麼」第一句，`job show` 兩件都印「AI 看過，說不該自己做：…」。你不要它做就按〔放棄〕，再登記做完了或不用做。
-- **要不要等你按〔開始〕，一個專案設一次**：沒設的一律等你。`foreman project auto-start demo --on` 之後，AI 說能自己做的就不等，做到〔合併〕才停；應該看到 `記好了：demo 自動開的小修不用等你按〔開始〕，做到〔合併〕才等你`。
-  - `--on` 只收你本人在終端機下，`--off` 編輯器裡的 AI 也能下。找書、商品辨識這類正式專案，你本人說了才打開。`foreman project list` 看得到現在是哪一種。
-  - 只管程式自動開的那種、第一次走到〔開始〕的那一刻。設定之前就停著的、你按過〔改方向〕的、你自己開的、拿回來另開的，都照舊等你按。
+- **現在每件都等你按〔開始〕**：資料檔裡一個專案有一格「不用等你按」（`projects.auto_start`），打開的話 AI 說能自己做的就不等、做到〔合併〕才停。但現在沒有任何指令或按鈕打得開它：打開等於替之後每一件先按〔開始〕，這種先同意的不收指令。
+  - 指令只能關：`foreman project auto-start demo --off`，應該看到 `記好了：demo 自動開的小修要等你按〔開始〕`，編輯器裡的 AI 也能下。`foreman project list` 看得到現在是哪一種。
+  - 打開了也只管程式自動開的那種、第一次走到〔開始〕的那一刻。打開之前就停著的、你按過〔改方向〕的、你自己開的、拿回來另開的，都照舊等你按。
 - **登記**：`foreman job settle 31 --done "怎麼做完的"`、`--drop "為什麼不用做"`、`--job 14`（變成工作 14）三選一，`--said` 可以帶你的原話。31 是件號，`job show` 每件最前面的數字，跟工作編號是兩套號；印回來的句子帶那件的內容，打錯看得出來。應該看到 `記好了：31「…」不用做。工作 12 還有 1 件沒處理`；最後一件印 `…工作 12 沒有剩下的事了，走完了`。同一件登記第二次不收；變成的那件工作放棄了，可以再登記一次。
 - **拿回來**：登記錯、或 AI 自己劃錯的，`foreman job take-back 33 --why "工作 9 沒有包含這件"`。原本那件還沒結束就放回清單，留給你處理；已經結束的不重新打開，另開一件小修（`small-fix`）、停在〔開始〕等你，小修的步驟表沒發布就不收。重做交接時換掉的舊份、變成的工作還沒放棄的、原本那件換到沒有收尾那關的步驟表版本又還沒做完的，都不收。
 - **還有沒處理的時候**：核准收尾、放棄、併進別件工作都不收，說還有幾件；也換不到沒有收尾那關的步驟表版本。

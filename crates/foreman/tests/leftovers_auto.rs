@@ -88,6 +88,13 @@ fn project() -> Project {
     }
 }
 
+/// 設成自動開的小修不用等人按〔開始〕。沒有指令或要求打得開，測試直接寫資料檔。
+fn auto_on(db: &std::path::Path) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let sql = "UPDATE projects SET auto_start = 1 WHERE name = 'foreman'";
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+}
+
 fn words(s: &str) -> Words {
     Words::new(s).unwrap()
 }
@@ -560,7 +567,9 @@ impl T {
         let mut t = bare(name);
         t.publish(&small_with_criteria());
         t.h.set_project(project(), By::Cli).unwrap();
-        assert!(t.h.auto_start("foreman", on).unwrap());
+        if on {
+            auto_on(&t.db);
+        }
         t.wrapped(&[("提示", "ai")]);
         assert_eq!(t.ticks(1), [2]);
         (t, 2)
@@ -678,7 +687,7 @@ fn no_other_gate_is_passed_for_you() {
         let wrap = "[[step]]\nid = \"wrap-up\"";
         t.publish(&small_with_criteria().replacen(wrap, &format!("{gate}{wrap}"), 1));
         t.h.set_project(project(), By::Cli).unwrap();
-        t.h.auto_start("foreman", true).unwrap();
+        auto_on(&t.db);
         t.wrapped(&[("提示", "ai")]);
         assert_eq!(t.ticks(1), [2]);
         t.checked(2, 1, Some(true));
@@ -701,7 +710,7 @@ fn once_it_waits_for_you_only_you_can_start_it() {
     let (t, job) = T::opened("start-later", false);
     t.checked(job, 1, Some(true));
     assert!(t.at_start(job));
-    t.h.auto_start("foreman", true).unwrap();
+    auto_on(&t.db);
     let seen = t.row(job).version;
     let edit = Event::SetCriteria {
         items: vec!["提示跟畫面一樣".to_string()],
@@ -776,7 +785,9 @@ fn the_ai_is_asked_first_and_the_job_runs_or_waits() {
         };
         f.h.publish_table(publish, By::Cli).unwrap();
         f.h.set_project(project(), By::Cli).unwrap();
-        f.h.auto_start("foreman", on).unwrap();
+        if on {
+            auto_on(&f.db);
+        }
         let read = |_: &str| Ok("做一件事".to_string());
         f.open(WRAP, &read, &[], Brief::default());
         f.until_it_stops(1);

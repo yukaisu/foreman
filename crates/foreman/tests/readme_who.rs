@@ -33,8 +33,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "project check" => return sample("job new"),
         "account release" => r#"{"release_account":{"account":"a@x.com"}}"#,
         "job settle" => r#"{"settle":{"item":31,"how":{"done":{"how":"換好了"}},"said":null}}"#,
-        "project auto-start --on" => r#"{"auto_start":{"project":"demo","on":true}}"#,
-        "project auto-start --off" => r#"{"auto_start":{"project":"demo","on":false}}"#,
+        "project auto-start --off" => r#"{"auto_start_off":{"project":"demo"}}"#,
         "job take-back" => r#"{"take_back":{"item":33,"why":"劃錯了"}}"#,
         "table publish" => {
             r#"{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試"}}"#
@@ -59,7 +58,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 26] = [
+const COMMANDS: [&str; 25] = [
     "job new",
     "job start",
     "job retry",
@@ -68,7 +67,6 @@ const COMMANDS: [&str; 26] = [
     "project set",
     "project check",
     "project auto-start --off",
-    "project auto-start --on",
     "job settle",
     "job take-back",
     "account release",
@@ -167,7 +165,7 @@ fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
     let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
-    let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair`、`project auto-start --on` | 收 | 不收 | 不收 |\n";
+    let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |\n";
     let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";
     let stage = "| `web pair`（測試環境） | 收 | 收 | 不收 |\n";
     let ok = format!("{good}{all_open}{draft}{only_you}{locked}{stage}");

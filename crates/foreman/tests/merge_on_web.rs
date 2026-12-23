@@ -311,6 +311,10 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "web_pair_stage",
             "web_off",
             "release_account",
+            "settle",
+            "take_back",
+            // 只能把「不用等你按〔開始〕」關掉，不帶開或關：是收回同意，不是先同意。
+            "auto_start_off",
         ],
         "通道收的要求種類變了：先同意類的不准加"
     );
@@ -332,6 +336,9 @@ fn agreeing_ahead_sent_straight_to_the_inbox_is_refused() {
         format!(r#"{{"grant":{{"job":{job},"what":"merge","given":true,"seen":1}}}}"#),
         format!(r#"{{"plan_pass":{{"job":{job},"seen":1}}}}"#),
         format!(r#"{{"pr_merge_agree":{{"job":{job},"seen":1}}}}"#),
+        // 不用等你按〔開始〕：硬送打開的兩種寫法。
+        r#"{"auto_start":{"project":"demo","on":true}}"#.to_string(),
+        r#"{"auto_start_off":{"project":"demo","on":true}}"#.to_string(),
     ] {
         let line = format!(
             "{{\"format\":{},\"schema\":{},\"ask\":{ask}}}\n",

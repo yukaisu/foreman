@@ -213,10 +213,9 @@ pub enum Ask {
         item: i64,
         why: Words,
     },
-    /// 專案自動開的小修不用等你按〔開始〕（`on`），或要等。
-    AutoStart {
+    /// 專案自動開的小修改回要等你按〔開始〕。只有關、沒有開：打開等於先替之後每一件按〔開始〕，指令通道不收先同意類的。
+    AutoStartOff {
         project: String,
-        on: bool,
     },
 }
 
@@ -231,7 +230,7 @@ impl Ask {
             | Ask::WebPairStage
             | Ask::WebOff
             | Ask::SetProject(_)
-            | Ask::AutoStart { .. }
+            | Ask::AutoStartOff { .. }
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::ReleaseAccount { .. } => None,
@@ -283,7 +282,7 @@ impl Ask {
             Ask::ReleaseAccount { .. } => "放開帳號",
             Ask::Settle { .. } => "登記剩下的事",
             Ask::TakeBack { .. } => "拿回剩下的事",
-            Ask::AutoStart { .. } => "設定不用等你按〔開始〕",
+            Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
         }
     }
 
@@ -304,9 +303,8 @@ impl Ask {
             | Ask::ReleaseAccount { .. }
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
+            | Ask::AutoStartOff { .. }
             | Ask::WebOff => is(Kind::Open),
-            // 打開等於先替之後每一件按〔開始〕：只收你本人。關掉誰都收。
-            Ask::AutoStart { on, .. } => is(if *on { Kind::Authority } else { Kind::Open }),
             Ask::Move { mv, .. } => match mv {
                 Move::Start | Move::To(_) => is(Kind::Open),
                 // 指令下的放棄沒有復原（網頁那顆有 10 秒復原）；併進別件把這件收掉。

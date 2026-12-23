@@ -8,8 +8,8 @@
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
 //! 登記好、還沒查過（或內容變了）就自己開一件「查專案」的工作（`tables/project-check.toml`，編在執行檔裡）；`check` 再查一次。
 //! 兩個都只會開新的一件，不動舊的：放棄只收你本人，編輯器裡的 AI 補好之後才重查得了。查什麼見 `engine/program/probe.rs`。
-//! `auto-start`：這個專案自動開的小修要不要等你按〔開始〕。`--on` 只收你本人（歸欄見 `inbox/wire.rs` 的 `Ask::kind`）。
-//! 刻意不做成 `set` 的一個參數：那樣編輯器裡的 AI 改別欄會連帶被擋，開關一次也會白白重查一次專案。
+//! `auto-start --off`：這個專案自動開的小修改回要等你按〔開始〕。`--on` 不收：打開是先同意，指令通道沒有這種要求（`inbox/wire.rs`）。
+//! 刻意不做成 `set` 的一個參數：那樣關一次也會白白重查一次專案。
 //! 工作裡的 AI 下的不收（`Door` 先認是誰下的，見 `who`），免得 AI 把工作指到別的 repo；你本人、編輯器裡的 AI 收。
 //! 寫入一律經 `Door`：控制程式開著就走指令通道。
 
@@ -73,12 +73,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 Ok(Some(_)) => recheck(&ctx, &door, &name),
             }
         }
-        Sub::AutoStart(name, on) => {
+        Sub::AutoStartOff(name) => {
             let hit = Door::open_existing(&ctx.db, cmd_job::clock())
-                .and_then(|door| door.auto_start(&name, on));
+                .and_then(|door| door.auto_start_off(&name));
             match hit {
                 Ok(true) => {
-                    say(&format!("記好了：{name} {}", auto_text(on)));
+                    say(&format!("記好了：{name} {}", auto_text(false)));
                     0
                 }
                 Ok(false) => {
@@ -292,8 +292,8 @@ fn wait_note(door: &Door) -> &'static str {
 enum Sub {
     Set(Set),
     Check(String),
-    /// 專案、不用等你按〔開始〕（`--on`）。
-    AutoStart(String, bool),
+    /// 改回要等你按〔開始〕的專案。
+    AutoStartOff(String),
     /// 帶名字就只印那一個，連查到的每一項。
     List(Option<String>),
 }
@@ -388,15 +388,20 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                 .iter()
                 .any(|(f, _)| !["--db", "--on", "--off"].contains(&f.as_str()))
             {
-                errors.push("project auto-start 只收 --on、--off 與 --db".to_string());
+                errors.push("project auto-start 只收 --off 與 --db".to_string());
             }
             if positional.len() != 1 {
                 errors.push("project auto-start 後面要接一個專案名".to_string());
             }
-            if on == off {
-                errors.push("project auto-start 要給 --on 或 --off 其中一個".to_string());
+            if on {
+                errors.push(
+                    "project auto-start 不收 --on：現在每件自動開的小修都等你按〔開始〕，指令只能改回要等（--off）"
+                        .to_string(),
+                );
+            } else if !off {
+                errors.push("project auto-start 要給 --off".to_string());
             }
-            Sub::AutoStart(positional.first().cloned().unwrap_or_default(), on)
+            Sub::AutoStartOff(positional.first().cloned().unwrap_or_default())
         }
         Some("set") => {
             if has("--on") || has("--off") {

@@ -218,14 +218,9 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
             })),
         ),
         (
-            "auto_start on",
-            true,
-            refused(door.auto_start("demo", true).map(drop)),
-        ),
-        (
-            "auto_start off",
+            "auto_start_off",
             false,
-            refused(door.auto_start("demo", false).map(drop)),
+            refused(door.auto_start_off("demo").map(drop)),
         ),
         ("web_pair", true, refused(door.web_pair().map(drop))),
         (

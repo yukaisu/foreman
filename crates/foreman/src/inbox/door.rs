@@ -289,15 +289,14 @@ impl Door {
         }
     }
 
-    /// 專案自動開的小修不用等你按〔開始〕（`on`），或要等；沒登記過的專案回 `false`。
-    pub fn auto_start(&self, project: &str, on: bool) -> Result<bool, StoreError> {
-        let ask = Ask::AutoStart {
+    /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`。
+    pub fn auto_start_off(&self, project: &str) -> Result<bool, StoreError> {
+        let ask = Ask::AutoStartOff {
             project: project.to_string(),
-            on,
         };
         self.gate(&ask, None)?;
         match self {
-            Door::Own(w) => w.handle().auto_start(project, on),
+            Door::Own(w) => w.handle().auto_start_off(project),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

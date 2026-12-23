@@ -12,7 +12,7 @@ mod store_common;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use store_common::temp_dir;
+use store_common::{dump, temp_dir};
 
 struct Out {
     code: Option<i32>,
@@ -493,10 +493,10 @@ fn ai_started_by_a_worker_cannot_register_a_project() {
     assert_eq!(out(cmd).code, Some(0));
 }
 
-/// 自動開的小修不用等你按〔開始〕：你本人開得了，編輯器裡的 AI 只關得了，工作裡的 AI 都不行。
+/// 自動開的小修不用等你按〔開始〕：指令誰都打不開，你本人與編輯器裡的 AI 關得了，工作裡的 AI 不行。
 /// 改專案的其他登記不動它；專案換了位置或遠端變回要按，並說一聲：只比位置的話，編輯器裡的 AI 換掉遠端就能讓別的 repo 不等人就開工。
 #[test]
-fn only_you_can_turn_auto_start_on_and_a_moved_project_loses_it() {
+fn nobody_turns_auto_start_on_by_command_and_a_moved_project_loses_it() {
     let s = site("auto-start");
     let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
     let auto = |who: &str, on: &str| {
@@ -511,22 +511,31 @@ fn only_you_can_turn_auto_start_on_and_a_moved_project_loses_it() {
     };
     let set = |more: &[&str]| ok(&[&["project", "set", "demo", "--path"], more].concat());
     ok(&["project", "set", "other", "--path", repo]);
-    let o = auto("person", "--on");
+    let o = auto("person", "--off");
     assert_eq!(o.code, Some(1), "{}", o.err);
     assert!(o.out.contains("專案 demo 還沒登記：先 "), "{}", o.out);
     set(&[repo]);
 
-    for (who, on) in [("editor", "--on"), ("job", "--on"), ("job", "--off")] {
-        let o = auto(who, on);
-        assert_eq!(o.code, Some(2), "{who} {on}：{}", o.out);
+    let before = dump(&s.db);
+    for who in ["person", "editor", "job"] {
+        let o = auto(who, "--on");
+        assert_eq!(o.code, Some(2), "{who}：{}", o.out);
+        assert!(
+            o.err.contains("現在每件自動開的小修都等你按〔開始〕"),
+            "{}",
+            o.err
+        );
     }
-    let on = "demo 自動開的小修不用等你按〔開始〕，做到〔合併〕才等你";
-    let off = "自動開的小修要等你按〔開始〕";
+    assert_eq!(dump(&s.db), before, "打不開，資料檔也沒變");
+    // 沒有指令打得開：直接寫資料檔。
     let auto_on = || {
-        let o = auto("person", "--on");
-        assert_eq!((o.code, o.out), (Some(0), format!("記好了：{on}\n")));
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        let sql = "UPDATE projects SET auto_start = 1 WHERE name = 'demo'";
+        assert_eq!(conn.execute(sql, []).unwrap(), 1);
     };
+    let off = "自動開的小修要等你按〔開始〕";
     auto_on();
+    assert_eq!(auto("job", "--off").code, Some(2));
     let list = ok(&["project", "list"]);
     let lines: Vec<&str> = list.lines().collect();
     assert!(lines[0].contains("不用等你按〔開始〕"), "{list}");
@@ -554,9 +563,9 @@ fn only_you_can_turn_auto_start_on_and_a_moved_project_loses_it() {
     }
 
     for (args, want) in [
-        (vec!["demo"], "要給 --on 或 --off 其中一個"),
-        (vec!["demo", "--on", "--off"], "要給 --on 或 --off 其中一個"),
-        (vec!["--on"], "後面要接一個專案名"),
+        (vec!["demo"], "要給 --off"),
+        (vec!["demo", "--on", "--off"], "不收 --on"),
+        (vec!["--off"], "後面要接一個專案名"),
     ] {
         let o = s.run(&[&["project", "auto-start"], &args[..]].concat());
         assert_eq!(o.code, Some(2));

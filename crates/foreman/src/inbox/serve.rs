@@ -407,7 +407,7 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing, stage: bool) -> Result<Answ
             let name = p.name.clone();
             return h.set_project(p, By::Cli).map(|()| Answer::Project(name));
         }
-        Ask::AutoStart { project, on } => return h.auto_start(&project, on).map(Answer::Found),
+        Ask::AutoStartOff { project } => return h.auto_start_off(&project).map(Answer::Found),
         Ask::Settle { item, how, said } => {
             let by = By::Cli;
             let act = SettleAct {
