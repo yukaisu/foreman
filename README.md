@@ -1382,7 +1382,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 
 跟假 AI 不一樣的地方：
 
-- **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。三份設定檔（你家目錄的、AI 資料夾的專案與本機那兩份）一份都不讀（`--restricted`），規則、檢查與外掛工具也不載入（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；工具只給指令、讀檔、寫檔、改檔四種（加交結果表的那一個）；對話紀錄保留天數明寫成 365 天、對話到 100 萬 token 才自動整理。AI 的環境帶 `foreman run` 自己的 PATH（`--ai-path-prepend` 的資料夾排最前面）與 `DISABLE_AUTOUPDATER=1`（不讓控制程式叫起來的 AI 把你電腦上的 Claude Code 升版）、`CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR=1`（模型判斷有一次沒回答時，只有那個動作不做，不把整次算成出錯），拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`CLAUDE_CODE_SIMPLE`。
+- **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。三份設定檔（你家目錄的、AI 資料夾的專案與本機那兩份）一份都不讀（`--restricted`），規則、檢查與外掛工具也不載入（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；工具只給指令、讀檔、寫檔、改檔四種（加交結果表的那一個）；思考深度固定用高（`--effort high`，不帶會是預設的中）；對話紀錄保留天數明寫成 365 天、對話到 100 萬 token 才自動整理。AI 的環境帶 `foreman run` 自己的 PATH（`--ai-path-prepend` 的資料夾排最前面）與 `DISABLE_AUTOUPDATER=1`（不讓控制程式叫起來的 AI 把你電腦上的 Claude Code 升版）、`CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR=1`（模型判斷有一次沒回答時，只有那個動作不做，不把整次算成出錯），拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`CLAUDE_CODE_SIMPLE`。
 - **AI 拿到的 GitHub 登入是假的**：AI 的環境帶 `GH_CONFIG_DIR=<資料檔名>-claude/decoy-gh`，`gh` 與 `git`（經過 `gh auth git-credential`）讀到的是工人每次起 AI 前重寫的一串亂數，GitHub 回 `Bad credentials (HTTP 401)`，公開的 repo 用 `gh` 也查不了。控制程式自己推分支、開 PR、合併照舊用你的登入；它跑檢查腳本那一格也給假的（見〈檢查腳本怎麼回報〉）。下面三種 AI 不起，那一格停在沒做完，照原因處理後按〔重試〕：
   - `AI 的環境有名字像金鑰的變數：<名字>`（名字含 `API_KEY`、`TOKEN`、`SECRET`，或以 `ANTHROPIC_` 開頭）：跑 `systemctl --user unset-environment <名字>`，不用重開控制程式。重試還是這句，刪掉 `~/.config/environment.d/` 裡設它的那行、跑 `systemctl --user daemon-reload`。
   - `誘餌登入被換成連結：<路徑>`：`rm <路徑>`，只刪連結、不動它指的地方；下次起 AI 會重建。
