@@ -183,7 +183,7 @@ fn stuck_sql() -> String {
     )
 }
 
-/// 交接重做時換掉的不算：在來源最近一次交的那份清單裡，或重做前就變成工作、你登記過的（新的那份不會再列它）。
+/// 交接重做時換掉的不算：在來源最近一次交的那份清單裡，或重做前就變成工作、你登記過的（新的那份多半不列它；又列了的話拿回來會有兩件，劃掉一件）。
 pub(super) const LATEST: &str = "(l.state = 'job' OR l.actor IS NOT 'program' OR l.run IS (SELECT max(run) FROM leftover_lists x WHERE x.job_id = l.job_id))";
 
 /// 等它的工作看它現在怎樣（給 `Waited::from_kind`）：停在收尾的算做完。

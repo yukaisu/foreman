@@ -13,7 +13,7 @@ use flow_common::{Answer, flow};
 use foreman::store::said::{Gave, Said, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use foreman::store::{
     Act, Actor, Answer as Picked, AnswerHow, BlockRow, BlockWrite, Brief, By, JobId, QuestionWrite,
-    SettleAct, SettleHow, StoreError, TakeBackAct,
+    SettleAct, SettleHow, StoreError, SwitchAct, SwitchHow, TakeBackAct,
 };
 use foreman::taipei::date;
 use foreman_core::decide::Status;
@@ -258,7 +258,10 @@ fn handing_over_again_can_keep_the_block() {
     assert_eq!(t.one(1).talk.unwrap().0, "先問法務");
     // 換掉的那件不收，那塊不受影響。
     let old = t.h.block(BlockWrite::Split { item: 1 }).unwrap_err();
-    assert!(old.to_string().contains("換掉的舊清單"), "{old}");
+    assert!(
+        matches!(old, StoreError::BadLeftover { item: 1, .. }),
+        "{old}"
+    );
     assert!(!t.one(1).alone);
     let split = BlockWrite::Split { item: 3 };
     assert_eq!(t.h.block(split).unwrap().block, 1);
@@ -434,6 +437,32 @@ fn the_fix_decides_when_a_block_is_over() {
     assert!(t.live().iter().any(|b| b.0 == 2));
     t.settle(2, dropped("不用改了"));
     assert!(t.live().iter().all(|b| b.0 != 2));
+}
+
+/// 停在收尾、程式已經自動開了小修，再換版退回交接重做：那件小修還在做，留在原本那塊。
+#[test]
+fn a_fix_already_opened_survives_a_redo() {
+    let mut t = t("blocks-moveback");
+    t.publish(WRAP);
+    let job = t.left(vec![item("改提示", "ai"), item("定版面", "you")]);
+    assert_eq!(t.ticks(2).len(), 1);
+    t.publish(&WRAP.replace("title = \"收尾\"\nask", "title = \"收尾了\"\nask"));
+    let to = "handoff".to_string();
+    let act = SwitchAct {
+        job,
+        to: 2,
+        how: SwitchHow::MoveBack { to },
+        why: words("重寫交接"),
+        seen: t.row(job).version,
+        by: By::Cli,
+    };
+    t.h.switch_table(act).unwrap();
+    let Status::Running { run, .. } = t.status(job) else {
+        panic!("{:?}", t.status(job))
+    };
+    t.gave(job, run, vec![item("定版面改寫", "you")]);
+    let one = |id, what: &str| (id, vec![what.to_string()]);
+    assert_eq!(t.names(), [one(1, "改提示"), one(3, "定版面改寫")]);
 }
 
 /// 開成的小修問了一題、還沒答：狀態還是在跑，一樣算要你。

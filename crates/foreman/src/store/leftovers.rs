@@ -541,7 +541,7 @@ pub(in crate::store) fn take_back(
     if state == "open" {
         return Err(bad("還沒處理，本來就在清單上".to_string()));
     }
-    // 重做時換掉的舊份：同一件多半在新的那份裡，拿回來會變兩件。
+    // 重做時程式換掉的舊份：同一件多半在新的那份裡，拿回來會變兩件。你登記過的照收。
     if !latest {
         return Err(replaced(item));
     }
