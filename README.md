@@ -2228,6 +2228,8 @@ scripts/stage.sh deploy
 
 印出開了哪件工作；把 `check` 換成 `list` 再下一次，看到 `可以開工作` 就是查過了。
 
+查出來缺的是「PATH 指到專案裡」時，不要照貼它印的 `foreman service install`，那會裝到正式那套。測試環境的 PATH 是 `setup` 從正式服務檔抄的：先從乾淨的終端機把正式服務重裝好，再把測試環境整個重來（拿掉 `stage-foreman` 服務、刪掉測試環境資料夾、重跑 `scripts/stage.sh setup`）。
+
 **走一輪**（deploy 之後；在 Claude Code 裡跑也行）：
 
 ```

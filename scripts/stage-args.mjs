@@ -103,8 +103,9 @@ export function notReset(last, rulesOff) {
 // 認不出來的字當成還沒查過：停下，不往下走。
 // `bin` 是測試環境那支的位置：印出來的指令寫 `foreman …`，照貼會叫到正式那支（可能還是沒有這道檢查的舊版），所以前面先說。
 export function notChecked(said, bin) {
-  if (said.includes('正在查：工作')) return `練習專案正在查跑不跑得起來，等它查完再走一輪：\n${said}`;
-  return said.includes('可以開工作（') ? null : `練習專案還沒查過、或查了沒過，開不了工作。處理好、查過再走一輪。\n下面印的 foreman 是正式那支：project、job 的指令換成 ${bin} 再貼；叫你重裝服務的不要照貼（會裝到正式那套），看 README「測試環境」。\n${said}`;
+  const how = `下面印的 foreman 是正式那支：project、job 的指令換成 ${/\s/.test(bin) ? `'${bin}'` : bin} 再貼；叫你重裝服務的不要照貼（會裝到正式那套），看 README「測試環境」。\n${said}`;
+  if (said.includes('正在查：工作')) return `練習專案正在查跑不跑得起來，等它查完再走一輪。\n${how}`;
+  return said.includes('可以開工作（') ? null : `練習專案還沒查過、或查了沒過，開不了工作。處理好、查過再走一輪。\n${how}`;
 }
 
 // 還沒結束的工作（改版工作與 --park 留下的不算），免得兩件搶額度。`sql` 收查詢、回每一列。
