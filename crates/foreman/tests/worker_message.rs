@@ -68,6 +68,7 @@ fn an_order() -> Order {
         may_ask: false,
         chat: Vec::new(),
         rules_note: true,
+        watch: None,
     }
 }
 
@@ -78,6 +79,8 @@ const OLD_ORDER_TEXT: &str = r#"{"format":1,"job":7,"run":2,"step":1,"step_name"
 
 fn a_beat() -> Beat {
     Beat {
+        model: None,
+        model_asked: None,
         format: 1,
         seq: 4,
         at: 1_796_774_400_000,
@@ -94,6 +97,9 @@ const BEAT_TEXT: &str =
 
 fn a_finish() -> Finish {
     Finish {
+        no_model_rules: false,
+        model: None,
+        model_asked: None,
         format: 1,
         run: Some(2),
         outcome: Outcome::Failed {
@@ -115,6 +121,8 @@ fn a_finish() -> Finish {
         quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
+        changed: None,
+        compared: false,
     }
 }
 
@@ -153,6 +161,82 @@ fn three_messages_have_fixed_text_and_read_back() {
     assert_eq!(read_order(&dir).unwrap(), Some(an_order()));
     assert_eq!(read_beat(&dir).unwrap(), Some(a_beat()));
     assert_eq!(read_finish(&dir).unwrap(), Some(a_finish()));
+}
+
+/// 盯著的檔那幾欄：寫了讀得回來；沒有的舊派工單、舊結果檔照讀，當成不比、沒比過（上面 `ORDER_TEXT`、`FINISH_TEXT`）。
+#[test]
+fn watched_files_fields_have_fixed_text() {
+    use foreman::guard::prints::{Built, Skip, Spot, Watch};
+    let dir = temp_dir("watch-fields");
+    let order = Order {
+        watch: Some(Watch {
+            spots: vec![Spot {
+                path: PathBuf::from("/h/a"),
+                committed_ok: true,
+                settings: false,
+            }],
+            skip: vec![Skip {
+                path: PathBuf::from("/h/k"),
+                prefix: true,
+            }],
+            path_env: "/bin".to_string(),
+            built_exe: Some(Built {
+                exe: PathBuf::from("/h/f"),
+                from: PathBuf::from("/s/f"),
+            }),
+        }),
+        ..an_order()
+    };
+    write_order(&dir, &order).unwrap();
+    let text = std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap();
+    let want = r#","watch":{"spots":[{"path":"/h/a","committed_ok":true,"settings":false}],"skip":[{"path":"/h/k","prefix":true}],"path_env":"/bin","built_exe":{"exe":"/h/f","from":"/s/f"}}}"#;
+    assert_eq!(
+        text,
+        format!("{}{want}", ORDER_TEXT.strip_suffix('}').unwrap())
+    );
+    assert_eq!(read_order(&dir).unwrap(), Some(order));
+    let finish = Finish {
+        changed: Some("變了".to_string()),
+        compared: true,
+        ..a_finish()
+    };
+    write_finish(&dir, &finish).unwrap();
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    let want = r#","changed":"變了","compared":true}"#;
+    assert_eq!(
+        text,
+        format!("{}{want}", FINISH_TEXT.strip_suffix('}').unwrap())
+    );
+    assert_eq!(read_finish(&dir).unwrap(), Some(finish));
+}
+
+/// 模型那兩欄：沒有就不寫（上面那支的固定字串沒有它），有就照抄、讀得回來。
+#[test]
+fn model_is_written_only_when_known() {
+    let dir = temp_dir("model");
+    let (model, asked) = (
+        Some("claude-opus-5-6".to_string()),
+        Some("opus".to_string()),
+    );
+    let beat = Beat {
+        model: model.clone(),
+        model_asked: asked.clone(),
+        ..a_beat()
+    };
+    let finish = Finish {
+        model,
+        model_asked: asked,
+        ..a_finish()
+    };
+    write_beat(&dir, &beat).unwrap();
+    write_finish(&dir, &finish).unwrap();
+    for name in [BEAT_FILE, RESULT_FILE] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let want = r#""model":"claude-opus-5-6","model_asked":"opus""#;
+        assert!(text.contains(want), "{name}：{text}");
+    }
+    assert_eq!(read_beat(&dir).unwrap(), Some(beat));
+    assert_eq!(read_finish(&dir).unwrap(), Some(finish));
 }
 
 #[test]
@@ -571,4 +655,9 @@ fn order_guard_round_trips_and_old_orders_have_none() {
     assert_eq!(back, o);
     let old: Order = serde_json::from_str(OLD_ORDER_TEXT).unwrap();
     assert_eq!(old.ai.guard, None);
+    // 位置只有最早那四欄的派工單：讀得懂、照舊擋。
+    let place: foreman::guard::Place =
+        serde_json::from_str(r#"{"path":".ssh","read":true,"write":true,"why":"SSH 金鑰"}"#)
+            .unwrap();
+    assert_eq!(place, foreman::guard::Place::secret(".ssh", "SSH 金鑰"));
 }

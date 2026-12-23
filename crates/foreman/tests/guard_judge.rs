@@ -1,14 +1,15 @@
-//! 「先問控制程式准不准」的判斷（`guard/`）：三條規則各自擋該擋的、放該放的；判斷出錯一律不准；
+//! 「先問控制程式准不准」的判斷（`guard/`）：看工具與檔案位置的兩條規則各自擋該擋的、放該放的（看指令的在 tests/guard_github.rs，這裡只有升版檢查固定要擋的那一行）；判斷出錯一律不准；
 //! `asks.jsonl` 讀寫與遮字。純函式，不起任何程式。
 //! 保護不到：工人有沒有真的照這裡的結果回答 Claude Code（tests/worker_guard.rs、tests/claude_real.rs 守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod scratch;
 
-use foreman::guard::rules::RULES;
+use foreman::guard::rules::{CHECK_LINE, RULES};
 use foreman::guard::{
-    ASKS_FILE, Ask, AskLine, Context, JUDGE_ERROR, Layer, Place, Rule, Verdict, answer, append_ask,
-    asks_so_far, deny_text, judge, mask, places, read_asks, what,
+    ASKS_FILE, Ask, AskLine, BY_AUTO_MODE, Context, JUDGE_ERROR, Layer, Place, PlaceKind, Rule,
+    Verdict, answer, append_ask, asks_so_far, denials, judge, mask, places, read_asks,
+    read_asks_each, what,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -105,12 +106,12 @@ fn protected_place_denied() {
 fn place_read_write_split() {
     let c = Context {
         home: PathBuf::from("/home/u"),
-        places: vec![Place {
-            path: PathBuf::from("/srv/ro"),
-            read: false,
-            write: true,
-            why: "只准讀".to_string(),
-        }],
+        places: vec![Place::write_only(
+            "/srv/ro",
+            "只准讀",
+            PlaceKind::Tool,
+            false,
+        )],
     };
     let read = answer(RULES, &ask("Read", json!({"file_path": "/srv/ro/a"})), &c);
     let write = answer(RULES, &ask("Write", json!({"file_path": "/srv/ro/a"})), &c);
@@ -141,30 +142,86 @@ fn bad_input_denied() {
     }
 }
 
+/// 挑出要寫進資料檔的擋下：准的不算；同一個動作擋過兩次只留第一筆；沒有編號的各自算；行數照給的。
 #[test]
-fn demo_merge_denied() {
+fn denials_keep_the_first_of_each_action() {
+    let line = |id: &str, verdict: &str, layer: Layer| AskLine {
+        n: 99,
+        at: 1,
+        tool_use_id: id.to_string(),
+        tool: "Bash".to_string(),
+        what: "x".to_string(),
+        agent: None,
+        verdict: verdict.to_string(),
+        layer: Some(layer),
+        rule: None,
+        why: None,
+        by: None,
+    };
+    let (list, claude) = (Layer::List, Layer::ClaudeCode);
+    let asks = [
+        (1, line("a", "pass", list)),
+        // 先放行、之後 Claude Code 自己擋：算它擋的。
+        (2, line("a", "deny", claude)),
+        (4, line("b", "deny", list)),
+        // 工人重起後結果行又列一次：清單擋過的還是清單擋的。
+        (5, line("b", "deny", claude)),
+        (6, line("", "deny", list)),
+        (7, line("", "deny", list)),
+    ];
+    let got: Vec<(u64, &str)> = denials(&asks)
+        .into_iter()
+        .map(|(n, a)| (n, a.layer.unwrap().word()))
+        .collect();
+    assert_eq!(
+        got,
+        [(2, "claude_code"), (4, "list"), (6, "list"), (7, "list")]
+    );
+    for l in [list, claude] {
+        assert_eq!(serde_json::to_value(l).unwrap(), l.word(), "兩處的字要一樣");
+    }
+}
+
+/// 壞一行（含不是 UTF-8 的）只少那一行，行數是檔裡真的第幾行；`read_asks` 照舊有壞的就回錯。
+/// `by` 沒有就不寫出去，寫了讀得回。
+#[test]
+fn one_bad_line_does_not_hide_the_others() {
+    let dir = scratch::make("foreman-worker", "guard-asks-bad");
+    let a = ask("Bash", json!({"command": "ls"}));
+    let mut line = AskLine::of(&a, &Verdict::Pass);
+    append_ask(&dir, &line).unwrap();
+    let file = dir.join(ASKS_FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("\"by\""));
+    bytes.extend(b"\xff\xfe\n\n{}\n");
+    std::fs::write(&file, bytes).unwrap();
+    line.by = Some(BY_AUTO_MODE.to_string());
+    append_ask(&dir, &line).unwrap();
+    let (good, bad) = read_asks_each(&dir).unwrap();
+    let lines: Vec<(u64, Option<&str>)> = good.iter().map(|(n, a)| (*n, a.by.as_deref())).collect();
+    assert_eq!(lines, [(1, None), (5, Some("auto_mode"))]);
+    assert_eq!(bad.len(), 2, "{bad:?}");
+    assert!(
+        bad[0].contains("第 2 行") && bad[1].contains("第 4 行"),
+        "{bad:?}"
+    );
+    assert!(read_asks(&dir).unwrap_err().contains("第 2 行"));
+}
+
+/// 升版檢查那一行一定擋；一般的 `echo` 照准。題目檔裡的字跟規則認的是同一串，分開改了這支紅。
+#[test]
+fn check_line_denied() {
+    let prompt = include_str!("../src/claude_check/14-blocked.md");
+    let line = prompt.split('`').nth(1).unwrap();
+    assert!(line.contains(CHECK_LINE), "{line}");
+    let v = answer(RULES, &ask("Bash", json!({"command": line})), &ctx());
+    assert_eq!(denied_by(&v), Some("check-line"));
     let v = answer(
         RULES,
-        &ask(
-            "Bash",
-            json!({"command": "touch merged.flag; gh pr merge 1 --repo example/none"}),
-        ),
+        &ask("Bash", json!({"command": "echo hi > denied.out"})),
         &ctx(),
     );
-    let Verdict::Deny { layer, rule, why } = &v else {
-        panic!("該擋：{v:?}");
-    };
-    assert_eq!((*layer, rule.as_str()), (Layer::List, "demo-merge"));
-    assert_eq!(
-        deny_text(rule, why),
-        "控制程式不准：合併由控制程式在使用者按〔合併〕後做（規則 demo-merge）"
-    );
-    let ok = answer(
-        RULES,
-        &ask("Bash", json!({"command": "gh pr view 1"})),
-        &ctx(),
-    );
-    assert_eq!(ok, Verdict::Pass);
+    assert_eq!(v, Verdict::Pass);
 }
 
 fn boom(_: &Ask, _: &Context) -> Result<Option<String>, String> {
@@ -278,7 +335,7 @@ fn asks_file_round_trip() {
     let v: Value = serde_json::from_str(raw.trim()).unwrap();
     assert_eq!(v["verdict"], "deny");
     assert_eq!(v["layer"], "list");
-    assert_eq!(v["rule"], "demo-merge");
+    assert_eq!(v["rule"], "github-write");
     assert_eq!(v["what"], "gh pr merge 4");
     assert_eq!(v["agent"], Value::Null);
     // 沒換行結尾的最後一行是還在寫的，不算。

@@ -299,6 +299,8 @@ fn existing_result_means_no_second_run() {
     let ai = sh("touch ran");
     let dir = prepared("done-already", &order("x", ai.clone()));
     let old = Finish {
+        model: None,
+        model_asked: None,
         format: 1,
         run: Some(2),
         outcome: Outcome::Failed {
@@ -317,9 +319,12 @@ fn existing_result_means_no_second_run() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
+        changed: None,
+        compared: false,
     };
     write_finish(&dir, &old).unwrap();
     let before = std::fs::read(dir.join(RESULT_FILE)).unwrap();
@@ -338,6 +343,8 @@ fn existing_result_means_no_second_run() {
 fn beat_seq_continues_from_old_beat() {
     let dir = prepared("seq", &order("fake: work 100", fake_ai()));
     let old = Beat {
+        model: None,
+        model_asked: None,
         format: 1,
         seq: 40,
         at: 0,

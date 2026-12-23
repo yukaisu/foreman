@@ -266,6 +266,8 @@ fn only_what_the_order_asked_for_is_passed_on() {
         evidence: "沒做".to_string(),
     }];
     let f = Finish {
+        model: None,
+        model_asked: None,
         format: 1,
         run: Some(2),
         outcome: Outcome::Passed { children: None },
@@ -282,9 +284,12 @@ fn only_what_the_order_asked_for_is_passed_on() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
+        changed: None,
+        compared: false,
     };
     let report = |o: &Order| match event_of(2, f.clone(), Some(o)).0 {
         Event::Passed { report, .. } => report,

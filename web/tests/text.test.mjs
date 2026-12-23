@@ -11,7 +11,8 @@ import {
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
-  criteriaHead, criteriaStale, criteriaVerdict
+  criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
+  deniedAct, deniedWho,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -102,11 +103,11 @@ test('格式外的值不讓頁面當掉：提醒那筆不是物件就略過、�
   assert.equal(stale.bold, '連不上，不知道資料停在幾點。');
 });
 
-test('每份假資料都畫得出系統橫條，trouble 有換版與提醒兩行、offline 寫 3 分鐘前', async () => {
+test('每份假資料都畫得出系統橫條，trouble 有換版與提醒共三行、offline 寫 3 分鐘前', async () => {
   for (const name of ['normal', 'trouble', 'offline', 'unpaired']) {
     const fx = JSON.parse(await readFile(new URL(`../fixtures/${name}.json`, import.meta.url), 'utf8'));
     const lines = sysLines({ transport: fx.transport, now: fx.now, snapshot: fx.snapshot, error: null, versionChanged: false });
-    const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health'], offline: ['stale'] }[name];
+    const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health', 'health'], offline: ['stale'] }[name];
     assert.deepEqual(lines.map((l) => l.kind), want, name);
     if (name === 'offline') assert.match(lines[0].bold, /^連不上，資料停在 \d+\/\d+ \d\d:\d\d（3 分鐘前）。$/);
   }
@@ -400,6 +401,7 @@ test('額度：幾點重算、停到幾點、標籤字', () => {
   assert.equal(blockedLabel('quota'), '等額度');
   assert.equal(blockedLabel('quota_unknown'), '等額度');
   assert.equal(blockedLabel('no_age_gate'), '沒起 AI');
+  assert.equal(blockedLabel('bad_guard'), '沒起 AI');
   assert.equal(blockedLabel('constructor'), '沒起 AI');
   assert.equal(spanLabel('five_hour'), '5 小時');
   assert.equal(spanLabel('seven_day'), '7 天');
@@ -555,4 +557,19 @@ test('重試中的在做那件，第二行寫做哪件事卡住、試了幾次�
   // 形狀不對（沒有第幾次）照平常寫。
   const odd = { id: 2, title: '工作', ai: { doing: '在改檔', blocked: null, retry: { action: 'merge' } } };
   assert.equal(sentence(odd, 'working', ctx), '在改檔');
+});
+
+test('被擋下的動作：想做什麼、誰擋的，跟終端機照同一張對照表', async () => {
+  const shared = JSON.parse(await readFile(new URL('../../crates/foreman/tests/fixtures/denied-said.json', import.meta.url), 'utf8'));
+  assert.ok(shared.length >= 9, `對照表只有 ${shared.length} 列`);
+  for (const row of shared) assert.deepEqual([deniedAct(row), deniedWho(row)], [row.act, row.who], JSON.stringify(row));
+});
+
+test('沒審過那格：幾個、審查寫在哪、按合併還是先勾，各寫對的那句', () => {
+  assert.deepEqual(unreviewedText(2, 'card'), [
+    'PR 裡有 2 個提交不是控制程式推的，沒審過',
+    '下面寫的審查沒看過這 2 個，要不要合請先點開看。按〔合併〕後會先查裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。',
+  ]);
+  assert.match(unreviewedText(1, 'press')[1], /^程式審查沒看過這個，.*按〔合併〕後會先查/);
+  assert.match(unreviewedText(1, 'ahead')[1], /勾了〔檢查過了就自己合〕，合之前會先查/);
 });

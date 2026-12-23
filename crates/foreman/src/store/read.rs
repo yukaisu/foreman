@@ -12,6 +12,7 @@ use super::{
     Read, Readable, ReportRow, RunRow, StoreError, TableRow, TableVersion, Unreadable, UpgradeRow,
     VERDICTS, WebState, You,
 };
+use crate::web::files::encode;
 use foreman_core::decide::{Job, Note, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
@@ -41,7 +42,7 @@ pub struct Reader {
 
 pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
      returned, account, reported_by, worker, lease_until, beat_at, last_output_at, present, \
-     present_changed_at, worker_pid, worker_started, retry";
+     present_changed_at, worker_pid, worker_started, retry, model";
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
@@ -226,6 +227,22 @@ pub fn copy_to(src: &Path, dest: &Path) -> Result<(i64, i64), CopyError> {
         Ok((version, jobs))
     };
     copy().map_err(CopyError::Copy)
+}
+
+/// 檔頭的 `application_id`（測試環境的記號，見 `cmd_stage`）；讀不到（不在、不是 SQLite、路徑不是 UTF-8）回 `None`。
+/// 只經 SQLite 讀，不自己開檔：Linux 上同一支程式關掉那個檔的任何一個把手，就把它對那個檔的鎖全部放掉，
+/// 之後別的程式開關一次資料檔，控制程式讀檔就全回 disk I/O error（`tests/stage_mark.rs` 守）。
+/// `immutable`：不拿鎖，也不在旁邊建 `-wal`、`-shm`（一般的唯讀開法會留下這兩個）。它不看 WAL 裡還沒搬的內容，
+/// 沒關係：記號在開 WAL 之前就寫進主檔、之後不改。
+pub fn mark(db: &Path) -> Option<i32> {
+    let real = db.canonicalize().ok()?;
+    // 路徑裡的空白、`?`、`#` 要編過，不然會被當成網址的參數。
+    let path: Vec<String> = real.to_str()?.split('/').map(encode).collect();
+    let uri = format!("file:{}?immutable=1", path.join("/"));
+    let uri_flag = OpenFlags::SQLITE_OPEN_URI;
+    let conn =
+        Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | uri_flag).ok()?;
+    (conn.pragma_query_value(None, "application_id", |r| r.get(0))).ok()
 }
 
 impl Reader {
@@ -548,10 +565,18 @@ impl Reader {
 
     /// 這件工作的 PR（`prs` 那一列）；沒開過是 `None`。
     pub fn pr_row(&self, job: JobId) -> Result<Option<super::PrSaid>, StoreError> {
-        let sql = "SELECT number, url, head, state, updated_at FROM prs WHERE job_id = ?1";
+        let sql = "SELECT number, url, head, state, updated_at, others FROM prs WHERE job_id = ?1";
         Ok(self
             .conn
             .query_row(sql, [job], |r| {
+                let others: String = r.get(5)?;
+                let others = serde_json::from_str(&others).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        5,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
                 Ok(super::PrSaid {
                     number: r.get(0)?,
                     url: r.get(1)?,
@@ -559,6 +584,7 @@ impl Reader {
                     state: r.get(3)?,
                     updated_at: Some(r.get(4)?),
                     carried: false,
+                    others: Some(others),
                 })
             })
             .optional()?)
@@ -1365,6 +1391,20 @@ impl Reader {
         super::chat::of_job(&self.conn, job)
     }
 
+    /// 這件工作裡 AI 被擋下的每一筆動作，照執行與先後（`job show` 插進歷史）。
+    pub fn denials(&self, job: JobId) -> Result<Vec<super::denials::DeniedRow>, StoreError> {
+        super::denials::of_job(&self.conn, job)
+    }
+
+    /// 這件工作裡 AI 共被擋下幾次，與最近 `limit` 筆，新的在前（新首頁的面板）。
+    pub fn denials_recent(
+        &self,
+        job: JobId,
+        limit: u32,
+    ) -> Result<(u64, Vec<super::denials::DeniedRow>), StoreError> {
+        super::denials::recent_of_job(&self.conn, job, limit)
+    }
+
     /// 這件工作第 `step` 格第 `entry` 次進格時問過、已經答了的題，照問的順序（給答完那次的派工單）。
     /// 同一次進格可能問過好幾輪（答完又問），全部都給；選項讀不懂（只有手改資料檔）的那題，選了哪個照 key 寫。
     /// 退回後重新進格是新的一次，上一次進格的答案不帶（拿掉比 `entry` tests/questions_flow.rs 的 `a_rejected_step_starts_over_without_the_old_answers` 會紅）。
@@ -1527,6 +1567,7 @@ pub(super) fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
         present_changed_at: r.get(16)?,
         proc: proc_of(r)?,
         retry: r.get(19)?,
+        model: r.get(20)?,
     })
 }
 

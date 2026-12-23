@@ -49,6 +49,33 @@ fn calls(needles: &[&str]) -> Vec<(String, usize)> {
     out
 }
 
+/// 只拿程式名跟 AI 下的指令比對、自己不起程式的檔。列進來的檔同時查沒有起程式的寫法，例外才不會變成洞。
+const ONLY_COMPARES: &[&str] = &["crates/foreman/src/guard/shell.rs"];
+
+fn only_compares(file: &str) -> bool {
+    if !ONLY_COMPARES.contains(&file) {
+        return false;
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(file);
+    let text = std::fs::read_to_string(path).unwrap();
+    for bad in [
+        "process::",
+        "::process",
+        "Command::new",
+        "crate::",
+        "libc::",
+        "unsafe",
+    ] {
+        assert!(
+            !text.contains(bad),
+            "{file} 有 {bad}：會起程式的檔不能列在 ONLY_COMPARES"
+        );
+    }
+    true
+}
+
 #[test]
 fn only_workspace_git_runs_git() {
     // 檔頭那行說明也寫了 `Command::new("git")`，所以 git.rs 是兩次：一次說明、一次真的叫。
@@ -71,7 +98,7 @@ fn git_name_is_not_handed_to_other_starters() {
     let found = calls(&[r#"("git","#, r#"=["git","#, r#"=vec!["git","#]);
     let outside: Vec<_> = found
         .into_iter()
-        .filter(|(f, _)| f != "crates/foreman/src/workspace/git.rs")
+        .filter(|(f, _)| f != "crates/foreman/src/workspace/git.rs" && !only_compares(f))
         .collect();
     assert!(
         outside.is_empty(),

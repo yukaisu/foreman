@@ -781,6 +781,10 @@ fn check_print_covers_schema_prompts_and_titles() {
         assert!(parts.contains(f), "固定參數 {f} 沒算進指紋");
     }
     assert!(parts.contains(&HELLO), "註冊那一行沒算進指紋");
+    assert!(
+        parts.contains(&foreman::guard::model::sample()),
+        "給模型判斷的規則沒算進指紋"
+    );
     let a = check_print();
     assert_eq!(a.len(), 64);
     for i in 0..parts.len() {

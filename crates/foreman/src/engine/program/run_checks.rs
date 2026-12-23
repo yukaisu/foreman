@@ -13,11 +13,13 @@
 //! 6. 核對 HEAD 還是第 4 步那顆、已追蹤的檔沒被改；不符算腳本起不來。
 //! 7. 判（`check_run::judge`），交回結果與回報。
 //!
+//! 每次跑之前擺好誘餌登入（`worker/decoy.rs`），腳本裡的 `gh` 只拿得到它；擺不好就不跑、停下。
+//!
 //! 每兩步之間叫一次 `mark`。被砍掉重來無妨：不推、不提交，只在控制程式那份跑測試（會留編譯結果，照 `.gitignore`）
 //! 與寫執行資料夾；結果檔沒寫就不會寫進資料檔，不穩不會多記一次（`tests/run_checks.rs` 在每個 `mark` 砍一遍）。
 //!
 //! 保護不到：測試程式本身是 AI 寫的，跑的時候可以改寫回報檔、叫 repo 裡 AI 改得到的其他檔；HEAD 與已追蹤的檔有核對，
-//! 其餘等把 AI 關起來的那一關一起看。測試程式下 `foreman` 的寫入指令認得出是工作裡的 AI（這一格由 `foreman program`
+//! 其餘等把 AI 關起來的那一關一起看。它把 `GH_CONFIG_DIR` 改回去、直接讀登入檔、走 `.netrc` 或 ssh 鑰匙檔，仍碰得到真的登入。測試程式下 `foreman` 的寫入指令認得出是工作裡的 AI（這一格由 `foreman program`
 //! 起成程式單位，不在你登入那一組，見 `who`），核准這類不收；它自己改回報檔照樣擋不住。
 //!
 //! 跑多久：這支自己不計時。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
@@ -27,6 +29,7 @@ use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, Progr
 use super::workspace::{broken, need};
 use super::{BackgroundDone, Mark};
 use crate::engine::program::workspace::open::fetch_main;
+use crate::worker::decoy;
 use crate::workspace::git::clear_locks;
 use crate::workspace::{changed_paths, file_at, git_dir, head, reset_tracked, tracked_changes};
 use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
@@ -85,6 +88,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         script: &script_path,
         control,
         dir,
+        decoy: (order.decoy.clone()).unwrap_or_else(|| dir.join(decoy::DIR)),
         n: 0,
     };
     let mut rounds: Vec<Round> = Vec::new();
@@ -314,6 +318,8 @@ struct Runner<'a> {
     script: &'a Path,
     control: &'a Path,
     dir: &'a Path,
+    /// 誘餌登入的資料夾：派工單寫的那個，沒寫用這次執行資料夾裡的。
+    decoy: PathBuf,
     n: u32,
 }
 
@@ -329,11 +335,20 @@ impl Runner<'_> {
         let err = out
             .try_clone()
             .map_err(|e| format!("建不了 {}：{e}", output_path.display()))?;
+        // 每跑一次重擺一次：上一次跑的測試程式可能改過它。擺不好就不跑，停下寫原因。
+        decoy::place(&self.decoy)?;
         let mut cmd = Command::new(self.script);
-        // 測試程式是 AI 寫的：拿掉用不到的兩個連線變數。前者讓它能拿你的 ssh 鑰匙 ssh 回本機、進到你登入那一組
-        // （在那裡下的核准會被認成你本人，見 `who`）；後者讓它能叫系統另開程式。
+        // 測試程式是 AI 寫的：`gh` 只給誘餌登入，會蓋過它的權杖變數拿掉。`SSH_AUTH_SOCK` 另外讓它能拿你的 ssh 鑰匙連到別台、
+        // 再連回來進到你登入那一組（在那裡下的核准會被認成你本人；直接 ssh 回本機的 `who` 認得出來）。
+        // 後兩個讓它能叫系統另開程式，兩個都要拿掉：只剩一個照樣連得到使用者層 systemd。
+        // 名字像金鑰的變數不查（跟起 AI 不同）：專案的測試可能正當地要用。
+        // 拿掉任一項 tests/run_checks_who.rs 會紅。
+        for name in decoy::REMOVE {
+            cmd.env_remove(name);
+        }
         cmd.current_dir(self.control)
-            .env_remove("SSH_AUTH_SOCK")
+            .env(decoy::ENV, &self.decoy)
+            .env_remove("XDG_RUNTIME_DIR")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env(REPORT_ENV, &report_path)
             .env(CHECKS_ENV, checks.join(" "))

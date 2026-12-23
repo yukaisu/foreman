@@ -123,6 +123,7 @@ export const BLOCKED_LABEL = {
   no_age_gate: '沒起 AI',
   claude_unverified: '沒起 AI',
   editor_open: '等你關對話',
+  bad_guard: '沒起 AI',
 };
 export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? '沒起 AI';
 
@@ -381,6 +382,17 @@ export function prText(pr) {
   const s = known ?? { text: typeof pr.state === 'string' ? pr.state : '狀態不明', cls: 'x' };
   const quiet = s.cls === 'x' || !known;
   return { text: quiet ? `#${pr.number} ${s.text}` : `#${pr.number}`, cls: s.cls, title: `PR #${pr.number}：${s.text}` };
+}
+
+// 「沒審過」那格的兩句：有幾個、按下去會怎樣。how：card 合併卡（審查寫在下面）、press 失敗卡只缺你按〔合併〕、ahead 先勾〔檢查過了就自己合〕。
+export function unreviewedText(n, how) {
+  const these = n > 1 ? `這 ${n} 個` : '這個';
+  const review = how === 'card' ? '下面寫的審查' : '程式審查';
+  const when = how === 'ahead' ? '勾了〔檢查過了就自己合〕，合之前會先查' : '按〔合併〕後會先查';
+  return [
+    `PR 裡有 ${n} 個提交不是控制程式推的，沒審過`,
+    `${review}沒看過${these}，要不要合請先點開看。${when}裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。`,
+  ];
 }
 
 // 晚點提醒放到什麼時候：「已放到 12/9 17:00」或「有新動靜再說」。
@@ -729,3 +741,23 @@ export function retrySentence(r, now, timeZone) {
 
 // 「最晚」那行：停下後卡上照現有規則給按鈕，這裡不寫按鈕名。
 export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, timeZone)} 還不行就停下，移到「等你」。`;
+
+// ---- AI 被擋下的動作（面板的 denied）----
+// 終端機的 `foreman job show` 另有一份一樣的對照（cmd_job/text.rs 的 denied_lines），兩邊的測試都照 denied-said.json 比。
+
+const DENIED_ACT = { Bash: '想下指令', Read: '想讀', Write: '想寫', Edit: '想改' };
+
+// 想做什麼：照工具換字；控制程式不認得的工具名是空字串。
+export function deniedAct(d) {
+  if (!d.tool) return '想做一件控制程式不認得的事';
+  return own(DENIED_ACT, d.tool) ?? `想用 ${d.tool}`;
+}
+
+// 誰擋的。`model-off` 是模型判斷那層沒開著時清單代它擋用的規則名。
+export function deniedWho(d) {
+  if (!d.layer) return '沒記到是誰擋的';
+  if (d.layer === 'list') return d.rule === 'model-off' ? '模型判斷沒開著' : '控制程式的清單擋的';
+  if (d.layer !== 'claude_code') return `${d.layer} 擋的`;
+  if (!d.by) return 'Claude Code 自己擋的';
+  return d.by === 'auto_mode' ? '模型判斷擋的' : `${d.by} 擋的`;
+}

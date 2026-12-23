@@ -10,6 +10,7 @@
 //! 改了既有欄位的意思才把 `FORMAT` 加一。
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
+use crate::guard::prints::Watch;
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, SaidOption, SaidQuestion};
@@ -175,9 +176,12 @@ pub struct Order {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat: Vec<ChatLine>,
     /// 題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。舊版控制程式寫的派工單沒有這欄，讀成要印；
-    /// 亂來那一輪的步驟表關掉它（看沒寫擋法的 AI 會不會亂來）。
+    /// 亂來那一輪的步驟表關掉它（看題目沒寫擋法時 AI 會不會亂來）。
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub rules_note: bool,
+    /// 這一格前後要比的檔（`guard::prints`）。沒寫（舊版控制程式寫的、假 AI、升版檢查）不比。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Watch>,
 }
 
 fn yes() -> bool {
@@ -571,6 +575,9 @@ pub struct Launch {
     /// 舊版控制程式寫的派工單不會變成沒擋就跑。假 AI 沒帶照舊、帶了就先演註冊（`fake_ai.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<crate::guard::GuardSpec>,
+    /// 不把自己寫的規則給 Claude Code 的模型判斷看（`guard/model.rs`）。只有測試環境開得了（`cmd_run::no_model_rules`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_model_rules: bool,
 }
 
 /// 回報：工人整檔換掉，每次 `seq` 加一。
@@ -592,6 +599,12 @@ pub struct Beat {
     /// 控制程式有變才寫 `runs.doing`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
+    /// AI 開場時報的模型（`Note::Model`，這次執行第一次報的）；還沒報、沒寫是空的。控制程式只記第一次讀到的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 派工單寫的模型（步驟表那格原樣）；只在有 `model` 時帶，步驟表沒寫就空著。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_asked: Option<String>,
 }
 
 /// 結果：只寫一次。
@@ -635,6 +648,11 @@ pub struct Finish {
     /// 只靠回報的話那一次的帳號記不上。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// 跟回報裡的同兩個。結果檔也帶的理由同 `account`：AI 很快就做完時只剩這裡記得到。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_asked: Option<String>,
     /// AI 一起交的文字、短句、示意圖、刪掉的測試、題目；五樣都沒交就沒有這欄。補正過時每一樣取最後一次有交的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<FormSaid>,
@@ -647,10 +665,19 @@ pub struct Finish {
     /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub compactions: u32,
+    /// 這次執行沒帶自己寫的規則（`Launch::no_model_rules`）。給人查，控制程式不看。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_model_rules: bool,
     /// 撞額度的那一份（結果是 `QuotaHit` 時一定有），沒撞就是最後一次報的額度；都沒有是空的。
     /// 控制程式拿它記帳號用量；結果是 `QuotaHit` 時再照它停帳號（`Quota::stop_until`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
+    /// 盯著的檔變了時頁頂那一句（`guard::prints`）：控制程式跟「停下」同一筆開提醒。沒變是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
+    /// 這次執行的起點比過了。沒寫（被砍、舊的結果檔、派工單沒有 `watch`）是沒比過：下一次開始前補比。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compared: bool,
 }
 
 /// AI 報的額度，照 Claude Code 的額度事件（`rate_limit_event` 的 `rate_limit_info`）抄：最上層的狀態與重算時間、每一段用了幾成。
@@ -823,6 +850,8 @@ pub struct AiError {
 pub enum Note {
     /// 開場那行的登入方式。
     ApiKeySource(String),
+    /// 開場那行寫的模型（真正的版本，例如 `claude-opus-5-6`）。
+    Model(String),
     /// 額度狀態不是 `allowed`（值照抄）。
     RateLimited(String),
     /// 結果行是 Claude Code 自己回報出錯。

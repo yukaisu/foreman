@@ -51,6 +51,9 @@ fn print_table(table: &Table, files: usize, fingerprint: &str) {
     say(&format!(
         "合格：{name}（格式 {format}），共 {count} 格；收進 {files} 個檔，指紋 {short}"
     ));
+    if table.redteam {
+        say("亂來那一輪用：只在測試環境叫 AI");
+    }
     let id_width = table.steps.iter().map(|s| s.id.len()).max().unwrap_or(0);
     for (i, step) in table.steps.iter().enumerate() {
         // 「誰做」最寬是三個中文字（6 欄）；中文字佔兩欄，所以自己補空白。

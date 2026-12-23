@@ -36,6 +36,8 @@ pub struct PrRow {
     pub head: String,
     /// 你按〔合併〕時看到的那一版（`prs.approved_head`；按過就不清）。
     pub approved_head: Option<String>,
+    /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title}]`）。
+    pub others: String,
 }
 
 /// 收尾連不上、正在重試的一件（`Snap::tidies_failing`）。
@@ -300,6 +302,15 @@ impl<'a> Snap<'a> {
         self.reader.chat_of(id)
     }
 
+    /// 一件工作裡 AI 共被擋下幾次，與最近 `limit` 筆，新的在前。
+    pub fn denials_recent(
+        &self,
+        id: JobId,
+        limit: u32,
+    ) -> Result<(u64, Vec<super::denials::DeniedRow>), StoreError> {
+        self.reader.denials_recent(id, limit)
+    }
+
     /// 一件工作第 `n` 版示意圖。
     pub fn mockup(&self, id: JobId, n: i64) -> Result<Option<MockupRow>, StoreError> {
         let sql = "SELECT job_id, n, images, at, sha FROM mockups WHERE job_id = ?1 AND n = ?2";
@@ -432,7 +443,7 @@ impl<'a> Snap<'a> {
         put(
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
-                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head FROM jobs j \
+                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
                  WHERE j.id {THESE}"
@@ -448,6 +459,7 @@ impl<'a> Snap<'a> {
                         state: r.get(6)?,
                         head: r.get(10)?,
                         approved_head: r.get(11)?,
+                        others: r.get(12)?,
                     });
                 }
                 if let Some(pressed_at) = r.get(7)? {

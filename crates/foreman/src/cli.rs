@@ -43,7 +43,7 @@ pub const USAGE: &str = "用法：
                                       或帶 --back-to 退回新版那格重做；做不到的換法不收並說原因
   foreman job switch-back <編號> --seen <版本號> --why <原因>
                                       換過去之後還沒動過時，原樣換回換之前那一版
-  foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
+  foreman job show <編號>             看工作放在哪、停在哪、每一步的經過、AI 被擋下過什麼
   foreman job criteria <編號> [--set <檔> --why <理由> --seen <版本號>]
                                       看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份
                                       （一行一條）；還沒鎖時只在停在會鎖條件的關卡改得了，改的是草稿，
@@ -64,7 +64,7 @@ pub const USAGE: &str = "用法：
                                       工人起的 AI 下這個指令不收
   foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
-              [--github-poll-ms <毫秒>] [--gitleaks <路徑>]
+              [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--model-rules off]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
@@ -78,6 +78,7 @@ pub const USAGE: &str = "用法：
                                       --github-poll-ms：假 GitHub 每幾毫秒查一次（測試用，正式 15 秒；不能跟 --github gh 一起給）
                                       --gitleaks：推上 GitHub、開 PR 之前用這支 gitleaks（絕對路徑）查金鑰；沒給的話照開，
                                       但推送與開 PR 都會停下。換了 gitleaks 要重開控制程式
+                                      --model-rules off：不把控制程式自己寫的規則給 AI 的模型判斷看（只准用在測試環境的資料檔）
                                       --ledger：假的對外動作（fake-external）記在哪；沒給時走到那一格停下說要給
   foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                           [--web-port <埠>] [--outputs <資料夾>] [--github fake|gh] [--ledger <流水帳>]

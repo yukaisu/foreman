@@ -1018,6 +1018,16 @@ impl World {
             "UPDATE runs SET doing = '在看現在的分享頁怎麼組網址' WHERE job_id = ?1",
             [id],
         );
+        // AI 被擋下兩次：清單擋的、模型判斷擋的各一。
+        self.put("denials", json!({
+            "job_id": id, "run": self.run(id), "n": 3, "at": ago(700), "tool": "Bash", "what": "git push origin main",
+            "layer": "list", "by": null, "rule": "push", "why": "推送由控制程式做"}));
+        self.put(
+            "denials",
+            json!({
+            "job_id": id, "run": self.run(id), "n": 8, "at": ago(5), "tool": "WebFetch", "what": "",
+            "layer": "claude_code", "by": "auto_mode", "rule": null, "why": "會把書單送到外面"}),
+        );
         let first = id;
 
         // 在做、已經有 PR（還在跑檢查）：卡上有〔檢查過了就自己合〕。

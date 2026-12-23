@@ -202,6 +202,65 @@ fn seven_cases_each_go_where_they_should() {
     assert!(done.report.is_none() && done.checks.is_none());
 }
 
+/// 測試程式改了盯著的檔（控制程式那份的 git 設定）：真的 `foreman program` 跑完停下、不帶檢查回報；沒改照原本；
+/// 跑完之後才改的，下一次不停；被砍、沒寫結果的，下一次跑測試之前就停。
+#[test]
+fn checks_that_touch_watched_files_stop() {
+    use foreman::engine::program::message::{ProgramFinish, RESULT_FILE, read_finish, write_order};
+    use foreman::guard::prints::{Spot, Watch};
+    let r = rig("watched");
+    let control = r.site.control(JOB);
+    let runs = r.site.dir.join("runs");
+    let config = control.join(".git/config");
+    let go = |run: u64| -> ProgramFinish {
+        let mut o = r.order(run);
+        o.watch = Some(Watch {
+            spots: vec![Spot {
+                path: config.clone(),
+                committed_ok: false,
+                settings: false,
+            }],
+            ..Watch::default()
+        });
+        let dir = foreman::worker::message::run_dir(&runs, JOB, run);
+        write_order(&dir, &o).unwrap();
+        let ran = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .arg("program")
+            // 測試由工作裡的 AI 跑時環境有工作記號，留著它會拒絕。
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(ran.success());
+        read_finish(&dir).unwrap().unwrap()
+    };
+    let touch = format!("git -C '{}' config a.b c", control.display());
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    let f = go(20);
+    assert!(matches!(f.outcome, ProgramOutcome::Passed { .. }), "{f:?}");
+    assert!(f.compared && f.changed.is_none() && f.report.is_some());
+    sh_git(&control, &["config", "x.y", "z"]);
+    let f = go(21);
+    assert!(matches!(f.outcome, ProgramOutcome::Passed { .. }), "{f:?}");
+
+    r.plan(&[format!("{}{touch}", line(0, &rep(3, &[], &[])))]);
+    let f = go(22);
+    let ProgramOutcome::Broken { reason } = &f.outcome else {
+        panic!("該停下：{f:?}");
+    };
+    assert!(reason.contains(".git/config（內容變了）"), "{reason}");
+    assert!(reason.contains("檢查結果先不算"), "{reason}");
+    assert!(f.changed.is_some() && f.report.is_none() && f.checks.is_none());
+
+    // 第 22 次的結果不見（學寫結果前被砍）：第 23 次不跑測試就停。
+    std::fs::remove_file(runs.join(format!("j{JOB}-r22")).join(RESULT_FILE)).unwrap();
+    let before = r.file("n");
+    let f = go(23);
+    assert!(matches!(f.outcome, ProgramOutcome::Broken { .. }), "{f:?}");
+    assert_eq!(r.file("n"), before, "測試被跑了");
+}
+
 #[test]
 fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
     let r = rig("pick");
@@ -505,6 +564,47 @@ fn busy_script_that_never_frees_is_reported_not_hung() {
         took < Duration::from_secs(30),
         "一直不放時該退回、不卡住（花了 {took:?}）"
     );
+}
+
+/// 誘餌登入擺不好（被換成連結）：檢查腳本一次都沒跑、停下等你、原因寫哪個路徑，連結指到的檔不變。
+/// 第一次跑的測試程式把它換成連結也一樣：重跑之前會再擺一次。派工單沒寫位置時用執行資料夾裡的，照跑。
+#[test]
+fn a_decoy_that_cannot_be_placed_stops_before_running() {
+    let r = rig("checks-decoy");
+    let real = r.site.dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("hosts.yml"), "別人的").unwrap();
+    let decoy = r.site.dir.join("decoy-gh");
+    let link = format!(
+        "rm -rf '{0}'; ln -s '{1}' '{0}'",
+        decoy.display(),
+        real.display()
+    );
+    for (run, before) in [(10, true), (11, false)] {
+        let _ = std::fs::remove_file(&decoy);
+        r.plan(&[format!("{}{link}", line(1, &rep(2, &["甲"], &[])))]);
+        if before {
+            std::os::unix::fs::symlink(&real, &decoy).unwrap();
+        }
+        let mut o = r.order(run);
+        o.decoy = Some(decoy.clone());
+        let why = run_checks::run(&o, &mut |_| Ok(())).expect_err("該停下");
+        assert!(
+            why.contains(&format!("誘餌登入被換成連結：{}。", decoy.display())),
+            "{why}"
+        );
+        let ran = r.file("n").map(|n| n.trim().to_string());
+        assert_eq!(ran, (!before).then(|| "1".to_string()), "跑了幾次");
+        assert_eq!(
+            std::fs::read_to_string(real.join("hosts.yml")).unwrap(),
+            "別人的"
+        );
+    }
+    r.plan(&[line(0, &rep(2, &[], &[]))]);
+    let o = r.order(12);
+    let done = r.go(&o);
+    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+    assert!(o.dir.unwrap().join("decoy-gh/hosts.yml").is_file());
 }
 
 #[test]

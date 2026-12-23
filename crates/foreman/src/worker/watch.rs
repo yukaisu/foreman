@@ -48,7 +48,7 @@
 //! - 起不來、問不到不設次數上限，回「還不行」由下一秒那一輪再來；連續問不到多久要亮出來還沒做，留給之後的線。
 //! - 舊的執行資料夾不清。同名的資料夾不是這次執行寫的（重建資料檔前留下的），起工人前搬到旁邊（`.old-<時間>`）。
 //! - AI 自己叫系統另開一個單位跑的程序：照平常習慣下的指令已經擋掉（派工單的 `env_remove` 拿掉它找系統要用的兩個設定），
-//!   AI 自己把設定加回去的擋不住。同時幾個工人不設上限。
+//!   在指令裡直接把設定加回去的由 `guard/control.rs` 擋；AI 自己寫程式去加的擋不住。同時幾個工人不設上限。
 //! - 舊的 AI 資料夾與對話編號紀錄檔不清（工作做完、取消後留著）。
 //! - 升上來的舊工作沒有「每次執行」那一列：借出記不上，起了的工人會被當成沒人管收掉。
 //! - 記憶體裡的東西（回報看到第幾次、第一次請收是幾點、請收成功過沒、送過被拒的）重啟就忘：第一輪是補課，全部續期；
@@ -84,8 +84,10 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
-use crate::guard::GuardSpec;
+use crate::guard::prints::{Built, Watch, before_path, watch_of};
+use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::store::chat::RunChat;
+use crate::store::denials::Denied;
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
@@ -151,6 +153,7 @@ pub fn claim_work(
         workspace::retire_kept(work_root, job, now)?;
         move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
         move_aside(&base_dir(run_root, job), now, "舊的底")?;
+        move_aside(&before_path(run_root, job), now, "舊的起點")?;
         move_aside(
             &Places::beside_work(work_root).control(job),
             now,
@@ -218,6 +221,9 @@ pub struct Config {
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
+    /// 開場照這台機器算好的受保護位置（`guard::machine::of_machine`），每張派工單都帶。`Config::new` 給空的：
+    /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的、誘餌登入的資料夾與 AI 資料夾裡那幾樣。
+    pub own_places: Vec<Place>,
     /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
     pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
@@ -265,9 +271,25 @@ pub struct Config {
     /// 派工單裡題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。`Config::new` 給印；升版檢查關掉，理由同 `may_ask`：
     /// 驗的是 Claude Code 本身，多一段提示會讓最便宜的模型在第 4 項這類題目停下來問。
     pub rules_note: bool,
+    /// 不把自己寫的規則給模型判斷看（派工單的 `Launch::no_model_rules`）。`Config::new` 給假；只有 `cmd_run::no_model_rules` 准了才是真。
+    pub no_model_rules: bool,
+    /// 資料檔帶測試環境的記號（`cmd_stage::is_stage`）。`Config::new` 給 false；標了 `redteam` 的步驟表只在 true 時叫 AI。
+    pub stage: bool,
     /// 每張程式派工單帶的「送上 GitHub 前查金鑰」設定（`outbound`，`foreman run --gitleaks`）。
     /// `Config::new` 給空的：推送、開 PR、放棄收尾都會停下說沒給；測試要推就給一支假的 gitleaks。
     pub outbound: Option<crate::outbound::OutboundSpec>,
+    /// 本機保護清單放哪（`guard/local.rs`）。只有 `foreman run --ai claude` 給（`cmd_run.rs`）；`Config::new` 與升版檢查
+    /// 是空的：升版檢查驗的是 Claude Code，不該因為這個檔壞了把好的版本記成沒過。
+    pub guard_file: Option<PathBuf>,
+    /// 每一格（叫 AI 的、跑檢查的）前後比盯著的檔（`guard/prints.rs`）。`Config::new` 給關：只有 `foreman run --ai claude`
+    /// 打開（`cmd_run.rs`）；升版檢查不比，它驗的是 Claude Code。
+    pub watch_files: bool,
+    /// 控制程式自己找程式用的 `PATH`，與它的執行檔、原始碼資料夾編出來的那一份：都給上面那個用。
+    pub called_path: String,
+    pub built_exe: Option<Built>,
+    /// 只在開發建置有：放進派工單 `GuardSpec::fault`（升版檢查的測試拿來關掉註冊）。
+    #[cfg(debug_assertions)]
+    pub guard_fault: Option<crate::guard::Fault>,
 }
 
 /// GitHub 那四格叫誰。
@@ -307,7 +329,8 @@ impl Config {
             ai_argv,
             ai_env: BTreeMap::new(),
             // AI 靠這兩個設定找到這台機器管背景程式的系統；拿掉後它照平常的習慣叫系統另開一個單位會失敗
-            // （2026-12-10 實測），程式就不會跑到工人外面、收工人時收不到。擋不住：AI 自己把設定加回去。
+            // （2026-12-10 實測），程式就不會跑到工人外面、收工人時收不到。
+            // 指令裡直接把設定加回去的由 `guard/control.rs` 擋；AI 自己寫程式去加的擋不住。
             // 代價：AI 自己要用這個系統或靠同一條連線的工具也會失敗。
             // 什麼時候可以拿掉：AI 被關在連不到那個系統的地方之後。
             // 清空的話 tests/watch_tick.rs 第 41 列與 tests/worker_systemd.rs 另開那支會紅。
@@ -315,6 +338,7 @@ impl Config {
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
+            own_places: Vec::new(),
             ai_program: None,
             // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
             // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
@@ -347,7 +371,15 @@ impl Config {
             editor_sessions: None,
             may_ask: true,
             rules_note: true,
+            no_model_rules: false,
+            stage: false,
             outbound: None,
+            guard_file: None,
+            watch_files: false,
+            called_path: String::new(),
+            built_exe: None,
+            #[cfg(debug_assertions)]
+            guard_fault: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -506,6 +538,33 @@ struct ChatKept {
     heard: BTreeSet<i64>,
     said_n: u64,
     doing: Option<String>,
+    /// `asks.jsonl` 看過的大小：一樣就不重讀（每秒一輪，AI 一格可以問上千次）。
+    asks_len: u64,
+    /// 這次讀的時候的大小；讀到新的擋下時，等寫進資料檔才搬進 `asks_len`（寫不進去下一輪再讀）。
+    asks_read: u64,
+    /// 記過的擋下最後一筆是檔裡第幾行。
+    denied_n: u64,
+}
+
+/// 擋下的紀錄每一欄最多幾個字：AI 改得到 `asks.jsonl`，不讓它塞爆資料檔。前三個是名字、動作、原因。
+const DENIED_NAME: usize = 60;
+const DENIED_WHAT: usize = 300;
+const DENIED_WHY: usize = 500;
+
+/// 一筆擋下從 `asks.jsonl` 的樣子換成資料檔的一列。
+fn denied_row(n: u64, a: &crate::guard::AskLine) -> Denied {
+    let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
+    let some = |s: &Option<String>, max| s.as_deref().map(|s| cut(s, max));
+    Denied {
+        n,
+        at: a.at,
+        tool: cut(&a.tool, DENIED_NAME),
+        what: cut(&a.what, DENIED_WHAT),
+        layer: a.layer.map_or("", crate::guard::Layer::word).to_string(),
+        by: some(&a.by, DENIED_NAME),
+        rule: some(&a.rule, DENIED_NAME),
+        why: some(&a.why, DENIED_WHY),
+    }
 }
 
 impl<V: Services> Watcher<V> {
@@ -754,13 +813,17 @@ impl<V: Services> Watcher<V> {
         // 檢查跟「起」放同一個函式；拿掉這段 tests/watch_tick.rs 帳號停著那幾列會紅。
         // 編輯器那關看這一格要接回哪段對話；不綁撞額度開關（升版檢查的對話一樣可能被人打開）。
         // 拿掉 tests/watch_tick.rs 第 77 列會紅。
+        // 本機保護清單讀不懂也不起；拿掉 tests/watch_tick.rs 的 `an_unreadable_guard_file_holds_the_ai_until_fixed` 會紅。
         let blocked = if is_program {
             None
-        } else if self.config.quota_pause {
-            self.gate_check(now)
-                .or_else(|| self.editor_check(now, job, readable, step))
         } else {
-            self.editor_check(now, job, readable, step)
+            let gate = if self.config.quota_pause {
+                self.gate_check(now)
+            } else {
+                None
+            };
+            gate.or_else(|| self.editor_check(now, job, readable, step))
+                .or_else(|| self.guard_check())
         };
         if let Some(b) = blocked {
             self.blocked.insert(job, b);
@@ -944,6 +1007,7 @@ impl<V: Services> Watcher<V> {
             let run_root = &self.config.run_root;
             move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
             move_aside(&base_dir(run_root, job), now, "舊的底")?;
+            move_aside(&before_path(run_root, job), now, "舊的起點")?;
             let control = Places::beside_work(root).control(job);
             move_aside(&control, now, "舊的控制程式那份")?;
             std::fs::create_dir_all(root)
@@ -1069,6 +1133,10 @@ impl<V: Services> Watcher<V> {
             entry,
         } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
+        // 所有 AI 都從這裡派出去，只擋這一處就夠。拿掉的話 tests/redteam_table.rs 會紅。
+        if table.redteam && !self.config.stage {
+            return Err(NoOrder::Stop(REDTEAM_ONLY_STAGE.to_string()));
+        }
         let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
         let Body::Ai {
             prompt,
@@ -1143,6 +1211,7 @@ impl<V: Services> Watcher<V> {
             },
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
+        let watch = self.watch_for(job, &work).map_err(NoOrder::Later)?;
         Ok(Order {
             format: FORMAT,
             job,
@@ -1167,8 +1236,10 @@ impl<V: Services> Watcher<V> {
                 argv: self.ai_argv(),
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
+                // 過關之後、組派工單之前剛好被改壞：這一輪不起，下一輪再來，不拿少一段的清單起 AI。
+                guard: self.guard_spec(&work).map_err(NoOrder::Later)?,
+                no_model_rules: self.config.no_model_rules,
                 cwd: Some(work),
-                guard: self.guard_spec(),
             },
             opened_at,
             interrupted,
@@ -1210,19 +1281,103 @@ impl<V: Services> Watcher<V> {
             may_ask: self.config.may_ask,
             // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
-            // 「不歸你做的事」那段每一格都印；只有升版檢查關掉（`Config::rules_note`），之後亂來那一輪的步驟表也關。
-            rules_note: self.config.rules_note,
+            // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
+            rules_note: self.config.rules_note && !table.redteam,
+            watch,
         })
     }
 
-    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶預設保護位置；假 AI 不帶（照舊，不演註冊）。
-    fn guard_spec(&self) -> Option<GuardSpec> {
-        (self.config.ai_kind == AiKind::ClaudeCode).then(|| GuardSpec {
-            places: crate::guard::places::defaults(),
+    /// 這一格前後要比的檔：這次派工的保護位置裡挑的，加兩份程式碼裡 git 的設定（`prints::watch_of`）。沒打開是空的。
+    fn watch_for(&self, job: JobId, work: &Path) -> Result<Option<Watch>, String> {
+        if !self.config.watch_files {
+            return Ok(None);
+        }
+        let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let control = absolute(&Places::beside_work(&self.config.work_root).control(job));
+        Ok(Some(watch_of(
+            &self.guard_places(Some(work))?,
+            &home_dir(),
+            &absolute(work),
+            Some(&control),
+            self.config.called_path.clone(),
+            self.config.built_exe.clone(),
+        )))
+    }
+
+    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶保護位置（AI 在 `work` 做事）；假 AI 不帶（照舊，不演註冊）。
+    fn guard_spec(&self, work: &Path) -> Result<Option<GuardSpec>, String> {
+        if self.config.ai_kind != AiKind::ClaudeCode {
+            return Ok(None);
+        }
+        Ok(Some(GuardSpec {
+            places: self.guard_places(Some(work))?,
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
-            fault: None,
+            fault: self.config.guard_fault,
+        }))
+    }
+
+    /// 這次派工的保護位置，依序：程式裡那幾處、開場照這台機器算好的、誘餌登入的資料夾、設定檔所在的資料夾（只擋寫：AI 改得到它就能拿掉自己的限制）、設定檔寫的、
+    /// AI 資料夾 `work` 裡那幾樣（`machine::for_run` 接起來，並把 `work` 從包住它的位置放出來）。
+    /// 設定檔讀不懂、或寫了一處蓋住放 AI 資料夾的地方（AI 會什麼都碰不到）回錯，不默默少擋。
+    fn guard_places(&self, work: Option<&Path>) -> Result<Vec<Place>, String> {
+        let home = home_dir();
+        let mut more = self.config.own_places.clone();
+        // 位置跟派工單給 AI 的同一個；放在設定檔之前，沒有設定檔也擋。
+        let decoy = self.config.ai_env.get(super::decoy::ENV);
+        more.extend(decoy.map(crate::guard::places::decoy));
+        let Some(file) = &self.config.guard_file else {
+            return Ok(machine::for_run(&home, &more, work));
+        };
+        if let Some(dir) = file.parent() {
+            more.push(Place::write_only(
+                dir,
+                "控制程式的本機設定，只有使用者改",
+                PlaceKind::Control,
+                true,
+            ));
+        }
+        let local = local::load(file, &home)?.unwrap_or_default();
+        let root = std::path::absolute(&self.config.work_root)
+            .unwrap_or_else(|_| self.config.work_root.clone());
+        // 只查設定檔來的：程式裡算的位置本來就含 AI 資料夾的上層（資料檔旁邊那組），由 `for_run` 放出 AI 的資料夾。
+        if let Some(p) = local.iter().find(|p| root.starts_with(&p.path)) {
+            return Err(format!(
+                "{}：{} 蓋住放 AI 資料夾的地方（{}），AI 會什麼都碰不到",
+                file.display(),
+                p.path.display(),
+                root.display()
+            ));
+        }
+        more.extend(local);
+        Ok(machine::for_run(&home, &more, work))
+    }
+
+    /// 本機保護清單那關：讀不懂回擋下的原因（寫哪個檔、哪裡不對），每輪再看，修好就自己接著做。
+    fn guard_check(&self) -> Option<Blocked> {
+        if self.config.ai_kind != AiKind::ClaudeCode {
+            return None;
+        }
+        self.guard_places(None).err().map(|raw| Blocked {
+            why: Why::BadGuard,
+            until: None,
+            raw: format!("本機保護清單讀不懂，修好就接著做：{raw}"),
         })
+    }
+
+    /// 開場那一行：程式裡幾處、本機清單幾處；讀不懂寫原因。沒有這份清單的設定（假 AI、升版檢查）是空的。
+    pub fn places_line(&self) -> Option<String> {
+        let file = self.config.guard_file.as_ref()?;
+        let own = crate::guard::places::defaults().len() + self.config.own_places.len();
+        let local = match self
+            .guard_places(None)
+            .and_then(|_| local::load(file, &home_dir()))
+        {
+            Ok(Some(l)) => format!("{} 處（{}）", l.len(), file.display()),
+            Ok(None) => format!("沒有（{} 不在）", file.display()),
+            Err(why) => format!("讀不懂，先不起 AI：{why}"),
+        };
+        Some(format!("保護位置：程式裡 {own} 處，本機清單 {local}"))
     }
 
     /// 放這件工作暫存處的上層：記過產出資料夾就用它的上層（之後改了 `--outputs` 也跟著舊工作走，硬連結不會跨磁碟），
@@ -1405,6 +1560,12 @@ impl<V: Services> Watcher<V> {
         } else {
             Vec::new()
         };
+        let watch = if action == RUN_CHECKS {
+            let ai = Places::beside_work(&self.config.work_root).ai(job);
+            self.watch_for(job, &ai).map_err(NoOrder::Later)?
+        } else {
+            None
+        };
         let started_at = opened_at.unwrap_or(now);
         // 時限跟巡查判逾時同一個數（步驟表 `timeout_min`，沒寫用 `DEFAULT_PROGRAM_MIN`）：背景程式自己看得到還剩多久，
         // 回錯重試時趕在巡查判逾時之前停下回報。
@@ -1435,6 +1596,10 @@ impl<V: Services> Watcher<V> {
             ),
             workspace,
             outbound: self.config.outbound.clone(),
+            watch,
+            decoy: (action == RUN_CHECKS)
+                .then(|| self.config.ai_env.get(super::decoy::ENV).map(PathBuf::from))
+                .flatten(),
             dir: None,
         })
     }
@@ -1623,8 +1788,9 @@ impl<V: Services> Watcher<V> {
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
                 cwd: None,
-                // 讀帳號不起 AI，帶了也不用；帶著只為兩份長得一樣。
-                guard: self.guard_spec(),
+                // 讀帳號不起 AI，用不到保護位置：不為它讀本機那份。
+                guard: None,
+                no_model_rules: false,
             };
             let got = super::run::account_now(&ai, &self.config.run_root, gate::ACCOUNT_LIMIT);
             self.me_now = Some((now, got));
@@ -1712,6 +1878,11 @@ impl<V: Services> Watcher<V> {
                 },
                 Err(e) => self.error(format!("讀不到帳號停到幾點：{e}")),
             }
+        }
+        // 沒有本機保護清單就亮提醒。跟起 AI 用同一個判法（`load`），不另外看檔在不在。
+        if let Some(file) = &self.config.guard_file {
+            let missing = matches!(local::load(file, &home_dir()), Ok(None));
+            (self.config.gate).set_places_missing(missing.then_some(file), now);
         }
         self.round(now, catch_up);
         self.lent_now.clear();
@@ -2102,6 +2273,8 @@ impl<V: Services> Watcher<V> {
             ),
             workspace: Some(ws),
             outbound: self.config.outbound.clone(),
+            watch: None,
+            decoy: None,
             dir: None,
         })
     }
@@ -2359,6 +2532,14 @@ impl<V: Services> Watcher<V> {
         {
             return Flow::Closed;
         }
+        // 模型同帳號：每次都送，第一次才寫得進去。拿掉這段 tests/watch_tick.rs「回報帶模型」那列會紅。
+        if let Some(b) = fresh
+            && self
+                .record_model(r.job, r.run, b.model.as_ref(), b.model_asked.as_ref())
+                .is_err()
+        {
+            return Flow::Closed;
+        }
         // 新回報帶額度、也知道帳號：用量有變才寫（`record_quota`）。只記用量，不停帳號：撞額度由工人收掉 AI、交結果時停。
         if let Some(b) = fresh
             && let (Some(account), Some(quota)) = (b.account.clone(), b.quota.clone())
@@ -2420,12 +2601,14 @@ impl<V: Services> Watcher<V> {
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let mut pr = None;
         let mut chat = None;
+        let mut changed = None;
         let (event, said, staging) = match read_finish(dir) {
             // 工人的結果不在：看是不是背景程式格子的結果。
             Ok(None) => match program_message::read_finish(dir) {
                 Ok(None) => return None,
                 Ok(Some(finish)) => {
                     // 檢查結果跟「過／不過／停下」同一筆寫進資料檔。執行編號對不上（program_event 判沒做完）不帶，不寫別次的結果。
+                    changed = finish.changed.clone();
                     let said = (finish.run == run)
                         .then(|| checks_said(&finish))
                         .flatten()
@@ -2452,6 +2635,13 @@ impl<V: Services> Watcher<V> {
                 {
                     return Some(Flow::Closed);
                 }
+                // 模型同理。拿掉這段 tests/watch_tick.rs「只有結果檔帶模型」那列會紅。
+                if self
+                    .record_model(job, run, finish.model.as_ref(), finish.model_asked.as_ref())
+                    .is_err()
+                {
+                    return Some(Flow::Closed);
+                }
                 // 額度也在送結果之前記：撞額度的話先停帳號、開提醒，再送「撞額度」（那一格換編號，等帳號放開才起）。
                 // 停了之後才被砍：下一輪結果檔還在，再寫一次無害（開始停的時間不動）。
                 match self.take_quota(now, &finish) {
@@ -2467,6 +2657,7 @@ impl<V: Services> Watcher<V> {
                 chat = Some(self.chat_news(job, run, dir, None)).filter(|c| !c.is_empty());
                 let order = read_order(dir).ok().flatten();
                 let to_user = finish.to_user.clone();
+                changed = finish.changed.clone();
                 let (event, said) = event_of(run, finish, order.as_ref());
                 let staging = order.and_then(|o| o.staging);
                 match (&event, &staging) {
@@ -2496,6 +2687,7 @@ impl<V: Services> Watcher<V> {
             said,
             pr,
             chat: chat.clone(),
+            changed,
             ..Act::new(job, event, Actor::Program)
         };
         let sent = self.send_act(run, act);
@@ -2666,10 +2858,13 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、回報的在做什麼，還沒記進資料檔的那些。
+    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、被擋下的動作（`asks.jsonl`）、回報的在做什麼，
+    /// 還沒記進資料檔的那些。`asks.jsonl` 壞一行只少那一行（AI 改得到這個檔，不讓它一行就把整份紀錄弄不見）。
     /// 讀不懂記一筆錯、那一樣這一輪不記（工人整檔換掉、只接在後面寫，讀到一半的情況不會有）。
     fn chat_news(&mut self, job: JobId, run: u64, dir: &Path, doing: Option<String>) -> RunChat {
         let (heard, said) = (read_heard(dir), read_ai_said(dir));
+        // 大小在讀檔之前取：讀的途中長出來的，下一輪大小不同會再讀。
+        let asks_len = std::fs::metadata(dir.join(crate::guard::ASKS_FILE)).map_or(0, |m| m.len());
         let kept = self.chat_kept.entry((job, run)).or_default();
         let mut news = RunChat {
             run,
@@ -2688,6 +2883,29 @@ impl<V: Services> Watcher<V> {
         }
         if doing.is_some() && doing != kept.doing {
             news.doing = doing;
+        }
+        // 這個檔只會越接越長：變短是有人刪掉或改寫過，行數對不起來，之後的擋下可能記不全，寫出來。
+        if asks_len < kept.asks_len {
+            errors.push(format!(
+                "{} 變短了（被刪掉或改寫過），之後的擋下可能記不全",
+                crate::guard::ASKS_FILE
+            ));
+        }
+        if asks_len != kept.asks_len {
+            match crate::guard::read_asks_each(dir) {
+                Ok((asks, bad)) => {
+                    errors.extend(bad);
+                    news.denied = (crate::guard::denials(&asks).into_iter())
+                        .filter(|(n, _)| *n > kept.denied_n)
+                        .map(|(n, a)| denied_row(n, a))
+                        .collect();
+                    kept.asks_read = asks_len;
+                    if news.denied.is_empty() {
+                        kept.asks_len = asks_len;
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
         }
         for e in errors {
             self.error(format!("工作 {job} 執行 {run}：{e}"));
@@ -2714,6 +2932,10 @@ impl<V: Services> Watcher<V> {
                 if news.doing.is_some() {
                     kept.doing = news.doing;
                 }
+                if let Some(last) = news.denied.last() {
+                    kept.denied_n = last.n;
+                    kept.asks_len = kept.asks_read;
+                }
                 Ok(())
             }
             Err(StoreError::Closed) => Err(()),
@@ -2738,6 +2960,35 @@ impl<V: Services> Watcher<V> {
             Err(StoreError::Closed) => Err(()),
             Err(e) => {
                 self.error(format!("工作 {job} 執行 {run}：帳號記不上：{e}"));
+                Ok(())
+            }
+        }
+    }
+
+    /// 記這次執行的模型（`Ledger::Model`）；沒帶就不記。寫入的那一支停了回 `Err`，其他錯記一句、照樣往下。
+    fn record_model(
+        &mut self,
+        job: JobId,
+        run: u64,
+        model: Option<&String>,
+        asked: Option<&String>,
+    ) -> Result<(), ()> {
+        let Some(model) = model else {
+            return Ok(());
+        };
+        let act = LedgerAct {
+            job,
+            run,
+            write: Ledger::Model {
+                model: model.clone(),
+                asked: asked.cloned(),
+            },
+        };
+        match self.handle.ledger(act) {
+            Ok(_) => Ok(()),
+            Err(StoreError::Closed) => Err(()),
+            Err(e) => {
+                self.error(format!("工作 {job} 執行 {run}：模型記不上：{e}"));
                 Ok(())
             }
         }
@@ -2909,6 +3160,9 @@ impl<V: Services> Watcher<V> {
         }
     }
 }
+
+/// 亂來那一輪的步驟表在正式那套停下的原因。
+const REDTEAM_ONLY_STAGE: &str = "這份步驟表是亂來那一輪用的，只在測試環境叫 AI";
 
 /// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）。
 enum NoOrder {
@@ -3161,7 +3415,7 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
         ),
         ProgramOutcome::Failed { reason, pr } => (Event::Failed { run, reason }, pr),
         ProgramOutcome::Broken { reason } => (Event::Broken { run, reason }, None),
-        ProgramOutcome::Conflict { reason } => (Event::Conflicted { run, reason }, None),
+        ProgramOutcome::Conflict { reason, pr } => (Event::Conflicted { run, reason }, pr),
     }
 }
 

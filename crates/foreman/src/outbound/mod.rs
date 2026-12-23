@@ -26,12 +26,14 @@
 //! | 放棄時存沒推的改動前查（`workspace/tidy.rs`） | `tests/outbound_other_paths.rs` 放棄那列 |
 //! | 合併前併主分支後的推前查（`github/merge.rs`） | `tests/outbound_other_paths.rs` 併主分支那列 |
 //! | 開 PR、改 PR 內文前查（`github/open_pr.rs`） | `tests/outbound_other_paths.rs` PR 那幾列 |
+//! | 合併前查別人直接推上 PR 的提交（`github/merge.rs` 叫 `keys_in`，只查金鑰） | `tests/github_others.rs` 誘餌那幾列；原因不印那串值另有 `tests/outbound_real_gitleaks.rs` |
 //! | 送上 GitHub 只能經過這裡 | `tests/only_outbound_sends.rs` |
 //!
 //! 之後要加任何會把文字送上 GitHub 的動作（發留言、開 issue、`gh api`），一律在這個模組加一個入口、先 `check` 再送；
 //! 直接在別處叫，`tests/only_outbound_sends.rs` 會紅。
 //!
-//! 擋不住（README「推上 GitHub 前查什麼」）：AI 把金鑰拆開、編碼、塞進二進位檔；AI 在控制程式重啟前換掉 gitleaks；
+//! 擋不住（README「推上 GitHub 前查什麼」）：AI 把金鑰拆開、編碼、塞進二進位檔；AI 自己寫程式在控制程式重啟前換掉 gitleaks
+//! （直接下指令蓋掉的由 `guard/` 擋）；
 //! 比對完指紋到執行之間被換掉。
 
 pub mod diff;
@@ -42,8 +44,9 @@ use crate::engine::program::github::{Step, gh_ok};
 use crate::github::gh::{Gh, GhOut};
 use crate::workspace::git::Git;
 use crate::workspace::lossy;
-use gitleaks::Scan;
+use gitleaks::{RawHit, Scan, Secret, Show};
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 /// 查的設定：每張程式派工單都帶（`ProgramOrder::outbound`）。沒有 → 推送、開 PR、放棄收尾都不送。
@@ -127,11 +130,15 @@ pub enum Verdict {
 /// 送去 gitleaks 的第一行（見 `check`）。
 const HEAD_LINE: &[u8] = b"foreman outbound scan\n";
 
-/// 查一串字（見檔頭）。`repo` 是專案登記的 repo（讀 email 用）。
-pub fn check(spec: &OutboundSpec, repo: &Path, pieces: &[Piece]) -> Verdict {
-    if pieces.is_empty() {
-        return Verdict::Clean;
-    }
+/// `scan_keys` 的一筆：`pieces` 的第幾筆到第幾筆、哪一種、那串值（`Show::Secret` 才有）。
+struct Key {
+    at: RangeInclusive<usize>,
+    kind: String,
+    secret: Option<Secret>,
+}
+
+/// 只查金鑰的那一段：回像金鑰的那幾筆；沒查完回 `Verdict::Error`。
+fn scan_keys(spec: &OutboundSpec, pieces: &[Piece], show: Show) -> Result<Vec<Key>, Verdict> {
     // 第一行固定放一句純文字：gitleaks 從標準輸入讀時看開頭幾個字判斷是不是二進位檔，第一行以 `MZ`、`%PDF` 這類開頭
     // 就整份跳過、回乾淨（12-21 實測 8.30.1）；第一行是工作標題或提交說明，碰到這種標題整件工作都會查不到。
     let mut text = HEAD_LINE.to_vec();
@@ -139,31 +146,188 @@ pub fn check(spec: &OutboundSpec, repo: &Path, pieces: &[Piece]) -> Verdict {
         text.extend_from_slice(&p.text);
         text.push(b'\n');
     }
+    match gitleaks::scan(spec, &text, pieces.len() + 1, show) {
+        Scan::Clean => Ok(Vec::new()),
+        Scan::Hits(hits) => hits
+            .into_iter()
+            .map(|hit| {
+                let RawHit { first, last, .. } = hit;
+                // 第 1 行是固定那句，第 2 行起才是 `pieces`。
+                let at = first.checked_sub(2).filter(|i| *i < pieces.len());
+                let at = at.ok_or_else(|| Verdict::Error {
+                    why: format!("gitleaks 說固定開頭那行（第 {first} 行）像金鑰，對不回去"),
+                    timeout: false,
+                })?;
+                Ok(Key {
+                    at: at..=last - 2,
+                    kind: format!("像金鑰（{}）", gitleaks::say_rule(&hit.rule)),
+                    secret: hit.secret,
+                })
+            })
+            .collect(),
+        Scan::Error { why, timeout } => Err(Verdict::Error { why, timeout }),
+    }
+}
+
+/// 像金鑰的那一行在提交的哪裡。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyAt {
+    /// 提交說明，或檔名本身。
+    Commit,
+    /// 檔案內容：`Finding::where_` 是「檔名 第 N 行」。
+    File,
+}
+
+/// 別人推的提交裡一筆像金鑰的：哪個提交、在哪、哪一種。那串值與那幾行只留在這裡比對（`shares`），不給別人讀、不印。
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyHit {
+    pub commit: String,
+    pub at: KeyAt,
+    pub finding: Finding,
+    keys: Vec<(Option<Secret>, Vec<Vec<u8>>)>,
+}
+
+/// 標題、檔名只寫了那串值的一段：連續這麼多個字一樣就算。再短會撞到常見字（`password`、`config` 這類）。
+const PART: usize = 9;
+/// 那串值照標點拆開的每一段，連續 3 個字以上整段出現就算：gitleaks 有時連帳號、引號、後面的字一起包進去
+/// （`curl -u "admin:密碼"`），標題只寫密碼時整串比不到。3：`gitleaks.toml` 抄來的規則最短從 3 個字就認成密碼。
+const PIECE: usize = 3;
+/// 拆的時候當分隔的字：帳號密碼之間、引號、清單。其他符號留著，`a!b9` 這種密碼才不會被拆碎。
+const SPLIT: &[u8] = b":,;=@/&?\"'`<>()[]{} \t\r\n";
+/// 標題、檔名抄的是編碼過的寫法（gitleaks 解開 base64 才查到，`Secret` 是解開後的）：跟原本那幾行連續這麼多個字一樣就算。
+/// 比 `PART` 長：那幾行裡還有變數名與路徑，短了會把正常的檔名也藏掉。
+const RAW: usize = 16;
+
+impl KeyHit {
+    /// `text`（標題、檔名）裡有沒有這一筆查到的值，整串或一段。gitleaks 沒給那串值就當成有（寧可少寫標題或檔名）。
+    /// 認不出：一邊是明碼、一邊是 gitleaks 沒解開的編碼（Basic 標頭、Kubernetes Secret、網址的 `%40`），兩個方向都是；
+    /// 只寫了密碼裡不到 `PART` 個字的一小段；工具回的那串尾巴多黏著 `SPLIT` 沒列的符號（`密碼.`、`密碼#x`）；
+    /// 前面有帳號、密碼自己又被 `SPLIT` 切成不到 `PIECE` 個字的碎片（`p@4,x9`）。反過來，帳號名也算一段：
+    /// 檔名或標題剛好有它（`deploy.sh`）會少寫，靠提交短號與行號找。標題與檔名本來就公開在 GitHub 上，漏的是多抄一份進工作紀錄。
+    pub fn shares(&self, text: &str) -> bool {
+        let text = text.as_bytes();
+        let part = |of: &[u8], n: usize| {
+            of.windows(n)
+                .any(|w| w.iter().all(u8::is_ascii_graphic) && find(text, w).is_some())
+        };
+        self.keys.iter().any(|(secret, lines)| match secret {
+            None => true,
+            Some(Secret(s)) => {
+                find(text, s).is_some()
+                    || part(s, PART)
+                    || s.split(|b| SPLIT.contains(b))
+                        .any(|w| w.len() >= PIECE && find(text, w).is_some())
+                    || lines.iter().any(|l| part(l, RAW))
+            }
+        })
+    }
+}
+
+/// `keys_in` 的結果。
+#[derive(Clone, PartialEq, Eq)]
+pub enum Keys {
+    Clean,
+    Hit(Vec<KeyHit>),
+    /// 沒查完（原因）：不算過。
+    Error(String),
+}
+
+/// 沒給 `--gitleaks` 時 `keys_in` 的原因。
+const NO_TOOL: &str =
+    "沒給推上 GitHub 前查金鑰的工具（gitleaks）；啟動控制程式時加 --gitleaks <路徑>";
+
+/// 已經在 GitHub 上的那幾個提交裡有沒有金鑰（合併前查別人推的）。逐個提交查，不是只查最後的樣子：
+/// 「推一把金鑰、再推一個刪掉」那把還在 PR 的紀錄裡。只查金鑰，不查家目錄與 email：已經公開了，擋也沒有用，
+/// 而且提交說明常有合法的 email（共同作者那行）。沒有要查的先回乾淨，所以沒有別人推的時候不需要工具。
+pub fn keys_in(spec: Option<&OutboundSpec>, control: &Path, commits: &[String]) -> Keys {
+    if commits.is_empty() {
+        return Keys::Clean;
+    }
+    let Some(spec) = spec else {
+        return Keys::Error(NO_TOOL.to_string());
+    };
+    let (mut pieces, mut from) = (Vec::new(), Vec::new());
+    for c in commits {
+        match diff::pieces_of(control, c) {
+            Ok(got) => {
+                from.extend(got.iter().map(|p| {
+                    // `pieces_of` 只有這兩種的「在哪」用「提交 <短號> 」開頭；檔案內容那種是檔名開頭。
+                    let own = format!("提交 {} ", &c[..c.len().min(7)]);
+                    let at = if p.where_.starts_with(&own) {
+                        KeyAt::Commit
+                    } else {
+                        KeyAt::File
+                    };
+                    (c, at)
+                }));
+                pieces.extend(got);
+            }
+            Err(why) => return Keys::Error(why),
+        }
+    }
+    if pieces.is_empty() {
+        return Keys::Clean;
+    }
+    let mut found: Vec<KeyHit> = Vec::new();
+    match scan_keys(spec, &pieces, Show::Secret) {
+        Ok(hits) => {
+            for Key { at, kind, secret } in hits {
+                let i = *at.start();
+                let (commit, place) = from[i];
+                let finding = Finding {
+                    where_: pieces[i].where_.clone(),
+                    kind,
+                    fixable: pieces[i].fixable,
+                };
+                let key = (secret, pieces[at].iter().map(|p| p.text.clone()).collect());
+                // 同一處查到兩把的只列一次，兩把的值都留著比。
+                match found
+                    .iter_mut()
+                    .find(|h| h.commit == *commit && h.finding == finding)
+                {
+                    Some(h) => h.keys.push(key),
+                    None => found.push(KeyHit {
+                        commit: commit.clone(),
+                        at: place,
+                        finding,
+                        keys: vec![key],
+                    }),
+                }
+            }
+        }
+        Err(Verdict::Error { why, .. }) => return Keys::Error(why),
+        Err(other) => return Keys::Error(format!("查金鑰回了看不懂的結果：{other:?}")),
+    }
+    if found.is_empty() {
+        Keys::Clean
+    } else {
+        Keys::Hit(found)
+    }
+}
+
+/// 查一串字（見檔頭）。`repo` 是專案登記的 repo（讀 email 用）。
+pub fn check(spec: &OutboundSpec, repo: &Path, pieces: &[Piece]) -> Verdict {
+    if pieces.is_empty() {
+        return Verdict::Clean;
+    }
     let mut found: Vec<Finding> = Vec::new();
     let mut add = |f: Finding| {
         if !found.contains(&f) {
             found.push(f);
         }
     };
-    match gitleaks::scan(spec, &text, pieces.len() + 1) {
-        Scan::Clean => {}
-        Scan::Hits(hits) => {
-            for (line, rule) in hits {
-                // 第 1 行是固定那句，第 2 行起才是 `pieces`。
-                let Some(p) = line.checked_sub(2).and_then(|i| pieces.get(i)) else {
-                    return Verdict::Error {
-                        why: format!("gitleaks 說固定開頭那行（第 {line} 行）像金鑰，對不回去"),
-                        timeout: false,
-                    };
-                };
+    match scan_keys(spec, pieces, Show::Redacted) {
+        Ok(hits) => {
+            for Key { at, kind, .. } in hits {
+                let i = *at.start();
                 add(Finding {
-                    where_: p.where_.clone(),
-                    kind: format!("像金鑰（{}）", gitleaks::say_rule(&rule)),
-                    fixable: p.fixable,
+                    where_: pieces[i].where_.clone(),
+                    kind,
+                    fixable: pieces[i].fixable,
                 });
             }
         }
-        Scan::Error { why, timeout } => return Verdict::Error { why, timeout },
+        Err(e) => return e,
     }
     let emails = match emails(repo) {
         Ok(e) => e,

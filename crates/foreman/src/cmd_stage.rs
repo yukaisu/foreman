@@ -11,14 +11,15 @@
 //! 1. 記號只在建檔那一刻寫：路徑上已經有東西（任何檔、壞掉的捷徑）就不建，沒有替現有資料檔加記號的指令。
 //! 2. 預設位置（沒給 `--db` 時用的那份，也就是你那份）不認：建不了，就算那裡放了一份帶記號的檔，`is_stage` 也回假。
 //!
-//! 跟 `cmd_web.rs` 同一條界線：擋得住不小心，擋不住故意。自己用 sqlite3 改檔頭是故意的。
+//! 跟 `cmd_web.rs` 同一條界線：直接下指令改檔頭（`sqlite3`、`dd`）由 `guard/` 擋，
+//! AI 自己寫程式去改的擋不住。
 
 use crate::cmd_job;
 use crate::cmd_table::say;
 use crate::exit;
+use crate::store::read;
 use crate::store::writer::Writer;
 use std::ffi::OsString;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 /// 測試環境的記號：字面是 FSTG。只在這裡定義一次。
@@ -28,9 +29,6 @@ pub const STAGE_ID: i32 = 0x4653_5447;
 /// 編號都從 1 起的話，同一天兩邊的工作 2 會開出同名分支；你那邊合併後 GitHub 把分支刪了，這邊查遠端看不到，
 /// 就開出同名分支、接到你那邊已經合併的 PR（2026-12-21 真的撞過）。你那份要開到十萬件才會撞到這裡。
 pub const FIRST_JOB: i64 = 100_001;
-
-/// SQLite 檔頭的開頭 16 個位元組。
-const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 /// `args` 是 `stage` 後面的參數。回結束碼。
 pub fn main(args: &[OsString], usage: &str) -> u8 {
@@ -126,11 +124,7 @@ pub fn is_stage(db: &Path) -> bool {
 
 /// 檔頭寫著測試環境的記號。
 fn marked(db: &Path) -> bool {
-    let mut head = [0u8; 72];
-    let read = std::fs::File::open(db).and_then(|mut f| f.read_exact(&mut head));
-    read.is_ok()
-        && head.starts_with(SQLITE_MAGIC)
-        && i32::from_be_bytes([head[68], head[69], head[70], head[71]]) == STAGE_ID
+    read::mark(db) == Some(STAGE_ID)
 }
 
 /// `db` 是不是沒給 `--db` 時用的那份的位置。三個算法都算：`XDG_DATA_HOME` 算出來的、環境變數 `HOME` 的

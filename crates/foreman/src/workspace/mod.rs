@@ -16,7 +16,8 @@
 //! AI 那份是不可信的：只從控制程式那一側用 `--git-dir`、`--work-tree` 讀它（`Cmd::over`），不在它裡面下 git 指令，
 //! 它自己 `.git` 裡的設定不會被執行。所有 git 指令走 `git.rs`。
 //!
-//! 刻意不處理：AI 跟使用者同一個帳號，故意的話改得到控制程式那份；這裡擋的是不小心的。
+//! AI 用讀寫檔工具、或直接下指令都改不到控制程式那份（位置列在 `guard/machine.rs`；用 git 改的由 `guard/github.rs` 的 `git-control-copy` 擋）。
+//! 刻意不處理：AI 跟使用者同一個帳號，先寫成程式再去執行還是改得到。
 
 pub mod git;
 pub mod merge_tree;
@@ -239,6 +240,26 @@ pub fn file_at(control: &Path, rev: &str, path: &str) -> Result<Option<Vec<u8>>,
         .arg(&spec)
         .run()?;
     Ok(Some(out.stdout))
+}
+
+/// 某一版裡某個檔能不能執行；那一版沒有這個檔、或它不是一般的檔（捷徑、子模組）回 `None`。
+pub fn exec_at(dir: &Path, rev: &str, path: &str) -> Result<Option<bool>, String> {
+    let out = Git::local(dir)
+        .args(["ls-tree", "-z", rev, "--", path])
+        .run()?;
+    Ok(match out.stdout.get(..6) {
+        Some(b"100755") => Some(true),
+        Some(b"100644") => Some(false),
+        _ => None,
+    })
+}
+
+/// `dir` 所在的 git 資料夾最上層；不在 git 裡回 `None`。
+pub fn top_of(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let out = Git::local(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    Ok((out.code == 0).then(|| PathBuf::from(out.line())))
 }
 
 /// 已追蹤的檔裡跟 HEAD 不一樣的（沒追蹤的不看）；一樣回空的。

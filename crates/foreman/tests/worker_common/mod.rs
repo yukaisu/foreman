@@ -123,6 +123,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         may_ask: false,
         chat: Vec::new(),
         rules_note: false,
+        watch: None,
     }
 }
 
@@ -163,6 +164,9 @@ pub fn start_worker_env(dir: &Path, env: &[(&str, &str)]) -> Worker {
     let child = Command::new(env!("CARGO_BIN_EXE_foreman"))
         .arg("worker")
         .arg(dir)
+        // 測試由工作裡的 AI 跑時環境有工作記號，留著工人會拒絕。
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())

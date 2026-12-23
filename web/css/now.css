@@ -41,7 +41,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .menu .ic{display:inline-block;vertical-align:-3px}
 .sys{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 16px;background:var(--sysbg);border-top:1px solid var(--sysedge);color:var(--fg)}
 .sys b{font-weight:700}
-.sys .tx{flex:1 1 240px;min-width:0}
+.sys .tx{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}
 /* 配對列：跟系統橫條同底色，輸入框剛好放得下 8 位數；展開的輸入格自成第二行 */
 .pairin{flex-basis:100%;display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap}
 .pairin .tx{flex:1 1 320px}
@@ -420,3 +420,16 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .rtbox{display:grid;gap:4px}
 .rtbox .k2{color:var(--fg2);margin-top:4px}
 .rtbox .raw{display:block;padding:6px 8px;max-height:16em;overflow:auto}
+/* AI 被擋下的動作：指令原文整段給（最長 300 字），不另外捲，免得搶面板的捲動 */
+.denied{margin-top:6px}
+.denied ul{list-style:none;margin-top:8px}
+.denied li{display:grid;gap:4px;padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.denied li:last-child{padding-bottom:2px}
+.denied .at{margin-right:8px}
+.denied .raw{padding:4px 8px}
+
+/* 合併卡最上面：PR 裡不是控制程式推的提交 */
+.unrev{display:grid;gap:4px;overflow-wrap:anywhere}
+.unrev .tr-note{margin-top:0}
+.unrev ul{list-style:none;display:grid;gap:2px}
+.unrev a{color:var(--blue)}

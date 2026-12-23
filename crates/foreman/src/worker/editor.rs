@@ -28,17 +28,20 @@ pub enum Editor {
     Unreadable(String),
 }
 
-/// 登記資料夾的預設位置：AI 環境或這支程式的 `CLAUDE_CONFIG_DIR`，沒設是 `~/.claude`，底下的 `sessions`。
-/// 找不到家目錄回空的（不查）。
-pub fn sessions_dir(ai_env: Option<&str>) -> Option<PathBuf> {
-    let base = match ai_env
+/// Claude Code 的設定資料夾：AI 環境或這支程式的 `CLAUDE_CONFIG_DIR`，沒設是 `~/.claude`。找不到家目錄回空的。
+pub fn config_dir(ai_env: Option<&str>) -> Option<PathBuf> {
+    match ai_env
         .map(str::to_string)
         .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
     {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
-    };
-    Some(base.join("sessions"))
+        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")),
+    }
+}
+
+/// 登記資料夾的預設位置：設定資料夾底下的 `sessions`。找不到家目錄回空的（不查）。
+pub fn sessions_dir(ai_env: Option<&str>) -> Option<PathBuf> {
+    Some(config_dir(ai_env)?.join("sessions"))
 }
 
 /// `session` 這段對話有沒有人用編輯器開著。有一筆對得上又活著就是開著（就算別的登記讀不懂）；

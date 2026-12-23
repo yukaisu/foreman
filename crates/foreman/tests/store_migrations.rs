@@ -24,6 +24,7 @@
 mod store_common;
 
 use foreman::store::chat::{AiSaid, Heard, RunChat};
+use foreman::store::denials::Denied;
 use foreman::store::read::Reader;
 use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestion};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
@@ -124,6 +125,18 @@ const PINNED: &[(&str, &str)] = &[
         "020_chat_seq",
         "0ad1592413065816380aa032c7b10f0350d54741c69f0039b536f915d0f6bad0",
     ),
+    (
+        "021_denials",
+        "197dd829c3b44e508ed4c45cc93e17c5b303e2f749d5fe74b9e233f2882375db",
+    ),
+    (
+        "022_run_model",
+        "913b9e58aa5246c5d344339f9e704a70b9ab647987c7c6ea38894632283ce526",
+    ),
+    (
+        "023_pr_others",
+        "f5e0119ce1d1d074c04a0a776f1dfdbb466898946c1846d93ca91742847df0b0",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -211,6 +224,9 @@ const PLACES: &[(usize, &[Place])] = &[
     (18, BUILT_V18),
     (19, BUILT_V18),
     (20, BUILT_V18),
+    (21, BUILT_V18),
+    (22, BUILT_V18),
+    (23, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -968,7 +984,8 @@ INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', '
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
-INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4);
+INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4,
+  '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]');
 INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);
@@ -1228,11 +1245,33 @@ fn build_sample(db: &Path) -> String {
                 text: "收到，欄位順序改成照畫面".to_string(),
             }],
             doing: Some("收到，欄位順序改成照畫面".to_string()),
+            // 被擋下的動作（第 21 版起有程式寫）。
+            denied: vec![Denied {
+                n: 2,
+                at: NOW,
+                tool: "Bash".to_string(),
+                what: "gh pr merge 4".to_string(),
+                layer: "list".to_string(),
+                by: None,
+                rule: Some("demo-merge".to_string()),
+                why: Some("合併由控制程式在使用者按〔合併〕後做".to_string()),
+            }],
         };
         h.ledger(LedgerAct {
             job: 2,
             run: 1,
             write: Ledger::Chat(chat),
+        })
+        .unwrap();
+        // 實際用的模型（第 22 版起有）：在跑那件記一次。
+        let write = Ledger::Model {
+            model: "claude-opus-5-6".to_string(),
+            asked: Some("opus".to_string()),
+        };
+        h.ledger(LedgerAct {
+            job: 2,
+            run: 1,
+            write,
         })
         .unwrap();
     }

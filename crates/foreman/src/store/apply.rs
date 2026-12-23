@@ -54,11 +54,11 @@ pub(super) mod grant;
 use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
 use super::{
-    ALERT_HELD_REFUSED, Act, Actor, Answer, AnswerHow, Applied, BLANK, Brief, By, Changed, Check,
-    CheckResult, Edit, EditAct, EffectId, FireAct, Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES,
-    JobId, KeepAct, Millis, Move, MoveAct, NewJob, Opening, PickAct, QuestionDone, QuestionWrite,
-    RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE,
-    UndoAct, UpgradeDone, UpgradeWrite, Words,
+    ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, Act, Actor, Answer, AnswerHow, Applied, BLANK, Brief,
+    By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct, Grasp, HeldDone, HeldWrite,
+    ITEM_OUTCOMES, JobId, KeepAct, Millis, Move, MoveAct, NewJob, Opening, PickAct, QuestionDone,
+    QuestionWrite, RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
@@ -241,6 +241,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let Some(c) = &act.chat {
         write_run(tx, act.job, c)?;
     }
+    if let Some(raw) = &act.changed {
+        super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
+    }
     // 按〔合併〕收下了：同一筆記下你同意的是哪一版，之後又推新的就不照這次的同意合
     // （拿掉 tests/store_press_check.rs「合併後記下的那一版」會紅）。
     if let Some(Check::Pr {
@@ -316,6 +319,14 @@ fn write_pr(
         tx.execute(
             "UPDATE prs SET carried_head = ?2 WHERE job_id = ?1",
             params![job, pr.head],
+        )?;
+    }
+    // 不是控制程式推的提交：`Some` 整份換掉（算的一方已經把舊清單併進去），`None` 不動。
+    if let Some(others) = &pr.others {
+        let text = serde_json::to_string(others).map_err(|e| StoreError::Db(e.to_string()))?;
+        tx.execute(
+            "UPDATE prs SET others = ?2 WHERE job_id = ?1",
+            params![job, text],
         )?;
     }
     Ok(())
@@ -1101,6 +1112,13 @@ fn write(
          AND subject IN (SELECT 'held:' || id FROM held WHERE job_id = ?2)",
         params![ALERT_HELD_REFUSED, job, now],
     )?;
+    // 「盯著的檔變了」那則：離開停下等你（再試、送回去修、放棄）才算看過；改標題（沒帶狀態）、改完成條件（還在等你）不收。
+    if (c.state.as_ref()).is_some_and(|j| !matches!(j.status, Status::WaitingYou { .. })) {
+        tx.execute(
+            "UPDATE alerts SET cleared_at = ?3 WHERE kind = ?1 AND cleared_at IS NULL AND subject = ?2",
+            params![ALERT_GUARD_CHANGED, job.to_string(), now],
+        )?;
+    }
     let version = expected + 1;
     let trail = Trail {
         notes: &c.notes,
@@ -3174,7 +3192,7 @@ pub(super) fn write_you(
     Ok(conn.last_insert_rowid())
 }
 
-/// 記一次執行讀到的、AI 說的、在做什麼。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
+/// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
 /// AI 說的同一段只寫一次；在做什麼只寫還沒結束、跟上次不同的那一列。都不碰 `jobs`。
 pub(super) fn write_run(
     conn: &Connection,
@@ -3204,6 +3222,24 @@ pub(super) fn write_run(
             "UPDATE runs SET doing = ?1 WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL \
              AND doing IS NOT ?1",
             params![doing, job, run],
+        )?;
+    }
+    for d in &c.denied {
+        conn.execute(
+            "INSERT OR IGNORE INTO denials (job_id, run, n, at, tool, what, layer, by, rule, why) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                job,
+                run,
+                sql_int(d.n)?,
+                d.at,
+                d.tool,
+                d.what,
+                d.layer,
+                d.by,
+                d.rule,
+                d.why
+            ],
         )?;
     }
     Ok(())

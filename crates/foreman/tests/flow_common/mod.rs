@@ -99,12 +99,12 @@ pub struct FakeSystem {
 impl Services for FakeSystem {
     fn start(&self, _: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
         let dir = PathBuf::from(cmd.argv.last().unwrap());
-        // 背景做的程式格子：當場跑正式的 `foreman program`（同一支程式裡叫），結果檔寫好才回。
+        // 背景做的程式格子：當場跑正式的 `foreman program` 做事那段（同一支程式裡叫），結果檔寫好才回。
         if dir
             .join(foreman::engine::program::message::ORDER_FILE)
             .exists()
         {
-            foreman::cmd_program::main(&dir);
+            foreman::cmd_program::work(&dir);
             return Ok(Started::Started);
         }
         let order = read_order(&dir).unwrap().unwrap();
@@ -127,6 +127,9 @@ impl Services for FakeSystem {
         let (form, bad) = FormSaid::read(Some(&answer.form));
         assert!(bad.is_empty(), "測試給的表格不合格：{bad:?}");
         let finish = Finish {
+            no_model_rules: false,
+            model: None,
+            model_asked: None,
             format: FORMAT,
             run: Some(order.run),
             outcome: answer.outcome,
@@ -150,6 +153,8 @@ impl Services for FakeSystem {
             to_user: Vec::new(),
             compactions: 0,
             quota: None,
+            changed: None,
+            compared: false,
         };
         write_finish(&dir, &finish).unwrap();
         Ok(Started::Started)
@@ -179,6 +184,15 @@ pub struct Flow {
 }
 
 pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
+    flow_with(name, ai, |_| {})
+}
+
+/// 同 `flow`，起巡查前先讓測試改設定。
+pub fn flow_with(
+    name: &str,
+    ai: impl FnMut(&Order) -> Answer + 'static,
+    set: impl FnOnce(&mut Config),
+) -> Flow {
     let root = temp_dir(&format!("flow-{name}"));
     let db = root.join("foreman.db");
     std::fs::create_dir_all(root.join("runs")).unwrap();
@@ -198,6 +212,7 @@ pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
     let mut config = config;
     // 編輯器那關讀的登記資料夾：放暫存資料夾（不在就當成沒開著），不讀這台機器真的登記。
     config.editor_sessions = Some(root.join("sessions"));
+    set(&mut config);
     let reader = || Reader::open(&db).unwrap();
     let watcher = Watcher::new(h.clone(), reader(), sys.clone(), config).unwrap();
     let engine = Engine::new(
