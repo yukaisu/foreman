@@ -8,7 +8,7 @@ mod flow_common;
 mod store_common;
 
 use flow_common::{Answer, Flow, flow};
-use foreman::store::{Brief, By, JobId, SettleAct, SettleHow, Words, WrapUp};
+use foreman::store::{Actor, Brief, By, JobId, Move, SettleAct, SettleHow, Shelf, Words, WrapUp};
 use foreman_core::decide::{Status, Why};
 use foreman_core::table::FileError;
 use serde_json::{Value, json};
@@ -58,6 +58,29 @@ fn item(what: &str, kind: &str) -> Value {
 fn wraps(s: &Status) -> bool {
     let why = Why::WrapUp;
     matches!(s, Status::WaitingYou { why: w, .. } if *w == why)
+}
+
+/// 對資料檔的複本真的跑一次 `foreman job <args>`（帶現在的版本號），不收也算，回印出來的字。
+/// 用複本：寫入權在這支測試手上。
+fn press(f: &Flow, what: &str, id: JobId, more: &[&str]) -> String {
+    let seen = f.row(id).version.to_string();
+    let copy = f.root.join(format!("copy-{what}-{seen}.db"));
+    let _ = std::fs::remove_file(&copy);
+    let conn = rusqlite::Connection::open(&f.db).unwrap();
+    conn.execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["job", what, &id.to_string(), "--seen", &seen])
+        .args(more)
+        .arg("--db")
+        .arg(&copy)
+        .output()
+        .unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
 }
 
 /// 真的跑一次 `foreman job <args>`，回印出來的字。
@@ -199,4 +222,46 @@ fn a_failed_handoff_still_hands_over_its_list() {
     let wrap_up = store_common::readable(f.reader().job(id).unwrap().unwrap()).wrap_up;
     assert_eq!(wrap_up, None::<WrapUp>, "還沒走到收尾");
     assert!(job(&f, &["show", &id.to_string()]).contains("剩下的事（1 件）："));
+}
+
+/// 收尾時按了不收的：印的字要說還有幾件，不能跟現況相反。
+#[test]
+fn refusals_at_wrap_up_say_how_many_are_left() {
+    let mut f = flow("leftovers-refused", |_| {
+        Answer::passed(json!({"leftovers": [item("示意圖", "you"), item("提示", "ai")]}))
+    });
+    let id = open(&f, WRAP);
+    assert!(wraps(&f.until_it_stops(id)));
+    let left = "還有 2 件剩下的事沒處理";
+    let has = |out: String, want: &str| assert!(out.contains(want), "少了「{want}」：\n{out}");
+    has(press(&f, "approve", id, &[]), "還有 2 件剩下的事");
+    has(press(&f, "reject", id, &["--note", "重做"]), left);
+    has(
+        press(&f, "drop", id, &["--reason", "不做"]),
+        "還有 2 件剩下的事",
+    );
+
+    store_common::move_to(&f.h, id, Move::To(Shelf::Later), Actor::Program).unwrap();
+    has(press(&f, "approve", id, &[]), left);
+    has(press(&f, "start", id, &[]), left);
+
+    // 都處理完、不在本週：說拉回本週按開始就結束，不說還沒處理完。
+    for item in [1, 2] {
+        let how = SettleHow::Done {
+            how: Words::new("好了").unwrap(),
+        };
+        let (said, by) = (None, By::Cli);
+        let act = SettleAct {
+            item,
+            how,
+            said,
+            by,
+        };
+        f.h.settle(act).unwrap();
+    }
+    has(
+        press(&f, "approve", id, &[]),
+        "都處理完了，拉回本週按開始就結束",
+    );
+    has(press(&f, "start", id, &[]), "走完了");
 }

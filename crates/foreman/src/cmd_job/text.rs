@@ -151,7 +151,10 @@ pub fn row_status(
         return match w {
             WrapUp::Open(0) => "剩下的事都處理完了，拉回本週按開始就結束".into(),
             WrapUp::Open(n) => format!("程式已合併，還有 {n} 件剩下的事沒處理"),
-            WrapUp::NoList => "程式已合併，沒有交過剩下的事清單，看過再核准".into(),
+            WrapUp::NoList if place == Place::ThisWeek && started => {
+                "程式已合併，沒有交過剩下的事清單，看過再核准".into()
+            }
+            WrapUp::NoList => "程式已合併，沒有交過剩下的事清單，拉回本週按開始，看過再核准".into(),
         };
     }
     if *s == Status::Pending && place == Place::ThisWeek && started {
@@ -221,7 +224,7 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
 pub fn why_text(w: &Why) -> String {
     match w {
         Why::Gate => "關卡".into(),
-        Why::WrapUp => "剩下的事還沒處理完".into(),
+        Why::WrapUp => "等剩下的事處理完".into(),
         Why::Failed { reason } => format!("不過，沒得退了：{reason}"),
         Why::Broken { reason } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),

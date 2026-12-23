@@ -1818,15 +1818,15 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         by: act.by,
     };
     let id = record_switch(tx, now, &row, &w)?;
-    Ok((
-        Applied {
-            version,
-            job: d.job,
-            place,
-            started,
-        },
-        id,
-    ))
+    let applied = Applied {
+        version,
+        job: d.job,
+        place,
+        started,
+    };
+    // 換過去就停在收尾、剩下的事都處理完了：同一筆過，不然沒有別的事會再推它。
+    let passed = leftovers::pass_if_settled(tx, now, act.job)?;
+    Ok((passed.unwrap_or(applied), id))
 }
 
 /// 換版、換回時還有剩下的事沒處理，那一版卻沒有收尾關卡。
@@ -2162,12 +2162,14 @@ fn put_back(
         "UPDATE job_switches SET undone_by = ?1 WHERE id = ?2",
         params![undo, p.id],
     )?;
-    Ok(Applied {
+    let applied = Applied {
         version,
         job: p.d.job,
         place,
         started,
-    })
+    };
+    // 換回也一樣：換過去那段時間剩下的事可能都處理完了。
+    Ok(leftovers::pass_if_settled(tx, now, row.id)?.unwrap_or(applied))
 }
 
 /// 這件工作每筆換回紀錄記下的「新版才有的格子→做過幾次」，同名取大的。

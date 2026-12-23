@@ -140,7 +140,7 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
             let how = if moved { "移到本週，" } else { "" };
             say(&format!(
                 "開始了：工作 {job} {how}現在{}（第 {} 版）",
-                text::status(&applied.job.status, &steps),
+                now_at(ctx, job, &applied, &steps),
                 applied.version
             ));
             0
@@ -192,11 +192,11 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
         Ok(applied) => applied,
         Err(StoreError::Refused(
             Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
-        )) => return refused_here(job, row, &steps, what),
+        )) => return refused_here(&read, &steps, what),
         Err(e) => return report(ctx, &e),
     };
     let version = applied.version;
-    let now = text::status(&applied.job.status, &steps);
+    let now = now_at(ctx, job, &applied, &steps);
     let line = match note {
         None if applied.job.status == Status::Done => {
             format!("核准了：工作 {job} 走完了（第 {version} 版）")
@@ -263,12 +263,32 @@ fn criteria_lines(ctx: &Ctx, job: JobId, before: &JobRow, applied: &Applied) {
     }
 }
 
+/// 收下之後停在哪。停在收尾的再讀一次，寫還有幾件（`Applied` 沒帶）；讀不到就照狀態寫。
+fn now_at(ctx: &Ctx, job: JobId, applied: &Applied, steps: &Steps) -> String {
+    let status = &applied.job.status;
+    let wrap_up = match status {
+        Status::WaitingYou {
+            why: Why::WrapUp, ..
+        } => read_row(ctx, job).ok().and_then(|r| r.wrap_up),
+        _ => None,
+    };
+    match wrap_up {
+        Some(w) => text::row_status(status, Some(w), applied.place, applied.started, steps),
+        None => text::status(status, steps),
+    }
+}
+
 /// 這件事在讀出來那一列的狀態下不收（做完了、停的地方不對、執行編號對不上）：印現在的狀態，結束碼 1。
-fn refused_here(job: JobId, row: &JobRow, steps: &Steps, what: &str) -> u8 {
+fn refused_here(read: &Readable, steps: &Steps, what: &str) -> u8 {
+    let row = &read.row;
+    // 停在收尾的寫還有幾件；其他照停在哪寫（還沒開始的不寫「在等」，那是清單上的講法）。
+    let now = match read.wrap_up {
+        Some(w) => text::row_status(&row.job.status, Some(w), row.place, row.started, steps),
+        None => text::status(&row.job.status, steps),
+    };
     say(&format!(
-        "沒有照做：工作 {job} 現在{}，不收{what}（第 {} 版）",
-        text::status(&row.job.status, steps),
-        row.version
+        "沒有照做：工作 {} 現在{now}，不收{what}（第 {} 版）",
+        row.id, row.version
     ));
     1
 }
@@ -339,7 +359,7 @@ pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         }
         Err(StoreError::Refused(
             Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
-        )) => return refused_here(job, row, &steps, "再試"),
+        )) => return refused_here(&read, &steps, "再試"),
         Err(e) => return report(ctx, &e),
     };
     // 收了就一定是停在不過或沒做完；從哪格重做照表那段的規則再說一次，只拿來印。
@@ -418,7 +438,7 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
         Ok(applied) => applied,
         Err(StoreError::Refused(
             Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
-        )) => return refused_here(job, row, &steps, "送回去修"),
+        )) => return refused_here(&read, &steps, "送回去修"),
         Err(e) => return report(ctx, &e),
     };
     let to = send_back_to(&read, at)
@@ -461,7 +481,6 @@ pub fn give(ctx: &Ctx, job: JobId, seen: i64, fact: &str, raw: &str) -> u8 {
         Ok(pair) => pair,
         Err(code) => return code,
     };
-    let row = &read.row;
     let steps = Steps::new(read.table.as_ref());
     let value = new::typed_one(read.table.as_ref(), fact, raw);
     let shown = text::value(&value);
@@ -483,7 +502,7 @@ pub fn give(ctx: &Ctx, job: JobId, seen: i64, fact: &str, raw: &str) -> u8 {
         }
         Err(StoreError::Refused(
             Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
-        )) => return refused_here(job, row, &steps, "補資料"),
+        )) => return refused_here(&read, &steps, "補資料"),
         Err(e) => return report(ctx, &e),
     };
     let version = applied.version;

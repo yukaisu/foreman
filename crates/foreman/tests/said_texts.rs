@@ -291,7 +291,11 @@ fn a_missing_or_broken_leftover_list_is_asked_for_once() {
             r#"{{"leftovers":[{{"what":"示意圖","why":"舊了","kind":"you","kind_why":"要選","advice":"{advice}"}}]}}"#
         )
     };
-    for (name, first) in [("none", "{}".to_string()), ("broken", one(""))] {
+    for (name, first) in [
+        ("none", "{}".to_string()),
+        ("broken", one("")),
+        ("unseen", one("\u{200b}")),
+    ] {
         let (f, asked) = worked(
             &format!("left-{name}"),
             &["leftovers"],

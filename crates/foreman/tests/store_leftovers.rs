@@ -10,9 +10,9 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Act, Actor, Applied, By, JobId, Move, NewChild, NewJob, OpenChildren, Opened, Opening, Publish,
-    SettleAct, SettleHow, Settled, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
-    WrapUp,
+    Act, Actor, Applied, By, JobId, Move, MoveAct, NewChild, NewJob, OpenChildren, Opened, Opening,
+    Publish, SettleAct, SettleHow, Settled, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow,
+    Words, WrapUp,
 };
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::place::Place;
@@ -532,15 +532,7 @@ fn a_parent_goes_on_when_the_child_reaches_wrap_up() {
 #[test]
 fn switching_to_a_version_without_wrap_up_is_refused() {
     let t = t("switch");
-    let publish = |table: &str, prompt: &str| {
-        let snapshot = snapshot_of(table, prompt);
-        let p = Publish {
-            snapshot,
-            trial: false,
-            why: words("改版"),
-        };
-        t.h.publish_table(p, By::Cli).unwrap();
-    };
+    let publish = |table: &str, prompt: &str| t.publish(table, prompt);
     publish(WRAP, "做一件事");
     let job = t.wrapped(vec![item("示意圖", "you")]);
     publish(PLAIN, "做一件事");
@@ -600,7 +592,113 @@ fn switching_to_a_version_without_wrap_up_is_refused() {
     );
 }
 
+/// 同名的關卡一版是收尾、另一版不是：換過去照新版那一格算，不照搬。
+#[test]
+fn switching_between_a_wrap_up_and_a_plain_gate_follows_the_new_table() {
+    let plain_gate = PLAIN.to_string()
+        + "[[step]]\nid = \"wrap-up\"\nkind = \"gate\"\ntitle = \"看一下\"\n\
+           [[step]]\nid = \"more\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    let t = t("gate-kind");
+    t.publish(WRAP, "做一件事");
+    let job = t.wrapped(vec![item("示意圖", "you")]);
+    t.publish(&plain_gate, "做一件事");
+
+    // 收尾 → 一般關卡：剩事都處理完了，也要等人核准，不會由程式自己過、接著叫 AI。
+    t.mv(job, Move::To(Shelf::Later));
+    t.done(t.open_items(job)[0]);
+    t.switch(job, 2, SwitchHow::MoveOn).unwrap();
+    t.mv(job, Move::To(Shelf::ThisWeek));
+    t.mv(job, Move::Start);
+    let status = t.status(job);
+    assert!(
+        matches!(status, Status::WaitingYou { why: Why::Gate, .. }),
+        "{status:?}"
+    );
+
+    // 一般關卡 → 收尾：算停在收尾（等它的照樣放行、不收退回）。
+    let job = t.open(&plain_gate);
+    for run in [1, 2] {
+        send(&t.h, job, passed(run, None), Actor::Program).unwrap();
+    }
+    t.switch(job, 1, SwitchHow::MoveOn).unwrap();
+    assert!(t.at_wrap_up(job), "{:?}", t.status(job));
+    let run = t.status(job).run().unwrap();
+    let note = "重做".to_string();
+    let e = send(&t.h, job, Event::Reject { run, note }, Actor::Program).unwrap_err();
+    assert_eq!(e, StoreError::Refused(Refusal::NotNow));
+}
+
+/// 換過去或換回就停在收尾、又沒有沒處理的：當場做完，不會停在那裡沒有東西再推它。
+#[test]
+fn landing_on_wrap_up_with_nothing_left_finishes() {
+    let tidy = "[[step]]\nid = \"tidy\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    let look = "[[step]]\nid = \"look\"\nkind = \"gate\"\ntitle = \"先看\"\n";
+    let first = "[[step]]\nid = \"handoff\"";
+    assert!(WRAP.contains(tidy) && WRAP.contains(first));
+    let t = t("land");
+    t.publish(WRAP, "做一件事");
+    let broken = t.open(WRAP);
+    let wrapped = t.wrapped(vec![item("示意圖", "you")]);
+    t.publish(&WRAP.replace(tidy, ""), "做一件事");
+    t.publish(&WRAP.replace(first, &format!("{look}{first}")), "做一件事");
+
+    // 清單是空的、停在沒做完的那格，新版拿掉那格、退回到收尾。
+    let job = broken;
+    t.give(job, passed(1, None), Some(Vec::new())).unwrap();
+    let reason = "壞了".to_string();
+    send(&t.h, job, Event::Broken { run: 2, reason }, Actor::Program).unwrap();
+    let to = |s: &str| SwitchHow::MoveBack { to: s.to_string() };
+    t.switch(job, 2, to("wrap-up")).unwrap();
+    assert_eq!(t.status(job), Status::Done);
+
+    // 換到先看一眼的版本、這中間剩事處理完了，再換回。
+    let job = wrapped;
+    t.switch(job, 3, to("look")).unwrap();
+    t.done(t.open_items(job)[0]);
+    let back = SwitchBack {
+        job,
+        why: words("換回"),
+        seen: t.read(job).row.version,
+        by: By::Cli,
+    };
+    t.h.switch_back(back).unwrap();
+    assert_eq!(t.status(job), Status::Done);
+}
+
 impl T {
+    fn publish(&self, table: &str, prompt: &str) {
+        let p = Publish {
+            snapshot: snapshot_of(table, prompt),
+            trial: false,
+            why: words("改版"),
+        };
+        self.h.publish_table(p, By::Cli).unwrap();
+    }
+
+    fn switch(&self, job: JobId, to: i64, how: SwitchHow) -> Result<(), StoreError> {
+        let act = SwitchAct {
+            job,
+            to,
+            how,
+            why: words("試"),
+            seen: self.read(job).row.version,
+            by: By::Cli,
+        };
+        self.h.switch_table(act).map(|_| ())
+    }
+
+    fn mv(&self, job: JobId, mv: Move) {
+        let seen = self.read(job).row.version;
+        let actor = Actor::Cli { seen };
+        let act = MoveAct {
+            job,
+            mv,
+            actor,
+            grasp: None,
+        };
+        self.h.move_job(act).unwrap();
+    }
+
     /// 用已發布的那一份開一件，還沒開始。
     fn open_published(&self, table: &str, prompt: &str) -> JobId {
         let job = NewJob {

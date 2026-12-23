@@ -79,7 +79,9 @@ impl SaidLeftover {
     pub fn complete(&self) -> bool {
         let words = [&self.what, &self.why, &self.kind_why, &self.advice];
         let drop_as = self.drop_as.as_deref();
-        words.iter().all(|w| !w.trim().is_empty())
+        // 要有一個看得懂的字：只有標點或看不見的字元，印出來等於沒寫。
+        let said = |w: &&String| w.chars().any(char::is_alphanumeric);
+        words.iter().all(said)
             && LEFTOVER_KINDS.contains(&self.kind.as_str())
             && drop_as.is_none_or(|d| DROP_AS.contains(&d))
             && (self.kind != "drop" || drop_as.is_some())

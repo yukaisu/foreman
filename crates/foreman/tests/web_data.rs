@@ -895,6 +895,15 @@ fn each_picking_rule_holds() {
     );
     let raw = home(&w)["upgrade_raw"].as_str().unwrap().to_string();
     assert!(raw.ends_with("少了一個資料夾；第二個也沒換成"), "{raw}");
+
+    // 要等的那件停在收尾就不用等了：只剩排定時間，不寫在等它。
+    assert_eq!(at("waiting", "/job/waits_for/jobs/0/id"), id("working"));
+    w.exec(
+        "UPDATE jobs SET state = (SELECT state FROM jobs WHERE id = ?1), \
+         version = version + 1 WHERE id = ?2",
+        [id("wrap_up"), id("working")],
+    );
+    assert_eq!(at("waiting", "/job/waits_for/jobs"), json!([]));
 }
 
 /// 短句的名字照共用的那份清單；多一句、改名時這裡要跟上，不然畫面默默少一句。

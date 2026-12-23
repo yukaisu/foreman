@@ -414,7 +414,7 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
     let steps = Steps::new(Some(&table));
     let whys: Vec<(Why, &str)> = vec![
         (Why::Gate, "關卡"),
-        (Why::WrapUp, "剩下的事還沒處理完"),
+        (Why::WrapUp, "等剩下的事處理完"),
         (Why::Failed { reason: reason() }, "不過，沒得退了：測試沒過"),
         (
             Why::Broken {

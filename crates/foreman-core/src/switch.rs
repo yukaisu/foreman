@@ -18,7 +18,7 @@
 use crate::actions;
 use crate::decide::{self, Event, Feedback, Job, Refusal, Status, Why};
 use crate::snapshot::Frozen;
-use crate::table::{Body, Step, Table};
+use crate::table::{Body, Step, Table, WRAP_UP};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -530,6 +530,15 @@ fn first_again(moved: &Job, trial: Option<&Job>, len: usize) -> usize {
     }
 }
 
+/// 停在關卡的原因照新版那一格重算：同名的關卡可能這一版是收尾、另一版不是。照搬的話，一般關卡會被當成收尾由程式
+/// 自己過，收尾會被當成一般關卡、從首頁消失又退回得了。
+fn gate_why(new: &Table, step: usize) -> Why {
+    match new.steps.get(step).map(|s| &s.body) {
+        Some(Body::Gate { ask: Some(a), .. }) if a == WRAP_UP => Why::WrapUp,
+        _ => Why::Gate,
+    }
+}
+
 /// 照對照把序號改成新版的；`MoveBack` 另外改成「該走 `to`」並留退回原因、清掉那段的退回次數。
 fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge: usize) -> Job {
     let keys = |m: &BTreeMap<usize, u32>| -> BTreeMap<usize, u32> {
@@ -551,7 +560,10 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
                 at(*step)
             },
             run: *run,
-            why: why.clone(),
+            why: match why {
+                Why::Gate | Why::WrapUp => gate_why(new, at(*step)),
+                other => other.clone(),
+            },
         },
         Status::WaitingChildren { step, run } => Status::WaitingChildren {
             step: at(*step),
