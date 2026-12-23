@@ -3441,10 +3441,8 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
             let deleted = serde_json::json!(form.deleted_tests);
             out.lines.push(("deleted_tests".to_string(), deleted));
         }
-        // 剩下的事只帶這一格要交的：別的流程順手多填的，存了會讓工作結束不了。
-        if order.gives.iter().any(|g| g == LEFTOVERS) {
-            out.leftovers = form.leftovers.clone();
-        }
+        // 剩下的事照帶：這一格沒要交的（別的流程順手多填），資料檔那層不存。
+        out.leftovers = form.leftovers.clone();
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。
         if finish.outcome == Outcome::Asking {
             out.questions = form.questions.clone();

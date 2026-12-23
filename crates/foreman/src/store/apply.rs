@@ -702,22 +702,17 @@ fn walk(
     let (table, job) = thaw(tx, row)?;
     let go = place::may_go(row.place, row.started);
     let d = decide::decide(&table, &job, event).map_err(StoreError::Refused)?;
-    // 收尾是最後一格，核准就直接做完：還有沒處理的先說還有幾件（`write` 那道是底線）；不能往下走時不收，
-    // 不然會在本週外變成做完，之後移不動、每週收工也管不到。
-    if let (
+    // 收尾是最後一格，核准就直接做完：不能往下走時不收，不然會在本週外變成做完，之後移不動、每週收工也管不到。
+    // 還有沒處理的由 `write` 擋。
+    let at_wrap_up = matches!(
+        job.status,
         Status::WaitingYou {
-            why: Why::WrapUp, ..
-        },
-        Event::Approve { .. },
-    ) = (&job.status, event)
-    {
-        let count = leftovers::open_count(tx, row.id)?;
-        if count > 0 {
-            return Err(StoreError::LeftoversOpen { job: row.id, count });
+            why: Why::WrapUp,
+            ..
         }
-        if !go {
-            return Err(StoreError::Refused(Refusal::NotNow));
-        }
+    );
+    if at_wrap_up && !go && matches!(event, Event::Approve { .. }) {
+        return Err(StoreError::Refused(Refusal::NotNow));
     }
     // 等子工作時的三個擋，跟寫入同一筆交易（見檔頭「等子工作」）。
     if let Status::WaitingChildren { run, .. } = job.status {

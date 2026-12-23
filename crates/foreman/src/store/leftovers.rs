@@ -237,13 +237,13 @@ pub(super) fn pass_if_settled(
     else {
         return Ok(None);
     };
-    if !place::may_go(row.place, row.started) || wrap_up(tx, job)? != WrapUp::Open(0) {
+    if wrap_up(tx, job)? != WrapUp::Open(0) {
         return Ok(None);
     }
     let mut computed = match walk(tx, &row, &Event::Approve { run }) {
         Ok(w) => change_of(&row, w),
         Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
-        // 讀不出表：不過，留著給人看。
+        // 不在本週或沒按開始（`walk` 擋）、讀不出表：不過，留著。
         Err(_) => return Ok(None),
     };
     computed.notes.insert(0, Note::WrapUpPassed { step });
