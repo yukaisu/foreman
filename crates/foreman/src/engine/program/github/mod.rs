@@ -396,6 +396,25 @@ pub(crate) const NOT_FOUND_PR: &[&str] = &[
 /// 抓下來的 PR 分支放的 ref（只在控制程式那份，不推）。
 pub(crate) const PR_HEAD_REF: &str = "refs/foreman/pr-head";
 
+/// PR 的目標分支（`baseRefName`）不是登記的主分支：停下，讀不到也算不是。開 PR 之後隨時可能有人在 GitHub 上改掉它，
+/// 所以開 PR（沿用時）、等檢查、合併（查的時候與合完再查）都叫；放棄後的收尾停法不同，自己比（`workspace/tidy.rs`）。
+/// 查完到送出合併之間的那一兩秒擋不住（`gh pr merge` 沒有「目標要是誰」的參數），合完再查一次才認得出來。
+pub(crate) fn wrong_base(v: &Value, main: &str, number: i64) -> Option<Step> {
+    let base = v["baseRefName"].as_str().unwrap_or("（讀不到）");
+    if base == main {
+        return None;
+    }
+    Some(Step::done(broken(if v["state"] == "MERGED" {
+        format!(
+            "PR #{number} 在 GitHub 上合進了 {base}，不是登記的主分支 {main}：主分支上沒有這件的改動，要再做請另開一件"
+        )
+    } else {
+        format!(
+            "PR #{number} 的目標現在是 {base}，不是登記的主分支 {main}，沒有合併；到 GitHub 把目標改回 {main} 再按重試"
+        )
+    })))
+}
+
 /// 縮成 7 個字的提交編號（給人看）。
 pub(crate) fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]

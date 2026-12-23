@@ -1,7 +1,8 @@
 //! `merge`：你按〔合併〕之後合併 PR。合併退不回來，所以只合你同意的那一版，而且把那一版交給 GitHub 比。
 //!
 //! 每一輪（回錯時整輪重來，見 `mod.rs`；按重試、被砍重來也是從第 1 步重查）：
-//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,mergeable,statusCheckRollup`（PR 現在那一版叫 `at`）。
+//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup`（PR 現在那一版叫 `at`）。
+//!    PR 的目標不是登記的主分支 → 停下，已經合進別的分支的也是（`wrong_base`）；合完再查一次時也比。
 //! 2. 已經合併：合的那一版在你同意的清單裡、就是資料檔記的那一版、或是自己併主分支做出的那一版（合完、交回之前被砍）→ 過；
 //!    都不是 → 停下。被關掉 → 停下。
 //! 3. 還開著、派工單裡卻沒有你同意的版本（`approved`：按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的）
@@ -16,8 +17,8 @@
 //!    每次重試都停（`tests/github_others.rs` 主分支先往前走那列守）。
 //! 6. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
 //!    但 M 已經是祖先 → 等一輪（GitHub 還在算），衝突只看本機算的。
-//! 7. `at` 是自己併出來的（你沒親眼看過那一版）、PR 裡有別人推的提交、或不是資料檔記的那一版（等檢查那格沒判過它，
-//!    例如把別人的提交拿掉、退回到你先前同意過的那一版）→ 看 CI：綠才往下；在跑就等；
+//! 7. 再看一次 CI，不分情況：等檢查那格過了之後，同一版也可能重跑變紅；自己併出來的、有別人推的提交的、
+//!    退回到你先前同意過的那一版的，等檢查那格更是沒判過。綠才往下；在跑就等；
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
 //!    全部跳過、從這次執行第一次看到 `at` 起一段時間（同等 CI 那格）沒有檢查 → 停下。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
@@ -45,7 +46,7 @@ use super::push::remote_head;
 use super::wait_ci::{Ci, judge};
 use super::{
     CHECKING, Ctx, MERGED, NOT_PRESSED, Step, broken, fetch_branch, gh_json, gh_ok, have,
-    is_ancestor, merged_elsewhere, need, others, passed, retrying, short,
+    is_ancestor, merged_elsewhere, need, others, passed, retrying, short, wrong_base,
 };
 use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
 use crate::store::OtherCommit;
@@ -108,7 +109,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 "view",
                 &n,
                 "--json",
-                "state,headRefOid,mergeable,statusCheckRollup",
+                "state,headRefOid,baseRefName,mergeable,statusCheckRollup",
             ],
             None,
         )) {
@@ -116,6 +117,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Err(step) => return Ok(step),
         };
         mark("merge:viewed")?;
+        if let Some(stop) = wrong_base(&v, &main, pr.number) {
+            return Ok(stop);
+        }
         let at = v["headRefOid"].as_str().unwrap_or("").to_string();
         // 交回的 PR 一律明寫 `carried`：不從資料檔那列帶過去，免得把之後被清掉的舊值寫回。
         let said =
@@ -227,68 +231,65 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             // 本機算主分支已經併進來了，GitHub 還說衝突：它還沒算完新的那一版，下一輪再看。
             return Ok(Step::Wait);
         }
-        if ours || !known.is_empty() || at != pr.head {
-            // 程式自己併主分支做出的那一版、裡面有別人推的提交、或不是等檢查那格判過綠的那一版（你先前同意過 H，
-            // 之後別人推的又從 PR 拿掉、退回到 H）：合併前在這裡再看一次 CI，綠了才往下。
-            let which = if ours {
-                "把主分支併進來的那一版"
-            } else {
-                "現在這一版"
-            };
-            let checks = v["statusCheckRollup"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            match judge(&checks) {
-                Ci::Green => {}
-                Ci::Running => return Ok(Step::Wait),
-                // 這一版在控制程式那份裡（自己併的、AI 解完衝突的）：AI 改得到，退回去修。
-                Ci::Red(names) if others::in_ours(control, &at)? => {
-                    return Ok(Step::done(ProgramOutcome::Failed {
-                        reason: format!(
-                            "PR #{} {which}（{}）檢查沒過：{}",
-                            pr.number,
-                            short(&at),
-                            names.join("、")
-                        ),
-                        pr: Some(said(&at, CHECKING, ours, Some(known.clone()))),
-                    }));
-                }
-                // 最上面是別人推的：退回去 AI 也改不到那個提交，只會白跑一輪再停在推分支。
-                Ci::Red(names) => {
-                    return Ok(Step::done(broken(format!(
-                        "PR #{} 沒有合併：{which}（{}）的自動檢查沒過：{}。裡面有 {} 個提交不是控制程式推的，程式不會自己改；到 GitHub 處理好、檢查過了再按〔放行重跑〕。",
+        // 不管哪種情況都再看一次 CI，綠了才往下：等檢查那格過了之後，同一版也可能重跑變紅（檔頭第 7 點）。
+        let which = if ours {
+            "把主分支併進來的那一版"
+        } else {
+            "現在這一版"
+        };
+        let checks = v["statusCheckRollup"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        match judge(&checks) {
+            Ci::Green => {}
+            Ci::Running => return Ok(Step::Wait),
+            // 這一版在控制程式那份裡（自己併的、AI 解完衝突的）：AI 改得到，退回去修。
+            Ci::Red(names) if others::in_ours(control, &at)? => {
+                return Ok(Step::done(ProgramOutcome::Failed {
+                    reason: format!(
+                        "PR #{} {which}（{}）檢查沒過：{}",
                         pr.number,
                         short(&at),
-                        names.join("、"),
-                        outside(control, &known)?.len()
-                    ))));
-                }
-                Ci::AllSkipped => {
+                        names.join("、")
+                    ),
+                    pr: Some(said(&at, CHECKING, ours, Some(known.clone()))),
+                }));
+            }
+            // 最上面是別人推的：退回去 AI 也改不到那個提交，只會白跑一輪再停在推分支。
+            Ci::Red(names) => {
+                return Ok(Step::done(broken(format!(
+                    "PR #{} 沒有合併：{which}（{}）的自動檢查沒過：{}。裡面有 {} 個提交不是控制程式推的，程式不會自己改；到 GitHub 處理好、檢查過了再按〔放行重跑〕。",
+                    pr.number,
+                    short(&at),
+                    names.join("、"),
+                    outside(control, &known)?.len()
+                ))));
+            }
+            Ci::AllSkipped => {
+                return Ok(Step::done(broken(format!(
+                    "PR #{} {which}（{}）檢查全部跳過，不算過；讓它真的跑一輪再按重試",
+                    pr.number,
+                    short(&at)
+                ))));
+            }
+            Ci::Nothing => {
+                let since = match &first_seen {
+                    Some((h, t)) if *h == at => *t,
+                    _ => {
+                        let t = now_ms();
+                        first_seen = Some((at.clone(), t));
+                        t
+                    }
+                };
+                if now_ms() - since >= no_checks {
                     return Ok(Step::done(broken(format!(
-                        "PR #{} {which}（{}）檢查全部跳過，不算過；讓它真的跑一輪再按重試",
+                        "PR #{} {which}（{}）一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
                         pr.number,
                         short(&at)
                     ))));
                 }
-                Ci::Nothing => {
-                    let since = match &first_seen {
-                        Some((h, t)) if *h == at => *t,
-                        _ => {
-                            let t = now_ms();
-                            first_seen = Some((at.clone(), t));
-                            t
-                        }
-                    };
-                    if now_ms() - since >= no_checks {
-                        return Ok(Step::done(broken(format!(
-                            "PR #{} {which}（{}）一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
-                            pr.number,
-                            short(&at)
-                        ))));
-                    }
-                    return Ok(Step::Wait);
-                }
+                return Ok(Step::Wait);
             }
         }
         mark("merge:checked")?;
@@ -308,13 +309,16 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(step);
         }
         mark("merge:merged")?;
-        let v = match gh_json(
-            ctx.gh
-                .call(&["pr", "view", &n, "--json", "state,headRefOid"], None),
-        ) {
+        let v = match gh_json(ctx.gh.call(
+            &["pr", "view", &n, "--json", "state,headRefOid,baseRefName"],
+            None,
+        )) {
             Ok(v) => v,
             Err(step) => return Ok(step),
         };
+        if let Some(stop) = wrong_base(&v, &main, pr.number) {
+            return Ok(stop);
+        }
         if v["state"] == "MERGED" && v["headRefOid"] == at.as_str() {
             return Ok(Step::done(passed(Some(said(&at, MERGED, ours, None)))));
         }
