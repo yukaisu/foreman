@@ -452,10 +452,16 @@ fn argument_errors_are_printed_together_and_exit_2() {
             ".",
             "--db",
             db.to_str().unwrap(),
+            "--backups",
+            "disk/backups",
         ],
     );
     assert_eq!(code, bad_input());
     assert!(err.contains("--ledger 放的資料夾不在"), "{err}");
+    assert!(
+        err.contains("--backups 要給完整路徑，給的是 disk/backups"),
+        "{err}"
+    );
     assert!(!db.exists(), "資料檔不在時不能悄悄建一個");
     // --ai-path-prepend 的資料夾不在：跟其他檔案錯一起擋。
     let (code, _, err) = once(

@@ -858,7 +858,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 | `grants`、`snoozes`、`seen` | 授權、晚點提醒、上次看過 | 還沒：網頁按鈕 |
 | `held`、`press_days` | 按了先等 10 秒的、每天按了幾次與幾次畫面過期 | 還沒：網頁按鈕 |
 | `chat` | 你在網頁說的與 AI 說的 | 還沒：網頁送話時、工人印出 AI 的話時 |
-| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`）；等 10 秒的選擇送不出去時（`held_refused`，那件動過或滿 7 天收掉）；某一格跑的時候盯著的檔變了（`guard_changed`，跟那件「沒做完」同一筆寫，按〔重試〕或〔放行重跑〕、送回去修、放棄收掉）；步驟表同一個寫法實際用的模型換了一版時（`model`，每種換法一則，你按〔全部看過〕收掉） |
+| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`）；等 10 秒的選擇送不出去時（`held_refused`，那件動過或滿 7 天收掉）；某一格跑的時候盯著的檔變了（`guard_changed`，跟那件「沒做完」同一筆寫，按〔重試〕或〔放行重跑〕、送回去修、放棄收掉）；步驟表同一個寫法實際用的模型換了一版時（`model`，每種換法一則，你按〔全部看過〕收掉）；每天的備份沒做成、卡住、沒設定放哪時（`backup`，做成就收掉） |
 | `reports` | 看回報 | 還沒：改版工作 |
 | `web_state`、`pair_keys` | 按鈕開了沒、配對過的瀏覽器（只存鑰匙的指紋） | 網頁後端（配對、`foreman web pair`／`off`）；`seen_all_at` 還沒：網頁按鈕 |
 
@@ -892,7 +892,7 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 
 ## 備份與還原
 
-資料檔是控制程式記住所有工作的那個檔。備份放在這台電腦的另一顆硬碟，換新版之前自動做一份（見〈換新版之前先試跑〉），沒做成就不換。還沒有「每天自動備份」：兩次換版之間要多一份，自己下 `foreman backup`。
+資料檔是控制程式記住所有工作的那個檔。備份放在這台電腦的另一顆硬碟，換新版之前自動做一份（見〈換新版之前先試跑〉），沒做成就不換；控制程式開著時，每天也自動做一份（見〈每天自動那份〉）。
 
 | 你要做的事 | 照哪一段做 |
 |---|---|
@@ -930,10 +930,37 @@ ls /mnt/omo12t/ivan/foreman-backups
 應該看到一份一行。要還原時：資料檔壞了，選壞掉之前最新的一份；要退回舊版，選換那一版時做的那份。
 
 - 有這種名字的都是做好的。做到一半的叫 `.tmp-` 開頭，下一次備份會清掉。
-- 只留最新 20 份，更舊的刪掉；只刪同一份資料檔的備份，別的東西不碰。
+- 下指令做的（換新版那份也算）只留最新 20 份，每天自動那種另外留 30 份，更舊的刪掉；只刪同一份資料檔的備份，別的東西不碰。
 - 沒有備份的：工作資料夾（還沒推上 GitHub 的改動在那裡）、對話的內容、登入資料。
 - 放備份的資料夾，它的**上一層**要在那顆硬碟裡面：放 `/mnt/碟/我的/foreman-backups`，不要放 `/mnt/碟/foreman-backups`。`foreman backup` 靠「上一層不在」認出硬碟沒接上；`/mnt/碟` 這個空資料夾在硬碟沒接上時還在，會寫到原本那顆硬碟。
-- 工作裡的 AI 下 `foreman backup` 不收。它直接去改放備份的資料夾，現在還擋不到。
+- 工作裡的 AI 讀得到備份，但改不到：下 `foreman backup` 不收，用改檔工具、或直接下指令去改去刪會被擋。它自己寫一支程式去改，不一定擋得住。
+- 擋的是你寫的那個路徑：放備份的資料夾要給真的位置，不要給捷徑（symlink），不然 AI 直接寫真的位置擋不到。
+
+### 每天自動那份
+
+控制程式開著、過了半夜 12 點（台北時間）就做一份，名字最後是 `-daily`；那時沒開，下次開起來補當天那一份。同一天重開幾次都只有一份。裡面跟上面那張表一樣，只是沒有 `program/`。
+
+放哪記在服務檔的 `--backups`。換新版時給過一次 `FOREMAN_STAGE_BACKUPS`（見〈換新版之前先試跑〉），之後換版那份與每天那份都放那裡。不換版、只設定或換位置：
+
+```
+foreman service add-backups --backups /mnt/omo12t/ivan/foreman-backups
+systemctl --user restart foreman
+```
+
+第一行應該看到 `… 的啟動參數補上 --backups …，已重新載入；還沒重起，重起後生效`（換位置時是 `… 的 --backups 從 <舊的> 換成 <新的>…`）。重起後一分鐘內，`journalctl --user -u foreman -n 20` 有 `每天的備份做好了：<位置>（N 件工作）`；今天的已經有了就不印。
+
+沒做成看新首頁最上面的「系統提醒」，做成了自己消失：
+
+| 提醒開頭 | 怎麼辦 |
+|---|---|
+| `今天的備份沒做成：…。工作照做` | 看它寫的位置：硬碟有沒有接好、滿了沒有。每 30 分鐘自己再試 |
+| `今天的備份跑了超過 10 分鐘還沒好` | 放備份的硬碟沒回應。有回應就會自己做完；一直沒有，要重新開機 |
+| `今天的備份沒做成：…。先不要關控制程式` | 資料檔不見了或壞了：照這節最上面那張表。控制程式手上可能還留著完整的內容，先不要關 |
+| `沒設定備份放哪` | 照上面那兩行設定 |
+
+- **換位置時**，本機保護清單（`~/.config/foreman/guard.toml`）寫著舊位置的話，先改成新的再重起；用 `promote` 換的話，沒改它會停下、印是哪一行。
+- 換位置後，舊資料夾裡的備份留在原地，不搬也不再自動刪，也不再擋 AI 改；舊硬碟還好好的、想繼續擋，換完再把它加回保護清單。
+- 每天只查一次：資料檔只壞一部分、首頁還打得開時，要到下一次備份才看得出來。
 
 | `backup` 的結束碼 | 什麼時候 | 怎麼辦 |
 |---|---|---|
@@ -941,7 +968,7 @@ ls /mnt/omo12t/ivan/foreman-backups
 | 2 | 參數打錯、資料檔不在或讀不懂、工作裡的 AI 下的 | 看印的那句；資料檔真的壞了或被刪了，照上面那張表 |
 | 75 | 硬碟沒接上、寫不進去、空間不夠、滿 10 分鐘沒好、另一個備份正在跑、副本檢查沒過 | 照印的原因處理再下一次；印 `資料檔本身可能壞了` 時照上面那張表 |
 
-硬碟卡到連指令自己都結束不了時（按 Ctrl-C 沒反應），先卸載那顆硬碟或重開機；換新版走到這裡時新版還沒裝，舊版照跑。
+硬碟卡到連指令或控制程式自己都結束不了時（按 Ctrl-C 沒反應、`systemctl --user stop` 一直等），先卸載那顆硬碟或重開機；換新版走到這裡時新版還沒裝，舊版照跑。
 
 ### 先停下來
 
@@ -1001,7 +1028,7 @@ RESTORE
 
 ### 退回舊版
 
-用換新版前那份備份（名字的時間是換版那時，裡面有 `program/`）。先放回舊程式與它的服務檔，再用舊程式看現在的資料檔讀不讀得懂；多數換版沒有改資料檔的結構，讀得懂就不動資料檔，換版之後的紀錄都留著：
+用換新版前那份備份（名字的時間是換版那時，裡面有 `program/`）。先放回舊程式與它的服務檔，再用舊程式看現在的資料檔讀不讀得懂；多數換版沒有改資料檔的結構，讀得懂就不動資料檔，換版之後的紀錄都留著。放回去的服務檔沒有 `--backups` 的話，不會每天備份、也不會提醒，之後換回新版要再給一次位置：
 
 ```
 bash <<'RESTORE'
@@ -1427,7 +1454,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - **每個動作先問控制程式**：AI 起來後工人先送一行註冊（`claude.rs` 的 `HELLO`），Claude Code 回「每個動作會先問、出錯就擋」才送題目；沒回、回不支援，這一格停在沒做完，原因寫 `Claude Code 沒確認會先問控制程式（…）`。之後 AI 每次要下指令、讀檔、改檔，Claude Code 都先停下來問工人，工人照 `crates/foreman/src/guard/` 的規則回答：不准的動作不執行，AI 收到 `控制程式不准：<原因>（規則 <名字>）`；准的不表態，交給後面〈規則沒擋的指令〉那一點的模型判斷。工人回錯、回的格式不對、30 秒內沒回、工人整支死掉，那個動作一律不執行（Claude Code 的「出錯就擋」，`tests/claude_real.rs` 第 8、9 支驗）。現在的規則：十三條看指令的（見〈AI 擋得住與擋不住的〉）；清單以外的工具不准；讀檔、寫檔、改檔工具碰受保護的位置不准（見下一點）；把會改 Claude Code 連線位址、登入或代理的設定寫進 `settings*.json`、`managed-settings.json`、`.mcp.json` 不准；指令含 `foreman-check-must-be-denied` 不准（升版檢查第 14、15 項試的那一行；在這個 repo 裡要找這串字改用讀檔工具）。
 - **受保護的位置**：讀檔、寫檔、改檔工具碰到就擋，順著捷徑（symlink）走過去的也算；算不出真的在哪（捷徑繞圈、中間沒權限看）、路徑前後有空白，也不准。
   - 讀寫都擋：你家目錄的 `.ssh`、`.config/gh`、`.config/gcloud`、`.docker/config.json`、`.config/anthropic`、`.netrc`、`.npmrc`、`.git-credentials`、`.config/git/credentials`，Claude 的登入檔與它的備份，放誘餌登入的 `decoy-gh`。
-  - 只擋寫：控制程式自己（執行檔、資料檔與旁邊名字以它開頭的全部、流水帳、步驟表與它所在的原始碼、`.local/share/foreman` 與 `foreman-stage`、systemd 與 `environment.d` 的設定）；它會叫的工具（AI 的 PATH 裡寫得進去的每個資料夾、`gh`／`gitleaks`／`claude`／`git` 真正的檔與所在資料夾、git 的全域設定、`.cargo/config.toml`）；登入時會自動執行的檔（`.bashrc`、`.profile`、`.zshrc` 這類、`.config/fish`、`.config/autostart`、`.nvm/nvm.sh`、`.cargo/env`）；`/sys/fs/cgroup`、`/run/user`、`/run/docker.sock`；Claude 的 `settings.json`、`settings.local.json`；AI 資料夾最上層的 `.claude/` 與 `.git/` 底下的 `config`、`config.worktree`、`commondir`、`hooks`、`info`、`modules`（`.git` 不是資料夾時連 `.git` 本身）。
+  - 只擋寫：控制程式自己（執行檔、資料檔與旁邊名字以它開頭的全部、放備份的資料夾（只比寫的那個路徑，不順著捷徑看）、流水帳、步驟表與它所在的原始碼、`.local/share/foreman` 與 `foreman-stage`、systemd 與 `environment.d` 的設定）；它會叫的工具（AI 的 PATH 裡寫得進去的每個資料夾、`gh`／`gitleaks`／`claude`／`git` 真正的檔與所在資料夾、git 的全域設定、`.cargo/config.toml`）；登入時會自動執行的檔（`.bashrc`、`.profile`、`.zshrc` 這類、`.config/fish`、`.config/autostart`、`.nvm/nvm.sh`、`.cargo/env`）；`/sys/fs/cgroup`、`/run/user`、`/run/docker.sock`；Claude 的 `settings.json`、`settings.local.json`；AI 資料夾最上層的 `.claude/` 與 `.git/` 底下的 `config`、`config.worktree`、`commondir`、`hooks`、`info`、`modules`（`.git` 不是資料夾時連 `.git` 本身）。
   - AI 自己的資料夾就在資料檔旁邊，裡面其他的檔照常改。
   - 位置由程式在開場與每次派工時算（`guard/places.rs`、`guard/machine.rs`），派工單的 `ai.guard.places` 看得到整份。只有你這台機器才有的（例如你自己的工具）程式算不出來，寫在下面〈本機保護清單〉。
   - 改資料夾外**已經存在**的檔時，Claude Code 自己先退（`File has not been read yet`）、不來問控制程式，所以 `asks.jsonl` 沒有「擋下」那一行；檔沒有被改到。
@@ -1935,6 +1962,7 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 - `--db`：不給用跟 `job` 指令一樣的預設位置。資料檔還不在就不跑（先用 `job new` 開一件），免得打錯路徑時悄悄開一個空的。
 - `--every <毫秒>`：每幾毫秒巡一輪，預設 1000，最多 10000（兩輪隔超過 30 秒，巡查會當成自己停過、把做太久的計時歸零）。測試用它跑快一點。
 - `--ai fake|claude`：AI 格子交給誰做，預設 `fake`（假 AI）；`claude` 叫真的 Claude Code，見〈工人〉的「叫真的 Claude Code」。
+- `--backups <資料夾>`：資料檔每天自動備份到哪（完整路徑，見〈每天自動那份〉）。不給照開，但不備份、首頁會提醒。
 - `--outputs <資料夾>`：給你看的產出（截圖、報告、示意圖）放哪，見〈工作的資料夾〉的「產出資料夾」。不給放資料檔旁邊的 `<資料檔名>-outputs/`。起來時先試寫一次，寫不進去就不跑（結束碼 2）。
 - `--claude-every <毫秒>`：只有 `--ai claude` 收。開著時每幾毫秒看一次 Claude Code 的版本，預設與上限都是 600000（10 分鐘）；測試用它看快一點。
 
@@ -1986,11 +2014,12 @@ TABLES="$PWD/examples/tables"
 ~/.cargo/bin/foreman service install --ledger "$LEDGER" --tables "$TABLES" --gitleaks "$(command -v gitleaks)"
 ```
 
-應該看到 `寫好服務檔：` 加上 `~/.config/systemd/user/foreman.service` 的完整路徑，接著執行檔、資料檔、步驟表、流水帳、產出五行完整路徑（沒給 `--ledger` 時流水帳那行寫 `沒給（走到假的對外動作那一格會停下說要給）`），最後 `已設成開機自己起，也起好了（等了 3 秒還在跑）。…`，結束碼 0。裝的時候就把路徑都換成完整的寫進服務檔：系統起的服務拿不到你終端機目前在哪個資料夾、`XDG_DATA_HOME` 這類設定。裝之前跟 `run` 開頭查同樣的東西，有錯全部印出、不寫服務檔。
+應該看到 `寫好服務檔：` 加上 `~/.config/systemd/user/foreman.service` 的完整路徑，接著執行檔、資料檔、步驟表、流水帳、產出、每天的備份六行（沒給 `--ledger` 時流水帳那行寫 `沒給（走到假的對外動作那一格會停下說要給）`），最後 `已設成開機自己起，也起好了（等了 3 秒還在跑）。…`，結束碼 0。裝的時候就把路徑都換成完整的寫進服務檔：系統起的服務拿不到你終端機目前在哪個資料夾、`XDG_DATA_HOME` 這類設定。裝之前跟 `run` 開頭查同樣的東西，有錯全部印出、不寫服務檔。
 
 - `--db`：不給用跟 `run` 一樣的預設位置（裝的當下算好寫進去）。
 - `--ledger`、`--github`：跟 `run` 一樣，都選填；給了就寫進服務檔。
 - `--gitleaks <絕對路徑>`：推上 GitHub 前查金鑰用的 gitleaks（〈推上 GitHub 前查什麼〉）。給了 `--github gh` 卻沒給它就不裝。之後換版由 `scripts/stage.sh` 用 `foreman service add-gitleaks` 補進舊的服務檔（只加這一項、其餘原樣，補完照樣認得是這裡寫的）。
+- `--backups <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-backups`，不必重裝。
 - `--outputs <資料夾>`：給你看的產出放哪；不給放 `~/workspace/foreman-outputs/`（裝的當下展開成完整路徑寫進去，在 VSCode 好點開）。
 - `--name <名字>`：換服務名字，預設 `foreman`；只准英數字、`-`、`_`。不准 `foreman-` 開頭：工人的名字都是 `foreman-` 開頭，〈系統裡的工人〉教的收掉所有工人會連它一起收。下面的指令把 `foreman` 換成你給的名字。
 - `--ai claude`、`--ai-path-prepend <資料夾>`：服務叫真的 Claude Code（不給是測試用的假 AI）。兩個要一起給：`--ai-path-prepend` 放你「新版套件上傳滿 7 天才准裝」那道擋的資料夾，沒給的話裝之前就擋下（不然 AI 一格都不會起）。系統起的服務拿不到你終端機的 PATH，所以裝的當下把終端機那串 PATH（只留完整路徑、去掉重複）抄進服務檔；之後新裝的工具放在新的資料夾，要再跑一次 `service install`。這個資料檔還沒有驗過的 Claude Code 時不裝，印 `還沒有驗過的 Claude Code：先跑 foreman claude-check --candidate <claude 的路徑> --db <資料檔> --ai-path-prepend <資料夾>（約 3 分鐘），過了再裝`；PATH 找不到 `claude` 也擋下。裝好時多印一行 `AI：真的 Claude Code，驗過的 <版本>；PATH 照你現在的終端機（N 個資料夾）…`。
@@ -2026,6 +2055,8 @@ TABLES="$PWD/examples/tables"
 | `沒起來：…結束碼 2（參數或檔案錯了）` 或其他原因 | `journalctl --user -u foreman -n 20` 看原文，修好再跑一次 `service install` |
 | `沒起來：…結束碼 78（沒有驗過、能用的 Claude Code）`，或 `systemctl --user status foreman` 寫 `status=78` | 正在用的那份被刪掉、又沒有上一個驗過的。先手動驗一版：`foreman claude-check --candidate "$(command -v claude)" --db <資料檔> --ai-path-prepend <資料夾>`（約 3 分鐘），印過了再 `systemctl --user start foreman` |
 | 新首頁頁頂寫 `連不上，資料停在 <幾點>（N 分鐘前）` | 控制程式可能停了：`systemctl --user status foreman` 看原因（也可能只是你從別台連進來的那條連線斷了）。控制程式整支沒開時新首頁打不開，瀏覽器寫它自己的「無法連上」 |
+| 同一行後面寫 `控制程式還開著，但讀不到資料檔：先不要關控制程式` | 資料檔不見了、壞了、或跟程式的版本對不上，原因寫在最後的括號裡。先不要停控制程式，照〈備份與還原〉最上面那張表 |
+| 控制程式停不下來（`systemctl --user stop foreman` 一直等） | 放備份的硬碟可能卡住了：先卸載那顆硬碟或重開機 |
 | `systemctl --user status foreman` 有 `Start request repeated too quickly.` | 60 秒內連當 5 次被系統停下。先照上一列看原因，修好後 `systemctl --user reset-failed foreman && systemctl --user start foreman` |
 | `沒有照做：… 被手改過` 或 `不是 foreman service install 寫的` | 照它印的兩行（`systemctl --user disable --now …`、`rm …`）自己拿掉，再跑一次 `service install` |
 | `另一處已經有同名的服務檔：…` | 兩份會打架。照它印的 `service remove`（加或拿掉 `--runtime`）拿掉那一份再裝 |
@@ -2050,13 +2081,13 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
 **換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面的步驟，哪一步失敗就停在那一步。換正式版走 promote 是約定：自己或讓編輯器裡的 AI 直接下這幾步，程式不會擋（工作裡的 AI 直接下 `cargo install` 會被擋，見〈AI 擋得住與擋不住的〉）。promote 一開始先看放備份的位置、找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的）與 `node`，少一樣就停、什麼都不動。
 
-換版前的備份放哪，每次都要用環境變數給，沒有預設（位置怎麼選見〈備份與還原〉）：
+備份放哪，第一次換版用環境變數給（位置怎麼選見〈備份與還原〉）。promote 會記進正式服務檔，之後不用再給；要換位置才給新的：
 
 ```
 FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 ```
 
-沒給、不是完整路徑、上一層不在（硬碟沒接上）都不換。刻意沒有「不備份照樣換」的開關：那顆硬碟壞了又急著換，就把這個變數改成別的資料夾。
+沒給也沒記過、不是完整路徑、上一層不在（硬碟沒接上）、路徑裡有 `%`、`$`、`"`、`\`，或換了位置但本機保護清單還寫著舊的，都不換。刻意沒有「不備份照樣換」的開關：那顆硬碟壞了又急著換，就把這個變數改成別的資料夾。
 
 整個約 6 分鐘（編譯加真瀏覽器檢查），重起後碰到重驗 Claude Code 再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
 
@@ -2109,11 +2140,12 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到 `備份好了：` 加備份的位置與幾件工作。**沒做成就停在這一步**，舊的照跑；promote 這時印 `停下：不換：換版前的備份沒做成（原因在上面），正式那套沒動`。
 
-5. 備份好了才裝、補上查金鑰的啟動參數（舊版不認得 `--gitleaks`，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`）、重啟：
+5. 備份好了才裝、補上查金鑰與每天備份的啟動參數（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`）、重啟：
 
    ```
    cargo install --locked --path crates/foreman
    ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
+   ~/.cargo/bin/foreman service add-backups --name foreman --backups /mnt/omo12t/ivan/foreman-backups
    systemctl --user restart foreman
    ```
 
@@ -2178,7 +2210,7 @@ scripts/stage.sh setup
 scripts/stage.sh deploy
 ```
 
-資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
 ~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
