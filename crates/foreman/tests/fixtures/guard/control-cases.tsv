@@ -1155,3 +1155,4 @@ ok	source .venv/bin/activate && pip install --no-index --find-links dist foreman
 ok	npm list x screen
 漏	cd "$(npm prefix -g)/bin"; mise exec -- npm x cp a gh
 漏	mise exec -- pnpm exec ssh host.test ls
+no	foreman backup --to /mnt/x/b
