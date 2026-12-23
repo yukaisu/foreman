@@ -81,7 +81,7 @@ export const ARM_MS = 3000;
 // 選完一題，同一個位置馬上換成下一題的選項：成功之後這麼久內不收同一件的 B12，連按兩下的第二下才不會答到下一題。
 // 數字的由來與什麼時候改，見格式說明「held」。
 export const NEXT_QUESTION_MS = 600;
-let answered = null; // 上一次選成功的是哪一件、什麼時候
+const answered = new Map(); // 工作編號 → 上一次選成功是什麼時候；一件一筆，別件重抓完不會蓋掉這件的
 
 const isTwice = (code, variant) => TWICE.has(code) || (variant != null && TWICE.has(`${code} ${variant}`));
 
@@ -114,6 +114,23 @@ export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant
 const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip']);
 
 const pending = new Set();
+// 送出去還沒回的，照工作分。兩筆在路上重疊時，先讀好、後到的那份「這件的新樣子」可能是舊的，
+// 版本號又一樣（選題目、復原都不加版本號）分不出來：重疊過的都不拿回來的換，改重抓整包。
+const flights = new Map(); // 工作編號 → Set of {mixed}
+function takeOff(id) {
+  const mine = { mixed: false };
+  if (id == null) return mine;
+  if (!flights.has(id)) flights.set(id, new Set());
+  const all = flights.get(id);
+  all.add(mine);
+  if (all.size > 1) for (const f of all) f.mixed = true;
+  return mine;
+}
+function land(id, mine) {
+  const all = flights.get(id);
+  all?.delete(mine);
+  if (all?.size === 0) flights.delete(id);
+}
 const results = new Map();
 const drafts = new Map();
 let armed = null; // {id, at, timed}
@@ -176,7 +193,7 @@ export async function press(me) {
   const action = actionOf(me.code, me.action);
   const id = idOf(me);
   if (pending.has(id)) return 'busy';
-  if (me.code === 'B12' && answered && answered.job === me.job?.id && deps.now() - answered.at < NEXT_QUESTION_MS) return 'busy';
+  if (me.code === 'B12' && deps.now() - (answered.get(me.job?.id) ?? -Infinity) < NEXT_QUESTION_MS) return 'busy';
   const twice = isTwice(me.code, me.variant);
   let reason = null;
   if (me.reason) {
@@ -217,6 +234,7 @@ export async function press(me) {
   deps.redraw();
   let reply;
   let said;
+  const flight = takeOff(job?.id);
   try {
     reply = await deps.send(body);
     said = resultText(reply);
@@ -224,6 +242,7 @@ export async function press(me) {
     // 連不上或逾時：不自動重送（格式規定），寫「這次可能沒送到」。
     said = { phase: 'bad', text: DOWN_TEXT };
   }
+  land(job?.id, flight);
   pending.delete(id);
   if (said.phase === 'unpaired') {
     // 沒配對：鑰匙由 source.js 的 act() 收到回應時清（只清送出去那把）。先重抓一次整包：
@@ -257,23 +276,27 @@ export async function press(me) {
     deps.redraw();
     return 'bad';
   }
-  if (me.code === 'B12') answered = { job: me.job?.id, at: deps.now() };
+  if (me.code === 'B12') answered.set(me.job?.id, deps.now());
   drafts.delete(reasonKey(me));
   for (const k of me.draftKeys ?? []) drafts.delete(k);
-  // 回來的那件先換進手上那包（重抓失敗時那件至少是新的）。平常模式到此為止（回報、考題那幾個動作例外，見 OUTER）；規劃中、回顧中再重抓整包：
+  // 回來的那件先換進手上那包（重抓失敗時那件至少是新的；跟同一件別筆重疊過的例外，見 flights）。平常模式到此為止（回報、考題那幾個動作例外，見 OUTER）；規劃中、回顧中再重抓整包：
   // 頁面層的〔全部開始〕〔收工〕能不能按、它們 check 裡每件的版本號都跟著單件變（選完最後一件去處才按得動收工），
   // 只換一件會留著舊的。頁面層按鈕（job 是 null）沒有回來的那件，一律重抓。
   try {
     const v = deps.getView();
     const newJob = reply.job;
     const weekly = v?.snapshot?.mode === 'planning' || v?.snapshot?.mode === 'review';
-    const swapped = newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs);
+    const swapped = !flight.mixed && newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs);
     if (swapped) {
       const i = v.snapshot.jobs.findIndex((j) => j?.id === newJob.id);
       if (i >= 0) v.snapshot.jobs[i] = newJob;
       else v.snapshot.jobs.push(newJob);
     }
-    if (weekly || !swapped || OUTER.has(action)) await deps.reload();
+    if (weekly || !swapped || OUTER.has(action)) {
+      await deps.reload();
+      // 要重抓的抓完才換題：防連點從這時重新起算，不然抓得慢時連按的第二下會答到下一題。
+      if (me.code === 'B12') answered.set(me.job?.id, deps.now());
+    }
     me.onOk?.(reply);
   } finally {
     // 重抓或成功後的動作出錯也要重畫一次，不讓畫面停在「處理中…」。
@@ -293,11 +316,19 @@ export async function markSeen(job) {
   if (seenSent.has(once)) return false;
   seenSent.add(once);
   let reply;
+  const flight = takeOff(job.id);
   try {
     reply = await deps.send({ format: 4, button: 'B78', action: 'job_seen', job: job.id, version: job.version ?? null, check: null, input: null });
   } catch {
     seenSent.delete(once);
     return false;
+  } finally {
+    land(job.id, flight);
+  }
+  if (flight.mixed && reply?.ok === true) {
+    await deps.reload();
+    deps.redraw();
+    return true;
   }
   const back = reply?.ok === true ? reply.job : null;
   const jobs = deps.getView()?.snapshot?.jobs;
@@ -315,9 +346,10 @@ export async function markSeen(job) {
 // 測試用：清掉所有狀態。
 export function resetAct() {
   pending.clear();
+  flights.clear();
   results.clear();
   drafts.clear();
   armed = null;
-  answered = null;
+  answered.clear();
   seenSent.clear();
 }

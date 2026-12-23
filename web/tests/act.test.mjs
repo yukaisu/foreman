@@ -379,3 +379,97 @@ test('看過這件：等回應時手上那件已經換成較新的一版，不�
   reply = { format: 4, ok: true, job: J412() };
   assert.equal(await markSeen({ ...J412(), version: 10 }), true, '上次沒送到，這次照送');
 });
+
+// 選題目、復原都不加版本號：兩筆在路上重疊時，晚到的回應可能是舊樣子，版本號看不出來。
+const later = () => {
+  let go;
+  const p = new Promise((ok) => (go = ok));
+  return { p, go };
+};
+const HELD = [{ id: 2, action: 'question_answer', question: 1 }];
+
+test('復原還沒回、又選了一次：復原的回應晚到，不拿它的舊樣子蓋掉剛選的，改重抓整包', async () => {
+  const undo = later();
+  const choose = later();
+  reply = (body) => (body.button === 'B74' ? undo.p : choose.p);
+  const job = view.snapshot.jobs[0];
+  const a = press({ code: 'B74', job, input: { held: 1 } });
+  const b = press({ code: 'B12', job, key: 'csv', input: { key: 'csv' } });
+  setupAct({ reload: async () => { reloads++; view.snapshot.jobs[0] = { ...J412(), held: HELD }; } });
+  choose.go({ format: 4, ok: true, job: { ...J412(), held: HELD } });
+  assert.equal(await b, 'ok');
+  undo.go({ format: 4, ok: true, job: { ...J412(), held: [] } });
+  assert.equal(await a, 'ok');
+  assert.deepEqual(view.snapshot.jobs[0].held, HELD);
+  assert.ok(reloads >= 1);
+});
+
+test('打開面板送的「看過這件」晚回來：期間選了一題，不退回上一題', async () => {
+  view = { transport: 'up', snapshot: { paired: true, buttons_open: true, jobs: [J412()] } };
+  const seen = later();
+  reply = (body) => (body.button === 'B78' ? seen.p : { format: 4, ok: true, job: { ...J412(), held: HELD } });
+  setupAct({ reload: async () => { reloads++; view.snapshot.jobs[0] = { ...J412(), held: HELD }; } });
+  const s = markSeen(J412());
+  assert.equal(await press({ code: 'B12', job: J412(), key: 'csv', input: { key: 'csv' } }), 'ok');
+  seen.go({ format: 4, ok: true, job: { ...J412(), held: [], seen_at: 5 } });
+  assert.equal(await s, true);
+  assert.deepEqual(view.snapshot.jobs[0].held, HELD);
+});
+
+test('別件的按鈕還沒回：這件照舊直接換成回來的樣子，不多抓一次', async () => {
+  const slow = later();
+  reply = (body) => (body.job === 421 ? slow.p : { format: 4, ok: true, job: { ...J412(), held: HELD } });
+  const other = press({ code: 'B34', job: view.snapshot.jobs[1] });
+  assert.equal(await press({ code: 'B12', job: view.snapshot.jobs[0], key: 'csv', input: { key: 'csv' } }), 'ok');
+  assert.deepEqual(view.snapshot.jobs[0].held, HELD);
+  assert.equal(reloads, 0);
+  slow.go({ format: 4, ok: true, job: { id: 421, version: 2 } });
+  await other;
+});
+
+test('選完要重抓才換題：0.6 秒從抓完起算，連按的第二下不會答到下一題', async () => {
+  const undo = later();
+  reply = (body) => (body.button === 'B74' ? undo.p : { format: 4, ok: true, job: { ...J412(), held: HELD } });
+  setupAct({ reload: async () => { clock += NEXT_QUESTION_MS * 2; } });
+  const job = view.snapshot.jobs[0];
+  const pick = (key) => press({ code: 'B12', job, key, input: { key } });
+  const a = press({ code: 'B74', job, input: { held: 1 } });
+  assert.equal(await pick('csv'), 'ok');
+  clock += 50;
+  assert.equal(await pick('open'), 'busy', '剛換題，這一下是連按的第二下');
+  clock += NEXT_QUESTION_MS;
+  assert.equal(await pick('open'), 'ok');
+  undo.go({ format: 4, ok: true, job: J412() });
+  await a;
+});
+
+test('別件重抓得慢：這件剛選完的 0.6 秒還在，連按的第二下不送', async () => {
+  const undo = later();
+  const slow = later();
+  reply = (body) => (body.button === 'B74' ? undo.p : { format: 4, ok: true, job: { ...view.snapshot.jobs.find((j) => j.id === body.job) } });
+  setupAct({ reload: () => slow.p });
+  const [one, two] = view.snapshot.jobs;
+  const pick = (job, key) => press({ code: 'B12', job, key, input: { key } });
+  const a = press({ code: 'B74', job: one, input: { held: 1 } });
+  const first = pick(one, 'csv'); // 跟〔復原〕重疊，停在重抓
+  await new Promise((ok) => setImmediate(ok));
+  clock += 300;
+  assert.equal(await pick(two, 'csv'), 'ok');
+  clock += 100;
+  slow.go();
+  assert.equal(await first, 'ok');
+  clock += 50;
+  assert.equal(await pick(two, 'open'), 'busy');
+  undo.go({ format: 4, ok: true, job: J412() });
+  await a;
+});
+
+test('規劃中選題也是重抓完才換題：0.6 秒從抓完起算', async () => {
+  view.snapshot.mode = 'planning';
+  reply = { format: 4, ok: true, job: { ...J412(), held: HELD } };
+  setupAct({ reload: async () => { clock += NEXT_QUESTION_MS * 2; } });
+  const pick = (key) => press({ code: 'B12', job: view.snapshot.jobs[0], key, input: { key } });
+  assert.equal(await pick('csv'), 'ok');
+  clock += 50;
+  assert.equal(await pick('open'), 'busy');
+});
