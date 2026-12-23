@@ -224,8 +224,8 @@ fn one_with_nothing_to_wait_for_is_left_to_you() {
         panic!("{:?}", t.status(two));
     };
     t.gave(two, run, [later("三", None, Some(&on(5)))]);
-    assert!(t.ticks(3).is_empty());
     t.shows(two, &["已經是自動接著做的第 2 層，交給你看"]);
+    assert!(t.ticks(3).is_empty());
 }
 
 /// 原本那件移出本週的先不開，寫明要怎樣才會開。
@@ -270,10 +270,11 @@ fn not_yet_puts_it_off_to_the_next_day() {
     }
 
     assert_eq!(t.until(nine(12)), [5]);
-    t.looked(5, true, None);
+    // 說可以又填了日子：照可以的走。
+    t.looked(5, true, Some(&on(20)));
     assert!(t.at_start(5), "{:?}", t.status(5));
     let said = t.shows(1, &["工作 5「改店名」"]);
-    assert!(!said.contains("還沒到"), "到了就不印上次看到的：{said}");
+    assert!(!said.contains("舊的店名頁"), "到了就不印上次看到的：{said}");
 }
 
 /// 同一份結果再送一次、控制程式在換日子前後被砍掉重開：都只有一件在等。
@@ -431,6 +432,10 @@ fn a_dropped_job_gives_back_what_it_was_doing() {
         };
         t.shows(wraps, &["1 要你決定：重複的", &why, "還有 2 件"]);
         assert!(t.ticks(3).is_empty(), "不會被自動開走");
+        let conn = rusqlite::Connection::open(&t.db).unwrap();
+        let sql = "SELECT yours FROM leftovers WHERE id = 1";
+        let yours: bool = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        assert!(yours, "要記成留給你的");
         for (job, what) in [(over, "結束的"), (again, "舊份的"), (stopped, "沒走到的")] {
             t.shows(job, &[&format!("劃掉了：{what}")]);
         }

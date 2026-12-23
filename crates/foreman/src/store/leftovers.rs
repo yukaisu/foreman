@@ -616,7 +616,7 @@ pub(in crate::store) fn opened_alone(conn: &Connection, job: JobId) -> Result<bo
 }
 
 /// 記下 AI 動手前說能不能自己做。沒交就清掉上一次的：那是照改之前的「要改什麼」說的，不能拿來過〔開始〕。
-/// `first`：第一次進那一格。下次哪天再看只在這時收：使用者按過〔改方向〕就是要做了，不再換日子。
+/// `first`：第一次進那一格。下次哪天再看只在這時、而且說不能時才存（`look_again` 靠它）：使用者按過〔改方向〕就是要做了，不再換日子。
 pub(super) fn save_check(
     tx: &Transaction,
     job: JobId,
@@ -642,7 +642,7 @@ pub(super) fn look_again(
     job: JobId,
 ) -> Result<Option<Applied>, StoreError> {
     let sql = "SELECT id, look_on, coalesce(note, ''), looks + 1, kind_why FROM leftovers WHERE became_job = ?1 \
-         AND kind = 'later' AND state = 'job' AND actor = 'program' AND go = 0 AND look_on IS NOT NULL";
+         AND kind = 'later' AND state = 'job' AND actor = 'program' AND look_on IS NOT NULL";
     let found: Option<(i64, String, String, i64, String)> = tx
         .query_row(sql, [job], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
