@@ -507,12 +507,12 @@ fn the_full_run_after_the_kinds_is_judged_the_same_way() {
         (
             "after-zero",
             "0,\"red\":[],\"skipped\":[]",
-            "一個測試都沒跑到",
+            "一個測試都沒跑到（共 0 個），真的工作跑到這裡也會停下。看檢查腳本為什麼跑不到",
         ),
         (
             "after-skip",
             "1,\"red\":[],\"skipped\":[\"甲\"]",
-            "1 個全部跳過",
+            "1 個全部跳過，真的工作跑到這裡也會停下。看檢查腳本為什麼跑不到",
         ),
     ] {
         let script = format!(
@@ -546,17 +546,33 @@ fn read_only_leftovers_are_cleaned() {
 /// 合在一次跑才紅的，不說成哪一種不認得。
 #[test]
 fn flaky_twice_and_red_only_together_are_named() {
-    let flaky = "#!/bin/sh\nif [ -n \"$FOREMAN_ONLY\" ]; then r=; c=0; else r='\"甲\"'; c=1; fi\nprintf '{\"format\":1,\"total\":3,\"red\":[%s],\"skipped\":[]}' \"$r\" > \"$FOREMAN_REPORT\"\nexit $c\n";
+    let flaky = "#!/bin/sh\necho '測試自己印的'\nif [ -n \"$FOREMAN_ONLY\" ]; then r=; c=0; else r='\"甲\"'; c=1; fi\nprintf '{\"format\":1,\"total\":3,\"red\":[%s],\"skipped\":[]}' \"$r\" > \"$FOREMAN_REPORT\"\nexit $c\n";
     let together = "#!/bin/sh\nr=; c=0\ncase \"$FOREMAN_CHECKS\" in *' '*) r='\"乙\"'; c=1;; esac\nprintf '{\"format\":1,\"total\":3,\"red\":[%s],\"skipped\":[]}' \"$r\" > \"$FOREMAN_REPORT\"\nexit $c\n";
+    let unknown = "#!/bin/sh\ncase \"$FOREMAN_CHECKS\" in *' '*) echo \"不認得 $FOREMAN_CHECKS\"; exit 2;; esac\nprintf '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
     for (name, script, want) in [
-        ("flaky", flaky, "甲 這件工作第二次時好時壞"),
-        ("together", together, "只跑 web、py 合在一次跑時有 1 個紅的"),
+        (
+            "flaky",
+            flaky,
+            "有測試時好時壞，真的工作跑到這裡也會停下，先在主分支把它修穩：甲 這件工作第二次時好時壞",
+        ),
+        ("together", together, "web、py 合在一次跑時有 1 個紅的（"),
+        (
+            "together-unknown",
+            unknown,
+            "web、py 合在一次跑時，檢查腳本不認得或跑不起來（",
+        ),
     ] {
         let (_s, mut o) = opened(name, script);
         o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
         let found = go(&o, LONG);
         assert_eq!(found.missing.len(), 1, "{name}：{found:?}");
         assert!(found.missing[0].contains(want), "{name}：{found:?}");
+        if name == "flaky" {
+            // 測試印的東西接在最後，後面不再接我們的話：不然看起來像是測試印的。
+            assert!(found.missing[0].ends_with("測試自己印的"), "{found:?}");
+        } else {
+            assert!(found.missing[0].starts_with("web、py"), "{found:?}");
+        }
     }
 }
 

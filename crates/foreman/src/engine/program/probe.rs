@@ -213,7 +213,7 @@ fn run_all(
                 found.unchecked.extend(left(i + 1, "前一種沒跑完"));
                 return Ok(());
             }
-            found.kind(&got, &format!("{kind} 這一種"), "");
+            found.kinds(&got, std::slice::from_ref(kind));
         }
     }
     let not_walked = format!("{WALK}（前面沒過）");
@@ -234,15 +234,7 @@ fn run_all(
         found.missing.push(too_long(&slow, limit));
         return Ok(());
     }
-    // 每一種各自都跑過了才走到這裡：兩種以上還會紅的，是合在一次跑才不行。
-    let (names, hint) = (
-        kinds.join("、"),
-        "（每一種單獨跑都過；腳本要收得下空白隔開的好幾種）",
-    );
-    match kinds.len() {
-        1 => found.kind(&part, &format!("{names} 這一種"), ""),
-        _ => found.kind(&part, &format!("{names} 合在一次跑"), hint),
-    }
+    found.kinds(&part, &kinds);
     if !found.missing.is_empty() {
         found.unchecked.push(not_walked);
         return Ok(());
@@ -292,24 +284,45 @@ fn full_problem(
             round.red.len(),
             round.red.join("、")
         )),
-        Verdict::Stop(why) => Some(format!("{what}：{why}。真的工作跑到這裡也會停下")),
+        // 時好時壞的那種，原因後面接著測試自己印的幾行：怎麼補要寫在原因前面。
+        Verdict::Stop(why) if ran_some(round) => Some(format!(
+            "{what}有測試時好時壞，真的工作跑到這裡也會停下，先在主分支把它修穩：{why}"
+        )),
+        Verdict::Stop(why) => Some(format!(
+            "{what}：{why}，真的工作跑到這裡也會停下。看檢查腳本為什麼跑不到"
+        )),
     }
 }
 
+/// 有沒有真的跑到測試：一個都沒有、全部跳過都不算。
+fn ran_some(round: &Round) -> bool {
+    usize::try_from(round.report.total).is_ok_and(|t| t > round.report.skipped.len())
+}
+
 impl Found {
-    /// 只跑登記的 `kind`（某一種，或合起來的那幾種）：沒過的記成缺的，跳過的併進去。整種都跳過不算沒過。
-    fn kind(&mut self, got: &Result<Round, String>, kind: &str, hint: &str) {
+    /// 只跑登記的這幾種：沒過的記成缺的，跳過的併進去。整種都跳過不算沒過。
+    /// 給兩種以上是合在一次跑，那時每一種各自都跑過了：還不行的，是合在一起才不行。
+    fn kinds(&mut self, got: &Result<Round, String>, kinds: &[String]) {
+        let names = kinds.join("、");
+        let (known, only, hint) = if kinds.len() > 1 {
+            let at = format!("{names} 合在一次跑時");
+            let hint = "（每一種單獨跑都過；腳本要收得下空白隔開的好幾種）";
+            (format!("{at}，"), at, hint)
+        } else {
+            let known = format!("登記了 {names} 這一種，");
+            (known, format!("只跑 {names} 這一種時"), "")
+        };
         match got {
             Err(why) => self.missing.push(format!(
-                "登記了 {kind}，檢查腳本不認得或跑不起來{hint}：改腳本，或改登記的 --pick。{why}"
+                "{known}檢查腳本不認得或跑不起來{hint}：改腳本，或改登記的 --pick。{why}"
             )),
             Ok(r) if !r.red.is_empty() => self.missing.push(format!(
-                "只跑 {kind}時有 {} 個紅的{hint}：{}",
+                "{only}有 {} 個紅的{hint}：{}",
                 r.red.len(),
                 r.red.join("、")
             )),
             Ok(r) if r.report.total == 0 => self.missing.push(format!(
-                "登記了 {kind}，檢查腳本一個測試都沒跑{hint}：改腳本，或改登記的 --pick"
+                "{known}檢查腳本一個測試都沒跑{hint}：改腳本，或改登記的 --pick"
             )),
             Ok(r) => {
                 for name in &r.report.skipped {
