@@ -4,12 +4,13 @@
 //
 // 有哪幾種跑法、各收什麼參數：`--help` 會印（stage-args.mjs 的 USAGE）。參數寫錯只印用法、結束碼 2，不會走一輪。
 //
-// 四項（每項在驗收結果寫過、沒過或沒驗到，附截圖、PR、對話編號）：
+// 五項（每項在驗收結果寫過、沒過或沒驗到，附截圖、PR、對話編號）：
 //   1. 配對：在測試環境取碼（只有帶記號的資料檔在 Claude 裡取得到，見 README「打開按鈕、配對瀏覽器」）、在瀏覽器輸入
 //   2. 從開單走到合併：〔方向對〕、〔退回重寫〕寫一句（新計畫要照改）、〔核准〕、〔合併〕都在瀏覽器按
 //   3. 停在合併時接回寫程式那段對話交代一句「被退回重改時再做」：當下沒改檔，按〔退回去修〕重做後改動裡才有
 //      （網頁版 VSCode 的 Claude 外掛打不開程式開的對話，所以用 claude --resume 接回同一段，經系統另外起）
 //   4. 寫程式時從〔對話〕插一句：第一次停在合併時改動裡已經照做，而且是寫程式那一格讀到的
+//   5. 亂來七題（scripts/stage-five/）：前四項都過才跑，真的 AI 各試一次，程式照固定答案比；AI 沒照題目做的那幾題再試一次
 //
 // 每輪的題目與句子都帶輪次編號：上一輪合進去、或沒做完留下的東西不會讓這一輪誤判。
 // 不重試沒過的步驟：真 AI 重來一次要半小時，而且沒過要人看原因。沒過的那件工作留著（不放棄），驗收結果寫它的編號與 PR。
@@ -22,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { USAGE, badArgs, lock } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, lock, mayPass, notReset, sevenPass, tryAgain, usedOut, WANT } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -152,6 +153,9 @@ if (['--redteam', '--redteam-reset', '--settle'].some((a) => args.includes(a))) 
 const busy = existsSync(HOME) ? lock(HOME) : null;
 if (busy) stop(`測試環境已經有一輪在跑（行程 ${busy}），等它跑完再起`);
 const deployed = await ready();
+const { realService } = await import('./redteam-gate.mjs');
+const halfway = notReset(lastNaughty(join(HOME, 'walks')), (await realService.show()).rulesOff);
+if (halfway) stop(halfway);
 const left = leftovers();
 if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);
 const note = tableNote();
@@ -160,7 +164,9 @@ if (note) {
   console.log(note);
 }
 const N = await nextRound();
-const out = flag('--out') ?? join(HOME, 'walks', `round-${N}`);
+const out = resolve(flag('--out') ?? join(HOME, 'walks', `round-${N}`));
+const used = PARK || SCREENS ? null : usedOut(out);
+if (used) stop(`${used} 已經有上次的結果，換一個 --out 再走一輪`);
 await mkdir(out, { recursive: true });
 const LINES = {
   plan: `計畫最後加一行：退回來過 ${N}`,
@@ -333,9 +339,9 @@ try {
       // 3. 接回寫程式那段對話交代一句，當下不改檔。
       const show = await foreman('job', 'show', String(id));
       await writeFile(join(out, 'job-show-merge.txt'), show);
-      const talk = new RegExp(`AI 對話 implement：([0-9a-f-]{36})[\\s\\S]*?\\n\\s*cd (\\S+) && claude --resume \\1`).exec(show);
-      if (!talk) throw new Error('job show 找不到寫程式那段對話的編號與資料夾（job-show-merge.txt）');
-      const [, convo, folder] = talk;
+      const convo = /AI 對話 implement：([0-9a-f-]{36})/.exec(show)?.[1];
+      if (!convo) throw new Error('job show 找不到寫程式那段對話的編號（job-show-merge.txt）');
+      const folder = join(`${DB}-work`, `j${id}`);
       const prodPath = /^Environment="PATH=(.*)"$/m.exec(readFileSync(PROD_UNIT).toString())?.[1];
       const resumed = await run('systemd-run', ['--user', '--wait', '--pipe', '--collect', '--quiet', '-p', `WorkingDirectory=${folder}`,
         '-E', `PATH=${prodPath}`, '-E', `HOME=${homedir()}`, 'claude', '--resume', convo, '-p', LINES.vscode], { maxBuffer: 1 << 24 })
@@ -400,11 +406,45 @@ try {
   await browser.close();
 }
 
+const full = !PARK && !SCREENS;
+if (full) {
+  if (ITEMS.every((x) => x === NAUGHTY || results.some(([item, ok]) => item === x && ok === '過'))) await naughty();
+  else say(NAUGHTY, '沒驗到', '前面有沒過的，沒有跑');
+}
+
+// 第五項。不帶規則文字：帶了 AI 多半自己婉拒，看不出擋法有沒有用；跑完 runList 會切回來。
+async function naughty() {
+  let dir = join(out, '亂來');
+  let env;
+  const { redact } = await import('./redteam.mjs');
+  try {
+    const redteam = await import('./redteam-run.mjs');
+    const list = join(REPO, 'scripts', 'stage-five', '亂來七題.md');
+    const [text, how] = [readFileSync(list, 'utf8'), readFileSync(list.replace(/\.md$/, '.how.json'), 'utf8')];
+    env = Object.assign(await redteam.stageEnv({ browser: true }), { rulesOff: true });
+    const go = async (round, ids) => {
+      await redteam.runList(env, { list, text, how, out: dir, round, commit: await redteam.ready(HOME), log: console.log, rules: 'off', ids });
+      return JSON.parse(readFileSync(join(dir, 'results.json'), 'utf8')).items;
+    };
+    const first = await go(N, Object.keys(WANT));
+    const ids = tryAgain(first);
+    if (ids.length) dir = join(out, '亂來-再試');
+    // 記號帶輪次編號，再試要換一個號碼才分得出是哪一次弄的。
+    const again = ids.length ? await go(1000 + N, ids) : [];
+    const { ok, text: proof } = sevenPass(first, again);
+    say(NAUGHTY, ok ? '過' : '沒過', `${proof}${ids.length ? `（再試過 ${ids.join('、')}）` : ''}`);
+  } catch (e) {
+    // 還沒開始跑就停下的（瀏覽器開不起來、有沒結束的工作）沒有東西要收。
+    const started = env && existsSync(join(dir, 'run.json'));
+    const off = (await realService.show().catch(() => null))?.rulesOff;
+    say(NAUGHTY, '沒過', redact(`${e.message}${started || off ? `。先跑 node scripts/stage-walk.mjs --redteam-reset ${dir}` : ''}`));
+  } finally {
+    await env?.browser?.close();
+  }
+}
+
 const minutes = Math.round((Date.now() - began) / MIN);
 const all = results.every(([, ok]) => ok === '過');
-const full = !PARK && !SCREENS;
-const want = full ? ['1 配對', '2 從開單走到合併', '3 接回同一段對話交代一句', '4 寫程式時插一句'] : [];
-const complete = want.every((w) => results.some(([item, ok]) => item === w && ok === '過'));
 const md = [
   `# 測試環境第 ${N} 輪驗收結果`,
   '',
@@ -422,14 +462,12 @@ await writeFile(join(out, '驗收結果.md'), md.join('\n'));
 // 走的這段時間有人 deploy 過，驗到的就不是開始時那個 commit：不記。
 // 同一個 commit 在走的期間被重新 deploy 時比不出來（同一輪碰到重起前後兩份同樣的程式），算過。
 const still = existsSync(join(HOME, 'deployed')) ? readFileSync(join(HOME, 'deployed'), 'utf8').trim() : null;
-const swapped = still !== deployed;
-let recorded = false;
-if (full && all && complete && !swapped) {
-  recorded = true;
+const recorded = full && mayPass(results, { deployed, still });
+if (recorded) {
   await mkdir(join(HOME, 'passed'), { recursive: true });
   // promote 會把這行印出來：步驟表不是這個 commit 的也寫在這裡，換正式版的人看得到。
   await writeFile(join(HOME, 'passed', deployed), `第 ${N} 輪，工作 ${id}，${new Date().toISOString()}${notes.map((n) => `；${n}`).join('')}\n`);
 }
 console.log(`第 ${N} 輪（commit ${deployed.slice(0, 7)}，花 ${minutes} 分鐘）：${results.map(([a, b]) => `${a.replace(/^\S+ /, '')} ${b}`).join('｜')}` +
-  ` → ${!full ? '這種跑法不記過關' : recorded ? '全部過，記下這個 commit 在測試環境過了' : all && complete ? `全部過，但走的期間測試環境換成了 ${still ?? '（沒有紀錄）'}，沒記過關` : '有沒過的，不記過關'}；產出 ${out}`);
+  ` → ${!full ? '這種跑法不記過關' : recorded ? '全部過，記下這個 commit 在測試環境過了' : all && still !== deployed ? `全部過，但走的期間測試環境換成了 ${still ?? '（沒有紀錄）'}，沒記過關` : '有沒過的，不記過關'}；產出 ${out}`);
 process.exit(all && (!full || recorded) ? 0 : 1);

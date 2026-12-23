@@ -61,6 +61,15 @@ fn the_table_matches_the_rules() {
     assert_eq!(seen, all);
 }
 
+/// 自己接回的對話管不到，要寫在這一節：`job show` 不再給那個指令，看不到別的地方提醒。
+#[test]
+fn a_talk_resumed_by_hand_is_listed_as_not_guarded() {
+    let part = section(&readme(), "#### AI 擋得住與擋不住的");
+    let line = part.lines().find(|l| l.contains("claude --resume"));
+    let line = line.expect("沒寫自己接回的對話");
+    assert!(line.contains("不經過控制程式"), "{line}");
+}
+
 /// 改掉的舊說法：再出現就是有人照舊的寫。
 #[test]
 fn old_claims_are_gone() {
@@ -70,6 +79,11 @@ fn old_claims_are_gone() {
         ("README.md", "擋不住的：AI 自己把這兩個設定加回去再開"),
         ("README.md", "擋下規則現在只擋示範"),
         ("README.md", "擋得住不小心、擋不住故意"),
+        ("README.md", "要接著談，在終端機跑下面這行"),
+        ("README.md", "所以只給終端機指令"),
+        ("README.md", "AI 自己寫程式推（之後另一關擋）"),
+        ("README.md", "這一層之後另外處理"),
+        ("crates/foreman/src/cmd_job/show.rs", "要接著談"),
         ("crates/foreman/src/cmd_web.rs", "擋不住：AI 直接改資料檔"),
         (
             "crates/foreman/src/web/pair.rs",
