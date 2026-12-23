@@ -1,4 +1,4 @@
-//! 給人看的時刻（「13:00」「12/18 13:00」「12/12（六）」）一律照台北時間寫：使用者在台北，控制程式也在同一台機器上。
+//! 給人看的時刻（「13:00」「12/18 13:00」「12/12（六）」，與備份資料夾的名字）一律照台北時間寫：使用者在台北，控制程式也在同一台機器上。
 //! 不讀本機時區設定（跟 `engine/program/workspace/branch.rs` 的分支名同一個做法）；搬到別的時區時改 `OFFSET`。
 
 use crate::store::Millis;
@@ -55,4 +55,11 @@ pub fn day_start(at: Millis) -> Millis {
 pub fn date(at: Millis) -> String {
     let (y, m, d, _, _, _) = parts(at);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 給資料夾名字用：「20261224-153012」（字串照字典序比就是照時間比）。
+pub fn stamp(at: Millis) -> String {
+    let (y, m, d, _, h, min) = parts(at);
+    let sec = at.div_euclid(1_000).rem_euclid(60);
+    format!("{y:04}{m:02}{d:02}-{h:02}{min:02}{sec:02}")
 }
