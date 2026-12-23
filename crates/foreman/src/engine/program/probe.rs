@@ -193,7 +193,7 @@ fn run_all(
         for (i, kind) in kinds.iter().enumerate() {
             // 這一格的時限（tables/project-check.toml）要裝得下還沒開始的這一次與最後那一趟：太多種又都慢時自己停下說原因，
             // 不等巡查判逾時（那樣專案一直停在「還沒查」）。
-            if began.elapsed() > limit * 2 {
+            if began.elapsed() > limit * 3 {
                 (found.missing).push(
                     "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）".to_string(),
                 );

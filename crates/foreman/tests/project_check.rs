@@ -460,14 +460,14 @@ fn too_many_slow_kinds_stop_and_say_why() {
     // 全部跑一次很快、每一種都慢：加起來不算超過，但一種一種查不完。
     let slow = says("[ -z \"$FOREMAN_CHECKS\" ] || sleep 1", 0, ok);
     let (_s, mut o) = opened("many", &slow);
-    let names: Vec<String> = (0..12).map(|n| format!("k{n}")).collect();
+    let names: Vec<String> = (0..16).map(|n| format!("k{n}")).collect();
     let picks: Vec<(&str, &str)> = names.iter().map(|n| ("web/", n.as_str())).collect();
     o.workspace.as_mut().unwrap().project.pick = picks_of(&picks);
     let found = go(&o, Duration::from_secs(3));
     assert_eq!(found.missing.len(), 1, "{found:?}");
     assert!(found.missing[0].contains("種類太多"), "{found:?}");
     assert!(
-        found.unchecked.last().unwrap() == "k11 這一種（時間用完）",
+        found.unchecked.last().unwrap() == "k15 這一種（時間用完）",
         "{found:?}"
     );
 }
@@ -493,10 +493,10 @@ fn slow_installs_are_counted_once() {
     );
 
     // 兩種各裝各的：真的工作各裝一次就跑得完。
-    let two = "#!/bin/sh\nneed() { [ -d target/$1 ] || { sleep 1.8; mkdir -p target/$1; }; }\nfor k in ${FOREMAN_CHECKS:-web py}; do need $k; done\nprintf '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
+    let two = "#!/bin/sh\nneed() { [ -d target/$1 ] || { sleep 3; mkdir -p target/$1; }; }\nfor k in ${FOREMAN_CHECKS:-web py}; do need $k; done\nprintf '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
     let (_s, mut o) = opened("two-installs", two);
     o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
-    let found = go(&o, Duration::from_secs(6));
+    let found = go(&o, Duration::from_secs(8));
     assert!(found.missing.is_empty(), "{found:?}");
 }
 
