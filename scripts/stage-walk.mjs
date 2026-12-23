@@ -333,9 +333,9 @@ try {
       // 3. 接回寫程式那段對話交代一句，當下不改檔。
       const show = await foreman('job', 'show', String(id));
       await writeFile(join(out, 'job-show-merge.txt'), show);
-      const talk = new RegExp(`AI 對話 implement：([0-9a-f-]{36})[\\s\\S]*?\\n\\s*cd (\\S+) && claude --resume \\1`).exec(show);
-      if (!talk) throw new Error('job show 找不到寫程式那段對話的編號與資料夾（job-show-merge.txt）');
-      const [, convo, folder] = talk;
+      const convo = /AI 對話 implement：([0-9a-f-]{36})/.exec(show)?.[1];
+      if (!convo) throw new Error('job show 找不到寫程式那段對話的編號（job-show-merge.txt）');
+      const folder = join(`${DB}-work`, `j${id}`);
       const prodPath = /^Environment="PATH=(.*)"$/m.exec(readFileSync(PROD_UNIT).toString())?.[1];
       const resumed = await run('systemd-run', ['--user', '--wait', '--pipe', '--collect', '--quiet', '-p', `WorkingDirectory=${folder}`,
         '-E', `PATH=${prodPath}`, '-E', `HOME=${homedir()}`, 'claude', '--resume', convo, '-p', LINES.vscode], { maxBuffer: 1 << 24 })
