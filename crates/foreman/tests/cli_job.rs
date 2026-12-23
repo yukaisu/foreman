@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
+mod web_store;
 
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
@@ -1845,13 +1846,22 @@ fn a_job_opened_before_the_upgrade_still_says_no_history() {
     assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
 }
 
-const GONE: &str = "工作資料夾已經收掉，這段對話接不回去了";
-const SAY_ONE: &str = "只要交代一句：在新首頁點開這件，用〔對話〕送出（輸入框會寫送出後怎樣）";
+const TALK_TO_IT: &str = "要跟這個 AI 說話：新首頁那件的〔對話〕（輸入框會寫送出後怎樣）";
 
-/// 工作細節最後印 AI 用過的對話與帳號：還在跑時只說不要打開；停下等你（沒做完）時給打開的做法與重試指令（帶目前的版本號）；
+/// 任何狀態都不給在終端機接回對話的指令：那樣開的對話不經過控制程式，擋法管不到。
+/// `talk` 是「要跟這個 AI 說話」該印幾次，`again` 是重試指令該印幾次。
+fn talks_say(out: &str, state: &str, talk: usize, again: usize) {
+    for gone in ["--resume", "要接著談", "談完打", "&& claude"] {
+        assert!(!out.contains(gone), "{state}：還印著「{gone}」：{out}");
+    }
+    assert_eq!(out.matches(TALK_TO_IT).count(), talk, "{state}：{out}");
+    assert_eq!(out.matches("要它再做一次").count(), again, "{state}：{out}");
+}
+
+/// 工作細節最後印 AI 用過的對話與帳號；沒做完時給重試指令（帶目前的版本號），還沒收掉的指去網頁〔對話〕；
 /// 沒有對話不印；對話紀錄讀不懂印一行原因、結束碼照舊。
 #[test]
-fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
+fn show_lists_talks_with_account_and_never_a_terminal_command() {
     use foreman::store::{Ledger, LedgerAct};
     use foreman_core::decide::Event;
     let p = site("show-talks");
@@ -1906,12 +1916,7 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "{}",
         o.out
     );
-    assert!(o.out.contains("工作還在跑，現在不要打開"), "{}", o.out);
-    assert!(
-        !o.out.contains("--resume"),
-        "還在跑卻給了打開的指令：{}",
-        o.out
-    );
+    talks_say(&o.out, "還在跑", 1, 0);
 
     let version = with_writer(&p.db, |h| {
         store_common::send(
@@ -1929,11 +1934,7 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let folder = p.dir.join("data/foreman.db-work/j1");
-    // 資料夾收掉了：貼指令只會失敗，不給。
-    assert!(o.out.contains(GONE), "{}", o.out);
-    assert!(!o.out.contains("--resume"), "{}", o.out);
-    assert_eq!(o.out.matches(SAY_ONE).count(), 1, "{}", o.out);
-    // 工作還停著等人：重試指令不能跟著接回指令一起不見。
+    talks_say(&o.out, "沒做完、資料夾不在", 1, 1);
     let again = format!(
         "要它再做一次，跑 foreman job retry 1 --seen {version} --db {}",
         p.db.to_str().unwrap()
@@ -1948,47 +1949,18 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     )
     .unwrap();
     std::fs::create_dir_all(&folder).unwrap();
-    let folder = folder.canonicalize().unwrap();
-    let command = |talk: &str| {
-        format!(
-            "    cd {} && claude --resume {talk}",
-            folder.to_str().unwrap()
-        )
-    };
     let o = p.run(&["job", "show", "1"]);
-    // 指令自己一行，整行複製就能貼。
-    for talk in [id, other] {
-        assert!(o.out.lines().any(|l| l == command(talk)), "{}", o.out);
+    talks_say(&o.out, "沒做完、兩段對話", 1, 1);
+    assert_eq!(o.out.matches(&again).count(), 1, "{}", o.out);
+    for (name, talk) in [("main", id), ("review", other)] {
+        let line = format!("AI 對話 {name}：{talk}，最近一次記到的帳號 you@example.com");
+        assert!(o.out.lines().any(|l| l == line), "{}", o.out);
     }
-    assert_eq!(o.out.matches(SAY_ONE).count(), 1, "整件只印一次：{}", o.out);
-    // 資料夾在：重試指令已經接在「談完打」那行，不另外再印。
-    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
-    assert!(!o.out.contains("在 VSCode 打開資料夾"), "{}", o.out);
-    assert!(!o.out.contains("工作還在跑"), "{}", o.out);
-    // README 抄的兩行說明要跟真輸出一字不差。
+    // README 抄的那句要跟真輸出一字不差。
     let readme =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
             .unwrap();
-    for head in ["  要接著談", "  談完打"] {
-        let line = o.out.lines().find(|l| l.starts_with(head)).unwrap();
-        // 示範那件做完了，沒有後面的重試指令。
-        let line = line.split("，再跑 ").next().unwrap();
-        assert!(readme.lines().any(|l| l == line), "README 少了：{line}");
-    }
-    for said in [GONE, SAY_ONE] {
-        assert!(readme.contains(said), "README 少了：{said}");
-    }
-    let retry = format!(
-        "foreman job retry 1 --seen {version} --db {}",
-        p.db.to_str().unwrap()
-    );
-    assert!(
-        o.out.contains(&format!(
-            "談完打 /exit 離開：開著的期間控制程式不接著做，再跑 {retry} 讓它接著做"
-        )),
-        "{}",
-        o.out
-    );
+    assert!(readme.contains(TALK_TO_IT), "README 少了：{TALK_TO_IT}");
 
     // 最後一次執行沒有帳號（程式格的執行不讀帳號）：照樣印之前記到的那個。
     let db = rusqlite::Connection::open(&p.db).unwrap();
@@ -2012,19 +1984,9 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     )
     .unwrap();
     let o = p.run(&["job", "show", "1"]);
-    assert!(
-        o.out.contains("工作還在跑，現在不要打開"),
-        "還開著的執行：{}",
-        o.out
-    );
-    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
-    // 執行還開著、資料夾不在：上面叫人不要打開，下面就不能叫人重試。
-    let aside = p.dir.join("data/j1-aside");
-    std::fs::rename(&folder, &aside).unwrap();
-    let o = p.run(&["job", "show", "1"]);
-    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
-    std::fs::rename(&aside, &folder).unwrap();
-    // 只靠狀態擋：沒有開著的執行，狀態卻是正在做（工作停下之外的狀態）。
+    // 執行還開著：不能叫人重試。
+    talks_say(&o.out, "等你、執行還開著", 1, 0);
+    // 沒有開著的執行，狀態是正在做：一樣沒有東西可以重試。
     let o = p.run(&[
         "job",
         "new",
@@ -2051,32 +2013,24 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     db.execute("UPDATE runs SET ended_at = 1 WHERE job_id = 2", [])
         .unwrap();
     let o = p.run(&["job", "show", "2"]);
-    assert!(
-        o.out.contains("工作還在跑，現在不要打開"),
-        "正在做的狀態：{}",
-        o.out
-    );
-    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
+    talks_say(&o.out, "正在做", 1, 0);
     assert!(
         o.out.contains(r"AI 對話 main：'x y'\''z'，還沒記到帳號"),
         "{}",
         o.out
     );
 
-    // 放棄（或做完）的工作：資料夾還在就照樣給指令，收掉了只說接不回去；網頁不能送，兩種都不提。
+    // 放棄（或做完）的工作：網頁不能送、也沒有東西可以重試，資料夾在不在都只印編號與帳號。
     db.execute("UPDATE runs SET ended_at = 3 WHERE job_id = 1", [])
         .unwrap();
     let seen = version.to_string();
     let o = p.run(&["job", "drop", "1", "--seen", &seen, "--reason", "不做了"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let o = p.run(&["job", "show", "1"]);
-    assert!(o.out.lines().any(|l| l == command(id)), "{}", o.out);
-    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
+    talks_say(&o.out, "放棄", 0, 0);
     std::fs::remove_dir_all(&folder).unwrap();
     let o = p.run(&["job", "show", "1"]);
-    assert!(o.out.contains(GONE), "{}", o.out);
-    assert!(!o.out.contains("--resume"), "{}", o.out);
-    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
+    talks_say(&o.out, "放棄、資料夾不在", 0, 0);
 
     std::fs::write(runs.join("j1-talks.json"), "不是 JSON").unwrap();
     let o = p.run(&["job", "show", "1"]);
@@ -2084,7 +2038,51 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     assert!(o.out.contains("AI 對話紀錄讀不懂"), "{}", o.out);
 }
 
-/// 沒做完又被暫停、資料夾也不在的：`job retry` 不收，`job show` 不叫人跑它，只叫人先按開始。
+/// 停在合併那格、缺的只是你按〔合併〕：不叫人跑重試（跑了還是停在同一個地方），叫人到網頁按。
+/// 同一格停下的原因是別的（PR 被關掉）：照樣給重試。工作資料夾在、收掉了印的一樣。
+#[test]
+fn show_points_to_the_merge_button_instead_of_a_retry_that_would_stop_again() {
+    let w = web_store::World::full("cli-job-merge");
+    let runs = foreman::cmd_run::runs_dir(&w.db);
+    std::fs::create_dir_all(&runs).unwrap();
+    let p = Site {
+        dir: w.dir.clone(),
+        db: w.db.clone(),
+    };
+    for (key, press) in [("merge_unpressed", true), ("merge_other", false)] {
+        let id = w.ids[key];
+        std::fs::write(
+            runs.join(format!("j{id}-talks.json")),
+            r#"{"format":1,"talks":{"main":"id-main"}}"#,
+        )
+        .unwrap();
+        let folder = foreman::cmd_run::work_dir(&w.db).join(format!("j{id}"));
+        for there in [true, false] {
+            if there {
+                std::fs::create_dir_all(&folder).unwrap();
+            } else {
+                std::fs::remove_dir_all(&folder).unwrap();
+            }
+            let o = p.run(&["job", "show", &id.to_string()]);
+            assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+            assert!(o.out.contains("AI 對話 main"), "{}", o.out);
+            assert_eq!(
+                o.out.contains(&format!("job retry {id} ")),
+                !press,
+                "{key}，資料夾在：{there}\n{}",
+                o.out
+            );
+            assert_eq!(
+                o.out.contains("要它往下走：到新首頁這件的面板按〔合併〕"),
+                press,
+                "{key}，資料夾在：{there}\n{}",
+                o.out
+            );
+        }
+    }
+}
+
+/// 沒做完又被暫停的（資料夾還在）：`job retry` 不收，`job show` 不叫人跑它，只叫人先按開始。
 #[test]
 fn show_does_not_offer_a_retry_that_would_be_refused() {
     use foreman_core::decide::Event;
@@ -2127,8 +2125,9 @@ fn show_does_not_offer_a_retry_that_would_be_refused() {
         )
         .unwrap()
     });
+    std::fs::create_dir_all(p.dir.join("data/foreman.db-work/j1")).unwrap();
     let o = p.run(&["job", "show", "1"]);
-    assert!(o.out.contains("要它再做一次"), "{}", o.out);
+    talks_say(&o.out, "沒做完", 1, 1);
     rusqlite::Connection::open(&p.db)
         .unwrap()
         .execute(
@@ -2138,7 +2137,7 @@ fn show_does_not_offer_a_retry_that_would_be_refused() {
         .unwrap();
     let o = p.run(&["job", "show", "1"]);
     assert!(o.out.contains("還沒按開始。要它動"), "{}", o.out);
-    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
+    talks_say(&o.out, "暫停", 1, 0);
 }
 
 /// 交計畫、風險低時跳過核准的表。

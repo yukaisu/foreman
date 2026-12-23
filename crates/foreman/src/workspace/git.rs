@@ -23,7 +23,10 @@ use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// `within` 等太久砍掉時的結束碼：git 自己不會回負的，被別人砍的是 -1。
+pub const STUCK: i32 = -2;
 
 /// 本機 git 固定帶的設定（`-c`）。
 const LOCAL_CONFIG: &[&str] = &[
@@ -89,6 +92,8 @@ pub struct Cmd {
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     input: Option<Vec<u8>>,
+    /// 最多等多久（`within`）；沒給一直等。
+    limit: Option<Duration>,
 }
 
 /// 跑完的結果：結束碼與標準輸出（標準錯誤併進錯誤訊息）。
@@ -149,6 +154,7 @@ impl Cmd {
             args: Vec::new(),
             env: Vec::new(),
             input: None,
+            limit: None,
         }
     }
 
@@ -199,6 +205,12 @@ impl Cmd {
     /// 檔名本來就照字面讀，`[`、`*` 不會被當成萬用字元。
     pub fn names(mut self) -> Cmd {
         self.literal = false;
+        self
+    }
+
+    /// 最多等這麼久，超過就砍掉，結束碼回 `STUCK`。只給 `workspace::read_ref_soon` 這種輸出一兩行的讀法用：輸出多的要邊跑邊讀，這裡不讀。
+    pub fn within(mut self, limit: Duration) -> Cmd {
+        self.limit = Some(limit);
         self
     }
 
@@ -325,6 +337,22 @@ impl Cmd {
         if let (Some(input), Some(mut stdin)) = (&self.input, child.stdin.take()) {
             // 寫不進去（git 提早結束）照樣等它結束，看它的結束碼。
             let _ = stdin.write_all(input);
+        }
+        if let Some(limit) = self.limit {
+            let until = Instant::now() + limit;
+            let failed = |e| format!("等不到 git（{}）：{e}", self.describe());
+            while child.try_wait().map_err(failed)?.is_none() {
+                if Instant::now() >= until {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(Out {
+                        code: STUCK,
+                        stdout: Vec::new(),
+                        stderr: format!("git {} 超過 {} 秒沒回", self.describe(), limit.as_secs()),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
         let out = child
             .wait_with_output()

@@ -1074,3 +1074,24 @@ fn denied_items_are_cut_per_run_and_sorted_by_time() {
     want.push((100, "2-2".to_string()));
     assert_eq!(got, want);
 }
+
+#[test]
+fn joined_pictures_stay_whole_and_hidden_letters_still_go() {
+    use foreman::cmd_job::text::plain;
+    for whole in [
+        "👨\u{200d}👩\u{200d}👧",
+        "🏳\u{fe0f}\u{200d}🌈",
+        "👩🏽\u{200d}💻 好",
+    ] {
+        assert_eq!(plain(whole), whole);
+    }
+    for (bad, want) in [
+        ("a\u{200d}b", "a b"),
+        ("👩\u{200d}b", "👩 b"),
+        ("a\u{200d}👩", "a 👩"),
+        ("甲\u{202e}乙", "甲 乙"),
+        ("👩\u{200b}👧", "👩 👧"),
+    ] {
+        assert_eq!(plain(bad), want);
+    }
+}

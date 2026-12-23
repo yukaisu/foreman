@@ -119,7 +119,7 @@ action = "run-checks"
 script = "checks/run.sh"        # 專案用 foreman project set --checks 登記了腳本就用專案的；這支只在沒登記時跑，會停下等你
 timeout_min = 30
 on_fail = { back_to = "implement", max = 5 }
-# 不寫 pick：每次都全跑。
+# 改了哪裡先跑哪幾種，看專案登記的（foreman project set --pick）；沒登記就全跑。
 progress = "implement"
 
 [[step]]

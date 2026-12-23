@@ -29,6 +29,7 @@ pub mod github;
 pub mod guard;
 pub mod inbox;
 pub mod outbound;
+pub mod read_file;
 pub mod store;
 pub mod taipei;
 pub mod web;

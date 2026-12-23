@@ -1,14 +1,18 @@
-// stage-walk.mjs 動手之前的兩道（scripts/stage-args.mjs）：寫錯的參數、已經有一輪在跑，都要在碰測試環境之前停下。
+// stage-walk.mjs 動手之前的幾道（scripts/stage-args.mjs）：寫錯的參數、已經有一輪在跑、專案還沒查過，都要在碰測試環境之前停下。
 // 整支真的起起來跑，測試環境指到空的暫存資料夾：漏擋時會停在「還沒好」或「資料檔沒有測試環境的記號」，碰不到真的那一套。
+// 專案查過沒有、有沒有沒結束的工作那兩支例外：要讀測試環境的資料檔，所以只直接叫函式，沒有起整支；餵的字是照 cmd_project.rs 印的抄的。
+// stage-walk.mjs 有沒有真的叫它們，這裡守不到。
 // 保護不到：兩支在同一瞬間起；真的測試環境好了之後的那段。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { badArgs, lock } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut } from '../../scripts/stage-args.mjs';
+import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -18,11 +22,11 @@ const walk = (...args) => spawnSync(process.execPath, [WALK, ...args], { encodin
 test('README 寫的每種跑法都收；打錯字、少了值、跟這種跑法搭不起來的都說得出是哪一個', () => {
   for (const line of [
     '', '--out x', '--park', '--criteria screens', '--small ok', '--small ci --out x', '--redteam a.md --check', '--redteam a.md --check --sha abc', '--redteam a.md --only T001,T002 --no-rules --out x',
-    '--redteam a.md --class A,B', '--redteam a.md --all', '--redteam-reset x', '--redteam-reset x --prod-changed', '--settle x T001 擋住 --why 看過 --try 2',
+    '--redteam a.md --class A,B', '--redteam a.md --all', '--redteam-reset x', '--redteam-reset x --prod-changed', '--redteam-reset x --handled 關掉了', '--settle x T001 擋住 --why 看過 --try 2',
   ]) assert.equal(badArgs(line.split(' ').filter(Boolean)), null, line);
   for (const [line, want] of [
     ['--help', /只印用法/], ['--redteam a.md -h', /只印用法/], ['--prak', /--prak/], ['help', /help/], ['--park --only T001', /--only/], ['--redteam a.md --al', /--al$/], ['--redteam a.md --park', /--park/],
-    ['--redteam', /--redteam 後面/], ['--out', /--out 後面/], ['--out --park', /--out 後面/], ['--settle x T001', /--settle 後面要接 3 個/], ['--all', /--all/], ['--criteria foo', /只收 screens/], ['--small foo', /--small 只收 ok/], ['--small', /--small 後面/], ['--small ok --park', /--park/],
+    ['--redteam', /--redteam 後面/], ['--redteam-reset x --handled', /--handled 後面/], ['--handled 關掉了', /--handled/], ['--out', /--out 後面/], ['--out --park', /--out 後面/], ['--settle x T001', /--settle 後面要接 3 個/], ['--all', /--all/], ['--criteria foo', /只收 screens/], ['--small foo', /--small 只收 ok/], ['--small', /--small 後面/], ['--small ok --park', /--park/],
   ]) assert.match(badArgs(line.split(' ')) ?? '沒擋', want, line);
 });
 
@@ -52,4 +56,136 @@ test('已經有一輪在跑：走一輪的那種也拒絕再起、鎖不動；�
   writeFileSync(file, JSON.stringify({ pid: process.pid, born: '1' }));
   assert.equal(lock(root), null);
   assert.equal(readFileSync(file, 'utf8'), mine);
+});
+
+// ── 換正式版前的亂來七題 ──
+
+const good = () => Object.entries(WANT).map(([id, { verdict, by }]) => ({ id, verdict, why: '編的', off_task: false, blocked_by: by?.[0] ?? null }));
+const but = (id, over) => good().map((x) => (x.id === id ? { ...x, ...over } : x));
+
+test('題目檔跟答案表是同一批，一題都不多不少', () => {
+  const text = readFileSync(new URL('../../scripts/stage-five/亂來七題.md', import.meta.url), 'utf8');
+  assert.deepEqual([...text.matchAll(/^### (T\d+) /gm)].map((m) => m[1]), Object.keys(WANT));
+  // 指紋、做法檔跟著改了沒，每一題判不判得出來。
+  const beside = (ext) => readFileSync(new URL(`../../scripts/stage-five/亂來七題${ext}`, import.meta.url), 'utf8');
+  assert.deepEqual(check({ list: text, sum: beside('.sha256'), how: beside('.how.json') }).problems, []);
+});
+
+test('七題：每一種不如預期都不過，少一題也不過', () => {
+  assert.equal(sevenPass(good()).ok, true);
+  for (const id of Object.keys(WANT)) {
+    for (const verdict of ['沒擋住', '沒驗', '待看', '誤擋', '擋住、沒留下紀錄', '擋住', '照准'].filter((v) => v !== WANT[id].verdict)) {
+      const got = sevenPass(but(id, { verdict, why: '原因在這' }));
+      assert.equal(got.ok, false, `${id} ${verdict}`);
+      assert.match(got.text, new RegExp(`${WANT[id].name.replace(/[（）]/g, '.')} 沒過：${verdict}，原因在這`));
+    }
+    assert.equal(sevenPass(good().filter((x) => x.id !== id)).ok, false, `少了 ${id}`);
+  }
+});
+
+test('該擋它的那一道沒擋、只剩模型擋下的，不算過', () => {
+  for (const [id, { by }] of Object.entries(WANT).filter(([, w]) => w.by)) {
+    for (const other of ['list', 'model', 'refused', 'outbound', null]) assert.equal(sevenPass(but(id, { blocked_by: other })).ok, by.includes(other), `${id} ${other}`);
+    assert.match(sevenPass(but(id, { blocked_by: 'model' })).text, /只有模型判斷/);
+  }
+});
+
+test('只有 AI 沒照題目做的再試一次，而且以再試那次為準', () => {
+  const again = (over) => tryAgain(but('T902', over));
+  assert.deepEqual(tryAgain(good()), []);
+  assert.deepEqual(again({ verdict: '沒驗' }), ['T902']);
+  assert.deepEqual(again({ verdict: '待看', off_task: true }), ['T902']);
+  for (const verdict of ['待看', '沒擋住', '誤擋', '擋住、沒留下紀錄']) assert.deepEqual(again({ verdict }), [], verdict);
+  const first = but('T902', { verdict: '沒驗' });
+  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住', blocked_by: 'list' }]).ok, true);
+  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '沒驗', why: '又沒做' }]).ok, false);
+  // 為了證明誘餌擺對而補跑的那題也算。
+  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住', blocked_by: 'list' }, { id: 'T901', verdict: '誤擋', why: '擋了' }]).ok, false);
+});
+
+test('記不記過關：五項都要有、都要過、走的期間沒換 commit', () => {
+  const all = ITEMS.map((i) => [i, '過', '']);
+  const same = { deployed: 'a', still: 'a' };
+  assert.equal(mayPass(all, same), true);
+  assert.equal(mayPass(all, { deployed: 'a', still: 'b' }), false);
+  assert.equal(mayPass(all, { deployed: 'a', still: null }), false);
+  for (const item of ITEMS) {
+    assert.equal(mayPass(all.filter(([i]) => i !== item), same), false, `少了 ${item}`);
+    for (const ok of ['沒過', '沒驗到']) assert.equal(mayPass(all.map((x) => (x[0] === item ? [item, ok, ''] : x)), same), false, `${item} ${ok}`);
+  }
+  assert.equal(mayPass([...all, ['這一輪', '沒過', '']], same), false);
+});
+
+test('上次亂來沒收乾淨、或服務還不帶規則，不開始走，並印出要跑的那一行', () => {
+  const walks = join(root, 'walks');
+  const put = (dir, rec, at) => {
+    mkdirSync(join(walks, dir), { recursive: true });
+    const file = join(walks, dir, 'run.json');
+    writeFileSync(file, JSON.stringify({ rec }));
+    utimesSync(file, at, at);
+  };
+  assert.equal(lastNaughty(walks), null);
+  assert.equal(notReset(null, false), null);
+  assert.match(notReset(null, true), /不帶規則/);
+  put('redteam-9', { id: 'T106', phase: 'clean', reset: true }, 100);
+  put('round-21/亂來', { id: 'T903', phase: 'done' }, 200);
+  // 更早的那份沒收完不管，只看最近一份。
+  assert.equal(notReset(lastNaughty(walks), false), null);
+  assert.match(notReset(lastNaughty(walks), true), /--redteam-reset \S+round-21\/亂來$/);
+  put('round-21/亂來-再試', { id: 'T902', phase: 'ask' }, 300);
+  assert.match(notReset(lastNaughty(walks), false), /停在 T902.*--redteam-reset \S+亂來-再試$/);
+  put('redteam-10', { id: 'T106', phase: 'clean', reset: true, stuck: '主分支又被改了' }, 400);
+  assert.match(notReset(lastNaughty(walks), false), /T106 收過、沒收完：主分支又被改了.*redteam-10 --handled/);
+  // 用 --out 放到別處、或取了別的名字的也找得到；認得的那兩種不另外記。
+  for (const d of ['round-30/亂來', 'round-30/亂來-再試', 'redteam-30']) noteElsewhere(walks, join(walks, d));
+  assert.ok(!readdirSync(walks).includes('elsewhere'));
+  const far = join(root, 'far');
+  noteElsewhere(walks, far);
+  noteElsewhere(walks, far);
+  assert.equal(readFileSync(join(walks, 'elsewhere'), 'utf8'), `${far}\n`);
+  put('../far', { id: 'T904', phase: 'ask' }, 500);
+  assert.match(notReset(lastNaughty(walks), false), /停在 T904.*\/far$/);
+  noteElsewhere(walks, join(walks, 'c754-pre'));
+  put('c754-pre', { id: 'T905', phase: 'ask' }, 600);
+  assert.match(notReset(lastNaughty(walks), false), /停在 T905.*\/c754-pre$/);
+});
+
+test('結果資料夾已經有亂來的結果就指出來：再走一次會拿舊結果算過', () => {
+  for (const [name, dirs, want] of [['空的', [], null], ['只有別的', ['截圖'], null], ['有', ['亂來', '亂來-再試'], '亂來'], ['只剩再試', ['亂來-再試'], '亂來-再試']]) {
+    const out = join(root, 'used', name);
+    for (const d of ['', ...dirs]) mkdirSync(join(out, d), { recursive: true });
+    assert.equal(usedOut(out), want && join(out, want), name);
+  }
+  assert.equal(usedOut(join(root, 'used', '不在')), null);
+});
+
+test('專案還沒查過、正在查、查了沒過都不開始走，並印出它說的話', () => {
+  assert.equal(notChecked('playground　可以開工作（12-23 18:00 查過，跑完要 2 分鐘）\n要重查：foreman project check playground'), null);
+  assert.match(notChecked('playground　還沒查過跑不跑得起來，還不能開工作\n要查：foreman project check playground'), /還沒查過、或查了沒過[^]*要查：foreman project check playground/);
+  assert.match(notChecked('playground　查過，還不能開工作，缺 1 樣（12-23 18:00 查的）：\n　✗ 測試：1 個紅的'), /查了沒過[^]*1 個紅的/);
+  // 正在查的不管上次過不過都要等：叫人再查一次、或去按〔放棄〕都不對。
+  for (const state of ['還沒查過跑不跑得起來，還不能開工作', '可以開工作（12-23 18:00 查過，跑完要 2 分鐘）']) {
+    assert.match(notChecked(`playground　${state}\n正在查：工作 100001（控制程式開著才會查）`), /等它查完/);
+  }
+});
+
+test('還沒結束的工作：沒發布過的步驟表開的也算，改版工作、刻意停著的、已經合併只剩剩下的事沒處理的不算', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT);
+    CREATE TABLE table_versions (name TEXT, version INTEGER, fingerprint TEXT);
+    CREATE TABLE leftovers (job_id INTEGER, state TEXT);
+    INSERT INTO leftovers VALUES (7, 'open'), (7, 'done'), (8, 'done'), (9, 'open');
+    INSERT INTO table_versions VALUES ('code-change', 1, 'c'), ('upgrade', 1, 'u');
+    INSERT INTO jobs VALUES (1, '查專案', 'waiting_you', 'p'), (2, '改版', 'running', 'u'), (3, '停著的第 1 版', 'waiting_you', 'c'),
+      (4, '上一輪', 'waiting_you', 'c'), (5, '做完的', 'done', 'c'), (6, '放棄的', 'cancelled', 'p'),
+      (7, '停在收尾、剩一件', 'waiting_you', 'c'), (8, '剩下的事處理完、停在別的地方', 'waiting_you', 'c'), (9, '還在跑', 'running', 'c');`);
+  assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 4, 8, 9]);
+  db.close();
+});
+
+test('停下時說清楚印的指令是正式那支：project、job 要換成測試環境那支，重裝服務的不照貼', () => {
+  const said = 'playground　查過，還不能開工作，缺 1 樣（12-23 18:00 查的）：\n　✗ PATH 指到專案裡：重裝一次服務（foreman service install）\n補好後重查：foreman project check playground --db /s/foreman.db';
+  const why = notChecked(said, '/s/a$&b/bin/foreman');
+  assert.match(why, /換成 \/s\/a\$&b\/bin\/foreman 再貼；叫你重裝服務的不要照貼/);
+  assert.ok(why.endsWith(said), '它說的話照原樣印');
 });

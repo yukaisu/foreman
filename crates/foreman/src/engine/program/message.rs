@@ -7,10 +7,13 @@
 //! 檔放在同一次執行的資料夾（`worker::message::run_dir`），名字跟工人的不同，不會互相蓋掉。
 
 use crate::guard::prints::Watch;
+use crate::read_file::RUN_FILE_MAX;
 pub use crate::store::PrSaid;
 use crate::store::probe::ProbeSaid;
 use crate::store::{JobId, Millis, Project};
-use crate::worker::message::{ReadError, head, read_json, write_json, write_json_unsynced};
+use crate::worker::message::{
+    ReadError, head, read_json, read_text, write_json, write_json_unsynced,
+};
 use foreman_core::check_report::CheckReport;
 use foreman_core::table::Value;
 use serde::{Deserialize, Serialize};
@@ -350,7 +353,7 @@ pub fn read_finish(dir: &Path) -> Result<Option<ProgramFinish>, ReadError> {
     let report = finish.as_ref().and_then(|f| f.report.as_ref());
     match report.and_then(|r| r.problem()) {
         Some(why) => {
-            let text = std::fs::read_to_string(dir.join(RESULT_FILE)).map_err(ReadError::Io)?;
+            let text = read_text(dir, RESULT_FILE, RUN_FILE_MAX).map_err(ReadError::Io)?;
             Err(ReadError::Bad {
                 why,
                 head: head(&text),

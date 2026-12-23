@@ -30,12 +30,13 @@ use foreman::store::{
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::talks::talks_path;
-use foreman_core::decide::{Event, Feedback, Status};
+use foreman_core::decide::{Event, Feedback, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -1244,6 +1245,59 @@ fn a_database_read_error_is_retried_next_round_not_parked() {
         .execute_batch("ALTER TABLE hidden RENAME TO upgrade_items")
         .unwrap();
     drop(e);
+    r.drive(&ai, Crash::armed(None), &|r| at_look(r, up));
+}
+
+/// AI 交的答案檔換成管道：核對那格由巡查自己讀，不能卡住；那件停下寫原因。
+/// 把 `engine/upgrade.rs` 的 `take_answer` 改回直接讀，這支會紅在「巡查卡在答案檔」。
+#[test]
+fn a_pipe_as_the_answer_stops_the_upgrade_job_not_the_round() {
+    let r = rig("answer-pipe");
+    let ai = r.ai();
+    r.publish(&d(1), false);
+    let old = old_jobs(&r, &ai, 1, &[0])[0];
+    r.publish_snap(upgrade_snapshot(None), false);
+    let (up, _, _) = opened(&r.publish(&d(3), false));
+    // 先讓判斷那格的 AI 一直跑著，擺好管道才讓它交。
+    ai.borrow_mut().hold.insert(up);
+    r.drive(&ai, Crash::armed(None), &|_| !ai.borrow().judged.is_empty());
+    let fresh = r.work().join(format!("j{up}/upgrade/answer.json"));
+    let made = Command::new("mkfifo").arg(&fresh).status().unwrap();
+    assert!(made.success());
+    ai.borrow_mut().hold.remove(&up);
+    // 10 秒還沒走完才算卡住，由這條執行緒放行（檔可能已經搬到 used/）：測試會紅、不會一直等。
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let moved = fresh.with_file_name("used").join("answer-1.json");
+    let t = std::thread::spawn(move || {
+        let mut stuck = false;
+        let wait = |stuck| std::time::Duration::from_secs(if stuck { 1 } else { 10 });
+        while rx.recv_timeout(wait(stuck)).is_err() {
+            stuck = true;
+            for at in [&fresh, &moved] {
+                let mut open = std::fs::OpenOptions::new();
+                let _ = open.write(true).custom_flags(libc::O_NONBLOCK).open(at);
+            }
+        }
+        stuck
+    });
+    r.drive(&ai, Crash::armed(None), &|r| {
+        matches!(status(&r.db, up), Status::WaitingYou { .. })
+    });
+    tx.send(()).unwrap();
+    assert!(!t.join().unwrap(), "巡查卡在答案檔");
+    let Status::WaitingYou {
+        step: 3,
+        run,
+        why: Why::Broken { reason },
+    } = status(&r.db, up)
+    else {
+        panic!("{:?}", status(&r.db, up));
+    };
+    assert!(reason.contains("不是一般的檔"), "{reason}");
+    // 請 AI 重寫一份好的再按重試：讀新的那份、往下走，不會又停在壞的那份。
+    let good = answer(vec![one(old, "move_on", None)]).unwrap();
+    std::fs::write(r.work().join(format!("j{up}/upgrade/answer.json")), good).unwrap();
+    send(&r.h, up, Event::Retry { run }, Actor::Program).unwrap();
     r.drive(&ai, Crash::armed(None), &|r| at_look(r, up));
 }
 

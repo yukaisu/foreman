@@ -1072,3 +1072,22 @@ fn a_missing_output_folder_clears_the_old_copies_and_is_not_mentioned() {
         "{steps}"
     );
 }
+
+/// AI 做事時把派工單換掉或刪掉：不知道這一格要交什麼，停下寫原因；不能當成過了、把它交的圖默默丟掉。
+#[test]
+fn a_swapped_order_stops_the_step_instead_of_dropping_what_was_given() {
+    for (kind, harm) in [("pipe", "mkfifo"), ("folder", "mkdir"), ("gone", ":")] {
+        let mut rig = Rig::new(&format!("order-{kind}"));
+        let a = png(&rig.site, "a.png", 10, 20);
+        // 畫圖是第 2 格，這件第一次跑到它的執行編號是 2。
+        let order = rig.runs.join("j1-r2/order.json");
+        let mut lines = vec![format!("fake: sh rm {0}; {harm} {0}", order.display())];
+        lines.extend(draw(&a, "a.png"));
+        rig.script("draw", 1, &strs(&lines));
+        let job = rig.open("換掉派工單");
+        let (stopped, _) = rig.until_it_stops(job);
+        let reason = reason_of(&stopped);
+        assert!(reason.contains("order.json"), "{kind}：{reason}");
+        assert!(rig.mockups(job).is_empty(), "{kind}");
+    }
+}

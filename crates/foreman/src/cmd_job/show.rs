@@ -2,13 +2,14 @@
 
 use super::text::{self, DeniedItem, Steps};
 use super::{Ctx, no_db, open_reader, report, shell_word};
-use crate::cmd_run::{runs_dir, work_dir};
+use crate::cmd_run::runs_dir;
 use crate::cmd_table::say;
+use crate::engine::program::github::needs_merge_press;
 use crate::engine::program::workspace::collect::SCOPE_NOTE;
 use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
 use crate::store::read::Reader;
-use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
+use crate::store::{HistoryRow, JobId, JobRow, Millis, Read, StoreError, Unreadable};
 use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
 use foreman_core::decide::{Note, Status, Why};
@@ -97,10 +98,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
-    match reader.pr_row(job) {
-        Ok(Some(pr)) => say(&text::pr_line(&pr)),
-        Ok(None) => {}
+    let pr = match reader.pr_row(job) {
+        Ok(pr) => pr,
         Err(e) => return report(ctx, &e),
+    };
+    if let Some(pr) = &pr {
+        say(&text::pr_line(pr));
     }
     if let Some(purpose) = &row.purpose {
         say(&format!("目標：{purpose}"));
@@ -206,7 +209,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     );
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
     let may_go = foreman_core::place::may_go(row.place, row.started);
-    print_talks(ctx, &reader, job, &row.job.status, may_go, row.version, now);
+    let press = needs_merge_press(
+        &row.job.status,
+        table,
+        pr.as_ref().map(|p| p.state.as_str()),
+    );
+    print_talks(ctx, &reader, row, may_go, press, now);
     if let Err(e) = print_tidy(&reader, job) {
         return report(ctx, &e);
     }
@@ -218,24 +226,15 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     0
 }
 
-/// AI 用過的每段對話：名字、編號、這件工作最後一次執行的帳號，與使用者自己打開那段對話的做法。
+/// AI 用過的每段對話：名字、編號、這件工作最後一次執行的帳號；停在「不過」「沒做完」的接著印重試指令，
+/// 還沒做完也沒取消的最後印去哪裡跟這個 AI 說話（停在收尾的不印：AI 的格子都做完了）。
 /// 沒有任何對話不印。對話紀錄或執行紀錄讀不懂只印一行原因，不影響前面的輸出與結束碼。
 ///
-/// 只在沒有人會同時去接這段對話時給打開的做法：工作停下等你、做完、取消、被停掉，而且沒有還沒結束的執行。
-/// 其他時候（還在做、排著下一格、等子工作）控制程式隨時會接回同一段，兩邊同時寫同一段對話，只印一句不要打開。
-/// 打開的做法只給終端機指令：VSCode 的 Claude 外掛不列、也打不開程式開的對話。指令自己一行，整行複製就能貼。
-/// 「談完打 /exit」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），離開才接著做。
-/// 工作資料夾已經收掉的只印接不回去。停著、還沒做完也沒取消的，最後整件多印一次網頁〔對話〕那條路。
-/// README 抄了「要接著談」「談完打」兩行與接不回去、網頁〔對話〕那兩句，`tests/cli_job.rs` 會比對，改字要一起改。
-fn print_talks(
-    ctx: &Ctx,
-    reader: &Reader,
-    job: JobId,
-    status: &Status,
-    may_go: bool,
-    version: i64,
-    now: Millis,
-) {
+/// 不給在終端機接回對話的指令：那樣開的對話不經過控制程式，擋法管不到，用的又是使用者真的 GitHub 登入。
+/// 停在合併那格、缺的只是你按〔合併〕（`press`）：不印重試（跑了還是停在同一個地方），改指到網頁按。
+/// README 抄了最後那句，`tests/cli_job.rs` 會比對，改字要一起改。
+fn print_talks(ctx: &Ctx, reader: &Reader, row: &JobRow, may_go: bool, press: bool, now: Millis) {
+    let (job, status, version) = (row.id, &row.job.status, row.version);
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
         Err(e) => {
@@ -249,7 +248,7 @@ fn print_talks(
     let runs = match reader.runs(job) {
         Ok(r) => r,
         Err(e) => {
-            say(&format!("執行紀錄讀不到，帳號與能不能打開都不知道：{e}"));
+            say(&format!("執行紀錄讀不到，帳號與能不能重試都不知道：{e}"));
             return;
         }
     };
@@ -270,14 +269,6 @@ fn print_talks(
         None => "還沒記到帳號".to_string(),
     };
     let open_run = runs.iter().any(|r| r.ended_at.is_none());
-    let settled = matches!(
-        status,
-        Status::WaitingYou { .. } | Status::Done | Status::Cancelled | Status::Halted { .. }
-    );
-    let folder = work_dir(&ctx.db).join(format!("j{job}"));
-    let folder = folder.canonicalize().unwrap_or(folder);
-    let here = folder.is_dir();
-    let folder = shell_word(&folder.to_string_lossy());
     let wraps = matches!(
         status,
         Status::WaitingYou {
@@ -294,34 +285,9 @@ fn print_talks(
         }
     )
     .then(|| ctx.cmd(&format!("retry {job} --seen {version}")));
-    let after = match (&retry, status) {
-        (Some(retry), _) => format!("，再跑 {retry} 讓它接著做"),
-        // 停在收尾沒有要重做的格子，也沒有要你按的那一步。
-        (None, Status::WaitingYou { .. }) if !wraps => "，再照上面停在的那一步操作".to_string(),
-        _ => String::new(),
-    };
     for (name, id) in &talks {
-        let id = shell_word(id);
-        say(&format!("AI 對話 {name}：{id}，{account}"));
-        if open_run || !settled {
-            say(
-                "  工作還在跑，現在不要打開：兩邊會同時寫同一段對話；要跟它說話，用新首頁那件的〔對話〕",
-            );
-            continue;
-        }
-        if !here {
-            say("  工作資料夾已經收掉，這段對話接不回去了");
-            continue;
-        }
-        say(
-            "  要接著談，在終端機跑下面這行（第一次會問信不信任這個資料夾，選 Yes；VSCode 的 Claude 外掛不列這段對話）：",
-        );
-        say(&format!("    cd {folder} && claude --resume {id}"));
-        say(&format!(
-            "  談完打 /exit 離開：開著的期間控制程式不接著做{after}"
-        ));
+        say(&format!("AI 對話 {name}：{}，{account}", shell_word(id)));
     }
-    // 資料夾不在時上面不印「談完打 /exit」那行，重試指令另外補：收尾刪到一半失敗的工作還停著等人。
     // 「沒做完」又不在本週（或沒按開始）的 `job retry` 不收，最後一行會叫人先按開始。
     let refused = !may_go
         && matches!(
@@ -331,11 +297,16 @@ fn print_talks(
                 ..
             }
         );
-    if let Some(retry) = retry.filter(|_| !here && !open_run && !refused) {
-        say(&format!("要它再做一次，跑 {retry}"));
+    if let Some(retry) = retry.filter(|_| !open_run && !refused) {
+        if press {
+            say("要它往下走：到新首頁這件的面板按〔合併〕");
+        } else {
+            say(&format!("要它再做一次，跑 {retry}"));
+        }
     }
-    if settled && !open_run && !wraps && !matches!(status, Status::Done | Status::Cancelled) {
-        say("只要交代一句：在新首頁點開這件，用〔對話〕送出（輸入框會寫送出後怎樣）");
+    // 停在收尾時 AI 的格子都做完了，跟它說話也沒有下一格會讀到。
+    if !wraps && !matches!(status, Status::Done | Status::Cancelled) {
+        say("要跟這個 AI 說話：新首頁那件的〔對話〕（輸入框會寫送出後怎樣）");
     }
 }
 

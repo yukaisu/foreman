@@ -29,6 +29,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const REF_BASE: &str = "refs/foreman/base";
 pub const REF_AI_HEAD: &str = "refs/foreman/ai-head";
@@ -105,11 +106,61 @@ fn over(control: &Path, ai: &Path) -> git::Cmd {
 
 /// 讀一個 ref 指到哪一顆；沒有回 `None`。
 pub fn read_ref(control: &Path, name: &str) -> Result<Option<String>, String> {
-    let out = Git::local(control)
+    let out = rev_parse(control, name).output()?;
+    Ok((out.code == 0).then(|| out.line()))
+}
+
+fn rev_parse(control: &Path, name: &str) -> git::Cmd {
+    Git::local(control)
         .args(["rev-parse", "--verify", "-q"])
         .arg(format!("{name}^{{object}}"))
-        .output()?;
-    Ok((out.code == 0).then(|| out.line()))
+}
+
+/// `read_ref_soon` 最多等多久。平常幾毫秒；機器很忙時起一支程式可能慢到一兩秒，留五倍以上，免得誤停好的工作。
+/// 常看到「超過 10 秒沒回」而那份 `.git` 沒問題時再放寬。
+const SOON: Duration = Duration::from_secs(10);
+
+/// `read_ref_soon` 的兩種錯。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefError {
+    /// 等太久砍掉了，或 git 說讀不了：多半是 `.git` 裡的檔被換掉，再試也一樣。
+    Stuck(String),
+    Other(String),
+}
+
+/// 同 `read_ref`，但有時限，給巡查那條執行緒用：AI 改得到控制程式那份的 `.git`，把設定換成管道的話 git 會一直等，
+/// 整個控制程式跟著停。工人每一格第一個碰 `.git` 的指令也用它（`worker/collect.rs` 的 `GitChanged`）：AI 格子多半沒寫時限，
+/// 卡住就一直「正在做」。其他地方用 `read_ref`。
+pub fn read_ref_soon(control: &Path, name: &str) -> Result<Option<String>, RefError> {
+    let out = rev_parse(control, name)
+        .within(SOON)
+        .output()
+        .map_err(RefError::Other)?;
+    if out.code == git::STUCK {
+        return Err(RefError::Stuck(format!(
+            "{}（看 {}/.git 裡有沒有檔被換掉）",
+            out.stderr,
+            control.display()
+        )));
+    }
+    match out.code {
+        0 => Ok(Some(out.line())),
+        // `-q` 時沒有這個 ref 是 1、什麼都不印；其他（多半 128：設定讀不懂）是 git 自己做不下去。
+        1 => Ok(None),
+        _ => Err(RefError::Stuck(format!(
+            "讀不了 {}/.git：{}",
+            control.display(),
+            out.stderr.trim()
+        ))),
+    }
+}
+
+impl From<RefError> for String {
+    fn from(e: RefError) -> String {
+        match e {
+            RefError::Stuck(why) | RefError::Other(why) => why,
+        }
+    }
 }
 
 pub fn set_ref(control: &Path, name: &str, value: &str) -> Result<(), String> {
