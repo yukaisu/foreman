@@ -614,6 +614,10 @@ fn jargon_in_the_criteria_goes_back_before_you_see_it() {
     let job = r.open();
     r.until_gate(job, "start-ok");
     assert_eq!(r.times("brief"), 2);
+    assert!(
+        r.asked("brief", 1)
+            .contains("短句、完成條件與 did 裡不能用")
+    );
     let again = r.asked("brief", 2);
     assert!(
         again.contains("完成條件那句「匯出要冪等」用了「冪等」"),

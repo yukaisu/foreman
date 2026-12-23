@@ -264,8 +264,13 @@ fn push_gives(text: &mut String, order: &Order) {
         ));
     }
     if !order.avoid.is_empty() {
+        let criteria = if order.gives_criteria {
+            "、完成條件"
+        } else {
+            ""
+        };
         text.push_str(&format!(
-            "交的文字、短句與 did 裡不能用下面這些沒人看得懂的詞，寫成「白話（詞）」也算用了，用了會退回重寫：{}\n",
+            "交的文字、短句{criteria}與 did 裡不能用下面這些沒人看得懂的詞，寫成「白話（詞）」也算用了，用了會退回重寫：{}\n",
             order.avoid.join("、")
         ));
     }
