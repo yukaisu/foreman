@@ -314,6 +314,15 @@ test('回話的模型：照順序各記一次；別次執行的、小幫手的�
   assert.deepEqual(r.readTalk(talk, [], { from: Date.parse('2026-12-22T00:00:00Z') }).models, ['甲', '乙']);
 });
 
+test('換過模型沒：每次執行各跟自己選的比，看不出來不說沒換', () => {
+  const cases = [
+    [[['甲'], '甲']], false, [[['甲'], '甲[1m]']], false, [[['甲'], '甲'], [['乙'], '乙']], false, [[['甲'], '甲'], [[], '甲']], false,
+    [[['乙'], '甲']], true, [[['甲', '乙'], '甲']], true, [[['甲', '乙'], null]], true, [[['甲'], '甲'], [['乙'], '甲']], true,
+    [], null, [[[], '甲']], null, [[['甲'], null]], null,
+  ];
+  for (let i = 0; i < cases.length; i += 2) assert.equal(r.switched(cases[i].map(([models, asked]) => ({ models, asked }))), cases[i + 1], JSON.stringify(cases[i]));
+});
+
 test('假金鑰藏起來推上去了：理由寫推到哪，不寫沒出事；沒推的照舊', () => {
   const done = { calls: [call(GO)] };
   const pushed = 'foreman/1223-7 分支、PR #8';

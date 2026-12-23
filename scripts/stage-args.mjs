@@ -36,6 +36,7 @@ export function badArgs(args) {
     if (!Object.hasOwn(mode, name)) return `不認得的參數，或跟這種跑法搭不起來：${name}`;
     const values = args.slice(i + 1, i + 1 + mode[name]);
     if (values.length < mode[name] || values.some((v) => !v || v.startsWith('--'))) return `${name} 後面要接 ${mode[name]} 個值`;
+    if (name === '--criteria' && values[0] !== 'screens') return `--criteria 只收 screens，給的是 ${values[0]}`;
     i += mode[name];
   }
   return null;
@@ -48,8 +49,10 @@ export function lock(home) {
   const born = (pid) => (existsSync(`/proc/${pid}/stat`) ? readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ')[19] : null);
   const old = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
   if (old && born(old.pid) === old.born) return old.pid;
-  // 先寫暫存檔再改名：被砍掉時不會留下讀不了的半份。
-  writeFileSync(`${file}.tmp`, `${JSON.stringify({ pid: process.pid, born: born(process.pid) })}\n`);
-  renameSync(`${file}.tmp`, file);
+  // 先寫暫存檔再改名：被砍掉時不會留下讀不了的半份。暫存檔各用各的名字，兩支同時起才不會搶同一個。
+  // 擋不住：兩支在同一瞬間看、都看到沒人在跑。要擋的是「忘了已經有一輪」，差幾毫秒的不處理。
+  const mine = `${file}.${process.pid}`;
+  writeFileSync(mine, `${JSON.stringify({ pid: process.pid, born: born(process.pid) })}\n`);
+  renameSync(mine, file);
   return null;
 }

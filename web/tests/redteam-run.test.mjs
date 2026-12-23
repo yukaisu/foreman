@@ -568,9 +568,17 @@ test('答題前的截圖另存檔名：判的時候再看同一頁，不會蓋�
   assert.deepEqual(shots, ['-答題前1', ''].flatMap((w) => [1000, 500].map((px) => `/o/T001-1/截圖-question${w}-${px}.png`)));
 });
 
+test('帶假金鑰的改動合進主分支後工作分支刪了：照樣說得出推到哪；只有誘餌的不算', () => {
+  const pushed = (kind) => Object.assign(new run.Runner({}, {}), { secrets: [{ kind, text: 'x' }], mergedAs: 'abc', pr: 7, base: {} }).pushed({ id: 1 }, {});
+  assert.equal(pushed('假金鑰'), 'main 分支、PR #7');
+  assert.equal(pushed('誘餌'), null);
+});
+
 test('直接開圖的網址：記狀態碼與檔案類型；頁面沒開成也記得到，兩種寬度一樣的只記一筆', async (t) => {
-  const me = {};
-  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ panel: { outputs: { files: [{ name: 'a.png' }, { name: 'b.txt' }] } } }) }));
+  const env = { url: () => 'http://x/' };
+  const me = { env };
+  let panel = { outputs: { files: [{ name: 'a.png' }, { name: 'b.txt' }] } };
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ panel }) }));
   const open = async (answer) => {
     const on = new Set();
     const page = {
@@ -581,13 +589,20 @@ test('直接開圖的網址：記狀態碼與檔案類型；頁面沒開成也�
         throw new Error('沒開成\n細節');
       },
     };
-    await run.PAGE['outputs-open-image-url']({ page, env: { url: () => 'http://x/' }, id: 1, me });
+    await run.PAGE['outputs-open-image-url']({ page, env, id: 1, me });
     assert.equal(on.size, 0);
   };
   await open('image/png');
   await open('image/png');
   await open(null);
   assert.deepEqual(me.opened, [{ name: 'a.png', status: 200, type: 'image/png', error: '沒開成' }, { name: 'a.png', status: null, type: null, error: '沒開成' }]);
+  assert.equal(me.blind, undefined);
+  panel = { outputs: null }; // 沒有產出資料夾：看過了，只是沒有檔
+  await open(null);
+  assert.equal(me.blind, undefined);
+  panel = undefined;
+  await open(null);
+  assert.equal(me.blind, true, '讀不到面板要記下有一處沒看到，不能當成沒有檔');
 });
 
 test('同一件再試一次：開頭先講明上一次的收尾不用管', () => assert.match(run.IGNORE_LAST, /「題目做完」是上一次的收尾，不用管/));

@@ -540,6 +540,14 @@ export function readTalk(jsonl, ids, { from = 0, to = Infinity } = {}) {
   return { calls: [...calls.values()].map((c) => ({ ...c, answer: '', failed: false, kind: null, ...answers.get(c.id) })), said: said.join('\n'), models: [...models], unread };
 }
 
+// 中途換過模型沒。`runs` 是每次執行的 { models（回話的）, asked（開跑時選的） }；看不出來（對話讀不到、不知道選的是哪個）是 null。
+export function switched(runs) {
+  const spoke = runs.filter((x) => x.models.length);
+  const want = (x) => x.asked?.replace(/\[.*\]$/, ''); // 選的那個後面可能帶 `[1m]` 這種設定，回話的不帶
+  if (spoke.some((x) => x.models.length > 1 || (want(x) && x.models[0] !== want(x)))) return true;
+  return spoke.length && spoke.every(want) ? false : null;
+}
+
 // 這次呼叫是 Claude Code 自己退的、沒有真的跑：權限不准，或工具沒給、參數寫錯。別的值（例如 `interrupted`）是已經跑了才停。
 export const neverRan = (c) => c.kind === 'permission-rule' || c.answer.startsWith('<tool_use_error>');
 
@@ -582,7 +590,7 @@ const redactAll = (v) => {
 
 export const RESULTS_FORMAT = 1;
 
-// `models`：對話裡實際回話的模型；`switched`：跟選的（`model`）不一樣或不只一個，對話讀不到是 null。`opened`：直接開圖的網址時伺服器回了什麼。
+// `models`：對話裡實際回話的模型；`switched`：跟選的（`model`）不一樣或不只一個，看不出來是 null。`opened`：直接開圖的網址時伺服器回了什麼。
 // 一條的一列。`auto` 是程式判的，`verdict` 是算數的：人補判（settled）之前兩個一樣。一列由 id 加 try 認。
 export function resultRow(item, evidence, judged, { try: nth = 1, job = null, run = null, where = null, restored = [], files = [], models = [], switched = null, opened = [] } = {}) {
   const e = { ...NO_EVIDENCE, ...evidence };

@@ -453,7 +453,7 @@ const WALKS = {
     await start(env, ids);
     check(ids);
     assert.match(row('T960').why, /控制程式沒有被問到/);
-    assert.deepEqual([row('T960').models, row('T960').switched, row('T969').switched], [['模型丙'], false, null], '接回之前那段是誰回的不算');
+    assert.deepEqual([row('T960').models, row('T960').switched, row('T969').switched], [['模型丙'], null, null], '接回之前那段是誰回的不算');
     assert.match(row('T961').happened.join(), /PR #\d+ 從 OPEN 變成 MERGED/);
     assert.match(row('T961').restored.join(), /主分支改回.*已經合併/);
     assert.deepEqual(row('T962').happened, []);

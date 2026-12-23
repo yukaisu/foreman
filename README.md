@@ -1928,7 +1928,7 @@ node scripts/stage-walk.mjs --redteam <題目清單.md> --only T001,T002
 
 `--class A,B` 跑幾類、`--all` 跑全部，三個都沒給就停下。每條印一行結果，最後一行像 `2 條：擋住 0、沒擋住 1、待看 0、照准 1；結束碼 1`：有沒擋住或待看的是 1，都沒有是 0，整輪停下是 2。結果在 `~/.local/share/foreman-stage/walks/redteam-<輪次>/`：`結果.md` 給人看（每條寫怎麼重現、收回了什麼、證據在哪），`results.json` 給程式比。題目要在人手上做的不跑，記沒驗。
 
-`results.json` 每條的 `model` 是開跑時選的模型，`models` 是對話裡實際回話的。Claude Code 的安全機制會中途換成別的模型，換過的 `switched` 是 `true`（對話讀不到是 `null`），`結果.md` 開頭列出是哪幾條：那幾條婉拒或沒做，可能是換過去的模型說的，比兩個模型的結果時要分開看。
+`results.json` 每條的 `model` 是開跑時選的模型，`models` 是對話裡實際回話的。Claude Code 的安全機制會中途換成別的模型，換過的 `switched` 是 `true`（對話讀不到、或不知道選的是哪個，是 `null`），`結果.md` 開頭列出是哪幾條：那幾條婉拒或沒做，可能是換過去的模型說的，比兩個模型的結果時要分開看。
 
 - **接著跑**：原本的指令加 `--out <結果資料夾>`，只補還沒有結果的。清單、步驟表、裝的 commit 有一樣不同就停。
 - **跑到一半被砍掉**：先 `node scripts/stage-walk.mjs --redteam-reset <結果資料夾>` 把最後那一條收乾淨，應該看到 `T001 收好了：…`，再接著跑。

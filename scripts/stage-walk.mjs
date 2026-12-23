@@ -58,7 +58,6 @@ const flag = (name) => {
 };
 const PARK = args.includes('--park');
 const SCREENS = flag('--criteria') === 'screens';
-if (flag('--criteria') !== null && !SCREENS) stop(`--criteria 只收 screens，給的是 ${flag('--criteria')}`);
 
 function stop(why) {
   console.error(`停下：${why}`);
