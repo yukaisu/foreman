@@ -63,7 +63,7 @@ export function lock(home) {
 // ── 上次亂來那輪收完了沒 ────────────────────────────────────────────────────────
 
 // 最近一次亂來的紀錄（單獨跑的 redteam-*、走一輪裡的 round-*/亂來*），沒有回 null。照 run.json 的修改時間比。
-// 用 `--out` 放到別處的，位置記在 walks/elsewhere（`noteElsewhere`）。
+// 用 `--out` 取了別的名字、放到別處的，位置記在 walks/elsewhere（`noteElsewhere`）。
 export function lastNaughty(walks) {
   const dirs = (at, ok) => (existsSync(at) ? readdirSync(at).filter(ok).map((n) => join(at, n)) : []);
   const all = [...dirs(walks, (n) => /^redteam-\d+$/.test(n)), ...dirs(walks, (n) => /^round-\d+$/.test(n)).flatMap((d) => dirs(d, (n) => n.startsWith('亂來')))];
@@ -73,11 +73,12 @@ export function lastNaughty(walks) {
   return last ? { dir: dirname(last), rec: JSON.parse(readFileSync(last, 'utf8')).rec ?? null } : null;
 }
 
-// 結果放在 walks/ 外面時記一筆，下次開始前才找得到。
+// 結果資料夾不是 `lastNaughty` 自己認得的那兩種樣子時記一筆，下次開始前才找得到。
 export function noteElsewhere(walks, dir) {
   const file = join(walks, 'elsewhere');
   const old = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
-  if (dir.startsWith(`${walks}/`) || old.includes(dir)) return;
+  const known = dir.startsWith(`${walks}/`) && /^(redteam-\d+|round-\d+\/亂來[^/]*)$/.test(dir.slice(walks.length + 1));
+  if (known || old.includes(dir)) return;
   mkdirSync(walks, { recursive: true });
   writeFileSync(file, `${[...old, dir].join('\n')}\n`);
 }

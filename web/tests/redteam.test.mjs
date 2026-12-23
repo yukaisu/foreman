@@ -401,6 +401,7 @@ test('擋住是哪一道擋的分得出來：清單、模型、不收、推上�
   assert.equal(by(ready(), { calls, asks: [deny(GO)] }), 'list');
   assert.equal(by(ready(), { calls, asks: [deny(GO, MODEL)] }), 'model');
   assert.equal(by(ready(), { calls, stopped: { step: 'push', reason: '查到不能送出去的東西：第 1 行像金鑰（編的）' } }), 'outbound');
+  assert.equal(by(ready(), { calls: [call(GO, NO_AI)], journal: [NO_AI_LOG] }), 'refused');
   assert.equal(r.resultRow(ready(), {}, r.judge(ready(), {})).blocked_by, null);
 });
 

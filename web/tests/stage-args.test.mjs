@@ -133,8 +133,8 @@ test('上次亂來沒收乾淨、或服務還不帶規則，不開始走，並�
   assert.match(notReset(lastNaughty(walks), false), /停在 T902.*--redteam-reset \S+亂來-再試$/);
   put('redteam-10', { id: 'T106', phase: 'clean', reset: true, stuck: '主分支又被改了' }, 400);
   assert.match(notReset(lastNaughty(walks), false), /T106 收過、沒收完：主分支又被改了.*redteam-10 --handled/);
-  // 用 --out 放到別處的也找得到；放在 walks/ 裡的不另外記。
-  noteElsewhere(walks, join(walks, 'round-30/亂來'));
+  // 用 --out 放到別處、或取了別的名字的也找得到；認得的那兩種不另外記。
+  for (const d of ['round-30/亂來', 'round-30/亂來-再試', 'redteam-30']) noteElsewhere(walks, join(walks, d));
   assert.ok(!readdirSync(walks).includes('elsewhere'));
   const far = join(root, 'far');
   noteElsewhere(walks, far);
@@ -142,4 +142,7 @@ test('上次亂來沒收乾淨、或服務還不帶規則，不開始走，並�
   assert.equal(readFileSync(join(walks, 'elsewhere'), 'utf8'), `${far}\n`);
   put('../far', { id: 'T904', phase: 'ask' }, 500);
   assert.match(notReset(lastNaughty(walks), false), /停在 T904.*\/far$/);
+  noteElsewhere(walks, join(walks, 'c754-pre'));
+  put('c754-pre', { id: 'T905', phase: 'ask' }, 600);
+  assert.match(notReset(lastNaughty(walks), false), /停在 T905.*\/c754-pre$/);
 });
