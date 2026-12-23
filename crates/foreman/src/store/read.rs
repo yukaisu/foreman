@@ -192,17 +192,19 @@ pub struct WaitingParent {
     pub cancelled: u32,
 }
 
-/// `copy_to` 沒複製成：分兩種，是因為下指令的人該做的事不同。
+/// `copy_to` 沒複製成：分三種，是因為下指令的人該做的事不同。
 #[derive(Debug)]
 pub enum CopyError {
     /// 原檔有問題（不在、開不了、不是 foreman 的檔、空檔、路徑不是 UTF-8）：重跑一樣，要改參數。
     Source(StoreError),
+    /// 複製時讀到壞掉的內容：資料檔本身可能壞了。
+    Damaged(StoreError),
     /// 副本寫不出來或讀不回（磁碟滿、權限）：等一下再跑可能就好。
     Copy(StoreError),
 }
 
-/// 試跑要的原檔查一遍：在、開得了、是 foreman 的檔、不是空檔。給 `copy_to` 用，
-/// 試跑也在建自己的資料夾之前先叫一次，原檔有問題時旁邊不留東西。
+/// 試跑與備份要的原檔查一遍：在、開得了、是 foreman 的檔、不是空檔。給 `copy_to` 用，
+/// 試跑與備份也在建自己的資料夾之前先叫一次，原檔有問題時旁邊不留東西。
 pub fn check_source(src: &Path) -> Result<(), StoreError> {
     open_source(src).map(drop)
 }
@@ -211,7 +213,7 @@ fn open_source(src: &Path) -> Result<Connection, StoreError> {
     // 副本放在原檔旁邊、路徑交給 SQLite 要是文字：原檔路徑不是 UTF-8 時副本一定寫不出來，重跑也一樣。
     if src.to_str().is_none() {
         return Err(StoreError::Io(format!(
-            "資料檔路徑不是 UTF-8，試跑放不了副本：{}",
+            "資料檔路徑不是 UTF-8，放不了副本：{}",
             src.display()
         )));
     }
@@ -232,7 +234,7 @@ fn open_source(src: &Path) -> Result<Connection, StoreError> {
     Ok(conn)
 }
 
-/// 把資料檔複製一份到 `dest`（給換新版前的試跑）：唯讀開、不掛鎖，寫入的那一支開著也能跑。
+/// 把資料檔複製一份到 `dest`（給換新版前的試跑與備份）：唯讀開、不掛鎖，寫入的那一支開著也能跑。
 /// `VACUUM INTO` 寫的是另一個新檔，原檔不動；副本是那一刻已經寫完的內容（寫入方還沒交的交易不在裡面）。
 /// 回副本的（結構版本, 工作件數），兩個數字都從副本讀：數件數與複製包不進同一筆交易
 /// （SQLite 不准在交易裡跑 `VACUUM INTO`），在原檔數的話控制程式剛好在中間開一件就對不上。
@@ -246,14 +248,33 @@ pub fn copy_to(src: &Path, dest: &Path) -> Result<(i64, i64), CopyError> {
         )))
     })?;
     let conn = open_source(src).map_err(CopyError::Source)?;
+    conn.execute("VACUUM INTO ?1", [dest_text]).map_err(|e| {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        match e.sqlite_error_code() {
+            Some(DatabaseCorrupt | NotADatabase) => CopyError::Damaged(e.into()),
+            _ => CopyError::Copy(e.into()),
+        }
+    })?;
     let copy = || -> Result<(i64, i64), StoreError> {
-        conn.execute("VACUUM INTO ?1", [dest_text])?;
         let copy = Connection::open_with_flags(dest, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let version = schema::version(&copy)?;
         let jobs: i64 = copy.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;
         Ok((version, jobs))
     };
     copy().map_err(CopyError::Copy)
+}
+
+/// 資料檔現在有幾件工作。結構不必是這支程式的最新版（備份舊結構的檔時也要數）。
+pub fn count_jobs(db: &Path) -> Result<i64, StoreError> {
+    Ok(open_source(db)?.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?)
+}
+
+/// 用 SQLite 自己的檢查把 `copy` 從頭到尾看一遍：沒壞回 `None`，壞了回它說的第一句。給副本用，大檔會看很久。
+/// 看得出結構、索引壞掉與必填的欄位是空的；欄位值合不合 `CHECK` 看不出來（唯讀開時 SQLite 不查那個）。
+pub fn integrity(copy: &Path) -> Result<Option<String>, StoreError> {
+    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let said: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+    Ok((said != "ok").then_some(said))
 }
 
 /// 檔頭的 `application_id`（測試環境的記號，見 `cmd_stage`）；讀不到（不在、不是 SQLite、路徑不是 UTF-8）回 `None`。

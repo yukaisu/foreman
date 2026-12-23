@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 /// 准起程式的檔與處數（相對 repo）。
 const SPAWNS: &[(&str, usize)] = &[
     ("crates/foreman/src/claude_versions.rs", 1),
-    ("crates/foreman/src/cmd_claude_check.rs", 2),
+    // 送訊號、第 9 項代替你的那支 Claude Code、第 4 項試著另開的 `4-sleeper.sh`（內容固定，只開一支 sleep），都不碰 GitHub。
+    ("crates/foreman/src/cmd_claude_check.rs", 3),
     ("crates/foreman/src/cmd_service.rs", 1),
     ("crates/foreman/src/engine/program/run_checks.rs", 1),
     ("crates/foreman/src/github/gh.rs", 1),

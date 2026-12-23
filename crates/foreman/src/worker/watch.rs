@@ -226,6 +226,9 @@ pub struct Config {
     /// 開場照這台機器算好的受保護位置（`guard::machine::of_machine`），每張派工單都帶。`Config::new` 給空的：
     /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的、誘餌登入的資料夾與 AI 資料夾裡那幾樣。
     pub own_places: Vec<Place>,
+    /// 測試開關：假 AI 也先問控制程式（整關測試驗擋法用，`cmd_run.rs` 的 `test_guard`）。正式版沒有這一格。
+    #[cfg(debug_assertions)]
+    pub guard_fake: bool,
     /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
     pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
@@ -304,6 +307,15 @@ pub enum GithubMode {
 }
 
 impl Config {
+    /// 這一種 AI 每個動作做之前要不要先問控制程式：真的 Claude Code 一律要；假 AI 只在測試開了開關時要。
+    fn guarded(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.guard_fake {
+            return true;
+        }
+        self.ai_kind == AiKind::ClaudeCode
+    }
+
     /// `work_root` 沒有預設值：AI 的資料夾放哪由呼叫的一方決定，這裡不從 `run_root` 猜。
     pub fn new(
         run_root: PathBuf,
@@ -341,6 +353,8 @@ impl Config {
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
             own_places: Vec::new(),
+            #[cfg(debug_assertions)]
+            guard_fake: false,
             ai_program: None,
             // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
             // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
@@ -1312,9 +1326,9 @@ impl<V: Services> Watcher<V> {
         )))
     }
 
-    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶保護位置（AI 在 `work` 做事）；假 AI 不帶（照舊，不演註冊）。
+    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶保護位置（AI 在 `work` 做事）；假 AI 不帶（照舊，不演註冊），測試開了開關才帶。
     fn guard_spec(&self, work: &Path) -> Result<Option<GuardSpec>, String> {
-        if self.config.ai_kind != AiKind::ClaudeCode {
+        if !self.config.guarded() {
             return Ok(None);
         }
         Ok(Some(GuardSpec {
