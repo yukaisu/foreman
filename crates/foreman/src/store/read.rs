@@ -277,7 +277,9 @@ fn sorted(e: rusqlite::Error) -> CopyError {
 
 /// 用 SQLite 自己的檢查把 `copy` 從頭到尾看一遍：沒壞回 `None`，壞了回它說的第一句。給副本用，大檔會看很久。
 /// 看得出結構、索引壞掉與必填的欄位是空的；欄位值合不合 `CHECK` 看不出來（唯讀開時 SQLite 不查那個）。
-/// 查不下去也分兩種：SQLite 說內容壞了是 `Damaged`，副本開不了、磁碟讀到一半出錯是 `Copy`。
+/// 查不下去也分兩種：SQLite 說內容壞了是 `Damaged`，副本開不了是 `Copy`。讀到一半磁碟出錯也算壞了：
+/// SQLite 把讀不到的頁當成檢查出來的一句、把 EIO 換成「壞了」。不另外分：副本就在資料檔旁邊、同一顆硬碟，
+/// 讀不到多半是資料檔那顆有問題，叫人先不要關不會害人。
 pub fn integrity(copy: &Path) -> Result<Option<String>, CopyError> {
     let conn =
         Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sorted)?;
