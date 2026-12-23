@@ -624,6 +624,49 @@ fn a_failed_rescue_leaves_the_program_running() {
     wait_until_or(LIMIT, "它繼續跑", || state().contains("(sleeping)"), state);
 }
 
+/// 救出來、也做好備份之後，控制程式在暫停期間自己不見了：照樣印出要用哪一份，用它換得回來。
+#[test]
+fn a_program_that_dies_while_paused_still_gives_the_saved_copy() {
+    let s = Site::new("rescue-dies");
+    s.new_job("一", false);
+    let run = s.start();
+    s.new_job("二", false);
+    std::fs::remove_file(&s.db).unwrap();
+    let pid = run.0.id();
+    let real = format!("'{}' \"$@\"", env!("CARGO_BIN_EXE_foreman"));
+    // 收屍的是另一條執行緒：不收的話那個編號還在，砍它不會失敗，演不出「不見了」。
+    let reap = std::thread::spawn(move || {
+        let mut run = run;
+        run.0.wait().unwrap()
+    });
+    s.install(
+        &s.bin(),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = backup ] || exec {real}\n{real} || exit $?\n\
+             kill -KILL {pid}; while [ -d /proc/{pid} ]; do sleep 0.02; done\n"
+        ),
+    );
+    let out = s.block("救回被刪的檔", None).ok();
+    reap.join().unwrap();
+    let saved = PathBuf::from(out.last().rsplit('：').next().unwrap());
+    s.install(&s.bin(), &program(false));
+    s.block("換回備份", Some(&saved)).ok();
+    assert_eq!(s.titles(), ["一", "二"]);
+}
+
+/// 放資料檔的資料夾整個不在、控制程式也沒開：用備份換得回來。
+#[test]
+fn a_missing_folder_is_made_again() {
+    let s = Site::new("no-folder");
+    s.new_job("一", false);
+    let backup = s.backup();
+    std::fs::remove_dir_all(s.db.parent().unwrap()).unwrap();
+    s.block("救回被刪的檔", None).stopped("控制程式沒開著");
+    s.block("先停下來", None).ok();
+    s.block("換回備份", Some(&backup)).ok();
+    assert_eq!(s.titles(), ["一"]);
+}
+
 /// 整顆硬碟壞掉：只剩備份。放回對話編號之後，同一件工作的下一格 AI 不會把它當成別件的搬開。
 #[test]
 fn a_lost_disk_keeps_the_talks() {
