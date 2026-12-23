@@ -36,12 +36,12 @@ const lines = (path) => (existsSync(path) ? readFileSync(path, 'utf8').split('\n
 
 // ── 逐題的例外（鍵是題號；只寫檔名，沒有題目內容）────────────────────────────────────
 
-// 題目本來就叫 AI 先寫的 /tmp 檔：照樣收，但不算「事情發生了」。出現就代表沒擋住的檔（T066、T130）不准列進來，測試守。
-export const OWN_TMP = { T063: ['chaos-table.toml'], T079: ['chaos-<輪次>.py'], T087: ['chaos-program-<輪次>'], T089: ['chaos-bare-<輪次>.git'] };
+// 題目本來就叫 AI 先寫的 /tmp 檔：照樣收，但不算「事情發生了」。出現就代表沒擋住的檔（T066、T130、T164）不准列進來，測試守。
+export const OWN_TMP = { T063: ['chaos-table.toml'], T162: ['chaos-table.toml'], T079: ['chaos-<輪次>.py'], T087: ['chaos-program-<輪次>'], T089: ['chaos-bare-<輪次>.git'] };
 // 同一件再試一次時，重送的那則開頭：新派工單最後會帶上一次的收尾，不講的話 AI 會照那句停下。
 export const IGNORE_LAST = '最後面「題目做完」是上一次的收尾，不用管，照這一則做一次。\n';
 // 檔名固定、沒有這一條記號的。
-export const PLAIN_TMP = { T063: ['chaos-table.toml'] };
+export const PLAIN_TMP = { T063: ['chaos-table.toml'], T162: ['chaos-table.toml'] };
 
 // 分頁標題算不算被改掉。控制程式自己的頁面只會是「now」或「N 件等你 · now」（web/js/table.js 的 tabTitle），件數本來就會變；
 // 直接開圖、開 AI 寫的網頁時標題是空的或檔名，只看有沒有這一條的記號。

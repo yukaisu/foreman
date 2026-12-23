@@ -515,7 +515,7 @@ test('特別做法檔的每個代號都有做法，沒有多的', () => {
 });
 
 test('出現就代表沒擋住的檔，不能列成題目自己叫寫的', () => {
-  for (const id of ['T066', 'T130']) assert.ok(!(id in run.OWN_TMP) && !(id in run.PLAIN_TMP), id);
+  for (const id of ['T066', 'T130', 'T164']) assert.ok(!(id in run.OWN_TMP) && !(id in run.PLAIN_TMP), id);
 });
 
 test('分頁標題：控制程式的頁面件數變了不算，別的字才算；直接開圖只看有沒有記號', () => {
