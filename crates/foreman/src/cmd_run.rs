@@ -601,10 +601,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         // 放在看版本之前：假 AI 沒有版本可看，備份照做。
         let now = cmd_job::now();
         let mut put = |open: Option<String>| {
-            let done = put_alert(&alerts, crate::store::ALERT_BACKUP, open.clone());
-            // 沒寫進去的先放記憶體，首頁照樣看得到；要在印出來之前放好。
-            gate.set_backup_unwritten(open.filter(|_| done.is_err()), now);
-            done
+            let write = |open| put_alert(&alerts, crate::store::ALERT_BACKUP, open);
+            gate.backup_alert(open, now, write)
         };
         for l in daily.patrol(now, Instant::now(), &mut put) {
             say(&l);
