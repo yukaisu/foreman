@@ -1005,6 +1005,13 @@ fn blocked_and_quota_come_from_the_gate() {
     let gate = Gate::without_age_gate(ago(9));
     let guard_file = std::path::Path::new("/c/foreman/guard.toml");
     gate.set_places_missing(Some(guard_file), ago(7));
+    let backup = |raw: &str| foreman::store::AlertWrite::Set {
+        kind: foreman::store::ALERT_BACKUP.to_string(),
+        subject: String::new(),
+        raw: raw.to_string(),
+    };
+    w.h.alert(backup("備份：舊的那則")).unwrap();
+    gate.set_backup_unwritten(Some("備份：沒寫進去的那則".to_string()), ago(3));
     gate.publish(BTreeMap::from([
         (waiting, blocked(row)),
         (lent, blocked("舊的")),
@@ -1032,6 +1039,13 @@ fn blocked_and_quota_come_from_the_gate() {
         health.contains(&json!({"raw": places, "since": ago(7)})),
         "{health:?}"
     );
+    let backups = |home: &Value| -> Vec<Value> {
+        let all = home["health"].as_array().unwrap().iter();
+        let mine = all.filter(|h| h["raw"].as_str().unwrap().starts_with("備份："));
+        mine.cloned().collect()
+    };
+    let newer = json!({"raw": "備份：沒寫進去的那則", "since": ago(3)});
+    assert_eq!(backups(&home), [newer], "舊的那則還在，或新的沒出來");
     assert_eq!(
         home["accounts"],
         json!([{
@@ -1047,6 +1061,7 @@ fn blocked_and_quota_come_from_the_gate() {
 
     let clear = data::home_gated(&w.reader, NOW, &Gate::new(true)).unwrap();
     assert_eq!(job(&clear, waiting)["ai"]["blocked"], Value::Null);
+    assert_eq!(backups(&clear)[0]["raw"], "備份：舊的那則");
     let health = clear["health"].as_array().unwrap();
     assert!(
         !health.iter().any(|h| h["raw"] == NO_AGE_GATE_HEALTH),

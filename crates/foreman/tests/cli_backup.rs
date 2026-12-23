@@ -793,32 +793,40 @@ fn the_running_program_backs_up_every_day() {
     run.stop();
 }
 
-/// 資料檔出事時頁頂寫什麼：只壞首頁不讀的那一塊，系統提醒寫先不要關；整個不見，首頁那包回 503、帶原因。
+/// 資料檔出事時頁頂寫什麼：只壞首頁不讀的那一塊、壞的剛好是放提醒的那張表（寫不進去），系統提醒都寫先不要關；
+/// 整個不見，首頁那包回 503、帶原因。
 #[test]
 fn a_damaged_file_says_do_not_close_the_program() {
-    let s = Site::new("daily-bad");
-    s.new_job("一", false);
-    let page: i64 = Connection::open(&s.db)
-        .unwrap()
-        .query_row(
-            "SELECT rootpage FROM sqlite_master WHERE name = 'account_usage'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let page = usize::try_from(page).unwrap();
-    let mut bytes = std::fs::read(&s.db).unwrap();
-    bytes[(page - 1) * 4096..page * 4096].fill(0xA5);
-    std::fs::write(&s.db, bytes).unwrap();
-    let log = || std::fs::read_to_string(s.dir.join("state/run.log")).unwrap();
-    let run = s.start_with(&["--backups", s.backups.to_str().unwrap()]);
-    let said = || log().contains("先不要關控制程式");
-    wait_until_or(LIMIT, "備份沒做成那行", said, log);
-    let code = s.home().0;
-    assert_eq!(code, 200, "首頁開始讀這張表了：換一張它不讀的來壞");
-    let alerts = s.alerts();
-    assert!(alerts[0].contains("先不要關控制程式"), "{alerts:?}");
-    run.stop();
+    for (short, table) in [("bad-1", "account_usage"), ("bad-2", "alerts")] {
+        let s = Site::new(short);
+        s.new_job("一", false);
+        let page: i64 = Connection::open(&s.db)
+            .unwrap()
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let page = usize::try_from(page).unwrap();
+        let mut bytes = std::fs::read(&s.db).unwrap();
+        bytes[(page - 1) * 4096..page * 4096].fill(0xA5);
+        std::fs::write(&s.db, bytes).unwrap();
+        let log = || std::fs::read_to_string(s.dir.join("state/run.log")).unwrap();
+        let run = s.start_with(&["--backups", s.backups.to_str().unwrap()]);
+        let unwritten = || log().contains("頁頂提醒寫不進資料檔");
+        let said = || log().contains("先不要關控制程式") && unwritten() == (table == "alerts");
+        wait_until_or(LIMIT, "備份沒做成那行，與寫不寫得進提醒", said, log);
+        let code = s.home().0;
+        assert_eq!(code, 200, "首頁開始讀 {table} 了：換一張它不讀的來壞");
+        let alerts = s.alerts();
+        assert_eq!(alerts.len(), 1, "{table}：{alerts:?}");
+        assert!(
+            alerts[0].contains("先不要關控制程式"),
+            "{table}：{alerts:?}"
+        );
+        run.stop();
+    }
     let s = Site::new("daily-gone");
     s.new_job("一", false);
     let _run = s.start();

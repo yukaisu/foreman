@@ -599,8 +599,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let mut daily = Daily::new(&db, opts.backups.as_deref());
     let mut guard = || {
         // 放在看版本之前：假 AI 沒有版本可看，備份照做。
-        let mut put = |open| put_alert(&alerts, crate::store::ALERT_BACKUP, open);
-        for l in daily.patrol(cmd_job::now(), Instant::now(), &mut put) {
+        let now = cmd_job::now();
+        let mut put = |open: Option<String>| {
+            let done = put_alert(&alerts, crate::store::ALERT_BACKUP, open.clone());
+            // 沒寫進去的先放記憶體，首頁照樣看得到；要在印出來之前放好。
+            gate.set_backup_unwritten(open.filter(|_| done.is_err()), now);
+            done
+        };
+        for l in daily.patrol(now, Instant::now(), &mut put) {
             say(&l);
         }
         let keeper = keeper.as_mut()?;
