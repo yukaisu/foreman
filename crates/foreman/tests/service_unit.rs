@@ -191,6 +191,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             ai: Ai::Fake,
             prepend: None,
             gitleaks: None,
+            backups: None,
         })
     );
     assert_eq!(
@@ -215,6 +216,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             ai: Ai::Claude,
             prepend: Some("/g".into()),
             gitleaks: None,
+            backups: None,
         })
     );
     assert_eq!(
@@ -228,6 +230,18 @@ fn parse_reads_flags_and_reports_every_mistake() {
             runtime: true,
         })
     );
+    assert_eq!(
+        parse(&os(&["add-backups", "--backups", "/disk/b"])),
+        Ok(Cmd::AddBackups {
+            name: "foreman".to_string(),
+            runtime: false,
+            backups: "/disk/b".into(),
+        })
+    );
+    match parse(&os(&["install", "--tables", "t", "--backups", "/disk/b"])) {
+        Ok(Cmd::Install { backups, .. }) => assert_eq!(backups, Some("/disk/b".into())),
+        other => panic!("{other:?}"),
+    }
     for (port, want) in [("0", Ok(Some(0))), ("65536", Err(())), ("x", Err(()))] {
         let got = parse(&os(&[
             "install",
@@ -247,9 +261,14 @@ fn parse_reads_flags_and_reports_every_mistake() {
     for (args, want) in [
         (
             vec![],
-            vec!["service 後面要接 install、remove 或 add-gitleaks"],
+            vec!["service 後面要接 install、remove、add-gitleaks 或 add-backups"],
         ),
         (vec!["status"], vec!["給的是 status"]),
+        (vec!["add-backups"], vec!["add-backups 要給 --backups"]),
+        (
+            vec!["remove", "--backups", "/disk/b"],
+            vec!["不認得的參數：--backups", "不認得的參數：/disk/b"],
+        ),
         // --ledger 可以不給（走到假的對外動作那一格才停下說要給）。
         (vec!["install"], vec!["要給 --tables"]),
         (
@@ -715,6 +734,7 @@ impl Scratch {
             outputs: None,
             github_poll_ms: None,
             gitleaks: None,
+            backups: None,
         };
         Scratch { dir, places, opts }
     }

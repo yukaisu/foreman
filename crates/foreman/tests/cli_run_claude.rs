@@ -353,6 +353,7 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     std::fs::create_dir_all(s.dir.join("scan")).unwrap();
     worker_common::exec_file::write(&gitleaks, "#!/bin/sh\n");
     let (conf, share) = (s.dir.join("conf"), s.dir.join("share"));
+    let backups = s.dir.join("disk/backups");
     let config = conf.join("foreman");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -362,7 +363,12 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     .unwrap();
     let mut run = s.spawn(
         true,
-        &["--gitleaks", gitleaks.to_str().unwrap()],
+        &[
+            "--gitleaks",
+            gitleaks.to_str().unwrap(),
+            "--backups",
+            backups.to_str().unwrap(),
+        ],
         &[
             ("XDG_CONFIG_HOME", conf.to_str().unwrap()),
             ("XDG_DATA_HOME", share.to_str().unwrap()),
@@ -413,6 +419,7 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         &s.guard,
         &s.bin,
         &gitleaks,
+        &backups,
         &conf.join("systemd"),
         &share.join("foreman"),
     ] {

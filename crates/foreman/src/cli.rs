@@ -64,7 +64,7 @@ pub const USAGE: &str = "用法：
                                       工人起的 AI 下這個指令不收
   foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
-              [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--model-rules off]
+              [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--backups <資料夾>] [--model-rules off]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
@@ -78,11 +78,14 @@ pub const USAGE: &str = "用法：
                                       --github-poll-ms：假 GitHub 每幾毫秒查一次（測試用，正式 15 秒；不能跟 --github gh 一起給）
                                       --gitleaks：推上 GitHub、開 PR 之前用這支 gitleaks（絕對路徑）查金鑰；沒給的話照開，
                                       但推送與開 PR 都會停下。換了 gitleaks 要重開控制程式
+                                      --backups：資料檔每天自動備份一份到這個資料夾（完整路徑，要在另一顆硬碟才有用），留最新 30 份；
+                                      沒給照開，但不會備份、首頁會提醒
                                       --model-rules off：不把控制程式自己寫的規則給 AI 的模型判斷看（只准用在測試環境的資料檔）
                                       --ledger：假的對外動作（fake-external）記在哪；沒給時走到那一格停下說要給
   foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                           [--web-port <埠>] [--outputs <資料夾>] [--github fake|gh] [--ledger <流水帳>]
                           [--ai fake|claude] [--ai-path-prepend <資料夾>] [--gitleaks <路徑>]
+                          [--backups <資料夾>]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來；
                                       --outputs 沒給時產出放 ~/workspace/foreman-outputs/
                                       --ai claude：服務叫真的 Claude Code，要給 --ai-path-prepend、這個資料檔要有驗過的版本；
@@ -91,6 +94,8 @@ pub const USAGE: &str = "用法：
   foreman service add-gitleaks --gitleaks <路徑> [--name <名字>] [--runtime]
                                       在這裡裝的服務檔啟動參數補上 --gitleaks（其餘原樣），重新載入但不重起；
                                       已經有了就不動。換版時由 scripts/stage.sh 在裝好新版、重起之前叫
+  foreman service add-backups --backups <資料夾> [--name <名字>] [--runtime]
+                                      同上，補的是 --backups（每天的備份放哪）；已經有而且不一樣就換掉，印舊的與新的
   foreman service remove [--name <名字>] [--runtime]
                                       停掉、取消開機自己起、刪掉服務檔；還在跑的工人不受影響
   foreman web pair                    打開新首頁的按鈕、拿一組 8 位數的配對碼，在首頁頁頂輸入；碼用一次就作廢。

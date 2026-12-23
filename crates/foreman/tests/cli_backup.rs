@@ -6,6 +6,7 @@
 //! 那種包法會讓裡面的 `set -e` 失效，所以「中間一步失敗，後面就不做」要這樣跑才驗得到。
 //! 拿掉會紅的：〈救回被刪的檔〉不收沒有 `(deleted)` 的 `-wal`（只刪主檔那一種）、不先暫停就抄、改回平常的停法；〈放回對話編號〉不放 `.owner`（整顆硬碟那支）；
 //! 〈退回舊版〉先用新程式看資料檔（結構升過那種）。
+//! 每天自動那份：`foreman run --backups` 真的跑，看資料夾與首頁資料（什麼時候做、再試在 `tests/backup_daily.rs`）。
 //! 保護不到：〈開控制程式之前〉照 GitHub 對那幾步（要真的 GitHub）、正式那套的還原演練。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -179,6 +180,10 @@ impl Site {
 
     /// 起真的 `foreman run`，等到它開始巡查；假的 `systemctl` 從此認得它。
     fn start(&self) -> Running {
+        self.start_with(&[])
+    }
+
+    fn start_with(&self, more: &[&str]) -> Running {
         let log = self.dir.join("state/run.log");
         let file = std::fs::File::create(&log).unwrap();
         let mut c = self.env(Command::new(env!("CARGO_BIN_EXE_foreman")));
@@ -186,6 +191,7 @@ impl Site {
             .arg(&self.db)
             .arg("--tables")
             .arg(self.dir.join("tables"))
+            .args(more)
             .stdin(Stdio::null())
             .stderr(file.try_clone().unwrap())
             .stdout(file);
@@ -212,6 +218,43 @@ impl Site {
         c.args(["-c", "true && { eval \"$1\"; }", "_", &text])
             .env("PATH", format!("{fakes}:/usr/bin:/bin"));
         read(c)
+    }
+
+    /// 開著的那支現在的首頁資料：（結束碼那樣的狀態, 內容）。
+    fn home(&self) -> (u16, serde_json::Value) {
+        let log = std::fs::read_to_string(self.dir.join("state/run.log")).unwrap();
+        let url = log.split("網頁：").nth(1).unwrap().lines().next().unwrap();
+        let out = Command::new("curl")
+            .args(["-s", "-w", "\\n%{http_code}"])
+            .arg(format!("{url}api/home"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let (body, code) = text.rsplit_once('\n').unwrap();
+        (
+            code.parse().unwrap(),
+            serde_json::from_str(body).unwrap_or_default(),
+        )
+    }
+
+    /// 首頁頁頂的系統提醒裡，跟備份有關的那幾句。
+    fn alerts(&self) -> Vec<String> {
+        let (code, home) = self.home();
+        assert_eq!(code, 200, "{home}");
+        (home["health"].as_array().unwrap().iter())
+            .map(|h| h["raw"].as_str().unwrap().to_string())
+            .filter(|raw| raw.contains("備份"))
+            .collect()
+    }
+
+    fn dailies(&self) -> usize {
+        (std::fs::read_dir(&self.backups).into_iter().flatten())
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                let name = name.to_string_lossy();
+                name.ends_with("-daily") && !name.starts_with('.')
+            })
+            .count()
     }
 
     fn calls(&self) -> String {
@@ -699,5 +742,94 @@ fn a_lost_disk_keeps_the_talks() {
         Some("session-1"),
         "對話編號不在 {} 了",
         talks_path(&runs_dir(&s.db), 1).display()
+    );
+}
+
+/// 每天自動那份接在真的控制程式上：開起來就有一份、重開不再多；位置不在時首頁有提醒、工作照走，好了重開就收掉；
+/// 沒設定也提醒。跨過半夜的那一刻重開可能多一份，所以份數寫「不超過」。
+#[test]
+fn the_running_program_backs_up_every_day() {
+    let s = Site::new("daily");
+    s.new_job("一", false);
+    let to = s.backups.to_str().unwrap();
+    let log = || std::fs::read_to_string(s.dir.join("state/run.log")).unwrap();
+    let run = s.start_with(&["--backups", to]);
+    wait_until_or(
+        LIMIT,
+        "今天那份",
+        || log().contains("每天的備份做好了："),
+        log,
+    );
+    assert_eq!((s.dailies(), s.alerts().len()), (1, 0));
+    run.stop();
+    let before = foreman::taipei::date(foreman::cmd_job::now());
+    let run = s.start_with(&["--backups", to]);
+    s.new_job("二", false);
+    let list = || s.foreman(&["job", "list"]).all;
+    wait_until_or(LIMIT, "第二件看得到", || list().contains("二"), list);
+    if foreman::taipei::date(foreman::cmd_job::now()) == before {
+        assert_eq!(s.dailies(), 1, "同一天又做了一份：{}", log());
+    }
+    run.stop();
+
+    // 硬碟沒接上：提醒亮著、工作照走。
+    let (disk, away) = (s.dir.join("disk"), s.dir.join("拔掉"));
+    std::fs::rename(&disk, &away).unwrap();
+    // 今天的已經有了也沒關係：列不到就當沒有。
+    let run = s.start_with(&["--backups", to]);
+    let has = |words: &str| s.alerts().iter().any(|a| a.contains(words));
+    wait_until_or(LIMIT, "提醒", || has("上一層不在"), log);
+    s.new_job("做得動", true);
+    let did = s.dir.join("state/did-a");
+    wait_until_or(LIMIT, "第一格 AI 做完", || did.exists(), log);
+    run.stop();
+    std::fs::rename(&away, &disk).unwrap();
+    let run = s.start_with(&["--backups", to]);
+    wait_until_or(LIMIT, "提醒收掉", || s.alerts().is_empty(), log);
+    run.stop();
+
+    let run = s.start();
+    wait_until_or(LIMIT, "沒設定的提醒", || has("沒設定備份放哪"), log);
+    run.stop();
+}
+
+/// 資料檔出事時頁頂寫什麼：只壞首頁不讀的那一塊，系統提醒寫先不要關；整個不見，首頁那包回 503、帶原因。
+#[test]
+fn a_damaged_file_says_do_not_close_the_program() {
+    let s = Site::new("daily-bad");
+    s.new_job("一", false);
+    let page: i64 = Connection::open(&s.db)
+        .unwrap()
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'account_usage'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let page = usize::try_from(page).unwrap();
+    let mut bytes = std::fs::read(&s.db).unwrap();
+    bytes[(page - 1) * 4096..page * 4096].fill(0xA5);
+    std::fs::write(&s.db, bytes).unwrap();
+    let log = || std::fs::read_to_string(s.dir.join("state/run.log")).unwrap();
+    let run = s.start_with(&["--backups", s.backups.to_str().unwrap()]);
+    let said = || log().contains("先不要關控制程式");
+    wait_until_or(LIMIT, "備份沒做成那行", said, log);
+    if s.home().0 == 200 {
+        assert!(
+            s.alerts()[0].contains("先不要關控制程式"),
+            "{:?}",
+            s.alerts()
+        );
+    }
+    run.stop();
+    let s = Site::new("daily-gone");
+    s.new_job("一", false);
+    let _run = s.start();
+    std::fs::remove_file(&s.db).unwrap();
+    let (code, body) = s.home();
+    assert_eq!(code, 503, "{body}");
+    assert!(
+        body["raw"].as_str().unwrap().contains("資料檔不在"),
+        "{body}"
     );
 }

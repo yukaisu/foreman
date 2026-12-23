@@ -199,7 +199,7 @@ pub enum CopyError {
     Source(StoreError),
     /// 複製時讀到壞掉的內容：資料檔本身可能壞了。
     Damaged(StoreError),
-    /// 副本寫不出來或讀不回（磁碟滿、權限）：等一下再跑可能就好。
+    /// 其他：副本寫不出來或讀不回（磁碟滿、權限）、一時讀不到。等一下再跑可能就好。
     Copy(StoreError),
 }
 
@@ -248,13 +248,8 @@ pub fn copy_to(src: &Path, dest: &Path) -> Result<(i64, i64), CopyError> {
         )))
     })?;
     let conn = open_source(src).map_err(CopyError::Source)?;
-    conn.execute("VACUUM INTO ?1", [dest_text]).map_err(|e| {
-        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
-        match e.sqlite_error_code() {
-            Some(DatabaseCorrupt | NotADatabase) => CopyError::Damaged(e.into()),
-            _ => CopyError::Copy(e.into()),
-        }
-    })?;
+    conn.execute("VACUUM INTO ?1", [dest_text])
+        .map_err(sorted)?;
     let copy = || -> Result<(i64, i64), StoreError> {
         let copy = Connection::open_with_flags(dest, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let version = schema::version(&copy)?;
@@ -265,8 +260,19 @@ pub fn copy_to(src: &Path, dest: &Path) -> Result<(i64, i64), CopyError> {
 }
 
 /// 資料檔現在有幾件工作。結構不必是這支程式的最新版（備份舊結構的檔時也要數）。
-pub fn count_jobs(db: &Path) -> Result<i64, StoreError> {
-    Ok(open_source(db)?.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?)
+pub fn count_jobs(db: &Path) -> Result<i64, CopyError> {
+    let conn = open_source(db).map_err(CopyError::Source)?;
+    conn.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .map_err(sorted)
+}
+
+/// 讀原檔時 SQLite 說的錯是哪一種：內容壞了，還是別的。
+fn sorted(e: rusqlite::Error) -> CopyError {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    match e.sqlite_error_code() {
+        Some(DatabaseCorrupt | NotADatabase) => CopyError::Damaged(e.into()),
+        _ => CopyError::Copy(e.into()),
+    }
 }
 
 /// 用 SQLite 自己的檢查把 `copy` 從頭到尾看一遍：沒壞回 `None`，壞了回它說的第一句。給副本用，大檔會看很久。

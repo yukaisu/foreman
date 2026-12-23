@@ -115,6 +115,7 @@ fn scene(name: &str) -> Scene {
         exe: home.join("app/foreman"),
         tables: source.join("tables"),
         ledger: None,
+        backups: None,
         path_env: path_env.clone(),
         gitleaks: Some(home.join("sys/gitleaks")),
         claude_dir: claude.clone(),

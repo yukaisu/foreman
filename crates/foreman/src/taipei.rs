@@ -28,12 +28,18 @@ fn parts(at: Millis) -> (i64, i64, i64, i64, i64, i64) {
 
 /// `at` 是幾點：跟 `now` 同一天（台北時間）寫「13:00」，不同天寫「12/18 13:00」。
 pub fn clock(now: Millis, at: Millis) -> String {
-    let (_, m, d, _, h, min) = parts(at);
+    let (_, _, _, _, h, min) = parts(at);
     if (now + OFFSET).div_euclid(DAY) == (at + OFFSET).div_euclid(DAY) {
         format!("{h:02}:{min:02}")
     } else {
-        format!("{m}/{d} {h:02}:{min:02}")
+        day_clock(at)
     }
+}
+
+/// `at` 是哪天幾點，今天的也寫日期：「12/18 13:00」。給會留在畫面上好幾天的句子用：過了半夜字不會變。
+pub fn day_clock(at: Millis) -> String {
+    let (_, m, d, _, h, min) = parts(at);
+    format!("{m}/{d} {h:02}:{min:02}")
 }
 
 /// `at` 那天：「12/12（六）」。

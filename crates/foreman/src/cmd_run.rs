@@ -10,6 +10,7 @@
 //!   給「這一輪卡住了」時用；跟被強制砍一樣，資料檔與流水帳都不會壞（`tests/run_kill.rs` 真的砍過）。
 //! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
 //!   錯誤只印這一輪新出現的。同一個錯每秒都會再遇到一次，每秒印會把畫面洗掉。
+//! - 資料檔每天自動備份一份到 `--backups`（`backup_daily.rs`）；沒給照開，頁頂亮提醒。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
 //!
@@ -28,6 +29,7 @@
 //! - 被砍掉或重開後，還在跑的工人照樣做；重開後第一輪核對它們是不是當初起的那一支，
 //!   印「接回工人 N 個」或「對不上收掉 N 個」（`worker::watch` 檔頭「重開後核對」）。
 
+use crate::backup_daily::Daily;
 use crate::claude_keeper::{self, Keeper, Pinned, Real, check_cmd, said_key, why_text};
 use crate::claude_versions::{self, Action, Detector, Passed, Paths, Why};
 use crate::cmd_job::{self, Ctx};
@@ -98,6 +100,8 @@ pub struct Opts {
     pub github_poll_ms: Option<u64>,
     /// 推上 GitHub 前查金鑰用的 gitleaks（`--gitleaks`，絕對路徑；`outbound`）。沒給照開，但推送、開 PR 都會停下，頁頂亮提醒。
     pub gitleaks: Option<PathBuf>,
+    /// 每天的備份放哪個資料夾（`--backups`，完整路徑）。沒給照開，但不備份、頁頂亮提醒。
+    pub backups: Option<PathBuf>,
     /// `--model-rules off`：不把自己寫的規則給模型判斷看。要經過 `no_model_rules` 才算數。
     pub model_rules_off: bool,
 }
@@ -153,7 +157,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
     let (mut web_port, mut outputs, mut github, mut github_poll) = (None, None, None, None);
-    let (mut gitleaks, mut model_rules) = (None, None);
+    let (mut gitleaks, mut backups, mut model_rules) = (None, None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -171,6 +175,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--github" => &mut github,
             "--github-poll-ms" => &mut github_poll,
             "--gitleaks" => &mut gitleaks, // 絕對路徑；開場算指紋（outbound/gitleaks.rs）
+            "--backups" => &mut backups,
             "--model-rules" => &mut model_rules,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
@@ -295,6 +300,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 outputs: outputs.map(PathBuf::from),
                 github_poll_ms,
                 gitleaks: gitleaks.map(PathBuf::from),
+                backups: backups.map(PathBuf::from),
                 model_rules_off: model_rules.is_some(),
             })
         }
@@ -422,7 +428,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             say(&l);
         }
         if let Some(open) = &pinned.alert {
-            put_alert(&writer.handle(), open.clone());
+            put_alert(
+                &writer.handle(),
+                crate::store::ALERT_CLAUDE_CHECK,
+                open.clone(),
+            );
         }
     }
     // 換版用的那一格：看著工人的那一塊與 `Keeper` 共用（路徑不是 UTF-8 的話 `watcher` 會擋下）。
@@ -459,6 +469,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         outputs: &outputs,
         tables: &opts.tables,
         ledger: opts.ledger.as_deref(),
+        backups: opts.backups.as_deref(),
         github: match opts.github {
             Github::Fake => GithubMode::Fake {
                 state: github_state(&db),
@@ -586,14 +597,25 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     };
     // 開著時看 Claude Code 版本、背景驗、換版、正在用的那份不見時退回（claude_keeper.rs）；假 AI 不看。
     let alerts = writer.handle();
+    let mut daily = Daily::new(&db, opts.backups.as_deref());
     let mut guard = || {
+        // 放在看版本之前：假 AI 沒有版本可看，備份照做。
+        let turn = daily.round(cmd_job::now(), Instant::now());
+        for l in &turn.lines {
+            say(l);
+        }
+        if let Some(open) = turn.alert
+            && !put_alert(&alerts, crate::store::ALERT_BACKUP, open)
+        {
+            daily.not_told();
+        }
         let keeper = keeper.as_mut()?;
         let turn = keeper.round(cmd_job::now(), Instant::now());
         for l in &turn.lines {
             say(l);
         }
         if let Some(open) = turn.alert {
-            put_alert(&alerts, open);
+            put_alert(&alerts, crate::store::ALERT_CLAUDE_CHECK, open);
         }
         let (code, why) = turn.exit?;
         eprintln!("{why}");
@@ -667,6 +689,10 @@ pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
     }
     if let Err(why) = outbound_spec(opts) {
         errors.push(why);
+    }
+    // 現在在不在不查：那顆硬碟可能剛好沒接，開起來之後會自己再試。
+    if let Some(to) = opts.backups.as_ref().filter(|p| !p.is_absolute()) {
+        errors.push(format!("--backups 要給完整路徑，給的是 {}", to.display()));
     }
     match db {
         Some(db) if errors.is_empty() => Ok(db),
@@ -899,16 +925,19 @@ fn pin(
     }))
 }
 
-/// 升版檢查那則頁頂提醒寫進資料檔：`Some(原文)` 開、`None` 收。寫不進去印一行，照常巡（只影響網頁看不看得到）。
-fn put_alert(h: &crate::store::writer::Handle, open: Option<String>) {
-    let (kind, subject) = (crate::store::ALERT_CLAUDE_CHECK.to_string(), String::new());
+/// `kind` 那則頁頂提醒（同時只有一則的那幾種）寫進資料檔：`Some(原文)` 開、`None` 收。
+/// 寫不進去印一行、回 `false`，照常巡（只影響網頁看不看得到）。
+fn put_alert(h: &crate::store::writer::Handle, kind: &str, open: Option<String>) -> bool {
+    let (kind, subject) = (kind.to_string(), String::new());
     let w = match open {
         Some(raw) => crate::store::AlertWrite::Set { kind, subject, raw },
         None => crate::store::AlertWrite::Clear { kind, subject },
     };
-    if let Err(e) = h.alert(w) {
-        say(&format!("升版檢查的頁頂提醒寫不進資料檔：{e}"));
+    let done = h.alert(w);
+    if let Err(e) = &done {
+        say(&format!("頁頂提醒寫不進資料檔：{e}"));
     }
+    done.is_ok()
 }
 
 /// 開場拿驗 Claude Code 的鎖最多等多久。有人正在手動 `claude-check`（約 3 分鐘）時等它，不馬上結束：
@@ -982,6 +1011,8 @@ struct Dirs<'a> {
     /// 步驟表與流水帳在哪：只拿來算受保護的位置。
     tables: &'a Path,
     ledger: Option<&'a Path>,
+    /// 放備份的資料夾：也只拿來算受保護的位置。
+    backups: Option<&'a Path>,
     github: GithubMode,
     github_poll_ms: Option<u64>,
     outbound: Option<OutboundSpec>,
@@ -1004,6 +1035,7 @@ fn watcher(
         outputs,
         tables,
         ledger,
+        backups,
         ref github,
         github_poll_ms,
         ref outbound,
@@ -1072,7 +1104,7 @@ fn watcher(
         config.called_path =
             std::env::var_os("PATH").map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         config.built_exe = built_exe(&exe, tables);
-        config.own_places = own_places(db, exe, tables, ledger, &config);
+        config.own_places = own_places(db, exe, (tables, ledger, backups), &config);
         config.guard_file = guard::local::default_file(
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),
@@ -1100,8 +1132,7 @@ fn built_exe(exe: &Path, tables: &Path) -> Option<Built> {
 fn own_places(
     db: &Path,
     exe: PathBuf,
-    tables: &Path,
-    ledger: Option<&Path>,
+    (tables, ledger, backups): (&Path, Option<&Path>, Option<&Path>),
     config: &Config,
 ) -> Vec<Place> {
     let home = guard::home_dir();
@@ -1118,6 +1149,7 @@ fn own_places(
         exe,
         tables: tables.to_path_buf(),
         ledger: ledger.map(Path::to_path_buf),
+        backups: backups.map(Path::to_path_buf),
         path_env: config.ai_env.get("PATH").cloned().unwrap_or_default(),
         gitleaks: config.outbound.as_ref().map(|o| o.gitleaks.clone()),
         config_home: dir("XDG_CONFIG_HOME"),

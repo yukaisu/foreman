@@ -47,6 +47,13 @@ export const LOCKED_TEXT = '會改東西的按鈕先不能按，看東西照常�
 // 服務名字不是 foreman 時這句照樣寫 foreman（連不上時問不到服務叫什麼）。
 export const DOWN_HINT = '控制程式可能停了，看原因：在終端機下 systemctl --user status foreman；你從別台連進來的話，也可能是那條連線斷了。';
 
+// 控制程式有回、但讀不到資料檔：它手上可能還留著完整的內容，一關就沒了，所以不能寫「可能停了」。
+// 原因要寫：資料檔不在、壞了、跟程式的版本對不上都走這裡。
+export function unreadableHint(raw) {
+  const why = typeof raw === 'string' && raw ? `（原因：${raw}）` : '';
+  return `控制程式還開著，但讀不到資料檔：先不要關控制程式、也不要換新版，請編輯器裡的 AI 照 README〈備份與還原〉處理。${why}`;
+}
+
 // 新工作選好去處之後那句的後半（左欄清單最上面那行、總表那列的結果字都用）。
 export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '先等 10 秒，到時才併進' };
 
@@ -64,14 +71,15 @@ export function connText(up) {
 // timeZone 是「資料停在幾點」用的時區（跟畫面其他時刻同一個）。
 export function sysLines(view, timeZone = 'Asia/Taipei') {
   const { transport, now, snapshot: s, error, versionChanged } = view;
+  const unreadable = error?.kind === 'unreadable';
   if (!s) {
-    const why = error?.kind === 'missing' ? `找不到「${error.name}」這份資料。` : '連不上。';
+    const why = error?.kind === 'missing' ? `找不到「${error.name}」這份資料。` : unreadable ? unreadableHint(error.raw) : '連不上。';
     return [{ kind: 'no_data', bold: '拿不到資料。', text: why, refresh: true }];
   }
   const lines = [];
   if (transport !== 'up') {
     const bold = isTime(s.at) ? `${connText(false)}，資料停在 ${clock(s.at, timeZone)}（${ago(s.at, now)}）。` : `${connText(false)}，不知道資料停在幾點。`;
-    lines.push({ kind: 'stale', bold, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}${DOWN_HINT}`, refresh: true });
+    lines.push({ kind: 'stale', bold, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}${unreadable ? unreadableHint(error.raw) : DOWN_HINT}`, refresh: true });
   }
   if (s.buttons_open !== true) {
     lines.push({ kind: 'buttons_off', bold: '網頁按鈕沒開。', text: s.buttons_off_raw ?? '', refresh: false });

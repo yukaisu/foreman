@@ -49,6 +49,7 @@ fn context(home: &Path, job: &Path) -> Context {
         exe: home.join(".cargo/bin/foreman"),
         tables: home.join("workspace/foreman/tables"),
         ledger: None,
+        backups: Some(PathBuf::from("/mnt/disk/foreman-backups")),
         path_env: format!(
             "{0}/.local/bin:{0}/.cargo/bin:{0}/.nvm/versions/node/v24/bin:/usr/bin",
             home.display()

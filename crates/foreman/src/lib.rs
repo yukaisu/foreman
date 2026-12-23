@@ -5,6 +5,7 @@
 //! 由 `scripts/control-lines.sh` 計算、`tests/src_has_no_inline_tests.rs` 守。
 
 pub mod backup;
+pub mod backup_daily;
 pub mod claude_keeper;
 pub mod claude_versions;
 pub mod cli;

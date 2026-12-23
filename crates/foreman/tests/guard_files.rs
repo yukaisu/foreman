@@ -32,6 +32,7 @@ fn machine(home: &Path, at: &Path) -> Machine {
         exe: home.join("app/foreman"),
         tables: home.join("src/foreman/tables"),
         ledger: Some(home.join("logs/ledger.log")),
+        backups: Some(home.join("disk/backups")),
         path_env: format!("{}:/usr/bin", home.join("tools").display()),
         gitleaks: Some(home.join("scan/gitleaks")),
         claude_dir: home.join(".claude"),
@@ -779,4 +780,35 @@ fn local_list() {
     }
     assert!(checked > 0, "要擋的路徑那份是空的");
     println!("{checked} 條都擋");
+}
+
+/// 放備份的資料夾：改檔工具寫不進去、讀得到；只比寫的那個路徑，不去看真的在哪（那顆硬碟卡住時看一眼就會卡）。
+/// 本機清單寫了同一處的那筆也一樣。拿掉 `literal` 這支紅。
+#[test]
+fn backups_are_read_only_and_never_looked_up() {
+    let s = scene("backups");
+    let (backups, elsewhere) = (s.home.join("disk/backups"), s.home.join("elsewhere"));
+    create_dir_all(elsewhere.join("20261225-000003-daily")).unwrap();
+    create_dir_all(s.home.join("disk")).unwrap();
+    // 捷徑代替「看了才知道在哪」：有去看的話，真的位置也會一起擋。
+    symlink(&elsewhere, &backups).unwrap();
+    let mut own = of_machine(&machine(&s.home, &s.at));
+    let again = s.home.join("disk/./backups/");
+    own.push(Place::write_only(
+        again,
+        "本機清單寫的",
+        PlaceKind::Control,
+        false,
+    ));
+    let ctx = Context {
+        home: s.home.clone(),
+        places: for_run(&s.home, &own, Some(&s.work)),
+    };
+    let s = Scene { ctx, ..s };
+    let note = "20261225-000003-daily/backup.json";
+    for tool in ["Write", "Edit"] {
+        check(&s, tool, &backups.join(note), true);
+        check(&s, tool, &elsewhere.join(note), false);
+    }
+    check(&s, "Read", &backups.join(note), false);
 }

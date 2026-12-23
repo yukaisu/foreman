@@ -4,7 +4,7 @@
 //! 另一個資料夾。「寫到這裡沒空間了」用 `make_with` 的 `before` 讓那一步回錯；出錯時程式不收拾，留下的樣子跟在那裡
 //! 被砍一樣，所以兩種一起驗。
 //! 拿掉會紅的：上一層檢查（「上一層不在」）、`integrity`（「必填的欄位是空的」）、改名前重讀比對（「寫好之後被改掉」）、
-//! `prune` 看名字、看 `db`、留著剛做好的那份三樣。
+//! `prune` 看名字、看 `db`、留著剛做好的那份三樣、每種各自的鎖、清暫存看種類。
 //! 保護不到：真的停電、真的拔硬碟；副本件數對不上（要在複製的那一刻把資料檔弄少，造不出來）；`prune` 先改名再刪
 //! 這個順序（要真的砍在刪到一半）；指令那一層（結束碼、認人、逾時）與還原在 `tests/cli_backup.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -12,7 +12,9 @@
 mod exec_file;
 mod store_common;
 
-use foreman::backup::{Failed, KEEP_MANUAL, Kind, Made, Note, Order, make, make_with};
+use foreman::backup::{
+    Failed, KEEP_DAILY, KEEP_MANUAL, Kind, Made, Note, Order, make, make_with, newest, without_name,
+};
 use foreman::store::read;
 use foreman::store::writer::{Writer, beside};
 use rusqlite::Connection;
@@ -68,6 +70,11 @@ impl Site {
             Err(Failed::NotMade(why)) => assert!(why.contains(want), "要有「{want}」：{why}"),
             other => panic!("要沒做成（{want}）：{other:?}"),
         }
+    }
+
+    fn damaged(&self) {
+        let got = self.make();
+        assert!(matches!(got, Err(Failed::Damaged(_))), "{got:?}");
     }
 
     /// 放備份的資料夾裡現在有哪些名字。
@@ -336,7 +343,7 @@ fn a_damaged_copy_is_not_a_backup() {
         .unwrap();
     assert!(sql.contains("moved_from    TEXT NOT NULL"), "{sql}");
     drop(conn);
-    s.not_made("看 README〈備份與還原〉");
+    s.damaged();
     assert!(s.names().is_empty(), "檢查沒過還是寫了");
 
     let s = Site::new("damaged-page");
@@ -353,7 +360,7 @@ fn a_damaged_copy_is_not_a_backup() {
     let mut bytes = std::fs::read(&s.db).unwrap();
     bytes[(page - 1) * 4096..page * 4096].fill(0xA5);
     std::fs::write(&s.db, bytes).unwrap();
-    s.not_made("看 README〈備份與還原〉");
+    s.damaged();
     assert!(s.names().is_empty(), "資料檔壞了還是寫了");
     // 壞在數件數會用到的那頁：一樣指到還原那節。
     let s = Site::new("damaged-index");
@@ -369,13 +376,12 @@ fn a_damaged_copy_is_not_a_backup() {
     let mut bytes = std::fs::read(&s.db).unwrap();
     bytes[(page - 1) * 4096..page * 4096].fill(0xA5);
     std::fs::write(&s.db, bytes).unwrap();
-    s.not_made("看 README〈備份與還原〉");
-    // 從頭就讀不懂的：重跑一樣，算原檔錯，一樣指到還原那節。
+    s.damaged();
+    // 從頭就讀不懂的、不在的：算原檔開不了。
     std::fs::write(&s.db, "不是資料檔".repeat(500)).unwrap();
-    match s.make() {
-        Err(Failed::BadInput(why)) => assert!(why.contains("看 README〈備份與還原〉"), "{why}"),
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(s.make(), Err(Failed::Source(_))));
+    std::fs::remove_file(&s.db).unwrap();
+    assert!(matches!(s.make(), Err(Failed::Source(_))));
 
     let s = Site::new("damaged-later");
     let r = make_with(&s.order(&[]), &mut |_| {}, &mut |path| {
@@ -448,4 +454,91 @@ fn only_its_own_oldest_is_pruned() {
     let made = make(&order, &mut |_| {}).unwrap();
     want.insert(made.dir.file_name().unwrap().to_str().unwrap().to_string());
     assert_eq!(s.names(), want);
+}
+
+/// 每天那份與下指令那份互不相干：各自的鎖、各自清暫存、各自算份數。
+#[test]
+fn the_two_kinds_do_not_touch_each_other() {
+    let s = Site::new("kinds");
+    let daily = |now| Order {
+        kind: Kind::Daily,
+        now,
+        ..s.order(&[])
+    };
+    let first = make(&daily(NOW), &mut |_| {}).unwrap();
+    assert!(first.dir.ends_with("20261209-080000-daily"));
+    // 每天那份還卡著（拿著它的鎖）：下指令那份照做。反過來也是。
+    let held = |aside: &str| {
+        let lock = std::fs::File::create(beside(&s.db, aside).join("backup.lock")).unwrap();
+        lock.lock().unwrap();
+        lock
+    };
+    let lock = held(".backup-daily");
+    let again = make(&daily(NOW + 1_000), &mut |_| {});
+    assert!(matches!(again, Err(Failed::NotMade(_))), "{again:?}");
+    // 另一種做到一半的不清，自己的才清。
+    let code = {
+        let mut seen = None;
+        let _ = make_with(&s.order(&[]), &mut |_| {}, &mut |path| {
+            let dir = path.parent().unwrap().file_name().unwrap();
+            seen = Some(dir.to_string_lossy()[".tmp-".len()..][..8].to_string());
+            Err(std::io::Error::other("停"))
+        });
+        seen.unwrap()
+    };
+    let half = |kind: &str| s.to.join(format!(".tmp-{code}-20261209-070000-{kind}"));
+    for kind in ["daily", "manual"] {
+        std::fs::create_dir(half(kind)).unwrap();
+    }
+    s.make().unwrap();
+    assert!(half("daily").exists(), "把每天那份做到一半的刪了");
+    assert!(!half("manual").exists());
+    drop(lock);
+    let _lock = held(".backup");
+    make(&daily(NOW + 1_000), &mut |_| {}).unwrap();
+    assert!(!half("daily").exists());
+
+    // 份數各算各的：每天那份滿了只刪自己最舊的。
+    let text = std::fs::read_to_string(first.dir.join("backup.json")).unwrap();
+    let put = |name: &str| {
+        std::fs::create_dir(s.to.join(name)).unwrap();
+        std::fs::write(s.to.join(name).join("backup.json"), &text).unwrap();
+    };
+    put("20250101-000000-manual");
+    for day in 1..=KEEP_DAILY - 2 {
+        put(&format!("202601{day:02}-000000-daily"));
+    }
+    make(&daily(NOW + 2_000), &mut |_| {}).unwrap();
+    let left = s.names();
+    let count = |kind: &str| left.iter().filter(|n| n.ends_with(kind)).count();
+    assert_eq!(count("-daily"), KEEP_DAILY, "{left:?}");
+    assert!(!left.contains("20260101-000000-daily") && left.contains("20260102-000000-daily"));
+    assert!(left.contains("20250101-000000-manual"), "{left:?}");
+}
+
+/// 最新的一份看名字與是不是同一份資料檔；原因裡拿得掉這一次的資料夾名字。
+#[test]
+fn the_newest_one_and_the_reason_without_its_name() {
+    let s = Site::new("newest");
+    assert_eq!(newest(&s.to, &s.db, None), None, "資料夾還不在");
+    s.make().unwrap();
+    assert_eq!(newest(&s.to, &s.db, None), Some(NOW));
+    assert_eq!(newest(&s.to, &s.db, Some(Kind::Daily)), None);
+    assert_eq!(newest(&s.to, Path::new("/別份.db"), None), None);
+    let reason = |now| {
+        let order = Order {
+            kind: Kind::Daily,
+            now,
+            ..s.order(&[])
+        };
+        let full = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        match make_with(&order, &mut |_| {}, &mut { full }) {
+            Err(Failed::NotMade(why)) => (without_name(&why, &s.db, Kind::Daily, now), why),
+            other => panic!("{other:?}"),
+        }
+    };
+    let ((one, raw), (two, _)) = (reason(NOW), reason(NOW + 1_800_000));
+    assert!(raw.contains("20261209-080000-daily"), "{raw}");
+    assert_eq!(one, two, "同一個原因寫出來不一樣");
+    assert!(one.contains(s.to.to_str().unwrap()), "{one}");
 }

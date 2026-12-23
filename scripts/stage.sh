@@ -11,8 +11,9 @@
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
 # 你自己、編輯器裡的 AI 下照樣會裝。
 #
-# promote 一定要給的環境變數：
-#   FOREMAN_STAGE_BACKUPS     換版前的備份放哪個資料夾（完整路徑，在另一顆硬碟上；README〈備份與還原〉）
+# promote 第一次要給的環境變數：
+#   FOREMAN_STAGE_BACKUPS     備份放哪個資料夾（完整路徑，在另一顆硬碟上；README〈備份與還原〉）。換版前那份與每天那份都放這裡；
+#                             promote 會寫進正式服務檔，之後不用再給，要換位置才給新的
 #
 # 測試用的環境變數（平常不用給）：
 #   FOREMAN_STAGE_HOME        測試環境的資料夾（預設 ~/.local/share/foreman-stage）
@@ -62,6 +63,7 @@ prod_db() { sed -n 's/^ExecStart=.* --db "\([^"]*\)".*/\1/p' "$PROD_UNIT" | head
 prod_path() { sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$PROD_UNIT" | head -1; }
 prod_prepend() { sed -n 's/^ExecStart=.* --ai-path-prepend "\([^"]*\)".*/\1/p' "$PROD_UNIT" | head -1; }
 prod_gitleaks() { sed -n 's/^ExecStart=.* --gitleaks "\([^"]*\)".*/\1/p' "$PROD_UNIT" 2>/dev/null | head -1; }
+prod_backups() { sed -n 's/^ExecStart=.* --backups "\([^"]*\)".*/\1/p' "$PROD_UNIT" 2>/dev/null | head -1; }
 
 # 推上 GitHub 前查金鑰用的 gitleaks 在哪：正式服務檔已有的 → FOREMAN_STAGE_GITLEAKS → PATH 上的。
 # 背景跑的 PATH 可能沒有 ~/.local/bin（舊工具因此一天少掃 27 次），所以先看服務檔與環境變數。
@@ -227,7 +229,8 @@ cmd_setup() {
 	say "裝常駐服務 $NAME（網頁 $WEB_PORT）"
 	PATH=$path "$BIN" service install --name "$NAME" --db "$DB" --tables "$STAGE_HOME/tables" \
 		--web-port "$WEB_PORT" --outputs "$STAGE_HOME/outputs" --ledger "$STAGE_HOME/outside.log" \
-		--github gh --ai claude --ai-path-prepend "$prepend" --gitleaks "$GITLEAKS"
+		--github gh --ai claude --ai-path-prepend "$prepend" --gitleaks "$GITLEAKS" \
+		--backups "$STAGE_HOME/backups"
 	wait_up "$NAME" ""
 	head_commit >"$STAGE_HOME/deployed"
 	guard_done
@@ -250,6 +253,8 @@ cmd_deploy() {
 	"$BIN" selfcheck --db "$DB"
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（已經有就不動；位置在開頭已定好）。
 	"$BIN" service add-gitleaks --name "$NAME" --gitleaks "$GITLEAKS"
+	# 測試環境也每天備份（放它自己的資料夾）：不帶的話，換正式版之前沒有真的走過這段程式。
+	"$BIN" service add-backups --name "$NAME" --backups "$STAGE_HOME/backups"
 	old=$(invocation "$NAME")
 	systemctl --user restart "$NAME"
 	wait_up "$NAME" "$old"
@@ -298,6 +303,16 @@ web_passed() {
 	return 1
 }
 
+# 備份從 $1 換到 $2 之前：本機保護清單還寫著舊位置就停。不改的話，重起後每次派工還會去看舊的那顆硬碟
+# （換位置多半就是因為它壞了），新的位置測試環境那支也擋不到。
+guard_list_moved() {
+	local old=${1%/} new=${2%/} file=${XDG_CONFIG_HOME:-$HOME/.config}/foreman/guard.toml found
+	[[ -n $old && $old != "$new" && -f $file ]] || return 0
+	found=$(grep -nF -e "\"$old\"" -e "'$old'" -e "\"$old/\"" -e "'$old/'" "$file" | grep -vE '^[0-9]+:[[:space:]]*#' || true)
+	[[ -z $found ]] ||
+		stop "不換：備份要從 $old 換到 $new，本機保護清單還寫著舊位置。先把 $file 這一行改成新的再重跑：$found"
+}
+
 cmd_promote() {
 	local head db
 	head=$(head_commit)
@@ -311,9 +326,15 @@ cmd_promote() {
 	db=$(prod_db)
 	[[ -n $db ]] || stop "不換：正式服務檔讀不到 --db：$PROD_UNIT"
 	# 備份做不成就不換：能先看出來的先看，不要等編譯與瀏覽器檢查跑完才發現。
-	local backups=${FOREMAN_STAGE_BACKUPS:-}
+	local old_backups
+	old_backups=$(prod_backups || true)
+	local backups=${FOREMAN_STAGE_BACKUPS:-$old_backups}
 	[[ $backups == /* ]] ||
 		stop "不換：不知道換版前的備份要放哪，用 FOREMAN_STAGE_BACKUPS=<另一顆硬碟上的完整路徑> 指給我"
+	# 這幾個字寫進服務檔會加倍或跳脫，下次從服務檔讀回來就不是同一個資料夾了。
+	[[ $backups != *[%\$\"\\]* ]] ||
+		stop "不換：放備份的 $backups 裡有 %、\$、\" 或 \\，換一個沒有這些字的資料夾"
+	guard_list_moved "$old_backups" "$backups"
 	[[ -d $(dirname "$backups") ]] ||
 		stop "不換：放備份的 $backups 的上一層不在（那顆硬碟可能沒接上）"
 	pick_gitleaks
@@ -347,6 +368,7 @@ cmd_promote() {
 	cargo install --locked --path crates/foreman
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（位置在開頭已定好，找不到早就停了）。
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-gitleaks --name foreman --gitleaks "$GITLEAKS"
+	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-backups --name foreman --backups "$backups"
 	local old
 	old=$(invocation foreman)
 	systemctl --user restart foreman
