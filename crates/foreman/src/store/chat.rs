@@ -3,6 +3,7 @@
 //! 你說的：網頁按〔送出〕先存一列（`run`、`delivered_at` 空的），不加版本號（`MarkAct::Say`）；工作停在 AI 格子失敗、
 //! 能重試時，跟〔重試〕同一筆交易寫（`Act::you_said`），那筆照重試加版本號。之後巡查把還沒送到的寫成工人的 `say/` 檔，
 //! 或組派工單時放進題目；AI 回報讀到了才填 `run` 與 `delivered_at`（`RunChat::heard`）。
+//! 剩下的事換日子時，由 `store/leftovers.rs` 的 `look_again` 複製到接手的那件，當成還沒送到。
 //!
 //! AI 說的：工人接在 `ai-said.jsonl` 的每一段，巡查讀新的幾行寫成 `who = 'ai'` 的列，`seq` 是工人數的第幾段，
 //! 同一段重讀只寫一次（`INSERT OR IGNORE`，唯一索引在 019）。AI 那幾句與讀到都不加版本號：不然你一邊看 AI 講話一邊打字，

@@ -239,10 +239,7 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
                 after: r.get(5)?,
                 not_before: look_on.as_deref().and_then(|d| look_at(now, d)),
                 story: later
-                    .then(|| {
-                        r.get(7)
-                            .map(|w: String| format!("時候沒到，在等：{}", unstopped(&w)))
-                    })
+                    .then(|| r.get(7).map(|w: String| format!("時候沒到，在等：{w}")))
                     .transpose()?,
             };
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, later, when))

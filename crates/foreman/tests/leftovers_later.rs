@@ -557,7 +557,7 @@ fn what_you_said_goes_along() {
     let job = t.due();
     t.loose(&format!(
         "INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES
-         ({job}, 'you', '英文的也改', 1, 1, 2), ({job}, 'you', '還沒讀到的', 3, NULL, NULL);
+         ({job}, 'you', '英文的也改', 1, 1, 2), ({job}, 'you', '還沒讀到的', 3, NULL, NULL), (1, 'you', '對別件說的', 4, NULL, NULL);
          INSERT INTO chat (job_id, who, text, at, run, seq) VALUES ({job}, 'ai', '好', 2, 1, 1);"
     ));
     t.looked(job, false, Some(&on(9)));
