@@ -542,6 +542,24 @@ fn read_only_leftovers_are_cleaned() {
     assert!(found.missing.is_empty(), "{found:?}");
 }
 
+/// 時好時壞的測試：先跑的那次與接著全部跑的那次都要單獨重跑才過，真的工作會停下，查專案也要算沒過。
+/// 合在一次跑才紅的，不說成哪一種不認得。
+#[test]
+fn flaky_twice_and_red_only_together_are_named() {
+    let flaky = "#!/bin/sh\nif [ -n \"$FOREMAN_ONLY\" ]; then r=; c=0; else r='\"甲\"'; c=1; fi\nprintf '{\"format\":1,\"total\":3,\"red\":[%s],\"skipped\":[]}' \"$r\" > \"$FOREMAN_REPORT\"\nexit $c\n";
+    let together = "#!/bin/sh\nr=; c=0\ncase \"$FOREMAN_CHECKS\" in *' '*) r='\"乙\"'; c=1;; esac\nprintf '{\"format\":1,\"total\":3,\"red\":[%s],\"skipped\":[]}' \"$r\" > \"$FOREMAN_REPORT\"\nexit $c\n";
+    for (name, script, want) in [
+        ("flaky", flaky, "甲 這件工作第二次時好時壞"),
+        ("together", together, "只跑 web、py 合在一次跑時有 1 個紅的"),
+    ] {
+        let (_s, mut o) = opened(name, script);
+        o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
+        let found = go(&o, LONG);
+        assert_eq!(found.missing.len(), 1, "{name}：{found:?}");
+        assert!(found.missing[0].contains(want), "{name}：{found:?}");
+    }
+}
+
 /// 每一種要自己裝得起來：只有全部跑一次時才裝套件的，真的工作先跑改到的那一種就會紅，查的時候要看得出來。
 #[test]
 fn a_kind_that_leans_on_the_full_run_is_caught() {

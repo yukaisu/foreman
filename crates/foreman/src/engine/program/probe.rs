@@ -174,7 +174,7 @@ fn run_all(
     };
 
     let (got, late) = go(&[], began + limit)?;
-    if let Some(why) = full_problem(&got, late, "測試", limit) {
+    if let Some(why) = full_problem(&[], &got, late, "測試", limit) {
         found.missing.push(why);
         found.unchecked.extend(left(0, "全部跑一次還沒過"));
         return Ok(());
@@ -213,7 +213,7 @@ fn run_all(
                 found.unchecked.extend(left(i + 1, "前一種沒跑完"));
                 return Ok(());
             }
-            found.kind(got, kind);
+            found.kind(&got, &format!("{kind} 這一種"), "");
         }
     }
     let not_walked = format!("{WALK}（前面沒過）");
@@ -229,19 +229,27 @@ fn run_all(
     }
     let start = Instant::now();
     let slow = format!("{WALK}，合起來算");
-    let (got, late) = go(&kinds, start + limit)?;
+    let (part, late) = go(&kinds, start + limit)?;
     if late {
         found.missing.push(too_long(&slow, limit));
         return Ok(());
     }
-    found.kind(got, &kinds.join("、"));
+    // 每一種各自都跑過了才走到這裡：兩種以上還會紅的，是合在一次跑才不行。
+    let (names, hint) = (
+        kinds.join("、"),
+        "（每一種單獨跑都過；腳本要收得下空白隔開的好幾種）",
+    );
+    match kinds.len() {
+        1 => found.kind(&part, &format!("{names} 這一種"), ""),
+        _ => found.kind(&part, &format!("{names} 合在一次跑"), hint),
+    }
     if !found.missing.is_empty() {
         found.unchecked.push(not_walked);
         return Ok(());
     }
     let (got, late) = go(&[], start + limit)?;
     let what = if late { &slow } else { WALK };
-    (found.missing).extend(full_problem(&got, late, what, limit));
+    (found.missing).extend(full_problem(part.as_slice(), &got, late, what, limit));
     took = took.max(start.elapsed());
     found.took_min = Some(minutes(took));
     Ok(())
@@ -258,8 +266,10 @@ fn too_long(what: &str, limit: Duration) -> String {
     )
 }
 
-/// 全部跑一次沒過的原因；過了是空的。怎麼算過跟真的跑檢查同一套（`judge`）。
+/// 全部跑一次沒過的原因；過了是空的。怎麼算過跟真的跑檢查同一套（`judge`）：同一格裡先跑過的（`before`）一起交，
+/// 同一個測試兩次都要單獨重跑才過，真的工作會停下。
 fn full_problem(
+    before: &[Round],
     got: &Result<Round, String>,
     late: bool,
     what: &str,
@@ -274,36 +284,36 @@ fn full_problem(
         }
         Ok(round) => round,
     };
-    match judge(std::slice::from_ref(round), &[]) {
+    match judge(&[before, std::slice::from_ref(round)].concat(), &[]) {
         Verdict::Pass => None,
         Verdict::Fail(_) => Some(format!(
             "{what}有 {} 個紅的：{}。先在主分支修好",
             round.red.len(),
             round.red.join("、")
         )),
-        Verdict::Stop(why) => Some(format!("{what}：{why}，等於沒驗。看檢查腳本為什麼跑不到")),
+        Verdict::Stop(why) => Some(format!("{what}：{why}。真的工作跑到這裡也會停下")),
     }
 }
 
 impl Found {
-    /// 只跑登記的 `kind`（一種，或合起來的那幾種）：沒過的記成缺的，跳過的併進去。整種都跳過不算沒過。
-    fn kind(&mut self, got: Result<Round, String>, kind: &str) {
+    /// 只跑登記的 `kind`（某一種，或合起來的那幾種）：沒過的記成缺的，跳過的併進去。整種都跳過不算沒過。
+    fn kind(&mut self, got: &Result<Round, String>, kind: &str, hint: &str) {
         match got {
             Err(why) => self.missing.push(format!(
-                "登記了 {kind} 這一種，檢查腳本不認得或跑不起來：改腳本，或改登記的 --pick。{why}"
+                "登記了 {kind}，檢查腳本不認得或跑不起來{hint}：改腳本，或改登記的 --pick。{why}"
             )),
             Ok(r) if !r.red.is_empty() => self.missing.push(format!(
-                "只跑 {kind} 這一種時有 {} 個紅的：{}",
+                "只跑 {kind}時有 {} 個紅的{hint}：{}",
                 r.red.len(),
                 r.red.join("、")
             )),
             Ok(r) if r.report.total == 0 => self.missing.push(format!(
-                "登記了 {kind} 這一種，檢查腳本一個測試都沒跑：改腳本，或改登記的 --pick"
+                "登記了 {kind}，檢查腳本一個測試都沒跑{hint}：改腳本，或改登記的 --pick"
             )),
             Ok(r) => {
-                for name in r.report.skipped {
-                    if !self.skipped.contains(&name) {
-                        self.skipped.push(name);
+                for name in &r.report.skipped {
+                    if !self.skipped.contains(name) {
+                        self.skipped.push(name.clone());
                     }
                 }
             }
