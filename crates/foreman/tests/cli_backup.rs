@@ -814,13 +814,10 @@ fn a_damaged_file_says_do_not_close_the_program() {
     let run = s.start_with(&["--backups", s.backups.to_str().unwrap()]);
     let said = || log().contains("先不要關控制程式");
     wait_until_or(LIMIT, "備份沒做成那行", said, log);
-    if s.home().0 == 200 {
-        assert!(
-            s.alerts()[0].contains("先不要關控制程式"),
-            "{:?}",
-            s.alerts()
-        );
-    }
+    let code = s.home().0;
+    assert_eq!(code, 200, "首頁開始讀這張表了：換一張它不讀的來壞");
+    let alerts = s.alerts();
+    assert!(alerts[0].contains("先不要關控制程式"), "{alerts:?}");
     run.stop();
     let s = Site::new("daily-gone");
     s.new_job("一", false);

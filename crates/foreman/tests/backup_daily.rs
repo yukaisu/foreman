@@ -2,16 +2,18 @@
 //!
 //! 邊界：直接叫 `Daily::round`，現在幾點與過了多久都用傳的，不真的等。「試一次」多半換成假的（照排好的結果回、或卡住不回）；
 //! 最後一支用真的資料檔與真的備份。真的在另一條執行緒跑，等它回來最多 `LIMIT`。
-//! 拿掉會紅的：另一條執行緒做（卡住那支等不到 `round` 回來）、一天一份、30 分鐘才再試、一樣的提醒不重交。
+//! 拿掉會紅的：另一條執行緒做（卡住那支等不到 `round` 回來）、一天一份、30 分鐘才再試、一樣的提醒不重交、
+//! 沒寫進資料檔的提醒 1 分鐘後再交、原因裡拿掉這一次的資料夾名字。
 //! 保護不到：真的硬碟卡住；整支程式接起來在 `tests/cli_backup.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
 
 use foreman::backup::{Failed, KEEP_DAILY, Kind, WAIT, newest};
-use foreman::backup_daily::{Daily, Got, NOT_SET, RETRY, Tried, Try, Turn};
+use foreman::backup_daily::{Daily, Got, NOT_SET, RETRY, TELL_AGAIN, Tried, Try, Turn};
 use foreman::store::Millis;
 use foreman::store::writer::Writer;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -131,14 +133,68 @@ fn a_failure_is_tried_again_after_half_an_hour() {
     assert_eq!((turn.lines.len(), turn.alert), (1, Some(None)));
 }
 
-/// 提醒沒寫進資料檔：下一次有結果時再交一次。
+/// 從 `from` 起每秒叫一次 `patrol`、叫 `secs` 次，寫進資料檔的結果都是 `wrote`：回第幾秒交了什麼，與印的行。
+fn each_second(
+    daily: &mut Daily,
+    from: Instant,
+    secs: u64,
+    wrote: Result<(), String>,
+) -> (Vec<(u64, Option<String>)>, Vec<String>) {
+    let (mut given, mut lines) = (Vec::new(), Vec::new());
+    for s in 0..secs {
+        let mut put = |open| {
+            given.push((s, open));
+            wrote.clone()
+        };
+        lines.extend(daily.patrol(NOW, from + Duration::from_secs(s), &mut put));
+    }
+    (given, lines)
+}
+
+/// 提醒沒寫進資料檔：1 分鐘後再交，寫進去就不再交；那句話與寫不進去的原因都只印一次。
 #[test]
 fn an_alert_that_was_not_written_is_given_again() {
-    let fail = || tried(Err(no_disk()), None);
-    let mut f = Fake::new(vec![fail(), fail()]);
-    let first = f.step(NOW, Duration::ZERO);
-    f.daily.not_told();
-    assert_eq!(f.step(NOW, RETRY).alert, first.alert);
+    let mut daily = Daily::with(None);
+    let (base, again) = (Instant::now(), TELL_AGAIN.as_secs());
+    let full = Err("寫不進去：滿了".to_string());
+    let (given, lines) = each_second(&mut daily, base, again * 2 + 1, full);
+    let open = Some(NOT_SET.to_string());
+    let want = [0, again, again * 2].map(|s| (s, open.clone()));
+    assert_eq!(given, want);
+    assert_eq!(lines, [NOT_SET, "寫不進去：滿了"], "同一句又印一次");
+    // 原因換了就印新的。
+    let other = Err("寫不進去：別的".to_string());
+    let (_, lines) = each_second(&mut daily, base + TELL_AGAIN * 3, 1, other);
+    assert_eq!(lines, ["寫不進去：別的"]);
+    let (given, lines) = each_second(&mut daily, base + TELL_AGAIN * 4, again * 3, Ok(()));
+    assert_eq!((given, lines.len()), (vec![(0, open)], 0));
+}
+
+/// 做成之後「收掉提醒」那次沒寫進去：今天不再備份，還是 1 分鐘後就再收一次，不會一直寫著沒做成。
+#[test]
+fn a_clear_that_was_not_written_is_given_again() {
+    let mut f = Fake::new(vec![tried(Err(no_disk()), None), made()]);
+    let mut wrote: Vec<Option<String>> = Vec::new();
+    // 做到提醒交出去為止。
+    let mut give = |f: &mut Fake, after: Duration, ok: bool| {
+        let (at, until) = (f.base + after, Instant::now() + LIMIT);
+        let n = wrote.len();
+        while wrote.len() == n {
+            assert!(Instant::now() < until, "提醒沒交");
+            f.daily.patrol(NOW, at, &mut |open| {
+                wrote.push(open);
+                if ok { Ok(()) } else { Err("滿了".into()) }
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wrote.last().unwrap().clone()
+    };
+    assert!(give(&mut f, Duration::ZERO, true).is_some());
+    assert_eq!(give(&mut f, RETRY, false), None);
+    assert_eq!(give(&mut f, RETRY + TELL_AGAIN, true), None);
+    let after = f.base + RETRY + TELL_AGAIN;
+    let (given, _) = each_second(&mut f.daily, after, 300, Ok(()));
+    assert_eq!((given, f.calls()), (Vec::new(), 2));
 }
 
 /// 卡住不回：每一輪馬上回來，滿 10 分鐘說一次、不起第二條；之後回來了照結果處理。
@@ -242,6 +298,15 @@ fn the_real_one_on_a_real_file() {
     );
     std::fs::rename(&away, &disk).unwrap();
 
+    // 不能寫：原因裡本來有這一次的資料夾名字（帶時間），隔 30 分鐘再試，寫出來要一樣，才不會又交一次。
+    let mode = |m| std::fs::set_permissions(&to, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let turn = f.step(NOW + DAY, RETRY);
+    assert!(raised(&turn).contains("Permission denied"), "{turn:?}");
+    let later = NOW + DAY + 30 * 60_000;
+    assert_eq!(f.step(later, RETRY * 2), Turn::default());
+    mode(0o700);
+
     // 資料檔壞掉（蓋掉歷史那張表的第一頁）、被刪掉。
     let good = std::fs::read(&db).unwrap();
     let page: i64 = rusqlite::Connection::open(&db)
@@ -256,7 +321,7 @@ fn the_real_one_on_a_real_file() {
     let mut bad = good.clone();
     bad[(page - 1) * 4096..page * 4096].fill(0xA5);
     std::fs::write(&db, bad).unwrap();
-    let mut after = RETRY;
+    let mut after = RETRY * 3;
     for (what, why) in [("壞掉", "malformed"), ("被刪", "資料檔不在")] {
         if what == "被刪" {
             std::fs::remove_file(&db).unwrap();

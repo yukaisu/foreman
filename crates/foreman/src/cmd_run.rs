@@ -427,12 +427,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         for l in claude_keeper::keep_two(&Paths::for_db(&db), &pinned.using.version) {
             say(&l);
         }
-        if let Some(open) = &pinned.alert {
-            put_alert(
-                &writer.handle(),
-                crate::store::ALERT_CLAUDE_CHECK,
-                open.clone(),
-            );
+        let kind = crate::store::ALERT_CLAUDE_CHECK;
+        if let Some(open) = &pinned.alert
+            && let Err(why) = put_alert(&writer.handle(), kind, open.clone())
+        {
+            say(&why);
         }
     }
     // 換版用的那一格：看著工人的那一塊與 `Keeper` 共用（路徑不是 UTF-8 的話 `watcher` 會擋下）。
@@ -600,22 +599,19 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let mut daily = Daily::new(&db, opts.backups.as_deref());
     let mut guard = || {
         // 放在看版本之前：假 AI 沒有版本可看，備份照做。
-        let turn = daily.round(cmd_job::now(), Instant::now());
-        for l in &turn.lines {
-            say(l);
-        }
-        if let Some(open) = turn.alert
-            && !put_alert(&alerts, crate::store::ALERT_BACKUP, open)
-        {
-            daily.not_told();
+        let mut put = |open| put_alert(&alerts, crate::store::ALERT_BACKUP, open);
+        for l in daily.patrol(cmd_job::now(), Instant::now(), &mut put) {
+            say(&l);
         }
         let keeper = keeper.as_mut()?;
         let turn = keeper.round(cmd_job::now(), Instant::now());
         for l in &turn.lines {
             say(l);
         }
-        if let Some(open) = turn.alert {
-            put_alert(&alerts, crate::store::ALERT_CLAUDE_CHECK, open);
+        if let Some(open) = turn.alert
+            && let Err(why) = put_alert(&alerts, crate::store::ALERT_CLAUDE_CHECK, open)
+        {
+            say(&why);
         }
         let (code, why) = turn.exit?;
         eprintln!("{why}");
@@ -926,18 +922,20 @@ fn pin(
 }
 
 /// `kind` 那則頁頂提醒（同時只有一則的那幾種）寫進資料檔：`Some(原文)` 開、`None` 收。
-/// 寫不進去印一行、回 `false`，照常巡（只影響網頁看不看得到）。
-fn put_alert(h: &crate::store::writer::Handle, kind: &str, open: Option<String>) -> bool {
+/// 寫不進去回要印的那行，照常巡（只影響網頁看不看得到）。
+fn put_alert(
+    h: &crate::store::writer::Handle,
+    kind: &str,
+    open: Option<String>,
+) -> Result<(), String> {
     let (kind, subject) = (kind.to_string(), String::new());
     let w = match open {
         Some(raw) => crate::store::AlertWrite::Set { kind, subject, raw },
         None => crate::store::AlertWrite::Clear { kind, subject },
     };
-    let done = h.alert(w);
-    if let Err(e) = &done {
-        say(&format!("頁頂提醒寫不進資料檔：{e}"));
-    }
-    done.is_ok()
+    h.alert(w)
+        .map(drop)
+        .map_err(|e| format!("頁頂提醒寫不進資料檔：{e}"))
 }
 
 /// 開場拿驗 Claude Code 的鎖最多等多久。有人正在手動 `claude-check`（約 3 分鐘）時等它，不馬上結束：

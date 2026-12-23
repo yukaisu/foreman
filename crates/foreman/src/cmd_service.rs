@@ -882,15 +882,25 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
             None
         }
     };
-    // 推上 GitHub 前查金鑰的 gitleaks：`cmd_run::check` 已經驗過讀得到、是絕對路徑，這裡只轉成寫得進服務檔的字。
-    let gitleaks = match opts.gitleaks.as_deref().map(gitleaks_text).transpose() {
+    // 推上 GitHub 前查金鑰的 gitleaks、放備份的資料夾：不是絕對路徑的 `cmd_run::check` 已經說過，這裡不再說一次；
+    // 其餘轉成寫得進服務檔的字。
+    let absolute = |p: &Option<PathBuf>| p.clone().filter(|p| p.is_absolute());
+    let gitleaks = match absolute(&opts.gitleaks)
+        .as_deref()
+        .map(gitleaks_text)
+        .transpose()
+    {
         Ok(g) => g,
         Err(why) => {
             problems.push((exit::BAD_INPUT, why));
             None
         }
     };
-    let backups = match opts.backups.as_deref().map(backups_text).transpose() {
+    let backups = match absolute(&opts.backups)
+        .as_deref()
+        .map(backups_text)
+        .transpose()
+    {
         Ok(b) => b,
         Err(why) => {
             problems.push((exit::BAD_INPUT, why));

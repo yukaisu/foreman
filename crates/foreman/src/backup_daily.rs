@@ -11,11 +11,15 @@
 //! 卡住（滿 `backup::WAIT` 還沒回來）：亮提醒，不起第二條；之後回來了照結果處理。停下控制程式時不等它，
 //! 做到一半的留成 `.tmp-`，下一次清掉。
 //!
+//! 提醒寫不進資料檔：`TELL_AGAIN`（1 分鐘）後再交，不設次數上限。不等下一次結果：做成之後今天就不再試了，
+//! 收掉提醒那次沒寫進去的話，頁頂會一直寫著沒做成到隔天。只重寫一列，不印第二次。
+//!
 //! 提醒的原文同一個原因要一字不差：使用者把那行收起來之後，字變了會當成新的一則又冒出來。
 //!
 //! 刻意不處理：
 //! - 控制程式整支停著時沒備份、也沒有提醒（頁頂那時寫的是「連不上」）。
 //! - 今天做過之後資料檔才壞掉一部分：下一次備份才查得出來。
+//! - 壞的剛好是放提醒的那張表：提醒寫不進去，只剩印出來的那行。
 
 use crate::backup::{self, Failed, Kind, Order};
 use crate::store::Millis;
@@ -28,6 +32,10 @@ use std::time::{Duration, Instant};
 /// 沒做成之後多久再試。30 分鐘：硬碟接回去之後不用等太久，一直沒接也只是一天試 48 次小檔。
 /// 什麼時候改：備份大到試一次就明顯佔住硬碟時放長。
 pub const RETRY: Duration = Duration::from_secs(30 * 60);
+
+/// 提醒沒寫進資料檔之後多久再交。1 分鐘：多半是硬碟滿了，好了之後頁頂不用等太久就對；一直不好也只是一分鐘試寫一列。
+/// 什麼時候改：寫不進去的紀錄多到洗掉別的行時放長。
+pub const TELL_AGAIN: Duration = Duration::from_secs(60);
 
 /// 沒給 `--backups` 時頁頂的提醒，開場也印這一行。
 pub const NOT_SET: &str =
@@ -83,6 +91,10 @@ pub struct Daily {
     newest: Option<Millis>,
     /// 上次交出去的提醒；`None` 是這次開著還沒交過。
     told: Option<Option<String>>,
+    /// `told` 沒寫進資料檔：到這時候再交一次。
+    owed: Option<Instant>,
+    /// 上次寫不進去的原因，一樣就不再印；寫進去了就清掉。
+    unwritten: Option<String>,
 }
 
 impl Daily {
@@ -106,10 +118,34 @@ impl Daily {
             again: None,
             newest: None,
             told: None,
+            owed: None,
+            unwritten: None,
         }
     }
 
-    /// 每一輪叫一次：收回做完的、到時間就起一條去做。馬上回來，不等硬碟。
+    /// 控制程式每一輪叫這支：`round` 之後把提醒交給 `put` 寫進資料檔，回要印的行。
+    /// 沒寫進去的記著，`TELL_AGAIN` 後再交；中間有新的就只交新的。
+    pub fn patrol(
+        &mut self,
+        now: Millis,
+        at: Instant,
+        put: &mut dyn FnMut(Option<String>) -> Result<(), String>,
+    ) -> Vec<String> {
+        let Turn { mut lines, alert } = self.round(now, at);
+        let owed = self.owed.is_some_and(|t| at >= t);
+        let Some(open) = alert.or_else(|| self.told.clone().filter(|_| owed)) else {
+            return lines;
+        };
+        let failed = put(open).err();
+        self.owed = failed.as_ref().map(|_| at + TELL_AGAIN);
+        if failed != self.unwritten {
+            lines.extend(failed.clone());
+            self.unwritten = failed;
+        }
+        lines
+    }
+
+    /// 收回做完的、到時間就起一條去做。馬上回來，不等硬碟。提醒只交一次，寫不寫得進去由 `patrol` 管。
     pub fn round(&mut self, now: Millis, at: Instant) -> Turn {
         let mut turn = Turn::default();
         let Some((to, once)) = self.how.clone() else {
@@ -159,11 +195,6 @@ impl Daily {
     /// 有沒有一條正在做（測試等它做完用）。
     pub fn busy(&self) -> bool {
         self.running.is_some()
-    }
-
-    /// 提醒沒寫進資料檔：當成還沒交過，下一次有結果時再交一次。
-    pub fn not_told(&mut self) {
-        self.told = None;
     }
 
     /// 收下一次的結果；`day` 是那一次開始的日子。

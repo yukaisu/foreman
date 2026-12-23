@@ -5,7 +5,7 @@
 //! 被砍一樣，所以兩種一起驗。
 //! 拿掉會紅的：上一層檢查（「上一層不在」）、`integrity`（「必填的欄位是空的」）、改名前重讀比對（「寫好之後被改掉」）、
 //! `prune` 看名字、看 `db`、留著剛做好的那份三樣、每種各自的鎖、清暫存看種類。
-//! 保護不到：真的停電、真的拔硬碟；副本件數對不上（要在複製的那一刻把資料檔弄少，造不出來）；`prune` 先改名再刪
+//! 保護不到：真的停電、真的拔硬碟；副本剛複製好就開不了時 `make` 回哪一種（造不出來，只驗 `read::integrity` 分得對）；副本件數對不上（要在複製的那一刻把資料檔弄少，造不出來）；`prune` 先改名再刪
 //! 這個順序（要真的砍在刪到一半）；指令那一層（結束碼、認人、逾時）與還原在 `tests/cli_backup.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -15,7 +15,7 @@ mod store_common;
 use foreman::backup::{
     Failed, KEEP_DAILY, KEEP_MANUAL, Kind, Made, Note, Order, make, make_with, newest, without_name,
 };
-use foreman::store::read;
+use foreman::store::read::{self, CopyError};
 use foreman::store::writer::{Writer, beside};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -320,6 +320,18 @@ fn a_half_made_one_never_looks_good() {
         ]
     );
     assert_eq!(s.names(), BTreeSet::from([NAME.to_string()]));
+}
+
+/// 檢查副本查不下去時分兩種：副本開不了不能說成資料檔壞了，不然首頁會叫人先不要關控制程式。
+#[test]
+fn a_copy_that_cannot_be_opened_is_not_called_damaged() {
+    let dir = temp_dir("backup-unreadable");
+    let got = read::integrity(&dir.join("不在.db"));
+    assert!(matches!(got, Err(CopyError::Copy(_))), "{got:?}");
+    let junk = dir.join("junk.db");
+    std::fs::write(&junk, [0xA5; 8192]).unwrap();
+    let got = read::integrity(&junk);
+    assert!(matches!(got, Err(CopyError::Damaged(_))), "{got:?}");
 }
 
 /// 副本壞的不算做成：必填的欄位是空的（複製照抄，只有檢查看得出來）、整頁被蓋掉、寫好之後被改掉。

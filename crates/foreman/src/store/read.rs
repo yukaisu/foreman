@@ -266,7 +266,7 @@ pub fn count_jobs(db: &Path) -> Result<i64, CopyError> {
         .map_err(sorted)
 }
 
-/// 讀原檔時 SQLite 說的錯是哪一種：內容壞了，還是別的。
+/// 讀的時候 SQLite 說的錯是哪一種：內容壞了，還是別的。
 fn sorted(e: rusqlite::Error) -> CopyError {
     use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
     match e.sqlite_error_code() {
@@ -277,9 +277,13 @@ fn sorted(e: rusqlite::Error) -> CopyError {
 
 /// 用 SQLite 自己的檢查把 `copy` 從頭到尾看一遍：沒壞回 `None`，壞了回它說的第一句。給副本用，大檔會看很久。
 /// 看得出結構、索引壞掉與必填的欄位是空的；欄位值合不合 `CHECK` 看不出來（唯讀開時 SQLite 不查那個）。
-pub fn integrity(copy: &Path) -> Result<Option<String>, StoreError> {
-    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let said: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+/// 查不下去也分兩種：SQLite 說內容壞了是 `Damaged`，副本開不了、磁碟讀到一半出錯是 `Copy`。
+pub fn integrity(copy: &Path) -> Result<Option<String>, CopyError> {
+    let conn =
+        Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sorted)?;
+    let said: String = conn
+        .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+        .map_err(sorted)?;
     Ok((said != "ok").then_some(said))
 }
 

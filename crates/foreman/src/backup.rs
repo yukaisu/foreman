@@ -257,7 +257,7 @@ fn copy_and_check(db: &Path, copy: &Path) -> Result<(i64, i64), Failed> {
     match read::integrity(copy) {
         Ok(None) => Ok((schema, jobs)),
         Ok(Some(why)) => Err(Failed::Damaged(format!("副本檢查沒過：{why}"))),
-        Err(e) => Err(Failed::Damaged(e.to_string())),
+        Err(e) => Err(sorted(e, &format!("副本檢查不了（{}）", copy.display()))),
     }
 }
 

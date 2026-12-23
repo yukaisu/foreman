@@ -420,6 +420,13 @@ fn checks_before_install_refuse_without_writing_anything() {
     ] {
         assert!(err.contains(want), "{want}：{err}");
     }
+    // 兩個要絕對路徑的參數給了相對的：各說一次。
+    let relative = ["--backups", "a/b", "--gitleaks", "c/d"];
+    let (c, _, err) = service(&dir, Some(&run), &strs(&install_args(&dir, &db, &relative)));
+    assert_eq!(c, code(exit::BAD_INPUT), "{err}");
+    for given in ["給的是 a/b", "給的是 c/d"] {
+        assert_eq!(err.matches(given).count(), 1, "{given}：{err}");
+    }
     // 名字以 foreman- 開頭：回 2。
     let (c, _, err) = service(
         &dir,
