@@ -192,7 +192,7 @@ pub fn check(db: &Path, say: &mut dyn FnMut(&str)) -> Verdict {
     let (from, count) = match read::copy_to(db, &copy) {
         Ok(v) => v,
         Err(CopyError::Source(e)) => return Verdict::BadInput(e.to_string()),
-        Err(CopyError::Copy(e)) => {
+        Err(CopyError::Copy(e) | CopyError::Damaged(e)) => {
             return Verdict::NotTried(format!("副本寫不出來（{}）：{e}", copy.display()));
         }
     };

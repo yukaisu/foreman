@@ -1,0 +1,426 @@
+//! 做一份備份（`backup::make`）：內容、權限、件數對；做到一半不會留下看起來像好的一份；只刪自己超過份數的。
+//!
+//! 邊界：直接叫函式，時間用傳的；資料檔是真的 SQLite、放在測試自己的暫存資料夾，「另一顆硬碟」是同一個暫存區裡的
+//! 另一個資料夾。「寫到這裡沒空間了」用 `make_with` 的 `before` 讓那一步回錯；出錯時程式不收拾，留下的樣子跟在那裡
+//! 被砍一樣，所以兩種一起驗。
+//! 拿掉會紅的：上一層檢查（「上一層不在」）、`integrity`（「必填的欄位是空的」）、改名前重讀比對（「寫好之後被改掉」）、
+//! `prune` 看名字與看 `db` 兩樣、先改名再刪以外的順序不驗（真的砍在刪到一半造不出來，審查時看）。
+//! 保護不到：真的停電、真的拔硬碟；指令那一層（結束碼、認人、逾時）與還原在 `tests/cli_backup.rs`。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod exec_file;
+mod store_common;
+
+use foreman::backup::{Failed, KEEP_MANUAL, Kind, Made, Note, Order, make, make_with};
+use foreman::store::read;
+use foreman::store::writer::{Writer, beside};
+use rusqlite::Connection;
+use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use store_common::{NOW, clock, new_job, temp_dir};
+
+/// `NOW` 的台北時間。
+const NAME: &str = "20261209-080000-manual";
+
+struct Site {
+    dir: PathBuf,
+    db: PathBuf,
+    /// 放備份的資料夾；上一層在、它自己還沒建。
+    to: PathBuf,
+}
+
+impl Site {
+    /// 有兩件工作的資料檔。
+    fn new(test: &str) -> Site {
+        let dir = temp_dir(&format!("backup-{test}")).canonicalize().unwrap();
+        std::fs::create_dir(dir.join("disk")).unwrap();
+        let s = Site {
+            db: dir.join("foreman.db"),
+            to: dir.join("disk/backups"),
+            dir,
+        };
+        let w = Writer::open(&s.db, clock()).unwrap();
+        for title in ["一", "二"] {
+            w.handle().open_job(new_job(title)).unwrap();
+        }
+        s
+    }
+
+    fn order<'a>(&'a self, program: &'a [PathBuf]) -> Order<'a> {
+        Order {
+            db: &self.db,
+            to: &self.to,
+            kind: Kind::Manual,
+            now: NOW,
+            program,
+        }
+    }
+
+    fn make(&self) -> Result<Made, Failed> {
+        make(&self.order(&[]), &mut |_| {})
+    }
+
+    fn not_made(&self, want: &str) {
+        match self.make() {
+            Err(Failed::NotMade(why)) => assert!(why.contains(want), "要有「{want}」：{why}"),
+            other => panic!("要沒做成（{want}）：{other:?}"),
+        }
+    }
+
+    /// 放備份的資料夾裡現在有哪些名字。
+    fn names(&self) -> BTreeSet<String> {
+        names(&self.to)
+    }
+}
+
+fn names(dir: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// 底下每個檔與資料夾的（相對路徑, 權限）。
+fn tree(root: &Path) -> Vec<(String, u32)> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, u32)>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            let meta = path.symlink_metadata().unwrap();
+            let rel = path.strip_prefix(root).unwrap().to_str().unwrap();
+            out.push((rel.to_string(), meta.permissions().mode() & 0o777));
+            if meta.is_dir() {
+                walk(&path, root, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+fn sha(path: &Path) -> String {
+    foreman_core::snapshot::fingerprint(&std::fs::read(path).unwrap())
+}
+
+fn jobs(db: &Path) -> i64 {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// 寫入的那一支開著、另一條執行緒一直開新工作時做一份：東西剛好是那幾樣、權限、件數、SHA、測試環境記號都對。
+#[test]
+fn a_backup_has_everything_even_while_jobs_keep_coming() {
+    let s = Site::new("whole");
+    std::fs::remove_file(&s.db).unwrap();
+    let w = Writer::create_marked(&s.db, clock(), 0x5354_4731, 100).unwrap();
+    for title in ["一", "二"] {
+        w.handle().open_job(new_job(title)).unwrap();
+    }
+    let (runs, work) = (beside(&s.db, "-runs"), beside(&s.db, "-work"));
+    let repos = beside(&s.db, "-repos");
+    for dir in [
+        runs.join("j1-r1"),
+        work.join("j1"),
+        work.join("j2"),
+        repos.join("j1"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (path, text) in [
+        (runs.join("j1-talks.json"), "對話一"),
+        (runs.join("j12-talks.json"), "對話十二"),
+        (runs.join("jx-talks.json"), "不是工作編號"),
+        (runs.join("別的.json"), "不收"),
+        (work.join("j1.owner"), "歸屬一"),
+        (work.join("j1.owner.bak"), "不收"),
+        (work.join("j1/成品.txt"), "工作資料夾的內容不備份"),
+    ] {
+        std::fs::write(path, text).unwrap();
+    }
+    // 不是一般檔的跳過並說一聲：捷徑、管道、太大的。
+    std::os::unix::fs::symlink(&s.db, runs.join("j3-talks.json")).unwrap();
+    let ok = std::process::Command::new("mkfifo")
+        .arg(runs.join("j4-talks.json"))
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    std::fs::write(work.join("j5.owner"), vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    let program = [s.dir.join("foreman"), s.dir.join("foreman.service")];
+    exec_file::write(&program[0], "#!/bin/sh\n");
+    std::fs::write(&program[1], "[Service]\n").unwrap();
+
+    let stop = AtomicBool::new(false);
+    let mut said = Vec::new();
+    let (first, made, last) = std::thread::scope(|scope| {
+        let busy = scope.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                w.handle().open_job(new_job("一直來")).unwrap();
+            }
+        });
+        // 真的有在開了才做：不然驗的是沒人在寫的樣子。
+        while jobs(&s.db) < 4 {
+            std::thread::yield_now();
+        }
+        let first = jobs(&s.db);
+        let made = make(&s.order(&program), &mut |l| said.push(l.to_string()));
+        let last = jobs(&s.db);
+        stop.store(true, Ordering::SeqCst);
+        busy.join().unwrap();
+        (first, made.unwrap(), last)
+    });
+
+    assert_eq!(made.dir, s.to.join(NAME));
+    assert_eq!(s.names(), BTreeSet::from([NAME.to_string()]));
+    let want = [
+        ("backup.json", 0o600),
+        ("foreman.db", 0o600),
+        ("program", 0o700),
+        ("program/foreman", 0o700),
+        ("program/foreman.service", 0o600),
+        ("talks", 0o700),
+        ("talks/j1-talks.json", 0o600),
+        ("talks/j1.owner", 0o600),
+        ("talks/j12-talks.json", 0o600),
+    ];
+    assert_eq!(tree(&made.dir), want.map(|(p, m)| (p.to_string(), m)));
+    for dir in [&s.to, &made.dir] {
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+    }
+    let text = std::fs::read(made.dir.join("backup.json")).unwrap();
+    let note: Note = serde_json::from_slice(&text).unwrap();
+    assert_eq!(note, made.note);
+    let copy = made.dir.join("foreman.db");
+    assert_eq!(note.sha256, sha(&copy));
+    assert_eq!(note.jobs, jobs(&copy));
+    assert!(
+        first <= note.jobs && note.jobs <= last && last > first,
+        "{first} ≤ {} ≤ {last}",
+        note.jobs
+    );
+    assert_eq!(
+        (note.format, note.kind.as_str(), note.at),
+        (1, "manual", NOW)
+    );
+    assert_eq!(note.db, s.db.to_str().unwrap());
+    assert_eq!(note.work, ["j1", "j2"]);
+    assert_eq!(note.repos, ["j1"]);
+    assert_eq!(read::mark(&copy), Some(0x5354_4731), "測試環境記號不見了");
+    assert_eq!(
+        std::fs::read_to_string(made.dir.join("talks/j1.owner")).unwrap(),
+        "歸屬一"
+    );
+    said.sort();
+    assert_eq!(said.len(), 3, "{said:?}");
+    for (line, name) in said
+        .iter()
+        .zip(["j3-talks.json", "j4-talks.json", "j5.owner"])
+    {
+        assert!(line.starts_with("跳過") && line.contains(name), "{said:?}");
+    }
+    // 本機暫放的那份收掉了，只剩鎖檔。
+    let aside = beside(&s.db, ".backup");
+    assert_eq!(names(&aside), BTreeSet::from(["backup.lock".to_string()]));
+}
+
+/// 放不了的幾種都回錯、不留東西；參數錯與等一下再試分得開。
+#[test]
+fn a_place_that_cannot_take_it_is_an_error() {
+    let mut s = Site::new("place");
+    let good = s.to.clone();
+    // 上一層不在（硬碟沒接上）：不可以一路建下去，不然會寫在沒掛載的空資料夾裡。
+    s.to = s.dir.join("沒接上/ivan/backups");
+    s.not_made("上一層不在");
+    assert!(
+        !s.dir.join("沒接上").exists(),
+        "把沒接上的硬碟的位置建出來了"
+    );
+    s.to = PathBuf::from("backups");
+    assert!(matches!(s.make(), Err(Failed::BadInput(_))));
+    s.to = good;
+    let missing = [s.dir.join("沒有這個檔")];
+    let r = make(&s.order(&missing), &mut |_| {});
+    assert!(matches!(r, Err(Failed::BadInput(_))), "{r:?}");
+    assert!(!s.to.exists(), "參數錯也建了資料夾");
+    assert!(
+        !beside(&s.db, ".backup").exists(),
+        "參數錯也建了暫放的資料夾"
+    );
+
+    let mode = |m| std::fs::set_permissions(&s.to, std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::create_dir(&s.to).unwrap();
+    mode(0o500);
+    s.not_made("建不了資料夾");
+    mode(0o700);
+    assert!(s.names().is_empty());
+
+    let lock = std::fs::File::open(beside(&s.db, ".backup").join("backup.lock")).unwrap();
+    lock.lock().unwrap();
+    s.not_made("另一個備份正在跑");
+    drop(lock);
+    s.make().unwrap();
+    // 同一秒再做一份：不蓋過好的那份。
+    let before = sha(&s.to.join(NAME).join("backup.json"));
+    s.not_made("已經在了");
+    assert_eq!(before, sha(&s.to.join(NAME).join("backup.json")));
+}
+
+/// 每一步（每個檔、最後改名）各出錯一次：留下的都只叫 `.tmp-`，下一次會清掉。
+#[test]
+fn a_half_made_one_never_looks_good() {
+    let s = Site::new("half");
+    std::fs::create_dir_all(beside(&s.db, "-runs")).unwrap();
+    std::fs::write(beside(&s.db, "-runs").join("j1-talks.json"), "一").unwrap();
+    let program = [s.dir.join("foreman.service")];
+    std::fs::write(&program[0], "[Service]\n").unwrap();
+    let mut stopped_at = Vec::new();
+    for n in 0.. {
+        let (mut calls, mut at) = (0, None);
+        let r = make_with(&s.order(&program), &mut |_| {}, &mut |path| {
+            calls += 1;
+            if calls <= n {
+                return Ok(());
+            }
+            at = path.file_name().map(|f| f.to_string_lossy().into_owned());
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        });
+        let Some(at) = at else {
+            r.unwrap();
+            break;
+        };
+        assert!(matches!(r, Err(Failed::NotMade(_))), "{at}：{r:?}");
+        let left = s.names();
+        assert_eq!(left.len(), 1, "{at}：{left:?}");
+        assert!(
+            left.iter().all(|n| n.starts_with(".tmp-")),
+            "{at}：{left:?}"
+        );
+        stopped_at.push(at);
+    }
+    assert_eq!(
+        stopped_at,
+        [
+            "foreman.db",
+            "j1-talks.json",
+            "foreman.service",
+            "backup.json",
+            NAME
+        ]
+    );
+    assert_eq!(s.names(), BTreeSet::from([NAME.to_string()]));
+}
+
+/// 副本壞的不算做成：必填的欄位是空的（複製照抄，只有檢查看得出來）、整頁被蓋掉、寫好之後被改掉。
+#[test]
+fn a_damaged_copy_is_not_a_backup() {
+    let s = Site::new("damaged");
+    let conn = Connection::open(&s.db).unwrap();
+    // 把資料表的規定改成「從哪搬來」必填：現有的兩件都是空的。
+    conn.execute_batch(
+        "PRAGMA writable_schema = ON; \
+         UPDATE sqlite_master SET sql = replace(sql, 'moved_from    TEXT', 'moved_from    TEXT NOT NULL') \
+         WHERE name = 'jobs'; PRAGMA writable_schema = OFF;",
+    )
+    .unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'jobs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("moved_from    TEXT NOT NULL"), "{sql}");
+    drop(conn);
+    s.not_made("看 README〈備份與還原〉");
+    assert!(s.names().is_empty(), "檢查沒過還是寫了");
+
+    let s = Site::new("damaged-page");
+    // 蓋掉歷史那張表的第一頁：數件數讀不到它，複製時才會碰到。
+    let page: usize = Connection::open(&s.db)
+        .unwrap()
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'history'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut bytes = std::fs::read(&s.db).unwrap();
+    bytes[(page - 1) * 4096..page * 4096].fill(0xA5);
+    std::fs::write(&s.db, bytes).unwrap();
+    s.not_made("看 README〈備份與還原〉");
+    assert!(s.names().is_empty(), "資料檔壞了還是寫了");
+    // 從頭就讀不懂的：重跑一樣，算原檔錯，一樣指到還原那節。
+    std::fs::write(&s.db, "不是資料檔".repeat(500)).unwrap();
+    match s.make() {
+        Err(Failed::BadInput(why)) => assert!(why.contains("看 README〈備份與還原〉"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+
+    let s = Site::new("damaged-later");
+    let r = make_with(&s.order(&[]), &mut |_| {}, &mut |path| {
+        if path.ends_with("backup.json") {
+            let db = path.with_file_name("foreman.db");
+            let mut bytes = std::fs::read(&db)?;
+            bytes[5000] ^= 0xFF;
+            std::fs::write(db, bytes)?;
+        }
+        Ok(())
+    });
+    match r {
+        Err(Failed::NotMade(why)) => assert!(why.contains("讀回來的不一樣"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(s.names().iter().all(|n| n.starts_with(".tmp-")));
+}
+
+/// 只刪自己最舊、超過份數的那一份；長得像的別人的東西、別份資料檔的備份與暫存都不碰。
+#[test]
+fn only_its_own_oldest_is_pruned() {
+    let s = Site::new("prune");
+    let first = s.make().unwrap();
+    let text = std::fs::read_to_string(first.dir.join("backup.json")).unwrap();
+    let put = |name: &str, text: &str| {
+        std::fs::create_dir(s.to.join(name)).unwrap();
+        std::fs::write(s.to.join(name).join("backup.json"), text).unwrap();
+    };
+    // 自己的：加上剛做的那份剛好滿。
+    let old = |i: usize| format!("202601{:02}-000000-manual", i + 1);
+    for i in 0..KEEP_MANUAL - 1 {
+        put(&old(i), &text);
+    }
+    // 名字都比自己最舊的還舊。
+    let other = text.replace("/foreman.db\"", "/別份.db\"");
+    assert_ne!(other, text);
+    put("20250101-000000-manual", &other);
+    put("20250101-000000-daily", &text);
+    put("20250101-000000-manual-留著", &text);
+    put("2025011-000000-manual", &text);
+    put("20250102-000000-manual", "讀不懂");
+    put(".tmp-00000000-20250101-000000-manual", &text);
+    std::fs::write(s.to.join("20250103-000000-manual"), "一般檔").unwrap();
+    std::os::unix::fs::symlink(&first.dir, s.to.join("20250104-000000-manual")).unwrap();
+    let mut want = s.names();
+
+    // 還沒超過份數就不刪：同一份資料檔再做一份才會超過一份。
+    let mut order = s.order(&[]);
+    order.now = NOW + 1_000;
+    let mut said = Vec::new();
+    let made = make(&order, &mut |l| said.push(l.to_string())).unwrap();
+    assert!(want.remove(&old(0)));
+    want.insert(made.dir.file_name().unwrap().to_str().unwrap().to_string());
+    assert_eq!(s.names(), want);
+    assert_eq!(said, Vec::<String>::new());
+
+    // 另一份資料檔也備份到同一個資料夾：各算各的，也不清對方做到一半的。
+    let two = Site::new("prune-two");
+    let mut order = two.order(&[]);
+    order.to = &s.to;
+    order.now = NOW + 2_000;
+    let made = make(&order, &mut |_| {}).unwrap();
+    want.insert(made.dir.file_name().unwrap().to_str().unwrap().to_string());
+    assert_eq!(s.names(), want);
+}
