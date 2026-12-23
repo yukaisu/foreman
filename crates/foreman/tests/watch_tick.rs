@@ -2442,6 +2442,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
             },
             report: None,
             checks: None,
+            probe: None,
             changed: None,
             compared: false,
         },
@@ -2471,12 +2472,29 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
         remote: Some("https://example.com/repo.git".to_string()),
         branch: "main".to_string(),
         checks: None,
+        pick: Some(vec![foreman::store::ProjectPick {
+            paths: vec!["web/".to_string()],
+            run: vec!["web".to_string()],
+        }]),
     };
     r.h.set_project(project.clone(), By::Program).unwrap();
-    let Status::WaitingYou { run: stopped, .. } = r.status(job) else {
-        panic!("應該停下等你");
+    let retry = |r: &Rig| {
+        let Status::WaitingYou { run: stopped, .. } = r.status(job) else {
+            panic!("應該停下等你");
+        };
+        send(&r.h, job, Event::Retry { run: stopped }, P).unwrap();
     };
-    send(&r.h, job, Event::Retry { run: stopped }, P).unwrap();
+    // 登記了、還沒查過跑不跑得起來：這件開工作時專案還沒登記、沒擋到，由這裡擋。拿掉 `program_order` 那道會紅。
+    retry(&r);
+    r.tick();
+    assert!(r.starts().is_empty(), "還沒查過不起程式");
+    let why = r.why(job);
+    assert!(
+        why.contains("還沒查過跑不跑得起來") && why.contains("查過之後按〔重試〕"),
+        "{why}"
+    );
+    store_common::mark_checked(&r.db, "foreman");
+    retry(&r);
     r.tick();
     let Status::Running { step: 0, run } = r.status(job) else {
         panic!("再試後應該在跑開資料夾那格：{:?}", r.status(job));
@@ -2487,6 +2505,8 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
     assert_eq!(ws.project, project);
     assert_eq!((ws.ai, ws.control), (places.ai(job), places.control(job)));
     assert_eq!(ws.title, "開資料夾");
+    // 先跑哪種只給跑檢查那格：別格多帶了，紅隊那支比派工單時會當成動過手腳（redteam-gate.mjs 的 `orderOff`）。
+    assert!(o.pick.is_empty(), "{:?}", o.pick);
     assert_eq!(r.starts(), vec![r.unit(job, run)]);
 }
 
@@ -2514,12 +2534,17 @@ script = "w.json"
         remote: None,
         branch: "main".to_string(),
         checks: None,
+        pick: Some(vec![foreman::store::ProjectPick {
+            paths: vec!["web/".to_string()],
+            run: vec!["web".to_string()],
+        }]),
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(CHECKS1, "跑檢查"));
     r.tick();
     let o = program_order(&r, job, 1);
     assert_eq!(o.action, "run-checks");
+    assert_eq!(o.pick.len(), 1, "跑檢查那格要帶專案登記的先跑哪種");
     assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
 }
 

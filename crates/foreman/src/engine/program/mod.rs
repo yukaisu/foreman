@@ -18,15 +18,18 @@ mod fake_facts;
 mod fake_wait;
 pub mod github;
 pub mod message;
+pub mod probe;
 pub mod run_checks;
 pub mod workspace;
 
 use super::outside::Outside;
 use crate::store::JobId;
+use crate::store::probe::{PROBE_PROJECT, ProbeSaid};
 use crate::store::said::{Said, ToCheck};
 use foreman_core::check_report::CheckReport;
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
+use foreman_core::table::RUN_CHECKS;
 use std::collections::BTreeMap;
 
 /// 格子 `script` 指的檔：表裡寫的路徑與凍結的內容。
@@ -100,6 +103,7 @@ pub struct BackgroundDone {
     pub outcome: message::ProgramOutcome,
     pub report: Option<CheckReport>,
     pub checks: Option<message::CheckFacts>,
+    pub probe: Option<ProbeSaid>,
 }
 
 impl From<message::ProgramOutcome> for BackgroundDone {
@@ -108,6 +112,7 @@ impl From<message::ProgramOutcome> for BackgroundDone {
             outcome,
             report: None,
             checks: None,
+            probe: None,
         }
     }
 }
@@ -137,8 +142,15 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     ("cleanup", |o, m| {
         workspace::cleanup::run(o, m).map(Into::into)
     }),
-    ("run-checks", run_checks::run),
+    (RUN_CHECKS, run_checks::run),
+    (PROBE_PROJECT, probe::run),
 ];
+
+/// 會跑專案的檢查腳本的動作：派工單要帶誘餌登入與盯檔的清單。兩個動作拿到的環境一樣，查過了真的跑才不會紅
+/// （tests/run_checks_who.rs 同一支測試比兩邊）。
+pub fn runs_checks(action: &str) -> bool {
+    matches!(action, RUN_CHECKS | PROBE_PROJECT)
+}
 
 /// 不是步驟表的動作、只有巡查的工人層派得到的背景程式：放棄的工作的收尾（`workspace/tidy.rs`）。
 /// 不放進 `BACKGROUND`：那張表的名字都要在動作清單上（`readme_actions` 對），清單上的步驟表都能用。

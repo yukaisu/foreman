@@ -4345,8 +4345,6 @@ async function walkStageFour(browser, exe, out) {
       const { stdout } = await run(exe, ['job', 'new', table, '--project', `demo-${sub}`, '--title', `書單頁依出版年排（${sub}）`, '--purpose', '書單能照出版年看', '--given', `touches_ui=${ui}`, '--given', `risk=${risk}`, '--risk-why', '只改書單頁', ...(now ? ['--now'] : []), '--db', db]);
       return Number(/工作 (\d+)/.exec(stdout)?.[1]);
     };
-    // 甲：還沒按開始（Y3 在瀏覽器按〔開始〕）；乙：之後再開。
-    const a = await open('a', true, 'high', 6000, false);
     const { DatabaseSync } = await import('node:sqlite');
     const { createHash } = await import('node:crypto');
     const sql = new DatabaseSync(db);
@@ -4356,6 +4354,16 @@ async function walkStageFour(browser, exe, out) {
     sql.close();
     await startRun(0);
     const port = new URL(url).port;
+    // 登記時各自排了一件「查專案」：控制程式起來才會查，查過了才開得了工作。
+    for (const name of ['demo-a', 'demo-b']) {
+      for (const t = Date.now(); ; await new Promise((ok) => setTimeout(ok, 200))) {
+        const { stdout } = await run(exe, ['project', 'list', name, '--db', db]);
+        if (stdout.includes('可以開工作（')) break;
+        if (Date.now() - t > 60_000 || stdout.includes('還不能開工作，缺')) throw new Error(`練習專案 ${name} 沒查過：${stdout}`);
+      }
+    }
+    // 甲：還沒按開始（Y3 在瀏覽器按〔開始〕）；乙：之後再開。
+    const a = await open('a', true, 'high', 6000, false);
     const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url, { expectNet: true });
     await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
     await page.reload({ waitUntil: 'load' });

@@ -236,9 +236,33 @@ impl Walk {
             "--db",
             &db,
         ]);
+        // 推上去、開 PR 前查金鑰用的假 gitleaks（沒給的話每件停在推上去）。
+        let gitleaks = dir.join("gitleaks");
+        exec_file::write(&gitleaks, fake_gitleaks::DECOY);
+        stage.extra_args = ["--github", "fake", "--github-poll-ms", "50"]
+            .map(Into::into)
+            .to_vec();
+        stage.extra_args.push("--gitleaks".into());
+        stage.extra_args.push(gitleaks.into_os_string());
+        stage.start_run();
+        let at = stage.web();
+        // 登記時自己排了一件「查專案」：控制程式起來才會查，查過了才開得了工作。
+        let until = Instant::now() + WAIT;
+        loop {
+            let said = cli(&["project", "list", "demo", "--db", &db]);
+            if said.contains("可以開工作（") {
+                break;
+            }
+            assert!(
+                Instant::now() < until && !said.contains("還不能開工作，缺"),
+                "練習專案沒查過：{said}\n{}",
+                stage.output(stage.started)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let ui = format!("touches_ui={ui}");
         let risk = format!("risk={risk}");
-        cli(&[
+        let said = cli(&[
             "job",
             "new",
             tables.join("code-change.toml").to_str().unwrap(),
@@ -258,20 +282,14 @@ impl Walk {
             "--db",
             &db,
         ]);
-        // 推上去、開 PR 前查金鑰用的假 gitleaks（沒給的話每件停在推上去）。
-        let gitleaks = dir.join("gitleaks");
-        exec_file::write(&gitleaks, fake_gitleaks::DECOY);
-        stage.extra_args = ["--github", "fake", "--github-poll-ms", "50"]
-            .map(Into::into)
-            .to_vec();
-        stage.extra_args.push("--gitleaks".into());
-        stage.extra_args.push(gitleaks.into_os_string());
-        stage.start_run();
-        let at = stage.web();
+        let job = (said.split_once("工作 "))
+            .and_then(|(_, t)| t.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("開工作沒印出編號：{said}"));
         Walk {
             stage,
             remote,
-            job: 1,
+            job,
             steps,
             at,
         }

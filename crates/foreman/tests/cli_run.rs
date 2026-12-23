@@ -38,6 +38,7 @@ use foreman::engine::{Engine, NoHand, Report};
 use foreman::exit;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
+use foreman::store::{By, Project};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -1261,10 +1262,20 @@ fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
         assert_eq!(out.status.code(), Some(0), "{args:?}：{text}{err}");
         text
     };
-    let repo = repo.to_str().unwrap();
-    done(&[
-        "project", "set", "demo", "--path", repo, "--branch", "main", "--db", "f.db",
-    ]);
+    // 登記不經指令：指令登記會先開一件「查專案」佔掉工作 1，查過才收新工作，這裡測的不是那件。
+    let db = dir.join("f.db");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let demo = Project {
+        name: "demo".to_string(),
+        path: repo.to_str().unwrap().to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        pick: None,
+    };
+    writer.handle().set_project(demo, By::Program).unwrap();
+    store_common::mark_checked(&db, "demo");
+    drop(writer);
     done(&[
         "job",
         "new",

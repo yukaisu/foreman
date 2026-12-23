@@ -106,7 +106,7 @@ pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
-fn checkout_main(control: &Path, branch: &str) -> Result<(), String> {
+pub(crate) fn checkout_main(control: &Path, branch: &str) -> Result<(), String> {
     Git::local(control)
         .args(["checkout", "-q", "-f", "-B", branch])
         .arg(format!("origin/{branch}"))

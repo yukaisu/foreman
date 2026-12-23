@@ -237,6 +237,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let (Some(pr), Some(_)) = (&act.pr, closed) {
         write_pr(tx, now, act.job, pr)?;
     }
+    if let (Some(said), Some(_)) = (&act.probed, closed) {
+        super::probe::write(tx, now, said)?;
+    }
     if let Some(text) = &act.you_said {
         write_you(tx, act.job, text, now)?;
     }

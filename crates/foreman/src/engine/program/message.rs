@@ -9,6 +9,7 @@
 use crate::guard::prints::Watch;
 use crate::read_file::RUN_FILE_MAX;
 pub use crate::store::PrSaid;
+use crate::store::probe::ProbeSaid;
 use crate::store::{JobId, Millis, Project};
 use crate::worker::message::{
     ReadError, head, read_json, read_text, write_json, write_json_unsynced,
@@ -40,13 +41,13 @@ pub struct ProgramOrder {
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<OrderScript>,
-    /// 跑哪幾種檢查（步驟表 `pick` 挑出來的）；空的是全跑。跑檢查那格由背景程式照 `pick` 自己算（要看 git），控制程式不填。
+    /// 跑哪幾種檢查（照專案登記的 `pick` 挑出來的）；空的是全跑。跑檢查那格由背景程式照 `pick` 自己算（要看 git），控制程式不填。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<String>,
     /// 只重跑這幾個測試；空的是不限。跑檢查那格由背景程式自己算，控制程式不填。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only: Vec<String>,
-    /// 步驟表這一格的 `pick`：改到哪些路徑跑哪幾種檢查。只有跑檢查那格有。
+    /// 改到哪些路徑先跑哪幾種檢查：專案登記的那份（`store::ProjectPick`），步驟表的 `pick` 不算。空的是全跑。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pick: Vec<OrderPick>,
     /// 這件工作之前不穩過、還算數的測試（你放行之後的）：同一個再不穩就停下。只有跑檢查那格有。
@@ -70,10 +71,10 @@ pub struct ProgramOrder {
     /// 這時推送、開 PR、放棄收尾都不送。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound: Option<crate::outbound::OutboundSpec>,
-    /// 這一格前後要比的檔（`guard::prints`）：只有跑檢查那格有（跑的是 AI 寫的測試）。
+    /// 這一格前後要比的檔（`guard::prints`）：跑檢查、查專案那兩格才有（跑的是專案的測試）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
-    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。只有跑檢查那格有；叫假 AI 時、換版前派的沒有，
+    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。跑檢查、查專案那兩格才有；叫假 AI 時、換版前派的沒有，
     /// 那一格改放在這次執行的資料夾裡，不會退回用真的登入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoy: Option<std::path::PathBuf>,
@@ -82,7 +83,7 @@ pub struct ProgramOrder {
     pub dir: Option<std::path::PathBuf>,
 }
 
-/// 步驟表的一條 `pick`（`foreman_core::table::Pick`）：改到 `paths` 任何一個就跑 `run` 那幾種。
+/// 專案登記的一條 `pick`：改到 `paths` 任何一個就跑 `run` 那幾種。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderPick {
     pub paths: Vec<String>,
@@ -175,6 +176,9 @@ pub struct ProgramFinish {
     /// 舊的結果檔沒有這欄：當成本機、看不出其他的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<CheckFacts>,
+    /// 查專案那格查到的（`engine/program/probe.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<ProbeSaid>,
     /// 盯著的檔變了時頁頂那一句，與這次執行的起點比過了沒：同工人的結果（`worker::message::Finish`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,

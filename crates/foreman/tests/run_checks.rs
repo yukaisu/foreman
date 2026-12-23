@@ -712,6 +712,7 @@ fn walk_on(
         ..site.project()
     };
     f.h.set_project(project, By::Cli).unwrap();
+    store_common::mark_checked(&f.db, "foreman");
     let text = script(&d);
     let read = move |rel: &str| -> Result<String, FileError> {
         Ok(match rel {
@@ -784,6 +785,52 @@ impl Walk {
         let ask = foreman::web::source::Ask::Job(self.job);
         let mut reply = foreman::web::data::panel(&reader, ask, store_common::NOW).unwrap();
         reply["panel"]["tests"].take()
+    }
+}
+
+/// 改了哪裡先跑哪種只看專案登記的：流程檔那格寫了 `pick`、專案沒登記，照樣一次跑全部；
+/// 專案登記了，先跑對到的那種、過了再跑全部。
+#[test]
+fn the_registered_picks_count_and_the_ones_in_the_table_do_not() {
+    let table = TABLE.replace(
+        "script = \"checks/run.sh\"\n",
+        "script = \"checks/run.sh\"\npick = [{ paths = [\"web/\"], run = [\"in-table\"] }]\n",
+    );
+    let changes_web = |o: &foreman::worker::message::Order| {
+        if o.step_name == "implement" {
+            let web = o.ai.cwd.as_ref().unwrap().join("web");
+            std::fs::create_dir_all(&web).unwrap();
+            std::fs::write(web.join("a.js"), "1\n").unwrap();
+        }
+        Answer::passed(full(o))
+    };
+    let table = table
+        .replace(
+            "prompt = \"prompts/implement.md\"\n",
+            "prompt = \"prompts/implement.md\"\nkeeps_changes = true\n\n[[step]]\nid = \"collect\"\nkind = \"program\"\naction = \"collect-changes\"\n",
+        );
+    for (name, picks, want) in [
+        ("pick-none", None, vec![""]),
+        ("pick-set", Some("on-project"), vec!["on-project", ""]),
+    ] {
+        let mut w = walk_on(name, &table, changes_web);
+        let project = w.f.reader().project("foreman").unwrap().unwrap();
+        let pick = picks.map(|run| {
+            vec![foreman::store::ProjectPick {
+                paths: vec!["web/".to_string()],
+                run: vec![run.to_string()],
+            }]
+        });
+        w.f.h
+            .set_project(Project { pick, ..project }, By::Cli)
+            .unwrap();
+        store_common::mark_checked(&w.f.db, "foreman");
+        w.plan(&[line(0, &rep(3, &[], &[]))]);
+        assert_eq!(w.f.until_it_stops(w.job), Status::Done, "{name}");
+        let ran: Vec<String> = (1..)
+            .map_while(|n| std::fs::read_to_string(w.d.join(format!("checks-{n}"))).ok())
+            .collect();
+        assert_eq!(ran, want, "{name}");
     }
 }
 

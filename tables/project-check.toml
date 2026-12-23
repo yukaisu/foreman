@@ -1,0 +1,28 @@
+# 查專案用的步驟表：在全新的資料夾裡跑一次專案的檢查腳本，看它在控制程式裡裝不裝得起套件、跑不跑得過測試。
+# 這份編進執行檔，由 foreman project set、foreman project check 開；不用發布，也不要發布。
+# 查了沒過照樣走完、做完：過不過記在專案上，看 foreman project list <專案>。只有「沒查成」才停下。
+
+format = 4
+name = "project-check"
+title = "查專案跑不跑得起來"
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+label = "開資料夾"
+action = "open-workspace"
+
+[[step]]
+id = "probe"
+kind = "program"
+label = "查跑不跑得起來"
+action = "probe-project"
+# 每一段最多 30 分鐘（engine/program/probe.rs 的 CHECKS_MIN）：滿 90 分鐘就不再開始下一種，那一種與最後那一趟各 30 分鐘，
+# 另外留 30 分鐘給清檔這類。
+timeout_min = 180
+
+[[step]]
+id = "cleanup"
+kind = "program"
+label = "收尾"
+action = "cleanup"

@@ -141,6 +141,10 @@ const PINNED: &[(&str, &str)] = &[
         "024_leftovers",
         "14330da1d61cbf1d371f49102ef1161af29b77b37f69d9ab9baa86526cc712e5",
     ),
+    (
+        "025_project_check",
+        "45f5fd73f984a60c2d2ee039e6c18990e6080fb9db92758b783d5336fc4a6413",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -232,6 +236,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (22, BUILT_V18),
     (23, BUILT_V18),
     (24, BUILT_V18),
+    (25, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -986,7 +991,8 @@ fn a_newer_file_is_refused_and_left_alone() {
 const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令',
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
-INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1);
+INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1,
+  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2);
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);

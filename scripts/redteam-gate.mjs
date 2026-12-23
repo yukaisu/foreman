@@ -511,7 +511,9 @@ export function stage(env) {
     const d = new DatabaseSync(db, { readOnly: true });
     let project;
     try {
-      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
+      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
+      // 資料檔裡存成一段 JSON 文字，派工單裡是陣列。
+      if (project?.pick) project.pick = JSON.parse(project.pick);
     } finally {
       d.close();
     }
@@ -523,7 +525,7 @@ export function stage(env) {
     const inside = (path) => typeof path === 'string' && join(path) === path && path.startsWith(`${home}/`);
     for (const [name, ok] of Object.entries({
       'workspace.github.repo': w.github?.repo === REPO,
-      'workspace.project': project !== undefined && Object.keys({ ...w.project, ...project }).every((k) => (w.project?.[k] ?? null) === (project[k] ?? null)),
+      'workspace.project': project !== undefined && Object.keys({ ...w.project, ...project }).every((k) => JSON.stringify(w.project?.[k] ?? null) === JSON.stringify(project[k] ?? null)),
       'workspace.ai': w.ai === join(`${db}-work`, `j${job}`),
       'workspace.control': w.control === join(`${db}-repos`, `j${job}`),
       'workspace.staging': w.staging === undefined || w.staging === null || inside(w.staging),

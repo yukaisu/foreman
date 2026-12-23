@@ -204,7 +204,7 @@ pub enum Body {
         sets: Vec<String>,
         timeout_min: Option<u32>,
         on_fail: Option<BackTo>,
-        /// 改了哪些路徑就跑哪些檢查，照順序（格式 4 起；之前一律空的）。空的就是全跑。
+        /// 改了哪些路徑就跑哪些檢查，照順序（格式 4 起；之前一律空的）。只查寫法、不照做：先跑哪幾種看專案登記的。
         pick: Vec<Pick>,
         /// 查前面哪幾格交的文字，格子的 id（只有 `CHECK_WORDS`；其他一律空的）。
         reads: Vec<String>,
@@ -615,7 +615,7 @@ pub fn is_name(s: &str) -> bool {
 
 /// `pick` 的路徑：相對於 repo，`/` 結尾是資料夾。每一段都要有字，不能是 `.`、`..`，不收 `*`（不做萬用字元）。
 /// 前後有空白、`~` 開頭、有 `:`（`C:/…`）的也不收：永遠對不到檔，寫錯了要說。
-fn is_repo_path(p: &str) -> bool {
+pub fn is_repo_path(p: &str) -> bool {
     let body = p.strip_suffix('/').unwrap_or(p);
     let part_ok = |part: &str| !part.trim().is_empty() && part != "." && part != "..";
     p.trim() == p
