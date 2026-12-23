@@ -187,7 +187,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 }
 
 /// 改到小修不能改的地方：回給人看的原因，沒有回 `None`。`.github/` 先看（推上去 GitHub 就可能照新的跑），再看畫面。
-/// 比對跟步驟表 `pick` 同一套：`/` 結尾是整個資料夾，其他是剛好那個檔。
+/// `/` 結尾是整個資料夾，其他是那個檔；登記資料夾時漏了 `/` 也當整個資料夾（不然這道檢查默默失效）。
 fn out_of_scope(paths: &[String], ui: &[String]) -> Option<String> {
     let hit = |want: &dyn Fn(&str) -> bool| -> Vec<&str> {
         paths
@@ -203,16 +203,26 @@ fn out_of_scope(paths: &[String], ui: &[String]) -> Option<String> {
             names(&ci)
         ));
     }
-    let seen =
-        hit(&|p| (ui.iter()).any(|u| p == u || (u.ends_with('/') && p.starts_with(u.as_str()))));
+    let seen = hit(&|p| {
+        ui.iter().any(|u| {
+            let rest = p.strip_prefix(u.strip_suffix('/').unwrap_or(u));
+            rest.is_some_and(|r| r.starts_with('/') || (r.is_empty() && !u.ends_with('/')))
+        })
+    });
     (!seen.is_empty()).then(|| format!("改到畫面：{}。還沒推上 GitHub", names(&seen)))
 }
 
-/// 檔名最多列 5 個。
+/// 超出範圍的原因最多列幾個檔名：卡上只要看得出是哪一類，全部的檔在分支上看得到。常常要去翻分支才知道改到哪時再加大。
+const MAX_NAMES: usize = 5;
+
+/// 檔名是 AI 取的：換行這類字元換成空白，不然 `scope_note` 照行拆時，後兩行（在哪、照貼的指令）會變成檔名裡的字。
 fn names(paths: &[&str]) -> String {
-    let shown = paths[..paths.len().min(5)].join("、");
+    let shown: Vec<String> = (paths.iter().take(MAX_NAMES))
+        .map(|p| p.replace(|c: char| c.is_control(), " "))
+        .collect();
+    let shown = shown.join("、");
     match paths.len() {
-        0..=5 => shown,
+        0..=MAX_NAMES => shown,
         n => format!("{shown} 等 {n} 個檔"),
     }
 }

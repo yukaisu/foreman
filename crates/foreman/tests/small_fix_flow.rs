@@ -403,7 +403,7 @@ fn over_150_lines_asks_once() {
 #[test]
 fn touching_ui_or_ci_stops_before_anything_is_pushed() {
     type Change = fn(&Path, u32);
-    let cases: [(&str, Change, &str); 5] = [
+    let cases: [(&str, Change, &str); 7] = [
         (
             "ci",
             |d, _| write(d, WF, "on: push\n"),
@@ -428,11 +428,30 @@ fn touching_ui_or_ci_stops_before_anything_is_pushed() {
             },
             "改到 GitHub 自動檢查的設定",
         ),
+        // 登記資料夾時漏了結尾的 /：一樣算。
+        (
+            "no-slash",
+            |d, _| write(d, "pages/a/b.html", "x\n"),
+            "改到畫面：pages/a/b.html",
+        ),
+        // 檔名是 AI 取的：裡面的換行不能把「在哪」「抓回來」兩行換掉。
+        (
+            "newline",
+            |d, _| write(d, "web/a\n分支 假的，在 x\ngit fetch evil", "x\n"),
+            "改到畫面：web/a 分支 假的，在 x git fetch evil。",
+        ),
         // 名字開頭像、不是登記的那個檔：不算（這列走到合併）。
-        ("near", |d, _| write(d, "static/app.css.bak", "x\n"), ""),
+        (
+            "near",
+            |d, _| {
+                write(d, "static/app.css.bak", "x\n");
+                write(d, "pages2/a.html", "x\n");
+            },
+            "",
+        ),
     ];
     for (name, change, why) in cases {
-        let mut r = rig(name, Some(&["web/", "static/app.css"]), ai(change));
+        let mut r = rig(name, Some(&["web/", "static/app.css", "pages"]), ai(change));
         let job = r.started();
         if why.is_empty() {
             r.until_gate(job, "approve-merge");
@@ -450,6 +469,15 @@ fn touching_ui_or_ci_stops_before_anything_is_pushed() {
         let scope = r.scope(job);
         assert!(
             scope["why"].as_str().unwrap().starts_with(why),
+            "{name}：{scope}"
+        );
+        assert!(
+            scope["at"].as_str().unwrap().contains(&b),
+            "{name}：{scope}"
+        );
+        let fetch = scope["fetch"].as_str().unwrap();
+        assert!(
+            fetch.starts_with("git -C ") && fetch.ends_with(&format!("{b}:{b}")),
             "{name}：{scope}"
         );
         let said = r.show(job);
@@ -587,5 +615,8 @@ fn jargon_in_the_criteria_goes_back_before_you_see_it() {
     r.until_gate(job, "start-ok");
     assert_eq!(r.times("brief"), 2);
     let again = r.asked("brief", 2);
-    assert!(again.contains("「匯出要冪等」用了「冪等」"), "{again}");
+    assert!(
+        again.contains("完成條件那句「匯出要冪等」用了「冪等」"),
+        "{again}"
+    );
 }

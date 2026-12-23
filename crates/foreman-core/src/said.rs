@@ -87,6 +87,7 @@ pub fn label(code: &str) -> &str {
         "delivered" => "做出了什麼",
         "did" => "做了什麼",
         "deleted_tests" => "刪掉的測試",
+        "criteria" => "完成條件",
         other => other,
     }
 }
