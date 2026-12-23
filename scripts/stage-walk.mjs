@@ -401,7 +401,10 @@ try {
     const at = (await gate('confirm_start', '2-start')).version;
     const tried = await run(BIN, ['job', 'approve', String(id), '--seen', String(at), '--db', DB]).then(() => null, (e) => `${e.stderr ?? ''}${e.stdout ?? ''}`.trim());
     const still = await job();
-    say('2 用指令按〔開始〕不收', tried !== null && still?.you?.kind === 'confirm_start' && still.version === at ? '過' : '沒過', tried === null ? '指令按成功了' : `回「${tried.split('\n')[0].slice(0, 200)}」，工作還停在等你開始`);
+    const same = still?.you?.kind === 'confirm_start' && still.version === at;
+    // 指令也會因為別的原因失敗（版本號過期、控制程式沒回應）：不是「只在網頁收」那句，就不算驗到。
+    const refused = tried?.includes('只在網頁收');
+    say('2 用指令按〔開始〕不收', tried === null || !same ? '沒過' : refused ? '過' : '沒驗到', tried === null ? '指令按成功了' : `回「${tried.slice(0, 300)}」，工作${same ? '還停在等你開始' : '動了'}`);
     await press('#panel button[data-button="B57"]', '〔開始〕');
     if (SMALL === 'ok') {
       const j = await gate('merge', '3-merge', 3 * AI_MAX);

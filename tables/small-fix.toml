@@ -103,6 +103,7 @@ progress = "implement"
 
 [[step]]
 id = "over-size"
+# 150 行（加的與刪的都算，含測試）是使用者定的小修界線：再大就該先寫計畫。常常選「這次照樣審完合併」時，再問他要不要放寬。
 kind = "gate"
 title = "改超過 150 行"
 label = "改超過 150 行"
