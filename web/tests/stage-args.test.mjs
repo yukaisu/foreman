@@ -1,5 +1,7 @@
 // stage-walk.mjs 動手之前的幾道（scripts/stage-args.mjs）：寫錯的參數、已經有一輪在跑、專案還沒查過，都要在碰測試環境之前停下。
 // 整支真的起起來跑，測試環境指到空的暫存資料夾：漏擋時會停在「還沒好」或「資料檔沒有測試環境的記號」，碰不到真的那一套。
+// 專案查過沒有、有沒有沒結束的工作那兩支例外：要讀測試環境的資料檔，所以只直接叫函式，沒有起整支；餵的字是照 cmd_project.rs 印的抄的。
+// stage-walk.mjs 有沒有真的叫它們，這裡守不到。
 // 保護不到：兩支在同一瞬間起；真的測試環境好了之後的那段。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -176,4 +178,9 @@ test('還沒結束的工作：沒發布過的步驟表開的也算，改版工�
       (4, '上一輪', 'waiting_you', 'c'), (5, '做完的', 'done', 'c'), (6, '放棄的', 'cancelled', 'p');`);
   assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 4]);
   db.close();
+});
+
+test('停下時印的指令寫測試環境那支的位置：照貼不會叫到正式那支舊版', () => {
+  const said = notChecked('playground　還沒查過跑不跑得起來，還不能開工作\n要查：foreman project check playground --db /s/foreman-stage/foreman.db', '/s/foreman-stage/bin/foreman');
+  assert.match(said, /要查：\/s\/foreman-stage\/bin\/foreman project check playground --db \/s\/foreman-stage\/foreman\.db$/);
 });

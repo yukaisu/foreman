@@ -150,7 +150,8 @@ const deployed = await ready();
 const { realService } = await import('./redteam-gate.mjs');
 const halfway = notReset(lastNaughty(join(HOME, 'walks')), (await realService.show()).rulesOff);
 if (halfway) stop(halfway);
-const unchecked = notChecked(await foreman('project', 'list', 'playground'));
+// 沒登記、資料檔讀不出來時結束碼不是 0，原因印在 stdout：照樣當成還沒查過停下，不印一整段錯誤。
+const unchecked = notChecked(await foreman('project', 'list', 'playground').catch((e) => e.stdout || e.message), BIN);
 if (unchecked) stop(unchecked);
 const left = leftovers(sql, readParked());
 if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。還在跑的等它跑完；停著的先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);
