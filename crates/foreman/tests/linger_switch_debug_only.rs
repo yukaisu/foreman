@@ -4,6 +4,7 @@
 //! `FOREMAN_TEST_AS`（指定這次下指令的當成誰）同理：正式的認它們的話，AI 設一個環境變數就成了你本人。
 //! `FOREMAN_TEST_INSTALL`（開發版也准裝成服務，測試要真的裝）只有開發版要擋，正式版不該有。
 //! `FOREMAN_TEST_GUARD`（假 AI 也先問控制程式）只給整關測試用，正式版不該有。
+//! `FOREMAN_TEST_REAL_DB`（多指一份當成正式的資料檔）只會多擋；正式版沒有這道檢查，不該有。
 //! 每個名字各守三件事：名字在兩個 crate 的 `src/` 裡只出現一次；往上兩行依序是 `#[cfg(debug_assertions)]` 與函式開頭；
 //! 根目錄 `Cargo.toml` 沒有替 release 打開 `debug-assertions`。
 //! 邊界：只看字面、掃磁碟上真的 `src/`。保護不到：用巨集拼出名字、在別處另讀同一個環境變數再傳進來——審查時看。

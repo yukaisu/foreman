@@ -70,6 +70,14 @@ impl Site {
         let mut order = worker_common::order("照下面做。", config.ai_argv);
         order.ai.kind = AiKind::ClaudeCode;
         order.ai.env = config.ai_env;
+        // 派工單裡也寫了別的位置：`no_cloud` 要最後叫才蓋得過（`cloud_logins_point_nowhere` 驗）。
+        for name in [
+            "CLOUDSDK_CONFIG",
+            "BOTO_CONFIG",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ] {
+            order.ai.env.insert(name.into(), "/outside/order".into());
+        }
         order.ai.env_remove = config.ai_env_remove;
         order.ai.cwd = Some(self.root.join("work"));
         order.ai.guard = Some(GuardSpec {
@@ -185,7 +193,7 @@ fn gh_and_git_get_only_the_decoy() {
     assert_eq!(mode(s.dir().join("hosts.yml")), 0o600);
 }
 
-/// 外面設了真的雲端登入：AI 拿到的三個位置都換成這次執行資料夾裡還不存在的，權杖變數不在。
+/// 外面與派工單都設了真的雲端登入：AI 拿到的三個位置都換成這次執行資料夾裡還不存在的，權杖變數不在。
 #[test]
 fn cloud_logins_point_nowhere() {
     let s = Site::new("cloud");

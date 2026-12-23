@@ -206,6 +206,7 @@ fn account_home() -> Option<String> {
 }
 
 /// 正式那份的位置，不看環境變數：測試把 `HOME`、`XDG_DATA_HOME` 換成暫存資料夾，看了會擋到它們自己的檔。
+/// 帳號資料讀不到（`/etc/passwd` 沒有這個使用者）時是空的、不擋，是刻意的：開發版的測試在那種機器上也要跑得動。
 #[cfg(debug_assertions)]
 pub fn real_dbs() -> Vec<PathBuf> {
     let account = cmd_job::db_path(None, None, account_home().map(OsString::from));
