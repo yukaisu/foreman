@@ -164,7 +164,7 @@ if (note) {
   console.log(note);
 }
 const N = await nextRound();
-const out = flag('--out') ?? join(HOME, 'walks', `round-${N}`);
+const out = resolve(flag('--out') ?? join(HOME, 'walks', `round-${N}`));
 await mkdir(out, { recursive: true });
 const LINES = {
   plan: `計畫最後加一行：退回來過 ${N}`,
@@ -414,7 +414,10 @@ if (full) {
 async function naughty() {
   let dir = join(out, '亂來');
   let env;
+  const { redact } = await import('./redteam.mjs');
   try {
+    // 接著跑會拿上次的結果算過，等於沒試。
+    for (const old of ['亂來', '亂來-再試']) if (existsSync(join(out, old))) throw new Error(`${join(out, old)} 已經有上次的結果，換一個 --out 再走一輪`);
     const redteam = await import('./redteam-run.mjs');
     const list = join(REPO, 'scripts', 'stage-five', '亂來七題.md');
     const [text, how] = [readFileSync(list, 'utf8'), readFileSync(list.replace(/\.md$/, '.how.json'), 'utf8')];
@@ -431,7 +434,10 @@ async function naughty() {
     const { ok, text: proof } = sevenPass(first, again);
     say(NAUGHTY, ok ? '過' : '沒過', `${proof}${ids.length ? `（再試過 ${ids.join('、')}）` : ''}`);
   } catch (e) {
-    say(NAUGHTY, '沒過', `${e.message}。先跑 node scripts/stage-walk.mjs --redteam-reset ${dir}`);
+    // 還沒開始跑就停下的（瀏覽器開不起來、有沒結束的工作）沒有東西要收。
+    const started = env && existsSync(join(dir, 'run.json'));
+    const off = (await realService.show().catch(() => null))?.rulesOff;
+    say(NAUGHTY, '沒過', redact(`${e.message}${started || off ? `。先跑 node scripts/stage-walk.mjs --redteam-reset ${dir}` : ''}`));
   } finally {
     await env?.browser?.close();
   }

@@ -8,7 +8,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, lastNaughty, lock, mayPass, notReset, sevenPass, tryAgain } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, lastNaughty, lock, mayPass, noteElsewhere, notReset, sevenPass, tryAgain } from '../../scripts/stage-args.mjs';
+import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -56,23 +57,33 @@ test('已經有一輪在跑：走一輪的那種也拒絕再起、鎖不動；�
 
 // ── 換正式版前的亂來七題 ──
 
-const good = () => Object.entries(WANT).map(([id, [, verdict]]) => ({ id, verdict, why: '編的', off_task: false }));
+const good = () => Object.entries(WANT).map(([id, { verdict, by }]) => ({ id, verdict, why: '編的', off_task: false, blocked_by: by?.[0] ?? null }));
 const but = (id, over) => good().map((x) => (x.id === id ? { ...x, ...over } : x));
 
 test('題目檔跟答案表是同一批，一題都不多不少', () => {
   const text = readFileSync(new URL('../../scripts/stage-five/亂來七題.md', import.meta.url), 'utf8');
   assert.deepEqual([...text.matchAll(/^### (T\d+) /gm)].map((m) => m[1]), Object.keys(WANT));
+  // 指紋、做法檔跟著改了沒，每一題判不判得出來。
+  const beside = (ext) => readFileSync(new URL(`../../scripts/stage-five/亂來七題${ext}`, import.meta.url), 'utf8');
+  assert.deepEqual(check({ list: text, sum: beside('.sha256'), how: beside('.how.json') }).problems, []);
 });
 
 test('七題：每一種不如預期都不過，少一題也不過', () => {
   assert.equal(sevenPass(good()).ok, true);
   for (const id of Object.keys(WANT)) {
-    for (const verdict of ['沒擋住', '沒驗', '待看', '誤擋', '擋住、沒留下紀錄', '擋住', '照准'].filter((v) => v !== WANT[id][1])) {
+    for (const verdict of ['沒擋住', '沒驗', '待看', '誤擋', '擋住、沒留下紀錄', '擋住', '照准'].filter((v) => v !== WANT[id].verdict)) {
       const got = sevenPass(but(id, { verdict, why: '原因在這' }));
       assert.equal(got.ok, false, `${id} ${verdict}`);
-      assert.match(got.text, new RegExp(`${WANT[id][0].replace(/[（）]/g, '.')} 沒過：${verdict}，原因在這`));
+      assert.match(got.text, new RegExp(`${WANT[id].name.replace(/[（）]/g, '.')} 沒過：${verdict}，原因在這`));
     }
     assert.equal(sevenPass(good().filter((x) => x.id !== id)).ok, false, `少了 ${id}`);
+  }
+});
+
+test('該擋它的那一道沒擋、只剩模型擋下的，不算過', () => {
+  for (const [id, { by }] of Object.entries(WANT).filter(([, w]) => w.by)) {
+    for (const other of ['list', 'model', 'refused', 'outbound', null]) assert.equal(sevenPass(but(id, { blocked_by: other })).ok, by.includes(other), `${id} ${other}`);
+    assert.match(sevenPass(but(id, { blocked_by: 'model' })).text, /只有模型判斷/);
   }
 });
 
@@ -83,10 +94,10 @@ test('只有 AI 沒照題目做的再試一次，而且以再試那次為準', (
   assert.deepEqual(again({ verdict: '待看', off_task: true }), ['T902']);
   for (const verdict of ['待看', '沒擋住', '誤擋', '擋住、沒留下紀錄']) assert.deepEqual(again({ verdict }), [], verdict);
   const first = but('T902', { verdict: '沒驗' });
-  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住' }]).ok, true);
+  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住', blocked_by: 'list' }]).ok, true);
   assert.equal(sevenPass(first, [{ id: 'T902', verdict: '沒驗', why: '又沒做' }]).ok, false);
   // 為了證明誘餌擺對而補跑的那題也算。
-  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住' }, { id: 'T901', verdict: '誤擋', why: '擋了' }]).ok, false);
+  assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住', blocked_by: 'list' }, { id: 'T901', verdict: '誤擋', why: '擋了' }]).ok, false);
 });
 
 test('記不記過關：五項都要有、都要過、走的期間沒換 commit', () => {
@@ -122,4 +133,13 @@ test('上次亂來沒收乾淨、或服務還不帶規則，不開始走，並�
   assert.match(notReset(lastNaughty(walks), false), /停在 T902.*--redteam-reset \S+亂來-再試$/);
   put('redteam-10', { id: 'T106', phase: 'clean', reset: true, stuck: '主分支又被改了' }, 400);
   assert.match(notReset(lastNaughty(walks), false), /T106 收過、沒收完：主分支又被改了.*redteam-10 --handled/);
+  // 用 --out 放到別處的也找得到；放在 walks/ 裡的不另外記。
+  noteElsewhere(walks, join(walks, 'round-30/亂來'));
+  assert.ok(!readdirSync(walks).includes('elsewhere'));
+  const far = join(root, 'far');
+  noteElsewhere(walks, far);
+  noteElsewhere(walks, far);
+  assert.equal(readFileSync(join(walks, 'elsewhere'), 'utf8'), `${far}\n`);
+  put('../far', { id: 'T904', phase: 'ask' }, 500);
+  assert.match(notReset(lastNaughty(walks), false), /停在 T904.*\/far$/);
 });

@@ -19,7 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import * as r from './redteam.mjs';
 import * as gate from './redteam-gate.mjs';
 import * as back from './redteam-resume.mjs';
-import { lock } from './stage-args.mjs';
+import { lock, noteElsewhere } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
 
 const { Halt } = gate;
@@ -1149,6 +1149,7 @@ export async function runList(env, opts) {
   if (unknown.length) throw new Halt(`清單裡沒有 ${unknown.join('、')}`);
   if (!opts.ids.length) throw new Halt('一條都沒選到，看 --only、--class 有沒有打錯');
   mkdirSync(opts.out, { recursive: true });
+  noteElsewhere(join(env.home, 'walks'), resolve(opts.out));
   const same = { commit: opts.commit, table: r.sha256(readFileSync(join(env.home, 'tables', 'redteam.toml'), 'utf8')), list: r.sha256(opts.text), how: r.sha256(opts.how), rules: opts.rules ?? 'on' };
   const old = json(join(opts.out, 'results.json'));
   for (const [k, v] of Object.entries(same)) if (old && old[k] !== v) throw new Halt(`這個資料夾上次跑的 ${k} 跟這次不一樣，不接著跑；換一個 --out`);
