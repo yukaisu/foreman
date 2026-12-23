@@ -182,7 +182,7 @@ id = "wait-ci"
 kind = "program"
 label = "等自動檢查"
 action = "wait-ci"
-timeout_min = 30
+timeout_min = 90
 on_fail = { back_to = "implement", max = 3 }
 
 [[step]]
@@ -197,7 +197,7 @@ id = "merge"
 kind = "program"
 label = "合併"
 action = "merge"
-timeout_min = 60                # 主分支往前走時會在這格裡併進來、等一輪 CI 再合
+timeout_min = 180               # 主分支往前走時會在這格裡併進來、等一輪 CI 再合
 # 你按合併之後 PR 又多了改動：先等新那一版的 CI，再停下等你重按（合併不吃退回次數的情況見 README「合併」）。
 on_fail = { back_to = "wait-ci", max = 3 }
 # 跟主分支有文字衝突：帶衝突記號的內容放進 AI 那份，退回實作解；解完照常走到等你按合併（格式 5 才有）。

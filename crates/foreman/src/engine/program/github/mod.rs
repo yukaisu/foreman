@@ -5,9 +5,10 @@
 //! 所以做到一半被砍、換執行編號重來，PR 還是一張、合併還是一次（`tests/github_crash.rs`）。每個小步驟之間叫 `mark`。
 //!
 //! 回錯怎麼辦（`retrying`）：`gh` 回「沒登入」（結束碼 4）→ 馬上停下叫你登入，不重試。其他 `gh` 失敗、`git push` 失敗 →
-//! 整個動作從第一步重查再做，隔 15、30、60 秒（之後每 60 秒），到派工單時限前 1 分鐘還不行 → 停下附最後一次的錯。
+//! 整個動作從第一步重查再做，隔 15、30、60 秒（之後每 60 秒），連續回錯滿 28 分鐘（`ERRORS`，GitHub 正常回一次就重算）
+//! 或到派工單時限前 1 分鐘，先到的那個還不行 → 停下附最後一次的錯。
 //! 重查會把「其實是被拒」的情況改判成停下或退回（例如合併時 PR 多了一版）。分不出斷線與沒權限，寧可晚停。
-//! `Git::remote` 自己還會試三次（隔 5、20 秒），疊在裡面，刻意不拆：外面看的是整格的時限。
+//! `Git::remote` 自己還會試三次（隔 5、20 秒），疊在裡面，刻意不拆：外面看的是時間，不看次數。
 //!
 //! 重試期間看得到卡在哪：連續回錯第 2 次起，每次等下一輪之前把「哪個動作、第幾次、從幾點起、下次幾點、最晚幾點停、
 //! 最後的錯」寫進執行資料夾的 `retry.json`（`RetryNote`），GitHub 回「還在跑」或離開這一格就刪；巡查讀進資料檔，
@@ -79,6 +80,10 @@ const NO_CHECKS: Duration = Duration::from_secs(10 * 60);
 /// 派工單沒寫時限時用的（巡查判逾時的預設是同一個數，`engine::DEFAULT_PROGRAM_MIN`）。兩邊要一樣：
 /// 這裡比巡查長，巡查會先判逾時、這一格拿不到自己停下的原因。要放寬就在步驟表那格寫 `timeout_min`，兩邊一起變。
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(30 * 60);
+/// GitHub 連續回錯多久就停下（從這一串第一次失敗算，GitHub 正常回一次就重算）。28 分鐘：比沒寫時限的格子（30 分鐘）
+/// 短一點，跟那一格的時限分開：等檢查、合併的時限放寬到幾小時是給檢查跑的，GitHub 壞掉或沒權限時不該跟著白試幾小時。
+/// GitHub 常常壞超過半小時又自己好、你得一直按重試時再放寬。
+const ERRORS: Duration = Duration::from_secs(28 * 60);
 /// 時限前留這麼久給停下回報：巡查判逾時從交出去那刻算，跟派工單的開始時間差不到一秒。
 const MARGIN: Duration = Duration::from_secs(60);
 
@@ -115,6 +120,7 @@ pub(crate) struct Ctx<'a> {
     pub gh: Gh,
     pub poll: Duration,
     pub no_checks: Duration,
+    pub errors: Duration,
     /// 派工單的時限（毫秒）。
     pub deadline: i64,
     /// 動作名（`retry.json` 寫哪個動作）。
@@ -169,6 +175,7 @@ pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
         gh: Gh::new(mode, &g.repo),
         poll: ms(g.poll_ms, POLL),
         no_checks: ms(g.no_checks_ms, NO_CHECKS),
+        errors: ms(g.errors_ms, ERRORS),
         deadline,
         action: &order.action,
         dir: order.dir.as_deref(),
@@ -234,7 +241,7 @@ pub(crate) fn gh_json(out: Result<GhOut, String>) -> Result<Value, Step> {
 }
 
 /// 一輪一輪做 `once`，回錯照檔頭重試、還要等就隔 `poll` 再查。`what` 寫進停下的原因（「推分支」）。
-/// 下一次查會落在時限前 1 分鐘以內就先停下：回錯的附最後一次的錯，還在等的說還沒有結果。
+/// 下一次查會落在時限前 1 分鐘以內、或這一串回錯會超過 `ctx.errors`，就先停下：回錯的附最後一次的錯，還在等的說還沒有結果。
 pub(crate) fn retrying(
     ctx: &Ctx,
     what: &str,
@@ -270,12 +277,15 @@ pub(crate) fn retrying(
                 failures += 1;
                 first_fail.get_or_insert_with(now_ms);
                 // 回錯後隔 1、2、4 倍查詢間隔再試（正式是 15、30、60 秒），之後都 4 倍：短暫斷線一兩分鐘內接回，
-                // 一直壞（權限、GitHub 掛了）時一分鐘一次也不會把錯誤訊息洗滿；真的停是看時限，不看次數。
+                // 一直壞（權限、GitHub 掛了）時一分鐘一次也不會把錯誤訊息洗滿；真的停是看時間（下面的 `last`），不看次數。
                 (ctx.poll * 2u32.pow(failures.min(3) - 1), Some(why))
             }
         };
-        if ctx.deadline - now_ms() - ms(wait) < ms(MARGIN) {
-            let minutes = (now_ms() - began).max(0) / 60_000;
+        // 最晚幾點停：這一格的時限前 1 分鐘；正在回錯的，跟「連續回錯多久」取先到的。停不停與寫給網頁看的是同一個數。
+        let last = ctx.deadline - ms(MARGIN);
+        let last = first_fail.map_or(last, |t| last.min(t + ms(ctx.errors)));
+        if now_ms() + ms(wait) > last {
+            let minutes = (now_ms() - first_fail.unwrap_or(began)).max(0) / 60_000;
             return Ok(broken(match why {
                 Some(why) => format!(
                     "{what}時 GitHub 一直回錯（{minutes} 分鐘、{failures} 次）：{why}；確定網路與權限沒問題再按重試"
@@ -295,7 +305,7 @@ pub(crate) fn retrying(
                 failures,
                 since,
                 now_ms() + ms(wait),
-                ctx.deadline - ms(MARGIN),
+                last,
                 why,
             ));
         }

@@ -157,7 +157,7 @@ id = "wait-ci"
 kind = "program"
 label = "等自動檢查"
 action = "wait-ci"
-timeout_min = 30
+timeout_min = 90
 on_fail = { back_to = "implement", max = 3 }
 progress = "review"
 
@@ -175,7 +175,7 @@ id = "merge"
 kind = "program"
 label = "合併"
 action = "merge"
-timeout_min = 60
+timeout_min = 180
 on_fail = { back_to = "wait-ci", max = 3 }
 on_conflict = { back_to = "implement", max = 2 }
 progress = "merge"

@@ -147,6 +147,9 @@ pub struct OrderGithub {
     /// PR 上一個檢查都沒出現多久算「沒有檢查」（毫秒，從 `pr.updated_at` 算）；空的是 10 分鐘。只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_checks_ms: Option<u64>,
+    /// GitHub 連續回錯多久就停下（毫秒）；空的是 28 分鐘。只有測試給。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors_ms: Option<u64>,
 }
 
 /// 派工單帶的 PR：狀態（`prs.state`）與那時的那一版（`prs.head`）。
@@ -270,7 +273,7 @@ pub struct RetryNote {
     pub since: Millis,
     /// 下一次重試的時間。
     pub next_at: Millis,
-    /// 再不行就停下的時間（派工單時限前 1 分鐘）。
+    /// 再不行就停下的時間（派工單時限前 1 分鐘，或連續回錯滿 28 分鐘，先到的那個）。
     pub give_up_at: Millis,
     /// 最後一次的錯，原文（跟停下原因引的是同一句）。
     pub raw: String,

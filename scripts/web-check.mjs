@@ -4256,8 +4256,8 @@ async function stageFourTables(dir, implementMs) {
   }
   await writeFile(join(dir, 'plan.turns'), fill(await readFile(join(STAGE4, 'plan.turns'), 'utf8')));
   for (const png of ['phone.png', 'desktop.png']) await cp(join(STAGE4, png), join(dir, png));
-  if (toml.split('timeout_min = 60\n').length !== 2) throw new Error('合併那格的時限不是剛好一處 60');
-  await writeFile(join(tables, 'code-change.toml'), toml.replace('timeout_min = 60\n', 'timeout_min = 2\n'));
+  if (toml.split('timeout_min = 180\n').length !== 2) throw new Error('合併那格的時限不是剛好一處 180');
+  await writeFile(join(tables, 'code-change.toml'), toml.replace('timeout_min = 180\n', 'timeout_min = 2\n'));
   return join(tables, 'code-change.toml');
 }
 

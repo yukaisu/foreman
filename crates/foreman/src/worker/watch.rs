@@ -1733,6 +1733,7 @@ impl<V: Services> Watcher<V> {
             carried_allowed,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
+            errors_ms: None,
         })
     }
 
@@ -2289,6 +2290,7 @@ impl<V: Services> Watcher<V> {
                 carried_allowed: false,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
+                errors_ms: None,
             });
         }
         Ok(ProgramOrder {

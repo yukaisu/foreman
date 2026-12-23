@@ -203,3 +203,88 @@ fn logged_out_never_writes_and_being_stopped_clears_it() {
     assert!(had, "叫停前看得到檔");
     assert!(!dir.join(RETRY_FILE).exists(), "叫停後檔不在");
 }
+
+/// 時限還有三小時，GitHub 一直回錯：照「連續回錯多久」停，寫給網頁的「最晚幾點停」就是那一刻；
+/// 中間正常回過一次就重算。
+#[test]
+fn errors_stop_on_their_own_clock_long_before_the_deadline() {
+    let s = site("gh-note-errors");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    s.hub_set(|st| {
+        st.faults.ci_default = FakeCi::Running;
+        st.faults.fail_with = vec!["錯一".into(), "錯二".into()];
+    });
+    let (mut order, dir) = with_dir(&s, s.gh_order(1, 6, "wait-ci", Some(pr), &[]));
+    order.deadline = Some(now_ms() + 60_000 + 20_000);
+    let limit = 3_000;
+    order
+        .workspace
+        .as_mut()
+        .unwrap()
+        .github
+        .as_mut()
+        .unwrap()
+        .errors_ms = Some(limit);
+    let mut notes: Vec<RetryNote> = Vec::new();
+    let mut calm = 0;
+    let why = broken(
+        act_with(&order, &mut |m| {
+            if m == "github:again" {
+                match note_in(&dir) {
+                    Some(n) => notes.push(n),
+                    None => calm += 1,
+                }
+                if calm == 4 {
+                    s.hub_set(|st| st.faults.fail_next = 10_000);
+                }
+            }
+            Ok(())
+        })
+        .unwrap(),
+    );
+    let end = now_ms();
+    assert!(why.contains("一直回錯"), "{why}");
+    let last = notes.last().unwrap();
+    assert!(last.since > notes[0].since, "正常回過一次要重算：{notes:?}");
+    for n in &notes {
+        assert_eq!(
+            n.give_up_at,
+            n.since + i64::try_from(limit).unwrap(),
+            "{n:?}"
+        );
+    }
+    // 停的那一刻不晚於寫給網頁的時間（最後一次等待最長 40 毫秒，機器忙時那一次查可能拖久，留 5 秒）。
+    assert!(end <= last.give_up_at + 5_000, "{end} {last:?}");
+}
+
+/// 正式的數字：沒寫 `errors_ms` 時，時限還有三小時也只寫 28 分鐘後停；時限比較近就照時限。
+#[test]
+fn the_real_error_limit_is_28_minutes_or_the_deadline_whichever_is_first() {
+    for (left, want_errors) in [(3 * 3_600_000, true), (20 * 60_000, false)] {
+        let s = site(&format!("gh-note-real-{want_errors}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        s.hub_set(|st| st.faults.fail_next = 10_000);
+        let (mut order, dir) = with_dir(&s, s.gh_order(1, 6, "merge", Some(pr), &["x"]));
+        let deadline = now_ms() + left;
+        order.deadline = Some(deadline);
+        let mut got = None;
+        let _ = act_with(&order, &mut |m| {
+            if m == "github:again"
+                && let Some(n) = note_in(&dir)
+            {
+                got = Some(n);
+                return Err("看到了".to_string());
+            }
+            Ok(())
+        });
+        let n = got.unwrap();
+        let want = if want_errors {
+            n.since + 28 * 60_000
+        } else {
+            deadline - 60_000
+        };
+        assert_eq!(n.give_up_at, want, "{n:?}");
+    }
+}
