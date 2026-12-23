@@ -1987,7 +1987,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-program.toml --
 cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tables --db "$DB"
 ```
 
-應該看到開場五行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）` 與 `網頁：http://127.0.0.1:7341/`（見〈新首頁〉），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
+應該看到開場七行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`、`少了推上 GitHub 前查金鑰，…`（沒給 `--gitleaks` 才有）、`網頁：http://127.0.0.1:7341/`（見〈新首頁〉）與 `沒設定備份放哪，…`（沒給 `--backups` 才有；這裡只是示範，兩行都不用管），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
 
 - `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。選填：只有步驟表用到 `fake-external` 才要給；沒給時走到那一格停下，原因寫 `沒給 --ledger：…用 --ledger <檔> 重開控制程式再按重試`，其他格照走。檔第一次記才建，放它的資料夾要先在。最後一行寫到一半（被砍、斷電）算那次沒寫，下次寫之前切掉；指到的檔最後一行看不出是流水帳寫的（例如打錯指到別的檔），每輪報錯、不動那個檔。
 - `--tables`：開子工作時去哪個資料夾找表。
@@ -2107,7 +2107,7 @@ TABLES="$PWD/examples/tables"
 cargo test --locked -p foreman --test service_install -- --nocapture
 ```
 
-應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 7 passed; 0 failed; 1 ignored`。其中劇本六裝的是叫真的 Claude Code 的服務（用假扮的 `claude`），重起、強制砍、換一支新程式重裝之後，同一把配對鑰匙讀新首頁都還是「已配對、按鈕開著」。
+應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 9 passed; 0 failed; 1 ignored`。其中劇本六裝的是叫真的 Claude Code 的服務（用假扮的 `claude`），重起、強制砍、換一支新程式重裝之後，同一把配對鑰匙讀新首頁都還是「已配對、按鈕開著」。
 
 ### 換新版之前先試跑
 
