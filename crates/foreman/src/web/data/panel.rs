@@ -3,13 +3,14 @@
 use super::Miss;
 use super::extra::Extra;
 use crate::cmd_job::text::plain;
+use crate::engine::program::workspace::collect::SCOPE_NOTE;
 use crate::store::risk;
 use crate::store::snap::{Side, Snap};
 use crate::store::{By, JobId, Read, Readable, StoreError};
 use crate::web::files::encode;
-use foreman_core::decide::{Note, Why};
+use foreman_core::decide::{Note, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
-use foreman_core::table::Value as Fact;
+use foreman_core::table::{Body, Value as Fact};
 use serde_json::{Value, json};
 
 /// 一件工作的面板（`outputs` 先空著），與它的產出資料夾。
@@ -40,7 +41,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         json!({"n": n, "images": images})
     });
     let panel = json!({
-        "summary": summary(&side, &extra),
+        "summary": summary(&r, &side, &extra),
         "plan": text("plan"),
         "review": text("review"),
         "mockup": mockup,
@@ -92,7 +93,39 @@ fn denied(s: &Snap, id: JobId) -> Result<Value, StoreError> {
     Ok(json!({"total": total, "recent": recent}))
 }
 
-fn summary(side: &Side, extra: &Extra) -> Value {
+/// 停在超出小修範圍那兩關時：`{gate, why, at, fetch}`（關卡標題、為什麼停、程式在哪、抓回你的 repo 的指令）。
+/// 不看去處：移到「暫停」之後還要看得到分支在哪。
+fn scope(r: &Readable) -> Value {
+    let Status::WaitingYou {
+        step,
+        why: Why::Gate,
+        ..
+    } = r.row.job.status
+    else {
+        return Value::Null;
+    };
+    let Some(table) = &r.table else {
+        return Value::Null;
+    };
+    if !matches!(
+        gate_ask(ask_at(table, step)),
+        GateAsk::Kind(GateKind::OverSize | GateKind::Outside)
+    ) {
+        return Value::Null;
+    }
+    let gate = match table.steps.get(step).map(|s| &s.body) {
+        Some(Body::Gate { title, .. }) => title.as_str(),
+        _ => "",
+    };
+    let note = match r.row.job.facts.get(SCOPE_NOTE) {
+        Some(Fact::Str(n)) => n.as_str(),
+        _ => "",
+    };
+    let mut lines = note.splitn(3, '\n').filter(|l| !l.is_empty());
+    json!({"gate": gate, "why": lines.next(), "at": lines.next(), "fetch": lines.next()})
+}
+
+fn summary(r: &Readable, side: &Side, extra: &Extra) -> Value {
     let cancelled: Vec<Value> = side
         .children
         .iter()
@@ -124,6 +157,7 @@ fn summary(side: &Side, extra: &Extra) -> Value {
         "cancelled": (!cancelled.is_empty()).then_some(cancelled),
         "others": (!side.children.is_empty()).then(|| json!({"done": done, "total": total})),
         "did": extra.said("did"),
+        "scope": scope(r),
     })
 }
 

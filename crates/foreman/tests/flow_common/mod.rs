@@ -13,12 +13,13 @@ use foreman::store::said::Image;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, Brief, JobId, JobRow, NewJob, ProcId, Words};
 use foreman::worker::message::{
-    FORMAT, FilesSaid, Finish, FormSaid, HeardFile, Order, Outcome, read_order, write_finish,
-    write_heard,
+    FORMAT, FilesSaid, Finish, FormSaid, HeardFile, Order, Outcome, SaidCheck, read_order,
+    write_finish, write_heard,
 };
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, Watcher};
+use foreman_core::criteria::Verdict;
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::freeze;
 use foreman_core::table::{FileError, Value};
@@ -36,6 +37,10 @@ pub struct Answer {
     pub form: serde_json::Value,
     pub did: &'static str,
     pub mockups: Vec<Image>,
+    /// 交的完成條件（派工單要它交時）。
+    pub criteria: Option<Vec<String>>,
+    /// 逐條判時每條都填這個（派工單要它判時）；沒給就不交逐條判。
+    pub verdict: Option<Verdict>,
 }
 
 impl Answer {
@@ -46,6 +51,8 @@ impl Answer {
             form,
             did: "照題目做完了",
             mockups: Vec::new(),
+            criteria: None,
+            verdict: None,
         }
     }
 
@@ -68,11 +75,11 @@ impl Answer {
     }
 }
 
-/// 派工單要什麼就交什麼，內容是「<格子名>第 <幾> 次寫的<種類>」，都查得過。
+/// 派工單要什麼就交什麼，內容是「<格子名>第 <幾> 次寫的<種類>」，都查得過；剩下的事交空的。
 pub fn full(order: &Order) -> serde_json::Value {
     let body = |what: &str| format!("{}第 {} 次寫的{what}", order.step_name, order.entry);
     let texts: Vec<_> = (order.gives.iter())
-        .filter(|g| *g != "mockup")
+        .filter(|g| !matches!(g.as_str(), "mockup" | "leftovers"))
         .map(|g| serde_json::json!({"kind": g, "body": body(g)}))
         .collect();
     let summary: BTreeMap<&str, serde_json::Value> = (order.lines.iter())
@@ -81,10 +88,29 @@ pub fn full(order: &Order) -> serde_json::Value {
             l => (l, body(l).into()),
         })
         .collect();
-    serde_json::json!({"texts": texts, "summary": summary})
+    let mut form = serde_json::json!({"texts": texts, "summary": summary});
+    if order.gives.iter().any(|g| g == "leftovers") {
+        form["leftovers"] = serde_json::json!([]);
+    }
+    form
 }
 
 type Ai = Rc<RefCell<dyn FnMut(&Order) -> Answer>>;
+
+/// 逐條判：派工單帶的每一條都抄原文、填同一個判定。
+fn judged(order: &Order, verdict: Option<Verdict>) -> Option<Vec<SaidCheck>> {
+    let locked = order.criteria.as_ref().filter(|_| order.checks_criteria)?;
+    let verdict = verdict?;
+    Some(
+        (locked.items.iter())
+            .map(|quote| SaidCheck {
+                quote: quote.clone(),
+                verdict,
+                evidence: "看過了".to_string(),
+            })
+            .collect(),
+    )
+}
 
 #[derive(Clone)]
 pub struct FakeSystem {
@@ -94,6 +120,16 @@ pub struct FakeSystem {
     /// AI 讀到的你說的話（`chat` 編號），一次讀到記一筆：派工單帶的跟題目一起讀到（扮演工人寫 `heard.json`，
     /// 跟結果檔同一刻寫好，巡查收結果那輪要先讀它）。
     pub heard: Rc<RefCell<Vec<i64>>>,
+}
+
+impl FakeSystem {
+    pub fn new(ai: impl FnMut(&Order) -> Answer + 'static) -> FakeSystem {
+        FakeSystem {
+            ai: Rc::new(RefCell::new(ai)),
+            asked: Rc::default(),
+            heard: Rc::default(),
+        }
+    }
 }
 
 impl Services for FakeSystem {
@@ -143,9 +179,11 @@ impl Services for FakeSystem {
                 bulk_dirs: Vec::new(),
             }),
             files_check: None,
-            criteria_said: None,
-            criteria_check: None,
-            criteria_version: None,
+            criteria_said: answer.criteria,
+            criteria_check: judged(&order, answer.verdict),
+            criteria_version: (order.criteria.as_ref())
+                .filter(|_| answer.verdict.is_some())
+                .map(|c| c.version),
             quote_first_gaps: Vec::new(),
             account: None,
             form: Some(form),
@@ -198,11 +236,7 @@ pub fn flow_with(
     std::fs::create_dir_all(root.join("runs")).unwrap();
     let writer = Writer::open(&db, clock()).unwrap();
     let h = writer.handle();
-    let sys = FakeSystem {
-        ai: Rc::new(RefCell::new(ai)),
-        asked: Rc::default(),
-        heard: Rc::default(),
-    };
+    let sys = FakeSystem::new(ai);
     let config = Config::new(
         root.join("runs"),
         root.join("work"),

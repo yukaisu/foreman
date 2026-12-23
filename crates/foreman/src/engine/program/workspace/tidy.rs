@@ -15,6 +15,7 @@
 //!    b. PR 已合併、存之前的 HEAD 在合併的那一版的歷史裡、2a 沒存出新提交 → 不用推（GitHub 合併後自動刪掉的分支不推回去）。
 //!    分支名不是 `foreman/` 開頭 → 卡住。HEAD 不是 `base`：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
 //!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。
+//!    要推的改到 `.github/`、GitHub 上還沒有 → 不推、卡住、資料夾留著（`ci_not_yet_pushed`；所有步驟表都這樣）。
 //!    推之前交給送出前的關口（`outbound::push`）：查到金鑰、家目錄路徑、email → 不推、卡住、資料夾留著；
 //!    gitleaks 逾時 → 再試；其他沒查完（沒給 gitleaks、被換過、讀不懂）→ 卡住。`mark("tidy:pushed")`。
 //!    c. 專案沒有遠端（只登記本機 repo）：不推。控制程式那份的 origin 就是你的 repo，只讀地抓同名分支來比：
@@ -33,14 +34,14 @@ use super::super::github::{
 };
 use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::branch::PREFIX;
-use super::{MERGED, merged_with, need};
+use super::{CI_DIR, MERGED, merged_with, need};
 use crate::github::gh::{Gh, Mode};
 use crate::outbound::{self, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, git_dir, head, read_ref, set_ref,
-    snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, changed_paths, git_dir, head,
+    read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -295,6 +296,19 @@ fn keep_branch(
     if local {
         return Ok(Kept::Stuck(outside_your_repo(ws, &b, n)));
     }
+    // 推上去 GitHub 就可能照新的設定跑：沒推過的 `.github/` 改動不推。拿掉 tests/drop_tidy.rs 會紅。
+    // 遠端分支已經刪掉（合併後 GitHub 自動刪）時，拿 PR 記得推過的那一版比。
+    let pushed = match (&there, pr) {
+        (Some(t), _) => Some(t.as_str()),
+        (None, Some(p)) if have(control, &p.head)? => Some(p.head.as_str()),
+        (None, _) => None,
+    };
+    if ci_not_yet_pushed(control, &ws.project.branch, pushed)? {
+        return Ok(Kept::Stuck(format!(
+            "還沒推的 {n} 個提交改到 {CI_DIR}（決定 GitHub 自動跑什麼的設定），推上去就可能照新的跑，所以不推，資料夾先不刪。\n{}",
+            fetch_hint(ws, &b)
+        )));
+    }
     // 推之前交給送出前的關口查（`outbound`）。放棄的工作不壓成一顆（2a 接舊份那顆會被當成主分支的提交），
     // 所以 AI 後來刪掉、較早那顆還帶著的也會查到。查到一律不推、資料夾留著；只有 gitleaks 逾時再試，
     // 其他出錯再試也一樣，卡住等你（不讓它每 5 分鐘重派）。
@@ -330,10 +344,45 @@ fn keep_branch(
     Ok(Kept::Fine(said))
 }
 
+/// 這條分支改到 `.github/`，而且推過的那一版（`pushed`，沒推過是 `None`）還沒有這些改動。
+/// 只看分支最前面那顆的內容：接上舊份那顆只跟著歷史推上去，最前面沒有它的內容，GitHub 不會照它跑，刻意不擋。
+/// 主分支併進來的別人的 `.github/` 不算（`changed_paths` 從分岔那點比）。
+fn ci_not_yet_pushed(control: &Path, main: &str, pushed: Option<&str>) -> Result<bool, String> {
+    let mut mine: Vec<String> = changed_paths(control, main)?
+        .into_iter()
+        .filter(|p| p.starts_with(CI_DIR))
+        .collect();
+    if let Some(at) = pushed
+        && !mine.is_empty()
+    {
+        let out = Git::local(control)
+            .args(["diff", "--name-only", "-z", "--no-renames", at, "HEAD"])
+            .run()?;
+        let differs: Vec<String> = (out.nul_split().iter())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect();
+        mine.retain(|p| differs.contains(p));
+    }
+    Ok(!mine.is_empty())
+}
+
 /// 沒有遠端的專案還有提交不在你的 repo 裡（見檔頭 2c）。
 fn outside_your_repo(ws: &OrderWorkspace, b: &str, n: u64) -> String {
     format!(
-        "分支 {b} 還有 {n} 個提交不在你的 repo 裡，資料夾先不刪。\n要留：git -C {} fetch {} {b}:{b}",
+        "分支 {b} 還有 {n} 個提交不在你的 repo 裡，資料夾先不刪。\n{}",
+        fetch_hint(ws, b)
+    )
+}
+
+/// 把分支抓進你的 repo 的整行指令。
+fn fetch_hint(ws: &OrderWorkspace, b: &str) -> String {
+    format!("要留：{}", fetch_cmd(ws, b))
+}
+
+/// 你自己把這件工作的分支抓進你的 repo（控制程式不寫你的 repo）。
+pub(super) fn fetch_cmd(ws: &OrderWorkspace, b: &str) -> String {
+    format!(
+        "git -C {} fetch {} {b}:{b}",
         quote(std::ffi::OsStr::new(&ws.project.path)),
         quote(ws.control.as_os_str())
     )

@@ -216,6 +216,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::ReportRefused { .. }
         | StoreError::NoRiskWhy { .. }
         | StoreError::MergeOnWeb { .. }
+        | StoreError::StartOnWeb { .. }
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::LeftoverSettled(_)

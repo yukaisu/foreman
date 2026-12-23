@@ -452,6 +452,11 @@ fn kind_is(s: &Seen, k: YouKind) -> bool {
     s.kind() == Some(k)
 }
 
+/// 給你看「要做什麼」的兩種卡：完整流程的方向確認、小修的〔開始〕。
+fn confirms_direction(s: &Seen) -> bool {
+    kind_is(s, YouKind::ConfirmDirection) || kind_is(s, YouKind::ConfirmStart)
+}
+
 fn missing_fact(s: &Seen) -> Option<(String, FactType)> {
     match &s.you?.need.waiting {
         Waiting::MissingFact { fact, ty: Some(ty) } => Some((fact.clone(), *ty)),
@@ -743,7 +748,8 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: true,
         only_if_can: false,
-        shows: |s| kind_is(s, YouKind::Failed),
+        // 超出小修範圍那種卡也有，字是〔交回 wf〕：程式與分支留著，移到「暫停」。
+        shows: |s| kind_is(s, YouKind::Failed) || kind_is(s, YouKind::Scope),
         judge: |s| match s.place() {
             Some(Place::ThisWeek) => Ok(Go::To(Shelf::Paused)),
             _ => Err(Why::NotNow),
@@ -760,7 +766,7 @@ pub static ROWS: &[Row] = &[
         shows: |s| {
             matches!(
                 s.kind(),
-                Some(YouKind::Failed | YouKind::ChildCancelled | YouKind::Other)
+                Some(YouKind::Failed | YouKind::ChildCancelled | YouKind::Other | YouKind::Scope)
             ) || matches!(s.read, Read::Unreadable(_))
         },
         judge: drop_any,
@@ -898,7 +904,7 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: true,
         only_if_can: false,
-        shows: |s| kind_is(s, YouKind::ConfirmDirection),
+        shows: confirms_direction,
         judge: approve,
     },
     Row {
@@ -909,7 +915,7 @@ pub static ROWS: &[Row] = &[
         input: &["text"],
         bumps: true,
         only_if_can: false,
-        shows: |s| kind_is(s, YouKind::ConfirmDirection),
+        shows: confirms_direction,
         judge: |s| reject(s, "text"),
     },
     Row {
@@ -998,7 +1004,10 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: true,
         only_if_can: false,
-        shows: |s| s.other() == Some("gate_unknown"),
+        // 超出小修範圍、照樣做得完的（改太多行）也用這顆，字是〔這次照樣審完合併〕；改到不能改的地方不收核准，不畫。
+        shows: |s| {
+            s.other() == Some("gate_unknown") || (kind_is(s, YouKind::Scope) && s.can(Can::Approve))
+        },
         judge: approve,
     },
     Row {

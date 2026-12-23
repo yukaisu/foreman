@@ -68,8 +68,9 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::NoRiskWhy { .. }
         // 網頁沒有開工作的按鈕，不會遇到。
         | StoreError::ProjectNotReady { .. }
-        // 網頁〔合併〕一定帶他看到的那一版，不會遇到。
+        // 網頁〔合併〕〔開始〕一定帶他看到的那一版，不會遇到。
         | StoreError::MergeOnWeb { .. }
+        | StoreError::StartOnWeb { .. }
         | StoreError::NoSuchEffect(_)
         | StoreError::NoReply { .. }
         | StoreError::Missing(_)

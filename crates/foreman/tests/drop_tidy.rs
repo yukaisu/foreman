@@ -621,3 +621,77 @@ fn a_file_too_big_to_keep_is_named_even_when_nothing_else_changed() {
         "資料夾刪掉之前要說哪個檔沒存：{got:?}"
     );
 }
+
+const WF: &str = ".github/workflows/x.yml";
+
+/// 沒推過的 `.github/` 改動放棄時不推：推上去 GitHub 就可能照新的跑。資料夾留著，寫得出怎麼抓回來。
+#[test]
+fn unpushed_ci_settings_are_never_pushed_when_dropped() {
+    for case in ["從沒推過", "推過別的", "推過再改"] {
+        let s = site(&format!("drop-ci-{}", case.chars().count() + case.len()));
+        s.opened(1);
+        let pr = match case {
+            "從沒推過" => None,
+            "推過別的" => {
+                ai_writes(&s, "src/lib.rs", "pub fn a() { 1; }\n");
+                assert_passed(s.act(1, 3, "collect-changes"));
+                Some(opened_pr(&s))
+            }
+            _ => {
+                ai_writes(&s, WF, "on: push\n");
+                assert_passed(s.act(1, 3, "collect-changes"));
+                Some(opened_pr(&s))
+            }
+        };
+        let before = s.remote_branch(BRANCH);
+        ai_writes(&s, WF, "on: [push, pull_request]\n");
+        let got = run(&s, 10, pr.as_ref());
+        assert_eq!(got.state, "stuck", "{case}：{got:?}");
+        assert_eq!(s.remote_branch(BRANCH), before, "{case}：推上去了");
+        assert!(s.control(1).exists(), "{case}：資料夾刪了");
+        assert!(got.detail.contains("改到 .github/"), "{case}：{got:?}");
+        // 印的那行照貼，分支就進了使用者的 repo。
+        let line = (got.detail.lines()).find_map(|l| l.strip_prefix("要留："));
+        let ok = std::process::Command::new("sh")
+            .args(["-c", line.unwrap()])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        assert_eq!(
+            file_on(&s, sh_git(&s.control(1), &["rev-parse", "HEAD"]).trim(), WF),
+            None,
+            "{case}：遠端找得到那一版"
+        );
+        assert!(sh_git(&s.user, &["show", &format!("{BRANCH}:{WF}")]).contains("pull_request"));
+    }
+}
+
+/// 早就推過、只剩別的沒推，或別人從主分支併進來的：照舊推上去、清乾淨。合併後遠端分支被刪的拿 PR 記的那一版比。
+#[test]
+fn ci_settings_already_pushed_do_not_hold_the_rest() {
+    let s = site("drop-ci-pushed");
+    s.opened(1);
+    ai_writes(&s, WF, "on: push\n");
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let pr = opened_pr(&s);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 2; }\n");
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(gone(&s));
+
+    let s = site("drop-ci-merged");
+    s.opened(1);
+    ai_writes(&s, WF, "on: push\n");
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let h = head(&s);
+    let pr = opened_pr(&s);
+    let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
+    sh_git(
+        &s.remote,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
+    ai_writes(&s, "late.txt", "x\n");
+    let got = run(&s, 10, Some(&merged));
+    assert_eq!(got.state, "done", "{got:?}");
+}

@@ -2356,21 +2356,21 @@ fn drop_trial(
 }
 
 /// 登記專案：同名的整列換掉，記下登記的時間。登記的內容有一欄變了就清掉查過的結果（那是查舊的那份得到的）；
-/// 都沒變就留著，重複登記不用重查。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
+/// 都沒變就留著，重複登記不用重查；只改了哪些算畫面也留著（跟跑不跑得起來無關）。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
 /// 拿掉 tests/project_check.rs「改了登記就要重查」會紅。
 fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreError> {
     const SAME: &str = "path IS excluded.path AND remote IS excluded.remote AND branch IS excluded.branch \
          AND checks IS excluded.checks AND pick IS excluded.pick";
     conn.execute(
         &format!(
-            "INSERT INTO projects (name, path, remote, branch, checks, pick, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+            "INSERT INTO projects (name, path, remote, branch, checks, pick, ui_paths, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT(name) DO UPDATE SET \
                check_state = CASE WHEN {SAME} THEN check_state END, \
                check_found = CASE WHEN {SAME} THEN check_found END, \
                check_at = CASE WHEN {SAME} THEN check_at END, \
                path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
-               checks = excluded.checks, pick = excluded.pick, updated_at = excluded.updated_at"
+               checks = excluded.checks, pick = excluded.pick, ui_paths = excluded.ui_paths, updated_at = excluded.updated_at"
         ),
         rusqlite::params![
             p.name,
@@ -2379,6 +2379,9 @@ fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreE
             p.branch,
             p.checks,
             pick_text(p)?,
+            (p.ui_paths.as_ref())
+                .map(|v| serde_json::to_string(v).map_err(apply::json_error))
+                .transpose()?,
             now
         ],
     )?;

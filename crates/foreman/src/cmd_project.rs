@@ -2,7 +2,8 @@
 //! 走到開資料夾那一格才照這裡登記的找 repo；沒登記就停下，原因寫要下的指令。
 //!
 //! `set` 沒給的從 repo 讀：主分支看 `origin/HEAD`，讀不到就要求給 `--branch`；遠端看 origin 的網址（`--local` 表示不用遠端）。
-//! 檢查腳本與「改了哪裡先跑哪種」（`--pick`）不一樣：沒給就沿用上次登記的，要清掉寫 `--no-checks`、`--no-pick`；
+//! 檢查腳本、「改了哪裡先跑哪種」（`--pick`）、哪些檔算畫面（`--ui-paths`、`--no-ui`）不一樣：沒給就沿用上次登記的，
+//! 前兩樣要清掉寫 `--no-checks`、`--no-pick`；
 //! 專案換了位置就不沿用，另印一句。沒給就清空的話，補一樣會默默掉另一樣。
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
 //! 登記好、還沒查過（或內容變了）就自己開一件「查專案」的工作（`tables/project-check.toml`，編在執行檔裡）；`check` 再查一次。
@@ -71,7 +72,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             }
         }
         Sub::Set(set) => {
-            let (keep_checks, keep_pick) = (set.checks.is_none(), set.pick.is_none());
+            let (keep_checks, keep_pick, keep_ui) =
+                (set.checks.is_none(), set.pick.is_none(), set.ui.is_none());
             let mut project = match check(set) {
                 Ok(p) => p,
                 Err(all) => {
@@ -106,10 +108,15 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     if keep_pick {
                         project.pick.clone_from(&old.pick);
                     }
+                    if keep_ui {
+                        project.ui_paths.clone_from(&old.ui_paths);
+                    }
                     false
                 }
                 Some(old) => {
-                    (keep_checks && old.checks.is_some()) || (keep_pick && old.pick.is_some())
+                    (keep_checks && old.checks.is_some())
+                        || (keep_pick && old.pick.is_some())
+                        || (keep_ui && old.ui_paths.is_some())
                 }
                 None => false,
             };
@@ -118,7 +125,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 eprintln!("{why}");
                 return 2;
             }
-            let same = old.as_ref() == Some(&project);
+            // 哪些檔算畫面跟跑不跑得起來無關，只改它不用重查（`set_project` 也不清查過的結果）。
+            let same = old.is_some_and(|old| {
+                let ui_paths = project.ui_paths.clone();
+                Project { ui_paths, ..old } == project
+            });
             if let Err(e) = door.set_project(project.clone()) {
                 return report(&ctx, &e);
             }
@@ -133,9 +144,15 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             if let Some(picks) = &project.pick {
                 say(&format!("改了哪裡先跑哪種：{}", picks_text(picks)));
             }
+            if project.ui_paths.is_some() {
+                say(&format!(
+                    "哪些檔算畫面：{}",
+                    ui_text(project.ui_paths.as_deref())
+                ));
+            }
             if moved {
                 say(
-                    "專案換了位置，上次登記的檢查腳本與先跑哪種沒有沿用；要用就加 --checks、--pick 再登記一次",
+                    "專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面沒有沿用；要用就加 --checks、--pick、--ui-paths 再登記一次",
                 );
             }
             after_set(&ctx, &door, &project.name, same)
@@ -161,7 +178,7 @@ fn after_set(ctx: &Ctx, door: &Door, name: &str, same: bool) -> u8 {
         }
         Some(c) if c.state != CheckState::Unknown => {
             say(&format!(
-                "登記的內容沒變，查過的結果留著。{}",
+                "跑檢查要用的登記沒變，查過的結果留著。{}",
                 see(ctx, name)
             ));
             0
@@ -242,34 +259,6 @@ fn wait_note(door: &Door) -> &'static str {
     }
 }
 
-/// 照現在登記的內容再登記一次的整行指令。主分支與遠端沒給會重新從 repo 讀，所以一律帶上：
-/// 少帶 `--local`，只用本機的專案會變成連遠端。
-fn set_again(ctx: &Ctx, p: &Project) -> String {
-    let mut words = vec!["set".to_string(), shell_word(&p.name)];
-    let mut flag = |name: &str, value: &str| {
-        words.push(name.to_string());
-        words.push(shell_word(value));
-    };
-    flag("--path", &p.path);
-    flag("--branch", &p.branch);
-    if let Some(r) = &p.remote {
-        flag("--remote", r);
-    }
-    if let Some(c) = &p.checks {
-        flag("--checks", c);
-    }
-    for x in p.pick.iter().flatten() {
-        flag(
-            "--pick",
-            &format!("{}={}", x.paths.join(","), x.run.join(",")),
-        );
-    }
-    if p.remote.is_none() {
-        words.push("--local".to_string());
-    }
-    ctx.project_cmd(&words.join(" "))
-}
-
 enum Sub {
     Set(Set),
     Check(String),
@@ -287,6 +276,8 @@ struct Set {
     checks: Option<Option<String>>,
     /// 同上，`--no-pick` 與 `--pick`（可以給好幾次）。
     pick: Option<Option<Vec<ProjectPick>>>,
+    /// 同上：`Some(空的)` 是 `--no-ui`（沒有畫面），`--ui-paths` 是列出來的。這一項沒有「清回沒登記」。
+    ui: Option<Vec<String>>,
 }
 
 struct Parsed {
@@ -303,8 +294,8 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
     while let Some(arg) = it.next() {
         let text = arg.to_string_lossy().into_owned();
         match text.as_str() {
-            "--local" | "--no-checks" | "--no-pick" => flags.push((text, None)),
-            "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" => {
+            "--local" | "--no-checks" | "--no-pick" | "--no-ui" => flags.push((text, None)),
+            "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" | "--ui-paths" => {
                 match it.next() {
                     Some(v) if !v.to_string_lossy().starts_with("--") => {
                         flags.push((text, Some(v.clone())))
@@ -335,6 +326,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
     let branch = take("--branch").map(|b| b.to_string_lossy().into_owned());
     let remote = take("--remote").map(|r| r.to_string_lossy().into_owned());
     let checks = take("--checks").map(|c| c.to_string_lossy().into_owned());
+    let ui = take("--ui-paths").map(|u| u.to_string_lossy().into_owned());
     let has = |flag: &str| flags.iter().any(|(f, _)| f == flag);
     let (local, no_checks, no_pick) = (has("--local"), has("--no-checks"), has("--no-pick"));
     let sub = match sub.as_deref() {
@@ -380,6 +372,15 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             if no_pick && !picks.is_empty() {
                 errors.push("--pick 與 --no-pick 只能給一個".to_string());
             }
+            let ui = match (has("--no-ui"), ui) {
+                (true, Some(_)) => {
+                    errors.push("--ui-paths 與 --no-ui 只能給一個".to_string());
+                    None
+                }
+                (true, None) => Some(Vec::new()),
+                (false, ui) => ui.map(|u| u.split(',').map(str::to_string).collect()),
+            };
+            errors.extend(bad_paths("--ui-paths", ui.iter().flatten()));
             let mut picked = Vec::new();
             for text in &picks {
                 match pick_of(text) {
@@ -402,6 +403,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                     (false, true) => None,
                     (false, false) => Some(Some(picked)),
                 },
+                ui,
             })
         }
         _ => {
@@ -425,12 +427,7 @@ fn pick_of(text: &str) -> Result<ProjectPick, Vec<String>> {
     };
     let list = |s: &str| s.split(',').map(str::to_string).collect::<Vec<_>>();
     let (paths, run) = (list(paths), list(run));
-    let mut errors = Vec::new();
-    for p in paths.iter().filter(|p| !is_repo_path(p)) {
-        errors.push(format!(
-            "--pick 的路徑「{p}」不行：要是相對於 repo 的資料夾（/ 結尾）或檔，不能有 *、:、. 或 .. 這種段，前後不能有空白"
-        ));
-    }
+    let mut errors = bad_paths("--pick", paths.iter());
     for r in run.iter().filter(|r| r.is_empty() || !is_name(r)) {
         errors.push(format!(
             "--pick 的種類「{r}」不行：只能用小寫英文、數字與 -"
@@ -440,6 +437,27 @@ fn pick_of(text: &str) -> Result<ProjectPick, Vec<String>> {
         Ok(ProjectPick { paths, run })
     } else {
         Err(errors)
+    }
+}
+
+/// 路徑寫法不對的每個一句。
+fn bad_paths<'a>(flag: &str, paths: impl Iterator<Item = &'a String>) -> Vec<String> {
+    paths
+        .filter(|p| !is_repo_path(p))
+        .map(|p| {
+            format!(
+                "{flag} 的路徑「{p}」不行：要是相對於 repo 的資料夾（/ 結尾）或檔，不能有 *、:、. 或 .. 這種段，前後不能有空白"
+            )
+        })
+        .collect()
+}
+
+/// 登記了哪些檔算畫面；沒登記的寫明會怎樣。
+fn ui_text(ui: Option<&[String]>) -> String {
+    match ui {
+        None => "還沒登記（小修會停下來等你登記）".to_string(),
+        Some([]) => "這個專案沒有畫面".to_string(),
+        Some(ui) => ui.join("、"),
     }
 }
 
@@ -535,6 +553,7 @@ fn check(set: Set) -> Result<Project, Vec<String>> {
         branch: branch.unwrap_or_default(),
         checks: set.checks.flatten(),
         pick: set.pick.flatten(),
+        ui_paths: set.ui,
     };
     errors.extend(no_script(&project));
     if !errors.is_empty() {
@@ -593,10 +612,11 @@ fn list(ctx: &Ctx) -> u8 {
             format!("，改了哪裡先跑哪種 {}", picks_text(v))
         });
         say(&format!(
-            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}；{}",
+            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}，畫面 {}；{}",
             p.name,
             p.path,
             p.branch,
+            ui_text(p.ui_paths.as_deref()),
             brief_state(&check)
         ));
     }
@@ -694,7 +714,7 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
         }) {
             Ok(Some(p)) => lines.push(format!(
                 "要改登記的話，拿現在這份去改：{}",
-                set_again(ctx, &p)
+                ctx.project_cmd(&p.set_words().join(" "))
             )),
             Ok(None) => {}
             Err(e) => return report(ctx, &e),

@@ -20,6 +20,7 @@ pub mod schema;
 pub mod snap;
 pub mod writer;
 
+use crate::cmd_job::shell_word;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
 use foreman_core::needs_you::YouNeed;
 use foreman_core::place::Place;
@@ -417,6 +418,47 @@ pub struct Project {
     /// 改了哪裡先跑哪幾種檢查；`None` 是沒登記，全跑。
     #[serde(default)]
     pub pick: Option<Vec<ProjectPick>>,
+    /// 哪些路徑算畫面（`/` 結尾是整個資料夾，其他是剛好那個檔）；`None` 是沒登記，空清單是沒有畫面。
+    #[serde(default)]
+    pub ui_paths: Option<Vec<String>>,
+}
+
+impl Project {
+    /// 照現在登記的內容再登記一次要打的字（`set 名字 --path …`，值已經加好引號）。主分支與遠端沒給會重新從 repo 讀，
+    /// 所以一律帶上：少帶 `--local`，只用本機的專案會變成連遠端。
+    pub fn set_words(&self) -> Vec<String> {
+        let mut words = vec!["set".to_string(), shell_word(&self.name)];
+        let mut flag = |name: &str, value: &str| {
+            words.push(name.to_string());
+            words.push(shell_word(value));
+        };
+        flag("--path", &self.path);
+        flag("--branch", &self.branch);
+        if let Some(r) = &self.remote {
+            flag("--remote", r);
+        }
+        if let Some(c) = &self.checks {
+            flag("--checks", c);
+        }
+        for x in self.pick.iter().flatten() {
+            flag(
+                "--pick",
+                &format!("{}={}", x.paths.join(","), x.run.join(",")),
+            );
+        }
+        match self.ui_paths.as_deref() {
+            None => {}
+            Some([]) => words.push("--no-ui".to_string()),
+            Some(ui) => {
+                words.push("--ui-paths".to_string());
+                words.push(shell_word(&ui.join(",")));
+            }
+        }
+        if self.remote.is_none() {
+            words.push("--local".to_string());
+        }
+        words
+    }
 }
 
 /// 改到 `paths` 任何一個，就先跑 `run` 那幾種檢查（路徑與名字的寫法跟步驟表的 `pick` 同一套，`foreman_core::table`）。
@@ -1642,6 +1684,10 @@ pub enum StoreError {
         job: JobId,
         pr: i64,
     },
+    /// 停在小修的〔開始〕，核准卻沒帶你看到的是哪一份（指令都帶不了）：請到網頁按。這次確定沒寫。
+    StartOnWeb {
+        job: JobId,
+    },
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
     LeftoversOpen {
         job: JobId,
@@ -1791,6 +1837,11 @@ impl fmt::Display for StoreError {
                 f,
                 "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\
                  指令記不下你看到的是哪一版，所以不收；資料檔沒有改"
+            ),
+            StoreError::StartOnWeb { job } => write!(
+                f,
+                "這一步只在網頁收，請到新首頁打開工作 {job} 按〔開始〕。\
+                 指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
             ),
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")

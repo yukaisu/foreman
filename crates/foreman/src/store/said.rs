@@ -313,21 +313,33 @@ impl Reader {
     }
 
     /// 查詞那格要查的：`steps` 每格最近一次交的。這次跳過的格子沒有東西要查。
+    /// 會交完成條件的格子連完成條件一起查：小修的完成條件直接給使用者看，不一定寫在全文裡。
     pub fn to_check(&self, row: &JobRow, steps: &[String]) -> Result<Vec<ToCheck>, StoreError> {
         if steps.is_empty() {
             return Ok(Vec::new());
         }
+        let table = self.frozen(&row.fingerprint)?.table;
+        let gives_criteria = |id: &str| {
+            (table.steps.iter()).any(|s| {
+                s.id == id && matches!(s.body, Body::Ai { gives_criteria, .. } if gives_criteria)
+            })
+        };
         let visits = self.visits(row)?;
         let mut out = Vec::new();
-        for visit in steps.iter().filter_map(|s| visits.get(s)) {
+        for (step, visit) in steps.iter().filter_map(|s| Some((s, visits.get(s)?))) {
             if visit.skipped.is_some() {
                 continue;
             }
             for (run, _) in visit.runs.iter().rev() {
                 let texts = self.texts_of(row.id, *run)?;
-                let lines = self.lines_of(row.id, *run)?;
+                let mut lines = self.lines_of(row.id, *run)?;
                 if !texts.is_empty() || !lines.is_empty() {
                     let run = *run;
+                    if gives_criteria(step)
+                        && let Some(draft) = &row.job.criteria.draft
+                    {
+                        lines.push(("criteria".to_string(), serde_json::json!(draft)));
+                    }
                     out.push(ToCheck { run, texts, lines });
                     break;
                 }

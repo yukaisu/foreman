@@ -43,6 +43,9 @@ pub(super) fn need(order: &ProgramOrder) -> Result<&OrderWorkspace, ProgramOutco
         })
 }
 
+/// 決定 GitHub 自動跑什麼的資料夾：推上去就可能照新的內容跑。小修改到就停（`collect.rs`），放棄時沒推過的不推（`tidy.rs`）。
+pub(super) const CI_DIR: &str = ".github/";
+
 /// 停下等你的那種結果。
 pub(super) fn broken(reason: impl Into<String>) -> ProgramOutcome {
     ProgramOutcome::Broken {

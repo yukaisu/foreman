@@ -826,7 +826,10 @@ fn from_the_command_line_register_fail_fix_and_check_again() {
     let (code, text) = cli.run(&new);
     assert_eq!(code, 0, "{text}");
     let (_, text) = cli.run(&set);
-    assert!(text.contains("登記的內容沒變，查過的結果留著"), "{text}");
+    assert!(
+        text.contains("跑檢查要用的登記沒變，查過的結果留著"),
+        "{text}"
+    );
     let (code, text) = cli.run(&["project", "check", "nope"]);
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("專案 nope 還沒登記"), "{text}");

@@ -13,7 +13,7 @@ use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
 use foreman_core::decide::{Status, Why};
-use foreman_core::needs_you::{Waiting, YouNeed, touches_ui};
+use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
 use foreman_core::place::Place;
 use foreman_core::table::Body;
 use serde_json::{Value, json};
@@ -397,6 +397,10 @@ fn readable(
 /// 沒有關卡被條件跳過（問句問的是它後面第一個關卡；那關跳過了，就沒問你就往下走了）。
 /// 跳過和交件寫在同一次寫入、時間一樣，所以比歷史第幾筆。都不是就給空的，畫面寫「沒寫原因」。
 fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Option<&'a str> {
+    // 超出小修範圍是程式算出來停的，AI 最後那句問的是別的事；為什麼停在面板的 `scope`。
+    if need.kind() == YouKind::Scope {
+        return None;
+    }
     let row = side.lines.iter().find(|l| l.name == "asks")?;
     let current = match need.waiting {
         // 問題目的那次執行交出題目就收尾成 asked、之後沒有新的執行，跟失敗一樣是最後一次。

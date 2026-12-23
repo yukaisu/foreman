@@ -57,7 +57,8 @@ use std::collections::BTreeMap;
 /// 18：`StoreError` 多 `LeftoversOpen`、`NoSuchLeftover`、`LeftoverSettled`、`BadLeftover`，`Job` 的停下原因多 `wrap_up`，
 ///     `ProblemCode` 多 `LeftoversInvalid`（步驟表格式 7）。
 /// 19：登記專案多 `pick`（`ProjectPick`），`StoreError` 多 `ProjectNotReady`（專案還沒查過跑不跑得起來）。
-pub const FORMAT: u32 = 19;
+/// 20：登記專案多 `ui_paths`，`StoreError` 多 `StartOnWeb`（小修的〔開始〕用指令核准不收）。
+pub const FORMAT: u32 = 20;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

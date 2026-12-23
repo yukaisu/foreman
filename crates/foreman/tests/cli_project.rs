@@ -170,7 +170,7 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
         o.out,
         format!(
             "登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n\
-             專案換了位置，上次登記的檢查腳本與先跑哪種沒有沿用；要用就加 --checks、--pick 再登記一次\n{}",
+             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面沒有沿用；要用就加 --checks、--pick、--ui-paths 再登記一次\n{}",
             probing(2)
         )
     );
@@ -196,8 +196,8 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(
         o.out,
         format!(
-            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記；還沒查跑不跑得起來，正在查（工作 2）\n\
-             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記；還沒查跑不跑得起來，正在查（工作 3）\n"
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；還沒查跑不跑得起來，正在查（工作 2）\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；還沒查跑不跑得起來，正在查（工作 3）\n"
         )
     );
 }
@@ -290,6 +290,60 @@ fn set_refuses_a_gone_script_and_bad_picks() {
         o.err
     );
     assert_eq!(s.rows(), before);
+}
+
+/// 哪些檔算畫面：沒登記、列出來的、沒有畫面三種，印的與列的都分得出來；沒給就沿用，寫錯與兩個都給不收。
+/// 例子是找書那個專案真的會登記的幾條路徑。
+#[test]
+fn ui_paths_are_registered_kept_and_checked() {
+    let s = site("ui");
+    let repo = s.repo.to_str().unwrap();
+    let set = |more: &[&str]| s.run(&[&["project", "set", "demo", "--path", repo], more].concat());
+    let now = || {
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        let sql = "SELECT IFNULL(ui_paths, '空') FROM projects";
+        conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap()
+    };
+    let listed = || s.run(&["project", "list"]).out;
+    assert_eq!(set(&[]).code, Some(0));
+    assert_eq!(now(), "空");
+    assert!(listed().contains("畫面 還沒登記"), "{}", listed());
+    let o = set(&["--ui-paths", "frontend/src/,frontend/index.html"]);
+    assert!(
+        o.out
+            .contains("哪些檔算畫面：frontend/src/、frontend/index.html\n"),
+        "{}{}",
+        o.out,
+        o.err
+    );
+    let kept = r#"["frontend/src/","frontend/index.html"]"#;
+    assert_eq!(now(), kept);
+    assert_eq!(set(&["--checks", "scripts/check.sh"]).code, Some(0));
+    assert_eq!(now(), kept, "沒給的要沿用");
+    for (bad, why) in [
+        (
+            &["--ui-paths", "/web/"][..],
+            "--ui-paths 的路徑「/web/」不行",
+        ),
+        (&["--ui-paths", "web/,"], "--ui-paths 的路徑「」不行"),
+        (
+            &["--ui-paths", "web/", "--no-ui"],
+            "--ui-paths 與 --no-ui 只能給一個",
+        ),
+    ] {
+        let o = set(bad);
+        assert_eq!(o.code, Some(2), "{bad:?}：{}", o.out);
+        assert!(o.err.contains(why), "{bad:?}：{}", o.err);
+        assert_eq!(now(), kept);
+    }
+    let o = set(&["--no-ui"]);
+    assert!(
+        o.out.contains("哪些檔算畫面：這個專案沒有畫面\n"),
+        "{}",
+        o.out
+    );
+    assert_eq!(now(), "[]");
+    assert!(listed().contains("畫面 這個專案沒有畫面"), "{}", listed());
 }
 
 #[test]

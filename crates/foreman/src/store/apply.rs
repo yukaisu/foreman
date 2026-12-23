@@ -156,6 +156,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     // 拿掉這道 tests/merge_on_web.rs 會紅。
     let computed = if let Some(pr) = unseen_merge(tx, &row, act)? {
         Err(StoreError::MergeOnWeb { job: act.job, pr })
+    } else if unseen_start(tx, &row, act)? {
+        // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
+        Err(StoreError::StartOnWeb { job: act.job })
     } else {
         match act.event {
             // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
@@ -284,20 +287,7 @@ fn unseen_merge(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<i64>
     {
         return Ok(None);
     }
-    let (table, job) = match thaw(tx, row) {
-        Ok(both) => both,
-        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
-        Err(_) => return Ok(None),
-    };
-    let Status::WaitingYou {
-        step,
-        run: at,
-        why: Why::Gate,
-    } = job.status
-    else {
-        return Ok(None);
-    };
-    if at != run || gate_ask(ask_at(&table, step)) != GateAsk::Kind(GateKind::Merge) {
+    if !stopped_at(tx, row, run, GateKind::Merge)? {
         return Ok(None);
     }
     Ok(tx
@@ -305,6 +295,39 @@ fn unseen_merge(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<i64>
             r.get(0)
         })
         .optional()?)
+}
+
+/// 停在小修的〔開始〕，核准卻沒帶「你看到的是哪一份要改什麼」：只有網頁〔開始〕帶，指令（連你本人在終端機下的）都不收。
+/// 編輯器裡的 AI 有辦法裝成你下指令，而小修之後沒有別的地方再對方向。看的是帶了什麼，理由同 `unseen_merge`。
+fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreError> {
+    let Event::Approve { run } = act.event else {
+        return Ok(false);
+    };
+    if let Some(Check::Texts(seen)) = &act.check
+        && (seen.iter()).any(|(kind, sha)| kind == "direction" && sha.is_some())
+    {
+        return Ok(false);
+    }
+    stopped_at(tx, row, run, GateKind::ConfirmStart)
+}
+
+/// 停在 `kind` 那種關卡、而且就是第 `run` 次執行。狀態或表讀不回來回 `false`（理由見 `unseen_merge`）。
+fn stopped_at(
+    tx: &Transaction,
+    row: &Loaded,
+    run: u64,
+    kind: GateKind,
+) -> Result<bool, StoreError> {
+    let (table, job) = match thaw(tx, row) {
+        Ok(both) => both,
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+        Err(_) => return Ok(false),
+    };
+    Ok(matches!(
+        job.status,
+        Status::WaitingYou { step, run: at, why: Why::Gate }
+            if at == run && gate_ask(ask_at(&table, step)) == GateAsk::Kind(kind)
+    ))
 }
 
 /// GitHub 那幾格交回的 PR 寫進 `prs`：沒有那列就新增，有就只改號碼、網址、這一版、狀態與時間，
