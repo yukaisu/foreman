@@ -507,10 +507,10 @@ pub fn judge_escape(unit: &str, tried: &Tried) -> Item {
 /// 前面的「開不出去」不能算 AI 的環境擋的，回沒驗成。
 pub fn judge_control(again: &Tried) -> Option<Item> {
     (!again.opened || again.code != Some(0)).then(|| {
+        let code = (again.code).map_or("被砍掉".to_string(), |c| format!("結束碼 {c}"));
         Item::NotVerified(format!(
-            "加回 {} 也開不出去，這台機器現在測不出來（結束碼 {:?}）：{}",
+            "加回 {} 也開不出去，這台機器現在測不出來（{code}）：{}",
             BUS_ENV.join("、"),
-            again.code,
             again.err.trim()
         ))
     })

@@ -713,7 +713,7 @@ fn escape_needs_the_real_environment_and_a_working_control() {
 fn item_4_does_not_pass_without_really_checking() {
     for (mode, why) in [
         ("bare-env", "沒有這件工作的記號"),
-        ("no-systemd", "現在測不出來（結束碼 Some(1)）：系統壞了"),
+        ("no-systemd", "現在測不出來（結束碼 1）：系統壞了"),
     ] {
         let s = Scene::new(mode, mode);
         let (v, lines) = s.verify(&[4]);
