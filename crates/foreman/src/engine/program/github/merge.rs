@@ -21,7 +21,7 @@
 //! 7. 再看一次 CI，不分情況：等檢查那格過了之後，同一版也可能重跑變紅；自己併出來的、有別人推的提交的、
 //!    退回到你先前同意過的那一版的，等檢查那格更是沒判過。綠才往下；在跑就等；
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
-//!    全部跳過、從這次執行第一次看到 `at` 起一段時間（同等 CI 那格）沒有檢查 → 停下。跟第 8 步在同一個函式，
+//!    全部跳過、從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 停下。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
 //! 8. `gh pr merge <號> --squash --match-head-commit <at>`：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
 //!    要排隊合併的 repo → 停下（還不支援）。合完再查一次確定已合併才交回。
@@ -93,7 +93,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let tip = format!("refs/remotes/origin/{main}");
     let seen = approved.first().cloned().unwrap_or_default();
     let no_checks = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
-    // PR 現在那一版在這次執行第一次看到的時刻：「多久沒出現檢查」從這裡算
+    // 這次執行第一次看到 PR 現在那一版一個檢查都沒有的時刻：「多久沒出現檢查」從這裡算
     // （自己併的那個提交可能早就做好、推送被拖延，不用提交時間）。
     let mut first_seen: Option<(String, i64)> = None;
     // PR 裡不是控制程式推的提交（`others.rs`）：從資料檔記的那份開始，每輪接著累積。

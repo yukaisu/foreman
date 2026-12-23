@@ -98,7 +98,8 @@ fn a_commit_pushed_after_you_pressed_is_listed_when_it_goes_back() {
 /// 查金鑰那段時間檢查變紅、或目標被改掉：不合。拿掉 `merge.rs` 的「查了就等下一輪再判」這支會紅。
 #[test]
 fn what_changed_while_looking_for_keys_is_seen_before_merging() {
-    let changes: [(&str, fn(&mut fake::State), &str); 2] = [
+    type Change = fn(&mut fake::State);
+    let changes: [(&str, Change, &str); 2] = [
         ("red", |st| st.faults.ci_default = FakeCi::Red, "檢查沒過"),
         (
             "base",
