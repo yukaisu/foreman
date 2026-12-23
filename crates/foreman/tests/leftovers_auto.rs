@@ -651,6 +651,32 @@ fn it_starts_by_itself_only_when_everything_agrees() {
     }
 }
 
+/// 不等你的只有〔開始〕：同一件做完之後第一次走到〔合併〕、改太多那關、一般關卡，都停下等你。
+#[test]
+fn no_other_gate_is_passed_for_you() {
+    for ask in ["ask = \"merge\"", "ask = \"over_size\"", ""] {
+        let mut t = bare(&format!("other-gate-{}", ask.len()));
+        let gate = format!("[[step]]\nid = \"next\"\nkind = \"gate\"\ntitle = \"再看\"\n{ask}\n");
+        let wrap = "[[step]]\nid = \"wrap-up\"";
+        t.publish(&small_with_criteria().replacen(wrap, &format!("{gate}{wrap}"), 1));
+        t.h.set_project(project(), By::Cli).unwrap();
+        t.h.auto_start("foreman", true).unwrap();
+        t.wrapped(&[("提示", "ai")]);
+        assert_eq!(t.ticks(1), [2]);
+        t.checked(2, 1, Some(true));
+        let Status::Running { step: 2, run, .. } = t.status(2) else {
+            panic!("{ask}：該自己開工：{:?}", t.status(2));
+        };
+        t.give(2, run, &[]);
+        let status = t.status(2);
+        let why = Why::Gate;
+        assert!(
+            matches!(&status, Status::WaitingYou { step: 3, why: w, .. } if *w == why),
+            "{ask}：{status:?}"
+        );
+    }
+}
+
 /// 停下等你之後：專案才設定、有人改了怎樣算做完、你按過〔改方向〕，都不會自己過。
 #[test]
 fn once_it_waits_for_you_only_you_can_start_it() {
