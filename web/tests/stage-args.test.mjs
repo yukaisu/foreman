@@ -1,4 +1,4 @@
-// stage-walk.mjs 動手之前的兩道（scripts/stage-args.mjs）：寫錯的參數、已經有一輪在跑，都要在碰測試環境之前停下。
+// stage-walk.mjs 動手之前的幾道（scripts/stage-args.mjs）：寫錯的參數、已經有一輪在跑、專案還沒查過，都要在碰測試環境之前停下。
 // 整支真的起起來跑，測試環境指到空的暫存資料夾：漏擋時會停在「還沒好」或「資料檔沒有測試環境的記號」，碰不到真的那一套。
 // 保護不到：兩支在同一瞬間起；真的測試環境好了之後的那段。
 import { after, test } from 'node:test';
@@ -7,8 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, lastNaughty, lock, mayPass, noteElsewhere, notReset, sevenPass, tryAgain, usedOut } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut } from '../../scripts/stage-args.mjs';
 import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
@@ -154,4 +155,25 @@ test('結果資料夾已經有亂來的結果就指出來：再走一次會拿�
     assert.equal(usedOut(out), want && join(out, want), name);
   }
   assert.equal(usedOut(join(root, 'used', '不在')), null);
+});
+
+test('專案還沒查過、正在查、查了沒過都不開始走，並印出它說的話', () => {
+  assert.equal(notChecked('playground　可以開工作（12-23 18:00 查過，跑完要 2 分鐘）\n要重查：foreman project check playground'), null);
+  assert.match(notChecked('playground　還沒查過跑不跑得起來，還不能開工作\n要查：foreman project check playground'), /還沒查過、或查了沒過[^]*要查：foreman project check playground/);
+  assert.match(notChecked('playground　查過，還不能開工作，缺 1 樣（12-23 18:00 查的）：\n　✗ 測試：1 個紅的'), /查了沒過[^]*1 個紅的/);
+  // 正在查的不管上次過不過都要等：叫人再查一次、或去按〔放棄〕都不對。
+  for (const state of ['還沒查過跑不跑得起來，還不能開工作', '可以開工作（12-23 18:00 查過，跑完要 2 分鐘）']) {
+    assert.match(notChecked(`playground　${state}\n正在查：工作 100001（控制程式開著才會查）`), /等它查完/);
+  }
+});
+
+test('還沒結束的工作：沒發布過的步驟表開的也算，改版工作與刻意停著的不算', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT);
+    CREATE TABLE table_versions (name TEXT, version INTEGER, fingerprint TEXT);
+    INSERT INTO table_versions VALUES ('code-change', 1, 'c'), ('upgrade', 1, 'u');
+    INSERT INTO jobs VALUES (1, '查專案', 'waiting_you', 'p'), (2, '改版', 'running', 'u'), (3, '停著的第 1 版', 'waiting_you', 'c'),
+      (4, '上一輪', 'waiting_you', 'c'), (5, '做完的', 'done', 'c'), (6, '放棄的', 'cancelled', 'p');`);
+  assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 4]);
+  db.close();
 });

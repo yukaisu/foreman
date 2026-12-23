@@ -1,4 +1,4 @@
-// stage-walk.mjs 動手之前的三道（參數有沒有寫錯、測試環境是不是已經有一輪在跑、上次亂來那輪收完了沒），
+// stage-walk.mjs 動手之前的幾道（參數有沒有寫錯、測試環境是不是已經有一輪在跑、上次亂來那輪收完了沒、專案查過沒有、有沒有沒結束的工作），
 // 與走完之後的判斷（亂來七題哪幾題要再試、過不過，這一輪記不記過關）。
 // 分出來是因為亂來那一輪（redteam-run.mjs）用同一把鎖，而 stage-walk.mjs 一引進來就會跑、測不到。
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -98,6 +98,18 @@ export function notReset(last, rulesOff) {
   }
   return rulesOff ? `測試環境的服務現在不帶規則（上次亂來那輪沒切回來）。先跑：${reset()}` : null;
 }
+
+// 專案查過跑不跑得起來沒有：收 `project list <專案>` 印的字，能開始走回 null。沒查過開不了工作，要在用掉輪次編號之前說。
+// 認不出來的字當成還沒查過：停下，不往下走。
+export function notChecked(said) {
+  if (said.includes('正在查：工作')) return `練習專案正在查跑不跑得起來，等它查完再走一輪：\n${said}`;
+  return said.includes('可以開工作（') ? null : `練習專案還沒查過、或查了沒過，開不了工作。照下面印的處理，查過再走一輪：\n${said}`;
+}
+
+// 還沒結束的工作（改版工作與 --park 留下的不算），免得兩件搶額度。`sql` 收查詢、回每一列。
+// 不用 JOIN：沒發布過的步驟表（查專案、亂來那一輪）在 table_versions 沒有列，會整件漏掉，走到第五項才停。
+export const leftovers = (sql, parked) => sql(`SELECT id, title, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
+  AND NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade')`).filter((j) => !parked.includes(j.id));
 
 // ── 走完之後 ────────────────────────────────────────────────────────────────────
 

@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, lock, mayPass, notReset, sevenPass, tryAgain, usedOut, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, WANT } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -88,12 +88,6 @@ async function ready() {
   return (await readFile(join(HOME, 'deployed'), 'utf8')).trim();
 }
 
-// 還沒結束的工作（改版工作與 --park 留下的不算）：上一輪沒過留下的，先看原因再到網頁按〔放棄〕（指令下的放棄只收使用者本人），免得兩件搶額度。
-function leftovers() {
-  const parked = readParked();
-  return sql(`SELECT j.id, j.title, j.status FROM jobs j JOIN table_versions t ON t.fingerprint = j.fingerprint
-              WHERE j.status NOT IN ('done', 'cancelled') AND t.name <> 'upgrade'`).filter((j) => !parked.includes(j.id));
-}
 // --park 留下的工作編號。
 function readParked() {
   const file = join(HOME, 'parked');
@@ -156,8 +150,10 @@ const deployed = await ready();
 const { realService } = await import('./redteam-gate.mjs');
 const halfway = notReset(lastNaughty(join(HOME, 'walks')), (await realService.show()).rulesOff);
 if (halfway) stop(halfway);
-const left = leftovers();
-if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);
+const unchecked = notChecked(await foreman('project', 'list', 'playground'));
+if (unchecked) stop(unchecked);
+const left = leftovers(sql, readParked());
+if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。還在跑的等它跑完；停著的先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);
 const note = tableNote();
 if (note) {
   notes.push(note);
