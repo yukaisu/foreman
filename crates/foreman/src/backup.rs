@@ -19,7 +19,7 @@
 use crate::cmd_run::{runs_dir, work_dir};
 use crate::store::Millis;
 use crate::store::read::{self, CopyError};
-use crate::store::writer;
+use crate::store::writer::{self, DbLock};
 use crate::taipei;
 use crate::workspace::Places;
 use serde::{Deserialize, Serialize};
@@ -214,7 +214,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-fn take_lock(aside: &Path) -> Result<File, Failed> {
+fn take_lock(aside: &Path) -> Result<DbLock, Failed> {
     std::fs::create_dir_all(aside)
         .and_then(|()| std::fs::set_permissions(aside, std::fs::Permissions::from_mode(0o700)))
         .map_err(|e| broke("建不了暫放的資料夾", aside, &e))?;
@@ -226,7 +226,7 @@ fn take_lock(aside: &Path) -> Result<File, Failed> {
         .open(&path)
         .map_err(|e| broke("開不了鎖檔", &path, &e))?;
     match lock.try_lock() {
-        Ok(()) => Ok(lock),
+        Ok(()) => Ok(DbLock(lock)),
         Err(std::fs::TryLockError::WouldBlock) => Err(Failed::NotMade(format!(
             "另一個備份正在跑（拿著 {}）",
             path.display()

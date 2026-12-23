@@ -340,7 +340,7 @@ fn a_damaged_copy_is_not_a_backup() {
 
     let s = Site::new("damaged-page");
     // 蓋掉歷史那張表的第一頁：數件數讀不到它，複製時才會碰到。
-    let page: usize = Connection::open(&s.db)
+    let page: i64 = Connection::open(&s.db)
         .unwrap()
         .query_row(
             "SELECT rootpage FROM sqlite_master WHERE name = 'history'",
@@ -348,6 +348,7 @@ fn a_damaged_copy_is_not_a_backup() {
             |r| r.get(0),
         )
         .unwrap();
+    let page = usize::try_from(page).unwrap();
     let mut bytes = std::fs::read(&s.db).unwrap();
     bytes[(page - 1) * 4096..page * 4096].fill(0xA5);
     std::fs::write(&s.db, bytes).unwrap();
