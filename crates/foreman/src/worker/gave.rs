@@ -59,13 +59,15 @@ pub fn check(order: &Order, outcome: &Outcome, form: &FormSaid, work: &Path) -> 
     }
     if order.gives.iter().any(|k| k == LEFTOVERS) && form.leftovers.is_none() {
         out.short.push(
-            "剩下的事（放進 leftovers：每件五樣都要寫、劃掉的要寫 drop_as；沒有就交空陣列）"
+            "剩下的事（放進 leftovers：每件五樣都要寫、劃掉的要寫 drop_as、時候沒到的要寫 wait_job 或 look_on；沒有就交空陣列）"
                 .to_string(),
         );
     }
     if order.check_first && form.start_check.is_none() {
-        out.short
-            .push("能不能自己做（放進 start_check：go 與 why 都要寫）".to_string());
+        out.short.push(
+            "能不能自己做（放進 start_check：go 與 why 都要寫，填了 look_on 就要是真的有的日子）"
+                .to_string(),
+        );
     }
     for kind in (order.gives.iter()).filter(|k| *k != MOCKUP && *k != LEFTOVERS) {
         if !form.texts.iter().any(|t| t.kind == *kind) {

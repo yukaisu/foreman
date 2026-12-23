@@ -171,6 +171,8 @@ fn give(h: &Handle, job: JobId, run: u64, list: &[(&str, &str)]) {
         advice: "照畫面改".to_string(),
         drop_as: (*kind == "drop").then(|| "stale".to_string()),
         by_job: None,
+        wait_job: None,
+        look_on: None,
     });
     let gave = Gave {
         leftovers: Some(leftovers.collect()),
@@ -279,7 +281,7 @@ fn take_back_puts_it_on_the_list_again() {
         "take-back 1 --why 還沒改",
         "拿回來了：1「錯字」，工作 1 現在還有 3 件沒處理",
     );
-    t.shows(job, &["1 AI 建議劃掉：錯字\n", "     拿回來了：還沒改"]);
+    t.shows(job, &["1 要你決定：錯字\n", "     拿回來了：還沒改"]);
     let conn = rusqlite::Connection::open(&t.db).unwrap();
     let marks = |id: i64| -> (String, i64) {
         let sql = "SELECT state, yours FROM leftovers WHERE id = ?1";
@@ -327,6 +329,8 @@ fn an_item_from_a_replaced_list_stays_put() {
             advice: "選一個".to_string(),
             drop_as: None,
             by_job: None,
+            wait_job: None,
+            look_on: None,
         }];
         let gave = Gave {
             leftovers: Some(list),

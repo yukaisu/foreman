@@ -652,7 +652,7 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 
 /// 公曆年月日是 1970-01-01 之後第幾天（之前是負的）。用通用的換算公式（把三月當一年的第一個月），
 /// 不加時間套件。
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

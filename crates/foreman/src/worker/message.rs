@@ -496,7 +496,7 @@ impl FormSaid {
             .filter(|list| list.iter().all(SaidLeftover::complete));
         let start_check = (form.and_then(|f| f.get("start_check")))
             .and_then(|v| serde_json::from_value::<StartCheck>(v.clone()).ok())
-            .filter(|c| c.why.chars().any(char::is_alphanumeric));
+            .filter(StartCheck::complete);
         for (name, fine) in [
             ("texts", texts.is_some()),
             ("summary", summary.is_some()),

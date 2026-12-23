@@ -119,6 +119,20 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(None) => {}
         Err(e) => return report(ctx, &e),
     }
+    if row.place == Place::Dropped {
+        match reader.taken_by(job) {
+            Ok(all) => {
+                for (item, what, from) in all {
+                    let back = ctx.cmd(&format!("take-back {item} --why \"理由\""));
+                    say(&format!(
+                        "因為這件在做而劃掉的：{item}「{}」（工作 {from} 剩下的）；要拿回來：{back}",
+                        text::plain(&what)
+                    ));
+                }
+            }
+            Err(e) => return report(ctx, &e),
+        }
+    }
     if let Some(from) = &row.moved_from {
         say(&text::moved_from(from));
     }

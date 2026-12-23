@@ -95,6 +95,8 @@ fn item(what: &str, kind: &str) -> SaidLeftover {
         advice: "照畫面改".to_string(),
         drop_as: None,
         by_job: None,
+        wait_job: None,
+        look_on: None,
     }
 }
 

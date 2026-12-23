@@ -297,8 +297,8 @@ fn the_file_itself_refuses_bad_rows() {
     let ok_state = r#"{"status":{"kind":"pending"}}"#;
     let bad = [
         (
-            "要等的對象編號不比自己小",
-            conn.execute("INSERT INTO job_waits VALUES (1, 2)", []),
+            "要等的對象是自己",
+            conn.execute("INSERT INTO job_waits VALUES (1, 1)", []),
         ),
         (
             "要等的對象不存在",

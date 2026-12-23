@@ -11,7 +11,8 @@
 //! - 推完、`hand.tick` 之後再做兩件：按過開始、在等開始的工作，照 `foreman_core::start::gate` 送開始或
 //!   「要等的被取消」（`push_starts`）；寫了時限的格子做太久送沒做完（`check_timeouts`）。
 //!   放在 `hand.tick` 後面：同一輪工人剛交回的結果先收，不會先被判逾時。
-//! - 停在收尾的工作，「AI 做得了」的剩事一輪開一件成小修（`open_leftovers`；規則在 `store/leftovers.rs`）。
+//! - 停在收尾的工作，「AI 做得了」與「時候沒到」的剩事一輪開一件成小修（`open_leftovers`；規則在 `store/leftovers.rs`）。
+//!   「時候沒到」的開出來先等著，到了由上面那個 `push_starts` 送開始。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 領之前比執行編號：表裡的列是「當時算出來該做的」，工作之後被取消、換了執行編號，舊的那列還在。
@@ -504,7 +505,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         Ok(())
     }
 
-    /// 挑一件「AI 做得了」、現在開得成的剩事開成小修。一輪最多送一次寫入：一次剩很多件時不拖長這一輪，下一輪接著開。
+    /// 挑一件「AI 做得了」或「時候沒到」、現在開得成的剩事開成小修。一輪最多送一次寫入：一次剩很多件時不拖長這一輪，下一輪接著開。
     /// 開不成的那件隔 `LEFTOVER_AGAIN` 再試，先輪後面的。
     fn open_leftovers(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
         let items = match self.reader.leftovers_to_open() {

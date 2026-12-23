@@ -727,6 +727,8 @@ impl World {
             advice: advice.to_string(),
             drop_as: None,
             by_job: None,
+            wait_job: None,
+            look_on: None,
         };
         let list = vec![
             item("示意圖要不要換成新的", "you", "換，照現在的畫面重畫"),

@@ -978,11 +978,12 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// 現在可以自動開成小修的剩事，照編號排；同時在跑的已經滿了就是空的。
+    /// 現在可以自動開成小修的剩事，照編號排；同時在跑的已經滿了只剩「時候沒到」的（開出來先等著，不占名額）。
     pub fn leftovers_to_open(&self) -> Result<Vec<i64>, StoreError> {
         let sql = format!(
             "SELECT l.id FROM leftovers l JOIN jobs s ON s.id = l.job_id \
-             WHERE l.kind = 'ai' AND l.state = 'open' AND l.yours = 0 AND {} AND {} < ?1 ORDER BY l.id",
+             WHERE l.state = 'open' AND l.yours = 0 AND {} \
+             AND (l.kind = 'later' OR (l.kind = 'ai' AND {} < ?1)) ORDER BY l.id",
             leftovers::can_open_from("s"),
             leftovers::auto_running_sql(),
         );
@@ -991,8 +992,9 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// 停在收尾的這件，它「AI 做得了」的剩事現在為什麼沒去開；沒什麼擋著回 `None`。
-    fn why_not_opening(&self, job: JobId) -> Result<Option<String>, StoreError> {
+    /// 停在收尾的這件，會自動開的剩事現在為什麼沒去開；沒什麼擋著回 `None`。前一個值：連「時候沒到」的也擋著
+    /// （名額滿了只擋「AI 做得了」的）。
+    fn why_not_opening(&self, job: JobId) -> Result<Option<(bool, String)>, StoreError> {
         let sql = format!(
             "SELECT {}, {} FROM jobs s WHERE s.id = ?1 AND {}",
             leftovers::can_open_from("s"),
@@ -1004,9 +1006,9 @@ impl Reader {
             .query_row(&sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         Ok(match found {
-            Some((false, _)) => Some(format!("工作 {job} 放回本週、按開始之後才會開")),
+            Some((false, _)) => Some((true, format!("工作 {job} 放回本週、按開始之後才會開"))),
             Some((true, n)) if n >= leftovers::AUTO_AT_ONCE => {
-                Some(format!("在排隊：自動開的已經有 {n} 件在做"))
+                Some((false, format!("在排隊：自動開的已經有 {n} 件在做")))
             }
             _ => None,
         })
@@ -1018,7 +1020,7 @@ impl Reader {
         let mut stmt = self.conn.prepare(
             "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
-             l.kind = 'ai' AND l.state = 'open' AND l.yours = 0, l.go FROM leftovers l \
+             l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL FROM leftovers l \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE l.job_id = ?1 ORDER BY l.run, l.n",
         )?;
@@ -1031,11 +1033,15 @@ impl Reader {
             let waits: bool = r.get(17)?;
             let go: Option<bool> = r.get(18)?;
             let note: Option<String> = r.get(16)?;
+            let looked: bool = r.get(19)?;
+            let kind: String = r.get(3)?;
+            let queue = (queue.as_ref()).filter(|(later, _)| waits && (*later || kind == "ai"));
             Ok(super::LeftoverRow {
+                queue: queue.map(|(_, why)| why.clone()),
                 id: r.get(0)?,
                 what: r.get(1)?,
                 why: r.get(2)?,
-                kind: r.get(3)?,
+                kind,
                 kind_why: r.get(4)?,
                 advice: r.get(5)?,
                 drop_as: r.get(6)?,
@@ -1048,7 +1054,7 @@ impl Reader {
                 actor: r.get(15)?,
                 not_alone: note.clone().filter(|_| go == Some(false)),
                 note,
-                queue: queue.clone().filter(|_| waits),
+                looked,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1068,6 +1074,17 @@ impl Reader {
     pub fn not_alone(&self, job: JobId) -> Result<Option<String>, StoreError> {
         let sql = "SELECT note FROM leftovers WHERE became_job = ?1 AND state = 'job' AND go = 0";
         Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+    }
+
+    /// 因為這件在做而劃掉、現在還劃著的：（件號, 內容, 哪件工作剩下的）。這件放棄了才印。
+    pub fn taken_by(&self, job: JobId) -> Result<Vec<(i64, String, JobId)>, StoreError> {
+        let sql = format!(
+            "SELECT id, what, job_id FROM leftovers WHERE by_job = ?1 AND {}",
+            leftovers::TAKEN
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// 第 `item` 件剩下的事是哪件工作剩下的；沒有那件回 `None`。

@@ -191,7 +191,7 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
             ("job", _) => "變成工作",
             (_, "ai") => "AI 做得了",
             (_, "later") => "時候沒到",
-            (_, "drop") => "AI 建議劃掉",
+            (_, "drop") if l.doubt.is_some() => "AI 建議劃掉",
             _ => "要你決定",
         };
         let more = match l.state.as_str() {
@@ -220,7 +220,7 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
                 plain(&l.advice)
             ));
         }
-        if let Some(note) = l.note.as_deref().filter(|_| l.state == "open") {
+        if let Some(note) = l.note.as_deref().filter(|_| l.state == "open" || l.looked) {
             out.push(format!("     {}", plain(note)));
         }
         if let Some(queue) = &l.queue {
