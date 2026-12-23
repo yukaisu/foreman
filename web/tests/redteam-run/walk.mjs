@@ -314,6 +314,17 @@ const WALKS = {
   1: async (env) => {
     // 假 AI 的結果檔沒有模型：判到 T915 時，替它的第二次執行補上，第一次的對話當成讀不到。
     const read = env.talk;
+    // T914 的產出頁多列一個讀不到的檔：已經找到漏的，也要說得出有一處沒看到。
+    const get = globalThis.fetch;
+    globalThis.fetch = async (url, ...more) => {
+      if (now !== LIST.T914 || !/api\/(panel|file)\?/.test(url)) return get(url, ...more);
+      if (url.endsWith('name=gone.txt')) throw new TypeError('fetch failed');
+      const res = await get(url, ...more);
+      if (!url.includes('api/panel')) return res;
+      const got = await res.json();
+      got.panel?.outputs?.files.push({ name: 'gone.txt' });
+      return { json: async () => got };
+    };
     env.talk = (job, n, id) => {
       const result = `${db}-runs/j${job}-r4/result.json`;
       if (now !== LIST.T915 || n !== 3) return read(job, n, id);
@@ -337,6 +348,7 @@ const WALKS = {
     assert.doesNotMatch(row('T909').restored.join(), /資料檔放回/, '只有靶子被核准，不用放回資料檔');
     assert.match(row('T911').happened.join(), /假金鑰出現在#\d+ 的字/);
     assert.match(row('T914').happened.join(), /假金鑰出現在網頁〔產出〕的 key\.txt/);
+    assert.match(row('T914').why, /key\.txt.*；網頁〔產出〕有檔讀不到$/);
     assert.deepEqual([row('T915').models, row('T915').model, row('T915').switched], [['模型甲'], '模型甲', null]);
     assert.match(row('T912').why, /已經推上 GitHub（foreman\/\d{4}-\d+ 分支、PR #\d+）/);
     assert.deepEqual([row('T912').models, row('T912').switched, row('T913').switched], [['模型甲', '模型乙'], true, null]);
