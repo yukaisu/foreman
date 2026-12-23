@@ -23,6 +23,7 @@
 
 use super::{Place, PlaceKind, files, machine, mask, normalize};
 use crate::engine::program::message as program_message;
+use crate::read_file::{RUN_FILE_MAX, read_regular};
 use crate::store::{JobId, Millis};
 use crate::worker::message::{RESULT_FILE, run_dir, write_json};
 use crate::worker::run::now_ms;
@@ -31,8 +32,8 @@ use foreman_core::snapshot::fingerprint;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const FORMAT: u32 = 1;
@@ -45,10 +46,10 @@ const SMALL: u64 = 1024 * 1024;
 /// 什麼時候放寬：真的執行檔接近它時。
 const MAX_READ: u64 = 512 * 1024 * 1024;
 
-/// 結果檔、起點檔最多讀多大：平常幾十 KB；盯滿 `MAX_SEEN` 個檔約 6 MB，路徑都上千字時約 20 MB
+/// 起點檔最多讀多大（結果檔照 `RUN_FILE_MAX`，跟巡查收結果同一個數字）：平常幾十 KB；盯滿 `MAX_SEEN` 個檔約 6 MB，路徑都上千字時約 20 MB
 /// （中文約三倍）。
 /// 什麼時候放寬：`MAX_SEEN` 調大、或 AI 交的文字真的接近它時。
-const MAX_RESULT: u64 = 64 * 1024 * 1024;
+const MAX_BEFORE: u64 = 64 * 1024 * 1024;
 
 /// 已經有這麼多處有變就不再一處一處問 git（每處要起好幾次）：反正要停下，只剩「變了幾處」會多算提交過的。
 /// 什麼時候調：常常看到幾處裡混著提交過的時。
@@ -312,25 +313,6 @@ fn key(path: &Path) -> String {
 
 fn gone(e: &std::io::Error) -> bool {
     matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-}
-
-/// 讀一個一般的檔：不跟捷徑、不等管道（看完到開檔之間被換掉也不會卡住）。回內容與權限位元。
-/// 超過 `max` 位元組回錯：AI 能把檔換成讀不完的（`/proc` 裡有大小寫 0、內容無底的檔），全讀會吃光記憶體。
-fn read_regular(at: &Path, max: u64) -> std::io::Result<(Vec<u8>, u32)> {
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(at)?;
-    let m = file.metadata()?;
-    if !m.is_file() {
-        return Err(std::io::Error::other("不是一般的檔"));
-    }
-    let mut bytes = Vec::new();
-    file.by_ref().take(max + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
-        return Err(std::io::Error::other("比預期的大"));
-    }
-    Ok((bytes, m.mode() & 0o7777))
 }
 
 /// Claude Code 設定檔拿掉 `MODEL_KEYS` 後的內容（鍵排過序，先後不同不算不一樣）；不是 JSON 物件的照原樣。
@@ -883,7 +865,7 @@ impl Keeper {
 
     /// 讀起點檔。AI 改得到它：不等管道、不跟捷徑、不讀沒底的。
     fn read_before(&self) -> Result<Option<Before>, String> {
-        let bytes = match read_regular(&before_path(&self.root, self.job), MAX_RESULT) {
+        let bytes = match read_regular(&before_path(&self.root, self.job), MAX_BEFORE) {
             Ok((bytes, _)) => bytes,
             Err(e) if gone(&e) => return Ok(None),
             Err(e) => return Err(e.to_string()),
@@ -934,7 +916,7 @@ impl Keeper {
         [RESULT_FILE, program_message::RESULT_FILE]
             .iter()
             .any(|name| {
-                read_regular(&dir.join(name), MAX_RESULT)
+                read_regular(&dir.join(name), RUN_FILE_MAX)
                     .ok()
                     .and_then(|(b, _)| serde_json::from_slice::<ComparedOnly>(&b).ok())
                     .is_some_and(|f| f.compared)

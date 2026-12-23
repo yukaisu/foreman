@@ -10,7 +10,7 @@
 //!   `tests/web_press_table.rs` 第二段逐列對回正本。
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
 
-use crate::engine::program::github::{MERGE, MERGEABLE, MERGED, NOT_PRESSED};
+use crate::engine::program::github::{MERGEABLE, MERGED, needs_merge_press};
 use crate::store::risk;
 use crate::store::snap::{HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
@@ -104,25 +104,11 @@ impl<'a> Seen<'a> {
         foreman_core::table::send_back_to(r.table.as_ref()?, *step)
     }
 
-    /// 停在合併那格、缺的只是你按〔合併〕：PR 還能合，停下的原因是沒有你按過的紀錄（`NOT_PRESSED`）。
-    /// 認原因、不看同意清單是不是空的：GitHub 沒登入、PR 被關、合掉的是別的版本時清單也是空的，按〔合併〕卻沒用。
-    /// 拿掉認原因或看 PR 狀態那半，tests/web_press_table.rs 的「停在合併但原因是別的」那幾列會紅。
+    /// 停在合併那格、缺的只是你按〔合併〕（`github::needs_merge_press`）。
     fn needs_merge_press(&self) -> bool {
-        let Some(r) = self.ok() else {
-            return false;
-        };
-        let Status::WaitingYou {
-            step,
-            why: foreman_core::decide::Why::Broken { reason },
-            ..
-        } = &r.row.job.status
-        else {
-            return false;
-        };
-        let body = r.table.as_ref().and_then(|t| t.steps.get(*step));
-        reason.starts_with(NOT_PRESSED)
-            && matches!(body.map(|s| &s.body), Some(Body::Program { action, .. }) if action == MERGE)
-            && self.side.pr.as_ref().is_some_and(|p| p.state == MERGEABLE)
+        let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
+        self.ok()
+            .is_some_and(|r| needs_merge_press(&r.row.job.status, r.table.as_ref(), pr))
     }
 
     /// 表裡現在這格或後面有沒有問 `ask` 的關卡（還沒開始的從第 0 格算；做完、取消的沒有）。

@@ -74,3 +74,19 @@ fn looking_leaves_no_new_files_and_reads_odd_paths() {
     assert!(!is_stage(&dir.join("missing.db")));
     assert_eq!(names(&dir), before);
 }
+
+/// 控制程式把寫入日誌搬回主檔的途中，檔頭寫的頁數會比檔案實際的多：照樣認得出記號。
+#[test]
+fn a_file_still_growing_is_recognised() {
+    let dir = temp_dir("stage-mark-growing");
+    let db = dir.join("foreman.db");
+    drop(Writer::create_marked(&db, clock(), STAGE_ID, FIRST_JOB).unwrap());
+    let len = std::fs::metadata(&db).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&db)
+        .unwrap()
+        .set_len(len - 4096)
+        .unwrap();
+    assert!(is_stage(&db));
+}

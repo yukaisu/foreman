@@ -800,3 +800,10 @@ fn check_print_covers_schema_prompts_and_titles() {
     // 切法不同、接起來一樣：指紋不同。
     assert_ne!(print_of(&["ab", "c"]), print_of(&["a", "bc"]));
 }
+
+/// 資料檔給相對路徑時，驗 Claude Code 用的資料夾仍是完整路徑：驗的工人與 AI 都在別的資料夾跑。
+#[test]
+fn paths_are_absolute_even_for_a_relative_db() {
+    let root = foreman::claude_versions::Paths::for_db(std::path::Path::new("f.db")).root;
+    assert_eq!(root, std::env::current_dir().unwrap().join("f.db-claude"));
+}

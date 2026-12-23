@@ -18,11 +18,13 @@
 //! - 已經在跑的 AI 不受刪舊版影響（Linux 刪檔不影響已經起來的程序），所以刪舊版不等工人。
 
 use crate::cmd_claude_check::check_print;
+use crate::read_file::{RUN_FILE_MAX, new_tmp, read_regular, text};
 use crate::store::Millis;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -50,12 +52,13 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// 資料檔旁邊的 `<資料檔名>-claude/`。
+    /// 資料檔旁邊的 `<資料檔名>-claude/`。一律完整路徑：驗的工人、AI 都在別的資料夾跑。
     pub fn for_db(db: &Path) -> Paths {
         let mut name = db.file_name().unwrap_or_default().to_os_string();
         name.push("-claude");
+        let root = db.with_file_name(name);
         Paths {
-            root: db.with_file_name(name),
+            root: std::path::absolute(&root).unwrap_or(root),
         }
     }
 
@@ -90,10 +93,9 @@ impl Paths {
         self.root.join("reports")
     }
 
-    /// 給 AI 的誘餌登入放哪（`worker/decoy.rs`）：每套控制程式一份。AI 在別的資料夾跑，所以轉成絕對路徑。
+    /// 給 AI 的誘餌登入放哪（`worker/decoy.rs`）：每套控制程式一份。
     pub fn decoy(&self) -> PathBuf {
-        let dir = self.root.join(crate::worker::decoy::DIR);
-        std::path::absolute(&dir).unwrap_or(dir)
+        self.root.join(crate::worker::decoy::DIR)
     }
 
     pub fn check(&self) -> PathBuf {
@@ -403,11 +405,11 @@ pub fn prune(
 /// 讀不到（權限、磁碟）回錯：當成空的會把驗過的全部重驗一次，那是讀得懂但真的空時才該做的事。
 pub fn read_record(paths: &Paths) -> Result<(Record, Option<String>), String> {
     let file = paths.record();
-    let text = match std::fs::read_to_string(&file) {
+    let text = match read_regular(&file, RUN_FILE_MAX).and_then(|(b, _)| text(b)) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Record::empty(), None)),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            return Ok((Record::empty(), Some(unreadable(&file, "不是 UTF-8"))));
+            return Ok((Record::empty(), Some(unreadable(&file, &e.to_string()))));
         }
         Err(e) => return Err(format!("讀不到 {}：{e}", file.display())),
     };
@@ -478,7 +480,7 @@ pub fn write_record(_lock: &Held, paths: &Paths, record: &Record) -> Result<(), 
     std::fs::create_dir_all(&paths.root).map_err(fail)?;
     let bytes = serde_json::to_vec_pretty(record).map_err(|e| fail(std::io::Error::other(e)))?;
     let tmp = paths.root.join(".versions.json.tmp");
-    let mut f = File::create(&tmp).map_err(fail)?;
+    let mut f = new_tmp(&tmp).map_err(fail)?;
     f.write_all(&bytes).map_err(fail)?;
     f.sync_all().map_err(fail)?;
     std::fs::rename(&tmp, &file).map_err(fail)
@@ -526,6 +528,8 @@ pub fn take_lock(paths: &Paths) -> Result<Held, LockError> {
         .create(true)
         .truncate(false)
         .write(true)
+        // 位置被放了管道時馬上回錯，不等有人來讀；是連結也不跟。
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&path)
         .map_err(|e| LockError::Io(format!("開不了 {}：{e}", path.display())))?;
     match file.try_lock() {

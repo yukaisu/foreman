@@ -308,7 +308,14 @@ fn every_place_is_covered() {
     }
 }
 
-/// 真的 AI 下過的 353 行全部准，而且判得快。
+/// 這條執行緒到現在用掉的處理器時間（系統記的，第一個數字是奈秒）。
+fn on_cpu() -> Duration {
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    Duration::from_nanos(text.split(' ').next().unwrap().parse().unwrap())
+}
+
+/// 真的 AI 下過的 353 行全部准，而且判得快：一行最多用 1 秒處理器時間（平常不到 0.1 秒）。工人 30 秒沒回 AI 就當不准，
+/// 留 30 倍是給慢的機器；規則寫成「越長越慢好幾倍」時這裡會先紅。
 #[test]
 fn real_commands_pass() {
     let mut slowest = (Duration::ZERO, String::new());
@@ -333,18 +340,10 @@ fn real_commands_pass() {
             .starts_with("cd .. && python3 - <<'EOF'\nimport re\np='web/index.html'")
             || command.contains("../todo-alldone.json");
         let cwd = if in_web { work.join("web") } else { work };
-        // 別的測試檔同時在跑時會被擠慢：偏慢的最多量五次、取最快的。真的變慢的，五次都慢。
-        // 500 毫秒是下面 1 秒限制的一半，平常不到 100；GitHub 上不再誤紅就可以少量幾次。
-        let time = || {
-            let start = Instant::now();
-            (denies(&command, &cwd, &ctx), start.elapsed())
-        };
-        let (got, mut took) = time();
-        for _ in 0..4 {
-            if took > Duration::from_millis(500) {
-                took = took.min(time().1);
-            }
-        }
+        // 看這條執行緒真的用掉的處理器時間，不看過了多久：別的測試同時在跑、排不到處理器的那段不算。
+        let start = on_cpu();
+        let got = denies(&command, &cwd, &ctx);
+        let took = on_cpu() - start;
         slowest = slowest.max((took, command.clone()));
         assert_eq!(got, [], "{command}");
         count += 1;
