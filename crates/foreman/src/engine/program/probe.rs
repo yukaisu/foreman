@@ -19,6 +19,7 @@ use super::run_checks::{Runner, moved, on_main, one_round, put_script};
 use super::workspace::open::{checkout_main, fetch_main};
 use super::workspace::{broken, need};
 use super::{BackgroundDone, Mark};
+use crate::cmd_job::shell_word;
 use crate::guard::prints::GitSettings;
 use crate::store::Project;
 use crate::store::probe::{Found, ProbeSaid};
@@ -61,7 +62,7 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
     if git.join(PROBED).exists() || origin != *p.remote.as_ref().unwrap_or(&p.path) {
         return Ok(broken(format!(
             "這份資料夾查過、查到一半，或開好之後專案改登記到別處，不能接著查。請下 foreman project check {}，會從全新的資料夾查起",
-            p.name
+            shell_word(&p.name)
         ))
         .into());
     }
@@ -76,8 +77,8 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
     found.missing.extend(own_paths(p));
     let script = match &p.checks {
         None => Err(format!(
-            "沒登記檢查腳本（專案自己寫的、一次跑完測試的那支）：foreman project set {} --path {} --checks <repo 裡的腳本>",
-            p.name, p.path
+            "沒登記檢查腳本（專案自己寫的、一次跑完測試的那支）：登記時加 --checks <{} 裡的腳本>",
+            p.path
         )),
         Some(c) => on_main(ws, c, &[])?.ok_or_else(|| {
             format!(
@@ -101,7 +102,7 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
                 .map_err(|e| format!("寫不進 {}：{e}", git.join(PROBED).display()))?;
             mark("probe:marked")?;
             let mut runner = Runner::new(order, &script, control, dir);
-            run_all(&mut runner, p, limit, &mut found, mark)?;
+            run_all(&mut runner, control, p, limit, &mut found, mark)?;
             if let Some(why) = moved(control, &tested)? {
                 (found.missing).push(format!(
                     "裝套件或跑測試會改到進了版控的檔，真的工作跑到這裡也會停：{why}"
@@ -131,8 +132,11 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
 }
 
 /// 全部跑一次；過了再把登記的每一種各跑一次，最後算真的跑檢查那格最久要多久。查到的寫進 `found`。
+/// 每一種跑之前把沒進版控的檔清乾淨：真的跑檢查是在全新的一份裡先跑改到的那種，那一種自己沒裝套件、靠別種編出來的東西，
+/// 不清就看不出來。拿掉 tests/project_check.rs「每一種要自己裝得起來」會紅。
 fn run_all(
     runner: &mut Runner,
+    control: &Path,
     p: &Project,
     limit: Duration,
     found: &mut Found,
@@ -151,6 +155,7 @@ fn run_all(
             kinds.push(kind);
         }
     }
+    let began = Instant::now();
     // 跑一次（含重跑紅的）：各自重新起算期限，回結果與花了多久。
     let mut go = |checks: &[String], full: bool| {
         let start = Instant::now();
@@ -163,7 +168,7 @@ fn run_all(
     let bad = match got {
         _ if late => Some(too_long("測試")),
         Err(why) => Some(format!(
-            "還沒跑到測試就停了，多半是套件裝不起來或程式編不過。{why}"
+            "檢查腳本沒跑完，或回報跟結束碼對不上（沒寫回報的，多半是套件裝不起來或程式編不過）。{why}"
         )),
         Ok(round) => {
             found.total = round.report.total;
@@ -190,13 +195,31 @@ fn run_all(
     }
 
     let mut parts = Duration::ZERO;
+    let left = |from: usize, why: &str| -> Vec<String> {
+        (kinds.iter().skip(from))
+            .map(|k| format!("{k} 這一種（{why}）"))
+            .collect()
+    };
     for (i, kind) in kinds.iter().enumerate() {
+        // 這一格的時限（tables/project-check.toml）要裝得下還沒開始的這一次：太多種又都慢時自己停下說原因，
+        // 不等巡查判逾時（那樣專案一直停在「還沒查」）。
+        if began.elapsed() > limit * 3 {
+            (found.missing).push(
+                "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）".to_string(),
+            );
+            found.unchecked.extend(left(i, "時間用完"));
+            return Ok(());
+        }
+        if let Err(e) = Git::local(control).args(["clean", "-ffdxq"]).run() {
+            (found.missing).push(format!("跑測試留下清不掉的檔，後面幾種查不了：{e}"));
+            found.unchecked.extend(left(i, "清不掉上一次留下的檔"));
+            return Ok(());
+        }
         let (got, late, took) = go(std::slice::from_ref(*kind), false)?;
         parts += took;
         if late {
             found.missing.push(too_long(&format!("{kind} 這一種")));
-            let rest = kinds.iter().skip(i + 1);
-            (found.unchecked).extend(rest.map(|k| format!("{k} 這一種（前一種沒跑完）")));
+            found.unchecked.extend(left(i + 1, "前一種沒跑完"));
             return Ok(());
         }
         match got {
@@ -219,13 +242,18 @@ fn run_all(
                 }
             }
         }
+        // 已經超過就不用再跑：後面的種類只會更久。
+        if full_took + parts.min(full_took) > limit {
+            found.unchecked.extend(left(i + 1, "已經太久了"));
+            break;
+        }
     }
     // 真的跑檢查：改到的那幾種合起來跑一次、再全部跑一次。合起來最久是各種加總，但不會比全部跑一次久。
     let worst = full_took + parts.min(full_took);
     found.took_min = Some(minutes(worst));
     if worst > limit {
         found.missing.push(format!(
-            "跑完要 {} 分鐘，超過真的工作給的 {} 分鐘（先跑改到的那幾種、再全部跑一次，合起來算）：讓檢查腳本分開同時跑",
+            "跑完至少要 {} 分鐘，超過真的工作給的 {} 分鐘（先跑改到的那幾種、再全部跑一次，合起來算）：讓檢查腳本分開同時跑",
             minutes(worst),
             minutes(limit)
         ));

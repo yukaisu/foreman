@@ -89,7 +89,7 @@ use crate::guard::prints::{Built, Watch, before_path, watch_of};
 use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
-use crate::store::probe::{PROBE_PROJECT, not_ready};
+use crate::store::probe::{PROBE_PROJECT, next_steps, not_ready};
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
@@ -1540,13 +1540,14 @@ impl<V: Services> Watcher<V> {
             }
         };
         // 登記過卻沒查過跑不跑得起來的專案，不開資料夾。開工作那時擋過一次（`insert_job_in`），這裡擋不經過那裡的：
-        // 先開工作後登記、上層工作開的子工作、升級前就排著的、退回重開資料夾的。拿掉 tests/project_check.rs 會紅。
+        // 先開工作後登記、上層工作開的子工作、升級前就排著的、退回重開資料夾的。拿掉 tests/watch_tick.rs 的 row_65 會紅。
         if action == "open-workspace"
             && let Some(check) = (self.reader.project_check(&r.row.project))
                 .map_err(|e| NoOrder::Later(e.to_string()))?
             && let Some(why) = not_ready(&r.row.project, &check, table)
         {
-            return Err(NoOrder::Stop(format!("{why}；查過之後按再試")));
+            let how = next_steps(&r.row.project, |rest| format!("foreman project {rest}"));
+            return Err(NoOrder::Stop(format!("{why}。{how}；查過之後按〔重試〕")));
         }
         let workspace = if NEEDS_WORKSPACE.contains(&action.as_str()) {
             let mut ws = self.workspace_part(job, &r.row.project, &r.row.title)?;

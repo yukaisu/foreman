@@ -120,7 +120,7 @@ impl Rig {
             ..store_common::new_job("改一段")
         };
         self.f.h.open_job(job).map_err(|e| match e {
-            StoreError::ProjectNotReady { why, .. } => why,
+            e @ StoreError::ProjectNotReady { .. } => e.to_string(),
             other => panic!("該是專案還沒好：{other}"),
         })
     }
@@ -184,7 +184,8 @@ fn every_reason_to_refuse_is_named_and_blocks_work() {
         &'a [(&'a str, &'a str)],
         &'a [&'a str],
     );
-    let rows: [Row; 10] = [
+    let odd = says("", 3, r#"{"format":1,"total":2,"red":[],"skipped":[]}"#);
+    let rows: [Row; 11] = [
         (
             "gone",
             None,
@@ -198,6 +199,12 @@ fn every_reason_to_refuse_is_named_and_blocks_work() {
             &["多半是套件裝不起來", "ERR 找不到套件 no-such-package"],
         ),
         ("red", Some(&red), web, &["測試有 1 個紅的：甲 匯出"]),
+        (
+            "odd-code",
+            Some(&odd),
+            &[],
+            &["回報跟結束碼對不上", "結束碼 3", "回報卻沒有紅的"],
+        ),
         ("zero", Some(&zero), &[], &["一個測試都沒跑到"]),
         ("skip", Some(&skipped), &[], &["1 個全部跳過"]),
         (
@@ -446,6 +453,64 @@ fn picked_kinds_count_towards_the_time() {
     assert!(found.missing[0].contains("合起來算"), "{found:?}");
 }
 
+/// 已經超過就不再跑後面的種類；種類多到這一格的時限裝不下，自己停下說原因，不等巡查判逾時。
+#[test]
+fn too_many_slow_kinds_stop_early_and_say_why() {
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let (_s, mut o) = opened("early", &says("sleep 3", 0, ok));
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
+    let found = go(&o, Duration::from_secs(5));
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(found.missing[0].contains("合起來算"), "{found:?}");
+    assert_eq!(found.unchecked, ["py 這一種（已經太久了）"]);
+
+    // 全部跑一次很快、每一種都慢：加起來不算超過，但一種一種查不完。
+    let slow = says("[ -z \"$FOREMAN_CHECKS\" ] || sleep 1", 0, ok);
+    let (_s, mut o) = opened("many", &slow);
+    let names: Vec<String> = (0..12).map(|n| format!("k{n}")).collect();
+    let picks: Vec<(&str, &str)> = names.iter().map(|n| ("web/", n.as_str())).collect();
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&picks);
+    let found = go(&o, Duration::from_secs(3));
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(found.missing[0].contains("種類太多"), "{found:?}");
+    assert!(
+        found.unchecked.last().unwrap() == "k11 這一種（時間用完）",
+        "{found:?}"
+    );
+}
+
+/// 每一種要自己裝得起來：只有全部跑一次時才裝套件的，真的工作先跑改到的那一種就會紅，查的時候要看得出來。
+#[test]
+fn a_kind_that_leans_on_the_full_run_is_caught() {
+    let script = "#!/bin/sh\n[ -n \"$FOREMAN_CHECKS\" ] || mkdir -p target/dep\n[ -d target/dep ] || { echo 'ERR 套件還沒裝'; exit 1; }\nprintf '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
+    // 假專案的 .gitignore 列了 target/：裝出來的東西多半不進版控，照樣要清掉。
+    let (_s, mut o) = opened("lean", script);
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web")]);
+    let found = go(&o, LONG);
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(
+        found.missing[0].contains("登記了 web 這一種")
+            && found.missing[0].contains("ERR 套件還沒裝"),
+        "{found:?}"
+    );
+}
+
+/// 自己寫的步驟表裡放了查專案那格：不因此放過，那一格查了沒過照樣往下走。
+#[test]
+fn a_table_that_checks_the_project_itself_is_still_refused() {
+    let r = rig("own-table", Some(GOOD), &[]);
+    let table = TABLE.replace("name = \"project-check\"", "name = \"mine\"");
+    assert_ne!(table, TABLE);
+    let (snapshot, _) = foreman_core::snapshot::freeze(&table, &none).unwrap();
+    let job = foreman::store::NewJob {
+        snapshot,
+        given: Default::default(),
+        ..store_common::new_job("自己查")
+    };
+    let e = r.f.h.open_job(job).unwrap_err();
+    assert!(matches!(e, StoreError::ProjectNotReady { .. }), "{e:?}");
+}
+
 /// 查的時候別處盯著的檔變了（可能是你改的）：停下、不交查到什麼，專案狀態就不會動。
 #[test]
 fn a_change_elsewhere_drops_the_result() {
@@ -633,4 +698,102 @@ fn from_the_command_line_register_fail_fix_and_check_again() {
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("專案 nope 還沒登記"), "{text}");
     assert!(Path::new(user).join(CHECKS).exists());
+}
+
+/// 印出來給人照抄的指令：名字有空白、只用本機的專案，照抄都跑得動、帶著同一份資料檔、登記不走樣。
+#[test]
+fn printed_commands_can_be_copied_as_they_are() {
+    let s = site("check-copy");
+    let red = says("", 1, r#"{"format":1,"total":1,"red":["甲"],"skipped":[]}"#);
+    std::fs::create_dir_all(s.user.join("scripts")).unwrap();
+    std::fs::write(s.user.join(CHECKS), red).unwrap();
+    let cli = Cli {
+        db: s.dir.join("f.db"),
+        home: s.dir.clone(),
+    };
+    let user = s.user.to_str().unwrap();
+    let (code, text) = cli.run(&[
+        "project",
+        "set",
+        "my demo",
+        "--path",
+        user,
+        "--branch",
+        "main",
+        "--local",
+        "--checks",
+        CHECKS,
+        "--pick",
+        "web/,a b/=web,py",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    let row = || {
+        let conn = rusqlite::Connection::open(&cli.db).unwrap();
+        let sql =
+            "SELECT name, path, remote IS NULL, branch, checks, pick, check_state FROM projects";
+        conn.query_row(sql, [], |r| {
+            Ok((0..7)
+                .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                .collect::<Vec<_>>())
+        })
+        .unwrap()
+    };
+    // 照抄印的整行：換掉開頭的 foreman，經 shell 跑。
+    let copy = |text: &str| {
+        let at = text
+            .rfind("foreman project ")
+            .unwrap_or_else(|| panic!("沒印指令：{text}"));
+        let line = text[at..].lines().next().unwrap();
+        let line = line.split(['；', '（']).next().unwrap();
+        let o = Command::new("sh")
+            .args(["-c", &line.replacen("foreman", &format!("'{BIN}'"), 1)])
+            .env("HOME", &cli.home)
+            .env("FOREMAN_TEST_AS", "editor")
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
+            .output()
+            .unwrap();
+        let said = String::from_utf8([o.stdout, o.stderr].concat()).unwrap();
+        (o.status.code().unwrap(), format!("{line}\n{said}"))
+    };
+    // 控制程式沒開時再查一次：不只說在查，也說要開了才會查。
+    let (code, text) = cli.run(&["project", "check", "my demo"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("已經在查了：工作 1（控制程式現在沒開，開了才會查）"),
+        "{text}"
+    );
+    let (code, said) = copy(&text);
+    assert!(code == 0 && said.contains("正在查：工作 1"), "{said}");
+
+    // 記成查過沒過，不起控制程式。
+    let conn = rusqlite::Connection::open(&cli.db).unwrap();
+    conn.execute(
+        "UPDATE projects SET check_state = 'failed', check_at = 1, check_found = '{\"missing\":[\"甲\"]}'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let before = row();
+    let (_, text) = cli.run(&["project", "list", "my demo"]);
+    assert!(text.contains("要改登記的話，拿現在這份去改"), "{text}");
+    let (code, said) = copy(&text);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(row(), before, "照抄之後登記變了：{said}");
+
+    let work = s.dir.join("work.toml");
+    std::fs::write(&work, WORK).unwrap();
+    let new = [
+        "job",
+        "new",
+        work.to_str().unwrap(),
+        "--project",
+        "my demo",
+        "--title",
+        "改一段",
+    ];
+    let (code, text) = cli.run(&new);
+    assert_eq!(code, 1, "{text}");
+    let (code, said) = copy(&text);
+    assert!(code == 0 && said.contains("工作 1"), "{said}");
 }

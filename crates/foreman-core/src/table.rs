@@ -200,7 +200,7 @@ pub enum Body {
         sets: Vec<String>,
         timeout_min: Option<u32>,
         on_fail: Option<BackTo>,
-        /// 改了哪些路徑就跑哪些檢查，照順序（格式 4 起；之前一律空的）。空的就是全跑。
+        /// 改了哪些路徑就跑哪些檢查，照順序（格式 4 起；之前一律空的）。只查寫法、不照做：先跑哪幾種看專案登記的。
         pick: Vec<Pick>,
         /// 查前面哪幾格交的文字，格子的 id（只有 `CHECK_WORDS`；其他一律空的）。
         reads: Vec<String>,

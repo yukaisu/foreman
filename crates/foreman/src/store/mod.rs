@@ -1564,7 +1564,7 @@ pub enum StoreError {
         because: String,
         child: Option<usize>,
     },
-    /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是整句，寫了怎麼辦。
+    /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
     ProjectNotReady {
         project: String,
         why: String,
@@ -1687,7 +1687,10 @@ impl fmt::Display for StoreError {
                 "資料檔不在：{}；路徑打錯了嗎？第一次用先 foreman job new",
                 path.display()
             ),
-            StoreError::ProjectNotReady { why, .. } => write!(f, "{why}"),
+            StoreError::ProjectNotReady { project, why } => {
+                let cmd = |rest: &str| format!("foreman project {rest}");
+                write!(f, "{why}。{}", probe::next_steps(project, cmd))
+            }
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,
                 "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\

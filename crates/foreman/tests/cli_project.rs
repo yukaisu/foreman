@@ -196,8 +196,8 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(
         o.out,
         format!(
-            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 步驟表那份；還沒查跑不跑得起來，正在查（工作 2）\n\
-             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 步驟表那份；還沒查跑不跑得起來，正在查（工作 3）\n"
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記；還沒查跑不跑得起來，正在查（工作 2）\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記；還沒查跑不跑得起來，正在查（工作 3）\n"
         )
     );
 }

@@ -2487,7 +2487,7 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
     assert!(r.starts().is_empty(), "還沒查過不起程式");
     let why = r.why(job);
     assert!(
-        why.contains("還沒查過跑不跑得起來") && why.contains("查過之後按再試"),
+        why.contains("還沒查過跑不跑得起來") && why.contains("查過之後按〔重試〕"),
         "{why}"
     );
     store_common::mark_checked(&r.db, "foreman");

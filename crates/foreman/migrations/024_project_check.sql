@@ -8,6 +8,6 @@
 ALTER TABLE projects ADD COLUMN pick TEXT CHECK (pick IS NULL OR json_valid(pick));
 -- 空的是還沒查；passed 是可以開工作，failed 是查過、還不能。
 ALTER TABLE projects ADD COLUMN check_state TEXT CHECK (check_state IN ('passed', 'failed'));
--- 查到什麼：缺哪幾樣、跑多久、幾個測試、跳過哪幾個（JSON，長相見 store/mod.rs 的 Found）。
+-- 查到什麼：缺哪幾樣、跑多久、幾個測試、跳過哪幾個（JSON，長相見 store/probe.rs 的 Found）。
 ALTER TABLE projects ADD COLUMN check_found TEXT CHECK (check_found IS NULL OR json_valid(check_found));
 ALTER TABLE projects ADD COLUMN check_at INTEGER;

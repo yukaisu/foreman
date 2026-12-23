@@ -55,11 +55,16 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             match read_check(&ctx, &name) {
                 Err(code) => code,
                 Ok(None) => {
-                    say(&format!("沒有照做：{}", unknown(&name)));
+                    say(&format!("沒有照做：{}", unknown(&ctx, &name)));
                     1
                 }
                 Ok(Some(ProjectCheck { last: Some(l), .. })) if l.now == ProbeNow::Running => {
-                    say(&format!("已經在查了：工作 {}。{}", l.job, see(&ctx, &name)));
+                    say(&format!(
+                        "已經在查了：工作 {}{}。{}",
+                        l.job,
+                        wait_note(&door),
+                        see(&ctx, &name)
+                    ));
                     0
                 }
                 Ok(Some(_)) => recheck(&ctx, &door, &name),
@@ -147,8 +152,9 @@ fn after_set(ctx: &Ctx, door: &Door, name: &str, same: bool) -> u8 {
     match check {
         Some(ProjectCheck { last: Some(l), .. }) if same && l.now == ProbeNow::Running => {
             say(&format!(
-                "正在查跑不跑得起來：工作 {}。{}",
+                "正在查跑不跑得起來：工作 {}{}。{}",
                 l.job,
+                wait_note(door),
                 see(ctx, name)
             ));
             0
@@ -183,10 +189,7 @@ fn recheck(ctx: &Ctx, door: &Door, name: &str) -> u8 {
     });
     match opened {
         Ok(job) => {
-            let wait = match door {
-                Door::Own(_) => "（控制程式現在沒開，開了才會查）",
-                Door::Daemon { .. } => "",
-            };
+            let wait = wait_note(door);
             say(&format!(
                 "開始查跑不跑得起來：工作 {job}{wait}。{}",
                 see(ctx, name)
@@ -226,8 +229,45 @@ fn see(ctx: &Ctx, name: &str) -> String {
     format!("結果看 {cmd}")
 }
 
-fn unknown(name: &str) -> String {
-    format!("專案 {name} 還沒登記：先 foreman project set {name} --path <repo 的資料夾>")
+fn unknown(ctx: &Ctx, name: &str) -> String {
+    let cmd = ctx.project_cmd(&format!("set {} --path <repo 的資料夾>", shell_word(name)));
+    format!("專案 {name} 還沒登記：先 {cmd}")
+}
+
+/// 控制程式沒開時排著的不會動，要說一聲。
+fn wait_note(door: &Door) -> &'static str {
+    match door {
+        Door::Own(_) => "（控制程式現在沒開，開了才會查）",
+        Door::Daemon { .. } => "",
+    }
+}
+
+/// 照現在登記的內容再登記一次的整行指令。主分支與遠端沒給會重新從 repo 讀，所以一律帶上：
+/// 少帶 `--local`，只用本機的專案會變成連遠端。
+fn set_again(ctx: &Ctx, p: &Project) -> String {
+    let mut words = vec!["set".to_string(), shell_word(&p.name)];
+    let mut flag = |name: &str, value: &str| {
+        words.push(name.to_string());
+        words.push(shell_word(value));
+    };
+    flag("--path", &p.path);
+    flag("--branch", &p.branch);
+    if let Some(r) = &p.remote {
+        flag("--remote", r);
+    }
+    if let Some(c) = &p.checks {
+        flag("--checks", c);
+    }
+    for x in p.pick.iter().flatten() {
+        flag(
+            "--pick",
+            &format!("{}={}", x.paths.join(","), x.run.join(",")),
+        );
+    }
+    if p.remote.is_none() {
+        words.push("--local".to_string());
+    }
+    ctx.project_cmd(&words.join(" "))
 }
 
 enum Sub {
@@ -548,7 +588,7 @@ fn list(ctx: &Ctx) -> u8 {
             Err(e) => return report(ctx, &e),
         };
         let remote = p.remote.as_deref().unwrap_or("沒有（只用本機）");
-        let checks = p.checks.as_deref().unwrap_or("步驟表那份");
+        let checks = p.checks.as_deref().unwrap_or("還沒登記");
         let pick = (p.pick.as_ref()).map_or_else(String::new, |v| {
             format!("，改了哪裡先跑哪種 {}", picks_text(v))
         });
@@ -589,7 +629,7 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
     let check = match read_check(ctx, name) {
         Ok(Some(c)) => c,
         Ok(None) => {
-            say(&format!("沒有照做：{}", unknown(name)));
+            say(&format!("沒有照做：{}", unknown(ctx, name)));
             return 1;
         }
         Err(code) => return code,
@@ -625,7 +665,7 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
     }
     let running = match &check.last {
         Some(l) if l.now == ProbeNow::Running => {
-            lines.push(format!("正在查：工作 {}", l.job));
+            lines.push(format!("正在查：工作 {}（控制程式開著才會查）", l.job));
             true
         }
         Some(l) if l.now == ProbeNow::Stopped => {
@@ -646,6 +686,19 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
                 format!("補好後重查：{again}（會另開一件，從全新資料夾查起）")
             }
         });
+    }
+    if matches!(check.state, CheckState::Failed { .. }) {
+        match open_reader(&ctx.db).and_then(|r| match r {
+            Some(r) => r.project(name),
+            None => Ok(None),
+        }) {
+            Ok(Some(p)) => lines.push(format!(
+                "要改登記的話，拿現在這份去改：{}",
+                set_again(ctx, &p)
+            )),
+            Ok(None) => {}
+            Err(e) => return report(ctx, &e),
+        }
     }
     say(&lines.join("\n"));
     0

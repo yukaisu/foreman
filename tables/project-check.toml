@@ -17,8 +17,8 @@ id = "probe"
 kind = "program"
 label = "查跑不跑得起來"
 action = "probe-project"
-# 全跑一次、每一種再各跑一次，每一次最多 30 分鐘（engine/program/probe.rs 的 CHECKS_MIN）。
-timeout_min = 120
+# 每跑一次最多 30 分鐘（engine/program/probe.rs 的 CHECKS_MIN），跑滿 90 分鐘就不再開始下一種；多的 30 分鐘留給裝套件前後的事。
+timeout_min = 150
 
 [[step]]
 id = "cleanup"

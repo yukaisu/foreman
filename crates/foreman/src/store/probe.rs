@@ -7,6 +7,7 @@
 
 use super::writer::pick_text;
 use super::{JobId, Millis, Project, StoreError};
+use crate::cmd_job::shell_word;
 use foreman_core::snapshot;
 use foreman_core::table::{Body, Table};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -153,25 +154,32 @@ fn step_of(table: &Table, want: &str) -> Option<usize> {
 }
 
 /// 這張表開的工作現在能不能碰這個專案的程式碼：不能就回為什麼、怎麼辦。
-/// 只管會開資料夾的表；查專案自己那張不擋（不然永遠查不了）。查過、正在重查的照舊能開。
+/// 只管會開資料夾的表；查專案自己那張不擋（不然永遠查不了），照表名認：別張表裡放了查專案那格也照擋，那一格查了沒過照樣往下走。
+/// 查過、正在重查的照舊能開。怎麼辦那半句由 `next_steps` 接（指令那側要帶 `--db`）。
 pub fn not_ready(name: &str, check: &ProjectCheck, table: &Table) -> Option<String> {
-    if step_of(table, OPEN_WORKSPACE).is_none() || step_of(table, PROBE_PROJECT).is_some() {
+    if step_of(table, OPEN_WORKSPACE).is_none() || table.name == PROBE_TABLE {
         return None;
     }
     let running = (check.last.as_ref()).filter(|l| l.now == ProbeNow::Running);
     Some(match (&check.state, running) {
         (CheckState::Passed { .. }, _) => return None,
         (_, Some(l)) => format!(
-            "專案 {name} 正在查跑不跑得起來（工作 {}），查完才開得了工作。看查得怎樣：foreman project list {name}",
+            "專案 {name} 正在查跑不跑得起來（工作 {}），查完才開得了工作",
             l.job
         ),
-        (CheckState::Failed { .. }, None) => format!(
-            "專案 {name} 查過、還不能開工作。看缺什麼：foreman project list {name}；補好後重查：foreman project check {name}"
-        ),
-        (CheckState::Unknown, None) => format!(
-            "專案 {name} 還沒查過跑不跑得起來。先查：foreman project check {name}；看結果：foreman project list {name}"
-        ),
+        (CheckState::Failed { .. }, None) => format!("專案 {name} 查過、還不能開工作"),
+        (CheckState::Unknown, None) => format!("專案 {name} 還沒查過跑不跑得起來"),
     })
+}
+
+/// 接在 `not_ready` 後面：要下哪兩行。`cmd` 把 `list 名字` 變成整行指令。
+pub fn next_steps(name: &str, cmd: impl Fn(&str) -> String) -> String {
+    let name = shell_word(name);
+    format!(
+        "看缺什麼：{}；要查（補好後重查）：{}",
+        cmd(&format!("list {name}")),
+        cmd(&format!("check {name}"))
+    )
 }
 
 /// 記下查到的。登記的內容跟查的時候用的那一份不一樣（查到一半改了登記）就不記：那是查舊的那份得到的。
