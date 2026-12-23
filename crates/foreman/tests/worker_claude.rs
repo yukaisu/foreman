@@ -20,12 +20,14 @@ use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
     AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, OrderCriteria, Outcome, Quota,
-    QuotaWindow, RESULT_FILE, SaidFile, SaidOption, SaidQuestion, SaidText, Summary, read_finish,
-    write_order,
+    QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidText, Summary,
+    read_finish, write_order,
 };
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::{LINE_NAMES, LINES_FOR, MOCKUP, TEXT_KINDS};
+use foreman_core::said::{
+    DROP_AS, LEFTOVER_KINDS, LEFTOVERS, LINE_NAMES, LINES_FOR, MOCKUP, TEXT_KINDS,
+};
 use foreman_core::table::Value as FactValue;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -636,6 +638,9 @@ fn the_form_matches_the_shared_lists() {
     let schema: Value = serde_json::from_str(RESULT_SCHEMA).unwrap();
     let texts = &schema["properties"]["texts"]["items"]["properties"]["kind"]["enum"];
     assert_eq!(texts, &serde_json::json!(TEXT_KINDS));
+    let left = &schema["properties"]["leftovers"]["items"]["properties"];
+    assert_eq!(left["kind"]["enum"], serde_json::json!(LEFTOVER_KINDS));
+    assert_eq!(left["drop_as"]["enum"], serde_json::json!(DROP_AS));
     let summary: BTreeSet<&str> = schema["properties"]["summary"]["properties"]
         .as_object()
         .unwrap()
@@ -692,6 +697,15 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             test: "test_old".to_string(),
             why: "那個功能拿掉了".to_string(),
         }],
+        leftovers: Some(vec![SaidLeftover {
+            what: "匯出的檔名還是英文".to_string(),
+            why: "使用者看不懂是什麼檔".to_string(),
+            kind: "drop".to_string(),
+            kind_why: "工作 7 正在改檔名".to_string(),
+            advice: "等工作 7 合併".to_string(),
+            drop_as: text("taken"),
+            by_job: Some(7),
+        }]),
         questions: vec![SaidQuestion {
             text: "匯出成哪種格式？".to_string(),
             context: text("兩種都做得到"),
@@ -1419,8 +1433,8 @@ fn compactions_reach_the_result_file() {
 fn lines_for_each_text_fit_the_form_and_the_readme() {
     let kinds: BTreeSet<&str> = LINES_FOR.iter().map(|(k, _)| *k).collect();
     let mut all: BTreeSet<&str> = TEXT_KINDS.iter().copied().collect();
-    all.insert(MOCKUP);
-    assert_eq!(kinds, all, "每種文字與示意圖各一列");
+    all.extend([MOCKUP, LEFTOVERS]);
+    assert_eq!(kinds, all, "每種文字、示意圖與剩下的事各一列");
     let schema: Value = serde_json::from_str(RESULT_SCHEMA).unwrap();
     let summary = schema.pointer("/properties/summary/properties").unwrap();
     for line in LINES_FOR.iter().flat_map(|(_, l)| l.iter()) {

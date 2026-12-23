@@ -137,6 +137,9 @@ test('在等什麼：等工作、等時間、兩樣都有、都沒有', () => {
   assert.equal(waitsText({ jobs: [], until: NOW }, TZ), '等到 12/9 10:00。');
   assert.equal(waitsText({ jobs: [{ id: 1, title: 'A' }, { id: 2, title: 'B' }], until: NOW }, TZ), '等「A」、「B」做完，等到 12/9 10:00。');
   assert.equal(waitsText(null, TZ), '馬上接著走。');
+  assert.equal(waitsText({ jobs: [], until: null, leftovers: 2 }, TZ), '還有 2 件剩下的事沒處理。');
+  assert.equal(waitsText({ jobs: [], until: null, leftovers: -1 }, TZ), '沒有交過剩下的事清單，要你看過再核准。');
+  assert.equal(waitsText({ jobs: [{ id: 1, title: 'A' }], until: null, leftovers: null }, TZ), '等「A」做完。');
 });
 
 test('第一行粗字：各類的例外', () => {

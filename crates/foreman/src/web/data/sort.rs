@@ -23,6 +23,10 @@ pub fn state(r: &Readable, ai_running: Option<bool>, snoozed: bool) -> Option<&'
             _ => "needs_you",
         });
     }
+    // 停在收尾：程式合併了，等人把剩下的事談完。不放 `finished`：每週收工會想收它，資料檔會擋。
+    if r.wrap_up.is_some() {
+        return Some("waiting");
+    }
     // 不寫 `_`：狀態多一種時這裡編不過，逼著想清楚它在哪一組。
     Some(match r.row.job.status {
         // 走到這裡的 `waiting_you` 只有標「等你按開始」的關卡（其他都有 `you`）。

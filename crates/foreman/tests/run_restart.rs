@@ -28,7 +28,7 @@ use foreman::worker::collect::CHANGES_FILE;
 use foreman::worker::message::run_dir;
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
-use foreman_core::decide::Status;
+use foreman_core::decide::{Status, Why};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -392,4 +392,55 @@ fn scene_3_every_ai_step_collects_its_changes() {
         changes.push(files[0]["change"].as_str().unwrap().to_string());
     }
     assert_eq!(changes, ["added", "modified", "modified"]);
+}
+
+/// 交剩下的事的工人做到一半、停在收尾之後，控制程式各被砍一次再起：清單只有一份，工作照樣停在收尾。
+#[test]
+fn scene_4_leftovers_are_kept_once_across_restarts() {
+    const WRAP: &str = r#"format = 7
+name = "wrap"
+title = "收尾"
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+    let stage = Stage::new("leftovers");
+    let item = |what: &str| serde_json::json!({"what": what, "why": "舊的", "kind": "you", "kind_why": "要選", "advice": "重畫"});
+    let form = serde_json::json!({"leftovers": [item("示意圖"), item("提示的字")]});
+    let prompt = format!("fake: work 6000\nfake: form {form}");
+    let job = {
+        let writer = Writer::open(&stage.db, foreman::cmd_job::clock()).unwrap();
+        let new = worker_common::job(WRAP, &[("p/a.md", &prompt)], "收尾", None);
+        writer.handle().open_job(new).unwrap()
+    };
+    let first = stage.run(1);
+    stage.wait_recorded(job, 1);
+    let _ = first.kill();
+    stage.wait_lock_released();
+    let second = stage.run(2);
+    let at_wrap_up = || {
+        let why = Why::WrapUp;
+        matches!(stage.status(job), Status::WaitingYou { why: w, .. } if w == why)
+    };
+    wait_until_or(Duration::from_secs(30), "停在收尾", at_wrap_up, || {
+        stage.scene(job, 1)
+    });
+    let _ = second.kill();
+    stage.wait_lock_released();
+    let third = stage.run(3);
+    // 每 100 毫秒巡一輪，留 1 秒讓它多巡幾輪。
+    std::thread::sleep(Duration::from_secs(1));
+    let _ = third.stop();
+    assert!(at_wrap_up(), "{:?}", stage.status(job));
+    assert_eq!(stage.rows(job).len(), 1, "重做了");
+    let left = Reader::open(&stage.db).unwrap().leftovers(job).unwrap();
+    let got: Vec<_> = left.iter().map(|l| (&*l.what, &*l.state)).collect();
+    assert_eq!(got, [("示意圖", "open"), ("提示的字", "open")]);
 }

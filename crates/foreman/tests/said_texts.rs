@@ -283,6 +283,49 @@ fn still_missing_after_one_try_fails_the_step() {
     );
 }
 
+/// 剩下的事：沒交、有一件填壞都請 AI 補一次；交空的算交了。
+#[test]
+fn a_missing_or_broken_leftover_list_is_asked_for_once() {
+    let one = |advice: &str| {
+        format!(
+            r#"{{"leftovers":[{{"what":"示意圖","why":"舊了","kind":"you","kind_why":"要選","advice":"{advice}"}}]}}"#
+        )
+    };
+    for (name, first) in [
+        ("none", "{}".to_string()),
+        ("broken", one("")),
+        ("unseen", one("\u{200b}")),
+    ] {
+        let (f, asked) = worked(
+            &format!("left-{name}"),
+            &["leftovers"],
+            &first,
+            &one("換"),
+            true,
+        );
+        assert_eq!(f.outcome, Outcome::Passed { children: None }, "{name}");
+        assert!(
+            asked.contains("- 剩下的事（放進 leftovers"),
+            "{name}：{asked}"
+        );
+        assert_eq!(f.form.unwrap().leftovers.unwrap()[0].advice, "換");
+    }
+    let (f, asked) = worked(
+        "left-empty",
+        &["leftovers"],
+        r#"{"leftovers":[]}"#,
+        "{}",
+        true,
+    );
+    assert_eq!(
+        (asked.as_str(), f.form.unwrap().leftovers),
+        ("", Some(Vec::new()))
+    );
+    // 補一次還是沒有：停在那一格，不當成沒有剩下的。
+    let (f, _) = worked("left-never", &["leftovers"], "{}", "{}", true);
+    assert!(failed(&f).contains("剩下的事"), "{}", failed(&f));
+}
+
 /// 示意圖：量得到指紋與長寬；不是 PNG、在資料夾外、同一版檔名重複都不收。
 #[test]
 fn drawings_are_measured_and_bad_ones_are_refused() {

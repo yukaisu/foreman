@@ -54,7 +54,9 @@ use std::collections::BTreeMap;
 /// 15：`StoreError` 多 `ReportRefused`（系統通知標看過不收）。
 /// 16：多了測試環境取配對碼的要求（`WebPairStage`，控制程式自己的資料檔帶測試環境記號才給）。
 /// 17：`StoreError` 多 `MergeOnWeb`（合併那關用指令核准不收）。
-pub const FORMAT: u32 = 17;
+/// 18：`StoreError` 多 `LeftoversOpen`、`NoSuchLeftover`、`LeftoverSettled`、`BadLeftover`，`Job` 的停下原因多 `wrap_up`，
+///     `ProblemCode` 多 `LeftoversInvalid`（步驟表格式 7）。
+pub const FORMAT: u32 = 18;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

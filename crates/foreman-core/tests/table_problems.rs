@@ -71,6 +71,21 @@ fn t5(rest: &str) -> String {
     format!("format = 5\nname = \"t\"\ntitle = \"示範\"\n{rest}")
 }
 
+/// 格式 7 的表頭。
+fn t7(rest: &str) -> String {
+    format!("format = 7\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
+/// 交剩下的事的一格，`extra` 接在後面。
+fn left7(id: &str, extra: &str) -> String {
+    ai3(id, &format!("gives = [\"leftovers\"]\n{extra}"))
+}
+
+/// 收尾關卡，`extra` 接在後面。
+fn wrap7(extra: &str) -> String {
+    format!("[[step]]\nid = \"w\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n{extra}")
+}
+
 /// 一格跑檢查的程式步驟，`extra` 接在後面。
 fn checks4(extra: &str) -> String {
     format!("[[step]]\nid = \"c\"\nkind = \"program\"\naction = \"run-checks\"\n{extra}")
@@ -119,7 +134,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 7\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 8\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -304,6 +319,17 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n[[step]]\nid = \"d\"\nkind = \"children\"\nfrom = \"c\"\n")), ChildrenFromInvalid, Some(3)),
         (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"c\"\n")), ChildrenFromInvalid, Some(2)),
         (t("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"rm-rf\"\n"), UnknownAction, Some(1)),
+        // 剩下的事與收尾關卡（格式 7）：要成對、照順序，兩格都不能被跳過，收尾是最後一格、不能退回。
+        (t4(&left7("a", "")), FieldNotAllowed, Some(1)),
+        (t5(&wrap7("")), FieldNotAllowed, Some(1)),
+        (t7(&left7("a", "")), LeftoversInvalid, Some(1)),
+        (t7(&wrap7("")), LeftoversInvalid, Some(1)),
+        (t7(&format!("{}{}{}", left7("a", ""), left7("b", ""), wrap7(""))), LeftoversInvalid, Some(2)),
+        (t7(&format!("{}{}{G}", left7("a", ""), wrap7(""))), LeftoversInvalid, Some(2)),
+        (t7(&format!("{}{}", left7("a", ""), wrap7("reject_to = \"a\"\n"))), LeftoversInvalid, Some(2)),
+        (t7(&format!("{GIVEN}{}{}", left7("a", ""), wrap7("when = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"))), LeftoversInvalid, Some(2)),
+        (t7(&format!("{GIVEN}{}{}", left7("a", "when = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"), wrap7(""))), LeftoversInvalid, Some(1)),
+        (t7(&format!("{}{}{}", ai3("p", GIVES), left7("a", ""), wrap7("locks_criteria = true\n"))), LeftoversInvalid, Some(3)),
         // 取回的順序（只查新表）：改的檔要留的那格後面緊接取回；取回前面要有不帶 when 的開分支。
         (t4(&format!("{}{}{G}", act4("b", "open-branch"), keeps4("i"))), CollectFlowInvalid, Some(2)),
         (t4(&format!("{}{}{}", act4("b", "open-branch"), keeps4("i"), act4("x", "fake-wait"))), CollectFlowInvalid, Some(2)),
@@ -788,9 +814,11 @@ fn list_problems_keep_their_place_in_the_list() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 7\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 8\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
-        problems[0].detail.contains("只讀得懂格式 1、2、3、4、5、6"),
+        problems[0]
+            .detail
+            .contains("只讀得懂格式 1、2、3、4、5、6、7"),
         "{problems:#?}"
     );
 }
@@ -806,7 +834,7 @@ fn asks_match_the_gate_rows_of_the_web_format() {
     // 「等你」對照表裡「關卡標…」那幾列，一列一種關卡；有 you.kind 的那幾列，字要跟 ASKS 的一樣。
     let rows: Vec<String> = web_format()
         .lines()
-        .filter(|l| l.starts_with("| `waiting_you`＋`gate`，關卡標"))
+        .filter(|l| l.starts_with("| `waiting_you`＋") && l.contains("，關卡標"))
         .map(str::to_string)
         .collect();
     assert_eq!(
@@ -830,8 +858,8 @@ fn asks_match_the_gate_rows_of_the_web_format() {
             "網頁格式的 you.kind {kind} 不在 ASKS：{row}"
         );
     }
-    // 只有「等你按開始」那一列沒有 you.kind。
-    assert_eq!(kinds, ASKS.len() - 1, "{rows:#?}");
+    // 只有「等你按開始」「收尾」那兩列沒有 you.kind。
+    assert_eq!(kinds, ASKS.len() - 2, "{rows:#?}");
 }
 
 #[test]
