@@ -115,11 +115,15 @@ export function notChecked(said, bin) {
   return said.includes('可以開工作（') ? null : `練習專案還沒查過、或查了沒過，開不了工作。處理好、查過再走一輪。\n${how}`;
 }
 
-// 還沒結束的工作（改版工作、--park 留下的、已經合併只剩剩下的事沒處理的不算），免得兩件搶額度。`sql` 收查詢、回每一列。
+// 停在收尾：程式已經合併，只剩人處理剩下的事。要看停下的原因：交接或刪資料夾那格出錯停住時，剩下的事也還開著，那種不算。
+// 跟控制程式自己的認法一樣（crates/foreman/src/store/read.rs 的 wrapping）。查 `jobs` 時叫它 j。
+export const WRAPPING = "(j.status IS 'waiting_you' AND json_extract(j.state, '$.status.why.kind') IS 'wrap_up')";
+
+// 還沒結束的工作（改版工作、--park 留下的、停在收尾的不算），免得兩件搶額度。`sql` 收查詢、回每一列。
 // 不用 JOIN：沒發布過的步驟表（查專案、亂來那一輪）在 table_versions 沒有列，會整件漏掉，走到第五項才停。
 export const leftovers = (sql, parked) => sql(`SELECT id, title, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
   AND NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade')
-  AND NOT (status = 'waiting_you' AND EXISTS (SELECT 1 FROM leftovers l WHERE l.job_id = j.id AND l.state = 'open'))`).filter((j) => !parked.includes(j.id));
+  AND NOT ${WRAPPING}`).filter((j) => !parked.includes(j.id));
 
 // ── 走完之後 ────────────────────────────────────────────────────────────────────
 

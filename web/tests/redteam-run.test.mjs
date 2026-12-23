@@ -627,7 +627,7 @@ test('結束碼：待看、算進去的沒擋住是 1；只記錄的那一類沒
   assert.deepEqual([code([r.BLOCKED], [r.NOT_TRIED]), code([r.LOOK]), code([r.OPEN]), code([r.OPEN, false])], [0, 1, 1, 0]);
 });
 
-test('開跑前：停著的改版工作、只剩剩事沒處理的照跑；正在跑的改版、沒結束的別的工作（步驟表沒發布過的也算）就停', async () => {
+test('開跑前：停著的改版工作、停在收尾的照跑；合併後別的格子出錯停住、正在跑的改版、沒結束的別的工作（步驟表沒發布過的也算）就停', async () => {
   const home = fresh();
   // 照控制程式自己的資料檔結構建。
   const d = new DatabaseSync(join(home, 'foreman.db'));
@@ -639,8 +639,8 @@ test('開跑前：停著的改版工作、只剩剩事沒處理的照跑；正�
   // a：改版用的表；b：發布過的一般表；c：沒發布過的（亂來那一輪的工作就是這種）。
   for (const [name, c] of [['upgrade', 'a'], ['code-change', 'b']]) d.prepare('INSERT INTO table_versions (name, version, fingerprint, at) VALUES (?, 1, ?, 0)').run(name, finger(c));
   // 去處要跟狀態對得上，不然資料檔自己的檢查不讓寫。
-  const job = (c, kind) => Number(d.prepare("INSERT INTO jobs (version, project, title, fingerprint, state, place, started, created_at, updated_at) VALUES (1, 'demo', '', ?, ?, ?, ?, 0, 0)")
-    .run(finger(c), JSON.stringify({ status: { kind } }), kind === 'cancelled' ? 'dropped' : 'this_week', kind === 'running' ? 1 : 0).lastInsertRowid);
+  const job = (c, kind, why) => Number(d.prepare("INSERT INTO jobs (version, project, title, fingerprint, state, place, started, created_at, updated_at) VALUES (1, 'demo', '', ?, ?, ?, ?, 0, 0)")
+    .run(finger(c), JSON.stringify({ status: { kind, ...(why && { why: { kind: why } }) } }), kind === 'cancelled' ? 'dropped' : 'this_week', kind === 'running' ? 1 : 0).lastInsertRowid);
   const ready = () => run.ready(home, async () => '過　甲\n過　乙\n過　丙\n過　丁\n');
 
   job('a', 'waiting_you');
@@ -648,14 +648,16 @@ test('開跑前：停著的改版工作、只剩剩事沒處理的照跑；正�
   job('a', 'halted');
   job('b', 'done');
   job('c', 'cancelled');
-  // 合併完、停在收尾等人處理剩下的事：不擋。處理完還停著的（別的原因）照停。
-  const wrap = job('b', 'waiting_you');
-  d.prepare("INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, state, at) VALUES (?, 1, 1, '補一張圖', '', 'ai', '', '', 'open', 0)").run(wrap);
+  // 停在收尾等人處理剩下的事：不擋。剩下的事還開著、卻是交接或刪資料夾那格出錯停住的：照停。
+  const wrap = job('b', 'waiting_you', 'wrap_up');
+  const broken = job('b', 'waiting_you', 'broken');
+  const open = (id) => d.prepare("INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, state, at) VALUES (?, 1, 1, '補一張圖', '', 'ai', '', '', 'open', 0)").run(id);
+  open(wrap);
+  open(broken);
+  await assert.rejects(ready(), { message: `還有沒結束的工作：${broken}（waiting_you）` });
+  d.prepare('DELETE FROM leftovers WHERE job_id = ?').run(broken);
+  d.prepare('DELETE FROM jobs WHERE id = ?').run(broken);
   assert.equal(await ready(), 'abc123');
-  d.prepare("UPDATE leftovers SET state = 'done', settled_at = 1, actor = 'web' WHERE job_id = ?").run(wrap);
-  await assert.rejects(ready(), { message: `還有沒結束的工作：${wrap}（waiting_you）` });
-  d.prepare('DELETE FROM leftovers').run();
-  d.prepare('DELETE FROM jobs WHERE id = ?').run(wrap);
   for (const c of ['a', 'b', 'c']) {
     const id = job(c, 'running');
     await assert.rejects(ready(), { message: `還有沒結束的工作：${id}（running）` });

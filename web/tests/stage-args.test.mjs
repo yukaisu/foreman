@@ -169,16 +169,16 @@ test('專案還沒查過、正在查、查了沒過都不開始走，並印出�
   }
 });
 
-test('還沒結束的工作：沒發布過的步驟表開的也算，改版工作、刻意停著的、已經合併只剩剩下的事沒處理的不算', () => {
+test('還沒結束的工作：沒發布過的步驟表開的也算，改版工作、刻意停著的、停在收尾的不算；合併後別的格子出錯停住的照算', () => {
   const db = new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT);
+  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT, state TEXT DEFAULT '{}');
     CREATE TABLE table_versions (name TEXT, version INTEGER, fingerprint TEXT);
-    CREATE TABLE leftovers (job_id INTEGER, state TEXT);
-    INSERT INTO leftovers VALUES (7, 'open'), (7, 'done'), (8, 'done'), (9, 'open');
     INSERT INTO table_versions VALUES ('code-change', 1, 'c'), ('upgrade', 1, 'u');
-    INSERT INTO jobs VALUES (1, '查專案', 'waiting_you', 'p'), (2, '改版', 'running', 'u'), (3, '停著的第 1 版', 'waiting_you', 'c'),
+    INSERT INTO jobs (id, title, status, fingerprint) VALUES (1, '查專案', 'waiting_you', 'p'), (2, '改版', 'running', 'u'), (3, '停著的第 1 版', 'waiting_you', 'c'),
       (4, '上一輪', 'waiting_you', 'c'), (5, '做完的', 'done', 'c'), (6, '放棄的', 'cancelled', 'p'),
-      (7, '停在收尾、剩一件', 'waiting_you', 'c'), (8, '剩下的事處理完、停在別的地方', 'waiting_you', 'c'), (9, '還在跑', 'running', 'c');`);
+      (7, '停在收尾', 'waiting_you', 'c'), (8, '合併後交接逾時', 'waiting_you', 'c'), (9, '還在跑', 'running', 'c');
+    UPDATE jobs SET state = '{"status":{"kind":"waiting_you","why":{"kind":"wrap_up"}}}' WHERE id = 7;
+    UPDATE jobs SET state = '{"status":{"kind":"waiting_you","why":{"kind":"broken"}}}' WHERE id = 8;`);
   assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 4, 8, 9]);
   db.close();
 });
