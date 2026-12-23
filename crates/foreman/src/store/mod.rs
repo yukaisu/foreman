@@ -347,6 +347,17 @@ pub struct Project {
     pub branch: String,
     /// 檢查腳本，相對於 repo；空的用步驟表那份。
     pub checks: Option<String>,
+    /// 改了哪裡先跑哪幾種檢查；`None` 是沒登記，全跑。
+    #[serde(default)]
+    pub pick: Option<Vec<ProjectPick>>,
+}
+
+/// 改到 `paths` 任何一個，就先跑 `run` 那幾種檢查（路徑與名字的寫法跟步驟表的 `pick` 同一套，`foreman_core::table`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPick {
+    pub paths: Vec<String>,
+    pub run: Vec<String>,
 }
 
 /// 發布的結果。`version` 是這份內容的號碼（每個表名自己從 1 起編）。

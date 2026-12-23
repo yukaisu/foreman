@@ -157,12 +157,7 @@ action = "run-checks"
 script = "checks/run.sh"        # 專案用 foreman project set --checks 登記了腳本就用專案的；這支只在沒登記時跑，會停下等你
 timeout_min = 30
 on_fail = { back_to = "implement", max = 5 }
-# 改到的路徑每個都對得到才只跑對到的那幾種，有一個沒對到就全跑，推上去之前也一定跑全套；
-# 所以換成別的專案不會少跑，只是不會省時間。之後要改成每個專案各自設。
-pick = [
-  { paths = ["web/"], run = ["web"] },
-  { paths = ["todo/", "tests/"], run = ["py"] },
-]
+# 改了哪裡先跑哪幾種，看專案登記的（foreman project set --pick）；沒登記就全跑。
 progress = "implement"
 
 [[step]]

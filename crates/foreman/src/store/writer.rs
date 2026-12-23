@@ -2329,13 +2329,39 @@ fn drop_trial(
     })
 }
 
-/// 登記專案：同名的整列換掉，記下登記的時間。
+/// 登記專案：同名的整列換掉，記下登記的時間。登記的內容有一欄變了就清掉查過的結果（那是查舊的那份得到的）；
+/// 都沒變就留著，重複登記不用重查。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
+/// 拿掉 tests/project_check.rs「改了登記就要重查」會紅。
 fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreError> {
+    const SAME: &str = "path IS excluded.path AND remote IS excluded.remote AND branch IS excluded.branch \
+         AND checks IS excluded.checks AND pick IS excluded.pick";
     conn.execute(
-        "INSERT INTO projects (name, path, remote, branch, checks, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(name) DO UPDATE SET path = excluded.path, remote = excluded.remote,
-           branch = excluded.branch, checks = excluded.checks, updated_at = excluded.updated_at",
-        rusqlite::params![p.name, p.path, p.remote, p.branch, p.checks, now],
+        &format!(
+            "INSERT INTO projects (name, path, remote, branch, checks, pick, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT(name) DO UPDATE SET \
+               check_state = CASE WHEN {SAME} THEN check_state END, \
+               check_found = CASE WHEN {SAME} THEN check_found END, \
+               check_at = CASE WHEN {SAME} THEN check_at END, \
+               path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
+               checks = excluded.checks, pick = excluded.pick, updated_at = excluded.updated_at"
+        ),
+        rusqlite::params![
+            p.name,
+            p.path,
+            p.remote,
+            p.branch,
+            p.checks,
+            pick_text(p)?,
+            now
+        ],
     )?;
     Ok(())
+}
+
+/// 「先跑哪幾種」存進資料檔的寫法；沒登記是空的。比登記有沒有變也用它。
+pub(super) fn pick_text(p: &Project) -> Result<Option<String>, StoreError> {
+    (p.pick.as_ref())
+        .map(|v| serde_json::to_string(v).map_err(apply::json_error))
+        .transpose()
 }

@@ -608,7 +608,7 @@ pub fn is_name(s: &str) -> bool {
 
 /// `pick` 的路徑：相對於 repo，`/` 結尾是資料夾。每一段都要有字，不能是 `.`、`..`，不收 `*`（不做萬用字元）。
 /// 前後有空白、`~` 開頭、有 `:`（`C:/…`）的也不收：永遠對不到檔，寫錯了要說。
-fn is_repo_path(p: &str) -> bool {
+pub fn is_repo_path(p: &str) -> bool {
     let body = p.strip_suffix('/').unwrap_or(p);
     let part_ok = |part: &str| !part.trim().is_empty() && part != "." && part != "..";
     p.trim() == p

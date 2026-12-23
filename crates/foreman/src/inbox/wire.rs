@@ -10,7 +10,7 @@
 //! `refused` 的值是一句字串）永遠不改**：新版指令要讀得懂舊控制程式回的「不收」。
 //!
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
-//! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、
+//! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
 //! `SwitchHow`、`PairCode`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
@@ -54,7 +54,8 @@ use std::collections::BTreeMap;
 /// 15：`StoreError` 多 `ReportRefused`（系統通知標看過不收）。
 /// 16：多了測試環境取配對碼的要求（`WebPairStage`，控制程式自己的資料檔帶測試環境記號才給）。
 /// 17：`StoreError` 多 `MergeOnWeb`（合併那關用指令核准不收）。
-pub const FORMAT: u32 = 17;
+/// 18：登記專案多 `pick`（`ProjectPick`），`StoreError` 多 `ProjectNotReady`（專案還沒查過跑不跑得起來）。
+pub const FORMAT: u32 = 18;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

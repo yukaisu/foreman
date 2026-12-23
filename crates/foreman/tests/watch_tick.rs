@@ -2468,6 +2468,7 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
         remote: Some("https://example.com/repo.git".to_string()),
         branch: "main".to_string(),
         checks: None,
+        pick: None,
     };
     r.h.set_project(project.clone(), By::Program).unwrap();
     let Status::WaitingYou { run: stopped, .. } = r.status(job) else {
@@ -2511,6 +2512,7 @@ script = "w.json"
         remote: None,
         branch: "main".to_string(),
         checks: None,
+        pick: None,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(CHECKS1, "跑檢查"));

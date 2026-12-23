@@ -159,6 +159,7 @@ impl Rig {
             remote: Some("https://github.com/someone/repo.git".to_string()),
             branch: "main".to_string(),
             checks: None,
+            pick: None,
         };
         self.h.set_project(p, By::Program).unwrap();
     }

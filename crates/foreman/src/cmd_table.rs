@@ -172,6 +172,9 @@ fn describe(step: &Step) -> String {
                 pick.iter()
                     .map(|p| format!("改到 {} 就跑 {}", p.paths.join("、"), p.run.join("、"))),
             );
+            if !pick.is_empty() {
+                parts.push("這幾條不照做，看專案登記的".to_string());
+            }
             back(&mut parts, timeout_min, on_fail);
             parts.extend(
                 on_conflict

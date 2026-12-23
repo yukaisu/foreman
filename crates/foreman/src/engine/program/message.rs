@@ -37,13 +37,13 @@ pub struct ProgramOrder {
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<OrderScript>,
-    /// 跑哪幾種檢查（步驟表 `pick` 挑出來的）；空的是全跑。跑檢查那格由背景程式照 `pick` 自己算（要看 git），控制程式不填。
+    /// 跑哪幾種檢查（照專案登記的 `pick` 挑出來的）；空的是全跑。跑檢查那格由背景程式照 `pick` 自己算（要看 git），控制程式不填。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<String>,
     /// 只重跑這幾個測試；空的是不限。跑檢查那格由背景程式自己算，控制程式不填。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only: Vec<String>,
-    /// 步驟表這一格的 `pick`：改到哪些路徑跑哪幾種檢查。只有跑檢查那格有。
+    /// 改到哪些路徑先跑哪幾種檢查：專案登記的那份（`store::ProjectPick`），步驟表的 `pick` 不算。空的是全跑。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pick: Vec<OrderPick>,
     /// 這件工作之前不穩過、還算數的測試（你放行之後的）：同一個再不穩就停下。只有跑檢查那格有。
@@ -79,7 +79,7 @@ pub struct ProgramOrder {
     pub dir: Option<std::path::PathBuf>,
 }
 
-/// 步驟表的一條 `pick`（`foreman_core::table::Pick`）：改到 `paths` 任何一個就跑 `run` 那幾種。
+/// 專案登記的一條 `pick`：改到 `paths` 任何一個就跑 `run` 那幾種。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderPick {
     pub paths: Vec<String>,

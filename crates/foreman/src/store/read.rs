@@ -523,18 +523,18 @@ impl Reader {
 
     /// 登記的專案；沒登記回 `None`。
     pub fn project(&self, name: &str) -> Result<Option<Project>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT name, path, remote, branch, checks FROM projects WHERE name = ?1")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT name, path, remote, branch, checks, pick FROM projects WHERE name = ?1",
+        )?;
         let mut rows = stmt.query_map([name], project_row)?;
         Ok(rows.next().transpose()?)
     }
 
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT name, path, remote, branch, checks FROM projects ORDER BY name")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT name, path, remote, branch, checks, pick FROM projects ORDER BY name",
+        )?;
         let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
     }
@@ -1776,6 +1776,16 @@ fn tidy_row(r: &Row) -> rusqlite::Result<super::Tidy> {
     })
 }
 
+/// 一格 JSON 讀成值；空的是 `None`，讀不懂回這一格的錯（寫的只有控制程式自己，讀不懂就是資料檔壞了）。
+fn json_cell<T: serde::de::DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Result<Option<T>> {
+    let text: Option<String> = r.get(i)?;
+    text.map(|t| serde_json::from_str(&t))
+        .transpose()
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+        })
+}
+
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
         name: r.get(0)?,
@@ -1783,6 +1793,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         remote: r.get(2)?,
         branch: r.get(3)?,
         checks: r.get(4)?,
+        pick: json_cell(r, 5)?,
     })
 }
 
