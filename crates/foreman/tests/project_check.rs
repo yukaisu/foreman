@@ -246,7 +246,7 @@ fn every_reason_to_refuse_is_named_and_blocks_work() {
             assert!(found.missing[0].contains(w), "{name}：{found:?}");
         }
         // 全部跑一次還沒過，後面的種類就不查，要說沒查。
-        let not_yet = matches!(name, "install" | "red" | "gone");
+        let not_yet = name.starts_with("kind") || matches!(name, "install" | "red" | "gone");
         assert_eq!(!found.unchecked.is_empty(), not_yet, "{name}：{found:?}");
         assert!(
             r.work().unwrap_err().contains("查過、還不能開工作"),
@@ -453,17 +453,10 @@ fn picked_kinds_count_towards_the_time() {
     assert!(found.missing[0].contains("合起來算"), "{found:?}");
 }
 
-/// 已經超過就不再跑後面的種類；種類多到這一格的時限裝不下，自己停下說原因，不等巡查判逾時。
+/// 種類多到這一格的時限裝不下，自己停下說原因，不等巡查判逾時。
 #[test]
-fn too_many_slow_kinds_stop_early_and_say_why() {
+fn too_many_slow_kinds_stop_and_say_why() {
     let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
-    let (_s, mut o) = opened("early", &says("sleep 3", 0, ok));
-    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
-    let found = go(&o, Duration::from_secs(5));
-    assert_eq!(found.missing.len(), 1, "{found:?}");
-    assert!(found.missing[0].contains("合起來算"), "{found:?}");
-    assert_eq!(found.unchecked, ["py 這一種（已經太久了）"]);
-
     // 全部跑一次很快、每一種都慢：加起來不算超過，但一種一種查不完。
     let slow = says("[ -z \"$FOREMAN_CHECKS\" ] || sleep 1", 0, ok);
     let (_s, mut o) = opened("many", &slow);
@@ -496,8 +489,41 @@ fn slow_installs_are_counted_once() {
     let found = go(&o, Duration::from_secs(5));
     assert_eq!(
         found.missing,
-        ["接在 web 這一種後面再全部跑一次有 1 個紅的：乙"]
+        ["先跑改到的那幾種、再接著全部跑一次有 1 個紅的：乙。先在主分支修好"]
     );
+
+    // 兩種各裝各的：真的工作各裝一次就跑得完。
+    let two = "#!/bin/sh\nneed() { [ -d target/$1 ] || { sleep 1.8; mkdir -p target/$1; }; }\nfor k in ${FOREMAN_CHECKS:-web py}; do need $k; done\nprintf '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
+    let (_s, mut o) = opened("two-installs", two);
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web"), ("todo/", "py")]);
+    let found = go(&o, Duration::from_secs(6));
+    assert!(found.missing.is_empty(), "{found:?}");
+}
+
+/// 接著全部跑的那一次什麼都沒跑到、全部跳過：真的工作會停下，查專案也要算沒過。
+#[test]
+fn the_full_run_after_the_kinds_is_judged_the_same_way() {
+    for (name, second, want) in [
+        (
+            "after-zero",
+            "0,\"red\":[],\"skipped\":[]",
+            "一個測試都沒跑到",
+        ),
+        (
+            "after-skip",
+            "1,\"red\":[],\"skipped\":[\"甲\"]",
+            "1 個全部跳過",
+        ),
+    ] {
+        let script = format!(
+            "#!/bin/sh\nr='1,\"red\":[],\"skipped\":[]'\n[ -z \"$FOREMAN_CHECKS\" ] && [ -e target/part ] && r='{second}'\n[ -z \"$FOREMAN_CHECKS\" ] || {{ mkdir -p target; touch target/part; }}\nprintf '{{\"format\":1,\"total\":%s}}' \"$r\" > \"$FOREMAN_REPORT\"\n"
+        );
+        let (_s, mut o) = opened(name, &script);
+        o.workspace.as_mut().unwrap().project.pick = picks_of(&[("web/", "web")]);
+        let found = go(&o, LONG);
+        assert_eq!(found.missing.len(), 1, "{name}：{found:?}");
+        assert!(found.missing[0].contains(want), "{name}：{found:?}");
+    }
 }
 
 /// 測試留下唯讀的資料夾（Go 的套件快取就是）：清得掉，後面的種類照查。

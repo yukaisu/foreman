@@ -25,13 +25,17 @@ use crate::store::Project;
 use crate::store::probe::{Found, ProbeSaid};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{dirs_writable, git_dir, head};
-use foreman_core::check_run::{Verdict, judge};
+use foreman_core::check_run::{Round, Verdict, judge};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// 真的跑檢查那格給多久（分鐘）。跟 `tables/` 底下正式的表 `run-checks` 那格的 `timeout_min` 同一個數
 /// （tests/table_real.rs 對）：專案的測試真的要更久時，兩邊一起調長。
 pub const CHECKS_MIN: u32 = 30;
+
+/// 腳本結束後，等它留在背景的程式收尾多久。測試框架的背景程式通常一兩秒內自己結束，5 秒夠寬；更久的多半不會自己停，
+/// 等也沒用。真的有專案收尾就是比較久（訊息會說清不掉），再調長。
+const SETTLE: Duration = Duration::from_secs(5);
 
 /// 這份資料夾跑過腳本了（控制程式那份的 `.git/` 底下；盯檔、比 git 設定都不看它）。
 const PROBED: &str = "foreman-probed";
@@ -131,9 +135,11 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
     })
 }
 
-/// 全部跑一次；過了再把登記的每一種各跑一次，最後算真的跑檢查那格最久要多久。查到的寫進 `found`。
-/// 每一種跑之前把沒進版控的檔清乾淨：真的跑檢查是在全新的一份裡先跑改到的那種，那一種自己沒裝套件、靠別種編出來的東西，
-/// 不清就看不出來。拿掉 tests/project_check.rs「每一種要自己裝得起來」會紅。
+/// 三段，查到的寫進 `found`：全部跑一次；登記兩種以上時每一種各跑一次（說得出是哪一種）；最後照真的跑檢查的走法走一趟
+/// ——登記的合成一次跑、接著在同一份裡全部跑，兩次合起來不能超過 `limit`。時間只認走這一趟量到的，不拿前面的加加減減去估：
+/// 套件誰裝、裝幾次每個專案不同，估的會把跑得完的擋下。只改到其中幾種的時間不會比合起來久。
+/// 每一段開始前先回到剛開好的樣子（`clean`）：真的工作是在全新的一份裡跑，靠前一段裝好的套件才跑得動的要看得出來。
+/// 拿掉清檔 tests/project_check.rs「每一種要自己裝得起來」會紅。
 fn run_all(
     runner: &mut Runner,
     control: &Path,
@@ -142,163 +148,183 @@ fn run_all(
     found: &mut Found,
     mark: Mark,
 ) -> Result<(), String> {
-    let minutes = |d: Duration| u64::try_from(d.as_millis().div_ceil(60_000)).unwrap_or(u64::MAX);
-    let too_long = |what: &str| {
-        format!(
-            "{what}跑了 {} 分鐘還沒結束，收掉了：真的工作跑測試只給這麼久。讓檢查腳本快一點，或看它卡在哪",
-            minutes(limit)
-        )
-    };
-    let mut kinds: Vec<&String> = Vec::new();
+    let mut kinds: Vec<String> = Vec::new();
     for kind in p.pick.iter().flatten().flat_map(|x| &x.run) {
-        if !kinds.contains(&kind) {
-            kinds.push(kind);
+        if !kinds.contains(kind) {
+            kinds.push(kind.clone());
         }
     }
     let began = Instant::now();
-    // 跑一次（含重跑紅的）：各自重新起算期限，回結果與花了多久。
-    let mut go = |checks: &[String], full: bool| {
-        let start = Instant::now();
-        runner.until = Some(start + limit);
-        let got = one_round(runner, checks, full, mark)?;
-        Ok::<_, String>((got, std::mem::take(&mut runner.late), start.elapsed()))
+    // 跑一次（含重跑紅的），到 `until` 還沒完就收掉；回結果與是不是被收掉的。
+    let mut go = |checks: &[String], until: Instant| {
+        runner.until = Some(until);
+        let got = one_round(runner, checks, checks.is_empty(), mark)?;
+        Ok::<_, String>((got, std::mem::take(&mut runner.late)))
     };
-
-    let (got, late, full_took) = go(&[], true)?;
-    let bad = match got {
-        _ if late => Some(too_long("測試")),
-        Err(why) => Some(format!(
-            "檢查腳本沒跑完，或回報跟結束碼對不上（沒寫回報的，多半是套件裝不起來或程式編不過）。{why}"
-        )),
-        Ok(round) => {
-            found.total = round.report.total;
-            found.skipped.clone_from(&round.report.skipped);
-            match judge(std::slice::from_ref(&round), &[]) {
-                Verdict::Pass => None,
-                Verdict::Fail(_) => Some(format!(
-                    "測試有 {} 個紅的：{}。先在主分支修好",
-                    round.red.len(),
-                    round.red.join("、")
-                )),
-                Verdict::Stop(why) => Some(format!("{why}，等於沒驗：看檢查腳本為什麼跑不到")),
-            }
-        }
-    };
-    if let Some(why) = bad {
-        found.missing.push(why);
-        found.unchecked.extend(
-            kinds
-                .iter()
-                .map(|k| format!("{k} 這一種（全部跑一次還沒過）")),
-        );
-        return Ok(());
-    }
-
-    let mut parts = Duration::ZERO;
-    // 接在某一種後面再全部跑一次要多久。先當成跟從零開始一樣久；照這樣算會超過，才真的跑一次來量（`measured`）：
-    // 那時套件已經裝好，裝很久的專案差很多，不量會把跑得完的也擋下。
-    let (mut again, mut measured) = (full_took, false);
+    const WALK: &str = "先跑改到的那幾種、再接著全部跑一次";
     let left = |from: usize, why: &str| -> Vec<String> {
         (kinds.iter().skip(from))
             .map(|k| format!("{k} 這一種（{why}）"))
             .collect()
     };
-    for (i, kind) in kinds.iter().enumerate() {
-        // 這一格的時限（tables/project-check.toml）要裝得下還沒開始的這一次：太多種又都慢時自己停下說原因，
-        // 不等巡查判逾時（那樣專案一直停在「還沒查」）。
-        if began.elapsed() > limit * 3 {
-            (found.missing).push(
-                "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）".to_string(),
-            );
-            found.unchecked.extend(left(i, "時間用完"));
-            return Ok(());
+    let dirty = |e: String| {
+        format!(
+            "跑測試留下清不掉的檔，後面的查不了；多半是還有程式在寫，讓檢查腳本結束前把自己開的程式收掉。{e}"
+        )
+    };
+
+    let (got, late) = go(&[], began + limit)?;
+    if let Some(why) = full_problem(&got, late, "測試", limit) {
+        found.missing.push(why);
+        found.unchecked.extend(left(0, "全部跑一次還沒過"));
+        return Ok(());
+    }
+    if let Ok(round) = got {
+        found.total = round.report.total;
+        found.skipped = round.report.skipped;
+    }
+    let mut took = began.elapsed();
+    if kinds.is_empty() {
+        found.took_min = Some(minutes(took));
+        return Ok(());
+    }
+
+    if kinds.len() > 1 {
+        for (i, kind) in kinds.iter().enumerate() {
+            // 這一格的時限（tables/project-check.toml）要裝得下還沒開始的這一次與最後那一趟：太多種又都慢時自己停下說原因，
+            // 不等巡查判逾時（那樣專案一直停在「還沒查」）。
+            if began.elapsed() > limit * 2 {
+                (found.missing).push(
+                    "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）".to_string(),
+                );
+                found.unchecked.extend(left(i, "時間用完"));
+                return Ok(());
+            }
+            if let Err(e) = clean(control) {
+                found.missing.push(dirty(e));
+                found.unchecked.extend(left(i, "清不掉上一次留下的檔"));
+                return Ok(());
+            }
+            let (got, late) = go(std::slice::from_ref(kind), Instant::now() + limit)?;
+            if late {
+                found
+                    .missing
+                    .push(too_long(&format!("{kind} 這一種"), limit));
+                found.unchecked.extend(left(i + 1, "前一種沒跑完"));
+                return Ok(());
+            }
+            found.kind(got, kind);
         }
-        if let Err(e) = clean(control) {
-            (found.missing).push(format!(
-                "跑測試留下清不掉的檔，後面幾種查不了；多半是還有程式在寫，讓檢查腳本結束前把自己開的程式收掉。{e}"
+    }
+    let not_walked = format!("{WALK}（前面沒過）");
+    if !found.missing.is_empty() {
+        found.unchecked.push(not_walked);
+        return Ok(());
+    }
+
+    if let Err(e) = clean(control) {
+        found.missing.push(dirty(e));
+        found.unchecked.push(WALK.to_string());
+        return Ok(());
+    }
+    let start = Instant::now();
+    let slow = format!("{WALK}，合起來算");
+    let (got, late) = go(&kinds, start + limit)?;
+    if late {
+        found.missing.push(too_long(&slow, limit));
+        return Ok(());
+    }
+    found.kind(got, &kinds.join("、"));
+    if !found.missing.is_empty() {
+        found.unchecked.push(not_walked);
+        return Ok(());
+    }
+    let (got, late) = go(&[], start + limit)?;
+    let what = if late { &slow } else { WALK };
+    (found.missing).extend(full_problem(&got, late, what, limit));
+    took = took.max(start.elapsed());
+    found.took_min = Some(minutes(took));
+    Ok(())
+}
+
+fn minutes(d: Duration) -> u64 {
+    u64::try_from(d.as_millis().div_ceil(60_000)).unwrap_or(u64::MAX)
+}
+
+fn too_long(what: &str, limit: Duration) -> String {
+    format!(
+        "{what}跑了 {} 分鐘還沒結束，收掉了：真的工作跑測試只給這麼久。讓檢查腳本快一點（分開同時跑），或看它卡在哪",
+        minutes(limit)
+    )
+}
+
+/// 全部跑一次沒過的原因；過了是空的。怎麼算過跟真的跑檢查同一套（`judge`）。
+fn full_problem(
+    got: &Result<Round, String>,
+    late: bool,
+    what: &str,
+    limit: Duration,
+) -> Option<String> {
+    let round = match got {
+        _ if late => return Some(too_long(what, limit)),
+        Err(why) => {
+            return Some(format!(
+                "{what}沒跑完，或回報跟結束碼對不上（沒寫回報的，多半是套件裝不起來或程式編不過）。{why}"
             ));
-            found.unchecked.extend(left(i, "清不掉上一次留下的檔"));
-            return Ok(());
         }
-        let (got, late, took) = go(std::slice::from_ref(*kind), false)?;
-        parts += took;
-        if late {
-            found.missing.push(too_long(&format!("{kind} 這一種")));
-            found.unchecked.extend(left(i + 1, "前一種沒跑完"));
-            return Ok(());
-        }
+        Ok(round) => round,
+    };
+    match judge(std::slice::from_ref(round), &[]) {
+        Verdict::Pass => None,
+        Verdict::Fail(_) => Some(format!(
+            "{what}有 {} 個紅的：{}。先在主分支修好",
+            round.red.len(),
+            round.red.join("、")
+        )),
+        Verdict::Stop(why) => Some(format!("{what}：{why}，等於沒驗。看檢查腳本為什麼跑不到")),
+    }
+}
+
+impl Found {
+    /// 只跑登記的 `kind`（一種，或合起來的那幾種）：沒過的記成缺的，跳過的併進去。整種都跳過不算沒過。
+    fn kind(&mut self, got: Result<Round, String>, kind: &str) {
         match got {
-            Err(why) => found.missing.push(format!(
+            Err(why) => self.missing.push(format!(
                 "登記了 {kind} 這一種，檢查腳本不認得或跑不起來：改腳本，或改登記的 --pick。{why}"
             )),
-            Ok(r) if !r.red.is_empty() => found.missing.push(format!(
+            Ok(r) if !r.red.is_empty() => self.missing.push(format!(
                 "只跑 {kind} 這一種時有 {} 個紅的：{}",
                 r.red.len(),
                 r.red.join("、")
             )),
-            Ok(r) if r.report.total == 0 => found.missing.push(format!(
+            Ok(r) if r.report.total == 0 => self.missing.push(format!(
                 "登記了 {kind} 這一種，檢查腳本一個測試都沒跑：改腳本，或改登記的 --pick"
             )),
             Ok(r) => {
                 for name in r.report.skipped {
-                    if !found.skipped.contains(&name) {
-                        found.skipped.push(name);
+                    if !self.skipped.contains(&name) {
+                        self.skipped.push(name);
                     }
                 }
             }
         }
-        if !measured && found.missing.is_empty() && parts.min(full_took) + again > limit {
-            // 這一種跑完的東西都還在，跟真的跑檢查一樣接著全部跑一次。拿掉 tests/project_check.rs「裝很久的」會紅。
-            let (got, late, took) = go(&[], true)?;
-            let what = format!("接在 {kind} 這一種後面再全部跑一次");
-            let bad = match got {
-                _ if late => Some(too_long(&what)),
-                Err(why) => Some(format!("{what}沒跑完。{why}")),
-                Ok(r) if !r.red.is_empty() => Some(format!(
-                    "{what}有 {} 個紅的：{}",
-                    r.red.len(),
-                    r.red.join("、")
-                )),
-                Ok(_) => None,
-            };
-            if let Some(why) = bad {
-                found.missing.push(why);
-                found.unchecked.extend(left(i + 1, "前面沒過"));
-                return Ok(());
-            }
-            (again, measured) = (took, true);
-        }
-        // 已經超過就不用再跑：後面的種類只會更久。
-        if measured && parts.min(full_took) + again > limit {
-            found.unchecked.extend(left(i + 1, "已經太久了"));
-            break;
-        }
     }
-    // 真的跑檢查：改到的那幾種合起來跑一次、再全部跑一次。合起來最久是各種加總，但不會比全部跑一次久。
-    let worst = parts.min(full_took) + again;
-    found.took_min = Some(minutes(worst));
-    if measured && worst > limit {
-        found.missing.push(format!(
-            "跑完要 {} 分鐘，超過真的工作給的 {} 分鐘（先跑改到的那幾種、再全部跑一次，合起來算）：讓檢查腳本分開同時跑",
-            minutes(worst),
-            minutes(limit)
-        ));
-    }
-    Ok(())
 }
 
-/// 把沒進版控的檔清乾淨，回到剛開好的樣子。唯讀的資料夾（Go 的套件快取就是）補上寫入權限再清；
-/// 還有程式剛好在收尾、在寫的，每 0.2 秒再清一次、最多 5 秒，再不行就是腳本留了程式在背景，回錯。
+/// 把沒進版控的檔清乾淨，回到剛開好的樣子。清不掉先當成有唯讀的資料夾（Go 的套件快取就是），補上寫入權限再清；
+/// 還不行就是有程式還在寫，從這時起每 0.2 秒再清一次、最多 `SETTLE`，再不行回錯。
 fn clean(control: &Path) -> Result<(), String> {
-    let until = Instant::now() + Duration::from_secs(5);
+    let sweep = || Git::local(control).args(["clean", "-ffdxq"]).run();
+    if sweep().is_ok() {
+        return Ok(());
+    }
+    dirs_writable(control);
+    let until = Instant::now() + SETTLE;
     loop {
-        match Git::local(control).args(["clean", "-ffdxq"]).run() {
-            Err(e) if Instant::now() >= until => return Err(e),
-            Err(_) => {
-                dirs_writable(control);
-                std::thread::sleep(Duration::from_millis(200));
-            }
+        match sweep() {
             Ok(_) => return Ok(()),
+            Err(e) if Instant::now() >= until => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
         }
     }
 }
