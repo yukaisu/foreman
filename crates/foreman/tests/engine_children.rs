@@ -30,10 +30,11 @@ use engine_common::{
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand};
 use foreman::store::read::Reader;
+use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Actor, By, JobId, JobRow, Move, NewJob, OpenChildren, Opened, Opening, Read, Shelf, StoreError,
-    Words,
+    Act, Actor, By, JobId, JobRow, Move, NewJob, OpenChildren, Opened, Opening, Read, Shelf,
+    StoreError, Words,
 };
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::snapshot::freeze;
@@ -108,6 +109,24 @@ title = "核准計畫"
 when = [{ fact = "risk", op = "ne", value = "low" }]
 "#;
 
+/// 交接時交剩下的事、都處理完才結束的表。
+const WRAP: &str = r#"title = "收尾"
+name = "wrap"
+format = 7
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
 /// 子工作清單：每件（表名, 標題）。
 fn list(kids: &[(&str, &str)]) -> String {
     let items: Vec<serde_json::Value> = kids
@@ -150,6 +169,7 @@ fn write_tables(db: &Path) -> PathBuf {
     std::fs::write(dir.join("ai1.toml"), AI1).unwrap();
     std::fs::write(dir.join("p/a.md"), "做一件事").unwrap();
     std::fs::write(dir.join("mid.toml"), MID).unwrap();
+    std::fs::write(dir.join("wrap.toml"), WRAP).unwrap();
     std::fs::write(
         dir.join("mid.json"),
         list(&[("ai1", "孫一"), ("ai1", "孫二")]),
@@ -522,6 +542,54 @@ fn dropping_a_parent_drops_its_open_children_and_grandchildren() {
         "放棄大工作：工作 {job} 放棄，子工作 {}、{} 變成放棄，原因「跟著父工作 {job} 放棄」；做完的 {} 不動；孫工作 {grand:?} 也放棄",
         ks[1], ks[2], ks[0]
     );
+}
+
+/// 大工作放棄時，交接沒過、還有剩下的事的子工作放不掉：其他的照樣放掉，那筆要做的事擱著、寫出是哪一件，
+/// 剩下的事還在。當成暫時的錯誤的話會每輪重試、永遠不會好。
+#[test]
+fn a_child_with_leftovers_is_not_dropped_with_its_parent() {
+    let (db, writer) = setup("children-drop-leftovers");
+    let h = writer.handle();
+    let kids_list = list(&[("wrap", "交接沒過"), ("ai1", "在跑")]);
+    let job = h.open_job(big("大工作", &kids_list)).unwrap();
+    let mut e = live(&db, &writer);
+    for round in 0..3 {
+        e.tick(at(round)).unwrap();
+    }
+    let ks: Vec<JobId> = kids(&db, job).iter().map(|k| k.id).collect();
+    let run = status(&db, ks[0]).run().unwrap();
+    let item = SaidLeftover {
+        what: "示意圖".to_string(),
+        why: "還是舊版面".to_string(),
+        kind: "you".to_string(),
+        kind_why: "要選".to_string(),
+        advice: "重畫".to_string(),
+        drop_as: None,
+        by_job: None,
+    };
+    let failed = Event::Failed {
+        run,
+        reason: "寫不完".to_string(),
+    };
+    h.apply(Act {
+        said: Some(Said::Gave(Gave {
+            leftovers: Some(vec![item]),
+            ..Gave::default()
+        })),
+        ..Act::new(ks[0], failed, P)
+    })
+    .unwrap();
+    drop_job(&h, job, "不做了", P).unwrap();
+    let errors: Vec<String> = (10..14)
+        .flat_map(|round| e.tick(at(round)).unwrap().errors)
+        .collect();
+    assert_eq!(errors.len(), 1, "只試一次、不重試：{errors:?}");
+    let want = format!("子工作 [{}] 還有剩下的事沒處理", ks[0]);
+    assert!(errors[0].contains(&want), "{errors:?}");
+    assert_ne!(status(&db, ks[0]), Status::Cancelled);
+    assert_eq!(status(&db, ks[1]), Status::Cancelled, "別的照樣放掉");
+    let left = Reader::open(&db).unwrap().leftovers(ks[0]).unwrap();
+    assert_eq!(left[0].state, "open");
 }
 
 #[test]

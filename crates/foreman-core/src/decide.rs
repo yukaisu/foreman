@@ -42,7 +42,7 @@
 
 use crate::criteria::{self, Criteria, Locked, Report, Verdict};
 use crate::place::Place;
-use crate::table::{Body, FactSource, Op, Step, Table, Value};
+use crate::table::{Body, FactSource, Op, Step, Table, Value, WRAP_UP};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -112,7 +112,7 @@ pub enum Status {
     Cancelled,
 }
 
-/// 停下等你的六種原因，各自能做的事不同。
+/// 停下的七種原因，各自能做的事不同。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Why {
@@ -128,6 +128,9 @@ pub enum Why {
     ChildCancelled { count: u32 },
     /// 開始前要等的工作有 `count` 件被取消，還沒開始（停在第 0 格）。能做：核准（＝現在開始）。
     AfterCancelled { count: u32 },
+    /// 停在收尾關卡（`ask = "wrap_up"`）：程式已合併，等剩下的事都處理完。能做：核准；還有沒處理的由資料檔那層擋。
+    /// 不寫成 `Gate`：資料檔要不讀表就查得出「停在收尾」（放行等它的工作），而且它不算等你。
+    WrapUp,
 }
 
 /// 一件子工作：走哪份表、一句標題、開工作時給的資料。表名與資料對不對這裡不驗（這裡只有自己這份表）。
@@ -407,6 +410,10 @@ pub enum Note {
     GrantPassed {
         step: usize,
         what: String,
+    },
+    /// 第 `step` 格收尾關卡因為剩下的事都處理完，由程式過了；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
+    WrapUpPassed {
+        step: usize,
     },
     /// 人在會鎖條件的關卡改了還沒鎖的草稿（全文在 `items`）；按核准時鎖成這一份。
     CriteriaDraftEdited {
@@ -708,7 +715,7 @@ impl<'a> Walk<'a> {
             (
                 S::WaitingYou {
                     step,
-                    why: Why::Gate | Why::ChildCancelled { .. },
+                    why: Why::Gate | Why::WrapUp | Why::ChildCancelled { .. },
                     ..
                 },
                 Event::Approve { .. },
@@ -896,9 +903,10 @@ impl<'a> Walk<'a> {
                 });
                 self.job.status = Status::Running { step: s, run };
             }
-            Body::Gate { .. } => {
+            Body::Gate { ask, .. } => {
                 self.bump(s)?;
-                self.stop(s, Why::Gate)?;
+                let wrap = ask.as_deref() == Some(WRAP_UP);
+                self.stop(s, if wrap { Why::WrapUp } else { Why::Gate })?;
             }
             Body::Children { from } => {
                 let from = self.index(from)?;

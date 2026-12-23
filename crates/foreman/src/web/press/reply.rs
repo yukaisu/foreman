@@ -48,7 +48,12 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::OldTable(_)
         | StoreError::NotPublished { .. }
         // 改版報告的選做法、留在舊版不收（沒停在先看那關、判斷後動過這類），原文給人看。
-        | StoreError::UpgradeRefused { .. } => failed(),
+        | StoreError::UpgradeRefused { .. }
+        // 還有剩下的事沒處理就放棄、併進別件：原文寫還有幾件。
+        | StoreError::LeftoversOpen { .. }
+        | StoreError::NoSuchLeftover(_)
+        | StoreError::LeftoverSettled(_)
+        | StoreError::BadLeftover { .. } => failed(),
         // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。
         StoreError::ReportRefused { .. } => refused("not_now", &e.to_string()),
         StoreError::Closed | StoreError::Db(_) | StoreError::Io(_) => server(e),

@@ -35,8 +35,8 @@ use super::{
     DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger,
     LedgerAct, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening,
     PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct,
-    StoreError, SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite, UPGRADE_TABLE, UndoAct,
-    UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
+    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -102,6 +102,8 @@ enum Request {
     Risk(Box<RiskAct>, SyncSender<Result<Applied, StoreError>>),
     /// 勾或取消勾授權（規則與照授權過關在 `grant.rs`）。
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 收掉一件剩下的事（規則在 `leftovers.rs`）。
+    Settle(Box<SettleAct>, SyncSender<Result<Settled, StoreError>>),
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
@@ -418,6 +420,12 @@ impl Handle {
         self.ask(|reply| Request::Grant(Box::new(act), reply))
     }
 
+    /// 收掉一件剩下的事；最後一件收掉時，停在收尾的那件工作跟著結束。收過的回 `LeftoverSettled`。
+    /// 成功一定發那件工作的通知（剩幾件變了；工作沒結束時版本號不變）。
+    pub fn settle(&self, act: SettleAct) -> Result<Settled, StoreError> {
+        self.ask(|reply| Request::Settle(Box::new(act), reply))
+    }
+
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
     /// 換法做不到回 `SwitchRefused`。被拒絕時什麼都沒寫、不發通知。
     pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
@@ -664,6 +672,10 @@ fn serve(
             Request::Grant(act, reply) => {
                 let result = apply::grant::write_grant(&mut conn, clock(), &act);
                 out.answer(reply, result, job_of(act.job));
+            }
+            Request::Settle(act, reply) => {
+                let result = apply::leftovers::settle(&mut conn, clock(), &act);
+                out.answer(reply, result, |s| vec![job_changed(s.job, s.version)]);
             }
             Request::Switch(act, reply) => {
                 let result = apply::switch_table(&mut conn, clock(), &act);
@@ -1048,6 +1060,7 @@ impl Request {
             Request::Edit(a, _) => a.actor.by(),
             Request::Risk(a, _) => a.actor.by(),
             Request::Grant(a, _) => a.actor.by(),
+            Request::Settle(a, _) => a.by,
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::PickUpgrade(a, _) => a.by,
@@ -1106,6 +1119,7 @@ impl Request {
             | Request::Edit(..)
             | Request::Risk(..)
             | Request::Grant(..)
+            | Request::Settle(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::PickUpgrade(..)
@@ -1724,11 +1738,14 @@ pub(super) fn insert_job_in(
     }
     let after: BTreeSet<JobId> = new.after.iter().copied().collect();
     // 要等的各自怎樣；先確認都存在。這時 job_waits 還沒寫，直接照編號查。
+    let kind_sql = format!(
+        "SELECT {} FROM jobs WHERE id = ?1",
+        super::read::waited_kind("jobs")
+    );
     let mut waits = Vec::new();
     for id in &after {
-        let kind: Option<Option<String>> = tx
-            .query_row("SELECT status FROM jobs WHERE id = ?1", [id], |r| r.get(0))
-            .optional()?;
+        let kind: Option<Option<String>> =
+            tx.query_row(&kind_sql, [id], |r| r.get(0)).optional()?;
         let kind = kind.ok_or(StoreError::NoSuchJob(*id))?;
         waits.push(Waited::from_kind(kind.as_deref()));
     }

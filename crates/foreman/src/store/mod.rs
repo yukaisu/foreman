@@ -282,6 +282,71 @@ pub struct GrantAct {
     pub check: Option<Check>,
 }
 
+/// 收掉一件剩下的事（規則與寫入在 `leftovers.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettleAct {
+    /// 剩下的事的編號（`leftovers.id`）。
+    pub item: i64,
+    pub how: SettleHow,
+    /// 使用者的原話；沒有是空的。
+    pub said: Option<Words>,
+    pub by: By,
+}
+
+/// 怎麼收的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettleHow {
+    Done {
+        how: Words,
+    },
+    Dropped {
+        why: Words,
+    },
+    /// 變成另一件工作：開出來就算，不等它做完。
+    Job {
+        id: JobId,
+    },
+}
+
+/// 收掉一件之後。`applied` 有值是那件工作因此結束了。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    pub job: JobId,
+    pub version: i64,
+    /// 還有幾件沒處理。
+    pub left: i64,
+    pub applied: Option<Applied>,
+}
+
+/// 一件剩下的事（`leftovers` 一列，加上它指到的工作的標題）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftoverRow {
+    pub id: i64,
+    pub what: String,
+    pub why: String,
+    pub kind: String,
+    pub kind_why: String,
+    pub advice: String,
+    pub drop_as: Option<String>,
+    /// AI 說在做它的那件與標題；沒有那件工作時標題是空的。
+    pub by_job: Option<(JobId, Option<String>)>,
+    pub doubt: Option<String>,
+    /// `open`、`done`、`dropped`、`job`。
+    pub state: String,
+    pub became_job: Option<(JobId, Option<String>)>,
+    pub how: Option<String>,
+    pub said: Option<String>,
+}
+
+/// 停在收尾的工作，剩下的事現在怎樣。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapUp {
+    /// 沒交過清單（換版過來才會）：不知道有沒有剩，要人看過再核准。
+    NoList,
+    /// 還有幾件沒處理；0 還停著的是不在本週、或沒按開始。
+    Open(i64),
+}
+
 /// 人按的時候看到的是哪一份：寫入那一筆交易裡跟資料檔現在的比，對不上回 `Stale`、什麼都不寫。
 /// 版本號管不到的變動（AI 交了新版文字或示意圖、GitHub 上 PR 多推一版）靠它擋。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -805,6 +870,8 @@ pub struct Readable {
     pub progress: Option<Progress>,
     /// 停在標「等你按開始」的關卡（畫面 `approved_waiting_start`）。不看去處：不在本週時給不給 true 由組畫面那層決定。
     pub waiting_start: bool,
+    /// 停在收尾時剩下的事怎樣；其他時候是 `None`。
+    pub wrap_up: Option<WrapUp>,
 }
 
 /// 要你出手的事，加上從何時開始等你。
@@ -1575,6 +1642,20 @@ pub enum StoreError {
         job: JobId,
         pr: i64,
     },
+    /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
+    LeftoversOpen {
+        job: JobId,
+        count: i64,
+    },
+    /// 沒有這件剩下的事。
+    NoSuchLeftover(i64),
+    /// 這件剩下的事已經處理過了。這次確定沒寫。
+    LeftoverSettled(i64),
+    /// 剩下的事不能這樣收（變成的那件是它自己、已經放棄，或程式要替人判斷）。這次確定沒寫。
+    BadLeftover {
+        item: i64,
+        detail: String,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -1688,6 +1769,20 @@ impl fmt::Display for StoreError {
                 "資料檔不在：{}；路徑打錯了嗎？第一次用先 foreman job new",
                 path.display()
             ),
+            StoreError::LeftoversOpen { job, count } => write!(
+                f,
+                "工作 {job} 還有 {count} 件剩下的事沒處理，要先一件件處理完才能結束；資料檔沒有改"
+            ),
+            StoreError::NoSuchLeftover(id) => write!(f, "沒有第 {id} 件剩下的事"),
+            StoreError::LeftoverSettled(id) => {
+                write!(f, "第 {id} 件剩下的事已經處理過了；資料檔沒有改")
+            }
+            StoreError::BadLeftover { item, detail } => {
+                write!(
+                    f,
+                    "第 {item} 件剩下的事不能這樣處理：{detail}；資料檔沒有改"
+                )
+            }
             StoreError::ProjectNotReady { project, why } => {
                 let cmd = |rest: &str| format!("foreman project {rest}");
                 write!(f, "{why}。{}", probe::next_steps(project, cmd))

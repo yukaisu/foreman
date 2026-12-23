@@ -916,7 +916,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     }
 
     /// 叫停前先放棄工作 `job` 第 `run` 次執行開的、還沒結束的子工作。每件都試一次，全部試完才看結果：
-    /// 有狀態讀不回來、放不掉的回 `Park`；有其他錯回 `Retry`（下一輪整筆重來，放過的不會再放）；都放完回 `None`。
+    /// 有狀態讀不回來、放不掉的回 `Park`；有其他錯回 `Retry`（下一輪整筆重來，放過的不會再放）；
+    /// 只剩「還有剩下的事沒處理」放不掉的也回 `Park`（之後要人自己放棄那件，README 有寫）；都放完回 `None`。
     fn drop_children(&mut self, job: JobId, run: u64) -> Result<Option<Outcome>, StoreError> {
         let kids = self.reader.children(job, run)?;
         if kids.is_empty() {
@@ -925,7 +926,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         let Some(reason) = Words::new(&format!("跟著父工作 {job} 放棄")) else {
             return Ok(Some(Outcome::Park("放棄原因組不出來".to_string())));
         };
-        let (mut stuck, mut errors) = (Vec::new(), Vec::new());
+        let (mut stuck, mut errors, mut left) = (Vec::new(), Vec::new(), Vec::new());
         for kid in kids {
             let act = MoveAct {
                 job: kid,
@@ -940,6 +941,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 Ok(_) | Err(StoreError::Refused(Refusal::Finished)) => {}
                 Err(StoreError::Closed) => return Err(StoreError::Closed),
                 Err(StoreError::BadState { .. }) => stuck.push(kid),
+                Err(StoreError::LeftoversOpen { .. }) => left.push(kid),
                 Err(e) => errors.push(format!("子工作 {kid}：{e}")),
             }
         }
@@ -951,6 +953,10 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Some(Outcome::Retry(format!(
                 "子工作沒放完：{}",
                 errors.join("；")
+            )))
+        } else if !left.is_empty() {
+            Some(Outcome::Park(format!(
+                "子工作 {left:?} 還有剩下的事沒處理，放不掉"
             )))
         } else {
             None

@@ -4,7 +4,7 @@
 
 use foreman_core::actions;
 use foreman_core::snapshot;
-use foreman_core::table::{self, Body, Cond, FileError, Op, Problem, Step, Table, Value};
+use foreman_core::table::{self, Body, Cond, FileError, Op, Problem, Step, Table, Value, WRAP_UP};
 use std::io::Write;
 use std::path::Path;
 
@@ -191,7 +191,11 @@ fn describe(step: &Step) -> String {
             parts.push(format!("「{title}」"));
             parts.extend(ask.as_ref().map(|a| format!("問你 {a}")));
             let back = reject_to.as_deref().unwrap_or("取消這件工作");
-            parts.push(format!("退回 → {back}"));
+            parts.push(if ask.as_deref() == Some(WRAP_UP) {
+                "剩下的事都處理完由程式過，不能退回".to_string()
+            } else {
+                format!("退回 → {back}")
+            });
             if *locks_criteria {
                 parts.push("核准或跳過時鎖住完成條件".to_string());
             }

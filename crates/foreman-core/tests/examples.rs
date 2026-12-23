@@ -10,12 +10,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use toml::Value;
 
-const EXAMPLES: [&str; 8] = [
+const EXAMPLES: [&str; 9] = [
     "code-change.toml",
     "criteria-demo.toml",
     "demo-gates.toml",
     "demo-program.toml",
     "format4-demo.toml",
+    "leftovers-demo.toml",
     "next-mockup/demo-gates.toml",
     "next/demo-gates.toml",
     "umbrella.toml",
@@ -60,6 +61,16 @@ fn examples_folder_has_no_table_this_test_skips() {
     }
     found.sort();
     assert_eq!(found, EXAMPLES, "examples/tables/ 的表跟這支測試查的對不上");
+}
+
+/// 格式 7 加的是兩個值、不是欄位，欄位那支測試看不到，另外查有範例用到。
+#[test]
+fn examples_use_the_two_values_of_format_seven() {
+    let text = read("leftovers-demo.toml");
+    assert!(text.contains("format = 7"), "{text}");
+    for value in ["\"leftovers\"", "ask = \"wrap_up\""] {
+        assert!(text.contains(value), "範例沒用到 {value}");
+    }
 }
 
 #[test]

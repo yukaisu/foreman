@@ -566,7 +566,11 @@ const NESTED: &[(&str, T)] = &[
     ),
     (
         "job.waits_for",
-        Obj(&[("jobs", Arr(&ID_TITLE)), ("until", Opt(&Time))]),
+        Obj(&[
+            ("jobs", Arr(&ID_TITLE)),
+            ("until", Opt(&Time)),
+            ("leftovers", Opt(&Int)),
+        ]),
     ),
     (
         "job.ai",
@@ -1580,7 +1584,15 @@ impl Checker<'_> {
                 .and_then(Value::as_array)
                 .is_none_or(Vec::is_empty);
             let until = w.get("until").and_then(Value::as_u64);
-            if no_jobs && until.is_none() {
+            let left = w.get("leftovers").and_then(Value::as_i64);
+            if left.is_some_and(|n| n != -1 && n < 1) {
+                self.push(
+                    &format!("{at}.waits_for.leftovers"),
+                    ProblemKind::WaitsFor,
+                    "剩下的事是 1 件以上，或 -1（沒有交過清單）",
+                );
+            }
+            if no_jobs && until.is_none() && left.is_none() {
                 self.push(
                     &format!("{at}.waits_for"),
                     ProblemKind::WaitsFor,
@@ -2099,6 +2111,9 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
                 j["waits_for"] = json!({"jobs": [], "until": null});
             }),
             b("normal", Some(423), |j| j["waits_for"]["until"] = json!(1)),
+            b("normal", Some(434), |j| {
+                j["waits_for"]["leftovers"] = json!(0)
+            }),
         ],
         ButtonUnknown => vec![
             b("normal", Some(412), |j| {

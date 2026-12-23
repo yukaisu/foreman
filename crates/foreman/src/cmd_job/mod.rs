@@ -215,8 +215,12 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::UpgradeRefused { .. }
         | StoreError::ReportRefused { .. }
         | StoreError::NoRiskWhy { .. }
-        | StoreError::ProjectNotReady { .. }
-        | StoreError::MergeOnWeb { .. } => 1,
+        | StoreError::MergeOnWeb { .. }
+        | StoreError::LeftoversOpen { .. }
+        | StoreError::NoSuchLeftover(_)
+        | StoreError::LeftoverSettled(_)
+        | StoreError::BadLeftover { .. }
+        | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
         | StoreError::Db(_)

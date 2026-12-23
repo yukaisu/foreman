@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～6 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～7 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -6,7 +6,7 @@
 //! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
 
 use crate::actions;
-use crate::said::{MOCKUP, TEXT_KINDS};
+use crate::said::{LEFTOVERS, MOCKUP, TEXT_KINDS};
 use std::collections::BTreeMap;
 use std::fmt;
 use toml::Value as Raw;
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -56,7 +56,7 @@ pub const PICK_KEYS: &[&str] = &["paths", "run"];
 pub const RUN_CHECKS: &str = "run-checks";
 /// 查 AI 交的文字有沒有用黑話的那個動作：`script` 是詞表檔，`reads` 是查哪幾格交的。
 pub const CHECK_WORDS: &str = "check-words";
-/// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始。
+/// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始、收尾。
 /// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
 pub const ASKS: &[&str] = &[
     "confirm_direction",
@@ -65,7 +65,10 @@ pub const ASKS: &[&str] = &[
     "first_take",
     "merge",
     "start",
+    "wrap_up",
 ];
+/// 收尾關卡的 `ask`（格式 7 起）：`gives` 寫了 `said::LEFTOVERS` 的那格交的剩事都處理完才過，見 `Why::WrapUp`。
+pub const WRAP_UP: &str = "wrap_up";
 /// 一般工作的進度段，照進度條由左到右：計畫・核准・實作・審查・合併。
 pub const PROGRESS_WORK: &[&str] = &["plan", "approve", "implement", "review", "merge"];
 /// 討論類的進度段：查資料・初步看法・定結論。
@@ -187,7 +190,8 @@ pub enum Body {
         gives_criteria: bool,
         /// 這一格要照鎖住的完成條件逐條判（格式 3 起；之前一律 false）。
         checks_criteria: bool,
-        /// 這一格交哪幾種文字（`said::TEXT_KINDS`）或示意圖（`said::MOCKUP`）（格式 4 起；之前一律空的）。
+        /// 這一格交哪幾種文字（`said::TEXT_KINDS`）、示意圖（`said::MOCKUP`）（格式 4 起；之前一律空的）
+        /// 或剩下的事（`said::LEFTOVERS`，格式 7 起）。
         gives: Vec<String>,
         /// 要讀前面哪幾格交的，格子的 id（格式 4 起；之前一律空的）。
         reads: Vec<String>,
@@ -365,6 +369,8 @@ problem_codes! {
     /// 取回改動的順序不對（只在凍結新表時查，`check_new`）：標了 `keeps_changes` 的格子後面還有格子，緊接的卻不是
     /// 不帶 `when` 的取回（`collect-changes`）；或取回前面沒有不帶 `when` 的開分支（`open-branch`）。
     CollectFlowInvalid,
+    /// 交剩下的事的格子與收尾關卡沒有成對、順序不對，或寫了會讓其中一格被跳過、退回的欄位。
+    LeftoversInvalid,
 }
 
 /// 取回改動那個動作的名字（`check_new` 認它）。
@@ -569,6 +575,7 @@ pub(crate) fn check(
         .collect();
     c.progress_mixed();
     c.criteria_order(&steps);
+    c.leftovers_order();
     let steps: Option<Vec<Step>> = steps.into_iter().collect();
     // 讀不出來的欄位一定各記了一筆問題，所以沒有問題時這四樣都在。
     if let (true, Some(name), Some(title), Some(steps)) =
@@ -640,6 +647,12 @@ struct Outline {
     gives: Option<bool>,
     /// `action` 寫的字（不管是不是程式格子、在不在名單）。
     action: Option<String>,
+    /// `gives` 有沒有寫剩下的事。
+    leftovers: bool,
+    /// 是不是收尾關卡。
+    wraps: bool,
+    /// 這一格寫了哪些欄位。
+    keys: Vec<String>,
 }
 
 impl Outline {
@@ -651,12 +664,17 @@ impl Outline {
         };
         let label = text("id").unwrap_or_default();
         let action = text("action");
+        let gives = step.get("gives").map_or(Some(Vec::new()), names);
+        let keys = step.as_table().into_iter().flat_map(toml::Table::keys);
         Outline {
             id: Some(label.clone()).filter(|id| !id.trim().is_empty()),
             label,
             kind: text("kind").filter(|k| KINDS.iter().any(|(name, _)| name == k)),
             sets: step.get("sets").map_or(Some(Vec::new()), names),
-            gives: (step.get("gives").map_or(Some(Vec::new()), names)).map(|g| !g.is_empty()),
+            leftovers: gives.iter().flatten().any(|g| g == LEFTOVERS),
+            wraps: text("ask").as_deref() == Some(WRAP_UP),
+            keys: keys.cloned().collect(),
+            gives: gives.map(|g| !g.is_empty()),
             action,
         }
     }
@@ -677,7 +695,7 @@ struct Decl {
 }
 
 struct Checker<'a> {
-    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～6 的欄位准不准。
+    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～7 的欄位准不准。
     format: u32,
     /// 每一格讀得出來的完成條件標記（第幾格, 交, 判, 鎖），最後一起查擺的位置。
     criteria: Vec<(usize, bool, bool, bool)>,
@@ -1015,6 +1033,10 @@ impl Checker<'_> {
             return None;
         }
         let w = self.string(t, "", key, false)?;
+        if w == WRAP_UP && key == "ask" && self.format < 7 {
+            self.value_too_new(key, WRAP_UP);
+            return None;
+        }
         if allowed.contains(&w.as_str()) {
             return Some(w);
         }
@@ -1055,7 +1077,13 @@ impl Checker<'_> {
         out
     }
 
-    /// 這一格交哪幾種文字：字要在 `TEXT_KINDS` 裡（示意圖寫 `MOCKUP`），不重複。
+    /// 欄位舊格式就有、這個值格式 7 才有。
+    fn value_too_new(&mut self, field: &str, value: &str) {
+        let detail = format!("{field} 寫 {value} 是格式 7 才有的，要用請把 format 改成 7");
+        self.add(ProblemCode::FieldNotAllowed, field, detail);
+    }
+
+    /// 這一格交哪幾種文字：字要在 `TEXT_KINDS` 裡（示意圖寫 `MOCKUP`，剩下的事寫 `LEFTOVERS`），不重複。
     fn gives(&mut self, t: &toml::Table) -> Vec<String> {
         if self.format < 4 {
             return Vec::new();
@@ -1063,9 +1091,11 @@ impl Checker<'_> {
         let gives = self.words((t, "", "gives"), false);
         for (at, (n, g)) in gives.iter().enumerate() {
             let field = format!("gives[{n}]");
-            if !TEXT_KINDS.contains(&g.as_str()) && g != MOCKUP {
+            if g == LEFTOVERS && self.format < 7 {
+                self.value_too_new(&field, LEFTOVERS);
+            } else if !TEXT_KINDS.contains(&g.as_str()) && g != MOCKUP && g != LEFTOVERS {
                 let known = TEXT_KINDS.join("、");
-                let detail = format!("{field} 寫 \"{g}\"，只能是 {known}、{MOCKUP}");
+                let detail = format!("{field} 寫 \"{g}\"，只能是 {known}、{MOCKUP}、{LEFTOVERS}");
                 self.add(ProblemCode::BadValue, &field, detail);
             } else if gives.iter().take(at).any(|(_, before)| before == g) {
                 self.add(
@@ -1192,6 +1222,55 @@ impl Checker<'_> {
             let detail =
                 "交了完成條件，表裡卻沒有關卡鎖它（要有一格 gate 寫 locks_criteria = true）";
             self.add(Bad, "gives_criteria", detail.to_string());
+        }
+        self.at = None;
+    }
+
+    /// 交剩下的事的格子（`gives` 有 `LEFTOVERS`）與收尾關卡（`ask = "wrap_up"`）要成對：有交沒關卡，存了也沒人擋；
+    /// 有關卡沒交，永遠不知道剩幾件。兩格都不能被條件跳過，收尾是最後一格、不能退回（程式已經合併）。
+    fn leftovers_order(&mut self) {
+        if self.format < 7 {
+            return;
+        }
+        let at = |pick: fn(&Outline) -> bool| -> Vec<usize> {
+            let hits = self.outline.iter().enumerate().filter(|(_, o)| pick(o));
+            hits.map(|(i, _)| i).collect()
+        };
+        let (gives, gates) = (at(|o| o.leftovers), at(|o| o.wraps));
+        let has = |i: usize, key: &str| self.outline[i].keys.iter().any(|k| k == key);
+        let mut bad: Vec<(usize, &str, String)> = Vec::new();
+        for &i in gives.iter().skip(1) {
+            let first = gives[0] + 1;
+            let detail = format!("交剩下的事（{LEFTOVERS}）的格子只能有一個，第 {first} 格已經是");
+            bad.push((i, "gives", detail));
+        }
+        if let (Some(&g), None) = (gives.first(), gates.first()) {
+            let detail = format!(
+                "交了剩下的事，表裡卻沒有收尾關卡等它們處理完（最後一格要是 gate、ask = \"{WRAP_UP}\"）"
+            );
+            bad.push((g, "gives", detail));
+        }
+        for &g in gives.iter().filter(|g| has(**g, "when")) {
+            let detail = "交剩下的事的格子不能寫 when：被跳過的話就沒有清單，收尾不知道剩幾件";
+            bad.push((g, "when", detail.to_string()));
+        }
+        for &w in &gates {
+            if gives.first().is_none_or(|g| *g > w) {
+                let detail = format!("收尾關卡前面要有一格交剩下的事（gives 寫 {LEFTOVERS}）");
+                bad.push((w, "ask", detail));
+            }
+            if w + 1 != self.outline.len() {
+                bad.push((w, "ask", "收尾關卡要是最後一格".to_string()));
+            }
+            for key in ["when", "reject_to", "locks_criteria"] {
+                if has(w, key) {
+                    bad.push((w, key, format!("收尾關卡不能寫 {key}")));
+                }
+            }
+        }
+        for (i, field, detail) in bad {
+            self.at = Some((i + 1, self.outline[i].label.clone()));
+            self.add(ProblemCode::LeftoversInvalid, field, detail);
         }
         self.at = None;
     }

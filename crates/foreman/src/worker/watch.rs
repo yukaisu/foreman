@@ -104,7 +104,7 @@ const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::said::{MOCKUP, lines_for};
+use foreman_core::said::{LEFTOVERS, MOCKUP, lines_for};
 use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1208,6 +1208,12 @@ impl<V: Services> Watcher<V> {
                 (self.reader.latest_checks(job))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
                     .map(|c| checks_brief(&c))
+            } else {
+                None
+            },
+            others: if gives.iter().any(|g| g == LEFTOVERS) {
+                let all = self.reader.others_busy(job, &r.row.project);
+                Some(all.map_err(|e| NoOrder::Later(e.to_string()))?)
             } else {
                 None
             },
@@ -3464,6 +3470,8 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
             let deleted = serde_json::json!(form.deleted_tests);
             out.lines.push(("deleted_tests".to_string(), deleted));
         }
+        // 剩下的事照帶：這一格沒要交的（別的流程順手多填），資料檔那層不存。
+        out.leftovers = form.leftovers.clone();
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。
         if finish.outcome == Outcome::Asking {
             out.questions = form.questions.clone();

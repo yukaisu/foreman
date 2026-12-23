@@ -138,8 +138,12 @@ const PINNED: &[(&str, &str)] = &[
         "f5e0119ce1d1d074c04a0a776f1dfdbb466898946c1846d93ca91742847df0b0",
     ),
     (
-        "024_project_check",
-        "995564f001e1d4210e58f8a12f1143d11f1679808b78021178e12df28a8fdc85",
+        "024_leftovers",
+        "14330da1d61cbf1d371f49102ef1161af29b77b37f69d9ab9baa86526cc712e5",
+    ),
+    (
+        "025_project_check",
+        "45f5fd73f984a60c2d2ee039e6c18990e6080fb9db92758b783d5336fc4a6413",
     ),
 ];
 
@@ -232,6 +236,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (22, BUILT_V18),
     (23, BUILT_V18),
     (24, BUILT_V18),
+    (25, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -982,6 +987,7 @@ fn a_newer_file_is_refused_and_left_alone() {
 /// 之後哪一張有程式寫了，就拿掉那一句、改成在 `build_sample` 走程式。改 `jobs` 要把版本號加 1。
 /// 換版與改版三張表（`job_switches`、`upgrades`、`upgrade_items`）早就有程式寫，但走一遍要發布新版、判斷、換過去，
 /// 那條路由 `job_switch`、`job_upgrade` 兩支測試走；這裡只要每張表有一列，直接塞。
+/// 剩下的事兩張表同樣直接塞，走程式的由 `store_leftovers` 走。
 const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令',
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
@@ -999,6 +1005,10 @@ INSERT INTO reports (job_id, title, gist, body, at, seen_at) VALUES (5, '改版�
 INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES (2, 'you', '先做匯出', 2, 1, 3);
 INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (15, 'question:1', '{\"button\":\"B12\"}', 3, 10003, 'sent', 10003);
 INSERT INTO web_state VALUES (1, 1, 2, 3);
+INSERT INTO leftover_lists VALUES (5, 1, 3);
+INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at)
+  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4),
+  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4);
 INSERT INTO pair_keys VALUES (printf('%064d', 3), 2, 9);
 INSERT INTO press_days VALUES ('2026-12-09', 20, 1);
 INSERT INTO job_switches (job_id, from_fp, to_fp, seen_before, seen_after, from_state, rows, how, why, actor, at)
@@ -1051,6 +1061,7 @@ fn build_sample(db: &Path) -> String {
                 h: 800,
             }],
             mockup_n: None,
+            leftovers: None,
             questions: Vec::new(),
         });
         h.apply(Act {

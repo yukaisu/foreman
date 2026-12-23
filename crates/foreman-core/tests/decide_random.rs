@@ -64,13 +64,14 @@ fn kind(s: &Status) -> &'static str {
     }
 }
 
-const WHYS: [&str; 6] = [
+const WHYS: [&str; 7] = [
     "關卡",
     "不過",
     "沒做完",
     "缺資料",
     "子工作被取消",
     "要等的被取消",
+    "收尾",
 ];
 fn why_index(w: &Why) -> usize {
     match w {
@@ -80,14 +81,15 @@ fn why_index(w: &Why) -> usize {
         Why::MissingFact { .. } => 3,
         Why::ChildCancelled { .. } => 4,
         Why::AfterCancelled { .. } => 5,
+        Why::WrapUp => 6,
     }
 }
 
-/// 四種格子、每種欄位都有的表（格式 5：最後一格是合併，寫了跟主分支衝突時退回哪裡）。q 帶條件、會被跳過，又算 m 與 n；x 的條件用 m、y 的條件用 n，
+/// 四種格子、每種欄位都有的表（格式 7：最後是合併，寫了跟主分支衝突時退回哪裡，再交剩下的事、停在收尾）。q 帶條件、會被跳過，又算 m 與 n；x 的條件用 m、y 的條件用 n，
 /// 所以 q 被跳過時 x、y 停下等你補值。y 放在關卡後面：亂送的階段補過 m 之後，最後只送該來的事時
 /// 還走得到一次「缺資料」停下（兩份範例裡算資料的格子都沒帶條件，走不到這種停下）。
 const FULL: &str = r#"
-format = 5
+format = 7
 name = "full"
 title = "四種格子與每種欄位"
 [facts.flag]
@@ -167,6 +169,18 @@ id = "z"
 kind = "program"
 action = "merge"
 on_conflict = { back_to = "l", max = 2 }
+
+[[step]]
+id = "o"
+kind = "ai"
+prompt = "o.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "w"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
 "#;
 
 fn tables() -> Vec<Table> {
@@ -301,9 +315,10 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
                     run,
                     note: reason(),
                 },
-                Why::Gate | Why::ChildCancelled { .. } | Why::AfterCancelled { .. } => {
-                    Event::Approve { run }
-                }
+                Why::Gate
+                | Why::WrapUp
+                | Why::ChildCancelled { .. }
+                | Why::AfterCancelled { .. } => Event::Approve { run },
                 Why::Failed { .. } | Why::Broken { .. } => Event::Retry { run },
                 Why::MissingFact { fact } => Event::GiveFact {
                     run,
@@ -383,7 +398,7 @@ struct Stats {
     accepted: u64,
     refused: u64,
     ends: [u64; 3],
-    whys: [u64; 6],
+    whys: [u64; 7],
     halts: u64,
     lost: u64,
     asked: u64,
@@ -688,7 +703,7 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     );
     assert!(
         stats.whys.iter().all(|n| *n > 0),
-        "六種停下原因有一種沒出現：{:?}",
+        "七種停下原因有一種沒出現：{:?}",
         stats.whys
     );
 }
