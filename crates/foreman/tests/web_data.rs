@@ -1055,6 +1055,50 @@ fn blocked_and_quota_come_from_the_gate() {
     );
 }
 
+/// 備份提醒寫不進資料檔：首頁先寫新的那則、舊的不列；要收掉那次沒寫進去，舊的也不再冒出來；寫進去之後只剩資料檔那則。
+#[test]
+fn a_backup_alert_that_cannot_be_written_still_shows() {
+    let w = World::empty("web-data-backup");
+    let gate = Gate::new(true);
+    let give = |open: Option<&str>, at: Millis| {
+        gate.backup_alert(open.map(String::from), at, |open| {
+            let (kind, subject) = (foreman::store::ALERT_BACKUP.to_string(), String::new());
+            let write = match open {
+                Some(raw) => foreman::store::AlertWrite::Set { kind, subject, raw },
+                None => foreman::store::AlertWrite::Clear { kind, subject },
+            };
+            w.h.alert(write).map(drop).map_err(|e| e.to_string())
+        })
+    };
+    let shown = || -> Vec<String> {
+        let home = data::home_gated(&w.reader, NOW, &gate).unwrap();
+        let all = home["health"].as_array().unwrap().iter();
+        all.map(|h| h["raw"].as_str().unwrap().to_string())
+            .collect()
+    };
+    give(Some("備份：甲"), ago(9)).unwrap();
+    w.sql
+        .execute_batch(
+            "CREATE TRIGGER no_set BEFORE UPDATE ON alerts BEGIN SELECT RAISE(FAIL, '滿了'); END; \
+             CREATE TRIGGER no_new BEFORE INSERT ON alerts BEGIN SELECT RAISE(FAIL, '滿了'); END;",
+        )
+        .unwrap();
+    give(Some("備份：乙"), ago(8)).unwrap_err();
+    assert_eq!(shown(), ["備份：乙"]);
+    give(None, ago(7)).unwrap_err();
+    assert!(shown().is_empty(), "收掉那次沒寫進去，舊的又冒出來");
+    w.sql
+        .execute_batch("DROP TRIGGER no_set; DROP TRIGGER no_new;")
+        .unwrap();
+    give(Some("備份：丙"), ago(6)).unwrap();
+    assert_eq!(
+        (gate.backup_health(), shown()),
+        (None, vec!["備份：丙".to_string()])
+    );
+    give(None, ago(5)).unwrap();
+    assert!(shown().is_empty());
+}
+
 /// 被擋的原因變了才跟網頁說一聲（它不寫資料檔，沒有寫入的通知）；一樣的不說。
 #[test]
 fn gate_tells_the_page_only_when_blocked_changes() {

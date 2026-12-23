@@ -1,7 +1,7 @@
 //! `foreman backup`：把資料檔備份一份到另一顆硬碟。怎麼做、哪些錯再跑一次會不一樣，見 `backup.rs`。
 //!
 //! 結束碼從 `exit.rs` 拿：0 做好、2 參數或原檔錯（也含工作裡的 AI 下的：什麼都不寫）、75 沒做成。
-//! 真正的工作在另一條執行緒：放備份的硬碟卡住時，滿 `WAIT` 就回 75，不讓換新版一直等。
+//! 真正的工作在另一條執行緒：放備份的硬碟卡住時，滿 `backup::WAIT` 就回 75，不讓換新版一直等。
 //! 刻意不處理：硬碟卡到連強制砍都砍不掉時，這支自己也結束不了（作業系統的行為，README〈備份與還原〉寫怎麼辦）。
 
 use crate::backup::{self, Failed, Kind, Made, Order};
@@ -14,16 +14,12 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// 最多做多久。平常幾秒（一份約 18 MB）；硬碟很忙時幾十秒。10 分鐘還沒好就是卡住了。
-/// 什麼時候改：備份大到好的硬碟也要寫好幾分鐘時。
-const WAIT: Duration = Duration::from_secs(600);
-
-/// `WAIT`；測試用 `FOREMAN_TEST_BACKUP_WAIT_MS` 縮短。
+/// 最多做多久（`backup::WAIT`）；測試用 `FOREMAN_TEST_BACKUP_WAIT_MS` 縮短。
 fn wait() -> Duration {
     std::env::var("FOREMAN_TEST_BACKUP_WAIT_MS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .map_or(WAIT, Duration::from_millis)
+        .map_or(backup::WAIT, Duration::from_millis)
 }
 
 #[derive(Default)]
@@ -79,6 +75,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             eprintln!("{why}");
             exit::BAD_INPUT
         }
+        Ok(Err(Failed::Source(why))) => {
+            eprintln!("{why}。路徑沒打錯的話，資料檔可能壞了或被刪了，看 README〈備份與還原〉");
+            exit::BAD_INPUT
+        }
+        Ok(Err(Failed::Damaged(why))) => not_made(&format!(
+            "{why}。資料檔本身可能壞了，看 README〈備份與還原〉"
+        )),
         Ok(Err(Failed::NotMade(why))) => not_made(&why),
         Err(mpsc::RecvTimeoutError::Timeout) => not_made(&format!(
             "滿 {} 秒還沒好，放備份的硬碟可能卡住了",

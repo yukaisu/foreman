@@ -132,6 +132,10 @@ pub struct Place {
     /// 同一個資料夾裡、名字以它開頭的也算（資料檔旁邊那一組、登入檔的副本）。
     #[serde(default)]
     pub prefix: bool,
+    /// 只比寫的那個路徑，不去看它真的在哪（`files::roots`）。只有放備份的資料夾用：那顆硬碟卡住時，
+    /// 去看一眼就會讓派工與 AI 的每個動作跟著卡。代價：給的是捷徑的話，直接寫真的位置擋不到。
+    #[serde(default)]
+    pub literal: bool,
 }
 
 /// 受保護的位置是哪一類。
@@ -171,6 +175,7 @@ impl Place {
             steady,
             except: Vec::new(),
             prefix: false,
+            literal: false,
         }
     }
 }

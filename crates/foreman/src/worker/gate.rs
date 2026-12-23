@@ -112,6 +112,8 @@ struct Shared {
     editor: Option<(String, Millis)>,
     /// 沒有本機保護清單：（給人看的一句, 從幾點開始）；放好了清掉。
     places: Option<(String, Millis)>,
+    /// 每天的備份那則提醒寫不進資料檔：（原文, 從幾點開始），要收掉的原文是空字串；寫進去了清掉。
+    backup: Option<(String, Millis)>,
     version: u64,
     subscribers: Vec<Sender<Changed>>,
 }
@@ -179,6 +181,27 @@ impl Gate {
             )
         });
         self.note(|g| &mut g.places, raw, now);
+    }
+
+    /// 還沒寫進資料檔的那次備份提醒：（原文, 從幾點開始），要收掉的原文是空字串；都寫進去了是空的。
+    /// 有的話，資料檔裡那則是舊的。
+    pub fn backup_health(&self) -> Option<(String, Millis)> {
+        self.lock().backup.clone()
+    }
+
+    /// 巡查交備份提醒（`cmd_run.rs`）：`write` 寫進資料檔，沒寫成就先放這裡、寫成了就收掉，回 `write` 的結果。
+    /// 資料檔壞的剛好是放提醒的那張表時，首頁靠這份才看得到「先不要關控制程式」。跟起 AI 前那幾關無關，
+    /// 放這裡是因為巡查與網頁共用的只有這一份。
+    pub fn backup_alert(
+        &self,
+        open: Option<String>,
+        now: Millis,
+        write: impl FnOnce(Option<String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let done = write(open.clone());
+        let unwritten = done.is_err().then(|| open.unwrap_or_default());
+        self.note(|g| &mut g.backup, unwritten, now);
+        done
     }
 
     /// 換掉一則頁頂提醒：`raw` 跟現在的一樣就不動（開始時間照舊），變了才通知網頁。

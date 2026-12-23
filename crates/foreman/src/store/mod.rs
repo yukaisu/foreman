@@ -1166,6 +1166,8 @@ pub const ALERT_GUARD_CHANGED: &str = "guard_changed";
 /// 步驟表同一個寫法實際用的模型換了一版：`subject` 是 `<寫法>|<舊版>|<新版>`，每種換法各一則、時間各自對。
 /// 你按〔全部看過〕就收掉（`MarkAct::SeenAll`）。
 pub const ALERT_MODEL: &str = "model";
+/// 每天的備份沒做成、卡住、或沒設定放哪（`backup_daily.rs`）：`subject` 一律空字串。做成就收掉。
+pub const ALERT_BACKUP: &str = "backup";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

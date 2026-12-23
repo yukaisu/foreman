@@ -96,6 +96,17 @@ test('一份資料都沒拿到：只出一行並寫原因', () => {
   assert.equal(down[0].text, '連不上。');
 });
 
+test('控制程式還開著、讀不到資料檔：寫先不要關與原因，不寫可能停了；有舊資料與沒有都一樣。連不進去照舊', () => {
+  const error = { kind: 'unreadable', name: 'normal', raw: '資料檔不在：/x' };
+  for (const snapshot of [snap(), null]) {
+    const [line] = sysLines(view({ transport: 'down', snapshot, error }));
+    assert.match(line.text, /控制程式還開著，但讀不到資料檔：先不要關控制程式、也不要換新版.*（原因：資料檔不在：\/x）$/);
+    assert.ok(!line.text.includes('可能停了'), line.text);
+  }
+  const [off] = sysLines(view({ transport: 'down', error: { kind: 'unreachable', name: 'normal' } }));
+  assert.ok(off.text.includes('控制程式可能停了') && !off.text.includes('先不要關'), off.text);
+});
+
 test('格式外的值不讓頁面當掉：提醒那筆不是物件就略過、時間不是數字就寫不知道多久前', () => {
   const lines = sysLines(view({ snapshot: snap({ health: [null, 'x', { raw: '磁碟只剩 4%', since: NOW }] }) }));
   assert.deepEqual(lines.map((l) => l.text), ['磁碟只剩 4%（0 分鐘前開始）']);

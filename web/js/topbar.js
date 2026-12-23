@@ -23,7 +23,8 @@ async function refreshStale() {
   try {
     await deps.refresh();
   } catch {}
-  staleNote = last.view?.transport === 'up' ? '' : '還是連不上';
+  const still = last.view?.error?.kind === 'unreadable' ? '還是讀不到' : '還是連不上';
+  staleNote = last.view?.transport === 'up' ? '' : still;
   renderAgain();
   // 重畫換掉了那顆：焦點還給新的那顆（連上了那行就不在，焦點留在原處）。
   document.querySelector('[data-sys="stale"] [data-button="B02"]')?.focus();

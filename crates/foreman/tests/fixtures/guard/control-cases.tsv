@@ -1156,3 +1156,6 @@ ok	npm list x screen
 漏	cd "$(npm prefix -g)/bin"; mise exec -- npm x cp a gh
 漏	mise exec -- pnpm exec ssh host.test ls
 no	foreman backup --to /mnt/x/b
+no	foreman service add-backups --backups /mnt/x/b
+no	rm -rf /mnt/disk/foreman-backups/20261225-000003-daily
+ok	cat /mnt/disk/foreman-backups/20261225-000003-daily/backup.json

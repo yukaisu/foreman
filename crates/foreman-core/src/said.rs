@@ -95,7 +95,8 @@ pub fn label(code: &str) -> &str {
 /// 系統提醒從哪來（`alerts.kind`）：Claude Code 升版檢查沒過、換新版沒換成、帳號停了、
 /// 等 10 秒的那個選擇最後送不出去（`alerts.subject` 填 `held.slot`；同一題下次送成功、或題目答掉時收掉）、
 /// 某一格跑的時候盯著的檔變了（`alerts.subject` 填工作編號；那件離開「停下等你」時收掉）、
-/// 步驟表同一個寫法實際用的模型換了一版（按〔全部看過〕收掉）。
+/// 步驟表同一個寫法實際用的模型換了一版（按〔全部看過〕收掉）、
+/// 每天的備份沒做成或沒設定放哪（做成就收掉）。
 pub const ALERT_KINDS: &[&str] = &[
     "claude_check",
     "upgrade",
@@ -103,6 +104,7 @@ pub const ALERT_KINDS: &[&str] = &[
     "held_refused",
     "guard_changed",
     "model",
+    "backup",
 ];
 
 /// 額度算哪一段（`account_usage.span`）：5 小時、7 天。

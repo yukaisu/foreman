@@ -3,6 +3,8 @@
 //! - promote 在編出新版之後、試跑資料檔之前跑兩份真瀏覽器檢查；任一份沒過就停，印得出是哪一份、哪一項，不試跑、不裝、不重起。
 //! - promote 試跑過了先備份（連正式的執行檔與服務檔）才裝；備份沒做成就不裝、不重起。放備份的位置沒給、
 //!   不是完整路徑、上一層不在時，一開始就停。備份本身做得對不對在 `tests/backup.rs`、`tests/cli_backup.rs`。
+//! - 放備份的位置：環境變數給的優先，沒給用正式服務檔記著的；換位置而本機保護清單還寫著舊的，一開始就停。
+//!   裝好新版、重起之前寫進服務檔；測試環境裝新版也寫（它自己的資料夾）。
 //! - 重起後控制程式在重驗 Claude Code 時接著等（上限另計）；服務停了馬上說失敗；沒在重驗照舊在原本的秒數停。
 //! - 重起後只看這次啟動的紀錄：只有舊的那次啟動印過「巡查開始」、或這次有「對不上收掉」都算失敗。
 //! - deploy 跑完時正式服務檔或它的執行檔變了，結束碼 1。
@@ -258,6 +260,7 @@ impl Site {
             .env("FOREMAN_STAGE_GITLEAKS", self.gitleaks())
             .env("FOREMAN_STAGE_BACKUPS", self.backups())
             .env_remove("NO_BACKUP")
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("CARGO_HOME")
             .env_remove("TOUCH_PROD")
             .env_remove("NOT_STAGE")
@@ -361,6 +364,10 @@ fn promote_runs_the_steps_in_order() {
             "foreman service add-gitleaks --name foreman --gitleaks {}",
             s.gitleaks().display()
         ),
+        format!(
+            "foreman service add-backups --name foreman --backups {}",
+            s.backups().display()
+        ),
         "systemctl --user restart foreman".to_string(),
     ];
     let mut calls = steps(&r);
@@ -400,6 +407,9 @@ fn promote_does_not_install_without_a_backup() {
         ("", "不知道換版前的備份要放哪"),
         ("disk/backups", "不知道換版前的備份要放哪"),
         (far.to_str().unwrap(), "上一層不在"),
+        ("/disk/100%/backups", "換一個沒有這些字的資料夾"),
+        ("/disk/$HOME/backups", "換一個沒有這些字的資料夾"),
+        ("/disk/a\\b", "換一個沒有這些字的資料夾"),
     ] {
         let r = s.run("promote", &[("FOREMAN_STAGE_BACKUPS", to)]);
         assert_eq!(r.code, Some(1), "{to}：{}", r.all);
@@ -795,4 +805,62 @@ fn gitleaks_is_found_first_and_added_after_install_before_restart() {
         "{}",
         r.log
     );
+}
+
+/// 放備份的位置：沒給就用正式服務檔記著的；給了新的就用新的，但本機保護清單還寫著舊的就先停、什麼都沒動。
+/// 測試環境裝新版：重起之前寫進它自己的資料夾。拿掉任一步這支紅。
+#[test]
+fn the_backup_place_is_remembered_and_moved_with_the_list() {
+    let s = Site::new("backup-place");
+    s.passed(&s.head());
+    let (old, new) = (s.dir.join("disk/old"), s.backups());
+    let (old, new) = (old.to_str().unwrap(), new.to_str().unwrap());
+    let unit = s.dir.join("prod/foreman.service");
+    let text = std::fs::read_to_string(&unit).unwrap();
+    let text = text.replacen(" run ", &format!(" run --backups \"{old}\" "), 1);
+    std::fs::write(&unit, text).unwrap();
+    let used = |r: &Ran, to: &str| {
+        assert_eq!(r.code, Some(0), "{}", r.all);
+        assert!(r.log.contains(&format!(" --to {to} ")), "{}", r.log);
+        let add = format!("foreman service add-backups --name foreman --backups {to}");
+        assert!(r.log.lines().any(|l| l == add), "{}", r.log);
+    };
+    used(&s.run("promote", &[("FOREMAN_STAGE_BACKUPS", "")]), old);
+
+    let list = s.dir.join("home/.config/foreman/guard.toml");
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    let write = |to: &str| {
+        let text = format!("format = 1\n# 以前是 \"{old}\"\n[[place]]\npath = \"{to}\"\n");
+        std::fs::write(&list, text).unwrap();
+    };
+    write(old);
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    let says = format!("guard.toml 這一行改成新的再重跑：4:path = \"{old}\"");
+    assert!(r.all.contains(&says), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
+    // 位置沒換時，清單寫著它是對的。
+    used(&s.run("promote", &[("FOREMAN_STAGE_BACKUPS", old)]), old);
+    write(new);
+    used(&s.run("promote", &[]), new);
+
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    let at = |p: &str| {
+        r.log
+            .find(p)
+            .unwrap_or_else(|| panic!("沒叫 {p}：{}", r.log))
+    };
+    let own = s.dir.join("stage/backups");
+    let add = at(&format!(
+        "foreman service add-backups --name stage-foreman --backups {}\n",
+        own.display()
+    ));
+    assert!(at("cargo install") < add);
+    assert!(add < at("systemctl --user restart stage-foreman"));
+    // setup 要真的 GitHub 與 Claude Code，跑不了：看腳本原文。
+    let script = std::fs::read_to_string(s.repo().join("scripts/stage.sh")).unwrap();
+    let setup = script.split("cmd_setup() {").nth(1).unwrap();
+    let setup = setup.split("\n}\n").next().unwrap();
+    assert!(setup.contains("--backups \"$STAGE_HOME/backups\""));
 }
