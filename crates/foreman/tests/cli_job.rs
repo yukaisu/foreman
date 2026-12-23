@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
+mod web_store;
 
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
@@ -2082,6 +2083,51 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert!(o.out.contains("AI 對話紀錄讀不懂"), "{}", o.out);
+}
+
+/// 停在合併那格、缺的只是你按〔合併〕：不叫人跑重試（跑了還是停在同一個地方），叫人到網頁按。
+/// 同一格停下的原因是別的（PR 被關掉）：照樣給重試。工作資料夾在、收掉了兩種都看。
+#[test]
+fn show_points_to_the_merge_button_instead_of_a_retry_that_would_stop_again() {
+    let w = web_store::World::full("cli-job-merge");
+    let runs = foreman::cmd_run::runs_dir(&w.db);
+    std::fs::create_dir_all(&runs).unwrap();
+    let p = Site {
+        dir: w.dir.clone(),
+        db: w.db.clone(),
+    };
+    for (key, press) in [("merge_unpressed", true), ("merge_other", false)] {
+        let id = w.ids[key];
+        std::fs::write(
+            runs.join(format!("j{id}-talks.json")),
+            r#"{"format":1,"talks":{"main":"id-main"}}"#,
+        )
+        .unwrap();
+        let folder = foreman::cmd_run::work_dir(&w.db).join(format!("j{id}"));
+        for there in [true, false] {
+            if there {
+                std::fs::create_dir_all(&folder).unwrap();
+            } else {
+                std::fs::remove_dir_all(&folder).unwrap();
+            }
+            let o = p.run(&["job", "show", &id.to_string()]);
+            assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+            assert!(o.out.contains("AI 對話 main"), "{}", o.out);
+            assert_eq!(
+                o.out.contains(&format!("job retry {id} ")),
+                !press,
+                "{key}，資料夾在：{there}\n{}",
+                o.out
+            );
+            let to_web = "開著的期間控制程式不接著做，再到新首頁這件的面板按〔合併〕";
+            assert_eq!(
+                o.out.contains(to_web),
+                press && there,
+                "{key}，資料夾在：{there}\n{}",
+                o.out
+            );
+        }
+    }
 }
 
 /// 沒做完又被暫停、資料夾也不在的：`job retry` 不收，`job show` 不叫人跑它，只叫人先按開始。

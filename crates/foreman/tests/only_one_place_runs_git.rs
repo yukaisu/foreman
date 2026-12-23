@@ -5,6 +5,7 @@
 //! 邊界：只看字面，兩個 crate 的 `src/` 都掃（磁碟上真的檔），去掉空白與換行再比，排版拆成兩行也認得。
 //! 認的寫法：`Command::new("git")`、`Command::new("/usr/bin/git")`，以及把 `"git"` 當程式名丟給別的起程式函式
 //! （`Command::new(` 後面接一個值是 `"git"` 的變數認不出來）。
+//! 只拿名字來比對的檔列在 `ONLY_COMPARES`（`guard/shell.rs`），列進去的不准有起程式的寫法。
 //! 保護不到：`sh -c "git …"` 這種經過 shell 的、把程式名存在變數裡的——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
