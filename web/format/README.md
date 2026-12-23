@@ -121,7 +121,7 @@
 | `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 有 |
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 與 `choose` 的選項有欄位可讀，AI 開始交時就出現 |
-| `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的 | 物件 | 可 | 會 | 有 |
+| `waits_for` | 在等什麼：`{jobs: [{id, title}], until, leftovers}`，`jobs` 只列還要等的（做完、取消、程式合併了停在收尾的都不用等），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、沒有還沒到的排定時間、`leftovers` 也是 null，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的。`leftovers` 平常是 null；程式合併了、停在收尾時是剩下的事還有幾件沒處理（1 以上），沒有交過清單是 -1（這時 `jobs` 是空的、`until` 是 null） | 物件 | 可 | 會 | 有 |
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
@@ -170,7 +170,7 @@
 |---|---|---|
 | `not_started` | 還沒開始 | 這次進本週後還沒按過〔開始〕，或 `approved_waiting_start` 是 true（已核准、等你按〔開始寫程式〕） |
 | `working` | 在做 | AI 在做，或指揮線在等子工作 |
-| `waiting` | 在等 | 等別件做完或等排定的時間，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」（等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
+| `waiting` | 在等 | 等別件做完、等排定的時間，或程式合併了、還有剩下的事沒處理，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」（等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
 | `needs_you` | 等你 | 看 `you.kind` |
 | `snoozed` | 晚點提醒 | 原本在等你、使用者按了〔晚點提醒〕；`you` 照樣有值 |
 | `failed` | 等你組裡的失敗了、讀不出來 | 看 `you.kind` 是 `failed` 還是 `unreadable` |
@@ -721,6 +721,8 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `ReportRefused` | 系統通知的〔看完了〕（B27 `notice_seen`）不收：沒有這則、那則有所屬工作、已經看過 | `refused`，`reason` 是 `not_now`，`raw` 寫原文 |
 | `NoRiskWhy` | 開新工作時就算得出會跳過核准計畫，卻沒寫風險的理由；子工作沒有地方寫理由，會跳過的一律開不了 | 畫面收不到：開新工作現在只有指令（`--risk-why`），子工作開不成時開它的那件停下等你、原因寫是第幾件 |
 | `MergeOnWeb` | 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（`foreman job approve`） | 畫面收不到：網頁的〔合併〕（B24）一定帶 |
+| `LeftoversOpen` | 還有剩下的事沒處理，就要放棄、併進別件或核准收尾 | 做不了：`refused`＋`failed`，`raw` 寫還有幾件 |
+| `NoSuchLeftover`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |
 | `Missing` | 資料檔不在：只改既有工作的指令（`job switch`、`upgrade pick` 這類）`--db` 路徑打錯時不建出空檔 | 畫面收不到：網頁是控制程式送的，資料檔一定已經在 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |
 | `Refused` | foreman 照步驟表算，這個動作現在不收 | 依裡面的拒絕原因，照「做不了」那節的表回 |
@@ -843,7 +845,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 
 ## foreman 的情況對到哪
 
-後端把 foreman 內部的狀態換成畫面的 `place`、`state`、`you`，照這張表。左欄是 foreman 內部的名字與條件（`Status` 八種、`Why` 五種、資料檔讀不回來的錯）。
+後端把 foreman 內部的狀態換成畫面的 `place`、`state`、`you`，照這張表。左欄是 foreman 內部的名字與條件（`Status` 八種、`Why` 七種、資料檔讀不回來的錯）。
 
 怎麼讀：
 
@@ -869,6 +871,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 有 | review |
 | `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 有 | normal |
 | `waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true） | this_week | not_started | — | — | — | 有 | normal |
+| `waiting_you`＋`wrap_up`，關卡標收尾 | this_week | waiting | — | — | — | 有 | normal |
 | `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | confirm_direction | — | 是 | 有 | trouble |
 | `waiting_you`＋`gate`，關卡沒標種類 | this_week | needs_you | other | gate_unknown | 是 | 有 | trouble |
 | `waiting_you`＋`failed` | this_week | failed | failed | — | 是 | 有 | trouble |

@@ -93,6 +93,7 @@ names!(status_name, STATUS_NAMES, Status, {
 });
 names!(why_name, WHY_NAMES, Why, {
     Why::Gate => "關卡",
+    Why::WrapUp => "收尾",
     Why::Failed { .. } => "不過",
     Why::Broken { .. } => "沒做完",
     Why::MissingFact { .. } => "缺資料",
@@ -360,6 +361,13 @@ fn cases(t: &Table) -> Vec<Case> {
     let r = run(&j);
     let j = send(t, &j, Event::Halt);
     case("被停掉", j, vec![OpenQuestion { id: 4, run: r }], None);
+
+    // 停在收尾：剩下的事集中談，這件工作不算等你（這裡的表是格式 1，狀態直接擺）。
+    let mut j = at_gate(t);
+    if let Status::WaitingYou { why, .. } = &mut j.status {
+        *why = Why::WrapUp;
+    }
+    case("停在收尾", j, vec![], None);
 
     out
 }
@@ -640,4 +648,5 @@ fn every_ask_word_has_a_meaning() {
     }
     assert_eq!(gate_ask(None), GateAsk::Unknown);
     assert_eq!(gate_ask(Some("start")), GateAsk::Start);
+    assert_eq!(gate_ask(Some("wrap_up")), GateAsk::WrapUp);
 }

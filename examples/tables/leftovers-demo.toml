@@ -1,0 +1,27 @@
+# 步驟表範例：剩下的事與收尾（格式 7）。交接時把剩下的事一件件交出來，都處理完，工作才算結束。
+# 其他欄位的說明在 code-change.toml，格式 4 多的在 format4-demo.toml，這裡只寫格式 7 多的兩個值。
+# 試走：foreman table walk examples/tables/leftovers-demo.toml（剩下的事當成都處理完）。
+
+format = 7            # 格式 7 沒有新欄位，多兩個值：gives 的 leftovers、關卡 ask 的 wrap_up。兩個要一起用
+name = "leftovers-demo"
+title = "示範：交接時交剩下的事，都處理完才結束"
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "prompts/implement.md"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+label = "交接"
+prompt = "prompts/handoff.md"
+gives = ["handoff", "leftovers"]   # leftovers（剩下的事）：一件件交，沒有就交空的。一張表只能有一格交它，
+                                   # 而且這一格不能寫 when：被跳過就不知道剩幾件
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"       # 收尾關卡：還有沒處理完的就停在這裡，最後一件處理完由程式自己過。要是最後一格，
+                      # 不能寫 when、reject_to、locks_criteria；停在這裡時，等這件做完的別件工作照樣開始

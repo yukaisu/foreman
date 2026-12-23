@@ -11,6 +11,16 @@ pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff"
 /// 示意圖不是文字（交的是圖檔），步驟表 `gives` 寫這個字。
 pub const MOCKUP: &str = "mockup";
 
+/// 剩下的事也不是文字（一件件的清單，沒有就是空的），步驟表 `gives` 寫這個字（格式 7 起）。
+pub const LEFTOVERS: &str = "leftovers";
+
+/// 一件剩下的事是哪一種：AI 做得了、時候沒到、劃掉、要你決定。使用者核可的分法，不會再長。
+/// 交件表格、資料檔、程式各有一份，`worker_claude` 比前後兩份，資料檔那份寫錯會存不進去。
+pub const LEFTOVER_KINDS: &[&str] = &["ai", "later", "drop", "you"];
+
+/// 劃掉的三種理由：過期、重複、有人在做。
+pub const DROP_AS: &[&str] = &["stale", "duplicate", "taken"];
+
 /// 給人看的短句有哪幾句（`lines.name`）。`did` 是交件表格的「做了什麼」，`deleted_tests` 是刪掉的測試，
 /// 其餘是交件表格 `summary` 裡的欄位。
 pub const LINE_NAMES: &[&str] = &[
@@ -38,6 +48,7 @@ pub const LINES_FOR: &[(&str, &[&str])] = &[
     ("pr", &["changes"]),
     ("handoff", &["delivered"]),
     (MOCKUP, &[]),
+    (LEFTOVERS, &[]),
 ];
 
 /// 交這幾種文字要一起交的短句，照第一次出現的順序、不重複。
@@ -63,6 +74,7 @@ pub fn label(code: &str) -> &str {
         "pr" => "PR 說明",
         "handoff" => "交接",
         MOCKUP => "示意圖",
+        LEFTOVERS => "剩下的事",
         "asks" => "要問你的",
         "want" => "你要的",
         "intended" => "原本想做",

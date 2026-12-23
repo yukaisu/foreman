@@ -86,6 +86,7 @@ macro_rules! names {
 }
 names!(why_name, WHY_NAMES, Why, {
     Why::Gate => "停下:關卡",
+    Why::WrapUp => "停下:收尾",
     Why::Failed { .. } => "停下:不過",
     Why::Broken { .. } => "停下:沒做完",
     Why::MissingFact { .. } => "停下:缺資料",
@@ -411,6 +412,7 @@ fn reach(state: &str) -> W {
             w.go("g");
             w
         }
+        "等你:收尾" => wrap_up(),
         "等你:不過" => {
             let mut w = reach("在跑");
             w.fail("x");
@@ -457,7 +459,7 @@ fn reach(state: &str) -> W {
 /// 「改完成條件」（倒數第二欄）也是後來加的：這裡的表都沒有鎖住的條件，所以哪種狀態都不收；
 /// 鎖住之後每種沒結束的狀態都收，在 `criteria_rules.rs`。
 #[rustfmt::skip]
-const ACCEPTS: [(&str, [u8; 18]); 13] = [
+const ACCEPTS: [(&str, [u8; 18]); 14] = [
     //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota Ask Ans
     ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0]),
     ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
@@ -467,6 +469,8 @@ const ACCEPTS: [(&str, [u8; 18]); 13] = [
     ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0]),
     ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0]),
     ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    // 收尾不收退回：沒寫退回到哪的退回等於取消，程式卻已經合併了。
+    ("等你:收尾",          [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
     ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
     ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
     ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0,   0,   0,   0]),
@@ -500,7 +504,7 @@ fn each_state_accepts_exactly_its_events() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 13 * 18);
+    assert_eq!(checked, 14 * 18);
 }
 
 /// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
@@ -517,8 +521,8 @@ fn cancel_without_table_matches_decide_cancel_in_every_state() {
             accepted += 1;
         }
     }
-    // 做完、取消兩列不收，其他十一列都收；少了代表 reach 帶錯或表少列，比的東西不夠。
-    assert_eq!(accepted, 11);
+    // 做完、取消兩列不收，其他十二列都收；少了代表 reach 帶錯或表少列，比的東西不夠。
+    assert_eq!(accepted, 12);
 }
 
 #[test]
@@ -1374,6 +1378,35 @@ fn s_children() {
     }));
 }
 
+/// 格式 7：交剩下的事的那格過了，停在收尾關卡。
+fn wrap_up() -> W {
+    let t = parse(
+        "format = 7\nname = \"t\"\ntitle = \"收尾\"\n\
+         [[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\ngives = [\"leftovers\"]\n\
+         [[step]]\nid = \"w\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n",
+    )
+    .unwrap();
+    let mut w = W::new(t, &[]);
+    w.start();
+    w.go("a");
+    w.pass();
+    w.go("w");
+    w
+}
+
+fn s_wrap_up() {
+    // 停在收尾的原因是自己一種，不是一般關卡；核准就做完（還有沒處理的由資料檔那層擋）。
+    let mut w = wrap_up();
+    assert_eq!(w.why(), &Why::WrapUp);
+    assert_eq!(w.job.entries.get(&1), Some(&1), "進格次數照算");
+    w.approve();
+    assert_eq!(w.job.status, Status::Done);
+    assert_eq!(
+        &w.notes[w.notes.len() - 2..],
+        &[Note::Approved { step: 1 }, Note::Finished]
+    );
+}
+
 fn s_after_cancelled() {
     // 要等的被取消：停在第 0 格等你、發新編號、還沒進過任何一格；不叫停任何東西。
     let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
@@ -1632,6 +1665,7 @@ fn r_old_approve() {
 #[allow(clippy::type_complexity)]
 const SCENARIOS: &[(&str, fn())] = &[
     ("直線走到做完", s_straight_line),
+    ("交完剩下的事停在收尾", s_wrap_up),
     ("條件不成立跳過、最後一格被跳過也到做完", s_skip_until_done),
     (
         "條件缺值停下，另一條確定不成立時跳過",

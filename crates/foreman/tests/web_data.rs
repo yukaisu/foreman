@@ -845,6 +845,17 @@ fn each_picking_rule_holds() {
     w.approve(id("after_cancelled"));
     assert_eq!(at("after_cancelled", "/job/waits_for"), Value::Null);
 
+    // 停在收尾的寫還有幾件；沒有交過清單的寫 -1，不會當成沒有剩下的。
+    let wrap_up = |left: i64| json!({"jobs": [], "until": null, "leftovers": left});
+    assert_eq!(at("wrap_up", "/job/waits_for"), wrap_up(2));
+    for table in ["leftovers", "leftover_lists"] {
+        w.exec(
+            &format!("DELETE FROM {table} WHERE job_id = ?1"),
+            [id("wrap_up")],
+        );
+    }
+    assert_eq!(at("wrap_up", "/job/waits_for"), wrap_up(-1));
+
     // 工人那一列不是現在這次執行的：不知道 AI 在不在，不寫成在。
     w.exec(
         "UPDATE runs SET run = run + 50 WHERE ended_at IS NULL AND job_id = ?1",
@@ -884,6 +895,15 @@ fn each_picking_rule_holds() {
     );
     let raw = home(&w)["upgrade_raw"].as_str().unwrap().to_string();
     assert!(raw.ends_with("少了一個資料夾；第二個也沒換成"), "{raw}");
+
+    // 要等的那件停在收尾就不用等了：只剩排定時間，不寫在等它。
+    assert_eq!(at("waiting", "/job/waits_for/jobs/0/id"), id("working"));
+    w.exec(
+        "UPDATE jobs SET state = (SELECT state FROM jobs WHERE id = ?1), \
+         version = version + 1 WHERE id = ?2",
+        [id("wrap_up"), id("working")],
+    );
+    assert_eq!(at("waiting", "/job/waits_for/jobs"), json!([]));
 }
 
 /// 短句的名字照共用的那份清單；多一句、改名時這裡要跟上，不然畫面默默少一句。

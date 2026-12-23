@@ -51,7 +51,13 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let now = super::now();
 
     // 按過開始、還在等開始的，是在等要等的（下面那行印在等什麼）。
-    let status = text::row_status(&row.job.status, row.place, row.started, &steps);
+    let status = text::row_status(
+        &row.job.status,
+        read.wrap_up,
+        row.place,
+        row.started,
+        &steps,
+    );
     say(&format!(
         "工作 {job}「{}」：{}，{status}（第 {} 版）",
         row.title,
@@ -85,6 +91,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     ];
     head.extend(
         row.waiting_since
+            .filter(|_| read.wrap_up.is_none())
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
@@ -111,6 +118,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             Err(e) => return report(ctx, &e),
         };
         say(&text::waits_line(&waits, row.not_before, now));
+    }
+    match reader.leftovers(job) {
+        Ok(all) => text::leftover_lines(&all).iter().for_each(|l| say(l)),
+        Err(e) => return report(ctx, &e),
     }
 
     // 開工作時給的，與之後算出來、補上的分開印；做完的工作補讀表也失敗時分不出來，全部算一起。
@@ -188,7 +199,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 }
 
 /// AI 用過的每段對話：名字、編號、這件工作最後一次執行的帳號；停在「不過」「沒做完」的接著印重試指令，
-/// 還沒做完也沒取消的最後印去哪裡跟這個 AI 說話。
+/// 還沒做完也沒取消的最後印去哪裡跟這個 AI 說話（停在收尾的不印：AI 的格子都做完了）。
 /// 沒有任何對話不印。對話紀錄或執行紀錄讀不懂只印一行原因，不影響前面的輸出與結束碼。
 ///
 /// 不給在終端機接回對話的指令：那樣開的對話不經過控制程式，擋法管不到，用的又是使用者真的 GitHub 登入。
@@ -236,6 +247,13 @@ fn print_talks(
         None => "還沒記到帳號".to_string(),
     };
     let open_run = runs.iter().any(|r| r.ended_at.is_none());
+    let wraps = matches!(
+        status,
+        Status::WaitingYou {
+            why: Why::WrapUp,
+            ..
+        }
+    );
     // 停在「不過」「沒做完」才有重試指令。
     let retry = matches!(
         status,
@@ -260,7 +278,8 @@ fn print_talks(
     if let Some(retry) = retry.filter(|_| !open_run && !refused) {
         say(&format!("要它再做一次，跑 {retry}"));
     }
-    if !matches!(status, Status::Done | Status::Cancelled) {
+    // 停在收尾時 AI 的格子都做完了，跟它說話也沒有下一格會讀到。
+    if !wraps && !matches!(status, Status::Done | Status::Cancelled) {
         say("要跟這個 AI 說話：新首頁那件的〔對話〕（輸入框會寫送出後怎樣）");
     }
 }
@@ -271,7 +290,11 @@ pub fn wait_states(reader: &Reader, ids: &[JobId]) -> Result<Vec<(JobId, Waited)
         .map(|id| {
             let w = match reader.job(*id)? {
                 Some(Read::Ok(r)) => match r.row.job.status {
-                    Status::Done => Waited::Done,
+                    // 停在收尾的程式已經合併，不用等它談完（跟資料檔那層的 `waited_kind` 一樣）。
+                    Status::Done
+                    | Status::WaitingYou {
+                        why: Why::WrapUp, ..
+                    } => Waited::Done,
                     Status::Cancelled => Waited::Cancelled,
                     _ => Waited::NotYet,
                 },
