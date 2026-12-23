@@ -52,6 +52,7 @@ pub fn of_store(e: &StoreError) -> Value {
         // 還有剩下的事沒處理就放棄、併進別件：原文寫還有幾件。
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
+        | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. } => failed(),
         // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut, walkedThrough } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut, walkedThrough } from '../../scripts/stage-args.mjs';
 import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
@@ -171,7 +171,10 @@ test('專案還沒查過、正在查、查了沒過都不開始走，並印出�
 
 test('還沒結束的工作、合併後走到底了沒：沒發布過的步驟表開的也算，改版工作、刻意停著的、停在收尾的不算；合併後別的格子出錯停住的照算', () => {
   const db = new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT, state TEXT DEFAULT '{}');
+  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT, state TEXT DEFAULT '{}', not_before INTEGER);
+    CREATE TABLE leftovers (became_job INTEGER, state TEXT, actor TEXT);
+    CREATE TABLE job_waits (job_id INTEGER, waits_for INTEGER);
+    CREATE TABLE snapshots (fingerprint TEXT, body BLOB);
     CREATE TABLE table_versions (name TEXT, version INTEGER, fingerprint TEXT);
     INSERT INTO table_versions VALUES ('code-change', 1, 'c'), ('upgrade', 1, 'u');
     INSERT INTO jobs (id, title, status, fingerprint) VALUES (1, '查專案', 'waiting_you', 'p'), (2, '改版', 'running', 'u'), (3, '停著的第 1 版', 'waiting_you', 'c'),
@@ -183,6 +186,35 @@ test('還沒結束的工作、合併後走到底了沒：沒發布過的步驟�
   // 按〔合併〕之後算走到底的：做完的、停在收尾的；出錯停住、停在關卡、還在跑、放棄的都不算。
   const all = db.prepare('SELECT id FROM jobs ORDER BY id').all().map((j) => j.id);
   assert.deepEqual(all.filter((id) => walkedThrough((q, ...v) => db.prepare(q).all(...v), id)), [5, 7]);
+  db.close();
+});
+
+test('從剩下的事自動開的小修：停在〔開始〕、在等日子或別件工作的不擋下一輪；在跑的、停在別的關卡的、出錯停住的、人自己開的照擋，只有在跑的要等', () => {
+  const db = new DatabaseSync(':memory:');
+  const body = JSON.stringify({ table: { step: [{ ask: 'confirm_start' }, { ask: 'scope' }] } });
+  const at = (step, kind) => JSON.stringify({ status: { kind: 'waiting_you', step, why: { kind } } });
+  db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT, state TEXT DEFAULT '{}', not_before INTEGER);
+    CREATE TABLE leftovers (became_job INTEGER, state TEXT, actor TEXT);
+    CREATE TABLE job_waits (job_id INTEGER, waits_for INTEGER);
+    CREATE TABLE snapshots (fingerprint TEXT, body BLOB);
+    CREATE TABLE table_versions (name TEXT, version INTEGER, fingerprint TEXT);
+    INSERT INTO job_waits VALUES (3, 1);`);
+  db.prepare("INSERT INTO snapshots VALUES ('s', ?)").run(new TextEncoder().encode(body));
+  const job = (id, status, state = '{}', until = null, by = 'program') => {
+    db.prepare("INSERT INTO jobs VALUES (?, '', ?, 's', ?, ?)").run(id, status, state, until);
+    db.prepare("INSERT INTO leftovers VALUES (?, 'job', ?)").run(id, by);
+  };
+  job(1, 'waiting_you', at(0, 'gate'));
+  job(2, 'pending', '{}', 5);
+  job(3, 'pending');
+  job(4, 'pending');
+  job(5, 'running');
+  job(6, 'waiting_you', at(1, 'gate'));
+  job(7, 'waiting_you', at(0, 'failed'));
+  job(8, 'waiting_you', at(0, 'gate'), null, 'cli');
+  const sql = (q) => db.prepare(q).all();
+  assert.deepEqual(leftovers(sql, []).map((j) => j.id), [4, 5, 6, 7, 8]);
+  assert.equal(fixesMoving(sql), 2);
   db.close();
 });
 

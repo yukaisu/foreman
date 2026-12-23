@@ -1,15 +1,17 @@
 //! `foreman job settle <件號> --done <怎麼做完的> | --drop <為什麼不用做> | --job <工作編號> [--said <使用者的原話>]`：
 //! 登記一件剩下的事處理了。`foreman job take-back <件號> --why <理由>`：把處理過的拿回來。
+//! `foreman job blocks [<塊號>]`、`split <件號>`、`talk <塊號> --note <談到哪>`：剩下的事一塊一塊看、拿出一件、記下談到哪。
 //!
 //! 件號（`job show` 每件最前面的數字）跟工作編號是兩套號，所以印回來的句子都帶那件的內容，打錯看得出來。
 //! 收不收只由資料檔那層判斷（`store/leftovers.rs`），這裡只挑字。沒有版本號可比：同一件登記兩次，第二次不收。
 
-use super::text::plain;
+use super::text::{ago, leftover_lines, plain};
 use super::{Ctx, act, open_reader, report};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
 use crate::store::{
-    By, JobId, Read, SettleAct, SettleHow, Settled, StoreError, TakeBackAct, TookBack, Words,
+    BlockRow, BlockWrite, By, JobId, Read, SettleAct, SettleHow, Settled, StoreError, TakeBackAct,
+    TookBack, Words,
 };
 use foreman_core::decide::Status;
 use foreman_core::place;
@@ -83,6 +85,83 @@ pub fn take_back(ctx: &Ctx, item: i64, why: Words) -> u8 {
         }
         Err(e) => refused(ctx, item, e),
     }
+}
+
+pub fn block(ctx: &Ctx, write: BlockWrite) -> u8 {
+    let split = matches!(write, BlockWrite::Split { .. });
+    match send(ctx, |d| d.block(write)) {
+        Ok(b) => {
+            let name = plain(&b.name);
+            say(&if split {
+                format!(
+                    "拿出來了：「{name}」自己是第 {} 塊，之後新的剩事不會放進來",
+                    b.block
+                )
+            } else {
+                format!("記好了：第 {} 塊「{name}」談到哪", b.block)
+            });
+            0
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 不帶塊號列還沒談完的；帶了把那一塊每件的前因後果與建議印完整：接著談的對話靠它。
+pub fn blocks(ctx: &Ctx, one: Option<i64>) -> u8 {
+    let read = open_reader(&ctx.db).and_then(|r| r.map_or(Ok(Vec::new()), |r| r.blocks(one)));
+    let all = match (read, one) {
+        (Ok(all), Some(id)) if all.is_empty() => return report(ctx, &StoreError::NoSuchBlock(id)),
+        (Ok(all), _) => all,
+        (Err(e), _) => return report(ctx, &e),
+    };
+    if all.is_empty() {
+        say("沒有還沒談完的剩事");
+    }
+    for b in &all {
+        head(b).iter().for_each(|l| say(l));
+        for l in b.items.iter().filter(|_| one.is_some()) {
+            say(&format!(
+                "工作 {}「{}」剩下的：",
+                l.from.0,
+                plain(&l.from.1)
+            ));
+            leftover_lines(std::slice::from_ref(l))
+                .iter()
+                .skip(1)
+                .for_each(|l| say(l));
+            if l.live {
+                // `leftover_lines` 只替還沒處理的印這兩句；已經變成小修的，帶人談的對話一樣要看。
+                if l.state != "open" {
+                    say(&format!(
+                        "     為什麼：{}　建議：{}",
+                        plain(&l.why),
+                        plain(&l.advice)
+                    ));
+                }
+                say(&format!("     為什麼是這一種：{}", plain(&l.kind_why)));
+            }
+        }
+    }
+    0
+}
+
+/// 一塊的頭幾行：塊號、名字、幾件、幾件要你、為什麼放一起、上次談到哪。
+fn head(b: &BlockRow) -> Vec<String> {
+    let live = b.items.iter().filter(|l| l.live).count();
+    let you = b.items.iter().filter(|l| l.you).count();
+    let mut out = vec![format!(
+        "{} {}（專案 {}）：還有 {live} 件，{you} 件要你",
+        b.id,
+        plain(&b.name),
+        plain(&b.project)
+    )];
+    out.extend((b.why.iter()).map(|w| format!("  放一起是因為：{}", plain(w))));
+    out.extend((b.alone).then(|| "  你拿出來的，不再放新的進來".to_string()));
+    let talk = b.talk.as_ref();
+    out.extend(
+        talk.map(|(t, at)| format!("  上次談到（{}）：{}", ago(super::now(), *at), plain(t))),
+    );
+    out
 }
 
 fn send<T>(ctx: &Ctx, ask: impl FnOnce(&Door) -> Result<T, StoreError>) -> Result<T, StoreError> {

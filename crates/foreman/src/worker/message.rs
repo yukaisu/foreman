@@ -249,6 +249,9 @@ pub struct OrderBrief {
     /// 同專案還在做的工作（編號、標題）：只有要交剩下的事的格子有，說「有人在做」只能從這裡挑。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<(JobId, String)>>,
+    /// 同專案還沒談完的塊（塊號，名字與為什麼放一起與幾件）：同上的格子才有，新的剩事可以併進去。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<(i64, String)>>,
 }
 
 /// 派工單帶的最新一版示意圖：第幾版、圖在哪個資料夾（`<產出資料夾>/mockups/<n>/`）。

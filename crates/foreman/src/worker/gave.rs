@@ -11,10 +11,11 @@
 //! 點開頭、網頁開不了的檔名，各列一條請 AI 改。資料夾不在或空的不算少交（給你看的檔是選填）。
 
 use super::TO_USER;
-use super::message::{FormSaid, Order, Outcome};
+use super::message::{CriteriaSaid, FormSaid, Order, Outcome};
 use super::outputs::{FILES, MOCKUPS};
 use crate::store::said::Image;
 use crate::workspace::remove_tree;
+use foreman_core::criteria::Verdict;
 use foreman_core::said::{LEFTOVERS, MOCKUP, label};
 use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
@@ -45,7 +46,13 @@ impl Gave {
 }
 
 /// 說「過」才查；`work` 是 AI 的資料夾。沒被要求的多交了不管。
-pub fn check(order: &Order, outcome: &Outcome, form: &FormSaid, work: &Path) -> Gave {
+pub fn check(
+    order: &Order,
+    outcome: &Outcome,
+    form: &FormSaid,
+    crit: &CriteriaSaid,
+    work: &Path,
+) -> Gave {
     let mut out = Gave::default();
     if !matches!(outcome, Outcome::Passed { .. }) {
         return out;
@@ -57,11 +64,21 @@ pub fn check(order: &Order, outcome: &Outcome, form: &FormSaid, work: &Path) -> 
         out.broken = Some(why);
         return out;
     }
-    if order.gives.iter().any(|k| k == LEFTOVERS) && form.leftovers.is_none() {
-        out.short.push(
-            "剩下的事（放進 leftovers：每件五樣都要寫、劃掉的要寫 drop_as、時候沒到的要寫 wait_job 或 look_on；沒有就交空陣列）"
-                .to_string(),
-        );
+    if order.gives.iter().any(|k| k == LEFTOVERS) {
+        let mut judged = crit.check.iter().flatten();
+        match &form.leftovers {
+            None => out.short.push(
+                "剩下的事（放進 leftovers：每件五樣都要寫、劃掉的要寫 drop_as、時候沒到的要寫 wait_job 或 look_on；沒有就交空陣列）"
+                    .to_string(),
+            ),
+            // 判了沒達到照樣算過（`decide.rs` 的 `passed`），清單再空著，工作會直接結束、沒有人知道。
+            // 清單不是空的、只漏了其中一條的，程式看不出來。
+            Some(all) if all.is_empty() && judged.any(|c| c.verdict != Verdict::Met) => out.short.push(
+                "剩下的事（你判了有完成條件沒達到或看不出來，leftovers 卻是空的：每一條各列成一件）"
+                    .to_string(),
+            ),
+            Some(_) => {}
+        }
     }
     if order.check_first && form.start_check.is_none() {
         out.short.push(

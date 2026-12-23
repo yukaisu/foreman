@@ -220,21 +220,31 @@ fn push_reads(text: &mut String, reads: &[OrderRead]) {
 
 /// 剩下的事怎麼交。四種照使用者核可的分法；「有人在做」只能從列的工作裡挑，程式會查。
 fn leftovers_text(brief: Option<&OrderBrief>) -> String {
-    let others: Vec<String> = (brief.and_then(|b| b.others.as_ref()).into_iter().flatten())
-        .map(|(id, title)| format!("    - 工作 {id}：{title}\n"))
-        .collect();
-    let others = if others.is_empty() {
-        "    （現在沒有，不要填 taken）\n".to_string()
-    } else {
-        others.concat()
+    let list = |of: Option<&Vec<(i64, String)>>, what: &str, none: &str| {
+        let all: Vec<String> = (of.into_iter().flatten())
+            .map(|(id, title)| format!("    - {what} {id}：{title}\n"))
+            .collect();
+        if all.is_empty() {
+            format!("    （現在沒有，不要填 {none}）\n")
+        } else {
+            all.concat()
+        }
     };
+    let others = list(brief.and_then(|b| b.others.as_ref()), "工作", "taken");
+    let blocks = list(brief.and_then(|b| b.blocks.as_ref()), "塊", "join_block");
     format!(
         "- 剩下的事：放進 leftovers，一件一筆，沒有就交空陣列 []。結果填不過時也要交；重做這一格時，把還沒處理的完整再列一次。\n\
          \u{20}\u{20}kind 四種：ai（AI 做得了：不用等人、不用等時間、做錯了退得掉）、later（時候沒到：要等日子、等某件事發生）、\
          drop（可以劃掉：過期、重複、有人在做）、you（要使用者決定或親手做）。拿不準就填 you。\n\
          \u{20}\u{20}drop 要填 drop_as。說有人在做（taken）要用 by_job 寫是哪件，只能從下面挑，看標題像還不夠、要真的包含這件事；挑不到就不要填 drop。\n\
          \u{20}\u{20}later 要寫在等什麼：等某件工作做完就用 wait_job 寫是哪件，也從下面挑；等別的事就用 look_on 寫哪一天再看一次。到了程式會自己開工。\n\
-         \u{20}\u{20}同專案還在做的工作：\n{others}"
+         \u{20}\u{20}同專案還在做的工作：\n{others}\
+         \u{20}\u{20}替每一件決定放哪一塊，讓使用者一次談完一塊。同一個決定會影響到的，或看同一份東西就能一起回答的，放同一塊。\
+         只是「都在同一個專案」「都是同一類的事」「都要找別人」「都在等同一件大事」不算相關。拿不準就分開。\n\
+         \u{20}\u{20}block 寫塊的名字，用白話，沒參與過的人看得懂。要放一起的幾件寫一模一樣的名字。\
+         跟下面「還沒談完的塊」其中一塊相關，就用 join_block 寫那塊的編號。\n\
+         \u{20}\u{20}跟別件放一起、或併進舊的塊，都要用 block_why 寫一句為什麼，講得出是哪一個決定、或哪一份東西；寫不出來就分開。\n\
+         \u{20}\u{20}同專案還沒談完的塊：\n{blocks}"
     )
 }
 

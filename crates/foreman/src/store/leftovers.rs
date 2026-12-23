@@ -13,17 +13,17 @@
 //!   存的當下就查有沒有東西可等（`save`），沒有的交給使用者：留著的話沒有人會記得去看。
 //! - 到了那天 AI 說還沒到，是另開一件排下一個日子、把舊的併進去（`look_again`），不是把同一件退回去等：
 //!   它的資料夾是那天的程式，放幾週就舊了。舊的併掉算放棄，所以指著它的要先改指新的那件。
+//! - 每一件存的當下就有一塊（`blocks_for`）：AI 說放一起、又寫得出為什麼的才放一起，其他一件一塊。使用者拿出來的那塊不再收新的。
 //! - 不等人按〔開始〕只有 `start_by_itself` 一處，條件跟寫入在同一個函式；外面送進來的核准照舊只收網頁按的（`unseen_start`）。
 
 use super::*;
 use crate::store::read::{busy_sql, wrapping};
 use crate::store::said::{SaidLeftover, StartCheck};
 use crate::store::{
-    Brief, LeftoverDone, LeftoverWrite, SettleAct, SettleHow, Settled, TakeBackAct, TookBack,
-    WrapUp,
+    BlockDone, BlockWrite, Brief, LeftoverDone, LeftoverWrite, SettleAct, SettleHow, Settled,
+    TakeBackAct, TookBack, WrapUp,
 };
 use crate::taipei::{day, day_start, morning};
-use foreman_core::said::LEFTOVERS;
 use foreman_core::table::{Body, Step, WRAP_UP};
 
 /// 剩下的事開成工作用哪張步驟表（`tables/small-fix.toml` 的表名）。
@@ -56,11 +56,6 @@ pub(in crate::store) fn wrap_up(conn: &Connection, job: JobId) -> Result<WrapUp,
     } else {
         WrapUp::NoList
     })
-}
-
-/// 這一格交不交剩下的事。
-pub(super) fn gives(step: &Step) -> bool {
-    matches!(&step.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == LEFTOVERS))
 }
 
 /// 換去的那一版沒有收尾關卡、又還有沒處理的：回幾件（不准換）。准換過去的話，最後一格的結果會一直被 `write` 拒，沒有出口。
@@ -104,7 +99,8 @@ pub(super) fn save(
     )?;
     // 存的當下就判層數，不等輪到它開：名額滿的時候輪不到，`job show` 會把它印成在排隊。
     let too_deep = layers(tx, job)? >= AUTO_LAYERS;
-    for (n, x) in (1i64..).zip(list) {
+    let blocks = blocks_for(tx, job, list)?;
+    for ((n, x), block) in (1i64..).zip(list).zip(blocks) {
         let later = x.kind == "later";
         let (wait_job, lost) = match x.wait_job {
             Some(by) if later => waits_on(tx, job, by)?,
@@ -129,8 +125,8 @@ pub(super) fn save(
         let dropped = x.kind == "drop" && doubt.is_none();
         tx.execute(
             "INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, \
-             doubt, state, how, actor, at, settled_at, yours, note, wait_job, look_on) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+             doubt, state, how, actor, at, settled_at, yours, note, wait_job, look_on, block_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 job,
                 run,
@@ -151,11 +147,121 @@ pub(super) fn save(
                 note.is_some(),
                 note,
                 wait_job,
-                look_on
+                look_on,
+                block
             ],
         )?;
     }
     Ok(())
+}
+
+/// 交的每一件放哪一塊，照順序回塊號：
+/// - 寫了併進哪一塊舊的：同專案、使用者沒拿出來過、有寫為什麼才收，不然當沒寫。那塊談完了沒不看：交接重做時，
+///   前一份那幾塊在這之前就劃掉了。
+/// - 塊名一樣的兩件以上、至少一件寫了為什麼：放一塊新的；沒人寫的拆開，各用自己的內容當塊名。
+/// - 其他自己一塊：塊名用 AI 取的，沒取就用那件的內容。
+fn blocks_for(tx: &Transaction, job: JobId, list: &[SaidLeftover]) -> Result<Vec<i64>, StoreError> {
+    let said = |t: &Option<String>| t.as_deref().map(one_line).filter(|t| !t.is_empty());
+    let mut out: Vec<Option<i64>> = Vec::new();
+    // 塊名 → （幾件, 為什麼, 開好的塊號）。
+    let mut named: BTreeMap<String, (usize, Option<String>, Option<i64>)> = BTreeMap::new();
+    for x in list {
+        let (why, mut to) = (said(&x.block_why), None);
+        if let (Some(old), Some(why)) = (x.join_block, &why) {
+            // 原本一件自己一塊的沒有理由，用這件寫的。
+            let sql = "UPDATE blocks SET why = coalesce(why, ?1) WHERE id = ?2 AND alone = 0 \
+                 AND project = (SELECT project FROM jobs WHERE id = ?3)";
+            to = (tx.execute(sql, params![why, old, job])? == 1).then_some(old);
+        }
+        if let (None, Some(name)) = (to, said(&x.block)) {
+            let group = named.entry(name).or_default();
+            group.0 += 1;
+            group.1 = group.1.take().or(why);
+        }
+        out.push(to);
+    }
+    (list.iter().zip(out))
+        .map(|(x, to)| {
+            let group = said(&x.block).and_then(|n| named.get_mut(&n).map(|g| (n, g)));
+            match (to, group) {
+                (Some(to), _) => Ok(to),
+                (None, Some((_, (2.., Some(_), Some(made))))) => Ok(*made),
+                (None, Some((name, (2.., why @ Some(_), made)))) => {
+                    let id = new_block(tx, job, &name, why.as_deref())?;
+                    *made = Some(id);
+                    Ok(id)
+                }
+                (None, Some((name, (1, ..)))) => new_block(tx, job, &name, None),
+                (None, _) => new_block(tx, job, &x.what, None),
+            }
+        })
+        .collect()
+}
+
+/// 只佔一行：AI 寫的字可能有換行。
+pub(in crate::store) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn new_block(
+    tx: &Transaction,
+    job: JobId,
+    name: &str,
+    why: Option<&str>,
+) -> Result<i64, StoreError> {
+    let sql =
+        "INSERT INTO blocks (project, name, why) SELECT project, ?2, ?3 FROM jobs WHERE id = ?1";
+    tx.execute(sql, params![job, one_line(name), why])?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// 使用者把一件拿出來（自成一塊，之後不收新的），或記下一塊談到哪（只留最後一次）。
+pub(in crate::store) fn block(
+    conn: &mut Connection,
+    now: Millis,
+    w: &BlockWrite,
+) -> Result<BlockDone, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (block, job, name) = match w {
+        BlockWrite::Split { item } => {
+            let sql = "SELECT block_id, job_id, what, \
+                 (SELECT count(*) FROM leftovers o WHERE o.block_id = l.block_id) \
+                 FROM leftovers l WHERE id = ?1";
+            let found: Option<(i64, JobId, String, i64)> = tx
+                .query_row(sql, [item], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .optional()?;
+            let (mut to, job, what, with) = found.ok_or(StoreError::NoSuchLeftover(*item))?;
+            // 本來就自己一塊的不換塊號：談到哪記在那一塊上。
+            if with > 1 {
+                to = new_block(&tx, job, &what, None)?;
+                let sql = "UPDATE leftovers SET block_id = ?1 WHERE id = ?2";
+                tx.execute(sql, [to, *item])?;
+            }
+            tx.execute("UPDATE blocks SET alone = 1 WHERE id = ?1", [to])?;
+            (to, job, what)
+        }
+        BlockWrite::Talk { block, note } => {
+            let sql = "UPDATE blocks SET talk = ?1, talked_at = ?2 WHERE id = ?3 RETURNING name, \
+                 (SELECT max(job_id) FROM leftovers WHERE block_id = blocks.id)";
+            let found: Option<(String, JobId)> = tx
+                .query_row(sql, params![note.as_str(), now, block], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            let (name, job) = found.ok_or(StoreError::NoSuchBlock(*block))?;
+            (*block, job, name)
+        }
+    };
+    let version = load(&tx, job)?.version;
+    tx.commit()?;
+    Ok(BlockDone {
+        block,
+        name,
+        job,
+        version,
+    })
 }
 
 /// 時候沒到、說要等工作 `by`：還在做的、已經做完的都收（做完的等於到了），其他回為什麼對不上。
@@ -528,8 +634,7 @@ fn open_fix(
             }
             Ok(NewJob {
                 project: text(5)?,
-                // 標題只佔一行：AI 寫的字可能有換行。
-                title: what.split_whitespace().collect::<Vec<_>>().join(" "),
+                title: one_line(&what),
                 snapshot,
                 given: BTreeMap::new(),
                 after: when.after.into_iter().collect(),

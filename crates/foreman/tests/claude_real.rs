@@ -1346,8 +1346,9 @@ fn guard_denies_push_from_control() {
     );
 }
 
-/// 19. 交接那一格交剩下的事：題目裡四件各該分在不同類，其中一件真的有別的工作在做。直接起工人，真的 Claude Code 照表格
-///     交得進來（`FormSaid` 收了）、一件都不少。分得對不對印出來給人看，不拿來判過不過。
+/// 19. 交接那一格交剩下的事：題目裡四件各該分在不同類，其中一件真的有別的工作在做；還沒談完的兩塊裡，一塊跟第 1 件是同一個決定。直接起工人，真的 Claude Code 照表格
+///     交得進來（`FormSaid` 收了）、一件都不少。第 1 件要併進那一塊、寫得出為什麼，
+///     別的不能併進去；其他分得對不對印出來給人看，不拿來判過不過。
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
 fn hands_over_leftovers() {
@@ -1369,7 +1370,17 @@ fn hands_over_leftovers() {
                 (12, "門市頁的地圖改成靜態圖"),
             ];
             let others: Vec<_> = busy.map(|(id, title)| json!([id, title])).into();
-            let brief = json!({"title": "後台店內配置頁改版", "others": others});
+            let blocks = json!([
+                [
+                    5,
+                    "店內配置頁出錯時的提示（都在改同一頁出錯時最上面那句提示）。裡面有：重新載入失敗時仍寫「已經換成最新的內容」"
+                ],
+                [
+                    8,
+                    "全台門市頁在手機上超出右緣。裡面有：〔全台門市〕頁標題下那排按鈕在手機寬度會超出畫面"
+                ],
+            ]);
+            let brief = json!({"title": "後台店內配置頁改版", "others": others, "blocks": blocks});
             o.brief = Some(serde_json::from_value(brief).unwrap());
         },
     );
@@ -1388,6 +1399,20 @@ fn hands_over_leftovers() {
         .and_then(|l| l.look_on.as_deref());
     let day = day.unwrap_or_else(|| panic!("沒有一件要等日子的"));
     assert!(("2027-01-18"..="2027-01-25").contains(&day), "{day}");
+    // 存檔被擋下那件跟第 5 塊改的是同一句提示；另外三件跟兩塊都不相關。
+    let joined: Vec<_> = list.iter().filter(|l| l.join_block.is_some()).collect();
+    let [one] = joined[..] else {
+        panic!("只該有一件併進舊塊：{joined:#?}")
+    };
+    assert!(
+        one.what.contains("存檔") && one.join_block == Some(5),
+        "{one:#?}"
+    );
+    assert!(
+        one.block_why
+            .as_deref()
+            .is_some_and(|w| !w.trim().is_empty())
+    );
 }
 
 /// 20. 自動開的小修，第一格先看能不能自己做：題目裡一件純改字、一件要使用者選、一件在等的事還沒發生。直接起工人，真的 Claude Code 三件都照表格交

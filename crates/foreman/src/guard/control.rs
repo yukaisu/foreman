@@ -160,7 +160,7 @@ pub const READS: &[(&str, &str)] = &[
     ("--help", "*"),
     ("help", "*"),
     ("table", " check walk list diff "),
-    ("job", " show list "),
+    ("job", " show list blocks "),
     ("upgrade", " show list "),
     ("project", " list "),
     ("stage", " check "),
@@ -171,7 +171,7 @@ pub const CHANGES: &[(&str, &str)] = &[
     ("table", " publish drop-trial "),
     (
         "job",
-        " new start approve reject retry give drop switch switch-back criteria settle take-back ",
+        " new start approve reject retry give drop switch switch-back criteria settle take-back split talk ",
     ),
     ("upgrade", " pick undo "),
     ("project", " set check auto-start "),

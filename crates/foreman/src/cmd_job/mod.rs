@@ -90,6 +90,8 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::SwitchBack { db, .. }
         | Cmd::Settle { db, .. }
         | Cmd::TakeBack { db, .. }
+        | Cmd::Block { db, .. }
+        | Cmd::Blocks { db, .. }
         | Cmd::Criteria { db, .. } => db.clone(),
     };
     let home = std::env::var_os("HOME");
@@ -142,6 +144,8 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             item, how, said, ..
         } => leftover::settle(&ctx, item, how, said),
         Cmd::TakeBack { item, why, .. } => leftover::take_back(&ctx, item, why),
+        Cmd::Block { write, .. } => leftover::block(&ctx, write),
+        Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
         Cmd::Criteria { job, set: None, .. } => criteria::show(&ctx, job),
         Cmd::Criteria {
             job,
@@ -226,6 +230,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::StartOnWeb { .. }
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
+        | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. }
         | StoreError::ProjectNotReady { .. } => 1,

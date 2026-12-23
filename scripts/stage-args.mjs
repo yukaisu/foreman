@@ -119,14 +119,27 @@ export function notChecked(said, bin) {
 // 跟控制程式自己的認法一樣（crates/foreman/src/store/read.rs 的 wrapping）。查 `jobs` 時叫它 j。
 export const WRAPPING = "(j.status IS 'waiting_you' AND json_extract(j.state, '$.status.why.kind') IS 'wrap_up')";
 
+// 控制程式從剩下的事自動開的小修。查 `jobs` 時叫它 j。
+const AUTO = "EXISTS (SELECT 1 FROM leftovers l WHERE l.became_job = j.id AND l.state = 'job' AND l.actor = 'program')";
+
+// 自動開的小修停下來了：停在〔開始〕等人按、或在等日子、等別件工作。測試環境沒有人會去按，不會自己動，不擋下一輪。
+// 停在哪個關卡看它凍結的步驟表（〔開始〕是 confirm_start）；出錯停住、停在別的關卡的照擋。
+export const PARKED_FIX = `(${AUTO} AND (
+  (j.status IS 'waiting_you' AND json_extract(j.state, '$.status.why.kind') IS 'gate' AND EXISTS (SELECT 1 FROM snapshots s
+    WHERE s.fingerprint = j.fingerprint AND json_extract(CAST(s.body AS TEXT), '$.table.step[' || json_extract(j.state, '$.status.step') || '].ask') IS 'confirm_start'))
+  OR (j.status IS 'pending' AND (j.not_before IS NOT NULL OR EXISTS (SELECT 1 FROM job_waits w WHERE w.job_id = j.id)))))`;
+
+// 自動開的小修還沒停下來的：這一輪合併後剩下的事會開出來，第五項要等它們。出錯停住的不等，由「還有沒結束的工作」那道說。
+export const fixesMoving = (sql) => sql(`SELECT id FROM jobs j WHERE ${AUTO} AND status IN ('ready', 'running', 'pending') AND NOT ${PARKED_FIX}`).length;
+
 // 按〔合併〕之後走到底了沒：做完，或停在收尾（AI 列了剩下的事，要人逐件處理）。停在別的地方不算。
 export const walkedThrough = (sql, id) => sql(`SELECT 1 FROM jobs j WHERE j.id = ? AND (j.status = 'done' OR ${WRAPPING})`, id).length > 0;
 
-// 還沒結束的工作（改版工作、--park 留下的、停在收尾的不算），免得兩件搶額度。`sql` 收查詢、回每一列。
+// 還沒結束的工作（改版工作、--park 留下的、停在收尾的、停著的自動小修不算），免得兩件搶額度。`sql` 收查詢、回每一列。
 // 不用 JOIN：沒發布過的步驟表（查專案、亂來那一輪）在 table_versions 沒有列，會整件漏掉，走到第五項才停。
 export const leftovers = (sql, parked) => sql(`SELECT id, title, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
   AND NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade')
-  AND NOT ${WRAPPING}`).filter((j) => !parked.includes(j.id));
+  AND NOT ${WRAPPING} AND NOT ${PARKED_FIX}`).filter((j) => !parked.includes(j.id));
 
 // ── 走完之後 ────────────────────────────────────────────────────────────────────
 

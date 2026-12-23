@@ -707,6 +707,9 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             by_job: Some(7),
             wait_job: Some(8),
             look_on: text("2026-01-31"),
+            block: text("匯出的檔"),
+            block_why: text("都在改匯出的檔名"),
+            join_block: Some(5),
         }]),
         start_check: Some(StartCheck {
             go: false,

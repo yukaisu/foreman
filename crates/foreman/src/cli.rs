@@ -53,6 +53,10 @@ pub const USAGE: &str = "用法：
                                       全部登記完，停在收尾的工作自己結束
   foreman job take-back <件號> --why <理由>
                                       把登記錯、或 AI 劃錯的拿回來；原本那件已經結束就另開一件小修，停在〔開始〕
+  foreman job blocks [<塊號>]         剩下的事一塊一塊看：不帶塊號列還沒談完的，帶了印那一塊每件的前因後果與建議
+  foreman job split <件號>            把一件從那一塊拿出來自己一塊，之後新的剩事不會再放進來
+  foreman job talk <塊號> --note <談到哪>
+                                      記下這一塊談到哪，下次接著談；只留最後一次
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
   foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
   foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>

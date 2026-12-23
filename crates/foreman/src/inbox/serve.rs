@@ -27,8 +27,8 @@ use super::wire::{self, Ask, Column, LIMIT, Reply};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
-    ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, By, Dropped, EditAct, JobId,
-    MoveAct, PickAct, Published, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, By, Dropped, EditAct,
+    JobId, MoveAct, PickAct, Published, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
     TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
@@ -259,6 +259,10 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool, db:
             format!("照做了（工作 {} 的）", t.job),
             wire::line(&Reply::Ok(t)),
         ),
+        Ok(Answer::Block(b)) => (
+            format!("照做了（第 {} 塊）", b.block),
+            wire::line(&Reply::Ok(b)),
+        ),
         Ok(Answer::Released(account, was)) => (
             if was {
                 format!("照做了（帳號 {account} 放開）")
@@ -390,6 +394,7 @@ enum Answer {
     WebOff(usize),
     Settled(Box<Settled>),
     TookBack(TookBack),
+    Block(BlockDone),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
 }
@@ -424,6 +429,7 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing, stage: bool) -> Result<Answ
                 .take_back(TakeBackAct { item, why, by })
                 .map(Answer::TookBack);
         }
+        Ask::Block(w) => return h.block(w).map(Answer::Block),
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
         // 指令那一側因為資料檔帶記號而沒查「是不是人」：通道可能被接到別支控制程式（捷徑、換路徑），
         // 所以由給碼的這一端再看自己的資料檔，不帶記號就不給。拿掉這道 tests/web_pair.rs 會紅。

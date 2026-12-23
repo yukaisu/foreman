@@ -25,7 +25,7 @@
 
 - **時間**：一律是 UTC、從 1970 起算的毫秒數（整數），跟 foreman 資料檔一樣。畫面自己換成當地時間、自己算「等了 3 小時」「40 分鐘沒動」。
 - **句子誰組**：後端只給原始值（時間、數字、種類代號、原文）；給人看的句子由畫面組。例外是 AI 寫的句子（它在問什麼、現在在做什麼、原本想做、做出了），後端整句給，畫面原樣顯示。
-- **欄位一定在**：一件工作的每個欄位都一定出現，沒有值就寫 `null`。例外兩種：`buttons` 沒列的按鈕就不畫；整包有九欄可以整欄不給，見「一包首頁資料」的「可以整欄不給的」。
+- **欄位一定在**：一件工作的每個欄位都一定出現，沒有值就寫 `null`。例外兩種：`buttons` 沒列的按鈕就不畫；整包有十欄可以整欄不給，見「一包首頁資料」的「可以整欄不給的」。
 - **代號**：種類代號一律小寫英文加底線（`this_week`、`needs_you`）。畫面遇到不認得的代號不當掉：照通用的寫法畫（例如狀態不認得就放進「在做」組、按鈕原因不認得就寫「現在不能按」加代號）。
 - **純文字**：所有字串都當純文字顯示，不當 HTML。
 
@@ -66,8 +66,9 @@
 | `quizzes` | 陣列 | 考題，每題一筆，見「考題」；後端給還沒答完的，加上今天答完的；沒有是空陣列 |
 | `courses` | 陣列 | 可以上的課，每門一筆，見「可以上的課」；沒有是空陣列 |
 | `standups_past` | 陣列 | 過去每天的早會稿，每份一筆，見「過去的早會稿」；沒有是空陣列 |
+| `wrap_up` | 物件 | 合併後剩下的事與剛做完的工作，見「收尾」：`{blocks: [{id, project, name, why, alone, talk, items: [{id, from, what, why, kind, kind_why, advice, state, you, job, how, note}]}], dropped: [{id, from, what, why, kind, kind_why, advice, state, you, job, how, note}], done: [{job, at, left, blocks}]}`，`talk` 是 `{note, at}`，`from`、`job` 是 `{id, title}` |
 
-**可以整欄不給的**：`week`、`standup`、`notes`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。這九欄以外的欄位少了都不合格式。
+**可以整欄不給的**：`week`、`standup`、`notes`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`、`wrap_up`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。這十欄以外的欄位少了都不合格式。
 
 **`accounts` 帳號**：
 
@@ -91,6 +92,16 @@
 | `since` | 時間 | 什麼時候出的；畫面算「等了多久」 |
 
 只在改版工作停下來給使用者看 AI 怎麼判時出現：整台控制程式的前三次改版，或之後有任何一件 AI 拿不準；這時整包的 `jobs` 不列那件改版工作（同一件事不出現兩次）。其他時候不停下，換完在 `reports` 多一則沒有所屬工作的系統通知（見「回報」）。每件的判斷與面板裡的按鈕是面板內容，見「點開面板時向後端要什麼、回什麼」的「改版報告面板」。
+
+### 收尾
+
+`wrap_up` 是合併後剩下的事：
+
+- `blocks`：還沒談完的塊（裡面有一件還沒有結果），照塊號。每塊 `{id, project, name, why, alone, talk, items}`：`name` 塊名、`why` 為什麼放一起（一件自己一塊的是 null）、`alone` 是使用者拿出來過、不再收新的、`talk` 是上次談到哪 `{note, at}`（沒談過是 null）、`items` 是裡面每一件，有結果的也在。
+- `dropped`：最近三天劃掉的，每件跟 `items` 同一個長相，新舊不分塊。
+- `done`：最近三天交接完的工作，新的在前，每件 `{job, at, left, blocks}`：`job` 是 `{id, title}`、`at` 什麼時候交接完、`left` 還有幾件沒有結果、`blocks` 在哪幾塊（塊號）。
+
+一件是 `{id, from, what, why, kind, kind_why, advice, state, you, job, how, note}`：`from` 哪件工作剩下的、`kind` 是 `ai`、`later`、`drop`、`you`，`state` 是 `open`、`done`、`dropped`、`job`，`you` 是真假：要使用者處理（還沒處理、程式也不會自動開；或變成的那件工作停下來等他、放棄了），`job` 是變成的那件工作 `{id, title}`（沒有是 null；它停在合併、等你，看 `jobs` 那件自己的 `you`），`how` 怎麼收的（還沒收是 null），`note` 給人看的一句原因（在排隊、為什麼交給你；沒有是 null）。
 
 **會改東西的按鈕什麼時候能按**：連得上後端、而且 `paired` 是 true、而且 `buttons_open` 是 true、而且那顆按鈕的 `can` 是 true，四樣都要。前三樣是全域的，後端不逐顆重寫；`buttons_open` 缺了或不是 true 都當關著。
 
@@ -727,7 +738,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `MergeOnWeb` | 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（`foreman job approve`） | 畫面收不到：網頁的〔合併〕（B24）一定帶 |
 | `StartOnWeb` | 停在小修的〔開始〕，核准卻沒帶你看到的是哪一份（`foreman job approve`） | 畫面收不到：網頁的〔開始〕（B57）一定帶 |
 | `LeftoversOpen` | 還有剩下的事沒處理，就要放棄、併進別件或核准收尾 | 做不了：`refused`＋`failed`，`raw` 寫還有幾件 |
-| `NoSuchLeftover`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |
+| `NoSuchLeftover`、`NoSuchBlock`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、沒有那一塊、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |
 | `ProjectNotReady` | 專案登記過、還沒查過跑不跑得起來（或查過沒過），開工作不收（`foreman job new`） | 畫面收不到：網頁沒有開工作的按鈕 |
 | `Missing` | 資料檔不在：只改既有工作的指令（`job switch`、`upgrade pick` 這類）`--db` 路徑打錯時不建出空檔 | 畫面收不到：網頁是控制程式送的，資料檔一定已經在 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |

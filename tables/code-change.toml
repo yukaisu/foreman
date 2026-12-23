@@ -1,10 +1,10 @@
 # 正式用的改程式步驟表：一件程式工作從確認方向、寫計畫、實作、審查走到合併與交接。
 # 欄位的意思見 examples/tables/code-change.toml（範例那份每個欄位第一次出現的地方有註解）；
-# 格式 2～5 多的欄位見 examples/tables/next/demo-gates.toml、criteria-demo.toml、format4-demo.toml。
+# 格式 2～7 多的欄位見 examples/tables/next/demo-gates.toml、criteria-demo.toml、format4-demo.toml、leftovers-demo.toml。
 # 怎麼發布、怎麼在練習專案走一遍：README「正式的改程式步驟表」。
 # 提示詞裡「副本開始…副本結束」圈起來的段落是從手冊原樣複製的，不在這裡改（README 同一節）。
 
-format = 5
+format = 7
 name = "code-change"
 title = "改一段程式：確認方向、寫計畫、實作、審查、合併"
 style = "style/writing.md"
@@ -225,13 +225,21 @@ label = "交接"
 prompt = "prompts/handoff.md"
 model = "opus"
 reads = ["plan", "implement", "code-review"]
-gives = ["handoff"]
-checks_criteria = true
+gives = ["handoff", "leftovers"]
+checks_criteria = true          # 已經合併、退不回去：這格也交剩事，判出沒達到照樣過，AI 把它列成一件剩事
 progress = "merge"
 
 [[step]]
 id = "cleanup"
 kind = "program"
-label = "收尾"
+label = "清資料夾"
 action = "cleanup"
+progress = "merge"
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+label = "收尾"
+ask = "wrap_up"      # 剩下的事都處理完由程式自己過；交空的就直接結束
 progress = "merge"

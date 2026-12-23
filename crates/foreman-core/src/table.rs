@@ -153,6 +153,11 @@ impl Table {
 }
 
 impl Step {
+    /// 這一格交不交剩下的事。
+    pub fn gives_leftovers(&self) -> bool {
+        matches!(&self.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == LEFTOVERS))
+    }
+
     /// 給人看的格子名：寫了 `label` 用它，關卡用 `title`，其他用 `id`。網頁的改版報告與改版通知都只經過這裡取格子名。
     pub fn shown_name(&self) -> &str {
         if let Some(l) = &self.label {

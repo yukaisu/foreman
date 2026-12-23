@@ -97,6 +97,9 @@ fn item(what: &str, kind: &str) -> SaidLeftover {
         by_job: None,
         wait_job: None,
         look_on: None,
+        block: None,
+        block_why: None,
+        join_block: None,
     }
 }
 

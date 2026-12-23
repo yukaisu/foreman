@@ -377,6 +377,26 @@ impl<'a> Snap<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 還沒談完的塊，每塊帶裡面的每一件。
+    pub fn blocks(&self) -> Result<Vec<super::BlockRow>, StoreError> {
+        self.reader.blocks(None)
+    }
+
+    pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        self.reader.leftovers_dropped(since)
+    }
+
+    /// `since` 之後交接過了的工作（編號、標題、什麼時候），新的在前。交接說不過的不算。
+    pub fn handed_over(&self, since: Millis) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
+        let mut stmt = self.reader.conn.prepare(
+            "SELECT j.id, j.title, max(x.at) FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
+             JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
+             WHERE x.at >= ?1 AND r.result = 'passed' GROUP BY j.id ORDER BY 3 DESC, 1 DESC",
+        )?;
+        let rows = stmt.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// 每個訂閱帳號，照名字排；用量照段名排（5 小時在 7 天前面）。
     pub fn accounts(&self) -> Result<Vec<AccountRow>, StoreError> {
         let conn = &self.reader.conn;

@@ -31,13 +31,13 @@
 
 use super::schema;
 use super::{
-    ALERT_ACCOUNT, ALERT_MODEL, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed,
-    DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger,
-    LedgerAct, LeftoverDone, LeftoverWrite, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade,
-    OpenChildren, Opened, Opening, PickAct, Project, Publish, PublishOutcome, Published,
-    QuestionDone, QuestionWrite, RiskAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
-    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
-    UpgradeOpening, UpgradeWrite, Words, apply, probe,
+    ALERT_ACCOUNT, ALERT_MODEL, AccountWrite, Act, AlertWrite, Applied, BlockDone, BlockWrite,
+    Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite,
+    JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, MarkAct, Marked, Millis,
+    MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
+    PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, SettleAct, Settled,
+    StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -107,6 +107,7 @@ enum Request {
     Settle(Box<SettleAct>, SyncSender<Result<Settled, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
+    Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
         Box<LeftoverWrite>,
@@ -441,6 +442,11 @@ impl Handle {
         self.ask(|reply| Request::TakeBack(Box::new(act), reply))
     }
 
+    /// 把一件剩下的事拿出來自成一塊，或記下一塊談到哪。
+    pub fn block(&self, w: BlockWrite) -> Result<BlockDone, StoreError> {
+        self.ask(|reply| Request::Block(w, reply))
+    }
+
     /// 巡查把一件「AI 做得了」的剩事開成小修。開成了發兩件的通知；寫了原因的發原本那件的。
     pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
@@ -711,6 +717,10 @@ fn serve(
                         .chain(opened)
                         .collect()
                 });
+            }
+            Request::Block(w, reply) => {
+                let result = apply::leftovers::block(&mut conn, clock(), &w);
+                out.answer(reply, result, |b| vec![job_changed(b.job, b.version)]);
             }
             Request::Leftover(w, reply) => {
                 let result = apply::leftovers::write(&mut conn, clock(), &w);
@@ -1126,7 +1136,8 @@ impl Request {
                 AccountWrite::Seen { .. } | AccountWrite::Expire { .. } => By::Program,
             },
             // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
-            Request::WebOpen(..)
+            Request::Block(..)
+            | Request::WebOpen(..)
             | Request::WebOff(..)
             | Request::AddKey(..)
             | Request::AutoStartOff(..) => By::Cli,
@@ -1177,6 +1188,7 @@ impl Request {
             | Request::Grant(..)
             | Request::Settle(..)
             | Request::TakeBack(..)
+            | Request::Block(..)
             | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
