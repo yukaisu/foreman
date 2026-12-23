@@ -210,6 +210,12 @@ pub fn walk(table: &Table, script: &Script, limit: usize, out: &mut dyn FnMut(&s
                     Event::Approve { run: *run }
                 }
             }
+            // 收尾：當成剩下的事都處理完了。
+            Status::WaitingYou {
+                run,
+                why: Why::WrapUp,
+                ..
+            } => Event::Approve { run: *run },
             // 表的寫法造成的停下：不過沒得退了、缺資料。走完、取消也在這裡收。
             Status::WaitingYou {
                 why: Why::Failed { .. } | Why::MissingFact { .. },

@@ -145,6 +145,7 @@ pub fn row_status(s: &Status, place: Place, started: bool, steps: &Steps) -> Str
 pub fn why_text(w: &Why) -> String {
     match w {
         Why::Gate => "關卡".into(),
+        Why::WrapUp => "剩下的事還沒處理完".into(),
         Why::Failed { reason } => format!("不過，沒得退了：{reason}"),
         Why::Broken { reason } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),
@@ -182,6 +183,11 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             steps.name(*step),
             steps.name(*to)
         ),
+        Note::Stopped {
+            step,
+            why: Why::WrapUp,
+            ..
+        } => format!("{} 停在收尾：{}", steps.name(*step), why_text(&Why::WrapUp)),
         Note::Stopped { step, why, .. } => {
             format!("{} 停下等你：{}", steps.name(*step), why_text(why))
         }
@@ -327,6 +333,9 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         }
         Note::GrantPassed { step, what } => {
             format!("{} 照{}由程式過了", steps.name(*step), grant_name(what))
+        }
+        Note::WrapUpPassed { step } => {
+            format!("{} 剩下的事都處理完，由程式過了", steps.name(*step))
         }
         Note::CriteriaDraftEdited { items, why } => format!(
             "完成條件草稿改了（{} 條），理由：{why}：{}",

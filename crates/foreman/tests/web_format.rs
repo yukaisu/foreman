@@ -71,6 +71,7 @@ fn every_status() -> Vec<Status> {
 fn every_why() -> Vec<Why> {
     let all = vec![
         Why::Gate,
+        Why::WrapUp,
         Why::Failed {
             reason: String::new(),
         },
@@ -92,9 +93,10 @@ fn every_why() -> Vec<Why> {
             Why::MissingFact { .. } => 3,
             Why::ChildCancelled { .. } => 4,
             Why::AfterCancelled { .. } => 5,
+            Why::WrapUp => 6,
         })
         .collect();
-    assert_eq!(seen.len(), 6, "每種停下原因要各一件");
+    assert_eq!(seen.len(), 7, "每種停下原因要各一件");
     all
 }
 

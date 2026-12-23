@@ -843,7 +843,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 
 ## foreman 的情況對到哪
 
-後端把 foreman 內部的狀態換成畫面的 `place`、`state`、`you`，照這張表。左欄是 foreman 內部的名字與條件（`Status` 八種、`Why` 五種、資料檔讀不回來的錯）。
+後端把 foreman 內部的狀態換成畫面的 `place`、`state`、`you`，照這張表。左欄是 foreman 內部的名字與條件（`Status` 八種、`Why` 七種、資料檔讀不回來的錯）。
 
 怎麼讀：
 
@@ -869,6 +869,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 有 | review |
 | `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 有 | normal |
 | `waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true） | this_week | not_started | — | — | — | 有 | normal |
+| `waiting_you`＋`wrap_up`，關卡標收尾 | this_week | waiting | — | — | — | 有 | normal |
 | `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | confirm_direction | — | 是 | 有 | trouble |
 | `waiting_you`＋`gate`，關卡沒標種類 | this_week | needs_you | other | gate_unknown | 是 | 有 | trouble |
 | `waiting_you`＋`failed` | this_week | failed | failed | — | 是 | 有 | trouble |

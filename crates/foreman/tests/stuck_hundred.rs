@@ -12,7 +12,7 @@
 //!    它們的子工作沒有 `leaf-extra`（拿掉巡查「先用現行版」這裡紅）；試用的 5 件有 `extra`。
 //! 4. 轉正後新開 5 件走第 2 版；備用的 10 件核准後仍走第 1 版。
 //! 5. 放行之前把格式 7 的凍結內容（指紋算對）塞給留給格式 7 的那件，再核准它的子工作：讀的時候它讀不回來、
-//!    原因寫「只讀得懂格式 1、2、3、4、5、6」；巡查的報告列它讀不回來；其他工作照走；換版前的試跑（`selfcheck`）回沒過並點名它。
+//!    原因寫「只讀得懂格式 1、2、3、4、5、6、7」；巡查的報告列它讀不回來；其他工作照走；換版前的試跑（`selfcheck`）回沒過並點名它。
 //!
 //! 保護不到：真的叫 AI、真的砍程式（`run_kill.rs`、`selfcheck_kill.rs`）；
 //! 改版時把舊工作換到新版（還沒做）。
@@ -302,7 +302,7 @@ impl Run {
     }
 }
 
-/// 塞一份格式 7 的凍結內容給 `job`（內容是它現在那份把 `format` 改成 7，指紋照新內容算對）。
+/// 塞一份格式 8 的凍結內容給 `job`（內容是它現在那份把 `format` 改成 8，指紋照新內容算對）。
 fn make_format_three(db: &Path, job: JobId) {
     let conn = Connection::open(db).unwrap();
     let body: Vec<u8> = conn
@@ -314,7 +314,7 @@ fn make_format_three(db: &Path, job: JobId) {
         .unwrap();
     let text = String::from_utf8(body).unwrap();
     assert!(text.contains("\"format\":1"), "{text}");
-    let new = text.replacen("\"format\":1", "\"format\":7", 1);
+    let new = text.replacen("\"format\":1", "\"format\":8", 1);
     let fp = fingerprint(new.as_bytes());
     conn.execute(
         "INSERT INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, 0)",
@@ -477,7 +477,7 @@ fn a_hundred_stuck_jobs_finish_on_the_version_they_started_with() {
                 assert!(
                     u.error
                         .to_string()
-                        .contains("只讀得懂格式 1、2、3、4、5、6"),
+                        .contains("只讀得懂格式 1、2、3、4、5、6、7"),
                     "{}",
                     u.error
                 );
@@ -502,7 +502,7 @@ fn a_hundred_stuck_jobs_finish_on_the_version_they_started_with() {
     let out = String::from_utf8_lossy(&o.stdout);
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert!(out.contains(&format!("工作 #{three}")), "{out}");
-    assert!(out.contains("只讀得懂格式 1、2、3、4、5、6"), "{out}");
+    assert!(out.contains("只讀得懂格式 1、2、3、4、5、6、7"), "{out}");
 
     println!(
         "100 件舊工作照表第 1 版走完；試用 5 件走第 2 版；轉正後新開 5 件走第 2 版、備用 10 件仍走第 1 版；\

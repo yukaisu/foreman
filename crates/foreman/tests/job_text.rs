@@ -62,6 +62,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::RiskSet { .. } => "risk_set",
         Note::Granted { .. } => "granted",
         Note::GrantPassed { .. } => "grant_passed",
+        Note::WrapUpPassed { .. } => "wrap_up_passed",
         Note::CriteriaDraftEdited { .. } => "criteria_draft_edited",
         Note::Asked { .. } => "asked",
         Note::Answered { .. } => "answered",
@@ -72,6 +73,7 @@ fn note_kind(n: &Note) -> &'static str {
 fn why_kind(w: &Why) -> &'static str {
     match w {
         Why::Gate => "gate",
+        Why::WrapUp => "wrap_up",
         Why::Failed { .. } => "failed",
         Why::Broken { .. } => "broken",
         Why::MissingFact { .. } => "missing_fact",
@@ -296,6 +298,10 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 3 格 final 照〔檢查過了就自己合〕由程式過了",
         ),
         (
+            Note::WrapUpPassed { step: 2 },
+            "第 3 格 final 剩下的事都處理完，由程式過了",
+        ),
+        (
             Note::CriteriaDraftEdited {
                 items: vec!["甲".into()],
                 why: "乙不用了".into(),
@@ -325,7 +331,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 34);
+    covers(&samples, note_kind, 35);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -408,6 +414,7 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
     let steps = Steps::new(Some(&table));
     let whys: Vec<(Why, &str)> = vec![
         (Why::Gate, "關卡"),
+        (Why::WrapUp, "剩下的事還沒處理完"),
         (Why::Failed { reason: reason() }, "不過，沒得退了：測試沒過"),
         (
             Why::Broken {
@@ -419,7 +426,7 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         (Why::ChildCancelled { count: 2 }, "2 件子工作被取消"),
         (Why::AfterCancelled { count: 1 }, "要等的工作有 1 件被取消"),
     ];
-    covers(&whys, why_kind, 6);
+    covers(&whys, why_kind, 7);
     for (w, want) in &whys {
         assert_eq!(text::why_text(w), *want);
     }

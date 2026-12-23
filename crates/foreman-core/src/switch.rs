@@ -489,7 +489,7 @@ pub fn unsafe_action(step: &Step) -> Option<&str> {
 fn probe(status: &Status) -> Option<Event> {
     match status {
         Status::WaitingYou { run, why, .. } => match why {
-            Why::Gate | Why::ChildCancelled { .. } | Why::AfterCancelled { .. } => {
+            Why::Gate | Why::WrapUp | Why::ChildCancelled { .. } | Why::AfterCancelled { .. } => {
                 Some(Event::Approve { run: *run })
             }
             Why::Failed { .. } | Why::Broken { .. } => Some(Event::Retry { run: *run }),
