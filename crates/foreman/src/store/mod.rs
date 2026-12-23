@@ -20,6 +20,9 @@ pub mod schema;
 pub mod snap;
 pub mod writer;
 
+/// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
+pub use apply::leftovers::SMALL_FIX;
+
 use crate::cmd_job::shell_word;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
 use foreman_core::needs_you::YouNeed;

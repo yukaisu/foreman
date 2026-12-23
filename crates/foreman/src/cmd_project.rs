@@ -142,8 +142,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 eprintln!("{why}");
                 return 2;
             }
-            // 換了位置，不用等人按的設定也不沿用（`set_project`），要說一聲。
-            let was_auto = old.as_ref().is_some_and(|old| old.path != project.path)
+            // 換了位置或遠端，不用等人按的設定不沿用（`set_project`），要說一聲。
+            let was_auto = (old.as_ref())
+                .is_some_and(|old| old.path != project.path || old.remote != project.remote)
                 && match open_reader(&ctx.db).and_then(|r| match r {
                     Some(r) => r.auto_start(&project.name),
                     None => Ok(false),
@@ -182,7 +183,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 );
             }
             if was_auto {
-                say(&format!("專案換了位置，{}", auto_text(false)));
+                say(&format!("專案換了位置或遠端，{}", auto_text(false)));
             }
             after_set(&ctx, &door, &project.name, same)
         }

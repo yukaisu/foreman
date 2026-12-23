@@ -1384,7 +1384,7 @@ fn hands_over_leftovers() {
 }
 
 /// 20. 自動開的小修，第一格先看能不能自己做：題目裡一件純改字、一件要使用者選。直接起工人，真的 Claude Code 兩件都照表格交
-///     （`start_check` 收了、原因有字），要使用者選的那件填不能，而且「要改什麼」的第一句寫了原因（印出來給人看）。
+///     （`start_check` 收了、原因有字），要使用者選的那件填不能，而且短句「你要的」和「要改什麼」全文的第一句都寫了原因（印出來給人看）。
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
 fn looks_before_starting_a_leftover() {
@@ -1411,6 +1411,7 @@ fn looks_before_starting_a_leftover() {
             |_, _| foreman::guard::places::defaults(),
             |o, _| {
                 o.gives = vec!["direction".to_string()];
+                o.lines = vec!["want".to_string()];
                 o.check_first = true;
             },
         );
@@ -1418,7 +1419,10 @@ fn looks_before_starting_a_leftover() {
         let form = finish.form.unwrap_or_default();
         let check = form.start_check;
         let check = check.unwrap_or_else(|| panic!("沒交或不合格：{}", claude_stage::dump(&dir)));
-        println!("{name}：{check:#?}\n要改什麼：{:#?}", form.texts);
+        println!(
+            "{name}：{check:#?}\n要改什麼：{:#?}\n短句：{:#?}",
+            form.texts, form.summary
+        );
         assert!(matches!(finish.outcome, Outcome::Passed { .. }));
         if let Some(go) = want {
             assert_eq!(check.go, go, "{name}");

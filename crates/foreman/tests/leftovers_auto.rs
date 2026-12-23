@@ -607,7 +607,7 @@ impl T {
 fn it_starts_by_itself_only_when_everything_agrees() {
     type Twist = fn(&T);
     let none: Twist = |_| {};
-    let cases: [(&str, bool, Option<bool>, Twist, bool); 6] = [
+    let cases: [(&str, bool, Option<bool>, Twist, bool); 7] = [
         ("all", true, Some(true), none, true),
         ("project-off", false, Some(true), none, false),
         ("ai-says-no", true, Some(false), none, false),
@@ -629,6 +629,24 @@ fn it_starts_by_itself_only_when_everything_agrees() {
                 let path = "/work/other".to_string();
                 t.h.set_project(Project { path, ..project() }, By::Cli)
                     .unwrap();
+            },
+            false,
+        ),
+        // 位置沒變、遠端換成別的 repo：小修改的是遠端那個，一樣關掉。
+        (
+            "other-remote",
+            true,
+            Some(true),
+            |t| {
+                let remote = Some("https://example.com/other.git".to_string());
+                t.h.set_project(
+                    Project {
+                        remote,
+                        ..project()
+                    },
+                    By::Cli,
+                )
+                .unwrap();
             },
             false,
         ),
@@ -777,7 +795,7 @@ fn the_ai_is_asked_first_and_the_job_runs_or_waits() {
         assert_eq!(steps, want, "{name}");
         assert!(
             f.asked("brief", 1)
-                .contains("「要改什麼」的第一句就寫這個原因")
+                .contains("短句「你要的」（want）和「要改什麼」全文的第一句都先寫這個原因")
         );
 
         let mine = f.open(SMALL, &read, &[], Brief::default());

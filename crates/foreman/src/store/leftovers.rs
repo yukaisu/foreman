@@ -402,6 +402,12 @@ pub(in crate::store) fn take_back(
              actor = NULL, settled_at = NULL, go = NULL, yours = 1, note = ?1 WHERE id = ?2",
             params![format!("拿回來了：{}", act.why.as_str()), item],
         )?;
+        // 換到沒有收尾那版的：放回去的話，最後一格的結果會一直被拒。`stuck_on` 數的是改完之後還有幾件，所以放在改之後查。
+        if stuck_on(&tx, job, &frozen(&tx, &source.fingerprint)?.table)?.is_some() {
+            return Err(bad(format!(
+                "工作 {job} 現在這一版步驟表沒有收尾關卡，放回去就結束不了；等它做完再拿回來"
+            )));
+        }
         None
     };
     let left = open_count(&tx, job)?;

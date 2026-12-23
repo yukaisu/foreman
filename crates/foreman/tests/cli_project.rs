@@ -494,7 +494,7 @@ fn ai_started_by_a_worker_cannot_register_a_project() {
 }
 
 /// 自動開的小修不用等你按〔開始〕：你本人開得了，編輯器裡的 AI 只關得了，工作裡的 AI 都不行。
-/// 改專案的其他登記不動它；專案換了位置變回要按，並說一聲。
+/// 改專案的其他登記不動它；專案換了位置或遠端變回要按，並說一聲：只比位置的話，編輯器裡的 AI 換掉遠端就能讓別的 repo 不等人就開工。
 #[test]
 fn only_you_can_turn_auto_start_on_and_a_moved_project_loses_it() {
     let s = site("auto-start");
@@ -538,9 +538,20 @@ fn only_you_can_turn_auto_start_on_and_a_moved_project_loses_it() {
     auto_on();
     set(&[repo, "--checks", "scripts/check.sh"]);
     assert!(ok(&["project", "list"]).contains("不用等你按"));
-    let said = set(&[alone, "--local", "--branch", "trunk"]);
-    assert!(said.contains(&format!("專案換了位置，{off}")), "{said}");
-    assert!(!ok(&["project", "list"]).contains("不用等你按"));
+    let other = "https://example.com/other.git";
+    for more in [
+        &[repo, "--remote", other][..],
+        &[alone, "--local", "--branch", "trunk"],
+    ] {
+        set(&[repo]);
+        auto_on();
+        let said = set(more);
+        assert!(
+            said.contains(&format!("專案換了位置或遠端，{off}")),
+            "{said}"
+        );
+        assert!(!ok(&["project", "list"]).contains("不用等你按"));
+    }
 
     for (args, want) in [
         (vec!["demo"], "要給 --on 或 --off 其中一個"),

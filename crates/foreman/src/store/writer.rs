@@ -2417,6 +2417,8 @@ fn drop_trial(
 /// 都沒變就留著，重複登記不用重查；只改了哪些算畫面也留著（跟跑不跑得起來無關）。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
 /// 拿掉 tests/project_check.rs「改了登記就要重查」會紅。
 fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreError> {
+    // 不用等人按〔開始〕的設定只跟著同一個 repo：小修從遠端抓、往遠端推，只比位置的話，換掉遠端就能讓它在別的 repo 開工。
+    const SAME_REPO: &str = "path IS excluded.path AND remote IS excluded.remote";
     const SAME: &str = "path IS excluded.path AND remote IS excluded.remote AND branch IS excluded.branch \
          AND checks IS excluded.checks AND pick IS excluded.pick";
     conn.execute(
@@ -2427,7 +2429,7 @@ fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreE
                check_state = CASE WHEN {SAME} THEN check_state END, \
                check_found = CASE WHEN {SAME} THEN check_found END, \
                check_at = CASE WHEN {SAME} THEN check_at END, \
-               auto_start = CASE WHEN path IS excluded.path THEN auto_start ELSE 0 END, \
+               auto_start = CASE WHEN {SAME_REPO} THEN auto_start ELSE 0 END, \
                path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
                checks = excluded.checks, pick = excluded.pick, ui_paths = excluded.ui_paths, updated_at = excluded.updated_at"
         ),
