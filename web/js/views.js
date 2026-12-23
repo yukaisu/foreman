@@ -700,7 +700,7 @@ function actionFoot(job, ctx, entry = null) {
       break;
     }
     case 'scope':
-      // 改太多行時後端才給 B73；改到畫面或 .github/ 的不收核准，只剩交回與放棄。
+      // 改太多行時後端才給 B73；改到畫面、.github/ 或檢查腳本的不收核准，只剩交回與放棄。
       line.push(b('B73', '這次照樣審完合併', { cls: '' }));
       line.push(b('B22', '交回 wf', { cls: job.buttons?.B73 ? 'line' : '', okText: () => '完成：移到「暫停」，程式與分支都留著' }), b('B23', '放棄', { reason: true }));
       if (job.buttons?.B73) notes.push('〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，最後還是等你按〔合併〕；按兩下才送出。');

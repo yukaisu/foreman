@@ -1,4 +1,4 @@
-# 正式用的小修步驟表（格式 8）：改 150 行以內、不改畫面、不改 .github/ 的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕。
+# 正式用的小修步驟表（格式 8）：改 150 行以內、不改畫面、不改 .github/ 與專案登記的檢查腳本的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕。
 # 欄位的意思見 examples/tables/code-change.toml；格式 4～7 多的欄位見同資料夾的 format4-demo.toml、leftovers-demo.toml。
 # 格式 8 沒有新欄位，關卡的 ask 多三個值，這份都用到：
 #   confirm_start  看完「要改什麼、怎樣算做完」按〔開始〕，算等你；只收網頁按的
@@ -17,7 +17,7 @@ style = "style/writing.md"
 type = "int"
 set_by = "collect"
 
-[facts.outside]      # 改到 .github/ 或專案登記的畫面檔
+[facts.outside]      # 改到 .github/、專案登記的檢查腳本或畫面檔
 type = "bool"
 set_by = "collect"
 
@@ -91,7 +91,7 @@ on_fail = { back_to = "implement", max = 2 }
 progress = "implement"
 
 # 下面兩個關卡要在收回改動之後、推上去之前：退回實作再改也會再經過收回改動，所以每次推之前都查過。
-# outside 排在前面：兩樣都中時只能停。`.github/` 推上去 GitHub 就可能照新的內容跑。
+# outside 排在前面：兩樣都中時只能停。`.github/` 推上去 GitHub 就可能照新的內容跑；檢查腳本合進去之後每一件都照新的判。
 [[step]]
 id = "outside"
 kind = "gate"

@@ -93,7 +93,7 @@ fn rig(name: &str, ui: Option<&[&str]>, ai: impl FnMut(&Order) -> Answer + 'stat
     sh_git(&s.user, &["pull", "-q", "origin", "main"]);
     let r = attach(s, ai);
     let project = Project {
-        checks: Some("scripts/check.sh".to_string()),
+        checks: Some("./scripts/check.sh".to_string()),
         ui_paths: ui.map(|u| u.iter().map(|p| (*p).to_string()).collect()),
         ..r.site.project()
     };
@@ -403,7 +403,7 @@ fn over_150_lines_asks_once() {
 #[test]
 fn touching_ui_or_ci_stops_before_anything_is_pushed() {
     type Change = fn(&Path, u32);
-    let cases: [(&str, Change, &str); 7] = [
+    let cases: [(&str, Change, &str); 9] = [
         (
             "ci",
             |d, _| write(d, WF, "on: push\n"),
@@ -428,6 +428,16 @@ fn touching_ui_or_ci_stops_before_anything_is_pushed() {
             },
             "改到 GitHub 自動檢查的設定",
         ),
+        (
+            "checks",
+            |d, _| write(d, "scripts/check.sh", "#!/bin/sh\nexit 0\n"),
+            "改到這個專案登記的檢查腳本：scripts/check.sh。",
+        ),
+        (
+            "checks-gone",
+            |d, _| std::fs::remove_file(d.join("scripts/check.sh")).unwrap(),
+            "改到這個專案登記的檢查腳本：scripts/check.sh。",
+        ),
         // 登記資料夾時漏了結尾的 /：一樣算。
         (
             "no-slash",
@@ -446,6 +456,7 @@ fn touching_ui_or_ci_stops_before_anything_is_pushed() {
             |d, _| {
                 write(d, "static/app.css.bak", "x\n");
                 write(d, "pages2/a.html", "x\n");
+                write(d, "scripts/check.sh.bak", "x\n");
             },
             "",
         ),
