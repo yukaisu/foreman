@@ -81,7 +81,7 @@ export const ARM_MS = 3000;
 // 選完一題，同一個位置馬上換成下一題的選項：成功之後這麼久內不收同一件的 B12，連按兩下的第二下才不會答到下一題。
 // 數字的由來與什麼時候改，見格式說明「held」。
 export const NEXT_QUESTION_MS = 600;
-let answered = null; // 上一次選成功的是哪一件、什麼時候
+const answered = new Map(); // 工作編號 → 上一次選成功是什麼時候；一件一筆，別件重抓完不會蓋掉這件的
 
 const isTwice = (code, variant) => TWICE.has(code) || (variant != null && TWICE.has(`${code} ${variant}`));
 
@@ -193,7 +193,7 @@ export async function press(me) {
   const action = actionOf(me.code, me.action);
   const id = idOf(me);
   if (pending.has(id)) return 'busy';
-  if (me.code === 'B12' && answered && answered.job === me.job?.id && deps.now() - answered.at < NEXT_QUESTION_MS) return 'busy';
+  if (me.code === 'B12' && deps.now() - (answered.get(me.job?.id) ?? -Infinity) < NEXT_QUESTION_MS) return 'busy';
   const twice = isTwice(me.code, me.variant);
   let reason = null;
   if (me.reason) {
@@ -276,7 +276,7 @@ export async function press(me) {
     deps.redraw();
     return 'bad';
   }
-  if (me.code === 'B12') answered = { job: me.job?.id, at: deps.now() };
+  if (me.code === 'B12') answered.set(me.job?.id, deps.now());
   drafts.delete(reasonKey(me));
   for (const k of me.draftKeys ?? []) drafts.delete(k);
   // 回來的那件先換進手上那包（重抓失敗時那件至少是新的；跟同一件別筆重疊過的例外，見 flights）。平常模式到此為止（回報、考題那幾個動作例外，見 OUTER）；規劃中、回顧中再重抓整包：
@@ -292,9 +292,11 @@ export async function press(me) {
       if (i >= 0) v.snapshot.jobs[i] = newJob;
       else v.snapshot.jobs.push(newJob);
     }
-    if (weekly || !swapped || OUTER.has(action)) await deps.reload();
-    // 重疊過的重抓完才換題：防連點從這時重新起算，不然抓得慢時連按的第二下會答到下一題。
-    if (me.code === 'B12' && flight.mixed) answered = { job: me.job?.id, at: deps.now() };
+    if (weekly || !swapped || OUTER.has(action)) {
+      await deps.reload();
+      // 要重抓的抓完才換題：防連點從這時重新起算，不然抓得慢時連按的第二下會答到下一題。
+      if (me.code === 'B12') answered.set(me.job?.id, deps.now());
+    }
     me.onOk?.(reply);
   } finally {
     // 重抓或成功後的動作出錯也要重畫一次，不讓畫面停在「處理中…」。
@@ -348,6 +350,6 @@ export function resetAct() {
   results.clear();
   drafts.clear();
   armed = null;
-  answered = null;
+  answered.clear();
   seenSent.clear();
 }

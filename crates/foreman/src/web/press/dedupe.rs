@@ -7,7 +7,8 @@
 //! - 只記在控制程式的記憶體：控制程式剛好在這 5 秒裡重開就忘了。大多數按鈕會讓版本號加一，第二下會回畫面過期；
 //!   不加的（〔重新開始〕不寫資料檔；晚點提醒、看過、〔併進〕先等 10 秒與〔復原〕只記帳）重送一次結果一樣，
 //!   或只是重記一次同樣的東西，無害。
-//! - 記下的成功在三種時候清掉（再來的照常處理）：同一件有別的按鈕送出成功（不管版本號變不變）；
+//! - 記下的成功在三種時候清掉（再來的照常處理）：同一件有別的按鈕送出成功（不管版本號變不變；
+//!   打開面板自動送的 B78 不算）；做的途中就有別顆成功的，做完也不記；
 //!   寫入的執行緒說這件變成比記下的更新的版本（自己那次寫入的那則等於記下的，不清；AI 在不在翻面的記帳
 //!   版本號不變，也不清）；〔全部看過〕成功時清掉所有記錄，
 //!   自己那筆也不記（它還會收掉換模型的提醒，5 秒內又開一則再按，要真的再收一次）。
@@ -119,15 +120,15 @@ impl Dedupe {
 
     pub fn enter(&self, key: Key, now: Millis) -> Enter {
         let mut slots = self.slots();
+        // 會清掉這筆記錄的那顆還在做（例：〔復原〕已經寫進去、還沒回覆）：等它有結果再判斷。
+        let busy = slots.iter().find_map(|(k, s)| match s {
+            Slot::Running { rx, .. } if clears(k, &key) && rx.has_changed().is_ok() => {
+                Some(rx.clone())
+            }
+            _ => None,
+        });
         match slots.get(&key) {
             Some(Slot::Done { reply, at, .. }) if now - at < KEEP_MS => {
-                // 會清掉這筆記錄的那顆還在做（例：〔復原〕已經寫進去、還沒回覆）：等它有結果再判斷。
-                let busy = slots.iter().find_map(|(k, s)| match s {
-                    Slot::Running { rx, .. } if clears(k, &key) && rx.has_changed().is_ok() => {
-                        Some(rx.clone())
-                    }
-                    _ => None,
-                });
                 return match busy {
                     Some(rx) => Enter::After(rx),
                     None => Enter::Again(reply.clone()),
@@ -135,11 +136,10 @@ impl Dedupe {
             }
             // 做的那一次還沒丟掉才等；丟掉了（當掉）就當沒有，照常做。
             Some(Slot::Running { rx, overtaken }) if rx.has_changed().is_ok() => {
-                let rx = rx.clone();
-                return if *overtaken {
-                    Enter::After(rx)
-                } else {
-                    Enter::Wait(rx)
+                return match busy {
+                    Some(other) => Enter::After(other),
+                    None if *overtaken => Enter::After(rx.clone()),
+                    None => Enter::Wait(rx.clone()),
                 };
             }
             _ => {}

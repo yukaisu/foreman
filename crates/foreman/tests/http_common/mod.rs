@@ -83,6 +83,14 @@ pub fn get(at: SocketAddr, path: &str) -> Resp {
     send(at, "GET", path, &[], b"")
 }
 
+/// 送 JSON，過 `after` 就掛斷、不等回覆（像瀏覽器送出後馬上重新整理）。
+pub fn post_and_hang_up(at: SocketAddr, path: &str, key: &str, body: &Value, after: Duration) {
+    let headers = [("Content-Type", "application/json"), ("X-Now-Key", key)];
+    let s = connect(at, "POST", path, &headers, body.to_string().as_bytes());
+    std::thread::sleep(after);
+    drop(s);
+}
+
 /// 送 JSON；`key` 是配對拿到的鑰匙。
 pub fn post(at: SocketAddr, path: &str, key: Option<&str>, body: &Value) -> Resp {
     let mut headers = vec![("Content-Type", "application/json")];

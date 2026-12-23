@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! 防連按（dedupe.rs）一模一樣的還在做 → 等它；5 秒內成功過 → 回上次的結果
+//!   │                    同一件別顆還在做（例：〔復原〕）→ 等它有結果，再從這裡判斷一次
 //!   ↓ 第一次
 //! 讀這一件 → 版本號對不上回畫面過期 → 按鈕處理表那一列判斷（table.rs）→ 交給寫入的執行緒，
 //! 版本號與比對值在同一筆交易再比一次 → 回應（reply.rs）：成功回這件的新樣子
@@ -62,15 +63,16 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
             Enter::Go(ticket) => {
                 let a = Arc::clone(app);
                 let sent = all.clone();
-                let (reply, ok) = tokio::task::spawn_blocking(move || {
+                let reply = tokio::task::spawn_blocking(move || {
                     let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
                     let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
                     count(&a.handle, &sent, &reply, now);
-                    (reply, ok)
+                    // 在這條執行緒裡交結果：瀏覽器中途斷線時外面那層會被丟掉，寫入照樣生效，記錄也要跟著清。
+                    a.dedupe.finish(ticket, &reply, ok, (a.clock)());
+                    reply
                 })
                 .await
-                .unwrap_or_else(|e| (reply::server(format!("做到一半當掉了：{e}")), None));
-                app.dedupe.finish(ticket, &reply, ok, (app.clock)());
+                .unwrap_or_else(|e| reply::server(format!("做到一半當掉了：{e}")));
                 break (reply, false);
             }
         }

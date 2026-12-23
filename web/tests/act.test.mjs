@@ -442,3 +442,34 @@ test('選完要重抓才換題：0.6 秒從抓完起算，連按的第二下不�
   undo.go({ format: 4, ok: true, job: J412() });
   await a;
 });
+
+test('別件重抓得慢：這件剛選完的 0.6 秒還在，連按的第二下不送', async () => {
+  const undo = later();
+  const slow = later();
+  reply = (body) => (body.button === 'B74' ? undo.p : { format: 4, ok: true, job: { ...view.snapshot.jobs.find((j) => j.id === body.job) } });
+  setupAct({ reload: () => slow.p });
+  const [one, two] = view.snapshot.jobs;
+  const pick = (job, key) => press({ code: 'B12', job, key, input: { key } });
+  const a = press({ code: 'B74', job: one, input: { held: 1 } });
+  const first = pick(one, 'csv'); // 跟〔復原〕重疊，停在重抓
+  await new Promise((ok) => setImmediate(ok));
+  clock += 300;
+  assert.equal(await pick(two, 'csv'), 'ok');
+  clock += 100;
+  slow.go();
+  assert.equal(await first, 'ok');
+  clock += 50;
+  assert.equal(await pick(two, 'open'), 'busy');
+  undo.go({ format: 4, ok: true, job: J412() });
+  await a;
+});
+
+test('規劃中選題也是重抓完才換題：0.6 秒從抓完起算', async () => {
+  view.snapshot.mode = 'planning';
+  reply = { format: 4, ok: true, job: { ...J412(), held: HELD } };
+  setupAct({ reload: async () => { clock += NEXT_QUESTION_MS * 2; } });
+  const pick = (key) => press({ code: 'B12', job: view.snapshot.jobs[0], key, input: { key } });
+  assert.equal(await pick('csv'), 'ok');
+  clock += 50;
+  assert.equal(await pick('open'), 'busy');
+});

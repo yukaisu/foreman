@@ -1273,6 +1273,10 @@ async function checkFixes(browser, srvUrl, doc) {
       }, cls);
       const m = await measure(page);
       bad.push(...m.findings.filter((x) => x.type === 'contrast' && x.label.includes('再討論')).map((x) => `${cls} 變成〔確定…？〕被滑鼠指著對比 ${x.detail}`));
+      // 等第二下時這件換了版本，面板會把紅色那顆直接停用，滑鼠還在上面。
+      await page.evaluate(() => { document.getElementById('hover-try').disabled = true; });
+      const off = await measure(page);
+      bad.push(...off.findings.filter((x) => x.type === 'contrast' && x.label.includes('再討論')).map((x) => `${cls} 變成〔確定…？〕又停用、被滑鼠指著對比 ${x.detail}`));
     }
     return bad;
   });

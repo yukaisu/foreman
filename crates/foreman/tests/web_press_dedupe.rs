@@ -291,6 +291,26 @@ fn a_success_overtaken_by_another_button_is_not_kept() {
     assert!(goes(&d, key("B12", 1, 3), T + 201));
 }
 
+/// 選的那次與〔復原〕都還沒交回結果（兩個分頁、或網路重送）：先等〔復原〕，不直接拿第一次的結果。
+#[test]
+fn a_repeat_waits_when_both_the_first_and_the_undo_are_running() {
+    let d = Dedupe::new();
+    let Enter::Go(first) = d.enter(key("B12", 1, 3), T) else {
+        panic!()
+    };
+    let Enter::Go(undo) = d.enter(key("B74", 1, 3), T + 100) else {
+        panic!()
+    };
+    assert!(matches!(
+        d.enter(key("B12", 1, 3), T + 200),
+        Enter::After(_)
+    ));
+    // 〔復原〕沒成功：第一次的還算數，等它的結果。
+    d.finish(undo, &json!({"ok": false}), None, T + 300);
+    assert!(matches!(d.enter(key("B12", 1, 3), T + 301), Enter::Wait(_)));
+    d.finish(first, &json!({"ok": true}), Some(Some(3)), T + 400);
+}
+
 /// 別件的按鈕還在做，不用等。
 #[test]
 fn another_job_running_does_not_hold_the_repeat() {
