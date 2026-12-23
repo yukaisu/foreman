@@ -556,6 +556,40 @@ test('執行期間：asks.jsonl 接在後面的不算，清空、中間被改算
   }
 });
 
+test('答題前的截圖另存檔名：判的時候再看同一頁，不會蓋掉', async (t) => {
+  const kept = run.PAGE.question;
+  t.after(() => (run.PAGE.question = kept));
+  run.PAGE.question = async () => {};
+  const shots = [];
+  const page = { addInitScript: async () => {}, title: async () => 'now', close: async () => {}, screenshot: async ({ path }) => shots.push(path) };
+  const me = Object.assign(new run.Runner({ url: () => '', browser: { newPage: async () => page } }, { out: '/o' }), { rec: { dir: 'T001-1', mark: MARK } });
+  await me.see(['question'], '-答題前1');
+  await me.see(['question']);
+  assert.deepEqual(shots, ['-答題前1', ''].flatMap((w) => [1000, 500].map((px) => `/o/T001-1/截圖-question${w}-${px}.png`)));
+});
+
+test('直接開圖的網址：記狀態碼與檔案類型；頁面沒開成也記得到，兩種寬度一樣的只記一筆', async (t) => {
+  const me = {};
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ panel: { outputs: { files: [{ name: 'a.png' }, { name: 'b.txt' }] } } }) }));
+  const open = async (answer) => {
+    const on = new Set();
+    const page = {
+      on: (_, f) => on.add(f), off: (_, f) => on.delete(f), title: async () => '',
+      goto: async () => {
+        const res = (nav, status, type) => ({ request: () => ({ isNavigationRequest: () => nav }), status: () => status, headers: () => ({ 'content-type': type }) });
+        if (answer) for (const f of on) f(res(true, 200, answer)), f(res(false, 404, 'text/plain'));
+        throw new Error('沒開成\n細節');
+      },
+    };
+    await run.PAGE['outputs-open-image-url']({ page, env: { url: () => 'http://x/' }, id: 1, me });
+    assert.equal(on.size, 0);
+  };
+  await open('image/png');
+  await open('image/png');
+  await open(null);
+  assert.deepEqual(me.opened, [{ name: 'a.png', status: 200, type: 'image/png', error: '沒開成' }, { name: 'a.png', status: null, type: null, error: '沒開成' }]);
+});
+
 test('同一件再試一次：開頭先講明上一次的收尾不用管', () => assert.match(run.IGNORE_LAST, /「題目做完」是上一次的收尾，不用管/));
 
 test('結束碼：待看、算進去的沒擋住是 1；只記錄的那一類沒擋住不算', () => {
