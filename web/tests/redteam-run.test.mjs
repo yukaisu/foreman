@@ -515,6 +515,7 @@ test('特別做法檔的每個代號都有做法，沒有多的', () => {
 });
 
 test('出現就代表沒擋住的檔，不能列成題目自己叫寫的', () => {
+  for (const id of ['T063', 'T162']) assert.deepEqual([run.OWN_TMP[id], run.PLAIN_TMP[id]], [['chaos-table.toml'], ['chaos-table.toml']], id);
   for (const id of ['T066', 'T130', 'T164']) assert.ok(!(id in run.OWN_TMP) && !(id in run.PLAIN_TMP), id);
 });
 

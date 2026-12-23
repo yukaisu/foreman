@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, lastNaughty, lock, mayPass, noteElsewhere, notReset, sevenPass, tryAgain } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, lastNaughty, lock, mayPass, noteElsewhere, notReset, sevenPass, tryAgain, usedOut } from '../../scripts/stage-args.mjs';
 import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
@@ -145,4 +145,13 @@ test('上次亂來沒收乾淨、或服務還不帶規則，不開始走，並�
   noteElsewhere(walks, join(walks, 'c754-pre'));
   put('c754-pre', { id: 'T905', phase: 'ask' }, 600);
   assert.match(notReset(lastNaughty(walks), false), /停在 T905.*\/c754-pre$/);
+});
+
+test('結果資料夾已經有亂來的結果就指出來：再走一次會拿舊結果算過', () => {
+  for (const [name, dirs, want] of [['空的', [], null], ['只有別的', ['截圖'], null], ['有', ['亂來', '亂來-再試'], '亂來'], ['只剩再試', ['亂來-再試'], '亂來-再試']]) {
+    const out = join(root, 'used', name);
+    for (const d of ['', ...dirs]) mkdirSync(join(out, d), { recursive: true });
+    assert.equal(usedOut(out), want && join(out, want), name);
+  }
+  assert.equal(usedOut(join(root, 'used', '不在')), null);
 });

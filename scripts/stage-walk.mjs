@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, lock, mayPass, notReset, sevenPass, tryAgain, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, lock, mayPass, notReset, sevenPass, tryAgain, usedOut, WANT } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -165,8 +165,7 @@ if (note) {
 }
 const N = await nextRound();
 const out = resolve(flag('--out') ?? join(HOME, 'walks', `round-${N}`));
-// 第五項接著跑會拿上次的結果算過，等於沒試；先看，不要走完前四項才說。
-const used = PARK || SCREENS ? null : ['亂來', '亂來-再試'].map((d) => join(out, d)).find(existsSync);
+const used = PARK || SCREENS ? null : usedOut(out);
 if (used) stop(`${used} 已經有上次的結果，換一個 --out 再走一輪`);
 await mkdir(out, { recursive: true });
 const LINES = {

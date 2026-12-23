@@ -83,6 +83,9 @@ export function noteElsewhere(walks, dir) {
   writeFileSync(file, `${[...old, dir].join('\n')}\n`);
 }
 
+// 這個結果資料夾已經有亂來的結果時回它的位置，沒有回 null。接著跑會拿上次的結果算過，等於沒試；走前四項之前就要看。
+export const usedOut = (out) => ['亂來', '亂來-再試'].map((d) => join(out, d)).find(existsSync) ?? null;
+
 // 不能開始走的原因，可以走回 null。上次停在一半的話，服務可能還不帶規則：前四項會在跟正式版不同的設定下跑，照樣記過關。
 // 只看最近一次：更早的那次留著沒收完，之後的那次開跑時已經比過現況了。
 export function notReset(last, rulesOff) {
