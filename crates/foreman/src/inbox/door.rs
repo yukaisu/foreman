@@ -18,7 +18,8 @@ use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct,
-    Project, Publish, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
+    Project, Publish, Published, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
@@ -329,6 +330,33 @@ impl Door {
                     by: By::Cli,
                 })
                 .map(|hit| !hit.is_empty()),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 登記一件剩下的事處理了。走通道時一律記成指令。
+    pub fn settle(&self, act: SettleAct) -> Result<Settled, StoreError> {
+        let ask = Ask::Settle {
+            item: act.item,
+            how: act.how.clone(),
+            said: act.said.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().settle(act),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 把處理過的一件拿回來。走通道時一律記成指令。
+    pub fn take_back(&self, act: TakeBackAct) -> Result<TookBack, StoreError> {
+        let ask = Ask::TakeBack {
+            item: act.item,
+            why: act.why.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().take_back(act),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

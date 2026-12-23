@@ -32,6 +32,8 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         // 查專案就是替那個專案開一件工作。
         "project check" => return sample("job new"),
         "account release" => r#"{"release_account":{"account":"a@x.com"}}"#,
+        "job settle" => r#"{"settle":{"item":31,"how":{"done":{"how":"換好了"}},"said":null}}"#,
+        "job take-back" => r#"{"take_back":{"item":33,"why":"劃錯了"}}"#,
         "table publish" => {
             r#"{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試"}}"#
         }
@@ -55,7 +57,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 22] = [
+const COMMANDS: [&str; 24] = [
     "job new",
     "job start",
     "job retry",
@@ -63,6 +65,8 @@ const COMMANDS: [&str; 22] = [
     "job give",
     "project set",
     "project check",
+    "job settle",
+    "job take-back",
     "account release",
     "table publish",
     "table drop-trial",
@@ -157,7 +161,7 @@ fn the_readme_table_matches_the_code() {
 #[test]
 fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
-    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup` | 收 | 收 | 不收 |\n";
+    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
     let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |\n";
     let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";

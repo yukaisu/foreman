@@ -35,8 +35,9 @@ use super::{
     DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger,
     LedgerAct, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening,
     PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct,
-    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
+    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
+    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words,
+    apply, probe,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -104,6 +105,8 @@ enum Request {
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 收掉一件剩下的事（規則在 `leftovers.rs`）。
     Settle(Box<SettleAct>, SyncSender<Result<Settled, StoreError>>),
+    /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
+    TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
@@ -426,6 +429,11 @@ impl Handle {
         self.ask(|reply| Request::Settle(Box::new(act), reply))
     }
 
+    /// 把處理過的一件剩下的事拿回來；原本那件已經結束時另開一件小修。成功發兩件的通知（另開的那件有才發）。
+    pub fn take_back(&self, act: TakeBackAct) -> Result<TookBack, StoreError> {
+        self.ask(|reply| Request::TakeBack(Box::new(act), reply))
+    }
+
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
     /// 換法做不到回 `SwitchRefused`。被拒絕時什麼都沒寫、不發通知。
     pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
@@ -676,6 +684,15 @@ fn serve(
             Request::Settle(act, reply) => {
                 let result = apply::leftovers::settle(&mut conn, clock(), &act);
                 out.answer(reply, result, |s| vec![job_changed(s.job, s.version)]);
+            }
+            Request::TakeBack(act, reply) => {
+                let result = apply::leftovers::take_back(&mut conn, clock(), &act);
+                out.answer(reply, result, |t| {
+                    let opened = t.opened.map(|id| job_changed(id, 1));
+                    std::iter::once(job_changed(t.job, t.version))
+                        .chain(opened)
+                        .collect()
+                });
             }
             Request::Switch(act, reply) => {
                 let result = apply::switch_table(&mut conn, clock(), &act);
@@ -1061,6 +1078,7 @@ impl Request {
             Request::Risk(a, _) => a.actor.by(),
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
+            Request::TakeBack(a, _) => a.by,
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::PickUpgrade(a, _) => a.by,
@@ -1120,6 +1138,7 @@ impl Request {
             | Request::Risk(..)
             | Request::Grant(..)
             | Request::Settle(..)
+            | Request::TakeBack(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::PickUpgrade(..)

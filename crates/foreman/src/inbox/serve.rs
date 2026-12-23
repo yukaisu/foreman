@@ -28,7 +28,8 @@ use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, By, Dropped, EditAct, JobId,
-    MoveAct, PickAct, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
+    MoveAct, PickAct, Published, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
 use crate::who::{self, Asker, Kind};
@@ -241,6 +242,14 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool, db:
             format!("照做了（{n} 個配過的瀏覽器失效）"),
             wire::line(&Reply::Ok(n)),
         ),
+        Ok(Answer::Settled(s)) => (
+            format!("照做了（工作 {} 還有 {} 件）", s.job, s.left),
+            wire::line(&Reply::Ok(*s)),
+        ),
+        Ok(Answer::TookBack(t)) => (
+            format!("照做了（工作 {} 的）", t.job),
+            wire::line(&Reply::Ok(t)),
+        ),
         Ok(Answer::Released(account, was)) => (
             if was {
                 format!("照做了（帳號 {account} 放開）")
@@ -368,6 +377,8 @@ enum Answer {
     Project(String),
     Code(PairCode),
     WebOff(usize),
+    Settled(Box<Settled>),
+    TookBack(TookBack),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
 }
@@ -384,6 +395,22 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing, stage: bool) -> Result<Answ
         Ask::SetProject(p) => {
             let name = p.name.clone();
             return h.set_project(p, By::Cli).map(|()| Answer::Project(name));
+        }
+        Ask::Settle { item, how, said } => {
+            let by = By::Cli;
+            let act = SettleAct {
+                item,
+                how,
+                said,
+                by,
+            };
+            return h.settle(act).map(|s| Answer::Settled(Box::new(s)));
+        }
+        Ask::TakeBack { item, why } => {
+            let by = By::Cli;
+            return h
+                .take_back(TakeBackAct { item, why, by })
+                .map(Answer::TookBack);
         }
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
         // 指令那一側因為資料檔帶記號而沒查「是不是人」：通道可能被接到別支控制程式（捷徑、換路徑），

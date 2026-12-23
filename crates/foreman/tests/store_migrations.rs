@@ -149,6 +149,10 @@ const PINNED: &[(&str, &str)] = &[
         "026_project_ui",
         "eefd8e5a6dd765b09d96ece7df1fbfda996a033861d1b3d7fc9dfd7e2cde2367",
     ),
+    (
+        "027_leftovers_open",
+        "0cfb9cdf045d3ab68d416531e3f1f4bae7b7031145a8ac8d5f2412489e831eb1",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -242,6 +246,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (24, BUILT_V18),
     (25, BUILT_V18),
     (26, BUILT_V18),
+    (27, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -997,7 +1002,7 @@ const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令',
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1,
-  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]');
+  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1);
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
@@ -1011,9 +1016,9 @@ INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES (2, 'you', '�
 INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (15, 'question:1', '{\"button\":\"B12\"}', 3, 10003, 'sent', 10003);
 INSERT INTO web_state VALUES (1, 1, 2, 3);
 INSERT INTO leftover_lists VALUES (5, 1, 3);
-INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at)
-  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4),
-  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4);
+INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go)
+  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL),
+  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0);
 INSERT INTO pair_keys VALUES (printf('%064d', 3), 2, 9);
 INSERT INTO press_days VALUES ('2026-12-09', 20, 1);
 INSERT INTO job_switches (job_id, from_fp, to_fp, seen_before, seen_after, from_state, rows, how, why, actor, at)

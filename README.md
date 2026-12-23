@@ -420,7 +420,7 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `job approve`（合併那關到網頁按，見下）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |
 | `job criteria --set`（核准之後，改已經鎖住的那份） | 收 | 不收 | 不收 |
@@ -940,6 +940,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 第 26 版在 `projects` 加 `ui_paths`（哪些檔算畫面），`foreman project set --ui-paths`、`--no-ui` 寫。升上來時已經登記的專案都算沒登記，走小修時會停下來等你登記一次。
 
+第 27 版在 `leftovers` 加 `yours`（1 是程式不自動開、留給你）、`note`（寫給人看的一句原因）、`go`（開成的工作動手前，AI 說能不能自己做），在 `projects` 加 `auto_start`（自動開的小修不用等你按〔開始〕）。舊資料都照預設，不補。
+
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；`questions` 的選項、背景、再討論、是人選的還是照預設到期由 AI 問題、你答題時寫（見〈AI 問你一題〉）；其餘還沒有程式寫：`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深，只存不影響流程）；`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
 
 每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消；改版換回時叫停的那次也記這個，不記 `halted`，舊版的 AI 才不會收到「上一次做到一半」的提醒）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。`limited`（額度用完，當場收尾、換新的執行編號，等帳號放開再叫 AI，不算工人不見、也不算退回，見〈額度用完時〉）。`asked`（AI 停下來問你：交出題目那一刻就收尾，工作照樣停在那一格等你答；題目都答完才換新的執行編號、接回同一段對話，見〈AI 問你一題〉。改版檔 `015_stage_four.sql` 寫的「答完才收尾」是改之前的約定，跑過的改版檔不改）。審查第幾輪看 `entry`，結論看 `result`。`step` 換版時怎麼改見下面「工作換到步驟表另一版時」那段。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）、`account`（這次 AI 用的訂閱帳號，回報或結果第一次帶來時寫上，之後不再改；兩條路走同一句寫入）、`model` 與 `model_asked`（AI 開場時報的模型與步驟表那格寫的，一樣只記第一次；同一個寫法跟上一次記到的不同時，同一筆寫入開一則 `model` 提醒，這次開始之後你才看過收掉的同一種換法不再開）、`retry`（程式格子重試時卡在哪，見〈程式格子重試時〉）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加；`present` 翻面、`retry` 變了、或換了模型開提醒時發通知（新首頁「AI 在做」那格、重試那幾行與頁頂提醒要跟著變）。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
@@ -1395,7 +1397,7 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 
 ### 剩下的事與收尾
 
-程式合併後，交接的 AI 把剩下的事一件件交出來，存進資料檔；還有沒處理完的，工作停在收尾、不算結束。平常用的流程（`tables/code-change.toml`）還沒換上這一段，現在只有寫了格式 7 那兩個值的步驟表會走（範例 `examples/tables/leftovers-demo.toml`）；處理一件的指令也還沒有。
+程式合併後，交接的 AI 把剩下的事一件件交出來，存進資料檔；還有沒處理完的，工作停在收尾、不算結束。平常用的流程（`tables/code-change.toml`）還沒換上這一段，現在只有寫了格式 7 那兩個值的步驟表會走（範例 `examples/tables/leftovers-demo.toml`）。
 
 `foreman job show` 印全部幾件，還沒處理的多一行為什麼與建議。每件是四種之一：
 
@@ -1408,6 +1410,8 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 
 - **說「有人在做」要寫是哪件工作**：程式查那件是同一個專案、在本週、按過開始、還沒結束、不是只剩收尾，查過才劃掉；查不過就留著，下面多一行原因。寫錯編號、那件剛好也在做的話仍會劃掉，畫面印那件的標題，看得出劃錯。
 - **處理完有三種**：做完、劃掉、變成另一件工作（開出來就算，不等它做完）。最後一件處理完的那一刻，工作自己變成「走完了」。
+- **登記**：`foreman job settle 31 --done "怎麼做完的"`、`--drop "為什麼不用做"`、`--job 14`（變成工作 14）三選一，`--said` 可以帶你的原話。31 是件號，`job show` 每件最前面的數字，跟工作編號是兩套號；印回來的句子帶那件的內容，打錯看得出來。應該看到 `記好了：31「…」不用做。工作 12 還有 1 件沒處理`；最後一件印 `…工作 12 沒有剩下的事了，走完了`。同一件登記第二次不收；變成的那件工作放棄了，可以再登記一次。
+- **拿回來**：登記錯、或 AI 自己劃錯的，`foreman job take-back 33 --why "工作 9 沒有包含這件"`。原本那件還沒結束就放回清單，留給你處理；已經結束的不重新打開，另開一件小修（`small-fix`）、停在〔開始〕等你，小修的步驟表沒發布就不收。重做交接時換掉的舊份、變成的工作還沒放棄的，都不收。
 - **還有沒處理的時候**：核准收尾、放棄、併進別件工作都不收，說還有幾件；也換不到沒有收尾那關的步驟表版本。
 - **移出本週後才處理完最後一件**：工作先留在收尾，拉回本週、按開始才結束。
 - **等它做完的別件工作、開它的大工作不等收尾**：一停在收尾就放行。大工作放棄時，停在收尾的子工作不跟著放棄；停在交接「不過」又有剩事的子工作放不掉，大工作的叫停會擱著，要你自己處理那件。

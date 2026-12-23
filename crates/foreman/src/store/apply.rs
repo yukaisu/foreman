@@ -2493,6 +2493,24 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
     Ok(switched)
 }
 
+/// 一張表登記的現行版；沒發布過回 `None`。
+fn current_table(tx: &Transaction, name: &str) -> Result<Option<Snapshot>, StoreError> {
+    let table: Option<(String, Vec<u8>)> = tx
+        .query_row(
+            "SELECT v.fingerprint, s.body FROM tables t \
+             JOIN table_versions v ON v.name = t.name AND v.version = t.current \
+             JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = ?1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((fingerprint, body)) = table else {
+        return Ok(None);
+    };
+    let body = String::from_utf8(body).map_err(|e| StoreError::Db(e.to_string()))?;
+    Ok(Some(Snapshot { fingerprint, body }))
+}
+
 /// apply 記完要再判的之後，在同一筆交易開補判，回它的編號。照順序判斷開不開：
 /// 1. 要再判的（`read::again_targets`）全都做完或被手動換掉：不開。
 /// 2. 同一張表有編號比自己大、還沒結束的改版工作（新改版在排）：不開，交給它（報告寫）。
@@ -2518,27 +2536,17 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
             params![job, why],
         )
     };
-    let table: Option<(String, Vec<u8>)> = tx
-        .query_row(
-            "SELECT v.fingerprint, s.body FROM tables t \
-             JOIN table_versions v ON v.name = t.name AND v.version = t.current \
-             JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = ?1",
-            [UPGRADE_TABLE],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((fingerprint, body)) = table else {
+    let Some(snapshot) = current_table(tx, UPGRADE_TABLE)? else {
         note("改版用的表沒發布過，沒開補判".to_string())?;
         return Ok(None);
     };
-    let body = String::from_utf8(body).map_err(|e| StoreError::Db(e.to_string()))?;
     let new = NewJob {
         project: "foreman".to_string(),
         title: format!(
             "改版補判：{name} 第 {to} 版（改版工作 {job} 留下的 {} 件）",
             targets.len()
         ),
-        snapshot: Snapshot { fingerprint, body },
+        snapshot,
         given: BTreeMap::from([
             ("table".to_string(), Value::Str(name.clone())),
             ("to".to_string(), Value::Int(to)),

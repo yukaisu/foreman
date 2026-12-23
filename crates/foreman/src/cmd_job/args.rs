@@ -5,7 +5,7 @@
 //! 打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
-use crate::store::{JobId, Millis, Words};
+use crate::store::{JobId, Millis, SettleHow, Words};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -76,6 +76,18 @@ pub enum Cmd {
         fact: String,
         /// 值還沒照表轉型別。
         raw: String,
+        db: Option<PathBuf>,
+    },
+    /// 登記一件剩下的事處理了。`item` 是那件的編號，不是工作編號。
+    Settle {
+        item: i64,
+        how: SettleHow,
+        said: Option<Words>,
+        db: Option<PathBuf>,
+    },
+    TakeBack {
+        item: i64,
+        why: Words,
         db: Option<PathBuf>,
     },
     /// 看完成條件各版；`set` 有值是附理由改成檔裡那份。
@@ -156,6 +168,10 @@ struct Raw {
     about: Option<String>,
     risk_why: Option<String>,
     send_back: Option<String>,
+    done: Option<String>,
+    drop: Option<String>,
+    job: Option<String>,
+    said: Option<String>,
     /// `--set` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
     given: Vec<String>,
@@ -168,7 +184,7 @@ struct Raw {
 const SWITCHES: [&str; 2] = ["--now", "--trial"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 19] = [
+const FLAGS: [&str; 23] = [
     "--db",
     "--project",
     "--title",
@@ -188,6 +204,10 @@ const FLAGS: [&str; 19] = [
     "--about",
     "--risk-why",
     "--send-back",
+    "--done",
+    "--drop",
+    "--job",
+    "--said",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -222,6 +242,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" => &["--db", "--seen", "--why"],
         "criteria" => &["--db", "--set", "--why", "--seen"],
+        "settle" => &["--db", "--done", "--drop", "--job", "--said"],
+        "take-back" => &["--db", "--why"],
         other => return Err(format!("job 底下沒有「{other}」這個指令")),
     };
     if let Some(extra) = raw.flags.iter().find(|f| !takes.contains(&f.as_str())) {
@@ -382,6 +404,39 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db,
             })
         }
+        "settle" => {
+            let [item] = take(raw.positional, "job settle 後面要接剩下的事的件號")?;
+            // 給了卻是空白的當打錯：登記下來要看得懂。
+            let words = |flag: &str, text: Option<String>| {
+                text.map(|t| Words::new(&t).ok_or(format!("{flag} 不能是空白")))
+                    .transpose()
+            };
+            let done = words("--done", raw.done)?.map(|how| SettleHow::Done { how });
+            let drop = words("--drop", raw.drop)?.map(|why| SettleHow::Dropped { why });
+            let job = (raw.job.map(OsString::from))
+                .map(|j| job_id(&j).map(|id| SettleHow::Job { id }))
+                .transpose()?;
+            let mut given = [done, drop, job].into_iter().flatten();
+            let (Some(how), None) = (given.next(), given.next()) else {
+                return Err("job settle 要給 --done <怎麼做完的>、--drop <為什麼不用做>、--job <工作編號> 其中一個"
+                    .to_string());
+            };
+            Ok(Cmd::Settle {
+                item: item_id(&item)?,
+                how,
+                said: words("--said", raw.said)?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "take-back" => {
+            let [item] = take(raw.positional, "job take-back 後面要接剩下的事的件號")?;
+            Ok(Cmd::TakeBack {
+                item: item_id(&item)?,
+                why: (raw.why.as_deref().and_then(Words::new))
+                    .ok_or("job take-back 要給 --why <理由>，不能是空白")?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
         "criteria" => {
             let [job] = take(raw.positional, "job criteria 後面要接工作編號")?;
             let set = match raw.set {
@@ -491,6 +546,10 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--about" => once(&mut raw.about, lossy()).ok_or_else(twice)?,
             "--risk-why" => once(&mut raw.risk_why, lossy()).ok_or_else(twice)?,
             "--send-back" => once(&mut raw.send_back, lossy()).ok_or_else(twice)?,
+            "--done" => once(&mut raw.done, lossy()).ok_or_else(twice)?,
+            "--drop" => once(&mut raw.drop, lossy()).ok_or_else(twice)?,
+            "--job" => once(&mut raw.job, lossy()).ok_or_else(twice)?,
+            "--said" => once(&mut raw.said, lossy()).ok_or_else(twice)?,
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),
@@ -619,6 +678,14 @@ fn take(positional: Vec<OsString>, missing: &str) -> Result<[OsString; 1], Strin
         0 => missing.to_string(),
         _ => format!("多給了參數：只要一個，收到 {n} 個"),
     })
+}
+
+/// 剩下的事的編號（`job show` 每件最前面那個數字）。
+fn item_id(raw: &OsString) -> Result<i64, String> {
+    let text = raw.to_string_lossy();
+    (text.parse::<i64>().ok()).filter(|n| *n > 0).ok_or(format!(
+        "件號要是正整數（job show 每件剩下的事最前面的數字），收到「{text}」"
+    ))
 }
 
 fn job_id(raw: &OsString) -> Result<JobId, String> {

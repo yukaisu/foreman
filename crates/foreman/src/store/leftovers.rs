@@ -11,9 +11,12 @@
 use super::*;
 use crate::store::read::{busy_sql, wrapping};
 use crate::store::said::SaidLeftover;
-use crate::store::{SettleAct, SettleHow, Settled, WrapUp};
+use crate::store::{Brief, SettleAct, SettleHow, Settled, TakeBackAct, TookBack, WrapUp};
 use foreman_core::said::LEFTOVERS;
 use foreman_core::table::{Body, Step, WRAP_UP};
+
+/// 剩下的事開成工作用哪張步驟表（`tables/small-fix.toml` 的表名）。
+pub const SMALL_FIX: &str = "small-fix";
 
 /// 同一格重做時，前一份還沒處理的怎麼收的。`job show` 照印。
 const REPLACED: &str = "這一格重做，換成新的一份";
@@ -142,23 +145,43 @@ fn doubt(tx: &Transaction, job: JobId, by: Option<JobId>) -> Result<Option<Strin
     })
 }
 
-/// 收掉一件：做完、劃掉、變成另一件工作。最後一件收掉的那一刻，停在收尾的工作同一筆寫入自己結束。
+/// 第 `became_job` 件工作已經放棄（含併進別件）：那件剩下的事等於又沒人處理。
+const GAVE_UP: &str = "(state = 'job' AND EXISTS \
+     (SELECT 1 FROM jobs WHERE id = leftovers.became_job AND place = 'dropped'))";
+
+/// 收掉一件：做完、劃掉、變成另一件工作。收還沒處理的，與變成的那件工作已經放棄的。
 pub(in crate::store) fn settle(
     conn: &mut Connection,
     now: Millis,
     act: &SettleAct,
 ) -> Result<Settled, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let settled = settle_in(&tx, now, act, &format!("(state = 'open' OR {GAVE_UP})"))?;
+    tx.commit()?;
+    Ok(settled)
+}
+
+/// `settle` 寫進外面開好的交易、不提交。`from`：現在是哪些狀態才收（SQL 條件）。
+/// 最後一件收掉的那一刻，停在收尾的工作同一筆寫入自己結束；已經結束的只改這一列。
+/// 上一次的 `go`、`note` 一律清掉：不清的話，上一件工作的原因會印在新的這件上。
+fn settle_in(
+    tx: &Transaction,
+    now: Millis,
+    act: &SettleAct,
+    from: &str,
+) -> Result<Settled, StoreError> {
     let item = act.item;
-    let job: Option<JobId> = tx
-        .query_row("SELECT job_id FROM leftovers WHERE id = ?1", [item], |r| {
-            r.get(0)
-        })
+    let found: Option<(JobId, String)> = tx
+        .query_row(
+            "SELECT job_id, what FROM leftovers WHERE id = ?1",
+            [item],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
-    let job = job.ok_or(StoreError::NoSuchLeftover(item))?;
+    let (job, what) = found.ok_or(StoreError::NoSuchLeftover(item))?;
     let (state, how, became) = match &act.how {
         SettleHow::Job { id } => {
-            job_target(&tx, item, job, *id)?;
+            job_target(tx, item, job, *id)?;
             ("job", None, Some(*id))
         }
         // 做完、劃掉是人的判斷；程式只會把它開成工作。
@@ -172,8 +195,10 @@ pub(in crate::store) fn settle(
         SettleHow::Dropped { why } => ("dropped", Some(why.as_str()), None),
     };
     let hit = tx.execute(
-        "UPDATE leftovers SET state = ?1, how = ?2, became_job = ?3, said = ?4, actor = ?5, \
-         settled_at = ?6 WHERE id = ?7 AND state = 'open'",
+        &format!(
+            "UPDATE leftovers SET state = ?1, how = ?2, became_job = ?3, said = ?4, actor = ?5, \
+             settled_at = ?6, go = NULL, note = NULL WHERE id = ?7 AND {from}"
+        ),
         params![
             state,
             how,
@@ -187,19 +212,162 @@ pub(in crate::store) fn settle(
     if hit != 1 {
         return Err(StoreError::LeftoverSettled(item));
     }
-    let applied = pass_if_settled(&tx, now, job)?;
+    let applied = pass_if_settled(tx, now, job)?;
     let version = match &applied {
         Some(a) => a.version,
-        None => load(&tx, job)?.version,
+        None => load(tx, job)?.version,
     };
-    let left = open_count(&tx, job)?;
-    tx.commit()?;
     Ok(Settled {
         job,
         version,
-        left,
+        what,
+        left: open_count(tx, job)?,
         applied,
     })
+}
+
+/// 把處理過的一件拿回來：登記錯了，或 AI 自己劃錯了。原本那件還沒結束就放回清單，並標成交給使用者（`yours`），
+/// 不然又會被自動開走；已經結束的不重新打開，另開一件小修。另開的記成 `act.by` 開的，所以一定停在〔開始〕。
+pub(in crate::store) fn take_back(
+    conn: &mut Connection,
+    now: Millis,
+    act: &TakeBackAct,
+) -> Result<TookBack, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let item = act.item;
+    let bad = |detail: String| StoreError::BadLeftover { item, detail };
+    let sql = format!(
+        "SELECT job_id, what, state, became_job, {GAVE_UP}, \
+         run IS (SELECT max(run) FROM leftover_lists x WHERE x.job_id = leftovers.job_id) \
+         FROM leftovers WHERE id = ?1"
+    );
+    type Found = (JobId, String, String, Option<JobId>, bool, bool);
+    let found: Option<Found> = tx
+        .query_row(&sql, [item], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .optional()?;
+    let (job, what, state, became, gave_up, latest) =
+        found.ok_or(StoreError::NoSuchLeftover(item))?;
+    if state == "open" {
+        return Err(bad("還沒處理，本來就在清單上".to_string()));
+    }
+    // 重做時換掉的舊份：同一件多半在新的那份裡，拿回來會變兩件。
+    if !latest {
+        return Err(bad("它在換掉的舊清單裡，看新的那份".to_string()));
+    }
+    if let (Some(to), false) = (became, gave_up) {
+        return Err(bad(format!("已經變成工作 {to}，那件沒有放棄")));
+    }
+    let source = load(&tx, job)?;
+    let mut version = source.version;
+    let over = matches!(
+        parse_state(&source)?.status,
+        Status::Done | Status::Cancelled
+    );
+    let opened = if over {
+        let id = open_fix(&tx, now, item, act.by, Some(&act.why))?.map_err(|why| {
+            bad(format!(
+                "工作 {job} 已經結束，要另開一件小修卻開不成：{why}"
+            ))
+        })?;
+        let settle = SettleAct {
+            item,
+            how: SettleHow::Job { id },
+            said: None,
+            by: act.by,
+        };
+        version = settle_in(&tx, now, &settle, "state <> 'open'")?.version;
+        Some(id)
+    } else {
+        tx.execute(
+            "UPDATE leftovers SET state = 'open', how = NULL, became_job = NULL, said = NULL, \
+             actor = NULL, settled_at = NULL, go = NULL, yours = 1, note = ?1 WHERE id = ?2",
+            params![format!("拿回來了：{}", act.why.as_str()), item],
+        )?;
+        None
+    };
+    let left = open_count(&tx, job)?;
+    tx.commit()?;
+    Ok(TookBack {
+        job,
+        version,
+        what,
+        left,
+        opened,
+    })
+}
+
+/// 把一件剩下的事開成小修（現行版的 `SMALL_FIX`）、放本週直接開始，不提交、也不動那件剩下的事。
+/// 開不成（沒發布、專案沒查過）回裡面那層的原因，什麼都沒留下；資料檔本身的錯往外丟。
+/// 包在存檔點裡的理由同 `open_again`：先插 `jobs` 再寫歷史，只吞錯會留下半件。
+fn open_fix(
+    tx: &Transaction,
+    now: Millis,
+    item: i64,
+    by: By,
+    why_back: Option<&Words>,
+) -> Result<Result<JobId, String>, StoreError> {
+    let Some(snapshot) = current_table(tx, SMALL_FIX)? else {
+        let why = format!("小修的步驟表（{SMALL_FIX}）還沒發布");
+        return Ok(Err(why));
+    };
+    let new = tx.query_row(
+        "SELECT l.what, l.why, l.advice, j.id, j.title, j.project, j.stream \
+         FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1",
+        [item],
+        |r| {
+            let text = |i: usize| r.get::<_, String>(i);
+            let (what, why, advice, from) = (text(0)?, text(1)?, text(2)?, r.get::<_, JobId>(3)?);
+            let mut about = format!(
+                "工作 {from}「{}」合併後剩下的。為什麼要處理：{why}。建議：{advice}",
+                text(4)?
+            );
+            if let Some(back) = why_back {
+                about.push_str(&format!("。本來處理過，又拿回來：{}", back.as_str()));
+            }
+            Ok(NewJob {
+                project: text(5)?,
+                // 標題只佔一行：AI 寫的字可能有換行。
+                title: what.split_whitespace().collect::<Vec<_>>().join(" "),
+                snapshot,
+                given: BTreeMap::new(),
+                after: Vec::new(),
+                not_before: None,
+                moved_from: None,
+                opening: Opening::StartNow,
+                stream: r
+                    .get::<_, Option<String>>(6)?
+                    .as_deref()
+                    .and_then(Words::new),
+                by,
+                brief: Brief {
+                    purpose: Words::new(&what),
+                    about: Words::new(&about),
+                    ..Brief::default()
+                },
+            })
+        },
+    )?;
+    tx.execute_batch("SAVEPOINT open_fix")?;
+    match crate::store::writer::insert_job_in(tx, now, &new) {
+        Ok(id) => {
+            tx.execute_batch("RELEASE open_fix")?;
+            Ok(Ok(id))
+        }
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => Err(e),
+        Err(e) => {
+            tx.execute_batch("ROLLBACK TO open_fix; RELEASE open_fix")?;
+            Ok(Err(e.to_string()))
+        }
+    }
 }
 
 /// 變成的那件工作要存在、不是來源這件、沒被放棄。

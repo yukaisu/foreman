@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -28,8 +28,8 @@
 
 use crate::store::schema;
 use crate::store::{
-    Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Project, Publish, StoreError,
-    SwitchHow, Words,
+    Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Project, Publish, SettleHow,
+    StoreError, SwitchHow, Words,
 };
 use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
@@ -58,7 +58,8 @@ use std::collections::BTreeMap;
 ///     `ProblemCode` 多 `LeftoversInvalid`（步驟表格式 7）。
 /// 19：登記專案多 `pick`（`ProjectPick`），`StoreError` 多 `ProjectNotReady`（專案還沒查過跑不跑得起來）。
 /// 20：登記專案多 `ui_paths`，`StoreError` 多 `StartOnWeb`（小修的〔開始〕用指令核准不收）。
-pub const FORMAT: u32 = 20;
+/// 21：多了登記剩下的事、拿回來兩種要求（回 `Settled`、`TookBack`）。
+pub const FORMAT: u32 = 21;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -202,10 +203,20 @@ pub enum Ask {
     ReleaseAccount {
         account: String,
     },
+    /// 登記一件剩下的事處理了、把處理過的拿回來：`item` 是那件的編號，不是工作編號，沒有版本號可比。
+    Settle {
+        item: i64,
+        how: SettleHow,
+        said: Option<Words>,
+    },
+    TakeBack {
+        item: i64,
+        why: Words,
+    },
 }
 
 impl Ask {
-    /// 要動哪件；開工作、發布步驟表、取消試用、網頁那兩種是 `None`。
+    /// 要動哪件；剩下的事那兩種、開工作、發布步驟表、取消試用、網頁那兩種是 `None`。
     pub fn job(&self) -> Option<JobId> {
         match self {
             Ask::OpenJob(_)
@@ -215,6 +226,8 @@ impl Ask {
             | Ask::WebPairStage
             | Ask::WebOff
             | Ask::SetProject(_)
+            | Ask::Settle { .. }
+            | Ask::TakeBack { .. }
             | Ask::ReleaseAccount { .. } => None,
             Ask::Move { job, .. }
             | Ask::Approve { job, .. }
@@ -262,6 +275,8 @@ impl Ask {
             Ask::WebPairStage => "取測試環境配對碼",
             Ask::WebOff => "關網頁按鈕",
             Ask::ReleaseAccount { .. } => "放開帳號",
+            Ask::Settle { .. } => "登記剩下的事",
+            Ask::TakeBack { .. } => "拿回剩下的事",
         }
     }
 
@@ -280,6 +295,8 @@ impl Ask {
             | Ask::DropTrial(_)
             | Ask::SetProject(_)
             | Ask::ReleaseAccount { .. }
+            | Ask::Settle { .. }
+            | Ask::TakeBack { .. }
             | Ask::WebOff => is(Kind::Open),
             Ask::Move { mv, .. } => match mv {
                 Move::Start | Move::To(_) => is(Kind::Open),

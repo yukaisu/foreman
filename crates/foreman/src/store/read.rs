@@ -974,7 +974,7 @@ impl Reader {
     pub fn leftovers(&self, job: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
-             l.doubt, l.state, l.became_job, m.title, l.how, l.said FROM leftovers l \
+             l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note FROM leftovers l \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE l.job_id = ?1 ORDER BY l.run, l.n",
         )?;
@@ -998,9 +998,17 @@ impl Reader {
                 became_job: named(r, 11)?,
                 how: r.get(13)?,
                 said: r.get(14)?,
+                actor: r.get(15)?,
+                note: r.get(16)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 第 `item` 件剩下的事是哪件工作剩下的；沒有那件回 `None`。
+    pub fn leftover_source(&self, item: i64) -> Result<Option<JobId>, StoreError> {
+        let sql = "SELECT job_id FROM leftovers WHERE id = ?1";
+        Ok(self.conn.query_row(sql, [item], |r| r.get(0)).optional()?)
     }
 
     /// 一個表名登記的現行版（`trial` 為 true 時是試用版）：凍結內容、讀回的表、第幾版。

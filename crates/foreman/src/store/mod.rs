@@ -295,7 +295,8 @@ pub struct SettleAct {
 }
 
 /// 怎麼收的。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SettleHow {
     Done {
         how: Words,
@@ -310,13 +311,36 @@ pub enum SettleHow {
 }
 
 /// 收掉一件之後。`applied` 有值是那件工作因此結束了。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settled {
     pub job: JobId,
     pub version: i64,
+    /// 那件剩下的事是什麼（印回去讓人看得出編號打錯）。
+    pub what: String,
     /// 還有幾件沒處理。
     pub left: i64,
     pub applied: Option<Applied>,
+}
+
+/// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeBackAct {
+    pub item: i64,
+    pub why: Words,
+    pub by: By,
+}
+
+/// 拿回來之後。`opened` 有值：原本那件已經結束，另開了這件小修。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TookBack {
+    pub job: JobId,
+    pub version: i64,
+    pub what: String,
+    /// 原本那件還有幾件沒處理。
+    pub left: i64,
+    pub opened: Option<JobId>,
 }
 
 /// 一件剩下的事（`leftovers` 一列，加上它指到的工作的標題）。
@@ -337,6 +361,10 @@ pub struct LeftoverRow {
     pub became_job: Option<(JobId, Option<String>)>,
     pub how: Option<String>,
     pub said: Option<String>,
+    /// 誰收的：`web`、`cli`、`program`；還沒處理是空的。
+    pub actor: Option<String>,
+    /// 寫給人看的一句：為什麼還沒自動開、拿回來的理由。
+    pub note: Option<String>,
 }
 
 /// 停在收尾的工作，剩下的事現在怎樣。
