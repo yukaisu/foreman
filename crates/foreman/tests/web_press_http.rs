@@ -18,7 +18,7 @@ mod web_store;
 
 use foreman::worker::message::read_order;
 use foreman::worker::run::prompt_text;
-use http_common::{home, post};
+use http_common::{home, post, post_and_hang_up};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -551,6 +551,68 @@ fn merge_into_waits_and_undo_takes_it_back() {
         back["buttons"].get("B66").is_none(),
         "沒在等就不畫〔復原〕：{back}"
     );
+}
+
+/// 開兩件、把第 1 件〔併進〕第 2 件（跟答題共用等 10 秒與防連按那兩層）；回送出的內容與對應的〔復原〕。
+fn merge_waiting(s: &Site) -> (Value, Value) {
+    for title in ["書單頁加上分享鈕", "書單頁改版"] {
+        let out = Command::new(BIN)
+            .args(["job", "new"])
+            .arg(s.table.join("table.toml"))
+            .args(["--project", "shop", "--title", title])
+            .args(["--given", "risk=low", "--risk-why", "只加一顆按鈕"])
+            .arg("--db")
+            .arg(&s.db)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let input = json!({"into": 2, "know": "some", "depth": "gist"});
+    let choose = body(&s.job(1), "B31", "job_merge_into", Value::Null, input);
+    ok(&s.send(&choose), "併進");
+    let undo = body(&s.job(1), "B66", "job_merge_undo", Value::Null, Value::Null);
+    (choose, undo)
+}
+
+/// 〔復原〕還沒做完就再選同一個：最後要留著一筆新的在等，不是回舊的成功、然後什麼都不剩。
+/// 測試先占住資料檔，讓〔復原〕停在寫入那步；先後靠各等 0.5 秒，固定順序的由 `web_press_dedupe.rs` 守。
+#[test]
+fn choosing_again_while_undo_is_still_running_keeps_the_new_choice() {
+    let s = Site::up("web-press-http-again");
+    let (choose, undo) = merge_waiting(&s);
+    let old = s.job(1)["held"][0]["id"].clone();
+    let lock = s.sql();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|t| {
+        let undone = t.spawn(|| s.send(&undo));
+        std::thread::sleep(Duration::from_millis(500));
+        let again = t.spawn(|| s.send(&choose));
+        std::thread::sleep(Duration::from_millis(500));
+        lock.execute_batch("ROLLBACK").unwrap();
+        ok(&undone.join().unwrap(), "復原");
+        ok(&again.join().unwrap(), "再選一次");
+    });
+    let held = s.job(1)["held"].clone();
+    assert_eq!(held.as_array().unwrap().len(), 1, "新選的要在等：{held}");
+    assert_ne!(held[0]["id"], old, "是新的一筆，不是復原掉的那筆");
+}
+
+/// 〔復原〕送出後瀏覽器馬上重新整理（連線斷了、寫入照樣生效），再選同一個也要留著一筆新的。
+/// 把交結果那步搬回連線那層，這支會紅。
+#[test]
+fn choosing_again_after_undo_lost_its_connection_keeps_the_new_choice() {
+    let s = Site::up("web-press-http-hang-up");
+    let (choose, undo) = merge_waiting(&s);
+    let lock = s.sql();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    post_and_hang_up(s.at, "/api/press", KEY, &undo, Duration::from_millis(300));
+    // 讓控制程式發現斷線，再放開資料檔。
+    std::thread::sleep(Duration::from_millis(200));
+    lock.execute_batch("ROLLBACK").unwrap();
+    s.wait(1, "復原生效", |j| j["held"] == json!([]));
+    ok(&s.send(&choose), "再選一次");
+    let held = s.job(1)["held"].clone();
+    assert_eq!(held.as_array().unwrap().len(), 1, "新選的要在等：{held}");
 }
 
 /// 控制程式自己停下（程式格子沒做完）、表裡寫了退回到哪：〔送回去修〕帶的那句進了 AI 下一輪的題目。
