@@ -180,7 +180,9 @@ test('還沒結束的工作：沒發布過的步驟表開的也算，改版工�
   db.close();
 });
 
-test('停下時印的指令寫測試環境那支的位置：照貼不會叫到正式那支舊版', () => {
-  const said = notChecked('playground　還沒查過跑不跑得起來，還不能開工作\n要查：foreman project check playground --db /s/foreman-stage/foreman.db', '/s/foreman-stage/bin/foreman');
-  assert.match(said, /要查：\/s\/foreman-stage\/bin\/foreman project check playground --db \/s\/foreman-stage\/foreman\.db$/);
+test('停下時說清楚印的指令是正式那支：project、job 要換成測試環境那支，重裝服務的不照貼', () => {
+  const said = 'playground　查過，還不能開工作，缺 1 樣（12-23 18:00 查的）：\n　✗ PATH 指到專案裡：重裝一次服務（foreman service install）\n補好後重查：foreman project check playground --db /s/foreman.db';
+  const why = notChecked(said, '/s/a$&b/bin/foreman');
+  assert.match(why, /換成 \/s\/a\$&b\/bin\/foreman 再貼；叫你重裝服務的不要照貼/);
+  assert.ok(why.endsWith(said), '它說的話照原樣印');
 });
