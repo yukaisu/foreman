@@ -1226,18 +1226,13 @@ fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
     let repo = dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(repo.join("a"), "a").unwrap();
+    // 名字與信箱寫在這個 repo 自己的設定：開資料夾那格會讀，不能靠這台電腦的全域設定（GitHub 的機器沒有）。
     for args in [
         &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "t"],
+        &["config", "user.email", "t@example.com"],
         &["add", "a"],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-qm",
-            "a",
-        ],
+        &["commit", "-qm", "a"],
     ] {
         let git = Command::new("git").args(args).current_dir(&repo).status();
         assert!(git.unwrap().success(), "{args:?}");
