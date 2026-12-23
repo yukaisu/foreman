@@ -63,6 +63,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Granted { .. } => "granted",
         Note::GrantPassed { .. } => "grant_passed",
         Note::WrapUpPassed { .. } => "wrap_up_passed",
+        Note::AutoStarted { .. } => "auto_started",
         Note::CriteriaDraftEdited { .. } => "criteria_draft_edited",
         Note::Asked { .. } => "asked",
         Note::Answered { .. } => "answered",
@@ -303,6 +304,10 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 3 格 final 剩下的事都處理完，由程式過了",
         ),
         (
+            Note::AutoStarted { step: 1 },
+            "第 2 格 extra-check 由程式過了：AI 看過說能自己做，這個專案設成不用等你按",
+        ),
+        (
             Note::CriteriaDraftEdited {
                 items: vec!["甲".into()],
                 why: "乙不用了".into(),
@@ -332,7 +337,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 35);
+    covers(&samples, note_kind, 36);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(

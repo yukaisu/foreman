@@ -164,6 +164,15 @@ pub fn row_status(
     }
 }
 
+/// 誰收的。
+fn who(actor: Option<&str>) -> &'static str {
+    match actor.and_then(By::parse) {
+        Some(By::Web) => "網頁登記的",
+        Some(By::Cli) => "指令登記的",
+        Some(By::Program) | None => "程式收的",
+    }
+}
+
 /// 剩下的事那一段，一件一到三行；沒有就是空的。AI 寫的字過 `plain`（只佔一行、不帶控制字元）。
 pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
     if all.is_empty() {
@@ -200,7 +209,7 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
                 .as_ref()
                 .map(|j| format!("（{}）", named(j)))
                 .unwrap_or_default(),
-            "done" | "dropped" => format!("（{how}）"),
+            "done" | "dropped" => format!("（{how}；{}）", who(l.actor.as_deref())),
             _ => String::new(),
         };
         out.push(format!("  {} {kind}：{}{more}", l.id, plain(&l.what)));
@@ -210,6 +219,15 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
                 plain(&l.why),
                 plain(&l.advice)
             ));
+        }
+        if let Some(note) = l.note.as_deref().filter(|_| l.state == "open") {
+            out.push(format!("     {}", plain(note)));
+        }
+        if let Some(queue) = &l.queue {
+            out.push(format!("     {queue}"));
+        }
+        if let Some(why) = &l.not_alone {
+            out.push(format!("     AI 看過，說不該自己做：{}", plain(why)));
         }
         if let Some(d) = &l.doubt {
             out.push(format!("     AI 說有人在做，查不到：{}", plain(d)));
@@ -417,6 +435,10 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::WrapUpPassed { step } => {
             format!("{} 剩下的事都處理完，由程式過了", steps.name(*step))
         }
+        Note::AutoStarted { step } => format!(
+            "{} 由程式過了：AI 看過說能自己做，這個專案設成不用等你按",
+            steps.name(*step)
+        ),
         Note::CriteriaDraftEdited { items, why } => format!(
             "完成條件草稿改了（{} 條），理由：{why}：{}",
             items.len(),

@@ -11,6 +11,7 @@
 //! - 推完、`hand.tick` 之後再做兩件：按過開始、在等開始的工作，照 `foreman_core::start::gate` 送開始或
 //!   「要等的被取消」（`push_starts`）；寫了時限的格子做太久送沒做完（`check_timeouts`）。
 //!   放在 `hand.tick` 後面：同一輪工人剛交回的結果先收，不會先被判逾時。
+//! - 停在收尾的工作，「AI 做得了」的剩事一輪開一件成小修（`open_leftovers`；規則在 `store/leftovers.rs`）。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 領之前比執行編號：表裡的列是「當時算出來該做的」，工作之後被取消、換了執行編號，舊的那列還在。
@@ -59,9 +60,9 @@ use crate::cmd_table::read_under;
 use crate::store::read::{Reader, WaitingParent};
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, Applied, EffectId, EffectRow, HeldDone, HeldWrite, JobId, Millis, Move, MoveAct,
-    NewChild, OpenChildren, Opened, QuestionDone, QuestionWrite, Read, StoreError, UpgradeDone,
-    UpgradeWrite, Words,
+    Act, Actor, Applied, EffectId, EffectRow, HeldDone, HeldWrite, JobId, LeftoverDone,
+    LeftoverWrite, Millis, Move, MoveAct, NewChild, OpenChildren, Opened, QuestionDone,
+    QuestionWrite, Read, StoreError, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::actions;
 use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
@@ -70,7 +71,7 @@ use foreman_core::snapshot;
 use foreman_core::start::{Gate, gate};
 use foreman_core::table::{self, Body, CHECK_WORDS, FileError};
 use outside::Outside;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -92,6 +93,11 @@ pub const CLAIM_BUDGET: Duration = Duration::from_millis(300);
 /// 等 GitHub 檢查那種會等很久的由表自己寫。什麼時候調：有動作正常就要超過它、又不該每張表都寫時。
 pub const DEFAULT_PROGRAM_MIN: u32 = 30;
 
+/// 一件剩下的事開不成工作（小修流程沒發布、專案還沒查過能不能跑），隔多久再試。
+/// 不設次數上限：補好之前每次只是讀一次檔，原因印在 `job show`。10 分鐘：人補好之後，隔一下就會自己開。
+/// 什麼時候調：補好之後常常嫌等太久就縮短；開不成的一次積很多件、拖慢巡查（印「慢：」那行）就加長。
+const LEFTOVER_AGAIN: Millis = 10 * 60_000;
+
 /// 資料檔的寫入（正式是 `store::writer::Handle`；測試包一層，讓它在某一刻「死掉」）。
 pub trait Store {
     fn apply(&self, act: Act) -> Result<Applied, StoreError>;
@@ -109,6 +115,8 @@ pub trait Store {
     fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError>;
     /// AI 問的題到期（`expire_questions`）。不給預設，理由同上。
     fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError>;
+    /// 把一件剩下的事開成工作（`open_leftovers`）。不給預設，理由同上。
+    fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError>;
     /// 到現在為止等寫入回覆的次數與累計時間（給印「慢的那一輪時間花在哪」用）。沒有在記的回 0。
     fn spent(&self) -> (u64, Duration) {
         (0, Duration::ZERO)
@@ -142,6 +150,9 @@ impl Store for Handle {
     }
     fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError> {
         Handle::question(self, w)
+    }
+    fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
+        Handle::leftover(self, w)
     }
     fn spent(&self) -> (u64, Duration) {
         Handle::spent(self)
@@ -202,6 +213,8 @@ pub struct Report {
     pub errors: Vec<String>,
     /// 子工作都結束、推往下走的大工作件數。
     pub pushed: u32,
+    /// 從剩下的事自動開出來的工作。
+    pub opened: Vec<JobId>,
     /// 送了開始、真的開始走的工作。
     pub started: Vec<JobId>,
     /// 要等的被取消、停下等你的工作。
@@ -245,6 +258,8 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     no_start: BTreeSet<JobId>,
     /// 送逾時被拒、表跟工作對不上的（工作, 執行編號）：同上，同一次執行不再送。
     no_timeout: BTreeSet<(JobId, u64)>,
+    /// 開不成工作的剩事，幾點之後再試。只記在記憶體裡：重開程式馬上再試一次。
+    leftover_wait: BTreeMap<i64, Millis>,
     /// AI 做事的資料夾（`<資料檔名>-work/`）與工人的執行資料夾（跟巡查派工同一個）：改版工作的題目檔、答案檔
     /// 放前者；後者只用來搬開別的資料檔留下的對話紀錄與底（`claim_work`）。沒設時改版那幾格停下等你。
     work: Option<(PathBuf, PathBuf)>,
@@ -270,6 +285,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             no_push: BTreeSet::new(),
             no_start: BTreeSet::new(),
             no_timeout: BTreeSet::new(),
+            leftover_wait: BTreeMap::new(),
             work: None,
             last_tick: None,
             back_at: Millis::MIN,
@@ -401,6 +417,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         }
         self.hand.tick(now);
         self.hand.report_into(&mut report);
+        // 停在收尾的：AI 做得了的剩事開成工作，一輪最多一件。
+        self.open_leftovers(now, &mut report)?;
         // 工人剛交回的先收，再判開始與逾時。
         self.push_starts(now, &mut report)?;
         self.check_timeouts(now, &mut report)?;
@@ -481,6 +499,40 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                         self.no_start.insert(c.job);
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// 挑一件「AI 做得了」、現在開得成的剩事開成小修。一輪最多送一次寫入：一次剩很多件時不拖長這一輪，下一輪接著開。
+    /// 開不成的那件隔 `LEFTOVER_AGAIN` 再試，先輪後面的。
+    fn open_leftovers(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let items = match self.reader.leftovers_to_open() {
+            Ok(items) => items,
+            Err(e) => {
+                let why = format!("列不出要自動開成工作的剩事：{e}");
+                report.errors.push(why);
+                return Ok(());
+            }
+        };
+        self.leftover_wait.retain(|_, until| now < *until);
+        let next = items
+            .into_iter()
+            .find(|i| !self.leftover_wait.contains_key(i));
+        let Some(item) = next else {
+            return Ok(());
+        };
+        match self.store.leftover(LeftoverWrite::Open { item }) {
+            Ok(LeftoverDone::Opened { job, .. }) => report.opened.push(job),
+            Ok(LeftoverDone::Held { .. }) => {
+                self.leftover_wait.insert(item, now + LEFTOVER_AGAIN);
+            }
+            Ok(LeftoverDone::NotNow) => {}
+            Err(StoreError::Closed) => return Err(StoreError::Closed),
+            Err(e) => {
+                self.leftover_wait.insert(item, now + LEFTOVER_AGAIN);
+                let why = format!("剩下的事 {item} 開不成工作：{e}");
+                report.errors.push(why);
             }
         }
         Ok(())

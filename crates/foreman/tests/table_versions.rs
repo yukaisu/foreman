@@ -428,6 +428,12 @@ impl Store for Racing {
     ) -> Result<foreman::store::QuestionDone, StoreError> {
         self.inner.question(w)
     }
+    fn leftover(
+        &self,
+        w: foreman::store::LeftoverWrite,
+    ) -> Result<foreman::store::LeftoverDone, StoreError> {
+        self.inner.leftover(w)
+    }
 }
 
 /// 起一份巡查跑到大工作做完，回（子工作的指紋, 巡查記下的錯）。資料夾裡的 `leaf.toml` 是 `folder`；

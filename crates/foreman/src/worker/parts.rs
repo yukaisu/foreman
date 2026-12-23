@@ -79,6 +79,9 @@ pub fn push(text: &mut String, order: &Order) {
     if order.brief.is_some() {
         text.push_str(MIDWAY);
     }
+    if order.check_first {
+        text.push_str(CHECK_FIRST);
+    }
     push_gives(text, order);
 }
 
@@ -233,6 +236,13 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
          \u{20}\u{20}同專案還在做的工作：\n{others}"
     )
 }
+
+/// 程式從剩下的事開的，第一個 AI 格多這一段。原因要寫兩處：〔開始〕那張卡只印短句（`want`），實作與審程式的 AI 拿全文。
+const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做
+這件是從別件工作剩下來、程式自動開的，還沒有人看過。先看過要改的地方再判斷，結論放進 start_check：go 填 true 或 false，why 寫原因，兩個都要填。
+有下面任何一種就填 false：其實不用改程式、要使用者決定、做錯了退不掉、比小修大（改超過 150 行，或要改畫面、.github/）。拿不準也填 false。
+填 false 時，短句「你要的」（want）和「要改什麼」全文的第一句都先寫這個原因，其他照寫；這一格的 outcome 照樣填 passed。
+";
 
 fn push_gives(text: &mut String, order: &Order) {
     // 設了產出資料夾（派工單有暫存處）才收 `foreman-to-user/`，沒設就不提。

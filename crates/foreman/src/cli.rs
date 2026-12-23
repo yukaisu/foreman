@@ -48,6 +48,11 @@ pub const USAGE: &str = "用法：
                                       看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份
                                       （一行一條）；還沒鎖時只在停在會鎖條件的關卡改得了，改的是草稿，
                                       核准時鎖成那一份。工人起的 AI 的環境裡下這個指令不收
+  foreman job settle <件號> --done <怎麼做完的> | --drop <為什麼不用做> | --job <工作編號> [--said <使用者的原話>]
+                                      登記一件剩下的事處理了；件號是 job show 每件最前面的數字，不是工作編號。
+                                      全部登記完，停在收尾的工作自己結束
+  foreman job take-back <件號> --why <理由>
+                                      把登記錯、或 AI 劃錯的拿回來；原本那件已經結束就另開一件小修，停在〔開始〕
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
   foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
   foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>
@@ -64,6 +69,8 @@ pub const USAGE: &str = "用法：
                                       --ui-paths web/：這些檔算畫面，小修改到就停下；沒有畫面的專案寫 --no-ui
                                       --checks、--pick、--ui-paths 沒給就沿用上次的。登記好會自己開一件工作查它跑不跑得起來
   foreman project check <專案>        在全新的資料夾裡查一次套件裝不裝得起來、測試過不過；查過才開得了會改程式的工作
+  foreman project auto-start <專案> --off
+                                      程式從剩下的事自動開的小修，改回要等你按〔開始〕（沒動過的本來就要等；不收 --on）
   foreman project list [專案]         每個登記的專案一行；帶名字印那一個查到的每一項：缺什麼、怎麼補、跳過哪些測試
   foreman account                     每個訂閱帳號一行：5 小時與 7 天各用了幾成、幾點重算、停到幾點
   foreman account release <帳號>      放開撞額度停著的帳號（沒說幾點重算、或額度狀態沒見過的要人放開）；

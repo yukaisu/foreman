@@ -12,7 +12,7 @@ mod store_common;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use store_common::temp_dir;
+use store_common::{dump, temp_dir};
 
 struct Out {
     code: Option<i32>,
@@ -196,8 +196,8 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(
         o.out,
         format!(
-            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；還沒查跑不跑得起來，正在查（工作 2）\n\
-             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；還沒查跑不跑得起來，正在查（工作 3）\n"
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還沒查跑不跑得起來，正在查（工作 2）\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還沒查跑不跑得起來，正在查（工作 3）\n"
         )
     );
 }
@@ -491,6 +491,86 @@ fn ai_started_by_a_worker_cannot_register_a_project() {
     let mut cmd = s.command(&["project", "list"]);
     cmd.env("FOREMAN_JOB", "3");
     assert_eq!(out(cmd).code, Some(0));
+}
+
+/// 自動開的小修不用等你按〔開始〕：指令誰都打不開，你本人與編輯器裡的 AI 關得了，工作裡的 AI 不行。
+/// 改專案的其他登記不動它；專案換了位置或遠端變回要按，並說一聲：只比位置的話，編輯器裡的 AI 換掉遠端就能讓別的 repo 不等人就開工。
+#[test]
+fn nobody_turns_auto_start_on_by_command_and_a_moved_project_loses_it() {
+    let s = site("auto-start");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let auto = |who: &str, on: &str| {
+        let mut cmd = s.command(&["project", "auto-start", "demo", on]);
+        cmd.env("FOREMAN_TEST_AS", who);
+        out(cmd)
+    };
+    let ok = |args: &[&str]| {
+        let o = s.run(args);
+        assert_eq!(o.code, Some(0), "{args:?}：{}{}", o.out, o.err);
+        o.out
+    };
+    let set = |more: &[&str]| ok(&[&["project", "set", "demo", "--path"], more].concat());
+    ok(&["project", "set", "other", "--path", repo]);
+    let o = auto("person", "--off");
+    assert_eq!(o.code, Some(1), "{}", o.err);
+    assert!(o.out.contains("專案 demo 還沒登記：先 "), "{}", o.out);
+    set(&[repo]);
+
+    let before = dump(&s.db);
+    for who in ["person", "editor", "job"] {
+        let o = auto(who, "--on");
+        assert_eq!(o.code, Some(2), "{who}：{}", o.out);
+        assert!(
+            o.err.contains("現在每件自動開的小修都等你按〔開始〕"),
+            "{}",
+            o.err
+        );
+    }
+    assert_eq!(dump(&s.db), before, "打不開，資料檔也沒變");
+    // 沒有指令打得開：直接寫資料檔。
+    let auto_on = || {
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        let sql = "UPDATE projects SET auto_start = 1 WHERE name = 'demo'";
+        assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    };
+    let off = "自動開的小修要等你按〔開始〕";
+    auto_on();
+    assert_eq!(auto("job", "--off").code, Some(2));
+    let list = ok(&["project", "list"]);
+    let lines: Vec<&str> = list.lines().collect();
+    assert!(lines[0].contains("不用等你按〔開始〕"), "{list}");
+    assert!(lines[1].contains(off), "別的專案不受影響：{list}");
+    let o = auto("editor", "--off");
+    assert_eq!((o.code, o.out), (Some(0), format!("記好了：demo {off}\n")));
+    assert!(!ok(&["project", "list"]).contains("不用等你按"));
+
+    auto_on();
+    set(&[repo, "--checks", "scripts/check.sh"]);
+    assert!(ok(&["project", "list"]).contains("不用等你按"));
+    let other = "https://example.com/other.git";
+    for more in [
+        &[repo, "--remote", other][..],
+        &[alone, "--local", "--branch", "trunk"],
+    ] {
+        set(&[repo]);
+        auto_on();
+        let said = set(more);
+        assert!(
+            said.contains(&format!("專案換了位置或遠端，{off}")),
+            "{said}"
+        );
+        assert!(!ok(&["project", "list"]).contains("不用等你按"));
+    }
+
+    for (args, want) in [
+        (vec!["demo"], "要給 --off"),
+        (vec!["demo", "--on", "--off"], "不收 --on"),
+        (vec!["--off"], "後面要接一個專案名"),
+    ] {
+        let o = s.run(&[&["project", "auto-start"], &args[..]].concat());
+        assert_eq!(o.code, Some(2));
+        assert!(o.err.contains(want), "{args:?}：{}", o.err);
+    }
 }
 
 /// 起好的控制程式；測試中途失敗也一定收掉。

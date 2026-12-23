@@ -178,7 +178,7 @@ impl Site {
         PathBuf::from(dir)
     }
 
-    /// 起真的 `foreman run`，等到它開始巡查；假的 `systemctl` 從此認得它。
+    /// 起真的 `foreman run`，等到它開始巡查、網頁的網址也印完；假的 `systemctl` 從此認得它。
     fn start(&self) -> Running {
         self.start_with(&[])
     }
@@ -198,7 +198,10 @@ impl Site {
         let run = Running(c.spawn().unwrap());
         std::fs::write(self.dir.join("state/pid"), run.0.id().to_string()).unwrap();
         let said = || std::fs::read_to_string(&log).unwrap();
-        wait_until_or(LIMIT, "巡查開始", || said().contains("巡查開始"), said);
+        // 網址晚「巡查開始」一步才印：只等前一行的話，機器慢時 `home` 接著讀會讀不到。
+        let web = |s: &str| s.contains("網頁開不了") || whole_url(s).is_some();
+        let up = || said().contains("巡查開始") && web(&said());
+        wait_until_or(LIMIT, "巡查開始、網頁的網址", up, said);
         run
     }
 
@@ -223,7 +226,7 @@ impl Site {
     /// 開著的那支現在的首頁資料：（結束碼那樣的狀態, 內容）。
     fn home(&self) -> (u16, serde_json::Value) {
         let log = std::fs::read_to_string(self.dir.join("state/run.log")).unwrap();
-        let url = log.split("網頁：").nth(1).unwrap().lines().next().unwrap();
+        let url = whole_url(&log).unwrap_or_else(|| panic!("沒有網址：{log}"));
         let out = Command::new("curl")
             .args(["-s", "-w", "\\n%{http_code}"])
             .arg(format!("{url}api/home"))
@@ -293,6 +296,14 @@ fn program(next: bool) -> String {
         "#!/bin/sh\nFOREMAN_NEXT=table exec '{}' \"$@\"\n",
         next.display()
     )
+}
+
+/// 紀錄裡印完整的那個網址（後面有換行）；還沒印、只印到一半回空的。
+fn whole_url(log: &str) -> Option<&str> {
+    let rest = log.split_once("網頁：http")?.1;
+    let end = rest.find('\n')?;
+    let from = log.len() - rest.len() - "http".len();
+    Some(&log[from..from + "http".len() + end])
 }
 
 fn titles(db: &Path) -> Vec<String> {

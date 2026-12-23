@@ -4,6 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
+use super::apply::leftovers;
 use super::probe::ProjectCheck;
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -603,6 +604,13 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 自動開的小修，這個專案是不是不用等你按〔開始〕；沒登記的一律要等。
+    pub fn auto_start(&self, project: &str) -> Result<bool, StoreError> {
+        let sql = "SELECT auto_start FROM projects WHERE name = ?1";
+        let on = self.conn.query_row(sql, [project], |r| r.get(0));
+        Ok(on.optional()?.unwrap_or(false))
+    }
+
     /// 專案查過跑不跑得起來沒有；沒登記回 `None`。
     pub fn project_check(&self, name: &str) -> Result<Option<ProjectCheck>, StoreError> {
         super::probe::read(&self.conn, name)
@@ -970,11 +978,47 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 現在可以自動開成小修的剩事，照編號排；同時在跑的已經滿了就是空的。
+    pub fn leftovers_to_open(&self) -> Result<Vec<i64>, StoreError> {
+        let sql = format!(
+            "SELECT l.id FROM leftovers l JOIN jobs s ON s.id = l.job_id \
+             WHERE l.kind = 'ai' AND l.state = 'open' AND l.yours = 0 AND {} AND {} < ?1 ORDER BY l.id",
+            leftovers::can_open_from("s"),
+            leftovers::auto_running_sql(),
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([leftovers::AUTO_AT_ONCE], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 停在收尾的這件，它「AI 做得了」的剩事現在為什麼沒去開；沒什麼擋著回 `None`。
+    fn why_not_opening(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        let sql = format!(
+            "SELECT {}, {} FROM jobs s WHERE s.id = ?1 AND {}",
+            leftovers::can_open_from("s"),
+            leftovers::auto_running_sql(),
+            wrapping("s"),
+        );
+        let found: Option<(bool, i64)> = self
+            .conn
+            .query_row(&sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(match found {
+            Some((false, _)) => Some(format!("工作 {job} 放回本週、按開始之後才會開")),
+            Some((true, n)) if n >= leftovers::AUTO_AT_ONCE => {
+                Some(format!("在排隊：自動開的已經有 {n} 件在做"))
+            }
+            _ => None,
+        })
+    }
+
     /// 一件工作剩下的事，照交的先後，處理過的也在。
     pub fn leftovers(&self, job: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        let queue = self.why_not_opening(job)?;
         let mut stmt = self.conn.prepare(
             "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
-             l.doubt, l.state, l.became_job, m.title, l.how, l.said FROM leftovers l \
+             l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
+             l.kind = 'ai' AND l.state = 'open' AND l.yours = 0, l.go FROM leftovers l \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE l.job_id = ?1 ORDER BY l.run, l.n",
         )?;
@@ -984,6 +1028,9 @@ impl Reader {
             Ok(id.map(|id| (id, title)))
         };
         let rows = stmt.query_map([job], |r| {
+            let waits: bool = r.get(17)?;
+            let go: Option<bool> = r.get(18)?;
+            let note: Option<String> = r.get(16)?;
             Ok(super::LeftoverRow {
                 id: r.get(0)?,
                 what: r.get(1)?,
@@ -998,9 +1045,35 @@ impl Reader {
                 became_job: named(r, 11)?,
                 how: r.get(13)?,
                 said: r.get(14)?,
+                actor: r.get(15)?,
+                not_alone: note.clone().filter(|_| go == Some(false)),
+                note,
+                queue: queue.clone().filter(|_| waits),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 第 `step` 格派工時要不要請 AI 先看能不能自己做：程式從剩下的事開的，而且是表裡第一個 AI 格。
+    pub fn checks_first(
+        &self,
+        job: JobId,
+        table: &foreman_core::table::Table,
+        step: usize,
+    ) -> Result<bool, StoreError> {
+        Ok(leftovers::first_ai(table) == Some(step) && leftovers::opened_alone(&self.conn, job)?)
+    }
+
+    /// 這件是程式從剩下的事開的、AI 看過說不該自己做：回原因。
+    pub fn not_alone(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT note FROM leftovers WHERE became_job = ?1 AND state = 'job' AND go = 0";
+        Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+    }
+
+    /// 第 `item` 件剩下的事是哪件工作剩下的；沒有那件回 `None`。
+    pub fn leftover_source(&self, item: i64) -> Result<Option<JobId>, StoreError> {
+        let sql = "SELECT job_id FROM leftovers WHERE id = ?1";
+        Ok(self.conn.query_row(sql, [item], |r| r.get(0)).optional()?)
     }
 
     /// 一個表名登記的現行版（`trial` 為 true 時是試用版）：凍結內容、讀回的表、第幾版。
@@ -1462,7 +1535,7 @@ impl Reader {
         let wrap_up = match &row.job.status {
             Status::WaitingYou {
                 why: Why::WrapUp, ..
-            } => Some(super::apply::leftovers::wrap_up(&self.conn, id)?),
+            } => Some(leftovers::wrap_up(&self.conn, id)?),
             _ => None,
         };
         Ok(Readable {

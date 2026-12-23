@@ -119,6 +119,9 @@ export function notChecked(said, bin) {
 // 跟控制程式自己的認法一樣（crates/foreman/src/store/read.rs 的 wrapping）。查 `jobs` 時叫它 j。
 export const WRAPPING = "(j.status IS 'waiting_you' AND json_extract(j.state, '$.status.why.kind') IS 'wrap_up')";
 
+// 按〔合併〕之後走到底了沒：做完，或停在收尾（AI 列了剩下的事，要人逐件處理）。停在別的地方不算。
+export const walkedThrough = (sql, id) => sql(`SELECT 1 FROM jobs j WHERE j.id = ? AND (j.status = 'done' OR ${WRAPPING})`, id).length > 0;
+
 // 還沒結束的工作（改版工作、--park 留下的、停在收尾的不算），免得兩件搶額度。`sql` 收查詢、回每一列。
 // 不用 JOIN：沒發布過的步驟表（查專案、亂來那一輪）在 table_versions 沒有列，會整件漏掉，走到第五項才停。
 export const leftovers = (sql, parked) => sql(`SELECT id, title, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')

@@ -11,7 +11,7 @@ mod worker_common;
 use flow_common::{Answer, flow, full};
 use foreman::store::said::{Gave, Image, Said};
 use foreman::store::{Act, Actor, Brief};
-use foreman::worker::message::{Finish, Outcome, read_finish, write_order};
+use foreman::worker::message::{Finish, Order, Outcome, read_finish, write_order};
 use foreman_core::decide::{Event, Status};
 use foreman_core::table::FileError;
 use std::path::{Path, PathBuf};
@@ -195,6 +195,18 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 
 /// 跑一次工人：第一輪交 `first`、補正那一輪交 `fix`。回結果與補正的題目（沒補正是空的）。
 fn worked(name: &str, gives: &[&str], first: &str, fix: &str, session: bool) -> (Finish, String) {
+    worked_with(name, gives, first, fix, session, |_| {})
+}
+
+/// 同上，起工人前先讓測試改派工單。
+fn worked_with(
+    name: &str,
+    gives: &[&str],
+    first: &str,
+    fix: &str,
+    session: bool,
+    set: impl FnOnce(&mut Order),
+) -> (Finish, String) {
     let top = worker_common::temp_dir(&format!("gave-{name}"));
     let (dir, work) = (top.join("j7-r2"), top.join("work"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -228,6 +240,7 @@ esac; cat > /dev/null"#,
         .into_iter()
         .map(str::to_string)
         .collect();
+    set(&mut o);
     write_order(&dir, &o).unwrap();
     let ran = run_worker(&dir);
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
@@ -324,6 +337,49 @@ fn a_missing_or_broken_leftover_list_is_asked_for_once() {
     // 補一次還是沒有：停在那一格，不當成沒有剩下的。
     let (f, _) = worked("left-never", &["leftovers"], "{}", "{}", true);
     assert!(failed(&f).contains("剩下的事"), "{}", failed(&f));
+}
+
+/// 能不能自己做：派工單要才查；沒交、原因空白都請 AI 補一次，補正那輪沒再填就沿用前一輪的。
+#[test]
+fn the_check_before_starting_is_asked_for_once_and_kept() {
+    let ran = |name: &str, first: &str, fix: &str, check: bool| {
+        let gives = ["plan"];
+        worked_with(name, &gives, first, fix, true, |o| {
+            o.lines.clear();
+            o.check_first = check;
+        })
+    };
+    let said = r#""start_check":{"go":true,"why":"改一行字"}"#;
+    let both = format!("{{{PLAN},{said}}}");
+    let plan = format!("{{{PLAN}}}");
+    let blank = format!(r#"{{{PLAN},"start_check":{{"go":true,"why":" "}}}}"#);
+    for (name, first, fix, want) in [
+        (
+            "check-none",
+            &plan,
+            &both,
+            "- 能不能自己做（放進 start_check",
+        ),
+        (
+            "check-blank",
+            &blank,
+            &both,
+            "- 能不能自己做（放進 start_check",
+        ),
+        ("check-kept", &format!("{{{said}}}"), &plan, "- 計畫全文"),
+    ] {
+        let (f, asked) = ran(name, first, fix, true);
+        assert_eq!(f.outcome, Outcome::Passed { children: None }, "{name}");
+        assert!(asked.contains(want), "{name}：{asked}");
+        let check = f.form.unwrap().start_check.unwrap();
+        assert_eq!((check.go, check.why.as_str()), (true, "改一行字"), "{name}");
+    }
+    assert!(failed(&ran("check-never", &plan, &plan, true).0).contains("能不能自己做"));
+    assert_eq!(
+        ran("check-off", &plan, &plan, false).1,
+        "",
+        "沒要它看就不查"
+    );
 }
 
 /// 示意圖：量得到指紋與長寬；不是 PNG、在資料夾外、同一版檔名重複都不收。

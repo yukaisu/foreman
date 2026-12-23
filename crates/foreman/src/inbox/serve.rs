@@ -28,7 +28,8 @@ use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, By, Dropped, EditAct, JobId,
-    MoveAct, PickAct, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
+    MoveAct, PickAct, Published, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
 use crate::who::{self, Asker, Kind};
@@ -235,11 +236,28 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool, db:
             wire::line(&Reply::Ok(d)),
         ),
         Ok(Answer::Project(name)) => (format!("照做了（專案 {name}）"), wire::line(&Reply::Ok(()))),
+        Ok(Answer::Found(hit)) => (
+            if hit {
+                "照做了"
+            } else {
+                "沒照做：沒有這個專案"
+            }
+            .to_string(),
+            wire::line(&Reply::Ok(hit)),
+        ),
         // 只印照做了，不印碼：系統紀錄 AI 讀得到。
         Ok(Answer::Code(c)) => ("照做了".to_string(), wire::line(&Reply::Ok(c))),
         Ok(Answer::WebOff(n)) => (
             format!("照做了（{n} 個配過的瀏覽器失效）"),
             wire::line(&Reply::Ok(n)),
+        ),
+        Ok(Answer::Settled(s)) => (
+            format!("照做了（工作 {} 還有 {} 件）", s.job, s.left),
+            wire::line(&Reply::Ok(*s)),
+        ),
+        Ok(Answer::TookBack(t)) => (
+            format!("照做了（工作 {} 的）", t.job),
+            wire::line(&Reply::Ok(t)),
         ),
         Ok(Answer::Released(account, was)) => (
             if was {
@@ -366,8 +384,12 @@ enum Answer {
     Dropped(Dropped),
     /// 登記好的專案名。
     Project(String),
+    /// 有沒有這個專案。
+    Found(bool),
     Code(PairCode),
     WebOff(usize),
+    Settled(Box<Settled>),
+    TookBack(TookBack),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
 }
@@ -384,6 +406,23 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing, stage: bool) -> Result<Answ
         Ask::SetProject(p) => {
             let name = p.name.clone();
             return h.set_project(p, By::Cli).map(|()| Answer::Project(name));
+        }
+        Ask::AutoStartOff { project } => return h.auto_start_off(&project).map(Answer::Found),
+        Ask::Settle { item, how, said } => {
+            let by = By::Cli;
+            let act = SettleAct {
+                item,
+                how,
+                said,
+                by,
+            };
+            return h.settle(act).map(|s| Answer::Settled(Box::new(s)));
+        }
+        Ask::TakeBack { item, why } => {
+            let by = By::Cli;
+            return h
+                .take_back(TakeBackAct { item, why, by })
+                .map(Answer::TookBack);
         }
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
         // 指令那一側因為資料檔帶記號而沒查「是不是人」：通道可能被接到別支控制程式（捷徑、換路徑），

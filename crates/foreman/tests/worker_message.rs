@@ -68,6 +68,7 @@ fn an_order() -> Order {
         may_ask: false,
         chat: Vec::new(),
         rules_note: true,
+        check_first: false,
         watch: None,
     }
 }

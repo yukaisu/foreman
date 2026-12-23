@@ -20,6 +20,9 @@ pub mod schema;
 pub mod snap;
 pub mod writer;
 
+/// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
+pub use apply::leftovers::SMALL_FIX;
+
 use crate::cmd_job::shell_word;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
 use foreman_core::needs_you::YouNeed;
@@ -295,7 +298,8 @@ pub struct SettleAct {
 }
 
 /// 怎麼收的。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SettleHow {
     Done {
         how: Words,
@@ -310,13 +314,58 @@ pub enum SettleHow {
 }
 
 /// 收掉一件之後。`applied` 有值是那件工作因此結束了。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settled {
     pub job: JobId,
     pub version: i64,
+    /// 那件剩下的事是什麼（印回去讓人看得出編號打錯）。
+    pub what: String,
     /// 還有幾件沒處理。
     pub left: i64,
     pub applied: Option<Applied>,
+}
+
+/// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeBackAct {
+    pub item: i64,
+    pub why: Words,
+    pub by: By,
+}
+
+/// 拿回來之後。`opened` 有值：原本那件已經結束，另開了這件小修。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TookBack {
+    pub job: JobId,
+    pub version: i64,
+    pub what: String,
+    /// 原本那件還有幾件沒處理。
+    pub left: i64,
+    pub opened: Option<JobId>,
+}
+
+/// 巡查對剩下的事的寫入（規則在 `leftovers.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftoverWrite {
+    /// 把這一件「AI 做得了」的開成一件小修。
+    Open { item: i64 },
+}
+
+/// `LeftoverWrite` 之後。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftoverDone {
+    /// 開成了 `job`；`from` 是剩下它的那件工作，`version` 是那件現在的修改次數。
+    Opened {
+        from: JobId,
+        version: i64,
+        job: JobId,
+    },
+    /// 現在開不成，原因寫在那一件上：過一陣子再試，或已經改成交給使用者。
+    Held { from: JobId, version: i64 },
+    /// 寫入前又變了（處理過了、移出本週、名額滿了）：什麼都沒寫。
+    NotNow,
 }
 
 /// 一件剩下的事（`leftovers` 一列，加上它指到的工作的標題）。
@@ -337,6 +386,14 @@ pub struct LeftoverRow {
     pub became_job: Option<(JobId, Option<String>)>,
     pub how: Option<String>,
     pub said: Option<String>,
+    /// 誰收的：`web`、`cli`、`program`；還沒處理是空的。
+    pub actor: Option<String>,
+    /// 寫給人看的一句：為什麼還沒自動開、拿回來的理由。
+    pub note: Option<String>,
+    /// AI 做得了、現在沒去開的原因：在排隊，或原本那件不在本週。讀的時候現算，不存。
+    pub queue: Option<String>,
+    /// 變成的那件工作動手前，AI 說不該自己做的原因。
+    pub not_alone: Option<String>,
 }
 
 /// 停在收尾的工作，剩下的事現在怎樣。

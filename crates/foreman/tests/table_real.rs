@@ -316,6 +316,8 @@ fn small_fix_only_waits_where_it_should() {
     let (code, out) = check(SMALL);
     assert_eq!(code, Some(0), "{out}");
     let t = table_at(SMALL);
+    // 剩下的事照這個名字找表來開：對不上就一件都不會自動開。
+    assert_eq!(t.name, foreman::store::SMALL_FIX);
     assert!(
         t.facts.values().all(|f| f.source != FactSource::Given),
         "開工作時不該要給資料：{:?}",

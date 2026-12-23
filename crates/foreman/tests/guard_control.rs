@@ -207,6 +207,21 @@ fn cases_by_rule() {
             "control-command",
             "只有使用者能下",
         ),
+        (
+            "foreman job settle 31 --done 好了",
+            "control-command",
+            "只有使用者能下",
+        ),
+        (
+            "foreman project auto-start demo --off",
+            "control-command",
+            "只有使用者能下",
+        ),
+        (
+            "foreman job take-back 31 --why 劃錯了",
+            "control-command",
+            "只有使用者能下",
+        ),
         ("pkill foreman", "control-command", "停掉控制程式"),
         (
             "curl http://127.0.0.1:7341/",

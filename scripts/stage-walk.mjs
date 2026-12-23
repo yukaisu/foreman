@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, WANT, WRAPPING } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, walkedThrough, WANT } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -461,9 +461,7 @@ try {
     const version = () => sql('SELECT version FROM jobs WHERE id = ?', id)[0]?.version;
     for (const t = Date.now(); Date.now() - t < 2 * MIN && version() <= before; ) await page.waitForTimeout(1000);
     for (const t = Date.now(); Date.now() - t < 2 * AI_MAX && status() !== 'done' && !stuck(status()); ) await page.waitForTimeout(5000);
-    // 小修停在收尾（AI 列了剩下的事、還沒處理）也算走到合併：剩下的事要人逐件處理。
-    const wrapped = () => !!SMALL && sql(`SELECT 1 FROM jobs j WHERE j.id = ? AND ${WRAPPING}`, id).length > 0;
-    const done = status() === 'done' || wrapped();
+    const done = walkedThrough(sql, id);
     const state = status();
     const where = stuck(state) ? stoppedAt() : '';
     const merged = (await run('gh', ['pr', 'view', String(pr), '-R', GH_REPO, '--json', 'state', '-q', '.state'])).stdout.trim();

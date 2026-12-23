@@ -1307,6 +1307,8 @@ impl<V: Services> Watcher<V> {
             chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
             // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
             rules_note: self.config.rules_note && !table.redteam,
+            check_first: (self.reader.checks_first(job, table, step))
+                .map_err(|e| NoOrder::Later(e.to_string()))?,
             watch,
         })
     }
@@ -3514,6 +3516,8 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         }
         // 剩下的事照帶：這一格沒要交的（別的流程順手多填），資料檔那層不存。
         out.leftovers = form.leftovers.clone();
+        // 同上：不是第一個 AI 格的，資料檔那層不存。
+        out.start_check = form.start_check.clone();
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。
         if finish.outcome == Outcome::Asking {
             out.questions = form.questions.clone();

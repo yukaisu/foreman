@@ -280,7 +280,7 @@ fn refusals_at_wrap_up_say_how_many_are_left() {
     has(press(&f, "start", id, &[]), "走完了");
 }
 
-/// 開一件照 `first` 走、AI 交 `list` 的工作，停在「先看」那關（`ok` 之後的第 `gates` 關），發布 `second`，
+/// 開一件照 `tables[0]` 走、AI 交 `list` 的工作，停在第 `gates` 道關卡（前面的都核准），發布 `tables[1]`，
 /// 對複本下 `job switch` 退回到 `to` 那格，回印出來的字。
 fn switched(name: &str, list: Vec<Value>, gates: usize, tables: [&str; 2], to: &str) -> String {
     let mut f = flow(name, move |_| {

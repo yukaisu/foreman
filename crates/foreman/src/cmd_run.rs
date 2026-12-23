@@ -1313,6 +1313,7 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
     let counts = [
         (r.done as usize, "做了", "筆"),
         (r.stale as usize, "不用再做", "筆"),
+        (r.opened.len(), "剩下的事自動開成工作", "件"),
         (r.started.len(), "開始", "件"),
         (r.pushed as usize, "推往下走", "件"),
         (r.held.len(), "停下等你", "件"),

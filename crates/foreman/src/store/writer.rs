@@ -33,10 +33,11 @@ use super::schema;
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed,
     DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger,
-    LedgerAct, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening,
-    PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct,
-    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
+    LedgerAct, LeftoverDone, LeftoverWrite, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade,
+    OpenChildren, Opened, Opening, PickAct, Project, Publish, PublishOutcome, Published,
+    QuestionDone, QuestionWrite, RiskAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -104,6 +105,13 @@ enum Request {
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 收掉一件剩下的事（規則在 `leftovers.rs`）。
     Settle(Box<SettleAct>, SyncSender<Result<Settled, StoreError>>),
+    /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
+    TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
+    /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
+    Leftover(
+        Box<LeftoverWrite>,
+        SyncSender<Result<LeftoverDone, StoreError>>,
+    ),
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
@@ -142,6 +150,8 @@ enum Request {
     ),
     /// 登記專案（同名的整列換掉）。不動工作、不發通知。
     SetProject(Box<(Project, By)>, SyncSender<Result<(), StoreError>>),
+    /// 專案自動開的小修改回要等你按〔開始〕；回有沒有這個專案。只有人會做。
+    AutoStartOff(String, SyncSender<Result<bool, StoreError>>),
     /// 打開網頁按鈕；關掉並讓配過的全部作廢（回作廢幾個）；存一把新鑰匙的指紋（按鈕關著就不存、回 `false`）。
     WebOpen(SyncSender<Result<(), StoreError>>),
     WebOff(SyncSender<Result<usize, StoreError>>),
@@ -426,6 +436,16 @@ impl Handle {
         self.ask(|reply| Request::Settle(Box::new(act), reply))
     }
 
+    /// 把處理過的一件剩下的事拿回來；原本那件已經結束時另開一件小修。成功發兩件的通知（另開的那件有才發）。
+    pub fn take_back(&self, act: TakeBackAct) -> Result<TookBack, StoreError> {
+        self.ask(|reply| Request::TakeBack(Box::new(act), reply))
+    }
+
+    /// 巡查把一件「AI 做得了」的剩事開成小修。開成了發兩件的通知；寫了原因的發原本那件的。
+    pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
+        self.ask(|reply| Request::Leftover(Box::new(w), reply))
+    }
+
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
     /// 換法做不到回 `SwitchRefused`。被拒絕時什麼都沒寫、不發通知。
     pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
@@ -584,6 +604,12 @@ impl Handle {
         self.ask(|reply| Request::SetProject(Box::new((p, by)), reply))
     }
 
+    /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`、什麼都不寫。
+    /// 刻意沒有打開的那一支：打開是先同意，指令不能做（`tests/merge_on_web.rs`）；測試直接寫資料檔。
+    pub fn auto_start_off(&self, project: &str) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::AutoStartOff(project.to_string(), reply))
+    }
+
     /// 等到這一刻之前寫的都真的進磁碟；上次等過之後沒寫過就不等。出錯回 `Io`，寫入的執行緒跟著停下。
     pub fn flush(&self) -> Result<(), StoreError> {
         self.ask(Request::Flush)
@@ -676,6 +702,25 @@ fn serve(
             Request::Settle(act, reply) => {
                 let result = apply::leftovers::settle(&mut conn, clock(), &act);
                 out.answer(reply, result, |s| vec![job_changed(s.job, s.version)]);
+            }
+            Request::TakeBack(act, reply) => {
+                let result = apply::leftovers::take_back(&mut conn, clock(), &act);
+                out.answer(reply, result, |t| {
+                    let opened = t.opened.map(|id| job_changed(id, 1));
+                    std::iter::once(job_changed(t.job, t.version))
+                        .chain(opened)
+                        .collect()
+                });
+            }
+            Request::Leftover(w, reply) => {
+                let result = apply::leftovers::write(&mut conn, clock(), &w);
+                out.answer(reply, result, |d| match d {
+                    LeftoverDone::Opened { from, version, job } => {
+                        vec![job_changed(*from, *version), job_changed(*job, 1)]
+                    }
+                    LeftoverDone::Held { from, version } => vec![job_changed(*from, *version)],
+                    LeftoverDone::NotNow => Vec::new(),
+                });
             }
             Request::Switch(act, reply) => {
                 let result = apply::switch_table(&mut conn, clock(), &act);
@@ -812,6 +857,12 @@ fn serve(
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
                 let result = set_project(&conn, clock(), &p);
                 out.answer(reply, result, |()| Vec::new());
+            }
+            Request::AutoStartOff(project, reply) => {
+                let sql = "UPDATE projects SET auto_start = 0 WHERE name = ?1";
+                let hit = conn.execute(sql, [project]);
+                let result = hit.map(|n| n == 1).map_err(StoreError::from);
+                out.answer(reply, result, |_| Vec::new());
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Flush(reply) => {
@@ -1061,6 +1112,7 @@ impl Request {
             Request::Risk(a, _) => a.actor.by(),
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
+            Request::TakeBack(a, _) => a.by,
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::PickUpgrade(a, _) => a.by,
@@ -1074,7 +1126,10 @@ impl Request {
                 AccountWrite::Seen { .. } | AccountWrite::Expire { .. } => By::Program,
             },
             // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
-            Request::WebOpen(..) | Request::WebOff(..) | Request::AddKey(..) => By::Cli,
+            Request::WebOpen(..)
+            | Request::WebOff(..)
+            | Request::AddKey(..)
+            | Request::AutoStartOff(..) => By::Cli,
             Request::NoticeSeen(..) => By::Web,
             // 看過、計數不等磁碟：掉了只是「新的」亮底多亮一次、少算一次，不值得每打開一次面板都等。
             Request::Mark(m, _) => match **m {
@@ -1095,6 +1150,7 @@ impl Request {
             },
             Request::OpenChildren(..)
             | Request::Upgrade(..)
+            | Request::Leftover(..)
             | Request::MarkDone(..)
             | Request::Alert(..)
             | Request::Tidy(..)
@@ -1120,6 +1176,8 @@ impl Request {
             | Request::Risk(..)
             | Request::Grant(..)
             | Request::Settle(..)
+            | Request::TakeBack(..)
+            | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::PickUpgrade(..)
@@ -1133,6 +1191,7 @@ impl Request {
             | Request::Publish(..)
             | Request::DropTrial(..)
             | Request::SetProject(..)
+            | Request::AutoStartOff(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
             | Request::AddKey(..)
@@ -2359,6 +2418,8 @@ fn drop_trial(
 /// 都沒變就留著，重複登記不用重查；只改了哪些算畫面也留著（跟跑不跑得起來無關）。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
 /// 拿掉 tests/project_check.rs「改了登記就要重查」會紅。
 fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreError> {
+    // 不用等人按〔開始〕的設定只跟著同一個 repo：小修從遠端抓、往遠端推，只比位置的話，換掉遠端就能讓它在別的 repo 開工。
+    const SAME_REPO: &str = "path IS excluded.path AND remote IS excluded.remote";
     const SAME: &str = "path IS excluded.path AND remote IS excluded.remote AND branch IS excluded.branch \
          AND checks IS excluded.checks AND pick IS excluded.pick";
     conn.execute(
@@ -2369,6 +2430,7 @@ fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreE
                check_state = CASE WHEN {SAME} THEN check_state END, \
                check_found = CASE WHEN {SAME} THEN check_found END, \
                check_at = CASE WHEN {SAME} THEN check_at END, \
+               auto_start = CASE WHEN {SAME_REPO} THEN auto_start ELSE 0 END, \
                path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
                checks = excluded.checks, pick = excluded.pick, ui_paths = excluded.ui_paths, updated_at = excluded.updated_at"
         ),

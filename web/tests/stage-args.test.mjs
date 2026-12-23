@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut, walkedThrough } from '../../scripts/stage-args.mjs';
 import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
@@ -169,7 +169,7 @@ test('專案還沒查過、正在查、查了沒過都不開始走，並印出�
   }
 });
 
-test('還沒結束的工作：沒發布過的步驟表開的也算，改版工作、刻意停著的、停在收尾的不算；合併後別的格子出錯停住的照算', () => {
+test('還沒結束的工作、合併後走到底了沒：沒發布過的步驟表開的也算，改版工作、刻意停著的、停在收尾的不算；合併後別的格子出錯停住的照算', () => {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT, state TEXT DEFAULT '{}');
     CREATE TABLE table_versions (name TEXT, version INTEGER, fingerprint TEXT);
@@ -180,6 +180,9 @@ test('還沒結束的工作：沒發布過的步驟表開的也算，改版工�
     UPDATE jobs SET state = '{"status":{"kind":"waiting_you","why":{"kind":"wrap_up"}}}' WHERE id = 7;
     UPDATE jobs SET state = '{"status":{"kind":"waiting_you","why":{"kind":"broken"}}}' WHERE id = 8;`);
   assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 4, 8, 9]);
+  // 按〔合併〕之後算走到底的：做完的、停在收尾的；出錯停住、停在關卡、還在跑、放棄的都不算。
+  const all = db.prepare('SELECT id FROM jobs ORDER BY id').all().map((j) => j.id);
+  assert.deepEqual(all.filter((id) => walkedThrough((q, ...v) => db.prepare(q).all(...v), id)), [5, 7]);
   db.close();
 });
 

@@ -18,7 +18,8 @@ use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct,
-    Project, Publish, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
+    Project, Publish, Published, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
@@ -288,6 +289,18 @@ impl Door {
         }
     }
 
+    /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`。
+    pub fn auto_start_off(&self, project: &str) -> Result<bool, StoreError> {
+        let ask = Ask::AutoStartOff {
+            project: project.to_string(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().auto_start_off(project),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
     /// 打開網頁按鈕、取一組配對碼。碼只放在控制程式的記憶體裡，所以控制程式沒開（自己拿到寫入權）時回 `None`。
     pub fn web_pair(&self) -> Result<Option<PairCode>, StoreError> {
         self.gate(&Ask::WebPair, None)?;
@@ -329,6 +342,33 @@ impl Door {
                     by: By::Cli,
                 })
                 .map(|hit| !hit.is_empty()),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 登記一件剩下的事處理了。走通道時一律記成指令。
+    pub fn settle(&self, act: SettleAct) -> Result<Settled, StoreError> {
+        let ask = Ask::Settle {
+            item: act.item,
+            how: act.how.clone(),
+            said: act.said.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().settle(act),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 把處理過的一件拿回來。走通道時一律記成指令。
+    pub fn take_back(&self, act: TakeBackAct) -> Result<TookBack, StoreError> {
+        let ask = Ask::TakeBack {
+            item: act.item,
+            why: act.why.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().take_back(act),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

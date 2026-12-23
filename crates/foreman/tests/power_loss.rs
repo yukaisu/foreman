@@ -387,6 +387,12 @@ impl Store for Sneaky {
     ) -> Result<foreman::store::QuestionDone, StoreError> {
         self.h.question(w)
     }
+    fn leftover(
+        &self,
+        w: foreman::store::LeftoverWrite,
+    ) -> Result<foreman::store::LeftoverDone, StoreError> {
+        self.h.leftover(w)
+    }
 }
 
 /// AI 格子交給 `Sneaky` 交回，這裡什麼都不做。

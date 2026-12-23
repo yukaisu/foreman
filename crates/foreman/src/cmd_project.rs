@@ -1,4 +1,4 @@
-//! `foreman project set|check|list`：告訴控制程式你的 repo 在哪（每個專案做一次）、查它跑不跑得起來。開工作時寫的專案只是一個名字，
+//! `foreman project set|check|auto-start|list`：告訴控制程式你的 repo 在哪（每個專案做一次）、查它跑不跑得起來。開工作時寫的專案只是一個名字，
 //! 走到開資料夾那一格才照這裡登記的找 repo；沒登記就停下，原因寫要下的指令。
 //!
 //! `set` 沒給的從 repo 讀：主分支看 `origin/HEAD`，讀不到就要求給 `--branch`；遠端看 origin 的網址（`--local` 表示不用遠端）。
@@ -8,6 +8,8 @@
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
 //! 登記好、還沒查過（或內容變了）就自己開一件「查專案」的工作（`tables/project-check.toml`，編在執行檔裡）；`check` 再查一次。
 //! 兩個都只會開新的一件，不動舊的：放棄只收你本人，編輯器裡的 AI 補好之後才重查得了。查什麼見 `engine/program/probe.rs`。
+//! `auto-start --off`：這個專案自動開的小修改回要等你按〔開始〕。`--on` 不收：打開是先同意，指令通道沒有這種要求（`inbox/wire.rs`）。
+//! 刻意不做成 `set` 的一個參數：那樣關一次也會白白重查一次專案。
 //! 工作裡的 AI 下的不收（`Door` 先認是誰下的，見 `who`），免得 AI 把工作指到別的 repo；你本人、編輯器裡的 AI 收。
 //! 寫入一律經 `Door`：控制程式開著就走指令通道。
 
@@ -71,6 +73,21 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 Ok(Some(_)) => recheck(&ctx, &door, &name),
             }
         }
+        Sub::AutoStartOff(name) => {
+            let hit = Door::open_existing(&ctx.db, cmd_job::clock())
+                .and_then(|door| door.auto_start_off(&name));
+            match hit {
+                Ok(true) => {
+                    say(&format!("記好了：{name} {}", auto_text(false)));
+                    0
+                }
+                Ok(false) => {
+                    say(&format!("沒有照做：{}", unknown(&ctx, &name)));
+                    1
+                }
+                Err(e) => report(&ctx, &e),
+            }
+        }
         Sub::Set(set) => {
             let (keep_checks, keep_pick, keep_ui) =
                 (set.checks.is_none(), set.pick.is_none(), set.ui.is_none());
@@ -125,6 +142,16 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 eprintln!("{why}");
                 return 2;
             }
+            // 換了位置或遠端，不用等人按的設定不沿用（`set_project`），要說一聲。
+            let was_auto = (old.as_ref())
+                .is_some_and(|old| old.path != project.path || old.remote != project.remote)
+                && match open_reader(&ctx.db).and_then(|r| match r {
+                    Some(r) => r.auto_start(&project.name),
+                    None => Ok(false),
+                }) {
+                    Ok(on) => on,
+                    Err(e) => return report(&ctx, &e),
+                };
             // 哪些檔算畫面跟跑不跑得起來無關，只改它不用重查（`set_project` 也不清查過的結果）。
             let same = old.is_some_and(|old| {
                 let ui_paths = project.ui_paths.clone();
@@ -154,6 +181,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 say(
                     "專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面沒有沿用；要用就加 --checks、--pick、--ui-paths 再登記一次",
                 );
+            }
+            if was_auto {
+                say(&format!("專案換了位置或遠端，{}", auto_text(false)));
             }
             after_set(&ctx, &door, &project.name, same)
         }
@@ -262,6 +292,8 @@ fn wait_note(door: &Door) -> &'static str {
 enum Sub {
     Set(Set),
     Check(String),
+    /// 改回要等你按〔開始〕的專案。
+    AutoStartOff(String),
     /// 帶名字就只印那一個，連查到的每一項。
     List(Option<String>),
 }
@@ -294,7 +326,9 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
     while let Some(arg) = it.next() {
         let text = arg.to_string_lossy().into_owned();
         match text.as_str() {
-            "--local" | "--no-checks" | "--no-pick" | "--no-ui" => flags.push((text, None)),
+            "--local" | "--no-checks" | "--no-pick" | "--no-ui" | "--on" | "--off" => {
+                flags.push((text, None))
+            }
             "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" | "--ui-paths" => {
                 match it.next() {
                     Some(v) if !v.to_string_lossy().starts_with("--") => {
@@ -348,7 +382,31 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             }
             Sub::Check(positional.first().cloned().unwrap_or_default())
         }
+        Some("auto-start") => {
+            let (on, off) = (has("--on"), has("--off"));
+            if flags
+                .iter()
+                .any(|(f, _)| !["--db", "--on", "--off"].contains(&f.as_str()))
+            {
+                errors.push("project auto-start 只收 --off 與 --db".to_string());
+            }
+            if positional.len() != 1 {
+                errors.push("project auto-start 後面要接一個專案名".to_string());
+            }
+            if on {
+                errors.push(
+                    "project auto-start 不收 --on：現在每件自動開的小修都等你按〔開始〕，指令只能改回要等（--off）"
+                        .to_string(),
+                );
+            } else if !off {
+                errors.push("project auto-start 要給 --off".to_string());
+            }
+            Sub::AutoStartOff(positional.first().cloned().unwrap_or_default())
+        }
         Some("set") => {
+            if has("--on") || has("--off") {
+                errors.push("--on、--off 是 project auto-start 的".to_string());
+            }
             let name = match positional.as_slice() {
                 [one] if !one.trim().is_empty() => one.trim().to_string(),
                 [] => {
@@ -407,7 +465,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             })
         }
         _ => {
-            errors.push("project 後面要接 set、check 或 list".to_string());
+            errors.push("project 後面要接 set、check、auto-start 或 list".to_string());
             Sub::List(None)
         }
     };
@@ -450,6 +508,14 @@ fn bad_paths<'a>(flag: &str, paths: impl Iterator<Item = &'a String>) -> Vec<Str
             )
         })
         .collect()
+}
+
+/// 自動開的小修要不要等你按〔開始〕，接在專案名後面。
+fn auto_text(on: bool) -> &'static str {
+    match on {
+        true => "自動開的小修不用等你按〔開始〕，做到〔合併〕才等你",
+        false => "自動開的小修要等你按〔開始〕",
+    }
 }
 
 /// 登記了哪些檔算畫面；沒登記的寫明會怎樣。
@@ -606,13 +672,17 @@ fn list(ctx: &Ctx) -> u8 {
             Ok(c) => c,
             Err(e) => return report(ctx, &e),
         };
+        let auto = match reader.auto_start(&p.name) {
+            Ok(on) => auto_text(on),
+            Err(e) => return report(ctx, &e),
+        };
         let remote = p.remote.as_deref().unwrap_or("沒有（只用本機）");
         let checks = p.checks.as_deref().unwrap_or("還沒登記");
         let pick = (p.pick.as_ref()).map_or_else(String::new, |v| {
             format!("，改了哪裡先跑哪種 {}", picks_text(v))
         });
         say(&format!(
-            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}，畫面 {}；{}",
+            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}，畫面 {}；{auto}；{}",
             p.name,
             p.path,
             p.branch,

@@ -12,6 +12,7 @@
 pub mod act;
 pub mod args;
 pub mod criteria;
+pub mod leftover;
 pub mod list;
 pub mod new;
 pub mod show;
@@ -87,6 +88,8 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Give { db, .. }
         | Cmd::Switch { db, .. }
         | Cmd::SwitchBack { db, .. }
+        | Cmd::Settle { db, .. }
+        | Cmd::TakeBack { db, .. }
         | Cmd::Criteria { db, .. } => db.clone(),
     };
     let home = std::env::var_os("HOME");
@@ -135,6 +138,10 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             ..
         } => act::switch(&ctx, job, seen, to, back_to, why),
         Cmd::SwitchBack { job, seen, why, .. } => act::switch_back(&ctx, job, seen, why),
+        Cmd::Settle {
+            item, how, said, ..
+        } => leftover::settle(&ctx, item, how, said),
+        Cmd::TakeBack { item, why, .. } => leftover::take_back(&ctx, item, why),
         Cmd::Criteria { job, set: None, .. } => criteria::show(&ctx, job),
         Cmd::Criteria {
             job,

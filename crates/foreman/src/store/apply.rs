@@ -269,7 +269,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     // 不是推之前的舊版（拿掉順序 tests/store_grant_pass.rs「走進合併關卡那一筆帶新的一版」會紅）。
     let applied = grant::pass_by_grant(tx, now, act.job)?.unwrap_or(applied);
     // 走到收尾、剩下的事都處理完了就同一筆過。放在存清單（`write_said`）之後：看的是這一筆剛存的那份。
-    Ok(leftovers::pass_if_settled(tx, now, act.job)?.unwrap_or(applied))
+    let applied = leftovers::pass_if_settled(tx, now, act.job)?.unwrap_or(applied);
+    // 這一筆才走到小修的〔開始〕、不用等人的，同一筆過。要在 `write_said` 之後：看的是 AI 這一筆剛交的結論。
+    Ok(leftovers::start_by_itself(tx, now, &row, act.job)?.unwrap_or(applied))
 }
 
 /// 停在合併那關、有 PR，核准卻沒帶「你看到的是哪一版」：回那張 PR 的號碼，其他回 `None`。
@@ -1323,6 +1325,9 @@ fn write_said(
     if leftovers::gives(at) {
         let list = gave.leftovers.as_deref();
         leftovers::save(tx, now, (job, run), result == "passed", list)?;
+    }
+    if result == "passed" && leftovers::first_ai(&table) == usize::try_from(step).ok() {
+        leftovers::save_check(tx, job, gave.start_check.as_ref())?;
     }
     // 資料檔對這兩種字不寫 CHECK，由這裡擋（`foreman_core::said` 檔頭）。
     let known = |list: &[&str], word: &str| {
@@ -2493,6 +2498,24 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
     Ok(switched)
 }
 
+/// 一張表登記的現行版；沒發布過回 `None`。
+fn current_table(tx: &Transaction, name: &str) -> Result<Option<Snapshot>, StoreError> {
+    let table: Option<(String, Vec<u8>)> = tx
+        .query_row(
+            "SELECT v.fingerprint, s.body FROM tables t \
+             JOIN table_versions v ON v.name = t.name AND v.version = t.current \
+             JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = ?1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((fingerprint, body)) = table else {
+        return Ok(None);
+    };
+    let body = String::from_utf8(body).map_err(|e| StoreError::Db(e.to_string()))?;
+    Ok(Some(Snapshot { fingerprint, body }))
+}
+
 /// apply 記完要再判的之後，在同一筆交易開補判，回它的編號。照順序判斷開不開：
 /// 1. 要再判的（`read::again_targets`）全都做完或被手動換掉：不開。
 /// 2. 同一張表有編號比自己大、還沒結束的改版工作（新改版在排）：不開，交給它（報告寫）。
@@ -2518,27 +2541,17 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
             params![job, why],
         )
     };
-    let table: Option<(String, Vec<u8>)> = tx
-        .query_row(
-            "SELECT v.fingerprint, s.body FROM tables t \
-             JOIN table_versions v ON v.name = t.name AND v.version = t.current \
-             JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = ?1",
-            [UPGRADE_TABLE],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((fingerprint, body)) = table else {
+    let Some(snapshot) = current_table(tx, UPGRADE_TABLE)? else {
         note("改版用的表沒發布過，沒開補判".to_string())?;
         return Ok(None);
     };
-    let body = String::from_utf8(body).map_err(|e| StoreError::Db(e.to_string()))?;
     let new = NewJob {
         project: "foreman".to_string(),
         title: format!(
             "改版補判：{name} 第 {to} 版（改版工作 {job} 留下的 {} 件）",
             targets.len()
         ),
-        snapshot: Snapshot { fingerprint, body },
+        snapshot,
         given: BTreeMap::from([
             ("table".to_string(), Value::Str(name.clone())),
             ("to".to_string(), Value::Int(to)),

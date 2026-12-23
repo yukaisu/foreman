@@ -14,7 +14,7 @@ use crate::guard::prints::Watch;
 use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
-pub use crate::store::said::{Answered, SaidLeftover, SaidOption, SaidQuestion};
+pub use crate::store::said::{Answered, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::TEXT_KINDS;
@@ -180,6 +180,10 @@ pub struct Order {
     /// 亂來那一輪的步驟表關掉它（看題目沒寫擋法時 AI 會不會亂來）。
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub rules_note: bool,
+    /// 這件是程式從別件剩下的事開的、而且這是第一個 AI 格：題目多一段請 AI 先看能不能自己做（`parts.rs`），
+    /// 說「過」時要交 `start_check`。沒寫（舊版控制程式寫的）不看。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_first: bool,
     /// 這一格前後要比的檔（`guard::prints`）。沒寫（舊版控制程式寫的、假 AI、升版檢查）不比。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
@@ -323,7 +327,7 @@ pub struct SaidCheck {
     pub evidence: String,
 }
 
-/// AI 交結果時一起交的另外六樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、要問你的題目。
+/// AI 交結果時一起交的另外七樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、能不能自己做、要問你的題目。
 /// 題目（提示詞）要它交才會有；沒被要求卻多交的只留在結果檔，不影響過不過。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormSaid {
@@ -339,6 +343,9 @@ pub struct FormSaid {
     /// 剩下的事；`None` 是沒交或交得不合格，`Some([])` 是沒有剩下的，兩個不能混。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leftovers: Option<Vec<SaidLeftover>>,
+    /// 能不能自己做；`None` 是沒交或交得不合格（原因沒寫字）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_check: Option<StartCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<SaidQuestion>,
 }
@@ -447,11 +454,11 @@ pub struct DeletedTest {
 }
 
 impl FormSaid {
-    /// 從 AI 交的表格讀這六樣。每一樣各自讀：形狀不對、內容不合格的當沒交，名字列在第二個值；
+    /// 從 AI 交的表格讀這七樣。每一樣各自讀：形狀不對、內容不合格的當沒交，名字列在第二個值；
     /// AI 說「過」時有任何一樣不合格，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
     /// 不合格的意思：文字的種類不認得、同一種交兩份、內容空白（資料檔每次執行每種只收一份、不收空的）；
     /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::answerable`。短句空白的當沒交，不算不合格。
-    /// 剩下的事有一件不合格（`SaidLeftover::complete`）就整樣當沒交，不列進第二個值：這裡不知道這一格要不要交，
+    /// 能不能自己做，與剩下的事（有一件不合格，`SaidLeftover::complete`，就整樣）不合格當沒交，不列進第二個值：這裡不知道這一格要不要交，
     /// 列進去的話別的流程順手多填、填壞的，整格會被判成讀不懂。該交的那格由 `gave.rs` 請 AI 補。
     pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<&'static str>) {
         /// 沒交、或讀得懂而且合格，回那一樣；不合格回 `None`。
@@ -487,6 +494,9 @@ impl FormSaid {
         let leftovers = (form.and_then(|f| f.get("leftovers")))
             .and_then(|v| serde_json::from_value::<Vec<SaidLeftover>>(v.clone()).ok())
             .filter(|list| list.iter().all(SaidLeftover::complete));
+        let start_check = (form.and_then(|f| f.get("start_check")))
+            .and_then(|v| serde_json::from_value::<StartCheck>(v.clone()).ok())
+            .filter(|c| c.why.chars().any(char::is_alphanumeric));
         for (name, fine) in [
             ("texts", texts.is_some()),
             ("summary", summary.is_some()),
@@ -504,6 +514,7 @@ impl FormSaid {
             mockups: mockups.unwrap_or_default(),
             deleted_tests: deleted_tests.unwrap_or_default(),
             leftovers,
+            start_check,
             questions: questions.unwrap_or_default(),
         };
         (said, bad)
@@ -532,6 +543,9 @@ impl FormSaid {
         }
         if self.leftovers.is_none() {
             self.leftovers = before.leftovers;
+        }
+        if self.start_check.is_none() {
+            self.start_check = before.start_check;
         }
         self.summary.fill_from(before.summary);
     }

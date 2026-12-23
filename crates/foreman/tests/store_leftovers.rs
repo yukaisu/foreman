@@ -12,7 +12,7 @@ use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Act, Actor, Applied, By, JobId, Move, MoveAct, NewChild, NewJob, OpenChildren, Opened, Opening,
     Publish, SettleAct, SettleHow, Settled, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow,
-    Words, WrapUp,
+    TakeBackAct, Words, WrapUp,
 };
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::place::Place;
@@ -590,6 +590,26 @@ fn switching_to_a_version_without_wrap_up_is_refused() {
         matches!(back, Err(StoreError::SwitchRefused { .. })),
         "{back:?}"
     );
+}
+
+/// 換到沒有收尾那版之後，處理過的不准放回清單：放回去的話最後一格的結果會一直被拒，沒有出口。
+#[test]
+fn nothing_goes_back_on_the_list_without_a_wrap_up() {
+    let t = t("back-plain");
+    t.publish(WRAP, "做一件事");
+    let job = t.open(WRAP);
+    let list = vec![dropped("舊文案", "stale", None)];
+    t.give(job, passed(1, None), Some(list)).unwrap();
+    t.publish(PLAIN, "做一件事");
+    let reason = "壞了".to_string();
+    send(&t.h, job, Event::Broken { run: 2, reason }, Actor::Program).unwrap();
+    t.switch(job, 2, SwitchHow::MoveOn).unwrap();
+
+    let before = dump(&t.db);
+    let (why, by) = (words("還沒改"), By::Cli);
+    let e = t.h.take_back(TakeBackAct { item: 1, why, by }).unwrap_err();
+    assert!(e.to_string().contains("沒有收尾關卡"), "{e}");
+    assert_eq!(dump(&t.db), before);
 }
 
 /// 同名的關卡一版是收尾、另一版不是：換過去照新版那一格算，不照搬。
