@@ -1104,7 +1104,7 @@ fn watcher(
     #[cfg(debug_assertions)]
     if test_guard() {
         config.guard_fake = true;
-        config.own_places = own_places(db, exe.clone(), tables, ledger, &config);
+        config.own_places = own_places(db, exe.clone(), (tables, ledger, backups), &config);
     }
     if !matches!(ai, Launch::Fake) {
         config.watch_files = true;
