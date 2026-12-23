@@ -299,7 +299,7 @@ fn list(s: &mut State, remote: &Path, repo: &str, rest: &[&str]) -> GhOut {
         .map(|i| {
             let head = shown_head(s, remote, i);
             let p = &s.prs[i];
-            json!({"headRefOid": head, "number": p.number, "state": p.state, "url": url(repo, p.number)})
+            json!({"baseRefName": p.base, "headRefOid": head, "number": p.number, "state": p.state, "url": url(repo, p.number)})
         })
         .collect();
     ok(format!("{}\n", Value::Array(rows)))
@@ -385,6 +385,7 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
             "url" => json!(url(&p.repo, p.number)),
             "state" => json!(p.state),
             "headRefOid" => json!(head),
+            "baseRefName" => json!(p.base),
             "statusCheckRollup" => {
                 if s.faults.red_next_new > 0 && !s.faults.ci.contains_key(&head) {
                     s.faults.red_next_new -= 1;

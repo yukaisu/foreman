@@ -50,7 +50,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
-import { NEXT_QUESTION_MS } from '../web/js/act.js';
+import { CONFIRM_GAP_MS, NEXT_QUESTION_MS } from '../web/js/act.js';
 import { stoppedBecause } from '../web/js/text.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -205,6 +205,8 @@ async function openPage(browser, width, url, { expectNet = false } = {}) {
   return { page, consoleErrors, presses };
 }
 
+// 要按兩下的鈕：第一下之後要隔 CONFIRM_GAP_MS 才算第二下，多等 0.1 秒再按。
+const gap = (page) => page.waitForTimeout(CONFIRM_GAP_MS + 100);
 const waitReady = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 5000 }).then(() => true, () => false);
 // 等一個選擇器出現：出現回 true，逾時回 false（逾時就是對不上，由呼叫端寫原因）。
 const appear = (page, sel, timeout = 3000) => page.waitForSelector(sel, { timeout, state: 'attached' }).then(() => true, () => false);
@@ -1091,6 +1093,7 @@ async function checkTwice(browser, url, doc) {
     if (got?.text !== '核准' || got.confirm) bad.push(`412〔核准〕等 3.2 秒後是「${got?.text}」，該變回「核准」`);
     before = presses.n;
     await page.click(b14);
+    await gap(page);
     await page.click(b14);
     const rowOk = await appear(page, '#board [data-job="412"] .res[data-result="ok"]');
     const footOk = await appear(page, '#panel .pf .res[data-result="ok"]');
@@ -1111,6 +1114,102 @@ async function checkTwice(browser, url, doc) {
   } finally {
     await page.close();
   }
+  return { bad, consoleErrors };
+}
+
+// 收不回的鈕手滑按不出去：連點兩下、按住 Enter 都收到 0 次，停一下再按才收到 1 次。只數那顆鈕送的，打開面板自動送的 B78 不算。
+//   按的是 normal 停在合併那件的〔合併〕、trouble 失敗那件的〔放棄〕與在做那件的〔檢查過了就自己合〕（勾上兩下、取消勾一下）。
+async function checkSlip(browser, base) {
+  const bad = [];
+  const consoleErrors = [];
+  const open = async (name, code, pick) => {
+    const got = await openPage(browser, WIDTHS[0], `${base}?f=${name}`);
+    const sent = { n: 0 };
+    got.page.on('request', (r) => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/api/press') && r.postDataJSON()?.button === code) sent.n++;
+    });
+    const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
+    const job = fx.snapshot.jobs.find(pick);
+    if (!job || !(await waitReady(got.page)) || !(await openJob(got.page, job.id))) throw new Error(`手滑：${name} 沒有帶 ${code} 的那件、或面板沒打開`);
+    return { ...got, sent };
+  };
+  // 對上回 true；對不上寫一句、回 false，那顆鈕可能已經不在了，後面接著按的就不做。
+  const want = (sent, n, what) => {
+    if (sent.n !== n) bad.push(`${what}，假後端收到 ${sent.n} 次，該是 ${n} 次`);
+    return sent.n === n;
+  };
+  // 按住 Enter：第一次重送前那段停頓有的電腦比 0.6 秒長，先隔 0.7 秒，再每 30 毫秒重送一次。
+  // 只重送 10 次（共約 1 秒）：機器忙時拖過 3 秒，紅色那顆自己收回，後面就對不上。
+  const hold = async (page) => {
+    await page.keyboard.down('Enter');
+    await gap(page);
+    for (let i = 0; i < 10; i++) {
+      await page.keyboard.down('Enter');
+      await page.waitForTimeout(30);
+    }
+    await page.keyboard.up('Enter');
+  };
+  const merge = '#panel .pf button[data-button="B24"]';
+  const canMerge = (j) => j.buttons?.B24?.can && j.you?.kind === 'merge';
+
+  const a = await open('normal', 'B24', canMerge);
+  await a.page.dblclick(merge);
+  await gap(a.page);
+  if (want(a.sent, 0, '〔合併〕連點兩下')) {
+    await a.page.click(merge);
+    await a.page.waitForTimeout(300);
+    want(a.sent, 1, '〔合併〕連點之後停一下再按');
+  }
+
+  const b = await open('normal', 'B24', canMerge);
+  await b.page.focus(merge);
+  await hold(b.page);
+  if (want(b.sent, 0, '〔合併〕按住 Enter')) {
+    if ((await b.page.textContent(merge)) !== '確定合併？') bad.push('〔合併〕按住 Enter 之後，按鈕該停在「確定合併？」');
+    await b.page.keyboard.press('Enter');
+    await b.page.waitForTimeout(300);
+    want(b.sent, 1, '〔合併〕按住放開後再按一次 Enter');
+  }
+
+  // 寫原因的格子：第一下之後馬上寫好、按住 Enter，頭一下太快不算，重送的也不算。
+  const d = await open('trouble', 'B23', (j) => j.state === 'failed' && j.buttons?.B23?.can);
+  const why = '#panel .reason input[data-draft]';
+  await d.page.click('#panel .pf button[data-button="B23"]');
+  await d.page.fill(why, '先不做');
+  await d.page.focus(why);
+  await hold(d.page);
+  want(d.sent, 0, '〔放棄〕寫原因的格子按住 Enter');
+
+  const c = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
+  const box = '#panel input[data-button="B25"]';
+  await c.page.dblclick(box);
+  await gap(c.page);
+  if (want(c.sent, 0, '〔檢查過了就自己合〕連點兩下')) {
+    await c.page.click('#panel button.confirm[data-button="B25"]');
+    if (!(await appear(c.page, `${box}:checked`))) bad.push('〔檢查過了就自己合〕按了〔確定勾上？〕沒變成勾著');
+    want(c.sent, 1, '〔檢查過了就自己合〕停一下按〔確定勾上？〕');
+    await c.page.click(box);
+    await c.page.waitForTimeout(300);
+    want(c.sent, 2, '取消勾〔檢查過了就自己合〕按一下');
+  }
+  // 第一下之後馬上在紅色那顆上按住 Enter：頭一下太快不算，重送的也不算。
+  const e = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
+  await e.page.click(box);
+  await e.page.focus('#panel button.confirm[data-button="B25"]');
+  await hold(e.page);
+  want(e.sent, 0, '〔確定勾上？〕按住 Enter');
+  // 焦點在紅色那顆時剛好有新資料、整頁重畫：焦點要留在它上面，不然接著按 Enter 沒反應。
+  const f = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
+  await f.page.click(box);
+  await f.page.focus('#panel button.confirm[data-button="B25"]');
+  await f.page.evaluate(async () => (await import('/js/main.js')).redraw());
+  if (!(await f.page.evaluate(() => document.activeElement?.matches('button.confirm[data-button="B25"]')))) bad.push('〔確定勾上？〕重畫後焦點不在它上面');
+
+  for (const x of [a, b, c, d, e, f]) {
+    consoleErrors.push(...x.consoleErrors);
+    await x.page.close();
+  }
+  seen.replyKinds.add('手滑');
   return { bad, consoleErrors };
 }
 
@@ -1139,6 +1238,7 @@ async function checkReason(browser, url, fx) {
     await page.fill(box, '來源網站改版了，先不做');
     const label = await page.textContent(b23);
     if (label !== '確定放棄？') bad.push(`${job.id} 寫了原因後按鈕是「${label}」，該是「確定放棄？」`);
+    await gap(page);
     await page.click(b23);
     if (!(await appear(page, '#panel .pf .res[data-result="ok"]'))) bad.push(`${job.id} 寫了原因按〔確定放棄？〕後沒出現成功的結果字`);
     if (presses.n - before !== 1) bad.push(`${job.id} 寫了原因按〔確定放棄？〕，假後端共收到 ${presses.n - before} 次，該是 1 次`);
@@ -3337,7 +3437,7 @@ function report(lines) {
 }
 
 // 在做、有 PR、後面還有合併關卡的那件（trouble 的 458）：點開摘要，面板按鈕區有〔檢查過了就自己合〕、沒勾、按得動；
-// 勾了照假資料的回覆變成勾著。截那個面板（真的控制程式那邊走流程小表沒有真的 PR，這格只在這裡截）。查完關掉面板。
+// 勾上要按兩下：按一下還沒勾、旁邊出紅色〔確定勾上？〕，按那顆才照假資料的回覆變成勾著。截那個面板（真的控制程式那邊走流程小表沒有真的 PR，這格只在這裡截）。查完關掉面板。
 async function checkMergeGrant(page, fx, out) {
   const job = fx.snapshot.jobs.find((j) => j.buttons?.B25 && j.state === 'working');
   if (!job) return ['在做的〔檢查過了就自己合〕：假資料裡沒有在做、帶 B25 的工作'];
@@ -3352,6 +3452,12 @@ async function checkMergeGrant(page, fx, out) {
   if (before.checked || before.disabled || before.label !== '檢查過了就自己合') bad.push(`在做的〔檢查過了就自己合〕：該沒勾、按得動、寫「檢查過了就自己合」，現在勾著 ${before.checked}、停用 ${before.disabled}、寫「${before.label}」`);
   await page.locator('#panel').screenshot({ path: join(out, 'going-pr-merge-grant.png') });
   await page.click(box);
+  const sure = '#panel button.confirm[data-button="B25"]';
+  if (!(await appear(page, sure))) return [...bad, '在做的〔檢查過了就自己合〕：按一下沒出紅色的確認鈕'];
+  if (await page.isChecked(box)) bad.push('在做的〔檢查過了就自己合〕：按一下就勾上了，該按兩下');
+  await page.locator('#panel').screenshot({ path: join(out, 'going-pr-merge-grant-sure.png') });
+  await gap(page);
+  await page.click(sure);
   const on = await page.waitForFunction((s) => document.querySelector(s)?.checked === true, box, { timeout: 5000 }).then(() => true, () => false);
   if (!on) bad.push('在做的〔檢查過了就自己合〕：勾了 5 秒內沒變成勾著');
   else await page.locator('#panel').screenshot({ path: join(out, 'going-pr-merge-grant-on.png') });
@@ -3514,6 +3620,7 @@ async function runFixtures(chromium) {
     const loadFx = async (n) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${n}.json`), 'utf8'));
     const flows = [
       ['press', '兩次確認與連按', await checkTwice(browser, `${srv.url}?f=normal`, doc)],
+      ['press', '手滑', await checkSlip(browser, srv.url)],
       ['press', '原因框', await checkReason(browser, `${srv.url}?f=trouble`, await loadFx('trouble'))],
       ['press', '每種回應', await checkReplies(browser, `${srv.url}?f=act-replies`, await loadFx('act-replies'), doc)],
       ['press', '斷線', await checkDown(browser, `${srv.url}?f=normal`, doc)],
@@ -3771,7 +3878,10 @@ async function walkFlow(browser, f, out, look) {
       }
       await look(shot, page);
       if (!(await click(sel, what))) return false;
-      if (twice && !(await click(sel, `${what}（第二下）`))) return false;
+      if (twice) {
+        await gap(page);
+        if (!(await click(sel, `${what}（第二下）`))) return false;
+      }
       return true;
     };
     if (!(await click(`${row} button[data-button="B10"]`, '〔看摘要〕'))) return bad;
@@ -4256,8 +4366,8 @@ async function stageFourTables(dir, implementMs) {
   }
   await writeFile(join(dir, 'plan.turns'), fill(await readFile(join(STAGE4, 'plan.turns'), 'utf8')));
   for (const png of ['phone.png', 'desktop.png']) await cp(join(STAGE4, png), join(dir, png));
-  if (toml.split('timeout_min = 60\n').length !== 2) throw new Error('合併那格的時限不是剛好一處 60');
-  await writeFile(join(tables, 'code-change.toml'), toml.replace('timeout_min = 60\n', 'timeout_min = 2\n'));
+  if (toml.split('timeout_min = 180\n').length !== 2) throw new Error('合併那格的時限不是剛好一處 180');
+  await writeFile(join(tables, 'code-change.toml'), toml.replace('timeout_min = 180\n', 'timeout_min = 2\n'));
   return join(tables, 'code-change.toml');
 }
 
@@ -4414,6 +4524,7 @@ async function walkStageFour(browser, exe, out) {
       for (const t = Date.now(); Date.now() - t < 1500; await page.waitForTimeout(100)) {
         const said = await page.locator(sel).first().textContent({ timeout: 200 }).catch(() => null);
         if (said?.startsWith('確定')) {
+          await gap(page);
           await page.click(sel);
           break;
         }

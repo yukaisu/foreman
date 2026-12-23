@@ -92,6 +92,7 @@ fn order() -> ProgramOrder {
                 carried_allowed: true,
                 poll_ms: Some(10),
                 no_checks_ms: Some(50),
+                errors_ms: None,
             }),
         }),
         outbound: Some(foreman::outbound::OutboundSpec {

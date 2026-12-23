@@ -13,7 +13,9 @@ use foreman::engine::program::github::wait_ci::{Ci, judge};
 use foreman::engine::program::message::{PrSaid, ProgramOutcome};
 use foreman::github::fake::Ci as FakeCi;
 use serde_json::Value;
-use workspace_common::{Site, assert_passed, broken, failed, now_ms, pr_of, sh_git, site};
+use workspace_common::{
+    Site, act_with, assert_passed, broken, failed, now_ms, pr_of, sh_git, site,
+};
 
 const BRANCH: &str = "foreman/1217-1";
 
@@ -558,7 +560,7 @@ fn fake_output_has_the_same_fields_as_real_gh() {
                 "view",
                 "1",
                 "--json",
-                "number,url,state,headRefOid,mergeable,statusCheckRollup",
+                "number,url,state,headRefOid,baseRefName,mergeable,statusCheckRollup",
             ],
             None,
         )
@@ -590,7 +592,7 @@ fn fake_output_has_the_same_fields_as_real_gh() {
                 "--state",
                 "all",
                 "--json",
-                "number,url,state,headRefOid",
+                "number,url,state,headRefOid,baseRefName",
             ],
             None,
         )
@@ -754,4 +756,91 @@ fn the_pr_gets_the_body_from_the_order() {
     let o = s.gh_act(&order);
     assert!(matches!(o, ProgramOutcome::Passed { .. }));
     assert!(s.hub_state().prs[0].body.ends_with("`fixes #9`\n"));
+}
+
+/// 等檢查那格過了之後才變紅（或又跑起來），PR 還是同一版：按〔合併〕不合。
+/// 把「平常就不再看檢查」的條件（`if ours || !known.is_empty() || at != pr.head`）放回 `merge.rs` 這支會紅。
+#[test]
+fn merge_looks_at_the_checks_again_even_when_nothing_moved() {
+    let s = site("gh-merge-again");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = head(&s);
+    let ready = pr_of(&s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr), &[])));
+    assert_eq!(ready.state, "mergeable");
+
+    s.hub_set(|st| st.faults.ci_default = FakeCi::Red);
+    let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(ready.clone()), &[&h]));
+    assert!(failed(o.clone()).contains("檢查沒過：test"), "{o:?}");
+    assert_eq!(pr_of(&o).state, "checking");
+
+    s.hub_set(|st| st.faults.ci_default = FakeCi::Running);
+    let mut order = s.gh_order(1, 8, "merge", Some(ready.clone()), &[&h]);
+    order.deadline = Some(now_ms() + 60_000 + 200);
+    assert!(broken(s.gh_act(&order)).contains("還沒有結果"));
+    assert!(!s.hub_state().calls.iter().any(|c| c.starts_with("merged")));
+
+    s.hub_set(|st| st.faults.ci_default = FakeCi::Green);
+    let o = s.gh_act(&s.gh_order(1, 9, "merge", Some(ready), &[&h]));
+    assert_eq!(pr_of(&o).state, "merged");
+}
+
+/// 目標分支在 GitHub 上被改掉：開 PR、等檢查、合併都停下，合併次數是 0；改回來再試就合得進去。
+/// 已經合進別的分支的，不記成已合併。
+#[test]
+fn a_pr_pointing_at_another_branch_is_never_merged_or_counted_as_merged() {
+    let s = site("gh-base");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = head(&s);
+    sh_git(&s.remote, &["branch", "release", "main"]);
+    let try_all = |run: u64| {
+        ["open-pr", "wait-ci", "merge"].map(|a| {
+            let had = (a != "open-pr").then(|| pr.clone());
+            broken(s.gh_act(&s.gh_order(1, run, a, had, &[&h])))
+        })
+    };
+    s.hub_set(|st| st.prs[0].base = "release".to_string());
+    for why in try_all(6) {
+        assert!(
+            why.contains("目標現在是 release，不是登記的主分支 main"),
+            "{why}"
+        );
+    }
+    assert!(!s.hub_state().calls.iter().any(|c| c.starts_with("merged")));
+
+    // 關著的 PR 改不了目標：說的是被關掉，不叫人去改目標。
+    s.hub_set(|st| st.prs[0].state = "CLOSED".to_string());
+    for a in ["wait-ci", "merge"] {
+        let why = broken(s.gh_act(&s.gh_order(1, 6, a, Some(pr.clone()), &[&h])));
+        assert!(why.contains("被關掉了"), "{why}");
+    }
+    s.hub_set(|st| st.prs[0].state = "OPEN".to_string());
+
+    s.hub_set(|st| st.prs[0].base = "main".to_string());
+    let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr.clone()), &[&h]));
+    assert_eq!(pr_of(&o).state, "merged");
+
+    s.hub_set(|st| st.prs[0].base = "release".to_string());
+    for why in try_all(8) {
+        assert!(why.contains("合進了 release"), "{why}");
+    }
+}
+
+/// 查完到送出合併之間目標被改掉：GitHub 照合，合完再查一次要認出來、停下，不記成已合併。
+#[test]
+fn a_base_changed_right_at_the_merge_is_noticed_afterwards() {
+    let s = site("gh-base-late");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = head(&s);
+    let order = s.gh_order(1, 6, "merge", Some(pr), &[&h]);
+    let o = act_with(&order, &mut |m| {
+        if m == "merge:merged" {
+            s.hub_set(|st| st.prs[0].base = "release".to_string());
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(broken(o).contains("合進了 release"));
 }

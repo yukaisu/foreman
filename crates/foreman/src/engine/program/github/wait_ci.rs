@@ -1,4 +1,5 @@
-//! `wait-ci`：等 PR 上的自動檢查跑完。每隔一段時間（正式 15 秒）`gh pr view --json state,headRefOid,statusCheckRollup`。
+//! `wait-ci`：等 PR 上的自動檢查跑完。每隔一段時間（正式 15 秒）`gh pr view --json state,headRefOid,baseRefName,statusCheckRollup`。
+//! PR 的目標不是登記的主分支 → 停下（`wrong_base`）。
 //!
 //! 先看 GitHub 上 PR 現在是哪一版（`headRefOid`），跟資料檔記的那一版（`head`，控制程式推的）比：
 //! | GitHub 那一版 | 怎麼辦 |
@@ -20,7 +21,7 @@ use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
-    merged_elsewhere, need, others, passed, retrying, short,
+    merged_elsewhere, need, others, passed, retrying, short, wrong_base,
 };
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
@@ -56,7 +57,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 "view",
                 &n,
                 "--json",
-                "state,headRefOid,statusCheckRollup",
+                "state,headRefOid,baseRefName,statusCheckRollup",
             ],
             None,
         )) {
@@ -64,6 +65,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Err(step) => return Ok(step),
         };
         mark("wait-ci:viewed")?;
+        if let Some(stop) = wrong_base(&v, &ctx.ws.project.branch, pr.number) {
+            return Ok(stop);
+        }
         let at = v["headRefOid"].as_str().unwrap_or("").to_string();
         let said = |head: &str, state: &str, others: Option<Vec<OtherCommit>>| PrSaid {
             head: head.to_string(),
