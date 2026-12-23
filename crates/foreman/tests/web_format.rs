@@ -427,15 +427,17 @@ fn version_section_and_replies_cover_everything() {
     }
 }
 
-/// 等你類別的代號，照畫面規格的順序由上到下，最後加 `other`。
+/// 等你類別的代號，照畫面規格的順序由上到下，最後加 `other`；`confirm_start`、`scope` 是小修流程的，規格還沒有，位置是這個 repo 定的。
 /// 正本是 now 新版《版面規格》第 8 節的類別表（不在這個 repo）；規格改了先改這裡，再改說明。
-const SPEC_CATEGORIES: [&str; 14] = [
+const SPEC_CATEGORIES: [&str; 16] = [
     "choose",
     "confirm_direction",
+    "confirm_start",
     "approve_plan",
     "missing_fact",
     "mockup",
     "first_take",
+    "scope",
     "child_cancelled",
     "failed",
     "unreadable",

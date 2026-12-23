@@ -249,6 +249,80 @@ title = "收尾"
 ask = "wrap_up"
 "#;
 
+/// 小修的〔開始〕：寫要改什麼、怎樣算做完 → 等你按開始（鎖住完成條件）→ 寫程式。
+const START_FLOW: &str = r#"format = 8
+name = "start-flow"
+title = "小修到開始"
+
+[[step]]
+id = "brief"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["direction"]
+gives_criteria = true
+
+[[step]]
+id = "start-ok"
+kind = "gate"
+title = "開始"
+ask = "confirm_start"
+reject_to = "brief"
+locks_criteria = true
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 小修改完之後查有沒有超出範圍：寫程式 → 收回改動 → 改到不能改的地方就停 → 改太多行就停 → 審查。
+const SCOPE_FLOW: &str = r#"format = 8
+name = "scope-flow"
+title = "小修查範圍"
+
+[facts.changed_lines]
+type = "int"
+set_by = "collect"
+
+[facts.outside]
+type = "bool"
+set_by = "collect"
+
+[facts.scope_note]
+type = "string"
+set_by = "collect"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "fake-facts"
+sets = ["changed_lines", "outside", "scope_note"]
+
+[[step]]
+id = "outside"
+kind = "gate"
+title = "改到小修不能改的地方"
+ask = "outside"
+when = [{ fact = "outside", op = "eq", value = true }]
+
+[[step]]
+id = "over-size"
+kind = "gate"
+title = "改超過 150 行"
+ask = "over_size"
+when = [{ fact = "changed_lines", op = "gt", value = 150 }]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
 const NEEDS_UI: &str = r#"format = 2
 name = "needs-ui"
@@ -598,6 +672,7 @@ impl World {
         w.page();
         w.merging();
         w.wrapping();
+        w.small_fix();
         w
     }
 
@@ -668,6 +743,81 @@ impl World {
                 ..Act::new(id, event, P)
             })
             .unwrap();
+    }
+
+    /// 小修流程的四件：等你按開始、改太多行、改到畫面、改到 GitHub 自動檢查設定後按過〔交回 wf〕。跟 `merging` 一樣開在最後面。
+    fn small_fix(&mut self) {
+        self.at(430);
+        let id = self.open("confirm_start", "匯出的欄名寫錯", START_FLOW, true);
+        self.pass(
+            id,
+            criteria(&["匯出一次，第三欄標題是「完成日」", "測試 test_export 會過"]),
+            json!({
+                "want": "匯出的檔第三欄寫成「完成曰」，改成「完成日」",
+                "not_doing": "不動欄的順序，不改舊的匯出檔",
+                "outcome": "重新匯出，第三欄的標題是「完成日」",
+            }),
+        );
+        self.text(
+            id,
+            1,
+            "direction",
+            "你要的：匯出的檔第三欄寫成「完成曰」，改成「完成日」。\n",
+        );
+        for (key, title, lines, outside, why) in [
+            (
+                "over_size",
+                "訂單匯出加上門市電話",
+                214,
+                false,
+                "這次共改了 214 行（加的與刪的都算）",
+            ),
+            (
+                "outside",
+                "搜尋沒結果時的那句話改清楚",
+                12,
+                true,
+                "改到畫面：web/search.html。還沒推上 GitHub",
+            ),
+            (
+                "outside_paused",
+                "自動檢查多跑一支測試",
+                6,
+                true,
+                "改到 GitHub 自動檢查的設定：.github/workflows/ci.yml。推上去 GitHub 就可能照新的跑，所以還沒推",
+            ),
+        ] {
+            self.at(420);
+            let id = self.open(key, title, SCOPE_FLOW, true);
+            // 收回改動是程式算的，AI 最後那句問的是別的事：卡上不能拿來當「在問什麼」。
+            self.pass(
+                id,
+                Report::default(),
+                json!({"asks": "要不要順便改檔名？", "did": "改好了"}),
+            );
+            let run = self.run(id);
+            let b = format!("foreman/1209-{id}");
+            let dir = format!("/srv/foreman/foreman.db-repos/j{id}");
+            let note = format!("{why}\n分支 {b}，在 {dir}\ngit -C /srv/repo fetch {dir} {b}:{b}");
+            let facts = BTreeMap::from([
+                ("changed_lines".to_string(), Fact::Int(lines)),
+                fact_bool("outside", outside),
+                ("scope_note".to_string(), Fact::Str(note)),
+            ]);
+            self.event(
+                id,
+                Event::Passed {
+                    run,
+                    facts,
+                    children: None,
+                    report: Report::default(),
+                },
+                P,
+            );
+            if key == "outside_paused" {
+                self.shelve(id, Shelf::Paused);
+            }
+        }
     }
 
     /// 停在各種關卡的。

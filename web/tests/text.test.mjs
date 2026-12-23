@@ -146,14 +146,16 @@ test('第一行粗字：各類的例外', () => {
   const j = (kind, more = {}) => ({ id: 1, title: '標題', state: 'needs_you', you: { kind, asks: null, other: null, detail: null, ...more } });
   assert.equal(headline({ id: 1, title: '標題', state: 'working', you: null }), '標題');
   assert.equal(headline(j('approve_plan', { asks: '計畫寫好了' })), '計畫寫好了');
-  // 五種關卡 AI 沒寫那句：寫那關的固定句（流程本來就停在那等你，不是出事）；AI 寫了照用 AI 的。
+  // 七種關卡 AI 沒寫那句：寫那關的固定句（流程本來就停在那等你，不是出事）；AI 寫了照用 AI 的。
   assert.equal(headline(j('approve_plan')), '計畫寫好了，等你核准');
   assert.equal(headline(j('confirm_direction')), '方向寫好了，等你確認');
+  assert.equal(headline(j('confirm_start')), '要改什麼寫好了，等你按開始');
+  assert.equal(headline(j('scope')), '超出小修範圍，先停下了');
   assert.equal(headline(j('mockup')), '示意圖畫好了，等你看');
   assert.equal(headline(j('first_take')), '初步看法寫好了，等你看');
   assert.equal(headline(j('merge')), '做完了，等你決定要不要合併');
   assert.equal(headline(j('merge', { asks: '可以合了嗎？' })), '可以合了嗎？');
-  // 五種以外照舊寫沒寫原因；原型鍊上的名字不當成關卡。
+  // 七種以外照舊寫沒寫原因；原型鍊上的名字不當成關卡。
   assert.equal(headline(j('report')), NO_ASKS);
   assert.equal(headline(j('revision')), NO_ASKS);
   assert.equal(Object.hasOwn(GATE_SAY, 'toString'), false);
@@ -533,7 +535,9 @@ test('nextDue：最早那個還沒到的併進或晚點提醒時間；過去的�
 test('完成條件：狀態字、版號那句、逐條結果照舊版時那一句', () => {
   assert.deepEqual(['met', 'not_met', 'cant_tell', null, 'odd'].map(criteriaVerdict), ['達到', '沒達到', '看不出來', '還沒判', '還沒判']);
   assert.equal(criteriaHead({ version: 0 }), 'AI 寫在計畫裡的草稿；按〔核准〕時鎖成第 1 版。');
-  assert.equal(criteriaHead({ version: 1 }), '第 1 版，核准計畫時鎖住；AI 寫完程式後逐條判。');
+  assert.equal(criteriaHead({ version: 1 }), '第 1 版，你點頭時鎖住；AI 寫完程式後逐條判。');
+  // 小修沒有計畫，草稿寫在〔開始〕那張卡上。
+  assert.equal(criteriaHead({ version: 0 }, 'confirm_start'), 'AI 寫的草稿；按〔開始〕時鎖成第 1 版，之後 AI 改不了。');
   assert.equal(criteriaHead({ version: 2 }), '第 2 版，你改過；AI 寫完程式後逐條判。');
   // 沒判過、判的就是現在這版：不說。
   assert.equal(criteriaStale({ version: 2, judged_version: null }, true), null);

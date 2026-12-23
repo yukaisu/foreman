@@ -288,7 +288,7 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .pb{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 12px}   /* 捲到底不帶動後面的總表 */
 .pb ol{padding-left:18px}
 .pb .r,.pf .r{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.kv{display:grid;grid-template-columns:68px minmax(0,1fr);column-gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
+.kv{display:grid;grid-template-columns:72px minmax(0,1fr);column-gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
 .kv:last-child{border-bottom:0}
 .kv .k{color:var(--fg3)}
 .kv .v{min-width:0;overflow-wrap:anywhere}

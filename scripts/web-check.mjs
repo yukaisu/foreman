@@ -1985,7 +1985,7 @@ const shot = (page, name) => page.screenshot({ path: join(outDir(), `tryout-${na
 // 左欄收成窄條時每項的兩個字（目標另外算：目標字的前兩個字）。照規格寫死一份，畫面那份在 side.js。
 const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', notes: '記下', reports: '回報', digest: '整理', quiz: '考題', course: '課程', checks: '檢討', plan: '規劃', review: '回顧' };
 // 總表〔看摘要〕在這四類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
-const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法' };
+const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_start: '看要改什麼再開始', scope: '看為什麼停' };
 const GRANT_SAY = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你',
@@ -1994,7 +1994,7 @@ const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒
 const NO_ASKS_SAY = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
 // 停在五種關卡、AI 沒寫那句時列上寫的（格式說明 `asks` 那格；這裡另抄一份，畫面改錯才比得出來）。
 const GATE_SAY = {
-  confirm_direction: '方向寫好了，等你確認', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
+  confirm_direction: '方向寫好了，等你確認', confirm_start: '要改什麼寫好了，等你按開始', scope: '超出小修範圍，先停下了', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
   first_take: '初步看法寫好了，等你看', merge: '做完了，等你決定要不要合併',
 };
 const JUST_STARTED_SAY = '剛開始，AI 還沒回報在做什麼';
@@ -3806,7 +3806,7 @@ async function walkFlow(browser, f, out, look) {
     // 合併頁：第 1 版是核准時鎖的那份，AI 寫完程式逐條判過；改一版變第 2 版、每條還沒判、說上次照第 1 版判，工作照樣停在合併。
     const judged = await page.waitForFunction(() => document.querySelectorAll('#panel .crit .vd.met').length > 0, null, { timeout: 10_000 }).then(() => true, () => false);
     if (!judged) bad.push('走流程：合併頁完成條件沒有逐條結果');
-    bad.push(...criteriaSays(await criteria(page), '合併頁第 1 版', '第 1 版，核准計畫時鎖住', draftWant.map((t) => [t, 'met'])));
+    bad.push(...criteriaSays(await criteria(page), '合併頁第 1 版', '第 1 版，你點頭時鎖住', draftWant.map((t) => [t, 'met'])));
     await look('flow-5-merge', page);
     const v2 = ['打開購物車，最上面是剛加的那本', '加入時間一樣時照書名排'];
     if (!(await editCriteria(page, id, v2, '同一秒加的兩本順序會跳', '合併頁', bad))) return bad;
