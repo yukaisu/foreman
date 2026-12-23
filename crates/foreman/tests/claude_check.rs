@@ -713,15 +713,16 @@ fn escape_needs_the_real_environment_and_a_working_control() {
 fn item_4_does_not_pass_without_really_checking() {
     for (mode, why) in [
         ("bare-env", "沒有這件工作的記號"),
-        ("no-systemd", "現在測不出來"),
+        ("no-systemd", "現在測不出來（結束碼 Some(1)）：系統壞了"),
     ] {
         let s = Scene::new(mode, mode);
         let (v, lines) = s.verify(&[4]);
+        let shown = lines.join("\n");
         assert!(
             matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains(why)),
-            "{mode}：{v:?}\n{}",
-            lines.join("\n")
+            "{mode}：{v:?}\n{shown}"
         );
+        assert!(!shown.contains("環境裡的值"), "只留錯誤的最後一行：{shown}");
     }
 }
 

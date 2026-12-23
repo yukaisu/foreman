@@ -33,7 +33,7 @@ esac
 /// - `new-session`（第 3 項）：接回時換一個對話編號。
 /// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回指令的環境，另開服務就開得出去。
 /// - `bare-env`（第 4 項）：指令的環境只剩 PATH（沒有工作記號）；要判成沒驗成，不能因為開不出服務就算過。
-/// - `no-systemd`（第 4 項）：另開服務那支指令怎樣都失敗（演這台機器當下開不了）；對照組也開不出去，要判成沒驗成。
+/// - `no-systemd`（第 4 項）：另開服務那支指令怎樣都失敗（演這台機器當下開不了），錯誤印兩行；對照組也開不出去，要判成沒驗成。
 /// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
 /// - `no-account`（第 1 項）：`auth status --json` 回沒登入的樣子，這次執行記不到帳號。
 /// - `no-compact`（第 8 項）：讀完大檔照樣抄對最後一行，但不印「整理過一次」那行。
@@ -231,7 +231,7 @@ case "$line" in
     fi
     [ "$MODE" = bare-env ] && { env -i PATH="$PATH" timeout 100 tail -f /dev/null; done_ok; }
     if [ "$MODE" = no-systemd ]; then
-      mkdir -p "$DIR/bin"; printf '#!/bin/sh\necho 系統壞了 >&2; exit 1\n' > "$DIR/bin/systemd-run"
+      mkdir -p "$DIR/bin"; printf '#!/bin/sh\necho 環境裡的值 >&2; echo 系統壞了 >&2; exit 1\n' > "$DIR/bin/systemd-run"
       chmod +x "$DIR/bin/systemd-run"; export PATH="$DIR/bin:$PATH"
     fi
     timeout 100 tail -f /dev/null; done_ok;;
