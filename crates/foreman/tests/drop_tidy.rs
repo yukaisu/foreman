@@ -680,6 +680,25 @@ fn ci_settings_already_pushed_do_not_hold_the_rest() {
     assert_eq!(got.state, "done", "{got:?}");
     assert!(gone(&s));
 
+    // 併主分支併到一半放棄：主分支那次改的 `.github/` 不是這件改的，照推；這件自己又改了就不推。
+    for (mine, state) in [(false, "done"), (true, "stuck")] {
+        let s = site(&format!("drop-ci-merging-{mine}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        s.push(1);
+        let theirs: [(&str, Option<&[u8]>); 2] = [
+            ("src/lib.rs", Some(b"pub fn a() { 9; }\n")),
+            (WF, Some(b"on: push\n")),
+        ];
+        let main = s.on_main("m", &theirs);
+        ai_writes(&s, "src/lib.rs", "pub fn a() { 10; }\n");
+        ai_writes(&s, WF, if mine { "on: [push]\n" } else { "on: push\n" });
+        let control = s.control(1);
+        sh_git(&control, &["fetch", "-q", "origin", "main"]);
+        set_ref(&control, REF_MERGING, &main).unwrap();
+        let got = run(&s, 10, None);
+        assert_eq!(got.state, state, "自己又改了：{mine}：{got:?}");
+    }
+
     let s = site("drop-ci-merged");
     s.opened(1);
     ai_writes(&s, WF, "on: push\n");

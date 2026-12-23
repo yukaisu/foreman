@@ -40,8 +40,8 @@ use crate::outbound::{self, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, changed_paths, git_dir, head,
-    read_ref, set_ref, snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_MERGING, branch, changed_paths, git_dir,
+    head, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -346,15 +346,18 @@ fn keep_branch(
 
 /// 這條分支改到 `.github/`，而且推過的那一版（`pushed`，沒推過是 `None`）還沒有這些改動。
 /// 只看分支最前面那顆的內容：接上舊份那顆只跟著歷史推上去，最前面沒有它的內容，GitHub 不會照它跑，刻意不擋。
-/// 主分支併進來的別人的 `.github/` 不算（`changed_paths` 從分岔那點比）。
+/// 主分支併進來的別人的 `.github/` 不算：`changed_paths` 從分岔那點比；合到一半放棄時（`REF_MERGING` 還在）
+/// 存的提交沒有接上主分支，分岔那點還是舊的，所以跟主分支那顆一樣的檔再扣掉。
 fn ci_not_yet_pushed(control: &Path, main: &str, pushed: Option<&str>) -> Result<bool, String> {
     let mut mine: Vec<String> = changed_paths(control, main)?
         .into_iter()
         .filter(|p| p.starts_with(CI_DIR))
         .collect();
-    if let Some(at) = pushed
-        && !mine.is_empty()
-    {
+    let merging = read_ref(control, REF_MERGING)?;
+    for at in pushed.into_iter().chain(merging.as_deref()) {
+        if mine.is_empty() {
+            break;
+        }
         let out = Git::local(control)
             .args(["diff", "--name-only", "-z", "--no-renames", at, "HEAD"])
             .run()?;
