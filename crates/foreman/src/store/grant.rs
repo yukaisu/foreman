@@ -287,7 +287,8 @@ fn halt_merge(
 }
 
 /// 剛改了完成條件：做到好已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，沒有人按過〔合併〕。
-/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同五種停下），正在跑的合併停下等人按。你自己按過〔合併〕的不動。
+/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同五種停下），正在跑的合併停下等人按。你自己按過〔合併〕的不動：
+/// 那種是停在那關等你按的，做到好那列記的不是這一版。
 pub(super) fn criteria_changed(
     tx: &Transaction,
     now: Millis,
@@ -295,7 +296,7 @@ pub(super) fn criteria_changed(
 ) -> Result<Option<Applied>, StoreError> {
     let by_itself: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM grants g JOIN prs p USING (job_id) WHERE g.job_id = ?1 AND g.what = 'through' \
-         AND g.given = 1 AND g.head = p.head AND p.state <> 'merged' AND p.approved_head IS NOT p.head)",
+         AND g.given = 1 AND g.head = p.head AND p.state <> 'merged')",
         [job],
         |r| r.get(0),
     )?;
