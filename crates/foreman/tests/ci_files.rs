@@ -1,5 +1,6 @@
-//! 守 GitHub 上兩份自動檢查的設定：`.github/workflows/ci.yml`（小檢查，合併前）與 `full.yml`（大檢查，合進 main 之後）。
-//! 最要防的是該跑的沒跑卻顯示綠燈：叫的不是 `scripts/checks.sh`、出錯不算、標成可以審了卻不觸發。
+//! 守 GitHub 上兩份自動檢查的設定：`.github/workflows/ci.yml`（小檢查，合併前）與 `full.yml`（大檢查，合進 main 之後攢一批跑）。
+//! 最要防的是該跑的沒跑卻顯示綠燈：叫的不是 `scripts/checks.sh`、出錯不算、標成可以審了卻不觸發、跑完沒把結果標回去。
+//! 另一件是寫得到 GitHub 的權杖：只有大檢查有、只能標提交狀態，跑測試的那一步拿不到。
 //!
 //! 另守 `CLAUDE.md` 教 AI 等檢查的那段指令：沒綠的不會當成綠。那段照原文取出來跑。
 //!
@@ -45,17 +46,26 @@ fn has(part: &str, wanted: &[&str]) {
     }
 }
 
-/// 每一份設定都要守的：宣告權限而且只有讀、別人寫的步驟釘到 commit、紅的不會被當成綠的。
+/// 每一份設定都要守的：權限只有列出來的那幾項、別人寫的步驟釘到 commit、紅的不會被當成綠的。
 #[test]
-fn every_workflow_is_read_only_pinned_and_strict() {
+fn every_workflow_has_only_the_listed_rights_and_is_pinned_and_strict() {
     let mut names: Vec<String> = std::fs::read_dir(repo_file(".github/workflows"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["ci.yml", "full.yml"], "多了一份設定，這裡要一起看");
-    for name in names {
-        let yml = workflow(&name);
+    // 小檢查跑的是還沒合的程式，只給讀；大檢查多一項「標提交狀態」，改不了程式碼。
+    let rights: [(&str, &[&str]); 2] = [
+        ("ci.yml", &["contents: read"]),
+        ("full.yml", &["contents: read", "statuses: write"]),
+    ];
+    assert_eq!(
+        names,
+        rights.map(|(name, _)| name),
+        "多了一份設定，這裡要一起看"
+    );
+    for (name, rights) in rights {
+        let yml = workflow(name);
         assert_eq!(
             top(&yml, "permissions")
                 .lines()
@@ -63,13 +73,13 @@ fn every_workflow_is_read_only_pinned_and_strict() {
                 .map(|l| l.split('#').next().unwrap().trim())
                 .filter(|l| !l.is_empty())
                 .collect::<Vec<_>>(),
-            ["contents: read"],
+            rights,
             "{name} 的權限"
         );
         // 只有最外層那一份：某一關自己另寫會蓋過它。
         assert_eq!(yml.matches("permissions:").count(), 1, "{name}");
         assert!(!yml.contains("continue-on-error:"), "{name}：出錯要算紅");
-        let uses: Vec<&str> = yml.lines().filter(|l| l.contains("uses:")).collect();
+        let uses: Vec<&str> = yml.lines().filter(|l| l.contains(" uses:")).collect();
         assert!(!uses.is_empty(), "{name}");
         for line in uses {
             let version = line.split('@').nth(1).unwrap_or("");
@@ -114,12 +124,23 @@ fn the_small_one_runs_for_every_pr_that_is_ready() {
     assert_eq!(jobs.matches(" if:").count(), 1, "{jobs}");
 }
 
+/// `jobs` 底下、從 `from` 這一行到 `to` 之前（`to` 是空的就到最後）。
+fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    let start = text.find(from).expect(from);
+    let rest = &text[start..];
+    if to.is_empty() {
+        return rest;
+    }
+    &rest[..rest.find(to).expect(to)]
+}
+
+/// 定時或手動才跑，正在跑的不會被停；要不要跑先判斷，判斷壞了照跑；不管怎麼結束都把結果標回去。
 #[test]
-fn the_full_one_runs_after_every_merge_and_is_never_cut_short() {
+fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
     let yml = workflow("full.yml");
     assert_eq!(
         top(&yml, "on"),
-        "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\n"
+        "on:\n  schedule:\n    - cron: '17 */4 * * *'\n  workflow_dispatch:\n\n"
     );
     has(
         top(&yml, "concurrency"),
@@ -130,16 +151,47 @@ fn the_full_one_runs_after_every_merge_and_is_never_cut_short() {
     );
     let jobs = top(&yml, "jobs");
     has(
-        jobs,
+        between(jobs, "\n  due:\n", "\n  full:\n"),
         &[
+            "      run: ${{ steps.due.outputs.run }}\n",
+            "      - id: due\n",
+            "        run: node scripts/batch.mjs due \"$GITHUB_EVENT_NAME\" >> \"$GITHUB_OUTPUT\"",
+        ],
+    );
+    let full = between(jobs, "\n  full:\n", "");
+    has(
+        full,
+        &[
+            "    needs: due\n",
+            "    if: ${{ !cancelled() && needs.due.outputs.run != 'no' }}\n",
             "          bash scripts/checks.sh full\n",
             "cat target/checks/result.txt",
         ],
     );
-    // 測的就是觸發它的那一筆，不能另外指定；只有寫摘要那步不管紅綠都跑。
+    // 測的就是觸發它的那一筆，不能另外指定。條件只有三個：整關一個、寫摘要、標結果；別的步驟自己帶條件，跳過了整關照樣是綠的。
     assert!(!jobs.contains(" ref:"), "{jobs}");
-    assert_eq!(jobs.matches(" if:").count(), 1, "{jobs}");
-    has(jobs, &["        if: ${{ !cancelled() }}\n"]);
+    assert_eq!(jobs.matches(" if:").count(), 3, "{jobs}");
+    has(
+        between(
+            full,
+            "      - name: 結果寫進摘要\n",
+            "      - name: 標綠或紅\n",
+        ),
+        &["        if: ${{ !cancelled() }}\n"],
+    );
+    // 標結果是最後一步，跑到一半被停掉也要標。
+    assert_eq!(
+        between(full, "      - name: 標綠或紅\n", "").trim_end(),
+        "      - name: 標綠或紅\n        if: ${{ always() }}\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: node scripts/batch.mjs end"
+    );
+    // 權杖只在判斷與標結果那兩步：跑測試的那些步驟拿不到。
+    assert_eq!(yml.matches("github.token").count(), 2, "{yml}");
+    assert_eq!(yml.matches("GH_TOKEN").count(), 2, "{yml}");
+    assert!(!yml.contains("secrets."), "{yml}");
+    has(
+        between(jobs, "      - id: due\n", "\n  full:\n"),
+        &["          GH_TOKEN: ${{ github.token }}\n"],
+    );
 }
 
 /// `CLAUDE.md`〈標可以審後的等法〉那段照原文跑：`replies` 是第 1、2… 次查到的結論（`-` 是斷線，用完一直回最後一個），

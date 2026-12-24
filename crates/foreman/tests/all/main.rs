@@ -26,8 +26,8 @@ mod check_alongside;
 mod check_words;
 #[path = "../checks_script.rs"]
 mod checks_script;
-#[path = "../ci_same_as_pr.rs"]
-mod ci_same_as_pr;
+#[path = "../ci_files.rs"]
+mod ci_files;
 #[path = "../claude_check.rs"]
 mod claude_check;
 #[path = "../claude_keeper.rs"]

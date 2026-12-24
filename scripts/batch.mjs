@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+// 大檢查（scripts/checks.sh full）的結果記在 GitHub 那筆提交的狀態上，這支負責標與查。全過的那一筆叫綠點，換版只裝得上綠點（scripts/stage.sh）。
+//
+//   node scripts/batch.mjs due <觸發的事件>   full.yml 用：這一筆（GITHUB_SHA）要不要跑，印 run=yes 或 run=no；要跑就先標「在跑」
+//   node scripts/batch.mjs end                full.yml 用：照 target/checks/result.txt 標綠、紅或沒跑完
+//   node scripts/batch.mjs local              在這台電腦跑一輪，結果標到現在這一筆。0 綠、1 紅或停下、2 查不到、3 別處正在跑
+//   node scripts/batch.mjs green [<提交>]     印主分支最新的綠點；給了完整的提交編號就只問那一筆。0 是、1 不是或還沒有、2 查不到
+//   node scripts/batch.mjs status [--wait]    現在測到哪、紅在哪、裝著哪一筆。0 沒有紅的、1 紅或沒跑完、2 查不到、3 有一輪在跑
+//                                             --wait 用在剛叫完一輪之後：等主分支最新那一筆跑完才印；一直沒開始、沒有結果是 3
+//
+// 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const NAME = '大檢查';
+const RESULT = join(REPO, 'target/checks/result.txt');
+// 過了這麼久還寫「在跑」的當成沒跑（整台機器被砍掉時沒人來標結果）：full.yml 一輪最多 60 分鐘，多的是排隊等機器。那邊的上限改了，這裡跟著改。
+const STALE_MIN = 90;
+// --wait 每 30 秒看一次。沒有任何一輪在跑、等的那一筆也沒動靜，看滿 6 次（3 分鐘）就不等：GitHub 平常幾十秒內會開始。常常印「還沒開始」、過一會其實開始了，再加。
+const IDLE_TICKS = 6;
+// 連續查不到 6 次（約 3 分鐘）才放棄：短暫斷線不要白等一輪。GitHub 常常斷更久再加。
+const MAX_MISSED = 6;
+// 最多等 200 次（100 分鐘）：比 STALE_MIN 長一點，記號失效的那種先被認出來。STALE_MIN 調高時跟著調。
+const MAX_TICKS = Number(process.env.BATCH_MAX_TICKS ?? 200);
+
+const run = (cmd, args, more = {}) => execFileSync(cmd, args, { cwd: REPO, encoding: 'utf8', maxBuffer: 1 << 26, ...more });
+// 問一次平常一兩秒；60 秒還沒回就是卡住了，不要拖住整輪。常常因為這個查不到，再放寬。
+const gh = (...args) => run('gh', ['api', ...args], { timeout: 60_000, stdio: 'pipe' });
+const STATUS = `oid messageHeadline status{context(name:"${NAME}"){state description targetUrl createdAt}}`;
+const ask = (body, ...more) =>
+  JSON.parse(gh('graphql', '-F', 'owner={owner}', '-F', 'name={repo}', ...more, '-f', `query=${body}`)).data.repository;
+const one = (sha) =>
+  ask(`query($owner:String!,$name:String!,$sha:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$sha){... on Commit{${STATUS}}}}}`, '-f', `sha=${sha}`).object;
+// 主分支最近 100 筆（GitHub 一次給的上限），新的在前。
+const recent = () =>
+  ask(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){ref(qualifiedName:"refs/heads/main"){target{... on Commit{history(first:100){nodes{${STATUS}}}}}}}}`).ref.target.history.nodes;
+
+// 一筆提交現在算什麼：green 全過、red 沒過、broken 沒跑完（不知道好壞）、running 在跑、none 還沒測。
+export function stateOf(commit, now = Date.now()) {
+  const c = commit?.status?.context;
+  const ended = { SUCCESS: 'green', FAILURE: 'red', ERROR: 'broken' }[c?.state];
+  if (ended) return ended;
+  return c && now - Date.parse(c.createdAt) < STALE_MIN * 60_000 ? 'running' : 'none';
+}
+const done = (state) => ['green', 'red', 'broken'].includes(state);
+
+// 定時的只跑還不知道好壞的；其他（手動叫）除了已經綠的都跑。
+export const isDue = (event, state) => (event === 'schedule' ? ['none', 'broken'].includes(state) : state !== 'green');
+
+// result.txt 的內容 → 要標的狀態與說明。只認最後一行是「全過」或「紅：…」；檔不在、讀不懂都是沒跑完，不能當成測過。
+export function verdict(text) {
+  const last = text?.trimEnd().split('\n').at(-1) ?? '';
+  if (last === '全過') return { state: 'success', description: last };
+  if (!last.startsWith('紅：')) return { state: 'error', description: '沒跑完，沒有結果' };
+  const chars = [...last]; // GitHub 的說明欄最多 140 字
+  return { state: 'failure', description: chars.length > 140 ? `${chars.slice(0, 139).join('')}…` : last };
+}
+const result = () => verdict(existsSync(RESULT) ? readFileSync(RESULT, 'utf8') : null);
+
+function mark(sha, { state, description }) {
+  const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: id } = process.env;
+  const link = id ? ['-f', `target_url=${server}/${repo}/actions/runs/${id}`] : [];
+  gh(`repos/{owner}/{repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${NAME}`, '-f', `description=${description}`, ...link);
+}
+
+const clock = (t) => new Date(t).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(/\s+/g, ' '); // 有的 node 在日期與時間中間放特殊的空白
+const line = (c) => `${c.oid.slice(0, 8)}  ${c.messageHeadline}`;
+const WORD = { red: '紅　　', broken: '沒跑完', running: '在跑　', none: '　　　' };
+
+// 主分支那幾筆（新的在前）→ 要印的字與結束碼。installed 是 [哪一套, 提交編號]，沒有紀錄的不給。
+export function report(commits, installed = [], now = Date.now()) {
+  const state = (c) => stateOf(c, now);
+  const at = commits.findIndex((c) => state(c) === 'green');
+  const newer = at < 0 ? commits : commits.slice(0, at);
+  const out = [at < 0 ? `最近 ${commits.length} 筆裡沒有綠點` : `最新的綠點：${line(commits[at])}（${clock(commits[at].status.context.createdAt)} 測完）`];
+  if (newer.length) {
+    out.push(`${at < 0 ? '' : '之後合進來、'}還沒有綠的 ${newer.length} 筆（新的在上面；標紅的那輪測到的是它與它下面全部）：`);
+    out.push(...newer.slice(0, 20).map((c) => `  ${WORD[state(c)]}${line(c)}`));
+    if (newer.length > 20) out.push(`  …另外 ${newer.length - 20} 筆`);
+  }
+  const last = commits.find((c) => done(state(c)));
+  const running = commits.find((c) => state(c) === 'running');
+  if (last) out.push(`最近跑完的一輪：${last.status.context.description}　${last.status.context.targetUrl ?? '（在本機跑的）'}`);
+  if (running) out.push(`正在跑：${line(running)}　${running.status.context.targetUrl ?? '（在本機跑）'}`);
+  out.push(...installed.map(([which, sha]) => `${which}：${sha.slice(0, 8)}`));
+  return { text: out.join('\n'), code: running ? 3 : last && state(last) !== 'green' ? 1 : 0 };
+}
+
+function installed() {
+  const share = join(homedir(), '.local/share');
+  return [
+    ['正式版', join(share, 'foreman/installed-commit')],
+    ['測試環境', join(process.env.FOREMAN_STAGE_HOME ?? join(share, 'foreman-stage'), 'deployed')],
+  ].flatMap(([which, file]) => (existsSync(file) ? [[which, readFileSync(file, 'utf8').trim()]] : []));
+}
+function show(commits) {
+  const { text, code } = report(commits, installed());
+  console.log(text);
+  return code;
+}
+
+// 等主分支最新那一筆跑完。只認它自己新標上去的結果：前一筆的、它上一輪的，都不是剛叫的這一輪。
+async function wait() {
+  const tick = Number(process.env.BATCH_TICK_MS ?? 30_000);
+  let commits = recent();
+  const { oid } = commits[0];
+  const stamp = (c) => c?.status?.context?.createdAt;
+  const old = stateOf(commits[0]) === 'running' ? null : stamp(commits[0]);
+  for (let ticks = 0, idle = 0; ; ) {
+    const mine = commits.find((c) => c.oid === oid);
+    const state = stateOf(mine);
+    const started = stamp(mine) !== undefined && stamp(mine) !== old;
+    if (state === 'green' || (started && done(state))) {
+      show(commits);
+      return state === 'green' ? 0 : 1;
+    }
+    const others = !started && commits.some((c) => stateOf(c) === 'running');
+    if (!others) ticks += 1; // 別輪在跑時它在排隊，不算它的時間
+    idle = started || others ? 0 : idle + 1;
+    if (idle > IDLE_TICKS || ticks > MAX_TICKS || (started && state === 'none')) {
+      show(commits);
+      console.log(`等的那一輪${started ? '開始了，但一直沒有結果' : '還沒開始'}：${line(mine ?? { oid, messageHeadline: '' })}`);
+      return 3;
+    }
+    // 查不到的那幾次不算「沒開始」：不知道開始了沒。
+    for (let missed = 0; ; ) {
+      await new Promise((ok) => setTimeout(ok, tick));
+      try { commits = recent(); break; } catch (e) { if (++missed >= MAX_MISSED) throw e; }
+    }
+  }
+}
+
+function due(event) {
+  const sha = process.env.GITHUB_SHA;
+  let yes = true;
+  try { yes = isDue(event, stateOf(one(sha))); } catch (e) { console.error(`查不到這一筆測過沒，當成要跑：${why(e)}`); }
+  if (yes) {
+    try { mark(sha, { state: 'pending', description: '在跑' }); } catch (e) { console.error(`「在跑」沒標上去，照樣跑：${why(e)}`); }
+  }
+  console.log(`run=${yes ? 'yes' : 'no'}`);
+  return 0;
+}
+
+function end() {
+  const got = result();
+  mark(head(), got);
+  console.log(`標成：${got.description}`);
+  return 0;
+}
+
+const head = () => run('git', ['rev-parse', 'HEAD']).trim();
+const clean = () => run('git', ['status', '--porcelain']) === '';
+const works = (cmd, args) => { try { run(cmd, args); return true; } catch { return false; } };
+
+async function local() {
+  const halt = (text) => { console.error(`停下，什麼都沒標：${text}`); return 1; };
+  const sha = head();
+  if (!clean()) return halt('有還沒提交的改動，測的會跟這一筆對不上');
+  if (!works('git', ['fetch', '-q', 'origin'])) return halt('連不上 GitHub');
+  if (!works('git', ['merge-base', '--is-ancestor', sha, 'origin/main'])) return halt('這一筆不在主分支（origin/main）上');
+  // 少了工具會一路紅下去，看起來像這一筆壞了。
+  const lacks = ['cargo', 'jq'].filter((t) => !works('sh', ['-c', `command -v ${t}`]));
+  if (lacks.length) return halt(`找不到 ${lacks.join('、')}`);
+  const find = `import(${JSON.stringify(new URL('./web-check.mjs', import.meta.url).href)}).then((m) => m.loadPlaywright())`;
+  if (!works(process.execPath, ['--input-type=module', '-e', `await ${find}`])) return halt('找不到 playwright（真瀏覽器檢查要用）');
+  if (!works('cargo', ['fetch', '--locked'])) return halt('外部套件抓不下來');
+
+  const was = stateOf(one(sha)); // 查不到就丟出去、結束碼 2：不知道原本是什麼，不蓋掉
+  if (was === 'green') { console.log('這一筆已經是綠的，不用跑'); return 0; }
+  if (was === 'running') { console.log('這一筆正在別處跑，等它跑完'); return 3; }
+
+  // 檢查那支沒起來、或還沒走到刪舊檔就死掉時，不能照上一次的「全過」標綠。
+  try { rmSync(RESULT, { force: true }); } catch (e) { return halt(`上一次的結果刪不掉：${why(e)}`); }
+
+  let child = null;
+  let stopped = false;
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { stopped = true; child?.kill('SIGTERM'); });
+  mark(sha, { state: 'pending', description: '在跑（本機）' });
+  child = spawn('bash', ['scripts/checks.sh', 'full'], { cwd: REPO, stdio: 'inherit' });
+  const code = await new Promise((ok) => { child.on('close', ok); child.on('error', () => ok(null)); });
+  const same = !stopped && head() === sha && clean();
+  if (!same) console.error(stopped ? '中途被叫停' : '跑的時候版本或檔案變了，結果不算這一筆的');
+  let got = same ? result() : verdict(null);
+  if (got.state === 'success' && code !== 0) got = verdict(null);
+  mark(sha, got);
+  console.log(`標成：${got.description}`);
+  return got.state === 'success' ? 0 : 1;
+}
+
+function green(sha) {
+  const found = (sha ? [one(sha)] : recent()).find((c) => stateOf(c) === 'green');
+  if (found) console.log(found.oid);
+  return found ? 0 : 1;
+}
+
+const why = (e) => String(e.stderr || e.message).trim();
+async function main([what, arg, ...rest]) {
+  if (what === 'due' && arg && !rest.length) return due(arg);
+  if (what === 'end' && !arg) return end();
+  if (what === 'local' && !arg) return local();
+  if (what === 'green' && arg !== '' && !rest.length) return green(arg);
+  if (what === 'status' && !arg) return show(recent());
+  if (what === 'status' && arg === '--wait' && !rest.length) return wait();
+  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 9).map((l) => l.slice(5)).join('\n'));
+  return 2;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  // 用 exitCode 不用 exit()：輸出接管線時，馬上結束會把還沒寫完的字截掉。
+  main(process.argv.slice(2)).then(
+    (code) => { process.exitCode = code; },
+    (e) => { console.error(`GitHub 沒回應或不收：${why(e)}`); process.exitCode = 2; },
+  );
+}

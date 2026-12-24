@@ -18,6 +18,7 @@
 set -uo pipefail
 
 usage() {
+  rm -f "$out/result.txt" # 帶了 --list 時下面沒刪；參數錯的不能留著上一次的「全過」
   echo "$1" >&2
   echo "用法：bash scripts/checks.sh small [--base <提交>] [--no-browser] [--list]" >&2
   echo "      bash scripts/checks.sh full [--no-browser] [--list]" >&2

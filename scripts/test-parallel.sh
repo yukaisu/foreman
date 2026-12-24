@@ -74,6 +74,7 @@ if [ -n "$skip_file" ] && [ -n "$only_file" ]; then usage "--skip 與 --only 只
 if [ -n "$only_file" ] && ! grep -q . "$only_file"; then usage "--only 的名單是空的：$only_file"; fi
 named=""
 if [ -n "$skip_file$only_file" ]; then named=$(grep . "${skip_file:-$only_file}" || true); fi
+if grep -qx '\*' <<< "$named"; then usage "上次有說不出是哪個檔的紅（名單裡的 *），要整套重跑"; fi
 # 刪上一次的紅名單：這次停在參數、編譯或哪裡，都不會被當成這次紅的。名單先讀進來才刪，拿紅名單當 --only 也行。
 rm -f "$red"
 
@@ -302,6 +303,7 @@ export CARGO_BIN
 one='bash -c "run_one \"\$1\"" _ "$1"; exit 0'
 # 只砍這支腳本時（kill、關掉終端機），底下的 xargs 不會跟著停，會繼續起後面的測試、一直拿著鎖。
 # 所以測試那串自己一組（set -m），這支被叫停時整組一起停。不只用 &：那樣起的程式會不理 Ctrl-C，測試裡有靠它的。
+# scripts/checks.sh 也有一份 together 與 stopped，改這裡時那邊一起看。
 group=""
 together() {
   set -m
