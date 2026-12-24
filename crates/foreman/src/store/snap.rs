@@ -98,7 +98,7 @@ pub struct QuestionRow {
 }
 
 /// 最近一次檢查；三個清單是 JSON 原文。`skipped_before` 是同一個地方（本機或 GitHub）再上一次**全套**跳過幾個
-/// （挑一部分那次跳過的本來就少，跟它比會誤報）。後面五欄是第 17 版加的，之前寫的列是空的。
+/// （挑一部分那次跳過的本來就少，跟它比會誤報；共 0 個的是腳本沒交出結果，也不拿來比）。後面五欄是第 17 版加的，之前寫的列是空的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRow {
     pub run: i64,
@@ -124,7 +124,7 @@ pub(super) fn checks_sql(filter: &str) -> String {
     format!(
         "SELECT c.job_id, c.run, c.place, c.total, c.red, c.skipped, c.flaky, c.at, \
          (SELECT json_array_length(p.skipped) FROM checks p WHERE p.job_id = c.job_id \
-          AND p.place = c.place AND p.run < c.run AND coalesce(p.full, 1) = 1 ORDER BY p.run DESC LIMIT 1), \
+          AND p.place = c.place AND p.run < c.run AND coalesce(p.full, 1) = 1 AND p.total > 0 ORDER BY p.run DESC LIMIT 1), \
          c.head, c.full, c.script_changed, c.first_red, c.outcome \
          FROM (SELECT job_id, place, max(run) AS run, total, red, skipped, flaky, at, \
                head, full, script_changed, first_red, outcome \

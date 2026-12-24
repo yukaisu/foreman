@@ -1165,6 +1165,18 @@ pub struct LocalPass {
     pub at: Millis,
 }
 
+/// 這台電腦最近一次整套檢查，結論是沒過（`Reader::last_full_local`）：等檢查那格看內容一樣就直接退給 AI。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRed {
+    /// 跑的是哪一顆提交，用法同 `LocalPass`。
+    pub head: String,
+    /// 還紅的測試名；腳本沒交出結果是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// 同 `LocalPass`。
+    pub re_registered: bool,
+}
+
 /// PR 裡一個不是控制程式推的提交：沒經過程式審查，也沒經過推上去前那道金鑰檢查（怎麼認見 `engine/program/github/others.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtherCommit {

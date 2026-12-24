@@ -13,6 +13,7 @@ use foreman::engine::program::message::{
     FORMAT, FlakyBefore, ProgramFinish, ProgramOrder, ProgramOutcome, RETRY_FILE, read_finish,
     write_finish, write_order,
 };
+use foreman::engine::program::workspace::rerun_mark::RERUN_FILE;
 use foreman::engine::program::{BackgroundDone, Watched};
 use foreman::github::fake;
 use foreman::guard::prints::{Spot, Watch};
@@ -445,7 +446,7 @@ fn a_script_that_switches_branch_never_reaches_main() {
                 r.main_moves("again");
             }
             r.goes_on(body);
-            assert!(!r.control().join(".git").join(merge::RERUN_FILE).exists());
+            assert!(!r.control().join(".git").join(RERUN_FILE).exists());
             assert_eq!(branches(r), format!("{BRANCH}\nmain\n"));
         },
     );
@@ -467,7 +468,7 @@ fn a_script_that_switches_branch_never_reaches_main() {
                 _ => Ok(()),
             });
             assert!(killed.is_err());
-            let note = r.control().join(".git").join(merge::RERUN_FILE);
+            let note = r.control().join(".git").join(RERUN_FILE);
             let text = std::fs::read_to_string(&note).unwrap();
             let mut lines: Vec<&str> = text.lines().collect();
             lines[2] = "別的";

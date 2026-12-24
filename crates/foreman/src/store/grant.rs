@@ -525,7 +525,7 @@ fn last_note(
 }
 
 /// 做到好開著沒。
-fn through_on(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+pub(in crate::store) fn through_on(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
     let sql = "SELECT given FROM grants WHERE job_id = ?1 AND what = 'through'";
     Ok(conn.query_row(sql, [job], |r| r.get(0)).optional()? == Some(true))
 }

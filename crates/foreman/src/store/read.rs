@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::leftovers;
+use super::apply::{grant, leftovers};
 use super::probe::ProjectCheck;
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -15,6 +15,7 @@ use super::{
     VERDICTS, WebState, You,
 };
 use crate::web::files::encode;
+use foreman_core::check_run;
 use foreman_core::decide::{Job, Note, Status, Why};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
@@ -688,14 +689,18 @@ impl Reader {
             .optional()?)
     }
 
-    /// 這台電腦最近一次整套檢查，結論是過才回。先挑最新的再看結論：最近一次紅了，不能拿前一次過的。
+    /// 這台電腦最近一次整套檢查：過的只有前者，沒過的只有後者，停下的、看不出結論的兩個都空。
+    /// 先挑最新的再看結論：最近一次紅了，不能拿前一次過的。
     /// `re_registered` 比的是那次執行開始的時間，不是跑完的（`checks.at`）：用哪支腳本在開跑時就定了。
-    pub fn last_full_local(&self, job: JobId) -> Result<Option<super::LocalPass>, StoreError> {
+    pub fn last_full_local(
+        &self,
+        job: JobId,
+    ) -> Result<(Option<super::LocalPass>, Option<super::LocalRed>), StoreError> {
         let sql = "SELECT c.head, c.total, json_array_length(c.skipped), \
                    (SELECT count(DISTINCT value) FROM json_each(c.flaky)), coalesce(c.script_changed, 1), \
                    coalesce((SELECT p.updated_at >= r.started_at FROM runs r JOIN jobs j ON j.id = r.job_id \
                      JOIN projects p ON p.name = j.project WHERE r.job_id = c.job_id AND r.run = c.run), 1), \
-                   c.at, coalesce(c.outcome, '') = 'passed' \
+                   c.at, coalesce(c.outcome, ''), c.red \
                    FROM checks c WHERE c.job_id = ?1 AND c.place = 'local' AND c.full = 1 AND c.head IS NOT NULL \
                    ORDER BY c.run DESC LIMIT 1";
         let row = self.conn.query_row(sql, [job], |r| {
@@ -708,9 +713,26 @@ impl Reader {
                 re_registered: r.get(5)?,
                 at: r.get(6)?,
             };
-            Ok((pass, r.get::<_, bool>(7)?))
+            Ok((pass, r.get::<_, String>(7)?, r.get::<_, String>(8)?))
         });
-        Ok(row.optional()?.and_then(|(pass, ok)| ok.then_some(pass)))
+        let Some((pass, outcome, red)) = row.optional()? else {
+            return Ok((None, None));
+        };
+        Ok(match outcome.as_str() {
+            check_run::PASSED => (Some(pass), None),
+            check_run::FAILED => {
+                let red = super::LocalRed {
+                    head: pass.head,
+                    names: serde_json::from_str(&red).map_err(|e| StoreError::BadState {
+                        job,
+                        detail: format!("檢查結果的清單讀不懂：{e}"),
+                    })?,
+                    re_registered: pass.re_registered,
+                };
+                (None, Some(red))
+            }
+            _ => (None, None),
+        })
     }
 
     /// 還沒收完的收尾（`todo`、`retry`、`running`），照工作編號排，連工作現在是不是放棄的（巡查的工人層每輪走一次）。
@@ -730,6 +752,11 @@ impl Reader {
             "SELECT {TIDY_COLUMNS} FROM tidies t JOIN jobs j ON j.id = t.job_id WHERE t.job_id = ?1"
         );
         Ok(self.conn.query_row(&sql, [job], tidy_row).optional()?)
+    }
+
+    /// 這件工作現在開著〔做到好〕沒。
+    pub fn through_on(&self, job: JobId) -> Result<bool, StoreError> {
+        grant::through_on(&self.conn, job)
     }
 
     /// 你同意合的那幾版。能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。

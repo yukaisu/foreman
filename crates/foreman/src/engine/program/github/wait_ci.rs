@@ -14,16 +14,20 @@
 //! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
 //! 判綠時再比一次：這一版就是控制程式那份的 HEAD 才算「最新那一版」（`PrSaid.latest`）。分支被倒回這件更早推的一版時，
 //! 檢查照樣是綠的、也沒有別人的提交，只有這一項看得出來；開著〔做到好〕就靠它停下。
+//! 開頭先把合併那格重跑檢查被砍、沒換回的換回工作分支（`rerun_mark.rs`）；換不回來、還切在別條就停下：上面的比法都拿控制程式那份的 HEAD，
+//! 照切走的比會把這件自己的提交記成別人推的。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
-//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，不能代替就停下），不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
+//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，同樣的內容剛才沒過就照紅的走，不能代替就停下），不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 停下（沒有檢查不算過）。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use super::super::workspace::rerun_mark;
 use super::local_pass::Stand;
 use super::no_machine::{self, Known, More, settle};
+use super::push::work_branch;
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
     local_pass, merged_elsewhere, need, others, passed, retrying, short, wait_conflict, wrong_base,
@@ -49,6 +53,11 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     if git_dir(control).is_dir() {
         clear_locks(&git_dir(control))?;
+        // 要在 `undo_half` 之前：它拿 HEAD 比。
+        rerun_mark::undo_killed(control)?;
+        if work_branch(control)?.is_none() {
+            return Ok(broken(rerun_mark::not_on_work_branch(control)?));
+        }
         wait_conflict::undo_half(&ctx, &pr, mark)?;
     }
     // 「多久沒出現檢查」從這一版記進資料檔那刻算；跟著換成更新的一版時從換的那刻重算（新一版的檢查要重新排隊）。
@@ -133,6 +142,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 match local_pass::stand_in(&ctx, pr.number, &want, &off, None, &mut posted, mark)? {
                     Stand::Step(step) => return Ok(step),
                     Stand::Green => Ci::Green,
+                    Stand::Red(names) => Ci::Red(vec![red_here(&names)]),
                     // 只有合併那格會拿到；真的走到就在下面停下。
                     Stand::Rerun => Ci::NotStarted(off),
                 }
@@ -177,6 +187,16 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Ci::Nothing => Step::Wait,
         })
     })
+}
+
+/// 同樣的內容剛才在這台電腦檢查沒過，退給 AI 的說法。輸出不再抄一次：合併那格退回的原因還在，AI 兩段都看得到。
+fn red_here(names: &[String]) -> String {
+    let what = if names.is_empty() {
+        "腳本沒交出結果".to_string()
+    } else {
+        format!("沒過的是 {}", names.join("、"))
+    };
+    format!("GitHub 沒有開機器，同樣的內容剛才在這台電腦檢查，{what}。輸出在合併那一步退回的原因裡")
 }
 
 /// GitHub 那一版跟資料檔那一版不一樣時怎麼辦（見檔頭的表）。

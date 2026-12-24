@@ -1260,7 +1260,9 @@ impl<V: Services> Watcher<V> {
             ),
         };
         let risk = if gives.iter().any(|g| g == DIRECTION) {
-            risk_text(table, &r.row)?
+            let through =
+                (self.reader.through_on(job)).map_err(|e| NoOrder::Later(e.to_string()))?;
+            risk_text(table, &r.row, through)?
         } else {
             None
         };
@@ -1812,10 +1814,10 @@ impl<V: Services> Watcher<V> {
         } else {
             (Vec::new(), false)
         };
-        let local = if matches!(action, github::WAIT_CI | github::MERGE) {
+        let (local, red) = if matches!(action, github::WAIT_CI | github::MERGE) {
             self.reader.last_full_local(job).map_err(later)?
         } else {
-            None
+            (None, None)
         };
         Ok(OrderGithub {
             repo,
@@ -1825,6 +1827,8 @@ impl<V: Services> Watcher<V> {
             approved,
             carried_allowed,
             local,
+            // 合併那格不看：沒過的那次它照舊重跑，按重試才有用。
+            local_red: red.filter(|_| action == github::WAIT_CI),
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
             errors_ms: None,
@@ -2386,6 +2390,7 @@ impl<V: Services> Watcher<V> {
                 approved: Vec::new(),
                 carried_allowed: false,
                 local: None,
+                local_red: None,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
                 errors_ms: None,
@@ -3431,14 +3436,18 @@ fn order_read(h: Handed) -> OrderRead {
 }
 
 /// 方向確認那一格題目裡的「風險」：計畫會不會停下來給使用者看（照步驟表算，不認得資料的名字）、開工作時給的資料、理由。
-/// 表裡沒有要寫計畫就沒有這一段。
-fn risk_text(table: &Table, row: &JobRow) -> Result<Option<String>, String> {
+/// 表裡沒有要寫計畫就沒有這一段。`through` 是使用者開著〔做到好〕：該停的那關審過就自己過，不能再說會停下來給他看，
+/// 不然 AI 會把他唯一還會看的方向確認寫短（`tables/prompts/confirm.md`）。題目送出後才開的，那一次仍是舊的字。
+fn risk_text(table: &Table, row: &JobRow, through: bool) -> Result<Option<String>, String> {
     let gate = plan_gate(table, &row.job.facts).map_err(|e| e.to_string())?;
     let mut text = match gate {
         PlanGate::NoPlan => return Ok(None),
         PlanGate::NoGate => {
             "這張步驟表沒有核准計畫那一關，計畫不會給使用者看；把這件事寫進方向確認。\n".to_string()
         }
+        PlanGate::Stops { title } | PlanGate::Later { title, .. } if through => format!(
+            "使用者開了〔做到好〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
+        ),
         PlanGate::Stops { title } => {
             format!("計畫寫好後會停在「{title}」給使用者看。\n")
         }

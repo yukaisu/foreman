@@ -5,6 +5,8 @@
 //!
 //! 照順序查，任一項不成立或查不出來就停下、寫為什麼，不合。只有第 4 項不成立時，合併那格改成在這台電腦重跑（`Stand::Rerun`），
 //! 而且要第 5 項也成立才跑：不該跑的先擋掉，免得跑了二十分鐘才說不准合。
+//! 第 3 項之後、第 4 項之前先看反過來的：等檢查那格的派工單帶了「最近一次整套沒過」（`local_red`），內容跟 PR 這一版一模一樣、
+//! 之後沒重新登記過 → 直接當沒過（`Stand::Red`），不問 GitHub 准不准合：多半是合併那格剛檢查完退回來的，再等也不會好。
 //! 1. 每一關都是付款那句。別關跑完了沒在 `settle` 就擋過了。
 //! 2. 專案登記了檢查腳本，這次沒改到它：跑的一律是主分支那一版，新版還沒人驗過。
 //! 3. 沒改到 `.github/`：GitHub 上的檢查設定，腳本驗不到。
@@ -38,6 +40,8 @@ pub(super) enum Stand {
     Step(Step),
     /// 可以，照綠的往下走。
     Green,
+    /// 同樣的內容剛才在這台電腦檢查沒過，帶還紅的測試名（腳本沒交出結果是空的）。只有等檢查那格會拿到。
+    Red(Vec<String>),
     /// 只差沒有能用的結果：在這台電腦跑一次。只有合併那格會拿到，等檢查那格照舊停下。
     Rerun,
 }
@@ -62,6 +66,15 @@ pub(super) fn stand_in(
         Ok(script) => script,
         Err(why) => return stop(Some(&no(&why)), More::Usual),
     };
+    // 重新登記過的不算數，落到下面停下。
+    let control = &ctx.ws.control;
+    if let Some(red) = &ctx.gh_order.local_red
+        && !red.re_registered
+        && have(control, &red.head)?
+        && tree_of(control, &red.head)? == tree_of(control, at)?
+    {
+        return Ok(Stand::Red(red.names.clone()));
+    }
     let found = usable(ctx, at, fresh)?;
     if let Err(why) = &found
         && ctx.action != MERGE
