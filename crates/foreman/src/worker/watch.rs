@@ -1714,7 +1714,7 @@ impl<V: Services> Watcher<V> {
     }
 
     /// GitHub 那四格的派工單那一段：repo、叫真的還是假的、資料檔裡的 PR；開 PR 那格帶組好的內文（`changed_lines` 是取回算的行數），
-    /// 合併那格帶你同意的那幾版。
+    /// 合併那格帶你同意的那幾版，等檢查與合併帶這台電腦最近一次整套檢查的結果。
     fn github_order(
         &self,
         job: JobId,
@@ -1739,6 +1739,11 @@ impl<V: Services> Watcher<V> {
         } else {
             (Vec::new(), false)
         };
+        let local = if matches!(action, github::WAIT_CI | github::MERGE) {
+            self.reader.last_full_local(job).map_err(later)?
+        } else {
+            None
+        };
         Ok(OrderGithub {
             repo,
             fake,
@@ -1746,6 +1751,7 @@ impl<V: Services> Watcher<V> {
             body,
             approved,
             carried_allowed,
+            local,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
             errors_ms: None,
@@ -2304,6 +2310,7 @@ impl<V: Services> Watcher<V> {
                 body: None,
                 approved: Vec::new(),
                 carried_allowed: false,
+                local: None,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
                 errors_ms: None,

@@ -10,6 +10,7 @@
 //! 按重試重跑那格；別人推的那一版跟主分支衝突、AI 全選這件的寫法也照樣記下主分支併進來了；取消〔先同意合併〕後自己併的不算、
 //! 再按一次〔合併〕又算。別人直接推上 PR 的提交：有金鑰就停、照印的指令拿掉後走得回合併卡；退回去修不蓋掉它；
 //! 衝突解完清單還在（直接叫動作的在 `github_others.rs`）。
+//! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
@@ -47,6 +48,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use store_common::send;
+use workspace_common::no_machine::Scene;
 use workspace_common::{Site, sh_git, site};
 
 const BRANCH: &str = "foreman/";
@@ -168,7 +170,10 @@ struct InPlace;
 impl Services for InPlace {
     fn start(&self, _: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
         let dir = PathBuf::from(cmd.argv.last().unwrap());
-        if let Ok(Some(order)) = program_message::read_order(&dir) {
+        if let Ok(Some(mut order)) = program_message::read_order(&dir) {
+            // 正式的 `foreman program` 也是讀完才補上（派工單裡不寫）。
+            order.dir = Some(dir.clone());
+            no_machines(&order);
             let done = run_background(&order, &mut |_| Ok(()));
             let finish = program_message::ProgramFinish {
                 format: program_message::FORMAT,
@@ -232,6 +237,23 @@ impl Services for InPlace {
     fn procs(&self, _: &str) -> Result<BTreeMap<String, foreman::store::ProcId>, ServiceError> {
         Ok(BTreeMap::new())
     }
+}
+
+/// 場地資料夾有 `no-machines` 時，等檢查那格開始前讓 GitHub 說這一版沒開機器：版本要推上去才知道，一輪巡查又可能連走好幾格。
+fn no_machines(order: &program_message::ProgramOrder) {
+    let github = order.workspace.as_ref().and_then(|w| w.github.as_ref());
+    let Some((hub, pr)) = github.and_then(|g| Some((g.fake.as_ref()?, g.pr.as_ref()?))) else {
+        return;
+    };
+    if order.action != "wait-ci" || !hub.with_file_name("no-machines").exists() {
+        return;
+    }
+    let scene = Scene::whole(&pr.head);
+    foreman::github::fake::with_state(hub, |st| {
+        st.faults.rows.insert(pr.head.clone(), scene.rows.into());
+        st.faults.api = scene.api;
+    })
+    .unwrap();
 }
 
 /// 實作那格：每次進格把 `src/lib.rs` 改成不同的內容（取回才有改動可存）。單數號的工作改第一行
@@ -874,9 +896,9 @@ fn a_marked_merge_gate_refuses_the_command_and_takes_the_web_press() {
 
 impl Rig {
     /// 走到等檢查那格剛開始、結果還沒讀進來（資料檔已經有 PR），在網頁勾〔檢查過了就自己合〕。
-    fn agree_while_checks_run(&mut self) -> JobId {
-        self.publish_snap(asks_merge());
-        let job = self.open_with(asks_merge());
+    fn agree_while_checks_run(&mut self, table: Snapshot) -> JobId {
+        self.publish_snap(table.clone());
+        let job = self.open_with(table);
         let began = Instant::now();
         loop {
             if let Status::Running { step, .. } = self.status(job)
@@ -894,11 +916,106 @@ impl Rig {
     }
 }
 
+/// 正式表那樣、取回之後先在這台電腦跑檢查的表。
+fn checks_first() -> Snapshot {
+    let step = "[[step]]\nid = \"checks\"\nkind = \"program\"\naction = \"run-checks\"\n\n";
+    let push = "[[step]]\nid = \"push\"";
+    let text = flow_table("合併後看一下")
+        .replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n")
+        .replace(push, &format!("{step}{push}"));
+    assert!(text.contains("run-checks"));
+    snap_of(&text)
+}
+
+/// 登記一支會過的檢查腳本，開一件，GitHub 沒開機器替它跑檢查。`ahead` 先勾〔檢查過了就自己合〕。
+fn without_machines(r: &mut Rig, ahead: bool) -> JobId {
+    let script = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[\"x\"]}' > \"$FOREMAN_REPORT\"\n";
+    r.site
+        .on_main("checks", &[("check.sh", Some(script.as_bytes()))]);
+    let mut project = r.site.project();
+    project.checks = Some("check.sh".to_string());
+    r.h.set_project(project, By::Program).unwrap();
+    store_common::mark_checked(&r.db, "demo");
+    std::fs::write(r.site.dir.join("no-machines"), "").unwrap();
+    if ahead {
+        return r.agree_while_checks_run(checks_first());
+    }
+    r.publish_snap(checks_first());
+    r.open_with(checks_first())
+}
+
+/// GitHub 沒開機器：「跑檢查」那格整套跑過的結果從資料檔帶到等檢查與合併，照常停下等你按、按了就合，留言一則。
+/// 先勾〔檢查過了就自己合〕的不停下來問，一樣留了言才合。
+#[test]
+fn a_job_github_never_checked_merges_on_the_local_result() {
+    for ahead in [false, true] {
+        let mut r = Rig::new(&format!("ghf-local-{ahead}"));
+        let job = without_machines(&mut r, ahead);
+        if !ahead {
+            r.until_gate(job, "approve-merge");
+            assert_eq!((r.pr(job).3.as_str(), r.calls("merged ")), ("mergeable", 0));
+            r.press_merge(job);
+        }
+        r.until_gate(job, "after");
+        let calls = r.site.hub_state().calls;
+        assert_eq!(calls, ["opened 1", "commented 1", "merged 1"], "{ahead}");
+        let said = &r.site.hub_state().prs[0].comments[0];
+        assert!(said.contains("共 5 個，過 4 個，跳過 1 個；"), "{said}");
+    }
+}
+
+/// 帶給等檢查與合併的只有「最近一次整套、結論是過」：只挑一部分的、紅的、停下的都不帶；開跑之後重新登記過要看得出來。
+#[test]
+fn only_the_latest_full_pass_is_carried() {
+    let mut r = Rig::new("ghf-last-full");
+    let job = without_machines(&mut r, false);
+    r.until_gate(job, "approve-merge");
+    let read = || {
+        let pass = Reader::open(&r.db).unwrap().last_full_local(job).unwrap();
+        pass.map(|p| {
+            (
+                p.total,
+                p.skipped,
+                p.flaky,
+                p.script_changed,
+                p.re_registered,
+            )
+        })
+    };
+    let good = Some((5, 1, 0, false, false));
+    assert_eq!(read(), good);
+
+    // 開跑那一刻、跑到一半、跑完之後重新登記都算；開跑之前的不算。
+    let run = format!("(SELECT run FROM checks WHERE job_id = {job})");
+    let began = format!("(SELECT started_at FROM runs WHERE job_id = {job} AND run = {run})");
+    for (plus, changed) in [(-1, false), (0, true), (1, true)] {
+        r.sql(&format!(
+            "UPDATE projects SET updated_at = {began} + {plus}"
+        ));
+        assert_eq!(read().unwrap().4, changed, "開跑時間加 {plus}");
+    }
+    r.sql(&format!("UPDATE projects SET updated_at = {began} - 1"));
+
+    // 之後又跑了一次：只挑一部分的不看；整套的看它，紅了、停下就不帶前一次的，對不到那次執行當成重新登記過。
+    for (full, outcome, want) in [
+        (0, "passed", good),
+        (1, "failed", None),
+        (1, "stopped", None),
+        (1, "passed", Some((9, 0, 1, false, true))),
+    ] {
+        r.sql(&format!(
+            "INSERT OR REPLACE INTO checks (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, outcome) \
+             VALUES ({job}, 900, 'local', 9, '[]', '[]', '[\"a\",\"a\"]', 1, 'x', {full}, 0, '{outcome}')"
+        ));
+        assert_eq!(read(), want, "full {full}、{outcome}");
+    }
+}
+
 /// 〔檢查過了就自己合〕：勾了之後沒有新改動，檢查一過就自己合，不停下等你。
 #[test]
 fn agreeing_ahead_merges_by_itself_when_nothing_new_was_pushed() {
     let mut r = Rig::new("ghf-ahead");
-    let job = r.agree_while_checks_run();
+    let job = r.agree_while_checks_run(asks_merge());
     r.until_gate(job, "after");
     assert_eq!(r.calls("merged "), 1);
 }
@@ -909,7 +1026,7 @@ fn agreeing_ahead_does_not_cover_what_the_ai_redid() {
     let mut r = Rig::new("ghf-ahead-redo");
     r.site
         .hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Red);
-    let job = r.agree_while_checks_run();
+    let job = r.agree_while_checks_run(asks_merge());
     let agreed = r.pr(job).2;
     // 等檢查紅的結果真的讀進來、退回實作了，才讓之後的檢查變綠：太早改綠，紅的那一輪根本不會發生。
     let began = Instant::now();
@@ -933,7 +1050,7 @@ fn agreeing_ahead_does_not_cover_what_the_ai_redid() {
 #[test]
 fn agreeing_ahead_does_not_cover_a_commit_pushed_to_the_branch() {
     let mut r = Rig::new("ghf-ahead-push");
-    let job = r.agree_while_checks_run();
+    let job = r.agree_while_checks_run(asks_merge());
     let b = sh_git(&r.site.control(job), &["branch", "--show-current"]);
     let other = r.site.push_other(b.trim(), "other.txt");
     r.until_gate(job, "approve-merge");
@@ -1352,7 +1469,7 @@ fn a_red_check_after_the_conflict_is_resolved_goes_back_to_the_ai() {
 #[test]
 fn going_back_to_a_version_you_agreed_to_still_needs_its_checks() {
     let mut r = Rig::new("ghf-back-red");
-    let job = r.agree_while_checks_run();
+    let job = r.agree_while_checks_run(asks_merge());
     let agreed = r.pr(job).2;
     let b = r.branch(job);
     let key = format!("{}abc123\n", workspace_common::fake_gitleaks::MARK);

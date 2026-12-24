@@ -11,9 +11,13 @@
 //! 5. GitHub 附的說明剛好一筆，開頭是 `NOT_STARTED`。
 //!
 //! 第 4、5 項之間：同一輪有更新的一次重跑，就是「正在重跑、清單還列著舊的那筆」，等它，不停在同一句話。
+//! 判出沒開機器之後能不能拿這台電腦的檢查結果代替，在 `local_pass.rs`。會往下走，所以多兩條：
+//! - 付款那種，別關還在跑、或有關正在重跑就等：還在跑的可能是真的紅。
+//! - 要回「沒開機器」之前，記住的答案不算數，重問一次（`settle`）：有人剛按重跑時，清單還列著舊的那筆。
+//!
 //! 全部只讀。`gh` 自己回錯（斷線、限流、404）照 `retrying` 重試，不當成哪一種。
 
-use super::wait_ci::{Ci, Flows, Newer, judge, judge_except, name, newer, place, word};
+use super::wait_ci::{Ci, Flows, Newer, Off, judge, judge_except, name, newer, place, word};
 use super::{Ctx, Step, broken, gh_json};
 use crate::guard::prints::AGAIN;
 use serde_json::Value;
@@ -26,12 +30,26 @@ const NOT_STARTED: &str = "The job was not started because";
 const PAYMENT: &str =
     "The job was not started because recent account payments have failed or your spending limit";
 
+/// `PAYMENT` 那種給人看的講法。
+pub(super) const PAID_OUT: &str = "付款失敗或到花費上限";
+
 /// 問過、答案不會再變的，每 15 秒一輪不必重問。
 #[derive(Clone, Default)]
 pub(super) struct Known {
     /// （版本號, 關號）→ 沒開機器那句說明，`None` 是真的紅。關跑完就不會變、重跑會換新的關號。「正在重跑」會變，不記。
     jobs: BTreeMap<(String, u64), Option<String>>,
     flows: Flows,
+}
+
+impl Known {
+    fn has_off(&self, at: &str) -> bool {
+        (self.jobs.iter()).any(|((head, _), said)| head == at && said.is_some())
+    }
+
+    /// 忘掉這一版「沒開機器」的答案；真的紅的留著。
+    fn forget_off(&mut self, at: &str) {
+        (self.jobs).retain(|(head, _), said| head != at || said.is_none());
+    }
 }
 
 /// 一關紅的到底是哪一種。
@@ -43,8 +61,20 @@ enum Asked {
     Off(String),
 }
 
-/// 一輪檢查的結論。`judge` 沒判紅就原樣交回，不多問 GitHub；判紅才逐關問，把沒開機器的拿掉再判一次。
+/// 一輪檢查的結論。這一輪之前就記著「沒開機器」、又判成沒開機器的，忘掉重問一次再算（只重一次）：記住的那筆可能剛被重跑，
+/// 拿它往下走會合進正在重跑的一版（`tests/github_local_pass.rs` 留言後變成重跑中那支）。回別種結論的照舊用記住的，不多問。
 pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> Result<Ci, Step> {
+    let had = known.has_off(at);
+    let ci = settle_once(ctx, rows, at, known)?;
+    if had && matches!(ci, Ci::NotStarted(_)) {
+        known.forget_off(at);
+        return settle_once(ctx, rows, at, known);
+    }
+    Ok(ci)
+}
+
+/// `judge` 沒判紅就原樣交回，不多問 GitHub；判紅才逐關問，把沒開機器的拿掉再判一次。
+fn settle_once(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> Result<Ci, Step> {
     let seen = judge(rows);
     if !matches!(seen, Ci::Red(_)) {
         return Ok(seen);
@@ -53,7 +83,7 @@ pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> 
     let mut now = known.clone();
     let mut runs = BTreeMap::new();
     let (mut off, mut names) = (Vec::new(), Vec::new());
-    let (mut said, mut waiting) = (None, false);
+    let (mut said, mut waiting) = (None::<String>, false);
     // 已經有一關真的紅也問完：原因只列真的紅的。
     for (i, r) in rows.iter().enumerate() {
         let asked = ask(ctx, r, at, &mut runs, &mut now.jobs)?;
@@ -69,7 +99,10 @@ pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> 
             (Newer::SameCheck, _) => {}
             (Newer::None, Asked::Off(text)) => {
                 names.push(name(r));
-                said.get_or_insert(text);
+                // 有一關不是付款原因就用它的：那種不能拿這台電腦的結果代替。
+                if said.as_deref().is_none_or(is_payment) {
+                    said = Some(text);
+                }
             }
             _ => waiting = true,
         }
@@ -80,11 +113,12 @@ pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> 
         return Ok(left);
     }
     Ok(match said {
-        Some(said) => Ci::NotStarted {
+        Some(said) if is_payment(&said) && (waiting || matches!(left, Ci::Running)) => Ci::Running,
+        Some(said) => Ci::NotStarted(Off {
             names,
             said,
             some_green: rows.iter().any(|r| word(r) == "SUCCESS"),
-        },
+        }),
         None if waiting => Ci::Running,
         None => left,
     })
@@ -194,24 +228,35 @@ fn look(run: &Value, job: u64, at: &str) -> Option<Asked> {
     None
 }
 
-/// 沒開機器時停下的那段話，兩格共用。`some_green`（有別關真的綠了）才提可以自己合：一關都沒跑過時不寫，
-/// 免得像是叫人合一份沒檢查過的。
-pub(super) fn stopped(number: i64, names: &[String], said: &str, some_green: bool) -> Step {
-    let (why, fix) = if said.starts_with(PAYMENT) {
-        (
-            "付款失敗或到花費上限".to_string(),
-            "到 GitHub 的 Billing 頁處理好付款",
-        )
+/// 是不是付款失敗、到花費上限那句。
+pub(super) fn is_payment(said: &str) -> bool {
+    said.starts_with(PAYMENT)
+}
+
+/// 沒開機器時停下的那段話，兩格共用。`why` 是這台電腦的檢查結果為什麼不能代替。最後一句最多一種：
+/// `rule`（這台電腦過了，是 GitHub 的規則不讓合）寫有權限的話可以自己合；`some_green`（有別關真的綠了）才提可以自己合，
+/// 一關都沒跑過時不寫，免得像是叫人合一份沒檢查過的。
+pub(super) fn stopped(number: i64, off: &Off, why: Option<&str>, rule: bool) -> Step {
+    let (cause, fix) = if is_payment(&off.said) {
+        (PAID_OUT.to_string(), "到 GitHub 的 Billing 頁處理好付款")
     } else {
-        (format!("GitHub 的原文：{said}"), "照 GitHub 那句處理好")
+        (
+            format!("GitHub 的原文：{}", off.said),
+            "照 GitHub 那句處理好",
+        )
     };
+    let why = why.map(|w| format!("{w}\n")).unwrap_or_default();
     let mut text = format!(
-        "PR #{number}：GitHub 沒有開機器跑檢查（{why}），不是程式寫錯，沒有叫 AI 改：{}。\n\
-         不用按〔送回去修〕。{fix}，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了，再回這裡{AGAIN}，\
+        "PR #{number}：GitHub 沒有開機器跑檢查（{cause}），不是程式寫錯，沒有叫 AI 改：{}。\n\
+         {why}不用按〔送回去修〕。{fix}，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了，再回這裡{AGAIN}，\
          會重看一次檢查，不會直接放過。",
-        names.join("、")
+        off.names.join("、")
     );
-    if some_green {
+    if rule {
+        text.push_str(&format!(
+            "你有略過這道規則的權限的話，也可以自己在 GitHub 上合併，再回這裡{AGAIN}。"
+        ));
+    } else if off.some_green {
         text.push_str("其他關都過了的話，也可以自己在 GitHub 上合併，再按同一顆。");
     }
     Step::done(broken(text))

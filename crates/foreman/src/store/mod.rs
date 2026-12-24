@@ -1138,6 +1138,24 @@ pub struct PrSaid {
     pub others: Option<Vec<OtherCommit>>,
 }
 
+/// 這台電腦最近一次整套檢查，結論是過（`Reader::last_full_local`）。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
+/// （`engine/program/github/local_pass.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalPass {
+    /// 跑的是哪一顆提交。推上去之前會壓成一顆，編號會變、內容不變，所以拿它比內容，不比編號。
+    pub head: String,
+    pub total: i64,
+    pub skipped: i64,
+    /// 第一次紅、單獨重跑才過的有幾個。
+    pub flaky: i64,
+    /// 這次改到登記的檢查腳本：跑的是主分支那版。
+    pub script_changed: bool,
+    /// 那次開跑之後專案重新登記過（或查不到那次執行）：跑的可能不是現在登記的那支。
+    pub re_registered: bool,
+    /// 跑完的時間。
+    pub at: Millis,
+}
+
 /// PR 裡一個不是控制程式推的提交：沒經過程式審查，也沒經過推上去前那道金鑰檢查（怎麼認見 `engine/program/github/others.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtherCommit {

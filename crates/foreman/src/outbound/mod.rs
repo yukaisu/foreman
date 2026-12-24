@@ -1,5 +1,5 @@
 //! 送上 GitHub 前的關口：控制程式每次把東西送出去（推分支、合併前併主分支後的那次推、放棄時把沒推的改動存上去、
-//! 開 PR、改 PR 內文）之前，先查裡面有沒有金鑰、你電腦的家目錄路徑、你的 email；查到就不送。
+//! 開 PR、改 PR 內文、在 PR 留言）之前，先查裡面有沒有金鑰、你電腦的家目錄路徑、你的 email；查到就不送。
 //!
 //! 防的是：寫程式的 AI 把一把金鑰寫進改動、PR 說明，控制程式照推，金鑰就公開在 GitHub 上、只能作廢重發。
 //! 控制程式自己下 git 時刻意關掉 hooks（AI 那份 `.git/config` 設的不能被執行，`workspace/git.rs`），
@@ -26,10 +26,11 @@
 //! | 放棄時存沒推的改動前查（`workspace/tidy.rs`） | `tests/outbound_other_paths.rs` 放棄那列 |
 //! | 合併前併主分支後的推前查（`github/merge.rs`） | `tests/outbound_other_paths.rs` 併主分支那列 |
 //! | 開 PR、改 PR 內文前查（`github/open_pr.rs`） | `tests/outbound_other_paths.rs` PR 那幾列 |
+//! | 在 PR 留言前查（`github/local_pass.rs`） | `tests/github_local_pass.rs` 誘餌那支 |
 //! | 合併前查別人直接推上 PR 的提交（`github/merge.rs` 叫 `keys_in`，只查金鑰） | `tests/github_others.rs` 誘餌那幾列；原因不印那串值另有 `tests/outbound_real_gitleaks.rs` |
 //! | 送上 GitHub 只能經過這裡 | `tests/only_outbound_sends.rs` |
 //!
-//! 之後要加任何會把文字送上 GitHub 的動作（發留言、開 issue、`gh api`），一律在這個模組加一個入口、先 `check` 再送；
+//! 之後要加任何會把文字送上 GitHub 的動作（開 issue、`gh api`），一律在這個模組加一個入口、先 `check` 再送；
 //! 直接在別處叫，`tests/only_outbound_sends.rs` 會紅。
 //!
 //! 擋不住（README「推上 GitHub 前查什麼」）：AI 把金鑰拆開、編碼、塞進二進位檔；AI 自己寫程式在控制程式重啟前換掉 gitleaks
@@ -482,7 +483,7 @@ pub fn push(spec: Option<&OutboundSpec>, p: &Push) -> Result<Sent, String> {
     Ok(Sent::Pushed)
 }
 
-/// 開 PR、改內文沒送出去的原因。
+/// 開 PR、改內文、留言沒送出去的原因。
 pub(crate) enum Blocked {
     Hit(Vec<Finding>),
     Error(String),
@@ -565,6 +566,21 @@ pub(crate) fn pr_edit(
 ) -> Result<GhOut, Blocked> {
     pr_check(spec, repo, &pr_pieces(None, body))?;
     gh_ok(gh.call(&["pr", "edit", number, "--body-file", "-"], Some(body))).map_err(Blocked::Gh)
+}
+
+/// 查過才 `gh pr comment <號> --body-file -`：留言只有控制程式組的字，沒有 AI 改得掉的。
+pub(crate) fn pr_comment(
+    gh: &Gh,
+    spec: Option<&OutboundSpec>,
+    repo: &Path,
+    number: &str,
+    body: &str,
+) -> Result<GhOut, Blocked> {
+    let pieces: Vec<Piece> = (body.lines().enumerate())
+        .map(|(i, l)| Piece::new(l.as_bytes(), format!("PR 留言第 {} 行", i + 1), false))
+        .collect();
+    pr_check(spec, repo, &pieces)?;
+    gh_ok(gh.call(&["pr", "comment", number, "--body-file", "-"], Some(body))).map_err(Blocked::Gh)
 }
 
 /// 原因裡最多列幾筆：很多筆時全列太長，AI 照前面幾筆改完下一輪會再列剩下的。

@@ -227,6 +227,21 @@ pub fn changed_paths(control: &Path, main: &str) -> Result<Vec<String>, String> 
     Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
 }
 
+/// `tip` 從跟主分支分岔那點起改了 `path` 底下哪些檔（刪掉、改名的兩邊都算）。主分支自己改了、併進來的不算。
+pub fn changed_under(
+    control: &Path,
+    main: &str,
+    tip: &str,
+    path: &str,
+) -> Result<Vec<String>, String> {
+    let out = Git::local(control)
+        .args(["diff", "--name-only", "-z", "--no-renames"])
+        .arg(format!("origin/{main}...{tip}"))
+        .args(["--", path])
+        .run()?;
+    Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
+}
+
 /// 「這次的改動」全文（審程式、交接那兩格給 AI 看）：一行從哪一顆比到哪一顆、改了哪些檔各幾行（`--stat`）、空一行、每一行的差異。
 /// 起點跟 `changed_paths` 一樣是跟 `origin/<main>` 分岔那顆：合併後就算有人重抓主分支，分岔點不變，比出來也不變；
 /// 合併那格自己併進主分支後也只列這件改的檔。新加的、刪掉的、二進位的檔都列在 `--stat`。
