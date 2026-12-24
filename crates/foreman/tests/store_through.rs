@@ -979,7 +979,9 @@ fn sending_back_at_the_merge_gate_turns_it_off() {
     let id = begin(&mut w, "勾著", FULL, true, "ci", &look);
     send(&w, id, GrantWhat::Merge, true, None).unwrap();
     pass(&w, id, &look);
+    w.exec("UPDATE prs SET carried_head = 'a1' WHERE job_id = ?1", [id]);
     reject(&w, id);
+    assert!(w.reader.approved_heads(id).unwrap().is_empty());
     go(&w, id, "land", &FINE);
     at_gate(&w, id, "merge");
 

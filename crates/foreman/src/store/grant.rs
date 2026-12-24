@@ -334,7 +334,7 @@ pub(super) fn sent_back(
 }
 
 /// 關掉做到好那格（在合併那關退回去修），〔檢查過了就自己合〕一起關：AI 這次沒改到程式的話，PR 還是勾的那一版，
-/// 留著就照那個勾合進去、不再問。
+/// 留著就照那個勾合進去、不再問。退回的可能是程式自己併主分支那版，它的同意也清掉。
 pub(super) fn close_through(
     tx: &Transaction,
     now: Millis,
@@ -344,6 +344,10 @@ pub(super) fn close_through(
     tx.execute(
         "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what IN ('merge', 'through')",
         params![job, actor.by().as_str(), now],
+    )?;
+    tx.execute(
+        "UPDATE prs SET carried_head = NULL WHERE job_id = ?1",
+        [job],
     )?;
     Ok(())
 }
