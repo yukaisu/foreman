@@ -30,6 +30,11 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "syn
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
 toml = "1.2"
 
+# 測試執行檔只留行號：紅的時候照樣看得到哪個檔哪一行，連結時少寫很多東西，編得快、硬碟也少佔。
+# 要用除錯器看變數時，自己帶 CARGO_PROFILE_DEV_DEBUG=full 跑那一次。
+[profile.dev]
+debug = "line-tables-only"
+
 # 常駐程式不能因為一個沒處理的錯就整支倒，所以不准 unwrap／expect。
 # 測試檔例外：每個測試檔開頭自己寫 #![allow(...)]；src/ 裡出現那一行會被
 # crates/foreman/tests/src_has_no_inline_tests.rs 擋。真的要放開時，改這裡並寫為什麼。

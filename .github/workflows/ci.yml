@@ -35,9 +35,8 @@ jobs:
     # 又比這慢時，先看「測試」那步每行的秒數找出變慢的那個測試檔；加快取只省得到外部套件那十幾秒的編譯。
     timeout-minutes: 25
     env:
-      # 測試執行檔只留行號：紅的時候照樣看得到哪個檔哪一行，每個測試執行檔連結時少寫很多東西，編譯少約三成。
-      # 要在 GitHub 的機器上用除錯器看變數時才拿掉。本機照這份跑時不必設，結果一樣。
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # 這台機器每次都從零編，留給下次用的增量檔用不到，寫它只是多花時間。本機照這份跑時不必設，結果一樣。
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

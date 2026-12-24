@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# 跑整套 Rust 測試，好幾個測試檔同時跑。CI 用這支；本機用 cargo test 結果一樣，只是比較慢。
-# 為什麼同時跑：測試大多在等（等服務起來、等被砍的程式被叫回來），一個一個跑，GitHub 上測試那步要 8 分鐘左右。
-# 為什麼最多 4 個：GitHub 的機器上再多也快不了多少（8 個跟 4 個差不多）。
-# 以前 71 個一起起時 systemd 會回「Transport endpoint is not connected」，原因是驗服務檔的測試蓋掉了
-# 系統的專線（#173 修掉）。修好之後（測試暫存資料夾也已改放記憶體，跟連不上無關），本機 140 個一起起連跑 2 次全綠、沒有連不上。
-# 同時跑時紅過的測試檔改成最後單獨跑，見下面 alone。
-# 要調高：先在 GitHub 上比過 4 個與更多個各花幾秒；調高前限 2 核連跑 20 次要全綠。
+# 跑整套 Rust 測試，好幾個測試檔同時跑。CI 用這支；本機用 cargo test 也跑得到同一批，只是全部擠在同一個程序、比較慢。
+# 為什麼同時跑：測試大多在等（等服務起來、等被砍的程式被叫回來），核心沒用滿。
+# 同時幾個看這台有幾顆核心（下面 jobs）。2026-12-24 在開發機量：綁 2 核時 4 個要 304 秒、8 個 223 秒；
+# 綁 16 核、16 個要 96 秒，剩下的時間大半在等最久的那個測試檔，再多也快不了。
+# 要調高：先在同一台機器依序比過各花幾秒（GitHub 的機器有快有慢，分開跑比不出來）；調高前限 2 核連跑 20 次要全綠。
+# 哪個測試檔同時跑才會紅、一時修不好，改成最後單獨跑，見下面 alone。
+# crates/foreman 的測試檔編成一支 all（見 crates/foreman/tests/all/main.rs）：這裡照檔名拆回來，一個檔起一個程序，
+# 只跑那個檔的測試，所以測試檔之間照樣互不影響。拆出來的檔跟 tests/*.rs 對不上、某一檔回報的支數不對，都算紅。
 # 每個測試檔裡面怎麼跑照 cargo test 原樣（工作資料夾是所屬 crate 的資料夾，帶 CARGO_MANIFEST_DIR 與 CARGO）。
 # 每個測試檔的輸出先寫進檔案，不過的最後整段印出來；開始時先印一行「起」，
 # 整個工作卡到被 CI 停掉時，有「起」、沒有「過／不過」的那幾個就是卡住的。
@@ -13,7 +14,15 @@
 # bash scripts/test-parallel.sh                         編好全部測試再跑，含文件裡的範例測試
 # bash scripts/test-parallel.sh --list 檔 [--expect M]   不編，照檔裡的清單跑（給它自己的測試用）
 #   清單每行四欄、用 tab 分開：執行檔、所屬 crate 資料夾、顯示名、target 名。帶 --expect 時拿 M 跟清單行數對。
+#   target 名是 all 的那行照樣會拆。
+# FOREMAN_TEST_JOBS=N   同時跑幾個，蓋過照核心數算的（1 以上的整數）。
 # 結束碼：全過 0；測試檔數對不上、有不過、沒回報或跑了不只一次 1；參數錯 2；編譯不過照 cargo 的結束碼。
+#
+# 一台電腦一次只跑一套，自己排隊：編完、要開始跑時才拿鎖檔 /tmp/foreman-full-test.lock（FOREMAN_TEST_LOCK 可以換），
+# 拿不到就等前面那套跑完。外面已經拿著同一把鎖（`flock 鎖檔 bash 這支`、`exec 9>鎖檔; flock 9` 都算）就不再拿，不然會等自己。
+#   - 認「外面拿著」是從自己往上一層一層找，所以用 `systemd-run --user` 起這支時看不到外面拿的鎖，不支援那樣包。
+#   - `--list` 平常不排隊（給它自己的測試用），有設 FOREMAN_TEST_LOCK 時才排。
+#   - 編譯不排隊：這套跑到一半時在同一個資料夾改程式重編，前後會跑到兩版程式。等跑完再改。
 set -euo pipefail
 
 usage() {
@@ -47,7 +56,11 @@ fi
 cd "$(dirname "$0")/.."
 # 測試檔直接執行、不經 cargo，吃不到 .cargo/config.toml 的 [env]：補同一個預設值（開發版當成你本人下的指令，見那份檔）。
 export FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}"
-jobs=4
+# 2 核跑 8 個、4 核以上跑 16 個，怎麼量的見檔頭。
+if [ "$(nproc)" -lt 4 ]; then jobs=8; else jobs=16; fi
+jobs=${FOREMAN_TEST_JOBS:-$jobs}
+# 0 會讓 xargs 不限數量，所以不收。
+[[ "$jobs" =~ ^[1-9][0-9]*$ ]] || usage "FOREMAN_TEST_JOBS 要是 1 以上的整數，收到：$jobs"
 # 最慢的幾個先起，整套比較快結束；跟 target 名完全相等才算。只影響快慢。
 # stuck_hundred 單獨跑只要 16 秒，但吃 CPU，在 GitHub 上跟別人一起跑要 30～75 秒；太晚起的話最後只剩它在跑。
 # claude_check 真的等滿一次 60 秒，是單一個最久的，所以也排前面。
@@ -56,6 +69,42 @@ first=(stuck_hundred claude_check stage_four_walk run_and_worker_kill swap_kill 
 # 現在沒有：放過 run_restart（鎖被剛起的子程式短暫帶走）與 worker_systemd（問系統時偶爾回連不上），測試都改好了（#115），
 # 單獨放最後在 GitHub 上多花約 16 秒，所以拿掉。哪個檔同時跑才會紅、又一時修不好，再放進來。
 alone=()
+
+# 程序 $1 有沒有拿著鎖。只看「檔開著、而且系統記它拿到了」，還在排隊的不算；不看程式叫什麼名字，哪種寫法拿的都認得。
+export TEST_PARALLEL_LOCK="${FOREMAN_TEST_LOCK:-/tmp/foreman-full-test.lock}"
+holds_lock() {
+  local fd
+  for fd in "/proc/$1/fd/"*; do
+    if [ "$fd" -ef "$TEST_PARALLEL_LOCK" ] && grep -qs '^lock:' "/proc/$1/fdinfo/${fd##*/}"; then return 0; fi
+  done
+  return 1
+}
+parent_of() { awk '/^PPid:/ { print $2 }' "/proc/$1/status" 2> /dev/null || true; }
+# 從這支自己開始往上找：`bash -c '…; flock 9; bash 這支'` 的最後一個指令會直接換成這支，拿鎖的就是自己。
+held_outside() {
+  local p=$$
+  while [ "${p:-0}" -gt 1 ]; do
+    if holds_lock "$p"; then return 0; fi
+    p=$(parent_of "$p")
+  done
+  return 1
+}
+wait_for_turn() {
+  : >> "$TEST_PARALLEL_LOCK" # 沒有這個檔時（GitHub 的機器每次都是新的）先建好
+  if held_outside; then return 0; fi
+  local fd p who="" since
+  exec {fd}>> "$TEST_PARALLEL_LOCK"
+  if flock -n "$fd"; then return 0; fi
+  # 前面那套起的子程序也開著鎖檔，要印的是最上面那個（它的上一層沒拿著）。
+  for p in /proc/[0-9]*; do
+    p=${p#/proc/}
+    if holds_lock "$p" && ! holds_lock "$(parent_of "$p")"; then who="（程序 $p）"; break; fi
+  done
+  echo "前面還有一套在跑$who，等它"
+  since=$(date +%s)
+  flock "$fd"
+  echo "等了 $(($(date +%s) - since)) 秒，輪到這套"
+}
 
 run=$(mktemp -d)
 trap 'rm -rf "$run"' EXIT
@@ -78,9 +127,6 @@ else
   want=$(printf '%s\n' "$meta" |
     jq '[.packages[].targets[] | select(.test and (.kind[0] | IN("lib","bin","test","bench","proc-macro")))] | length')
 fi
-rm -rf "$logs"
-mkdir -p "$logs"
-
 if [ -z "$list" ]; then
   echo "沒有測試執行檔" >&2
   exit 1
@@ -95,6 +141,41 @@ if [ -n "$want" ]; then
 else
   echo "清單上有 $total 個測試檔"
 fi
+
+# 拆 all：列出它全部的測試，照第一段（原本的檔名）分組，一組一行，第五欄是那組測試名的清單檔。
+# 用完整名字挑、不用開頭比對：worker_kill:: 也會比中 run_and_worker_kill::。
+split=""
+while IFS=$'\t' read -r exe dir show name; do
+  if [ "$name" != all ]; then
+    split+="$exe"$'\t'"$dir"$'\t'"$show"$'\t'"$name"$'\n'
+    continue
+  fi
+  names="$run/names/${show//\//__}"
+  mkdir -p "$names"
+  tests=$("$exe" --list --format terse < /dev/null)
+  printf '%s\n' "$tests" | sed -n 's/: test$//p' | awk -F'::' -v d="$names" '{ print > (d "/" $1) }'
+  # 測試檔有沒有漏：tests/ 底下每個檔，不是在這一支裡，就是自己一支。漏掉的檔不會編、不會跑，也不會有別人發現。
+  files=$(find "$dir/tests" -maxdepth 1 -name '*.rs' -printf '%f\n' | sed 's/\.rs$//' | sort)
+  own=$(printf '%s\n' "$list" | awk -F'\t' -v d="$dir" '$2 == d && $4 != "all" { print $4 }' | grep -xF -f <(printf '%s\n' "$files") || true)
+  have=$({ ls "$names"; printf '%s\n' "$own"; } | { grep -v '^$' || true; } | sort)
+  if [ "$files" != "$have" ]; then
+    echo "測試檔數對不上：$dir/tests 有 $(printf '%s\n' "$files" | wc -l) 個檔，跑得到的有 $(printf '%s\n' "$have" | wc -l) 個" >&2
+    diff <(printf '%s\n' "$files") <(printf '%s\n' "$have") |
+      sed -n 's/^< \(.*\)/  跑不到：\1（在 tests\/all\/main.rs 登記了嗎？）/p; s/^> \(.*\)/  沒有這個檔，或同一個檔算了兩次：\1/p' >&2 || true
+    exit 1
+  fi
+  for f in "$names"/*; do
+    split+="$exe"$'\t'"$dir"$'\t'"${show%/*}/${f##*/}"$'\t'"${f##*/}"$'\t'"$f"$'\n'
+  done
+  echo "$show 拆成 $(ls "$names" | wc -l) 個測試檔"
+done <<< "$list"
+list=${split%$'\n'}
+total=$(printf '%s\n' "$list" | wc -l)
+
+if [ -z "$list_file" ] || [ -n "${FOREMAN_TEST_LOCK:-}" ]; then wait_for_turn; fi
+# 輪到了才清紀錄：同一個資料夾的另一套可能還在寫。
+rm -rf "$logs"
+mkdir -p "$logs"
 
 # 第四欄（target 名）完全等於 $1 的那幾行。
 pick() { printf '%s\n' "$list" | awk -F'\t' -v n="$1" '$4 == n'; }
@@ -116,14 +197,35 @@ ordered=$(printf '%s\n' "$ordered" | { grep -v '^$' || true; })
 
 run_one() {
   export TEST_PARALLEL_RUNNER_PID=$BASHPID
-  local exe dir show log s rc=0 secs
-  IFS=$'\t' read -r exe dir show _ <<< "$1"
+  local exe dir show names log s rc=0 secs ran skipped want pick=()
+  IFS=$'\t' read -r exe dir show _ names <<< "$1"
+  if [ -n "$names" ]; then
+    mapfile -t pick < "$names"
+    pick=(--exact "${pick[@]}")
+  fi
   log="$LOGS/${show//\//__}.log"
   printf '起             %s\n' "$show"
   s=$(date +%s.%N)
-  (cd "$dir" && CARGO_MANIFEST_DIR="$dir" CARGO="$CARGO_BIN" exec "$exe") > "$log" 2>&1 || rc=$?
+  (
+    # 測試起的常駐程式會活得比整套久，不能讓它帶著鎖：指到鎖檔的代號在這裡全關掉（外面 `exec 9>鎖檔` 傳進來的也是）。
+    for fd in "/proc/$BASHPID/fd/"*; do
+      if [ "$fd" -ef "$TEST_PARALLEL_LOCK" ]; then eval "exec ${fd##*/}>&-"; fi
+    done
+    cd "$dir" && CARGO_MANIFEST_DIR="$dir" CARGO="$CARGO_BIN" exec "$exe" "${pick[@]}"
+  ) > "$log" 2>&1 || rc=$?
   secs=$(awk -v s="$s" -v e="$(date +%s.%N)" 'BEGIN { printf "%.1f", e - s }')
-  printf '%s\t%s\t%s\t%s\n' "$rc" "$secs" "$show" "$log" >> "$RESULTS"
+  # 只認最後一行 test result：測試自己又起的那支印的在前面。
+  read -r ran skipped <<< "$(awk '/^test result:/ { l = $0 }
+    END { n = split(l, w, " "); for (i = 2; i <= n; i++) if (w[i] ~ /^(passed|failed|ignored);$/) { t += w[i-1]; if (w[i] == "ignored;") s = w[i-1] }
+      print t + 0, s + 0 }' "$log")"
+  if [ -n "$names" ]; then
+    want=$(wc -l < "$names")
+    if [ "$ran" -ne "$want" ]; then
+      echo "支數不對：$show 有 $want 支測試，只回報了 $ran 支" >> "$log"
+      if [ "$rc" -eq 0 ]; then rc=1; fi
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$rc" "$secs" "$show" "$log" "$skipped" >> "$RESULTS"
   if [ "$rc" -eq 0 ]; then
     printf '過    %5s 秒  %s\n' "$secs" "$show"
   else
@@ -179,6 +281,7 @@ if [ "$got" -ne "$total" ]; then echo "結果有 $got 筆、測試檔有 $total 
 if [ "$xrc" -ne 0 ]; then
   echo "xargs 結束碼 $xrc（不該發生：每個測試檔都包成一律回 0）"
 fi
+echo "標了要人跑所以沒跑：$(awk -F'\t' '{ n += $5 } END { print n + 0 }' "$RESULTS") 支"
 summary="$total 個測試檔：$((total - fail)) 過、$fail 不過；"
 if [ -n "$doc" ]; then summary+="文件裡的範例測試：$doc；"; fi
 echo "${summary}跑了 $secs 秒（最多同時 $jobs 個）"
