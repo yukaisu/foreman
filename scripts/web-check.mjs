@@ -5265,28 +5265,56 @@ async function runOne(chromium, target) {
 }
 
 // 請求還沒回來時不再攔、關頁各一次：收法壞掉時會丟沒人接的錯，整支當掉、走不到最後那句。
+// 慢的那筆什麼時候回由這裡決定，不靠隔幾秒：靠時間差的話，機器忙時回應先到，收法壞了也演不出來。
 async function selfTestRoutes(browser) {
-  const srv = createServer((q, r) => setTimeout(() => r.end('<p>慢</p>'), q.url === '/slow' ? 600 : 0));
+  let held;
+  let began;
+  const srv = createServer(async (q, r) => {
+    if (q.url === '/slow') {
+      began();
+      await held;
+    }
+    r.end('<p>慢</p>');
+  });
   await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  const signal = () => {
+    let on;
+    return [new Promise((ok) => (on = ok)), on];
+  };
   let kept = null;
   for (const how of ['不再攔', '關頁']) {
     const { page } = await openPage(browser, 1000, `http://127.0.0.1:${srv.address().port}/`);
-    let began;
-    const started = new Promise((ok) => (began = ok));
+    const [ended, end] = signal();
+    let started;
+    let answer;
+    [started, began] = signal();
+    [held, answer] = signal();
     await page.route('**/slow', async (route) => {
-      began();
-      const res = await route.fetch();
-      await route.fulfill({ response: res });
+      try {
+        const res = await route.fetch();
+        await route.fulfill({ response: res });
+      } finally {
+        end();
+      }
     });
     const text = page.evaluate(async () => (await fetch('/slow')).text()).catch(() => null);
-    await started;
+    await started; // 伺服器收到了、還沒回
     if (how === '不再攔') {
-      await stopRoutes(page);
+      // 對的收法會等回應，所以要先放行才等得到它；不等的收法這 2 秒內就收完了，回應一定比它晚。電腦忙到 2 秒收不完時再放寬。
+      const stopped = stopRoutes(page);
+      await Promise.race([stopped, new Promise((ok) => setTimeout(ok, 2000))]);
+      answer();
+      await stopped;
       kept = await text;
+      await page.close();
+    } else {
+      await page.close();
+      answer();
     }
-    await page.close();
+    await ended;
   }
-  await new Promise((ok) => setTimeout(ok, 800));
+  await new Promise((ok) => setTimeout(ok, 100)); // 沒人接的錯要過一下才會讓整支停掉
+  srv.closeAllConnections();
   srv.close();
   console.log(`自我檢查：請求還沒回來時不再攔、關頁各一次，走得完；不再攔之後頁面${kept === '<p>慢</p>' ? '照樣拿到回應' : `拿到 ${kept}`}`);
   return kept === '<p>慢</p>';
