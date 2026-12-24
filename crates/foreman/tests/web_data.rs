@@ -955,7 +955,7 @@ fn thousand_jobs_home() {
              INSERT INTO lines SELECT j.id, 1, n.value, '\"一句話，大約這麼長，講這件做了什麼\"', 1, 'passed' FROM jobs j,
                json_each('[\"asks\",\"want\",\"intended\",\"outcome\",\"did\",\"delivered\"]') n;
              INSERT INTO texts SELECT id, 1, 'plan', 'plan', 1, hex(zeroblob(4000)), hex(zeroblob(32)), 1, 'passed' FROM jobs;
-             INSERT INTO checks SELECT id, 1, 'local', 200, '[]', '[\"a\"]', '[]', 1 FROM jobs;
+             INSERT INTO checks (job_id, run, place, total, red, skipped, flaky, at) SELECT id, 1, 'local', 200, '[]', '[\"a\"]', '[]', 1 FROM jobs;
              INSERT INTO outputs SELECT id, '/srv/' || id, 1 FROM jobs;
              INSERT INTO seen SELECT id, 1 FROM jobs;
              INSERT INTO mockups SELECT id, 1, 1, '[{\"name\":\"a.png\",\"w\":1,\"h\":1}]', hex(zeroblob(32)), 1 FROM jobs;
