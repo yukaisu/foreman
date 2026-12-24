@@ -5,6 +5,7 @@
 
 use foreman::engine::program::message::read_order;
 use foreman::worker::name::Names;
+use foreman::worker::service::LIMITS;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -23,6 +24,11 @@ until [ "$(cat /proc/$left/comm)" = sleep ]; do sleep 0.02; done
 /// `before` 是起 foreman 之前在同一個單位裡先做的一段 sh（可空），`$U` 是單位那一層的路徑；做完 `exec` 成 foreman，
 /// 所以還是系統直接起的那一支。寫成檔再起：直接放在 `systemd-run` 的參數裡，它會把 `$$` 換成 `$`。
 pub fn run(dir: &Path, before: &str, env: &[(&str, &str)]) -> Output {
+    run_with(dir, before, env, &[])
+}
+
+/// 同 `run`；`limits` 排在正式的用量上限後面，同一項以後面的為準（例如把記憶體調小）。
+pub fn run_with(dir: &Path, before: &str, env: &[(&str, &str)], limits: &[&str]) -> Output {
     let order = read_order(dir).unwrap().expect("沒寫派工單");
     let unit = Names::new(dir.parent().unwrap())
         .unwrap()
@@ -37,6 +43,7 @@ pub fn run(dir: &Path, before: &str, env: &[(&str, &str)]) -> Output {
         .args(["--user", "--quiet", "--collect", "--wait", "--pipe"])
         .arg(format!("--unit={unit}"))
         .args(["-p", "TimeoutStopSec=10", "-p", "KillMode=control-group"])
+        .args(LIMITS.iter().chain(limits).flat_map(|l| ["-p", l]))
         .args(env.iter().map(|(k, v)| format!("--setenv={k}={v}")))
         .arg("/bin/sh")
         .arg(&start)

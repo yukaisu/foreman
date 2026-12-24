@@ -78,8 +78,7 @@ impl Pen {
     pub(super) fn open(order: &ProgramOrder, dir: &Path) -> Result<Pen, String> {
         let roots = Roots::real();
         let path = own_group(&roots.proc).map_err(|e| cannot(&e))?;
-        let me = std::process::id().to_string();
-        if std::env::var("SYSTEMD_EXEC_PID").ok().as_deref() != Some(me.as_str()) {
+        if !is_own_unit() {
             let run_root = dir.parent().unwrap_or(dir);
             let unit = Names::new(run_root)
                 .map_err(|e| cannot(&format!("算不出這次執行的單位名：{e}")))?
@@ -94,7 +93,7 @@ impl Pen {
                 groups: Vec::new(),
             });
         }
-        let top = (roots.sys.join("fs/cgroup")).join(path.trim_start_matches('/'));
+        let top = group_dir(&roots, &path);
         let pen = top.join("checks");
         let before = list(&roots.proc, &top).map_err(|e| cannot(&e))?;
         match std::fs::create_dir(&pen) {
@@ -190,6 +189,23 @@ fn lost(why: &str) -> String {
 fn move_into(group: &Path) -> Result<(), String> {
     let at = group.join("cgroup.procs");
     std::fs::write(&at, "0").map_err(|e| format!("{}：{e}", at.display()))
+}
+
+/// 這支程式是不是系統直接起的、自己一個單位（見檔頭）。
+fn is_own_unit() -> bool {
+    let me = std::process::id().to_string();
+    std::env::var("SYSTEMD_EXEC_PID").ok().as_deref() == Some(me.as_str())
+}
+
+fn group_dir(roots: &Roots, path: &str) -> PathBuf {
+    (roots.sys.join("fs/cgroup")).join(path.trim_start_matches('/'))
+}
+
+/// 自己這個單位在系統裡的資料夾；不是自己一個單位（測試直接叫函式）、或讀不到時是 `None`。
+pub(crate) fn own_unit() -> Option<PathBuf> {
+    let roots = Roots::real();
+    let path = own_group(&roots.proc).ok()?;
+    is_own_unit().then(|| group_dir(&roots, &path))
 }
 
 /// 自己在哪一組：`/` 開頭的路徑。

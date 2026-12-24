@@ -38,6 +38,7 @@ use foreman::cmd_run::{
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Dispatch, Engine, Hand, NoHand, Report};
 use foreman::exit;
+use foreman::load::Load;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{By, JobId, Millis, Project};
@@ -748,6 +749,59 @@ fn line_prints_only_when_something_new_happened() {
         Some("第 7 輪：沒做事；跳過讀不回來的 2 件（工作 7、9）\n  錯：甲"),
         "消失過再出現算新的"
     );
+    let crowded = Report {
+        done: 1,
+        crowd: Some(Load::Free),
+        ..Report::default()
+    };
+    assert_eq!(
+        line(8, &crowded, &mut seen).as_deref(),
+        Some("電腦不擠了，時限照常算\n第 8 輪：做了 1 筆"),
+        "同一輪有做事：各寫各的一行"
+    );
+}
+
+/// 真的跑起來的控制程式有在量電腦擠不擠，換了一種就印一行：擠、不擠、量不到。
+#[test]
+fn a_running_patrol_says_when_the_computer_is_crowded() {
+    let dir = temp_dir("crowded");
+    let (db, ledger, pressure) = (
+        dir.join("demo.db"),
+        dir.join("ledger"),
+        dir.join("pressure"),
+    );
+    new_job(&dir, &db);
+    std::fs::create_dir(&pressure).unwrap();
+    let put = |cpu: &str| {
+        for (file, n) in [("io", "0.00"), ("cpu", cpu)] {
+            let text = format!("some avg10=0.00 avg60={n} avg300=0.00 total=1\n");
+            // 換檔用 rename：控制程式不會剛好讀到寫一半的。
+            std::fs::write(dir.join("next"), text).unwrap();
+            std::fs::rename(dir.join("next"), pressure.join(file)).unwrap();
+        }
+    };
+    put("90.00");
+    let t = tables();
+    let args = run_args(
+        db.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+        t.to_str().unwrap(),
+    );
+    let mut c = cmd(&dir, &args);
+    c.env("FOREMAN_TEST_PRESSURE", &pressure);
+    let child = c.stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let mut run = Running::from(child.unwrap());
+    let says = |want: &str| run.wait_for(want, |ls| ls.iter().any(|l| l.starts_with(want)));
+    says("電腦擠（等處理器 90%），在跑的工作時限先停著不算");
+    put("0.00");
+    says("電腦不擠了，時限照常算");
+    std::fs::remove_file(pressure.join("cpu")).unwrap();
+    says("量不到電腦擠不擠（讀不到 ");
+    run.signal("TERM");
+    assert_eq!(run.wait().code(), Some(0));
+    let lines = run.lines();
+    let told = lines.iter().filter(|l| l.contains("電腦")).count();
+    assert_eq!(told, 3, "沒換就不重印：{lines:#?}");
 }
 
 /// README「在前景跑」那段。

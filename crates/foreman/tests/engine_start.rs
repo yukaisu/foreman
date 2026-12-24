@@ -12,6 +12,8 @@
 //! 7. 時限（程式格子）：對外動作一直出錯、跨輪還在跑的，從開始做那一刻算，滿了判沒做完。
 //! 8. 按過開始的工作被手改到開始不了（執行編號用完）：送開始被拒，記一次錯，之後幾輪不再送也不再記。
 //!    逾時那條路一樣：做太久要判沒做完、但編號用完發不出叫停的新編號，記一次錯、之後不再送。
+//! 9. 電腦擠的時候時限停住：一直擠最多多給一倍、只擠一段就多給那一段、開始前擠的不算、巡查停過就重算；
+//!    AI 格子與背景做的程式格子一樣。擠不擠由測試給，真的怎麼量在 `load.rs`。
 //!
 //! 保護不到：資料檔那層的再驗（`store_start.rs`）；指令印的句子（`cli_job.rs`）；工人真的卡住（第 2 關）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -20,11 +22,12 @@ mod engine_common;
 mod store_common;
 
 use engine_common::{
-    AI1, AI1_LIMIT, Crash, DyingOutside, FakeClock, PROG1_LIMIT, ScriptHand, log_path,
+    AI1, AI1_LIMIT, Crash, DyingOutside, FakeClock, NO_CODE1, PROG1_LIMIT, ScriptHand, log_path,
     open_effects, started, status, tables_dir,
 };
 use foreman::engine::outside::{AppendLog, Outside};
 use foreman::engine::{DEFAULT_AI_MIN, Engine, Hand, NoHand, Report, Store};
+use foreman::load::Load;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
@@ -36,6 +39,7 @@ use foreman_core::decide::{Event, Status, Why};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use store_common::{NOW, bring_in_and_start, drop_job, passed, send, snapshot_of, temp_dir};
 
 const P: Actor = Actor::Program;
@@ -354,6 +358,122 @@ fn program_step_failing_across_rounds_times_out() {
     assert_eq!(r.timed_out, vec![(job, 1)], "從開始做滿 1 分鐘判沒做完");
     assert_eq!(status(&db, job), timed_out_status(2));
     println!("程式格子對外一直出錯 1 分鐘：停下等你（做超過時限 1 分鐘）");
+}
+
+/// 時限 `limit` 分鐘的一格交出去，每 10 秒巡一輪；`crowded(第幾毫秒)` 說那一輪看到電腦擠不擠，`gap` 那一刻起巡查停 31 秒。
+/// 回交出去後第幾毫秒停下、原因。開工作之前先擠著巡 1 分鐘：那段不能算進來。
+fn stops_at(
+    table: &str,
+    limit: u32,
+    gap: Option<Millis>,
+    crowded: fn(Millis) -> bool,
+) -> (Millis, String) {
+    let (db, writer, clock) = setup("timeout-crowded");
+    let h = writer.handle();
+    let t0 = NOW + 2 * MIN;
+    let seen = clock.clone();
+    let mut e = engine(&db, &h, ScriptHand::default()).with_crowd(move || {
+        let at = seen.now() - t0;
+        if at <= 0 || crowded(at) {
+            Load::Crowded("等處理器 90%".to_string())
+        } else {
+            Load::Free
+        }
+    });
+    for i in 0..6 {
+        tick_at(&mut e, &clock, t0 - MIN + i * 10_000);
+    }
+    let table = table.replace("LIMIT", &format!("timeout_min = {limit}"));
+    let job = h.open_job(started(&table, "擠")).unwrap();
+    let mut at = 0;
+    while at <= 10 * MIN {
+        let r = tick_at(&mut e, &clock, t0 + at);
+        if !r.timed_out.is_empty() {
+            return match status(&db, job) {
+                Status::WaitingYou {
+                    why: Why::Broken { reason },
+                    ..
+                } => (at, reason),
+                other => panic!("{other:?}"),
+            };
+        }
+        at += if gap == Some(at) { 31_000 } else { 10_000 };
+    }
+    panic!("10 分鐘還沒停");
+}
+
+/// 拿掉「不算」那行，前兩種會早停；拿掉上限，一直擠的停不下來；拿掉重算時的 `forget_all`，停過 31 秒那種會晚停。
+#[test]
+fn crowded_time_is_not_counted_up_to_twice_the_limit() {
+    let ai = AI1_LIMIT.replace("timeout_min = 1", "LIMIT");
+    let program = format!("{NO_CODE1}LIMIT\n");
+    for table in [ai, program] {
+        let stops = |limit, gap, crowded| stops_at(&table, limit, gap, crowded);
+        let said = |at: Millis, text: &str| (at, text.to_string());
+        assert_eq!(
+            stops(1, None, |_| true),
+            said(2 * MIN, "做超過時限 1 分鐘（電腦忙，已經多給 1 分鐘）"),
+            "一直擠"
+        );
+        assert_eq!(
+            stops(2, None, |at| at <= MIN),
+            said(3 * MIN, "做超過時限 2 分鐘（電腦忙的 1 分鐘沒算進去）"),
+            "前 1 分鐘擠"
+        );
+        assert_eq!(
+            stops(1, None, |at| at <= 20_000),
+            said(MIN + 20_000, "做超過時限 1 分鐘"),
+            "擠不到 1 分鐘：照樣不算，原因不提"
+        );
+        assert_eq!(
+            stops(1, None, |_| false),
+            said(MIN, "做超過時限 1 分鐘"),
+            "不擠"
+        );
+        // 前 40 秒擠，再停 31 秒：回來那一刻（71 秒）重算，之後都不擠，再滿 1 分鐘就停。
+        // 回來那一輪看到擠：停著的 31 秒也不能算。
+        assert_eq!(
+            stops(1, Some(40_000), |at| at <= 71_000),
+            said(71_000 + MIN, "做超過時限 1 分鐘"),
+            "擠到一半巡查停過"
+        );
+    }
+}
+
+/// 換了一種才寫進報告；量不到當成不擠、照原本的時限停。
+#[test]
+fn a_change_of_crowd_is_reported_once_and_unknown_is_not_crowded() {
+    let (db, writer, clock) = setup("crowd-report");
+    let h = writer.handle();
+    let job = h.open_job(started(AI1_LIMIT, "量不到")).unwrap();
+    let (crowded, unknown) = (
+        |n: u32| Load::Crowded(format!("等處理器 {n}%")),
+        Load::Unknown("沒有檔".to_string()),
+    );
+    let now = Arc::new(Mutex::new(Load::Free));
+    let look = Arc::clone(&now);
+    let mut e =
+        engine(&db, &h, ScriptHand::default()).with_crowd(move || look.lock().unwrap().clone());
+    let t0 = NOW + 1_000;
+    let steps = [
+        (Load::Free, false),
+        (crowded(50), true),
+        (crowded(60), false),
+        (unknown.clone(), true),
+        (Load::Free, true),
+        (unknown.clone(), true),
+    ];
+    for (i, (load, told)) in (0..).zip(steps) {
+        *now.lock().unwrap() = load.clone();
+        let r = tick_at(&mut e, &clock, t0 + i);
+        assert_eq!(r.crowd, told.then_some(load), "第 {i} 輪");
+    }
+    for at in [20_000, 40_000, MIN - 1] {
+        assert!(tick_at(&mut e, &clock, t0 + at).timed_out.is_empty());
+    }
+    // 上面擠了 2 毫秒，那 2 毫秒不算。
+    let r = tick_at(&mut e, &clock, t0 + MIN + 2);
+    assert_eq!(r.timed_out, vec![(job, 1)], "量不到時照原本的時限停");
 }
 
 /// 數送了幾次 `apply` 的資料檔寫入。

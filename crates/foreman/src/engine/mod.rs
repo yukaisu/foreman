@@ -37,6 +37,7 @@
 //!   表沒寫 `timeout_min` 時，AI 格子用 `DEFAULT_AI_MIN`、背景做的程式格子用 `DEFAULT_PROGRAM_MIN`。
 //!   巡查隔了 30 秒以上才回來（剛起來、機器睡眠）的那一輪起，起點最早算到回來那一刻（`back_at`）：
 //!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
+//!   電腦擠的時候不算，最多多給一倍（`load.rs`）：每種格子都一樣，紀錄與停下的原因都寫得出來。
 //!   巡查裡當場做的程式格子，能被判逾時的只有對外動作一直出錯、每輪重試的；動作本身卡死會卡住整輪，判不到，
 //!   所以會跑久的動作一律標 `background`。
 //! - 這一輪自己寫進去的新要做的事，下一輪才領（清單在開頭列一次）。
@@ -58,6 +59,7 @@ pub mod program;
 pub(crate) mod upgrade;
 
 use crate::cmd_table::read_under;
+use crate::load::{Load, Slack};
 use crate::store::read::{Reader, WaitingParent};
 use crate::store::writer::Handle;
 use crate::store::{
@@ -242,6 +244,8 @@ pub struct Report {
     pub writes: (u64, u64),
     /// 等 10 秒的選擇到時送出了的，一筆一句（「網頁：〔併進〕到時送出 工作 12 → 成功（第 8 版）」）。
     pub fired: Vec<String>,
+    /// 電腦擠不擠跟上一輪不同種時才有值（只有百分比、原因變了不算）。
+    pub crowd: Option<Load>,
 }
 
 fn millis(d: Duration) -> u64 {
@@ -288,6 +292,12 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     claim_budget: Duration,
     /// 上一輪因為上限停下時，最後做的那一筆：這一輪從它後面開始。整輪做完是 `None`。
     resume_after: Option<EffectId>,
+    /// 怎麼看電腦擠不擠。沒設時永遠不擠。
+    look: Box<dyn Fn() -> Load + Send>,
+    /// 上一輪看到的。
+    load: Load,
+    /// 每次執行期間電腦擠了多久。
+    slack: Slack,
 }
 
 impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
@@ -308,7 +318,16 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             back_at: Millis::MIN,
             claim_budget: CLAIM_BUDGET,
             resume_after: None,
+            look: Box::new(|| Load::Free),
+            load: Load::Free,
+            slack: Slack::default(),
         }
+    }
+
+    /// 設怎麼看電腦擠不擠，每輪看一次。
+    pub fn with_crowd(mut self, look: impl Fn() -> Load + Send + 'static) -> Self {
+        self.look = Box::new(look);
+        self
     }
 
     /// 設 AI 做事的資料夾（改版工作的題目檔、答案檔放這裡）與工人的執行資料夾（要跟巡查派工用的同一個）。
@@ -349,8 +368,15 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             .is_none_or(|last| now.saturating_sub(last) > BACK_GAP)
         {
             self.back_at = now;
+            self.slack.forget_all();
         }
         self.last_tick = Some(now);
+        let load = (self.look)();
+        self.slack.see(now, matches!(load, Load::Crowded(_)));
+        if std::mem::discriminant(&load) != std::mem::discriminant(&self.load) {
+            report.crowd = Some(load.clone());
+        }
+        self.load = load;
         let mut rows = match self.reader.open_effects() {
             Ok(rows) => rows,
             Err(e) => {
@@ -568,6 +594,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 return Ok(());
             }
         };
+        let open: BTreeSet<_> = runs.iter().map(|r| (r.job, r.run)).collect();
+        self.slack.keep(|run| open.contains(&run));
         if runs.is_empty() {
             return Ok(());
         }
@@ -622,14 +650,17 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 _ => continue,
             };
             let since = since.max(self.back_at);
-            if now.saturating_sub(since) < i64::from(limit).saturating_mul(60_000) {
+            let given = i64::from(limit).saturating_mul(60_000);
+            // 電腦擠的時候不算，最多多給一倍。拿掉它 tests/engine_start.rs「一直擠」那支會紅。
+            let slack = self.slack.of((r.job, r.run), given);
+            if now.saturating_sub(since) < given.saturating_add(slack) {
                 continue;
             }
             let act = Act::new(
                 r.job,
                 Event::Broken {
                     run: r.run,
-                    reason: format!("做超過時限 {limit} 分鐘"),
+                    reason: too_long(limit, slack),
                 },
                 Actor::Program,
             );
@@ -836,6 +867,19 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         let act = Act::new(job, event, Actor::Program);
         outcome_of(job, self.store.apply(act).map(|_| ()))
     }
+}
+
+/// 做太久的原因。`slack` 是電腦擠、沒算進去的毫秒：不到 1 分鐘不提。
+fn too_long(limit: u32, slack: Millis) -> String {
+    let minutes = slack / 60_000;
+    let more = if minutes == 0 {
+        String::new()
+    } else if minutes >= i64::from(limit) {
+        format!("（電腦忙，已經多給 {minutes} 分鐘）")
+    } else {
+        format!("（電腦忙的 {minutes} 分鐘沒算進去）")
+    };
+    format!("做超過時限 {limit} 分鐘{more}")
 }
 
 /// 程式送給資料檔的寫入結果分去向（`send` 與改版那幾格共用）。

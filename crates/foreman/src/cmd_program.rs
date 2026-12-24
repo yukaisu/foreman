@@ -12,7 +12,7 @@
 use crate::engine::program::message::{
     FORMAT, ProgramFinish, ProgramOutcome, RESULT_FILE, read_order, write_finish,
 };
-use crate::engine::program::{BackgroundDone, run_background};
+use crate::engine::program::{BackgroundDone, pen, run_background};
 use crate::guard::prints::{Keeper, Who, joined};
 use crate::worker::message::{Beat, FORMAT as BEAT_FORMAT, read_beat, write_beat};
 use crate::worker::run::now_ms;
@@ -119,11 +119,56 @@ fn broken(reason: &str) -> BackgroundDone {
     .into()
 }
 
+/// 沒過、而且這次有程式吃爆記憶體上限被系統停掉：原因前面加一句，AI 才知道先找什麼。查專案沒過也交「過」，
+/// 加在缺什麼的最前面。說「多半」：腳本自己吞掉那次、後來因為別的原因紅的也會加到。
+fn say_if_out_of_memory(mut done: BackgroundDone) -> BackgroundDone {
+    let Some(why) = out_of_memory() else {
+        return done;
+    };
+    if let ProgramOutcome::Failed { reason, .. } | ProgramOutcome::Broken { reason } =
+        &mut done.outcome
+    {
+        *reason = format!("{why}\n{reason}");
+    } else if let Some(said) = &mut done.probe
+        && !said.found.missing.is_empty()
+    {
+        said.found.missing.insert(0, why);
+    }
+    done
+}
+
+/// 自己這個單位有程式吃爆上限被停掉時，給人與 AI 看的一句；沒有、讀不到都是 `None`。
+/// 單位每次執行都是新的，計數從 0 開始。`oom` 是碰到自己的上限，`oom_kill` 是真的停了一支：
+/// 只看後者會把整台記憶體用完時停掉的也算進來。
+fn out_of_memory() -> Option<String> {
+    let unit = pen::own_unit()?;
+    let events = std::fs::read_to_string(unit.join("memory.events")).ok()?;
+    let count = |name: &str| {
+        (events.lines())
+            .filter_map(|l| l.split_once(' '))
+            .find(|(k, _)| *k == name)
+            .and_then(|(_, n)| n.parse::<u64>().ok())
+    };
+    if count("oom")? == 0 || count("oom_kill")? == 0 {
+        return None;
+    }
+    let max = std::fs::read_to_string(unit.join("memory.max")).ok()?;
+    let mb = max.trim().parse::<u64>().ok()? / 1_000_000;
+    let size = if mb < 1_000 {
+        format!("{mb} MB")
+    } else {
+        format!("{} GB", mb / 1_000)
+    };
+    Some(format!(
+        "跑的時候用掉超過 {size} 記憶體，吃最多的那支程式被系統停掉了。多半是這次寫的程式或測試有停不下來的迴圈，先找這個。"
+    ))
+}
+
 /// 寫結果。寫不進去回 1：控制程式看到的是「不在了、沒有結果」，會重派。
 /// 盯著的檔在這裡比（唯一的出口）：有變改成沒做完，檢查回報與查專案的結果都不帶（測試改過東西，那份不能信）。
 fn finish(dir: &Path, run: u64, keeper: &Keeper, done: BackgroundDone) -> u8 {
     let (done, changed) = match keeper.check() {
-        Ok(()) => (done, None),
+        Ok(()) => (say_if_out_of_memory(done), None),
         Err(stop) => {
             let was = match &done.outcome {
                 ProgramOutcome::Failed { reason, .. }
