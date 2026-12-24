@@ -19,6 +19,7 @@
 //! 刻意不備份的：工作資料夾（大的有好幾 GB，只記有哪些）、對話內容（在 Claude 自己的資料夾）、登入資料。
 
 use crate::cmd_run::{runs_dir, work_dir};
+use crate::read_file::read_regular;
 use crate::store::Millis;
 use crate::store::aside;
 use crate::store::read::{self, CopyError};
@@ -404,8 +405,8 @@ fn small_files(dir: &Path, suffix: &str, say: &mut dyn FnMut(&str)) -> Vec<(Stri
         if !number.is_some_and(|n| digits(n, 1..=20)) {
             continue;
         }
-        match small_file(&entry.path()) {
-            Ok(bytes) => found.push((name, bytes)),
+        match read_regular(&entry.path(), NOTE_LIMIT) {
+            Ok((bytes, _)) => found.push((name, bytes)),
             // 列出來之後才被收走的：那件工作剛收尾，不用備份。
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => say(&format!("跳過 {}：{e}", entry.path().display())),
@@ -413,23 +414,6 @@ fn small_files(dir: &Path, suffix: &str, say: &mut dyn FnMut(&str)) -> Vec<(Stri
     }
     found.sort();
     found
-}
-
-fn small_file(path: &Path) -> io::Result<Vec<u8>> {
-    // 捷徑不跟；管道開下去會一直等，所以不等。開了之後再看是不是一般檔，中間被換掉也騙不過。
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("不是一般的檔"));
-    }
-    let mut bytes = Vec::new();
-    file.take(NOTE_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > NOTE_LIMIT {
-        return Err(io::Error::other("超過 1 MB"));
-    }
-    Ok(bytes)
 }
 
 fn digits(s: &str, len: std::ops::RangeInclusive<usize>) -> bool {
@@ -474,7 +458,7 @@ fn belongs(dir: &Path, db: &Path) -> bool {
 
 /// 這份備份的 `backup.json`；讀不懂、或是別份資料檔的回 `None`。
 fn note_of(dir: &Path, db: &Path) -> Option<Note> {
-    let bytes = small_file(&dir.join("backup.json")).ok()?;
+    let (bytes, _) = read_regular(&dir.join("backup.json"), NOTE_LIMIT).ok()?;
     let note: Note = serde_json::from_slice(&bytes).ok()?;
     (note.format == FORMAT && note.db == db.to_string_lossy()).then_some(note)
 }
