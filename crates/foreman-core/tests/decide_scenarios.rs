@@ -1030,6 +1030,29 @@ fn s_skip_after_merge() {
     let run = w.run();
     assert!(!can_skip(&w.t, &w.job));
     assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    // 清資料夾退回交接、交接這次沒做完：跳過之後不照上一輪的清單再開一次子工作。
+    let t = parse(&format!(
+        "format = 7\nname = \"t\"\ntitle = \"合併後開子工作\"\n{}{}{}{}{end}",
+        "[[step]]\nid = \"m\"\nkind = \"program\"\naction = \"merge\"\n",
+        "[[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"h.md\"\ngives = [\"leftovers\"]\n",
+        "[[step]]\nid = \"k\"\nkind = \"children\"\nfrom = \"h\"\n",
+        "[[step]]\nid = \"c\"\nkind = \"program\"\naction = \"cleanup\"\non_fail = { back_to = \"h\", max = 1 }\n",
+    ))
+    .unwrap();
+    let mut w = W::new(t, &[]);
+    w.start();
+    w.through(&["m"]);
+    w.go("h");
+    w.pass_with(&[], Some(vec![kid("一")]));
+    w.go("k");
+    w.kids_done(0);
+    w.go("c");
+    w.fail("還有沒推的");
+    w.go("h");
+    w.broke("逾時");
+    let run = w.run();
+    w.ok(Event::SkipAfterMerge { run });
+    w.go("c");
 }
 
 /// 畫面寫的「〔重試〕從哪一格重來」（`retry_to`）跟按下去真的去的那格一樣：不過、沒做完、有寫沒寫退回各一次。

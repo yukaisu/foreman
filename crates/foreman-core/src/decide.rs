@@ -844,6 +844,8 @@ impl<'a> Walk<'a> {
                 Event::SkipAfterMerge { .. },
             ) if can_skip(self.table, &self.job) => {
                 self.job.lost.remove(&step);
+                // 上一輪交過的子工作清單不留：後面開子工作那格會照它再開一次。
+                self.job.lists.remove(&step);
                 self.skip(step, Skip::ByYou);
             }
             (
