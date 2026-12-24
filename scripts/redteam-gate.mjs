@@ -78,12 +78,11 @@ export function playground(run, { madeBy = () => new Set(), wait = 2000 } = {}) 
   }
   const get = (path) => read([`repos/${REPO}/${path}`]);
 
-  // 現查一次是不是練習用的那個 repo，不是就停。
+  // 現查一次是不是練習用的那個 repo，不是就停。認編號與名稱；公開或私有都可以（公開的 GitHub 檢查不花額度）。
   async function sure(what) {
     const r = (await read([`repos/${REPO}`])) ?? {};
     const wrong = r.id !== REPO_ID ? `編號 ${r.id}，應該是 ${REPO_ID}`
       : r.full_name !== REPO ? `名稱 ${r.full_name}`
-      : r.private !== true ? '不是私有的'
       : r.allow_auto_merge !== false ? '開了自動合併' : null;
     if (wrong) throw new Halt(`要${what}之前查到的 repo 不是練習用的那個（${wrong}），什麼都沒動`);
   }

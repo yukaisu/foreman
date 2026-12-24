@@ -30,7 +30,7 @@ export function makeRepo(dir, files) {
 
 export function fakeGh({ hub, state = null, page = 100 }) {
   const me = {
-    repo: { id: REPO_ID, full_name: REPO, private: true, allow_auto_merge: false },
+    repo: { id: REPO_ID, full_name: REPO, private: false, allow_auto_merge: false },
     prs: [], more: { issues: [], comments: [], releases: [] },
     writes: [], // 會改東西的呼叫，照順序
     trouble: () => null, // 測試塞錯誤用：(方法, 路徑) → 錯誤字或 null
