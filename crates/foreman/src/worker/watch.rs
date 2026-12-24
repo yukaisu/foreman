@@ -1207,6 +1207,7 @@ impl<V: Services> Watcher<V> {
         let looks = use_git
             && !*keeps_changes
             && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
+        let wraps = gives.iter().any(|g| g == LEFTOVERS);
         let brief = OrderBrief {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
@@ -1228,12 +1229,12 @@ impl<V: Services> Watcher<V> {
             } else {
                 None
             },
-            others: if gives.iter().any(|g| g == LEFTOVERS) {
-                let all = self.reader.others_busy(job, &r.row.project);
-                Some(all.map_err(|e| NoOrder::Later(e.to_string()))?)
-            } else {
-                None
-            },
+            others: (wraps.then(|| self.reader.others_busy(job, &r.row.project)))
+                .transpose()
+                .map_err(|e| NoOrder::Later(e.to_string()))?,
+            blocks: (wraps.then(|| self.reader.blocks_to_join(&r.row.project)))
+                .transpose()
+                .map_err(|e| NoOrder::Later(e.to_string()))?,
             script: if table.facts.contains_key(OUTSIDE) {
                 (self.reader.project(&r.row.project))
                     .map_err(|e| NoOrder::Later(e.to_string()))?

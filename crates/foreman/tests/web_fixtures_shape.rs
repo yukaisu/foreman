@@ -556,9 +556,51 @@ enum T {
 use T::{Any, AnyObj, Arr, Bool, Code, Int, Obj, Opt, Str, Time};
 
 const ID_TITLE: T = Obj(&[("id", Int), ("title", Str)]);
+/// 「收尾」的一件剩下的事。
+const LEFTOVER: T = Obj(&[
+    ("id", Int),
+    ("from", ID_TITLE),
+    ("what", Str),
+    ("why", Str),
+    ("kind", Str),
+    ("kind_why", Str),
+    ("advice", Str),
+    ("state", Str),
+    ("you", Bool),
+    ("job", Opt(&ID_TITLE)),
+    ("how", Opt(&Str)),
+    ("note", Opt(&Str)),
+]);
 
 /// 欄位表型別是物件或陣列、內層寫在句子裡的欄位。
 const NESTED: &[(&str, T)] = &[
+    (
+        "snapshot.wrap_up",
+        Obj(&[
+            (
+                "blocks",
+                Arr(&Obj(&[
+                    ("id", Int),
+                    ("project", Str),
+                    ("name", Str),
+                    ("why", Opt(&Str)),
+                    ("alone", Bool),
+                    ("talk", Opt(&Obj(&[("note", Str), ("at", Time)]))),
+                    ("items", Arr(&LEFTOVER)),
+                ])),
+            ),
+            ("dropped", Arr(&LEFTOVER)),
+            (
+                "done",
+                Arr(&Obj(&[
+                    ("job", ID_TITLE),
+                    ("at", Time),
+                    ("left", Int),
+                    ("blocks", Arr(&Int)),
+                ])),
+            ),
+        ]),
+    ),
     ("job.parent", ID_TITLE),
     (
         "job.children",
@@ -2368,7 +2410,7 @@ fn broken_cases_are_caught() {
 fn only_the_listed_columns_can_be_left_out() {
     let spec = Spec::from_doc(&doc());
     let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(spec.optional.len(), 9, "{:?}", spec.optional);
+    assert_eq!(spec.optional.len(), 10, "{:?}", spec.optional);
     assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
     let partial = fixture("partial");
     let given: BTreeSet<String> = partial["snapshot"]

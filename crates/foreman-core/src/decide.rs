@@ -1002,7 +1002,9 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         // 逐條結果（只有檢查格、而且有鎖住的條件才看）：沒全達到就不算過，見 `judge`。
-        if let Some(fail) = self.judge(s, run, report)? {
+        // 同一格也交剩下的事的照樣過：程式已經合併，停住也退不回去，沒達到的由 AI 列成一件剩事。判定留在歷史。
+        let hands_over = self.step(s)?.gives_leftovers();
+        if let Some(fail) = self.judge(s, run, report)?.filter(|_| !hands_over) {
             return match fail {
                 Verdict::NotMet => self.failed(s, &fail_reason(self, report)),
                 Verdict::CantTell | Verdict::Met => {

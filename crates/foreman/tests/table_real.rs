@@ -148,6 +148,7 @@ fn every_gate_says_what_it_asks() {
             ("approve-mockup", Some("mockup")),
             ("approve-plan", Some("approve_plan")),
             ("approve-merge", Some("merge")),
+            ("wrap-up", Some("wrap_up")),
         ]
     );
 }

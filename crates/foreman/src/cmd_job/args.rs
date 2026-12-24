@@ -5,7 +5,7 @@
 //! 打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
-use crate::store::{JobId, Millis, SettleHow, Words};
+use crate::store::{BlockWrite, JobId, Millis, SettleHow, Words};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -88,6 +88,16 @@ pub enum Cmd {
     TakeBack {
         item: i64,
         why: Words,
+        db: Option<PathBuf>,
+    },
+    /// 把一件剩下的事拿出來，或記下一塊談到哪。
+    Block {
+        write: BlockWrite,
+        db: Option<PathBuf>,
+    },
+    /// 看還沒談完的塊；`one` 有值是只看那一塊的每一件。
+    Blocks {
+        one: Option<i64>,
         db: Option<PathBuf>,
     },
     /// 看完成條件各版；`set` 有值是附理由改成檔裡那份。
@@ -238,7 +248,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "retry" => &["--db", "--seen", "--send-back"],
         "reject" => &["--db", "--seen", "--note"],
         "drop" => &["--db", "--seen", "--reason"],
-        "show" | "list" => &["--db"],
+        "show" | "list" | "split" | "blocks" => &["--db"],
+        "talk" => &["--db", "--note"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" => &["--db", "--seen", "--why"],
         "criteria" => &["--db", "--set", "--why", "--seen"],
@@ -434,6 +445,37 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 item: item_id(&item)?,
                 why: (raw.why.as_deref().and_then(Words::new))
                     .ok_or("job take-back 要給 --why <理由>，不能是空白")?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "split" => {
+            let [item] = take(raw.positional, "job split 後面要接剩下的事的件號")?;
+            Ok(Cmd::Block {
+                write: BlockWrite::Split {
+                    item: item_id(&item)?,
+                },
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "talk" => {
+            let [block] = take(raw.positional, "job talk 後面要接塊號")?;
+            Ok(Cmd::Block {
+                write: BlockWrite::Talk {
+                    block: block_id(&block)?,
+                    note: (raw.note.as_deref().and_then(Words::new))
+                        .ok_or("job talk 要給 --note <談到哪>，不能是空白")?,
+                },
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "blocks" => {
+            let one = match raw.positional.as_slice() {
+                [] => None,
+                [one] => Some(block_id(one)?),
+                _ => return Err("job blocks 最多接一個塊號".to_string()),
+            };
+            Ok(Cmd::Blocks {
+                one,
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -686,6 +728,14 @@ fn item_id(raw: &OsString) -> Result<i64, String> {
     (text.parse::<i64>().ok()).filter(|n| *n > 0).ok_or(format!(
         "件號要是正整數（job show 每件剩下的事最前面的數字），收到「{text}」"
     ))
+}
+
+/// 塊號（`job blocks` 每塊最前面那個數字）。
+fn block_id(raw: &OsString) -> Result<i64, String> {
+    let text = raw.to_string_lossy();
+    (text.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .ok_or(format!("塊號要是正整數（看 job blocks），收到「{text}」"))
 }
 
 fn job_id(raw: &OsString) -> Result<JobId, String> {

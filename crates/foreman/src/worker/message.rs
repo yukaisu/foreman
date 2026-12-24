@@ -249,6 +249,9 @@ pub struct OrderBrief {
     /// 同專案還在做的工作（編號、標題）：只有要交剩下的事的格子有，說「有人在做」只能從這裡挑。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<(JobId, String)>>,
+    /// 同專案還沒談完的塊（塊號，名字、為什麼放一起、還沒有結果的每一件）：同上的格子才有，新的剩事可以併進去。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<(i64, String)>>,
     /// 專案登記的檢查腳本在 repo 的哪裡：只有會查「超出小修範圍」的步驟表有（改到它會停），題目多一行（`parts.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,

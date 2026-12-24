@@ -180,6 +180,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::StartOnWeb { .. } => "StartOnWeb",
         StoreError::LeftoversOpen { .. } => "LeftoversOpen",
         StoreError::NoSuchLeftover(_) => "NoSuchLeftover",
+        StoreError::NoSuchBlock(_) => "NoSuchBlock",
         StoreError::LeftoverSettled(_) => "LeftoverSettled",
         StoreError::BadLeftover { .. } => "BadLeftover",
         StoreError::ProjectNotReady { .. } => "ProjectNotReady",
@@ -261,6 +262,7 @@ fn store_section_names_every_store_error() {
         StoreError::Missing(PathBuf::new()),
         StoreError::LeftoversOpen { job: 1, count: 1 },
         StoreError::NoSuchLeftover(1),
+        StoreError::NoSuchBlock(1),
         StoreError::LeftoverSettled(1),
         StoreError::BadLeftover {
             item: 1,
@@ -274,7 +276,7 @@ fn store_section_names_every_store_error() {
         },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 35, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 36, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

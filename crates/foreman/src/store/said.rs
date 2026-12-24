@@ -80,6 +80,13 @@ pub struct SaidLeftover {
     pub wait_job: Option<JobId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_on: Option<String>,
+    /// 跟哪幾件放一塊（同一個塊名）、為什麼、或併進哪一塊舊的；沒寫不請它補，程式讓它自己一塊（`leftovers.rs` 的 `blocks_for`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_block: Option<i64>,
 }
 
 impl SaidLeftover {

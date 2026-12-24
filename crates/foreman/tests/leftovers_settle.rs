@@ -173,6 +173,9 @@ fn give(h: &Handle, job: JobId, run: u64, list: &[(&str, &str)]) {
         by_job: None,
         wait_job: None,
         look_on: None,
+        block: None,
+        block_why: None,
+        join_block: None,
     });
     let gave = Gave {
         leftovers: Some(leftovers.collect()),
@@ -331,6 +334,9 @@ fn an_item_from_a_replaced_list_stays_put() {
             by_job: None,
             wait_job: None,
             look_on: None,
+            block: None,
+            block_why: None,
+            join_block: None,
         }];
         let gave = Gave {
             leftovers: Some(list),

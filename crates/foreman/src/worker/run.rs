@@ -588,6 +588,7 @@ pub fn main(dir: &Path) -> u8 {
     let mut round2 = false;
     let mut first_quote: Vec<String> = Vec::new();
     let mut first_form = FormSaid::default();
+    let mut first_crit = CriteriaSaid::default();
     loop {
         let (status, gave_up) = running.wait(&seen, &alive, limit);
         // 回報還不停：收回改動、對照完才停（補正那一輪也照常回報）。提早離開的兩條路各自在離開前停。
@@ -718,7 +719,7 @@ pub fn main(dir: &Path) -> u8 {
         } else {
             ai
         };
-        let (outcome, files_said, crit, mut form) = match taken {
+        let (outcome, files_said, mut crit, mut form) = match taken {
             Some(Line::Result(outcome, said, crit, form)) => (outcome, said, crit, *form),
             Some(Line::BadResult(raw)) => (
                 Outcome::Broken {
@@ -744,6 +745,9 @@ pub fn main(dir: &Path) -> u8 {
         };
         // 補正那一輪沒再交的文字與題目，沿用第一輪的。拿掉它 tests/worker_compare.rs 「第一輪交的沿用」那列會紅。
         form.fill_from(std::mem::take(&mut first_form));
+        // 逐條結果也沿用：題目說交過的不用再交，少交剩下的事而補正時多半只補那樣。
+        crit.criteria = crit.criteria.or(first_crit.criteria.take());
+        crit.check = crit.check.or(first_crit.check.take());
         // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
         let (outcome, ai, check) = wrap_up(
             dir,
@@ -758,7 +762,7 @@ pub fn main(dir: &Path) -> u8 {
         let quote = quote_gaps(&order, &outcome, &crit);
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
-        let gave = gave::check(&order, &outcome, &form, work);
+        let gave = gave::check(&order, &outcome, &form, &crit, work);
         // 寫不進暫存處（磁碟滿、權限）：不請 AI 補，直接算沒做完（下面換掉結果）。
         // 第一輪對不上（改檔清單或抄的原文）或少交、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、
         // 同一個起 AI 的函式）。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
@@ -819,6 +823,7 @@ pub fn main(dir: &Path) -> u8 {
             }
             first_quote = quote;
             first_form = form;
+            first_crit = crit;
             continue;
         }
         // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。

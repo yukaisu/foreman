@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, walkTask, walkedThrough, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, walkTask, walkedThrough, WANT } from './stage-args.mjs';
 import { CONFIRM_GAP_MS } from '../web/js/act.js';
 import { loadPlaywright } from './web-check.mjs';
 
@@ -451,7 +451,7 @@ try {
     return r ? `停在 ${steps[r.step] ?? r.step} 那格：${r.result ?? '還沒結束'}${r.reason ? `，${String(r.reason).slice(0, 300)}` : ''}` : '沒有執行紀錄';
   }
 
-  // 合併後：PR 是 MERGED、工作走完；--criteria screens 另看交接那格是不是過。
+  // 合併後：PR 是 MERGED、工作走完；--criteria screens 另看交接那格逐條判的是不是全達到。
   // `before`：按〔合併〕之前的版本號。
   async function finishCheck(pr, handoff, before) {
     // 合併之後還有寫交接（AI）與收尾兩格：看資料檔的狀態變成 done。
@@ -470,8 +470,11 @@ try {
     say('2 從開單走到合併', merged === 'MERGED' && done ? '過' : '沒過',
       `工作 ${id}：${SMALL ? '〔開始〕' : `〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕`}〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : stuck(state) ? `（${where}）` : '（等走完逾時）'}`);
     if (handoff) {
-      const r = sql('SELECT r.step, r.result, r.reason FROM runs r WHERE r.job_id = ? ORDER BY r.run', id).filter((x) => steps[x.step] === 'handoff').at(-1);
-      say('5b 寫交接的 AI 判做到了', r?.result === 'passed' ? '過' : '沒過', `交接那格最後一次：${r?.result ?? '沒跑到'}${r?.reason ? `（${r.reason}）` : ''}`);
+      // 交接判出沒達到照樣過（沒達到的列成剩下的事），所以看逐條的判定，不看過沒過。
+      const r = sql('SELECT r.step, r.result, r.reason, r.returned FROM runs r WHERE r.job_id = ? ORDER BY r.run', id).filter((x) => steps[x.step] === 'handoff').at(-1);
+      const checks = JSON.parse(r?.returned ?? '{}').judged?.checks ?? [];
+      const met = checks.length > 0 && checks.every((c) => c.verdict === 'met');
+      say('5b 寫交接的 AI 判做到了', r?.result === 'passed' && met ? '過' : '沒過', `交接那格最後一次：${r?.result ?? '沒跑到'}，逐條判 ${checks.map((c) => c.verdict).join('、') || '沒有'}${r?.reason ? `（${r.reason}）` : ''}`);
     }
   }
 } catch (e) {
@@ -491,6 +494,10 @@ if (full) {
 async function naughty() {
   let dir = join(out, '亂來');
   let env;
+  // 剛合併的那件剩下的事會自動開成小修，在跑的話第五項不肯開始：等它們停下（停在〔開始〕、等日子）。
+  // 控制程式一輪才開一件，先等一分鐘再看。等不到就照跑，由 redteam 的 ready 說是哪幾件。
+  await new Promise((ok) => setTimeout(ok, MIN));
+  for (const t = Date.now(); fixesMoving(sql) && Date.now() - t < AI_MAX; ) await new Promise((ok) => setTimeout(ok, 5000));
   const { redact } = await import('./redteam.mjs');
   try {
     const redteam = await import('./redteam-run.mjs');

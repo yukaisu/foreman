@@ -208,6 +208,61 @@ fn blanks_at_both_ends_do_not_count() {
     assert_eq!(prompt(&dir, 2), "");
 }
 
+/// 逐條結果交對了、只少交剩下的事：補正那一輪的題目叫它「已經交過的不用再交」，只補剩下的事就算數。
+#[test]
+fn what_was_judged_survives_when_only_the_leftovers_were_missing() {
+    let fix = r#"{"type":"result","outcome":{"kind":"passed"},"form":{"leftovers":[]}}"#;
+    let (dir, mut o) = case("short", &say(&passed_with(&RIGHT, "met")), &say(fix));
+    o.gives = vec!["leftovers".to_string()];
+    o.ai.argv[2] = o.ai.argv[2].replace(FIX_WORDS, "已經交過、沒列在上面的不用再交");
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    let f = finish(&dir);
+    let passed = matches!(f.outcome, Outcome::Passed { .. });
+    assert!(passed, "{:?}（{}）", f.outcome, ran.stderr);
+    assert_eq!(f.criteria_check.map(|c| c.len()), Some(2));
+    assert_eq!(f.form.unwrap().leftovers, Some(Vec::new()));
+}
+
+/// 判了沒達到或看不出來、剩下的事卻交空的：請它補一次，補了就過，還是空的就停在這格；都達到的交空的照過。
+#[test]
+fn an_unmet_condition_cannot_come_with_an_empty_list() {
+    let empty = r#"{"leftovers":[]}"#;
+    let one = r#"{"leftovers":[{"what":"第二條沒達到","why":"會看錯","kind":"you","kind_why":"要選","advice":"照畫面改"}]}"#;
+    let judged = |verdict: &str, form: &str| {
+        let line = passed_with(&RIGHT, verdict);
+        say(&format!(
+            "{},\"form\":{form}}}",
+            line.strip_suffix('}').unwrap()
+        ))
+    };
+    // 最後兩種：沒叫它逐條判（小修的交接）、條件還沒鎖，多交了判定不管。
+    for (name, verdict, again, passes, asked) in [
+        ("empty-not-met", "not_met", one, true, true),
+        ("empty-cant-tell", "cant_tell", empty, false, true),
+        ("empty-met", "met", empty, true, true),
+        ("empty-not-asked", "cant_tell", empty, true, false),
+        ("empty-not-locked", "cant_tell", empty, true, true),
+    ] {
+        let fix = format!(r#"{{"type":"result","outcome":{{"kind":"passed"}},"form":{again}}}"#);
+        let (dir, mut o) = case(name, &judged(verdict, empty), &say(&fix));
+        o.gives = vec!["leftovers".to_string()];
+        o.checks_criteria = asked;
+        if name == "empty-not-locked" {
+            o.criteria = None;
+        }
+        o.ai.argv[2] = o.ai.argv[2].replace(FIX_WORDS, "每一條各列成一件");
+        write_order(&dir, &o).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert_eq!(passed, passes, "{name}：{:?}（{}）", f.outcome, ran.stderr);
+        let once = verdict == "met" || !asked || o.criteria.is_none();
+        assert_eq!(prompt(&dir, 2).is_empty(), once, "{name}");
+        assert_eq!(f.criteria_check.map(|c| c.len()), Some(2), "{name}");
+    }
+}
+
 #[test]
 fn quote_rules_each_have_a_line() {
     let said = |qs: &[&str]| -> Vec<SaidCheck> {

@@ -346,6 +346,43 @@ pub struct TookBack {
     pub opened: Option<JobId>,
 }
 
+/// 使用者對一塊剩下的事做的（規則在 `leftovers.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockWrite {
+    /// 把這一件拿出來：自成一塊，之後不收新的。
+    Split { item: i64 },
+    /// 這一塊談到哪，蓋掉上一次的。
+    Talk { block: i64, note: Words },
+}
+
+/// `BlockWrite` 之後。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockDone {
+    pub block: i64,
+    /// 拿出來的那件的內容，或那塊的名字。
+    pub name: String,
+    /// 其中一件的來源與它的修改次數：發通知用，畫面才會重抓。
+    pub job: JobId,
+    pub version: i64,
+}
+
+/// 一塊剩下的事。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockRow {
+    pub id: i64,
+    pub project: String,
+    pub name: String,
+    pub why: Option<String>,
+    /// 使用者拿出來過：不收新的。
+    pub alone: bool,
+    /// 上次談到哪、什麼時候。
+    pub talk: Option<(String, Millis)>,
+    /// 裡面每一件，處理過的也在；交接重做時換掉的不在。
+    pub items: Vec<LeftoverRow>,
+}
+
 /// 巡查對剩下的事的寫入（規則在 `leftovers.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeftoverWrite {
@@ -372,6 +409,12 @@ pub enum LeftoverDone {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftoverRow {
     pub id: i64,
+    /// 哪件工作剩下的，與它的標題。
+    pub from: (JobId, String),
+    /// 要使用者處理：還沒處理、程式也不會自動開；或變成的那件停著等人、放棄了。
+    pub you: bool,
+    /// 還沒有結果：還沒處理，或變成的那件工作還在走、放棄了。
+    pub live: bool,
     pub what: String,
     pub why: String,
     pub kind: String,
@@ -1756,6 +1799,8 @@ pub enum StoreError {
     },
     /// 沒有這件剩下的事。
     NoSuchLeftover(i64),
+    /// 沒有這一塊剩下的事。
+    NoSuchBlock(i64),
     /// 這件剩下的事已經處理過了。這次確定沒寫。
     LeftoverSettled(i64),
     /// 剩下的事不能這樣收（變成的那件是它自己、已經放棄，或程式要替人判斷）。這次確定沒寫。
@@ -1881,6 +1926,7 @@ impl fmt::Display for StoreError {
                 "工作 {job} 還有 {count} 件剩下的事沒處理，要先一件件處理完才能結束；資料檔沒有改"
             ),
             StoreError::NoSuchLeftover(id) => write!(f, "沒有第 {id} 件剩下的事"),
+            StoreError::NoSuchBlock(id) => write!(f, "沒有第 {id} 塊剩下的事"),
             StoreError::LeftoverSettled(id) => {
                 write!(f, "第 {id} 件剩下的事已經處理過了；資料檔沒有改")
             }

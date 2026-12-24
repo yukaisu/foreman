@@ -18,6 +18,7 @@ mod job;
 mod panel;
 mod sort;
 mod upgrade;
+mod wrap;
 
 pub use extra::LABELS;
 pub use files::mockup_dir;
@@ -137,6 +138,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "upgrade_raw": upgrade_raw,
             "health": health,
             "accounts": accounts,
+            "wrap_up": wrap::wrap_up(s, now)?,
         }))
     })
 }

@@ -166,6 +166,26 @@ pub(super) fn child_busy(t: &str) -> String {
     format!("({open} AND NOT {})", wrapping(t))
 }
 
+/// 一件剩下的事還沒有結果：還沒處理，或變成的那件工作還在走（停在收尾的算走完）、放棄了（等於又沒人處理，要人登記）。
+/// `l` 是剩下的事、`m` 是變成的那件。
+fn live_sql() -> String {
+    let busy = child_busy("m");
+    format!("(l.state = 'open' OR (l.state = 'job' AND ({busy} OR m.place = 'dropped')))")
+}
+
+/// 變成的那件工作停著等人（按〔開始〕、〔合併〕、出錯了、問了一題還沒答），或放棄了。
+fn stuck_sql() -> String {
+    let wrap = wrapping("m");
+    format!(
+        "(l.state = 'job' AND (m.place = 'dropped' OR (m.status = 'waiting_you' AND NOT {wrap}) \
+         OR (m.status = 'running' AND EXISTS (SELECT 1 FROM questions q \
+         WHERE q.job_id = m.id AND q.run = m.run AND q.answer IS NULL))))"
+    )
+}
+
+/// 交接重做時換掉的不算：在來源最近一次交的那份清單裡，或重做前就變成工作、你登記過的（新的那份多半不列它；又列了的話拿回來會有兩件，劃掉一件）。
+pub(super) const LATEST: &str = "(l.state = 'job' OR l.actor IS NOT 'program' OR l.run IS (SELECT max(run) FROM leftover_lists x WHERE x.job_id = l.job_id))";
+
 /// 等它的工作看它現在怎樣（給 `Waited::from_kind`）：停在收尾的算做完。
 pub(super) fn waited_kind(t: &str) -> String {
     format!("CASE WHEN {} THEN 'done' ELSE {t}.status END", wrapping(t))
@@ -1016,38 +1036,105 @@ impl Reader {
 
     /// 一件工作剩下的事，照交的先後，處理過的也在。
     pub fn leftovers(&self, job: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
-        let queue = self.why_not_opening(job)?;
-        let mut stmt = self.conn.prepare(
+        self.leftover_rows("l.job_id = ?1", job)
+    }
+
+    /// `since` 之後劃掉的剩事。
+    pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        let only = format!("l.state = 'dropped' AND l.settled_at >= ?1 AND {LATEST}");
+        self.leftover_rows(&only, since)
+    }
+
+    /// 剩下的事一塊一塊：帶塊號是那一塊（談完的也給），沒帶是還沒談完的（裡面有一件還沒有結果）。
+    pub fn blocks(&self, one: Option<i64>) -> Result<Vec<super::BlockRow>, StoreError> {
+        let sql = format!(
+            "SELECT id, project, name, why, alone, talk, talked_at FROM blocks b \
+             WHERE id = ?1 OR (?1 IS NULL AND EXISTS (SELECT 1 FROM leftovers l \
+             LEFT JOIN jobs m ON m.id = l.became_job WHERE l.block_id = b.id AND {})) ORDER BY id",
+            live_sql()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([one], |r| {
+            let (talk, at): (Option<String>, Option<Millis>) = (r.get(5)?, r.get(6)?);
+            Ok(super::BlockRow {
+                id: r.get(0)?,
+                project: r.get(1)?,
+                name: r.get(2)?,
+                why: r.get(3)?,
+                alone: r.get(4)?,
+                talk: talk.zip(at),
+                items: Vec::new(),
+            })
+        })?;
+        let mut blocks: Vec<super::BlockRow> = rows.collect::<Result<_, _>>()?;
+        for b in &mut blocks {
+            b.items = self.leftover_rows(&format!("l.block_id = ?1 AND {LATEST}"), b.id)?;
+        }
+        Ok(blocks)
+    }
+
+    /// 專案 `project` 新的剩事可以併進去的塊，給寫交接的 AI 挑：名字、理由、裡面還沒有結果的每一件。
+    /// 使用者拿出來過的不列。
+    pub fn blocks_to_join(&self, project: &str) -> Result<Vec<(i64, String)>, StoreError> {
+        let joins = |b: super::BlockRow| {
+            let why = b.why.map(|w| format!("（{w}）")).unwrap_or_default();
+            let live = b.items.iter().filter(|l| l.live);
+            let live: Vec<String> = live.map(|l| leftovers::one_line(&l.what)).collect();
+            (
+                b.id,
+                format!(
+                    "{}{why}。裡面有：{}",
+                    leftovers::one_line(&b.name),
+                    live.join("；")
+                ),
+            )
+        };
+        let all = self.blocks(None)?.into_iter();
+        Ok(all
+            .filter(|b| b.project == project && !b.alone)
+            .map(joins)
+            .collect())
+    }
+
+    /// `only` 是 SQL 條件，`l` 是 `leftovers`、`?1` 是 `id`。
+    fn leftover_rows(&self, only: &str, id: i64) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        let sql = format!(
             "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
-             l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL FROM leftovers l \
+             l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL, \
+             l.job_id, s.title, {}, {} FROM leftovers l JOIN jobs s ON s.id = l.job_id \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
-             WHERE l.job_id = ?1 ORDER BY l.run, l.n",
-        )?;
+             WHERE {only} ORDER BY l.job_id, l.run, l.n",
+            live_sql(),
+            stuck_sql()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let named = |r: &Row, at: usize| -> rusqlite::Result<Option<(JobId, Option<String>)>> {
             let id: Option<JobId> = r.get(at)?;
             let title = r.get(at + 1)?;
             Ok(id.map(|id| (id, title)))
         };
-        let rows = stmt.query_map([job], |r| {
+        let rows = stmt.query_map([id], |r| {
             let waits: bool = r.get(17)?;
             let go: Option<bool> = r.get(18)?;
             let note: Option<String> = r.get(16)?;
             let looked: bool = r.get(19)?;
-            let kind: String = r.get(3)?;
-            let queue = (queue.as_ref()).filter(|(later, _)| waits && (*later || kind == "ai"));
+            let state: String = r.get(10)?;
             Ok(super::LeftoverRow {
-                queue: queue.map(|(_, why)| why.clone()),
+                queue: None,
+                from: (r.get(20)?, r.get(21)?),
+                you: (state == "open" && !waits) || r.get(23)?,
+                live: r.get(22)?,
                 id: r.get(0)?,
                 what: r.get(1)?,
                 why: r.get(2)?,
-                kind,
+                kind: r.get(3)?,
                 kind_why: r.get(4)?,
                 advice: r.get(5)?,
                 drop_as: r.get(6)?,
                 by_job: named(r, 7)?,
                 doubt: r.get(9)?,
-                state: r.get(10)?,
+                state,
                 became_job: named(r, 11)?,
                 how: r.get(13)?,
                 said: r.get(14)?,
@@ -1057,7 +1144,14 @@ impl Reader {
                 looked,
             })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut rows: Vec<super::LeftoverRow> = rows.collect::<Result<_, _>>()?;
+        for l in rows.iter_mut().filter(|l| l.state == "open" && !l.you) {
+            let queue = self.why_not_opening(l.from.0)?;
+            l.queue = queue
+                .filter(|(later, _)| *later || l.kind == "ai")
+                .map(|(_, why)| why);
+        }
+        Ok(rows)
     }
 
     /// 第 `step` 格派工時要不要請 AI 先看能不能自己做：程式從剩下的事開的，而且是表裡第一個 AI 格。

@@ -729,6 +729,9 @@ impl World {
             by_job: None,
             wait_job: None,
             look_on: None,
+            block: None,
+            block_why: None,
+            join_block: None,
         };
         let list = vec![
             item("示意圖要不要換成新的", "you", "換，照現在的畫面重畫"),

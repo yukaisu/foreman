@@ -157,6 +157,10 @@ const PINNED: &[(&str, &str)] = &[
         "028_leftovers_later",
         "7d25326a1782d9cf64d5b458e9916bf9e5c571f336d79e6c603953c8ec80399d",
     ),
+    (
+        "029_leftovers_blocks",
+        "07f2b97fa9664d2b930d52152d95652eb1538ca68c22eb99c13e062066680df3",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -252,6 +256,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (26, BUILT_V18),
     (27, BUILT_V18),
     (28, BUILT_V18),
+    (29, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -895,6 +900,28 @@ fn a_later_item_from_before_is_left_to_you() {
     assert_eq!(rows, ["3 1 沒寫在等什麼，交給你看", "4 0 -", "5 0 -"]);
 }
 
+/// 第 29 版：升級前的剩事（連處理過的）一件自己一塊，塊號就是件號，專案照來源那件，塊名用那件的內容。
+#[test]
+fn every_old_leftover_gets_its_own_block() {
+    let db = temp_dir("mig-blocks").join("foreman.db");
+    load_sample_then_upgrade(&db, 28, &MIGRATIONS[..28]);
+    let mut conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, state, at, how, actor, settled_at) VALUES
+         (5, 1, 3, '改店名', 'w', 'you', 'k', 'a', 'open', 3, NULL, NULL, NULL),
+         (5, 1, 4, '看客服', 'w', 'you', 'k', 'a', 'done', 3, '看過了', 'cli', 4);",
+    )
+    .unwrap();
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let all = count("SELECT count(*) FROM leftovers");
+    assert!(all > 2, "樣本裡沒有剩事");
+    assert_eq!(count("SELECT count(*) FROM blocks"), all);
+    let same = "SELECT count(*) FROM leftovers l JOIN jobs j ON j.id = l.job_id JOIN blocks b ON b.id = l.block_id \
+         WHERE b.id = l.id AND b.project = j.project AND b.name = l.what AND b.why IS NULL AND b.alone = 0";
+    assert_eq!(count(same), all);
+}
+
 #[test]
 fn one_more_migration_keeps_old_data() {
     let dir = temp_dir("mig-one-more");
@@ -1030,7 +1057,7 @@ fn a_newer_file_is_refused_and_left_alone() {
 /// 之後哪一張有程式寫了，就拿掉那一句、改成在 `build_sample` 走程式。改 `jobs` 要把版本號加 1。
 /// 換版與改版三張表（`job_switches`、`upgrades`、`upgrade_items`）早就有程式寫，但走一遍要發布新版、判斷、換過去，
 /// 那條路由 `job_switch`、`job_upgrade` 兩支測試走；這裡只要每張表有一列，直接塞。
-/// 剩下的事兩張表同樣直接塞，走程式的由 `store_leftovers` 走。
+/// 剩下的事三張表同樣直接塞，走程式的由 `store_leftovers` 走。
 const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令',
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
@@ -1049,9 +1076,10 @@ INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES (2, 'you', '�
 INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (15, 'question:1', '{\"button\":\"B12\"}', 3, 10003, 'sent', 10003);
 INSERT INTO web_state VALUES (1, 1, 2, 3);
 INSERT INTO leftover_lists VALUES (5, 1, 3);
-INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks)
-  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0),
-  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2);
+INSERT INTO blocks VALUES (5, 'p', '店內配置頁', '都在改同一頁', 1, '示意圖說可以', 4);
+INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id)
+  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5),
+  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2, 5);
 INSERT INTO pair_keys VALUES (printf('%064d', 3), 2, 9);
 INSERT INTO press_days VALUES ('2026-12-09', 20, 1);
 INSERT INTO job_switches (job_id, from_fp, to_fp, seen_before, seen_after, from_state, rows, how, why, actor, at)
@@ -1405,9 +1433,10 @@ fn build_sample(db: &Path) -> String {
         MIGRATIONS.len()
     );
     // 照建表的先後（重建過的表排在重建那時）：只有指到前面的表，照這個順序塞不會被外鍵擋。
+    // `blocks` 排第一個：`leftovers` 建得比它早，指它的那一欄是後來加的；它自己不指別的表。
     let tables: Vec<String> = conn
         .prepare(
-            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid",
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name <> 'blocks', rowid",
         )
         .unwrap()
         .query_map([], |r| r.get(0))

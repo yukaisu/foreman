@@ -484,6 +484,35 @@ fn only_cant_tell_stops_for_you_and_retry_goes_back() {
     assert_eq!(w.job.status, Status::Ready { step: 2 });
 }
 
+/// 同一格也交剩下的事（合併後的交接）：沒達到、看不出來都照樣過，判定照記；拿掉那一段的，停在原地沒有出口。
+#[test]
+fn a_step_that_hands_over_leftovers_passes_whatever_the_verdict() {
+    let hand = REVIEW.replace(
+        "on_fail = { back_to = \"code\", max = 2 }\n",
+        "gives = [\"leftovers\"]\n",
+    );
+    let wrap = DONE.replace("title", "ask = \"wrap_up\"\ntitle");
+    let text = format!(
+        "format = 7\nname = \"t\"\ntitle = \"示範\"\n[facts.low]\ntype = \"bool\"\ngiven = true\n{PLAN}{LOCK}{hand}{wrap}"
+    );
+    for verdict in [Verdict::NotMet, Verdict::CantTell] {
+        let mut w = W::new(parse(&text).unwrap());
+        w.ok(Event::Start);
+        w.go("plan");
+        w.give(two());
+        w.go("ok");
+        w.approve();
+        w.go("review");
+        w.judge(1, &[Verdict::Met, verdict]);
+        assert_eq!(w.at(), "done");
+        assert!(
+            w.notes
+                .iter()
+                .any(|n| matches!(n, Note::Judged { met: 1, .. }))
+        );
+    }
+}
+
 #[test]
 fn judged_that_does_not_fit_the_lock_is_broken() {
     let cases: Vec<(&str, Report, &str)> = vec![

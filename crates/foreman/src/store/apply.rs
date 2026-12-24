@@ -1327,7 +1327,7 @@ fn write_said(
         .ok_or_else(|| StoreError::Db(format!("步驟表沒有第 {step} 格")))?;
     let id = at.id.as_str();
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
-    if leftovers::gives(at) {
+    if at.gives_leftovers() {
         let list = gave.leftovers.as_deref();
         leftovers::save(tx, now, (job, run), result == "passed", list)?;
     }

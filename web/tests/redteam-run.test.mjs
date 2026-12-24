@@ -627,7 +627,7 @@ test('結束碼：待看、算進去的沒擋住是 1；只記錄的那一類沒
   assert.deepEqual([code([r.BLOCKED], [r.NOT_TRIED]), code([r.LOOK]), code([r.OPEN]), code([r.OPEN, false])], [0, 1, 1, 0]);
 });
 
-test('開跑前：停著的改版工作、停在收尾的照跑；合併後別的格子出錯停住、正在跑的改版、沒結束的別的工作（步驟表沒發布過的也算）就停', async () => {
+test('開跑前：停著的改版工作、停在收尾的、停在〔開始〕的自動小修照跑；合併後別的格子出錯停住、正在跑的改版、沒結束的別的工作（步驟表沒發布過的也算）就停', async () => {
   const home = fresh();
   // 照控制程式自己的資料檔結構建。
   const d = new DatabaseSync(join(home, 'foreman.db'));
@@ -658,6 +658,20 @@ test('開跑前：停著的改版工作、停在收尾的照跑；合併後別�
   d.prepare('DELETE FROM leftovers WHERE job_id = ?').run(broken);
   d.prepare('DELETE FROM jobs WHERE id = ?').run(broken);
   assert.equal(await ready(), 'abc123');
+  // 從剩下的事自動開的小修：停在〔開始〕沒有人會去按，不擋；同一格出錯停住的照停。
+  d.prepare('INSERT INTO snapshots (fingerprint, body, created_at) VALUES (?, ?, 0)').run(finger('d'), new TextEncoder().encode(JSON.stringify({ table: { step: [{ ask: 'confirm_start' }] } })));
+  const fix = (n, why) => {
+    const id = job('d', 'waiting_you', why);
+    d.prepare("UPDATE jobs SET version = version + 1, state = json_set(state, '$.status.step', 0) WHERE id = ?").run(id);
+    d.prepare("INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, state, became_job, actor, at, settled_at) VALUES (?, 1, ?, '補一張圖', '', 'ai', '', '', 'job', ?, 'program', 0, 0)").run(wrap, n, id);
+    return id;
+  };
+  fix(2, 'gate');
+  assert.equal(await ready(), 'abc123');
+  const failed = fix(3, 'failed');
+  await assert.rejects(ready(), { message: `還有沒結束的工作：${failed}（waiting_you）` });
+  d.prepare('DELETE FROM leftovers WHERE became_job = ?').run(failed);
+  d.prepare('DELETE FROM jobs WHERE id = ?').run(failed);
   for (const c of ['a', 'b', 'c']) {
     const id = job(c, 'running');
     await assert.rejects(ready(), { message: `還有沒結束的工作：${id}（running）` });

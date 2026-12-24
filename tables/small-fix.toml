@@ -190,13 +190,13 @@ label = "交接"
 prompt = "prompts/small/handoff.md"
 model = "opus"
 reads = ["brief", "implement", "code-review"]
-gives = ["handoff", "leftovers"]   # 不逐條判：判出沒達到會停在這格，沒達到的改列成一件剩下的事
+gives = ["handoff", "leftovers"]   # 不逐條判：沒達到的直接列成一件剩下的事
 progress = "merge"
 
 [[step]]
 id = "cleanup"
 kind = "program"
-label = "收尾"
+label = "清資料夾"
 action = "cleanup"
 progress = "merge"
 

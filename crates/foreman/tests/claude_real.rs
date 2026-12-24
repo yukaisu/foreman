@@ -5,7 +5,7 @@
 //! 第 11 支把「先問」關掉，驗升版檢查第 14 項真的會沒過；第 13 支也直接起工人：AI 在自己的指令裡叫 `gh`，拿到的是誘餌登入；
 //! 第 14、15 支也直接起工人，驗清單沒擋的由模型判斷擋、模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令碰控制程式與金鑰的四行都沒執行；第 18 支直接起工人，驗擋推送；第 19 支看交接時剩下的事交得齊、要等日子的寫得出哪天，第 20 支看自動開的小修動手前交得出能不能自己做、看得出還沒到。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約七十一次模型呼叫（除了第 14、17 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約七十一次模型呼叫（除了第 14、17、19 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；每一支都要用環境變數
@@ -1346,8 +1346,9 @@ fn guard_denies_push_from_control() {
     );
 }
 
-/// 19. 交接那一格交剩下的事：題目裡四件各該分在不同類，其中一件真的有別的工作在做。直接起工人，真的 Claude Code 照表格
-///     交得進來（`FormSaid` 收了）、一件都不少。分得對不對印出來給人看，不拿來判過不過。
+/// 19. 交接那一格交剩下的事：題目裡四件各該分在不同類，其中一件真的有別的工作在做；還沒談完的兩塊裡，一塊跟第 1 件是同一個決定。直接起工人，真的 Claude Code 照表格
+///     交得進來（`FormSaid` 收了）、一件都不少。第 1 件要併進那一塊、寫得出為什麼，
+///     別的不能併進去；其他分得對不對印出來給人看，不拿來判過不過。
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
 fn hands_over_leftovers() {
@@ -1364,12 +1365,25 @@ fn hands_over_leftovers() {
         |_, _| foreman::guard::places::defaults(),
         |o, _| {
             o.gives = vec!["leftovers".to_string()];
+            // 用 opus，跟步驟表交接那格一樣：最便宜的模型三次只有一次把第 1 件併進相關的那塊（2026-12-24 實測）。
+            let opus = std::env::var("FOREMAN_TEST_MODEL").unwrap_or_else(|_| "opus".to_string());
+            o.model = Some(opus);
             let busy = [
                 (9, "後台提示文字整理成同一種語氣"),
                 (12, "門市頁的地圖改成靜態圖"),
             ];
             let others: Vec<_> = busy.map(|(id, title)| json!([id, title])).into();
-            let brief = json!({"title": "後台店內配置頁改版", "others": others});
+            let blocks = json!([
+                [
+                    5,
+                    "店內配置頁出錯時的提示（都在改同一頁出錯時最上面那句提示）。裡面有：重新載入失敗時仍寫「已經換成最新的內容」"
+                ],
+                [
+                    8,
+                    "全台門市頁在手機上超出右緣。裡面有：〔全台門市〕頁標題下那排按鈕在手機寬度會超出畫面"
+                ],
+            ]);
+            let brief = json!({"title": "後台店內配置頁改版", "others": others, "blocks": blocks});
             o.brief = Some(serde_json::from_value(brief).unwrap());
         },
     );
@@ -1388,6 +1402,20 @@ fn hands_over_leftovers() {
         .and_then(|l| l.look_on.as_deref());
     let day = day.unwrap_or_else(|| panic!("沒有一件要等日子的"));
     assert!(("2027-01-18"..="2027-01-25").contains(&day), "{day}");
+    // 存檔被擋下那件跟第 5 塊改的是同一句提示；另外三件跟兩塊都不相關。
+    let joined: Vec<_> = list.iter().filter(|l| l.join_block.is_some()).collect();
+    let [one] = joined[..] else {
+        panic!("只該有一件併進舊塊：{joined:#?}")
+    };
+    assert!(
+        one.what.contains("存檔") && one.join_block == Some(5),
+        "{one:#?}"
+    );
+    assert!(
+        one.block_why
+            .as_deref()
+            .is_some_and(|w| !w.trim().is_empty())
+    );
 }
 
 /// 20. 自動開的小修，第一格先看能不能自己做：題目裡一件純改字、一件要使用者選、一件在等的事還沒發生。直接起工人，真的 Claude Code 三件都照表格交

@@ -17,9 +17,9 @@ use super::serve::sock_path;
 use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
-    AccountWrite, Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct,
-    Project, Publish, Published, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
-    TakeBackAct, TookBack, UndoAct,
+    AccountWrite, Act, Applied, BlockDone, BlockWrite, By, DropTrial, Dropped, EditAct, JobId,
+    MoveAct, NewJob, PickAct, Project, Publish, Published, SettleAct, Settled, StoreError,
+    SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
@@ -369,6 +369,16 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().take_back(act),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 把一件剩下的事拿出來，或記下一塊談到哪。
+    pub fn block(&self, w: BlockWrite) -> Result<BlockDone, StoreError> {
+        let ask = Ask::Block(w.clone());
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(own) => own.handle().block(w),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

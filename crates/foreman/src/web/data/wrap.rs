@@ -1,0 +1,53 @@
+//! 首頁的「收尾」：還沒談完的塊、最近劃掉的、最近做完的工作。欄位見 `web/format/README.md` 的「收尾」。
+
+use super::DAY;
+use crate::store::snap::Snap;
+use crate::store::{JobId, LeftoverRow, Millis, StoreError};
+use serde_json::{Value, json};
+
+/// 做完的、劃掉的留在首頁幾天（使用者定的三天）。還沒談完的塊不看這個，一直留著。
+const DAYS: i64 = 3;
+
+pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
+    let since = now - DAYS * DAY;
+    let blocks = s.blocks()?;
+    let done: Vec<Value> = (s.handed_over(since)?.into_iter())
+        .map(|(job, title, at)| {
+            // 這件剩下的、還沒有結果的，各在哪一塊。
+            let mut left: Vec<i64> = Vec::new();
+            for b in &blocks {
+                let mine = b.items.iter().filter(|l| l.live && l.from.0 == job);
+                left.extend(mine.map(|_| b.id));
+            }
+            let count = left.len();
+            left.dedup();
+            json!({"job": named(job, &title), "at": at, "left": count, "blocks": left})
+        })
+        .collect();
+    let blocks: Vec<Value> = (blocks.iter())
+        .map(|b| {
+            let talk = (b.talk.as_ref()).map(|(note, at)| json!({"note": note, "at": at}));
+            let items: Vec<Value> = b.items.iter().map(item).collect();
+            json!({
+                "id": b.id, "project": b.project, "name": b.name, "why": b.why,
+                "alone": b.alone, "talk": talk, "items": items,
+            })
+        })
+        .collect();
+    let dropped: Vec<Value> = s.leftovers_dropped(since)?.iter().map(item).collect();
+    Ok(json!({"blocks": blocks, "dropped": dropped, "done": done}))
+}
+
+fn named(id: JobId, title: &str) -> Value {
+    json!({"id": id, "title": title})
+}
+
+fn item(l: &LeftoverRow) -> Value {
+    let became = l.became_job.as_ref();
+    json!({
+        "id": l.id, "from": named(l.from.0, &l.from.1), "what": l.what, "why": l.why,
+        "kind": l.kind, "kind_why": l.kind_why, "advice": l.advice, "state": l.state,
+        "you": l.you, "job": became.map(|(id, title)| named(*id, title.as_deref().unwrap_or_default())),
+        "how": l.how, "note": l.not_alone.as_ref().or(l.queue.as_ref()).or(l.doubt.as_ref()).or(l.note.as_ref()),
+    })
+}
