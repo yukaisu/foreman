@@ -2,10 +2,10 @@
 //!
 //! 順序（改之前先讀）：
 //! 1. `base` 不在（表裡沒有開分支那格）→ 沒做完：不擋的話會存進主分支。跟推進分支放同一個函式。
-//! 2. 有 `MERGE_HEAD`（合併到一半）→ 也先停：控制程式那份不留合到一半的狀態（合併那格的衝突記在 `refs/foreman/merging`）。
+//! 2. 有 `MERGE_HEAD`（合併到一半）→ 也先停：控制程式那份不留合到一半的狀態（等檢查與合併遇到的衝突記在 `refs/foreman/merging`）。
 //! 3. `ai-head`（AI 那份上次跟哪一顆同步）不是現在這顆：它的上一顆是現在這顆＝上次存好提交、推進分支之前被砍，接著推完；
 //!    不是＝控制程式那份往前走過（例如把主分支併進來）、AI 那份沒跟上 → 沒做完。不擋的話，取回會把別人的改動倒退回去。
-//!    有 `refs/foreman/merging`（合併那格遇到文字衝突、交給 AI 解）：HEAD 的第二個上一個提交已經是它＝上次存好、推進之後被砍，
+//!    有 `refs/foreman/merging`（等檢查或合併那格遇到文字衝突、交給 AI 解）：HEAD 的第二個上一個提交已經是它＝上次存好、推進之後被砍，
 //!    刪掉它當沒有；不然重算當時衝突的檔（`merge_tree`），AI 那份這些檔裡還有一行以 `<<<<<<< `、`>>>>>>> ` 開頭 → 不過
 //!    （照取回那格的 `on_fail` 退回實作），列檔名與第幾行。
 //! 4. 存 AI 那份的內容（`workspace::snapshot`）；有帶不走的檔（超過 50 MB、特殊檔、另開的 repo）→ 不過，逐個列出，
@@ -121,7 +121,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             order.step_name,
             order.entry
         );
-        // 合到一半（合併那格遇到衝突時記的 refs/foreman/merging）：主分支那個提交當第二個上一個，這件之後就包含它。
+        // 合到一半（等檢查或合併那格遇到衝突時記的 refs/foreman/merging）：主分支那個提交當第二個上一個，這件之後就包含它。
         let mut parent_args = vec!["-p".to_string(), now.clone()];
         if let Some(m) = &merging {
             parent_args.extend(["-p".to_string(), m.clone()]);

@@ -4,11 +4,15 @@
 //! 而且先後對；每個 AI 格子都指定模型；七份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
 //! 小修那份（`tables/small-fix.toml`）另守：等你的關卡與順序、每次推之前都查過範圍、審程式一定跑、題目齊全。
 //! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
+//! 兩份表的等檢查那格碰到衝突都退回實作，回到合併關卡之前一定重跑檢查、重推、重審、重等。
 //! 保護不到：提示詞寫得好不好（只能叫真的 AI 走一遍，見 README〈正式的改程式步驟表〉）；手冊副本跟正本對不對得上
 //! （本機的比對檢查管，GitHub 的檢查讀不到手冊）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman_core::table::{Body, FactSource, Step, Table, parse};
+use foreman_core::criteria::Report;
+use foreman_core::decide::{Event, Status, decide, new_job};
+use foreman_core::table::{Body, FactSource, Step, Table, Value, parse};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -470,5 +474,85 @@ fn small_fix_prompts_are_complete() {
         for bad in ["核准過的計畫", "playground", "/home/", "~/"] {
             assert!(!text.contains(bad), "{p} 寫了 {bad}");
         }
+    }
+}
+
+/// 等檢查時跟主分支衝突、AI 解完：到你按〔合併〕之前一定又收回改動、跑檢查、推上去、審程式、等檢查。
+/// 拿掉等檢查那格的 on_conflict、或退到比實作後面的格子，這支會紅。
+#[test]
+fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
+    for path in ["tables/code-change.toml", SMALL] {
+        let t = table_at(path);
+        let set: BTreeMap<String, Value> = [
+            ("changed_lines", Value::Int(80)),
+            ("outside", Value::Bool(false)),
+            ("scope_note", Value::Str(String::new())),
+        ]
+        .into_iter()
+        .filter(|(name, _)| t.facts.contains_key(*name))
+        .map(|(name, v)| (name.to_string(), v))
+        .collect();
+        let given = [
+            ("risk", Value::Str("low".to_string())),
+            ("touches_ui", Value::Bool(false)),
+        ];
+        let given = given.into_iter().filter(|(n, _)| t.facts.contains_key(*n));
+        let given = given.map(|(n, v)| (n.to_string(), v)).collect();
+        let mut job = new_job(&t, given).unwrap();
+        job.facts.extend(set.clone());
+        job.last_run = 1;
+        job.status = Status::Running {
+            step: at(&t, "wait-ci"),
+            run: 1,
+        };
+        let conflict = |run| Event::Conflicted {
+            run,
+            reason: "跟主分支衝突".to_string(),
+        };
+        job = decide(&t, &job, &conflict(1)).unwrap().job;
+        let mut done = Vec::new();
+        for _ in 0..60 {
+            let event = match job.status {
+                Status::Ready { .. } => Event::Next,
+                Status::Running { step, run } => {
+                    let id = t.steps[step].id.as_str();
+                    done.push(id.to_string());
+                    let facts = if id == "collect" {
+                        set.clone()
+                    } else {
+                        BTreeMap::new()
+                    };
+                    Event::Passed {
+                        run,
+                        facts,
+                        children: None,
+                        report: Report::default(),
+                    }
+                }
+                _ => break,
+            };
+            job = decide(&t, &job, &event).unwrap().job;
+        }
+        let must = [
+            "implement",
+            "collect",
+            "checks",
+            "push",
+            "open-pr",
+            "code-review",
+            "wait-ci",
+        ];
+        let went: Vec<&str> = (done.iter().map(String::as_str))
+            .filter(|d| must.contains(d))
+            .collect();
+        assert_eq!(went, must, "{path}：{done:?}");
+        let Status::WaitingYou { step, .. } = job.status else {
+            panic!("{path} 該停在關卡：{:?}", job.status);
+        };
+        assert_eq!(t.steps[step].id, "approve-merge");
+        let Body::Program { on_conflict, .. } = &t.steps[at(&t, "wait-ci")].body else {
+            panic!("等檢查不是程式格子");
+        };
+        assert_eq!(on_conflict.as_ref().map(|b| b.max), Some(2), "{path}");
     }
 }

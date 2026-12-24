@@ -10,6 +10,8 @@
 //! 按重試重跑那格；別人推的那一版跟主分支衝突、AI 全選這件的寫法也照樣記下主分支併進來了；取消〔先同意合併〕後自己併的不算、
 //! 再按一次〔合併〕又算。別人直接推上 PR 的提交：有金鑰就停、照印的指令拿掉後走得回合併卡；退回去修不蓋掉它；
 //! 衝突解完清單還在（直接叫動作的在 `github_others.rs`）。
+//! 等檢查時主分支就改了同一行：不停下來問，退回實作、解完重走一遍才停在關卡，按一次就合；先勾的〔檢查過了就自己合〕、
+//! 解之前那次本機檢查的「過」都不算數；最多退兩次，第三次停下、按重試再退。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
@@ -103,6 +105,7 @@ id = "wait-ci"
 kind = "program"
 action = "wait-ci"
 on_fail = {{ back_to = "implement", max = 3 }}
+on_conflict = {{ back_to = "implement", max = 2 }}
 
 [[step]]
 id = "approve-merge"
@@ -154,7 +157,7 @@ fn returns_to_implement() -> Snapshot {
     snap_of(&text)
 }
 
-/// 合併那格沒寫 on_conflict 的表。
+/// 等檢查、合併兩格都沒寫 on_conflict 的表。
 fn without_on_conflict() -> Snapshot {
     let text = flow_table("合併後看一下")
         .replace("on_conflict = { back_to = \"implement\", max = 2 }\n", "");
@@ -174,6 +177,7 @@ impl Services for InPlace {
             // 正式的 `foreman program` 也是讀完才補上（派工單裡不寫）。
             order.dir = Some(dir.clone());
             no_machines(&order);
+            main_moves(&order);
             let done = run_background(&order, &mut |_| Ok(()));
             let finish = program_message::ProgramFinish {
                 format: program_message::FORMAT,
@@ -255,6 +259,30 @@ fn no_machines(order: &program_message::ProgramOrder) {
         st.faults.api = scene.api;
     })
     .unwrap();
+}
+
+/// 場地資料夾的 `main-moves` 寫幾次，就有幾次在推分支那格開始前往主分支多推一個改同一行的：工人在這裡是當場做完，
+/// 等走到等檢查才動主分支就來不及了。
+fn main_moves(order: &program_message::ProgramOrder) {
+    let ws = order.workspace.as_ref();
+    let Some(hub) = ws.and_then(|w| w.github.as_ref()?.fake.as_ref()) else {
+        return;
+    };
+    let dir = hub.parent().unwrap().to_path_buf();
+    let flag = dir.join("main-moves");
+    let left: u32 = std::fs::read_to_string(&flag).map_or(0, |t| t.parse().unwrap());
+    if order.action != "push-branch" || left == 0 {
+        return;
+    }
+    std::fs::write(&flag, (left - 1).to_string()).unwrap();
+    let s = Site {
+        user: dir.join("user"),
+        remote: dir.join("remote.git"),
+        places: foreman::workspace::Places::beside_work(&dir.join("db-work")),
+        dir,
+    };
+    let text = format!("pub fn a() {{ 主分支 {left}; }}\n");
+    on_main(&s, &format!("moves-{left}"), "src/lib.rs", &text);
 }
 
 /// 實作那格：每次進格把 `src/lib.rs` 改成不同的內容（取回才有改動可存）。單數號的工作改第一行
@@ -537,6 +565,20 @@ impl Rig {
         let pr = Reader::open(&self.db).unwrap().pr_row(job).unwrap();
         let list = pr.unwrap().others.unwrap();
         list.into_iter().map(|c| c.sha).collect()
+    }
+
+    /// 接下來 `times` 次推分支前，主分支都先多一個改同一行的。
+    fn main_moves(&self, times: u32) {
+        std::fs::write(self.site.dir.join("main-moves"), times.to_string()).unwrap();
+    }
+
+    /// 停下時按〔重試〕。
+    fn retry(&self, job: JobId) {
+        let Status::WaitingYou { run, .. } = self.status(job) else {
+            panic!("沒在等你：{:?}", self.status(job));
+        };
+        let seen = self.version(job);
+        send(&self.h, job, Event::Retry { run }, Actor::Cli { seen }).unwrap();
     }
 
     fn branch(&self, job: JobId) -> String {
@@ -1496,4 +1538,122 @@ fn going_back_to_a_version_you_agreed_to_still_needs_its_checks() {
     r.until_gate(job, "approve-merge");
     assert_eq!(r.calls("merged "), 0, "檢查沒過的那一版不能合");
     assert_ne!(r.pr(job).2, agreed);
+}
+
+/// 等檢查時主分支改了同一行：不用按，工作自己回實作、解完停在合併；按一次就合，合併只有一次。
+#[test]
+fn a_conflict_found_while_waiting_for_checks_needs_only_one_press() {
+    let mut r = Rig::new("ghf-wait-conflict");
+    r.main_moves(1);
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    let why = r.reasons(job, "wait-ci");
+    assert!(why.len() == 1 && why[0].contains("src/lib.rs"), "{why:?}");
+    assert_eq!((r.calls("opened "), r.calls("merged ")), (1, 0));
+    let head = r.pr(job).2;
+    let main = r.site.remote_branch("main").unwrap();
+    assert_eq!(parents_of(&r, job, &head)[1], main, "主分支那個併進來了");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    let text = r.main_file("src/lib.rs").unwrap();
+    assert_eq!(text, "pub fn a() { 解好; }\n");
+}
+
+/// 先勾〔檢查過了就自己合〕只認勾的那一版：等檢查時碰到衝突、AI 解完是新的一版，停下等你按。
+#[test]
+fn agreeing_ahead_does_not_cover_a_conflict_the_ai_resolved() {
+    let mut r = Rig::new("ghf-wait-conflict-ahead");
+    r.main_moves(1);
+    let job = r.agree_while_checks_run(asks_merge());
+    let agreed = r.pr(job).2;
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.reasons(job, "wait-ci").len(), 1);
+    assert_ne!(r.pr(job).2, agreed);
+    assert_eq!(r.calls("merged "), 0, "AI 解過的那一版你還沒看過");
+    assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+}
+
+/// GitHub 沒開機器、靠這台電腦跑過的結果：衝突解完內容變了，要整套再跑一次，留言寫的是解完那一版；那一次是紅的就不合。
+#[test]
+fn the_local_result_from_before_the_conflict_does_not_count() {
+    for red in [false, true] {
+        let mut r = Rig::new(&format!("ghf-wait-conflict-local-{red}"));
+        r.main_moves(1);
+        let job = without_machines(&mut r, false);
+        r.until_gate(job, "approve-merge");
+        assert_eq!(r.reasons(job, "wait-ci").len(), 1);
+        let head = r.pr(job).2;
+        let sql = format!("SELECT head FROM checks WHERE job_id = {job} AND full = 1 ORDER BY run");
+        let ran = flow_common::query(&r.db, &sql);
+        assert!(ran.len() == 2 && ran[0] != ran[1], "{ran:?}");
+        assert_eq!(ran[1], head);
+        let said = r.site.hub_state().prs[0].comments.clone();
+        assert!(said.len() == 1 && said[0].contains(&head), "{said:?}");
+        if red {
+            r.sql(&format!(
+                "UPDATE checks SET outcome = 'failed' WHERE job_id = {job} AND head = '{head}'"
+            ));
+        }
+        r.press_merge(job);
+        if red {
+            assert_eq!(r.stopped(job).0, "merge");
+        } else {
+            r.until_gate(job, "after");
+        }
+        assert_eq!(r.calls("merged "), usize::from(!red));
+    }
+}
+
+/// 主分支每次都再改同一行：等檢查那格退給 AI 兩次、第三次停下；按〔重試〕接得下去。沒寫 on_conflict 的表第一次就停。
+#[test]
+fn conflicts_while_waiting_stop_at_the_limit_and_retry_goes_on() {
+    let mut r = Rig::new("ghf-wait-conflict-max");
+    r.main_moves(3);
+    let job = r.open();
+    let (step, why) = r.stopped(job);
+    assert_eq!(step, "wait-ci");
+    assert!(why.contains("已經把衝突退回給 AI 2 次"), "{why}");
+    assert_eq!(r.reasons(job, "wait-ci").len(), 3);
+    r.retry(job);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.reasons(job, "wait-ci").len(), 4);
+
+    let mut r = Rig::new("ghf-wait-conflict-unset");
+    r.publish_snap(without_on_conflict());
+    r.main_moves(1);
+    let job = r.open_with(without_on_conflict());
+    let (step, why) = r.stopped(job);
+    assert_eq!(step, "wait-ci");
+    assert!(why.contains("步驟表沒寫衝突時退回哪裡"), "{why}");
+}
+
+/// 合併那格併過主分支、推上去後停下，按〔送回去修〕退到等檢查：控制程式自己併的不算別人推的；之後別人推一個，只列那一個。
+#[test]
+fn our_own_merge_in_is_not_listed_after_going_back_to_waiting() {
+    let mut r = Rig::new("ghf-back-carried");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    let (pressed, b) = (r.pr(job).2, r.branch(job));
+    on_main(&r.site, "news", "news.txt", "別件的\n");
+    r.site.hub_set(|st| {
+        let green = foreman::github::fake::Ci::Green;
+        st.faults.ci.insert(pressed.clone(), green);
+        st.faults.ci_default = foreman::github::fake::Ci::Skipped;
+    });
+    r.press_merge(job);
+    assert_eq!(r.stopped(job).0, "merge");
+    assert_ne!(r.site.remote_branch(&b), Some(pressed), "併好的推上去了");
+    r.site
+        .hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Green);
+    let reply = r.press(job, "B77", serde_json::json!({"text": "再看一次"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "approve-merge");
+    assert!(r.others(job).is_empty(), "{:?}", r.others(job));
+    let other = r.site.push_other(&b, "other.txt");
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.others(job), [other]);
 }
