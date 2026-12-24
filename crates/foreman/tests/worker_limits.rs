@@ -10,7 +10,8 @@ mod workspace_common;
 
 use foreman::engine::program::message::{ProgramFinish, ProgramOutcome, read_finish, write_order};
 use std::path::PathBuf;
-use workspace_common::{site, unit};
+use workspace_common::site;
+use workspace_common::unit::{self, CAPPED};
 
 const CHECKS: &str = "scripts/check.sh";
 const RUN: &str = "run-checks";
@@ -32,7 +33,10 @@ fn run_in(name: &str, action: &str, body: &str, limits: &[&str]) -> (ProgramFini
     let site = site(&format!("limits-{name}"));
     site.on_main(
         "script",
-        &[(CHECKS, Some(format!("#!/bin/sh\n{body}\n").as_bytes()))],
+        &[(
+            CHECKS,
+            Some(format!("#!/bin/sh\n{CAPPED}\n{body}\n").as_bytes()),
+        )],
     );
     site.opened(1);
     let mut order = site.order(1, 10, action);
@@ -124,9 +128,8 @@ fn small_programs_filling_memory_do_not_take_foreman_down() {
 /// 把那一組的上限改成 0 來演「滿了」，每次都一樣滿；腳本自己當場被停，回報已經寫好。
 #[test]
 fn a_full_first_run_does_not_take_foreman_down_in_the_second() {
-    let full = r#"echo 0 > "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max"
-exit 9"#;
-    let (why, dir) = failed("full", &RED.replacen("exit 1", full, 1));
+    let full = RED.replacen("exit 1", "echo 0 > \"$max\"; exit 9", 1);
+    let (why, dir) = failed("full", &full);
     assert!(why.starts_with(SAYS), "{why}");
     assert!(dir.join("report-2.json").exists(), "沒重跑到：{why}");
 }
@@ -134,9 +137,7 @@ exit 9"#;
 /// 腳本那一組分到整件的一半（整件很小時）；跑到一半系統重讀設定（換版、裝服務都會），分好的不會被收回去。
 #[test]
 fn the_share_kept_for_foreman_survives_a_reload() {
-    let body = r#"max="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max"
-for i in $(seq 250); do [ "$(cat "$max")" != 33554432 ] || break; sleep 0.02; done
-XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload || exit 9
+    let body = r#"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload || exit 9
 for i in $(seq 20); do sleep 0.05; [ -e "$max" ] || break; done
 echo "剩 $(cat "$max")""#;
     let (why, _) = failed("reload", &format!("{body}\n{RED}"));

@@ -18,6 +18,7 @@ use crate::guard::prints::{Keeper, joined};
 use crate::worker::message::{Beat, FORMAT as BEAT_FORMAT, read_beat, write_beat};
 use crate::worker::run::now_ms;
 use crate::worker::{EXIT_OK, EXIT_WRITE_FAILED};
+use foreman_core::check_run;
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -115,8 +116,10 @@ fn broken(reason: &str) -> BackgroundDone {
 /// 沒過、而且這次有程式吃爆記憶體上限被系統停掉：原因前面加一句，AI 才知道先找什麼。查專案沒過也交「過」，
 /// 加在缺什麼的最前面。說「多半」：腳本自己吞掉那次、後來因為別的原因紅的也會加到。
 /// 盯著的檔有變的不加：那才是停下的原因（合併那格自己比，結果在 `watched`；別格在 `finish` 比，有變就走不到這裡）。
+/// 檢查過了的也不加：合併那格檢查過了還會往下走，之後停下（PR 被關、要人審過）跟記憶體無關。
 fn say_if_out_of_memory(mut done: BackgroundDone) -> BackgroundDone {
-    if done.watched.changed.is_some() {
+    let checked = (done.checks.as_ref()).is_some_and(|c| c.outcome == check_run::PASSED);
+    if done.watched.changed.is_some() || checked {
         return done;
     }
     let Some(why) = out_of_memory() else {

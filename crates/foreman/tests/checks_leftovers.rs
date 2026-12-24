@@ -221,7 +221,7 @@ fn what_cannot_be_put_down_stops() {
     }
 }
 
-/// 不該誤停：腳本自己在裡面再分一層；跑之前單位裡就有的程式。
+/// 不該誤停：腳本自己在裡面再分一層；跑之前單位裡就有的程式；上一次關過、已經用滿的。
 #[test]
 fn what_was_not_left_behind_is_fine() {
     let inner = ESCAPE_UP.replacen("${to%/checks}/foreman", "$to/inner; mkdir -p \"$to\"", 1);
@@ -232,6 +232,12 @@ fn what_was_not_left_behind_is_fine() {
     let r = rig("before", GOOD);
     let before = "sleep 300 < /dev/null > /dev/null 2>&1 &";
     assert_passed(&r.unit(&r.order(RUN), before), "跑之前就在的");
+
+    // 合併那格一次執行會關好幾次：這裡演上一次把腳本那一組的記憶體用滿，foreman 搬進去不能被停掉。
+    let r = rig("again", GOOD);
+    let before = r#"mkdir "$U/checks" "$U/foreman"; echo 0 > "$U/foreman/cgroup.procs"
+echo +memory > "$U/cgroup.subtree_control" && echo 0 > "$U/checks/memory.max" || exit 9"#;
+    assert_passed(&r.unit(&r.order(RUN), before), "上一次用滿的");
 }
 
 /// 關不住就不跑：開不出那一組、讀不到自己在哪一組、系統給的記號不見了、搬不進去。

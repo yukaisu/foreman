@@ -125,7 +125,8 @@ impl Pen {
             cap: None,
             before: before.into_iter().map(|p| (p.pid, p.started)).collect(),
         };
-        // 先搬進搬出一次：搬不動的在腳本跑之前就停下。
+        // 先搬進搬出一次：搬不動的在腳本跑之前就停下。合併那格一次執行會開好幾次，上一次可能已經用滿，同 `spawn` 先放開。
+        unit.limit(None);
         move_into(&unit.pen).map_err(|e| cannot(&e))?;
         move_into(&unit.home).map_err(|e| cannot(&e))?;
         // 自己搬走之後才分得出來。

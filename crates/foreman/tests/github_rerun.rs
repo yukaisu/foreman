@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use workspace_common::no_machine::{Desk, Scene};
-use workspace_common::unit::{self, ESCAPE_UP};
+use workspace_common::unit::{self, CAPPED, ESCAPE_UP};
 use workspace_common::{Site, assert_passed, broken, failed, now_ms, pr_of, sh_git, site};
 
 const BRANCH: &str = "foreman/1217-1";
@@ -711,19 +711,27 @@ rep 3"#
     assert_eq!((r.ran(), r.d.merges(), r.comments().len()), (1, 0, 0));
 }
 
-/// 重跑時吃爆記憶體：原因第一句是記憶體，後面照樣說得出怎麼往下走。又改了盯著的檔的，原因是那一個，不提記憶體。
+/// 重跑時吃爆記憶體：原因第一句是記憶體，後面照樣說得出怎麼往下走。又改了盯著的檔的、
+/// 檢查過了之後才因為 PR 被關停下的，原因是那一個，不提記憶體。
 #[test]
 fn eating_all_the_memory_in_the_rerun_is_said_first() {
     each(
-        &["eat", "eat-config"],
+        &["eat", "eat-config", "eat-closed"],
         |name| moved(name),
         |name, r| {
-            let then = if *name == "eat" {
-                RED
-            } else {
-                "git config a.b c; rep 3"
+            let hub = r.d.site.hub().display().to_string();
+            let (then, says) = match *name {
+                "eat" => (RED.to_string(), "檢查沒過"),
+                "eat-config" => (
+                    "git config a.b c; rep 3".to_string(),
+                    ".git/config（內容變了）",
+                ),
+                _ => (
+                    format!(r#"rep 3; sed -i 's/"state": "OPEN"/"state": "CLOSED"/' '{hub}'"#),
+                    "在 GitHub 上被關掉了",
+                ),
             };
-            r.plan(&[&format!("tail /dev/zero; {then}")]);
+            r.plan(&[&format!("{CAPPED}\ntail /dev/zero; {then}")]);
             let mut order = r.order();
             order.watch = Some(r.watch());
             let home = r.runs().display().to_string();
@@ -734,16 +742,14 @@ fn eating_all_the_memory_in_the_rerun_is_said_first() {
                 assert!(o.status.success(), "{o:?}");
             });
             let why = broken(f.outcome);
+            assert!(why.contains(says), "{name}：{why}");
             if *name == "eat" {
                 assert!(why.starts_with("跑的時候用掉超過 268 MB 記憶體"), "{why}");
-                assert!(
-                    why.contains("檢查沒過") && why.contains("按〔放行重跑〕"),
-                    "{why}"
-                );
+                assert!(why.contains("按〔放行重跑〕"), "{why}");
             } else {
-                assert!(why.contains(".git/config（內容變了）"), "{why}");
-                assert!(!why.contains("記憶體"), "{why}");
+                assert!(!why.contains("記憶體"), "{name}：{why}");
             }
+            assert_eq!(r.ran(), if *name == "eat" { 2 } else { 1 }, "{name}");
             assert_eq!(r.d.merges(), 0);
         },
     );

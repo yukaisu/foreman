@@ -20,6 +20,12 @@ left=$!
 until [ "$(cat /proc/$left/comm)" = sleep ]; do sleep 0.02; done
 "#;
 
+/// 貼在會吃記憶體的檢查腳本最前面：等 foreman 搬出腳本那一組、上限套好（最多 5 秒）再往下，`$max` 是上限的檔。
+/// 機器忙時要十幾毫秒。測試的上限很小，先吃過頭的話，套上限那一下會連腳本自己、甚至還沒搬走的 foreman 一起停；
+/// 正式的上限大得多，那麼短吃不到。
+pub const CAPPED: &str = r#"max="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max"
+for i in $(seq 250); do [ "$(cat "$max")" = max ] || break; sleep 0.02; done"#;
+
 /// 起 `foreman program <dir>`，等它結束。`dir` 裡要先寫好派工單。
 /// `before` 是起 foreman 之前在同一個單位裡先做的一段 sh（可空），`$U` 是單位那一層的路徑；做完 `exec` 成 foreman，
 /// 所以還是系統直接起的那一支。寫成檔再起：直接放在 `systemd-run` 的參數裡，它會把 `$$` 換成 `$`。
