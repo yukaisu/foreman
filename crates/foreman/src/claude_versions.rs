@@ -133,7 +133,7 @@ pub struct Passed {
     pub check_print: String,
 }
 
-/// 沒過的版本：第幾項、原因。不自動重驗；人手動跑過了才換。
+/// 沒過的版本：第幾項、原因。同一套檢查判的不自動重驗，人手動跑過了才換；檢查改過就不算數、會重驗。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failed {
     pub version: String,
@@ -163,7 +163,7 @@ impl Record {
         }
     }
 
-    /// 記一次過了：同版本之前的沒過、沒驗成紀錄拿掉，驗過的那筆換成這次的。別套檢查寫的不動（`forget`）。
+    /// 記一次過了：同版本之前的沒過、沒驗成紀錄拿掉，驗過的那筆換成這次的。別套檢查寫的驗過、沒過不動（`forget`）。
     pub fn pass(&mut self, entry: Passed) {
         self.forget(&entry.version);
         self.passed.push(entry);
@@ -204,7 +204,7 @@ impl Record {
         );
     }
 
-    /// 只拿掉同一版、同一套檢查的：換版前新版先驗時，還在跑的舊版靠它自己那筆，不能一起拿掉
+    /// 驗過、沒過只拿掉同一版、同一套檢查的（沒驗成一版只有一筆，不管哪一套寫的都拿掉）：換版前新版先驗時，還在跑的舊版靠它自己那筆，不能一起拿掉
     /// （改回整版拿掉，tests/claude_versions.rs 的 `writing_a_result_leaves_the_other_checks_pass_alone` 會紅）。
     fn forget(&mut self, version: &str) {
         let now = check_print();
@@ -289,7 +289,7 @@ pub enum Why {
     NotChecked { version: String },
     /// 沒驗成、還沒到再試的時間。
     Waiting { version: String, next_at: Millis },
-    /// 沒過：不自動重驗。
+    /// 現在這套檢查判的沒過：不自動重驗。
     Failed(Failed),
     /// 沒驗成的重試都用完了：等人手動跑。
     GaveUp { version: String, tries: u32 },

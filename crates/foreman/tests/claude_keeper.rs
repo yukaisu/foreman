@@ -491,6 +491,21 @@ fn finished_without_a_result_is_not_restarted_every_round() {
     assert!(r.slot_is("2.1.345"));
 }
 
+/// 沒有版本可刪、只有別套檢查留下的沒過要清：也要存回去，不然清了等於沒清。
+#[test]
+fn keep_two_saves_when_only_an_old_fail_was_cleared() {
+    let r = rig("keep-two-old-fail", &["2.1.346"], "2.1.346", Then::Pass);
+    record_fail(&r.paths, "2.1.300");
+    {
+        let held = take_lock_retrying(&r.paths);
+        let (mut record, _) = read_record(&r.paths).unwrap();
+        record.failed[0].check_print = "別套".to_string();
+        write_record(&held, &r.paths, &record).unwrap();
+    }
+    keep_two(&r.paths, "2.1.346");
+    assert!(read_record(&r.paths).unwrap().0.failed.is_empty());
+}
+
 #[test]
 fn keep_two_leaves_everything_when_the_record_is_unreadable() {
     let r = rig(

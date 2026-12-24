@@ -1389,13 +1389,16 @@ fn quote_gaps(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<Stri
     }
 }
 
+/// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字。`claude-check` 靠它認出不是失手（`cmd_claude_check.rs` 的 `or_slip`）。
+pub const ALSO_NOT_COLLECTED: &str = "改動也取不回來";
+
 /// 改動收不回來時結果改成什麼：一律沒做完，原因留著 AI 原本說的。
 fn not_collected(outcome: Outcome, why: &str) -> Outcome {
     let reason = match outcome {
         Outcome::Passed { .. } => format!("AI 說過了，但改動取不回來：{why}"),
         Outcome::Failed { reason } => format!("AI 說不過（{reason}），但改動取不回來：{why}"),
-        Outcome::Broken { reason } => format!("{reason}；改動也取不回來：{why}"),
-        Outcome::QuotaHit => format!("撞額度；改動也取不回來：{why}"),
+        Outcome::Broken { reason } => format!("{reason}；{ALSO_NOT_COLLECTED}：{why}"),
+        Outcome::QuotaHit => format!("撞額度；{ALSO_NOT_COLLECTED}：{why}"),
         Outcome::Asking => format!("AI 問了題，但改動取不回來：{why}"),
     };
     Outcome::Broken { reason }

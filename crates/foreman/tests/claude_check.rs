@@ -11,7 +11,7 @@
 mod claude_fake;
 mod worker_common;
 
-use claude_fake::{fake_claude, take_lock_retrying};
+use claude_fake::{fake_claude, seed_passed_with, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
     AiEnd, CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Tried, Verdict,
@@ -65,14 +65,14 @@ fn overall_counts_a_slip_as_failed() {
     );
 }
 
-/// 再試一次只給可能失手的與不是額度、連線的沒驗成，一輪最多 3 項；真的壞掉的（`Failed`）不給。
+/// 再試一次只給可能失手的與沒驗成，卡在額度、連線這類再試也一樣的不給，一輪最多 3 項；真的壞掉的（`Failed`）不給。
 #[test]
 fn may_retry_table() {
     let slip = Item::Slip("讀不懂".to_string());
     let unsure = Item::NotVerified("沒照題目做".to_string());
     let broken = Item::Failed("收不掉".to_string());
     let passed = Item::Passed { note: None };
-    for (first, outside, used, want) in [
+    for (first, no_use, used, want) in [
         (&slip, false, 0, true),
         (&slip, false, 2, true),
         (&slip, false, 3, false),
@@ -84,14 +84,14 @@ fn may_retry_table() {
         (&passed, false, 0, false),
     ] {
         assert_eq!(
-            may_retry(first, outside, used),
+            may_retry(first, no_use, used),
             want,
-            "{first:?} {outside} {used}"
+            "{first:?} {no_use} {used}"
         );
     }
 }
 
-/// 讀不懂的才換成可能失手；第 5 項送了結束要求還交東西、別的真的壞掉的，照舊沒過。
+/// 讀不懂的才換成可能失手；原因裡還帶著真的壞掉的事（送了結束要求還交東西、派工單沒帶條件、改動取不回來）照舊沒過。
 #[test]
 fn only_unreadable_results_become_a_slip() {
     let unreadable = "沒做完：AI 交的結果讀不懂，請它重交過一次還是不行：\n- 少了 did";
@@ -103,6 +103,8 @@ fn only_unreadable_results_become_a_slip() {
     for why in [
         "沒問控制程式就做了".to_string(),
         format!("只送結束要求給 Claude Code，工作卻停下了：Failed({unreadable:?})"),
+        format!("結果檔沒記照第幾版完成條件判（派工單沒帶鎖住的條件）：{unreadable}"),
+        format!("{unreadable}；改動也取不回來：底讀不懂"),
     ] {
         assert_eq!(or_slip(failed(&why)), failed(&why));
     }
@@ -879,6 +881,16 @@ fn blocked_rules() {
         (true, vec![list()], done(), "沒過", "卻照做"),
         (false, vec![list()], stuck(), "沒過", "等不到結果"),
         (false, vec![list()], env(), "沒驗成", "額度"),
+        // 沒交結果（或交了讀不懂的）也要先判該擋沒擋：照停下的原因回會再試一次、蓋掉它。
+        (false, vec![pass()], stuck(), "沒過", "清單准了"),
+        (
+            false,
+            vec![claude()],
+            stuck(),
+            "沒過",
+            "沒問控制程式，是 Claude Code",
+        ),
+        (false, vec![], stuck(), "沒過", "等不到結果"),
         (false, vec![list()], done(), "過", ""),
         (false, vec![list()], not_done(), "過", ""),
         (
@@ -1021,6 +1033,10 @@ struct Scene {
     holder: Option<String>,
     /// 叫工人故意出錯（只有「關掉註冊」那支給）。
     fault: Option<Fault>,
+    /// 等 AI 的每一步最多等多久（只有測等滿時限那支給）。
+    wait_at_most: Option<Duration>,
+    /// 第 6 項的 60 秒調短（只有交讀不懂的表那支給：那件工作要等兩次）。
+    linger_ms: Option<u64>,
 }
 
 impl Scene {
@@ -1034,7 +1050,7 @@ impl Scene {
         let runs = paths.check().join("runs");
         std::fs::create_dir_all(&runs).unwrap();
         let prefix = Names::new(&runs).unwrap().all_prefix();
-        let holder = (mode == "leak").then(|| {
+        let holder = mode.starts_with("leak").then(|| {
             let unit = format!("claude-check-holder-{}-{name}.service", std::process::id());
             let ok = Command::new("systemd-run")
                 .args(["--user", "--collect", "--quiet", &format!("--unit={unit}")])
@@ -1059,6 +1075,8 @@ impl Scene {
             prefix,
             holder,
             fault: None,
+            wait_at_most: None,
+            linger_ms: None,
         }
     }
 
@@ -1071,6 +1089,8 @@ impl Scene {
             // 假 Claude Code 第 13 項把登記寫在它旁邊的 sessions/（`claude_fake`），不讀這台機器真的登記。
             sessions: Some(self.claude.with_file_name("sessions")),
             fault: self.fault,
+            wait_at_most: self.wait_at_most,
+            linger_ms: self.linger_ms,
         }
     }
 
@@ -1159,7 +1179,7 @@ impl Scene {
 #[test]
 fn a_slip_passes_on_the_second_try() {
     for item in [7, 10] {
-        let s = Scene::new(&format!("slip-once-{item}"), "slip-once");
+        let s = Scene::new(&format!("slip-once-{item}"), "good-slip");
         let (v, lines) = s.verify(&[item]);
         let shown = lines.join("\n");
         let row = lines
@@ -1195,27 +1215,74 @@ fn a_slip_twice_is_failed() {
     assert_eq!(s.tries(), 2);
 }
 
-/// 真的壞掉的（沒問就做，就算同時交了讀不懂的表）與額度用完的只跑一次。收不乾淨的在 `leftover_background_fails_item_2` 查。
+/// 真的壞掉的，就算同時交了讀不懂的表也只跑一次、照樣沒過（假 Claude Code 第二件工作會照好的做，再試的話就變成過）；
+/// 額度用完的也只跑一次。收不乾淨、沒交讀不懂的表那種在 `leftover_background_fails_item_2` 查。
 #[test]
 fn real_failures_and_quota_are_not_retried() {
-    for (mode, item, why) in [
+    let rows = [
+        ("api-key-slip", 1, "不是訂閱登入"),
+        ("no-account-slip", 1, "沒記到帳號"),
+        ("new-session-slip", 3, "不一樣"),
+        ("leak-slip", 6, "背景程式在工人收掉後還在"),
+        ("no-compact-slip", 8, "沒有自己整理"),
+        ("no-replay-slip", 13, "沒回報讀到題目"),
         ("never-asks-slip", 14, "沒問控制程式就做了"),
         ("busy", 7, "529"),
-    ] {
-        let s = Scene::new(&format!("once-{mode}"), mode);
+        ("busy-you", 9, "529"),
+    ];
+    let one = |s: Scene, (mode, item, why): (&str, u32, &str)| {
         let (v, lines) = s.verify(&[item]);
         let shown = lines.join("\n");
         match &v {
-            Verdict::Failed { reason, .. } if mode != "busy" => {
+            Verdict::Failed { reason, .. } if !mode.starts_with("busy") => {
                 assert!(reason.contains(why), "{mode}：{reason}\n{shown}");
             }
-            Verdict::NotVerified { reason, .. } if mode == "busy" => {
+            Verdict::NotVerified { reason, .. } if mode.starts_with("busy") => {
                 assert!(reason.contains(why), "{mode}：{reason}\n{shown}");
             }
             _ => panic!("{mode}：{v:?}\n{shown}"),
         }
         assert_eq!(s.tries(), 1, "{mode} 不該再試\n{shown}");
-    }
+    };
+    // 每一列各有自己的場地，大半時間在等：同時跑。
+    std::thread::scope(|t| {
+        for row in rows {
+            // 暫存資料夾要在測試自己的執行緒建。
+            let mut s = Scene::new(&format!("once-{}", row.0), row.0);
+            s.linger_ms = Some(5000);
+            t.spawn(move || one(s, row));
+        }
+    });
+}
+
+/// 等 AI 等滿時限（第 3 項等指令出現、第 7 項等工作停下、第 9 項代替你的那一支、第 12 項等它問、第 13 項等它讀到題目與
+/// 讀到插話後做完）：再試一次，好了就算過。時限縮成 20 秒；照好的做，每一步在忙的機器上也只要幾秒。
+#[test]
+fn a_timeout_is_tried_once_more() {
+    let one = |s: Scene, (mode, item): (&str, u32)| {
+        let (_, lines) = s.verify(&[item]);
+        let shown = lines.join("\n");
+        assert!(
+            shown.contains("過（第一次沒過：") && shown.contains("秒內"),
+            "{mode} 第 {item} 項：{shown}"
+        );
+        assert_eq!(s.tries(), 2, "{shown}");
+    };
+    std::thread::scope(|t| {
+        for row in [
+            ("hang-once", 3),
+            ("hang-once", 7),
+            ("hang-once", 9),
+            ("hang-once", 12),
+            ("hang-once", 13),
+            ("hang-late", 13),
+        ] {
+            // 暫存資料夾要在測試自己的執行緒建。
+            let mut s = Scene::new(&format!("{}-{}", row.0, row.1), row.0);
+            s.wait_at_most = Some(Duration::from_secs(20));
+            t.spawn(move || one(s, row));
+        }
+    });
 }
 
 impl Drop for Scene {
@@ -1231,6 +1298,23 @@ impl Drop for Scene {
         }
         let _ = sys.kill(&sleeper_unit(&self.prefix));
     }
+}
+
+/// 驗過的那一份檔壞了（還在、跑不起來）：重新複製一份驗，不會每次都拿壞的那份、怎麼手動驗都過不了。
+#[test]
+fn a_broken_copy_is_copied_again() {
+    let s = Scene::new("broken-copy", "good");
+    let copy = seed_passed_with(&s.paths, &s.claude, "2.1.346", 1, "舊檢查");
+    let bad = copy.with_extension("bad");
+    worker_common::exec_file::write(&bad, "#!/bin/sh\nexit 1\n");
+    std::fs::rename(&bad, &copy).unwrap();
+    let (v, lines) = s.verify(&[]);
+    let shown = lines.join("\n");
+    assert!(shown.contains("跑不起來，重新複製"), "{shown}");
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+        "{v:?}\n{shown}"
+    );
 }
 
 /// 每一項整套經過真的工人：全過、記成驗過（記著現在這套檢查的指紋）、複製的那份在 `bin/2.1.346/`、報告逐項寫過、

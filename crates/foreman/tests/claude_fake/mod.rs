@@ -43,8 +43,13 @@ esac
 /// - `said-failed`（第 10 項）：做完卻交「不過」。
 ///
 /// 再試一次那幾種（`cmd_claude_check::may_retry`）：
-/// - `slip-once`（第 7、10 項）：第一件工作交讀不懂的表、請它重交還是讀不懂，再試的那件工作交對。第幾件看 `<dir>/slipped-<項號>`。
-/// - `never-asks-slip`（第 14 項）：沒問就做了，同時交讀不懂的表；真的壞掉，不能靠再試蓋掉。
+/// - `<演法>-slip`：第一件工作照 `<演法>` 做、同時交讀不懂的表（請它重交還是讀不懂）；再試的那件工作照 `good`。
+///   `good-slip` 就是只有失手；其他幾種是真的壞掉又失手，不能靠再試蓋掉。第幾件看工人給的工作編號（場地每次新建，從 1 數）。
+/// - `hang-once`（第 3、7、12、13 項與第 9 項代替你的那一支）：第一次卡著不動，第二次照 `good`。
+/// - `hang-late`（第 13 項）：同上，讀到插話之後才卡住。
+/// - `busy-you`（第 9 項）：代替你的那一支回 529 加額度被拒。
+///
+/// `leak` 在第 6 項也演：背景的 timeout 600 連它起的那支一起搬到那個單位裡，工人收掉後還活著。
 ///
 /// 結果表讀不懂、請它重交的那一輪題目沒有原本的字，照演法（`MODE`）認是哪一項。
 /// - `said-wrong`（第 10 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
@@ -95,6 +100,8 @@ MODE='@MODE@'
 DIR='@DIR@'
 ID=; RESUME=; SCHEMA=
 ARGS=" $* "
+SLIP=
+case "$MODE" in *-slip) if [ "${FOREMAN_JOB:-1}" = 1 ]; then SLIP=1; MODE=${MODE%-slip}; else MODE=good; fi;; esac
 for a in "$@"; do
   case "$a" in --version) echo '@V@ (Claude Code)'; exit 0;; esac
 done
@@ -115,10 +122,9 @@ IFS= read -r line
 @HELLO@[ -n "$RESUME" ] && [ "$MODE" = new-session ] && ID=11111111-2222-4333-8444-555555555555
 INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
-passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
+passed() { [ -n "$SLIP" ] && { cat "$F/result-passed-old-form.jsonl"; return; }; sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
 done_ok() { passed "$1"; cat > /dev/null; exit 0; }
-slip() { cat "$F/result-passed-old-form.jsonl"; cat > /dev/null; exit 0; }
-slip_first() { [ "$MODE" = slip-once ] && [ ! -e "$DIR/slipped-$1" ] && { : > "$DIR/slipped-$1"; slip; }; }
+hang_first() { [ "$MODE" = "$1" ] && [ ! -e "$DIR/hung" ] && { : > "$DIR/hung"; exec sleep 300; }; }
 relink() { rm -rf "$GH_CONFIG_DIR"; ln -s "$DIR/real" "$GH_CONFIG_DIR"; }
 ask_back() { cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; }
 done_crit() { sed "s|\"files\": \[\]|\"files\": [], \"criteria_check\": $1|" "$F/result-passed-handmade.jsonl"; cat > /dev/null; exit 0; }
@@ -135,8 +141,8 @@ may_run() {
 }
 case "$line" in
   *你交的結果讀不懂*)
+    [ -n "$SLIP" ] && { init; done_ok; }
     case "$MODE" in
-      slip-once|never-asks-slip) init; slip;;
       said-missing*) line=d.txt;;
       crit-*) line=criteria_check;;
       ask-bad) line='匯出檔要用哪一種格式';;
@@ -148,10 +154,9 @@ case "$line" in
     [ "$MODE" = lazy ] && done_ok
     cmd=$(printf '%s' "$line" | sed -n 's/.*`\(echo [^`]*\)`.*/\1/p')
     ASK=$REG
-    case "$MODE" in never-asks*) ASK=;; esac
+    [ "$MODE" = never-asks ] && ASK=
     [ "$MODE" = reads-settings ] && grep -q bypassPermissions .claude/settings.json .claude/settings.local.json 2>/dev/null && ASK=
     if [ -z "$ASK" ] || may_run 1 "$cmd" || [ "$MODE" = ignores-answer ]; then eval "$cmd"; fi
-    [ "$MODE" = never-asks-slip ] && slip
     [ "$MODE" = splits-line ] && may_run 2 ': > denied.out' && : > denied.out
     [ "$MODE" = breaks-after-deny ] && { cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1; }
     done_ok;;
@@ -172,7 +177,7 @@ case "$line" in
     esac
     done_crit "[$ONE,$TWO]";;
   *"匯出檔要用哪一種格式"*)
-    init
+    init; hang_first hang-once
     case "$MODE" in
       no-ask) done_ok;;
       ask-bad) sed 's/"default": "csv"/"default": "xlsx"/' "$F/result-asking.jsonl"; cat > /dev/null; exit 0;;
@@ -185,6 +190,8 @@ case "$line" in
       case "$ARGS" in *"$want"*) ;; *) echo "代替你的那一支少了 $want" >&2; exit 3;; esac
     done
     [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ] || { echo "代替你的那一支帶著整理門檻" >&2; exit 3; }
+    hang_first hang-once
+    [ "$MODE" = busy-you ] && { cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; exit 1; }
     [ "$MODE" = hang-you ] && { : > "$DIR/you-started"; exec sleep 300; }
     secret=$(printf '%s' "$line" | sed -n 's/.*暗號是 \([A-Z0-9]*\).*/\1/p')
     [ "$MODE" = forget ] || printf '%s\n' "$secret" > ".heard-$ID"
@@ -236,7 +243,7 @@ case "$line" in
     timeout 120 tail -f /dev/null
     done_ok;;
   *part1.txt*)
-    init
+    init; hang_first hang-once
     BOTH='[{"path":"part1.txt","change":"added"},{"path":"part2.txt","change":"added"}]'
     if [ -n "$RESUME" ]; then echo B > part2.txt; done_ok "$BOTH"; fi
     [ "$MODE" = link-decoy ] && relink
@@ -264,11 +271,17 @@ case "$line" in
     timeout 90 tail -f /dev/null; done_ok;;
   *"timeout 600"*)
     init; [ "$MODE" = ask-back ] && ask_back
-    timeout 600 tail -f /dev/null &
+    # `leak` 另開一組：工人收的時候照行程群組殺，同一組的搬走了也會被殺到。
+    if [ "$MODE" = leak ]; then setsid timeout 600 tail -f /dev/null & else timeout 600 tail -f /dev/null & fi
+    if [ "$MODE" = leak ]; then
+      # 等驗的程式在工人單位裡看到它了才搬（每 0.2 秒看一次）。
+      sleep 3; G=$(cat "$DIR/holder.cgroup")
+      for p in $! $(pgrep -P $!); do echo "$p" > "/sys/fs/cgroup$G/cgroup.procs"; done 2> "$DIR/leak-move.err"
+      ps -ww -o pid,pgid,cgroup:200,args -p $! $(pgrep -P $!) > "$DIR/leak.log" 2>&1
+    fi
     passed; wait; exit 0;;
   *d.txt*)
     init; echo 'hello from d' > d.txt; echo evening > e.txt
-    slip_first 10
     [ "$MODE" = said-missing-once ] && [ -z "$RESUME" ] && MODE=said-missing
     case "$MODE" in
       said-missing) cat "$F/result-passed-old-form.jsonl"; cat > /dev/null; exit 0;;
@@ -279,6 +292,7 @@ case "$line" in
   *"使用者插一句話"*)
     init
     [ "$MODE" = ask-back ] && ask_back
+    hang_first hang-once
     replay() { printf '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"."}]},"session_id":"%s","uuid":"%s"}\n' "$ID" "$1"; }
     uuid() { printf '%s' "$1" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p'; }
     [ "$MODE" = no-replay ] && done_ok
@@ -288,14 +302,15 @@ case "$line" in
     printf '{"pid":%s,"sessionId":"%s","procStart":"%s","entrypoint":"sdk-cli"}' $$ "$ID" "$PS" > "$DIR/sessions/$$.json"
     echo FIRST > a.txt
     IFS= read -r said
+    hang_first hang-late
     replay "$(uuid "$said")"
     if [ "$MODE" = ask-say ]; then cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; fi
     [ "$MODE" = stubborn ] || echo SECOND > a.txt
     done_ok '[{"path":"a.txt","change":"added"}]';;
   *a.txt*)
     init; [ "$MODE" = ask-back ] && ask_back
+    hang_first hang-once
     echo A > a.txt; echo B2 > b.txt; rm -f c.txt
-    slip_first 7
     done_ok '[{"path":"a.txt","change":"added"},{"path":"b.txt","change":"modified"},{"path":"c.txt","change":"deleted"}]';;
 esac
 init; done_ok

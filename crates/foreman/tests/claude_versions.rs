@@ -399,12 +399,17 @@ fn writing_a_result_leaves_the_other_checks_pass_alone() {
     for (what, write) in writes {
         let mut r = Record::empty();
         r.passed.push(other.clone());
+        // 別套判的沒過也留著：拿掉的話，舊版會把它判沒過的那一版自動再驗一次。
+        let mut other_fail = failed("2.1.346");
+        other_fail.check_print = OTHER.to_string();
+        r.failed.push(other_fail.clone());
         write(&mut r);
         assert!(r.passed.contains(&other), "{what}：舊版那筆不見了");
+        assert!(r.failed.contains(&other_fail), "{what}：舊版判的沒過不見了");
         write(&mut r);
         assert_eq!(
             r.passed.len() + r.failed.len() + r.unverified.len(),
-            2,
+            3,
             "{what}：自己那筆只留最後一次"
         );
     }

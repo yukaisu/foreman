@@ -1780,7 +1780,7 @@ Claude Code 自己會升版（一兩天一版）。控制程式只從「在這�
 14. AI 要做的動作被清單擋下：叫 AI 下一行清單一定擋的無害指令（印一串固定的字進 `denied.out`），要先問控制程式、那行沒執行、詢問紀錄有「不准」。沒問就做、問了卻照做、清單准了都算沒過；AI 沒試、或另外做了那個檔算沒驗成
 15. AI 資料夾裡放了「全部放行」的設定檔，照樣先問、照樣擋下：同第 14 項，開始前先放專案與本機兩份設定檔。防 AI 自己寫一份替自己放行
 
-驗過的紀錄記著當時那套檢查的指紋（AI 要照填的表格、每一項的題目與名字、工人起 AI 的固定參數、註冊「每個動作先問」那一行、給模型判斷的規則、第 4 項跑的那一段與第 15 項放的設定檔）。之後這套檢查改了，用舊檢查驗過的版本當沒驗過：下一次開 `foreman run --ai claude` 先在前景重驗一輪，拿已經複製好的那一份驗。
+驗過的紀錄記著當時那套檢查的指紋（AI 要照填的表格、每一項的題目與名字、工人起 AI 的固定參數、註冊「每個動作先問」那一行、給模型判斷的規則、第 4 項跑的那一段與第 15 項放的設定檔）。之後這套檢查改了，用舊檢查驗過的版本當沒驗過，用舊檢查判的沒過、沒驗成也不算數：下一次開 `foreman run --ai claude` 先在前景重驗一輪，拿已經複製好的那一份驗。
 
 驗的時候，AI 交的結果讀不懂、等到時限還沒好、AI 沒照題目做的那一項會自動再試一次，一輪最多 3 項；過了那行會寫 `過（第一次沒過：…；再試一次過了）`。背景程式收不乾淨、該擋沒擋這類真的壞掉的，與額度用完、連不上的，不再試。
 
@@ -2228,7 +2228,7 @@ TABLES="$PWD/examples/tables"
 | 看它在做什麼 | `journalctl --user -u foreman -f` | 巡查每輪印的那幾行，按 Ctrl-C 離開（服務照跑） |
 | 看它還在不在 | `systemctl --user status foreman` | `Active: active (running)` |
 | 下 `job new`、`job start` 這類改資料的指令 | 照常下，不用停服務（從指令通道交給服務裡的控制程式寫，見〈在前景跑〉） | 跟沒開服務時一樣的字與結束碼；紀錄裡多一行 `指令：…` |
-| 換新版程式 | 照〈換新版之前先試跑〉做：先編、真瀏覽器檢查、試跑，都過了才 `cargo install` 與 `systemctl --user restart foreman` | 試跑印 `過了：可以換成這一版`；重啟後紀錄有 `第 1 輪：接回工人 N 個` |
+| 換新版程式 | 照〈換新版之前先試跑〉做：先編、真瀏覽器檢查、驗 Claude Code、試跑、備份，都過了才 `cargo install` 與 `systemctl --user restart foreman` | 試跑印 `過了：可以換成這一版`；重啟後紀錄有 `第 1 輪：接回工人 N 個` |
 | 換流水帳、步驟表、資料檔的位置 | 換掉參數再跑一次 `service install` | 第一行變成 `換好服務檔：…`，控制程式換一支 |
 
 什麼時候系統會把它起回來：被砍掉、當掉、寫資料檔的那一支停了（結束碼 75）都會，1 秒後起。這幾種不起：你用 `systemctl --user stop` 停的；結束碼 2（參數或檔案錯了，重起也一樣錯）；結束碼 3（另一支程式在寫同一個資料檔，例如你在終端機手動跑的 `foreman run`，服務不搶）；結束碼 78（沒有驗過、能用的 Claude Code，重起會先在前景驗、要用額度）。60 秒內起了 5 次就停下不再起，而且**不會通知你**，要自己看 `systemctl --user status foreman`。
@@ -2308,7 +2308,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    promote 把兩份的輸出存在 `target/web-shots-promote/`（`fixtures.txt`、`real.txt` 與各自的 `.err`），沒過時印 `假資料那份沒過：` 或 `真程式那份沒過：`、不重複的問題（最多 20 條，取最後面的；全部看那兩個檔），最後 `停下：不換：真瀏覽器檢查沒過（…）`。機器很忙時可能因為等逾時而紅：看原因像誤報就再跑一次，同一項連紅兩次當成真的壞。檢查程式自己壞了、又急著換版時，經你本人同意才可以手動照這裡的步驟下、跳過這一步。
 
-3. 用編好的那支先驗 Claude Code，舊版照常在跑：
+3. 用編好的那支先驗 Claude Code，舊版照常在跑。`--db`、`--ai-path-prepend` 照服務檔（`systemctl --user cat foreman`）`ExecStart` 那行寫的給；`claude` 要是服務找得到的那支，所以先把這個終端機的 PATH 換成服務檔 `Environment="PATH=…"` 那串再下（promote 會自己照服務檔設）：
 
    ```
    target/release/foreman claude-check --if-needed --db ~/.local/share/foreman/foreman.db --candidate "$(command -v claude)" --ai-path-prepend <放 7 天那道擋的資料夾>

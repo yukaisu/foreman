@@ -808,6 +808,8 @@ fn check_items(
         prepend: Some(claude_stage::prepend().to_string_lossy().into_owned()),
         model: model(),
         sessions: None,
+        wait_at_most: None,
+        linger_ms: None,
         fault,
     };
     let stop = std::sync::atomic::AtomicBool::new(false);

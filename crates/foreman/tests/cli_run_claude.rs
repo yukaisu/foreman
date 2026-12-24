@@ -3,6 +3,7 @@
 //! 背景驗沒過不換也只印一次、正在用的那份被刪掉時退回上一個（沒有才 78）；
 //! 以及派工單裡「AI 怎麼啟動」跟 `claude-check` 驗的時候寫的一樣（`--ai-path-prepend`、關自動更新都在）；
 //! 沒給 `--ai-path-prepend` 時照開、一支 AI 都不起，開場與背景都不驗。
+//! 換正式版前那道 `claude-check --if-needed`：開場用得到驗過的就不驗、回 0；其他一律真的驗，沒驗過、紀錄沒存成都不能回 0。
 //!
 //! 邊界：真的起編好的執行檔、真的經過使用者層 systemd 起工人；Claude Code 是假扮的小腳本（tests/claude_fake/）。
 //! 每次起執行檔都把 `HOME` 指到這支測試自己的暫存資料夾。每支結束時把驗的工人與正式工人的開頭底下全部強制砍掉。
@@ -497,6 +498,8 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         model: "claude-haiku-5-5".to_string(),
         sessions: None,
         fault: None,
+        wait_at_most: None,
+        linger_ms: None,
     };
     let _ = verify_items(
         &s.paths,
@@ -869,7 +872,7 @@ fn busy_lock_exits_75_after_waiting() {
         1,
         "{text}"
     );
-    assert!(text.contains("等它跑完再開"), "{text}");
+    assert!(text.contains("等它跑完再來一次"), "{text}");
     assert!(!text.contains("巡查開始"), "{text}");
 }
 
@@ -963,6 +966,49 @@ fn if_needed_checks_when_only_an_old_check_passed() {
         .collect();
     assert_eq!(old, ["舊檢查"]);
     assert!(copy.is_file(), "還在跑的舊版用的那一份被刪了");
+}
+
+/// 換版前那道：PATH 上是沒驗過的新版、但有現在這套檢查驗過的舊版，開場會先用舊版，不必驗。
+#[test]
+fn if_needed_accepts_an_older_verified_version() {
+    let s = Scene::new("if-needed-older");
+    let old = fake_claude_version(&s.dir.join("old"), "good", "2.1.345");
+    seed_passed(&s.paths, &old, "2.1.345", 1);
+    fake_claude(&s.bin, "broken");
+    let mut run = s.check_if_needed(1000);
+    let status = run.wait(Duration::from_secs(20));
+    let text = run.text();
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert_eq!(text, "不用重驗：開場會用驗過的 2.1.345");
+}
+
+/// 換版前那道：現在這套檢查記著「沒過」、又沒有別的能用，開場會停著。要真的再驗，不能當成不用驗。
+#[test]
+fn if_needed_checks_again_after_a_recorded_failure() {
+    let s = Scene::new("if-needed-failed");
+    fake_claude(&s.bin, "broken");
+    for _ in 0..2 {
+        let mut run = s.check_if_needed(1000);
+        let status = run.wait(Duration::from_secs(300));
+        let text = run.text();
+        assert_eq!(status.code(), code(exit::NOT_PASSED), "{text}");
+        assert!(text.contains("驗 2.1.346："), "{text}");
+        assert_eq!(read_record(&s.paths).unwrap().0.failed.len(), 1);
+    }
+}
+
+/// 每一項都過、紀錄卻存不進去：不是 0。開場看不到這次的結果，回 0 會變成裝好重起才驗。
+#[test]
+fn a_pass_that_was_not_saved_is_not_a_pass() {
+    let s = Scene::new("if-needed-unsaved");
+    fake_claude(&s.bin, "good");
+    // 紀錄先寫到這個暫存檔再換名：放成有東西的資料夾就寫不進去。
+    std::fs::create_dir_all(s.paths.root.join(".versions.json.tmp/x")).unwrap();
+    let mut run = s.check_if_needed(1000);
+    let status = run.wait(Duration::from_secs(300));
+    let text = run.text();
+    assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
+    assert!(text.contains("紀錄沒存成"), "{text}");
 }
 
 /// 換版前那道等鎖時被叫停：75，不是 0。0 會被當成驗過、接著裝。

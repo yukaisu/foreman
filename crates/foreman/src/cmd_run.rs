@@ -986,7 +986,7 @@ pub(crate) fn wait_lock(
             }
             Err(e @ claude_versions::LockError::Busy(_)) => {
                 if Instant::now() >= until {
-                    eprintln!("{e}；等了 {} 秒還沒跑完，等它跑完再開", wait.as_secs());
+                    eprintln!("{e}；等了 {} 秒還沒跑完，等它跑完再來一次", wait.as_secs());
                     return Err(exit::TRY_AGAIN);
                 }
                 if !told {
