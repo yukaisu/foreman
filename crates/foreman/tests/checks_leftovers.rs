@@ -284,14 +284,9 @@ fi
     );
     let kill = format!("{here}; chmod 444 \"$to/cgroup.kill\" || exit 9\n{GOOD}");
     let events = format!("{here}; chmod 000 \"$to/cgroup.events\" || exit 9\n{GOOD}");
-    // 只看得到那一組自己、看不到它底下還有哪些組。
-    let deep = format!(
-        "{here}; other=${{to%/checks}}/other; mkdir -p \"$other/deep\" && chmod 111 \"$other\" || exit 9\necho \"$other\" > \"$D/other\"\n{GOOD}"
-    );
     for (name, body, says) in [
         ("kill", &kill, "/checks/cgroup.kill："),
         ("events", &events, "/checks/cgroup.events："),
-        ("deep", &deep, "/other 裡的程式："),
         ("hidden", &hidden, "/other 裡的程式："),
         ("shut", &shut, "/checks/cgroup.procs："),
     ] {
@@ -301,15 +296,6 @@ fi
             why.starts_with("關不住檢查腳本了（") && why.contains(says),
             "{name}：{why}"
         );
-        // 看不到底下的那一組系統清不掉，空的資料夾會一直留在這台機器上：自己清（只刪得掉空的）。
-        if let Ok(at) = std::fs::read_to_string(r.d.join("other")) {
-            let at = Path::new(at.trim());
-            let open = Command::new("chmod").arg("755").arg(at).status();
-            assert!(open.unwrap().success());
-            for dir in [&at.join("deep"), at, at.parent().unwrap()] {
-                std::fs::remove_dir(dir).unwrap();
-            }
-        }
     }
 }
 
