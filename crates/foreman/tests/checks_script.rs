@@ -1,6 +1,7 @@
 //! 守 `scripts/checks.sh`（自動檢查只有這一支）與 `scripts/long-tests.mjs`（久的測試檔各跟哪些檔有關）：
 //! - 小檢查挑得對：改到有關的檔、共用模組、測試資料、搬走的檔都挑得到；改到編譯設定就全跑；比不出改了什麼時不會當成沒改。
 //! - 大檢查一項不少，任何一項紅整輪就紅，前面紅了後面照跑。
+//! - `--no-tests` 只少跑 Rust 測試、寫明沒跑，而且只有 GitHub 上收；測試拿到的設定檔位置是新的空資料夾。
 //! - 紅了再跑一次：偶發的會過而且記得下來，真的壞的不會變綠；說不出是哪個檔紅時整步重跑。
 //! - 清單沒寫錯：每個程式檔都有久的測試認領或寫了理由，久的測試直接讀的檔都有寫到。
 //!
@@ -66,7 +67,12 @@ exit 0
 
 /// 假的 test-parallel.sh。`CASE` 沒設時照 `DID`；有設時演一種紅法：第幾次跑由記錄檔數，紅的檔名寫進名單。
 /// 真的壞的檔叫 `bad`，偶發的叫 `flaky`。
+/// 有設 `$SHOW_CONF` 時把拿到的設定檔位置與裡面有幾個檔記進那個檔，再放一個檔進去。
 const TESTS_SH: &str = r#"#!/bin/sh
+if [ -n "$SHOW_CONF" ]; then
+  echo "$(ls -A "$XDG_CONFIG_HOME" | wc -l) $XDG_CONFIG_HOME" >> "$SHOW_CONF"
+  touch "$XDG_CONFIG_HOME/used"
+fi
 red=target/checks/red-tests.txt
 [ -z "$CASE" ] || [ ! -e "$red" ] || echo "開跑時還留著舊名單" >> "$LOG"
 rm -f "$red"
@@ -228,6 +234,8 @@ impl Site {
             .env("REAL_NODE", real_node())
             .env("LOG", &log)
             .env_remove("CARGO_TARGET_DIR")
+            // 在 GitHub 上跑這些測試時它本來就有值，不拿掉就驗不到「本機會被拒絕」。
+            .env_remove("GITHUB_ACTIONS")
             .envs(vars.iter().copied())
             .output()
             .unwrap();
@@ -550,6 +558,106 @@ fn small_opens_the_browser_only_for_screen_changes() {
         "只改網頁的測試：{:?}",
         ran.log
     );
+}
+
+const ON_GITHUB: (&str, &str) = ("GITHUB_ACTIONS", "true");
+const NO_TESTS: &str = "沒跑：Rust 測試，推之前在本機跑、合併後的大檢查再跑";
+
+/// `--no-tests`：正好少跑 Rust 測試那一項，結果寫明沒跑；其他每一項紅了整輪照樣紅。
+#[test]
+fn without_tests_everything_else_still_counts() {
+    let s = Site::new("no-tests");
+    let args = &["small", "--no-tests"][..];
+    let rest: Vec<&str> = (SMALL.iter().copied())
+        .filter(|l| !l.starts_with("test-parallel"))
+        .collect();
+    assert_eq!(rest.len(), SMALL.len() - 1);
+    let ran = s.run(args, &[ON_GITHUB]);
+    assert_eq!(ran.log, rest);
+    assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
+    assert!(ran.result.lines().any(|l| l == NO_TESTS), "{}", ran.result);
+    // 沒跑測試就不說挑到哪幾個，看的人會以為跑了。
+    assert!(
+        !ran.all.contains("久的測試檔") && !ran.all.contains("留給大檢查"),
+        "{}",
+        ran.all
+    );
+    for (bad, step) in rest
+        .iter()
+        .zip(["排版", "clippy", "控制程式行數", "網頁測試"])
+    {
+        let ran = s.run(args, &[ON_GITHUB, ("BAD", bad)]);
+        assert_eq!(ran.log, rest, "{bad} 紅了之後");
+        assert_eq!(
+            (ran.code, ran.last()),
+            (Some(1), format!("紅：{step}").as_str())
+        );
+    }
+    let ran = s.run(&["small", "--no-tests", "--list"], &[ON_GITHUB]);
+    assert!(ran.log.is_empty(), "{:?}", ran.log);
+    assert!(ran.all.lines().any(|l| l == NO_TESTS), "{}", ran.all);
+    assert!(!ran.all.contains("clippy、測試"), "{}", ran.all);
+    // 兩件都沒跑，兩行都要在。
+    s.write("web/js/app.js", "改了\n");
+    let ran = s.run(&["small", "--no-tests", "--no-browser"], &[ON_GITHUB]);
+    assert_eq!(ran.log, rest);
+    for line in [NO_TESTS, "沒跑：瀏覽器，本機與大檢查會跑"] {
+        assert!(ran.result.lines().any(|l| l == line), "{}", ran.result);
+    }
+}
+
+/// 本機少跑了測試就沒有人跑，大檢查少跑了就不叫大檢查：都不收，也不留著上一次的「全過」。
+#[test]
+fn only_the_small_one_on_github_may_leave_tests_out() {
+    let s = Site::new("no-tests-refused");
+    for (args, vars) in [
+        (&["small", "--no-tests"][..], &[][..]),
+        (&["small", "--no-tests", "--list"], &[]),
+        (&["small", "--no-tests"], &[("GITHUB_ACTIONS", "")]),
+        (&["small", "--no-tests"], &[("GITHUB_ACTIONS", "false")]),
+        (&["full", "--no-tests"], &[]),
+        (&["full", "--no-tests"], &[ON_GITHUB]),
+    ] {
+        s.write("target/checks/result.txt", "全過\n");
+        let ran = s.run(args, vars);
+        assert_eq!(ran.code, Some(2), "{args:?} {vars:?}：{}", ran.all);
+        assert!(ran.log.is_empty(), "{args:?} {vars:?}：{:?}", ran.log);
+        assert_eq!(ran.result, "", "{args:?} {vars:?}：留著上一次的結果");
+    }
+}
+
+/// 測試拿到的設定檔位置每次都是新的空資料夾，不是這台電腦原本的，紅了再跑的那次也是。
+#[test]
+fn tests_get_an_empty_config_folder_every_time() {
+    let s = Site::new("config");
+    let mine = s.dir.join("mine");
+    std::fs::create_dir(&mine).unwrap();
+    let seen = s.dir.join("seen");
+    for (args, case, times) in [
+        (&["small"][..], "ok", 1),
+        (&["full"], "ok", 1),
+        (&["full"], "flaky", 2),
+        (&["full"], "compile-then-ok", 2),
+    ] {
+        let _ = std::fs::remove_file(&seen);
+        let vars = [
+            ("CASE", case),
+            ("SHOW_CONF", seen.to_str().unwrap()),
+            ("XDG_CONFIG_HOME", mine.to_str().unwrap()),
+        ];
+        let ran = s.run(args, &vars);
+        assert_eq!(ran.code, Some(0), "{args:?} {case}：{}", ran.all);
+        let text = std::fs::read_to_string(&seen).unwrap();
+        assert_eq!(text.lines().count(), times, "{args:?} {case}：{text}");
+        for line in text.lines() {
+            let (files, dir) = line.split_once(' ').unwrap();
+            assert_eq!(files, "0", "{args:?} {case}：不是空的：{text}");
+            assert!(
+                dir.starts_with('/') && Path::new(dir) != mine,
+                "{args:?} {case}：{text}"
+            );
+        }
+    }
 }
 
 const FULL: &[&str] = &[

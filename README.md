@@ -48,7 +48,7 @@ cargo test --workspace --locked
 
 測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試名>`：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
 
-推上去之前跑 `bash scripts/checks.sh small`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：排版、程式寫法檢查、測試、網頁測試一次跑完，最後一行是「全過」或「紅：…」。跑得久的測試檔只挑跟這次改動有關的，會跑哪些加 `--list` 看；GitHub 上跑的是同一支。
+推上去之前跑 `bash scripts/checks.sh small`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：排版、程式寫法檢查、測試、網頁測試一次跑完，最後一行是「全過」或「紅：…」。跑得久的測試檔只挑跟這次改動有關的，會跑哪些加 `--list` 看。GitHub 上跑的是同一支，但 repo 是私人時那邊不跑 Rust 測試（每月的免費分鐘數不夠），所以推之前本機這次省不得。
 
 它底下用 `bash scripts/test-parallel.sh` 跑測試：好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），比 `cargo test` 快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。要跑全部的測試就直接用它。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。
 
@@ -62,7 +62,7 @@ cargo test --locked -p foreman --test all store_open::
 
 加測試檔：檔案放 `crates/foreman/tests/`，再到 `crates/foreman/tests/all/main.rs` 照字母順序登記兩行。沒登記的檔不會編、不會跑，自動檢查會紅並寫出檔名。會改環境變數這類整個程式共用東西的檔要自己一支，寫法在那支檔的開頭。單獨一檔要跑超過 10 秒的，再加進 `scripts/long-tests.mjs`，寫明改到哪些檔才要跑它；忘了加只會每次都跑，比較慢。新的程式檔沒有任何久的測試認領時，自動檢查會紅，並寫要補在哪。
 
-PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑 `bash scripts/checks.sh small`，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
+PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑 `bash scripts/checks.sh small`，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。repo 是私人時那一輪不跑 Rust 測試，結果會寫「沒跑：Rust 測試」，綠的不代表測試過了。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 
 同一個 PR 推了新的，還在跑的舊那輪會停掉。別人先合進 main 時，自己的 PR 不用跟著更新，沒有文字衝突就照合。目標不是 main 的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
 
@@ -154,6 +154,16 @@ PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁�
 exec systemd-run --user --wait --pipe --collect -q -p KillMode=process --setenv=PATH="$PATH" \
   notify-send "foreman 大檢查" "$1"
 ```
+
+**合併前 GitHub 那輪要不要跑 Rust 測試**：平常不用管，repo 是公開的就跑，是私人的就不跑。要蓋過它，設 repo 變數 `PR_TESTS`，對之後每個 PR 的檢查生效：
+
+| 想要 | 指令 |
+|---|---|
+| 私人時也跑（分鐘數有剩；估一輪從 3 分鐘變 10 分鐘） | `gh variable set PR_TESTS --body yes` |
+| 一律不跑 | `gh variable set PR_TESTS --body no` |
+| 回到看公開還是私人 | `gh variable delete PR_TESTS` |
+
+改完用 `gh variable list` 看得到現在的值；寫成別的字等於沒設。
 
 **GitHub 的分鐘數用完時**：大檢查照樣在自己的電腦跑，測試環境裝得上；換正式版要等下個月，因為那一筆要在 GitHub 上也全過。PR 的小檢查跑不了，在本機跑 `bash scripts/checks.sh small`，在 PR 留言寫測的是哪一筆與結果，請有權限的人在 GitHub 頁面上按合併。
 
