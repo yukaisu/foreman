@@ -121,6 +121,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         });
     }
     clear_locks(&git_dir(control))?;
+    undo_killed(control)?;
     let main = ctx.ws.project.branch.clone();
     let tip = format!("refs/remotes/origin/{main}");
     let seen = approved.first().cloned().unwrap_or_default();
@@ -205,8 +206,6 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             Some("UNKNOWN") | None => return Ok(Step::Wait),
             Some(m) => m == "CONFLICTING",
         };
-        // 要在下面認「誰推的」之前：那裡拿控制程式那份現在的提交比。
-        undo_killed(control, &at)?;
         let b = crate::workspace::branch(control)?;
         if !have(control, &at)?
             && let Some(b) = &b
@@ -545,17 +544,17 @@ fn on(branch: Option<String>) -> String {
 }
 
 /// 上一次重跑檢查跑到一半被砍、沒人換回的：照跑之前記的換回去，不然測試多存的提交會被當成別人推的，每次按都停。
-/// PR 換了一版、或之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
-fn undo_killed(control: &Path, at: &str) -> Result<(), String> {
+/// 之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
+fn undo_killed(control: &Path) -> Result<(), String> {
     let note = git_dir(control).join(RERUN_FILE);
     let Ok(text) = std::fs::read_to_string(&note) else {
         return Ok(());
     };
     let ai = read_ref(control, REF_AI_HEAD)?.unwrap_or_default();
     if let [b, from, then] = text.split('\n').take(3).collect::<Vec<_>>()[..]
-        && (from, then) == (at, ai.as_str())
+        && then == ai
     {
-        put_branch_back(control, b, at)?;
+        put_branch_back(control, b, from)?;
     }
     std::fs::remove_file(&note).map_err(|e| format!("刪不掉 {}：{e}", note.display()))
 }

@@ -455,7 +455,7 @@ fn a_script_that_switches_branch_never_reaches_main() {
     broken(r.act().outcome);
     sh_git(&r.control(), &["commit", "-q", "--allow-empty", "-m", "x"]);
     assert!(broken(r.act().outcome).contains("跟控制程式那份不一樣"));
-    // 記號是舊的（PR 換了一版、AI 又交過新的）不照它換，也不會推錯：認分支擋下。主分支有沒有再動走的是兩道不同的檢查。
+    // 記號是舊的（AI 又交過新的）不照它換，也不會推錯：認分支擋下。主分支有沒有再動走的是兩道不同的檢查。
     each(
         &[true, false],
         |again| moved(&format!("switch-kill-{again}")),
@@ -470,7 +470,7 @@ fn a_script_that_switches_branch_never_reaches_main() {
             let note = r.control().join(".git").join(merge::RERUN_FILE);
             let text = std::fs::read_to_string(&note).unwrap();
             let mut lines: Vec<&str> = text.lines().collect();
-            lines[if *again { 1 } else { 2 }] = "別的";
+            lines[2] = "別的";
             std::fs::write(&note, lines.join("\n")).unwrap();
             if *again {
                 r.main_moves("again");
