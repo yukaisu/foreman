@@ -568,7 +568,9 @@ fn crash_after_an_earlier_merge_in_and_conflict_lists_only_the_new_commit() {
     s.hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Skipped);
     // 併進來、推上去之後，檢查全部跳過就停在合併那格。
     let green = foreman::github::fake::Ci::Green;
-    s.hub_set(|st| drop(st.faults.ci.insert(a.clone(), green)));
+    s.hub_set(|st| {
+        st.faults.ci.insert(a.clone(), green);
+    });
     let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr.clone()), &[&a]));
     assert!(matches!(o, ProgramOutcome::Broken { .. }), "{o:?}");
     assert_ne!(s.remote_branch(BRANCH), Some(a), "併主分支的那個推上去了");

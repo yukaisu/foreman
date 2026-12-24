@@ -51,10 +51,7 @@ pub(super) fn hand_over(
     set_ref(control, REF_HANDING, &head(control)?)?;
     mark("wait-ci:handing")?;
     let prev = read_ref(control, REF_CARRIED)?;
-    let step = match both_changed(ctx, at, prev.as_deref(), &m, mark)? {
-        Ok(_) => None,
-        Err(step) => Some(step),
-    };
+    let step = both_changed(ctx, at, prev.as_deref(), &m, mark)?.err();
     if let Some(Step::Done(o)) = &step
         && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
     {
