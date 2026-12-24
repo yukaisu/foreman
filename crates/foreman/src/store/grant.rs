@@ -20,12 +20,17 @@
 //! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。做到好開著時例外，接著判到停住為止：
 //!   後面那關等不到下一次寫入。
 //! - 讀不出表或狀態、照表不收：不過、照停著等你，不讓整筆寫入失敗；資料庫、讀寫檔出錯照原樣回。
+//! - 〔停〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查過了就自己合〕、按過的〔合併〕（`prs.approved_head`）。
+//!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
+//!   在合併那關按〔退回去修〕也關掉做到好（`sent_back`，寫入在 `apply_in`）。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
 use super::{
-    Change, Loaded, change_of, checked, frozen, load, parse_state, plan_move, seen_same, thaw, walk,
+    Change, Loaded, change_of, checked, frozen, load, parse_state, plan_move, seen_same,
+    stopped_at, thaw, walk,
 };
+use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::store::{
     Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, StoreError, grant_head_current,
 };
@@ -64,6 +69,17 @@ pub(in crate::store) fn write_grant(
     if act.what == GrantWhat::Merge && !act.on {
         tx.execute(
             "UPDATE prs SET carried_head = NULL WHERE job_id = ?1",
+            [act.job],
+        )?;
+    }
+    if act.what == GrantWhat::Through && !act.on {
+        // 〔停〕收回三種合併的同意（見檔頭）；`plan` 那格不動。
+        tx.execute(
+            "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what = 'merge'",
+            params![act.job, act.actor.by().as_str(), now],
+        )?;
+        tx.execute(
+            "UPDATE prs SET approved_head = NULL, approved_at = NULL, carried_head = NULL WHERE job_id = ?1",
             [act.job],
         )?;
     }
@@ -143,6 +159,7 @@ fn plan_grant(
 
 /// 狀態、去處都不動，只記一筆勾了或取消了。
 fn only_note(row: &Loaded, act: &GrantAct) -> Change {
+    let note = granted(act.what, act.on);
     Change {
         state: None,
         place: row.place,
@@ -152,10 +169,7 @@ fn only_note(row: &Loaded, act: &GrantAct) -> Change {
         merged_into: None,
         title: None,
         stream: None,
-        notes: vec![Note::Granted {
-            what: act.what.as_str().to_string(),
-            on: act.on,
-        }],
+        notes: vec![note],
         effects: Vec::new(),
         close: None,
         fingerprint: None,
@@ -164,9 +178,16 @@ fn only_note(row: &Loaded, act: &GrantAct) -> Change {
     }
 }
 
+fn granted(what: GrantWhat, on: bool) -> Note {
+    Note::Granted {
+        what: what.as_str().to_string(),
+        on,
+    }
+}
+
 /// 按〔做到好〕：只收網頁按的（指令不收，免得工作裡的 AI 替使用者答應）。要在本週、沒有上一層工作、
 /// 合併那關還在前面、沒開著；已經停在合併那關的按〔合併〕，那顆會比他看到的是哪一版。
-/// 還沒按過開始的，同一筆一起開始。收回（〔停〕）還沒做，先不收；現在也沒有地方按得到這顆。
+/// 還沒按過開始的，同一筆一起開始。收回是〔停〕（`plan_stop`）。現在還沒有地方按得到這兩顆。
 fn plan_through(
     tx: &Transaction,
     now: Millis,
@@ -175,7 +196,13 @@ fn plan_through(
     act: &GrantAct,
 ) -> Result<Change, StoreError> {
     let not_now = || Err(StoreError::Refused(Refusal::NotNow));
-    if !act.on || !matches!(act.actor, Actor::Web { .. }) || row.place != Place::ThisWeek {
+    if !matches!(act.actor, Actor::Web { .. }) {
+        return not_now();
+    }
+    if !act.on {
+        return plan_stop(tx, row, job, act);
+    }
+    if row.place != Place::ThisWeek {
         return not_now();
     }
     let parent: Option<JobId> = tx.query_row(
@@ -208,6 +235,68 @@ fn plan_through(
     let mut start = plan_move(tx, now, row, &Move::Start)?;
     start.notes.extend(note.notes);
     Ok(start)
+}
+
+/// 按〔停〕：開著、PR 還沒合掉就收，停在哪一格、放在哪個去處都收。合掉了再收，會清掉他按過〔合併〕的紀錄。
+/// 正在跑合併那格的，同一筆停在那格等他按〔合併〕，並叫系統收掉那次執行：它手上的派工單還帶著收回前的同意，
+/// 不收掉就照樣合進去（拿掉 `tests/github_flow.rs`「在等檢查時按〔停〕」會紅）。
+fn plan_stop(
+    tx: &Transaction,
+    row: &Loaded,
+    job: &Job,
+    act: &GrantAct,
+) -> Result<Change, StoreError> {
+    let merged: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prs WHERE job_id = ?1 AND state = 'merged')",
+        [act.job],
+        |r| r.get(0),
+    )?;
+    if merged || !through_on(tx, act.job)? {
+        return Err(StoreError::Refused(Refusal::NotNow));
+    }
+    let mut change = only_note(row, act);
+    if let Status::Running { step, run } = job.status
+        && let (table, _) = thaw(tx, row)?
+        && let Some(Body::Program { action, .. }) = table.steps.get(step).map(|s| &s.body)
+        && action == MERGE
+    {
+        let reason = format!("{NOT_PRESSED}：你按了〔停〕。剛好已經合掉的話，按〔合併〕會接著收尾");
+        let broken = change_of(row, walk(tx, row, &Event::Broken { run, reason })?);
+        change.notes.extend(broken.notes);
+        change = Change {
+            notes: change.notes,
+            ..broken
+        };
+    }
+    Ok(change)
+}
+
+/// 在合併那關退回去修，做到好開著：回要記的那一筆，由 `apply_in` 跟退回同一筆寫（`close_through`）。
+/// 他剛說過不行，改完要再給他看。別種關卡的退回不關，合併那格出錯時的〔送回去修〕也不關（那是程式卡住）。
+pub(super) fn sent_back(
+    tx: &Transaction,
+    row: &Loaded,
+    event: &Event,
+) -> Result<Option<Note>, StoreError> {
+    let Event::Reject { run, .. } = event else {
+        return Ok(None);
+    };
+    let closes = stopped_at(tx, row, *run, GateKind::Merge)? && through_on(tx, row.id)?;
+    Ok(closes.then(|| granted(GrantWhat::Through, false)))
+}
+
+/// 關掉做到好那格（在合併那關退回去修）。`merge` 那格只認勾的那一版，改完是新的一版，不用動。
+pub(super) fn close_through(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what = 'through'",
+        params![job, actor.by().as_str(), now],
+    )?;
+    Ok(())
 }
 
 /// 這件停在授權管的關卡、照勾過得了：同一筆交易再寫一次核准（記成程式照授權過），連走到要等外面。

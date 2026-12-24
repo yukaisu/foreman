@@ -10,9 +10,11 @@
 //! 按重試重跑那格；別人推的那一版跟主分支衝突、AI 全選這件的寫法也照樣記下主分支併進來了；取消〔先同意合併〕後自己併的不算、
 //! 再按一次〔合併〕又算。別人直接推上 PR 的提交：有金鑰就停、照印的指令拿掉後走得回合併卡；退回去修不蓋掉它；
 //! 衝突解完清單還在（直接叫動作的在 `github_others.rs`）。
+//! 〔做到好〕自己走進合併那格、在等檢查時按〔停〕：GitHub 沒收到合併，之後檢查綠了、主分支往前走也不合，按〔合併〕才合一次。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
+//! 按〔停〕那支例外：合併那格在另一條執行緒跑，叫停就停在下一個小步驟前、不寫結果。
 //! 按〔合併〕照網頁送的寫法：核准關卡時帶「看到的是 PR 現在那一版」，收下的同一筆記成你同意的那一版（`prs.approved_head`）。
 //! 保護不到：背景程式在另一個行程被砍（tests/github_crash.rs 砍在每個小步驟）；真的 GitHub（練習 repo 那條線）；
 //! `upgrade undo` 走同一個寫入函式（`put_back`），這裡只走 `job switch-back` 那條入口。
@@ -27,11 +29,12 @@ use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message as program_message;
 use foreman::engine::program::run_background;
+use foreman::github::fake;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Act, Actor, Applied, By, Check, JobId, NewJob, Opening, Publish, Read, StoreError, SwitchAct,
-    SwitchBack, SwitchHow, Words,
+    Act, Actor, Applied, By, Check, GrantAct, GrantWhat, JobId, NewJob, Opening, Publish, Read,
+    StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman::web::data;
 use foreman::web::press::{self, table};
@@ -43,8 +46,13 @@ use foreman::worker::watch::{Config, GithubMode, Watcher};
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::FileError;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use store_common::send;
 use workspace_common::{Site, sh_git, site};
@@ -161,26 +169,57 @@ fn without_on_conflict() -> Snapshot {
 }
 
 /// 起工人＝當場做完寫結果。AI 格子：在 AI 那份把 `src/lib.rs` 改成第幾次進格的內容、交 PR 說明；
-/// 程式格子：照正式的背景程式跑完（`run_background`）。
-#[derive(Clone)]
-struct InPlace;
+/// 程式格子：照正式的背景程式跑完（`run_background`）；`behind` 有給假 GitHub 時合併那格在另一條執行緒跑。
+#[derive(Clone, Default)]
+struct InPlace {
+    behind: Rc<RefCell<Behind>>,
+}
+
+/// 在背景跑的合併那格：單位名、叫停了沒、哪條執行緒。起它之前把 `hub` 那份假 GitHub 的檢查改成重跑中，它就會等。
+#[derive(Default)]
+struct Behind {
+    hub: Option<PathBuf>,
+    running: Option<(String, Arc<AtomicBool>, JoinHandle<()>)>,
+}
+
+/// 做一格程式動作、寫結果；叫停了就停在下一個小步驟前，跟被系統收掉一樣不寫結果。
+fn program_does(dir: &Path, order: &program_message::ProgramOrder, stop: &AtomicBool) {
+    let done = run_background(order, &mut |_| match stop.load(Ordering::SeqCst) {
+        true => Err("被叫停".to_string()),
+        false => Ok(()),
+    });
+    if stop.load(Ordering::SeqCst) {
+        return;
+    }
+    let finish = program_message::ProgramFinish {
+        format: program_message::FORMAT,
+        run: order.run,
+        outcome: done.outcome,
+        report: done.report,
+        checks: done.checks,
+        probe: None,
+        changed: None,
+        compared: false,
+    };
+    program_message::write_finish(dir, &finish).unwrap();
+}
 
 impl Services for InPlace {
-    fn start(&self, _: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+    fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
         let dir = PathBuf::from(cmd.argv.last().unwrap());
         if let Ok(Some(order)) = program_message::read_order(&dir) {
-            let done = run_background(&order, &mut |_| Ok(()));
-            let finish = program_message::ProgramFinish {
-                format: program_message::FORMAT,
-                run: order.run,
-                outcome: done.outcome,
-                report: done.report,
-                checks: done.checks,
-                probe: None,
-                changed: None,
-                compared: false,
-            };
-            program_message::write_finish(&dir, &finish).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut behind = self.behind.borrow_mut();
+            if order.action == "merge"
+                && let Some(hub) = behind.hub.take()
+            {
+                fake::with_state(&hub, |st| st.faults.ci_default = fake::Ci::Running).unwrap();
+                let told = stop.clone();
+                let thread = std::thread::spawn(move || program_does(&dir, &order, &told));
+                behind.running = Some((unit.to_string(), stop, thread));
+            } else {
+                program_does(&dir, &order, &stop);
+            }
             return Ok(Started::Started);
         }
         let order = read_order(&dir).unwrap().unwrap();
@@ -221,14 +260,21 @@ impl Services for InPlace {
         write_finish(&dir, &finish).unwrap();
         Ok(Started::Started)
     }
-    fn stop(&self, _: &str) -> Result<(), ServiceError> {
+    fn stop(&self, unit: &str) -> Result<(), ServiceError> {
+        let mut behind = self.behind.borrow_mut();
+        if let Some((_, stop, thread)) = behind.running.take_if(|(name, ..)| name == unit) {
+            stop.store(true, Ordering::SeqCst);
+            thread.join().unwrap();
+        }
         Ok(())
     }
-    fn kill(&self, _: &str) -> Result<(), ServiceError> {
-        Ok(())
+    fn kill(&self, unit: &str) -> Result<(), ServiceError> {
+        self.stop(unit)
     }
     fn alive(&self, _: &str) -> Result<Vec<String>, ServiceError> {
-        Ok(Vec::new())
+        let behind = self.behind.borrow();
+        let running = behind.running.iter().filter(|(.., t)| !t.is_finished());
+        Ok(running.map(|(name, ..)| name.clone()).collect())
     }
     fn procs(&self, _: &str) -> Result<BTreeMap<String, foreman::store::ProcId>, ServiceError> {
         Ok(BTreeMap::new())
@@ -296,6 +342,7 @@ struct Rig {
     site: Site,
     db: PathBuf,
     h: Handle,
+    sys: InPlace,
     engine: Engine<Handle, Watcher<InPlace>, AppendLog>,
     _writer: Writer,
 }
@@ -321,7 +368,9 @@ impl Rig {
         let h = writer.handle();
         h.set_project(site.project(), By::Program).unwrap();
         store_common::mark_checked(&db, "demo");
-        let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), InPlace, config).unwrap();
+        let sys = InPlace::default();
+        let reader = Reader::open(&db).unwrap();
+        let watcher = Watcher::new(h.clone(), reader, sys.clone(), config).unwrap();
         let engine = Engine::new(
             h.clone(),
             Reader::open(&db).unwrap(),
@@ -333,6 +382,7 @@ impl Rig {
             site,
             db,
             h,
+            sys,
             engine,
             _writer: writer,
         }
@@ -774,8 +824,7 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
 fn red_ci_goes_back_three_times_then_stops_and_every_try_stays_on_the_branch() {
     let mut r = Rig::new("ghf-red");
     let job = r.open();
-    r.site
-        .hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Red);
+    r.site.hub_set(|st| st.faults.ci_default = fake::Ci::Red);
     let (step, why) = r.stopped(job);
     assert_eq!(step, "wait-ci");
     assert!(why.contains("PR #1 的檢查沒過"), "{why}");
@@ -878,20 +927,108 @@ impl Rig {
     fn agree_while_checks_run(&mut self) -> JobId {
         self.publish_snap(asks_merge());
         let job = self.open_with(asks_merge());
-        let began = Instant::now();
-        loop {
-            if let Status::Running { step, .. } = self.status(job)
-                && self.step_name(job, step) == "wait-ci"
-            {
-                break;
-            }
-            assert!(began.elapsed() < Duration::from_secs(60), "沒走到等檢查");
-            self.engine.tick(cmd_job::now()).unwrap();
-        }
+        self.until_running(job, "wait-ci");
         let reply = self.press(job, "B25", serde_json::json!({"on": true}));
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(self.on_web(job)["grants"]["merge"], true);
         job
+    }
+
+    /// 走到在跑 `name` 那格。
+    fn until_running(&mut self, job: JobId, name: &str) {
+        self.tick_until(name, |r| {
+            matches!(r.status(job), Status::Running { step, .. } if r.step_name(job, step) == name)
+        });
+    }
+
+    fn tick_until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
+        let began = Instant::now();
+        while !done(self) {
+            assert!(began.elapsed() < Duration::from_secs(60), "沒等到：{what}");
+            self.engine.tick(cmd_job::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 按〔做到好〕（`on`）或〔停〕：按鈕之後的線做，直接送寫入那層。
+    fn through(&self, job: JobId, on: bool) {
+        let act = GrantAct {
+            job,
+            what: GrantWhat::Through,
+            on,
+            head: None,
+            actor: Actor::Web {
+                seen: self.version(job),
+            },
+            check: None,
+        };
+        self.h.grant(act).unwrap();
+    }
+
+    fn hub_ci(&self, ci: fake::Ci) {
+        self.site.hub_set(|st| st.faults.ci_default = ci);
+    }
+}
+
+/// 開著〔做到好〕自己過了合併那關，合併那格在背景等重跑的檢查時按〔停〕：那次執行被收掉，檢查綠了、主分支往前走
+/// GitHub 都沒收到合併；按〔合併〕才合一次。停之前就已經合掉的（來不及收），按〔合併〕接著收尾，不合第二次。
+#[test]
+fn stop_while_the_merge_waits_for_checks_keeps_it_from_merging() {
+    let review =
+        "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]\n\n";
+    let push = "[[step]]\nid = \"push\"";
+    let text = flow_table("合併後看一下")
+        .replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n")
+        .replace(push, &format!("{review}{push}"))
+        .replace("[[step]]\nid = \"open-workspace\"", "[facts.outside]\ntype = \"bool\"\nset_by = \"collect\"\n\n[[step]]\nid = \"open-workspace\"")
+        .replace("sets = [\"changed_lines\"]", "sets = [\"changed_lines\", \"outside\"]");
+    for too_late in [false, true] {
+        let mut r = Rig::new(&format!("ghf-stop-{too_late}"));
+        r.sys.behind.borrow_mut().hub = Some(r.site.hub());
+        r.sql("UPDATE projects SET ui_paths = '[]'"); // 沒有畫面的專案，收回改動那格才算得出有沒有超出範圍
+        r.publish_snap(snap_of(&text));
+        let job = r.open_with(snap_of(&text));
+        r.through(job, true);
+        r.until_running(job, "wait-ci");
+        // 審的 AI 還交不出「不用先給使用者看」（之後的線做），直接寫進短句表。
+        r.sql(&format!(
+            "INSERT INTO lines (job_id, run, name, value, at) SELECT job_id, run, 'look_first', '\"不用\"', ended_at \
+             FROM runs WHERE job_id = {job} AND result = 'passed'"
+        ));
+        r.until_running(job, "merge");
+        r.tick_until("合併那格起來", |r| {
+            r.sys.behind.borrow().running.is_some()
+        });
+        assert_eq!(r.calls("merged "), 0);
+        if too_late {
+            r.hub_ci(fake::Ci::Green);
+            let began = Instant::now();
+            while r.calls("merged ") == 0 {
+                assert!(began.elapsed() < Duration::from_secs(60), "沒合");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        r.through(job, false);
+        r.tick_until("合併那格被收掉", |r| {
+            r.sys.behind.borrow().running.is_none()
+        });
+        r.hub_ci(fake::Ci::Green);
+        if !too_late {
+            on_main(&r.site, "news", "news.txt", "x\n");
+        }
+        for _ in 0..30 {
+            r.engine.tick(cmd_job::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(r.calls("merged "), usize::from(too_late));
+        let (step, why) = r.stopped(job);
+        assert_eq!(step, "merge");
+        assert!(why.contains("你按了〔停〕"), "{why}");
+        let b = r.on_web(job)["buttons"].clone();
+        assert_eq!(b["B24"]["can"], true, "{b}");
+        assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
+        r.until_gate(job, "after");
+        assert_eq!((r.pr(job).3.as_str(), r.calls("merged ")), ("merged", 1));
     }
 }
 
@@ -908,8 +1045,7 @@ fn agreeing_ahead_merges_by_itself_when_nothing_new_was_pushed() {
 #[test]
 fn agreeing_ahead_does_not_cover_what_the_ai_redid() {
     let mut r = Rig::new("ghf-ahead-redo");
-    r.site
-        .hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Red);
+    r.site.hub_set(|st| st.faults.ci_default = fake::Ci::Red);
     let job = r.agree_while_checks_run();
     let agreed = r.pr(job).2;
     // 等檢查紅的結果真的讀進來、退回實作了，才讓之後的檢查變綠：太早改綠，紅的那一輪根本不會發生。
@@ -919,8 +1055,7 @@ fn agreeing_ahead_does_not_cover_what_the_ai_redid() {
         r.engine.tick(cmd_job::now()).unwrap();
     }
     assert_eq!(r.pr(job).2, agreed);
-    r.site
-        .hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Green);
+    r.site.hub_set(|st| st.faults.ci_default = fake::Ci::Green);
     r.until_gate(job, "approve-merge");
     assert_ne!(r.pr(job).2, agreed, "AI 重做推了新的一版");
     assert_eq!(r.calls("merged "), 0, "你沒看過的那一版不能合");
@@ -1024,9 +1159,7 @@ fn red_ci_on_the_merged_in_version_goes_back_to_implement_and_stops_for_your_pre
     let h = r.pr(job).2;
     on_main(&r.site, "news", "news.txt", "別件的\n");
     r.site.hub_set(|st| {
-        st.faults
-            .ci
-            .insert(h.clone(), foreman::github::fake::Ci::Green);
+        st.faults.ci.insert(h.clone(), fake::Ci::Green);
         st.faults.red_next_new = 1;
     });
     r.press_merge(job);
@@ -1293,9 +1426,7 @@ fn sending_back_a_red_version_with_someone_elses_commit_stops_at_push() {
     r.press_merge(job);
     r.until_gate(job, "approve-merge");
     r.site.hub_set(|st| {
-        st.faults
-            .ci
-            .insert(other.clone(), foreman::github::fake::Ci::Red);
+        st.faults.ci.insert(other.clone(), fake::Ci::Red);
     });
     r.press_merge(job);
     let (step, why) = r.stopped(job);
@@ -1324,9 +1455,7 @@ fn a_red_check_after_the_conflict_is_resolved_goes_back_to_the_ai() {
     r.until_gate(job, "approve-merge");
     let resolved = r.pr(job).2;
     r.site.hub_set(|st| {
-        st.faults
-            .ci
-            .insert(resolved.clone(), foreman::github::fake::Ci::Red);
+        st.faults.ci.insert(resolved.clone(), fake::Ci::Red);
     });
     r.press_merge(job);
     r.until_gate(job, "approve-merge");
@@ -1365,9 +1494,7 @@ fn going_back_to_a_version_you_agreed_to_still_needs_its_checks() {
     r.site.reset_remote(&b, &agreed);
     // 這一版的檢查紅一次：退回、AI 重做，之後的新版要你重按。
     r.site.hub_set(|st| {
-        st.faults
-            .ci
-            .insert(agreed.clone(), foreman::github::fake::Ci::Red);
+        st.faults.ci.insert(agreed.clone(), fake::Ci::Red);
     });
     let reply = r.press(job, "B21", serde_json::Value::Null);
     assert_eq!(reply["ok"], true, "{reply}");

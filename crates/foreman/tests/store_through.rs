@@ -1,6 +1,7 @@
 //! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
 //! 超出範圍照停。合併另有五種照樣停，就算〔檢查過了就自己合〕也勾著同一版：沒重審（或審完改了完成條件）、
 //! 改到檢查設定、審的人說要先給使用者看、混進別人的提交、舊步驟表。沒按的時候每一關都停。
+//! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，GitHub 那幾格的結果由測試交。按鈕還沒有（下一條做），這裡直接送寫入那層。
 //! `look_first` 還沒有 AI 交得出來，直接寫進 `lines`。
@@ -9,12 +10,13 @@
 mod store_common;
 mod web_store;
 
+use foreman::engine::program::github::needs_merge_press;
 use foreman::store::{
     Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, OtherCommit, PrSaid, Readable, Shelf,
     StoreError, ThroughStop, Words, through_stop,
 };
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
-use foreman_core::decide::{Event, Note, Refusal, Status, Why};
+use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
 use foreman_core::table::{Body, Value as Fact};
 use std::collections::BTreeMap;
 use store_common::readable;
@@ -357,6 +359,23 @@ fn press(w: &World, id: JobId) {
     send(w, id, GrantWhat::Through, true, None).unwrap();
 }
 
+/// 停在合併那關時在網頁按〔合併〕，走進合併那格。
+fn press_merge(w: &World, id: JobId) {
+    let run = w.run(id);
+    let seen = now(w, id).row.version;
+    let check = Check::Pr {
+        number: 7,
+        head: w.reader.pr_row(id).unwrap().map(|p| p.head),
+        approve: true,
+    };
+    w.h.apply(Act {
+        check: Some(check),
+        ..Act::new(id, Event::Approve { run }, Actor::Web { seen })
+    })
+    .unwrap();
+    running(w, id, "land");
+}
+
 /// 開一件、按〔做到好〕（`on` 是真時）、確認方向，走到在跑 `until`。
 fn begin(w: &mut World, key: &'static str, table: &str, on: bool, until: &str, how: &How) -> JobId {
     let id = w.open(key, "做到好", table, true);
@@ -591,19 +610,7 @@ fn every_review_round_must_say_no_until_you_press_merge() {
 
     let id = w.ids["改口"];
     w.at(100);
-    let run = w.run(id);
-    let seen = now(&w, id).row.version;
-    let check = Check::Pr {
-        number: 7,
-        head: Some("a1".to_string()),
-        approve: true,
-    };
-    w.h.apply(Act {
-        check: Some(check),
-        ..Act::new(id, Event::Approve { run }, Actor::Web { seen })
-    })
-    .unwrap();
-    running(&w, id, "land");
+    press_merge(&w, id);
     w.at(90);
     let conflict = Event::Conflicted {
         run: w.run(id),
@@ -716,4 +723,210 @@ fn what_it_does_not_take() {
         [id],
     );
     refused(&w, id, None, "有上一層");
+}
+
+/// 按〔停〕。
+fn halt(w: &World, id: JobId) -> Result<(), StoreError> {
+    send(w, id, GrantWhat::Through, false, None)
+}
+
+fn given(w: &World, id: JobId, what: &str) -> Option<bool> {
+    let sql = "SELECT max(given) FROM grants WHERE job_id = ?1 AND what = ?2";
+    w.sql.query_row(sql, (id, what), |r| r.get(0)).unwrap()
+}
+
+/// 叫系統收掉哪幾次執行。
+fn told_to_stop(w: &World, id: JobId) -> Vec<u64> {
+    (w.reader.open_effects().unwrap().into_iter())
+        .filter_map(|e| match e.effect {
+            Ok(Effect::Stop { run, .. }) if e.job == id => Some(run),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stopped_note() -> Note {
+    Note::Granted {
+        what: "through".to_string(),
+        on: false,
+    }
+}
+
+/// 三種同意都在、合併那格正在跑時按〔停〕：停在那格等你按〔合併〕、叫系統收掉那次執行，三種都收回；按了又接著合。
+#[test]
+fn stop_takes_back_every_agreement_to_merge_and_halts_the_running_merge() {
+    let mut w = World::empty("through_stop_land");
+    let look = How {
+        look: Some("要：改到登入"),
+        ..FINE
+    };
+    let id = w.open("a", "停", FULL, true);
+    send(&w, id, GrantWhat::Plan, true, None).unwrap();
+    press(&w, id);
+    go(&w, id, "land", &look);
+    w.approve(id);
+    go(&w, id, "ci", &look);
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    pass(&w, id, &look);
+    at_gate(&w, id, "merge");
+    press_merge(&w, id);
+    w.exec("UPDATE prs SET carried_head = 'c3' WHERE job_id = ?1", [id]);
+    assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1", "c3"]);
+    let merging = w.run(id);
+
+    w.at(90);
+    halt(&w, id).unwrap();
+    let r = now(&w, id);
+    assert_eq!(step(&w, id), "land");
+    let state = w.reader.pr_row(id).unwrap().map(|p| p.state);
+    assert!(
+        needs_merge_press(&r.row.job.status, r.table.as_ref(), state.as_deref()),
+        "要給〔合併〕：{:?}",
+        r.row.job.status
+    );
+    assert_eq!(told_to_stop(&w, id), [merging]);
+    assert!(
+        w.reader
+            .history(id)
+            .unwrap()
+            .iter()
+            .any(|h| h.note == stopped_note())
+    );
+    let ticks = ["through", "merge", "plan"].map(|what| given(&w, id, what));
+    assert_eq!(ticks, [Some(false), Some(false), Some(true)]);
+    assert!(w.reader.approved_heads(id).unwrap().is_empty());
+    assert!(!w.reader.carried_allowed(id).unwrap());
+    // 按過〔合併〕的時間也清掉：之後再按〔做到好〕，審的人每一輪說過什麼從頭算。
+    let sql = "SELECT approved_at FROM prs WHERE job_id = ?1";
+    let pressed: Option<i64> = w.sql.query_row(sql, [id], |r| r.get(0)).unwrap();
+    assert_eq!(pressed, None);
+
+    // 按〔合併〕（送的是重跑那格）：之後主分支往前走、程式自己併的那一版又算你同意的。
+    w.at(80);
+    let seen = now(&w, id).row.version;
+    let check = Check::Pr {
+        number: 7,
+        head: Some("a1".to_string()),
+        approve: true,
+    };
+    let event = Event::Retry { run: w.run(id) };
+    w.h.apply(Act {
+        check: Some(check),
+        ..Act::new(id, event, Actor::Web { seen })
+    })
+    .unwrap();
+    running(&w, id, "land");
+    assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
+    assert!(w.reader.carried_allowed(id).unwrap());
+}
+
+/// 停在哪、放在哪都收；沒在跑合併那格的，工作照做、不叫停，之後每一關照舊問。
+#[test]
+fn stop_is_taken_anywhere_until_the_pr_is_merged() {
+    let mut w = World::empty("through_stop_any");
+    for (key, at) in [("寫程式時", "code"), ("等檢查時", "ci")] {
+        let id = begin(&mut w, key, FULL, true, at, &FINE);
+        let before = w.run(id);
+        halt(&w, id).unwrap();
+        running(&w, id, at);
+        assert_eq!(w.run(id), before);
+        assert!(told_to_stop(&w, id).is_empty());
+        go(&w, id, "land", &FINE);
+        at_gate(&w, id, "merge");
+    }
+
+    let id = begin(
+        &mut w,
+        "停在合併",
+        FULL,
+        true,
+        "land",
+        &How { others: 1, ..FINE },
+    );
+    at_gate(&w, id, "merge");
+    halt(&w, id).unwrap();
+    at_gate(&w, id, "merge");
+
+    let id = begin(&mut w, "放在暫停", FULL, true, "code", &FINE);
+    w.shelve(id, Shelf::Paused);
+    halt(&w, id).unwrap();
+
+    let refused = |w: &World, id, actor, what: &str| {
+        let before = now(w, id).row.version;
+        let r = send(w, id, GrantWhat::Through, false, actor);
+        assert!(
+            matches!(r, Err(StoreError::Refused(Refusal::NotNow))),
+            "{what}：{r:?}"
+        );
+        assert_eq!(now(w, id).row.version, before, "{what}");
+    };
+    refused(&w, id, None, "已經停了");
+    let id = begin(&mut w, "合掉了", FULL, true, "land", &FINE);
+    let seen = now(&w, id).row.version;
+    refused(&w, id, Some(Actor::Cli { seen }), "指令");
+    w.exec("UPDATE prs SET state = 'merged' WHERE job_id = ?1", [id]);
+    refused(&w, id, None, "已經合掉");
+    assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
+}
+
+/// 在合併那關退回去修：做到好關掉，改完、審過仍停在合併。退回方向、合併那格出錯送回去修：不關。
+#[test]
+fn sending_back_at_the_merge_gate_turns_it_off() {
+    let mut w = World::empty("through_sent_back");
+    let you = |w: &World, id| Actor::Web {
+        seen: now(w, id).row.version,
+    };
+    let reject = |w: &World, id| {
+        let event = Event::Reject {
+            run: w.run(id),
+            note: "不要這樣".to_string(),
+        };
+        w.event(id, event, you(w, id));
+    };
+    let id = begin(
+        &mut w,
+        "合併",
+        FULL,
+        true,
+        "land",
+        &How { others: 1, ..FINE },
+    );
+    at_gate(&w, id, "merge");
+    reject(&w, id);
+    running(&w, id, "code");
+    assert_eq!(given(&w, id, "through"), Some(false));
+    assert!(
+        w.reader
+            .history(id)
+            .unwrap()
+            .iter()
+            .any(|h| h.note == stopped_note())
+    );
+    go(&w, id, "land", &How { head: "b2", ..FINE });
+    at_gate(&w, id, "merge");
+
+    // 已經關著：再退一次不多記一筆。
+    reject(&w, id);
+    let notes = w.reader.history(id).unwrap();
+    assert_eq!(notes.iter().filter(|h| h.note == stopped_note()).count(), 1);
+
+    let id = w.open("方向", "方向", FULL, true);
+    press(&w, id);
+    go(&w, id, "land", &FINE);
+    at_gate(&w, id, "dir");
+    reject(&w, id);
+    running(&w, id, "say");
+    assert_eq!(given(&w, id, "through"), Some(true));
+
+    let id = begin(&mut w, "出錯", FULL, true, "land", &FINE);
+    let reason = "GitHub 連不上".to_string();
+    let run = w.run(id);
+    w.event(id, Event::Broken { run, reason }, Actor::Program);
+    let note = "再看一次".to_string();
+    let event = Event::SendBack {
+        run: w.run(id),
+        note,
+    };
+    w.event(id, event, you(&w, id));
+    assert_eq!(given(&w, id, "through"), Some(true));
 }
