@@ -1,134 +1,19 @@
-//! 守「合併後內容沒變就不重跑」與「推新的停舊的」：`scripts/ci-same-as-pr.sh` 的判斷，和 `.github/workflows/ci.yml` 裡靠它的設定。
-//! 最要防的是沒驗過的東西顯示綠燈：五項少一項、查不到、GitHub 回錯，都要照跑整套。
+//! 守 GitHub 上兩份自動檢查的設定：`.github/workflows/ci.yml`（小檢查，合併前）與 `full.yml`（大檢查，合進 main 之後）。
+//! 最要防的是該跑的沒跑卻顯示綠燈：叫的不是 `scripts/checks.sh`、出錯不算、標成可以審了卻不觸發。
 //!
 //! 另守 `CLAUDE.md` 教 AI 等檢查的那段指令：沒綠的不會當成綠。那段照原文取出來跑。
 //!
-//! 邊界：真的跑 repo 裡那支腳本；`gh` 是假的，照整串網址回 GitHub 原本格式的 JSON，再用真的 `jq` 套腳本傳來的篩選，
-//! 沒登記的網址回錯。假的 `sleep` 不等。`ci.yml` 只看字面，不解析 YAML。需要機器上有 bash 與 jq。
-//! 保護不到：GitHub 真的回的格式變了、`concurrency` 在 GitHub 上實際怎麼停（要看真的那一輪）。
+//! 邊界：兩份設定只看字面，不解析 YAML。等檢查那段用假的 `gh`，回 GitHub 原本格式的 JSON，再用真的 `jq` 套篩選；
+//! 假的 `sleep` 不等。需要機器上有 bash 與 jq。腳本裡跑哪幾步在 `checks_script.rs`。
+//! 保護不到：GitHub 真的回的格式變了、`concurrency` 在 GitHub 上實際怎麼停與排隊（要看真的那一輪）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod exec_file;
 mod scratch;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-/// 合併後的提交、PR 最後一版、合併前的 main。
-const MERGED: &str = "aaaa";
-const HEAD: &str = "bbbb";
-const BEFORE: &str = "cccc";
-
-const PULLS: &str = "repos/o/r/commits/aaaa/pulls";
-const MERGED_COMMIT: &str = "repos/o/r/git/commits/aaaa";
-const HEAD_COMMIT: &str = "repos/o/r/git/commits/bbbb";
-const COMPARE: &str = "repos/o/r/compare/cccc...bbbb";
-const RUNS: &str = "repos/o/r/actions/runs?head_sha=bbbb&event=pull_request&per_page=100";
-const JOBS: &str = "repos/o/r/actions/runs/71/jobs";
-const DRAFT_JOBS: &str = "repos/o/r/actions/runs/70/jobs";
-
-/// 假的 GitHub 會回什麼（網址 → 內容，`null` 是回錯），和 GitHub 給腳本的環境。
-struct World {
-    replies: Map<String, Value>,
-    /// 腳本等過一次（`sleep 5`）之後，這幾個網址改回這份。
-    after_wait: Map<String, Value>,
-    event: &'static str,
-    attempt: &'static str,
-}
-
-fn run(id: u32, conclusion: &str) -> Value {
-    json!({
-        "id": id, "path": ".github/workflows/ci.yml", "conclusion": conclusion,
-        "run_attempt": 1, "head_sha": HEAD,
-    })
-}
-
-fn pull(number: u32, merge_commit: &str) -> Value {
-    json!({
-        "number": number, "merged_at": "2026-12-22T00:00:00Z",
-        "merge_commit_sha": merge_commit, "head": {"sha": HEAD},
-    })
-}
-
-impl World {
-    /// 五項全部成立；每個例子從這份只改一處。
-    fn all_good() -> World {
-        // PR 那輪「省一輪」一定是跳過的，其他每步都真的跑完。
-        let mut steps = vec![json!({"name": "省一輪", "conclusion": "skipped"})];
-        for name in ["Set up job", "排版", "clippy", "測試", "網頁測試"] {
-            steps.push(json!({"name": name, "conclusion": "success"}));
-        }
-        let replies = json!({
-            PULLS: [pull(9, MERGED)],
-            MERGED_COMMIT: {"tree": {"sha": "tree1"}, "parents": [{"sha": BEFORE}, {"sha": HEAD}]},
-            HEAD_COMMIT: {"tree": {"sha": "tree1"}, "parents": [{"sha": BEFORE}]},
-            COMPARE: {"behind_by": 0},
-            RUNS: {"workflow_runs": [run(71, "success")]},
-            JOBS: {"jobs": [{"name": "test", "conclusion": "success", "steps": steps}]},
-            DRAFT_JOBS: {"jobs": [{"name": "test", "conclusion": "skipped", "steps": []}]},
-        });
-        World {
-            replies: replies.as_object().unwrap().clone(),
-            after_wait: Map::new(),
-            event: "push",
-            attempt: "1",
-        }
-    }
-
-    fn at(&mut self, url: &str, pointer: &str) -> &mut Value {
-        self.replies[url].pointer_mut(pointer).unwrap()
-    }
-
-    /// PR 那輪叫 `name` 的步驟。
-    fn step(&mut self, name: &str) -> &mut Value {
-        let steps = self.at(JOBS, "/jobs/0/steps").as_array_mut().unwrap();
-        steps.iter_mut().find(|s| s["name"] == name).unwrap()
-    }
-
-    /// 跑腳本。
-    fn judge(&self, dir: &Path) -> Said {
-        let file = |name: &str| dir.join(name);
-        std::fs::write(file("now.json"), json!(self.replies).to_string()).unwrap();
-        let mut later = self.replies.clone();
-        later.extend(self.after_wait.clone());
-        std::fs::write(file("later.json"), json!(later).to_string()).unwrap();
-        for name in ["output", "summary"] {
-            std::fs::write(file(name), "").unwrap();
-        }
-        let path = format!(
-            "{}:{}",
-            dir.join("bin").display(),
-            std::env::var("PATH").unwrap()
-        );
-        let out = Command::new("bash")
-            .arg(repo_file("scripts/ci-same-as-pr.sh"))
-            .env("PATH", path)
-            .env("FAKE", dir)
-            .env("GITHUB_EVENT_NAME", self.event)
-            .env("GITHUB_RUN_ATTEMPT", self.attempt)
-            .env("GITHUB_REPOSITORY", "o/r")
-            .env("GITHUB_SHA", MERGED)
-            .env("GITHUB_OUTPUT", file("output"))
-            .env("GITHUB_STEP_SUMMARY", file("summary"))
-            .output()
-            .unwrap();
-        Said {
-            code: out.status.code(),
-            stdout: String::from_utf8(out.stdout).unwrap(),
-            output: std::fs::read_to_string(file("output")).unwrap(),
-            summary: std::fs::read_to_string(file("summary")).unwrap(),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct Said {
-    code: Option<i32>,
-    stdout: String,
-    output: String,
-    summary: String,
-}
 
 fn repo_file(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -136,194 +21,9 @@ fn repo_file(path: &str) -> PathBuf {
         .join(path)
 }
 
-/// 放好假的 `gh` 與 `sleep` 的資料夾。
-fn site(name: &str) -> PathBuf {
-    let jq = Command::new("jq").arg("--version").output();
-    assert!(jq.is_ok(), "這台機器找不到 jq，要先裝");
-    let dir = scratch::make("foreman-name", &format!("ci-same-{name}"));
-    std::fs::create_dir(dir.join("bin")).unwrap();
-    exec_file::write(
-        &dir.join("bin/gh"),
-        r#"#!/bin/sh
-[ "$#" = 4 ] && [ "$1" = api ] && [ "$3" = --jq ] || { echo "假的 gh 不認得：$*" >&2; exit 1; }
-body=$(jq -ec --arg url "$2" '.[$url]' "$FAKE/now.json") || { echo "HTTP 404: $2" >&2; exit 1; }
-printf '%s' "$body" | jq -r "$4"
-"#,
-    );
-    exec_file::write(
-        &dir.join("bin/sleep"),
-        "#!/bin/sh\n[ \"$1\" = 0 ] || cp \"$FAKE/later.json\" \"$FAKE/now.json\"\n",
-    );
-    dir
-}
-
-fn assert_skips(said: &Said) {
-    assert_eq!(said.code, Some(0), "{said:?}");
-    assert_eq!(said.output, "same=true\n", "{said:?}");
-    // 綠燈那頁要說得出是哪個 PR、哪一輪驗過的。
-    for part in [
-        "這次沒有重跑測試",
-        "PR #9",
-        "https://github.com/o/r/actions/runs/71",
-    ] {
-        assert!(said.summary.contains(part), "摘要少了 {part}：{said:?}");
-        assert!(said.stdout.contains(part), "提示少了 {part}：{said:?}");
-    }
-}
-
-#[test]
-fn same_content_and_full_green_run_skips() {
-    let dir = site("skips");
-    assert_skips(&World::all_good().judge(&dir));
-
-    // 每個 PR 的常態：草稿那輪整關跳過，標成可以審那輪整套綠。
-    let mut w = World::all_good();
-    *w.at(RUNS, "/workflow_runs") = json!([run(70, "skipped"), run(71, "success")]);
-    assert_skips(&w.judge(&dir));
-
-    // 剛合併時 GitHub 還沒連上是哪個 PR，等一下就查得到。
-    let mut w = World::all_good();
-    w.after_wait.insert(PULLS.into(), w.replies[PULLS].clone());
-    w.replies[PULLS] = json!([]);
-    assert_skips(&w.judge(&dir));
-}
-
-/// （哪裡不對、印的原因要含什麼、怎麼從「全部成立」改成這樣）。
-type Doubt = (&'static str, &'static str, fn(&mut World));
-
-const DOUBTS: &[Doubt] = &[
-    (
-        "內容不同",
-        "內容跟 PR #9 最後一版不一樣",
-        |w| {
-            *w.at(MERGED_COMMIT, "/tree/sha") = json!("tree2");
-        },
-    ),
-    ("PR 落後 main 一顆", "落後 main", |w| {
-        *w.at(COMPARE, "/behind_by") = json!(1);
-    }),
-    ("沒有 PR", "找不到剛好一個 PR", |w| {
-        w.replies[PULLS] = json!([]);
-    }),
-    ("兩個 PR", "找不到剛好一個 PR", |w| {
-        w.replies[PULLS] = json!([pull(9, MERGED), pull(10, MERGED)]);
-    }),
-    (
-        "PR 合成的是別的提交",
-        "找不到剛好一個 PR",
-        |w| {
-            w.replies[PULLS] = json!([pull(9, "dddd")]);
-        },
-    ),
-    ("PR 還沒合併", "找不到剛好一個 PR", |w| {
-        *w.at(PULLS, "/0/merged_at") = Value::Null;
-    }),
-    ("那輪是紅的", "有一輪是紅的", |w| {
-        *w.at(RUNS, "/workflow_runs/0/conclusion") = json!("failure");
-    }),
-    ("那輪逾時", "有一輪是紅的", |w| {
-        *w.at(RUNS, "/workflow_runs/0/conclusion") = json!("timed_out");
-    }),
-    ("那輪被取消", "沒有整套真的跑過", |w| {
-        *w.at(RUNS, "/workflow_runs/0/conclusion") = json!("cancelled");
-    }),
-    ("一輪綠、另一輪紅", "有一輪是紅的", |w| {
-        *w.at(RUNS, "/workflow_runs") = json!([run(71, "success"), run(72, "failure")]);
-    }),
-    ("綠的那輪按過重跑", "按過 Re-run", |w| {
-        *w.at(RUNS, "/workflow_runs/0/run_attempt") = json!(2);
-    }),
-    ("綠的那輪是別的版本", "不是最後一版", |w| {
-        *w.at(RUNS, "/workflow_runs/0/head_sha") = json!("dddd");
-    }),
-    (
-        "只有草稿那輪的跳過",
-        "沒有整套真的跑過",
-        |w| {
-            *w.at(RUNS, "/workflow_runs") = json!([run(70, "skipped")]);
-        },
-    ),
-    ("沒有任何一輪", "沒有整套真的跑過", |w| {
-        *w.at(RUNS, "/workflow_runs") = json!([]);
-    }),
-    ("綠的是別支檢查", "沒有整套真的跑過", |w| {
-        *w.at(RUNS, "/workflow_runs/0/path") = json!(".github/workflows/other.yml");
-    }),
-    ("test 那關不是綠的", "沒有整套真的跑過", |w| {
-        *w.at(JOBS, "/jobs/0/conclusion") = json!("failure");
-    }),
-    ("綠的是別關", "沒有整套真的跑過", |w| {
-        *w.at(JOBS, "/jobs/0/name") = json!("lint");
-    }),
-    (
-        "「測試」那步跳過",
-        "沒有整套真的跑過",
-        |w| {
-            w.step("測試")["conclusion"] = json!("skipped");
-        },
-    ),
-    ("別的一步跳過", "沒有整套真的跑過", |w| {
-        w.step("clippy")["conclusion"] = json!("skipped");
-    }),
-    (
-        "沒有「測試」那步",
-        "沒有整套真的跑過",
-        |w| {
-            w.step("測試")["name"] = json!("改了名");
-        },
-    ),
-    ("查 PR 回錯", "查 PR 時 gh 出錯", |w| {
-        w.replies[PULLS] = Value::Null
-    }),
-    ("讀合併的提交回錯", "讀不到這個提交", |w| {
-        w.replies[MERGED_COMMIT] = Value::Null;
-    }),
-    (
-        "讀 PR 最後一版回錯",
-        "讀不到 PR #9 最後一版",
-        |w| {
-            w.replies[HEAD_COMMIT] = Value::Null;
-        },
-    ),
-    ("比有沒有落後回錯", "比不出 PR #9", |w| {
-        w.replies[COMPARE] = Value::Null;
-    }),
-    ("查 PR 的檢查回錯", "查不到 PR #9 的檢查", |w| {
-        w.replies[RUNS] = Value::Null;
-    }),
-    (
-        "讀那輪的步驟回錯",
-        "讀不到 PR #9 那輪的步驟",
-        |w| {
-            w.replies[JOBS] = Value::Null;
-        },
-    ),
-    ("手動按重跑", "手動重跑", |w| w.attempt = "2"),
-    ("PR 上那輪", "不是合進 main 那輪", |w| {
-        w.event = "pull_request"
-    }),
-];
-
-#[test]
-fn anything_doubtful_runs_everything() {
-    let dir = site("doubts");
-    for (what, why, change) in DOUBTS {
-        let mut w = World::all_good();
-        change(&mut w);
-        let said = w.judge(&dir);
-        // 結束碼 0：這步自己紅掉會讓人以為是測試紅。
-        assert_eq!(said.code, Some(0), "{what}：{said:?}");
-        assert_eq!(said.output, "", "{what} 卻說不必重跑：{said:?}");
-        assert!(
-            said.stdout.starts_with("照跑整套：") && said.stdout.contains(why),
-            "{what} 的原因該有「{why}」：{said:?}"
-        );
-    }
-}
-
-/// `ci.yml` 去掉整行註解後的內容。
-fn workflow() -> String {
-    let text = std::fs::read_to_string(repo_file(".github/workflows/ci.yml")).unwrap();
+/// `.github/workflows/` 底下那份設定，去掉整行註解。
+fn workflow(name: &str) -> String {
+    let text = std::fs::read_to_string(repo_file(".github/workflows").join(name)).unwrap();
     let lines = text.lines().filter(|l| !l.trim_start().starts_with('#'));
     lines.map(|l| format!("{l}\n")).collect()
 }
@@ -345,87 +45,101 @@ fn has(part: &str, wanted: &[&str]) {
     }
 }
 
+/// 每一份設定都要守的：宣告權限而且只有讀、別人寫的步驟釘到 commit、紅的不會被當成綠的。
 #[test]
-fn workflow_keeps_the_guards() {
-    let yml = workflow();
-    // 對著別的分支測綠、再把目標改成 main 的 PR，不能被當成驗過。
-    let on = top(&yml, "on");
-    let (_, on_pr) = on.split_once("  pull_request:\n").unwrap();
-    has(on_pr, &["    branches: [main]\n"]);
-    // 推上去的只收 main；標成可以審、之後再推，都要觸發。
-    has(
-        on,
-        &[
-            "  push:\n    branches: [main]\n",
-            "    types: [opened, synchronize, reopened, ready_for_review]\n",
-        ],
+fn every_workflow_is_read_only_pinned_and_strict() {
+    let mut names: Vec<String> = std::fs::read_dir(repo_file(".github/workflows"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["ci.yml", "full.yml"], "多了一份設定，這裡要一起看");
+    for name in names {
+        let yml = workflow(&name);
+        assert_eq!(
+            top(&yml, "permissions")
+                .lines()
+                .skip(1)
+                .map(|l| l.split('#').next().unwrap().trim())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>(),
+            ["contents: read"],
+            "{name} 的權限"
+        );
+        // 只有最外層那一份：某一關自己另寫會蓋過它。
+        assert_eq!(yml.matches("permissions:").count(), 1, "{name}");
+        assert!(!yml.contains("continue-on-error:"), "{name}：出錯要算紅");
+        let uses: Vec<&str> = yml.lines().filter(|l| l.contains("uses:")).collect();
+        assert!(!uses.is_empty(), "{name}");
+        for line in uses {
+            let version = line.split('@').nth(1).unwrap_or("");
+            let sha = version.split(' ').next().unwrap();
+            assert!(
+                sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{name}：第三方步驟要釘到 commit：{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_small_one_runs_for_every_pr_that_is_ready() {
+    let yml = workflow("ci.yml");
+    // 只有 PR 會觸發；標成可以審、之後再推，都要跑。
+    assert_eq!(
+        top(&yml, "on"),
+        "on:\n  pull_request:\n    branches: [main]\n    types: [opened, synchronize, reopened, ready_for_review]\n\n"
     );
-    has(
-        top(&yml, "permissions"),
-        &["  actions: read", "  pull-requests: read"],
-    );
-    // 同一個 PR 一組、草稿另外一組、main 每輪自成一組；只有 PR 會停舊的。
+    // 同一個 PR 一組、草稿另外一組，新的停舊的。
     has(
         top(&yml, "concurrency"),
         &[
-            "  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}-draft-{1}', \
-             github.event.pull_request.number, github.event.pull_request.draft) || github.run_id }}\n",
-            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+            "  group: ci-pr-${{ github.event.pull_request.number }}-draft-${{ github.event.pull_request.draft }}\n",
+            "  cancel-in-progress: true\n",
         ],
     );
-
     let jobs = top(&yml, "jobs");
     has(
         jobs,
         &[
+            // 關名：等檢查與合併前的檢查都認它。
             "\n  test:\n",
-            "\n    if: github.event_name != 'pull_request' || !github.event.pull_request.draft\n",
+            "\n    if: ${{ !github.event.pull_request.draft }}\n",
+            // 少抓一層就沒有 main 可以比。
+            "          fetch-depth: 2",
+            "          bash scripts/checks.sh small --base HEAD^1 --no-browser\n",
         ],
     );
-    // 別的步驟或整關帶了它，紅的會回報成綠的，腳本就認不出那一版沒過。
-    let forgiving = jobs.matches("continue-on-error:").count();
-    assert_eq!(forgiving, 1, "只有「省一輪」那步可以出錯不算");
-    let (_, steps) = jobs.split_once("\n    steps:\n").unwrap();
-    let steps: Vec<&str> = steps.split("      - ").skip(1).collect();
-    assert!(steps[0].starts_with("uses: actions/checkout@"), "{steps:?}");
-    // 排在 checkout 之後、其他步驟之前：搬到後面就永遠照跑。
-    assert!(steps[1].starts_with("name: 省一輪\n"), "{}", steps[1]);
-    has(
-        steps[1],
-        &[
-            "  id: same\n",
-            // PR 上拿不到 same，手動重跑也拿不到。
-            "  if: github.event_name == 'push' && github.run_attempt == 1\n",
-            "  continue-on-error: true\n",
-            "  timeout-minutes: 2\n",
-            "  GH_TOKEN: ${{ github.token }}\n",
-            "  run: bash scripts/ci-same-as-pr.sh\n",
-        ],
-    );
-    for step in &steps[2..] {
-        let cond = step.lines().find(|l| l.starts_with("        if: "));
-        let cond = cond.unwrap_or_else(|| panic!("這步沒有 if：\n{step}"));
-        assert!(
-            cond.contains("steps.same.outputs.same != 'true'") && !cond.contains("||"),
-            "這步沒帶「不必重跑就跳過」的條件：\n{step}"
-        );
-    }
-    assert!(
-        steps[2..].iter().any(|s| s.starts_with("name: 測試\n")),
-        "沒有「測試」那步"
-    );
+    // 只有整關那個草稿條件：步驟自己帶條件，跳過了整關照樣是綠的。
+    assert_eq!(jobs.matches(" if:").count(), 1, "{jobs}");
+}
 
-    // 腳本認的關名、步驟名、檔名跟這份設定要一致；改了一邊會變成每次都照跑。
-    let script = std::fs::read_to_string(repo_file("scripts/ci-same-as-pr.sh")).unwrap();
+#[test]
+fn the_full_one_runs_after_every_merge_and_is_never_cut_short() {
+    let yml = workflow("full.yml");
+    assert_eq!(
+        top(&yml, "on"),
+        "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\n"
+    );
     has(
-        &script,
+        top(&yml, "concurrency"),
         &[
-            ".name == \"test\"",
-            ".name == \"測試\"",
-            "startswith(\"省一輪\")",
-            ".path == \".github/workflows/ci.yml\"",
+            "  group: full-${{ github.ref_name }}\n",
+            "  cancel-in-progress: false\n",
         ],
     );
+    let jobs = top(&yml, "jobs");
+    has(
+        jobs,
+        &[
+            "          bash scripts/checks.sh full\n",
+            "cat target/checks/result.txt",
+        ],
+    );
+    // 測的就是觸發它的那一筆，不能另外指定；只有寫摘要那步不管紅綠都跑。
+    assert!(!jobs.contains(" ref:"), "{jobs}");
+    assert_eq!(jobs.matches(" if:").count(), 1, "{jobs}");
+    has(jobs, &["        if: ${{ !cancelled() }}\n"]);
 }
 
 /// `CLAUDE.md`〈標可以審後的等法〉那段照原文跑：`replies` 是第 1、2… 次查到的結論（`-` 是斷線，用完一直回最後一個），

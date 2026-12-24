@@ -1,0 +1,63 @@
+name: 大檢查
+
+# 全部檢查跑一遍，在 main 上跑。每次合進 main 就跑；手動叫一輪：gh workflow run full.yml。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read # 把程式碼抓下來
+
+# 一次只跑一輪，不停正在跑的。跑的時候合進來好幾筆，GitHub 只留最新那筆在排隊（中間的顯示 cancelled），等於併成下一輪。
+concurrency:
+  group: full-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  full:
+    runs-on: ubuntu-24.04
+    # 卡住時不要吃到預設的 6 小時。
+    timeout-minutes: 60
+    env:
+      # 這台機器每次都從零編，留給下次用的增量檔用不到，寫它只是多花時間。
+      CARGO_INCREMENTAL: 0
+    steps:
+      # 不另外指定抓哪一筆：抓到的就是觸發這一輪的那筆，查得到的綠紅才對得上版本。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
+      # 為什麼這樣裝，見 ci.yml 同名那步。
+      - name: 裝編譯器
+        run: |
+          rustup toolchain install
+          cargo --version
+      # 版本跟開發機用的一樣；換版時先在開發機跑過三種瀏覽器檢查。中文字型：機器沒有的話畫面全是方框，截圖看不出對錯。
+      - name: 裝瀏覽器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          npx -y playwright@1.63.0 install --with-deps chromium
+      # 為什麼要這步，見 ci.yml 同名那步。
+      - name: 打開使用者層 systemd
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
+          echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
+      - name: 大檢查
+        run: |
+          echo "這台機器有 $(nproc) 顆核心"
+          bash scripts/checks.sh full
+      # 紅綠都寫：在那一輪的頁面上直接看得到紅在哪一步、哪個測試檔，與測的是哪一筆。
+      - name: 結果寫進摘要
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "測的是 $(git log -1 --format='%H %s')"
+            echo
+            echo '```'
+            cat target/checks/result.txt || echo "沒跑完，沒有結果：看上面哪一步停下"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
