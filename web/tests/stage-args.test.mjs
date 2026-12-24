@@ -272,19 +272,24 @@ test('一直沒動就丟錯，不會停不下來、也不會當成按完', { tim
 });
 
 // 演首頁那顆兩段式的鈕：第一下變〔確定…？〕（要原因的出原因框），第二下送出、停用，過 `lag` 次看版本號才動、鈕消失。
+// 跟首頁的 act.js 一樣，第一下（或填好原因）之後隔不到 `GAP` 毫秒的第二下不算，重新等。
 // 真的 page.click 沒給上限時，按停用的鈕會卡 30 秒再丟錯：這裡沒給上限就當場丟，不吞的那種會讓測試紅。
+const GAP = 20;
 function fakePage({ needReason = false, lag = 0 } = {}) {
-  const it = { sent: 0, armed: false, filled: false, off: false, version: 5, left: lag };
+  const it = { sent: 0, early: 0, at: 0, armed: false, filled: false, off: false, version: 5, left: lag };
   const gone = () => new Error('Timeout exceeded');
   it.page = {
     click: async (_, o) => {
       if (!(o?.timeout <= 1000)) throw new Error('按的那一下沒有上限');
       if (it.off) throw gone();
+      const early = Date.now() - it.at < GAP;
+      it.at = Date.now();
       if (!it.armed) it.armed = true;
+      else if (early) it.early++;
       else if (!needReason || it.filled) { it.sent++; it.off = true; }
     },
     fill: async () => { if (!needReason || !it.armed || it.off) throw gone(); it.filled = true; },
-    waitForTimeout: () => new Promise((ok) => setTimeout(ok, 1)),
+    waitForTimeout: (ms) => new Promise((ok) => setTimeout(ok, ms)),
     locator: () => ({ first: () => ({ textContent: async () => { if (it.off) throw gone(); return it.armed ? '確定合併？' : '合併'; } }) }),
   };
   it.read = async () => { if (it.off && it.left-- <= 0) it.version = 6; return it.version; };
@@ -294,8 +299,8 @@ function fakePage({ needReason = false, lag = 0 } = {}) {
 test('兩段式的鈕：送出後停用、過一陣子工作才動，只送一次也不丟錯；要原因的先填再送', { timeout: 60_000 }, async () => {
   for (const how of [{}, { lag: 5 }, { needReason: true }, { needReason: true, lag: 5 }]) {
     const it = fakePage(how);
-    await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: how.needReason ? '再改' : null, gapMs: 1 }) }, '〔合併〕', { maxMs: 20_000, gapMs: 1 });
-    assert.deepEqual([it.sent, it.filled], [1, !!how.needReason], JSON.stringify(how));
+    await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: how.needReason ? '再改' : null, gapMs: GAP + 5 }) }, '〔合併〕', { maxMs: 20_000, gapMs: 1 });
+    assert.deepEqual([it.sent, it.filled, it.early], [1, !!how.needReason, 0], JSON.stringify(how));
   }
 });
 
@@ -304,7 +309,7 @@ test('要原因的鈕第一下沒反應：原因框沒出來不丟錯，下一�
   const real = it.page.click;
   let dead = 1;
   it.page.click = async (s, o) => (dead-- > 0 ? undefined : real(s, o));
-  await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: '再改', gapMs: 1 }) }, '〔退回去修〕', { maxMs: 20_000, gapMs: 1 });
+  await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: '再改', gapMs: GAP + 5 }) }, '〔退回去修〕', { maxMs: 20_000, gapMs: 1 });
   assert.deepEqual([it.sent, it.filled], [1, true]);
 });
 

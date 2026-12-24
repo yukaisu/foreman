@@ -112,7 +112,8 @@ const SIGNALS = { SIGTERM: 143, SIGINT: 130 };
 function onSignal(name) {
   for (const { dir, kids } of leftBehind) {
     for (const kid of kids) kid.kill('SIGKILL');
-    // 控制程式起的工人不是它的子程式，砍不到，會多活幾秒：照指令列裡的暫存資料夾找。沒找到也是結束碼 1，不管。
+    // 控制程式起的工人不是它的子程式，砍不到，會多活幾秒；走流程時叫的那幾支指令（開工作、發布步驟表）也沒有 own。
+    // 它們的指令列都帶著暫存資料夾，照這個找。沒找到也是結束碼 1，不管。
     try {
       execFileSync('pkill', ['-KILL', '-f', dir]);
     } catch {}
@@ -132,7 +133,7 @@ function catchSignals() {
 }
 
 // 開一個暫存資料夾並記下來。
-// 回 { dir, own(子程式), drop() }：在裡面跑的每支程式都要 own，不然資料夾刪掉後它又寫回來；自己收完叫 drop。
+// 回 { dir, own(子程式), drop() }：在裡面跑的程式，指令列沒帶這個資料夾的一定要 own（帶的由 onSignal 照資料夾找），不然資料夾刪掉後它又寫回來；自己收完叫 drop。
 export function tempHome(prefix) {
   catchSignals();
   const one = { dir: mkdtempSync(join(tmpdir(), prefix)), kids: new Set() };

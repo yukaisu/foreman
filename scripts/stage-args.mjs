@@ -165,6 +165,7 @@ export function voidPass(home, commit, full) {
 
 // 按一次：帶原因的先等原因框、填好再按；變成〔確定…？〕的隔 `gapMs` 再按第二下。
 // 送出後鈕會停用、工作動了才消失：按不到、框沒出來都不丟錯，由 pressUntil 回頭看版本號。不限 1 秒的話，按停用的鈕會卡 30 秒再丟錯。
+// 原因框按下就開，等 5 秒是留給電腦忙的時候。1 秒與 5 秒等不到都只是下一次再按；常常要按好幾次才成功時再放寬。
 export async function pressOnce(page, sel, { reason = null, gapMs }) {
   const click = () => page.click(sel, { timeout: 1000 }).then(() => true, () => false);
   if (!(await click())) return;
@@ -187,6 +188,7 @@ export async function pressOnce(page, sel, { reason = null, gapMs }) {
 //   version()：現在的版本號，讀不到回 null（不當成動了）。press()：按一次；鈕不在、停用（送出後等回應）就什麼都不做、不丟錯。
 // 再按不會送兩次：送出後鈕停用；送成功版本號就變，拿舊版本號再送的，控制程式不收。
 // 2 分鐘跟按〔合併〕後等它離開關卡一樣長；常常等滿才成功時再放寬。
+// 每按一次看 3 次、隔 1 秒：送出後要等控制程式回應，版本號才會變；看太少會在還沒回應時又去按（按不到，只是白按）。
 export async function pressUntil({ version, press }, what, { maxMs = 120_000, gapMs = 1000 } = {}) {
   const end = Date.now() + maxMs;
   const rest = () => new Promise((ok) => setTimeout(ok, gapMs));

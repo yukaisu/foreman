@@ -13,9 +13,12 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const CHECK = new URL('../../scripts/web-check.mjs', import.meta.url).href;
 
 // 假的控制程式：`run` 印網址就睡著；`job new` 平常馬上結束，SLOW_JOB 時也睡著。兩種都記下自己的編號。
+// WORKER 時 `run` 先起一支工人，指令列帶著暫存資料夾（$3）：它不是檢查的子程式，要照資料夾才找得到。
 const exe = join(root, 'foreman');
 writeFileSync(exe, `#!/bin/sh
 echo $$ >> "$PIDS"
+if [ "$1" = worker ]; then while :; do sleep 1; done; fi
+if [ "$1" = run ] && [ -n "$WORKER" ]; then "$0" worker "$3" > /dev/null 2>&1 & echo $! >> "$PIDS"; fi
 if [ "$1" = run ]; then echo '網頁：http://127.0.0.1:1/'; exec sleep 60; fi
 [ -z "$SLOW_JOB" ] || exec sleep 60
 `, { mode: 0o755 });
@@ -38,14 +41,18 @@ async function killed(name, signal, env = {}) {
   const exit = once(caller, 'exit');
   caller.kill(signal);
   const [code] = await exit;
-  const last = Number(readFileSync(pids, 'utf8').trim().split('\n').at(-1));
-  await until(() => !alive(last), '子程式結束');
+  const all = readFileSync(pids, 'utf8').trim().split('\n').map(Number);
+  await until(() => !all.some(alive), '起過的程式都結束');
   return { code, left: readdirSync(tmp) };
 }
 
 test('收到停止訊號：子程式與暫存資料夾都收掉，結束碼是那個訊號的，不是 0', async () => {
   assert.deepEqual(await killed('term', 'SIGTERM'), { code: 143, left: [] });
   assert.deepEqual(await killed('int', 'SIGINT'), { code: 130, left: [] });
+});
+
+test('控制程式另外起的工人也收掉，不會多活幾秒', async () => {
+  assert.deepEqual(await killed('worker', 'SIGTERM', { WORKER: '1' }), { code: 143, left: [] });
 });
 
 test('還在開第一件工作時被砍也一樣', async () => {
