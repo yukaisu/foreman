@@ -17,7 +17,7 @@ use crate::store::said::Image;
 pub use crate::store::said::{Answered, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::TEXT_KINDS;
+use foreman_core::said::{LOOK_FIRST_NO, TEXT_KINDS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -428,6 +428,8 @@ impl Summary {
     }
 
     /// 沒交的那幾句沿用 `before` 的。整個拆開寫：之後多一句，這裡漏了就編不過。
+    /// 「要不要先給你看」例外：`before` 說過要看，這一輪改口也留 `before` 的。補正是為了別的東西重交整張表，
+    /// 順手填的「不用」蓋掉它，開著〔做到好〕就會自己合。
     fn fill_from(&mut self, before: Summary) {
         fn keep<T>(now: &mut Option<T>, old: Option<T>) {
             if now.is_none() {
@@ -453,6 +455,12 @@ impl Summary {
         keep(&mut self.how, how);
         keep(&mut self.not_doing, not_doing);
         keep(&mut self.review_note, review_note);
+        if look_first
+            .as_deref()
+            .is_some_and(|s| s.trim() != LOOK_FIRST_NO)
+        {
+            self.look_first = None;
+        }
         keep(&mut self.look_first, look_first);
         keep(&mut self.outcome, outcome);
         keep(&mut self.changes, changes);

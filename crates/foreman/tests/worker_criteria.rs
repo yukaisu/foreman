@@ -395,12 +395,16 @@ fn whether_to_look_first_is_kept_only_from_a_review() {
     let failed = Outcome::Failed {
         reason: "少一條".to_string(),
     };
-    for (gives, outcome, kept) in [
-        ("review", passed.clone(), true),
-        ("review", failed, true),
-        ("pr", passed, false),
+    let asks = "合併前要不要先給使用者看（放進 `summary` 的 `look_first`）";
+    for (gives, prompt, outcome, kept) in [
+        ("review", asks, passed.clone(), true),
+        ("review", asks, failed, true),
+        ("pr", asks, passed.clone(), false),
+        // 換版前開的工作：題目沒問，表格上卻有這一欄。
+        ("review", "審程式", passed, false),
     ] {
         let mut o = order("審", sh("true"));
+        o.prompt = prompt.to_string();
         o.gives = vec![gives.to_string()];
         let form = serde_json::json!({"summary": {"look_first": "改到登入"}});
         let (form, bad) = FormSaid::read(Some(&form));
@@ -417,7 +421,28 @@ fn whether_to_look_first_is_kept_only_from_a_review() {
             true => vec![("look_first".to_string(), "改到登入".into())],
             false => Vec::new(),
         };
-        assert_eq!(gave.lines, want, "{gives}");
+        assert_eq!(gave.lines, want, "{gives}：{prompt}");
+    }
+}
+
+/// 補正那一輪整張表重交：第一輪說過要先給使用者看的，改口成「不用」也照第一輪的；其他照這一輪交的。
+#[test]
+fn a_fix_round_cannot_take_back_look_first() {
+    for (first, again, want) in [
+        (Some("改到登入"), Some("不用"), Some("改到登入")),
+        (Some("改到登入"), None, Some("改到登入")),
+        (Some("不用"), Some("改到登入"), Some("改到登入")),
+        (Some(" 不用 "), Some("不用"), Some("不用")),
+        (None, Some("不用"), Some("不用")),
+        (None, None, None),
+    ] {
+        let read = |said: Option<&str>| {
+            FormSaid::read(Some(&serde_json::json!({"summary": {"look_first": said}}))).0
+        };
+        let mut form = read(again);
+        form.fill_from(read(first));
+        let got = form.summary.look_first;
+        assert_eq!(got.as_deref(), want, "{first:?} 之後 {again:?}");
     }
 }
 

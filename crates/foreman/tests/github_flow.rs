@@ -145,6 +145,8 @@ fn snap(after_title: &str) -> Snapshot {
 fn snap_of(text: &str) -> Snapshot {
     let read = |path: &str| match path {
         "p/a.md" => Ok("照下面做。\n".to_string()),
+        // 題目問了「要不要先給你看」，那句才存得進去（`watch.rs` 的 `said_of`）。
+        "p/review.md" => Ok("審一次，交 `look_first`。\n".to_string()),
         _ => Err(FileError::Missing),
     };
     freeze(text, &read).unwrap().0
@@ -1105,7 +1107,7 @@ impl Rig {
 /// 推上去之前有審程式那格、〔做到好〕判得了的表；`when` 接在審程式那格後面（條件，空的是每次都審）。
 fn reviewed_first(when: &str) -> String {
     let review = format!(
-        "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]\n{when}\n"
+        "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"p/review.md\"\ngives = [\"review\"]\n{when}\n"
     );
     let push = "[[step]]\nid = \"push\"";
     flow_table("合併後看一下")
