@@ -253,6 +253,7 @@ fn pr(how: &How, state: &str) -> PrSaid {
         carried: false,
         others: Some((0..how.others).map(other).collect()),
         latest: how.latest,
+        local_only: false,
     }
 }
 

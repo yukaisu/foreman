@@ -667,6 +667,11 @@ impl World {
         self.put("prs", json!({"job_id": job, "number": n, "url": url, "head": "a1b2c3", "state": state, "updated_at": ago(minutes)}));
     }
 
+    /// 這件 PR 的檢查是靠這台電腦的結果判過的。
+    fn local_only(&self, job: JobId) {
+        self.exec("UPDATE prs SET local_only = 1 WHERE job_id = ?1", [job]);
+    }
+
     pub fn exec(&self, sql: &str, args: impl rusqlite::Params) {
         assert!(
             self.sql.execute(sql, args).unwrap() > 0,
@@ -870,6 +875,9 @@ impl World {
                 self.event(id, Event::Broken { run, reason }, P);
             }
             self.pr(id, pr, state, 455);
+            if key == "merge_unpressed" {
+                self.local_only(id);
+            }
         }
     }
 
@@ -1130,6 +1138,7 @@ impl World {
         );
         self.text(id, run, "review", "審了一輪，沒有剩下的問題。\n");
         self.pr(id, 58, "mergeable", 48);
+        self.local_only(id);
         self.put(
             "grants",
             json!({"job_id": id, "what": "plan", "given": 1, "actor": "web", "at": ago(1_700)}),

@@ -175,6 +175,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 carried,
                 others,
                 latest: false,
+                local_only: false,
             };
         match v["state"].as_str() {
             // 已經合了：合的是你同意的那一版、資料檔記的那一版（有人在 GitHub 上先合了，內容跟這件工作推的一樣），

@@ -177,7 +177,7 @@ pub fn one(
         "pr": side.pr.as_ref().map(|p| {
             // 讀不懂（只有手改的資料）給空的：合併那格讀同一欄會停下，不會因此漏查就合。
             let others: Vec<OtherCommit> = serde_json::from_str(&p.others).unwrap_or_default();
-            json!({"number": p.number, "state": p.state, "url": p.url, "others": others})
+            json!({"number": p.number, "state": p.state, "url": p.url, "others": others, "local_only": p.local_only})
         }),
         // 子工作的兩格授權只有指揮線有值；這一關還沒有指揮線。
         "grants": {
