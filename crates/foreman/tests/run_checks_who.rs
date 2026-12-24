@@ -131,6 +131,10 @@ fn run_as_unit(s: &Site, data: &Path, d: &Path, n: u64, action: &str) -> BTreeMa
             "GH_TOKEN=outside-a",
             "-E",
             "GITHUB_TOKEN=outside-b",
+            "-E",
+            "CLOUDSDK_AUTH_ACCESS_TOKEN=outside-c",
+            "-E",
+            "CLOUDSDK_CONFIG=/outside/gcloud",
         ])
         .arg(format!("--setenv=HOME={}", data.display()))
         .arg(format!("--setenv=PATH={}", std::env::var("PATH").unwrap()))
@@ -166,11 +170,25 @@ fn run_as_unit(s: &Site, data: &Path, d: &Path, n: u64, action: &str) -> BTreeMa
         "XDG_RUNTIME_DIR",
         "GH_TOKEN",
         "GITHUB_TOKEN",
+        "CLOUDSDK_AUTH_ACCESS_TOKEN",
         "FOREMAN_TEST_AS",
     ] {
         assert!(
             !env.lines().any(|l| l.starts_with(&format!("{name}="))),
             "{action}：測試程式拿得到 {name}：\n{env}"
+        );
+    }
+    for name in [
+        "CLOUDSDK_CONFIG",
+        "BOTO_CONFIG",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ] {
+        let at = (env.lines()).find_map(|l| l.strip_prefix(&format!("{name}=")));
+        let at = Path::new(at.unwrap_or_else(|| panic!("{action}：沒換 {name}")));
+        assert!(
+            at.starts_with(&run) && !at.exists(),
+            "{action}：{name}={}",
+            at.display()
         );
     }
     let hosts = std::fs::read_to_string(decoy.join("hosts.yml")).expect("沒擺誘餌");

@@ -354,7 +354,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
-    let no_model_rules = match no_model_rules(&opts, &db) {
+    let allowed = crate::cmd_stage::refuse_real_db(&db);
+    let no_model_rules = match allowed.and_then(|()| no_model_rules(&opts, &db)) {
         Ok(off) => off,
         Err(why) => {
             eprintln!("{why}");

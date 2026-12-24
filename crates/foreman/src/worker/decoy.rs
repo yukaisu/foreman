@@ -7,7 +7,9 @@
 //! 真的登入檔被複製進來、硬連結、管道檔（去讀會一直卡住）也用同一步處理。`gh` 讀的兩個檔都重寫：
 //! `config.yml` 裡有 `hosts:` 那段時會蓋過 `hosts.yml`（同日實測）。
 //!
-//! 擋不住的：寫好之後 AI 在這一次執行裡自己換掉檔、把 `GH_CONFIG_DIR` 改回去、用指令讀真的登入檔。直接寫出來的由
+//! 雲端登入是另一種做法（`no_cloud`）：不擺假的，只把位置指到還沒有的地方，所以沒有「擺不好」這回事。
+//!
+//! 擋不住的：寫好之後 AI 在這一次執行裡自己換掉檔、把 `GH_CONFIG_DIR` 或雲端那三個改回去、用指令讀真的登入檔。直接寫出來的由
 //! `guard/control.rs` 擋，寫成程式去做的擋不住。
 //! 上層資料夾是不是連結不查：使用者的家目錄本來就可能是。
 
@@ -34,6 +36,19 @@ const CONFIG: &str = "version: \"1\"\n";
 
 /// 會蓋過誘餌、或另開一條登入的路的環境變數：起 AI（`cmd_run::claude_config`）與跑測試（`run_checks`）都拿掉。
 pub const REMOVE: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"];
+
+/// 雲端登入指到這次執行資料夾裡一個還沒有的資料夾：Google 的指令與套件找不到登入。起 AI 與跑檢查都叫這一個。
+/// 每個變數各管一條路（2026-12-24 用編造的登入逐一實測）：第一個管 `gcloud`、`bq`；第二個管 `gsutil` 自己的 `~/.boto`；
+/// 第三個管 Python 與 Node 的官方套件，指到不存在的檔它們就報錯，拿掉的話 Node 會退回去讀家目錄那份。
+/// 每次執行一個新的，上一次的 AI 塞不進來。自己指名去讀家目錄那份的程式擋不住。
+/// 這三個名字也在 `guard/control.rs` 的 `ENV`（不准 AI 在指令裡改回去；`tests/guard_control.rs` 三個各一句）。
+pub fn no_cloud(cmd: &mut Command, run_dir: &Path) {
+    let dir = run_dir.join("no-cloud-login");
+    cmd.env_remove("CLOUDSDK_AUTH_ACCESS_TOKEN")
+        .env("CLOUDSDK_CONFIG", &dir)
+        .env("BOTO_CONFIG", dir.join("no-boto"))
+        .env("GOOGLE_APPLICATION_CREDENTIALS", dir.join("no-login.json"));
+}
 
 /// 起 AI 前最後一關：環境沒有名字像金鑰的變數、誘餌寫好了。
 /// 直接看要拿去起 AI 的那個 `cmd`，不照派工單再算一次，才不會跟 AI 真的拿到的環境分岔。

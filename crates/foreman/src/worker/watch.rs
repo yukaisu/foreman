@@ -74,6 +74,7 @@ use super::name::Names;
 use super::outputs;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
+use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::words_in;
 use crate::engine::program::github;
 use crate::engine::program::message::{
@@ -1651,7 +1652,8 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 碰程式碼的動作（與放棄後的收尾）派工單裡的專案與資料夾那一段，GitHub 那段空著（要的由呼叫的一方填）。
-    /// 只吃 `jobs` 表直接存的欄位（專案名、標題）：狀態讀不出來的工作也組得出來。專案沒登記停下等你，原因寫要下的指令。
+    /// 只吃 `jobs` 表直接存的欄位（專案名、標題）：狀態讀不出來的工作也組得出來。專案沒登記停下等你，原因寫要下的指令；
+    /// 這裡不准動它（`practice_only`）也停，原因以 `who::REFUSED` 開頭，收尾那段靠它分辨。
     fn workspace_part(
         &self,
         job: JobId,
@@ -1668,6 +1670,11 @@ impl<V: Services> Watcher<V> {
             }
             Err(e) => return Err(NoOrder::Later(e.to_string())),
         };
+        // 登記時查過一次（`set_project`），這裡擋不經過那裡的：直接改資料檔，與登記時不知道 GitHub 是真是假的開發版。
+        let dev_on_real = cfg!(debug_assertions) && self.config.github == GithubMode::Gh;
+        if self.config.stage || dev_on_real {
+            practice_only(&project).map_err(NoOrder::Stop)?;
+        }
         let places = Places::beside_work(&self.config.work_root);
         let pr = (self.reader.pr_state(job))
             .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -2243,14 +2250,15 @@ impl<V: Services> Watcher<V> {
         });
         match order {
             Ok(()) => {}
-            // 都隔 `tidy_retry` 再派：暫時的（資料檔讀不到、磁碟剛好滿）下次就好；專案沒登記（`workspace_part` 唯一會回 `Stop` 的）
-            // 等你登記之後也接得上。不寫 `stuck`：卡住之後沒有東西會重排收尾。
+            // 都隔 `tidy_retry` 再派：暫時的（資料檔讀不到、磁碟剛好滿）下次就好；`workspace_part` 會回 `Stop` 的兩種
+            // （專案沒登記、這裡不准動它）等你登記或改掉之後也接得上。不寫 `stuck`：卡住之後沒有東西會重排收尾。
             Err(not) => {
                 let mins = self.config.tidy_retry.as_secs() / 60;
                 let detail = match not {
                     NoOrder::Later(why) => {
                         format!("收尾的派工單這次組不出來，{mins} 分鐘後再試：{why}")
                     }
+                    NoOrder::Stop(why) if why.starts_with(crate::who::REFUSED) => why,
                     NoOrder::Stop(_) => format!(
                         "專案 {p} 沒登記 repo 在哪，收不了：先跑 foreman project set {p} --path <repo 的資料夾>，之後 {mins} 分鐘內自己接著收",
                         p = t.project

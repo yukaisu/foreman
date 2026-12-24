@@ -2511,6 +2511,50 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
     assert_eq!(r.starts(), vec![r.unit(job, run)]);
 }
 
+/// 沒經過登記那道檢查的真專案，走到開資料夾那格一樣停下：測試環境的，與接真的 GitHub 的開發版（測試跑的就是開發版）。
+/// 拿掉 `workspace_part` 條件的前半，第一列紅；拿掉後半，第二列紅。
+#[test]
+fn row_80_a_real_project_never_gets_an_order_where_the_ai_can_merge() {
+    use foreman::worker::watch::GithubMode;
+    let real = "https://github.com/someone/shop.git";
+    let practice = "https://github.com/yukaisu/foreman-playground.git";
+    for (name, stage, gh, remote, stops) in [
+        ("stage", true, false, real, true),
+        ("dev", false, true, real, true),
+        ("plain", false, false, real, false),
+        ("stage-practice", true, false, practice, false),
+        ("dev-practice", false, true, practice, false),
+    ] {
+        let mut r = rig_config(&format!("r80-{name}"), None, |c| {
+            c.stage = stage;
+            if gh {
+                c.github = GithubMode::Gh;
+            }
+        });
+        let project = Project {
+            name: "foreman".to_string(),
+            path: "/srv/repo".to_string(),
+            remote: Some(remote.to_string()),
+            branch: "main".to_string(),
+            checks: None,
+            pick: None,
+            ui_paths: None,
+        };
+        r.h.set_project(project, By::Program).unwrap();
+        store_common::mark_checked(&r.db, "foreman");
+        let job = r.open_new(with_files(OPEN_THEN_AI, "開資料夾"));
+        r.tick();
+        assert_eq!(r.starts().is_empty(), stops, "{name}");
+        if stops {
+            assert!(
+                r.why(job).contains("只准動練習專案"),
+                "{name}：{}",
+                r.why(job)
+            );
+        }
+    }
+}
+
 /// 跑檢查那格的派工單帶的誘餌登入位置，跟給 AI 的是同一個（保護清單擋的也是它）。
 /// 組派工單時不填的話這列紅。
 #[test]

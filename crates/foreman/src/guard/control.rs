@@ -44,8 +44,11 @@ fn program(run: &shell::Run) -> (String, &[Word]) {
 // ---- 環境設定 ----
 
 /// 控制程式替 AI 設好的：改了會用到使用者真的登入、連得到使用者那邊的系統服務，或讓控制程式認不出是 AI。
-const ENV: [&str; 7] = [
+const ENV: [&str; 10] = [
     "GH_CONFIG_DIR",
+    "CLOUDSDK_CONFIG",
+    "BOTO_CONFIG",
+    "GOOGLE_APPLICATION_CREDENTIALS",
     "HOME",
     "XDG_CONFIG_HOME",
     "XDG_RUNTIME_DIR",

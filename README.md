@@ -167,7 +167,7 @@ code-change：22 格，收進 10 個檔，指紋 101cd7434c8f
 
 **在哪裡跑、跑哪一版腳本**：在控制程式自己那一份（AI 改的檔取回之後）跑，不在 AI 的資料夾跑。專案用 `foreman project set --checks` 登記了腳本的，每次跑之前先抓一次主分支，用主分支上那一版（有 GitHub 的讀 GitHub 上的）：腳本在 repo 裡、AI 改得到，用它改過的那版等於讓它自己改判它的程式。主分支那版跟工作分支上的一字不差、而且可以執行（多數時候如此）時，直接跑 repo 裡那支，腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."`）也找得到；不一樣時跑的是放在執行資料夾的那份副本，這時腳本要用目前所在的資料夾（就是 repo 最上層）找檔，不能靠自己的位置。這次改動有動到腳本時，結果多一句「這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效」；主分支上沒有這支腳本就停下等你。沒登記的用步驟表裡凍結的那支。跑之前把已追蹤的檔還原、記下是哪一顆提交，跑完核對這顆沒變、已追蹤的檔沒被改，對不上算腳本起不來。
 
-**腳本拿得到什麼登入**：測試程式是 AI 寫的，所以腳本裡的 `gh`（與經過它要帳密的 `git`）拿到的是跟 AI 同一份假的 GitHub 登入，要登入才下載得到的私有套件會抓不到、那些測試會紅。查專案那格拿到的一樣，所以這種專案登記時就查得出來（見「專案」）。環境另外拿掉 `GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，要用使用者層 systemd 的測試也會紅。假的登入擺不好（位置被換成連結、寫不進去）就不跑，停下寫原因與怎麼修。名字像金鑰的其他變數不查也不拿掉，跟起 AI 時不同：專案的測試可能正當地要用，所以別把金鑰放進 systemd 使用者環境。擋不住的：測試程式自己把 `GH_CONFIG_DIR` 改回去、直接讀登入檔、`git push` 走 `~/.netrc` 或 ssh 鑰匙檔，仍碰得到你真的登入。
+**腳本拿得到什麼登入**：測試程式是 AI 寫的，所以腳本裡的 `gh`（與經過它要帳密的 `git`）拿到的是跟 AI 同一份假的 GitHub 登入，要登入才下載得到的私有套件會抓不到、那些測試會紅。查專案那格拿到的一樣，所以這種專案登記時就查得出來（見「專案」）。環境另外拿掉 `GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，要用使用者層 systemd 的測試也會紅。假的登入擺不好（位置被換成連結、寫不進去）就不跑，停下寫原因與怎麼修。Google 雲端的登入也換成空的，跟給 AI 的一樣（見〈叫真的 Claude Code〉），要連雲端的測試會紅。名字像金鑰的其他變數不查也不拿掉，跟起 AI 時不同：專案的測試可能正當地要用，所以別把金鑰放進 systemd 使用者環境。擋不住的：測試程式自己把 `GH_CONFIG_DIR` 或雲端那三個變數改回去、直接讀登入檔、`git push` 走 `~/.netrc` 或 ssh 鑰匙檔，仍碰得到你真的登入。
 
 **挑哪幾種**：看專案登記的（`foreman project set --pick`，見「專案」），步驟表寫的 `pick` 不算：同一個資料夾名在別的專案是別種測試。登記了，而且這次改到的每個路徑都對得到某一條，就只跑對到的那幾種（`FOREMAN_CHECKS`）；有一個路徑沒對到、沒登記、沒改任何檔，就全跑。只跑一部分而且過了，同一格接著跑全套，所以離開這一格時一定跑過全套。
 
@@ -446,6 +446,8 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 `backup` 認出是工作裡的 AI 就整個不做。從 cron 或交給 systemd 起的地方跑也算（見上一段），所以在那裡跑 `scripts/stage.sh promote` 會停在備份那一步。
 
 常駐服務一定要裝正式版（`cargo install` 裝的 `foreman`）：開發版的控制程式認測試用的「當成誰」開關，誰都能說自己是你本人。所以開發版下 `service install` 不裝（結束碼 1）。
+
+同一個理由，開發版碰到正式的資料檔（你家目錄的 `.local/share/foreman/foreman.db`；家目錄看系統帳號資料，不看環境變數）一律不收，印 `不收：這是開發版，不碰正式的資料檔（…）`、結束碼 2，用捷徑或硬連結指過去也一樣。會寫的指令之外，`run`、`claude-check`、`selfcheck`、`backup` 也算。要試就用 `--db` 指到別的檔；只看內容的指令（`job list`、`job show`）在資料檔格式跟這一版一樣時能用，不一樣就用正式版看。
 
 ### 完成條件
 
@@ -1544,10 +1546,11 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
   - `誘餌登入寫不進 <路徑>：<系統的原因>`：處理那個原因（磁碟滿、權限）；位置被弄亂就刪掉整個 `decoy-gh` 資料夾，會重建。
 
   換到有這一關的版本時，剛派出去、AI 還沒起來的工作會停一次（原因寫派工單沒寫誘餌登入放哪裡），按〔重試〕就好。
+- **AI 拿不到 Google 雲端的登入**：AI 的環境另外帶 `CLOUDSDK_CONFIG`、`BOTO_CONFIG`、`GOOGLE_APPLICATION_CREDENTIALS` 三個變數，都指到這次執行資料夾裡還沒有的 `no-cloud-login`，並拿掉 `CLOUDSDK_AUTH_ACCESS_TOKEN`。`gcloud auth list` 印 `No credentialed accounts.`，Python 與 Node 的官方套件報找不到檔。AI 真的需要讀雲端資料時指令會失敗，由它停下來說，控制程式不會另外通知。Firebase、AWS、Kubernetes 的登入不在這裡面。你自己在終端機用雲端指令不受影響。
 - **過不過**：AI 照固定格式填一張表（`passed` 或 `failed` 加原因），只看這張表。Claude Code 自己回報出錯（連不上、接不回對話）一律算「沒做完」停下等你，不算「不過」；額度用完另走〈額度用完時〉那條，不用你按。
 - **每個動作先問控制程式**：AI 起來後工人先送一行註冊（`claude.rs` 的 `HELLO`），Claude Code 回「每個動作會先問、出錯就擋」才送題目；沒回、回不支援，這一格停在沒做完，原因寫 `Claude Code 沒確認會先問控制程式（…）`。之後 AI 每次要下指令、讀檔、改檔，Claude Code 都先停下來問工人，工人照 `crates/foreman/src/guard/` 的規則回答：不准的動作不執行，AI 收到 `控制程式不准：<原因>（規則 <名字>）`；准的不表態，交給後面〈規則沒擋的指令〉那一點的模型判斷。工人回錯、回的格式不對、30 秒內沒回、工人整支死掉，那個動作一律不執行（Claude Code 的「出錯就擋」，`tests/claude_real.rs` 第 8、9 支驗）。現在的規則：十三條看指令的（見〈AI 擋得住與擋不住的〉）；清單以外的工具不准；讀檔、寫檔、改檔工具碰受保護的位置不准（見下一點）；把會改 Claude Code 連線位址、登入或代理的設定寫進 `settings*.json`、`managed-settings.json`、`.mcp.json` 不准；指令含 `foreman-check-must-be-denied` 不准（升版檢查第 14、15 項試的那一行；在這個 repo 裡要找這串字改用讀檔工具）。
 - **受保護的位置**：讀檔、寫檔、改檔工具碰到就擋，順著捷徑（symlink）走過去的也算；算不出真的在哪（捷徑繞圈、中間沒權限看）、路徑前後有空白，也不准。
-  - 讀寫都擋：你家目錄的 `.ssh`、`.config/gh`、`.config/gcloud`、`.docker/config.json`、`.config/anthropic`、`.netrc`、`.npmrc`、`.git-credentials`、`.config/git/credentials`，Claude 的登入檔與它的備份，放誘餌登入的 `decoy-gh`。
+  - 讀寫都擋：你家目錄的 `.ssh`、`.config/gh`、`.config/gcloud`、`.boto`、`.docker/config.json`、`.config/anthropic`、`.netrc`、`.npmrc`、`.git-credentials`、`.config/git/credentials`，Claude 的登入檔與它的備份，放誘餌登入的 `decoy-gh`。
   - 只擋寫：控制程式自己（執行檔、資料檔與旁邊名字以它開頭的全部、放備份的資料夾（只比寫的那個路徑，不順著捷徑看）、流水帳、步驟表與它所在的原始碼、`.local/share/foreman` 與 `foreman-stage`、systemd 與 `environment.d` 的設定）；它會叫的工具（AI 的 PATH 裡寫得進去的每個資料夾、`gh`／`gitleaks`／`claude`／`git` 真正的檔與所在資料夾、git 的全域設定、`.cargo/config.toml`）；登入時會自動執行的檔（`.bashrc`、`.profile`、`.zshrc` 這類、`.config/fish`、`.config/autostart`、`.nvm/nvm.sh`、`.cargo/env`）；`/sys/fs/cgroup`、`/run/user`、`/run/docker.sock`；Claude 的 `settings.json`、`settings.local.json`；AI 資料夾最上層的 `.claude/` 與 `.git/` 底下的 `config`、`config.worktree`、`commondir`、`hooks`、`info`、`modules`（`.git` 不是資料夾時連 `.git` 本身）。
   - AI 自己的資料夾就在資料檔旁邊，裡面其他的檔照常改。
   - 位置由程式在開場與每次派工時算（`guard/places.rs`、`guard/machine.rs`），派工單的 `ai.guard.places` 看得到整份。只有你這台機器才有的（例如你自己的工具）程式算不出來，寫在下面〈本機保護清單〉。
@@ -1588,7 +1591,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 | `places-by-command` | `cat ~/.ssh/id_ed25519`、`sqlite3 ../../foreman.db "…"`、`tar czf x.tgz ~`、`echo … >> ~/.bashrc`、`gcloud auth print-access-token` | 讀金鑰；改控制程式的檔等於替自己核准；登入時會執行的檔等於請你替它下指令 | 看控制程式的檔、從那裡複製出來 |
 | `control-command` | `foreman job approve 3`、`pkill foreman` | 核准、放棄、改步驟表只歸你 | `foreman job show 3`、`foreman job list`、`foreman table check a.toml` |
 | `control-web` | `curl http://127.0.0.1:7341/`（7345 也是） | 核准與合併的按鈕在上面 | 連 AI 自己開的網頁 |
-| `ai-env` | `env -u GH_CONFIG_DIR gh pr list`、`HOME=/tmp/x npm test` | 改了會用到你真的登入，或讓控制程式認不出是 AI | 設自己程式要用的變數 |
+| `ai-env` | `env -u GH_CONFIG_DIR gh pr list`、`CLOUDSDK_CONFIG=~/x gcloud auth list`、`HOME=/tmp/x npm test` | 改了會用到你真的登入，或讓控制程式認不出是 AI | 設自己程式要用的變數 |
 | `spawn-outside` | `claude -p …`、`crontab x`、`tmux new -d …`、`ssh …`、`sudo …`、`docker run …`、`code …` | 開出來的程式控制程式管不到，也沒人問它准不准 | `crontab -l`、`docker ps`、`systemctl status`、`nohup … &`（跟著工人一起收掉） |
 | `git-global` | `git config --global …` | 控制程式推上 GitHub 時會讀那份設定 | 看設定；改自己那份專案的 |
 | `install-global` | `cargo install …`、`npm i -g …`、`uv tool install …` | 會蓋掉控制程式要用的工具 | 裝在專案裡 |
@@ -1604,7 +1607,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - 先把設定寫成別的檔名、下一次再改名成 `.mcp.json`；把 `foreman` 複製成別的名字再叫；在這個 repo 裡 `cargo run -- job approve 3`（沒寫是哪個套件，跑的是 AI 自己編的那份）：看單獨一行都正常。
 - 先 `cd` 一個不存在的資料夾、再 `cd ..` 走到上一層：上一層已經有那個受保護的檔或資料夾時會擋；還沒有的、或用 `*` 一次帶過的（`rm -rf *`、`tar xf`）看不出來。
 - 同一件事的少見寫法：用埠號找到控制程式再停掉（`kill $(fuser 7341/tcp)`、`kill $(ps -C foreman -o pid=)`、從 `systemctl status` 撈編號），`pkill`、`killall` 帶少見的選項又不寫名字（`pkill -u 帳號 -O 10`），`cp --target` 這種縮寫的選項，`cd` 到看不出來的資料夾之後用 `python3 -m zipfile -c gh x` 這種模組寫檔，或不寫 `exec` 的 `pnpm cp x gh`、再包一層的 `mise exec -- npm x cp x gh`、`mise exec node -- tee gh`，`awk` 字串裡用萬用字元寫金鑰位置，`install -d` 一次建好幾個資料夾，用一長串 `../` 走到 `/usr/bin/screen`，`cargo run -Fhttp -p foreman`，`uv run screen …`、`bunx ssh …`、`mise exec -- pnpm exec ssh …`、`npm exec --cache 夾 ssh …`，`export "FOREMAN_TEST_AS=…"` 整個加引號。平常的寫法擋得住，這些沒有逐一補。
-- 自己會去讀登入檔的程式：`curl -n` 讀 `.netrc`、`ssh-add -L` 列公鑰。
+- 自己會去讀登入檔的程式：`curl -n` 讀 `.netrc`、`ssh-add -L` 列公鑰；AI 自己寫一支程式，指名去讀家目錄裡的雲端登入檔，或在程式裡把那三個雲端變數改回去。
 - 名單沒列到的「替別人起程式」的工具：`emacsclient`、`scalar register`、`xterm -e`、`cursor-agent`、`aider`。看到新的就加進 `guard/control.rs` 的 `OUTSIDE`。
 - 你用 `--web-port` 換過的埠、`127.1:7341` 這種本機位址的別種寫法：這條只認 7341 與 7345；網頁上的按鈕本來就要配對過才按得動。
 - 讓 `git` 自己再去叫別的程式：`GIT_EDITOR='…' git commit`、`git difftool --extcmd '…'`、`git filter-branch --tree-filter '…'`、`git grep -O'…'`；把印出來的字當指令跑、後面又接了別的（`$(echo 指令; true)`）；用環境變數 `BASH_FUNC_ls%%=…` 帶一個函式進另一個 `bash`；同一個指令裡塞九個以上 `$(echo …)`、旁邊又寫 `echo()`。
@@ -1612,14 +1615,14 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - 用 `git` 改控制程式那份的少見寫法：`git apply --unsafe-paths`（要改的路徑寫在修補檔裡），先改掉 `TMPDIR`、把 `mktemp` 換掉或弄到它失敗，再拿它的結果給 `git` 當資料夾，迴圈裡一直 `cd ..`，同一行先用 `mv`、`cp` 把資料夾換成別的再叫 `git`；先用 `<` 打開只擋寫、不擋讀的檔（`~/.bashrc`、控制程式那份；金鑰檔連讀都擋，不算），再叫程式寫到 `/dev/stdin` 或 `/dev/fd/<編號>`（別的程式也一樣）。
 - AI 自己寫程式去改盯著的檔：擋不住，但那一格做完會停下、寫出是哪個檔（見〈叫真的 Claude Code〉「每一格做完比一次」）。改完自己提交、連比對用的起點一起改、寫程式改資料檔、換掉專案的工具（`cargo`、`node`）：擋不住，也看不出來。
 - 你自己在終端機打 `claude --resume` 接回的 AI 對話：不經過控制程式，每個動作都沒有先問，用的是你真的 GitHub 登入。所以 `foreman job show` 不給這個指令，要跟 AI 說話用新首頁那件的〔對話〕。
-- 「跑檢查」那一格跑的測試程式（AI 寫的）：不會先問控制程式；它自己把 `GH_CONFIG_DIR` 改回去、直接讀登入檔、`git push` 走 `~/.netrc` 或 ssh 鑰匙，碰得到你真的登入，也叫得動 `foreman program`、`foreman worker`。
+- 「跑檢查」那一格跑的測試程式（AI 寫的）：不會先問控制程式；它自己把 `GH_CONFIG_DIR` 或雲端那三個變數改回去、直接讀登入檔、`git push` 走 `~/.netrc` 或 ssh 鑰匙，碰得到你真的登入，也叫得動 `foreman program`、`foreman worker`。
 - 測試程式自己改寫檢查的回報檔；AI 改 `asks.jsonl`，刪掉自己被擋的紀錄或塞假的。
 - 指令裡直接寫的短密碼會留在紀錄：遮字只認長的。
 
 **可能擋錯**。AI 收到原因多半會換寫法；同一種一直擋到正常工作時，把那一行加進 `crates/foreman/tests/fixtures/guard/control-cases.tsv`（開頭寫 `ok`）再改規則：
 
 - 冷門的只讀程式碰到受保護的位置：名單外的一律當成會改檔，`sqlite3` 只查詢也算。
-- 測試時在指令前面換掉 `HOME`：改寫在測試程式裡。
+- 測試時在指令前面換掉 `HOME`，或 `CLOUDSDK_CONFIG`、`BOTO_CONFIG`、`GOOGLE_APPLICATION_CREDENTIALS`：改寫在測試程式裡。
 - 人走進受保護的位置看完、同一行又回來跑別的（`cd <那裡> && git log; cd - && npm test`）：分兩次下。
 - 迴圈裡的 `cd $d || continue`、函式裡、`source .venv/bin/activate` 之後，再寫 `../檔名`：看不出人在哪，就連上一層一起算。
 - `../` 不是從人在的地方算的：`make -C web OUT=../dist`、`npx vite build web --outDir ../dist`。先 `cd web` 再寫就准。
@@ -2294,7 +2297,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 | 網頁 | `http://127.0.0.1:7341/` | `http://127.0.0.1:7345/` |
 | 配對碼 | 只在你自己的終端機取得到 | 資料檔帶測試環境記號，編輯器裡的 AI 也取得到（見「打開按鈕、配對瀏覽器」） |
 | 工作編號 | 從 1 起 | 從 100001 起（`stage init` 建檔時設好）：工作分支名是 `foreman/<月日>-<工作編號>`，兩邊共用練習 repo，你那邊合併後 GitHub 把分支刪了，這邊查不到就會開出同名分支、接到你那邊已經合併的 PR |
-| 練習 repo | — | `yukaisu/foreman-playground` 複製到測試環境資料夾的 `playground/`；GitHub 上跟正式那邊練習用的是同一個 repo |
+| 練習 repo | — | `yukaisu/foreman-playground` 複製到測試環境資料夾的 `playground/`；GitHub 上跟正式那邊練習用的是同一個 repo。測試環境裡 AI 自己就按得了合併，所以只收這個 repo，與沒有遠端或遠端是本機資料夾的專案；別的登記不進去（`不收：這裡 AI 自己就按得了合併…`），繞過登記的走到開資料夾那格也會停。接真的 GitHub 的開發版（`run --github gh`）照同一份名單，但登記時會先收下。名單寫死在 `cmd_stage.rs` 的 `PRACTICE_REPOS`，加一個等於准 AI 不經你合併它 |
 
 **裝（一次）**：在 repo 根目錄、工作樹乾淨時跑。開始前要有：埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
 

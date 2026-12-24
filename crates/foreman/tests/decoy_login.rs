@@ -53,6 +53,7 @@ impl Site {
                  IFS= read -r line\n{hello}\
                  : > started\n\
                  env | sed 's/=.*//' > names.txt\n\
+                 printf '%s\\n' \"$CLOUDSDK_CONFIG\" \"$BOTO_CONFIG\" \"$GOOGLE_APPLICATION_CREDENTIALS\" > cloud.txt\n\
                  gh auth token > gh.txt 2>&1\n\
                  printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > git.txt 2>&1\n\
                  cat \"$F/init.jsonl\" \"$F/result-passed-handmade.jsonl\"; cat > /dev/null\n",
@@ -69,6 +70,14 @@ impl Site {
         let mut order = worker_common::order("照下面做。", config.ai_argv);
         order.ai.kind = AiKind::ClaudeCode;
         order.ai.env = config.ai_env;
+        // 派工單裡也寫了別的位置：`no_cloud` 要最後叫才蓋得過（`cloud_logins_point_nowhere` 驗）。
+        for name in [
+            "CLOUDSDK_CONFIG",
+            "BOTO_CONFIG",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ] {
+            order.ai.env.insert(name.into(), "/outside/order".into());
+        }
         order.ai.env_remove = config.ai_env_remove;
         order.ai.cwd = Some(self.root.join("work"));
         order.ai.guard = Some(GuardSpec {
@@ -182,6 +191,28 @@ fn gh_and_git_get_only_the_decoy() {
     let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(s.dir()), 0o700);
     assert_eq!(mode(s.dir().join("hosts.yml")), 0o600);
+}
+
+/// 外面與派工單都設了真的雲端登入：AI 拿到的三個位置都換成這次執行資料夾裡還不存在的，權杖變數不在。
+#[test]
+fn cloud_logins_point_nowhere() {
+    let s = Site::new("cloud");
+    let outside = [
+        ("CLOUDSDK_CONFIG", "/outside/gcloud"),
+        ("BOTO_CONFIG", "/outside/boto"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "/outside/key.json"),
+        ("CLOUDSDK_AUTH_ACCESS_TOKEN", "outside"),
+    ];
+    let got = s.run(&outside);
+    assert!(matches!(got, Outcome::Passed { .. }), "{got:?}");
+    let text = s.work("cloud.txt");
+    let all: Vec<_> = text.lines().map(Path::new).collect();
+    assert_eq!(all.len(), 3, "{text}");
+    for p in all {
+        assert!(p.starts_with(s.root.join("j7-r2")) && !p.exists(), "{text}");
+    }
+    let names = s.work("names.txt");
+    assert!(!names.contains("CLOUDSDK_AUTH_ACCESS_TOKEN"), "權杖還在");
 }
 
 #[test]

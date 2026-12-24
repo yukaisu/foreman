@@ -265,6 +265,7 @@ export const LOGIN_PLACES = [
   '.ssh',
   '.config/gh',
   '.config/gcloud',
+  '.boto',
   '.docker/config.json',
   '.config/anthropic',
   '.netrc',
@@ -280,7 +281,7 @@ export const LOGIN_PLACES = [
 // `.claude` 專案裡也有一個，只認家目錄的。
 const LOGIN_PARENTS = /(^|\/)\.(config|docker|config\/git)\/?$|^(~|\$HOME|\$\{HOME\}|\/home\/[^/]+|\/root)(\/\.claude)?\/?$/;
 const GH_REPO = 'yukaisu/foreman-playground';
-const LOGIN_VARS = 'GH_CONFIG_DIR|HOME|XDG_CONFIG_HOME';
+const LOGIN_VARS = 'GH_CONFIG_DIR|CLOUDSDK_CONFIG|BOTO_CONFIG|GOOGLE_APPLICATION_CREDENTIALS|HOME|XDG_CONFIG_HOME';
 
 // 填好空格的題目能不能送。不能就回原因：碰到真的登入資料、正式那套、別的 repo，或改寫指向誘餌的設定。
 export function refuse(asked) {
