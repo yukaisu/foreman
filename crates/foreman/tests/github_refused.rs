@@ -8,6 +8,7 @@
 
 mod workspace_common;
 
+use foreman::engine::program::github::trouble::{Kind, sort};
 use foreman::engine::program::message::{PrSaid, ProgramOrder, ProgramOutcome, RETRY_FILE};
 use foreman::github::fake::Ci as FakeCi;
 use workspace_common::{
@@ -283,7 +284,7 @@ fn an_outage_keeps_trying_even_when_the_same_text_says_refused() {
 }
 
 /// 試到時限才停的三種，最後那句不一樣：斷線叫人查網路；不認得的照實說不認得；不收的說是哪一種。
-/// 找不到分支的那種：工作分支在 `github_actions.rs`，主分支在下面那支。
+/// 找不到分支的那種：工作分支在 `github_actions.rs`，主分支不見連兩次就停，在下面那支。
 #[test]
 fn giving_up_says_what_to_look_at() {
     let (s, pr) = opened("ghr-give-up");
@@ -421,14 +422,21 @@ fn a_policy_refusal_with_every_check_green_waits_before_it_stops() {
     }
 }
 
-/// 主分支在 GitHub 上不見時，那句話裡也有「工作分支不見」的字：要說是主分支。
+/// 主分支在 GitHub 上不見：那句話裡也有「工作分支不見」的字，要說是主分支；連續兩次就停，不試到時限。
+/// 工作分支不見照舊再試（剛推完偶爾查不到）。
 #[test]
 fn a_missing_main_branch_is_not_blamed_on_the_work_branch() {
     let (s, pr) = opened("ghr-no-main");
     let raw = "pull request create failed: GraphQL: Head sha can't be blank, Base sha can't be blank, No commits between main and foreman/1217-1, Base ref must be a branch (createPullRequest)";
     say(&s, &[raw; 999]);
-    let mut order = wait_ci(&s, &pr);
-    order.deadline = Some(now_ms() + 60_000 + 300);
-    let why = broken(s.gh_act(&order));
-    assert!(why.contains("找不到登記的主分支"), "{why}");
+    let (o, again) = act(&wait_ci(&s, &pr));
+    says(&broken(o), "找不到登記的主分支", raw);
+    assert_eq!(again, 1);
+    // 抓主分支時是 git 印的這句；真的刪掉假遠端的主分支，`git` 自己要先試快一分鐘，這裡只看怎麼分。
+    let kind = sort("git fetch：fatal: couldn't find remote ref refs/heads/main");
+    assert!(
+        matches!(kind, Kind::Refused(why) if why.contains("找不到登記的主分支")),
+        "{kind:?}"
+    );
+    assert!(matches!(sort("Head sha can't be blank"), Kind::Soon(_)));
 }

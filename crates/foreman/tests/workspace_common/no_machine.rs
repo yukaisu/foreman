@@ -5,7 +5,9 @@
 //! 重跑到一半、另一輪、各支測試改壞的那一項。
 
 use super::{Site, act_with, assert_passed, broken, failed, now_ms, pr_of, site};
-use foreman::engine::program::message::{LocalPass, PrSaid, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::message::{
+    LocalPass, LocalRed, PrSaid, ProgramOrder, ProgramOutcome,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -124,6 +126,8 @@ pub struct Desk {
     pub run: u64,
     /// 派工單帶的「這台電腦最近一次整套檢查」與專案登記的檢查腳本；兩個都空＝不能代替，停下。
     pub local: Option<LocalPass>,
+    /// 最近一次整套沒過；只有等檢查那格的派工單帶。
+    pub local_red: Option<LocalRed>,
     pub checks: Option<String>,
 }
 
@@ -140,6 +144,7 @@ pub fn desk(name: &str) -> Desk {
         pr,
         run: 5,
         local: None,
+        local_red: None,
         checks: None,
     }
 }
@@ -170,6 +175,7 @@ impl Desk {
         let github = ws.github.as_mut().unwrap();
         github.errors_ms = Some(300);
         github.local = self.local.clone();
+        github.local_red = self.local_red.clone().filter(|_| gate == "wait-ci");
         let runs = self.site.dir.join("runs");
         let dir = foreman::worker::message::run_dir(&runs, 1, self.run);
         std::fs::create_dir_all(&dir).unwrap();

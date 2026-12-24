@@ -100,6 +100,8 @@ fn order() -> ProgramOrder {
                     re_registered: true,
                     at: 1400,
                 }),
+                // 舊的派工單沒有這一欄（`ORDER` 也沒寫），照讀。
+                local_red: None,
                 poll_ms: Some(10),
                 no_checks_ms: Some(50),
                 errors_ms: None,
