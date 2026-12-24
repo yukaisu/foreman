@@ -298,7 +298,7 @@ pub(crate) fn retrying(
                     kind => {
                         refused = None;
                         match kind {
-                            Kind::Soon => "確定網路與權限沒問題再按重試",
+                            Kind::Soon(hint) => hint,
                             _ => "這句不在程式認得的清單裡，不一定是網路問題，照原文查過再按重試",
                         }
                         .to_string()

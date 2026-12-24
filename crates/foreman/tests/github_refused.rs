@@ -109,7 +109,7 @@ const PUSH_REFUSED: &[(&str, &str)] = &[
         "分支受保護",
     ),
     (
-        "error: GH013: Repository rule violations found for refs/heads/foreman/1217-1. path: src/timeout.rs:4",
+        "error: GH013: Repository rule violations found for refs/heads/foreman/1217-1. path: src/client.timeout.ts:4",
         "違反專案在 GitHub 上設的規則",
     ),
     (
@@ -263,6 +263,10 @@ fn an_outage_keeps_trying_even_when_the_same_text_says_refused() {
         "net/http: TLS handshake timeout",
         "read tcp: i/o timeout",
         "Client.Timeout exceeded while awaiting headers",
+        "SSL connection timeout",
+        "net/http: timeout awaiting response headers",
+        "HTTP 408: Request Timeout",
+        "GraphQL: Something went wrong. This may be the result of a timeout",
         "504 Gateway Timeout",
         "unexpected EOF",
         "fatal: early EOF",

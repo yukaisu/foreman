@@ -1,7 +1,7 @@
 //! GitHub 回錯時分是哪一種：再試會好的照舊試，再試也沒用的早點停、說對原因。`mod.rs` 的 `retrying` 收到回錯時叫，
 //! 推分支、開 PR、等檢查、合併四格共用。
 //!
-//! 重試規則：`Soon`（斷線、GitHub 自己壞掉）與 `Unknown`（表上沒有的句子）照 `mod.rs` 檔頭試到時限；
+//! 重試規則：`Soon`（斷線、GitHub 自己壞掉、剛推完還查不到分支）與 `Unknown`（表上沒有的句子）照 `mod.rs` 檔頭試到時限；
 //! `Login` 第一次就停；`Refused` 整格從頭重查一次，連續兩次同一種才停：主分支剛動、有人剛推時第一次也會被拒，重查就分得出來。
 //! 四格每輪都從頭查外面，多做一次沒有副作用。
 //!
@@ -15,10 +15,10 @@
 //! `merges are not allowed` 與 401 照 `gh` 2.106 的原始碼；`GH001`、`GH006` 只照文件，沒真的看過；
 //! `does not have the correct permissions to execute` 沒查到出處，認錯了也只是早停、附原話。
 
-/// 哪一種。`Login`、`Refused` 帶給人看的白話。
+/// 哪一種。`Soon` 帶試到時限才停下時最後那句，`Login`、`Refused` 帶給人看的白話。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    Soon,
+    Soon(&'static str),
     Login(&'static str),
     Refused(&'static str),
     Unknown,
@@ -38,7 +38,11 @@ const SOON: &[&str] = &[
     "timed out",
     "handshake timeout",
     "i/o timeout",
-    "Client.Timeout",
+    "Client.Timeout exceeded",
+    "connection timeout",
+    "timeout awaiting",
+    "Request Timeout",
+    "result of a timeout",
     "Gateway Timeout",
     "unexpected EOF",
     "early EOF",
@@ -51,10 +55,12 @@ const LOGIN: Kind =
 const SSH_KEY: Kind = Kind::Login(
     "GitHub 不認這台機器的 SSH 金鑰：在終端機跑 ssh -T git@github.com 看原因，修好後按重試",
 );
+const NO_BRANCH: Kind =
+    Kind::Soon("GitHub 上找不到這條分支：到 GitHub 看它還在不在，處理好再按重試");
 const NO_ACCESS: Kind = Kind::Refused("這台機器登入的帳號沒有這個專案的權限");
 const NOT_FOUND: Kind = Kind::Refused("找不到這個專案，或登入的帳號看不到它");
 
-/// 再試也沒用的：句子裡要全部出現的字、哪一種。
+/// 其他認得的：句子裡要全部出現的字、哪一種。除了第一列，都是再試也沒用的。
 const TABLE: &[(&[&str], Kind)] = &[
     (&["HTTP 401"], LOGIN),
     (&["Bad credentials"], LOGIN),
@@ -62,7 +68,7 @@ const TABLE: &[(&[&str], Kind)] = &[
     (&["could not read Username"], LOGIN),
     (&["Permission denied (publickey)"], SSH_KEY),
     // GitHub 上沒有這條分支：同一句裡也會說「沒有新改動」，不是那個原因。剛推完偶爾查不到，照舊再試。
-    (&["Head sha can't be blank"], Kind::Unknown),
+    (&["Head sha can't be blank"], NO_BRANCH),
     (
         &["No commits between"],
         Kind::Refused("這條分支沒有比主分支多的改動，沒有東西可以開 PR"),
@@ -97,7 +103,7 @@ pub fn sort(said: &str) -> Kind {
     let said = said.to_lowercase();
     let has = |word: &&str| said.contains(&word.to_lowercase());
     if SOON.iter().any(has) {
-        return Kind::Soon;
+        return Kind::Soon("確定網路與權限沒問題再按重試");
     }
     let hit = TABLE.iter().find(|(words, _)| words.iter().all(has));
     hit.map_or(Kind::Unknown, |(_, kind)| *kind)
