@@ -67,11 +67,6 @@ export function wrapOf(snapshot) {
   return out;
 }
 
-// 這件工作是不是從剩事變來的。還沒有結果的剩事，它那一塊一定還在 blocks，所以還在走的工作查得到。
-export function fromLeftover(snapshot, job) {
-  return objects(snapshot?.wrap_up?.blocks).some((b) => objects(b.items).some((x) => x.job?.id === job.id));
-}
-
 // 要你的一件第二行。
 export function youLine({ item, job, same }) {
   if (same) return `跟「${str(same.what)}」一起修`;

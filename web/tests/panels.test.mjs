@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
 import { dropNotes } from '../js/views.js';
+import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
 const doc = await readFile(new URL('format/README.md', WEB), 'utf8');
@@ -273,6 +274,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'failed' }), [BACK, ASK]],
     [job({ kind: 'scope' }), [BACK, ASK]],
     [job({ kind: 'unreadable' }), [BACK, ASK]],
+    [job({ kind: 'child_cancelled' }), [BACK, ASK]],
     [job({ kind: 'failed' }, { pr: { state: 'merged' } }), [MERGED, ASK]],
   ];
   for (const [j, want] of cases) {
@@ -281,4 +283,9 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     assert.deepEqual(notes(j, { wrap_up: { blocks: [] } }), want.slice(1), JSON.stringify(j.you));
     assert.deepEqual(notes({ ...j, buttons: {} }), []);
   }
+  // 還沒決定去處那排的〔放棄〕是 B31，剩事也一起記成不用做，照樣要先寫出來。
+  const fresh = job(null, { buttons: { B31: can } });
+  assert.equal(newJobNote(fresh, wrap), GONE);
+  assert.equal(newJobNote(fresh, { wrap_up: { blocks: [] } }), null);
+  assert.equal(newJobNote({ ...fresh, buttons: {} }, wrap), null);
 });

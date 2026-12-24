@@ -2,7 +2,8 @@
 // 假的部分：工作與剩事是這裡手造的最小幾件。守不到：畫上畫面的樣子與真的按下去（web-check 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { backText, buttonsOf, doneLine, fromLeftover, idleLine, sentence, wrapOf, youLine } from '../js/wrap.js';
+import { backText, buttonsOf, doneLine, idleLine, sentence, wrapOf, youLine } from '../js/wrap.js';
+import { fromLeftover } from '../js/board.js';
 
 const TZ = 'Asia/Taipei';
 const at = (id, over = {}) => ({ id, title: `工作 ${id}`, place: 'this_week', state: 'working', you: null, buttons: {}, ...over });

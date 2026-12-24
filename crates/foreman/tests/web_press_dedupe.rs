@@ -214,8 +214,6 @@ fn notice_seen_does_not_clear_other_buttons() {
     );
 }
 
-/// 〔全部看過〕成功清掉每一件的記錄，自己那筆也不記：5 秒內又開一則提醒再按，要真的再收一次。
-/// 拿掉清全部、或改回記自己那筆，這支會紅。
 /// 〔拿回來〕連按兩下只做一次；件號 7 不是工作 7：成功不清工作 7 的記錄。
 #[test]
 fn taking_back_twice_is_one_and_never_mixes_with_a_job() {
@@ -234,6 +232,8 @@ fn taking_back_twice_is_one_and_never_mixes_with_a_job() {
     ));
 }
 
+/// 〔全部看過〕成功清掉每一件的記錄，自己那筆也不記：5 秒內又開一則提醒再按，要真的再收一次。
+/// 拿掉清全部、或改回記自己那筆，這支會紅。
 #[test]
 fn seen_all_clears_every_record() {
     let d = Dedupe::new();

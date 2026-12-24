@@ -2,18 +2,17 @@
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
 import { h, fill, icon, okLink, okSrc } from './dom.js';
-import { kindOf, onBoard, slotOf } from './board.js';
+import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
 import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
-  answerWaits, button, byHandList, checkbox, directionLabel, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
   prTag, retryOf,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
-import { fromLeftover } from './wrap.js';
 import { pickerBack } from './picker.js';
 
 // 面板摘要的十四個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
@@ -563,7 +562,7 @@ export function dropNotes(job, ctx) {
   const kind = job.you?.kind ?? null;
   const other = job.you?.other;
   const merging = kind === 'merge' || (kind === 'failed' && !!job.buttons.B24);
-  const stuck = !merging && (['failed', 'scope', 'unreadable'].includes(kind) || (kind === 'other' && other !== 'after_cancelled'));
+  const stuck = !merging && (['failed', 'scope', 'unreadable', 'child_cancelled'].includes(kind) || (kind === 'other' && other !== 'after_cancelled'));
   const out = [];
   if (fromLeftover(ctx.snapshot, job)) {
     if (!stuck) {
@@ -571,7 +570,7 @@ export function dropNotes(job, ctx) {
         : kind === 'merge' ? '要改就按〔退回去修〕。'
           : merging && job.buttons.B77 ? '要改就按〔送回去修〕。'
             : other === 'after_cancelled' ? '照做就按〔照樣開始〕。' : '';
-      out.push(`放棄＝這件事不做了，「收尾」裡那件剩事一起記成不用做。${instead}`);
+      out.push(`${DROP_SETTLES}${instead}`);
     } else if (job.pr?.state === 'merged') out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
     else out.push('放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。');
   }

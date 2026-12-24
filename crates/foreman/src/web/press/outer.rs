@@ -115,10 +115,11 @@ pub fn press(
         };
         let why = Words::new(TOOK_BACK).ok_or_else(|| reply::server("原因是空的"))?;
         let by = By::Web;
+        // 先開讀取端再寫：開不了時什麼都還沒動，不會回「沒成功」卻已經拿回來。
+        let reader = Reader::open(db).map_err(reply::server)?;
         let took = (h.take_back(TakeBackAct { item, why, by })).map_err(|e| reply::of_store(&e))?;
         // 回另開的那件，沒另開就回原本那件：畫面靠這個分得出放回清單還是另開了一件。
         let job = took.opened.unwrap_or(took.job);
-        let reader = Reader::open(db).map_err(reply::server)?;
         return super::back(&reader, job, took.version, now, gate).map(|(reply, _)| (reply, None));
     }
     let (Some(revision), Some(version)) = (check["revision"].as_i64(), check["version"].as_i64())

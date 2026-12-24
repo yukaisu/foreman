@@ -3,7 +3,7 @@
 // 只在畫面上動的（LOCAL_ONLY）照樣能按：〔看摘要〕打開右側面板、〔⋯〕在列下攤開、攤開收起。
 // 面板裡的按鈕也用這裡的 button()、checkbox()：rs.below 是原因框這類要畫在按鈕排下面的東西。
 import { h, fill, icon, okLink } from './dom.js';
-import { kindOf, slotOf } from './board.js';
+import { fromLeftover, kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
   AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
@@ -577,6 +577,11 @@ function mergeTargets(job, ctx) {
   return (ctx.snapshot.jobs ?? []).filter((j) => j && j.id !== job.id && ['this_week', 'undecided', 'later', 'paused'].includes(j.place)).map((j) => [String(j.id), j.title]);
 }
 
+// 從剩事來的工作按〔放棄〕是「這件事不做了」時寫的那句（面板的 dropNotes 也用）。
+export const DROP_SETTLES = '放棄＝這件事不做了，「收尾」裡那件剩事一起記成不用做。';
+// 新工作那排〔放棄〕旁邊寫的：從剩事來的才寫，沒有這顆就不寫。
+export const newJobNote = (job, snapshot) => (job.buttons?.B31 && fromLeftover(snapshot, job) ? DROP_SETTLES : null);
+
 // 新工作那排：兩格標籤、〔本週做〕〔以後〕、選要併進哪件的下拉加〔併進〕、〔放棄〕（寫原因，不按兩下）。
 // 按了〔併進〕先等 10 秒（後端計時，見格式說明「held」）：這段時間整排換成「8 秒後併進「…」」〔復原〕。
 // opts.onOk(action)：成功後再做的事（左欄清單拿來寫「移到哪」）。
@@ -594,6 +599,7 @@ export function newJobActs(job, ctx, rs, opts = {}) {
   const later = b31('以後', 'place_later');
   const drop = b31('放棄', 'place_drop', { variant: '放棄', reason: true });
   const any = go ?? later ?? drop;
+  const note = drop && newJobNote(job, ctx.snapshot);
   let into = null;
   if (any) {
     // 先在下拉選要併進哪件（只記下，不送），再按旁邊的〔併進〕才送；沒選時〔併進〕停用。
@@ -618,7 +624,7 @@ export function newJobActs(job, ctx, rs, opts = {}) {
   return [
     h('span', { class: 'n' }, '你現在懂多少'), draftSelect(kKey, '你現在懂多少', KNOW, { def: KNOW_DEFAULT, disabled: any?.disabled }),
     h('span', { class: 'n' }, '要懂到多深'), draftSelect(dKey, '要懂到多深', DEPTH, { def: DEPTH_DEFAULT, disabled: any?.disabled }),
-    go, later, into, drop,
+    go, later, into, drop, note ? h('span', { class: 'dropnote' }, note) : null,
   ];
 }
 
