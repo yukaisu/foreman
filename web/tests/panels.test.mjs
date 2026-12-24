@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
+import { dropNotes } from '../js/views.js';
 
 const WEB = new URL('../', import.meta.url);
 const doc = await readFile(new URL('format/README.md', WEB), 'utf8');
@@ -248,4 +249,36 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
   const denied = jobs.map((p) => p.denied).filter(Boolean);
   assert.ok(denied.some((d) => d.total > 5) && denied.some((d) => d.total > 1 && d.total <= 5), '被擋超過 5 次、5 次以內');
   assert.ok(denied.some((d) => d.recent.some((r) => r.what.includes('<img'))), '被擋的指令裡帶網頁程式');
+});
+
+test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合併過的不說「只收掉這次的修改」，沒有這顆就不寫', () => {
+  const ASK = '放棄要寫一句原因，按兩下才送出。';
+  const PR = '放棄會關掉 PR，改動還留在 GitHub 的分支上。已經在 GitHub 上合掉的，改按〔合併〕。';
+  const GONE = '放棄＝這件事不做了，「收尾」裡那件剩事一起記成不用做。';
+  const BACK = '放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。';
+  const MERGED = '修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。';
+  const can = { can: true };
+  const job = (you, over = {}) => ({ id: 7, you, pr: null, buttons: { B23: can }, ...over });
+  const wrap = { wrap_up: { blocks: [{ items: [{ job: { id: 7, title: '小修' } }] }] } };
+  const notes = (j, snapshot = wrap) => dropNotes(j, { snapshot });
+  const cases = [
+    [job({ kind: 'confirm_start' }), [`${GONE}想換個做法按〔改方向〕。`, ASK]],
+    [job({ kind: 'merge' }), [`${GONE}要改就按〔退回去修〕。`, PR, ASK]],
+    [job({ kind: 'failed' }, { buttons: { B23: can, B24: can, B77: can } }), [`${GONE}要改就按〔送回去修〕。`, PR, ASK]],
+    [job({ kind: 'failed' }, { buttons: { B23: can, B24: can } }), [GONE, PR, ASK]],
+    [job({ kind: 'choose' }), [GONE, ASK]],
+    [job(null), [GONE, ASK]],
+    [job({ kind: 'other', other: 'after_cancelled' }), [`${GONE}照做就按〔照樣開始〕。`, ASK]],
+    [job({ kind: 'other', other: 'gate_unknown' }), [BACK, ASK]],
+    [job({ kind: 'failed' }), [BACK, ASK]],
+    [job({ kind: 'scope' }), [BACK, ASK]],
+    [job({ kind: 'unreadable' }), [BACK, ASK]],
+    [job({ kind: 'failed' }, { pr: { state: 'merged' } }), [MERGED, ASK]],
+  ];
+  for (const [j, want] of cases) {
+    assert.deepEqual(notes(j), want, JSON.stringify(j.you));
+    // 不是從剩事來的：剩事那句不寫，其他照舊。
+    assert.deepEqual(notes(j, { wrap_up: { blocks: [] } }), want.slice(1), JSON.stringify(j.you));
+    assert.deepEqual(notes({ ...j, buttons: {} }), []);
+  }
 });

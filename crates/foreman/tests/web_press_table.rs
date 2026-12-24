@@ -14,7 +14,7 @@ mod web_store;
 
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{By, JobId, SettleAct, SettleHow};
+use foreman::store::{By, JobId, SettleAct, SettleHow, Words};
 use foreman::web::data;
 use foreman::web::press::{self, table};
 use foreman::worker::gate::{Blocked, Gate, Why};
@@ -713,6 +713,69 @@ fn a_merged_pr_is_never_recorded_as_not_wanted() {
     let items = turned_into(&mut w, &[failed]);
     give_up(&w, "failed");
     assert_eq!(settled(&w, items[0]).0, "job");
+}
+
+/// 〔拿回來〕：剩下它的那件還沒收完就放回清單、回那件；已經收完就另開一件小修、回新的那件。
+/// 已經在清單上的、沒有的件號回做不了。
+#[test]
+fn taking_back_a_dropped_leftover_from_the_page() {
+    let mut w = World::full("web-press-take-back");
+    let list = vec![
+        left("手機寬度按鈕太擠", "you", "拉開間距"),
+        left("還有一件", "you", "照畫面改"),
+    ];
+    let source = w.wrap("source", "收藏頁改版", list);
+    let items: Vec<i64> = (w.reader.leftovers(source).unwrap().iter())
+        .map(|l| l.id)
+        .collect();
+    let drop = |item: i64| {
+        let why = Words::new("跟另一件重複").unwrap();
+        let how = SettleHow::Dropped { why };
+        let by = By::Cli;
+        w.h.settle(SettleAct {
+            item,
+            how,
+            said: None,
+            by,
+        })
+        .unwrap();
+    };
+    // 照整包給的那顆送。
+    let take = |item: i64| {
+        let dropped = home(&w)["wrap_up"]["dropped"].clone();
+        let one = (dropped.as_array().unwrap().iter()).find(|x| x["id"] == item);
+        let button = one.map_or(json!({"can": true, "check": {"leftover": item}}), |x| {
+            x["buttons"]["B81"].clone()
+        });
+        assert_eq!(button["can"], true);
+        let all = json!({"format": 4, "button": "B81", "action": "leftover_take_back", "job": null,
+            "version": null, "check": button["check"], "input": null});
+        press::once(&w.db, &w.h, &all, NOW).0
+    };
+    drop(items[0]);
+    let reply = take(items[0]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["job"]["id"], source, "放回清單的回原本那件：{reply}");
+    assert_eq!(settled(&w, items[0]).0, "open");
+    let reply = take(items[0]);
+    assert_eq!(reply["error"], "refused", "已經在清單上：{reply}");
+    assert_eq!(take(9_999)["error"], "refused", "沒有這件");
+    // 兩件都收掉，那件工作就結束了。小修的步驟表還沒發布：開不成，寫原因、什麼都不動。
+    drop(items[0]);
+    drop(items[1]);
+    let reply = take(items[0]);
+    assert_eq!(reply["error"], "refused", "{reply}");
+    assert_eq!(settled(&w, items[0]).0, "dropped");
+    w.publish_small_fix();
+    let reply = take(items[0]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let opened = reply["job"]["id"].as_i64().unwrap();
+    assert_ne!(opened, source, "收完了要另開一件：{reply}");
+    assert_eq!(reply["job"]["title"], "手機寬度按鈕太擠");
+    let (state, _, by) = settled(&w, items[0]);
+    assert_eq!((state.as_str(), by.as_deref()), ("job", Some("web")));
+    let from = w.reader.became_from(opened).unwrap();
+    assert_eq!(from, [items[0]]);
 }
 
 /// 因為「工作甲在做」劃掉的剩事，不是變成甲的那件：放棄甲時放回清單，不能跟著記成不用做。

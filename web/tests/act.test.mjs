@@ -515,3 +515,17 @@ test('規劃中選題也是重抓完才換題：0.6 秒從抓完起算', async (
   clock += 50;
   assert.equal(await pick('open'), 'busy');
 });
+
+test('放棄、拿回剩事之後要重抓整包：「收尾」在整包外層，只換那件會停在舊的', async () => {
+  const drop = { code: 'B23', job: view.snapshot.jobs[0], reason: true };
+  await press(drop);
+  setDraft(reasonKey(drop), '不做了');
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(drop), 'ok');
+  assert.equal(reloads, 1);
+  const back = { code: 'B81', job: null, check: { leftover: 17 }, scope: 'back:17', okText: (r) => `回來了 ${r.job.id}` };
+  assert.equal(await press(back), 'ok', '按一下就送，不用再確認');
+  assert.equal(reloads, 2);
+  assert.deepEqual(sent[1], { format: 4, button: 'B81', action: 'leftover_take_back', job: null, version: null, check: { leftover: 17 }, input: null });
+  assert.equal(resultFor('back:17').text, '回來了 412');
+});

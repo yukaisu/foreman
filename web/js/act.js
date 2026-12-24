@@ -72,6 +72,7 @@ export const ACTIONS = {
   B76: ['risk_raise'],
   B77: ['job_send_back'],
   B78: ['job_seen'],
+  B81: ['leftover_take_back'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上要兩下）。
@@ -113,8 +114,8 @@ export const idOf = (me) => [me.code, me.variant ?? '', scopeOf(me), me.key ?? '
 export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant}` : ''}:${me.scope ?? (me.job ? me.job.id : 'page')}`;
 
 // 成功後回來的那件換進去還不夠、要重抓整包的動作：看過的回報、答過的考題記在整包外層的 reports、quizzes，
-// 只換那件工作的話左欄件數與清單停在舊的。
-const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip']);
+// 只換那件工作的話左欄件數與清單停在舊的。放棄、拿回剩事會動到 wrap_up，不重抓的話「收尾」會閃一下「你放棄了…」。
+const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'place_drop', 'leftover_take_back']);
 
 const pending = new Set();
 // 送出去還沒回的，照工作分。兩筆在路上重疊時，先讀好、後到的那份「這件的新樣子」可能是舊的，

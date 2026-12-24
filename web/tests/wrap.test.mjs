@@ -2,7 +2,7 @@
 // 假的部分：工作與剩事是這裡手造的最小幾件。守不到：畫上畫面的樣子與真的按下去（web-check 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buttonsOf, doneLine, idleLine, sentence, wrapOf, youLine } from '../js/wrap.js';
+import { backText, buttonsOf, doneLine, fromLeftover, idleLine, sentence, wrapOf, youLine } from '../js/wrap.js';
 
 const TZ = 'Asia/Taipei';
 const at = (id, over = {}) => ({ id, title: `工作 ${id}`, place: 'this_week', state: 'working', you: null, buttons: {}, ...over });
@@ -101,4 +101,16 @@ test('塊名是 AI 寫的：換行與看不見的字拿掉、括號不會提早�
   assert.equal(said('👩🏽‍💻甲\u200d乙'), '👩🏽‍💻甲 乙');
   assert.equal(said('字'.repeat(41)), `${'字'.repeat(40)}…`);
   assert.equal(said('字'.repeat(40)), '字'.repeat(40));
+});
+
+test('從剩事變來的：不管那件剩事要不要你都認得；沒給 wrap_up、別件的不算', () => {
+  const s = snap([at(11), at(12)], [block(5, [left(), became(11, { you: false })])]);
+  assert.deepEqual([fromLeftover(s, at(11)), fromLeftover(s, at(12)), fromLeftover({ jobs: [] }, at(11))], [true, false, false]);
+});
+
+test('拿回來之後那句：回原本那件＝放回清單，回別件＝另開了一件，讀不回來也不說成沒成功', () => {
+  const from = { id: 1, title: '做完的' };
+  assert.equal(backText(from, at(1)), '完成：放回「收尾」了');
+  assert.equal(backText(from, at(9, { title: '按鈕太擠' })), '完成：另開了一件「按鈕太擠」，寫好要改什麼會停下等你');
+  assert.equal(backText(from, null), '完成：拿回來了，看上面的「收尾」');
 });

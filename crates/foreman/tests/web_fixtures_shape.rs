@@ -573,6 +573,30 @@ const LEFTOVER: T = Obj(&[
     ("note", Opt(&Str)),
 ]);
 
+/// 劃掉的一件：同上，多〔拿回來〕。
+const DROPPED: T = Obj(&[
+    ("id", Int),
+    ("from", ID_TITLE),
+    ("what", Str),
+    ("why", Str),
+    ("kind", Str),
+    ("kind_why", Str),
+    ("advice", Str),
+    ("state", Str),
+    ("you", Bool),
+    ("live", Bool),
+    ("job", Opt(&ID_TITLE)),
+    ("how", Opt(&Str)),
+    ("note", Opt(&Str)),
+    (
+        "buttons",
+        Obj(&[(
+            "B81",
+            Obj(&[("can", Bool), ("check", Obj(&[("leftover", Int)]))]),
+        )]),
+    ),
+]);
+
 /// 欄位表型別是物件或陣列、內層寫在句子裡的欄位。
 const NESTED: &[(&str, T)] = &[
     ("snapshot.discuss", Obj(&[("exe", Str), ("db", Opt(&Str))])),
@@ -591,7 +615,7 @@ const NESTED: &[(&str, T)] = &[
                     ("items", Arr(&LEFTOVER)),
                 ])),
             ),
-            ("dropped", Arr(&LEFTOVER)),
+            ("dropped", Arr(&DROPPED)),
             (
                 "done",
                 Arr(&Obj(&[
@@ -1902,7 +1926,9 @@ impl Checker<'_> {
         }
         if reply.get("ok") == Some(&Value::Bool(true)) {
             let same = reply.pointer("/job/id") == sent.get("job");
-            if (page_level && !null_at(reply, "job")) || (!page_level && !same) {
+            // 〔拿回來〕例外：是頁面層，但要回另開的、或剩下它的那件。
+            let gives = item.get("button").and_then(Value::as_str) == Some("B81");
+            if (page_level && null_at(reply, "job") == gives) || (!page_level && !same) {
                 self.push(
                     at,
                     ProblemKind::ReplyShape,

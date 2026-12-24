@@ -1434,6 +1434,12 @@ impl World {
         self.h.publish_table(p, By::Cli).unwrap()
     }
 
+    /// 發布一張小修的表：收完的工作拿回剩事時另開的那件照它走。
+    pub fn publish_small_fix(&self) {
+        let table = START_FLOW.replace("start-flow", "small-fix");
+        self.publish(snapshot_of(&table, "做一件事"));
+    }
+
     /// 改版：一張表發布第 2 版，改版工作停在先看那關（一件換新版接著走、一件退回重寫、一件拿不準、
     /// 一件存的狀態讀不出來被跳過）；另有一則沒看過、一則看過的系統通知。
     pub fn upgrading(&mut self) {

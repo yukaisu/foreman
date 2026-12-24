@@ -3,7 +3,8 @@
 // 〔帶我討論〕〔討論結果〕複製一句，貼到新對話就有 AI 照 `foreman job discuss` 印的帶使用者談。不做成一按就開新對話：VSCode 內建瀏覽器會擋掉那種連結、什麼都不說。
 import { fill, h } from './dom.js';
 import { onBoard, slotOf } from './board.js';
-import { button, OPEN_LABEL, rowState, whyLine } from './rows.js';
+import { resultFor } from './act.js';
+import { button, OPEN_LABEL, resultSpan, rowState, whyLine } from './rows.js';
 import { blockedLabel, headline, REVIEW_PICK, snoozeText, waitsText } from './text.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -66,6 +67,11 @@ export function wrapOf(snapshot) {
   return out;
 }
 
+// 這件工作是不是從剩事變來的。還沒有結果的剩事，它那一塊一定還在 blocks，所以還在走的工作查得到。
+export function fromLeftover(snapshot, job) {
+  return objects(snapshot?.wrap_up?.blocks).some((b) => objects(b.items).some((x) => x.job?.id === job.id));
+}
+
 // 要你的一件第二行。
 export function youLine({ item, job, same }) {
   if (same) return `跟「${str(same.what)}」一起修`;
@@ -122,6 +128,26 @@ function idleRow(x, cx) {
   const what = str(x.item.what);
   const open = x.job?.buttons?.B10 ? h('button', { class: 'crumb', type: 'button', on: { click: () => cx.openJob(x.job) } }, what) : what;
   return h('li', { 'data-item': x.item.id }, open, ` —— ${idleLine(x, cx.tz)}`);
+}
+
+// 最後拿回來的是第幾件：成功之後它就不在「最近劃掉的」了，那句結果改寫在「收尾」標題下面。
+let tookBack = null;
+
+// 〔拿回來〕之後寫的那句：放回清單的回原本那件工作，另開的回新的那件，讀不回來是 null。
+export function backText(from, job) {
+  if (!job) return '完成：拿回來了，看上面的「收尾」';
+  return job.id === from?.id ? '完成：放回「收尾」了' : `完成：另開了一件「${str(job.title)}」，寫好要改什麼會停下等你`;
+}
+
+// 最近劃掉的一件：右邊〔拿回來〕，處理中、沒成功的原因寫在同一件裡。
+function goneRow(x, cx) {
+  const rs = rowState(`back:${x.id}`);
+  const back = button(cx, rs, null, 'B81', '拿回來', {
+    list: x.buttons ?? {}, scope: `back:${x.id}`, okText: (reply) => backText(x.from, reply.job), onOk: () => { tookBack = x.id; },
+  });
+  return h('li', { 'data-item': x.id }, h('div', { class: 'gl' },
+    h('span', { class: 'tx' }, `${str(x.what)} —— ${str(x.how) || '沒寫原因'}`),
+    h('div', { class: 'acts' }, whyLine(rs), rs.res, back)));
 }
 
 // 收成一行的那段。攤不攤開記在總表（cx.keep），重畫照舊；自己開關時不重畫，鍵盤焦點才留在原處。
@@ -225,10 +251,12 @@ export function wrapRows(w, cx) {
   const head = (title, n) => h('div', { class: 'gh' }, h('h3', {}, title), h('span', { class: 'n' }, n));
   const out = [];
   if (blocks.length || idle.length || dropped.length) {
-    const gone = dropped.length ? [h('p', { class: 'gone' }, '最近劃掉的'), h('ul', {}, dropped.map((x) => h('li', { 'data-item': x.id }, `${str(x.what)} —— ${str(x.how) || '沒寫原因'}`)))] : null;
+    const gone = dropped.length ? [h('p', { class: 'gone' }, '最近劃掉的'), h('ul', {}, dropped.map((x) => goneRow(x, cx)))] : null;
+    const took = tookBack === null ? null : resultFor(`back:${tookBack}`);
     const label = idle.length ? `現在不用你的 ${idle.length} 件` : `最近劃掉的 ${dropped.length} 件`;
     out.push(h('section', { class: `grp${blocks.length ? ' you' : ''}`, 'aria-label': '收尾', 'data-wrap': 'blocks' },
       head('收尾', blocks.length ? `${blocks.length} 塊，共 ${w.count} 件要你` : '沒有要你的'),
+      took?.phase === 'ok' ? h('p', { class: 'took' }, resultSpan(took)) : null,
       blocks.map((b, i) => blockRow(b, cx, i)),
       idle.length || gone ? fold('wrap-idle', label, cx, idle.length ? h('ul', {}, idle.map((x) => idleRow(x, cx))) : null, gone) : null));
   }
