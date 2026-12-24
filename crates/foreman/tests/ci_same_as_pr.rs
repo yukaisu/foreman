@@ -1,6 +1,8 @@
 //! 守「合併後內容沒變就不重跑」與「推新的停舊的」：`scripts/ci-same-as-pr.sh` 的判斷，和 `.github/workflows/ci.yml` 裡靠它的設定。
 //! 最要防的是沒驗過的東西顯示綠燈：五項少一項、查不到、GitHub 回錯，都要照跑整套。
 //!
+//! 另守 `CLAUDE.md` 教 AI 等檢查的那段指令：沒綠的不會當成綠。那段照原文取出來跑。
+//!
 //! 邊界：真的跑 repo 裡那支腳本；`gh` 是假的，照整串網址回 GitHub 原本格式的 JSON，再用真的 `jq` 套腳本傳來的篩選，
 //! 沒登記的網址回錯。假的 `sleep` 不等。`ci.yml` 只看字面，不解析 YAML。需要機器上有 bash 與 jq。
 //! 保護不到：GitHub 真的回的格式變了、`concurrency` 在 GitHub 上實際怎麼停（要看真的那一輪）。
@@ -424,4 +426,88 @@ fn workflow_keeps_the_guards() {
             ".path == \".github/workflows/ci.yml\"",
         ],
     );
+}
+
+/// `CLAUDE.md`〈標可以審後的等法〉那段照原文跑：`replies` 是第 1、2… 次查到的結論（`-` 是斷線，用完一直回最後一個），
+/// 回（結束碼, 查了幾次, 印的字）。
+fn wait_for_ci(name: &str, replies: &[&str]) -> (Option<i32>, usize, String) {
+    let dir = scratch::make("foreman-name", &format!("ci-wait-{name}"));
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (i, reply) in replies.iter().enumerate() {
+        let runs: Vec<Value> = (reply.split(' ').filter(|r| !r.is_empty()))
+            .map(|r| match r {
+                "running" => json!({"status": "in_progress", "conclusion": null}),
+                done => json!({"status": "completed", "conclusion": done}),
+            })
+            .collect();
+        let text = json!({ "check_runs": runs }).to_string();
+        let text = if *reply == "-" { String::new() } else { text };
+        std::fs::write(dir.join(format!("{}.json", i + 1)), text).unwrap();
+    }
+    exec_file::write(
+        &bin.join("gh"),
+        r#"#!/bin/sh
+[ "$1 $2" = "pr ready" ] && exit 0
+[ "$#" = 4 ] && [ "$1 $2 $3" = "api repos/{owner}/{repo}/commits/aaaa/check-runs --jq" ] || { echo "$*" >>"$FAKE/odd"; exit 1; }
+echo x >>"$FAKE/asked"
+n=$(wc -l <"$FAKE/asked")
+[ "$n" -le "$LAST" ] || n=$LAST
+[ -s "$FAKE/$n.json" ] || exit 1
+jq -r "$4" "$FAKE/$n.json"
+"#,
+    );
+    exec_file::write(&bin.join("git"), "#!/bin/sh\necho aaaa\n");
+    exec_file::write(&bin.join("sleep"), "#!/bin/sh\nexit 0\n");
+    let guide = std::fs::read_to_string(repo_file("CLAUDE.md")).unwrap();
+    let part = guide.split("## 標可以審後的等法").nth(1).unwrap();
+    let block = part.split("```\n").nth(1).unwrap().replace("<N>", "1");
+    let out = Command::new("bash")
+        .args(["-c", &block])
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("FAKE", &dir)
+        .env("LAST", replies.len().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        !dir.join("odd").exists(),
+        "問了別的：{:?}",
+        std::fs::read_to_string(dir.join("odd"))
+    );
+    let asked = std::fs::read_to_string(dir.join("asked"))
+        .unwrap()
+        .lines()
+        .count();
+    let said = [out.stdout, out.stderr].concat();
+    (out.status.code(), asked, String::from_utf8(said).unwrap())
+}
+
+/// 只有真的跑完、全綠才是結束碼 0；跳過的那筆排在前面後面都不算數。
+#[test]
+fn waiting_for_checks_never_takes_anything_else_for_green() {
+    let mut cut = vec!["running"; 94];
+    cut.extend(["-", "success"]);
+    for (name, replies, code, asked, word) in [
+        (
+            "green",
+            &["skipped", "", "skipped running", "skipped success"][..],
+            0,
+            4,
+            "綠",
+        ),
+        ("red", &["failure skipped"][..], 1, 1, "紅"),
+        ("cancelled", &["cancelled success"][..], 1, 1, "紅"),
+        ("only-skipped", &["skipped"][..], 1, 90, "還沒有檢查"),
+        ("offline", &["-"][..], 1, 90, "還沒有檢查"),
+        ("slow", &["running"][..], 1, 240, "還沒跑完"),
+        // 檢查出現過之後斷線一次：接著等，不當成沒有檢查。
+        ("cut-once", &cut[..], 0, 96, "綠"),
+    ] {
+        let got = wait_for_ci(name, replies);
+        assert_eq!((got.0, got.1), (Some(code), asked), "{name}：{}", got.2);
+        assert!(got.2.contains(word), "{name}：{}", got.2);
+    }
 }

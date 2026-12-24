@@ -211,6 +211,8 @@ foreman run --ai claude --ai-path-prepend <放那道擋的資料夾> --github gh
 
 `touches_ui` 是會不會改到畫面（會才畫示意圖），`risk` 是 `low` 時不停在核准計畫那關（完成條件照樣鎖住）。每格 AI 都用 opus。停在關卡時 `foreman job show <工作> --db "$DB"` 看停在哪、AI 交了什麼，核准用 `job approve`、退回用 `job reject --note`（見〈用指令操作工作〉）；合併那關到新首頁按〔合併〕，指令不收。合併那關退回會帶著意見回到實作。
 
+AI 改到 `.github/workflows/`（GitHub 的自動流程）時，這份表照樣推上去，GitHub 在你按〔合併〕之前就會照新的跑。小修那份會在推之前停。
+
 ### 小修走的那份：`tables/small-fix.toml`
 
 改 150 行以內（加的與刪的都算，含測試）、不改畫面、不改 `.github/`、不改專案登記的檢查腳本的小事走這份。沒有計畫，順利的話你只按兩次：看完「要改什麼、怎樣算做完」按〔開始〕，最後按〔合併〕。
@@ -983,7 +985,7 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 | 資料檔壞了（控制程式起不來、`foreman job list` 印 `資料檔出錯`） | 〈先停下來〉→〈換回備份〉→〈開控制程式之前〉→〈開控制程式〉 |
 | 換了新版之後有問題，要退回舊版 | 〈先停下來〉→〈退回舊版〉，舊版讀得懂現在的資料檔就 →〈開控制程式〉；讀不懂就 →〈換回備份〉→〈開控制程式之前〉→〈開控制程式〉。它會印是哪一種 |
 | 資料檔被誤刪，控制程式還開著 | **先不要停控制程式**：〈救回被刪的檔〉→〈先停下來〉→〈換回備份〉→〈開控制程式〉 |
-| 整顆硬碟壞掉，只剩備份 | 裝好 `foreman` 與服務 →〈先停下來〉→〈換回備份〉→〈放回對話編號〉→〈開控制程式之前〉→〈開控制程式〉 |
+| 整顆硬碟壞掉，只剩備份 | 裝好 `foreman` 與服務 →〈先停下來〉→〈換回備份〉→〈放回對話編號〉→〈開控制程式之前〉→〈開控制程式〉，最後每個專案重查一次 |
 
 這幾段可以請編輯器裡的 AI 代做，只有〈開控制程式之前〉收掉工作那幾行要你自己貼。每個區塊整塊貼上執行，互相獨立；中間哪一步失敗就停在那裡，印 `停下：` 加原因、或那個指令自己的錯誤訊息，後面不做；最後一行不是該段寫的那句，就是沒做完。區塊開頭的 `DB=` 是預設位置，服務用別的資料檔時改成 `systemctl --user cat foreman` 那行 `--db` 後面的（〈開控制程式之前〉的 `foreman` 指令也要在最後加 `--db` 與同一個路徑）；`BACKUP=` 後面接你選的那份備份的完整路徑，沒填會停。
 
@@ -1164,6 +1166,12 @@ SAVED=$DIR/rescued-$(date +%Y%m%d-%H%M%S)
 mkdir -m 700 "$SAVED"
 trap 'kill -CONT "$PID" 2>/dev/null || true' EXIT
 kill -STOP "$PID"
+for i in $(seq 100); do
+	# 下了暫停不會馬上停好：等每條執行緒都停住才抄，不然會抄到寫一半的。
+	grep -hs '^State:' /proc/"$PID"/task/*/status | grep -qv 'T (stopped)' || break
+	[ "$i" -lt 100 ] || stop "等了 10 秒控制程式還沒停住，沒救；控制程式照跑，先不要停它"
+	sleep 0.1
+done
 for name in foreman.db foreman.db-wal; do
 	held=$(for fd in /proc/"$PID"/fd/*; do
 		case $(readlink "$fd") in
@@ -1249,6 +1257,12 @@ journalctl --user -u foreman -n 20
 ```
 
 應該看到這次啟動的 `巡查開始：`。
+
+換過硬碟的，每個專案再重查一次（`foreman project list` 列得出有哪些）：新硬碟上還沒裝專案要的套件，「查過跑不跑得起來」的紀錄卻跟著備份換回來了，照樣算查過。
+
+```
+foreman project check <專案>
+```
 
 ## 工人
 

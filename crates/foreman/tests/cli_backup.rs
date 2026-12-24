@@ -663,6 +663,52 @@ fn a_deleted_file_is_saved_from_the_running_program() {
     }
 }
 
+/// 下了暫停、作業系統還沒停好時先等：假的 `grep` 前三次說還在跑，之後才問真的；抄檔（假的 `cat`）要排在第四次以後。
+/// 一直沒停住就不抄，控制程式照跑。拿掉 README 那段等的迴圈，兩半都會紅。
+#[test]
+fn the_rescue_waits_until_the_program_has_really_stopped() {
+    let s = Site::new("rescue-wait");
+    s.new_job("一", false);
+    let run = s.start();
+    std::fs::remove_file(&s.db).unwrap();
+    let fakes = |name: &str, running: &str| {
+        let dir = s.dir.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        exec_file::write(
+            &dir.join("grep"),
+            &format!(
+                "#!/bin/sh\n[ \"$1 $2\" = \"-hs ^State:\" ] || exec /bin/grep \"$@\"\n\
+                 echo asked >> \"$STATE/{name}\"\n\
+                 if [ \"$(/bin/grep -c asked \"$STATE/{name}\")\" {running} ]; then echo 'State: S (sleeping)'; else exec /bin/grep \"$@\"; fi\n"
+            ),
+        );
+        exec_file::write(&dir.join("sleep"), "#!/bin/sh\nexit 0\n");
+        exec_file::write(
+            &dir.join("cat"),
+            &format!(
+                "#!/bin/sh\ncase $1 in /proc/*) echo copied >> \"$STATE/{name}\" ;; esac\nexec /bin/cat \"$@\"\n"
+            ),
+        );
+        dir
+    };
+    let log = |name: &str| std::fs::read_to_string(s.dir.join("state").join(name)).unwrap();
+
+    let never = fakes("never", "-gt 0");
+    s.block_with("救回被刪的檔", None, &never)
+        .stopped("還沒停住");
+    assert_eq!(log("never"), "asked\n".repeat(100));
+    let state = || std::fs::read_to_string(format!("/proc/{}/status", run.0.id())).unwrap();
+    wait_until_or(LIMIT, "它繼續跑", || !state().contains("(stopped)"), state);
+
+    // 什麼都沒抄：空的才刪得掉。不刪的話，同一秒內再貼一次會撞名。
+    std::fs::remove_dir(s.aside("rescued-")).unwrap();
+
+    let late = fakes("late", "-le 3");
+    s.block_with("救回被刪的檔", None, &late).ok();
+    assert_eq!(log("late"), "asked\n".repeat(4) + "copied\ncopied\n");
+    drop(run);
+}
+
 /// 救不了的兩種：控制程式沒開；它手上沒有那兩個檔。後一種它要照跑，不能被停掉或停在暫停。
 #[test]
 fn a_failed_rescue_leaves_the_program_running() {
