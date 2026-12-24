@@ -313,10 +313,11 @@ test('local：跑的時候版本或檔案變了、被停掉，就算結果檔寫
     broken(s, sha, await s.run(['local'], [[live(sha)]]));
   }
   // 假的那支跟真的一樣：收到 TERM 就停。停之前留下「全過」，防的是停掉後照著舊檔標綠。
-  const s = site(`${pass}; trap 'echo 停了 >> "$FAKE/ran"; exit 143' TERM; for i in $(seq 200); do sleep 0.1; done`);
+  const s = site(`${pass}; trap 'echo 停了 >> "$FAKE/ran"; exit 143' TERM; echo 準備好了 >> "$FAKE/ran"; for i in $(seq 200); do sleep 0.1; done`);
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     const r = await s.run(['local'], [[live(s.head())]], {}, async (child) => {
-      for (let i = 0; i < 400 && !s.read('ran').includes('checks full'); i += 1) await new Promise((ok) => setTimeout(ok, 25));
+      // 等到它裝好 trap 才送：機器忙時，早一步送到的話它會直接被砍，不會留下「停了」。
+      for (let i = 0; i < 1200 && !s.read('ran').includes('準備好了'); i += 1) await new Promise((ok) => setTimeout(ok, 25));
       child.kill(signal);
     });
     broken(s, s.head(), r);
