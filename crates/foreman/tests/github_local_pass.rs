@@ -11,7 +11,7 @@ mod workspace_common;
 use foreman::engine::program::message::{LocalPass, PrSaid};
 use serde_json::json;
 use std::path::Path;
-use workspace_common::no_machine::{ALL, Desk, GATES, Scene, notes_of};
+use workspace_common::no_machine::{ALL, Desk, GATES, LAST_RUN, Scene, notes_of};
 use workspace_common::{Site, act_with, assert_passed, broken, failed, fake_gitleaks, now_ms};
 use workspace_common::{pr_of, sh_git, site, write_exec};
 
@@ -136,6 +136,23 @@ fn any_missing_condition_never_merges() {
             s.row("檢查甲")["status"] = json!("IN_PROGRESS");
         }),
         ("有一關在重跑", Waits, |_, s, _| s.rerun_started()),
+        // 兩份檢查設定檔：一份整輪沒開，另一份剛按重跑、清單還列著舊的，所以清單上沒有一關在跑。
+        ("另一輪剛按重跑", Waits, |d, s, _| {
+            let mut other = Scene::last_only(&d.head());
+            let run = &mut other.api.get_mut(LAST_RUN).unwrap()[0];
+            let jobs = run["jobs"].as_array_mut().unwrap();
+            let mut again = jobs[0].clone();
+            again["id"] = json!(999);
+            again["run_attempt"] = json!(9);
+            again["status"] = json!("in_progress");
+            again["conclusion"] = json!(null);
+            jobs.push(again);
+            run["total_count"] = json!(jobs.len());
+            s.rows.extend(other.rows);
+            s.api.extend(other.api);
+            s.flow(7001, 1);
+            s.flow(7002, 2);
+        }),
         (
             "有一關不是付款原因",
             Stops("（GitHub 的原文：The job was not started because of X.）"),

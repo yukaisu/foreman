@@ -1838,6 +1838,7 @@ async function checkFixes(browser, srvUrl, doc) {
         if (c.how === 'plain' && !got.foot.includes('在停下的這格再跑一次，這次過了才往下')) no('別的停下的卡說明被改掉了');
         const m = await measure(page);
         if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+        if (c.how === 'plain') await page.$eval('#panel .pf', (e) => e.scrollIntoView({ block: 'end' }));
         await shot(page, `unreviewed-${c.how}-${width}`);
       }
       // 標題寫了標籤照原字、超過 5 個只列 5 個：改整包再畫一次，不另放假資料。
