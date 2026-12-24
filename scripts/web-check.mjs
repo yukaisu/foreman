@@ -31,7 +31,7 @@
 //                                                   同一位置換成第二題、〔再討論〕、再選，10 秒後兩題送出、AI 接回做完；
 //                                                   再用對話小表（crates/foreman/tests/fixtures/web-chat/）開一件，AI 做事時在〔對話〕打一句送出：
 //                                                   那句下面寫「已送到…」，AI 讀到後重開面板那行不見、看得到 AI 說的話
-//                                                   最後走整關驗收那段（walkStageFour：正式步驟表接 crates/foreman/tests/fixtures/stage-four/ 的劇本，
+//                                                   上面這些在走的同時，另外走整關驗收那段（walkStageFour：正式步驟表接 crates/foreman/tests/fixtures/stage-four/ 的劇本，
 //                                                   另起一支假 GitHub 的控制程式，按到合併、中途砍控制程式同一埠重起、另一件合併一直回錯後〔再試〕，
 //                                                   每個停下等你的地方寬 1000、500 各截一張 stage4-*.png，乙類 25 件結果寫 stage4-乙類25件.md）
 //                                                   暫存資料放 /dev/shm（沒有那個資料夾才放系統暫存區），硬碟忙不忙不影響
@@ -3768,6 +3768,8 @@ async function runFixtures(chromium) {
       }
       total.console += missed.consoleErrors.length;
       total.top += missed.bad.length;
+    } else if (!failed.length) {
+      throw new Error(`?f=${MISSING}：跑完了卻沒有回結果`);
     }
     for (const { kind, name: title, result } of flows) {
       const r = result();
