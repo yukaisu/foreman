@@ -102,12 +102,12 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
                 .unchecked
                 .push("套件與測試（沒有檢查腳本可跑）".to_string());
         }
-        Ok((text, _, same_in_repo)) => {
+        Ok(script) => {
             let before = GitSettings::of(control)?;
-            let script = put_script(control, dir, &text, same_in_repo.as_deref(), mark)?;
+            let placed = put_script(control, dir, &script, mark)?;
             let tested = head(control)?;
             // 先開關住腳本的那一組：開不出時腳本還沒跑，排除原因後可以直接再試。
-            let mut runner = Runner::new(order, &script, control, dir)?;
+            let mut runner = Runner::new(order, &placed, control, dir)?;
             std::fs::write(git.join(PROBED), "")
                 .map_err(|e| format!("寫不進 {}：{e}", git.join(PROBED).display()))?;
             mark("probe:marked")?;

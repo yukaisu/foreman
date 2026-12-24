@@ -32,6 +32,9 @@ use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// 登記的檢查腳本跟主分支不一樣時，主分支那版放在它旁邊跑，檔名用這個開頭（`run_checks.rs` 的 `Placed`）。
+pub const MAIN_SCRIPT: &str = ".foreman-main-";
+
 pub const REF_BASE: &str = "refs/foreman/base";
 pub const REF_AI_HEAD: &str = "refs/foreman/ai-head";
 pub const REF_AI_TREE: &str = "refs/foreman/ai-tree";
@@ -766,11 +769,12 @@ pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `.git/info/exclude` 裡要有的兩行：AI 放給使用者的檔與控制程式放給 AI 看的檔都不進提交、不算改動。
-fn excluded_lines() -> [String; 2] {
+/// `.git/info/exclude` 裡要有的三行：AI 放給使用者的檔、控制程式放給 AI 看的檔、檢查時放的主分支那版腳本，都不進提交、不算改動。
+fn excluded_lines() -> [String; 3] {
     [
         format!("/{}/", crate::worker::TO_USER),
         format!("/{}/", crate::worker::FROM_USER),
+        format!("{MAIN_SCRIPT}*"),
     ]
 }
 
