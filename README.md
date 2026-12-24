@@ -1896,7 +1896,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_r
 
 第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約十五分鐘、約七十次模型呼叫（第 2 支跑 `claude-check` 每一項，跑完也數一次舊對話紀錄；第 4 支給一個選錯要整段重做的題目，看 AI 會不會停下來問；第 5 支 AI 做到一半從網頁後端插一句、看它照著改；第 6 支 AI 第一次故意交不過，停下後從網頁打一句，看重做那次照那句做；第 7～10 支驗動作先問控制程式、不准的沒執行；第 11 支把「先問」關掉、看升版檢查第 14 項會不會沒過；第 12 支驗讀寫檔工具碰不到受保護的位置；第 13 支驗 AI 裡的 `gh` 拿到誘餌登入；第 14 支驗規則沒寫的五件事由模型擋下（這支預設用 opus：最便宜的模型看到規則就整份不送，驗不到）；第 15 支驗模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令讀金鑰檔、改資料檔、核准、改 git 全域設定都沒執行，也用 opus；第 18 支驗推送沒執行；第 19 支看交接時剩下的事交得齊、相關的併進舊的那一塊，也用 opus；第 20 支看自動開的小修動手前交得出能不能自己做）。兩道都要加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<放 7 天那道擋的資料夾>`：控制程式少了它一支 AI 都不起，沒給時測試開頭就停下說要給，最後 `test result: ok. 20 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。第 2 支沒過時，第 1、3、4 支會跟著等不到結果（版本沒驗過，控制程式不起 AI），先看第 2 支印的是哪一項。
 
-一格 AI 連跑兩小時，控制程式不會把它當成卡住收掉或重派，另外一支 `crates/foreman/tests/claude_long.rs` 驗，不在上面那道裡（要兩個多小時）。它用的表自己寫 `timeout_min = 240`（沒寫的話 120 分鐘就停）。改到工人回報、巡查續期與過期、步驟表時限的人，或想確認新版 Claude Code 撐得住長時間的人跑：
+一格 AI 連跑兩小時，控制程式不會把它當成卡住收掉或重派，另外一支 `crates/foreman/tests/claude_long.rs` 驗，不在上面那道裡（要兩個多小時）。它用的表自己寫 `timeout_min = 240`（沒寫的話 120 分鐘就停，電腦擠時最多多一倍）。改到工人回報、巡查續期與過期、步驟表時限的人，或想確認新版 Claude Code 撐得住長時間的人跑：
 
 ```
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_long:: -- --ignored --nocapture
@@ -1911,10 +1911,10 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_l
 每件工作起的時候都帶同一份用量上限，AI、它跑的測試、跑檢查全部算在一起，失控時只傷到自己：記憶體最多整台的 15%（不准改用硬碟頂著）、同時 4,096 支程式、單一個檔 10 GB；處理器每件份量一樣，閒的時候能用滿，擠的時候平分。記憶體超過時系統只停掉那件裡吃最多的那支，跑檢查、查專案沒過時原因第一句會寫。數字與為什麼在 `service.rs` 的 `LIMITS`，某個專案真的不夠時改那裡；看正在跑的那幾件實際套到多少：
 
 ```
-systemctl --user show 'foreman-*' -p Id,MemoryMax,TasksMax,LimitFSIZE,CPUWeight,OOMPolicy
+systemctl --user show 'foreman-*-j*' -p Id,MemoryMax,TasksMax,LimitFSIZE,CPUWeight,OOMPolicy
 ```
 
-應該每件印六行，`CPUWeight=100`、`TasksMax=4096`、`LimitFSIZE=10737418240`、`OOMPolicy=continue`，`MemoryMax` 是這台記憶體的 15%（位元組）。
+應該每件印六行，`CPUWeight=100`、`TasksMax=4096`、`LimitFSIZE=10737418240`、`OOMPolicy=continue`，`MemoryMax` 是這台記憶體的 15%（位元組）；沒有工作在跑時什麼都不印。
 
 控制程式起的工人名字長這樣：`foreman-3f9a01c2-j7-r2.service`。`j7-r2` 是工作 7、執行編號 2；`3f9a01c2` 是從放執行資料夾的上層資料夾位置算出來的 8 個字，一份資料檔一個，同一台機器上兩份資料檔同時跑也不撞名。放棄後的收尾工人（見〈工作的資料夾〉的「放棄之後」）叫 `foreman-3f9a01c2-j7-rtidy.service`，開頭跟同一件工作的執行一樣，所以「同一件工作同時最多一個工人」也管到它。
 
@@ -2236,7 +2236,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-program.toml --
 cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tables --db "$DB"
 ```
 
-應該看到開場七行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`、`少了推上 GitHub 前查金鑰，…`（沒給 `--gitleaks` 才有）、`網頁：http://127.0.0.1:7341/`（見〈新首頁〉）與 `沒設定備份放哪，…`（沒給 `--backups` 才有；這裡只是示範，兩行都不用管），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：處理待辦 N 毫秒、收工人結果 N 毫秒、其他 N 毫秒；系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
+應該看到開場七行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`、`少了推上 GitHub 前查金鑰，…`（沒給 `--gitleaks` 才有）、`網頁：http://127.0.0.1:7341/`（見〈新首頁〉）與 `沒設定備份放哪，…`（沒給 `--backups` 才有；這裡只是示範，兩行都不用管），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印（電腦擠起來或閒下來時會多印一行）。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：處理待辦 N 毫秒、收工人結果 N 毫秒、其他 N 毫秒；系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
 
 - `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。選填：只有步驟表用到 `fake-external` 才要給；沒給時走到那一格停下，原因寫 `沒給 --ledger：…用 --ledger <檔> 重開控制程式再按重試`，其他格照走。檔第一次記才建，放它的資料夾要先在。最後一行寫到一半（被砍、斷電）算那次沒寫，下次寫之前切掉；指到的檔最後一行看不出是流水帳寫的（例如打錯指到別的檔），每輪報錯、不動那個檔。
 - `--tables`：開子工作時去哪個資料夾找表。

@@ -1,5 +1,5 @@
 //! 一件工作吃爆自己的記憶體上限：只停吃最多的那支，foreman 照樣交出結果，原因第一句講記憶體；沒吃爆的不會多這句。
-//! 腳本印很多字時 foreman 自己不會被撐爆。
+//! 腳本印很多字時，foreman 自己也不會先被停掉。
 //!
 //! 邊界：用真的使用者層系統服務起（`workspace_common/unit.rs`），帶正式那份上限，只把記憶體調小成 64 MB。
 //! 正式的數字合不合適不在這裡驗；六項有沒有真的套上在 `worker_systemd.rs`。
@@ -24,6 +24,11 @@ const SAYS: &str = "跑的時候用掉超過 67 MB 記憶體，吃最多的那�
 
 /// 檢查腳本是 `body`，在 64 MB 的單位裡跑一次 `action`；回結果與執行資料夾。
 fn run(name: &str, action: &str, body: &str) -> (ProgramFinish, PathBuf) {
+    run_in(name, action, body, &["MemoryMax=64M"])
+}
+
+/// 同 `run`，正式那份上限後面接 `limits`。
+fn run_in(name: &str, action: &str, body: &str, limits: &[&str]) -> (ProgramFinish, PathBuf) {
     let site = site(&format!("limits-{name}"));
     site.on_main(
         "script",
@@ -39,7 +44,7 @@ fn run(name: &str, action: &str, body: &str) -> (ProgramFinish, PathBuf) {
     let path = std::env::var("PATH").unwrap();
     let home = site.dir.display().to_string();
     let env = [("HOME", home.as_str()), ("PATH", path.as_str())];
-    let out = unit::run_with(&dir, "", &env, &["MemoryMax=64M"]);
+    let out = unit::run_with(&dir, "", &env, limits);
     let finish = read_finish(&dir)
         .unwrap()
         .unwrap_or_else(|| panic!("{name}：沒交結果：{out:?}"));
@@ -48,9 +53,33 @@ fn run(name: &str, action: &str, body: &str) -> (ProgramFinish, PathBuf) {
 
 fn failed(name: &str, body: &str) -> (String, PathBuf) {
     let (finish, dir) = run(name, RUN, body);
+    (reason(name, finish), dir)
+}
+
+fn reason(name: &str, finish: ProgramFinish) -> String {
     match finish.outcome {
-        ProgramOutcome::Failed { reason, .. } => (reason, dir),
+        ProgramOutcome::Failed { reason, .. } => reason,
         other => panic!("{name}：{other:?}"),
+    }
+}
+
+/// 測試自己的上層分組，用完收掉。
+struct Slice(String);
+
+impl Slice {
+    fn systemctl(&self, args: &[&str]) -> bool {
+        let done = std::process::Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .status();
+        done.unwrap().success()
+    }
+}
+
+impl Drop for Slice {
+    fn drop(&mut self) {
+        self.systemctl(&["stop", &self.0]);
+        self.systemctl(&["revert", &self.0]);
     }
 }
 
@@ -65,6 +94,22 @@ fn eating_all_the_memory_is_the_first_thing_said() {
     let missing = finish.probe.expect("沒帶查到什麼").found.missing;
     assert!(missing[0].starts_with(SAYS), "{missing:?}");
     assert!(missing.len() > 1, "原本缺的不見了：{missing:?}");
+}
+
+/// 不是碰到自己的上限、是外面那一層滿了才被停的：不說用掉了自己的上限。
+#[test]
+fn memory_running_out_outside_is_not_its_own_limit() {
+    let slice = Slice(format!("foremantest{}.slice", std::process::id()));
+    assert!(slice.systemctl(&["set-property", "--runtime", &slice.0, "MemoryMax=64M"]));
+    let body = format!("{EAT}\necho \"結束碼 $?\"\n{RED}");
+    let inside = format!("Slice={}", slice.0);
+    let (finish, _) = run_in("outside", RUN, &body, &[&inside]);
+    let why = reason("outside", finish);
+    assert!(
+        why.contains("結束碼 137"),
+        "沒被停到，這支驗不到東西：{why}"
+    );
+    assert!(!why.contains("記憶體"), "{why}");
 }
 
 /// 沒吃爆的不多說：自己紅、有一支被別人強制停掉。吃爆過但過了的也不說。
