@@ -1870,6 +1870,9 @@ async function checkFixes(browser, srvUrl, doc) {
   // 只靠每 30 秒換字。撥 91 秒：「（3 分鐘前）」→ 4 分鐘、「（30 分鐘前開始）」→ 31 分鐘，焦點在〔重新整理〕上不被搶走。
   for (const [f, sel, from, to] of [['offline', '[data-sys="stale"]', '（3 分鐘前）', '（4 分鐘前）'], ['trouble', '[data-sys="health"]', '（30 分鐘前開始）', '（31 分鐘前開始）']]) {
     await add(at(f), `橫條的時間字自己更新（${f}）`, async (page) => {
+      // 通知那條線讓它一直停在連線中：連上時頁面會再拿一次整包，機器忙、那次還沒回來就撥 91 秒的話，
+      // 等 15 秒沒回就算連不上的計時也一起被撥過，頁面以為斷線、重畫橫條，焦點就掉了（不是換字造成的）。
+      await page.route('**/api/events*', () => {});
       await page.clock.install();
       await page.reload({ waitUntil: 'load' });
       if (!(await waitReady(page))) return ['頁面沒畫完'];
