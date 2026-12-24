@@ -1036,7 +1036,7 @@ async function checkListPresses(browser, url) {
       const r = await resOf();
       if (r.text !== '完成：「書目頁的出版社也要能點」刪掉了' || r.focus !== 'list-res') bad.push(`記下的事 #51 刪掉後最上面寫「${r.text}」、焦點在 ${r.focus}`);
       if ((await page.$('#panel [data-row="notes:51"]')) || (await sideN('notes')) !== '2') bad.push('記下的事 #51 刪掉後還在清單或左欄件數沒變 2');
-      await page.unroute('**/api/home*');
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
     });
   } finally {
     await page.close();
@@ -1778,7 +1778,7 @@ async function checkFixes(browser, srvUrl, doc) {
         if ((await measure(page)).hscroll) bad.push(`寬 ${width} 長標題撐出橫向捲動`);
         await shot(page, `unreviewed-many-${width}`);
       } else bad.push(`寬 ${width}：7 個提交那張沒打開`);
-      await page.unroute('**/api/home*');
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
     }
     return bad;
   });
@@ -2983,7 +2983,8 @@ async function checkTyping(browser, url, fx) {
     await page.locator(chat).pressSequentially(typed);
     const early = await page.evaluate(() => document.querySelector('#board [data-job="421"] .res[data-result]')?.dataset.result ?? null);
     if (early !== 'pending') bad.push(`打完字時 421 的結果是 ${early}，回應比打字先回來，這項沒驗到重畫`);
-    if (!(await appear(page, '#board [data-job="421"] .res[data-result="ok"]'))) bad.push('421〔開始〕的回應沒回來');
+    // 上面故意晚 1 秒才回，機器忙時加起來會超過平常等的 3 秒，所以等 10 秒；這裡驗字有沒有留住，不驗多快。
+    if (!(await appear(page, '#board [data-job="421"] .res[data-result="ok"]', 10_000))) bad.push('421〔開始〕的回應沒回來');
     const got = await page.evaluate((sel) => {
       const el = document.querySelector(sel);
       return { value: el?.value ?? null, focused: document.activeElement === el && !!el, caret: el?.selectionStart ?? null };
@@ -2992,7 +2993,8 @@ async function checkTyping(browser, url, fx) {
     if (got.value !== typed) bad.push(`重畫後對話框是「${got.value}」，該是「${typed}」`);
     if (!got.focused) bad.push('重畫後游標不在對話框');
     if (got.caret !== typed.length) bad.push(`重畫後游標在第 ${got.caret} 個字，該在最後（${typed.length}）`);
-    await page.unroute('**/api/press**');
+    // 撤的時候可能還有回應在路上，那筆會丟「已經處理過」。用 unroute 沒人接，整支當掉、看不到上面記的原因；回應沒到上面已經記了。
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
 
     // 搜尋中按一顆按鈕。「庫存」篩完只剩 412、422，兩件都沒有 B12；改打「運費」篩出 413 再按它的建議選項。
     const q = '運費';
@@ -3006,7 +3008,7 @@ async function checkTyping(browser, url, fx) {
     const before = await ids();
     if (before.join(',') !== want.join(',')) bad.push(`搜尋「${q}」剩 [${before}]，該是 [${want}]`);
     await page.click(`#board [data-job="413"] button[data-button="B12"][data-option="${rec}"]`);
-    if (!(await appear(page, '#board [data-job="413"] .res[data-result="ok"]'))) bad.push('搜尋中按 413 的建議選項，沒出現成功的結果字');
+    if (!(await appear(page, '#board [data-job="413"] .res[data-result="ok"]', 10_000))) bad.push('搜尋中按 413 的建議選項，沒出現成功的結果字');
     const after = { value: await page.inputValue('#board input.search'), ids: await ids() };
     seen.typing++;
     if (after.value !== q) bad.push(`搜尋中按了按鈕，搜尋框變成「${after.value}」`);
