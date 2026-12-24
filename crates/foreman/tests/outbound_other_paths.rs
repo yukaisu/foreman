@@ -52,6 +52,16 @@ fn a_decoy_in_the_ai_part_of_the_pr_goes_back_and_nothing_is_sent() {
     assert_eq!(pr.number, 1);
 }
 
+/// 沒改到程式的工作，說明裡的誘餌照樣先查到，不會只說「沒有改到程式碼」。
+#[test]
+fn a_decoy_is_still_found_when_no_code_changed() {
+    let s = site("op-nothing");
+    s.opened(1);
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let why = failed(s.gh_act(&pr_order(&s, 5, "- 改了 0 行", &format!("加了 {MARK}ffff"))));
+    assert!(why.contains("PR 內文（AI 寫的說明）第 1 行"), "{why}");
+}
+
 #[test]
 fn a_decoy_where_the_ai_cannot_fix_it_stops() {
     // 控制程式量的那段（例如舊輪 AI 說刪掉的測試理由）。

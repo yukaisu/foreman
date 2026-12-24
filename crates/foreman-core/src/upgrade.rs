@@ -690,7 +690,7 @@ pub fn notice(n: &NoticeOf) -> Notice {
         .filter(|s| !s.is_empty())
         .map(|s| format!("{}。", s.trim_end_matches('。')));
     let tail = if applied > 0 {
-        "這次 AI 判完直接換、沒停下等你；判錯的可以換回。"
+        "這次 AI 判完直接換、沒停下等你；換錯了，還沒做完也還沒合併的可以換回。"
     } else {
         "這次沒停下等你，也沒有換過去的；詳情看全文。"
     };

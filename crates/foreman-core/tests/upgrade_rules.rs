@@ -664,7 +664,7 @@ fn the_notice_counts_groups_and_tells_how_to_switch_back() {
     );
     assert_eq!(
         n.gist,
-        "審查計畫前先跑一次檢查。這次 AI 判完直接換、沒停下等你；判錯的可以換回。"
+        "審查計畫前先跑一次檢查。這次 AI 判完直接換、沒停下等你；換錯了，還沒做完也還沒合併的可以換回。"
     );
     for want in [
         "步驟表「改一段程式」（code-change）換到第 6 版\n改了什麼：審查計畫前先跑一次檢查。（AI 寫）",

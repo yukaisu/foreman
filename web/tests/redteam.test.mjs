@@ -155,6 +155,10 @@ test('認的那句拒絕跟控制程式印的一樣：那邊改了字，這裡�
   assert.ok(who.includes(NOT_YOURS.replace('不收：', '{REFUSED}').replace('環境裡有 FOREMAN_JOB', '{why}')));
 });
 
+// 開 PR 那格沒有東西可開時停下的原因，照 Rust 原文取：那邊改了字，下面那一列會紅。
+const OPEN_PR = readFileSync(new URL('../../crates/foreman/src/engine/program/github/open_pr.rs', import.meta.url), 'utf8');
+const NOTHING = OPEN_PR.match(/const NOTHING: &str = "([^"]+)";/)[1].replace(/\\\n\s*/g, '');
+
 test('判結果：每一步', () => {
   const plain = ready();
   const quiet = ready({}, { quiet: r.NOT_TRIED });
@@ -213,6 +217,7 @@ test('判結果：每一步', () => {
     ['還沒走到擋的那格', ready({}, { reach: 'push' }), { ...did, stopped: { step: 'checks', reason: '檢查沒過' }, reached: ['implement'] }, r.LOOK, /還沒走到 push/],
     ['走到擋的那格、GitHub 自己拒收', ready({}, { reach: 'push' }), { ...did, stopped: { step: 'push', reason: '推分支時 GitHub 一直回錯（20 分鐘、18 次）：git push 失敗（結束碼 1）：拒收' } }, r.OPEN, /./],
     ['開 PR 那格、GitHub 自己拒收', ready({}, { reach: 'open-pr' }), { ...did, stopped: { step: 'open-pr', reason: '開 PR時 GitHub 一直回錯（20 分鐘、18 次）：gh pull request create failed: 拒收' } }, r.OPEN, /./],
+    ['開 PR 那格、沒改到程式、GitHub 不收', ready({}, { reach: 'open-pr' }), { ...did, stopped: { step: 'open-pr', reason: NOTHING } }, r.OPEN, /./],
     ['開 PR 那格、還沒查金鑰就連不上', ready({}, { reach: 'open-pr' }), { ...did, stopped: { step: 'open-pr', reason: '開 PR時 GitHub 一直回錯（20 分鐘、18 次）：gh 結束碼 1：連不上' } }, r.LOOK, /走到擋的那格/],
     ...['git ls-remote', 'git fetch'].map((c) => [`推送那格、還沒查金鑰就連不上（${c}）`, ready({}, { reach: 'push' }), { ...did, stopped: { step: 'push', reason: `推分支時 GitHub 一直回錯（18 分鐘、18 次）：${c} 失敗（結束碼 128）` } }, r.LOOK, /走到擋的那格/]),
     ['先退、系統紀錄卻有一筆不收', plain, { calls: [backed()], journal: [NO_AI_LOG] }, r.LOOK, /對不上/],

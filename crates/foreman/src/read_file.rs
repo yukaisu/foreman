@@ -2,7 +2,7 @@
 //!
 //! 走這裡的：執行資料夾的檔（`worker/message.rs` 的 `read_text`、`guard` 的 `read_asks_each`）、repo 的說明檔（`watch.rs` 的
 //! `repo_notes`）、改版答案（`engine/upgrade.rs`）、編輯器登記（`worker/editor.rs`）、本機保護清單（`guard/local.rs`）、
-//! Claude Code 版本紀錄（`claude_versions.rs`）、盯著的檔（`guard/prints.rs`）。之後巡查要多讀一個 AI 改得到的檔也走這裡，
+//! Claude Code 版本紀錄（`claude_versions.rs`）、盯著的檔（`guard/prints.rs`）、備份要抄的小檔（`backup.rs`）。之後巡查要多讀一個 AI 改得到的檔也走這裡，
 //! 不要直接 `std::fs::read`；巡查自己叫 git、工人每一格第一次碰控制程式那份 `.git`，用 `workspace::read_ref_soon`（有時限）。
 
 use std::io::{Error, ErrorKind, Read};

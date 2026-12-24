@@ -331,6 +331,21 @@ fn create(s: &mut State, remote: &Path, repo: &str, rest: &[&str], input: &str) 
             &format!("a pull request for branch \"{head}\" into branch \"{base}\" already exists"),
         );
     }
+    // 真的 GitHub 不收沒有新提交的分支（2026-12-23 測試環境抄下來的原文）。
+    let nothing_new = Git::fake_remote(remote)
+        .args(["merge-base", "--is-ancestor"])
+        .arg(format!("refs/heads/{head}"))
+        .arg(format!("refs/heads/{base}"))
+        .output()
+        .is_ok_and(|o| o.code == 0);
+    if nothing_new {
+        return fail(
+            1,
+            &format!(
+                "pull request create failed: GraphQL: No commits between {base} and {head} (createPullRequest)"
+            ),
+        );
+    }
     let number = s.prs.iter().map(|p| p.number).max().unwrap_or(0) + 1;
     s.prs.push(FakePr {
         repo: repo.to_string(),
