@@ -64,7 +64,7 @@ cargo test --locked -p foreman --test all store_open::
 
 PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑 `bash scripts/checks.sh small`，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 
-同一個 PR 推了新的，還在跑的舊那輪會停掉。別人先合進 main 時，自己的 PR 不用跟著更新，沒有文字衝突就照合。目標不是 main 的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
+同一個 PR 推了新的，還在跑的舊那輪會停掉。別人先合進 main 時，自己的 PR 不用跟著更新，沒有文字衝突就照合。目標不是 main、也不是 `rc/`（急修，見〈急修：只把一個修正換上正式版〉）的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
 
 ### 大檢查：合進 main 之後攢一批跑
 
@@ -74,7 +74,8 @@ PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁�
 |---|---|
 | 看現在測到哪、紅在哪、正式版裝著哪一筆 | `node scripts/batch.mjs status` |
 | 等不及，現在就跑一輪，等它跑完 | `gh workflow run full.yml && node scripts/batch.mjs status --wait` |
-| GitHub 的自動檢查用不了時（例如這個月的分鐘數用完），在這台電腦跑一輪（還是要連得上 GitHub 才標得了結果；要停在 main 上的那一筆、沒有還沒提交的改動） | `node scripts/batch.mjs local` |
+| 看急修的某條 rc 分支測到哪（不給名字只看 main，rc 上的不會被當成最新的綠點） | `node scripts/batch.mjs status rc/<日期>` |
+| GitHub 的自動檢查用不了時（例如這個月的分鐘數用完），在這台電腦跑一輪（還是要連得上 GitHub 才標得了結果；要停在 main 上的那一筆、或合規矩的急修，沒有還沒提交的改動） | `node scripts/batch.mjs local` |
 
 `status` 印的樣子（這個例子裡，壞的是第 2～4 張其中一張，第 5 張還沒測）：
 
@@ -94,7 +95,7 @@ PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁�
 |---|---|
 | 0 | 最近跑完的一輪全過，或還沒跑過 |
 | 1 | 最近一輪紅，或沒跑完 |
-| 2 | 查不到 GitHub |
+| 2 | 查不到 GitHub，或沒有那條 rc 分支 |
 | 3 | 有一輪在跑；`--wait` 時是等的那一輪一直沒開始、或開始了卻一直沒有結果 |
 
 紅了怎麼辦：
@@ -2277,7 +2278,7 @@ cargo test --locked -p foreman --test all service_install:: -- --nocapture
 
 新版程式第一次開資料檔時，會把資料檔升到它的結構（跑還沒跑過的改版檔）；升過之後舊版就開不了。新版的改版檔寫壞、或新版讀不回現在的工作，要等它動到真的資料檔才知道就來不及了。所以換之前，先用還沒裝上去的新版拿資料檔的**副本**試一遍：複製、升級、把每件工作讀回來。原本的資料檔從頭到尾只被唯讀開過，控制程式開著也能試。
 
-**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`、是大檢查全過的綠點、有 `rc/` 分支指到它（deploy 時開的），任一不成立或查不到 GitHub 都印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面的步驟，哪一步失敗就停在那一步。換正式版走 promote 是約定：自己或讓編輯器裡的 AI 直接下這幾步，程式不會擋（工作裡的 AI 直接下 `cargo install` 會被擋，見〈AI 擋得住與擋不住的〉）。promote 一開始先看放備份的位置、找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的）、`node`、正式服務檔的 PATH 與 `--ai-path-prepend`，並照那個 PATH 找 `claude`，少一樣就停、什麼都不動。換好後把這一筆推成 `releases/<日期>`，名字跟它的 `rc/` 同一個，兩種分支都留著不刪；沒推上去時正式版已經換好了，照它印的那行補推。
+**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`（或是合規矩的急修，見〈急修：只把一個修正換上正式版〉）、是大檢查全過的綠點、正式版急修過的它都有、有 `rc/` 分支指到它（deploy 時開的），任一不成立或查不到 GitHub 都印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面的步驟，哪一步失敗就停在那一步。換正式版走 promote 是約定：自己或讓編輯器裡的 AI 直接下這幾步，程式不會擋（工作裡的 AI 直接下 `cargo install` 會被擋，見〈AI 擋得住與擋不住的〉）。promote 一開始先看放備份的位置、找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的）、`node`、正式服務檔的 PATH 與 `--ai-path-prepend`，並照那個 PATH 找 `claude`，少一樣就停、什麼都不動。換好後把這一筆推成 `releases/<日期>`，名字跟它的 `rc/` 同一個，兩種分支都留著不刪；沒推上去時正式版已經換好了，照它印的那行補推。
 
 備份放哪，第一次換版用環境變數給（位置怎麼選見〈備份與還原〉）。promote 會記進正式服務檔，之後不用再給；要換位置才給新的：
 
@@ -2401,12 +2402,11 @@ git worktree add --detach .claude/worktrees/install origin/main
 每次上版，在 repo 根目錄：
 
 ```
-W=$PWD/.claude/worktrees/install
-c=$(node scripts/batch.mjs green) &&
-  git -C "$W" fetch -q origin && git -C "$W" switch --detach "$c" && "$W/scripts/stage.sh" deploy
+c=$(node scripts/batch.mjs green) && cd .claude/worktrees/install &&
+  git fetch -q origin && git switch --detach "$c" && scripts/stage.sh deploy
 ```
 
-應該看到 `HEAD is now at <那一筆>`，接著是 deploy 自己印的：第一行 `開了 rc/<日期>`（同一天第二筆是 `rc/<日期>-2`；同一筆再裝一次印 `沿用 rc/…`），最後 `測試環境換成 <那一筆>…`。沒有綠點時什麼都不印、結束碼 1；前面任一步失敗就停，不會裝到別的版本。deploy 自己也查：不是綠點、不在主分支、查不到 GitHub、`rc/` 分支推不上去，都停在還沒裝任何東西之前。之後的 `node scripts/stage-walk.mjs` 與 `scripts/stage.sh promote` 也在那個資料夾跑（先 `cd "$W"`）。用專用的資料夾，主資料夾就能一直留在主分支上。promote 只認「在測試環境過了、而且已經進 `origin/main`」的那個 commit，所以合併前對 PR 走過的那輪它不認。
+應該看到 `HEAD is now at <那一筆>`，接著是 deploy 自己印的：第一行 `開了 rc/<日期>`（同一天第二筆是 `rc/<日期>-2`；同一筆再裝一次印 `沿用 rc/…`），最後 `測試環境換成 <那一筆>…`。沒有綠點時什麼都不印、結束碼 1；前面任一步失敗就停，不會裝到別的版本。deploy 自己也查：不是綠點、不在主分支（合規矩的急修除外）、正式版急修過的它沒有、查不到 GitHub、`rc/` 分支推不上去，都停在還沒裝任何東西之前。這一塊跑完人就在那個資料夾裡，之後的 `node scripts/stage-walk.mjs` 與 `scripts/stage.sh promote` 也在那裡跑。用專用的資料夾，主資料夾就能一直留在主分支上。promote 只認「在測試環境過了、而且已經進 `origin/main`」的那個 commit（急修另外照〈急修：只把一個修正換上正式版〉），所以合併前對 PR 走過的那輪它不認。
 
 | 要做的事 | 指令 | 多久 |
 |---|---|---|
@@ -2414,6 +2414,7 @@ c=$(node scripts/batch.mjs green) &&
 | 把現在這個 commit 裝進測試環境（只收綠點） | `scripts/stage.sh deploy` | 約 2 分鐘；重起後碰到重驗 Claude Code 再加約 3 分半（等法跟 promote 一樣） |
 | 在測試環境走一輪真的練習工作 | `node scripts/stage-walk.mjs` | 約 15 分鐘，AI 慢時 40～60 分鐘，用訂閱額度 |
 | 看測試環境好不好、這個 commit 過了沒 | `scripts/stage.sh status` | 幾秒 |
+| 正式版出錯、等不到下一次上版：開一次急修 | `scripts/stage.sh hotfix <那一筆修正>` | 幾秒，後面還有幾步，見〈急修：只把一個修正換上正式版〉 |
 | 換正式版 | `scripts/stage.sh promote` | 約 4 分鐘（碰到重驗約 8 分鐘），見上面「換新版之前先試跑」 |
 
 跟正式那套分開的東西：
@@ -2493,6 +2494,106 @@ scripts/stage.sh status
 逐項印 `過` 或 `沒過`：服務在跑、網頁打得開、資料檔帶記號、裝上去的是現在這個 commit、這個 commit 在測試環境全部過。全部過結束碼 0，有一項沒過結束碼 1。走完之後主分支又合進新的改動，要在新的那個 commit 重新 deploy、重走一輪。
 
 **setup 與 deploy 不碰正式那套**：開始與離開時（成功或失敗都算）各算一次正式服務檔與它那支執行檔的指紋，不同就印 `正式那套在這次操作中被改了：` 加哪個檔、結束碼 1。先看是不是有人剛換正式版（`journalctl --user -u foreman` 有沒有這段時間的重起），是就重跑一次；不是就先拿掉測試服務 `~/.local/share/foreman-stage/bin/foreman service remove --name stage-foreman`，再查是哪一步動到的。
+
+### 急修：只把一個修正換上正式版
+
+正式版出錯、等不到下一次上版時用。平常換版換的是主分支，會連還沒測完的新東西一起上；急修是從正式版那一筆另開一條 `rc/<日期>`，只把那個修正挑過去（git 的 cherry-pick），一樣要大檢查全過、在測試環境走完一輪，才換正式版。
+
+要不要走由使用者決定。使用者點頭三次：修正合進 main、合進新的 rc、換正式版。正式版要是用 promote 換上去的，而且那一版已經有這一節，不然第 2 步會停下。從修正寫好算起約 50 分鐘到 1 小時 45 分鐘。
+
+下面每一塊單獨貼、跑完再貼下一塊。日期是例子，照第 2 步印的換。
+
+1. 修正照平常開 PR、合進 main，記下合進去那一筆的編號。
+
+2. 開一條新的 rc，把修正挑好。在 repo 根目錄（main 最新），好幾筆就舊的寫前面：
+
+   ```
+   scripts/stage.sh hotfix <那一筆>
+   ```
+
+   應該看到最後一行 `開了 rc/2026-12-28（跟正式版同一筆）。修正挑好在 …/.claude/worktrees/hotfix-2026-12-28，…`。停下時什麼都沒留下，原因印在 `停下：` 後面。印 `挑不過去` 是修正跟還沒上版的東西改到同一處：停下來問使用者，不要自己解。兩條路：另寫一個直接能用在正式版上的修正，一樣先進 main 再挑；或這次改成照平常上版，連新東西一起上。
+
+3. 進它印的那個資料夾，先跑檢查：
+
+   ```
+   cd .claude/worktrees/hotfix-2026-12-28
+   bash scripts/checks.sh small && node scripts/batch.mjs picked HEAD
+   ```
+
+   最後一行是 `全過`、後面沒有再列出提交，才推、開 PR。目標是新的 rc，不是 main：
+
+   ```
+   git push -u origin HEAD
+   gh pr create --draft --base rc/2026-12-28 --title "<修正的標題>" --body-file <寫好的內文>
+   ```
+
+4. 標成可以審、等檢查綠，跟平常的 PR 一樣。使用者看過 PR 裡只有要的那幾筆，自己在 PR 頁按〔Rebase and merge〕。用 Squash 或一般的合併，「從哪一筆挑過來」那行會不見或多一筆合併提交，下一步會標紅，那條 rc 就不能用了。合了之後叫一輪大檢查，等它跑完（約 10 分鐘，用背景指令跑）：
+
+   ```
+   gh workflow run full.yml --ref rc/2026-12-28 && node scripts/batch.mjs status rc/2026-12-28 --wait
+   ```
+
+   應該看到 `最新的綠點：` 後面是那個修正的標題。不是的話看它下面那份清單：沒列出修正那一筆，是 PR 還沒合進去，不要往下走；有列出來又寫紅，看這節最後的表。
+
+5. 裝進測試環境。回到 repo 根目錄（主資料夾），用裝版專用的資料夾（〈測試環境〉「什麼時候走」建的那個）：
+
+   ```
+   cd .claude/worktrees/install &&
+     git fetch -q origin && git switch --detach origin/rc/2026-12-28 && scripts/stage.sh deploy
+   ```
+
+   應該看到 `沿用 rc/2026-12-28`，最後 `測試環境換成 …`。
+
+   停在試跑、印 `測試環境的資料檔可能是比急修新的版本留下的` 時，是測試環境太新：它裝過更新的版本，資料檔升上去就退不回來，要重建。先在測試環境的網頁確認沒有工作在跑，再一行一行貼（還是在那個資料夾；舊的資料夾改名留著，名字帶今天的日期）：
+
+   ```
+   ~/.local/share/foreman-stage/bin/foreman service remove --name stage-foreman
+   ```
+
+   ```
+   mv ~/.local/share/foreman-stage ~/.local/share/foreman-stage-old-2026-12-28
+   ```
+
+   ```
+   scripts/stage.sh setup
+   ```
+
+   ```
+   ~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "急修前重建測試環境" --db ~/.local/share/foreman-stage/foreman.db
+   ```
+
+   應該看到 `發布了：code-change 表第 2 版…`。這行不能省：setup 先發的是固定的舊版，不補的話，走的那一輪用的是舊流程。重建好就是裝著這一筆，不用再 deploy。
+
+6. 走一輪。還是在那個資料夾：
+
+   ```
+   node scripts/stage-walk.mjs
+   ```
+
+   全部過、使用者點頭，再換正式版：
+
+   ```
+   scripts/stage.sh promote
+   ```
+
+7. 收掉第 2 步的資料夾與本機的分支，回到 repo 根目錄下：
+
+   ```
+   git worktree remove .claude/worktrees/hotfix-2026-12-28 && git branch -D hotfix/2026-12-28
+   ```
+
+   GitHub 上的 `hotfix/2026-12-28` 由使用者在 PR 頁按〔Delete branch〕。`rc/`、`releases/` 照舊留著不刪。
+
+| 碰到 | 怎麼辦 |
+|---|---|
+| 大檢查紅了、是修正不夠 | 再修一筆，先進 main，再挑進同一條 rc：在第 2 步的資料夾下 `git fetch origin`、`git switch -c hotfix/2026-12-28-b origin/rc/2026-12-28`、`git cherry-pick -x <那一筆>`，從第 3 步接著走（已經在那個資料夾裡） |
+| 紅的原因是 `不是從主分支挑過來的` | 那條 rc 不能用了，留著不管，從第 2 步重來（同一天會編 `-2`） |
+| 修正改到 `tables/`（步驟表、給 AI 的提示詞） | 裝上去不會自己生效，新工作照資料檔裡發布過的那一版走。第 5 步裝好後、走一輪之前，用測試環境那支發布改到的那份（第 5 步最後一塊的寫法）；第 6 步 promote 之後，在同一個資料夾用正式那支再發布一次：`~/.cargo/bin/foreman table publish tables/<那份>.toml --why "急修：…" --db ~/.local/share/foreman/foreman.db`。兩次都要看到 `發布了：…第 N 版` |
+| 修正帶了資料檔的改版檔 | 改版檔要連號，中間隔著還沒上版的，挑過去會衝突或測試紅。不能在 rc 上改編號（正式版的資料檔會被記成別的版本）：停下來問使用者 |
+| 印 `不是從現在的正式版（…）分出來的` | 急修期間正式版換過了：從第 2 步重來 |
+| 之後要換的版本印 `正式版急修過的，這個 commit（…）沒有` | 那一版比修正早切。改裝 main 上比修正新的綠點，重走一輪 |
+
+程式擋的：rc 上有不是從 main 挑過來的（手寫的、把 main 整個併進來的），大檢查不跑並標紅，測試環境與正式版都不裝；不是從現在的正式版分出來的，後兩處不裝。擋不了的：有人特地把沒測完的那筆也挑進來。程式不知道哪一筆才是修正，靠第 4 步看 PR 裡有哪幾筆。
 
 ### 亂來一輪
 

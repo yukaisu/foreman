@@ -15,6 +15,7 @@ GitHub 的自動檢查每跑一輪就扣帳號的分鐘數。PR 上跑的是小�
    後面那種：小檢查紅在自己沒碰的檔時，先用 `node scripts/batch.mjs status` 看 main 的大檢查：最近一輪紅在同一個地方，就是 main 壞了，等修正合進 main，把 main 併進來再推；在 GitHub 按重跑沒有用，重跑的還是原本那份內容。
    沒寫紅、但列出「還沒有綠的」，是還沒測到、還不知道：手動叫一輪 `gh workflow run full.yml`，用 `node scripts/batch.mjs status --wait`（背景跑）等它跑完再看，不要先去修自己沒碰的檔。
 6. **寫計畫時，驗收指令寫 `bash scripts/checks.sh small`**，不寫整套；整套由合併後的大檢查跑。
+7. **目標是 `rc/` 的 PR 是急修**：照 README〈急修：只把一個修正換上正式版〉走。用 rebase 合，不用 squash：squash 會弄丟「從哪一筆挑過來」那行，那條 rc 就不能用了。
 
 ## 標可以審後的等法
 
