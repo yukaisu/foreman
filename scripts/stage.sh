@@ -377,8 +377,9 @@ cmd_deploy() {
 	say "測試環境換成 $head。要用 repo 這一版的步驟表就另外 $BIN table publish（deploy 不自動發布）"
 }
 
-# 收掉急修開到一半的工作樹 $1 與本機分支 $2；還沒開出來的那個略過。
+# 收掉急修開到一半的工作樹 $1 與本機分支 $2；還沒開出來的那個略過。收的時候再按一次 Ctrl-C 也收完。
 undo_hotfix() {
+	trap '' INT TERM HUP
 	git -C "$REPO" worktree remove --force "$1" 2>/dev/null || true
 	git -C "$REPO" branch -q -D "$2" 2>/dev/null || true
 }
@@ -409,19 +410,24 @@ cmd_hotfix() {
 	name=$(free_name "$taken")
 	root=$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")
 	tree=$root/.claude/worktrees/hotfix-$name
-	# 本來就在的不是這次開的，下面收尾不能收到它。
-	[[ ! -e $tree ]] && ! git -C "$REPO" show-ref -q --verify "refs/heads/hotfix/$name" ||
-		stop "$tree 或本機分支 hotfix/$name 已經在了：是上次留下、用不到的，就照 README〈急修〉最後一步收掉再來"
-	# 從這裡到推上去之前，停下、被中斷都收乾淨。訊號要自己接：不接的話收尾跑不到。
+	# 本來就在的不是這次開的，下面收尾不能收到它：先開分支佔住名字（同名的只有一個開得成），佔到才設收尾。
+	[[ ! -e $tree ]] ||
+		stop "$tree 已經在了。確認裡面沒有要留的東西，收掉再來：git worktree remove --force $tree && git branch -D hotfix/$name"
+	git -C "$REPO" branch -q --no-track "hotfix/$name" "$base" ||
+		stop "本機分支 hotfix/$name 開不成（原因在上面）。是上次留下、用不到的，收掉再來：git branch -D hotfix/$name"
+	# 從這裡到推完，停下、被中斷都把這兩樣收掉。訊號要自己接，不能只靠 EXIT：只有這支收到 TERM 時，要等 git 做完才收，
+	# 不然收完它又把資料夾開出來；git 剛做完才收到 Ctrl-C 時，不接會當沒事繼續開。
 	trap "undo_hotfix $(printf '%q %q' "$tree" "hotfix/$name")" EXIT
-	trap 'exit 130' INT TERM HUP
-	git -C "$REPO" worktree add -q -b "hotfix/$name" "$tree" "$base" || stop "工作樹開不起來（原因在上面）"
+	trap 'say "被中斷了，工作樹與本機分支收掉。GitHub 上要是已經有 rc/$name，留著不用管，再開一次會編下一號" >&2; exit 130' INT TERM HUP
+	git -C "$REPO" worktree add -q "$tree" "hotfix/$name" || stop "工作樹開不起來（原因在上面）"
 	if ! git -C "$tree" cherry-pick -x "${picks[@]}" >&2; then
 		# 停在某一筆、卻沒有任何改動：不是撞到，是那筆的內容已經有了。
 		if fix=$(git -C "$tree" rev-parse -q --verify CHERRY_PICK_HEAD) && [[ -z $(git -C "$tree" status --porcelain) ]]; then
-			stop "正式版本來就是 $fix 改完的樣子，換上去不會有差別，什麼都沒留下。先確認正式版壞的是不是這裡"
+			stop "正式版本來就是 $fix 改完的樣子，什麼都沒留下。好幾筆一起挑的，拿掉這筆再來；只有這筆的話，先確認正式版壞的是不是這裡"
 		fi
-		stop "挑不過去（原因在上面；撞到的檔看 CONFLICT 那幾行），什麼都沒留下。停下來問使用者，不要自己解"
+		[[ -z $(git -C "$tree" diff --name-only --diff-filter=U) ]] ||
+			stop "挑不過去，跟還沒上版的東西改到同一處（看上面 CONFLICT 那幾行），什麼都沒留下。停下來問使用者，不要自己解"
+		stop "修正挑不成（原因在上面），什麼都沒留下"
 	fi
 	if ! node "$REPO/scripts/batch.mjs" picked "$(git -C "$tree" rev-parse HEAD)" >&2; then
 		stop "挑過去的來源編號對不回主分支（上面那幾筆），什麼都沒留下"

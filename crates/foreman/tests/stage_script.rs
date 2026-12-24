@@ -763,40 +763,54 @@ fn a_hotfix_that_cannot_start_leaves_nothing_behind() {
     stops(&[fix], &h.fix2, &ok, &has);
     stops(&[fix], &fixed, &ok, &has);
     stops(&[&h.clash], base, &ok, "挑不過去");
+    let merge = {
+        s.git(&["switch", "-q", "--detach", fix]);
+        s.git(&["merge", "-q", "--no-ff", "-m", "併", &h.fix2]);
+        let merge = s.head();
+        s.git(&["push", "-q", "-f", "origin", "HEAD:main"]);
+        s.git(&["switch", "-q", "main"]);
+        merge
+    };
+    stops(&[&merge], base, &ok, "修正挑不成（原因在上面）");
+    s.git(&["push", "-q", "-f", "origin", "main"]);
     // 前面一筆挑得過去、後面一筆撞到：前面那筆也不留。
     stops(&[fix, &h.clash], base, &ok, "挑不過去");
     stops(&[fix], base, &[], "來源編號對不回主分支");
     let noop = format!("正式版本來就是 {} 改完的樣子", h.noop);
     stops(&[&h.noop], base, &ok, &noop);
     // 資料夾、分支本來就在：停下，不收別人的。
-    let name = [today(), format!("{}-2", today())];
-    let place = |n: &str| {
-        s.repo()
-            .join(".claude/worktrees")
-            .join(format!("hotfix-{n}"))
-    };
-    for n in &name {
-        std::fs::create_dir_all(place(n)).unwrap();
+    let day = today();
+    let place = s.repo().join(format!(".claude/worktrees/hotfix-{day}"));
+    let own = format!("hotfix/{day}");
+    std::fs::create_dir_all(&place).unwrap();
+    let there = s.run_args(&["hotfix", fix], &ok);
+    let kept = place.is_dir();
+    let _ = std::fs::remove_dir(&place);
+    s.git(&["branch", &own, base]);
+    let named = s.run_args(&["hotfix", fix], &ok);
+    let branch = s.git(&["branch", "--list", &own]);
+    if today() != day {
+        return; // 剛好跨過半夜，名字會不一樣
     }
-    stops(&[fix], base, &ok, "已經在了");
-    for n in &name {
-        std::fs::remove_dir(place(n)).unwrap();
-        s.git(&["branch", &format!("hotfix/{n}"), base]);
-    }
-    stops(&[fix], base, &ok, "已經在了");
-    for n in &name {
-        s.git(&["branch", "-q", "-D", &format!("hotfix/{n}")]);
-    }
-    // 推到一半被中斷：一樣收乾淨。整組一起收到，跟按 Ctrl-C、工具逾時一樣。
+    assert!(there.all.contains("已經在了") && kept, "{}", there.all);
+    assert!(
+        named.all.contains("開不成") && !branch.is_empty(),
+        "{}",
+        named.all
+    );
+    assert!(!place.exists(), "分支沒佔到，不該開資料夾");
+    s.git(&["branch", "-q", "-D", &own]);
+    // 推到一半被中斷、收的時候又來一次：一樣收乾淨。
     let git = s.dir.join("fake/git");
     for signal in ["INT", "TERM", "HUP"] {
         let text = format!(
-            "#!/bin/sh\n[ \"$3\" = push ] && {{ trap - INT; kill -{signal} $PPID; exit 1; }}\nexec /usr/bin/git \"$@\"\n"
+            "#!/bin/sh\n[ \"$3\" = push ] && {{ kill -{signal} $PPID; exit 1; }}\n[ \"$3 $4\" = \"worktree remove\" ] && kill -{signal} $PPID\nexec /usr/bin/git \"$@\"\n"
         );
         exec_file::write(&git, &text);
         let before = state();
         let r = s.run_args(&["hotfix", fix], &ok);
         assert_eq!(r.code, Some(130), "{signal}：{}", r.all);
+        assert!(r.all.contains("被中斷了"), "{signal}：{}", r.all);
         assert_eq!(state(), before, "{signal}");
     }
     std::fs::remove_file(&git).unwrap();
