@@ -79,6 +79,9 @@ fn environment_trouble_whitelist() {
         (e(None, None, None), false),
         (e(Some(529), Some("resume_target_not_found"), None), false),
         (c("connection_failed"), true),
+        (c("unexpected_response"), true),
+        (c("request_timeout"), true),
+        (c("stream_idle_timeout"), true),
         (c("no_credential"), false),
     ] {
         assert_eq!(environment_trouble(&err).is_some(), trouble, "{err:?}");
