@@ -310,6 +310,34 @@ fn alone_one_starts_after_all_others_end() {
     }
 }
 
+/// 單獨跑的那個連包著它的那層都被砍（記憶體不夠時）：照樣走到總結，說出是哪個檔沒回報。
+#[test]
+fn alone_one_whose_wrapper_is_killed_still_gets_a_summary() {
+    let ran = run_fakes_edited(
+        "tp-alone-killed",
+        &[
+            fake(
+                "solo",
+                "kill -9 $(ps -o ppid= -p \"$TEST_PARALLEL_RUNNER_PID\") \"$TEST_PARALLEL_RUNNER_PID\"",
+            ),
+            fake("a", "exit 0"),
+        ],
+        &[],
+        |script| set_list(script, "alone=", "(solo)"),
+    );
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(
+        ran.all.contains("1 個測試檔沒有回報結果：fake/solo"),
+        "{}",
+        ran.all
+    );
+    assert!(
+        ran.last_line().starts_with("2 個測試檔：1 過、1 不過"),
+        "{}",
+        ran.all
+    );
+}
+
 /// 把腳本裡 `key` 開頭那行清單換成 `value`。
 fn set_list(script: String, key: &str, value: &str) -> String {
     let old = script.lines().find(|l| l.starts_with(key)).unwrap();

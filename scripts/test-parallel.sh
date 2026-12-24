@@ -287,7 +287,7 @@ if [ -n "$ordered" ]; then
 fi
 if [ -n "$solo" ]; then
   while IFS= read -r line; do
-    together bash -c "$one" _ "$line" < /dev/null # 跟 xargs 那段一樣；不接的話，讀輸入的測試會吃掉後面的清單
+    together bash -c "$one" _ "$line" < /dev/null || xrc=$? # 包著測試的那層被砍時也要走到總結。接 /dev/null 跟 xargs 那段一樣：不接的話，讀輸入的測試會吃掉後面的清單
   done <<< "${solo%$'\n'}"
 fi
 
@@ -316,7 +316,7 @@ fi
 got=$(wc -l < "$RESULTS")
 if [ "$got" -ne "$total" ]; then echo "結果有 $got 筆、測試檔有 $total 個，對不上"; fi
 if [ "$xrc" -ne 0 ]; then
-  echo "xargs 結束碼 $xrc（不該發生：每個測試檔都包成一律回 0）"
+  echo "起測試的那層結束碼 $xrc（不該發生：每個測試檔都包成一律回 0）"
 fi
 echo "標了 ignore、這次沒直接跑：$(awk -F'\t' '{ n += $5 } END { print n + 0 }' "$RESULTS") 支（要人自己跑的，加上別的測試會叫起來的幾支小幫手）"
 summary="$total 個測試檔：$((total - fail)) 過、$fail 不過；"
