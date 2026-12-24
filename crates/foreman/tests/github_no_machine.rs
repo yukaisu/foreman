@@ -444,3 +444,83 @@ fn a_rerun_that_really_fails_goes_back_to_the_ai() {
         d.sends_back(gate, "檢查甲", "重跑的這次真的紅");
     }
 }
+
+/// 換成另一輪（編號 `run`）的同樣幾關，結論都是 `conclusion`。
+fn another_run(scene: &Scene, run: u64, conclusion: &str) -> Vec<Value> {
+    let mut rows = scene.rows.clone();
+    for r in &mut rows {
+        let url = r["detailsUrl"].as_str().unwrap();
+        r["detailsUrl"] = json!(url.replace("/7001/", &format!("/{run}/")));
+        r["conclusion"] = json!(conclusion);
+        if conclusion.is_empty() {
+            r["status"] = json!("IN_PROGRESS");
+        }
+    }
+    rows
+}
+
+/// 付款恢復後另開一輪（把 PR 關掉再打開）：新的那輪在跑、或還沒跑到最後一關就等，綠了就往下。
+/// 等的時候每一輪都會再判一次，問過的關不再問 GitHub（每小時只准問 5,000 次）。
+#[test]
+fn a_newer_run_after_paying_is_waited_for_without_asking_again_and_then_passes() {
+    for gate in GATES {
+        let mut d = desk(&format!("nm-newer-{gate}"));
+        let old = Scene::whole(&d.head());
+        let mut scene = old.clone();
+        scene.rows.extend(another_run(&old, 8001, ""));
+        d.show(&scene);
+        let mut rounds = 0;
+        let o = d.act_marked(gate, true, &mut |_, m| {
+            rounds += usize::from(m == "github:again");
+        });
+        assert!(broken(o).contains("還沒有結果"), "{gate}");
+        assert!(rounds >= 3, "{gate}：只轉了 {rounds} 輪，看不出有沒有重問");
+        let mut asked = d.site.hub_state().asked;
+        asked.sort();
+        assert_eq!(
+            asked,
+            [RUN.to_string(), notes_of(104), notes_of(105), notes_of(106)],
+            "{gate}：一輪問一次、三關的說明各問一次"
+        );
+
+        // 前兩關綠了，總結果還沒建立。
+        let mut scene = old.clone();
+        let fresh = another_run(&old, 8001, "SUCCESS");
+        let early = fresh.iter().filter(|r| r["name"] != "總結果").cloned();
+        scene.rows.extend(early);
+        d.show(&scene);
+        let why = broken(d.act_short(gate));
+        assert!(why.contains("還沒有結果"), "{gate}：{why}");
+        assert_eq!(d.merges(), 0);
+
+        // 新的那輪只是整輪跳過：不算較新的結果，照樣停下。
+        let mut scene = old.clone();
+        scene.rows.extend(another_run(&old, 8001, "SKIPPED"));
+        d.show(&scene);
+        d.stops(gate, ALL);
+
+        let mut scene = old.clone();
+        scene.rows.extend(fresh);
+        d.show(&scene);
+        let want = if gate == "merge" {
+            "merged"
+        } else {
+            "mergeable"
+        };
+        let o = d.act(gate);
+        assert_eq!(pr_of(&o).state, want, "{o:?}");
+    }
+}
+
+/// 舊的一輪被取消、新的一輪整輪沒開機器：停下。找較新的一輪時看不到沒開機器的那幾列的話，被取消的會變回紅、退回給 AI。
+#[test]
+fn a_cancelled_run_followed_by_one_without_machines_stops() {
+    let mut d = desk("nm-cancelled");
+    for gate in GATES {
+        let mut scene = Scene::whole(&d.head());
+        let old = another_run(&scene, 6001, "CANCELLED");
+        scene.rows.splice(0..0, old);
+        d.show(&scene);
+        d.stops(gate, ALL);
+    }
+}

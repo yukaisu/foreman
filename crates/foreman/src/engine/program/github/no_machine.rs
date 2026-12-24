@@ -12,7 +12,7 @@
 //! 第 4、5 項之間：同一輪有更新的一次重跑，就是「正在重跑、清單還列著舊的那筆」，等它，不停在同一句話。
 //! 全部只讀。`gh` 自己回錯（斷線、限流、404）照 `retrying` 重試，不當成哪一種。
 
-use super::wait_ci::{Ci, judge, name, word};
+use super::wait_ci::{Ci, Newer, judge, judge_except, name, newer, place, word};
 use super::{Ctx, Step, broken, gh_json};
 use crate::guard::prints::AGAIN;
 use serde_json::Value;
@@ -44,20 +44,26 @@ pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> 
         return Ok(seen);
     }
     let mut runs = BTreeMap::new();
-    let (mut kept, mut names) = (Vec::new(), Vec::new());
+    let (mut off, mut names) = (Vec::new(), Vec::new());
     let (mut said, mut waiting) = (None, false);
     // 已經有一關真的紅也問完：原因只列真的紅的。
-    for r in rows {
-        match ask(ctx, r, at, &mut runs, known)? {
-            Asked::Red => kept.push(r.clone()),
-            Asked::Rerunning => waiting = true,
-            Asked::Off(text) => {
+    for (i, r) in rows.iter().enumerate() {
+        let asked = ask(ctx, r, at, &mut runs, known)?;
+        if matches!(asked, Asked::Red) {
+            continue;
+        }
+        off.push(i);
+        match (newer(rows, r), asked) {
+            // 較新的一輪（付款恢復後另開的）有同一關的結果：看那一列。
+            (Newer::SameCheck, _) => {}
+            (Newer::None, Asked::Off(text)) => {
                 names.push(name(r));
                 said.get_or_insert(text);
             }
+            _ => waiting = true,
         }
     }
-    let left = judge(&kept);
+    let left = judge_except(rows, &off);
     if matches!(left, Ci::Red(_)) {
         return Ok(left);
     }
@@ -70,16 +76,6 @@ pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> 
         None if waiting => Ci::Running,
         None => left,
     })
-}
-
-/// `https://github.com/<repo>/actions/runs/<輪>/job/<關>` → （repo, 輪, 關）。
-fn place(r: &Value) -> Option<(&str, u64, u64)> {
-    let rest = r["detailsUrl"]
-        .as_str()?
-        .strip_prefix("https://github.com/")?;
-    let (repo, rest) = rest.split_once("/actions/runs/")?;
-    let (run, job) = rest.split_once("/job/")?;
-    Some((repo, run.parse().ok()?, job.parse().ok()?))
 }
 
 /// 這一關是哪一種。`runs` 是這次判讀裡問過的輪（一輪只問一次）。
