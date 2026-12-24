@@ -37,5 +37,5 @@ test('其他錯第一次就丟，不再試', async () => {
 
 test('檢查裡的截圖都走 snap', async () => {
   const text = await readFile(new URL('../../scripts/web-check.mjs', import.meta.url), 'utf8');
-  assert.deepEqual(text.match(/[\w)]+\.screenshot\(/g), ['on.screenshot(']);
+  assert.deepEqual(text.match(/\.screenshot\(/g), ['.screenshot(']);
 });

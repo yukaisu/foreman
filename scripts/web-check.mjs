@@ -76,6 +76,7 @@ function versionKey(v) {
 }
 
 // 截圖都走這支。機器忙、好幾個瀏覽器同時開時，瀏覽器偶爾回「截不到」，畫面本身沒事：隔半秒再截，最多 3 次。其他錯照丟。
+// 2026-12-24 兩種檢查同時起 8 次有 2 次截不到。隔半秒連三次都截不到就不是一時忙，是真的壞了；一輪裡常常要再截才調這兩個數字。
 export async function snap(on, opts, gapMs = 500) {
   for (let n = 1; ; n++) {
     try {
@@ -1842,9 +1843,16 @@ async function checkFixes(browser, srvUrl, doc) {
   }, { expectNet: true });
   // 時鐘往後撥 91 秒（每 30 秒換一次字；只撥 61 秒時，剛好在打開後重拿過一次整包的話，第 60 秒那次還差幾毫秒才滿一分鐘）：「等了多久」「多久沒動」的字照元素帶的時間換新；打開著的目標下拉還是同一個元素、焦點還在（沒有整片重畫）。
   await add(at('normal'), '時間的字自己更新', async (page) => {
+    // 通知那條線連上時頁面會再拿一次整包：等它回來、處理完才撥。還沒回來就撥的話，等 15 秒沒回算斷線的計時也被撥過，
+    // 頁面會重畫總表、洗掉下拉（不是換字造成的）。這段不擋通知那條線，才走得到「再拿一次、內容沒變就不重畫」。
+    let packs = 0;
+    page.on('requestfinished', (r) => new URL(r.url()).pathname.endsWith('/api/home') && packs++);
     await page.clock.install();
     await page.reload({ waitUntil: 'load' });
     if (!(await waitReady(page))) return ['頁面沒畫完'];
+    for (const until = Date.now() + 5000; packs < 2 && Date.now() < until; ) await page.waitForTimeout(50);
+    if (packs < 2) return ['5 秒內沒有再拿一次整包（通知那條線沒連上）'];
+    await page.waitForTimeout(500);
     const read = () => page.$$eval('#board [data-ago]', (els) => els.map((e) => [e.dataset.agoKind, Number(e.dataset.ago), e.textContent]));
     const before = await read();
     await page.evaluate(() => {
@@ -4422,18 +4430,20 @@ async function walkAsk(browser, f, look) {
     let firstAt = Date.now();
     const held = (await job())?.held ?? [];
     if (held.length !== 1 || held[0].question === null) bad.push(`答題：選了第一題該有一筆在等 10 秒：${JSON.stringify(held)}`);
-    // 倒數加〔復原〕：那行寫你選了什麼；4 秒內倒數的秒數要變小（main.js 每秒換字；機器忙時會晚一點換，所以不只讀一次）。
+    // 倒數加〔復原〕：那行寫你選了什麼；4 秒內倒數的秒數要變小兩次（main.js 每秒換字；機器忙時會晚一點換，所以不固定隔多久讀）。
+    // 只等 4 秒：選了 10 秒後就送出，後面還要留時間按〔復原〕。
     const wait = `${row} [data-held-id]`;
     const line = await page.textContent(wait).catch(() => null);
     if (!line?.startsWith('你選了「CSV」（待辦清單要匯出成哪種格式？），')) bad.push(`答題：選了第一題後那列寫「${line}」，該有「你選了「CSV」（待辦清單要匯出成哪種格式？），…」`);
     const left = () => page.textContent(`${wait} [data-held="answer"]`).then((t) => Number(/^(\d+) 秒後送出$/.exec(t ?? '')?.[1] ?? NaN), () => NaN);
     const l1 = await left();
-    let l2 = l1;
-    for (const until = Date.now() + 4000; !(l1 > l2) && Date.now() < until; ) {
+    const counts = [l1];
+    for (const until = Date.now() + 4000; counts.length < 3 && Date.now() < until; ) {
       await page.waitForTimeout(200);
-      l2 = await left();
+      const l = await left();
+      if (l < counts.at(-1)) counts.push(l);
     }
-    if (!(l1 > l2)) bad.push(`答題：倒數沒往下數（4 秒內讀到 ${l1}、${l2}）`);
+    if (counts.length < 3) bad.push(`答題：倒數沒有每秒往下數（4 秒內只讀到 ${counts.join('、')}）`);
     await look('ask-2-undo', page);
     // 刻意不等〔復原〕的回覆就往下選：回覆前再選同一個，新選的要留著（防連按那層會先等〔復原〕有結果）。
     await page.click(`${wait} button[data-button="B74"]`).catch(() => bad.push('答題：那行沒有〔復原〕'));
