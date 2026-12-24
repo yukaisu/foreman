@@ -3,7 +3,7 @@
 //! 為什麼另開一個檔：tests/claude_real.rs 整支是合併前要跑的（驗收指令跑它全部），這支要兩個多小時，不放進去。
 //! GitHub 上不跑（`#[ignore]`）：要這台機器的訂閱登入，約 15 次最便宜模型的呼叫。
 //! 誰在什麼時候跑：改到工人回報、巡查續期與過期、步驟表時限的人，或想確認新版 Claude Code 撐得住長時間的人，在本機跑
-//!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_long -- --ignored --nocapture
+//!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_long:: -- --ignored --nocapture
 //! （模型換成別的用環境變數 FOREMAN_TEST_MODEL。）跟 tests/claude_real.rs 共用一份 Claude Code 版本紀錄，
 //! 沒有驗過的版本時 `foreman run --ai claude` 會先跑一輪 `foreman claude-check`。
 //!

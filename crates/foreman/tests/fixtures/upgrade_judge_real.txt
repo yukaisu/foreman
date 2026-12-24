@@ -1,6 +1,6 @@
 # tests/upgrade_judge_real.rs 第 1 支真跑後寫的，不要手改。
 # 第 3 支比對「指紋」那行；改了題目檔、改版用的表或答案格式就要重跑：
-#   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture
+#   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all upgrade_judge_real:: -- --ignored --nocapture
 指紋：772cd36a644a597302af0ce69539b3c844fadfbdc97fb85eed7a5857e171ef6b
 日期：2026-12-16
 輪數：3

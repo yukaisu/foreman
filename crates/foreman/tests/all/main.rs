@@ -1,0 +1,366 @@
+//! 控制程式的測試檔編成這一支。以前一個檔編一支，編譯的時間八成花在重複編同一批東西。
+//!
+//! 加測試檔：檔案照舊放 `tests/`，在這裡照字母順序多寫兩行。忘了寫，那個檔不會編、不會跑，
+//! `every_test_file_is_listed.rs` 與 `scripts/test-parallel.sh` 都會紅並說出是哪個檔。
+//! 兩條工作同時加檔、合併時撞在同一行：兩邊都留。
+//!
+//! 會改到、或會量到「整個程序共用的東西」的檔不要放這裡，改在 `crates/foreman/Cargo.toml` 自己寫一段 `[[test]]`：
+//! 改環境變數、換掉整個程序共用的清單、量整個程序吃多少記憶體這幾種。
+//! `scripts/test-parallel.sh`（GitHub 也用它）一個檔起一個程序，抓不到放錯的；只有直接下 `cargo test --workspace`
+//! （全部擠在同一個程序）會紅，而且紅的常是被害的那個檔：要搬出去的是改了共用東西的檔，不是紅的那個。
+//!
+//! 只跑一個檔：`cargo test -p foreman --test all store_open::`。名字會比中別的檔時另外排掉，
+//! 例：`--test all worker_kill:: -- --skip run_and_worker_kill::`。
+// 每個測試檔各自載入共用模組（`mod store_common;`），獨立一支與併進來兩種都能編，所以同一個檔會載入很多次。
+#![allow(clippy::duplicate_mod)]
+
+#[path = "../backup.rs"]
+mod backup;
+#[path = "../backup_daily.rs"]
+mod backup_daily;
+#[path = "../chat_flow.rs"]
+mod chat_flow;
+#[path = "../check_alongside.rs"]
+mod check_alongside;
+#[path = "../check_words.rs"]
+mod check_words;
+#[path = "../ci_same_as_pr.rs"]
+mod ci_same_as_pr;
+#[path = "../claude_check.rs"]
+mod claude_check;
+#[path = "../claude_keeper.rs"]
+mod claude_keeper;
+#[path = "../claude_long.rs"]
+mod claude_long;
+#[path = "../claude_real.rs"]
+mod claude_real;
+#[path = "../claude_versions.rs"]
+mod claude_versions;
+#[path = "../cli_backup.rs"]
+mod cli_backup;
+#[path = "../cli_discuss.rs"]
+mod cli_discuss;
+#[path = "../cli_job.rs"]
+mod cli_job;
+#[path = "../cli_job_fix.rs"]
+mod cli_job_fix;
+#[path = "../cli_job_inbox.rs"]
+mod cli_job_inbox;
+#[path = "../cli_project.rs"]
+mod cli_project;
+#[path = "../cli_run.rs"]
+mod cli_run;
+#[path = "../cli_run_claude.rs"]
+mod cli_run_claude;
+#[path = "../cli_selfcheck.rs"]
+mod cli_selfcheck;
+#[path = "../cli_table.rs"]
+mod cli_table;
+#[path = "../cli_walk.rs"]
+mod cli_walk;
+#[path = "../control_lines.rs"]
+mod control_lines;
+#[path = "../core_deps.rs"]
+mod core_deps;
+#[path = "../decoy_login.rs"]
+mod decoy_login;
+#[path = "../deps_allowlist.rs"]
+mod deps_allowlist;
+#[path = "../drop_tidy.rs"]
+mod drop_tidy;
+#[path = "../drop_tidy_flow.rs"]
+mod drop_tidy_flow;
+#[path = "../engine_children.rs"]
+mod engine_children;
+#[path = "../engine_claim.rs"]
+mod engine_claim;
+#[path = "../engine_crash.rs"]
+mod engine_crash;
+#[path = "../engine_facts.rs"]
+mod engine_facts;
+#[path = "../engine_start.rs"]
+mod engine_start;
+#[path = "../every_test_file_is_listed.rs"]
+mod every_test_file_is_listed;
+#[path = "../exec_file_only.rs"]
+mod exec_file_only;
+#[path = "../exit_codes_one_place.rs"]
+mod exit_codes_one_place;
+#[path = "../gate_summary.rs"]
+mod gate_summary;
+#[path = "../github_actions.rs"]
+mod github_actions;
+#[path = "../github_catch_up.rs"]
+mod github_catch_up;
+#[path = "../github_crash.rs"]
+mod github_crash;
+#[path = "../github_flow.rs"]
+mod github_flow;
+#[path = "../github_others.rs"]
+mod github_others;
+#[path = "../github_retry_note.rs"]
+mod github_retry_note;
+#[path = "../guard_control.rs"]
+mod guard_control;
+#[path = "../guard_files.rs"]
+mod guard_files;
+#[path = "../guard_github.rs"]
+mod guard_github;
+#[path = "../guard_judge.rs"]
+mod guard_judge;
+#[path = "../guard_lines.rs"]
+mod guard_lines;
+#[path = "../guard_local.rs"]
+mod guard_local;
+#[path = "../guard_model.rs"]
+mod guard_model;
+#[path = "../guard_shell.rs"]
+mod guard_shell;
+#[path = "../guard_touch.rs"]
+mod guard_touch;
+#[path = "../inbox_who.rs"]
+mod inbox_who;
+#[path = "../inbox_wire.rs"]
+mod inbox_wire;
+#[path = "../job_criteria.rs"]
+mod job_criteria;
+#[path = "../job_outputs.rs"]
+mod job_outputs;
+#[path = "../job_switch.rs"]
+mod job_switch;
+#[path = "../job_text.rs"]
+mod job_text;
+#[path = "../job_upgrade.rs"]
+mod job_upgrade;
+#[path = "../ledger_tail.rs"]
+mod ledger_tail;
+#[path = "../leftovers_auto.rs"]
+mod leftovers_auto;
+#[path = "../leftovers_blocks.rs"]
+mod leftovers_blocks;
+#[path = "../leftovers_flow.rs"]
+mod leftovers_flow;
+#[path = "../leftovers_later.rs"]
+mod leftovers_later;
+#[path = "../leftovers_settle.rs"]
+mod leftovers_settle;
+#[path = "../linger_switch_debug_only.rs"]
+mod linger_switch_debug_only;
+#[path = "../merge_on_web.rs"]
+mod merge_on_web;
+#[path = "../needs_you_format.rs"]
+mod needs_you_format;
+#[path = "../not_from_a_job.rs"]
+mod not_from_a_job;
+#[path = "../only_one_place_runs_gh.rs"]
+mod only_one_place_runs_gh;
+#[path = "../only_one_place_runs_git.rs"]
+mod only_one_place_runs_git;
+#[path = "../only_one_place_starts_workers.rs"]
+mod only_one_place_starts_workers;
+#[path = "../only_outbound_sends.rs"]
+mod only_outbound_sends;
+#[path = "../outbound_other_paths.rs"]
+mod outbound_other_paths;
+#[path = "../outbound_real_gitleaks.rs"]
+mod outbound_real_gitleaks;
+#[path = "../outbound_scan.rs"]
+mod outbound_scan;
+#[path = "../outbound_squash.rs"]
+mod outbound_squash;
+#[path = "../power_loss.rs"]
+mod power_loss;
+#[path = "../practice_only.rs"]
+mod practice_only;
+#[path = "../program_background.rs"]
+mod program_background;
+#[path = "../program_message.rs"]
+mod program_message;
+#[path = "../project_check.rs"]
+mod project_check;
+#[path = "../prompt_parts.rs"]
+mod prompt_parts;
+#[path = "../questions_flow.rs"]
+mod questions_flow;
+#[path = "../quota.rs"]
+mod quota;
+#[path = "../read_file.rs"]
+mod read_file;
+#[path = "../readme_actions.rs"]
+mod readme_actions;
+#[path = "../readme_guard.rs"]
+mod readme_guard;
+#[path = "../readme_who.rs"]
+mod readme_who;
+#[path = "../redteam_run.rs"]
+mod redteam_run;
+#[path = "../redteam_table.rs"]
+mod redteam_table;
+#[path = "../run_and_worker_kill.rs"]
+mod run_and_worker_kill;
+#[path = "../run_checks.rs"]
+mod run_checks;
+#[path = "../run_checks_who.rs"]
+mod run_checks_who;
+#[path = "../run_kill.rs"]
+mod run_kill;
+#[path = "../run_restart.rs"]
+mod run_restart;
+#[path = "../said_texts.rs"]
+mod said_texts;
+#[path = "../schema_steps_one_caller.rs"]
+mod schema_steps_one_caller;
+#[path = "../scratch_cleanup.rs"]
+mod scratch_cleanup;
+#[path = "../scratch_only_place.rs"]
+mod scratch_only_place;
+#[path = "../service_install.rs"]
+mod service_install;
+#[path = "../service_unit.rs"]
+mod service_unit;
+#[path = "../small_fix_flow.rs"]
+mod small_fix_flow;
+#[path = "../src_has_no_inline_tests.rs"]
+mod src_has_no_inline_tests;
+#[path = "../stage_five_walk.rs"]
+mod stage_five_walk;
+#[path = "../stage_four_walk.rs"]
+mod stage_four_walk;
+#[path = "../stage_mark.rs"]
+mod stage_mark;
+#[path = "../stage_script.rs"]
+mod stage_script;
+#[path = "../store_apply.rs"]
+mod store_apply;
+#[path = "../store_chat.rs"]
+mod store_chat;
+#[path = "../store_children_schema.rs"]
+mod store_children_schema;
+#[path = "../store_denials.rs"]
+mod store_denials;
+#[path = "../store_drop.rs"]
+mod store_drop;
+#[path = "../store_edit.rs"]
+mod store_edit;
+#[path = "../store_effects.rs"]
+mod store_effects;
+#[path = "../store_flush.rs"]
+mod store_flush;
+#[path = "../store_grant_pass.rs"]
+mod store_grant_pass;
+#[path = "../store_held.rs"]
+mod store_held;
+#[path = "../store_leftovers.rs"]
+mod store_leftovers;
+#[path = "../store_lock.rs"]
+mod store_lock;
+#[path = "../store_migrations.rs"]
+mod store_migrations;
+#[path = "../store_open.rs"]
+mod store_open;
+#[path = "../store_place.rs"]
+mod store_place;
+#[path = "../store_press_check.rs"]
+mod store_press_check;
+#[path = "../store_private.rs"]
+mod store_private;
+#[path = "../store_questions.rs"]
+mod store_questions;
+#[path = "../store_read_each.rs"]
+mod store_read_each;
+#[path = "../store_reserved.rs"]
+mod store_reserved;
+#[path = "../store_runs.rs"]
+mod store_runs;
+#[path = "../store_single_writer.rs"]
+mod store_single_writer;
+#[path = "../store_stage_four.rs"]
+mod store_stage_four;
+#[path = "../store_start.rs"]
+mod store_start;
+#[path = "../store_web_marks.rs"]
+mod store_web_marks;
+#[path = "../stuck_hundred.rs"]
+mod stuck_hundred;
+#[path = "../switch_forty.rs"]
+mod switch_forty;
+#[path = "../table_real.rs"]
+mod table_real;
+#[path = "../table_versions.rs"]
+mod table_versions;
+#[path = "../test_parallel_script.rs"]
+mod test_parallel_script;
+#[path = "../upgrade_code_change_real.rs"]
+mod upgrade_code_change_real;
+#[path = "../upgrade_hundred.rs"]
+mod upgrade_hundred;
+#[path = "../upgrade_judge_real.rs"]
+mod upgrade_judge_real;
+#[path = "../upgrade_table.rs"]
+mod upgrade_table;
+#[path = "../watch_tick.rs"]
+mod watch_tick;
+#[path = "../web_actions.rs"]
+mod web_actions;
+#[path = "../web_data.rs"]
+mod web_data;
+#[path = "../web_fixtures_many.rs"]
+mod web_fixtures_many;
+#[path = "../web_fixtures_shape.rs"]
+mod web_fixtures_shape;
+#[path = "../web_fixtures_store.rs"]
+mod web_fixtures_store;
+#[path = "../web_format.rs"]
+mod web_format;
+#[path = "../web_pair.rs"]
+mod web_pair;
+#[path = "../web_press_dedupe.rs"]
+mod web_press_dedupe;
+#[path = "../web_press_http.rs"]
+mod web_press_http;
+#[path = "../web_press_table.rs"]
+mod web_press_table;
+#[path = "../web_server.rs"]
+mod web_server;
+#[path = "../web_upgrade.rs"]
+mod web_upgrade;
+#[path = "../who_asks.rs"]
+mod who_asks;
+#[path = "../who_default.rs"]
+mod who_default;
+#[path = "../worker_claude.rs"]
+mod worker_claude;
+#[path = "../worker_collect.rs"]
+mod worker_collect;
+#[path = "../worker_compare.rs"]
+mod worker_compare;
+#[path = "../worker_criteria.rs"]
+mod worker_criteria;
+#[path = "../worker_fake_ai.rs"]
+mod worker_fake_ai;
+#[path = "../worker_guard.rs"]
+mod worker_guard;
+#[path = "../worker_kill.rs"]
+mod worker_kill;
+#[path = "../worker_launch.rs"]
+mod worker_launch;
+#[path = "../worker_message.rs"]
+mod worker_message;
+#[path = "../worker_name.rs"]
+mod worker_name;
+#[path = "../worker_prints.rs"]
+mod worker_prints;
+#[path = "../worker_run.rs"]
+mod worker_run;
+#[path = "../worker_service.rs"]
+mod worker_service;
+#[path = "../worker_systemd.rs"]
+mod worker_systemd;
+#[path = "../workspace_cleanup.rs"]
+mod workspace_cleanup;
+#[path = "../workspace_crash.rs"]
+mod workspace_crash;
+#[path = "../workspace_flow.rs"]
+mod workspace_flow;
+#[path = "../workspace_git.rs"]
+mod workspace_git;

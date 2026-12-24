@@ -213,3 +213,10 @@ pub fn sweep(root: &Path, now: SystemTime) {
         let _ = std::fs::remove_dir_all(entry.path());
     }
 }
+
+/// 測試叫自己的執行檔時要帶的完整名字：併在 `all` 裡時前面有檔名那段，自己一支時沒有。`module` 傳 `module_path!()`。
+pub fn test_name(module: &str, test: &str) -> String {
+    module
+        .split_once("::")
+        .map_or_else(|| test.to_string(), |(_, file)| format!("{file}::{test}"))
+}

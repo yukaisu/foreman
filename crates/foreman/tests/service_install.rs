@@ -597,7 +597,7 @@ fn scene_5_building_a_stage_stops_services_whose_test_program_is_gone() {
         .args([
             "--ignored",
             "--exact",
-            "helper_build_a_stage",
+            &scratch::test_name(module_path!(), "helper_build_a_stage"),
             "--nocapture",
         ])
         .env("ORPHAN_PROBE", "1")

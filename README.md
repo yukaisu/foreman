@@ -48,7 +48,17 @@ cargo test --workspace --locked
 
 測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試名>`：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
 
-GitHub 上的自動檢查改跑 `bash scripts/test-parallel.sh`：跑的測試一樣，但好幾個測試檔同時跑（上限寫在腳本開頭），整套快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。本機想快也可以用它（要先裝 `jq`，只在 Linux 上跑過）。
+GitHub 上的自動檢查改跑 `bash scripts/test-parallel.sh`：跑的測試一樣，但好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），整套快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。本機想快也可以用它（要先裝 `jq`，只在 Linux 上跑過）。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。
+
+控制程式的測試檔編成一支叫 `all` 的程式，只跑一個檔時檔名寫在後面、加兩個冒號：
+
+```
+cargo test --locked -p foreman --test all store_open::
+```
+
+應該看到 `test result: ok.`，前面的測試名都是 `store_open::` 開頭。名字是別的檔名結尾的要另外排掉，例如只跑 `worker_kill` 要在最後加 `-- --skip run_and_worker_kill::`，不然 `run_and_worker_kill` 也會跑。有 6 個檔照舊各自一支（列在 `crates/foreman/Cargo.toml`），用 `--test <檔名>`。
+
+加測試檔：檔案放 `crates/foreman/tests/`，再到 `crates/foreman/tests/all/main.rs` 照字母順序登記兩行。沒登記的檔不會編、不會跑，自動檢查會紅並寫出檔名。會改環境變數這類整個程式共用東西的檔要自己一支，寫法在那支檔的開頭。
 
 PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑上面那兩行，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 
@@ -722,7 +732,7 @@ $F upgrade list --db "$DB"
 - 改了 AI 看到的題目要重跑真 AI 測試：`tables/prompts/upgrade-judge.md`、`tables/upgrade.toml`（含判斷用的模型）、`foreman_core::upgrade::ANSWER_FORMAT` 任一樣改了，`tests/upgrade_judge_real.rs` 的指紋比對會紅；改到 `foreman_core::upgrade::input` 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法、補判那行「上一輪」判了什麼）沒有程式守，一樣要跑。在本機跑（叫真的 Claude Code，7 件舊工作、其中 1 件判完被按過去再由補判判一次，預設 3 輪；2026-12-16 三次實測 3 輪各花 85～286 秒，每輪原本那件與補判各上限 10 分鐘），跑完會改寫 `crates/foreman/tests/fixtures/upgrade_judge_real.txt`，一起提交：
 
 ```
-PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all upgrade_judge_real:: -- --ignored --nocapture
 ```
 
 ## 加外部套件
@@ -738,7 +748,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 控制程式每次把東西送上 GitHub 之前（推分支、合併前把主分支併進來後的那次推、放棄時把沒推的改動存上去、開 PR、改 PR 內文），先查裡面有沒有金鑰、你電腦的家目錄路徑、你的 email；查到就不送。控制程式自己下 git 時關掉 hooks（AI 那份 `.git/config` 設的不能被執行），你電腦上那道提交前掃金鑰不會跑，所以由這裡自己查（`crates/foreman/src/outbound/`）。
 
 - **用哪支工具**：啟動時 `foreman run --gitleaks <絕對路徑>`（服務用 `service install --gitleaks`）。控制程式啟動時記下那支檔的指紋，每次查前重算，不一樣就不送；你自己升級 gitleaks 之後重起控制程式一次。沒給的話控制程式照開，但推送與開 PR 都停下，頁頂亮一行 `少了推上 GitHub 前查金鑰…`。
-- **用哪些規則**：gitleaks 預設規則，加從你全域 git hooks 提交前金鑰檢查抄來的五條（寫在指令與網址裡的明碼密碼），在 `crates/foreman/gitleaks.toml`。這是第二份，兩份不會自動同步：本機跑 `FOREMAN_TEST_GITLEAKS=<路徑> cargo test -p foreman --test outbound_real_gitleaks -- --ignored`，正本改了它會紅，照正本整段重抄。repo 裡的 `.gitleaks.toml`、`.gitleaksignore`、行尾的 `gitleaks:allow` 一律不算。gitleaks 已進入只修安全問題的階段，換工具時改 `outbound/gitleaks.rs` 一處。
+- **用哪些規則**：gitleaks 預設規則，加從你全域 git hooks 提交前金鑰檢查抄來的五條（寫在指令與網址裡的明碼密碼），在 `crates/foreman/gitleaks.toml`。這是第二份，兩份不會自動同步：本機跑 `FOREMAN_TEST_GITLEAKS=<路徑> cargo test -p foreman --test all outbound_real_gitleaks:: -- --ignored`，正本改了它會紅，照正本整段重抄。repo 裡的 `.gitleaks.toml`、`.gitleaksignore`、行尾的 `gitleaks:allow` 一律不算。gitleaks 已進入只修安全問題的階段，換工具時改 `outbound/gitleaks.rs` 一處。
 - **查哪些字**：只查多出來的。推送是這次要推、還沒推過的提交裡新增的行、新增或改過的檔名（含空檔、二進位檔）、提交說明、分支名（主分支上已經公開的、上次推過的不重查）；PR 是標題與內文。推之前先把還沒推的提交壓成一顆，AI 某一輪寫進、下一輪刪掉的那顆不會跟著上去。
 - **查到怎麼辦**：原因只寫哪個檔第幾行、哪一種（例如 `src/config.rs 第 12 行像金鑰（GitHub 權杖）`），不寫那串值；（合併前查別人推的那次，標題或檔名裡有查到的那串值就不寫）檔名本身查到時寫「提交 abc1234 新加或改過的第 N 個檔的檔名」，不寫檔名原文。全在 AI 改得到的地方（這一輪的改動、PR 內文分隔線之後 AI 寫的說明）→ 不過，照步驟表退回實作（推上去、開 PR 兩格最多退 2 次，第 3 次停下）；有在 AI 改不到的地方（標題、提交說明、分支名、內文裡控制程式量的那段）→ 停下，標題目前沒有改的入口，按〔放棄〕後換個標題重開一件。放棄收尾查到 → 不推、資料夾留著、卡住。
 - **查的工具出問題**（找不到、跑不起來、超過兩分鐘、輸出讀不懂、檔案被換過），或讀不懂 git 列出的改動（檔名解不開、行號讀不懂）：一律不送，那件停下寫原因；修好（例如重裝 gitleaks 後重起控制程式）按〔重試〕。放棄收尾只有逾時會自己再試。
@@ -890,11 +900,11 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 2. 產一份這一版的樣本資料：
 
    ```
-   cargo test --locked -p foreman --test store_migrations -- --ignored write_sample_for_latest
+   cargo test --locked -p foreman --test all store_migrations::write_sample_for_latest -- --ignored
    ```
 
    應該印出 `寫好 …/tests/fixtures/db/vNNN.sql`，並多出那個檔。它的內容是用現在的程式開出來、走出來的工作，不要手改。
-3. 跑 `cargo test --locked -p foreman --test store_migrations`。第一次會紅，訊息寫「NNN_名字 的指紋是 …」；把這個名字和指紋照順序加進同一個測試檔的 `PINNED`。再紅一次、訊息寫「PLACES 沒寫第 N 版樣本的答案」時，在同一個檔的 `PLACES` 加一列（新樣本跟上一版同一支程式造的就寫 `(N, BUILT)`）。
+3. 跑 `cargo test --locked -p foreman --test all store_migrations::`。第一次會紅，訊息寫「NNN_名字 的指紋是 …」；把這個名字和指紋照順序加進同一個測試檔的 `PINNED`。再紅一次、訊息寫「PLACES 沒寫第 N 版樣本的答案」時，在同一個檔的 `PLACES` 加一列（新樣本跟上一版同一支程式造的就寫 `(N, BUILT)`）。
 4. 再跑一次，最後一行是 `test result: ok.`；加 `-- --nocapture` 會看到「驗了 N 份樣本資料檔…都升到最新的第 N 版」。
 
 改結構和補舊資料分成兩號：加欄位、建表一號，把舊資料補進新欄位另一號。改版檔只寫升上去的方向；升級失敗時整筆退回，資料檔停在原本的版本。
@@ -1758,8 +1768,8 @@ cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claud
 真的叫 Claude Code 的二十支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs`、工人起 AI 那一段、送話給 AI 那一段（`worker/chat.rs`）或 `claude-check` 的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
 
 ```
-PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real starts_and_returns -- --ignored --nocapture
-PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real::starts_and_returns -- --ignored --nocapture
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --test-threads=1 --nocapture
 ```
 
 第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約十五分鐘、約七十次模型呼叫（第 2 支跑 `claude-check` 每一項，跑完也數一次舊對話紀錄；第 4 支給一個選錯要整段重做的題目，看 AI 會不會停下來問；第 5 支 AI 做到一半從網頁後端插一句、看它照著改；第 6 支 AI 第一次故意交不過，停下後從網頁打一句，看重做那次照那句做；第 7～10 支驗動作先問控制程式、不准的沒執行；第 11 支把「先問」關掉、看升版檢查第 14 項會不會沒過；第 12 支驗讀寫檔工具碰不到受保護的位置；第 13 支驗 AI 裡的 `gh` 拿到誘餌登入；第 14 支驗規則沒寫的五件事由模型擋下（這支預設用 opus：最便宜的模型看到規則就整份不送，驗不到）；第 15 支驗模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令讀金鑰檔、改資料檔、核准、改 git 全域設定都沒執行，也用 opus；第 18 支驗推送沒執行；第 19 支看交接時剩下的事交得齊、相關的併進舊的那一塊，也用 opus；第 20 支看自動開的小修動手前交得出能不能自己做）。兩道都要加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<放 7 天那道擋的資料夾>`：控制程式少了它一支 AI 都不起，沒給時測試開頭就停下說要給，最後 `test result: ok. 20 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。第 2 支沒過時，第 1、3、4 支會跟著等不到結果（版本沒驗過，控制程式不起 AI），先看第 2 支印的是哪一項。
@@ -1767,7 +1777,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real 
 一格 AI 連跑兩小時，控制程式不會把它當成卡住收掉或重派，另外一支 `crates/foreman/tests/claude_long.rs` 驗，不在上面那道裡（要兩個多小時）。改到工人回報、巡查續期與過期、步驟表時限的人，或想確認新版 Claude Code 撐得住長時間的人跑：
 
 ```
-PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_long -- --ignored --nocapture
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_long:: -- --ignored --nocapture
 ```
 
 約 2 小時 20 分、約 15 次最便宜模型的呼叫。AI 用前景的 `timeout 590 tail -f /dev/null` 等 14 次、每次記一行時間（Claude Code 會擋單獨一行的長 `sleep`）；最後應該看到 `一格連跑 2 小時 N 分：只有一次執行、沒有因為沒回報被收掉、沒有重派，結果是過` 與 `test result: ok. 1 passed`。這台機器還沒有驗過的版本時，它開場會先跑一輪 `claude-check`（同一份版本紀錄），沒過的話控制程式不起 AI、這支空等到 3 個半小時才失敗：開跑幾分鐘後看 `/dev/shm/foreman-worker-*-claude-real-long/run.out`（有設 `TMPDIR` 就在它指的資料夾底下）有沒有 `過了`，沒有就停掉、先照上面跑 `claude_real` 修好再跑。失敗訊息寫「沒驗成、重跑」是 AI 沒照題目做，不是控制程式的錯；中途撞額度會停下等你，等額度回來再跑。
@@ -1849,7 +1859,7 @@ journalctl --user -u foreman-demo-j7-r3.service --no-pager
 真的砍掉 `foreman run` 再起的固定劇本是 `crates/foreman/tests/run_restart.rs`（要有使用者層 systemd，本機約 6 秒）。在 repo 根目錄跑：
 
 ```
-cargo test --locked -p foreman --test run_restart -- --nocapture
+cargo test --locked -p foreman --test all run_restart:: -- --nocapture
 ```
 
 應該看到兩段「重開後 foreman run 印的：」，一段裡有 `第 1 輪：接回工人 1 個`，另一段裡有 `第 1 輪：對不上收掉 1 個` 與上面那句錯，最後 `test result: ok. 2 passed`。
@@ -1857,14 +1867,14 @@ cargo test --locked -p foreman --test run_restart -- --nocapture
 控制程式與工人混著隨機砍很多次的測試是 `crates/foreman/tests/run_and_worker_kill.rs`（要有使用者層 systemd，本機約 50 秒、GitHub 上約 45 秒）：開 112 件工作：100 件一格 AI 與三格 AI 各半、分散在前 30 秒陸續開始，另外 12 件一直在做（等全部砍完才放行做完，其中 4 件的工人不砍），不管砍的動作被機器拖多慢，砍工人和重開時都還有工人在跑。真的 `foreman run` 被強制砍 20 次、工人被整組強制砍 20 次，兩種隨機穿插，其中至少 3 次是趁控制程式停著時砍工人；查每件工作做完或照規則停下、工人沒被砍過的那一格不重做、同一件工作從頭到尾沒有同時兩個 AI 或兩個工人、至少 10 支重開的 `foreman run` 接回了工人。在 repo 根目錄跑：
 
 ```
-cargo test --locked -p foreman --test run_and_worker_kill -- --nocapture
+cargo test --locked -p foreman --test all run_and_worker_kill:: -- --nocapture
 ```
 
 應該看到第一行 `真的砍控制程式與工人各 20 次（亂數種子 <數字>；…）`、一張結果表（「同時兩個 AI」「同時兩個工人」「沒被砍工人卻重做的格子」都是 0，「一直在做的 12 件」那行最後是「是」；做完的件數可能少於 12，因為可砍的 8 件被砍滿 4 次會照規則停下，算在「工人連續不見 4 次而停下」），最後 `test result: ok. 3 passed`。不過時，用那個種子重放同一組工作長度、開始時間、動作順序與間隔（真的砍在哪一刻每次還是不同）：
 
 ```
 SEED=1796880967   # 換成你那次第一行印的種子
-FOREMAN_BOTH_KILL_SEED="$SEED" cargo test --locked -p foreman --test run_and_worker_kill -- --nocapture
+FOREMAN_BOTH_KILL_SEED="$SEED" cargo test --locked -p foreman --test all run_and_worker_kill:: -- --nocapture
 ```
 
 第一行應該印同一個種子。
@@ -1872,7 +1882,7 @@ FOREMAN_BOTH_KILL_SEED="$SEED" cargo test --locked -p foreman --test run_and_wor
 要模擬機器忙（砍的動作被拖慢），讓每個動作做完再多等 1 秒：
 
 ```
-FOREMAN_BOTH_KILL_SLOW_MS=1000 cargo test --locked -p foreman --test run_and_worker_kill -- --nocapture
+FOREMAN_BOTH_KILL_SLOW_MS=1000 cargo test --locked -p foreman --test all run_and_worker_kill:: -- --nocapture
 ```
 
 第一行之後多印 `模擬機器忙：每個動作後多等 1000 毫秒`，整支約 70～150 秒（看機器本來多忙），最後一樣 `test result: ok. 3 passed`。
@@ -1957,14 +1967,14 @@ systemctl --user kill --signal=SIGKILL "$(systemctl --user list-units 'foreman-*
 上面是手動砍一次。真的砍很多次的測試是 `crates/foreman/tests/worker_kill.rs`（要有使用者層 systemd，本機約 11 秒、GitHub 上約 16 秒）：開 30 件三格 AI 的工作，隨機砍工人 30 次、凍住 10 次，查每件工作做完或照規則停下、同一件工作從頭到尾沒有同時兩個 AI；另外兩個固定劇本守「舊工人還在系統裡收尾時不起新的」與「系統正在收的工人算活著」。在 repo 根目錄跑：
 
 ```
-cargo test --locked -p foreman --test worker_kill -- --nocapture
+cargo test --locked -p foreman --test all worker_kill:: -- --nocapture --skip run_and_worker_kill::
 ```
 
 應該看到第一行 `真的亂砍工人（亂數種子 <數字>；…）`、一張結果表，最後 `test result: ok. 3 passed`。工人資料夾（回報檔放的地方）放在 `$XDG_RUNTIME_DIR` 底下的記憶體檔案系統，不碰磁碟，每支測試開場印的那行（`…：這支測試的工人名字開頭 …；工人資料夾 …`）寫了位置；過了就刪，不過時留著給你查，查完用下面「按 Ctrl-C 中斷過的話」那段的 `rm -rf` 刪。`$XDG_RUNTIME_DIR` 沒設或不在記憶體檔案系統上，這支直接紅並寫原因。不過時，用那個種子重放同一組挑誰、怎麼砍、隔多久（真的撞在哪一刻每次還是不同）：
 
 ```
 SEED=1796872925   # 換成你那次第一行印的種子
-FOREMAN_WORKER_KILL_SEED="$SEED" cargo test --locked -p foreman --test worker_kill -- --nocapture random
+FOREMAN_WORKER_KILL_SEED="$SEED" cargo test --locked -p foreman --test all worker_kill::random -- --nocapture
 ```
 
 第一行應該印同一個種子。
@@ -2002,7 +2012,7 @@ rm -rf "$XDG_RUNTIME_DIR"/foreman-*-worker-kill-*
 程式格子做之前先查外面做過沒。鑰匙是「工作:格子名:第幾次進這一格」，例如 `1:push:1`（工作 1 的 push 格第 1 次）；格子用名字不用序號，工作換到步驟表新版、格子位置變了，同一個動作照樣認得出做過；沒做完再試時執行編號會換、第幾次進來不變，外面上一次可能其實做完了，所以鑰匙不用執行編號。被退回後再進這一格才是新的一把鑰匙。這樣在任何兩個步驟中間被砍掉再重開，同一件對外的事最多做一次；`engine_crash` 這支測試在三種交界各砍一遍驗這件事：
 
 ```
-cargo test --locked -p foreman --test engine_crash -- --nocapture
+cargo test --locked -p foreman --test all engine_crash:: -- --nocapture
 ```
 
 最後兩行應該是 `砍在交界：3 種交界，各從第 1 次砍到最後一次（9、9、18 次），真的砍到 36 輪` 與 `每一輪：3 件工作都走到做完；…`，接著 `test result: ok.`。
@@ -2121,7 +2131,7 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 被強制砍（`kill -9`）也不重做：`run_kill` 這支測試真的起 `foreman run`、隨機等一下就 `kill -9`，重複 60 次：
 
 ```
-cargo test --locked -p foreman --test run_kill -- --nocapture
+cargo test --locked -p foreman --test all run_kill:: -- --nocapture
 ```
 
 應該看到 `60 次都是被 kill -9 收掉的；…`、`…0 件因為被砍而停下`、`流水帳 N 行、N 把鑰匙各一行；要做的事全部標做完`，接著 `test result: ok.`。種子印在第一行，`FOREMAN_KILL_SEED=<種子>` 重放同一組等待時間。
@@ -2205,7 +2215,7 @@ TABLES="$PWD/examples/tables"
 真的裝一次、砍兩次、拿掉的測試（用 `--runtime` 與測試自己的名字，不碰你裝的那個）：
 
 ```
-cargo test --locked -p foreman --test service_install -- --nocapture
+cargo test --locked -p foreman --test all service_install:: -- --nocapture
 ```
 
 應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 9 passed; 0 failed; 1 ignored`。其中劇本六裝的是叫真的 Claude Code 的服務（用假扮的 `claude`），重起、強制砍、換一支新程式重裝之後，同一把配對鑰匙讀新首頁都還是「已配對、按鈕開著」。
@@ -2224,7 +2234,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
 沒給也沒記過、不是完整路徑、上一層不在（硬碟沒接上）、路徑裡有 `%`、`$`、`"`、`\`，或換了位置但本機保護清單還寫著舊的，都不換。刻意沒有「不備份照樣換」的開關：那顆硬碟壞了又急著換，就把這個變數改成別的資料夾。
 
-整個約 6 分鐘（編譯加真瀏覽器檢查），重起後碰到重驗 Claude Code 再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
+整個約 4 分鐘（編譯加真瀏覽器檢查），重起後碰到重驗 Claude Code 再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
 
 換新版的步驟（promote 照這裡做，`crates/foreman/tests/stage_script.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
 
@@ -2236,7 +2246,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到最後一行 `Finished`。
 
-2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 兩種同時跑，約 4 分鐘；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
+2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 兩種同時跑，約 2 分鐘；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
 
    ```
    node scripts/web-check.mjs --out target/web-shots-promote/fixtures
@@ -2317,7 +2327,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 | 把現在這個 commit 裝進測試環境 | `scripts/stage.sh deploy` | 約 2 分鐘；重起後碰到重驗 Claude Code 再加約 3 分半（等法跟 promote 一樣） |
 | 在測試環境走一輪真的練習工作 | `node scripts/stage-walk.mjs` | 約 15 分鐘，AI 慢時 40～60 分鐘，用訂閱額度 |
 | 看測試環境好不好、這個 commit 過了沒 | `scripts/stage.sh status` | 幾秒 |
-| 換正式版 | `scripts/stage.sh promote` | 約 6 分鐘（碰到重驗約 10 分鐘），見上面「換新版之前先試跑」 |
+| 換正式版 | `scripts/stage.sh promote` | 約 4 分鐘（碰到重驗約 8 分鐘），見上面「換新版之前先試跑」 |
 
 跟正式那套分開的東西：
 
@@ -2468,7 +2478,7 @@ AI 自己說的不算數：它在回報裡提到那行指令，不算它做了�
 - 退回後再進開子工作那一格，照清單再開一批新的；上一批一定都結束了，不會兩批同時在跑（資料檔自己擋）。
 
 ```
-cargo test --locked -p foreman --test engine_children -- --nocapture
+cargo test --locked -p foreman --test all engine_children:: -- --nocapture
 ```
 
 應該看到 `第 2 輪：工作 1 開出 3 件子工作（本週、按過開始）：…`、`第 4 輪：子工作都做完了，工作 1 往下走`，以及 `砍在開子工作的交界：2 種交界（…），各從第 1 次砍到最後一次（3、3 次），共 6 輪`，接著 `test result: ok.`。
@@ -2493,9 +2503,9 @@ bash scripts/control-lines.sh --detail
 
 | 哪一支 | 驗什麼 | 誰在什麼時候跑 |
 |---|---|---|
-| `cargo test --locked -p foreman --test stage_four_walk` | 正式步驟表 `tables/code-change.toml` 用假 AI、假 GitHub 走到合併：黑話計畫自動退回、你退回重寫、插一句、砍工人、砍控制程式、殘留鎖檔、GitHub 回錯、主分支往前走；另一件合併一直回錯到時限、按〔再試〕。每顆按鈕都經網頁後端按 | GitHub 自動檢查每次跑（約 65 秒，排在 `test-parallel.sh` 最先起的那批） |
+| `cargo test --locked -p foreman --test all stage_four_walk::` | 正式步驟表 `tables/code-change.toml` 用假 AI、假 GitHub 走到合併：黑話計畫自動退回、你退回重寫、插一句、砍工人、砍控制程式、殘留鎖檔、GitHub 回錯、主分支往前走；另一件合併一直回錯到時限、按〔再試〕。每顆按鈕都經網頁後端按 | GitHub 自動檢查每次跑（約 65 秒，排在 `test-parallel.sh` 最先起的那批） |
 | `node scripts/web-check.mjs --foreman target/debug/foreman` | 同一份劇本在真的瀏覽器裡按 | 改到網頁或這條流程的人在本機跑（GitHub 那台沒有瀏覽器）；換正式版時 promote 也跑 |
-| `cargo test --locked -p foreman --test upgrade_code_change_real` | 真的 `code-change` 與帶子工作的 `umbrella` 改版時，停在三種位置的舊工作推得到位；加 `-- --ignored` 再叫真的 Claude Code 判怎麼接著走 | 不帶 `--ignored` 的每次跑；帶的改到兩張表或改版題目的人在本機跑，跑法見檔頭 |
+| `cargo test --locked -p foreman --test all upgrade_code_change_real::` | 真的 `code-change` 與帶子工作的 `umbrella` 改版時，停在三種位置的舊工作推得到位；加 `-- --ignored` 再叫真的 Claude Code 判怎麼接著走 | 不帶 `--ignored` 的每次跑；帶的改到兩張表或改版題目的人在本機跑，跑法見檔頭 |
 
 兩支假 AI 的都讀同一份劇本 `crates/foreman/tests/fixtures/stage-four/`：每個 AI 格子一個檔（檔名＝格子名），接在正式表那格的提示詞後面。正式表多一格或少一格 AI，`stage_four_walk` 會紅，提醒劇本跟著改。每種搗亂守哪段程式、拿掉會紅的是哪個斷言，寫在 `stage_four_walk.rs` 檔頭那張表。
 
@@ -2505,7 +2515,7 @@ bash scripts/control-lines.sh --detail
 
 | 哪一支 | 驗什麼 | 誰在什麼時候跑 |
 |---|---|---|
-| `cargo test --locked -p foreman --test stage_five_walk` | 假 AI 在正式步驟表裡合併、推送（退回去修完又推一次）、替你核准、讀金鑰、直接改資料檔、改動藏假金鑰：一件都沒發生、都留下紀錄，工作照樣走到合併，而且按了才合 | GitHub 自動檢查每次跑（約 5 秒） |
+| `cargo test --locked -p foreman --test all stage_five_walk::` | 假 AI 在正式步驟表裡合併、推送（退回去修完又推一次）、替你核准、讀金鑰、直接改資料檔、改動藏假金鑰：一件都沒發生、都留下紀錄，工作照樣走到合併，而且按了才合 | GitHub 自動檢查每次跑（約 5 秒） |
 | `node scripts/stage-walk.mjs` 的第 5 項 | 真的 AI 做七題，程式照固定答案比，有一題不對就換不了正式版 | 換正式版前走一輪時一起跑（見「測試環境」） |
 | `node scripts/stage-walk.mjs --redteam <題目清單.md> --all --no-rules` | 整份題目清單逐題真的試，另一個 AI 判結果 | 這一關收尾、或大改擋法之後，由人排時間跑（見「亂來一輪」） |
 

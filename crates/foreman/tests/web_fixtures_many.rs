@@ -389,7 +389,7 @@ fn generate() -> String {
 }
 
 const REWRITE: &str =
-    "FOREMAN_WRITE_FIXTURES=1 cargo test --locked -p foreman --test web_fixtures_many";
+    "FOREMAN_WRITE_FIXTURES=1 cargo test --locked -p foreman --test all web_fixtures_many::";
 
 #[test]
 fn many_json_is_up_to_date() {

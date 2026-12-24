@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::store_common::{self, NOW, clock, send, temp_dir};
+use super::store_common::{self, NOW, clock, send, temp_dir};
 
 /// AI 這一格交的。
 #[derive(Debug, Clone)]

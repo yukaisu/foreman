@@ -1,11 +1,15 @@
 //! 守 `scripts/test-parallel.sh`（CI 用來讓好幾個測試檔同時跑的那支）：全過才回 0；有一個不過時
-//! 回 1、印出它的完整輸出、其他照樣跑完；真的有同時跑但不超過腳本寫的上限；每個測試檔的工作資料夾
+//! 回 1、印出它的完整輸出、其他照樣跑完；真的有同時跑但不超過上限；每個測試檔的工作資料夾
 //! 與 `CARGO_MANIFEST_DIR` 跟 cargo test 一樣；測試檔數對不上、清單是空的、跑到一半被砍沒回報，
 //! 都算失敗、不印假的「0 不過」；單獨跑清單上的等其他都結束才起。
+//! 併成一支的 `all` 照原檔名拆開跑：名字互相包含的不會混，少回報一支、中途被砍、跟 `tests/*.rs` 對不上都算紅。
+//! 只砍腳本那個程序時，正在跑的跟著停、後面的不再起。
+//! 一次一套：同一把鎖被別套拿著就等；外面已經拿著時不等自己；測試起的常駐程式不會把鎖帶走。
 //!
 //! 邊界：把 repo 裡那支腳本複製到這支測試自己的暫存資料夾再跑（整套正在跑時，才不會寫到外面那次的
 //! 結果檔與 target/test-logs/），帶 `--list` 給它一份清單，清單上的測試檔是小 sh 腳本。
-//! 需要機器上有 bash、GNU xargs、awk（CI 的執行機與開發機都有）。
+//! 排隊的測試用自己的鎖檔（`FOREMAN_TEST_LOCK`），不碰真的那把。
+//! 需要機器上有 bash、GNU xargs、awk、flock、ps（CI 的執行機與開發機都有）。
 //! 保護不到：真的 cargo 清單抓得對不對（靠腳本自己對數、CI 日誌裡的兩個數字、整套真的跑一次）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -13,7 +17,8 @@
 mod exec_file;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// 一個假測試檔：顯示名與 target 名都用 `name`，`body` 是 sh 指令；
 /// `body` 裡可以用 `$M`（記號資料夾）與 `$N`（自己的名字）。
@@ -36,17 +41,10 @@ impl Ran {
     fn last_line(&self) -> &str {
         self.stdout.lines().last().unwrap_or("")
     }
-    fn jobs(&self) -> usize {
-        script_jobs(&self.dir)
-    }
 }
 
-/// 複製過去的腳本裡 `jobs=` 那行的數字，不在測試裡另外抄一份。
-fn script_jobs(dir: &Path) -> usize {
-    let script = std::fs::read_to_string(dir.join("scripts/test-parallel.sh")).unwrap();
-    let line = script.lines().find(|l| l.starts_with("jobs=")).unwrap();
-    line["jobs=".len()..].trim().parse().unwrap()
-}
+/// 這裡的假測試同時跑幾個：用 `FOREMAN_TEST_JOBS` 指定，不隨機器幾顆核心變。
+const JOBS: usize = 3;
 
 fn scratch(test: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
@@ -59,12 +57,25 @@ fn scratch(test: &str) -> PathBuf {
     dir
 }
 
+/// 起 `program` 的指令，先清掉外面那次整套測試可能帶著的設定。
+fn clean(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_remove("FOREMAN_TEST_LOCK")
+        .env("FOREMAN_TEST_JOBS", JOBS.to_string());
+    cmd
+}
+
 fn run_script(dir: &Path, args: &[&str]) -> Ran {
-    let out = Command::new("bash")
-        .arg(dir.join("scripts/test-parallel.sh"))
-        .args(args)
-        .output()
-        .unwrap();
+    let mut cmd = clean("bash");
+    cmd.arg(dir.join("scripts/test-parallel.sh")).args(args);
+    finish(dir, cmd)
+}
+
+fn finish(dir: &Path, mut cmd: Command) -> Ran {
+    ran(dir, cmd.output().unwrap())
+}
+
+fn ran(dir: &Path, out: Output) -> Ran {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let all = format!("{stdout}{}", String::from_utf8(out.stderr).unwrap());
     Ran {
@@ -91,6 +102,14 @@ fn run_fakes_edited(
     let copied = dir.join("scripts/test-parallel.sh");
     let script = std::fs::read_to_string(&copied).unwrap();
     std::fs::write(&copied, edit(script)).unwrap();
+    let list_path = write_fakes(&dir, fakes);
+    let mut args = vec!["--list", list_path.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    run_script(&dir, &args)
+}
+
+/// 寫出假測試檔，回它們的清單檔。
+fn write_fakes(dir: &Path, fakes: &[Fake]) -> PathBuf {
     let crate_dir = dir.join("crates/fake");
     let mut list = String::new();
     for f in fakes {
@@ -112,9 +131,7 @@ fn run_fakes_edited(
     }
     let list_path = dir.join("list.tsv");
     std::fs::write(&list_path, list).unwrap();
-    let mut args = vec!["--list", list_path.to_str().unwrap()];
-    args.extend_from_slice(extra);
-    run_script(&dir, &args)
+    list_path
 }
 
 fn fake<'a>(name: &'a str, body: &'a str) -> Fake<'a> {
@@ -172,7 +189,7 @@ fn one_failing_exits_one_prints_its_output_and_the_rest_still_run() {
     );
 }
 
-/// 8 個各睡 0.5 秒，從開始、結束時間算最多同時幾個：要真的有同時跑，也不超過腳本寫的上限。
+/// 8 個各睡 0.5 秒，從開始、結束時間算最多同時幾個：要真的有同時跑，也不超過 `JOBS`。
 #[test]
 fn runs_several_at_once_but_never_more_than_the_limit() {
     let body = "date +%s%N > \"$M/$N.start\"; sleep 0.5; date +%s%N > \"$M/$N.end\"";
@@ -192,10 +209,9 @@ fn runs_several_at_once_but_never_more_than_the_limit() {
         now += d;
         most = most.max(now);
     }
-    let limit = ran.jobs();
     assert!(
-        most >= 2 && most <= limit as i32,
-        "最多同時 {most} 個，應該在 2 到 {limit} 之間"
+        most >= 2 && most <= JOBS as i32,
+        "最多同時 {most} 個，應該在 2 到 {JOBS} 之間"
     );
 }
 
@@ -254,8 +270,7 @@ fn bad_arguments_exit_two() {
 /// 排第一個才抓得到「拿掉外層那層 bash」這種改壞（排最後時其他早就起了）。
 #[test]
 fn killed_runner_counts_as_failed_and_the_rest_still_run() {
-    let limit = script_jobs(&scratch("tp-killed-probe"));
-    let others: Vec<String> = (0..=limit).map(|i| format!("k{i}")).collect();
+    let others: Vec<String> = (0..=JOBS).map(|i| format!("k{i}")).collect();
     let mut fakes = vec![fake("killer", "kill -9 \"$TEST_PARALLEL_RUNNER_PID\"")];
     fakes.extend(others.iter().map(|n| fake(n, "sleep 0.3; touch \"$M/$N\"")));
     let ran = run_fakes("tp-killed", &fakes, &[]);
@@ -293,6 +308,34 @@ fn alone_one_starts_after_all_others_end() {
         let ended = read_ns(&ran.marks().join(format!("{n}.end")));
         assert!(started > ended, "單獨跑的比 {n} 先起了");
     }
+}
+
+/// 單獨跑的那個連包著它的那層都被砍（記憶體不夠時）：照樣走到總結，說出是哪個檔沒回報。
+#[test]
+fn alone_one_whose_wrapper_is_killed_still_gets_a_summary() {
+    let ran = run_fakes_edited(
+        "tp-alone-killed",
+        &[
+            fake(
+                "solo",
+                "kill -9 $(ps -o ppid= -p \"$TEST_PARALLEL_RUNNER_PID\") \"$TEST_PARALLEL_RUNNER_PID\"",
+            ),
+            fake("a", "exit 0"),
+        ],
+        &[],
+        |script| set_list(script, "alone=", "(solo)"),
+    );
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(
+        ran.all.contains("1 個測試檔沒有回報結果：fake/solo"),
+        "{}",
+        ran.all
+    );
+    assert!(
+        ran.last_line().starts_with("2 個測試檔：1 過、1 不過"),
+        "{}",
+        ran.all
+    );
 }
 
 /// 把腳本裡 `key` 開頭那行清單換成 `value`。
@@ -376,4 +419,391 @@ fn name_in_both_lists_runs_once_and_alone() {
         started > read_ns(&ran.marks().join("a.end")),
         "沒有照單獨跑"
     );
+}
+
+/// 沒指定時看核心數：2 核 8 個、4 核 6 個、8 核 16 個。`nproc` 換成假的。
+#[test]
+fn how_many_at_once_follows_the_number_of_cores() {
+    for (cores, want) in [(2, 8), (4, 6), (8, 16)] {
+        let dir = scratch(&format!("tp-cores-{cores}"));
+        let list = write_fakes(&dir, &[fake("a", "exit 0")]);
+        exec_file::write(
+            &dir.join("bin/nproc"),
+            &format!("#!/bin/sh\necho {cores}\n"),
+        );
+        let path = std::env::var("PATH").unwrap();
+        let mut cmd = clean("bash");
+        cmd.env_remove("FOREMAN_TEST_JOBS")
+            .env("PATH", format!("{}:{path}", dir.join("bin").display()))
+            .arg(dir.join("scripts/test-parallel.sh"))
+            .arg("--list")
+            .arg(list);
+        let ran = finish(&dir, cmd);
+        assert_eq!(ran.code, Some(0), "{}", ran.all);
+        assert!(
+            ran.last_line()
+                .ends_with(&format!("（最多同時 {want} 個）")),
+            "{cores} 核：{}",
+            ran.all
+        );
+    }
+}
+
+/// 0 會讓 xargs 一次全起，所以跟不是數字的一樣不收。
+#[test]
+fn a_bad_job_count_exits_two() {
+    for bad in ["0", "-1", "many", "１６", "99999999999999999999"] {
+        let dir = scratch("tp-bad-jobs");
+        let list = write_fakes(&dir, &[fake("a", "touch \"$M/ran\"")]);
+        let mut cmd = clean("bash");
+        cmd.env("FOREMAN_TEST_JOBS", bad)
+            .arg(dir.join("scripts/test-parallel.sh"))
+            .arg("--list")
+            .arg(list);
+        let ran = finish(&dir, cmd);
+        assert_eq!(ran.code, Some(2), "{bad}：{}", ran.all);
+        assert!(!ran.marks().join("ran").exists(), "{bad}：不該跑測試");
+    }
+}
+
+/// 併成一支的 `all` 的假替身：會印 `--list`；被點名跑時把收到的名字記在 `$M/<檔名>`，再照 `then` 回報。
+/// `then` 裡 `$F` 是檔名、`$#` 是收到幾支。
+fn fake_all(tests: &str, then: &str) -> String {
+    format!(
+        "if [ \"$1\" = --list ]; then for t in {tests}; do echo \"$t: test\"; done; exit 0; fi\n\
+         [ \"$1\" = --exact ] || exit 9\nshift\nF=${{1%%::*}}\necho \"$*\" >> \"$M/$F\"\n{then}"
+    )
+}
+
+const REPORT_ALL: &str =
+    "echo \"test result: ok. $# passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\"";
+
+/// 跑一支假的 `all`（與 `others`）；`files` 是 crate 的 `tests/` 底下有哪些檔。
+fn run_all(test: &str, files: &[&str], all: &str, others: &[Fake]) -> Ran {
+    let dir = scratch(test);
+    std::fs::create_dir_all(dir.join("crates/fake/tests/all")).unwrap();
+    for f in files {
+        std::fs::write(dir.join(format!("crates/fake/tests/{f}.rs")), "").unwrap();
+    }
+    let mut fakes = vec![fake("all", all)];
+    fakes.extend(others.iter().map(|f| fake(f.name, f.body)));
+    let list = write_fakes(&dir, &fakes);
+    run_script(&dir, &["--list", list.to_str().unwrap()])
+}
+
+/// 一個檔起一次，只帶自己的測試：`worker_kill` 不會把 `run_and_worker_kill` 的也帶走。
+#[test]
+fn all_is_split_by_file_and_similar_names_do_not_mix() {
+    let all = fake_all(
+        "worker_kill::a run_and_worker_kill::a worker_kill::deep::b",
+        // 測試自己又起的那支也會印結果，只有最後一行算數。
+        &format!("echo 'test result: ok. 7 passed; 0 failed; 5 ignored; 0 measured'; {REPORT_ALL}"),
+    );
+    let ran = run_all(
+        "tp-split",
+        &["worker_kill", "run_and_worker_kill", "own"],
+        &all,
+        &[fake("own", "exit 0")],
+    );
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+    let got = |f: &str| std::fs::read_to_string(ran.marks().join(f)).unwrap();
+    assert_eq!(got("worker_kill"), "worker_kill::a worker_kill::deep::b\n");
+    assert_eq!(got("run_and_worker_kill"), "run_and_worker_kill::a\n");
+    assert!(
+        ran.last_line().starts_with("3 個測試檔：3 過、0 不過"),
+        "{}",
+        ran.all
+    );
+}
+
+/// 結束碼是 0 但少回報一支：算紅，說得出是哪個檔、差幾支。
+#[test]
+fn a_file_that_reports_fewer_tests_fails() {
+    let all = fake_all(
+        "a::one a::two b::one",
+        "[ \"$F\" = a ] && set -- one; echo \"test result: ok. $# passed; 0 failed; 0 ignored; 0 measured\"",
+    );
+    let ran = run_all("tp-short", &["a", "b"], &all, &[]);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(
+        ran.all
+            .contains("支數不對：fake/a 有 2 支測試，只回報了 1 支"),
+        "{}",
+        ran.all
+    );
+    assert!(
+        ran.last_line().starts_with("2 個測試檔：1 過、1 不過"),
+        "{}",
+        ran.all
+    );
+}
+
+/// 跑到一半整支結束，不管是被砍還是自己用 0 結束，都沒有結果那行：算紅。
+#[test]
+fn a_file_that_dies_halfway_fails() {
+    for (how, then) in [("killed", "kill -9 $$"), ("exit0", "exit 0")] {
+        let all = fake_all(
+            "a::one b::one",
+            &format!("if [ \"$F\" = a ]; then {then}; fi; {REPORT_ALL}"),
+        );
+        let ran = run_all(&format!("tp-half-{how}"), &["a", "b"], &all, &[]);
+        assert_eq!(ran.code, Some(1), "{how}：{}", ran.all);
+        assert!(
+            ran.all.contains("==== 不過：fake/a") && ran.all.contains("只回報了 0 支"),
+            "{how}：{}",
+            ran.all
+        );
+        assert!(
+            ran.last_line().starts_with("2 個測試檔：1 過、1 不過"),
+            "{how}：{}",
+            ran.all
+        );
+    }
+}
+
+/// 只砍腳本那個程序（別人看到「前面還有一套在跑（程序 N）」很自然會這樣做）：正在跑的一起停、後面的不再起，
+/// 更不能不帶名字起 `all`（那等於每個檔各跑一次整套）；鎖也要放開。
+#[test]
+fn killing_only_the_script_stops_everything() {
+    let files = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let tests: Vec<String> = files.iter().map(|f| format!("{f}::one")).collect();
+    let all = format!(
+        "[ \"$1\" = --exact ] && echo \"$2.\" >> \"$M/started\"\n{}",
+        fake_all(
+            &tests.join(" "),
+            &format!("sleep 1; touch \"$M/$F.end\"; {REPORT_ALL}")
+        )
+    );
+    let dir = scratch("tp-kill-script");
+    std::fs::create_dir_all(dir.join("crates/fake/tests")).unwrap();
+    for f in files {
+        std::fs::write(dir.join(format!("crates/fake/tests/{f}.rs")), "").unwrap();
+    }
+    let list = write_fakes(&dir, &[fake("all", &all)]);
+    let lock = dir.join("lock");
+    let mut script = clean("bash")
+        .arg(dir.join("scripts/test-parallel.sh"))
+        .arg("--list")
+        .arg(list)
+        .env("FOREMAN_TEST_LOCK", &lock)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = || std::fs::read_to_string(dir.join("marks/started")).unwrap_or_default();
+    let until = Instant::now() + Duration::from_secs(30);
+    while started().lines().count() < JOBS {
+        assert!(Instant::now() < until, "30 秒還沒起滿 {JOBS} 個");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let kill = Command::new("kill").arg(script.id().to_string()).status();
+    assert!(kill.unwrap().success());
+    assert_eq!(script.wait().unwrap().code(), Some(143));
+    // 拿得到鎖，就是 xargs 與包著測試的那層都停了；沒停的話，每個要睡 1 秒，8 個要好幾秒。測試本身停了沒，看下面的 .end。
+    let free = Command::new("flock")
+        .args(["-w", "10"])
+        .arg(&lock)
+        .arg("true")
+        .status()
+        .unwrap();
+    assert!(free.success(), "10 秒了鎖還沒放");
+    std::thread::sleep(Duration::from_millis(1500));
+    let got = started();
+    assert_eq!(got.lines().count(), JOBS, "砍掉之後又起了新的：{got}");
+    for f in files {
+        assert!(
+            !dir.join(format!("marks/{f}.end")).exists(),
+            "{f} 沒有跟著停"
+        );
+    }
+}
+
+/// `tests/` 底下的檔跟拆出來的對不上（多一個、少一個）：不跑，直接紅並說出檔名。
+#[test]
+fn files_that_do_not_match_the_split_are_named() {
+    let all = fake_all("a::one b::one", REPORT_ALL);
+    let missing = run_all("tp-unlisted", &["a", "b", "forgot"], &all, &[]);
+    let extra = run_all("tp-no-file", &["a"], &all, &[]);
+    for (ran, says) in [(missing, "跑不到：forgot"), (extra, "沒有這個檔")] {
+        assert_eq!(ran.code, Some(1), "{}", ran.all);
+        assert!(ran.all.contains(says), "{}", ran.all);
+        assert!(!ran.marks().join("a").exists(), "對不上時不該跑測試");
+    }
+}
+
+/// 標了要人跑的（ignored）照樣算在支數裡，最後印出總共幾支沒跑。
+#[test]
+fn ignored_tests_are_counted_and_printed() {
+    let all = fake_all(
+        "a::one a::two b::one",
+        "echo \"test result: ok. $(($# - 1)) passed; 0 failed; 1 ignored; 0 measured\"",
+    );
+    let own = "echo 'test result: ok. 4 passed; 0 failed; 3 ignored; 0 measured'";
+    let ran = run_all("tp-ignored", &["a", "b", "own"], &all, &[fake("own", own)]);
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+    assert!(
+        ran.all.contains("標了 ignore、這次沒直接跑：5 支"),
+        "{}",
+        ran.all
+    );
+}
+
+/// 照 `shell`（裡面用 `$LOCK`、`$SCRIPT`、`$LIST`）起一套會排隊的。
+fn queued(dir: &Path, lock: &Path, list: &Path, shell: &str) -> Command {
+    let mut cmd = clean("timeout"); // 等到自己時會卡死：60 秒砍掉，回 124
+    cmd.args(["60", "bash", "-c", shell])
+        .env("FOREMAN_TEST_LOCK", lock)
+        .env("LOCK", lock)
+        .env("SCRIPT", dir.join("scripts/test-parallel.sh"))
+        .env("LIST", list);
+    cmd
+}
+
+const PLAIN: &str = "exec bash \"$SCRIPT\" --list \"$LIST\"";
+/// 最後一個指令會直接換成腳本，拿鎖的就是腳本自己。
+const FD_NINE: &str = "exec 9>\"$LOCK\"; flock 9; bash \"$SCRIPT\" --list \"$LIST\"";
+const FLOCK_O: &str = "flock -o \"$LOCK\" bash \"$SCRIPT\" --list \"$LIST\"";
+
+#[test]
+fn a_second_run_waits_for_the_first() {
+    let body = "date +%s%N > \"$M/$N.start\"; sleep 1; date +%s%N > \"$M/$N.end\"";
+    let (one, two) = (scratch("tp-queue-1"), scratch("tp-queue-2"));
+    let lock = one.join("lock");
+    let list = write_fakes(&one, &[fake("a", body)]);
+    let first: Child = queued(&one, &lock, &list, PLAIN)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = one.join("marks/a.start");
+    let until = Instant::now() + Duration::from_secs(30);
+    while !started.exists() {
+        assert!(Instant::now() < until, "第一套 30 秒還沒開始");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let list = write_fakes(&two, &[fake("a", body)]);
+    let second = finish(&two, queued(&two, &lock, &list, PLAIN));
+    let first = ran(&one, first.wait_with_output().unwrap());
+    assert_eq!(first.code, Some(0), "{}", first.all);
+    assert_eq!(second.code, Some(0), "{}", second.all);
+    assert!(!first.all.contains("等它"), "{}", first.all);
+    assert!(
+        second.all.contains("前面還有一套在跑（程序 ") && second.all.contains("輪到這套"),
+        "{}",
+        second.all
+    );
+    assert!(
+        read_ns(&second.marks().join("a.start")) > read_ns(&first.marks().join("a.end")),
+        "第一套還沒跑完，第二套就開始了"
+    );
+}
+
+/// 外面已經拿著同一把鎖時不再排：不會自己等自己。
+#[test]
+fn a_run_inside_the_lock_does_not_wait_for_itself() {
+    for (how, shell) in [("flock-o", FLOCK_O), ("fd-9", FD_NINE)] {
+        let dir = scratch(&format!("tp-inside-{how}"));
+        let list = write_fakes(&dir, &[fake("a", "exit 0")]);
+        let ran = finish(&dir, queued(&dir, &dir.join("lock"), &list, shell));
+        assert_eq!(ran.code, Some(0), "{how}（124 是卡死）：{}", ran.all);
+        assert!(!ran.all.contains("等它"), "{how}：{}", ran.all);
+    }
+}
+
+/// 測試留下的常駐程式還活著時，腳本結束後鎖要放得開。直接跑那次鎖檔一開始不存在。
+#[test]
+fn a_daemon_left_by_a_test_does_not_keep_the_lock() {
+    /// 失敗時也把假的常駐程式收掉。
+    struct Kill(String);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = Command::new("kill").arg(&self.0).status();
+        }
+    }
+    for (how, shell) in [("plain", PLAIN), ("fd-9", FD_NINE)] {
+        let dir = scratch(&format!("tp-daemon-{how}"));
+        let lock = dir.join("lock");
+        assert!(!lock.exists());
+        let body = "setsid sleep 300 > /dev/null 2>&1 & echo $! > \"$M/pid\"";
+        let list = write_fakes(&dir, &[fake("a", body)]);
+        let ran = finish(&dir, queued(&dir, &lock, &list, shell));
+        assert_eq!(ran.code, Some(0), "{how}：{}", ran.all);
+        let pid = std::fs::read_to_string(ran.marks().join("pid")).unwrap();
+        let daemon = Kill(pid.trim().to_string());
+        // 剛結束的那幾個子程序收掉要一點時間，最多等 5 秒。
+        let free = (0..50).any(|_| {
+            let ok = Command::new("flock")
+                .arg("-n")
+                .arg(&lock)
+                .arg("true")
+                .status()
+                .unwrap()
+                .success();
+            if !ok {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            ok
+        });
+        let args = std::fs::read(format!("/proc/{}/cmdline", daemon.0)).unwrap();
+        assert!(
+            args.starts_with(b"sleep"),
+            "{how}：假的常駐程式已經不在，驗不到"
+        );
+        assert!(free, "{how}：鎖被測試起的常駐程式帶走了");
+    }
+}
+
+/// 跑到一半測試名單不見了：剩下的檔算沒過、不起。不帶名字起 `all` 會變成每個檔各跑一次整套。
+#[test]
+fn a_file_whose_name_list_is_gone_is_not_run() {
+    let files = ["a", "b", "c", "d", "e", "f"];
+    let tests: Vec<String> = files.iter().map(|f| format!("{f}::one")).collect();
+    let all = format!(
+        "[ \"$1\" = --list ] || echo \"$2.\" >> \"$M/started\"\n{}",
+        fake_all(
+            &tests.join(" "),
+            &format!("rm -rf \"$(dirname \"$RESULTS\")/names\"; sleep 0.3; {REPORT_ALL}")
+        )
+    );
+    let ran = run_all("tp-no-names", &files, &all, &[]);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(ran.all.contains("測試名單不見了"), "{}", ran.all);
+    let started = std::fs::read_to_string(ran.marks().join("started")).unwrap();
+    assert!(
+        started.lines().all(|l| l.ends_with("::one.")),
+        "有檔不帶名字就起了：{started}"
+    );
+}
+
+/// 檔都起了名單才不見：沒回報的那個照樣算沒過，不能因為沒東西可比就當成過。
+#[test]
+fn a_name_list_gone_after_the_start_still_counts_what_ran() {
+    let all = fake_all(
+        "a::one b::one",
+        &format!(
+            "until [ -e \"$M/a\" ] && [ -e \"$M/b\" ]; do sleep 0.02; done\n\
+             if [ \"$F\" = a ]; then rm -rf \"$(dirname \"$RESULTS\")/names\"; exit 0; fi; {REPORT_ALL}"
+        ),
+    );
+    let ran = run_all("tp-names-gone-late", &["a", "b"], &all, &[]);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(
+        ran.all
+            .contains("支數不對：fake/a 有 1 支測試，只回報了 0 支"),
+        "{}",
+        ran.all
+    );
+}
+
+/// 鎖檔寫相對路徑時，照叫的人所在的資料夾算，跟外面拿的是同一把。
+#[test]
+fn a_relative_lock_path_is_the_callers() {
+    let dir = scratch("tp-relative-lock");
+    let list = write_fakes(&dir, &[fake("a", "exit 0")]);
+    let mut cmd = queued(&dir, Path::new("lock"), &list, FLOCK_O);
+    cmd.current_dir(dir.join("bin"));
+    let ran = finish(&dir, cmd);
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+    assert!(dir.join("bin/lock").exists());
+    assert!(!dir.join("lock").exists(), "另外開了一把鎖，等於沒排隊");
 }

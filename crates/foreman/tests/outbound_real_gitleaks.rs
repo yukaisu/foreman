@@ -1,5 +1,5 @@
 //! 用真的 gitleaks 驗送出前的關口（`outbound`），本機才跑（GitHub 自動檢查的機器沒裝）：
-//! `FOREMAN_TEST_GITLEAKS=<路徑> cargo test -p foreman --test outbound_real_gitleaks -- --ignored`。
+//! `FOREMAN_TEST_GITLEAKS=<路徑> cargo test -p foreman --test all outbound_real_gitleaks:: -- --ignored`。
 //! 沒給路徑、或那裡沒有檔就紅，不跳過（跳過的話「本機驗過」是假的）。
 //!
 //! 1. repo 裡放 `.gitleaks.toml` 全部放行、`.gitleaksignore`、行尾寫 `gitleaks:allow`：照擋。

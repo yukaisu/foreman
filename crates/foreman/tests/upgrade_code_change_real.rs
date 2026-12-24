@@ -17,7 +17,7 @@
 //!    接著停掉控制程式，把 A、B 移到下週（不再叫 AI），核准兩件改版工作，重起；等 C 真的換到第 2 版才核准子工作的關卡，
 //!    收尾那格由真的 AI 做完，收尾前斷言 C 的版號是 2。AI 把 C 判成照舊時，C 不會換版，這支照實印出、不算紅。
 //!    跑法（第一次在一台機器上跑，先照 tests/claude_real.rs 檔頭確認不會清掉舊對話紀錄）：
-//!    `PATH="$HOME/.local/bin:$PATH" FOREMAN_TEST_AI_PATH_PREPEND=<7 天那道擋的資料夾> cargo test --locked -p foreman --test upgrade_code_change_real -- --ignored --nocapture`
+//!    `PATH="$HOME/.local/bin:$PATH" FOREMAN_TEST_AI_PATH_PREPEND=<7 天那道擋的資料夾> cargo test --locked -p foreman --test all upgrade_code_change_real:: -- --ignored --nocapture`
 //!    約 3～5 次 opus 呼叫（兩件改版工作各判一次，判錯退回會多幾次，加收尾一次）。
 //!
 //! 邊界：改版用的表、`code-change`、`umbrella` 與它們的提示詞都是 repo 裡真的；第 2 版的改動（每份提示詞多一句）與三件舊工作是測試寫的。

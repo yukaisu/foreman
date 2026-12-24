@@ -4,7 +4,7 @@
 //! 每支自己的件數、表、動作串與查法留在各自的檔裡。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::worker_common::{
+use super::worker_common::{
     ASK_LIMIT, Rng, Running, ask_system, signal_unit, temp_dir, wait_until,
 };
 use foreman::cmd_job;
