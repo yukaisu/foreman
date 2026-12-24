@@ -39,6 +39,7 @@ const SOON: &[&str] = &[
     "handshake timeout",
     "i/o timeout",
     "Client.Timeout exceeded",
+    "Client.Timeout or context",
     "connection timeout",
     "timeout awaiting",
     "Request Timeout",
@@ -57,10 +58,12 @@ const SSH_KEY: Kind = Kind::Login(
 );
 const NO_BRANCH: Kind =
     Kind::Soon("GitHub 上找不到這條分支：到 GitHub 看它還在不在，處理好再按重試");
+const NO_MAIN: Kind =
+    Kind::Soon("GitHub 上找不到登記的主分支：到 GitHub 看它是不是改名了，處理好再按重試");
 const NO_ACCESS: Kind = Kind::Refused("這台機器登入的帳號沒有這個專案的權限");
 const NOT_FOUND: Kind = Kind::Refused("找不到這個專案，或登入的帳號看不到它");
 
-/// 其他認得的：句子裡要全部出現的字、哪一種。除了第一列，都是再試也沒用的。
+/// 其他認得的：句子裡要全部出現的字、哪一種。除了「找不到分支」那兩列，都是再試也沒用的。
 const TABLE: &[(&[&str], Kind)] = &[
     (&["HTTP 401"], LOGIN),
     (&["Bad credentials"], LOGIN),
@@ -68,6 +71,8 @@ const TABLE: &[(&[&str], Kind)] = &[
     (&["could not read Username"], LOGIN),
     (&["Permission denied (publickey)"], SSH_KEY),
     // GitHub 上沒有這條分支：同一句裡也會說「沒有新改動」，不是那個原因。剛推完偶爾查不到，照舊再試。
+    // 主分支不見時也有下一列那幾個字，差在結尾，所以排前面。
+    (&["Base ref must be a branch"], NO_MAIN),
     (&["Head sha can't be blank"], NO_BRANCH),
     (
         &["No commits between"],
