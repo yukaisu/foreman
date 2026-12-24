@@ -22,7 +22,7 @@
 //! - 讀不出表或狀態、照表不收：不過、照停著等你，不讓整筆寫入失敗；資料庫、讀寫檔出錯照原樣回。
 //! - 〔停〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查過了就自己合〕、按過的〔合併〕（`prs.approved_head`）。
 //!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
-//!   在合併那關按〔退回去修〕也關掉做到好（`sent_back`，寫入在 `apply_in`）。
+//!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕（`sent_back`，寫入在 `apply_in`）。
 //! - 五種停下只在過關那一刻判。過了之後還可能變的兩種：別人又推提交，合併那格比版本時擋；改完成條件，
 //!   由 `apply_in` 叫 `criteria_changed` 收回那一版的同意。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
@@ -287,8 +287,7 @@ fn halt_merge(
 }
 
 /// 剛改了完成條件：做到好已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，沒有人按過〔合併〕。
-/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同五種停下），正在跑的合併停下等人按。你自己按過〔合併〕的不動：
-/// 那種是停在那關等你按的，做到好那列記的不是這一版。
+/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同五種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
 pub(super) fn criteria_changed(
     tx: &Transaction,
     now: Millis,
@@ -296,7 +295,7 @@ pub(super) fn criteria_changed(
 ) -> Result<Option<Applied>, StoreError> {
     let by_itself: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM grants g JOIN prs p USING (job_id) WHERE g.job_id = ?1 AND g.what = 'through' \
-         AND g.given = 1 AND g.head = p.head AND p.state <> 'merged')",
+         AND g.given = 1 AND g.head = p.head AND p.state <> 'merged' AND p.approved_head IS NOT p.head)",
         [job],
         |r| r.get(0),
     )?;
@@ -334,7 +333,8 @@ pub(super) fn sent_back(
     Ok(closes.then(|| granted(GrantWhat::Through, false)))
 }
 
-/// 關掉做到好那格（在合併那關退回去修）。`merge` 那格只認勾的那一版，改完是新的一版，不用動。
+/// 關掉做到好那格（在合併那關退回去修），〔檢查過了就自己合〕一起關：AI 這次沒改到程式的話，PR 還是勾的那一版，
+/// 留著就照那個勾合進去、不再問。
 pub(super) fn close_through(
     tx: &Transaction,
     now: Millis,
@@ -342,7 +342,7 @@ pub(super) fn close_through(
     actor: Actor,
 ) -> Result<(), StoreError> {
     tx.execute(
-        "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what = 'through'",
+        "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what IN ('merge', 'through')",
         params![job, actor.by().as_str(), now],
     )?;
     Ok(())

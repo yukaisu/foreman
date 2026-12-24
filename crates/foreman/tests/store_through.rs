@@ -622,6 +622,12 @@ fn every_review_round_must_say_no_until_you_press_merge() {
     w.exec(moved, [id, 10_000]);
     assert!(matches!(stop(&w, id), Some(ThroughStop::LookFirst(_))));
     w.exec(moved, [id, -10_000]);
+    // 改了名的格子本來就不答這句（審計畫）：不影響。
+    let other = begin(&mut w, "改名的審計畫", FULL, true, "ci", &FINE);
+    let sql = "UPDATE runs SET step = step + 10000 WHERE job_id = ?1 AND step = 7";
+    w.exec(sql, [other]);
+    pass(&w, other, &FINE);
+    running(&w, other, "land");
     w.at(100);
     press_merge(&w, id);
     w.at(90);
@@ -861,12 +867,21 @@ fn changing_the_criteria_while_it_merges_by_itself_stops_it() {
     assert!(w.reader.approved_heads(id).unwrap().is_empty());
     assert_eq!(given(&w, id, "through"), Some(true));
 
-    let look = How { look: None, ..FINE };
-    let id = begin(&mut w, "你按的", FULL, true, "land", &look);
+    // 同一版先自己過、檢查紅了重做卻沒改到程式、審的人說要先看，最後是你按的：照合。
+    let id = begin(&mut w, "你按的", FULL, true, "land", &FINE);
+    fail(&w, id);
+    fail(&w, id);
+    go(&w, id, "land", &How { look: None, ..FINE });
     press_merge(&w, id);
     change(&w, id);
     running(&w, id, "land");
     assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
+
+    // 已經合掉的不收回、不叫停。
+    let id = begin(&mut w, "合掉了", FULL, true, "land", &FINE);
+    w.exec("UPDATE prs SET state = 'merged' WHERE job_id = ?1", [id]);
+    change(&w, id);
+    running(&w, id, "land");
 }
 
 /// 停在哪、放在哪都收；沒在跑合併那格的，工作照做、不叫停，之後每一關照舊問。
@@ -958,6 +973,15 @@ fn sending_back_at_the_merge_gate_turns_it_off() {
     reject(&w, id);
     let notes = w.reader.history(id).unwrap();
     assert_eq!(notes.iter().filter(|h| h.note == stopped_note()).count(), 1);
+
+    // 先勾過〔檢查過了就自己合〕、AI 這次沒改到程式（PR 還是同一版）：一樣停下。
+    let look = How { look: None, ..FINE };
+    let id = begin(&mut w, "勾著", FULL, true, "ci", &look);
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    pass(&w, id, &look);
+    reject(&w, id);
+    go(&w, id, "land", &FINE);
+    at_gate(&w, id, "merge");
 
     let id = w.open("方向", "方向", FULL, true);
     press(&w, id);
