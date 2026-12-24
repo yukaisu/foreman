@@ -41,7 +41,7 @@ pub const FORMAT4_AI_KEYS: &[&str] = &["gives", "reads", "keeps_changes"];
 /// 要查前面哪幾格交的文字（只有動作是 `CHECK_WORDS` 的能寫）。
 pub const FORMAT4_PROGRAM_KEYS: &[&str] = &["pick", "reads"];
 /// 格式 5 起，程式格子多准的欄位：跟主分支有文字衝突時退回哪一格、最多幾次（寫法同 `on_fail`；
-/// 只有動作清單標了 `conflicts` 的動作能寫，現在只有合併）。
+/// 只有動作清單標了 `conflicts` 的動作能寫，現在是等檢查與合併）。
 pub const FORMAT5_PROGRAM_KEYS: &[&str] = &["on_conflict"];
 /// 格式 4 起，最上層多准的欄位：寫作風格檔，放進每一格 AI 的題目。
 pub const FORMAT4_TABLE_KEYS: &[&str] = &["style"];

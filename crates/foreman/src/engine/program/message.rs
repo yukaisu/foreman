@@ -252,11 +252,11 @@ pub enum ProgramOutcome {
     Broken {
         reason: String,
     },
-    /// 跟主分支有文字衝突（只有合併那格會交）：帶衝突記號的內容已經放進 AI 那份，照步驟表的 `on_conflict` 退回。
+    /// 跟主分支有文字衝突（等檢查與合併會交）：帶衝突記號的內容已經放進 AI 那份，照步驟表的 `on_conflict` 退回。
     /// `reason` 是給 AI 看的那句（衝突的檔與怎麼解）。
     Conflict {
         reason: String,
-        /// 合併那格算出的「不是控制程式推的提交」跟資料檔記的不一樣時才帶：解完衝突它們就進了控制程式那份，之後算不出來。
+        /// 等檢查那格一律帶（PR 那一版可能是別人剛推的）；合併那格算出的「不是控制程式推的提交」跟資料檔記的不一樣時才帶：解完衝突它們就進了控制程式那份，之後算不出來。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pr: Option<PrSaid>,
     },

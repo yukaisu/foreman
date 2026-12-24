@@ -1,5 +1,5 @@
 //! 不碰工作目錄算兩個提交合起來的樣子（`git merge-tree --write-tree -z --name-only`），把衝突分成「文字的」與「別種的」。
-//! 合併那格（`engine/program/github/merge.rs`）用它決定併主分支能不能自己做、要不要交給 AI；取回（`collect.rs`）用它重算哪些檔衝突過。
+//! 合併那格（`engine/program/github/merge.rs`）用它決定併主分支能不能自己做、要不要交給 AI，等檢查那格（`wait_conflict.rs`）用它確認是不是真的衝突；取回（`collect.rs`）用它重算哪些檔衝突過。
 //!
 //! 輸出長相（這台 git 2.43 實測，樣本在 `tests/fixtures/merge_tree/`）：結束碼 0 是沒衝突、1 是有衝突。
 //! 標準輸出用 NUL 分段：〈合起來的內容 tree〉〈衝突的路徑…〉〈空的一段〉，之後一筆一筆訊息：

@@ -161,6 +161,7 @@ action = "wait-ci"
 # 等滿了會停下叫人按〔重試〕；常常這樣停的時候再放寬。GitHub 一直回錯另外計時，最多 28 分鐘就停；時限更近就照時限。
 timeout_min = 90
 on_fail = { back_to = "implement", max = 3 }
+on_conflict = { back_to = "implement", max = 2 }   # 主分支改了同一段字，GitHub 不會跑檢查：交給 AI 解，次數同合併那格
 progress = "review"
 
 [[step]]

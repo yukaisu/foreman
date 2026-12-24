@@ -138,7 +138,9 @@ fn open_pr_keeps_retrying_when_it_cannot_compare() {
     order.deadline = Some(now_ms() + 60_000 + 300);
     let why = broken(s.gh_act(&order));
     assert!(
-        why.contains("一直回錯") && why.contains("Head ref must be a branch"),
+        why.contains("一直回錯")
+            && why.contains("Head ref must be a branch")
+            && why.contains("GitHub 上找不到這條分支"),
         "{why}"
     );
 }
