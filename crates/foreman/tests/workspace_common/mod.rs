@@ -20,6 +20,7 @@ pub mod exec_file;
 pub mod fake_gitleaks;
 
 pub mod no_machine;
+pub mod unit;
 
 use foreman::engine::program::github::{merge, open_pr, push, wait_ci};
 use foreman::engine::program::message::{
