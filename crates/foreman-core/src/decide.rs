@@ -207,6 +207,11 @@ pub enum Event {
         run: u64,
         note: String,
     },
+    /// 合併之後的那一格做不完（停在不過或沒做完）：記一筆跳過，往下一格走。什麼時候收見 `can_skip`。
+    /// 只收網頁按的，留一件剩事給人決定也在同一筆寫（都在 `foreman` 的 `store/apply.rs`）。
+    SkipAfterMerge {
+        run: u64,
+    },
     GiveFact {
         run: u64,
         fact: String,
@@ -463,6 +468,8 @@ pub enum Skip {
     NoChildren,
     /// 改太多行那一關你核准過了，不再問第二次。
     ApprovedBefore,
+    /// 合併之後的那一格做不完，你按了跳過。
+    ByYou,
 }
 
 /// 拒絕的原因。拒絕時工作完全不動。
@@ -540,6 +547,7 @@ impl Event {
             | Event::Reject { run, .. }
             | Event::Retry { run }
             | Event::SendBack { run, .. }
+            | Event::SkipAfterMerge { run }
             | Event::GiveFact { run, .. }
             | Event::Lost { run }
             | Event::QuotaHit { run }
@@ -628,6 +636,41 @@ pub fn cancel(job: &Job) -> Result<Decision, Refusal> {
     d.notes.push(Note::Cancelled);
     d.job.status = Status::Cancelled;
     Ok(d)
+}
+
+/// 停在第 `step` 格不過或沒做完時，按再試會從哪一格重做：不過照 `on_fail` 退回，沒寫就原格；沒做完一律原格。
+/// 畫面寫「〔重試〕會從哪重來」也用它，寫的跟實際做的才不會兩套。關卡與開子工作的格子不會不過、退回的那格不在表裡是 `TableBroken`。
+pub fn retry_to(table: &Table, step: usize, why: &Why) -> Result<usize, Refusal> {
+    if !matches!(why, Why::Failed { .. }) {
+        return Ok(step);
+    }
+    let on_fail = match table.steps.get(step).map(|s| &s.body) {
+        Some(Body::Ai { on_fail, .. } | Body::Program { on_fail, .. }) => on_fail,
+        _ => return Err(broken(format!("第 {step} 格不是 AI 或程式格子，不會不過"))),
+    };
+    let Some(b) = on_fail else {
+        return Ok(step);
+    };
+    let found = table.steps.iter().position(|s| s.id == b.back_to);
+    found.ok_or_else(|| broken(format!("表裡沒有 {} 這一格", b.back_to)))
+}
+
+/// 停下的那一格能不能跳過往下走，三樣都要成立：停在 AI 或程式格子；程式已經合併（`passed_one_way`，停在合併那格不算）；
+/// 後面還有收尾那關，跳過留下的那件剩事才有地方處理。網頁畫不畫〔跳過〕、`decide` 收不收都問這裡。
+pub fn can_skip(table: &Table, job: &Job) -> bool {
+    let Status::WaitingYou {
+        step,
+        why: Why::Failed { .. } | Why::Broken { .. },
+        ..
+    } = job.status
+    else {
+        return false;
+    };
+    let works = |s: &Step| matches!(s.body, Body::Ai { .. } | Body::Program { .. });
+    let wraps = |k| crate::needs_you::ask_at(table, k) == Some(WRAP_UP);
+    table.steps.get(step).is_some_and(works)
+        && crate::switch::passed_one_way(job, table).is_some()
+        && (step + 1..table.steps.len()).any(wraps)
 }
 
 /// 走一步時的草稿。中途拒絕就整份丟掉，所以拒絕時工作一定沒動。
@@ -791,6 +834,20 @@ impl<'a> Walk<'a> {
                 },
                 Event::SendBack { note, .. },
             ) => self.send_back(step, note)?,
+            // 合併之後的格子做不完：記一筆跳過往下走。留一件剩事由資料檔那層同一筆寫。
+            (
+                S::WaitingYou {
+                    step,
+                    why: Why::Failed { .. } | Why::Broken { .. },
+                    ..
+                },
+                Event::SkipAfterMerge { .. },
+            ) if can_skip(self.table, &self.job) => {
+                self.job.lost.remove(&step);
+                // 上一輪交過的子工作清單不留：後面開子工作那格會照它再開一次。
+                self.job.lists.remove(&step);
+                self.skip(step, Skip::ByYou);
+            }
             (
                 S::WaitingYou {
                     step,
@@ -1374,15 +1431,10 @@ impl<'a> Walk<'a> {
     }
 
     fn retry_failed(&mut self, s: usize, reason: String) -> Result<(), Refusal> {
-        let to = match &self.step(s)?.body {
-            Body::Ai { on_fail, .. } | Body::Program { on_fail, .. } => match on_fail {
-                Some(b) => self.index(&b.back_to)?,
-                None => s,
-            },
-            Body::Gate { .. } | Body::Children { .. } => {
-                return Err(broken(format!("第 {s} 格不是 AI 或程式格子，不會不過")));
-            }
+        let failed = Why::Failed {
+            reason: reason.clone(),
         };
+        let to = retry_to(self.table, s, &failed)?;
         // 你按再試，這一格的退回次數（含衝突的）、工人不見次數重新算。
         self.job.backs.remove(&s);
         self.job.conflicts.remove(&s);

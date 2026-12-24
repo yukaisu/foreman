@@ -24,11 +24,11 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::{World, left};
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77；標 13 的 B12、B13、B74；標 14 的 B37）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82；標 13 的 B12、B13、B74；標 14 的 B37）。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71", "B12", "B13", "B74", "B37",
+    "B25", "B71", "B12", "B13", "B74", "B37", "B82",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -40,21 +40,32 @@ const MUST: &[(&str, &[&str])] = &[
     ("merge", &["B24", "B26", "B71", "B23"]),
     ("merge_edited", &["B24", "B26", "B71", "B23"]),
     ("going_pr", &["B25"]),
-    ("failed", &["B21", "B22", "B23", "B37"]),
+    ("failed", &["B21", "B71", "B22", "B23", "B37"]),
     ("broken", &["B21", "B22", "B23", "B37"]),
     ("missing_fact", &["B59"]),
     ("child_cancelled", &["B60", "B23"]),
-    ("not_started", &["B33", "B15"]),
-    ("start", &["B63"]),
-    ("later", &["B39"]),
-    ("paused", &["B38", "B37"]),
+    ("not_started", &["B33", "B15", "B22", "B23"]),
+    ("start", &["B63", "B22", "B23"]),
+    ("halted", &["B33", "B22", "B23"]),
+    ("later", &["B39", "B23"]),
+    ("paused", &["B38", "B37", "B23"]),
     ("undecided", &["B31"]),
     ("merge_held", &["B31", "B66"]),
     ("choose", &["B12", "B13", "B11", "B37", "B23"]),
     ("choose_held", &["B12", "B13", "B74", "B23"]),
-    // 還在等日子、等別件工作：一格都還沒開始，放得掉。
-    ("waiting", &["B23"]),
-    ("ai_gone", &["B34"]),
+    // 沒停下等你、還沒合併的都停得掉：在等日子、等別件，在做，AI 不見了。
+    ("waiting", &["B22", "B23"]),
+    ("working", &["B22", "B23"]),
+    ("going_pr", &["B22", "B23"]),
+    ("ai_gone", &["B34", "B22", "B23"]),
+    // 等子工作的只放得掉：暫停停不了子工作。
+    ("waiting_children", &["B23"]),
+    // 合併之後做不完：跳得過去。舊版的表沒有收尾那關，跳過留的剩事沒有地方處理，照舊〔放棄〕。
+    ("handoff_stuck", &["B21", "B82", "B22", "B37"]),
+    ("cleanup_stuck", &["B21", "B82", "B22"]),
+    ("old_stuck", &["B21", "B22", "B23"]),
+    // 逐條判的那格不過：改得了完成條件。
+    ("cant_tell", &["B21", "B71", "B22", "B23"]),
     ("no_reject_to", &["B57"]),
     ("gate_unknown", &["B73", "B23", "B11"]),
     ("after_cancelled", &["B72", "B23", "B11"]),
@@ -68,7 +79,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("over_size", &["B73", "B22", "B23", "B11"]),
     ("outside", &["B22", "B23", "B11"]),
     // 按過〔交回 wf〕：在「暫停」拉得回本週。
-    ("outside_paused", &["B38"]),
+    ("outside_paused", &["B38", "B23"]),
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
 ];
@@ -104,14 +115,44 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("over_size", "B21", "absent"),
     // 〔開始〕那張卡不放〔改完成條件〕：不同意就按〔改方向〕重寫。
     ("confirm_start", "B71", "absent"),
-    // 沒有〔放棄〕的：停在收尾的還有剩事（放不掉）、核准計畫、確認方向、正在做的、等子工作的。
+    // 沒有〔放棄〕的：停在收尾的還有剩事（放不掉）、核准計畫、確認方向。
     ("wrap_up", "B23", "absent"),
     ("approve_plan", "B23", "absent"),
     ("confirm_direction", "B23", "absent"),
-    ("working", "B23", "absent"),
-    ("waiting_children", "B23", "absent"),
+    // 還沒決定去處的有自己那排的〔放棄〕（B31，會一起存懂多少），共用的那顆不能再出現一次。
+    ("undecided", "B23", "absent"),
+    ("undecided", "B22", "absent"),
+    ("merge_held", "B23", "absent"),
+    ("waiting_children", "B22", "absent"),
+    ("later", "B22", "absent"),
+    ("paused", "B22", "absent"),
+    ("wrap_up", "B22", "absent"),
+    ("approve_plan", "B22", "absent"),
+    ("finished", "B22", "absent"),
+    ("finished", "B23", "absent"),
+    // 正在合、合併後正在做的：程式已經（或馬上）合進去了，停下或記成放棄都是錯的。
+    ("merging_now", "B22", "absent"),
+    ("merging_now", "B23", "absent"),
+    ("handing_off", "B22", "absent"),
+    ("handing_off", "B23", "absent"),
+    // 有〔跳過〕就沒有〔放棄〕；〔跳過〕只在合併之後、後面有收尾那關時有。
+    ("handoff_stuck", "B23", "absent"),
+    ("cleanup_stuck", "B23", "absent"),
+    ("old_stuck", "B82", "absent"),
+    ("merge_other", "B82", "absent"),
+    ("merge_unpressed", "B82", "absent"),
+    ("failed", "B82", "absent"),
+    ("broken", "B82", "absent"),
+    // 沒做完的重試就照現在的條件判；交接改了條件也沒用。
+    ("broken", "B71", "absent"),
+    ("handoff_stuck", "B71", "absent"),
+    ("merge_other", "B71", "absent"),
     // 資料檔記著 PR 已經合掉的：事情做完了，不是不做。
     ("merge_outside", "B23", "absent"),
+    ("working_merged", "B22", "absent"),
+    ("working_merged", "B23", "absent"),
+    ("paused_merged", "B22", "absent"),
+    ("paused_merged", "B23", "absent"),
 ];
 
 fn home(w: &World) -> Value {
@@ -636,6 +677,9 @@ fn giving_up_also_drops_the_leftover_unless_the_work_went_wrong() {
         "waiting",
         "after_cancelled",
         "undecided",
+        "not_started",
+        "start",
+        "later",
     ];
     let went_wrong = [
         "failed",
@@ -646,6 +690,11 @@ fn giving_up_also_drops_the_leftover_unless_the_work_went_wrong() {
         "over_size",
         "outside",
         "child_cancelled",
+        "working",
+        "ai_gone",
+        "halted",
+        "paused",
+        "cant_tell",
     ];
     let names: Vec<&str> = not_wanted.into_iter().chain(went_wrong).collect();
     let mut jobs: Vec<JobId> = names.iter().map(|n| w.ids[n]).collect();
@@ -653,6 +702,14 @@ fn giving_up_also_drops_the_leftover_unless_the_work_went_wrong() {
     jobs.push(w.ids["confirm_start"]);
     let items = turned_into(&mut w, &jobs);
     for (i, name) in names.iter().enumerate() {
+        // 按鈕旁寫的（`settles`）要跟按下去做的一樣。
+        let shown = home(&w);
+        let b23 = &job_of(&shown, w.ids[name])["buttons"]["B23"];
+        if !b23.is_null() {
+            let settles = b23.get("settles").cloned();
+            let want = not_wanted.contains(name).then_some(json!(true));
+            assert_eq!(settles, want, "{name} 的 settles");
+        }
         give_up(&w, name);
         let (state, how, by) = settled(&w, items[i]);
         if not_wanted.contains(name) {

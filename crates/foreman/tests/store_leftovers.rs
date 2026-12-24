@@ -10,9 +10,9 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Act, Actor, Applied, By, JobId, Move, MoveAct, NewChild, NewJob, OpenChildren, Opened, Opening,
-    Publish, SettleAct, SettleHow, Settled, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow,
-    TakeBackAct, Words, WrapUp,
+    Act, Actor, Applied, By, JobId, LeftoverDone, LeftoverWrite, Move, MoveAct, NewChild, NewJob,
+    OpenChildren, Opened, Opening, Publish, SettleAct, SettleHow, Settled, Shelf, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, TakeBackAct, Words, WrapUp,
 };
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::place::Place;
@@ -36,6 +36,37 @@ gives = ["leftovers"]
 id = "tidy"
 kind = "ai"
 prompt = "p/a.md"
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+/// 合併 → 交接 → 清資料夾 → 收尾，跟正式流程的後半一樣。
+const MERGED: &str = r#"format = 7
+name = "merged"
+title = "合併後"
+[[step]]
+id = "merge"
+kind = "program"
+action = "merge"
+[[step]]
+id = "handoff"
+label = "交接"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+[[step]]
+id = "note"
+label = "寫紀錄"
+kind = "ai"
+prompt = "p/a.md"
+[[step]]
+id = "cleanup"
+label = "清資料夾"
+kind = "program"
+action = "cleanup"
 [[step]]
 id = "wrap-up"
 kind = "gate"
@@ -750,4 +781,161 @@ fn without_a_list_a_person_has_to_approve() {
     };
     let end = send(&t.h, job, Event::Approve { run }, seen).unwrap();
     assert_eq!(end.job.status, Status::Done);
+}
+
+impl T {
+    fn run(&self, job: JobId) -> u64 {
+        self.status(job).run().unwrap()
+    }
+
+    /// 在跑的那一格過。
+    fn go_on(&self, job: JobId) {
+        send(&self.h, job, passed(self.run(job), None), Actor::Program).unwrap();
+    }
+
+    /// 在跑的那一格沒做完，停下等你。
+    fn broke(&self, job: JobId, reason: &str) {
+        let (run, reason) = (self.run(job), reason.to_string());
+        send(&self.h, job, Event::Broken { run, reason }, Actor::Program).unwrap();
+    }
+
+    fn skip(&self, job: JobId, actor: Actor) -> Result<Applied, StoreError> {
+        let run = self.run(job);
+        send(&self.h, job, Event::SkipAfterMerge { run }, actor)
+    }
+
+    fn web_skip(&self, job: JobId) -> Applied {
+        let seen = self.read(job).row.version;
+        self.skip(job, Actor::Web { seen }).unwrap()
+    }
+
+    fn what(&self, job: JobId) -> Vec<(String, String)> {
+        let all = self.reader().leftovers(job).unwrap();
+        all.into_iter().map(|l| (l.what, l.state)).collect()
+    }
+}
+
+const NO_HANDOFF: &str = "交接沒寫成：還剩什麼事沒有人整理";
+const NOT_CLEANED: &str = "資料夾與分支沒清";
+
+/// 沒交過清單就跳過交接：開一份、裡面就這一件；再跳過清資料夾，兩件都在同一份。
+/// 工作停在收尾、程式不會自動開它，兩件都處理完才結束。
+#[test]
+fn skipping_after_the_merge_leaves_something_to_decide() {
+    let t = t("skip-none");
+    let job = t.open(MERGED);
+    t.go_on(job);
+    t.broke(job, "逾時");
+    t.web_skip(job);
+    let open = |what: &str| (what.to_string(), "open".to_string());
+    assert_eq!(t.what(job), [open(NO_HANDOFF)]);
+    t.go_on(job);
+    t.broke(job, "分支刪不掉");
+    t.web_skip(job);
+    assert!(t.at_wrap_up(job), "{:?}", t.status(job));
+    assert_eq!(t.what(job), [open(NO_HANDOFF), open(NOT_CLEANED)]);
+    assert_eq!(t.read(job).wrap_up, Some(WrapUp::Open(2)));
+
+    let all = t.reader().leftovers(job).unwrap();
+    for (l, reason) in all.iter().zip(["逾時", "分支刪不掉"]) {
+        assert!(l.you && l.kind == "you", "要你決定的：{l:?}");
+        assert_eq!(l.why, format!("你按了跳過。停下的原因：{reason}"));
+        let done = t.h.leftover(LeftoverWrite::Open { item: l.id }).unwrap();
+        assert_eq!(done, LeftoverDone::NotNow, "程式不會自己開它");
+    }
+    assert!(t.reader().leftovers_to_open().unwrap().is_empty());
+
+    let items = t.open_items(job);
+    t.done(items[0]);
+    assert!(t.at_wrap_up(job), "還有一件沒處理");
+    t.done(items[1]);
+    assert_eq!(t.status(job), Status::Done);
+}
+
+/// 交過清單的，跳過留的那件加在同一份後面。都處理完了才跳過也一樣停在收尾：
+/// 寫剩事排在 `pass_if_settled` 後面的話，工作會在同一筆自己結束，那件沒有人看得到。
+#[test]
+fn a_skip_joins_the_newest_list_and_never_ends_the_job() {
+    let t = t("skip-listed");
+    for settled in [true, false] {
+        let job = t.open(MERGED);
+        t.go_on(job);
+        let list = vec![item("補說明", "you")];
+        t.give(job, passed(t.run(job), None), Some(list)).unwrap();
+        t.go_on(job);
+        t.broke(job, "分支刪不掉");
+        if settled {
+            t.done(t.open_items(job)[0]);
+        }
+        let applied = t.web_skip(job);
+        assert!(
+            matches!(
+                applied.job.status,
+                Status::WaitingYou {
+                    why: Why::WrapUp,
+                    ..
+                }
+            ),
+            "{:?}",
+            applied.job.status
+        );
+        let first = if settled { "done" } else { "open" };
+        assert_eq!(
+            t.what(job),
+            [
+                ("補說明".to_string(), first.to_string()),
+                (NOT_CLEANED.to_string(), "open".to_string())
+            ]
+        );
+        for id in t.open_items(job) {
+            t.done(id);
+        }
+        assert_eq!(t.status(job), Status::Done);
+    }
+}
+
+/// 不是交接也不是清資料夾的那種：寫出是哪一步。
+#[test]
+fn skipping_another_step_names_it() {
+    let t = t("skip-other");
+    let job = t.open(MERGED);
+    t.go_on(job);
+    t.give(job, passed(t.run(job), None), Some(Vec::new()))
+        .unwrap();
+    t.broke(job, "逾時");
+    t.web_skip(job);
+    assert_eq!(t.what(job)[0].0, "「寫紀錄」沒做完");
+}
+
+/// 跳過只收網頁按的：指令、程式送的不收；還在跑、停在合併那格、停在收尾的，網頁按也不收。都什麼都沒寫。
+#[test]
+fn only_a_web_press_can_skip_and_only_after_the_merge() {
+    let t = t("skip-who");
+    let refused = |job: JobId, actor: Actor| {
+        let before = dump(&t.db);
+        match t.skip(job, actor) {
+            Err(StoreError::Refused(Refusal::NotNow)) => {}
+            other => panic!("{actor:?}：{other:?}"),
+        }
+        assert_eq!(dump(&t.db), before, "{actor:?}：不收還寫了東西");
+    };
+    let web = |job: JobId| Actor::Web {
+        seen: t.read(job).row.version,
+    };
+    let job = t.open(MERGED);
+    refused(job, web(job));
+    t.broke(job, "PR 被關掉");
+    refused(job, web(job));
+    let run = t.run(job);
+    send(&t.h, job, Event::Retry { run }, Actor::Program).unwrap();
+    t.go_on(job);
+    t.broke(job, "逾時");
+    let seen = t.read(job).row.version;
+    refused(job, Actor::Cli { seen });
+    refused(job, Actor::Program);
+    t.web_skip(job);
+    t.go_on(job);
+    t.go_on(job);
+    assert!(t.at_wrap_up(job));
+    refused(job, web(job));
 }

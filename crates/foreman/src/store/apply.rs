@@ -192,6 +192,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
                     detail: "完成條件只准人改，程式送的不收".to_string(),
                 }))
             }
+            // 跳過合併後的格子只收網頁按的：跳過的那一步沒做完，留不留要你本人看過（指令與程式都有辦法被 AI 借用）。
+            // 拿掉 tests/store_leftovers.rs「指令、程式送的跳過不收」會紅。
+            Event::SkipAfterMerge { .. } if act.actor.by() != By::Web => {
+                Err(StoreError::Refused(Refusal::NotNow))
+            }
             // 工人不見了、撞額度、問了題只收巡查（程式）送的。
             Event::Lost { .. } | Event::QuotaHit { .. } | Event::Asked { .. }
                 if act.actor != Actor::Program =>
@@ -264,6 +269,10 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     if let Some(raw) = &act.changed {
         super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
+    }
+    // 跳過合併後的格子：同一筆留一件要人決定的剩事。要在 `pass_if_settled` 之前，不然工作會自己結束。
+    if matches!(act.event, Event::SkipAfterMerge { .. }) {
+        leftovers::skipped(tx, now, &row)?;
     }
     // 按〔合併〕收下了：同一筆記下你同意的是哪一版，之後又推新的就不照這次的同意合
     // （拿掉 tests/store_press_check.rs「合併後記下的那一版」會紅）。
@@ -888,6 +897,7 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         | Event::Reject { .. }
         | Event::Retry { .. }
         | Event::SendBack { .. }
+        | Event::SkipAfterMerge { .. }
         | Event::GiveFact { .. }
         | Event::AfterCancelled { .. }
         | Event::SetCriteria { .. } => return Ok(None),

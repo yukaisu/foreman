@@ -58,6 +58,8 @@ function kv(k, v, empty = null) {
 // 長文（回報、錯誤原文、不是 .md 的檔）：照原文換行，不排版。計畫、審查全文與 .md 檔排版，見 md.js。
 const doc = (text) => h('div', { class: 'doc' }, text);
 const hint = (text) => h('p', { class: 'hint' }, text);
+// 按鈕下面那幾句：要照著做的話，用正常字色。
+const footNote = (text) => h('p', { class: 'foot-note' }, text);
 
 // 按〔再試一次〕之後還是連不上：跟第一次那句不同，看得出剛才真的又試過。不寫時間：假資料的「現在」是固定的，
 // 印真時鐘會跟頁頂對不上。左欄清單（lists.js）也用。
@@ -184,6 +186,47 @@ function jobSpec(id, from = null) {
   };
 }
 
+// 停下之後條件改過了：上次逐條判照的不是現在這一版。
+const criteriaChanged = (c) => Number.isFinite(c?.judged_version) && c.judged_version !== c.version;
+
+// 失敗卡「發生什麼」那句：照後端算的真正原因寫（格式說明 `failed` 那列的 why_stopped）；後端給不出來時只說沒過還是沒做完。
+export function stopText(job, criteria = null) {
+  const d = job.you?.detail ?? {};
+  const at = `「${d.step}」`;
+  const merged = job.buttons?.B82 ? '程式已經合併進主分支' : '';
+  const lead = merged ? `${merged}。` : '';
+  switch (d.why_stopped) {
+    case 'cant_tell': {
+      const some = Number.isFinite(d.count) ? `有 ${d.count} 條` : '有';
+      const next = criteriaChanged(criteria) ? '條件已經改好，按〔重試〕照新的判。' : '';
+      return `${lead}${at}${some}完成條件看不出來有沒有達到，所以停下等你。這次沒有退回重做。${next}`;
+    }
+    case 'used_up': {
+      const times = Number.isFinite(d.count) ? `重做 ${d.count} 次` : '重做過';
+      return `${lead}${at}沒過，已經自動退回「${d.retry_from}」${times}，次數用完了。`;
+    }
+    case 'no_way_back': return `${lead}${at}沒過${merged ? '，' : '。'}步驟表沒寫這一步沒過要退回哪裡，所以${merged ? '' : '直接'}停下。`;
+    case 'not_finished': return merged ? `${merged}，只剩${at}沒做完，原因在下面。` : `${at}沒做完，原因在下面。`;
+    case 'not_pressed': return '在等你按〔合併〕，原因在下面。';
+    default: return d.how === 'not_passed' ? '這一步沒過。' : '這一步沒做完，原因在下面。';
+  }
+}
+
+// 失敗卡的內文。判條件那格停下的列出完成條件；看不出來、條件又沒改過時不放原文，條件那格寫的就是同一份。
+function failedRows(job, d, asks, data, ctx) {
+  const c = job.buttons?.B71 ? data?.criteria : null;
+  const block = criteriaBlock(job, c, ctx, false, d.judged === true);
+  const same = block && d.why_stopped === 'cant_tell' && !criteriaChanged(c);
+  return [
+    job.buttons?.B24 ? kv('沒審過', unreviewed(job, 'press')) : null,
+    kv('發生什麼', stopText(job, c)),
+    kv('AI 在問', asks),
+    kv('完成條件', block),
+    kv('原文', !same && str(d.raw) ? doc(d.raw) : null),
+    kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null),
+  ];
+}
+
 // 摘要分頁：照等你的類別挑要寫哪幾格；沒在等你的寫一般摘要。
 function summaryBody(job, data, ctx) {
   const s = data?.summary ?? null;
@@ -224,7 +267,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
       break;
     case 'failed':
-      rows.push(job.buttons?.B24 ? kv('沒審過', unreviewed(job, 'press')) : null, kv('發生什麼', asks ?? (d.how === 'not_passed' ? '這一格的檢查不過，退回次數用完了。' : '這一格沒做完（逾時或出錯）。')), kv('原文', str(d.raw) ? doc(d.raw) : null), kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null));
+      rows.push(...failedRows(job, d, asks, data, ctx));
       break;
     case 'unreadable':
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
@@ -293,13 +336,18 @@ function deniedBlock(job, d, ctx) {
 
 // 摘要「完成條件」那格：版號那句、每條一行（狀態字、原文、憑什麼這樣判）、逐條結果照的是舊版時那一句、
 // 有 B71 時一顆〔改完成條件〕攤開下面的編輯框（編輯框在按鈕區，見 criteriaEditor）。原文一律照字放。
-function criteriaBlock(job, c, ctx, merge) {
+// `fresh` 不是真：判定是更早那次的，跟這次停下無關，不寫判定與憑什麼、不重排，下面說一句。
+function criteriaBlock(job, c, ctx, merge, fresh = true) {
   if (!c || typeof c !== 'object' || !Array.isArray(c.items)) return null;
-  const items = objects(c.items).map((it) => [
+  // 失敗卡上有問題的排前面。只排這份複本：編輯框填的、送出的照原本的順序。
+  const bad = (it) => (['cant_tell', 'not_met'].includes(it.verdict) ? 0 : 1);
+  const all = fresh ? objects(c.items) : objects(c.items).map((it) => ({ text: it.text }));
+  const listed = job.you?.kind === 'failed' ? [...all].sort((x, y) => bad(x) - bad(y)) : all;
+  const items = listed.map((it) => [
     h('span', { class: `vd ${it.verdict ?? 'none'}` }, criteriaVerdict(it.verdict)),
     h('div', {}, str(it.text) ?? '', str(it.evidence) ? h('div', { class: 'ev' }, `憑：${it.evidence}`) : null),
   ]);
-  const stale = criteriaStale(c, merge);
+  const stale = fresh ? criteriaStale(c, merge) : '這次停下前沒有逐條判。';
   const k = `crit:${job.id}`;
   const open = ctx.isOpen(k);
   const toggle = button(ctx, rowState(job.id), job, 'B71', open ? '收起改完成條件' : '改完成條件', {
@@ -555,26 +603,51 @@ const OTHER_NOTE = {
 };
 export const UNREADABLE_NOTE = '這件讀不回來，只能放棄；〔複製原文〕把錯誤原文複製起來，貼給 AI 或自己查。';
 
-// 〔放棄〕旁邊寫的幾句；那件沒有這顆就是空的。從剩事來的要寫那件剩事會去哪：還沒動工、或停著等你決定要不要它的，
-// 一起記成不用做（跟後端 press/table.rs 的 not_wanted 同一個分法）；做壞了、超出範圍的回到「收尾」。
+// 失敗卡〔重試〕從哪一步重來；後端算不出來（步驟表讀不出來）就不寫。
+export function retryNote(d) {
+  if (!str(d?.step) || !str(d?.retry_from)) return null;
+  return d.retry_from === d.step ? `〔重試〕：只重做「${d.step}」這一步。` : `〔重試〕：退回「${d.retry_from}」，從那一步起重做一輪。`;
+}
+
+// 〔跳過〕合併後的步驟（B82）：[按鈕的字, 旁邊那句]，照 detail.skip 分。
+export function skipSay(d) {
+  const next = '工作往下走到「收尾」，那裡多一件';
+  if (d?.skip === 'handoff') return ['跳過交接，記成剩下的事', `〔跳過交接〕：${next}「交接沒寫成」等你決定；處理完，這件工作才算結束。`];
+  if (d?.skip === 'cleanup') return ['先不清，記成剩下的事', `〔先不清〕：資料夾與 GitHub 上的分支都留著，${next}「資料夾與分支沒清」等你決定；處理完，這件工作才算結束。`];
+  const step = str(d?.step) ? `「${d.step}」` : '這一步';
+  return [`跳過${step}，記成剩下的事`, `〔跳過${step}〕：${next}事等你決定：${step}沒做完。處理完，這件工作才算結束。`];
+}
+
+// 沒停下等你的工作的〔暫停〕：正在做的會把 AI 停下來，其他的只是移開。
+export function pauseNote(job) {
+  return ['working', 'ai_gone'].includes(job.state)
+    ? '〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔回本週〕再按〔開始〕，從這一步重新做。'
+    : `〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕${job.approved_waiting_start === true ? '、〔開始寫程式〕，' : ''}再按〔開始〕。`;
+}
+
+// 〔放棄〕旁邊寫的幾句；那件沒有這顆就是空的。從剩事來的要寫那件剩事會去哪：後端在那顆標了 settles 的一起記成不用做，
+// 其他的回到「收尾」（按下去做的是同一次判斷，見 press/table.rs）。
 export function dropNotes(job, ctx) {
-  if (!job.buttons?.B23) return [];
+  const drop = job.buttons?.B23;
+  if (!drop) return [];
   const kind = job.you?.kind ?? null;
-  const other = job.you?.other;
   const merging = kind === 'merge' || (kind === 'failed' && !!job.buttons.B24);
-  const stuck = !merging && (['failed', 'scope', 'unreadable', 'child_cancelled'].includes(kind) || (kind === 'other' && other !== 'after_cancelled'));
   const out = [];
   if (fromLeftover(ctx.snapshot, job)) {
-    if (!stuck) {
+    if (drop.settles === true) {
       const instead = kind === 'confirm_start' ? '想換個做法按〔改方向〕。'
         : kind === 'merge' ? '要改就按〔退回去修〕。'
           : merging && job.buttons.B77 ? '要改就按〔送回去修〕。'
-            : other === 'after_cancelled' ? '照做就按〔照樣開始〕。' : '';
+            : job.you?.other === 'after_cancelled' ? '照做就按〔照樣開始〕。' : '';
       out.push(`${DROP_SETTLES}${instead}`);
     } else if (job.pr?.state === 'merged') out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
     else out.push('放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。');
   }
-  if (merging) out.push('放棄會關掉 PR，改動還留在 GitHub 的分支上。已經在 GitHub 上合掉的，改按〔合併〕。');
+  if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
+    out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${merging ? '已經在 GitHub 上合掉的，改按〔合併〕。' : ''}`);
+  }
+  const kids = job.children;
+  if (kids && kids.done + kids.cancelled < kids.total) out.push('還沒做完的子工作會一起放棄，停在收尾的不會。');
   out.push('放棄要寫一句原因，按兩下才送出。');
   return out;
 }
@@ -689,8 +762,17 @@ function actionFoot(job, ctx, entry = null) {
         notes.push(MERGE_NOTE);
       }
       const send = back ? b('B77', '送回去修', { cls: press || others ? 'line' : '', input: textInput(back, rs), draftKeys: [back] }) : null;
-      const again = b('B21', back || others ? '放行重跑' : '重試', { cls: back && !others ? 'line' : '' });
-      line.push(...(others ? [again, send] : [send, again]), b('B22', '暫停'), b('B23', '放棄', { reason: true }));
+      // 改條件的框打開時，藍的只留〔送出新的完成條件〕，免得沒送出就按到〔重試〕。
+      const editor = criteriaEditor(job, ctx, rs, b);
+      more.push(editor);
+      const again = b('B21', back || others ? '放行重跑' : '重試', { cls: (back && !others) || editor ? 'line' : '' });
+      const [skipLabel, skipNote] = skipSay(d);
+      const skip = b('B82', skipLabel, { cls: 'line' });
+      line.push(...(others ? [again, send] : [send, again]), skip, b('B22', '暫停'), b('B23', '放棄', { reason: true }));
+      const c = job.buttons?.B71 ? entry?.data?.criteria : null;
+      if (d.why_stopped === 'cant_tell' && c && !criteriaChanged(c)) notes.push('先按〔改完成條件〕把看不出來的那條寫清楚，再按〔重試〕。');
+      if (again && !back && !others && retryNote(d)) notes.push(retryNote(d));
+      if (skip) notes.push(skipNote);
       if (others) notes.push(...sendBackFromOthers(d.send_back_to).slice(back ? 0 : 1));
       else if (back) notes.push(...(press ? [sendBackFromMerge(d.send_back_to)] : sendBackNotes(d.send_back_to)));
       notes.push(...dropNotes(job, ctx));
@@ -759,8 +841,9 @@ function actionFoot(job, ctx, entry = null) {
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
       line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
       if (job.place === 'undecided' && (job.buttons?.B31 || mergeHeld(job))) line.push(...newJobActs(job, ctx, rs));
-      // 還在等日子、等別件的：只有〔放棄〕。
-      line.push(b('B23', '放棄', { reason: true }));
+      // 還沒合併的都停得掉；哪些有哪顆由後端給（press/table.rs）。
+      line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));
+      if (job.buttons?.B22) notes.push(pauseNote(job));
       notes.push(...dropNotes(job, ctx));
   }
   if (isYou) {
@@ -788,7 +871,7 @@ function actionFoot(job, ctx, entry = null) {
     rs.below,
     why ? h('div', { class: 'r' }, why) : null,
     rs.res.textContent ? h('div', { class: 'r' }, rs.res) : rs.res,
-    notes.length && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled && x.dataset.button !== 'B75') ? notes.map(hint) : null,
+    notes.length && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled && x.dataset.button !== 'B75') ? notes.map(footNote) : null,
   ];
 }
 

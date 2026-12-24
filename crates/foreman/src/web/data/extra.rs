@@ -125,7 +125,7 @@ impl Extra {
             });
             x.choices.insert(q.id, choices);
         }
-        if let Some((raw, at)) = &side.judged {
+        if let Some((raw, at, _)) = &side.judged {
             match json(raw) {
                 Ok(j) => x.judged = Some(j),
                 Err(why) => note("完成條件逐條結果", raw, &why, *at),
