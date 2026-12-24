@@ -265,8 +265,8 @@ fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
 }
 
 /// 背景程式正在重試的那一格寫給畫面的樣子（`ai.retry`，格式說明「ai」那節）；沒在重試是 null。
-/// `after_you`：合併那格只在你按過〔合併〕或勾著〔先同意合併〕時跑（`engine/program/github/merge.rs`），
-/// 勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`），否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`）。
+/// `after_you`：合併那格只在你按過〔合併〕、勾著〔先同意合併〕、或〔做到好〕自己過了合併那關時跑（`engine/program/github/merge.rs`），
+/// 勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`），否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`），兩個都不是（〔做到好〕自己過的）是 null。
 /// `approved_head` 按過就不清，所以先看勾選：先在舊的一版按〔合併〕、PR 換版後改勾的，算勾的。其他動作是 null。
 fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
     let Some(n) = note else {

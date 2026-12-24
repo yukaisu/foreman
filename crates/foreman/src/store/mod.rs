@@ -20,6 +20,8 @@ pub mod schema;
 pub mod snap;
 pub mod writer;
 
+/// 〔做到好〕開著、停在合併那關時照樣停的原因。
+pub use apply::grant::{ThroughStop, through_stop};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
 pub use apply::leftovers::SMALL_FIX;
 
@@ -248,13 +250,15 @@ pub struct RiskAct {
     pub actor: Actor,
 }
 
-/// 授權那幾格裡這條接上的兩格（資料檔 `grants.what` 的字）。
+/// 授權那幾格裡接上的三格（資料檔 `grants.what` 的字）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantWhat {
     /// 計畫審過就直接做。
     Plan,
     /// 檢查過了就自己合（先同意合併）：只對勾的那一版 PR 有效。
     Merge,
+    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有五種照停。
+    Through,
 }
 
 impl GrantWhat {
@@ -263,6 +267,7 @@ impl GrantWhat {
         match self {
             GrantWhat::Plan => "plan",
             GrantWhat::Merge => "merge",
+            GrantWhat::Through => "through",
         }
     }
 }

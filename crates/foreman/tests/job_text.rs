@@ -378,6 +378,19 @@ fn every_history_note_reads_as_a_chinese_line() {
         to: Place::Undecided,
     };
     assert_eq!(text::note(&back, &steps), "改回還沒決定哪週做");
+    // 〔做到好〕是按鈕：不說「勾了」。
+    let through = |on| Note::Granted {
+        what: "through".into(),
+        on,
+    };
+    assert_eq!(text::note(&through(true), &steps), "按了〔做到好〕");
+    assert_eq!(text::note(&through(false), &steps), "〔做到好〕停了");
+    let by = Note::GrantPassed {
+        step: 2,
+        what: "through".into(),
+    };
+    let want = "第 3 格 final 照〔做到好〕由程式過了";
+    assert_eq!(text::note(&by, &steps), want);
     // 鎖之後才交的、核准時鎖住的，各有自己的說法。
     let late = Note::CriteriaGiven {
         step: 0,

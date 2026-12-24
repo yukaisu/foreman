@@ -1,5 +1,5 @@
 //! 授權：人先替還沒走到的關卡打勾，走到時程式照勾直接過。`write_grant` 寫勾，`pass_by_grant` 照勾過關。
-//! 這條接兩格：〔計畫審過就直接做〕（`plan`）、〔檢查過了就自己合〕（`merge`）。是 `apply.rs` 的子模組，
+//! 接三格：〔計畫審過就直接做〕（`plan`）、〔檢查過了就自己合〕（`merge`）、〔做到好〕（`through`）。是 `apply.rs` 的子模組，
 //! 用它讀出、照表算、比版本號寫入那幾支，只收它開好的交易。
 //!
 //! 刻意這樣，改之前先讀：
@@ -14,19 +14,33 @@
 //! - 合併只認勾的那一版：`prs.head` 等於勾的 `head`、PR 可合。不認 `carried_head`：程式自己併主分支發生在合併那格裡、
 //!   過關之後，過關不需要認它；認了的話「勾 A → 推 B → 你按合併 → 併成 C → C 的 CI 紅退回再綠」會照過期的勾過關。
 //!   合併那格照舊用 `approved_heads` 再擋一次。
-//! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。
+//! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
+//!   合併只看 `through_stop` 的五種停下，不看 `merge` 那格：看了的話，兩個都勾著時五種停下會整個被跳過，
+//!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕照停。
+//! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。做到好開著時例外，接著判到停住為止：
+//!   後面那關等不到下一次寫入。
 //! - 讀不出表或狀態、照表不收：不過、照停著等你，不讓整筆寫入失敗；資料庫、讀寫檔出錯照原樣回。
+//! - 〔停〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查過了就自己合〕、按過的〔合併〕（`prs.approved_head`）。
+//!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
+//!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕（`sent_back`，寫入在 `apply_in`）。
+//! - 五種停下只在過關那一刻判。過了之後還可能變的兩種：別人又推提交，合併那格比版本時擋；改完成條件，
+//!   由 `apply_in` 叫 `criteria_changed` 收回那一版的同意。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
-use super::{Change, Loaded, change_of, checked, frozen, load, parse_state, seen_same, walk};
-use crate::store::{
-    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, StoreError, grant_head_current,
+use super::{
+    Change, GONE_STEP, Loaded, change_of, checked, frozen, load, parse_state, plan_move, seen_same,
+    stopped_at, thaw, walk,
 };
-use foreman_core::decide::{Event, Note, Refusal, Status, Why};
+use crate::engine::program::github::{MERGE, NOT_PRESSED};
+use crate::store::{
+    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, StoreError, grant_head_current,
+};
+use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
-use foreman_core::table::{Body, Table};
+use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
+use foreman_core::table::{Body, Table, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 /// 勾或取消勾一格授權：讀出 → 准不准 → 比版本號寫入（版本號加一、記歷史）→ 寫 `grants` → 照勾過關，一筆交易。
@@ -37,9 +51,12 @@ pub(in crate::store) fn write_grant(
 ) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
-    let computed = plan_grant(&tx, &row, act);
+    let computed = plan_grant(&tx, now, &row, act);
     let applied = checked(&tx, now, act.job, act.actor, &row, computed)?;
-    let head = if act.on { act.head.as_deref() } else { None };
+    let head = match act.what {
+        GrantWhat::Merge if act.on => act.head.as_deref(),
+        _ => None,
+    };
     tx.execute(
         "INSERT OR REPLACE INTO grants (job_id, what, given, head, actor, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
@@ -57,6 +74,17 @@ pub(in crate::store) fn write_grant(
             [act.job],
         )?;
     }
+    if act.what == GrantWhat::Through && !act.on {
+        // 〔停〕收回三種合併的同意（見檔頭）；`plan` 那格不動。
+        tx.execute(
+            "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what = 'merge'",
+            params![act.job, act.actor.by().as_str(), now],
+        )?;
+        tx.execute(
+            "UPDATE prs SET approved_head = NULL, approved_at = NULL, carried_head = NULL WHERE job_id = ?1",
+            [act.job],
+        )?;
+    }
     let applied = pass_by_grant(&tx, now, act.job)?.unwrap_or(applied);
     tx.commit()?;
     Ok(applied)
@@ -64,7 +92,13 @@ pub(in crate::store) fn write_grant(
 
 /// 准不准勾：人送的、比對值對得上、工作沒結束；merge 要有沒合沒關的 PR、勾時帶的是 PR 現在那一版；
 /// 跟現在一樣的不收（plan 比給了沒，merge 比給了沒與那一版：AI 推新版後再勾送的是新的那一版，要收）。
-fn plan_grant(tx: &Transaction, row: &Loaded, act: &GrantAct) -> Result<Change, StoreError> {
+/// 做到好另有一套（`plan_through`）。
+fn plan_grant(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    act: &GrantAct,
+) -> Result<Change, StoreError> {
     let not_now = || Err(StoreError::Refused(Refusal::NotNow));
     // 授權只有人給（015 的 `grants.actor` 註解）。
     if act.actor == Actor::Program {
@@ -84,6 +118,7 @@ fn plan_grant(tx: &Transaction, row: &Loaded, act: &GrantAct) -> Result<Change, 
         return Err(StoreError::Refused(Refusal::Finished));
     }
     let head = match act.what {
+        GrantWhat::Through => return plan_through(tx, now, row, &job, act),
         GrantWhat::Plan => None,
         GrantWhat::Merge => {
             let pr: Option<(String, String)> = tx
@@ -115,13 +150,19 @@ fn plan_grant(tx: &Transaction, row: &Loaded, act: &GrantAct) -> Result<Change, 
         .optional()?;
     let (given, had) = before.unwrap_or((false, None));
     let same = match act.what {
-        GrantWhat::Plan => given == act.on,
         GrantWhat::Merge => (given, had) == (act.on, head),
+        GrantWhat::Plan | GrantWhat::Through => given == act.on,
     };
     if same {
         return not_now();
     }
-    Ok(Change {
+    Ok(only_note(row, act))
+}
+
+/// 狀態、去處都不動，只記一筆勾了或取消了。
+fn only_note(row: &Loaded, act: &GrantAct) -> Change {
+    let note = granted(act.what, act.on);
+    Change {
         state: None,
         place: row.place,
         place_since: row.place_since,
@@ -130,25 +171,211 @@ fn plan_grant(tx: &Transaction, row: &Loaded, act: &GrantAct) -> Result<Change, 
         merged_into: None,
         title: None,
         stream: None,
-        notes: vec![Note::Granted {
-            what: act.what.as_str().to_string(),
-            on: act.on,
-        }],
+        notes: vec![note],
         effects: Vec::new(),
         close: None,
         fingerprint: None,
         waiting_since: None,
         grasp: None,
+    }
+}
+
+fn granted(what: GrantWhat, on: bool) -> Note {
+    Note::Granted {
+        what: what.as_str().to_string(),
+        on,
+    }
+}
+
+/// 按〔做到好〕：只收網頁按的（指令不收，免得工作裡的 AI 替使用者答應）。要在本週、沒有上一層工作、
+/// 合併那關還在前面、沒開著；已經停在合併那關的按〔合併〕，那顆會比他看到的是哪一版。
+/// 還沒按過開始的，同一筆一起開始。收回是〔停〕（`plan_stop`）。現在還沒有地方按得到這兩顆。
+fn plan_through(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    job: &Job,
+    act: &GrantAct,
+) -> Result<Change, StoreError> {
+    let not_now = || Err(StoreError::Refused(Refusal::NotNow));
+    if !matches!(act.actor, Actor::Web { .. }) {
+        return not_now();
+    }
+    if !act.on {
+        return plan_stop(tx, row, job, act);
+    }
+    if row.place != Place::ThisWeek {
+        return not_now();
+    }
+    let parent: Option<JobId> = tx.query_row(
+        "SELECT parent_job FROM jobs WHERE id = ?1",
+        [act.job],
+        |r| r.get(0),
+    )?;
+    if parent.is_some() || through_on(tx, act.job)? {
+        return not_now();
+    }
+    let (table, _) = thaw(tx, row)?;
+    // 從哪一格往後找合併那關：停著、在跑的那一格已經到了，不算在前面。
+    let from = match job.status {
+        Status::Pending => 0,
+        Status::Ready { step } => step,
+        Status::Running { step, .. }
+        | Status::WaitingYou { step, .. }
+        | Status::WaitingChildren { step, .. }
+        | Status::Halted { step } => step + 1,
+        Status::Done | Status::Cancelled => return not_now(),
+    };
+    let merge = |step: usize| gate_ask(ask_at(&table, step)) == GateAsk::Kind(GateKind::Merge);
+    if (from > 0 && merge(from - 1)) || !(from..table.steps.len()).any(merge) {
+        return not_now();
+    }
+    let note = only_note(row, act);
+    if row.started {
+        return Ok(note);
+    }
+    let mut start = plan_move(tx, now, row, &Move::Start)?;
+    start.notes.extend(note.notes);
+    Ok(start)
+}
+
+/// 按〔停〕：開著、PR 還沒合掉就收，停在哪一格、放在哪個去處都收。合掉了再收，會清掉他按過〔合併〕的紀錄。
+/// 正在跑合併那格的，同一筆停在那格等他按〔合併〕，並叫系統收掉那次執行：它手上的派工單還帶著收回前的同意，
+/// 不收掉就照樣合進去（拿掉 `tests/github_flow.rs`「在等檢查時按〔停〕」會紅）。
+fn plan_stop(
+    tx: &Transaction,
+    row: &Loaded,
+    job: &Job,
+    act: &GrantAct,
+) -> Result<Change, StoreError> {
+    let merged: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prs WHERE job_id = ?1 AND state = 'merged')",
+        [act.job],
+        |r| r.get(0),
+    )?;
+    if merged || !through_on(tx, act.job)? {
+        return Err(StoreError::Refused(Refusal::NotNow));
+    }
+    let note = only_note(row, act);
+    Ok(match halt_merge(tx, row, job, "你按了〔停〕")? {
+        Some(mut halted) => {
+            halted.notes.splice(0..0, note.notes);
+            halted
+        }
+        None => note,
     })
 }
 
+/// 正在跑合併那格時要寫的：停在那格等人按〔合併〕，並叫系統收掉那次執行。沒在跑那格回 `None`。
+fn halt_merge(
+    tx: &Transaction,
+    row: &Loaded,
+    job: &Job,
+    why: &str,
+) -> Result<Option<Change>, StoreError> {
+    let Status::Running { step, run } = job.status else {
+        return Ok(None);
+    };
+    let (table, _) = thaw(tx, row)?;
+    let body = table.steps.get(step).map(|s| &s.body);
+    if !matches!(body, Some(Body::Program { action, .. }) if action == MERGE) {
+        return Ok(None);
+    }
+    let reason = format!("{NOT_PRESSED}：{why}。剛好已經合掉的話，按〔合併〕會接著收尾");
+    let halted = walk(tx, row, &Event::Broken { run, reason })?;
+    Ok(Some(change_of(row, halted)))
+}
+
+/// 剛改了完成條件：做到好已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，沒有人按過〔合併〕。
+/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同五種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
+pub(super) fn criteria_changed(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+) -> Result<Option<Applied>, StoreError> {
+    let by_itself: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM grants g JOIN prs p USING (job_id) WHERE g.job_id = ?1 AND g.what = 'through' \
+         AND g.given = 1 AND g.head = p.head AND p.state <> 'merged' AND p.approved_head IS NOT p.head)",
+        [job],
+        |r| r.get(0),
+    )?;
+    if !by_itself {
+        return Ok(None);
+    }
+    tx.execute(
+        "UPDATE grants SET head = NULL, given = CASE what WHEN 'merge' THEN 0 ELSE given END, at = ?2 \
+         WHERE job_id = ?1 AND what IN ('merge', 'through')",
+        params![job, now],
+    )?;
+    tx.execute(
+        "UPDATE prs SET carried_head = NULL WHERE job_id = ?1",
+        [job],
+    )?;
+    let row = load(tx, job)?;
+    let why = "審過之後你改了完成條件，看過再按";
+    match halt_merge(tx, &row, &parse_state(&row)?, why)? {
+        Some(halted) => checked(tx, now, job, Actor::Program, &row, Ok(halted)).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// 在合併那關退回去修，做到好開著：回要記的那一筆，由 `apply_in` 跟退回同一筆寫（`close_through`）。
+/// 他剛說過不行，改完要再給他看。別種關卡的退回不關，合併那格出錯時的〔送回去修〕也不關（那是程式卡住）。
+pub(super) fn sent_back(
+    tx: &Transaction,
+    row: &Loaded,
+    event: &Event,
+) -> Result<Option<Note>, StoreError> {
+    let Event::Reject { run, .. } = event else {
+        return Ok(None);
+    };
+    let closes = stopped_at(tx, row, *run, GateKind::Merge)? && through_on(tx, row.id)?;
+    Ok(closes.then(|| granted(GrantWhat::Through, false)))
+}
+
+/// 關掉做到好那格（在合併那關退回去修），〔檢查過了就自己合〕一起關：AI 這次沒改到程式的話，PR 還是勾的那一版，
+/// 留著就照那個勾合進去、不再問。退回的可能是程式自己併主分支那版，它的同意也清掉。
+pub(super) fn close_through(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what IN ('merge', 'through')",
+        params![job, actor.by().as_str(), now],
+    )?;
+    tx.execute(
+        "UPDATE prs SET carried_head = NULL WHERE job_id = ?1",
+        [job],
+    )?;
+    Ok(())
+}
+
 /// 這件停在授權管的關卡、照勾過得了：同一筆交易再寫一次核准（記成程式照授權過），連走到要等外面。
-/// 回寫完的樣子；沒過回 `None`（什麼都沒寫）。判斷跟寫入在這一個函式（見檔頭）。
+/// 回寫完的樣子；沒過回 `None`（什麼都沒寫）。做到好開著時過完又停進關卡就再判，最多判表的格數那麼多次。
 pub(in crate::store) fn pass_by_grant(
     tx: &Transaction,
     now: Millis,
     job: JobId,
 ) -> Result<Option<Applied>, StoreError> {
+    let (mut last, mut passed) = (None, 0);
+    while let Some((applied, most)) = pass_one(tx, now, job)? {
+        last = Some(applied);
+        passed += 1;
+        if passed >= most {
+            break;
+        }
+    }
+    Ok(last)
+}
+
+/// 過一關，回寫完的樣子與這一筆最多過幾關。判斷跟寫入在這一個函式（見檔頭）。
+fn pass_one(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+) -> Result<Option<(Applied, usize)>, StoreError> {
     let row = load(tx, job)?;
     // 先看停在哪：大多數寫入不是停在關卡，不必解凍整張表。
     let state = match parse_state(&row) {
@@ -167,18 +394,33 @@ pub(in crate::store) fn pass_by_grant(
         Ok(f) => f.table,
         Err(e) => return soft(e),
     };
+    let on = through_on(tx, job)?;
+    // 種類逐一寫：之後多一種關卡，這裡編不過，要先決定它自己過不過。
     let what = match gate_ask(ask_at(&table, step)) {
-        GateAsk::Kind(GateKind::ApprovePlan) => GrantWhat::Plan,
-        GateAsk::Kind(GateKind::Merge) => GrantWhat::Merge,
-        _ => return Ok(None),
+        GateAsk::Kind(GateKind::ApprovePlan) if plan_reviewed(tx, job, &table)? => GrantWhat::Plan,
+        GateAsk::Kind(GateKind::ApprovePlan) if on && plan_after_review(tx, job, &table)? => {
+            GrantWhat::Through
+        }
+        // 做到好開著時只看它的五種停下，不看舊的勾（看了會整個跳過，見檔頭）。
+        GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, &table, &state)? => {
+            GrantWhat::Through
+        }
+        GateAsk::Kind(GateKind::Merge) if !on && merge_agreed(tx, job)? => GrantWhat::Merge,
+        GateAsk::Kind(GateKind::Mockup) | GateAsk::Start if on => GrantWhat::Through,
+        GateAsk::Kind(
+            GateKind::ApprovePlan
+            | GateKind::Merge
+            | GateKind::Mockup
+            | GateKind::ConfirmDirection
+            | GateKind::ConfirmStart
+            | GateKind::FirstTake
+            | GateKind::OverSize
+            | GateKind::Outside,
+        )
+        | GateAsk::Start
+        | GateAsk::WrapUp
+        | GateAsk::Unknown => return Ok(None),
     };
-    let agreed = match what {
-        GrantWhat::Plan => plan_reviewed(tx, job, &table)?,
-        GrantWhat::Merge => merge_agreed(tx, job)?,
-    };
-    if !agreed {
-        return Ok(None);
-    }
     let computed = match walk(tx, &row, &Event::Approve { run }) {
         Ok(w) => {
             let mut c = change_of(&row, w);
@@ -193,11 +435,22 @@ pub(in crate::store) fn pass_by_grant(
         }
         Err(e) => return soft(e),
     };
-    checked(tx, now, job, Actor::Program, &row, Ok(computed)).map(Some)
+    let applied = checked(tx, now, job, Actor::Program, &row, Ok(computed))?;
+    if what == GrantWhat::Through
+        && gate_ask(ask_at(&table, step)) == GateAsk::Kind(GateKind::Merge)
+    {
+        // 合併那格只合這一版（`Reader::approved_heads`）。
+        tx.execute(
+            "UPDATE grants SET head = (SELECT head FROM prs WHERE job_id = ?1) \
+             WHERE job_id = ?1 AND what = 'through'",
+            [job],
+        )?;
+    }
+    Ok(Some((applied, if on { table.steps.len() } else { 1 })))
 }
 
 /// 讀不出表、狀態，照表不收：不過（`None`）。資料庫、讀寫檔出錯照原樣回。
-fn soft(e: StoreError) -> Result<Option<Applied>, StoreError> {
+fn soft<T>(e: StoreError) -> Result<Option<T>, StoreError> {
     match e {
         StoreError::Db(_) | StoreError::Io(_) => Err(e),
         _ => Ok(None),
@@ -226,31 +479,175 @@ fn plan_reviewed(tx: &Transaction, job: JobId, table: &Table) -> Result<bool, St
     let Some(g) = granted else {
         return Ok(false);
     };
-    let gives = |kind: &str| -> Vec<i64> {
-        (table.steps.iter().enumerate())
-            .filter(|(_, s)| matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|k| k == kind)))
-            .filter_map(|(i, _)| i64::try_from(i).ok())
-            .collect()
-    };
-    let (plan_steps, review_steps) = (gives("plan"), gives("review"));
-    let mut stmt = tx.prepare(
-        "SELECT h.seq, r.step FROM history h \
+    let plan = last_passed(tx, job, &gives(table, "plan"))?;
+    Ok(plan.is_some_and(|p| g < p) && plan_after_review(tx, job, table)?)
+}
+
+/// 最後一次審過晚於最後一次交計畫（P < R）；兩邊有一邊沒有過都不算。
+fn plan_after_review(tx: &Transaction, job: JobId, table: &Table) -> Result<bool, StoreError> {
+    let plan = last_passed(tx, job, &gives(table, "plan"))?;
+    let review = last_passed(tx, job, &gives(table, "review"))?;
+    Ok(matches!((plan, review), (Some(p), Some(r)) if p < r))
+}
+
+/// 交 `kind` 那種文字的格子。
+fn gives(table: &Table, kind: &str) -> Vec<usize> {
+    steps_where(
+        table,
+        |b| matches!(b, Body::Ai { gives, .. } if gives.iter().any(|k| k == kind)),
+    )
+}
+
+fn steps_where(table: &Table, is: impl Fn(&Body) -> bool) -> Vec<usize> {
+    (table.steps.iter().enumerate())
+        .filter(|(_, s)| is(&s.body))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// 這幾格最後一次過，是歷史裡第幾筆；一次都沒過過是 `None`。哪一格照執行編號去 `runs` 查（見檔頭）。
+fn last_passed(conn: &Connection, job: JobId, steps: &[usize]) -> Result<Option<i64>, StoreError> {
+    let last = last_note(conn, job, "passed", steps)?;
+    Ok(last.map(|(seq, _)| seq))
+}
+
+/// 這幾格最後一筆 `kind` 的歷史：（第幾筆, 裡面的 `version`）。
+fn last_note(
+    conn: &Connection,
+    job: JobId,
+    kind: &str,
+    steps: &[usize],
+) -> Result<Option<(i64, Option<i64>)>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.step, h.seq, json_extract(h.note, '$.version') FROM history h \
          JOIN runs r ON r.job_id = h.job_id AND r.run = json_extract(h.note, '$.run') \
-         WHERE h.job_id = ?1 AND json_extract(h.note, '$.kind') = 'passed'",
+         WHERE h.job_id = ?1 AND json_extract(h.note, '$.kind') = ?2 ORDER BY h.seq",
     )?;
-    let passed = stmt
-        .query_map([job], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+    let rows = stmt
+        .query_map(params![job, kind], |r| {
+            Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?)))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
-    let last = |steps: &[i64]| {
-        (passed.iter())
-            .filter(|(_, s)| steps.contains(s))
-            .map(|(seq, _)| *seq)
-            .max()
+    let ours = |s: i64| usize::try_from(s).is_ok_and(|s| steps.contains(&s));
+    Ok(rows.into_iter().rev().find(|(s, _)| ours(*s)).map(|r| r.1))
+}
+
+/// 做到好開著沒。
+fn through_on(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    let sql = "SELECT given FROM grants WHERE job_id = ?1 AND what = 'through'";
+    Ok(conn.query_row(sql, [job], |r| r.get(0)).optional()? == Some(true))
+}
+
+/// 做到好開著，停在合併那關時照樣停下等你的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThroughStop {
+    /// 最後一次改完之後沒有再審過。
+    NotReviewed,
+    /// 審完之後「怎樣算做完」又改了。
+    CriteriaChanged,
+    /// 舊的步驟表，判不了有沒有改到檢查設定。
+    OldTable,
+    /// 改到自動檢查的設定或登記的檢查腳本；是哪個檔，只知道有改到時是空的。
+    Guarded(String),
+    /// 有一輪審程式沒說「不用先給使用者看」：那一輪的原話，沒答是空的。
+    LookFirst(String),
+    /// PR 裡有不是控制程式推的提交。
+    Others,
+}
+
+/// PR 可合、五種停下一種都沒中。
+fn through_may_merge(
+    tx: &Transaction,
+    job: JobId,
+    table: &Table,
+    state: &Job,
+) -> Result<bool, StoreError> {
+    Ok(mergeable(tx, job)?.is_some() && through_stop(tx, job, table, state)?.is_none())
+}
+
+/// 可合的 PR 裡不是控制程式推的提交（`prs.others` 原文）；沒有 PR、不是可合是 `None`。
+fn mergeable(conn: &Connection, job: JobId) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT others FROM prs WHERE job_id = ?1 AND state = 'mergeable'";
+    Ok(conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+}
+
+/// 做到好照樣停下的五種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
+/// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
+/// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉任何一種 `tests/store_through.rs` 會紅。
+pub fn through_stop(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+    state: &Job,
+) -> Result<Option<ThroughStop>, StoreError> {
+    let Some(others) = mergeable(conn, job)? else {
+        return Ok(None);
     };
-    Ok(match (last(&plan_steps), last(&review_steps)) {
-        (Some(p), Some(r)) => g < p && p < r,
-        _ => false,
-    })
+    // 會改程式的格子：改的檔算進這件的，或交 PR 說明的（有的表只寫其中一個）。
+    let changes = steps_where(
+        table,
+        |b| matches!(b, Body::Ai { gives, keeps_changes, .. } if *keeps_changes || gives.iter().any(|k| k == "pr")),
+    );
+    // 審程式的格子：第一個會改程式的格子後面交審查的；前面的是審計畫。
+    let first = changes.first().copied().unwrap_or(usize::MAX);
+    let mut reviews = gives(table, "review");
+    reviews.retain(|s| *s > first);
+    let changed = last_passed(conn, job, &changes)?;
+    let reviewed = last_passed(conn, job, &reviews)?;
+    if !matches!((changed, reviewed), (Some(c), Some(r)) if c < r) {
+        return Ok(Some(ThroughStop::NotReviewed));
+    }
+    // 沒逐條判過的表不比。
+    let locked = state.criteria.locked.as_ref().map(|l| i64::from(l.version));
+    if let Some((_, judged)) = last_note(conn, job, "judged", &reviews)?
+        && judged != locked
+    {
+        return Ok(Some(ThroughStop::CriteriaChanged));
+    }
+    match (state.facts.get("guarded"), state.facts.get("outside")) {
+        (None, None) => return Ok(Some(ThroughStop::OldTable)),
+        (Some(Value::Str(file)), _) if file.is_empty() => {}
+        (Some(Value::Str(file)), _) => return Ok(Some(ThroughStop::Guarded(file.clone()))),
+        (None, Some(Value::Bool(false))) => {}
+        _ => return Ok(Some(ThroughStop::Guarded(String::new()))),
+    }
+    if let Some(said) = look_first(conn, job, &reviews)? {
+        return Ok(Some(ThroughStop::LookFirst(said)));
+    }
+    let clean = serde_json::from_str::<Vec<serde_json::Value>>(&others).is_ok_and(|l| l.is_empty());
+    Ok((!clean).then_some(ThroughStop::Others))
+}
+
+/// 審程式那幾格交回過或不過的每一輪都要答「不用」；第一輪沒這樣答的回它的原話（沒答是空的）。
+/// 使用者按過〔合併〕的只看之後那幾輪：之前的他看過了。比時間不比歷史筆數：換版會重編 `runs.step`、
+/// 不改歷史裡的格子序號。同一毫秒算之後，寧可多停。換版拿掉或改名的格子（`GONE_STEP` 以後）認不出是不是審程式，
+/// 答過這句的才算：不然改個格名，之前說的「要」就不見了。
+fn look_first(
+    conn: &Connection,
+    job: JobId,
+    reviews: &[usize],
+) -> Result<Option<String>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.step, l.value FROM runs r \
+         LEFT JOIN lines l ON l.job_id = r.job_id AND l.run = r.run AND l.name = ?2 \
+         WHERE r.job_id = ?1 AND r.result IN ('passed', 'failed') \
+         AND r.ended_at >= coalesce((SELECT approved_at FROM prs WHERE job_id = ?1), r.ended_at) \
+         ORDER BY r.run",
+    )?;
+    let rows = stmt
+        .query_map(params![job, LOOK_FIRST], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<(i64, Option<String>)>, _>>()?;
+    let ours = |s: i64| usize::try_from(s).is_ok_and(|s| reviews.contains(&s));
+    let gone = |s: i64| usize::try_from(s).is_ok_and(|s| s >= GONE_STEP);
+    for (_, value) in (rows.into_iter()).filter(|(s, v)| ours(*s) || (gone(*s) && v.is_some())) {
+        // 存的是 JSON 字串；不是字串的照原文當成沒答「不用」。
+        let value = value.unwrap_or_default();
+        let said = serde_json::from_str::<String>(&value).unwrap_or(value);
+        if said.trim() != LOOK_FIRST_NO {
+            return Ok(Some(said.trim().to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// 勾著 merge、PR 可合、PR 現在那一版就是勾的那一版（不認程式自己併主分支那版，見檔頭）。
