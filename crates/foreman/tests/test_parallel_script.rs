@@ -907,6 +907,12 @@ fn a_name_list_that_cannot_be_right_exits_two() {
         assert_eq!(red, None, "{flag} {names:?}");
         assert!(started(&ran).is_empty(), "{flag} {names:?}");
     }
+    // 紅名單裡的 `*` 不是檔名：說得出要整套重跑，不是「不認得」。
+    let (ran, red) = run_named("tp-names-star", "--only", "fake/b\n*\n");
+    assert_eq!((ran.code, red), (Some(2), None), "{}", ran.all);
+    assert!(ran.all.contains("要整套重跑"), "{}", ran.all);
+    assert!(!ran.all.contains("不認得"), "{}", ran.all);
+    assert!(started(&ran).is_empty(), "{}", ran.all);
 }
 
 /// 兩種名單同時給：不知道要聽哪一個，停下。

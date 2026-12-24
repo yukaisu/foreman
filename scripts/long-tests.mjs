@@ -161,12 +161,16 @@ function skipped(changed) {
 
 // 測試檔直接讀的 repo 檔：include_str!／include_bytes!，與從 CARGO_MANIFEST_DIR 接出來的（先存成變數、寫成函式再接的也跟）。
 // 接的是變數（`dir.join(name)`）、或寫法認不得時，看不出是哪個檔，算「讀整個資料夾」；從 repo 根目錄接的就是 `.`。
-function readsOf(texts) {
+function readsOf(files) {
+  // 註解與 use 裡同名的字不是在讀檔，先拿掉。`//` 前面要有空白才算註解，網址不算。
+  const bare = (text) => text.replace(/(^|\s)\/\/.*$/gm, '$1').replace(/^\s*(?:pub(?:\([a-z]+\))? )?use [^;]*;/gm, '');
+  const texts = new Map([...files].map(([file, text]) => [file, bare(text)]));
   const out = new Set();
   const under = (base, more) => posix.normalize(`${base}/${more.split('{')[0]}`).replace(/\/$/, '');
   const START = String.raw`(?:Path::new|PathBuf::from)\(\s*env!\("CARGO_MANIFEST_DIR"\)\s*\)`;
-  const JOINS = String.raw`((?:\s*\.join\(\s*(?:format!\(\s*)?"[^"]*"\s*\)?\))*)`;
-  const follow = (base, joins) => [...joins.matchAll(/"([^"]*)"/g)].reduce((at, m) => under(at, m[1]), base);
+  const JOINS = String.raw`((?:\s*\.join\(\s*(?:format!\(\s*)?"[^"]*"\s*\)?\)|\s*\.parent\(\)\s*(?:\.unwrap\(\)|\.expect\("[^"]*"\)|\?))*)`;
+  // 接了寫死的字往下走一層，`.parent()` 往上一層。
+  const follow = (base, joins) => [...joins.matchAll(/\.parent\(\)(?:\s*\.expect\("[^"]*"\))?|"([^"]*)"/g)].reduce((at, m) => under(at, m[1] ?? '..'), base);
   const fns = new Map();
   const taking = new Map(); // 收一個參數、接在後面的：`repo_file("README.md")`
   // 從 `text` 裡的一段開頭（`start`，代表 `base`）接出來的每一條路徑；存成變數的往後跟到那個函式結束。
@@ -179,9 +183,10 @@ function readsOf(texts) {
       const scope = text.slice(m.index + m[0].length).split(/\n}/)[0];
       if (fn && !arg) { fns.set(fn, path); continue; }
       if (fn && new RegExp(String.raw`^\s*\.join\(${arg}\)\s*$`).test(scope)) { taking.set(fn, path); continue; }
-      if (!kept) { out.add(path); continue; }
+      // 後面還接著變數：存起來再接什麼都不準，算讀整個資料夾。
+      if (!kept || /^\s*\.join\(/.test(scope)) { out.add(path); continue; }
       // 每次用到都看：接了寫死的字就往下跟，其他用法（傳給別的函式、當工作資料夾）看不出讀什麼。
-      const literal = String.raw`\s*\.join\(\s*(?:format!\(\s*)?"`;
+      const literal = String.raw`\s*\.(?:join\(\s*(?:format!\(\s*)?"|parent\(\))`;
       chase(scope, String.raw`\b${kept}\b(?=${literal})`, path);
       const used = (after) => new RegExp(String.raw`\b${kept}\b${after}`).test(scope);
       if (used(`(?!${literal})`) || !used('')) out.add(path);
@@ -196,7 +201,10 @@ function readsOf(texts) {
     const known = new RegExp(String.raw`${START}|env!\("CARGO_MANIFEST_DIR"\),\s*"\/|"\{\}\/[^"]+",\s*env!\("CARGO_MANIFEST_DIR"\)`, 'g');
     if (text.replace(known, '').includes('env!("CARGO_MANIFEST_DIR")')) out.add('.');
   }
-  for (const [name, base] of fns) for (const text of texts.values()) chase(text, String.raw`(?<!fn )\b${name}\(\)`, base);
+  for (const [name, base] of fns) for (const text of texts.values()) {
+    chase(text, String.raw`(?<!fn )\b${name}\(\)`, base);
+    if (new RegExp(String.raw`_else\(\s*${name}\s*\)`).test(text)) out.add(base); // `unwrap_or_else(top)`：之後接什麼看不出來
+  }
   for (const [name, base] of taking) for (const text of texts.values()) {
     for (const m of text.matchAll(new RegExp(String.raw`(?<!fn )\b${name}\b(?:\(\s*"([^"]*)")?`, 'g'))) out.add(m[1] ? under(base, m[1]) : base);
   }
