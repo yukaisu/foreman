@@ -1,7 +1,7 @@
 //! 「跑測試」那一格（`run-checks`）與查專案那一格（`probe-project`）跑的是專案的測試程式。跑測試那格的是 AI 寫的：它在裡面下 `foreman job approve`，認得出是工作裡的 AI、
 //! 不收；它的環境裡沒有 `SSH_AUTH_SOCK`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`（拿你的 ssh 鑰匙連到別台再連回來、
 //! 叫系統另開程式的路）；它叫 `gh` 拿到的是誘餌登入。兩格各跑一次，拿到的環境要一樣：不一樣的話，查過了真的跑還是會紅。
-//! 腳本自己另開群組、留在背景的程式（`setsid`），單位結束時系統要整個收掉。
+//! 腳本自己另開群組、留在背景的程式（`setsid`），這一格結束後不能還在（往下核對之前就收掉的那段由 `checks_leftovers.rs` 守）。
 //!
 //! 邊界：跟控制程式一樣用 `systemd-run --user` 把 `foreman program` 起成程式單位（真的使用者層 systemd），
 //! 單位的環境故意帶那幾個變數，看檢查腳本拿不拿得到；`HOME` 換成暫存資料夾、放一份編的登入檔，不碰這台機器真的登入。核准的對象是另一份資料檔裡停在關卡的工作，控制程式沒開
@@ -203,7 +203,7 @@ fn run_as_unit(s: &Site, data: &Path, d: &Path, n: u64, action: &str) -> BTreeMa
         "{action}：gh 拿到的不是誘餌"
     );
 
-    // 腳本留在背景、自己另開群組的那支：單位結束時系統整個收掉。
+    // 腳本留在背景、自己另開群組的那支：foreman 往下核對之前就收掉，沒收到的單位結束時系統整個收。
     let pid = std::fs::read_to_string(d.join("left.pid")).unwrap();
     let left = Path::new("/proc").join(pid.trim());
     let until = Instant::now() + Duration::from_secs(20);

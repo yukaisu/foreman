@@ -24,6 +24,8 @@ mod chat_flow;
 mod check_alongside;
 #[path = "../check_words.rs"]
 mod check_words;
+#[path = "../checks_leftovers.rs"]
+mod checks_leftovers;
 #[path = "../checks_script.rs"]
 mod checks_script;
 #[path = "../ci_files.rs"]

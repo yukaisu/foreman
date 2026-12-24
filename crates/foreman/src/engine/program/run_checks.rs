@@ -10,8 +10,10 @@
 //!    腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."` 這類寫法）才找得到；不一樣時照舊跑執行資料夾那份。
 //! 4. 已追蹤的檔還原成 HEAD（上一次被砍在測試途中留下的改動不算到這次；被忽略的編譯結果留著），記下 HEAD。
 //! 5. 第一次跑；有紅的就只重跑紅的（`FOREMAN_ONLY`）。挑了一部分而且過了，同一格接著跑全套。
-//! 6. 核對 HEAD 還是第 4 步那顆、已追蹤的檔沒被改；不符算腳本起不來。
-//! 7. 判（`check_run::judge`），交回結果與回報。
+//! 6. 把腳本留在背景的程式全部收掉（`pen.rs`）；收不掉就停下，這次結果不算。不管第 5 步跑成什麼樣都收：
+//!    之後的核對、與 `cmd_program.rs` 比盯著的檔才作數。中間不收，第一次跑起的服務重跑時還用得到。
+//! 7. 核對 HEAD 還是第 4 步那顆、已追蹤的檔沒被改；不符算腳本起不來。
+//! 8. 判（`check_run::judge`），交回結果與回報。
 //!
 //! 每次跑之前擺好誘餌登入（`worker/decoy.rs`），腳本裡的 `gh` 只拿得到它；擺不好就不跑、停下。
 //!
@@ -26,6 +28,7 @@
 //! 停下這一格；測試慢的專案在步驟表把這一格的 `timeout_min` 寫長。
 
 use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, ProgramOutcome};
+use super::pen::{Pen, Stuck};
 use super::workspace::{broken, need};
 use super::{BackgroundDone, Mark};
 use crate::engine::program::workspace::open::fetch_main;
@@ -77,25 +80,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let script_path = put_script(control, dir, &script, same_in_repo.as_deref(), mark)?;
     let tested = head(control)?;
     mark("checks:reset")?;
-    let mut runner = Runner::new(order, &script_path, control, dir);
-    let mut rounds: Vec<Round> = Vec::new();
-    let mut phases = vec![picked];
-    if phases[0].is_some() {
-        phases.push(None);
-    }
-    for picked in phases {
-        let full = picked.is_none();
-        let checks = picked.unwrap_or_default();
-        let r = match one_round(&mut runner, &checks, full, mark)? {
-            Ok(r) => r,
-            Err(why) => return Ok(failed(why, script_changed).into()),
-        };
-        let red = !r.red.is_empty();
-        rounds.push(r);
-        if red {
-            break;
-        }
-    }
+    let mut runner = Runner::new(order, &script_path, control, dir)?;
+    let ran = all_rounds(&mut runner, picked, mark);
+    // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
+    runner.shut()?;
+    let rounds = match ran? {
+        Ok(rounds) => rounds,
+        Err(why) => return Ok(failed(why, script_changed).into()),
+    };
     if let Some(why) = moved(control, &tested)? {
         return Ok(failed(why, script_changed).into());
     }
@@ -140,6 +132,33 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         }),
         probe: None,
     })
+}
+
+/// 這一格要跑的幾輪：挑了一部分就先跑那部分，過了再跑全套；有紅的就停在那一輪。裡層的 `Err` 同 `one_round`。
+fn all_rounds(
+    runner: &mut Runner,
+    picked: Option<Vec<String>>,
+    mark: Mark,
+) -> Result<Result<Vec<Round>, String>, String> {
+    let mut rounds: Vec<Round> = Vec::new();
+    let mut phases = vec![picked];
+    if phases[0].is_some() {
+        phases.push(None);
+    }
+    for picked in phases {
+        let full = picked.is_none();
+        let checks = picked.unwrap_or_default();
+        let r = match one_round(runner, &checks, full, mark)? {
+            Ok(r) => r,
+            Err(why) => return Ok(Err(why)),
+        };
+        let red = !r.red.is_empty();
+        rounds.push(r);
+        if red {
+            break;
+        }
+    }
+    Ok(Ok(rounds))
 }
 
 /// 一輪：跑一次，有紅的只重跑紅的。腳本沒寫出看得懂的回報回裡層的 `Err`（給人看的原因）。
@@ -344,6 +363,7 @@ pub(super) fn moved(control: &Path, tested: &str) -> Result<Option<String>, Stri
 }
 
 /// 跑腳本的一方：每跑一次編號加一，回報、輸出、名單各寫一個檔（`report-<n>.json`、`output-<n>.txt`、`only-<n>.txt`）。
+/// 要跑的都跑完，呼叫的一方叫 `shut` 收光，才往下核對。
 pub(super) struct Runner<'a> {
     script: &'a Path,
     control: &'a Path,
@@ -355,16 +375,19 @@ pub(super) struct Runner<'a> {
     pub(super) until: Option<Instant>,
     /// 有一次到點被收掉。
     pub(super) late: bool,
+    /// 關住腳本的那一組。
+    pen: Pen,
 }
 
 impl<'a> Runner<'a> {
+    /// 關不住腳本時回錯（給人看的原因），呼叫的一方不跑、停下。
     pub(super) fn new(
         order: &ProgramOrder,
         script: &'a Path,
         control: &'a Path,
         dir: &'a Path,
-    ) -> Runner<'a> {
-        Runner {
+    ) -> Result<Runner<'a>, String> {
+        Ok(Runner {
             script,
             control,
             dir,
@@ -372,7 +395,13 @@ impl<'a> Runner<'a> {
             n: 0,
             until: None,
             late: false,
-        }
+            pen: Pen::open(order, dir)?,
+        })
+    }
+
+    /// 把到現在為止腳本留在背景的程式全部收掉。可以叫很多次，收完還能再跑。
+    pub(super) fn shut(&mut self) -> Result<(), Stuck> {
+        self.pen.shut()
     }
 
     fn attempt(&mut self, checks: &[String], only: Option<&[String]>) -> Result<Attempt, String> {
@@ -415,10 +444,8 @@ impl<'a> Runner<'a> {
                 .map_err(|e| format!("寫不進 {}：{e}", only_path.display()))?;
             cmd.env(ONLY_ENV, &only_path);
         }
-        if self.until.is_some() {
-            cmd.process_group(0);
-        }
-        let status = match spawn_retrying_busy(&mut cmd) {
+        cmd.process_group(0);
+        let status = match self.pen.spawn(&mut cmd)? {
             Ok(child) => {
                 let (status, late) = wait(child, self.until)?;
                 self.late |= late;
@@ -454,7 +481,7 @@ impl<'a> Runner<'a> {
 /// 每 20 毫秒試一次：比換程式的幾毫秒長一點，2 秒內最多百來次，不會空轉吃處理器。
 /// 正式的 `foreman program` 只有一條執行緒會開新程式，碰不到；在多執行緒的程式裡叫（測試）才會碰到。
 /// 拿掉重試，`tests/run_checks.rs` 的 `busy_script_is_retried_until_the_holder_lets_go` 會紅。
-fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<Child> {
+pub(super) fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<Child> {
     let until = Instant::now() + BUSY_LIMIT;
     loop {
         match cmd.spawn() {
@@ -467,7 +494,7 @@ fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<Child> {
 }
 
 /// 等腳本結束；到了 `until` 還沒結束就把它那一組程式（`process_group(0)` 開的）整組收掉。回結束的樣子、是不是被收掉的。
-/// 收不到的：自己另開一組的（系統的 `timeout` 就會）。查專案那支程式一結束，系統把整個單位剩下的收掉（`worker/service.rs` 的 `KillMode`）。
+/// 這裡收不到的：自己另開一組的（系統的 `timeout` 就會）。那種由呼叫的一方之後的 `Runner::shut` 收。
 fn wait(mut child: Child, until: Option<Instant>) -> Result<(ExitStatus, bool), String> {
     let bad = |e: std::io::Error| format!("等不到檢查腳本結束：{e}");
     let Some(until) = until else {
@@ -482,15 +509,19 @@ fn wait(mut child: Child, until: Option<Instant>) -> Result<(ExitStatus, bool), 
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let group = format!("-{}", child.id());
-    let killed = Command::new("kill")
-        .args(["-KILL", "--", &group])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if !killed.is_ok_and(|s| s.success()) {
+    if !kill_group(child.id()) {
         // `kill` 不在或沒收成：至少收掉腳本自己，不然會一直等下去。
         let _ = child.kill();
     }
     child.wait().map(|s| (s, true)).map_err(bad)
+}
+
+/// 強制結束一個程序群組；回有沒有收成（那一組已經空了也算沒有）。
+pub(super) fn kill_group(group: u32) -> bool {
+    Command::new("kill")
+        .args(["-KILL", "--", &format!("-{group}")])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
