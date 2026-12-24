@@ -10,15 +10,17 @@
 //! （`merge-tree` → `commit-tree` → `update-ref`，git 走 `workspace/git.rs` 的 `Git::fake_remote`）。
 //! 合併照真的行為查 `--match-head-commit`：PR 現在那一版不是它就回錯、不合。
 //!
+//! PR 跟主分支衝突時照 GitHub 的規矩不跑檢查：那一版沒在不衝突時被看過，檢查清單就是空的（`State::ran`）。
+//!
 //! 可演的毛病（`Faults`，測試直接改狀態檔）：前 N 次回錯、沒登入（結束碼 4）、某顆提交的 CI 紅／沒有檢查／全部跳過／一直在跑、
 //! 接下來第一次被查的 N 個提交 CI 紅（事先不知道編號的提交用，例如合併那格自己併主分支做出的）、
-//! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN、
+//! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN 或 CONFLICTING、
 //! GitHub 讓不讓合（`mergeStateStatus`）、留言送了清單卻沒列、檢查清單與 `api` 的回應照抄真的 GitHub（沒開機器、重跑到一半這種）。
 
 use crate::workspace::git::Git;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -38,6 +40,9 @@ pub struct State {
     /// 每次 `api` 的路徑照順序記一筆。數「同一件事問了幾次」用。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<String>,
+    /// 哪幾版跑過檢查：PR 跟主分支衝突時 GitHub 不跑檢查，所以沒在不衝突時被看過的那一版查不到任何檢查。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ran: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +114,9 @@ pub struct Faults {
     /// 接下來幾次 `mergeable` 回 `UNKNOWN`（GitHub 還在算）。
     #[serde(default)]
     pub unknown_mergeable: u32,
+    /// 接下來幾次 `mergeable` 硬說 `CONFLICTING`（GitHub 還沒算完新的那一版）。
+    #[serde(default)]
+    pub say_conflict: u32,
     /// 某顆提交的 `statusCheckRollup` 原樣；有列的不看 `ci`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rows: BTreeMap<String, Value>,
@@ -436,9 +444,26 @@ fn merged_tree(remote: &Path, base: &str, head: &str) -> Result<Option<String>, 
     })
 }
 
+/// 開著的 PR 跟主分支衝突、`head` 又沒在不衝突時被看過檢查：GitHub 沒替它跑過。不衝突的記進 `ran`。
+fn never_ran(s: &mut State, remote: &Path, i: usize, head: &str) -> bool {
+    if s.prs[i].state != "OPEN" || s.ran.contains(head) {
+        return false;
+    }
+    let base = branch_head(remote, &s.prs[i].base).unwrap_or_default();
+    if matches!(merged_tree(remote, &base, head), Ok(None)) {
+        return true;
+    }
+    s.ran.insert(head.to_string());
+    false
+}
+
 fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
     let fields = flag(rest, "--json").unwrap_or("");
     let head = shown_head(s, remote, i);
+    let no_checks = fields.contains("statusCheckRollup")
+        && !s.faults.ci.contains_key(&head)
+        && !s.faults.rows.contains_key(&head)
+        && never_ran(s, remote, i, &head);
     let mut out = serde_json::Map::new();
     for f in fields.split(',').filter(|f| !f.is_empty()) {
         let p = &s.prs[i];
@@ -451,6 +476,7 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
             "statusCheckRollup" if s.faults.rows.contains_key(&head) => {
                 s.faults.rows[&head].clone()
             }
+            "statusCheckRollup" if no_checks => json!([]),
             "statusCheckRollup" => {
                 if s.faults.red_next_new > 0 && !s.faults.ci.contains_key(&head) {
                     s.faults.red_next_new -= 1;
@@ -465,6 +491,9 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
                 } else if s.faults.unknown_mergeable > 0 {
                     s.faults.unknown_mergeable -= 1;
                     json!("UNKNOWN")
+                } else if s.faults.say_conflict > 0 {
+                    s.faults.say_conflict -= 1;
+                    json!("CONFLICTING")
                 } else {
                     let base = branch_head(remote, &p.base).unwrap_or_default();
                     match merged_tree(remote, &base, &actual_head(remote, p)) {

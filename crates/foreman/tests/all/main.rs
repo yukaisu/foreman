@@ -106,6 +106,8 @@ mod github_no_machine;
 mod github_others;
 #[path = "../github_retry_note.rs"]
 mod github_retry_note;
+#[path = "../github_wait_conflict.rs"]
+mod github_wait_conflict;
 #[path = "../guard_control.rs"]
 mod guard_control;
 #[path = "../guard_files.rs"]

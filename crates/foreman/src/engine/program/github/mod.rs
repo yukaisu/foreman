@@ -23,6 +23,7 @@ pub mod open_pr;
 pub mod others;
 pub mod push;
 pub mod wait_ci;
+mod wait_conflict;
 
 use super::Mark;
 use super::message::{

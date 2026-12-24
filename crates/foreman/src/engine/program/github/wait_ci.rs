@@ -1,4 +1,4 @@
-//! `wait-ci`：等 PR 上的自動檢查跑完。每隔一段時間（正式 15 秒）`gh pr view --json state,headRefOid,baseRefName,statusCheckRollup`。
+//! `wait-ci`：等 PR 上的自動檢查跑完。每隔一段時間（正式 15 秒）`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup`。
 //! PR 的目標不是登記的主分支 → 停下（`wrong_base`）。
 //!
 //! 先看 GitHub 上 PR 現在是哪一版（`headRefOid`），跟資料檔記的那一版（`head`，控制程式推的）比：
@@ -10,6 +10,7 @@
 //! | `head` 本來就不是控制程式推的（不在控制程式那份 HEAD 的歷史裡） | GitHub 換成什麼就改等什麼：例如你把帶金鑰的提交從 PR 拿掉、改寫成別的 |
 //! | 兩邊不是祖先關係 | 停下：分支被改寫過 |
 //! 最後那種，GitHub 短暫回舊的一版時也會跟著換回舊的：不會合錯，合併那格看到不是你同意的那一版會退回。
+//! GitHub 說跟主分支衝突、這台電腦算也有 → 不看檢查，交回「衝突」（`wait_conflict.rs`）；這台電腦算沒有、GitHub 還在算 → 照舊看檢查。
 //! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
@@ -22,7 +23,7 @@ use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::no_machine::{self, Known, settle};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
-    local_pass, merged_elsewhere, need, others, passed, retrying, short, wrong_base,
+    local_pass, merged_elsewhere, need, others, passed, retrying, short, wait_conflict, wrong_base,
 };
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
@@ -45,6 +46,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     if git_dir(control).is_dir() {
         clear_locks(&git_dir(control))?;
+        wait_conflict::undo_half(&ctx, &pr, mark)?;
     }
     // 「多久沒出現檢查」從這一版記進資料檔那刻算；跟著換成更新的一版時從換的那刻重算（新一版的檢查要重新排隊）。
     let mut since = pr.updated_at.unwrap_or(order.started_at);
@@ -61,7 +63,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 "view",
                 &n,
                 "--json",
-                "state,headRefOid,baseRefName,statusCheckRollup",
+                "state,headRefOid,baseRefName,mergeable,statusCheckRollup",
             ],
             None,
         )) {
@@ -106,6 +108,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 Err(step) => return Ok(step),
             }
         }
+        // 有衝突時 GitHub 不跑檢查，等不到：這台電腦也算有，就直接交給 AI 解，不看檢查。
+        let says_conflict = v["mergeable"] == "CONFLICTING";
+        if says_conflict
+            && git_dir(control).is_dir()
+            && let Some(step) = wait_conflict::hand_over(&ctx, &pr, &want, &before, mark)?
+        {
+            return Ok(step);
+        }
         let checks = v["statusCheckRollup"]
             .as_array()
             .cloned()
@@ -145,8 +155,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 pr.number
             ))),
             Ci::Nothing if now_ms() - since >= no_checks => Step::done(broken(format!(
-                "PR #{} 一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
-                pr.number
+                "PR #{} 一個檢查都沒有，不算過{}；確定這個 repo 有自動檢查再按重試",
+                pr.number,
+                if says_conflict {
+                    "（GitHub 說跟主分支衝突，這台電腦算沒有）"
+                } else {
+                    ""
+                }
             ))),
             Ci::Nothing => Step::Wait,
         })

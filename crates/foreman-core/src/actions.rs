@@ -43,7 +43,7 @@ pub const ACTIONS: &[Action] = &[
     Action { name: "collect-changes", stage: 4, ready: true, background: true, repeat_unsafe: false, one_way: false, conflicts: false, about: "取回 AI 的改動存成一個提交，算出改了幾行" },
     Action { name: "push-branch", stage: 4, ready: true, background: true, repeat_unsafe: false, one_way: false, conflicts: false, about: "把分支推上遠端" },
     Action { name: "open-pr", stage: 4, ready: true, background: true, repeat_unsafe: false, one_way: false, conflicts: false, about: "開 PR（先查開過沒）" },
-    Action { name: "wait-ci", stage: 4, ready: true, background: true, repeat_unsafe: false, one_way: false, conflicts: false, about: "等自動檢查跑完，結果是過或不過" },
+    Action { name: "wait-ci", stage: 4, ready: true, background: true, repeat_unsafe: false, one_way: false, conflicts: true, about: "等自動檢查跑完，結果是過或不過；跟主分支有衝突時回報衝突" },
     Action { name: "merge", stage: 4, ready: true, background: true, repeat_unsafe: false, one_way: true, conflicts: true, about: "合併 PR（帶你按合併時看到的版本給 GitHub 比）；主分支往前走時先併進來，有衝突回報衝突；走到這格就不准退回它前面、不准換回舊版" },
     Action { name: "cleanup", stage: 4, ready: true, background: true, repeat_unsafe: false, one_way: false, conflicts: false, about: "刪掉工作資料夾與分支（還有沒推上去的就停下不刪）" },
 ];
