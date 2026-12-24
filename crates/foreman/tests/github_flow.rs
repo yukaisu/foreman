@@ -13,6 +13,8 @@
 //! 等檢查時主分支就改了同一行：不停下來問，退回實作、解完重走一遍才停在關卡，按一次就合；先勾的〔檢查過了就自己合〕、
 //! 解之前那次本機檢查的「過」都不算數，開著〔做到好〕的重新審過才自己合；最多退兩次，第三次停下、按重試再退。
 //! 〔做到好〕自己走進合併那格、在等檢查時按〔停〕：GitHub 沒收到合併，之後檢查綠了、主分支往前走也不合，按〔合併〕才合一次。
+//! 開著〔做到好〕時：PR 被倒回這件更早推的一版停在合併（拿掉 `through_stop` 的 `NotLatest` 會紅），停下後的幾條路走得出去；
+//! 自己過關的舊版換了新版就不算同意過（拿掉 `approved_heads` 的篩選會紅）；改到 `.github/` 停在合併、帶得出檔名。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
@@ -38,7 +40,7 @@ use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Act, Actor, Applied, By, Check, GrantAct, GrantWhat, JobId, NewJob, Opening, Publish, Read,
-    StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
+    StoreError, SwitchAct, SwitchBack, SwitchHow, ThroughStop, Words, through_stop,
 };
 use foreman::web::data;
 use foreman::web::press::{self, table};
@@ -245,7 +247,13 @@ impl Services for InPlace {
         }
         let order = read_order(&dir).unwrap().unwrap();
         ai_does(&order);
-        let (form, bad) = FormSaid::read(Some(&flow_common::full(&order)));
+        let mut full = flow_common::full(&order);
+        if order.step_name == "review"
+            && let Ok(said) = std::fs::read_to_string(flag(&order, "look-first"))
+        {
+            full["summary"]["look_first"] = said.into();
+        }
+        let (form, bad) = FormSaid::read(Some(&full));
         assert!(bad.is_empty(), "測試給的表格不合格：{bad:?}");
         let finish = Finish {
             no_model_rules: false,
@@ -347,6 +355,7 @@ fn main_moves(order: &program_message::ProgramOrder) {
 /// （`pub fn a() { 第幾次; }`），雙數號的改最後一行（`pub fn b() { 第幾次; }`）：兩件改同一個檔的不同段。
 /// 檔裡有衝突記號時（等檢查或合併那格交回衝突、退回實作）：場地資料夾有 `keep-markers` 就一次照原樣交（記號留著），
 /// 有 `take-mine` 就全選這件的寫法（`<<<<<<<` 到 `=======` 那段），都沒有就寫成解好的內容。
+/// 有 `touch-ci` 就多寫一個 `.github/` 底下的檔。審程式那格答「要不要先給使用者看」照 `look-first` 寫的，沒有就「不用」。
 fn ai_does(order: &Order) {
     if order.step_name != "implement" {
         return;
@@ -354,7 +363,11 @@ fn ai_does(order: &Order) {
     let ai = order.ai.cwd.as_ref().expect("實作那格該在 AI 那份裡做");
     let path = ai.join("src/lib.rs");
     let text = std::fs::read_to_string(&path).unwrap();
-    let flag = |name: &str| ai.parent().unwrap().parent().unwrap().join(name);
+    let flag = |name: &str| flag(order, name);
+    if flag("touch-ci").exists() {
+        std::fs::create_dir_all(ai.join(".github/workflows")).unwrap();
+        std::fs::write(ai.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    }
     if text.contains("<<<<<<< ") {
         if std::fs::remove_file(flag("keep-markers")).is_ok() {
             return;
@@ -384,6 +397,12 @@ fn ai_does(order: &Order) {
         lines.push("// 多一行".to_string());
     }
     std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+/// 場地資料夾裡叫 AI 怎麼做的檔。
+fn flag(order: &Order, name: &str) -> PathBuf {
+    let ai = order.ai.cwd.as_ref().expect("AI 那格該在 AI 那份裡做");
+    ai.parent().unwrap().parent().unwrap().join(name)
 }
 
 /// 在主分支上直接多一個提交（學別件工作先合進去）：`path` 寫成 `text`。回那一個提交。
@@ -1044,6 +1063,40 @@ impl Rig {
         self.h.grant(act).unwrap();
     }
 
+    /// 照 `table` 開一件、按〔做到好〕；合併那格起來時假 GitHub 的檢查改成重跑中，停在那裡等。
+    fn open_through(&mut self, table: &str) -> JobId {
+        self.sys.behind.borrow_mut().hub = Some(self.site.hub());
+        let table = snap_of(table);
+        self.publish_snap(table.clone());
+        let job = self.open_with(table);
+        self.through(job, true);
+        job
+    }
+
+    fn until_merging(&mut self) {
+        self.tick_until("合併那格起來", |r| {
+            r.sys.behind.borrow().running.is_some()
+        });
+    }
+
+    /// 有人把 PR 的分支強制改回 `to`，那一版的檢查是綠的；其他版的檢查也恢復成綠的。
+    fn put_back(&self, job: JobId, to: &str) {
+        self.site.hub_set(|st| {
+            st.faults.ci.insert(to.to_string(), fake::Ci::Green);
+            st.faults.ci_default = fake::Ci::Green;
+        });
+        self.site.reset_remote(&self.branch(job), to);
+    }
+
+    /// 〔做到好〕為什麼停在合併。
+    fn why_through_stops(&self, job: JobId) -> Option<ThroughStop> {
+        let sql = rusqlite::Connection::open(&self.db).unwrap();
+        match Reader::open(&self.db).unwrap().job(job).unwrap() {
+            Some(Read::Ok(r)) => through_stop(&sql, job, &r.table.unwrap(), &r.row.job).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn hub_ci(&self, ci: fake::Ci) {
         self.site.hub_set(|st| st.faults.ci_default = ci);
     }
@@ -1056,10 +1109,10 @@ fn reviewed_first(when: &str) -> String {
     );
     let push = "[[step]]\nid = \"push\"";
     flow_table("合併後看一下")
-        .replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n")
+        .replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\nreject_to = \"implement\"\n")
         .replace(push, &format!("{review}{push}"))
-        .replace("[[step]]\nid = \"open-workspace\"", "[facts.outside]\ntype = \"bool\"\nset_by = \"collect\"\n\n[[step]]\nid = \"open-workspace\"")
-        .replace("sets = [\"changed_lines\"]", "sets = [\"changed_lines\", \"outside\"]")
+        .replace("[[step]]\nid = \"open-workspace\"", "[facts.guarded]\ntype = \"string\"\nset_by = \"collect\"\n\n[[step]]\nid = \"open-workspace\"")
+        .replace("sets = [\"changed_lines\"]", "sets = [\"changed_lines\", \"guarded\"]")
 }
 
 /// 開 PR 那格在 GitHub 上開好了、還沒交結果時按〔暫停〕，再拉回本週按〔開始〕：沿用開好的那張，不開第二張，照樣走到合併。
@@ -1118,21 +1171,8 @@ fn stop_while_the_merge_waits_for_checks_keeps_it_from_merging() {
     let text = reviewed_first("");
     for too_late in [false, true] {
         let mut r = Rig::new(&format!("ghf-stop-{too_late}"));
-        r.sys.behind.borrow_mut().hub = Some(r.site.hub());
-        r.sql("UPDATE projects SET ui_paths = '[]'"); // 沒有畫面的專案，收回改動那格才算得出有沒有超出範圍
-        r.publish_snap(snap_of(&text));
-        let job = r.open_with(snap_of(&text));
-        r.through(job, true);
-        r.until_running(job, "wait-ci");
-        // 審的 AI 還交不出「不用先給使用者看」（之後的線做），直接寫進短句表。
-        r.sql(&format!(
-            "INSERT INTO lines (job_id, run, name, value, at) SELECT job_id, run, 'look_first', '\"不用\"', ended_at \
-             FROM runs WHERE job_id = {job} AND result = 'passed'"
-        ));
-        r.until_running(job, "merge");
-        r.tick_until("合併那格起來", |r| {
-            r.sys.behind.borrow().running.is_some()
-        });
+        let job = r.open_through(&text);
+        r.until_merging();
         assert_eq!(r.calls("merged "), 0);
         if too_late {
             r.hub_ci(fake::Ci::Green);
@@ -1783,13 +1823,6 @@ fn going_all_the_way_merges_a_resolved_conflict_only_after_a_new_review() {
         let when = "when = [{ fact = \"changed_lines\", op = \"gt\", value = 2 }]\n";
         let table = snap_of(&reviewed_first(if again { "" } else { when }));
         std::fs::write(r.site.dir.join("one-more-line"), "").unwrap();
-        // 審的 AI 還交不出「不用先給使用者看」：每次過了就替它補一句。
-        r.sql(
-            "UPDATE projects SET ui_paths = '[]'; \
-             CREATE TRIGGER said AFTER UPDATE OF result ON runs WHEN NEW.result = 'passed' BEGIN \
-             INSERT OR IGNORE INTO lines (job_id, run, name, value, at) \
-             VALUES (NEW.job_id, NEW.run, 'look_first', '\"不用\"', NEW.ended_at); END;",
-        );
         r.main_moves(1);
         r.publish_snap(table.clone());
         let job = r.open_with(table);
@@ -1846,6 +1879,11 @@ fn conflicts_while_waiting_stop_at_the_limit_and_retry_goes_on() {
     let (step, why) = r.stopped(job);
     assert_eq!(step, "wait-ci");
     assert!(why.contains("已經把衝突退回給 AI 2 次"), "{why}");
+    let web = r.on_web(job)["buttons"].clone();
+    assert!(
+        !web["B77"].is_null() && why.contains("按〔放行重跑〕"),
+        "有〔送回去修〕時，再試那顆按鈕叫〔放行重跑〕：{why}"
+    );
     assert_eq!(r.reasons(job, "wait-ci").len(), 3);
     r.retry(job);
     r.until_gate(job, "approve-merge");
@@ -1886,4 +1924,136 @@ fn our_own_merge_in_is_not_listed_after_going_back_to_waiting() {
     r.press_merge(job);
     r.until_gate(job, "approve-merge");
     assert_eq!(r.others(job), [other]);
+}
+
+/// 開著〔做到好〕，第一版檢查紅、AI 改出第二版、自己過了合併那關，合併那格在等檢查時 PR 被倒回第一版。
+/// `main` 是倒回之前主分支先多的那個檔。回（工作, 第一版, 第二版）。
+fn put_back_while_merging(r: &mut Rig, main: Option<(&str, &str)>) -> (JobId, String, String) {
+    r.hub_ci(fake::Ci::Red);
+    let job = r.open_through(&reviewed_first(""));
+    r.tick_until("第一版紅", |r| r.reasons(job, "wait-ci").len() == 1);
+    let first = r.pr(job).2;
+    r.hub_ci(fake::Ci::Green);
+    r.until_merging();
+    let second = r.pr(job).2;
+    assert_ne!(first, second);
+    assert_eq!(r.calls("merged "), 0);
+    if let Some((path, text)) = main {
+        on_main(&r.site, "news", path, text);
+    }
+    r.put_back(job, &first);
+    (job, first, second)
+}
+
+/// 開著〔做到好〕、正在等合併時 PR 被倒回更早推的一版：檢查是綠的、也沒有別人的提交，照樣停在合併；你看過按〔合併〕才合。
+#[test]
+fn through_stops_when_the_pr_is_put_back() {
+    let mut r = Rig::new("ghf-put-back");
+    let (job, first, _) = put_back_while_merging(&mut r, None);
+    r.until_gate(job, "approve-merge");
+    assert_eq!((r.pr(job).2, r.calls("merged ")), (first.clone(), 0));
+    assert_eq!(r.why_through_stops(job), Some(ThroughStop::NotLatest));
+    assert_eq!(r.press_merge(job), first);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    let text = r.main_file("src/lib.rs").unwrap();
+    assert!(text.starts_with("pub fn a() { 1; }"), "{text}");
+}
+
+/// 倒回舊版時主分支又往前走過。改的是別的檔：按〔合併〕合不成舊版、停下，〔送回去修〕回到合併那關、〔退回去修〕重推新版，
+/// 再按一次合的是新版。改到同一行：停在等檢查，〔送回去修〕後 AI 解完、重新審過，自己合一次，合的是新版。
+#[test]
+fn through_gets_out_after_main_moved() {
+    let mut r = Rig::new("ghf-put-back-moved");
+    let (job, first, _) = put_back_while_merging(&mut r, Some(("news.txt", "x\n")));
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.press_merge(job), first);
+    let (step, why) = r.stopped(job);
+    assert!(step == "merge" && why.contains("對不上"), "{step}：{why}");
+    let reply = r.press(job, "B77", serde_json::json!({"text": "再看一次"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.why_through_stops(job), Some(ThroughStop::NotLatest));
+    let reply = r.press(job, "B26", serde_json::json!({"reason": "要最新的那一版"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0, "退回去修關掉了〔做到好〕");
+    let head = r.pr(job).2;
+    assert_ne!(head, first);
+    assert_eq!(r.site.remote_branch(&r.branch(job)), Some(head));
+    assert_ne!(r.why_through_stops(job), Some(ThroughStop::NotLatest));
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    let text = r.main_file("src/lib.rs").unwrap();
+    assert!(text.starts_with("pub fn a() { 3; }"), "{text}");
+
+    let mut r = Rig::new("ghf-put-back-conflict");
+    let news = ("src/lib.rs", "pub fn a() { 主分支改的; }\n");
+    let (job, first, _) = put_back_while_merging(&mut r, Some(news));
+    let (step, why) = r.stopped(job);
+    assert!(step == "wait-ci" && why.contains("對不上"), "{step}：{why}");
+    let reply = r.press(job, "B77", serde_json::json!({"text": "要最新的那一版"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    assert_ne!(r.pr(job).2, first);
+    let text = r.main_file("src/lib.rs").unwrap();
+    assert_eq!(text, "pub fn a() { 解好; }\n");
+}
+
+/// 第一版自己過了合併那關、沒合成（檢查變紅），AI 改出第二版、審的人說要先給你看；你看過第二版按〔合併〕，
+/// PR 這時被倒回第一版：不合，重新等檢查、停在合併。先替第一版勾過〔檢查過了就自己合〕的也一樣（那個勾這時畫面上看不到）。
+#[test]
+fn through_never_merges_an_old_version_you_did_not_see() {
+    for ticked in [false, true] {
+        let mut r = Rig::new(&format!("ghf-old-version-{ticked}"));
+        let job = r.open_through(&reviewed_first(""));
+        if ticked {
+            r.until_running(job, "wait-ci");
+            let seen = r.version(job);
+            let act = GrantAct {
+                job,
+                what: GrantWhat::Merge,
+                on: true,
+                head: Some(r.pr(job).2),
+                actor: Actor::Web { seen },
+                check: None,
+            };
+            r.h.grant(act).unwrap();
+        }
+        r.until_merging();
+        let first = r.pr(job).2;
+        let said = "改到登入檢查：密碼錯三次改成鎖 10 分鐘";
+        std::fs::write(r.site.dir.join("look-first"), said).unwrap();
+        r.site.hub_set(|st| {
+            st.faults.ci.insert(first.clone(), fake::Ci::Red);
+            st.faults.ci_default = fake::Ci::Green;
+        });
+        r.until_gate(job, "approve-merge");
+        let stop = ThroughStop::LookFirst(said.to_string());
+        assert_eq!(r.why_through_stops(job), Some(stop));
+        let second = r.press_merge(job);
+        assert_ne!(first, second);
+        r.put_back(job, &first);
+        r.until_gate(job, "approve-merge");
+        assert_eq!((r.pr(job).2, r.calls("merged ")), (first, 0), "{ticked}");
+        assert_eq!(r.why_through_stops(job), Some(ThroughStop::NotLatest));
+    }
+}
+
+/// AI 改到 `.github/` 的檔：收回改動那格交的檔名一路帶到合併那關，開著〔做到好〕也停下；你看過按〔合併〕才合。
+#[test]
+fn through_stops_on_a_changed_check_file() {
+    let mut r = Rig::new("ghf-check-file");
+    std::fs::write(r.site.dir.join("touch-ci"), "").unwrap();
+    let job = r.open_through(&reviewed_first(""));
+    r.sys.behind.borrow_mut().hub = None; // 合併那格照平常當場做完
+    r.until_gate(job, "approve-merge");
+    let stop = ThroughStop::Guarded(".github/workflows/ci.yml".to_string());
+    assert_eq!(r.why_through_stops(job), Some(stop));
+    assert_eq!(r.calls("merged "), 0);
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
 }

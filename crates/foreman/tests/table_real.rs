@@ -11,6 +11,7 @@
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Status, decide, new_job};
+use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::table::{Body, FactSource, Step, Table, Value, parse};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -437,6 +438,36 @@ fn small_fix_always_reviews_against_what_was_locked_at_the_start() {
     );
 }
 
+/// 沒審過的一律停在合併（〔做到好〕），所以兩份表審程式都不能帶條件跳過；一般表的收回改動要交改到哪個檢查設定；
+/// 兩份審程式的題目都要 AI 答「合併前要不要先給使用者看」，不用的剛好寫「不用」（`said::LOOK_FIRST_NO`）。
+#[test]
+fn both_tables_give_what_going_all_the_way_looks_at() {
+    for path in ["tables/code-change.toml", SMALL] {
+        let t = table_at(path);
+        let review = &t.steps[at(&t, "code-review")];
+        assert!(review.when.is_empty(), "{path}：{:?}", review.when);
+        let Body::Ai { prompt, .. } = &review.body else {
+            panic!("審程式不是 AI 格子");
+        };
+        let (_, text) = (prompts(&t).into_iter())
+            .find(|(p, _)| p == prompt)
+            .unwrap();
+        let no = format!("剛好寫「{LOOK_FIRST_NO}」兩個字");
+        for word in [
+            format!("`{LOOK_FIRST}`"),
+            no,
+            "「過」或「不過」都要填".into(),
+        ] {
+            assert!(text.contains(&word), "{prompt} 沒寫 {word}");
+        }
+    }
+    let t = table();
+    let Body::Program { sets, .. } = &t.steps[at(&t, "collect")].body else {
+        panic!("收回改動不是程式格子");
+    };
+    assert_eq!(sets, &["changed_lines", "guarded"]);
+}
+
 /// 小修四份題目：各自的段落與手冊副本都在；沒寫死專案；不提它沒有的計畫格子交的東西。
 #[test]
 fn small_fix_prompts_are_complete() {
@@ -478,13 +509,14 @@ fn small_fix_prompts_are_complete() {
 }
 
 /// 等檢查時跟主分支衝突、AI 解完：到你按〔合併〕之前一定又收回改動、跑檢查、推上去、審程式、等檢查。
-/// 拿掉等檢查那格的 on_conflict、或退到比實作後面的格子，這支會紅。
+/// 拿掉等檢查那格的 on_conflict、或退到比實作後面的格子，這支會紅。只改 3 行：小改動也一律審。
 #[test]
 fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
     for path in ["tables/code-change.toml", SMALL] {
         let t = table_at(path);
         let set: BTreeMap<String, Value> = [
-            ("changed_lines", Value::Int(80)),
+            ("changed_lines", Value::Int(3)),
+            ("guarded", Value::Str(String::new())),
             ("outside", Value::Bool(false)),
             ("scope_note", Value::Str(String::new())),
         ]

@@ -383,6 +383,8 @@ pub struct Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_first: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<String>,
@@ -417,6 +419,7 @@ impl Summary {
             how: Some(how).filter(|h| !h.is_empty()),
             not_doing: line(self.not_doing),
             review_note: line(self.review_note),
+            look_first: line(self.look_first),
             outcome: line(self.outcome),
             changes: line(self.changes),
             checks: line(self.checks),
@@ -438,6 +441,7 @@ impl Summary {
             how,
             not_doing,
             review_note,
+            look_first,
             outcome,
             changes,
             checks,
@@ -449,6 +453,7 @@ impl Summary {
         keep(&mut self.how, how);
         keep(&mut self.not_doing, not_doing);
         keep(&mut self.review_note, review_note);
+        keep(&mut self.look_first, look_first);
         keep(&mut self.outcome, outcome);
         keep(&mut self.changes, changes);
         keep(&mut self.checks, checks);
@@ -970,7 +975,9 @@ pub struct AiError {
     pub startup_failure_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<String>,
-    /// 停下的種類：伺服器或連線出錯、沒登入都是 `api_error`。
+    /// 停下的種類：伺服器或連線出錯、沒登入都是 `api_error`。模型判斷沒開著時不抄，這一欄是空的；停下的原因照樣印得出原值。
+    /// 檢查新版 Claude Code 時也沒開著，那時斷線會記成「這版不能用」而不是「沒查成」：照樣用舊版、首頁會提醒，先不改。
+    /// 什麼時候回來改：停下的原因真的看到斷線、又沒開模型判斷時。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_reason: Option<String>,
     /// 沒有狀態碼時是哪一種（`connection_failed`、`no_credential`…）；有狀態碼時 Claude Code 不寫。

@@ -10,9 +10,10 @@
 
 mod worker_common;
 
+use foreman::store::said::Said;
 use foreman::worker::message::{
-    CollectKind, Finish, Order, OrderCriteria, Outcome, SaidCheck, Verdict as FilesVerdict,
-    read_finish, write_order,
+    CollectKind, Finish, FormSaid, Order, OrderCriteria, Outcome, SaidCheck,
+    Verdict as FilesVerdict, read_finish, write_order,
 };
 use foreman::worker::quote::check_quotes;
 use foreman::worker::watch::event_of;
@@ -115,6 +116,37 @@ fn say(result: &str) -> String {
 
 fn finish(dir: &Path) -> Finish {
     read_finish(dir).unwrap().unwrap()
+}
+
+/// 第 2 次執行說過、什麼都沒交的結果。
+fn bare() -> Finish {
+    Finish {
+        model: None,
+        model_asked: None,
+        format: 1,
+        run: Some(2),
+        outcome: Outcome::Passed { children: None },
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        form: None,
+        account: None,
+        compactions: 0,
+        no_model_rules: false,
+        quota: None,
+        mockup_files: Vec::new(),
+        to_user: Vec::new(),
+        changed: None,
+        compared: false,
+        again: Vec::new(),
+    }
 }
 
 fn prompt(dir: &Path, round: u32) -> String {
@@ -321,31 +353,10 @@ fn only_what_the_order_asked_for_is_passed_on() {
         evidence: "沒做".to_string(),
     }];
     let f = Finish {
-        model: None,
-        model_asked: None,
-        format: 1,
-        run: Some(2),
-        outcome: Outcome::Passed { children: None },
-        conversation_id: None,
-        ai_error: None,
-        api_key_source: None,
-        result_line_at: None,
-        files_said: None,
-        files_check: None,
         criteria_said: Some(vec!["放寬".to_string()]),
         criteria_check: Some(checks),
         criteria_version: Some(1),
-        quote_first_gaps: Vec::new(),
-        form: None,
-        account: None,
-        compactions: 0,
-        no_model_rules: false,
-        quota: None,
-        mockup_files: Vec::new(),
-        to_user: Vec::new(),
-        changed: None,
-        compared: false,
-        again: Vec::new(),
+        ..bare()
     };
     let report = |o: &Order| match event_of(2, f.clone(), Some(o)).0 {
         Event::Passed { report, .. } => report,
@@ -375,6 +386,39 @@ fn only_what_the_order_asked_for_is_passed_on() {
         event_of(2, f.clone(), None).0,
         Event::Passed { report, .. } if report == Report::default()
     ));
+}
+
+/// 「要不要先給你看」：交審查的格子不管過或不過都留（審了說不過的那一輪說要看，也算數）；別的格子多交的不留。
+#[test]
+fn whether_to_look_first_is_kept_only_from_a_review() {
+    let passed = Outcome::Passed { children: None };
+    let failed = Outcome::Failed {
+        reason: "少一條".to_string(),
+    };
+    for (gives, outcome, kept) in [
+        ("review", passed.clone(), true),
+        ("review", failed, true),
+        ("pr", passed, false),
+    ] {
+        let mut o = order("審", sh("true"));
+        o.gives = vec![gives.to_string()];
+        let form = serde_json::json!({"summary": {"look_first": "改到登入"}});
+        let (form, bad) = FormSaid::read(Some(&form));
+        assert!(bad.is_empty(), "{bad:?}");
+        let finish = Finish {
+            outcome,
+            form: Some(form),
+            ..bare()
+        };
+        let Some(Said::Gave(gave)) = event_of(2, finish, Some(&o)).1 else {
+            panic!("沒帶要存的");
+        };
+        let want: Vec<(String, serde_json::Value)> = match kept {
+            true => vec![("look_first".to_string(), "改到登入".into())],
+            false => Vec::new(),
+        };
+        assert_eq!(gave.lines, want, "{gives}");
+    }
 }
 
 /// 抄錯與改檔清單合在同一輪補正：每一列是（第一輪、補正那一輪、預期結果的種類、原因要有的字）。

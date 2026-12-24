@@ -826,6 +826,7 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             how: Some(vec!["加指令".to_string(), "加測試".to_string()]),
             not_doing: text("不改儲存格式"),
             review_note: text("審了一輪，沒有剩下的"),
+            look_first: text("不用"),
             outcome: text("多一個匯出指令"),
             changes: text("新增 export"),
             checks: text("12 個測試全過"),

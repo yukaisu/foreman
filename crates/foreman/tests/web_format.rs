@@ -656,13 +656,14 @@ fn shared_codes_match_the_program() {
         let known = foreman_core::criteria::Verdict::parse(v).is_some();
         assert!(known, "逐條結果的判定 {v} 程式不認得");
     }
-    // 給人看的短句每一句都有地方放：首頁那包的工作、`you`，或面板的摘要。刪掉的測試寫進 PR，不在網頁。
+    // 給人看的短句每一句都有地方放：首頁那包的工作、`you`，或面板的摘要。刪掉的測試寫進 PR，不在網頁；
+    // 「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`），面板不另放。
     let mut places = field_names(&doc, "### 欄位", "| 欄位 |");
     places.extend(field_names(&doc, "### `you`", "| 欄位 |"));
     places.extend(field_names(&doc, "### 面板的摘要", "| 欄位 |"));
     let homeless: Vec<&&str> = LINE_NAMES
         .iter()
-        .filter(|n| **n != "deleted_tests" && !places.contains(**n))
+        .filter(|n| !["deleted_tests", "look_first"].contains(n) && !places.contains(**n))
         .collect();
     assert!(
         homeless.is_empty(),

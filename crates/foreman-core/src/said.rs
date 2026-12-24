@@ -30,6 +30,7 @@ pub const LINE_NAMES: &[&str] = &[
     "how",
     "not_doing",
     "review_note",
+    "look_first",
     "outcome",
     "changes",
     "checks",
@@ -40,7 +41,8 @@ pub const LINE_NAMES: &[&str] = &[
 
 /// 審程式的 AI 答「合併前要不要先給使用者看」的那句短句（`lines.name`），與「不用」的寫法。
 /// 〔做到好〕開著時，每一輪審程式都要剛好答這兩個字才自己合（`foreman` 的 `store/grant.rs`）。
-/// 還沒放進 `LINE_NAMES`：加了，交件表格、面板的字、網頁格式都要一起加；沒有 AI 交得出這句的期間一律停在合併。
+/// 不放進 `LINES_FOR`：放了，審計畫那格也要交，漏答還會請 AI 補一次，補問容易得到順手的「不用」；漏答就停在合併。
+/// 收結果時交 `review` 的格子一律留下這句（`foreman` 的 `worker/watch.rs`）。
 pub const LOOK_FIRST: &str = "look_first";
 pub const LOOK_FIRST_NO: &str = "不用";
 
@@ -87,6 +89,7 @@ pub fn label(code: &str) -> &str {
         "how" => "怎麼做",
         "not_doing" => "不做",
         "review_note" => "審查一句",
+        "look_first" => "要不要先給你看",
         "outcome" => "做完會看到什麼",
         "changes" => "改了什麼",
         "checks" => "檢查跑了什麼",

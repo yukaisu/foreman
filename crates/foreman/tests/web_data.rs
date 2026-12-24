@@ -917,7 +917,8 @@ fn each_picking_rule_holds() {
 #[test]
 fn line_labels_follow_the_shared_list() {
     let mut names: Vec<&str> = data::LABELS.iter().map(|(n, _)| *n).collect();
-    names.push("deleted_tests"); // 畫面沒有要這一句
+    // 畫面沒有要這兩句：刪掉的測試寫進 PR；「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`）。
+    names.extend(["deleted_tests", "look_first"]);
     let mut want = foreman_core::said::LINE_NAMES.to_vec();
     names.sort();
     want.sort();

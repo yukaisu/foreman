@@ -89,6 +89,9 @@ pub fn full(order: &Order) -> serde_json::Value {
         })
         .collect();
     let mut form = serde_json::json!({"texts": texts, "summary": summary});
+    if order.gives.iter().any(|g| g == "review") {
+        form["summary"]["look_first"] = "不用".into();
+    }
     if order.gives.iter().any(|g| g == "leftovers") {
         form["leftovers"] = serde_json::json!([]);
     }

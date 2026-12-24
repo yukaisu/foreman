@@ -277,6 +277,7 @@ fn pr(head: &str, state: &str) -> PrSaid {
         updated_at: None,
         carried: false,
         others: None,
+        latest: true,
     }
 }
 

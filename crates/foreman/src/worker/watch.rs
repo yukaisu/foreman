@@ -107,7 +107,7 @@ const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::said::{LEFTOVERS, MOCKUP, lines_for};
+use foreman_core::said::{LEFTOVERS, LOOK_FIRST, MOCKUP, lines_for};
 use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -3533,13 +3533,15 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
 /// 沒被要求卻多交的只留在結果檔。過不過都照給，寫不寫由資料檔那邊看這次執行算什麼（`apply.rs` 的 `write_said`）。
 fn said_of(finish: &Finish, order: &Order) -> Gave {
     let mut out = Gave::default();
+    // 「要不要先給你看」不在 `order.lines`（漏答不請 AI 補），交審查的格子一律留。
+    let reviews = order.gives.iter().any(|g| g == "review");
     if let Some(form) = &finish.form {
         out.texts = (form.texts.iter())
             .filter(|t| order.gives.contains(&t.kind))
             .map(|t| (t.kind.clone(), t.body.clone()))
             .collect();
         out.lines = (form.summary.lines().into_iter())
-            .filter(|(name, _)| order.lines.contains(name))
+            .filter(|(name, _)| order.lines.contains(name) || (reviews && name == LOOK_FIRST))
             .collect();
         if !form.deleted_tests.is_empty() {
             let deleted = serde_json::json!(form.deleted_tests);

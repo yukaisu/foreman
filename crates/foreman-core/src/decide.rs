@@ -1347,19 +1347,27 @@ impl<'a> Walk<'a> {
 
     /// 跟主分支衝突：照 `on_conflict` 退回；沒寫或次數用完照沒做完停下（你按再試重跑同一格，見 `retry_broken`）。
     fn conflicted(&mut self, s: usize, run: u64, reason: &str) -> Result<(), Refusal> {
-        let on_conflict = match &self.step(s)?.body {
-            Body::Program { on_conflict, .. } => on_conflict.clone(),
-            _ => None,
+        let (on_conflict, again) = match &self.step(s)?.body {
+            // 表上寫了不過時退回哪裡的格子，畫面上那顆按鈕叫〔放行重跑〕（`table::send_back_to`、`web/js/views.js`）。
+            Body::Program {
+                on_conflict,
+                on_fail: Some(_),
+                ..
+            } => (on_conflict.clone(), "放行重跑"),
+            Body::Program { on_conflict, .. } => (on_conflict.clone(), "重試"),
+            _ => (None, "重試"),
         };
         if self.go_back(s, on_conflict.as_ref(), reason, Counter::Conflicts)? {
             return Ok(());
         }
         let why = match &on_conflict {
             Some(b) => format!(
-                "這一格已經把衝突退回給 AI {n} 次（步驟表的上限）：按〔重試〕再交給 AI {n} 次，或自己在 GitHub 上解掉推上去後按重試",
+                "這一格已經把衝突退回給 AI {n} 次（步驟表的上限）：按〔{again}〕再交給 AI {n} 次，或自己在 GitHub 上解掉推上去後按〔{again}〕",
                 n = b.max
             ),
-            None => "步驟表沒寫衝突時退回哪裡：自己在 GitHub 上解掉推上去後按重試".to_string(),
+            None => {
+                format!("步驟表沒寫衝突時退回哪裡：自己在 GitHub 上解掉推上去後按〔{again}〕")
+            }
         };
         self.broken(s, run, format!("跟主分支衝突，{why}。{reason}"))
     }

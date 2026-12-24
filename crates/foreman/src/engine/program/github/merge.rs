@@ -144,6 +144,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 updated_at: None,
                 carried,
                 others,
+                latest: false,
             };
         match v["state"].as_str() {
             // 已經合了：合的是你同意的那一版、資料檔記的那一版（有人在 GitHub 上先合了，內容跟這件工作推的一樣），

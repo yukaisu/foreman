@@ -257,7 +257,7 @@ pub enum GrantWhat {
     Plan,
     /// 檢查過了就自己合（先同意合併）：只對勾的那一版 PR 有效。
     Merge,
-    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有五種照停。
+    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有七種照停。
     Through,
 }
 
@@ -1141,6 +1141,10 @@ pub struct PrSaid {
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是 `Some`，所以派工單自然帶著上次的清單。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<OtherCommit>>,
+    /// `head` 就是控制程式自己最後做出來的那一版：只有等檢查判過的那一刻填真（`wait_ci.rs`），其他交回的、
+    /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.latest`，不沿用舊值。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub latest: bool,
 }
 
 /// 這台電腦最近一次整套檢查，結論是過（`Reader::last_full_local`）。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
