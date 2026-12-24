@@ -1345,16 +1345,11 @@ impl Troubles {
         self.0.retain(|_, t| {
             t.last == now || (t.claim && r.deferred > 0 && now - t.last < TROUBLE_AFTER)
         });
-        let over =
-            || (self.0.iter()).filter(|(_, t)| t.last.saturating_sub(t.first) >= TROUBLE_AFTER);
-        let (what, t) = over().min_by_key(|(_, t)| t.first)?;
-        // 不寫還有幾種：數字一變，收起過的提醒會再攤開。
-        let more = if over().count() > 1 {
-            "（另外還有別的事也做不成）"
-        } else {
-            ""
-        };
-        Some((format!("{what}{more}"), t.first))
+        // 只交最久的那一句，不提還有別的：句子一變，收起過的提醒會再攤開。
+        (self.0.iter())
+            .filter(|(_, t)| t.last.saturating_sub(t.first) >= TROUBLE_AFTER)
+            .min_by_key(|(_, t)| t.first)
+            .map(|(what, t)| (what.clone(), t.first))
     }
 }
 

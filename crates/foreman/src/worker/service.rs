@@ -177,7 +177,7 @@ impl Systemd {
     fn call(&self, program: &OsString, args: &[OsString]) -> Result<Output, ServiceError> {
         // 拿掉這段，一輪要停好幾個工人時會一個一個等滿（tests/worker_service.rs「用滿就不再叫」會紅）。
         if self.round_used().is_some_and(|used| used >= self.limit) {
-            return Err(ServiceError("這一輪等太久了，下一輪再問".to_string()));
+            return Err(ServiceError("前面的指令等太久了，過幾秒再試".to_string()));
         }
         let Some(hold) = self.left.one_more(MAX_LEFT) else {
             return Err(ServiceError(format!(

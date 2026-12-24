@@ -218,7 +218,7 @@ pub struct Report {
     pub unreadable: Vec<JobId>,
     /// 這一輪遇到的錯，一筆一句。
     pub errors: Vec<String>,
-    /// `errors` 裡處理要做的事那段遇到的（含做工人的那一塊起工人沒起成的）：有留到下一輪的（`deferred`）時，
+    /// `errors` 裡處理要做的事那段遇到的（含做工人的那一塊交工人、叫停時記的）：有留到下一輪的（`deferred`）時，
     /// 這一輪沒再出現可能只是沒輪到，不代表好了。
     pub claim_errors: BTreeSet<String>,
     /// 子工作都結束、推往下走的大工作件數。

@@ -447,10 +447,10 @@ fn a_round_that_used_up_its_time_asks_nothing_more_until_the_next_round() {
     let (fake, s) = hanging("round");
     s.new_round();
     for unit in ["a.service", "b.service", "c.service"] {
-        assert_err(s.stop(unit), "這一輪等太久了，下一輪再問");
+        assert_err(s.stop(unit), "前面的指令等太久了，過幾秒再試");
     }
-    assert_err(s.start(UNIT, &worker()), "這一輪等太久了，下一輪再問");
-    assert_err(s.kill(UNIT), "這一輪等太久了，下一輪再問");
+    assert_err(s.start(UNIT, &worker()), "前面的指令等太久了，過幾秒再試");
+    assert_err(s.kill(UNIT), "前面的指令等太久了，過幾秒再試");
     // 數次數、不量時間：第一個用滿之後，同一輪一個都不再叫（連「再列一次」也是）。
     assert_eq!(
         fake.systemctl_calls().len(),

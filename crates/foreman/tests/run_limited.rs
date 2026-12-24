@@ -90,6 +90,24 @@ fn one_that_cannot_be_killed_is_left_behind_and_counted_until_it_ends() {
     assert_eq!(Arc::strong_count(&hold), 1);
 }
 
+/// 砍掉的要有人收屍：長期開著，每次逾時留一個殭屍程序會越積越多。
+#[test]
+fn a_killed_program_does_not_stay_as_a_zombie() {
+    let note = std::env::temp_dir().join(format!("foreman-zombie-{}", std::process::id()));
+    too_long(sh(&format!(
+        "echo $$ > '{}'; exec sleep 60",
+        note.display()
+    )));
+    let pid = std::fs::read_to_string(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    let proc = std::path::Path::new("/proc").join(pid.trim());
+    let began = Instant::now();
+    while proc.exists() {
+        assert!(began.elapsed() < LONG, "砍掉之後還留著：{}", proc.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn big_input_and_big_output_do_not_wait_for_each_other() {
     // 兩邊都比管線（64 KB）大很多：先寫完才讀的話，`cat` 等我們讀、我們等它讀。

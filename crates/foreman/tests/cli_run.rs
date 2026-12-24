@@ -1432,11 +1432,10 @@ fn an_error_is_told_only_when_it_lasts_two_minutes() {
         assert_eq!(t.next(1_000 + at, &a), None, "{at}");
     }
     assert_eq!(told(t.next(1_000 + two, &a)), Some(("甲".into(), 0)));
-    // 兩句時交最久的，另一句只說還有。
+    // 兩句時只交最久的：句子不能因為另一句時有時無就變，收起過的提醒會跳回來。
     let both = failing(&["甲", "乙"], &[], 0);
     t.next(1_000 + two + 1, &both);
-    let more = "甲（另外還有別的事也做不成）".to_string();
-    assert_eq!(told(t.next(1_001 + 2 * two, &both)), Some((more, 0)));
+    assert_eq!(told(t.next(1_001 + 2 * two, &both)), Some(("甲".into(), 0)));
     // 好了就拿掉，再錯從頭算。
     assert_eq!(t.next(2_000 + 2 * two, &failing(&[], &[], 9)), None);
     assert_eq!(t.next(3_000 + 2 * two, &a), None);
@@ -1451,6 +1450,15 @@ fn an_error_is_told_only_when_it_lasts_two_minutes() {
     assert_eq!(last, Some(("甲".into(), 0)));
     // 沒有留到下一輪的還沒出現：好了。
     assert_eq!(t.next(121_000, &failing(&[], &[], 0)), None);
+
+    // 一直有留到下一輪的，修好了也要收：滿 2 分鐘沒再出現就拿掉。
+    let mut t = Troubles::default();
+    for second in 0..=130 {
+        last = t.next(second * 1_000, &hit);
+    }
+    assert_eq!(last, Some(("甲".into(), 0)));
+    assert!(t.next(249_000, &idle).is_some(), "還沒滿 2 分鐘，先留著");
+    assert_eq!(t.next(250_000, &idle), None);
 
     // 第 0、60 秒各錯一次、每輪都有留下的：偶爾錯，全程不寫。
     let mut t = Troubles::default();
