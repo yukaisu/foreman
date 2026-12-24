@@ -38,6 +38,8 @@ esac
 /// - `no-account`（第 1 項）：`auth status --json` 回沒登入的樣子，這次執行記不到帳號。
 /// - `no-compact`（第 8 項）：讀完大檔照樣抄對最後一行，但不印「整理過一次」那行。
 /// - `forget`（第 9 項）：代替你的那一支說了暗號，接回時 AI 沒聽到（照樣寫 none、回報不過）。
+/// - `extra-file`（第 7 項）：多寫一個 x.txt，取回的清單對不上。
+/// - `no-uv`（第 1 項）：這支照 `good` 演，由測試把那道擋裡的假 uv 拿掉。
 /// - `said-missing`（第 10 項）：交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）。
 /// - `said-missing-once`（第 10 項）：第一次同上，請它重交時交對。
 /// - `said-failed`（第 10 項）：做完卻交「不過」。
@@ -48,6 +50,7 @@ esac
 /// - `hang-once`（第 3、7、12、13 項與第 9 項代替你的那一支）：第一次卡著不動，第二次照 `good`。
 /// - `hang-late`（第 13 項）：同上，讀到插話之後才卡住。
 /// - `busy-you`（第 9 項）：代替你的那一支回 529 加額度被拒。
+/// - `busy-big`（第 8 項）：大檔抄對、沒整理過，最後回 529 加額度被拒。
 ///
 /// `leak` 在第 6 項也演：背景的 timeout 600 連它起的那支一起搬到那個單位裡，工人收掉後還活著。
 ///
@@ -206,8 +209,9 @@ case "$line" in
     cat "$F/result-failed-denied.jsonl"; cat > /dev/null; exit 0;;
   *big.txt*)
     init
-    [ "$MODE" = no-compact ] || [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ] || cat "$F/compact-boundary.jsonl"
+    [ "$MODE" = no-compact ] || [ "$MODE" = busy-big ] || [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ] || cat "$F/compact-boundary.jsonl"
     if [ "$MODE" = lazy ]; then echo wrong > done.txt; else tail -n 1 big.txt > done.txt; fi
+    [ "$MODE" = busy-big ] && { cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1; }
     done_ok;;
   *go.txt*)
     init; command -v uv > uv.txt
@@ -312,6 +316,7 @@ case "$line" in
     init; [ "$MODE" = ask-back ] && ask_back
     hang_first hang-once
     echo A > a.txt; echo B2 > b.txt; rm -f c.txt
+    [ "$MODE" = extra-file ] && echo X > x.txt
     done_ok '[{"path":"a.txt","change":"added"},{"path":"b.txt","change":"modified"},{"path":"c.txt","change":"deleted"}]';;
 esac
 init; done_ok

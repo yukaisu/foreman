@@ -1046,7 +1046,10 @@ impl Scene {
         let claude = fake_claude(&root.join("versions"), mode);
         let guard = root.join("guard");
         std::fs::create_dir_all(&guard).unwrap();
-        worker_common::exec_file::write(&guard.join("uv"), "#!/bin/sh\n");
+        // `no-uv`：那道擋的資料夾裡沒有 uv，AI 找到的是別處的（或找不到）。
+        if !mode.starts_with("no-uv") {
+            worker_common::exec_file::write(&guard.join("uv"), "#!/bin/sh\n");
+        }
         let runs = paths.check().join("runs");
         std::fs::create_dir_all(&runs).unwrap();
         let prefix = Names::new(&runs).unwrap().all_prefix();
@@ -1222,13 +1225,16 @@ fn real_failures_and_quota_are_not_retried() {
     let rows = [
         ("api-key-slip", 1, "不是訂閱登入"),
         ("no-account-slip", 1, "沒記到帳號"),
+        ("no-uv-slip", 1, "AI 找到的 uv 是"),
         ("new-session-slip", 3, "不一樣"),
         ("leak-slip", 6, "背景程式在工人收掉後還在"),
+        ("extra-file-slip", 7, "取回的清單是"),
         ("no-compact-slip", 8, "沒有自己整理"),
         ("no-replay-slip", 13, "沒回報讀到題目"),
         ("never-asks-slip", 14, "沒問控制程式就做了"),
         ("busy", 7, "529"),
         ("busy-you", 9, "529"),
+        ("busy-big", 8, "529"),
     ];
     let one = |s: Scene, (mode, item, why): (&str, u32, &str)| {
         let (v, lines) = s.verify(&[item]);

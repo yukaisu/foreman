@@ -252,7 +252,8 @@ impl Record {
             .find(|p| p.version == version && p.check_print == now)
     }
 
-    /// 這一版驗過的那一筆，不管是哪一套檢查驗的。只給 `stage` 找已經複製好的那一份用（重驗時拿它驗，不另複製）。
+    /// 這一版驗過的那一筆，不管是哪一套檢查驗的。找已經複製好的那一份用：`stage` 重驗時拿它驗、不另複製；
+    /// 驗之前也先看那一份跑不跑得起來，壞了就重新複製（`cmd_claude_check::verify_items`）。
     pub fn passed_any(&self, version: &str) -> Option<&Passed> {
         self.passed.iter().find(|p| p.version == version)
     }
@@ -764,7 +765,8 @@ pub fn stage(
     Ok(Staged::Fresh { dir, file })
 }
 
-/// 過了：暫存名資料夾改名成 `bin/<版本>/`，回驗過的那一份的路徑。那個名字已經有東西（不在驗過清單裡的舊殘留）先刪掉。
+/// 過了：暫存名資料夾改名成 `bin/<版本>/`，回驗過的那一份的路徑。那個名字已經有東西先刪掉：不在驗過清單裡的舊殘留，
+/// 或驗過、但那一份檔壞了所以重新複製的。
 pub fn promote(
     _lock: &Held,
     paths: &Paths,
