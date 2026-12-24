@@ -32,7 +32,17 @@ fn notes_of(job: u64) -> String {
     format!("check-runs/{job}/annotations")
 }
 
+fn run_path(run: u64) -> String {
+    format!("actions/runs/{run}")
+}
+
 impl Scene {
+    /// 這一輪是哪一份設定檔（`workflow_id`）。
+    fn flow(&mut self, run: u64, id: u64) {
+        let answer = json!({"id": run, "name": "CI", "workflow_id": id});
+        self.api.insert(run_path(run), vec![answer]);
+    }
+
     fn read(head: &str, name: &str) -> Value {
         serde_json::from_str(&fixture(name).replace("HEAD", head)).unwrap()
     }
@@ -465,22 +475,40 @@ fn another_run(scene: &Scene, run: u64, conclusion: &str) -> Vec<Value> {
 fn a_newer_run_after_paying_is_waited_for_without_asking_again_and_then_passes() {
     for gate in GATES {
         let mut d = desk(&format!("nm-newer-{gate}"));
-        let old = Scene::whole(&d.head());
+        let mut old = Scene::whole(&d.head());
+        old.flow(7001, 1);
+        old.flow(8001, 1);
+        // 轉到第 3 輪才讓前兩關綠、總結果紅：用輪數決定何時停，不用時間，機器忙也一樣。
         let mut scene = old.clone();
         scene.rows.extend(another_run(&old, 8001, ""));
         d.show(&scene);
-        let mut rounds = 0;
-        let o = d.act_marked(gate, true, &mut |_, m| {
+        let mut red = old.clone();
+        red.rows.extend(another_run(&old, 8001, "SUCCESS"));
+        red.rows.last_mut().unwrap()["conclusion"] = json!("TIMED_OUT");
+        let (head, mut rounds) = (d.head(), 0);
+        let o = d.act_marked(gate, false, &mut |site, m| {
             rounds += usize::from(m == "github:again");
+            if rounds == 3 {
+                let rows = Value::Array(red.rows.clone());
+                site.hub_set(|st| {
+                    st.faults.rows.insert(head.clone(), rows);
+                });
+            }
         });
-        assert!(broken(o).contains("還沒有結果"), "{gate}");
-        assert!(rounds >= 3, "{gate}：只轉了 {rounds} 輪，看不出有沒有重問");
+        assert!(failed(o).ends_with("檢查沒過：總結果"), "{gate}");
         let mut asked = d.site.hub_state().asked;
         asked.sort();
         assert_eq!(
             asked,
-            [RUN.to_string(), notes_of(104), notes_of(105), notes_of(106)],
-            "{gate}：一輪問一次、三關的說明各問一次"
+            [
+                run_path(7001),
+                RUN.to_string(),
+                run_path(8001),
+                notes_of(104),
+                notes_of(105),
+                notes_of(106)
+            ],
+            "{gate}：兩輪是哪一份設定檔、那一輪的關、三關的說明，各問一次"
         );
 
         // 前兩關綠了，總結果還沒建立。
@@ -496,6 +524,13 @@ fn a_newer_run_after_paying_is_waited_for_without_asking_again_and_then_passes()
         // 新的那輪只是整輪跳過：不算較新的結果，照樣停下。
         let mut scene = old.clone();
         scene.rows.extend(another_run(&old, 8001, "SKIPPED"));
+        d.show(&scene);
+        d.stops(gate, ALL);
+
+        // 新的那輪是同名的另一份設定檔：綠了也不算，照樣停下。
+        let mut scene = old.clone();
+        scene.flow(8001, 2);
+        scene.rows.extend(another_run(&old, 8001, "SUCCESS"));
         d.show(&scene);
         d.stops(gate, ALL);
 
@@ -520,7 +555,64 @@ fn a_cancelled_run_followed_by_one_without_machines_stops() {
         let mut scene = Scene::whole(&d.head());
         let old = another_run(&scene, 6001, "CANCELLED");
         scene.rows.splice(0..0, old);
+        scene.flow(6001, 1);
+        scene.flow(7001, 1);
         d.show(&scene);
         d.stops(gate, ALL);
+    }
+}
+
+/// 被取消的那輪要被較新的一輪蓋掉，兩輪得是同一份設定檔。只比名稱的話，同名的另一份設定檔（例如只印一句話就綠的）
+/// 會讓沒跑完的檢查合進去。
+#[test]
+fn a_green_run_only_replaces_a_cancelled_one_from_the_same_file() {
+    for gate in GATES {
+        let mut d = desk(&format!("nm-same-file-{gate}"));
+        let whole = Scene::whole(&d.head());
+        let mut scene = whole.clone();
+        scene.rows = another_run(&whole, 6001, "CANCELLED");
+        scene.rows.extend(another_run(&whole, 6002, "SUCCESS"));
+        scene.flow(6001, 1);
+
+        scene.flow(6002, 2);
+        d.show(&scene);
+        d.sends_back(gate, ALL, "同名的另一份設定檔");
+
+        scene.api.insert(run_path(6002), vec![json!({"id": 6002})]);
+        d.show(&scene);
+        d.sends_back(gate, ALL, "回應沒寫是哪一份設定檔");
+
+        // 問的時候斷線一次：接回來是同一份，照新的那輪算過。
+        scene.flow(6002, 1);
+        let answers = scene.api.get_mut(&run_path(6002)).unwrap();
+        answers.insert(0, Value::Null);
+        d.show(&scene);
+        let o = d.act(gate);
+        let want = if gate == "merge" {
+            "merged"
+        } else {
+            "mergeable"
+        };
+        assert_eq!(pr_of(&o).state, want, "{o:?}");
+    }
+}
+
+/// 問到一半斷線、這時有人按了重跑：下一輪從頭問，看得到正在重跑，等它，不拿斷線前記住的答案停下。
+#[test]
+fn a_rerun_started_while_the_line_was_down_is_noticed() {
+    let mut d = desk("nm-rerun-blip");
+    for gate in GATES {
+        let mut scene = Scene::whole(&d.head());
+        let mut after = scene.clone();
+        after.rerun_started();
+        let later = after.run().clone();
+        scene.api.get_mut(RUN).unwrap().push(later);
+        // 清單上檢查乙排在檢查甲前面：乙問完了，問甲的說明時斷線。
+        let notes = scene.api.get_mut(&notes_of(104)).unwrap();
+        notes.insert(0, Value::Null);
+        d.show(&scene);
+        let why = broken(d.act_short(gate));
+        assert!(why.contains("還沒有結果"), "{gate}：{why}");
+        assert_eq!(d.merges(), 0);
     }
 }

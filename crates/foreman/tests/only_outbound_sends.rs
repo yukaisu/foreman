@@ -144,16 +144,13 @@ fn gh_writes_only_in_the_outbound_gate() {
 #[test]
 fn gh_api_only_reads_and_only_for_no_machine() {
     let needle = concat!(".a", "pi(");
-    let found: Vec<(String, usize)> = sources()
+    let found: Vec<String> = sources()
         .into_iter()
-        .map(|(rel, text)| {
-            let n = text.matches(needle).count();
-            (rel, n)
-        })
-        .filter(|(_, n)| *n > 0)
+        .filter(|(_, text)| text.contains(needle))
+        .map(|(rel, _)| rel)
         .collect();
     let only = "crates/foreman/src/engine/program/github/no_machine.rs".to_string();
-    assert_eq!(found, [(only, 2)], "查 GitHub 資料的入口只給判讀沒開機器用");
+    assert_eq!(found, [only], "查 GitHub 資料的入口只給判讀沒開機器用");
     let all = sources();
     let (_, gh) = all
         .iter()

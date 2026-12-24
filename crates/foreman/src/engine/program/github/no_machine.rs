@@ -1,4 +1,5 @@
-//! 檢查判紅時再多問 GitHub 一次：是真的跑過而紅，還是 GitHub 根本沒開機器跑（付款失敗、到花費上限）。
+//! 檢查判紅時再多問 GitHub 一次：是真的跑過而紅，還是 GitHub 根本沒開機器跑（付款失敗、到花費上限），
+//! 或是被取消、沒開機器之後另有較新的一輪（同一份設定檔才算，`wait_ci::newer`）。
 //! 等檢查（`wait_ci`）與合併（`merge`）共用：這兩格判紅綠只准走 `settle`，直接叫 `judge` 會把沒開機器的當成 AI 寫錯退回去修
 //! （`tests/github_no_machine.rs` 兩格各有一支守）。
 //!
@@ -12,12 +13,12 @@
 //! 第 4、5 項之間：同一輪有更新的一次重跑，就是「正在重跑、清單還列著舊的那筆」，等它，不停在同一句話。
 //! 全部只讀。`gh` 自己回錯（斷線、限流、404）照 `retrying` 重試，不當成哪一種。
 
-use super::wait_ci::{Ci, Newer, judge, judge_except, name, newer, place, word};
+use super::wait_ci::{Ci, Flows, Newer, judge, judge_except, name, newer, place, word};
 use super::{Ctx, Step, broken, gh_json};
 use crate::guard::prints::AGAIN;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// GitHub 沒開始跑一關時那句說明的開頭，與付款失敗、到花費上限那種的開頭。正本在 GitHub（2026-12-24 抄自真的回應，
 /// `tests/fixtures/gh/no-machine-annotations.json`）。GitHub 改字時：開頭認不出就照舊退回給 AI，只有後半不同就停下附原文。
@@ -25,9 +26,13 @@ const NOT_STARTED: &str = "The job was not started because";
 const PAYMENT: &str =
     "The job was not started because recent account payments have failed or your spending limit";
 
-/// 問過、答案不會再變的關：（版本號, 關號）→ 沒開機器那句說明，`None` 是真的紅。關跑完就不會變、重跑會換新的關號，
-/// 所以每 15 秒一輪不必重問。「正在重跑」會變，不記。
-pub(super) type Known = BTreeMap<(String, u64), Option<String>>;
+/// 問過、答案不會再變的，每 15 秒一輪不必重問。
+#[derive(Clone, Default)]
+pub(super) struct Known {
+    /// （版本號, 關號）→ 沒開機器那句說明，`None` 是真的紅。關跑完就不會變、重跑會換新的關號。「正在重跑」會變，不記。
+    jobs: BTreeMap<(String, u64), Option<String>>,
+    flows: Flows,
+}
 
 /// 一關紅的到底是哪一種。
 enum Asked {
@@ -44,17 +49,22 @@ pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> 
     if !matches!(seen, Ci::Red(_)) {
         return Ok(seen);
     }
+    // 問到一半斷線就整輪重問：只記一半的話，中間有人按了重跑會看不到。
+    let mut now = known.clone();
     let mut runs = BTreeMap::new();
     let (mut off, mut names) = (Vec::new(), Vec::new());
     let (mut said, mut waiting) = (None, false);
     // 已經有一關真的紅也問完：原因只列真的紅的。
     for (i, r) in rows.iter().enumerate() {
-        let asked = ask(ctx, r, at, &mut runs, known)?;
+        let asked = ask(ctx, r, at, &mut runs, &mut now.jobs)?;
+        if !matches!(asked, Asked::Red) || word(r) == "CANCELLED" {
+            learn_flows(ctx, rows, r, &mut now.flows)?;
+        }
         if matches!(asked, Asked::Red) {
             continue;
         }
         off.push(i);
-        match (newer(rows, r), asked) {
+        match (newer(rows, r, &now.flows), asked) {
             // 較新的一輪（付款恢復後另開的）有同一關的結果：看那一列。
             (Newer::SameCheck, _) => {}
             (Newer::None, Asked::Off(text)) => {
@@ -64,7 +74,8 @@ pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> 
             _ => waiting = true,
         }
     }
-    let left = judge_except(rows, &off);
+    let left = judge_except(rows, &off, &now.flows);
+    *known = now;
     if matches!(left, Ci::Red(_)) {
         return Ok(left);
     }
@@ -79,13 +90,41 @@ pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> 
     })
 }
 
+/// 清單上有比這一列新、設定檔名稱一樣的輪時，問清楚各是哪一份設定檔。回應少了那一欄就不記，`newer` 照舊當成沒有較新的一輪。
+fn learn_flows(ctx: &Ctx, rows: &[Value], r: &Value, flows: &mut Flows) -> Result<(), Step> {
+    let run_of = |x: &Value| {
+        place(x)
+            .filter(|(repo, ..)| repo.eq_ignore_ascii_case(ctx.gh.repo()))
+            .map(|(_, run, _)| run)
+    };
+    let Some(mine) = run_of(r) else {
+        return Ok(());
+    };
+    let alike = rows
+        .iter()
+        .filter(|x| x["workflowName"] == r["workflowName"]);
+    let runs: BTreeSet<u64> = alike.filter_map(run_of).filter(|n| *n >= mine).collect();
+    if runs.len() < 2 {
+        return Ok(());
+    }
+    for run in runs {
+        if let Entry::Vacant(new) = flows.entry(run) {
+            let v = gh_json(ctx.gh.api(&format!("actions/runs/{run}")))?;
+            if let Some(id) = v["workflow_id"].as_u64() {
+                new.insert(id);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 這一關是哪一種。`runs` 是這次判讀裡問過的輪（一輪只問一次）。
 fn ask(
     ctx: &Ctx,
     r: &Value,
     at: &str,
     runs: &mut BTreeMap<u64, Value>,
-    known: &mut Known,
+    known: &mut BTreeMap<(String, u64), Option<String>>,
 ) -> Result<Asked, Step> {
     let Some((repo, run, job)) = place(r) else {
         return Ok(Asked::Red);

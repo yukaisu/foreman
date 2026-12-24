@@ -14,7 +14,7 @@
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
 //! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就停下，不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
-//! 還有在跑的 → 繼續等；被取消的那關先看同一版有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
+//! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 停下（沒有檢查不算過）。
 
 use super::super::Mark;
@@ -29,6 +29,7 @@ use crate::worker::run::now_ms;
 use crate::workspace::git::clear_locks;
 use crate::workspace::git_dir;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
@@ -50,7 +51,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let no_checks = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
     let mut want = pr.head.clone();
     let before = pr.others.clone().unwrap_or_default();
-    let mut known = Known::new();
+    let mut known = Known::default();
     retrying(&ctx, "等 CI ", mark, |mark| {
         let n = pr.number.to_string();
         let v = match gh_json(ctx.gh.call(
@@ -227,27 +228,32 @@ pub(super) fn place(r: &Value) -> Option<(&str, u64, u64)> {
     Some((repo, run.parse().ok()?, job.parse().ok()?))
 }
 
-/// 同一版、同一個檢查設定（`workflowName`）裡，比這一列新的一輪跑到這一關了沒。
+/// 哪一輪是哪一份檢查設定檔：輪號 → GitHub 的 `workflow_id`（`no_machine.rs` 問來的）。清單上只有顯示用的名稱，
+/// 兩份設定檔可以同名，光看名稱會拿一份只印一句話就綠的蓋掉真的測試那份。
+pub type Flows = BTreeMap<u64, u64>;
+
+/// 同一版、同一份檢查設定檔裡，比這一列新的一輪跑到這一關了沒。
 pub(super) enum Newer {
     /// 有同一關的結果（或正在跑）：那一列自己會算。
     SameCheck,
     /// 有較新的一輪，還沒跑到這一關。
     NotThereYet,
-    /// 沒有較新的一輪、它只是把這一關跳過、或看不出是哪一輪。
+    /// 沒有較新的一輪、它只是把這一關跳過、或看不出是哪一輪哪一份設定檔。
     None,
 }
 
-/// 只看清單。跳過的不算較新的結果：草稿那輪整輪跳過，拿它蓋掉被取消的就等於沒檢查過也放行。
-pub(super) fn newer(rows: &[Value], r: &Value) -> Newer {
+/// 跳過的不算較新的結果：草稿那輪整輪跳過，拿它蓋掉被取消的就等於沒檢查過也放行。
+pub(super) fn newer(rows: &[Value], r: &Value, flows: &Flows) -> Newer {
     let run_of = |r: &Value| place(r).map(|(_, run, _)| run);
-    let (Some(mine), Some(flow)) = (run_of(r), r["workflowName"].as_str()) else {
+    let flow_of = |r: &Value| run_of(r).and_then(|run| flows.get(&run));
+    let (Some(flow), Some(_)) = (flow_of(r), r["name"].as_str()) else {
         return Newer::None;
     };
     let ran = |x: &&Value| !matches!(word(x), "SKIPPED" | "NEUTRAL");
     let same = |x: &&Value| x["name"] == r["name"];
     let later: Vec<&Value> = rows
         .iter()
-        .filter(|x| x["workflowName"] == flow && run_of(x) > Some(mine))
+        .filter(|x| flow_of(x) == Some(flow) && run_of(x) > run_of(r))
         .collect();
     if later.iter().any(|x| ran(x) && same(x)) {
         return Newer::SameCheck;
@@ -265,20 +271,21 @@ pub(super) fn newer(rows: &[Value], r: &Value) -> Newer {
 
 /// `statusCheckRollup` 的每一列歸類。兩種列：CheckRun 看 `status`／`conclusion`，舊式狀態（StatusContext）看 `state`。
 /// 沒見過的值算紅並把原字寫進去：寧可退回，不放過。
-/// 被取消的只在沒有較新的一輪時算紅；真的跑過而紅的，後面有較新的一輪也照舊算紅。
+/// 只看清單，所以被取消的一律算紅；有沒有較新的一輪要先問 GitHub（`no_machine::settle`）。
 pub fn judge(rows: &[Value]) -> Ci {
-    judge_except(rows, &[])
+    judge_except(rows, &[], &Flows::new())
 }
 
-/// 同 `judge`，`off` 那幾列（沒開機器的）不算；找「有沒有較新的一輪」時仍看得到它們。
-pub(super) fn judge_except(rows: &[Value], off: &[usize]) -> Ci {
+/// 同 `judge`，但被取消的有較新的一輪時看那一輪；真的跑過而紅的，後面有較新的一輪也照舊算紅。
+/// `off` 那幾列（沒開機器的）不算，找「有沒有較新的一輪」時仍看得到它們。
+pub fn judge_except(rows: &[Value], off: &[usize], flows: &Flows) -> Ci {
     let (mut red, mut green, mut running, mut skipped) = (Vec::new(), 0, 0, 0);
     for (i, r) in rows.iter().enumerate() {
         if off.contains(&i) {
             continue;
         }
         if word(r) == "CANCELLED" {
-            match newer(rows, r) {
+            match newer(rows, r, flows) {
                 Newer::SameCheck => continue,
                 // 還沒跑到這一關：等，不能當過。
                 Newer::NotThereYet => {

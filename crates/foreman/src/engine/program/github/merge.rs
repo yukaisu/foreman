@@ -102,8 +102,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let mut known = pr.others.clone().unwrap_or_default();
     // 這次執行已經查過、沒有金鑰的提交：編號對應的內容不會變，等 CI 時每 15 秒一輪不必重查。重試、被砍重來是新的執行，會重查。
     let mut clean: Vec<String> = Vec::new();
-    // 判紅時問過 GitHub 是不是沒開機器的關。
-    let mut asked = Known::new();
+    // 判紅時問過 GitHub 的關與輪（`no_machine.rs`）。
+    let mut asked = Known::default();
     retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
         if let Err(e) = fetch_main(control, &main) {
