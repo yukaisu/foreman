@@ -14,9 +14,12 @@
 //! - 到了那天 AI 說還沒到，是另開一件排下一個日子、把舊的併進去（`look_again`），不是把同一件退回去等：
 //!   它的資料夾是那天的程式，放幾週就舊了。舊的併掉算放棄，所以指著它的要先改指新的那件。
 //! - 每一件存的當下就有一塊（`blocks_for`）：AI 說放一起、又寫得出為什麼的才放一起，其他一件一塊。使用者拿出來的那塊不再收新的。
+//! - 使用者跳過合併後的格子（`skipped`）一定留一件給他決定（`kind = 'you'`、`yours = 1`，`open_one` 不開它），
+//!   加在最近那份清單：只有那份算數。
 //! - 不等人按〔開始〕只有 `start_by_itself` 一處，條件跟寫入在同一個函式；外面送進來的核准照舊只收網頁按的（`unseen_start`）。
 
 use super::*;
+use crate::engine::program::workspace::CLEANUP;
 use crate::store::read::{LATEST, busy_sql, wrapping};
 use crate::store::said::{SaidLeftover, StartCheck};
 use crate::store::{
@@ -152,6 +155,73 @@ pub(super) fn save(
             ],
         )?;
     }
+    Ok(())
+}
+
+/// 合併後的格子分三種：〔跳過〕那顆的字、留下的那件剩事寫什麼都照它（格式說明 `detail.skip`）。
+pub fn skip_kind(step: &Step) -> &'static str {
+    match &step.body {
+        _ if step.gives_leftovers() => "handoff",
+        Body::Program { action, .. } if action == CLEANUP => "cleanup",
+        _ => "other",
+    }
+}
+
+/// 你按了跳過（`before` 是寫入前、還停著的樣子）：留一件要你決定的剩事。加在最近那份清單後面，
+/// 沒交過清單就用停下的那個編號開一份：沒有清單紀錄的停在收尾會寫成「沒交過」。
+pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<(), StoreError> {
+    let (table, job) = thaw(tx, before)?;
+    let Status::WaitingYou {
+        step,
+        run,
+        why: Why::Failed { reason } | Why::Broken { reason },
+    } = &job.status
+    else {
+        return Err(StoreError::Refused(Refusal::NotNow));
+    };
+    let Some(step) = table.steps.get(*step) else {
+        return Err(StoreError::Refused(Refusal::NotNow));
+    };
+    let (what, advice) = match skip_kind(step) {
+        "handoff" => (
+            "交接沒寫成：還剩什麼事沒有人整理".to_string(),
+            "請 AI 看過這次的改動，把還沒做完的事列出來；都做完了就登記成做完了",
+        ),
+        "cleanup" => (
+            "資料夾與分支沒清".to_string(),
+            "請 AI 確認改動都在 GitHub 上，再刪掉資料夾與分支",
+        ),
+        _ => (
+            format!("「{}」沒做完", step.shown_name()),
+            "請 AI 看停下的原因，決定補做還是不用做",
+        ),
+    };
+    let sql = "SELECT max(run) FROM leftover_lists WHERE job_id = ?1";
+    let last: Option<i64> = tx.query_row(sql, [before.id], |r| r.get(0))?;
+    let list = match last {
+        Some(list) => list,
+        None => {
+            let run = sql_int(*run)?;
+            let sql = "INSERT INTO leftover_lists (job_id, run, at) VALUES (?1, ?2, ?3)";
+            tx.execute(sql, params![before.id, run, now])?;
+            run
+        }
+    };
+    let block = new_block(tx, before.id, &what, None)?;
+    tx.execute(
+        "INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, state, at, yours, block_id) \
+         VALUES (?1, ?2, (SELECT coalesce(max(n), 0) + 1 FROM leftovers WHERE job_id = ?1 AND run = ?2), \
+         ?3, ?4, 'you', '這一步沒做完就往下走，要你決定補不補', ?5, 'open', ?6, 1, ?7)",
+        params![
+            before.id,
+            list,
+            what,
+            format!("你按了跳過。停下的原因：{reason}"),
+            advice,
+            now,
+            block
+        ],
+    )?;
     Ok(())
 }
 

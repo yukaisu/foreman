@@ -14,7 +14,7 @@
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
     ChildSpec, Decision, Effect, Event, Feedback, Job, MAX_LOST, Note, Refusal, Skip, Status, Why,
-    cancel, decide, new_job,
+    can_skip, cancel, decide, new_job, retry_to,
 };
 use foreman_core::table::{Body, FileError, Op, Table, Value, parse, parse_with_files};
 use std::cell::RefCell;
@@ -106,6 +106,7 @@ names!(skip_name, SKIP_NAMES, Skip, {
     Skip::CondFalse { .. } => "跳過:條件不成立",
     Skip::NoChildren => "跳過:沒有子工作",
     Skip::ApprovedBefore => "跳過:核准過了",
+    Skip::ByYou => "跳過:你按的",
 });
 
 thread_local! {
@@ -294,8 +295,8 @@ impl W {
 
 // ───────────── 「收／不收」表 ─────────────
 
-/// 十八種事的名字，順序同下面每列的 0/1。
-const EVENTS: [&str; 18] = [
+/// 十九種事的名字，順序同下面每列的 0/1。
+const EVENTS: [&str; 19] = [
     "Start",
     "Next",
     "Passed",
@@ -314,6 +315,7 @@ const EVENTS: [&str; 18] = [
     "QuotaHit",
     "Asked",
     "Answered",
+    "SkipAfterMerge",
 ];
 
 /// 帶著現在的編號（沒有就用 1）造一件事。`Passed` 交回的東西剛好對得上在跑的那一格；`GiveFact` 補的是缺的那個。
@@ -343,6 +345,7 @@ fn event(name: &str, w: &W) -> Event {
             note: "x".into(),
         },
         "Retry" => Event::Retry { run },
+        "SkipAfterMerge" => Event::SkipAfterMerge { run },
         "GiveFact" => Event::GiveFact {
             run,
             fact: "m".into(),
@@ -452,31 +455,32 @@ fn reach(state: &str) -> W {
     }
 }
 
-/// 每一列：狀態、十八種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
+/// 每一列：狀態、十九種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
 /// 「停下」「工人不見」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
 /// 「要等的被取消」（倒數第二欄、最後一列）是後來加的：只有等開始收；停下後只收核准與取消。
 /// 「撞額度」（倒數第三欄）跟「工人不見」一樣只有在跑的收。
 /// 「問了題」「題答完」（最後兩欄）也只有在跑的收：問題那次結束後工作照樣算在跑，答完才換編號。
 /// 「改完成條件」（倒數第二欄）也是後來加的：這裡的表都沒有鎖住的條件，所以哪種狀態都不收；
 /// 鎖住之後每種沒結束的狀態都收，在 `criteria_rules.rs`。
+/// 「跳過合併後的格子」（最後一欄）這裡全是 0：這些表都沒有合併那格；收的那幾種在 `s_skip_after_merge`。
 #[rustfmt::skip]
-const ACCEPTS: [(&str, [u8; 18]); 14] = [
-    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota Ask Ans
-    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0]),
-    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
-    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0,   1,   1,   1]),
-    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
-    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
-    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0]),
-    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0]),
-    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+const ACCEPTS: [(&str, [u8; 19]); 14] = [
+    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota Ask Ans Skip
+    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0,   1,   1,   1,   0]),
+    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
     // 收尾不收退回：沒寫退回到哪的退回等於取消，程式卻已經合併了。
-    ("等你:收尾",          [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
-    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
-    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
-    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0,   0,   0,   0]),
-    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
-    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("等你:收尾",          [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
 ];
 
 #[test]
@@ -505,7 +509,7 @@ fn each_state_accepts_exactly_its_events() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 14 * 18);
+    assert_eq!(checked, 14 * 19);
 }
 
 /// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
@@ -926,6 +930,160 @@ fn s_send_back() {
         }),
         Refusal::NotNow
     );
+}
+
+/// 合併（有進過）→ 交接 → 清資料夾 → 收尾；`tail` 換掉收尾那段。
+fn merged(tail: &str) -> W {
+    let t = parse(&format!(
+        "format = 7\nname = \"t\"\ntitle = \"合併後\"\n{}{}\
+         [[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"h.md\"\n{}\n{}{tail}",
+        ai("a"),
+        "[[step]]\nid = \"m\"\nkind = \"program\"\naction = \"merge\"\n",
+        // 交剩事的表一定要有收尾那關（查表擋），舊表沒有就不交。
+        if tail.is_empty() {
+            ""
+        } else {
+            "gives = [\"leftovers\"]"
+        },
+        "[[step]]\nid = \"c\"\nkind = \"program\"\naction = \"cleanup\"\n",
+    ))
+    .unwrap();
+    let mut w = W::new(t, &[]);
+    w.start();
+    w.through(&["a"]);
+    w
+}
+
+/// 合併後的格子做不完，按跳過：記一筆、往下一格走，那格的不見次數歸零。三個條件缺一個都不收：
+/// 停的是 AI 或程式格子、程式已經合併（停在合併那格不算）、後面有收尾那關。
+fn s_skip_after_merge() {
+    let end = "[[step]]\nid = \"w\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n";
+    // 交接沒做完、AI 自己說不過，都收；停在下一格等走。
+    for broke in [true, false] {
+        let mut w = merged(end);
+        w.through(&["m"]);
+        w.go("h");
+        if broke {
+            w.broke("逾時");
+        } else {
+            w.fail("AI 說不過");
+        }
+        let (step, run) = (w.idx("h"), w.run());
+        assert!(can_skip(&w.t, &w.job));
+        w.job.lost.insert(step, 2);
+        w.ok(Event::SkipAfterMerge { run });
+        assert_eq!(w.job.status, Status::Ready { step: step + 1 });
+        assert_eq!(w.job.lost.get(&step), None, "跳過的那格不見次數歸零");
+        assert!(w.effects.is_empty(), "跳過不叫任何東西重做");
+        assert_eq!(
+            w.notes.last(),
+            Some(&Note::Skipped {
+                step,
+                why: Skip::ByYou
+            })
+        );
+        // 程式格子（清資料夾）也收，下一格就是收尾。
+        w.go("c");
+        w.broke("刪不掉");
+        let run = w.run();
+        w.ok(Event::SkipAfterMerge { run });
+        w.go("w");
+        assert_eq!(w.why(), &Why::WrapUp);
+        // 停在收尾不收：不是做不完的格子。
+        let run = w.run();
+        assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    }
+    // 合併前停下：不收（實作那格）。
+    let mut w = reach("等你:沒做完");
+    let run = w.run();
+    assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    // 停在合併那格：還不知道合了沒，不收。
+    let mut w = merged(end);
+    w.go("m");
+    w.broke("PR 被關掉");
+    let run = w.run();
+    assert!(!can_skip(&w.t, &w.job));
+    assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    // 後面沒有收尾那關（舊版步驟表）：留下的剩事沒有地方處理，不收。
+    let mut w = merged("");
+    w.through(&["m"]);
+    w.go("h");
+    w.broke("逾時");
+    let run = w.run();
+    assert!(!can_skip(&w.t, &w.job));
+    assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    // 停在開子工作那格（子工作開不成）：不是 AI 或程式格子，不收。
+    let t = parse(&format!(
+        "format = 7\nname = \"t\"\ntitle = \"合併後開子工作\"\n{}{}{}{end}",
+        "[[step]]\nid = \"m\"\nkind = \"program\"\naction = \"merge\"\n",
+        "[[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"h.md\"\ngives = [\"leftovers\"]\n",
+        "[[step]]\nid = \"k\"\nkind = \"children\"\nfrom = \"h\"\n",
+    ))
+    .unwrap();
+    let mut w = W::new(t, &[]);
+    w.start();
+    w.through(&["m"]);
+    w.go("h");
+    w.pass_with(&[], Some(vec![kid("一")]));
+    w.go("k");
+    w.broke("開不成");
+    let run = w.run();
+    assert!(!can_skip(&w.t, &w.job));
+    assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    // 清資料夾退回交接、交接這次沒做完：跳過之後不照上一輪的清單再開一次子工作。
+    let t = parse(&format!(
+        "format = 7\nname = \"t\"\ntitle = \"合併後開子工作\"\n{}{}{}{}{end}",
+        "[[step]]\nid = \"m\"\nkind = \"program\"\naction = \"merge\"\n",
+        "[[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"h.md\"\ngives = [\"leftovers\"]\n",
+        "[[step]]\nid = \"k\"\nkind = \"children\"\nfrom = \"h\"\n",
+        "[[step]]\nid = \"c\"\nkind = \"program\"\naction = \"cleanup\"\non_fail = { back_to = \"h\", max = 1 }\n",
+    ))
+    .unwrap();
+    let mut w = W::new(t, &[]);
+    w.start();
+    w.through(&["m"]);
+    w.go("h");
+    w.pass_with(&[], Some(vec![kid("一")]));
+    w.go("k");
+    w.kids_done(0);
+    w.go("c");
+    w.fail("還有沒推的");
+    w.go("h");
+    w.broke("逾時");
+    let run = w.run();
+    w.ok(Event::SkipAfterMerge { run });
+    w.go("c");
+}
+
+/// 畫面寫的「〔重試〕從哪一格重來」（`retry_to`）跟按下去真的去的那格一樣：不過、沒做完、有寫沒寫退回各一次。
+fn s_retry_goes_where_it_says() {
+    let back = "[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\non_fail = { back_to = \"a\", max = 1 }\n";
+    for (body, broke, want) in [
+        (back.to_string(), false, "a"),
+        (back.to_string(), true, "p"),
+        (prog("p", &[]), false, "p"),
+        (prog("p", &[]), true, "p"),
+    ] {
+        let mut w = W::of(&format!("{}{body}", ai("a")));
+        w.start();
+        for _ in 0..3 {
+            w.through(&["a"]);
+            w.go("p");
+            if broke {
+                w.broke("x");
+            } else {
+                w.fail("x");
+            }
+            if matches!(w.job.status, Status::WaitingYou { .. }) {
+                break;
+            }
+        }
+        let (step, why) = (w.idx("p"), w.why().clone());
+        let to = retry_to(&w.t, step, &why).unwrap();
+        assert_eq!(w.t.steps[to].id, want, "{why:?}");
+        w.retry();
+        assert_eq!(w.at(), want, "按下去真的去的那格：{why:?}");
+    }
 }
 
 fn s_halt_then_start_reruns_same_entry() {
@@ -1761,6 +1919,11 @@ const SCENARIOS: &[(&str, fn())] = &[
         s_broken_stops_and_retry_keeps_entry,
     ),
     ("送回去修：退回表裡寫的那格、不算次數", s_send_back),
+    (
+        "合併後做不完：按跳過往下走，缺一個條件都不收",
+        s_skip_after_merge,
+    ),
+    ("〔重試〕去的那格跟畫面寫的一樣", s_retry_goes_where_it_says),
     (
         "被停掉：叫停、開始從同一格重做不換 entry",
         s_halt_then_start_reruns_same_entry,

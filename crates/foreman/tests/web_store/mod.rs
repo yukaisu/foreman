@@ -249,6 +249,53 @@ title = "收尾"
 ask = "wrap_up"
 "#;
 
+/// 合併 → 交接 → 清資料夾 → 收尾。
+const AFTER_FLOW: &str = r#"format = 7
+name = "after-flow"
+title = "合併到收尾"
+
+[[step]]
+id = "merge"
+label = "合併"
+kind = "program"
+action = "merge"
+
+[[step]]
+id = "handoff"
+label = "交接"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "cleanup"
+label = "清資料夾"
+kind = "program"
+action = "cleanup"
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+/// 舊版的：合併、交接就結束，沒有收尾那關。
+const AFTER_OLD: &str = r#"format = 4
+name = "after-old"
+title = "合併到交接"
+
+[[step]]
+id = "merge"
+kind = "program"
+action = "merge"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
 /// 小修的〔開始〕：寫要改什麼、怎樣算做完 → 等你按開始（鎖住完成條件）→ 寫程式。
 const START_FLOW: &str = r#"format = 8
 name = "start-flow"
@@ -691,6 +738,7 @@ impl World {
         w.merging();
         w.wrapping();
         w.small_fix();
+        w.after_merge();
         w
     }
 
@@ -758,6 +806,64 @@ impl World {
             })
             .unwrap();
         id
+    }
+
+    /// 停下的原因與〔跳過〕〔暫停〕〔放棄〕各種該有不該有的。跟 `merging` 一樣開在最後面。
+    fn after_merge(&mut self) {
+        self.at(420);
+        for (key, title, table) in [
+            ("merging_now", "搜尋結果記得捲到哪", AFTER_FLOW),
+            ("handing_off", "書封載入前先放灰底", AFTER_FLOW),
+            ("handoff_stuck", "活動頁的倒數改成整點換", AFTER_FLOW),
+            ("cleanup_stuck", "會員頁的生日可以改一次", AFTER_FLOW),
+            ("old_stuck", "訂單編號可以整串複製", AFTER_OLD),
+        ] {
+            let id = self.open(key, title, table, true);
+            if key == "merging_now" {
+                continue;
+            }
+            self.pass(id, Report::default(), json!({}));
+            if key == "cleanup_stuck" {
+                let said = Some(Said::Gave(Gave {
+                    leftovers: Some(vec![left("說明頁的截圖要重拍", "you", "照新畫面重拍")]),
+                    ..Gave::default()
+                }));
+                let event = passed(self.run(id), None);
+                let act = Act::new(id, event, P);
+                self.h.apply(Act { said, ..act }).unwrap();
+            }
+            if key != "handing_off" {
+                let reason = match key {
+                    "cleanup_stuck" => "GitHub 上的分支刪不掉：分支設了保護",
+                    _ => "逾時：這一格跑了 60 分鐘沒交回",
+                };
+                let (run, reason) = (self.run(id), reason.to_string());
+                self.event(id, Event::Broken { run, reason }, P);
+            }
+        }
+        // 審程式只有看不出來：沒退回過，直接停下。
+        let id = self.open("cant_tell", "手機上的書單改成兩欄", FLOW, true);
+        let items = ["書單頁桌機寬度排成兩欄", "手機上看起來不擠"];
+        self.pass(id, criteria(&items), json!({}));
+        self.approve(id);
+        self.pass(id, Report::default(), json!({}));
+        let unsure = judged(&[Verdict::Met, Verdict::CantTell]);
+        self.pass(id, unsure, json!({}));
+        // 還在做、停著的，PR 已經在 GitHub 上被合掉。
+        for (key, title, n) in [
+            ("working_merged", "書單封面改用小圖", 65),
+            ("paused_merged", "結帳頁的備註欄加長", 66),
+        ] {
+            let id = self.open(key, title, FLOW, true);
+            self.pr(id, n, "merged", 415);
+            if key == "paused_merged" {
+                self.shelve(id, Shelf::Paused);
+            }
+        }
+        // 做到一半移到「暫停」、又拉回本週，還沒按開始。
+        let id = self.open("halted", "通知信改成每天一封", FLOW, true);
+        self.shelve(id, Shelf::Paused);
+        self.shelve(id, Shelf::ThisWeek);
     }
 
     /// 小修流程的四件：等你按開始、改太多行、改到畫面、改到 GitHub 自動檢查設定後按過〔交回 wf〕。跟 `merging` 一樣開在最後面。

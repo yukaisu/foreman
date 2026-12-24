@@ -42,12 +42,9 @@ fn said(o: ProgramOutcome) -> Said {
     }
 }
 
-/// 收尾的派工單：`pr` 是資料檔裡的 PR（沒有是 `None`）；有 PR 才帶 GitHub 那段（同 `watch.rs`）。
+/// 收尾的派工單：`pr` 是資料檔裡的 PR（沒有是 `None`）；沒有 PR 也帶 GitHub 那段（同 `watch.rs`）。
 fn order(s: &Site, run: u64, pr: Option<&PrSaid>) -> ProgramOrder {
-    let mut o = match pr {
-        Some(p) => s.gh_order(1, run, tidy::ACTION, Some(p.clone()), &[]),
-        None => s.order(1, run, tidy::ACTION),
-    };
+    let mut o = s.gh_order(1, run, tidy::ACTION, pr.cloned(), &[]);
     o.step_name = "tidy".to_string();
     o.sets = Vec::new();
     let ws = o.workspace.as_mut().unwrap();
@@ -449,11 +446,77 @@ fn a_branch_with_a_strange_name_or_a_vanished_pr() {
     s.coded(1, "pub fn a() { 1; }\n");
     let mut pr = opened_pr(&s);
     pr.number = 99;
+    s.hub_set(|st| st.prs.clear());
     let got = run(&s, 10, Some(&pr));
     assert_eq!(got.state, "done", "{got:?}");
     assert!(got.detail.contains("GitHub 上找不到 PR #99"), "{got:?}");
     assert_eq!(got.pr, None);
     assert!(gone(&s));
+}
+
+/// 開 PR 那格開好了、還沒交結果就被收掉：資料檔沒有 PR，照分支名找到那張關掉。連不上、沒登入照樣再試，不會先刪資料夾；
+/// 分支沒推過的不查（沒登入也收得完）。
+#[test]
+fn a_pr_the_store_never_heard_of_is_closed_too() {
+    let s = site("tidy-unseen-pr");
+    s.coded(1, "pub fn a() { 1; }\n");
+    opened_pr(&s);
+    s.hub_set(|st| st.faults.logged_out = true);
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "retry", "{got:?}");
+    assert!(s.control(1).exists());
+    s.hub_set(|st| st.faults.logged_out = false);
+    let got = run(&s, 11, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(got.detail.starts_with("已關掉 PR #1；"), "{got:?}");
+    assert_eq!(s.hub_state().prs[0].state, "CLOSED");
+    assert!(gone(&s));
+
+    // 記著的那張早就關了、送回去修後又開好一張沒記下：第二張也關。
+    for state in ["checking", "closed"] {
+        let s = site(&format!("tidy-second-pr-{state}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let mut old = opened_pr(&s);
+        s.hub_set(|st| st.prs[0].state = "CLOSED".to_string());
+        opened_pr(&s);
+        old.state = state.to_string();
+        let got = run(&s, 10, Some(&old));
+        assert_eq!(got.state, "done", "{got:?}");
+        assert!(got.detail.contains("已關掉 PR #2"), "{got:?}");
+        assert_eq!(got.pr.as_deref(), Some("closed"));
+        assert_eq!(s.hub_state().prs[1].state, "CLOSED");
+    }
+
+    // 同事在這條分支上多推過，還是自己的：照關。上次被砍掉留下的鎖檔不耽誤抓分支。
+    let s = site("tidy-unseen-ahead");
+    s.coded(1, "pub fn a() { 1; }\n");
+    opened_pr(&s);
+    s.push_other(BRANCH, "other.txt");
+    let lock = s.control(1).join(".git/refs/foreman/pr-head.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(lock, "").unwrap();
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(s.hub_state().prs[0].state, "CLOSED");
+
+    // 遠端同名分支是別人的（跟自己的分岔）：那張 PR 不動。
+    let s = site("tidy-foreign-pr");
+    s.coded(1, "pub fn a() { 1; }\n");
+    opened_pr(&s);
+    sh_git(
+        &s.remote,
+        &["update-ref", &format!("refs/heads/{BRANCH}"), "main"],
+    );
+    s.push_other(BRANCH, "theirs.txt");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert_eq!(s.hub_state().prs[0].state, "OPEN", "別人的 PR 不關");
+
+    let s = site("tidy-never-pushed");
+    s.opened(1);
+    s.hub_set(|st| st.faults.logged_out = true);
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
 }
 
 #[test]

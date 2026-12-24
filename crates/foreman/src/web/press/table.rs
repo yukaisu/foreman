@@ -6,6 +6,8 @@
 //!   例如停在「其他」卡時照步驟表也收核准，直接送〔方向對〕（B57）不能被收下。
 //! - 退回類（〔改方向〕〔送意見〕〔退回重寫〕〔退回去修〕）只在那一步寫了「退回到哪一步」時能按：
 //!   沒寫的那一步照步驟表退回會取消整件，不是你要的「退回去改」。`YouNeed.can` 把會取消的退回也算能退，所以另外查。
+//! - 停在合併後的格子做不完：給〔跳過〕（B82）、不給〔放棄〕。沒停下等你、還沒合併的給〔暫停〕〔放棄〕，
+//!   核准計畫、確認方向、看示意圖三關照舊沒有〔放棄〕（可以退回去改）。逐列的對照在 `tests/web_press_table.rs`。
 //! - 動作名、`check` 欄名、`input` 欄名、版本號加不加一抄自格式說明「每顆按鈕的動作」，
 //!   `tests/web_press_table.rs` 第二段逐列對回正本。
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
@@ -15,9 +17,10 @@ use crate::store::risk;
 use crate::store::snap::{HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
 use crate::web::press::held;
-use foreman_core::decide::Status;
+use foreman_core::decide::{Status, can_skip};
 use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at};
 use foreman_core::place::Place;
+use foreman_core::switch::passed_one_way;
 use foreman_core::table::{Body, FactType};
 use serde_json::{Value, json};
 
@@ -109,6 +112,13 @@ impl<'a> Seen<'a> {
         let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
         self.ok()
             .is_some_and(|r| needs_merge_press(&r.row.job.status, r.table.as_ref(), pr))
+    }
+
+    /// 停在合併後的格子做不完、跳得過去（`decide::can_skip`）：給〔跳過〕、不給〔放棄〕（程式都合進去了，記成放棄是錯的）。
+    fn can_skip(&self) -> bool {
+        kind_is(self, YouKind::Failed)
+            && (self.ok())
+                .is_some_and(|r| r.table.as_ref().is_some_and(|t| can_skip(t, &r.row.job)))
     }
 
     /// 表裡現在這格或後面有沒有問 `ask` 的關卡（還沒開始的從第 0 格算；做完、取消的沒有）。
@@ -335,6 +345,10 @@ pub enum Go {
     SendBack {
         run: u64,
     },
+    /// 跳過合併後做不完的格子，留一件剩事等你決定。
+    Skip {
+        run: u64,
+    },
     /// 晚點提醒（`input` 的 `until`、`on_news`）；不動版本號。
     Snooze,
     /// 拿回來；不動版本號。
@@ -537,11 +551,44 @@ fn not_wanted(s: &Seen) -> bool {
         Some(YouKind::Other) => s.other() == Some("after_cancelled"),
         Some(_) => false,
         // 停在收尾的畫面也是 waiting，但它還有剩事，放不掉。
+        // 還沒動工才算不做了；做到一半被停掉的不算，那件剩事要回去給使用者決定。還沒決定去處的有自己那顆（B31）。
         None => {
-            s.state == Some("waiting")
-                && s.ok().is_some_and(|r| r.row.job.status == Status::Pending)
+            !undecided(s)
+                && s.ok()
+                    .is_some_and(|r| r.row.job.status == Status::Pending || r.waiting_start)
         }
     }
+}
+
+/// 程式還沒合併、還停得掉：讀得出步驟表、沒走過合併那格（正在合也算走過）、不在收尾、PR 沒在 GitHub 上被合掉。
+fn not_merged_yet(s: &Seen) -> bool {
+    let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
+    !merged
+        && !s.finished()
+        && s.ok().is_some_and(|r| {
+            r.wrap_up.is_none()
+                && (r.table.as_ref()).is_some_and(|t| passed_one_way(&r.row.job, t).is_none())
+        })
+}
+
+/// 沒停下等你、在本週的四組：在做、AI 不見了、在等、還沒開始。
+fn on_its_way(s: &Seen) -> bool {
+    matches!(
+        s.state,
+        Some("working" | "ai_gone" | "waiting" | "not_started")
+    )
+}
+
+/// 沒停下等你時的〔暫停〕：等子工作的不給，暫停只停得了自己，子工作會照跑。
+fn pause_shows(s: &Seen) -> bool {
+    let children = |st: &Status| matches!(st, Status::WaitingChildren { .. });
+    on_its_way(s) && not_merged_yet(s) && !s.ok().is_some_and(|r| children(&r.row.job.status))
+}
+
+/// 沒停下等你時的〔放棄〕：本週那四組，加上收在「以後」「暫停」的。還沒決定去處的有自己那顆（B31）。
+fn drop_shows(s: &Seen) -> bool {
+    let shelved = matches!(s.place(), Some(Place::Later | Place::Paused));
+    (on_its_way(s) || shelved) && not_merged_yet(s)
 }
 
 /// 〔計畫審過就直接做〕：核准計畫那頁與還沒開始那排，而且表裡現在這格或後面有核准計畫那一關。
@@ -566,7 +613,34 @@ fn criteria_version(s: &Seen) -> Option<u32> {
     }
 }
 
-/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁已經鎖了。
+/// 停在逐條判完成條件的那一格不過：條件寫不清楚時改了再重試才有用。沒做完的不算（重試就會照現在的條件判）；
+/// 交接那格也判，但沒達到照樣過，改條件救不了它。
+fn judged_and_failed(s: &Seen) -> bool {
+    let Some(r) = s.ok().filter(|_| kind_is(s, YouKind::Failed)) else {
+        return false;
+    };
+    let Status::WaitingYou {
+        step,
+        why: foreman_core::decide::Why::Failed { .. },
+        ..
+    } = &r.row.job.status
+    else {
+        return false;
+    };
+    let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
+    step.is_some_and(|st| {
+        let checks = matches!(
+            st.body,
+            Body::Ai {
+                checks_criteria: true,
+                ..
+            }
+        );
+        checks && !st.gives_leftovers()
+    })
+}
+
+/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁、判條件那格不過的失敗卡已經鎖了。
 /// 規則正本在 `decide.rs` 的 `set_criteria`（寫入那筆再判一次），這裡只決定畫不畫。
 fn criteria_edit_shows(s: &Seen) -> bool {
     let Some(r) = s.ok() else {
@@ -574,7 +648,9 @@ fn criteria_edit_shows(s: &Seen) -> bool {
     };
     let c = &r.row.job.criteria;
     if c.locked.is_some() {
-        return kind_is(s, YouKind::ApprovePlan) || kind_is(s, YouKind::Merge);
+        return kind_is(s, YouKind::ApprovePlan)
+            || kind_is(s, YouKind::Merge)
+            || judged_and_failed(s);
     }
     let locks = |step: usize| {
         r.table
@@ -759,7 +835,7 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         // 超出小修範圍那種卡也有，字是〔交回 wf〕：程式與分支留著，移到「暫停」。
-        shows: |s| kind_is(s, YouKind::Failed) || kind_is(s, YouKind::Scope),
+        shows: |s| kind_is(s, YouKind::Failed) || kind_is(s, YouKind::Scope) || pause_shows(s),
         judge: |s| match s.place() {
             Some(Place::ThisWeek) => Ok(Go::To(Shelf::Paused)),
             _ => Err(Why::NotNow),
@@ -777,8 +853,10 @@ pub static ROWS: &[Row] = &[
             matches!(
                 s.kind(),
                 Some(YouKind::Failed | YouKind::ChildCancelled | YouKind::Other | YouKind::Scope)
-            ) || matches!(s.read, Read::Unreadable(_))
+            ) && !s.can_skip()
+                || matches!(s.read, Read::Unreadable(_))
                 || not_wanted(s)
+                || drop_shows(s)
         },
         judge: drop_any,
     },
@@ -1076,6 +1154,18 @@ pub static ROWS: &[Row] = &[
             _ => Err(Why::NotNow),
         },
     },
+    Row {
+        button: "B82",
+        action: "skip_after_merge",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        // 收不收的規則正本在 `decide.rs` 的 `can_skip`，寫入那筆再判一次；有它就沒有 B23。
+        shows: |s| s.can_skip(),
+        judge: |s| s.run().map(|run| Go::Skip { run }).ok_or(Why::NotNow),
+    },
 ];
 
 /// 畫面會畫、這一關還沒接上的按鈕：（編號, 哪種卡會畫）。整包照樣列、標 `not_wired`。
@@ -1105,10 +1195,17 @@ pub fn buttons(s: &Seen) -> Value {
             continue;
         }
         let one = match row.judge(s) {
-            Ok(_) => match row.check_now(s) {
-                Some(check) => json!({"can": true, "check": check}),
-                None => json!({"can": true}),
-            },
+            Ok(go) => {
+                let mut one = json!({"can": true});
+                if let Some(check) = row.check_now(s) {
+                    one["check"] = check;
+                }
+                // 〔放棄〕旁邊寫剩事會去哪：跟按下去做的（`Go::Drop`）是同一次判斷。
+                if let (Go::Drop { settle: true, .. }, "B23") = (go, row.button) {
+                    one["settles"] = json!(true);
+                }
+                one
+            }
             Err(_) if row.only_if_can => continue,
             Err(why) => json!({"can": false, "why": why.code()}),
         };

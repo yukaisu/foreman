@@ -157,6 +157,13 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
     ),
     ("failed.how", "### `you`", "| `failed` |", "`how` 是"),
     (
+        "failed.why_stopped",
+        "### `you`",
+        "| `failed` |",
+        "`why_stopped` 是",
+    ),
+    ("failed.skip", "### `you`", "| `failed` |", "`skip` 是"),
+    (
         "missing_fact.type",
         "### `you`",
         "| `missing_fact` |",
@@ -801,6 +808,12 @@ const DETAILS: &[(&str, T)] = &[
             ("pr_draft", Opt(&Int)),
             ("send_back_to", Opt(&Str)),
             ("at_merge", Bool),
+            ("why_stopped", Opt(&Code("failed.why_stopped"))),
+            ("step", Opt(&Str)),
+            ("retry_from", Opt(&Str)),
+            ("count", Opt(&Int)),
+            ("skip", Opt(&Code("failed.skip"))),
+            ("judged", Opt(&Bool)),
         ]),
     ),
     ("unreadable", Obj(&[("raw", Str)])),
@@ -1852,7 +1865,7 @@ impl Checker<'_> {
             }
             let obj = b.as_object().unwrap();
             for k in obj.keys() {
-                if !["can", "check", "why"].contains(&k.as_str()) {
+                if !["can", "check", "why", "settles"].contains(&k.as_str()) {
                     self.push(
                         &format!("{here}.{k}"),
                         ProblemKind::Extra,

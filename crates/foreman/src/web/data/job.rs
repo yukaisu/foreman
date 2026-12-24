@@ -2,17 +2,19 @@
 
 use super::extra::Extra;
 use super::sort;
-use crate::engine::program::github::MERGE;
+use crate::engine::program::github::{MERGE, needs_merge_press};
 use crate::engine::program::message::RetryNote;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{
     AiNow, JobId, Millis, OtherCommit, Read, Readable, Unreadable, WrapUp, You, grant_head_current,
+    skip_kind,
 };
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
-use foreman_core::decide::{Status, Why};
+use foreman_core::criteria::Verdict;
+use foreman_core::decide::{Status, Why, can_skip};
 use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
 use foreman_core::place::Place;
 use foreman_core::table::Body;
@@ -462,14 +464,73 @@ fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
         Waiting::ChildCancelled { count } => json!({ "count": count }),
         Waiting::Failed { how, raw } => {
             let draft = side.pr.as_ref().filter(|p| p.state == "draft");
+            let s = stopped(r, side, extra).unwrap_or_default();
             json!({
                 "how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number),
                 "send_back_to": send_back_name(r),
                 "at_merge": at_merge(r),
+                "why_stopped": s.why, "step": s.step, "retry_from": s.retry_from,
+                "count": s.count, "skip": s.skip, "judged": s.judged,
             })
         }
         Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,
     }
+}
+
+/// 失敗停下的真正原因、停在哪格、〔重試〕從哪格重來（格式說明 `failed` 那列）；步驟表讀不出來時全空。
+#[derive(Default)]
+struct Stopped<'a> {
+    why: Option<&'static str>,
+    step: Option<&'a str>,
+    retry_from: Option<&'a str>,
+    count: Option<u32>,
+    skip: Option<&'static str>,
+    /// 停下的那次執行有沒有交逐條結果；沒有的話，面板 `criteria` 帶的是更早那次的。
+    judged: Option<bool>,
+}
+
+/// 「看不出來」不比原因那段字：最後一次執行交過逐條結果、沒有沒達到、有看不出來才算；
+/// AI 自己說不過時不寫逐條結果，編號對不上，不會把上一輪的看不出來算成這次的。
+fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a>> {
+    let Status::WaitingYou { step: at, why, .. } = &r.row.job.status else {
+        return None;
+    };
+    let table = r.table.as_ref()?;
+    let step = table.steps.get(*at)?;
+    let to = foreman_core::decide::retry_to(table, *at, why).ok()?;
+    let on_fail = matches!(
+        step.body,
+        Body::Ai {
+            on_fail: Some(_),
+            ..
+        } | Body::Program {
+            on_fail: Some(_),
+            ..
+        }
+    );
+    let judged = (extra.judged.as_ref())
+        .filter(|_| side.judged.as_ref().map(|(_, _, run)| *run) == side.last_run)
+        .map(|j| {
+            let n = |v: Verdict| j.checks.iter().filter(|c| c.verdict == v).count();
+            (n(Verdict::NotMet), n(Verdict::CantTell))
+        });
+    let fresh = judged.is_some();
+    let pr = side.pr.as_ref().map(|p| p.state.as_str());
+    let (why, count) = match (why, judged) {
+        (Why::Failed { .. }, Some((0, n @ 1..))) => ("cant_tell", u32::try_from(n).ok()),
+        (Why::Failed { .. }, _) if on_fail => ("used_up", r.row.job.backs.get(at).copied()),
+        (Why::Failed { .. }, _) => ("no_way_back", None),
+        _ if needs_merge_press(&r.row.job.status, Some(table), pr) => ("not_pressed", None),
+        _ => ("not_finished", None),
+    };
+    Some(Stopped {
+        why: Some(why),
+        step: Some(step.shown_name()),
+        retry_from: table.steps.get(to).map(|s| s.shown_name()),
+        count,
+        skip: can_skip(table, &r.row.job).then(|| skip_kind(step)),
+        judged: Some(fresh),
+    })
 }
 
 /// 停在合併那格：PR 裡又有別人推的提交時，畫面照它換按鈕主次與說明（格式說明 `failed` 那列）。
