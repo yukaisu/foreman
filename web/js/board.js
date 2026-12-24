@@ -3,6 +3,7 @@
 // 同組怎麼排、依主線怎麼分，格式說明寫明是畫面的事；這裡的排法是計畫定的預設。
 
 import { askedQuestion } from './text.js';
+import { canPick } from './week.js';
 
 // 等你組由上到下的類別順序。格式說明 `you.kind` 表的第二份（format-sync 測試逐項比順序）。
 // `revision` 不是工作的類別，只用來排改版報告的位置。
@@ -132,7 +133,8 @@ function rootOf(job, board) {
 //            只在規劃中、依狀態分組而且沒在搜尋時有，其他時候是空陣列、那幾件照留在原本的組
 //   only：只看某幾件（函式，收一件工作回真假；例：只看掛在某個目標底下的）。給了就跟搜尋一樣攤平子工作，
 //         新工作與改版報告不列（它們不掛目標、也沒有去處鈕）；跟搜尋字疊在一起時兩個都要符合。
-export function classify(snapshot, { query = '', flat = false, only = null } = {}) {
+//   hide：上面「收尾」已經列的工作編號（Set）：不在等你組再列一次，件數照算。搜尋、只看時照列，回顧中還要在這裡選去處的也照列。
+export function classify(snapshot, { query = '', flat = false, only = null, hide = null } = {}) {
   const jobs = Array.isArray(snapshot?.jobs) ? snapshot.jobs.filter((j) => j && Number.isFinite(j.id)) : [];
   const board = new Map(jobs.filter(onBoard).map((j) => [j.id, j]));
   const searching = text(query).trim() !== '';
@@ -161,8 +163,9 @@ export function classify(snapshot, { query = '', flat = false, only = null } = {
     out.count++;
     const slot = slotOf(j);
     const root = nest ? rootOf(j, board) : null;
-    if (slot === 'you') out.waiting.push(waitingItem(j));
-    else if (slot === 'snoozed') out.snoozed.push(j);
+    if (slot === 'you') {
+      if (searching || keep || !hide?.has(j.id) || canPick(j)) out.waiting.push(waitingItem(j));
+    } else if (slot === 'snoozed') out.snoozed.push(j);
     else if (leftover.has(j.id)) out.leftover.push(j);
     else if (root) (out.children[root.id] ??= []).push(j);
     else out.groups[slot].push(j);
@@ -207,9 +210,9 @@ export function revealKeys(classified, id) {
   }
 }
 
-// 分頁標題的「N 件等你」：等你組的項目數（不含最下面兩行）。搜尋時呼叫端拿沒有搜尋字的那份算。
-export function tabCount(classified) {
-  return classified.waiting.length;
+// 分頁標題的「N 件等你」：等你組的項目數（不含最下面兩行），加上收尾那區要你、等你組沒有的件數。搜尋時呼叫端拿沒有搜尋字的那份算。
+export function tabCount(classified, wrapYou = 0) {
+  return classified.waiting.length + wrapYou;
 }
 
 // 依主線重分：組的鍵是 `stream ?? project`，組名就寫鍵；同一個 project 底下有兩條以上不是 null 的主線、

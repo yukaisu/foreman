@@ -567,6 +567,7 @@ const LEFTOVER: T = Obj(&[
     ("advice", Str),
     ("state", Str),
     ("you", Bool),
+    ("live", Bool),
     ("job", Opt(&ID_TITLE)),
     ("how", Opt(&Str)),
     ("note", Opt(&Str)),

@@ -332,7 +332,15 @@ function expectedBoard(fx) {
   const waiting = new Set(s.jobs.filter((j) => (j.place === 'this_week' && ['needs_you', 'failed'].includes(j.state)) || unreadable(j)).map((j) => j.id));
   // 沒有所屬工作、還沒看的系統通知也排進等你組（格式說明「等你組」那段）。
   const notes = (s.reports ?? []).filter((r) => r && r.job === null && r.seen === false).length;
-  const tab = waiting.size + s.revisions.length + notes;
+  // 收尾裡要你的：後端說要你，而且沒變成工作、放棄了，或那件在等你組。已經在等你組的那幾件只搬到上面，不多算。
+  const inWrap = new Set();
+  let talkOnly = 0;
+  for (const l of (s.wrap_up?.blocks ?? []).flatMap((b) => b.items).filter((x) => x.you)) {
+    if (waiting.has(l.job?.id)) inWrap.add(l.job.id);
+    else if (!l.job || s.jobs.find((j) => j.id === l.job.id)?.place === 'dropped') talkOnly++;
+  }
+  const rows = waiting.size + s.revisions.length + notes;
+  const tab = rows + talkOnly;
   const count = s.jobs.filter((j) => j.place === 'this_week' || unreadable(j)).length;
   const fresh = (j) => {
     const marks = [j.seen_at, s.last_seen_all_at].filter((v) => v !== null && v !== undefined);
@@ -347,7 +355,7 @@ function expectedBoard(fx) {
     return [id, k];
   }));
   return {
-    kindOf, waitingRows: tab,
+    kindOf, waitingRows: rows - inWrap.size, wrap: s.wrap_up ? { jobs: [...inWrap], you: inWrap.size + talkOnly } : null,
     should, revs: s.revisions.length, notes, title: tab ? `${tab} 件等你 · now` : 'now', count: `${count} 件`, places,
     // 〔選單〕黃點：五個去處、記下的事、檢討與試行、回報、每日整理、考題有新的，或今天該做週規劃、週回顧。
     menuDot: FIVE.some((p) => places[p].dot) || (s.notes ?? []).some((n) => n.at > (s.last_seen_all_at ?? -Infinity))
@@ -390,6 +398,8 @@ async function checkFresh(page, want, width, order) {
     youRows: [...document.querySelectorAll('[data-group="you"] > [data-job], [data-group="you"] > [data-rev], [data-group="you"] > [data-report]')].map((e) => ({ job: e.dataset.job ?? null, note: e.dataset.report ?? null, kind: e.dataset.kind ?? null })),
     modeEntry: document.querySelector('#side [data-mode]')?.dataset.mode ?? null,
     modeSum: !!document.querySelector('[data-sum="mode"]'),
+    wrapJobs: [...document.querySelectorAll('#wrap [data-job]')].map((e) => Number(e.dataset.job)),
+    wrapHead: document.querySelector('[data-wrap="blocks"] .gh .n')?.textContent ?? '',
     jobs: [...document.querySelectorAll('#board [data-job]')].map((e) => Number(e.dataset.job)),
   }));
   const bad = [];
@@ -413,6 +423,9 @@ async function checkFresh(page, want, width, order) {
     const who = r.note !== null ? `系統通知 ${r.note}` : r.job === null ? '改版報告' : `#${r.job}`;
     if (r.kind !== wantKind) bad.push(`等你組 ${who} 標成 ${r.kind}，原文是 ${wantKind}`);
   }
+  // 收尾：要你的工作剛好搬上去那幾件，表頭的件數照原文算；沒有這欄就沒有這區。
+  if (got.wrapJobs.sort().join() !== (want.wrap?.jobs ?? []).sort().join()) bad.push(`收尾列了工作 [${got.wrapJobs}]，該是 [${want.wrap?.jobs ?? []}]`);
+  if (want.wrap?.you && !got.wrapHead.endsWith(`共 ${want.wrap.you} 件要你`)) bad.push(`收尾表頭是「${got.wrapHead}」，該是共 ${want.wrap.you} 件要你`);
   const rank = got.kinds.map((k) => order.indexOf(k));
   for (let i = 0; i < rank.length; i++) {
     if (rank[i] < 0) bad.push(`等你組第 ${i + 1} 列的類別 ${got.kinds[i]} 不在格式說明的表裡`);
@@ -568,7 +581,7 @@ function readPanel() {
     key: p.dataset.panel ?? null,
     tl: p.querySelector('.ph .tl')?.textContent ?? '',
     tabs: [...p.querySelectorAll('[data-tab]')].map((e) => e.dataset.tab),
-    sel: [...document.querySelectorAll('#board .row.sel')].map((e) => (e.dataset.job ? `job:${e.dataset.job}` : `rev:${e.dataset.rev}`)),
+    sel: [...document.querySelectorAll('#board .row.sel, #board .it li.on')].map((e) => (e.dataset.job ? `job:${e.dataset.job}` : `rev:${e.dataset.rev}`)),
     foot: btns(p.querySelector('.pf')),
     cards: [...p.querySelectorAll('[data-rev-job]')].map((c) => ({ job: Number(c.dataset.revJob), btns: btns(c) })),
     miss: p.querySelector('.miss')?.textContent ?? null,

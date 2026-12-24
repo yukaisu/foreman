@@ -184,8 +184,8 @@ function checkStandup(st, id, where) {
 const dir = new URL('fixtures/panels/', WEB);
 const names = (await readdir(dir)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
 
-test('有面板假資料的是那八份情境，連不上與上千件不放', () => {
-  assert.deepEqual(names, ['act-replies', 'from-store', 'normal', 'partial', 'planning', 'review', 'trouble', 'unpaired']);
+test('有面板假資料的是那九份情境，連不上與上千件不放', () => {
+  assert.deepEqual(names, ['act-replies', 'from-store', 'normal', 'partial', 'planning', 'review', 'trouble', 'unpaired', 'wrap-up']);
 });
 
 for (const name of names) {

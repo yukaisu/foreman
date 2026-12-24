@@ -213,6 +213,29 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .goalsec+.row{border-top:0}
 .empty{padding:12px;color:var(--fg2)}
 
+/* 收尾與剛做完：一塊一段（塊名、為什麼放一起、每件兩行），按鈕在右邊，放不下就換到下一行 */
+#wrap:not(:empty){margin-top:14px}
+.wb{border-top:1px solid var(--edge);padding:12px}
+.gh+.wb{border-top:0}
+.wh{display:flex;align-items:center;gap:6px 10px}
+.wh h4{font-size:15px;font-weight:700;min-width:0;overflow-wrap:anywhere}
+.why{color:var(--fg2);margin-top:2px;overflow-wrap:anywhere}
+.it{list-style:none;margin-top:8px}
+.it li{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;padding:7px 0;border-top:1px solid var(--line)}
+.it li.on{background:var(--selbg);box-shadow:-12px 0 0 var(--selbg),12px 0 0 var(--selbg)}   /* 面板打開的那一件，底色補滿左右內距 */
+.wt{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.wt b{font-weight:600;display:block}
+.wt span{color:var(--fg2)}
+.it .acts,.dn .acts{margin-top:0}
+.dn{display:flex;align-items:center;gap:12px}
+.auto{padding:12px;border-top:1px solid var(--edge);background:var(--panel)}
+.auto summary{cursor:pointer}
+.auto ul{margin:8px 0 0 20px}
+.auto li{padding:2px 0;overflow-wrap:anywhere}
+.auto button.crumb{color:inherit}
+.auto .gone{margin-top:10px;font-weight:600}
+.auto .wb{padding:12px 0}
+
 /* ④⑤ 列（工作列、一般列同一套骨架） */
 .row{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;padding:9px 12px;border-top:1px solid var(--line)}
 .grp>.gh+.row{border-top:0}

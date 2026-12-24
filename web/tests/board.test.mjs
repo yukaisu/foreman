@@ -354,3 +354,16 @@ test('搜尋：第一題在等 10 秒時，標題換成第二題，打第二題�
   assert.equal(matches(j, '留多久'), true);
   assert.equal(matches({ ...j, held: [] }, '留多久'), false);
 });
+
+test('上面收尾列過的不在等你組再列一次：依狀態、依主線都是；搜尋、只看時與回顧中要選去處的照列', () => {
+  const waits = (id, over = {}) => job({ id, state: 'needs_you', you: you('merge'), ...over });
+  const s = snap([waits(1), waits(2), waits(3, { buttons: { B44: { can: true } } })]);
+  const hide = new Set([1, 3]);
+  const ids = (o) => classify(s, { hide, ...o }).waiting.map((w) => w.id);
+  assert.deepEqual(ids(), [2, 3]);
+  assert.deepEqual(byStream(classify(s, { hide, flat: true })).flatMap((g) => g.items.map((it) => it.job.id)), [2, 3]);
+  assert.equal(classify(s, { hide }).count, 3, '總表件數照算');
+  assert.deepEqual(ids({ query: '工作 1' }), [1]);
+  assert.deepEqual(ids({ only: () => true }), [1, 2, 3]);
+  assert.equal(tabCount(classify(s, { hide }), 4), 6);
+});

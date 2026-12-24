@@ -11,6 +11,7 @@ import { panelKey } from './panel.js';
 import { openJobPanel, openRevisionPanel } from './views.js';
 import { openReport } from './lists.js';
 import { nowMs } from './source.js';
+import { wrapOf, wrapRows } from './wrap.js';
 
 const $ = (id) => document.getElementById(id);
 const TITLES = { you: '等你', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完', leftover: '上週沒選去處' };
@@ -20,8 +21,9 @@ const TITLES = { you: '等你', working: '在做', waiting: '在等', not_starte
 // {kind: 'unpicked'} 回顧中還沒選去處的）。
 const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set(), only: null };
 // 只跟著這一列的小攤開（〔⋯〕、〔晚點提醒〕）不跟〔全部攤開〕、搜尋一起攤。
-const SMALL = /^(more|snooze|quiz):/;   // 只有自己點才攤開：〔全部攤開〕與搜尋不打開它們
+const SMALL = /^((more|snooze|quiz):|wrap-)/;   // 只有自己點才攤開：〔全部攤開〕與搜尋不打開它們
 let view;
+let wrap = null; // 上面「收尾」「剛做完」兩區這次畫的（wrap.js）
 let timeZone;
 let els;
 
@@ -76,9 +78,15 @@ function toggle(key) {
   draw();
 }
 
+// 自己會開關的那幾段（收尾的「現在不用你的」）：只記下來，不重畫。
+function keep(key, on) {
+  if (on) ui.open.add(key);
+  else ui.open.delete(key);
+}
+
 function ctxFor(c) {
   return {
-    up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: timeZone, isOpen, toggle, children: c.children, above: c.above,
+    up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: timeZone, isOpen, toggle, keep, children: c.children, above: c.above,
     sel: panelKey(), openJob: (job, tab) => openJobPanel(job, tab), openRev: (rev) => openRevisionPanel(rev), openReport: (id) => openReport(id), reveal,
   };
 }
@@ -184,7 +192,7 @@ function draw() {
   if (!els) return;
   let label = onlyLabel();
   if (ui.only && label === null) ui.only = null;
-  const classed = () => classify(view.snapshot, { query: ui.query, flat: ui.by === 'stream', only: onlyTest(ui.only) });
+  const classed = () => classify(view.snapshot, { query: ui.query, flat: ui.by === 'stream', only: onlyTest(ui.only), hide: wrap?.jobs });
   let c = classed();
   // 只看還沒選去處：選完最後一件自動回到全部。有搜尋字時 0 件是搜不到，不算選完。
   if (ui.only?.kind === 'unpicked' && c.count === 0 && !searching()) {
@@ -203,7 +211,7 @@ function draw() {
   }
   fill(els.openAll, ui.allOpen ? '全部收起' : '全部攤開');
   const groups = ui.by === 'stream' ? byStreamGroups(c, cx) : byStateGroups(c, cx);
-  if (!groups.length) groups.push(h('p', { class: 'empty' }, searching() ? `沒有符合「${ui.query.trim()}」的工作。` : ui.only ? '只看的這幾件都不在了。' : '這週還沒有工作。'));
+  if (!groups.length) groups.push(h('p', { class: 'empty' }, searching() ? `沒有符合「${ui.query.trim()}」的工作。` : ui.only ? '只看的這幾件都不在了。' : c.count ? '這週的工作都在上面「收尾」。' : '這週還沒有工作。'));
   fill(els.groups, groups);
   applyFlash();
 }
@@ -223,7 +231,7 @@ function applyFlash() {
     flashing = null;
     return;
   }
-  const el = els.groups.querySelector(flashing.sel);
+  const el = $('board').querySelector(flashing.sel);
   if (!el) return;
   if (!flashing.scrolled) {
     el.scrollIntoView({ block: 'center' });
@@ -251,9 +259,16 @@ function pageTools() {
   fill(els.toolRes, whyLine(rs), rs.res);
 }
 
-// 分頁標題：等你組幾項（不含最下面兩行）；搜尋時不變，所以拿沒有搜尋字的那份算。
+// 最上面兩區。先算好再畫總表：draw() 照 wrap.jobs 不重複列。
+function drawWrap() {
+  wrap = wrapOf(view.snapshot);
+  fill(els.wrap, wrapRows(wrap, ctxFor({ children: {}, above: {} })));
+}
+
+// 分頁標題：等你組幾項（不含最下面兩行）加上收尾要你的；搜尋時不變，所以拿沒有搜尋字的那份算。
+// 那份不藏收尾的工作，所以只加收尾裡不是工作的那幾件。
 function tabTitle(s) {
-  const n = tabCount(classify(s));
+  const n = tabCount(classify(s), wrap ? wrap.count - wrap.jobs.size : 0);
   document.title = n ? `${n} 件等你 · now` : 'now';
 }
 
@@ -261,11 +276,11 @@ export function renderTable(v, tz) {
   view = v;
   timeZone = tz;
   const s = v.snapshot;
-  tabTitle(s);
   els = {
     count: h('span', { class: 'n' }),
     only: h('span', { class: 'only', 'data-only': 'yes', hidden: true }),
     sums: h('div', { id: 'sums' }),
+    wrap: h('div', { id: 'wrap' }),
     tools: h('span', { class: 'tools' }),
     toolRes: h('span', { class: 'tools' }),
     byState: h('button', { type: 'button', 'data-button': 'B07', on: { click: () => setBy('state') } }, '依狀態'),
@@ -274,9 +289,11 @@ export function renderTable(v, tz) {
     groups: h('div', { id: 'groups' }),
   };
   fill(els.sums, sumRows());
+  drawWrap();
+  tabTitle(s);
   pageTools();
   const search = h('input', { class: 'search', type: 'search', 'aria-label': '搜尋工作', placeholder: '搜尋工作', on: { input: (e) => { ui.query = e.target.value; draw(); searched(); } } });
-  fill($('board'), els.sums,
+  fill($('board'), els.sums, els.wrap,
     h('div', { class: 'bh' },
       h('h2', {}, '本週總表'), els.count, els.only, search,
       // 右邊四樣包成一組：放不下時整組一起換到下一行、靠左，不會只掉〔全部攤開〕一顆。
@@ -291,6 +308,7 @@ export function renderTable(v, tz) {
 export function refreshTable(v = view) {
   if (!els || !v?.snapshot) return;
   view = v;
+  drawWrap();
   tabTitle(v.snapshot);
   fill(els.sums, sumRows());
   pageTools();
@@ -300,7 +318,7 @@ export function refreshTable(v = view) {
 // 點早會稿一句、點子線前面的指揮線名字：在總表找那件、捲到眼前並亮一下。被收起的先攤開（做完組、晚點提醒、新工作、指揮線底下），
 // 被搜尋濾掉的先清掉搜尋字，被「只看」濾掉的也回到全部。不在本週總表回 false。
 export function reveal(id) {
-  const find = () => els.groups.querySelector(`[data-job="${Number(id)}"]`);
+  const find = () => $('board').querySelector(`[data-job="${Number(id)}"]`);
   let el = find();
   if (!el) {
     if (searching()) {
@@ -326,7 +344,7 @@ export function reveal(id) {
   if (!el) return false;
   el.scrollIntoView({ block: 'center' });
   // 亮 3 秒（見 flashLine）：這段時間裡按鈕有了結果、整張重畫，新畫的那列接著亮。
-  els.groups.querySelectorAll('.flash').forEach((x) => x.classList.remove('flash'));
+  $('board').querySelectorAll('.flash').forEach((x) => x.classList.remove('flash'));
   void el.offsetWidth;
   flashing = { sel: `[data-job="${Number(id)}"]`, at: nowMs(), scrolled: true };
   applyFlash();
@@ -342,7 +360,7 @@ function setBy(by) {
 // 平常做完組本來就摺起，記了反而讓之後搜尋時做完組攤不開。
 function toggleAll() {
   ui.allOpen = !ui.allOpen;
-  ui.open.clear();
+  for (const k of [...ui.open]) if (!k.startsWith('wrap-')) ui.open.delete(k);
   ui.closed.clear();
   if (!ui.allOpen && view.snapshot.mode === 'review') ui.closed.add('finished');
   draw();

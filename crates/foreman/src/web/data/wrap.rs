@@ -47,7 +47,8 @@ fn item(l: &LeftoverRow) -> Value {
     json!({
         "id": l.id, "from": named(l.from.0, &l.from.1), "what": l.what, "why": l.why,
         "kind": l.kind, "kind_why": l.kind_why, "advice": l.advice, "state": l.state,
-        "you": l.you, "job": became.map(|(id, title)| named(*id, title.as_deref().unwrap_or_default())),
+        "you": l.you, "live": l.live,
+        "job": became.map(|(id, title)| named(*id, title.as_deref().unwrap_or_default())),
         "how": l.how, "note": l.not_alone.as_ref().or(l.queue.as_ref()).or(l.doubt.as_ref()).or(l.note.as_ref()),
     })
 }

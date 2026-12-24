@@ -1,0 +1,65 @@
+// 首頁「收尾」「剛做完」兩區怎麼分（wrap.js 的 wrapOf 與每件的句子）。
+// 假的部分：工作與剩事是這裡手造的最小幾件。守不到：畫上畫面的樣子與真的按下去（web-check 守）。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { doneLine, idleLine, wrapOf, youLine } from '../js/wrap.js';
+
+const TZ = 'Asia/Taipei';
+const at = (id, over = {}) => ({ id, title: `工作 ${id}`, place: 'this_week', state: 'working', you: null, buttons: {}, ...over });
+const merge = (id, over = {}) => at(id, { state: 'needs_you', you: { kind: 'merge' }, pr: { number: 1, others: [] }, ...over });
+let n = 0;
+const left = (over = {}) => ({ id: ++n, from: { id: 1, title: '做完的' }, what: `剩事 ${n}`, advice: '建議', note: null, state: 'open', you: true, live: true, job: null, how: null, ...over });
+const became = (id, over = {}) => left({ state: 'job', job: { id, title: `工作 ${id}` }, ...over });
+const block = (id, items) => ({ id, name: `塊 ${id}`, why: null, items });
+const snap = (jobs, blocks, more = {}) => ({ jobs, wrap_up: { blocks, dropped: [], done: [], ...more } });
+const what = (list) => list.map((x) => x.item.what);
+
+test('後端沒給 wrap_up：不畫；給了空的：兩區都沒東西', () => {
+  assert.equal(wrapOf({ jobs: [] }), null);
+  const w = wrapOf(snap([], []));
+  assert.deepEqual([w.blocks, w.idle, w.dropped, w.done, w.count], [[], [], [], [], 0]);
+});
+
+test('要你的照塊列；AI 在做、時候沒到、晚點提醒、移到暫停的只算不用你的，後端說要你也一樣', () => {
+  const jobs = [
+    merge(11), at(12), at(13, { state: 'waiting', waits_for: { jobs: [], until: Date.UTC(2027, 0, 15, 1), leftovers: null } }),
+    merge(14, { state: 'snoozed', snooze: { until: null, on_news: true } }), merge(15, { place: 'paused' }),
+  ];
+  const mine = [left({ what: '要你' }), became(11, { what: '等合併' })];
+  const rest = [became(12, { you: false }), became(13, { you: false }), became(14), became(15), left({ you: false }), left({ you: false, note: '在排隊' })];
+  const gone = left({ you: false, live: false, state: 'done' });
+  const w = wrapOf(snap(jobs, [block(5, [...mine, ...rest, gone])]));
+  assert.deepEqual(what(w.blocks[0].items), ['要你', '等合併']);
+  assert.deepEqual([w.count, w.blocks[0].count, [...w.jobs]], [2, 2, [11]]);
+  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['AI 在做', '等到 1/15 09:00', '有新動靜再說', '你移到「暫停」了，要接著做就拉回本週', 'AI 會自己開始', '在排隊']);
+});
+
+test('整塊都不用你：不列那塊，全收進不用你的', () => {
+  const w = wrapOf(snap([at(12)], [block(5, [became(12, { you: false })]), block(6, [left()])]));
+  assert.deepEqual(w.blocks.map((b) => b.id), [6]);
+  assert.equal(w.idle.length, 1);
+});
+
+test('兩件指到同一件工作：件數算一次，第二件寫跟哪件一起修；放棄了的各算各的', () => {
+  const same = wrapOf(snap([merge(11)], [block(5, [became(11, { what: '提示寫錯' }), became(11)]), block(6, [became(11)])]));
+  assert.deepEqual([same.count, same.blocks.map((b) => b.count)], [1, [1, 1]]);
+  assert.deepEqual(same.blocks.flatMap((b) => b.items.map(youLine)), ['修好了，等你合併', '跟「提示寫錯」一起修', '跟「提示寫錯」一起修']);
+  const gone = wrapOf(snap([at(11, { place: 'dropped', state: null, dropped_reason: '改版了' })], [block(5, [became(11), became(11)])]));
+  assert.deepEqual([gone.count, gone.jobs.size], [2, 0]);
+  assert.equal(youLine(gone.blocks[0].items[0]), '你放棄了：改版了。要不用做，還是換個做法');
+});
+
+test('每件第二行照它停在哪：有沒審過的提交要說，沒變成工作的寫建議', () => {
+  const jobs = [merge(11, { pr: { number: 1, others: [{ sha: 'a' }, { sha: 'b' }] } }), merge(12, { you: { kind: 'confirm_start' } }), merge(13, { state: 'failed', you: { kind: 'failed', asks: '檢查連不上' } })];
+  const w = wrapOf(snap(jobs, [block(5, [became(11), became(12), became(13), left({ advice: '先問 PD', note: '圖備好了' })])]));
+  assert.deepEqual(w.blocks[0].items.map(youLine), ['修好了，等你合併；有 2 個提交沒審過', 'AI 寫好要改什麼了', '檢查連不上', '先問 PD。圖備好了']);
+});
+
+test('剛做完：剩幾件寫在上面哪一塊；都不用你就說不用你；沒剩不寫', () => {
+  const from = (id) => ({ from: { id, title: `工作 ${id}` } });
+  const jobs = [at(1, { delivered: '能搜尋了。' }), at(2), at(3, { delivered: '做好了' })];
+  const done = [[1, 2], [2, 1], [3, 0]].map(([id, l]) => ({ job: { id, title: `工作 ${id}` }, at: 0, left: l, blocks: [] }));
+  const w = wrapOf(snap(jobs, [block(5, [left(from(1)), left({ you: false, ...from(1) }), left({ you: false, ...from(2) })])], { done }));
+  assert.equal(doneLine({ ...w.done[0], left: 1 }), '能搜尋了。剩 1 件，在上面「塊 5」');
+  assert.deepEqual(w.done.map(doneLine), ['能搜尋了。剩 2 件，要你的在上面「塊 5」', '剩 1 件現在不用你', '做好了']);
+});

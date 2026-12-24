@@ -66,7 +66,7 @@
 | `quizzes` | 陣列 | 考題，每題一筆，見「考題」；後端給還沒答完的，加上今天答完的；沒有是空陣列 |
 | `courses` | 陣列 | 可以上的課，每門一筆，見「可以上的課」；沒有是空陣列 |
 | `standups_past` | 陣列 | 過去每天的早會稿，每份一筆，見「過去的早會稿」；沒有是空陣列 |
-| `wrap_up` | 物件 | 合併後剩下的事與剛做完的工作，見「收尾」：`{blocks: [{id, project, name, why, alone, talk, items: [{id, from, what, why, kind, kind_why, advice, state, you, job, how, note}]}], dropped: [{id, from, what, why, kind, kind_why, advice, state, you, job, how, note}], done: [{job, at, left, blocks}]}`，`talk` 是 `{note, at}`，`from`、`job` 是 `{id, title}` |
+| `wrap_up` | 物件 | 合併後剩下的事與剛做完的工作，見「收尾」：`{blocks: [{id, project, name, why, alone, talk, items: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note}]}], dropped: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note}], done: [{job, at, left, blocks}]}`，`talk` 是 `{note, at}`，`from`、`job` 是 `{id, title}` |
 
 **可以整欄不給的**：`week`、`standup`、`notes`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`、`wrap_up`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。這十欄以外的欄位少了都不合格式。
 
@@ -101,7 +101,7 @@
 - `dropped`：最近三天劃掉的，每件跟 `items` 同一個長相，新舊不分塊。
 - `done`：最近三天交接完的工作，新的在前，每件 `{job, at, left, blocks}`：`job` 是 `{id, title}`、`at` 什麼時候交接完、`left` 還有幾件沒有結果、`blocks` 在哪幾塊（塊號）。
 
-一件是 `{id, from, what, why, kind, kind_why, advice, state, you, job, how, note}`：`from` 哪件工作剩下的、`kind` 是 `ai`、`later`、`drop`、`you`，`state` 是 `open`、`done`、`dropped`、`job`，`you` 是真假：要使用者處理（還沒處理、程式也不會自動開；或變成的那件工作停下來等他、放棄了），`job` 是變成的那件工作 `{id, title}`（沒有是 null；它停在合併、等你，看 `jobs` 那件自己的 `you`），`how` 怎麼收的（還沒收、或變成工作的是 null），`note` 給人看的一句原因（在排隊、為什麼交給你；沒有是 null）。
+一件是 `{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note}`：`from` 哪件工作剩下的、`kind` 是 `ai`、`later`、`drop`、`you`，`state` 是 `open`、`done`、`dropped`、`job`，`you` 是真假：要使用者處理（還沒處理、程式也不會自動開；或變成的那件工作停下來等他、放棄了），`live` 是真假：還沒有結果（沒處理；或變成的那件工作還在走、放棄了），`job` 是變成的那件工作 `{id, title}`（沒有是 null；它停在合併、等你，看 `jobs` 那件自己的 `you`），`how` 怎麼收的（還沒收、或變成工作的是 null），`note` 給人看的一句原因（在排隊、為什麼交給你；沒有是 null）。
 
 **會改東西的按鈕什麼時候能按**：連得上後端、而且 `paired` 是 true、而且 `buttons_open` 是 true、而且那顆按鈕的 `can` 是 true，四樣都要。前三樣是全域的，後端不逐顆重寫；`buttons_open` 缺了或不是 true 都當關著。
 
@@ -943,6 +943,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `unpaired` | 這個瀏覽器還沒配對：`paired` 是 false，會改東西的按鈕都畫成停用 |
 | `offline` | 連不上後端：`transport` 是 `down`，手上那包停在 3 分鐘前 |
 | `partial` | 第 4 關剛接上後端的樣子：「可以整欄不給的」九欄整欄沒有，兩個帳號都停著、一件被額度擋住 |
+| `wrap-up` | 收尾：剩下的事分成幾塊，要你的（含停在合併、停在開始、放棄了、兩件剩事指到同一件工作）、不用你的（AI 在做、時候沒到、移到暫停、還沒自動開）、最近劃掉的都有，加上剛做完三件 |
 | `many` | 件數接近真實：做完、以後各上百件，加上本週每一種情況，試捲動與分組（件數只寫在產生程式裡） |
 | `from-store` | 不是編的：開一個真的資料檔、由網頁後端組出來，對照表「現在拿得出嗎」寫「有」的每一種各一件，加上附帶資料讀壞的一件 |
 
