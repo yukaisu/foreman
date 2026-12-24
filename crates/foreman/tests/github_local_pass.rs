@@ -115,6 +115,8 @@ fn both_real_shapes_go_on_to_merge_with_one_comment() {
 
 enum Want {
     Stops(&'static str),
+    /// 只差沒有能用的結果：等檢查那格停下，合併那格在這台電腦跑一次（`github_rerun.rs`）。
+    NoResult(&'static str),
     Waits,
     Back,
 }
@@ -171,7 +173,7 @@ fn any_missing_condition_never_merges() {
         ),
         (
             "沒有過的結果",
-            Stops("最近一次整套檢查沒有過"),
+            NoResult("最近一次整套檢查沒有過"),
             |d, _, _| d.local = None,
         ),
         (
@@ -183,15 +185,19 @@ fn any_missing_condition_never_merges() {
         ),
         (
             "重新登記過",
-            Stops("專案重新登記過"),
+            NoResult("專案重新登記過"),
             |d, _, _| {
                 local(d).re_registered = true;
             },
         ),
-        ("內容差一個字", Stops("不一樣"), |d, _, first| {
-            local(d).head = first.to_string();
-        }),
-        ("那次的版本不在", Stops("比不了"), |d, _, _| {
+        (
+            "內容差一個字",
+            NoResult("不一樣"),
+            |d, _, first| {
+                local(d).head = first.to_string();
+            },
+        ),
+        ("那次的版本不在", NoResult("比不了"), |d, _, _| {
             local(d).head = "0".repeat(40);
         }),
         (
@@ -212,8 +218,12 @@ fn any_missing_condition_never_merges() {
         ),
         ("GitHub 一直在算", Waits, |d, _, _| state(d, "UNKNOWN")),
     ];
-    let (mut d, first) = ready("lp-missing", &[], |_| {});
+    // 每跑一次多記一行、回一個紅的：真的跑了就停在紅，不會合。
+    let script = "#!/bin/sh\necho x >> \"$(dirname \"$FOREMAN_REPORT\")/../ran\"\nprintf '{\"format\":1,\"total\":1,\"red\":[\"r\"],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\nexit 1\n";
+    let main: &[(&str, Option<&[u8]>)] = &[("scripts/checks.sh", Some(script.as_bytes()))];
+    let (mut d, first) = ready("lp-missing", main, |_| {});
     let good = (d.local.clone(), d.checks.clone());
+    let ran = |d: &Desk| std::fs::read_to_string(d.site.dir.join("runs/ran")).unwrap_or_default();
     for gate in GATES {
         for (case, want, change) in cases {
             (d.local, d.checks) = good.clone();
@@ -221,7 +231,18 @@ fn any_missing_condition_never_merges() {
             let mut scene = Scene::whole(&d.head());
             change(&mut d, &mut scene, &first);
             d.show(&scene);
+            let before = ran(&d).lines().count();
+            let runs = gate == "merge" && matches!(want, NoResult(_));
             match want {
+                NoResult(_) if runs => {
+                    let why = broken(d.act(gate));
+                    assert!(why.contains("檢查沒過：1 個紅"), "{case}：{why}");
+                    assert_eq!(d.merges(), 0, "{case}");
+                }
+                NoResult(part) => {
+                    let why = d.stops_as(gate, ALL, true);
+                    assert!(why.contains(part), "{gate}、{case}：{why}");
+                }
                 Waits => waits(&mut d, gate, case),
                 Back => d.sends_back(gate, "檢查甲", case),
                 Stops(part) => {
@@ -232,6 +253,9 @@ fn any_missing_condition_never_merges() {
                 }
             }
             assert_eq!(comments(&d), [""; 0], "{gate}、{case}：留了言");
+            // 紅了單獨再跑一次，所以是兩行。
+            let more = ran(&d).lines().count() - before;
+            assert_eq!(more, if runs { 2 } else { 0 }, "{gate}、{case}：跑了幾次");
         }
     }
 }

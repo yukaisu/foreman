@@ -50,7 +50,7 @@ pub struct ProgramOrder {
     /// 改到哪些路徑先跑哪幾種檢查：專案登記的那份（`store::ProjectPick`），步驟表的 `pick` 不算。空的是全跑。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pick: Vec<OrderPick>,
-    /// 這件工作之前不穩過、還算數的測試（你放行之後的）：同一個再不穩就停下。只有跑檢查那格有。
+    /// 這件工作之前不穩過、還算數的測試（你放行之後的）：同一個再不穩就停下。跑檢查與合併那兩格有。
     /// 正本是資料檔 `checks` 表，每次組派工單現讀（`Reader::flaky_seen`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky_before: Vec<FlakyBefore>,
@@ -71,10 +71,11 @@ pub struct ProgramOrder {
     /// 這時推送、開 PR、放棄收尾都不送。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound: Option<crate::outbound::OutboundSpec>,
-    /// 這一格前後要比的檔（`guard::prints`）：跑檢查、查專案那兩格才有（跑的是專案的測試）。
+    /// 這一格前後要比的檔（`guard::prints`）：跑檢查、查專案、合併那三格才有（會跑專案的測試）。
+    /// 合併那格只在重跑測試那一段比（`engine::program::watches_itself`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
-    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。跑檢查、查專案那兩格才有；叫假 AI 時、換版前派的沒有，
+    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。跑檢查、查專案、合併那三格才有；叫假 AI 時、換版前派的沒有，
     /// 那一格改放在這次執行的資料夾裡，不會退回用真的登入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoy: Option<std::path::PathBuf>,

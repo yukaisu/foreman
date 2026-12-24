@@ -105,6 +105,15 @@ pub struct BackgroundDone {
     pub report: Option<CheckReport>,
     pub checks: Option<message::CheckFacts>,
     pub probe: Option<ProbeSaid>,
+    /// 那格自己比了盯著的檔（`watches_itself`）時的結果；別格由 `cmd_program.rs` 在外面比，這裡是空的。
+    pub watched: Watched,
+}
+
+/// 盯著的檔比的結果，意思同 `message::ProgramFinish` 的同名欄位。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Watched {
+    pub changed: Option<String>,
+    pub compared: bool,
 }
 
 impl From<message::ProgramOutcome> for BackgroundDone {
@@ -114,6 +123,7 @@ impl From<message::ProgramOutcome> for BackgroundDone {
             report: None,
             checks: None,
             probe: None,
+            watched: Watched::default(),
         }
     }
 }
@@ -139,7 +149,7 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     }),
     ("open-pr", |o, m| github::open_pr::run(o, m).map(Into::into)),
     ("wait-ci", |o, m| github::wait_ci::run(o, m).map(Into::into)),
-    ("merge", |o, m| github::merge::run(o, m).map(Into::into)),
+    ("merge", github::merge::run),
     ("cleanup", |o, m| {
         workspace::cleanup::run(o, m).map(Into::into)
     }),
@@ -147,10 +157,16 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     (PROBE_PROJECT, probe::run),
 ];
 
-/// 會跑專案的檢查腳本的動作：派工單要帶誘餌登入與盯檔的清單。兩個動作拿到的環境一樣，查過了真的跑才不會紅
-/// （tests/run_checks_who.rs 同一支測試比兩邊）。
+/// 會跑專案的檢查腳本的動作：派工單要帶誘餌登入與盯檔的清單。跑檢查、查專案拿到的環境一樣，查過了真的跑才不會紅
+/// （tests/run_checks_who.rs 同一支測試比兩邊）；合併那格主分支往前走、GitHub 沒開機器時才跑，走同一段程式。
 pub fn runs_checks(action: &str) -> bool {
-    matches!(action, RUN_CHECKS | PROBE_PROJECT)
+    matches!(action, RUN_CHECKS | PROBE_PROJECT | github::MERGE)
+}
+
+/// 盯著的檔由那格自己比、只包住跑測試那一段，`cmd_program.rs` 不在外面整格比：合併那格自己會把主分支併進 AI 那份，
+/// 整格包住會當成有人動過，合完才停下。
+pub fn watches_itself(action: &str) -> bool {
+    action == github::MERGE
 }
 
 /// 不是步驟表的動作、只有巡查的工人層派得到的背景程式：放棄的工作的收尾（`workspace/tidy.rs`）。

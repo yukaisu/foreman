@@ -313,20 +313,54 @@ impl Services for InPlace {
 }
 
 /// 場地資料夾有 `no-machines` 時，等檢查那格開始前讓 GitHub 說這一版沒開機器：版本要推上去才知道，一輪巡查又可能連走好幾格。
+/// 合併那格自己併主分支、推上去的新版本也一樣：先說在跑，盯著遠端換了版本才說沒開機器（最多盯 60 秒）。
 fn no_machines(order: &program_message::ProgramOrder) {
     let github = order.workspace.as_ref().and_then(|w| w.github.as_ref());
     let Some((hub, pr)) = github.and_then(|g| Some((g.fake.as_ref()?, g.pr.as_ref()?))) else {
         return;
     };
-    if order.action != "wait-ci" || !hub.with_file_name("no-machines").exists() {
+    if !hub.with_file_name("no-machines").exists() {
         return;
     }
-    let scene = Scene::whole(&pr.head);
-    foreman::github::fake::with_state(hub, |st| {
-        st.faults.rows.insert(pr.head.clone(), scene.rows.into());
-        st.faults.api = scene.api;
-    })
-    .unwrap();
+    let off = |hub: &Path, head: &str| {
+        let scene = Scene::whole(head);
+        fake::with_state(hub, |st| {
+            st.faults.rows.insert(head.to_string(), scene.rows.into());
+            st.faults.api = scene.api;
+        })
+    };
+    // 遠端上工作分支現在那一版：合併那格推過的，資料檔記的還是舊的一版。
+    let remote = hub.with_file_name("remote.git");
+    let now = move || {
+        let o = std::process::Command::new("git")
+            .args(["for-each-ref", "--format=%(objectname) %(refname)"])
+            .current_dir(&remote)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        let line = text.lines().find(|l| !l.ends_with("/main"))?;
+        Some(line.split_once(' ')?.0.to_string())
+    };
+    if order.action == "wait-ci" {
+        off(hub, &now().unwrap_or_else(|| pr.head.clone())).unwrap();
+    }
+    if order.action == "merge" {
+        fake::with_state(hub, |st| st.faults.ci_default = fake::Ci::Running).unwrap();
+        let (hub, old) = (hub.clone(), now());
+        std::thread::spawn(move || {
+            for _ in 0..6000 {
+                // 場地刪掉了（測試結束）就不盯。
+                let Some(head) = now() else {
+                    return;
+                };
+                if Some(&head) != old.as_ref() {
+                    let _ = off(&hub, &head);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
 }
 
 /// 場地資料夾的 `main-moves` 寫幾次，就有幾次在推分支那格開始前往主分支多推一個改同一行的：工人在這裡是當場做完，
@@ -1256,6 +1290,75 @@ fn a_job_github_never_checked_merges_on_the_local_result() {
     }
 }
 
+/// 按了〔合併〕、主分支又往前走、GitHub 沒開機器：在這台電腦整套再檢查一次，過了自己合完。沒過、腳本沒交出結果停在合併；
+/// 〔送回去修〕第一次停在等檢查（說得出還要再按一次），第二次回到實作，AI 的題目裡有你寫的那句。
+/// 腳本跑的是主分支那一版，所以讓主分支那次改動把它換成會紅的。
+#[test]
+fn a_moved_main_goes_all_the_way() {
+    const RED: &str = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[\"a::b\"],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\nexit 1\n";
+    for (name, script, part) in [
+        ("good", None, ""),
+        ("red", Some(RED), "檢查沒過：1 個紅（單獨重跑還是紅）：a::b"),
+        (
+            "silent",
+            Some("#!/bin/sh\nexit 1\n"),
+            "檢查腳本沒寫出看得懂的回報",
+        ),
+    ] {
+        let mut r = Rig::new(&format!("ghf-again-{name}"));
+        let job = without_machines(&mut r, false);
+        r.until_gate(job, "approve-merge");
+        let (path, text) = script.map_or(("news.txt", "別件的\n"), |s| ("check.sh", s));
+        on_main(&r.site, "news", path, text);
+        r.press_merge(job);
+        let full =
+            format!("SELECT outcome FROM checks WHERE job_id = {job} AND full = 1 ORDER BY run");
+        if script.is_none() {
+            r.until_gate(job, "after");
+            assert_eq!(r.calls("merged "), 1);
+            assert_eq!(flow_common::query(&r.db, &full), ["passed", "passed"]);
+            let said = r.site.hub_state().prs[0].comments.clone();
+            assert!(said.last().unwrap().contains(&r.pr(job).2), "{said:?}");
+            continue;
+        }
+        let (step, why) = r.stopped(job);
+        assert_eq!(step, "merge", "{why}");
+        assert!(why.contains(part), "{why}");
+        let rows = flow_common::query(&r.db, &full);
+        let want: &[&str] = if name == "red" {
+            &["passed", "failed"]
+        } else {
+            &["passed"]
+        };
+        assert_eq!(rows, want, "{name}：沒交出結果不留一列");
+        let back = |r: &Rig, text: &str| {
+            let reply = r.press(job, "B77", serde_json::json!({"text": text}));
+            assert_eq!(reply["ok"], true, "{reply}");
+        };
+        back(&r, "先退一步");
+        let (step, why) = r.stopped(job);
+        assert_eq!(step, "wait-ci", "{why}");
+        assert!(
+            why.contains("要 AI 改的：按〔送回去修〕") && !why.contains("不用按"),
+            "{why}"
+        );
+        // 主分支修好了，AI 改完的下一版走得下去。
+        let good = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
+        on_main(&r.site, "fixed", "check.sh", good);
+        back(&r, "把 a::b 修好");
+        r.until_gate(job, "approve-merge");
+        let runs = foreman::cmd_run::runs_dir(&r.db);
+        let told = std::fs::read_dir(runs).unwrap().any(|d| {
+            let order = read_order(&d.unwrap().path()).ok().flatten();
+            order.is_some_and(|o| {
+                o.step_name == "implement" && format!("{o:?}").contains("把 a::b 修好")
+            })
+        });
+        assert!(told, "{name}：AI 的題目裡沒有你寫的那句");
+        assert_eq!(r.calls("merged "), 0, "{name}");
+    }
+}
+
 /// 帶給等檢查與合併的只有「最近一次整套、結論是過」：只挑一部分的、紅的、停下的都不帶；開跑之後重新登記過要看得出來。
 #[test]
 fn only_the_latest_full_pass_is_carried() {
@@ -1841,7 +1944,8 @@ fn going_all_the_way_merges_a_resolved_conflict_only_after_a_new_review() {
     }
 }
 
-/// GitHub 沒開機器、靠這台電腦跑過的結果：衝突解完內容變了，要整套再跑一次，留言寫的是解完那一版；那一次是紅的就不合。
+/// GitHub 沒開機器、靠這台電腦跑過的結果：衝突解完內容變了，要整套再跑一次，留言寫的是解完那一版；
+/// 那一次是紅的就不認，合併那格自己再跑一次、過了才合。
 #[test]
 fn the_local_result_from_before_the_conflict_does_not_count() {
     for red in [false, true] {
@@ -1863,12 +1967,10 @@ fn the_local_result_from_before_the_conflict_does_not_count() {
             ));
         }
         r.press_merge(job);
-        if red {
-            assert_eq!(r.stopped(job).0, "merge");
-        } else {
-            r.until_gate(job, "after");
-        }
-        assert_eq!(r.calls("merged "), usize::from(!red));
+        r.until_gate(job, "after");
+        assert_eq!(r.calls("merged "), 1);
+        let ran = flow_common::query(&r.db, &sql).len();
+        assert_eq!(ran, if red { 3 } else { 2 }, "合併那格有沒有重跑");
     }
 }
 

@@ -22,7 +22,8 @@
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
-use super::no_machine::{self, Known, settle};
+use super::local_pass::Stand;
+use super::no_machine::{self, Known, More, settle};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
     local_pass, merged_elsewhere, need, others, passed, retrying, short, wait_conflict, wrong_base,
@@ -129,9 +130,11 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         };
         let ci = match ci {
             Ci::NotStarted(off) => {
-                match local_pass::stand_in(&ctx, pr.number, &want, &off, &mut posted, mark)? {
-                    Some(step) => return Ok(step),
-                    None => Ci::Green,
+                match local_pass::stand_in(&ctx, pr.number, &want, &off, None, &mut posted, mark)? {
+                    Stand::Step(step) => return Ok(step),
+                    Stand::Green => Ci::Green,
+                    // 只有合併那格會拿到；真的走到就在下面停下。
+                    Stand::Rerun => Ci::NotStarted(off),
                 }
             }
             other => other,
@@ -157,7 +160,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             }
             Ci::Running => Step::Wait,
             // 上面換掉了，走不到；真的走到就停下，不當成過。
-            Ci::NotStarted(off) => no_machine::stopped(pr.number, &off, None, false),
+            Ci::NotStarted(off) => no_machine::stopped(pr.number, &off, None, More::Usual),
             Ci::AllSkipped => Step::done(broken(format!(
                 "PR #{} 的檢查全部跳過，不算過（草稿 PR 有些 repo 不跑檢查）；讓它真的跑一輪再按重試",
                 pr.number
