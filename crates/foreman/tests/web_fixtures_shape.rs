@@ -810,6 +810,7 @@ const DETAILS: &[(&str, T)] = &[
             ("retry_from", Opt(&Str)),
             ("count", Opt(&Int)),
             ("skip", Opt(&Code("failed.skip"))),
+            ("judged", Opt(&Bool)),
         ]),
     ),
     ("unreadable", Obj(&[("raw", Str)])),

@@ -149,6 +149,10 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("merge_other", "B71", "absent"),
     // 資料檔記著 PR 已經合掉的：事情做完了，不是不做。
     ("merge_outside", "B23", "absent"),
+    ("working_merged", "B22", "absent"),
+    ("working_merged", "B23", "absent"),
+    ("paused_merged", "B22", "absent"),
+    ("paused_merged", "B23", "absent"),
 ];
 
 fn home(w: &World) -> Value {

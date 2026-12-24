@@ -215,7 +215,7 @@ export function stopText(job, criteria = null) {
 // 失敗卡的內文。判條件那格停下的列出完成條件；看不出來、條件又沒改過時不放原文，條件那格寫的就是同一份。
 function failedRows(job, d, asks, data, ctx) {
   const c = job.buttons?.B71 ? data?.criteria : null;
-  const block = criteriaBlock(job, c, ctx, false);
+  const block = criteriaBlock(job, c, ctx, false, d.judged === true);
   const same = block && d.why_stopped === 'cant_tell' && !criteriaChanged(c);
   return [
     job.buttons?.B24 ? kv('沒審過', unreviewed(job, 'press')) : null,
@@ -336,16 +336,18 @@ function deniedBlock(job, d, ctx) {
 
 // 摘要「完成條件」那格：版號那句、每條一行（狀態字、原文、憑什麼這樣判）、逐條結果照的是舊版時那一句、
 // 有 B71 時一顆〔改完成條件〕攤開下面的編輯框（編輯框在按鈕區，見 criteriaEditor）。原文一律照字放。
-function criteriaBlock(job, c, ctx, merge) {
+// `fresh` 不是真：判定是更早那次的，跟這次停下無關，不寫判定與憑什麼、不重排，下面說一句。
+function criteriaBlock(job, c, ctx, merge, fresh = true) {
   if (!c || typeof c !== 'object' || !Array.isArray(c.items)) return null;
   // 失敗卡上有問題的排前面。只排這份複本：編輯框填的、送出的照原本的順序。
   const bad = (it) => (['cant_tell', 'not_met'].includes(it.verdict) ? 0 : 1);
-  const listed = job.you?.kind === 'failed' ? [...objects(c.items)].sort((x, y) => bad(x) - bad(y)) : objects(c.items);
+  const all = fresh ? objects(c.items) : objects(c.items).map((it) => ({ text: it.text }));
+  const listed = job.you?.kind === 'failed' ? [...all].sort((x, y) => bad(x) - bad(y)) : all;
   const items = listed.map((it) => [
     h('span', { class: `vd ${it.verdict ?? 'none'}` }, criteriaVerdict(it.verdict)),
     h('div', {}, str(it.text) ?? '', str(it.evidence) ? h('div', { class: 'ev' }, `憑：${it.evidence}`) : null),
   ]);
-  const stale = criteriaStale(c, merge);
+  const stale = fresh ? criteriaStale(c, merge) : '這次停下前沒有逐條判。';
   const k = `crit:${job.id}`;
   const open = ctx.isOpen(k);
   const toggle = button(ctx, rowState(job.id), job, 'B71', open ? '收起改完成條件' : '改完成條件', {
@@ -620,7 +622,7 @@ export function skipSay(d) {
 export function pauseNote(job) {
   return ['working', 'ai_gone'].includes(job.state)
     ? '〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔回本週〕再按〔開始〕，從這一步重新做。'
-    : '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕再按〔開始〕。';
+    : `〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕${job.approved_waiting_start === true ? '、〔開始寫程式〕，' : ''}再按〔開始〕。`;
 }
 
 // 〔放棄〕旁邊寫的幾句；那件沒有這顆就是空的。從剩事來的要寫那件剩事會去哪：後端在那顆標了 settles 的一起記成不用做，
@@ -645,7 +647,7 @@ export function dropNotes(job, ctx) {
     out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${merging ? '已經在 GitHub 上合掉的，改按〔合併〕。' : ''}`);
   }
   const kids = job.children;
-  if (kids && kids.done + kids.cancelled < kids.total) out.push('還沒做完的子工作會一起放棄。');
+  if (kids && kids.done + kids.cancelled < kids.total) out.push('還沒做完的子工作會一起放棄，停在收尾的不會。');
   out.push('放棄要寫一句原因，按兩下才送出。');
   return out;
 }

@@ -258,7 +258,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
   const GONE = '放棄＝這件事不做了，「收尾」裡那件剩事一起記成不用做。';
   const BACK = '放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。';
   const MERGED = '修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。';
-  const KIDS = '還沒做完的子工作會一起放棄。';
+  const KIDS = '還沒做完的子工作會一起放棄，停在收尾的不會。';
   const OPEN_PR = '放棄會關掉 PR，改動還留在 GitHub 的分支上。';
   const can = { can: true };
   const gone = { can: true, settles: true };
@@ -329,4 +329,6 @@ test('〔重試〕〔跳過〕〔暫停〕旁邊寫的：從哪一步重來、�
   assert.equal(skipSay({ skip: 'other', step: '通知' })[0], '跳過「通知」，記成剩下的事');
   for (const state of ['working', 'ai_gone']) assert.match(pauseNote({ state }), /^〔暫停〕：AI 停下來，做到一半的留著/);
   for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕再按〔開始〕。');
+  // 等按〔開始寫程式〕的：回本週後要先按它，〔開始〕才會出現。
+  assert.equal(pauseNote({ state: 'not_started', approved_waiting_start: true }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕、〔開始寫程式〕，再按〔開始〕。');
 });

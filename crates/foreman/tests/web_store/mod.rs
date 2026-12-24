@@ -849,6 +849,17 @@ impl World {
         self.pass(id, Report::default(), json!({}));
         let unsure = judged(&[Verdict::Met, Verdict::CantTell]);
         self.pass(id, unsure, json!({}));
+        // 還在做、停著的，PR 已經在 GitHub 上被合掉。
+        for (key, title, n) in [
+            ("working_merged", "書單封面改用小圖", 65),
+            ("paused_merged", "結帳頁的備註欄加長", 66),
+        ] {
+            let id = self.open(key, title, FLOW, true);
+            self.pr(id, n, "merged", 415);
+            if key == "paused_merged" {
+                self.shelve(id, Shelf::Paused);
+            }
+        }
         // 做到一半移到「暫停」、又拉回本週，還沒按開始。
         let id = self.open("halted", "通知信改成每天一封", FLOW, true);
         self.shelve(id, Shelf::Paused);

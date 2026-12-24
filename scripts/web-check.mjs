@@ -1614,6 +1614,30 @@ async function checkWaysOut(page, width) {
     }
   }
 
+  // 只差你按〔合併〕的：不寫成沒做完。
+  await again();
+  if (!(await openJob(page, 465))) bad.push('#465：面板沒打開');
+  else {
+    const what = (await look()).kv['發生什麼'];
+    if (what !== '在等你按〔合併〕，原因在下面。') bad.push(`#465：「發生什麼」寫「${what}」`);
+  }
+  // 上一輪看不出來、這次是 AI 自己說不過停的：只列條件，不把上一輪的判定寫成這次的。
+  await page.route('**/api/home*', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    Object.assign((body.snapshot ?? body).jobs.find((j) => j.id === 469).you.detail, { why_stopped: 'used_up', count: 1, judged: false });
+    await route.fulfill({ response: res, json: body });
+  });
+  await again();
+  if (!(await openJob(page, 469))) bad.push('#469：改成這次沒判之後面板沒打開');
+  else {
+    const old = await look();
+    const says = old.kv['完成條件'] ?? '';
+    if (old.crit.join('、') !== '還沒判、還沒判' || says.includes('憑：') || !says.includes('這次停下前沒有逐條判。')) bad.push(`#469：這次沒判，「完成條件」卻寫「${says}」`);
+    await clean(469, '7-not-judged');
+  }
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+
   // 程式合併之後停下的：有〔跳過〕、沒有〔放棄〕，按兩下才送。
   for (const [id, name, step, label, note] of [
     [467, '4-skip-handoff', '交接', '跳過交接，記成剩下的事', '〔跳過交接〕：工作往下走到「收尾」，那裡多一件「交接沒寫成」等你決定；處理完，這件工作才算結束。'],

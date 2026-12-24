@@ -1214,11 +1214,43 @@ fn stopped(w: &World, name: &str) -> (String, String, String, Value, Value) {
     (s("why_stopped"), s("step"), s("retry_from"), count, skip)
 }
 
+/// 失敗卡的 `judged`：停下的那次有沒有逐條判。
+fn judged_now(w: &World, name: &str) -> Value {
+    let h = home(w);
+    job(&h, w.ids[name])["you"]["detail"]["judged"].clone()
+}
+
+/// 合併那格有衝突就退回寫程式，最多一次。
+const CONFLICT_FLOW: &str = r#"format = 5
+name = "conflict-flow"
+title = "寫程式到合併"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "merge"
+label = "合併"
+kind = "program"
+action = "merge"
+on_conflict = { back_to = "code", max = 1 }
+"#;
+
 /// 停下的五種原因各寫對；上一輪停在看不出來、這一輪是 AI 自己說不過的，不會還寫看不出來。
 #[test]
 fn a_stopped_job_says_the_real_reason_and_where_retry_goes() {
-    use serde_json::json;
-    let w = World::full("web-data-stopped");
+    let mut w = World::full("web-data-stopped");
+    // 跟主分支衝突、退回次數用完：停在合併那格沒做完，重試只重做它。
+    let id = w.open("conflicts", "書單頁加上排序", CONFLICT_FLOW, true);
+    for _ in 0..2 {
+        w.pass(id, Report::default(), json!({}));
+        let (run, reason) = (w.run(id), "跟主分支改到同一段".to_string());
+        let event = Event::Conflicted { run, reason };
+        w.event(id, event, Actor::Program);
+    }
+    let w = w;
     let is = |name: &str, why: &str, step: &str, from: &str, count: Value, skip: Value| {
         let want = (
             why.to_string(),
@@ -1287,6 +1319,17 @@ fn a_stopped_job_says_the_real_reason_and_where_retry_goes() {
         json!("cleanup"),
     );
 
+    is(
+        "conflicts",
+        "not_finished",
+        "合併",
+        "合併",
+        none.clone(),
+        none.clone(),
+    );
+    assert_eq!(judged_now(&w, "cant_tell"), json!(true));
+    assert_eq!(judged_now(&w, "broken"), json!(false));
+
     // 交接的 AI 自己說不過：那一步沒寫退回到哪。
     let actor = foreman::store::Actor::Program;
     let id = w.ids["handing_off"];
@@ -1313,4 +1356,6 @@ fn a_stopped_job_says_the_real_reason_and_where_retry_goes() {
         w.event(id, fail(id), actor);
     }
     is("cant_tell", "used_up", "review", "code", json!(1), none);
+    // 面板的完成條件還帶著上一輪的「看不出來」，要說得出那不是這次判的。
+    assert_eq!(judged_now(&w, "cant_tell"), json!(false));
 }

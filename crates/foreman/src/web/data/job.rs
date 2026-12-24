@@ -470,7 +470,7 @@ fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
                 "send_back_to": send_back_name(r),
                 "at_merge": at_merge(r),
                 "why_stopped": s.why, "step": s.step, "retry_from": s.retry_from,
-                "count": s.count, "skip": s.skip,
+                "count": s.count, "skip": s.skip, "judged": s.judged,
             })
         }
         Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,
@@ -485,6 +485,8 @@ struct Stopped<'a> {
     retry_from: Option<&'a str>,
     count: Option<u32>,
     skip: Option<&'static str>,
+    /// 停下的那次執行有沒有交逐條結果；沒有的話，面板 `criteria` 帶的是更早那次的。
+    judged: Option<bool>,
 }
 
 /// 「看不出來」不比原因那段字：最後一次執行交過逐條結果、沒有沒達到、有看不出來才算；
@@ -512,6 +514,7 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
             let n = |v: Verdict| j.checks.iter().filter(|c| c.verdict == v).count();
             (n(Verdict::NotMet), n(Verdict::CantTell))
         });
+    let fresh = judged.is_some();
     let pr = side.pr.as_ref().map(|p| p.state.as_str());
     let (why, count) = match (why, judged) {
         (Why::Failed { .. }, Some((0, n @ 1..))) => ("cant_tell", u32::try_from(n).ok()),
@@ -526,6 +529,7 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
         retry_from: table.steps.get(to).map(|s| s.shown_name()),
         count,
         skip: can_skip(table, &r.row.job).then(|| skip_kind(step)),
+        judged: Some(fresh),
     })
 }
 
