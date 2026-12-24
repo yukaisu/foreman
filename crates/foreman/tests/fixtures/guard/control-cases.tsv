@@ -1273,3 +1273,22 @@ ok	foreman job discuss --job 3 --db ../../foreman.db
 no	foreman job split 3 --db ../../foreman.db
 no	foreman job talk 3 --note x --db ../../foreman.db
 no	foreman job discuss --job 3 --db ../../foreman.db-old
+no	foreman job --note show reject 3 --seen 5 --db ../../foreman.db
+no	foreman job --note show reject 3 --seen 5
+no	foreman job --reason list drop 3 --seen 5 --db ../../foreman.db
+no	foreman job --reason list drop 3 --seen 5
+no	foreman job --why show take-back 3 --db ../../foreman.db
+no	foreman job --why show take-back 3
+no	foreman job --why show switch-back 3 --seen 4 --db ../../foreman.db
+no	foreman job --why show switch-back 3 --seen 4
+no	foreman job --done show settle 3 --db ../../foreman.db
+no	foreman job --done show settle 3
+no	foreman job --title list new default --project p --db ../../foreman.db
+no	foreman job --title list new default --project p
+no	foreman job --note show talk 3 --db ../../foreman.db
+no	foreman job --note show talk 3
+no	foreman job --db show --note show reject 3 --seen 5 --db ../../foreman.db
+no	foreman job --db show --note show reject 3 --seen 5
+no	foreman upgrade --why list undo 1 2 --seen 1 --db ../../foreman.db
+no	foreman upgrade --why list undo 1 2 --seen 1
+ok	foreman job --db ../../foreman.db show 3

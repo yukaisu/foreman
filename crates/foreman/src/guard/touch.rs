@@ -276,21 +276,21 @@ fn inner(w: &Word) -> Vec<Word> {
         .collect()
 }
 
-/// 給 AI 看的名字：路徑的最後一段；開頭看不出來的寫整個字、看不出來的那段寫成 `…`。
+/// 給 AI 看的名字：路徑的最後一段；開頭或最後一段看不出來的寫整個字，看不出來的那段寫成 `…`。
 fn shown(w: &Word) -> String {
     let part = |p: &Part| match p {
         Part::Text(t) | Part::Glob(t) => t.clone(),
         Part::Unknown => "…".to_string(),
     };
     let text: String = w.parts().iter().map(part).collect();
-    if w.starts().is_empty() {
+    let last = text.trim_end_matches('/').rsplit('/').next();
+    if w.starts().is_empty() || last.is_some_and(|n| n.contains('…')) {
         return text.chars().take(80).collect();
     }
     if text == "/" || text == "/*" {
         return "/".to_string();
     }
-    let name = text.trim_end_matches('/').rsplit('/').next();
-    name.filter(|n| !n.is_empty() && n.len() <= MAX_NAME)
+    last.filter(|n| !n.is_empty() && n.len() <= MAX_NAME)
         .map_or_else(|| "這行指令寫的路徑".to_string(), str::to_string)
 }
 
@@ -596,10 +596,11 @@ impl<'a> Look<'a> {
     /// 只看的 `foreman job show 3 --db <控制程式的資料檔>`。`--db` 指別的檔不算：舊版的檔會被它升級。
     fn looks(&self, run: &Run, c: &Cmd, at: &Spots) -> bool {
         let main = |path: &Word| {
-            let at = path.tidy().text().map(PathBuf::from);
-            let db = |p: &&Place| p.prefix && p.kind == PlaceKind::Control;
-            let mut dbs = self.ctx.places.iter().filter(db);
-            at.is_some_and(|at| dbs.any(|p| self.ctx.place_path(p) == at))
+            let at = PathBuf::from(path.text().unwrap_or_default());
+            // 中間有捷徑時（`lnk/../foreman.db`），字面一樣、開到的可能是別的檔：兩種都要是那一個。
+            let same = |p: &Path| normalize(&at) == p && real(&at).is_ok_and(|a| real(p) == Ok(a));
+            let db = |p: &Place| p.prefix && p.kind == PlaceKind::Control;
+            (self.ctx.places.iter()).any(|p| db(p) && same(&self.ctx.place_path(p)))
         };
         let given = |f: &Flag| {
             let paths = f.value.as_ref().map(|w| self.paths(w, at));
@@ -856,7 +857,8 @@ impl<'a> Look<'a> {
                     && let Some(place) = hit_any(self.ctx, act, &path)?
                 {
                     // 看不出來的是前面 `cd` 去的地方時，連那一段一起寫。
-                    let whose = if name.is_empty() { &w } else { &path };
+                    let own = w.parts().first() == Some(&Part::Unknown);
+                    let whose = if own { &w } else { &path };
                     return Err(if path.starts().is_empty() {
                         stop(place, act, How::Vague, whose)
                     } else if self.astray(&w, &path, at) {

@@ -514,6 +514,16 @@ fn real_files() {
     assert!(blocked("cd a/b/c; cd ../..; rm -rf foreman.db-repos"));
     assert!(blocked("cd a/b/c; cd ../..; touch foreman.db-repos/j1/x"));
     assert!(blocked("cd no; cd ..; touch j2/x"));
+    std::fs::write(work.join("../j2/x"), "").unwrap();
+    let why = denies("cd web && npm test; cd ..; rm j2/x", &work, &ctx);
+    assert!(why[0].1.contains("換過資料夾"), "{why:?}");
+    // 捷徑後面接 `..`：字面是控制程式的資料檔，開到的是別的檔。
+    link("/tmp", "lnk");
+    assert!(!blocked("foreman job show 3 --db ../../foreman.db"));
+    assert!(blocked("foreman job show 3 --db lnk/../../../foreman.db"));
+    assert!(blocked(
+        "cd lnk && foreman job show 3 --db ../../../foreman.db"
+    ));
     assert!(!blocked(
         "cd a/b/c; cd ../..; sqlite3 mine.db x; rm -rf ./out src/x"
     ));
@@ -584,6 +594,26 @@ fn rewrites_in_reasons_pass() {
             "cd /tmp/x/a/b && mv t.dart ../../",
             ["換過資料夾", "完整路徑"],
             "cd /tmp/x/a/b && mv t.dart /tmp/x/",
+        ),
+        (
+            "cd /tmp/x/a/b/c/d && mv t ../../../",
+            ["換過資料夾", "完整路徑"],
+            "cd /tmp/x/a/b/c/d && mv t /tmp/x/a/",
+        ),
+        (
+            "cd \"$DIR\" && ls */",
+            ["「…/*/」", "變數=值"],
+            "DIR=/tmp/x; cd \"$DIR\" && ls */",
+        ),
+        (
+            "cd ../..; foreman job show 3 --db foreman.db",
+            ["控制程式的資料夾", "不加 --db"],
+            "cd ../..; foreman job show 3",
+        ),
+        (
+            "cat \"$HOME/$X.json\"",
+            ["/….json 在", "Docker"],
+            "cat /tmp/x/a.json",
         ),
         (
             "source .venv/bin/activate && cd /tmp/x/review && pytest > ../log",
