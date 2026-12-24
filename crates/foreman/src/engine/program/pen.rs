@@ -2,11 +2,16 @@
 //! 一支程式開出來的都跟它同一組，另開程序群組（`setsid`）、清掉環境都離不開，寫一個檔就整組強制結束。
 //!
 //! 順序（呼叫的一方是 `run_checks::Runner`）：
-//! 1. `open`：記下這個單位裡現在有哪些程式，再在單位底下開 `checks` 這一組。開不出就回錯，腳本不跑。
-//! 2. `spawn`：自己搬進 `checks` → 起腳本 → 自己搬回來。腳本一出生就在裡面。不用 `sh` 包：包了以後「腳本起不來」
+//! 1. `open`：記下這個單位裡現在有哪些程式，再在單位底下開兩組：`checks` 關腳本、`foreman` 放自己。開不出就回錯，腳本不跑。
+//! 2. `spawn`：自己搬進 `checks` → 起腳本 → 自己搬回 `foreman`。腳本一出生就在裡面。不用 `sh` 包：包了以後「腳本起不來」
 //!    的原因、檔案忙碌時再試都看不到。
 //! 3. `shut`：`checks` 整組收掉、等它空，再列一次整個單位，比 `open` 時多出來的就是搬出去的 → `Stuck`，呼叫的一方停下。
 //!    可以叫很多次，收完還能再 `spawn`。`checks` 不刪，單位結束時系統一起刪。
+//!
+//! `checks` 的記憶體上限比整件少 `SPARE`：腳本吃滿時系統只在那一組裡挑一支停，foreman 才交得出結果。不分開的話，
+//! 腳本用一堆小程式把檔寫進記憶體裡的資料夾時，整件最大的那支是 foreman 自己，會先被停掉。自己要另外一組，
+//! 是因為系統規定分了記憶體的那一層不能直接放程式。分不出來（這台沒開、單位裡另外有程式、整件沒有上限）就照整件那一份跑，不停下。
+//! 系統重讀設定時會把分好的收回去，靠起的時候帶的 `Delegate=memory`（`worker/service.rs` 的 `LIMITS`）擋著。
 //!
 //! 正式的 `foreman program` 由系統直接起、自己一個單位，才這樣關。認的是系統給的 `SYSTEMD_EXEC_PID` 等於自己的編號，
 //! 不認單位名：foreman 自己當專案時，測試就跑在一個名字很像的單位裡。名字只拿來防記號不見：名字對得上、記號卻不對就停下。
@@ -14,6 +19,7 @@
 //!
 //! 刻意不處理：腳本連回系統服務、在別的單位裡開的程式；存心在控制程式那份的 git 設定裡放一支過濾程式（filter），
 //! 等收光之後核對用的 git 替它執行、再留程式在背景；一直分身、剛好躲過列清單那一刻的程式。
+//! 起腳本那一兩毫秒 `checks` 沒有自己的上限，上一次跑留下的程式剛好在那時候衝過整件的上限，仍可能停到 foreman。
 //! 腳本也可以趁 foreman 待在 `checks` 的那一兩毫秒凍住或砍掉整組：這一格會逾時或重派後停下，不會放過。
 //!
 //! 判斷要不要停的條件拿掉，`tests/checks_leftovers.rs` 會紅。沒有測試守的，例如：10 秒還沒空時的那句、比啟動時間
@@ -35,6 +41,10 @@ const DRAIN: Duration = Duration::from_secs(10);
 
 /// 多久看一次空了沒：平常 2 毫秒就空，看一次只是讀一個小檔。
 const LOOK: Duration = Duration::from_millis(5);
+
+/// 腳本那一組的記憶體上限比整件少多少，留給 foreman 自己與它叫的 git。2026-12-25 量到 foreman 最多約 22 MB，其餘是 git 的餘裕；
+/// 看到 foreman 在腳本吃滿之後還是被停掉時再調大。整件很小時（測試）最多留一半。
+const SPARE: u64 = 256 << 20;
 
 /// 停下的原因裡最多列幾支。
 const NAMED: usize = 3;
@@ -69,6 +79,10 @@ struct Unit {
     top: PathBuf,
     /// 關腳本的那一組。
     pen: PathBuf,
+    /// 放 foreman 自己的那一組。
+    home: PathBuf,
+    /// 關腳本的那一組的記憶體上限；分不出來是 `None`。
+    cap: Option<u64>,
     /// 開之前就在的程式。
     before: BTreeSet<(u32, u64)>,
 }
@@ -77,8 +91,8 @@ impl Pen {
     /// `dir` 是這次執行的資料夾。
     pub(super) fn open(order: &ProgramOrder, dir: &Path) -> Result<Pen, String> {
         let roots = Roots::real();
-        let path = own_group(&roots.proc).map_err(|e| cannot(&e))?;
-        if !is_own_unit() {
+        let Some(top) = own_unit().map_err(|e| cannot(&e))? else {
+            let path = own_group(&roots.proc).map_err(|e| cannot(&e))?;
             let run_root = dir.parent().unwrap_or(dir);
             let unit = Names::new(run_root)
                 .map_err(|e| cannot(&format!("算不出這次執行的單位名：{e}")))?
@@ -92,25 +106,30 @@ impl Pen {
                 unit: None,
                 groups: Vec::new(),
             });
-        }
-        let top = group_dir(&roots, &path);
-        let pen = top.join("checks");
+        };
         let before = list(&roots.proc, &top).map_err(|e| cannot(&e))?;
-        match std::fs::create_dir(&pen) {
-            Err(e) if e.kind() != ErrorKind::AlreadyExists => {
-                return Err(cannot(&format!("{}：{e}", pen.display())));
+        let [pen, home] = INNER.map(|name| top.join(name));
+        for group in [&pen, &home] {
+            match std::fs::create_dir(group) {
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => {
+                    return Err(cannot(&format!("{}：{e}", group.display())));
+                }
+                _ => {}
             }
-            _ => {}
         }
-        let unit = Unit {
+        let mut unit = Unit {
             proc: roots.proc,
             top,
             pen,
+            home,
+            cap: None,
             before: before.into_iter().map(|p| (p.pid, p.started)).collect(),
         };
         // 先搬進搬出一次：搬不動的在腳本跑之前就停下。
         move_into(&unit.pen).map_err(|e| cannot(&e))?;
-        move_into(&unit.top).map_err(|e| cannot(&e))?;
+        move_into(&unit.home).map_err(|e| cannot(&e))?;
+        // 自己搬走之後才分得出來。
+        unit.cap = share_memory(&unit.top);
         Ok(Pen {
             unit: Some(unit),
             groups: Vec::new(),
@@ -120,11 +139,13 @@ impl Pen {
     /// 在關住的那一組裡起腳本。外層的錯是關不住；裡層的錯是腳本自己起不來。
     pub(super) fn spawn(&mut self, cmd: &mut Command) -> Result<std::io::Result<Child>, String> {
         if let Some(unit) = &self.unit {
+            // 上一次跑可能已經把這一組用滿：不先放開，搬進去的 foreman 是裡面唯一一支，會被停掉。
+            unit.limit(None);
             move_into(&unit.pen).map_err(|e| lost(&e))?;
         }
         let child = spawn_retrying_busy(cmd);
         let back = match &self.unit {
-            Some(unit) => move_into(&unit.top),
+            Some(unit) => move_into(&unit.home).map(|()| unit.limit(unit.cap)),
             None => Ok(()),
         };
         if back.is_err() {
@@ -172,6 +193,22 @@ impl Pen {
     }
 }
 
+impl Unit {
+    /// 換關腳本那一組的記憶體上限，`None` 是不設。換不成不算錯：還有整件那一份擋著。
+    fn limit(&self, cap: Option<u64>) {
+        let text = cap.map_or_else(|| "max".to_string(), |n| n.to_string());
+        let _ = std::fs::write(self.pen.join("memory.max"), text);
+    }
+}
+
+/// 讓單位底下兩組的記憶體分開算，回關腳本那一組的上限；分不出來回 `None`。
+fn share_memory(top: &Path) -> Option<u64> {
+    std::fs::write(top.join("cgroup.subtree_control"), "+memory").ok()?;
+    let max = std::fs::read_to_string(top.join("memory.max")).ok()?;
+    let max: u64 = max.trim().parse().ok()?;
+    Some(max - SPARE.min(max / 2))
+}
+
 fn cannot(why: &str) -> String {
     format!(
         "沒跑檢查：開不出關住檢查腳本的那一組（{why}），留下的程式會收不乾淨。把這個原因排除後再試一次。"
@@ -197,15 +234,20 @@ fn is_own_unit() -> bool {
     std::env::var("SYSTEMD_EXEC_PID").ok().as_deref() == Some(me.as_str())
 }
 
-fn group_dir(roots: &Roots, path: &str) -> PathBuf {
-    (roots.sys.join("fs/cgroup")).join(path.trim_start_matches('/'))
-}
+/// 單位底下自己開的兩組：關腳本的、放 foreman 自己的。
+const INNER: [&str; 2] = ["checks", "foreman"];
 
-/// 自己這個單位在系統裡的資料夾；不是自己一個單位（測試直接叫函式）、或讀不到時是 `None`。
-pub(crate) fn own_unit() -> Option<PathBuf> {
+/// 自己這個單位在系統裡的資料夾；不是自己一個單位（測試直接叫函式）時是 `None`。
+/// 自己可能已經搬進底下那兩組，往上一層才是單位（單位名都有 `.service`，不會撞名）。
+pub(crate) fn own_unit() -> Result<Option<PathBuf>, String> {
     let roots = Roots::real();
-    let path = own_group(&roots.proc).ok()?;
-    is_own_unit().then(|| group_dir(&roots, &path))
+    let path = own_group(&roots.proc)?;
+    let top = match path.rsplit_once('/') {
+        Some((top, last)) if INNER.contains(&last) => top,
+        _ => &path,
+    };
+    let dir = (roots.sys.join("fs/cgroup")).join(top.trim_start_matches('/'));
+    Ok(is_own_unit().then_some(dir))
 }
 
 /// 自己在哪一組：`/` 開頭的路徑。

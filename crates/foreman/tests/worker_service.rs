@@ -309,6 +309,8 @@ fn start_passes_settings_and_environment() {
         "TasksMax=4096",
         "-p",
         "LimitFSIZE=10G",
+        "-p",
+        "Delegate=memory",
         "-E",
         "FOO=有 空白",
         "--",

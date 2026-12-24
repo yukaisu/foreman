@@ -2,7 +2,7 @@
 //! 腳本印很多字時，foreman 自己也不會先被停掉。
 //!
 //! 邊界：用真的使用者層系統服務起（`workspace_common/unit.rs`），帶正式那份上限，只把記憶體調小成 64 MB。
-//! 正式的數字合不合適不在這裡驗；六項有沒有真的套上在 `worker_systemd.rs`。
+//! 正式的數字合不合適不在這裡驗；正式那份有沒有真的套上在 `worker_systemd.rs`。
 //! 保護不到：電腦另外的記憶體看守程式先出手停掉的，分不出來。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -63,6 +63,15 @@ fn reason(name: &str, finish: ProgramFinish) -> String {
     }
 }
 
+/// 記憶體裡的資料夾，用完刪掉（測試的暫存區可能在硬碟上，那裡寫再多都不算記憶體）。
+struct Shm(PathBuf);
+
+impl Drop for Shm {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// 測試自己的上層分組，用完收掉。
 struct Slice(String);
 
@@ -94,6 +103,44 @@ fn eating_all_the_memory_is_the_first_thing_said() {
     let missing = finish.probe.expect("沒帶查到什麼").found.missing;
     assert!(missing[0].starts_with(SAYS), "{missing:?}");
     assert!(missing.len() > 1, "原本缺的不見了：{missing:?}");
+}
+
+/// 小程式吃滿：一直把檔寫進記憶體裡的資料夾，最大的那支是 foreman 自己，也要先停腳本那邊，結果照交。
+#[test]
+fn small_programs_filling_memory_do_not_take_foreman_down() {
+    let shm = Shm(format!("/dev/shm/foreman-ws-{}-limits-shm", std::process::id()).into());
+    std::fs::create_dir(&shm.0).unwrap();
+    let to = shm.0.display();
+    let body = format!(
+        "for i in $(seq 20); do head -c 20000000 /dev/zero > '{to}'/$i || break; done\n{RED}"
+    );
+    let (finish, _) = run_in("small", RUN, &body, &["MemoryMax=128M"]);
+    let why = reason("small", finish);
+    let says = SAYS.replacen("67 MB", "134 MB", 1);
+    assert!(why.starts_with(&says), "{why}");
+}
+
+/// 第一次跑就把腳本那一組用滿：單獨重跑時 foreman 要搬進去起腳本，不能換它被停掉。
+/// 把那一組的上限改成 0 來演「滿了」，每次都一樣滿；腳本自己當場被停，回報已經寫好。
+#[test]
+fn a_full_first_run_does_not_take_foreman_down_in_the_second() {
+    let full = r#"echo 0 > "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max"
+exit 9"#;
+    let (why, dir) = failed("full", &RED.replacen("exit 1", full, 1));
+    assert!(why.starts_with(SAYS), "{why}");
+    assert!(dir.join("report-2.json").exists(), "沒重跑到：{why}");
+}
+
+/// 腳本那一組分到整件的一半（整件很小時）；跑到一半系統重讀設定（換版、裝服務都會），分好的不會被收回去。
+#[test]
+fn the_share_kept_for_foreman_survives_a_reload() {
+    let body = r#"max="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max"
+for i in $(seq 250); do [ "$(cat "$max")" != 33554432 ] || break; sleep 0.02; done
+XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload || exit 9
+for i in $(seq 20); do sleep 0.05; [ -e "$max" ] || break; done
+echo "剩 $(cat "$max")""#;
+    let (why, _) = failed("reload", &format!("{body}\n{RED}"));
+    assert!(why.contains("剩 33554432"), "{why}");
 }
 
 /// 不是碰到自己的上限、是外面那一層滿了才被停的：不說用掉了自己的上限。

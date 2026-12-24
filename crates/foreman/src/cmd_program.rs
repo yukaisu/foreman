@@ -138,10 +138,10 @@ fn say_if_out_of_memory(mut done: BackgroundDone) -> BackgroundDone {
 }
 
 /// 自己這個單位有程式吃爆上限被停掉時，給人與 AI 看的一句；沒有、讀不到都是 `None`。
-/// 單位每次執行都是新的，計數從 0 開始。`oom` 是碰到自己的上限，`oom_kill` 是真的停了一支：
-/// 只看後者會把整台記憶體用完時停掉的也算進來。
+/// 看的是整件那一層，檢查腳本那一組（`pen.rs`）吃滿的也算在裡面。單位每次執行都是新的，計數從 0 開始。
+/// `oom` 是碰到自己的上限，`oom_kill` 是真的停了一支：只看後者會把整台記憶體用完時停掉的也算進來。
 fn out_of_memory() -> Option<String> {
-    let unit = pen::own_unit()?;
+    let unit = pen::own_unit().ok()??;
     let events = std::fs::read_to_string(unit.join("memory.events")).ok()?;
     let count = |name: &str| {
         (events.lines())

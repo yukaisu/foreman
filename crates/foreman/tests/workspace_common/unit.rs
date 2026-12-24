@@ -11,10 +11,10 @@ use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_foreman");
 
-/// 貼進檢查腳本的一段 sh：留一支 `sleep 300`，把它搬到關住腳本的那一組外面（單位那一層），收不掉。
+/// 貼進檢查腳本的一段 sh：留一支 `sleep 300`，把它搬到關住腳本的那一組外面（foreman 自己那一組），收不掉。
 /// 跑完 `$left` 是它的編號，而且已經搬好。
 pub const ESCAPE_UP: &str = r#"
-to=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); to=${to%/checks}
+to=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); to=${to%/checks}/foreman
 setsid sh -c 'echo $$ > "$1/cgroup.procs" && exec sleep 300' sh "$to" < /dev/null > /dev/null 2>&1 &
 left=$!
 until [ "$(cat /proc/$left/comm)" = sleep ]; do sleep 0.02; done
