@@ -227,7 +227,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
 
   test('狀態檔讀不懂就當空的；等待的開頭比現在還晚（時鐘調過）從現在重新算', async () => {
     const s = site();
-    for (const bad of ['{', 'null', '5']) {
+    for (const bad of ['{', 'null', '5', '[]']) {
       s.world('SUCCESS');
       s.put(join(s.share, 'state.json'), bad);
       assert.equal((await s.run(['tick'])).code, 0, bad);
@@ -290,6 +290,37 @@ describe('起真的那支', { concurrency: 4 }, () => {
     await s.run(['round'], { GITHUB_RUN_ID: '1', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'o/r' });
     assert.equal(s.marked().state, 'SUCCESS');
     assert.deepEqual(s.links(), [null, null]);
+  });
+
+  test('還在 git fetch 時下 off：一樣不把「幾分鐘前看過」寫回去；第一次看就跑一輪時照記', async () => {
+    const s = site();
+    s.world();
+    await s.run(['tick']);
+    assert.ok(s.saved().at);
+    s.world();
+    s.patch({ began: 0 });
+    const slow = join(s.dir, 'slow');
+    s.put(join(slow, 'git'), '#!/bin/sh\ncase "$*" in "fetch -q origin") echo 卡 >> "$FAKE/stuck"; while [ ! -e "$FAKE/go" ]; do sleep 0.05; done ;; esac\nexec /usr/bin/git "$@"\n', 0o755);
+    await s.run(['tick'], { PATH: `${slow}:${s.bin}:/usr/bin:/bin` }, async () => {
+      for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'stuck')); i += 1) await nap(25);
+      await s.run(['off']);
+      s.put(join(s.dir, 'go'), '');
+    });
+    assert.equal(s.ran().length, 2);
+    assert.equal(s.saved().at, undefined);
+  });
+
+  test('資料夾或腳本經過捷徑：照樣跑', async () => {
+    const s = site();
+    s.put(join(s.repo, '.git/info/exclude'), '/.claude/worktrees\n');
+    mkdirSync(join(s.dir, 'big'));
+    mkdirSync(join(s.repo, '.claude'));
+    symlinkSync(join(s.dir, 'big'), join(s.repo, '.claude/worktrees'));
+    symlinkSync(s.repo, join(s.dir, 'link'));
+    s.from = join(s.dir, 'link');
+    s.world();
+    const r = await s.run(['round']);
+    assert.equal(s.marked()?.state, 'SUCCESS', r.out);
   });
 
   test('跑到一半下 off：跑完不把「幾分鐘前看過」寫回去；叫人的指令跑不起來時印原因', async () => {

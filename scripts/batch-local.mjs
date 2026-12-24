@@ -12,7 +12,7 @@
 //   ~/.config/foreman/batch-tell     要叫人時執行，第一個參數是要說的話。結束碼不是 0 就當沒叫到，下次再叫
 //   ~/.config/foreman/batch-may-run  要開跑前問一次，結束碼不是 0 就晚點再看
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { cpus as cores, homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,7 +103,9 @@ const root = () => dirname(run('git', ['rev-parse', '--path-format=absolute', '-
 // 在專用工作樹跑主分支最新那一筆，回結束碼與「真的開始測了沒」。不清別人留下的改動：有就停，讓人看是誰改的。
 // starting 在準備好、要起檢查的那一刻叫。
 async function round(oid = recent()[0].oid, starting = () => {}) {
-  const tree = join(root(), '.claude/worktrees/batch');
+  const trees = join(root(), '.claude/worktrees');
+  mkdirSync(trees, { recursive: true });
+  const tree = join(realpathSync(trees), 'batch'); // 那一層可以是捷徑（放在別顆硬碟），git 印的是真的位置
   const git = (...args) => run('git', ['-C', tree, ...args]);
   const halt = (text) => { console.error(`停下，什麼都沒標：${text}`); return { code: 1, began: false }; };
   run('git', ['fetch', '-q', 'origin'], { timeout: FETCH_MS });
@@ -177,6 +179,8 @@ function minutes(state, now = new Date(process.env.BATCH_NOW ?? Date.now())) {
 // 等多久、沒跑起來幾次、叫過沒：不用這台跑時全部重算，留著的話下一次該叫的不叫、不該叫的亂叫。
 const reset = (state) => Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
 const SKIP = { green: '最新一筆已經全過', red: '最新一筆沒過，等修正合進來', running: '最新一筆正在跑' };
+// 這次看到一半有人下了 off：它清掉的時間不要寫回去，不然 status 會一直說定時很久沒動靜。
+const removed = (state) => state.at !== undefined && load().at === undefined;
 async function tick() {
   const state = load();
   const now = Date.now();
@@ -204,9 +208,7 @@ async function tick() {
     console.error(state.note);
     process.exitCode = 2;
   }
-  // 跑到一半有人下了 off：它清掉的時間不要寫回去，不然 status 會一直說定時很久沒動靜。
-  const removed = state.at !== undefined && load().at === undefined;
-  save({ ...state, at: removed ? undefined : Date.now() });
+  save({ ...state, at: removed(state) ? undefined : Date.now() });
   console.log(state.note);
   return process.exitCode ?? 0;
 }
@@ -216,7 +218,11 @@ async function turn(state, now, { oid }) {
   const before = state.began;
   Object.assign(state, { waiting: undefined, late: undefined });
   // 起檢查之前就記下：跑到一半整台被砍、或跑完查不到 GitHub，下一次都一樣隔 4 小時。還在準備時被砍的不算，下次再試。
-  const starting = () => save(Object.assign(state, { began: now, at: now, note: '在跑一輪' }));
+  const starting = () => {
+    const at = removed(state) ? undefined : now;
+    Object.assign(state, { began: now, at: now, note: '在跑一輪' });
+    save({ ...state, at });
+  };
   let [began, said] = [false, ''];
   try {
     const got = await round(oid, starting);
@@ -307,6 +313,6 @@ async function main([what, ...rest]) {
   console.error(readFileSync(SELF, 'utf8').split('\n').slice(3, 7).map((l) => l.slice(5)).join('\n'));
   return 2;
 }
-if (process.argv[1] === SELF) {
+if (process.argv[1] && realpathSync(process.argv[1]) === SELF) { // 從捷徑叫的也要跑，不能什麼都沒做就結束
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(why(e)); process.exitCode = 2; });
 }

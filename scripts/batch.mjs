@@ -10,7 +10,7 @@
 //
 // 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,7 +237,7 @@ async function main([what, arg, ...rest]) {
   return 2;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) { // 從捷徑叫的也要跑
   // 用 exitCode 不用 exit()：輸出接管線時，馬上結束會把還沒寫完的字截掉。
   main(process.argv.slice(2)).then(
     (code) => { process.exitCode = code; },
