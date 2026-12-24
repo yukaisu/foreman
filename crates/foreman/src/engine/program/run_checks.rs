@@ -1,5 +1,6 @@
 //! `run-checks`：在控制程式那份（AI 改的檔取回之後）跑檢查腳本，紅的單獨重跑一次，交回過、不過或停下與檢查回報。
 //! 怎麼判在 `foreman_core::check_run`；這裡只跑腳本、讀回報、看 git。
+//! 合併那格把主分支併進來、GitHub 又沒開機器時也用這裡整套跑一次（`full`，叫的是 `github/merge.rs`）。
 //!
 //! 順序：
 //! 1. 算改了哪些路徑（`git diff --name-only origin/<主分支>...HEAD`，跟 `changed_lines` 同一個起點）。
@@ -24,8 +25,9 @@
 //! 其餘等把 AI 關起來的那一關一起看。它把 `GH_CONFIG_DIR` 改回去、直接讀登入檔、走 `.netrc` 或 ssh 鑰匙檔，仍碰得到真的登入。測試程式下 `foreman` 的寫入指令認得出是工作裡的 AI（這一格由 `foreman program`
 //! 起成程式單位，不在你登入那一組，見 `who`），核准這類不收；它自己改回報檔照樣擋不住。
 //!
-//! 跑多久：跑檢查那格自己不計時（查專案那格會，見 `Runner::until`）。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
+//! 跑多久：跑檢查那格自己不計時（查專案與合併那兩格會，見 `Runner::until`）。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
 //! 停下這一格；測試慢的專案在步驟表把這一格的 `timeout_min` 寫長。電腦擠的時候不算進去、最多多給一倍（`engine/mod.rs`）。
+//! 那只管巡查判的：查專案與合併自己計時的不跟著延，到了就收掉。合併那格步驟表給 180 分鐘，擠的時候也夠，停下還能按〔放行重跑〕重算。
 //!
 //! 腳本印的字只讀檔尾 `OUTPUT_KEPT`，讀完檔案也只留那段：一直印字的測試會寫滿單一檔的上限（`worker/service.rs` 的
 //! `LIMITS`），整份讀 foreman 自己先吃爆，留著硬碟也會滿（執行資料夾不清）。
@@ -33,7 +35,7 @@
 use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::pen::{Pen, Stuck};
 use super::workspace::{broken, need};
-use super::{BackgroundDone, Mark};
+use super::{BackgroundDone, Mark, Watched};
 use crate::engine::program::workspace::open::fetch_main;
 use crate::worker::decoy;
 use crate::workspace::git::clear_locks;
@@ -79,33 +81,139 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let changed = changed_paths(control, branch)?;
     let picked = pick(order, &changed);
     mark("checks:picked")?;
-    let (script, script_changed, same_in_repo) = match script_of(order, ws, &changed)? {
+    let found = match script_of(order, ws, &changed)? {
         Ok(found) => found,
         Err(stop) => return Ok(broken(stop).into()),
     };
-    let script_path = put_script(control, dir, &script, same_in_repo.as_deref(), mark)?;
-    let tested = head(control)?;
-    mark("checks:reset")?;
-    let mut runner = Runner::new(order, &script_path, control, dir)?;
-    let ran = all_rounds(&mut runner, picked, mark);
-    // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
-    runner.shut()?;
-    let rounds = match ran? {
+    let script_changed = found.1;
+    let ran = go(order, control, dir, &found, picked, None, mark)?;
+    let rounds = match ran.rounds {
         Ok(rounds) => rounds,
         Err(why) => return Ok(failed(why, script_changed).into()),
     };
-    if let Some(why) = moved(control, &tested)? {
+    if let Some(why) = moved(control, &ran.tested)? {
         return Ok(failed(why, script_changed).into());
     }
     mark("checks:verified")?;
+    judged(order, &rounds, ran.tested, script_changed)
+}
+
+/// 合併那格重跑的結果。只有 `Done` 的結果算數。
+pub(super) enum Full {
+    /// 跑完、判過了：過、沒過（含沒寫出回報）或停下。
+    Done(Box<BackgroundDone>),
+    /// 到 `until` 還沒跑完。
+    Late,
+    /// 換了提交、改了進版控的檔：給人看的原因。
+    Moved(String),
+    /// 收不光、關不住、起不來，或 git 出錯：給人看的原因。
+    Stuck(String),
+}
+
+/// 合併那格用：主分支併進來之後，在這台電腦整套重跑。呼叫的一方這一輪剛抓過主分支，這裡不再抓：再抓會拿到還沒併進來的腳本。
+/// 外層的 `Err` 只有 `mark` 回錯（被砍）：其他出錯都是 `Stuck`，呼叫的一方才有機會把控制程式那份換回去。
+/// `rounds` 由呼叫的一方留著：同一次執行跑兩次時，同一個測試第二次不穩只有這裡認得出來。
+/// 先後不能換：收不光 → 到時限 → 檔變了 → 看回報。被收掉的腳本多半沒寫回報，先看回報會說成「沒寫回報」。
+pub(super) fn full(
+    order: &ProgramOrder,
+    until: Instant,
+    rounds: &mut Vec<Round>,
+    mark: Mark,
+) -> Result<Full, String> {
+    let mut killed = false;
+    let ran = full_or_err(order, until, rounds, &mut |m| {
+        let said = mark(m);
+        killed |= said.is_err();
+        said
+    });
+    match ran {
+        Err(why) if !killed => Ok(Full::Stuck(why)),
+        other => other,
+    }
+}
+
+fn full_or_err(
+    order: &ProgramOrder,
+    until: Instant,
+    rounds: &mut Vec<Round>,
+    mark: Mark,
+) -> Result<Full, String> {
+    let (Ok(ws), Some(dir)) = (need(order), order.dir.as_deref()) else {
+        return Err("派工單沒有資料夾".to_string());
+    };
+    let Some(registered) = ws.project.checks.as_deref() else {
+        return Err("專案沒有登記檢查腳本".to_string());
+    };
+    let control = &ws.control;
+    let changed = changed_paths(control, &ws.project.branch)?;
+    let found = on_main(ws, registered, &changed)?.ok_or_else(|| not_on_main(ws, registered))?;
+    let ran = go(order, control, dir, &found, None, Some(until), mark)?;
+    if ran.late {
+        return Ok(Full::Late);
+    }
+    if let Some(why) = moved(control, &ran.tested)? {
+        return Ok(Full::Moved(why));
+    }
+    mark("checks:verified")?;
+    Ok(Full::Done(Box::new(match ran.rounds {
+        Err(why) => failed(why, found.1).into(),
+        Ok(new) => {
+            rounds.extend(new);
+            judged(order, rounds, ran.tested, found.1)?
+        }
+    })))
+}
+
+/// 跑完、收光之後的樣子。還沒核對提交與檔（`moved`），呼叫的一方要接著查。
+struct Ran {
+    /// 裡層的 `Err` 是腳本沒寫出看得懂的回報。
+    rounds: Result<Vec<Round>, String>,
+    /// 測的是哪一個提交。
+    tested: String,
+    /// 有一次到 `until` 被收掉。
+    late: bool,
+}
+
+/// 擺好腳本、跑（`picked` 空的是全套）、把留下的程式收光。收不光回錯。
+fn go(
+    order: &ProgramOrder,
+    control: &Path,
+    dir: &Path,
+    (script, _, same_in_repo): &Found,
+    picked: Option<Vec<String>>,
+    until: Option<Instant>,
+    mark: Mark,
+) -> Result<Ran, String> {
+    let script_path = put_script(control, dir, script, same_in_repo.as_deref(), mark)?;
+    let tested = head(control)?;
+    mark("checks:reset")?;
+    let mut runner = Runner::new(order, &script_path, control, dir)?;
+    runner.until = until;
+    let ran = all_rounds(&mut runner, picked, mark);
+    // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
+    runner.shut()?;
+    Ok(Ran {
+        rounds: ran?,
+        tested,
+        late: runner.late,
+    })
+}
+
+/// 照跑完的幾輪判，組成交回的結果。
+fn judged(
+    order: &ProgramOrder,
+    rounds: &[Round],
+    tested: String,
+    script_changed: bool,
+) -> Result<BackgroundDone, String> {
     let before: Vec<Before> = (order.flaky_before.iter())
         .map(|b| Before {
             name: b.name.clone(),
             first_red: b.first_red.clone(),
         })
         .collect();
-    let verdict = check_run::judge(&rounds, &before);
-    let Some(saved) = check_run::saved(&rounds) else {
+    let verdict = check_run::judge(rounds, &before);
+    let Some(saved) = check_run::saved(rounds) else {
         return Err("一輪檢查都沒跑".to_string());
     };
     let code = verdict.code().to_string();
@@ -137,6 +245,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             script_changed,
         }),
         probe: None,
+        watched: Watched::default(),
     })
 }
 
@@ -261,18 +370,20 @@ fn script_of(
                 "跑檢查前抓不到主分支，讀不到登記的檢查腳本：{e}"
             )));
         }
-        return Ok(on_main(ws, registered, changed)?.ok_or_else(|| {
-            format!(
-                "登記的檢查腳本 {} 在主分支（origin/{}）找不到：先把它合進主分支，或用 foreman project set 改登記的路徑，再按再試",
-                git_path(registered),
-                ws.project.branch
-            )
-        }));
+        return Ok(on_main(ws, registered, changed)?.ok_or_else(|| not_on_main(ws, registered)));
     }
     Ok(match &order.script {
         Some(s) => Ok((s.text.clone().into_bytes(), false, None)),
         None => Err("沒有檢查腳本：步驟表這一格沒寫 script，專案也沒登記 --checks".to_string()),
     })
+}
+
+fn not_on_main(ws: &OrderWorkspace, registered: &str) -> String {
+    format!(
+        "登記的檢查腳本 {} 在主分支（origin/{}）找不到：先把它合進主分支，或用 foreman project set 改登記的路徑，再按再試",
+        git_path(registered),
+        ws.project.branch
+    )
 }
 
 /// 登記的腳本在控制程式那份的 `origin/<主分支>` 上那一版（呼叫的一方先抓過）；那裡沒有回 `None`。

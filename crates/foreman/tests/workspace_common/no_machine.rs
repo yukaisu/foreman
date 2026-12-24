@@ -170,6 +170,10 @@ impl Desk {
         let github = ws.github.as_mut().unwrap();
         github.errors_ms = Some(300);
         github.local = self.local.clone();
+        let runs = self.site.dir.join("runs");
+        let dir = foreman::worker::message::run_dir(&runs, 1, self.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        order.dir = Some(dir);
         if short {
             order.deadline = Some(now_ms() + 60_000 + 300);
         }
@@ -206,18 +210,27 @@ impl Desk {
     }
 
     /// 停下、說是沒開機器、列的剛好是這幾關、沒有合併。回那段話。
-    pub fn stops(&mut self, gate: &str, names: &str) -> String {
+    /// 等檢查那格手上沒有能用的結果時（`no_result`）可能是合併那格退回來的：不說「不用按」，說怎麼交給 AI。
+    pub fn stops_as(&mut self, gate: &str, names: &str, no_result: bool) -> String {
         let why = broken(self.act(gate));
         assert!(
             why.starts_with("PR #1：GitHub 沒有開機器跑檢查（"),
             "{gate}：{why}"
         );
-        assert!(
-            why.contains(&format!("沒有叫 AI 改：{names}。")),
-            "{gate}：{why}"
-        );
+        assert!(why.contains(&format!("：{names}。")), "{gate}：{why}");
+        for (part, want) in [
+            ("不是程式寫錯，沒有叫 AI 改", !no_result),
+            ("不用按〔送回去修〕", !no_result),
+            ("要 AI 改的：按〔送回去修〕，寫上哪裡沒過", no_result),
+        ] {
+            assert_eq!(why.contains(part), want, "{gate}：{part}：{why}");
+        }
         assert_eq!(self.merges(), 0, "{gate}");
         why
+    }
+
+    pub fn stops(&mut self, gate: &str, names: &str) -> String {
+        self.stops_as(gate, names, false)
     }
 
     /// 退回給 AI、原因只列這幾關、沒有合併。

@@ -108,6 +108,8 @@ mod github_no_machine;
 mod github_others;
 #[path = "../github_refused.rs"]
 mod github_refused;
+#[path = "../github_rerun.rs"]
+mod github_rerun;
 #[path = "../github_retry_note.rs"]
 mod github_retry_note;
 #[path = "../github_wait_conflict.rs"]

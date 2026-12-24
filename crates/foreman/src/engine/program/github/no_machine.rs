@@ -233,10 +233,21 @@ pub(super) fn is_payment(said: &str) -> bool {
     said.starts_with(PAYMENT)
 }
 
-/// 沒開機器時停下的那段話，兩格共用。`why` 是這台電腦的檢查結果為什麼不能代替。最後一句最多一種：
-/// `rule`（這台電腦過了，是 GitHub 的規則不讓合）寫有權限的話可以自己合；`some_green`（有別關真的綠了）才提可以自己合，
-/// 一關都沒跑過時不寫，免得像是叫人合一份沒檢查過的。
-pub(super) fn stopped(number: i64, off: &Off, why: Option<&str>, rule: bool) -> Step {
+/// 沒開機器停下時，那段話要多寫、少寫什麼。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum More {
+    /// 有別關真的綠了（`some_green`）才提可以自己合；一關都沒跑過時不寫，免得像是叫人合一份沒檢查過的。
+    Usual,
+    /// 這台電腦過了，是 GitHub 的規則不讓合：寫有權限的話可以自己合。
+    Rule,
+    /// 等檢查那格，手上沒有能用的結果：可能是合併那格檢查沒過退回來的，要說怎麼交給 AI 改。
+    NoResult,
+    /// 合併那格，主分支併進來的這一版還沒有人檢查過：不提自己合。
+    NotChecked,
+}
+
+/// 沒開機器時停下的那段話，兩格共用。`why` 是這台電腦的檢查結果為什麼不能代替。
+pub(super) fn stopped(number: i64, off: &Off, why: Option<&str>, more: More) -> Step {
     let (cause, fix) = if is_payment(&off.said) {
         (PAID_OUT.to_string(), "到 GitHub 的 Billing 頁處理好付款")
     } else {
@@ -246,17 +257,25 @@ pub(super) fn stopped(number: i64, off: &Off, why: Option<&str>, rule: bool) -> 
         )
     };
     let why = why.map(|w| format!("{w}\n")).unwrap_or_default();
+    let (blame, back) = if more == More::NoResult {
+        (
+            "",
+            "從合併那步退回來、要 AI 改的：按〔送回去修〕，寫上哪裡沒過。不用改的：",
+        )
+    } else {
+        ("，不是程式寫錯，沒有叫 AI 改", "不用按〔送回去修〕。")
+    };
     let mut text = format!(
-        "PR #{number}：GitHub 沒有開機器跑檢查（{cause}），不是程式寫錯，沒有叫 AI 改：{}。\n\
-         {why}不用按〔送回去修〕。{fix}，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了，再回這裡{AGAIN}，\
+        "PR #{number}：GitHub 沒有開機器跑檢查（{cause}）{blame}：{}。\n\
+         {why}{back}{fix}，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了，再回這裡{AGAIN}，\
          會重看一次檢查，不會直接放過。",
         off.names.join("、")
     );
-    if rule {
+    if more == More::Rule {
         text.push_str(&format!(
             "你有略過這道規則的權限的話，也可以自己在 GitHub 上合併，再回這裡{AGAIN}。"
         ));
-    } else if off.some_green {
+    } else if off.some_green && more != More::NotChecked {
         text.push_str("其他關都過了的話，也可以自己在 GitHub 上合併，再按同一顆。");
     }
     Step::done(broken(text))
