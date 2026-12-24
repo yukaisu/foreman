@@ -446,6 +446,7 @@ fn a_branch_with_a_strange_name_or_a_vanished_pr() {
     s.coded(1, "pub fn a() { 1; }\n");
     let mut pr = opened_pr(&s);
     pr.number = 99;
+    s.hub_set(|st| st.prs.clear());
     let got = run(&s, 10, Some(&pr));
     assert_eq!(got.state, "done", "{got:?}");
     assert!(got.detail.contains("GitHub 上找不到 PR #99"), "{got:?}");
@@ -470,6 +471,34 @@ fn a_pr_the_store_never_heard_of_is_closed_too() {
     assert!(got.detail.starts_with("已關掉 PR #1；"), "{got:?}");
     assert_eq!(s.hub_state().prs[0].state, "CLOSED");
     assert!(gone(&s));
+
+    // 記著的那張早就關了、送回去修後又開好一張沒記下：第二張也關。
+    for state in ["checking", "closed"] {
+        let s = site(&format!("tidy-second-pr-{state}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let mut old = opened_pr(&s);
+        s.hub_set(|st| st.prs[0].state = "CLOSED".to_string());
+        opened_pr(&s);
+        old.state = state.to_string();
+        let got = run(&s, 10, Some(&old));
+        assert_eq!(got.state, "done", "{got:?}");
+        assert!(got.detail.contains("已關掉 PR #2"), "{got:?}");
+        assert_eq!(got.pr.as_deref(), Some("closed"));
+        assert_eq!(s.hub_state().prs[1].state, "CLOSED");
+    }
+
+    // 遠端同名分支是別人的（跟自己的分岔）：那張 PR 不動。
+    let s = site("tidy-foreign-pr");
+    s.coded(1, "pub fn a() { 1; }\n");
+    opened_pr(&s);
+    sh_git(
+        &s.remote,
+        &["update-ref", &format!("refs/heads/{BRANCH}"), "main"],
+    );
+    s.push_other(BRANCH, "theirs.txt");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert_eq!(s.hub_state().prs[0].state, "OPEN", "別人的 PR 不關");
 
     let s = site("tidy-never-pushed");
     s.opened(1);
