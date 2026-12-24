@@ -778,6 +778,36 @@ fn taking_back_a_dropped_leftover_from_the_page() {
     assert_eq!(from, [items[0]]);
 }
 
+/// 讀取端開不了時〔拿回來〕回沒成功，而且什麼都還沒動：先寫再開的話，會回沒成功卻已經拿回來。
+#[test]
+fn taking_back_changes_nothing_when_the_file_cannot_be_read() {
+    let mut w = World::full("web-press-take-back-unread");
+    let list = vec![
+        left("手機寬度按鈕太擠", "you", "拉開間距"),
+        left("還有一件", "you", "照畫面改"),
+    ];
+    let source = w.wrap("source", "收藏頁改版", list);
+    let item = w.reader.leftovers(source).unwrap()[0].id;
+    let how = SettleHow::Dropped {
+        why: Words::new("跟另一件重複").unwrap(),
+    };
+    let by = By::Cli;
+    let act = SettleAct {
+        item,
+        how,
+        said: None,
+        by,
+    };
+    w.h.settle(act).unwrap();
+    let all = json!({"format": 4, "button": "B81", "action": "leftover_take_back", "job": null,
+        "version": null, "check": {"leftover": item}, "input": null});
+    let row = press::outer::find("B81", "leftover_take_back").unwrap();
+    let nowhere = w.db.with_extension("gone");
+    let gate = Gate::new(true);
+    assert!(press::outer::press(&nowhere, &w.h, row, &all, NOW, &gate).is_err());
+    assert_eq!(settled(&w, item).0, "dropped");
+}
+
 /// 因為「工作甲在做」劃掉的剩事，不是變成甲的那件：放棄甲時放回清單，不能跟著記成不用做。
 #[test]
 fn a_leftover_the_job_was_covering_goes_back_on_the_list() {

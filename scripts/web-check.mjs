@@ -1476,6 +1476,17 @@ async function checkWrap(browser, url, fx) {
       }
       await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
     }
+    // 還沒決定去處的那排（左欄「還沒決定」）：從剩事來的，〔放棄〕旁邊也要寫剩事會去哪。
+    await page.click('#side [data-entry="undecided"]');
+    if (!(await appear(page, '#panel .dropnote', 5000))) bad.push('還沒決定去處那排的〔放棄〕旁邊沒寫剩事會去哪');
+    else if (!(await page.textContent('#panel .dropnote')).includes('那件剩事一起記成不用做')) bad.push(`還沒決定去處那排寫「${await page.textContent('#panel .dropnote')}」`);
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      const m = await measure(page);
+      if (m.hscroll || m.findings.length) bad.push(`drop-undecided 寬 ${width} ${m.hscroll ? '有橫向捲動' : m.findings[0].detail}`);
+      await snap(page, { path: join(outDir(), `wrap-up-drop-undecided-${width}.png`) });
+    }
+    await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
     return bad;
   });
 }
