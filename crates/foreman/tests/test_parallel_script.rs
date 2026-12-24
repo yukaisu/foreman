@@ -884,10 +884,76 @@ fn a_name_list_that_cannot_be_right_exits_two() {
     .into_iter()
     .enumerate()
     {
-        let (ran, _) = run_named(&format!("tp-names-{i}"), flag, names);
+        let (ran, red) = run_named(&format!("tp-names-{i}"), flag, names);
         assert_eq!(ran.code, Some(2), "{flag} {names:?}：{}", ran.all);
+        assert_eq!(red, None, "{flag} {names:?}");
         assert!(started(&ran).is_empty(), "{flag} {names:?}");
     }
+}
+
+/// 兩種名單同時給：不知道要聽哪一個，停下。
+#[test]
+fn skip_and_only_together_exit_two() {
+    let dir = scratch("tp-both-names");
+    std::fs::write(dir.join("n"), "fake/a\n").unwrap();
+    let n = dir.join("n");
+    let n = n.to_str().unwrap();
+    let ran = run_script(&dir, &["--skip", n, "--only", n]);
+    assert_eq!(ran.code, Some(2), "{}", ran.all);
+}
+
+/// 不帶 `--list` 的那條路：文件範例沒過，同時有一個檔也紅。名單要有 `*`，不然只重跑那個檔，範例的紅就不見了。
+/// `cargo` 是假的，照真的那支的格式回一個測試檔。
+#[test]
+fn a_red_doc_example_is_marked_too() {
+    let dir = scratch("tp-doc");
+    let list = write_fakes(&dir, &[fake("a", "exit 1")]);
+    let exe = std::fs::read_to_string(list).unwrap();
+    let exe = exe.split('\t').next().unwrap().to_string();
+    exec_file::write(
+        &dir.join("bin/cargo"),
+        &format!(
+            r#"#!/bin/sh
+case "$*" in
+metadata*) echo '{{"packages":[{{"targets":[{{"test":true,"kind":["test"]}}]}}]}}' ;;
+*--no-run*) echo '{{"reason":"compiler-artifact","profile":{{"test":true}},"executable":"{exe}","manifest_path":"{}/crates/fake/Cargo.toml","target":{{"kind":["test"],"name":"a"}}}}' ;;
+*--doc*) echo 範例壞了; exit 101 ;;
+esac
+"#,
+            dir.display()
+        ),
+    );
+    let path = std::env::var("PATH").unwrap();
+    let mut cmd = clean("bash");
+    cmd.env("PATH", format!("{}:{path}", dir.join("bin").display()))
+        .env("FOREMAN_TEST_LOCK", dir.join("lock"))
+        .arg(dir.join("scripts/test-parallel.sh"));
+    let ran = finish(&dir, cmd);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(ran.all.contains("範例壞了"), "{}", ran.all);
+    let red = std::fs::read_to_string(dir.join("target/checks/red-tests.txt")).unwrap();
+    assert_eq!(red, "fake/a\n*\n");
+}
+
+/// 起測試的那層自己出錯（`xargs` 換成跑完回 5 的）：每個檔都過也不能算過，而且說不出是哪個檔。
+#[test]
+fn a_failing_launcher_is_marked_too() {
+    let dir = scratch("tp-xargs");
+    let list = write_fakes(&dir, &[fake("a", "exit 0")]);
+    exec_file::write(
+        &dir.join("bin/xargs"),
+        "#!/bin/bash\n/usr/bin/xargs \"$@\"\nexit 5\n",
+    );
+    let path = std::env::var("PATH").unwrap();
+    let mut cmd = clean("bash");
+    cmd.env("PATH", format!("{}:{path}", dir.join("bin").display()))
+        .arg(dir.join("scripts/test-parallel.sh"))
+        .arg("--list")
+        .arg(list);
+    let ran = finish(&dir, cmd);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    let red = std::fs::read_to_string(dir.join("target/checks/red-tests.txt")).unwrap();
+    assert_eq!(red, "*\n");
 }
 
 /// 除了紅的檔，還有說不出是哪個檔的紅時，名單多一行 `*`：只重跑名單上的會漏掉它。

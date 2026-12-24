@@ -55,8 +55,10 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 /// 記下怎麼被叫的；整行比中 `$BAD` 的前 `$TIMES` 次回 1。
+/// `$SLOW` 比中的那一步先睡 2 秒，醒來記一行「睡完了」（驗叫停用）。
 const DID: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
+case "$*" in ${SLOW:-none}) sleep 2; echo 睡完了 >> "$LOG" ;; esac
 n=$(grep -cxF -- "$*" "$LOG")
 case "$*" in ${BAD:-none}) [ "$n" -gt "${TIMES:-99}" ] || exit 1 ;; esac
 exit 0
@@ -309,6 +311,7 @@ fn small_picks_the_long_tests_that_the_change_touches() {
         (".github/workflows/ci.yml", BOTH),
         ("scripts/checks.sh", BOTH),
         ("scripts/test-parallel.sh", BOTH),
+        ("crates/foreman/build_support/x.rs", BOTH),
         // 都沒關係的。
         ("crates/foreman/src/main.rs", &[]),
         ("crates/foreman/tests/quick.rs", &[]),
@@ -322,6 +325,11 @@ fn small_picks_the_long_tests_that_the_change_touches() {
     }
     assert_eq!(s.picked(), [""; 0], "什麼都沒改");
 
+    // 挑選的那支自己：改了要全跑。內容得還能跑，所以只在最後加一行註解。
+    let picker = std::fs::read_to_string(s.repo().join("scripts/long-tests.mjs")).unwrap();
+    s.write("scripts/long-tests.mjs", &format!("{picker}// 改了\n"));
+    assert_eq!(s.picked(), BOTH);
+    s.reset();
     // 提交了的也算，不只看工作樹。
     s.write("docs/說明 一.md", "改了\n");
     s.commit("改一個檔");
@@ -366,6 +374,75 @@ fn what_is_not_picked_is_skipped_for_real() {
     );
 }
 
+/// 挑選的那支印到一半壞掉：印出來的不算數，久的全跑，而且不會說成「挑到 0 個」。
+#[test]
+fn a_broken_picker_runs_every_long_test() {
+    let s = Site::new("broken-picker");
+    s.write(
+        "scripts/long-tests.mjs",
+        "console.log('foreman/slow_store'); process.exitCode = 1;\n",
+    );
+    let ran = s.run(&["small"], &[]);
+    assert!(
+        ran.log.contains(&"test-parallel".to_string()),
+        "{:?}",
+        ran.log
+    );
+    assert!(
+        ran.all.contains("久的全跑") && !ran.all.contains("挑到"),
+        "{}",
+        ran.all
+    );
+}
+
+/// 叫停就停：正在跑的那一步一起停，後面的不跑、不留結果；不能當成「這一步紅了」再跑一次。
+/// Ctrl-C 送給整組，`kill` 只送給腳本自己，兩種都要。
+#[test]
+fn stopping_it_stops_the_running_step() {
+    use std::os::unix::process::CommandExt;
+    let s = Site::new("stop");
+    for (signal, whole_group, code) in [("INT", true, 130), ("TERM", false, 143)] {
+        let log = s.dir.join("stop.log");
+        std::fs::write(&log, "").unwrap();
+        s.write("target/checks/result.txt", "全過\n");
+        let path = std::env::var("PATH").unwrap();
+        let mut child = Command::new("bash")
+            .arg(s.repo().join("scripts/checks.sh"))
+            .arg("full")
+            .env("PATH", format!("{}:{path}", s.dir.join("bin").display()))
+            .env("LOG", &log)
+            .env("SLOW", "test-parallel")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let lines = || std::fs::read_to_string(&log).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !lines().contains("test-parallel") {
+            assert!(
+                std::time::Instant::now() < until,
+                "30 秒還沒跑到測試那步：{}",
+                lines()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let to = format!("{}{}", if whole_group { "-" } else { "" }, child.id());
+        let sent = Command::new("kill")
+            .args(["-s", signal, "--", &to])
+            .status();
+        assert!(sent.unwrap().success());
+        assert_eq!(child.wait().unwrap().code(), Some(code), "{signal}");
+        assert!(
+            !s.repo().join("target/checks/result.txt").exists(),
+            "{signal}：留著結果"
+        );
+        // 沒停的話，睡完會多記一行、後面的步驟也會記。
+        std::thread::sleep(std::time::Duration::from_millis(2300));
+        assert_eq!(lines().lines().last(), Some("test-parallel"), "{signal}");
+    }
+}
+
 /// 比不出改了什麼：沒指定時全跑；有指定就停下，不能當成什麼都沒改。
 #[test]
 fn an_unknown_base_never_means_nothing_changed() {
@@ -379,6 +456,22 @@ fn an_unknown_base_never_means_nothing_changed() {
         "{}",
         ran.all
     );
+
+    // 找得到要比的提交，但比的那一步失敗。
+    let real = Command::new("bash")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    exec_file::write(
+        &s.dir.join("bin/git"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" != diff ] || exit 1\nexec {} \"$@\"\n",
+            said(&real).trim()
+        ),
+    );
+    let ran = s.run(&["small", "--base", "HEAD"], &[]);
+    assert_eq!((ran.code, ran.log.len()), (Some(2), 0), "{}", ran.all);
+    std::fs::remove_file(s.dir.join("bin/git")).unwrap();
 
     // GitHub 上只抓一層：沒有前一筆可以比。
     s.write("README.md", "二\n");
@@ -421,6 +514,8 @@ fn small_opens_the_browser_only_for_screen_changes() {
         "web/css/中文.css",
         "web/index.html",
         "web/fixtures/a.json",
+        "web/assets/a.svg",
+        "scripts/web-check.mjs",
         "web/security-headers.json",
         "scripts/web-dev.mjs",
     ] {
@@ -496,6 +591,9 @@ fn full_runs_everything_and_any_red_makes_it_red() {
         let fixed = [0, 1, 3].contains(&i);
         assert_eq!(times, if fixed { 1 } else { 2 }, "{bad} 跑了幾次");
     }
+    let ran = s.run(&["full", "--no-browser"], &[]);
+    assert_eq!(ran.log, FULL[..5]);
+    assert!(ran.result.contains("沒跑：瀏覽器\n"), "{}", ran.result);
     // 小檢查紅了不重跑。
     let ran = s.run(&["small"], &[("BAD", "test-parallel*")]);
     assert_eq!((ran.code, ran.last()), (Some(1), "紅：測試"), "{}", ran.all);
@@ -576,11 +674,14 @@ fn bad_arguments_exit_two() {
         &["both"],
         &["small", "--bogus"],
         &["small", "--base"],
+        &["small", "--base", "nope"],
         &["full", "--base", "HEAD"],
     ] {
+        s.write("target/checks/result.txt", "全過\n");
         let ran = s.run(args, &[]);
         assert_eq!(ran.code, Some(2), "{args:?}：{}", ran.all);
         assert!(ran.log.is_empty(), "{args:?}：{:?}", ran.log);
+        assert_eq!(ran.result, "", "{args:?}：留著上一次的結果");
     }
 }
 
@@ -643,9 +744,21 @@ fn problems_in_the_list_are_named() {
     assert!(check().1.contains("沒有久的測試認領：tables/new.toml"));
     s.reset();
 
+    // 不用再解釋的留著也算錯。
+    let list = s.repo().join("scripts/long-tests.mjs");
+    let text = std::fs::read_to_string(&list).unwrap();
+    s.write(
+        "scripts/long-tests.mjs",
+        &set_table(&text, "READS_ANYWAY", "\n  'slow_web docs': '以前會讀',"),
+    );
+    assert!(check().1.contains("「slow_web docs」用不到了"));
+    s.reset();
+
     // 久的測試直接讀的檔沒寫進它的路徑：幾種寫法、寫在共用模組裡、先存成變數或函式再接。
     let root = "Path::new(env!(\"CARGO_MANIFEST_DIR\"))";
     for (file, text) in [
+        ("slow_store.rs", "fn a() {\n    read(format!(\"{}/../../docs/guide.md\", env!(\"CARGO_MANIFEST_DIR\")));\n}\n".into()),
+        ("slow_store.rs", format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    file(\"docs/guide.md\");\n}}\n")),
         (
             "slow_store.rs",
             "const A: &str = include_str!(\"../../../docs/guide.md\");\n".to_string(),
@@ -681,6 +794,18 @@ fn problems_in_the_list_are_named() {
             said.starts_with("slow_store 會讀 docs/guide.md"),
             "{text}\n{said}"
         );
+        s.reset();
+    }
+    // 看不出是哪個檔的寫法也要說，不能當成沒讀。
+    for text in [
+        format!("fn a() {{\n    let top = {root}.join(\"../..\");\n    for f in [\"docs/guide.md\"] {{\n        read(top.join(f));\n    }}\n}}\n"),
+        "fn a() {\n    let d = env!(\"CARGO_MANIFEST_DIR\");\n    read(format!(\"{d}/../../docs/guide.md\"));\n}\n".into(),
+        format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    file(name);\n}}\n"),
+    ] {
+        s.write("crates/foreman/tests/slow_web.rs", &text);
+        let (code, said) = check();
+        assert_eq!(code, Some(1), "沒看到：{text}");
+        assert!(said.starts_with("slow_web 會讀 repo 根目錄底下的檔"), "{text}\n{said}");
         s.reset();
     }
 }

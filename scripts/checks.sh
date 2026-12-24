@@ -23,6 +23,11 @@ usage() {
   echo "      bash scripts/checks.sh full [--no-browser] [--list]" >&2
   exit 2
 }
+cd "$(dirname "$0")/.." || exit 2
+out=target/checks
+# 一開始就刪上一次的結果：這次停在哪裡都不會留著舊的「全過」。只列不跑時不動它。
+case " $* " in *" --list "*) ;; *) rm -f "$out/result.txt" ;; esac
+
 mode=${1:-}
 case "$mode" in small | full) shift ;; *) usage "第一個參數要是 small 或 full" ;; esac
 base=""
@@ -42,8 +47,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-cd "$(dirname "$0")/.." || exit 2
-out=target/checks
 red=$out/red-tests.txt   # test-parallel.sh 寫的：這次不過的測試檔
 again=$out/red-first.txt # 大檢查第一次紅的那幾個，第二次只跑它們
 tmp=$(mktemp -d) || exit 2
@@ -81,8 +84,12 @@ fi
 
 joined() { awk 'NR > 1 { printf "、" } { printf "%s", $0 }'; }
 if [ "$mode" = small ]; then
-  node scripts/long-tests.mjs --names | grep -vxF -f "$tmp/skip" > "$tmp/picked"
-  echo "久的測試檔挑到 $(wc -l < "$tmp/picked") 個：$(joined < "$tmp/picked")"
+  if node scripts/long-tests.mjs --names > "$tmp/names"; then
+    grep -vxF -f "$tmp/skip" "$tmp/names" > "$tmp/picked"
+    echo "久的測試檔挑到 $(wc -l < "$tmp/picked") 個：$(joined < "$tmp/picked")"
+  else
+    echo "久的測試檔全跑（列不出有哪幾個）"
+  fi
   echo "留給大檢查 $(wc -l < "$tmp/skip") 個：$(joined < "$tmp/skip")"
 fi
 
@@ -99,18 +106,40 @@ which_red() {
   echo "（$n）"
 }
 
+# 每一步自己一組（set -m），這支被叫停時整組一起停：不然測試會繼續跑、一直拿著整台電腦共用的鎖；
+# 按 Ctrl-C 也會被當成「這一步紅了」，接著往下跑，最後還可能印「全過」。
+group=""
+together() {
+  set -m
+  "$@" &
+  group=$!
+  set +m
+  local rc=0
+  wait "$group" || rc=$?
+  group=""
+  return "$rc"
+}
+stopped() {
+  echo "被叫停了：正在跑的那一步一起停" >&2
+  if [ -n "$group" ]; then kill -TERM -- "-$group" 2> /dev/null || true; fi
+  exit "$1"
+}
+trap 'stopped 129' HUP
+trap 'stopped 130' INT
+trap 'stopped 143' TERM
+
 # step <名字> <紅了再跑的指令，沒有就 -> <指令…>
 step() {
   local name=$1 retry=$2 rc=0 start=$SECONDS said note=""
   shift 2
   if [ "$list" = yes ]; then names+=("$name"); return; fi
   echo "==== $name"
-  "$@" || rc=$?
+  together "$@" || rc=$?
   said=過
   if [ "$rc" -ne 0 ] && [ "$mode" = full ] && [ "$retry" != - ]; then
     echo "==== $name：第一次紅，再跑一次"
     rc=0
-    "$retry" "$@" || rc=$?
+    together "$retry" "$@" || rc=$?
     if [ "$rc" -eq 0 ]; then said="第一次紅，再跑過了"; fi
   fi
   if [ "$name" = 測試 ]; then
@@ -142,13 +171,11 @@ rerun_tests() {
 web_tests() { node --test web/tests/*.test.mjs; }
 real_browser() {
   cargo build --locked -p foreman || return 1
-  node scripts/web-check.mjs --foreman "${CARGO_TARGET_DIR:-target}/debug/foreman" --out target/web-shots-real
+  # 這支直接叫剛編好的開發版下指令，不經 cargo，跟 test-parallel.sh 一樣補「當成你本人」（見 .cargo/config.toml）。
+  FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}" node scripts/web-check.mjs --foreman "${CARGO_TARGET_DIR:-target}/debug/foreman" --out target/web-shots-real
 }
 
-if [ "$list" = no ]; then
-  mkdir -p "$out"
-  rm -f "$out/result.txt"
-fi
+if [ "$list" = no ]; then mkdir -p "$out"; fi
 step 排版 - cargo fmt --all --check
 step clippy - cargo clippy --workspace --all-targets --locked -- -D warnings
 step 測試 rerun_tests run_tests

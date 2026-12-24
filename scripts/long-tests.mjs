@@ -79,6 +79,7 @@ const LONG = {
 // 久的測試讀了、但刻意不認領的檔：`測試檔 路徑` → 理由。
 const ONLY_UPGRADE = '只從那個資料夾讀改版表與它指到的提示詞，兩個都已經認領';
 const READS_ANYWAY = {
+  'redteam_run .': '只拿 repo 根目錄當工作資料夾，叫的那支與它用到的已經認領',
   'stage_four_walk tables': '整個資料夾抄一份，走的只有 code-change.toml 與它指到的檔，已經認領',
   'upgrade_hundred tables': ONLY_UPGRADE,
   'job_upgrade tables': ONLY_UPGRADE,
@@ -158,7 +159,7 @@ function skipped(changed) {
 }
 
 // 測試檔直接讀的 repo 檔：include_str!／include_bytes!，與從 CARGO_MANIFEST_DIR 接出來的（先存成變數、寫成函式再接的也跟）。
-// 變數接變數（`dir.join(name)`）看不出是哪個檔，那時算「讀整個資料夾」。
+// 接的是變數（`dir.join(name)`）、或寫法認不得時，看不出是哪個檔，算「讀整個資料夾」；從 repo 根目錄接的就是 `.`。
 function readsOf(texts) {
   const out = new Set();
   const under = (base, more) => posix.normalize(`${base}/${more.split('{')[0]}`).replace(/\/$/, '');
@@ -166,15 +167,17 @@ function readsOf(texts) {
   const JOINS = String.raw`((?:\s*\.join\(\s*(?:format!\(\s*)?"[^"]*"\s*\)?\))*)`;
   const follow = (base, joins) => [...joins.matchAll(/"([^"]*)"/g)].reduce((at, m) => under(at, m[1]), base);
   const fns = new Map();
+  const taking = new Map(); // 收一個參數、接在後面的：`repo_file("README.md")`
   // 從 `text` 裡的一段開頭（`start`，代表 `base`）接出來的每一條路徑；存成變數的往後跟到那個函式結束。
   const chase = (text, start, base) => {
     for (const m of text.matchAll(new RegExp(start + JOINS, 'g'))) {
       const path = follow(base, m[1]);
       const before = text.slice(0, m.index);
       const kept = before.match(/let (\w+)(?:: [\w<>&:]+)? =\s*(?:std::path::)?$/)?.[1];
-      const fn = before.match(/fn (\w+)\(\) -> PathBuf \{\s*(?:std::path::)?$/)?.[1];
-      if (fn) { fns.set(fn, path); continue; }
+      const [, fn, arg] = before.match(/fn (\w+)\((?:(\w+): [^)]*)?\) -> PathBuf \{\s*(?:std::path::)?$/) ?? [];
       const scope = text.slice(m.index + m[0].length).split(/\n}/)[0];
+      if (fn && !arg) { fns.set(fn, path); continue; }
+      if (fn && new RegExp(String.raw`^\s*\.join\(${arg}\)\s*$`).test(scope)) { taking.set(fn, path); continue; }
       if (kept && new RegExp(String.raw`\b${kept}\s*\.join\(\s*(?:format!\(\s*)?"`).test(scope)) chase(scope, String.raw`\b${kept}\b(?=\s*\.join\()`, path);
       else out.add(path);
     }
@@ -184,16 +187,22 @@ function readsOf(texts) {
     for (const m of text.matchAll(/env!\("CARGO_MANIFEST_DIR"\),\s*"(\/[^"]+)"/g)) out.add(under('crates/foreman', m[1]));
     for (const m of text.matchAll(/"\{\}(\/[^"]+)",\s*env!\("CARGO_MANIFEST_DIR"\)/g)) out.add(under('crates/foreman', m[1]));
     chase(text, START, 'crates/foreman');
+    // 其他寫法（先把 env! 存成字串再拼）認不得。
+    const known = new RegExp(String.raw`${START}|env!\("CARGO_MANIFEST_DIR"\),\s*"\/|"\{\}\/[^"]+",\s*env!\("CARGO_MANIFEST_DIR"\)`, 'g');
+    if (text.replace(known, '').includes('env!("CARGO_MANIFEST_DIR")')) out.add('.');
   }
   for (const [name, base] of fns) for (const text of texts.values()) chase(text, String.raw`\b${name}\(\)(?=\s*\.join\()`, base);
-  return [...out].filter((p) => p !== '.' && p !== 'crates/foreman' && !`${p}/`.startsWith(TESTS));
+  for (const [name, base] of taking) for (const text of texts.values()) {
+    for (const m of text.matchAll(new RegExp(String.raw`(?<!fn )\b${name}\(\s*(?:"([^"]*)")?`, 'g'))) out.add(m[1] ? under(base, m[1]) : base);
+  }
+  return [...out].filter((p) => !`${p}/`.startsWith(TESTS));
 }
 
 function problems() {
   const out = [];
   const list = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: REPO, maxBuffer: 1 << 28 });
   const files = list.toString().split('\0').filter((f) => f && has(f));
-  const lost = (p) => !files.some((f) => f.startsWith(p));
+  const lost = (p) => p !== '.' && !files.some((f) => f.startsWith(p));
   const excused = new Set();
   const covered = (p, paths) => starts(p, paths) || starts(`${p}/`, paths) || starts(p, ALL);
   for (const [name, paths] of Object.entries(LONG)) {
@@ -203,7 +212,7 @@ function problems() {
     for (const p of readsOf(sources(name))) {
       if (lost(p) || covered(p, paths)) continue;
       if (READS_ANYWAY[`${name} ${p}`]) excused.add(`${name} ${p}`);
-      else out.push(`${name} 會讀 ${p}，但它的路徑沒寫到：加進去，或在 READS_ANYWAY 寫為什麼不用`);
+      else out.push(`${name} 會讀 ${p === '.' ? 'repo 根目錄底下的檔（看不出是哪個，在 READS_ANYWAY 寫 \'' + name + ' .\'）' : p}，但它的路徑沒寫到：加進去，或在 READS_ANYWAY 寫為什麼不用`);
     }
   }
   for (const k of Object.keys(READS_ANYWAY)) if (!excused.has(k)) out.push(`READS_ANYWAY 的「${k}」用不到了，拿掉`);

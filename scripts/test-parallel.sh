@@ -38,6 +38,10 @@ usage() {
   echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔]" >&2
   exit 2
 }
+# 先刪上一次的紅名單：這次停在參數、編譯或哪裡，都不會被當成這次紅的。
+red="$(realpath "$(dirname "$0")/..")/target/checks/red-tests.txt"
+rm -f "$red"
+
 list_file=""
 expect=""
 skip_file=""
@@ -127,10 +131,6 @@ wait_for_turn() {
   flock "$fd"
   echo "等了 $(($(date +%s) - since)) 秒，輪到這套"
 }
-
-# 先刪上一次的：這次在編譯就停時，才不會被當成這次紅的。
-red="$PWD/target/checks/red-tests.txt"
-rm -f "$red"
 
 run=$(mktemp -d)
 trap 'rm -rf "$run"' EXIT
