@@ -345,6 +345,7 @@ fn only_what_the_order_asked_for_is_passed_on() {
         to_user: Vec::new(),
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let report = |o: &Order| match event_of(2, f.clone(), Some(o)).0 {
         Event::Passed { report, .. } => report,

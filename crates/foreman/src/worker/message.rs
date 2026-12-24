@@ -460,68 +460,69 @@ pub struct DeletedTest {
 }
 
 impl FormSaid {
-    /// 從 AI 交的表格讀這七樣。每一樣各自讀：形狀不對、內容不合格的當沒交，名字列在第二個值；
-    /// AI 說「過」時有任何一樣不合格，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
+    /// 從 AI 交的表格讀這七樣。每一樣各自讀，第二個值逐條寫哪一格為什麼不合格（給 AI 照著改、也給人看）；
+    /// AI 說「過」時有任何一條，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
+    /// 文字與刪掉的測試一筆一筆看：好的留、壞的不收；示意圖與題目是一整組，有一筆壞就整組不收。
     /// 不合格的意思：文字的種類不認得、同一種交兩份、內容空白（資料檔每次執行每種只收一份、不收空的）；
-    /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::answerable`。短句空白的當沒交，不算不合格。
+    /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::trouble`。短句空白的當沒交，不算不合格。
     /// 能不能自己做，與剩下的事（有一件不合格，`SaidLeftover::complete`，就整樣）不合格當沒交，不列進第二個值：這裡不知道這一格要不要交，
     /// 列進去的話別的流程順手多填、填壞的，整格會被判成讀不懂。該交的那格由 `gave.rs` 請 AI 補。
-    pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<&'static str>) {
-        /// 沒交、或讀得懂而且合格，回那一樣；不合格回 `None`。
-        fn one<T: Default + DeserializeOwned>(
-            form: Option<&serde_json::Value>,
-            key: &str,
-            ok: impl Fn(&T) -> bool,
-        ) -> Option<T> {
-            match form.and_then(|f| f.get(key)) {
-                None => Some(T::default()),
-                Some(v) => serde_json::from_value(v.clone()).ok().filter(ok),
+    pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<String>) {
+        let get = |key: &str| form.and_then(|f| f.get(key));
+        let mut bad = Vec::new();
+        let mut texts: Vec<SaidText> = Vec::new();
+        for (k, t) in good_rows::<SaidText>("texts", get("texts"), &mut bad) {
+            if !TEXT_KINDS.contains(&t.kind.as_str()) {
+                bad.push(format!("texts 第 {k} 筆的 kind 不認得：{}", t.kind));
+            } else if t.body.trim().is_empty() {
+                bad.push(format!("texts 第 {k} 筆的 body 是空的"));
+            } else if texts.iter().any(|before| before.kind == t.kind) {
+                bad.push(format!("texts 第 {k} 筆：{} 交了兩份", t.kind));
+            } else {
+                texts.push(t);
             }
         }
-        let mut bad = Vec::new();
-        let texts = one(form, "texts", |list: &Vec<SaidText>| {
-            list.iter().enumerate().all(|(i, t)| {
-                TEXT_KINDS.contains(&t.kind.as_str())
-                    && !t.body.trim().is_empty()
-                    && list.iter().take(i).all(|before| before.kind != t.kind)
-            })
+        let mut deleted_tests: Vec<DeletedTest> = Vec::new();
+        for (k, d) in good_rows::<DeletedTest>("deleted_tests", get("deleted_tests"), &mut bad) {
+            if d.test.trim().is_empty() {
+                bad.push(format!("deleted_tests 第 {k} 筆的 test 是空的"));
+            } else if d.why.trim().is_empty() {
+                bad.push(format!("deleted_tests 第 {k} 筆的 why 是空的"));
+            } else {
+                deleted_tests.push(d);
+            }
+        }
+        let mockups = whole("mockups", get("mockups"), &mut bad, |p: &String| {
+            p.trim().is_empty().then_some("路徑是空的")
         });
-        let summary = one(form, "summary", |_: &Summary| true).map(Summary::without_blanks);
-        let mockups = one(form, "mockups", |list: &Vec<String>| {
-            list.iter().all(|p| !p.trim().is_empty())
-        });
-        let deleted_tests = one(form, "deleted_tests", |list: &Vec<DeletedTest>| {
-            list.iter()
-                .all(|d| !d.test.trim().is_empty() && !d.why.trim().is_empty())
-        });
-        let questions = one(form, "questions", |list: &Vec<SaidQuestion>| {
-            list.iter().all(SaidQuestion::answerable)
-        });
-        let leftovers = (form.and_then(|f| f.get("leftovers")))
+        let questions = whole(
+            "questions",
+            get("questions"),
+            &mut bad,
+            SaidQuestion::trouble,
+        );
+        let summary = match get("summary").map(|v| serde_json::from_value::<Summary>(v.clone())) {
+            None => Summary::default(),
+            Some(Ok(summary)) => summary.without_blanks(),
+            Some(Err(e)) => {
+                bad.push(format!("summary 的格式不對：{e}"));
+                Summary::default()
+            }
+        };
+        let leftovers = get("leftovers")
             .and_then(|v| serde_json::from_value::<Vec<SaidLeftover>>(v.clone()).ok())
             .filter(|list| list.iter().all(SaidLeftover::complete));
-        let start_check = (form.and_then(|f| f.get("start_check")))
+        let start_check = get("start_check")
             .and_then(|v| serde_json::from_value::<StartCheck>(v.clone()).ok())
             .filter(StartCheck::complete);
-        for (name, fine) in [
-            ("texts", texts.is_some()),
-            ("summary", summary.is_some()),
-            ("mockups", mockups.is_some()),
-            ("deleted_tests", deleted_tests.is_some()),
-            ("questions", questions.is_some()),
-        ] {
-            if !fine {
-                bad.push(name);
-            }
-        }
         let said = FormSaid {
-            texts: texts.unwrap_or_default(),
-            summary: summary.unwrap_or_default(),
-            mockups: mockups.unwrap_or_default(),
-            deleted_tests: deleted_tests.unwrap_or_default(),
+            texts,
+            summary,
+            mockups,
+            deleted_tests,
             leftovers,
             start_check,
-            questions: questions.unwrap_or_default(),
+            questions,
         };
         (said, bad)
     }
@@ -554,6 +555,88 @@ impl FormSaid {
             self.start_check = before.start_check;
         }
         self.summary.fill_from(before.summary);
+    }
+}
+
+/// 表格裡的一個清單，一筆一筆讀：回讀得懂的（帶第幾筆，從 1 算），讀不懂的寫進 `bad`；沒填是空的。
+pub(super) fn good_rows<T: DeserializeOwned>(
+    key: &str,
+    list: Option<&serde_json::Value>,
+    bad: &mut Vec<String>,
+) -> Vec<(usize, T)> {
+    let Some(list) = list else {
+        return Vec::new();
+    };
+    let Some(list) = list.as_array() else {
+        bad.push(format!("{key} 的格式不對：要是清單"));
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (v, k) in list.iter().zip(1..) {
+        match serde_json::from_value::<T>(v.clone()) {
+            Ok(row) => out.push((k, row)),
+            Err(e) => bad.push(format!("{key} 第 {k} 筆的格式不對：{e}")),
+        }
+    }
+    out
+}
+
+/// 一整組的清單：每一筆都讀得懂、`trouble` 都說沒事才收；有一筆壞就整組不收，壞在哪幾筆寫進 `bad`。
+fn whole<T: DeserializeOwned>(
+    key: &str,
+    list: Option<&serde_json::Value>,
+    bad: &mut Vec<String>,
+    trouble: impl Fn(&T) -> Option<&'static str>,
+) -> Vec<T> {
+    let before = bad.len();
+    let rows = good_rows::<T>(key, list, bad);
+    for (k, row) in &rows {
+        if let Some(why) = trouble(row) {
+            bad.push(format!("{key} 第 {k} 筆：{why}"));
+        }
+    }
+    if bad.len() > before {
+        return Vec::new();
+    }
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// 讀不懂的結果表（`Line::BadResult`）：哪一格、為什麼，與其他讀得懂的部分（重交時漏掉的拿它補）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BadForm {
+    /// 給 AI 照著改，也寫進停下的原因。
+    pub problems: Vec<String>,
+    pub files: Option<FilesSaid>,
+    pub crit: CriteriaSaid,
+    pub form: FormSaid,
+}
+
+/// 哪一格不合格最多列幾條、一條最多幾個字：原句可能帶 AI 填的整段字，這些會送回給 AI、也寫進停下的原因。
+const MAX_PROBLEMS: usize = 20;
+const PROBLEM_CHARS: usize = 500;
+
+impl BadForm {
+    /// `problems` 至少一條；太多、太長的在這裡截。
+    pub fn new(
+        mut problems: Vec<String>,
+        files: Option<FilesSaid>,
+        crit: CriteriaSaid,
+        form: FormSaid,
+    ) -> BadForm {
+        let more = problems.len().saturating_sub(MAX_PROBLEMS);
+        problems.truncate(MAX_PROBLEMS);
+        for p in &mut problems {
+            *p = super::chat::cut(p, PROBLEM_CHARS);
+        }
+        if more > 0 {
+            problems.push(format!("還有 {more} 處"));
+        }
+        BadForm {
+            problems,
+            files,
+            crit,
+            form,
+        }
     }
 }
 
@@ -714,6 +797,10 @@ pub struct Finish {
     /// 這次執行的起點比過了。沒寫（被砍、舊的結果檔、派工單沒有 `watch`）是沒比過：下一次開始前補比。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compared: bool,
+    /// 這次執行工人自己處理過、沒有停下的事，一件一句（結果讀不懂請 AI 重交）。做成了也留著，查得到多常發生；
+    /// 控制程式派工不看，`claude-check` 第 10～12 項拿它註記。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub again: Vec<String>,
 }
 
 /// AI 報的額度，照 Claude Code 的額度事件（`rate_limit_event` 的 `rate_limit_info`）抄：最上層的狀態與重算時間、每一段用了幾成。

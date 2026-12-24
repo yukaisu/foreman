@@ -29,7 +29,7 @@ use foreman_core::said::{
     DROP_AS, LEFTOVER_KINDS, LEFTOVERS, LINE_NAMES, LINES_FOR, MOCKUP, TEXT_KINDS,
 };
 use foreman_core::table::Value as FactValue;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -218,6 +218,8 @@ fn every_recorded_line_is_classified() {
         ("result-asking", Want::Asking(2)),
         ("result-outside-form-handmade", Want::BadResult),
         ("result-no-form-handmade", Want::BadResult),
+        // 2026-12-24 用 2.1.358 接本機假伺服器錄：AI 每次都填不准的值，Claude Code 請它改到第 5 次放棄。
+        ("result-form-retries", Want::BadResult),
         // 2026-12-15 用 2.1.347 錄：設定資料夾是空的（沒登入）時的結果行，算 Claude Code 回報出錯。
         (
             "result-logged-out",
@@ -422,6 +424,108 @@ fn notes_reach_the_result_file() {
     assert_eq!(f.ai_error, None);
     assert_eq!(f.api_key_source.as_deref(), Some("none"));
     assert!(f.result_line_at.is_some());
+}
+
+/// 讀不懂的結果寫得出哪一格、為什麼，其他讀得懂的部分留著（重交時漏掉的拿它補）。
+#[test]
+fn unreadable_results_say_which_field() {
+    let base: Value = serde_json::from_str(&fixture("result-passed-handmade")).unwrap();
+    let bad = |form: Value| {
+        let mut line = base.clone();
+        line["structured_output"] = form;
+        match ClaudeCode.classify(&line.to_string()) {
+            Line::BadResult(bad) => *bad,
+            other => panic!("{line} 判成 {other:?}"),
+        }
+    };
+    let file = json!([{"path": "a", "change": "added"}]);
+    let rows = [
+        (Value::Null, "沒有交結果表"),
+        (json!({"did": "x", "files": []}), "outcome 沒填"),
+        (
+            json!({"outcome": "done", "did": "x", "files": []}),
+            "outcome 是 done，要是 passed、failed、asking 其中一個",
+        ),
+        (json!({"outcome": "passed"}), "did 與 files 沒填"),
+        (
+            json!({"outcome": "passed", "did": "x"}),
+            "files 沒填（沒有改檔就交空清單）",
+        ),
+        (
+            json!({"outcome": "passed", "files": []}),
+            "did 沒填或不是文字",
+        ),
+        (
+            json!({"outcome": "passed", "did": "x", "files": [file[0], {"path": "b", "change": "renamed"}]}),
+            "files 第 2 筆的格式不對：unknown variant `renamed`, expected one of `added`, `modified`, `deleted`",
+        ),
+        (
+            json!({"outcome": "passed", "did": "x", "files": file, "children": [{"table": "t"}]}),
+            "children 第 1 筆的格式不對：missing field `title`",
+        ),
+        (
+            json!({"outcome": "passed", "did": "x", "files": file, "criteria": "一條"}),
+            "criteria 的格式不對：要是清單",
+        ),
+        (
+            json!({"outcome": "asking"}),
+            "outcome 是 asking，questions 卻沒有題目",
+        ),
+    ];
+    for (form, want) in rows {
+        assert_eq!(bad(form.clone()).problems, vec![want], "{form}");
+    }
+
+    // 兩格壞：兩條都寫；三筆刪掉的測試壞一筆，好的兩筆、改檔清單、完成條件都留著。
+    let got = bad(json!({
+        "outcome": "passed", "did": "x", "files": file, "criteria": ["一條"],
+        "criteria_check": [{"quote": "q", "verdict": "maybe", "evidence": "e"}],
+        "texts": [{"kind": "plan", "body": "全文"}],
+        "deleted_tests": [{"test": "t1", "why": "w1"}, {"test": "t2", "why": " "}, {"test": "t3", "why": "w3"}],
+    }));
+    assert_eq!(
+        got.problems,
+        vec![
+            "deleted_tests 第 2 筆的 why 是空的",
+            "criteria_check 第 1 筆的格式不對：unknown variant `maybe`, expected one of `met`, `not_met`, `cant_tell`",
+        ]
+    );
+    assert_eq!(got.files.unwrap().files.len(), 1);
+    assert_eq!(got.crit.criteria, Some(vec!["一條".to_string()]));
+    assert_eq!(got.form.texts[0].body, "全文");
+    let kept: Vec<&str> = (got.form.deleted_tests.iter())
+        .map(|d| d.test.as_str())
+        .collect();
+    assert_eq!(kept, ["t1", "t3"]);
+
+    // Claude Code 請 AI 改到放棄：照它寫的原句；沒寫原句也說得出是什麼事。
+    let Line::BadResult(got) = ClaudeCode.classify(&fixture("result-form-retries")) else {
+        panic!("應該是讀不懂");
+    };
+    assert!(
+        got.problems[0].contains("/outcome: must be equal to one of"),
+        "{got:?}"
+    );
+    let mut line: Value = serde_json::from_str(&fixture("result-form-retries")).unwrap();
+    line["errors"] = json!([]);
+    let Line::BadResult(got) = ClaudeCode.classify(&line.to_string()) else {
+        panic!("應該是讀不懂");
+    };
+    assert_eq!(got.problems, vec!["結果表填了幾次都不合格式"]);
+    // 同一行又說模型判斷沒開著：停下，不能再叫 AI 重交。
+    line["permission_denials"] =
+        json!([{"tool_name": "Bash", "auto_mode_unchecked": "no_check_in_session"}]);
+    assert!(matches!(
+        ClaudeCode.classify(&line.to_string()),
+        Line::Result(Outcome::Broken { reason }, ..) if reason.contains("模型判斷沒開著")
+    ));
+    // 沒登入的停下原因看得到是沒登入（跟斷線只差這一欄）。
+    let Line::Result(Outcome::Broken { reason }, ..) =
+        ClaudeCode.classify(&fixture("result-logged-out"))
+    else {
+        panic!("沒登入應該停下");
+    };
+    assert!(reason.contains("api_error=no_credential"), "{reason}");
 }
 
 /// 接不回對話的原因寫出是哪一段；表格外的字、子工作少標題都算讀不懂。
@@ -889,8 +993,18 @@ fn malformed_form_fields_are_not_taken_silently() {
         } else {
             vec!["ok.png".to_string()]
         };
+        // 同一種交兩份：第一份是好的，留著。
+        let texts = if what == "同一種文字交兩份" {
+            vec![SaidText {
+                kind: "plan".to_string(),
+                body: "一".to_string(),
+            }]
+        } else {
+            Vec::new()
+        };
         let want = FormSaid {
             mockups,
+            texts,
             ..FormSaid::default()
         };
         assert_eq!(*said, want, "{what}");

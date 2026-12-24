@@ -1,6 +1,6 @@
 //! AI 說「過」時，工人拿它交的改檔清單（「做了什麼、改了哪些檔」）對自己取回的清單：
 //! 上半是對照本身的每一條規則（`compare.rs` 檔頭 1～7），下半是工人整段流程：對上照舊過；
-//! 對不上接回同一段對話補正一輪，補正後對上算過，還是對不上、補正那輪說不過、沒交就結束各有一列；補正那輪被砍不寫結果，
+//! 對不上、或結果表讀不懂時接回同一段對話補正一輪，補正後對上算過，還是對不上、補正那輪說不過、沒交就結束各有一列；補正那輪被砍不寫結果，
 //! 重派後題目請 AI 把前面幾次改的也列進來。
 //!
 //! 邊界：上半直接叫 `compare`／`judge`，清單是手組的；下半 AI 是一小段 `/bin/sh`（照題目是不是補正那一句決定演哪一輪），
@@ -329,6 +329,8 @@ fn judge_only_checks_passed_with_a_list() {
 
 /// 補正那一輪的題目開頭（工人寫的），AI 照它分辨現在是哪一輪。
 const FIX_HEAD: &str = "你說這一格過了";
+/// 請 AI 重交讀不懂的結果表時，題目的開頭。
+const UNREAD_HEAD: &str = "你交的結果讀不懂";
 
 struct Case {
     work: PathBuf,
@@ -361,7 +363,7 @@ impl Case {
         let script = format!(
             r#"P='{p}'; printf '{{"type":"session","id":"%s"}}\n' "$1"; IFS= read -r line;
 case "$line" in
-  *{FIX_HEAD}*) printf '%s' "$line" > "$P/prompt-2"; {fix} ;;
+  *{FIX_HEAD}*|*{UNREAD_HEAD}*) printf '%s' "$line" > "$P/prompt-2"; {fix} ;;
   *) printf '%s' "$line" > "$P/prompt-1"; {first} ;;
 esac"#
         );
@@ -470,6 +472,92 @@ fn what_round_one_said_survives_the_fix_round() {
         "deleted_tests": [{"test": "t1", "why": "w1"}, {"test": "t2", "why": "new"}],
     });
     assert_eq!(got, want);
+}
+
+/// 結果表有一格填壞：接回同一段對話請 AI 重交，題目寫哪一格、為什麼。只補那一格也過：第一次填對的都還在。
+#[test]
+fn a_bad_field_is_handed_in_again_and_the_rest_survives() {
+    let c = case("form-bad");
+    let first = r#"{"texts":[{"kind":"plan","body":"plan-1"}],"summary":{"asks":"s1"},"deleted_tests":[{"test":"t1","why":"w1"},{"test":"t2","why":" "},{"test":"t3","why":"w3"}]}"#;
+    let first = with_form(LIST_A, first).replacen(
+        r#""form""#,
+        r#""criteria":["c1"],"criteria_check":[{"quote":"q","verdict":"met","evidence":"e"}],"form""#,
+        1,
+    );
+    let fix = r#"{"deleted_tests":[{"test":"t2","why":"w2"}]}"#;
+    let (dir, _) = c.order(
+        2,
+        &act("echo a > a.txt", &first),
+        &act("true", &with_form(LIST_A, fix)),
+    );
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let asked = prompt(&dir, 2);
+    assert!(
+        asked.contains("- deleted_tests 第 2 筆的 why 是空的"),
+        "{asked}"
+    );
+    assert!(asked.contains("每一欄都要填，包括上次填對的"), "{asked}");
+    assert!(!asked.contains("請改檔"), "不重送原本的題目：{asked}");
+    let f = finish(&dir);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    assert_eq!(f.files_check.unwrap().verdict, Verdict::Matched);
+    assert_eq!(f.criteria_said, Some(vec!["c1".to_string()]));
+    assert_eq!(f.criteria_check.unwrap().len(), 1);
+    let form = serde_json::to_value(f.form.unwrap()).unwrap();
+    assert_eq!(form["texts"][0]["body"], "plan-1");
+    assert_eq!(form["summary"]["asks"], "s1");
+    assert_eq!(
+        form["deleted_tests"],
+        serde_json::json!([{"test": "t1", "why": "w1"}, {"test": "t3", "why": "w3"}, {"test": "t2", "why": "w2"}])
+    );
+    assert_eq!(
+        f.again,
+        vec!["結果讀不懂，請 AI 重交：deleted_tests 第 2 筆的 why 是空的"]
+    );
+}
+
+/// 兩次都填壞：停下，原因寫第二次壞在哪一格，AI 不會再被叫第三次。
+#[test]
+fn a_bad_form_twice_stops_with_the_field() {
+    let c = case("form-bad-twice");
+    let bad = |why: &str| {
+        let form = format!(r#"{{"deleted_tests":[{{"test":"{why}","why":""}}]}}"#);
+        act("echo x >> n.txt", &with_form("[]", &form))
+    };
+    let (dir, _) = c.order(2, &bad("t1"), &bad(""));
+    run_worker(&dir);
+    let f = finish(&dir);
+    let Outcome::Broken { reason } = &f.outcome else {
+        panic!("應該停下：{f:?}");
+    };
+    assert_eq!(
+        reason,
+        "AI 交的結果讀不懂，請它重交過一次還是不行：\n- deleted_tests 第 1 筆的 test 是空的"
+    );
+    assert_eq!(f.again.len(), 1);
+    let rounds = std::fs::read_to_string(c.work.join("n.txt")).unwrap();
+    assert_eq!(rounds, "x\nx\n", "AI 一共起兩次");
+}
+
+/// 重交過了、換成改檔清單對不上：唯一一次已經用掉，停下。
+#[test]
+fn a_bad_form_uses_up_the_only_fix_round() {
+    let c = case("form-bad-then-gaps");
+    let (dir, _) = c.order(
+        2,
+        &act("echo a > a.txt", &with_form(LIST_A, r#"{"summary":3}"#)),
+        &act("echo x >> n.txt", &passed_with(LIST_A)),
+    );
+    run_worker(&dir);
+    let Outcome::Broken { reason } = finish(&dir).outcome else {
+        panic!("應該停下");
+    };
+    assert!(
+        reason.contains("改檔清單跟實際改動對不上（1 處）："),
+        "{reason}"
+    );
+    assert!(reason.ends_with("- 新增了 n.txt，沒列出來"), "{reason}");
 }
 
 /// 補正那一輪 AI 起不來（第一輪把自己刪了）：沒做完，第一輪交的文字還在結果檔。
@@ -681,6 +769,32 @@ fn no_session_cannot_fix() {
     };
     assert!(reason.contains("AI 沒報對話編號、沒法補正"), "{reason}");
     assert!(reason.ends_with("- 新增了 a.txt，沒列出來"), "{reason}");
+}
+
+/// AI 沒報對話編號、結果表又讀不懂：沒法請它重交，直接停下、寫哪一格。
+#[test]
+fn no_session_cannot_hand_in_again() {
+    let c = case("form-bad-no-session");
+    let dir = c.runs.join("j7-r2");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad = act("echo x >> n.txt", r#"{"type":"result"}"#);
+    let mut o = order("請改檔", sh(&format!("IFS= read -r line; {bad}")));
+    o.ai.cwd = Some(c.work.clone());
+    write_order(&dir, &o).unwrap();
+    run_worker(&dir);
+    let f = finish(&dir);
+    assert_eq!(
+        f.outcome,
+        Outcome::Broken {
+            reason: "AI 交的結果讀不懂，AI 沒報對話編號、沒法請它重交：\n- outcome 沒填"
+                .to_string()
+        }
+    );
+    assert!(f.again.is_empty(), "{f:?}");
+    assert_eq!(
+        std::fs::read_to_string(c.work.join("n.txt")).unwrap(),
+        "x\n"
+    );
 }
 
 /// 派工單沒要對：清單錯也照 AI 說的過，對照記成沒對。

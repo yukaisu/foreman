@@ -14,6 +14,9 @@
 //! 補正後對上算過；還是對不上、或沒法補正，結果改成沒做完、原因逐條寫差在哪。不走步驟表的「不過」：那會退回表裡指定的格子，
 //! 常常不是列錯的這一格。補正最多一輪。
 //!
+//! 結果表讀不懂（哪一格不合格、沒附表）：也接回同一段對話請 AI 把整張表重交，跟補正共用那一輪；讀得懂的部分留著，
+//! 重交時漏掉的拿它補。還是讀不懂、或沒有對話編號，算沒做完、原因逐條寫哪一格。
+//!
 //! 這一格要交的文字、短句、示意圖（派工單的 `gives`、`lines`，`gave.rs`）少了：併進同一輪補正；補完還少算不過，
 //! 照步驟表的 `on_fail` 走。
 //!
@@ -40,7 +43,7 @@
 //! - 對話編號記不進紀錄檔（磁碟滿、沒權限）：錯誤輸出印一行、照樣做完。紀錄檔跟結果檔在同一個上層資料夾，
 //!   那裡壞了結果多半也寫不進去、控制程式會重派；真的只有紀錄檔寫不進去時，代價是下一次開新對話、AI 不記得前面
 //!   （結果檔的 `conversation_id` 還查得到用的是哪一段）。
-//! - 不重試：起 AI 失敗、寫結果失敗都交給控制程式重派。
+//! - 起 AI 失敗、寫結果失敗不重試：都交給控制程式重派。
 //! - 不清舊的執行資料夾、不存 AI 每一行輸出的全文（之後清資料夾與看輸出全文的功能各自處理）。
 //! - 不擋同一個資料夾同時有兩個工人：交給系統起時，同一次執行只會有一個同名的單位在跑（`service.rs` 的 `Services::start` 同名回 `AlreadyThere`），
 //!   所以檔不加鎖、暫存檔名固定。
@@ -181,6 +184,8 @@ struct Said {
     to_user: Vec<String>,
     criteria_version: Option<u32>,
     quote_first_gaps: Vec<String>,
+    /// 這次執行自己處理過、沒停下的事（`Finish::again`）；換輪不清。
+    again: Vec<String>,
 }
 
 impl Said {
@@ -589,6 +594,24 @@ pub fn main(dir: &Path) -> u8 {
     let mut first_quote: Vec<String> = Vec::new();
     let mut first_form = FormSaid::default();
     let mut first_crit = CriteriaSaid::default();
+    // 這次執行已經起過幾次 AI：題目的編號接著數，不會跟前面那幾次重複。
+    let mut nth = 0;
+    // 接回同一段對話 `id`、送 `text`：同一份回報、同一個 `Collector`，只換一個 AI。
+    let mut resume = |id: &str, text: &str| -> Result<Running, NotResumed> {
+        lock(&seen).next_round();
+        alive.store(true, Ordering::SeqCst);
+        keeper.started();
+        let talk = Talk::Resume(id.to_string());
+        let mut running =
+            start_ai(dir, &order, &launcher, &talk, &root, &ends).map_err(NotResumed::Start)?;
+        // 送話換到這一輪的輸入；上一輪送了沒讀到的當成沒送過，這一輪重送。
+        lock(&chat).next_round(&running.slot);
+        nth += 1;
+        let uuid = prompt_uuid(order.run, nth);
+        (running.send(launcher.as_ref(), &order, &seen, text, &uuid))
+            .map_err(NotResumed::Unconfirmed)?;
+        Ok(running)
+    };
     loop {
         let (status, gave_up) = running.wait(&seen, &alive, limit);
         // 回報還不停：收回改動、對照完才停（補正那一輪也照常回報）。提早離開的兩條路各自在離開前停。
@@ -719,16 +742,15 @@ pub fn main(dir: &Path) -> u8 {
         } else {
             ai
         };
+        // 這一輪交的讀不懂時，哪一格、為什麼。
+        let mut problems = Vec::new();
         let (outcome, files_said, mut crit, mut form) = match taken {
             Some(Line::Result(outcome, said, crit, form)) => (outcome, said, crit, *form),
-            Some(Line::BadResult(raw)) => (
-                Outcome::Broken {
-                    reason: format!("AI 交的結果讀不懂：{}", head(&raw)),
-                },
-                None,
-                CriteriaSaid::default(),
-                FormSaid::default(),
-            ),
+            Some(Line::BadResult(bad)) => {
+                problems = bad.problems;
+                let reason = unreadable(&problems, round2);
+                (Outcome::Broken { reason }, bad.files, bad.crit, bad.form)
+            }
             _ => (
                 Outcome::Broken {
                     reason: format!("AI 沒交結果就結束（結束碼 {}）", code_text(status)),
@@ -748,6 +770,7 @@ pub fn main(dir: &Path) -> u8 {
         // 逐條結果也沿用：題目說交過的不用再交，少交剩下的事而補正時多半只補那樣。
         crit.criteria = crit.criteria.or(first_crit.criteria.take());
         crit.check = crit.check.or(first_crit.check.take());
+        let was = outcome.clone();
         // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
         let (outcome, ai, check) = wrap_up(
             dir,
@@ -758,32 +781,32 @@ pub fn main(dir: &Path) -> u8 {
             files_said.as_ref(),
             ai,
         );
+        // 收不回改動（`wrap_up` 只有這時會換掉結果）：重交了也收不回來，不請它重交。
+        if outcome != was {
+            problems.clear();
+        }
         // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
         let quote = quote_gaps(&order, &outcome, &crit);
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
         let gave = gave::check(&order, &outcome, &form, &crit, work);
         // 寫不進暫存處（磁碟滿、權限）：不請 AI 補，直接算沒做完（下面換掉結果）。
-        // 第一輪對不上（改檔清單或抄的原文）或少交、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、
-        // 同一個起 AI 的函式）。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
+        // 第一輪讀不懂、對不上（改檔清單或抄的原文）或少交、AI 報過對話編號：接回同一段對話補正一輪。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
         if !round2
             && gave.broken.is_none()
-            && (check.verdict == Verdict::Gaps || !quote.is_empty() || !gave.short.is_empty())
+            && (check.verdict == Verdict::Gaps
+                || !quote.is_empty()
+                || !gave.short.is_empty()
+                || !problems.is_empty())
             && let Some(id) = &session
         {
-            lock(&seen).next_round();
-            alive.store(true, Ordering::SeqCst);
-            keeper.started();
-            running = match start_ai(
-                dir,
-                &order,
-                &launcher,
-                &Talk::Resume(id.clone()),
-                &root,
-                &ends,
-            ) {
+            if !problems.is_empty() {
+                let what = format!("結果讀不懂，請 AI 重交：{}", problems.join("；"));
+                lock(&seen).said.again.push(what);
+            }
+            running = match resume(id, &fix_prompt(&check, &quote, &gave, &problems)) {
                 Ok(running) => running,
-                Err(why) => {
+                Err(NotResumed::Start(why)) => {
                     beats.stop();
                     let why = format!("補正時 AI 起不來：{why}");
                     let mut said = lock(&seen).said.clone();
@@ -802,19 +825,11 @@ pub fn main(dir: &Path) -> u8 {
                         said,
                     );
                 }
+                Err(NotResumed::Unconfirmed(why)) => {
+                    beats.stop();
+                    return unconfirmed(dir, &order, &keeper, &seen, &why, started);
+                }
             };
-            // 送話換到這一輪的輸入；第一輪送了沒讀到的當成沒送過，這一輪重送。
-            lock(&chat).next_round(&running.slot);
-            if let Err(why) = running.send(
-                launcher.as_ref(),
-                &order,
-                &seen,
-                &fix_prompt(&check, &quote, &gave),
-                &prompt_uuid(order.run, 1),
-            ) {
-                beats.stop();
-                return unconfirmed(dir, &order, &keeper, &seen, &why, started);
-            }
             round2 = true;
             // 第一輪有對清單（對上或對不上）就記著：補正那一輪的清單照同一套規矩判（`settle`），
             // 只為抄錯補正、補正那輪清單反而對不上或沒交，一樣算沒做完。沒對清單的格子兩輪都不對。
@@ -911,6 +926,14 @@ struct Running {
     child: Child,
     pub(super) slot: Arc<Mutex<StdinSlot>>,
     drained: Receiver<()>,
+}
+
+/// 接回同一段對話時為什麼沒接成。
+enum NotResumed {
+    /// AI 起不來。
+    Start(String),
+    /// 起來了、沒確認「會先問」（見 `Running::confirm`）。
+    Unconfirmed(String),
 }
 
 /// 「讀輸出」那條執行緒要帶走的共用狀態。
@@ -1196,9 +1219,33 @@ fn gaps_reason(check: &FilesCheck, extra: &str) -> String {
     text
 }
 
-/// 補正那一輪的題目：差在哪逐條，請 AI 補做或照實重交。
-fn fix_prompt(check: &FilesCheck, quote: &[String], gave: &Gave) -> String {
+/// 結果表讀不懂時停下的原因，逐條寫哪一格。`again` 是已經請它重交過一次；沒重交過就停下的，是沒有對話編號可以接回。
+fn unreadable(problems: &[String], again: bool) -> String {
+    let how = if again {
+        "，請它重交過一次還是不行"
+    } else {
+        "，AI 沒報對話編號、沒法請它重交"
+    };
+    let mut text = format!("AI 交的結果讀不懂{how}：");
+    for p in problems {
+        text.push_str(&format!("\n- {p}"));
+    }
+    text
+}
+
+/// 補正那一輪的題目：差在哪逐條，請 AI 補做或照實重交。`problems` 有值是結果表讀不懂：那時別的都沒得比，只請它重交整張。
+fn fix_prompt(check: &FilesCheck, quote: &[String], gave: &Gave, problems: &[String]) -> String {
     let mut text = String::new();
+    if !problems.is_empty() {
+        text.push_str("你交的結果讀不懂，這一次不算：\n");
+        for p in problems {
+            text.push_str(&format!("- {p}\n"));
+        }
+        text.push_str(
+            "做過的事不用重做。把整張表重新交一次，每一欄都要填，包括上次填對的；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n",
+        );
+        return text;
+    }
     if check.verdict == Verdict::Gaps {
         text.push_str(&format!(
             "你說這一格過了，但你交的改檔清單跟實際改動對不上（{} 處）：\n",
@@ -2101,6 +2148,7 @@ fn deliver(
         quote_first_gaps: said.quote_first_gaps,
         changed,
         compared: keeper.compared(),
+        again: said.again,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {

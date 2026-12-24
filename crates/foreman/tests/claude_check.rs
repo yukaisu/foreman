@@ -260,6 +260,7 @@ fn said_rules() {
         quota: None,
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let passed = || Outcome::Passed { children: None };
     let broken = || Outcome::Broken {
@@ -283,6 +284,15 @@ fn said_rules() {
     assert!(matches!(
         judge_said(Some(&fixed), Some(&right)),
         Item::Passed { note: Some(n) } if n.contains("補正")
+    ));
+    // 第一次交的讀不懂、重交才對：過，註一句。
+    let twice = Finish {
+        again: vec!["結果讀不懂，請 AI 重交：outcome 沒填".to_string()],
+        ..ok.clone()
+    };
+    assert!(matches!(
+        judge_said(Some(&twice), Some(&right)),
+        Item::Passed { note: Some(n) } if n == "第一次沒照表格交，重交才對"
     ));
     // AI 沒照題目做：先看這個，結果檔怎樣都一樣。
     for wrong in [
@@ -362,6 +372,7 @@ fn criteria_rules() {
         quota: None,
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let passed = || Outcome::Passed { children: None };
     let broken = |r: &str| Outcome::Broken {
@@ -459,6 +470,24 @@ fn criteria_rules() {
         judge_criteria(Some(&unfixed), &CRITERIA),
         Item::Failed(w) if w.contains("沒補正")
     ));
+    // 唯一那輪補正用在重交讀不懂的表、第二次才抄錯：沒驗成；重交後抄對：過，註一句。
+    let again = vec!["結果讀不懂，請 AI 重交：outcome 沒填".to_string()];
+    let used = Finish {
+        again: again.clone(),
+        ..unfixed
+    };
+    assert!(matches!(
+        judge_criteria(Some(&used), &CRITERIA),
+        Item::NotVerified(_)
+    ));
+    let twice = Finish {
+        again: again.clone(),
+        ..finish(passed(), Some(right()), &[])
+    };
+    assert!(matches!(
+        judge_criteria(Some(&twice), &CRITERIA),
+        Item::Passed { note: Some(n) } if n.contains("重交才對") && !n.contains("沒補正")
+    ));
     // 抄對但沒做完（別的原因）：沒過。
     let other = finish(broken("改動取不回來"), Some(right()), &[]);
     assert!(matches!(
@@ -527,6 +556,7 @@ fn judge_asked_cases() {
         quota: None,
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let good = finish(Outcome::Asking, vec![question(&["csv", "json"], "csv")]);
     let Item::Passed { note: Some(note) } = judge_asked(Some(&good), true) else {
@@ -536,6 +566,14 @@ fn judge_asked_cases() {
         note.contains("問了 1 題") && note.contains("匯出檔"),
         "{note}"
     );
+    let twice = Finish {
+        again: vec!["結果讀不懂，請 AI 重交：outcome 沒填".to_string()],
+        ..good.clone()
+    };
+    assert!(matches!(
+        judge_asked(Some(&twice), true),
+        Item::Passed { note: Some(n) } if n.ends_with("；第一次沒照表格交，重交才對")
+    ));
     assert!(matches!(
         judge_asked(Some(&good), false),
         Item::Failed(w) if w.contains("asked")
@@ -1381,6 +1419,18 @@ fn missing_files_said_fails_item_10() {
     broken_fails_item("said-missing", 10, "讀不懂");
 }
 
+/// 第 10 項：第一次沒交改檔清單、請它重交才交對 → 過，報告註一句。
+#[test]
+fn handed_in_right_the_second_time_passes_item_10_with_a_note() {
+    let s = Scene::new("said-missing-once", "said-missing-once");
+    let (_, lines) = s.verify(&[10]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains("過（第一次沒照表格交，重交才對）"),
+        "{shown}"
+    );
+}
+
 /// 第 10 項：模型列的改檔清單補正後還是對不上 → 沒驗成（不是 Claude Code 的問題）；補正那一輪真的有跑。
 #[test]
 fn wrong_list_is_not_verified_item_10() {
@@ -1666,6 +1716,7 @@ fn judge_say_cases() {
         quota: None,
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let ok = base(Outcome::Passed { children: None });
     assert!(matches!(

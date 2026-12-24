@@ -516,6 +516,7 @@ impl Rig {
             to_user: Vec::new(),
             changed: None,
             compared: false,
+            again: Vec::new(),
         };
         write_finish(&dir, &f).unwrap();
     }

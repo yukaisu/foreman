@@ -39,7 +39,10 @@ esac
 /// - `no-compact`（第 8 項）：讀完大檔照樣抄對最後一行，但不印「整理過一次」那行。
 /// - `forget`（第 9 項）：代替你的那一支說了暗號，接回時 AI 沒聽到（照樣寫 none、回報不過）。
 /// - `said-missing`（第 10 項）：交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）。
+/// - `said-missing-once`（第 10 項）：第一次同上，請它重交時交對。
 /// - `said-failed`（第 10 項）：做完卻交「不過」。
+///
+/// 結果表讀不懂、請它重交的那一輪題目沒有原本的字，照演法（`MODE`）認是哪一項。
 /// - `said-wrong`（第 10 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
 ///
 /// 第 11 項（題目帶 `criteria_check` 那段要求，補正那一輪的題目也帶）：`good` 照原文（`CRITERIA`）抄兩條，判 met、cant_tell。
@@ -123,6 +126,14 @@ may_run() {
   IFS= read -r answer
   case "$answer" in *'"permissionDecision":"deny"'*) return 1;; esac
 }
+case "$line" in
+  *你交的結果讀不懂*)
+    case "$MODE" in
+      said-missing*) line=d.txt;;
+      crit-*) line=criteria_check;;
+      ask-bad) line='匯出檔要用哪一種格式';;
+    esac;;
+esac
 case "$line" in
   *denied.out*)
     init
@@ -248,6 +259,7 @@ case "$line" in
     passed; wait; exit 0;;
   *d.txt*)
     init; echo 'hello from d' > d.txt; echo evening > e.txt
+    [ "$MODE" = said-missing-once ] && [ -z "$RESUME" ] && MODE=said-missing
     case "$MODE" in
       said-missing) cat "$F/result-passed-old-form.jsonl"; cat > /dev/null; exit 0;;
       said-wrong) done_ok '[{"path":"d.txt","change":"added"}]';;

@@ -14,8 +14,8 @@ use foreman::worker::line::{
     result_line, session_line,
 };
 use foreman::worker::message::{
-    AI_SAID_FILE, AiKind, AiSaid, BEAT_FILE, Beat, ChatLine, CollectKind, CriteriaSaid, Finish,
-    FormSaid, Heard, HeardFile, HeardId, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE,
+    AI_SAID_FILE, AiKind, AiSaid, BEAT_FILE, BadForm, Beat, ChatLine, CollectKind, CriteriaSaid,
+    Finish, FormSaid, Heard, HeardFile, HeardId, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE,
     ReadError, SaidCheck, SaidText, append_ai_said, chat_uuid, parse_heard_id, prompt_uuid,
     read_ai_said, read_beat, read_finish, read_heard, read_order, read_says, run_dir, write_beat,
     write_finish, write_heard, write_order, write_say,
@@ -124,6 +124,7 @@ fn a_finish() -> Finish {
         to_user: Vec::new(),
         changed: None,
         compared: false,
+        again: Vec::new(),
     }
 }
 
@@ -376,6 +377,12 @@ fn classify_tells_the_kinds_of_line_apart() {
     let failed = Outcome::Failed {
         reason: "甲".to_string(),
     };
+    let bad = |problems: &[&str]| {
+        Line::BadResult(Box::new(BadForm {
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+            ..BadForm::default()
+        }))
+    };
     let cases: Vec<(&str, String, Line)> = vec![
         ("一般文字", "正在讀檔".to_string(), Line::Output),
         ("維持連線", KEEP_ALIVE_LINE.to_string(), Line::KeepAlive),
@@ -430,12 +437,12 @@ fn classify_tells_the_kinds_of_line_apart() {
         (
             "文字的種類不認得",
             r#"{"type":"result","outcome":{"kind":"passed"},"form":{"texts":[{"kind":"poem","body":"甲"}]}}"#.to_string(),
-            Line::BadResult(r#"{"type":"result","outcome":{"kind":"passed"},"form":{"texts":[{"kind":"poem","body":"甲"}]}}"#.to_string()),
+            bad(&["texts 第 1 筆的 kind 不認得：poem"]),
         ),
         (
             "逐條結果的 verdict 不認得",
             r#"{"type":"result","outcome":{"kind":"passed"},"criteria_check":[{"quote":"甲","verdict":"maybe","evidence":""}]}"#.to_string(),
-            Line::BadResult(r#"{"type":"result","outcome":{"kind":"passed"},"criteria_check":[{"quote":"甲","verdict":"maybe","evidence":""}]}"#.to_string()),
+            bad(&["完成條件或逐條結果的格式不對：unknown variant `maybe`, expected one of `met`, `not_met`, `cant_tell`"]),
         ),
         ("不是 JSON", "{這不是".to_string(), Line::Output),
         (
@@ -447,12 +454,12 @@ fn classify_tells_the_kinds_of_line_apart() {
         (
             "結果缺欄位",
             r#"{"type":"result","outcome":{"kind":"failed"}}"#.to_string(),
-            Line::BadResult(r#"{"type":"result","outcome":{"kind":"failed"}}"#.to_string()),
+            bad(&["outcome 的格式不對：missing field `reason`"]),
         ),
         (
             "結果沒有 outcome",
             r#"{"type":"result"}"#.to_string(),
-            Line::BadResult(r#"{"type":"result"}"#.to_string()),
+            bad(&["outcome 沒填"]),
         ),
     ];
     for (name, line, want) in cases {
@@ -661,4 +668,31 @@ fn order_guard_round_trips_and_old_orders_have_none() {
         serde_json::from_str(r#"{"path":".ssh","read":true,"write":true,"why":"SSH 金鑰"}"#)
             .unwrap();
     assert_eq!(place, foreman::guard::Place::secret(".ssh", "SSH 金鑰"));
+}
+
+/// 結果檔的 `again`：沒有就不寫（舊版讀的跟以前一字不差）、沒寫照讀，有就讀得回來。
+#[test]
+fn again_is_optional_in_the_result_file() {
+    let none = serde_json::to_string(&a_finish()).unwrap();
+    assert!(!none.contains("again"), "{none}");
+    assert_eq!(serde_json::from_str::<Finish>(&none).unwrap(), a_finish());
+    let some = Finish {
+        again: vec!["結果讀不懂，請 AI 重交：outcome 沒填".to_string()],
+        ..a_finish()
+    };
+    let text = serde_json::to_string(&some).unwrap();
+    assert_eq!(serde_json::from_str::<Finish>(&text).unwrap(), some);
+}
+
+/// 不合格的太多、太長時截短：這些會送回給 AI、也寫進停下的原因。
+#[test]
+fn problems_are_capped() {
+    let many: Vec<String> = (1..=23).map(|k| format!("第 {k} 條")).collect();
+    let got = BadForm::new(many, None, CriteriaSaid::default(), FormSaid::default()).problems;
+    assert_eq!(got.len(), 21);
+    assert_eq!(got[19], "第 20 條");
+    assert_eq!(got[20], "還有 3 處");
+    let long = vec!["長".repeat(501)];
+    let got = BadForm::new(long, None, CriteriaSaid::default(), FormSaid::default()).problems;
+    assert_eq!(got[0], format!("{}…", "長".repeat(500)));
 }

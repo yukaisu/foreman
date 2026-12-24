@@ -147,17 +147,27 @@ pub struct SaidOption {
 }
 
 impl SaidQuestion {
-    /// 答得了的題目：有問題、至少兩個選項、選項的字與後果都有寫、代號不空也不重複、預設是其中一個、期限至少一小時。
-    pub fn answerable(&self) -> bool {
+    /// 哪裡讓這一題答不了；答得了回 `None`。答得了：有問題、至少兩個選項、選項的字與後果都有寫、代號不空也不重複、
+    /// 預設是其中一個、期限至少一小時。
+    pub fn trouble(&self) -> Option<&'static str> {
         let keys: Vec<&str> = self.options.iter().map(|o| o.key.trim()).collect();
         let once = |k: &&str| !k.is_empty() && keys.iter().filter(|other| *other == k).count() == 1;
-        !self.text.trim().is_empty()
-            && keys.len() >= 2
-            && keys.iter().all(once)
-            && (self.options.iter())
-                .all(|o| !o.text.trim().is_empty() && !o.outcome.trim().is_empty())
-            && self.options.iter().any(|o| o.key == self.default)
-            && self.due_hours >= 1
+        let blank = |s: &String| s.trim().is_empty();
+        if blank(&self.text) {
+            Some("text 是空的")
+        } else if keys.len() < 2 {
+            Some("options 少於兩個")
+        } else if !keys.iter().all(once) {
+            Some("options 的 key 有空的或重複的")
+        } else if (self.options.iter()).any(|o| blank(&o.text) || blank(&o.outcome)) {
+            Some("options 有一個的 text 或 outcome 是空的")
+        } else if !self.options.iter().any(|o| o.key == self.default) {
+            Some("default 不是任何一個選項的 key")
+        } else if self.due_hours < 1 {
+            Some("due_hours 不到 1")
+        } else {
+            None
+        }
     }
 }
 
