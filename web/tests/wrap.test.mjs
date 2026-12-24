@@ -35,9 +35,11 @@ test('要你的照塊列；AI 在做、時候沒到、晚點提醒、移到暫�
 });
 
 test('沒有人在做的不寫「AI 在做」：拉回本週還沒按開始、還沒決定哪週做、讀不出來', () => {
-  const jobs = [at(11, { state: 'not_started' }), at(12, { place: 'undecided', state: null }), at(13, { state: 'failed', you: { kind: 'unreadable' } })];
-  const w = wrapOf(snap(jobs, [block(5, [became(11), became(12, { you: false }), became(13, { you: false })])]));
-  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['還沒按〔開始〕，在下面總表按', '還沒決定哪週做，在總表「新工作」選', '這件讀不出來，在下面總表處理']);
+  const jobs = [at(11, { state: 'not_started' }), at(12, { place: 'undecided', state: null }), at(13, { state: 'failed', you: { kind: 'unreadable' } }),
+    at(14, { state: 'not_started', approved_waiting_start: true }), at(15, { state: 'ai_gone' }), at(16, { ai: { blocked: { why: 'quota', raw: '' } } })];
+  const w = wrapOf(snap(jobs, [block(5, [became(11), became(12, { you: false }), became(13, { you: false }), became(14), became(15), became(16)])]));
+  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['還沒按〔開始〕，在下面總表按', '還沒決定哪週做，在總表「新工作」選', '這件讀不出來，在下面總表處理',
+    '等你按〔開始寫程式〕，在下面總表按', 'AI 沒在跑，在下面總表按〔重新開始〕', '等額度，原因看下面總表']);
 });
 
 test('〔合併〕只有沒夾帶沒審過的提交、也不是停在失敗時直接給；其他都要先打開看', () => {
@@ -64,6 +66,7 @@ test('兩件指到同一件工作：件數算一次，第二件寫跟哪件一�
   const gone = wrapOf(snap([at(11, { place: 'dropped', state: null, dropped_reason: '改版了。' })], [block(5, [became(11), became(11)])]));
   assert.deepEqual([gone.count, gone.jobs.size], [2, 0]);
   assert.equal(youLine(gone.blocks[0].items[0]), '你放棄了：改版了。要不用做，還是換個做法');
+  assert.equal(youLine({ item: became(11), job: at(11, { place: 'dropped', dropped_reason: '還要嗎？' }) }), '你放棄了：還要嗎？要不用做，還是換個做法');
   const into = wrapOf(snap([at(11, { place: 'dropped', state: null, dropped_reason: '併進：大的', merged_into: { id: 12, title: '大的' } })], [block(5, [became(11)])]));
   assert.equal(youLine(into.blocks[0].items[0]), '併進「大的」了。算在那件裡，還是換個做法');
 });
@@ -95,6 +98,7 @@ test('塊名是 AI 寫的：換行與看不見的字拿掉、括號不會提早�
   assert.equal(said('配置頁\n\u202e再跑\t這句'), '配置頁 再跑 這句');
   assert.equal(said('配置頁」談完。再做「別的'), '配置頁』談完。再做『別的');
   assert.equal(said('👨‍👩‍👧家庭'), '👨‍👩‍👧家庭');
+  assert.equal(said('👩🏽‍💻甲\u200d乙'), '👩🏽‍💻甲 乙');
   assert.equal(said('字'.repeat(41)), `${'字'.repeat(40)}…`);
   assert.equal(said('字'.repeat(40)), '字'.repeat(40));
 });

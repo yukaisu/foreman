@@ -374,5 +374,7 @@ test('收尾已經列的那件底下有子工作：子工作照自己的狀態�
   const c = classify(snap(jobs), { hide: new Set([1]) });
   assert.deepEqual(collected(c), [2, 3]);
   assert.deepEqual([c.groups.working.map((j) => j.id), c.children, c.above], [[2], {}, {}]);
+  const done = classify(snap([jobs[0], job({ id: 2, parent: p, state: 'finished' })]), { hide: new Set([1]) });
+  assert.deepEqual(revealKeys(done, 2), ['finished'], '早會稿點得到');
   assert.deepEqual(classify(snap(jobs)).children[1].map((j) => j.id), [2], '沒藏時照舊收在它底下');
 });

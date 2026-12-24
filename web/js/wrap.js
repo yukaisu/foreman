@@ -4,12 +4,13 @@
 import { fill, h } from './dom.js';
 import { onBoard, slotOf } from './board.js';
 import { button, OPEN_LABEL, rowState, whyLine } from './rows.js';
-import { headline, REVIEW_PICK, snoozeText, waitsText } from './text.js';
+import { blockedLabel, headline, REVIEW_PICK, snoozeText, waitsText } from './text.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
-// 後面還要接字的一句：先拿掉結尾的句號。
-const open = (v) => str(v).replace(/。$/, '');
+// 一句拿掉結尾的句號；後面還要接字時用 stop，剛好留一個句號，問號、驚嘆號結尾的不再加。
+const open = (v) => str(v).replace(/。+$/, '');
+const stop = (v) => open(v).replace(/([^！？!?])$/u, '$1。');
 // 剛做完超過幾件就收起來。
 const DONE_SHOWN = 5;
 
@@ -68,9 +69,9 @@ export function wrapOf(snapshot) {
 // 要你的一件第二行。
 export function youLine({ item, job, same }) {
   if (same) return `跟「${str(same.what)}」一起修`;
-  if (!item.job) return [open(item.advice), open(item.note)].filter(Boolean).join('。');
+  if (!item.job) return str(item.note) ? stop(item.advice) + open(item.note) : open(item.advice);
   if (job.place === 'dropped' && job.merged_into) return `併進「${str(job.merged_into.title)}」了。算在那件裡，還是換個做法`;
-  if (job.place === 'dropped') return `你放棄了：${open(job.dropped_reason) || '沒寫原因'}。要不用做，還是換個做法`;
+  if (job.place === 'dropped') return `你放棄了：${stop(job.dropped_reason) || '沒寫原因。'}要不用做，還是換個做法`;
   if (job.you.kind === 'confirm_start') return 'AI 寫好要改什麼了';
   if (job.you.kind !== 'merge') return headline(job);
   const others = objects(job.pr?.others).length;
@@ -84,14 +85,16 @@ export function idleLine({ item, job }, tz) {
   if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `你移到「${REVIEW_PICK[job.place]}」了，要接著做就拉回本週、再按〔開始〕`;
   if (job?.you?.kind === 'unreadable') return '這件讀不出來，在下面總表處理';
   const slot = job ? slotOf(job) : 'working';
-  if (slot === 'not_started') return '還沒按〔開始〕，在下面總表按';
+  if (slot === 'not_started') return job.approved_waiting_start === true ? '等你按〔開始寫程式〕，在下面總表按' : '還沒按〔開始〕，在下面總表按';
+  if (job?.state === 'ai_gone') return 'AI 沒在跑，在下面總表按〔重新開始〕';
+  if (slot === 'working' && job?.ai?.blocked) return `${blockedLabel(job.ai.blocked.why)}，原因看下面總表`;
   const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz) : 'AI 在做';
   return say.replace(/。$/, '');
 }
 
 export function doneLine(d) {
   const left = !(d.left > 0) ? '' : d.where.length ? `剩 ${d.left} 件，${d.yours < d.left ? '要你的' : ''}在上面${d.where.map((n) => `「${n}」`).join('')}` : `剩 ${d.left} 件現在不用你`;
-  return [open(d.delivered), left].filter(Boolean).join('。');
+  return left ? stop(d.delivered) + left : open(d.delivered);
 }
 
 // 一件該畫哪幾顆 [編號, 字, 樣式]：沒變成工作的、放棄了的用談的，沒有按鈕。
@@ -134,7 +137,7 @@ const quote = (v) => `'${v.replaceAll("'", "'\\''")}'`;
 // 塊名、標題是 AI 寫的字：換行、看不見的字拿掉（接表情用的那個留著），最多 40 字，「」換掉才不會提早收尾。
 const NAME_MAX = 40;
 function shortName(v) {
-  const s = [...str(v).replace(/(?:(?!\u200d)[\s\p{C}])+/gu, ' ').replaceAll('「', '『').replaceAll('」', '』').trim()];
+  const s = [...str(v).replace(/(?:(?!(?<=[\p{Extended_Pictographic}\p{EMod}\ufe0f])\u200d(?=\p{Extended_Pictographic}))[\s\p{C}])+/gu, ' ').replaceAll('「', '『').replaceAll('」', '』').trim()];
   return s.length > NAME_MAX ? `${s.slice(0, NAME_MAX).join('')}…` : s.join('');
 }
 

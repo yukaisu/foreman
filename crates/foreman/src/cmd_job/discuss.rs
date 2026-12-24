@@ -93,9 +93,19 @@ fn now(reader: &Reader, l: &LeftoverRow) -> Result<String, StoreError> {
     };
     let row = &r.row;
     if row.place == Place::Dropped {
+        if let Some(into) = row.merged_into {
+            return Ok(format!(
+                "併進工作 {into} 了。要他決定算在那件裡，還是換個做法"
+            ));
+        }
         let why = plain(row.dropped_reason.as_deref().unwrap_or("沒寫原因"));
         let why = why.trim_end_matches('。');
-        return Ok(format!("放棄了：{why}。要他決定不用做，還是換個做法"));
+        let stop = if why.ends_with(['！', '？', '!', '?']) {
+            ""
+        } else {
+            "。"
+        };
+        return Ok(format!("放棄了：{why}{stop}要他決定不用做，還是換個做法"));
     }
     if row.place == Place::Undecided {
         return Ok(format!(
@@ -120,6 +130,10 @@ fn now(reader: &Reader, l: &LeftoverRow) -> Result<String, StoreError> {
         Some(_) => format!("停下來等他在首頁處理（工作 {id}）"),
         None if row.job.status == Status::Pending => {
             format!("時候沒到，在等，不用跟他談（工作 {id}）")
+        }
+        // 核准過、等他按〔開始寫程式〕的關卡不算等你處理的一類。
+        None if matches!(row.job.status, Status::WaitingYou { .. }) => {
+            format!("停下來等他在首頁按（工作 {id}）")
         }
         None => format!("AI 在做，不用跟他談（工作 {id}）"),
     })

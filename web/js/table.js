@@ -332,7 +332,7 @@ export function reveal(id) {
       onlyHooks.forEach((fn) => fn());
     }
     if (ui.by !== 'state') ui.by = 'state';
-    const keys = revealKeys(classify(view.snapshot), Number(id));
+    const keys = revealKeys(classify(view.snapshot, { hide: wrap?.jobs }), Number(id));
     if (keys === null) return false;
     for (const k of keys) {
       ui.closed.delete(k);
