@@ -2677,7 +2677,7 @@ action = "merge"
 }
 
 /// AI 格子的派工單：這件工作有控制程式那份（開資料夾那格做過）就改用 git 取回、帶那份的位置；
-/// 分支還沒開（計畫階段）不還原。沒有那份的照設定（預設複製）取回、不帶位置。每次派工都重看一次。
+/// 第一個做事的 AI 不還原。沒有那份的照設定（預設複製）取回、不帶位置。每次派工都重看一次。
 #[test]
 fn row_66_ai_order_collects_with_git_only_when_the_control_copy_exists() {
     let mut r = rig("r66");

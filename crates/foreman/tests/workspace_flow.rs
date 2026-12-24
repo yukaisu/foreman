@@ -5,6 +5,7 @@
 //! 實作那格開始時它已經被刪掉，也不會進工作分支（拿掉 `run.rs` 的 `clear_looks`，實作第 3 次看得到它、這支會紅）。
 //! 收尾在刪完 AI 那份、刪完控制程式那份之後各被砍一次，重派照樣刪乾淨，不會把這件工作的東西當成舊工作的搬到旁邊
 //! （巡查派收尾時不叫 `prepare_work`，拿掉那個判斷這支會紅：執行資料夾多出 `.old-`）。
+//! 開分支之前另有一支：換到別格就從主分支開始，同一格再進來留著上一版（`restore_for` 開分支之前那段）。
 //! 另一支：資料檔重建、編號從頭算時，新工作不會接到舊工作的程式碼、控制程式那份與對話。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher<Systemd>`）、真的使用者層 systemd、真的工人（`foreman worker`）、
@@ -15,7 +16,7 @@
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
 //! `watch.rs` 的還原（`restore_for`）改成一律還原，「實作說不過再進一次」那段會紅（第一段被還原掉）；一律不還原，
 //! 「審查退回實作」那段會紅（實作看得到審查的筆記）。每一格派工單帶不帶還原也逐格比。
-//! `restore_for` 第三條（標了的都已取回）只對新表開不出來的舊順序工作有差，這裡守不到（見它的註解）。
+//! `restore_for` 第二條（標了的都已取回）只對新表開不出來的舊順序工作有差，這裡守不到（見它的註解）。
 //!
 //! 保護不到：三個動作被砍在中間（tests/workspace_crash.rs）；真的 Claude Code（之後走到合併那條線用練習 repo 驗）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -105,6 +106,44 @@ kind = "program"
 action = "cleanup"
 "#;
 
+/// 開分支之前那一段：畫圖（要看過）→ 寫計畫 → 審計畫（不過退回寫計畫）→ 核准計畫。
+const BEFORE_BRANCH: &str = r#"title = "開分支之前"
+name = "ws-before-branch"
+format = 4
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "draw"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看圖"
+reject_to = "draw"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "plan-review"
+kind = "ai"
+prompt = "p/a.md"
+on_fail = { back_to = "plan", max = 1 }
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+"#;
+
 /// 收尾頭兩次各停在哪個小步驟之後（學被砍）。
 const CLEANUP_CRASHES: [&str; 2] = ["cleanup:ai", "cleanup:control"];
 
@@ -118,6 +157,8 @@ struct Scripted {
     scripts: Scripts,
     /// 每次起的 AI 格子：（格子名, 第幾次進格, 派工單）。
     orders: Rc<RefCell<Vec<(String, u32, Order)>>>,
+    /// 這幾格第一次起時不真的起工人（學它還沒動手就死掉），巡查會重派。
+    dead_once: Rc<RefCell<Vec<(String, u32)>>>,
     /// 收尾已經學被砍過幾次。
     cleanup_crashed: Rc<RefCell<usize>>,
 }
@@ -131,7 +172,12 @@ impl Services for Scripted {
             let script = script.unwrap_or_else(|| panic!("劇本沒寫 {key:?}"));
             order.prompt = format!("{}\n{script}\n", order.prompt);
             write_order(&dir, &order).unwrap();
-            self.orders.borrow_mut().push((key.0, key.1, order));
+            self.orders.borrow_mut().push((key.0.clone(), key.1, order));
+            let mut dead = self.dead_once.borrow_mut();
+            if let Some(i) = dead.iter().position(|k| *k == key) {
+                dead.remove(i);
+                return Ok(Started::Started);
+            }
         }
         // 收尾：頭兩次在這裡跑到 `CLEANUP_CRASHES` 那一步就停，不真的起（巡查問系統時它不在、也沒有結果，算被砍掉重派）。
         if let Ok(Some(order)) = program_message::read_order(&dir)
@@ -207,6 +253,7 @@ impl Rig {
             inner: Systemd::default(),
             scripts: Rc::default(),
             orders: Rc::default(),
+            dead_once: Rc::default(),
             cleanup_crashed: Rc::default(),
         };
         let watcher =
@@ -238,6 +285,10 @@ impl Rig {
     }
 
     fn open(&self) -> JobId {
+        self.open_table(TABLE)
+    }
+
+    fn open_table(&self, table: &str) -> JobId {
         let read = |path: &str| match path {
             "p/a.md" => Ok("照下面做。\n".to_string()),
             _ => Err(FileError::Missing),
@@ -246,7 +297,7 @@ impl Rig {
             stream: None,
             project: "demo".to_string(),
             title: "示範工作".to_string(),
-            snapshot: freeze(TABLE, &read).unwrap().0,
+            snapshot: freeze(table, &read).unwrap().0,
             given: BTreeMap::new(),
             after: Vec::new(),
             not_before: None,
@@ -285,6 +336,10 @@ impl Rig {
     }
 
     fn approve(&self, job: JobId) {
+        self.answer(job, |run| Event::Approve { run });
+    }
+
+    fn answer(&self, job: JobId, event: impl Fn(u64) -> Event) {
         let Status::WaitingYou { run, .. } = self.status(job) else {
             panic!("沒在等你：{:?}", self.status(job));
         };
@@ -292,7 +347,7 @@ impl Rig {
             Some(Read::Ok(r)) => r.row.version,
             other => panic!("{other:?}"),
         };
-        send(&self.h, job, Event::Approve { run }, Actor::Cli { seen }).unwrap();
+        send(&self.h, job, event(run), Actor::Cli { seen }).unwrap();
     }
 
     /// 每次起 AI 格子的（格子名, 第幾次進格），照順序。
@@ -556,7 +611,7 @@ fn the_whole_small_table_keeps_only_the_implementation() {
     for run in implement_runs {
         assert!(!run_dir(&rig.runs, job, run).join("changes").exists());
     }
-    // 計畫那格開始時還沒開分支：不還原（示意圖被退回時上一版的原始檔還在）。上一格標了改的檔要留（實作再進、審查）不還原；
+    // 計畫是第一個做事的 AI，沒有上一格：不還原。上一格標了改的檔要留（實作再進、審查）不還原；
     // 上一格是不留改動的、留改動的都取回過了（實作第 1、3 次、交接）才還原。
     let restore: Vec<(String, u32, bool)> = (rig.sys.orders.borrow().iter())
         .map(|(s, e, o)| (s.clone(), *e, o.restore))
@@ -628,4 +683,89 @@ fn a_rebuilt_database_does_not_hand_old_code_or_talks_to_job_1() {
         .filter(|n| n.starts_with("j1."))
         .collect();
     assert!(!moved.is_empty(), "舊的控制程式那份該搬到旁邊：{moved:?}");
+}
+
+/// AI 那份跟主分支差在哪（新加、改過、刪掉都算；被略過的不算），結果接在 `record` 後面：一行格子名，後面每個檔一行。
+fn note_changes(step: &str, record: &Path) -> String {
+    format!(
+        "fake: sh (echo {step}; git status --porcelain -uall) >> {}",
+        record.display()
+    )
+}
+
+/// 開分支之前，換到別格就還原成主分支的樣子：審計畫、寫計畫看不到畫圖那格改的檔，畫圖交的圖還在；
+/// 同一格再進來（圖被退回重畫）留著上一版。寫計畫的工人還沒動手就死掉，重派那次照樣還原；
+/// 畫圖那格留下唯讀的資料夾也清得掉。
+#[test]
+fn before_the_branch_each_new_step_starts_from_main() {
+    let mut rig = Rig::new("before-branch");
+    let seen = rig.site.dir.join("seen.txt");
+    rig.script(
+        "draw",
+        1,
+        &[
+            &note_changes("draw-1", &seen),
+            "fake: sh echo '// 半成品' >> src/lib.rs",
+            "fake: sh echo 新頁 > page.html; mkdir -p foreman-to-user target; touch foreman-to-user/a.png target/built",
+            &files(&[("src/lib.rs", "modified"), ("page.html", "added")]),
+        ],
+    );
+    rig.script(
+        "draw",
+        2,
+        &[
+            &note_changes("draw-2", &seen),
+            "fake: sh rm README.md; mkdir locked; touch locked/a; chmod 555 locked",
+            &files(&[("README.md", "deleted"), ("locked/a", "added")]),
+        ],
+    );
+    rig.script(
+        "plan",
+        1,
+        &[
+            &note_changes("plan-1", &seen),
+            &note_if("foreman-to-user/a.png", &seen),
+            &note_if("target/built", &seen),
+            "fake: sh echo 草稿 > draft.md",
+            &files(&[("draft.md", "added")]),
+        ],
+    );
+    rig.script(
+        "plan-review",
+        1,
+        &[
+            &note_changes("plan-review-1", &seen),
+            "fake: sh echo 筆記 > note.md",
+            &files(&[("note.md", "added")]),
+            "fake: result failed 要改一處",
+        ],
+    );
+    rig.script("plan", 2, &[&note_changes("plan-2", &seen), &files(&[])]);
+    rig.script(
+        "plan-review",
+        2,
+        &[&note_changes("plan-review-2", &seen), &files(&[])],
+    );
+    rig.sys.dead_once.borrow_mut().push(("plan".to_string(), 1));
+    let job = rig.open_table(BEFORE_BRANCH);
+    rig.until_it_stops(job);
+    rig.answer(job, |run| Event::Reject {
+        run,
+        note: "再大一點".to_string(),
+    });
+    rig.until_it_stops(job);
+    rig.approve(job);
+    rig.until_it_stops(job);
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "draw-1\ndraw-2\n M src/lib.rs\n?? page.html\nplan-1\n有\n有\nplan-review-1\nplan-2\nplan-review-2\n"
+    );
+    assert_eq!(
+        rig.asked()
+            .iter()
+            .filter(|a| **a == ("plan".to_string(), 1))
+            .count(),
+        2,
+        "寫計畫第一次沒起來，要重派過一次"
+    );
 }
