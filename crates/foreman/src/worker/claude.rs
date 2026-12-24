@@ -5,7 +5,8 @@
 //!
 //! 過不過只看 AI 照固定格式填的那張表（結果行的 `structured_output`），不讀它講的話、不讀結束碼、不讀錯誤訊息的文字
 //! （文字換版本會變）。Claude Code 自己回報出錯（額度、連線、接不回對話）一律算「沒做完」停下等人，不算「不過」：
-//! 「不過」會照步驟表退回前面的格子重做，出錯時退回重做不對。哪幾種出錯值得自動再試，要看過真的額度與連線錯誤
+//! 「不過」會照步驟表退回前面的格子重做，出錯時退回重做不對。
+//! 例外：它請 AI 改結果表改到放棄（`GAVE_UP_FORM`）是 AI 填錯，算讀不懂、請 AI 重交一次。哪幾種出錯值得自動再試，要看過真的額度與連線錯誤
 //! 長什麼樣才分得出來，現在刻意不分。
 
 use super::launch::{Launcher, Talk};
@@ -536,7 +537,8 @@ fn seconds(v: &Value) -> Option<Millis> {
 }
 
 /// 結果行是不是 Claude Code 自己回報出錯：有 `startup_failure_reason`、`is_error` 是真、或 `subtype` 不是 `success`。
-/// `classify_result` 與 `notes` 都照這一個判斷，不會一邊算出錯、一邊不抄原值。
+/// `classify_result` 與 `notes` 都照這一個判斷，不會一邊算出錯、一邊不抄原值；只有 `GAVE_UP_FORM` 那種兩邊不同：
+/// 原值照抄（給人查），判讀算讀不懂、請 AI 重交。
 fn claude_error(value: &Value) -> bool {
     let field = |name: &str| value.get(name).and_then(Value::as_str);
     field("startup_failure_reason").is_some()
@@ -693,10 +695,12 @@ fn broken(reason: String) -> Line {
 fn children(form: Option<&Value>, bad: &mut Vec<String>) -> Option<Vec<ChildSpec>> {
     // 表格准 AI 不填 `facts`，子工作清單的型別要有：補成空的再照那個型別讀（多出欄位、型別不對都讀不懂）。
     let mut list = form?.get("children")?.clone();
-    for item in list.as_array_mut().into_iter().flatten() {
-        if let Some(item) = item.as_object_mut() {
-            item.entry("facts").or_insert_with(|| json!({}));
-        }
+    for (item, k) in list.as_array_mut().into_iter().flatten().zip(1..) {
+        let Some(item) = item.as_object_mut() else {
+            bad.push(format!("children 第 {k} 筆的格式不對：要是物件"));
+            return None;
+        };
+        item.entry("facts").or_insert_with(|| json!({}));
     }
     all_rows("children", Some(&list), bad)
 }

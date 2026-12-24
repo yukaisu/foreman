@@ -744,11 +744,11 @@ pub fn main(dir: &Path) -> u8 {
         };
         // 這一輪交的讀不懂時，哪一格、為什麼。
         let mut problems = Vec::new();
-        let (outcome, files_said, mut crit, mut form) = match taken {
+        let (outcome, mut files_said, mut crit, mut form) = match taken {
             Some(Line::Result(outcome, said, crit, form)) => (outcome, said, crit, *form),
             Some(Line::BadResult(bad)) => {
                 problems = bad.problems;
-                let reason = unreadable(&problems, round2);
+                let reason = unreadable(&problems, round2, session.is_some());
                 (Outcome::Broken { reason }, bad.files, bad.crit, bad.form)
             }
             _ => (
@@ -766,10 +766,15 @@ pub fn main(dir: &Path) -> u8 {
             outcome
         };
         // 補正那一輪沒再交的文字與題目，沿用第一輪的。拿掉它 tests/worker_compare.rs 「第一輪交的沿用」那列會紅。
+        // 題目例外：第一輪說要問、重交時改說過或不過，那幾題就不用問了。
+        if !matches!(outcome, Outcome::Asking) {
+            first_form.questions.clear();
+        }
         form.fill_from(std::mem::take(&mut first_form));
         // 逐條結果也沿用：題目說交過的不用再交，少交剩下的事而補正時多半只補那樣。
         crit.criteria = crit.criteria.or(first_crit.criteria.take());
         crit.check = crit.check.or(first_crit.check.take());
+        let unread = !problems.is_empty();
         let was = outcome.clone();
         // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
         let (outcome, ai, check) = wrap_up(
@@ -843,6 +848,11 @@ pub fn main(dir: &Path) -> u8 {
         }
         // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
         beats.stop();
+        // 最後還是讀不懂：清單與逐條結果不寫進結果檔。寫了的話 `claude-check` 第 10、11 項會當成 AI 有交好、只是列錯抄錯。
+        if unread {
+            files_said = None;
+            crit = CriteriaSaid::default();
+        }
         let (outcome, check) = settle(outcome, check, first, round2);
         // 抄的原文還是不同（補正過、或接不回對話沒法補正）：算沒做完，原因逐條寫。
         let outcome = match outcome {
@@ -1219,12 +1229,13 @@ fn gaps_reason(check: &FilesCheck, extra: &str) -> String {
     text
 }
 
-/// 結果表讀不懂時停下的原因，逐條寫哪一格。`again` 是已經請它重交過一次；沒重交過就停下的，是沒有對話編號可以接回。
-fn unreadable(problems: &[String], again: bool) -> String {
-    let how = if again {
-        "，請它重交過一次還是不行"
-    } else {
-        "，AI 沒報對話編號、沒法請它重交"
+/// 結果表讀不懂時停下的原因，逐條寫哪一格。`again` 是已經請它重交過一次；沒重交過就停下的，是沒有對話編號可以接回
+/// （`talk` 是假的），或改動收不回來（`not_collected` 接在後面說）。
+fn unreadable(problems: &[String], again: bool, talk: bool) -> String {
+    let how = match (again, talk) {
+        (true, _) => "，請它重交過一次還是不行",
+        (false, false) => "，AI 沒報對話編號、沒法請它重交",
+        (false, true) => "",
     };
     let mut text = format!("AI 交的結果讀不懂{how}：");
     for p in problems {

@@ -536,8 +536,44 @@ fn a_bad_form_twice_stops_with_the_field() {
         "AI 交的結果讀不懂，請它重交過一次還是不行：\n- deleted_tests 第 1 筆的 test 是空的"
     );
     assert_eq!(f.again.len(), 1);
+    assert!(f.files_said.is_none(), "讀不懂的不能看起來像交好了：{f:?}");
     let rounds = std::fs::read_to_string(c.work.join("n.txt")).unwrap();
     assert_eq!(rounds, "x\nx\n", "AI 一共起兩次");
+}
+
+/// 填壞、又收不回改動：重交了也收不回來，不再叫 AI；原因兩件都寫，不說成沒報對話編號。
+#[test]
+fn a_bad_form_is_not_handed_in_again_when_changes_cannot_be_collected() {
+    let c = case("form-bad-uncollectable");
+    let bad = with_form(LIST_A, r#"{"deleted_tests":[{"test":"t","why":""}]}"#);
+    let (dir, _) = c.order(2, &act("echo a > a.txt", &bad), "exit 9");
+    std::fs::create_dir(dir.join("changes.json")).unwrap();
+    run_worker(&dir);
+    let f = finish(&dir);
+    let Outcome::Broken { reason } = &f.outcome else {
+        panic!("應該停下：{f:?}");
+    };
+    assert!(
+        reason.starts_with("AI 交的結果讀不懂：\n- deleted_tests 第 1 筆的 why 是空的"),
+        "{reason}"
+    );
+    assert!(reason.contains("改動也取不回來"), "{reason}");
+    assert_eq!(prompt(&dir, 2), "", "又叫了一次 AI");
+    assert!(f.again.is_empty() && f.files_said.is_none(), "{f:?}");
+}
+
+/// 第一次說要問你（別的欄填壞）、重交時改說過：第一次的題目不留在結果檔。
+#[test]
+fn questions_are_dropped_when_the_second_answer_is_passed() {
+    let c = case("form-bad-asking");
+    let form = r#"{"summary":3,"questions":[{"text":"哪個？","options":[{"key":"a","text":"t","outcome":"o","recommended":true},{"key":"b","text":"t","outcome":"o","recommended":false}],"default":"a","due_hours":24,"undoable":true}]}"#;
+    let first = with_form("[]", form).replace(r#""kind":"passed""#, r#""kind":"asking""#);
+    let (dir, _) = c.order(2, &act("true", &first), &act("true", &passed_with("[]")));
+    run_worker(&dir);
+    let f = finish(&dir);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    assert_eq!(f.again.len(), 1);
+    assert!(f.form.is_none(), "{f:?}");
 }
 
 /// 重交過了、換成改檔清單對不上：唯一一次已經用掉，停下。

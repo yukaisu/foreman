@@ -464,6 +464,10 @@ fn unreadable_results_say_which_field() {
             "children 第 1 筆的格式不對：missing field `title`",
         ),
         (
+            json!({"outcome": "passed", "did": "x", "files": file, "children": [["t", "x", {}]]}),
+            "children 第 1 筆的格式不對：要是物件",
+        ),
+        (
             json!({"outcome": "passed", "did": "x", "files": file, "criteria": "一條"}),
             "criteria 的格式不對：要是清單",
         ),
@@ -1009,6 +1013,13 @@ fn malformed_form_fields_are_not_taken_silently() {
         };
         assert_eq!(*said, want, "{what}");
     }
+    // 要問你時別的欄本來就不用交，填壞了不管。
+    let mut form = good.clone();
+    form["children"] = "x".into();
+    assert!(matches!(
+        with("asking", form),
+        Line::Result(Outcome::Asking, ..)
+    ));
     // 說要問你卻沒有題目：讀不懂。
     for none in [serde_json::json!({}), serde_json::json!({"questions": []})] {
         assert!(matches!(with("asking", none), Line::BadResult(_)));
