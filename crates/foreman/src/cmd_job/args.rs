@@ -95,6 +95,11 @@ pub enum Cmd {
         write: BlockWrite,
         db: Option<PathBuf>,
     },
+    /// 首頁〔帶我討論〕〔討論結果〕複製的那句。
+    Discuss {
+        about: About,
+        db: Option<PathBuf>,
+    },
     /// 看還沒談完的塊；`one` 有值是只看那一塊的每一件。
     Blocks {
         one: Option<i64>,
@@ -106,6 +111,13 @@ pub enum Cmd {
         set: Option<SetCriteria>,
         db: Option<PathBuf>,
     },
+}
+
+/// `job discuss` 談哪個：一塊剩下的事，或一件剛做完的工作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    Block(i64),
+    Job(JobId),
 }
 
 /// `job criteria --set <檔> --why <理由> --seen <版本號>` 讀好的參數。
@@ -250,6 +262,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "drop" => &["--db", "--seen", "--reason"],
         "show" | "list" | "split" | "blocks" => &["--db"],
         "talk" => &["--db", "--note"],
+        "discuss" => &["--db", "--job"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" => &["--db", "--seen", "--why"],
         "criteria" => &["--db", "--set", "--why", "--seen"],
@@ -465,6 +478,19 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     note: (raw.note.as_deref().and_then(Words::new))
                         .ok_or("job talk 要給 --note <談到哪>，不能是空白")?,
                 },
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "discuss" => {
+            let about = match (raw.positional.as_slice(), raw.job) {
+                ([block], None) => About::Block(block_id(block)?),
+                ([], Some(job)) => About::Job(job_id(&job.into())?),
+                _ => {
+                    return Err("job discuss 要接一個塊號，或 --job <工作編號>，兩個選一個".into());
+                }
+            };
+            Ok(Cmd::Discuss {
+                about,
                 db: raw.db.map(PathBuf::from),
             })
         }
