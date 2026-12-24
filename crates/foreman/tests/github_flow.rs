@@ -1030,6 +1030,29 @@ fn pausing_while_the_pr_is_being_opened_never_opens_a_second_one() {
     assert_eq!((r.pr(job).3.as_str(), r.calls("merged ")), ("merged", 1));
 }
 
+/// 同一個時間點按〔放棄〕，或先〔暫停〕再〔放棄〕：資料檔沒記到那張 PR，收尾照樣把它關掉。
+#[test]
+fn dropping_while_the_pr_is_being_opened_still_closes_it() {
+    for pause_first in [false, true] {
+        let mut r = Rig::new(&format!("ghf-drop-pr-{pause_first}"));
+        r.sys.behind.borrow_mut().lose_pr = true;
+        let job = r.open();
+        r.tick_until("PR 在 GitHub 上開好", |r| r.calls("opened ") == 1);
+        r.until_running(job, "open-pr");
+        if pause_first {
+            let said = r.press(job, "B22", serde_json::Value::Null);
+            assert_eq!(said["ok"], true, "{said}");
+        }
+        let said = r.press(job, "B23", serde_json::json!({"reason": "不做了"}));
+        assert_eq!(said["ok"], true, "{said}");
+        r.tick_until("收尾做完", |r| {
+            let t = Reader::open(&r.db).unwrap().tidy(job).unwrap();
+            t.is_some_and(|t| t.state == foreman::store::TidyState::Done)
+        });
+        assert_eq!(r.calls("closed "), 1, "先暫停：{pause_first}");
+    }
+}
+
 /// 開著〔做到好〕自己過了合併那關，合併那格在背景等重跑的檢查時按〔停〕：那次執行被收掉，檢查綠了、主分支往前走
 /// GitHub 都沒收到合併；按〔合併〕才合一次。停之前就已經合掉的（來不及收），按〔合併〕接著收尾，不合第二次。
 #[test]
