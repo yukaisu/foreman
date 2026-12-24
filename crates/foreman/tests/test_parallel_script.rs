@@ -9,7 +9,7 @@
 //! 邊界：把 repo 裡那支腳本複製到這支測試自己的暫存資料夾再跑（整套正在跑時，才不會寫到外面那次的
 //! 結果檔與 target/test-logs/），帶 `--list` 給它一份清單，清單上的測試檔是小 sh 腳本。
 //! 排隊的測試用自己的鎖檔（`FOREMAN_TEST_LOCK`），不碰真的那把。
-//! 需要機器上有 bash、GNU xargs、awk、flock（CI 的執行機與開發機都有）。
+//! 需要機器上有 bash、GNU xargs、awk、flock、ps（CI 的執行機與開發機都有）。
 //! 保護不到：真的 cargo 清單抓得對不對（靠腳本自己對數、CI 日誌裡的兩個數字、整套真的跑一次）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
