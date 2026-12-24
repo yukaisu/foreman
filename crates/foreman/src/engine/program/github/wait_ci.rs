@@ -13,12 +13,13 @@
 //! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
-//! 檢查怎麼算（`judge`）：有紅 → 不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
-//! 還有在跑的 → 繼續等；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
+//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就停下，不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
+//! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 停下（沒有檢查不算過）。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use super::no_machine::{self, Known, settle};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
     merged_elsewhere, need, others, passed, retrying, short, wrong_base,
@@ -28,6 +29,7 @@ use crate::worker::run::now_ms;
 use crate::workspace::git::clear_locks;
 use crate::workspace::git_dir;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
@@ -49,6 +51,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let no_checks = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
     let mut want = pr.head.clone();
     let before = pr.others.clone().unwrap_or_default();
+    let mut known = Known::default();
     retrying(&ctx, "等 CI ", mark, |mark| {
         let n = pr.number.to_string();
         let v = match gh_json(ctx.gh.call(
@@ -106,7 +109,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let ci = judge(&checks);
+        let ci = match settle(&ctx, &checks, &want, &mut known) {
+            Ok(ci) => ci,
+            Err(step) => return Ok(step),
+        };
         let mut theirs = None;
         // 控制程式那份不在（只有收尾後手動重跑）就不動清單：合併那格一開頭就會停下。
         if matches!(ci, Ci::Red(_) | Ci::Green) && git_dir(control).is_dir() {
@@ -122,6 +128,11 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             }),
             Ci::Green => Step::done(passed(Some(said(&want, MERGEABLE, theirs)))),
             Ci::Running => Step::Wait,
+            Ci::NotStarted {
+                names,
+                said,
+                some_green,
+            } => no_machine::stopped(pr.number, &names, &said, some_green),
             Ci::AllSkipped => Step::done(broken(format!(
                 "PR #{} 的檢查全部跳過，不算過（草稿 PR 有些 repo 不跑檢查）；讓它真的跑一輪再按重試",
                 pr.number
@@ -177,37 +188,122 @@ pub enum Ci {
     Red(Vec<String>),
     Green,
     Running,
+    /// 沒有真的紅，但有幾關 GitHub 沒開機器跑（只有 `no_machine::settle` 會回）：哪幾關、GitHub 那句說明、有沒有別關是綠的。
+    NotStarted {
+        names: Vec<String>,
+        said: String,
+        some_green: bool,
+    },
     AllSkipped,
     Nothing,
 }
 
+/// 清單上一列的名字。
+pub(super) fn name(r: &Value) -> String {
+    (r["name"].as_str())
+        .or_else(|| r["context"].as_str())
+        .unwrap_or("（沒有名字的檢查）")
+        .to_string()
+}
+
+/// 清單上一列現在的狀態字：跑完的是結論，還沒跑完的是狀態。
+pub(super) fn word(r: &Value) -> &str {
+    let text = |key: &str| r[key].as_str().unwrap_or("");
+    if r["__typename"] == "StatusContext" {
+        return text("state");
+    }
+    match r["status"].as_str() {
+        Some(s) if s != "COMPLETED" => s,
+        _ => text("conclusion"),
+    }
+}
+
+/// `https://github.com/<repo>/actions/runs/<輪>/job/<關>` → （repo, 輪, 關）。
+pub(super) fn place(r: &Value) -> Option<(&str, u64, u64)> {
+    let rest = r["detailsUrl"]
+        .as_str()?
+        .strip_prefix("https://github.com/")?;
+    let (repo, rest) = rest.split_once("/actions/runs/")?;
+    let (run, job) = rest.split_once("/job/")?;
+    Some((repo, run.parse().ok()?, job.parse().ok()?))
+}
+
+/// 哪一輪是哪一份檢查設定檔：輪號 → GitHub 的 `workflow_id`（`no_machine.rs` 問來的）。清單上只有顯示用的名稱，
+/// 兩份設定檔可以同名，光看名稱會拿一份只印一句話就綠的蓋掉真的測試那份。
+pub type Flows = BTreeMap<u64, u64>;
+
+/// 同一版、同一份檢查設定檔裡，比這一列新的一輪跑到這一關了沒。
+pub(super) enum Newer {
+    /// 有同一關的結果（或正在跑）：那一列自己會算。
+    SameCheck,
+    /// 有較新的一輪，還沒跑到這一關。
+    NotThereYet,
+    /// 沒有較新的一輪、它只是把這一關跳過、或看不出是哪一輪哪一份設定檔。
+    None,
+}
+
+/// 跳過的不算較新的結果：草稿那輪整輪跳過，拿它蓋掉被取消的就等於沒檢查過也放行。
+pub(super) fn newer(rows: &[Value], r: &Value, flows: &Flows) -> Newer {
+    let run_of = |r: &Value| place(r).map(|(_, run, _)| run);
+    let flow_of = |r: &Value| run_of(r).and_then(|run| flows.get(&run));
+    let (Some(flow), Some(_)) = (flow_of(r), r["name"].as_str()) else {
+        return Newer::None;
+    };
+    let ran = |x: &&Value| !matches!(word(x), "SKIPPED" | "NEUTRAL");
+    let same = |x: &&Value| x["name"] == r["name"];
+    let later: Vec<&Value> = rows
+        .iter()
+        .filter(|x| flow_of(x) == Some(flow) && run_of(x) > run_of(r))
+        .collect();
+    if later.iter().any(|x| ran(x) && same(x)) {
+        return Newer::SameCheck;
+    }
+    let not_there = later
+        .iter()
+        .filter(|x| ran(x))
+        .any(|x| !later.iter().any(|y| run_of(y) == run_of(x) && same(y)));
+    if not_there {
+        Newer::NotThereYet
+    } else {
+        Newer::None
+    }
+}
+
 /// `statusCheckRollup` 的每一列歸類。兩種列：CheckRun 看 `status`／`conclusion`，舊式狀態（StatusContext）看 `state`。
 /// 沒見過的值算紅並把原字寫進去：寧可退回，不放過。
+/// 只看清單，所以被取消的一律算紅；有沒有較新的一輪要先問 GitHub（`no_machine::settle`）。
 pub fn judge(rows: &[Value]) -> Ci {
+    judge_except(rows, &[], &Flows::new())
+}
+
+/// 同 `judge`，但被取消的有較新的一輪時看那一輪；真的跑過而紅的，後面有較新的一輪也照舊算紅。
+/// `off` 那幾列（沒開機器的）不算，找「有沒有較新的一輪」時仍看得到它們。
+pub fn judge_except(rows: &[Value], off: &[usize], flows: &Flows) -> Ci {
     let (mut red, mut green, mut running, mut skipped) = (Vec::new(), 0, 0, 0);
-    for r in rows {
-        let name = (r["name"].as_str())
-            .or_else(|| r["context"].as_str())
-            .unwrap_or("（沒有名字的檢查）")
-            .to_string();
-        let word = if r["__typename"] == "StatusContext" {
-            r["state"].as_str().unwrap_or("").to_string()
-        } else {
-            match r["status"].as_str() {
-                Some("COMPLETED") => r["conclusion"].as_str().unwrap_or("").to_string(),
-                Some(s) => s.to_string(),
-                None => r["conclusion"].as_str().unwrap_or("").to_string(),
+    for (i, r) in rows.iter().enumerate() {
+        if off.contains(&i) {
+            continue;
+        }
+        if word(r) == "CANCELLED" {
+            match newer(rows, r, flows) {
+                Newer::SameCheck => continue,
+                // 還沒跑到這一關：等，不能當過。
+                Newer::NotThereYet => {
+                    running += 1;
+                    continue;
+                }
+                Newer::None => {}
             }
-        };
-        match word.as_str() {
+        }
+        match word(r) {
             "SUCCESS" => green += 1,
             "NEUTRAL" | "SKIPPED" => skipped += 1,
             "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
-            | "STALE" | "ERROR" => red.push(name),
+            | "STALE" | "ERROR" => red.push(name(r)),
             "QUEUED" | "IN_PROGRESS" | "PENDING" | "WAITING" | "REQUESTED" | "EXPECTED" => {
                 running += 1;
             }
-            other => red.push(format!("{name}（狀態「{other}」沒見過）")),
+            other => red.push(format!("{}（狀態「{other}」沒見過）", name(r))),
         }
     }
     if !red.is_empty() {

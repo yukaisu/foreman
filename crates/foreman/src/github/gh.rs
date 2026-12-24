@@ -1,6 +1,6 @@
 //! 整支程式叫 `gh`（GitHub 官方的命令列工具）的唯一出口（`tests/only_one_place_runs_gh.rs` 守：`Command::new("gh")` 只准在這個檔）。
 //!
-//! - 真的：`gh <參數> --repo <owner/name>`，關掉會停下來問人的提示、更新通知、顏色與分頁（不然輸出會卡住或夾雜控制字元）。
+//! - 真的：`gh <參數> --repo <owner/name>`（`gh api` 不收 `--repo`，改把 repo 寫進路徑，見 `Gh::api`），關掉會停下來問人的提示、更新通知、顏色與分頁（不然輸出會卡住或夾雜控制字元）。
 //!   登入沿用這台機器 `gh auth login` 的那一份。
 //! - 假的（`foreman run --github fake`、測試）：同一組參數交給 `fake::run`，在這支程式裡演，不起新的行程。
 //!
@@ -78,15 +78,30 @@ impl Gh {
                 args,
                 input.unwrap_or(""),
             )),
-            Mode::Gh => self.real(args, input),
+            Mode::Gh => self.real(args, input, true),
         }
     }
 
-    fn real(&self, args: &[&str], input: Option<&str>) -> Result<GhOut, String> {
+    /// 讀 `repos/<這個 repo>/<path>`。只讀：不收方法與欄位（`tests/only_outbound_sends.rs` 守只有 `no_machine.rs` 叫）。
+    pub fn api(&self, path: &str) -> Result<GhOut, String> {
+        match &self.mode {
+            Mode::Fake { state, remote } => {
+                Ok(fake::run(state, remote, &self.repo, &["api", path], ""))
+            }
+            Mode::Gh => {
+                let full = format!("repos/{}/{path}", self.repo);
+                self.real(&["api", &full], None, false)
+            }
+        }
+    }
+
+    /// `repo`：要不要在最後接 `--repo`。
+    fn real(&self, args: &[&str], input: Option<&str>, repo: bool) -> Result<GhOut, String> {
         let shown = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+        let target: &[&str] = if repo { &["--repo", &self.repo] } else { &[] };
         let child = Command::new("gh")
             .args(args)
-            .args(["--repo", &self.repo])
+            .args(target)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
