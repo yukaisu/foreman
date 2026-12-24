@@ -5,7 +5,7 @@
 #   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
 #   scripts/stage.sh deploy    把現在這個 commit（要是大檢查全過的綠點）開成 rc 分支、裝進測試環境、重起測試環境的控制程式
 #   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
-#   scripts/stage.sh promote   換正式版：只換綠點、在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；裝之前先備份，換好開 releases 分支
+#   scripts/stage.sh promote   換正式版：只換綠點（在 GitHub 上也要全過）、在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；裝之前先備份，換好開 releases 分支
 #
 # 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
@@ -202,6 +202,16 @@ need_green() {
 	esac
 }
 
+# 換正式版的那一筆要在 GitHub 上也全過：只在這台電腦會過的問題，至少上正式版之前抓得到。$1 是提交、$2 是它的 rc 名字。
+# 等的時候怎麼看、紅了怎麼辦：README〈測試環境〉。
+need_github() {
+	local rc=0
+	node "$REPO/scripts/batch.mjs" green --github "$1" >/dev/null || rc=$?
+	((rc != 0)) || return 0
+	((rc == 1)) || stop "不換：查不到大檢查是在哪裡跑的（原因在上面）"
+	stop "不換：這個 commit 只在自己的電腦測過。先跑 gh workflow run full.yml --ref rc/$2，它綠了再跑一次 promote（等的時候怎麼看：README〈測試環境〉）"
+}
+
 # ── 版本分支：rc/<日期> 裝進測試環境、releases/<日期> 換到正式版，同一次上版兩條同名 ──
 
 # GitHub 上 $1/ 底下的分支，一行一條「提交、分支全名」。連不上時結束碼不是 0。
@@ -383,6 +393,7 @@ cmd_promote() {
 	need_green "$head" "不換："
 	rc=$(branch_at rc "$head") || stop "不換：連不上 GitHub，查不到 rc 分支"
 	[[ -n $rc ]] || stop "不換：沒有 rc 分支指到這個 commit（先 deploy）"
+	need_github "$head" "$rc"
 	db=$(prod_db)
 	[[ -n $db ]] || stop "不換：正式服務檔讀不到 --db：$PROD_UNIT"
 	# 備份做不成就不換：能先看出來的先看，不要等編譯與瀏覽器檢查跑完才發現。
