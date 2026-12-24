@@ -8,7 +8,7 @@
 //   node scripts/batch.mjs status [--wait]    現在測到哪、紅在哪、裝著哪一筆。0 沒有紅的、1 紅或沒跑完、2 查不到、3 有一輪在跑
 //                                             --wait 用在剛叫完一輪之後：等主分支最新那一筆跑完才印；一直沒開始、沒有結果是 3
 //
-// 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）。
+// 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -23,7 +23,7 @@ const STALE_MIN = 90;
 // --wait 每 30 秒看一次。沒有任何一輪在跑、等的那一筆也沒動靜，看滿 6 次（3 分鐘）就不等：GitHub 平常幾十秒內會開始。
 const IDLE_TICKS = 6;
 // 最多等 200 次（100 分鐘）：比 STALE_MIN 長一點，記號失效的那種先被認出來。
-const MAX_TICKS = 200;
+const MAX_TICKS = Number(process.env.BATCH_MAX_TICKS ?? 200);
 
 const run = (cmd, args, more = {}) => execFileSync(cmd, args, { cwd: REPO, encoding: 'utf8', maxBuffer: 1 << 26, ...more });
 const gh = (...args) => run('gh', ['api', ...args], { timeout: 60_000, stdio: 'pipe' });

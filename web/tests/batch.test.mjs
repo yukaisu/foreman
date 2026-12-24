@@ -1,7 +1,7 @@
 // scripts/batch.mjs（大檢查的結果標在哪、什麼時候跑、怎麼查）。最要防的是沒測過的被當成測過：
 // 結果檔不在或讀不懂、跑到一半被停、測的不是這一筆，都不能標綠；查不到 GitHub 時不能說「有綠點」；叫完一輪接著等時，不能拿上一輪的結果交差。
 //
-// 做法：判斷的函式直接叫；子指令起真的那支，複製到暫存 repo（另建一個光禿 repo 當 origin），PATH 前面放假的 gh、cargo、npm 工具。
+// 做法：判斷的函式直接叫；子指令起真的那支，複製到暫存 repo（另建一個光禿 repo 當 origin），PATH 前面放假的 gh、cargo、jq。
 // 假的 gh 照 GitHub 原本的格式回，寫進去的狀態記在檔案裡、下一次問得到。
 // 保護不到：GitHub 真的回的格式變了；工作流程設定有沒有照順序叫它（在 crates/foreman/tests/ci_files.rs）；大檢查裡跑哪些（checks_script.rs）。
 import { after, test } from 'node:test';
@@ -234,14 +234,15 @@ test('status --wait：只認剛叫的那一輪自己的結果；沒開始、沒�
     ['上一輪的紅，跑起來後變綠', [[stale], [runs], [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 3],
     ['跑起來後紅了', [[live(a)], [runs], [live(a, 'FAILURE', 0)]], 1, /紅　　aaaaaaaa/, 3],
     ['跑起來後沒跑完', [[runs], [live(a, 'ERROR', 0)]], 1, /沒跑完aaaaaaaa/, 2],
-    ['別輪先在跑：等多久都不算它沒開始', [...many(50, [live(a), other]), [runs], [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 52],
+    ['別輪先在跑超過上限：不算這一輪的時間，也不算它沒開始', [...many(50, [live(a), other]), [runs], [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 52],
     ['等的時候又合進一張：照樣等原本那筆', [[live(a)], [live('e'.repeat(40)), runs], [live('e'.repeat(40)), live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 3],
     ['開始了，記號失效還沒有結果', [[live(a)], [runs], [live(a, 'PENDING', 91)]], 3, /開始了，但一直沒有結果：aaaaaaaa/, 3],
-    ['開始了，等到上限還沒有結果', [[runs]], 3, /開始了，但一直沒有結果：aaaaaaaa/, 201],
+    ['開始了，等到上限還沒有結果', [[runs]], 3, /開始了，但一直沒有結果：aaaaaaaa/, 21],
     ['中間斷線幾次照等', [[runs], ...many(5, 'down'), [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 7],
+    ['斷線幾次、好了、又斷幾次：各算各的', [[runs], ...many(5, 'down'), [runs], ...many(5, 'down'), [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 13],
     ['一直斷線', [[runs], 'down'], 2, /^$/, 7],
   ]) {
-    const r = await s.run(['status', '--wait'], plan, { BATCH_TICK_MS: '1' });
+    const r = await s.run(['status', '--wait'], plan, { BATCH_TICK_MS: '1', BATCH_MAX_TICKS: '20' });
     assert.deepEqual([r.code, r.asked], [code, asked], `${name}：${r.out}${r.err}`);
     assert.match(r.out, word, name);
   }
