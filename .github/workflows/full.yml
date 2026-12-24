@@ -1,25 +1,46 @@
 name: 大檢查
 
-# 全部檢查跑一遍，在 main 上跑。每次合進 main 就跑；手動叫一輪：gh workflow run full.yml。
+# 全部檢查跑一遍，在 main 上跑。合進來的攢成一批、定時跑一次；等不及就手動叫一輪：gh workflow run full.yml。
+# 結果標在測的那一筆提交上（scripts/batch.mjs），全過的才裝得上測試環境與正式版。
 on:
-  push:
-    branches: [main]
+  schedule:
+    # 每 4 小時看一次，有還沒測過的才跑。不排整點：整點大家一起排，GitHub 常晚開始。
+    # 拿 2026-12 中旬 108 次合併算：一個月約 105 輪、一批平均 3 張。分鐘數不夠時改 */8。
+    - cron: '17 */4 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read # 把程式碼抓下來
+  statuses: write # 把綠或紅標在測的那一筆上
 
-# 一次只跑一輪，不停正在跑的。跑的時候合進來好幾筆，GitHub 只留最新那筆在排隊（中間的顯示 cancelled），等於併成下一輪。
+# 一次只跑一輪，不停正在跑的。跑的時候又叫了好幾輪，GitHub 只留最後叫的那輪在排隊，前面的顯示 cancelled。
 concurrency:
   group: full-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  due:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5 # 平常幾十秒；問 GitHub 那兩次各自最多等 1 分鐘
+    outputs:
+      run: ${{ steps.due.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/batch.mjs due "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
   full:
+    needs: due
+    # 判斷那關自己壞掉時照跑：多跑一輪，比漏掉好。
+    if: ${{ !cancelled() && needs.due.outputs.run != 'no' }}
     runs-on: ubuntu-24.04
     # 4 核機器一輪約 9 到 10 分鐘（2026-12-24 量三輪：552、606、594 秒，含裝瀏覽器約 35 秒）。
     # repo 是私人時機器只有 2 核，估要兩倍；測試與瀏覽器都紅、各再跑一次，再加一倍，約 40 分鐘。
     # 設 60 是比那更久一定是卡住，也不要吃到預設的 6 小時。2 核上連續十輪都在 20 分鐘以內，才調低。
+    # 調高時，scripts/batch.mjs 的 STALE_MIN 要一起看（它要比這個大）。
     timeout-minutes: 60
     env:
       # 這台機器每次都從零編，留給下次用的增量檔用不到，寫它只是多花時間。
@@ -29,11 +50,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
-      # 為什麼這樣裝，見 ci.yml 同名那步。
+      # 為什麼這樣裝，見 ci.yml 同名那步。外部套件在這裡先抓好：斷網停在這步算「沒跑完」，不會在檢查裡紅、看起來像這一筆壞了。
       - name: 裝編譯器
         run: |
           rustup toolchain install
           cargo --version
+          cargo fetch --locked
       # 版本跟開發機用的一樣；換版時先在開發機跑過三種瀏覽器檢查。中文字型：機器沒有的話畫面全是方框，截圖看不出對錯。
       - name: 裝瀏覽器
         run: |
@@ -63,3 +85,9 @@ jobs:
             cat target/checks/result.txt || echo "沒跑完，沒有結果：看上面哪一步停下"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # 紅了、超時、中途被停也要標：不然看起來還在跑。權杖只給這步與 due 那步，上面跑測試的拿不到。
+      - name: 標綠或紅
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/batch.mjs end

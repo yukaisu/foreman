@@ -1,6 +1,6 @@
 name: ci
 
-# 小檢查：合進 main 之前跑，只跑跟這次改動有關的。全部跑一遍的大檢查在 full.yml，合併之後跑。
+# 小檢查：合進 main 之前跑，只跑跟這次改動有關的。全部跑一遍的大檢查在 full.yml，合併之後攢一批跑。
 # PR 分支的 push 不另外跑：開著 PR 時 pull_request 已經會跑，兩個都開分鐘數加倍。
 on:
   pull_request:
