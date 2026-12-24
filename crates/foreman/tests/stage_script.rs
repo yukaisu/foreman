@@ -452,7 +452,7 @@ fn only_a_green_commit_is_installed() {
     let script = std::fs::read_to_string(s.repo().join("scripts/stage.sh")).unwrap();
     let setup = script.split("cmd_setup() {").nth(1).unwrap();
     let before = setup.split("\tinstall_files\n").next().unwrap();
-    assert!(before.contains("\thead=$(head_commit)\n\tneed_green \"$head\" \"\"\n"));
+    assert!(before.contains("\thead=$(head_commit)\n\tneed_from_main \"$head\" \"\" \"，沒裝\"\n\tneed_green \"$head\" \"\"\n\tneed_fixes \"$head\" \"\"\n"));
 }
 
 /// deploy 只裝主分支上的，而且先開好 rc 才裝：開不成就什麼都不裝。
@@ -516,7 +516,17 @@ fn deploy_opens_the_rc_branch_first_or_stops() {
     assert!(touched_nothing(&r), "{}", r.log);
 }
 
-/// 急修用的暫存 repo：正式版裝著 `base`；主分支上它後面依序是還沒測完的功能、兩筆修正、一筆跟功能撞在一起的修正。
+/// 台北今天的日期，rc 用它取名。
+fn today() -> String {
+    let out = Command::new("date")
+        .arg("+%F")
+        .env("TZ", "Asia/Taipei")
+        .output();
+    let text = String::from_utf8(out.unwrap().stdout).unwrap();
+    text.trim().to_string()
+}
+
+/// 急修用的暫存 repo：正式版裝著 `base`；主分支上它後面依序是還沒測完的功能、兩筆修正、一筆跟功能撞在一起的修正、一筆對正式版沒有作用的。
 struct Hotfix {
     s: Site,
     base: String,
@@ -524,6 +534,7 @@ struct Hotfix {
     fix: String,
     fix2: String,
     clash: String,
+    noop: String,
 }
 
 impl Hotfix {
@@ -546,6 +557,9 @@ impl Hotfix {
         let fix = save("fix.txt", "fix: 修正");
         let fix2 = save("fix2.txt", "fix: 另一筆修正");
         let clash = save("feature.txt", "fix: 修功能的");
+        // 對正式版沒有作用的一筆：把正式版本來就沒有的東西改回去。
+        save(".github/workflows/ci.yml", "壞掉的 'rc/**'");
+        let noop = save(".github/workflows/ci.yml", "    branches: [main, 'rc/**']");
         s.git(&["push", "-q", "origin", "main"]);
         let h = Hotfix {
             s,
@@ -554,6 +568,7 @@ impl Hotfix {
             fix,
             fix2,
             clash,
+            noop,
         };
         h.installs(&h.base);
         h
@@ -657,6 +672,24 @@ fn what_was_hotfixed_is_never_lost() {
             assert!(touched_nothing(&r), "{what} {keeps}：{}", r.log);
         }
     }
+    // 要裝的自己也是急修：不能叫人改裝主分支的綠點，那會連還沒測完的一起上。
+    let good = h.pick(&h.base, &h.fix);
+    h.push(&good, "2026-12-28");
+    s.passed(&good);
+    for what in ["deploy", "promote"] {
+        let r = s.run(what, &[("PICKED", "0"), ("KEEPS", "1")]);
+        assert_eq!(r.code, Some(1), "{what}：{}", r.all);
+        assert!(
+            r.all.contains("正式版又急修過一次")
+                && r.all
+                    .contains("用 scripts/stage.sh hotfix 重開一條。少了：\nde37ff41"),
+            "{what}：{}",
+            r.all
+        );
+        assert!(!r.all.contains("綠點"), "{what}：{}", r.all);
+        assert!(touched_nothing(&r), "{what}：{}", r.log);
+    }
+    s.git(&["switch", "-q", "main"]);
     // 還沒有「裝的是哪一筆」的紀錄：沒有東西可以比，照裝。
     std::fs::remove_file(s.dir.join("prod/installed-commit")).unwrap();
     let r = s.run("deploy", &[("KEEPS", "1")]);
@@ -733,6 +766,40 @@ fn a_hotfix_that_cannot_start_leaves_nothing_behind() {
     // 前面一筆挑得過去、後面一筆撞到：前面那筆也不留。
     stops(&[fix, &h.clash], base, &ok, "挑不過去");
     stops(&[fix], base, &[], "來源編號對不回主分支");
+    let noop = format!("正式版本來就是 {} 改完的樣子", h.noop);
+    stops(&[&h.noop], base, &ok, &noop);
+    // 資料夾、分支本來就在：停下，不收別人的。
+    let name = [today(), format!("{}-2", today())];
+    let place = |n: &str| {
+        s.repo()
+            .join(".claude/worktrees")
+            .join(format!("hotfix-{n}"))
+    };
+    for n in &name {
+        std::fs::create_dir_all(place(n)).unwrap();
+    }
+    stops(&[fix], base, &ok, "已經在了");
+    for n in &name {
+        std::fs::remove_dir(place(n)).unwrap();
+        s.git(&["branch", &format!("hotfix/{n}"), base]);
+    }
+    stops(&[fix], base, &ok, "已經在了");
+    for n in &name {
+        s.git(&["branch", "-q", "-D", &format!("hotfix/{n}")]);
+    }
+    // 推到一半被中斷：一樣收乾淨。整組一起收到，跟按 Ctrl-C、工具逾時一樣。
+    let git = s.dir.join("fake/git");
+    for signal in ["INT", "TERM", "HUP"] {
+        let text = format!(
+            "#!/bin/sh\n[ \"$3\" = push ] && {{ trap - INT; kill -{signal} $PPID; exit 1; }}\nexec /usr/bin/git \"$@\"\n"
+        );
+        exec_file::write(&git, &text);
+        let before = state();
+        let r = s.run_args(&["hotfix", fix], &ok);
+        assert_eq!(r.code, Some(130), "{signal}：{}", r.all);
+        assert_eq!(state(), before, "{signal}");
+    }
+    std::fs::remove_file(&git).unwrap();
     // 遠端有一條就叫 rc 的分支時，rc/… 推不上去。
     s.drop_rc();
     s.git(&["push", "-q", "origin", "main:refs/heads/rc"]);
@@ -756,20 +823,12 @@ fn a_hotfix_that_cannot_start_leaves_nothing_behind() {
 fn a_hotfix_branch_has_only_the_picked_fixes() {
     let h = Hotfix::new("hotfix-open");
     let s = &h.s;
-    let day = || {
-        let out = Command::new("date")
-            .arg("+%F")
-            .env("TZ", "Asia/Taipei")
-            .output();
-        let text = String::from_utf8(out.unwrap().stdout).unwrap();
-        text.trim().to_string()
-    };
-    let today = day();
+    let today = today();
     h.push(&h.feature, &today);
     let before = s.branches("rc");
     let r = s.run_args(&["hotfix", &h.fix, &h.fix2], &[("PICKED", "0")]);
     assert_eq!(r.code, Some(0), "{}", r.all);
-    if day() != today {
+    if self::today() != today {
         return; // 剛好跨過半夜，名字會不一樣
     }
     let name = format!("{today}-2");

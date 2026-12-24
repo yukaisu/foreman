@@ -225,6 +225,9 @@ need_fixes() {
 	list=$(node "$REPO/scripts/batch.mjs" keeps "$(cat "$file")" "$1") || rc=$?
 	((rc != 0)) || return 0
 	((rc == 1)) || stop "$2查不出正式版急修過的在不在這一筆裡（原因在上面）"
+	# 急修不能叫人改裝主分支的綠點：會連還沒打算上的新東西一起換上去。
+	[[ -z $HOTFIX_RC ]] ||
+		stop "$2這條急修開好之後，正式版又急修過一次，這個 commit（$1）沒有那次的，換上去會再壞一次。用 scripts/stage.sh hotfix 重開一條。少了："$'\n'"$list"
 	stop "$2正式版急修過的，這個 commit（$1）沒有，換上去會再壞一次。改裝比它新的綠點。少了："$'\n'"$list"
 }
 
@@ -304,7 +307,9 @@ cmd_setup() {
 	clean_tree
 	local head
 	head=$(head_commit)
+	need_from_main "$head" "" "，沒裝"
 	need_green "$head" ""
+	need_fixes "$head" ""
 	guard_start
 	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
 	install_files
@@ -372,6 +377,12 @@ cmd_deploy() {
 	say "測試環境換成 $head。要用 repo 這一版的步驟表就另外 $BIN table publish（deploy 不自動發布）"
 }
 
+# 收掉急修開到一半的工作樹 $1 與本機分支 $2；還沒開出來的那個略過。
+undo_hotfix() {
+	git -C "$REPO" worktree remove --force "$1" 2>/dev/null || true
+	git -C "$REPO" branch -q -D "$2" 2>/dev/null || true
+}
+
 # 急修的開頭：$@ 是主分支上那筆修正（好幾筆就舊的寫前面）。從正式版那一筆另開一條 rc、一個工作樹，把修正挑過去。
 # 先挑成了才開 rc：挑不過去時 GitHub 上什麼都沒多。
 cmd_hotfix() {
@@ -398,23 +409,25 @@ cmd_hotfix() {
 	name=$(free_name "$taken")
 	root=$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")
 	tree=$root/.claude/worktrees/hotfix-$name
+	# 本來就在的不是這次開的，下面收尾不能收到它。
+	[[ ! -e $tree ]] && ! git -C "$REPO" show-ref -q --verify "refs/heads/hotfix/$name" ||
+		stop "$tree 或本機分支 hotfix/$name 已經在了：是上次留下、用不到的，就照 README〈急修〉最後一步收掉再來"
+	# 從這裡到推上去之前，停下、被中斷都收乾淨。訊號要自己接：不接的話收尾跑不到。
+	trap "undo_hotfix $(printf '%q %q' "$tree" "hotfix/$name")" EXIT
+	trap 'exit 130' INT TERM HUP
 	git -C "$REPO" worktree add -q -b "hotfix/$name" "$tree" "$base" || stop "工作樹開不起來（原因在上面）"
-	undo() {
-		git -C "$REPO" worktree remove --force "$tree"
-		git -C "$REPO" branch -q -D "hotfix/$name"
-	}
 	if ! git -C "$tree" cherry-pick -x "${picks[@]}" >&2; then
-		undo
+		# 停在某一筆、卻沒有任何改動：不是撞到，是那筆的內容已經有了。
+		if fix=$(git -C "$tree" rev-parse -q --verify CHERRY_PICK_HEAD) && [[ -z $(git -C "$tree" status --porcelain) ]]; then
+			stop "正式版本來就是 $fix 改完的樣子，換上去不會有差別，什麼都沒留下。先確認正式版壞的是不是這裡"
+		fi
 		stop "挑不過去（原因在上面；撞到的檔看 CONFLICT 那幾行），什麼都沒留下。停下來問使用者，不要自己解"
 	fi
 	if ! node "$REPO/scripts/batch.mjs" picked "$(git -C "$tree" rev-parse HEAD)" >&2; then
-		undo
 		stop "挑過去的來源編號對不回主分支（上面那幾筆），什麼都沒留下"
 	fi
-	if ! push_rc "$name" "$base"; then
-		undo
-		stop "rc/$name 沒推上去，什麼都沒留下"
-	fi
+	push_rc "$name" "$base" || stop "rc/$name 沒推上去，什麼都沒留下"
+	trap - EXIT INT TERM HUP
 	say "開了 rc/$name（跟正式版同一筆）。修正挑好在 $tree，照 README〈急修〉第 3 步開 PR"
 }
 

@@ -36,8 +36,8 @@ jobs:
         run: node scripts/batch.mjs due "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
   full:
     needs: due
-    # 判斷那關自己壞掉時照跑：多跑一輪，比漏掉好。
-    if: ${{ !cancelled() && needs.due.outputs.run != 'no' }}
+    # 判斷那關自己壞掉時照跑：多跑一輪，比漏掉好。急修的 rc 例外：沒查過混了什麼，不能替它標綠。
+    if: ${{ !cancelled() && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}
     runs-on: ubuntu-24.04
     # 4 核機器一輪約 9 到 10 分鐘（2026-12-24 量三輪：552、606、594 秒，含裝瀏覽器約 35 秒）。
     # repo 是私人時機器只有 2 核，估要兩倍；測試與瀏覽器都紅、各再跑一次，再加一倍，約 40 分鐘。

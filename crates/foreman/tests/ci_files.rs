@@ -165,7 +165,7 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
         full,
         &[
             "    needs: due\n",
-            "    if: ${{ !cancelled() && needs.due.outputs.run != 'no' }}\n",
+            "    if: ${{ !cancelled() && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}\n",
             "          bash scripts/checks.sh full\n",
             "cat target/checks/result.txt",
         ],
