@@ -7,13 +7,15 @@
 //! 另走一遍「每格開頭 GitHub 先回錯一次」，把重查前那個 `mark` 也砍到。
 //! 主分支往前走時合併那格自己併主分支：每個小步驟（算合併結果 → 存提交 → 換掉控制程式那份 → 同步 AI 那份 → 推上去 → 看 CI →
 //! 合併）各砍一次重來，合併仍一次、併主分支的提交只做一個、主分支內容一樣；另砍在換掉控制程式那份之後、重來前主分支再多一個提交，
-//! 最後只推新做的那一個。文字衝突那條（放進 AI 那份前後）各砍一次，重來交回同一個衝突、AI 那份有記號。
+//! 最後只推新做的那一個。文字衝突那條（放進 AI 那份前後）等檢查與合併兩格各砍一次，重來交回同一個衝突、AI 那份有記號；
+//! 等檢查那格再加「PR 裡有別人推的提交」：重來時不管還衝不衝突，清單都要列得出它（退回去那段拿掉就會漏，合併卡不會說它沒審過）。
 //! 保護不到：git 或 gh 自己寫到一半的那一刻；巡查那一側被砍（tests/github_flow.rs、run_and_worker_kill.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
 
 use foreman::engine::program::message::{PrSaid, ProgramOutcome};
+use foreman::workspace::{REF_AI_HEAD, REF_HANDING, REF_MERGING, read_ref};
 use std::cell::Cell;
 use workspace_common::{Site, act_with, now_ms, pr_of, sh_git, site};
 
@@ -349,59 +351,263 @@ fn main_before_merge(s: &Site, main: &str) -> String {
         .to_string()
 }
 
+/// 開好 PR、資料檔記好的那一列。
+fn opened(name: &str) -> (Site, PrSaid) {
+    let s = site(name);
+    s.coded(1, "pub fn a() { 1; }\n");
+    s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[]));
+    let pr = kept(&pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[]))));
+    (s, pr)
+}
+
+fn kept(pr: &PrSaid) -> PrSaid {
+    PrSaid {
+        updated_at: Some(now_ms()),
+        others: Some(pr.others.clone().unwrap_or_default()),
+        ..pr.clone()
+    }
+}
+
+/// 主分支把同一行改成 `n`。
+fn same_line(s: &Site, tag: &str, n: u32) -> String {
+    let text = format!("pub fn a() {{ {n}; }}\n");
+    s.on_main(tag, &[("src/lib.rs", Some(text.as_bytes()))])
+}
+
+/// 做到名字是 `at` 的小步驟就砍；`Err` 是砍到了。
+fn kill_at(s: &Site, pr: &PrSaid, at: &str) -> Result<ProgramOutcome, String> {
+    act_with(
+        &s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]),
+        &mut |m| {
+            if m == at {
+                Err("被砍了".into())
+            } else {
+                Ok(())
+            }
+        },
+    )
+}
+
+fn wait_ci(s: &Site, pr: &PrSaid) -> ProgramOutcome {
+    s.gh_act(&s.gh_order(1, 16, "wait-ci", Some(pr.clone()), &[]))
+}
+
+/// 交回的清單：不是控制程式推的那幾個。
+fn listed(o: &ProgramOutcome) -> Vec<String> {
+    let (ProgramOutcome::Conflict { pr: Some(pr), .. }
+    | ProgramOutcome::Passed { pr: Some(pr), .. }
+    | ProgramOutcome::Failed { pr: Some(pr), .. }) = o
+    else {
+        panic!("該交回 PR：{o:?}");
+    };
+    let list = pr.others.clone().expect("該交回清單");
+    list.into_iter().map(|c| c.sha).collect()
+}
+
+fn ai_has_markers(s: &Site) -> bool {
+    let text = std::fs::read_to_string(s.ai(1).join("src/lib.rs")).unwrap();
+    text.contains("<<<<<<< ")
+}
+
+fn merging(s: &Site) -> Option<String> {
+    read_ref(&s.control(1), REF_MERGING).unwrap()
+}
+
+/// 等檢查那格把衝突交出去的每個小步驟（照順序）。
+fn handing_steps(tag: &str) -> Vec<String> {
+    let (s, pr) = opened(&format!("ghc-{tag}-names"));
+    s.push_other(BRANCH, "a.txt");
+    same_line(&s, "same", 9);
+    let mut names = Vec::new();
+    let order = s.gh_order(1, 6, "wait-ci", Some(pr), &[]);
+    let o = act_with(&order, &mut |m| {
+        names.push(m.to_string());
+        Ok(())
+    });
+    assert!(matches!(o, Ok(ProgramOutcome::Conflict { .. })), "{o:?}");
+    for must in ["wait-ci:handing", "merge:advanced", "merge:conflict"] {
+        assert!(names.iter().any(|n| n == must), "沒經過 {must}：{names:?}");
+    }
+    names
+}
+
 #[test]
 fn crash_around_handing_a_conflict_to_the_ai_reports_the_same_conflict() {
-    use foreman::workspace::{REF_AI_HEAD, REF_MERGING, read_ref};
-    let mut count = 0;
-    for k in 1.. {
-        let s = site(&format!("ghc-conflict-{k}"));
-        let h = s.coded(1, "pub fn a() { 1; }\n");
-        s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[]));
-        let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
-        let m = s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
-        let seen = Cell::new(0);
-        let first = act_with(
-            &s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h]),
-            &mut |_| {
-                seen.set(seen.get() + 1);
-                if seen.get() == k {
-                    Err("被砍了".to_string())
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        if seen.get() < k {
-            assert!(
-                matches!(first, Ok(ProgramOutcome::Conflict { .. })),
-                "{first:?}"
+    for action in ["merge", "wait-ci"] {
+        for k in 1.. {
+            let (s, pr) = opened(&format!("ghc-conflict-{action}-{k}"));
+            let h = pr.head.clone();
+            let m = same_line(&s, "same", 9);
+            let seen = Cell::new(0);
+            let approved: &[&str] = if action == "merge" { &[&h] } else { &[] };
+            let first = act_with(
+                &s.gh_order(1, 6, action, Some(pr.clone()), approved),
+                &mut |_| {
+                    seen.set(seen.get() + 1);
+                    if seen.get() == k {
+                        Err("被砍了".to_string())
+                    } else {
+                        Ok(())
+                    }
+                },
             );
-            count = k - 1;
-            break;
+            if seen.get() < k {
+                assert!(
+                    matches!(first, Ok(ProgramOutcome::Conflict { .. })),
+                    "{first:?}"
+                );
+                assert!(k >= 3, "{action} 至少經過看 PR、放進 AI 那份兩個小步驟");
+                break;
+            }
+            let again = s.gh_act(&s.gh_order(1, 16, action, Some(pr), approved));
+            assert!(
+                matches!(&again, ProgramOutcome::Conflict { reason, .. } if reason.contains("src/lib.rs")),
+                "{action} 第 {k} 個砍掉重來：{again:?}"
+            );
+            assert!(ai_has_markers(&s), "{action} 第 {k} 個砍掉重來");
+            assert_eq!(merging(&s), Some(m));
+            let ai_head = read_ref(&s.control(1), REF_AI_HEAD).unwrap();
+            assert_eq!(ai_head, Some(h));
+            assert!(k < 20, "停不下來");
         }
-        let again = act_with(
-            &s.gh_order(1, 16, "merge", Some(pr), &[&h]),
-            &mut |_| Ok(()),
-        )
-        .unwrap();
-        assert!(
-            matches!(&again, ProgramOutcome::Conflict { reason, .. } if reason.contains("src/lib.rs")),
-            "第 {k} 個砍掉重來：{again:?}"
-        );
-        let text = std::fs::read_to_string(s.ai(1).join("src/lib.rs")).unwrap();
-        assert!(text.contains("<<<<<<< "), "第 {k} 個砍掉重來：{text}");
-        assert_eq!(
-            read_ref(&s.control(1), REF_MERGING).unwrap().as_deref(),
-            Some(m.as_str())
-        );
-        assert_eq!(
-            read_ref(&s.control(1), REF_AI_HEAD).unwrap().as_deref(),
-            Some(h.as_str())
-        );
-        assert!(k < 20, "停不下來");
     }
+}
+
+/// 重來時外面變成哪一種。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Then {
+    /// 照舊衝突。
+    Same,
+    /// 主分支改回去，不衝突了。
+    Back,
+    /// GitHub 還在算合不合得起來，檢查早就綠了。
+    Unknown,
+}
+
+/// 別人推的提交：交給 AI 之前控制程式那份會先對齊到它，中間被砍、重來時不先退回去，一減就變 0 個，合併卡不會說它沒審過。
+#[test]
+fn crash_while_handing_over_never_loses_someone_elses_commit() {
+    for (i, step) in handing_steps("lose").iter().enumerate() {
+        for then in [Then::Same, Then::Back, Then::Unknown] {
+            let (s, pr) = opened(&format!("ghc-lose-{i}-{then:?}"));
+            let other = s.push_other(BRANCH, "a.txt");
+            same_line(&s, "same", 9);
+            kill_at(&s, &pr, step).unwrap_err();
+            match then {
+                Then::Same => {}
+                Then::Back => {
+                    s.on_main("back", &[("src/lib.rs", Some(b"pub fn a() {}\n"))]);
+                }
+                Then::Unknown => s.hub_set(|st| {
+                    st.faults.unknown_mergeable = u32::MAX;
+                    let green = foreman::github::fake::Ci::Green;
+                    st.faults.ci.insert(other.clone(), green);
+                }),
+            }
+            let o = wait_ci(&s, &pr);
+            let case = format!("砍在 {step}、{then:?}");
+            assert_eq!(listed(&o), [other], "{case}");
+            let conflict = matches!(o, ProgramOutcome::Conflict { .. });
+            assert_eq!(conflict, then == Then::Same, "{case}：{o:?}");
+            assert_eq!(merging(&s).is_some(), conflict, "{case}");
+            assert_eq!(ai_has_markers(&s), conflict, "{case}");
+        }
+    }
+}
+
+/// 退回去做到一半又被砍（每個小步驟各一次），結果跟只砍一次一樣。
+#[test]
+fn crash_while_putting_a_half_handed_conflict_back_changes_nothing() {
+    for first in ["merge:advanced", "merge:conflict"] {
+        for undo in ["ai", "ai-head", "ai-tree", "head", "merging"] {
+            let (s, pr) = opened(&format!("ghc-undo-{}-{undo}", first.replace(':', "-")));
+            let other = s.push_other(BRANCH, "a.txt");
+            same_line(&s, "same", 9);
+            for at in [first, &format!("wait-ci:undo-{undo}")] {
+                kill_at(&s, &pr, at).unwrap_err();
+            }
+            s.on_main("back", &[("src/lib.rs", Some(b"pub fn a() {}\n"))]);
+            assert_eq!(listed(&wait_ci(&s, &pr)), [other], "{first}、{undo}");
+            assert_eq!(merging(&s), None);
+            assert!(!ai_has_markers(&s));
+            let control = s.control(1);
+            assert_eq!(sh_git(&control, &["status", "--porcelain"]), "");
+            assert_eq!(read_ref(&control, REF_HANDING).unwrap(), None);
+        }
+    }
+}
+
+/// 資料檔記的是別人推的 Y，等檢查時 Y 被換成 Z、Z 又衝突：退回的要是移走之前那一顆，不能照資料檔記的那一顆猜。
+#[test]
+fn crash_after_someone_replaced_their_commit_lists_the_new_one() {
+    for (i, step) in handing_steps("swap").iter().enumerate() {
+        let (s, pr) = opened(&format!("ghc-swap-{i}"));
+        let ours = pr.head.clone();
+        let y = s.push_other(BRANCH, "y.txt");
+        let pr = kept(&pr_of(&wait_ci(&s, &pr)));
+        assert_eq!(pr.head, y);
+        s.reset_remote(BRANCH, &ours);
+        let z = s.push_other(BRANCH, "z.txt");
+        same_line(&s, "same", 9);
+        kill_at(&s, &pr, step).unwrap_err();
+        let o = wait_ci(&s, &pr);
+        assert!(
+            matches!(o, ProgramOutcome::Conflict { .. }),
+            "{step}：{o:?}"
+        );
+        assert_eq!(listed(&o), [z], "{step}");
+    }
+}
+
+/// 合併那格併過主分支、AI 又解過一次衝突之後，別人再推一個、又衝突、交到一半被砍：只列新推的那一個。
+#[test]
+fn crash_after_an_earlier_merge_in_and_conflict_lists_only_the_new_commit() {
+    let (s, pr) = opened("ghc-later");
+    let a = pr.head.clone();
+    s.on_main("news", &[("news.txt", Some(b"x\n"))]);
+    s.hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Skipped);
+    // 併進來、推上去之後，檢查全部跳過就停在合併那格。
+    let green = foreman::github::fake::Ci::Green;
+    s.hub_set(|st| drop(st.faults.ci.insert(a.clone(), green)));
+    let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr.clone()), &[&a]));
+    assert!(matches!(o, ProgramOutcome::Broken { .. }), "{o:?}");
+    assert_ne!(s.remote_branch(BRANCH), Some(a), "併主分支的那個推上去了");
+    same_line(&s, "same", 9);
+    let o = wait_ci(&s, &pr);
+    assert!(matches!(o, ProgramOutcome::Conflict { .. }), "{o:?}");
+    assert!(listed(&o).is_empty(), "控制程式自己併的不算別人的");
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 10; }\n").unwrap();
+    s.act(1, 9, "collect-changes");
+    s.gh_act(&s.gh_order(1, 10, "push-branch", None, &[]));
+    let pr = kept(&pr_of(&s.gh_act(&s.gh_order(1, 11, "open-pr", None, &[]))));
+    let z = s.push_other(BRANCH, "z.txt");
+    same_line(&s, "again", 11);
+    for step in ["merge:advanced", "merge:conflict"] {
+        kill_at(&s, &pr, step).unwrap_err();
+        assert_eq!(
+            listed(&wait_ci(&s, &pr)),
+            std::slice::from_ref(&z),
+            "{step}"
+        );
+    }
+}
+
+/// 被砍、重來走到停下（主分支改成刪掉那個檔，AI 解不了），你按〔送回去修〕：停在推分支，別人那個不會悄悄帶上去。
+#[test]
+fn crash_then_stopped_then_sent_back_stops_at_the_push() {
+    let (s, pr) = opened("ghc-sent-back");
+    let other = s.push_other(BRANCH, "a.txt");
+    same_line(&s, "same", 9);
+    kill_at(&s, &pr, "merge:conflict").unwrap_err();
+    s.on_main("del", &[("src/lib.rs", None), ("k.txt", Some(b"k\n"))]);
+    let o = wait_ci(&s, &pr);
+    assert!(matches!(o, ProgramOutcome::Broken { .. }), "{o:?}");
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 3; }\n").unwrap();
+    s.act(1, 8, "collect-changes");
+    let o = s.gh_act(&s.gh_order(1, 9, "push-branch", Some(pr), &[]));
     assert!(
-        count >= 2,
-        "衝突那條至少經過看 PR、放進 AI 那份兩個小步驟：{count}"
+        matches!(&o, ProgramOutcome::Broken { reason } if reason.contains("有不是控制程式推的提交")),
+        "{o:?}"
     );
+    assert_eq!(s.remote_branch(BRANCH), Some(other));
 }
