@@ -571,7 +571,7 @@ fn killing_only_the_script_stops_everything() {
     let kill = Command::new("kill").arg(script.id().to_string()).status();
     assert!(kill.unwrap().success());
     assert_eq!(script.wait().unwrap().code(), Some(143));
-    // 拿得到鎖就是底下的都停了（它們都開著鎖檔）；沒停的話，每個要睡 1 秒，8 個要好幾秒。
+    // 拿得到鎖，就是 xargs 與包著測試的那層都停了；沒停的話，每個要睡 1 秒，8 個要好幾秒。測試本身停了沒，看下面的 .end。
     let free = Command::new("flock")
         .args(["-w", "10"])
         .arg(&lock)
@@ -744,6 +744,26 @@ fn a_file_whose_name_list_is_gone_is_not_run() {
     assert!(
         started.lines().all(|l| l.ends_with("::one.")),
         "有檔不帶名字就起了：{started}"
+    );
+}
+
+/// 檔都起了名單才不見：沒回報的那個照樣算沒過，不能因為沒東西可比就當成過。
+#[test]
+fn a_name_list_gone_after_the_start_still_counts_what_ran() {
+    let all = fake_all(
+        "a::one b::one",
+        &format!(
+            "until [ -e \"$M/a\" ] && [ -e \"$M/b\" ]; do sleep 0.02; done\n\
+             if [ \"$F\" = a ]; then rm -rf \"$(dirname \"$RESULTS\")/names\"; exit 0; fi; {REPORT_ALL}"
+        ),
+    );
+    let ran = run_all("tp-names-gone-late", &["a", "b"], &all, &[]);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(
+        ran.all
+            .contains("支數不對：fake/a 有 1 支測試，只回報了 0 支"),
+        "{}",
+        ran.all
     );
 }
 

@@ -204,12 +204,14 @@ run_one() {
   local exe dir show names log s rc=0 secs ran skipped want pick=()
   IFS=$'\t' read -r exe dir show _ names <<< "$1"
   if [ -n "$names" ]; then
+    # 只在這裡讀一次，後面數支數也用這份：中途名單不見時，才不會變成沒東西可比、少跑的當成過。
+    mapfile -t pick < "$names" || true
+    want=${#pick[@]}
     # 沒帶名字起 all 等於再跑一次整套，所以名單讀不到或是空的就不起。
-    if [ ! -s "$names" ]; then
+    if [ "$want" -eq 0 ]; then
       printf '不過      0 秒  %s（測試名單不見了，沒有跑）\n' "$show"
       return 0
     fi
-    mapfile -t pick < "$names"
     pick=(--exact "${pick[@]}")
   fi
   log="$LOGS/${show//\//__}.log"
@@ -228,7 +230,6 @@ run_one() {
     END { n = split(l, w, " "); for (i = 2; i <= n; i++) if (w[i] ~ /^(passed|failed|ignored);$/) { t += w[i-1]; if (w[i] == "ignored;") s = w[i-1] }
       print t + 0, s + 0 }' "$log")"
   if [ -n "$names" ]; then
-    want=$(wc -l < "$names")
     if [ "$ran" -ne "$want" ]; then
       echo "支數不對：$show 有 $want 支測試，只回報了 $ran 支" >> "$log"
       if [ "$rc" -eq 0 ]; then rc=1; fi
@@ -291,7 +292,8 @@ doc=""
 doc_ok=yes
 if [ -z "$list_file" ]; then
   # 文件裡的範例測試，cargo test 原本最後會跑的那段。
-  if together cargo test --workspace --locked --doc > "$logs/doc.log" 2>&1; then doc="過"; else doc="不過"; doc_ok=no; fi
+  # 只把 cargo 的輸出收進檔案；連 together 一起轉的話，被叫停時那句話也會跑進檔案裡。
+  if together bash -c 'exec cargo test --workspace --locked --doc > "$1" 2>&1' _ "$logs/doc.log"; then doc="過"; else doc="不過"; doc_ok=no; fi
 fi
 secs=$(($(date +%s) - start))
 
