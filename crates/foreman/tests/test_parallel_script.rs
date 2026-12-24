@@ -393,10 +393,10 @@ fn name_in_both_lists_runs_once_and_alone() {
     );
 }
 
-/// 沒指定時看核心數：2 核、4 核 8 個，8 核 16 個。`nproc` 換成假的。
+/// 沒指定時看核心數：2 核 8 個、4 核 6 個、8 核 16 個。`nproc` 換成假的。
 #[test]
 fn how_many_at_once_follows_the_number_of_cores() {
-    for (cores, want) in [(2, 8), (4, 8), (8, 16)] {
+    for (cores, want) in [(2, 8), (4, 6), (8, 16)] {
         let dir = scratch(&format!("tp-cores-{cores}"));
         let list = write_fakes(&dir, &[fake("a", "exit 0")]);
         exec_file::write(

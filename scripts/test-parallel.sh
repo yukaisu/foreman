@@ -3,7 +3,8 @@
 # 為什麼同時跑：測試大多在等（等服務起來、等被砍的程式被叫回來），核心沒用滿。
 # 同時幾個看這台有幾顆核心（下面 jobs）。2026-12-24 在開發機量：綁 2 核時 4 個要 304 秒、8 個 223 秒；
 # 綁 16 核、16 個要 96 秒，剩下的時間大半在等最久的那個測試檔，再多也快不了。
-# 同一天在 GitHub 的 4 核機器依序比：4 個 242 秒、8 個 202 秒、16 個 200 秒但有一個檔被擠到逾時，所以 4 核用 8 個。
+# 同一天在 GitHub 的 4 核機器，每台依序比：4 個 242 秒、8 個 202 秒、16 個 200 秒但有一個檔被擠到逾時；
+# 另三台比 8 個與 6 個，平均 232 與 236 秒。8 個在慢的機器上紅過一次（guard_control 有時間上限），所以 4 核用 6 個。
 # 要調高：先在同一台機器依序比過各花幾秒（GitHub 的機器有快有慢，分開跑比不出來）；調高前限 2 核連跑 20 次要全綠。
 # 哪個測試檔同時跑才會紅、一時修不好，改成最後單獨跑，見下面 alone。
 # crates/foreman 的測試檔編成一支 all（見 crates/foreman/tests/all/main.rs）：這裡照檔名拆回來，一個檔起一個程序，
@@ -61,8 +62,9 @@ export TEST_PARALLEL_LOCK
 cd "$(dirname "$0")/.."
 # 測試檔直接執行、不經 cargo，吃不到 .cargo/config.toml 的 [env]：補同一個預設值（開發版當成你本人下的指令，見那份檔）。
 export FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}"
-# 不到 8 核跑 8 個、8 核以上跑 16 個，怎麼量的見檔頭。
-if [ "$(nproc)" -lt 8 ]; then jobs=8; else jobs=16; fi
+# 2、3 核跑 8 個，4 到 7 核跑 6 個，8 核以上跑 16 個，怎麼量的見檔頭。
+cores=$(nproc)
+if [ "$cores" -lt 4 ]; then jobs=8; elif [ "$cores" -lt 8 ]; then jobs=6; else jobs=16; fi
 jobs=${FOREMAN_TEST_JOBS:-$jobs}
 # 0 會讓 xargs 不限數量，所以不收。數字一個一個列：寫成範圍的話，有些語系會連全形數字都收。
 [[ "$jobs" =~ ^[123456789][0123456789]{0,2}$ ]] || usage "FOREMAN_TEST_JOBS 要是 1 到 999 的整數，收到：$jobs"
@@ -72,9 +74,10 @@ jobs=${FOREMAN_TEST_JOBS:-$jobs}
 # redteam_run 在 GitHub 上最久（同時 8 個時 100 秒），照字母排要到第 101 秒才起，最後 24 秒只剩它在跑；store_open、web_press_table 也是排在後面的久的。
 first=(stuck_hundred redteam_run claude_check stage_four_walk run_and_worker_kill swap_kill store_open web_press_table cli_run_claude check_alongside run_kill service_install claude_versions worker_kill worker_systemd)
 # 等其他都跑完才一個一個單獨跑；名字也在 first 裡時以這裡為準。單獨跑還是紅，是它本身的問題，另外查，不要調這支腳本。
-# 現在沒有：放過 run_restart（鎖被剛起的子程式短暫帶走）與 worker_systemd（問系統時偶爾回連不上），測試都改好了（#115），
-# 單獨放最後在 GitHub 上多花約 16 秒，所以拿掉。哪個檔同時跑才會紅、又一時修不好，再放進來。
-alone=()
+# guard_control 量「判一行很長的指令不能超過 20 秒」，很吃 CPU：在 GitHub 上同時 8 個、機器慢時被擠到 20.6 秒，自己跑只要幾秒。
+# 以前放過 run_restart（鎖被剛起的子程式短暫帶走）與 worker_systemd（問系統時偶爾回連不上），測試都改好了（#115），
+# 單獨放最後在 GitHub 上多花約 16 秒，所以拿掉了。哪個檔同時跑才會紅、又一時修不好，再放進來。
+alone=(guard_control)
 
 # 程序 $1 有沒有拿著鎖。只看「檔開著、而且系統記它拿到了」，還在排隊的不算；不看程式叫什麼名字，哪種寫法拿的都認得。
 holds_lock() {
