@@ -1116,12 +1116,13 @@ impl Rig {
     }
 
     /// 有人把 PR 的分支強制改回 `to`，那一版的檢查是綠的；其他版的檢查也恢復成綠的。
+    /// 先倒回再變綠：合併那格同時在另一條執行緒跑，反過來它會趁空把倒回之前那一版合掉。
     fn put_back(&self, job: JobId, to: &str) {
+        self.site.reset_remote(&self.branch(job), to);
         self.site.hub_set(|st| {
             st.faults.ci.insert(to.to_string(), fake::Ci::Green);
             st.faults.ci_default = fake::Ci::Green;
         });
-        self.site.reset_remote(&self.branch(job), to);
     }
 
     /// 〔做到好〕為什麼停在合併。
@@ -2031,7 +2032,7 @@ fn our_own_merge_in_is_not_listed_after_going_back_to_waiting() {
 }
 
 /// 開著〔做到好〕，第一版檢查紅、AI 改出第二版、自己過了合併那關，合併那格在等檢查時 PR 被倒回第一版。
-/// `main` 是倒回之前主分支先多的那個檔。回（工作, 第一版, 第二版）。
+/// `main` 是倒回時主分支多的那個檔（倒回之後才推：先推的話，合併那格可能搶先把它併進第二版）。回（工作, 第一版, 第二版）。
 fn put_back_while_merging(r: &mut Rig, main: Option<(&str, &str)>) -> (JobId, String, String) {
     r.hub_ci(fake::Ci::Red);
     let job = r.open_through(&reviewed_first(""));
@@ -2042,10 +2043,10 @@ fn put_back_while_merging(r: &mut Rig, main: Option<(&str, &str)>) -> (JobId, St
     let second = r.pr(job).2;
     assert_ne!(first, second);
     assert_eq!(r.calls("merged "), 0);
+    r.put_back(job, &first);
     if let Some((path, text)) = main {
         on_main(&r.site, "news", path, text);
     }
-    r.put_back(job, &first);
     (job, first, second)
 }
 
