@@ -128,7 +128,7 @@ fn started_unit_is_listed_by_exactly_its_name_and_not_started_twice() {
     assert_eq!(all.len(), 1);
 }
 
-/// 用量上限六項都從系統讀得回來，處理器的分組真的打開（系統收下了但沒套用的話，檔不會在）。
+/// 用量上限那七項都從系統讀得回來，處理器的分組真的打開（系統收下了但沒套用的話，檔不會在）。
 #[test]
 fn a_started_worker_has_its_limits() {
     let scene = Scene::new("limits", "fake: work 60000");
@@ -146,6 +146,7 @@ fn a_started_worker_has_its_limits() {
         ("CPUWeight", "100"),
         ("TasksMax", "4096"),
         ("LimitFSIZE", "10737418240"),
+        ("Delegate", "yes"),
     ] {
         assert_eq!(show(what), want, "{what}");
     }
