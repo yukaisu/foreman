@@ -17,6 +17,7 @@ use super::{Ctx, Step, broken, gh_json};
 use crate::guard::prints::AGAIN;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 /// GitHub 沒開始跑一關時那句說明的開頭，與付款失敗、到花費上限那種的開頭。正本在 GitHub（2026-12-24 抄自真的回應，
 /// `tests/fixtures/gh/no-machine-annotations.json`）。GitHub 改字時：開頭認不出就照舊退回給 AI，只有後半不同就停下附原文。
@@ -96,11 +97,14 @@ fn ask(
     if let Some(before) = known.get(&key) {
         return Ok(before.clone().map_or(Asked::Red, Asked::Off));
     }
-    if !runs.contains_key(&run) {
-        let path = format!("actions/runs/{run}/jobs?filter=all&per_page=100");
-        runs.insert(run, gh_json(ctx.gh.api(&path))?);
-    }
-    let asked = match look(&runs[&run], job, at) {
+    let jobs = match runs.entry(run) {
+        Entry::Occupied(had) => had.into_mut(),
+        Entry::Vacant(new) => {
+            let path = format!("actions/runs/{run}/jobs?filter=all&per_page=100");
+            new.insert(gh_json(ctx.gh.api(&path))?)
+        }
+    };
+    let asked = match look(jobs, job, at) {
         None => {
             let notes = gh_json(ctx.gh.api(&format!("check-runs/{job}/annotations")))?;
             match notes.as_array().map(Vec::as_slice) {
@@ -131,9 +135,9 @@ fn look(run: &Value, job: u64, at: &str) -> Option<Asked> {
     let no_steps = |j: &Value| j["steps"].as_array().is_some_and(Vec::is_empty);
     let never_ran = me["status"] == "completed"
         && me["conclusion"] == "failure"
-        && no_steps(me)
         && me["runner_id"] == 0
         && me["head_sha"] == at;
+    // 真的跑過而紅的一次：這一關自己有步驟（或少步驟那一欄）也算在內。
     let really_failed = |j: &Value| {
         j["name"] == me["name"]
             && !no_steps(j)
