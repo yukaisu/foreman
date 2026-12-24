@@ -121,18 +121,18 @@ impl Pen {
             move_into(&unit.pen)?;
         }
         let child = spawn_retrying_busy(cmd);
-        if let Some(unit) = &self.unit
-            && let Err(why) = move_into(&unit.top)
-        {
+        let back = match &self.unit {
+            Some(unit) => move_into(&unit.top),
+            None => Ok(()),
+        };
+        if back.is_err() {
             // 自己還在 `checks` 裡：不能整組收，會連自己一起收掉、沒有結果，被當成不見了重派。改收腳本那個程序群組。
             self.unit = None;
-            self.groups.extend(child.iter().map(Child::id));
-            return Err(why);
         }
         if self.unit.is_none() {
             self.groups.extend(child.iter().map(Child::id));
         }
-        Ok(child)
+        back.map(|()| child)
     }
 
     /// 把腳本留下的全部收掉。回錯就是還有活著的，或查不出來。
