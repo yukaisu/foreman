@@ -38,11 +38,15 @@ path = "tests/next_version/next.rs"
 name = "all"
 path = "tests/all/main.rs"
 
-# 下面六個各自一支：會改到、或會量到整個程序共用的東西，跟別的檔擠在同一個程序會互相弄紅。
-# 改環境變數的四個。
+# 下面七個各自一支：會改到、或會量到整個程序共用的東西，跟別的檔擠在同一個程序會互相弄紅。
+# 改環境變數的五個。
 [[test]]
 name = "door_gate"
 path = "tests/door_gate.rs"
+
+[[test]]
+name = "github_api_args"
+path = "tests/github_api_args.rs"
 
 [[test]]
 name = "github_no_gh"

@@ -1,10 +1,12 @@
 //! 送上 GitHub 只能經過送出前的關口（`src/outbound/`）：別處直接加一個推送、開 PR、發留言，就繞過了查金鑰。
-//! 三條：
+//! 四條：
 //! 1. 帶 `"push"` 字面（git 推送）的只准在 `outbound/` 與收尾刪遠端分支那處（`workspace/cleanup.rs`，只刪不送內容）。
 //!    擋 AI 推送的規則（`guard/github.rs`）拿這個字來比對，例外；同時查它叫不到任何程式，例外才不會變成洞。
 //! 2. 每個 `gh.call(&[…])` 的前兩個字要在唯讀或已知動作的清單上（看 PR、列 PR、合併、關 PR、看檢查）；
 //!    清單外的（開 PR、改內文、發留言、開 issue、`gh api`）只准在 `outbound/` 與假 GitHub（`github/fake.rs`）。
-//! 3. gitleaks 是用路徑變數叫的、搜不到字面，所以改守「起程式（`Command::new(`）只准出現在列出的這幾個檔、各幾處」：
+//!    `gh api` 例外開一個只讀的入口（`Gh::api`，只收路徑，不收方法與欄位），只准 `no_machine.rs` 叫。
+//! 3. `.api(` 只准出現在 `no_machine.rs`，而且那個入口的參數只有路徑：多收一個參數就能拿去寫東西。
+//! 4. gitleaks 是用路徑變數叫的、搜不到字面，所以改守「起程式（`Command::new(`）只准出現在列出的這幾個檔、各幾處」：
 //!    多一處就紅，加的人要在這裡登記並說明為什麼不會把東西送上 GitHub。
 //!
 //! 邊界：只看字面，掃兩個 crate 的 `src/`（磁碟上真的檔），去掉 `//` 開頭的註解行；`gh.call` 那條去掉空白與換行再比。
@@ -136,6 +138,31 @@ fn gh_writes_only_in_the_outbound_gate() {
     assert!(
         bad.is_empty(),
         "這些 gh 動作會把東西送上 GitHub，要改走送出前的關口（outbound）：{bad:?}"
+    );
+}
+
+#[test]
+fn gh_api_only_reads_and_only_for_no_machine() {
+    let needle = concat!(".a", "pi(");
+    let found: Vec<(String, usize)> = sources()
+        .into_iter()
+        .map(|(rel, text)| {
+            let n = text.matches(needle).count();
+            (rel, n)
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    let only = "crates/foreman/src/engine/program/github/no_machine.rs".to_string();
+    assert_eq!(found, [(only, 2)], "查 GitHub 資料的入口只給判讀沒開機器用");
+    let all = sources();
+    let (_, gh) = all
+        .iter()
+        .find(|(rel, _)| rel == "crates/foreman/src/github/gh.rs")
+        .unwrap();
+    assert!(
+        gh.contains("pub fn api(&self, path: &str)")
+            && gh.contains("self.real(&[\"api\", &full], None, false)"),
+        "`Gh::api` 只准收路徑、只准送路徑：帶方法或欄位就能寫東西到 GitHub"
     );
 }
 

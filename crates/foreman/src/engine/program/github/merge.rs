@@ -20,6 +20,7 @@
 //!    但 M 已經是祖先 → 等一輪（GitHub 還在算），衝突只看本機算的。
 //! 7. 再看一次 CI，不分情況：等檢查那格過了之後，同一版也可能重跑變紅；自己併出來的、有別人推的提交的、
 //!    退回到你先前同意過的那一版的，等檢查那格更是沒判過。綠才往下；在跑就等；
+//!    GitHub 沒開機器跑（`no_machine.rs`）→ 不管是誰推的都停下，AI 沒東西可修；
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
 //!    全部跳過、從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 停下。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
@@ -43,8 +44,9 @@
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
+use super::no_machine::{self, Known, settle};
 use super::push::remote_head;
-use super::wait_ci::{Ci, judge};
+use super::wait_ci::Ci;
 use super::{
     CHECKING, Ctx, MERGED, NOT_PRESSED, Step, broken, fetch_branch, gh_json, gh_ok, have,
     is_ancestor, merged_elsewhere, need, others, passed, retrying, short, wrong_base,
@@ -100,6 +102,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let mut known = pr.others.clone().unwrap_or_default();
     // 這次執行已經查過、沒有金鑰的提交：編號對應的內容不會變，等 CI 時每 15 秒一輪不必重查。重試、被砍重來是新的執行，會重查。
     let mut clean: Vec<String> = Vec::new();
+    // 判紅時問過 GitHub 是不是沒開機器的關。
+    let mut asked = Known::new();
     retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
         if let Err(e) = fetch_main(control, &main) {
@@ -248,9 +252,18 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        match judge(&checks) {
+        let ci = match settle(&ctx, &checks, &at, &mut asked) {
+            Ok(ci) => ci,
+            Err(step) => return Ok(step),
+        };
+        match ci {
             Ci::Green => {}
             Ci::Running => return Ok(Step::Wait),
+            Ci::NotStarted {
+                names,
+                said,
+                some_green,
+            } => return Ok(no_machine::stopped(pr.number, &names, &said, some_green)),
             // 這一版在控制程式那份裡（自己併的、AI 解完衝突的）：AI 改得到，退回去修。
             Ci::Red(names) if others::in_ours(control, &at)? => {
                 return Ok(Step::done(ProgramOutcome::Failed {
