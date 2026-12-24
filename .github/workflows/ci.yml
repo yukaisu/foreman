@@ -1,76 +1,48 @@
 name: ci
 
+# 小檢查：合進 main 之前跑，只跑跟這次改動有關的。全部跑一遍的大檢查在 full.yml，合併之後跑。
 # PR 分支的 push 不另外跑：開著 PR 時 pull_request 已經會跑，兩個都開分鐘數加倍。
 on:
-  push:
-    branches: [main]
   pull_request:
-    # 只收目標是 main 的：先對著別的分支測綠、再改目標到 main 時不會重跑，合併後會被「省一輪」誤當成驗過。
     branches: [main]
     # 寫了 types 就只認列出的；前三個是 GitHub 預設，ready_for_review 是「草稿標成可以審」那一刻。
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
-  contents: read # 把程式碼抓下來；「省一輪」那步比對提交的內容
-  actions: read # 「省一輪」那步查 PR 那輪每一步的結果
-  pull-requests: read # 「省一輪」那步查這個提交是哪個 PR 合進來的
+  contents: read # 把程式碼抓下來
 
-# 同一個 PR 推了新的，停掉還在跑的舊的那輪；合進 main 的每輪自成一組，不會被停。
+# 同一個 PR 推了新的，停掉還在跑的舊的那輪。
 # 草稿另外一組：草稿那輪會立刻跳過，又可能比「標成可以審」那輪晚一秒開始，同組的話會把真的在跑的停掉。
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}-draft-{1}', github.event.pull_request.number, github.event.pull_request.draft) || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-pr-${{ github.event.pull_request.number }}-draft-${{ github.event.pull_request.draft }}
+  cancel-in-progress: true
 
 jobs:
   test:
     # 草稿 PR 整關跳過（不佔機器），AI 改到一半那幾次靠本機跑；標成可以審才跑。
-    # 合進 main 那輪：內容跟 PR 驗過的一模一樣時，除了「省一輪」那步其他都不跑，那關照樣是綠的。
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    # 4 核機器約 6 分半到 8 分鐘（2026-12-24 同一版跑三輪：384、456、472 秒），GitHub 的機器有快有慢，同樣內容會差三成左右。
-    # repo 是私人時機器只有 2 核，估約 9 到 13 分鐘（原本 12 到 15 分，照 4 核同一台機器比出來少 12～24% 算），還沒量過。
-    # 設 25 是卡住時不要吃到預設的 6 小時，又比量到最久的多留約 10 分鐘：設 15 時有一輪「測試」那步全過，跑到網頁測試就被砍。
-    # 連續十輪都在 10 分鐘以內，才把這個數字調低；偶爾一輪快不算。
-    # 4 核時測試那步約 5 到 6 分半：編譯 1 分多，其餘是跑測試；最慢的測試檔是 redteam_run（約 110 到 160 秒）、
-    # stuck_hundred（約 80 到 130 秒），再來是 claude_check、store_open、stage_four_walk，各約 70 秒。
-    # 又比這慢時，先看「測試」那步每行的秒數找出變慢的那個測試檔；加快取只省得到外部套件那十幾秒的編譯。
+    # 最久是改到編譯設定、久的測試全跑的那種：4 核機器約 6 分半到 8 分鐘（2026-12-24 量），GitHub 的機器有快有慢，會差三成左右。
+    # repo 是私人時機器只有 2 核，估約 9 到 13 分鐘，還沒量過。
+    # 設 25 是卡住時不要吃到預設的 6 小時。連續十輪「久的全跑」都在 10 分鐘以內，才把這個數字調低。
+    # 比這慢時，先看「測試」那步每行的秒數找出變慢的那個測試檔；加快取只省得到外部套件那十幾秒的編譯。
     timeout-minutes: 25
     env:
-      # 這台機器每次都從零編，留給下次用的增量檔用不到，寫它只是多花時間。本機照這份跑時不必設，結果一樣。
+      # 這台機器每次都從零編，留給下次用的增量檔用不到，寫它只是多花時間。本機不必設，結果一樣。
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
-      # 只在合進 main、第一次跑時查；PR 上這步不跑，後面拿不到 same，一定跑整套。
-      # 這步出錯或逾時也照跑整套。想強制重跑：在 GitHub 那一輪按 Re-run。
-      # 平常約 10 秒；設 2 分鐘是 gh 卡住時不拖太久，常常逾時才放寬。
-      # 後面每一步都要帶 same 那個條件，漏了 crates/foreman/tests/ci_same_as_pr.rs 會紅。
-      - name: 省一輪
-        id: same
-        if: github.event_name == 'push' && github.run_attempt == 1
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci-same-as-pr.sh
+          fetch-depth: 2 # 這輪抓的是 PR 跟 main 合起來的提交，多抓一層才有 HEAD^1（main）可以比
       # 機器自帶 rustup；不帶參數的 toolchain install 會照 rust-toolchain.toml 裝對的版本。
       # 不靠「第一次叫 cargo 時自動裝」：rustup 已經把那個行為標成之後會拿掉。
       - name: 裝編譯器
-        if: steps.same.outputs.same != 'true'
         run: |
           rustup toolchain install
           cargo --version
-      - name: 排版
-        if: steps.same.outputs.same != 'true'
-        run: cargo fmt --all --check
-      # 下面幾步前面紅了也照跑，一輪就看到全部問題。
-      - name: clippy
-        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # tests/worker_systemd.rs 要真的起使用者層的服務。GitHub 的機器預設沒有開，這步打開並等它好。
       - name: 打開使用者層 systemd
-        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
         run: |
           sudo loginctl enable-linger "$(id -un)"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -78,17 +50,8 @@ jobs:
           # 等到真的問得到（systemctl --user 走 $XDG_RUNTIME_DIR/systemd/private，不靠 D-Bus 的連線檔）。
           for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
           echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
-      # 測試檔同時跑，最多幾個、為什麼寫在腳本開頭。
-      - name: 測試
-        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
+      # 跑哪幾步、怎麼挑都在腳本裡，本機跑的是同一支。這台沒裝瀏覽器：改到畫面的，本機與大檢查會看。
+      - name: 小檢查
         run: |
           echo "這台機器有 $(nproc) 顆核心"
-          bash scripts/test-parallel.sh
-      - name: 控制程式行數
-        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
-        run: bash scripts/control-lines.sh
-      - name: 網頁測試
-        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
-        run: |
-          node --version
-          node --test web/tests/*.test.mjs
+          bash scripts/checks.sh small --base HEAD^1 --no-browser
