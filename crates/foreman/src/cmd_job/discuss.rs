@@ -94,13 +94,23 @@ fn now(reader: &Reader, l: &LeftoverRow) -> Result<String, StoreError> {
     let row = &r.row;
     if row.place == Place::Dropped {
         let why = plain(row.dropped_reason.as_deref().unwrap_or("沒寫原因"));
+        let why = why.trim_end_matches('。');
         return Ok(format!("放棄了：{why}。要他決定不用做，還是換個做法"));
+    }
+    if row.place == Place::Undecided {
+        return Ok(format!(
+            "工作 {id} 還沒決定哪週做，請他在首頁的新工作那裡選"
+        ));
     }
     if row.place != Place::ThisWeek {
         let place = super::text::place(row.place);
         return Ok(format!(
-            "他把工作 {id} 移到「{place}」了，不用跟他談；要接著做就請他拉回本週"
+            "他把工作 {id} 移到「{place}」了，不用跟他談；要接著做就請他拉回本週、再按〔開始〕"
         ));
+    }
+    // 拉回本週要再按一次〔開始〕才會動；沒按之前首頁也只有這一顆。
+    if !row.started {
+        return Ok(format!("還沒按〔開始〕，請他在首頁按（工作 {id}）"));
     }
     Ok(match r.you.map(|y| y.need.kind()) {
         Some(YouKind::Merge) => format!("修好了，等他在首頁按〔合併〕（工作 {id}）"),

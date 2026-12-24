@@ -8,6 +8,8 @@ import { headline, REVIEW_PICK, snoozeText, waitsText } from './text.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
+// 後面還要接字的一句：先拿掉結尾的句號。
+const open = (v) => str(v).replace(/。$/, '');
 // 剛做完超過幾件就收起來。
 const DONE_SHOWN = 5;
 
@@ -66,45 +68,48 @@ export function wrapOf(snapshot) {
 // 要你的一件第二行。
 export function youLine({ item, job, same }) {
   if (same) return `跟「${str(same.what)}」一起修`;
-  if (!item.job) return [str(item.advice), str(item.note)].filter(Boolean).join('。');
-  if (job.place === 'dropped') return `你放棄了：${str(job.dropped_reason) || '沒寫原因'}。要不用做，還是換個做法`;
+  if (!item.job) return [open(item.advice), open(item.note)].filter(Boolean).join('。');
+  if (job.place === 'dropped' && job.merged_into) return `併進「${str(job.merged_into.title)}」了。算在那件裡，還是換個做法`;
+  if (job.place === 'dropped') return `你放棄了：${open(job.dropped_reason) || '沒寫原因'}。要不用做，還是換個做法`;
   if (job.you.kind === 'confirm_start') return 'AI 寫好要改什麼了';
   if (job.you.kind !== 'merge') return headline(job);
   const others = objects(job.pr?.others).length;
   return `修好了，等你合併${others ? `；有 ${others} 個提交沒審過` : ''}`;
 }
 
-const PLACE_SAY = { ...REVIEW_PICK, undecided: '還沒決定' };
 // 不用你的一件接在後面的那句。
 export function idleLine({ item, job }, tz) {
   if (!item.job) return str(item.note) || 'AI 會自己開始';
-  if (job && !onBoard(job) && Object.hasOwn(PLACE_SAY, job.place)) return `你移到「${PLACE_SAY[job.place]}」了，要接著做就拉回本週`;
+  if (job && !onBoard(job) && job.place === 'undecided') return '還沒決定哪週做，在總表「新工作」選';
+  if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `你移到「${REVIEW_PICK[job.place]}」了，要接著做就拉回本週、再按〔開始〕`;
+  if (job?.you?.kind === 'unreadable') return '這件讀不出來，在下面總表處理';
   const slot = job ? slotOf(job) : 'working';
+  if (slot === 'not_started') return '還沒按〔開始〕，在下面總表按';
   const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz) : 'AI 在做';
   return say.replace(/。$/, '');
 }
 
 export function doneLine(d) {
   const left = !(d.left > 0) ? '' : d.where.length ? `剩 ${d.left} 件，${d.yours < d.left ? '要你的' : ''}在上面${d.where.map((n) => `「${n}」`).join('')}` : `剩 ${d.left} 件現在不用你`;
-  return [d.delivered.replace(/。$/, ''), left].filter(Boolean).join('。');
+  return [open(d.delivered), left].filter(Boolean).join('。');
 }
 
-// 一件的按鈕：沒變成工作的、放棄了的用談的，沒有按鈕。合併只有沒夾帶沒審過的提交時直接給，不然要先打開看。
-function itemButtons({ item, job, same }, cx, rs) {
+// 一件該畫哪幾顆 [編號, 字, 樣式]：沒變成工作的、放棄了的用談的，沒有按鈕。
+// 〔合併〕只有沒夾帶沒審過的提交時直接給，不然要先打開看：後端照樣收，擋的只有這裡。
+export function buttonsOf({ item, job, same }) {
   if (same || !item.job || job.place === 'dropped') return [];
   const kind = job.you.kind;
-  const look = (label, cls = 'ghost') => button(cx, rs, job, 'B10', label, { cls, onClick: () => cx.openJob(job) });
-  if (kind === 'confirm_start') return [look(OPEN_LABEL.confirm_start, '')];
-  if (kind !== 'merge') return [look('看摘要')];
-  if (!job.buttons?.B24 || objects(job.pr?.others).length) return [look(OPEN_LABEL.merge, '')];
-  return [look('看摘要'), button(cx, rs, job, 'B24', '合併', { cls: '' })];
+  if (kind === 'confirm_start') return [['B10', OPEN_LABEL.confirm_start, '']];
+  if (kind !== 'merge') return [['B10', '看摘要', 'ghost']];
+  if (!job.buttons?.B24 || objects(job.pr?.others).length) return [['B10', OPEN_LABEL.merge, '']];
+  return [['B10', '看摘要', 'ghost'], ['B24', '合併', '']];
 }
 
 function itemRow(x, cx) {
   const { item, job, same } = x;
   const mine = job && !same && job.place !== 'dropped' ? job.id : null;
   const rs = rowState(mine);
-  const acts = itemButtons(x, cx, rs).filter(Boolean);
+  const acts = buttonsOf(x).map(([code, label, cls]) => button(cx, rs, job, code, label, code === 'B10' ? { cls, onClick: () => cx.openJob(job) } : { cls })).filter(Boolean);
   return h('li', { class: mine !== null && cx.sel === `job:${mine}` ? 'on' : null, 'data-item': item.id, 'data-job': mine },
     h('div', { class: 'wt' }, h('b', {}, str(item.what)), h('span', {}, youLine(x))),
     acts.length ? h('div', { class: 'acts' }, whyLine(rs), rs.res, acts) : null);
@@ -126,10 +131,10 @@ function fold(key, label, cx, ...body) {
 
 // 一格指令的字：單引號包起來，路徑有空白也跑得動。
 const quote = (v) => `'${v.replaceAll("'", "'\\''")}'`;
-// 塊名、標題是 AI 寫的字：換行、看不見的字拿掉，最多 40 字，「」換掉才不會提早收尾。
+// 塊名、標題是 AI 寫的字：換行、看不見的字拿掉（接表情用的那個留著），最多 40 字，「」換掉才不會提早收尾。
 const NAME_MAX = 40;
 function shortName(v) {
-  const s = [...str(v).replace(/[\s\p{C}]+/gu, ' ').replaceAll('「', '『').replaceAll('」', '』').trim()];
+  const s = [...str(v).replace(/(?:(?!\u200d)[\s\p{C}])+/gu, ' ').replaceAll('「', '『').replaceAll('」', '』').trim()];
   return s.length > NAME_MAX ? `${s.slice(0, NAME_MAX).join('')}…` : s.join('');
 }
 

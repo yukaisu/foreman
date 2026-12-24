@@ -182,10 +182,14 @@ fn every_item_says_where_it_stands() {
     let (gone, job) = fixed(&mut t, "放棄了");
     t.written(job);
     let seen = t.row(job).version;
-    drop_job(&t.h, job, "改別的做法", Actor::Cli { seen }).unwrap();
+    drop_job(&t.h, job, "改別的做法。", Actor::Cli { seen }).unwrap();
     let (away, job) = fixed(&mut t, "移走了");
     t.written(job);
     move_to(&t.h, job, Move::To(Shelf::Paused), Actor::Program).unwrap();
+    let (back, job) = fixed(&mut t, "拉回來的");
+    t.written(job);
+    move_to(&t.h, job, Move::To(Shelf::Paused), Actor::Program).unwrap();
+    move_to(&t.h, job, Move::To(Shelf::ThisWeek), Actor::Program).unwrap();
     let (broken, job) = fixed(&mut t, "出錯");
     let failed = Event::Failed {
         run: 1,
@@ -219,8 +223,9 @@ fn every_item_says_where_it_stands() {
     for (item, want) in [
         (start, "停在〔開始〕"),
         (busy, "AI 在做，不用跟他談"),
-        (gone, "放棄了：改別的做法"),
+        (gone, "放棄了：改別的做法。要他決定"),
         (away, "移到「暫停」了，不用跟他談"),
+        (back, "還沒按〔開始〕，請他在首頁按"),
         (broken, "出錯停住"),
         (asks, "有題目等他在首頁答"),
         (merge, "修好了，等他在首頁按〔合併〕"),

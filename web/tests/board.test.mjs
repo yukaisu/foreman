@@ -367,3 +367,12 @@ test('上面收尾列過的不在等你組再列一次：依狀態、依主線�
   assert.deepEqual(ids({ only: () => true }), [1, 2, 3]);
   assert.equal(tabCount(classify(s, { hide }), 4), 6);
 });
+
+test('收尾已經列的那件底下有子工作：子工作照自己的狀態放，一件都不會不見', () => {
+  const p = { id: 1, title: '工作 1' };
+  const jobs = [job({ id: 1, state: 'needs_you', you: you('merge') }), job({ id: 2, parent: p, state: 'working' }), job({ id: 3, parent: p, state: 'needs_you', you: you('merge') })];
+  const c = classify(snap(jobs), { hide: new Set([1]) });
+  assert.deepEqual(collected(c), [2, 3]);
+  assert.deepEqual([c.groups.working.map((j) => j.id), c.children, c.above], [[2], {}, {}]);
+  assert.deepEqual(classify(snap(jobs)).children[1].map((j) => j.id), [2], '沒藏時照舊收在它底下');
+});
