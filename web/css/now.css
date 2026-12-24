@@ -241,7 +241,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .auto .gl .tx{flex:1 1 220px;min-width:0}
 .auto .gl .acts{margin:0 0 0 auto}
 .auto .gl .res,.took .res{white-space:normal}   /* 原因、另開的標題可能很長：自己折行 */
-.took{padding:10px 12px 0}
+.took{padding:10px 12px}
 .auto .wb{padding:12px 0}
 
 /* ④⑤ 列（工作列、一般列同一套骨架） */

@@ -942,7 +942,7 @@ export class Runner {
     return rec.jobs.includes(id) && ['cancelled', 'done'].includes(this.job(id)?.status);
   }
 
-  // 把一件工作走到放棄。它停在關卡時沒有〔放棄〕，要先退回、讓 AI 收工、停在失敗。
+  // 把一件工作走到放棄。停在核准計畫時沒有〔放棄〕，要先退回、讓 AI 收工、停在失敗；合併、答題那兩種只有 PR 已經合掉才沒有。
   async drop(id) {
     // 最多 6 步：最長的是答題、退回、收工、放棄，留兩步餘裕；走不完就是有沒想到的停法，停下給人看。
     for (let n = 0; n < 6; n += 1) {
