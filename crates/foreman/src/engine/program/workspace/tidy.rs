@@ -6,6 +6,7 @@
 //! 1. 有 PR、資料檔記的不是已合併或已關掉：`gh pr view` → 開著就 `gh pr close`（不刪分支、不留言）；已合併、已關掉照實記；
 //!    合進的不是登記的主分支 → 當成沒合過、記已關掉（主分支上沒有這件的改動，2b 照樣把改動推回工作分支）；
 //!    開 PR 那格可能開好了還沒交結果就被收掉：分支推上去過的，再用分支名查一次開著的來關（`opened_unseen`）。
+//!    兩種不查：已經合併的（不會再開一張）、遠端同名分支跟自己的分岔時（是別人的）。
 //!    GitHub 回找不到這個 PR 當成沒有要關的，往下走（repo 被刪、換名時 gh 回的字沒驗過，認不出就當連不上、5 分鐘後再試）。`mark("tidy:pr")`。專案的遠端不是 GitHub → 沒有 PR 可關。
 //! 2. 分支開過（`refs/foreman/base` 在）：
 //!    a. 先記下存之前的 HEAD（`refs/foreman/tidy-from`，已經有就沿用）。舊份（`j<工作>.kept-*`，`renew_ai` 換新 AI 那份時改名留著的）
@@ -74,6 +75,11 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         Err(o) => return Ok(o),
     };
     let mut said: Vec<String> = Vec::new();
+    // 上次被砍掉留下的鎖檔先清：第 1 步就可能要抓分支。
+    let control = &ws.control;
+    if git_dir(control).is_dir() {
+        clear_locks(&git_dir(control))?;
+    }
     // 第 1 步：PR。先關資料檔記著的那張，再照分支名找沒記下的（合併過的不找：不會再開一張）。
     let mut pr = ws.pr.clone();
     let known = ws.github.as_ref().and_then(|g| g.pr.as_ref());
@@ -121,15 +127,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     }
     mark("tidy:pr")?;
     // 第 2 步：分支。
-    let control = &ws.control;
-    if git_dir(control).is_dir() {
-        clear_locks(&git_dir(control))?;
-        if let Some(base) = read_ref(control, REF_BASE)? {
-            match keep_branch(order, ws, &base, pr.as_ref(), mark)? {
-                Kept::Fine(mut more) => said.append(&mut more),
-                Kept::Retry(step) => return Ok(retry(step, seen_pr)),
-                Kept::Stuck(why) => return Ok(stuck(ws, order, why, seen_pr)),
-            }
+    if git_dir(control).is_dir()
+        && let Some(base) = read_ref(control, REF_BASE)?
+    {
+        match keep_branch(order, ws, &base, pr.as_ref(), mark)? {
+            Kept::Fine(mut more) => said.append(&mut more),
+            Kept::Retry(step) => return Ok(retry(step, seen_pr)),
+            Kept::Stuck(why) => return Ok(stuck(ws, order, why, seen_pr)),
         }
     }
     // 第 3 步：刪。

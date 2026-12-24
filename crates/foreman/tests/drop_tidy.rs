@@ -487,6 +487,18 @@ fn a_pr_the_store_never_heard_of_is_closed_too() {
         assert_eq!(s.hub_state().prs[1].state, "CLOSED");
     }
 
+    // 同事在這條分支上多推過，還是自己的：照關。上次被砍掉留下的鎖檔不耽誤抓分支。
+    let s = site("tidy-unseen-ahead");
+    s.coded(1, "pub fn a() { 1; }\n");
+    opened_pr(&s);
+    s.push_other(BRANCH, "other.txt");
+    let lock = s.control(1).join(".git/refs/foreman/pr-head.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(lock, "").unwrap();
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(s.hub_state().prs[0].state, "CLOSED");
+
     // 遠端同名分支是別人的（跟自己的分岔）：那張 PR 不動。
     let s = site("tidy-foreign-pr");
     s.coded(1, "pub fn a() { 1; }\n");
