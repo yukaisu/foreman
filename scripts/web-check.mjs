@@ -1509,6 +1509,20 @@ async function checkPanelCopy(browser, base) {
     await page.click('#panel .pf button[data-button="B23"]');
     await redraw();
     await want('先寫一句原因再送', '複製之後又有新的結果');
+    await copy('done');
+    await want('已複製原文', '紅字之後再複製');
+    const cls = await page.getAttribute('#panel .pf span.res', 'class');
+    if (cls !== 'res') bad.push(`紅字之後再複製：那句的樣式是「${cls}」，該是一般字色`);
+    // 放棄成功（假資料沒備這顆的回應，這裡代回）之後在頁面層再按一顆：「完成」被清掉，舊的「已複製原文」不跑回來。
+    await page.route('**/api/press*', (r) => (r.request().postDataJSON().button === 'B23' ? r.fulfill({ json: { format: 4, ok: true } }) : r.continue()));
+    await page.fill('#panel .pf [data-draft^="reason:B23"]', '不做了');
+    await gap(page);
+    await page.click('#panel .pf button[data-button="B23"]');
+    await page.waitForFunction(() => document.querySelector('#panel .pf span.res.ok')?.textContent, null, { timeout: SLOW_MS });
+    await page.evaluate(() => import('/js/act.js').then((m) => m.press({ code: 'B01', job: null, input: { text: '記一句' } })));
+    await redraw();
+    const after = (await page.locator('#panel .pf span.res').allTextContents()).join('');
+    if (after.includes('已複製')) bad.push(`新結果被清掉之後：底部又寫「${after}」`);
   });
   return { bad: [...path.bad, ...raw.bad], consoleErrors: [...path.consoleErrors, ...raw.consoleErrors] };
 }

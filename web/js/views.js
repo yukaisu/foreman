@@ -34,6 +34,11 @@ const files = new Map();
 // 所以結果字記在畫面外：每次畫照它填，寫回來時填到畫面上現在那一格（data-copy 是 key 的那格）。
 let copied = null;
 const copiedSay = (key) => (copied?.key === key ? copied.say : null);
+// 〔複製原文〕那格跟按鈕的結果字共用，可能還留著紅字或綠字的樣式：寫複製的字時一起換回一般字色。
+const showCopied = (el, say) => {
+  el.className = 'res';
+  fill(el, say);
+};
 
 const PLACE_LABEL = { undecided: '還沒決定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄' };
 const SLOT_LABEL = { you: '等你', snoozed: '晚點提醒', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完' };
@@ -666,7 +671,7 @@ async function copyText(jobId, key, text, done, failed) {
   }
   copied = { key, say, over: resultFor(jobId) };
   const el = document.querySelector(`[data-copy="${key}"]`);
-  if (el) fill(el, say);
+  if (el) showCopied(el, say);
 }
 
 // 〔複製原文〕（B75，只在畫面上動）：讀不出來那件的錯誤原文複製起來；複製不了寫一句。
@@ -675,9 +680,10 @@ function copyRaw(jobId, raw, rs) {
   if (!text) return null;
   const key = `raw:${jobId}`;
   rs.res.setAttribute('data-copy', key);
-  // 這格跟按鈕的結果字共用：複製之後又有新的結果，就寫新的那句。
+  // 這格跟按鈕的結果字共用：複製之後又有新的結果，就寫新的那句；舊的複製字丟掉，那個結果之後被清掉也不跑回來。
   const now = resultFor(jobId);
-  if (copiedSay(key) && (now === null || now === copied.over)) fill(rs.res, copied.say);
+  if (copiedSay(key) && now && now !== copied.over) copied = null;
+  if (copiedSay(key)) showCopied(rs.res, copied.say);
   const copy = () => copyText(jobId, key, text, '已複製原文', '複製不了：在上面「原文」那格自己選起來複製');
   return h('button', { class: 'btn sm ghost', type: 'button', 'data-button': 'B75', on: { click: copy } }, '複製原文');
 }
