@@ -368,6 +368,8 @@ fn every_stop_never_merges() {
                 fix,
                 "{name}：{why}"
             );
+            let odd = !fix && name != "config" && row.part != "時間上限還沒跑完";
+            assert_eq!(why.contains("要按兩次"), odd, "{name}：{why}");
             assert_eq!((r.d.merges(), r.comments().len()), (0, 0), "{name}");
             assert_eq!(done.report.is_some(), row.result, "{name}");
             assert_eq!(done.checks.is_some(), row.result, "{name}");
@@ -421,7 +423,33 @@ fn a_script_that_switches_branch_never_reaches_main() {
             assert_eq!(branches(r), format!("{BRANCH}\nmain\n"), "{name}");
         },
     );
-    // 切走之後、換回之前被砍：下一次一開始就認出來。主分支有沒有再動走的是兩道不同的檢查。
+    // 換回之前被砍：下一次照記號換回去，重新檢查、合進去。主分支又動過的也一樣。
+    let stay = format!("echo x >> README.md; {GIT} commit -qam x");
+    each(
+        &[
+            (&stay, false),
+            (&stay, true),
+            (&commit, false),
+            (&commit, true),
+        ],
+        |(body, again)| moved(&format!("killed-{}-{again}", body.len())),
+        |(body, again), r| {
+            r.plan(&[&format!("{body}; rep 3")]);
+            let order = r.order();
+            let killed = r.act_with(&order, &mut |_, m| match m {
+                "checks:first" => Err("被砍了".to_string()),
+                _ => Ok(()),
+            });
+            assert!(killed.is_err());
+            if *again {
+                r.main_moves("again");
+            }
+            r.goes_on(body);
+            assert!(!r.control().join(".git").join(merge::RERUN_FILE).exists());
+            assert_eq!(branches(r), format!("{BRANCH}\nmain\n"));
+        },
+    );
+    // 記號是舊的（PR 換了一版、AI 又交過新的）不照它換，也不會推錯：認分支擋下。主分支有沒有再動走的是兩道不同的檢查。
     each(
         &[true, false],
         |again| moved(&format!("switch-kill-{again}")),
@@ -433,12 +461,17 @@ fn a_script_that_switches_branch_never_reaches_main() {
                 _ => Ok(()),
             });
             assert!(killed.is_err());
+            let note = r.control().join(".git").join(merge::RERUN_FILE);
+            let text = std::fs::read_to_string(&note).unwrap();
+            let mut lines: Vec<&str> = text.lines().collect();
+            lines[if *again { 1 } else { 2 }] = "別的";
+            std::fs::write(&note, lines.join("\n")).unwrap();
             if *again {
                 r.main_moves("again");
             }
             let (last, ran) = (r.off_main(), r.ran());
             let why = broken(r.act().outcome);
-            assert!(why.contains("沒有切在工作分支上（現在是 main）"), "{why}");
+            assert!(why.contains("沒有切在工作分支上（現在切在 main）"), "{why}");
             assert_eq!((r.off_main(), r.ran()), (last, ran), "推進主分支或又跑了");
             assert_eq!(branches(r), format!("{BRANCH}\nmain\n"));
             // 照訊息切回去就走得下去。

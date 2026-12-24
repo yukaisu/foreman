@@ -92,6 +92,9 @@ const MAX_CHAIN: usize = 60;
 /// 常常一次衝突超過 20 個檔、AI 只看前面幾個就漏解時再加大。
 const MAX_LISTED: usize = 20;
 
+/// 重跑檢查途中的記號（控制程式那份的 `.git/` 底下）：工作分支、那一版、那時的 `REF_AI_HEAD`，各一行。見 `undo_killed`。
+pub const RERUN_FILE: &str = "foreman-rerun";
+
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let ctx = match need(order) {
         Ok(c) => c,
@@ -202,6 +205,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             Some("UNKNOWN") | None => return Ok(Step::Wait),
             Some(m) => m == "CONFLICTING",
         };
+        // 要在下面認「誰推的」之前：那裡拿控制程式那份現在的提交比。
+        undo_killed(control, &at)?;
         let b = crate::workspace::branch(control)?;
         if !have(control, &at)?
             && let Some(b) = &b
@@ -420,6 +425,9 @@ struct Last {
 const AFTER_RED: &str = "主分支修好了、或只想再檢查一次：按〔放行重跑〕。要 AI 改：按〔送回去修〕，寫上哪個測試沒過；\
                          它會先停在等自動檢查，在那裡再按一次〔送回去修〕才交給 AI。";
 
+/// 結果不能信時怎麼往下走：不一定是測試的錯，所以先寫再檢查一次。
+const AFTER_ODD: &str = "只想再檢查一次：按〔放行重跑〕。每次都停在這裡，就是測試要改：按〔送回去修〕，寫上這一句；要按兩次，第二次才交給 AI。";
+
 /// 主分支併進來的那一版 GitHub 沒開機器跑：在這台電腦整套跑一次（該不該跑在 `local_pass.rs` 判完了）。
 struct Rerun<'a> {
     ctx: &'a Ctx<'a>,
@@ -452,22 +460,28 @@ impl Rerun<'_> {
         let _ = clear_retry(dir);
         let left = self.ctx.deadline - now_ms() - super::ms(MARGIN);
         let until = Instant::now() + Duration::from_millis(u64::try_from(left).unwrap_or(0));
+        let ai = read_ref(control, REF_AI_HEAD)?.unwrap_or_default();
+        let note = git_dir(control).join(RERUN_FILE);
+        std::fs::write(&note, format!("{b}\n{}\n{ai}\n", self.at))
+            .map_err(|e| format!("寫不進 {}：{e}", note.display()))?;
         let ran = self
             .keeper
             .around(|| run_checks::full(self.order, until, rounds, mark))?;
         let away = put_branch_back(control, &b, self.at)?;
+        std::fs::remove_file(&note).map_err(|e| format!("刪不掉 {}：{e}", note.display()))?;
         let why = match ran {
             Err(stop) => {
                 last.changed = stop.alert;
                 stop.reason
             }
-            Ok(Full::Stuck(why) | Full::Moved(why)) => why,
+            Ok(Full::Stuck(why)) => format!("檢查沒做完：{why}\n{AFTER_ODD}"),
+            Ok(Full::Moved(why)) => format!("{why}\n{AFTER_ODD}"),
             Ok(Full::Late) => {
                 "到這一步的時間上限還沒跑完，這次結果不算。按〔放行重跑〕會重新算時間、重新檢查。"
                     .to_string()
             }
             Ok(Full::Done(_)) if away.is_some() => format!(
-                "檢查途中控制程式那份被切到{}，這次結果不算；已經換回工作分支",
+                "檢查途中控制程式那份變成{}，這次結果不算；已經換回工作分支。\n{AFTER_ODD}",
                 away.unwrap_or_default()
             ),
             Ok(Full::Done(done)) => {
@@ -490,7 +504,7 @@ impl Rerun<'_> {
                         return Ok(Step::Wait);
                     }
                     (ProgramOutcome::Failed { reason, .. }, _) => format!("{reason}\n{AFTER_RED}"),
-                    (ProgramOutcome::Broken { reason }, _) => reason,
+                    (ProgramOutcome::Broken { reason }, _) => format!("{reason}\n{AFTER_ODD}"),
                     (other, _) => format!("檢查回了看不懂的結果：{other:?}"),
                 }
             }
@@ -514,7 +528,7 @@ fn count(n: usize) -> i64 {
 
 fn not_on_work_branch(control: &Path) -> Result<String, String> {
     Ok(format!(
-        "控制程式那份（{}）沒有切在工作分支上（現在是{}），沒有往下：照這樣推會推錯分支。多半是上一次檢查跑到一半被中斷，測試切走了。\
+        "控制程式那份（{}）沒有切在工作分支上（現在{}），沒有往下：照這樣推會推錯分支。多半是上一次檢查跑到一半被中斷，測試切走了。\
          在那個資料夾切回 foreman/ 開頭的那條分支，再按〔放行重跑〕。",
         control.display(),
         on(crate::workspace::branch(control)?)
@@ -522,7 +536,23 @@ fn not_on_work_branch(control: &Path) -> Result<String, String> {
 }
 
 fn on(branch: Option<String>) -> String {
-    branch.map_or(" 沒有分支的狀態".to_string(), |b| format!(" {b}"))
+    branch.map_or("不在任何分支上".to_string(), |b| format!("切在 {b}"))
+}
+
+/// 上一次重跑檢查跑到一半被砍、沒人換回的：照跑之前記的換回去，不然測試多存的提交會被當成別人推的，每次按都停。
+/// PR 換了一版、或之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
+fn undo_killed(control: &Path, at: &str) -> Result<(), String> {
+    let note = git_dir(control).join(RERUN_FILE);
+    let Ok(text) = std::fs::read_to_string(&note) else {
+        return Ok(());
+    };
+    let ai = read_ref(control, REF_AI_HEAD)?.unwrap_or_default();
+    if let [b, from, then] = text.split('\n').take(3).collect::<Vec<_>>()[..]
+        && (from, then) == (at, ai.as_str())
+    {
+        put_branch_back(control, b, at)?;
+    }
+    std::fs::remove_file(&note).map_err(|e| format!("刪不掉 {}：{e}", note.display()))
 }
 
 /// 測試把控制程式那份切到別條、或多存了提交：換回工作分支 `b` 的 `at`。本來就在那裡回 `None`，換過回那時切在哪。
