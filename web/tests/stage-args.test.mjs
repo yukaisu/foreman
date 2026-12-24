@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut, walkTask, walkedThrough } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, pressOnce, pressUntil, sevenPass, tryAgain, usedOut, voidPass, walkTask, walkedThrough } from '../../scripts/stage-args.mjs';
 import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
@@ -169,7 +169,7 @@ test('專案還沒查過、正在查、查了沒過都不開始走，並印出�
   }
 });
 
-test('還沒結束的工作、合併後走到底了沒：沒發布過的步驟表開的也算，改版工作、刻意停著的、停在收尾的不算；合併後別的格子出錯停住的照算', () => {
+test('還沒結束的工作、合併後走到底了沒：沒發布過的步驟表開的、正在跑或輪到要跑的改版工作也算，停著的改版工作、刻意停著的、停在收尾的不算；合併後別的格子出錯停住的照算', () => {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id INTEGER, title TEXT, status TEXT, fingerprint TEXT, state TEXT DEFAULT '{}', not_before INTEGER);
     CREATE TABLE leftovers (became_job INTEGER, state TEXT, actor TEXT);
@@ -179,10 +179,10 @@ test('還沒結束的工作、合併後走到底了沒：沒發布過的步驟�
     INSERT INTO table_versions VALUES ('code-change', 1, 'c'), ('upgrade', 1, 'u');
     INSERT INTO jobs (id, title, status, fingerprint) VALUES (1, '查專案', 'waiting_you', 'p'), (2, '改版', 'running', 'u'), (3, '停著的第 1 版', 'waiting_you', 'c'),
       (4, '上一輪', 'waiting_you', 'c'), (5, '做完的', 'done', 'c'), (6, '放棄的', 'cancelled', 'p'),
-      (7, '停在收尾', 'waiting_you', 'c'), (8, '合併後交接逾時', 'waiting_you', 'c'), (9, '還在跑', 'running', 'c');
+      (7, '停在收尾', 'waiting_you', 'c'), (8, '合併後交接逾時', 'waiting_you', 'c'), (9, '還在跑', 'running', 'c'), (10, '停著的改版', 'waiting_you', 'u'), (11, '輪到要跑的改版', 'ready', 'u');
     UPDATE jobs SET state = '{"status":{"kind":"waiting_you","why":{"kind":"wrap_up"}}}' WHERE id = 7;
     UPDATE jobs SET state = '{"status":{"kind":"waiting_you","why":{"kind":"broken"}}}' WHERE id = 8;`);
-  assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 4, 8, 9]);
+  assert.deepEqual(leftovers((q) => db.prepare(q).all(), [3]).map((j) => j.id), [1, 2, 4, 8, 9, 11]);
   // 按〔合併〕之後算走到底的：做完的、停在收尾的；出錯停住、停在關卡、還在跑、放棄的都不算。
   const all = db.prepare('SELECT id FROM jobs ORDER BY id').all().map((j) => j.id);
   assert.deepEqual(all.filter((id) => walkedThrough((q, ...v) => db.prepare(q).all(...v), id)), [5, 7]);
@@ -233,4 +233,100 @@ test('一般那輪的題目先講中途還會請它在 README 加幾行；停著
   assert.deepEqual(walkTask(7, { park: true }), ['測試環境停著的第 1 版工作 7', 'CLI 多一個指令 tally-7：印待辦依狀態分組的件數，附三個測試']);
   assert.deepEqual(walkTask(7, { screens: true }), ['練習 repo 的網頁多顯示 tally-7 的件數', '網頁（web/）上看得到待辦依狀態分組的件數，標題寫 tally-7']);
   assert.deepEqual(walkTask(7, { park: true, screens: true }), walkTask(7, { screens: true }), '兩個都帶時照改網頁的出題，跟以前一樣');
+});
+
+// ── 按到工作動了為止 ──
+
+// 演一顆鈕：`steps` 是每按一次之後版本號變成多少（null 是那次讀不到），按完就停在最後一個。
+function button(first, ...steps) {
+  const it = { pressed: 0, reads: 0, now: first };
+  it.api = { version: async () => (it.reads++, Array.isArray(it.now) ? (it.now.length > 1 ? it.now.shift() : it.now[0]) : it.now), press: async () => { it.now = steps[Math.min(it.pressed, steps.length - 1)]; it.pressed++; } };
+  return it;
+}
+const fast = { maxMs: 200, gapMs: 1 };
+
+test('按鈕第一下沒反應會再按；工作動了就不再按', async () => {
+  for (const [what, b, times] of [['第一下就動', button(5, 6), 1], ['第三下才動', button(5, 5, 5, 6), 3], ['送出後過一下才動', button(5, [5, 5, 6]), 1]]) {
+    await pressUntil(b.api, '〔合併〕', fast);
+    assert.equal(b.pressed, times, what);
+  }
+});
+
+test('版本號讀不到不算動了：按之前要先讀到，按之後讀不到就再讀', async () => {
+  const late = button([null, null, 5], 6);
+  await pressUntil(late.api, '〔合併〕', fast);
+  assert.equal(late.pressed, 1);
+  const blind = button(5, [null, null, 6]);
+  await pressUntil(blind.api, '〔合併〕', fast);
+  assert.equal(blind.pressed, 1);
+  const never = button(null, 6);
+  await assert.rejects(pressUntil(never.api, '〔合併〕', fast), /讀不到工作現在的版本號，沒有按〔合併〕/);
+  assert.equal(never.pressed, 0);
+});
+
+test('一直沒動就丟錯，不會停不下來、也不會當成按完', { timeout: 10_000 }, async () => {
+  const b = button(5, 5);
+  await assert.rejects(pressUntil(b.api, '〔核准〕', fast), /按了〔核准〕，過了 0 秒工作都沒有動/);
+  assert.ok(b.pressed > 1);
+  await assert.rejects(pressUntil(button(5, null).api, '〔核准〕', fast), /工作都沒有動/);
+});
+
+// 演首頁那顆兩段式的鈕：第一下變〔確定…？〕（要原因的出原因框），第二下送出、停用，過 `lag` 次看版本號才動、鈕消失。
+// 跟首頁的 act.js 一樣，離上一次按不到 `GAP` 毫秒的不算，重新等；填原因不重算。
+// 真的 page.click 沒給上限時，按停用的鈕會卡 30 秒再丟錯：這裡沒給上限就當場丟，不吞的那種會讓測試紅。
+const GAP = 20;
+function fakePage({ needReason = false, lag = 0 } = {}) {
+  const it = { sent: 0, early: 0, at: 0, armed: false, filled: false, off: false, version: 5, left: lag };
+  const gone = () => new Error('Timeout exceeded');
+  it.page = {
+    click: async (_, o) => {
+      if (!(o?.timeout <= 1000)) throw new Error('按的那一下沒有上限');
+      if (it.off) throw gone();
+      const early = Date.now() - it.at < GAP;
+      it.at = Date.now();
+      if (!it.armed) it.armed = true;
+      else if (early) it.early++;
+      else if (!needReason || it.filled) { it.sent++; it.off = true; }
+    },
+    fill: async () => { if (!needReason || !it.armed || it.off) throw gone(); it.filled = true; },
+    waitForTimeout: (ms) => new Promise((ok) => setTimeout(ok, ms)),
+    locator: () => ({ first: () => ({ textContent: async () => { if (it.off) throw gone(); return it.armed ? '確定合併？' : '合併'; } }) }),
+  };
+  it.read = async () => { if (it.off && it.left-- <= 0) it.version = 6; return it.version; };
+  return it;
+}
+
+test('兩段式的鈕：送出後停用、過一陣子工作才動，只送一次也不丟錯；要原因的先填再送', { timeout: 60_000 }, async () => {
+  for (const how of [{}, { lag: 5 }, { needReason: true }, { needReason: true, lag: 5 }]) {
+    const it = fakePage(how);
+    await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: how.needReason ? '再改' : null, gapMs: GAP + 5 }) }, '〔合併〕', { maxMs: 20_000, gapMs: 1 });
+    assert.deepEqual([it.sent, it.filled, it.early], [1, !!how.needReason, 0], JSON.stringify(how));
+  }
+});
+
+test('要原因的鈕第一下沒反應：原因框沒出來不丟錯，下一輪再按', async () => {
+  const it = fakePage({ needReason: true });
+  const real = it.page.click;
+  let dead = 1;
+  it.page.click = async (s, o) => (dead-- > 0 ? undefined : real(s, o));
+  await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: '再改', gapMs: GAP + 5 }) }, '〔退回去修〕', { maxMs: 20_000, gapMs: 1 });
+  assert.deepEqual([it.sent, it.filled], [1, true]);
+});
+
+test('同一版再走一輪先拿掉舊的過關紀錄；不記過關的跑法不動它，別版的都不動', () => {
+  const home = join(root, 'void');
+  mkdirSync(join(home, 'passed'), { recursive: true });
+  for (const c of ['a', 'b']) writeFileSync(join(home, 'passed', c), '第 1 輪');
+  voidPass(home, 'a', false);
+  assert.deepEqual(readdirSync(join(home, 'passed')).sort(), ['a', 'b']);
+  voidPass(home, 'a', true);
+  assert.deepEqual(readdirSync(join(home, 'passed')), ['b']);
+  voidPass(home, '沒走過的', true);
+});
+
+test('stage-walk.mjs 真的有用：開工作之前作廢舊的過關紀錄，按鈕走按到動了為止的那支', () => {
+  const text = readFileSync(WALK, 'utf8');
+  const at = text.indexOf('voidPass(HOME, deployed, full);');
+  assert.ok(at > 0 && at < text.indexOf("foreman('job', 'new'"));
+  assert.match(text.slice(text.indexOf('const press = async')), /^[^]*?await pressUntil\(\{[^]*?pressOnce\(page, sel,[^]*?\n  \};/);
 });

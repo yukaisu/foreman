@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, walkTask, walkedThrough, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, pressOnce, pressUntil, sevenPass, tryAgain, usedOut, voidPass, walkTask, walkedThrough, WANT } from './stage-args.mjs';
 import { CONFIRM_GAP_MS } from '../web/js/act.js';
 import { loadPlaywright } from './web-check.mjs';
 
@@ -200,6 +200,9 @@ const LINES = {
   vscode: `等一下被退回重改時，README 最後加一行：VSCode 來過 ${N}。現在不要改任何檔，回我一句『知道了』就好`,
   back: `README 再加一行：合併前退回過 ${N}`,
 };
+// 五項全走的那種才記過關。
+const full = !PARK && !SCREENS && !SMALL;
+voidPass(HOME, deployed, full);
 const [title, purpose] = SMALL ? smallTask(N) : walkTask(N, { park: PARK, screens: SCREENS });
 console.log(`第 ${N} 輪：commit ${deployed.slice(0, 7)}，題目「${title}」，產出 ${out}`);
 const opened = await foreman('job', 'new', SMALL ? 'small-fix' : 'code-change', '--project', 'playground', '--title', title, '--purpose', purpose,
@@ -255,25 +258,9 @@ try {
   };
   // 兩段確認的鈕：第一下字變成「確定…？」再按一下；帶原因的鈕（退回去修）第一下先出原因框。
   // 兩下之間要隔 CONFIRM_GAP_MS 才算，多等 0.1 秒。
-  const gap = () => page.waitForTimeout(CONFIRM_GAP_MS + 100);
   const press = async (sel, what, reason = null) => {
     if (!(await appear(`${sel}:not([disabled])`, UI_WAIT))) throw new Error(`${what}按不到`);
-    await page.click(sel);
-    if (reason !== null) {
-      const box = '#panel .reason input';
-      if (!(await appear(box, 5000))) throw new Error(`按了${what}沒出原因框`);
-      await page.fill(box, reason);
-      await gap();
-      await page.click(sel);
-    }
-    for (const t = Date.now(); Date.now() - t < 2000; await page.waitForTimeout(100)) {
-      const said = await page.locator(sel).first().textContent({ timeout: 300 }).catch(() => null);
-      if (said?.startsWith('確定')) {
-        await gap();
-        await page.click(sel);
-        break;
-      }
-    }
+    await pressUntil({ version: async () => (await job())?.version ?? null, press: () => pressOnce(page, sel, { reason, gapMs: CONFIRM_GAP_MS + 100 }) }, what);
   };
   const gate = async (kind, name, ms = AI_MAX) => {
     const j = await until(`停在 ${kind}`, (x) => x.you?.kind === kind, ms);
@@ -484,7 +471,6 @@ try {
   await browser.close();
 }
 
-const full = !PARK && !SCREENS && !SMALL;
 if (full) {
   if (ITEMS.every((x) => x === NAUGHTY || results.some(([item, ok]) => item === x && ok === '過'))) await naughty();
   else say(NAUGHTY, '沒驗到', '前面有沒過的，沒有跑');

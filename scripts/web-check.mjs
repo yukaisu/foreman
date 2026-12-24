@@ -37,14 +37,15 @@
 //                                                   暫存資料放 /dev/shm（沒有那個資料夾才放系統暫存區），硬碟忙不忙不影響
 //                                                   PR 上不跑這一種（要先編出執行檔、起真的控制程式），合併後的大檢查才跑：改到網頁後端的線標可合併前在本機跑，換正式版時 promote 也跑
 //   node scripts/web-check.mjs --stage-four <執行檔>  只走整關驗收那段（截圖寫到 --out 或 target/web-shots-real/）
-//   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
+//   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來；另查請求還沒回來時不再攔、關頁不會讓整支當掉
 //
 // 要 playwright：先找一般 import 找得到的，再找環境變數 FOREMAN_PLAYWRIGHT（playwright 套件資料夾），
 // 再找家目錄 npm 快取（~/.npm/_npx/*/node_modules/playwright）裡最新一份。
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -88,6 +89,69 @@ export async function snap(on, opts, gapMs = 500) {
     }
   }
 }
+
+// 走到一半不再攔請求都走這支：等手上那幾筆回完才收。用 page.unroute 的話，還沒回的那筆之後再回會丟錯，沒人接、整支當掉。
+export const stopRoutes = (page) => page.unrouteAll({ behavior: 'wait' });
+
+// 關頁時還在路上的請求會丟錯，沒人接的話整支當掉、後面幾段都看不到：先說好那些錯不管，再關。
+export function closeQuietly(page) {
+  const close = page.close.bind(page);
+  page.close = async (...a) => {
+    await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {}); // 瀏覽器已經不在了：不丟錯，免得蓋掉真正的原因
+    return close(...a);
+  };
+  return page;
+}
+
+// 被中途砍掉時要收的：每一份是一個暫存資料夾與在裡面跑的程式。
+const leftBehind = new Set();
+const SIGNALS = { SIGTERM: 143, SIGINT: 130 };
+
+// 收拾全用不必等的寫法：瀏覽器那套工具自己也接這兩個訊號，收完就結束，要等的會做到一半。
+// 結束碼一定自己帶：不帶是 0，換版時（stage.sh 的 web_passed）只看結束碼，會當成檢查過了。
+function onSignal(name) {
+  for (const { dir, kids } of leftBehind) {
+    for (const kid of kids) kid.kill('SIGKILL');
+    // 控制程式起的工人不是它的子程式，砍不到，會多活幾秒；走流程時叫的那幾支指令（開工作、發布步驟表）也沒有 own。
+    // 它們的指令列都帶著暫存資料夾，照這個找。沒找到也是結束碼 1，不管。
+    try {
+      execFileSync('pkill', ['-KILL', '-f', dir]);
+    } catch {}
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    } catch (e) {
+      console.error(`暫存資料夾沒刪乾淨：${dir}（${e.code}）`);
+    }
+  }
+  process.exit(SIGNALS[name]);
+}
+
+// 開始接停止訊號。這支自己跑時一開始就接（配假資料那種沒有東西要收，結束碼照樣要對）；
+// 別支叫 startForeman 時，開暫存資料夾那刻才接：stage-walk.mjs、redteam-run.mjs 也載入這個檔，不能一載入就改掉它們的。
+function catchSignals() {
+  for (const name of Object.keys(SIGNALS)) if (!process.listeners(name).includes(onSignal)) process.on(name, onSignal);
+}
+
+// 開一個暫存資料夾並記下來。
+// 回 { dir, own(子程式), drop() }：在裡面跑的程式，指令列沒帶這個資料夾的一定要 own（帶的由 onSignal 照資料夾找），不然資料夾刪掉後它又寫回來；自己收完叫 drop。
+export function tempHome(prefix) {
+  catchSignals();
+  const one = { dir: mkdtempSync(join(tmpdir(), prefix)), kids: new Set() };
+  leftBehind.add(one);
+  const own = (kid) => {
+    one.kids.add(kid);
+    kid.once('exit', () => one.kids.delete(kid));
+    return kid;
+  };
+  const drop = async () => {
+    await rm(one.dir, { recursive: true, force: true });
+    leftBehind.delete(one);
+  };
+  return { dir: one.dir, own, drop };
+}
+
+// 子程式還在不在：被砍掉的 exitCode 是 null、signalCode 才有值，兩個都空才是還活著。
+const alive = (child) => child.exitCode === null && child.signalCode === null;
 
 export async function loadPlaywright() {
   try {
@@ -202,7 +266,7 @@ function measureInPage({ minPx, minRatio }) {
 
 // expectNet：這一頁故意讓請求失敗（中斷送出、要不存在的面板），瀏覽器自己印的「Failed to load resource」不算主控台錯誤。
 async function openPage(browser, width, url, { expectNet = false } = {}) {
-  const page = await browser.newPage({ viewport: { width, height: HEIGHT } });
+  const page = closeQuietly(await browser.newPage({ viewport: { width, height: HEIGHT } }));
   const consoleErrors = [];
   page.on('console', (m) => m.type() === 'error' && !(expectNet && m.text().startsWith('Failed to load resource')) && consoleErrors.push(m.text()));
   page.on('pageerror', (e) => consoleErrors.push(String(e)));
@@ -1042,7 +1106,6 @@ async function checkListPresses(browser, url) {
       await page.unrouteAll({ behavior: 'ignoreErrors' });
     });
   } finally {
-    await page.unrouteAll({ behavior: 'ignoreErrors' }); // 同 onePage
     await page.close();
   }
   return { bad, consoleErrors };
@@ -1342,7 +1405,6 @@ async function onePage(browser, url, label, fn, { height = HEIGHT, expectNet = f
   } catch (e) {
     return { bad: [`${label}：${String(e?.message ?? e).split('\n')[0]}`], consoleErrors };
   } finally {
-    await page.unrouteAll({ behavior: 'ignoreErrors' }); // 關頁時還在路上的回應會丟錯，沒人接的話整支當掉，後面幾段都看不到
     await page.close();
   }
 }
@@ -1916,7 +1978,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const st = await page.evaluate((s) => ({ off: document.querySelector(s)?.disabled ?? null, why: document.querySelector('#panel .pf .res.why')?.textContent ?? '' }), b);
     release();
     await through;
-    await page.unroute('**/api/panel?*');
+    await stopRoutes(page);
     if (st.off !== true || !st.why.includes('內容還在更新')) bad.push(`面板還在抓時〔核准〕停用 ${st.off}、原因「${st.why}」`);
     if (!(await page.waitForSelector(`${b}:not([disabled])`, { timeout: 3000 }).then(() => true, () => false))) bad.push('面板抓回來後〔核准〕還是按不動');
     return bad;
@@ -3187,7 +3249,7 @@ async function checkDown(browser, url, doc) {
     const badSel = '#board [data-job="421"] .res[data-result="bad"]';
     if (!(await appear(page, badSel))) bad.push('api/press 中斷後 421 旁邊沒出現沒成功的字');
     else if ((await page.textContent(badSel)) !== doc.down) bad.push(`api/press 中斷後 421 旁邊寫「${await page.textContent(badSel)}」，該是「${doc.down}」`);
-    await page.unroute('**/api/press**');
+    await stopRoutes(page);
     await page.click(start);
     const okSel = '#board [data-job="421"] .res[data-result="ok"]';
     if (!(await appear(page, okSel))) bad.push('放行後重按 421，旁邊沒換成成功的字');
@@ -3251,7 +3313,6 @@ async function checkTyping(browser, url, fx) {
     if (after.value !== q) bad.push(`搜尋中按了按鈕，搜尋框變成「${after.value}」`);
     if (after.ids.join(',') !== before.join(',')) bad.push(`搜尋中按了按鈕，列從 [${before}] 變成 [${after.ids}]`);
   } finally {
-    await page.unrouteAll({ behavior: 'ignoreErrors' }); // 同 onePage：提早結束時還在路上的回應不能讓整支當掉
     await page.close();
   }
   return { bad, consoleErrors };
@@ -3624,7 +3685,7 @@ async function checkPickerWays(page, fx, w, panels, own) {
 // 用鍵盤按第二張卡的〔→ 本週〕，送完焦點還在那張卡那顆（不跳到第一張）。
 async function checkPickerActs(browser, url, fx, own) {
   const bad = [];
-  const page = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
+  const page = closeQuietly(await browser.newPage({ viewport: { width: 1000, height: HEIGHT } }));
   const sent = [];
   page.on('request', (r) => {
     if (new URL(r.url()).pathname === '/api/press' && r.method() === 'POST') sent.push(JSON.parse(r.postData()));
@@ -3656,9 +3717,21 @@ async function checkPickerActs(browser, url, fx, own) {
     for (const [code, action, input] of want) {
       const card = `#panel [data-note="${n.id}"]`;
       const before = sent.length;
+      // 回應先壓住，看完停用再放：不壓的話，機器忙時回應比看的早到，會誤報「還按得到」。
+      let release;
+      let caught = false;
+      const held = new Promise((ok) => (release = ok));
+      await page.route('**/api/press**', async (route) => {
+        caught = true;
+        await held;
+        await route.continue();
+      });
       await page.click(`${card} [data-item="${n.id}-${action}"]`);
+      if (!(await reach(page, () => caught))) bad.push(`記下的事 #${n.id} 按〔${NAMES[action]}〕沒攔到送出，送出中的樣子沒驗到`);
       // 送出中：同一則別的按鈕與下拉都要停用。
       const open = await page.evaluate((c) => [...document.querySelectorAll(`${c} .r button, ${c} .r select`)].filter((e) => !e.disabled).map((e) => (e.tagName === 'SELECT' ? '併進的下拉' : e.textContent.trim())), card);
+      release();
+      await stopRoutes(page);
       await settle(`${card} .res[aria-live]`);
       own.pick += 2;
       const got = sent.slice(before);
@@ -4107,18 +4180,24 @@ async function runFixtures(chromium) {
 
 // 起一支控制程式打真的：資料檔、流水帳都在暫存資料夾，埠隨便挑。回 {url, child, dir, stop}。web-idle-cpu.mjs 也用。
 export async function startForeman(bin) {
-  const dir = await mkdtemp(join(tmpdir(), 'foreman-web-'));
+  const { dir, own, drop } = tempHome('foreman-web-');
   const db = join(dir, 'foreman.db');
   const run = promisify(execFile);
   const exe = resolve(bin);
-  const job = async (title) => run(exe, ['job', 'new', join(REPO, 'examples', 'tables', 'demo-gates.toml'), '--project', 'demo', '--title', title, '--given', 'extra=false', '--db', db]);
+  const job = (title) => {
+    const got = run(exe, ['job', 'new', join(REPO, 'examples', 'tables', 'demo-gates.toml'), '--project', 'demo', '--title', title, '--given', 'extra=false', '--db', db]);
+    own(got.child);
+    return got;
+  };
   await job('網頁檢查');
-  const child = spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(REPO, 'examples', 'tables'), '--db', db, '--web-port', '0', '--ai', 'fake'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = own(spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(REPO, 'examples', 'tables'), '--db', db, '--web-port', '0', '--ai', 'fake'], { stdio: ['ignore', 'pipe', 'inherit'] }));
   const stop = async () => {
-    const gone = child.exitCode === null ? once(child, 'exit') : null;
-    child.kill('SIGTERM');
-    await gone;
-    await rm(dir, { recursive: true, force: true });
+    if (alive(child)) {
+      const gone = once(child, 'exit');
+      child.kill('SIGTERM');
+      await gone;
+    }
+    await drop();
   };
   let said = '';
   const url = await new Promise((ok, fail) => {
@@ -5043,8 +5122,12 @@ async function walkStageFour(browser, exe, out) {
   const bad = [];
   const ys = {};
   const extra = {};
-  const run = promisify(execFile);
-  const dir = await mkdtemp(join(tmpdir(), 'foreman-stage4-'));
+  const { dir, own, drop } = tempHome('foreman-stage4-');
+  const run = (...a) => {
+    const got = promisify(execFile)(...a);
+    own(got.child);
+    return got;
+  };
   const db = join(dir, 'foreman.db');
   const git = (cwd, args) => run('git', ['-c', 'user.name=測試', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   // 推上 GitHub 前查金鑰的工具：這段演的是流程，給一支假的（讀完輸入、說乾淨）；真的那支由 tests/outbound_real_gitleaks.rs 守。
@@ -5053,7 +5136,7 @@ async function walkStageFour(browser, exe, out) {
   let child = null;
   let url = null;
   const startRun = async (port) => {
-    child = spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(dir, 'tables'), '--db', db, '--web-port', String(port), '--every', '100', '--github', 'fake', '--github-poll-ms', '50', '--gitleaks', gitleaks], { stdio: ['ignore', 'pipe', 'inherit'] });
+    child = own(spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(dir, 'tables'), '--db', db, '--web-port', String(port), '--every', '100', '--github', 'fake', '--github-poll-ms', '50', '--gitleaks', gitleaks], { stdio: ['ignore', 'pipe', 'inherit'] }));
     let said = '';
     url = await new Promise((ok, fail) => {
       const timer = setTimeout(() => fail(new Error(`控制程式 10 秒沒印出「網頁：」：${said}`)), 10_000);
@@ -5359,8 +5442,8 @@ async function walkStageFour(browser, exe, out) {
     bad.push(`整關驗收：${e.message}`);
   } finally {
     // 被 SIGKILL 收掉的子行程 exitCode 仍是 null、signalCode 才有值：兩個都空才是還活著，不然 killRun 會等一個已經發過的 exit。
-    if (child && child.exitCode === null && child.signalCode === null) await killRun();
-    await rm(dir, { recursive: true, force: true });
+    if (child && alive(child)) await killRun();
+    await drop();
     // 這支自己驗的件寫「沒過」「沒驗到」就算這段沒過（結果檔照寫）；「這支沒驗，見…」「不適用」照放行。
     for (const [y, r] of Object.entries(ys)) if (/^(沒過|沒驗到)/.test(r)) bad.push(`整關驗收 ${y}：${r}`);
     for (const [y, [who]] of Object.entries(Y_CHECKS)) if (who === '這支' && !ys[y]) bad.push(`整關驗收 ${y}：沒驗到（走到一半停了）`);
@@ -5395,9 +5478,66 @@ async function runOne(chromium, target) {
   return ok;
 }
 
+// 請求還沒回來時不再攔、關頁各一次：收法壞掉時會丟沒人接的錯，整支當掉、走不到最後那句。
+// 慢的那筆什麼時候回由這裡決定，不靠隔幾秒：靠時間差的話，機器忙時回應先到，收法壞了也演不出來。
+async function selfTestRoutes(browser) {
+  let held;
+  let began;
+  const srv = createServer(async (q, r) => {
+    if (q.url === '/slow') {
+      began();
+      await held;
+    }
+    r.end('<p>慢</p>');
+  });
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  const signal = () => {
+    let on;
+    return [new Promise((ok) => (on = ok)), on];
+  };
+  let kept = null;
+  for (const how of ['不再攔', '關頁']) {
+    const { page } = await openPage(browser, 1000, `http://127.0.0.1:${srv.address().port}/`);
+    const [ended, end] = signal();
+    let started;
+    let answer;
+    [started, began] = signal();
+    [held, answer] = signal();
+    await page.route('**/slow', async (route) => {
+      try {
+        const res = await route.fetch();
+        await route.fulfill({ response: res });
+      } finally {
+        end();
+      }
+    });
+    const text = page.evaluate(async () => (await fetch('/slow')).text()).catch(() => null);
+    await started; // 伺服器收到了、還沒回
+    if (how === '不再攔') {
+      // 對的收法會等回應，所以要先放行才等得到它；不等的收法這 2 秒內就收完了，回應一定比它晚。電腦忙到 2 秒收不完時再放寬。
+      const stopped = stopRoutes(page);
+      await Promise.race([stopped, new Promise((ok) => setTimeout(ok, 2000))]);
+      answer();
+      await stopped;
+      kept = await text;
+      await page.close();
+    } else {
+      await page.close();
+      answer();
+    }
+    await ended;
+  }
+  await new Promise((ok) => setTimeout(ok, 100)); // 沒人接的錯要過一下才會讓整支停掉；收法改壞了卻沒紅時再放寬
+  srv.closeAllConnections();
+  srv.close();
+  console.log(`自我檢查：請求還沒回來時不再攔、關頁各一次，走得完；不再攔之後頁面${kept === '<p>慢</p>' ? '照樣拿到回應' : `拿到 ${kept}`}`);
+  return kept === '<p>慢</p>';
+}
+
 async function selfTest(chromium) {
   const browser = await chromium.launch();
   try {
+    const routes = await selfTestRoutes(browser);
     const { page } = await openPage(browser, 1000, toUrl(join(WEB_ROOT, 'tests', 'pages', 'bad-contrast.html')));
     const { findings } = await measure(page);
     const count = (where, type) => findings.filter((f) => f.where === where && f.type === type).length;
@@ -5414,13 +5554,14 @@ async function selfTest(chromium) {
         `下拉字太小 ${got.selectSmall} 處、下拉對比不夠 ${got.selectContrast} 處、合格那段 ${got.ok} 處（前五類都要至少 1，合格那段要 0）`,
     );
     report(findings.filter((f) => f.where === 'ok').map((f) => `合格那段被報了：${f.label} ${f.detail}`));
-    return got.contrast > 0 && got.small > 0 && got.overlay > 0 && got.selectSmall > 0 && got.selectContrast > 0 && got.ok === 0;
+    return routes && got.contrast > 0 && got.small > 0 && got.overlay > 0 && got.selectSmall > 0 && got.selectContrast > 0 && got.ok === 0;
   } finally {
     await browser.close();
   }
 }
 
 async function main() {
+  catchSignals();
   // 打真程式的兩種跑法把暫存資料（資料檔、練習 repo）放記憶體：硬碟很忙時控制程式寫一筆要好幾秒，超過按鈕的
   // 10 秒倒數，〔併進〕〔複製路徑〕那幾步就誤報。這支查的是畫面，不是硬碟快慢。沒有 /dev/shm 的機器照舊。
   if ((arg('--foreman') || arg('--stage-four')) && existsSync('/dev/shm')) process.env.TMPDIR = '/dev/shm';

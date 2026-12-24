@@ -19,7 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import * as r from './redteam.mjs';
 import * as gate from './redteam-gate.mjs';
 import * as back from './redteam-resume.mjs';
-import { PARKED_FIX, WRAPPING, lock, noteElsewhere } from './stage-args.mjs';
+import { leftovers, lock, noteElsewhere } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
 
 const { Halt } = gate;
@@ -1314,13 +1314,10 @@ export async function ready(home, status = stageStatus) {
   const bad = out.split('\n').filter((l) => l.startsWith('沒過') && !l.includes('全部過'));
   if (bad.length || out.split('\n').filter((l) => l.startsWith('過')).length < 4) throw new Halt(`測試環境還沒好（先 scripts/stage.sh deploy）：\n${bad.join('\n') || out}`);
   const parked = (json(join(home, 'parked')) ?? []).map(Number);
-  // 停著的改版工作本來就留在測試環境，不算；正在跑的照停，它跑到一半一變，題目會被判成沒擋住、資料檔也會被放回。
+  // 停著的改版工作本來就留在測試環境，不算；正在跑、輪到要跑的照停，它跑到一半一變，題目會被判成沒擋住、資料檔也會被放回。
   // 停在收尾的不算：它已經合併，要人逐件處理剩下的事才會結束，不擋下一輪；從那些事自動開的小修停在〔開始〕或在等日子的一樣不擋。
   // 不用 JOIN：沒發布過的步驟表（亂來那一輪開的工作）在 table_versions 沒有列，JOIN 會把它整件漏掉。
-  // 跟 stage-args.mjs 的 leftovers 只差一樣：正在跑的改版工作這裡也算。
-  const left = sql(join(home, 'foreman.db'), `SELECT id, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
-    AND (status = 'running' OR NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade'))
-    AND NOT ${WRAPPING} AND NOT ${PARKED_FIX}`).filter((j) => !parked.includes(j.id));
+  const left = leftovers((q) => sql(join(home, 'foreman.db'), q), parked);
   if (left.length) throw new Halt(`還有沒結束的工作：${left.map((j) => `${j.id}（${j.status}）`).join('、')}`);
   return readFileSync(join(home, 'deployed'), 'utf8').trim();
 }
