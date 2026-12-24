@@ -4,7 +4,9 @@
 //! - 有開著的 → 沿用，內文換成最新的（`gh pr edit --body-file -`）。
 //! - 有已合併的 → 合的就是控制程式那份現在這一顆：交回已合併（之後合併那格直接過）；不是：停下（之後的改動合不進去）。
 //! - 上面兩種的目標不是登記的主分支（有人在 GitHub 上改過）→ 停下（`wrong_base`）。
-//! - 只有關掉的或沒有 → `gh pr create`（不開成草稿：有些 repo 草稿不跑 CI，等 CI 會等不到）。
+//! - 只有關掉的或沒有 → `gh pr create`（不開成草稿：有些 repo 草稿不跑 CI，等 CI 會等不到）。GitHub 沒收、工作分支又沒有
+//!   自己的提交（AI 只交產出的檔、沒改程式）→ 停下（`NOTHING`），不重試。放在送出之後：說明裡的金鑰照樣先查到。
+//!   拿掉這道 tests/github_actions.rs 的 `open_pr_stops_at_once_when_no_code_changed` 會紅。
 //!
 //! 開完、記進資料檔之前被砍：重來時查得到剛開的那張，沿用，不會開第二張。交回的 `head` 一律是控制程式那份 HEAD。
 //!
@@ -14,8 +16,8 @@
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::{
-    CHECKING, MERGED, Step, broken, failed, gh_json, merged_elsewhere, need, passed, retrying,
-    wrong_base,
+    CHECKING, MERGED, Step, broken, failed, gh_json, is_ancestor, merged_elsewhere, need, passed,
+    retrying, wrong_base,
 };
 use crate::engine::program::workspace::branch::PREFIX;
 use crate::outbound::{self, Blocked};
@@ -23,6 +25,10 @@ use crate::workspace::git::clear_locks;
 use crate::workspace::{branch, git_dir, head};
 use serde_json::Value;
 use std::path::Path;
+
+/// 沒有東西可以開 PR 時停下的原因。
+const NOTHING: &str = "這次沒有改到程式碼，不用開 PR。要 AI 改程式：按〔送回去修〕寫一句要改什麼；\
+只要產出的檔：到產出資料夾拿，再按〔放棄〕收掉";
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ctx = match need(order) {
@@ -96,6 +102,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let made = match outbound::pr_create(&ctx.gh, ctx.outbound, repo, &b, &base, &title, &body)
         {
             Ok(o) => o,
+            // GitHub 沒收，而且這一顆本來就在主分支裡：再試也一樣。看提交、不認錯誤訊息的字。控制程式那份的主分支可能比
+            // GitHub 舊，但主分支只往前走：舊的那份裡有的，GitHub 上一定也有。
+            Err(Blocked::Gh(Step::Flaky(_)))
+                if is_ancestor(control, &now, &format!("refs/remotes/origin/{base}"))? =>
+            {
+                return Ok(Step::done(broken(NOTHING)));
+            }
             Err(b) => return Ok(blocked(b)),
         };
         mark("open-pr:created")?;

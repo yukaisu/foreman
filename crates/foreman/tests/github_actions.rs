@@ -97,6 +97,31 @@ fn open_pr_reuses_the_one_already_open_and_replaces_its_body() {
     assert_eq!(st.calls, ["opened 1", "edited 1"]);
 }
 
+/// AI 只交產出的檔、沒改到程式：開 PR 那格第一次就停下說怎麼辦，不當成 GitHub 壞掉一直重試。
+#[test]
+fn open_pr_stops_at_once_when_no_code_changed() {
+    let s = site("gh-nothing");
+    s.opened(1);
+    assert_passed(s.act(1, 3, "collect-changes"));
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    // 主分支之後往前走，一樣是沒有新提交。
+    s.on_main("later", &[("later.txt", Some(b"x"))]);
+    let mut order = s.gh_order(1, 5, "open-pr", None, &[]);
+    // 只給夠重試幾次的時間：退回去重試的話，這裡拿到的是「一直回錯」。
+    order.deadline = Some(now_ms() + 60_000 + 300);
+    let why = broken(s.gh_act(&order));
+    assert!(
+        why.contains("沒有改到程式碼") && why.contains("送回去修") && why.contains("放棄"),
+        "{why}"
+    );
+    assert!(s.hub_state().prs.is_empty());
+
+    // 送回去改了一行：同一條分支照常開得成。
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 1; }\n").unwrap();
+    assert_passed(s.act(1, 6, "collect-changes"));
+    assert_eq!(opened_pr(&s).number, 1);
+}
+
 #[test]
 fn open_pr_on_a_merged_pr_passes_only_when_nothing_is_left_behind() {
     let s = site("gh-open-merged");
