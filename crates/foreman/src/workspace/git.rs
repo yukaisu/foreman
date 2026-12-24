@@ -19,11 +19,11 @@
 //! 鎖檔：git 寫到一半被強制砍會在 `.git` 底下留 `*.lock`，之後每個 git 指令都回 128。`clear_locks` 只收控制程式那份的路徑，
 //! 每個動作開頭叫一次；安全是因為同一件工作同時最多一個工人（`watch.rs` 的 `start_worker` 守），沒有別的 git 在用這一份。
 
+use crate::run_limited::{self, Ran};
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// `within` 等太久砍掉時的結束碼：git 自己不會回負的，被別人砍的是 -1。
 pub const STUCK: i32 = -2;
@@ -324,39 +324,19 @@ impl Cmd {
         for (k, v) in &self.env {
             cmd.env(k, v);
         }
-        cmd.stdin(if self.input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("叫不起 git（{}）：{e}", self.describe()))?;
-        if let (Some(input), Some(mut stdin)) = (&self.input, child.stdin.take()) {
-            // 寫不進去（git 提早結束）照樣等它結束，看它的結束碼。
-            let _ = stdin.write_all(input);
-        }
-        if let Some(limit) = self.limit {
-            let until = Instant::now() + limit;
-            let failed = |e| format!("等不到 git（{}）：{e}", self.describe());
-            while child.try_wait().map_err(failed)?.is_none() {
-                if Instant::now() >= until {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Ok(Out {
-                        code: STUCK,
-                        stdout: Vec::new(),
-                        stderr: format!("git {} 超過 {} 秒沒回", self.describe(), limit.as_secs()),
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(2));
+        cmd.stderr(Stdio::piped());
+        let out = match run_limited::run(cmd, self.input.clone(), self.limit) {
+            Ok(Ran::Done(out)) => out,
+            Ok(Ran::TooLong { .. }) => {
+                let secs = self.limit.unwrap_or_default().as_secs();
+                return Ok(Out {
+                    code: STUCK,
+                    stdout: Vec::new(),
+                    stderr: format!("git {} 超過 {secs} 秒沒回", self.describe()),
+                });
             }
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("等不到 git（{}）：{e}", self.describe()))?;
+            Err(e) => return Err(format!("叫不起 git（{}）：{e}", self.describe())),
+        };
         Ok(Out {
             code: out.status.code().unwrap_or(-1),
             stdout: out.stdout,

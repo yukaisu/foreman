@@ -218,6 +218,9 @@ pub struct Report {
     pub unreadable: Vec<JobId>,
     /// 這一輪遇到的錯，一筆一句。
     pub errors: Vec<String>,
+    /// `errors` 裡處理要做的事那段遇到的（含做工人的那一塊起工人沒起成的）：有留到下一輪的（`deferred`）時，
+    /// 這一輪沒再出現可能只是沒輪到，不代表好了。
+    pub claim_errors: BTreeSet<String>,
     /// 子工作都結束、推往下走的大工作件數。
     pub pushed: u32,
     /// 從剩下的事自動開出來的工作。
@@ -232,10 +235,17 @@ pub struct Report {
     pub hand: Vec<(&'static str, u32, &'static str)>,
     /// 這一輪叫系統指令的（次數, 毫秒），由 `Hand::report_into` 填；沒有工人的那一塊是 0。
     pub sys: (u64, u64),
+    /// 這一輪花在哪（毫秒）：從開頭到處理完要做的事、做工人的那一塊收結果與看工人。其餘是整輪減這兩個。
+    pub claims_ms: u64,
+    pub hand_ms: u64,
     /// 這一輪等寫資料檔回覆的（次數, 毫秒）。所有寫入的複本合計，指令通道同時寫的也算進去。
     pub writes: (u64, u64),
     /// 等 10 秒的選擇到時送出了的，一筆一句（「網頁：〔併進〕到時送出 工作 12 → 成功（第 8 版）」）。
     pub fired: Vec<String>,
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// 一筆處理完的去向。
@@ -414,6 +424,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         if !cut {
             self.resume_after = None;
         }
+        report.claim_errors = report.errors.iter().cloned().collect();
+        report.claims_ms = millis(began.elapsed());
         match self.reader.waiting_parents() {
             Ok(parents) => {
                 for p in parents {
@@ -422,7 +434,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             }
             Err(e) => report.errors.push(format!("列不出等子工作的工作：{e}")),
         }
+        let handing = Instant::now();
         self.hand.tick(now);
+        report.hand_ms = millis(handing.elapsed());
         self.hand.report_into(&mut report);
         // 停在收尾的：AI 做得了的剩事開成工作，一輪最多一件。
         self.open_leftovers(now, &mut report)?;
@@ -436,7 +450,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         let wrote_now = self.store.spent();
         report.writes = (
             wrote_now.0.saturating_sub(wrote.0),
-            u64::try_from(wrote_now.1.saturating_sub(wrote.1).as_millis()).unwrap_or(u64::MAX),
+            millis(wrote_now.1.saturating_sub(wrote.1)),
         );
         // 不等回覆：讓這一輪寫的在兩輪中間的空檔進磁碟，下一輪開頭那次多半不用等。
         self.store.flush_soon();

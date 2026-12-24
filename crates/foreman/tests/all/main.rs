@@ -158,6 +158,8 @@ mod merge_on_web;
 mod needs_you_format;
 #[path = "../not_from_a_job.rs"]
 mod not_from_a_job;
+#[path = "../only_listed_files_start_programs.rs"]
+mod only_listed_files_start_programs;
 #[path = "../only_one_place_runs_gh.rs"]
 mod only_one_place_runs_gh;
 #[path = "../only_one_place_runs_git.rs"]
@@ -210,6 +212,8 @@ mod run_checks;
 mod run_checks_who;
 #[path = "../run_kill.rs"]
 mod run_kill;
+#[path = "../run_limited.rs"]
+mod run_limited;
 #[path = "../run_restart.rs"]
 mod run_restart;
 #[path = "../said_texts.rs"]

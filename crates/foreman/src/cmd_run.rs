@@ -1370,15 +1370,18 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
     out
 }
 
-/// 第 `round` 輪花了 `took`：到 `SLOW`（1 秒）以上回「慢：」那一行，說時間花在系統指令、寫資料檔各多少，
-/// 還有幾件要做的事留到下一輪；沒那麼久回 `None`。
+/// 第 `round` 輪花了 `took`：到 `SLOW`（1 秒）以上回「慢：」那一行，說時間花在哪一段（處理待辦、收工人結果、其他）、
+/// 其中系統指令、寫資料檔各多少，還有幾件要做的事留到下一輪；沒那麼久回 `None`。
 pub fn slow_line(round: u64, took: Duration, r: &Report) -> Option<String> {
     if took < SLOW {
         return None;
     }
+    let took = took.as_millis();
+    let other = took.saturating_sub(u128::from(r.claims_ms) + u128::from(r.hand_ms));
     Some(format!(
-        "慢：第 {round} 輪花了 {} 毫秒：{}、留到下一輪的待辦 {} 件",
-        took.as_millis(),
+        "慢：第 {round} 輪花了 {took} 毫秒：處理待辦 {} 毫秒、收工人結果 {} 毫秒、其他 {other} 毫秒；{}、留到下一輪的待辦 {} 件",
+        r.claims_ms,
+        r.hand_ms,
         spent_words(r),
         r.deferred
     ))

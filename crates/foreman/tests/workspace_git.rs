@@ -278,6 +278,24 @@ fn a_file_ignored_after_it_was_listed_is_not_carried() {
 }
 
 #[test]
+fn asking_git_about_many_ignored_files_does_not_hang() {
+    // 送去的清單與它回的都比管線（64 KB）大：先寫完才讀的話，git 等我們讀、我們等它讀，兩邊都不動。
+    let s = site("many-ignored");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    let paths: Vec<Vec<u8>> = (0..5_000)
+        .map(|n| format!("target/debug/deps/unit-{n:05}.o").into_bytes())
+        .collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let asked = paths.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(workspace::ignored_of(&control, &ai, &asked));
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+    assert_eq!(got.expect("跟 git 互等").unwrap(), paths);
+}
+
+#[test]
 fn collect_without_a_branch_stops_instead_of_writing_main() {
     let s = site("nobase");
     assert_passed(s.act(1, 1, "open-workspace"));

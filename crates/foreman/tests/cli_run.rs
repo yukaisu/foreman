@@ -197,7 +197,7 @@ fn rounds(summary: &str) -> usize {
         .unwrap_or_else(|| panic!("總結行讀不出輪數：{summary}"))
 }
 
-/// 印出來的每一輪：「第 N 輪：…」那行與它底下的錯。沒做事、只因為「問不到系統」才印的輪不算：
+/// 印出來的每一輪：「第 N 輪：…」那行與它底下的錯。沒做事、只因為「叫這台電腦的系統做事，…」才印的輪不算：
 /// 機器忙時系統偶爾一輪回不過來，控制程式本來就該印出來，數「哪幾輪有印」的測試要驗的不是它。
 fn rounds_printed(lines: &[String]) -> Vec<Vec<&str>> {
     let mut all: Vec<Vec<&str>> = Vec::new();
@@ -211,7 +211,9 @@ fn rounds_printed(lines: &[String]) -> Vec<Vec<&str>> {
     let system_only = |r: &Vec<&str>| {
         r[0].contains("沒做事")
             && r.len() > 1
-            && r[1..].iter().all(|e| e.starts_with("  錯：問不到系統"))
+            && r[1..]
+                .iter()
+                .all(|e| e.starts_with("  錯：叫這台電腦的系統做事，"))
     };
     all.retain(|r| !system_only(r));
     all
@@ -642,7 +644,7 @@ fn the_same_error_is_printed_once_until_it_changes() {
             t.to_str().unwrap(),
         ),
     );
-    // 只數流水帳的錯：「問不到系統」那行為什麼不算，見 `rounds_printed`。
+    // 只數流水帳的錯：「叫這台電腦的系統做事，…」那行為什麼不算，見 `rounds_printed`。
     let errors = |ls: &[String]| {
         ls.iter()
             .filter(|l| l.starts_with("  錯：") && l.contains("流水帳"))
@@ -1022,6 +1024,8 @@ fn slow_round_prints_where_the_time_went() {
         sys: (18, 950),
         writes: (70, 180),
         deferred: 35,
+        claims_ms: 600,
+        hand_ms: 250,
         ..Report::default()
     };
     assert_eq!(SLOW, Duration::from_secs(1));
@@ -1030,11 +1034,11 @@ fn slow_round_prints_where_the_time_went() {
         None,
         "不到 1 秒不印"
     );
-    for ms in [1000, 1001] {
+    for (ms, other) in [(1000, 150), (1001, 151)] {
         assert_eq!(
             slow_line(812, Duration::from_millis(ms), &r).unwrap(),
             format!(
-                "慢：第 812 輪花了 {ms} 毫秒：系統指令 18 次 950 毫秒、寫資料檔 70 次 180 毫秒、留到下一輪的待辦 35 件"
+                "慢：第 812 輪花了 {ms} 毫秒：處理待辦 600 毫秒、收工人結果 250 毫秒、其他 {other} 毫秒；系統指令 18 次 950 毫秒、寫資料檔 70 次 180 毫秒、留到下一輪的待辦 35 件"
             )
         );
     }

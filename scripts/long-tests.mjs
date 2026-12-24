@@ -106,6 +106,7 @@ const FAST_ONLY = {
   [`${SRC}cmd_web.rs`]: 'web_pair、web_server',
   [`${SRC}engine/outside.rs`]: 'ledger_tail、power_loss',
   [`${SRC}inbox/`]: 'inbox_who、inbox_wire、door_gate',
+  [`${SRC}run_limited.rs`]: 'run_limited、worker_service、workspace_git',
   [`${SRC}taipei.rs`]: '換算台北時間，cli_backup、leftovers_later',
   [`${SRC}who.rs`]: 'who_asks、who_default、readme_who',
   'tables/upgrade.md': '給人看的說明，upgrade_table 對它跟表的順序',
