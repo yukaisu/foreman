@@ -287,7 +287,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 match local_pass::stand_in(&ctx, pr.number, &at, &off, fresh, &mut posted, mark)? {
                     Stand::Step(step) => return Ok(step),
                     Stand::Green => Ci::Green,
-                    // 派工單不帶沒過的那欄，走不到；真的走到就重跑一次。
+                    // `Red` 走不到：派工單不帶沒過的那欄（`watch.rs`）。帶了會一直重跑到時限，不會合。
                     // 過了也只回「等一輪」：跑了很久，手上的檢查、主分支都舊了，下一輪整個重問才留言、才合。
                     Stand::Rerun | Stand::Red(_) => {
                         let one = Rerun {

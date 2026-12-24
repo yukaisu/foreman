@@ -33,7 +33,10 @@ pub fn clear(control: &Path) -> Result<(), String> {
 /// 之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
 /// 換到一半失敗的（磁碟滿之類）回錯、留著記號；分支那時多半已經切好，下一次只會刪記號、不再換檔，檔由取回、合併自己對齊。
 pub fn undo_killed(control: &Path) -> Result<(), String> {
-    let Ok(text) = std::fs::read_to_string(git_dir(control).join(RERUN_FILE)) else {
+    let note = git_dir(control).join(RERUN_FILE);
+    // 只讀一般的檔：被換成管道時，讀會一直等下去。
+    let plain = std::fs::symlink_metadata(&note).is_ok_and(|m| m.is_file());
+    let Some(text) = plain.then(|| std::fs::read_to_string(&note).ok()).flatten() else {
         return clear(control);
     };
     let ai = read_ref(control, REF_AI_HEAD)?.unwrap_or_default();

@@ -464,6 +464,29 @@ fn a_red_rerun_goes_to_the_ai() {
     );
 }
 
+/// 沒過之後主分支又動、併的時候衝突：交回衝突，不帶前一版的檢查結果。
+#[test]
+fn a_conflict_after_a_red_rerun_carries_no_result() {
+    let mut r = moved("red-conflict");
+    r.plan(&[RED]);
+    let order = r.order();
+    let mut left = true;
+    let done = r.act_with(&order, &mut |r, m| {
+        if m == "checks:first" && std::mem::take(&mut left) {
+            let text: &[u8] = b"pub fn a() { 9; }\n";
+            r.d.site.on_main("clash", &[("src/lib.rs", Some(text))]);
+        }
+        Ok(())
+    });
+    let done = done.unwrap();
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Conflict { .. }),
+        "{done:?}"
+    );
+    assert!(done.report.is_none() && done.checks.is_none(), "{done:?}");
+    assert_eq!((r.ran(), r.d.merges()), (2, 0));
+}
+
 /// 測試把控制程式那份切到別條：停下、換回來；之後主分支又動也推不進遠端的主分支。
 #[test]
 fn a_script_that_switches_branch_never_reaches_main() {
@@ -580,11 +603,14 @@ fn a_killed_rerun_is_put_back_from_any_step() {
         /// 整份換成這個；`{at}`、`{ai}` 換成原本第 2、3 行。
         Says(&'static str),
         Folder,
+        /// 換成管道：照讀會一直等。
+        Pipe,
     }
     use Note::*;
     let odd = [
         Gone,
         Folder,
+        Pipe,
         Says("亂字"),
         Says("foreman/a b\n{at}\n{ai}\n"),
         Says("main\n{at}\n{ai}\n"),
@@ -637,6 +663,11 @@ fn a_killed_rerun_is_put_back_from_any_step() {
                     Folder => {
                         std::fs::remove_file(&path).unwrap();
                         std::fs::create_dir_all(path.join("裡面")).unwrap();
+                    }
+                    Pipe => {
+                        std::fs::remove_file(&path).unwrap();
+                        let made = Command::new("mkfifo").arg(&path).status().unwrap();
+                        assert!(made.success());
                     }
                     Says(new) => {
                         let ai = text.lines().nth(2).unwrap();
