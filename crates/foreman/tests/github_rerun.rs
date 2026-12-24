@@ -10,8 +10,8 @@ mod workspace_common;
 
 use foreman::engine::program::github::merge;
 use foreman::engine::program::message::{
-    FORMAT, FlakyBefore, ProgramFinish, ProgramOrder, ProgramOutcome, read_finish, write_finish,
-    write_order,
+    FORMAT, FlakyBefore, ProgramFinish, ProgramOrder, ProgramOutcome, RETRY_FILE, read_finish,
+    write_finish, write_order,
 };
 use foreman::engine::program::{BackgroundDone, Watched};
 use foreman::github::fake;
@@ -210,7 +210,14 @@ fn a_moved_main_is_checked_here_and_merged() {
         |again, r| {
             let order = r.order();
             let mut left = *again;
+            // 併主分支時的「重試中」，開跑前要拿掉：跑很久，畫面會一直掛著舊的那句。
+            let retry = order.dir.as_ref().unwrap().join(RETRY_FILE);
             let done = r.act_with(&order, &mut |r, m| {
+                match m {
+                    "merge:pushed" => std::fs::write(&retry, "{}").unwrap(),
+                    "checks:first" => assert!(!retry.exists(), "還掛著重試中"),
+                    _ => {}
+                }
                 if m == "checks:first" && std::mem::take(&mut left) {
                     r.main_moves("again");
                 }
@@ -643,8 +650,9 @@ rep 3"#
     assert!(!alive, "合併的時候腳本留下的程式還在");
 
     let mut r = moved("stuck");
-    r.plan(&[&format!("{ESCAPE_UP}\nrep 3")]);
-    let order = r.order();
+    r.plan(&[&format!("git checkout -q -b mine\n{ESCAPE_UP}\nrep 3")]);
+    let mut order = r.order();
+    order.watch = Some(r.watch());
     let home = r.runs().display().to_string();
     let path = std::env::var("PATH").unwrap();
     let f = real(&r, &order, |dir| {
@@ -654,6 +662,12 @@ rep 3"#
     assert!(f.report.is_none() && f.checks.is_none(), "{f:?}");
     let why = broken(f.outcome);
     assert!(why.contains("檢查腳本留下的程式收不掉"), "{why}");
+    // 收不光也要照樣比盯著的檔、換回工作分支，不能當場丟出去。
+    assert!(f.compared, "沒寫比過了");
+    assert_eq!(
+        sh_git(&r.control(), &["branch", "--show-current"]),
+        format!("{BRANCH}\n")
+    );
     assert_eq!((r.ran(), r.d.merges(), r.comments().len()), (1, 0, 0));
 }
 
