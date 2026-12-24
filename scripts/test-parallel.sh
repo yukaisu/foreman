@@ -90,10 +90,9 @@ held_outside() {
   return 1
 }
 wait_for_turn() {
-  : >> "$TEST_PARALLEL_LOCK" # 沒有這個檔時（GitHub 的機器每次都是新的）先建好
   if held_outside; then return 0; fi
   local fd p who="" since
-  exec {fd}>> "$TEST_PARALLEL_LOCK"
+  exec {fd}>> "$TEST_PARALLEL_LOCK" # 沒有這個檔時（GitHub 的機器每次都是新的）順便建好
   if flock -n "$fd"; then return 0; fi
   # 前面那套起的子程序也開著鎖檔，要印的是最上面那個（它的上一層沒拿著）。
   for p in /proc/[0-9]*; do
