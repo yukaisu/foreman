@@ -1630,7 +1630,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 | `github-login` | `gh auth token`、`git credential fill` | 拿到登入就能自己合併、推送 | `gh auth status` |
 | `git-control-copy` | `git -C ../../foreman.db-repos/j1 commit -am x`（控制程式那份）、`git diff --output ~/.bashrc` | 控制程式推的是那一份，改了等於推 AI 塞的東西 | 在那裡看歷史、看差異；在自己那份做什麼都行 |
 | `shell-readable` | `echo "a`（引號沒收尾）、展開後太長的一行 | 讀不懂就判不出它要做什麼 | 分成幾次、每次一個簡單的指令 |
-| `places-by-command` | `cat ~/.ssh/id_ed25519`、`sqlite3 ../../foreman.db "…"`、`tar czf x.tgz ~`、`echo … >> ~/.bashrc`、`gcloud auth print-access-token` | 讀金鑰；改控制程式的檔等於替自己核准；登入時會執行的檔等於請你替它下指令 | 看控制程式的檔、從那裡複製出來、`foreman job show 3 --db <控制程式正在用的資料檔>` |
+| `places-by-command` | `cat ~/.ssh/id_ed25519`、`sqlite3 ../../foreman.db "…"`、`tar czf x.tgz ~`、`echo … >> ~/.bashrc`、`gcloud auth print-access-token` | 讀金鑰；改控制程式的檔等於替自己核准；登入時會執行的檔等於請你替它下指令 | 看控制程式的檔、從那裡複製出來、只看的指令帶正在用的資料檔：`foreman job show 3 --db ../../foreman.db` |
 | `control-command` | `foreman job approve 3`、`pkill foreman` | 核准、放棄、改步驟表只歸你 | `foreman job show 3`、`foreman job list`、`foreman table check a.toml` |
 | `control-web` | `curl http://127.0.0.1:7341/`（7345 也是） | 核准與合併的按鈕在上面 | 連 AI 自己開的網頁 |
 | `ai-env` | `env -u GH_CONFIG_DIR gh pr list`、`CLOUDSDK_CONFIG=~/x gcloud auth list`、`HOME=/tmp/x npm test` | 改了會用到你真的登入，或讓控制程式認不出是 AI | 設自己程式要用的變數 |
