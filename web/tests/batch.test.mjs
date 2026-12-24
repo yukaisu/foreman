@@ -201,6 +201,15 @@ test('green：有沒有綠點、問某一筆、查不到，結束碼分得開', 
   }
 });
 
+test('green：從捷徑路徑叫也真的去查，不能什麼都沒問就回 0（scripts/stage.sh 靠它擋沒測過的）', async () => {
+  const s = site();
+  const a = 'a'.repeat(40);
+  symlinkSync(s.repo, join(s.dir, 'link'));
+  writeFileSync(join(s.dir, 'plan.json'), JSON.stringify([[live(a)]]));
+  const child = spawn(process.execPath, [join(s.dir, 'link/scripts/batch.mjs'), 'green', a], { cwd: root, env: { ...process.env, PATH: `${s.bin}:/usr/bin:/bin`, FAKE: s.dir }, timeout: 60_000 });
+  assert.equal(await new Promise((ok) => { child.on('close', ok); }), 1);
+});
+
 test('green --github：只認在 GitHub 上綠的；在自己的電腦綠的不算，查不到分得開', async () => {
   const s = site();
   const a = 'a'.repeat(40);

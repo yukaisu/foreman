@@ -193,6 +193,18 @@ describe('起真的那支', { concurrency: 4 }, () => {
     await wait(killed, '整組被砍');
   });
 
+  test('狀態檔原本是一份清單，跑到一半整組被砍：開跑的時間照樣記得住', async () => {
+    const s = site('echo 起 >> "$FAKE/up"; for i in $(seq 600); do sleep 0.1; done');
+    s.world();
+    s.put(join(s.share, 'state.json'), '[]');
+    await s.run(['tick'], {}, async (child) => {
+      for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
+      process.kill(-child.pid, 'SIGKILL');
+    });
+    s.world();
+    assert.match((await s.run(['tick'])).out, /不到 4 小時/);
+  });
+
   test('沒開始測的不算上一輪：round 碰到已經綠的、資料夾髒，與定時還在 git fetch 時被叫停', async () => {
     const s = site();
     s.world('SUCCESS');
