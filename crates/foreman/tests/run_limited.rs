@@ -5,8 +5,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::run_limited::{Ran, run, run_with};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(1);
@@ -93,17 +95,17 @@ fn one_that_cannot_be_killed_is_left_behind_and_counted_until_it_ends() {
 /// 砍掉的要有人收屍：長期開著，每次逾時留一個殭屍程序會越積越多。
 #[test]
 fn a_killed_program_does_not_stay_as_a_zombie() {
-    let note = std::env::temp_dir().join(format!("foreman-zombie-{}", std::process::id()));
-    too_long(sh(&format!(
-        "echo $$ > '{}'; exec sleep 60",
-        note.display()
-    )));
-    let pid = std::fs::read_to_string(&note).unwrap();
-    std::fs::remove_file(&note).unwrap();
-    let proc = std::path::Path::new("/proc").join(pid.trim());
+    static PID: AtomicU32 = AtomicU32::new(0);
+    let kill = |child: &mut Child| {
+        PID.store(child.id(), Ordering::SeqCst);
+        child.kill().unwrap();
+    };
+    let ran = run_with(sh("exec sleep 60"), None, Some(LIMIT), kill, ()).unwrap();
+    assert!(matches!(ran, Ran::TooLong { exited: None, .. }), "{ran:?}");
+    let proc = format!("/proc/{}", PID.load(Ordering::SeqCst));
     let began = Instant::now();
-    while proc.exists() {
-        assert!(began.elapsed() < LONG, "砍掉之後還留著：{}", proc.display());
+    while Path::new(&proc).exists() {
+        assert!(began.elapsed() < LONG, "砍掉之後還留著：{proc}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
