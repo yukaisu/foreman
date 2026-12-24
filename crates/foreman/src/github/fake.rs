@@ -362,7 +362,9 @@ fn create(s: &mut State, remote: &Path, repo: &str, rest: &[&str], input: &str) 
     if branch_head(remote, head).is_none() {
         return fail(
             1,
-            &format!("Head sha can't be blank, Head ref must be a branch（分支 {head} 不在遠端）"),
+            &format!(
+                "pull request create failed: GraphQL: Head sha can't be blank, Base sha can't be blank, No commits between {base} and {head}, Head ref must be a branch (createPullRequest)"
+            ),
         );
     }
     if s.prs

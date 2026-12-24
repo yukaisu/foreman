@@ -7,11 +7,13 @@
 //!
 //! 刻意這樣，改之前先讀：
 //! - 照表的順序，第一個對上的算。`SOON` 在最前面：GitHub 自己壞掉時，推送也會顯示成「被遠端拒絕」，兩種字在同一段話裡。
+//! - `SOON` 不放單獨的 `timeout`：推送被拒時 GitHub 會列出檔名，檔名、專案名裡常有這個字，會把明白的拒絕當成斷線。
 //! - 不拿 `HTTP 403` 整類當「不行」：每小時查詢次數用完也是 403，那種等一下就好。
 //! - 認不出來就照舊試到時限：GitHub 或 `gh` 改了句子時退回原本的行為，不會早停也不會合錯；停下那句附原文，看到就補進表。
 //!
-//! 句子從哪來：`No commits between` 真的發生過；沒登入、查詢次數、權限、`GH007`、`GH013` 照公開的回報與官方文件；
-//! `merges are not allowed` 與 401 照 `gh` 2.106 的原始碼；`GH001`、`GH006` 只照文件，沒真的看過。
+//! 句子從哪來：`No commits between` 真的發生過；分支不見時它跟 `Head sha can't be blank` 一起出現（公開的回報）；沒登入、查詢次數、權限、`GH007`、`GH013` 照公開的回報與官方文件；
+//! `merges are not allowed` 與 401 照 `gh` 2.106 的原始碼；`GH001`、`GH006` 只照文件，沒真的看過；
+//! `does not have the correct permissions to execute` 沒查到出處，認錯了也只是早停、附原話。
 
 /// 哪一種。`Login`、`Refused` 帶給人看的白話。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +36,10 @@ const SOON: &[&str] = &[
     "Connection closed",
     "connection refused",
     "timed out",
-    "timeout",
+    "handshake timeout",
+    "i/o timeout",
+    "Client.Timeout",
+    "Gateway Timeout",
     "unexpected EOF",
     "early EOF",
     "Network is unreachable",
@@ -56,6 +61,8 @@ const TABLE: &[(&[&str], Kind)] = &[
     (&["Authentication failed for"], LOGIN),
     (&["could not read Username"], LOGIN),
     (&["Permission denied (publickey)"], SSH_KEY),
+    // GitHub 上沒有這條分支：同一句裡也會說「沒有新改動」，不是那個原因。剛推完偶爾查不到，照舊再試。
+    (&["Head sha can't be blank"], Kind::Unknown),
     (
         &["No commits between"],
         Kind::Refused("這條分支沒有比主分支多的改動，沒有東西可以開 PR"),
@@ -73,6 +80,11 @@ const TABLE: &[(&[&str], Kind)] = &[
     ),
     (&["Permission to", "denied to"], NO_ACCESS),
     (&["Resource not accessible by"], NO_ACCESS),
+    (&["Write access to repository not granted"], NO_ACCESS),
+    (
+        &["does not have the correct permissions to execute"],
+        NO_ACCESS,
+    ),
     (&["GH006"], Kind::Refused("這個分支受保護，不准直接推")),
     (&["GH013"], Kind::Refused("違反專案在 GitHub 上設的規則")),
     (&["GH007"], Kind::Refused("提交裡有你設成不公開的 email")),

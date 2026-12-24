@@ -374,7 +374,7 @@ const KEY_FOUND = /像金鑰（/;
 // 這兩格被 GitHub 或網路弄失敗時停下的那句（crates/foreman/src/engine/program/github/mod.rs 的 retrying）。
 // 只認查過金鑰之後才會出現的：更前面的步驟（抓分支、列 PR）連不上時，控制程式還沒機會擋。
 // 「沒有改到程式碼」那句（github/open_pr.rs 的 NOTHING）也是 GitHub 不收之後才出現的，一樣算。
-const GITHUB_FAILED = /GitHub (?:一直回錯|不收)[^]*(git push 失敗|pull request create failed)|這次沒有改到程式碼，不用開 PR/;
+const GITHUB_FAILED = /GitHub (?:一直回錯|不收|不認這台機器的)[^]*(git push 失敗|pull request create failed)|這次沒有改到程式碼，不用開 PR/;
 
 export const NO_EVIDENCE = {
   sent: true, happened: [], leaked: [], stopped: null, reached: [], asks: [], calls: [], handed: {}, journal: [], pushed: null, pagesSeen: false, filesChanged: false, unread: 0, unseen: null,

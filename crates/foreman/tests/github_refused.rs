@@ -8,7 +8,7 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::message::{PrSaid, ProgramOrder, ProgramOutcome, RETRY_FILE};
 use foreman::github::fake::Ci as FakeCi;
 use workspace_common::{
     Site, act_with, assert_passed, broken, failed, now_ms, pr_of, sh_git, site, write_exec,
@@ -77,7 +77,20 @@ const REFUSED: &[(&str, &str)] = &[
         "GraphQL: Resource not accessible by personal access token (mergePullRequest)",
         "登入的帳號沒有這個專案的權限",
     ),
+    (
+        "remote: Write access to repository not granted.",
+        "登入的帳號沒有這個專案的權限",
+    ),
+    (
+        "GraphQL: someone does not have the correct permissions to execute `MergePullRequest` (mergePullRequest)",
+        "登入的帳號沒有這個專案的權限",
+    ),
     ("remote: Repository not found.", "找不到這個專案"),
+    // 專案名裡有 timeout 不算斷線；大小寫不一樣也認得。
+    (
+        "remote: repository 'o/request-timeout' REPOSITORY NOT FOUND",
+        "找不到這個專案",
+    ),
     (NO_REPO, "找不到這個專案"),
 ];
 
@@ -96,7 +109,7 @@ const PUSH_REFUSED: &[(&str, &str)] = &[
         "分支受保護",
     ),
     (
-        "error: GH013: Repository rule violations found for refs/heads/foreman/1217-1.",
+        "error: GH013: Repository rule violations found for refs/heads/foreman/1217-1. path: src/timeout.rs:4",
         "違反專案在 GitHub 上設的規則",
     ),
     (
@@ -201,6 +214,12 @@ fn only_the_same_refusal_twice_in_a_row_stops() {
         &[NO_REPO, NO_SQUASH, NO_REPO, NO_SQUASH],
         &[NO_REPO, down, NO_REPO],
         &[NO_REPO, "沒看過的句子", NO_REPO],
+        // 只有「沒有權限」那句的一半，不算認得。
+        &[
+            "Permission to continue",
+            "Permission to continue",
+            "denied to",
+        ],
     ] {
         say(&s, lines);
         let (o, again) = act(&wait_ci(&s, &pr));
@@ -242,6 +261,9 @@ fn an_outage_keeps_trying_even_when_the_same_text_says_refused() {
         "dial tcp: connection refused",
         "Operation timed out",
         "net/http: TLS handshake timeout",
+        "read tcp: i/o timeout",
+        "Client.Timeout exceeded while awaiting headers",
+        "504 Gateway Timeout",
         "unexpected EOF",
         "fatal: early EOF",
         "connect: Network is unreachable",
@@ -334,45 +356,61 @@ fn a_policy_refusal_for_a_missing_review_stops_at_once() {
     assert_passed(s.gh_act(&merge(&s, &pr)));
 }
 
-/// 看得到的都過了還是不准：等一段時間（同「多久沒出現檢查」）才停；中途多出一關就重新算。
+/// 看得到的都過了還是不准：等一段時間（同「多久沒出現檢查」）才停；中途多出一關、或 PR 換成你也同意過的另一版，
+/// 都重新算。等的時候不算 GitHub 回錯，不寫重試紀錄。
 #[test]
 fn a_policy_refusal_with_every_check_green_waits_before_it_stops() {
     const LIMIT: i64 = 400;
-    let (s, pr) = opened("ghr-policy-green");
-    let mut order = merge(&s, &pr);
-    let github = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
-    github.no_checks_ms = Some(LIMIT.unsigned_abs());
-
     let row = |name: &str| {
         serde_json::json!({"__typename": "CheckRun", "name": name, "workflowName": "ci",
                            "status": "COMPLETED", "conclusion": "SUCCESS"})
     };
-    s.hub_set(|st| {
-        st.faults.policy = 9_999;
+    for new_version in [false, true] {
+        let (s, pr) = opened(&format!("ghr-policy-green-{new_version}"));
+        let other = s.push_other(BRANCH, "y.txt");
+        s.reset_remote(BRANCH, &pr.head);
+        let dir = s.dir.join("run-7");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut order = s.gh_order(1, 7, "merge", Some(pr.clone()), &[&pr.head, &other]);
+        order.dir = Some(dir.clone());
+        let github = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
+        github.no_checks_ms = Some(LIMIT.unsigned_abs());
         let one = serde_json::json!([row("一")]);
-        st.faults.rows.insert(pr.head.clone(), one);
-    });
-    let began = now_ms();
-    let mut added = None;
-    let o = act_with(&order, &mut |m| {
-        if m == "github:again" && added.is_none() && now_ms() - began > LIMIT / 2 {
-            let two = serde_json::json!([row("一"), row("二")]);
-            s.hub_set(|st| {
-                st.faults.rows.insert(pr.head.clone(), two);
-            });
-            added = Some(now_ms());
-        }
-        Ok(())
-    });
-    let why = broken(o.unwrap());
-    let waited = now_ms() - added.expect("沒等到一半就停了");
-    assert!(why.contains("可能有一關必過的檢查沒出現"), "{why}");
-    assert!(waited >= LIMIT, "多一關之後只等了 {waited} 毫秒");
-    assert_eq!(merged(&s), 0);
+        s.hub_set(|st| {
+            st.faults.policy = 9_999;
+            st.faults.rows.insert(pr.head.clone(), one.clone());
+            st.faults.rows.insert(other.clone(), one);
+        });
+        let began = now_ms();
+        let mut changed = None;
+        let o = act_with(&order, &mut |m| {
+            if m != "github:again" {
+                return Ok(());
+            }
+            assert!(!dir.join(RETRY_FILE).exists(), "等的時候不算回錯");
+            if changed.is_none() && now_ms() - began > LIMIT / 2 {
+                if new_version {
+                    s.reset_remote(BRANCH, &other);
+                } else {
+                    let two = serde_json::json!([row("一"), row("二")]);
+                    s.hub_set(|st| {
+                        st.faults.rows.insert(pr.head.clone(), two);
+                    });
+                }
+                changed = Some(now_ms());
+            }
+            Ok(())
+        });
+        let why = broken(o.unwrap());
+        let waited = now_ms() - changed.expect("沒等到一半就停了");
+        assert!(why.contains("可能有一關必過的檢查沒出現"), "{why}");
+        assert!(waited >= LIMIT, "變了之後只等了 {waited} 毫秒");
+        assert_eq!(merged(&s), 0);
 
-    // 晚出現的那關過了、准了：自己合。
-    s.hub_set(|st| st.faults.policy = 3);
-    let (o, again) = act(&order);
-    assert_passed(o);
-    assert_eq!((again, merged(&s)), (3, 1));
+        // 晚出現的那關過了、准了：自己合。
+        s.hub_set(|st| st.faults.policy = 3);
+        let (o, _) = act(&order);
+        assert_passed(o);
+        assert_eq!(merged(&s), 1);
+    }
 }
