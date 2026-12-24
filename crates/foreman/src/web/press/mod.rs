@@ -25,8 +25,8 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move, MoveAct,
-    QuestionDone, QuestionWrite, Read, RiskAct, StoreError, Words,
+    Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move,
+    MoveAct, QuestionDone, QuestionWrite, Read, RiskAct, SettleAct, SettleHow, StoreError, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -276,11 +276,20 @@ fn press(
             h.move_job(moved(job, Move::To(shelf), actor, Some(grasp)))
                 .map(ver)
         }
-        Go::Drop { grasp: with } => {
+        Go::Drop {
+            grasp: with,
+            settle,
+        } => {
             let reason = words(input, "reason", "先寫一句原因再送")?;
             let grasp = if with { Some(grasp(input)?) } else { None };
-            h.move_job(moved(job, Move::Drop { reason }, actor, grasp))
-                .map(ver)
+            let mv = Move::Drop {
+                reason: reason.clone(),
+            };
+            let done = h.move_job(moved(job, mv, actor, grasp)).map(ver);
+            if settle && done.is_ok() {
+                settle_dropped(&reader, h, job, &reason);
+            }
+            done
         }
         Go::Hold => {
             let Some(into) = input["into"].as_i64() else {
@@ -424,6 +433,31 @@ fn press(
     };
     let version = written.map_err(|e| reply::of_store(&e))?;
     back(&reader, job, version, now, gate)
+}
+
+/// 工作 `job` 剛被放棄、意思是「這件事不做了」：變成它的剩事都記成不用做，原因同一句。
+/// 刻意跟放棄分兩筆寫：這裡沒成功時工作已經放棄，那件剩事照現有規則回到「收尾」等人，不會不見，所以只印一行、不重試。
+fn settle_dropped(reader: &Reader, h: &Handle, job: JobId, why: &Words) {
+    let missed = |what: String, e: StoreError| {
+        say(&format!(
+            "網頁：工作 {job} 放棄了，{what}沒登記成不用做：{e}"
+        ));
+    };
+    let items = match reader.became_from(job) {
+        Ok(items) => items,
+        Err(e) => return missed("它的剩事".to_string(), e),
+    };
+    for item in items {
+        let act = SettleAct {
+            item,
+            how: SettleHow::Dropped { why: why.clone() },
+            said: None,
+            by: By::Web,
+        };
+        if let Err(e) = h.settle(act) {
+            missed(format!("剩事 {item} "), e);
+        }
+    }
 }
 
 /// 成功：讀回這件現在的樣子。寫成功了、讀回失敗時照樣算成功（`job` 是 null，畫面重抓整包）。

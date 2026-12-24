@@ -10,6 +10,7 @@
 //! 6. 被拒之後那件又被指令動了：那則提醒同一筆收掉；一直沒動的 7 天後巡查收掉。
 //! 7. 按下時就驗：併進自己、併進已放棄的、帶舊版本號，都回錯、沒有在等的。
 //! 8. 同一筆送兩次：第二次什麼都不做（拿掉 `store/apply.rs` 的 `held` 裡「先看那筆還沒結束」會紅）。
+//! 9. 選了選項、還沒送出就放棄：那個選擇一起取消，沒有提醒（拿掉 `store/apply.rs` 的 `write` 裡收 `question:` 那句會紅）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -286,4 +287,44 @@ fn the_same_one_fired_twice_does_nothing_the_second_time() {
     assert_eq!(fire().unwrap(), HeldDone::Gone);
     assert_eq!(ended(&t.db), vec![Some("sent".to_string())]);
     assert!(open_alerts(&t.db).is_empty());
+}
+
+/// 〔選項〕選了、還在等 10 秒就放棄那件：那個選擇一起取消，到時不送、頁頂沒有「沒送出」的提醒。
+/// 〔併進〕那筆自己就是走放棄那條路，照樣標成送出（`fires_exactly_once_at_due` 驗）。
+#[test]
+fn giving_up_takes_back_a_choice_still_waiting() {
+    let t = open("held-give-up");
+    let (job, other) = two(&t);
+    for (j, slot) in [
+        (job, held::question_slot(1)),
+        (other, held::question_slot(2)),
+    ] {
+        t.h.held(HeldWrite::Hold {
+            job: j,
+            seen: 1,
+            slot,
+            press: serde_json::json!({
+                "format": 4, "button": "B12", "action": "question_answer", "job": j, "version": 1,
+                "check": {"question": 1, "text": "匯出成哪一種？"}, "input": {"key": "csv"},
+            })
+            .to_string(),
+            now: NOW,
+            due_at: NOW + held::WAIT_MS,
+            into: None,
+        })
+        .unwrap();
+    }
+    store_common::drop_job(&t.h, job, "不做了", Actor::Web { seen: 1 }).unwrap();
+    assert_eq!(
+        ended(&t.db),
+        vec![Some("undone".to_string()), None],
+        "只收放棄的那件"
+    );
+    let r = tick(&t, NOW + 10_000);
+    assert_eq!(r.fired.len(), 1, "只剩別件那筆：{r:?}");
+    assert!(
+        open_alerts(&t.db).iter().all(|a| !a.contains("分享鈕")),
+        "{:?}",
+        open_alerts(&t.db)
+    );
 }

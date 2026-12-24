@@ -1164,6 +1164,13 @@ fn write(
             params![job, now],
         )?;
         leftovers::give_back(tx, job, c.merged_into)?;
+        // 選了選項、還在等 10 秒：工作放棄了，那個選擇一起取消，不然到時送不出去、頁頂跳一則提醒。
+        // 只收選項那種：到時的〔併進〕自己就走這裡變成放棄，收掉的話標不成「送出」。
+        tx.execute(
+            "UPDATE held SET ended = 'undone', ended_at = ?2 \
+             WHERE job_id = ?1 AND ended IS NULL AND slot LIKE 'question:%'",
+            params![job, now],
+        )?;
     }
     // 這件動過了：它之前等 10 秒、送不出去的提醒同一筆收掉（使用者看到這件已經換了樣子，提醒過時了）。
     tx.execute(

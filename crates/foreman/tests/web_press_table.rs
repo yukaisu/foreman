@@ -12,9 +12,9 @@
 mod store_common;
 mod web_store;
 
-use foreman::store::JobId;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
+use foreman::store::{By, JobId, SettleAct, SettleHow};
 use foreman::web::data;
 use foreman::web::press::{self, table};
 use foreman::worker::gate::{Blocked, Gate, Why};
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
-use web_store::World;
+use web_store::{World, left};
 
 /// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77；標 13 的 B12、B13、B74；標 14 的 B37）。
 const MINE: &[&str] = &[
@@ -37,8 +37,8 @@ const MUST: &[(&str, &[&str])] = &[
     ("mockup", &["B17", "B18"]),
     ("confirm_direction", &["B57", "B58"]),
     ("risk_low", &["B57", "B58", "B76"]),
-    ("merge", &["B24", "B26", "B71"]),
-    ("merge_edited", &["B24", "B26", "B71"]),
+    ("merge", &["B24", "B26", "B71", "B23"]),
+    ("merge_edited", &["B24", "B26", "B71", "B23"]),
     ("going_pr", &["B25"]),
     ("failed", &["B21", "B22", "B23", "B37"]),
     ("broken", &["B21", "B22", "B23", "B37"]),
@@ -50,8 +50,10 @@ const MUST: &[(&str, &[&str])] = &[
     ("paused", &["B38", "B37"]),
     ("undecided", &["B31"]),
     ("merge_held", &["B31", "B66"]),
-    ("choose", &["B12", "B13", "B11", "B37"]),
-    ("choose_held", &["B12", "B13", "B74"]),
+    ("choose", &["B12", "B13", "B11", "B37", "B23"]),
+    ("choose_held", &["B12", "B13", "B74", "B23"]),
+    // 還在等日子、等別件工作：一格都還沒開始，放得掉。
+    ("waiting", &["B23"]),
     ("ai_gone", &["B34"]),
     ("no_reject_to", &["B57"]),
     ("gate_unknown", &["B73", "B23", "B11"]),
@@ -62,7 +64,7 @@ const MUST: &[(&str, &[&str])] = &[
     // 等檢查時有人在 GitHub 上先合了：停在合併那關照樣按得動。
     ("merge_outside", &["B24", "B26"]),
     ("merge_other", &["B21", "B77", "B22", "B23"]),
-    ("confirm_start", &["B57", "B58", "B11"]),
+    ("confirm_start", &["B57", "B58", "B11", "B23"]),
     ("over_size", &["B73", "B22", "B23", "B11"]),
     ("outside", &["B22", "B23", "B11"]),
     // 按過〔交回 wf〕：在「暫停」拉得回本週。
@@ -102,6 +104,14 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("over_size", "B21", "absent"),
     // 〔開始〕那張卡不放〔改完成條件〕：不同意就按〔改方向〕重寫。
     ("confirm_start", "B71", "absent"),
+    // 沒有〔放棄〕的：停在收尾的還有剩事（放不掉）、核准計畫、確認方向、正在做的、等子工作的。
+    ("wrap_up", "B23", "absent"),
+    ("approve_plan", "B23", "absent"),
+    ("confirm_direction", "B23", "absent"),
+    ("working", "B23", "absent"),
+    ("waiting_children", "B23", "absent"),
+    // 資料檔記著 PR 已經合掉的：事情做完了，不是不做。
+    ("merge_outside", "B23", "absent"),
 ];
 
 fn home(w: &World) -> Value {
@@ -563,6 +573,166 @@ fn the_merge_button_on_a_stuck_job_needs_the_reason_and_a_mergeable_pr() {
         job_of(&home(&w), id)["buttons"].get("B24").is_none(),
         "停在檢查那格不給〔合併〕"
     );
+}
+
+const GIVE_UP: &str = "先不做了，改版時一起換";
+
+/// 按 `name` 那件的〔放棄〕（新工作那排的是 B31），一定要成功；回那件的編號。
+fn give_up(w: &World, name: &str) -> JobId {
+    let id = w.ids[name];
+    let home = home(w);
+    let job = job_of(&home, id);
+    let button = ["B23", "B31"]
+        .into_iter()
+        .find(|b| job["buttons"][b]["can"] == true)
+        .unwrap_or_else(|| panic!("{name} 沒有〔放棄〕：{}", job["buttons"]));
+    let all = json!({
+        "format": 4, "button": button, "action": "place_drop", "job": id, "version": job["version"],
+        "check": null, "input": {"reason": GIVE_UP, "know": "some", "depth": "gist"},
+    });
+    let (reply, _) = press::once(&w.db, &w.h, &all, NOW);
+    assert_eq!(reply["ok"], true, "{name}：{reply}");
+    id
+}
+
+/// 開一件交了 `jobs.len()` 件剩事的，第 n 件登記成第 n 件工作；最後多一件沒處理，來源才不會跟著結束。回件號。
+fn turned_into(w: &mut World, jobs: &[JobId]) -> Vec<i64> {
+    let n = jobs.len() + 1;
+    let list = (0..n).map(|i| left(&format!("剩事 {i}"), "you", "照畫面改"));
+    let source = w.wrap("source", "收藏頁改版", list.collect());
+    let items: Vec<i64> = (w.reader.leftovers(source).unwrap().iter())
+        .map(|l| l.id)
+        .collect();
+    for (item, id) in items.iter().zip(jobs) {
+        w.h.settle(SettleAct {
+            item: *item,
+            how: SettleHow::Job { id: *id },
+            said: None,
+            by: By::Cli,
+        })
+        .unwrap();
+    }
+    items
+}
+
+/// 這件剩事現在的（狀態, 怎麼收的, 誰收的）。
+fn settled(w: &World, item: i64) -> (String, Option<String>, Option<String>) {
+    let sql = "SELECT state, how, actor FROM leftovers WHERE id = ?1";
+    let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+    w.sql.query_row(sql, [item], row).unwrap()
+}
+
+/// 〔放棄〕之後那件剩事去哪：還沒動工、或停著等你決定要不要它的，一起記成不用做；做壞了、超出範圍的回到「收尾」等你。
+/// 拿掉 `press/mod.rs` 的 `settle_dropped`，或 `not_wanted` 多收少收一種，這支會紅。
+#[test]
+fn giving_up_also_drops_the_leftover_unless_the_work_went_wrong() {
+    let mut w = World::full("web-press-give-up");
+    let not_wanted = [
+        "confirm_start",
+        "merge",
+        "merge_unpressed",
+        "choose",
+        "choose_held",
+        "waiting",
+        "after_cancelled",
+        "undecided",
+    ];
+    let went_wrong = [
+        "failed",
+        "broken",
+        "send_back",
+        "merge_other",
+        "gate_unknown",
+        "over_size",
+        "outside",
+        "child_cancelled",
+    ];
+    let names: Vec<&str> = not_wanted.into_iter().chain(went_wrong).collect();
+    let mut jobs: Vec<JobId> = names.iter().map(|n| w.ids[n]).collect();
+    // 人可以把兩件登記成同一件工作：放棄時兩件都要記。
+    jobs.push(w.ids["confirm_start"]);
+    let items = turned_into(&mut w, &jobs);
+    for (i, name) in names.iter().enumerate() {
+        give_up(&w, name);
+        let (state, how, by) = settled(&w, items[i]);
+        if not_wanted.contains(name) {
+            assert_eq!(
+                (state.as_str(), how.as_deref(), by.as_deref()),
+                ("dropped", Some(GIVE_UP), Some("web")),
+                "放棄停在 {name} 的，那件剩事要一起記成不用做"
+            );
+        } else {
+            assert_eq!(
+                state, "job",
+                "放棄做壞了的 {name}，那件剩事不能跟著記成不用做"
+            );
+        }
+    }
+    assert_eq!(
+        settled(&w, items[names.len()]).0,
+        "dropped",
+        "指到同一件的第二件"
+    );
+    assert_eq!(
+        settled(&w, items[names.len() + 1]).0,
+        "open",
+        "沒處理的那件不動"
+    );
+    // 「收尾」裡：做壞了的都要你決定，記成不用做的都在「最近劃掉的」。
+    let wrap = home(&w)["wrap_up"].clone();
+    let of = |list: &Value| -> BTreeSet<i64> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|x| x["id"].as_i64().unwrap()).collect()
+    };
+    let gone = of(&wrap["dropped"]);
+    let mine: BTreeSet<i64> = (wrap["blocks"].as_array().unwrap().iter())
+        .flat_map(|b| b["items"].as_array().unwrap())
+        .filter(|x| x["you"] == true)
+        .map(|x| x["id"].as_i64().unwrap())
+        .collect();
+    for (i, name) in names.iter().enumerate() {
+        let dropped = not_wanted.contains(name);
+        assert_eq!(gone.contains(&items[i]), dropped, "{name} 在不在最近劃掉的");
+        assert_eq!(mine.contains(&items[i]), !dropped, "{name} 要不要你決定");
+    }
+}
+
+/// PR 已經合掉的，停在等你答題也沒有〔放棄〕；合掉之後才出錯停住的照舊有，那件剩事回到「收尾」。
+#[test]
+fn a_merged_pr_is_never_recorded_as_not_wanted() {
+    let mut w = World::full("web-press-merged-pr");
+    for (name, n) in [("choose", 81), ("failed", 82)] {
+        let id = w.ids[name];
+        w.put("prs", json!({"job_id": id, "number": n, "url": format!("https://github.com/example/shop/pull/{n}"), "head": "a1b2c3", "state": "merged", "updated_at": 1}));
+    }
+    let home = home(&w);
+    let listed = |name: &str| job_of(&home, w.ids[name])["buttons"].get("B23").is_some();
+    assert!(!listed("choose"), "PR 合掉了，答題那張卡沒有〔放棄〕");
+    assert!(listed("failed"), "合掉之後出錯停住的照舊有");
+    let failed = w.ids["failed"];
+    let items = turned_into(&mut w, &[failed]);
+    give_up(&w, "failed");
+    assert_eq!(settled(&w, items[0]).0, "job");
+}
+
+/// 因為「工作甲在做」劃掉的剩事，不是變成甲的那件：放棄甲時放回清單，不能跟著記成不用做。
+#[test]
+fn a_leftover_the_job_was_covering_goes_back_on_the_list() {
+    let mut w = World::full("web-press-covering");
+    let id = w.ids["confirm_start"];
+    let mut covered = left("手機寬度按鈕太擠", "drop", "那件在改了");
+    covered.drop_as = Some("taken".to_string());
+    covered.by_job = Some(id);
+    let list = vec![covered, left("還有一件", "you", "照畫面改")];
+    let source = w.wrap("source", "收藏頁改版", list);
+    let item = w.reader.leftovers(source).unwrap()[0].id;
+    assert_eq!(
+        settled(&w, item).0,
+        "dropped",
+        "那件真的在做，交的那刻就劃掉"
+    );
+    give_up(&w, "confirm_start");
+    assert_eq!(settled(&w, item).0, "open");
 }
 
 /// 整包沒列的按鈕直接送：回不能按、資料檔不變。例：停在「其他」卡送〔方向對〕。
