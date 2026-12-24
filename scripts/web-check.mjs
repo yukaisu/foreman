@@ -223,10 +223,10 @@ async function openPage(browser, width, url, { expectNet = false } = {}) {
 // 要按兩下的鈕：第一下之後要隔 CONFIRM_GAP_MS 才算第二下，多等 0.1 秒再按。
 const gap = (page) => page.waitForTimeout(CONFIRM_GAP_MS + 100);
 const waitReady = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 5000 }).then(() => true, () => false);
-// 等一個選擇器出現：出現回 true，逾時回 false（逾時就是對不上，由呼叫端寫原因）。
 // 平常 1 秒內就到、只有機器很忙才慢的回應，最多等這麼久：這幾處驗的是回來之後對不對，不驗多快。
 // 量過回應慢 5 秒的都等得到；常常等滿還紅才放寬，畫面真的變慢要另外量，不靠這個數字抓。
 const SLOW_MS = 10_000;
+// 等一個選擇器出現：出現回 true，逾時回 false（逾時就是對不上，由呼叫端寫原因）。
 const appear = (page, sel, timeout = 3000) => page.waitForSelector(sel, { timeout, state: 'attached' }).then(() => true, () => false);
 
 async function measure(page) {
@@ -1042,6 +1042,7 @@ async function checkListPresses(browser, url) {
       await page.unrouteAll({ behavior: 'ignoreErrors' });
     });
   } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' }); // 同 onePage
     await page.close();
   }
   return { bad, consoleErrors };
@@ -1908,19 +1909,23 @@ async function checkFixes(browser, srvUrl, doc) {
     if (!(await page.evaluate(() => window.__sel.isConnected && document.activeElement === window.__sel))) bad.push('打開著的下拉被重畫洗掉了');
     return bad;
   });
-  // 在等 10 秒的到期時，頁面自己再拿一次整包（最早那筆剩 6 秒，再多等 1 秒）：內容沒變就不重畫，打開著的下拉還在。
-  // 只撥 8 秒：回得再慢也撥不到「等 15 秒沒回算斷線」。
+  // 在等 10 秒的到期時，頁面自己再拿一次整包（到期再多等 1 秒才拿）：內容沒變就不重畫，打開著的下拉還在。
+  // 假資料最早那筆剩 6 秒，往後推 10 秒：假時鐘平常也在走，不推的話，前面回得慢時還沒撥就到期了。
+  // 撥 18 秒：第 17 秒才拿、只再撥 1 秒，回得再慢也撥不到「等 15 秒沒回算斷線」。
   await add(at('normal'), '到期自己再拿一次、內容沒變不重畫', async (page) => {
-    const packs = await openCounted(page);
+    const packs = await openCounted(page, async (snap) => {
+      for (const x of snap.jobs.flatMap((j) => j.held ?? [])) if (Number.isFinite(x.until)) x.until += 10_000;
+    });
     if (!(await waitReady(page))) return ['頁面沒畫完'];
-    if (!(await reach(page, () => packs.back >= 2))) return ['沒有再拿一次整包（通知那條線沒連上）'];
+    if (!(await reach(page, () => packs.asked >= 2))) return ['沒有再拿一次整包（通知那條線沒連上）'];
+    if (!(await reach(page, () => packs.back >= 2))) return ['再拿一次的整包沒回來'];
     await page.waitForTimeout(500);
     await page.evaluate(() => {
       window.__sel = document.querySelector('#board select[data-button="B35"]');
       window.__sel.focus();
     });
     const had = packs.back;
-    await page.clock.runFor(8_000);
+    await page.clock.runFor(18_000);
     if (!(await reach(page, () => packs.back > had))) return ['到期了沒有自己再拿一次整包'];
     await page.waitForTimeout(500);
     return (await page.evaluate(() => window.__sel.isConnected && document.activeElement === window.__sel)) ? [] : ['打開著的下拉被重畫洗掉了'];
