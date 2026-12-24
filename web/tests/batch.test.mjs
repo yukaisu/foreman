@@ -283,6 +283,14 @@ test('local：檢查那支沒跑起來、沒跑完，不能照上一次留下的
   }
 });
 
+test('local：上一次的結果刪不掉就停，什麼都沒標', async () => {
+  const s = site();
+  mkdirSync(join(s.repo, 'target/checks/result.txt'), { recursive: true });
+  const r = await s.run(['local'], [[live(s.head())]]);
+  assert.deepEqual([r.code, r.marks, r.ran.includes('checks full')], [1, [], false], r.out + r.err);
+  assert.match(r.err, /什麼都沒標：上一次的結果刪不掉/);
+});
+
 test('local：會測錯或跑不動的先停，還沒標任何東西', async () => {
   const s = site();
   const plan = () => [[live(s.head())]];

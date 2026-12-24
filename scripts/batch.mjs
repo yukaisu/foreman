@@ -173,12 +173,13 @@ async function local() {
   if (was === 'green') { console.log('這一筆已經是綠的，不用跑'); return 0; }
   if (was === 'running') { console.log('這一筆正在別處跑，等它跑完'); return 3; }
 
+  // 檢查那支沒起來、或還沒走到刪舊檔就死掉時，不能照上一次的「全過」標綠。
+  try { rmSync(RESULT, { force: true }); } catch (e) { return halt(`上一次的結果刪不掉：${why(e)}`); }
+
   let child = null;
   let stopped = false;
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { stopped = true; child?.kill('SIGTERM'); });
   mark(sha, { state: 'pending', description: '在跑（本機）' });
-  // 檢查那支沒起來、或還沒走到刪舊檔就死掉時，不能照上一次的「全過」標綠。
-  rmSync(RESULT, { force: true });
   child = spawn('bash', ['scripts/checks.sh', 'full'], { cwd: REPO, stdio: 'inherit' });
   const code = await new Promise((ok) => { child.on('close', ok); child.on('error', () => ok(null)); });
   const same = !stopped && head() === sha && clean();
