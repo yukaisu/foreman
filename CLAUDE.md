@@ -24,7 +24,9 @@ for i in $(seq 240); do
   [ "$s" = none ] || seen=1
   case "$s" in
     ok) echo "CI 綠了：$head"; exit 0 ;;
-    red) echo "CI 紅了：$head，用 gh pr checks <N> 看是哪一關；列出 cancelled 又有較新的一輪時，以較新的為準" >&2; exit 1 ;;
+    red) echo "CI 紅了：$head。沒過的列在下面；是 cancelled、又有較新的一輪時，以較新的為準" >&2
+      gh api "repos/{owner}/{repo}/commits/$head/check-runs" --jq '.check_runs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name) \(.conclusion) \(.html_url)"' >&2
+      exit 1 ;;
     none) [ -n "$seen" ] || [ "$i" -lt 90 ] || { echo "等了 15 分鐘，$head 還沒有檢查（沒推上去、GitHub 沒開工，或一直連不上）：停下回報，不標可合併、不合併" >&2; exit 1; } ;;
   esac
   sleep 10

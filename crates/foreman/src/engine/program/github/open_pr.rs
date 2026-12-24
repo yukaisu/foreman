@@ -104,8 +104,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Ok(o) => o,
             // GitHub 沒收，而且這一顆本來就在主分支裡：再試也一樣。看提交、不認錯誤訊息的字。控制程式那份的主分支可能比
             // GitHub 舊，但主分支只往前走：舊的那份裡有的，GitHub 上一定也有。
+            // 比不出來（推完才改了登記的主分支，那份沒有它）當成不確定，照舊重試，不蓋掉 GitHub 原本那句。
             Err(Blocked::Gh(Step::Flaky(_)))
-                if is_ancestor(control, &now, &format!("refs/remotes/origin/{base}"))? =>
+                if matches!(
+                    is_ancestor(control, &now, &format!("refs/remotes/origin/{base}")),
+                    Ok(true)
+                ) =>
             {
                 return Ok(Step::done(broken(NOTHING)));
             }

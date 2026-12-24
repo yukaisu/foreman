@@ -122,6 +122,27 @@ fn open_pr_stops_at_once_when_no_code_changed() {
     assert_eq!(opened_pr(&s).number, 1);
 }
 
+/// 比不出有沒有新提交（推完才改了專案登記的主分支，控制程式那份沒有它）：照舊重試，停下時附 GitHub 原本那句。
+#[test]
+fn open_pr_keeps_retrying_when_it_cannot_compare() {
+    let s = site("gh-cannot-compare");
+    s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    // 遠端那條分支不見了，假 GitHub 才會不收。
+    sh_git(
+        &s.remote,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
+    let mut order = s.gh_order(1, 5, "open-pr", None, &[]);
+    order.workspace.as_mut().unwrap().project.branch = "release".to_string();
+    order.deadline = Some(now_ms() + 60_000 + 300);
+    let why = broken(s.gh_act(&order));
+    assert!(
+        why.contains("一直回錯") && why.contains("Head ref must be a branch"),
+        "{why}"
+    );
+}
+
 #[test]
 fn open_pr_on_a_merged_pr_passes_only_when_nothing_is_left_behind() {
     let s = site("gh-open-merged");

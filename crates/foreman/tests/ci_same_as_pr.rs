@@ -438,7 +438,7 @@ fn wait_for_ci(name: &str, replies: &[&str]) -> (Option<i32>, usize, String) {
         let runs: Vec<Value> = (reply.split(' ').filter(|r| !r.is_empty()))
             .map(|r| match r {
                 "running" => json!({"status": "in_progress", "conclusion": null}),
-                done => json!({"status": "completed", "conclusion": done}),
+                done => json!({"status": "completed", "conclusion": done, "name": "test", "html_url": "u"}),
             })
             .collect();
         let text = json!({ "check_runs": runs }).to_string();
@@ -485,7 +485,7 @@ jq -r "$4" "$FAKE/$n.json"
     (out.status.code(), asked, String::from_utf8(said).unwrap())
 }
 
-/// 只有真的跑完、全綠才是結束碼 0；跳過的那筆排在前面後面都不算數。
+/// 只有真的跑完、全綠才是結束碼 0；跳過的那筆排在前面後面都不算數。紅的那次多查一次，把沒過的列出來。
 #[test]
 fn waiting_for_checks_never_takes_anything_else_for_green() {
     let mut cut = vec!["running"; 94];
@@ -498,8 +498,14 @@ fn waiting_for_checks_never_takes_anything_else_for_green() {
             4,
             "綠",
         ),
-        ("red", &["failure skipped"][..], 1, 1, "紅"),
-        ("cancelled", &["cancelled success"][..], 1, 1, "紅"),
+        ("red", &["failure skipped"][..], 1, 2, "test failure u"),
+        (
+            "cancelled",
+            &["cancelled success"][..],
+            1,
+            2,
+            "test cancelled u",
+        ),
         ("only-skipped", &["skipped"][..], 1, 90, "還沒有檢查"),
         ("offline", &["-"][..], 1, 90, "還沒有檢查"),
         ("slow", &["running"][..], 1, 240, "還沒跑完"),
