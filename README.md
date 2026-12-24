@@ -2417,7 +2417,7 @@ c=$(node scripts/batch.mjs green) &&
 | 工作編號 | 從 1 起 | 從 100001 起（`stage init` 建檔時設好）：工作分支名是 `foreman/<月日>-<工作編號>`，兩邊共用練習 repo，你那邊合併後 GitHub 把分支刪了，這邊查不到就會開出同名分支、接到你那邊已經合併的 PR |
 | 練習 repo | — | `yukaisu/foreman-playground` 複製到測試環境資料夾的 `playground/`；GitHub 上跟正式那邊練習用的是同一個 repo。測試環境裡 AI 自己就按得了合併，所以只收這個 repo，與沒有遠端或遠端是本機資料夾的專案；別的登記不進去（`不收：這裡 AI 自己就按得了合併…`），繞過登記的走到開資料夾那格也會停。接真的 GitHub 的開發版（`run --github gh`）照同一份名單，但登記時會先收下。名單寫死在 `cmd_stage.rs` 的 `PRACTICE_REPOS`，加一個等於准 AI 不經你合併它 |
 
-**裝（一次）**：在 repo 根目錄、工作樹乾淨、停在綠點上時跑（怎麼切過去見上面「什麼時候走」）。開始前要有：`node`、埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
+**裝（一次）**：在上面「什麼時候走」那個專用資料夾裡跑：照那裡建好資料夾、切到綠點，只是把最後的 `deploy` 換成 `setup`。開始前要有：`node`、埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
 
 ```
 scripts/stage.sh setup
