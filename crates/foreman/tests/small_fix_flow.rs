@@ -1,5 +1,6 @@
 //! 小修那份正式步驟表（`tables/small-fix.toml`）從頭走到尾：順利時只等你按〔開始〕與〔合併〕；
 //! 另走一般工作那份正式的表（`tables/code-change.toml`）：開著〔做到好〕時改到檢查設定停在合併、寫得出是哪個檔。
+//! 按了〔做到好〕的小修只停在〔開始〕，之後自己合（等檢查時跟主分支衝突也一樣，解完重審才合）。
 //! 改超過 150 行問一次；改到畫面、`.github/` 或專案登記的檢查腳本停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
 //!
 //! 邊界：步驟表、題目、資料檔、巡查、派工單、程式格子、網頁按鈕那段判斷都是真的；AI 是測試給的函式（在 AI 那份真的改檔），
@@ -19,8 +20,8 @@ use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, By, GrantAct, GrantWhat, JobId, NewJob, Opening, Project, Publish, Read, StoreError,
-    SwitchAct, SwitchHow, Words,
+    Actor, By, JobId, NewJob, Opening, Project, Publish, Read, StoreError, SwitchAct, SwitchHow,
+    Words,
 };
 use foreman::web::data;
 use foreman::web::press::{self, table};
@@ -283,6 +284,12 @@ impl Rig {
         asked.iter().filter(|(s, _, _)| s == step).count()
     }
 
+    /// GitHub 收到幾次合併。
+    fn merged(&self) -> usize {
+        let calls = self.site.hub_state().calls;
+        calls.iter().filter(|c| c.starts_with("merged ")).count()
+    }
+
     fn asked(&self, step: &str, entry: u32) -> String {
         let asked = self.sys.asked.borrow();
         let one = asked.iter().find(|(s, e, _)| s == step && *e == entry);
@@ -335,6 +342,64 @@ fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
     r.press(job, "B24", Value::Null);
     assert_eq!(r.stop(job), None, "沒有剩下的事要自己結束");
     assert!(!r.site.control(job).exists(), "資料夾沒收");
+}
+
+/// 按〔做到好〕：〔開始〕照樣等你按這一次，之後審過程式就自己合、自己結束。沒按的停在合併，GitHub 收到 0 次合併。
+#[test]
+fn a_small_fix_with_through_merges_by_itself() {
+    for on in [true, false] {
+        let change = |d: &Path, _: u32| write(d, "a.txt", "1\n");
+        let mut r = rig(&format!("through-{on}"), Some(&["web/"]), ai(change));
+        let job = r.open();
+        r.until_gate(job, "start-ok");
+        if on {
+            let ahead = r.on_web(job)["buttons"]["B83"]["ahead"].clone();
+            assert_eq!(ahead, json!(["confirm_start"]));
+            r.press(job, "B83", json!({"on": true}));
+            r.until_gate(job, "start-ok");
+        }
+        r.press(job, "B57", Value::Null);
+        let want = (!on).then(|| ("approve-merge".to_string(), Why::Gate));
+        assert_eq!(r.stop(job), want, "按了：{on}");
+        assert_eq!(r.times("code-review"), 1);
+        assert_eq!(r.merged(), usize::from(on), "按了：{on}");
+    }
+}
+
+/// 按了〔做到好〕，等檢查時主分支改了同一段：AI 解完、重新審過，自己合一次。
+#[test]
+fn a_small_fix_with_through_solves_a_conflict_and_merges() {
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let mut r = rig("through-conflict", Some(&[]), move |o| {
+        // 審程式的下一格就是等檢查：第一次審的時候讓主分支先改同一段。
+        if o.step_name == "code-review" && o.entry == 1 {
+            let cwd = o.ai.cwd.as_ref().unwrap();
+            let dir = cwd.parent().unwrap().parent().unwrap();
+            other_first(dir);
+        }
+        one(o)
+    });
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    r.press(job, "B83", json!({"on": true}));
+    r.press(job, "B57", Value::Null);
+    assert_eq!(r.stop(job), None, "解完要自己走完");
+    assert_eq!((r.times("implement"), r.times("code-review")), (2, 2));
+    assert_eq!(r.merged(), 1);
+    let main = r.site.remote_branch("main").unwrap();
+    let text = sh_git(&r.site.remote, &["show", &format!("{main}:README.md")]);
+    assert_eq!(text, "第 2 次\n");
+}
+
+/// 別件先合進主分支、改了 README（`dir` 是場地資料夾）。
+fn other_first(dir: &Path) {
+    let s = Site {
+        user: dir.join("user"),
+        remote: dir.join("remote.git"),
+        places: foreman::workspace::Places::beside_work(&dir.join("db-work")),
+        dir: dir.to_path_buf(),
+    };
+    s.on_main("other", &[("README.md", Some("別人改的\n".as_bytes()))]);
 }
 
 /// 停在〔開始〕算等你；〔改方向〕帶著意見重寫、再停一次；指令按〔開始〕不收、什麼都沒變。
@@ -545,17 +610,7 @@ fn the_general_table_stops_at_the_merge_when_a_check_file_changed() {
         ];
         let job = r.open_as(snapshot, given.into());
         r.until_gate(job, "confirm-ok");
-        let through = GrantAct {
-            job,
-            what: GrantWhat::Through,
-            on: true,
-            head: None,
-            actor: Actor::Web {
-                seen: r.read(job).row.version,
-            },
-            check: None,
-        };
-        r.h.grant(through).unwrap();
+        r.press(job, "B83", json!({"on": true}));
         r.approve_by_command(job).unwrap();
         let want = stops.then(|| ("approve-merge".to_string(), Why::Gate));
         assert_eq!(r.stop(job), want, "{name}");
@@ -563,9 +618,7 @@ fn the_general_table_stops_at_the_merge_when_a_check_file_changed() {
         let facts = r.read(job).row.job.facts;
         assert_eq!(facts["guarded"], Fact::Str(said.to_string()), "{name}");
         assert_eq!(r.times("code-review"), 1, "{name}");
-        let merged = r.site.hub_state().calls;
-        let merged = merged.iter().filter(|c| c.starts_with("merged ")).count();
-        assert_eq!(merged, usize::from(!stops), "{name}");
+        assert_eq!(r.merged(), usize::from(!stops), "{name}");
     }
 }
 
