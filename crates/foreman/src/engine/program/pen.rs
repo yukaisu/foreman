@@ -16,8 +16,8 @@
 //! 等收光之後核對用的 git 替它執行、再留程式在背景；一直分身、剛好躲過列清單那一刻的程式。
 //! 腳本也可以趁 foreman 待在 `checks` 的那一兩毫秒凍住或砍掉整組：這一格會逾時或重派後停下，不會放過。
 //!
-//! 逐項拿掉 `tests/checks_leftovers.rs` 會紅。不好造、沒有測試守的有三項：10 秒還沒空時的那句、比啟動時間（編號要剛好重複使用）、
-//! 列到一半剛好不見的略過。
+//! 判斷要不要停的條件拿掉，`tests/checks_leftovers.rs` 會紅。不好造、沒有測試守的：10 秒還沒空時的那句、比啟動時間
+//! （編號要剛好重複使用）、列到一半剛好不見的略過、寫 `cgroup.kill` 與讀 `cgroup.events` 失敗、最上面那一層不見。
 
 use super::message::ProgramOrder;
 use super::run_checks::{kill_group, spawn_retrying_busy};

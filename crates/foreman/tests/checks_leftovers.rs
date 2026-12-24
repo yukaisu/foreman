@@ -5,8 +5,8 @@
 //! 留下的程式看到記號就寫下「我還在」。先收光的話它們早就不在，機器再忙也不會誤紅；沒先收，那 1 秒內會寫出來
 //! （機器極忙、1 秒都輪不到它們時可能漏抓）。
 //!
-//! 邊界：前四支與最後一支用真的使用者層系統服務起（`workspace_common/unit.rs`）；第五支直接叫函式，那裡沒有系統幫忙收，
-//! 沒收的會一直在。保護不到：腳本連回系統服務、在別的單位裡開的程式；收了 10 秒還不結束的（造不出來）。
+//! 邊界：除了 `every_way_out_puts_them_down`，都用真的使用者層系統服務起（`workspace_common/unit.rs`）；那一支直接叫函式，
+//! 沒有系統幫忙收，沒收的會一直在。保護不到：腳本連回系統服務、在別的單位裡開的程式；收了 10 秒還不結束的（造不出來）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
@@ -261,6 +261,36 @@ fn without_a_pen_nothing_runs() {
         assert!(
             !r.site.control(1).join(".git/foreman-probed").exists(),
             "{what}：腳本沒跑卻記成查過"
+        );
+    }
+}
+
+/// 腳本跑過之後才查不清楚或關不住：旁邊那一組列不出裡面有誰、單獨重跑時搬不進去。都停下，不說成「沒跑檢查」。
+#[test]
+fn losing_the_pen_midway_stops() {
+    let here = "to=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)";
+    // 裡面沒放程式：權限拿掉以後系統也收不掉，放了會一直留著。
+    let hidden = format!(
+        "{here}; other=${{to%/checks}}/other; mkdir \"$other\" && chmod 000 \"$other/cgroup.procs\" || exit 9\n{GOOD}"
+    );
+    let shut = format!(
+        r#"{here}
+if [ "$(wc -l < "$D/ran")" = 1 ]; then
+  chmod 444 "$to/cgroup.procs"
+  printf '%s' '{{"format":1,"total":1,"red":["a"],"skipped":[]}}' > "$FOREMAN_REPORT"
+  exit 1
+fi
+{GOOD}"#
+    );
+    for (name, body, says) in [
+        ("hidden", &hidden, "/other 裡的程式："),
+        ("shut", &shut, "/checks/cgroup.procs："),
+    ] {
+        let r = rig(name, body);
+        let why = stopped(r.unit(&r.order(RUN), ""), name);
+        assert!(
+            why.starts_with("關不住檢查腳本了（") && why.contains(says),
+            "{name}：{why}"
         );
     }
 }
