@@ -153,6 +153,8 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
     has(
         between(jobs, "\n  due:\n", "\n  full:\n"),
         &[
+            // 定時的看開關；手動叫的不看，換正式版前要在這裡補跑。
+            "    if: ${{ github.event_name != 'schedule' || vars.BATCH_WHERE != 'local' }}\n",
             "      run: ${{ steps.due.outputs.run }}\n",
             "      - id: due\n",
             "        run: node scripts/batch.mjs due \"$GITHUB_EVENT_NAME\" >> \"$GITHUB_OUTPUT\"",
@@ -163,14 +165,14 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
         full,
         &[
             "    needs: due\n",
-            "    if: ${{ !cancelled() && needs.due.outputs.run != 'no' }}\n",
+            "    if: ${{ !cancelled() && needs.due.result != 'skipped' && needs.due.outputs.run != 'no' }}\n",
             "          bash scripts/checks.sh full\n",
             "cat target/checks/result.txt",
         ],
     );
-    // 測的就是觸發它的那一筆，不能另外指定。條件只有三個：整關一個、寫摘要、標結果；別的步驟自己帶條件，跳過了整關照樣是綠的。
+    // 測的就是觸發它的那一筆，不能另外指定。條件只有四個：兩關各一個、寫摘要、標結果；別的步驟自己帶條件，跳過了整關照樣是綠的。
     assert!(!jobs.contains(" ref:"), "{jobs}");
-    assert_eq!(jobs.matches(" if:").count(), 3, "{jobs}");
+    assert_eq!(jobs.matches(" if:").count(), 4, "{jobs}");
     has(
         between(
             full,

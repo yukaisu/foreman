@@ -1,0 +1,378 @@
+// scripts/batch-local.mjs（大檢查在自己的電腦跑：什麼時候跑、在哪個資料夾跑、什麼時候叫人、記 GitHub 用了幾分鐘）。
+// 最要防的四種：沒測過的被標成全過；電腦擠或叫兩次時多跑一輪；沒跑起來卻沒人知道；同一個狀態一直叫人。
+//
+// 做法：判斷的函式直接叫；子指令起真的那支，兩支腳本複製到暫存 repo（另建一個光禿 repo 當 origin），HOME 也換掉。
+// PATH 前面放假的 gh、cargo、jq、systemctl；假的 gh 把 GitHub 那邊的樣子記在 world.json，標過的狀態下一次問得到。
+// 保護不到：真的 systemd 有沒有照時間叫它、GitHub 真的回的格式變了、這台的 batch-tell 叫不叫得到人（裝好後各試一次，README〈大檢查〉）。
+import { after, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { billed, busy } from '../../scripts/batch-local.mjs';
+
+const script = (name) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
+const top = mkdtempSync(join(tmpdir(), 'foreman-batch-local-'));
+after(() => rmSync(top, { recursive: true, force: true }));
+
+const HOUR = 3_600_000;
+const QUIET = { io: 1, cpu: 10, mem: 80, shm: 40 };
+const crowded = (what) => ({ BATCH_MEASURED: JSON.stringify({ ...QUIET, ...what }) });
+const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// 假的 gh。w.down 是連不上；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
+const GH = `#!${process.execPath}
+const fs = require('node:fs');
+const file = process.env.FAKE + '/world.json';
+const w = JSON.parse(fs.readFileSync(file, 'utf8'));
+const args = process.argv.slice(2);
+const path = args.find((a) => /^(repos|graphql)/.test(a));
+const field = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
+const say = (x) => console.log(JSON.stringify(x));
+if (w.down) { console.error('連不上 api.github.com'); process.exit(1); }
+if (path.includes('/statuses/')) {
+  const commit = w.commits.find((c) => c.oid === path.split('/').at(-1));
+  commit.status = { context: { state: field('state').toUpperCase(), description: field('description'), targetUrl: null, createdAt: new Date().toISOString() } };
+  fs.writeFileSync(file, JSON.stringify(w));
+} else if (path === 'graphql') {
+  const sha = field('sha');
+  say({ data: { repository: sha ? { object: w.commits.find((c) => c.oid === sha) ?? null } : { ref: { target: { history: { nodes: w.commits } } } } } });
+} else if (path.includes('/variables')) say({ variables: w.where ? [{ name: 'OTHER', value: 'x' }, { name: 'BATCH_WHERE', value: w.where }] : [] });
+else if (path.includes('/runs/2/')) say({ conclusion: 'success', started_at: '2027-01-01T00:00:00Z', completed_at: '2027-01-01T09:00:00Z' });
+else if (path.includes('/jobs')) say({ conclusion: 'success', started_at: '2027-01-01T00:00:00Z', completed_at: '2027-01-01T00:' + (w.each ?? 10) + ':00Z' });
+else if (path.includes('/actions/runs?')) { say({ id: 1, conclusion: 'success' }); say({ id: 2, conclusion: 'skipped' }); }
+else say({ private: !!w.private });
+`;
+
+const PASS = 'mkdir -p target/checks; echo 全過 > target/checks/result.txt';
+let sites = 0;
+// 暫存 repo 加假工具。checks 是假的 checks.sh 要做的事，每次被叫會在 ran 記一行「在哪個資料夾、編譯放哪」。
+function site(checks = PASS) {
+  const dir = join(top, String((sites += 1)));
+  const [repo, bin, home] = ['repo', 'bin', 'home'].map((d) => join(dir, d));
+  const put = (file, text, mode) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); if (mode) chmodSync(file, mode); };
+  put(join(repo, '.gitignore'), '/target/\n/.claude/worktrees/\n');
+  put(join(repo, 'scripts/checks.sh'), `echo "$PWD $CARGO_BUILD_BUILD_DIR" >> "$FAKE/ran"\n${checks}\n`);
+  put(join(repo, 'scripts/web-check.mjs'), 'export async function loadPlaywright() {}\n');
+  for (const f of ['batch.mjs', 'batch-local.mjs']) copyFileSync(script(f), join(repo, 'scripts', f));
+  put(join(bin, 'gh'), GH, 0o755);
+  for (const tool of ['cargo', 'jq']) put(join(bin, tool), '#!/bin/sh\n', 0o755);
+  put(join(bin, 'systemctl'), '#!/bin/sh\necho "$*" >> "$FAKE/systemctl"\n', 0o755);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-q', '-m', '第一張');
+  execFileSync('git', ['init', '-q', '--bare', join(dir, 'origin.git')]);
+  git('remote', 'add', 'origin', join(dir, 'origin.git'));
+  git('push', '-q', 'origin', 'main');
+
+  const oid = git('rev-parse', 'HEAD');
+  const share = join(home, '.local/share/foreman-batch');
+  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: home, FAKE: dir, BATCH_SHM: dir, ...crowded({}) };
+  for (const k of ['XDG_DATA_HOME', 'BATCH_NOW', 'NODE_OPTIONS', 'NODE_TEST_CONTEXT', 'GITHUB_RUN_ID']) delete env[k];
+  const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : []);
+  const s = {
+    dir, repo, bin, home, share, git, put, oid,
+    tree: join(repo, '.claude/worktrees/batch'),
+    dirt: join(repo, '.claude/worktrees/batch/x'), // 放了它，專用資料夾就算「有沒提交的改動」
+    ran: () => read(join(dir, 'ran')),
+    told: () => read(join(dir, 'told')),
+    logs: () => (existsSync(join(share, 'logs')) ? readdirSync(join(share, 'logs')) : []),
+    // GitHub 那邊現在的樣子：主分支只有一筆，state 沒給就是還沒測過。開關預設是這台。
+    world(state, more = {}) {
+      const status = state ? { context: { state, description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 1000).toISOString() } } : null;
+      writeFileSync(join(dir, 'world.json'), JSON.stringify({ where: 'local', commits: [{ oid, messageHeadline: '第一張', status }], ...more }));
+    },
+    marked: () => JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')).commits[0].status?.context,
+    // 叫人的那支：把話記進 told。code 不是 0 就是沒叫到。
+    teller: (code = 0) => put(join(home, '.config/foreman/batch-tell'), `#!/bin/sh\necho "$1" >> "$FAKE/told"\nexit ${code}\n`, 0o755),
+    mayRun: (code) => put(join(home, '.config/foreman/batch-may-run'), `#!/bin/sh\nexit ${code}\n`, 0o755),
+    patch: (more) => put(join(share, 'state.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(share, 'state.json'), 'utf8')), ...more })),
+    async run(args, vars = {}, during) {
+      // 自己一組：整組被叫停（systemd、Ctrl-C）的那支測試要能只停它。
+      const child = spawn(process.execPath, [join(s.from ?? repo, 'scripts/batch-local.mjs'), ...args], { cwd: dir, env: { ...env, ...vars }, detached: true });
+      let out = '';
+      for (const pipe of [child.stdout, child.stderr]) pipe.on('data', (d) => { out += d; });
+      const closed = new Promise((ok) => { child.on('close', ok); });
+      await during?.(child);
+      return { code: await closed, out };
+    },
+    async ticks(times, vars) {
+      const outs = [];
+      for (let i = 0; i < times; i += 1) outs.push((await s.run(['tick'], vars)).out);
+      return outs;
+    },
+  };
+  return s;
+}
+
+test('擠不擠：任一樣超過就不跑，讀不到也不跑', () => {
+  assert.equal(busy(QUIET), null);
+  assert.equal(busy({ io: 19.9, cpu: 39.9, mem: 35, shm: 20 }), null);
+  for (const [bad, word] of [
+    [{ io: 20 }, /硬碟忙/], [{ cpu: 40 }, /處理器忙/], [{ mem: 34.9 }, /記憶體只剩 34 GB/], [{ shm: 19.9 }, /shm 只剩 19 GB/],
+    [{ io: NaN }, /硬碟/], [{ cpu: NaN }, /處理器/], [{ mem: NaN }, /記憶體/], [{ shm: NaN }, /shm/],
+  ]) assert.match(busy({ ...QUIET, ...bad }), word);
+});
+
+test('分鐘數：不滿一分鐘算一分鐘，跳過與還沒完的不算', () => {
+  const start = Date.parse('2027-01-05T00:00:00Z');
+  const job = (seconds, conclusion = 'success') => ({ conclusion, started_at: new Date(start).toISOString(), completed_at: seconds === null ? null : new Date(start + seconds * 1000).toISOString() });
+  assert.equal(billed([job(0), job(13), job(61), job(600, 'failure'), job(30, 'skipped'), job(null)]), 1 + 1 + 2 + 10);
+});
+
+// 每支測試各有自己的暫存 repo，同時跑不會互相影響。
+describe('起真的那支', { concurrency: 4 }, () => {
+  test('tick：開關在這台、電腦有空、離上一輪滿 4 小時才跑；在專用資料夾跑，編譯放記憶體、跑完刪掉', async () => {
+    const s = site();
+    s.world(undefined, { where: undefined });
+    let r = await s.run(['tick']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /開關在 GitHub/);
+
+    s.world();
+    r = await s.run(['tick'], crowded({ io: 50 }));
+    assert.match(r.out, /還沒跑：硬碟忙/);
+    s.mayRun(1);
+    assert.match((await s.run(['tick'])).out, /batch-may-run 說先不要/);
+    assert.deepEqual([s.ran(), s.marked()], [[], undefined]);
+
+    s.mayRun(0);
+    r = await s.run(['tick']);
+    assert.equal(r.code, 0, r.out);
+    const build = join(s.dir, 'foreman-batch-build');
+    assert.deepEqual(s.ran(), [`${s.tree} ${build}`], r.out);
+    assert.equal(existsSync(build), false);
+    assert.equal(s.marked().description, '在自己的電腦跑：全過');
+    assert.equal(s.git('status', '--porcelain'), '');
+
+    s.world();
+    assert.match((await s.run(['tick'])).out, /不到 4 小時/);
+    assert.equal(s.ran().length, 1);
+    s.patch({ began: Date.now() - 4 * HOUR });
+    await s.run(['tick']);
+    assert.equal(s.ran().length, 2);
+  });
+
+  test('tick：紅的、在跑的不重跑；沒跑完的隔 4 小時再跑', async () => {
+    const s = site();
+    for (const state of ['FAILURE', 'PENDING', 'SUCCESS']) {
+      s.world(state);
+      assert.match((await s.run(['tick'])).out, /不用跑/, state);
+    }
+    assert.deepEqual(s.ran(), []);
+    s.world('ERROR');
+    await s.run(['tick']);
+    assert.equal(s.marked().state, 'SUCCESS');
+  });
+
+  test('一直沒空：滿 12 小時叫一次；跑過之後又等太久，照叫', async () => {
+    const s = site();
+    s.teller();
+    const full = crowded({ cpu: 90 });
+    for (const total of [1, 2]) {
+      s.world();
+      await s.run(['tick'], full);
+      s.patch({ waiting: Date.now() - 11 * HOUR });
+      await s.run(['tick'], full);
+      assert.equal(s.told().length, total - 1);
+      s.patch({ waiting: Date.now() - 13 * HOUR });
+      await s.ticks(2, full);
+      assert.equal(s.told().length, total);
+      assert.match(s.told().at(-1), /等了 12 小時還沒跑：處理器忙/);
+      s.world('SUCCESS');
+      await s.run(['tick']);
+    }
+    assert.deepEqual(s.ran(), []);
+  });
+
+  test('叫人：紅、綠各一次；沒叫到下次再叫；在跑、查不到、都沒測過不算變', async () => {
+    const s = site();
+    const see = async (state, more) => {
+      s.world(state, { where: undefined, ...more });
+      const { code } = await s.run(['tick']);
+      return [code, s.told().length];
+    };
+    assert.deepEqual(await see('FAILURE'), [0, 0]); // 還沒寫叫人的那支：不能記成叫過了
+    s.teller(1);
+    assert.deepEqual(await see('FAILURE'), [0, 1]);
+    s.teller();
+    assert.deepEqual(await see('FAILURE'), [0, 2]);
+    assert.match(s.told().at(-1), /^大檢查沒過：[0-9a-f]{8} {2}第一張；紅：測試。/);
+    for (const [state, more, code] of [['FAILURE', {}, 0], ['PENDING', {}, 0], ['FAILURE', { down: true }, 2], [undefined, {}, 0], ['FAILURE', {}, 0]]) assert.deepEqual(await see(state, more), [code, 2], String(state));
+    assert.deepEqual(await see('SUCCESS'), [0, 3]);
+    assert.match(s.told().at(-1), /^大檢查變回綠的：/);
+    assert.deepEqual(await see('SUCCESS'), [0, 3]);
+    // 綠的那筆在 GitHub 補跑時暫時寫「在跑」：不能拿它下面那筆舊的紅去叫。
+    const mark = (state) => ({ context: { state, description: '紅：測試', targetUrl: null, createdAt: new Date().toISOString() } });
+    const rerun = [{ oid: s.oid, messageHeadline: '第二張', status: mark('PENDING') }, { oid: 'a'.repeat(40), messageHeadline: '第一張', status: mark('FAILURE') }];
+    assert.deepEqual(await see(undefined, { commits: rerun }), [0, 3]);
+  });
+
+  test('叫人：沒跑完之後真的紅了再叫；紅了之後沒跑完不再叫', async () => {
+    const s = site();
+    s.teller();
+    for (const [state, total] of [['ERROR', 1], ['FAILURE', 2], ['ERROR', 2], ['SUCCESS', 3]]) {
+      s.world(state, { where: undefined });
+      await s.run(['tick']);
+      assert.equal(s.told().length, total, state);
+    }
+  });
+
+  test('tick：這一輪紅了，跑完當場叫人', async () => {
+    const s = site('mkdir -p target/checks; echo 紅：clippy > target/checks/result.txt; exit 1');
+    s.teller();
+    s.world();
+    const r = await s.run(['tick']);
+    assert.match(s.told()[0], /^大檢查沒過：.*在自己的電腦跑：紅：clippy/, r.out);
+    await s.run(['tick']);
+    assert.equal(s.told().length, 1);
+  });
+
+  test('round：紅了留得到紀錄；已經綠的不留空紀錄；專用資料夾有沒提交的改動就停，不清掉', async () => {
+    const s = site('mkdir -p target/checks; echo 紅：測試 > target/checks/result.txt; echo 細節; exit 1');
+    s.world();
+    let r = await s.run(['round']);
+    assert.equal(r.code, 1, r.out);
+    assert.equal(s.marked().state, 'FAILURE');
+    assert.equal(s.logs().length, 1);
+    assert.match(readFileSync(join(s.share, 'logs', s.logs()[0]), 'utf8'), /細節/);
+    s.world('SUCCESS');
+    assert.equal((await s.run(['round'])).code, 0);
+    assert.equal(s.logs().length, 1);
+    writeFileSync(s.dirt, '');
+    s.world();
+    r = await s.run(['round']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /什麼都沒標：\S*worktrees\/batch 裡有還沒提交的改動/);
+    assert.equal(s.marked(), undefined);
+    assert.ok(existsSync(s.dirt));
+  });
+
+  test('同時叫兩次只跑一輪；整組被叫停時標「沒跑完」', async () => {
+    const s = site('trap "exit 143" TERM; echo 起 >> "$FAKE/up"; for i in $(seq 600); do sleep 0.1; done');
+    s.world();
+    const r = await s.run(['round'], {}, async (child) => {
+      for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
+      const two = await s.run(['round']);
+      // 只印這句：再往下走的話，一開頭就會刪掉第一輪正在用的編譯資料夾。
+      assert.deepEqual([two.code, two.out], [3, '這台已經有一輪在跑\n']);
+      process.kill(-child.pid, 'SIGTERM');
+    });
+    assert.equal(s.marked().description, '在自己的電腦跑：沒跑完，沒有結果', r.out);
+    assert.equal(s.ran().length, 1);
+  });
+
+  test('沒跑起來的不算跑過：下次就再試，連三次叫一次；弄好後再壞照叫；不留紀錄檔', async () => {
+    const s = site();
+    s.teller();
+    s.world();
+    await s.run(['tick']);
+    const kept = s.logs().length;
+    // 弄好的兩種走法：定時自己跑成、人用 round 跑成。兩種之後再壞都要再叫。先前標過「沒跑完」的也認得出這次沒跑起來。
+    for (const [total, before, fix] of [[1, undefined, 'tick'], [2, undefined, 'round'], [3, 'ERROR', 'tick']]) {
+      writeFileSync(s.dirt, '');
+      s.world(before);
+      s.patch({ began: 0, told: before ? 'broken' : 'green' });
+      const outs = await s.ticks(4);
+      assert.match(outs[3], /⚠ 連續 4 次沒跑起來/);
+      assert.equal(s.told().length, total);
+      assert.match(s.told().at(-1), /連續 3 次沒跑起來/);
+      assert.equal(s.marked()?.state, before);
+      assert.equal(s.logs().length, kept + total - 1);
+      rmSync(s.dirt);
+      await s.run([fix]);
+      assert.equal(s.marked().state, 'SUCCESS');
+      await s.run(['tick']);
+      assert.doesNotMatch(readFileSync(join(s.share, 'state.json'), 'utf8'), /stuck|failed/);
+      s.patch({ told: 'green' });
+    }
+  });
+
+  test('少工具、抓不到程式也算沒跑起來；專用資料夾被刪掉會自己建回來', async () => {
+    const s = site();
+    s.world();
+    await s.run(['tick']);
+    rmSync(s.tree, { recursive: true });
+    s.world();
+    s.patch({ began: 0 });
+    await s.run(['tick']);
+    assert.equal(s.marked().state, 'SUCCESS');
+
+    s.world();
+    s.patch({ began: 0 });
+    const few = join(s.dir, 'few');
+    mkdirSync(few);
+    for (const tool of ['git', 'sh', 'flock']) symlinkSync(`/usr/bin/${tool}`, join(few, tool));
+    rmSync(join(s.bin, 'jq'));
+    const r = await s.run(['tick'], { PATH: `${s.bin}:${few}` });
+    assert.match(r.out, /找不到 jq[^]*沒跑起來/);
+    s.git('remote', 'set-url', 'origin', join(s.dir, 'nowhere.git'));
+    assert.match((await s.run(['tick'])).out, /連續 2 次沒跑起來/);
+    assert.equal(s.marked(), undefined);
+  });
+
+  test('分鐘數：公開時的不算；一天一行不重算；月底那天在下個月補上；到八成一個月叫一次，沒叫到下次再叫', async () => {
+    const s = site();
+    const file = join(s.share, 'minutes.tsv');
+    const lines = () => readFileSync(file, 'utf8').trim().split('\n');
+    const on = (day, code = 0) => { s.teller(code); return s.run(['tick'], { BATCH_NOW: `${day}T12:00:00Z` }); };
+    const repo = (more) => s.world(undefined, { where: undefined, ...more });
+    repo({});
+    await on('2026-12-31');
+    repo({ private: true });
+    await on('2027-01-01');
+    assert.equal(existsSync(file), false); // 改成私人的第一天：昨天以前都是公開的
+    await on('2027-01-03');
+    await on('2027-01-03');
+    assert.deepEqual(lines(), ['2027-01-01\t10\t10', '2027-01-02\t10\t20']);
+
+    repo({ private: true, each: 59 });
+    const used = 20 + 28 * 59;
+    await on('2027-01-31', 1);
+    assert.equal(lines().at(-1), `2027-01-30\t59\t${used}`);
+    await on('2027-01-31');
+    assert.equal(s.told().length, 2); // 第一次沒叫到，再叫一次
+    assert.match(s.told()[1], new RegExp(`2027-01 到昨天用了 ${used} 分鐘`));
+    await on('2027-02-01');
+    assert.equal(lines().at(-1), `2027-01-31\t59\t${used + 59}`);
+    await on('2027-02-02');
+    assert.equal(lines().at(-1), '2027-02-01\t59\t59');
+    assert.equal(s.told().length, 2);
+  });
+
+  test('on／off：寫出 systemd 認得的兩份、收得乾淨；核心寫錯、在會被刪的工作樹裡都不裝', async (t) => {
+    const s = site();
+    const units = join(s.home, '.config/systemd/user');
+    assert.equal((await s.run(['on', '--cpus', 'x'])).code, 2);
+    s.git('worktree', 'add', '-q', '--detach', join(s.dir, 'other'));
+    s.from = join(s.dir, 'other');
+    const r = await s.run(['on']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /在主資料夾跑/);
+    assert.equal(existsSync(units), false);
+    s.from = undefined;
+
+    assert.equal((await s.run(['on', '--cpus', '0,2-3'])).code, 0);
+    const service = readFileSync(join(units, 'foreman-batch.service'), 'utf8');
+    assert.match(service, /\nCPUAffinity=0 2-3\n/);
+    assert.ok(service.includes(`\nExecStart="${process.execPath}" "${join(s.repo, 'scripts/batch-local.mjs')}" tick\n`), service);
+    assert.match(readFileSync(join(s.dir, 'systemctl'), 'utf8'), /--user enable --now foreman-batch\.timer/);
+    const check = spawnSync('systemd-analyze', ['--user', 'verify', ...readdirSync(units).map((f) => join(units, f))], { encoding: 'utf8' });
+    if (check.error) t.diagnostic('這台沒有 systemd-analyze，沒驗兩份設定的寫法');
+    else assert.deepEqual([check.status, check.stderr.includes('foreman-batch')], [0, false], check.stderr);
+    assert.equal((await s.run(['off'])).code, 0);
+    assert.deepEqual(readdirSync(units), []);
+  });
+
+  test('參數寫錯印用法、結束碼 2', async () => {
+    const s = site();
+    for (const args of [[], ['tik'], ['tick', 'x'], ['on', '--cpu', '1'], ['on', '--cpus'], ['off', 'x']]) {
+      const r = await s.run(args);
+      assert.equal(r.code, 2, String(args));
+      assert.match(r.out, /^node scripts\/batch-local\.mjs round [^]*mjs tick [^\n]*\n$/, String(args));
+    }
+  });
+});

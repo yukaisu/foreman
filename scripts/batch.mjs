@@ -3,22 +3,26 @@
 //
 //   node scripts/batch.mjs due <觸發的事件>   full.yml 用：這一筆（GITHUB_SHA）要不要跑，印 run=yes 或 run=no；要跑就先標「在跑」
 //   node scripts/batch.mjs end                full.yml 用：照 target/checks/result.txt 標綠、紅或沒跑完
-//   node scripts/batch.mjs local              在這台電腦跑一輪，結果標到現在這一筆。0 綠、1 紅或停下、2 查不到、3 別處正在跑
-//   node scripts/batch.mjs green [<提交>]     印主分支最新的綠點；給了完整的提交編號就只問那一筆。0 是、1 不是或還沒有、2 查不到
+//   node scripts/batch.mjs local              在這台電腦、現在這個資料夾跑一輪，結果標到現在這一筆（定時跑與專用資料夾在 batch-local.mjs）。0 綠、1 紅或停下、2 查不到、3 別處正在跑
+//   node scripts/batch.mjs green [[--github] <提交>]  印主分支最新的綠點；給了完整的提交編號就只問那一筆，--github 只認在 GitHub 上綠的。0 是、1 不是或還沒有、2 查不到
 //   node scripts/batch.mjs status [--wait]    現在測到哪、紅在哪、裝著哪一筆。0 沒有紅的、1 紅或沒跑完、2 查不到、3 有一輪在跑
 //                                             --wait 用在剛叫完一輪之後：等主分支最新那一筆跑完才印；一直沒開始、沒有結果是 3
 //
 // 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const NAME = '大檢查';
 const RESULT = join(REPO, 'target/checks/result.txt');
-// 過了這麼久還寫「在跑」的當成沒跑（整台機器被砍掉時沒人來標結果）：full.yml 一輪最多 60 分鐘，多的是排隊等機器。那邊的上限改了，這裡跟著改。
+// 這台電腦自己跑時記東西的地方（scripts/batch-local.mjs 寫，status 讀）。
+export const HOME = join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'foreman-batch');
+export const STATE = join(HOME, 'state.json');
+export const LOGS = join(HOME, 'logs');
+// 過了這麼久還寫「在跑」的當成沒跑（整台機器被砍掉時沒人來標結果）：full.yml 一輪最多 60 分鐘，多的是排隊等機器。那邊的上限改了，這裡跟著改；batch-local.mjs 定時那支的 80 分鐘要比這個短。
 const STALE_MIN = 90;
 // --wait 每 30 秒看一次。沒有任何一輪在跑、等的那一筆也沒動靜，看滿 6 次（3 分鐘）就不等：GitHub 平常幾十秒內會開始。常常印「還沒開始」、過一會其實開始了，再加。
 const IDLE_TICKS = 6;
@@ -27,16 +31,16 @@ const MAX_MISSED = 6;
 // 最多等 200 次（100 分鐘）：比 STALE_MIN 長一點，記號失效的那種先被認出來。STALE_MIN 調高時跟著調。
 const MAX_TICKS = Number(process.env.BATCH_MAX_TICKS ?? 200);
 
-const run = (cmd, args, more = {}) => execFileSync(cmd, args, { cwd: REPO, encoding: 'utf8', maxBuffer: 1 << 26, ...more });
+export const run = (cmd, args, more = {}) => execFileSync(cmd, args, { cwd: REPO, encoding: 'utf8', maxBuffer: 1 << 26, ...more });
 // 問一次平常一兩秒；60 秒還沒回就是卡住了，不要拖住整輪。常常因為這個查不到，再放寬。
-const gh = (...args) => run('gh', ['api', ...args], { timeout: 60_000, stdio: 'pipe' });
+export const gh = (...args) => run('gh', ['api', ...args], { timeout: 60_000, stdio: 'pipe' });
 const STATUS = `oid messageHeadline status{context(name:"${NAME}"){state description targetUrl createdAt}}`;
 const ask = (body, ...more) =>
   JSON.parse(gh('graphql', '-F', 'owner={owner}', '-F', 'name={repo}', ...more, '-f', `query=${body}`)).data.repository;
 const one = (sha) =>
   ask(`query($owner:String!,$name:String!,$sha:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$sha){... on Commit{${STATUS}}}}}`, '-f', `sha=${sha}`).object;
 // 主分支最近 100 筆（GitHub 一次給的上限），新的在前。
-const recent = () =>
+export const recent = () =>
   ask(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){ref(qualifiedName:"refs/heads/main"){target{... on Commit{history(first:100){nodes{${STATUS}}}}}}}}`).ref.target.history.nodes;
 
 // 一筆提交現在算什麼：green 全過、red 沒過、broken 沒跑完（不知道好壞）、running 在跑、none 還沒測。
@@ -49,26 +53,29 @@ export function stateOf(commit, now = Date.now()) {
 const done = (state) => ['green', 'red', 'broken'].includes(state);
 
 // 定時的只跑還不知道好壞的；其他（手動叫）除了已經綠的都跑。
-export const isDue = (event, state) => (event === 'schedule' ? ['none', 'broken'].includes(state) : state !== 'green');
+// 只在這台電腦綠過的，手動叫照樣在 GitHub 再跑一次：換正式版要兩邊都過（scripts/stage.sh 的 need_github）。
+export const isDue = (event, state, onGitHub = true) => (event === 'schedule' ? ['none', 'broken'].includes(state) : state !== 'green' || !onGitHub);
+// 本機標的沒有連結，GitHub 標的一定有。
+export const onGitHub = (commit) => /\/actions\/runs\/\d/.test(commit?.status?.context?.targetUrl ?? '');
 
 // result.txt 的內容 → 要標的狀態與說明。只認最後一行是「全過」或「紅：…」；檔不在、讀不懂都是沒跑完，不能當成測過。
 export function verdict(text) {
   const last = text?.trimEnd().split('\n').at(-1) ?? '';
   if (last === '全過') return { state: 'success', description: last };
   if (!last.startsWith('紅：')) return { state: 'error', description: '沒跑完，沒有結果' };
-  const chars = [...last]; // GitHub 的說明欄最多 140 字
-  return { state: 'failure', description: chars.length > 140 ? `${chars.slice(0, 139).join('')}…` : last };
+  return { state: 'failure', description: last };
 }
+const cut = (text) => { const chars = [...text]; return chars.length > 140 ? `${chars.slice(0, 139).join('')}…` : text; }; // GitHub 的說明欄最多 140 字
 const result = () => verdict(existsSync(RESULT) ? readFileSync(RESULT, 'utf8') : null);
 
 function mark(sha, { state, description }) {
   const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: id } = process.env;
   const link = id ? ['-f', `target_url=${server}/${repo}/actions/runs/${id}`] : [];
-  gh(`repos/{owner}/{repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${NAME}`, '-f', `description=${description}`, ...link);
+  gh(`repos/{owner}/{repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${NAME}`, '-f', `description=${cut(description)}`, ...link);
 }
 
 const clock = (t) => new Date(t).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(/\s+/g, ' '); // 有的 node 在日期與時間中間放特殊的空白
-const line = (c) => `${c.oid.slice(0, 8)}  ${c.messageHeadline}`;
+export const line = (c) => `${c.oid.slice(0, 8)}  ${c.messageHeadline}`;
 const WORD = { red: '紅　　', broken: '沒跑完', running: '在跑　', none: '　　　' };
 
 // 主分支那幾筆（新的在前）→ 要印的字與結束碼。installed 是 [哪一套, 提交編號]，沒有紀錄的不給。
@@ -84,7 +91,7 @@ export function report(commits, installed = [], now = Date.now()) {
   }
   const last = commits.find((c) => done(state(c)));
   const running = commits.find((c) => state(c) === 'running');
-  if (last) out.push(`最近跑完的一輪：${last.status.context.description}　${last.status.context.targetUrl ?? '（在本機跑的）'}`);
+  if (last) out.push(`最近跑完的一輪：${last.status.context.description}${last.status.context.targetUrl ? `　${last.status.context.targetUrl}` : ''}`);
   if (running) out.push(`正在跑：${line(running)}　${running.status.context.targetUrl ?? '（在本機跑）'}`);
   out.push(...installed.map(([which, sha]) => `${which}：${sha.slice(0, 8)}`));
   return { text: out.join('\n'), code: running ? 3 : last && state(last) !== 'green' ? 1 : 0 };
@@ -97,9 +104,22 @@ function installed() {
     ['測試環境', join(process.env.FOREMAN_STAGE_HOME ?? join(share, 'foreman-stage'), 'deployed')],
   ].flatMap(([which, file]) => (existsSync(file) ? [[which, readFileSync(file, 'utf8').trim()]] : []));
 }
+// 這台電腦自己跑的：紀錄檔在哪、定時還有沒有在看。沒跑過、沒裝定時的不印。
+function here(commits) {
+  const out = [];
+  const last = commits.find((c) => done(stateOf(c)));
+  const log = last && !onGitHub(last) && existsSync(LOGS) && readdirSync(LOGS).sort().findLast((f) => f.endsWith(`-${last.oid.slice(0, 8)}.log`));
+  if (log) out.push(`那一輪的紀錄：${join(LOGS, log)}`);
+  let state = {};
+  try { state = JSON.parse(readFileSync(STATE, 'utf8')) ?? {}; } catch { /* 沒裝過 */ }
+  const min = Math.round((Date.now() - state.at) / 60_000);
+  // 每 10 分鐘看一次；跑一輪時會停著，最多 80 分鐘。
+  if (state.at) out.push(`${min > 90 ? '⚠ 這台的定時很久沒動靜，去看 systemctl --user status foreman-batch.timer；上次是 ' : '這台的定時：'}${min} 分鐘前，${state.note}`);
+  return out;
+}
 function show(commits) {
   const { text, code } = report(commits, installed());
-  console.log(text);
+  console.log([text, ...here(commits)].join('\n'));
   return code;
 }
 
@@ -137,7 +157,7 @@ async function wait() {
 function due(event) {
   const sha = process.env.GITHUB_SHA;
   let yes = true;
-  try { yes = isDue(event, stateOf(one(sha))); } catch (e) { console.error(`查不到這一筆測過沒，當成要跑：${why(e)}`); }
+  try { const c = one(sha); yes = isDue(event, stateOf(c), onGitHub(c)); } catch (e) { console.error(`查不到這一筆測過沒，當成要跑：${why(e)}`); }
   if (yes) {
     try { mark(sha, { state: 'pending', description: '在跑' }); } catch (e) { console.error(`「在跑」沒標上去，照樣跑：${why(e)}`); }
   }
@@ -186,23 +206,25 @@ async function local() {
   if (!same) console.error(stopped ? '中途被叫停' : '跑的時候版本或檔案變了，結果不算這一筆的');
   let got = same ? result() : verdict(null);
   if (got.state === 'success' && code !== 0) got = verdict(null);
+  got.description = `在自己的電腦跑：${got.description}`;
   mark(sha, got);
   console.log(`標成：${got.description}`);
   return got.state === 'success' ? 0 : 1;
 }
 
-function green(sha) {
-  const found = (sha ? [one(sha)] : recent()).find((c) => stateOf(c) === 'green');
+function green(sha, github) {
+  const found = (sha ? [one(sha)] : recent()).find((c) => stateOf(c) === 'green' && (!github || onGitHub(c)));
   if (found) console.log(found.oid);
   return found ? 0 : 1;
 }
 
-const why = (e) => String(e.stderr || e.message).trim();
+export const why = (e) => String(e.stderr || e.message).trim();
 async function main([what, arg, ...rest]) {
   if (what === 'due' && arg && !rest.length) return due(arg);
   if (what === 'end' && !arg) return end();
   if (what === 'local' && !arg) return local();
-  if (what === 'green' && arg !== '' && !rest.length) return green(arg);
+  if (what === 'green' && arg === '--github' && rest.length === 1 && rest[0]) return green(rest[0], true);
+  if (what === 'green' && arg !== '' && arg !== '--github' && !rest.length) return green(arg);
   if (what === 'status' && !arg) return show(recent());
   if (what === 'status' && arg === '--wait' && !rest.length) return wait();
   console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 9).map((l) => l.slice(5)).join('\n'));
