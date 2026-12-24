@@ -15,7 +15,8 @@
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
-//! 按〔停〕那支例外：合併那格在另一條執行緒跑，叫停就停在下一個小步驟前、不寫結果。
+//! 按〔停〕那支例外：合併那格在另一條執行緒跑，叫停就停在下一個小步驟前、不寫結果。開 PR 時按〔暫停〕那支也是：
+//! PR 開好了才等著被收掉。
 //! 按〔合併〕照網頁送的寫法：核准關卡時帶「看到的是 PR 現在那一版」，收下的同一筆記成你同意的那一版（`prs.approved_head`）。
 //! 保護不到：背景程式在另一個行程被砍（tests/github_crash.rs 砍在每個小步驟）；真的 GitHub（練習 repo 那條線）；
 //! `upgrade undo` 走同一個寫入函式（`put_back`），這裡只走 `job switch-back` 那條入口。
@@ -181,6 +182,8 @@ struct InPlace {
 #[derive(Default)]
 struct Behind {
     hub: Option<PathBuf>,
+    /// 開 PR 那格下一次做完不交結果、等到被收掉：GitHub 上開好了，資料檔不知道。
+    lose_pr: bool,
     running: Option<(String, Arc<AtomicBool>, JoinHandle<()>)>,
 }
 
@@ -221,6 +224,15 @@ impl Services for InPlace {
                 fake::with_state(&hub, |st| st.faults.ci_default = fake::Ci::Running).unwrap();
                 let told = stop.clone();
                 let thread = std::thread::spawn(move || program_does(&dir, &order, &told));
+                behind.running = Some((unit.to_string(), stop, thread));
+            } else if order.action == "open-pr" && std::mem::take(&mut behind.lose_pr) {
+                let told = stop.clone();
+                let thread = std::thread::spawn(move || {
+                    let _ = run_background(&order, &mut |_| Ok(()));
+                    while !told.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                });
                 behind.running = Some((unit.to_string(), stop, thread));
             } else {
                 program_does(&dir, &order, &stop);
@@ -989,6 +1001,55 @@ impl Rig {
 
     fn hub_ci(&self, ci: fake::Ci) {
         self.site.hub_set(|st| st.faults.ci_default = ci);
+    }
+}
+
+/// 開 PR 那格在 GitHub 上開好了、還沒交結果時按〔暫停〕，再拉回本週按〔開始〕：沿用開好的那張，不開第二張，照樣走到合併。
+#[test]
+fn pausing_while_the_pr_is_being_opened_never_opens_a_second_one() {
+    let mut r = Rig::new("ghf-pause-pr");
+    r.sys.behind.borrow_mut().lose_pr = true;
+    let job = r.open();
+    r.tick_until("PR 在 GitHub 上開好", |r| r.calls("opened ") == 1);
+    r.until_running(job, "open-pr");
+    let press = |r: &Rig, button: &str| {
+        let said = r.press(job, button, serde_json::Value::Null);
+        assert_eq!(said["ok"], true, "{button}：{said}");
+    };
+    press(&r, "B22");
+    r.tick_until("開 PR 那格被收掉", |r| {
+        r.sys.behind.borrow().running.is_none()
+    });
+    assert!(matches!(r.status(job), Status::Halted { .. }));
+    press(&r, "B38");
+    press(&r, "B33");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("opened "), 1, "沿用開好的那張");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!((r.pr(job).3.as_str(), r.calls("merged ")), ("merged", 1));
+}
+
+/// 同一個時間點按〔放棄〕，或先〔暫停〕再〔放棄〕：資料檔沒記到那張 PR，收尾照樣把它關掉。
+#[test]
+fn dropping_while_the_pr_is_being_opened_still_closes_it() {
+    for pause_first in [false, true] {
+        let mut r = Rig::new(&format!("ghf-drop-pr-{pause_first}"));
+        r.sys.behind.borrow_mut().lose_pr = true;
+        let job = r.open();
+        r.tick_until("PR 在 GitHub 上開好", |r| r.calls("opened ") == 1);
+        r.until_running(job, "open-pr");
+        if pause_first {
+            let said = r.press(job, "B22", serde_json::Value::Null);
+            assert_eq!(said["ok"], true, "{said}");
+        }
+        let said = r.press(job, "B23", serde_json::json!({"reason": "不做了"}));
+        assert_eq!(said["ok"], true, "{said}");
+        r.tick_until("收尾做完", |r| {
+            let t = Reader::open(&r.db).unwrap().tidy(job).unwrap();
+            t.is_some_and(|t| t.state == foreman::store::TidyState::Done)
+        });
+        assert_eq!(r.calls("closed "), 1, "先暫停：{pause_first}");
     }
 }
 

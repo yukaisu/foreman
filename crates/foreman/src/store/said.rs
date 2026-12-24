@@ -299,6 +299,7 @@ impl Reader {
                     visit.skipped = Some(match why {
                         Skip::NoChildren => "沒有要開的子工作".to_string(),
                         Skip::ApprovedBefore => "先前核准過，不再問".to_string(),
+                        Skip::ByYou => "你按了跳過".to_string(),
                         // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
                         Skip::CondFalse { fact } => (s.when.iter())
                             .filter(|c| c.fact == *fact)

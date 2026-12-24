@@ -101,6 +101,7 @@ fn skip_kind(s: &Skip) -> &'static str {
         Skip::CondFalse { .. } => "cond_false",
         Skip::NoChildren => "no_children",
         Skip::ApprovedBefore => "approved_before",
+        Skip::ByYou => "by_you",
     }
 }
 
@@ -529,8 +530,9 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         ),
         (Skip::NoChildren, "沒有子工作可開"),
         (Skip::ApprovedBefore, "先前核准過，不再問"),
+        (Skip::ByYou, "你按了跳過"),
     ];
-    covers(&skips, skip_kind, 3);
+    covers(&skips, skip_kind, 4);
     for (s, want) in &skips {
         assert_eq!(text::skip(s), *want);
     }

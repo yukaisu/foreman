@@ -2298,20 +2298,21 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 收尾的派工單：專案與資料夾那段照 `jobs` 表直接存的欄位組（狀態讀不出來的工作也組得出來）；
-    /// GitHub 那段只在有 PR、而且專案接得上 GitHub 時有（沒有遠端、不是 GitHub 的遠端：不關 PR，推的照推）。
+    /// GitHub 那段只在專案接得上 GitHub 時有（沒有遠端、不是 GitHub 的遠端：不關 PR，推的照推）；資料檔沒有 PR 也帶，
+    /// 剛開好、還沒記下的那張收尾程式自己查。
     fn tidy_order(&self, now: Millis, t: &Tidy) -> Result<ProgramOrder, NoOrder> {
         let mut ws = self.workspace_part(t.job, &t.project, &t.title)?;
         let row = self
             .reader
             .pr_row(t.job)
             .map_err(|e| NoOrder::Later(e.to_string()))?;
-        if let Some(pr) = row
+        if ws.project.remote.is_some()
             && let Ok((repo, fake)) = self.github_target(&ws.project)
         {
             ws.github = Some(OrderGithub {
                 repo,
                 fake,
-                pr: Some(pr),
+                pr: row,
                 body: None,
                 approved: Vec::new(),
                 carried_allowed: false,

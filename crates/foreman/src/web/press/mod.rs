@@ -256,6 +256,9 @@ fn press(
         Go::Retry { run } => h
             .apply(act(job, Event::Retry { run }, actor, check))
             .map(ver),
+        Go::Skip { run } => h
+            .apply(act(job, Event::SkipAfterMerge { run }, actor, check))
+            .map(ver),
         Go::SendBack { run } => {
             let note = words(input, "text", "先寫一句要 AI 修什麼再送")?;
             let event = Event::SendBack {
