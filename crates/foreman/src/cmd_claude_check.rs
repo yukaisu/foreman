@@ -1,6 +1,8 @@
 //! `foreman claude-check --candidate <claude 路徑>`：拿一個 Claude Code 版本在這台機器上跑固定的幾項檢查（`PROMPTS` 每份一項），
 //! 過了才記成「驗過」、控制程式之後才會用它（`claude_versions.rs`）。`foreman run --ai claude` 開場要先驗時叫同一個函式（`verify`）。
 //!
+//! 帶 `--if-needed`（換正式版前用）：先看這一版控制程式現在開場會不會直接用驗過的，會就不驗、回 0（`ready`），不會才照下面驗。
+//!
 //! 照順序：拿鎖 → 讀版本號 → 複製一份到 `bin/`（已經驗過、那份還在就直接用那份）→ 對複製的那份再讀一次版本號（對不上算沒驗成）
 //! → 收掉上次驗到一半留下的工人、清空 `check/` → 用複製的那份跑每一項 → 寫報告與紀錄。
 //! 驗過的紀錄記著這套檢查的指紋（`check_print`，算進哪些見 `check_parts`），之後檢查改了，舊的驗過紀錄自動不算。
@@ -928,6 +930,8 @@ pub struct Opts {
     pub db: Option<PathBuf>,
     pub model: String,
     pub prepend: Option<PathBuf>,
+    /// 開場用得到驗過的就不驗（`ready`）。
+    pub if_needed: bool,
 }
 
 /// 驗的時候的設定：當工人的程式（這支程式自己；測試從測試程式叫時給真的 foreman）、呼叫的一方自己的 PATH、
@@ -962,9 +966,10 @@ impl Setup {
     }
 }
 
-/// 讀 `claude-check` 後面的參數。每個旗標接一個值、給兩次算打錯；全部錯一起回。
+/// 讀 `claude-check` 後面的參數。`--if-needed` 以外每個旗標接一個值；給兩次算打錯；全部錯一起回。
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut candidate, mut db, mut model, mut prepend) = (None, None, None, None);
+    let mut if_needed = false;
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -974,6 +979,13 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--db" => &mut db,
             "--model" => &mut model,
             "--ai-path-prepend" => &mut prepend,
+            "--if-needed" => {
+                if if_needed {
+                    errors.push(format!("{name} 給了兩次"));
+                }
+                if_needed = true;
+                continue;
+            }
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -1003,6 +1015,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 |m| m.to_string_lossy().into_owned(),
             ),
             prepend: prepend.map(PathBuf::from),
+            if_needed,
         }),
         _ => Err(errors),
     }
@@ -1086,6 +1099,16 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         fault: None,
     };
     let paths = Paths::for_db(&db);
+    if opts.if_needed {
+        match ready(&paths, &opts.candidate, &stop) {
+            Ok(Some(version)) => {
+                say(&format!("不用重驗：開場會用驗過的 {version}"));
+                return exit::OK;
+            }
+            Ok(None) => {}
+            Err(code) => return code,
+        }
+    }
     let verdict = verify(&paths, &opts.candidate, &setup, &stop, true, &mut |l| {
         say(l)
     });
@@ -1093,6 +1116,28 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         eprintln!("{why}");
     }
     verdict.code()
+}
+
+/// 這一版控制程式現在開場會直接用哪一個驗過的版本；`None` 是開場會先驗、或沒有能用的，要驗。
+/// 跟開場（`cmd_run.rs` 的 `pin`）叫同一個 `decide`，兩邊不會判得不一樣。
+/// 鎖被別人拿著（還在跑的舊版正在背景驗）時跟開場一樣等；回來時已經放掉，`verify` 自己會再拿。
+/// 等不到、等的時候被叫停都回 75：`wait_lock` 被叫停時回 0 是給開場用的，照回的話換版會當成驗過、接著裝。
+/// 拿掉那個 `map_err`，tests/cli_run_claude.rs 的 `if_needed_stopped_while_waiting_is_not_a_pass` 會紅。
+fn ready(paths: &Paths, candidate: &Path, stop: &AtomicBool) -> Result<Option<String>, u8> {
+    use claude_versions::Action;
+    let _lock = crate::cmd_run::wait_lock(paths, stop, crate::cmd_run::pin_wait())
+        .map_err(|_| exit::TRY_AGAIN)?;
+    let (record, _) = claude_versions::read_record(paths).map_err(|why| {
+        eprintln!("{why}");
+        exit::TRY_AGAIN
+    })?;
+    let candidate = claude_versions::Detector::default().detect(candidate);
+    let present = |p: &Path| p.is_file();
+    let action = claude_versions::decide(&record, &candidate, cmd_job::now(), None, &present);
+    Ok(match action {
+        Action::Use(p) | Action::Keep { using: p, .. } => Some(p.version),
+        _ => None,
+    })
 }
 
 /// 是一般檔（跟著捷徑看）而且有人能執行。

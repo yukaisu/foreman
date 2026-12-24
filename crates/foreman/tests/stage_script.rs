@@ -4,6 +4,8 @@
 //! - deploy 先開 rc 分支才裝（同一筆沿用、同一天換一筆編 -2）；promote 要有 rc 指到這一筆，換好開同名的 releases 分支。
 //! - promote 裝好馬上記下裝的是哪一筆；下一次換版的備份帶著上一筆。
 //! - promote 在編出新版之後、試跑資料檔之前跑兩份真瀏覽器檢查；任一份沒過就停，印得出是哪一份、哪一項，不試跑、不裝、不重起。
+//! - promote 在瀏覽器檢查之後、試跑之前，照正式服務的 PATH 用新版先驗 Claude Code；沒過、沒驗成就停，不試跑、不備份、不裝、不重起。
+//!   照那個 PATH 找不到 claude 時一開始就停。要不要真的驗由 `claude-check --if-needed` 自己判（`tests/cli_run_claude.rs`）。
 //! - promote 試跑過了先備份（連正式的執行檔與服務檔）才裝；備份沒做成就不裝、不重起。放備份的位置沒給、
 //!   不是完整路徑、上一層不在時，一開始就停。備份本身做得對不對在 `tests/backup.rs`、`tests/cli_backup.rs`。
 //! - 放備份的位置：環境變數給的優先，沒給用正式服務檔記著的；換位置而本機保護清單還寫著舊的，一開始就停。
@@ -84,10 +86,13 @@ echo "$which 的總數：0 處"
 "##;
 
 /// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）；`NO_BACKUP` 有值時 `backup` 回 75。
+/// `CLAUDE_BAD` 有值時 `claude-check` 用那個結束碼結束；它拿到的 PATH 記在 `$STATE/claude-path`。
 /// 備份帶到的 installed-commit 抄一份到 `$STATE/kept-commit`：看得出備份當下寫的是哪一筆。
 const FOREMAN: &str = r##"#!/bin/sh
 echo "foreman $*" >> "$LOG"
 [ "$1 $2" = "stage check" ] && [ -n "$NOT_STAGE" ] && exit 1
+[ "$1" = claude-check ] && echo "$PATH" > "$STATE/claude-path"
+[ "$1" = claude-check ] && [ -n "$CLAUDE_BAD" ] && { echo "沒過第 7 項"; exit "$CLAUDE_BAD"; }
 [ "$1" = backup ] && [ -n "$NO_BACKUP" ] && { echo "備份沒做成：沒空間了" >&2; exit 75; }
 for a in "$@"; do case "$a" in */installed-commit) cp "$a" "$STATE/kept-commit" ;; esac; done
 exit 0
@@ -162,6 +167,7 @@ impl Site {
             "prod/bin",
             "stage",
             "tools",
+            "ai",
             "disk",
         ] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
@@ -183,13 +189,16 @@ impl Site {
         exec_file::write(&dir.join("prod/bin/foreman"), "#!/bin/sh\n# 正式那支\n");
         // 假 gitleaks 不放在 PATH 上（`FOREMAN_STAGE_GITLEAKS` 指過去）：找不到的那列拿掉這個變數就找不到。
         exec_file::write(&dir.join("tools/gitleaks"), "#!/bin/sh\nexit 0\n");
+        // 正式服務的 PATH 上才有的 claude：照別的 PATH 找會找不到。
+        exec_file::write(&dir.join("ai/claude"), "#!/bin/sh\nexit 0\n");
         // 測試環境上一次裝的那支（deploy 開頭拿它查資料檔帶不帶記號）。
         std::fs::create_dir_all(dir.join("stage/bin")).unwrap();
         exec_file::copy(&dir.join("fake/foreman"), &dir.join("stage/bin/foreman"));
         let unit = format!(
             "[Service]\nExecStart=\"{p}/bin/foreman\" run --tables \"{p}/tables\" --db \"{p}/foreman.db\" \
-             --github gh --ai claude --ai-path-prepend \"{p}/guard\"\nEnvironment=\"PATH=/usr/bin:/bin\"\n",
-            p = dir.join("prod").display()
+             --github gh --ai claude --ai-path-prepend \"{p}/guard\"\nEnvironment=\"PATH={ai}:/usr/bin:/bin\"\n",
+            p = dir.join("prod").display(),
+            ai = dir.join("ai").display()
         );
         std::fs::write(dir.join("prod/foreman.service"), unit).unwrap();
         std::fs::write(dir.join("state/inv"), "old-id\n").unwrap();
@@ -306,6 +315,7 @@ impl Site {
             .env("FOREMAN_STAGE_GITLEAKS", self.gitleaks())
             .env("FOREMAN_STAGE_BACKUPS", self.backups())
             .env_remove("NO_BACKUP")
+            .env_remove("CLAUDE_BAD")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CARGO_HOME")
             .env_remove("TOUCH_PROD")
@@ -591,6 +601,12 @@ fn promote_runs_the_steps_in_order() {
         "cargo build --release --locked -p foreman".to_string(),
         FIXTURES_CHECK.to_string(),
         REAL_CHECK.to_string(),
+        format!(
+            "foreman claude-check --if-needed --db {} --candidate {}/claude --ai-path-prepend {}/guard",
+            db.display(),
+            s.dir.join("ai").display(),
+            s.dir.join("prod").display()
+        ),
         format!("foreman selfcheck --db {}", db.display()),
         format!(
             "foreman backup --db {} --to {} --keep {p}/bin/foreman --keep {p}/foreman.service",
@@ -621,6 +637,60 @@ fn promote_runs_the_steps_in_order() {
         s.dir.join("home/.cargo/bin/foreman").exists(),
         "沒裝到正式的位置"
     );
+}
+
+/// 新版驗 Claude Code 沒過（1）、沒驗成（75）：停在試跑之前，正式那套沒動。拿掉那道後面的 `|| stop` 會紅。
+#[test]
+fn promote_stops_when_claude_code_does_not_pass() {
+    let s = Site::new("promote-claude");
+    s.passed(&s.head());
+    for bad in ["1", "75"] {
+        let r = s.run("promote", &[("CLAUDE_BAD", bad)]);
+        assert_eq!(r.code, Some(1), "{bad}：{}", r.all);
+        assert!(r.all.contains("沒過第 7 項"), "{}", r.all);
+        assert!(
+            r.all.contains(
+                "停下：不換：新版驗 Claude Code 沒過或沒驗成（原因在上面），正式那套沒動"
+            ),
+            "{}",
+            r.all
+        );
+        let last = steps(&r).pop().unwrap();
+        assert!(last.starts_with("foreman claude-check "), "{}", r.log);
+        assert!(!s.dir.join("home/.cargo/bin/foreman").exists(), "裝了");
+    }
+    // 驗的時候看到的就是正式服務的 PATH：別的 PATH 找到的可能是另一支 claude、另一個 uv。
+    let seen = std::fs::read_to_string(s.dir.join("state/claude-path")).unwrap();
+    assert_eq!(
+        seen.trim(),
+        format!("{}:/usr/bin:/bin", s.dir.join("ai").display())
+    );
+}
+
+/// 照正式服務的 PATH 找不到 claude、服務檔少了 7 天那道擋：編譯之前就停。
+#[test]
+fn promote_stops_before_building_without_claude() {
+    let s = Site::new("promote-noclaude");
+    s.passed(&s.head());
+    let unit = s.dir.join("prod/foreman.service");
+    let text = std::fs::read_to_string(&unit).unwrap();
+    let (guard, _) = text.split_once(" --ai-path-prepend").unwrap();
+    let no_guard = format!("{guard}\nEnvironment=\"PATH=/usr/bin:/bin\"\n");
+    for (unit_text, why) in [
+        (no_guard, "讀不到 PATH 或 --ai-path-prepend"),
+        (text.clone(), "照正式服務的 PATH 找不到 claude"),
+    ] {
+        std::fs::write(&unit, unit_text).unwrap();
+        let _ = std::fs::remove_file(s.dir.join("ai/claude"));
+        let r = s.run("promote", &[]);
+        assert_eq!(r.code, Some(1), "{}", r.all);
+        assert!(
+            r.all.contains("停下：不換：") && r.all.contains(why),
+            "{}",
+            r.all
+        );
+        assert!(touched_nothing(&r), "{}", r.log);
+    }
 }
 
 /// 備份沒做成就不裝、不重起；位置有問題一開始就停，不等編譯。拿掉備份後面的 `|| stop`、或開頭兩道檢查會紅。
@@ -983,7 +1053,7 @@ fn readme_steps_match_promote() {
             lines.push(line.split(" --db ").next().unwrap().to_string());
         }
     }
-    assert!(lines.len() >= 7, "README 那節的指令行少於七行：{lines:?}");
+    assert!(lines.len() >= 8, "README 那節的指令行少於八行：{lines:?}");
     for line in &lines {
         assert!(
             promote.lines().any(|l| l.trim().starts_with(line.as_str())),

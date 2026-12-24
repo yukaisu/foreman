@@ -5,7 +5,7 @@
 #   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
 #   scripts/stage.sh deploy    把現在這個 commit（要是大檢查全過的綠點）開成 rc 分支、裝進測試環境、重起測試環境的控制程式
 #   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
-#   scripts/stage.sh promote   換正式版：只換綠點、在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；裝之前先備份，換好開 releases 分支
+#   scripts/stage.sh promote   換正式版：只換綠點、在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；先驗 Claude Code、備份才裝，換好開 releases 分支
 #
 # 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
@@ -398,6 +398,12 @@ cmd_promote() {
 	guard_list_moved "$old_backups" "$backups"
 	[[ -d $(dirname "$backups") ]] ||
 		stop "不換：放備份的 $backups 的上一層不在（那顆硬碟可能沒接上）"
+	# 裝之前要先驗 Claude Code，照正式服務看到的 PATH 找；少一樣就停，不等編完才發現。
+	local path prepend claude
+	path=$(prod_path)
+	prepend=$(prod_prepend)
+	[[ -n $path && -n $prepend ]] || stop "不換：正式服務檔讀不到 PATH 或 --ai-path-prepend：$PROD_UNIT"
+	claude=$(PATH=$path command -v claude) || stop "不換：照正式服務的 PATH 找不到 claude"
 	pick_gitleaks
 	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
 	cd "$REPO"
@@ -416,6 +422,12 @@ cmd_promote() {
 	web_passed "$fixtures" fixtures 假資料那份 || bad+=("假資料那份")
 	web_passed "$real" real 真程式那份 || bad+=("真程式那份")
 	((${#bad[@]} == 0)) || stop "不換：真瀏覽器檢查沒過（${bad[*]}），全部紀錄在 target/web-shots-promote/"
+	# 新版的檢查改過時在這裡先驗：等重起才驗的話，沒過正式服務就停著（12-22 停過 23 分鐘）。
+	# 舊版照常在跑，兩版的結果各記各的。放試跑之前：試跑過了要緊接著裝。
+	(
+		PATH=$path
+		target/release/foreman claude-check --if-needed --db "$db" --candidate "$claude" --ai-path-prepend "$prepend"
+	) || stop "不換：新版驗 Claude Code 沒過或沒驗成（原因在上面），正式那套沒動"
 	target/release/foreman selfcheck --db "$db"
 	# cargo install 照工作樹編：試跑那幾分鐘裡 commit 或工作樹變了，裝的就不是驗過的那份。
 	[[ $(head_commit) == "$head" && -z $(git status --porcelain) ]] ||
