@@ -1316,7 +1316,7 @@ async function checkSlip(browser, base) {
 // 〔做到好〕（B83）：寬 1000、500 各走一次。
 //   第一下：下面寫會發生什麼（這裡照規格原句另寫一份，不 import）、正常字色，前面的按鈕不移位、沒有橫向捲動。
 //   連點兩下不送、停一下再按送一次；送出後在原位置再點一下按不到〔停〕；〔停〕一下就送。
-//   停在合併的：原因在按鈕上面、正常字色。normal 三件是還沒開始、停在示意圖、小修；trouble 461 開著、465 停在合併。
+//   停在合併的：原因在按鈕上面、正常字色；按〔退回去修〕的回覆說做到好停了（from-store 64）。normal 三件是還沒開始、停在示意圖、小修；trouble 461 開著、465 停在合併。
 const THROUGH_LAST = '檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。';
 const THROUGH_SURE = {
   421: `會馬上開始。方向還是會問你一次。之後示意圖不再給你看，計畫審過就往下做；${THROUGH_LAST}`,
@@ -1336,6 +1336,11 @@ async function checkThrough(browser, base, out) {
     // 小修那件按完還停在原地：回同一件、只換 through（假後端固定的回應只有還沒開始那件，按完會換到別組）。
     await page.route('**/api/press*', async (route) => {
       const body = route.request().postDataJSON();
+      if (body?.button === 'B26' && body.job === 64) {
+        const all = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'from-store.json'), 'utf8')).snapshot.jobs;
+        const job = { ...all.find((j) => j.id === 64), version: body.version + 1, through: null };
+        return route.fulfill({ json: { format: 4, ok: true, job } });
+      }
       if (body?.button !== 'B83' || body.job !== 470) return route.fallback();
       const { jobs } = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'normal.json'), 'utf8')).snapshot;
       const old = jobs.find((j) => j.id === 470);
@@ -1408,12 +1413,14 @@ async function checkThrough(browser, base, out) {
         const acts = row(`${held} .acts`);
         return {
           going: row(`${going} .acts .thru`)?.textContent ?? null, goingStop: row(`${going} button[data-button="B83"]`)?.textContent ?? null,
+          agreed: !!row(`${going} .auth[data-grant="merge"]`),
           why: why?.textContent ?? null, heldStop: row(`${held} button[data-button="B83"]`)?.textContent ?? null, heldGoing: !!row(`${held} .acts .thru`),
           above: !!why && why.getBoundingClientRect().bottom <= acts.getBoundingClientRect().top, plain: !!why && getComputedStyle(why).color === getComputedStyle(document.body).color,
           wide: document.documentElement.scrollWidth > document.documentElement.clientWidth,
         };
       }, [at(461), at(465)]);
       if (!got.going?.startsWith('做到好中（') || got.goingStop !== '停') say(`461 開著時寫「${got.going}」〔${got.goingStop}〕`);
+      if (got.agreed) say('461 開著做到好，還畫著〔已同意合併〕');
       if (got.why !== '做到好，停下來了：審過之後你改了完成條件' || !got.above || !got.plain) say(`465 停在合併的原因是「${got.why}」、在按鈕上面 ${got.above}、正常字色 ${got.plain}`);
       if (got.heldStop !== '停' || got.heldGoing) say(`465 停在合併時按鈕是〔${got.heldStop}〕${got.heldGoing ? '、還寫著做到好中' : ''}`);
       if (got.wide) say('trouble 有橫向捲動');
@@ -1432,6 +1439,22 @@ async function checkThrough(browser, base, out) {
         // 捲到視窗最下面再截：頁頂橫條黏在上面，寬 500 時很高，會蓋住那一列。
         await page.evaluate((sel) => document.querySelector(sel).scrollIntoView({ block: 'end' }), at(id));
         await snap(page.locator(at(id)), { path: join(out, `through-${id}-${width}.png`) });
+      }
+    }
+    // 開著、停在合併的那件按〔退回去修〕：回覆要說做到好停了。
+    await page.goto(`${base}?f=from-store`, { waitUntil: 'load' });
+    if (!(await waitReady(page)) || !(await openJob(page, 64))) say('from-store 64 的面板沒打開');
+    else {
+      const back = '#panel .pf button[data-button="B26"]';
+      await page.click(back);
+      if (!(await appear(page, '#panel .reason input[data-draft]'))) say('〔退回去修〕第一下沒出原因框');
+      else {
+        await page.fill('#panel .reason input[data-draft]', '字改短');
+        await gap(page);
+        await page.click(back);
+        await appear(page, '#panel .res[data-result="ok"]');
+        const said = await page.$$eval('#panel .res', (els) => els.map((e) => e.textContent));
+        if (!said.includes('完成：做到好停了，改完會停下給你看')) say(`按〔退回去修〕之後寫「${said.join('、')}」`);
       }
     }
     consoleErrors.push(...errs);
@@ -3194,12 +3217,12 @@ async function checkTryout(browser, srvUrl) {
   }
 
   // 「已放行」「已同意合併」膠囊滑過有說明。
-  await add(at('trouble'), '膠囊有說明', async (page) => {
+  await add(at('normal'), '膠囊有說明', async (page) => {
     const got = await page.evaluate(() => Object.fromEntries(['plan', 'merge'].map((k) => [k, [...document.querySelectorAll(`#board .auth[data-grant="${k}"]`)].map((e) => e.title)])));
     await shot(page, 'grant-tips');
     const bad = [];
     for (const k of ['plan', 'merge']) {
-      if (!got[k].length) bad.push(`trouble 總表沒有「${k === 'plan' ? '已放行' : '已同意合併'}」膠囊，這項沒驗到`);
+      if (!got[k].length) bad.push(`normal 總表沒有「${k === 'plan' ? '已放行' : '已同意合併'}」膠囊，這項沒驗到`);
       else if (got[k].some((t) => t !== GRANT_SAY[k])) bad.push(`「${k === 'plan' ? '已放行' : '已同意合併'}」滑過寫「${got[k][0]}」，該是「${GRANT_SAY[k]}」`);
     }
     return bad;

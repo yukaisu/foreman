@@ -1187,7 +1187,8 @@ ask = "merge"
 
 /// 〔做到好〕〔停〕畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批：每件直接送寫入那層，不管畫面有沒有列。
 /// 例外寫死三種，都是收但不畫：改到不能改的地方停下的（按了也走不下去）、開著而不在本週的〔停〕、開著而步驟表讀不出來的〔停〕。
-/// 開著時另外三個勾選框不列，按〔停〕之後回來。拿掉 `through_shows` 任一個條件，或 `merge_ahead` 放寬，這支會紅。
+/// 開著時另外三個勾選框不列，按〔停〕之後回來。拿掉 `through_shows` 的條件，或 `merge_ahead` 放寬，這支會紅；守不到的兩種在別支：
+/// 做完的不列〔停〕在 `web_data.rs` 的 `every_through_stop_reaches_the_page`，表裡有兩個合併關的在 foreman-core 的 `needs_you.rs`。
 #[test]
 fn through_button_shows_exactly_where_the_store_takes_it() {
     let mut w = World::full("web-press-through");

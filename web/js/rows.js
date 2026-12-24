@@ -242,7 +242,8 @@ function grantPills(job) {
   const g = job.grants ?? {};
   return [
     g.plan === true ? h('span', { class: 'auth', title: GRANT_TIP.plan, 'data-grant': 'plan' }, '已放行') : null,
-    g.merge === true ? h('span', { class: 'auth', title: GRANT_TIP.merge, 'data-grant': 'merge' }, '已同意合併') : null,
+    // 做到好開著時不看這個勾，照它自己那幾種情況停：留著標示會以為檢查過就一定合。
+    g.merge === true && !job.through ? h('span', { class: 'auth', title: GRANT_TIP.merge, 'data-grant': 'merge' }, '已同意合併') : null,
   ];
 }
 

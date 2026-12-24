@@ -761,6 +761,17 @@ fn what_is_still_ahead_follows_the_real_tables() {
             assert_eq!(merge_ahead(t, &job.status), *merge, "{} {id}", t.name);
         }
     }
+    // 有兩個合併關的表：停在第一個就算到了，不往後看第二個。
+    let mut twice = full.clone();
+    twice
+        .steps
+        .push(full.steps[at(&full, "approve-merge")].clone());
+    let step = at(&twice, "approve-merge");
+    let why = Why::Gate;
+    assert!(!merge_ahead(
+        &twice,
+        &Status::WaitingYou { step, run: 1, why }
+    ));
     // 排著馬上要跑合併那關：還沒到，算在前面；做完、取消的兩樣都沒有。
     let step = at(&full, "approve-merge");
     assert!(merge_ahead(&full, &Status::Ready { step }));

@@ -1211,6 +1211,20 @@ fn every_through_stop_reaches_the_page() {
     assert_eq!(now(), Value::Null, "放棄了");
     let all = home(&w);
     assert_eq!(job(&all, w.ids["merge"])["through"], Value::Null, "沒開");
+
+    // 已經過了合併那關、停在合併那格只缺你按〔合併〕的，一樣寫得出原因；做完的不再列〔停〕。
+    let turn_on = |id: JobId| {
+        let sql = "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES (?1, 'through', 1, NULL, 'web', ?2)";
+        w.exec(sql, [id, ago(300)]);
+        job(&home(&w), id).clone()
+    };
+    let held = turn_on(w.ids["merge_unpressed"]);
+    assert_eq!(held["you"]["kind"], "failed", "{held}");
+    let stopped = &held["through"]["stopped"];
+    assert!(stopped["why"].is_string(), "{held}");
+    let done = turn_on(w.ids["finished"]);
+    assert_eq!(done["through"], Value::Null, "做完了");
+    assert!(done["buttons"].get("B83").is_none(), "{done}");
 }
 
 /// 背景程式重試中的那一格（`runs.retry`）寫成 `ai.retry`：合併那格照你是按〔合併〕還是勾〔檢查過了就自己合〕給
