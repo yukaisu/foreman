@@ -191,7 +191,9 @@ reads = ["plan", "implement"]
 gives = ["review"]
 checks_criteria = true
 # 不寫 when：幾行都審。沒審過的，〔做到好〕一律停在合併；想省小改動那次審，要先想好那幾件怎麼合
-on_fail = { back_to = "implement", max = 3 }
+# 審不過退回 AI 修，第 6 次還不過才停下等你。5 次：停下來之後多半是叫它再修，停早了白停。
+# 常常停在這裡、看得出是兩邊 AI 講不攏時調小；常常按〔重試〕一兩次就過時再放寬。
+on_fail = { back_to = "implement", max = 5 }
 progress = "review"
 
 [[step]]

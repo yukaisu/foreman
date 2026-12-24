@@ -105,6 +105,35 @@ fn both_real_tables_wait_long_enough_for_the_checks() {
     }
 }
 
+/// 審程式不過先自己退回去修五次，第 6 次才停下等你：停早了，使用者多半只是叫它再修。改回 3 這支會紅。
+#[test]
+fn both_real_tables_stop_at_the_sixth_failed_review() {
+    let code_change =
+        "--given touches_ui=false --given risk=low --set changed_lines=30 --set guarded=";
+    let small = "--set scope_note= --set changed_lines=30 --set outside=false";
+    for (path, facts) in [("tables/code-change.toml", code_change), (SMALL, small)] {
+        for (fails, stops) in [(5, false), (6, true)] {
+            let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+                .args(["table", "walk", path])
+                .args(facts.split(' '))
+                .args(["--fail", &format!("code-review={fails}")])
+                .current_dir(root())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&out.stdout);
+            let last = out.lines().last().unwrap_or("");
+            if stops {
+                assert!(
+                    last.contains("code-review 等你：不過，沒得退了"),
+                    "{path}：{out}"
+                );
+            } else {
+                assert_eq!(last, "結束：走完了", "{path}：{out}");
+            }
+        }
+    }
+}
+
 /// 查專案時拿來比的時限，跟真的工作跑檢查那格是同一個數：只調一邊的話，查過了真的跑會逾時，或好好的專案被擋。
 #[test]
 fn checks_get_the_same_time_as_the_project_check_allows() {

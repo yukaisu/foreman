@@ -149,7 +149,8 @@ reads = ["brief", "implement"]
 gives = ["review"]
 checks_criteria = true
 # 不寫 when：沒有計畫，幾行都審
-on_fail = { back_to = "implement", max = 3 }
+# 審不過退回 AI 修，第 6 次還不過才停下等你；為什麼是 5 次、什麼時候調，見 code-change.toml 審程式那格。
+on_fail = { back_to = "implement", max = 5 }
 progress = "review"
 
 [[step]]
