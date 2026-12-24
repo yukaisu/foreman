@@ -11,7 +11,7 @@
 //! 再按一次〔合併〕又算。別人直接推上 PR 的提交：有金鑰就停、照印的指令拿掉後走得回合併卡；退回去修不蓋掉它；
 //! 衝突解完清單還在（直接叫動作的在 `github_others.rs`）。
 //! 等檢查時主分支就改了同一行：不停下來問，退回實作、解完重走一遍才停在關卡，按一次就合；先勾的〔檢查過了就自己合〕、
-//! 解之前那次本機檢查的「過」都不算數；最多退兩次，第三次停下、按重試再退。
+//! 解之前那次本機檢查的「過」都不算數，開著〔做到好〕的重新審過才自己合；最多退兩次，第三次停下、按重試再退。
 //! 〔做到好〕自己走進合併那格、在等檢查時按〔停〕：GitHub 沒收到合併，之後檢查綠了、主分支往前走也不合，按〔合併〕才合一次。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
 //!
@@ -367,6 +367,9 @@ fn ai_does(order: &Order) {
         lines[last] = format!("pub fn b() {{ {}; }}", order.entry);
     } else {
         lines[0] = format!("pub fn a() {{ {}; }}", order.entry);
+    }
+    if flag("one-more-line").exists() {
+        lines.push("// 多一行".to_string());
     }
     std::fs::write(&path, lines.join("\n") + "\n").unwrap();
 }
@@ -1034,18 +1037,24 @@ impl Rig {
     }
 }
 
+/// 推上去之前有審程式那格、〔做到好〕判得了的表；`when` 接在審程式那格後面（條件，空的是每次都審）。
+fn reviewed_first(when: &str) -> String {
+    let review = format!(
+        "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]\n{when}\n"
+    );
+    let push = "[[step]]\nid = \"push\"";
+    flow_table("合併後看一下")
+        .replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n")
+        .replace(push, &format!("{review}{push}"))
+        .replace("[[step]]\nid = \"open-workspace\"", "[facts.outside]\ntype = \"bool\"\nset_by = \"collect\"\n\n[[step]]\nid = \"open-workspace\"")
+        .replace("sets = [\"changed_lines\"]", "sets = [\"changed_lines\", \"outside\"]")
+}
+
 /// 開著〔做到好〕自己過了合併那關，合併那格在背景等重跑的檢查時按〔停〕：那次執行被收掉，檢查綠了、主分支往前走
 /// GitHub 都沒收到合併；按〔合併〕才合一次。停之前就已經合掉的（來不及收），按〔合併〕接著收尾，不合第二次。
 #[test]
 fn stop_while_the_merge_waits_for_checks_keeps_it_from_merging() {
-    let review =
-        "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]\n\n";
-    let push = "[[step]]\nid = \"push\"";
-    let text = flow_table("合併後看一下")
-        .replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n")
-        .replace(push, &format!("{review}{push}"))
-        .replace("[[step]]\nid = \"open-workspace\"", "[facts.outside]\ntype = \"bool\"\nset_by = \"collect\"\n\n[[step]]\nid = \"open-workspace\"")
-        .replace("sets = [\"changed_lines\"]", "sets = [\"changed_lines\", \"outside\"]");
+    let text = reviewed_first("");
     for too_late in [false, true] {
         let mut r = Rig::new(&format!("ghf-stop-{too_late}"));
         r.sys.behind.borrow_mut().hub = Some(r.site.hub());
@@ -1702,6 +1711,35 @@ fn agreeing_ahead_does_not_cover_a_conflict_the_ai_resolved() {
     assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
     r.until_gate(job, "after");
     assert_eq!(r.calls("merged "), 1);
+}
+
+/// 開著〔做到好〕，等檢查時碰到衝突、AI 解完：重新審過才自己合；行數變少、審程式那格被跳過的，停在合併等你按。
+#[test]
+fn going_all_the_way_merges_a_resolved_conflict_only_after_a_new_review() {
+    for again in [true, false] {
+        let mut r = Rig::new(&format!("ghf-wait-conflict-through-{again}"));
+        // 第一次改 3 行、解完衝突剩 2 行：有條件的那張表第二次就不審了。
+        let when = "when = [{ fact = \"changed_lines\", op = \"gt\", value = 2 }]\n";
+        let table = snap_of(&reviewed_first(if again { "" } else { when }));
+        std::fs::write(r.site.dir.join("one-more-line"), "").unwrap();
+        // 審的 AI 還交不出「不用先給使用者看」：每次過了就替它補一句。
+        r.sql(
+            "UPDATE projects SET ui_paths = '[]'; \
+             CREATE TRIGGER said AFTER UPDATE OF result ON runs WHEN NEW.result = 'passed' BEGIN \
+             INSERT OR IGNORE INTO lines (job_id, run, name, value, at) \
+             VALUES (NEW.job_id, NEW.run, 'look_first', '\"不用\"', NEW.ended_at); END;",
+        );
+        r.main_moves(1);
+        r.publish_snap(table.clone());
+        let job = r.open_with(table);
+        r.through(job, true);
+        r.until_gate(job, if again { "after" } else { "approve-merge" });
+        assert_eq!(r.reasons(job, "wait-ci").len(), 1, "碰到一次衝突");
+        let review = (0..20).find(|i| r.step_name(job, *i) == "review").unwrap();
+        let sql = format!("SELECT run FROM runs WHERE job_id = {job} AND step = {review}");
+        assert_eq!(flow_common::query(&r.db, &sql).len(), 1 + usize::from(again));
+        assert_eq!(r.calls("merged "), usize::from(again));
+    }
 }
 
 /// GitHub 沒開機器、靠這台電腦跑過的結果：衝突解完內容變了，要整套再跑一次，留言寫的是解完那一版；那一次是紅的就不合。
