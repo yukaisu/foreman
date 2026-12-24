@@ -134,6 +134,18 @@ pub fn quote(text: &str) -> String {
     out
 }
 
+/// 整串放進程式碼字：外面來的名字（關名、路徑）在裡面不會通知人、關 issue，也不會變成別的格式或多出一行。
+pub(super) fn code(text: &str) -> String {
+    let chars: Vec<char> = (text.chars())
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let fence = "`".repeat(longest_ticks(&chars) + 1);
+    // 內容有反引號時兩邊空一格，才不會跟外面那圈連成一串。
+    let gap = if fence.len() > 1 { " " } else { "" };
+    let text: String = chars.into_iter().collect();
+    format!("{fence}{gap}{text}{gap}{fence}")
+}
+
 /// 從 `i` 起連著幾個反引號。
 fn ticks(chars: &[char], i: usize) -> usize {
     chars[i..].iter().take_while(|c| **c == '`').count()

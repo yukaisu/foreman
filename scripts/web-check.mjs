@@ -1832,13 +1832,14 @@ async function checkFixes(browser, srvUrl, doc) {
         if (c.how === 'stop') {
           if (got.btns[0]?.[1] !== true || got.btns[1]?.[1] !== false) no('主要的那顆不是〔放行重跑〕');
           for (const s of ['AI 改不到別人推的提交，要先在 GitHub 處理好', '〔放行重跑〕：從頭再查一次']) if (!got.foot.includes(s)) no(`說明少了「${s}」`);
-          if (got.foot.includes('當它沒問題')) no('還寫著「當它沒問題」');
+          if (got.foot.includes('這次過了才往下')) no('還寫著「這次過了才往下」');
           if (got.hold !== '先記一句要改什麼（不一定用得到）') no(`輸入框提示寫「${got.hold}」`);
         }
-        if (c.how === 'plain' && !got.foot.includes('當它沒問題')) no('別的停下的卡說明被改掉了');
+        if (c.how === 'plain' && !got.foot.includes('在停下的這格再跑一次，這次過了才往下')) no('別的停下的卡說明被改掉了');
         const m = await measure(page);
         if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
-        if (c.how !== 'plain') await shot(page, `unreviewed-${c.how}-${width}`);
+        if (c.how === 'plain') await page.$eval('#panel .pf', (e) => e.scrollIntoView({ block: 'end' }));
+        await shot(page, `unreviewed-${c.how}-${width}`);
       }
       // 標題寫了標籤照原字、超過 5 個只列 5 個：改整包再畫一次，不另放假資料。
       const long = Array.from({ length: 7 }, (_, i) => ({ sha: `${i}`.repeat(40), title: i ? `第 ${i + 1} 個` : `<b>粗</b>${'長'.repeat(90)}` }));

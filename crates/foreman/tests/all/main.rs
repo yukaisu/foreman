@@ -98,6 +98,8 @@ mod github_catch_up;
 mod github_crash;
 #[path = "../github_flow.rs"]
 mod github_flow;
+#[path = "../github_local_pass.rs"]
+mod github_local_pass;
 #[path = "../github_no_machine.rs"]
 mod github_no_machine;
 #[path = "../github_others.rs"]
