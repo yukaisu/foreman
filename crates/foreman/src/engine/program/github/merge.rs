@@ -468,7 +468,6 @@ impl Rerun<'_> {
             .keeper
             .around(|| run_checks::full(self.order, until, rounds, mark))?;
         let away = put_branch_back(control, &b, self.at)?;
-        std::fs::remove_file(&note).map_err(|e| format!("刪不掉 {}：{e}", note.display()))?;
         let why = match ran {
             Err(stop) => {
                 last.changed = stop.alert;
@@ -540,7 +539,7 @@ fn on(branch: Option<String>) -> String {
 }
 
 /// 上一次重跑檢查跑到一半被砍、沒人換回的：照跑之前記的換回去，不然測試多存的提交會被當成別人推的，每次按都停。
-/// PR 換了一版、或之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
+/// PR 換了一版、或之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換。記號只在這裡刪：沒被砍的也留到下一輪開頭，照著換等於沒動。
 fn undo_killed(control: &Path, at: &str) -> Result<(), String> {
     let note = git_dir(control).join(RERUN_FILE);
     let Ok(text) = std::fs::read_to_string(&note) else {
