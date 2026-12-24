@@ -670,9 +670,12 @@ fn passes_from_an_old_check_are_checked_again() {
     let text = run.text();
     assert!(text.contains("已經驗過，拿驗過的那一份再驗"), "{text}");
     let (record, _) = read_record(&s.paths).unwrap();
-    assert_eq!(record.passed.len(), 1);
-    assert_eq!(record.passed[0].path, copy);
-    assert_eq!(record.passed[0].check_print, check_print());
+    // 舊檢查那筆留著（換版前先驗時，還在跑的舊版靠它），現在這套另記一筆，兩筆是同一份檔。
+    let prints: Vec<&str> = (record.passed.iter())
+        .map(|p| p.check_print.as_str())
+        .collect();
+    assert_eq!(prints, ["", check_print().as_str()]);
+    assert!(record.passed.iter().all(|p| p.path == copy));
 }
 
 /// 一份驗過的都沒有、先驗沒過：印原因、結束碼 78，不起 AI 格子。
@@ -1238,6 +1241,7 @@ fn failed_new_version_alert_survives_restart_and_clears_once_verified() {
             item: 6,
             reason: "背景程式還在".to_string(),
             report: s.paths.reports().join("failed.txt"),
+            check_print: check_print(),
         });
         write_record(&held, &s.paths, &r).unwrap();
     }

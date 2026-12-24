@@ -39,6 +39,7 @@ fn failed(version: &str) -> Failed {
         item: 6,
         reason: "背景程式還在".to_string(),
         report: PathBuf::from("/r/x.txt"),
+        check_print: check_print(),
     }
 }
 
@@ -231,6 +232,7 @@ fn broken_try_counts_do_not_panic() {
         foreman::claude_versions::Unverified {
             tries: u32::MAX,
             next_at: 0,
+            check_print: check_print(),
         },
     );
     r.not_verified("2.1.346", NOW, false);
@@ -369,6 +371,93 @@ fn pass_and_fail_replace_earlier_entries_of_that_version() {
     assert_eq!(r.passed.len(), 1);
     r.fail(failed("2.1.346"));
     assert!(r.passed.is_empty(), "沒過時驗過那筆也要拿掉");
+}
+
+// ---- 兩套檢查各記各的 ----
+
+/// 別套檢查（換版時還在跑的舊版那一套）的指紋。
+const OTHER: &str = "別套";
+
+/// 別套檢查驗過 `version` 的那一筆。
+fn passed_by_other(version: &str, at: i64) -> Passed {
+    Passed {
+        check_print: OTHER.to_string(),
+        ..passed(version, at)
+    }
+}
+
+/// 換版前新版拿自己那套先驗同一版：驗過、沒過、沒驗成三種結果，都不動還在跑的舊版靠的那一筆。
+#[test]
+fn writing_a_result_leaves_the_other_checks_pass_alone() {
+    let other = passed_by_other("2.1.346", NOW - HOUR);
+    type Write = fn(&mut Record);
+    let writes: [(&str, Write); 3] = [
+        ("驗過", |r| r.pass(passed("2.1.346", NOW))),
+        ("沒過", |r| r.fail(failed("2.1.346"))),
+        ("沒驗成", |r| r.not_verified("2.1.346", NOW, true)),
+    ];
+    for (what, write) in writes {
+        let mut r = Record::empty();
+        r.passed.push(other.clone());
+        write(&mut r);
+        assert!(r.passed.contains(&other), "{what}：舊版那筆不見了");
+        write(&mut r);
+        assert_eq!(
+            r.passed.len() + r.failed.len() + r.unverified.len(),
+            2,
+            "{what}：自己那筆只留最後一次"
+        );
+    }
+}
+
+/// 別套檢查（或沒有指紋的舊紀錄）留下的「沒過」「沒驗成、等再試」不算數：沒有能用的就馬上驗，不停在那裡等。
+/// 12-23 真的發生：換了檢查的新版一起來就停，因為舊檢查留下「約 54 分鐘後才再試」。
+#[test]
+fn results_from_another_check_do_not_block_a_new_one() {
+    let check_now = Action::CheckNow {
+        version: "2.1.346".to_string(),
+    };
+    for print in [OTHER, ""] {
+        let mut r = Record::empty();
+        r.not_verified("2.1.346", NOW, false);
+        assert!(matches!(
+            decide(&r, &cand("2.1.346"), NOW, None, &all),
+            Action::Stop(Why::Waiting { .. })
+        ));
+        r.unverified.get_mut("2.1.346").unwrap().check_print = print.to_string();
+        assert_eq!(
+            decide(&r, &cand("2.1.346"), NOW, None, &all),
+            check_now,
+            "沒驗成，指紋 {print:?}"
+        );
+        // 接著沒驗成：次數從 1 數，不接著別套的。
+        r.unverified.get_mut("2.1.346").unwrap().tries = 4;
+        r.not_verified("2.1.346", NOW, false);
+        assert_eq!(r.unverified_now("2.1.346").unwrap().tries, 1);
+
+        let mut r = Record::empty();
+        r.fail(failed("2.1.346"));
+        assert!(matches!(
+            decide(&r, &cand("2.1.346"), NOW, None, &all),
+            Action::Stop(Why::Failed(_))
+        ));
+        r.failed[0].check_print = print.to_string();
+        assert_eq!(
+            decide(&r, &cand("2.1.346"), NOW, None, &all),
+            check_now,
+            "沒過，指紋 {print:?}"
+        );
+    }
+}
+
+/// 兩套檢查都驗過的同一版，那一份不見了只回報一次。
+#[test]
+fn a_version_passed_by_two_checks_is_reported_missing_once() {
+    let mut r = Record::empty();
+    r.passed.push(passed_by_other("2.1.346", NOW - HOUR));
+    r.pass(passed("2.1.346", NOW));
+    assert_eq!(r.forget_missing(&|_| false), ["2.1.346"]);
+    assert!(r.passed.is_empty());
 }
 
 // ---- 紀錄檔、鎖 ----
@@ -574,6 +663,40 @@ fn prune_keeps_current_and_previous() {
     let removed = prune(&held, &paths, &mut r, "2.1.346", None);
     assert_eq!(removed, vec![("2.1.345".to_string(), None)]);
     assert!(paths.copy("2.1.346").is_file());
+}
+
+/// 不留的版本：別套檢查寫的沒過、沒驗成清掉，現在這套寫的留著（清掉會被當成沒驗過、自動重驗）；要留的版本都不動。
+/// 兩套檢查都驗過的同一版只回報刪一次。
+#[test]
+fn prune_clears_results_of_other_checks_only() {
+    let dir = temp_dir("cv-prune-other");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    let mut r = Record::empty();
+    r.pass(passed("2.1.346", NOW));
+    r.passed.push(passed_by_other("2.1.340", NOW - HOUR));
+    r.pass(passed("2.1.340", NOW - HOUR));
+    for v in ["2.1.341", "2.1.342", "2.1.346"] {
+        r.failed.push(Failed {
+            check_print: OTHER.to_string(),
+            ..failed(v)
+        });
+    }
+    r.fail(failed("2.1.342"));
+    for (v, print) in [("2.1.343", OTHER), ("2.1.344", ""), ("2.1.345", "現在")] {
+        r.not_verified(v, NOW, true);
+        if print != "現在" {
+            r.unverified.get_mut(v).unwrap().check_print = print.to_string();
+        }
+    }
+    let held = take_lock(&paths).unwrap();
+    let removed = prune(&held, &paths, &mut r, "2.1.346", None);
+    assert_eq!(removed, vec![("2.1.340".to_string(), None)]);
+    let failed: Vec<(&str, bool)> = (r.failed.iter())
+        .map(|f| (f.version.as_str(), f.check_print == OTHER))
+        .collect();
+    assert_eq!(failed, [("2.1.346", true), ("2.1.342", false)]);
+    let unverified: Vec<&String> = r.unverified.keys().collect();
+    assert_eq!(unverified, ["2.1.345"]);
 }
 
 // ---- 發現新版 ----

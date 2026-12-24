@@ -1300,6 +1300,7 @@ fn finish(
                 item,
                 reason: reason.clone(),
                 report: report_path,
+                check_print: check_print(),
             });
             Verdict::Failed {
                 version: Some(version.to_string()),

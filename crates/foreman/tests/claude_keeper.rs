@@ -17,7 +17,7 @@ use foreman::claude_keeper::{Keeper, Pinned, Turn, Verify, keep_two};
 use foreman::claude_versions::{
     Detector, Failed, Paths, Unverified, ask_version, read_record, write_record,
 };
-use foreman::cmd_claude_check::Verdict;
+use foreman::cmd_claude_check::{Verdict, check_print};
 use foreman::exit;
 use foreman::worker::watch::AiProgram;
 use std::collections::BTreeSet;
@@ -141,6 +141,7 @@ fn record_fail(paths: &Paths, version: &str) {
         item: 6,
         reason: "背景程式還在".to_string(),
         report: paths.reports().join("failed.txt"),
+        check_print: check_print(),
     });
     write_record(&held, paths, &r).unwrap();
 }
@@ -390,6 +391,7 @@ fn gave_up_and_unreadable_version_are_said_once_without_verifying() {
             Unverified {
                 tries: 5,
                 next_at: NOW - HOUR,
+                check_print: check_print(),
             },
         );
         write_record(&held, &r.paths, &rec).unwrap();
@@ -561,6 +563,58 @@ fn manual_reverify_failed_falls_back_or_stops() {
     assert!(!why.contains("不見了"), "{why}");
 }
 
+/// 換版前新版拿自己那套檢查先驗正在用的那一版、沒過：還在跑的這一支照用它，不退回、不停。
+/// `look` 改回不看是哪一套檢查判的，這支會紅。
+#[test]
+fn a_fail_from_another_check_does_not_touch_the_version_in_use() {
+    let mut r = rig("other-check", &["2.1.345"], "2.1.345", Then::Pass);
+    r.at(0);
+    {
+        let held = take_lock_retrying(&r.paths);
+        let (mut rec, _) = read_record(&r.paths).unwrap();
+        rec.failed.push(Failed {
+            version: "2.1.345".to_string(),
+            at: NOW,
+            item: 6,
+            reason: "新版的檢查沒過".to_string(),
+            report: r.paths.reports().join("other.txt"),
+            check_print: "別套".to_string(),
+        });
+        write_record(&held, &r.paths, &rec).unwrap();
+    }
+    assert_eq!(r.at(600), Turn::default(), "照用、不印");
+    // 自己那筆驗過剛好也不在（有人手動重驗、沒驗成）：一樣照用。
+    {
+        let held = take_lock_retrying(&r.paths);
+        let (mut rec, _) = read_record(&r.paths).unwrap();
+        rec.not_verified("2.1.345", NOW, true);
+        write_record(&held, &r.paths, &rec).unwrap();
+    }
+    assert_eq!(r.at(1200), Turn::default(), "照用、不印");
+    assert!(r.slot_is("2.1.345"));
+}
+
+/// 正在用的那版手動重驗沒過、退回上一版：沒過的紀錄要留著，下一次看版本不在背景重驗它（剛好過了會換回有問題的那版）。
+/// `prune` 連現在這套檢查寫的沒過一起清，這支會紅。
+#[test]
+fn a_failed_version_is_not_verified_again_after_falling_back() {
+    let mut r = rig(
+        "refail-keep",
+        &["2.1.344", "2.1.345"],
+        "2.1.345",
+        Then::Pass,
+    );
+    r.at(0);
+    record_fail(&r.paths, "2.1.345");
+    r.at(600);
+    assert!(r.slot_is("2.1.344"));
+    r.at(1200);
+    assert_eq!(r.keeper.verifying(), None);
+    assert!(r.fake.calls().is_empty(), "不自動重驗");
+    let (rec, _) = read_record(&r.paths).unwrap();
+    assert!(rec.failed_now("2.1.345").is_some(), "{rec:?}");
+}
+
 #[test]
 fn manual_reverify_not_verified_keeps_using_and_still_sees_new_versions() {
     let mut r = rig("renotver", &["2.1.345"], "2.1.345", Then::Pass);
@@ -699,6 +753,7 @@ fn waiting_leaves_the_alert_alone_but_gave_up_and_unreadable_open_it() {
             Unverified {
                 tries: 5,
                 next_at: NOW - HOUR,
+                check_print: check_print(),
             },
         );
         write_record(&held, &r.paths, &rec).unwrap();
