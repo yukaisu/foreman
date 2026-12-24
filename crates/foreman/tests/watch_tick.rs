@@ -4010,9 +4010,7 @@ fn row_96_a_silent_worker_gets_its_time_after_the_system_comes_back() {
     r.sys.w().kill_fails = true;
     r.ticks(121);
     r.sys.w().stop_fails = 0;
-    while r.stops_of(job, 1) == 0 {
-        r.tick();
-    }
+    until_stop_taken(&mut r, job);
     r.sys.w().kill_fails = false;
     r.ticks(29);
     assert_eq!(r.kills_of(job, 1), 0, "剛收下請停就砍");
@@ -4088,6 +4086,66 @@ fn row_94_a_stop_that_always_hangs_does_not_keep_the_kill_from_running() {
     }
 }
 
+/// 巡到執行 1 的請停被系統收下為止；砍與請停一輪一種，最多兩輪就輪得到。
+fn until_stop_taken(r: &mut Rig, job: JobId) {
+    let taken = (0..3).any(|_| {
+        r.tick();
+        r.stops_of(job, 1) > 0
+    });
+    assert!(taken, "系統恢復了，請停一直沒送到");
+}
+
+/// 請停失敗過一次、之後又正常回報的工人：下次要停它時照樣先請停，不直接砍。
+#[test]
+fn row_98_an_old_failed_stop_does_not_make_the_next_stop_a_kill() {
+    let mut r = rig("r98");
+    let job = r.open(AI1);
+    r.tick();
+    r.sys.w().stop_fails = 1;
+    r.ticks(61);
+    assert!(r.has_error("請收失敗"), "{:?}", r.w().errors);
+    for seq in 1..=60 {
+        r.beat(job, 1, seq, None);
+        r.tick();
+    }
+    let to = foreman::store::Move::To(foreman::store::Shelf::Paused);
+    move_to(&r.h, job, to, P).unwrap();
+    r.tick();
+    assert_eq!((r.stops_of(job, 1), r.kills_of(job, 1)), (1, 0));
+}
+
+/// 要停的工人已經不在、請停又每次卡滿時限，同時有一件一直起不了（它先問到名單）：叫停馬上算完成，沒人管的那個砍得到。
+#[test]
+fn row_99_stopping_a_worker_that_is_gone_does_not_use_up_every_round() {
+    let mut r = rig("r99");
+    let dir = r.db.parent().unwrap().to_path_buf();
+    let (gone, waiting) = (r.open(AI1), r.open(AI1));
+    let orphan = r.unit(99, 1);
+    exec_file::write(
+        &dir.join("systemctl"),
+        &format!(
+            "#!/bin/sh\ncd '{}' || exit 9\ncase \"$2\" in\nstop) exec sleep 60;;\nkill) : > killed;;\n\
+             list-units) [ -e killed ] || echo '{orphan} loaded active running x';;\nesac\n",
+            dir.display()
+        ),
+    );
+    let systemd = Systemd::with_programs(dir.join("systemctl"), "/bin/false")
+        .with_limit(std::time::Duration::from_millis(400));
+    let reader = Reader::open(&r.db).unwrap();
+    let mut w = Watcher::new(r.h.clone(), reader, systemd, config(&r.runs)).unwrap();
+    for _ in 0..12 {
+        r.t += 10 * SEC;
+        r.clock.set(r.t);
+        assert_eq!(w.start_worker(r.t, waiting, 0, 1, 1), Dispatch::NotYet);
+        assert_eq!(w.stop_worker(r.t, gone, 1), Dispatch::Done);
+        w.tick(r.t);
+        if dir.join("killed").exists() {
+            return;
+        }
+    }
+    panic!("沒人管的一直沒砍到");
+}
+
 /// 同一刻起執行 1 回錯、換成執行 2：還沒有一份起之後才問的名單，不知道執行 1 起了沒，不起第二個。
 #[test]
 fn row_89_no_second_worker_before_a_list_taken_after_the_failed_start() {
@@ -4138,9 +4196,7 @@ fn row_84_no_answer_to_stop_and_kill_does_not_halt_the_job() {
     assert_eq!(r.status(job), running, "沒回應不等於收不掉");
     // 巡到請停被收下為止。
     r.sys.w().stop_fails = 0;
-    while r.stops_of(job, 1) == 0 {
-        r.tick();
-    }
+    until_stop_taken(&mut r, job);
     r.sys.w().kill_fails = false;
     r.ticks(29);
     assert_eq!((r.stops_of(job, 1), r.kills_of(job, 1)), (1, 0));

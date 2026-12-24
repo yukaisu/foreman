@@ -566,6 +566,7 @@ const UNSURE_FOR: Millis = 60_000;
 
 /// 兩份名單隔再久，最多只累計這麼多：中間問不到、整台停住的那段，不知道它起了沒。
 /// 不能整段不算：名單時好時壞時會永遠累計不滿、工作停著沒人知道（tests/watch_tick.rs 第 95 列守）。
+/// 10 秒：跟一個系統指令的時限一樣長，所以至少要 7 份名單都沒有它才放開。改 `UNSURE_FOR` 時一起看，要一直比它小好幾倍。
 const UNSURE_STEP: Millis = 10_000;
 
 /// 起的時候回錯、不確定有沒有真的起來的單位（`Watcher::unsure`）。
@@ -1975,7 +1976,12 @@ impl<V: Services> Watcher<V> {
     /// 停了沒由 tick 每輪再看：沒人管的單位滿時限強制砍（這裡請成功了，tick 不再請）；要起新的時 `start_worker` 會擋。
     pub fn stop_worker(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch {
         self.notice(now);
-        if self.ask_stop(now, &self.names.unit(job, run)) {
+        let unit = self.names.unit(job, run);
+        // 這一輪問到的名單上已經沒有它：不必請。照樣請的話，請停卡住時每輪的時間都被它用掉，而 `tick` 看名單上沒有它
+        // 又把紀錄清掉、30 秒永遠從頭算，別的工人也一直砍不到（tests/watch_tick.rs 第 99 列守）。晚一點才冒出來的由 `tick` 收。
+        let gone =
+            matches!(&self.alive_now, Some((at, Ok(set))) if *at == now && !set.contains(&unit));
+        if gone || self.ask_stop(now, &unit) {
             Dispatch::Done
         } else {
             Dispatch::NotYet
@@ -2725,6 +2731,10 @@ impl<V: Services> Watcher<V> {
                     Sent::Refused | Sent::Retry => {}
                 }
             }
+        } else if self.stop_asked.get(&unit).is_some_and(|a| a.ok.is_none()) {
+            // 又有回報了，先前沒收下的請停不算數：留著的話下次要停它時會當成早就滿 30 秒、直接強制砍
+            // （tests/watch_tick.rs 第 98 列守）。
+            self.stop_asked.remove(&unit);
         }
         Flow::Next
     }
