@@ -8,6 +8,7 @@
 //   連不上與沒有面板資料的情境查「拿不到內容」那行。
 // 按鈕送出（只在寬 1000）：兩次確認、原因框、連按只送一次、每種回應的字、斷線再重按，送了幾次數假後端收到的 api/press；
 //   打到一半的字：回應回來重畫後，對話框的字與游標、搜尋框的字與過濾後的列都還在。
+// 面板的複製（只在寬 1000，checkPanelCopy）：〔複製路徑〕〔複製原文〕的結果字重畫後還在、不帶到別件。
 // 收尾（只在寬 1000，checkWrap）：〔帶我討論〕〔討論結果〕複製到什麼、複製不了時怎麼辦、〔合併〕按兩下才送；--foreman 那種把複製到的指令真的拿去跑。
 // 試用時找到的畫面錯誤（只在寬 1000，checkFixes）：配對列、左欄與面板各自捲動、按了沒反應的鈕寫得出原因這些，每件一條。
 // 試用後的修正（只在寬 1000，checkTryout）：窄條兩個字、點目標只看那個目標、長文排版、示意圖原尺寸、沒配對只寫一次這些，
@@ -1432,6 +1433,84 @@ async function openCounted(page, tweak = async () => {}) {
   });
   await page.goto(url, { waitUntil: 'load' });
   return packs;
+}
+
+// 面板的〔複製路徑〕（B64）〔複製原文〕（B75）：剪貼簿還沒回來、回來之後各重畫一次（收到新資料時就是這樣），結果字都在；
+// 換到別件、關掉重開不帶著走；之後按了別顆有新的結果字，以新的為準。剪貼簿換成由這裡決定什麼時候回。
+async function checkPanelCopy(browser, base) {
+  const DONE = '已複製';
+  const FAIL = '複製不了：自己選起來複製';
+  const run = (f, label, fn) => onePage(browser, `${base}?f=${f}`, label, async (page) => {
+    const bad = [];
+    await page.evaluate(() => {
+      window.__copying = [];
+      navigator.clipboard.writeText = () => new Promise((done, fail) => window.__copying.push({ done, fail }));
+    });
+    const redraw = () => page.evaluate(() => import('/js/main.js').then((m) => m.redraw()));
+    const settle = (how) => page.evaluate((h) => window.__copying.splice(0).forEach((c) => c[h]()), how);
+    const open = async (id, button, tab = null) => {
+      await page.click(`[data-job="${id}"] button[data-button="B10"]`);
+      if (tab) await page.click(`#panel[data-panel="job:${id}"] [data-tab="${tab}"]`);
+      await page.waitForSelector(`#panel[data-panel="job:${id}"] button[data-button="${button}"]`, { timeout: SLOW_MS });
+    };
+    await fn({ page, bad, redraw, settle, open });
+    return bad;
+  });
+  const path = await run('normal', '複製路徑', async ({ page, bad, redraw, settle, open }) => {
+    const said = () => page.evaluate(() => document.querySelector('#panel button[data-button="B64"]').nextElementSibling.textContent);
+    const want = async (text, when) => {
+      const got = await said();
+      if (got !== text) bad.push(`${when}：旁邊寫「${got}」，該是「${text}」`);
+    };
+    const copy = async (how) => {
+      await page.click('#panel button[data-button="B64"]');
+      await redraw();
+      await settle(how);
+    };
+    await page.click('#board button[data-button="B09"]');
+    await open(405, 'B64', 'outputs');
+    await copy('done');
+    await want(DONE, '按下後先重畫、剪貼簿才回來');
+    await redraw();
+    await want(DONE, '寫出來之後再重畫');
+    await open(416, 'B64', 'outputs');
+    await want('', '換到另一件');
+    await copy('fail');
+    await want(FAIL, '複製不了、剪貼簿回來前重畫');
+    await redraw();
+    await want(FAIL, '複製不了寫出來之後再重畫');
+    await page.click('#panel button[data-button="B64"]');
+    await open(405, 'B64', 'outputs');
+    await settle('done');
+    await want('', '按完馬上換到另一件，剪貼簿才回來');
+    await copy('done');
+    await open(405, 'B64', 'outputs');
+    await want('', '重開同一件');
+  });
+  const raw = await run('trouble', '複製原文', async ({ page, bad, redraw, settle, open }) => {
+    const want = async (text, when) => {
+      const got = (await page.locator('#panel .pf span.res').allTextContents()).join('');
+      if (got !== text) bad.push(`${when}：底部寫「${got}」，該是「${text}」`);
+    };
+    const copy = async (how) => {
+      await page.click('#panel button[data-button="B75"]');
+      await redraw();
+      await settle(how);
+    };
+    await open(450, 'B75');
+    await copy('done');
+    await want('已複製原文', '按下後先重畫、剪貼簿才回來');
+    await redraw();
+    await want('已複製原文', '寫出來之後再重畫');
+    await copy('fail');
+    await want('複製不了：在上面「原文」那格自己選起來複製', '複製不了、剪貼簿回來前重畫');
+    // 〔放棄〕按一下開原因框，空著再按一下：不送，寫一句為什麼。
+    await page.click('#panel .pf button[data-button="B23"]');
+    await page.click('#panel .pf button[data-button="B23"]');
+    await redraw();
+    await want('先寫一句原因再送', '複製之後又有新的結果');
+  });
+  return { bad: [...path.bad, ...raw.bad], consoleErrors: [...path.consoleErrors, ...raw.consoleErrors] };
 }
 
 // 首頁「收尾」「剛做完」：〔帶我討論〕〔討論結果〕複製到的那句跟原文組的一樣、寫在旁邊、鍵盤焦點不動、重畫後字還在；
@@ -4102,6 +4181,7 @@ async function runFixtures(chromium) {
       { kind: 'press', name: '原因框', go: async (b) => checkReason(b, `${srv.url}?f=trouble`, await loadFx('trouble')) },
       { kind: 'press', name: '每種回應', go: async (b) => checkReplies(b, `${srv.url}?f=act-replies`, await loadFx('act-replies'), doc) },
       { kind: 'press', name: '斷線', go: (b) => checkDown(b, `${srv.url}?f=normal`, doc) },
+      { kind: 'press', name: '面板的複製', go: (b) => checkPanelCopy(b, srv.url) },
       { kind: 'press', name: '收尾的複製與〔合併〕', go: async (b) => checkWrap(b, `${srv.url}?f=wrap-up`, await loadFx('wrap-up')) },
       { kind: 'typing', name: '打到一半的字', go: async (b) => checkTyping(b, `${srv.url}?f=normal`, await loadFx('normal')) },
       { kind: 'lists', name: '清單上的按鈕', go: (b) => checkListPresses(b, `${srv.url}?f=normal`) },

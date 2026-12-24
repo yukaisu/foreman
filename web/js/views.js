@@ -5,7 +5,7 @@ import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
 import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
-import { draft, markSeen, setDraft } from './act.js';
+import { draft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
@@ -30,6 +30,10 @@ const cache = new Map();
 // 每個面板自己的小狀態：攤開了什麼（晚點提醒、清單）、產出打開哪個檔。
 const opened = new Set();
 const files = new Map();
+// 面板上最後一次按複製的：{key, say, over}。剪貼簿寫回來之前或之後面板都可能重畫（收到新資料），
+// 所以結果字記在畫面外：每次畫照它填，寫回來時填到畫面上現在那一格（data-copy 是 key 的那格）。
+let copied = null;
+const copiedSay = (key) => (copied?.key === key ? copied.say : null);
 
 const PLACE_LABEL = { undecided: '還沒決定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄' };
 const SLOT_LABEL = { you: '等你', snoozed: '晚點提醒', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完' };
@@ -131,6 +135,7 @@ export function openJobPanel(job, tab = null, from = null) {
   const key = `job:${job.id}`;
   const back = from ? { ...from, place: from.place ?? null } : null;
   if (!jobSpec(job.id, back)) return;
+  copied = null; // 重新打開：剪貼簿可能早就換別的了，不再寫「已複製」。
   // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫；連不上時 loadEntry 當場記成拿不到，所以 spec 在它之後才組。
   loadEntry(key, { job: job.id });
   openPanel({ ...jobSpec(job.id, back), key, tab: tab ?? 'sum', back: pickerBack(), origin: from?.key ?? null, refresh: () => jobSpec(job.id, back) });
@@ -652,18 +657,28 @@ export function dropNotes(job, ctx) {
   return out;
 }
 
+async function copyText(jobId, key, text, done, failed) {
+  let say = done;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    say = failed;
+  }
+  copied = { key, say, over: resultFor(jobId) };
+  const el = document.querySelector(`[data-copy="${key}"]`);
+  if (el) fill(el, say);
+}
+
 // 〔複製原文〕（B75，只在畫面上動）：讀不出來那件的錯誤原文複製起來；複製不了寫一句。
-function copyRaw(raw, rs) {
+function copyRaw(jobId, raw, rs) {
   const text = str(raw);
   if (!text) return null;
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      fill(rs.res, '已複製原文');
-    } catch {
-      fill(rs.res, '複製不了：在上面「原文」那格自己選起來複製');
-    }
-  };
+  const key = `raw:${jobId}`;
+  rs.res.setAttribute('data-copy', key);
+  // 這格跟按鈕的結果字共用：複製之後又有新的結果，就寫新的那句。
+  const now = resultFor(jobId);
+  if (copiedSay(key) && (now === null || now === copied.over)) fill(rs.res, copied.say);
+  const copy = () => copyText(jobId, key, text, '已複製原文', '複製不了：在上面「原文」那格自己選起來複製');
   return h('button', { class: 'btn sm ghost', type: 'button', 'data-button': 'B75', on: { click: copy } }, '複製原文');
 }
 
@@ -788,7 +803,7 @@ function actionFoot(job, ctx, entry = null) {
       break;
     }
     case 'unreadable': {
-      line.push(b('B23', '放棄', { reason: true }), copyRaw(d.raw, rs));
+      line.push(b('B23', '放棄', { reason: true }), copyRaw(job.id, d.raw, rs));
       notes.push(UNREADABLE_NOTE);
       notes.push(...dropNotes(job, ctx));
       break;
@@ -981,15 +996,9 @@ function sizeText(n) {
 function outputsBody(key, job, out) {
   const open = files.get(key);
   if (open) return fileBody(key, open);
-  const res = h('span', { class: 'res', 'aria-live': 'polite' });
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(out.dir);
-      fill(res, '已複製');
-    } catch {
-      fill(res, '複製不了：自己選起來複製');
-    }
-  };
+  const copyKey = `path:${job.id}`;
+  const res = h('span', { class: 'res', 'aria-live': 'polite', 'data-copy': copyKey }, copiedSay(copyKey));
+  const copy = () => copyText(job.id, copyKey, out.dir, '已複製', '複製不了：自己選起來複製');
   return [
     kv('放在', h('span', { class: 'path' }, out.dir)),
     h('div', { class: 'r' }, h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B64', on: { click: copy } }, '複製路徑'), res),
@@ -1129,5 +1138,6 @@ function cellsBody(cells) {
 export function forgetPanels() {
   cache.clear();
   files.clear();
+  copied = null;
 }
 
