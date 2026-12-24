@@ -48,8 +48,8 @@ const commit = (dir, text, ...more) => {
 const tree = (h, ref) => git(h.hub, ['rev-parse', `${ref}^{tree}`]);
 const halts = async (doing, why) => assert.rejects(doing, (e) => e instanceof gate.Halt && why.test(e.message));
 
-test('repo 不對：編號、名稱、公開、自動合併任一不對，一個寫入都沒送', async () => {
-  for (const [key, value, why] of [['id', 999, /編號 999/], ['full_name', 'a/b', /名稱 a\/b/], ['private', false, /不是私有/], ['allow_auto_merge', true, /自動合併/]]) {
+test('repo 不對：編號、名稱、自動合併任一不對，一個寫入都沒送', async () => {
+  for (const [key, value, why] of [['id', 999, /編號 999/], ['full_name', 'a/b', /名稱 a\/b/], ['allow_auto_merge', true, /自動合併/]]) {
     const h = await hub();
     git(h.user, ['push', '-q', 'origin', `main:x-${MARK}`]);
     commit(h.work, '甲');

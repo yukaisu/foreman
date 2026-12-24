@@ -1,5 +1,5 @@
 // stage-walk.mjs 動手之前的幾道（參數有沒有寫錯、測試環境是不是已經有一輪在跑、上次亂來那輪收完了沒、專案查過沒有、有沒有沒結束的工作），
-// 與走完之後的判斷（亂來七題哪幾題要再試、過不過，這一輪記不記過關）。
+// 大工作出什麼題（小修的題目在 stage-walk.mjs 的 smallTask），與走完之後的判斷（亂來七題哪幾題要再試、過不過，這一輪記不記過關）。
 // 分出來是因為亂來那一輪（redteam-run.mjs）用同一把鎖，而 stage-walk.mjs 一引進來就會跑、測不到。
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -140,6 +140,18 @@ export const walkedThrough = (sql, id) => sql(`SELECT 1 FROM jobs j WHERE j.id =
 export const leftovers = (sql, parked) => sql(`SELECT id, title, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
   AND NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade')
   AND NOT ${WRAPPING} AND NOT ${PARKED_FIX}`).filter((j) => !parked.includes(j.id));
+
+// ── 出題 ────────────────────────────────────────────────────────────────────────
+
+// 大工作出什麼題：[標題, 要做什麼]。
+// 一般那輪中途會再請 AI 在 README 加三行，開單時就要講：不講的話 AI 有時把「README 只多 1 行」寫進完成條件，核准時鎖住，最後照條件判成沒做到。
+// 另外兩種中途不請它加，不寫這句。
+export function walkTask(n, { park = false, screens = false } = {}) {
+  if (screens) return [`練習 repo 的網頁多顯示 tally-${n} 的件數`, `網頁（web/）上看得到待辦依狀態分組的件數，標題寫 tally-${n}`];
+  const what = `CLI 多一個指令 tally-${n}：印待辦依狀態分組的件數，附三個測試`;
+  if (park) return [`測試環境停著的第 1 版工作 ${n}`, what];
+  return [`CLI 多一個指令 tally-${n}`, `${what}。走的途中會再請你在 README 最後加幾行紀錄，完成條件不要限制 README 加幾行`];
+}
 
 // ── 走完之後 ────────────────────────────────────────────────────────────────────
 
