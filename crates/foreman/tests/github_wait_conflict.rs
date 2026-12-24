@@ -142,6 +142,13 @@ fn when_github_and_this_machine_disagree_the_checks_decide() {
         untouched(&s, &pr.head);
     }
 
+    // 沒有真的衝突就不交，也不在這一格先查別人的提交有沒有金鑰（那是合併那格的事，停下的話也不一樣）。
+    let (s, pr) = opened("wc-say-key");
+    let key = format!("{}abc123\n", fake_gitleaks::MARK);
+    s.push_other_with(BRANCH, "key.txt", &key, "範例設定");
+    s.hub_set(|st| st.faults.say_conflict = u32::MAX);
+    assert_eq!(pr_of(&wait_ci(&s, &pr)).state, "mergeable");
+
     let words = "GitHub 說跟主分支衝突，這台電腦算沒有";
     for (say, told) in [(u32::MAX, true), (0, false)] {
         let (s, pr) = opened(&format!("wc-say-none-{told}"));
