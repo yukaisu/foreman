@@ -284,7 +284,8 @@ fn shown(w: &Word) -> String {
     };
     let text: String = w.parts().iter().map(part).collect();
     let last = text.trim_end_matches('/').rsplit('/').next();
-    if w.starts().is_empty() || last.is_some_and(|n| n.contains('…')) {
+    let short = text.chars().count() <= 80;
+    if w.starts().is_empty() || short && last.is_some_and(|n| n.contains('…')) {
         return text.chars().take(80).collect();
     }
     if text == "/" || text == "/*" {
@@ -598,6 +599,7 @@ impl<'a> Look<'a> {
         let main = |path: &Word| {
             let at = PathBuf::from(path.text().unwrap_or_default());
             // 中間有捷徑時（`lnk/../foreman.db`），字面一樣、開到的可能是別的檔：兩種都要是那一個。
+            // 同一行才建的捷徑，判的時候還沒有，看不出來。
             let same = |p: &Path| normalize(&at) == p && real(&at).is_ok_and(|a| real(p) == Ok(a));
             let db = |p: &Place| p.prefix && p.kind == PlaceKind::Control;
             (self.ctx.places.iter()).any(|p| db(p) && same(&self.ctx.place_path(p)))

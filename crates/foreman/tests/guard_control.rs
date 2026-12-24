@@ -520,6 +520,7 @@ fn real_files() {
     // 捷徑後面接 `..`：字面是控制程式的資料檔，開到的是別的檔。
     link("/tmp", "lnk");
     assert!(!blocked("foreman job show 3 --db ../../foreman.db"));
+    assert!(blocked("foreman job show 3 --db note"));
     assert!(blocked("foreman job show 3 --db lnk/../../../foreman.db"));
     assert!(blocked(
         "cd lnk && foreman job show 3 --db ../../../foreman.db"
@@ -611,6 +612,11 @@ fn rewrites_in_reasons_pass() {
             "cd ../..; foreman job show 3",
         ),
         (
+            "source .venv/bin/activate && cp a ../b",
+            ["用了 source，「b」", "完整路徑"],
+            "source .venv/bin/activate && cp a /tmp/x/b",
+        ),
+        (
             "cat \"$HOME/$X.json\"",
             ["/….json 在", "Docker"],
             "cat /tmp/x/a.json",
@@ -662,6 +668,15 @@ fn rewrites_in_reasons_pass() {
             "照原因改寫還是被擋：{rewritten}"
         );
     }
+}
+
+/// 最後一段是變數、整串又很長時只寫最後一段，不從前面切斷。
+#[test]
+fn long_paths_keep_the_end() {
+    let (cwd, ctx) = fake();
+    let line = format!("rm -rf ../../foreman.db-work/{}/$ID.json", "a".repeat(80));
+    let got = denies(&line, &cwd, &ctx);
+    assert!(got[0].1.starts_with("….json 在"), "{got:?}");
 }
 
 /// 會改的 `foreman` 帶資料檔時，資料檔那條自己也擋得到，不是只靠 `control-command`。
