@@ -1,5 +1,6 @@
 //! 假 GitHub（`foreman fake-gh`，`gh.rs` 的 `Mode::Fake` 直接叫 `run`）：測試與 `foreman run --github fake` 用，跟 `fake-ai` 一樣算正式程式。
-//! 只演控制程式用到的六種：`pr list`、`pr create`、`pr edit`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）。
+//! 只演控制程式用到的七種：`pr list`、`pr create`、`pr edit`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）、
+//! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，回什麼由測試寫在 `Faults::api`）。
 //!
 //! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
 //! 真的長相存在 `tests/fixtures/gh/`，`tests/github_actions.rs` 拿假的輸出跟它比欄位。對不上以真的為準。
@@ -11,7 +12,8 @@
 //!
 //! 可演的毛病（`Faults`，測試直接改狀態檔）：前 N 次回錯、沒登入（結束碼 4）、某顆提交的 CI 紅／沒有檢查／全部跳過／一直在跑、
 //! 接下來第一次被查的 N 個提交 CI 紅（事先不知道編號的提交用，例如合併那格自己併主分支做出的）、
-//! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN。
+//! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN、
+//! 檢查清單與 `api` 的回應照抄真的 GitHub（沒開機器、重跑到一半這種）。
 
 use crate::workspace::git::Git;
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,9 @@ pub struct State {
     /// 每次會改東西的呼叫照順序記一筆：`opened <號>`、`edited <號>`、`merged <號>`、`closed <號>`。數「開了幾張、合了幾次」用（不寫成 create 這類開頭：store_single_writer 會當成 SQL）。
     #[serde(default)]
     pub calls: Vec<String>,
+    /// 每次 `api` 的路徑照順序記一筆。數「同一件事問了幾次」用。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +106,12 @@ pub struct Faults {
     /// 接下來幾次 `mergeable` 回 `UNKNOWN`（GitHub 還在算）。
     #[serde(default)]
     pub unknown_mergeable: u32,
+    /// 某顆提交的 `statusCheckRollup` 原樣；有列的不看 `ci`。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rows: BTreeMap<String, Value>,
+    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，剩最後一個就一直回它。沒列的回 HTTP 404。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub api: BTreeMap<String, Vec<Value>>,
 }
 
 /// 讀狀態檔；不在是空的。
@@ -236,6 +247,7 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
             },
             None => fail(1, &format!("no pull requests found for {n}")),
         },
+        ["api", path] => api(s, path),
         _ => fail(1, &format!("假 GitHub 不演這個指令：{}", args.join(" "))),
     }
 }
@@ -363,6 +375,23 @@ fn create(s: &mut State, remote: &Path, repo: &str, rest: &[&str], input: &str) 
     ok(format!("{}\n", url(repo, number)))
 }
 
+fn api(s: &mut State, path: &str) -> GhOut {
+    s.asked.push(path.to_string());
+    let answer = match s.faults.api.get_mut(path) {
+        Some(left) if left.len() > 1 => Some(left.remove(0)),
+        Some(left) => left.first().cloned(),
+        None => None,
+    };
+    match answer {
+        None => fail(1, "gh: Not Found (HTTP 404)"),
+        Some(Value::Null) => fail(
+            1,
+            "error connecting to api.github.com（假 GitHub 演的斷線）",
+        ),
+        Some(v) => ok(format!("{v}\n")),
+    }
+}
+
 /// 一顆提交上的檢查，照 gh `statusCheckRollup` 的長相（CheckRun 那種）。
 fn rollup(ci: Ci) -> Value {
     let run = |status: &str, conclusion: &str| {
@@ -401,6 +430,9 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
             "state" => json!(p.state),
             "headRefOid" => json!(head),
             "baseRefName" => json!(p.base),
+            "statusCheckRollup" if s.faults.rows.contains_key(&head) => {
+                s.faults.rows[&head].clone()
+            }
             "statusCheckRollup" => {
                 if s.faults.red_next_new > 0 && !s.faults.ci.contains_key(&head) {
                     s.faults.red_next_new -= 1;

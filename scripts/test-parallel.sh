@@ -17,6 +17,11 @@
 # bash scripts/test-parallel.sh --list 檔 [--expect M]   不編，照檔裡的清單跑（給它自己的測試用）
 #   清單每行四欄、用 tab 分開：執行檔、所屬 crate 資料夾、顯示名、target 名。帶 --expect 時拿 M 跟清單行數對。
 #   target 名是 all 的那行照樣會拆。
+# 兩種跑法都能再帶其中一個（scripts/checks.sh 用），檔裡一行一個顯示名（foreman/store_open）；名字不認得就結束碼 2：
+#   --skip 檔   這幾個不跑，總結多寫「N 個留給大檢查」。空的檔等於全跑。
+#   --only 檔   只跑這幾個，文件裡的範例測試也不跑。空的檔結束碼 2，不當成過。
+# 有測試檔不過時，名字寫進 target/checks/red-tests.txt（一行一個，跑完才一次換上去，開跑先刪舊的）；
+# 另外有說不出是哪個檔的紅（文件範例、筆數對不上、起測試的那層出錯）時多一行 *。編譯不過、測試檔數對不上時不會有這份檔。
 # FOREMAN_TEST_JOBS=N   同時跑幾個，蓋過照核心數算的（1 到 999）。
 # 結束碼：全過 0；測試檔數對不上、有不過、沒回報或跑了不只一次 1；參數錯 2；編譯不過照 cargo 的結束碼。
 #
@@ -28,13 +33,17 @@
 #   - 編譯不排隊：這套跑到一半時在同一個資料夾改程式重編，前後會跑到兩版程式。等跑完再改。
 set -euo pipefail
 
+red="$(realpath "$(dirname "$0")/..")/target/checks/red-tests.txt"
 usage() {
+  rm -f "$red"
   echo "$1" >&2
-  echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]]" >&2
+  echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔]" >&2
   exit 2
 }
 list_file=""
 expect=""
+skip_file=""
+only_file=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --list)
@@ -49,12 +58,24 @@ while [ $# -gt 0 ]; do
       expect=$2
       shift 2
       ;;
+    --skip | --only)
+      [ $# -ge 2 ] || usage "$1 後面要接名單檔"
+      [ -f "$2" ] || usage "找不到名單檔：$2"
+      if [ "$1" = --skip ]; then skip_file=$(realpath "$2"); else only_file=$(realpath "$2"); fi
+      shift 2
+      ;;
     *) usage "不認得的參數：$1" ;;
   esac
 done
 if [ -n "$expect" ] && [ -z "$list_file" ]; then
   usage "--expect 只能跟 --list 一起用"
 fi
+if [ -n "$skip_file" ] && [ -n "$only_file" ]; then usage "--skip 與 --only 只能擇一"; fi
+if [ -n "$only_file" ] && ! grep -q . "$only_file"; then usage "--only 的名單是空的：$only_file"; fi
+named=""
+if [ -n "$skip_file$only_file" ]; then named=$(grep . "${skip_file:-$only_file}" || true); fi
+# 刪上一次的紅名單：這次停在參數、編譯或哪裡，都不會被當成這次紅的。名單先讀進來才刪，拿紅名單當 --only 也行。
+rm -f "$red"
 
 # 鎖檔寫相對路徑時照叫的人所在的資料夾算，所以在換資料夾之前先換成完整路徑。
 TEST_PARALLEL_LOCK=$(realpath -m "${FOREMAN_TEST_LOCK:-/tmp/foreman-full-test.lock}")
@@ -177,6 +198,28 @@ while IFS=$'\t' read -r exe dir show name; do
   echo "$show 拆成 $(ls "$names" | wc -l) 個測試檔"
 done <<< "$list"
 list=${split%$'\n'}
+# 照名單留下要跑的。名字先對過一次：打錯字、改了檔名時要停下來，不能默默少跑。
+later=0
+left_out=" "
+if [ -n "$named" ]; then
+  printf '%s\n' "$list" | cut -f3 > "$run/shows"
+  printf '%s\n' "$named" > "$run/named"
+  odd=$(grep -vxF -f "$run/shows" "$run/named" || true)
+  if [ -n "$odd" ]; then
+    echo "名單上有不認得的測試檔：$(printf '%s\n' "$odd" | awk 'NR > 1 { printf "、" } { printf "%s", $0 }')" >&2
+    exit 2
+  fi
+  keep=0
+  if [ -n "$only_file" ]; then keep=1; fi
+  all=$list
+  list=$(printf '%s\n' "$all" | awk -F'\t' -v k="$keep" 'NR == FNR { named[$0]; next } ($3 in named) == k' "$run/named" -)
+  left_out=" $(printf '%s\n' "$all" | awk -F'\t' -v k="$keep" 'NR == FNR { named[$0]; next } ($3 in named) != k { print $4 }' "$run/named" - | tr '\n' ' ')"
+  if [ -z "$list" ]; then
+    echo "照名單拿掉之後一個測試檔都不剩" >&2
+    exit 2
+  fi
+  if [ -n "$skip_file" ]; then later=$(sort -u "$run/named" | grep -c . || true); else echo "只跑名單上的 $(printf '%s\n' "$list" | wc -l) 個測試檔"; fi
+fi
 total=$(printf '%s\n' "$list" | wc -l)
 
 if [ -z "$list_file" ] || [ -n "${FOREMAN_TEST_LOCK:-}" ]; then wait_for_turn; fi
@@ -191,11 +234,11 @@ solo=""
 for name in "${first[@]}"; do
   case " ${alone[*]} " in *" $name "*) continue ;; esac
   m=$(pick "$name")
-  if [ -n "$m" ]; then ordered+="$m"$'\n'; else echo "先起清單裡的 $name 找不到（只影響快慢）"; fi
+  if [ -n "$m" ]; then ordered+="$m"$'\n'; elif [[ "$left_out" != *" $name "* ]]; then echo "先起清單裡的 $name 找不到（只影響快慢）"; fi
 done
 for name in "${alone[@]}"; do
   m=$(pick "$name")
-  if [ -n "$m" ]; then solo+="$m"$'\n'; else echo "單獨跑清單裡的 $name 找不到"; fi
+  if [ -n "$m" ]; then solo+="$m"$'\n'; elif [[ "$left_out" != *" $name "* ]]; then echo "單獨跑清單裡的 $name 找不到"; fi
 done
 special=" ${first[*]} ${alone[*]} "
 ordered+=$(printf '%s\n' "$list" | awk -F'\t' -v s="$special" 'index(s, " " $4 " ") == 0')
@@ -271,8 +314,10 @@ together() {
   return "$rc"
 }
 stopped() {
-  echo "被叫停了：正在跑的測試一起停" >&2
+  # 先停再說話：輸出接的 `tail` 已經被 Ctrl-C 收掉、或終端機關了時，寫不出去，走不到後面。
+  trap '' PIPE
   if [ -n "$group" ]; then kill -TERM -- "-$group" 2> /dev/null || true; fi
+  echo "被叫停了：正在跑的測試一起停" >&2 || true
   exit "$1"
 }
 trap 'stopped 129' HUP
@@ -293,7 +338,7 @@ fi
 
 doc=""
 doc_ok=yes
-if [ -z "$list_file" ]; then
+if [ -z "$list_file" ] && [ -z "$only_file" ]; then
   # 文件裡的範例測試，cargo test 原本最後會跑的那段。
   # 只把 cargo 的輸出收進檔案；連 together 一起轉的話，被叫停時那句話也會跑進檔案裡。
   if together bash -c 'exec cargo test --workspace --locked --doc > "$1" 2>&1' _ "$logs/doc.log"; then doc="過"; else doc="不過"; doc_ok=no; fi
@@ -321,5 +366,20 @@ fi
 echo "標了 ignore、這次沒直接跑：$(awk -F'\t' '{ n += $5 } END { print n + 0 }' "$RESULTS") 支（要人自己跑的，加上別的測試會叫起來的幾支小幫手）"
 summary="$total 個測試檔：$((total - fail)) 過、$fail 不過；"
 if [ -n "$doc" ]; then summary+="文件裡的範例測試：$doc；"; fi
+if [ "$later" -gt 0 ]; then summary+="$later 個留給大檢查；"; fi
 echo "${summary}跑了 $secs 秒（最多同時 $jobs 個）"
-if [ "$fail" -ne 0 ] || [ "$got" -ne "$total" ] || [ "$doc_ok" = no ] || [ "$xrc" -ne 0 ]; then exit 1; fi
+noname=no
+absent=$(printf '%s\n' "$missing" | grep -c . || true)
+# 沒回報的說得出名字；扣掉它們筆數還是對不上，才是說不出是哪個檔。
+if [ $((got + absent)) -ne "$total" ] || [ "$doc_ok" = no ] || [ "$xrc" -ne 0 ]; then noname=yes; fi
+if [ "$fail" -eq 0 ] && [ "$noname" = no ]; then exit 0; fi
+mkdir -p "$(dirname "$red")"
+{
+  awk -F'\t' '$1 != 0 { print $3 }' "$RESULTS"
+  if [ -n "$missing" ]; then printf '%s\n' "$missing"; fi
+  if [ "$noname" = yes ]; then echo '*'; fi
+} > "$run/red"
+# 先放到同一個資料夾再改名：改名是一次換上去，不會被讀到寫一半的。
+cp "$run/red" "$red.new"
+mv "$red.new" "$red"
+exit 1

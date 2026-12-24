@@ -9,7 +9,7 @@ mod workspace_common;
 
 use foreman::engine::program::github::body::{BodyFacts, CLOSING_WORDS, CheckRow, compose, quote};
 use foreman::engine::program::github::repo_of;
-use foreman::engine::program::github::wait_ci::{Ci, judge};
+use foreman::engine::program::github::wait_ci::{Ci, Flows, judge, judge_except};
 use foreman::engine::program::message::{PrSaid, ProgramOutcome};
 use foreman::github::fake::Ci as FakeCi;
 use serde_json::Value;
@@ -563,6 +563,134 @@ fn checks_are_sorted_into_red_green_running_skipped_and_nothing() {
         );
     }
     assert_eq!(judge(&[old("ERROR")]), Ci::Red(vec!["ci/old".to_string()]));
+    // 被取消的看較新的一輪（同一份設定檔）；第一欄是哪一輪。第 1～3 輪同一份設定檔，第 4 輪是同名的另一份，第 5 輪問不出來。
+    let flows = Flows::from([(1, 70), (2, 70), (3, 70), (4, 71)]);
+    let on = |run: u64, name: &str, conclusion: &str| {
+        let status = if conclusion.is_empty() {
+            "IN_PROGRESS"
+        } else {
+            "COMPLETED"
+        };
+        serde_json::json!({"__typename": "CheckRun", "name": name, "workflowName": "ci", "status": status,
+            "conclusion": conclusion, "detailsUrl": format!("https://github.com/o/r/actions/runs/{run}/job/{run}1")})
+    };
+    let mut no_url = on(1, "t", "CANCELLED");
+    no_url.as_object_mut().unwrap().remove("detailsUrl");
+    let nameless = |run: u64, conclusion: &str| {
+        let mut row = on(run, "t", conclusion);
+        row.as_object_mut().unwrap().remove("name");
+        row
+    };
+    let red = |names: &[&str]| Ci::Red(names.iter().map(|n| (*n).to_string()).collect());
+    let cancelled = on(1, "t", "CANCELLED");
+    for (why, first, rest, want) in [
+        (
+            "新的一輪綠",
+            &cancelled,
+            vec![on(2, "t", "SUCCESS")],
+            Ci::Green,
+        ),
+        (
+            "新的一輪在跑",
+            &cancelled,
+            vec![on(2, "t", "")],
+            Ci::Running,
+        ),
+        (
+            "新的一輪還沒跑到這一關",
+            &cancelled,
+            vec![on(2, "u", "SUCCESS")],
+            Ci::Running,
+        ),
+        (
+            "新的一輪紅",
+            &cancelled,
+            vec![on(2, "t", "FAILURE")],
+            red(&["t"]),
+        ),
+        (
+            "新的一輪又被取消",
+            &cancelled,
+            vec![on(2, "t", "CANCELLED")],
+            red(&["t"]),
+        ),
+        (
+            "新的一輪只跳過這一關",
+            &cancelled,
+            vec![on(2, "t", "SKIPPED"), on(2, "u", "SUCCESS")],
+            red(&["t"]),
+        ),
+        (
+            "新的一輪整輪跳過",
+            &cancelled,
+            vec![
+                on(1, "u", "SUCCESS"),
+                on(2, "t", "SKIPPED"),
+                on(2, "u", "SKIPPED"),
+            ],
+            red(&["t"]),
+        ),
+        (
+            "新的一輪整輪跳過、沒有這一關",
+            &cancelled,
+            vec![on(2, "u", "SKIPPED")],
+            red(&["t"]),
+        ),
+        (
+            "同名的另一份設定檔",
+            &cancelled,
+            vec![on(4, "t", "SUCCESS")],
+            red(&["t"]),
+        ),
+        (
+            "問不出是哪一份設定檔",
+            &cancelled,
+            vec![on(5, "t", "SUCCESS")],
+            red(&["t"]),
+        ),
+        (
+            "沒有關名",
+            &nameless(1, "CANCELLED"),
+            vec![nameless(2, "SUCCESS")],
+            red(&["（沒有名字的檢查）"]),
+        ),
+        (
+            "沒有較新的一輪",
+            &cancelled,
+            vec![on(1, "u", "SUCCESS")],
+            red(&["t"]),
+        ),
+        (
+            "綠的那輪比較舊",
+            &on(3, "t", "CANCELLED"),
+            vec![on(2, "t", "SUCCESS")],
+            red(&["t"]),
+        ),
+        (
+            "看不出是哪一輪",
+            &no_url,
+            vec![on(2, "t", "SUCCESS")],
+            red(&["t"]),
+        ),
+        (
+            "舊的那輪真的紅",
+            &on(1, "t", "FAILURE"),
+            vec![on(2, "t", "SUCCESS")],
+            red(&["t"]),
+        ),
+    ] {
+        let mut rows = vec![first.clone()];
+        rows.extend(rest);
+        assert_eq!(judge_except(&rows, &[], &flows), want, "{why}");
+        rows.reverse();
+        assert_eq!(
+            judge_except(&rows, &[], &flows),
+            want,
+            "{why}（清單倒過來）"
+        );
+        // 沒問過 GitHub 是哪一份設定檔：一律算紅。
+        assert!(matches!(judge(&rows), Ci::Red(_)), "{why}");
+    }
     // 沒見過的字算紅，原字寫進去。
     let Ci::Red(names) = judge(&[run("COMPLETED", "WEIRD")]) else {
         panic!("沒見過的該算紅");

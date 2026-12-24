@@ -24,6 +24,8 @@ mod chat_flow;
 mod check_alongside;
 #[path = "../check_words.rs"]
 mod check_words;
+#[path = "../checks_script.rs"]
+mod checks_script;
 #[path = "../ci_same_as_pr.rs"]
 mod ci_same_as_pr;
 #[path = "../claude_check.rs"]
@@ -96,6 +98,8 @@ mod github_catch_up;
 mod github_crash;
 #[path = "../github_flow.rs"]
 mod github_flow;
+#[path = "../github_no_machine.rs"]
+mod github_no_machine;
 #[path = "../github_others.rs"]
 mod github_others;
 #[path = "../github_retry_note.rs"]

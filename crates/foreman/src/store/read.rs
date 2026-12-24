@@ -1181,6 +1181,14 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 變成工作 `job` 的剩事各是第幾件。人可以把好幾件登記成同一件工作。
+    pub fn became_from(&self, job: JobId) -> Result<Vec<i64>, StoreError> {
+        let sql = "SELECT id FROM leftovers WHERE became_job = ?1 AND state = 'job' ORDER BY id";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([job], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// 第 `item` 件剩下的事是哪件工作剩下的；沒有那件回 `None`。
     pub fn leftover_source(&self, item: i64) -> Result<Option<JobId>, StoreError> {
         let sql = "SELECT job_id FROM leftovers WHERE id = ?1";

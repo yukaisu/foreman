@@ -1,17 +1,19 @@
 # foreman 開 PR 的步驟
 
-GitHub 的自動檢查（`.github/workflows/ci.yml`）每跑一輪就扣帳號的分鐘數。PR 在「草稿」狀態時那一關整個跳過，標成可以審才跑，所以開 PR 照下面走。
+GitHub 的自動檢查每跑一輪就扣帳號的分鐘數。PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的），合進 main 之後跑大檢查（`full.yml`，全部跑一遍）。PR 在「草稿」狀態時小檢查整個跳過，標成可以審才跑，所以開 PR 照下面走。
 
 1. **開 PR 一律帶 `--draft`**：`gh pr create --draft --title … --body-file …`。
-2. **草稿期間每次推之前，在本機把自動檢查跑一遍**：照 `.github/workflows/ci.yml` 裡 `test` 那關的各步執行（「省一輪」「裝編譯器」「打開使用者層 systemd」三步是給 GitHub 機器的，跳過；其他步驟條件裡的 `steps.same…` 本機不用管，當成要跑）。不要把指令抄在這裡，以 ci.yml 為準。
-   同一份內容只跑一遍：這一版要送審查、或已經標成可以審時，有鎖住的驗收就跑驗收當這一遍，ci.yml 有、驗收沒列的步驟補跑；還在改到一半的推照 ci.yml 跑。
+2. **每次推之前，在本機跑一次小檢查**：`bash scripts/checks.sh small`，結束碼 0 才推。它自己看改到哪些檔、決定跑什麼；同一份內容跑過就不用再跑（送審查、鎖住的驗收裡有它時，那一次就算）。
+   它拿 `origin/main` 比，久沒更新就先 `git fetch origin`。它會把每一步都跑完再一起列哪幾步紅；只想看會跑什麼加 `--list`。
    先跑 `command -v cargo; command -v node`，兩個都印出路徑就不用補。要分開查：寫成 `command -v cargo node` 時只要找到一個就算成功。
    有一個沒印出路徑（例如重啟過的背景對話）才跑：
    `export PATH="$HOME/.cargo/bin:$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1):$PATH"`
-   `bash scripts/test-parallel.sh` 要 `jq`，也要找得到。加完還找不到就停下回報。
-   ci.yml 裡條件有 `!cancelled()` 的步驟是「前面紅了後面照跑」，本機也一樣把各步都跑完再看全部問題，不要遇到第一個紅就停。
+   另外要 `jq`，改到畫面時還要 playwright，也要找得到。加完還找不到就停下回報。
 3. **準備標可合併之前才標成可以審**（要審的線是審查沒剩問題時；免審的小改動是驗收跑完時），用下面的等法，結束碼 0 才算 CI 過。被權限擋下就停、不換寫法繞，請使用者在 PR 頁按〔Ready for review〕，按完照等法接著等。
-4. 標成可以審之後不再是草稿，GitHub 每推一次都會自動跑；推之前仍先在本機跑一遍（照第 2 步，跑驗收那一種），再用下面的等法等結果。
+4. 標成可以審之後不再是草稿，GitHub 每推一次都會自動跑；推之前仍照第 2 步先在本機跑，再用下面的等法等結果。
+5. **落後 main 不用更新**：別人先合了，照合。只有兩種情況才把 main 併進來再推：有文字衝突，或小檢查紅在 main 本來就壞的地方。
+   後面那種：小檢查紅在自己沒碰的檔時，先用 `gh run list --workflow full.yml --branch main --limit 3` 看 main 的大檢查是不是紅的。是的話等修正合進 main，把 main 併進來再推；在 GitHub 按重跑沒有用，重跑的還是原本那份內容。
+6. **寫計畫時，驗收指令寫 `bash scripts/checks.sh small`**，不寫整套；整套由合併後的大檢查跑。
 
 ## 標可以審後的等法
 

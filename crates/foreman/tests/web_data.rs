@@ -551,7 +551,8 @@ fn what_is_not_wired_yet_stays_out() {
     let e = World::empty("web-data-no-reports");
     assert_eq!(home(&e)["reports"], serde_json::json!([]));
     // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
-    // 兩種「其他」、讀不出來、失敗了、超出小修範圍都有〔放棄〕，讀不出來的沒有〔看摘要〕〔⋯〕。
+    // 兩種「其他」、讀不出來、失敗了、超出小修範圍，與還沒動工、停著等你決定要不要它的都有〔放棄〕，
+    // PR 已經合掉的停在合併沒有；讀不出來的沒有〔看摘要〕〔⋯〕。
     for j in h["jobs"].as_array().unwrap() {
         let buttons = j["buttons"].as_object().unwrap();
         let stuck = j["you"]["kind"] == "unreadable"
@@ -559,7 +560,12 @@ fn what_is_not_wired_yet_stays_out() {
             || j["you"]["kind"] == "failed"
             || j["you"]["kind"] == "scope"
             || j["you"]["kind"] == "child_cancelled";
-        assert_eq!(buttons.contains_key("B23"), stuck, "工作 {}", j["id"]);
+        let merged = j["pr"]["state"] == "merged";
+        let not_wanted = j["you"]["kind"] == "confirm_start"
+            || (j["you"]["kind"] == "merge" || j["you"]["kind"] == "choose") && !merged
+            || j["state"] == "waiting" && j["waits_for"]["leftovers"].is_null();
+        let want = stuck || not_wanted;
+        assert_eq!(buttons.contains_key("B23"), want, "工作 {}", j["id"]);
         // 〔看摘要〕〔⋯〕只在畫面上動，讀得出來的都有、讀不出來的都沒有（〔⋯〕裡的〔對話〕要開面板）。
         for b in ["B10", "B36"] {
             assert_eq!(

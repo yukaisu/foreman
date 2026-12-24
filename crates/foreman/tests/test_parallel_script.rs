@@ -4,6 +4,7 @@
 //! 都算失敗、不印假的「0 不過」；單獨跑清單上的等其他都結束才起。
 //! 併成一支的 `all` 照原檔名拆開跑：名字互相包含的不會混，少回報一支、中途被砍、跟 `tests/*.rs` 對不上都算紅。
 //! 只砍腳本那個程序時，正在跑的跟著停、後面的不再起。
+//! 照名單少跑或只跑（`--skip`、`--only`）：沒跑的說得出幾個，名單不對就停下；紅的檔名寫出來給大檢查重跑用。
 //! 一次一套：同一把鎖被別套拿著就等；外面已經拿著時不等自己；測試起的常駐程式不會把鎖帶走。
 //!
 //! 邊界：把 repo 裡那支腳本複製到這支測試自己的暫存資料夾再跑（整套正在跑時，才不會寫到外面那次的
@@ -586,8 +587,8 @@ fn killing_only_the_script_stops_everything() {
         .arg("--list")
         .arg(list)
         .env("FOREMAN_TEST_LOCK", &lock)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let started = || std::fs::read_to_string(dir.join("marks/started")).unwrap_or_default();
@@ -596,6 +597,8 @@ fn killing_only_the_script_stops_everything() {
         assert!(Instant::now() < until, "30 秒還沒起滿 {JOBS} 個");
         std::thread::sleep(Duration::from_millis(20));
     }
+    // 讀輸出的那頭先走（接的 `tail` 被收掉、終端機關了）：說不出話也要停得下來。
+    drop((script.stdout.take(), script.stderr.take()));
     let kill = Command::new("kill").arg(script.id().to_string()).status();
     assert!(kill.unwrap().success());
     assert_eq!(script.wait().unwrap().code(), Some(143));
@@ -806,4 +809,182 @@ fn a_relative_lock_path_is_the_callers() {
     assert_eq!(ran.code, Some(0), "{}", ran.all);
     assert!(dir.join("bin/lock").exists());
     assert!(!dir.join("lock").exists(), "另外開了一把鎖，等於沒排隊");
+}
+
+/// 名單檔寫好、跑三個假測試檔（a 會紅）。回跑完的結果與寫出來的紅名單（沒有就是 `None`）。
+fn run_named(test: &str, flag: &str, names: &str) -> (Ran, Option<String>) {
+    let dir = scratch(test);
+    let fakes = [
+        fake("a", "touch \"$M/$N\"; exit 1"),
+        fake("b", "touch \"$M/$N\""),
+        fake("c", "touch \"$M/$N\""),
+    ];
+    let list = write_fakes(&dir, &fakes);
+    let named = dir.join("named");
+    std::fs::write(&named, names).unwrap();
+    // 上一次留下的：這次的結果不能混到它。
+    let red = dir.join("target/checks/red-tests.txt");
+    std::fs::create_dir_all(red.parent().unwrap()).unwrap();
+    std::fs::write(&red, "上一次的\n").unwrap();
+    let ran = run_script(
+        &dir,
+        &[
+            "--list",
+            list.to_str().unwrap(),
+            flag,
+            named.to_str().unwrap(),
+        ],
+    );
+    (ran, std::fs::read_to_string(red).ok())
+}
+
+fn started(ran: &Ran) -> Vec<&'static str> {
+    let there = |n: &&str| ran.marks().join(n).exists();
+    ["a", "b", "c"].into_iter().filter(there).collect()
+}
+
+/// `--skip` 的不跑，總結說得出留了幾個；空的名單等於全跑。
+#[test]
+fn skipped_files_do_not_run_and_are_counted() {
+    let (ran, red) = run_named("tp-skip", "--skip", "fake/a\nfake/c\n");
+    assert_eq!((ran.code, red), (Some(0), None), "{}", ran.all);
+    assert_eq!(started(&ran), ["b"]);
+    let last = ran.last_line();
+    assert!(
+        last.starts_with("1 個測試檔：1 過、0 不過；2 個留給大檢查；"),
+        "{last}"
+    );
+
+    let (ran, red) = run_named("tp-skip-none", "--skip", "");
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert_eq!(red.as_deref(), Some("fake/a\n"));
+    assert_eq!(started(&ran), ["a", "b", "c"]);
+    assert!(!ran.last_line().contains("留給大檢查"), "{}", ran.all);
+}
+
+/// `--only` 只跑點名的。
+#[test]
+fn only_the_named_files_run() {
+    let (ran, red) = run_named("tp-only", "--only", "fake/b\n");
+    assert_eq!((ran.code, red), (Some(0), None), "{}", ran.all);
+    assert_eq!(started(&ran), ["b"]);
+    let (ran, red) = run_named("tp-only-red", "--only", "fake/a\n");
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert_eq!(red.as_deref(), Some("fake/a\n"));
+}
+
+/// 拿它自己寫的紅名單來重跑：名單先讀進來才刪。
+#[test]
+fn its_own_red_list_can_be_used_as_only() {
+    let dir = scratch("tp-own-red");
+    let list = write_fakes(&dir, &[fake("a", "exit 1"), fake("b", "touch \"$M/$N\"")]);
+    let red = dir.join("target/checks/red-tests.txt");
+    let list = list.to_str().unwrap();
+    assert_eq!(run_script(&dir, &["--list", list]).code, Some(1));
+    let again = ["--list", list, "--only", red.to_str().unwrap()];
+    std::fs::remove_file(dir.join("marks/b")).unwrap();
+    let ran = run_script(&dir, &again);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(!ran.marks().join("b").exists(), "{}", ran.all);
+    assert_eq!(std::fs::read_to_string(&red).unwrap(), "fake/a\n");
+}
+
+/// 名單沒東西可跑、名字不認得：停下，不能變成少跑還算過，也不能留著上一次的紅名單。
+#[test]
+fn a_name_list_that_cannot_be_right_exits_two() {
+    for (i, (flag, names)) in [
+        ("--only", ""),
+        ("--only", "\n"),
+        ("--only", "fake/b\nfake/typo\n"),
+        ("--skip", "b\n"),
+        ("--skip", "fake/a\nfake/b\nfake/c\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (ran, red) = run_named(&format!("tp-names-{i}"), flag, names);
+        assert_eq!(ran.code, Some(2), "{flag} {names:?}：{}", ran.all);
+        assert_eq!(red, None, "{flag} {names:?}");
+        assert!(started(&ran).is_empty(), "{flag} {names:?}");
+    }
+}
+
+/// 兩種名單同時給：不知道要聽哪一個，停下。
+#[test]
+fn skip_and_only_together_exit_two() {
+    let dir = scratch("tp-both-names");
+    std::fs::write(dir.join("n"), "fake/a\n").unwrap();
+    let n = dir.join("n");
+    let n = n.to_str().unwrap();
+    let ran = run_script(&dir, &["--skip", n, "--only", n]);
+    assert_eq!(ran.code, Some(2), "{}", ran.all);
+}
+
+/// 不帶 `--list` 的那條路：文件範例沒過，同時有一個檔也紅。名單要有 `*`，不然只重跑那個檔，範例的紅就不見了。
+/// `cargo` 是假的，照真的那支的格式回一個測試檔。
+#[test]
+fn a_red_doc_example_is_marked_too() {
+    let dir = scratch("tp-doc");
+    let list = write_fakes(&dir, &[fake("a", "exit 1")]);
+    let exe = std::fs::read_to_string(list).unwrap();
+    let exe = exe.split('\t').next().unwrap().to_string();
+    exec_file::write(
+        &dir.join("bin/cargo"),
+        &format!(
+            r#"#!/bin/sh
+case "$*" in
+metadata*) echo '{{"packages":[{{"targets":[{{"test":true,"kind":["test"]}}]}}]}}' ;;
+*--no-run*) echo '{{"reason":"compiler-artifact","profile":{{"test":true}},"executable":"{exe}","manifest_path":"{}/crates/fake/Cargo.toml","target":{{"kind":["test"],"name":"a"}}}}' ;;
+*--doc*) echo 範例壞了; exit 101 ;;
+esac
+"#,
+            dir.display()
+        ),
+    );
+    let path = std::env::var("PATH").unwrap();
+    let mut cmd = clean("bash");
+    cmd.env("PATH", format!("{}:{path}", dir.join("bin").display()))
+        .env("FOREMAN_TEST_LOCK", dir.join("lock"))
+        .arg(dir.join("scripts/test-parallel.sh"));
+    let ran = finish(&dir, cmd);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(ran.all.contains("範例壞了"), "{}", ran.all);
+    let red = std::fs::read_to_string(dir.join("target/checks/red-tests.txt")).unwrap();
+    assert_eq!(red, "fake/a\n*\n");
+}
+
+/// 起測試的那層自己出錯（`xargs` 換成跑完回 5 的）：每個檔都過也不能算過，而且說不出是哪個檔。
+#[test]
+fn a_failing_launcher_is_marked_too() {
+    let dir = scratch("tp-xargs");
+    let list = write_fakes(&dir, &[fake("a", "exit 0")]);
+    exec_file::write(
+        &dir.join("bin/xargs"),
+        "#!/bin/bash\n/usr/bin/xargs \"$@\"\nexit 5\n",
+    );
+    let path = std::env::var("PATH").unwrap();
+    let mut cmd = clean("bash");
+    cmd.env("PATH", format!("{}:{path}", dir.join("bin").display()))
+        .arg(dir.join("scripts/test-parallel.sh"))
+        .arg("--list")
+        .arg(list);
+    let ran = finish(&dir, cmd);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    let red = std::fs::read_to_string(dir.join("target/checks/red-tests.txt")).unwrap();
+    assert_eq!(red, "*\n");
+}
+
+/// 除了紅的檔，還有說不出是哪個檔的紅時，名單多一行 `*`：只重跑名單上的會漏掉它。
+#[test]
+fn a_red_without_a_file_name_is_marked() {
+    let fakes = [fake("a", "exit 1"), fake("b", "exit 0")];
+    let ran = run_fakes_edited("tp-star", &fakes, &[], |s| set_list(s, "first=", "(b b)"));
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    let red = std::fs::read_to_string(ran.dir.join("target/checks/red-tests.txt")).unwrap();
+    assert_eq!(red, "fake/a\n*\n");
+    // 沒回報的那個說得出名字。
+    let fakes = [fake("k", "kill -9 \"$TEST_PARALLEL_RUNNER_PID\"")];
+    let ran = run_fakes("tp-red-missing", &fakes, &[]);
+    let red = std::fs::read_to_string(ran.dir.join("target/checks/red-tests.txt")).unwrap();
+    assert_eq!(red, "fake/k\n");
 }

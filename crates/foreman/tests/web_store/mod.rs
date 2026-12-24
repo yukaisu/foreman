@@ -391,6 +391,24 @@ fn fact_bool(k: &str, v: bool) -> (String, Fact) {
     (k.to_string(), Fact::Bool(v))
 }
 
+/// AI 交的一件剩下的事。
+pub fn left(what: &str, kind: &str, advice: &str) -> SaidLeftover {
+    SaidLeftover {
+        what: what.to_string(),
+        why: "照舊的會看錯".to_string(),
+        kind: kind.to_string(),
+        kind_why: "看過現在的畫面".to_string(),
+        advice: advice.to_string(),
+        drop_as: None,
+        by_job: None,
+        wait_job: None,
+        look_on: None,
+        block: None,
+        block_why: None,
+        join_block: None,
+    }
+}
+
 impl World {
     pub fn empty(test: &str) -> World {
         let dir = temp_dir(test);
@@ -718,25 +736,16 @@ impl World {
     /// 程式合併了、停在收尾：交了兩件剩下的事，都還沒處理。跟 `merging` 一樣開在最後面。
     fn wrapping(&mut self) {
         self.at(440);
-        let id = self.open("wrap_up", "後台店內配置頁改版", WRAP_FLOW, true);
-        let item = |what: &str, kind: &str, advice: &str| SaidLeftover {
-            what: what.to_string(),
-            why: "照舊的會看錯".to_string(),
-            kind: kind.to_string(),
-            kind_why: "看過現在的畫面".to_string(),
-            advice: advice.to_string(),
-            drop_as: None,
-            by_job: None,
-            wait_job: None,
-            look_on: None,
-            block: None,
-            block_why: None,
-            join_block: None,
-        };
         let list = vec![
-            item("示意圖要不要換成新的", "you", "換，照現在的畫面重畫"),
-            item("存檔被擋下時的提示寫錯", "ai", "照畫面上剩下什麼寫"),
+            left("示意圖要不要換成新的", "you", "換，照現在的畫面重畫"),
+            left("存檔被擋下時的提示寫錯", "ai", "照畫面上剩下什麼寫"),
         ];
+        self.wrap("wrap_up", "後台店內配置頁改版", list);
+    }
+
+    /// 一件程式合併了、交了 `list` 這幾件剩下的事、停在收尾的。
+    pub fn wrap(&mut self, key: &'static str, title: &str, list: Vec<SaidLeftover>) -> JobId {
+        let id = self.open(key, title, WRAP_FLOW, true);
         let said = Some(Said::Gave(Gave {
             leftovers: Some(list),
             ..Gave::default()
@@ -748,6 +757,7 @@ impl World {
                 ..Act::new(id, event, P)
             })
             .unwrap();
+        id
     }
 
     /// 小修流程的四件：等你按開始、改太多行、改到畫面、改到 GitHub 自動檢查設定後按過〔交回 wf〕。跟 `merging` 一樣開在最後面。
@@ -1422,6 +1432,12 @@ impl World {
             why: Words::new("加一關").unwrap(),
         };
         self.h.publish_table(p, By::Cli).unwrap()
+    }
+
+    /// 發布一張小修的表：收完的工作拿回剩事時另開的那件照它走。
+    pub fn publish_small_fix(&self) {
+        let table = START_FLOW.replace("start-flow", "small-fix");
+        self.publish(snapshot_of(&table, "做一件事"));
     }
 
     /// 改版：一張表發布第 2 版，改版工作停在先看那關（一件換新版接著走、一件退回重寫、一件拿不準、

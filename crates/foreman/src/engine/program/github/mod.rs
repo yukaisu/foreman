@@ -16,6 +16,7 @@
 
 pub mod body;
 pub mod merge;
+mod no_machine;
 pub mod open_pr;
 pub mod others;
 pub mod push;

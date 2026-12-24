@@ -340,9 +340,11 @@ pub enum Go {
     /// 拿回來；不動版本號。
     Unsnooze,
     Start,
-    /// 放棄；`grasp` 為真時一起存懂多少、要懂到多深（新工作那排）。
+    /// 放棄；`grasp` 為真時一起存懂多少、要懂到多深（新工作那排）；`settle` 為真時，
+    /// 變成這件的剩事一起記成不用做（`not_wanted`）。
     Drop {
         grasp: bool,
+        settle: bool,
     },
     Risk,
     /// 勾或取消勾授權（`input.on`）；merge 那格勾的那一版取自比對值。
@@ -516,7 +518,29 @@ fn drop_any(s: &Seen) -> Result<Go, Why> {
     match s.read {
         // 存的狀態讀不回來的寫不出新狀態，放不掉（`store/apply.rs` 的 `plan_move`）。
         Read::Unreadable(u) if matches!(u.error, StoreError::BadState { .. }) => Err(Why::NotNow),
-        _ => Ok(Go::Drop { grasp: false }),
+        _ => Ok(Go::Drop {
+            grasp: false,
+            settle: not_wanted(s),
+        }),
+    }
+}
+
+/// 停在這幾種時按〔放棄〕是「這件事不做了」：剩事變來的，那件剩事一起記成不用做。
+/// 出錯、超出範圍的不算：那是這次沒做成，剩事回到「收尾」等使用者決定。
+fn not_wanted(s: &Seen) -> bool {
+    // 資料檔記著 PR 已經合掉的：事情做完了，不是不做。剛在 GitHub 上合掉、還沒記到的認不出來。
+    let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
+    match s.kind() {
+        Some(YouKind::ConfirmStart) => true,
+        Some(YouKind::Merge | YouKind::Choose) => !merged,
+        Some(YouKind::Failed) => s.needs_merge_press(),
+        Some(YouKind::Other) => s.other() == Some("after_cancelled"),
+        Some(_) => false,
+        // 停在收尾的畫面也是 waiting，但它還有剩事，放不掉。
+        None => {
+            s.state == Some("waiting")
+                && s.ok().is_some_and(|r| r.row.job.status == Status::Pending)
+        }
     }
 }
 
@@ -754,6 +778,7 @@ pub static ROWS: &[Row] = &[
                 s.kind(),
                 Some(YouKind::Failed | YouKind::ChildCancelled | YouKind::Other | YouKind::Scope)
             ) || matches!(s.read, Read::Unreadable(_))
+                || not_wanted(s)
         },
         judge: drop_any,
     },
@@ -833,7 +858,13 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         shows: undecided,
-        judge: |_| Ok(Go::Drop { grasp: true }),
+        // 還沒決定去處就放棄，也是決定不做。
+        judge: |_| {
+            Ok(Go::Drop {
+                grasp: true,
+                settle: true,
+            })
+        },
     },
     Row {
         button: "B33",

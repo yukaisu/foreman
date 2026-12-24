@@ -35,7 +35,7 @@
 //                                                   另起一支假 GitHub 的控制程式，按到合併、中途砍控制程式同一埠重起、另一件合併一直回錯後〔再試〕，
 //                                                   每個停下等你的地方寬 1000、500 各截一張 stage4-*.png，乙類 25 件結果寫 stage4-乙類25件.md）
 //                                                   暫存資料放 /dev/shm（沒有那個資料夾才放系統暫存區），硬碟忙不忙不影響
-//                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑，換正式版時 promote 也跑
+//                                                   PR 上不跑這一種（要先編出執行檔、起真的控制程式），合併後的大檢查才跑：改到網頁後端的線標可合併前在本機跑，換正式版時 promote 也跑
 //   node scripts/web-check.mjs --stage-four <執行檔>  只走整關驗收那段（截圖寫到 --out 或 target/web-shots-real/）
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -1440,6 +1440,53 @@ async function checkWrap(browser, url, fx) {
     await page.click(b24);
     if (!(await page.waitForSelector(`#wrap [data-job="${id}"]`, { state: 'detached', timeout: 5000 }).then(() => true, () => false))) bad.push('合併完那件還在收尾裡');
     if (presses.n - before !== 1) bad.push(`收尾的〔合併〕按兩下送了 ${presses.n - before} 次，該是 1 次`);
+
+    // 〔拿回來〕：按一下就送、只送一次，結果寫在「收尾」標題下面；兩種寬度那顆都留在自己那件裡。
+    const back = `${fold} [data-item="${fx.snapshot.wrap_up.dropped[0].id}"]`;
+    const b81 = `${back} button[data-button="B81"]`;
+    const from = presses.n;
+    await page.click(b81);
+    if (!(await appear(page, '#wrap .took .res[data-result="ok"]', 5000))) bad.push('按了〔拿回來〕，「收尾」標題下面沒寫結果');
+    else if ((await page.textContent('#wrap .took')) !== '完成：放回「收尾」了') bad.push(`〔拿回來〕之後寫「${await page.textContent('#wrap .took')}」`);
+    if (presses.n - from !== 1) bad.push(`〔拿回來〕按一下送了 ${presses.n - from} 次，該是 1 次`);
+    // 截圖：收尾區，與停在〔開始〕〔合併〕那兩件的面板（合併那件剛合掉，先重開頁面）。
+    const at = (kind) => fx.snapshot.jobs.find((j) => j.you?.kind === kind).id;
+    for (const [name, open] of [['take-back', null], ['drop-start', at('confirm_start')], ['drop-merge', at('merge')]]) {
+      if (open) {
+        await page.goto(url, { waitUntil: 'load' });
+        if (!(await waitReady(page))) return [...bad, `${name}：重開後頁面沒畫完`];
+        await page.click(`#wrap [data-job="${open}"] button[data-button="B10"]`);
+        if (!(await appear(page, '#panel .pf button[data-button="B23"]', 5000))) bad.push(`工作 ${open} 的面板沒有〔放棄〕`);
+        const foot = await page.textContent('#panel .pf');
+        if (!foot.includes('「收尾」裡那件剩事一起記成不用做')) bad.push(`工作 ${open} 的〔放棄〕沒寫剩事會去哪：${foot}`);
+      }
+      for (const width of WIDTHS) {
+        await page.setViewportSize({ width, height: HEIGHT });
+        const m = await measure(page);
+        if (m.hscroll || m.findings.length) bad.push(`${name} 寬 ${width} ${m.hscroll ? '有橫向捲動' : m.findings[0].detail}`);
+        if (!open) {
+          const out = await page.evaluate(([li, b]) => {
+            const [a, c] = [li, b].map((s) => document.querySelector(s).getBoundingClientRect());
+            return c.top < a.top || c.bottom > a.bottom || c.right > a.right + 1;
+          }, [back, b81]);
+          if (out) bad.push(`寬 ${width}〔拿回來〕跑到那件外面`);
+          await page.locator(b81).scrollIntoViewIfNeeded();
+        }
+        await snap(page, { path: join(outDir(), `wrap-up-${name}-${width}.png`) });
+      }
+      await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
+    }
+    // 還沒決定去處的那排（左欄「還沒決定」）：從剩事來的，〔放棄〕旁邊也要寫剩事會去哪。
+    await page.click('#side [data-entry="undecided"]');
+    if (!(await appear(page, '#panel .dropnote', 5000))) bad.push('還沒決定去處那排的〔放棄〕旁邊沒寫剩事會去哪');
+    else if (!(await page.textContent('#panel .dropnote')).includes('那件剩事一起記成不用做')) bad.push(`還沒決定去處那排寫「${await page.textContent('#panel .dropnote')}」`);
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      const m = await measure(page);
+      if (m.hscroll || m.findings.length) bad.push(`drop-undecided 寬 ${width} ${m.hscroll ? '有橫向捲動' : m.findings[0].detail}`);
+      await snap(page, { path: join(outDir(), `wrap-up-drop-undecided-${width}.png`) });
+    }
+    await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
     return bad;
   });
 }
@@ -3991,6 +4038,7 @@ async function walkShared(browser, bin, out, bad) {
     bad.push(...(await pressFromBothNames(browser, f)));
     bad.push(...(await walkMore(browser, f, look)));
     bad.push(...(await walkWrap(browser, f, look)));
+    bad.push(...(await walkDrop(browser, f, look)));
     bad.push(...(await walkAsk(browser, f, look)));
     bad.push(...(await walkChat(browser, f, look)));
     bad.push(...(await walkUpgrade(browser, f, look)));
@@ -4410,6 +4458,97 @@ kind = "gate"
 title = "收尾"
 ask = "wrap_up"
 `;
+
+// 小修的縮小版：寫要改什麼 → 等你按〔開始〕。收完的工作拿回剩事時，另開的那件照它走。
+const SMALL_TABLE = `format = 8
+name = "small-fix"
+title = "小修"
+
+[[step]]
+id = "brief"
+kind = "ai"
+prompt = "prompts/brief.md"
+gives = ["direction"]
+
+[[step]]
+id = "start-ok"
+kind = "gate"
+title = "開始"
+ask = "confirm_start"
+reject_to = "brief"
+`;
+
+// 放棄等日子的小修、再拿回來，兩種各一次：剩下它的那件工作還有一件沒處理的放回清單；只剩這一件的（那件工作已經收完）另開一件。
+async function walkDrop(browser, f, look) {
+  const bad = [];
+  const run = promisify(execFile);
+  const cli = async (...args) => (await run(f.exe, [...args, '--db', f.db])).stdout;
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const home = () => page.evaluate(async () => (await fetch('api/home', { cache: 'no-store' })).json());
+  try {
+    await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
+    await page.reload({ waitUntil: 'load' });
+    if (!(await waitReady(page))) return ['放棄再拿回來：頁面沒畫完'];
+    const dir = join(dirname(f.db), 'drop');
+    await mkdir(join(dir, 'prompts'), { recursive: true });
+    await writeFile(join(dir, 'small.toml'), SMALL_TABLE);
+    await writeFile(join(dir, 'prompts', 'brief.md'), `寫要改什麼。\nfake: form ${JSON.stringify({ texts: [{ kind: 'direction', body: '把字改對。' }], summary: { want: '字寫對', outcome: '看得到對的字', not_doing: '不動別的字', how: ['改那一行'] } })}\n`);
+    await cli('table', 'publish', join(dir, 'small.toml'), '--why', '走一遍要用');
+    await writeFile(join(dir, 'table.toml'), WRAP_TABLE);
+    for (const [n, whats, want] of [
+      ['還沒收完', ['按鈕太擠', '圖示要不要換'], '完成：放回「收尾」了'],
+      ['收完了', ['欄名寫錯'], '完成：另開了一件「欄名寫錯」，寫好要改什麼會停下等你'],
+    ]) {
+      const tell = (s) => bad.push(`放棄再拿回來（${n}）：${s}`);
+      const left = whats.map((what) => ({ what, why: '看不清楚', kind: 'you', kind_why: '要你選', advice: '改掉' }));
+      await writeFile(join(dir, 'prompts', 'handoff.md'), `交剩下的事。\nfake: form ${JSON.stringify({ leftovers: left })}\n`);
+      const no = (s) => Number(/工作 (\d+)/.exec(s)?.[1]);
+      const source = no(await cli('job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', `大改版${n}`, '--now'));
+      const row = `#wrap [data-block] li:has-text("${whats[0]}")`;
+      if (!(await appear(page, row, 30_000))) { tell('等不到剩下的事'); continue; }
+      const item = (await home()).wrap_up.blocks.flatMap((b) => b.items).find((x) => x.what === whats[0] && x.from.id === source).id;
+      const fix = no(await cli('job', 'new', 'small-fix', '--project', 'shop', '--title', whats[0], '--not-before', '+2d', '--now'));
+      await cli('job', 'settle', String(item), '--job', String(fix), '--said', '等兩天再改');
+      const fold = '[data-fold="wrap-idle"]';
+      const unfold = async () => {
+        if (!(await page.evaluate((s) => document.querySelector(s)?.open, fold))) await page.click(`${fold} summary`);
+      };
+      const idle = `${fold} [data-item="${item}"] button.crumb`;
+      if (!(await appear(page, idle, 10_000))) { tell('等日子的那件不在「現在不用你的」'); continue; }
+      await unfold();
+      await page.click(idle);
+      const b23 = '#panel .pf button[data-button="B23"]';
+      if (!(await appear(page, b23, 5000))) { tell('等日子的那件面板沒有〔放棄〕'); continue; }
+      const foot = await page.textContent('#panel .pf');
+      if (!foot.includes('那件剩事一起記成不用做')) tell(`〔放棄〕旁邊寫「${foot}」`);
+      await page.click(b23);
+      await page.fill('#panel .pf .reason input', '不想做了');
+      await gap(page);
+      await page.click(b23);
+      const b81 = `${fold} [data-item="${item}"] button[data-button="B81"]`;
+      if (!(await appear(page, b81, 10_000))) { tell('放棄後那件不在「最近劃掉的」'); continue; }
+      if (!(await page.textContent(`${fold} [data-item="${item}"]`)).includes('不想做了')) tell('「最近劃掉的」沒寫放棄的原因');
+      await unfold();
+      await look(`drop-${source}-1-gone`, page);
+      await page.click(b81);
+      if (!(await appear(page, '#wrap .took .res[data-result="ok"]', 10_000))) { tell(`拿回來沒成功：${await page.textContent(`${fold} [data-item="${item}"]`).catch(() => '那件不見了')}`); continue; }
+      const got = await page.textContent('#wrap .took');
+      if (got !== want) tell(`拿回來寫「${got}」，該是「${want}」`);
+      if (await page.$(b81)) tell('拿回來之後還在「最近劃掉的」');
+      if (!(await appear(page, `#wrap [data-block] [data-item="${item}"]`, 30_000))) tell('拿回來之後那件沒回到要你的清單');
+      // 另開的那件寫好要改什麼要真的停在〔開始〕，不是停在失敗。
+      const wrote = `#wrap [data-block] [data-item="${item}"] .wt span:has-text("AI 寫好要改什麼了")`;
+      if (whats.length === 1 && !(await appear(page, wrote, 30_000))) tell(`另開的那件沒停在〔開始〕：${await page.textContent(`#wrap [data-block] [data-item="${item}"]`)}`);
+      await look(`drop-${source}-2-back`, page);
+    }
+    bad.push(...consoleErrors.map((e) => `放棄再拿回來：主控台錯誤：${e}`));
+  } catch (e) {
+    bad.push(`放棄再拿回來：走到一半丟錯：${e.message.split('\n')[0]}`);
+  } finally {
+    await page.close();
+  }
+  return bad;
+}
 
 // 收尾走一遍：假 AI 交一件要使用者決定的剩事，首頁自己長出那一塊與剛做完；按〔帶我討論〕〔討論結果〕，
 // 剪貼簿那句的指令原封不動拿去跑（換個資料夾跑，像貼到別的對話），要印出那一塊、那件工作。

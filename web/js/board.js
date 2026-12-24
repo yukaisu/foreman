@@ -33,6 +33,13 @@ export const PLACES = ['undecided', 'later', 'this_week', 'paused', 'done', 'dro
 // 查表一律只認自己的鍵：後端給了 `constructor`、`toString` 這類名字時，不會查到物件原型上的函式。
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 
+const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+
+// 這件工作是不是從剩事變來的。還沒有結果的剩事，它那一塊一定還在 blocks，所以還在走的工作查得到。
+export function fromLeftover(snapshot, job) {
+  return objects(snapshot?.wrap_up?.blocks).some((b) => objects(b.items).some((x) => x.job?.id === job.id));
+}
+
 const isUnreadable = (j) => j?.state === 'failed' && j?.you?.kind === 'unreadable';
 
 // 這件該不該畫在總表（等你組最下面那行的新工作另算）：本週的，加上不管去處都算的讀不出來。
