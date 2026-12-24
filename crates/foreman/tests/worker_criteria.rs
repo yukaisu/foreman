@@ -431,6 +431,11 @@ fn a_fix_round_cannot_take_back_look_first() {
     for (first, again, want) in [
         (Some("改到登入"), Some("不用"), Some("改到登入")),
         (Some("改到登入"), None, Some("改到登入")),
+        (
+            Some("改到登入"),
+            Some("改到登入，也關掉測試"),
+            Some("改到登入，也關掉測試"),
+        ),
         (Some("不用"), Some("改到登入"), Some("改到登入")),
         (Some(" 不用 "), Some("不用"), Some("不用")),
         (None, Some("不用"), Some("不用")),

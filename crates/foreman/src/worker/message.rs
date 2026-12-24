@@ -428,7 +428,7 @@ impl Summary {
     }
 
     /// 沒交的那幾句沿用 `before` 的。整個拆開寫：之後多一句，這裡漏了就編不過。
-    /// 「要不要先給你看」例外：`before` 說過要看，這一輪改口也留 `before` 的。補正是為了別的東西重交整張表，
+    /// 「要不要先給你看」例外：`before` 說過要看，這一輪改口成「不用」也留 `before` 的。補正是為了別的東西重交整張表，
     /// 順手填的「不用」蓋掉它，開著〔做到好〕就會自己合。
     fn fill_from(&mut self, before: Summary) {
         fn keep<T>(now: &mut Option<T>, old: Option<T>) {
@@ -455,10 +455,8 @@ impl Summary {
         keep(&mut self.how, how);
         keep(&mut self.not_doing, not_doing);
         keep(&mut self.review_note, review_note);
-        if look_first
-            .as_deref()
-            .is_some_and(|s| s.trim() != LOOK_FIRST_NO)
-        {
+        let no = |s: &String| s.trim() == LOOK_FIRST_NO;
+        if look_first.as_ref().is_some_and(|s| !no(s)) && self.look_first.as_ref().is_some_and(no) {
             self.look_first = None;
         }
         keep(&mut self.look_first, look_first);
