@@ -687,6 +687,31 @@ impl Reader {
             .optional()?)
     }
 
+    /// 這台電腦最近一次整套檢查，結論是過才回。先挑最新的再看結論：最近一次紅了，不能拿前一次過的。
+    /// `re_registered` 比的是那次執行開始的時間，不是跑完的（`checks.at`）：用哪支腳本在開跑時就定了。
+    pub fn last_full_local(&self, job: JobId) -> Result<Option<super::LocalPass>, StoreError> {
+        let sql = "SELECT c.head, c.total, json_array_length(c.skipped), \
+                   (SELECT count(DISTINCT value) FROM json_each(c.flaky)), coalesce(c.script_changed, 1), \
+                   coalesce((SELECT p.updated_at >= r.started_at FROM runs r JOIN jobs j ON j.id = r.job_id \
+                     JOIN projects p ON p.name = j.project WHERE r.job_id = c.job_id AND r.run = c.run), 1), \
+                   c.at, coalesce(c.outcome, '') = 'passed' \
+                   FROM checks c WHERE c.job_id = ?1 AND c.place = 'local' AND c.full = 1 AND c.head IS NOT NULL \
+                   ORDER BY c.run DESC LIMIT 1";
+        let row = self.conn.query_row(sql, [job], |r| {
+            let pass = super::LocalPass {
+                head: r.get(0)?,
+                total: r.get(1)?,
+                skipped: r.get(2)?,
+                flaky: r.get(3)?,
+                script_changed: r.get(4)?,
+                re_registered: r.get(5)?,
+                at: r.get(6)?,
+            };
+            Ok((pass, r.get::<_, bool>(7)?))
+        });
+        Ok(row.optional()?.and_then(|(pass, ok)| ok.then_some(pass)))
+    }
+
     /// 還沒收完的收尾（`todo`、`retry`、`running`），照工作編號排，連工作現在是不是放棄的（巡查的工人層每輪走一次）。
     pub fn open_tidies(&self) -> Result<Vec<super::Tidy>, StoreError> {
         let sql = format!(

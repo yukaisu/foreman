@@ -19,6 +19,8 @@ pub mod exec_file;
 #[path = "../fake_gitleaks/mod.rs"]
 pub mod fake_gitleaks;
 
+pub mod no_machine;
+
 use foreman::engine::program::github::{merge, open_pr, push, wait_ci};
 use foreman::engine::program::message::{
     FORMAT, OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome,
@@ -262,6 +264,7 @@ impl Site {
             body: (action == "open-pr").then(|| format!("工作 {job} 的內文 r{run}")),
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
             carried_allowed: action == "merge",
+            local: None,
             poll_ms: Some(10),
             no_checks_ms: Some(2_000),
             errors_ms: None,

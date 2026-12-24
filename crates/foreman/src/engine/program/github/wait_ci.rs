@@ -13,7 +13,7 @@
 //! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
-//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就停下，不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
+//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，不能代替就停下），不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 停下（沒有檢查不算過）。
 
@@ -22,7 +22,7 @@ use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::no_machine::{self, Known, settle};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
-    merged_elsewhere, need, others, passed, retrying, short, wrong_base,
+    local_pass, merged_elsewhere, need, others, passed, retrying, short, wrong_base,
 };
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
@@ -52,6 +52,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let mut want = pr.head.clone();
     let before = pr.others.clone().unwrap_or_default();
     let mut known = Known::default();
+    let mut posted = None;
     retrying(&ctx, "等 CI ", mark, |mark| {
         let n = pr.number.to_string();
         let v = match gh_json(ctx.gh.call(
@@ -113,6 +114,15 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Ok(ci) => ci,
             Err(step) => return Ok(step),
         };
+        let ci = match ci {
+            Ci::NotStarted(off) => {
+                match local_pass::stand_in(&ctx, pr.number, &want, &off, &mut posted, mark)? {
+                    Some(step) => return Ok(step),
+                    None => Ci::Green,
+                }
+            }
+            other => other,
+        };
         let mut theirs = None;
         // 控制程式那份不在（只有收尾後手動重跑）就不動清單：合併那格一開頭就會停下。
         if matches!(ci, Ci::Red(_) | Ci::Green) && git_dir(control).is_dir() {
@@ -128,11 +138,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             }),
             Ci::Green => Step::done(passed(Some(said(&want, MERGEABLE, theirs)))),
             Ci::Running => Step::Wait,
-            Ci::NotStarted {
-                names,
-                said,
-                some_green,
-            } => no_machine::stopped(pr.number, &names, &said, some_green),
+            // 上面換掉了，走不到；真的走到就停下，不當成過。
+            Ci::NotStarted(off) => no_machine::stopped(pr.number, &off, None, false),
             Ci::AllSkipped => Step::done(broken(format!(
                 "PR #{} 的檢查全部跳過，不算過（草稿 PR 有些 repo 不跑檢查）；讓它真的跑一輪再按重試",
                 pr.number
@@ -188,14 +195,20 @@ pub enum Ci {
     Red(Vec<String>),
     Green,
     Running,
-    /// 沒有真的紅，但有幾關 GitHub 沒開機器跑（只有 `no_machine::settle` 會回）：哪幾關、GitHub 那句說明、有沒有別關是綠的。
-    NotStarted {
-        names: Vec<String>,
-        said: String,
-        some_green: bool,
-    },
+    /// 沒有真的紅，但有幾關 GitHub 沒開機器跑（只有 `no_machine::settle` 會回）。要當成過只准走 `local_pass::stand_in`。
+    NotStarted(Off),
     AllSkipped,
     Nothing,
+}
+
+/// GitHub 沒開機器的那幾關。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Off {
+    pub names: Vec<String>,
+    /// GitHub 那句說明；有一關不是付款原因時是它的。
+    pub said: String,
+    /// 有沒有別關是綠的。
+    pub some_green: bool,
 }
 
 /// 清單上一列的名字。
