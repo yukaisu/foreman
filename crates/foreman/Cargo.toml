@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 build = "build.rs"
+# 測試檔編成一支（tests/all/main.rs），不各編一支；新的測試檔要在那裡登記，漏了 every_test_file_is_listed 會紅。
+autotests = false
 
 [lints]
 workspace = true
@@ -31,3 +33,35 @@ toml.workspace = true
 [[example]]
 name = "foreman-next"
 path = "tests/next_version/next.rs"
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+# 下面六個各自一支：會改到、或會量到整個程序共用的東西，跟別的檔擠在同一個程序會互相弄紅。
+# 改環境變數的四個。
+[[test]]
+name = "door_gate"
+path = "tests/door_gate.rs"
+
+[[test]]
+name = "github_no_gh"
+path = "tests/github_no_gh.rs"
+
+[[test]]
+name = "github_own_login"
+path = "tests/github_own_login.rs"
+
+[[test]]
+name = "workspace_home"
+path = "tests/workspace_home.rs"
+
+# 換掉整個程序共用的改版清單。
+[[test]]
+name = "swap_kill"
+path = "tests/swap_kill.rs"
+
+# 量整個程序最多吃多少記憶體。
+[[test]]
+name = "guard_prints"
+path = "tests/guard_prints.rs"

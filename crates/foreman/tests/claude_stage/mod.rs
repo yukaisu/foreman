@@ -3,9 +3,9 @@
 //! 用它的測試檔要在最上層宣告 `mod engine_common; mod store_common; mod worker_common;`。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::engine_common;
-use crate::store_common::snapshot_of;
-use crate::worker_common::{Running, temp_dir};
+use super::engine_common;
+use super::store_common::snapshot_of;
+use super::worker_common::{Running, temp_dir};
 use foreman::cmd_run::{runs_dir, work_dir};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
@@ -56,7 +56,7 @@ pub fn share_versions(db: &Path) {
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(&shared, &link).unwrap();
     if let Some(dir) = db.parent() {
-        crate::worker_common::scratch::keep(dir);
+        super::worker_common::scratch::keep(dir);
     }
 }
 

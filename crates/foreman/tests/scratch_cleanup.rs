@@ -108,7 +108,7 @@ fn run_self(
 ) -> (Vec<String>, String) {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--ignored", "--exact"])
-        .args(tests)
+        .args(tests.iter().map(|t| scratch::test_name(module_path!(), t)))
         .arg(format!("--test-threads={threads}"))
         .env(PROBE, probe);
     match tmpdir {

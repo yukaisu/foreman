@@ -4,8 +4,8 @@
 //! 情境與答案表的說明在 `upgrade_hundred.rs` 檔頭。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::engine_common::{at, log_keys, log_path, status, tables_dir};
-use crate::store_common::{self, bring_in_and_start, clock, move_to, send, temp_dir};
+use super::engine_common::{at, log_keys, log_path, status, tables_dir};
+use super::store_common::{self, bring_in_and_start, clock, move_to, send, temp_dir};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Dispatch, Engine, Hand};
 use foreman::store::read::Reader;

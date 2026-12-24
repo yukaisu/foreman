@@ -3,8 +3,8 @@
 //! 用的一方自己引 `exec_file`、`fake_gitleaks`、`http_common`、`kill_common`、`worker_common`。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::kill_common::Stage;
-use crate::{exec_file, fake_gitleaks, http_common};
+use super::kill_common::Stage;
+use super::{exec_file, fake_gitleaks, http_common};
 use foreman::store::Read;
 use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::message::read_order;

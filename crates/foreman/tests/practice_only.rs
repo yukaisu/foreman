@@ -15,7 +15,7 @@ use foreman::store::writer::Writer;
 use foreman::store::{By, Project, StoreError};
 use std::path::Path;
 use std::process::{Command, Output};
-use store_common::{clock, temp_dir};
+use store_common::{clock, scratch, temp_dir};
 
 fn project(remote: Option<&str>) -> Project {
     Project {
@@ -144,7 +144,10 @@ fn changing_the_environment_does_not_move_the_real_place() {
     let o = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "the_real_place_comes_from_the_account_not_the_environment",
+            &scratch::test_name(
+                module_path!(),
+                "the_real_place_comes_from_the_account_not_the_environment",
+            ),
         ])
         .env("HOME", &dir)
         .env("XDG_DATA_HOME", dir.join("data"))

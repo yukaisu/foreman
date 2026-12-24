@@ -2,8 +2,8 @@
 //! 寫入與巡查讀同一個假時鐘：固定的時鐘會讓「時間到了」一直被寫入那邊拒絕。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::engine_common::{Crash, DyingStore, FakeClock, Point, log_path, tables_dir};
-use crate::store_common::{self, NOW, passed, readable, snapshot_of, temp_dir};
+use super::engine_common::{Crash, DyingStore, FakeClock, Point, log_path, tables_dir};
+use super::store_common::{self, NOW, passed, readable, snapshot_of, temp_dir};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand, Report};
 use foreman::store::read::Reader;

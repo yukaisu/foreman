@@ -2,7 +2,7 @@
 //! 會自己交回結果的假工人、一直巡到全部結束的小工具、寫入與巡查讀同一個值的假時鐘。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::store_common::{NOW, snapshot_of};
+use super::store_common::{NOW, snapshot_of};
 use foreman::engine::outside::{AppendLog, Outside};
 use foreman::engine::{Dispatch, Engine, Hand, Report, Store};
 use foreman::store::read::Reader;
