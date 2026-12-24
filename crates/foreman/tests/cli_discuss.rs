@@ -190,6 +190,10 @@ fn every_item_says_where_it_stands() {
     t.written(job);
     move_to(&t.h, job, Move::To(Shelf::Paused), Actor::Program).unwrap();
     move_to(&t.h, job, Move::To(Shelf::ThisWeek), Actor::Program).unwrap();
+    let (asked, job) = fixed(&mut t, "原因是問句");
+    t.written(job);
+    let seen = t.row(job).version;
+    drop_job(&t.h, job, "真的嗎？", Actor::Cli { seen }).unwrap();
     let (into, job) = fixed(&mut t, "併掉的");
     t.written(job);
     move_to(&t.h, job, Move::MergeInto { into: 1 }, Actor::Program).unwrap();
@@ -217,6 +221,9 @@ fn every_item_says_where_it_stands() {
     t.publish(&SMALL.replace("ask = \"confirm_start\"", "ask = \"merge\""));
     let (merge, job) = fixed(&mut t, "等合併");
     t.written(job);
+    t.publish(&SMALL.replace("ask = \"confirm_start\"", "ask = \"start\""));
+    let (ready, job) = fixed(&mut t, "核准過等開始");
+    t.written(job);
     t.left(vec![item("還沒談", "you"), item("談好了", "you")]);
     let last = t.reader().blocks(None).unwrap().last().unwrap().items[0].id;
     let how = SettleHow::Done {
@@ -242,6 +249,8 @@ fn every_item_says_where_it_stands() {
         (away, "移到「暫停」了，不用跟他談"),
         (back, "還沒按〔開始〕，請他在首頁按"),
         (into, "併進工作 1 了"),
+        (asked, "放棄了：真的嗎？要他決定"),
+        (ready, "停下來等他在首頁按"),
         (undecided, "還沒決定哪週做，請他在首頁"),
         (broken, "出錯停住"),
         (asks, "有題目等他在首頁答"),
