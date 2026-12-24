@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! GUARD_LINES=/tmp/lines.txt GUARD_ORDER=…/order.json \
-//!   cargo test --locked -p foreman --test guard_lines -- --ignored --nocapture
+//!   cargo test --locked -p foreman --test all guard_lines:: -- --ignored --nocapture
 //! ```
 //! 應該看到每行一筆 `不准（規則 github-write）｜gh pr merge 1` 或 `准｜git status`，最後 `test result: ok.`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]

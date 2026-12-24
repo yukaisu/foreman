@@ -453,8 +453,7 @@ fn want_places(n: usize) -> Vec<(i64, String, bool)> {
         .collect()
 }
 
-const REGENERATE: &str =
-    "cargo test --locked -p foreman --test store_migrations -- --ignored write_sample_for_latest";
+const REGENERATE: &str = "cargo test --locked -p foreman --test all store_migrations::write_sample_for_latest -- --ignored";
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

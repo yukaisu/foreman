@@ -683,7 +683,7 @@ fn can_matches_what_the_store_accepts() {
 
 /// 量讀全部的時間：1,000 件同一份表，每件各讀回一次凍結。
 /// CI 不跑（`#[ignore]`）：時間看機器，放進 CI 只會偶爾誤紅。改讀取這段程式的人在發 PR 前手動跑一次
-/// （`cargo test --locked -p foreman --test store_read_each -- --ignored --nocapture thousand_jobs_one_table`），
+/// （`cargo test --locked -p foreman --test all store_read_each::thousand_jobs_one_table -- --ignored --nocapture`），
 /// 毫秒數寫進 PR。刻意只印數字、不斷言：超過 200 毫秒由寫 PR 的人停下，另開線想快取。
 #[test]
 #[ignore]

@@ -17,7 +17,7 @@
 //! `foreman_core::upgrade::ANSWER_FORMAT` 的人，合併前在本機跑（沒跑第 3 支會紅）；改到 `foreman_core::upgrade::input`
 //! 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法、補判那行「上一輪」判了什麼）的人也要跑，
 //! 這半沒有程式守（步驟表多一個欄位不算）：
-//!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture
+//!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all upgrade_judge_real:: -- --ignored --nocapture
 //! 第一次在一台機器上跑，先照 tests/claude_real.rs 檔頭只跑它的第 1 支，確認不會清掉舊對話紀錄。
 //!
 //! 邊界：控制程式、工人、Claude Code、模型、改版用的表與題目檔都是 repo 裡真的；被改版的小表與 7 件舊工作是測試寫的，
@@ -78,7 +78,7 @@ fn judge_fingerprint() -> String {
     fingerprint(body.as_bytes())
 }
 
-const RERUN: &str = "PATH=\"$HOME/.local/bin:$PATH\" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture";
+const RERUN: &str = "PATH=\"$HOME/.local/bin:$PATH\" cargo test --locked -p foreman --test all upgrade_judge_real:: -- --ignored --nocapture";
 
 // ---- 被改版的小表與 7 件情境 ----
 

@@ -920,7 +920,7 @@ fn line_labels_follow_the_shared_list() {
 
 /// 1,000 件、每件有幾列附帶資料時，整包要在 1 秒內：首頁每次打開與每次有變都要組一包。
 /// CI 不跑（`#[ignore]`）：時間看機器，放進 CI 只會偶爾誤紅。改讀取或組資料的人發 PR 前手動跑：
-/// `cargo test --locked -p foreman --test web_data -- --ignored --nocapture thousand_jobs_home`，毫秒數寫進 PR。
+/// `cargo test --locked -p foreman --test all web_data::thousand_jobs_home -- --ignored --nocapture`，毫秒數寫進 PR。
 #[test]
 #[ignore]
 fn thousand_jobs_home() {

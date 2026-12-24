@@ -24,7 +24,7 @@ use web_common::{doc, mapping_rows, repo, row_matches};
 use web_store::World;
 
 const REWRITE: &str =
-    "FOREMAN_WRITE_FIXTURES=1 cargo test --locked -p foreman --test web_fixtures_store";
+    "FOREMAN_WRITE_FIXTURES=1 cargo test --locked -p foreman --test all web_fixtures_store::";
 const NAME: &str = "from-store";
 
 /// 要寫的每個檔：相對於 `web/fixtures/` 的路徑 → 內容。
