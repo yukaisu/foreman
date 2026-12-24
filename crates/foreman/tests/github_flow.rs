@@ -333,7 +333,7 @@ fn main_moves(order: &program_message::ProgramOrder) {
 
 /// 實作那格：每次進格把 `src/lib.rs` 改成不同的內容（取回才有改動可存）。單數號的工作改第一行
 /// （`pub fn a() { 第幾次; }`），雙數號的改最後一行（`pub fn b() { 第幾次; }`）：兩件改同一個檔的不同段。
-/// 檔裡有衝突記號時（合併那格交回衝突、退回實作）：場地資料夾有 `keep-markers` 就一次照原樣交（記號留著），
+/// 檔裡有衝突記號時（等檢查或合併那格交回衝突、退回實作）：場地資料夾有 `keep-markers` 就一次照原樣交（記號留著），
 /// 有 `take-mine` 就全選這件的寫法（`<<<<<<<` 到 `=======` 那段），都沒有就寫成解好的內容。
 fn ai_does(order: &Order) {
     if order.step_name != "implement" {

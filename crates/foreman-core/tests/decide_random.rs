@@ -289,7 +289,7 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
                 run: *run,
                 reason: reason(),
             },
-            // 衝突只有合併那類格子會回報；送給別的格子也要守得住（照沒做完停下）。
+            // 衝突只有等檢查、合併那類格子會回報；送給別的格子也要守得住（照沒做完停下）。
             7 => Event::Conflicted {
                 run: *run,
                 reason: reason(),

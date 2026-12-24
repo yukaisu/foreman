@@ -235,3 +235,15 @@ fn a_newer_version_on_the_branch_is_waited_for() {
     s.hub_set(|st| st.faults.lag = 3);
     assert_eq!(conflict(wait_ci(&s, &pr)).1.head, newer);
 }
+
+/// 控制程式那份不在：算不了衝突，照檢查走。
+#[test]
+fn without_the_control_copy_the_checks_decide() {
+    let (s, pr) = opened("wc-no-control");
+    s.on_main("same", &[("src/lib.rs", Some(THEIRS))]);
+    s.hub_set(|st| {
+        st.faults.ci.insert(pr.head.clone(), FakeCi::Green);
+    });
+    std::fs::remove_dir_all(s.control(1)).unwrap();
+    assert_passed(wait_ci(&s, &pr));
+}

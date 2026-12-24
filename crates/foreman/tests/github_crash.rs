@@ -15,9 +15,11 @@
 mod workspace_common;
 
 use foreman::engine::program::message::{PrSaid, ProgramOutcome};
-use foreman::workspace::{REF_AI_HEAD, REF_HANDING, REF_MERGING, read_ref};
+use foreman::workspace::{REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, read_ref};
 use std::cell::Cell;
-use workspace_common::{Site, act_with, now_ms, pr_of, sh_git, site};
+use workspace_common::{
+    Site, act_with, assert_passed, fake_gitleaks, now_ms, pr_of, sh_git, site, write_exec,
+};
 
 const ACTIONS: [&str; 4] = ["push-branch", "open-pr", "wait-ci", "merge"];
 const BRANCH: &str = "foreman/1217-1";
@@ -533,7 +535,43 @@ fn crash_while_putting_a_half_handed_conflict_back_changes_nothing() {
             let control = s.control(1);
             assert_eq!(sh_git(&control, &["status", "--porcelain"]), "");
             assert_eq!(read_ref(&control, REF_HANDING).unwrap(), None);
+            // 下一次實作從這份內容開始：還是帶記號的那份的話，記號會被當成解好的交回來。
+            let tree = sh_git(&control, &["rev-parse", "HEAD^{tree}"]);
+            let ai = read_ref(&control, REF_AI_TREE).unwrap();
+            assert_eq!(ai.as_deref(), Some(tree.trim()), "{first}、{undo}");
         }
+    }
+}
+
+/// 記下原本在哪、還沒動到 AI 那份就被砍：AI 那份還沒取回的改動不能洗掉。
+#[test]
+fn crash_before_touching_the_ai_copy_keeps_what_is_in_it() {
+    let (s, pr) = opened("ghc-keep-ai");
+    same_line(&s, "same", 9);
+    kill_at(&s, &pr, "wait-ci:handing").unwrap_err();
+    std::fs::write(s.ai(1).join("new.txt"), "還沒取回\n").unwrap();
+    s.on_main("back", &[("src/lib.rs", Some(b"pub fn a() {}\n"))]);
+    assert_passed(wait_ci(&s, &pr));
+    assert!(s.ai(1).join("new.txt").exists());
+}
+
+/// 合併那格把主分支併好、還沒推就停下，退回等檢查；別人又推一個、又衝突、交到一半被砍：那個提交照樣列得出來。
+#[test]
+fn crash_with_an_unpushed_merge_in_still_lists_someone_elses_commit() {
+    for (i, step) in handing_steps("unpushed").iter().enumerate() {
+        let (s, pr) = opened(&format!("ghc-unpushed-{i}"));
+        s.on_main("news", &[("news.txt", Some(b"x\n"))]);
+        write_exec(&s.gitleaks(), "#!/bin/sh\nexit 9\n");
+        let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr.clone()), &[&pr.head]));
+        assert!(matches!(o, ProgramOutcome::Broken { .. }), "{o:?}");
+        write_exec(&s.gitleaks(), fake_gitleaks::DECOY);
+        assert_eq!(s.remote_branch(BRANCH).as_ref(), Some(&pr.head), "沒推");
+        let now = sh_git(&s.control(1), &["rev-parse", "HEAD"]);
+        assert_ne!(now.trim(), pr.head, "併好了");
+        let other = s.push_other(BRANCH, "y.txt");
+        same_line(&s, "same", 9);
+        kill_at(&s, &pr, step).unwrap_err();
+        assert_eq!(listed(&wait_ci(&s, &pr)), [other], "砍在 {step}");
     }
 }
 

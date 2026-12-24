@@ -2,7 +2,7 @@
 //!
 //! 邊界：表是寫在這裡的小表，用 `table::parse` 讀（不查提示詞檔在不在）；事件全由測試手送，沒有真的合併。
 //! 只寫在別的格子、格式 4 寫了這類「只錯一處」的表在 `table_problems.rs`；這裡驗合格的表讀出什麼、走起來怎樣。
-//! 保護不到：合併那格什麼時候回報衝突（`foreman/tests/github_catch_up.rs`）、結果字記成什麼（`store_runs.rs`）。
+//! 保護不到：等檢查、合併那兩格什麼時候回報衝突（`foreman/tests/github_wait_conflict.rs`、`github_catch_up.rs`）、結果字記成什麼（`store_runs.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::criteria::Report;

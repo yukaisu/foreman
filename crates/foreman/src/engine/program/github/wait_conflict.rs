@@ -74,12 +74,13 @@ pub(super) fn hand_over(
 }
 
 /// 上次交到一半被砍：退回交之前的樣子。做到一半再被砍，重來結果一樣，所以兩個記號最後才刪。
-/// `HEAD` 就是派工單那一版＝已經交回、資料檔記好了，不退。
+/// `HEAD` 就是派工單那一版＝已經交回、資料檔記好了，不退。不查原本那顆是不是 `HEAD` 的祖先：合併那格併好主分支、還沒推上去時，
+/// 別人推的那一版不是從它長出來的，查了就不退，那個提交會從清單上消失。
 pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String> {
     let control = &ctx.ws.control;
     let now = head(control)?;
     let to = match read_ref(control, REF_HANDING)? {
-        Some(from) if now != pr.head && is_ancestor(control, &from, &now)? => from,
+        Some(from) if now != pr.head => from,
         _ => now.clone(),
     };
     if to != now || read_ref(control, REF_MERGING)?.is_some() {
