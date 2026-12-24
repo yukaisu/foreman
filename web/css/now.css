@@ -226,7 +226,10 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .wt{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
 .wt b{font-weight:600;display:block}
 .wt span{color:var(--fg2)}
-.it .acts,.dn .acts{margin-top:0}
+.it .acts{margin-top:0}
+.talk{display:flex;align-items:center;justify-content:flex-end;gap:4px 8px;margin-left:auto;flex:none}
+.wb .raw:not([hidden]){display:block;margin-top:8px;padding:6px 8px;user-select:all}   /* 複製不了時的那句：點一下整句選起來 */
+.copybox{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0}   /* 複製用的暫時文字格，複製完就拿掉 */
 .dn{display:flex;align-items:center;gap:12px}
 .auto{padding:12px;border-top:1px solid var(--edge);background:var(--panel)}
 .auto summary{cursor:pointer}

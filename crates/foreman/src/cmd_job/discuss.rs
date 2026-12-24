@@ -16,12 +16,16 @@ use foreman_core::place::Place;
 
 const SCRIPT: &str = include_str!("discuss.md");
 
-/// 這支程式自己在哪。換版後舊程式還在跑時，Linux 會在路徑後面加「 (deleted)」，拿掉才是現在那一份。
+/// 這支程式自己在哪。
 pub fn exe() -> String {
     std::env::current_exe().map_or("foreman".to_string(), |p| {
-        let p = p.to_string_lossy();
-        p.strip_suffix(" (deleted)").unwrap_or(&p).to_string()
+        in_place(&p.to_string_lossy()).to_string()
     })
+}
+
+/// 換版後舊程式還在跑時，Linux 會在路徑後面加「 (deleted)」，拿掉才是現在那一份。
+pub fn in_place(path: &str) -> &str {
+    path.strip_suffix(" (deleted)").unwrap_or(path)
 }
 
 pub fn run(ctx: &Ctx, about: About) -> u8 {

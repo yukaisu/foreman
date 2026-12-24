@@ -1,6 +1,7 @@
 // 首頁最上面兩區：「收尾」（合併後要你決定或動手的剩事，照塊）與「剛做完」（最近三天）。欄位見格式說明「收尾」。
 // 哪件要你、哪件不用你在 wrapOf（純函式，不碰畫面）；按鈕跟總表共用 rows.js 的 button()，不另寫送出。
-import { h } from './dom.js';
+// 〔帶我討論〕〔討論結果〕複製一句，貼到新對話就有 AI 照 `foreman job discuss` 印的帶使用者談。不做成一按就開新對話：VSCode 內建瀏覽器會擋掉那種連結、什麼都不說。
+import { fill, h } from './dom.js';
 import { onBoard, slotOf } from './board.js';
 import { button, OPEN_LABEL, rowState, whyLine } from './rows.js';
 import { headline, REVIEW_PICK, snoozeText, waitsText } from './text.js';
@@ -123,16 +124,90 @@ function fold(key, label, cx, ...body) {
   return el;
 }
 
-function blockRow(b, cx) {
+// 一格指令的字：單引號包起來，路徑有空白也跑得動。
+const quote = (v) => `'${v.replaceAll("'", "'\\''")}'`;
+// 塊名、標題是 AI 寫的字：換行、看不見的字拿掉，最多 40 字，「」換掉才不會提早收尾。
+const NAME_MAX = 40;
+function shortName(v) {
+  const s = [...str(v).replace(/[\s\p{C}]+/gu, ' ').replaceAll('「', '『').replaceAll('」', '』').trim()];
+  return s.length > NAME_MAX ? `${s.slice(0, NAME_MAX).join('')}…` : s.join('');
+}
+
+// 複製的那句，只在這裡組。what 是 {block, name} 或 {job, name}；at 是整包的 discuss（{exe, db}），沒給就用 foreman 這個名字。
+export function sentence(what, at) {
+  const job = 'job' in what;
+  const db = str(at?.db) ? ` --db ${quote(at.db)}` : '';
+  const run = `跑 ${str(at?.exe) ? quote(at.exe) : 'foreman'} job discuss ${job ? `--job ${what.job}` : what.block}${db}`;
+  return job ? `${run}，照它印的跟我談「${shortName(what.name)}」做得怎麼樣` : `${run}，照它印的帶我把「${shortName(what.name)}」談完`;
+}
+
+// 放進剪貼簿：先用現在的寫法，被拒（分頁在別的框裡、沒給權限）改用暫時的文字格。都不行回 false。
+async function toClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const back = document.activeElement;
+    const box = h('textarea', { class: 'copybox', 'aria-hidden': 'true', tabindex: '-1' });
+    box.value = text;
+    document.body.append(box);
+    box.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch { /* 這個瀏覽器沒有這種寫法：照沒成功走 */ }
+    box.remove();
+    back?.focus?.({ preventScroll: true });
+    return ok;
+  }
+}
+
+// 最後一次複製的：{key, text, ok}。剪貼簿只放得下一句，所以只有最後按的那顆寫「已複製」。
+let copied = null;
+
+// 照 copied 填結果字與那句原文。原地換字、不重畫，剛按的那顆才留著鍵盤焦點；重畫時（wrapRows）再填一次。
+function showCopied(root) {
+  for (const el of root.querySelectorAll('[data-copied]')) {
+    const mine = copied?.key === el.dataset.copied ? copied : null;
+    if (el.classList.contains('raw')) {
+      el.hidden = !mine || mine.ok;
+      fill(el, el.hidden ? null : mine.text);
+    } else {
+      el.className = `res${mine ? (mine.ok ? ' ok' : ' bad') : ''}`;
+      fill(el, mine ? (mine.ok ? '已複製，貼到新對話' : '瀏覽器不讓複製，自己選起來') : null);
+    }
+  }
+}
+
+// 一顆複製的按鈕：acts 放標題右邊，raw 是複製不了時才出現的那句原文。
+function talk(cx, code, label, what, cls) {
+  const key = 'job' in what ? `job:${what.job}` : `block:${what.block}`;
+  const onClick = async () => {
+    const text = sentence(what, cx.snapshot.discuss);
+    copied = { key, text, ok: await toClipboard(text) };
+    showCopied(document);
+  };
+  return {
+    acts: h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': key }), button(cx, null, null, code, label, { cls, always: true, onClick })),
+    raw: h('code', { class: 'raw', 'data-copied': key }),
+  };
+}
+
+function blockRow(b, cx, i) {
+  const t = talk(cx, 'B79', '帶我討論', { block: b.id, name: b.name }, i ? 'ghost' : '');
   return h('div', { class: 'wb', 'data-block': b.id },
-    h('div', { class: 'wh' }, h('h4', {}, b.name), h('span', { class: 'n' }, `${b.count} 件`)),
+    h('div', { class: 'wh' }, h('h4', {}, b.name), h('span', { class: 'n' }, `${b.count} 件`), t.acts),
+    t.raw,
     b.why ? h('p', { class: 'why' }, b.why) : null,
     h('ul', { class: 'it' }, b.items.map((x) => itemRow(x, cx))));
 }
 
-function doneRow(d) {
+function doneRow(d, cx) {
   const line = doneLine(d);
-  return h('div', { class: 'wb dn', 'data-done': d.id }, h('div', { class: 'wt' }, h('b', {}, d.title), line ? h('p', { class: 'why' }, line) : null));
+  const t = talk(cx, 'B80', '討論結果', { job: d.id, name: d.title }, 'ghost');
+  return h('div', { class: 'wb', 'data-done': d.id },
+    h('div', { class: 'dn' }, h('div', { class: 'wt' }, h('b', {}, d.title), line ? h('p', { class: 'why' }, line) : null), t.acts),
+    t.raw);
 }
 
 // 兩區的畫面；都沒東西時是空的。
@@ -146,15 +221,16 @@ export function wrapRows(w, cx) {
     const label = idle.length ? `現在不用你的 ${idle.length} 件` : `最近劃掉的 ${dropped.length} 件`;
     out.push(h('section', { class: `grp${blocks.length ? ' you' : ''}`, 'aria-label': '收尾', 'data-wrap': 'blocks' },
       head('收尾', blocks.length ? `${blocks.length} 塊，共 ${w.count} 件要你` : '沒有要你的'),
-      blocks.map((b) => blockRow(b, cx)),
+      blocks.map((b, i) => blockRow(b, cx, i)),
       idle.length || gone ? fold('wrap-idle', label, cx, idle.length ? h('ul', {}, idle.map((x) => idleRow(x, cx))) : null, gone) : null));
   }
   if (done.length) {
     const more = done.slice(DONE_SHOWN);
     out.push(h('section', { class: 'grp', 'aria-label': '剛做完', 'data-wrap': 'done' },
       head('剛做完', `${done.length} 件`),
-      done.slice(0, DONE_SHOWN).map((d) => doneRow(d)),
-      more.length ? fold('wrap-done', `還有 ${more.length} 件`, cx, more.map((d) => doneRow(d))) : null));
+      done.slice(0, DONE_SHOWN).map((d) => doneRow(d, cx)),
+      more.length ? fold('wrap-done', `還有 ${more.length} 件`, cx, more.map((d) => doneRow(d, cx))) : null));
   }
+  out.forEach(showCopied);
   return out;
 }

@@ -47,7 +47,7 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
     home_gated(reader, now, &Gate::new(true))
 }
 
-/// 首頁一整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version` 五欄不在裡面：
+/// 首頁一整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version`、`discuss` 六欄不在裡面：
 /// 那是「這個瀏覽器、這次開機」的事，由送出去的那一層補。
 /// `gate` 是看工人的那一塊最近一輪算的起 AI 前那幾關：每件的 `ai.blocked` 與沒設擋的那則 `health` 從它現算，不存。
 pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, StoreError> {

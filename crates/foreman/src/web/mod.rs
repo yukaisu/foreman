@@ -4,7 +4,7 @@
 //! | 網址 | 做什麼 | 要鑰匙嗎 |
 //! |---|---|---|
 //! | `GET /`、`/css/…`、`/js/…`、`/assets/…` | 編進執行檔的網頁檔（`files.rs`） | 不用 |
-//! | `GET api/home` | 整包首頁資料（`source.rs` 接到 `data/`），蓋上這裡才知道的五欄 | 不用；帶了會寫「配過了」 |
+//! | `GET api/home` | 整包首頁資料（`source.rs` 接到 `data/`），蓋上這裡才知道的六欄 | 不用；帶了會寫「配過了」 |
 //! | `GET api/events` | 有變動就說一聲（`events.rs`） | 不用 |
 //! | `GET api/panel`、`GET api/file` | 一件工作的面板、產出的檔 | 不用 |
 //! | `POST api/pair` | 拿配對碼換鑰匙（`pair.rs`） | 用碼換 |
@@ -28,6 +28,7 @@ pub mod pair;
 pub mod press;
 pub mod source;
 
+use crate::cmd_job;
 use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::{Handle, Writer};
@@ -47,7 +48,7 @@ use source::{FORMAT, Miss, Source};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -98,6 +99,8 @@ pub struct Setup {
 
 struct App {
     db: PathBuf,
+    /// 沒給 `--db` 時會用的資料檔。
+    usual_db: Option<PathBuf>,
     handle: Handle,
     source: Box<dyn Source>,
     pairing: Arc<Pairing>,
@@ -146,6 +149,11 @@ impl<'w> Web<'w> {
         }
         let app = Arc::new(App {
             db: setup.db,
+            usual_db: cmd_job::db_path(
+                None,
+                std::env::var_os("XDG_DATA_HOME"),
+                std::env::var_os("HOME"),
+            ),
             handle,
             source: setup.source,
             pairing: setup.pairing,
@@ -355,6 +363,14 @@ async fn page(req: Request) -> Response {
     }
 }
 
+/// 〔帶我討論〕複製的那句要的兩個位置：這支程式，與資料檔。資料檔就是平常那個時給 null，那句不必帶 `--db`。
+/// 給完整路徑：貼到的新對話開在別的資料夾，相對路徑會指到別處。
+pub fn discuss(db: &Path, usual: Option<&Path>) -> Value {
+    let db = std::path::absolute(db).unwrap_or_else(|_| db.to_path_buf());
+    let other = usual != Some(db.as_path());
+    json!({"exe": cmd_job::discuss::exe(), "db": other.then(|| db.to_string_lossy())})
+}
+
 async fn home(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let key = key_of(&headers);
     let got = aside(&app, move |app, reader| {
@@ -365,6 +381,7 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         all["buttons_open"] = json!(open);
         all["buttons_off_raw"] = json!((!open).then_some(OFF_RAW));
         all["web_version"] = json!(files::version());
+        all["discuss"] = discuss(&app.db, app.usual_db.as_deref());
         Ok(all)
     })
     .await;

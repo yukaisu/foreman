@@ -39,7 +39,7 @@ pub enum FileKind {
 }
 
 pub trait Source: Send + Sync + 'static {
-    /// 整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version` 五欄由網頁後端蓋掉。
+    /// 整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version`、`discuss` 六欄由網頁後端蓋掉。
     fn home(&self, reader: &Reader, now: Millis) -> Result<Value, StoreError>;
     /// 一份面板，回整個成功回應（含 `format`、`ok`）。
     fn panel(&self, reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss>;

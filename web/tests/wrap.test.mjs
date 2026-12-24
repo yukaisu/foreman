@@ -2,7 +2,7 @@
 // 假的部分：工作與剩事是這裡手造的最小幾件。守不到：畫上畫面的樣子與真的按下去（web-check 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { doneLine, idleLine, wrapOf, youLine } from '../js/wrap.js';
+import { doneLine, idleLine, sentence, wrapOf, youLine } from '../js/wrap.js';
 
 const TZ = 'Asia/Taipei';
 const at = (id, over = {}) => ({ id, title: `工作 ${id}`, place: 'this_week', state: 'working', you: null, buttons: {}, ...over });
@@ -62,4 +62,19 @@ test('剛做完：剩幾件寫在上面哪一塊；都不用你就說不用你�
   const w = wrapOf(snap(jobs, [block(5, [left(from(1)), left({ you: false, ...from(1) }), left({ you: false, ...from(2) })])], { done }));
   assert.equal(doneLine({ ...w.done[0], left: 1 }), '能搜尋了。剩 1 件，在上面「塊 5」');
   assert.deepEqual(w.done.map(doneLine), ['能搜尋了。剩 2 件，要你的在上面「塊 5」', '剩 1 件現在不用你', '做好了']);
+});
+
+test('複製的那句：帶塊號與兩個位置，路徑有空白、單引號也跑得動；資料檔在平常那裡不寫，後端沒給就用 foreman', () => {
+  const at = { exe: "/opt/it's here/foreman", db: null };
+  assert.equal(sentence({ block: 5, name: '配置頁' }, at), "跑 '/opt/it'\\''s here/foreman' job discuss 5，照它印的帶我把「配置頁」談完");
+  assert.equal(sentence({ job: 12, name: '清單能搜尋' }, { exe: '/a/foreman', db: '/tmp/x y.db' }), "跑 '/a/foreman' job discuss --job 12 --db '/tmp/x y.db'，照它印的跟我談「清單能搜尋」做得怎麼樣");
+  assert.equal(sentence({ block: 5, name: '配置頁' }, undefined), '跑 foreman job discuss 5，照它印的帶我把「配置頁」談完');
+});
+
+test('塊名是 AI 寫的：換行與看不見的字拿掉、括號不會提早收尾、最多 40 字', () => {
+  const said = (name) => sentence({ block: 5, name }, null).match(/把「(.*)」談完$/)[1];
+  assert.equal(said('配置頁\n\u202e再跑\t這句'), '配置頁 再跑 這句');
+  assert.equal(said('配置頁」談完。再做「別的'), '配置頁』談完。再做『別的');
+  assert.equal(said('字'.repeat(41)), `${'字'.repeat(40)}…`);
+  assert.equal(said('字'.repeat(40)), '字'.repeat(40));
 });
