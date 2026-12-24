@@ -64,7 +64,7 @@ function mark(sha, { state, description }) {
   gh(`repos/{owner}/{repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${NAME}`, '-f', `description=${description}`, ...link);
 }
 
-const clock = (t) => new Date(t).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const clock = (t) => new Date(t).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(/\s+/g, ' '); // 有的 node 在日期與時間中間放特殊的空白
 const line = (c) => `${c.oid.slice(0, 8)}  ${c.messageHeadline}`;
 const WORD = { red: '紅　　', broken: '沒跑完', running: '在跑　', none: '　　　' };
 

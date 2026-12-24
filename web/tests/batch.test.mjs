@@ -1,0 +1,310 @@
+// scripts/batch.mjs（大檢查的結果標在哪、什麼時候跑、怎麼查）。最要防的是沒測過的被當成測過：
+// 結果檔不在或讀不懂、跑到一半被停、測的不是這一筆，都不能標綠；查不到 GitHub 時不能說「有綠點」；叫完一輪接著等時，不能拿上一輪的結果交差。
+//
+// 做法：判斷的函式直接叫；子指令起真的那支，複製到暫存 repo（另建一個光禿 repo 當 origin），PATH 前面放假的 gh、cargo、npm 工具。
+// 假的 gh 照 GitHub 原本的格式回，寫進去的狀態記在檔案裡、下一次問得到。
+// 保護不到：GitHub 真的回的格式變了；工作流程設定有沒有照順序叫它（在 crates/foreman/tests/ci_files.rs）；大檢查裡跑哪些（checks_script.rs）。
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isDue, report, stateOf, verdict } from '../../scripts/batch.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../../scripts/batch.mjs', import.meta.url));
+const root = mkdtempSync(join(tmpdir(), 'foreman-batch-'));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+const NOW = Date.parse('2026-12-25T08:00:00Z');
+const ago = (min) => new Date(NOW - min * 60_000).toISOString();
+// 一筆提交，GitHub 原本的樣子。state 沒給就是沒標過。
+const commit = (oid, state, more = {}) => ({
+  oid: oid.repeat(40).slice(0, 40), messageHeadline: `第 ${oid} 張`,
+  status: state ? { context: { state, description: '說明', targetUrl: 'https://x/runs/1', createdAt: ago(10), ...more } } : null,
+});
+
+test('狀態 × 觸發的事件：定時的只跑不知道好壞的，手動的除了綠的都跑；「在跑」過了 90 分鐘不算', () => {
+  for (const [c, state, schedule, manual] of [
+    [commit('a', 'SUCCESS'), 'green', false, false],
+    [commit('a', 'SUCCESS', { createdAt: ago(9999) }), 'green', false, false],
+    [commit('a', 'FAILURE'), 'red', false, true],
+    [commit('a', 'ERROR'), 'broken', true, true],
+    [commit('a', 'PENDING', { createdAt: ago(89) }), 'running', false, true],
+    [commit('a', 'PENDING', { createdAt: ago(90) }), 'none', true, true],
+    [commit('a'), 'none', true, true],
+    [null, 'none', true, true],
+  ]) {
+    const got = stateOf(c, NOW);
+    assert.equal(got, state);
+    assert.equal(isDue('schedule', got), schedule, `定時 ${state}`);
+    assert.equal(isDue('workflow_dispatch', got), manual, `手動 ${state}`);
+  }
+});
+
+test('結果檔：最後一行是「全過」才綠、「紅：」開頭才紅，其他都是沒跑完', () => {
+  for (const [text, state, description] of [
+    ['排版：過，1 秒\n全過\n', 'success', '全過'],
+    ['測試：紅\n紅：測試（store_open）\n', 'failure', '紅：測試（store_open）'],
+    ['全過\n測試：過，3 秒\n', 'error', '沒跑完，沒有結果'],
+    ['', 'error', '沒跑完，沒有結果'],
+    [null, 'error', '沒跑完，沒有結果'],
+  ]) assert.deepEqual(verdict(text), { state, description }, String(text));
+  const long = [...verdict(`紅：${'測'.repeat(200)}`).description];
+  assert.equal(long.length, 140); // GitHub 超過就不收
+  assert.equal(long.at(-1), '…');
+});
+
+test('印出來的清單與結束碼', () => {
+  const green = commit('1', 'SUCCESS');
+  const red = commit('4', 'FAILURE', { description: '紅：測試（guard）' });
+  const list = report([commit('5'), red, commit('3'), commit('2'), green, commit('0', 'FAILURE')], [['正式版', 'a'.repeat(40)]], NOW);
+  assert.equal(list.text, [
+    '最新的綠點：11111111  第 1 張（12/25 15:50 測完）',
+    '之後合進來、還沒有綠的 4 筆（新的在上面；標紅的那輪測到的是它與它下面全部）：',
+    '  　　　55555555  第 5 張', '  紅　　44444444  第 4 張', '  　　　33333333  第 3 張', '  　　　22222222  第 2 張',
+    '最近跑完的一輪：紅：測試（guard）　https://x/runs/1',
+    '正式版：aaaaaaaa',
+  ].join('\n'));
+  for (const [commits, code, word] of [
+    [[red, green], 1, /紅：測試/],
+    [[commit('5', 'ERROR'), green], 1, /沒跑完55555555/],
+    [[commit('5', 'PENDING'), red, green], 3, /正在跑：55555555/],
+    [[commit('5'), green, red], 0, /之後合進來、還沒有綠的 1 筆/],
+    [[green, red], 0, /^最新的綠點：1{8} [^\n]*\n最近跑完/],
+    [[commit('5'), commit('6')], 0, /最近 2 筆裡沒有綠點\n還沒有綠的 2 筆/],
+    [[...Array(25).fill(commit('5')), green], 0, /…另外 5 筆/],
+  ]) {
+    const got = report(commits, [], NOW);
+    assert.equal(got.code, code, got.text);
+    assert.match(got.text, word);
+  }
+});
+
+// 假的 gh：把參數記進 calls；問狀態就照 plan.json 回（第幾次問回第幾份，用完一直回最後一份），標過的蓋上去；"down" 是連不上。
+const GH = `#!${process.execPath}
+const fs = require('node:fs');
+const [dir, args] = [process.env.FAKE, process.argv.slice(2)];
+const field = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
+fs.appendFileSync(dir + '/calls', JSON.stringify(args) + '\\n');
+const down = () => { console.error('連不上 api.github.com'); process.exit(1); };
+if (args[1] !== 'graphql') {
+  if (process.env.NO_MARK) down();
+  fs.appendFileSync(dir + '/marks', [args[1].split('/').at(-1), field('state'), field('description'), field('context'), field('target_url')].join('|') + '\\n');
+  process.exit(0);
+}
+const plan = JSON.parse(fs.readFileSync(dir + '/plan.json', 'utf8'));
+const n = fs.existsSync(dir + '/asked') ? Number(fs.readFileSync(dir + '/asked', 'utf8')) : 0;
+fs.writeFileSync(dir + '/asked', String(n + 1));
+const now = plan[Math.min(n, plan.length - 1)];
+if (now === 'down') down();
+const sha = field('sha');
+const repository = sha ? { object: now.find((c) => c.oid === sha) ?? null } : { ref: { target: { history: { nodes: now } } } };
+console.log(JSON.stringify({ data: { repository } }));
+`;
+
+let sites = 0;
+// 暫存 repo：batch.mjs、假的 checks.sh 與 web-check.mjs（local 用它找 playwright），一筆提交已推上 origin/main。
+function site(checks = 'mkdir -p target/checks; echo 全過 > target/checks/result.txt') {
+  const dir = join(root, String((sites += 1)));
+  const [repo, bin] = [join(dir, 'repo'), join(dir, 'bin')];
+  const put = (file, text, mode) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); if (mode) chmodSync(file, mode); };
+  put(join(repo, '.gitignore'), '/target/\n');
+  put(join(repo, 'scripts/checks.sh'), `echo "checks $*" >> "$FAKE/ran"\n${checks}\n`);
+  put(join(repo, 'scripts/web-check.mjs'), 'export async function loadPlaywright() { if (process.env.NO_PLAYWRIGHT) process.exit(2); }\n');
+  copyFileSync(SCRIPT, join(repo, 'scripts/batch.mjs'));
+  put(join(bin, 'gh'), GH, 0o755);
+  put(join(bin, 'cargo'), '#!/bin/sh\necho "cargo $*" >> "$FAKE/ran"\n[ -z "$NO_CARGO_NET" ]\n', 0o755);
+  put(join(bin, 'jq'), '#!/bin/sh\n', 0o755);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-q', '-m', '第一張');
+  execFileSync('git', ['init', '-q', '--bare', join(dir, 'origin.git')]);
+  git('remote', 'add', 'origin', join(dir, 'origin.git'));
+  git('push', '-q', 'origin', 'main');
+  const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8').trim().split('\n') : []);
+  // 只給假工具與系統的：這台裝的 cargo 不能讓「找不到 cargo」那列過。
+  const env = (vars) => {
+    const e = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: join(dir, 'home'), FAKE: dir, BATCH_TICK_MS: '5', ...vars };
+    for (const k of ['GITHUB_RUN_ID', 'FOREMAN_STAGE_HOME', 'NODE_OPTIONS', 'NODE_TEST_CONTEXT']) if (!(k in vars)) delete e[k];
+    return e;
+  };
+  return {
+    dir, repo, bin, git, put, read,
+    head: () => git('rev-parse', 'HEAD'),
+    // plan：第 1、2… 次問 GitHub 時回什麼。during 拿得到跑著的那支。
+    async run(args, plan, vars = {}, during) {
+      for (const f of ['calls', 'marks', 'ran', 'asked']) rmSync(join(dir, f), { force: true });
+      writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan));
+      const child = spawn(process.execPath, [join(repo, 'scripts/batch.mjs'), ...args], { cwd: root, env: env(vars), timeout: 60_000 });
+      let [out, err] = ['', ''];
+      child.stdout.on('data', (d) => { out += d; });
+      child.stderr.on('data', (d) => { err += d; });
+      const closed = new Promise((ok) => { child.on('close', ok); });
+      await during?.(child);
+      const code = await closed;
+      return { code, out, err, marks: read('marks').map((l) => l.split('|').slice(0, 3).join('|')), ran: read('ran'), asked: Number(read('asked')[0] ?? 0) };
+    },
+  };
+}
+const live = (oid, state, minutesAgo = 10) => ({ ...commit(oid[0], state), oid, ...(state ? { status: { context: { state, description: '說明', targetUrl: null, createdAt: new Date(Date.now() - minutesAgo * 60_000).toISOString() } } } : {}) });
+
+test('due：該跑就先標「在跑」；查不到、標不上去都照跑', async () => {
+  const s = site();
+  const sha = s.head();
+  const vars = { GITHUB_SHA: sha, GITHUB_RUN_ID: '7', GITHUB_SERVER_URL: 'https://gh', GITHUB_REPOSITORY: 'o/r' };
+  const went = [`${sha}|pending|在跑`];
+  for (const [event, plan, more, out, marks] of [
+    ['schedule', [[live(sha)]], {}, 'run=yes\n', went],
+    ['schedule', [[live(sha, 'FAILURE')]], {}, 'run=no\n', []],
+    ['workflow_dispatch', [[live(sha, 'FAILURE')]], {}, 'run=yes\n', went],
+    ['workflow_dispatch', [[live(sha, 'SUCCESS')]], {}, 'run=no\n', []],
+    ['schedule', ['down'], {}, 'run=yes\n', went],
+    ['schedule', [[live(sha)]], { NO_MARK: '1' }, 'run=yes\n', []],
+  ]) {
+    const r = await s.run(['due', event], plan, { ...vars, ...more });
+    assert.deepEqual([r.code, r.out, r.marks], [0, out, marks], `${event} ${r.err}`);
+  }
+  await s.run(['due', 'schedule'], [[live(sha)]], vars);
+  assert.match(s.read('marks')[0], /\|大檢查\|https:\/\/gh\/o\/r\/actions\/runs\/7$/);
+});
+
+test('end：照結果檔標；檔不在標沒跑完；標不上去這一輪就是紅的', async () => {
+  const s = site();
+  const file = join(s.repo, 'target/checks/result.txt');
+  for (const [text, mark] of [[null, 'error|沒跑完，沒有結果'], ['測試：過\n全過\n', 'success|全過'], ['紅：clippy\n', 'failure|紅：clippy']]) {
+    if (text) s.put(file, text);
+    const r = await s.run(['end'], [[]]);
+    assert.deepEqual([r.code, r.marks], [0, [`${s.head()}|${mark}`]], r.err);
+  }
+  const r = await s.run(['end'], [[]], { NO_MARK: '1' });
+  assert.equal(r.code, 2);
+  assert.match(r.err, /連不上 api\.github\.com/);
+});
+
+test('green：有沒有綠點、問某一筆、查不到，結束碼分得開', async () => {
+  const s = site();
+  const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
+  const list = [live(b, 'FAILURE'), live(a, 'SUCCESS')];
+  for (const [args, plan, code, out] of [
+    [[], [list], 0, `${a}\n`], [[a], [list], 0, `${a}\n`], [[b], [list], 1, ''], [['c'.repeat(40)], [list], 1, ''],
+    [[], [[live(b, 'PENDING')]], 1, ''], [[], ['down'], 2, ''], [[a], ['down'], 2, ''],
+  ]) {
+    const r = await s.run(['green', ...args], plan);
+    assert.deepEqual([r.code, r.out], [code, out], `${args} ${r.err}`);
+  }
+});
+
+test('參數寫錯印用法、結束碼 2，什麼都沒問', async () => {
+  const s = site();
+  for (const args of [[], ['stauts'], ['status', '--wiat'], ['due'], ['local', 'x'], ['green', 'a', 'b']]) {
+    const r = await s.run(args, [[]]);
+    assert.equal(r.code, 2, String(args));
+    assert.match(r.err, /^node scripts\/batch\.mjs due [^]*batch\.mjs status \[--wait\][^]*是 3\n$/, String(args));
+    assert.deepEqual(s.read('calls'), [], String(args));
+  }
+});
+
+test('status：印得出正式版與測試環境裝著哪一筆；沒有紀錄的不印', async () => {
+  const s = site();
+  const list = [[live('a'.repeat(40), 'SUCCESS')]];
+  let r = await s.run(['status'], list);
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(r.out, /正式版|測試環境/);
+  s.put(join(s.dir, 'home/.local/share/foreman/installed-commit'), `${'c'.repeat(40)}\n`);
+  s.put(join(s.dir, 'home/.local/share/foreman-stage/deployed'), `${'d'.repeat(40)}\n`);
+  r = await s.run(['status'], list);
+  assert.match(r.out, /\n正式版：cccccccc\n測試環境：dddddddd\n$/);
+  assert.equal((await s.run(['status'], ['down'])).code, 2);
+});
+
+test('status --wait：只認剛叫的那一輪自己的結果；沒開始、沒有結果都明說、結束碼 3', async () => {
+  const s = site();
+  const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
+  const old = live(b, 'SUCCESS', 300);
+  const stale = live(a, 'FAILURE', 300); // 上一輪的紅
+  const runs = live(a, 'PENDING', 1);
+  const other = live(b, 'PENDING', 1);
+  const many = (n, x) => Array(n).fill(x);
+  for (const [name, plan, code, word, asked] of [
+    ['前一筆是綠的，這一輪一直沒開始', [[live(a), old]], 3, /等的那一輪還沒開始：aaaaaaaa/, 7],
+    ['自己是上一輪的紅，這一輪一直沒開始', [[stale, old]], 3, /等的那一輪還沒開始：aaaaaaaa/, 7],
+    ['上一輪的紅，跑起來後變綠', [[stale], [runs], [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 3],
+    ['跑起來後紅了', [[live(a)], [runs], [live(a, 'FAILURE', 0)]], 1, /紅　　aaaaaaaa/, 3],
+    ['跑起來後沒跑完', [[runs], [live(a, 'ERROR', 0)]], 1, /沒跑完aaaaaaaa/, 2],
+    ['別輪先在跑：等多久都不算它沒開始', [...many(50, [live(a), other]), [runs], [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 52],
+    ['等的時候又合進一張：照樣等原本那筆', [[live(a)], [live('e'.repeat(40)), runs], [live('e'.repeat(40)), live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 3],
+    ['開始了，記號失效還沒有結果', [[live(a)], [runs], [live(a, 'PENDING', 91)]], 3, /開始了，但一直沒有結果：aaaaaaaa/, 3],
+    ['開始了，等到上限還沒有結果', [[runs]], 3, /開始了，但一直沒有結果：aaaaaaaa/, 201],
+    ['中間斷線幾次照等', [[runs], ...many(5, 'down'), [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 7],
+    ['一直斷線', [[runs], 'down'], 2, /^$/, 7],
+  ]) {
+    const r = await s.run(['status', '--wait'], plan, { BATCH_TICK_MS: '1' });
+    assert.deepEqual([r.code, r.asked], [code, asked], `${name}：${r.out}${r.err}`);
+    assert.match(r.out, word, name);
+  }
+});
+
+test('local：跑完照結果標；已經綠的、在跑的、查不到的一次都不標', async () => {
+  const s = site();
+  const sha = s.head();
+  const began = `${sha}|pending|在跑（本機）`;
+  const full = ['cargo fetch --locked', 'checks full'];
+  for (const [plan, code, marks, ran, word] of [
+    [[[live(sha)]], 0, [began, `${sha}|success|全過`], full, /標成：全過/],
+    [[[live(sha, 'FAILURE')]], 0, [began, `${sha}|success|全過`], full, /標成：全過/],
+    [[[live(sha, 'SUCCESS')]], 0, [], full.slice(0, 1), /已經是綠的/],
+    [[[live(sha, 'PENDING')]], 3, [], full.slice(0, 1), /正在別處跑/],
+    [['down'], 2, [], full.slice(0, 1), /連不上 api/],
+  ]) {
+    const r = await s.run(['local'], plan);
+    assert.deepEqual([r.code, r.marks, r.ran], [code, marks, ran], r.out + r.err);
+    assert.match(r.out + r.err, word);
+  }
+  const red = site('mkdir -p target/checks; echo 紅：clippy > target/checks/result.txt; exit 1');
+  const r = await red.run(['local'], [[live(red.head())]]);
+  assert.deepEqual([r.code, r.marks.at(-1)], [1, `${red.head()}|failure|紅：clippy`]);
+});
+
+test('local：會測錯或跑不動的先停，還沒標任何東西', async () => {
+  const s = site();
+  const plan = () => [[live(s.head())]];
+  const stops = async (word, vars) => {
+    const r = await s.run(['local'], plan(), vars);
+    assert.deepEqual([r.code, r.marks, r.ran.filter((l) => l.startsWith('checks'))], [1, [], []], r.out + r.err);
+    assert.match(r.err, word);
+  };
+  await stops(/找不到 playwright/, { NO_PLAYWRIGHT: '1' });
+  await stops(/外部套件抓不下來/, { NO_CARGO_NET: '1' });
+  rmSync(join(s.bin, 'cargo'));
+  await stops(/找不到 cargo$/m);
+  s.put(join(s.repo, 'new.txt'), '還沒提交');
+  await stops(/還沒提交的改動/);
+  s.git('add', '-A');
+  s.git('commit', '-q', '-m', '還沒推');
+  await stops(/不在主分支/);
+  s.git('remote', 'set-url', 'origin', join(s.dir, 'nowhere.git'));
+  await stops(/連不上 GitHub/);
+});
+
+test('local：跑的時候版本或檔案變了、被停掉，就算結果檔寫全過也標沒跑完', async () => {
+  const pass = 'mkdir -p target/checks; echo 全過 > target/checks/result.txt';
+  const broken = (s, sha, r) => assert.deepEqual([r.code, r.marks.at(-1)], [1, `${sha}|error|沒跑完，沒有結果`], r.out + r.err);
+  for (const change of ['echo x > new.txt', 'git -c user.name=t -c user.email=t@t commit -q --allow-empty -m 又一張']) {
+    const s = site(`${pass}; ${change}`);
+    const sha = s.head();
+    broken(s, sha, await s.run(['local'], [[live(sha)]]));
+  }
+  // 假的那支跟真的一樣：收到 TERM 就停。停之前留下「全過」，防的是停掉後照著舊檔標綠。
+  const s = site(`${pass}; trap 'echo 停了 >> "$FAKE/ran"; exit 143' TERM; for i in $(seq 200); do sleep 0.1; done`);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    const r = await s.run(['local'], [[live(s.head())]], {}, async (child) => {
+      for (let i = 0; i < 400 && !s.read('ran').includes('checks full'); i += 1) await new Promise((ok) => setTimeout(ok, 25));
+      child.kill(signal);
+    });
+    broken(s, s.head(), r);
+    assert.equal(r.ran.at(-1), '停了', signal);
+  }
+});
