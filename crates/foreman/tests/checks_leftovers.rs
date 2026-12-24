@@ -185,10 +185,10 @@ until [ -e "$D/up-plain" ] && [ -e "$D/up-setsid" ] && [ -e "$D/up-bare" ]; do s
     }
 }
 
-/// 搬到單位那一層、搬到旁邊另開的一組：收不掉就停下，說得出是哪一支，結果不帶。
+/// 搬到 foreman 自己那一組、搬到旁邊另開的一組：收不掉就停下，說得出是哪一支，結果不帶。
 #[test]
 fn what_cannot_be_put_down_stops() {
-    let beside = ESCAPE_UP.replacen("${to%/checks}", "${to%/checks}/other; mkdir -p \"$to\"", 1);
+    let beside = ESCAPE_UP.replacen("/foreman\n", "/other; mkdir -p \"$to\"\n", 1);
     assert_ne!(beside, ESCAPE_UP);
     // 名字裡有空白與括號的：說得出完整的名字。
     let odd = ESCAPE_UP
@@ -221,10 +221,10 @@ fn what_cannot_be_put_down_stops() {
     }
 }
 
-/// 不該誤停：腳本自己在裡面再分一層；跑之前單位裡就有的程式。
+/// 不該誤停：腳本自己在裡面再分一層；跑之前單位裡就有的程式；上一次關過、已經用滿的。
 #[test]
 fn what_was_not_left_behind_is_fine() {
-    let inner = ESCAPE_UP.replacen("${to%/checks}", "$to/inner; mkdir -p \"$to\"", 1);
+    let inner = ESCAPE_UP.replacen("${to%/checks}/foreman", "$to/inner; mkdir -p \"$to\"", 1);
     assert_ne!(inner, ESCAPE_UP);
     let r = rig("inner", &format!("{inner}\n{GOOD}"));
     assert_passed(&r.unit(&r.order(RUN), ""), "裡面再分一層");
@@ -232,6 +232,12 @@ fn what_was_not_left_behind_is_fine() {
     let r = rig("before", GOOD);
     let before = "sleep 300 < /dev/null > /dev/null 2>&1 &";
     assert_passed(&r.unit(&r.order(RUN), before), "跑之前就在的");
+
+    // 合併那格一次執行會關好幾次：這裡演上一次把腳本那一組的記憶體用滿，foreman 搬進去不能被停掉。
+    let r = rig("again", GOOD);
+    let before = r#"mkdir "$U/checks" "$U/foreman"; echo 0 > "$U/foreman/cgroup.procs"
+echo +memory > "$U/cgroup.subtree_control" && echo 0 > "$U/checks/memory.max" || exit 9"#;
+    assert_passed(&r.unit(&r.order(RUN), before), "上一次用滿的");
 }
 
 /// 關不住就不跑：開不出那一組、讀不到自己在哪一組、系統給的記號不見了、搬不進去。
@@ -300,20 +306,17 @@ fi
 }
 
 /// 起腳本之後搬不回來：foreman 自己還在關腳本的那一組裡，不能整組收（會連自己一起收掉、沒有結果），要停下並寫得出原因。
-/// 腳本第一次跑留一支程式開著腳本檔不放，第二次起腳本時 foreman 就在那一組裡一直等檔案放開；那支趁單位那一層空了，
-/// 打開記憶體管制（有管制的那一層不准放程式），成了才放開。
+/// 腳本第一次跑時把 foreman 自己那一組改成不准搬進去，單獨重跑時就搬不回來。
 #[test]
 fn a_foreman_that_cannot_move_back_still_answers() {
-    let body = r#"[ "$(wc -l < "$D/ran")" = 1 ] || exit 0
-to=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); to=${to%/checks}
-sh -c 'exec 3>> "$1"; : > "$3/held"; until echo +memory > "$2/cgroup.subtree_control"; do sleep 0.01; done' sh "$0" "$to" "$D" < /dev/null > /dev/null 2>&1 &
-until [ -e "$D/held" ]; do sleep 0.02; done
+    let body = r#"to=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
+chmod 444 "${to%/checks}/foreman/cgroup.procs" || exit 9
 printf '%s' '{"format":1,"total":1,"red":["a"],"skipped":[]}' > "$FOREMAN_REPORT"
 exit 1"#;
     let r = rig("back", body);
     let why = stopped(r.unit(&r.order(RUN), ""), "搬不回來");
     assert!(
-        why.starts_with("關不住檢查腳本了（") && why.contains(".service/cgroup.procs："),
+        why.starts_with("關不住檢查腳本了（") && why.contains("/foreman/cgroup.procs："),
         "{why}"
     );
 }

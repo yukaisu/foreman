@@ -41,6 +41,7 @@ use crate::guard::machine::{Machine, of_machine};
 use crate::guard::prints::Built;
 use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
+use crate::load::{self, Load};
 use crate::outbound::OutboundSpec;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
@@ -503,6 +504,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
+    let pressure = pressure_dir();
     let mut engine = Engine::new(
         writer.handle(),
         reader,
@@ -510,7 +512,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         opts.ledger.map_or_else(AppendLog::none, AppendLog::new),
         opts.tables,
     )
-    .with_work(work.clone(), runs.clone());
+    .with_work(work.clone(), runs.clone())
+    .with_crowd(move || load::look(&pressure));
     say(&format!(
         "巡查開始：資料檔 {}，每 {}一輪。按 Ctrl-C 做完這一輪就停；再按一次馬上停。",
         db.display(),
@@ -964,6 +967,11 @@ fn pin_wait() -> Duration {
         .map_or(PIN_WAIT, Duration::from_millis)
 }
 
+/// 看電腦擠不擠的資料夾；測試用 `FOREMAN_TEST_PRESSURE` 換成假的。
+fn pressure_dir() -> PathBuf {
+    std::env::var_os("FOREMAN_TEST_PRESSURE").map_or_else(|| load::DIR.into(), PathBuf::from)
+}
+
 /// 拿驗 Claude Code 的鎖：被別人拿著就每 `PIN_RETRY` 再試，最多等 `wait`，等的時候印一次。
 /// 只有鎖被別人拿著（`Busy`）才等；鎖檔開不了（`Io`，權限、磁碟）再等也一樣，直接回 75。
 /// 超過回 75（等一下再開）；等的時候收到 Ctrl-C／SIGTERM 回 0（跟驗到一半被中斷一樣）。
@@ -1415,6 +1423,15 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
             text.push_str(&format!("\n  錯：{e}"));
         }
         out = Some(text);
+    }
+    // 自己一行、不寫第幾輪：跟這一輪做了什麼無關。之後靠這幾行看多常擠、門檻對不對。
+    let crowd = r.crowd.as_ref().map(|load| match load {
+        Load::Crowded(what) => format!("電腦擠（{what}），在跑的工作時限先停著不算"),
+        Load::Free => "電腦不擠了，時限照常算".to_string(),
+        Load::Unknown(why) => format!("量不到電腦擠不擠（{why}），時限照原本的算"),
+    });
+    if let Some(crowd) = crowd {
+        out = Some(out.map_or(crowd.clone(), |text| format!("{crowd}\n{text}")));
     }
     seen.errors = r.errors.iter().cloned().collect();
     seen.unreadable = unreadable;

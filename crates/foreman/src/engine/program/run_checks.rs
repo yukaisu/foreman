@@ -26,7 +26,11 @@
 //! 起成程式單位，不在你登入那一組，見 `who`），核准這類不收；它自己改回報檔照樣擋不住。
 //!
 //! 跑多久：跑檢查那格自己不計時（查專案與合併那兩格會，見 `Runner::until`）。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
-//! 停下這一格；測試慢的專案在步驟表把這一格的 `timeout_min` 寫長。
+//! 停下這一格；測試慢的專案在步驟表把這一格的 `timeout_min` 寫長。電腦擠的時候不算進去、最多多給一倍（`engine/mod.rs`）。
+//! 那只管巡查判的：查專案、跟 GitHub 有關的四格自己計時，不跟著延，到了就收掉。合併那格步驟表給 180 分鐘，擠的時候也夠，停下還能按〔放行重跑〕重算。
+//!
+//! 腳本印的字只讀檔尾 `OUTPUT_KEPT`，讀完檔案也只留那段：一直印字的測試會寫滿單一檔的上限（`worker/service.rs` 的
+//! `LIMITS`），整份讀 foreman 自己先吃爆，留著硬碟也會滿（執行資料夾不清）。
 
 use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::pen::{Pen, Stuck};
@@ -38,7 +42,7 @@ use crate::workspace::git::clear_locks;
 use crate::workspace::{changed_paths, file_at, git_dir, head, reset_tracked, tracked_changes};
 use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
 use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -49,6 +53,9 @@ const SCRIPT_FILE: &str = "checks-script";
 
 /// 改了檢查腳本時，結論多寫的一句。
 pub const SCRIPT_CHANGED: &str = "這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效";
+
+/// 腳本印的字留檔尾多少。只有最後 20 行會給人與 AI 看，1 MB 夠裝很長的行。
+const OUTPUT_KEPT: u64 = 1 << 20;
 
 /// 腳本遇「檔案忙碌」（Text file busy）最多再試多久（見 `spawn_retrying_busy`）。換程式平常幾毫秒、機器很忙時量到近 100 毫秒，2 秒約 20 倍餘裕；
 /// 不要為了蓋住紅而調大：到 2 秒還在忙就不是那種情況。
@@ -571,7 +578,7 @@ impl<'a> Runner<'a> {
             }
         };
         let output =
-            String::from_utf8_lossy(&std::fs::read(&output_path).unwrap_or_default()).into_owned();
+            String::from_utf8_lossy(&end_of(&output_path).unwrap_or_default()).into_owned();
         let report = match std::fs::read_to_string(&report_path) {
             Ok(text) => check_report::parse(&text),
             Err(_) => Err(format!("沒寫回報檔（{REPORT_ENV}）")),
@@ -582,6 +589,25 @@ impl<'a> Runner<'a> {
             output,
         })
     }
+}
+
+/// 讀檔尾 `OUTPUT_KEPT`（切在字中間沒關係，讀的一方會換掉）；更長的檔換成只剩這段。
+/// 另寫一份再換掉、不原地剪短：腳本留在背景的程式可能還開著原本那份在寫。換不成就留著原本的，不算錯。
+fn end_of(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    let cut = file.metadata()?.len().saturating_sub(OUTPUT_KEPT);
+    file.seek(SeekFrom::Start(cut))?;
+    let mut end = Vec::new();
+    file.take(OUTPUT_KEPT).read_to_end(&mut end)?;
+    if cut > 0 {
+        let short = path.with_extension("short");
+        let head = format!("（前面 {} MB 沒有留）\n", cut.div_ceil(1_000_000));
+        let put = std::fs::write(&short, [head.as_bytes(), &end].concat());
+        if put.and_then(|()| std::fs::rename(&short, path)).is_err() {
+            let _ = std::fs::remove_file(&short);
+        }
+    }
+    Ok(end)
 }
 
 /// 執行剛寫好的腳本。回「檔案忙碌」（還有程序開著它的寫入端）時每 20 毫秒再試、最多 `BUSY_LIMIT`：腳本是這支程式

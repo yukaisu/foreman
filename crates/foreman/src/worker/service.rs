@@ -38,6 +38,27 @@ pub const STOP_GRACE: Duration = Duration::from_secs(10);
 /// 兩輪隔超過那麼久，巡查會以為自己停過、把所有計時重算（tests/worker_service.rs 守）。
 pub const ASK_LIMIT: Duration = Duration::from_secs(10);
 
+/// 每件工作的用量上限，起的時候一起交給系統：失控的只傷到自己。AI、它跑的測試、跑檢查都算在同一件裡。
+/// 每件都用這一份，不做成可以調的參數；某個專案真的不夠時改這裡。tests/worker_systemd.rs 從系統一項項讀回來。
+pub const LIMITS: [&str; 7] = [
+    // 整台記憶體的一成五。2026-12 量到找書整套測試最高 4.7 GB；整台可用最低 44 GB，扣掉這 20 GB 還高於
+    // 記憶體看守程式（earlyoom）出手的線。放在記憶體裡的暫存檔也算：編譯放 /dev/shm 的專案接進來時再看夠不夠。
+    "MemoryMax=15%",
+    // 不准改用硬碟頂著：會拖慢整台。
+    "MemorySwapMax=0",
+    // 吃爆時只停吃最多的那支，其他留著，才交得出原因；預設會把整件收掉，變成「工人不見了」重派。
+    "OOMPolicy=continue",
+    // 每件一樣多。數字就是預設值，但要寫出來系統才會替這一層打開處理器的分組：不寫就照程式支數搶。
+    "CPUWeight=100",
+    // 控制程式那一側平常全部加起來最高 1,627。常常有工作開不出程式再調高。
+    "TasksMax=4096",
+    // 單一個檔。看過裝 Python 套件寫出 3.8 GB 的；一直印字約一分鐘碰到。
+    "LimitFSIZE=10G",
+    // 不是上限：告訴系統這一件底下的記憶體自己再分（`engine/program/pen.rs` 替 foreman 留的那份）。不寫的話，
+    // 有人跑一次 `systemctl --user daemon-reload`（換版、裝服務都會），系統就把分好的收回去。
+    "Delegate=memory",
+];
+
 /// 還沒結束的系統指令最多同時幾個，滿了就不叫新的、當成問不到：連強制砍都砍不死時才不會越積越多。
 /// 平常是 0。一輪最多兩個逾時，8 個等於連四輪都砍不死，那時再叫也沒用。
 pub const MAX_LEFT: usize = 8;
@@ -248,6 +269,9 @@ impl Services for Systemd {
             "-p".into(),
             "KillMode=control-group".into(),
         ];
+        for limit in LIMITS {
+            args.extend(["-p".into(), limit.into()]);
+        }
         for (name, value) in &cmd.env {
             let mut pair = name.clone();
             pair.push("=");

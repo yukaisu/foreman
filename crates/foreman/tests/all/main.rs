@@ -160,6 +160,8 @@ mod leftovers_later;
 mod leftovers_settle;
 #[path = "../linger_switch_debug_only.rs"]
 mod linger_switch_debug_only;
+#[path = "../load.rs"]
+mod load;
 #[path = "../merge_on_web.rs"]
 mod merge_on_web;
 #[path = "../needs_you_format.rs"]
@@ -364,6 +366,8 @@ mod worker_guard;
 mod worker_kill;
 #[path = "../worker_launch.rs"]
 mod worker_launch;
+#[path = "../worker_limits.rs"]
+mod worker_limits;
 #[path = "../worker_message.rs"]
 mod worker_message;
 #[path = "../worker_name.rs"]
