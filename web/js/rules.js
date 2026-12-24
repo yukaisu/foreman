@@ -14,7 +14,7 @@ export function pressable({ up, snapshot, button }) {
 // 只在畫面上動、不送後端的按鈕：不問 pressable，連不上、沒配對時照樣能按。
 // 格式說明「只在畫面上動、不送後端的按鈕」那段的第二份（format-sync 測試逐項比）；web-check 也 import 這一份。
 // 其他按鈕都經 act.js 的 press() 送出。
-export const LOCAL_ONLY = new Set(['B02', 'B03', 'B04', 'B05', 'B07', 'B09', 'B10', 'B30', 'B36', 'B50', 'B64', 'B75']);
+export const LOCAL_ONLY = new Set(['B02', 'B03', 'B04', 'B05', 'B07', 'B09', 'B10', 'B30', 'B36', 'B50', 'B64', 'B75', 'B79', 'B80']);
 
 // 「新的」（整列亮底、左欄黃點）：照格式說明「新的怎麼判」。
 // changed_at 晚於「這件的 seen_at 與整包的 last_seen_all_at 較晚那個」；兩個都是 null 也算新的。

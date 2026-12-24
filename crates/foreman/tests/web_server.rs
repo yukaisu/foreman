@@ -1,4 +1,4 @@
-//! 網頁後端：送得出網頁檔、每個回應都帶安全標頭、只收本機、整包由這裡蓋上五欄、有寫入就通知、產出的檔怎麼給。
+//! 網頁後端：送得出網頁檔、每個回應都帶安全標頭、只收本機、整包由這裡蓋上六欄、有寫入就通知、產出的檔怎麼給。
 //! 配對與按鈕的門：從外面真的起 `foreman run`、取碼、配對、送按鈕的在 `web_pair.rs`；門裡平常走不到的那幾個條件
 //! （鑰匙有效但按鈕關著、關按鈕後的舊碼、通知線被擠掉、網頁起不來時取碼）在這支，直接改資料檔或直接叫函式做出來。
 //!
@@ -284,8 +284,8 @@ fn the_format_number_is_the_one_in_the_format_doc() {
 }
 
 #[test]
-fn the_package_gets_the_five_fields_only_the_server_knows() {
-    with_web("web-home", |at, writer, _| {
+fn the_package_gets_the_fields_only_the_server_knows() {
+    with_web("web-home", |at, writer, dir| {
         let all = home(at, None);
         assert_eq!(all["paired"], false);
         assert_eq!(all["buttons_open"], false);
@@ -293,12 +293,34 @@ fn the_package_gets_the_five_fields_only_the_server_knows() {
         assert_eq!(all["at"], NOW);
         assert_eq!(all["web_version"].as_str().unwrap().len(), 12);
         assert!(all["boot"].as_str().unwrap().starts_with("b-"));
+        // 測試的資料檔不在平常那個位置：〔帶我討論〕複製的那句要指到它，不然新對話讀到的是平常那份。
+        let exe = std::env::current_exe().unwrap();
+        let db = dir.join("foreman.db");
+        assert_eq!(all["discuss"], json!({"exe": exe, "db": db}));
         assert_eq!(home(at, None)["boot"], all["boot"], "同一次起來編號要一樣");
         writer.handle().web_open().unwrap();
         let all = home(at, None);
         assert_eq!(all["buttons_open"], true);
         assert_eq!(all["buttons_off_raw"], Value::Null);
     });
+}
+
+/// 〔帶我討論〕那句要的位置：平常那個資料檔不寫，別的給完整路徑；換版後舊程式還在跑，指到現在那一份。
+#[test]
+fn the_sentence_to_copy_points_at_this_program_and_this_data_file() {
+    let here = std::env::current_dir().unwrap();
+    let db = |db: &Path, usual: Option<&Path>| web::discuss(db, usual)["db"].clone();
+    let usual = here.join("a/foreman.db");
+    assert_eq!(db(&usual, Some(&usual)), Value::Null);
+    assert_eq!(db(Path::new("a/foreman.db"), Some(&usual)), Value::Null);
+    assert_eq!(
+        db(Path::new("b.db"), Some(&usual)),
+        json!(here.join("b.db"))
+    );
+    assert_eq!(db(&usual, None), json!(usual));
+    let now = foreman::cmd_job::discuss::in_place;
+    assert_eq!(now("/opt/foreman (deleted)"), "/opt/foreman");
+    assert_eq!(now("/opt/foreman"), "/opt/foreman");
 }
 
 /// 接真的資料（`Live`）：資料檔裡標題、計畫全文帶 `<script>`，整包與面板從網址拿回來都是原字，

@@ -163,7 +163,7 @@ pub const READS: &[(&str, &str)] = &[
     ("--help", "*"),
     ("help", "*"),
     ("table", " check walk list diff "),
-    ("job", " show list blocks "),
+    ("job", " show list blocks discuss "),
     ("upgrade", " show list "),
     ("project", " list "),
     ("stage", " check "),

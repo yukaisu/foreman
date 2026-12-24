@@ -106,7 +106,7 @@ pub fn block(ctx: &Ctx, write: BlockWrite) -> u8 {
     }
 }
 
-/// 不帶塊號列還沒談完的；帶了把那一塊每件的前因後果與建議印完整：接著談的對話靠它。
+/// 不帶塊號列還沒談完的；帶了把那一塊印完整。
 pub fn blocks(ctx: &Ctx, one: Option<i64>) -> u8 {
     let read = open_reader(&ctx.db).and_then(|r| r.map_or(Ok(Vec::new()), |r| r.blocks(one)));
     let all = match (read, one) {
@@ -118,25 +118,37 @@ pub fn blocks(ctx: &Ctx, one: Option<i64>) -> u8 {
         say("沒有還沒談完的剩事");
     }
     for b in &all {
-        head(b).iter().for_each(|l| say(l));
-        for l in b.items.iter().filter(|_| one.is_some()) {
-            let (job, title) = (l.from.0, plain(&l.from.1));
-            say(&format!("工作 {job}「{title}」剩下的："));
-            leftover_lines(std::slice::from_ref(l))
-                .iter()
-                .skip(1)
-                .for_each(|l| say(l));
-            if l.live {
-                // `leftover_lines` 只替還沒處理的印這兩句；已經變成小修的，帶人談的對話一樣要看。
-                if l.state != "open" {
-                    let (why, advice) = (plain(&l.why), plain(&l.advice));
-                    say(&format!("     為什麼：{why}　建議：{advice}"));
-                }
-                say(&format!("     為什麼是這一種：{}", plain(&l.kind_why)));
-            }
+        if one.is_some() {
+            print(b, None);
+        } else {
+            head(b).iter().for_each(|l| say(l));
         }
     }
     0
+}
+
+/// 一塊印完整：頭幾行，接每件的前因後果與建議。`now` 有給的話，每件多一行「現在：」（照 `items` 的順序）。
+pub fn print(b: &BlockRow, now: Option<&[String]>) {
+    head(b).iter().for_each(|l| say(l));
+    for (n, l) in b.items.iter().enumerate() {
+        let (job, title) = (l.from.0, plain(&l.from.1));
+        say(&format!("工作 {job}「{title}」剩下的："));
+        leftover_lines(std::slice::from_ref(l))
+            .iter()
+            .skip(1)
+            .for_each(|l| say(l));
+        if l.live {
+            // `leftover_lines` 只替還沒處理的印這兩句；已經變成小修的，帶人談的對話一樣要看。
+            if l.state != "open" {
+                let (why, advice) = (plain(&l.why), plain(&l.advice));
+                say(&format!("     為什麼：{why}　建議：{advice}"));
+            }
+            say(&format!("     為什麼是這一種：{}", plain(&l.kind_why)));
+        }
+        if let Some(now) = now.and_then(|all| all.get(n)) {
+            say(&format!("     現在：{now}"));
+        }
+    }
 }
 
 /// 一塊的頭幾行：塊號、名字、幾件、幾件要你、為什麼放一起、上次談到哪。

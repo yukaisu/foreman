@@ -57,6 +57,9 @@ pub const USAGE: &str = "用法：
   foreman job split <件號>            把一件從那一塊拿出來自己一塊，之後新的剩事不會再放進來
   foreman job talk <塊號> --note <談到哪>
                                       記下這一塊談到哪，下次接著談；只留最後一次
+  foreman job discuss <塊號> | --job <工作編號>
+                                      給 AI 看的：怎麼帶你把那一塊剩下的事（或那件剛做完的工作）談完，接著印內容。
+                                      首頁〔帶我討論〕〔討論結果〕複製的就是這一句
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
   foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
   foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>

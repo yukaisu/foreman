@@ -71,7 +71,7 @@ fn generate(w: &World) -> BTreeMap<String, Vec<u8>> {
         }
         panels.insert(id.to_string(), panel);
     }
-    // 這五欄由送出去的那一層補；這裡填固定的。
+    // 這五欄由送出去的那一層補；這裡填固定的。`discuss` 也是，可以不給，這份就不給（路徑每台不同）。
     for (k, v) in [
         ("boot", json!(NAME)),
         ("paired", json!(true)),

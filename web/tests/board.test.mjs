@@ -354,3 +354,27 @@ test('搜尋：第一題在等 10 秒時，標題換成第二題，打第二題�
   assert.equal(matches(j, '留多久'), true);
   assert.equal(matches({ ...j, held: [] }, '留多久'), false);
 });
+
+test('上面收尾列過的不在等你組再列一次：依狀態、依主線都是；搜尋、只看時與回顧中要選去處的照列', () => {
+  const waits = (id, over = {}) => job({ id, state: 'needs_you', you: you('merge'), ...over });
+  const s = snap([waits(1), waits(2), waits(3, { buttons: { B44: { can: true } } })]);
+  const hide = new Set([1, 3]);
+  const ids = (o) => classify(s, { hide, ...o }).waiting.map((w) => w.id);
+  assert.deepEqual(ids(), [2, 3]);
+  assert.deepEqual(byStream(classify(s, { hide, flat: true })).flatMap((g) => g.items.map((it) => it.job.id)), [2, 3]);
+  assert.equal(classify(s, { hide }).count, 3, '總表件數照算');
+  assert.deepEqual(ids({ query: '工作 1' }), [1]);
+  assert.deepEqual(ids({ only: () => true }), [1, 2, 3]);
+  assert.equal(tabCount(classify(s, { hide }), 4), 6);
+});
+
+test('收尾已經列的那件底下有子工作：子工作照自己的狀態放，一件都不會不見', () => {
+  const p = { id: 1, title: '工作 1' };
+  const jobs = [job({ id: 1, state: 'needs_you', you: you('merge') }), job({ id: 2, parent: p, state: 'working' }), job({ id: 3, parent: p, state: 'needs_you', you: you('merge') })];
+  const c = classify(snap(jobs), { hide: new Set([1]) });
+  assert.deepEqual(collected(c), [2, 3]);
+  assert.deepEqual([c.groups.working.map((j) => j.id), c.children, c.above], [[2], {}, {}]);
+  const done = classify(snap([jobs[0], job({ id: 2, parent: p, state: 'finished' })]), { hide: new Set([1]) });
+  assert.deepEqual(revealKeys(done, 2), ['finished'], '早會稿點得到');
+  assert.deepEqual(classify(snap(jobs)).children[1].map((j) => j.id), [2], '沒藏時照舊收在它底下');
+});

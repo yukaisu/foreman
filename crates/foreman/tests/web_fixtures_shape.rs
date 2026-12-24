@@ -567,6 +567,7 @@ const LEFTOVER: T = Obj(&[
     ("advice", Str),
     ("state", Str),
     ("you", Bool),
+    ("live", Bool),
     ("job", Opt(&ID_TITLE)),
     ("how", Opt(&Str)),
     ("note", Opt(&Str)),
@@ -574,6 +575,7 @@ const LEFTOVER: T = Obj(&[
 
 /// 欄位表型別是物件或陣列、內層寫在句子裡的欄位。
 const NESTED: &[(&str, T)] = &[
+    ("snapshot.discuss", Obj(&[("exe", Str), ("db", Opt(&Str))])),
     (
         "snapshot.wrap_up",
         Obj(&[
@@ -2404,13 +2406,13 @@ fn broken_cases_are_caught() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
-/// 「可以整欄不給的」九欄：partial 那份剛好少這九欄；接上一半（有的給、有的不給）也合格；
+/// 「可以整欄不給的」那幾欄：partial 那份剛好少這幾欄；接上一半（有的給、有的不給）也合格；
 /// 其他欄少一欄就報。
 #[test]
 fn only_the_listed_columns_can_be_left_out() {
     let spec = Spec::from_doc(&doc());
     let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(spec.optional.len(), 10, "{:?}", spec.optional);
+    assert_eq!(spec.optional.len(), 11, "{:?}", spec.optional);
     assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
     let partial = fixture("partial");
     let given: BTreeSet<String> = partial["snapshot"]
@@ -2420,7 +2422,7 @@ fn only_the_listed_columns_can_be_left_out() {
         .cloned()
         .collect();
     assert_eq!(&all - &given, spec.optional, "partial.json 少的欄");
-    // act-replies 那份九欄都給了空的：拿掉哪一欄都不影響別的規則，看得出是這一條放行的。
+    // act-replies 那份大多給了空的：拿掉哪一欄都不影響別的規則，看得出是這一條放行的。
     let full = fixture("act-replies");
     for name in &all {
         let mut f = full.clone();

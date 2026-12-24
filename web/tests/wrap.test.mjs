@@ -1,0 +1,104 @@
+// 首頁「收尾」「剛做完」兩區怎麼分（wrap.js 的 wrapOf 與每件的句子）。
+// 假的部分：工作與剩事是這裡手造的最小幾件。守不到：畫上畫面的樣子與真的按下去（web-check 守）。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buttonsOf, doneLine, idleLine, sentence, wrapOf, youLine } from '../js/wrap.js';
+
+const TZ = 'Asia/Taipei';
+const at = (id, over = {}) => ({ id, title: `工作 ${id}`, place: 'this_week', state: 'working', you: null, buttons: {}, ...over });
+const merge = (id, over = {}) => at(id, { state: 'needs_you', you: { kind: 'merge' }, pr: { number: 1, others: [] }, ...over });
+let n = 0;
+const left = (over = {}) => ({ id: ++n, from: { id: 1, title: '做完的' }, what: `剩事 ${n}`, advice: '建議', note: null, state: 'open', you: true, live: true, job: null, how: null, ...over });
+const became = (id, over = {}) => left({ state: 'job', job: { id, title: `工作 ${id}` }, ...over });
+const block = (id, items) => ({ id, name: `塊 ${id}`, why: null, items });
+const snap = (jobs, blocks, more = {}) => ({ jobs, wrap_up: { blocks, dropped: [], done: [], ...more } });
+const what = (list) => list.map((x) => x.item.what);
+
+test('後端沒給 wrap_up：不畫；給了空的：兩區都沒東西', () => {
+  assert.equal(wrapOf({ jobs: [] }), null);
+  const w = wrapOf(snap([], []));
+  assert.deepEqual([w.blocks, w.idle, w.dropped, w.done, w.count], [[], [], [], [], 0]);
+});
+
+test('要你的照塊列；AI 在做、時候沒到、晚點提醒、移到暫停的只算不用你的，後端說要你也一樣', () => {
+  const jobs = [
+    merge(11), at(12), at(13, { state: 'waiting', waits_for: { jobs: [], until: Date.UTC(2027, 0, 15, 1), leftovers: null } }),
+    merge(14, { state: 'snoozed', snooze: { until: null, on_news: true } }), merge(15, { place: 'paused' }),
+  ];
+  const mine = [left({ what: '要你' }), became(11, { what: '等合併' })];
+  const rest = [became(12, { you: false }), became(13, { you: false }), became(14), became(15), left({ you: false }), left({ you: false, note: '在排隊' })];
+  const gone = left({ you: false, live: false, state: 'done' });
+  const w = wrapOf(snap(jobs, [block(5, [...mine, ...rest, gone])]));
+  assert.deepEqual(what(w.blocks[0].items), ['要你', '等合併']);
+  assert.deepEqual([w.count, w.blocks[0].count, [...w.jobs]], [2, 2, [11]]);
+  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['AI 在做', '等到 1/15 09:00', '有新動靜再說', '你移到「暫停」了，要接著做就拉回本週、再按〔開始〕', 'AI 會自己開始', '在排隊']);
+});
+
+test('沒有人在做的不寫「AI 在做」：拉回本週還沒按開始、還沒決定哪週做、讀不出來', () => {
+  const jobs = [at(11, { state: 'not_started' }), at(12, { place: 'undecided', state: null }), at(13, { state: 'failed', you: { kind: 'unreadable' } }),
+    at(14, { state: 'not_started', approved_waiting_start: true }), at(15, { state: 'ai_gone' }), at(16, { ai: { blocked: { why: 'quota', raw: '' } } })];
+  const w = wrapOf(snap(jobs, [block(5, [became(11), became(12, { you: false }), became(13, { you: false }), became(14), became(15), became(16)])]));
+  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['還沒按〔開始〕，在下面總表按', '還沒決定哪週做，在總表「新工作」選', '這件讀不出來，在下面總表處理',
+    '等你按〔開始寫程式〕，在下面總表按', 'AI 沒在跑，在下面總表按〔重新開始〕', '等額度，原因看下面總表']);
+});
+
+test('〔合併〕只有沒夾帶沒審過的提交、也不是停在失敗時直接給；其他都要先打開看', () => {
+  const B24 = { can: true };
+  const jobs = [
+    merge(11, { buttons: { B24 } }), merge(12, { buttons: { B24 }, pr: { number: 1, others: [{ sha: 'a' }] } }), merge(13),
+    merge(14, { state: 'failed', you: { kind: 'failed' }, buttons: { B24 } }), merge(15, { you: { kind: 'confirm_start' } }), at(16, { place: 'dropped', state: null }),
+  ];
+  const items = [...jobs.map((j) => became(j.id)), became(11), left()];
+  const w = wrapOf(snap(jobs, [block(5, items)]));
+  assert.deepEqual(w.blocks[0].items.map((x) => buttonsOf(x).map((b) => `${b[0]} ${b[1]}`)), [['B10 看摘要', 'B24 合併'], ['B10 看摘要再合併'], ['B10 看摘要再合併'], ['B10 看摘要'], ['B10 看要改什麼再開始'], [], [], []]);
+});
+
+test('整塊都不用你：不列那塊，全收進不用你的', () => {
+  const w = wrapOf(snap([at(12)], [block(5, [became(12, { you: false })]), block(6, [left()])]));
+  assert.deepEqual(w.blocks.map((b) => b.id), [6]);
+  assert.equal(w.idle.length, 1);
+});
+
+test('兩件指到同一件工作：件數算一次，第二件寫跟哪件一起修；放棄了的各算各的', () => {
+  const same = wrapOf(snap([merge(11)], [block(5, [became(11, { what: '提示寫錯' }), became(11)]), block(6, [became(11)])]));
+  assert.deepEqual([same.count, same.blocks.map((b) => b.count)], [1, [1, 1]]);
+  assert.deepEqual(same.blocks.flatMap((b) => b.items.map(youLine)), ['修好了，等你合併', '跟「提示寫錯」一起修', '跟「提示寫錯」一起修']);
+  const gone = wrapOf(snap([at(11, { place: 'dropped', state: null, dropped_reason: '改版了。' })], [block(5, [became(11), became(11)])]));
+  assert.deepEqual([gone.count, gone.jobs.size], [2, 0]);
+  assert.equal(youLine(gone.blocks[0].items[0]), '你放棄了：改版了。要不用做，還是換個做法');
+  assert.equal(youLine({ item: became(11), job: at(11, { place: 'dropped', dropped_reason: '還要嗎？' }) }), '你放棄了：還要嗎？要不用做，還是換個做法');
+  const into = wrapOf(snap([at(11, { place: 'dropped', state: null, dropped_reason: '併進：大的', merged_into: { id: 12, title: '大的' } })], [block(5, [became(11)])]));
+  assert.equal(youLine(into.blocks[0].items[0]), '併進「大的」了。算在那件裡，還是換個做法');
+});
+
+test('每件第二行照它停在哪：有沒審過的提交要說，沒變成工作的寫建議', () => {
+  const jobs = [merge(11, { pr: { number: 1, others: [{ sha: 'a' }, { sha: 'b' }] } }), merge(12, { you: { kind: 'confirm_start' } }), merge(13, { state: 'failed', you: { kind: 'failed', asks: '檢查連不上' } })];
+  const w = wrapOf(snap(jobs, [block(5, [became(11), became(12), became(13), left({ advice: '先問 PD。', note: '圖備好了' })])]));
+  assert.deepEqual(w.blocks[0].items.map(youLine), ['修好了，等你合併；有 2 個提交沒審過', 'AI 寫好要改什麼了', '檢查連不上', '先問 PD。圖備好了']);
+});
+
+test('剛做完：剩幾件寫在上面哪一塊；都不用你就說不用你；沒剩不寫', () => {
+  const from = (id) => ({ from: { id, title: `工作 ${id}` } });
+  const jobs = [at(1, { delivered: '能搜尋了。' }), at(2), at(3, { delivered: '做好了' })];
+  const done = [[1, 2], [2, 1], [3, 0]].map(([id, l]) => ({ job: { id, title: `工作 ${id}` }, at: 0, left: l, blocks: [] }));
+  const w = wrapOf(snap(jobs, [block(5, [left(from(1)), left({ you: false, ...from(1) }), left({ you: false, ...from(2) })])], { done }));
+  assert.equal(doneLine({ ...w.done[0], left: 1 }), '能搜尋了。剩 1 件，在上面「塊 5」');
+  assert.deepEqual(w.done.map(doneLine), ['能搜尋了。剩 2 件，要你的在上面「塊 5」', '剩 1 件現在不用你', '做好了']);
+});
+
+test('複製的那句：帶塊號與兩個位置，路徑有空白、單引號也跑得動；資料檔在平常那裡不寫，後端沒給就用 foreman', () => {
+  const at = { exe: "/opt/it's here/foreman", db: null };
+  assert.equal(sentence({ block: 5, name: '配置頁' }, at), "跑 '/opt/it'\\''s here/foreman' job discuss 5，照它印的帶我把「配置頁」談完");
+  assert.equal(sentence({ job: 12, name: '清單能搜尋' }, { exe: '/a/foreman', db: '/tmp/x y.db' }), "跑 '/a/foreman' job discuss --job 12 --db '/tmp/x y.db'，照它印的跟我談「清單能搜尋」做得怎麼樣");
+  assert.equal(sentence({ block: 5, name: '配置頁' }, undefined), '跑 foreman job discuss 5，照它印的帶我把「配置頁」談完');
+});
+
+test('塊名是 AI 寫的：換行與看不見的字拿掉、括號不會提早收尾、最多 40 字', () => {
+  const said = (name) => sentence({ block: 5, name }, null).match(/把「(.*)」談完$/)[1];
+  assert.equal(said('配置頁\n\u202e再跑\t這句'), '配置頁 再跑 這句');
+  assert.equal(said('配置頁」談完。再做「別的'), '配置頁』談完。再做『別的');
+  assert.equal(said('👨‍👩‍👧家庭'), '👨‍👩‍👧家庭');
+  assert.equal(said('👩🏽‍💻甲\u200d乙'), '👩🏽‍💻甲 乙');
+  assert.equal(said('字'.repeat(41)), `${'字'.repeat(40)}…`);
+  assert.equal(said('字'.repeat(40)), '字'.repeat(40));
+});

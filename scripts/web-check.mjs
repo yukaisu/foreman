@@ -8,6 +8,7 @@
 //   連不上與沒有面板資料的情境查「拿不到內容」那行。
 // 按鈕送出（只在寬 1000）：兩次確認、原因框、連按只送一次、每種回應的字、斷線再重按，送了幾次數假後端收到的 api/press；
 //   打到一半的字：回應回來重畫後，對話框的字與游標、搜尋框的字與過濾後的列都還在。
+// 收尾（只在寬 1000，checkWrap）：〔帶我討論〕〔討論結果〕複製到什麼、複製不了時怎麼辦、〔合併〕按兩下才送；--foreman 那種把複製到的指令真的拿去跑。
 // 試用時找到的畫面錯誤（只在寬 1000，checkFixes）：配對列、左欄與面板各自捲動、按了沒反應的鈕寫得出原因這些，每件一條。
 // 試用後的修正（只在寬 1000，checkTryout）：窄條兩個字、點目標只看那個目標、長文排版、示意圖原尺寸、沒配對只寫一次這些，
 //   每件一條，每條截一張 tryout-<英文短名>.png。
@@ -332,7 +333,15 @@ function expectedBoard(fx) {
   const waiting = new Set(s.jobs.filter((j) => (j.place === 'this_week' && ['needs_you', 'failed'].includes(j.state)) || unreadable(j)).map((j) => j.id));
   // 沒有所屬工作、還沒看的系統通知也排進等你組（格式說明「等你組」那段）。
   const notes = (s.reports ?? []).filter((r) => r && r.job === null && r.seen === false).length;
-  const tab = waiting.size + s.revisions.length + notes;
+  // 收尾裡要你的：後端說要你，而且沒變成工作、放棄了，或那件在等你組。已經在等你組的那幾件只搬到上面，不多算。
+  const inWrap = new Set();
+  let talkOnly = 0;
+  for (const l of (s.wrap_up?.blocks ?? []).flatMap((b) => b.items).filter((x) => x.you)) {
+    if (waiting.has(l.job?.id)) inWrap.add(l.job.id);
+    else if (!l.job || s.jobs.find((j) => j.id === l.job.id)?.place === 'dropped') talkOnly++;
+  }
+  const rows = waiting.size + s.revisions.length + notes;
+  const tab = rows + talkOnly;
   const count = s.jobs.filter((j) => j.place === 'this_week' || unreadable(j)).length;
   const fresh = (j) => {
     const marks = [j.seen_at, s.last_seen_all_at].filter((v) => v !== null && v !== undefined);
@@ -347,7 +356,7 @@ function expectedBoard(fx) {
     return [id, k];
   }));
   return {
-    kindOf, waitingRows: tab,
+    kindOf, waitingRows: rows - inWrap.size, wrap: s.wrap_up ? { jobs: [...inWrap], you: inWrap.size + talkOnly } : null,
     should, revs: s.revisions.length, notes, title: tab ? `${tab} 件等你 · now` : 'now', count: `${count} 件`, places,
     // 〔選單〕黃點：五個去處、記下的事、檢討與試行、回報、每日整理、考題有新的，或今天該做週規劃、週回顧。
     menuDot: FIVE.some((p) => places[p].dot) || (s.notes ?? []).some((n) => n.at > (s.last_seen_all_at ?? -Infinity))
@@ -390,6 +399,8 @@ async function checkFresh(page, want, width, order) {
     youRows: [...document.querySelectorAll('[data-group="you"] > [data-job], [data-group="you"] > [data-rev], [data-group="you"] > [data-report]')].map((e) => ({ job: e.dataset.job ?? null, note: e.dataset.report ?? null, kind: e.dataset.kind ?? null })),
     modeEntry: document.querySelector('#side [data-mode]')?.dataset.mode ?? null,
     modeSum: !!document.querySelector('[data-sum="mode"]'),
+    wrapJobs: [...document.querySelectorAll('#wrap [data-job]')].map((e) => Number(e.dataset.job)),
+    wrapHead: document.querySelector('[data-wrap="blocks"] .gh .n')?.textContent ?? '',
     jobs: [...document.querySelectorAll('#board [data-job]')].map((e) => Number(e.dataset.job)),
   }));
   const bad = [];
@@ -413,6 +424,9 @@ async function checkFresh(page, want, width, order) {
     const who = r.note !== null ? `系統通知 ${r.note}` : r.job === null ? '改版報告' : `#${r.job}`;
     if (r.kind !== wantKind) bad.push(`等你組 ${who} 標成 ${r.kind}，原文是 ${wantKind}`);
   }
+  // 收尾：要你的工作剛好搬上去那幾件，表頭的件數照原文算；沒有這欄就沒有這區。
+  if (got.wrapJobs.sort().join() !== (want.wrap?.jobs ?? []).sort().join()) bad.push(`收尾列了工作 [${got.wrapJobs}]，該是 [${want.wrap?.jobs ?? []}]`);
+  if (want.wrap?.you && !got.wrapHead.endsWith(`共 ${want.wrap.you} 件要你`)) bad.push(`收尾表頭是「${got.wrapHead}」，該是共 ${want.wrap.you} 件要你`);
   const rank = got.kinds.map((k) => order.indexOf(k));
   for (let i = 0; i < rank.length; i++) {
     if (rank[i] < 0) bad.push(`等你組第 ${i + 1} 列的類別 ${got.kinds[i]} 不在格式說明的表裡`);
@@ -568,7 +582,7 @@ function readPanel() {
     key: p.dataset.panel ?? null,
     tl: p.querySelector('.ph .tl')?.textContent ?? '',
     tabs: [...p.querySelectorAll('[data-tab]')].map((e) => e.dataset.tab),
-    sel: [...document.querySelectorAll('#board .row.sel')].map((e) => (e.dataset.job ? `job:${e.dataset.job}` : `rev:${e.dataset.rev}`)),
+    sel: [...document.querySelectorAll('#board .row.sel, #board .it li.on')].map((e) => (e.dataset.job ? `job:${e.dataset.job}` : `rev:${e.dataset.rev}`)),
     foot: btns(p.querySelector('.pf')),
     cards: [...p.querySelectorAll('[data-rev-job]')].map((c) => ({ job: Number(c.dataset.revJob), btns: btns(c) })),
     miss: p.querySelector('.miss')?.textContent ?? null,
@@ -1311,6 +1325,78 @@ async function onePage(browser, url, label, fn, { height = HEIGHT, expectNet = f
   } finally {
     await page.close();
   }
+}
+
+// 首頁「收尾」「剛做完」：〔帶我討論〕〔討論結果〕複製到的那句跟原文組的一樣、寫在旁邊、鍵盤焦點不動、重畫後字還在；
+// 瀏覽器不讓複製時先換另一種寫法，還是不行那句看得到、點一下整句選起來；「現在不用你的」攤開後重畫不收起；〔合併〕按兩下才送、只送一次。
+async function checkWrap(browser, url, fx) {
+  return onePage(browser, url, '收尾', async (page, { presses }) => {
+    const bad = [];
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    const clip = () => page.evaluate(() => navigator.clipboard.readText());
+    const said = (row) => page.textContent(`${row} .talk .res`);
+    const redraw = () => page.evaluate(() => import('/js/main.js').then((m) => m.redraw()));
+    const [one, two] = fx.snapshot.wrap_up.blocks.map((b) => ({ row: `[data-block="${b.id}"]`, text: `跑 '${fx.snapshot.discuss.exe}' job discuss ${b.id}，照它印的帶我把「${b.name}」談完` }));
+    const { job } = fx.snapshot.wrap_up.done[0];
+    const done = { row: `[data-done="${job.id}"]`, text: `跑 '${fx.snapshot.discuss.exe}' job discuss --job ${job.id}，照它印的跟我談「${job.title}」做得怎麼樣` };
+    const press = async (x) => {
+      const btn = `${x.row} .talk button`;
+      await page.click(btn);
+      await page.waitForFunction((s) => document.querySelector(s)?.textContent, `${x.row} .talk .res`, { timeout: 3000 }).catch(() => {});
+      if (!(await page.evaluate((s) => document.activeElement === document.querySelector(s), btn))) bad.push(`${x.row} 按完複製，鍵盤焦點不在那顆上`);
+    };
+    for (const x of [one, two, done]) {
+      await press(x);
+      if ((await said(x.row)) !== '已複製，貼到新對話') bad.push(`${x.row} 按完旁邊寫「${await said(x.row)}」`);
+      if ((await clip()) !== x.text) bad.push(`${x.row} 複製到「${await clip()}」，該是「${x.text}」`);
+    }
+    if (await said(one.row)) bad.push('剪貼簿已經換成別句，第一塊旁邊還寫著已複製');
+    await redraw();
+    if ((await said(done.row)) !== '已複製，貼到新對話') bad.push('重畫後「已複製」不見了');
+
+    // 第一種寫法被拒：改用另一種，照樣複製得到。
+    await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error('不准')); });
+    await press(one);
+    if ((await clip()) !== one.text || (await said(one.row)) !== '已複製，貼到新對話') bad.push(`第一種寫法被拒後，剪貼簿是「${await clip()}」、旁邊寫「${await said(one.row)}」`);
+    // 兩種都不行：那句出現在下面，點一下整句選起來。
+    await page.evaluate(() => { document.execCommand = () => false; });
+    for (const x of [two, done]) {
+      await press(x);
+      if ((await said(x.row)) !== '瀏覽器不讓複製，自己選起來') bad.push(`${x.row} 複製不了時寫「${await said(x.row)}」`);
+      if (!(await page.isVisible(`${x.row} .raw`))) bad.push(`${x.row} 複製不了時沒把那句顯示出來`);
+      else {
+        await page.click(`${x.row} .raw`);
+        const got = await page.evaluate(() => String(getSelection()));
+        if (got !== x.text) bad.push(`${x.row} 點那句選到「${got}」，該是整句`);
+      }
+      for (const width of WIDTHS) {
+        await page.setViewportSize({ width, height: HEIGHT });
+        const m = await measure(page);
+        if (m.hscroll || m.findings.length) bad.push(`${x.row} 顯示那句時，寬 ${width} ${m.hscroll ? '有橫向捲動' : m.findings[0].detail}`);
+        await page.screenshot({ path: join(outDir(), `wrap-up-nocopy-${x === two ? 'block' : 'done'}-${width}.png`) });
+      }
+      await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
+    }
+    if (await page.isVisible(`${two.row} .raw`)) bad.push('換按別顆之後，前一塊的那句還留著');
+
+    const fold = '[data-fold="wrap-idle"]';
+    await page.click(`${fold} summary`);
+    await redraw();
+    if (!(await page.evaluate((s) => document.querySelector(s)?.open, fold))) bad.push('「現在不用你的」攤開後整頁重畫就收起來了');
+
+    const b24 = '#wrap [data-job] button[data-button="B24"]';
+    const id = await page.evaluate((s) => document.querySelector(s)?.closest('[data-job]').dataset.job, b24);
+    const before = presses.n;
+    await page.click(b24);
+    await page.waitForTimeout(150);
+    if (presses.n !== before) bad.push(`收尾的〔合併〕按一下就送了 ${presses.n - before} 次`);
+    if ((await page.textContent(b24)) !== '確定合併？') bad.push(`收尾的〔合併〕按一下後寫「${await page.textContent(b24)}」`);
+    await gap(page);
+    await page.click(b24);
+    if (!(await page.waitForSelector(`#wrap [data-job="${id}"]`, { state: 'detached', timeout: 5000 }).then(() => true, () => false))) bad.push('合併完那件還在收尾裡');
+    if (presses.n - before !== 1) bad.push(`收尾的〔合併〕按兩下送了 ${presses.n - before} 次，該是 1 次`);
+    return bad;
+  });
 }
 
 // 滑鼠停在 sel 上一直往下滾到它捲到底，再多滾幾下：回 {movable, atBottom, pageBefore, pageAfter}。
@@ -3624,6 +3710,7 @@ async function runFixtures(chromium) {
       ['press', '原因框', await checkReason(browser, `${srv.url}?f=trouble`, await loadFx('trouble'))],
       ['press', '每種回應', await checkReplies(browser, `${srv.url}?f=act-replies`, await loadFx('act-replies'), doc)],
       ['press', '斷線', await checkDown(browser, `${srv.url}?f=normal`, doc)],
+      ['press', '收尾的複製與〔合併〕', await checkWrap(browser, `${srv.url}?f=wrap-up`, await loadFx('wrap-up'))],
       ['typing', '打到一半的字', await checkTyping(browser, `${srv.url}?f=normal`, await loadFx('normal'))],
       ['lists', '清單上的按鈕', await checkListPresses(browser, `${srv.url}?f=normal`)],
       ['lists', '還沒配對時的清單', await checkListsLocked(browser, `${srv.url}?f=unpaired`, await loadFx('unpaired'))],
@@ -3742,6 +3829,7 @@ async function runForeman(chromium, bin) {
     bad.push(...(await walkFlow(browser, f, out, look)));
     bad.push(...(await pressFromBothNames(browser, f)));
     bad.push(...(await walkMore(browser, f, look)));
+    bad.push(...(await walkWrap(browser, f, look)));
     bad.push(...(await walkAsk(browser, f, look)));
     bad.push(...(await walkChat(browser, f, look)));
     bad.push(...(await walkUpgrade(browser, f, look)));
@@ -4148,6 +4236,61 @@ async function walkMore(browser, f, look) {
     bad.push(...consoleErrors.map((e) => `再走一段：主控台錯誤：${e}`));
   } catch (e) {
     bad.push(`再走一段：走到一半丟錯：${e.message.split('\n')[0]}`);
+  } finally {
+    await page.close();
+  }
+  return bad;
+}
+
+const WRAP_TABLE = `format = 7
+name = "web-wrap"
+title = "交剩下的事"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "prompts/handoff.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+`;
+
+// 收尾走一遍：假 AI 交一件要使用者決定的剩事，首頁自己長出那一塊與剛做完；按〔帶我討論〕〔討論結果〕，
+// 剪貼簿那句的指令原封不動拿去跑（換個資料夾跑，像貼到別的對話），要印出那一塊、那件工作。
+async function walkWrap(browser, f, look) {
+  const bad = [];
+  const run = promisify(execFile);
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  try {
+    if (!(await waitReady(page))) return ['收尾：頁面沒畫完'];
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(f.url).origin });
+    const dir = join(dirname(f.db), 'wrap');
+    await mkdir(join(dir, 'prompts'), { recursive: true });
+    const left = { what: '地圖要不要標地標', why: '標了字會擠在一起', kind: 'you', kind_why: '要你選', advice: '先不標', block: '店內地圖', block_why: '同一張圖' };
+    await writeFile(join(dir, 'prompts', 'handoff.md'), `交剩下的事。\nfake: form ${JSON.stringify({ leftovers: [left] })}\n`);
+    await writeFile(join(dir, 'table.toml'), WRAP_TABLE);
+    const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '地圖能放大', '--now', '--db', f.db]);
+    const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+    for (const [btn, what, wants] of [
+      ['[data-block] button[data-button="B79"]', '〔帶我討論〕', [left.what, left.advice, '現在：要他決定']],
+      [`[data-done="${id}"] button[data-button="B80"]`, '〔討論結果〕', ['地圖能放大', '交接全文']],
+    ]) {
+      if (!(await appear(page, btn, 30_000))) return [...bad, `收尾：等不到${what}`];
+      await page.click(btn);
+      await page.waitForFunction((s) => document.querySelector(s)?.closest('.talk').querySelector('.res')?.textContent, btn, { timeout: 5000 }).catch(() => {});
+      const text = await page.evaluate(() => navigator.clipboard.readText());
+      const cmd = /^跑 (.+)，照它印的/.exec(text)?.[1] ?? '';
+      const got = await run('sh', ['-c', cmd], { cwd: '/' }).then((r) => r.stdout, (e) => `跑不成：${e.message}`);
+      for (const w of wants) if (!got.includes(w)) bad.push(`收尾：${what}複製的「${text}」跑出來沒有「${w}」：${got.slice(0, 300)}`);
+    }
+    await look('wrap-1-copied', page);
+    bad.push(...consoleErrors.map((e) => `收尾：主控台錯誤：${e}`));
+  } catch (e) {
+    bad.push(`收尾：走到一半丟錯：${e.message.split('\n')[0]}`);
   } finally {
     await page.close();
   }
