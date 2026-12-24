@@ -96,6 +96,10 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         if let Some((raw, since)) = gate.places_health() {
             health.push(json!({"raw": raw, "since": since}));
         }
+        if let Some((raw, since)) = gate.trouble() {
+            let raw = format!("控制程式有一件事一直做不成：{raw}");
+            health.push(json!({"raw": raw, "since": since}));
+        }
         if let Some((raw, since)) = backup.filter(|(raw, _)| !raw.is_empty()) {
             health.push(json!({"raw": raw, "since": since}));
         }
@@ -125,7 +129,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
                 json!({"account": a.account, "stopped": stopped, "usage": usage, "read_at": a.read_at})
             })
             .collect();
-        Ok(json!({
+        let mut all = json!({
             "format": FORMAT,
             "at": now,
             "mode": "normal",
@@ -139,7 +143,12 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "health": health,
             "accounts": accounts,
             "wrap_up": wrap::wrap_up(s, now)?,
-        }))
+        });
+        // 平常整欄不給。給「上一輪幾點」的話每秒都在變，整頁會一直重畫；這個值停住期間不變。
+        if let Some(since) = gate.stalled_since(now) {
+            all["stalled_since"] = json!(since);
+        }
+        Ok(all)
     })
 }
 

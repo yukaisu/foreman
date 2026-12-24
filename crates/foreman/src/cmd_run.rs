@@ -42,9 +42,9 @@ use crate::guard::prints::Built;
 use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
 use crate::outbound::OutboundSpec;
-use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
+use crate::store::{JobId, Millis};
 use crate::web::{self, pair::Pairing};
 use crate::worker::decoy;
 use crate::worker::editor::config_dir;
@@ -630,6 +630,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Duration::from_millis(opts.every),
         &stop,
         &mut guard,
+        &gate,
     );
     // 背景驗在巡查之後、丟掉巡查之前收：它起的驗的工人要收掉，不留著用額度。
     if let Some(k) = keeper {
@@ -1244,14 +1245,19 @@ pub(crate) fn listen(stop: &Arc<AtomicBool>) -> std::io::Result<()> {
 }
 
 /// 一直巡到 `stop` 變真；回結束碼。對 `Hand` 泛型：接上工人時換掉 `main` 傳的那一個就好。
+/// `gate`：每走完一輪記時間、報同一件事是不是一直做不成，首頁靠它寫「控制程式卡住了」。
 /// `guard` 每一輪開頭叫一次，回結束碼就印總結停下（正在用的 Claude Code 那一份不見了這類，巡下去也起不了工人）。
 pub fn patrol<S: Store, H: Hand, O: Outside>(
     engine: &mut Engine<S, H, O>,
     every: Duration,
     stop: &AtomicBool,
     guard: &mut dyn FnMut() -> Option<u8>,
+    gate: &Gate,
 ) -> u8 {
     let (mut seen, mut total) = (Seen::default(), Total::new());
+    let mut troubles = Troubles::default();
+    // 進迴圈前先記一次：剛開、第一輪就卡住也算得出停了多久。
+    gate.round_done(cmd_job::now());
     while !stop.load(Ordering::SeqCst) {
         if let Some(code) = guard() {
             say(&total.summary());
@@ -1267,6 +1273,9 @@ pub fn patrol<S: Store, H: Hand, O: Outside>(
             }
         };
         let took = began.elapsed();
+        let now = cmd_job::now();
+        gate.round_done(now);
+        gate.set_trouble(troubles.next(now, &report));
         total.add(&report, took);
         if let Some(l) = line(total.rounds, &report, &mut seen) {
             say(&l);
@@ -1299,6 +1308,53 @@ fn spell_every(ms: u64) -> String {
         format!("{} 秒", ms / 1_000)
     } else {
         format!("{ms} 毫秒")
+    }
+}
+
+/// 同一個錯從第一次到最近一次滿這麼久，才算「一直做不成」、寫在首頁。跟判停住同一個數。
+pub const TROUBLE_AFTER: Millis = gate::STALL_AFTER;
+
+/// 每一句錯第一次與最近一次出現的時間：看有沒有同一件事一直做不成。
+#[derive(Debug, Default)]
+pub struct Troubles(BTreeMap<String, Trouble>);
+
+#[derive(Debug)]
+struct Trouble {
+    first: Millis,
+    last: Millis,
+    /// 處理要做的事那段的錯。
+    claim: bool,
+}
+
+impl Troubles {
+    /// 收下這一輪的錯，回現在一直做不成的那一句（最久的）與它第一次出現的時間；沒有是 `None`。
+    ///
+    /// 這一輪沒再出現就算好了。例外：處理要做的事那段的錯，而這一輪有待辦留到下一輪，它可能只是沒輪到，
+    /// 先留著，`TROUBLE_AFTER` 內都沒再出現才算好了。看的是「最近一次減第一次」、不是「現在減第一次」：
+    /// 不然偶爾錯一兩次的會被寫成一直（tests/cli_run.rs 守）。
+    pub fn next(&mut self, now: Millis, r: &Report) -> Option<(String, Millis)> {
+        for e in &r.errors {
+            let t = self.0.entry(e.clone()).or_insert(Trouble {
+                first: now,
+                last: now,
+                claim: false,
+            });
+            t.last = now;
+            t.claim = r.claim_errors.contains(e);
+        }
+        self.0.retain(|_, t| {
+            t.last == now || (t.claim && r.deferred > 0 && now - t.last < TROUBLE_AFTER)
+        });
+        let over =
+            || (self.0.iter()).filter(|(_, t)| t.last.saturating_sub(t.first) >= TROUBLE_AFTER);
+        let (what, t) = over().min_by_key(|(_, t)| t.first)?;
+        // 不寫還有幾種：數字一變，收起過的提醒會再攤開。
+        let more = if over().count() > 1 {
+            "（另外還有別的事也做不成）"
+        } else {
+            ""
+        };
+        Some((format!("{what}{more}"), t.first))
     }
 }
 

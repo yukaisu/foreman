@@ -32,18 +32,23 @@ mod store_common;
 
 use claude_fake::exec_file;
 use engine_common::PROG2;
-use foreman::cmd_run::{SLOW, Seen, Total, line, patrol, slow_line, unit_env};
+use foreman::cmd_run::{
+    SLOW, Seen, TROUBLE_AFTER, Total, Troubles, line, patrol, slow_line, unit_env,
+};
 use foreman::engine::outside::AppendLog;
-use foreman::engine::{Engine, NoHand, Report};
+use foreman::engine::{Dispatch, Engine, Hand, NoHand, Report};
 use foreman::exit;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{By, Project};
+use foreman::store::{By, JobId, Millis, Project};
+use foreman::web::data::home_gated;
+use foreman::worker::gate::{Gate, STALL_AFTER};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store_common::{clock, temp_dir};
@@ -561,7 +566,14 @@ fn writer_gone_stops_the_patrol_with_try_again() {
         std::thread::sleep(Duration::from_secs(10));
         later.store(true, Ordering::SeqCst);
     });
-    let code = patrol(&mut engine, Duration::from_millis(50), &stop, &mut || None);
+    let gate = Gate::new(true);
+    let code = patrol(
+        &mut engine,
+        Duration::from_millis(50),
+        &stop,
+        &mut || None,
+        &gate,
+    );
     assert_eq!(code, exit::TRY_AGAIN);
 }
 
@@ -1323,4 +1335,131 @@ fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
         run.lines()
     );
     assert!(show.contains("共 1 個，過 1、跳過 0"), "{show}");
+}
+
+/// 第 `at` 輪收工人結果時卡住，等人放行。
+struct StuckHand {
+    at: u32,
+    round: u32,
+    stuck: Sender<()>,
+    go: Receiver<()>,
+}
+
+impl Hand for StuckHand {
+    fn start(&mut self, _: Millis, _: JobId, _: usize, _: u64, _: u32) -> Dispatch {
+        Dispatch::NotYet
+    }
+    fn stop(&mut self, _: Millis, _: JobId, _: u64) -> Dispatch {
+        Dispatch::Done
+    }
+    fn tick(&mut self, _: Millis) {
+        self.round += 1;
+        if self.round == self.at {
+            self.stuck.send(()).unwrap();
+            let _ = self.go.recv_timeout(Duration::from_secs(60));
+        }
+    }
+}
+
+/// 巡查卡在一輪裡：把時間往後撥 3 分鐘組整包，有「從幾點起沒動」；卡住期間那個時間不變
+/// （改成由別的地方定時更新，這裡會紅）；放開後就沒有。剛開機第一輪就卡住也一樣。
+#[test]
+fn a_stuck_patrol_says_since_when_and_the_time_does_not_move() {
+    for at in [1, 4] {
+        let dir = temp_dir(&format!("stalled-{at}"));
+        let db = dir.join("foreman.db");
+        let writer = Writer::open(&db, clock()).unwrap();
+        let ((stuck, wait_stuck), (release, go)) = (channel(), channel());
+        let mut engine = Engine::new(
+            writer.handle(),
+            Reader::open(&db).unwrap(),
+            StuckHand {
+                at,
+                round: 0,
+                stuck,
+                go,
+            },
+            AppendLog::new(dir.join("outside.log")),
+            dir.join("tables"),
+        );
+        let (gate, stop) = (Gate::new(true), Arc::new(AtomicBool::new(false)));
+        let began = foreman::cmd_job::now();
+        let (g, s) = (gate.clone(), Arc::clone(&stop));
+        let patrolling = std::thread::spawn(move || {
+            let every = Duration::from_millis(20);
+            patrol(&mut engine, every, &s, &mut || None, &g)
+        });
+        wait_stuck.recv_timeout(Duration::from_secs(30)).unwrap();
+        let reader = Reader::open(&db).unwrap();
+        let since =
+            |now: Millis| home_gated(&reader, now, &gate).unwrap()["stalled_since"].as_i64();
+        let now = foreman::cmd_job::now();
+        assert_eq!(since(now), None, "才剛卡住，不到 2 分鐘不寫");
+        let first = since(now + 180_000).expect("停了 3 分鐘要寫從幾點起沒動");
+        assert!((began..=now).contains(&first), "{began} {first} {now}");
+        // 固定等：證明那個時間不會自己往前走，沒有訊號可以等到。
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(since(now + 183_000), Some(first), "卡住期間時間變了");
+        release.send(()).unwrap();
+        let waited = Instant::now();
+        while since(first + STALL_AFTER).is_some() {
+            assert!(waited.elapsed() < Duration::from_secs(30), "放開後還說卡住");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(patrolling.join().unwrap(), 0);
+    }
+}
+
+/// 一輪的報告：`errors` 每輪一定會再碰到的錯，`claims` 處理要做的事那段的錯，`deferred` 留到下一輪幾件。
+fn failing(errors: &[&str], claims: &[&str], deferred: u32) -> Report {
+    let all = claims.iter().chain(errors);
+    Report {
+        errors: all.map(|e| e.to_string()).collect(),
+        claim_errors: claims.iter().map(|e| e.to_string()).collect(),
+        deferred,
+        ..Report::default()
+    }
+}
+
+#[test]
+fn an_error_is_told_only_when_it_lasts_two_minutes() {
+    let two = TROUBLE_AFTER;
+    let told = |t: Option<(String, Millis)>| t.map(|(what, since)| (what, since - 1_000));
+    let mut t = Troubles::default();
+    let a = failing(&["甲"], &[], 0);
+    for at in [0, 60_000, two - 1] {
+        assert_eq!(t.next(1_000 + at, &a), None, "{at}");
+    }
+    assert_eq!(told(t.next(1_000 + two, &a)), Some(("甲".into(), 0)));
+    // 兩句時交最久的，另一句只說還有。
+    let both = failing(&["甲", "乙"], &[], 0);
+    t.next(1_000 + two + 1, &both);
+    let more = "甲（另外還有別的事也做不成）".to_string();
+    assert_eq!(told(t.next(1_001 + 2 * two, &both)), Some((more, 0)));
+    // 好了就拿掉，再錯從頭算。
+    assert_eq!(t.next(2_000 + 2 * two, &failing(&[], &[], 9)), None);
+    assert_eq!(t.next(3_000 + 2 * two, &a), None);
+
+    // 處理要做的事那段的錯：有留到下一輪的時候可能只是沒輪到，每三輪出現一次照樣算一直。
+    let mut t = Troubles::default();
+    let (hit, idle) = (failing(&[], &["甲"], 2), failing(&[], &[], 2));
+    let mut last = None;
+    for second in 0..=120 {
+        last = t.next(second * 1_000, if second % 3 == 0 { &hit } else { &idle });
+    }
+    assert_eq!(last, Some(("甲".into(), 0)));
+    // 沒有留到下一輪的還沒出現：好了。
+    assert_eq!(t.next(121_000, &failing(&[], &[], 0)), None);
+
+    // 第 0、60 秒各錯一次、每輪都有留下的：偶爾錯，全程不寫。
+    let mut t = Troubles::default();
+    for second in 0..400 {
+        let r = if second == 0 || second == 60 {
+            &hit
+        } else {
+            &idle
+        };
+        assert_eq!(t.next(second * 1_000, r), None, "第 {second} 秒");
+    }
 }

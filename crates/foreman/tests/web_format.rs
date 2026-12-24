@@ -542,7 +542,13 @@ fn fixture_fields_match_doc_tables() {
         .lines()
         .find(|l| l.starts_with("**可以整欄不給的**"))
         .expect("說明找不到「可以整欄不給的」那段");
-    let optional = ticked(optional_line.split('。').next().unwrap());
+    let mut optional = ticked(optional_line.split('。').next().unwrap());
+    // 平常不給、出事才給的（控制程式卡住）：同樣少了不算。
+    let rare = doc
+        .lines()
+        .find(|l| l.starts_with("**平常整欄不給的**"))
+        .expect("說明找不到「平常整欄不給的」那段");
+    optional.extend(ticked(rare.split('。').next().unwrap()));
     let mut wrong = Vec::new();
     for name in SCENARIOS {
         let f = fixture(name);

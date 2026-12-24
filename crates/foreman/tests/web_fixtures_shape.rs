@@ -81,6 +81,8 @@ struct Spec {
     account: Vec<Field>,
     /// 整包可以整欄不給的那幾欄（「可以整欄不給的」那段第一句）；其他欄少了照樣報。
     optional: BTreeSet<String>,
+    /// 平常整欄不給、出事才給的（「平常整欄不給的」那段第一句）。
+    rare: BTreeSet<String>,
     /// 「每週功能」那節的四張表：週與目標、早會稿、記下的事每則、檢討與試行每筆。
     week: Vec<Field>,
     standup: Vec<Field>,
@@ -268,9 +270,9 @@ fn page_parts(page: &str) -> (&str, &str, &str) {
     (top, accounts, revisions)
 }
 
-/// 「可以整欄不給的」那段第一句列的欄位。
-fn optional_columns(page: &str) -> BTreeSet<String> {
-    let line = line_with(page, "**可以整欄不給的**");
+/// 整包可以少哪幾欄：`heading` 那段（「可以整欄不給的」「平常整欄不給的」）第一句列的欄位。
+fn columns_in(page: &str, heading: &str) -> BTreeSet<String> {
+    let line = line_with(page, &format!("**{heading}**"));
     ticked(line.split('。').next().unwrap())
         .into_iter()
         .collect()
@@ -476,7 +478,8 @@ impl Spec {
                 &table(page_accounts, "| 欄位 | 型別 | 意思 |"),
                 None,
             ),
-            optional: optional_columns(&page),
+            optional: columns_in(&page, "可以整欄不給的"),
+            rare: columns_in(&page, "平常整欄不給的"),
             week: fields("week", &weekly_table(doc, "week"), None),
             standup: fields("standup", &weekly_table(doc, "standup"), None),
             note: fields("note", &weekly_table(doc, "note"), None),
@@ -1276,7 +1279,10 @@ impl Checker<'_> {
         let here: Vec<Field> = spec
             .snapshot
             .iter()
-            .filter(|f| !spec.optional.contains(&f.name) || v.get(&f.name).is_some())
+            .filter(|f| {
+                let may_miss = spec.optional.contains(&f.name) || spec.rare.contains(&f.name);
+                !may_miss || v.get(&f.name).is_some()
+            })
             .cloned()
             .collect();
         self.fields(at, v, &here);
@@ -2447,10 +2453,24 @@ fn only_the_listed_columns_can_be_left_out() {
         .keys()
         .cloned()
         .collect();
-    assert_eq!(&all - &given, spec.optional, "partial.json 少的欄");
+    assert!(spec.rare.is_subset(&all), "{:?}", spec.rare);
+    assert_eq!(
+        &(&all - &given) - &spec.rare,
+        spec.optional,
+        "partial.json 少的欄"
+    );
+    // 平常不給的那欄只有演出事的那份有。
+    assert!(!spec.rare.is_empty());
+    for name in SCENARIOS {
+        for column in &spec.rare {
+            let has = fixture(name)["snapshot"].get(column).is_some();
+            assert_eq!(has, name == "stalled", "{name}.json 的 {column}");
+        }
+    }
     // act-replies 那份大多給了空的：拿掉哪一欄都不影響別的規則，看得出是這一條放行的。
     let full = fixture("act-replies");
-    for name in &all {
+    for name in &all - &spec.rare {
+        let name = &name;
         let mut f = full.clone();
         f["snapshot"].as_object_mut().unwrap().remove(name);
         let missing = check_fixture("act-replies", &f, &spec)

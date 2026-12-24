@@ -79,6 +79,21 @@ test('全出時照連線、按鈕、換版、提醒、網頁版本的順序，�
   assert.deepEqual(kinds(v), ['stale', 'buttons_off', 'upgrade', 'health', 'health', 'web_version']);
 });
 
+test('控制程式卡住：寫從幾點起沒動與先不要按〔重新開始〕、沒有〔收起〕；連不上時只寫連不上', () => {
+  const snapshot = snap({ stalled_since: NOW - 12 * MIN });
+  const [line, ...rest] = sysLines(view({ snapshot }));
+  assert.deepEqual(rest, []);
+  // 沒有 key 就沒有〔收起〕。
+  assert.deepEqual(line, {
+    kind: 'stalled',
+    bold: '控制程式卡住了。',
+    text: '從 12/9 09:48 起沒動（12 分鐘前開始），工作都停在原地。你按的會先存好，等它恢復才往下做。這時畫面上的「AI 沒在跑」不準，先不要按〔重新開始〕。一直沒恢復，請編輯器裡的 AI 看一下。',
+    refresh: false,
+  });
+  assert.deepEqual(kinds(view({ transport: 'down', snapshot })), ['stale']);
+  assert.deepEqual([connText(true), connText(true, true), connText(false, true)], ['連線正常', '控制程式卡住了', '連不上']);
+});
+
 test('按鈕沒開但沒給原因：只寫粗體那句', () => {
   const [line] = sysLines(view({ snapshot: snap({ buttons_open: false, buttons_off_raw: null }) }));
   assert.equal(line.text, '');
@@ -115,10 +130,10 @@ test('格式外的值不讓頁面當掉：提醒那筆不是物件就略過、�
 });
 
 test('每份假資料都畫得出系統橫條，trouble 有換版與提醒共三行、offline 寫 3 分鐘前', async () => {
-  for (const name of ['normal', 'trouble', 'offline', 'unpaired']) {
+  for (const name of ['normal', 'trouble', 'offline', 'unpaired', 'stalled']) {
     const fx = JSON.parse(await readFile(new URL(`../fixtures/${name}.json`, import.meta.url), 'utf8'));
     const lines = sysLines({ transport: fx.transport, now: fx.now, snapshot: fx.snapshot, error: null, versionChanged: false });
-    const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health', 'health'], offline: ['stale'] }[name];
+    const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health', 'health'], offline: ['stale'], stalled: ['stalled'] }[name];
     assert.deepEqual(lines.map((l) => l.kind), want, name);
     if (name === 'offline') assert.match(lines[0].bold, /^連不上，資料停在 \d+\/\d+ \d\d:\d\d（3 分鐘前）。$/);
   }
