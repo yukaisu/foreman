@@ -3,7 +3,7 @@
 //
 // 做法：判斷的函式直接叫；子指令起真的那支，兩支腳本複製到暫存 repo（另建一個光禿 repo 當 origin），HOME 也換掉。
 // PATH 前面放假的 gh、cargo、jq、systemctl；假的 gh 把 GitHub 那邊的樣子記在 world.json，標過的狀態下一次問得到。
-// 保護不到：真的 systemd 有沒有照時間叫它、GitHub 真的回的格式變了、這台的 batch-tell 叫不叫得到人（裝好後各試一次，README〈大檢查〉）。
+// 保護不到：真的 systemd 有沒有照時間叫它、GitHub 真的回的格式變了、git fetch 卡滿 2 分鐘會放棄、這台的 batch-tell 叫不叫得到人（裝好後各試一次，README〈大檢查〉）。
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -127,7 +127,7 @@ test('擠不擠：任一樣超過就不跑，讀不到也不跑', () => {
 test('分鐘數：不滿一分鐘算一分鐘，跳過與還沒完的不算', () => {
   const start = Date.parse('2027-01-05T00:00:00Z');
   const job = (seconds, conclusion = 'success') => ({ conclusion, started_at: new Date(start).toISOString(), completed_at: seconds === null ? null : new Date(start + seconds * 1000).toISOString() });
-  assert.equal(billed([job(0), job(13), job(61), job(600, 'failure'), job(30, 'skipped'), job(null), { ...job(60), started_at: null }]), 1 + 1 + 2 + 10);
+  assert.equal(billed([job(0), job(13), job(61), job(600, 'failure'), job(30, 'skipped'), job(null), { ...job(60), started_at: null }, { ...job(60), started_at: 'x' }]), 1 + 1 + 2 + 10);
 });
 
 // 每支測試各有自己的暫存 repo，同時跑不會互相影響。
@@ -193,6 +193,52 @@ describe('起真的那支', { concurrency: 4 }, () => {
     await wait(killed, '整組被砍');
   });
 
+  test('沒開始測的不算上一輪：round 碰到已經綠的、資料夾髒，與定時還在 git fetch 時被叫停', async () => {
+    const s = site();
+    s.world('SUCCESS');
+    await s.run(['round']);
+    writeFileSync(s.dirt, '');
+    s.world();
+    await s.run(['round']);
+    rmSync(s.dirt);
+    assert.equal(existsSync(join(s.share, 'state.json')), false);
+    const slow = join(s.dir, 'slow');
+    s.put(join(slow, 'git'), '#!/bin/sh\ncase "$*" in *fetch*) echo 卡 >> "$FAKE/stuck"; exec sleep 60 ;; esac\nexec /usr/bin/git "$@"\n', 0o755);
+    await s.run(['tick'], { PATH: `${slow}:${s.bin}:/usr/bin:/bin` }, async (child) => {
+      for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'stuck')); i += 1) await nap(25);
+      process.kill(-child.pid, 'SIGTERM');
+    });
+    assert.deepEqual(s.ran(), []);
+    await s.run(['tick']);
+    assert.equal(s.ran().length, 1);
+  });
+
+  test('真的開始測過（就算沒跑完），等多久與沒跑起來幾次就重新算', async () => {
+    for (const how of ['tick', 'round']) {
+      const s = site('exit 1');
+      s.world();
+      await s.run(['tick'], crowded({ io: 50 }));
+      s.patch({ waiting: Date.now() - 9 * HOUR, late: true, failed: 2, stuck: true });
+      await s.run([how]);
+      assert.equal(s.marked().state, 'ERROR');
+      assert.doesNotMatch(JSON.stringify(s.saved()), /waiting|late|failed|stuck/, how);
+    }
+  });
+
+  test('狀態檔讀不懂就當空的；等待的開頭比現在還晚（時鐘調過）從現在重新算', async () => {
+    const s = site();
+    for (const bad of ['{', 'null', '5']) {
+      s.world('SUCCESS');
+      s.put(join(s.share, 'state.json'), bad);
+      assert.equal((await s.run(['tick'])).code, 0, bad);
+      assert.match(s.saved().note, /不用跑/, bad);
+    }
+    s.world();
+    s.patch({ waiting: Date.now() + 48 * HOUR });
+    await s.run(['tick'], crowded({ io: 50 }));
+    assert.ok(s.saved().waiting <= Date.now());
+  });
+
   test('開關不分大小寫；切到 GitHub 時，等多久與叫過沒重新算', async () => {
     const s = site();
     s.teller();
@@ -220,13 +266,22 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.equal(s.git('-C', s.tree, 'rev-parse', 'HEAD'), next);
   });
 
-  test('專用資料夾刪到一半、裡面沒有 .git：停下，主資料夾的分支不能被切走', async () => {
+  test('專用資料夾刪到一半、裡面沒有 .git：停下，主資料夾的分支不能被切走；換成捷徑也停', async () => {
     const s = site();
     s.world();
     mkdirSync(join(s.tree, 'target'), { recursive: true });
-    const r = await s.run(['tick']);
-    assert.match(r.out, /不是完整的工作樹[^]*沒跑起來/);
-    assert.equal(s.git('rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+    const halts = async () => {
+      const r = await s.run(['tick']);
+      assert.match(r.out, /不是完整的工作樹/);
+      assert.match(r.out, /沒跑起來/);
+      assert.equal(s.git('rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+    };
+    await halts();
+    // 換成指到別棵工作樹的捷徑也停：那棵有人在用。
+    rmSync(s.tree, { recursive: true });
+    s.git('worktree', 'add', '-q', '--detach', join(s.dir, 'other'));
+    symlinkSync(join(s.dir, 'other'), s.tree);
+    await halts();
   });
 
   test('在自己的電腦標的一律沒有連結，就算環境裡有 GitHub 那一輪的編號', async () => {
@@ -248,7 +303,9 @@ describe('起真的那支', { concurrency: 4 }, () => {
     });
     assert.equal(s.marked().state, 'FAILURE');
     assert.equal(s.saved().at, undefined);
-    assert.match(r.out, /batch-tell 跑不起來：.*EACCES[^]*沒叫到/);
+    // 兩句走不同的管線，先後不固定。
+    assert.match(r.out, /batch-tell 跑不起來：.*EACCES/);
+    assert.match(r.out, /沒叫到，下次再叫/);
   });
 
   test('tick：紅的、在跑的不重跑；沒跑完的隔 4 小時再跑', async () => {
@@ -403,10 +460,13 @@ describe('起真的那支', { concurrency: 4 }, () => {
     for (const tool of ['git', 'sh', 'flock']) symlinkSync(`/usr/bin/${tool}`, join(few, tool));
     rmSync(join(s.bin, 'jq'));
     const r = await s.run(['tick'], { PATH: `${s.bin}:${few}` });
-    assert.match(r.out, /找不到 jq[^]*沒跑起來/);
+    assert.match(r.out, /找不到 jq/);
+    assert.match(r.out, /沒跑起來/);
     const kept = s.logs().length;
     s.world(undefined, { noMark: true }); // 「在跑」標不上去：一樣是沒開始測，不留紀錄檔
-    assert.match((await s.run(['tick'])).out, /403[^]*連續 2 次沒跑起來/);
+    const refused = (await s.run(['tick'])).out;
+    assert.match(refused, /403/);
+    assert.match(refused, /連續 2 次沒跑起來/);
     assert.equal(s.logs().length, kept);
     s.world();
     s.git('remote', 'set-url', 'origin', join(s.dir, 'nowhere.git'));

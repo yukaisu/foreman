@@ -12,7 +12,7 @@
 //   ~/.config/foreman/batch-tell     要叫人時執行，第一個參數是要說的話。結束碼不是 0 就當沒叫到，下次再叫
 //   ~/.config/foreman/batch-may-run  要開跑前問一次，結束碼不是 0 就晚點再看
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { cpus as cores, homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,7 +69,7 @@ function notNow() {
 
 function load() {
   // 讀不懂就當空的：最壞多叫一次人、早跑一輪。
-  try { return JSON.parse(readFileSync(STATE, 'utf8')) ?? {}; } catch { return {}; }
+  try { const got = JSON.parse(readFileSync(STATE, 'utf8')); return Object(got) === got ? got : {}; } catch { return {}; }
 }
 function save(state) {
   mkdirSync(HOME, { recursive: true });
@@ -101,7 +101,8 @@ function tellFlip(state, commits) {
 
 const root = () => dirname(run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
 // 在專用工作樹跑主分支最新那一筆，回結束碼與「真的開始測了沒」。不清別人留下的改動：有就停，讓人看是誰改的。
-async function round(oid = recent()[0].oid) {
+// starting 在準備好、要起檢查的那一刻叫。
+async function round(oid = recent()[0].oid, starting = () => {}) {
   const tree = join(root(), '.claude/worktrees/batch');
   const git = (...args) => run('git', ['-C', tree, ...args]);
   const halt = (text) => { console.error(`停下，什麼都沒標：${text}`); return { code: 1, began: false }; };
@@ -110,8 +111,8 @@ async function round(oid = recent()[0].oid) {
     run('git', ['worktree', 'prune']); // 資料夾被人刪掉、git 還記著時，不先清會一直建不起來
     run('git', ['worktree', 'add', '-q', '--detach', tree, oid]);
   }
-  // 資料夾刪到一半、裡面沒有 .git 時，git 會往上找到主資料夾，切走的就是你手上那個分支。
-  if (git('rev-parse', '--show-toplevel').trim() !== realpathSync(tree)) return halt(`${tree} 不是完整的工作樹，整個資料夾刪掉，下次會自己建`);
+  // 資料夾刪到一半、裡面沒有 .git 時，git 會往上找到主資料夾，切走的就是你手上那個分支。換成捷徑的也停：指到的是別人的工作樹。
+  if (git('rev-parse', '--show-toplevel').trim() !== tree) return halt(`${tree} 不是完整的工作樹，整個資料夾刪掉，下次會自己建`);
   if (git('status', '--porcelain')) return halt(`${tree} 裡有還沒提交的改動`);
   git('switch', '-q', '--detach', oid);
 
@@ -124,6 +125,7 @@ async function round(oid = recent()[0].oid) {
   console.log(`在這台跑 ${oid.slice(0, 8)}，紀錄 ${join(LOGS, name)}`);
   // 編譯設定跟 full.yml 那輪一樣；放記憶體是因為從頭編寫硬碟會拖慢整台。
   const env = { ...process.env, CARGO_BUILD_BUILD_DIR: build, CARGO_INCREMENTAL: '0', CARGO_PROFILE_DEV_DEBUG: 'line-tables-only' };
+  starting();
   const child = spawn(process.execPath, [join(tree, 'scripts/batch.mjs'), 'local'], { cwd: tree, env, stdio: ['ignore', out, out] });
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => child.kill('SIGTERM')); // 等它標完「沒跑完」才走
   const code = await new Promise((ok) => { child.on('close', ok); child.on('error', () => ok(null)); });
@@ -140,8 +142,10 @@ async function round(oid = recent()[0].oid) {
 const where = () => JSON.parse(gh('repos/{owner}/{repo}/actions/variables?per_page=100')).variables.find((v) => v.name === 'BATCH_WHERE')?.value.toLowerCase() ?? 'github';
 
 // 這個月到昨天為止用了幾分鐘。GitHub 一個工作不滿一分鐘算一分鐘，跳過的不算。只算得到這個 repo 的，同一個帳號別的私人 repo 也吃同一份。
-export const billed = (jobs) => jobs.reduce((sum, j) => sum + (j.conclusion === 'skipped' || !j.started_at || !j.completed_at ? 0
-  : Math.max(1, Math.ceil((Date.parse(j.completed_at) - Date.parse(j.started_at)) / 60_000))), 0);
+export const billed = (jobs) => jobs.reduce((sum, j) => {
+  const took = Date.parse(j.completed_at) - Date.parse(j.started_at); // 還沒開始、還沒完的讀不出時間
+  return sum + (j.conclusion === 'skipped' || Number.isNaN(took) ? 0 : Math.max(1, Math.ceil(took / 60_000)));
+}, 0);
 const pages = (path, key) => gh('--paginate', path, '--jq', `.${key}[] | {id, conclusion, started_at, completed_at}`).split('\n').filter(Boolean).map((l) => JSON.parse(l));
 function minutes(state, now = new Date(process.env.BATCH_NOW ?? Date.now())) {
   const today = now.toISOString().slice(0, 10);
@@ -210,12 +214,12 @@ async function tick() {
 // 輪到這台：跑一輪，跑完馬上看紅綠。
 async function turn(state, now, { oid }) {
   const before = state.began;
-  // 開跑前就記下：跑到一半整台被砍、或跑完查不到 GitHub，下一次都一樣隔 4 小時。
-  Object.assign(state, { waiting: undefined, late: undefined, began: now, at: now, note: '在跑一輪' });
-  save(state);
+  Object.assign(state, { waiting: undefined, late: undefined });
+  // 起檢查之前就記下：跑到一半整台被砍、或跑完查不到 GitHub，下一次都一樣隔 4 小時。還在準備時被砍的不算，下次再試。
+  const starting = () => save(Object.assign(state, { began: now, at: now, note: '在跑一輪' }));
   let [began, said] = [false, ''];
   try {
-    const got = await round(oid);
+    const got = await round(oid, starting);
     [began, said] = [got.began, `結束碼 ${got.code}`];
   } catch (e) {
     said = why(e);
@@ -230,11 +234,11 @@ async function turn(state, now, { oid }) {
   }
   tellFlip(state, recent());
 }
-// 人叫的那一輪也算「上一輪」：剛跑完，定時不用馬上再跑。
+// 人叫的那一輪也算「上一輪」：剛跑完，定時不用馬上再跑，等多久與沒跑起來幾次也重新算。沒開始測的不算。
 async function byHand() {
   const now = Date.now();
   const { code, began } = await round();
-  if (began) save({ ...load(), began: now });
+  if (began) save({ ...reset(load()), began: now });
   return code;
 }
 
