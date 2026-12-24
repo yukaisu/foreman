@@ -139,13 +139,13 @@ pub fn copy_table(to: &Path, dir: &Path, implement_ms: u64, script: &Script) {
     }
     // 合併那格一直回錯時要真的等到時限（時限前 1 分鐘停下），所以縮成 2 分鐘。
     assert_eq!(
-        text.matches("timeout_min = 60\n").count(),
+        text.matches("timeout_min = 180\n").count(),
         1,
         "合併那格的時限"
     );
     std::fs::write(
         &path,
-        text.replace("timeout_min = 60\n", "timeout_min = 2\n"),
+        text.replace("timeout_min = 180\n", "timeout_min = 2\n"),
     )
     .unwrap();
 }

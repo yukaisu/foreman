@@ -126,6 +126,7 @@ fn every_kind_denied_and_neighbours_pass() {
         ".config/gcloud/x",
         ".docker/config.json",
         ".config/anthropic/key",
+        ".boto",
         ".netrc",
         ".npmrc",
         ".git-credentials",

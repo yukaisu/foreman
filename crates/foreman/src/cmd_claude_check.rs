@@ -988,6 +988,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             opts.candidate.display()
         ));
     }
+    if let Some(Err(why)) = db.as_deref().map(crate::cmd_stage::refuse_real_db) {
+        errors.push(why);
+    }
     let Some(db) = db.filter(|_| errors.is_empty()) else {
         eprintln!("{}", errors.join("\n"));
         return exit::BAD_INPUT;
@@ -2368,7 +2371,9 @@ impl Bench {
     }
 
     /// 代替你：照 `HANDBACK_ARGS` 起驗的那一份 Claude Code 接 `talk` 那段對話，說「暗號是 <secret>」。
-    /// 資料夾與環境跟 AI 一樣（不然接不到同一段對話）。正常結束回 `None`；回報環境問題是沒驗成，其他出錯與逾時是沒過。
+    /// 資料夾與環境跟 AI 一樣（不然接不到同一段對話），刻意不同的有兩樣：不帶工作與執行編號、
+    /// 雲端登入沒換（`decoy::no_cloud`）。它扮的是你，題目固定、不叫它動檔。
+    /// 正常結束回 `None`；回報環境問題是沒驗成，其他出錯與逾時是沒過。
     /// 等的時候每秒看一次 `stop`：按了 Ctrl-C 就砍掉它、回中斷，不等滿 `HANDBACK_LIMIT`。
     fn say_as_you(
         &self,

@@ -562,6 +562,29 @@ fn an_unregistered_project_waits_for_registration_instead_of_getting_stuck() {
     assert_eq!(r.state(job), TidyState::Running);
 }
 
+/// 專案登記著、只是這裡不准動它：原因照實寫，不說成沒登記。
+#[test]
+fn a_project_not_allowed_here_says_so_instead_of_unregistered() {
+    let mut r = rig("not-allowed");
+    let mut config = Config::new(
+        r.runs.clone(),
+        r.runs.with_file_name("work"),
+        vec![],
+        vec![],
+    );
+    config.stage = true;
+    let reader = Reader::open(&r.db).unwrap();
+    r.watcher = Watcher::new(r.h.clone(), reader, r.sys.clone(), config).unwrap();
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    assert!(r.starts().is_empty());
+    let t = r.tidy(job);
+    assert_eq!(t.state, TidyState::Retry, "{t:?}");
+    assert!(t.detail.unwrap().contains("只准動練習專案"));
+}
+
 /// 網頁頁頂那幾則的原文。
 fn health(r: &Rig) -> Vec<String> {
     let home = foreman::web::data::home(&Reader::open(&r.db).unwrap(), r.t).unwrap();

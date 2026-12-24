@@ -1310,7 +1310,8 @@ fn spawn_ai(
 }
 
 /// AI 的資料夾與環境（起 AI 與讀帳號都用這一份，讀到的帳號才是 AI 會用的那個）。
-/// 先拿掉、再加、最後才是工人自己設的兩個：同名時加的蓋過拿掉的，派工單蓋不掉工作與執行編號。
+/// 先拿掉、再加、最後才是工人自己設的：同名時加的蓋過拿掉的，派工單蓋不掉工作與執行編號、也蓋不掉雲端登入那幾個
+/// （拿掉 `no_cloud` tests/decoy_login.rs 的 `cloud_logins_point_nowhere` 會紅）。
 /// 拿掉這個迴圈 tests/worker_launch.rs 第 8 列與 tests/worker_systemd.rs 另開那支會紅。
 fn ai_command(dir: &Path, order: &Order, program: &str) -> Command {
     let mut cmd = Command::new(program);
@@ -1321,6 +1322,7 @@ fn ai_command(dir: &Path, order: &Order, program: &str) -> Command {
     cmd.envs(&order.ai.env)
         .env("FOREMAN_JOB", order.job.to_string())
         .env("FOREMAN_RUN", order.run.to_string());
+    decoy::no_cloud(&mut cmd, dir);
     cmd
 }
 

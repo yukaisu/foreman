@@ -16,9 +16,11 @@
 //! 6. 改了幾行（`changed_lines`）＝`diff --numstat origin/<主分支>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
 //!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。
 //! 7. 表的 `sets` 有列 `outside`、`scope_note` 才算有沒有超出小修的範圍（`out_of_scope`）：這時還沒推上 GitHub。
+//!    專案登記的檢查腳本也算超出：合進去之後每一件工作都照新的那版判紅綠。只認登記的那一個檔，它再叫起來的認不出。
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
+use super::super::run_checks::git_path;
 use super::tidy::fetch_cmd;
 use super::{CI_DIR, broken, need};
 use crate::cmd_job::shell_word;
@@ -163,7 +165,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let Some(ui) = &p.ui_paths else {
             return Ok(broken(ui_not_registered(p, control, order.job)));
         };
-        let why = out_of_scope(&changed_paths(control, &p.branch)?, ui);
+        let checks = p.checks.as_deref().map(git_path);
+        let why = out_of_scope(&changed_paths(control, &p.branch)?, checks.as_deref(), ui);
         facts.insert(OUTSIDE.to_string(), Value::Bool(why.is_some()));
         let why = match why {
             Some(why) => why,
@@ -186,9 +189,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     Ok(ProgramOutcome::Passed { facts, pr: None })
 }
 
-/// 改到小修不能改的地方：回給人看的原因，沒有回 `None`。`.github/` 先看（推上去 GitHub 就可能照新的跑），再看畫面。
+/// 改到小修不能改的地方：回給人看的原因，沒有回 `None`。`.github/` 先看（推上去 GitHub 就可能照新的跑），
+/// 再看登記的檢查腳本（`checks`，已經整理成 git 印的樣子），最後看畫面。
 /// `/` 結尾是整個資料夾，其他是那個檔；登記資料夾時漏了 `/` 也當整個資料夾（不然這道檢查默默失效）。
-fn out_of_scope(paths: &[String], ui: &[String]) -> Option<String> {
+fn out_of_scope(paths: &[String], checks: Option<&str>, ui: &[String]) -> Option<String> {
     let hit = |want: &dyn Fn(&str) -> bool| -> Vec<&str> {
         paths
             .iter()
@@ -201,6 +205,13 @@ fn out_of_scope(paths: &[String], ui: &[String]) -> Option<String> {
         return Some(format!(
             "改到 GitHub 自動檢查的設定：{}。推上去 GitHub 就可能照新的跑，所以還沒推",
             names(&ci)
+        ));
+    }
+    let script = hit(&|p| Some(p) == checks);
+    if !script.is_empty() {
+        return Some(format!(
+            "改到這個專案登記的檢查腳本：{}。合進去之後每一件工作都照新的檢查，小修不能改它。還沒推上 GitHub",
+            names(&script)
         ));
     }
     let seen = hit(&|p| {

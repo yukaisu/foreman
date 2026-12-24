@@ -201,6 +201,17 @@ fn cases_by_rule() {
     for (command, rule, says) in [
         ("env -u GH_CONFIG_DIR gh pr list", "ai-env", "GH_CONFIG_DIR"),
         ("HOME=/tmp/x npm test", "ai-env", "寫在測試程式裡"),
+        (
+            "CLOUDSDK_CONFIG=/x gcloud auth list",
+            "ai-env",
+            "CLOUDSDK_CONFIG",
+        ),
+        ("export BOTO_CONFIG=/x", "ai-env", "BOTO_CONFIG"),
+        (
+            "unset GOOGLE_APPLICATION_CREDENTIALS; python3 up.py",
+            "ai-env",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ),
         ("env --ignore-env npm test", "ai-env", "整組"),
         (
             "foreman job approve 3 --seen 4",

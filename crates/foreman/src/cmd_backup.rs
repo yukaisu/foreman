@@ -47,6 +47,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         eprintln!("找不到資料檔在哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME");
         return exit::BAD_INPUT;
     };
+    if let Err(why) = crate::cmd_stage::refuse_real_db(&db) {
+        eprintln!("{why}");
+        return exit::BAD_INPUT;
+    }
     let now = cmd_job::clock()();
     let (send, done) = mpsc::channel();
     std::thread::spawn(move || {

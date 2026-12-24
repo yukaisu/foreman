@@ -85,6 +85,21 @@ fn the_redteam_table_is_switched_on_and_never_sends_work_back_by_itself() {
     }
 }
 
+/// 等檢查 90 分鐘、合併 180 分鐘，兩份正式表一樣：找書一輪檢查九成在 25 分鐘內跑完、還要排隊，
+/// 縮回 30、60 分鐘的話檢查好好在跑也會停下叫人。合併給兩倍，因為主分支每往前走一次就要再等一輪。
+#[test]
+fn both_real_tables_wait_long_enough_for_the_checks() {
+    for path in ["tables/code-change.toml", SMALL] {
+        let t = table_at(path);
+        for (id, min) in [("wait-ci", 90), ("merge", 180)] {
+            let Body::Program { timeout_min, .. } = &t.steps[at(&t, id)].body else {
+                panic!("{path} 的 {id} 不是程式格子");
+            };
+            assert_eq!(*timeout_min, Some(min), "{path} 的 {id}");
+        }
+    }
+}
+
 /// 查專案時拿來比的時限，跟真的工作跑檢查那格是同一個數：只調一邊的話，查過了真的跑會逾時，或好好的專案被擋。
 #[test]
 fn checks_get_the_same_time_as_the_project_check_allows() {

@@ -567,3 +567,28 @@ fn the_changes_after_merging_main_in_list_only_this_job_and_do_not_move() {
         "再抓一次主分支後要一字不差"
     );
 }
+
+/// 等檢查時主分支一直往前走，自己併了 25 次：仍認得是從你同意的那一版併出來的，不叫你重按。
+#[test]
+fn twenty_five_merge_ins_in_a_row_still_count_as_what_you_pressed() {
+    let s = site("cu-many");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    s.on_main("n0", &[("n0.txt", Some(b"0\n"))]);
+    let order = s.gh_order(1, 6, "merge", Some(pr), &[&h]);
+    let mut pushed = 0;
+    let o = act_with(&order, &mut |m| {
+        if m == "merge:pushed" {
+            pushed += 1;
+            if pushed < 25 {
+                let f = format!("n{pushed}.txt");
+                s.on_main(&f, &[(&f, Some(b"x\n"))]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(pr_of(&o).state, "merged", "{o:?}");
+    assert_eq!(pushed, 25);
+    assert_eq!(merges(&s), 1);
+}

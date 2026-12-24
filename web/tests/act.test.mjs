@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, draft, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, CONFIRM_GAP_MS, draft, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okLink, okSrc } from '../js/dom.js';
 
@@ -53,6 +53,44 @@ test('要按兩下的：第一下不送、變成等第二下；3 秒內再按送
   assert.equal(await press(approve()), 'armed', '再按又要兩下');
 });
 
+test('要按兩下的：離上一次按不到 0.6 秒不算第二下，也不會讓 3 秒重算；隔滿了才送一次', async () => {
+  assert.equal(await press(approve()), 'armed');
+  clock += CONFIRM_GAP_MS - 1;
+  assert.equal(await press(approve()), 'armed');
+  assert.equal(sent.length, 0);
+  assert.equal(isArmed(approve()), true, '太快的那下不算，紅色那顆還在');
+  clock += CONFIRM_GAP_MS - 1;
+  assert.equal(await press(approve()), 'armed', '從上一次按算起，不是從第一下');
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(approve()), 'ok');
+  assert.equal(sent.length, 1);
+  assert.equal(await press(approve()), 'armed');
+  clock += CONFIRM_GAP_MS - 1;
+  assert.equal(await press(approve()), 'armed', '太快的那下');
+  clock += ARM_MS - CONFIRM_GAP_MS;
+  assert.equal(isArmed(approve()), true);
+  clock += 1;
+  assert.equal(isArmed(approve()), false);
+});
+
+test('要按兩下的：每 30 毫秒按一次、連按 5 秒，一次都不送', async () => {
+  for (let t = 0; t < 5000; t += 30) {
+    assert.equal(await press(approve()), 'armed');
+    clock += 30;
+  }
+  assert.equal(sent.length, 0);
+});
+
+test('B25 勾上要按兩下，取消勾一下就送', async () => {
+  const box = (variant, on) => ({ code: 'B25', variant, job: view.snapshot.jobs[0], input: { on } });
+  assert.equal(await press(box('勾上', true)), 'armed');
+  assert.equal(sent.length, 0);
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(box('勾上', true)), 'ok');
+  assert.equal(await press(box('取消勾', false)), 'ok');
+  assert.deepEqual(sent.map((b) => b.input), [{ on: true }, { on: false }]);
+});
+
 test('要按兩下的：過了 3 秒變回原字（重畫一次），再按又是第一下', async () => {
   await press(approve());
   const before = redraws;
@@ -85,6 +123,7 @@ test('B44 只有放棄那列要按兩下，其他選擇按一下就送', async (
   const drop = pick('放棄', true);
   assert.equal(await press(drop), 'armed');
   setDraft(reasonKey(drop), '不要了');
+  clock += CONFIRM_GAP_MS;
   assert.equal(await press(drop), 'ok');
   assert.equal(sent.length, 2);
   assert.deepEqual(sent[1].input, { to: 'later', reason: '不要了' });
@@ -137,6 +176,7 @@ test('成功：回來的那件換掉整包裡同編號那件；按的那顆不�
   const me = approve();
   await press(me);
   const before = redraws;
+  clock += CONFIRM_GAP_MS;
   await press(me);
   assert.ok(redraws >= before + 2, '處理中與成功後各重畫一次');
   assert.equal(view.snapshot.jobs[0].version, 8);
@@ -183,6 +223,7 @@ test('要原因的沒成功：原因框照樣開著、字還在', async () => {
   const drop = { code: 'B23', job: view.snapshot.jobs[0], reason: true };
   await press(drop);
   setDraft(reasonKey(drop), '不做了');
+  clock += CONFIRM_GAP_MS;
   assert.equal(await press(drop), 'bad');
   assert.equal(isArmed(drop), true);
   assert.equal(draft(reasonKey(drop)), '不做了');
@@ -247,6 +288,7 @@ test('沒成功：onBad 在重畫前做；處理中別顆開了原因框，這�
   const b = { code: 'B23', job: view.snapshot.jobs[1], reason: true };
   await press(a);
   setDraft(reasonKey(a), '不做了');
+  clock += CONFIRM_GAP_MS;
   let release;
   const order = [];
   reply = () => new Promise((ok) => (release = ok));

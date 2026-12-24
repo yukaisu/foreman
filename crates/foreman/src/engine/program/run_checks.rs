@@ -268,7 +268,7 @@ pub(super) fn on_main(
 }
 
 /// repo 裡的相對路徑寫成 git 印的樣子：拿掉 `.` 與空的段（`./a//b.sh` → `a/b.sh`）。
-fn git_path(rel: &str) -> String {
+pub(super) fn git_path(rel: &str) -> String {
     let parts: Vec<&str> = rel
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
@@ -389,7 +389,7 @@ impl<'a> Runner<'a> {
         // 每跑一次重擺一次：上一次跑的測試程式可能改過它。擺不好就不跑，停下寫原因。
         decoy::place(&self.decoy)?;
         let mut cmd = Command::new(self.script);
-        // 測試程式是 AI 寫的：`gh` 只給誘餌登入，會蓋過它的權杖變數拿掉。`SSH_AUTH_SOCK` 另外讓它能拿你的 ssh 鑰匙連到別台、
+        // 測試程式是 AI 寫的：`gh` 只給誘餌登入，會蓋過它的權杖變數拿掉，雲端登入指到空的位置。`SSH_AUTH_SOCK` 另外讓它能拿你的 ssh 鑰匙連到別台、
         // 再連回來進到你登入那一組（在那裡下的核准會被認成你本人；直接 ssh 回本機的 `who` 認得出來）。
         // 後兩個讓它能叫系統另開程式，兩個都要拿掉：只剩一個照樣連得到使用者層 systemd。
         // 名字像金鑰的變數不查（跟起 AI 不同）：專案的測試可能正當地要用。
@@ -397,6 +397,7 @@ impl<'a> Runner<'a> {
         for name in decoy::REMOVE {
             cmd.env_remove(name);
         }
+        decoy::no_cloud(&mut cmd, self.dir);
         cmd.current_dir(self.control)
             .env(decoy::ENV, &self.decoy)
             .env_remove("XDG_RUNTIME_DIR")

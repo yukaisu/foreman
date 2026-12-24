@@ -4,6 +4,7 @@
 //!
 //! 順序（改之前先讀；每一步都先查再做，被砍掉重來不會做出兩份；每一步之後 `mark`）：
 //! 1. 有 PR、資料檔記的不是已合併或已關掉：`gh pr view` → 開著就 `gh pr close`（不刪分支、不留言）；已合併、已關掉照實記；
+//!    合進的不是登記的主分支 → 當成沒合過、記已關掉（主分支上沒有這件的改動，2b 照樣把改動推回工作分支）；
 //!    GitHub 回找不到這個 PR 當成沒有要關的，往下走（repo 被刪、換名時 gh 回的字沒驗過，認不出就當連不上、5 分鐘後再試）。`mark("tidy:pr")`。專案的遠端不是 GitHub → 沒有 PR 可關。
 //! 2. 分支開過（`refs/foreman/base` 在）：
 //!    a. 先記下存之前的 HEAD（`refs/foreman/tidy-from`，已經有就沿用）。舊份（`j<工作>.kept-*`，`renew_ai` 換新 AI 那份時改名留著的）
@@ -83,7 +84,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Ok(gh) => gh,
             Err(why) => return Ok(stuck(ws, order, why, None)),
         };
-        match close_pr(&gh, p.number) {
+        match close_pr(&gh, p.number, &ws.project.branch) {
             Ok(PrSeen::Closed(already)) => {
                 seen_pr = Some(PrEnd::Closed);
                 said.push(if already {
@@ -99,6 +100,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                     state: MERGED.to_string(),
                     head: at,
                 });
+            }
+            Ok(PrSeen::Elsewhere(base)) => {
+                seen_pr = Some(PrEnd::Closed);
+                said.push(format!("PR #{} 合進了 {base}，不是主分支", p.number));
             }
             Ok(PrSeen::Missing) => said.push(format!("GitHub 上找不到 PR #{}，沒有關", p.number)),
             Err(step) => return Ok(retry(step, None)),
@@ -133,14 +138,19 @@ enum PrSeen {
     Closed(bool),
     /// 已經合併：合併的那一版。
     Merged(String),
+    /// 合進了別的分支：主分支上沒有這件的改動，分支照沒合過的留。
+    Elsewhere(String),
     /// GitHub 上找不到這個 PR。
     Missing,
 }
 
 /// 第 1 步：先查再關。
-fn close_pr(gh: &Gh, number: i64) -> Result<PrSeen, Step> {
+fn close_pr(gh: &Gh, number: i64, main: &str) -> Result<PrSeen, Step> {
     let n = number.to_string();
-    let viewed = gh.call(&["pr", "view", &n, "--json", "state,headRefOid"], None);
+    let viewed = gh.call(
+        &["pr", "view", &n, "--json", "state,headRefOid,baseRefName"],
+        None,
+    );
     if let Ok(o) = &viewed
         && o.code != 0
         && NOT_FOUND_PR.iter().any(|w| o.stderr.contains(w))
@@ -154,6 +164,12 @@ fn close_pr(gh: &Gh, number: i64) -> Result<PrSeen, Step> {
             Ok(PrSeen::Closed(false))
         }
         Some("CLOSED") => Ok(PrSeen::Closed(true)),
+        Some("MERGED") if v["baseRefName"] != main => Ok(PrSeen::Elsewhere(
+            v["baseRefName"]
+                .as_str()
+                .unwrap_or("（讀不到）")
+                .to_string(),
+        )),
         Some("MERGED") => Ok(PrSeen::Merged(
             v["headRefOid"].as_str().unwrap_or_default().to_string(),
         )),

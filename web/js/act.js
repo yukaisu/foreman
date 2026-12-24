@@ -74,10 +74,13 @@ export const ACTIONS = {
   B78: ['job_seen'],
 };
 
-// 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列要兩下）。
-export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B26', 'B51', 'B70', 'B72', 'B73', 'B44 放棄']);
+// 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上要兩下）。
+export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B25 勾上', 'B26', 'B51', 'B70', 'B72', 'B73', 'B44 放棄']);
 // 第一下之後等第二下多久；過了變回原字。照舊 now 看板。
 export const ARM_MS = 3000;
+// 離上一次按不到這麼久的不算第二下：手滑連點兩下，第二下不會剛好按到紅色那顆。
+// 數字跟下面的 NEXT_QUESTION_MS 同一個由來；使用者反映常要按三次才送得出去時才改短。
+export const CONFIRM_GAP_MS = 600;
 // 選完一題，同一個位置馬上換成下一題的選項：成功之後這麼久內不收同一件的 B12，連按兩下的第二下才不會答到下一題。
 // 數字的由來與什麼時候改，見格式說明「held」。
 export const NEXT_QUESTION_MS = 600;
@@ -133,7 +136,7 @@ function land(id, mine) {
 }
 const results = new Map();
 const drafts = new Map();
-let armed = null; // {id, at, timed}
+let armed = null; // {id, at, last, timed}；at 是第一下（3 秒從它算），last 是上一次按（隔多久從它算）
 
 export function isPending(me) {
   return pending.has(idOf(me));
@@ -198,7 +201,7 @@ export async function press(me) {
   let reason = null;
   if (me.reason) {
     if (!isArmed(me)) {
-      armed = { id, at: deps.now(), timed: false };
+      armed = { id, at: deps.now(), last: deps.now(), timed: false };
       deps.redraw();
       return 'armed';
     }
@@ -210,7 +213,7 @@ export async function press(me) {
       return 'need_reason';
     }
   } else if (twice && !isArmed(me)) {
-    armed = { id, at: deps.now(), timed: true };
+    armed = { id, at: deps.now(), last: deps.now(), timed: true };
     deps.later(() => {
       if (armed?.id === id && deps.now() - armed.at >= ARM_MS) {
         armed = null;
@@ -219,6 +222,11 @@ export async function press(me) {
     }, ARM_MS);
     deps.redraw();
     return 'armed';
+  }
+  if (twice) {
+    const soon = deps.now() - armed.last < CONFIRM_GAP_MS;
+    armed.last = deps.now();
+    if (soon) return 'armed';
   }
   let input = typeof me.input === 'function' ? me.input() : me.input ?? null;
   if (typeof me.input === 'function' && input === null) return 'no_input';
@@ -271,7 +279,7 @@ export async function press(me) {
   results.set(key, { code: me.code, phase: said.phase, text });
   if (said.phase !== 'ok') {
     // 要原因的沒成功：原因框照樣開著（字也還在），改一改再按；處理中已經開了別顆的就不搶。
-    if (me.reason && !armed) armed = { id, at: deps.now(), timed: false };
+    if (me.reason && !armed) armed = { id, at: deps.now(), last: deps.now(), timed: false };
     me.onBad?.();
     deps.redraw();
     return 'bad';
