@@ -190,7 +190,17 @@ until [ -e "$D/up-plain" ] && [ -e "$D/up-setsid" ] && [ -e "$D/up-bare" ]; do s
 fn what_cannot_be_put_down_stops() {
     let beside = ESCAPE_UP.replacen("${to%/checks}", "${to%/checks}/other; mkdir -p \"$to\"", 1);
     assert_ne!(beside, ESCAPE_UP);
+    // 名字裡有空白與括號的：說得出完整的名字。
+    let odd = ESCAPE_UP
+        .replacen(
+            "exec sleep 300",
+            r#"printf "a) ( b" > /proc/$$/comm && read x < "$D/fifo""#,
+            1,
+        )
+        .replacen("= sleep ]", "= 'a) ( b' ]", 1);
+    let odd = format!("export D; rm -f \"$D/fifo\"; mkfifo \"$D/fifo\"\n{odd}");
     for (name, escape, action) in [
+        ("odd", odd.as_str(), RUN),
         ("up", ESCAPE_UP, RUN),
         ("up", ESCAPE_UP, PROBE),
         ("beside", &beside, RUN),
@@ -201,7 +211,11 @@ fn what_cannot_be_put_down_stops() {
             &format!("{escape}\necho $left > \"$D/left.pid\"\n{GOOD}"),
         );
         let why = stopped(r.unit(&r.order(action), ""), &what);
-        let who = format!("收不掉：sleep（程式編號 {}）。", r.left());
+        let who = format!(
+            "收不掉：{}（程式編號 {}）。",
+            if name == "odd" { "a) ( b" } else { "sleep" },
+            r.left()
+        );
         assert!(why.contains(&who), "{what}：{why}");
         r.gone(&what);
     }
@@ -249,6 +263,25 @@ fn without_a_pen_nothing_runs() {
             "{what}：腳本沒跑卻記成查過"
         );
     }
+}
+
+/// 起腳本之後搬不回來：foreman 自己還在關腳本的那一組裡，不能整組收（會連自己一起收掉、沒有結果），要停下並寫得出原因。
+/// 腳本第一次跑留一支程式開著腳本檔不放，第二次起腳本時 foreman 就在那一組裡一直等檔案放開；那支趁單位那一層空了，
+/// 打開記憶體管制（有管制的那一層不准放程式），成了才放開。
+#[test]
+fn a_foreman_that_cannot_move_back_still_answers() {
+    let body = r#"[ "$(wc -l < "$D/ran")" = 1 ] || exit 0
+to=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); to=${to%/checks}
+sh -c 'exec 3>> "$1"; : > "$3/held"; until echo +memory > "$2/cgroup.subtree_control"; do sleep 0.01; done' sh "$0" "$to" "$D" < /dev/null > /dev/null 2>&1 &
+until [ -e "$D/held" ]; do sleep 0.02; done
+printf '%s' '{"format":1,"total":1,"red":["a"],"skipped":[]}' > "$FOREMAN_REPORT"
+exit 1"#;
+    let r = rig("back", body);
+    let why = stopped(r.unit(&r.order(RUN), ""), "搬不回來");
+    assert!(
+        why.starts_with("關不住檢查腳本了（") && why.contains(".service/cgroup.procs："),
+        "{why}"
+    );
 }
 
 /// 每一種結束的樣子都先收：過、沒寫回報、跑到一半出錯。直接叫函式，留下的那支沒有系統幫忙收。

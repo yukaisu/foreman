@@ -12,10 +12,12 @@
 //! 不認單位名：foreman 自己當專案時，測試就跑在一個名字很像的單位裡。名字只拿來防記號不見：名字對得上、記號卻不對就停下。
 //! 兩樣都不是（測試直接叫函式）用弱的收法：每次腳本那一個程序群組各收一次，不核對。
 //!
-//! 刻意不處理：腳本連回系統服務、在別的單位裡開的程式；一直分身、剛好躲過列清單那一刻的程式。
+//! 刻意不處理：腳本連回系統服務、在別的單位裡開的程式；存心在控制程式那份的 git 設定裡放一支過濾程式（filter），
+//! 等收光之後核對用的 git 替它執行、再留程式在背景；一直分身、剛好躲過列清單那一刻的程式。
 //! 腳本也可以趁 foreman 待在 `checks` 的那一兩毫秒凍住或砍掉整組：這一格會逾時或重派後停下，不會放過。
 //!
-//! 逐項拿掉 `tests/checks_leftovers.rs` 會紅。造不出來、沒有測試守的有兩項：搬不回來時清空 `unit`、10 秒還沒空時的那句。
+//! 逐項拿掉 `tests/checks_leftovers.rs` 會紅。不好造、沒有測試守的有三項：10 秒還沒空時的那句、比啟動時間（編號要剛好重複使用）、
+//! 列到一半剛好不見的略過。
 
 use super::message::ProgramOrder;
 use super::run_checks::{kill_group, spawn_retrying_busy};
@@ -107,8 +109,8 @@ impl Pen {
             before: before.into_iter().map(|p| (p.pid, p.started)).collect(),
         };
         // 先搬進搬出一次：搬不動的在腳本跑之前就停下。
-        move_into(&unit.pen)?;
-        move_into(&unit.top)?;
+        move_into(&unit.pen).map_err(|e| cannot(&e))?;
+        move_into(&unit.top).map_err(|e| cannot(&e))?;
         Ok(Pen {
             unit: Some(unit),
             groups: Vec::new(),
@@ -118,7 +120,7 @@ impl Pen {
     /// 在關住的那一組裡起腳本。外層的錯是關不住；裡層的錯是腳本自己起不來。
     pub(super) fn spawn(&mut self, cmd: &mut Command) -> Result<std::io::Result<Child>, String> {
         if let Some(unit) = &self.unit {
-            move_into(&unit.pen)?;
+            move_into(&unit.pen).map_err(|e| lost(&e))?;
         }
         let child = spawn_retrying_busy(cmd);
         let back = match &self.unit {
@@ -132,7 +134,7 @@ impl Pen {
         if self.unit.is_none() {
             self.groups.extend(child.iter().map(Child::id));
         }
-        back.map(|()| child)
+        back.map(|()| child).map_err(|e| lost(&e))
     }
 
     /// 把腳本留下的全部收掉。回錯就是還有活著的，或查不出來。
@@ -143,7 +145,7 @@ impl Pen {
             }
             return Ok(());
         };
-        let bad = |e: String| Stuck(format!("檢查腳本留下的程式收不掉：{e}。這次結果不算"));
+        let bad = |e: String| Stuck(lost(&e));
         let kill = unit.pen.join("cgroup.kill");
         std::fs::write(&kill, "1").map_err(|e| bad(format!("寫不進 {}：{e}", kill.display())))?;
         let until = Instant::now() + DRAIN;
@@ -176,10 +178,17 @@ fn cannot(why: &str) -> String {
     )
 }
 
+/// 一開始關得住、後來不行（腳本可能已經跑過，不能叫人直接再試）。
+fn lost(why: &str) -> String {
+    format!(
+        "關不住檢查腳本了（{why}），留下的程式會收不乾淨，這次結果不算。先看檢查腳本有沒有動到關住它的那一組，改掉再跑一次。"
+    )
+}
+
 /// 把自己（整支程式）搬進 `group`。
 fn move_into(group: &Path) -> Result<(), String> {
     let at = group.join("cgroup.procs");
-    std::fs::write(&at, "0").map_err(|e| cannot(&format!("{}：{e}", at.display())))
+    std::fs::write(&at, "0").map_err(|e| format!("{}：{e}", at.display()))
 }
 
 /// 自己在哪一組：`/` 開頭的路徑。
