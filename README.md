@@ -48,7 +48,9 @@ cargo test --workspace --locked
 
 測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試名>`：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
 
-GitHub 上的自動檢查改跑 `bash scripts/test-parallel.sh`：跑的測試一樣，但好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），整套快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。本機想快也可以用它（要先裝 `jq`，只在 Linux 上跑過）。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。
+推上去之前跑 `bash scripts/checks.sh small`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：排版、程式寫法檢查、測試、網頁測試一次跑完，最後一行是「全過」或「紅：…」。跑得久的測試檔只挑跟這次改動有關的，會跑哪些加 `--list` 看；GitHub 上跑的是同一支。
+
+它底下用 `bash scripts/test-parallel.sh` 跑測試：好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），比 `cargo test` 快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。要跑全部的測試就直接用它。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。
 
 控制程式的測試檔編成一支叫 `all` 的程式，只跑一個檔時檔名寫在後面、加兩個冒號：
 
@@ -58,11 +60,11 @@ cargo test --locked -p foreman --test all store_open::
 
 應該看到 `test result: ok.`，前面的測試名都是 `store_open::` 開頭。名字是別的檔名結尾的要另外排掉，例如只跑 `worker_kill` 要在最後加 `-- --skip run_and_worker_kill::`，不然 `run_and_worker_kill` 也會跑。有 6 個檔照舊各自一支（列在 `crates/foreman/Cargo.toml`），用 `--test <檔名>`。
 
-加測試檔：檔案放 `crates/foreman/tests/`，再到 `crates/foreman/tests/all/main.rs` 照字母順序登記兩行。沒登記的檔不會編、不會跑，自動檢查會紅並寫出檔名。會改環境變數這類整個程式共用東西的檔要自己一支，寫法在那支檔的開頭。
+加測試檔：檔案放 `crates/foreman/tests/`，再到 `crates/foreman/tests/all/main.rs` 照字母順序登記兩行。沒登記的檔不會編、不會跑，自動檢查會紅並寫出檔名。會改環境變數這類整個程式共用東西的檔要自己一支，寫法在那支檔的開頭。單獨一檔要跑超過 10 秒的，再加進 `scripts/long-tests.mjs`，寫明改到哪些檔才要跑它；忘了加只會每次都跑，比較慢。新的程式檔沒有任何久的測試認領時，自動檢查會紅，並寫要補在哪。
 
-PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑上面那兩行，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
+PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑 `bash scripts/checks.sh small`，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 
-同一個 PR 推了新的，還在跑的舊那輪會停掉。合進 main 那次，內容跟 PR 最後一版一模一樣、而且那一版整套全過、沒按過重跑時，不再重跑，約 20 秒就綠，頁面寫「這次沒有重跑測試」與當時那一輪的網址；判不出來就照跑。想重跑整套，在那一輪按 Re-run。目標不是 main 的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
+同一個 PR 推了新的，還在跑的舊那輪會停掉。別人先合進 main 時，自己的 PR 不用跟著更新，沒有文字衝突就照合。全部檢查跑一遍的「大檢查」（`.github/workflows/full.yml`）在合進 main 之後才跑，跑的時候又合進來的併成下一輪；紅在哪一步、哪個測試檔寫在那一輪的摘要頁。目標不是 main 的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
 
 ## 查一份步驟表
 
@@ -2319,7 +2321,16 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
 控制程式的新版先裝進一套跟正式分開的測試環境，由 AI 自己在真瀏覽器按完網頁、把一件練習工作走到合併，過了才換到正式那套。你不用被找來按網頁。
 
-**什麼時候走**：PR 合併進主分支之後，本機先切到合併後的主分支（`git switch main && git pull`），在那個 commit 依序 `scripts/stage.sh deploy`、`node scripts/stage-walk.mjs`、`scripts/stage.sh promote`；PR 還沒合併時不必走。deploy 與 promote 用的都是本機目前的 commit，沒先 pull 就會裝成合併前的舊版。promote 只認「在測試環境過了、而且已經進 `origin/main`」的那個 commit，squash 合併會把 PR 的改動做成一個新 commit，合併前對 PR 走過的那輪它不認，還是得在主分支再走一次。好幾個 PR 先後合併，等要換正式版時在主分支最新那個 commit 走一輪就好。
+**什麼時候走**：要換正式版時走一輪，裝的是主分支上「大檢查全過的那一筆」，不是最新的那一筆（最新的可能還沒整套測過）。PR 還沒合併時不必走，好幾個 PR 先後合併也只走一輪。前面任一步失敗就停，不會裝到別的版本。在 repo 根目錄：
+
+```
+git worktree add --detach .claude/worktrees/install origin/main      # 只有第一次
+W=$PWD/.claude/worktrees/install
+c=$(gh run list --workflow full.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty') &&
+  [ -n "$c" ] && git -C "$W" fetch -q origin && git -C "$W" switch --detach "$c" && "$W/scripts/stage.sh" deploy
+```
+
+應該看到 `HEAD is now at <那一筆>`，接著是 deploy 自己印的。沒有任何一輪全過時什麼都不印、結束碼 1。之後的 `node scripts/stage-walk.mjs` 與 `scripts/stage.sh promote` 也在那個資料夾跑（先 `cd "$W"`）。用專用的資料夾，主資料夾就能一直留在主分支上。promote 只認「在測試環境過了、而且已經進 `origin/main`」的那個 commit，所以合併前對 PR 走過的那輪它不認。
 
 | 要做的事 | 指令 | 多久 |
 |---|---|---|
@@ -2503,8 +2514,8 @@ bash scripts/control-lines.sh --detail
 
 | 哪一支 | 驗什麼 | 誰在什麼時候跑 |
 |---|---|---|
-| `cargo test --locked -p foreman --test all stage_four_walk::` | 正式步驟表 `tables/code-change.toml` 用假 AI、假 GitHub 走到合併：黑話計畫自動退回、你退回重寫、插一句、砍工人、砍控制程式、殘留鎖檔、GitHub 回錯、主分支往前走；另一件合併一直回錯到時限、按〔再試〕。每顆按鈕都經網頁後端按 | GitHub 自動檢查每次跑（約 65 秒，排在 `test-parallel.sh` 最先起的那批） |
-| `node scripts/web-check.mjs --foreman target/debug/foreman` | 同一份劇本在真的瀏覽器裡按 | 改到網頁或這條流程的人在本機跑（GitHub 那台沒有瀏覽器）；換正式版時 promote 也跑 |
+| `cargo test --locked -p foreman --test all stage_four_walk::` | 正式步驟表 `tables/code-change.toml` 用假 AI、假 GitHub 走到合併：黑話計畫自動退回、你退回重寫、插一句、砍工人、砍控制程式、殘留鎖檔、GitHub 回錯、主分支往前走；另一件合併一直回錯到時限、按〔再試〕。每顆按鈕都經網頁後端按 | PR 改到流程、GitHub 那層或步驟表時跑，合併後的大檢查每次跑（約 65 秒） |
+| `node scripts/web-check.mjs --foreman target/debug/foreman` | 同一份劇本在真的瀏覽器裡按 | 改到網頁後端或這條流程的人在本機跑；合併後的大檢查與換正式版時的 promote 也跑 |
 | `cargo test --locked -p foreman --test all upgrade_code_change_real::` | 真的 `code-change` 與帶子工作的 `umbrella` 改版時，停在三種位置的舊工作推得到位；加 `-- --ignored` 再叫真的 Claude Code 判怎麼接著走 | 不帶 `--ignored` 的每次跑；帶的改到兩張表或改版題目的人在本機跑，跑法見檔頭 |
 
 兩支假 AI 的都讀同一份劇本 `crates/foreman/tests/fixtures/stage-four/`：每個 AI 格子一個檔（檔名＝格子名），接在正式表那格的提示詞後面。正式表多一格或少一格 AI，`stage_four_walk` 會紅，提醒劇本跟著改。每種搗亂守哪段程式、拿掉會紅的是哪個斷言，寫在 `stage_four_walk.rs` 檔頭那張表。
