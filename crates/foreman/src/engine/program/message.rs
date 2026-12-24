@@ -134,11 +134,11 @@ pub struct OrderGithub {
     /// 開 PR 那一格才有：控制程式組好的內文（`github/body.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    /// 合併那一格才有：你同意合的那幾版（按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的），沒有的不列。
+    /// 合併那一格才有：你同意合的那幾版（按〔合併〕時看到的、〔先同意合併〕勾著時的、〔做到好〕過合併那關時的、程式併主分支後推的），沒有的不列。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved: Vec<String>,
     /// 合併那一格才有：程式自己把主分支併進來的那一版（上一個提交是你同意的）能不能算你同意的。
-    /// 你取消〔先同意合併〕之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
+    /// 你收回同意（取消〔先同意合併〕、按〔停〕）之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried_allowed: bool,
     /// 等檢查、合併兩格才有：這台電腦最近一次整套檢查，結論是過的才帶。沒有（含舊的派工單）就不能代替 GitHub 的檢查。

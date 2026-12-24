@@ -5,7 +5,8 @@
 //!    PR 的目標不是登記的主分支 → 停下，已經合進別的分支的也是（`wrong_base`）；合完再查一次時也比。
 //! 2. 已經合併：合的那一版在你同意的清單裡、就是資料檔記的那一版、或是自己併主分支做出的那一版（合完、交回之前被砍）→ 過；
 //!    都不是 → 停下。被關掉 → 停下。
-//! 3. 還開著、派工單裡卻沒有你同意的版本（`approved`：按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的）
+//! 3. 還開著、派工單裡卻沒有你同意的版本（`approved`：按〔合併〕時看到的、〔先同意合併〕勾著時的、
+//!    〔做到好〕過合併那關時的、程式併主分支後推的）
 //!    → 停下請你到網頁按（原因用 `NOT_PRESSED` 開頭，網頁認它給〔合併〕）；不算退回次數。標了 `ask = "merge"` 的關卡，
 //!    已經有 PR 時指令核准在收的當下就擋（`store/apply.rs` 的 `unseen_merge`），會走到這裡的是關卡沒標的表與換版前就卡住的工作。
 //!    `mergeable` 是 `UNKNOWN` → GitHub 還在算，等一下再查。
@@ -186,7 +187,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         if !approved.contains(&at) && !(allowed && ours) {
             return Ok(Step::done(ProgramOutcome::Failed {
                 reason: format!(
-                    "PR #{} 在你按合併之後換了一版（你看的是 {}，現在是 {}），等新那一版的檢查跑完，重新看過再按",
+                    "PR #{} 在同意合併之後換了一版（同意的是 {}，現在是 {}），等新那一版的檢查跑完，重新看過再按",
                     pr.number,
                     short(&seen),
                     short(&at)

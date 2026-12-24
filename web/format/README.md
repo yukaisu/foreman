@@ -253,7 +253,7 @@
 
 `chat_mode` 是你在〔對話〕送一句（B37）會怎樣，由後端照步驟表算好，畫面照它寫輸入框的提示與你那句下面那行，不自己猜。值：`live` AI 那一格在跑或馬上要起（送給它，做完手上這步讀到，被擋住時先存著、它起來時帶給它）、`retry` AI 那一格失敗停下（送出＝帶著這句重做這一格，版本號加一）、`asked` 有題目沒答（存著，選了之後帶給它）、`program` 程式自己跑的格子在跑或停下（這一格沒有 AI，存著，之後叫 AI 時帶，停下而且表裡寫了退回到哪時提示多一句「要它照著改，按〔送回去修〕並寫一句」）、`later` 其他還沒結束的（關卡、等子工作、還沒開始、收著、暫停：存著，之後叫 AI 時帶，這件之後不一定會再叫 AI）；做完、放棄、讀不出來是 null。
 
-`retry` 是控制程式自己做的那一格（推分支、開 PR、等自動檢查、合併）連續回錯、正在重試時卡在哪：`{action, after_you, attempt, since, next_at, give_up_at, raw}`，沒在重試是 null；只錯一次就接回的不給，連續失敗第 2 次起才有。`action` 是哪個動作：`push_branch` 推分支，`open_pr` 開 PR，`wait_ci` 等自動檢查，`merge` 合併（後端存的動作名是 `push-branch` 這種，給畫面時把連字號換成底線）。`after_you` 是這個動作是不是你按過才做的：`pr_merge` 你按過〔合併〕，`pr_merge_agree` 你勾過〔檢查過了就自己合〕；不是你直接按的（推分支、開 PR、等自動檢查）是 null。`attempt` 是這一串連續失敗到第幾次（從 2 起，GitHub 回「還在跑」就從頭數），`since` 是這一串第一次失敗的時間，`next_at` 是下一次重試的時間，`give_up_at` 是再不行就停下、移到等你的時間，`raw` 是最後一次的錯，原文。重試成功或停下後變回 null，停下的原因寫在那張「沒做完」的卡上。有 `retry` 時 `running` 是 true、`blocked` 是 null。
+`retry` 是控制程式自己做的那一格（推分支、開 PR、等自動檢查、合併）連續回錯、正在重試時卡在哪：`{action, after_you, attempt, since, next_at, give_up_at, raw}`，沒在重試是 null；只錯一次就接回的不給，連續失敗第 2 次起才有。`action` 是哪個動作：`push_branch` 推分支，`open_pr` 開 PR，`wait_ci` 等自動檢查，`merge` 合併（後端存的動作名是 `push-branch` 這種，給畫面時把連字號換成底線）。`after_you` 是這個動作是不是你按過才做的：`pr_merge` 你按過〔合併〕，`pr_merge_agree` 你勾過〔檢查過了就自己合〕；不是你直接按的（推分支、開 PR、等自動檢查，還有〔做到好〕自己過了合併那關、你沒按過〔合併〕也沒勾現在這一版的合併）是 null。`attempt` 是這一串連續失敗到第幾次（從 2 起，GitHub 回「還在跑」就從頭數），`since` 是這一串第一次失敗的時間，`next_at` 是下一次重試的時間，`give_up_at` 是再不行就停下、移到等你的時間，`raw` 是最後一次的錯，原文。重試成功或停下後變回 null，停下的原因寫在那張「沒做完」的卡上。有 `retry` 時 `running` 是 true、`blocked` 是 null。
 
 ### `snooze`
 

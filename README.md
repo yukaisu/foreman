@@ -64,7 +64,47 @@ cargo test --locked -p foreman --test all store_open::
 
 PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑 `bash scripts/checks.sh small`，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 
-同一個 PR 推了新的，還在跑的舊那輪會停掉。別人先合進 main 時，自己的 PR 不用跟著更新，沒有文字衝突就照合。全部檢查跑一遍的「大檢查」（`.github/workflows/full.yml`）在合進 main 之後才跑，跑的時候又合進來的併成下一輪；紅在哪一步、哪個測試檔寫在那一輪的摘要頁。目標不是 main 的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
+同一個 PR 推了新的，還在跑的舊那輪會停掉。別人先合進 main 時，自己的 PR 不用跟著更新，沒有文字衝突就照合。目標不是 main 的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
+
+### 大檢查：合進 main 之後攢一批跑
+
+全部檢查跑一遍叫「大檢查」（`.github/workflows/full.yml`），在 main 上跑，一輪約 10 分鐘。不是每合一張就跑：每 4 小時看一次，main 最新那一筆還沒測過才跑。結果標在測的那一筆提交上，GitHub 的提交清單旁邊看得到勾或叉。全過的那一筆叫**綠點**，測試環境與正式版只裝得上綠點（見〈測試環境〉）。
+
+| 要做的事 | 指令 |
+|---|---|
+| 看現在測到哪、紅在哪、正式版裝著哪一筆 | `node scripts/batch.mjs status` |
+| 等不及，現在就跑一輪，等它跑完 | `gh workflow run full.yml && node scripts/batch.mjs status --wait` |
+| GitHub 的自動檢查用不了時（例如這個月的分鐘數用完），在這台電腦跑一輪（還是要連得上 GitHub 才標得了結果；要停在 main 上的那一筆、沒有還沒提交的改動） | `node scripts/batch.mjs local` |
+
+`status` 印的樣子（這個例子裡，壞的是第 2～4 張其中一張，第 5 張還沒測）：
+
+```
+最新的綠點：11111111  fix(x): 第 1 張 (#301)（12/25 15:00 測完）
+之後合進來、還沒有綠的 4 筆（新的在上面；標紅的那輪測到的是它與它下面全部）：
+  　　　55555555  fix(x): 第 5 張 (#305)
+  紅　　44444444  fix(x): 第 4 張 (#304)
+  　　　33333333  fix(x): 第 3 張 (#303)
+  　　　22222222  fix(x): 第 2 張 (#302)
+最近跑完的一輪：紅：測試（foreman/guard_github）　https://github.com/…/runs/1
+正式版：aaaaaaaa
+測試環境：aaaaaaaa
+```
+
+| `status` 的結束碼 | 什麼時候 |
+|---|---|
+| 0 | 最近跑完的一輪全過，或還沒跑過 |
+| 1 | 最近一輪紅，或沒跑完 |
+| 2 | 查不到 GitHub |
+| 3 | 有一輪在跑；`--wait` 時是等的那一輪一直沒開始、或開始了卻一直沒有結果 |
+
+紅了怎麼辦：
+
+1. 先看印的是「紅」還是「沒跑完」。沒跑完（裝東西時斷網、超時、被停掉）不代表哪張壞了：再叫一輪，不叫的話下一次定時也會補跑。連兩次沒跑完，才查是機器還是設定的問題。測試與瀏覽器檢查的紅，那一輪裡已經自己再跑過一次，是兩次都紅。
+2. 照上面那份清單與那一輪的摘要頁找是哪一張，開一張修正；合進去後再叫一輪。
+3. 從確認是真的壞起算，一小時還沒綠：找得出是哪一張就先退回那張、再叫一輪；找不出來就繼續修，不整批退。
+4. 紅著時別的 PR：紅在跑得久的測試或真瀏覽器檢查，照合；紅在每張 PR 都會跑的那些，先修好再合。
+
+整台機器中途被砍掉、來不及標結果時，那一筆會一直寫「在跑」，90 分鐘後當成還沒測，下一次定時會補跑。
 
 ## 查一份步驟表
 
@@ -965,6 +1005,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 第 29 版另加 `blocks`（相關的剩事放成一塊：哪個專案、塊名、為什麼放一起、是不是你拿出來的、上次談到哪與什麼時候），`leftovers` 加 `block_id`（在哪一塊），見〈剩下的事與收尾〉。升上來時舊的每件自己一塊，塊號就是件號。升上來之後舊版程式開不了這個檔，要退就用升級前的備份。
 
+第 30 版的 `grants` 多收一種 `through`（〔做到好〕：答應一次，示意圖、計畫、合併都由程式過，五種情況照停，規則寫在 `crates/foreman/src/store/grant.rs`）。原本勾的都留著。首頁還沒有這顆按鈕。
+
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；`questions` 的選項、背景、再討論、是人選的還是照預設到期由 AI 問題、你答題時寫（見〈AI 問你一題〉）；其餘還沒有程式寫：`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深，只存不影響流程）；`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
 
 每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消；改版換回時叫停的那次也記這個，不記 `halted`，舊版的 AI 才不會收到「上一次做到一半」的提醒）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。`limited`（額度用完，當場收尾、換新的執行編號，等帳號放開再叫 AI，不算工人不見、也不算退回，見〈額度用完時〉）。`asked`（AI 停下來問你：交出題目那一刻就收尾，工作照樣停在那一格等你答；題目都答完才換新的執行編號、接回同一段對話，見〈AI 問你一題〉。改版檔 `015_stage_four.sql` 寫的「答完才收尾」是改之前的約定，跑過的改版檔不改）。審查第幾輪看 `entry`，結論看 `result`。`step` 換版時怎麼改見下面「工作換到步驟表另一版時」那段。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）、`account`（這次 AI 用的訂閱帳號，回報或結果第一次帶來時寫上，之後不再改；兩條路走同一句寫入）、`model` 與 `model_asked`（AI 開場時報的模型與步驟表那格寫的，一樣只記第一次；同一個寫法跟上一次記到的不同時，同一筆寫入開一則 `model` 提醒，這次開始之後你才看過收掉的同一種換法不再開）、`retry`（程式格子重試時卡在哪，見〈程式格子重試時〉）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加；`present` 翻面、`retry` 變了、或換了模型開提醒時發通知（新首頁「AI 在做」那格、重試那幾行與頁頂提醒要跟著變）。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
@@ -1134,6 +1176,7 @@ BACKUP=
 DB=~/.local/share/foreman/foreman.db
 BIN=~/.cargo/bin/foreman
 UNIT=~/.config/systemd/user/foreman.service
+INSTALLED=$(dirname "$DB")/installed-commit
 stop() { echo "停下：$*" >&2; exit 1; }
 [ -n "$BACKUP" ] || stop "BACKUP= 後面還沒填要用哪一份備份"
 [ -f "$BACKUP/program/foreman" ] && [ -f "$BACKUP/program/foreman.service" ] || stop "$BACKUP 裡沒有舊程式與服務檔，選換新版前那份"
@@ -1145,6 +1188,11 @@ install -m 755 "$BACKUP/program/foreman" "$BIN.restoring"
 install -m 644 "$BACKUP/program/foreman.service" "$UNIT.restoring"
 mv "$BIN.restoring" "$BIN"
 mv "$UNIT.restoring" "$UNIT"
+if [ -f "$BACKUP/program/installed-commit" ]; then
+  cp "$BACKUP/program/installed-commit" "$INSTALLED"
+else
+  rm -f "$INSTALLED"
+fi
 systemctl --user daemon-reload
 code=0
 "$BIN" selfcheck --db "$DB" || code=$?
@@ -1156,6 +1204,7 @@ esac
 RESTORE
 ```
 
+- 正式版是哪一筆（`installed-commit`）也跟著放回去；那份備份裡沒有就刪掉，`node scripts/batch.mjs status` 之後不印正式版那行，到下次換版為止。
 - 還沒放回舊程式之前，不要用新版下 `foreman job list` 這類指令看一眼：它碰到舊結構的資料檔會直接升上去。
 - 印「資料檔不用動」只代表讀得懂。查出來是新版把資料寫錯了，照樣用同一份備份接著做〈換回備份〉。
 - 兩版對 Claude Code 的檢查不一樣時，舊程式開起來會先重驗約 3 分半才開始巡查。
@@ -2061,7 +2110,7 @@ cargo test --locked -p foreman --test all engine_crash:: -- --nocapture
 | 主分支改了同一段文字（文字衝突），等檢查時就看得到的在那一格就退，不等到合併；兩格的次數分開算 | 帶 `<<<<<<<` 記號的內容放進 AI 那份，照格子的 `on_conflict` 退回實作（次數跟 `on_fail` 分開算）；AI 解完照常取回（取回的提交有兩個上一個：原本的與主分支那個；檔裡還留著記號算取回不過）、推上去、等 CI，最後停在關卡等你重按。表上沒寫 `on_conflict` 或次數用完：停在那一格，按〔重試〕重跑那格 | 給 AI 的是 `跟主分支衝突的檔：…；檔裡有 <<<<<<< 記號…`；停下時是 `跟主分支衝突，步驟表沒寫衝突時退回哪裡…` 或 `…這一格已經把衝突退回給 AI 2 次（步驟表的上限）…`（次數整件工作在這一格累計，你按〔重試〕或在關卡退回才重新算） |
 | 衝突在不是文字的檔（兩邊都改的圖片、一邊刪一邊改、兩邊改成不同名字） | 停下，不交給 AI：沒有記號，AI 什麼都不改也會被當成解好 | `跟主分支的衝突 AI 解不了（logo.png 兩邊都改了、不是文字；…），請自己處理後按重試` |
 | PR 在 GitHub 上已經被合了，合的既不是你同意的那一版、也不是控制程式記著的那一版（之後的改動沒合進去） | 停下，不當成合過（合的就是記著的那一版時照實記成已合併，沒按過也一樣：合併已經發生，停下也收不回來） | `PR #N 已經在 GitHub 上被合併，之後的改動沒合進去；要再改請另開一件` |
-| 你按完之後 PR 換了一版（有人又推了、或把提交拿掉了） | 不過，退回等 CI（`on_fail`，算一次退回）；等新那一版的檢查過了再停在關卡等你重按 | `PR #N 在你按合併之後換了一版（你看的是 3f2a91c，現在是 8be0d47），…重新看過再按` |
+| 你按完（或〔做到好〕自己過了合併那關）之後 PR 換了一版（有人又推了、或把提交拿掉了） | 不過，退回等 CI（`on_fail`，算一次退回）；等新那一版的檢查過了再停在關卡等你重按。例外：開著〔做到好〕、分支被倒回這件更早推的一版時不會停，會合那一版（還沒擋） | `PR #N 在同意合併之後換了一版（同意的是 3f2a91c，現在是 8be0d47），…重新看過再按` |
 | 你按〔合併〕之後，同一版的自動檢查又變紅（有人重跑之類） | 每次合併前都再看一次：紅了不過，退回等 CI、交給 AI 修，修好再停在關卡等你重按；還在跑就等它跑完，綠了自己合。前一輪被取消、同一份檢查設定檔後面有較新的一輪時看新的那輪；沒有較新的，或新的那輪只是跳過那一關，照舊算紅；前一輪裡真的跑過而紅的（例如別關被取消也照跑的總結那關）也照舊算紅 | `PR #N 現在這一版（3f2a91c）檢查沒過：test` |
 | 你按〔合併〕之後，那一版的檢查 GitHub 沒有開機器跑（付款失敗、到花費上限；等檢查那格碰到也一樣） | 這台電腦推 PR 前整套跑過同樣的內容、過了，就照綠的往下走，並在 PR 留一則言寫明看的是哪一次的結果（不重跑；腳本沒包含的步驟這次沒人跑）。要全部成立：每一關都是付款那種、別關都跑完；專案登記了檢查腳本，最近一次整套是過，那次開跑之後沒重新登記過；這次沒改到那支腳本與 `.github/`；內容一字不差（主分支往前走、併進來之後就不算了）；GitHub 沒擋這張 PR；留言送出去了，而且留完再重問一次 GitHub 還是這樣。少一項就停下、寫是哪一項，不退回給 AI：沒東西可修。付款處理好、在 PR 頁按 Re-run jobs、檢查開始跑了再按〔放行重跑〕（步驟表沒寫退回哪裡時叫〔重試〕），會重看一次，不會直接放過。專案在 GitHub 上設了「檢查沒過不准合」的合不進去，會停下。只要有一關真的跑過而紅，照上一列退回；認不認得出來看 `no_machine.rs` 檔頭那幾項，少一項就當真的紅 | `PR #N：GitHub 沒有開機器跑檢查（付款失敗或到花費上限），不是程式寫錯，沒有叫 AI 改：test。這台電腦的檢查結果不能代替：…`；別的原因附 GitHub 的原文 |
 | PR 的目標在 GitHub 上被改成別的分支 | 停下，不合；開 PR（沿用時）、等檢查那兩格看到也停。已經合進別的分支的不記成已合併。查完到送出合併之間那一兩秒才被改的擋不住，合完再查一次會認出來 | `PR #N 的目標現在是 release，不是登記的主分支 main，沒有合併；到 GitHub 把目標改回 main 再按重試`；已經合掉的是 `PR #N 在 GitHub 上合進了 release，不是登記的主分支 main：主分支上沒有這件的改動，要再做請另開一件` |
@@ -2072,7 +2121,7 @@ cargo test --locked -p foreman --test all engine_crash:: -- --nocapture
 
 別人的提交已經收進控制程式那份之後（跟主分支衝突、AI 解過；或主分支併進來過），你才從 PR 拿掉，會停在「控制程式那份跟 PR 現在那一版對不上」，重試也一樣（怕丟掉沒推的東西）；還在等檢查時拿掉的會等到時限才停。出路是〔送回去修〕，到合併卡按〔退回去修〕寫一句要拿掉什麼，AI 改得到。那個提交的說明裡有你的 email 時，這條路會停在推分支（那道照舊查 email），要你自己改寫分支拿掉。這版之前就停在合併前後的工作，清單要等檢查或合併那格再跑一次才算得出來。
 
-程式自己併主分支做出的那一版你沒親眼看過：它的上一個提交是你同意的那一版（或上一次自己併的）、而且你沒有在按過〔合併〕之後取消〔先同意合併〕，才算你同意的；合併前跟別種情況一樣，在同一段再看一次那一版的 CI，被砍掉重來、按重試都一樣。做到一半被砍，重來認得出做過的那個提交，不做第二個。範例表等檢查那格的時限是 90 分鐘，合併那格是 180 分鐘（主分支每往前走一次就要再等一輪 CI），等 CI 那段時間 `job show` 的 PR 那行還是舊的那一版（這一格做完才寫進資料檔）。
+程式自己併主分支做出的那一版你沒親眼看過：它的上一個提交是你同意的那一版（或上一次自己併的）、而且你沒有在按過〔合併〕之後取消〔先同意合併〕或按〔停〕，才算你同意的；合併前跟別種情況一樣，在同一段再看一次那一版的 CI，被砍掉重來、按重試都一樣。做到一半被砍，重來認得出做過的那個提交，不做第二個。範例表等檢查那格的時限是 90 分鐘，合併那格是 180 分鐘（主分支每往前走一次就要再等一輪 CI），等 CI 那段時間 `job show` 的 PR 那行還是舊的那一版（這一格做完才寫進資料檔）。
 
 GitHub 回錯（斷線、暫時連不上）時整格從頭重查再試，間隔越拉越長，連續回錯滿 28 分鐘、或到那一格的時限前 1 分鐘（先到的那個）還不行才停下；GitHub 正常回過一次就重新算；`gh` 沒登入馬上停下叫你跑 `gh auth login`。
 
@@ -2226,7 +2275,7 @@ cargo test --locked -p foreman --test all service_install:: -- --nocapture
 
 新版程式第一次開資料檔時，會把資料檔升到它的結構（跑還沒跑過的改版檔）；升過之後舊版就開不了。新版的改版檔寫壞、或新版讀不回現在的工作，要等它動到真的資料檔才知道就來不及了。所以換之前，先用還沒裝上去的新版拿資料檔的**副本**試一遍：複製、升級、把每件工作讀回來。原本的資料檔從頭到尾只被唯讀開過，控制程式開著也能試。
 
-**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面的步驟，哪一步失敗就停在那一步。換正式版走 promote 是約定：自己或讓編輯器裡的 AI 直接下這幾步，程式不會擋（工作裡的 AI 直接下 `cargo install` 會被擋，見〈AI 擋得住與擋不住的〉）。promote 一開始先看放備份的位置、找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的）與 `node`，少一樣就停、什麼都不動。
+**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`、是大檢查全過的綠點、有 `rc/` 分支指到它（deploy 時開的），任一不成立或查不到 GitHub 都印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面的步驟，哪一步失敗就停在那一步。換正式版走 promote 是約定：自己或讓編輯器裡的 AI 直接下這幾步，程式不會擋（工作裡的 AI 直接下 `cargo install` 會被擋，見〈AI 擋得住與擋不住的〉）。promote 一開始先看放備份的位置、找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的）與 `node`，少一樣就停、什麼都不動。換好後把這一筆推成 `releases/<日期>`，名字跟它的 `rc/` 同一個，兩種分支都留著不刪；沒推上去時正式版已經換好了，照它印的那行補推。
 
 備份放哪，第一次換版用環境變數給（位置怎麼選見〈備份與還原〉）。promote 會記進正式服務檔，之後不用再給；要換位置才給新的：
 
@@ -2282,15 +2331,18 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 4. 印 `過了` 才備份，連現在的程式與服務檔一起放進去，新版有問題時退得回來（怎麼退見〈備份與還原〉的〈退回舊版〉）：
 
    ```
-   target/release/foreman backup --db ~/.local/share/foreman/foreman.db --to /mnt/omo12t/ivan/foreman-backups --keep ~/.cargo/bin/foreman --keep ~/.config/systemd/user/foreman.service
+   target/release/foreman backup --db ~/.local/share/foreman/foreman.db --to /mnt/omo12t/ivan/foreman-backups --keep ~/.cargo/bin/foreman --keep ~/.config/systemd/user/foreman.service --keep ~/.local/share/foreman/installed-commit
    ```
+
+   最後那個檔記著現在裝的是哪一筆，第一次用這個做法換版時還沒有，把 `--keep ~/.local/share/foreman/installed-commit` 拿掉再下。
 
    應該看到 `備份好了：` 加備份的位置與幾件工作。**沒做成就停在這一步**，舊的照跑；promote 這時印 `停下：不換：換版前的備份沒做成（原因在上面），正式那套沒動`。
 
-5. 備份好了才裝、補上查金鑰與每天備份的啟動參數（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`）、重啟：
+5. 備份好了才裝、記下裝的是哪一筆、補上查金鑰與每天備份的啟動參數（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`）、重啟：
 
    ```
    cargo install --locked --path crates/foreman
+   git rev-parse HEAD > ~/.local/share/foreman/installed-commit
    ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
    ~/.cargo/bin/foreman service add-backups --name foreman --backups /mnt/omo12t/ivan/foreman-backups
    systemctl --user restart foreman
@@ -2305,6 +2357,13 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
    換的當下有工人在跑，應該看到 `第 1 輪：接回工人 N 個`（N 是那時還在跑的工人數）；一個都沒有時這行不印，看到這次啟動的 `巡查開始：` 就好。不該有 `對不上收掉`。promote 自己只看這次啟動的紀錄（`journalctl --user _SYSTEMD_INVOCATION_ID=<這次的編號>`），印 `foreman 起來了（這次啟動 …），接回工人 N 個` 或 `…，沒有要接回的工人` 才算換好。
 
    新版改到「怎麼叫 Claude Code」時，重起後要先花三分多鐘重驗，驗完才開始巡查。promote 從紀錄認出正在重驗就印 `foreman 先重驗 Claude Code（…），接著等`，最多等 15 分鐘（`FOREMAN_STAGE_CHECK_WAIT_S` 改，單位秒）；沒在重驗時等 60 秒（`FOREMAN_STAGE_WAIT_S` 改，單位秒）。服務停了（例如重驗沒過）馬上印 `停下：foreman 停了，不會自己再起`。這時新版已經裝上去，控制程式停著、不會自己退回舊版：看 `journalctl --user -u foreman` 的原因處理，要退回照〈備份與還原〉的〈退回舊版〉。
+
+7. 換好了才把這一筆推成 `releases/<日期>`，名字用它那條 `rc/` 的（promote 會自己找）：
+
+   ```
+   git ls-remote --heads origin 'refs/heads/rc/*' | grep "$(git rev-parse HEAD)"
+   git push origin "HEAD:refs/heads/releases/<上一行 rc/ 後面那段>"
+   ```
 
 | `selfcheck` 的結束碼 | 什麼時候 | 再跑一次會不會不一樣 |
 |---|---|---|
@@ -2321,21 +2380,28 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
 控制程式的新版先裝進一套跟正式分開的測試環境，由 AI 自己在真瀏覽器按完網頁、把一件練習工作走到合併，過了才換到正式那套。你不用被找來按網頁。
 
-**什麼時候走**：要換正式版時走一輪，裝的是主分支上「大檢查全過的那一筆」，不是最新的那一筆（最新的可能還沒整套測過）。PR 還沒合併時不必走，好幾個 PR 先後合併也只走一輪。前面任一步失敗就停，不會裝到別的版本。在 repo 根目錄：
+**什麼時候走**：要換正式版時走一輪，裝的是主分支上最新的綠點（大檢查全過的那一筆，見〈大檢查：合進 main 之後攢一批跑〉），不是最新的那一筆（最新的可能還沒整套測過）。想上最新的，先手動叫一輪大檢查、等它綠。PR 還沒合併時不必走，好幾個 PR 先後合併也只走一輪。
+
+第一次先建一個專用的資料夾，在 repo 根目錄（單獨貼這一行、跑完再貼下一塊：一起貼時，編輯器裡的 AI 會被擋，因為資料夾那時還不在）：
 
 ```
-git worktree add --detach .claude/worktrees/install origin/main      # 只有第一次
+git worktree add --detach .claude/worktrees/install origin/main
+```
+
+每次上版，在 repo 根目錄：
+
+```
 W=$PWD/.claude/worktrees/install
-c=$(gh run list --workflow full.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty') &&
-  [ -n "$c" ] && git -C "$W" fetch -q origin && git -C "$W" switch --detach "$c" && "$W/scripts/stage.sh" deploy
+c=$(node scripts/batch.mjs green) &&
+  git -C "$W" fetch -q origin && git -C "$W" switch --detach "$c" && "$W/scripts/stage.sh" deploy
 ```
 
-應該看到 `HEAD is now at <那一筆>`，接著是 deploy 自己印的。沒有任何一輪全過時什麼都不印、結束碼 1。之後的 `node scripts/stage-walk.mjs` 與 `scripts/stage.sh promote` 也在那個資料夾跑（先 `cd "$W"`）。用專用的資料夾，主資料夾就能一直留在主分支上。promote 只認「在測試環境過了、而且已經進 `origin/main`」的那個 commit，所以合併前對 PR 走過的那輪它不認。
+應該看到 `HEAD is now at <那一筆>`，接著是 deploy 自己印的：第一行 `開了 rc/<日期>`（同一天第二筆是 `rc/<日期>-2`；同一筆再裝一次印 `沿用 rc/…`），最後 `測試環境換成 <那一筆>…`。沒有綠點時什麼都不印、結束碼 1；前面任一步失敗就停，不會裝到別的版本。deploy 自己也查：不是綠點、不在主分支、查不到 GitHub、`rc/` 分支推不上去，都停在還沒裝任何東西之前。之後的 `node scripts/stage-walk.mjs` 與 `scripts/stage.sh promote` 也在那個資料夾跑（先 `cd "$W"`）。用專用的資料夾，主資料夾就能一直留在主分支上。promote 只認「在測試環境過了、而且已經進 `origin/main`」的那個 commit，所以合併前對 PR 走過的那輪它不認。
 
 | 要做的事 | 指令 | 多久 |
 |---|---|---|
 | 第一次裝測試環境 | `scripts/stage.sh setup` | 約 5 分鐘（驗 Claude Code 佔 3 分鐘） |
-| 把現在這個 commit 裝進測試環境 | `scripts/stage.sh deploy` | 約 2 分鐘；重起後碰到重驗 Claude Code 再加約 3 分半（等法跟 promote 一樣） |
+| 把現在這個 commit 裝進測試環境（只收綠點） | `scripts/stage.sh deploy` | 約 2 分鐘；重起後碰到重驗 Claude Code 再加約 3 分半（等法跟 promote 一樣） |
 | 在測試環境走一輪真的練習工作 | `node scripts/stage-walk.mjs` | 約 15 分鐘，AI 慢時 40～60 分鐘，用訂閱額度 |
 | 看測試環境好不好、這個 commit 過了沒 | `scripts/stage.sh status` | 幾秒 |
 | 換正式版 | `scripts/stage.sh promote` | 約 4 分鐘（碰到重驗約 8 分鐘），見上面「換新版之前先試跑」 |
@@ -2352,7 +2418,7 @@ c=$(gh run list --workflow full.yml --branch main --status success --limit 1 --j
 | 工作編號 | 從 1 起 | 從 100001 起（`stage init` 建檔時設好）：工作分支名是 `foreman/<月日>-<工作編號>`，兩邊共用練習 repo，你那邊合併後 GitHub 把分支刪了，這邊查不到就會開出同名分支、接到你那邊已經合併的 PR |
 | 練習 repo | — | `yukaisu/foreman-playground` 複製到測試環境資料夾的 `playground/`；GitHub 上跟正式那邊練習用的是同一個 repo。測試環境裡 AI 自己就按得了合併，所以只收這個 repo，與沒有遠端或遠端是本機資料夾的專案；別的登記不進去（`不收：這裡 AI 自己就按得了合併…`），繞過登記的走到開資料夾那格也會停。接真的 GitHub 的開發版（`run --github gh`）照同一份名單，但登記時會先收下。名單寫死在 `cmd_stage.rs` 的 `PRACTICE_REPOS`，加一個等於准 AI 不經你合併它 |
 
-**裝（一次）**：在 repo 根目錄、工作樹乾淨時跑。開始前要有：埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
+**裝（一次）**：在上面「什麼時候走」那個專用資料夾裡跑：照那裡建好資料夾、切到綠點，只是把最後的 `deploy` 換成 `setup`。開始前要有：`node`、埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
 
 ```
 scripts/stage.sh setup

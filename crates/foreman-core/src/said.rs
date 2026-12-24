@@ -38,6 +38,12 @@ pub const LINE_NAMES: &[&str] = &[
     "deleted_tests",
 ];
 
+/// 審程式的 AI 答「合併前要不要先給使用者看」的那句短句（`lines.name`），與「不用」的寫法。
+/// 〔做到好〕開著時，每一輪審程式都要剛好答這兩個字才自己合（`foreman` 的 `store/grant.rs`）。
+/// 還沒放進 `LINE_NAMES`：加了，交件表格、面板的字、網頁格式都要一起加；沒有 AI 交得出這句的期間一律停在合併。
+pub const LOOK_FIRST: &str = "look_first";
+pub const LOOK_FIRST_NO: &str = "不用";
+
 /// 交哪種文字，就要一起交哪幾句短句；示意圖不用。「哪一格交哪幾句」只有這一份：題目照它寫、工人照它查有沒有少交、
 /// 核准與合併前照它列該有哪幾句。每個 AI 格另外都存 `did`，有刪測試才存 `deleted_tests`；
 /// `asks`（要問你的題）、`checks`（檢查跑了什麼）不是跟著文字交的，不在這裡。

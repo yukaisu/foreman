@@ -91,7 +91,7 @@ fn a_commit_pushed_after_you_pressed_is_listed_when_it_goes_back() {
     let other = s.push_other(BRANCH, "a.txt");
     let o = merge(&s, &pr);
     assert_eq!(titles(&pr_of(&o)), [(other, "別人推的".into())]);
-    assert!(failed(o).contains("在你按合併之後換了一版"));
+    assert!(failed(o).contains("在同意合併之後換了一版"));
     assert_eq!(merges(&s), 0);
 }
 

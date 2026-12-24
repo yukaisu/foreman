@@ -1,5 +1,8 @@
 //! 守 `scripts/stage.sh`（測試環境的裝、換版、換正式版）：
 //! - promote 只換「測試環境全部過、工作樹乾淨、已經進主分支」的 commit；任一不成立時不叫 cargo、不叫 node、不叫系統重起服務。
+//! - 只裝綠點（大檢查全過的那一筆）：不是、查不到，deploy、promote 都停在動任何東西之前。
+//! - deploy 先開 rc 分支才裝（同一筆沿用、同一天換一筆編 -2）；promote 要有 rc 指到這一筆，換好開同名的 releases 分支。
+//! - promote 裝好馬上記下裝的是哪一筆；下一次換版的備份帶著上一筆。
 //! - promote 在編出新版之後、試跑資料檔之前跑兩份真瀏覽器檢查；任一份沒過就停，印得出是哪一份、哪一項，不試跑、不裝、不重起。
 //! - promote 試跑過了先備份（連正式的執行檔與服務檔）才裝；備份沒做成就不裝、不重起。放備份的位置沒給、
 //!   不是完整路徑、上一層不在時，一開始就停。備份本身做得對不對在 `tests/backup.rs`、`tests/cli_backup.rs`。
@@ -16,6 +19,7 @@
 //!
 //! 邊界：腳本複製到這支測試自己的暫存 git repo（系統暫存區）（另建一個光禿 repo 當 origin）再跑；PATH 前面放假的
 //! `cargo`、`node`、`systemctl`、`journalctl`，被叫到就在記錄檔寫一行，不碰真的服務與 `~/.cargo`（HOME 也換掉）。
+//! 大檢查過了沒由假的 `node` 回答，查得對不對在 `web/tests/batch.test.mjs`。
 //! 保護不到：setup（要真的 gh、Claude Code、常駐服務，靠真的裝一次）、真的系統紀錄長什麼樣（靠真的 deploy 一次）、
 //! 真瀏覽器檢查本身查得對不對（`scripts/web-check.mjs`，換版時真的跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -39,11 +43,18 @@ install)
 esac
 "##;
 
+/// 大檢查過了沒：`GREEN` 是問某一筆時的結束碼、`NEWEST` 是問最新綠點時的，沒給都是 0。
 /// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
 /// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
 const NODE: &str = r##"#!/bin/sh
 echo "node $*" >> "$LOG"
 [ -n "$NODE_OPTIONS" ] && echo "node 帶著 NODE_OPTIONS=$NODE_OPTIONS" >> "$LOG"
+case "$1 $2" in
+*"/scripts/batch.mjs green")
+  [ -n "$3" ] && exit "${GREEN:-0}"
+  [ "${NEWEST:-0}" = 0 ] && echo 1111111111111111111111111111111111111111
+  exit "${NEWEST:-0}" ;;
+esac
 which=fixtures
 case " $* " in *" --foreman "*) which=real ;; esac
 case "$NODE_BAD" in
@@ -73,10 +84,12 @@ echo "$which 的總數：0 處"
 "##;
 
 /// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）；`NO_BACKUP` 有值時 `backup` 回 75。
+/// 備份帶到的 installed-commit 抄一份到 `$STATE/kept-commit`：看得出備份當下寫的是哪一筆。
 const FOREMAN: &str = r##"#!/bin/sh
 echo "foreman $*" >> "$LOG"
 [ "$1 $2" = "stage check" ] && [ -n "$NOT_STAGE" ] && exit 1
 [ "$1" = backup ] && [ -n "$NO_BACKUP" ] && { echo "備份沒做成：沒空間了" >&2; exit 75; }
+for a in "$@"; do case "$a" in */installed-commit) cp "$a" "$STATE/kept-commit" ;; esac; done
 exit 0
 "##;
 
@@ -120,6 +133,9 @@ recheck-dead) echo "還沒有驗過的 Claude Code：先驗 9.9.9（13 項）" ;
 esac
 "##;
 
+/// 暫存 repo 一開始就有的那條 rc 分支。
+const RC: &str = "2026-01-01";
+
 struct Site {
     dir: PathBuf,
 }
@@ -131,7 +147,7 @@ struct Ran {
 }
 
 impl Site {
-    /// 暫存 repo（main 已推到 origin）、假指令、假的正式服務檔、測試環境資料夾（有資料檔）。
+    /// 暫存 repo（main 已推到 origin、有一條 rc 指到它）、假指令、假的正式服務檔、測試環境資料夾（有資料檔）。
     fn new(test: &str) -> Site {
         // 放系統暫存區、不放 repo 底下的 target/：這裡要 git commit，放在 repo 裡面會被當成那個 repo 的一部分。
         let dir = scratch::make("foreman-ws", &format!("stage-{test}"))
@@ -191,7 +207,37 @@ impl Site {
         assert!(ok.success());
         s.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
         s.git(&["push", "-q", "origin", "main"]);
+        s.git(&["push", "-q", "origin", &format!("main:refs/heads/rc/{RC}")]);
         s
+    }
+
+    /// origin 上 `prefix/` 底下的分支：（名字, 指到哪個 commit），照名字排。
+    fn branches(&self, prefix: &str) -> Vec<(String, String)> {
+        let head = format!("refs/heads/{prefix}/");
+        let all = self.git(&["ls-remote", "origin", &format!("{head}*")]);
+        all.lines()
+            .map(|l| {
+                let (commit, name) = l.split_once('\t').unwrap();
+                let name = name.strip_prefix(&head).unwrap();
+                (name.to_string(), commit.to_string())
+            })
+            .collect()
+    }
+
+    fn drop_rc(&self) {
+        self.git(&["push", "-q", "origin", &format!(":refs/heads/rc/{RC}")]);
+    }
+
+    /// 主分支多一筆，推上 origin。
+    fn another(&self) {
+        self.git(&["commit", "-q", "--allow-empty", "-m", "又一顆"]);
+        self.git(&["push", "-q", "origin", "main"]);
+    }
+
+    /// 紀錄正式版裝著哪一筆的那個檔。
+    fn installed(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join("prod/installed-commit")).ok()?;
+        Some(text.trim().to_string())
     }
 
     fn repo(&self) -> PathBuf {
@@ -265,6 +311,8 @@ impl Site {
             .env_remove("TOUCH_PROD")
             .env_remove("NOT_STAGE")
             .env_remove("NODE_BAD")
+            .env_remove("GREEN")
+            .env_remove("NEWEST")
             .env_remove("NODE_OPTIONS")
             .env_remove("IS_ACTIVE")
             .env_remove("FOREMAN_STAGE_CHECK_WAIT_S")
@@ -283,11 +331,11 @@ impl Site {
     }
 }
 
-/// 沒叫 cargo 與 node，也沒叫系統重起或換服務（`show` 只是讀），foreman 只叫過查記號（`stage check` 只讀）。
+/// 沒叫 cargo 與 node（問大檢查過了沒只是讀，不算），也沒叫系統重起或換服務（`show` 只是讀），foreman 只叫過查記號（`stage check` 只讀）。
 fn touched_nothing(r: &Ran) -> bool {
     !r.log.lines().any(|l| {
         l.starts_with("cargo ")
-            || l.starts_with("node ")
+            || (l.starts_with("node ") && !l.contains("/scripts/batch.mjs green"))
             || (l.starts_with("systemctl ") && !l.contains(" show "))
             || (l.starts_with("foreman ") && !l.starts_with("foreman stage check "))
     })
@@ -324,14 +372,205 @@ fn promote_refuses_unless_passed_clean_and_on_main() {
         r.all
     );
     assert!(touched_nothing(&r), "{}", r.log);
+    s.git(&["remote", "set-url", "origin", "/nowhere.git"]);
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("停下：不換：連不上 GitHub"), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
 }
 
-/// 指令記錄裡會改東西或跑檢查的那幾行（讀紀錄、讀啟動編號、問服務在不在的不算）。
+/// 不是綠點、查不到：兩個都停在動任何東西之前，說得出下一步。拿掉任一處 `need_green` 會紅。
+#[test]
+fn only_a_green_commit_is_installed() {
+    let s = Site::new("green");
+    s.passed(&s.head());
+    s.drop_rc();
+    for (what, start) in [("deploy", "停下："), ("promote", "停下：不換：")] {
+        for (green, newest, word) in [
+            (
+                "1",
+                "0",
+                "大檢查還沒全過。最新的綠點：git switch --detach 1111111111111111111111111111111111111111",
+            ),
+            (
+                "1",
+                "1",
+                "大檢查還沒全過，主分支也還沒有綠點：先叫一輪 gh workflow run full.yml",
+            ),
+            ("1", "2", "大檢查還沒全過；最新的綠點查不到"),
+            ("2", "0", "查不到大檢查的結果"),
+        ] {
+            let r = s.run(what, &[("GREEN", green), ("NEWEST", newest)]);
+            assert_eq!(r.code, Some(1), "{what} {green}{newest}：{}", r.all);
+            let line = r.all.lines().find(|l| l.starts_with(start));
+            assert!(line.is_some_and(|l| l.contains(word)), "{what}：{}", r.all);
+            assert!(touched_nothing(&r), "{what}：{}", r.log);
+            assert!(s.branches("rc").is_empty(), "{what}：還沒過就開了 rc");
+            // 問的就是要裝的這一筆。
+            let asked = format!("/scripts/batch.mjs green {}", s.head());
+            assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
+        }
+    }
+    // setup 要真的 GitHub 與 Claude Code，跑不了：看腳本原文，問在裝之前。
+    let script = std::fs::read_to_string(s.repo().join("scripts/stage.sh")).unwrap();
+    let setup = script.split("cmd_setup() {").nth(1).unwrap();
+    let before = setup.split("\tinstall_files\n").next().unwrap();
+    assert!(before.contains("\thead=$(head_commit)\n\tneed_green \"$head\" \"\"\n"));
+}
+
+/// deploy 只裝主分支上的，而且先開好 rc 才裝：開不成就什麼都不裝。
+#[test]
+fn deploy_opens_the_rc_branch_first_or_stops() {
+    let s = Site::new("rc");
+    s.drop_rc();
+    // 遠端有一條就叫 rc 的分支時，rc/… 推不上去。
+    s.git(&["push", "-q", "origin", "main:refs/heads/rc"]);
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains(" 沒推上去，沒裝"), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
+    s.git(&["push", "-q", "origin", ":refs/heads/rc"]);
+    // 正式服務檔不在：停下，也不留一條沒裝過的 rc。
+    let r = s.run("deploy", &[("FOREMAN_STAGE_PROD_UNIT", "/nowhere.service")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("找不到正式服務檔"), "{}", r.all);
+    assert!(s.branches("rc").is_empty());
+
+    let today = || {
+        let out = Command::new("date")
+            .arg("+%F")
+            .env("TZ", "Asia/Taipei")
+            .output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    let mut want = Vec::new();
+    for tail in ["", "-2", "-3"] {
+        // 日期剛好跨過半夜就重新算起：同一天的才會編號。
+        let day = today();
+        let r = s.run("deploy", &[]);
+        assert_eq!(r.code, Some(0), "{}", r.all);
+        if today() != day {
+            return;
+        }
+        let name = format!("{}{tail}", day.trim());
+        assert!(r.all.contains(&format!("開了 rc/{name}\n")), "{}", r.all);
+        want.push((name.clone(), s.head()));
+        assert_eq!(s.branches("rc"), want);
+        // 同一筆再裝一次：不多開。
+        let r = s.run("deploy", &[]);
+        assert_eq!(r.code, Some(0), "{}", r.all);
+        assert!(r.all.contains(&format!("沿用 rc/{name}\n")), "{}", r.all);
+        assert_eq!(s.branches("rc"), want);
+        s.another();
+    }
+
+    // 還沒進主分支、連不上 GitHub。
+    s.git(&["commit", "-q", "--allow-empty", "-m", "還沒推"]);
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("還沒進主分支（origin/main），沒裝"));
+    assert!(touched_nothing(&r), "{}", r.log);
+    assert_eq!(s.branches("rc"), want);
+    s.git(&["remote", "set-url", "origin", "/nowhere.git"]);
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("停下：連不上 GitHub，沒裝"), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
+}
+
+/// 查完名字、還沒推之前，別人用同一個名字開了 rc：停下，不把那條移到自己這一筆。
+#[test]
+fn deploy_never_moves_an_rc_opened_at_the_same_time() {
+    let s = Site::new("rc-race");
+    s.drop_rc();
+    let first = s.head();
+    s.another();
+    exec_file::write(
+        &s.dir.join("fake/git"),
+        r#"#!/bin/sh
+if [ "$3" = push ] && [ ! -e "$STATE/raced" ]; then
+  touch "$STATE/raced"
+  for last; do :; done
+  /usr/bin/git -C "$2" push -q origin "HEAD~1:${last#*:}"
+fi
+exec /usr/bin/git "$@"
+"#,
+    );
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains(" 沒推上去，沒裝"), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
+    let rc = s.branches("rc");
+    assert_eq!(rc.len(), 1);
+    assert_eq!(rc[0].1, first);
+}
+
+/// 沒有 rc 指到這一筆就不換；換好後記下裝的是哪一筆、開同名的 releases；下一次換版的備份帶著上一筆。
+#[test]
+fn promote_records_what_is_installed_and_opens_the_release_branch() {
+    let s = Site::new("release");
+    let first = s.head();
+    s.passed(&first);
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert!(
+        r.all
+            .contains(&format!("正式那套換成 {first}（releases/{RC}）"))
+    );
+    assert_eq!(s.branches("releases"), [(RC.to_string(), first.clone())]);
+    assert_eq!(s.installed(), Some(first.clone()));
+    let kept = s.dir.join("state/kept-commit");
+    assert!(!kept.exists(), "第一次換版還沒有紀錄可以帶");
+    // 同一筆再換一次：同名同一筆，不算錯。
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+
+    s.another();
+    let second = s.head();
+    s.passed(&second);
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(
+        r.all
+            .contains("不換：沒有 rc 分支指到這個 commit（先 deploy）"),
+        "{}",
+        r.all
+    );
+    assert!(touched_nothing(&r), "{}", r.log);
+    assert_eq!(s.installed(), Some(first.clone()));
+
+    // releases 推不上去：已經換了，要說清楚、印補推的指令、結束碼不是 0。
+    s.git(&["push", "-q", "origin", "main:refs/heads/rc/2026-01-02"]);
+    s.git(&[
+        "push",
+        "-q",
+        "origin",
+        &format!(":refs/heads/releases/{RC}"),
+    ]);
+    s.git(&["push", "-q", "origin", "main:refs/heads/releases"]);
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    let again = format!("補推：git push origin {second}:refs/heads/releases/2026-01-02");
+    assert!(
+        r.all.contains(&format!("正式版已經換成 {second}")),
+        "{}",
+        r.all
+    );
+    assert!(r.all.contains(&again), "{}", r.all);
+    assert_eq!(s.installed(), Some(second));
+    let kept = std::fs::read_to_string(kept).unwrap();
+    assert_eq!(kept.trim(), first, "備份要在記下新的那一筆之前做");
+}
+
+/// 指令記錄裡會改東西或跑檢查的那幾行（讀紀錄、讀啟動編號、問服務在不在、問大檢查過了沒的不算）。
 fn steps(r: &Ran) -> Vec<String> {
     r.log
         .lines()
         .filter(|l| {
-            !l.starts_with("journalctl ") && !l.contains(" show ") && !l.contains("is-active")
+            !l.starts_with("journalctl ")
+                && !l.contains(" show ")
+                && !l.contains("is-active")
+                && !l.contains("/scripts/batch.mjs green")
         })
         .map(str::to_string)
         .collect()

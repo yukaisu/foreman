@@ -689,6 +689,7 @@ fn bad_arguments_exit_two() {
         &["small", "--base", "nope"],
         &["small", "--base", "--list"],
         &["full", "--base", "HEAD"],
+        &["full", "--bogus", "--list"],
     ] {
         s.write("target/checks/result.txt", "全過\n");
         let ran = s.run(args, &[]);
@@ -797,6 +798,20 @@ fn problems_in_the_list_are_named() {
                 "fn top() -> PathBuf {{\n    {root}.join(\"../..\")\n}}\nfn a() {{\n    read(top().join(\"docs/guide.md\"));\n}}\n"
             ),
         ),
+        // 往上走的：直接接、先存成變數。
+        (
+            "slow_store.rs",
+            format!("fn a() {{\n    read({root}.parent().unwrap().parent().expect(\"上層\").join(\"docs/guide.md\"));\n}}\n"),
+        ),
+        (
+            "slow_store.rs",
+            format!("fn a() {{\n    let c = {root};\n    read(c.parent().unwrap().join(\"../docs/guide.md\"));\n}}\n"),
+        ),
+        // 註解與 use 裡同名的字不算「看不出讀什麼」。
+        (
+            "slow_store.rs",
+            format!("use outer::{{\n    file,\n}};\nfn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\n// 見 file\nfn a() {{\n    file(\"docs/guide.md\"); // file 讀的\n}}\n"),
+        ),
     ] {
         let path = format!("crates/foreman/tests/{file}");
         let old = std::fs::read_to_string(s.repo().join(&path)).unwrap();
@@ -804,7 +819,7 @@ fn problems_in_the_list_are_named() {
         let (code, said) = check();
         assert_eq!(code, Some(1), "沒看到：{text}");
         assert!(
-            said.starts_with("slow_store 會讀 docs/guide.md"),
+            said.starts_with("slow_store 會讀 docs/guide.md") && said.lines().count() == 1,
             "{text}\n{said}"
         );
         s.reset();
@@ -817,6 +832,9 @@ fn problems_in_the_list_are_named() {
         format!("fn a() {{\n    let top = {root}.join(\"../..\");\n    for f in [\"docs/guide.md\"] {{\n        read(top.join(f));\n    }}\n}}\n"),
         "fn a() {\n    let d = env!(\"CARGO_MANIFEST_DIR\");\n    read(format!(\"{d}/../../docs/guide.md\"));\n}\n".into(),
         format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    file(name);\n}}\n"),
+        format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    [\"docs/guide.md\"].map(file);\n}}\n"),
+        format!("{top}fn a() {{\n    let r = given.unwrap_or_else(top);\n}}\n"),
+        format!("{top}fn a() {{\n    let p = top().join(name);\n    read(p.join(\"guide.md\"));\n}}\n"),
     ] {
         s.write("crates/foreman/tests/slow_web.rs", &text);
         let (code, said) = check();

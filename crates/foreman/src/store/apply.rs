@@ -230,10 +230,23 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             _ => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
         }
     };
+    // 在合併那關退回去修：做到好同一筆關掉（`grant.rs`）。要在照勾過關之前，不然改完審過又自己合。
+    let sent_back = grant::sent_back(tx, &row, &act.event)?;
+    let computed = computed.map(|mut c| {
+        c.notes.extend(sent_back.clone());
+        c
+    });
     let closed = (computed.as_ref().ok())
         .and_then(|c| c.close.as_ref())
         .map(|c| (c.run, c.result));
     let applied = checked(tx, now, act.job, act.actor, &row, computed)?;
+    if sent_back.is_some() {
+        grant::close_through(tx, now, act.job, act.actor)?;
+    }
+    let applied = match act.event {
+        Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
+        _ => applied,
+    };
     if let (Some(said), Some(closed)) = (&act.said, closed) {
         write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
     }

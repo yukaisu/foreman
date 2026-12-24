@@ -3,13 +3,16 @@
 # 新版先裝進這裡、由 AI 用 scripts/stage-walk.mjs 走完一件真的練習工作，過了才用 promote 換到正式那套。
 #
 #   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
-#   scripts/stage.sh deploy    把現在這個 commit 裝進測試環境、重起測試環境的控制程式
+#   scripts/stage.sh deploy    把現在這個 commit（要是大檢查全過的綠點）開成 rc 分支、裝進測試環境、重起測試環境的控制程式
 #   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
-#   scripts/stage.sh promote   換正式版：只換在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；裝之前先備份
+#   scripts/stage.sh promote   換正式版：只換綠點、在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；裝之前先備份，換好開 releases 分支
 #
 # 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
 # 你自己、編輯器裡的 AI 下照樣會裝。
+#
+# 綠點怎麼來、怎麼查：scripts/batch.mjs。沒有「沒測過也照樣裝」的開關：急的時候手動叫一輪大檢查，約 10 分鐘。
+# 上版時開的 rc/<日期>、releases/<日期> 都留著不刪：看得出哪天上了哪一筆。
 #
 # promote 第一次要給的環境變數：
 #   FOREMAN_STAGE_BACKUPS     備份放哪個資料夾（完整路徑，在另一顆硬碟上；README〈備份與還原〉）。換版前那份與每天那份都放這裡；
@@ -183,6 +186,50 @@ clean_tree() {
 
 head_commit() { git -C "$REPO" rev-parse HEAD; }
 
+# $1 這個 commit 不是綠點就停，印最新的綠點怎麼切過去；查不到也停。$2 是停下那句開頭的字（promote 給「不換：」）。
+need_green() {
+	command -v node >/dev/null || stop "$2找不到 node（查大檢查的結果與真瀏覽器檢查要用）"
+	local rc=0 newest
+	node "$REPO/scripts/batch.mjs" green "$1" >/dev/null || rc=$?
+	((rc != 0)) || return 0
+	((rc == 1)) || stop "$2查不到大檢查的結果（原因在上面）"
+	rc=0
+	newest=$(node "$REPO/scripts/batch.mjs" green) || rc=$?
+	case $rc in
+	0) stop "$2這個 commit（$1）大檢查還沒全過。最新的綠點：git switch --detach $newest" ;;
+	1) stop "$2這個 commit（$1）大檢查還沒全過，主分支也還沒有綠點：先叫一輪 gh workflow run full.yml" ;;
+	*) stop "$2這個 commit（$1）大檢查還沒全過；最新的綠點查不到（原因在上面）" ;;
+	esac
+}
+
+# ── 版本分支：rc/<日期> 裝進測試環境、releases/<日期> 換到正式版，同一次上版兩條同名 ──
+
+# GitHub 上 $1/ 底下的分支，一行一條「提交、分支全名」。連不上時結束碼不是 0。
+branches() { git -C "$REPO" ls-remote --heads origin "refs/heads/$1/*"; }
+# 從上面那幾行挑出指到 commit $2 的名字（不含 $1/）；好幾條時取最新的，沒有就空的。
+name_at() { awk -v c="$2" -v p="refs/heads/$1/" '$1 == c { sub(p, "", $2); print $2 }' | sort -V | tail -1; }
+branch_at() { branches "$1" | name_at "$1" "$2"; }
+
+# 替 commit $1 開 rc 分支。已經有就沿用（重裝一次不多開一條）；同一天換了別的 commit 就編 -2、-3。
+open_rc() {
+	local name day n=1 taken
+	taken=$(branches rc) || stop "連不上 GitHub，沒裝"
+	name=$(name_at rc "$1" <<<"$taken")
+	if [[ -n $name ]]; then
+		say "沿用 rc/$name"
+		return
+	fi
+	day=$(TZ=Asia/Taipei date +%F)
+	name=$day
+	while grep -q "refs/heads/rc/$name\$" <<<"$taken"; do
+		n=$((n + 1))
+		name=$day-$n
+	done
+	# 只在這個名字還不存在時推：剛好有人先開了同名的，不把那條移走。
+	git -C "$REPO" push -q --force-with-lease="refs/heads/rc/$name:" origin "$1:refs/heads/rc/$name" || stop "rc/$name 沒推上去，沒裝"
+	say "開了 rc/$name"
+}
+
 # 裝執行檔、整份換掉步驟表（正本是這個 commit 的 tables/）。
 install_files() {
 	say "裝執行檔到 $STAGE_HOME/bin（cargo install）"
@@ -204,6 +251,9 @@ cmd_setup() {
 	claude=$(PATH=$path command -v claude) || stop "照正式服務的 PATH 找不到 claude"
 	pick_gitleaks
 	clean_tree
+	local head
+	head=$(head_commit)
+	need_green "$head" ""
 	guard_start
 	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
 	install_files
@@ -244,9 +294,13 @@ cmd_deploy() {
 	"$BIN" stage check --db "$DB" >/dev/null || stop "$DB 不是測試環境的資料檔，不裝"
 	pick_gitleaks
 	clean_tree
-	guard_start
 	local head old
 	head=$(head_commit)
+	git -C "$REPO" fetch -q origin || stop "連不上 GitHub，沒裝"
+	git -C "$REPO" merge-base --is-ancestor "$head" origin/main || stop "這個 commit 還沒進主分支（origin/main），沒裝"
+	need_green "$head" ""
+	guard_start
+	open_rc "$head"
 	# 裝到一半失敗時，服務跑的可能已經是新版：先拿掉舊紀錄，成功才寫，免得替舊 commit 記過關。
 	rm -f "$STAGE_HOME/deployed"
 	install_files
@@ -315,15 +369,20 @@ guard_list_moved() {
 }
 
 cmd_promote() {
-	local head db
+	local head db rc
 	head=$(head_commit)
+	# 呼叫的人 shell 裡設的 Node 外掛不該影響換版檢查。
+	unset NODE_OPTIONS
 	[[ -z $(git -C "$REPO" status --porcelain) ]] ||
 		stop "不換：工作樹有還沒提交的改動"
 	[[ -f $STAGE_HOME/passed/$head ]] ||
 		stop "不換：這個 commit（$head）還沒在測試環境全部過（先 deploy，再跑 node scripts/stage-walk.mjs）"
-	git -C "$REPO" fetch -q origin
+	git -C "$REPO" fetch -q origin || stop "不換：連不上 GitHub"
 	git -C "$REPO" merge-base --is-ancestor "$head" origin/main ||
 		stop "不換：這個 commit 還沒進主分支（origin/main）"
+	need_green "$head" "不換："
+	rc=$(branch_at rc "$head") || stop "不換：連不上 GitHub，查不到 rc 分支"
+	[[ -n $rc ]] || stop "不換：沒有 rc 分支指到這個 commit（先 deploy）"
 	db=$(prod_db)
 	[[ -n $db ]] || stop "不換：正式服務檔讀不到 --db：$PROD_UNIT"
 	# 備份做不成就不換：能先看出來的先看，不要等編譯與瀏覽器檢查跑完才發現。
@@ -339,15 +398,12 @@ cmd_promote() {
 	[[ -d $(dirname "$backups") ]] ||
 		stop "不換：放備份的 $backups 的上一層不在（那顆硬碟可能沒接上）"
 	pick_gitleaks
-	command -v node >/dev/null || stop "不換：找不到 node（真瀏覽器檢查要用）"
 	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
 	cd "$REPO"
 	# 下面這幾步就是 README「換新版之前先試跑」的步驟，一邊改另一邊要跟著改。
 	cargo build --release --locked -p foreman
 	# 真瀏覽器檢查剛編出來的這一份，兩種同時跑約 2 分鐘；沒過就停，正式那套還沒被碰到。
 	# 只停掉這支腳本時，那兩支可能還在跑（最多約 2 分鐘）：先等它們結束再重跑。
-	# 呼叫的人 shell 裡設的 Node 外掛不該影響換版檢查。
-	unset NODE_OPTIONS
 	rm -rf target/web-shots-promote
 	mkdir -p target/web-shots-promote
 	local fixtures real bad=()
@@ -363,10 +419,15 @@ cmd_promote() {
 	# cargo install 照工作樹編：試跑那幾分鐘裡 commit 或工作樹變了，裝的就不是驗過的那份。
 	[[ $(head_commit) == "$head" && -z $(git status --porcelain) ]] ||
 		stop "不換：試跑之後 commit 或工作樹變了"
-	# 連當時的程式與服務檔一起留：新版有問題時退得回去。一定在 cargo install 之前，之後就是新版的了。
-	target/release/foreman backup --db "$db" --to "$backups" --keep "$(prod_bin)" --keep "$PROD_UNIT" ||
+	# 連當時的程式、服務檔與「裝的是哪一筆」一起留：新版有問題時退得回去。一定在 cargo install 之前，之後就是新版的了。
+	local installed keep=()
+	installed=$(dirname "$db")/installed-commit
+	if [[ -f $installed ]]; then keep=(--keep "$installed"); fi
+	target/release/foreman backup --db "$db" --to "$backups" --keep "$(prod_bin)" --keep "$PROD_UNIT" "${keep[@]}" ||
 		stop "不換：換版前的備份沒做成（原因在上面），正式那套沒動"
 	cargo install --locked --path crates/foreman
+	# 程式這一刻就換了：後面哪一步沒過，裝著的都是這一筆。
+	printf '%s\n' "$head" >"$installed"
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（位置在開頭已定好，找不到早就停了）。
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-gitleaks --name foreman --gitleaks "$GITLEAKS"
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-backups --name foreman --backups "$backups"
@@ -374,7 +435,9 @@ cmd_promote() {
 	old=$(invocation foreman)
 	systemctl --user restart foreman
 	wait_up foreman "$old"
-	say "正式那套換成 $head"
+	git -C "$REPO" push -q origin "$head:refs/heads/releases/$rc" ||
+		stop "正式版已經換成 $head，但 releases/$rc 沒推上去。補推：git push origin $head:refs/heads/releases/$rc"
+	say "正式那套換成 $head（releases/$rc）"
 }
 
 case ${1:-} in

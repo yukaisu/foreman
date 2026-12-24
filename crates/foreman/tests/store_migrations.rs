@@ -161,6 +161,10 @@ const PINNED: &[(&str, &str)] = &[
         "029_leftovers_blocks",
         "07f2b97fa9664d2b930d52152d95652eb1538ca68c22eb99c13e062066680df3",
     ),
+    (
+        "030_through",
+        "f27aa5b4f580b0c1d65758ff156907b2e61589c2bc4d8f302857ae9fe33f9670",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -257,6 +261,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (27, BUILT_V18),
     (28, BUILT_V18),
     (29, BUILT_V18),
+    (30, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -919,6 +924,29 @@ fn every_old_leftover_gets_its_own_block() {
     let same = "SELECT count(*) FROM leftovers l JOIN jobs j ON j.id = l.job_id JOIN blocks b ON b.id = l.block_id \
          WHERE b.id = l.id AND b.project = j.project AND b.name = l.what AND b.why IS NULL AND b.alone = 0";
     assert_eq!(count(same), all);
+}
+
+/// 第 30 版重建授權那張表：升級前勾的每一格原樣搬過去。
+#[test]
+fn old_grants_survive_the_new_kind() {
+    let db = temp_dir("mig-through").join("foreman.db");
+    load_sample_then_upgrade(&db, 29, &MIGRATIONS[..29]);
+    let mut conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES
+         (3, 'plan', 1, NULL, 'web', 5), (3, 'merge', 0, NULL, 'cli', 6), (4, 'children_plan', 1, NULL, 'web', 7);",
+    )
+    .unwrap();
+    let rows = |conn: &Connection| -> Vec<String> {
+        let sql = "SELECT job_id || what || given || coalesce(head, '-') || actor || at FROM grants ORDER BY 1";
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let before = rows(&conn);
+    assert_eq!(before.len(), 4);
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    assert_eq!(rows(&conn), before);
 }
 
 #[test]
