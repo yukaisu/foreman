@@ -169,6 +169,10 @@ const PINNED: &[(&str, &str)] = &[
         "031_pr_latest",
         "44c72f40b72d794d25061632eda46e4ec05d3cdc65cd062afa49b3ba7db4dc81",
     ),
+    (
+        "032_pr_local_only",
+        "fece306d1c135a6b2d6e5c54bfc805880286a2a00992bda241b4f2df3538768b",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -267,6 +271,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (29, BUILT_V18),
     (30, BUILT_V18),
     (31, BUILT_V18),
+    (32, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -736,14 +741,10 @@ fn filled_rows_close_like_any_other() {
     assert_eq!(rows, vec![(4, None)], "沒有列的那件收下結果後列不對");
 }
 
-/// 第 31 版的 `prs` 多 `latest`：第 30 版的樣本升上來，原本的欄位一欄不差、`latest` 都是 0（沒確認過，不會自己合）。
+/// 第 31 版的 `prs` 多 `latest`、第 32 版多 `local_only`：前一版的樣本升上來，原本的欄位一欄不差，新的都是 0
+/// （沒確認過是最新的，不會自己合；不說是靠這台電腦判的）。
 #[test]
 fn prs_keep_their_columns_and_are_not_latest_yet() {
-    let dir = temp_dir("mig-latest");
-    let mut conn = Connection::open(dir.join("foreman.db")).unwrap();
-    migrate(&mut conn, &MIGRATIONS[..30]).unwrap();
-    conn.execute_batch(&std::fs::read_to_string(sample_path(30)).unwrap())
-        .unwrap();
     let rows = |conn: &Connection| -> Vec<String> {
         let mut stmt = conn.prepare("SELECT * FROM prs").unwrap();
         let n = stmt.column_count();
@@ -759,11 +760,18 @@ fn prs_keep_their_columns_and_are_not_latest_yet() {
         .map(|r| r.unwrap().join("|"))
         .collect()
     };
-    let before = rows(&conn);
-    assert!(!before.is_empty(), "樣本裡沒有 PR");
-    migrate(&mut conn, MIGRATIONS).unwrap();
-    let after: Vec<String> = (before.iter()).map(|r| format!("{r}|Integer(0)")).collect();
-    assert_eq!(rows(&conn), after);
+    for (from, added) in [(30, "|Integer(0)|Integer(0)"), (31, "|Integer(0)")] {
+        let dir = temp_dir(&format!("mig-prs-{from}"));
+        let mut conn = Connection::open(dir.join("foreman.db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..from]).unwrap();
+        conn.execute_batch(&std::fs::read_to_string(sample_path(from)).unwrap())
+            .unwrap();
+        let before = rows(&conn);
+        assert!(!before.is_empty(), "樣本裡沒有 PR");
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let after: Vec<String> = before.iter().map(|r| format!("{r}{added}")).collect();
+        assert_eq!(rows(&conn), after, "第 {from} 版");
+    }
 }
 
 /// 第 15 版把 `runs` 整張重建：每份舊樣本先升到第 14 版、記下每一列每一欄，再升一號，一列不少、一欄不差，
@@ -1129,7 +1137,7 @@ INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
 INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4,
-  '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]', 1);
+  '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]', 1, 1);
 INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);

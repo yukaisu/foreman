@@ -711,6 +711,13 @@ export function testsNote(t) {
   return parts.length ? `${parts.join('、')}：細節在「檢查結果」分頁` : null;
 }
 
+// 這一版有檢查 GitHub 沒跑、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
+export const onlyHere = (job) => !!job?.buttons?.B24 && job.pr?.local_only === true;
+const ONLY_HERE = 'GitHub 沒有跑完這一版的檢查，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。哪些沒跑、檢查了什麼，寫在 PR 的留言。';
+
+// 摘要「檢查」那格要寫的黃字，一行一句，照順序。
+export const checkNotes = (job, t) => [onlyHere(job) ? ONLY_HERE : null, testsNote(t)].filter(Boolean);
+
 // ---- 完成條件（面板的 criteria，格式說明「面板」那張表的 criteria 列）----
 
 // 每條的狀態字：AI 逐條判的三種，還沒判是 null。

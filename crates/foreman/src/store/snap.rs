@@ -41,6 +41,8 @@ pub struct PrRow {
     pub approved_head: Option<String>,
     /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title}]`）。
     pub others: String,
+    /// 那一版的檢查 GitHub 沒跑完、是靠這台電腦的結果判過的（`prs.local_only`）。
+    pub local_only: bool,
 }
 
 /// 一格授權（`grants` 表）；`head` 是勾 merge、做到好自己過合併那關時 PR 那一版。
@@ -482,7 +484,8 @@ impl<'a> Snap<'a> {
         put(
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
-                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others FROM jobs j \
+                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others, \
+                 p.local_only FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
                  WHERE j.id {THESE}"
@@ -499,6 +502,7 @@ impl<'a> Snap<'a> {
                         head: r.get(10)?,
                         approved_head: r.get(11)?,
                         others: r.get(12)?,
+                        local_only: r.get(13)?,
                     });
                 }
                 if let Some(pressed_at) = r.get(7)? {
