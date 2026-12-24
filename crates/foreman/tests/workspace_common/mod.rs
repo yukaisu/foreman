@@ -404,7 +404,7 @@ pub fn act_with(
         "push-branch" => push::run(order, mark),
         "open-pr" => open_pr::run(order, mark),
         "wait-ci" => wait_ci::run(order, mark),
-        "merge" => merge::run(order, mark),
+        "merge" => merge::run(order, mark).map(|d| d.outcome),
         other => panic!("不認得的動作 {other}"),
     }
 }

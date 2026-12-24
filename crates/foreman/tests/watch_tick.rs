@@ -2618,6 +2618,64 @@ script = "w.json"
     assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
 }
 
+/// 合併那格可能在這台電腦重跑檢查：派工單帶盯著的檔（含控制程式那份的 git 設定）、誘餌登入、之前不穩過的測試，
+/// 不帶先跑哪幾種（只跑整套）。少帶不穩過的，同一個測試第二次不穩認不出來。
+#[test]
+fn the_merge_order_carries_what_a_rerun_needs() {
+    const MERGE1: &str = r#"title = "只合併"
+name = "merge1"
+format = 1
+
+[[step]]
+id = "merge"
+kind = "program"
+action = "merge"
+"#;
+    let decoy = "/d/foreman.db-claude/decoy-gh";
+    let mut r = rig_config("merge-order", None, |c| {
+        c.watch_files = true;
+        c.ai_env
+            .insert("GH_CONFIG_DIR".to_string(), decoy.to_string());
+    });
+    let project = Project {
+        name: "foreman".to_string(),
+        path: "/srv/repo".to_string(),
+        remote: Some("https://github.com/o/r".to_string()),
+        branch: "main".to_string(),
+        checks: Some("check.sh".to_string()),
+        pick: Some(vec![foreman::store::ProjectPick {
+            paths: vec!["web/".to_string()],
+            run: vec!["web".to_string()],
+        }]),
+        ui_paths: None,
+    };
+    r.h.set_project(project, By::Program).unwrap();
+    let job = r.open_new(with_files(MERGE1, "合併"));
+    rusqlite::Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "INSERT INTO checks (job_id, run, place, total, red, skipped, flaky, at, first_red, outcome) \
+             VALUES (?1, 0, 'local', 3, '[]', '[]', '[\"a::b\"]', 1, '第一次紅', 'passed')",
+            [job],
+        )
+        .unwrap();
+    r.tick();
+    let o = program_order(&r, job, 1);
+    assert_eq!(o.action, "merge");
+    assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
+    let spots = o.watch.unwrap().spots;
+    let control = format!("-repos/j{job}/.git/config");
+    assert!(
+        spots
+            .iter()
+            .any(|s| s.path.to_string_lossy().ends_with(&control)),
+        "沒盯控制程式那份的 git 設定：{spots:?}"
+    );
+    assert_eq!(o.flaky_before.len(), 1);
+    assert_eq!(o.flaky_before[0].name, "a::b");
+    assert!(o.pick.is_empty(), "{:?}", o.pick);
+}
+
 /// AI 格子的派工單：這件工作有控制程式那份（開資料夾那格做過）就改用 git 取回、帶那份的位置；
 /// 分支還沒開（計畫階段）不還原。沒有那份的照設定（預設複製）取回、不帶位置。每次派工都重看一次。
 #[test]

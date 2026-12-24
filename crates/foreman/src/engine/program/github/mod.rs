@@ -1,6 +1,6 @@
 //! GitHub 那四個背景動作，一個動作一個檔：推分支（`push`）、開 PR（`open_pr`）、等 CI（`wait_ci`）、合併（`merge`）；
 //! PR 內文在 `body`（控制程式組好放進派工單）；
-//! GitHub 沒開機器跑檢查時認不認這台電腦跑過的結果在 `local_pass`。叫 `gh` 走 `crate::github::gh`，叫 git 走 `workspace/git.rs`。
+//! GitHub 沒開機器跑檢查時認不認這台電腦跑過的結果在 `local_pass`，合併那格要不要重跑也在那裡判、由 `merge` 跑。叫 `gh` 走 `crate::github::gh`，叫 git 走 `workspace/git.rs`。
 //!
 //! 被砍掉重來：四個都不靠流水帳，每次從頭查外面（遠端分支在哪一版、PR 開過沒、合過沒）再決定做什麼，
 //! 所以做到一半被砍、換執行編號重來，PR 還是一張、合併還是一次（`tests/github_crash.rs`）。每個小步驟之間叫 `mark`。
@@ -91,7 +91,7 @@ const DEFAULT_DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// 短一點，跟那一格的時限分開：等檢查、合併的時限放寬到幾小時是給檢查跑的，GitHub 壞掉時不該跟著白試幾小時。
 /// GitHub 常常壞超過半小時又自己好、你得一直按重試時再放寬。
 const ERRORS: Duration = Duration::from_secs(28 * 60);
-/// 時限前留這麼久給停下回報：巡查判逾時從交出去那刻算，跟派工單的開始時間差不到一秒。
+/// 時限前留這麼久給停下回報（合併那格重跑檢查也趕在這之前收掉）：巡查判逾時從交出去那刻算，跟派工單的開始時間差不到一秒。
 const MARGIN: Duration = Duration::from_secs(60);
 
 /// 從專案登記的遠端網址解出 `owner/name`：`https://github.com/o/n(.git)`、`git@github.com:o/n(.git)`、`ssh://git@github.com/o/n(.git)`。

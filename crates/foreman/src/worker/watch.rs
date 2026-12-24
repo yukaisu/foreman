@@ -1669,7 +1669,7 @@ impl<V: Services> Watcher<V> {
             None
         };
         // 之前不穩過的：每次現讀資料檔（正本是 checks 表），不另存一份。
-        let flaky_before = if action == RUN_CHECKS {
+        let flaky_before = if matches!(action.as_str(), RUN_CHECKS | github::MERGE) {
             (self.reader.flaky_seen(job))
                 .map_err(|e| NoOrder::Later(e.to_string()))?
                 .into_iter()
