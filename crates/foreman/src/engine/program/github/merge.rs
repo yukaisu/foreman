@@ -428,6 +428,10 @@ const AFTER_RED: &str = "主分支修好了、或只想再檢查一次：按〔�
 /// 結果不能信時怎麼往下走：不一定是測試的錯，所以先寫再檢查一次。
 const AFTER_ODD: &str = "只想再檢查一次：按〔放行重跑〕。每次都停在這裡，就是測試要改：按〔送回去修〕，寫上這一句；要按兩次，第二次才交給 AI。";
 
+/// 檢查沒做完：不一定跟測試有關（登記的腳本不見了、關不住腳本），不叫人直接送回去修。
+const AFTER_STUCK: &str =
+    "照上面寫的處理好，再按〔放行重跑〕；看得出是測試造成的，才按〔送回去修〕，要按兩次。";
+
 /// 主分支併進來的那一版 GitHub 沒開機器跑：在這台電腦整套跑一次（該不該跑在 `local_pass.rs` 判完了）。
 struct Rerun<'a> {
     ctx: &'a Ctx<'a>,
@@ -468,12 +472,14 @@ impl Rerun<'_> {
             .keeper
             .around(|| run_checks::full(self.order, until, rounds, mark))?;
         let away = put_branch_back(control, &b, self.at)?;
+        // 換回了就刪：留著的話，停下之後有人在那份存的提交，下一次會被默默換掉。
+        std::fs::remove_file(&note).map_err(|e| format!("刪不掉 {}：{e}", note.display()))?;
         let why = match ran {
             Err(stop) => {
                 last.changed = stop.alert;
                 stop.reason
             }
-            Ok(Full::Stuck(why)) => format!("檢查沒做完：{why}\n{AFTER_ODD}"),
+            Ok(Full::Stuck(why)) => format!("檢查沒做完：{why}\n{AFTER_STUCK}"),
             Ok(Full::Moved(why)) => format!("{why}\n{AFTER_ODD}"),
             Ok(Full::Late) => {
                 "到這一步的時間上限還沒跑完，這次結果不算。按〔放行重跑〕會重新算時間、重新檢查。"
@@ -539,7 +545,7 @@ fn on(branch: Option<String>) -> String {
 }
 
 /// 上一次重跑檢查跑到一半被砍、沒人換回的：照跑之前記的換回去，不然測試多存的提交會被當成別人推的，每次按都停。
-/// PR 換了一版、或之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換。記號只在這裡刪：沒被砍的也留到下一輪開頭，照著換等於沒動。
+/// PR 換了一版、或之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
 fn undo_killed(control: &Path, at: &str) -> Result<(), String> {
     let note = git_dir(control).join(RERUN_FILE);
     let Ok(text) = std::fs::read_to_string(&note) else {

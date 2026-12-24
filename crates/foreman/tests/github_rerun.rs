@@ -449,6 +449,12 @@ fn a_script_that_switches_branch_never_reaches_main() {
             assert_eq!(branches(r), format!("{BRANCH}\nmain\n"));
         },
     );
+    // 沒被砍、正常停下之後，有人在控制程式那份存了提交：不默默換掉，停下。
+    let mut r = moved("by-hand");
+    r.plan(&[RED, RED, GOOD]);
+    broken(r.act().outcome);
+    sh_git(&r.control(), &["commit", "-q", "--allow-empty", "-m", "x"]);
+    assert!(broken(r.act().outcome).contains("跟控制程式那份不一樣"));
     // 記號是舊的（PR 換了一版、AI 又交過新的）不照它換，也不會推錯：認分支擋下。主分支有沒有再動走的是兩道不同的檢查。
     each(
         &[true, false],
@@ -695,6 +701,7 @@ rep 3"#
     assert!(f.report.is_none() && f.checks.is_none(), "{f:?}");
     let why = broken(f.outcome);
     assert!(why.contains("檢查腳本留下的程式收不掉"), "{why}");
+    assert!(why.contains("才按〔送回去修〕"), "{why}");
     // 收不光也要照樣比盯著的檔、換回工作分支，不能當場丟出去。
     assert!(f.compared, "沒寫比過了");
     assert_eq!(
