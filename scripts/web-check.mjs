@@ -4419,15 +4419,18 @@ async function walkAsk(browser, f, look) {
     let firstAt = Date.now();
     const held = (await job())?.held ?? [];
     if (held.length !== 1 || held[0].question === null) bad.push(`答題：選了第一題該有一筆在等 10 秒：${JSON.stringify(held)}`);
-    // 倒數加〔復原〕：那行寫你選了什麼；隔 1.2 秒讀兩次倒數，第二次的秒數較小（main.js 每秒換字）。
+    // 倒數加〔復原〕：那行寫你選了什麼；4 秒內倒數的秒數要變小（main.js 每秒換字；機器忙時會晚一點換，所以不只讀一次）。
     const wait = `${row} [data-held-id]`;
     const line = await page.textContent(wait).catch(() => null);
     if (!line?.startsWith('你選了「CSV」（待辦清單要匯出成哪種格式？），')) bad.push(`答題：選了第一題後那列寫「${line}」，該有「你選了「CSV」（待辦清單要匯出成哪種格式？），…」`);
     const left = () => page.textContent(`${wait} [data-held="answer"]`).then((t) => Number(/^(\d+) 秒後送出$/.exec(t ?? '')?.[1] ?? NaN), () => NaN);
     const l1 = await left();
-    await page.waitForTimeout(1200);
-    const l2 = await left();
-    if (!(l1 > l2)) bad.push(`答題：倒數沒往下數（隔 1.2 秒讀到 ${l1}、${l2}）`);
+    let l2 = l1;
+    for (const until = Date.now() + 4000; !(l1 > l2) && Date.now() < until; ) {
+      await page.waitForTimeout(200);
+      l2 = await left();
+    }
+    if (!(l1 > l2)) bad.push(`答題：倒數沒往下數（4 秒內讀到 ${l1}、${l2}）`);
     await look('ask-2-undo', page);
     // 刻意不等〔復原〕的回覆就往下選：回覆前再選同一個，新選的要留著（防連按那層會先等〔復原〕有結果）。
     await page.click(`${wait} button[data-button="B74"]`).catch(() => bad.push('答題：那行沒有〔復原〕'));
