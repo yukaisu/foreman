@@ -3951,7 +3951,7 @@ fn row_91_a_stop_accepted_before_it_showed_up_does_not_count() {
     assert_eq!(r.kills_of(job, 1), 0);
 }
 
-/// 名單問到過一次之後又問不到、或整台停住：那段時間不算進 60 秒。
+/// 名單問到過一次之後又問不到、或整台停住：那段時間最多算 10 秒。
 #[test]
 fn row_92_time_without_a_list_does_not_count_towards_the_minute() {
     let (mut r, job) = unsure_then_resumed("r92");
@@ -3961,10 +3961,29 @@ fn row_92_time_without_a_list_does_not_count_towards_the_minute() {
     r.sys.w().list_fails = false;
     r.tick();
     r.tick_after(16 * 60 * SEC);
-    r.ticks(59);
+    // 那兩段各只算 10 秒。
+    r.ticks(39);
     assert!(r.starts().is_empty(), "問不到、停住的時間也算進去了");
-    r.ticks(2);
+    r.tick();
     assert_eq!(r.starts(), vec![r.unit(job, 2)]);
+}
+
+/// 同名、但派工單不是這次的（重建過資料檔）：請停一直失敗時照樣砍，不會一直等。
+#[test]
+fn row_97_a_same_name_worker_from_before_is_killed_when_stop_keeps_failing() {
+    let mut r = rig("r97");
+    let job = r.open(AI1);
+    r.sys.w().start_fails = 1;
+    r.tick();
+    let dir = r.dir(job, 1);
+    let mut order = read_order(&dir).unwrap().unwrap();
+    order.opened_at = order.opened_at.map(|t| t - 99);
+    write_order(&dir, &order).unwrap();
+    r.alive(job, 1);
+    r.sys.w().stop_fails = u32::MAX;
+    r.ticks(33);
+    assert_eq!(r.kills_of(job, 1), 1);
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
 }
 
 /// 工人沒回報、請停一直失敗：滿 30 秒砍一次，但系統沒收下過請停，還不判收不掉；砍完再滿 30 秒還在才判。
@@ -3979,6 +3998,94 @@ fn row_93_a_silent_worker_is_not_given_up_before_the_system_took_a_request() {
     assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
     r.ticks(30);
     assert!(r.why(job).contains("工人收不掉"), "{}", r.why(job));
+}
+
+/// 逾期的工人，請停與砍都失敗 1 分鐘後恢復：從系統收下請停那一輪起再給 30 秒，不是一收下就砍。
+#[test]
+fn row_96_a_silent_worker_gets_its_time_after_the_system_comes_back() {
+    let mut r = rig("r96");
+    let job = r.open(AI1);
+    r.tick();
+    r.sys.w().stop_fails = u32::MAX;
+    r.sys.w().kill_fails = true;
+    r.ticks(121);
+    r.sys.w().stop_fails = 0;
+    while r.stops_of(job, 1) == 0 {
+        r.tick();
+    }
+    r.sys.w().kill_fails = false;
+    r.ticks(29);
+    assert_eq!(r.kills_of(job, 1), 0, "剛收下請停就砍");
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
+    r.tick();
+    assert!(r.why(job).contains("工人收不掉"), "{}", r.why(job));
+}
+
+/// 名單一輪問得到、一輪問不到：照樣累計得滿，不會永遠不起。
+#[test]
+fn row_95_a_list_that_comes_and_goes_does_not_hold_the_next_run_forever() {
+    let (mut r, job) = unsure_then_resumed("r95");
+    for n in 0..70 {
+        r.sys.w().list_fails = n % 2 == 0;
+        r.tick();
+    }
+    assert_eq!(r.starts(), vec![r.unit(job, 2)]);
+}
+
+/// 請停的指令每次都等滿時限、強制砍叫得動：四種都要砍得到。用真的 `Systemd` 配會卡住的假指令：
+/// 馬上回錯的演不出「請停把這一輪的時間用完」。
+#[test]
+fn row_94_a_stop_that_always_hangs_does_not_keep_the_kill_from_running() {
+    for case in ["orphan", "silent", "paused", "resumed"] {
+        let mut r = rig(&format!("r94-{case}"));
+        let dir = r.db.parent().unwrap().to_path_buf();
+        let job = r.open(AI1);
+        r.tick();
+        let unit = match case {
+            "orphan" => r.unit(99, 1),
+            _ => r.unit(job, 1),
+        };
+        exec_file::write(
+            &dir.join("systemctl"),
+            &format!(
+                "#!/bin/sh\ncd '{}' || exit 9\ncase \"$2\" in\nstop) exec sleep 60;;\nkill) : > killed;;\n\
+                 list-units) [ -e killed ] || echo '{unit} loaded active running x';;\n\
+                 show) printf 'Id={unit}\\nMainPID=7\\nExecMainStartTimestampMonotonic=9\\n\\n';;\nesac\n",
+                dir.display()
+            ),
+        );
+        if case == "paused" || case == "resumed" {
+            let to = foreman::store::Move::To(foreman::store::Shelf::Paused);
+            move_to(&r.h, job, to, P).unwrap();
+        }
+        if case == "resumed" {
+            bring_in_and_start(&r.h, job);
+        }
+        let systemd = Systemd::with_programs(dir.join("systemctl"), "/bin/true")
+            .with_limit(std::time::Duration::from_millis(400));
+        let mut w = Watcher::new(
+            r.h.clone(),
+            Reader::open(&r.db).unwrap(),
+            systemd,
+            config(&r.runs),
+        )
+        .unwrap();
+        for _ in 0..16 {
+            r.t += 10 * SEC;
+            r.clock.set(r.t);
+            // 巡查每輪先再試一次還沒做成的那筆，再巡工人。
+            match case {
+                "paused" => drop(w.stop_worker(r.t, job, 1)),
+                "resumed" => drop(w.start_worker(r.t, job, 0, 2, 1)),
+                _ => {}
+            }
+            w.tick(r.t);
+            if dir.join("killed").exists() {
+                break;
+            }
+        }
+        assert!(dir.join("killed").exists(), "{case}：一直沒砍到");
+    }
 }
 
 /// 同一刻起執行 1 回錯、換成執行 2：還沒有一份起之後才問的名單，不知道執行 1 起了沒，不起第二個。
@@ -4011,22 +4118,32 @@ fn old_worker_unasked(name: &str) -> (Rig, JobId) {
     (r, job)
 }
 
-/// 請舊工人停、強制砍都沒回應：不判「收不掉」。恢復後先請停、給它 30 秒，還在才判。
+/// 請舊工人停、強制砍都沒回應：不判「收不掉」。恢復後收下了請停，再給它 30 秒，還在才判。
 #[test]
 fn row_84_no_answer_to_stop_and_kill_does_not_halt_the_job() {
     let running = Status::Running { step: 0, run: 2 };
     let (mut r, job) = old_worker_unasked("r84");
     r.sys.w().kill_fails = true;
     r.ticks(40);
-    assert!(r.has_error("砍的時候沒回應"), "{:?}", r.w().errors);
-    assert_eq!(r.status(job), running, "沒回應不等於收不掉");
-    {
-        let mut w = r.sys.w();
-        w.stop_fails = 0;
-        w.kill_fails = false;
+    // 砍與請停一輪一種，同一輪只試一次（另一次是問名單）；請停沒收下那句每輪都在，首頁才算得出一直做不成。
+    let mut kill_failed = 0;
+    for _ in 0..4 {
+        let before = r.sys.w().calls;
+        r.tick();
+        assert_eq!(r.sys.w().calls - before, 2, "同一輪試了不只一次");
+        assert!(r.has_error("請收失敗"), "{:?}", r.w().errors);
+        kill_failed += usize::from(r.has_error("砍的時候沒回應"));
     }
+    assert_eq!(kill_failed, 2);
+    assert_eq!(r.status(job), running, "沒回應不等於收不掉");
+    // 巡到請停被收下為止。
+    r.sys.w().stop_fails = 0;
+    while r.stops_of(job, 1) == 0 {
+        r.tick();
+    }
+    r.sys.w().kill_fails = false;
     r.ticks(29);
-    assert_eq!(r.stops_of(job, 1), 1, "恢復後先請停");
+    assert_eq!((r.stops_of(job, 1), r.kills_of(job, 1)), (1, 0));
     assert_eq!(r.status(job), running, "剛收下請停，還沒給它時間");
     // 請停收下滿 30 秒、砍又沒回應：照樣不判，砍成了才判。
     r.sys.w().kill_fails = true;
