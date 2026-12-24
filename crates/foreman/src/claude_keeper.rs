@@ -235,8 +235,9 @@ impl<V: Verify> Keeper<V> {
             }
         };
         // 正在用的那份檔還在、紀錄裡卻不算驗過（紀錄被刪掉、或有人手動重驗它沒驗成）：在記憶體裡補回來再判，
-        // 不寫回檔。手動重驗沒過的不補：那一版不該再派，判斷表自然走退回或停。
-        let manual_failed = record.failed.iter().any(|f| f.version == v);
+        // 不寫回檔。手動重驗沒過的不補：那一版不該再派，判斷表自然走退回或停。只看現在這套檢查判的沒過：
+        // 換版前新版拿自己那套先驗、沒過，不影響還在跑的這一支。
+        let manual_failed = record.failed_now(&v).is_some();
         if here && !manual_failed && record.passed(&v).is_none() {
             record.pass(self.using.clone());
         }
@@ -458,8 +459,9 @@ pub fn keep_two(paths: &Paths, current: &str) -> Vec<String> {
     let present = |p: &Path| p.is_file();
     let previous =
         claude_versions::latest_other(&record, &[current], &present).map(|p| p.version.clone());
+    let before = record.clone();
     let removed = claude_versions::prune(&lock, paths, &mut record, current, previous.as_deref());
-    if removed.is_empty() {
+    if record == before && removed.is_empty() {
         return Vec::new();
     }
     let mut lines: Vec<String> = removed
