@@ -55,7 +55,7 @@ jobs:
       - name: 小檢查
         env:
           PR_TESTS: ${{ vars.PR_TESTS }}
-          PRIVATE: "true"
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
           echo "這台機器有 $(nproc) 顆核心"
           less=()
