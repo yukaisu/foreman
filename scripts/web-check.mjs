@@ -306,7 +306,9 @@ async function measure(page) {
 function expectedTop(fx) {
   const s = fx.snapshot;
   const sys = [];
+  const stalled = fx.transport === 'up' && 'stalled_since' in s;
   if (fx.transport !== 'up') sys.push('stale');
+  if (stalled) sys.push('stalled');
   if (s.buttons_open !== true) sys.push('buttons_off');
   if (s.upgrade_raw !== null) sys.push('upgrade');
   for (const _ of s.health) sys.push('health');
@@ -318,7 +320,7 @@ function expectedTop(fx) {
   const locked = wired && b01 && !b01.can && (b01.why === 'unpaired' || b01.why === 'offline') ? b01.why : null;
   return {
     conn: fx.transport === 'up' ? 'ok' : 'unstable',
-    connText: fx.transport === 'up' ? '連線正常' : '連不上',
+    connText: fx.transport !== 'up' ? '連不上' : stalled ? '控制程式卡住了' : '連線正常',
     paired: s.paired === true ? 'yes' : 'no',
     sys,
     wired,
@@ -3041,6 +3043,26 @@ async function checkTryout(browser, srvUrl) {
     if ((await page.locator(lines).count()) !== want || (await page.$('#rems button.rem'))) bad.push('點「N 則提醒」後沒全部攤開');
     return bad;
   });
+
+  // 控制程式卡住：頁頂那行在、收不起來，燈是黃的。手機寬度燈旁邊沒有字，只剩那一行說得出來。
+  for (const width of [1000, 500]) {
+    await add(at('stalled'), `控制程式卡住 ${width}`, async (page) => {
+      await page.setViewportSize({ width, height: HEIGHT });
+      const bad = [];
+      const row = page.locator('#sys [data-sys="stalled"]');
+      if ((await row.count()) !== 1 || !(await row.isVisible())) return ['頁頂沒有「控制程式卡住了」那行'];
+      const text = await row.textContent();
+      for (const w of ['控制程式卡住了。', '起沒動（12 分鐘前開始）', '先不要按〔重新開始〕']) if (!text.includes(w)) bad.push(`那行少了「${w}」，畫面是「${text}」`);
+      if (await row.locator('button').count()) bad.push('那行不該有按鈕（收起來就看不到還停著）');
+      if (!(await page.evaluate(() => document.querySelector('#lamp').classList.contains('y')))) bad.push('燈不是黃的');
+      const word = page.locator('#conn-text');
+      if (width === 1000 && !((await word.isVisible()) && (await word.textContent()) === '控制程式卡住了')) bad.push(`燈旁邊寫「${await word.textContent()}」`);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      if (wide > 0) bad.push(`撐出 ${wide} 像素`);
+      await shot(page, `stalled-${width}`);
+      return bad;
+    });
+  }
 
   // 「已放行」「已同意合併」膠囊滑過有說明。
   await add(at('trouble'), '膠囊有說明', async (page) => {

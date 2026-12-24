@@ -731,3 +731,31 @@ fn a_web_that_never_came_up_gives_no_code() {
         "沒給碼卻打開了按鈕"
     );
 }
+
+#[test]
+fn healthz_says_ok_stalled_or_trouble_to_this_machine_only() {
+    let dir = temp_dir("web-healthz");
+    let writer = open_writer(&dir);
+    let (listener, at) = web::bind(0).unwrap();
+    let gate = Gate::new(true);
+    let setup = Setup {
+        db: dir.join("foreman.db"),
+        source: Box::new(Live(gate.clone())),
+        pairing: Arc::new(Pairing::new(Ok(web::url(at)))),
+        clock: || NOW,
+    };
+    let running = Web::start(listener, &writer, setup).unwrap();
+    let said = || {
+        let res = get(at, "/healthz");
+        (res.code, String::from_utf8(res.body).unwrap())
+    };
+    gate.round_done(NOW - 1_000);
+    assert_eq!(said(), (200, "ok".to_string()));
+    gate.set_trouble(Some(("甲".to_string(), NOW - 200_000)));
+    assert_eq!(said(), (503, "trouble".to_string()));
+    gate.round_done(NOW - 733_000);
+    assert_eq!(said(), (503, "stalled 733".to_string()), "兩個都有時寫停住");
+    let other = send(at, "GET", "/healthz", &[("Host", "evil.example")], b"");
+    assert_eq!(other.code, 403);
+    drop(running);
+}

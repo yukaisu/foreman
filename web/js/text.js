@@ -62,8 +62,9 @@ export function whyText(code) {
 }
 
 // 右上小燈旁的字。連不上時頁頂那條（sysLines 的 stale）開頭用同一個詞，兩處不會各說各的。
-export function connText(up) {
-  return up ? '連線正常' : '連不上';
+export function connText(up, stalled = false) {
+  if (!up) return '連不上';
+  return stalled ? '控制程式卡住了' : '連線正常';
 }
 
 // 系統橫條（頁頂下面，一則一行，由上往下）。每行 {kind, bold, text, refresh}：
@@ -80,6 +81,10 @@ export function sysLines(view, timeZone = 'Asia/Taipei') {
   if (transport !== 'up') {
     const bold = isTime(s.at) ? `${connText(false)}，資料停在 ${clock(s.at, timeZone)}（${ago(s.at, now)}）。` : `${connText(false)}，不知道資料停在幾點。`;
     lines.push({ kind: 'stale', bold, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}${unreadable ? unreadableHint(error.raw) : DOWN_HINT}`, refresh: true });
+  }
+  // 連得上、但控制程式從那個時間起沒動。不給 key，所以沒有〔收起〕：還停著時一定看得到。
+  if (transport === 'up' && isTime(s.stalled_since)) {
+    lines.push({ kind: 'stalled', bold: `${connText(true, true)}。`, text: `從 ${clock(s.stalled_since, timeZone)} 起沒動（${ago(s.stalled_since, now).replace('前', '前開始')}），工作都停在原地。你按的會先存好，等它恢復才往下做。這時畫面上的「AI 沒在跑」不準，先不要按〔重新開始〕。一直沒恢復，請編輯器裡的 AI 看一下。`, refresh: false });
   }
   if (s.buttons_open !== true) {
     lines.push({ kind: 'buttons_off', bold: '網頁按鈕沒開。', text: s.buttons_off_raw ?? '', refresh: false });

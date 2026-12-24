@@ -76,6 +76,7 @@ use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
 use crate::guard;
 use crate::guard::prints::{Keeper, Who, joined};
+use crate::run_limited::{self, Ran};
 use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use std::io::{BufRead, BufReader, Write};
@@ -1531,42 +1532,17 @@ pub fn account_now(ai: &Launch, cwd: &Path, limit: Duration) -> Result<String, S
 }
 
 /// 跑讀帳號那串指令、收它印的。輸入接空的、錯誤輸出丟掉；不看結束碼（沒登入時 Claude Code 結束碼 1，照樣印讀得懂的 JSON）。
-/// 讀輸出在另一條執行緒：指令留下的孫程序握著輸出時，這裡照樣在時限到時離開。
+/// 時限到就砍它這一支、馬上回；印完了、只是還沒結束的照樣算讀到。它自己開的孫程序這裡不收：
+/// 工人交給系統起時，工人結束時系統整組收掉。
 fn run_account(mut cmd: Command, program: &str, limit: Duration) -> Result<String, String> {
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{program} 起不來：{e}"))?;
-    let (tx, rx) = mpsc::channel();
-    if let Some(mut stdout) = child.stdout.take() {
-        thread::spawn(move || {
-            let mut text = String::new();
-            let read = std::io::Read::read_to_string(&mut stdout, &mut text);
-            let _ = tx.send(read.map(|_| text));
-        });
-    }
-    let deadline = Instant::now() + limit;
-    let got = rx.recv_timeout(limit);
-    // 讀到結尾後再等它結束（同一個時限內）；時限到了強制砍它這一支。它自己開的孫程序這裡不收：
-    // 工人交給系統起時，工人結束時系統整組收掉。
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if got.is_ok() && Instant::now() < deadline => thread::sleep(WAIT_POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        }
-    }
-    match got {
-        Ok(Ok(text)) => Ok(text),
-        Ok(Err(e)) => Err(format!("讀不到它印的：{e}")),
-        Err(_) => Err(format!("{:.1} 秒內沒印完", limit.as_secs_f64())),
-    }
+    cmd.stderr(Stdio::null());
+    let stdout = match run_limited::run(cmd, None, Some(limit)) {
+        Ok(Ran::Done(out)) => Some(out.stdout),
+        Ok(Ran::TooLong { stdout, .. }) => stdout,
+        Err(e) => return Err(format!("{program} 起不來：{e}")),
+    };
+    let stdout = stdout.ok_or_else(|| format!("{:.1} 秒內沒印完", limit.as_secs_f64()))?;
+    String::from_utf8(stdout).map_err(|e| format!("讀不到它印的：{e}"))
 }
 
 /// `foreman-to-user/` 上次在哪一格哪一次進格清過（`j<工作>-base/to-user.json`，只有工人讀寫）。

@@ -1105,6 +1105,34 @@ fn a_backup_alert_that_cannot_be_written_still_shows() {
     assert!(shown().is_empty());
 }
 
+/// 同一件事一直做不成多一則提醒，時間用巡查給的那個；停住那一欄平常沒有。
+#[test]
+fn trouble_is_a_reminder_and_stalled_since_is_left_out_until_it_stalls() {
+    let w = World::empty("web-data-trouble");
+    let gate = Gate::new(true);
+    let shown = || data::home_gated(&w.reader, NOW, &gate).unwrap();
+    gate.round_done(ago(1));
+    let calm = shown();
+    assert!(calm.get("stalled_since").is_none(), "平常不給這一欄");
+    assert_eq!(calm["health"], json!([]));
+    let news = gate.subscribe();
+    gate.set_trouble(Some(("流水帳讀不了".to_string(), ago(5))));
+    gate.set_trouble(Some(("流水帳讀不了".to_string(), ago(5))));
+    assert_eq!(news.try_iter().count(), 1, "變了才通知");
+    assert_eq!(
+        shown()["health"],
+        json!([{"raw": "控制程式有一件事一直做不成：流水帳讀不了", "since": ago(5)}])
+    );
+    gate.set_trouble(None);
+    assert_eq!(shown()["health"], json!([]));
+    let _ = news.try_iter().count();
+    // 每秒走完一輪不通知（不然整頁每秒重抓）；停過、剛恢復才通知一次。
+    gate.round_done(ago(0));
+    assert_eq!(news.try_iter().count(), 0);
+    gate.round_done(NOW + foreman::worker::gate::STALL_AFTER);
+    assert_eq!(news.try_iter().count(), 1);
+}
+
 /// 被擋的原因變了才跟網頁說一聲（它不寫資料檔，沒有寫入的通知）；一樣的不說。
 #[test]
 fn gate_tells_the_page_only_when_blocked_changes() {

@@ -151,8 +151,9 @@ function renderConn(view) {
   const up = view.transport === 'up';
   const conn = $('conn');
   conn.dataset.conn = up ? 'ok' : 'unstable';
-  $('lamp').classList.toggle('y', !up);
-  fill($('conn-text'), connText(up));
+  const stalled = up && Number.isFinite(view.snapshot?.stalled_since);
+  $('lamp').classList.toggle('y', !up || stalled);
+  fill($('conn-text'), connText(up, stalled));
   // 右上只寫狀態；沒配對時〔輸入配對碼〕在頁頂那條（按鈕沒開時系統橫條寫「網頁按鈕沒開」，也不出輸入格）。
   const pair = $('pair');
   const paired = view.snapshot?.paired === true;
