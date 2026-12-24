@@ -15,7 +15,7 @@
 //!   過關之後，過關不需要認它；認了的話「勾 A → 推 B → 你按合併 → 併成 C → C 的 CI 紅退回再綠」會照過期的勾過關。
 //!   合併那格照舊用 `approved_heads` 再擋一次。
 //! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
-//!   合併只看 `through_stop` 的五種停下，不看 `merge` 那格：看了的話，兩個都勾著時五種停下會整個被跳過，
+//!   合併只看 `through_stop` 的七種停下，不看 `merge` 那格：看了的話，兩個都勾著時七種停下會整個被跳過，
 //!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕照停。
 //! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。做到好開著時例外，接著判到停住為止：
 //!   後面那關等不到下一次寫入。
@@ -23,8 +23,8 @@
 //! - 〔停〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查過了就自己合〕、按過的〔合併〕（`prs.approved_head`）。
 //!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
 //!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕（`sent_back`，寫入在 `apply_in`）。
-//! - 五種停下只在過關那一刻判。過了之後還可能變的兩種：別人又推提交，合併那格比版本時擋；改完成條件，
-//!   由 `apply_in` 叫 `criteria_changed` 收回那一版的同意。
+//! - 七種停下只在過關那一刻判。過了之後還可能變的兩種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
+//!   退回等檢查、回到這一關重判；改完成條件，由 `apply_in` 叫 `criteria_changed` 收回那一版的同意。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
@@ -33,6 +33,7 @@ use super::{
     stopped_at, thaw, walk,
 };
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
+use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE};
 use crate::store::{
     Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, StoreError, grant_head_current,
 };
@@ -287,7 +288,7 @@ fn halt_merge(
 }
 
 /// 剛改了完成條件：做到好已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，沒有人按過〔合併〕。
-/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同五種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
+/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同七種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
 pub(super) fn criteria_changed(
     tx: &Transaction,
     now: Millis,
@@ -401,7 +402,7 @@ fn pass_one(
         GateAsk::Kind(GateKind::ApprovePlan) if on && plan_after_review(tx, job, &table)? => {
             GrantWhat::Through
         }
-        // 做到好開著時只看它的五種停下，不看舊的勾（看了會整個跳過，見檔頭）。
+        // 做到好開著時只看它的七種停下，不看舊的勾（看了會整個跳過，見檔頭）。
         GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, &table, &state)? => {
             GrantWhat::Through
         }
@@ -541,6 +542,8 @@ fn through_on(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
 /// 做到好開著，停在合併那關時照樣停下等你的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThroughStop {
+    /// PR 上的不是控制程式自己最後做出來的那一版（分支被倒回更早推的），或還沒確認過。
+    NotLatest,
     /// 最後一次改完之後沒有再審過。
     NotReviewed,
     /// 審完之後「怎樣算做完」又改了。
@@ -555,7 +558,7 @@ pub enum ThroughStop {
     Others,
 }
 
-/// PR 可合、五種停下一種都沒中。
+/// PR 可合、七種停下一種都沒中。
 fn through_may_merge(
     tx: &Transaction,
     job: JobId,
@@ -565,13 +568,15 @@ fn through_may_merge(
     Ok(mergeable(tx, job)?.is_some() && through_stop(tx, job, table, state)?.is_none())
 }
 
-/// 可合的 PR 裡不是控制程式推的提交（`prs.others` 原文）；沒有 PR、不是可合是 `None`。
-fn mergeable(conn: &Connection, job: JobId) -> Result<Option<String>, StoreError> {
-    let sql = "SELECT others FROM prs WHERE job_id = ?1 AND state = 'mergeable'";
-    Ok(conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+/// 可合的 PR：不是控制程式推的提交（`prs.others` 原文）、是不是最新那一版（`prs.latest`）；沒有 PR、不是可合是 `None`。
+fn mergeable(conn: &Connection, job: JobId) -> Result<Option<(String, bool)>, StoreError> {
+    let sql = "SELECT others, latest FROM prs WHERE job_id = ?1 AND state = 'mergeable'";
+    Ok(conn
+        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?)
 }
 
-/// 做到好照樣停下的五種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
+/// 做到好照樣停下的七種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
 /// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
 /// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉任何一種 `tests/store_through.rs` 會紅。
 pub fn through_stop(
@@ -580,9 +585,14 @@ pub fn through_stop(
     table: &Table,
     state: &Job,
 ) -> Result<Option<ThroughStop>, StoreError> {
-    let Some(others) = mergeable(conn, job)? else {
+    let Some((others, latest)) = mergeable(conn, job)? else {
         return Ok(None);
     };
+    let clean = serde_json::from_str::<Vec<serde_json::Value>>(&others).is_ok_and(|l| l.is_empty());
+    // 排最前面：先講別的，你會照那句去看，按下去合到的卻是舊版。有別人的提交時走到最後回 `Others`。
+    if clean && !latest {
+        return Ok(Some(ThroughStop::NotLatest));
+    }
     // 會改程式的格子：改的檔算進這件的，或交 PR 說明的（有的表只寫其中一個）。
     let changes = steps_where(
         table,
@@ -604,7 +614,7 @@ pub fn through_stop(
     {
         return Ok(Some(ThroughStop::CriteriaChanged));
     }
-    match (state.facts.get("guarded"), state.facts.get("outside")) {
+    match (state.facts.get(GUARDED), state.facts.get(OUTSIDE)) {
         (None, None) => return Ok(Some(ThroughStop::OldTable)),
         (Some(Value::Str(file)), _) if file.is_empty() => {}
         (Some(Value::Str(file)), _) => return Ok(Some(ThroughStop::Guarded(file.clone()))),
@@ -614,7 +624,6 @@ pub fn through_stop(
     if let Some(said) = look_first(conn, job, &reviews)? {
         return Ok(Some(ThroughStop::LookFirst(said)));
     }
-    let clean = serde_json::from_str::<Vec<serde_json::Value>>(&others).is_ok_and(|l| l.is_empty());
     Ok((!clean).then_some(ThroughStop::Others))
 }
 

@@ -12,6 +12,8 @@
 //! 最後那種，GitHub 短暫回舊的一版時也會跟著換回舊的：不會合錯，合併那格看到不是你同意的那一版會退回。
 //! GitHub 說跟主分支衝突、這台電腦算也有 → 不看檢查，交回「衝突」（`wait_conflict.rs`）；這台電腦算沒有、GitHub 還在算 → 照舊看檢查。
 //! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
+//! 判綠時再比一次：這一版就是控制程式那份的 HEAD 才算「最新那一版」（`PrSaid.latest`）。分支被倒回這件更早推的一版時，
+//! 檢查照樣是綠的、也沒有別人的提交，只有這一項看得出來；開著〔做到好〕就靠它停下。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
 //! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，不能代替就停下），不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
@@ -28,7 +30,7 @@ use super::{
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::git::clear_locks;
-use crate::workspace::git_dir;
+use crate::workspace::{git_dir, head};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -81,6 +83,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             updated_at: None,
             carried: false,
             others,
+            latest: false,
             ..pr.clone()
         };
         match v["state"].as_str() {
@@ -146,7 +149,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 reason: format!("PR #{} 的檢查沒過：{}", pr.number, names.join("、")),
                 pr: Some(said(&want, CHECKING, theirs)),
             }),
-            Ci::Green => Step::done(passed(Some(said(&want, MERGEABLE, theirs)))),
+            // 控制程式那份不在就當成不是最新：寧可停下等你。
+            Ci::Green => {
+                let latest = git_dir(control).is_dir() && head(control)? == want;
+                let pr = said(&want, MERGEABLE, theirs);
+                Step::done(passed(Some(PrSaid { latest, ..pr })))
+            }
             Ci::Running => Step::Wait,
             // 上面換掉了，走不到；真的走到就停下，不當成過。
             Ci::NotStarted(off) => no_machine::stopped(pr.number, &off, None, false),

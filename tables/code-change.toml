@@ -21,6 +21,10 @@ given = true
 type = "int"
 set_by = "collect"
 
+[facts.guarded]
+type = "string"
+set_by = "collect"
+
 [[step]]
 id = "open-workspace"
 kind = "program"
@@ -145,7 +149,7 @@ id = "collect"
 kind = "program"
 label = "收回改動"
 action = "collect-changes"
-sets = ["changed_lines"]
+sets = ["changed_lines", "guarded"]
 on_fail = { back_to = "implement", max = 2 }
 progress = "implement"
 
@@ -186,7 +190,7 @@ conversation = "code-reviewer"
 reads = ["plan", "implement"]
 gives = ["review"]
 checks_criteria = true
-when = [{ fact = "changed_lines", op = "gt", value = 50 }]   # 改 50 行以內免審
+# 不寫 when：幾行都審。沒審過的，〔做到好〕一律停在合併；想省小改動那次審，要先想好那幾件怎麼合
 on_fail = { back_to = "implement", max = 3 }
 progress = "review"
 

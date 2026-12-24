@@ -1,4 +1,5 @@
 //! 小修那份正式步驟表（`tables/small-fix.toml`）從頭走到尾：順利時只等你按〔開始〕與〔合併〕；
+//! 另走一般工作那份正式的表（`tables/code-change.toml`）：開著〔做到好〕時改到檢查設定停在合併、寫得出是哪個檔。
 //! 改超過 150 行問一次；改到畫面、`.github/` 或專案登記的檢查腳本停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
 //!
 //! 邊界：步驟表、題目、資料檔、巡查、派工單、程式格子、網頁按鈕那段判斷都是真的；AI 是測試給的函式（在 AI 那份真的改檔），
@@ -18,8 +19,8 @@ use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, By, JobId, NewJob, Opening, Project, Publish, Read, StoreError, SwitchAct, SwitchHow,
-    Words,
+    Actor, By, GrantAct, GrantWhat, JobId, NewJob, Opening, Project, Publish, Read, StoreError,
+    SwitchAct, SwitchHow, Words,
 };
 use foreman::web::data;
 use foreman::web::press::{self, table};
@@ -29,7 +30,9 @@ use foreman::worker::watch::{Config, GithubMode, Watcher};
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
+use foreman_core::table::Value as Fact;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -52,9 +55,10 @@ fn ai(change: impl Fn(&Path, u32) + 'static) -> impl FnMut(&Order) -> Answer + '
     move |o| {
         let mut a = Answer::passed(full(o));
         match o.step_name.as_str() {
-            "brief" => a.criteria = Some(vec![CRITERION.to_string()]),
+            "brief" | "plan" => a.criteria = Some(vec![CRITERION.to_string()]),
             "implement" => change(o.ai.cwd.as_ref().unwrap(), o.entry),
             "code-review" => a.verdict = Some(Verdict::Met),
+            "handoff" if o.checks_criteria => a.verdict = Some(Verdict::Met),
             _ => {}
         }
         a
@@ -158,13 +162,17 @@ impl Rig {
     }
 
     fn open(&self) -> JobId {
+        self.open_as(small_fix("小修"), Default::default())
+    }
+
+    fn open_as(&self, snapshot: Snapshot, given: BTreeMap<String, Fact>) -> JobId {
         self.h
             .open_job(NewJob {
                 stream: None,
                 project: "demo".to_string(),
                 title: "匯出的欄名寫錯".to_string(),
-                snapshot: small_fix("小修"),
-                given: Default::default(),
+                snapshot,
+                given,
                 after: Vec::new(),
                 not_before: None,
                 moved_from: None,
@@ -502,6 +510,62 @@ fn touching_ui_or_ci_stops_before_anything_is_pushed() {
         let said = r.show(job);
         assert!(said.contains(why) && said.contains(&b), "{name}：{said}");
         assert_eq!(r.times("code-review"), 0, "{name}");
+    }
+}
+
+/// 一般工作那份正式的表、開著〔做到好〕：改到 `.github/` 或登記的檢查腳本停在合併，資料裡是哪個檔；都沒改到、
+/// 只改一行，也審過程式才自己合，一路做完。
+#[test]
+fn the_general_table_stops_at_the_merge_when_a_check_file_changed() {
+    let cases = [
+        ("ci", WF, true),
+        ("script", "scripts/check.sh", true),
+        ("neither", "docs/x.md", false),
+    ];
+    for (name, file, stops) in cases {
+        let text = if file.ends_with(".sh") { CHECK } else { "" };
+        let text = format!("{text}# 一行\n");
+        let mut r = rig(
+            &format!("general-{name}"),
+            None,
+            ai(move |d, _| write(d, file, &text)),
+        );
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+        let toml = std::fs::read_to_string(dir.join("code-change.toml")).unwrap();
+        let snapshot = freeze(&toml, &|rel| read_under(&dir, rel)).unwrap().0;
+        let publish = Publish {
+            snapshot: snapshot.clone(),
+            trial: false,
+            why: Words::new("測試").unwrap(),
+        };
+        r.h.publish_table(publish, By::Cli).unwrap();
+        let given = [
+            ("touches_ui".to_string(), Fact::Bool(false)),
+            ("risk".to_string(), Fact::Str("high".to_string())),
+        ];
+        let job = r.open_as(snapshot, given.into());
+        r.until_gate(job, "confirm-ok");
+        let through = GrantAct {
+            job,
+            what: GrantWhat::Through,
+            on: true,
+            head: None,
+            actor: Actor::Web {
+                seen: r.read(job).row.version,
+            },
+            check: None,
+        };
+        r.h.grant(through).unwrap();
+        r.approve_by_command(job).unwrap();
+        let want = stops.then(|| ("approve-merge".to_string(), Why::Gate));
+        assert_eq!(r.stop(job), want, "{name}");
+        let said = if stops { file } else { "" };
+        let facts = r.read(job).row.job.facts;
+        assert_eq!(facts["guarded"], Fact::Str(said.to_string()), "{name}");
+        assert_eq!(r.times("code-review"), 1, "{name}");
+        let merged = r.site.hub_state().calls;
+        let merged = merged.iter().filter(|c| c.starts_with("merged ")).count();
+        assert_eq!(merged, usize::from(!stops), "{name}");
     }
 }
 

@@ -682,6 +682,7 @@ impl Reader {
                     updated_at: Some(r.get(4)?),
                     carried: false,
                     others: Some(others),
+                    latest: false,
                 })
             })
             .optional()?)
@@ -731,28 +732,42 @@ impl Reader {
         Ok(self.conn.query_row(&sql, [job], tidy_row).optional()?)
     }
 
-    /// 你同意合的那幾版，照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、
-    /// 〔先同意合併〕還勾著時的、〔做到好〕開著時過合併那關的（`grants` 的 merge、through 兩格）、程式併主分支後推的（`prs.carried_head`）。
-    /// 能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
+    /// 你同意合的那幾版。能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
+    /// - 〔做到好〕開著、過合併那關的就是 PR 現在那一版：只有這一版。
+    /// - 其他時候照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、〔檢查過了就自己合〕還勾著時的
+    ///   （`grants` 的 merge；〔做到好〕開著時要是 PR 現在那一版才列）、程式併主分支後推的（`prs.carried_head`，要是 PR 現在那一版才列）。
     pub fn approved_heads(&self, job: JobId) -> Result<Vec<String>, StoreError> {
-        let row: Option<(Option<String>, Option<String>)> = self
+        let row: Option<(String, Option<String>, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT approved_head, carried_head FROM prs WHERE job_id = ?1",
+                "SELECT head, approved_head, carried_head FROM prs WHERE job_id = ?1",
                 [job],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let granted: Vec<String> = self
-            .conn
-            .prepare(
-                "SELECT head FROM grants WHERE job_id = ?1 AND what IN ('merge', 'through') AND given = 1 AND head IS NOT NULL",
-            )?
-            .query_map([job], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        let (approved, carried) = row.unwrap_or((None, None));
+        let Some((now, approved, carried)) = row else {
+            return Ok(Vec::new());
+        };
+        // 勾著的那格記的是哪一版：沒勾是外層的 `None`，勾了還沒記是裡層的。
+        let ticked = |what: &str| -> Result<Option<Option<String>>, StoreError> {
+            let sql = "SELECT head FROM grants WHERE job_id = ?1 AND what = ?2 AND given = 1";
+            Ok(self
+                .conn
+                .query_row(sql, params![job, what], |r| r.get(0))
+                .optional()?)
+        };
+        let through = ticked("through")?;
+        let on = through.is_some();
+        // 做到好自己過的只認過關那一版：你更早按過的可能是你退回過的那版（退回不清 `approved_head`）。
+        if through.flatten().as_deref() == Some(now.as_str()) {
+            return Ok(vec![now]);
+        }
+        // 程式自己記的（做到好過關的、自己併主分支的）換了新版就不算：沒有人看過。拿掉 `tests/store_through.rs` 會紅。
+        let carried = carried.filter(|h| *h == now);
+        // 做到好開著時〔檢查過了就自己合〕那個勾在畫面上看不到：替舊版勾的不算。
+        let merge = ticked("merge")?.flatten().filter(|h| !on || *h == now);
         let mut out = Vec::new();
-        for h in approved.into_iter().chain(granted).chain(carried) {
+        for h in approved.into_iter().chain(merge).chain(carried) {
             if !out.contains(&h) {
                 out.push(h);
             }

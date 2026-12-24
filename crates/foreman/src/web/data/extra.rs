@@ -67,7 +67,7 @@ pub struct Extra {
 }
 
 /// 畫面要的每一句，與提醒裡怎麼叫它：頁頂是給人看的，不寫資料檔裡的英文名。
-/// 刪掉的測試不在這裡，畫面沒有要；其他要跟 `said::LINE_NAMES` 一樣（`tests/web_data.rs` 比）。
+/// 刪掉的測試、「要不要先給你看」不在這裡，畫面沒有要（後面那句帶在停在合併的原因裡）；其他要跟 `said::LINE_NAMES` 一樣（`tests/web_data.rs` 比）。
 pub const LABELS: &[(&str, &str)] = &[
     ("asks", "在問什麼"),
     ("want", "你要的"),

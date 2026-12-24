@@ -165,6 +165,10 @@ const PINNED: &[(&str, &str)] = &[
         "030_through",
         "f27aa5b4f580b0c1d65758ff156907b2e61589c2bc4d8f302857ae9fe33f9670",
     ),
+    (
+        "031_pr_latest",
+        "44c72f40b72d794d25061632eda46e4ec05d3cdc65cd062afa49b3ba7db4dc81",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -262,6 +266,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (28, BUILT_V18),
     (29, BUILT_V18),
     (30, BUILT_V18),
+    (31, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -731,6 +736,36 @@ fn filled_rows_close_like_any_other() {
     assert_eq!(rows, vec![(4, None)], "沒有列的那件收下結果後列不對");
 }
 
+/// 第 31 版的 `prs` 多 `latest`：第 30 版的樣本升上來，原本的欄位一欄不差、`latest` 都是 0（沒確認過，不會自己合）。
+#[test]
+fn prs_keep_their_columns_and_are_not_latest_yet() {
+    let dir = temp_dir("mig-latest");
+    let mut conn = Connection::open(dir.join("foreman.db")).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..30]).unwrap();
+    conn.execute_batch(&std::fs::read_to_string(sample_path(30)).unwrap())
+        .unwrap();
+    let rows = |conn: &Connection| -> Vec<String> {
+        let mut stmt = conn.prepare("SELECT * FROM prs").unwrap();
+        let n = stmt.column_count();
+        stmt.query_map([], |r| {
+            (0..n)
+                .map(|i| {
+                    r.get::<_, rusqlite::types::Value>(i)
+                        .map(|v| format!("{v:?}"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap()
+        .map(|r| r.unwrap().join("|"))
+        .collect()
+    };
+    let before = rows(&conn);
+    assert!(!before.is_empty(), "樣本裡沒有 PR");
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    let after: Vec<String> = (before.iter()).map(|r| format!("{r}|Integer(0)")).collect();
+    assert_eq!(rows(&conn), after);
+}
+
 /// 第 15 版把 `runs` 整張重建：每份舊樣本先升到第 14 版、記下每一列每一欄，再升一號，一列不少、一欄不差，
 /// 只多一個空的 `doing`。搬資料那句漏抄一欄（例如 `worker_pid`）這裡就紅。
 #[test]
@@ -1094,7 +1129,7 @@ INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
 INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4,
-  '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]');
+  '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]', 1);
 INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);

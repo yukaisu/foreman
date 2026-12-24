@@ -17,6 +17,7 @@
 //!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。
 //! 7. 表的 `sets` 有列 `outside`、`scope_note` 才算有沒有超出小修的範圍（`out_of_scope`）：這時還沒推上 GitHub。
 //!    專案登記的檢查腳本也算超出：合進去之後每一件工作都照新的那版判紅綠。只認登記的那一個檔，它再叫起來的認不出。
+//!    有列 `guarded` 才交同一種檔是哪幾個（`judging_files`）：一般工作不擋，只在開著〔做到好〕時停在合併。
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
@@ -40,6 +41,9 @@ pub const CHANGED_LINES: &str = "changed_lines";
 /// 改到小修不能改的地方沒有，與給人看的為什麼停、程式在哪（三行，畫面照行拆：為什麼、在哪、抓回你的 repo 的指令）。
 pub const OUTSIDE: &str = "outside";
 pub const SCOPE_NOTE: &str = "scope_note";
+/// 改到決定檢查怎麼跑的檔（`.github/` 底下、專案登記的檢查腳本）是哪幾個；沒改到是空字串。
+/// 〔做到好〕靠它停在合併（`store/grant.rs` 的 `through_stop`）。
+pub const GUARDED: &str = "guarded";
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
@@ -160,6 +164,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Value::Int(i64::try_from(lines).unwrap_or(i64::MAX)),
         );
     }
+    if order.sets.iter().any(|s| s == GUARDED) {
+        let paths = changed_paths(control, &p.branch)?;
+        let (ci, script) = judging_files(&paths, p.checks.as_deref().map(git_path).as_deref());
+        facts.insert(
+            GUARDED.to_string(),
+            Value::Str(names(&[ci, script].concat())),
+        );
+    }
     if order.sets.iter().any(|s| s == OUTSIDE || s == SCOPE_NOTE) {
         // 改動已經存好才判：沒登記停下時，AI 寫的不會不見，登記完重試就接著走。
         let Some(ui) = &p.ui_paths else {
@@ -200,14 +212,13 @@ fn out_of_scope(paths: &[String], checks: Option<&str>, ui: &[String]) -> Option
             .filter(|p| want(p))
             .collect()
     };
-    let ci = hit(&|p| p.starts_with(CI_DIR));
+    let (ci, script) = judging_files(paths, checks);
     if !ci.is_empty() {
         return Some(format!(
             "改到 GitHub 自動檢查的設定：{}。推上去 GitHub 就可能照新的跑，所以還沒推",
             names(&ci)
         ));
     }
-    let script = hit(&|p| Some(p) == checks);
     if !script.is_empty() {
         return Some(format!(
             "改到這個專案登記的檢查腳本：{}。合進去之後每一件工作都照新的檢查，小修不能改它。還沒推上 GitHub",
@@ -221,6 +232,15 @@ fn out_of_scope(paths: &[String], checks: Option<&str>, ui: &[String]) -> Option
         })
     });
     (!seen.is_empty()).then(|| format!("改到畫面：{}。還沒推上 GitHub", names(&seen)))
+}
+
+/// 決定檢查怎麼跑的檔：`.github/` 底下的、登記的那支腳本（`checks`）。比的是整件工作跟主分支的差別，前幾輪改到的也算。
+fn judging_files<'a>(paths: &'a [String], checks: Option<&str>) -> (Vec<&'a str>, Vec<&'a str>) {
+    let all = || paths.iter().map(String::as_str);
+    (
+        all().filter(|p| p.starts_with(CI_DIR)).collect(),
+        all().filter(|p| Some(*p) == checks).collect(),
+    )
 }
 
 /// 超出範圍的原因最多列幾個檔名：卡上只要看得出是哪一類，全部的檔在分支上看得到。常常要去翻分支才知道改到哪時再加大。

@@ -17,7 +17,7 @@ use crate::store::said::Image;
 pub use crate::store::said::{Answered, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::TEXT_KINDS;
+use foreman_core::said::{LOOK_FIRST_NO, TEXT_KINDS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -383,6 +383,8 @@ pub struct Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_first: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<String>,
@@ -417,6 +419,7 @@ impl Summary {
             how: Some(how).filter(|h| !h.is_empty()),
             not_doing: line(self.not_doing),
             review_note: line(self.review_note),
+            look_first: line(self.look_first),
             outcome: line(self.outcome),
             changes: line(self.changes),
             checks: line(self.checks),
@@ -425,6 +428,8 @@ impl Summary {
     }
 
     /// 沒交的那幾句沿用 `before` 的。整個拆開寫：之後多一句，這裡漏了就編不過。
+    /// 「要不要先給你看」例外：`before` 說過要看，這一輪改口成「不用」也留 `before` 的。補正是為了別的東西重交整張表，
+    /// 順手填的「不用」蓋掉它，開著〔做到好〕就會自己合。
     fn fill_from(&mut self, before: Summary) {
         fn keep<T>(now: &mut Option<T>, old: Option<T>) {
             if now.is_none() {
@@ -438,6 +443,7 @@ impl Summary {
             how,
             not_doing,
             review_note,
+            look_first,
             outcome,
             changes,
             checks,
@@ -449,6 +455,11 @@ impl Summary {
         keep(&mut self.how, how);
         keep(&mut self.not_doing, not_doing);
         keep(&mut self.review_note, review_note);
+        let no = |s: &String| s.trim() == LOOK_FIRST_NO;
+        if look_first.as_ref().is_some_and(|s| !no(s)) && self.look_first.as_ref().is_some_and(no) {
+            self.look_first = None;
+        }
+        keep(&mut self.look_first, look_first);
         keep(&mut self.outcome, outcome);
         keep(&mut self.changes, changes);
         keep(&mut self.checks, checks);
@@ -970,7 +981,9 @@ pub struct AiError {
     pub startup_failure_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<String>,
-    /// 停下的種類：伺服器或連線出錯、沒登入都是 `api_error`。
+    /// 停下的種類：伺服器或連線出錯、沒登入都是 `api_error`。模型判斷沒開著時不抄，這一欄是空的；停下的原因照樣印得出原值。
+    /// 檢查新版 Claude Code 時也沒開著，那時斷線會記成「這版不能用」而不是「沒查成」：照樣用舊版、首頁會提醒，先不改。
+    /// 什麼時候回來改：停下的原因真的看到斷線、又沒開模型判斷時。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_reason: Option<String>,
     /// 沒有狀態碼時是哪一種（`connection_failed`、`no_credential`…）；有狀態碼時 Claude Code 不寫。
