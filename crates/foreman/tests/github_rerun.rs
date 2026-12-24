@@ -210,11 +210,11 @@ fn a_moved_main_is_checked_here_and_merged() {
         |again, r| {
             let order = r.order();
             let mut left = *again;
-            // 併主分支時的「重試中」，開跑前要拿掉：跑很久，畫面會一直掛著舊的那句。
+            // 上一輪斷線留下的「重試中」，開跑前要拿掉：跑很久，畫面會一直掛著舊的那句。
             let retry = order.dir.as_ref().unwrap().join(RETRY_FILE);
             let done = r.act_with(&order, &mut |r, m| {
                 match m {
-                    "merge:pushed" => std::fs::write(&retry, "{}").unwrap(),
+                    "ci:looked" => std::fs::write(&retry, "{}").unwrap(),
                     "checks:first" => assert!(!retry.exists(), "還掛著重試中"),
                     _ => {}
                 }
