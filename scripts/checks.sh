@@ -75,6 +75,7 @@ if [ "$mode" = small ]; then
       : > "$tmp/skip"
     fi
   elif [ -n "$base" ]; then
+    rm -f "$out/result.txt" # 上面看到 --list 就沒刪；它可能是被當成 --base 的值
     echo "比不出跟 $base 差在哪：沒有這個提交，或程式抓得不夠深" >&2
     exit 2
   else
@@ -108,6 +109,7 @@ which_red() {
 
 # 每一步自己一組（set -m），這支被叫停時整組一起停：不然測試會繼續跑、一直拿著整台電腦共用的鎖；
 # 按 Ctrl-C 也會被當成「這一步紅了」，接著往下跑，最後還可能印「全過」。
+# test-parallel.sh 也有一份 together 與 stopped（它要能自己單獨跑），改這裡時那邊一起看。
 group=""
 together() {
   set -m
@@ -120,8 +122,10 @@ together() {
   return "$rc"
 }
 stopped() {
-  echo "被叫停了：正在跑的那一步一起停" >&2
+  # 先停再說話：輸出接的 `tail` 已經被 Ctrl-C 收掉、或終端機關了時，寫不出去，走不到後面。
+  trap '' PIPE
   if [ -n "$group" ]; then kill -TERM -- "-$group" 2> /dev/null || true; fi
+  echo "被叫停了：正在跑的那一步一起停" >&2 || true
   exit "$1"
 }
 trap 'stopped 129' HUP

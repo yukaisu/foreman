@@ -33,15 +33,13 @@
 #   - 編譯不排隊：這套跑到一半時在同一個資料夾改程式重編，前後會跑到兩版程式。等跑完再改。
 set -euo pipefail
 
+red="$(realpath "$(dirname "$0")/..")/target/checks/red-tests.txt"
 usage() {
+  rm -f "$red"
   echo "$1" >&2
   echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔]" >&2
   exit 2
 }
-# 先刪上一次的紅名單：這次停在參數、編譯或哪裡，都不會被當成這次紅的。
-red="$(realpath "$(dirname "$0")/..")/target/checks/red-tests.txt"
-rm -f "$red"
-
 list_file=""
 expect=""
 skip_file=""
@@ -74,6 +72,10 @@ if [ -n "$expect" ] && [ -z "$list_file" ]; then
 fi
 if [ -n "$skip_file" ] && [ -n "$only_file" ]; then usage "--skip 與 --only 只能擇一"; fi
 if [ -n "$only_file" ] && ! grep -q . "$only_file"; then usage "--only 的名單是空的：$only_file"; fi
+named=""
+if [ -n "$skip_file$only_file" ]; then named=$(grep . "${skip_file:-$only_file}" || true); fi
+# 刪上一次的紅名單：這次停在參數、編譯或哪裡，都不會被當成這次紅的。名單先讀進來才刪，拿紅名單當 --only 也行。
+rm -f "$red"
 
 # 鎖檔寫相對路徑時照叫的人所在的資料夾算，所以在換資料夾之前先換成完整路徑。
 TEST_PARALLEL_LOCK=$(realpath -m "${FOREMAN_TEST_LOCK:-/tmp/foreman-full-test.lock}")
@@ -199,9 +201,9 @@ list=${split%$'\n'}
 # 照名單留下要跑的。名字先對過一次：打錯字、改了檔名時要停下來，不能默默少跑。
 later=0
 left_out=" "
-if [ -n "$only_file" ] || { [ -n "$skip_file" ] && grep -q . "$skip_file"; }; then
+if [ -n "$named" ]; then
   printf '%s\n' "$list" | cut -f3 > "$run/shows"
-  grep . "${skip_file:-$only_file}" > "$run/named" || true
+  printf '%s\n' "$named" > "$run/named"
   odd=$(grep -vxF -f "$run/shows" "$run/named" || true)
   if [ -n "$odd" ]; then
     echo "名單上有不認得的測試檔：$(printf '%s\n' "$odd" | awk 'NR > 1 { printf "、" } { printf "%s", $0 }')" >&2
@@ -312,8 +314,10 @@ together() {
   return "$rc"
 }
 stopped() {
-  echo "被叫停了：正在跑的測試一起停" >&2
+  # 先停再說話：輸出接的 `tail` 已經被 Ctrl-C 收掉、或終端機關了時，寫不出去，走不到後面。
+  trap '' PIPE
   if [ -n "$group" ]; then kill -TERM -- "-$group" 2> /dev/null || true; fi
+  echo "被叫停了：正在跑的測試一起停" >&2 || true
   exit "$1"
 }
 trap 'stopped 129' HUP

@@ -587,8 +587,8 @@ fn killing_only_the_script_stops_everything() {
         .arg("--list")
         .arg(list)
         .env("FOREMAN_TEST_LOCK", &lock)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let started = || std::fs::read_to_string(dir.join("marks/started")).unwrap_or_default();
@@ -597,6 +597,8 @@ fn killing_only_the_script_stops_everything() {
         assert!(Instant::now() < until, "30 秒還沒起滿 {JOBS} 個");
         std::thread::sleep(Duration::from_millis(20));
     }
+    // 讀輸出的那頭先走（接的 `tail` 被收掉、終端機關了）：說不出話也要停得下來。
+    drop((script.stdout.take(), script.stderr.take()));
     let kill = Command::new("kill").arg(script.id().to_string()).status();
     assert!(kill.unwrap().success());
     assert_eq!(script.wait().unwrap().code(), Some(143));
@@ -869,6 +871,22 @@ fn only_the_named_files_run() {
     let (ran, red) = run_named("tp-only-red", "--only", "fake/a\n");
     assert_eq!(ran.code, Some(1), "{}", ran.all);
     assert_eq!(red.as_deref(), Some("fake/a\n"));
+}
+
+/// 拿它自己寫的紅名單來重跑：名單先讀進來才刪。
+#[test]
+fn its_own_red_list_can_be_used_as_only() {
+    let dir = scratch("tp-own-red");
+    let list = write_fakes(&dir, &[fake("a", "exit 1"), fake("b", "touch \"$M/$N\"")]);
+    let red = dir.join("target/checks/red-tests.txt");
+    let list = list.to_str().unwrap();
+    assert_eq!(run_script(&dir, &["--list", list]).code, Some(1));
+    let again = ["--list", list, "--only", red.to_str().unwrap()];
+    std::fs::remove_file(dir.join("marks/b")).unwrap();
+    let ran = run_script(&dir, &again);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(!ran.marks().join("b").exists(), "{}", ran.all);
+    assert_eq!(std::fs::read_to_string(&red).unwrap(), "fake/a\n");
 }
 
 /// 名單沒東西可跑、名字不認得：停下，不能變成少跑還算過，也不能留著上一次的紅名單。

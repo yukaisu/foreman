@@ -34,7 +34,7 @@ const WEB = [`${SRC}web/`, 'web/format/', 'examples/tables/next/demo-gates.toml'
 // 同一個檔兩次在大檢查才紅、小檢查都沒挑到：把它的路徑加寬。單檔平常不到 10 秒了就拿掉。
 // guard_prints、store_migrations 也在 10 秒上下，刻意不放：前者歷來最常抓到問題，每次都跑。
 const LONG = {
-  redteam_run: ['scripts/redteam', 'web/tests/redteam', 'tables/redteam.toml', 'tables/prompts/redteam'],
+  redteam_run: ['scripts/redteam', 'scripts/stage-args.mjs', 'web/tests/redteam', 'tables/checks/', 'tables/redteam.toml', 'tables/prompts/redteam'],
   claude_check: [...CLAUDE, `${SRC}worker/claude`],
   claude_versions: [...CLAUDE, `${SRC}cmd_versions.rs`],
   cli_run_claude: [...CLAUDE, `${SRC}cmd_run.rs`],
@@ -79,7 +79,8 @@ const LONG = {
 // 久的測試讀了、但刻意不認領的檔：`測試檔 路徑` → 理由。
 const ONLY_UPGRADE = '只從那個資料夾讀改版表與它指到的提示詞，兩個都已經認領';
 const READS_ANYWAY = {
-  'redteam_run .': '只拿 repo 根目錄當工作資料夾，叫的那支與它用到的已經認領',
+  'redteam_run .': '拿 repo 根目錄當工作資料夾。它只跟 web-check.mjs 借找瀏覽器的函式，那支與 web/js/ 不認領，由網頁測試與瀏覽器檢查驗',
+  'small_fix_flow tables': '只從那個資料夾讀小修表與它指到的檔，已經認領',
   'stage_four_walk tables': '整個資料夾抄一份，走的只有 code-change.toml 與它指到的檔，已經認領',
   'upgrade_hundred tables': ONLY_UPGRADE,
   'job_upgrade tables': ONLY_UPGRADE,
@@ -178,8 +179,12 @@ function readsOf(texts) {
       const scope = text.slice(m.index + m[0].length).split(/\n}/)[0];
       if (fn && !arg) { fns.set(fn, path); continue; }
       if (fn && new RegExp(String.raw`^\s*\.join\(${arg}\)\s*$`).test(scope)) { taking.set(fn, path); continue; }
-      if (kept && new RegExp(String.raw`\b${kept}\s*\.join\(\s*(?:format!\(\s*)?"`).test(scope)) chase(scope, String.raw`\b${kept}\b(?=\s*\.join\()`, path);
-      else out.add(path);
+      if (!kept) { out.add(path); continue; }
+      // 每次用到都看：接了寫死的字就往下跟，其他用法（傳給別的函式、當工作資料夾）看不出讀什麼。
+      const literal = String.raw`\s*\.join\(\s*(?:format!\(\s*)?"`;
+      chase(scope, String.raw`\b${kept}\b(?=${literal})`, path);
+      const used = (after) => new RegExp(String.raw`\b${kept}\b${after}`).test(scope);
+      if (used(`(?!${literal})`) || !used('')) out.add(path);
     }
   };
   for (const [file, text] of texts) {
@@ -191,9 +196,9 @@ function readsOf(texts) {
     const known = new RegExp(String.raw`${START}|env!\("CARGO_MANIFEST_DIR"\),\s*"\/|"\{\}\/[^"]+",\s*env!\("CARGO_MANIFEST_DIR"\)`, 'g');
     if (text.replace(known, '').includes('env!("CARGO_MANIFEST_DIR")')) out.add('.');
   }
-  for (const [name, base] of fns) for (const text of texts.values()) chase(text, String.raw`\b${name}\(\)(?=\s*\.join\()`, base);
+  for (const [name, base] of fns) for (const text of texts.values()) chase(text, String.raw`(?<!fn )\b${name}\(\)`, base);
   for (const [name, base] of taking) for (const text of texts.values()) {
-    for (const m of text.matchAll(new RegExp(String.raw`(?<!fn )\b${name}\(\s*(?:"([^"]*)")?`, 'g'))) out.add(m[1] ? under(base, m[1]) : base);
+    for (const m of text.matchAll(new RegExp(String.raw`(?<!fn )\b${name}\b(?:\(\s*"([^"]*)")?`, 'g'))) out.add(m[1] ? under(base, m[1]) : base);
   }
   return [...out].filter((p) => !`${p}/`.startsWith(TESTS));
 }

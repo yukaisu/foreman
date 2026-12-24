@@ -395,13 +395,23 @@ fn a_broken_picker_runs_every_long_test() {
     );
 }
 
+/// 只列不跑：上一次的結果還在。
+#[test]
+fn listing_keeps_the_last_result() {
+    let s = Site::new("list");
+    s.write("target/checks/result.txt", "全過\n");
+    assert_eq!(s.run(&["full", "--list"], &[]).last(), "全過");
+}
+
 /// 叫停就停：正在跑的那一步一起停，後面的不跑、不留結果；不能當成「這一步紅了」再跑一次。
 /// Ctrl-C 送給整組，`kill` 只送給腳本自己，兩種都要。
 #[test]
 fn stopping_it_stops_the_running_step() {
     use std::os::unix::process::CommandExt;
     let s = Site::new("stop");
-    for (signal, whole_group, code) in [("INT", true, 130), ("TERM", false, 143)] {
+    for (signal, whole_group, code) in
+        [("INT", true, 130), ("TERM", false, 143), ("HUP", true, 129)]
+    {
         let log = s.dir.join("stop.log");
         std::fs::write(&log, "").unwrap();
         s.write("target/checks/result.txt", "全過\n");
@@ -412,8 +422,8 @@ fn stopping_it_stops_the_running_step() {
             .env("PATH", format!("{}:{path}", s.dir.join("bin").display()))
             .env("LOG", &log)
             .env("SLOW", "test-parallel")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .process_group(0)
             .spawn()
             .unwrap();
@@ -427,6 +437,8 @@ fn stopping_it_stops_the_running_step() {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        // 讀輸出的那頭先走（`checks.sh | tail` 按 Ctrl-C、關終端機都是這樣）：說不出話也要停得下來。
+        drop((child.stdout.take(), child.stderr.take()));
         let to = format!("{}{}", if whole_group { "-" } else { "" }, child.id());
         let sent = Command::new("kill")
             .args(["-s", signal, "--", &to])
@@ -675,6 +687,7 @@ fn bad_arguments_exit_two() {
         &["small", "--bogus"],
         &["small", "--base"],
         &["small", "--base", "nope"],
+        &["small", "--base", "--list"],
         &["full", "--base", "HEAD"],
     ] {
         s.write("target/checks/result.txt", "全過\n");
@@ -797,7 +810,10 @@ fn problems_in_the_list_are_named() {
         s.reset();
     }
     // 看不出是哪個檔的寫法也要說，不能當成沒讀。
+    let top = format!("fn top() -> PathBuf {{\n    {root}.join(\"../..\")\n}}\n");
     for text in [
+        format!("{top}fn a() {{\n    run().current_dir(top());\n}}\n"),
+        format!("{top}fn a() {{\n    let r = top();\n    helper(&r);\n}}\n"),
         format!("fn a() {{\n    let top = {root}.join(\"../..\");\n    for f in [\"docs/guide.md\"] {{\n        read(top.join(f));\n    }}\n}}\n"),
         "fn a() {\n    let d = env!(\"CARGO_MANIFEST_DIR\");\n    read(format!(\"{d}/../../docs/guide.md\"));\n}\n".into(),
         format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    file(name);\n}}\n"),
