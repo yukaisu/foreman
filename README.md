@@ -2234,7 +2234,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
 沒給也沒記過、不是完整路徑、上一層不在（硬碟沒接上）、路徑裡有 `%`、`$`、`"`、`\`，或換了位置但本機保護清單還寫著舊的，都不換。刻意沒有「不備份照樣換」的開關：那顆硬碟壞了又急著換，就把這個變數改成別的資料夾。
 
-整個約 6 分鐘（編譯加真瀏覽器檢查），重起後碰到重驗 Claude Code 再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
+整個約 4 分鐘（編譯加真瀏覽器檢查），重起後碰到重驗 Claude Code 再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
 
 換新版的步驟（promote 照這裡做，`crates/foreman/tests/stage_script.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
 
@@ -2246,7 +2246,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到最後一行 `Finished`。
 
-2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 兩種同時跑，約 4 分鐘；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
+2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 兩種同時跑，約 2 分鐘；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
 
    ```
    node scripts/web-check.mjs --out target/web-shots-promote/fixtures
@@ -2327,7 +2327,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 | 把現在這個 commit 裝進測試環境 | `scripts/stage.sh deploy` | 約 2 分鐘；重起後碰到重驗 Claude Code 再加約 3 分半（等法跟 promote 一樣） |
 | 在測試環境走一輪真的練習工作 | `node scripts/stage-walk.mjs` | 約 15 分鐘，AI 慢時 40～60 分鐘，用訂閱額度 |
 | 看測試環境好不好、這個 commit 過了沒 | `scripts/stage.sh status` | 幾秒 |
-| 換正式版 | `scripts/stage.sh promote` | 約 6 分鐘（碰到重驗約 10 分鐘），見上面「換新版之前先試跑」 |
+| 換正式版 | `scripts/stage.sh promote` | 約 4 分鐘（碰到重驗約 8 分鐘），見上面「換新版之前先試跑」 |
 
 跟正式那套分開的東西：
 

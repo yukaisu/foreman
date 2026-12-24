@@ -344,14 +344,14 @@ cmd_promote() {
 	cd "$REPO"
 	# 下面這幾步就是 README「換新版之前先試跑」的步驟，一邊改另一邊要跟著改。
 	cargo build --release --locked -p foreman
-	# 真瀏覽器檢查剛編出來的這一份，兩種同時跑約 4 分鐘；沒過就停，正式那套還沒被碰到。
-	# 只停掉這支腳本時，那兩支可能還在跑（最多約 4 分鐘）：先等它們結束再重跑。
+	# 真瀏覽器檢查剛編出來的這一份，兩種同時跑約 2 分鐘；沒過就停，正式那套還沒被碰到。
+	# 只停掉這支腳本時，那兩支可能還在跑（最多約 2 分鐘）：先等它們結束再重跑。
 	# 呼叫的人 shell 裡設的 Node 外掛不該影響換版檢查。
 	unset NODE_OPTIONS
 	rm -rf target/web-shots-promote
 	mkdir -p target/web-shots-promote
 	local fixtures real bad=()
-	say "用真瀏覽器檢查新首頁（兩份同時跑，約 4 分鐘）"
+	say "用真瀏覽器檢查新首頁（兩份同時跑，約 2 分鐘）"
 	node scripts/web-check.mjs --out target/web-shots-promote/fixtures >target/web-shots-promote/fixtures.txt 2>target/web-shots-promote/fixtures.err &
 	fixtures=$!
 	node scripts/web-check.mjs --foreman target/release/foreman --out target/web-shots-promote/real >target/web-shots-promote/real.txt 2>target/web-shots-promote/real.err &
