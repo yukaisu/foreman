@@ -1843,22 +1843,41 @@ async function checkFixes(browser, srvUrl, doc) {
   }, { expectNet: true });
   // 時鐘往後撥 91 秒（每 30 秒換一次字；只撥 61 秒時，剛好在打開後重拿過一次整包的話，第 60 秒那次還差幾毫秒才滿一分鐘）：「等了多久」「多久沒動」的字照元素帶的時間換新；打開著的目標下拉還是同一個元素、焦點還在（沒有整片重畫）。
   await add(at('normal'), '時間的字自己更新', async (page) => {
-    // 通知那條線連上時頁面會再拿一次整包：等它回來、處理完才撥。還沒回來就撥的話，等 15 秒沒回算斷線的計時也被撥過，
-    // 頁面會重畫總表、洗掉下拉（不是換字造成的）。這段不擋通知那條線，才走得到「再拿一次、內容沒變就不重畫」。
+    // 撥時鐘途中不能有整包還沒回來：等 15 秒沒回算斷線的計時也被撥過，頁面會重畫總表、洗掉下拉（不是換字造成的）。
+    // 假資料裡在等 10 秒的，到期時頁面會自己再拿一次整包，撥 91 秒一定碰到：把到期往後推 10 分鐘，倒數照樣每秒跑。
+    // 通知那條線連上時也會再拿一次：先壓住，抓好下拉才放行、等它回來再撥，「內容沒變就不重畫」才驗得到。
+    let asked = 0;
     let packs = 0;
+    let release;
+    const gate = new Promise((ok) => (release = ok));
     page.on('requestfinished', (r) => new URL(r.url()).pathname.endsWith('/api/home') && packs++);
     await page.clock.install();
+    await page.route('**/api/home*', async (route) => {
+      const again = ++asked > 1;
+      const res = await route.fetch();
+      const snap = await res.json();
+      for (const x of snap.jobs.flatMap((j) => j.held ?? [])) if (Number.isFinite(x.until)) x.until += 600_000;
+      if (again) await gate;
+      await route.fulfill({ response: res, json: snap });
+    });
     await page.reload({ waitUntil: 'load' });
     if (!(await waitReady(page))) return ['頁面沒畫完'];
-    for (const until = Date.now() + 5000; packs < 2 && Date.now() < until; ) await page.waitForTimeout(50);
-    if (packs < 2) return ['5 秒內沒有再拿一次整包（通知那條線沒連上）'];
-    await page.waitForTimeout(500);
+    // 平常不到 1 秒就來；等 10 秒是給機器忙時的，常常等滿才放寬。
+    const reach = async (now) => {
+      for (const until = Date.now() + 10_000; now() < 2 && Date.now() < until; ) await page.waitForTimeout(50);
+      return now() >= 2;
+    };
+    const asks = await reach(() => asked);
     const read = () => page.$$eval('#board [data-ago]', (els) => els.map((e) => [e.dataset.agoKind, Number(e.dataset.ago), e.textContent]));
     const before = await read();
     await page.evaluate(() => {
       window.__sel = document.querySelector('#board select[data-button="B35"]');
       window.__sel.focus();
     });
+    release();
+    if (!asks) return ['10 秒內沒有再拿一次整包（通知那條線沒連上）'];
+    if (!(await reach(() => packs))) return ['再拿一次的整包 10 秒內沒回來'];
+    await page.waitForTimeout(500); // 回來之後頁面還要比對、決定重不重畫，幾毫秒的事；留半秒給機器忙時
     await page.clock.runFor(91_000);
     const after = await read();
     const bad = [];
