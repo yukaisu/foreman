@@ -285,7 +285,7 @@ function summaryBody(job, data, ctx) {
       break;
     case 'confirm_direction': {
       const w = none;
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(data?.risk)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(job, data?.risk)));
       break;
     }
     case 'confirm_start': {
@@ -459,19 +459,18 @@ function testsBody(job, t, ctx) {
   return [head, ...extra, ...(red.length ? [redSec, skipSec, flakySec] : [skipSec, flakySec, redSec])];
 }
 
-// 方向確認頁的「風險」：高低照 value，會不會停下給你看照 will_stop（後端照步驟表算，不看高低猜）。
+// 方向確認頁的「風險」：高低照 value，會不會停下給你看照 will_stop（後端照步驟表算，不看高低猜）；
+// 做到好開著時不看 will_stop，那個只照步驟表算，不知道計畫審過會自己過。
 // AI 寫的理由當純文字放；你在這裡改高的不放 AI 那句（那句是它標低的理由）。沒標風險不寫這一行。
-function riskLine(risk) {
+function riskLine(job, risk) {
   if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
   const level = risk.value === 'low' ? '低' : '高';
   const why = risk.by_you === true ? null : str(risk.why);
   const first = risk.by_you === true
     ? [h('b', {}, level), '（你在這裡改的）。']
     : why ? [h('b', {}, level), `：${why.replace(/[。.]$/, '')}。`] : [h('b', {}, level), '。'];
-  const stop = risk.will_stop === true
-    ? ['計畫寫好會先停下給你看。']
-    : risk.will_stop === false ? ['所以計畫寫好', h('b', {}, '不會再停下給你看'), '，審查過了就直接開始寫程式。'] : null;
-  return h('div', { class: 'risk' }, h('div', {}, ...first), stop ? h('div', {}, ...stop) : null);
+  const [say, bold, rest] = riskStop(job, risk) ?? [];
+  return h('div', { class: 'risk' }, h('div', {}, ...first), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
 
 // PR 裡不是控制程式推的提交：一句黃字、每個一行（點了到 GitHub 看那一個），再一句按下去會怎樣。只放在按得到合併的那三處。
@@ -635,6 +634,12 @@ export function skipSay(d) {
 export const startNote = (job) => `按〔開始〕AI 就直接改，沒有計畫要再看；${job.through ? '改好、檢查過、另一個 AI 審過就自己合進去' : '改好、審過會停下等你按〔合併〕'}。`;
 export const oversizeNote = (job) => `〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，${job.through ? '檢查過、另一個 AI 審過就自己合進去' : '最後還是等你按〔合併〕'}；按兩下才送出。`;
 // 在合併那關按〔退回去修〕會一起關掉做到好：開著時結果字多說一句。
+// 「風險」那格的停不停：[開頭, 粗體, 後面]，後兩個可以沒有；算不出來回 null，不寫這句。
+export function riskStop(job, risk) {
+  if (job.through) return ['做到好開著：計畫審過就往下做，不會停下給你看。'];
+  if (risk.will_stop === true) return ['計畫寫好會先停下給你看。'];
+  return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', '，審查過了就直接開始寫程式。'] : null;
+}
 export const sentBackSay = (job) => (job.through ? () => '完成：做到好停了，改完會停下給你看' : undefined);
 
 // 沒停下等你的工作的〔暫停〕：正在做的會把 AI 停下來，其他的只是移開。

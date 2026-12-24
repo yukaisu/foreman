@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { dropNotes, oversizeNote, pauseNote, retryNote, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { dropNotes, oversizeNote, pauseNote, retryNote, riskStop, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -343,4 +343,13 @@ test('做到好開著時：〔開始〕〔這次照樣審完合併〕不再說�
   }
   assert.equal(sentBackSay(on)(), '完成：做到好停了，改完會停下給你看');
   assert.equal(sentBackSay(off), undefined);
+});
+
+test('做到好開著時：方向確認頁的「風險」寫計畫不會停下給你看，不看 will_stop；沒開照 will_stop 寫', () => {
+  const on = { through: { at: 1, stopped: null } };
+  const off = { through: null };
+  for (const will_stop of [true, false, null]) assert.deepEqual(riskStop(on, { will_stop }), ['做到好開著：計畫審過就往下做，不會停下給你看。'], `will_stop ${will_stop}`);
+  assert.deepEqual(riskStop(off, { will_stop: true }), ['計畫寫好會先停下給你看。']);
+  assert.equal(riskStop(off, { will_stop: false }).join(''), '所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式。');
+  assert.equal(riskStop(off, { will_stop: null }), null);
 });

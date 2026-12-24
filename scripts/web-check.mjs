@@ -4684,6 +4684,8 @@ async function walkFlow(browser, f, out, look) {
     const going = await page.waitForFunction((s) => document.querySelector(`${s} .acts .thru`)?.textContent.startsWith('做到好中（'), row, { timeout: 10_000 }).then(() => true, () => false);
     if (!going) return [...bad, '走流程：按了〔做到好〕10 秒內列上沒寫「做到好中」'];
     if (!(await kindIs('方向確認'))) bad.push('走流程：按了〔做到好〕就不在方向確認了，該照樣等你按這一次');
+    const riskSays = await page.textContent('#panel .risk').catch(() => '（沒有這一格）');
+    if (!riskSays.includes('不會停下給你看')) bad.push(`走流程：做到好開著，「風險」還寫「${riskSays}」`);
     await look('flow-0-through-on', page);
     if (!(await click(b83, '〔停〕'))) return bad;
     if (!(await page.waitForFunction((s) => document.querySelector(s)?.textContent === '做到好', b83, { timeout: 10_000 }).then(() => true, () => false))) return [...bad, '走流程：按了〔停〕10 秒內沒變回〔做到好〕'];
