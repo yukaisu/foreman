@@ -724,3 +724,38 @@ fn a_daemon_left_by_a_test_does_not_keep_the_lock() {
         assert!(free, "{how}：鎖被測試起的常駐程式帶走了");
     }
 }
+
+/// 跑到一半測試名單不見了：剩下的檔算沒過、不起。不帶名字起 `all` 會變成每個檔各跑一次整套。
+#[test]
+fn a_file_whose_name_list_is_gone_is_not_run() {
+    let files = ["a", "b", "c", "d", "e", "f"];
+    let tests: Vec<String> = files.iter().map(|f| format!("{f}::one")).collect();
+    let all = format!(
+        "[ \"$1\" = --list ] || echo \"$2.\" >> \"$M/started\"\n{}",
+        fake_all(
+            &tests.join(" "),
+            &format!("rm -rf \"$(dirname \"$RESULTS\")/names\"; sleep 0.3; {REPORT_ALL}")
+        )
+    );
+    let ran = run_all("tp-no-names", &files, &all, &[]);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(ran.all.contains("測試名單不見了"), "{}", ran.all);
+    let started = std::fs::read_to_string(ran.marks().join("started")).unwrap();
+    assert!(
+        started.lines().all(|l| l.ends_with("::one.")),
+        "有檔不帶名字就起了：{started}"
+    );
+}
+
+/// 鎖檔寫相對路徑時，照叫的人所在的資料夾算，跟外面拿的是同一把。
+#[test]
+fn a_relative_lock_path_is_the_callers() {
+    let dir = scratch("tp-relative-lock");
+    let list = write_fakes(&dir, &[fake("a", "exit 0")]);
+    let mut cmd = queued(&dir, Path::new("lock"), &list, FLOCK_O);
+    cmd.current_dir(dir.join("bin"));
+    let ran = finish(&dir, cmd);
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+    assert!(dir.join("bin/lock").exists());
+    assert!(!dir.join("lock").exists(), "另外開了一把鎖，等於沒排隊");
+}
