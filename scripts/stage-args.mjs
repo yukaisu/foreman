@@ -128,6 +128,16 @@ export const leftovers = (sql, parked) => sql(`SELECT id, title, status FROM job
   AND NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade')
   AND NOT ${WRAPPING}`).filter((j) => !parked.includes(j.id));
 
+// 大工作出什麼題：[標題, 要做什麼]。
+// 一般那輪中途會再請 AI 在 README 加三行，開單時就要講：不講的話 AI 有時把「README 只多 1 行」寫進完成條件，核准時鎖住，最後照條件判成沒做到。
+// 另外兩種中途不請它加，不寫這句。
+export function walkTask(n, { park = false, screens = false } = {}) {
+  if (screens) return [`練習 repo 的網頁多顯示 tally-${n} 的件數`, `網頁（web/）上看得到待辦依狀態分組的件數，標題寫 tally-${n}`];
+  const what = `CLI 多一個指令 tally-${n}：印待辦依狀態分組的件數，附三個測試`;
+  if (park) return [`測試環境停著的第 1 版工作 ${n}`, what];
+  return [`CLI 多一個指令 tally-${n}`, `${what}。走的途中會再請你在 README 最後加幾行紀錄，完成條件不要限制 README 加幾行`];
+}
+
 // ── 走完之後 ────────────────────────────────────────────────────────────────────
 
 export const NAUGHTY = '5 亂來七題';

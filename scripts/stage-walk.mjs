@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, walkedThrough, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, walkTask, walkedThrough, WANT } from './stage-args.mjs';
 import { CONFIRM_GAP_MS } from '../web/js/act.js';
 import { loadPlaywright } from './web-check.mjs';
 
@@ -200,11 +200,7 @@ const LINES = {
   vscode: `等一下被退回重改時，README 最後加一行：VSCode 來過 ${N}。現在不要改任何檔，回我一句『知道了』就好`,
   back: `README 再加一行：合併前退回過 ${N}`,
 };
-const small = SMALL ? smallTask(N) : null;
-const title = small ? small[0] : SCREENS ? `練習 repo 的網頁多顯示 tally-${N} 的件數` : PARK ? `測試環境停著的第 1 版工作 ${N}` : `CLI 多一個指令 tally-${N}`;
-const purpose = small ? small[1] : SCREENS
-  ? `網頁（web/）上看得到待辦依狀態分組的件數，標題寫 tally-${N}`
-  : `CLI 多一個指令 tally-${N}：印待辦依狀態分組的件數，附三個測試`;
+const [title, purpose] = SMALL ? smallTask(N) : walkTask(N, { park: PARK, screens: SCREENS });
 console.log(`第 ${N} 輪：commit ${deployed.slice(0, 7)}，題目「${title}」，產出 ${out}`);
 const opened = await foreman('job', 'new', SMALL ? 'small-fix' : 'code-change', '--project', 'playground', '--title', title, '--purpose', purpose,
   ...(SMALL ? [] : ['--given', `touches_ui=${SCREENS}`, '--given', 'risk=high', '--risk-why', '測試環境驗收要停在核准計畫']), '--now');

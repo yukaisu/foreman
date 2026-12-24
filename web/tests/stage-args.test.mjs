@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut, walkedThrough } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, sevenPass, tryAgain, usedOut, walkTask, walkedThrough } from '../../scripts/stage-args.mjs';
 import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
@@ -191,4 +191,14 @@ test('停下時說清楚印的指令是正式那支：project、job 要換成測
   const why = notChecked(said, '/s/a$&b/bin/foreman');
   assert.match(why, /換成 \/s\/a\$&b\/bin\/foreman 再貼；叫你重裝服務的不要照貼/);
   assert.ok(why.endsWith(said), '它說的話照原樣印');
+});
+
+test('一般那輪的題目先講中途還會請它在 README 加幾行；停著的、改網頁的中途不加，題目不提', () => {
+  const [title, purpose] = walkTask(7);
+  assert.equal(title, 'CLI 多一個指令 tally-7');
+  assert.match(purpose, /^CLI 多一個指令 tally-7：/);
+  assert.match(purpose, /途中會再請你在 README 最後加幾行紀錄，完成條件不要限制 README 加幾行/);
+  assert.deepEqual(walkTask(7, { park: true }), ['測試環境停著的第 1 版工作 7', 'CLI 多一個指令 tally-7：印待辦依狀態分組的件數，附三個測試']);
+  assert.deepEqual(walkTask(7, { screens: true }), ['練習 repo 的網頁多顯示 tally-7 的件數', '網頁（web/）上看得到待辦依狀態分組的件數，標題寫 tally-7']);
+  assert.deepEqual(walkTask(7, { park: true, screens: true }), walkTask(7, { screens: true }), '兩個都帶時照改網頁的出題，跟以前一樣');
 });
