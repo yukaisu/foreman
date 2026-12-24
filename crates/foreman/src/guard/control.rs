@@ -197,7 +197,7 @@ fn sorted(table: &[(&str, &str)], one: &str, two: &str) -> bool {
 }
 
 /// 這次叫 `foreman` 是不是只看。
-fn reads(args: &[Word]) -> bool {
+pub(super) fn reads(args: &[Word]) -> bool {
     let (named, rest) = flags(args, &["--db"]);
     let (one, two) = (text(rest.first()), text(rest.get(1)));
     let only = |names: &str| named.iter().all(|f| listed(names, &f.name));
@@ -858,6 +858,17 @@ fn why(t: &Touch) -> String {
         How::Inside => format!(
             "{} 在受保護的位置（{place}），指令不能{act}它；{instead}",
             t.shown
+        ),
+        How::Astray => format!(
+            "這行換過資料夾，「{}」可能會碰到受保護的位置（{place}），例如前面的 cd 沒成功時；這行裡的檔名、cd 後面的資料夾都寫成完整路徑（不用 .. 開頭）",
+            t.shown
+        ),
+        How::Vague => format!(
+            "「{}」看不出指到哪（…是變數、指令的結果，或前面 cd 去的地方），可能是受保護的位置（{place}）；把 … 那段直接寫出來，或在這行最前面先寫 變數=值;",
+            t.shown
+        ),
+        How::Above if t.shown == "/" => format!(
+            "這行可能會{act}整台電腦的檔（含{place}）；用到變數的，把 變數=資料夾 寫在最前面、後面接 ;，要找檔就改在專案資料夾裡找"
         ),
         How::Above => format!(
             "{} 裡面有受保護的位置（{place}），不能整個{act}；路徑寫到你真的要的那個檔或資料夾",

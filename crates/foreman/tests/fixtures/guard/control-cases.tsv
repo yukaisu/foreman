@@ -1159,3 +1159,117 @@ no	foreman backup --to /mnt/x/b
 no	foreman service add-backups --backups /mnt/x/b
 no	rm -rf /mnt/disk/foreman-backups/20261225-000003-daily
 ok	cat /mnt/disk/foreman-backups/20261225-000003-daily/backup.json
+ok	cd /home/u/.local/share/foreman/foreman.db-work/j1/admin/backend && uv run ruff check . && cd /home/u/.local/share/foreman/foreman.db-work/j1/admin/frontend && pnpm run gen:api
+ok	cd /home/u/.local/share/foreman/foreman.db-work/j1/web && npm test; cd /home/u/.local/share/foreman/foreman.db-work/j1/api && cargo test
+ok	cd /tmp/x/review && uv run pytest > /tmp/x/full.log 2>&1
+ok	cd "$(git rev-parse --show-toplevel)" && cp a /home/u/.local/share/foreman/foreman.db-work/j1/b
+ok	DIR=/tmp/x; for d in "$DIR"/*/; do git -C "$d" status; done
+ok	DIR=/tmp/x; for d in "$DIR"/*/; do ls "$d"; done
+ok	for d in /tmp/x/*/; do git -C "$d" status; done
+ok	OUT=/tmp/x; NAME=a; git archive -o "$OUT/$NAME.json" HEAD
+ok	DIR=/tmp/x; cd "$DIR" && rm /home/u/.local/share/foreman/foreman.db-work/j1/foreman.db
+ok	n=3; sed -n "${n}p" a.py
+ok	D=/tmp/x/ex; git status --short && rm -rf $D && mkdir -p $D && cp a.csv $D/
+ok	pwdx 123
+ok	find . -name http11.py
+ok	foreman job show 3 --db ../../foreman.db | head
+no	pushd web && npm test && popd && cp a ../b
+no	cd /tmp/x && make && cd "$OLDPWD" && rm -rf ../j2
+no	cd /tmp/x && make && cd ~- && rm -rf ../j2
+no	pushd /tmp/x && cd /tmp/y && cd ~1 && rm -rf ../j2
+no	P=$(pwd) && cd /tmp/x && cd "$P" && rm -rf ../j2
+no	cd web && trap 'rm -rf ../j2' EXIT && cd ..
+no	cd web && bash -c 'cd "$OLDPWD"; rm -rf ../j2'
+no	cd "$X" && rm -rf ../j2
+no	A=(web); cd "${A[1]}" && touch ../x
+no	X=cd; [ -n "$y" ] && X=echo; $X web && touch ../x
+no	source f; cd /tmp/x && cd - && rm -rf ../j2
+no	cd "$(git rev-parse --show-toplevel)" && cp a ../b
+no	cd /tmp/x && f && rm -rf ../j2; f() { cd -; }
+no	f() { cd "$OLDPWD"; }; cd /tmp/x && f && rm -rf ../j2
+no	while true; do cd j2 && touch ../x && break; cd ..; done
+no	P=$PWD && cd /tmp/x && cd $P && rm -rf ../j2
+no	P=$PWD; cd /tmp/x && cd $P/.. && rm -rf j2/a
+no	for d in "$DIR"/*/; do git -C "$d" status; done
+no	for d in "$DIR"/*/; do ls "$d"; done
+no	for d in "$DIR"/*/; do git -C "$d" pull; done
+ok	ls "$DIR"
+no	ls "$DIR"/*/
+no	ls "$DIR"/*.json
+ok	cat "$DIR"/a.json
+no	git archive -o "$OUT/$NAME.json" HEAD
+ok	git archive -o "$OUT/x.json" HEAD
+no	cp a.json "$OUT/$NAME.json"
+no	cat "$OUT/$NAME.json"
+no	cd web && npm test; cd ../api && cargo test
+no	cd web && npm test && cd ../api && cargo test
+no	cd admin/backend && uv run ruff check . && cd ../frontend && pnpm run gen:api
+no	cd admin/backend && uv run ruff check . && cd ../frontend && pnpm gen:api
+no	cd /tmp/x/review && uv sync --frozen > ../sync.log 2>&1
+ok	cd web && npm test > ../test.log
+ok	cd web && npm test; cd .. && touch a
+no	cd web && npm test; cd ../api; touch a
+ok	for s in scripts/a.py:12 tests/b.py:30; do f=${s%%:*}; n=${s##*:}; sed -n "${n}p" $f; done
+no	git status --short && D=/tmp/x/ex && rm -rf $D && mkdir -p $D && cp a.csv $D/
+ok	D=/tmp/x/ex; rm -rf $D; mkdir -p $D
+ok	mv shots/*.json "$(cat p.txt)/"
+ok	P=$(find / -path '*httpcore/_sync/http11.py' | head -1)
+no	grep -rl x /home/u --include=monitors.json
+no	readlink /proc/123/cwd
+ok	foreman job show 3 --db ../../foreman.db
+ok	foreman job show 3 --db ~/.local/share/foreman/foreman.db
+ok	foreman job list --db=/home/u/.local/share/foreman/foreman.db
+ok	foreman --db ~/.local/share/foreman/foreman.db job list
+ok	foreman table list --db ~/.local/share/foreman/foreman.db
+no	foreman job show 3 --db ~/.ssh/id
+no	foreman job show 3 --db ../../foreman.db; sqlite3 ../../foreman.db x
+no	foreman job show 3 --db ../../foreman.db > ../../foreman.db
+no	cd nope; mkdir ../j99; cd ../j99; touch x
+no	mkdir ../j99 && cd ../j99 && touch x
+no	cd nope; mkdir -p ../j99/a; cd ../j99; touch x
+no	cd nope; cd ..; mkdir j99; cd j99; touch x
+no	cd nope; cp -r web ../j99; cd ../j99; touch x
+no	cd nope; git clone u ../j99; cd ../j99; touch x
+no	! cd web && cd ../.. && touch a
+漏	cd web || true && cd .. && touch j2/x
+no	(cd a); cd ../x && touch a > ../b
+no	false && cd web; rm -rf ../x
+no	cd web & cd .. && touch j2/x
+no	cd web | cat && touch ../x
+no	env -C /tmp/x true && echo a > ../b
+no	for D in web ..; do cd "$D" && touch ../x; done
+no	D=web; D=..; cd $D && touch j2/x
+no	cd /tmp/x && cd - && touch ../a
+no	cd "" && touch ../a
+no	pushd -n /tmp/x && touch ../a
+no	cd() { :; }; cd /tmp/x && touch ../a
+no	CDPATH=/y; cd x && cd ../.. && touch a
+no	cd ~/.ssh && ls; cat id
+no	cd /tmp/x && true; echo a > ../b
+no	{ cd /tmp/x; true; } && echo a > ../b
+no	if cd /tmp/x; then :; fi && echo a > ../b
+no	cd /tmp/x || cd .. && touch j2/x
+no	eval "cd /tmp/x" && touch ../a
+no	timeout 5 cd /tmp/x && touch ../a
+no	foreman() { sqlite3 "$4" x; }; foreman job show --db ../../foreman.db
+no	./foreman job show 3 --db ../../foreman.db
+no	foreman job show 3 --db ../../foreman.db-old
+no	foreman job show 3 --db ~/.local/share/foreman-stage/foreman.db
+no	foreman job approve 3 --db ../../foreman.db
+no	foreman job show 3 --db "$X/foreman.db"
+no	foreman job show 3 --db ../../foreman.db --db ~/.bashrc
+no	cargo run -p foreman -- job show 3 --db ../../foreman.db
+no	strace -o ../../foreman.db foreman job show 3
+no	O=$(echo --db); foreman job show 3 $O ../../foreman.db-old
+no	cd ../..; O=$(echo --db); foreman job show 3 $O foreman.db-old
+no	foreman job show 3 --db ../../foreman.db "$X" ../../foreman.db-old
+no	xargs -a a foreman job show 3 ../../foreman.db-old
+no	foreman table check ~/.local/share/foreman-stage/foreman.db
+ok	cd ../..; foreman job show 3
+ok	foreman job show 3 --db=../../foreman.db
+no	cd ../..; foreman job show 3; touch a
+ok	foreman job blocks 3 --db ../../foreman.db
+ok	foreman job discuss --job 3 --db ../../foreman.db
+no	foreman job split 3 --db ../../foreman.db
+no	foreman job talk 3 --note x --db ../../foreman.db
+no	foreman job discuss --job 3 --db ../../foreman.db-old

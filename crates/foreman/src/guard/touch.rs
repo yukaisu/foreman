@@ -34,6 +34,10 @@ pub enum How {
     Above,
     /// 人在它裡面（或上層），由程式自己決定寫哪些檔。
     Standing,
+    /// 前面換過資料夾，某個 `cd` 沒成功才會碰到。
+    Astray,
+    /// 開頭看不出來（變數、指令的輸出），可能是那裡。
+    Vague,
 }
 
 /// 只會讀的程式。會寫檔的（`xxd`、`uniq`、`tree`）不要加進來；加之前看它的說明有沒有「輸出到檔」的選項，
@@ -176,6 +180,7 @@ pub fn first<'a>(line: &Line, cwd: &Path, ctx: &'a Context) -> Result<Option<Tou
         seen: BTreeSet::new(),
         left: MAX_COST,
         eats: [Eats::of(line, Act::Read), Eats::of(line, Act::Write)],
+        fake: (line.runs.iter()).any(|r| r.wraps.contains(&Wrap::Function("foreman".to_string()))),
     };
     for run in &line.runs {
         match look.run(run) {
@@ -206,7 +211,9 @@ fn hit_any<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Pla
     if path.starts().starts_with("/proc/")
         && (path.split('/').iter().skip(3)).any(|s| s.is("root") || s.is("cwd"))
     {
-        return Err("/proc 底下的 root、cwd 看不出指到哪".to_string());
+        return Err(
+            "/proc 底下的 root、cwd 看不出指到哪；要看程式在哪個資料夾，用 pwdx <編號>".to_string(),
+        );
     }
     if not_a_path(path) {
         return Ok(None);
@@ -269,9 +276,19 @@ fn inner(w: &Word) -> Vec<Word> {
         .collect()
 }
 
-/// 給 AI 看的名字：路徑的最後一段；看不出來就不寫名字。
+/// 給 AI 看的名字：路徑的最後一段；開頭看不出來的寫整個字、看不出來的那段寫成 `…`。
 fn shown(w: &Word) -> String {
-    let text = w.text().unwrap_or_default();
+    let part = |p: &Part| match p {
+        Part::Text(t) | Part::Glob(t) => t.clone(),
+        Part::Unknown => "…".to_string(),
+    };
+    let text: String = w.parts().iter().map(part).collect();
+    if w.starts().is_empty() {
+        return text.chars().take(80).collect();
+    }
+    if text == "/" || text == "/*" {
+        return "/".to_string();
+    }
     let name = text.trim_end_matches('/').rsplit('/').next();
     name.filter(|n| !n.is_empty() && n.len() <= MAX_NAME)
         .map_or_else(|| "這行指令寫的路徑".to_string(), str::to_string)
@@ -495,6 +512,8 @@ struct Spots {
     dirs: Vec<Word>,
     /// 每個 `cd` 都成功時人在 AI 自己的資料夾裡：`..` 開頭的只從這裡算。
     here: Option<Word>,
+    /// 每個 `cd` 都成功時人在哪（不在 AI 的資料夾裡也算），寫原因用。
+    whole: Option<Word>,
     /// 要有哪個 `cd` 沒成功才會到的那幾個。只有那裡真的已經有受保護的東西時才算，
     /// 不然 `cd web; …; cd ..; rm a` 都會被擋。
     slips: Vec<Word>,
@@ -525,6 +544,8 @@ struct Look<'a> {
     seen: BTreeSet<(bool, bool, Word)>,
     left: usize,
     eats: [Eats; 2],
+    /// 這一行自己定義了一個叫 `foreman` 的函式。
+    fake: bool,
 }
 
 /// 這一行裡有沒有程式會接 `find` 找到的檔名去讀內容（第一格）、去改檔（第二格）。
@@ -572,6 +593,24 @@ fn in_subst(run: &Run) -> bool {
 }
 
 impl<'a> Look<'a> {
+    /// 只看的 `foreman job show 3 --db <控制程式的資料檔>`。`--db` 指別的檔不算：舊版的檔會被它升級。
+    fn looks(&self, run: &Run, c: &Cmd, at: &Spots) -> bool {
+        let main = |path: &Word| {
+            let at = path.tidy().text().map(PathBuf::from);
+            let db = |p: &&Place| p.prefix && p.kind == PlaceKind::Control;
+            let mut dbs = self.ctx.places.iter().filter(db);
+            at.is_some_and(|at| dbs.any(|p| self.ctx.place_path(p) == at))
+        };
+        let given = |f: &Flag| {
+            let paths = f.value.as_ref().map(|w| self.paths(w, at));
+            f.name != "--db" || paths.is_some_and(|all| !all.is_empty() && all.iter().all(main))
+        };
+        !self.fake
+            && run.words[run.program().0].is("foreman")
+            && super::control::reads(c.args)
+            && flags(c.args, &["--db"]).0.iter().all(given)
+    }
+
     fn run(&mut self, run: &Run) -> Checked<'a> {
         use Act::{Read, Write};
         let mut at = self.spots(run);
@@ -631,8 +670,19 @@ impl<'a> Look<'a> {
         if !c.writes() {
             return Ok(());
         }
+        let looks = self.looks(run, &c, &at);
         let link = self.link(&c, &at);
         for w in c.targets() {
+            // 只有 `--db` 的值不當成要寫的；其他字照比。
+            let mut pairs = c.args.iter().zip(c.args.iter().skip(1));
+            let bare = !w.starts().is_empty() && !w.starts().contains(['/', '~', '.']);
+            if looks
+                && (bare
+                    || w.after("--db=").is_some()
+                    || pairs.any(|(f, v)| f.is("--db") && std::ptr::eq(v, w)))
+            {
+                continue;
+            }
             let source = |(names, _): &&(Vec<&Word>, Vec<Word>)| {
                 names.iter().any(|n| std::ptr::eq(*n, w))
                     && w.paths_from(&[], &self.ctx.home).is_empty()
@@ -643,6 +693,9 @@ impl<'a> Look<'a> {
                 self.inside(Write, &w, &at)?;
                 self.over(Write, &w, &at, &c)?;
             }
+        }
+        if looks {
+            return Ok(());
         }
         for dir in &at.dirs {
             if self.fresh(Write, false, dir)?
@@ -727,6 +780,7 @@ impl<'a> Look<'a> {
             return Spots {
                 dirs: moved,
                 here: None,
+                whole: None,
                 slips: Vec::new(),
                 moves: false,
                 names: false,
@@ -737,6 +791,7 @@ impl<'a> Look<'a> {
             return Spots {
                 dirs: run.dirs.to_vec(),
                 here: None,
+                whole: run.here.clone(),
                 slips: Vec::new(),
                 moves: false,
                 names: false,
@@ -762,6 +817,7 @@ impl<'a> Look<'a> {
         Spots {
             dirs,
             here: run.here.clone(),
+            whole: run.here.clone(),
             slips,
             moves: false,
             names: false,
@@ -778,6 +834,15 @@ impl<'a> Look<'a> {
         }
     }
 
+    /// 這個路徑要前面某個 `cd` 沒成功才會到；說不準人在哪、又有好幾個可能時也算。
+    fn astray(&self, w: &Word, path: &Word, at: &Spots) -> bool {
+        let home = &self.ctx.home;
+        match &at.whole {
+            Some(h) => !w.paths_from(std::slice::from_ref(h), home).contains(path),
+            None => at.dirs.len() > 1 && w.paths_from(&[], home).is_empty(),
+        }
+    }
+
     /// 路徑就在受保護的位置裡。
     fn inside(&mut self, act: Act, w: &Word, at: &Spots) -> Checked<'a> {
         for w in inner(w) {
@@ -790,7 +855,15 @@ impl<'a> Look<'a> {
                 if self.fresh(act, false, &path)?
                     && let Some(place) = hit_any(self.ctx, act, &path)?
                 {
-                    return Err(stop(place, act, How::Inside, &w));
+                    // 看不出來的是前面 `cd` 去的地方時，連那一段一起寫。
+                    let whose = if name.is_empty() { &w } else { &path };
+                    return Err(if path.starts().is_empty() {
+                        stop(place, act, How::Vague, whose)
+                    } else if self.astray(&w, &path, at) {
+                        stop(place, act, How::Astray, &w)
+                    } else {
+                        stop(place, act, How::Inside, &w)
+                    });
                 }
             }
             // 絕對路徑跟所在的資料夾無關，上面比過了。
@@ -802,7 +875,7 @@ impl<'a> Look<'a> {
                     && exists(&path, &w, at.moves)
                     && let Some(place) = hit_any(self.ctx, act, &path)?
                 {
-                    return Err(stop(place, act, How::Inside, &w));
+                    return Err(stop(place, act, How::Astray, &w));
                 }
             }
         }
@@ -814,7 +887,9 @@ impl<'a> Look<'a> {
         for w in inner(w) {
             for path in self.paths(&w, at) {
                 if act == Act::Read || !path.is("/") || c.is(MOVERS) {
-                    self.above(act, &path, How::Above)?;
+                    let astray = !path.is("/") && self.astray(&w, &path, at);
+                    let how = if astray { How::Astray } else { How::Above };
+                    self.above(act, &path, how)?;
                 }
             }
         }
