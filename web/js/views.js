@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, throughLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, checkNotes, onlyHere, testsVerdict, throughLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -258,7 +258,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'merge':
-      rows.push(kv('沒審過', unreviewed(job, job.buttons?.B24 ? 'card' : 'ahead')), kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, data?.tests)), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
+      rows.push(kv('沒審過', unreviewed(job, job.buttons?.B24 ? 'card' : 'ahead')), kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, checkNotes(job, data?.tests))), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
       break;
     case 'choose': {
       const q = askedQuestion(job);
@@ -319,7 +319,8 @@ function summaryBody(job, data, ctx) {
   // 做到好放最上面；合併卡、失敗卡的第一格是「沒審過」（沒有時是 null），那格照舊排它前面。
   rows.splice(top + (kind === 'merge' || kind === 'failed' ? 1 : 0), 0, kv('做到好', throughLine(job, ctx.tz)));
   // 跳過變多、有不穩、有沒過的那行黃字：停在合併時接在「檢查」那格裡（上面），其他時候放在摘要最後。
-  if (kind !== 'merge') rows.push(kv('檢查', withNote(null, data?.tests)));
+  // 按得到〔合併〕、GitHub 又沒跑完檢查的，改排在「沒審過」後面：放最後不捲就看不到，〔合併〕卻按得到。
+  if (kind !== 'merge') rows.splice(onlyHere(job) ? top + 1 : rows.length, 0, kv('檢查', withNote(null, checkNotes(job, data?.tests))));
   rows.push(...deniedBlock(job, data?.denied, ctx));
   const shown = rows.filter(Boolean);
   return shown.length ? shown : hint(s ? '這件沒有別的可以看。' : '');
@@ -415,10 +416,9 @@ function criteriaEditor(job, ctx, rs, b) {
 // ---- 檢查結果（面板資料的 tests，格式說明「面板」那張表的 tests 列）----
 
 // 摘要「檢查」那格：AI 寫的那段（可以沒有）＋要注意的那行黃字；兩樣都沒有就不畫那格。
-function withNote(text, t) {
-  const note = t && typeof t === 'object' ? testsNote(t) : null;
-  if (!note) return text ?? null;
-  return h('div', {}, text ? h('div', {}, text) : null, h('div', { class: 'tr-note' }, note));
+function withNote(text, notes) {
+  if (!notes.length) return text ?? null;
+  return h('div', {}, text ? h('div', {}, text) : null, ...notes.map((n) => h('div', { class: 'tr-note' }, n)));
 }
 
 // 「檢查結果」分頁：一句結論與總數、時間；底下跳過、不穩、沒過三段，有沒過時沒過那段排最前面。
@@ -633,13 +633,13 @@ export function skipSay(d) {
 // 小修的〔開始〕、改太多行的〔這次照樣審完合併〕旁邊那句：〔做到好〕開著時最後不會再等你按〔合併〕。
 export const startNote = (job) => `按〔開始〕AI 就直接改，沒有計畫要再看；${job.through ? '改好、檢查過、另一個 AI 審過就自己合進去' : '改好、審過會停下等你按〔合併〕'}。`;
 export const oversizeNote = (job) => `〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，${job.through ? '檢查過、另一個 AI 審過就自己合進去' : '最後還是等你按〔合併〕'}；按兩下才送出。`;
-// 在合併那關按〔退回去修〕會一起關掉做到好：開著時結果字多說一句。
 // 「風險」那格的停不停：[開頭, 粗體, 後面]，後兩個可以沒有；算不出來回 null，不寫這句。
 export function riskStop(job, risk) {
   if (job.through) return ['做到好開著：計畫審過就往下做，不會停下給你看。'];
   if (risk.will_stop === true) return ['計畫寫好會先停下給你看。'];
   return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', '，審查過了就直接開始寫程式。'] : null;
 }
+// 在合併那關按〔退回去修〕會一起關掉做到好：開著時結果字多說一句。
 export const sentBackSay = (job) => (job.through ? () => '完成：做到好停了，改完會停下給你看' : undefined);
 
 // 沒停下等你的工作的〔暫停〕：正在做的會把 AI 停下來，其他的只是移開。

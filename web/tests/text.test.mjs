@@ -8,7 +8,7 @@ import {
   pairText,
   ago, askedQuestion, chatHint, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
-  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
+  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, checkNotes,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
@@ -477,6 +477,20 @@ test('摘要黃字：跳過比上一次全套多、有不穩、有沒過才寫�
   assert.equal(testsNote(t({ skipped: ['a'], skipped_before: null })), null);
   assert.equal(testsNote(t({ skipped: ['a'], skipped_before: 1 })), null);
   assert.equal(testsNote(null), null);
+});
+
+test('按得到〔合併〕、檢查又是靠這台電腦判過的才寫明，排在跳過變多前面', () => {
+  const B24 = { can: true };
+  const more = { total: 214, red: [], skipped: ['a'], flaky: [], skipped_before: 0 };
+  const card = (local_only, buttons = { B24 }) => ({ buttons, pr: { number: 58, others: [], local_only } });
+  const [here, ...rest] = checkNotes(card(true), null);
+  assert.match(here, /GitHub 沒有跑完.*那台電腦.*沒有紅的.*PR 的留言/);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(checkNotes(card(true), more), [here, testsNote(more)]);
+  assert.deepEqual(checkNotes(card(true, { B24: { can: false, why: 'checks_running' } }), null), [here]);
+  assert.deepEqual(checkNotes(card(true, {}), more), [testsNote(more)]);
+  assert.deepEqual(checkNotes(card(false), more), [testsNote(more)]);
+  assert.deepEqual(checkNotes({ buttons: { B24 }, pr: null }, null), []);
 });
 
 
