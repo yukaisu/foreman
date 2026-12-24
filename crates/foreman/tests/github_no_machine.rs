@@ -1,7 +1,7 @@
 //! GitHub 沒開機器跑檢查（付款失敗、到花費上限）時，等檢查與合併兩格都停下說清楚，不叫 AI 修；看起來像、其實不是的照舊退回。
 //!
 //! 邊界：GitHub 的回應是 2026-12-24 抄下來的真實回應（`tests/fixtures/gh/no-machine-*.json`，專案名、關名、編號換成假的，
-//! 版本號寫成 `HEAD`、測試時換成那顆提交）；兩格的動作、假 GitHub 與 git 都是真的在跑。
+//! 版本號寫成 `HEAD`、測試時換成那顆提交）；只有「這一輪是哪一份設定檔」（`actions/runs/<輪>`）是手寫的，只留用得到的欄位；兩格的動作、假 GitHub 與 git 都是真的在跑。
 //! 保護不到：真的 `gh api` 的參數（`tests/github_api_args.rs`）、GitHub 之後改掉那句英文。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -611,8 +611,25 @@ fn a_rerun_started_while_the_line_was_down_is_noticed() {
         let notes = scene.api.get_mut(&notes_of(104)).unwrap();
         notes.insert(0, Value::Null);
         d.show(&scene);
-        let why = broken(d.act_short(gate));
-        assert!(why.contains("還沒有結果"), "{gate}：{why}");
-        assert_eq!(d.merges(), 0);
+        // 第 1 次再查是斷線之後，第 2 次是看到正在重跑、等過一輪之後：那時才讓它全綠。
+        let mut done = scene.clone();
+        done.all_green();
+        let (head, mut rounds) = (d.head(), 0);
+        let o = d.act_marked(gate, false, &mut |site, m| {
+            rounds += usize::from(m == "github:again");
+            if rounds == 2 {
+                let rows = Value::Array(done.rows.clone());
+                site.hub_set(|st| {
+                    st.faults.rows.insert(head.clone(), rows);
+                });
+            }
+        });
+        let want = if gate == "merge" {
+            "merged"
+        } else {
+            "mergeable"
+        };
+        assert_eq!(pr_of(&o).state, want, "{o:?}");
+        assert!(rounds >= 2, "{gate}：沒有等就往下了");
     }
 }
