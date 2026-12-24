@@ -160,20 +160,19 @@ impl Site {
         self.foreman(&args).ok();
     }
 
-    /// 做一份備份，連當時的程式與服務檔；回它的資料夾。
+    /// 紀錄正式版裝著哪一筆的那個檔（`scripts/stage.sh` 換版時寫）。
+    fn installed(&self) -> PathBuf {
+        self.db.with_file_name("installed-commit")
+    }
+
+    /// 做一份備份，連當時的程式與服務檔；有紀錄裝的是哪一筆就一起帶。回它的資料夾。
     fn backup(&self) -> PathBuf {
-        let (bin, unit) = (self.bin(), self.unit());
-        let out = self
-            .foreman(&[
-                "backup",
-                "--to",
-                self.backups.to_str().unwrap(),
-                "--keep",
-                bin.to_str().unwrap(),
-                "--keep",
-                unit.to_str().unwrap(),
-            ])
-            .ok();
+        let keep = [self.bin(), self.unit(), self.installed()];
+        let mut args = vec!["backup", "--to", self.backups.to_str().unwrap()];
+        for file in keep.iter().filter(|f| f.exists()) {
+            args.extend(["--keep", file.to_str().unwrap()]);
+        }
+        let out = self.foreman(&args).ok();
         let dir = out.last().split(['：', '（']).nth(1).unwrap();
         PathBuf::from(dir)
     }
@@ -538,7 +537,9 @@ fn stopping_works_with_no_workers() {
 fn going_back_keeps_the_file_when_the_old_program_can_read_it() {
     let s = Site::new("back-same");
     s.new_job("一", false);
+    std::fs::write(s.installed(), "舊的那一筆\n").unwrap();
     let backup = s.backup();
+    std::fs::write(s.installed(), "新的那一筆\n").unwrap();
     let old = std::fs::read(s.bin()).unwrap();
     s.install(&s.bin(), &format!("{}# 新版\n", program(false)));
     std::fs::write(s.unit(), "[Service]\n# 新的服務檔\n").unwrap();
@@ -557,12 +558,15 @@ fn going_back_keeps_the_file_when_the_old_program_can_read_it() {
     s.block_with("退回舊版", Some(&backup), &full)
         .stopped("沒空間了");
     assert_eq!(std::fs::read(s.bin()).unwrap(), new, "停下了卻換了程式");
+    let installed = || std::fs::read_to_string(s.installed()).unwrap();
+    assert_eq!(installed(), "新的那一筆\n", "停下了卻改了紀錄");
     assert!(!s.calls().contains("daemon-reload"), "停下了還往下做");
     let out = s.block("退回舊版", Some(&backup)).ok();
     assert!(out.last().contains("資料檔不用動"), "{}", out.all);
     assert_eq!(std::fs::read(s.bin()).unwrap(), old);
     let unit = std::fs::read_to_string(s.unit()).unwrap();
     assert!(unit.contains("舊的服務檔"), "{unit}");
+    assert_eq!(installed(), "舊的那一筆\n", "裝著哪一筆沒跟著退");
     assert!(s.calls().contains("--user daemon-reload"));
     assert_eq!(s.titles(), ["一", "換版之後"]);
     s.start().stop();
@@ -576,6 +580,7 @@ fn going_back_over_a_new_structure_uses_the_backup() {
     let old = schema(&s.db);
     let backup = s.backup();
     s.install(&s.bin(), &program(true));
+    std::fs::write(s.installed(), "新的那一筆\n").unwrap();
     // 新程式看一眼就升上去了。
     s.foreman(&["job", "list"]).ok();
     assert_eq!(schema(&s.db), old + 1);
@@ -594,6 +599,8 @@ fn going_back_over_a_new_structure_uses_the_backup() {
     let out = s.block("退回舊版", Some(&backup)).ok();
     assert!(out.last().contains("接著做〈換回備份〉"), "{}", out.all);
     assert_eq!(s.titles(), ["一", "換版之後"], "還沒說要換就動了資料檔");
+    // 這份備份沒記當時裝的是哪一筆（舊的備份都沒有）：刪掉，不留已經不對的。
+    assert!(!s.installed().exists(), "退回舊版後還寫著新的那一筆");
     s.block("換回備份", Some(&backup)).ok();
     assert_eq!(schema(&s.db), old);
     assert_eq!(s.titles(), ["一"]);
