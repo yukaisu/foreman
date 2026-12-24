@@ -545,7 +545,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         Ok(())
     }
 
-    /// 還沒結束的每次執行：在跑、那一格寫了時限、從起點算已經滿了，就送沒做完。
+    /// 還沒結束的每次執行：在跑、從起點算已經滿了時限（沒寫的用預設值），就送沒做完。
     fn check_timeouts(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
         let runs = match self.reader.open_runs() {
             Ok(r) => r,
