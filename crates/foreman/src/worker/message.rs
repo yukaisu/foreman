@@ -812,7 +812,7 @@ pub struct Finish {
     /// 這次執行的起點比過了。沒寫（被砍、舊的結果檔、派工單沒有 `watch`）是沒比過：下一次開始前補比。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compared: bool,
-    /// 這次執行工人自己處理過、沒有停下的事，一件一句（結果讀不懂請 AI 重交、連不上伺服器隔一下接著做）。做成了也留著，查得到多常發生；
+    /// 這次執行工人自己處理過、沒有停下的事，一件一句（結果讀不懂請 AI 重交、完成條件寫了提交編號請 AI 改寫、連不上伺服器隔一下接著做）。做成了也留著，查得到多常發生；
     /// 控制程式派工不看，`claude-check` 第 10～12 項拿它註記。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub again: Vec<String>,

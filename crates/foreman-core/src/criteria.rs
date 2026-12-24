@@ -130,6 +130,19 @@ pub fn problem(items: &[String]) -> Option<String> {
     None
 }
 
+/// 一條條件裡像 git 提交編號的字：連在一起的 7～40 個小寫十六進位字，字母與數字都有。
+/// 只有數字的（日期、行數）不算，所以全是數字的編號（7 個字的約 4%）會漏；顏色碼、uuid 的一段會誤抓。
+/// 漏了有審計畫那格的提示詞再看一次，誤抓只多請 AI 交一次（`foreman` 的 `worker/run.rs`），兩邊都不會停下工作。
+pub fn commit_ids(item: &str) -> Vec<&str> {
+    item.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| (7..=40).contains(&w.len()))
+        .filter(|w| w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .filter(|w| {
+            w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_lowercase())
+        })
+        .collect()
+}
+
 /// AI 抄的跟原文算不算一樣：只放過頭尾的空白。
 pub fn same(original: &str, quoted: &str) -> bool {
     original.trim_matches(BLANK) == quoted.trim_matches(BLANK)

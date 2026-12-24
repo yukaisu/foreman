@@ -344,6 +344,97 @@ fn giving_step_prompt_asks_for_criteria_and_the_result_keeps_them() {
     );
 }
 
+/// 交的完成條件寫了提交編號：在同一段對話請 AI 改一次，改好用新的那份；改完還有照收、不停下（編號可能本來就是要講的）。
+/// 沒寫編號、條件已經鎖住、這一格不交條件的，不多問這一輪。
+#[test]
+fn a_commit_id_in_the_criteria_gets_one_rewrite_and_never_stops_the_job() {
+    let pinned = "跑 git diff --stat 442b2a8，只列出 a.txt";
+    let clean = "這件工作的改動只有 a.txt 一個檔";
+    let line = |item: &str| {
+        say(&format!(
+            r#"{{"type":"result","outcome":{{"kind":"passed"}},"criteria":["甲做到了","{item}"]}}"#
+        ))
+    };
+    for (name, first, fix, gives, locked, asked, kept) in [
+        ("rewritten", pinned, clean, true, false, true, clean),
+        ("kept", pinned, pinned, true, false, true, pinned),
+        ("clean", clean, "沒人問", true, false, false, clean),
+        ("locked", pinned, "沒人問", true, true, false, pinned),
+        ("not-giving", pinned, "沒人問", false, false, false, pinned),
+    ] {
+        let (dir, mut o) = case(&format!("pinned-{name}"), &line(first), &line(fix));
+        o.ai.argv[2] = o.ai.argv[2].replace(FIX_WORDS, "你交的完成條件寫了提交編號");
+        o.gives_criteria = gives;
+        o.checks_criteria = false;
+        if !locked {
+            o.criteria = None;
+        }
+        write_order(&dir, &o).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert!(passed, "{name}：{:?}（{}）", f.outcome, ran.stderr);
+        assert_eq!(f.criteria_said.unwrap()[1], kept, "{name}");
+        let p2 = prompt(&dir, 2);
+        assert_eq!(!p2.is_empty(), asked, "{name}：{p2}");
+        assert_eq!(f.again.len(), usize::from(asked), "{name}：{:?}", f.again);
+        if asked {
+            assert!(p2.contains("第 2 條的 442b2a8"), "{name}：{p2}");
+            assert!(p2.contains("全文整份重交"), "{name}：{p2}");
+            assert!(f.again[0].contains("第 2 條的 442b2a8"), "{:?}", f.again);
+        }
+    }
+}
+
+/// 只為了提交編號多問的那一輪沒交好（沒交就結束、條件形狀不對、交空的、漏交、沒交改檔清單）：用第一輪那份，照樣過。
+/// AI 改口說不過的，照它說的走；那一輪真的動了檔的，停下。
+#[test]
+fn a_failed_rewrite_falls_back_to_the_first_answer() {
+    let line = |rest: &str| {
+        format!(
+            r#"{{"type":"result","outcome":{{"kind":"passed"}},"files_said":{{"did":"讀了","files":[]}}{rest}}}"#
+        )
+    };
+    let first = line(r#","criteria":["甲做到了","跑 git diff --stat 442b2a8"]"#);
+    let no_files =
+        r#"{"type":"result","outcome":{"kind":"passed"},"criteria":["甲做到了","乙做到了"]}"#;
+    let failed = r#"{"type":"result","outcome":{"kind":"failed","reason":"方向做不出來"}}"#;
+    for (name, fix, passes) in [
+        ("gone", "exit 0".to_string(), true),
+        ("bad-shape", say(&line(r#","criteria":"甲做到了""#)), true),
+        ("empty", say(&line(r#","criteria":[]"#)), true),
+        ("fewer", say(&line(r#","criteria":["甲做到了"]"#)), true),
+        ("no-files", say(no_files), true),
+        ("failed", say(failed), false),
+        // 多問那一輪動了檔又沒交好：第一輪的清單蓋不住，照樣停下
+        ("gone-edited", "echo b > b.txt; exit 0".to_string(), false),
+        (
+            "fewer-edited",
+            format!(
+                "echo b > b.txt; {}",
+                say(&line(r#","criteria":["甲做到了"]"#))
+            ),
+            false,
+        ),
+    ] {
+        let (dir, mut o) = case_files(&format!("rewrite-{name}"), &say(&first), &fix);
+        o.ai.argv[2] = o.ai.argv[2].replace(FIX_WORDS, "你交的完成條件寫了提交編號");
+        o.gives_criteria = true;
+        o.checks_criteria = false;
+        o.criteria = None;
+        write_order(&dir, &o).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        assert!(!prompt(&dir, 2).is_empty(), "{name} 沒有多問");
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert_eq!(passed, passes, "{name}：{:?}（{}）", f.outcome, ran.stderr);
+        if passes {
+            let kept = f.criteria_said.unwrap();
+            assert_eq!(kept, ["甲做到了", "跑 git diff --stat 442b2a8"], "{name}");
+        }
+    }
+}
+
 /// 控制程式收結果：只轉派工單要求的。寫程式那格（不交、不判）多交了逐條結果與條件，照常過、報告是空的。
 #[test]
 fn only_what_the_order_asked_for_is_passed_on() {
