@@ -8,7 +8,7 @@
 //! 版本號與比對值在同一筆交易再比一次 → 回應（reply.rs）：成功回這件的新樣子
 //! ```
 //!
-//! 沒有所屬工作的那幾顆（改版報告、系統通知，送出時 `job` 是 null）在找處理表之前先分出去（`outer.rs`）。
+//! 沒有所屬工作的那幾顆（改版報告、系統通知、劃掉的剩事，送出時 `job` 是 null）在找處理表之前先分出去（`outer.rs`）。
 //!
 //! 每次送出結束印一行：「網頁：B14 plan_approve 工作 12 第 7 版 → 成功（第 8 版）12ms」；
 //! 沒有所屬工作的印「B62 upgrade_apply 改版報告 41 第 7 版」「B27 notice_seen 回報 5」。
@@ -25,8 +25,8 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move, MoveAct,
-    QuestionDone, QuestionWrite, Read, RiskAct, StoreError, Words,
+    Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move,
+    MoveAct, QuestionDone, QuestionWrite, Read, RiskAct, SettleAct, SettleHow, StoreError, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -107,7 +107,7 @@ pub fn count(h: &Handle, all: &Value, reply: &Value, now: Millis) {
 }
 
 /// 摘要行開頭：「B14 plan_approve 工作 12 第 7 版」；改版報告「B62 upgrade_apply 改版報告 41 第 7 版」、
-/// 系統通知「B27 notice_seen 回報 5」。
+/// 系統通知「B27 notice_seen 回報 5」、拿回剩事「B81 leftover_take_back 剩事 7」。
 fn label(all: &Value) -> String {
     let s = |k: &str| all[k].as_str().unwrap_or("?").to_string();
     let n = |v: &Value| v.as_i64().map_or("?".to_string(), |v| v.to_string());
@@ -121,6 +121,8 @@ fn label(all: &Value) -> String {
                 n(&check["revision"]),
                 n(&check["version"])
             )
+        } else if o.check_fields.contains(&"leftover") {
+            format!("{} {} 剩事 {}", o.button, o.action, n(&check["leftover"]))
         } else {
             format!("{} {} 回報 {}", o.button, o.action, n(&check["report"]))
         };
@@ -191,9 +193,9 @@ fn press(
         }
         _ => {}
     }
-    // 沒有所屬工作的四個動作先分出去，不碰工作那張處理表。
+    // 沒有所屬工作的五個動作先分出去，不碰工作那張處理表。
     if let Some(o) = outer::find(button, action) {
-        return outer::press(db, h, o, all);
+        return outer::press(db, h, o, all, now, gate);
     }
     let row = match table::find(button, action) {
         Some(row) => row,
@@ -276,11 +278,20 @@ fn press(
             h.move_job(moved(job, Move::To(shelf), actor, Some(grasp)))
                 .map(ver)
         }
-        Go::Drop { grasp: with } => {
+        Go::Drop {
+            grasp: with,
+            settle,
+        } => {
             let reason = words(input, "reason", "先寫一句原因再送")?;
             let grasp = if with { Some(grasp(input)?) } else { None };
-            h.move_job(moved(job, Move::Drop { reason }, actor, grasp))
-                .map(ver)
+            let mv = Move::Drop {
+                reason: reason.clone(),
+            };
+            let done = h.move_job(moved(job, mv, actor, grasp)).map(ver);
+            if settle && done.is_ok() {
+                settle_dropped(&reader, h, job, &reason);
+            }
+            done
         }
         Go::Hold => {
             let Some(into) = input["into"].as_i64() else {
@@ -424,6 +435,31 @@ fn press(
     };
     let version = written.map_err(|e| reply::of_store(&e))?;
     back(&reader, job, version, now, gate)
+}
+
+/// 工作 `job` 剛被放棄、意思是「這件事不做了」：變成它的剩事都記成不用做，原因同一句。
+/// 刻意跟放棄分兩筆寫：這裡沒成功時工作已經放棄，那件剩事照現有規則回到「收尾」等人，不會不見，所以只印一行、不重試。
+fn settle_dropped(reader: &Reader, h: &Handle, job: JobId, why: &Words) {
+    let missed = |what: String, e: StoreError| {
+        say(&format!(
+            "網頁：工作 {job} 放棄了，{what}沒登記成不用做：{e}"
+        ));
+    };
+    let items = match reader.became_from(job) {
+        Ok(items) => items,
+        Err(e) => return missed("它的剩事".to_string(), e),
+    };
+    for item in items {
+        let act = SettleAct {
+            item,
+            how: SettleHow::Dropped { why: why.clone() },
+            said: None,
+            by: By::Web,
+        };
+        if let Err(e) = h.settle(act) {
+            missed(format!("剩事 {item} "), e);
+        }
+    }
 }
 
 /// 成功：讀回這件現在的樣子。寫成功了、讀回失敗時照樣算成功（`job` 是 null，畫面重抓整包）。

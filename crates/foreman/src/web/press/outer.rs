@@ -1,6 +1,7 @@
 //! 沒有所屬工作的按鈕：改版報告的〔判錯了，退回〕（B61）、〔照這樣換〕（B62）、拿不準時的做法（B67），
-//! 與系統通知的〔看完了〕（B27 `notice_seen`）。格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，
-//! 改版報告那三顆的「哪一份、第幾版」放在 `check {revision, version}`，通知放在 `check {report}`。
+//! 系統通知的〔看完了〕（B27 `notice_seen`），與「收尾」裡劃掉的剩事的〔拿回來〕（B81）。
+//! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
+//! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`。
 //!
 //! ```text
 //! 找到這張小表的一列 → 讀那份改版報告 → 修改次數對不上回畫面過期 → 不在先看那關回 not_now
@@ -12,13 +13,18 @@
 //!   本身停在先看那關、或一則通知，判斷寫在這裡。
 //! - 〔照這樣換〕還有拿不準沒選時不收，跟面板畫成按不動問同一句（`store::read::undecided`）。
 //!   指令 `foreman job approve` 不擋：網頁上不讓你漏選就換，指令照舊（沒選的照舊版走）。
+//! - 〔拿回來〕沒有版本號可比：能不能拿由 `store/leftovers.rs` 的 `take_back` 在寫入那筆判斷，重送第二次本來就回不收。
+//!   件號不當成防連按的「哪一件」（`revision_of` 只認改版報告）：會跟工作編號撞。
 //! - 選做法、留在舊版不加修改次數，同一個畫面可以連按好幾件；防連按以改版報告編號當「同一件」（`dedupe.rs`）。
 
 use super::reply;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
-use crate::store::{Act, Actor, By, JobId, KeepAct, PickAct, StoreError};
+use crate::store::{
+    Act, Actor, By, JobId, KeepAct, Millis, PickAct, StoreError, TakeBackAct, Words,
+};
 use crate::web::data::{self, RevisionNow};
+use crate::worker::gate::Gate;
 use foreman_core::decide::Event;
 use serde_json::Value;
 use std::path::Path;
@@ -57,7 +63,16 @@ pub const OUTER_ROWS: &[Outer] = &[
         check_fields: &["report"],
         input: &[],
     },
+    Outer {
+        button: "B81",
+        action: "leftover_take_back",
+        check_fields: &["leftover"],
+        input: &[],
+    },
 ];
+
+/// 網頁拿回剩事時記的原因（畫面沒有地方寫）。
+const TOOK_BACK: &str = "你在網頁按了〔拿回來〕";
 
 /// 這顆、這個動作是不是走這裡。
 pub fn find(button: &str, action: &str) -> Option<&'static Outer> {
@@ -77,12 +92,14 @@ pub fn revision_of(all: &Value) -> Option<JobId> {
     }
 }
 
-/// 做一筆。成功回（回應, 改版工作寫完後的修改次數；通知沒有）。
+/// 做一筆。成功回（回應, 改版工作寫完後的修改次數；通知、剩事沒有）。
 pub fn press(
     db: &Path,
     h: &Handle,
     row: &Outer,
     all: &Value,
+    now: Millis,
+    gate: &Gate,
 ) -> Result<(Value, Option<i64>), Value> {
     let check = &all["check"];
     if row.action == "notice_seen" {
@@ -92,6 +109,19 @@ pub fn press(
         h.notice_seen(report).map_err(|e| reply::of_store(&e))?;
         return Ok((reply::ok(Value::Null), None));
     }
+    if row.action == "leftover_take_back" {
+        let Some(item) = check["leftover"].as_i64() else {
+            return Err(reply::refused("failed", "送出的內容沒寫是哪一件剩下的事"));
+        };
+        let why = Words::new(TOOK_BACK).ok_or_else(|| reply::server("原因是空的"))?;
+        let by = By::Web;
+        // 先開讀取端再寫：開不了時什麼都還沒動，不會回「沒成功」卻已經拿回來。
+        let reader = Reader::open(db).map_err(reply::server)?;
+        let took = (h.take_back(TakeBackAct { item, why, by })).map_err(|e| reply::of_store(&e))?;
+        // 回另開的那件，沒另開就回原本那件：畫面靠這個分得出放回清單還是另開了一件。
+        let job = took.opened.unwrap_or(took.job);
+        return super::back(&reader, job, took.version, now, gate).map(|(reply, _)| (reply, None));
+    }
     let (Some(revision), Some(version)) = (check["revision"].as_i64(), check["version"].as_i64())
     else {
         return Err(reply::refused(
@@ -100,7 +130,7 @@ pub fn press(
         ));
     };
     let reader = Reader::open(db).map_err(reply::server)?;
-    let now = match data::revision_for_press(&reader, revision).map_err(|e| reply::server(&e))? {
+    let look = match data::revision_for_press(&reader, revision).map_err(|e| reply::server(&e))? {
         None => {
             return Err(reply::refused(
                 "failed",
@@ -108,13 +138,13 @@ pub fn press(
             ));
         }
         Some(Err(raw)) => return Err(reply::server(raw)),
-        Some(Ok(now)) => now,
+        Some(Ok(look)) => look,
     };
     let RevisionNow {
         version: current,
         look_run,
         undecided,
-    } = now;
+    } = look;
     // 舊畫面上的改版工作已經往下走：回畫面過期，不是「現在不能按」。
     if version != current {
         return Err(reply::stale(Some(current)));

@@ -124,7 +124,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 3, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B44": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B23": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B44": {"can": true}}
       },
       {
         "id": 472, "version": 5, "changed_at": 1796779200000,
@@ -356,7 +356,7 @@
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 3, "review_pick": "keep",
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B44": {"can": true}}
+          "buttons": {"B10": {"can": true}, "B23": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B44": {"can": true}}
         }
       }
     }

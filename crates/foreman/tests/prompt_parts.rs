@@ -671,3 +671,15 @@ fn the_rules_note_follows_the_order() {
     assert!(old.rules_note);
     assert!(prompt_text(&old).contains("## 不歸你做的事\n"));
 }
+
+/// 首頁「剛做完」那一句（`delivered`）要連還沒試過的地方一起寫：使用者只掃這一句，就知道哪件要小心。
+#[test]
+fn both_handoffs_ask_for_what_was_not_tried() {
+    for file in ["handoff.md", "small/handoff.md"] {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tables/prompts/");
+        let text = std::fs::read_to_string(format!("{path}{file}")).unwrap();
+        let line = text.lines().find(|l| l.contains("（`delivered`）"));
+        let line = line.unwrap_or_else(|| panic!("{file} 沒有要 `delivered`"));
+        assert!(line.contains("還沒試過"), "{file}：{line}");
+    }
+}

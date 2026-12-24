@@ -237,6 +237,11 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .auto li{padding:2px 0;overflow-wrap:anywhere}
 .auto button.crumb{color:inherit}
 .auto .gone{margin-top:10px;font-weight:600}
+.auto .gl{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap}
+.auto .gl .tx{flex:1 1 220px;min-width:0}
+.auto .gl .acts{margin:0 0 0 auto}
+.auto .gl .res,.took .res{white-space:normal}   /* 原因、另開的標題可能很長：自己折行 */
+.took{padding:10px 12px}
 .auto .wb{padding:12px 0}
 
 /* ④⑤ 列（工作列、一般列同一套骨架） */
@@ -276,6 +281,7 @@ button.crumb:hover{color:#fff;text-decoration-color:var(--fg2)}
 a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-decoration-thickness:2px}
 .pr.y{color:var(--wait)}.pr.g{color:var(--done)}.pr.m{color:var(--blue)}.pr.x{color:var(--fg3);font-weight:400}
 .acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px}
+.dropnote{flex-basis:100%}   /* 新工作那排〔放棄〕的說明自己一行 */
 .due{margin-top:5px}
 .undo{white-space:nowrap}   /* 「8 秒後送出〔復原〕」不拆成兩行 */
 .was,.got{display:grid;grid-template-columns:72px minmax(0,1fr);column-gap:10px;margin-top:3px}

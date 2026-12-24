@@ -312,6 +312,7 @@ const CHECK_ITEMS: &[(&str, &str, &str, &str)] = &[
     ("B27", "notice_seen", "reports", "report"),
     ("B27", "report_seen", "reports", "report"),
     ("B28", "quiz_", "quizzes", "quiz"),
+    ("B81", "leftover_take_back", "wrap_up/dropped", "leftover"),
 ];
 
 /// 照 `check` 裡的編號到整包那一欄找那一則；不是 `CHECK_ITEMS` 的動作回 `Ok(None)`。
@@ -328,8 +329,9 @@ fn check_item<'a>(
         return Ok(None);
     };
     let id = &check[*key];
-    f["snapshot"][*list]
-        .as_array()
+    f["snapshot"]
+        .pointer(&format!("/{list}"))
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .find(|item| item["id"] == *id)
@@ -579,8 +581,12 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             }
             let digest;
             let btn = if page_level {
-                if !sent["version"].is_null() || !r["reply"]["job"].is_null() {
-                    wrong.push(format!("{at}：頁面層的送出 version 與回應 job 都要是 null"));
+                // 〔拿回來〕例外：回另開的、或剩下它的那件，畫面靠它分得出是哪一種。
+                let gives_job = action == "leftover_take_back";
+                if !sent["version"].is_null() || r["reply"]["job"].is_null() == gives_job {
+                    wrong.push(format!(
+                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔拿回來〕要給）"
+                    ));
                 }
                 if action.starts_with("upgrade_") {
                     match revision_button(&panel, button, sent) {

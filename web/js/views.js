@@ -2,14 +2,14 @@
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
 import { h, fill, icon, okLink, okSrc } from './dom.js';
-import { kindOf, onBoard, slotOf } from './board.js';
+import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
 import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
-  answerWaits, button, byHandList, checkbox, directionLabel, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
   prTag, retryOf,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
@@ -555,6 +555,30 @@ const OTHER_NOTE = {
 };
 export const UNREADABLE_NOTE = '這件讀不回來，只能放棄；〔複製原文〕把錯誤原文複製起來，貼給 AI 或自己查。';
 
+// 〔放棄〕旁邊寫的幾句；那件沒有這顆就是空的。從剩事來的要寫那件剩事會去哪：還沒動工、或停著等你決定要不要它的，
+// 一起記成不用做（跟後端 press/table.rs 的 not_wanted 同一個分法）；做壞了、超出範圍的回到「收尾」。
+export function dropNotes(job, ctx) {
+  if (!job.buttons?.B23) return [];
+  const kind = job.you?.kind ?? null;
+  const other = job.you?.other;
+  const merging = kind === 'merge' || (kind === 'failed' && !!job.buttons.B24);
+  const stuck = !merging && (['failed', 'scope', 'unreadable', 'child_cancelled'].includes(kind) || (kind === 'other' && other !== 'after_cancelled'));
+  const out = [];
+  if (fromLeftover(ctx.snapshot, job)) {
+    if (!stuck) {
+      const instead = kind === 'confirm_start' ? '想換個做法按〔改方向〕。'
+        : kind === 'merge' ? '要改就按〔退回去修〕。'
+          : merging && job.buttons.B77 ? '要改就按〔送回去修〕。'
+            : other === 'after_cancelled' ? '照做就按〔照樣開始〕。' : '';
+      out.push(`${DROP_SETTLES}${instead}`);
+    } else if (job.pr?.state === 'merged') out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
+    else out.push('放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。');
+  }
+  if (merging) out.push('放棄會關掉 PR，改動還留在 GitHub 的分支上。已經在 GitHub 上合掉的，改按〔合併〕。');
+  out.push('放棄要寫一句原因，按兩下才送出。');
+  return out;
+}
+
 // 〔複製原文〕（B75，只在畫面上動）：讀不出來那件的錯誤原文複製起來；複製不了寫一句。
 function copyRaw(raw, rs) {
   const text = str(raw);
@@ -614,13 +638,15 @@ function actionFoot(job, ctx, entry = null) {
       } else more.push(mergeAhead(job, ctx, rs));
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
       if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
-      line.push(b('B26', '退回去修', { reason: true }));
+      line.push(b('B26', '退回去修', { reason: true }), b('B23', '放棄', { reason: true }));
+      notes.push(...dropNotes(job, ctx));
       break;
     case 'choose':
       // 選了、還在等 10 秒的那幾題：每題一行倒數加〔復原〕，放在選項上面（同總表那列）。
       more.push(...answerWaits(job, ctx, rs));
       for (const o of objects(askedQuestion(job)?.options)) line.push(b('B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': o.key } }));
-      line.push(b('B13', '再討論', { input: { on: true }, onOk: () => showTab('chat') }));
+      line.push(b('B13', '再討論', { input: { on: true }, onOk: () => showTab('chat') }), b('B23', '放棄', { reason: true }));
+      notes.push(...dropNotes(job, ctx));
       break;
     case 'mockup': {
       const k = `mockup:${job.id}`;
@@ -667,7 +693,7 @@ function actionFoot(job, ctx, entry = null) {
       line.push(...(others ? [again, send] : [send, again]), b('B22', '暫停'), b('B23', '放棄', { reason: true }));
       if (others) notes.push(...sendBackFromOthers(d.send_back_to).slice(back ? 0 : 1));
       else if (back) notes.push(...(press ? [sendBackFromMerge(d.send_back_to)] : sendBackNotes(d.send_back_to)));
-      if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
+      notes.push(...dropNotes(job, ctx));
       break;
     }
     case 'other': {
@@ -676,13 +702,13 @@ function actionFoot(job, ctx, entry = null) {
       if (other === 'after_cancelled') line.push(b('B72', '照樣開始', { cls: '' }));
       line.push(b('B23', '放棄', { reason: true }));
       if (Object.hasOwn(OTHER_NOTE, other) && (job.buttons?.B73 || job.buttons?.B72)) notes.push(OTHER_NOTE[other]);
-      if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
+      notes.push(...dropNotes(job, ctx));
       break;
     }
     case 'unreadable': {
       line.push(b('B23', '放棄', { reason: true }), copyRaw(d.raw, rs));
       notes.push(UNREADABLE_NOTE);
-      if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
+      notes.push(...dropNotes(job, ctx));
       break;
     }
     case 'confirm_direction': {
@@ -698,8 +724,8 @@ function actionFoot(job, ctx, entry = null) {
       const k = `direction:${job.id}`;
       line.push(b('B57', '開始', { cls: '', okText: () => '完成：AI 開始改了' }));
       if (job.buttons?.B58) more.push(textBox(k, '要改哪裡', '哪裡不對？寫一句按〔改方向〕，AI 重寫這段，寫好再停在這裡給你看'));
-      line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }));
-      notes.push('按〔開始〕AI 就直接改，沒有計畫要再看；改好、審過會停下等你按〔合併〕。');
+      line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }), b('B23', '放棄', { reason: true }));
+      notes.push('按〔開始〕AI 就直接改，沒有計畫要再看；改好、審過會停下等你按〔合併〕。', ...dropNotes(job, ctx));
       break;
     }
     case 'scope':
@@ -708,7 +734,7 @@ function actionFoot(job, ctx, entry = null) {
       line.push(b('B22', '交回 wf', { cls: job.buttons?.B73 ? 'line' : '', okText: () => '完成：移到「暫停」，程式與分支都留著' }), b('B23', '放棄', { reason: true }));
       if (job.buttons?.B73) notes.push('〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，最後還是等你按〔合併〕；按兩下才送出。');
       if (job.buttons?.B22) notes.push('〔交回 wf〕＝移到左欄「暫停」，程式與分支都留著；要在編輯器裡叫 AI 照上面的分支接著做。');
-      if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
+      notes.push(...dropNotes(job, ctx));
       break;
     case 'missing_fact':
       line.push(...factInputs(job, ctx, rs));
@@ -733,6 +759,9 @@ function actionFoot(job, ctx, entry = null) {
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
       line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
       if (job.place === 'undecided' && (job.buttons?.B31 || mergeHeld(job))) line.push(...newJobActs(job, ctx, rs));
+      // 還在等日子、等別件的：只有〔放棄〕。
+      line.push(b('B23', '放棄', { reason: true }));
+      notes.push(...dropNotes(job, ctx));
   }
   if (isYou) {
     const sk = `snooze:${job.id}`;

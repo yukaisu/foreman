@@ -214,6 +214,24 @@ fn notice_seen_does_not_clear_other_buttons() {
     );
 }
 
+/// 〔拿回來〕連按兩下只做一次；件號 7 不是工作 7：成功不清工作 7 的記錄。
+#[test]
+fn taking_back_twice_is_one_and_never_mixes_with_a_job() {
+    let d = Dedupe::new();
+    let back = || {
+        Key::of(
+            &json!({"format": 4, "button": "B81", "action": "leftover_take_back", "job": null, "version": null, "check": {"leftover": 7}, "input": null}),
+        )
+    };
+    done(&d, key("B11", 7, 3), T, Some(3));
+    done(&d, back(), T + 200, None);
+    assert!(matches!(d.enter(back(), T + 300), Enter::Again(_)));
+    assert!(matches!(
+        d.enter(key("B11", 7, 3), T + 400),
+        Enter::Again(_)
+    ));
+}
+
 /// 〔全部看過〕成功清掉每一件的記錄，自己那筆也不記：5 秒內又開一則提醒再按，要真的再收一次。
 /// 拿掉清全部、或改回記自己那筆，這支會紅。
 #[test]
