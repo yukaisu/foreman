@@ -1271,12 +1271,18 @@ fn a_job_github_never_checked_merges_on_the_local_result() {
     for ahead in [false, true] {
         let mut r = Rig::new(&format!("ghf-local-{ahead}"));
         let job = without_machines(&mut r, ahead);
+        let local_only = |r: &Rig| {
+            let sql = format!("SELECT local_only FROM prs WHERE job_id = {job}");
+            flow_common::query(&r.db, &sql)
+        };
         if !ahead {
             r.until_gate(job, "approve-merge");
             assert_eq!((r.pr(job).3.as_str(), r.calls("merged ")), ("mergeable", 0));
+            assert_eq!(local_only(&r), ["1"], "停在合併時要說得出是靠這台電腦判的");
             r.press_merge(job);
         }
         r.until_gate(job, "after");
+        assert_eq!(local_only(&r), ["0"], "合完交回的要蓋掉，不沿用舊值");
         let calls = r.site.hub_state().calls;
         assert_eq!(calls, ["opened 1", "commented 1", "merged 1"], "{ahead}");
         let said = &r.site.hub_state().prs[0].comments[0];

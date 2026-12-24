@@ -94,9 +94,9 @@ fn both_real_shapes_go_on_to_merge_with_one_comment() {
         for gate in GATES {
             let pr = pr_of(&d.act(gate));
             assert_eq!(
-                (pr.state.as_str(), &pr.head),
-                (done(gate), &head),
-                "{shape}"
+                (pr.state.as_str(), &pr.head, pr.local_only),
+                (done(gate), &head, gate != "merge"),
+                "{shape}：等檢查那格要說是靠這台電腦判的，合完就不說"
             );
         }
         assert_eq!(d.merges(), 1);
@@ -498,7 +498,11 @@ fn when_github_did_run_nothing_more_is_asked_or_posted() {
     for gate in GATES {
         let mut looked = false;
         let o = d.act_marked(gate, false, &mut |_: &Site, m| looked |= m == "ci:looked");
-        assert_eq!((pr_of(&o).state.as_str(), looked), (done(gate), false));
+        let pr = pr_of(&o);
+        assert_eq!(
+            (pr.state.as_str(), pr.local_only, looked),
+            (done(gate), false, false)
+        );
     }
     let st = d.site.hub_state();
     assert_eq!((st.asked.len(), st.prs[0].comments.len()), (0, 0));

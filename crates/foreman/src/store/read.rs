@@ -683,6 +683,7 @@ impl Reader {
                     carried: false,
                     others: Some(others),
                     latest: false,
+                    local_only: false,
                 })
             })
             .optional()?)

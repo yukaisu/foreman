@@ -2321,6 +2321,64 @@ async function checkFixes(browser, srvUrl, doc) {
     }
     return bad;
   });
+  // 檢查是靠這台電腦判過的（寬 1000、500）：按得到〔合併〕的兩種卡，一打開、不捲動就看得到整句黃字；GitHub 檢查過的沒有；
+  // 「收尾」清單裡那種只給〔看摘要再合併〕（改首頁那包再畫，不改假資料：別的檢查靠 611 按〔合併〕）。
+  await add(at('from-store'), '靠這台電腦檢查過', async (page) => {
+    const bad = [];
+    const { jobs } = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'from-store.json'), 'utf8')).snapshot;
+    const pick = (kind, local) => jobs.find((j) => j.you?.kind === kind && j.buttons?.B24?.can && j.pr?.state === 'mergeable' && j.pr.local_only === local);
+    const cards = [
+      { how: 'card', job: pick('merge', true), notes: 2 },
+      { how: 'press', job: pick('failed', true), notes: 1 },
+      { how: 'github', job: pick('merge', false), notes: 0 },
+    ];
+    if (cards.some((c) => !c.job)) return ['from-store 找不到靠這台電腦檢查過的合併卡、缺你按的卡或 GitHub 檢查過的合併卡，重產情境了嗎'];
+    const HERE = 'GitHub 沒有跑完這一版的檢查';
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const { how, job, notes } of cards) {
+        const no = (s) => bad.push(`寬 ${width} #${job.id}：${s}`);
+        await page.goto(at('from-store'));
+        if (!(await waitReady(page)) || !(await openJob(page, job.id)) || !(await appear(page, '#panel .pf button[data-button="B24"]'))) {
+          no('面板沒打開，或沒有〔合併〕');
+          continue;
+        }
+        const got = await page.evaluate(() => {
+          const box = (s) => document.querySelector(s).getBoundingClientRect();
+          return {
+            first: document.querySelector('#panel .kv .k')?.textContent ?? null,
+            top: box('#panel .pb').top,
+            end: Math.min(box('#panel .pb').bottom, innerHeight, box('#panel .pf').top),
+            notes: [...document.querySelectorAll('#panel .kv .tr-note')].map((e) => ({ text: e.textContent, top: e.getBoundingClientRect().top, end: e.getBoundingClientRect().bottom })),
+          };
+        });
+        const texts = got.notes.map((n) => n.text);
+        if (texts.length !== notes || (notes > 0) !== !!texts[0]?.startsWith(HERE) || texts.slice(1).some((t) => t.startsWith(HERE))) no(`黃字是 ${JSON.stringify(texts)}`);
+        if (how === 'press' && got.first !== '檢查') no(`第一格是「${got.first}」`);
+        if (notes && got.notes[0] && (got.notes[0].top < got.top || got.notes[0].end > got.end)) no(`不捲動看不到整句：黃字 ${Math.round(got.notes[0].top)}～${Math.round(got.notes[0].end)}，看得到 ${Math.round(got.top)}～${Math.round(got.end)}`);
+        const m = await measure(page);
+        if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+        await shot(page, `only-here-${how}-${width}`);
+      }
+      await page.route('**/api/home*', async (r) => {
+        const res = await r.fetch();
+        const body = await res.json();
+        (body.snapshot ?? body).jobs.find((j) => j.id === 611).pr.local_only = true;
+        await r.fulfill({ response: res, json: body });
+      });
+      await page.goto(at('wrap-up'));
+      const row = '#wrap [data-job="611"]';
+      if (!(await waitReady(page)) || !(await appear(page, row))) bad.push(`寬 ${width}：「收尾」清單沒有 611`);
+      else {
+        const labels = await page.$$eval(`${row} button`, (els) => els.map((e) => e.textContent));
+        if (labels.join('、') !== '看摘要再合併') bad.push(`寬 ${width}：「收尾」的 611 按鈕是「${labels.join('、')}」`);
+        await page.locator(row).first().scrollIntoViewIfNeeded();
+        await shot(page, `only-here-wrap-${width}`);
+      }
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+    return bad;
+  });
   // 三種原本沒按鈕的卡：底部各有自己的按鈕與說明。
   await add(at('trouble'), '其他三種卡', async (page) => {
     const bad = [];

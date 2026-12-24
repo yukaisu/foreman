@@ -1150,6 +1150,20 @@ fn gate_tells_the_page_only_when_blocked_changes() {
     assert_eq!(rx.try_iter().count(), 2);
 }
 
+/// 每個 PR 都帶「檢查是不是靠這台電腦判過的」，資料檔記什麼就給什麼：合併卡的黃字靠它。
+#[test]
+fn every_pr_says_whether_only_this_computer_checked_it() {
+    let w = World::full("web-data-local-only");
+    let all = home(&w);
+    for (key, want) in [
+        ("merge", true),
+        ("merge_unpressed", true),
+        ("merge_edited", false),
+    ] {
+        assert_eq!(job(&all, w.ids[key])["pr"]["local_only"], want, "{key}");
+    }
+}
+
 /// 〔做到好〕那欄：開著時從按下去那刻起；停在合併時每一種原因都到得了首頁、代號與原話各對。
 /// 停在別的地方、PR 合掉、工作放棄了不寫原因。改完成條件之後「幾點起」不變。
 /// 規則怎麼判在 `store_through.rs`，這裡只看判出來的有沒有原樣送到；拿掉 `data/mod.rs` 查原因那段會紅。

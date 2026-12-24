@@ -16,7 +16,7 @@
 //! 檢查照樣是綠的、也沒有別人的提交，只有這一項看得出來；開著〔做到好〕就靠它停下。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
-//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，不能代替就停下），不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
+//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，不能代替就停下），不是就不過（照步驟表退回實作）；靠這台電腦判過的一起交回（`PrSaid.local_only`），合併卡寫明；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 停下（沒有檢查不算過）。
 
@@ -85,6 +85,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             carried: false,
             others,
             latest: false,
+            local_only: false,
             ..pr.clone()
         };
         match v["state"].as_str() {
@@ -128,11 +129,16 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Ok(ci) => ci,
             Err(step) => return Ok(step),
         };
+        // 綠是靠這台電腦的結果判的：合併卡要寫明。
+        let mut local_only = false;
         let ci = match ci {
             Ci::NotStarted(off) => {
                 match local_pass::stand_in(&ctx, pr.number, &want, &off, None, &mut posted, mark)? {
                     Stand::Step(step) => return Ok(step),
-                    Stand::Green => Ci::Green,
+                    Stand::Green => {
+                        local_only = true;
+                        Ci::Green
+                    }
                     // 只有合併那格會拿到；真的走到就在下面停下。
                     Stand::Rerun => Ci::NotStarted(off),
                 }
@@ -156,7 +162,11 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Ci::Green => {
                 let latest = git_dir(control).is_dir() && head(control)? == want;
                 let pr = said(&want, MERGEABLE, theirs);
-                Step::done(passed(Some(PrSaid { latest, ..pr })))
+                Step::done(passed(Some(PrSaid {
+                    latest,
+                    local_only,
+                    ..pr
+                })))
             }
             Ci::Running => Step::Wait,
             // 上面換掉了，走不到；真的走到就停下，不當成過。
