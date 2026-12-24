@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { dropNotes, pauseNote, retryNote, skipSay, stopText } from '../js/views.js';
+import { dropNotes, oversizeNote, pauseNote, retryNote, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -331,4 +331,16 @@ test('〔重試〕〔跳過〕〔暫停〕旁邊寫的：從哪一步重來、�
   for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕再按〔開始〕。');
   // 等按〔開始寫程式〕的：回本週後要先按它，〔開始〕才會出現。
   assert.equal(pauseNote({ state: 'not_started', approved_waiting_start: true }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕、〔開始寫程式〕，再按〔開始〕。');
+});
+
+test('做到好開著時：〔開始〕〔這次照樣審完合併〕不再說等你按〔合併〕，〔退回去修〕說做到好停了；沒開照舊', () => {
+  const on = { through: { at: 1, stopped: null } };
+  const off = { through: null };
+  for (const say of [startNote, oversizeNote]) {
+    assert.match(say(off), /等你按〔合併〕/);
+    assert.doesNotMatch(say(on), /等你按〔合併〕/);
+    assert.match(say(on), /檢查過、另一個 AI 審過就自己合進去/);
+  }
+  assert.equal(sentBackSay(on)(), '完成：做到好停了，改完會停下給你看');
+  assert.equal(sentBackSay(off), undefined);
 });

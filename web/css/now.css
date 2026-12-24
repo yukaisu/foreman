@@ -63,6 +63,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .res.ask{color:var(--wait);font-weight:600;white-space:normal}
 .res.bad{color:var(--stuck);font-weight:600;white-space:normal}
 .res.why{white-space:normal}               /* 停用原因 */
+.thru{font-weight:600}                     /* 做到好中、做到好停下來的原因 */
 .btn.on.keep{background:#3a423f;border-color:var(--done);color:var(--done)}   /* 去處選了「下週繼續」 */
 .btn.on.held{background:#43423f;border-color:var(--wait);color:var(--wait)}   /* 去處選了以後、暫停、放棄 */
 .row.need{box-shadow:inset 0 0 0 1px var(--sysedge)}   /* 還沒選去處的那列 */
