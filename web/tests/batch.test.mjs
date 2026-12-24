@@ -240,7 +240,7 @@ test('status --wait：只認剛叫的那一輪自己的結果；沒開始、沒�
     ['開始了，等到上限還沒有結果', [[runs]], 3, /開始了，但一直沒有結果：aaaaaaaa/, 21],
     ['中間斷線幾次照等', [[runs], ...many(5, 'down'), [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 7],
     ['斷線幾次、好了、又斷幾次：各算各的', [[runs], ...many(5, 'down'), [runs], ...many(5, 'down'), [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 13],
-    ['還沒開始時斷線幾次：不算它沒開始', [...many(4, [live(a)]), ...many(4, 'down'), [runs], [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 10],
+    ['還沒開始時斷線幾次：不算它沒開始', [...many(4, [live(a)]), ...many(4, 'down'), [live(a)], [runs], [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 11],
     ['還沒開始就一直斷線：是查不到，不是沒開始', [...many(3, [live(a)]), 'down'], 2, /^$/, 9],
     ['一直斷線', [[runs], 'down'], 2, /^$/, 7],
   ]) {
