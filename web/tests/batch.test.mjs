@@ -1,5 +1,6 @@
 // scripts/batch.mjs（大檢查的結果標在哪、什麼時候跑、怎麼查）。最要防的是沒測過的被當成測過：
 // 結果檔不在或讀不懂、跑到一半被停、測的不是這一筆，都不能標綠；查不到 GitHub 時不能說「有綠點」；叫完一輪接著等時，不能拿上一輪的結果交差。
+// 急修（rc/ 分支）另外防兩件：混進不是從主分支挑過來的，就不跑、不標綠；正式版急修過的，換上去的版本少了要說得出是哪幾筆。
 //
 // 做法：判斷的函式直接叫；子指令起真的那支，複製到暫存 repo（另建一個光禿 repo 當 origin），PATH 前面放假的 gh、cargo、jq。
 // 假的 gh 照 GitHub 原本的格式回，寫進去的狀態記在檔案裡、下一次問得到。
@@ -100,7 +101,7 @@ fs.writeFileSync(dir + '/asked', String(n + 1));
 const now = plan[Math.min(n, plan.length - 1)];
 if (now === 'down') down();
 const sha = field('sha');
-const repository = sha ? { object: now.find((c) => c.oid === sha) ?? null } : { ref: { target: { history: { nodes: now } } } };
+const repository = sha ? { object: now.find((c) => c.oid === sha) ?? null } : { ref: now && { target: { history: { nodes: now } } } };
 console.log(JSON.stringify({ data: { repository } }));
 `;
 
@@ -128,7 +129,7 @@ function site(checks = 'mkdir -p target/checks; echo 全過 > target/checks/resu
   // 只給假工具與系統的：這台裝的 cargo 不能讓「找不到 cargo」那列過。
   const env = (vars) => {
     const e = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: join(dir, 'home'), FAKE: dir, BATCH_TICK_MS: '5', ...vars };
-    for (const k of ['GITHUB_RUN_ID', 'FOREMAN_STAGE_HOME', 'NODE_OPTIONS', 'NODE_TEST_CONTEXT']) if (!(k in vars)) delete e[k];
+    for (const k of ['GITHUB_REF', 'GITHUB_RUN_ID', 'FOREMAN_STAGE_HOME', 'NODE_OPTIONS', 'NODE_TEST_CONTEXT']) if (!(k in vars)) delete e[k];
     return e;
   };
   return {
@@ -199,10 +200,13 @@ test('green：有沒有綠點、問某一筆、查不到，結束碼分得開', 
 
 test('參數寫錯印用法、結束碼 2，什麼都沒問', async () => {
   const s = site();
-  for (const args of [[], ['stauts'], ['status', '--wiat'], ['due'], ['local', 'x'], ['green', 'a', 'b'], ['green', '']]) {
+  for (const args of [
+    [], ['stauts'], ['status', '--wiat'], ['status', 'main'], ['status', '--wait', 'rc/x'], ['due'], ['local', 'x'], ['green', 'a', 'b'], ['green', ''],
+    ['picked'], ['picked', 'a', 'b'], ['keeps', 'a'], ['keeps', 'a', 'b', 'c'],
+  ]) {
     const r = await s.run(args, [[]]);
     assert.equal(r.code, 2, String(args));
-    assert.match(r.err, /^node scripts\/batch\.mjs due [^]*batch\.mjs status \[--wait\][^]*是 3\n$/, String(args));
+    assert.match(r.err, /^node scripts\/batch\.mjs due [^]*batch\.mjs status \[rc\/<名字>\] \[--wait\]\n[^]*batch\.mjs keeps [^\n]*\n[^\n]*2 查不出\n$/, String(args));
     assert.deepEqual(s.read('calls'), [], String(args));
   }
 });
@@ -331,4 +335,126 @@ test('local：跑的時候版本或檔案變了、被停掉，就算結果檔寫
     broken(s, s.head(), r);
     assert.equal(r.ran.at(-1), '停了', signal);
   }
+});
+
+// 急修用的提交，真的用 git 做：主分支是 第一張 → 功能 → 修正 → 另一筆修正；急修都從第一張（當成正式版）長出來。
+function hotfixes() {
+  const s = site();
+  const { git, repo } = s;
+  const save = (file, message) => { s.put(join(repo, file), `${message}\n`); git('add', '-A'); git('commit', '-q', '-m', message); return s.head(); };
+  const base = s.head();
+  const feature = save('b.txt', 'feat: 還沒測完的功能');
+  const fix = save('c.txt', 'fix: 修正');
+  const fix2 = save('d.txt', 'fix: 另一筆修正');
+  git('push', '-q', 'origin', 'main');
+  const from = (sha) => git('switch', '-q', '--detach', sha);
+  const pick = (at, ...shas) => { from(at); git('cherry-pick', '-x', ...shas); return s.head(); };
+  // 說明自己寫的一筆：body 是第二行以後。
+  let n = 0;
+  const forge = (at, body) => { from(at); return save(`forged-${(n += 1)}.txt`, `fix: 寫的 ${n}\n\n${body}`); };
+  const said = (sha) => `(cherry picked from commit ${sha})`;
+  return { ...s, base, feature, fix, fix2, from, pick, forge, said };
+}
+const short = (sha) => sha.slice(0, 8);
+
+test('picked：不在主分支上的每一筆都要是從主分支挑過來的，不是的逐筆印出來', async () => {
+  const s = hotfixes();
+  const { base, fix, fix2, said } = s;
+  const picked = s.pick(base, fix);
+  const hand = s.forge(picked, '沒寫從哪來');
+  const [stray, unknown] = [s.forge(base, said(hand)), s.forge(base, said('1'.repeat(40)))];
+  s.from(picked);
+  // 連說明都寫了來源的合併提交也不算：它把主分支還沒測完的整個帶進來。
+  s.git('merge', '-q', '--no-ff', '-m', `併主分支\n\n${said(fix)}`, 'origin/main');
+  const merged = s.head();
+  for (const [name, sha, bad] of [
+    ['主分支上的', fix2, []],
+    ['挑過來的', picked, []],
+    ['挑兩筆', s.pick(base, fix, fix2), []],
+    ['兩筆壓成一筆，兩個來源都在', s.forge(base, `${said(fix)}\n${said(fix2)}`), []],
+    ['挑過來的上面疊一筆手寫的，只列手寫的', hand, [hand]],
+    ['來源編號不在主分支上', stray, [stray]],
+    ['來源編號根本沒有這筆', unknown, [unknown]],
+    ['把主分支整個併進來', merged, [merged]],
+  ]) {
+    const r = await s.run(['picked', sha], [[]]);
+    assert.deepEqual([r.code, r.out.split('\n').filter(Boolean).map((l) => l.slice(0, 8)), r.asked], [bad.length ? 1 : 0, bad.map(short), 0], `${name}：${r.out}${r.err}`);
+  }
+  for (const [name, body] of [['兩個來源一好一壞', `${said(fix)}\n${said(hand)}`], ['內文提到那句、不是自己一行', `跟 ${said(fix)} 一樣的改法`], ['編號沒寫全', said(fix.slice(0, 12))]]) {
+    const sha = s.forge(base, body);
+    const r = await s.run(['picked', sha], [[]]);
+    assert.deepEqual([r.code, r.out.slice(0, 8)], [1, short(sha)], name);
+  }
+  const r = await s.run(['picked', '1'.repeat(40)], [[]]);
+  assert.deepEqual([r.code, r.out], [2, ''], r.err);
+});
+
+test('keeps：正式版急修過的，換上去的那一筆少了哪幾筆', async () => {
+  const s = hotfixes();
+  const { base, feature, fix, fix2, said } = s;
+  const picked = s.pick(base, fix);
+  const both = s.forge(base, `${said(fix)}\n${said(fix2)}`);
+  const hand = s.forge(base, '沒寫從哪來');
+  for (const [name, was, sha, lost] of [
+    ['正式版沒急修過', base, feature, []],
+    ['主分支上比修正早的', picked, feature, [picked]],
+    ['主分支上有修正的', picked, fix, []],
+    ['另一條急修也挑了同一筆', picked, s.pick(base, fix2, fix), []],
+    ['另一條急修沒挑這一筆', picked, s.pick(base, fix2), [picked]],
+    ['兩個來源只有一個在', both, fix, [both]],
+    ['沒有來源編號的，疊在它上面就有', hand, s.pick(hand, fix), []],
+    ['沒有來源編號的，主分支上認不出來', hand, fix2, [hand]],
+  ]) {
+    const r = await s.run(['keeps', was, sha], [[]]);
+    assert.deepEqual([r.code, r.out.split('\n').filter(Boolean).map((l) => l.slice(0, 8))], [lost.length ? 1 : 0, lost.map(short)], `${name}：${r.out}${r.err}`);
+  }
+  for (const args of [[picked, '1'.repeat(40)], ['1'.repeat(40), picked]]) assert.equal((await s.run(['keeps', ...args], [[]])).code, 2, String(args));
+});
+
+test('due：rc 分支上混進不是挑過來的，標紅、不跑；查不出來、標不上去也不跑。別的分支照舊', async () => {
+  const s = hotfixes();
+  const picked = s.pick(s.base, s.fix);
+  const hand = s.forge(picked, '沒寫從哪來');
+  const red = [`${hand}|failure|紅：不是從主分支挑過來的：${short(hand)}`];
+  const rc = 'refs/heads/rc/2026-12-28';
+  const due = (sha, ref, more = {}) => s.run(['due', 'workflow_dispatch'], [[live(sha)]], { GITHUB_SHA: sha, GITHUB_REF: ref, ...more });
+  for (const [name, sha, ref, more, out, marks] of [
+    ['合規矩', picked, rc, {}, 'run=yes\n', [`${picked}|pending|在跑`]],
+    ['混進手寫的', hand, rc, {}, 'run=no\n', red],
+    ['混進手寫的、又標不上去', hand, rc, { NO_MARK: '1' }, 'run=no\n', []],
+    ['不是 rc 的分支', hand, 'refs/heads/measure/rc/x', {}, 'run=yes\n', [`${hand}|pending|在跑`]],
+  ]) {
+    const r = await due(sha, ref, more);
+    assert.deepEqual([r.code, r.out, r.marks], [0, out, marks], `${name}：${r.err}`);
+  }
+  s.git('update-ref', '-d', 'refs/remotes/origin/main');
+  const r = await due(picked, rc);
+  assert.deepEqual([r.code, r.out, r.marks], [0, 'run=no\n', [`${picked}|error|沒跑完，沒有結果`]], r.err);
+  assert.match(r.err, /查不出每一筆從哪來/);
+});
+
+test('local：挑過來的照跑、混進手寫的停下，還沒標任何東西', async () => {
+  const s = hotfixes();
+  const picked = s.pick(s.base, s.fix);
+  let r = await s.run(['local'], [[live(picked)]]);
+  assert.deepEqual([r.code, r.marks.at(-1)], [0, `${picked}|success|全過`], r.out + r.err);
+  const hand = s.forge(picked, '沒寫從哪來');
+  r = await s.run(['local'], [[live(hand)]]);
+  assert.deepEqual([r.code, r.marks, r.ran], [1, [], []], r.out + r.err);
+  assert.match(r.err, new RegExp(`也不是從那裡挑過來的：\\n${short(hand)}  fix: `));
+  assert.doesNotMatch(r.err, new RegExp(short(picked)));
+});
+
+test('status：沒給分支問主分支，給了 rc/ 就問那條；沒有那條分支要說', async () => {
+  const s = site();
+  const a = 'a'.repeat(40);
+  const plan = [[live(a)], [live(a, 'PENDING', 1)], [live(a, 'SUCCESS', 0)]];
+  const refs = () => new Set(s.read('calls').map((l) => JSON.parse(l).find((x) => x.startsWith('ref='))));
+  for (const [args, ref] of [[['status'], 'main'], [['status', '--wait'], 'main'], [['status', 'rc/x'], 'rc/x'], [['status', 'rc/x', '--wait'], 'rc/x'], [['green'], 'main']]) {
+    await s.run(args, plan);
+    assert.deepEqual(refs(), new Set([`ref=refs/heads/${ref}`]), String(args));
+  }
+  const r = await s.run(['status', 'rc/x'], [null]);
+  assert.deepEqual([r.code, r.out], [2, '']);
+  assert.match(r.err, /沒有 rc\/x 這條分支/);
 });

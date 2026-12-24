@@ -1,6 +1,7 @@
 name: 大檢查
 
 # 全部檢查跑一遍，在 main 上跑。合進來的攢成一批、定時跑一次；等不及就手動叫一輪：gh workflow run full.yml。
+# 急修的 rc 分支也用它，加 --ref rc/<名字> 手動叫（README〈急修〉）。
 # 結果標在測的那一筆提交上（scripts/batch.mjs），全過的才裝得上測試環境與正式版。
 on:
   schedule:
@@ -28,6 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # 急修的 rc 要查每一筆是不是從 main 挑過來的，得有 main 的歷史；抓全部不到 1 秒
       - id: due
         env:
           GH_TOKEN: ${{ github.token }}
