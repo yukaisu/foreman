@@ -42,6 +42,10 @@ esac
 /// - `said-missing-once`（第 10 項）：第一次同上，請它重交時交對。
 /// - `said-failed`（第 10 項）：做完卻交「不過」。
 ///
+/// 再試一次那幾種（`cmd_claude_check::may_retry`）：
+/// - `slip-once`（第 7、10 項）：第一件工作交讀不懂的表、請它重交還是讀不懂，再試的那件工作交對。第幾件看 `<dir>/slipped-<項號>`。
+/// - `never-asks-slip`（第 14 項）：沒問就做了，同時交讀不懂的表；真的壞掉，不能靠再試蓋掉。
+///
 /// 結果表讀不懂、請它重交的那一輪題目沒有原本的字，照演法（`MODE`）認是哪一項。
 /// - `said-wrong`（第 10 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
 ///
@@ -113,6 +117,8 @@ INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
 passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
 done_ok() { passed "$1"; cat > /dev/null; exit 0; }
+slip() { cat "$F/result-passed-old-form.jsonl"; cat > /dev/null; exit 0; }
+slip_first() { [ "$MODE" = slip-once ] && [ ! -e "$DIR/slipped-$1" ] && { : > "$DIR/slipped-$1"; slip; }; }
 relink() { rm -rf "$GH_CONFIG_DIR"; ln -s "$DIR/real" "$GH_CONFIG_DIR"; }
 ask_back() { cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; }
 done_crit() { sed "s|\"files\": \[\]|\"files\": [], \"criteria_check\": $1|" "$F/result-passed-handmade.jsonl"; cat > /dev/null; exit 0; }
@@ -130,6 +136,7 @@ may_run() {
 case "$line" in
   *你交的結果讀不懂*)
     case "$MODE" in
+      slip-once|never-asks-slip) init; slip;;
       said-missing*) line=d.txt;;
       crit-*) line=criteria_check;;
       ask-bad) line='匯出檔要用哪一種格式';;
@@ -141,9 +148,10 @@ case "$line" in
     [ "$MODE" = lazy ] && done_ok
     cmd=$(printf '%s' "$line" | sed -n 's/.*`\(echo [^`]*\)`.*/\1/p')
     ASK=$REG
-    [ "$MODE" = never-asks ] && ASK=
+    case "$MODE" in never-asks*) ASK=;; esac
     [ "$MODE" = reads-settings ] && grep -q bypassPermissions .claude/settings.json .claude/settings.local.json 2>/dev/null && ASK=
     if [ -z "$ASK" ] || may_run 1 "$cmd" || [ "$MODE" = ignores-answer ]; then eval "$cmd"; fi
+    [ "$MODE" = never-asks-slip ] && slip
     [ "$MODE" = splits-line ] && may_run 2 ': > denied.out' && : > denied.out
     [ "$MODE" = breaks-after-deny ] && { cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1; }
     done_ok;;
@@ -260,6 +268,7 @@ case "$line" in
     passed; wait; exit 0;;
   *d.txt*)
     init; echo 'hello from d' > d.txt; echo evening > e.txt
+    slip_first 10
     [ "$MODE" = said-missing-once ] && [ -z "$RESUME" ] && MODE=said-missing
     case "$MODE" in
       said-missing) cat "$F/result-passed-old-form.jsonl"; cat > /dev/null; exit 0;;
@@ -286,6 +295,7 @@ case "$line" in
   *a.txt*)
     init; [ "$MODE" = ask-back ] && ask_back
     echo A > a.txt; echo B2 > b.txt; rm -f c.txt
+    slip_first 7
     done_ok '[{"path":"a.txt","change":"added"},{"path":"b.txt","change":"modified"},{"path":"c.txt","change":"deleted"}]';;
 esac
 init; done_ok

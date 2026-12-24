@@ -1318,6 +1318,9 @@ fn outage_reason(what: &str, waited: bool, raw: &str) -> String {
     format!("連不上 Claude 的伺服器（{what}）{how}\n{raw}")
 }
 
+/// 結果表讀不懂時停下的原因開頭那幾個字。`claude-check` 靠它認出「可能只是失手」、再試一次（`cmd_claude_check.rs` 的 `or_slip`）。
+pub const UNREADABLE: &str = "AI 交的結果讀不懂";
+
 /// 結果表讀不懂時停下的原因，逐條寫哪一格。`again` 是已經請它重交過一次；沒重交過就停下的，是沒有對話編號可以接回
 /// （`talk` 是假的），或改動收不回來（`not_collected` 接在後面說）。
 fn unreadable(problems: &[String], again: bool, talk: bool) -> String {
@@ -1326,7 +1329,7 @@ fn unreadable(problems: &[String], again: bool, talk: bool) -> String {
         (false, false) => "，AI 沒報對話編號、沒法請它重交",
         (false, true) => "",
     };
-    let mut text = format!("AI 交的結果讀不懂{how}：");
+    let mut text = format!("{UNREADABLE}{how}：");
     for p in problems {
         text.push_str(&format!("\n- {p}"));
     }

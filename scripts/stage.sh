@@ -22,7 +22,7 @@
 #   FOREMAN_STAGE_HOME        測試環境的資料夾（預設 ~/.local/share/foreman-stage）
 #   FOREMAN_STAGE_PROD_UNIT   正式服務檔（預設 ~/.config/systemd/user/foreman.service）
 #   FOREMAN_STAGE_WAIT_S      重起後最多等幾秒看到這次啟動的紀錄（預設 60）
-#   FOREMAN_STAGE_CHECK_WAIT_S 這次啟動在重驗 Claude Code 時最多等幾秒（預設 900，比上一項小就用上一項）
+#   FOREMAN_STAGE_CHECK_WAIT_S 這次啟動在重驗 Claude Code 時最多等幾秒（預設 2000，比上一項小就用上一項）
 #   FOREMAN_STAGE_SETTLE_S    看到之後再等幾秒，確認還活著、沒有「對不上收掉」（預設 3）
 #   FOREMAN_STAGE_GITLEAKS    推上 GitHub 前查金鑰用的 gitleaks（正式服務檔沒寫時才看；再沒有就找 PATH 上的）
 set -euo pipefail
@@ -33,9 +33,10 @@ PROD_UNIT=${FOREMAN_STAGE_PROD_UNIT:-$HOME/.config/systemd/user/foreman.service}
 # 重起到印「巡查開始」平常 1～2 秒（開資料檔、驗 Claude Code 版本紀錄）；60 秒是留給機器忙的餘裕。
 # 常常逾時、但服務其實起來了，再放寬。
 WAIT_S=${FOREMAN_STAGE_WAIT_S:-60}
-# 重起後先重驗 Claude Code 的話，驗完才巡查：等別人驗完最多 600 秒，加自己驗一輪約 200 秒，再留 100 秒。
+# 重起後先重驗 Claude Code 的話，驗完才巡查：等別人驗完最多 600 秒，加自己驗一輪約 200 秒、三項等滿 180 秒又各再試一次約 1,080 秒，
+# 再留 120 秒。不保證蓋住最壞的情況（第 10、11、13 項的時限是 360 秒）。這段是每秒看一次，服務停了馬上回報，等久只發生在真的卡住時。
 # 驗的項數變多、一輪超過 5 分鐘時要放寬。
-CHECK_WAIT_S=${FOREMAN_STAGE_CHECK_WAIT_S:-900}
+CHECK_WAIT_S=${FOREMAN_STAGE_CHECK_WAIT_S:-2000}
 # 控制程式在重驗時印的三句（抄自 crates/foreman/src/cmd_run.rs，tests/stage_script.rs 逐句確認兩邊都有）。
 CHECKING=(
 	'檢查改過了，用舊檢查驗過的不算：先重驗'

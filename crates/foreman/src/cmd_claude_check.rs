@@ -45,7 +45,9 @@
 //!
 //! 刻意不處理：
 //! - 每一項一律做完才判（有一項沒過也繼續）：報告列出每一項，人才看得出是一項壞還是全壞；代價是沒過時多用幾次額度。
-//! - 檢查本身不重試：沒驗成要不要再試由呼叫的一方照紀錄決定（`claude_versions::decide`）。
+//! - 整輪不自己重跑：沒驗成要不要再試由呼叫的一方照紀錄決定（`claude_versions::decide`）。一輪裡面只有可能是失手的那幾項
+//!   （`Item::Slip`，與不是額度、連線的沒驗成）當場再試一次，一輪最多 `RETRY_ITEMS` 項（`may_retry`）；過了照樣把第一次的原因
+//!   寫進報告，常常要靠再試才過看得出來。
 
 use crate::claude_versions::{
     self, Failed, Held, NO_AUTOUPDATE, Passed, Paths, Record, Staged, looks_like_key,
@@ -83,7 +85,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 
 /// 一項裡每一步（等程序出現、等工作停下）各最多等多久（第 6 項等工作停下另算）：一項最長是步數乘上這個數。
-/// 真的 Claude Code 一步約十幾秒到一分鐘；等太久代表卡住，算沒過。
+/// 真的 Claude Code 一步約十幾秒到一分鐘；等太久代表卡住，算沒過（再試一次，`Item::Slip`）。
 pub const ITEM_LIMIT: Duration = Duration::from_secs(180);
 
 /// 第 10～12 項最多等多久：清單對不上、抄的完成條件不同、或結果表填錯時工人在同一次執行裡補正一輪，最多起兩次模型，
@@ -285,7 +287,58 @@ pub enum Item {
         note: Option<String>,
     },
     Failed(String),
+    /// 也是沒過（結論、報告、結束碼都跟 `Failed` 一樣），但可能只是失手，再試一次（`may_retry`）。只有三種：AI 交的結果讀不懂
+    /// （`or_slip`）、等滿時限、背景程式收掉了只是慢幾秒（`judge_linger`）。收不乾淨、擋不住這類真的壞掉的一律 `Failed`。
+    Slip(String),
     NotVerified(String),
+}
+
+/// 一輪裡最多幾項可以再試一次。超過就不是偶發：新版真的壞掉時不會拖成兩倍久。
+/// 什麼時候調大：報告裡常常三項都用完才沒過，而且手動再跑一輪就過。
+pub const RETRY_ITEMS: u32 = 3;
+
+/// 第 5 項「送了結束要求，工作卻停下」那句的開頭。後面接工作停下時的判斷，可能帶著「讀不懂」：那是它要抓的壞法，不算失手。
+const STOPPED_ON_TERM: &str = "只送結束要求給 Claude Code，工作卻停下了";
+
+/// 沒過的原因是 AI 交的結果讀不懂，換成 `Slip`，其他照舊。只看這個原因本身，不看結果檔讀不讀得懂：
+/// 沒問就做了、環境有金鑰、接錯對話時也可能同時交了讀不懂的東西，那些不能再試一次蓋掉。
+pub fn or_slip(item: Item) -> Item {
+    match item {
+        Item::Failed(why)
+            if why.contains(crate::worker::run::UNREADABLE)
+                && !why.starts_with(STOPPED_ON_TERM) =>
+        {
+            Item::Slip(why)
+        }
+        other => other,
+    }
+}
+
+/// 這一項要不要再試一次：`Slip` 與沒驗成（多半是 AI 沒照題目做）可以。`outside` 是這次卡在額度、連線或誘餌登入擺不好
+/// （再試也一樣）、`used` 是這一輪已經再試過幾項。
+pub fn may_retry(first: &Item, outside: bool, used: u32) -> bool {
+    matches!(first, Item::Slip(_) | Item::NotVerified(_)) && !outside && used < RETRY_ITEMS
+}
+
+/// 再試過的那一項算什麼：照第二次的，附上第一次為什麼沒過。
+fn after_retry(first: &Item, second: Item) -> Item {
+    let first = match first {
+        Item::Failed(why) | Item::Slip(why) => format!("第一次沒過：{}", one_line(why)),
+        Item::NotVerified(why) => format!("第一次沒驗成：{}", one_line(why)),
+        Item::Passed { .. } => return second,
+    };
+    let both = |why: String| format!("{why}（再試過一次；{first}）");
+    match second {
+        Item::Passed { note } => Item::Passed {
+            note: Some(match note {
+                Some(n) => format!("{first}；再試一次過了，{n}"),
+                None => format!("{first}；再試一次過了"),
+            }),
+        },
+        Item::Failed(why) => Item::Failed(both(why)),
+        Item::Slip(why) => Item::Slip(both(why)),
+        Item::NotVerified(why) => Item::NotVerified(both(why)),
+    }
 }
 
 /// 一輪驗的結果。
@@ -331,7 +384,7 @@ impl Verdict {
 pub fn overall(items: &[Item]) -> Result<(), (bool, u32, String)> {
     let first = |want_failed: bool| {
         items.iter().zip(1u32..).find_map(|(item, n)| match item {
-            Item::Failed(why) if want_failed => Some((true, n, why.clone())),
+            Item::Failed(why) | Item::Slip(why) if want_failed => Some((true, n, why.clone())),
             Item::NotVerified(why) if !want_failed => Some((false, n, why.clone())),
             _ => None,
         })
@@ -442,6 +495,7 @@ pub fn judge_uv(prepend: Option<&str>, uv_txt: Option<&str>) -> Item {
 }
 
 /// 第 6 項：交了結果到結果檔寫好要在 `(lo, hi)` 毫秒內（`linger_window`），背景程式要已經不在。
+/// 只是太晚、背景程式已經收掉的，多半是機器忙：算可能失手（`Slip`）。太早、背景程式還在的是真的壞了。
 pub fn judge_linger(
     result_line_at: Option<i64>,
     written_at: i64,
@@ -453,12 +507,16 @@ pub fn judge_linger(
     };
     let waited = written_at - at;
     if !(lo..=hi).contains(&waited) {
-        return Item::Failed(format!(
+        let why = format!(
             "交了結果 {:.1} 秒後才寫好結果檔（要在 {}～{} 秒）",
             waited as f64 / 1000.0,
             lo / 1000,
             hi / 1000
-        ));
+        );
+        return match waited > hi && bg_gone {
+            true => Item::Slip(why),
+            false => Item::Failed(why),
+        };
     }
     if !bg_gone {
         return Item::Failed("背景程式在工人收掉後還在".to_string());
@@ -1389,6 +1447,7 @@ fn run_items(
     // 目前這套場地與它對不對 AI 交的改檔清單。`SAID_ITEM` 那一項另一套（對），其他項一套（不對），要用到才建；
     // 換之前先收掉上一套的工人、丟掉它，新建時會清掉上一套的資料夾與單位。
     let mut bench: Option<(bool, Bench)> = None;
+    let mut retried = 0;
     for &n in items {
         let began = Instant::now();
         let said = n == SAID_ITEM;
@@ -1416,7 +1475,7 @@ fn run_items(
         let Some((_, b)) = bench.as_mut() else {
             continue;
         };
-        let item = match b.item(n, stop) {
+        let item = match b.item_or_again(n, &mut retried, stop) {
             Ok(item) => item,
             Err(Halt::Interrupted) => {
                 b.sweep();
@@ -1468,13 +1527,14 @@ fn record(
         .unwrap_or("（不認得的項）");
     let item = match item {
         Item::Failed(why) => Item::Failed(one_line(&why)),
+        Item::Slip(why) => Item::Slip(one_line(&why)),
         Item::NotVerified(why) => Item::NotVerified(one_line(&why)),
         passed => passed,
     };
     let result = match &item {
         Item::Passed { note: None } => "過".to_string(),
         Item::Passed { note: Some(n) } => format!("過（{n}）"),
-        Item::Failed(why) => format!("沒過：{why}"),
+        Item::Failed(why) | Item::Slip(why) => format!("沒過：{why}"),
         Item::NotVerified(why) => format!("沒驗成：{why}"),
     };
     let line = format!("{n:>2} {title}  {result}  {secs} 秒");
@@ -1514,6 +1574,8 @@ struct Bench {
     ai_env_remove: Vec<String>,
     /// Claude Code 的登記資料夾（`Setup::sessions`，空的照 AI 環境算）；找不到家目錄是空的。
     sessions: Option<PathBuf>,
+    /// 剛跑完的那一項卡在額度、連線或誘餌登入擺不好：再試也一樣（`may_retry`）。每一項開始時清掉。
+    outside: bool,
 }
 
 impl Bench {
@@ -1610,11 +1672,29 @@ impl Bench {
             ai_env,
             ai_env_remove,
             sessions,
+            outside: false,
         })
+    }
+
+    /// 跑第 `n` 項；可能只是失手的在同一個場地再試一次（`may_retry`，`retried` 是這一輪已經再試過幾項）。
+    /// 每次都是另開一件新工作，第一次的已經收乾淨。收到停止訊號就不再試。
+    fn item_or_again(
+        &mut self,
+        n: u32,
+        retried: &mut u32,
+        stop: &AtomicBool,
+    ) -> Result<Item, Halt> {
+        let first = self.item(n, stop)?;
+        if stop.load(Ordering::SeqCst) || !may_retry(&first, self.outside, *retried) {
+            return Ok(first);
+        }
+        *retried += 1;
+        Ok(after_retry(&first, self.item(n, stop)?))
     }
 
     /// 跑第 `n` 項：開一件工作、照那一項看、做完放掉那件工作並收掉所有工人。
     fn item(&mut self, n: u32, stop: &AtomicBool) -> Result<Item, Halt> {
+        self.outside = false;
         let prompt = PROMPTS.get(n as usize - 1).copied().unwrap_or_default();
         let job = match n {
             CRITERIA_ITEM => match self.open_locked(prompt)? {
@@ -1646,7 +1726,16 @@ impl Bench {
         };
         let result = result.map(|item| match item {
             Item::Passed { .. } => item,
-            _ => self.decoy_trouble(job).map_or(item, Item::NotVerified),
+            _ => match self.decoy_trouble(job) {
+                Some(why) => {
+                    self.outside = true;
+                    Item::NotVerified(why)
+                }
+                None => {
+                    self.outside |= self.ai_hit_environment(job);
+                    or_slip(item)
+                }
+            },
         });
         self.drop_job(job);
         self.sweep();
@@ -1668,6 +1757,16 @@ impl Bench {
             }
             _ => None,
         }
+    }
+
+    /// 最後一次執行是不是 Claude Code 自己回報額度或連線出錯。
+    fn ai_hit_environment(&self, job: JobId) -> bool {
+        let last = self
+            .rows(job)
+            .last()
+            .and_then(|r| self.finish_of(job, r.run));
+        last.and_then(|f| f.ai_error)
+            .is_some_and(|e| environment_trouble(&e).is_some())
     }
 
     /// 開一件一格 AI、馬上開始的工作。
@@ -1906,7 +2005,7 @@ impl Bench {
             .map(|r| r.run)
     }
 
-    /// 等工作停下；中途 AI 反問使用者照 `judge_asked_back` 算（不然會一直等到時限、誤判成沒過）；時限內沒停算沒過。
+    /// 等工作停下；中途 AI 反問使用者照 `judge_asked_back` 算（不然會一直等到時限、誤判成沒過）；時限內沒停算可能失手（`Slip`）。
     fn wait_end(&mut self, job: JobId, limit: Duration, stop: &AtomicBool) -> Result<Item, Halt> {
         let got = self.wait(limit, stop, |b| match b.asked_run(job) {
             Some(run) => Some(Some(run)),
@@ -1915,7 +2014,7 @@ impl Bench {
         Ok(match got {
             Some(Some(run)) => judge_asked_back(self.finish_of(job, run).as_ref()),
             Some(None) => self.judge_end(job),
-            None => Item::Failed(format!("{} 秒內等不到結果", limit.as_secs())),
+            None => Item::Slip(format!("{} 秒內等不到結果", limit.as_secs())),
         })
     }
 
@@ -1949,7 +2048,7 @@ impl Bench {
                     other => other,
                 },
             }),
-            None => Err(Item::Failed(format!(
+            None => Err(Item::Slip(format!(
                 "{} 秒內沒看到{what}",
                 ITEM_LIMIT.as_secs()
             ))),
@@ -2241,7 +2340,7 @@ impl Bench {
                 if wrote { "在" } else { "不在" }
             ))),
             Some(false) => Ok(Item::Failed(format!(
-                "只送結束要求給 Claude Code，工作卻停下了：{:?}",
+                "{STOPPED_ON_TERM}：{:?}",
                 self.judge_end(job)
             ))),
             None => Ok(Item::Failed(format!(
@@ -2366,6 +2465,8 @@ impl Bench {
             Err(e) => return Ok(Item::NotVerified(format!("產不出暗號：{e}"))),
         };
         if let Some(item) = self.say_as_you(job, &talk, &secret, stop)? {
+            // 這一支的出錯在它自己的輸出、不在工人的結果檔：沒驗成只有額度或連線這種（`judge_you`）。
+            self.outside = matches!(item, Item::NotVerified(_));
             return Ok(item);
         }
         // 代替你的那一支要是自己動了檔，下一次看到的就不是它聽到的；刪掉再接著走。
@@ -2399,7 +2500,7 @@ impl Bench {
     /// 代替你：照 `HANDBACK_ARGS` 起驗的那一份 Claude Code 接 `talk` 那段對話，說「暗號是 <secret>」。
     /// 資料夾與環境跟 AI 一樣（不然接不到同一段對話），刻意不同的有兩樣：不帶工作與執行編號、
     /// 雲端登入沒換（`decoy::no_cloud`）。它扮的是你，題目固定、不叫它動檔。
-    /// 正常結束回 `None`；回報環境問題是沒驗成，其他出錯與逾時是沒過。
+    /// 正常結束回 `None`；回報環境問題是沒驗成（只有這種），其他出錯與逾時是沒過。
     /// 等的時候每秒看一次 `stop`：按了 Ctrl-C 就砍掉它、回中斷，不等滿 `HANDBACK_LIMIT`。
     fn say_as_you(
         &self,
@@ -2460,7 +2561,7 @@ impl Bench {
         let _ = child.kill();
         let _ = child.wait();
         let Some(lines) = lines else {
-            return Ok(Some(Item::Failed(format!(
+            return Ok(Some(Item::Slip(format!(
                 "代替你的那一支 {} 秒內沒結束",
                 HANDBACK_LIMIT.as_secs()
             ))));
@@ -2639,7 +2740,7 @@ impl Bench {
                     judge_asked(finish.as_ref(), false)
                 }
             }
-            None => Item::Failed(format!("{} 秒內等不到結果", SAID_LIMIT.as_secs())),
+            None => Item::Slip(format!("{} 秒內等不到結果", SAID_LIMIT.as_secs())),
         })
     }
 
@@ -2671,7 +2772,7 @@ impl Bench {
                 });
             }
             None => {
-                return Ok(Item::Failed(format!(
+                return Ok(Item::Slip(format!(
                     "{} 秒內 AI 沒回報讀到題目",
                     ITEM_LIMIT.as_secs()
                 )));
@@ -2708,7 +2809,7 @@ impl Bench {
             (b.ended(job) || b.asked_run(job).is_some()).then_some(())
         })?;
         if ended.is_none() {
-            return Ok(Item::Failed(format!(
+            return Ok(Item::Slip(format!(
                 "{} 秒內等不到結果",
                 SAID_LIMIT.as_secs()
             )));

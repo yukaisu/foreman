@@ -2354,7 +2354,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    換的當下有工人在跑，應該看到 `第 1 輪：接回工人 N 個`（N 是那時還在跑的工人數）；一個都沒有時這行不印，看到這次啟動的 `巡查開始：` 就好。不該有 `對不上收掉`。promote 自己只看這次啟動的紀錄（`journalctl --user _SYSTEMD_INVOCATION_ID=<這次的編號>`），印 `foreman 起來了（這次啟動 …），接回工人 N 個` 或 `…，沒有要接回的工人` 才算換好。
 
-   新版改到「怎麼叫 Claude Code」時，重起後要先花三分多鐘重驗，驗完才開始巡查。promote 從紀錄認出正在重驗就印 `foreman 先重驗 Claude Code（…），接著等`，最多等 15 分鐘（`FOREMAN_STAGE_CHECK_WAIT_S` 改，單位秒）；沒在重驗時等 60 秒（`FOREMAN_STAGE_WAIT_S` 改，單位秒）。服務停了（例如重驗沒過）馬上印 `停下：foreman 停了，不會自己再起`。這時新版已經裝上去，控制程式停著、不會自己退回舊版：看 `journalctl --user -u foreman` 的原因處理，要退回照〈備份與還原〉的〈退回舊版〉。
+   新版改到「怎麼叫 Claude Code」時，重起後要先花三分多鐘重驗，驗完才開始巡查。promote 從紀錄認出正在重驗就印 `foreman 先重驗 Claude Code（…），接著等`，最多等約 33 分鐘（`FOREMAN_STAGE_CHECK_WAIT_S` 改，單位秒）；沒在重驗時等 60 秒（`FOREMAN_STAGE_WAIT_S` 改，單位秒）。服務停了（例如重驗沒過）馬上印 `停下：foreman 停了，不會自己再起`。這時新版已經裝上去，控制程式停著、不會自己退回舊版：看 `journalctl --user -u foreman` 的原因處理，要退回照〈備份與還原〉的〈退回舊版〉。
 
 7. 換好了才把這一筆推成 `releases/<日期>`，名字用它那條 `rc/` 的（promote 會自己找）：
 

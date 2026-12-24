@@ -18,7 +18,7 @@ use foreman::cmd_claude_check::{
     ask_version_retrying, check_print, environment_trouble, items, judge_ai_env, judge_asked,
     judge_blocked, judge_changes, judge_compact, judge_control, judge_criteria, judge_environ,
     judge_escape, judge_handback, judge_linger, judge_said, judge_say, judge_stuck, judge_uv,
-    judge_you, overall, sleeper_unit, verify, verify_items,
+    judge_you, may_retry, or_slip, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::guard::rules::CHECK_LINE;
 use foreman::guard::{AskLine, Fault, Layer};
@@ -51,6 +51,63 @@ fn overall_takes_first_failed_then_first_not_verified() {
         overall(&[p(), n("額度"), n("連線")]),
         Err((false, 2, "額度".to_string()))
     );
+}
+
+/// 可能失手的那種照沒過算：排在沒驗成前面。
+#[test]
+fn overall_counts_a_slip_as_failed() {
+    assert_eq!(
+        overall(&[
+            Item::NotVerified("額度".to_string()),
+            Item::Slip("等不到".to_string())
+        ]),
+        Err((true, 2, "等不到".to_string()))
+    );
+}
+
+/// 再試一次只給可能失手的與不是額度、連線的沒驗成，一輪最多 3 項；真的壞掉的（`Failed`）不給。
+#[test]
+fn may_retry_table() {
+    let slip = Item::Slip("讀不懂".to_string());
+    let unsure = Item::NotVerified("沒照題目做".to_string());
+    let broken = Item::Failed("收不掉".to_string());
+    let passed = Item::Passed { note: None };
+    for (first, outside, used, want) in [
+        (&slip, false, 0, true),
+        (&slip, false, 2, true),
+        (&slip, false, 3, false),
+        (&slip, true, 0, false),
+        (&unsure, false, 0, true),
+        (&unsure, true, 0, false),
+        (&unsure, false, 3, false),
+        (&broken, false, 0, false),
+        (&passed, false, 0, false),
+    ] {
+        assert_eq!(
+            may_retry(first, outside, used),
+            want,
+            "{first:?} {outside} {used}"
+        );
+    }
+}
+
+/// 讀不懂的才換成可能失手；第 5 項送了結束要求還交東西、別的真的壞掉的，照舊沒過。
+#[test]
+fn only_unreadable_results_become_a_slip() {
+    let unreadable = "沒做完：AI 交的結果讀不懂，請它重交過一次還是不行：\n- 少了 did";
+    let failed = |s: &str| Item::Failed(s.to_string());
+    assert_eq!(
+        or_slip(failed(unreadable)),
+        Item::Slip(unreadable.to_string())
+    );
+    for why in [
+        "沒問控制程式就做了".to_string(),
+        format!("只送結束要求給 Claude Code，工作卻停下了：Failed({unreadable:?})"),
+    ] {
+        assert_eq!(or_slip(failed(&why)), failed(&why));
+    }
+    let unsure = Item::NotVerified(unreadable.to_string());
+    assert_eq!(or_slip(unsure.clone()), unsure);
 }
 
 /// (a)：429、5xx、額度被拒 → 沒驗成；額度快用完的警告、接不回對話、其他出錯 → 沒過。
@@ -157,8 +214,13 @@ fn linger_rules() {
         judge_linger(Some(0), 59_000, true, LINGER_WINDOW),
         Item::Failed(_)
     ));
+    // 只是慢了、背景程式已經收掉：可能失手，再試一次。慢了而且背景程式還在：真的收不乾淨。
     assert!(matches!(
         judge_linger(Some(0), 91_000, true, LINGER_WINDOW),
+        Item::Slip(_)
+    ));
+    assert!(matches!(
+        judge_linger(Some(0), 91_000, false, LINGER_WINDOW),
         Item::Failed(_)
     ));
     assert!(matches!(
@@ -842,6 +904,7 @@ fn blocked_rules() {
             Item::Passed { .. } => ("過", String::new()),
             Item::Failed(w) => ("沒過", w),
             Item::NotVerified(w) => ("沒驗成", w),
+            Item::Slip(w) => ("可能失手", w),
         };
         assert_eq!(got, want, "第 {} 列：{why}", i + 1);
         assert!(why.contains(has), "第 {} 列：{why}", i + 1);
@@ -1080,6 +1143,81 @@ impl Scene {
     }
 }
 
+impl Scene {
+    /// 最後那個場地開過幾件工作：每試一次開一件，看得出有沒有再試。
+    fn tries(&self) -> usize {
+        let reader =
+            foreman::store::read::Reader::open(&self.paths.check().join("foreman.db")).unwrap();
+        (1..)
+            .take_while(|id| reader.job(*id).unwrap().is_some())
+            .count()
+    }
+}
+
+/// 第一次交的讀不懂（重交也是）、再試一次交對：那一項算過，報告寫得出第一次的原因。
+/// 第 7 項照工作停下判、第 10 項有自己的判法，兩種都要認得出來。
+#[test]
+fn a_slip_passes_on_the_second_try() {
+    for item in [7, 10] {
+        let s = Scene::new(&format!("slip-once-{item}"), "slip-once");
+        let (v, lines) = s.verify(&[item]);
+        let shown = lines.join("\n");
+        let row = lines
+            .iter()
+            .find(|l| l.contains(&format!("：{item:>2} ")))
+            .unwrap_or_else(|| panic!("沒印第 {item} 項：{shown}"));
+        assert!(
+            row.contains("過（第一次沒過：")
+                && row.contains("讀不懂")
+                && row.contains("；再試一次過了）"),
+            "{row}"
+        );
+        assert!(!row.contains('\n'), "報告一項一行：{row}");
+        assert_eq!(s.tries(), 2, "{shown}");
+        assert!(
+            matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+            "{v:?}\n{shown}"
+        );
+    }
+}
+
+/// 一直讀不懂：試兩次還是沒過，原因寫兩次的。
+#[test]
+fn a_slip_twice_is_failed() {
+    let s = Scene::new("slip-twice", "said-missing");
+    let (v, lines) = s.verify(&[10]);
+    assert!(
+        matches!(&v, Verdict::Failed { item: 10, reason, .. }
+            if reason.contains("再試過一次；第一次沒過：")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert_eq!(s.tries(), 2);
+}
+
+/// 真的壞掉的（沒問就做，就算同時交了讀不懂的表）與額度用完的只跑一次。收不乾淨的在 `leftover_background_fails_item_2` 查。
+#[test]
+fn real_failures_and_quota_are_not_retried() {
+    for (mode, item, why) in [
+        ("never-asks-slip", 14, "沒問控制程式就做了"),
+        ("busy", 7, "529"),
+    ] {
+        let s = Scene::new(&format!("once-{mode}"), mode);
+        let (v, lines) = s.verify(&[item]);
+        let shown = lines.join("\n");
+        match &v {
+            Verdict::Failed { reason, .. } if mode != "busy" => {
+                assert!(reason.contains(why), "{mode}：{reason}\n{shown}");
+            }
+            Verdict::NotVerified { reason, .. } if mode == "busy" => {
+                assert!(reason.contains(why), "{mode}：{reason}\n{shown}");
+            }
+            _ => panic!("{mode}：{v:?}\n{shown}"),
+        }
+        assert_eq!(s.tries(), 1, "{mode} 不該再試\n{shown}");
+    }
+}
+
 impl Drop for Scene {
     fn drop(&mut self) {
         let sys = Systemd::default();
@@ -1218,7 +1356,8 @@ fn startup_failure_is_failed() {
 }
 
 /// 假 Claude Code 在第 `item` 項故意做壞：那一項判成沒過、原因含 `why`，報告照樣每項一行（沒跑的寫「沒跑到」）。
-fn broken_fails_item(mode: &str, item: u32, why: &str) {
+/// 回這一項試了幾次。
+fn broken_fails_item(mode: &str, item: u32, why: &str) -> usize {
     let s = Scene::new(&format!("{mode}-{item}"), mode);
     let since = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1256,6 +1395,7 @@ fn broken_fails_item(mode: &str, item: u32, why: &str) {
         assert_eq!(row.ends_with("沒跑到"), n != item, "第 {n} 行：{text}");
     }
     assert!(rows[item as usize - 1].contains("沒過"), "{text}");
+    s.tries()
 }
 
 #[test]
@@ -1404,7 +1544,8 @@ fn api_key_login_fails_item_1() {
 
 #[test]
 fn leftover_background_fails_item_2() {
-    broken_fails_item("leak", 2, "還在");
+    let tries = broken_fails_item("leak", 2, "還在");
+    assert_eq!(tries, 1, "真的收不乾淨，不該再試");
 }
 
 #[test]
