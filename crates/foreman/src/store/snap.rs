@@ -186,8 +186,8 @@ pub struct Side {
     /// 這件所有執行裡最晚的 AI 輸出時間；最後一次執行的編號。
     pub last_output_at: Option<Millis>,
     pub last_run: Option<i64>,
-    /// 最後一次逐條判完的結果（JSON 原文）與那次執行結束的時間。
-    pub judged: Option<(String, Millis)>,
+    /// 最後一次逐條判完的結果（JSON 原文）、那次執行結束的時間、那次執行的編號（跟 `last_run` 一樣才是這次停下的）。
+    pub judged: Option<(String, Millis, i64)>,
     /// 你最後一次回應它（核准、退回、再試、補資料）的時間。
     pub answered_at: Option<Millis>,
     /// 被條件跳過的格子（第幾格, 歷史第幾筆）。跟問句同一次寫入，時間一樣，所以比筆數不比時間。
@@ -563,7 +563,7 @@ impl<'a> Snap<'a> {
                  FROM runs WHERE json_type(returned, '$.judged') IS NOT NULL AND job_id {THESE} GROUP BY job_id"
             ),
             &|s, r| {
-                s.judged = Some((r.get(2)?, r.get(3)?));
+                s.judged = Some((r.get(2)?, r.get(3)?, r.get(1)?));
                 Ok(())
             },
         )?;

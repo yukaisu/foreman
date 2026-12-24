@@ -551,21 +551,21 @@ fn what_is_not_wired_yet_stays_out() {
     let e = World::empty("web-data-no-reports");
     assert_eq!(home(&e)["reports"], serde_json::json!([]));
     // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
-    // 兩種「其他」、讀不出來、失敗了、超出小修範圍，與還沒動工、停著等你決定要不要它的都有〔放棄〕，
-    // PR 已經合掉的停在合併沒有；讀不出來的沒有〔看摘要〕〔⋯〕。
+    // 做不下去的有〔放棄〕或〔跳過〕；讀不出來的沒有〔看摘要〕〔⋯〕。
     for j in h["jobs"].as_array().unwrap() {
         let buttons = j["buttons"].as_object().unwrap();
-        let stuck = j["you"]["kind"] == "unreadable"
-            || j["you"]["other"].is_string()
-            || j["you"]["kind"] == "failed"
-            || j["you"]["kind"] == "scope"
-            || j["you"]["kind"] == "child_cancelled";
-        let merged = j["pr"]["state"] == "merged";
-        let not_wanted = j["you"]["kind"] == "confirm_start"
-            || (j["you"]["kind"] == "merge" || j["you"]["kind"] == "choose") && !merged
-            || j["state"] == "waiting" && j["waits_for"]["leftovers"].is_null();
-        let want = stuck || not_wanted;
-        assert_eq!(buttons.contains_key("B23"), want, "工作 {}", j["id"]);
+        let kind = j["you"]["kind"].as_str().unwrap_or("-");
+        let has = |b: &str| buttons.contains_key(b);
+        // 做不下去的一定有一顆收得掉：〔放棄〕或〔跳過〕，不會兩顆都有。
+        let stuck = matches!(kind, "unreadable" | "failed" | "scope" | "child_cancelled")
+            || j["you"]["other"].is_string();
+        assert!(!stuck || has("B23") != has("B82"), "工作 {}", j["id"]);
+        // 可以退回去改的三關、還沒決定去處的、停在收尾的、PR 已經合掉的合併卡，沒有這顆〔放棄〕。
+        let never = matches!(kind, "approve_plan" | "confirm_direction" | "mockup")
+            || j["place"] == "undecided"
+            || j["waits_for"]["leftovers"].is_number()
+            || kind == "merge" && j["pr"]["state"] == "merged";
+        assert!(!never || !has("B23"), "工作 {}", j["id"]);
         // 〔看摘要〕〔⋯〕只在畫面上動，讀得出來的都有、讀不出來的都沒有（〔⋯〕裡的〔對話〕要開面板）。
         for b in ["B10", "B36"] {
             assert_eq!(
@@ -1201,4 +1201,116 @@ fn retry_note_shows_with_who_asked_for_it() {
         "{}",
         h["health"]
     );
+}
+
+/// 失敗卡的（原因, 停在哪步, 〔重試〕從哪步重來, 幾次或幾條, 跳過的是哪種）。
+fn stopped(w: &World, name: &str) -> (String, String, String, Value, Value) {
+    let h = home(w);
+    let id = w.ids[name];
+    let job = h["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id);
+    let d = &job.unwrap()["you"]["detail"];
+    let s = |k: &str| d[k].as_str().unwrap_or("-").to_string();
+    let (count, skip) = (d["count"].clone(), d["skip"].clone());
+    (s("why_stopped"), s("step"), s("retry_from"), count, skip)
+}
+
+/// 停下的五種原因各寫對；上一輪停在看不出來、這一輪是 AI 自己說不過的，不會還寫看不出來。
+#[test]
+fn a_stopped_job_says_the_real_reason_and_where_retry_goes() {
+    use serde_json::json;
+    let w = World::full("web-data-stopped");
+    let is = |name: &str, why: &str, step: &str, from: &str, count: Value, skip: Value| {
+        let want = (
+            why.to_string(),
+            step.to_string(),
+            from.to_string(),
+            count,
+            skip,
+        );
+        assert_eq!(stopped(&w, name), want, "{name}");
+    };
+    let none = Value::Null;
+    is(
+        "failed",
+        "used_up",
+        "review",
+        "code",
+        json!(1),
+        none.clone(),
+    );
+    is(
+        "cant_tell",
+        "cant_tell",
+        "review",
+        "code",
+        json!(1),
+        none.clone(),
+    );
+    is(
+        "broken",
+        "not_finished",
+        "plan",
+        "plan",
+        none.clone(),
+        none.clone(),
+    );
+    is(
+        "merge_unpressed",
+        "not_pressed",
+        "merge",
+        "merge",
+        none.clone(),
+        none.clone(),
+    );
+    is(
+        "merge_other",
+        "not_finished",
+        "merge",
+        "merge",
+        none.clone(),
+        none.clone(),
+    );
+    is(
+        "handoff_stuck",
+        "not_finished",
+        "交接",
+        "交接",
+        none.clone(),
+        json!("handoff"),
+    );
+    is(
+        "cleanup_stuck",
+        "not_finished",
+        "清資料夾",
+        "清資料夾",
+        none.clone(),
+        json!("cleanup"),
+    );
+
+    // 交接的 AI 自己說不過：那一步沒寫退回到哪。
+    let actor = foreman::store::Actor::Program;
+    let id = w.ids["handing_off"];
+    let fail = |id| foreman_core::decide::Event::Failed {
+        run: w.run(id),
+        reason: "AI 說做不完".to_string(),
+    };
+    w.event(id, fail(id), actor);
+    is(
+        "handing_off",
+        "no_way_back",
+        "交接",
+        "交接",
+        none.clone(),
+        json!("handoff"),
+    );
+
+    // 看不出來之後重試，這一輪 AI 自己說不過，退回一次、再不過停下：原因是次數用完。
+    let id = w.ids["cant_tell"];
+    let run = w.run(id);
+    w.event(id, foreman_core::decide::Event::Retry { run }, actor);
+    for _ in 0..2 {
+        w.pass(id, foreman_core::criteria::Report::default(), json!({}));
+        w.event(id, fail(id), actor);
+    }
+    is("cant_tell", "used_up", "review", "code", json!(1), none);
 }

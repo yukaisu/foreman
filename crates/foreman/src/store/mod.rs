@@ -23,7 +23,7 @@ pub mod writer;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, through_stop};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
-pub use apply::leftovers::SMALL_FIX;
+pub use apply::leftovers::{SMALL_FIX, skip_kind};
 
 use crate::cmd_job::shell_word;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
