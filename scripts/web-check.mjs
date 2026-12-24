@@ -224,6 +224,9 @@ async function openPage(browser, width, url, { expectNet = false } = {}) {
 const gap = (page) => page.waitForTimeout(CONFIRM_GAP_MS + 100);
 const waitReady = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 5000 }).then(() => true, () => false);
 // 等一個選擇器出現：出現回 true，逾時回 false（逾時就是對不上，由呼叫端寫原因）。
+// 平常 1 秒內就到、只有機器很忙才慢的回應，最多等這麼久：這幾處驗的是回來之後對不對，不驗多快。
+// 量過回應慢 5 秒的都等得到；常常等滿還紅才放寬，畫面真的變慢要另外量，不靠這個數字抓。
+const SLOW_MS = 10_000;
 const appear = (page, sel, timeout = 3000) => page.waitForSelector(sel, { timeout, state: 'attached' }).then(() => true, () => false);
 
 async function measure(page) {
@@ -1338,8 +1341,34 @@ async function onePage(browser, url, label, fn, { height = HEIGHT, expectNet = f
   } catch (e) {
     return { bad: [`${label}：${String(e?.message ?? e).split('\n')[0]}`], consoleErrors };
   } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' }); // 關頁時還在路上的回應會丟錯，沒人接的話整支當掉，後面幾段都看不到
     await page.close();
   }
+}
+
+// 等一件事成立，最多 SLOW_MS；成立回 true。
+async function reach(page, ok) {
+  for (const until = Date.now() + SLOW_MS; !ok() && Date.now() < until; ) await page.waitForTimeout(50);
+  return ok();
+}
+
+// 裝上假時鐘、從頭開這一頁，數它拿了幾次整包（asked 送出、back 回來）。tweak 可以改整包、或壓住第幾次不放。
+// 先開空白頁再開回來：只重新整理的話，舊那一頁還在路上的整包也會被數進去。
+async function openCounted(page, tweak = async () => {}) {
+  const packs = { asked: 0, back: 0 };
+  const url = page.url();
+  await page.goto('about:blank');
+  page.on('requestfinished', (r) => new URL(r.url()).pathname.endsWith('/api/home') && packs.back++);
+  await page.clock.install();
+  await page.route('**/api/home*', async (route) => {
+    const nth = ++packs.asked;
+    const res = await route.fetch();
+    const snap = await res.json();
+    await tweak(snap, nth);
+    await route.fulfill({ response: res, json: snap });
+  });
+  await page.goto(url, { waitUntil: 'load' });
+  return packs;
 }
 
 // 首頁「收尾」「剛做完」：〔帶我討論〕〔討論結果〕複製到的那句跟原文組的一樣、寫在旁邊、鍵盤焦點不動、重畫後字還在；
@@ -1844,30 +1873,16 @@ async function checkFixes(browser, srvUrl, doc) {
   // 時鐘往後撥 91 秒（每 30 秒換一次字；只撥 61 秒時，剛好在打開後重拿過一次整包的話，第 60 秒那次還差幾毫秒才滿一分鐘）：「等了多久」「多久沒動」的字照元素帶的時間換新；打開著的目標下拉還是同一個元素、焦點還在（沒有整片重畫）。
   await add(at('normal'), '時間的字自己更新', async (page) => {
     // 撥時鐘途中不能有整包還沒回來：等 15 秒沒回算斷線的計時也被撥過，頁面會重畫總表、洗掉下拉（不是換字造成的）。
-    // 假資料裡在等 10 秒的，到期時頁面會自己再拿一次整包，撥 91 秒一定碰到：把到期往後推 10 分鐘，倒數照樣每秒跑。
+    // 假資料裡在等 10 秒的，到期時頁面會自己再拿一次整包，撥 91 秒一定碰到：把到期往後推 10 分鐘，倒數照樣每秒跑（到期那次下一段驗）。
     // 通知那條線連上時也會再拿一次：先壓住，抓好下拉才放行、等它回來再撥，「內容沒變就不重畫」才驗得到。
-    let asked = 0;
-    let packs = 0;
     let release;
     const gate = new Promise((ok) => (release = ok));
-    page.on('requestfinished', (r) => new URL(r.url()).pathname.endsWith('/api/home') && packs++);
-    await page.clock.install();
-    await page.route('**/api/home*', async (route) => {
-      const again = ++asked > 1;
-      const res = await route.fetch();
-      const snap = await res.json();
+    const packs = await openCounted(page, async (snap, nth) => {
       for (const x of snap.jobs.flatMap((j) => j.held ?? [])) if (Number.isFinite(x.until)) x.until += 600_000;
-      if (again) await gate;
-      await route.fulfill({ response: res, json: snap });
+      if (nth > 1) await gate;
     });
-    await page.reload({ waitUntil: 'load' });
     if (!(await waitReady(page))) return ['頁面沒畫完'];
-    // 平常不到 1 秒就來；等 10 秒是給機器忙時的，常常等滿才放寬。
-    const reach = async (now) => {
-      for (const until = Date.now() + 10_000; now() < 2 && Date.now() < until; ) await page.waitForTimeout(50);
-      return now() >= 2;
-    };
-    const asks = await reach(() => asked);
+    const asks = await reach(page, () => packs.asked >= 2);
     const read = () => page.$$eval('#board [data-ago]', (els) => els.map((e) => [e.dataset.agoKind, Number(e.dataset.ago), e.textContent]));
     const before = await read();
     await page.evaluate(() => {
@@ -1875,8 +1890,8 @@ async function checkFixes(browser, srvUrl, doc) {
       window.__sel.focus();
     });
     release();
-    if (!asks) return ['10 秒內沒有再拿一次整包（通知那條線沒連上）'];
-    if (!(await reach(() => packs))) return ['再拿一次的整包 10 秒內沒回來'];
+    if (!asks) return ['沒有再拿一次整包（通知那條線沒連上）'];
+    if (!(await reach(page, () => packs.back >= 2))) return ['再拿一次的整包沒回來'];
     await page.waitForTimeout(500); // 回來之後頁面還要比對、決定重不重畫，幾毫秒的事；留半秒給機器忙時
     await page.clock.runFor(91_000);
     const after = await read();
@@ -1892,6 +1907,23 @@ async function checkFixes(browser, srvUrl, doc) {
     }
     if (!(await page.evaluate(() => window.__sel.isConnected && document.activeElement === window.__sel))) bad.push('打開著的下拉被重畫洗掉了');
     return bad;
+  });
+  // 在等 10 秒的到期時，頁面自己再拿一次整包（最早那筆剩 6 秒，再多等 1 秒）：內容沒變就不重畫，打開著的下拉還在。
+  // 只撥 8 秒：回得再慢也撥不到「等 15 秒沒回算斷線」。
+  await add(at('normal'), '到期自己再拿一次、內容沒變不重畫', async (page) => {
+    const packs = await openCounted(page);
+    if (!(await waitReady(page))) return ['頁面沒畫完'];
+    if (!(await reach(page, () => packs.back >= 2))) return ['沒有再拿一次整包（通知那條線沒連上）'];
+    await page.waitForTimeout(500);
+    await page.evaluate(() => {
+      window.__sel = document.querySelector('#board select[data-button="B35"]');
+      window.__sel.focus();
+    });
+    const had = packs.back;
+    await page.clock.runFor(8_000);
+    if (!(await reach(page, () => packs.back > had))) return ['到期了沒有自己再拿一次整包'];
+    await page.waitForTimeout(500);
+    return (await page.evaluate(() => window.__sel.isConnected && document.activeElement === window.__sel)) ? [] : ['打開著的下拉被重畫洗掉了'];
   });
   // 頁頂橫條裡跟時間有關的字也跟著走：資料沒變（連不上時一直連不上、系統提醒還是同一則）就不重畫，
   // 只靠每 30 秒換字。撥 91 秒：「（3 分鐘前）」→ 4 分鐘、「（30 分鐘前開始）」→ 31 分鐘，焦點在〔重新整理〕上不被搶走。
@@ -2983,8 +3015,8 @@ async function checkTyping(browser, url, fx) {
     await page.locator(chat).pressSequentially(typed);
     const early = await page.evaluate(() => document.querySelector('#board [data-job="421"] .res[data-result]')?.dataset.result ?? null);
     if (early !== 'pending') bad.push(`打完字時 421 的結果是 ${early}，回應比打字先回來，這項沒驗到重畫`);
-    // 上面故意晚 1 秒才回，機器忙時加起來會超過平常等的 3 秒，所以等 10 秒；這裡驗字有沒有留住，不驗多快。
-    if (!(await appear(page, '#board [data-job="421"] .res[data-result="ok"]', 10_000))) bad.push('421〔開始〕的回應沒回來');
+    // 上面故意晚 1 秒才回，機器忙時加起來會超過平常等的 3 秒。
+    if (!(await appear(page, '#board [data-job="421"] .res[data-result="ok"]', SLOW_MS))) bad.push('421〔開始〕的回應沒回來');
     const got = await page.evaluate((sel) => {
       const el = document.querySelector(sel);
       return { value: el?.value ?? null, focused: document.activeElement === el && !!el, caret: el?.selectionStart ?? null };
@@ -3008,12 +3040,13 @@ async function checkTyping(browser, url, fx) {
     const before = await ids();
     if (before.join(',') !== want.join(',')) bad.push(`搜尋「${q}」剩 [${before}]，該是 [${want}]`);
     await page.click(`#board [data-job="413"] button[data-button="B12"][data-option="${rec}"]`);
-    if (!(await appear(page, '#board [data-job="413"] .res[data-result="ok"]', 10_000))) bad.push('搜尋中按 413 的建議選項，沒出現成功的結果字');
+    if (!(await appear(page, '#board [data-job="413"] .res[data-result="ok"]', SLOW_MS))) bad.push('搜尋中按 413 的建議選項，沒出現成功的結果字');
     const after = { value: await page.inputValue('#board input.search'), ids: await ids() };
     seen.typing++;
     if (after.value !== q) bad.push(`搜尋中按了按鈕，搜尋框變成「${after.value}」`);
     if (after.ids.join(',') !== before.join(',')) bad.push(`搜尋中按了按鈕，列從 [${before}] 變成 [${after.ids}]`);
   } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' }); // 同 onePage：提早結束時還在路上的回應不能讓整支當掉
     await page.close();
   }
   return { bad, consoleErrors };
