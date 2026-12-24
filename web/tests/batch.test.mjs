@@ -7,7 +7,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -248,13 +248,17 @@ test('status：在自己的電腦跑的印紀錄檔與定時上次看的時間�
   const last = log(2, 'a');
   log(3, 'b');
   state(4);
-  let out = await status([live(a, 'SUCCESS')]);
+  let out = await status([live(a, 'SUCCESS', 0)]);
   assert.ok(out.endsWith(`\n那一輪的紀錄：${last}\n這台的定時：4 分鐘前，不用跑：最新一筆已經全過\n`), out);
+  // 同一筆又用 local 重跑過（不留紀錄檔）：不能指到前一輪的檔。
+  utimesSync(last, new Date(), new Date(Date.now() - 6 * 60_000));
+  assert.doesNotMatch(await status([live(a, 'SUCCESS', 0)]), /那一輪的紀錄/);
   state(89);
   assert.doesNotMatch(await status([live(a, 'SUCCESS')]), /⚠/);
   state(91);
   assert.match(await status([live(a, 'SUCCESS')]), /\n⚠ 這台的定時很久沒動靜[^\n]*上次是 91 分鐘前/);
-  out = await status([{ ...commit('a', 'SUCCESS', { targetUrl: RUN }), oid: a }]);
+  log(4, 'a');
+  out = await status([{ ...commit('a', 'SUCCESS', { targetUrl: RUN, createdAt: new Date().toISOString() }), oid: a }]);
   assert.doesNotMatch(out, /紀錄/);
   for (const bad of ['{', 'null']) {
     s.put(join(share, 'state.json'), bad);
@@ -308,6 +312,9 @@ test('local：跑完照結果標；已經綠的、在跑的、查不到的一次
     assert.deepEqual([r.code, r.marks, r.ran], [code, marks, ran], r.out + r.err);
     assert.match(r.out + r.err, word);
   }
+  // 環境裡剛好有 GitHub 那一輪的編號也不帶連結：帶了會被當成在 GitHub 上跑過。
+  await s.run(['local'], [[live(sha)]], { GITHUB_RUN_ID: '7' });
+  assert.deepEqual(s.read('marks').map((l) => l.split('|')[4]), ['', '']);
   const red = site('mkdir -p target/checks; echo 紅：clippy > target/checks/result.txt; exit 1');
   const r = await red.run(['local'], [[live(red.head())]]);
   assert.deepEqual([r.code, r.marks.at(-1)], [1, `${red.head()}|failure|在自己的電腦跑：紅：clippy`]);

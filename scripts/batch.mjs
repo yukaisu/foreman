@@ -10,7 +10,7 @@
 //
 // 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,8 +22,8 @@ const RESULT = join(REPO, 'target/checks/result.txt');
 export const HOME = join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'foreman-batch');
 export const STATE = join(HOME, 'state.json');
 export const LOGS = join(HOME, 'logs');
-// 過了這麼久還寫「在跑」的當成沒跑（整台機器被砍掉時沒人來標結果）：full.yml 一輪最多 60 分鐘，多的是排隊等機器。那邊的上限改了，這裡跟著改；batch-local.mjs 定時那支的 80 分鐘要比這個短。
-const STALE_MIN = 90;
+// 過了這麼久還寫「在跑」的當成沒跑（整台機器被砍掉時沒人來標結果）：full.yml 一輪最多 60 分鐘，多的是排隊等機器。那邊的上限改了，這裡跟著改；batch-local.mjs 的定時跑到這之前 10 分鐘會被叫停。
+export const STALE_MIN = 90;
 // --wait 每 30 秒看一次。沒有任何一輪在跑、等的那一筆也沒動靜，看滿 6 次（3 分鐘）就不等：GitHub 平常幾十秒內會開始。常常印「還沒開始」、過一會其實開始了，再加。
 const IDLE_TICKS = 6;
 // 連續查不到 6 次（約 3 分鐘）才放棄：短暫斷線不要白等一輪。GitHub 常常斷更久再加。
@@ -68,8 +68,9 @@ export function verdict(text) {
 const cut = (text) => { const chars = [...text]; return chars.length > 140 ? `${chars.slice(0, 139).join('')}…` : text; }; // GitHub 的說明欄最多 140 字
 const result = () => verdict(existsSync(RESULT) ? readFileSync(RESULT, 'utf8') : null);
 
-function mark(sha, { state, description }) {
-  const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: id } = process.env;
+// id 是 GitHub 那一輪的編號，有才帶連結。
+function mark(sha, { state, description }, id = process.env.GITHUB_RUN_ID) {
+  const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo } = process.env;
   const link = id ? ['-f', `target_url=${server}/${repo}/actions/runs/${id}`] : [];
   gh(`repos/{owner}/{repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${NAME}`, '-f', `description=${cut(description)}`, ...link);
 }
@@ -109,12 +110,13 @@ function here(commits) {
   const out = [];
   const last = commits.find((c) => done(stateOf(c)));
   const log = last && !onGitHub(last) && existsSync(LOGS) && readdirSync(LOGS).sort().findLast((f) => f.endsWith(`-${last.oid.slice(0, 8)}.log`));
-  if (log) out.push(`那一輪的紀錄：${join(LOGS, log)}`);
+  // 紀錄檔最後寫入的時間要跟標記差不多（一輪至少好幾分鐘，差 5 分鐘以上就是別輪的）：同一筆又用 local 重跑過時，不能指到前一輪的檔。
+  if (log && Math.abs(statSync(join(LOGS, log)).mtimeMs - Date.parse(last.status.context.createdAt)) < 5 * 60_000) out.push(`那一輪的紀錄：${join(LOGS, log)}`);
   let state = {};
   try { state = JSON.parse(readFileSync(STATE, 'utf8')) ?? {}; } catch { /* 沒裝過 */ }
   const min = Math.round((Date.now() - state.at) / 60_000);
-  // 每 10 分鐘看一次；跑一輪時會停著，最多 80 分鐘。
-  if (state.at) out.push(`${min > 90 ? '⚠ 這台的定時很久沒動靜，去看 systemctl --user status foreman-batch.timer；上次是 ' : '這台的定時：'}${min} 分鐘前，${state.note}`);
+  // 平常每 10 分鐘看一次；跑一輪時會停著，但一定在 STALE_MIN 之前結束。
+  if (state.at) out.push(`${min > STALE_MIN ? '⚠ 這台的定時很久沒動靜，去看 systemctl --user status foreman-batch.timer；上次是 ' : '這台的定時：'}${min} 分鐘前，${state.note}`);
   return out;
 }
 function show(commits) {
@@ -176,6 +178,8 @@ const head = () => run('git', ['rev-parse', 'HEAD']).trim();
 const clean = () => run('git', ['status', '--porcelain']) === '';
 const works = (cmd, args) => { try { run(cmd, args); return true; } catch { return false; } };
 
+// local 標好「在跑」才印這句：batch-local.mjs 靠它分得出「真的開始測了」與「還沒開始就停」。
+export const BEGAN = '開始測：';
 async function local() {
   const halt = (text) => { console.error(`停下，什麼都沒標：${text}`); return 1; };
   const sha = head();
@@ -199,7 +203,9 @@ async function local() {
   let child = null;
   let stopped = false;
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { stopped = true; child?.kill('SIGTERM'); });
-  mark(sha, { state: 'pending', description: '在跑（本機）' });
+  // 一律不帶連結：有連結的會被當成在 GitHub 上跑過（onGitHub），換正式版就放行了。
+  mark(sha, { state: 'pending', description: '在跑（本機）' }, null);
+  console.log(`${BEGAN}${sha}`);
   child = spawn('bash', ['scripts/checks.sh', 'full'], { cwd: REPO, stdio: 'inherit' });
   const code = await new Promise((ok) => { child.on('close', ok); child.on('error', () => ok(null)); });
   const same = !stopped && head() === sha && clean();
@@ -207,7 +213,7 @@ async function local() {
   let got = same ? result() : verdict(null);
   if (got.state === 'success' && code !== 0) got = verdict(null);
   got.description = `在自己的電腦跑：${got.description}`;
-  mark(sha, got);
+  mark(sha, got, null);
   console.log(`標成：${got.description}`);
   return got.state === 'success' ? 0 : 1;
 }

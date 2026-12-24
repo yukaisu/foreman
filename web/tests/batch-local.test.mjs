@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { billed, busy } from '../../scripts/batch-local.mjs';
+import { STALE_MIN } from '../../scripts/batch.mjs';
 
 const script = (name) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
 const top = mkdtempSync(join(tmpdir(), 'foreman-batch-local-'));
@@ -22,7 +23,7 @@ const QUIET = { io: 1, cpu: 10, mem: 80, shm: 40 };
 const crowded = (what) => ({ BATCH_MEASURED: JSON.stringify({ ...QUIET, ...what }) });
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-// 假的 gh。w.down 是連不上；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
+// 假的 gh。w.down 是連不上；w.noMark 是標不上狀態；w.cutAfter 是標完結果後斷一次；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
 const GH = `#!${process.execPath}
 const fs = require('node:fs');
 const file = process.env.FAKE + '/world.json';
@@ -33,10 +34,14 @@ const field = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1
 const say = (x) => console.log(JSON.stringify(x));
 if (w.down) { console.error('連不上 api.github.com'); process.exit(1); }
 if (path.includes('/statuses/')) {
+  if (w.noMark) { console.error('HTTP 403'); process.exit(1); }
+  w.links = [...(w.links ?? []), field('target_url') ?? null];
+  if (w.cutAfter && field('state') !== 'pending') w.cut = true; // 標完結果，下一次問就斷線
   const commit = w.commits.find((c) => c.oid === path.split('/').at(-1));
   commit.status = { context: { state: field('state').toUpperCase(), description: field('description'), targetUrl: null, createdAt: new Date().toISOString() } };
   fs.writeFileSync(file, JSON.stringify(w));
 } else if (path === 'graphql') {
+  if (w.cut) { fs.writeFileSync(file, JSON.stringify({ ...w, cut: false, cutAfter: false })); console.error('HTTP 502'); process.exit(1); }
   const sha = field('sha');
   say({ data: { repository: sha ? { object: w.commits.find((c) => c.oid === sha) ?? null } : { ref: { target: { history: { nodes: w.commits } } } } } });
 } else if (path.includes('/variables')) say({ variables: w.where ? [{ name: 'OTHER', value: 'x' }, { name: 'BATCH_WHERE', value: w.where }] : [] });
@@ -85,6 +90,8 @@ function site(checks = PASS) {
       const status = state ? { context: { state, description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 1000).toISOString() } } : null;
       writeFileSync(join(dir, 'world.json'), JSON.stringify({ where: 'local', commits: [{ oid, messageHeadline: '第一張', status }], ...more }));
     },
+    links: () => JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')).links,
+    saved: () => JSON.parse(readFileSync(join(share, 'state.json'), 'utf8')),
     marked: () => JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')).commits[0].status?.context,
     // 叫人的那支：把話記進 told。code 不是 0 就是沒叫到。
     teller: (code = 0) => put(join(home, '.config/foreman/batch-tell'), `#!/bin/sh\necho "$1" >> "$FAKE/told"\nexit ${code}\n`, 0o755),
@@ -120,7 +127,7 @@ test('擠不擠：任一樣超過就不跑，讀不到也不跑', () => {
 test('分鐘數：不滿一分鐘算一分鐘，跳過與還沒完的不算', () => {
   const start = Date.parse('2027-01-05T00:00:00Z');
   const job = (seconds, conclusion = 'success') => ({ conclusion, started_at: new Date(start).toISOString(), completed_at: seconds === null ? null : new Date(start + seconds * 1000).toISOString() });
-  assert.equal(billed([job(0), job(13), job(61), job(600, 'failure'), job(30, 'skipped'), job(null)]), 1 + 1 + 2 + 10);
+  assert.equal(billed([job(0), job(13), job(61), job(600, 'failure'), job(30, 'skipped'), job(null), { ...job(60), started_at: null }]), 1 + 1 + 2 + 10);
 });
 
 // 每支測試各有自己的暫存 repo，同時跑不會互相影響。
@@ -154,6 +161,94 @@ describe('起真的那支', { concurrency: 4 }, () => {
     s.patch({ began: Date.now() - 4 * HOUR });
     await s.run(['tick']);
     assert.equal(s.ran().length, 2);
+    s.world();
+    s.patch({ began: Date.now() + 48 * HOUR }); // 時鐘調過：不能一直等到那個時間
+    await s.run(['tick']);
+    assert.equal(s.ran().length, 3);
+  });
+
+  test('4 小時的間隔：跑完查不到 GitHub、跑到一半整組被砍、人用 round 跑過，下一次都一樣要等', async () => {
+    const wait = async (s, how) => {
+      s.world();
+      assert.match((await s.run(['tick'])).out, /不到 4 小時/, how);
+      assert.equal(s.ran().length, 1, how);
+    };
+    const cut = site();
+    cut.world(undefined, { cutAfter: true });
+    const r = await cut.run(['tick']);
+    assert.equal(r.code, 2, r.out);
+    await wait(cut, '跑完斷線');
+
+    const hand = site();
+    hand.world();
+    await hand.run(['round']);
+    await wait(hand, 'round');
+
+    const killed = site('echo 起 >> "$FAKE/up"; for i in $(seq 600); do sleep 0.1; done');
+    killed.world();
+    await killed.run(['tick'], {}, async (child) => {
+      for (let i = 0; i < 1200 && !existsSync(join(killed.dir, 'up')); i += 1) await nap(25);
+      process.kill(-child.pid, 'SIGKILL');
+    });
+    await wait(killed, '整組被砍');
+  });
+
+  test('開關不分大小寫；切到 GitHub 時，等多久與叫過沒重新算', async () => {
+    const s = site();
+    s.teller();
+    s.world(undefined, { where: 'Local' });
+    await s.run(['tick']);
+    assert.equal(s.ran().length, 1);
+    s.patch({ began: 0, waiting: 1, late: true, failed: 2, stuck: true });
+    s.world(undefined, { where: 'github' });
+    await s.run(['tick']);
+    assert.doesNotMatch(JSON.stringify(s.saved()), /waiting|late|failed|stuck/);
+  });
+
+  test('主分支有新的一筆：抓得到、切得過去，跑的是新的那筆', async () => {
+    const s = site();
+    s.world();
+    await s.run(['tick']);
+    const other = join(s.dir, 'clone');
+    s.git('clone', '-q', '-b', 'main', join(s.dir, 'origin.git'), other);
+    s.git('-C', other, 'commit', '-q', '--allow-empty', '-m', '第二張');
+    s.git('-C', other, 'push', '-q', 'origin', 'HEAD:main');
+    const next = s.git('-C', other, 'rev-parse', 'HEAD');
+    s.world(undefined, { commits: [{ oid: next, messageHeadline: '第二張', status: null }] });
+    const r = await s.run(['round']);
+    assert.equal(s.marked()?.state, 'SUCCESS', r.out);
+    assert.equal(s.git('-C', s.tree, 'rev-parse', 'HEAD'), next);
+  });
+
+  test('專用資料夾刪到一半、裡面沒有 .git：停下，主資料夾的分支不能被切走', async () => {
+    const s = site();
+    s.world();
+    mkdirSync(join(s.tree, 'target'), { recursive: true });
+    const r = await s.run(['tick']);
+    assert.match(r.out, /不是完整的工作樹[^]*沒跑起來/);
+    assert.equal(s.git('rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  });
+
+  test('在自己的電腦標的一律沒有連結，就算環境裡有 GitHub 那一輪的編號', async () => {
+    const s = site();
+    s.world();
+    await s.run(['round'], { GITHUB_RUN_ID: '1', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'o/r' });
+    assert.equal(s.marked().state, 'SUCCESS');
+    assert.deepEqual(s.links(), [null, null]);
+  });
+
+  test('跑到一半下 off：跑完不把「幾分鐘前看過」寫回去；叫人的指令跑不起來時印原因', async () => {
+    const s = site('echo 起 >> "$FAKE/up"; while [ ! -e "$FAKE/go" ]; do sleep 0.05; done; mkdir -p target/checks; echo 紅：測試 > target/checks/result.txt; exit 1');
+    s.world();
+    s.put(join(s.home, '.config/foreman/batch-tell'), '#!/bin/sh\n'); // 忘了 chmod +x
+    const r = await s.run(['tick'], {}, async () => {
+      for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
+      await s.run(['off']);
+      s.put(join(s.dir, 'go'), '');
+    });
+    assert.equal(s.marked().state, 'FAILURE');
+    assert.equal(s.saved().at, undefined);
+    assert.match(r.out, /batch-tell 跑不起來：.*EACCES[^]*沒叫到/);
   });
 
   test('tick：紅的、在跑的不重跑；沒跑完的隔 4 小時再跑', async () => {
@@ -309,8 +404,13 @@ describe('起真的那支', { concurrency: 4 }, () => {
     rmSync(join(s.bin, 'jq'));
     const r = await s.run(['tick'], { PATH: `${s.bin}:${few}` });
     assert.match(r.out, /找不到 jq[^]*沒跑起來/);
+    const kept = s.logs().length;
+    s.world(undefined, { noMark: true }); // 「在跑」標不上去：一樣是沒開始測，不留紀錄檔
+    assert.match((await s.run(['tick'])).out, /403[^]*連續 2 次沒跑起來/);
+    assert.equal(s.logs().length, kept);
+    s.world();
     s.git('remote', 'set-url', 'origin', join(s.dir, 'nowhere.git'));
-    assert.match((await s.run(['tick'])).out, /連續 2 次沒跑起來/);
+    assert.match((await s.run(['tick'])).out, /連續 3 次沒跑起來/);
     assert.equal(s.marked(), undefined);
   });
 
@@ -346,7 +446,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
   test('on／off：寫出 systemd 認得的兩份、收得乾淨；核心寫錯、在會被刪的工作樹裡都不裝', async (t) => {
     const s = site();
     const units = join(s.home, '.config/systemd/user');
-    assert.equal((await s.run(['on', '--cpus', 'x'])).code, 2);
+    for (const bad of ['x', '1-0', '0,', '99999']) assert.equal((await s.run(['on', '--cpus', bad])).code, 2, bad);
     s.git('worktree', 'add', '-q', '--detach', join(s.dir, 'other'));
     s.from = join(s.dir, 'other');
     const r = await s.run(['on']);
@@ -355,10 +455,12 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.equal(existsSync(units), false);
     s.from = undefined;
 
-    assert.equal((await s.run(['on', '--cpus', '0,2-3'])).code, 0);
+    assert.equal((await s.run(['on', '--cpus', '0,0-1'])).code, 0);
     const service = readFileSync(join(units, 'foreman-batch.service'), 'utf8');
-    assert.match(service, /\nCPUAffinity=0 2-3\n/);
+    assert.match(service, /\nCPUAffinity=0 0-1\n/);
     assert.ok(service.includes(`\nExecStart="${process.execPath}" "${join(s.repo, 'scripts/batch-local.mjs')}" tick\n`), service);
+    // 要在「在跑」失效之前先被叫停。
+    assert.ok(Number(/\nTimeoutStartSec=(\d+)min\n/.exec(service)[1]) < STALE_MIN);
     assert.match(readFileSync(join(s.dir, 'systemctl'), 'utf8'), /--user enable --now foreman-batch\.timer/);
     const check = spawnSync('systemd-analyze', ['--user', 'verify', ...readdirSync(units).map((f) => join(units, f))], { encoding: 'utf8' });
     if (check.error) t.diagnostic('這台沒有 systemd-analyze，沒驗兩份設定的寫法');

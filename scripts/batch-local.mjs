@@ -12,11 +12,11 @@
 //   ~/.config/foreman/batch-tell     要叫人時執行，第一個參數是要說的話。結束碼不是 0 就當沒叫到，下次再叫
 //   ~/.config/foreman/batch-may-run  要開跑前問一次，結束碼不是 0 就晚點再看
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { cpus as cores, homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, LOGS, REPO, STATE, gh, isDue, line, recent, report, run, stateOf, why } from './batch.mjs';
+import { BEGAN, HOME, LOGS, REPO, STALE_MIN, STATE, gh, isDue, line, recent, report, run, stateOf, why } from './batch.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const CONFIG = join(homedir(), '.config/foreman');
@@ -28,8 +28,14 @@ const EVERY = 4 * HOUR;
 const TOO_LONG = 12 * HOUR;
 // 私人 repo 每月免費的分鐘數（GitHub Free）；用到八成叫一次。
 const FREE = 2000;
+// 一天最多 6 輪，30 份約 5 天，夠查最近幾次紅。查更早的常常找不到，再加。
 const KEEP_LOGS = 30;
+// 連續這麼多次沒跑起來才叫人（約半小時）：斷網這種過一會自己會好。常常叫了人才發現已經好了，再加。
+const MAX_FAILED = 3;
+// git fetch 平常幾秒；2 分鐘還沒好就是卡住，當成沒跑起來、下次再試。網路慢到常常碰到，再放寬。
+const FETCH_MS = 120_000;
 
+// 門檻是 2026-12 拿這台兩天的紀錄定的：平常約四分之三的時候跑得了。常常等到 12 小時就放寬；常常跑到一半因為等太久而紅就調緊。
 // 現在擠不擠：回原因，不擠回 null。io、cpu 是最近一分鐘有程式在等硬碟、等處理器的時間百分比（/proc/pressure）；mem、shm 是 GB。
 export function busy({ io, cpu, mem, shm }) {
   if (!(io < 20)) return `硬碟忙（${io}%）`;
@@ -48,9 +54,16 @@ function measure() {
     shm: (disk.bavail * disk.bsize) / 1e9,
   };
 }
+// 執行這台設定的指令，回它說好不好。跑不起來（忘了 chmod +x、逾時）時印原因：不然看起來像它自己說不行。
+function ask(cmd, args, timeout) {
+  const { status, error } = spawnSync(cmd, args, { stdio: 'inherit', timeout });
+  if (error) console.error(`${cmd} 跑不起來：${error.message}`);
+  return status === 0;
+}
 function notNow() {
-  const ask = join(CONFIG, 'batch-may-run');
-  if (existsSync(ask) && spawnSync(ask, { stdio: 'inherit', timeout: 60_000 }).status !== 0) return '這台設定的 batch-may-run 說先不要';
+  const cmd = join(CONFIG, 'batch-may-run');
+  // 只是問一句，1 分鐘沒回就當成先不要。它真的要查那麼久，再放寬。
+  if (existsSync(cmd) && !ask(cmd, [], 60_000)) return '這台設定的 batch-may-run 說先不要，或跑不起來';
   return busy(measure());
 }
 
@@ -68,9 +81,10 @@ function save(state) {
 function tell(text) {
   const cmd = join(CONFIG, 'batch-tell');
   if (!existsSync(cmd)) { console.log(`沒有 ${cmd}，沒叫人：${text}`); return false; }
-  const { status } = spawnSync(cmd, [text], { stdio: 'inherit', timeout: 120_000 });
-  console.log(`${status === 0 ? '叫了' : '沒叫到，下次再叫'}：${text}`);
-  return status === 0;
+  // 叫起一個 AI 要等它起來，給 2 分鐘。常常叫到了卻寫「沒叫到」，再放寬。
+  const ok = ask(cmd, [text], 120_000);
+  console.log(`${ok ? '叫了' : '沒叫到，下次再叫'}：${text}`);
+  return ok;
 }
 // 跟上次叫的不一樣才叫。在跑的不算變；沒叫過當成綠，第一次看就是紅的要叫。
 // 「沒跑完」跟「紅」分開記：叫過沒跑完之後真的紅了要再叫；反過來不用，已經知道壞了。
@@ -86,16 +100,19 @@ function tellFlip(state, commits) {
 }
 
 const root = () => dirname(run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
-// 在專用工作樹跑主分支最新那一筆。不清別人留下的改動：有就停，讓人看是誰改的。
+// 在專用工作樹跑主分支最新那一筆，回結束碼與「真的開始測了沒」。不清別人留下的改動：有就停，讓人看是誰改的。
 async function round(oid = recent()[0].oid) {
   const tree = join(root(), '.claude/worktrees/batch');
   const git = (...args) => run('git', ['-C', tree, ...args]);
-  run('git', ['fetch', '-q', 'origin']);
+  const halt = (text) => { console.error(`停下，什麼都沒標：${text}`); return { code: 1, began: false }; };
+  run('git', ['fetch', '-q', 'origin'], { timeout: FETCH_MS });
   if (!existsSync(tree)) {
     run('git', ['worktree', 'prune']); // 資料夾被人刪掉、git 還記著時，不先清會一直建不起來
     run('git', ['worktree', 'add', '-q', '--detach', tree, oid]);
   }
-  if (git('status', '--porcelain')) { console.error(`停下，什麼都沒標：${tree} 裡有還沒提交的改動`); return 1; }
+  // 資料夾刪到一半、裡面沒有 .git 時，git 會往上找到主資料夾，切走的就是你手上那個分支。
+  if (git('rev-parse', '--show-toplevel').trim() !== realpathSync(tree)) return halt(`${tree} 不是完整的工作樹，整個資料夾刪掉，下次會自己建`);
+  if (git('status', '--porcelain')) return halt(`${tree} 裡有還沒提交的改動`);
   git('switch', '-q', '--detach', oid);
 
   mkdirSync(LOGS, { recursive: true });
@@ -112,17 +129,18 @@ async function round(oid = recent()[0].oid) {
   const code = await new Promise((ok) => { child.on('close', ok); child.on('error', () => ok(null)); });
   closeSync(out);
   rmSync(build, { recursive: true, force: true });
-  const said = readFileSync(join(LOGS, name), 'utf8').trimEnd().split('\n').at(-1);
-  console.log(said);
-  // 檢查沒開始的不留檔：會把真的那幾輪擠掉，status 也會指到一份空的。這三句是 batch.mjs 的 local 印的。
-  if (/^(停下，什麼都沒標|這一筆已經是綠的|這一筆正在別處跑)/.test(said)) rmSync(join(LOGS, name));
-  return code ?? 1;
+  const lines = readFileSync(join(LOGS, name), 'utf8').trimEnd().split('\n');
+  const began = lines.includes(`${BEGAN}${oid}`);
+  console.log(began ? lines.at(-1) : lines.join('\n'));
+  if (!began) rmSync(join(LOGS, name)); // 沒開始測的不留檔：會把真的那幾輪擠掉，status 也會指到一份空的
+  return { code: code ?? 1, began };
 }
 
-const where = () => JSON.parse(gh('repos/{owner}/{repo}/actions/variables?per_page=100')).variables.find((v) => v.name === 'BATCH_WHERE')?.value ?? 'github';
+// 轉成小寫再比：full.yml 的條件比字串不分大小寫，這裡分的話，寫成 Local 時兩邊都不跑。
+const where = () => JSON.parse(gh('repos/{owner}/{repo}/actions/variables?per_page=100')).variables.find((v) => v.name === 'BATCH_WHERE')?.value.toLowerCase() ?? 'github';
 
 // 這個月到昨天為止用了幾分鐘。GitHub 一個工作不滿一分鐘算一分鐘，跳過的不算。只算得到這個 repo 的，同一個帳號別的私人 repo 也吃同一份。
-export const billed = (jobs) => jobs.reduce((sum, j) => sum + (j.conclusion === 'skipped' || !j.completed_at ? 0
+export const billed = (jobs) => jobs.reduce((sum, j) => sum + (j.conclusion === 'skipped' || !j.started_at || !j.completed_at ? 0
   : Math.max(1, Math.ceil((Date.parse(j.completed_at) - Date.parse(j.started_at)) / 60_000))), 0);
 const pages = (path, key) => gh('--paginate', path, '--jq', `.${key}[] | {id, conclusion, started_at, completed_at}`).split('\n').filter(Boolean).map((l) => JSON.parse(l));
 function minutes(state, now = new Date(process.env.BATCH_NOW ?? Date.now())) {
@@ -152,6 +170,8 @@ function minutes(state, now = new Date(process.env.BATCH_NOW ?? Date.now())) {
   state.counted = today;
 }
 
+// 等多久、沒跑起來幾次、叫過沒：不用這台跑時全部重算，留著的話下一次該叫的不叫、不該叫的亂叫。
+const reset = (state) => Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
 const SKIP = { green: '最新一筆已經全過', red: '最新一筆沒過，等修正合進來', running: '最新一筆正在跑' };
 async function tick() {
   const state = load();
@@ -160,16 +180,17 @@ async function tick() {
     let commits = recent();
     tellFlip(state, commits);
     const newest = stateOf(commits[0]);
-    if (where() !== 'local') state.note = '開關在 GitHub，這台只看紅綠';
-    else if (!isDue('schedule', newest)) {
-      state.note = `不用跑：${SKIP[newest]}`;
-      Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
-    } else if (now - (state.began ?? 0) < EVERY) state.note = '還沒跑：離上一輪不到 4 小時';
+    const since = now - (state.began ?? 0);
+    if (where() !== 'local') {
+      reset(state).note = '開關在 GitHub，這台只看紅綠';
+    } else if (!isDue('schedule', newest)) {
+      reset(state).note = `不用跑：${SKIP[newest]}`;
+    } else if (since >= 0 && since < EVERY) state.note = '還沒跑：離上一輪不到 4 小時'; // 小於 0 是時鐘調過，不算
     else {
       const no = notNow();
       if (no) {
         state.note = `還沒跑：${no}`;
-        state.waiting ??= now;
+        state.waiting = Math.min(state.waiting ?? now, now);
         if (now - state.waiting > TOO_LONG && !state.late) state.late = tell(`大檢查等了 12 小時還沒跑：${no}。要現在跑：在 ${REPO} 跑 node scripts/batch-local.mjs round`);
       } else await turn(state, now, commits[0]);
     }
@@ -179,29 +200,42 @@ async function tick() {
     console.error(state.note);
     process.exitCode = 2;
   }
-  save({ ...state, at: Date.now() });
+  // 跑到一半有人下了 off：它清掉的時間不要寫回去，不然 status 會一直說定時很久沒動靜。
+  const removed = state.at !== undefined && load().at === undefined;
+  save({ ...state, at: removed ? undefined : Date.now() });
   console.log(state.note);
   return process.exitCode ?? 0;
 }
 
 // 輪到這台：跑一輪，跑完馬上看紅綠。
-async function turn(state, now, was) {
+async function turn(state, now, { oid }) {
   const before = state.began;
-  Object.assign(state, { waiting: undefined, late: undefined });
-  save({ ...state, began: now, at: now, note: '在跑一輪' }); // 跑到一半整台被砍時，下一次也隔 4 小時，不會一開機就重跑
-  let said;
-  try { said = `結束碼 ${await round(was.oid)}`; } catch (e) { said = why(e); console.error(said); }
-  const commits = recent();
-  tellFlip(state, commits);
-  // 還沒標「在跑」就停的（工作樹髒、少工具、抓不到程式）GitHub 上看不出來：不算跑過、下次再試，連三次就叫人。
-  // 比標記的時間，不看狀態：先前標過「沒跑完」的，這次沒跑起來時看起來還是「沒跑完」。
-  const stamp = (c) => c?.status?.context?.createdAt;
-  if (stamp(commits.find((c) => c.oid === was.oid)) !== stamp(was)) Object.assign(state, { began: now, failed: undefined, stuck: undefined, note: `跑完一輪（${said}）` });
+  // 開跑前就記下：跑到一半整台被砍、或跑完查不到 GitHub，下一次都一樣隔 4 小時。
+  Object.assign(state, { waiting: undefined, late: undefined, began: now, at: now, note: '在跑一輪' });
+  save(state);
+  let [began, said] = [false, ''];
+  try {
+    const got = await round(oid);
+    [began, said] = [got.began, `結束碼 ${got.code}`];
+  } catch (e) {
+    said = why(e);
+    console.error(said);
+  }
+  if (began) Object.assign(state, { failed: undefined, stuck: undefined, note: `跑完一輪（${said}）` });
   else {
+    // 還沒開始測就停的（工作樹髒、少工具、抓不到程式）GitHub 上看不出來：不算跑過、下次再試，連幾次就叫人。
     const failed = (state.failed ?? 0) + 1;
     Object.assign(state, { began: before, failed, note: `⚠ 連續 ${failed} 次沒跑起來（${said}）` });
-    if (failed >= 3 && !state.stuck) state.stuck = tell(`大檢查在這台連續 ${failed} 次沒跑起來：${said}。看原因：journalctl --user -u foreman-batch -n 50`);
+    if (failed >= MAX_FAILED && !state.stuck) state.stuck = tell(`大檢查在這台連續 ${failed} 次沒跑起來：${said}。看原因：journalctl --user -u foreman-batch -n 50`);
   }
+  tellFlip(state, recent());
+}
+// 人叫的那一輪也算「上一輪」：剛跑完，定時不用馬上再跑。
+async function byHand() {
+  const now = Date.now();
+  const { code, began } = await round();
+  if (began) save({ ...load(), began: now });
+  return code;
 }
 
 // 定時那支找程式的地方：只放用得到的，不照抄終端機那串。
@@ -211,7 +245,9 @@ export const unitPath = () => [...new Set([dirname(process.execPath), ...TOOLS.m
 
 const systemctl = (...args) => run('systemctl', ['--user', ...args], { stdio: 'pipe' });
 function on(cpus) {
-  if (cpus !== undefined && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(cpus)) { console.error(`--cpus 要像 12-19 或 0,2-3，收到：${cpus}`); return 2; }
+  // 寫反或超過顆數的，systemd 只會忽略那一行，變成沒有限制。
+  const fits = (part) => { const [, a, b = a] = /^(\d+)(?:-(\d+))?$/.exec(part) ?? []; return Number(a) <= Number(b) && Number(b) < cores().length; };
+  if (cpus !== undefined && !cpus.split(',').every(fits)) { console.error(`--cpus 要像 12-19 或 0,2-3，這台是 0 到 ${cores().length - 1}，收到：${cpus}`); return 2; }
   if (root() !== REPO) { console.error(`在主資料夾跑（${root()}）：這裡是會被刪掉的工作樹`); return 1; }
   const lacks = TOOLS.filter((t) => !found(t));
   if (lacks.length) { console.error(`找不到 ${lacks.join('、')}`); return 1; }
@@ -224,8 +260,8 @@ Type=oneshot
 ExecStart="${process.execPath}" "${SELF}" tick
 Environment="PATH=${unitPath()}"
 ${cpus ? `CPUAffinity=${cpus.replaceAll(',', ' ')}\n` : ''}Nice=10
-# 比 batch.mjs 的 STALE_MIN（90 分鐘）短：先被叫停、標成「沒跑完」，不會有別處以為沒人在跑。
-TimeoutStartSec=80min
+# 比「在跑」失效的 ${STALE_MIN} 分鐘短：先被叫停、標成「沒跑完」，不會有別處以為沒人在跑。
+TimeoutStartSec=${STALE_MIN - 10}min
 SuccessExitStatus=3
 `);
   writeFileSync(join(UNITS, 'foreman-batch.timer'), `${head}[Unit]
@@ -263,7 +299,7 @@ function alone() {
 async function main([what, ...rest]) {
   if (what === 'on' && (!rest.length || (rest.length === 2 && rest[0] === '--cpus'))) return on(rest[1]);
   if (!rest.length && what === 'off') return off();
-  if (!rest.length && (what === 'tick' || what === 'round')) return !alone() ? 3 : what === 'tick' ? tick() : round();
+  if (!rest.length && (what === 'tick' || what === 'round')) return !alone() ? 3 : what === 'tick' ? tick() : byHand();
   console.error(readFileSync(SELF, 'utf8').split('\n').slice(3, 7).map((l) => l.slice(5)).join('\n'));
   return 2;
 }
