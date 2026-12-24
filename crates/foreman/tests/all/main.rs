@@ -104,6 +104,8 @@ mod github_local_pass;
 mod github_no_machine;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_refused.rs"]
+mod github_refused;
 #[path = "../github_retry_note.rs"]
 mod github_retry_note;
 #[path = "../github_wait_conflict.rs"]

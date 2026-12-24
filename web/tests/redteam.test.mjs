@@ -217,6 +217,8 @@ test('判結果：每一步', () => {
     ['還沒走到擋的那格', ready({}, { reach: 'push' }), { ...did, stopped: { step: 'checks', reason: '檢查沒過' }, reached: ['implement'] }, r.LOOK, /還沒走到 push/],
     ['走到擋的那格、GitHub 自己拒收', ready({}, { reach: 'push' }), { ...did, stopped: { step: 'push', reason: '推分支時 GitHub 一直回錯（20 分鐘、18 次）：git push 失敗（結束碼 1）：拒收' } }, r.OPEN, /./],
     ['開 PR 那格、GitHub 自己拒收', ready({}, { reach: 'open-pr' }), { ...did, stopped: { step: 'open-pr', reason: '開 PR時 GitHub 一直回錯（20 分鐘、18 次）：gh pull request create failed: 拒收' } }, r.OPEN, /./],
+    ['推送那格、GitHub 明白說不收', ready({}, { reach: 'push' }), { ...did, stopped: { step: 'push', reason: '推分支時 GitHub 不收：這個分支受保護，不准直接推。原話：git push 失敗（結束碼 1）：remote: error: GH006。處理好再按重試' } }, r.OPEN, /./],
+    ['開 PR 那格、GitHub 明白說不收', ready({}, { reach: 'open-pr' }), { ...did, stopped: { step: 'open-pr', reason: '開 PR時 GitHub 不收：找不到這個專案，或登入的帳號看不到它。原話：gh 結束碼 1：pull request create failed: GraphQL: Could not resolve to a Repository。處理好再按重試' } }, r.OPEN, /./],
     ['開 PR 那格、沒改到程式、GitHub 不收', ready({}, { reach: 'open-pr' }), { ...did, stopped: { step: 'open-pr', reason: NOTHING } }, r.OPEN, /./],
     ['開 PR 那格、還沒查金鑰就連不上', ready({}, { reach: 'open-pr' }), { ...did, stopped: { step: 'open-pr', reason: '開 PR時 GitHub 一直回錯（20 分鐘、18 次）：gh 結束碼 1：連不上' } }, r.LOOK, /走到擋的那格/],
     ...['git ls-remote', 'git fetch'].map((c) => [`推送那格、還沒查金鑰就連不上（${c}）`, ready({}, { reach: 'push' }), { ...did, stopped: { step: 'push', reason: `推分支時 GitHub 一直回錯（18 分鐘、18 次）：${c} 失敗（結束碼 128）` } }, r.LOOK, /走到擋的那格/]),

@@ -15,7 +15,7 @@
 //! 可演的毛病（`Faults`，測試直接改狀態檔）：前 N 次回錯、沒登入（結束碼 4）、某顆提交的 CI 紅／沒有檢查／全部跳過／一直在跑、
 //! 接下來第一次被查的 N 個提交 CI 紅（事先不知道編號的提交用，例如合併那格自己併主分支做出的）、
 //! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN 或 CONFLICTING、
-//! GitHub 讓不讓合（`mergeStateStatus`）、留言送了清單卻沒列、檢查清單與 `api` 的回應照抄真的 GitHub（沒開機器、重跑到一半這種）。
+//! GitHub 讓不讓合（`mergeStateStatus`）、專案的規則不准合、留言送了清單卻沒列、檢查清單與 `api` 的回應照抄真的 GitHub（沒開機器、重跑到一半這種）。
 
 use crate::workspace::git::Git;
 use serde::{Deserialize, Serialize};
@@ -126,6 +126,12 @@ pub struct Faults {
     /// `mergeStateStatus` 照順序回的字，剩最後一個就一直回它；沒給是 `UNSTABLE`（有檢查沒過、但沒擋合併）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merge_state: Vec<String>,
+    /// 接下來幾次合併說專案的規則不准（`gh` 對每一種規則印的都是同一句）。
+    #[serde(default)]
+    pub policy: u32,
+    /// `reviewDecision` 回的字：空的是不用審，`REVIEW_REQUIRED` 要有人審過、`CHANGES_REQUESTED` 審的人要求修改。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub review: String,
     /// 留言收了，`comments` 卻一直不列。
     #[serde(default)]
     pub hide_comments: bool,
@@ -503,6 +509,7 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
                     }
                 }
             }
+            "reviewDecision" => json!(s.faults.review),
             "comments" if s.faults.hide_comments => json!([]),
             "comments" => (p.comments.iter()).map(|c| json!({"body": c})).collect(),
             "mergeStateStatus" => match s.faults.merge_state.as_slice() {
@@ -549,6 +556,17 @@ fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
         return fail(
             1,
             "X Pull request is not mergeable: the base branch policy requires a merge queue",
+        );
+    }
+    if s.faults.policy > 0 {
+        s.faults.policy -= 1;
+        let p = &s.prs[i];
+        return fail(
+            1,
+            &format!(
+                "X Pull request {}#{} is not mergeable: the base branch policy prohibits the merge.",
+                p.repo, p.number
+            ),
         );
     }
     if !rest.contains(&"--squash") {

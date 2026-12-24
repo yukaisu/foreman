@@ -1737,7 +1737,10 @@ fn going_all_the_way_merges_a_resolved_conflict_only_after_a_new_review() {
         assert_eq!(r.reasons(job, "wait-ci").len(), 1, "碰到一次衝突");
         let review = (0..20).find(|i| r.step_name(job, *i) == "review").unwrap();
         let sql = format!("SELECT run FROM runs WHERE job_id = {job} AND step = {review}");
-        assert_eq!(flow_common::query(&r.db, &sql).len(), 1 + usize::from(again));
+        assert_eq!(
+            flow_common::query(&r.db, &sql).len(),
+            1 + usize::from(again)
+        );
         assert_eq!(r.calls("merged "), usize::from(again));
     }
 }

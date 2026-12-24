@@ -1,7 +1,7 @@
 //! `merge`：你按〔合併〕之後合併 PR。合併退不回來，所以只合你同意的那一版，而且把那一版交給 GitHub 比。
 //!
 //! 每一輪（回錯時整輪重來，見 `mod.rs`；按重試、被砍重來也是從第 1 步重查）：
-//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup`（PR 現在那一版叫 `at`）。
+//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision`（PR 現在那一版叫 `at`）。
 //!    PR 的目標不是登記的主分支 → 停下，已經合進別的分支的也是（`wrong_base`）；合完再查一次時也比。
 //! 2. 已經合併：合的那一版在你同意的清單裡、就是資料檔記的那一版、或是自己併主分支做出的那一版（合完、交回之前被砍）→ 過；
 //!    都不是 → 停下。被關掉 → 停下。
@@ -27,7 +27,9 @@
 //!    全部跳過、從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 停下。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
 //! 8. `gh pr merge <號> --squash --match-head-commit <at>`：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
-//!    要排隊合併的 repo → 停下（還不支援）。合完再查一次確定已合併才交回。
+//!    要排隊合併的 repo → 停下（還不支援）。GitHub 說專案的規則不准合（`held`）：這句話不講是哪條規則，走到這裡檢查剛看過是綠的，
+//!    所以看審查：要有人審過、審的人要求修改 → 馬上停；都不是 → 可能有一關晚出現，等到 PR 這一版與檢查清單一段時間
+//!    （同等 CI 那格）都沒變才停。等的期間每輪照樣重查，檢查變成在跑或變紅由第 7 步接走。合完再查一次確定已合併才交回。
 //!
 //! 併主分支（`catch_up`，從 `at` 併，不從控制程式那份現在那一版）：
 //! - 已經做過（`refs/foreman/carried` 指的提交兩個上一個就是 `at` 與 M）→ 沿用，不做第二個。
@@ -107,6 +109,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     // 判紅時問過 GitHub 的關與輪（`no_machine.rs`）。
     let mut asked = Known::default();
     let mut posted = None;
+    // 規則不准合、又看不出是哪一條時：那時的版本與檢查清單、從幾點起沒變（`held`）。
+    let mut waiting: Option<(String, i64)> = None;
     retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
         if let Err(e) = fetch_main(control, &main) {
@@ -118,7 +122,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 "view",
                 &n,
                 "--json",
-                "state,headRefOid,baseRefName,mergeable,statusCheckRollup",
+                "state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision",
             ],
             None,
         )) {
@@ -317,6 +321,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 pr.number
             ))));
         }
+        if let Ok(o) = &out
+            && o.code != 0
+            && o.stderr.contains(BY_POLICY)
+        {
+            return Ok(held(&ctx, pr.number, &at, &v, &mut waiting));
+        }
         if let Err(step) = gh_ok(out) {
             // 被拒（版本對不上、別人剛合）或斷線：下一輪重查會分出是哪一種。
             return Ok(step);
@@ -340,6 +350,36 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             pr.number
         )))
     })
+}
+
+/// 專案的規則不准合時 `gh pr merge` 印的字（照 `gh` 2.106 的原始碼，沒真的看過）：哪一條規則都是同一句。
+const BY_POLICY: &str = "base branch policy prohibits the merge";
+
+/// 規則不准合，怎麼辦（檔頭第 8 點）。
+fn held(
+    ctx: &Ctx,
+    number: i64,
+    at: &str,
+    v: &serde_json::Value,
+    waiting: &mut Option<(String, i64)>,
+) -> Step {
+    let why = match v["reviewDecision"].as_str() {
+        Some("REVIEW_REQUIRED") => "GitHub 規定要有人審過才能合。請人在 PR 上按 Approve，再按重試",
+        Some("CHANGES_REQUESTED") => "審的人要求修改。到 PR 上看意見，處理好再按重試",
+        _ => {
+            let seen = format!("{at} {}", v["statusCheckRollup"]);
+            let since = match waiting {
+                Some((s, t)) if *s == seen => *t,
+                _ => waiting.insert((seen, now_ms())).1,
+            };
+            let limit = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
+            if now_ms() - since < limit {
+                return Step::Wait;
+            }
+            "看得到的檢查都過了，GitHub 還是不准合：可能有一關必過的檢查沒出現，或專案有別的規定。到 PR 頁看是哪一條，處理好再按重試"
+        }
+    };
+    Step::done(broken(format!("PR #{number} 沒有合併：{why}")))
 }
 
 /// 看錯了、其實不是金鑰時怎麼走（合併那格）：你自己合，程式照實記成已合併。
