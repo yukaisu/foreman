@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# 自動檢查只有這一支，本機與 GitHub 都叫它（.github/workflows/ci.yml 跑 small、full.yml 跑 full）。
+#
+# bash scripts/checks.sh small   小檢查：合併前跑。跑得久的測試檔只挑跟這次改動有關的（怎麼挑見 long-tests.mjs），
+#                                真瀏覽器檢查改到畫面才跑。
+#   --base <提交>                拿哪一版比出「這次改了什麼」；沒給用 origin/main，比不出來就當成全部改了。
+#                                有給卻比不出來，結束碼 2：在 GitHub 上那代表程式抓得不夠深，不能當成什麼都沒改。
+# bash scripts/checks.sh full    大檢查：每一項都跑，在主分支上跑。
+#   測試、網頁測試、瀏覽器紅了再跑一次（機器忙時偶爾會紅），第二次過就算過，結果寫「第一次紅」；兩次都紅就是真的紅。
+#   排版、clippy、行數不再跑：同樣的內容結果一定一樣。
+# 兩種都能帶：
+#   --no-browser                 不跑真瀏覽器檢查。
+#   --list                       只印會跑哪幾步、挑到哪幾個久的測試檔，不跑。
+#
+# 前面紅了後面照跑，一輪看到全部問題。結束碼：全過 0、有一步紅 1、參數錯 2。
+# 結果另存 target/checks/result.txt：一步一行，最後一行是「全過」或「紅：…」；沒跑完就沒有這份檔。
+# 先裝好 cargo、node、jq；瀏覽器那幾步另要 playwright（找法見 scripts/web-check.mjs 開頭）。
+set -uo pipefail
+
+usage() {
+  echo "$1" >&2
+  echo "用法：bash scripts/checks.sh small [--base <提交>] [--no-browser] [--list]" >&2
+  echo "      bash scripts/checks.sh full [--no-browser] [--list]" >&2
+  exit 2
+}
+mode=${1:-}
+case "$mode" in small | full) shift ;; *) usage "第一個參數要是 small 或 full" ;; esac
+base=""
+browser=yes
+list=no
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base)
+      [ "$mode" = small ] || usage "--base 只有 small 用得到"
+      [ -n "${2:-}" ] || usage "--base 後面要接提交"
+      base=$2
+      shift 2
+      ;;
+    --no-browser) browser=no; shift ;;
+    --list) list=yes; shift ;;
+    *) usage "不認得的參數：$1" ;;
+  esac
+done
+
+cd "$(dirname "$0")/.." || exit 2
+out=target/checks
+red=$out/red-tests.txt   # test-parallel.sh 寫的：這次不過的測試檔
+again=$out/red-first.txt # 大檢查第一次紅的那幾個，第二次只跑它們
+tmp=$(mktemp -d) || exit 2
+trap 'rm -rf "$tmp"' EXIT
+
+# 改到這些要看畫面有沒有壞。
+UI='^(web/(js|css|assets|fixtures)/|web/(index\.html|security-headers\.json)$|scripts/web-(check|dev)\.mjs$)'
+
+# 這次改到的檔寫進 $tmp/changed（用 NUL 隔開，中文檔名、空白都不會走樣），還沒提交的也算。
+# 一步一步看結束碼：包成一句 `git diff $(git merge-base …)` 時，裡面失敗了整句照樣是 0，會以為什麼都沒改。
+find_changed() {
+  local from
+  from=$(git merge-base "${base:-origin/main}" HEAD) || return 1
+  git diff --no-renames -z --name-only "$from" > "$tmp/changed" || return 1
+  git ls-files -z --others --exclude-standard >> "$tmp/changed"
+}
+
+: > "$tmp/skip"
+ui=yes
+if [ "$mode" = small ]; then
+  if find_changed; then
+    echo "這次改到 $(tr -cd '\0' < "$tmp/changed" | wc -c) 個檔（跟 ${base:-origin/main} 比）"
+    grep -zqE "$UI" "$tmp/changed" || ui=no
+    if ! node scripts/long-tests.mjs < "$tmp/changed" > "$tmp/skip"; then
+      echo "挑不出有關的測試檔，久的全跑"
+      : > "$tmp/skip"
+    fi
+  elif [ -n "$base" ]; then
+    echo "比不出跟 $base 差在哪：沒有這個提交，或程式抓得不夠深" >&2
+    exit 2
+  else
+    echo "比不出跟 origin/main 差在哪，當成全部改了"
+  fi
+fi
+
+joined() { awk 'NR > 1 { printf "、" } { printf "%s", $0 }'; }
+if [ "$mode" = small ]; then
+  node scripts/long-tests.mjs --names | grep -vxF -f "$tmp/skip" > "$tmp/picked"
+  echo "久的測試檔挑到 $(wc -l < "$tmp/picked") 個：$(joined < "$tmp/picked")"
+  echo "留給大檢查 $(wc -l < "$tmp/skip") 個：$(joined < "$tmp/skip")"
+fi
+
+done_steps=() # 每一步的結果，一步一行
+bad=()        # 紅的那幾步
+names=()      # --list 時會跑的那幾步
+
+# 印在步驟名後面：哪幾個測試檔紅。只有「*」時說不出是哪個檔。
+which_red() {
+  [ -s "$1" ] || return 0
+  local n
+  n=$(grep -vx '\*' "$1" | joined)
+  if grep -qx '\*' "$1"; then n="${n:+$n，另}有說不出是哪個檔的，看上面的紀錄"; fi
+  echo "（$n）"
+}
+
+# step <名字> <紅了再跑的指令，沒有就 -> <指令…>
+step() {
+  local name=$1 retry=$2 rc=0 start=$SECONDS said note=""
+  shift 2
+  if [ "$list" = yes ]; then names+=("$name"); return; fi
+  echo "==== $name"
+  "$@" || rc=$?
+  said=過
+  if [ "$rc" -ne 0 ] && [ "$mode" = full ] && [ "$retry" != - ]; then
+    echo "==== $name：第一次紅，再跑一次"
+    rc=0
+    "$retry" "$@" || rc=$?
+    if [ "$rc" -eq 0 ]; then said="第一次紅，再跑過了"; fi
+  fi
+  if [ "$name" = 測試 ]; then
+    if [ "$rc" -ne 0 ]; then note=$(which_red "$red"); elif [ "$said" != 過 ]; then note=$(which_red "$again"); fi
+  fi
+  if [ "$rc" -ne 0 ]; then
+    said=紅
+    bad+=("$name$note")
+  fi
+  done_steps+=("$name：$said$note，$((SECONDS - start)) 秒")
+  echo "---- ${done_steps[-1]}"
+}
+same() { "$@"; }
+
+run_tests() {
+  rm -f "$red" "$again"
+  if [ -s "$tmp/skip" ]; then bash scripts/test-parallel.sh --skip "$tmp/skip"; else bash scripts/test-parallel.sh; fi
+}
+# 說得出是哪幾個檔紅，才只重跑那幾個；編譯失敗、文件範例沒過這種說不出檔名的，整步重跑，不能拿空名單當成過。
+rerun_tests() {
+  if [ -s "$red" ] && ! grep -qx '\*' "$red"; then
+    mv "$red" "$again"
+    bash scripts/test-parallel.sh --only "$again"
+  else
+    rm -f "$red"
+    bash scripts/test-parallel.sh
+  fi
+}
+web_tests() { node --test web/tests/*.test.mjs; }
+real_browser() {
+  cargo build --locked -p foreman || return 1
+  node scripts/web-check.mjs --foreman "${CARGO_TARGET_DIR:-target}/debug/foreman" --out target/web-shots-real
+}
+
+if [ "$list" = no ]; then
+  mkdir -p "$out"
+  rm -f "$out/result.txt"
+fi
+step 排版 - cargo fmt --all --check
+step clippy - cargo clippy --workspace --all-targets --locked -- -D warnings
+step 測試 rerun_tests run_tests
+step 控制程式行數 - bash scripts/control-lines.sh
+step 網頁測試 same web_tests
+left=""
+if [ "$browser" = no ]; then
+  if [ "$mode" = full ]; then left="沒跑：瀏覽器"; elif [ "$ui" = yes ]; then left="沒跑：瀏覽器，本機與大檢查會跑"; fi
+else
+  if [ "$ui" = yes ]; then step 瀏覽器配假資料 same node scripts/web-check.mjs; fi
+  if [ "$mode" = full ]; then
+    step 瀏覽器檢查自己有沒有壞 same node scripts/web-check.mjs --self-test
+    step 瀏覽器接真的控制程式 same real_browser
+  fi
+fi
+
+if [ "$list" = yes ]; then
+  echo "會跑：$(printf '%s\n' "${names[@]}" | joined)"
+  if [ -n "$left" ]; then echo "$left"; fi
+  exit 0
+fi
+
+if [ ${#bad[@]} -eq 0 ]; then last=全過; else last="紅：$(printf '%s\n' "${bad[@]}" | joined)"; fi
+if [ -n "$left" ]; then done_steps+=("$left"); fi
+printf '%s\n' "${done_steps[@]}" "$last" > "$out/result.txt.new"
+mv "$out/result.txt.new" "$out/result.txt"
+echo "==== 結果"
+cat "$out/result.txt"
+[ ${#bad[@]} -eq 0 ]
