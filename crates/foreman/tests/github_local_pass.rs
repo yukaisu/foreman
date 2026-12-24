@@ -398,6 +398,40 @@ fn a_comment_that_never_shows_up_is_not_posted_again() {
     assert_eq!(comments(&d).len(), 1);
 }
 
+/// 留言一版一則：PR 上有別版的留言、同一次執行裡替上一版留過，都不算替這一版留過。
+#[test]
+fn a_comment_for_another_version_does_not_count() {
+    let mut d = plain("lp-other-sign");
+    d.show(&Scene::whole(&d.head()));
+    let old = format!("<!-- foreman 本機檢查 {} -->", "0".repeat(40));
+    d.site.hub_set(|st| st.prs[0].comments.push(old));
+    assert_eq!(pr_of(&d.act("wait-ci")).state, "mergeable");
+    assert_eq!(comments(&d).len(), 2);
+
+    // 剛留完言，別人推了一個內容相同的空提交：新的那版也沒開機器，要替它再留一則。
+    let mut d = plain("lp-other-posted");
+    d.show(&Scene::whole(&d.head()));
+    let mut newer = String::new();
+    let o = d.act_marked("wait-ci", false, &mut |site, m| {
+        if m == "ci:commented" && newer.is_empty() {
+            let b = "foreman/1217-1";
+            let tmp = site.other_clone(b, "empty");
+            sh_git(&tmp, &["commit", "-q", "--allow-empty", "-m", "空的"]);
+            sh_git(&tmp, &["push", "-q", "origin", b]);
+            newer = sh_git(&tmp, &["rev-parse", "HEAD"]).trim().to_string();
+            let scene = Scene::whole(&newer);
+            site.hub_set(|st| {
+                st.faults.rows.insert(newer.clone(), json!(scene.rows));
+                st.faults.api = scene.api;
+            });
+        }
+    });
+    assert_eq!(pr_of(&o).head, newer);
+    let said = comments(&d);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[1].contains(&newer), "{said:?}");
+}
+
 /// 留言是公開的：關名帶金鑰、查金鑰的工具沒給或出錯，都不送、停下、不合。
 #[test]
 fn a_comment_with_a_key_or_not_scanned_is_not_sent() {

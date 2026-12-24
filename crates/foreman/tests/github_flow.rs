@@ -1009,6 +1009,11 @@ fn only_the_latest_full_pass_is_carried() {
         ));
         assert_eq!(read(), want, "full {full}、{outcome}");
     }
+    // 看不出改沒改到腳本，當成改了；GitHub 上跑的不算這台電腦的。
+    r.sql("UPDATE checks SET script_changed = NULL WHERE run = 900");
+    assert_eq!(read(), Some((9, 0, 1, true, true)));
+    r.sql("UPDATE checks SET place = 'ci' WHERE run = 900");
+    assert_eq!(read(), good);
 }
 
 /// 〔檢查過了就自己合〕：勾了之後沒有新改動，檢查一過就自己合，不停下等你。
