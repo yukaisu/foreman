@@ -8,20 +8,22 @@
 //!   沒寫的那一步照步驟表退回會取消整件，不是你要的「退回去改」。`YouNeed.can` 把會取消的退回也算能退，所以另外查。
 //! - 停在合併後的格子做不完：給〔跳過〕（B82）、不給〔放棄〕。沒停下等你、還沒合併的給〔暫停〕〔放棄〕，
 //!   核准計畫、確認方向、看示意圖三關照舊沒有〔放棄〕（可以退回去改）。逐列的對照在 `tests/web_press_table.rs`。
+//! - 〔做到好〕〔停〕（B83）：畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批，少畫的三種見 `through_shows`。
+//!   開著時另外三個勾選框（B15、B25、B76）收起來：勾了也沒作用。
 //! - 動作名、`check` 欄名、`input` 欄名、版本號加不加一抄自格式說明「每顆按鈕的動作」，
 //!   `tests/web_press_table.rs` 第二段逐列對回正本。
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
 
 use crate::engine::program::github::{MERGEABLE, MERGED, needs_merge_press};
 use crate::store::risk;
-use crate::store::snap::{HeldRow, QuestionRow, Side};
+use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
 use crate::web::press::held;
 use foreman_core::decide::{Status, can_skip};
-use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at};
+use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at, gates_ahead, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::switch::passed_one_way;
-use foreman_core::table::{Body, FactType};
+use foreman_core::table::{Body, FactType, OUTSIDE, Table};
 use serde_json::{Value, json};
 
 /// 判斷時看的這件工作：讀到的樣子、附帶的資料、畫面上落在哪（跟組整包同一份算法，`web/data/job.rs` 的 `seen`）。
@@ -57,7 +59,7 @@ impl<'a> Seen<'a> {
     }
 
     /// 做完或放棄了。
-    fn finished(&self) -> bool {
+    pub fn finished(&self) -> bool {
         match self.read {
             Read::Ok(r) => {
                 matches!(r.row.job.status, Status::Done | Status::Cancelled)
@@ -108,10 +110,20 @@ impl<'a> Seen<'a> {
     }
 
     /// 停在合併那格、缺的只是你按〔合併〕（`github::needs_merge_press`）。
-    fn needs_merge_press(&self) -> bool {
+    pub fn needs_merge_press(&self) -> bool {
         let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
         self.ok()
             .is_some_and(|r| needs_merge_press(&r.row.job.status, r.table.as_ref(), pr))
+    }
+
+    /// 〔做到好〕開著的那一格；沒開、按過〔停〕是 `None`。
+    pub fn through(&self) -> Option<&'a GrantRow> {
+        (self.side.grants.iter()).find(|g| g.what == GrantWhat::Through.as_str() && g.given)
+    }
+
+    /// 停在合併那關、或停在合併那格只缺你按〔合併〕：做到好開著時，畫面要寫停下的原因。
+    pub fn stopped_at_merge(&self) -> bool {
+        kind_is(self, YouKind::Merge) || self.needs_merge_press()
     }
 
     /// 停在合併後的格子做不完、跳得過去（`decide::can_skip`）：給〔跳過〕、不給〔放棄〕（程式都合進去了，記成放棄是錯的）。
@@ -593,14 +605,37 @@ fn drop_shows(s: &Seen) -> bool {
 
 /// 〔計畫審過就直接做〕：核准計畫那頁與還沒開始那排，而且表裡現在這格或後面有核准計畫那一關。
 fn plan_pass_shows(s: &Seen) -> bool {
-    (kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start()))
+    s.through().is_none()
+        && (kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start()))
         && s.gate_ahead("approve_plan")
 }
 
 /// 〔檢查過了就自己合〕：在做的工作（沒停下等你，跟畫面 `views.js` 預設分支同一個判斷）、有沒合沒關的 PR、
 /// 表裡現在這格或後面有合併那一關。走到合併頁時直接按〔合併〕，不畫它。
 fn merge_agree_shows(s: &Seen) -> bool {
-    s.you.is_none() && s.pr_open() && s.gate_ahead("merge")
+    s.through().is_none() && s.you.is_none() && s.pr_open() && s.gate_ahead("merge")
+}
+
+/// 〔做到好〕／〔停〕：沒開時跟寫入那邊（`grant.rs` 的 `plan_through`）收的是同一批，只少「改到不能改的地方」那種卡；
+/// 開著時不在本週的不列（移回來才停得了），步驟表讀不出來的也不列。
+fn through_shows(s: &Seen) -> bool {
+    let Some(r) = s.ok().filter(|r| r.row.place == Place::ThisWeek) else {
+        return false;
+    };
+    if s.finished() {
+        return false;
+    }
+    if s.through().is_some() {
+        return s.side.pr.as_ref().is_none_or(|p| p.state != MERGED);
+    }
+    // 改到不能改的地方：按了也走不下去。看步驟表那格，不看 `you`（移回本週、還沒按開始時是空的）。
+    let status = &r.row.job.status;
+    let stuck = |t: &Table| match status {
+        Status::WaitingYou { step, .. } => ask_at(t, *step) == Some(OUTSIDE),
+        _ => false,
+    };
+    let table = r.table.as_ref();
+    r.row.parent.is_none() && table.is_some_and(|t| !stuck(t) && merge_ahead(t, status))
 }
 
 /// 完成條件第幾版：鎖住的那一版，還沒鎖有草稿是 0，沒有條件是 `None`（跟面板 `criteria.version` 同一個算法）。
@@ -1136,7 +1171,7 @@ pub static ROWS: &[Row] = &[
         input: &["on"],
         bumps: true,
         only_if_can: true,
-        shows: |s| kind_is(s, YouKind::ConfirmDirection),
+        shows: |s| s.through().is_none() && kind_is(s, YouKind::ConfirmDirection),
         judge: risk_raise,
     },
     Row {
@@ -1165,6 +1200,18 @@ pub static ROWS: &[Row] = &[
         // 收不收的規則正本在 `decide.rs` 的 `can_skip`，寫入那筆再判一次；有它就沒有 B23。
         shows: |s| s.can_skip(),
         judge: |s| s.run().map(|run| Go::Skip { run }).ok_or(Why::NotNow),
+    },
+    Row {
+        button: "B83",
+        action: "job_through",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["on"],
+        bumps: true,
+        only_if_can: false,
+        // 沒開時是〔做到好〕，開著時是〔停〕。停在核准計畫、示意圖按下去當場過：比的是整件的版本號，換了一份版本號一定變。
+        shows: through_shows,
+        judge: |_| Ok(Go::Grant(GrantWhat::Through)),
     },
 ];
 
@@ -1203,6 +1250,11 @@ pub fn buttons(s: &Seen) -> Value {
                 // 〔放棄〕旁邊寫剩事會去哪：跟按下去做的（`Go::Drop`）是同一次判斷。
                 if let (Go::Drop { settle: true, .. }, "B23") = (go, row.button) {
                     one["settles"] = json!(true);
+                }
+                // 〔做到好〕的確認句寫後面還有哪幾關；〔停〕沒有這欄。
+                if row.button == "B83" && s.through().is_none() {
+                    let ahead = |r: &Readable| Some(gates_ahead(r.table.as_ref()?, &r.row.job));
+                    one["ahead"] = json!(s.ok().and_then(ahead).unwrap_or_default());
                 }
                 one
             }

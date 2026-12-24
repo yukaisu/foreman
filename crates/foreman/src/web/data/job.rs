@@ -2,13 +2,13 @@
 
 use super::extra::Extra;
 use super::sort;
-use crate::engine::program::github::{MERGE, needs_merge_press};
+use crate::engine::program::github::{MERGE, MERGED, needs_merge_press};
 use crate::engine::program::message::RetryNote;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{
-    AiNow, JobId, Millis, OtherCommit, Read, Readable, Unreadable, WrapUp, You, grant_head_current,
-    skip_kind,
+    AiNow, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable, WrapUp, You,
+    grant_head_current, skip_kind,
 };
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
@@ -119,16 +119,18 @@ pub fn one(
     heads: &BTreeMap<JobId, Head>,
     now: Millis,
     blocked: Option<&Blocked>,
+    stop: Option<&ThroughStop>,
 ) -> Value {
     let s = Stored::new(read);
     let live = match read {
         Read::Ok(r) => readable(read, r, side, extra, heads, now, blocked),
         Read::Unreadable(u) => unreadable(read, u, side, now),
     };
-    let grant = |what: &str| side.grants.iter().find(|(w, ..)| w == what);
+    let grant = |what: &str| side.grants.iter().find(|g| g.what == what);
     // merge 那格：勾的那一版已經不是 PR 現在那一版就給沒勾（AI 推了新的一版，再勾一次才算同意新那版）。
-    let merge = grant("merge").map(|(_, given, head)| {
-        *given && grant_head_current(head.as_deref(), side.pr.as_ref().map(|p| p.head.as_str()))
+    let merge = grant("merge").map(|g| {
+        let pr_head = side.pr.as_ref().map(|p| p.head.as_str());
+        g.given && grant_head_current(g.head.as_deref(), pr_head)
     });
     let merged_in: Vec<Value> = side
         .merged_in
@@ -179,11 +181,13 @@ pub fn one(
         }),
         // 子工作的兩格授權只有指揮線有值；這一關還沒有指揮線。
         "grants": {
-            "plan": grant("plan").map(|g| g.1),
+            "plan": grant("plan").map(|g| g.given),
             "merge": merge,
             "children_plan": null,
             "children_merge": null,
         },
+        // 〔做到好〕：開著從幾點起、停在合併是為什麼；沒開、合掉了是 null。
+        "through": through(&seen(read, side, now), stop),
         // 按了先等 10 秒的選擇（`web/press/held.rs`）；畫面照它畫倒數與〔復原〕。
         "held": held::listed(&side.held),
         "intended": extra.said("intended"),
@@ -201,6 +205,29 @@ pub fn one(
         "review_pick": null,
         "buttons": live.buttons,
     })
+}
+
+/// 〔做到好〕那一欄（格式說明「`through`」）。結束了、PR 已經合掉的是 null：剩下的只是收尾。
+/// `stop` 是停在合併時查到的原因（`Snap::through_stop`）；沒查出來的寫 `other`，不留空讓人以為還在走。
+fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
+    let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
+    let Some(on) = s.through().filter(|_| !s.finished() && !merged) else {
+        return Value::Null;
+    };
+    // 種類逐一寫：規則那邊多一種，這裡編不過，要先想好畫面寫什麼。
+    let (why, raw) = match stop {
+        Some(ThroughStop::NotLatest) => ("not_latest", None),
+        Some(ThroughStop::NotReviewed) => ("not_reviewed", None),
+        Some(ThroughStop::CriteriaChanged) => ("criteria_changed", None),
+        Some(ThroughStop::OldTable) => ("old_table", None),
+        Some(ThroughStop::Guarded(file)) => ("guarded", Some(file)),
+        Some(ThroughStop::LookFirst(said)) => ("look_first", Some(said)),
+        Some(ThroughStop::Others) => ("others", None),
+        None => ("other", None),
+    };
+    let raw = raw.filter(|r| !r.is_empty());
+    let stopped = (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw}));
+    json!({"at": on.at, "stopped": stopped})
 }
 
 fn named(id: JobId, heads: &BTreeMap<JobId, Head>) -> Option<Value> {
@@ -268,8 +295,9 @@ fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
 
 /// 背景程式正在重試的那一格寫給畫面的樣子（`ai.retry`，格式說明「ai」那節）；沒在重試是 null。
 /// `after_you`：合併那格只在你按過〔合併〕、勾著〔先同意合併〕、或〔做到好〕自己過了合併那關時跑（`engine/program/github/merge.rs`），
-/// 勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`），否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`），兩個都不是（〔做到好〕自己過的）是 null。
-/// `approved_head` 按過就不清，所以先看勾選：先在舊的一版按〔合併〕、PR 換版後改勾的，算勾的。其他動作是 null。
+/// 做到好自己過的就是 PR 現在那一版、你沒按過那一版的〔合併〕算 `job_through`；勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`），
+/// 否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`），都不是是 null。
+/// `approved_head` 按過就不清，所以排最後：先在舊的一版按〔合併〕、PR 換版後改勾或自己過的，不算按的。其他動作是 null。
 fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
     let Some(n) = note else {
         return Value::Null;
@@ -277,12 +305,17 @@ fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
     let after_you = (n.action == MERGE)
         .then(|| {
             let pr_head = side.pr.as_ref().map(|p| p.head.as_str());
-            let agreed = side.grants.iter().any(|(what, given, head)| {
-                what == "merge" && *given && grant_head_current(head.as_deref(), pr_head)
-            });
-            if agreed {
+            let current = |what: &str| {
+                (side.grants.iter()).any(|g| {
+                    g.what == what && g.given && grant_head_current(g.head.as_deref(), pr_head)
+                })
+            };
+            let pressed = side.pr.as_ref().and_then(|p| p.approved_head.as_deref());
+            if current("through") && pressed != pr_head {
+                Some("job_through")
+            } else if current("merge") {
                 Some("pr_merge_agree")
-            } else if side.pr.as_ref().is_some_and(|p| p.approved_head.is_some()) {
+            } else if pressed.is_some() {
                 Some("pr_merge")
             } else {
                 None

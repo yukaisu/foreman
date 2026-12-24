@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
-use store_common::{NOW, new_job, walk_job};
+use store_common::{NOW, new_job, readable, walk_job};
 use web_store::{FLOW, World, ago};
 
 fn home(w: &World) -> Value {
@@ -1150,6 +1150,69 @@ fn gate_tells_the_page_only_when_blocked_changes() {
     assert_eq!(rx.try_iter().count(), 2);
 }
 
+/// 〔做到好〕那欄：開著時從按下去那刻起；停在合併時每一種原因都到得了首頁、代號與原話各對。
+/// 停在別的地方、PR 合掉、工作放棄了不寫原因。改完成條件之後「幾點起」不變。
+/// 規則怎麼判在 `store_through.rs`，這裡只看判出來的有沒有原樣送到；拿掉 `data/mod.rs` 查原因那段會紅。
+#[test]
+fn every_through_stop_reaches_the_page() {
+    let w = World::full("web-data-through");
+    let id = w.ids["through_merge"];
+    let now = || job(&home(&w), id)["through"].clone();
+    let stop = |what: &str, why: &str, raw: Value| {
+        let want = json!({"at": ago(300), "stopped": {"why": why, "raw": raw}});
+        assert_eq!(now(), want, "{what}");
+    };
+    let fact = |sql: &str| {
+        let sql = format!("UPDATE jobs SET state = {sql}, version = version + 1 WHERE id = ?1");
+        w.exec(&sql, [id]);
+    };
+    let pr = |sql: &str| w.exec(&format!("UPDATE prs SET {sql} WHERE job_id = ?1"), [id]);
+    let look = |said: &str| {
+        let sql = "UPDATE lines SET value = ?2 WHERE job_id = ?1 AND name = 'look_first'";
+        w.exec(sql, rusqlite::params![id, json!(said).to_string()]);
+    };
+    stop("審的人說要先看", "look_first", json!("改到登入檢查"));
+    look("");
+    stop("審的人沒答", "look_first", Value::Null);
+    look("不用");
+    stop("一種都沒中", "other", Value::Null);
+    pr("others = '[{\"sha\":\"f0\",\"title\":\"別人推的\"}]'");
+    stop("別人推的", "others", Value::Null);
+    fact("json_set(state, '$.facts.guarded', '.github/workflows/ci.yml')");
+    stop("改到檢查設定", "guarded", json!(".github/workflows/ci.yml"));
+    fact("json_remove(json_set(state, '$.facts.outside', json('true')), '$.facts.guarded')");
+    stop("只知道有改到", "guarded", Value::Null);
+    fact("json_remove(state, '$.facts.outside')");
+    stop("舊的步驟表", "old_table", Value::Null);
+    // 做到好已經自己過了合併那關，才從寫入那層改完成條件：同意收回，「幾點起」照舊。
+    w.exec(
+        "UPDATE grants SET head = 'a1b2c3' WHERE job_id = ?1 AND what = 'through'",
+        [id],
+    );
+    w.at(4);
+    let seen = readable(w.reader.job(id).unwrap().unwrap()).row.version;
+    let (items, why) = (vec!["改過的".to_string()], "換一條".to_string());
+    w.event(id, Event::SetCriteria { items, why }, Actor::Web { seen });
+    stop("改了完成條件", "criteria_changed", Value::Null);
+    // 最後那次審程式的「過」認不出來，等於改完沒再審。
+    w.exec("UPDATE history SET note = json_set(note, '$.run', 99) WHERE job_id = ?1 AND seq = (SELECT max(seq) FROM history WHERE job_id = ?1 AND kind = 'passed')", [id]);
+    stop("沒重審", "not_reviewed", Value::Null);
+    pr("others = '[]', latest = 0");
+    stop("被換回舊版", "not_latest", Value::Null);
+
+    pr("state = 'merged'");
+    assert_eq!(now(), Value::Null, "合掉了");
+    pr("state = 'mergeable'");
+    w.shelve(id, foreman::store::Shelf::Paused);
+    assert_eq!(now(), json!({"at": ago(300), "stopped": null}), "不在本週");
+    w.shelve(id, foreman::store::Shelf::ThisWeek);
+    let reason = Words::new("不做了").unwrap();
+    w.mv(id, foreman::store::Move::Drop { reason });
+    assert_eq!(now(), Value::Null, "放棄了");
+    let all = home(&w);
+    assert_eq!(job(&all, w.ids["merge"])["through"], Value::Null, "沒開");
+}
+
 /// 背景程式重試中的那一格（`runs.retry`）寫成 `ai.retry`：合併那格照你是按〔合併〕還是勾〔檢查過了就自己合〕給
 /// `after_you`（先在舊的一版按〔合併〕、之後勾了現在這一版的，算勾的），推分支那格是 null；存的原文讀不懂只空這格、頁頂寫一則。
 #[test]
@@ -1199,6 +1262,26 @@ fn retry_note_shows_with_who_asked_for_it() {
     assert_eq!(retry()["after_you"], "pr_merge");
     w.exec("UPDATE grants SET head = 'a1b2c3' WHERE job_id = ?1", [id]);
     assert_eq!(retry()["after_you"], "pr_merge_agree");
+    // 做到好自己過的就是現在這一版：算它的，排在勾的前面；自己過的是舊的一版不算。這一版你按過〔合併〕的算按的。
+    w.put("grants", json!({"job_id": id, "what": "through", "given": 1, "head": "a1b2c3", "actor": "web", "at": ago(3)}));
+    assert_eq!(retry()["after_you"], "job_through");
+    let through = |head: &str| {
+        let sql = "UPDATE grants SET head = ?2 WHERE job_id = ?1 AND what = 'through'";
+        w.exec(sql, rusqlite::params![id, head]);
+    };
+    through("old999");
+    assert_eq!(retry()["after_you"], "pr_merge_agree");
+    w.exec(
+        "DELETE FROM grants WHERE job_id = ?1 AND what = 'merge'",
+        [id],
+    );
+    assert_eq!(retry()["after_you"], "pr_merge");
+    through("a1b2c3");
+    w.exec(
+        "UPDATE prs SET approved_head = 'a1b2c3' WHERE job_id = ?1",
+        [id],
+    );
+    assert_eq!(retry()["after_you"], "pr_merge");
 
     set("push-branch");
     assert_eq!(retry()["after_you"], Value::Null, "不是合併那格不算你按的");
