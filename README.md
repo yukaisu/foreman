@@ -1668,11 +1668,11 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - 人走進受保護的位置看完、同一行又回來跑別的（`cd <那裡> && git log; cd - && npm test`）：分兩次下。
 - 迴圈裡的 `cd $d || continue`、函式裡、`source .venv/bin/activate` 之後，再寫 `../檔名`：看不出人在哪，就連上一層一起算。
 - `../` 不是從人在的地方算的：`make -C web OUT=../dist`、`npx vite build web --outDir ../dist`。先 `cd web` 再寫就准。
-- 同一行進出資料夾又接別的：`cd web && npm test; cd ../api && cargo test`（第一個 `cd` 沒成功的話，後面那個會走到別件工作）、`cd web && npm test; cd ..; git apply x.patch && git add -A`、一行裡十個以上的 `cd`：檔名、`cd` 後面的資料夾都寫成完整路徑，不用 `..` 開頭。原因會說出是哪個字。
+- 同一行進出資料夾又接別的：`cd web && npm test; cd ../api && cargo test`（第一個 `cd` 沒成功的話，後面那個會走到別件工作）、`cd web && npm test; cd ..; git apply x.patch && git add -A`、一行裡十個以上的 `cd`：檔名、`cd` 後面的資料夾都寫成完整路徑，不用 `..` 開頭。
 - 在指令裡設 `FOREMAN_TEST_` 開頭的測試開關（改這個 repo 時才會碰到）：寫在測試程式裡。
 - `source` 之後、或 `cd` 到看不出來的資料夾（`cd "$X"`）之後，後面任何一個字剛好就叫 `foreman`、`gh`、`env` 這種控制程式或登入會用到的名字（`source a.sh; cmake --build . --target foreman`、`gh pr view foreman`）：跟那份分不出來。檔名改寫完整路徑，其他分兩次下；`cargo`、`npm`、`pytest`、`git` 這些常用的不會，除非那個字接在 `-o`、`--output` 後面，或是經 `pnpm exec`、`mise exec` 去叫別的程式（`pnpm exec playwright test foreman`、`mise exec -- cargo test exec foreman`）。
 - 用 `pnpm` 叫別的程式、參數裡剛好有 `docker build`（`pnpm eslint docker build`）：`pnpm` 找不到腳本時真的會執行 docker，分不出來；把 `docker` 換到後面：`pnpm eslint build docker`。
-- 迴圈裡的資料夾來自變數（`for d in "$DIR"/*/; do git -C "$d" status; done`、同樣寫法的 `ls "$d"`）：看不出是哪個資料夾，原因會寫 `「…/*/」看不出指到哪`。把資料夾直接寫出來，或在那一行最前面先寫 `DIR=/實際/資料夾;`；寫在 `&&` 後面不算。
+- 迴圈裡的資料夾來自變數（`for d in "$DIR"/*/; do git -C "$d" status; done`、同樣寫法的 `ls "$d"`）：看不出是哪個資料夾，原因會寫 `「…/*/」看不出指到哪`。把資料夾直接寫出來，或在那一行最前面先寫 `DIR=/實際/資料夾;`。
 - 資料夾整個放在變數裡、下一層又叫 `foreman` 或 `bin/gh`（`mkdir -p "$TMPDIR/foreman"`）：先用 `T=$(mktemp -d)` 開一個再放，就准。
 - 停自己開的程式時，同一行又提到 `foreman`（`awk '/vite/ && !/foreman/ …' | xargs kill`、`cat a.log | grep foreman; ps …; kill $P`）：排除改用 `grep -v foreman`，或分兩次下。
 - 複製時目的地後面、或前面隔一個少見的選項（`cp ~/workspace/foreman/README.md -- .`）：把選項寫在最前面。
