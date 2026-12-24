@@ -272,6 +272,7 @@ fn each_situation_lands_where_it_should() {
         ("working_merged", "this_week", "working", "-", "-"),
         ("paused_merged", "paused", "-", "-", "-"),
         ("halted", "this_week", "not_started", "-", "-"),
+        ("through_merge", "this_week", "needs_you", "merge", "-"),
         ("confirm_start", "this_week", "needs_you", "confirm_start", "-"),
         ("over_size", "this_week", "needs_you", "scope", "-"),
         ("outside", "this_week", "needs_you", "scope", "-"),

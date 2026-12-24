@@ -208,6 +208,12 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "`after_you` 是這個動作是不是你按過才做的：",
     ),
     (
+        "through.why",
+        "### `through`",
+        "`why` 是第一個中的原因",
+        "原因：",
+    ),
+    (
         "usage.span",
         "## 一包首頁資料",
         "| `usage` |",
@@ -695,6 +701,16 @@ const NESTED: &[(&str, T)] = &[
             ("state", Code("pr.state")),
             ("url", Str),
             ("others", Arr(&Obj(&[("sha", Str), ("title", Str)]))),
+        ]),
+    ),
+    (
+        "job.through",
+        Obj(&[
+            ("at", Time),
+            (
+                "stopped",
+                Opt(&Obj(&[("why", Code("through.why")), ("raw", Opt(&Str))])),
+            ),
         ]),
     ),
     (
@@ -1865,7 +1881,7 @@ impl Checker<'_> {
             }
             let obj = b.as_object().unwrap();
             for k in obj.keys() {
-                if !["can", "check", "why", "settles"].contains(&k.as_str()) {
+                if !["can", "check", "why", "settles", "ahead"].contains(&k.as_str()) {
                     self.push(
                         &format!("{here}.{k}"),
                         ProblemKind::Extra,
@@ -1879,6 +1895,13 @@ impl Checker<'_> {
             }
             if let Some(c) = obj.get("check") {
                 self.value(&format!("{here}.check"), c, AnyObj);
+            }
+            // 後面還會問你的關卡：代號是等你那張表裡的，只有〔做到好〕給。
+            if let Some(a) = obj.get("ahead") {
+                self.value(&format!("{here}.ahead"), a, Arr(&Code("you.kind")));
+                if name != "B83" {
+                    self.push(&here, ProblemKind::Extra, "只有 B83 給 ahead");
+                }
             }
             if let Some(w) = obj.get("why") {
                 self.value(&format!("{here}.why"), w, Code("button.why"));

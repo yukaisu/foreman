@@ -38,7 +38,7 @@ use crate::store::{
     Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, StoreError, grant_head_current,
 };
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
-use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::table::{Body, Table, Value};
@@ -190,7 +190,7 @@ fn granted(what: GrantWhat, on: bool) -> Note {
 
 /// 按〔做到好〕：只收網頁按的（指令不收，免得工作裡的 AI 替使用者答應）。要在本週、沒有上一層工作、
 /// 合併那關還在前面、沒開著；已經停在合併那關的按〔合併〕，那顆會比他看到的是哪一版。
-/// 還沒按過開始的，同一筆一起開始。收回是〔停〕（`plan_stop`）。現在還沒有地方按得到這兩顆。
+/// 還沒按過開始的，同一筆一起開始。收回是〔停〕（`plan_stop`）。首頁那顆畫不畫是 `web/press/table.rs` 的 `through_shows`。
 fn plan_through(
     tx: &Transaction,
     now: Millis,
@@ -217,18 +217,7 @@ fn plan_through(
         return not_now();
     }
     let (table, _) = thaw(tx, row)?;
-    // 從哪一格往後找合併那關：停著、在跑的那一格已經到了，不算在前面。
-    let from = match job.status {
-        Status::Pending => 0,
-        Status::Ready { step } => step,
-        Status::Running { step, .. }
-        | Status::WaitingYou { step, .. }
-        | Status::WaitingChildren { step, .. }
-        | Status::Halted { step } => step + 1,
-        Status::Done | Status::Cancelled => return not_now(),
-    };
-    let merge = |step: usize| gate_ask(ask_at(&table, step)) == GateAsk::Kind(GateKind::Merge);
-    if (from > 0 && merge(from - 1)) || !(from..table.steps.len()).any(merge) {
+    if !merge_ahead(&table, &job.status) {
         return not_now();
     }
     let note = only_note(row, act);
@@ -289,6 +278,7 @@ fn halt_merge(
 
 /// 剛改了完成條件：做到好已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，沒有人按過〔合併〕。
 /// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同七種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
+/// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。
 pub(super) fn criteria_changed(
     tx: &Transaction,
     now: Millis,
@@ -304,7 +294,8 @@ pub(super) fn criteria_changed(
         return Ok(None);
     }
     tx.execute(
-        "UPDATE grants SET head = NULL, given = CASE what WHEN 'merge' THEN 0 ELSE given END, at = ?2 \
+        "UPDATE grants SET head = NULL, given = CASE what WHEN 'merge' THEN 0 ELSE given END, \
+         at = CASE what WHEN 'merge' THEN ?2 ELSE at END \
          WHERE job_id = ?1 AND what IN ('merge', 'through')",
         params![job, now],
     )?;

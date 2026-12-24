@@ -14,21 +14,25 @@ mod web_store;
 
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{By, JobId, SettleAct, SettleHow, Words};
+use foreman::store::{
+    Actor, By, GrantAct, GrantWhat, JobId, Move, MoveAct, SettleAct, SettleHow, Shelf, Words,
+};
 use foreman::web::data;
 use foreman::web::press::{self, table};
 use foreman::worker::gate::{Blocked, Gate, Why};
+use foreman_core::criteria::Report;
+use foreman_core::table::Value as Fact;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
-use web_store::{World, left};
+use web_store::{DIR_RISK, World, left};
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82；標 13 的 B12、B13、B74；標 14 的 B37）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83；標 13 的 B12、B13、B74；標 14 的 B37）。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71", "B12", "B13", "B74", "B37", "B82",
+    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -82,6 +86,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("outside_paused", &["B38", "B23"]),
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
+    ("through_merge", &["B83", "B24", "B26"]),
 ];
 
 /// 每件一定要畫成不能按、而且是這個原因的。
@@ -153,6 +158,12 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("working_merged", "B23", "absent"),
     ("paused_merged", "B22", "absent"),
     ("paused_merged", "B23", "absent"),
+    // 走到合併那關之後、不在本週、子工作、改到不能改的地方：沒有〔做到好〕。
+    ("merge", "B83", "absent"),
+    ("merge_unpressed", "B83", "absent"),
+    ("later", "B83", "absent"),
+    ("child", "B83", "absent"),
+    ("finished", "B83", "absent"),
 ];
 
 fn home(w: &World) -> Value {
@@ -194,7 +205,8 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
             "until" => json!(NOW + 3_600_000),
             "on_news" => json!(false),
             "value" => json!(true),
-            "on" => json!(true),
+            // 〔做到好〕開著的那件，同一顆是〔停〕。
+            "on" => json!(job["through"].is_null()),
             "items" => json!(["改過的第一條", "改過的第二條"]),
             "key" => {
                 let qs = job
@@ -414,12 +426,17 @@ fn every_listed_button_does_what_it_shows() {
                     || (row.action == "chat_send"
                         && seen.chat_mode() == Some(table::ChatMode::Retry));
                 let want = if bumps { version + 1 } else { version };
+                // 〔做到好〕停在它管的關卡時，同一筆當場過關，過一關再加一。
+                let want = match row.action {
+                    "job_through" => after.max(want),
+                    _ => want,
+                };
                 assert_eq!(after, want, "{what} 成功後的版本號");
                 assert_eq!(
                     reply["job"]["version"], want,
                     "{what} 回來的那件是寫完後的樣子"
                 );
-                if bumps {
+                if bumps && after == version + 1 {
                     assert_eq!(last, "web", "{what} 的歷史要記成網頁按的");
                 }
                 written(&db, row, &all, &what);
@@ -1148,6 +1165,170 @@ fn outer_rows_match_the_format_doc() {
             o.action
         );
     }
+}
+
+/// 停在改到不能改的地方那一關，後面還有合併。
+const OUTSIDE_FLOW: &str = r#"format = 8
+name = "outside"
+title = "停在不能改的地方"
+
+[[step]]
+id = "stop"
+kind = "gate"
+title = "改到不能改的地方"
+ask = "outside"
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+"#;
+
+/// 〔做到好〕〔停〕畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批：每件直接送寫入那層，不管畫面有沒有列。
+/// 例外寫死三種，都是收但不畫：改到不能改的地方停下的（按了也走不下去）、開著而不在本週的〔停〕、開著而步驟表讀不出來的〔停〕。
+/// 開著時另外三個勾選框不列，按〔停〕之後回來。拿掉 `through_shows` 的條件，或 `merge_ahead` 放寬，這支會紅；守不到的兩種在別支：
+/// 做完的不列〔停〕在 `web_data.rs` 的 `every_through_stop_reaches_the_page`，表裡有兩個合併關的在 foreman-core 的 `needs_you.rs`。
+#[test]
+fn through_button_shows_exactly_where_the_store_takes_it() {
+    let mut w = World::full("web-press-through");
+    // 夾具裡「改到不能改的地方」那幾件後面沒有合併那關，另開兩件有的；第二件暫停後移回本週、還沒按開始：
+    // 畫面沒有「超出範圍」那張卡，步驟表還停在那一格。
+    let not_drawn =
+        ["stuck_outside", "stuck_outside_back"].map(|key| w.open(key, key, OUTSIDE_FLOW, true));
+    // 風險低、停在確認方向的，後面接一關合併：〔計畫寫好先停下給我看〕（B76）只在這一關有。
+    // 夾具裡的子工作後面也沒有合併，拿一件有的改成別件開出來的。
+    let child = "UPDATE jobs SET parent_job = ?2, parent_step = 0, parent_run = 1, parent_index = 9, version = version + 1 WHERE id = ?1";
+    w.exec(child, [w.ids["broken"], w.ids["approve_plan"]]);
+    let merge = OUTSIDE_FLOW.split("[[step]]").last().unwrap();
+    let table = format!("{DIR_RISK}\n[[step]]{merge}");
+    let low = ("risk".to_string(), Fact::Str("low".to_string()));
+    let id = w.open_with("dir_low", "方向", &table, true, |j| {
+        j.given.extend([low]);
+        j.brief.risk_why = foreman::store::Words::new("只改排法");
+    });
+    w.pass(id, Report::default(), json!({}));
+    w.shelve(not_drawn[1], Shelf::Paused);
+    w.shelve(not_drawn[1], Shelf::ThisWeek);
+    let db = copy(&w, "through");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let h = writer.handle();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    let reader = Reader::open(&db).unwrap();
+    let page = |id: JobId| data::one_job(&reader, id, NOW, &Gate::new(true)).unwrap();
+    let send = |id: JobId, on: bool| {
+        let seen = page(id).unwrap()["version"].as_i64().unwrap();
+        let (what, actor) = (GrantWhat::Through, Actor::Web { seen });
+        h.grant(GrantAct {
+            job: id,
+            what,
+            on,
+            head: None,
+            actor,
+            check: None,
+        })
+        .is_ok()
+    };
+    let has = |id: JobId, b: &str| page(id).unwrap()["buttons"].get(b).is_some();
+    let names = names(&w);
+    let (mut on, mut off, mut back) = (BTreeSet::new(), 0, 0);
+    for job in home(&w)["jobs"].as_array().unwrap() {
+        let id = job["id"].as_i64().unwrap();
+        let what = format!("{}（工作 {id}）", names.get(&id).unwrap_or(&"?"));
+        if !page(id).unwrap()["through"].is_null() {
+            assert!(
+                has(id, "B83") && send(id, false),
+                "{what} 本來就開著，先按〔停〕"
+            );
+        }
+        let listed = has(id, "B83");
+        let ticks: Vec<&str> = (["B15", "B25", "B76"].into_iter())
+            .filter(|b| has(id, b))
+            .collect();
+        let took = send(id, true);
+        if not_drawn.contains(&id) {
+            assert!(took && !listed, "{what} 收但不畫");
+            continue;
+        }
+        assert_eq!(listed, took, "{what} 〔做到好〕畫的跟收的不一樣");
+        if !took {
+            off += 1;
+            continue;
+        }
+        on.extend(names.get(&id).copied());
+        assert!(!send(id, true), "{what} 已經開著");
+        if ["not_started", "halted"].contains(&names.get(&id).copied().unwrap_or("?")) {
+            assert_eq!(page(id).unwrap()["state"], "working", "{what} 一起開始");
+        }
+        for b in ["B15", "B25", "B76"] {
+            assert!(!has(id, b), "{what} 開著時不列 {b}");
+        }
+        let b = page(id).unwrap()["buttons"].clone();
+        assert!(
+            b["B83"].get("ahead").is_none(),
+            "{what} 〔停〕沒有 ahead：{b}"
+        );
+        let listed = has(id, "B83");
+        assert_eq!(listed, send(id, false), "{what} 〔停〕畫的跟收的不一樣");
+        // 按下去就往前走的（還沒開始、當場過的那一關），那幾顆照新的那一步算；其他的照原本的規則回來。
+        let there = |j: &Value| (j["state"].clone(), j["you"]["kind"].clone());
+        if listed && there(&page(id).unwrap()) == there(job) {
+            back += ticks.len();
+            for b in ticks {
+                assert!(has(id, b), "{what} 按〔停〕之後 {b} 要回來");
+            }
+        }
+    }
+    assert!(back >= 3, "三個勾選框各要有一件按〔停〕之後回來：{back}");
+    assert!(off >= 15, "沒收的只有 {off} 件，World::full 少了幾種情況？");
+    for name in [
+        "not_started",
+        "waiting",
+        "approve_plan",
+        "going_pr",
+        "dir_low",
+        "failed",
+        "choose",
+    ] {
+        assert!(on.contains(name), "{name} 要能按〔做到好〕：{on:?}");
+    }
+    // 開著之後移出本週、步驟表讀不出來：〔停〕收但不畫。
+    let id = w.ids["working"];
+    assert!(send(id, true));
+    let mv = |to: Shelf| {
+        let seen = page(id).unwrap()["version"].as_i64().unwrap();
+        let (mv, actor) = (Move::To(to), Actor::Web { seen });
+        h.move_job(MoveAct {
+            job: id,
+            mv,
+            actor,
+            grasp: None,
+        })
+        .unwrap();
+    };
+    mv(Shelf::Later);
+    assert!(
+        !has(id, "B83") && send(id, false),
+        "不在本週的〔停〕收但不畫"
+    );
+    mv(Shelf::ThisWeek);
+    // 停著的那件：在跑的要讀步驟表才知道是不是正在合，讀不出來寫入那邊也不收。
+    let id = w.ids["approve_plan"];
+    assert!(send(id, true) && has(id, "B83"));
+    let broken = "UPDATE jobs SET fingerprint = ?2, version = version + 1 WHERE id = ?1";
+    let print: String = sql
+        .query_row("SELECT fingerprint FROM jobs WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    sql.execute(broken, rusqlite::params![id, "0".repeat(64)])
+        .unwrap();
+    assert!(
+        !has(id, "B83") && send(id, false),
+        "步驟表讀不出來的〔停〕收但不畫"
+    );
+    sql.execute(broken, rusqlite::params![id, print]).unwrap();
 }
 
 /// 〔對話〕送出會怎樣（畫面 `ai.chat_mode`）：每種狀態各一件，整包那欄與按鈕判斷同一個值；

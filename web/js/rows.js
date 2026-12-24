@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { fromLeftover, kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
+  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -242,7 +242,8 @@ function grantPills(job) {
   const g = job.grants ?? {};
   return [
     g.plan === true ? h('span', { class: 'auth', title: GRANT_TIP.plan, 'data-grant': 'plan' }, '已放行') : null,
-    g.merge === true ? h('span', { class: 'auth', title: GRANT_TIP.merge, 'data-grant': 'merge' }, '已同意合併') : null,
+    // 做到好開著時不看這個勾，照它自己那幾種情況停：留著標示會以為檢查過就一定合。
+    g.merge === true && !job.through ? h('span', { class: 'auth', title: GRANT_TIP.merge, 'data-grant': 'merge' }, '已同意合併') : null,
   ];
 }
 
@@ -432,6 +433,19 @@ export function workButtons(job, slot, ctx, rs) {
   return btns;
 }
 
+// 〔做到好〕（B83）：沒開時一顆，按第一下在按鈕排下面寫會發生什麼；開著時換成「做到好中」與〔停〕。
+// 〔停〕排在那段字後面：送出後原位置變成字，手滑再點一下不會按到它。停下的原因由 jobRow 寫在按鈕排上面。
+function throughArea(job, ctx, rs) {
+  const since = throughSince(job, ctx.tz);
+  if (since) {
+    const stop = button(ctx, rs, job, 'B83', '停', { cls: 'line', variant: '停', input: { on: false }, okText: () => '停了：工作照做，之後每一關照舊問你' });
+    return [job.through.stopped ? null : h('span', { class: 'thru' }, `做到好中（${since}）`), stop];
+  }
+  const go = button(ctx, rs, job, 'B83', '做到好', { cls: 'line', variant: '做到好', input: { on: true } });
+  if (go?.classList.contains('confirm')) rs.below.push(h('div', { class: 'due' }, throughSure(job)));
+  return [go];
+}
+
 // 這六類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
 // 小修的〔開始〕不放在列上：那段「要改什麼、怎樣算做完」是動手前唯一一次看，要先打開看過才按。只用在總表的列（含晚點提醒裡的）。
 export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_start: '看要改什麼再開始', scope: '看為什麼停' };
@@ -478,6 +492,8 @@ export function jobRow(job, slot, ctx) {
   }
   const openLabel = kind && Object.hasOwn(OPEN_LABEL, kind) ? OPEN_LABEL[kind] : null;
   btns.push(button(ctx, rs, job, 'B10', openLabel ?? '看摘要', { cls: openLabel ? '' : 'ghost', onClick: () => ctx.openJob(job) }));
+  btns.push(...throughArea(job, ctx, rs));
+  if (job.through?.stopped) extra.push(h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好，停下來了：${throughStopText(job.through.stopped)}`)));
   const snoozeKey = `snooze:${job.id}`;
   const expand = (label) => button(ctx, rs, job, 'B11', label, { cls: 'line', attrs: { 'aria-expanded': String(open(snoozeKey)) }, local: () => ctx.toggle(snoozeKey) });
   // 晚點提醒裡的那件：直接給〔拿回來〕〔改時間〕，不用先攤開才找得到。

@@ -411,6 +411,40 @@ fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     );
 }
 
+/// 〔做到好〕從網頁按：方向還是問一次，之後示意圖、計畫、〔開始寫程式〕都不停，走到合併；
+/// 帶舊的版本號回畫面過期、不寫；〔停〕之後那欄是空的，按鈕變回〔做到好〕。
+#[test]
+fn through_pressed_on_the_page_skips_the_gates_in_between() {
+    let s = Site::up("web-press-http-through");
+    let id = s.open("購物車改排法", "high");
+    let job = s.wait_kind(id, "confirm_direction");
+    assert_eq!(
+        job["buttons"]["B83"],
+        json!({"can": true, "ahead": ["confirm_direction", "mockup", "approve_plan"]})
+    );
+    let on = json!({"on": true});
+    let mut old = body(&job, "B83", "job_through", Value::Null, on.clone());
+    old["version"] = json!(job["version"].as_i64().unwrap() - 1);
+    assert_eq!(s.send(&old)["error"], "stale");
+    ok(&s.press(id, "B83", "job_through", on.clone()), "做到好");
+    let job = s.job(id);
+    assert_eq!(job["you"]["kind"], "confirm_direction", "方向照樣問");
+    assert!(job["through"]["at"].is_i64() && job["through"]["stopped"].is_null());
+    ok(
+        &s.press(id, "B83", "job_through", json!({"on": false})),
+        "停",
+    );
+    assert_eq!(s.job(id)["through"], Value::Null);
+    ok(&s.press(id, "B83", "job_through", on), "再開");
+    ok(&s.press(id, "B57", "direction_ok", Value::Null), "方向對");
+    let job = s.wait(id, "停下", |j| {
+        !j["you"].is_null() || j["approved_waiting_start"] == true
+    });
+    let kind = job["you"]["kind"].as_str();
+    assert!(matches!(kind, Some("merge")), "方向之後只能停在合併：{job}");
+    assert!(job["through"]["stopped"]["why"].is_string(), "{job}");
+}
+
 /// 停在沒寫退回到哪一步的關卡：〔改方向〕畫成按不動，直接送回不能按，工作不會被取消。
 #[test]
 fn reject_without_a_place_to_go_back_is_not_offered() {

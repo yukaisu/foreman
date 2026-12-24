@@ -1050,19 +1050,12 @@ impl Rig {
         }
     }
 
-    /// 按〔做到好〕（`on`）或〔停〕：按鈕之後的線做，直接送寫入那層。
+    /// 在網頁按〔做到好〕（`on`）或〔停〕：那顆要按得動、要收下。
     fn through(&self, job: JobId, on: bool) {
-        let act = GrantAct {
-            job,
-            what: GrantWhat::Through,
-            on,
-            head: None,
-            actor: Actor::Web {
-                seen: self.version(job),
-            },
-            check: None,
-        };
-        self.h.grant(act).unwrap();
+        let seen = self.on_web(job);
+        assert_eq!(seen["buttons"]["B83"]["can"], true, "{seen}");
+        let reply = self.press(job, "B83", serde_json::json!({"on": on}));
+        assert_eq!(reply["ok"], true, "{reply}");
     }
 
     /// 照 `table` 開一件、按〔做到好〕；合併那格起來時假 GitHub 的檢查改成重跑中，停在那裡等。
@@ -1839,6 +1832,35 @@ fn going_all_the_way_merges_a_resolved_conflict_only_after_a_new_review() {
         );
         assert_eq!(r.calls("merged "), usize::from(again));
     }
+}
+
+/// 開著〔做到好〕自己過了合併那關，合併那格在等檢查時主分支改了同一行：AI 解完、重新審過，自己再走一次，
+/// 合一次、合的是解好的那一版。沒按的同一種工作走到合併就停，GitHub 收到 0 次合併。
+#[test]
+fn through_solves_a_conflict_and_merges_once() {
+    let mut r = Rig::new("ghf-merge-conflict-through");
+    let job = r.open_through(&reviewed_first(""));
+    r.until_merging();
+    let before = r.pr(job).2;
+    on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
+    r.hub_ci(fake::Ci::Green);
+    r.until_gate(job, "after");
+    let why = r.reasons(job, "merge");
+    assert!(why.len() == 1 && why[0].contains("src/lib.rs"), "{why:?}");
+    let review = (0..20).find(|i| r.step_name(job, *i) == "review").unwrap();
+    let sql = format!("SELECT run FROM runs WHERE job_id = {job} AND step = {review}");
+    assert_eq!(flow_common::query(&r.db, &sql).len(), 2, "解完重新審過");
+    assert_ne!(r.pr(job).2, before);
+    assert_eq!(r.calls("merged "), 1);
+    let text = r.main_file("src/lib.rs").unwrap();
+    assert_eq!(text, "pub fn a() { 解好; }\n");
+
+    let mut r = Rig::new("ghf-merge-no-through");
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0, "沒按就不自己合");
 }
 
 /// GitHub 沒開機器、靠這台電腦跑過的結果：衝突解完內容變了，要整套再跑一次，留言寫的是解完那一版；那一次是紅的就不合。

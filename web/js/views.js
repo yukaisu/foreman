@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, throughLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -251,6 +251,7 @@ function summaryBody(job, data, ctx) {
   const rows = [];
   if (kind) rows.push(h('div', { class: 'kindline' }, h('span', { class: `kind${kind === 'failed' || kind === 'unreadable' ? ' f' : ''}` }, KIND_LABEL[kind])));
   if (slot === 'snoozed') rows.push(kv('晚點提醒', snoozeText(job.snooze, ctx.tz)));
+  const top = rows.length;
   const planned = str(job.intended) ?? str(S.want);
   switch (kind) {
     case 'approve_plan':
@@ -284,7 +285,7 @@ function summaryBody(job, data, ctx) {
       break;
     case 'confirm_direction': {
       const w = none;
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(data?.risk)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(job, data?.risk)));
       break;
     }
     case 'confirm_start': {
@@ -315,6 +316,8 @@ function summaryBody(job, data, ctx) {
     default:
       rows.push(...generalRows(job, S, ctx));
   }
+  // 做到好放最上面；合併卡、失敗卡的第一格是「沒審過」（沒有時是 null），那格照舊排它前面。
+  rows.splice(top + (kind === 'merge' || kind === 'failed' ? 1 : 0), 0, kv('做到好', throughLine(job, ctx.tz)));
   // 跳過變多、有不穩、有沒過的那行黃字：停在合併時接在「檢查」那格裡（上面），其他時候放在摘要最後。
   if (kind !== 'merge') rows.push(kv('檢查', withNote(null, data?.tests)));
   rows.push(...deniedBlock(job, data?.denied, ctx));
@@ -456,19 +459,18 @@ function testsBody(job, t, ctx) {
   return [head, ...extra, ...(red.length ? [redSec, skipSec, flakySec] : [skipSec, flakySec, redSec])];
 }
 
-// 方向確認頁的「風險」：高低照 value，會不會停下給你看照 will_stop（後端照步驟表算，不看高低猜）。
+// 方向確認頁的「風險」：高低照 value，會不會停下給你看照 will_stop（後端照步驟表算，不看高低猜）；
+// 做到好開著時不看 will_stop，那個只照步驟表算，不知道計畫審過會自己過。
 // AI 寫的理由當純文字放；你在這裡改高的不放 AI 那句（那句是它標低的理由）。沒標風險不寫這一行。
-function riskLine(risk) {
+function riskLine(job, risk) {
   if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
   const level = risk.value === 'low' ? '低' : '高';
   const why = risk.by_you === true ? null : str(risk.why);
   const first = risk.by_you === true
     ? [h('b', {}, level), '（你在這裡改的）。']
     : why ? [h('b', {}, level), `：${why.replace(/[。.]$/, '')}。`] : [h('b', {}, level), '。'];
-  const stop = risk.will_stop === true
-    ? ['計畫寫好會先停下給你看。']
-    : risk.will_stop === false ? ['所以計畫寫好', h('b', {}, '不會再停下給你看'), '，審查過了就直接開始寫程式。'] : null;
-  return h('div', { class: 'risk' }, h('div', {}, ...first), stop ? h('div', {}, ...stop) : null);
+  const [say, bold, rest] = riskStop(job, risk) ?? [];
+  return h('div', { class: 'risk' }, h('div', {}, ...first), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
 
 // PR 裡不是控制程式推的提交：一句黃字、每個一行（點了到 GitHub 看那一個），再一句按下去會怎樣。只放在按得到合併的那三處。
@@ -628,6 +630,18 @@ export function skipSay(d) {
   return [`跳過${step}，記成剩下的事`, `〔跳過${step}〕：${next}事等你決定：${step}沒做完。處理完，這件工作才算結束。`];
 }
 
+// 小修的〔開始〕、改太多行的〔這次照樣審完合併〕旁邊那句：〔做到好〕開著時最後不會再等你按〔合併〕。
+export const startNote = (job) => `按〔開始〕AI 就直接改，沒有計畫要再看；${job.through ? '改好、檢查過、另一個 AI 審過就自己合進去' : '改好、審過會停下等你按〔合併〕'}。`;
+export const oversizeNote = (job) => `〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，${job.through ? '檢查過、另一個 AI 審過就自己合進去' : '最後還是等你按〔合併〕'}；按兩下才送出。`;
+// 在合併那關按〔退回去修〕會一起關掉做到好：開著時結果字多說一句。
+// 「風險」那格的停不停：[開頭, 粗體, 後面]，後兩個可以沒有；算不出來回 null，不寫這句。
+export function riskStop(job, risk) {
+  if (job.through) return ['做到好開著：計畫審過就往下做，不會停下給你看。'];
+  if (risk.will_stop === true) return ['計畫寫好會先停下給你看。'];
+  return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', '，審查過了就直接開始寫程式。'] : null;
+}
+export const sentBackSay = (job) => (job.through ? () => '完成：做到好停了，改完會停下給你看' : undefined);
+
 // 沒停下等你的工作的〔暫停〕：正在做的會把 AI 停下來，其他的只是移開。
 export function pauseNote(job) {
   return ['working', 'ai_gone'].includes(job.state)
@@ -732,7 +746,7 @@ function actionFoot(job, ctx, entry = null) {
       } else more.push(mergeAhead(job, ctx, rs));
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
       if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
-      line.push(b('B26', '退回去修', { reason: true }), b('B23', '放棄', { reason: true }));
+      line.push(b('B26', '退回去修', { reason: true, okText: sentBackSay(job) }), b('B23', '放棄', { reason: true }));
       notes.push(...dropNotes(job, ctx));
       break;
     case 'choose':
@@ -828,14 +842,14 @@ function actionFoot(job, ctx, entry = null) {
       line.push(b('B57', '開始', { cls: '', okText: () => '完成：AI 開始改了' }));
       if (job.buttons?.B58) more.push(textBox(k, '要改哪裡', '哪裡不對？寫一句按〔改方向〕，AI 重寫這段，寫好再停在這裡給你看'));
       line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }), b('B23', '放棄', { reason: true }));
-      notes.push('按〔開始〕AI 就直接改，沒有計畫要再看；改好、審過會停下等你按〔合併〕。', ...dropNotes(job, ctx));
+      notes.push(startNote(job), ...dropNotes(job, ctx));
       break;
     }
     case 'scope':
       // 改太多行時後端才給 B73；改到畫面、.github/ 或檢查腳本的不收核准，只剩交回與放棄。
       line.push(b('B73', '這次照樣審完合併', { cls: '' }));
       line.push(b('B22', '交回 wf', { cls: job.buttons?.B73 ? 'line' : '', okText: () => '完成：移到「暫停」，程式與分支都留著' }), b('B23', '放棄', { reason: true }));
-      if (job.buttons?.B73) notes.push('〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，最後還是等你按〔合併〕；按兩下才送出。');
+      if (job.buttons?.B73) notes.push(oversizeNote(job));
       if (job.buttons?.B22) notes.push('〔交回 wf〕＝移到左欄「暫停」，程式與分支都留著；要在編輯器裡叫 AI 照上面的分支接著做。');
       notes.push(...dropNotes(job, ctx));
       break;
