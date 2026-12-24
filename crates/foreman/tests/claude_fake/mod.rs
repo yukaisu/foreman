@@ -271,8 +271,9 @@ case "$line" in
     timeout 90 tail -f /dev/null; done_ok;;
   *"timeout 600"*)
     init; [ "$MODE" = ask-back ] && ask_back
-    # `leak` 另開一組：工人收的時候照行程群組殺，同一組的搬走了也會被殺到。
-    if [ "$MODE" = leak ]; then setsid timeout 600 tail -f /dev/null & else timeout 600 tail -f /dev/null & fi
+    # `leak` 另開一組：工人收的時候照行程群組殺，同一組的搬走了也會被殺到。輸出不接工人的管子：
+    # tail -f 發現讀的那頭關掉會自己結束，看起來就像收乾淨了。
+    if [ "$MODE" = leak ]; then setsid timeout 600 tail -f /dev/null > /dev/null 2>&1 & else timeout 600 tail -f /dev/null & fi
     if [ "$MODE" = leak ]; then
       # 等驗的程式在工人單位裡看到它了才搬（每 0.2 秒看一次）。
       sleep 3; G=$(cat "$DIR/holder.cgroup")
