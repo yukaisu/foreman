@@ -7,7 +7,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -199,7 +199,7 @@ test('green：有沒有綠點、問某一筆、查不到，結束碼分得開', 
 
 test('參數寫錯印用法、結束碼 2，什麼都沒問', async () => {
   const s = site();
-  for (const args of [[], ['stauts'], ['status', '--wiat'], ['due'], ['local', 'x'], ['green', 'a', 'b']]) {
+  for (const args of [[], ['stauts'], ['status', '--wiat'], ['due'], ['local', 'x'], ['green', 'a', 'b'], ['green', '']]) {
     const r = await s.run(args, [[]]);
     assert.equal(r.code, 2, String(args));
     assert.match(r.err, /^node scripts\/batch\.mjs due [^]*batch\.mjs status \[--wait\][^]*是 3\n$/, String(args));
@@ -240,6 +240,8 @@ test('status --wait：只認剛叫的那一輪自己的結果；沒開始、沒�
     ['開始了，等到上限還沒有結果', [[runs]], 3, /開始了，但一直沒有結果：aaaaaaaa/, 21],
     ['中間斷線幾次照等', [[runs], ...many(5, 'down'), [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 7],
     ['斷線幾次、好了、又斷幾次：各算各的', [[runs], ...many(5, 'down'), [runs], ...many(5, 'down'), [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 13],
+    ['還沒開始時斷線幾次：不算它沒開始', [...many(4, [live(a)]), ...many(4, 'down'), [runs], [live(a, 'SUCCESS', 0)]], 0, /最新的綠點：aaaaaaaa/, 10],
+    ['還沒開始就一直斷線：是查不到，不是沒開始', [...many(3, [live(a)]), 'down'], 2, /^$/, 9],
     ['一直斷線', [[runs], 'down'], 2, /^$/, 7],
   ]) {
     const r = await s.run(['status', '--wait'], plan, { BATCH_TICK_MS: '1', BATCH_MAX_TICKS: '20' });
@@ -267,6 +269,18 @@ test('local：跑完照結果標；已經綠的、在跑的、查不到的一次
   const red = site('mkdir -p target/checks; echo 紅：clippy > target/checks/result.txt; exit 1');
   const r = await red.run(['local'], [[live(red.head())]]);
   assert.deepEqual([r.code, r.marks.at(-1)], [1, `${red.head()}|failure|紅：clippy`]);
+});
+
+test('local：檢查那支沒跑起來、沒跑完，不能照上一次留下的「全過」標綠', async () => {
+  const old = '排版：過，1 秒\n全過\n';
+  for (const [name, checks] of [['什麼都沒做就結束', 'exit 0'], ['中途被砍', 'kill -9 $$'], ['寫了全過卻回 2', 'mkdir -p target/checks; echo 全過 > target/checks/result.txt; exit 2'], ['找不到 bash', '']]) {
+    const s = site(checks);
+    s.put(join(s.repo, 'target/checks/result.txt'), old);
+    for (const tool of ['git', 'sh']) symlinkSync(`/usr/bin/${tool}`, join(s.bin, tool));
+    const r = await s.run(['local'], [[live(s.head())]], name === '找不到 bash' ? { PATH: s.bin } : {});
+    assert.deepEqual([r.code, r.marks.at(-1)], [1, `${s.head()}|error|沒跑完，沒有結果`], name + r.out + r.err);
+    assert.equal(r.ran.includes('checks full'), name !== '找不到 bash', name);
+  }
 });
 
 test('local：會測錯或跑不動的先停，還沒標任何東西', async () => {

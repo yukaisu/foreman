@@ -225,7 +225,8 @@ open_rc() {
 		n=$((n + 1))
 		name=$day-$n
 	done
-	git -C "$REPO" push -q origin "$1:refs/heads/rc/$name" || stop "rc/$name 沒推上去，沒裝"
+	# 只在這個名字還不存在時推：剛好有人先開了同名的，不把那條移走。
+	git -C "$REPO" push -q --force-with-lease="refs/heads/rc/$name:" origin "$1:refs/heads/rc/$name" || stop "rc/$name 沒推上去，沒裝"
 	say "開了 rc/$name"
 }
 
@@ -250,7 +251,9 @@ cmd_setup() {
 	claude=$(PATH=$path command -v claude) || stop "照正式服務的 PATH 找不到 claude"
 	pick_gitleaks
 	clean_tree
-	need_green "$(head_commit)" ""
+	local head
+	head=$(head_commit)
+	need_green "$head" ""
 	guard_start
 	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
 	install_files
@@ -296,8 +299,8 @@ cmd_deploy() {
 	git -C "$REPO" fetch -q origin || stop "連不上 GitHub，沒裝"
 	git -C "$REPO" merge-base --is-ancestor "$head" origin/main || stop "這個 commit 還沒進主分支（origin/main），沒裝"
 	need_green "$head" ""
-	open_rc "$head"
 	guard_start
+	open_rc "$head"
 	# 裝到一半失敗時，服務跑的可能已經是新版：先拿掉舊紀錄，成功才寫，免得替舊 commit 記過關。
 	rm -f "$STAGE_HOME/deployed"
 	install_files
@@ -374,7 +377,7 @@ cmd_promote() {
 		stop "不換：工作樹有還沒提交的改動"
 	[[ -f $STAGE_HOME/passed/$head ]] ||
 		stop "不換：這個 commit（$head）還沒在測試環境全部過（先 deploy，再跑 node scripts/stage-walk.mjs）"
-	git -C "$REPO" fetch -q origin
+	git -C "$REPO" fetch -q origin || stop "不換：連不上 GitHub"
 	git -C "$REPO" merge-base --is-ancestor "$head" origin/main ||
 		stop "不換：這個 commit 還沒進主分支（origin/main）"
 	need_green "$head" "不換："

@@ -10,7 +10,7 @@
 //
 // 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,12 +20,15 @@ const NAME = '大檢查';
 const RESULT = join(REPO, 'target/checks/result.txt');
 // 過了這麼久還寫「在跑」的當成沒跑（整台機器被砍掉時沒人來標結果）：full.yml 一輪最多 60 分鐘，多的是排隊等機器。那邊的上限改了，這裡跟著改。
 const STALE_MIN = 90;
-// --wait 每 30 秒看一次。沒有任何一輪在跑、等的那一筆也沒動靜，看滿 6 次（3 分鐘）就不等：GitHub 平常幾十秒內會開始。
+// --wait 每 30 秒看一次。沒有任何一輪在跑、等的那一筆也沒動靜，看滿 6 次（3 分鐘）就不等：GitHub 平常幾十秒內會開始。常常印「還沒開始」、過一會其實開始了，再加。
 const IDLE_TICKS = 6;
-// 最多等 200 次（100 分鐘）：比 STALE_MIN 長一點，記號失效的那種先被認出來。
+// 連續查不到 6 次（約 3 分鐘）才放棄：短暫斷線不要白等一輪。GitHub 常常斷更久再加。
+const MAX_MISSED = 6;
+// 最多等 200 次（100 分鐘）：比 STALE_MIN 長一點，記號失效的那種先被認出來。STALE_MIN 調高時跟著調。
 const MAX_TICKS = Number(process.env.BATCH_MAX_TICKS ?? 200);
 
 const run = (cmd, args, more = {}) => execFileSync(cmd, args, { cwd: REPO, encoding: 'utf8', maxBuffer: 1 << 26, ...more });
+// 問一次平常一兩秒；60 秒還沒回就是卡住了，不要拖住整輪。常常因為這個查不到，再放寬。
 const gh = (...args) => run('gh', ['api', ...args], { timeout: 60_000, stdio: 'pipe' });
 const STATUS = `oid messageHeadline status{context(name:"${NAME}"){state description targetUrl createdAt}}`;
 const ask = (body, ...more) =>
@@ -107,7 +110,7 @@ async function wait() {
   const { oid } = commits[0];
   const stamp = (c) => c?.status?.context?.createdAt;
   const old = stateOf(commits[0]) === 'running' ? null : stamp(commits[0]);
-  for (let ticks = 0, idle = 0, missed = 0; ; ) {
+  for (let ticks = 0, idle = 0; ; ) {
     const mine = commits.find((c) => c.oid === oid);
     const state = stateOf(mine);
     const started = stamp(mine) !== undefined && stamp(mine) !== old;
@@ -123,9 +126,11 @@ async function wait() {
       console.log(`等的那一輪${started ? '開始了，但一直沒有結果' : '還沒開始'}：${line(mine ?? { oid, messageHeadline: '' })}`);
       return 3;
     }
-    await new Promise((ok) => setTimeout(ok, tick));
-    // 等到一半斷線幾次不要緊，連續 6 次才算查不到。
-    try { commits = recent(); missed = 0; } catch (e) { if (++missed >= 6) throw e; }
+    // 查不到的那幾次不算「沒開始」：不知道開始了沒。
+    for (let missed = 0; ; ) {
+      await new Promise((ok) => setTimeout(ok, tick));
+      try { commits = recent(); break; } catch (e) { if (++missed >= MAX_MISSED) throw e; }
+    }
   }
 }
 
@@ -172,11 +177,14 @@ async function local() {
   let stopped = false;
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { stopped = true; child?.kill('SIGTERM'); });
   mark(sha, { state: 'pending', description: '在跑（本機）' });
+  // 檢查那支沒起來、或還沒走到刪舊檔就死掉時，不能照上一次的「全過」標綠。
+  rmSync(RESULT, { force: true });
   child = spawn('bash', ['scripts/checks.sh', 'full'], { cwd: REPO, stdio: 'inherit' });
-  await new Promise((ok) => { child.on('close', ok); child.on('error', ok); });
+  const code = await new Promise((ok) => { child.on('close', ok); child.on('error', () => ok(null)); });
   const same = !stopped && head() === sha && clean();
   if (!same) console.error(stopped ? '中途被叫停' : '跑的時候版本或檔案變了，結果不算這一筆的');
-  const got = same ? result() : verdict(null);
+  let got = same ? result() : verdict(null);
+  if (got.state === 'success' && code !== 0) got = verdict(null);
   mark(sha, got);
   console.log(`標成：${got.description}`);
   return got.state === 'success' ? 0 : 1;
@@ -193,7 +201,7 @@ async function main([what, arg, ...rest]) {
   if (what === 'due' && arg && !rest.length) return due(arg);
   if (what === 'end' && !arg) return end();
   if (what === 'local' && !arg) return local();
-  if (what === 'green' && !rest.length) return green(arg);
+  if (what === 'green' && arg !== '' && !rest.length) return green(arg);
   if (what === 'status' && !arg) return show(recent());
   if (what === 'status' && arg === '--wait' && !rest.length) return wait();
   console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 9).map((l) => l.slice(5)).join('\n'));

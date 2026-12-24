@@ -372,6 +372,11 @@ fn promote_refuses_unless_passed_clean_and_on_main() {
         r.all
     );
     assert!(touched_nothing(&r), "{}", r.log);
+    s.git(&["remote", "set-url", "origin", "/nowhere.git"]);
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("停下：不換：連不上 GitHub"), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
 }
 
 /// 不是綠點、查不到：兩個都停在動任何東西之前，說得出下一步。拿掉任一處 `need_green` 會紅。
@@ -410,7 +415,7 @@ fn only_a_green_commit_is_installed() {
     let script = std::fs::read_to_string(s.repo().join("scripts/stage.sh")).unwrap();
     let setup = script.split("cmd_setup() {").nth(1).unwrap();
     let before = setup.split("\tinstall_files\n").next().unwrap();
-    assert!(before.contains("\tneed_green \"$(head_commit)\" \"\"\n"));
+    assert!(before.contains("\thead=$(head_commit)\n\tneed_green \"$head\" \"\"\n"));
 }
 
 /// deploy 只裝主分支上的，而且先開好 rc 才裝：開不成就什麼都不裝。
@@ -425,6 +430,11 @@ fn deploy_opens_the_rc_branch_first_or_stops() {
     assert!(r.all.contains(" 沒推上去，沒裝"), "{}", r.all);
     assert!(touched_nothing(&r), "{}", r.log);
     s.git(&["push", "-q", "origin", ":refs/heads/rc"]);
+    // 正式服務檔不在：停下，也不留一條沒裝過的 rc。
+    let r = s.run("deploy", &[("FOREMAN_STAGE_PROD_UNIT", "/nowhere.service")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("找不到正式服務檔"), "{}", r.all);
+    assert!(s.branches("rc").is_empty());
 
     let today = || {
         let out = Command::new("date")
@@ -466,6 +476,33 @@ fn deploy_opens_the_rc_branch_first_or_stops() {
     assert_eq!(r.code, Some(1), "{}", r.all);
     assert!(r.all.contains("停下：連不上 GitHub，沒裝"), "{}", r.all);
     assert!(touched_nothing(&r), "{}", r.log);
+}
+
+/// 查完名字、還沒推之前，別人用同一個名字開了 rc：停下，不把那條移到自己這一筆。
+#[test]
+fn deploy_never_moves_an_rc_opened_at_the_same_time() {
+    let s = Site::new("rc-race");
+    s.drop_rc();
+    let first = s.head();
+    s.another();
+    exec_file::write(
+        &s.dir.join("fake/git"),
+        r#"#!/bin/sh
+if [ "$3" = push ] && [ ! -e "$STATE/raced" ]; then
+  touch "$STATE/raced"
+  for last; do :; done
+  /usr/bin/git -C "$2" push -q origin "HEAD~1:${last#*:}"
+fi
+exec /usr/bin/git "$@"
+"#,
+    );
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains(" 沒推上去，沒裝"), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
+    let rc = s.branches("rc");
+    assert_eq!(rc.len(), 1);
+    assert_eq!(rc[0].1, first);
 }
 
 /// 沒有 rc 指到這一筆就不換；換好後記下裝的是哪一筆、開同名的 releases；下一次換版的備份帶著上一筆。

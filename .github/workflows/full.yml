@@ -21,7 +21,7 @@ concurrency:
 jobs:
   due:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5 # 平常幾十秒；問 GitHub 那兩次各自最多等 1 分鐘
+    timeout-minutes: 5 # 平常幾十秒；問 GitHub 那兩次各自最多等 1 分鐘。那邊放寬時跟著放寬
     outputs:
       run: ${{ steps.due.outputs.run }}
     steps:

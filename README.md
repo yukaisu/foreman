@@ -74,7 +74,7 @@ PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁�
 |---|---|
 | 看現在測到哪、紅在哪、正式版裝著哪一筆 | `node scripts/batch.mjs status` |
 | 等不及，現在就跑一輪，等它跑完 | `gh workflow run full.yml && node scripts/batch.mjs status --wait` |
-| GitHub 不能用時，在這台電腦跑一輪（要停在 main 上的那一筆、沒有還沒提交的改動） | `node scripts/batch.mjs local` |
+| GitHub 的自動檢查用不了時（例如這個月的分鐘數用完），在這台電腦跑一輪（還是要連得上 GitHub 才標得了結果；要停在 main 上的那一筆、沒有還沒提交的改動） | `node scripts/batch.mjs local` |
 
 `status` 印的樣子（這個例子裡，壞的是第 2～4 張其中一張，第 5 張還沒測）：
 
@@ -2417,7 +2417,7 @@ c=$(node scripts/batch.mjs green) &&
 | 工作編號 | 從 1 起 | 從 100001 起（`stage init` 建檔時設好）：工作分支名是 `foreman/<月日>-<工作編號>`，兩邊共用練習 repo，你那邊合併後 GitHub 把分支刪了，這邊查不到就會開出同名分支、接到你那邊已經合併的 PR |
 | 練習 repo | — | `yukaisu/foreman-playground` 複製到測試環境資料夾的 `playground/`；GitHub 上跟正式那邊練習用的是同一個 repo。測試環境裡 AI 自己就按得了合併，所以只收這個 repo，與沒有遠端或遠端是本機資料夾的專案；別的登記不進去（`不收：這裡 AI 自己就按得了合併…`），繞過登記的走到開資料夾那格也會停。接真的 GitHub 的開發版（`run --github gh`）照同一份名單，但登記時會先收下。名單寫死在 `cmd_stage.rs` 的 `PRACTICE_REPOS`，加一個等於准 AI 不經你合併它 |
 
-**裝（一次）**：在 repo 根目錄、工作樹乾淨時跑。開始前要有：埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
+**裝（一次）**：在 repo 根目錄、工作樹乾淨、停在綠點上時跑（怎麼切過去見上面「什麼時候走」）。開始前要有：`node`、埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
 
 ```
 scripts/stage.sh setup
