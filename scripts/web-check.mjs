@@ -5313,7 +5313,7 @@ async function selfTestRoutes(browser) {
     }
     await ended;
   }
-  await new Promise((ok) => setTimeout(ok, 100)); // 沒人接的錯要過一下才會讓整支停掉
+  await new Promise((ok) => setTimeout(ok, 100)); // 沒人接的錯要過一下才會讓整支停掉；收法改壞了卻沒紅時再放寬
   srv.closeAllConnections();
   srv.close();
   console.log(`自我檢查：請求還沒回來時不再攔、關頁各一次，走得完；不再攔之後頁面${kept === '<p>慢</p>' ? '照樣拿到回應' : `拿到 ${kept}`}`);

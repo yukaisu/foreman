@@ -13,11 +13,11 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const CHECK = new URL('../../scripts/web-check.mjs', import.meta.url).href;
 
 // 假的控制程式：`run` 印網址就睡著；`job new` 平常馬上結束，SLOW_JOB 時也睡著。兩種都記下自己的編號。
-// WORKER 時 `run` 先起一支工人，指令列帶著暫存資料夾（$3）：它不是檢查的子程式，要照資料夾才找得到。
+// WORKER 時 `run` 先起一支工人，指令列帶著暫存資料夾（$3）：它不是檢查的子程式，要照資料夾才找得到。沒人收的話 60 秒後自己結束，測試紅了也不留東西。
 const exe = join(root, 'foreman');
 writeFileSync(exe, `#!/bin/sh
 echo $$ >> "$PIDS"
-if [ "$1" = worker ]; then while :; do sleep 1; done; fi
+if [ "$1" = worker ]; then for i in 1 2 3 4 5 6; do sleep 10; done; exit; fi
 if [ "$1" = run ] && [ -n "$WORKER" ]; then "$0" worker "$3" > /dev/null 2>&1 & echo $! >> "$PIDS"; fi
 if [ "$1" = run ]; then echo '網頁：http://127.0.0.1:1/'; exec sleep 60; fi
 [ -z "$SLOW_JOB" ] || exec sleep 60
