@@ -7,8 +7,8 @@
 //! （模型換成別的用環境變數 FOREMAN_TEST_MODEL。）跟 tests/claude_real.rs 共用一份 Claude Code 版本紀錄，
 //! 沒有驗過的版本時 `foreman run --ai claude` 會先跑一輪 `foreman claude-check`。
 //!
-//! 邊界：控制程式、工人、使用者層 systemd、Claude Code、模型都是真的；步驟表沒寫時限（`timeout_min`），
-//! 跟正式的格子一樣沒有上限。AI 用 Bash 前景跑 14 次 `timeout 590 tail -f /dev/null`、每次之後記一行時間
+//! 邊界：控制程式、工人、使用者層 systemd、Claude Code、模型都是真的；步驟表寫了 240 分鐘的時限
+//! （`claude_stage/mod.rs`；沒寫的話 AI 格子滿 120 分鐘就停下，這支跑不完）。AI 用 Bash 前景跑 14 次 `timeout 590 tail -f /dev/null`、每次之後記一行時間
 //! （不用 `sleep 590`：Claude Code 2.1.347 的 Bash 工具會擋單獨一行的長 sleep，AI 也不肯繞過去）。
 //! 判：只有一次執行、起訖相差至少兩小時、結果是過、帳號欄有值、`times.txt` 有 14 行，
 //! 控制程式印的沒有「工人不見」「強制砍」「對不上收掉」「收不掉停下」。

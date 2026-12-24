@@ -71,6 +71,7 @@ format = 1
 id = "x"
 kind = "ai"
 prompt = "p/a.md"
+timeout_min = 240
 model = "{}"
 "#,
         model()

@@ -1289,7 +1289,7 @@ fn s_output_mismatch() {
         ("p", (vec![("n", Value::Bool(true))], None)),     // 型別不對
         ("a", (vec![("n", int(1))], None)),                // AI 格子交資料
         ("l", (vec![], None)),                             // 該交清單沒交
-        ("a", (vec![], Some(vec![]))),                     // 不該交清單卻交
+        ("p", (vec![("n", int(5))], Some(vec![]))),        // 程式格子不該交清單卻交
     ];
     for (at, (f, children)) in rows {
         let mut w = output_table();
@@ -1312,6 +1312,26 @@ fn s_output_mismatch() {
                 step: w.idx(at),
                 run
             }]
+        );
+    }
+
+    // AI 格子順手多填的清單（空的、一件）不看：照常往下走、不存、不開子工作。
+    for extra in [vec![], vec![kid("多的")]] {
+        let mut w = output_table();
+        w.pass_with(&[("n", int(5))], None);
+        w.go("l");
+        w.pass_with(&[], Some(vec![]));
+        w.go("a");
+        let before = w.job.lists.clone();
+        w.pass_with(&[], Some(extra));
+        assert_eq!(w.job.status, Status::Done);
+        assert_eq!(w.job.lists, before, "用不到的清單不存");
+        assert!(
+            !w.effects
+                .iter()
+                .any(|e| matches!(e, Effect::OpenChildren { .. })),
+            "{:?}",
+            w.effects
         );
     }
 }

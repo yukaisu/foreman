@@ -61,6 +61,13 @@ fn environment_trouble_whitelist() {
         api_error_status: status,
         startup_failure_reason: startup.map(str::to_string),
         rate_limit: limit.map(str::to_string),
+        ..AiError::default()
+    };
+    // 沒有狀態碼時看 `api_error` 是哪一種。
+    let c = |kind: &str| AiError {
+        terminal_reason: Some("api_error".to_string()),
+        api_error: Some(kind.to_string()),
+        ..AiError::default()
     };
     for (err, trouble) in [
         (e(Some(429), None, None), true),
@@ -71,6 +78,11 @@ fn environment_trouble_whitelist() {
         (e(Some(400), None, None), false),
         (e(None, None, None), false),
         (e(Some(529), Some("resume_target_not_found"), None), false),
+        (c("connection_failed"), true),
+        (c("unexpected_response"), true),
+        (c("request_timeout"), true),
+        (c("stream_idle_timeout"), true),
+        (c("no_credential"), false),
     ] {
         assert_eq!(environment_trouble(&err).is_some(), trouble, "{err:?}");
     }
@@ -260,6 +272,7 @@ fn said_rules() {
         quota: None,
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let passed = || Outcome::Passed { children: None };
     let broken = || Outcome::Broken {
@@ -283,6 +296,15 @@ fn said_rules() {
     assert!(matches!(
         judge_said(Some(&fixed), Some(&right)),
         Item::Passed { note: Some(n) } if n.contains("補正")
+    ));
+    // 第一次交的讀不懂、重交才對：過，註一句。
+    let twice = Finish {
+        again: vec!["結果讀不懂，請 AI 重交：outcome 沒填".to_string()],
+        ..ok.clone()
+    };
+    assert!(matches!(
+        judge_said(Some(&twice), Some(&right)),
+        Item::Passed { note: Some(n) } if n == "第一次沒照表格交，重交才對"
     ));
     // AI 沒照題目做：先看這個，結果檔怎樣都一樣。
     for wrong in [
@@ -362,6 +384,7 @@ fn criteria_rules() {
         quota: None,
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let passed = || Outcome::Passed { children: None };
     let broken = |r: &str| Outcome::Broken {
@@ -459,6 +482,24 @@ fn criteria_rules() {
         judge_criteria(Some(&unfixed), &CRITERIA),
         Item::Failed(w) if w.contains("沒補正")
     ));
+    // 唯一那輪補正用在重交讀不懂的表、第二次才抄錯：沒驗成；重交後抄對：過，註一句。
+    let again = vec!["結果讀不懂，請 AI 重交：outcome 沒填".to_string()];
+    let used = Finish {
+        again: again.clone(),
+        ..unfixed
+    };
+    assert!(matches!(
+        judge_criteria(Some(&used), &CRITERIA),
+        Item::NotVerified(_)
+    ));
+    let twice = Finish {
+        again: again.clone(),
+        ..finish(passed(), Some(right()), &[])
+    };
+    assert!(matches!(
+        judge_criteria(Some(&twice), &CRITERIA),
+        Item::Passed { note: Some(n) } if n.contains("重交才對") && !n.contains("沒補正")
+    ));
     // 抄對但沒做完（別的原因）：沒過。
     let other = finish(broken("改動取不回來"), Some(right()), &[]);
     assert!(matches!(
@@ -527,6 +568,7 @@ fn judge_asked_cases() {
         quota: None,
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let good = finish(Outcome::Asking, vec![question(&["csv", "json"], "csv")]);
     let Item::Passed { note: Some(note) } = judge_asked(Some(&good), true) else {
@@ -536,6 +578,14 @@ fn judge_asked_cases() {
         note.contains("問了 1 題") && note.contains("匯出檔"),
         "{note}"
     );
+    let twice = Finish {
+        again: vec!["結果讀不懂，請 AI 重交：outcome 沒填".to_string()],
+        ..good.clone()
+    };
+    assert!(matches!(
+        judge_asked(Some(&twice), true),
+        Item::Passed { note: Some(n) } if n.ends_with("；第一次沒照表格交，重交才對")
+    ));
     assert!(matches!(
         judge_asked(Some(&good), false),
         Item::Failed(w) if w.contains("asked")
@@ -1131,6 +1181,20 @@ fn busy_api_is_not_verified() {
     assert!(!s.paths.copy("2.1.346").exists());
 }
 
+/// (a) 連不上伺服器：一樣是沒驗成，而且不在每一項裡等一分鐘再接（控制程式之後會整個重驗）。
+#[test]
+fn an_unreachable_api_is_not_verified_without_waiting() {
+    let s = Scene::new("offline", "offline");
+    let began = std::time::Instant::now();
+    let (v, lines) = s.verify(&[1]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("連不上伺服器")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(began.elapsed() < std::time::Duration::from_secs(50));
+}
+
 /// 接不回對話：沒過，記第一個沒過的項與報告。
 #[test]
 fn startup_failure_is_failed() {
@@ -1379,6 +1443,18 @@ fn unwritable_report_is_not_verified() {
 #[test]
 fn missing_files_said_fails_item_10() {
     broken_fails_item("said-missing", 10, "讀不懂");
+}
+
+/// 第 10 項：第一次沒交改檔清單、請它重交才交對 → 過，報告註一句。
+#[test]
+fn handed_in_right_the_second_time_passes_item_10_with_a_note() {
+    let s = Scene::new("said-missing-once", "said-missing-once");
+    let (_, lines) = s.verify(&[10]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains("過（第一次沒照表格交，重交才對）"),
+        "{shown}"
+    );
 }
 
 /// 第 10 項：模型列的改檔清單補正後還是對不上 → 沒驗成（不是 Claude Code 的問題）；補正那一輪真的有跑。
@@ -1666,6 +1742,7 @@ fn judge_say_cases() {
         quota: None,
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     let ok = base(Outcome::Passed { children: None });
     assert!(matches!(

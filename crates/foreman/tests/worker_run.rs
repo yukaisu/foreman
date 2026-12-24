@@ -325,6 +325,7 @@ fn existing_result_means_no_second_run() {
         to_user: Vec::new(),
         changed: None,
         compared: false,
+        again: Vec::new(),
     };
     write_finish(&dir, &old).unwrap();
     let before = std::fs::read(dir.join(RESULT_FILE)).unwrap();

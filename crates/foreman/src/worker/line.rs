@@ -16,7 +16,7 @@
 //! 派工單帶 `guard` 時第一行先送 `{"type":"hello"}`，回答詢問送 `{"type":"answer","id":"…","deny":…,"why":…}`、
 //! 回錯送 `{"type":"answer","id":"…","error":"…"}`。
 
-use super::message::{CriteriaSaid, FilesSaid, FormSaid, Outcome};
+use super::message::{BadForm, CriteriaSaid, FilesSaid, FormSaid, Outcome};
 use crate::guard::{Ask, Verdict, deny_text};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -33,8 +33,8 @@ pub enum Line {
     /// 讀得懂的結果行，與 AI 一起交的「做了什麼、改了哪些檔」（沒交是 `None`）、完成條件與逐條結果、
     /// 文字與題目那五樣（沒交的是空的）。
     Result(Outcome, Option<FilesSaid>, CriteriaSaid, Box<FormSaid>),
-    /// `type` 是 `result` 但內容讀不懂，帶原文。
-    BadResult(String),
+    /// `type` 是 `result` 但內容讀不懂，帶哪一格為什麼、與其他讀得懂的部分。不帶原文：AI 自己的對話紀錄裡有。
+    BadResult(Box<BadForm>),
     /// AI 讀到我們送的一句，帶那句的 uuid（`message::chat_uuid`、`prompt_uuid`）。
     Heard(String),
     /// AI 說的一段話（不含工具呼叫）；`text` 可以是空的（只有工具呼叫的那種），這時 `doing` 是工具呼叫的說明。
@@ -92,12 +92,31 @@ pub fn classify(line: &str) -> Line {
             }
             let crit = serde_json::from_value::<CriteriaSaid>(Value::Object(crit));
             // 文字與題目那五樣一樣。
-            let (form, bad) = FormSaid::read(value.get("form"));
-            match (outcome, said, crit) {
-                (Some(Ok(outcome)), Ok(said), Ok(crit)) if bad.is_empty() => {
+            let (form, mut bad) = FormSaid::read(value.get("form"));
+            let outcome = match outcome {
+                Some(Ok(outcome)) => Some(outcome),
+                Some(Err(e)) => {
+                    bad.push(format!("outcome 的格式不對：{e}"));
+                    None
+                }
+                None => {
+                    bad.push("outcome 沒填".to_string());
+                    None
+                }
+            };
+            let said = said.unwrap_or_else(|e| {
+                bad.push(format!("files_said 的格式不對：{e}"));
+                None
+            });
+            let crit = crit.unwrap_or_else(|e| {
+                bad.push(format!("完成條件或逐條結果的格式不對：{e}"));
+                CriteriaSaid::default()
+            });
+            match outcome {
+                Some(outcome) if bad.is_empty() => {
                     Line::Result(outcome, said, crit, Box::new(form))
                 }
-                _ => Line::BadResult(line.to_string()),
+                _ => Line::BadResult(Box::new(BadForm::new(bad, said, crit, form))),
             }
         }
         Some("heard") => match value.get("id").and_then(Value::as_str) {

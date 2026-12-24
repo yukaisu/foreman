@@ -352,6 +352,8 @@ mod worker_launch;
 mod worker_message;
 #[path = "../worker_name.rs"]
 mod worker_name;
+#[path = "../worker_outage.rs"]
+mod worker_outage;
 #[path = "../worker_prints.rs"]
 mod worker_prints;
 #[path = "../worker_run.rs"]

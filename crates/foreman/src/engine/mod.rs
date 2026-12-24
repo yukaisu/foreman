@@ -9,7 +9,7 @@
 //! - 叫停：先放棄那一次執行開的、還沒結束的子工作（孫工作靠子工作自己那筆叫停，下一輪處理），都放完才交給 `Hand`。
 //! - 推大工作往下走：要做的事那一圈之後，在等子工作、而且那一批全結束的，送「子工作都結束了」。
 //! - 推完、`hand.tick` 之後再做兩件：按過開始、在等開始的工作，照 `foreman_core::start::gate` 送開始或
-//!   「要等的被取消」（`push_starts`）；寫了時限的格子做太久送沒做完（`check_timeouts`）。
+//!   「要等的被取消」（`push_starts`）；做超過時限的格子送沒做完（`check_timeouts`）。
 //!   放在 `hand.tick` 後面：同一輪工人剛交回的結果先收，不會先被判逾時。
 //! - 停在收尾的工作，「AI 做得了」與「時候沒到」的剩事一輪開一件成小修（`open_leftovers`；規則在 `store/leftovers.rs`）。
 //!   「時候沒到」的開出來先等著，到了由上面那個 `push_starts` 送開始。
@@ -34,7 +34,7 @@
 //!   例外：被拒的原因是表跟工作對不上（手改到執行編號用完這類），重送結果不會變，記一次錯、之後不再送
 //!   （開始記在 `no_start`、逾時記在 `no_timeout`，比照推往下走的 `no_push`），重開程式後再試一次。
 //! - 時限的起點：AI 格子與背景做的程式格子從交出去那筆標做完的時間算（還在排隊不算），巡查裡當場做的程式格子從開始做那一刻算，都在資料檔。
-//!   背景做的表沒寫 `timeout_min` 時用 `DEFAULT_PROGRAM_MIN`。
+//!   表沒寫 `timeout_min` 時，AI 格子用 `DEFAULT_AI_MIN`、背景做的程式格子用 `DEFAULT_PROGRAM_MIN`。
 //!   巡查隔了 30 秒以上才回來（剛起來、機器睡眠）的那一輪起，起點最早算到回來那一刻（`back_at`）：
 //!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
 //!   巡查裡當場做的程式格子，能被判逾時的只有對外動作一直出錯、每輪重試的；動作本身卡死會卡住整輪，判不到，
@@ -93,6 +93,12 @@ pub const CLAIM_BUDGET: Duration = Duration::from_millis(300);
 /// 背景做的程式格子，步驟表沒寫 `timeout_min` 時最多做幾分鐘。30 分鐘：現有動作（開資料夾、開分支、取回）都在一分鐘內；
 /// 等 GitHub 檢查那種會等很久的由表自己寫。什麼時候調：有動作正常就要超過它、又不該每張表都寫時。
 pub const DEFAULT_PROGRAM_MIN: u32 = 30;
+
+/// AI 格子，步驟表沒寫 `timeout_min` 時最多做幾分鐘：卡住的 AI（例如一直重複跑同一個指令）最晚這時停下等你。
+/// 120 分鐘：2026-12-24 量這台機器上 AI 審查 886 次，扣掉中間停住的空檔最久約 39 分鐘，抓三倍；
+/// 砍到正常在做的比晚一點停更糟。會更久的格子由表自己寫。
+/// 什麼時候調：用控制程式做完 20 件真的工作後，拿最久的那一格重看一次。拿掉它 tests/engine_start.rs 沒寫時限那支會紅。
+pub const DEFAULT_AI_MIN: u32 = 120;
 
 /// 一件剩下的事開不成工作（小修流程沒發布、專案還沒查過能不能跑），隔多久再試。
 /// 不設次數上限：補好之前每次只是讀一次檔，原因印在 `job show`。10 分鐘：人補好之後，隔一下就會自己開。
@@ -539,7 +545,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         Ok(())
     }
 
-    /// 還沒結束的每次執行：在跑、那一格寫了時限、從起點算已經滿了，就送沒做完。
+    /// 還沒結束的每次執行：在跑、從起點算已經滿了時限（沒寫的用預設值），就送沒做完。
     fn check_timeouts(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
         let runs = match self.reader.open_runs() {
             Ok(r) => r,
@@ -581,11 +587,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             }
             let body = readable.table.as_ref().and_then(|t| t.steps.get(r.step));
             let (limit, since) = match body.map(|s| &s.body) {
-                Some(Body::Ai {
-                    timeout_min: Some(m),
-                    ..
-                }) => match handed.get(&(r.job, r.run)) {
-                    Some(at) => (*m, *at),
+                Some(Body::Ai { timeout_min, .. }) => match handed.get(&(r.job, r.run)) {
+                    Some(at) => (timeout_min.unwrap_or(DEFAULT_AI_MIN), *at),
                     // 還沒交給工人：排隊的時間不算。
                     None => continue,
                 },

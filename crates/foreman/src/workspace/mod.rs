@@ -129,8 +129,8 @@ pub enum RefError {
 }
 
 /// 同 `read_ref`，但有時限，給巡查那條執行緒用：AI 改得到控制程式那份的 `.git`，把設定換成管道的話 git 會一直等，
-/// 整個控制程式跟著停。工人每一格第一個碰 `.git` 的指令也用它（`worker/collect.rs` 的 `GitChanged`）：AI 格子多半沒寫時限，
-/// 卡住就一直「正在做」。其他地方用 `read_ref`。
+/// 整個控制程式跟著停。工人每一格第一個碰 `.git` 的指令也用它（`worker/collect.rs` 的 `GitChanged`）：AI 格子的時限
+/// 多半是 120 分鐘，卡住要等那麼久才停。其他地方用 `read_ref`。
 pub fn read_ref_soon(control: &Path, name: &str) -> Result<Option<String>, RefError> {
     let out = rev_parse(control, name)
         .within(SOON)

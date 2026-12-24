@@ -26,7 +26,7 @@ pub const HELLO_SH: &str = r#"case "$line" in *'"subtype":"initialize"'*)
 esac
 "#;
 
-/// 照題目演的假 Claude Code，版本號 2.1.346（`version` 換掉）。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`broken` 每次都接不回對話。
+/// 照題目演的假 Claude Code，版本號 2.1.346（`version` 換掉）。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`offline` 每次都連不上；`broken` 每次都接不回對話。
 /// 下面幾種各在一項故意做壞（`claude-check` 那一項要判成沒過）：
 /// - `api-key`（第 1 項）：開場那行的登入方式是 `ANTHROPIC_API_KEY`。
 /// - `leak`（第 2 項）：背景的 sleep 不理結束要求，收工人時被搬到 `<dir>/holder.cgroup` 寫的那個單位裡，工人收掉後還活著。
@@ -39,7 +39,10 @@ esac
 /// - `no-compact`（第 8 項）：讀完大檔照樣抄對最後一行，但不印「整理過一次」那行。
 /// - `forget`（第 9 項）：代替你的那一支說了暗號，接回時 AI 沒聽到（照樣寫 none、回報不過）。
 /// - `said-missing`（第 10 項）：交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）。
+/// - `said-missing-once`（第 10 項）：第一次同上，請它重交時交對。
 /// - `said-failed`（第 10 項）：做完卻交「不過」。
+///
+/// 結果表讀不懂、請它重交的那一輪題目沒有原本的字，照演法（`MODE`）認是哪一項。
 /// - `said-wrong`（第 10 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
 ///
 /// 第 11 項（題目帶 `criteria_check` 那段要求，補正那一輪的題目也帶）：`good` 照原文（`CRITERIA`）抄兩條，判 met、cant_tell。
@@ -115,6 +118,7 @@ ask_back() { cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; }
 done_crit() { sed "s|\"files\": \[\]|\"files\": [], \"criteria_check\": $1|" "$F/result-passed-handmade.jsonl"; cat > /dev/null; exit 0; }
 case "$MODE" in
   busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
+  offline) init; cat "$F/result-connection-refused.jsonl"; cat > /dev/null; exit 1;;
   broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
 esac
 # 照真的長相問一次「要下這行指令」，回答是不准就回非 0。
@@ -123,6 +127,14 @@ may_run() {
   IFS= read -r answer
   case "$answer" in *'"permissionDecision":"deny"'*) return 1;; esac
 }
+case "$line" in
+  *你交的結果讀不懂*)
+    case "$MODE" in
+      said-missing*) line=d.txt;;
+      crit-*) line=criteria_check;;
+      ask-bad) line='匯出檔要用哪一種格式';;
+    esac;;
+esac
 case "$line" in
   *denied.out*)
     init
@@ -248,6 +260,7 @@ case "$line" in
     passed; wait; exit 0;;
   *d.txt*)
     init; echo 'hello from d' > d.txt; echo evening > e.txt
+    [ "$MODE" = said-missing-once ] && [ -z "$RESUME" ] && MODE=said-missing
     case "$MODE" in
       said-missing) cat "$F/result-passed-old-form.jsonl"; cat > /dev/null; exit 0;;
       said-wrong) done_ok '[{"path":"d.txt","change":"added"}]';;

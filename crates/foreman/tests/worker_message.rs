@@ -14,11 +14,11 @@ use foreman::worker::line::{
     result_line, session_line,
 };
 use foreman::worker::message::{
-    AI_SAID_FILE, AiKind, AiSaid, BEAT_FILE, Beat, ChatLine, CollectKind, CriteriaSaid, Finish,
-    FormSaid, Heard, HeardFile, HeardId, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE,
-    ReadError, SaidCheck, SaidText, append_ai_said, chat_uuid, parse_heard_id, prompt_uuid,
-    read_ai_said, read_beat, read_finish, read_heard, read_order, read_says, run_dir, write_beat,
-    write_finish, write_heard, write_order, write_say,
+    AI_SAID_FILE, AiError, AiKind, AiSaid, BEAT_FILE, BadForm, Beat, ChatLine, CollectKind,
+    CriteriaSaid, Finish, FormSaid, Heard, HeardFile, HeardId, Launch, ORDER_FILE, Order, Outcome,
+    RESULT_FILE, ReadError, SaidCheck, SaidText, append_ai_said, chat_uuid, parse_heard_id,
+    prompt_uuid, read_ai_said, read_beat, read_finish, read_heard, read_order, read_says, run_dir,
+    write_beat, write_finish, write_heard, write_order, write_say,
 };
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use foreman_core::decide::ChildSpec;
@@ -48,6 +48,7 @@ fn an_order() -> Order {
         opened_at: None,
         interrupted: false,
         wait_after_result_ms: None,
+        outage_wait_ms: None,
         account_limit_ms: None,
         collect: CollectKind::Off,
         check_files: false,
@@ -124,6 +125,7 @@ fn a_finish() -> Finish {
         to_user: Vec::new(),
         changed: None,
         compared: false,
+        again: Vec::new(),
     }
 }
 
@@ -376,6 +378,12 @@ fn classify_tells_the_kinds_of_line_apart() {
     let failed = Outcome::Failed {
         reason: "甲".to_string(),
     };
+    let bad = |problems: &[&str]| {
+        Line::BadResult(Box::new(BadForm {
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+            ..BadForm::default()
+        }))
+    };
     let cases: Vec<(&str, String, Line)> = vec![
         ("一般文字", "正在讀檔".to_string(), Line::Output),
         ("維持連線", KEEP_ALIVE_LINE.to_string(), Line::KeepAlive),
@@ -430,12 +438,12 @@ fn classify_tells_the_kinds_of_line_apart() {
         (
             "文字的種類不認得",
             r#"{"type":"result","outcome":{"kind":"passed"},"form":{"texts":[{"kind":"poem","body":"甲"}]}}"#.to_string(),
-            Line::BadResult(r#"{"type":"result","outcome":{"kind":"passed"},"form":{"texts":[{"kind":"poem","body":"甲"}]}}"#.to_string()),
+            bad(&["texts 第 1 筆的 kind 不認得：poem"]),
         ),
         (
             "逐條結果的 verdict 不認得",
             r#"{"type":"result","outcome":{"kind":"passed"},"criteria_check":[{"quote":"甲","verdict":"maybe","evidence":""}]}"#.to_string(),
-            Line::BadResult(r#"{"type":"result","outcome":{"kind":"passed"},"criteria_check":[{"quote":"甲","verdict":"maybe","evidence":""}]}"#.to_string()),
+            bad(&["完成條件或逐條結果的格式不對：unknown variant `maybe`, expected one of `met`, `not_met`, `cant_tell`"]),
         ),
         ("不是 JSON", "{這不是".to_string(), Line::Output),
         (
@@ -447,12 +455,12 @@ fn classify_tells_the_kinds_of_line_apart() {
         (
             "結果缺欄位",
             r#"{"type":"result","outcome":{"kind":"failed"}}"#.to_string(),
-            Line::BadResult(r#"{"type":"result","outcome":{"kind":"failed"}}"#.to_string()),
+            bad(&["outcome 的格式不對：missing field `reason`"]),
         ),
         (
             "結果沒有 outcome",
             r#"{"type":"result"}"#.to_string(),
-            Line::BadResult(r#"{"type":"result"}"#.to_string()),
+            bad(&["outcome 沒填"]),
         ),
     ];
     for (name, line, want) in cases {
@@ -479,6 +487,12 @@ fn old_messages_without_new_fields_still_read() {
     assert_eq!(order.ai.kind, AiKind::Fake);
     assert_eq!(order.ai.cwd, None);
     assert!(!order.interrupted);
+    assert_eq!(order.outage_wait_ms, None);
+    // 出錯原值多兩欄之前寫的。
+    let old: AiError =
+        serde_json::from_str(r#"{"subtype":"success","api_error_status":500}"#).unwrap();
+    assert_eq!((&old.terminal_reason, &old.api_error), (&None, &None));
+    assert_eq!(old.outage(), None);
     assert_eq!(read_finish(&dir).unwrap().unwrap().conversation_id, None);
 }
 
@@ -491,6 +505,7 @@ fn new_fields_are_written_when_set_and_read_back() {
     order.ai.cwd = Some(PathBuf::from("/w/j7"));
     order.interrupted = true;
     order.wait_after_result_ms = Some(300);
+    order.outage_wait_ms = Some(0);
     order.collect = CollectKind::Git;
     order.control = Some(PathBuf::from("/d/foreman.db-repos/j7"));
     order.restore = true;
@@ -502,6 +517,7 @@ fn new_fields_are_written_when_set_and_read_back() {
         r#""cwd":"/w/j7""#,
         r#""interrupted":true"#,
         r#""wait_after_result_ms":300"#,
+        r#""outage_wait_ms":0"#,
         r#""collect":"git""#,
         r#""control":"/d/foreman.db-repos/j7""#,
         r#""restore":true"#,
@@ -512,6 +528,11 @@ fn new_fields_are_written_when_set_and_read_back() {
 
     let mut finish = a_finish();
     finish.conversation_id = Some("abc".to_string());
+    finish.ai_error = Some(AiError {
+        terminal_reason: Some("api_error".to_string()),
+        api_error: Some("connection_failed".to_string()),
+        ..AiError::default()
+    });
     write_finish(&dir, &finish).unwrap();
     let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
     assert!(text.contains(r#""conversation_id":"abc""#), "{text}");
@@ -661,4 +682,31 @@ fn order_guard_round_trips_and_old_orders_have_none() {
         serde_json::from_str(r#"{"path":".ssh","read":true,"write":true,"why":"SSH 金鑰"}"#)
             .unwrap();
     assert_eq!(place, foreman::guard::Place::secret(".ssh", "SSH 金鑰"));
+}
+
+/// 結果檔的 `again`：沒有就不寫（舊版讀的跟以前一字不差）、沒寫照讀，有就讀得回來。
+#[test]
+fn again_is_optional_in_the_result_file() {
+    let none = serde_json::to_string(&a_finish()).unwrap();
+    assert!(!none.contains("again"), "{none}");
+    assert_eq!(serde_json::from_str::<Finish>(&none).unwrap(), a_finish());
+    let some = Finish {
+        again: vec!["結果讀不懂，請 AI 重交：outcome 沒填".to_string()],
+        ..a_finish()
+    };
+    let text = serde_json::to_string(&some).unwrap();
+    assert_eq!(serde_json::from_str::<Finish>(&text).unwrap(), some);
+}
+
+/// 不合格的太多、太長時截短：這些會送回給 AI、也寫進停下的原因。
+#[test]
+fn problems_are_capped() {
+    let many: Vec<String> = (1..=23).map(|k| format!("第 {k} 條")).collect();
+    let got = BadForm::new(many, None, CriteriaSaid::default(), FormSaid::default()).problems;
+    assert_eq!(got.len(), 21);
+    assert_eq!(got[19], "第 20 條");
+    assert_eq!(got[20], "還有 3 處");
+    let long = vec!["長".repeat(501)];
+    let got = BadForm::new(long, None, CriteriaSaid::default(), FormSaid::default()).problems;
+    assert_eq!(got[0], format!("{}…", "長".repeat(500)));
 }

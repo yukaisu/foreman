@@ -5,14 +5,15 @@
 //!
 //! 過不過只看 AI 照固定格式填的那張表（結果行的 `structured_output`），不讀它講的話、不讀結束碼、不讀錯誤訊息的文字
 //! （文字換版本會變）。Claude Code 自己回報出錯（額度、連線、接不回對話）一律算「沒做完」停下等人，不算「不過」：
-//! 「不過」會照步驟表退回前面的格子重做，出錯時退回重做不對。哪幾種出錯值得自動再試，要看過真的額度與連線錯誤
-//! 長什麼樣才分得出來，現在刻意不分。
+//! 「不過」會照步驟表退回前面的格子重做，出錯時退回重做不對。
+//! 例外：它請 AI 改結果表改到放棄（`GAVE_UP_FORM`）是 AI 填錯，算讀不懂、請 AI 重交一次。
+//! 連不上伺服器、伺服器出錯（`AiError::outage`）由工人隔一下接著做一次（`run.rs`），這裡照樣判成沒做完、只多抄原值。
 
 use super::launch::{Launcher, Talk};
 use super::line::Line;
 use super::message::{
-    AiError, CriteriaSaid, FilesSaid, FormSaid, Launch, Note, Order, Outcome, Quota, QuotaWindow,
-    SaidCheck, head,
+    AiError, BadForm, CriteriaSaid, FilesSaid, FormSaid, Launch, Note, Order, Outcome, Quota,
+    QuotaWindow, SaidCheck, SaidFile, good_rows, head,
 };
 use crate::guard;
 use crate::store::Millis;
@@ -227,7 +228,7 @@ impl Launcher for ClaudeCode {
                         denied.join("、")
                     ));
                 }
-                classify_result(&value, text, denied.len())
+                classify_result(&value, denied.len())
             }
             _ => Line::Output,
         }
@@ -265,7 +266,7 @@ impl Launcher for ClaudeCode {
     }
 
     /// 開場那行抄登入方式與模型；對話快滿整理過一次記一筆；額度事件一律抄一份 `Quota`，最上層被拒時另外抄狀態（`claude-check` 用）；
-    /// 結果行是 Claude Code 自己回報出錯時抄三個原值（怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`），
+    /// 結果行是 Claude Code 自己回報出錯時照抄原值（`AiError`；怎樣算出錯看 `claude_error`，請 AI 改表改到放棄那種也抄），
     /// 狀態碼又是 429 時另記一筆撞額度；助手訊息寫了用量上限也記一筆撞額度（`usage_limit`）。
     fn notes(&self, text: &str) -> Vec<Note> {
         let Ok(value) = serde_json::from_str::<Value>(text.trim_end_matches(['\n', '\r'])) else {
@@ -308,6 +309,10 @@ impl Launcher for ClaudeCode {
                     api_error_status: status,
                     startup_failure_reason: field(&value, "startup_failure_reason"),
                     rate_limit: None,
+                    // 模型判斷沒開著的不抄這一欄，就不會被當成斷線（`AiError::outage`）：沒人判動作時不能再叫 AI。
+                    terminal_reason: field(&value, "terminal_reason")
+                        .filter(|_| never_checked(&value).is_none()),
+                    api_error: field(&value, "api_error"),
                 })];
                 if status == Some(429) {
                     out.push(Note::QuotaRefused {
@@ -536,7 +541,8 @@ fn seconds(v: &Value) -> Option<Millis> {
 }
 
 /// 結果行是不是 Claude Code 自己回報出錯：有 `startup_failure_reason`、`is_error` 是真、或 `subtype` 不是 `success`。
-/// `classify_result` 與 `notes` 都照這一個判斷，不會一邊算出錯、一邊不抄原值。
+/// `classify_result` 與 `notes` 都照這一個判斷，不會一邊算出錯、一邊不抄原值；只有 `GAVE_UP_FORM` 那種兩邊不同：
+/// 原值照抄（給人查），判讀算讀不懂、請 AI 重交。
 fn claude_error(value: &Value) -> bool {
     let field = |name: &str| value.get(name).and_then(Value::as_str);
     field("startup_failure_reason").is_some()
@@ -548,7 +554,9 @@ fn claude_error(value: &Value) -> bool {
 /// 對調的話 tests/worker_claude.rs「出錯但表格填過」那列會紅。
 /// `startup_failure_reason`、`is_error` 的型別不對（不是字串、不是布林）時照「沒有」往下判：錄到的真實行型別都對，
 /// 不為沒見過的長相猜意思；`subtype` 不是 `success` 那一步還是會擋下大部分出錯。
-fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
+/// 例外：Claude Code 請 AI 改表改到放棄（`GAVE_UP_FORM`）也標成出錯，但那是 AI 填錯，算讀不懂、請它重交。
+/// 「模型判斷沒開著」排在它前面：沒人判動作時不能再叫 AI。
+fn classify_result(value: &Value, denied: usize) -> Line {
     let field = |name: &str| value.get(name).and_then(Value::as_str);
     if let Some(why) = field("startup_failure_reason") {
         let reason = if why == RESUME_MISSING {
@@ -559,39 +567,38 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
         };
         return broken(reason);
     }
-    if claude_error(value) {
+    let gave_up_form = field("subtype") == Some(GAVE_UP_FORM);
+    if claude_error(value) && !gave_up_form {
         let show = |name: &str| match value.get(name) {
             None | Some(Value::Null) => "（沒寫）".to_string(),
             Some(Value::String(s)) => s.clone(),
             Some(other) => other.to_string(),
         };
         let reason = format!(
-            "Claude Code 回報出錯：subtype={}、api_error_status={}、terminal_reason={}；被擋的動作 {denied} 個",
+            "Claude Code 回報出錯：subtype={}、api_error_status={}、terminal_reason={}、api_error={}；被擋的動作 {denied} 個",
             show("subtype"),
             show("api_error_status"),
             show("terminal_reason"),
+            show("api_error"),
         );
         return broken(reason);
     }
     if let Some(why) = never_checked(value) {
         return broken(guard::model::off_text(&why));
     }
-    let form = value.get("structured_output");
-    // 文字、短句、示意圖、刪掉的測試、題目；`bad` 是交了但形狀不對的有哪幾樣（那幾樣當沒交）。
-    let (said, bad) = FormSaid::read(form);
-    match form.and_then(|f| f.get("outcome")).and_then(Value::as_str) {
-        // 說過卻沒交「做了什麼、改了哪些檔」、或交的形狀不對：算讀不懂（停下等人），不會被當成過。
-        // 改成沒交也算過的話 tests/worker_claude.rs「缺 did／缺 files」那幾列會紅。
-        // 完成條件那兩欄、`FormSaid` 那五樣交了形狀不對也一樣算讀不懂。
-        Some("passed") => match (children(form), files_said(form), criteria_said(form)) {
-            (Ok(children), Ok(Some(files)), Ok(crit)) if bad.is_empty() => Line::Result(
-                Outcome::Passed { children },
-                Some(files),
-                crit,
-                Box::new(said),
-            ),
-            _ => Line::BadResult(raw.to_string()),
-        },
+    let form = value.get("structured_output").filter(|f| !f.is_null());
+    // 每一欄各自讀：讀得懂的留著，不合格的逐條寫進 `bad`。
+    let (said, mut bad) = FormSaid::read(form);
+    let unread = bad.len();
+    let files = files_said(form, &mut bad);
+    let crit = criteria_said(form, &mut bad);
+    let children = children(form, &mut bad);
+    let passed = match form.and_then(|f| f.get("outcome")).and_then(Value::as_str) {
+        _ if gave_up_form => {
+            bad = gave_up_problems(value);
+            None
+        }
+        // 說不過時有交就記（給人查），沒交或形狀不對不算錯：不過本來就照步驟表走、不對清單。
         Some("failed") => {
             let reason = form
                 .and_then(|f| f.get("reason"))
@@ -599,24 +606,66 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
                 .filter(|r| !r.trim().is_empty())
                 .unwrap_or("（AI 沒寫原因）")
                 .to_string();
-            // 說不過時清單有交就記（給人查），沒交或形狀不對不算錯：不過本來就照步驟表走、不對清單。
-            Line::Result(
-                Outcome::Failed { reason },
-                files_said(form).ok().flatten(),
-                criteria_said(form).unwrap_or_default(),
-                Box::new(said),
-            )
+            return Line::Result(Outcome::Failed { reason }, files, crit, Box::new(said));
+        }
+        // 說過卻沒交「做了什麼、改了哪些檔」、或哪一欄形狀不對：算讀不懂，不會被當成過。
+        // 改成沒交也算過的話 tests/worker_claude.rs「缺 did／缺 files」那幾列會紅。
+        Some("passed") => {
+            if form.is_some_and(|f| f.get("did").is_none() && f.get("files").is_none()) {
+                bad.push("did 與 files 沒填".to_string());
+            }
+            Some(Outcome::Passed { children })
         }
         // AI 停下來問你：題目照交的原樣帶給控制程式（在 `said` 那份），那一格停著等你答（不算沒做完）。
-        // 沒有題目、或題目缺東西（選項少於兩個、預設不在選項裡…）算讀不懂。
-        Some("asking") if bad.is_empty() && !said.questions.is_empty() => Line::Result(
-            Outcome::Asking,
-            files_said(form).ok().flatten(),
-            CriteriaSaid::default(),
-            Box::new(said),
-        ),
-        _ => Line::BadResult(raw.to_string()),
+        // 沒有題目、或題目缺東西（選項少於兩個、預設不在選項裡…）算讀不懂。這時其他欄本來就不用交，壞了不管。
+        Some("asking") => {
+            bad.truncate(unread);
+            if bad.is_empty() && said.questions.is_empty() {
+                bad.push("outcome 是 asking，questions 卻沒有題目".to_string());
+            }
+            if bad.is_empty() {
+                return Line::Result(
+                    Outcome::Asking,
+                    files,
+                    CriteriaSaid::default(),
+                    Box::new(said),
+                );
+            }
+            None
+        }
+        other => {
+            bad.push(match (form, other) {
+                (None, _) => "沒有交結果表".to_string(),
+                (Some(_), None) => "outcome 沒填".to_string(),
+                (Some(_), Some(o)) => {
+                    format!("outcome 是 {o}，要是 passed、failed、asking 其中一個")
+                }
+            });
+            None
+        }
+    };
+    match passed {
+        Some(outcome) if bad.is_empty() => Line::Result(outcome, files, crit, Box::new(said)),
+        _ => Line::BadResult(Box::new(BadForm::new(bad, files, crit, said))),
     }
+}
+
+/// AI 填的表一直不合格式，Claude Code 自己請它改了幾次之後放棄（2026-12-24 用 2.1.358 接本機假伺服器錄到，問到第 5 次）。
+const GAVE_UP_FORM: &str = "error_max_structured_output_retries";
+
+/// 放棄時 `errors` 寫哪一格不對，照原句；沒寫就說放棄了。
+fn gave_up_problems(value: &Value) -> Vec<String> {
+    let errors: Vec<String> = (value.get("errors").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|e| !e.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    if errors.is_empty() {
+        return vec!["結果表填了幾次都不合格式".to_string()];
+    }
+    errors
 }
 
 /// 結果行說「整場都沒檢查」時的原值。被擋的每一筆可能帶 `auto_mode_unchecked`：`no_verdict` 是那一次模型沒回，只有那個動作不做，
@@ -646,56 +695,66 @@ fn broken(reason: String) -> Line {
     )
 }
 
-/// 表格裡的子工作清單：沒填是 `None`；每筆缺 `facts` 當空的；形狀不對回錯（整行算讀不懂）。
-fn children(form: Option<&Value>) -> Result<Option<Vec<ChildSpec>>, ()> {
-    let Some(list) = form.and_then(|f| f.get("children")) else {
-        return Ok(None);
-    };
-    let list = list.as_array().ok_or(())?;
-    list.iter()
-        .map(|item| {
-            // 表格准 AI 不填 `facts`，子工作清單的型別要有：補成空的再照那個型別讀（多出欄位、型別不對都讀不懂）。
-            let mut item = item.as_object().ok_or(())?.clone();
-            item.entry("facts").or_insert_with(|| json!({}));
-            serde_json::from_value::<ChildSpec>(Value::Object(item)).map_err(|_| ())
-        })
-        .collect::<Result<Vec<_>, ()>>()
-        .map(Some)
+/// 表格裡的子工作清單：沒填是 `None`；每筆缺 `facts` 當空的；形狀不對的寫進 `bad`、整份不收。
+fn children(form: Option<&Value>, bad: &mut Vec<String>) -> Option<Vec<ChildSpec>> {
+    // 表格准 AI 不填 `facts`，子工作清單的型別要有：補成空的再照那個型別讀（多出欄位、型別不對都讀不懂）。
+    let mut list = form?.get("children")?.clone();
+    for (item, k) in list.as_array_mut().into_iter().flatten().zip(1..) {
+        let Some(item) = item.as_object_mut() else {
+            bad.push(format!("children 第 {k} 筆的格式不對：要是物件"));
+            return None;
+        };
+        item.entry("facts").or_insert_with(|| json!({}));
+    }
+    all_rows("children", Some(&list), bad)
 }
 
-/// 表格裡的「做了什麼、改了哪些檔」：`did` 與 `files` 都沒填是 `None`；只填一個、型別不對、`change` 不是三種之一回錯。
-fn files_said(form: Option<&Value>) -> Result<Option<FilesSaid>, ()> {
-    let Some(form) = form else {
-        return Ok(None);
-    };
-    if form.get("did").is_none() && form.get("files").is_none() {
-        return Ok(None);
-    }
-    let mut said = serde_json::Map::new();
-    for key in ["did", "files", "bulk_dirs"] {
-        if let Some(v) = form.get(key) {
-            said.insert(key.to_string(), v.clone());
-        }
-    }
-    serde_json::from_value::<FilesSaid>(Value::Object(said))
-        .map(Some)
-        .map_err(|_| ())
+/// 每一筆都讀得懂才收；沒填、有一筆壞都是 `None`（壞的寫進 `bad`）。
+fn all_rows<T: serde::de::DeserializeOwned>(
+    key: &str,
+    list: Option<&Value>,
+    bad: &mut Vec<String>,
+) -> Option<Vec<T>> {
+    let before = bad.len();
+    let rows = good_rows(key, Some(list?), bad);
+    (bad.len() == before).then(|| rows.into_iter().map(|(_, row)| row).collect())
 }
 
-/// 表格裡的完成條件與逐條結果：沒填的是空的；形狀不對（不是字串陣列、`verdict` 不是三個值之一）回錯。
-fn criteria_said(form: Option<&Value>) -> Result<CriteriaSaid, ()> {
-    let Some(form) = form else {
-        return Ok(CriteriaSaid::default());
-    };
-    let criteria = match form.get("criteria") {
-        None => None,
-        Some(v) => Some(serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| ())?),
-    };
-    let check = match form.get("criteria_check") {
-        None => None,
-        Some(v) => Some(serde_json::from_value::<Vec<SaidCheck>>(v.clone()).map_err(|_| ())?),
-    };
-    Ok(CriteriaSaid { criteria, check })
+/// 表格裡的「做了什麼、改了哪些檔」：`did` 與 `files` 都沒填是 `None`；只填一個、型別不對、`change` 不是三種之一的
+/// 寫進 `bad`、整份不收。
+fn files_said(form: Option<&Value>, bad: &mut Vec<String>) -> Option<FilesSaid> {
+    let form = form?;
+    let (did, files) = (form.get("did"), form.get("files"));
+    if did.is_none() && files.is_none() {
+        return None;
+    }
+    let before = bad.len();
+    let text = did.and_then(Value::as_str);
+    if text.is_none() {
+        bad.push("did 沒填或不是文字".to_string());
+    }
+    if files.is_none() {
+        bad.push("files 沒填（沒有改檔就交空清單）".to_string());
+    }
+    let rows: Option<Vec<SaidFile>> = all_rows("files", files, bad);
+    let bulk: Option<Vec<String>> = all_rows("bulk_dirs", form.get("bulk_dirs"), bad);
+    if bad.len() > before {
+        return None;
+    }
+    Some(FilesSaid {
+        did: text?.to_string(),
+        files: rows?,
+        bulk_dirs: bulk.unwrap_or_default(),
+    })
+}
+
+/// 表格裡的完成條件與逐條結果：沒填的是空的；形狀不對（不是字串陣列、`verdict` 不是三個值之一）的寫進 `bad`、那一欄不收。
+fn criteria_said(form: Option<&Value>, bad: &mut Vec<String>) -> CriteriaSaid {
+    let get = |key: &str| form.and_then(|f| f.get(key));
+    CriteriaSaid {
+        criteria: all_rows("criteria", get("criteria"), bad),
+        check: all_rows::<SaidCheck>("criteria_check", get("criteria_check"), bad),
+    }
 }
 
 /// 結果行裡被擋下的動作，每個寫工具名。

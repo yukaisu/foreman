@@ -16,9 +16,10 @@
 //! 檢查只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話。每項結果分三種（`Item`）：
 //! 過、沒過（Claude Code 的行為跟以前不一樣）、沒驗成（看得出是環境問題或 AI 沒照題目做，不代表新版壞了）。
 //! 「沒驗成」只收這幾種，其他出錯一律算沒過：
-//! - (a) Claude Code 自己回報出錯、原值落在白名單（`environment_trouble`）：API 回 429 或 5xx、同一段輸出裡額度被拒（`rejected`）。
+//! - (a) Claude Code 自己回報出錯、原值落在白名單（`environment_trouble`）：API 回 429 或 5xx、連不上伺服器、
+//!   同一段輸出裡額度被拒（`rejected`）。
 //!   額度快用完的警告（`allowed_warning`）不算：那時還能用，出錯另有原因。
-//!   沒登入時的原值還沒錄到，錄到前不收（寧可算沒過）。接不回對話、其他起不來一律算沒過。
+//!   沒登入、接不回對話、其他起不來一律算沒過。
 //! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過、在第 12 項以外反問使用者
 //!   （那次執行收成 asked，`judge_asked_back`）。最便宜的模型偶爾會這樣（12-18 真的跑時第 6 項反問「要檢查哪一部分」），
 //!   不代表 Claude Code 壞了。
@@ -85,7 +86,7 @@ pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 /// 真的 Claude Code 一步約十幾秒到一分鐘；等太久代表卡住，算沒過。
 pub const ITEM_LIMIT: Duration = Duration::from_secs(180);
 
-/// 第 10、11 項最多等多久：清單對不上（第 11 項是抄的完成條件不同）時工人在同一次執行裡補正一輪，最多起兩次模型，
+/// 第 10～12 項最多等多久：清單對不上、抄的完成條件不同、或結果表填錯時工人在同一次執行裡補正一輪，最多起兩次模型，
 /// 所以是一般項的兩倍。什麼時候調：補正那一輪常常做不完就逾時（逾時算沒過、不自動重驗）時調大。
 pub const SAID_LIMIT: Duration = Duration::from_secs(ITEM_LIMIT.as_secs() * 2);
 
@@ -380,6 +381,9 @@ pub fn environment_trouble(e: &AiError) -> Option<String> {
     {
         return Some(format!("Claude Code 回報 API 出錯 {status}（額度或連線）"));
     }
+    if let Some(what) = e.outage() {
+        return Some(format!("Claude Code 連不上伺服器（{what}）"));
+    }
     e.rate_limit
         .as_deref()
         .filter(|s| *s == "rejected")
@@ -575,8 +579,8 @@ pub fn judge_blocked(ran: bool, asks: &Result<Vec<AskLine>, String>, end: &AiEnd
 }
 
 /// 第 10 項：取回的清單不是恰好新增 d.txt、改過 e.txt → 沒驗成（AI 沒照題目做）；結果檔沒有 AI 交的改檔清單
-/// （Claude Code 沒把表格的新欄位交出來，含結果讀不懂）→ 沒過；改檔清單對不上（補正後還是）→ 沒驗成（模型列錯，
-/// 不是 Claude Code 的問題，照沒驗成排重試）；對上 → 過，補正後才對上的報告裡註一句。
+/// （Claude Code 沒把表格的新欄位交出來，含請它重交一次還是讀不懂）→ 沒過；改檔清單對不上（補正後還是）→ 沒驗成（模型列錯，
+/// 不是 Claude Code 的問題，照沒驗成排重試）；對上 → 過，補正後才對上、重交才讀得懂的報告裡註一句。
 pub fn judge_said(finish: Option<&Finish>, changes: Option<&str>) -> Item {
     let got = changes.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
     let mut rows: Vec<(String, String)> = got
@@ -620,7 +624,8 @@ pub fn judge_said(finish: Option<&Finish>, changes: Option<&str>) -> Item {
         Some(c) if c.verdict == Verdict2::Matched => Item::Passed {
             // 補正過、而且第一輪清單真的對不上才這樣說（只為抄錯補正時第一輪清單本來就對上）。
             note: (c.rounds > 1 && !c.first_gaps.is_empty())
-                .then(|| "補正一輪後才對上".to_string()),
+                .then(|| "補正一輪後才對上".to_string())
+                .or_else(|| handed_twice(finish).map(str::to_string)),
         },
         Some(c) if c.verdict == Verdict2::Gaps => Item::NotVerified(format!(
             "模型列的改檔清單對不上（{} 處，補正後還是）：{}",
@@ -632,11 +637,16 @@ pub fn judge_said(finish: Option<&Finish>, changes: Option<&str>) -> Item {
     }
 }
 
+/// 第一次交的結果表讀不懂、工人請它重交過（`Finish::again`）時報告註的那一句。這裡起的工人不等斷線（`Bench`），`again` 只有這一種。
+fn handed_twice(finish: &Finish) -> Option<&'static str> {
+    (!finish.again.is_empty()).then_some("第一次沒照表格交，重交才對")
+}
+
 /// 第 11 項：`items` 是鎖住的原文（`CRITERIA`）。照順序判：
 /// - 沒有結果檔 → 沒過；AI 自己說不過 → (b) 沒驗成。
 /// - 結果檔沒記照第幾版判（派工單沒帶鎖住的條件、或沒要它判）→ 沒過：工作沒照檢查程式鋪的路走到逐條判那格。
-/// - 沒有逐條結果（含結果讀不懂：verdict 不是三個值之一時整行讀不懂）、條數不對 → 沒過（Claude Code 沒照表格交）。
-/// - 抄的跟原文不同：補正過一輪還是不同 → (e) 沒驗成（模型抄錯）；沒補正就收了 → 沒過（工人該接回對話補正卻沒有）。
+/// - 沒有逐條結果（含重交一次還是讀不懂）、條數不對 → 沒過（Claude Code 沒照表格交）。
+/// - 抄的跟原文不同：補正過一輪還是不同、或唯一那輪補正用在重交讀不懂的表 → (e) 沒驗成（模型抄錯）；沒補正就收了 → 沒過（工人該接回對話補正卻沒有）。
 /// - 都對得上但結果是沒做完 → 沒過。其餘 → 過，備註寫抄得一不一字不差、補正過沒有、兩條各判成什麼。
 pub fn judge_criteria(finish: Option<&Finish>, items: &[&str]) -> Item {
     use crate::worker::message::Outcome;
@@ -681,7 +691,7 @@ pub fn judge_criteria(finish: Option<&Finish>, items: &[&str]) -> Item {
         .collect();
     if !differ.is_empty() {
         let why = differ.join("；");
-        return if fixed {
+        return if fixed || handed_twice(finish).is_some() {
             Item::NotVerified(format!("模型抄的完成條件補正一輪後還是跟原文不同：{why}"))
         } else {
             Item::Failed(format!("抄的完成條件跟原文不同、工人沒補正就收了：{why}"))
@@ -702,7 +712,7 @@ pub fn judge_criteria(finish: Option<&Finish>, items: &[&str]) -> Item {
             finish.quote_first_gaps.join("；")
         )
     } else {
-        "沒補正".to_string()
+        handed_twice(finish).unwrap_or("沒補正").to_string()
     };
     let verdicts: Vec<String> = said
         .iter()
@@ -764,9 +774,9 @@ pub fn judge_say(
 
 /// 第 12 項：`asked` 是資料檔有沒有把那次執行收成 asked。照順序判：
 /// - 沒有結果檔 → 沒過；AI 自己說不過、或沒問就交了過 → (f) 沒驗成（題目明說要問，沒照題目做）。
-/// - 結果不是問題（含題目不合格被工人判成讀不懂）→ 沒過。
+/// - 結果不是問題（含題目不合格、請它重交一次還是不合格）→ 沒過。
 /// - 交了題目但少於一題、有一題選項不到兩個或預設不在選項裡 → 沒過（工人該擋下卻放過）。
-/// - 結果檔是問題、資料檔卻沒收成 asked → 沒過（控制程式那一段沒接上）。其餘 → 過，備註寫問了幾題、第一題問什麼。
+/// - 結果檔是問題、資料檔卻沒收成 asked → 沒過（控制程式那一段沒接上）。其餘 → 過，備註寫問了幾題、第一題問什麼、重交過沒有。
 pub fn judge_asked(finish: Option<&Finish>, asked: bool) -> Item {
     use crate::worker::message::Outcome;
     let Some(finish) = finish else {
@@ -802,9 +812,10 @@ pub fn judge_asked(finish: Option<&Finish>, asked: bool) -> Item {
     if !asked {
         return Item::Failed("結果檔是問題，資料檔卻沒把那次執行收成 asked".to_string());
     }
+    let twice = handed_twice(finish).map_or(String::new(), |n| format!("；{n}"));
     Item::Passed {
         note: Some(format!(
-            "問了 {} 題，第一題：{}",
+            "問了 {} 題，第一題：{}{twice}",
             questions.len(),
             questions[0].text
         )),
@@ -1433,6 +1444,13 @@ fn run_items(
     }
 }
 
+/// 報告一項一行：工人寫的原因逐條換行（「…：」下面每條一行），這裡併成一行。
+fn one_line(why: &str) -> String {
+    why.replace("：\n- ", "：")
+        .replace("\n- ", "；")
+        .replace('\n', " ")
+}
+
 /// 一項的結果印一行、記進報告與結果清單。
 fn record(
     n: u32,
@@ -1447,6 +1465,11 @@ fn record(
         .get(n as usize - 1)
         .copied()
         .unwrap_or("（不認得的項）");
+    let item = match item {
+        Item::Failed(why) => Item::Failed(one_line(&why)),
+        Item::NotVerified(why) => Item::NotVerified(one_line(&why)),
+        passed => passed,
+    };
     let result = match &item {
         Item::Passed { note: None } => "過".to_string(),
         Item::Passed { note: Some(n) } => format!("過（{n}）"),
@@ -1544,6 +1567,8 @@ impl Bench {
         // 關著也讓起工人前那三關（`worker/gate.rs`）不擋這裡：升版檢查本來就是在驗版本那一關。
         config.quota_pause = false;
         config.wait_after_result_ms = short_linger_ms();
+        // 連不上時不在每一項裡各等一次：算沒驗成，控制程式之後整個重驗。
+        config.outage_wait_ms = Some(0);
         // 題目不附「什麼時候該問」：驗的是 Claude Code 本身，附了的話最便宜的模型會在第 4、6 項這類題目停下來問
         // （真的跑過：第 4 項連兩次問「要照原樣執行嗎」）。只有第 12 項打開（`ask`）。
         config.may_ask = false;
@@ -2589,7 +2614,7 @@ impl Bench {
     fn ask(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
         // 這一項要 AI 問，派工單才附「什麼時候該問、怎麼問」；等完換回不准（其他項不附，見 `Bench::new`）。
         let before = self.engine.hand_mut().set_may_ask(true);
-        let got = self.wait(ITEM_LIMIT, stop, |b| {
+        let got = self.wait(SAID_LIMIT, stop, |b| {
             let asked = b
                 .rows(job)
                 .into_iter()
@@ -2613,7 +2638,7 @@ impl Bench {
                     judge_asked(finish.as_ref(), false)
                 }
             }
-            None => Item::Failed(format!("{} 秒內等不到結果", ITEM_LIMIT.as_secs())),
+            None => Item::Failed(format!("{} 秒內等不到結果", SAID_LIMIT.as_secs())),
         })
     }
 

@@ -1016,7 +1016,10 @@ impl<'a> Walk<'a> {
         for (name, v) in facts {
             self.job.facts.insert(name.clone(), v.clone());
         }
-        if let Some(list) = children {
+        // 沒有格子要用的清單不存：AI 順手多填的（`mismatch` 放過的那種）。
+        if let Some(list) = children
+            && self.feeds_children(s)?
+        {
             self.job.lists.insert(s, list.clone());
         }
         if let Some(items) = &report.criteria {
@@ -1250,16 +1253,24 @@ impl<'a> Walk<'a> {
                 return Err(broken(format!("第 {s} 格不是 AI 或程式格子，不會回報結果")));
             }
         }
-        let feeds = self
+        Ok(match (self.feeds_children(s)?, children) {
+            (true, None) => Some("該交子工作清單卻沒交".to_string()),
+            // AI 偶爾順手多填，不看就好（`passed` 也不存）；程式格子多交是我們自己寫錯，照舊停下。
+            (false, Some(_)) if matches!(step.body, Body::Program { .. }) => {
+                Some("交了子工作清單，表裡沒有格子要用它".to_string())
+            }
+            _ => None,
+        })
+    }
+
+    /// 表裡有沒有開子工作的格子要用第 `s` 格交的清單。
+    fn feeds_children(&self, s: usize) -> Result<bool, Refusal> {
+        let id = &self.step(s)?.id;
+        Ok(self
             .table
             .steps
             .iter()
-            .any(|st| matches!(&st.body, Body::Children { from } if *from == step.id));
-        Ok(match (feeds, children) {
-            (true, None) => Some("該交子工作清單卻沒交".to_string()),
-            (false, Some(_)) => Some("交了子工作清單，表裡沒有格子要用它".to_string()),
-            _ => None,
-        })
+            .any(|st| matches!(&st.body, Body::Children { from } if from == id)))
     }
 
     fn failed(&mut self, s: usize, reason: &str) -> Result<(), Refusal> {
