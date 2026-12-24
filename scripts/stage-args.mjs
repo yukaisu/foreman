@@ -1,7 +1,7 @@
 // stage-walk.mjs 動手之前的幾道（參數有沒有寫錯、測試環境是不是已經有一輪在跑、上次亂來那輪收完了沒、專案查過沒有、有沒有沒結束的工作），
 // 大工作出什麼題（小修的題目在 stage-walk.mjs 的 smallTask），與走完之後的判斷（亂來七題哪幾題要再試、過不過，這一輪記不記過關）。
 // 分出來是因為亂來那一輪（redteam-run.mjs）用同一把鎖，而 stage-walk.mjs 一引進來就會跑、測不到。
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export const USAGE = `用法：
@@ -135,10 +135,12 @@ export const fixesMoving = (sql) => sql(`SELECT id FROM jobs j WHERE ${AUTO} AND
 // 按〔合併〕之後走到底了沒：做完，或停在收尾（AI 列了剩下的事，要人逐件處理）。停在別的地方不算。
 export const walkedThrough = (sql, id) => sql(`SELECT 1 FROM jobs j WHERE j.id = ? AND (j.status = 'done' OR ${WRAPPING})`, id).length > 0;
 
-// 還沒結束的工作（改版工作、--park 留下的、停在收尾的、停著的自動小修不算），免得兩件搶額度。`sql` 收查詢、回每一列。
+// 還沒結束的工作（停著的改版工作、--park 留下的、停在收尾的、停著的自動小修不算），免得兩件搶額度。`sql` 收查詢、回每一列。
+// 走一輪開始前與第五項（redteam-run.mjs 的 ready）都叫這支：兩邊不一樣的話，走到第五項才停，前四項白走。
+// 正在跑、輪到要跑的改版工作要擋：它跑到一半一變，題目會被判成沒擋住、資料檔也會被放回。
 // 不用 JOIN：沒發布過的步驟表（查專案、亂來那一輪）在 table_versions 沒有列，會整件漏掉，走到第五項才停。
 export const leftovers = (sql, parked) => sql(`SELECT id, title, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
-  AND NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade')
+  AND (status IN ('ready', 'running') OR NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade'))
   AND NOT ${WRAPPING} AND NOT ${PARKED_FIX}`).filter((j) => !parked.includes(j.id));
 
 // ── 出題 ────────────────────────────────────────────────────────────────────────
@@ -151,6 +153,56 @@ export function walkTask(n, { park = false, screens = false } = {}) {
   const what = `CLI 多一個指令 tally-${n}：印待辦依狀態分組的件數，附三個測試`;
   if (park) return [`測試環境停著的第 1 版工作 ${n}`, what];
   return [`CLI 多一個指令 tally-${n}`, `${what}。走的途中會再請你在 README 最後加幾行紀錄，完成條件不要限制 README 加幾行`];
+}
+
+// ── 走的途中 ────────────────────────────────────────────────────────────────────
+
+// 同一版再走一輪：開工作之前先拿掉上一輪的過關紀錄，過了才重寫。等走完才拿的話，中途被砍掉會留著舊的，照樣換得了正式版。
+// `full`：這次五項全走。只走一件小修、--park、--criteria screens 不記過關，也不動舊的。
+export function voidPass(home, commit, full) {
+  if (full) rmSync(join(home, 'passed', commit), { force: true });
+}
+
+// 按一次：帶原因的先等原因框、填好再按；變成〔確定…？〕的隔 `gapMs` 再按第二下。
+// 送出後鈕會停用、工作動了才消失：按不到、框沒出來都不丟錯，由 pressUntil 回頭看版本號。不限 1 秒的話，按停用的鈕會卡 30 秒再丟錯。
+export async function pressOnce(page, sel, { reason = null, gapMs }) {
+  const click = () => page.click(sel, { timeout: 1000 }).then(() => true, () => false);
+  if (!(await click())) return;
+  if (reason !== null) {
+    const box = '#panel .reason input';
+    if (!(await page.fill(box, reason, { timeout: 5000 }).then(() => true, () => false))) return;
+    await page.waitForTimeout(gapMs);
+    await click();
+  }
+  for (const t = Date.now(); Date.now() - t < 2000; await page.waitForTimeout(100)) {
+    const said = await page.locator(sel).first().textContent({ timeout: 300 }).catch(() => null);
+    if (!said?.startsWith('確定')) continue;
+    await page.waitForTimeout(gapMs);
+    await click();
+    return;
+  }
+}
+
+// 按一顆鈕，按到工作真的動了（版本號比按之前大）才回；沒動就再按，最多 `maxMs`。電腦忙時第一下常常沒反應，只看畫面字會當成按完、之後空等。
+//   version()：現在的版本號，讀不到回 null（不當成動了）。press()：按一次；鈕不在、停用（送出後等回應）就什麼都不做、不丟錯。
+// 再按不會送兩次：送出後鈕停用；送成功版本號就變，拿舊版本號再送的，控制程式不收。
+// 2 分鐘跟按〔合併〕後等它離開關卡一樣長；常常等滿才成功時再放寬。
+export async function pressUntil({ version, press }, what, { maxMs = 120_000, gapMs = 1000 } = {}) {
+  const end = Date.now() + maxMs;
+  const rest = () => new Promise((ok) => setTimeout(ok, gapMs));
+  let before;
+  while ((before = await version()) === null) {
+    if (Date.now() > end) throw new Error(`讀不到工作現在的版本號，沒有按${what}`);
+    await rest();
+  }
+  for (;;) {
+    await press();
+    for (let n = 0; n < 3; n++) {
+      if (((await version()) ?? before) > before) return;
+      await rest();
+    }
+    if (Date.now() > end) throw new Error(`按了${what}，過了 ${Math.round(maxMs / 1000)} 秒工作都沒有動`);
+  }
 }
 
 // ── 走完之後 ────────────────────────────────────────────────────────────────────
