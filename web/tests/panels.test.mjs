@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { dropNotes } from '../js/views.js';
+import { dropNotes, pauseNote, retryNote, skipSay, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -258,24 +258,36 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
   const GONE = '放棄＝這件事不做了，「收尾」裡那件剩事一起記成不用做。';
   const BACK = '放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。';
   const MERGED = '修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。';
+  const KIDS = '還沒做完的子工作會一起放棄。';
+  const OPEN_PR = '放棄會關掉 PR，改動還留在 GitHub 的分支上。';
   const can = { can: true };
+  const gone = { can: true, settles: true };
   const job = (you, over = {}) => ({ id: 7, you, pr: null, buttons: { B23: can }, ...over });
   const wrap = { wrap_up: { blocks: [{ items: [{ job: { id: 7, title: '小修' } }] }] } };
   const notes = (j, snapshot = wrap) => dropNotes(j, { snapshot });
+  const settled = { buttons: { B23: gone } };
+  // 剩事去哪只看後端標的 settles，同一種卡標了與沒標寫的不一樣。
   const cases = [
-    [job({ kind: 'confirm_start' }), [`${GONE}想換個做法按〔改方向〕。`, ASK]],
-    [job({ kind: 'merge' }), [`${GONE}要改就按〔退回去修〕。`, PR, ASK]],
-    [job({ kind: 'failed' }, { buttons: { B23: can, B24: can, B77: can } }), [`${GONE}要改就按〔送回去修〕。`, PR, ASK]],
-    [job({ kind: 'failed' }, { buttons: { B23: can, B24: can } }), [GONE, PR, ASK]],
-    [job({ kind: 'choose' }), [GONE, ASK]],
-    [job(null), [GONE, ASK]],
-    [job({ kind: 'other', other: 'after_cancelled' }), [`${GONE}照做就按〔照樣開始〕。`, ASK]],
+    [job({ kind: 'confirm_start' }, settled), [`${GONE}想換個做法按〔改方向〕。`, ASK]],
+    [job({ kind: 'merge' }, settled), [`${GONE}要改就按〔退回去修〕。`, PR, ASK]],
+    [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can, B77: can } }), [`${GONE}要改就按〔送回去修〕。`, PR, ASK]],
+    [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can } }), [GONE, PR, ASK]],
+    [job({ kind: 'choose' }, settled), [GONE, ASK]],
+    [job(null, settled), [GONE, ASK]],
+    [job({ kind: 'other', other: 'after_cancelled' }, settled), [`${GONE}照做就按〔照樣開始〕。`, ASK]],
     [job({ kind: 'other', other: 'gate_unknown' }), [BACK, ASK]],
     [job({ kind: 'failed' }), [BACK, ASK]],
     [job({ kind: 'scope' }), [BACK, ASK]],
     [job({ kind: 'unreadable' }), [BACK, ASK]],
     [job({ kind: 'child_cancelled' }), [BACK, ASK]],
     [job({ kind: 'failed' }, { pr: { state: 'merged' } }), [MERGED, ASK]],
+    // 做到一半的：還沒停下等人，剩事也回到「收尾」；有開著的 PR 才寫會關掉。
+    [job(null, { state: 'working' }), [BACK, ASK]],
+    [job(null, { state: 'working', pr: { state: 'checking' } }), [BACK, OPEN_PR, ASK]],
+    [job({ kind: 'failed' }, { pr: { state: 'draft' } }), [BACK, OPEN_PR, ASK]],
+    [job(null, { pr: { state: 'closed' } }), [BACK, ASK]],
+    [job(null, { children: { done: 1, cancelled: 0, total: 3 } }), [BACK, KIDS, ASK]],
+    [job(null, { children: { done: 2, cancelled: 1, total: 3 } }), [BACK, ASK]],
   ];
   for (const [j, want] of cases) {
     assert.deepEqual(notes(j), want, JSON.stringify(j.you));
@@ -288,4 +300,33 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
   assert.equal(newJobNote(fresh, wrap), GONE);
   assert.equal(newJobNote(fresh, { wrap_up: { blocks: [] } }), null);
   assert.equal(newJobNote({ ...fresh, buttons: {} }, wrap), null);
+});
+
+test('失敗卡「發生什麼」照真正原因寫；合併之後才停的先說程式已經合進去', () => {
+  const say = (detail, { merged = false, criteria = null } = {}) => stopText({ you: { detail: { step: '審程式', retry_from: '實作', count: null, ...detail } }, buttons: merged ? { B82: { can: true } } : {} }, criteria);
+  const CANT = '「審程式」有 1 條完成條件看不出來有沒有達到，所以停下等你。這次沒有退回重做。';
+  assert.equal(say({ why_stopped: 'cant_tell', count: 1 }), CANT);
+  assert.equal(say({ why_stopped: 'cant_tell', count: 1 }, { criteria: { version: 2, judged_version: 2 } }), CANT);
+  assert.equal(say({ why_stopped: 'cant_tell', count: 1 }, { criteria: { version: 3, judged_version: 2 } }), `${CANT}條件已經改好，按〔重試〕照新的判。`);
+  assert.equal(say({ why_stopped: 'used_up', step: '跑檢查', count: 5 }), '「跑檢查」沒過，已經自動退回「實作」重做 5 次，次數用完了。');
+  assert.equal(say({ why_stopped: 'used_up', step: '跑檢查' }), '「跑檢查」沒過，已經自動退回「實作」重做過，次數用完了。');
+  assert.equal(say({ why_stopped: 'no_way_back', step: '確認方向' }), '「確認方向」沒過。步驟表沒寫這一步沒過要退回哪裡，所以直接停下。');
+  assert.equal(say({ why_stopped: 'not_finished', step: '實作' }), '「實作」沒做完，原因在下面。');
+  assert.equal(say({ why_stopped: 'not_pressed', step: '合併' }), '在等你按〔合併〕，原因在下面。');
+  assert.equal(say({ why_stopped: 'no_way_back', step: '交接' }, { merged: true }), '程式已經合併進主分支。「交接」沒過，步驟表沒寫這一步沒過要退回哪裡，所以停下。');
+  assert.equal(say({ why_stopped: 'not_finished', step: '交接' }, { merged: true }), '程式已經合併進主分支，只剩「交接」沒做完，原因在下面。');
+  // 後端算不出原因時不猜，尤其不寫次數用完。
+  assert.equal(say({ why_stopped: null, how: 'not_passed' }), '這一步沒過。');
+  assert.equal(say({ why_stopped: null, how: 'not_finished' }), '這一步沒做完，原因在下面。');
+});
+
+test('〔重試〕〔跳過〕〔暫停〕旁邊寫的：從哪一步重來、多哪一件剩事、AI 會不會停', () => {
+  assert.equal(retryNote({ step: '審程式', retry_from: '實作' }), '〔重試〕：退回「實作」，從那一步起重做一輪。');
+  assert.equal(retryNote({ step: '交接', retry_from: '交接' }), '〔重試〕：只重做「交接」這一步。');
+  assert.equal(retryNote({ step: null, retry_from: null }), null);
+  assert.deepEqual(skipSay({ skip: 'handoff', step: '交接' }), ['跳過交接，記成剩下的事', '〔跳過交接〕：工作往下走到「收尾」，那裡多一件「交接沒寫成」等你決定；處理完，這件工作才算結束。']);
+  assert.match(skipSay({ skip: 'cleanup' })[1], /資料夾與 GitHub 上的分支都留著.*「資料夾與分支沒清」等你決定/);
+  assert.equal(skipSay({ skip: 'other', step: '通知' })[0], '跳過「通知」，記成剩下的事');
+  for (const state of ['working', 'ai_gone']) assert.match(pauseNote({ state }), /^〔暫停〕：AI 停下來，做到一半的留著/);
+  for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕再按〔開始〕。');
 });

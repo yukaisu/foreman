@@ -416,6 +416,7 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .lc .l2 .tx .n{margin-right:6px}
 .lc .was,.lc .got{grid-template-columns:64px minmax(0,1fr)}
 .pf{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
+.pf .foot-note{color:var(--fg)}
 .pf textarea{width:100%;min-height:64px;resize:vertical;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:7px 9px}
 
 /* 寬 640 以下：左欄不顯示，頁頂多〔選單〕，記一句換到第二行 */
