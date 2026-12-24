@@ -707,7 +707,7 @@ impl Reader {
     }
 
     /// 你同意合的那幾版，照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、
-    /// 〔先同意合併〕還勾著時的（`grants` 的 merge 那格）、程式併主分支後推的（`prs.carried_head`）。
+    /// 〔先同意合併〕還勾著時的、〔做到好〕開著時過合併那關的（`grants` 的 merge、through 兩格）、程式併主分支後推的（`prs.carried_head`）。
     /// 能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
     pub fn approved_heads(&self, job: JobId) -> Result<Vec<String>, StoreError> {
         let row: Option<(Option<String>, Option<String>)> = self
@@ -718,18 +718,16 @@ impl Reader {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let granted: Option<String> = self
+        let granted: Vec<String> = self
             .conn
-            .query_row(
-                "SELECT head FROM grants WHERE job_id = ?1 AND what = 'merge' AND given = 1",
-                [job],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
+            .prepare(
+                "SELECT head FROM grants WHERE job_id = ?1 AND what IN ('merge', 'through') AND given = 1 AND head IS NOT NULL",
+            )?
+            .query_map([job], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         let (approved, carried) = row.unwrap_or((None, None));
         let mut out = Vec::new();
-        for h in [approved, granted, carried].into_iter().flatten() {
+        for h in approved.into_iter().chain(granted).chain(carried) {
             if !out.contains(&h) {
                 out.push(h);
             }
@@ -738,17 +736,15 @@ impl Reader {
     }
 
     /// 合併那格能不能把「程式自己併主分支做出的那一版」當成你同意的（派工單的 `carried_allowed`）。
-    /// 你取消勾〔先同意合併〕（`grants` 的 merge 那格 `given = 0`）之後沒再按過〔合併〕（`prs.approved_at` 比取消早或沒有）→ 不能：
+    /// 你收回同意（〔先同意合併〕取消勾、〔做到好〕按了停，`grants` 的 merge、through 兩格都沒開著）之後沒再按過〔合併〕（`prs.approved_at` 比最晚那次取消早或沒有）→ 不能：
     /// 照 015 的 `prs` 註解，收回同意要有用。其他時候能（之前同意的那一版合併那格會另外查）。
     pub fn carried_allowed(&self, job: JobId) -> Result<bool, StoreError> {
-        let grant: Option<(i64, Millis)> = self
-            .conn
-            .query_row(
-                "SELECT given, at FROM grants WHERE job_id = ?1 AND what = 'merge'",
-                [job],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let (any_on, last_off): (bool, Option<Millis>) = self.conn.query_row(
+            "SELECT coalesce(max(given), 0), max(CASE WHEN given = 0 THEN at END) FROM grants \
+             WHERE job_id = ?1 AND what IN ('merge', 'through')",
+            [job],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         let pressed: Option<Millis> = self
             .conn
             .query_row(
@@ -758,9 +754,10 @@ impl Reader {
             )
             .optional()?
             .flatten();
-        Ok(match grant {
-            Some((0, at)) => pressed.is_some_and(|p| p > at),
-            _ => true,
+        // 兩格任一個開著就能；都關著，拿最晚的取消時間比。兩格都沒有列照舊能。
+        Ok(match (any_on, last_off) {
+            (true, _) | (false, None) => true,
+            (false, Some(at)) => pressed.is_some_and(|p| p > at),
         })
     }
 

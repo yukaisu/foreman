@@ -282,6 +282,8 @@ mod store_single_writer;
 mod store_stage_four;
 #[path = "../store_start.rs"]
 mod store_start;
+#[path = "../store_through.rs"]
+mod store_through;
 #[path = "../store_web_marks.rs"]
 mod store_web_marks;
 #[path = "../stuck_hundred.rs"]
