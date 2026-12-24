@@ -266,7 +266,7 @@ impl Launcher for ClaudeCode {
     }
 
     /// 開場那行抄登入方式與模型；對話快滿整理過一次記一筆；額度事件一律抄一份 `Quota`，最上層被拒時另外抄狀態（`claude-check` 用）；
-    /// 結果行是 Claude Code 自己回報出錯時抄三個原值（怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`），
+    /// 結果行是 Claude Code 自己回報出錯時照抄原值（`AiError`；怎樣算出錯看 `claude_error`，請 AI 改表改到放棄那種也抄），
     /// 狀態碼又是 429 時另記一筆撞額度；助手訊息寫了用量上限也記一筆撞額度（`usage_limit`）。
     fn notes(&self, text: &str) -> Vec<Note> {
         let Ok(value) = serde_json::from_str::<Value>(text.trim_end_matches(['\n', '\r'])) else {
@@ -309,7 +309,9 @@ impl Launcher for ClaudeCode {
                     api_error_status: status,
                     startup_failure_reason: field(&value, "startup_failure_reason"),
                     rate_limit: None,
-                    terminal_reason: field(&value, "terminal_reason"),
+                    // 模型判斷沒開著的不抄這一欄，就不會被當成斷線（`AiError::outage`）：沒人判動作時不能再叫 AI。
+                    terminal_reason: field(&value, "terminal_reason")
+                        .filter(|_| never_checked(&value).is_none()),
                     api_error: field(&value, "api_error"),
                 })];
                 if status == Some(429) {

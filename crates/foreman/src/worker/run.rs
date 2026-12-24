@@ -203,7 +203,7 @@ struct Said {
 }
 
 impl Said {
-    /// 記一筆。出錯原值只記第一筆結果行的：之後的結果行當一般輸出（跟 `Seen::result` 同一條規則），由呼叫的一方判。
+    /// 記一筆。出錯原值只記拿來判的那筆結果行的（`first_result`，由呼叫的一方判）：前一筆不算數的會被換掉。
     fn note(&mut self, note: Note, first_result: bool) {
         match note {
             Note::ApiKeySource(s) => {

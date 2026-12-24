@@ -174,7 +174,9 @@ fn everything_else_stops_at_once() {
     };
     let unknown = "init; line result-connection-refused | sed s/connection_failed/something_new/";
     let raw = "Claude Code 回報出錯";
-    let rows: [(&str, String, &str); 8] = [
+    let judge_off = r#"init; line result-api-500 | sed 's/"permission_denials":\[\]/"permission_denials":[{"tool_name":"Bash","auto_mode_unchecked":"no_check_in_session"}]/'"#;
+    let rows: [(&str, String, &str); 9] = [
+        ("judge-off", judge_off.into(), raw),
         ("logged-out", "init; line result-logged-out".into(), raw),
         ("s401", status(401), raw),
         ("s400", status(400), raw),
@@ -239,10 +241,12 @@ fn an_outage_and_a_bad_form_each_get_one_try() {
 fn waiting_is_visible_and_what_you_say_is_delivered() {
     let uuid = chat_uuid(3);
     let second = format!(
-        r#"init; while [ ! -e "$D/go" ]; do sleep 0.05; done; IFS= read -r said; printf '%s' "$said" > "$D/said"
+        r#"init; while [ ! -e "$D/go" ]; do sleep 0.05; done; line assistant-tool-use
+while [ ! -e "$D/go2" ]; do sleep 0.05; done; IFS= read -r said; printf '%s' "$said" > "$D/said"
 printf '{{"type":"user","isReplay":true,"uuid":"{uuid}"}}\n'; echo a > a.txt; pass '{LIST_A}'"#
     );
-    let mut c = case("say", &[BROKE_500, &second]);
+    let first = "init; line assistant-text-handmade; line result-api-500";
+    let mut c = case("say", &[first, &second]);
     c.order.outage_wait_ms = Some(1_500);
     write_order(&c.dir, &c.order).unwrap();
     let worker = start_worker(&c.dir);
@@ -256,7 +260,11 @@ printf '{{"type":"user","isReplay":true,"uuid":"{uuid}"}}\n'; echo a > a.txt; pa
     };
     write_say(&c.dir, &line).unwrap();
     wait_until(limit, "接回後換掉", || c.doing() == "接著做");
+    // 第一次說過話的，接回後還是看得到新的動作。
     std::fs::write(c.top.join("go"), "").unwrap();
+    let action = "Check whether a.txt already exists";
+    wait_until(limit, "寫 AI 在做的動作", || c.doing() == action);
+    std::fs::write(c.top.join("go2"), "").unwrap();
     let ran = worker.wait();
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     passed(&read_finish(&c.dir).unwrap().unwrap());
@@ -285,11 +293,16 @@ printf '{{"type":"user","isReplay":true,"uuid":"{uuid}"}}\n'; echo a > a.txt; pa
     assert_eq!((c.starts().as_str(), &f.ai_error), ("1", &None));
 }
 
-/// 接回時 AI 起不來（第一次把自己刪了）：停下，原因說是接回時。
+/// 接回時 AI 起不來（斷線那次把自己刪了）：停下，原因說是接回時；更早那次交的文字還在。
 #[test]
 fn failing_to_start_again_says_so() {
-    let c = case("gone", &[&format!(r#"rm "$D/claude"; {BROKE_500}"#)]);
+    let bad =
+        r#"init; line result-form-full-handmade | sed 's/"why": "那個功能拿掉了"/"why": ""/'"#;
+    let c = case("gone", &[bad, &format!(r#"rm "$D/claude"; {BROKE_500}"#)]);
     let f = c.run();
     let text = reason(&f);
     assert!(text.starts_with("斷線後接回時 AI 起不來："), "{text}");
+    assert_eq!(c.starts(), "2");
+    assert!(f.form.unwrap().texts[0].body.contains("加匯出指令"));
+    assert_eq!(f.criteria_check.unwrap().len(), 1);
 }
