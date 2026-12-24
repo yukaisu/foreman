@@ -1,9 +1,9 @@
 # foreman 開 PR 的步驟
 
-GitHub 的自動檢查每跑一輪就扣帳號的分鐘數。PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的），合進 main 之後攢一批跑大檢查（`full.yml`，全部跑一遍，最快每 4 小時一輪，main 最新那筆還沒測過才跑；可能在 GitHub，也可能在自己的電腦跑，看 `node scripts/batch.mjs status` 就好）。PR 在「草稿」狀態時小檢查整個跳過，標成可以審才跑，所以開 PR 照下面走。
+GitHub 的自動檢查每跑一輪就扣帳號的分鐘數。PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的；repo 是私人時不跑 Rust 測試，省分鐘數），合進 main 之後攢一批跑大檢查（`full.yml`，全部跑一遍，最快每 4 小時一輪，main 最新那筆還沒測過才跑；可能在 GitHub，也可能在自己的電腦跑，看 `node scripts/batch.mjs status` 就好）。PR 在「草稿」狀態時小檢查整個跳過，標成可以審才跑，所以開 PR 照下面走。
 
 1. **開 PR 一律帶 `--draft`**：`gh pr create --draft --title … --body-file …`。
-2. **每次推之前，在本機跑一次小檢查**：`bash scripts/checks.sh small`，結束碼 0 才推。它自己看改到哪些檔、決定跑什麼；同一份內容跑過就不用再跑（送審查、鎖住的驗收裡有它時，那一次就算）。
+2. **每次推之前，在本機跑一次小檢查**：`bash scripts/checks.sh small`，結束碼 0 才推。repo 是私人時 GitHub 那輪不跑 Rust 測試，這次沒跑就等於合併前沒人跑過。它自己看改到哪些檔、決定跑什麼；同一份內容跑過就不用再跑（送審查、鎖住的驗收裡有它時，那一次就算）。
    它拿 `origin/main` 比，久沒更新就先 `git fetch origin`。它會把每一步都跑完再一起列哪幾步紅；只想看會跑什麼加 `--list`。
    先跑 `command -v cargo; command -v node`，兩個都印出路徑就不用補。要分開查：寫成 `command -v cargo node` 時只要找到一個就算成功。
    有一個沒印出路徑（例如重啟過的背景對話）才跑：

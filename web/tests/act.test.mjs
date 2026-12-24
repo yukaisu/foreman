@@ -91,6 +91,15 @@ test('B25 勾上要按兩下，取消勾一下就送', async () => {
   assert.deepEqual(sent.map((b) => b.input), [{ on: true }, { on: false }]);
 });
 
+test('B83〔做到好〕要按兩下，〔停〕一下就送', async () => {
+  const key = (variant, on) => ({ code: 'B83', variant, job: view.snapshot.jobs[0], input: { on } });
+  assert.equal(await press(key('做到好', true)), 'armed');
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(key('做到好', true)), 'ok');
+  assert.equal(await press(key('停', false)), 'ok');
+  assert.deepEqual(sent.map((b) => [b.action, b.input]), [['job_through', { on: true }], ['job_through', { on: false }]]);
+});
+
 test('要按兩下的：過了 3 秒變回原字（重畫一次），再按又是第一下', async () => {
   await press(approve());
   const before = redraws;

@@ -13,6 +13,7 @@ import {
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
   deniedAct, deniedWho,
+  THROUGH_STOP, throughLine, throughStopText, throughSure,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -605,4 +606,47 @@ test('沒審過那格：幾個、審查寫在哪、按合併還是先勾，各�
   ]);
   assert.match(unreviewedText(1, 'press')[1], /^程式審查沒看過這個，.*按〔合併〕後會先查/);
   assert.match(unreviewedText(1, 'ahead')[1], /勾了〔檢查過了就自己合〕，合之前會先查/);
+});
+
+// ---- 〔做到好〕----
+
+const press83 = (ahead, over = {}) => ({ state: 'working', waits_for: null, you: null, buttons: { B83: { can: true, ahead } }, ...over });
+const LAST = '檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。';
+
+test('throughSure：做到好的確認句只寫這件後面還有的關卡', () => {
+  const rows = [
+    ['還沒開始、改畫面', press83(['confirm_direction', 'mockup', 'approve_plan'], { state: 'not_started' }), `會馬上開始。方向還是會問你一次。之後示意圖不再給你看，計畫審過就往下做；${LAST}`],
+    ['還沒開始、還在等', press83(['confirm_direction', 'approve_plan'], { state: 'not_started', waits_for: { until: NOW + 1 } }), `等到了就開始。方向還是會問你一次。之後計畫審過就往下做；${LAST}`],
+    ['停在示意圖', press83(['mockup', 'approve_plan'], { state: 'needs_you', you: { kind: 'mockup' } }), `示意圖不再給你看，計畫審過就往下做；${LAST}`],
+    ['過了方向、不改畫面', press83(['approve_plan']), `計畫審過就往下做；${LAST}`],
+    ['停在核准計畫', press83(['approve_plan'], { state: 'needs_you', you: { kind: 'approve_plan' } }), `這份計畫就算你核准了；${LAST}`],
+    ['過了方向、風險低（計畫不停）', press83([]), LAST],
+    ['小修停在〔開始〕', press83(['confirm_start'], { state: 'needs_you', you: { kind: 'confirm_start' } }), `AI 寫好要改什麼，照舊等你看過按〔開始〕。之後${LAST}`],
+    ['後端沒給 ahead', { state: 'working', buttons: { B83: { can: true } } }, LAST],
+  ];
+  for (const [name, job, want] of rows) assert.equal(throughSure(job), want, name);
+});
+
+test('throughStopText：停在合併的原因每種一句，有原話的接在後面，不認得的寫停在合併', () => {
+  const say = (why, raw = null) => throughStopText({ why, raw });
+  assert.match(say('not_latest'), /會合進這個舊版.*〔退回去修〕.*做到好會跟著停.*主分支動過.*〔送回去修〕/);
+  assert.equal(say('not_reviewed'), '最後一次改完之後，還沒有另一個 AI 審過');
+  assert.equal(say('criteria_changed'), '審過之後你改了完成條件');
+  assert.equal(say('old_table'), '這件是照舊的步驟表做的，判斷不了該不該先給你看');
+  assert.equal(say('guarded', '.github/workflows/ci.yml'), '改到自動檢查的設定：.github/workflows/ci.yml');
+  assert.equal(say('guarded'), '改到自動檢查的設定或檢查腳本');
+  assert.equal(say('look_first', '改到登入檢查'), '審的人說要先給你看——改到登入檢查');
+  assert.equal(say('look_first'), '審的 AI 沒說要不要先給你看');
+  assert.equal(say('others'), 'PR 裡有別人推的提交，沒有審過');
+  for (const why of ['other', '以後多的', 'constructor', undefined]) assert.equal(say(why), '停在合併，等你按', String(why));
+  // 每種各寫各的，不會兩種原因同一句。
+  assert.equal(new Set(Object.keys(THROUGH_STOP).map((k) => say(k))).size, Object.keys(THROUGH_STOP).length);
+});
+
+test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎麼停；沒開不寫', () => {
+  const job = (through, place = 'this_week') => ({ place, through });
+  assert.equal(throughLine(job(null), TZ), null);
+  assert.equal(throughLine(job({ at: NOW, stopped: null }), TZ), `開著（${clock(NOW, TZ)} 起）`);
+  assert.equal(throughLine(job({ at: NOW, stopped: { why: 'criteria_changed', raw: null } }), TZ), '停下來了：審過之後你改了完成條件');
+  assert.equal(throughLine(job({ at: NOW, stopped: null }, 'paused'), TZ), '開著，移回本週才接著做；要停先移回本週。');
 });

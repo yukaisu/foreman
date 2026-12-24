@@ -11,9 +11,9 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Act, Actor, By, CheckResult, Edit, EditAct, ItemVerdict, JobId, Ledger, LedgerAct, Millis,
-    Move, MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish, Read, Shelf, Skipped,
-    UpgradeOpening, UpgradeWrite, Words,
+    Act, Actor, By, CheckResult, Edit, EditAct, GrantAct, GrantWhat, ItemVerdict, JobId, Ledger,
+    LedgerAct, Millis, Move, MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish,
+    Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Status};
@@ -136,6 +136,55 @@ when = [{ fact = "risk", op = "ne", value = "low" }]
 id = "code"
 kind = "ai"
 prompt = "p/a.md"
+"#;
+
+/// 開著〔做到好〕走到合併的：確認方向 → 實作 → 審程式 → 合併。有沒有改到檢查設定那兩樣直接給，不走真的收回改動。
+const THROUGH_FLOW: &str = r#"format = 8
+name = "through"
+title = "做到好"
+
+[facts.guarded]
+type = "string"
+given = true
+
+[facts.outside]
+type = "bool"
+given = true
+
+[[step]]
+id = "brief"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["direction"]
+gives_criteria = true
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "方向確認"
+ask = "confirm_direction"
+reject_to = "brief"
+locks_criteria = true
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["pr"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["review"]
+checks_criteria = true
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+reject_to = "code"
 "#;
 
 /// 第一步就是方向確認、而且沒寫退回到哪一步：照表退回會取消整件，〔改方向〕要畫成按不動。
@@ -739,7 +788,50 @@ impl World {
         w.wrapping();
         w.small_fix();
         w.after_merge();
+        w.through();
         w
+    }
+
+    /// 按過〔做到好〕的一件，停在合併：審的 AI 說要先給你看。跟 `merging` 一樣開在最後面。
+    fn through(&mut self) {
+        self.at(310);
+        let id = self.open_with(
+            "through_merge",
+            "登入頁多一顆記住我",
+            THROUGH_FLOW,
+            true,
+            |j| {
+                j.given.extend([
+                    ("guarded".to_string(), Fact::Str(String::new())),
+                    fact_bool("outside", false),
+                ]);
+            },
+        );
+        let items = ["下次打開不用再登入", "登出之後就不記得"];
+        self.pass(
+            id,
+            criteria(&items),
+            json!({"want": "登入頁多一顆〔記住我〕"}),
+        );
+        self.at(300);
+        let seen = readable(self.reader.job(id).unwrap().unwrap()).row.version;
+        let act = GrantAct {
+            job: id,
+            what: GrantWhat::Through,
+            on: true,
+            head: None,
+            actor: Actor::Web { seen },
+            check: None,
+        };
+        self.h.grant(act).unwrap();
+        self.approve(id);
+        self.at(200);
+        self.pass(id, Report::default(), json!({}));
+        self.pr(id, 67, "mergeable", 60);
+        self.exec("UPDATE prs SET latest = 1 WHERE job_id = ?1", [id]);
+        self.at(5);
+        let said = json!({"look_first": "改到登入檢查"});
+        self.pass(id, judged(&[Verdict::Met, Verdict::Met]), said);
     }
 
     /// 合併那一段的三件：缺的只是你按〔合併〕、等檢查時有人在 GitHub 上先合了、停在合併但原因是別的。

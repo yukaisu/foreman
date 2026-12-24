@@ -7,7 +7,10 @@
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
 use super::risk::{self, RiskSet};
 use super::said::{LineRow, TextRow};
-use super::{HistoryRow, ItemRow, JobId, Millis, Read, ReportRow, RunRow, StoreError, UpgradeRow};
+use super::{
+    HistoryRow, ItemRow, JobId, Millis, Read, Readable, ReportRow, RunRow, StoreError, ThroughStop,
+    UpgradeRow,
+};
 use foreman_core::snapshot::Frozen;
 use rusqlite::{OptionalExtension, Row};
 use std::collections::BTreeMap;
@@ -38,6 +41,15 @@ pub struct PrRow {
     pub approved_head: Option<String>,
     /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title}]`）。
     pub others: String,
+}
+
+/// 一格授權（`grants` 表）；`head` 是勾 merge、做到好自己過合併那關時 PR 那一版。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantRow {
+    pub what: String,
+    pub given: bool,
+    pub head: Option<String>,
+    pub at: Millis,
 }
 
 /// 收尾連不上、正在重試的一件（`Snap::tidies_failing`）。
@@ -171,8 +183,7 @@ pub struct Side {
     pub lines: Vec<LineRow>,
     pub mockup: Option<MockupRow>,
     pub pr: Option<PrRow>,
-    /// （哪一格授權, 給了沒, 勾 merge 時 PR 那一版）。
-    pub grants: Vec<(String, bool, Option<String>)>,
+    pub grants: Vec<GrantRow>,
     pub snooze: Option<SnoozeRow>,
     pub seen_at: Option<Millis>,
     pub output_dir: Option<String>,
@@ -286,6 +297,14 @@ impl<'a> Snap<'a> {
     /// 一則回報；沒有回 `None`。
     pub fn report(&self, id: i64) -> Result<Option<ReportRow>, StoreError> {
         self.reader.report(id)
+    }
+
+    /// 做到好停在合併是因為什麼（規則正本是 `store::through_stop`）；步驟表讀不出來是 `None`。
+    pub fn through_stop(&self, r: &Readable) -> Result<Option<ThroughStop>, StoreError> {
+        let Some(table) = r.table.as_ref() else {
+            return Ok(None);
+        };
+        super::through_stop(&self.reader.conn, r.row.id, table, &r.row.job)
     }
 
     /// 一件工作每種能給人看的文字最後一份。
@@ -502,9 +521,14 @@ impl<'a> Snap<'a> {
             },
         )?;
         put(
-            &format!("SELECT job_id, what, given, head FROM grants WHERE job_id {THESE}"),
+            &format!("SELECT job_id, what, given, head, at FROM grants WHERE job_id {THESE}"),
             &|s, r| {
-                s.grants.push((r.get(1)?, r.get(2)?, r.get(3)?));
+                s.grants.push(GrantRow {
+                    what: r.get(1)?,
+                    given: r.get(2)?,
+                    head: r.get(3)?,
+                    at: r.get(4)?,
+                });
                 Ok(())
             },
         )?;

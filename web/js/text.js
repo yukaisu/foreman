@@ -746,6 +746,7 @@ export const RETRY_ACTION = {
 export const RETRY_AFTER_YOU = {
   pr_merge: ['按過', '合併'],
   pr_merge_agree: ['勾過', '檢查過了就自己合'],
+  job_through: ['按過', '做到好'],
 };
 export const retryName = (action) => own(RETRY_ACTION, action)?.[0] ?? String(action ?? '這一步');
 export const retryBy = (r) => own(RETRY_AFTER_YOU, r?.after_you);
@@ -762,6 +763,55 @@ export function retrySentence(r, now, timeZone) {
 
 // 「最晚」那行：停下後卡上照現有規則給按鈕，這裡不寫按鈕名。
 export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, timeZone)} 還不行就停下，移到「等你」。`;
+
+// ---- 〔做到好〕（B83；每件的 through）----
+
+// 停在合併、沒自己合的原因（`through.stopped.why`）→ [沒有原話時的句子, 有原話時接在前面的字]。
+// 格式說明「### `through`」那段 `why` 的第二份（format-sync 測試比代號）。不認得的當 other。
+export const THROUGH_STOP = {
+  not_latest: ['PR 上的不是最新那一版，按〔合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停；主分支動過、合不成的，先按〔送回去修〕，再按〔退回去修〕'],
+  not_reviewed: ['最後一次改完之後，還沒有另一個 AI 審過'],
+  criteria_changed: ['審過之後你改了完成條件'],
+  old_table: ['這件是照舊的步驟表做的，判斷不了該不該先給你看'],
+  guarded: ['改到自動檢查的設定或檢查腳本', '改到自動檢查的設定：'],
+  look_first: ['審的 AI 沒說要不要先給你看', '審的人說要先給你看——'],
+  others: ['PR 裡有別人推的提交，沒有審過'],
+  other: ['停在合併，等你按'],
+};
+export function throughStopText(stopped) {
+  const [bare, lead] = own(THROUGH_STOP, stopped?.why) ?? THROUGH_STOP.other;
+  const raw = typeof stopped?.raw === 'string' ? stopped.raw.trim() : '';
+  return lead && raw ? `${lead}${raw}` : bare;
+}
+
+// 開著從幾點起；沒開、時間讀不懂是 null。
+export const throughSince = (job, timeZone) => (isTime(job?.through?.at) ? `${clock(job.through.at, timeZone)} 起` : null);
+
+// 摘要最上面「做到好」那格：停下的原因、開著，或移出本週了要怎麼接著做、怎麼停。沒開是 null。
+export function throughLine(job, timeZone) {
+  const since = throughSince(job, timeZone);
+  if (!since) return null;
+  if (job.place !== 'this_week') return '開著，移回本週才接著做；要停先移回本週。';
+  return job.through.stopped ? `停下來了：${throughStopText(job.through.stopped)}` : `開著（${since}）`;
+}
+
+// 按〔做到好〕第一下之後那句：只寫這件後面還有的關卡（後端給的 `buttons.B83.ahead`）。
+export function throughSure(job) {
+  const ahead = job.buttons?.B83?.ahead;
+  const has = (gate) => Array.isArray(ahead) && ahead.includes(gate);
+  const asks = [
+    job.state === 'not_started' ? (job.waits_for ? '等到了就開始。' : '會馬上開始。') : '',
+    has('confirm_direction') ? '方向還是會問你一次。' : '',
+    has('confirm_start') ? 'AI 寫好要改什麼，照舊等你看過按〔開始〕。' : '',
+  ].join('');
+  const passes = [
+    has('mockup') ? '示意圖不再給你看' : null,
+    // 停在核准計畫時按下去，眼前這份當場過。
+    !has('approve_plan') ? null : job.you?.kind === 'approve_plan' ? '這份計畫就算你核准了' : '計畫審過就往下做',
+  ].filter(Boolean).join('，');
+  const then = has('confirm_direction') || has('confirm_start') ? '之後' : '';
+  return `${asks}${then}${passes ? `${passes}；` : ''}檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。`;
+}
 
 // ---- AI 被擋下的動作（面板的 denied）----
 // 終端機的 `foreman job show` 另有一份一樣的對照（cmd_job/text.rs 的 denied_lines），兩邊的測試都照 denied-said.json 比。

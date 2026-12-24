@@ -5,6 +5,7 @@
 #                                真瀏覽器檢查改到畫面才跑。
 #   --base <提交>                拿哪一版比出「這次改了什麼」；沒給用 origin/main，比不出來就當成全部改了。
 #                                有給卻比不出來，結束碼 2：在 GitHub 上那代表程式抓得不夠深，不能當成什麼都沒改。
+#   --no-tests                   不跑 Rust 測試，其他照跑。只有 GitHub 上收（ci.yml 在 repo 是私人時帶），本機帶了結束碼 2。
 # bash scripts/checks.sh full    大檢查：每一項都跑，在主分支上跑。
 #   測試、網頁測試、瀏覽器紅了再跑一次（機器忙時偶爾會紅），第二次過就算過，結果寫「第一次紅」；兩次都紅就是真的紅。
 #   排版、clippy、行數不再跑：同樣的內容結果一定一樣。
@@ -20,7 +21,7 @@ set -uo pipefail
 usage() {
   rm -f "$out/result.txt" # 帶了 --list 時下面沒刪；參數錯的不能留著上一次的「全過」
   echo "$1" >&2
-  echo "用法：bash scripts/checks.sh small [--base <提交>] [--no-browser] [--list]" >&2
+  echo "用法：bash scripts/checks.sh small [--base <提交>] [--no-browser] [--no-tests] [--list]" >&2
   echo "      bash scripts/checks.sh full [--no-browser] [--list]" >&2
   exit 2
 }
@@ -33,6 +34,7 @@ mode=${1:-}
 case "$mode" in small | full) shift ;; *) usage "第一個參數要是 small 或 full" ;; esac
 base=""
 browser=yes
+tests=yes
 list=no
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,6 +45,12 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --no-browser) browser=no; shift ;;
+    --no-tests)
+      # 只給 GitHub 用（那台每分鐘要錢）：測試在推之前的本機跑過，合併後的大檢查再跑。本機少跑了就沒有人跑。
+      [ "$mode" = small ] && [ "${GITHUB_ACTIONS:-}" = true ] || usage "--no-tests 只有 GitHub 上的 small 用得到"
+      tests=no
+      shift
+      ;;
     --list) list=yes; shift ;;
     *) usage "不認得的參數：$1" ;;
   esac
@@ -71,7 +79,7 @@ if [ "$mode" = small ]; then
   if find_changed; then
     echo "這次改到 $(tr -cd '\0' < "$tmp/changed" | wc -c) 個檔（跟 ${base:-origin/main} 比）"
     grep -zqE "$UI" "$tmp/changed" || ui=no
-    if ! node scripts/long-tests.mjs < "$tmp/changed" > "$tmp/skip"; then
+    if [ "$tests" = yes ] && ! node scripts/long-tests.mjs < "$tmp/changed" > "$tmp/skip"; then
       echo "挑不出有關的測試檔，久的全跑"
       : > "$tmp/skip"
     fi
@@ -85,7 +93,7 @@ if [ "$mode" = small ]; then
 fi
 
 joined() { awk 'NR > 1 { printf "、" } { printf "%s", $0 }'; }
-if [ "$mode" = small ]; then
+if [ "$mode" = small ] && [ "$tests" = yes ]; then
   if node scripts/long-tests.mjs --names > "$tmp/names"; then
     grep -vxF -f "$tmp/skip" "$tmp/names" > "$tmp/picked"
     echo "久的測試檔挑到 $(wc -l < "$tmp/picked") 個：$(joined < "$tmp/picked")"
@@ -159,18 +167,25 @@ step() {
 }
 same() { "$@"; }
 
+# 設定檔放哪（XDG_CONFIG_HOME）每次換成新的空資料夾：GitHub 的機器有設這個變數、自己的電腦多半沒有，
+# 不一致的話，靠它才過的測試只有一邊會紅。不能指到真的 ~/.config，有的測試會寫進去。
+rust_tests() {
+  local config
+  config=$(mktemp -d "$tmp/config.XXXXXX") || return 1
+  XDG_CONFIG_HOME=$config bash scripts/test-parallel.sh "$@"
+}
 run_tests() {
   rm -f "$red" "$again"
-  if [ -s "$tmp/skip" ]; then bash scripts/test-parallel.sh --skip "$tmp/skip"; else bash scripts/test-parallel.sh; fi
+  if [ -s "$tmp/skip" ]; then rust_tests --skip "$tmp/skip"; else rust_tests; fi
 }
 # 說得出是哪幾個檔紅，才只重跑那幾個；編譯失敗、文件範例沒過這種說不出檔名的，整步重跑，不能拿空名單當成過。
 rerun_tests() {
   if [ -s "$red" ] && ! grep -qx '\*' "$red"; then
     mv "$red" "$again"
-    bash scripts/test-parallel.sh --only "$again"
+    rust_tests --only "$again"
   else
     rm -f "$red"
-    bash scripts/test-parallel.sh
+    rust_tests
   fi
 }
 web_tests() { node --test web/tests/*.test.mjs; }
@@ -183,12 +198,12 @@ real_browser() {
 if [ "$list" = no ]; then mkdir -p "$out"; fi
 step 排版 - cargo fmt --all --check
 step clippy - cargo clippy --workspace --all-targets --locked -- -D warnings
-step 測試 rerun_tests run_tests
+left=() # 沒跑的，一件一行
+if [ "$tests" = yes ]; then step 測試 rerun_tests run_tests; else left+=("沒跑：Rust 測試，推之前在本機跑、合併後的大檢查再跑"); fi
 step 控制程式行數 - bash scripts/control-lines.sh
 step 網頁測試 same web_tests
-left=""
 if [ "$browser" = no ]; then
-  if [ "$mode" = full ]; then left="沒跑：瀏覽器"; elif [ "$ui" = yes ]; then left="沒跑：瀏覽器，本機與大檢查會跑"; fi
+  if [ "$mode" = full ]; then left+=("沒跑：瀏覽器"); elif [ "$ui" = yes ]; then left+=("沒跑：瀏覽器，本機與大檢查會跑"); fi
 else
   if [ "$ui" = yes ]; then step 瀏覽器配假資料 same node scripts/web-check.mjs; fi
   if [ "$mode" = full ]; then
@@ -199,12 +214,12 @@ fi
 
 if [ "$list" = yes ]; then
   echo "會跑：$(printf '%s\n' "${names[@]}" | joined)"
-  if [ -n "$left" ]; then echo "$left"; fi
+  if [ ${#left[@]} -gt 0 ]; then printf '%s\n' "${left[@]}"; fi
   exit 0
 fi
 
 if [ ${#bad[@]} -eq 0 ]; then last=全過; else last="紅：$(printf '%s\n' "${bad[@]}" | joined)"; fi
-if [ -n "$left" ]; then done_steps+=("$left"); fi
+done_steps+=("${left[@]}")
 printf '%s\n' "${done_steps[@]}" "$last" > "$out/result.txt.new"
 mv "$out/result.txt.new" "$out/result.txt"
 echo "==== 結果"
