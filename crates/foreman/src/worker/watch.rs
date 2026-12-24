@@ -248,6 +248,9 @@ pub struct Config {
     /// 派工單裡「AI 交了結果後最多再等它多久」（毫秒）；`None` 用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。
     /// 只有版本檢查的測試會給值（`cmd_claude_check::short_linger_ms`）。
     pub wait_after_result_ms: Option<u64>,
+    /// 派工單裡「連不上 AI 的伺服器時，隔多久自己接著做一次」（毫秒）；`None` 用工人的預設（`run.rs` 的 `OUTAGE_WAIT`）。
+    /// 版本檢查給 0（不自己接：它自己會整個重驗），測試給短的。
+    pub outage_wait_ms: Option<u64>,
     /// 工人多久回報一次。
     pub beat_every: Duration,
     /// 多久沒回報算過期。
@@ -369,6 +372,7 @@ impl Config {
             quota_pause: true,
             gate: Gate::new(true),
             wait_after_result_ms: None,
+            outage_wait_ms: None,
             // 畫面上「多久沒動」跟著回報走，10 秒夠細；一次回報是換掉一個小檔。量到換檔拖慢機器再調大。
             beat_every: Duration::from_secs(10),
             // 等於連漏 6 次回報。被砍掉的工人靠每秒問系統 1～2 秒就發現，租約只管卡住沒死的，寬一點沒關係。
@@ -1277,6 +1281,7 @@ impl<V: Services> Watcher<V> {
             opened_at,
             interrupted,
             wait_after_result_ms: self.config.wait_after_result_ms,
+            outage_wait_ms: self.config.outage_wait_ms,
             account_limit_ms: None,
             collect: if use_git {
                 CollectKind::Git

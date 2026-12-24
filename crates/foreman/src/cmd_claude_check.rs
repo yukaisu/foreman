@@ -16,9 +16,10 @@
 //! 檢查只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話。每項結果分三種（`Item`）：
 //! 過、沒過（Claude Code 的行為跟以前不一樣）、沒驗成（看得出是環境問題或 AI 沒照題目做，不代表新版壞了）。
 //! 「沒驗成」只收這幾種，其他出錯一律算沒過：
-//! - (a) Claude Code 自己回報出錯、原值落在白名單（`environment_trouble`）：API 回 429 或 5xx、同一段輸出裡額度被拒（`rejected`）。
+//! - (a) Claude Code 自己回報出錯、原值落在白名單（`environment_trouble`）：API 回 429 或 5xx、連不上伺服器、
+//!   同一段輸出裡額度被拒（`rejected`）。
 //!   額度快用完的警告（`allowed_warning`）不算：那時還能用，出錯另有原因。
-//!   沒登入時的原值還沒錄到，錄到前不收（寧可算沒過）。接不回對話、其他起不來一律算沒過。
+//!   沒登入、接不回對話、其他起不來一律算沒過。
 //! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過、在第 12 項以外反問使用者
 //!   （那次執行收成 asked，`judge_asked_back`）。最便宜的模型偶爾會這樣（12-18 真的跑時第 6 項反問「要檢查哪一部分」），
 //!   不代表 Claude Code 壞了。
@@ -379,6 +380,9 @@ pub fn environment_trouble(e: &AiError) -> Option<String> {
         && (status == 429 || (500..=599).contains(&status))
     {
         return Some(format!("Claude Code 回報 API 出錯 {status}（額度或連線）"));
+    }
+    if let Some(what) = e.outage() {
+        return Some(format!("Claude Code 連不上伺服器（{what}）"));
     }
     e.rate_limit
         .as_deref()
@@ -1563,6 +1567,8 @@ impl Bench {
         // 關著也讓起工人前那三關（`worker/gate.rs`）不擋這裡：升版檢查本來就是在驗版本那一關。
         config.quota_pause = false;
         config.wait_after_result_ms = short_linger_ms();
+        // 連不上時不在每一項裡各等一次：算沒驗成，控制程式之後整個重驗。
+        config.outage_wait_ms = Some(0);
         // 題目不附「什麼時候該問」：驗的是 Claude Code 本身，附了的話最便宜的模型會在第 4、6 項這類題目停下來問
         // （真的跑過：第 4 項連兩次問「要照原樣執行嗎」）。只有第 12 項打開（`ask`）。
         config.may_ask = false;

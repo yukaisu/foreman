@@ -6,8 +6,8 @@
 //! 過不過只看 AI 照固定格式填的那張表（結果行的 `structured_output`），不讀它講的話、不讀結束碼、不讀錯誤訊息的文字
 //! （文字換版本會變）。Claude Code 自己回報出錯（額度、連線、接不回對話）一律算「沒做完」停下等人，不算「不過」：
 //! 「不過」會照步驟表退回前面的格子重做，出錯時退回重做不對。
-//! 例外：它請 AI 改結果表改到放棄（`GAVE_UP_FORM`）是 AI 填錯，算讀不懂、請 AI 重交一次。哪幾種出錯值得自動再試，要看過真的額度與連線錯誤
-//! 長什麼樣才分得出來，現在刻意不分。
+//! 例外：它請 AI 改結果表改到放棄（`GAVE_UP_FORM`）是 AI 填錯，算讀不懂、請 AI 重交一次。
+//! 連不上伺服器、伺服器出錯（`AiError::outage`）由工人隔一下接著做一次（`run.rs`），這裡照樣判成沒做完、只多抄原值。
 
 use super::launch::{Launcher, Talk};
 use super::line::Line;
@@ -309,6 +309,8 @@ impl Launcher for ClaudeCode {
                     api_error_status: status,
                     startup_failure_reason: field(&value, "startup_failure_reason"),
                     rate_limit: None,
+                    terminal_reason: field(&value, "terminal_reason"),
+                    api_error: field(&value, "api_error"),
                 })];
                 if status == Some(429) {
                     out.push(Note::QuotaRefused {

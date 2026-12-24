@@ -114,6 +114,10 @@ pub struct Order {
     /// 版本檢查的測試經巡查設定給（`watch.rs` 的 `Config`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_after_result_ms: Option<u64>,
+    /// 連不上 AI 的伺服器時，隔多久自己接著做一次（毫秒）；沒寫用工人的預設（`run.rs` 的 `OUTAGE_WAIT`），0 是不自己接。
+    /// 只有版本檢查（寫 0）與測試會寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outage_wait_ms: Option<u64>,
     /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WORKER_ACCOUNT_LIMIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_limit_ms: Option<u64>,
@@ -797,7 +801,7 @@ pub struct Finish {
     /// 這次執行的起點比過了。沒寫（被砍、舊的結果檔、派工單沒有 `watch`）是沒比過：下一次開始前補比。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compared: bool,
-    /// 這次執行工人自己處理過、沒有停下的事，一件一句（結果讀不懂請 AI 重交）。做成了也留著，查得到多常發生；
+    /// 這次執行工人自己處理過、沒有停下的事，一件一句（結果讀不懂請 AI 重交、連不上伺服器隔一下接著做）。做成了也留著，查得到多常發生；
     /// 控制程式派工不看，`claude-check` 第 10～12 項拿它註記。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub again: Vec<String>,
@@ -966,6 +970,39 @@ pub struct AiError {
     pub startup_failure_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<String>,
+    /// 停下的種類：伺服器或連線出錯、沒登入都是 `api_error`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<String>,
+    /// 沒有狀態碼時是哪一種（`connection_failed`、`no_credential`…）；有狀態碼時 Claude Code 不寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_error: Option<String>,
+}
+
+impl AiError {
+    /// 連不上伺服器、或伺服器自己出錯（等一下多半會好）時，回給人看的一句；其他回 `None`。
+    /// 沒登入（`no_credential`）跟斷線只差 `api_error` 那一欄；沒見過的字一律不算，不亂試。
+    /// 這幾種長相是 2026-12-24 用 2.1.358 接本機假伺服器錄的，`stream_idle_timeout` 是同月真的發生過的。
+    /// 什麼時候加：停下的原因印出 `terminal_reason=api_error`、`api_error` 是別的字，而且查出來是斷線。
+    pub fn outage(&self) -> Option<String> {
+        if self.startup_failure_reason.is_some()
+            || self.terminal_reason.as_deref() != Some("api_error")
+        {
+            return None;
+        }
+        match (self.api_error_status, self.api_error.as_deref()) {
+            (Some(s @ 500..=599), _) => Some(format!("API {s}")),
+            (
+                None,
+                Some(
+                    "connection_failed"
+                    | "unexpected_response"
+                    | "request_timeout"
+                    | "stream_idle_timeout",
+                ),
+            ) => Some("連線斷了".to_string()),
+            _ => None,
+        }
+    }
 }
 
 /// AI 的一行輸出裡，結果檔要照抄的原值（`Launcher::notes`）。工人只記、不判。

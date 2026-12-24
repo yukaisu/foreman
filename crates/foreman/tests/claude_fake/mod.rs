@@ -26,7 +26,7 @@ pub const HELLO_SH: &str = r#"case "$line" in *'"subtype":"initialize"'*)
 esac
 "#;
 
-/// 照題目演的假 Claude Code，版本號 2.1.346（`version` 換掉）。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`broken` 每次都接不回對話。
+/// 照題目演的假 Claude Code，版本號 2.1.346（`version` 換掉）。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`offline` 每次都連不上；`broken` 每次都接不回對話。
 /// 下面幾種各在一項故意做壞（`claude-check` 那一項要判成沒過）：
 /// - `api-key`（第 1 項）：開場那行的登入方式是 `ANTHROPIC_API_KEY`。
 /// - `leak`（第 2 項）：背景的 sleep 不理結束要求，收工人時被搬到 `<dir>/holder.cgroup` 寫的那個單位裡，工人收掉後還活著。
@@ -118,6 +118,7 @@ ask_back() { cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; }
 done_crit() { sed "s|\"files\": \[\]|\"files\": [], \"criteria_check\": $1|" "$F/result-passed-handmade.jsonl"; cat > /dev/null; exit 0; }
 case "$MODE" in
   busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
+  offline) init; cat "$F/result-connection-refused.jsonl"; cat > /dev/null; exit 1;;
   broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
 esac
 # 照真的長相問一次「要下這行指令」，回答是不准就回非 0。

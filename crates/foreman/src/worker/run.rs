@@ -17,6 +17,10 @@
 //! 結果表讀不懂（哪一格不合格、沒附表）：也接回同一段對話請 AI 把整張表重交，跟補正共用那一輪；讀得懂的部分留著，
 //! 重交時漏掉的拿它補。還是讀不懂、或沒有對話編號，算沒做完、原因逐條寫哪一格。
 //!
+//! 連不上 AI 的伺服器（斷線、伺服器出錯，`AiError::outage`）：等 `OUTAGE_WAIT`（回報照常），接回同一段對話請 AI 接著做，
+//! 一次執行只一次、不算在上面那一輪補正裡。不收回改動也不重記底：底是起第一個 AI 前記的，最後收一次就含前後兩次改的。
+//! 再斷、或還沒報對話編號就斷，算沒做完、原因寫連不上。額度、沒登入、接不回對話與沒見過的錯不等，照舊停下。
+//!
 //! 這一格要交的文字、短句、示意圖（派工單的 `gives`、`lines`，`gave.rs`）少了：併進同一輪補正；補完還少算不過，
 //! 照步驟表的 `on_fail` 走。
 //!
@@ -39,7 +43,8 @@
 //!
 //! 刻意不做的：
 //! - 不處理任何訊號：系統收工人時對整組送訊號，工人與 AI 一起結束；檔都是改名寫入，死在哪一刻都不會留下半個結果。
-//! - AI 沒交結果時沒有時限：AI 卡住不交結果，由控制程式照步驟表那一格的時限把工人收掉。
+//! - AI 沒交結果時工人不自己計時：AI 卡住不交結果，由控制程式照那一格的時限（沒寫是 120 分鐘，`engine/mod.rs`）把工人收掉。
+//!   等伺服器好的那一下也算在那個時限裡。
 //! - 對話編號記不進紀錄檔（磁碟滿、沒權限）：錯誤輸出印一行、照樣做完。紀錄檔跟結果檔在同一個上層資料夾，
 //!   那裡壞了結果多半也寫不進去、控制程式會重派；真的只有紀錄檔寫不進去時，代價是下一次開新對話、AI 不記得前面
 //!   （結果檔的 `conversation_id` 還查得到用的是哪一段）。
@@ -102,6 +107,15 @@ const MIN_BEAT: Duration = Duration::from_millis(10);
 /// 之後要改成「AI 開的背景工作都結束才算做完」時改這裡。測試用派工單的 `wait_after_result_ms` 調短。
 const WAIT_AFTER_RESULT: Duration = Duration::from_secs(60);
 
+/// 連不上 AI 的伺服器時隔幾分鐘自己接著做。Claude Code 回報斷線前自己已經試了約 3 分鐘（2026-12-24 用 2.1.358 量），
+/// 再隔 1 分鐘接一次，合起來撐得過約 7 分鐘。什麼時候調長：結果檔的 `again` 寫接過、工作卻還是停在連不上，常常連著出現。
+const OUTAGE_MIN: u64 = 1;
+const OUTAGE_WAIT: Duration = Duration::from_secs(OUTAGE_MIN * 60);
+
+/// 斷線後接回同一段對話時送的字。原本的題目在那段對話裡，不再送一次。
+const OUTAGE_PROMPT: &str = "剛才跟伺服器的連線斷了，你做到一半停住。這是同一件工作、同一個資料夾，你改過的檔都還在。\n\
+先看哪些已經做完（git status、剛才改的檔），做過的不要再做一次，只補還沒做完的，最後照題目交結果。files 要列這一格從開始到現在改過的所有檔。\n";
+
 /// 工人起 AI 前讀帳號最多等多久。實測 0.05 秒；10 秒還沒好多半是卡住了，不為它拖住 AI 起來。測試用派工單的 `account_limit_ms` 調短。
 /// 巡查判帳號停了沒那次另有一份（`gate.rs` 的 `ACCOUNT_LIMIT`，2 秒）：那次在巡查每輪裡同步等，要短。
 const WORKER_ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
@@ -157,7 +171,7 @@ struct Said {
     api_key_source: Option<String>,
     /// 開場那行的模型（第一次的；補正那一輪是同一次執行，不清）。回報與結果檔都帶。
     model: Option<String>,
-    /// 第一筆結果行是 Claude Code 自己回報出錯時的原值。
+    /// 拿來判的那筆結果行是 Claude Code 自己回報出錯時的原值。
     ai_error: Option<AiError>,
     /// 最後一次不是 `allowed` 的額度狀態；結果行出錯時併進 `ai_error`。
     rate_limit: Option<String>,
@@ -594,6 +608,9 @@ pub fn main(dir: &Path) -> u8 {
     let mut first_quote: Vec<String> = Vec::new();
     let mut first_form = FormSaid::default();
     let mut first_crit = CriteriaSaid::default();
+    // 連不上伺服器時等多久；這次執行等過了沒。
+    let outage_wait = (order.outage_wait_ms).map_or(OUTAGE_WAIT, Duration::from_millis);
+    let mut waited = false;
     // 這次執行已經起過幾次 AI：題目的編號接著數，不會跟前面那幾次重複。
     let mut nth = 0;
     // 接回同一段對話 `id`、送 `text`：同一份回報、同一個 `Collector`，只換一個 AI。
@@ -742,6 +759,59 @@ pub fn main(dir: &Path) -> u8 {
         } else {
             ai
         };
+        // 連不上伺服器。原值只跟著 `taken` 那一筆（`read_output` 換一筆就清）：出錯之後 AI 又重新交了的，照它交的算。
+        let outage = (lock(&seen).said.ai_error.as_ref()).and_then(AiError::outage);
+        // 隔一下接著做：檔與對話都是同一份，AI 看得到做過什麼。拿掉 `!waited` 會一直接下去，tests/worker_outage.rs
+        // 「連兩次」那列會紅。
+        if let Some(what) = &outage
+            && !waited
+            && !outage_wait.is_zero()
+            && let Some(id) = &session
+        {
+            waited = true;
+            step(dir, "連不上伺服器、等一下接著做");
+            {
+                let mut seen = lock(&seen);
+                let what = format!("連不上 Claude 的伺服器（{what}），隔 {OUTAGE_MIN} 分鐘接著做");
+                seen.said.again.push(what);
+                seen.doing.now = Some(format!(
+                    "連不上 Claude 的伺服器，{OUTAGE_MIN} 分鐘後自己接著做"
+                ));
+            }
+            thread::sleep(outage_wait);
+            // 起 AI 之前就換掉：起好之後才換會蓋掉 AI 剛說的話。
+            {
+                let mut seen = lock(&seen);
+                seen.doing.now = Some("接著做".to_string());
+                seen.doing.spoke = false;
+            }
+            running = match resume(id, OUTAGE_PROMPT) {
+                Ok(running) => running,
+                Err(NotResumed::Start(why)) => {
+                    beats.stop();
+                    // 補正那一輪才斷的：第一輪交的還留著給人查。
+                    let mut said = lock(&seen).said.clone();
+                    said.form = first_form;
+                    said.criteria = first_crit;
+                    let why = format!("斷線後接回時 AI 起不來：{why}");
+                    return deliver(
+                        dir,
+                        Some(&order),
+                        &keeper,
+                        Outcome::Broken { reason: why },
+                        &ai,
+                        session.as_deref(),
+                        started,
+                        said,
+                    );
+                }
+                Err(NotResumed::Unconfirmed(why)) => {
+                    beats.stop();
+                    return unconfirmed(dir, &order, &keeper, &seen, &why, started);
+                }
+            };
+            continue;
+        }
         // 這一輪交的讀不懂時，哪一格、為什麼。
         let mut problems = Vec::new();
         let (outcome, mut files_said, mut crit, mut form) = match taken {
@@ -759,6 +829,12 @@ pub fn main(dir: &Path) -> u8 {
                 CriteriaSaid::default(),
                 FormSaid::default(),
             ),
+        };
+        let outcome = match (outcome, &outage) {
+            (Outcome::Broken { reason }, Some(what)) if !outage_wait.is_zero() => Outcome::Broken {
+                reason: outage_reason(what, waited, &reason),
+            },
+            (other, _) => other,
         };
         let outcome = if late {
             chat::note_unheard(outcome)
@@ -1227,6 +1303,19 @@ fn gaps_reason(check: &FilesCheck, extra: &str) -> String {
         text.push_str(&format!("\n- {gap}"));
     }
     text
+}
+
+/// 連不上伺服器而停下時的原因；`raw` 是 Claude Code 回報的原值，附在後面查問題用。
+/// 沒等過（`waited` 是假的）就停下的，是 AI 還沒報對話編號，沒有對話可以接回。
+fn outage_reason(what: &str, waited: bool, raw: &str) -> String {
+    let how = if waited {
+        format!(
+            "：隔 {OUTAGE_MIN} 分鐘接著做過一次，還是不行。伺服器好了之後按重試，會接著同一段對話做。"
+        )
+    } else {
+        "，AI 還沒開始就斷了。伺服器好了之後按重試。".to_string()
+    };
+    format!("連不上 Claude 的伺服器（{what}）{how}\n{raw}")
 }
 
 /// 結果表讀不懂時停下的原因，逐條寫哪一格。`again` 是已經請它重交過一次；沒重交過就停下的，是沒有對話編號可以接回
@@ -1829,6 +1918,10 @@ fn read_output(
             seen.said.result_line_at = Some(now_ms());
         } else if candidate {
             seen.uncounted = Some(line);
+        }
+        // 出錯原值只留要拿來判的那一筆的：前一筆不算數的是斷線、AI 後來又交了，就不是斷線。
+        if candidate {
+            seen.said.ai_error = None;
         }
         for note in notes {
             seen.said.note(note, candidate);

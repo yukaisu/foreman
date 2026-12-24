@@ -61,6 +61,13 @@ fn environment_trouble_whitelist() {
         api_error_status: status,
         startup_failure_reason: startup.map(str::to_string),
         rate_limit: limit.map(str::to_string),
+        ..AiError::default()
+    };
+    // 沒有狀態碼時看 `api_error` 是哪一種。
+    let c = |kind: &str| AiError {
+        terminal_reason: Some("api_error".to_string()),
+        api_error: Some(kind.to_string()),
+        ..AiError::default()
     };
     for (err, trouble) in [
         (e(Some(429), None, None), true),
@@ -71,6 +78,8 @@ fn environment_trouble_whitelist() {
         (e(Some(400), None, None), false),
         (e(None, None, None), false),
         (e(Some(529), Some("resume_target_not_found"), None), false),
+        (c("connection_failed"), true),
+        (c("no_credential"), false),
     ] {
         assert_eq!(environment_trouble(&err).is_some(), trouble, "{err:?}");
     }
@@ -1167,6 +1176,20 @@ fn busy_api_is_not_verified() {
     assert!(record.passed.is_empty());
     assert!(!s.paths.staging().exists());
     assert!(!s.paths.copy("2.1.346").exists());
+}
+
+/// (a) 連不上伺服器：一樣是沒驗成，而且不在每一項裡等一分鐘再接（控制程式之後會整個重驗）。
+#[test]
+fn an_unreachable_api_is_not_verified_without_waiting() {
+    let s = Scene::new("offline", "offline");
+    let began = std::time::Instant::now();
+    let (v, lines) = s.verify(&[1]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("連不上伺服器")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(began.elapsed() < std::time::Duration::from_secs(50));
 }
 
 /// 接不回對話：沒過，記第一個沒過的項與報告。

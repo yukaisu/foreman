@@ -225,7 +225,20 @@ fn every_recorded_line_is_classified() {
             "result-logged-out",
             Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=（沒寫）"),
         ),
-        // 同一天錄：對話快滿、Claude Code 自己整理過一次時印的那行。判讀當一般輸出（`notes` 另外數次數）。
+        // 2026-12-24 用 2.1.358 接本機假伺服器錄：伺服器回 500、連線被拒、回到一半斷掉。
+        (
+            "result-api-500",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=500"),
+        ),
+        (
+            "result-connection-refused",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=（沒寫）"),
+        ),
+        (
+            "result-cut-midway",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=（沒寫）"),
+        ),
+        // 2026-12-15 錄：對話快滿、Claude Code 自己整理過一次時印的那行。判讀當一般輸出（`notes` 另外數次數）。
         ("compact-boundary", Want::Output),
     ];
     for (name, want) in &table {
@@ -276,7 +289,16 @@ fn notes_copy_raw_values() {
             subtype: Some(subtype.to_string()),
             api_error_status: status,
             startup_failure_reason: startup.map(str::to_string),
-            rate_limit: None,
+            ..AiError::default()
+        })]
+    };
+    let api = |status: Option<i64>, kind: Option<&str>| {
+        vec![Note::AiError(AiError {
+            subtype: Some("success".to_string()),
+            api_error_status: status,
+            terminal_reason: Some("api_error".to_string()),
+            api_error: kind.map(str::to_string),
+            ..AiError::default()
         })]
     };
     let rows: Vec<(&str, Vec<Note>)> = vec![
@@ -307,14 +329,11 @@ fn notes_copy_raw_values() {
         ),
         ("result-passed-handmade", vec![]),
         ("result-failed-denied", vec![]),
-        (
-            "result-error-but-passed-handmade",
-            err("success", Some(529), None),
-        ),
+        ("result-error-but-passed-handmade", api(Some(529), None)),
         // 撞額度的另外兩種判法（不是額度事件）：結果行 429、助手訊息寫用量上限。拿掉 `claude.rs` 的 429 那支或
         // `usage_limit`，這三列會紅。
         ("result-429-handmade", {
-            let mut v = err("success", Some(429), None);
+            let mut v = api(Some(429), None);
             v.push(Note::QuotaRefused {
                 raw: fixture("result-429-handmade").trim_end().to_string(),
                 resets_at: None,
@@ -341,7 +360,11 @@ fn notes_copy_raw_values() {
         ),
         (
             "result-not-success-handmade",
-            err("error_max_turns", None, None),
+            vec![Note::AiError(AiError {
+                subtype: Some("error_max_turns".to_string()),
+                terminal_reason: Some("completed".to_string()),
+                ..AiError::default()
+            })],
         ),
         (
             "result-resume-missing",
@@ -351,7 +374,13 @@ fn notes_copy_raw_values() {
                 Some("resume_target_not_found"),
             ),
         ),
-        ("result-logged-out", err("success", None, None)),
+        ("result-logged-out", api(None, Some("no_credential"))),
+        ("result-api-500", api(Some(500), None)),
+        (
+            "result-connection-refused",
+            api(None, Some("connection_failed")),
+        ),
+        ("result-cut-midway", api(None, Some("unexpected_response"))),
         ("compact-boundary", vec![Note::Compacted]),
         ("keep-alive", vec![]),
     ];
@@ -411,6 +440,8 @@ fn notes_reach_the_result_file() {
             api_error_status: Some(529),
             startup_failure_reason: None,
             rate_limit: Some("rejected".to_string()),
+            terminal_reason: Some("api_error".to_string()),
+            api_error: None,
         })
     );
     assert_eq!(f.api_key_source.as_deref(), Some("none"));
@@ -1265,6 +1296,8 @@ fn fake_claude(root: &Path, body: &str) -> PathBuf {
 fn prepare(root: &Path, program: &Path, edit: impl FnOnce(&mut Order)) -> PathBuf {
     let dir = root.join("j7-r2");
     let mut o = claude_order(None);
+    // 這裡驗的是判讀，斷線不等（等的那段在 tests/worker_outage.rs）。
+    o.outage_wait_ms = Some(0);
     o.ai.argv = vec![program.to_str().unwrap().to_string()];
     // 工人起 AI 前那一關（`worker/decoy.rs`）要的：誘餌位置；開發用的 session 自己會帶名字像金鑰的變數，拿掉。
     let place = root.join(decoy::DIR).to_str().unwrap().to_string();

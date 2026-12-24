@@ -14,11 +14,11 @@ use foreman::worker::line::{
     result_line, session_line,
 };
 use foreman::worker::message::{
-    AI_SAID_FILE, AiKind, AiSaid, BEAT_FILE, BadForm, Beat, ChatLine, CollectKind, CriteriaSaid,
-    Finish, FormSaid, Heard, HeardFile, HeardId, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE,
-    ReadError, SaidCheck, SaidText, append_ai_said, chat_uuid, parse_heard_id, prompt_uuid,
-    read_ai_said, read_beat, read_finish, read_heard, read_order, read_says, run_dir, write_beat,
-    write_finish, write_heard, write_order, write_say,
+    AI_SAID_FILE, AiError, AiKind, AiSaid, BEAT_FILE, BadForm, Beat, ChatLine, CollectKind,
+    CriteriaSaid, Finish, FormSaid, Heard, HeardFile, HeardId, Launch, ORDER_FILE, Order, Outcome,
+    RESULT_FILE, ReadError, SaidCheck, SaidText, append_ai_said, chat_uuid, parse_heard_id,
+    prompt_uuid, read_ai_said, read_beat, read_finish, read_heard, read_order, read_says, run_dir,
+    write_beat, write_finish, write_heard, write_order, write_say,
 };
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use foreman_core::decide::ChildSpec;
@@ -48,6 +48,7 @@ fn an_order() -> Order {
         opened_at: None,
         interrupted: false,
         wait_after_result_ms: None,
+        outage_wait_ms: None,
         account_limit_ms: None,
         collect: CollectKind::Off,
         check_files: false,
@@ -486,6 +487,12 @@ fn old_messages_without_new_fields_still_read() {
     assert_eq!(order.ai.kind, AiKind::Fake);
     assert_eq!(order.ai.cwd, None);
     assert!(!order.interrupted);
+    assert_eq!(order.outage_wait_ms, None);
+    // 出錯原值多兩欄之前寫的。
+    let old: AiError =
+        serde_json::from_str(r#"{"subtype":"success","api_error_status":500}"#).unwrap();
+    assert_eq!((&old.terminal_reason, &old.api_error), (&None, &None));
+    assert_eq!(old.outage(), None);
     assert_eq!(read_finish(&dir).unwrap().unwrap().conversation_id, None);
 }
 
@@ -498,6 +505,7 @@ fn new_fields_are_written_when_set_and_read_back() {
     order.ai.cwd = Some(PathBuf::from("/w/j7"));
     order.interrupted = true;
     order.wait_after_result_ms = Some(300);
+    order.outage_wait_ms = Some(0);
     order.collect = CollectKind::Git;
     order.control = Some(PathBuf::from("/d/foreman.db-repos/j7"));
     order.restore = true;
@@ -509,6 +517,7 @@ fn new_fields_are_written_when_set_and_read_back() {
         r#""cwd":"/w/j7""#,
         r#""interrupted":true"#,
         r#""wait_after_result_ms":300"#,
+        r#""outage_wait_ms":0"#,
         r#""collect":"git""#,
         r#""control":"/d/foreman.db-repos/j7""#,
         r#""restore":true"#,
@@ -519,6 +528,11 @@ fn new_fields_are_written_when_set_and_read_back() {
 
     let mut finish = a_finish();
     finish.conversation_id = Some("abc".to_string());
+    finish.ai_error = Some(AiError {
+        terminal_reason: Some("api_error".to_string()),
+        api_error: Some("connection_failed".to_string()),
+        ..AiError::default()
+    });
     write_finish(&dir, &finish).unwrap();
     let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
     assert!(text.contains(r#""conversation_id":"abc""#), "{text}");
