@@ -3573,7 +3573,7 @@ async function runTogether(chromium, tasks) {
     } catch (error) {
       failed.push({ name, error });
     } finally {
-      await browser?.close();
+      await browser?.close().catch((error) => failed.push({ name: '關瀏覽器', error }));
     }
   }));
   return failed;
@@ -3582,7 +3582,7 @@ async function runTogether(chromium, tasks) {
 // 丟錯的每一份都印；最後丟第一個，結束碼照舊不是 0。
 function throwFailed(failed) {
   if (!failed.length) return;
-  for (const { name, error } of failed) console.error(`${name}：走到一半丟錯：${error.stack ?? error}`);
+  for (const { name, error } of failed) console.error(`${name}：走到一半丟錯：${error?.stack ?? error}`);
   throw failed[0].error;
 }
 
@@ -3771,7 +3771,11 @@ async function runFixtures(chromium) {
     }
     for (const { kind, name: title, result } of flows) {
       const r = result();
-      if (!r) continue; // 有一份丟錯、這段沒跑到：下面 throwFailed 會整支當失敗
+      if (!r) {
+        // 有一份丟錯、這段沒跑到：下面 throwFailed 會整支當失敗。沒人丟錯卻沒有結果，就是這段漏了回，不能當成過。
+        if (!failed.length) throw new Error(`${title}：跑完了卻沒有回結果`);
+        continue;
+      }
       if (kind === 'fixes') fixesRun = r;
       if (kind === 'tryout') tryoutRun = r;
       total[kind] += r.bad.length;

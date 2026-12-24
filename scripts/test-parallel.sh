@@ -15,11 +15,12 @@
 # bash scripts/test-parallel.sh --list 檔 [--expect M]   不編，照檔裡的清單跑（給它自己的測試用）
 #   清單每行四欄、用 tab 分開：執行檔、所屬 crate 資料夾、顯示名、target 名。帶 --expect 時拿 M 跟清單行數對。
 #   target 名是 all 的那行照樣會拆。
-# FOREMAN_TEST_JOBS=N   同時跑幾個，蓋過照核心數算的（1 以上的整數）。
+# FOREMAN_TEST_JOBS=N   同時跑幾個，蓋過照核心數算的（1 到 999）。
 # 結束碼：全過 0；測試檔數對不上、有不過、沒回報或跑了不只一次 1；參數錯 2；編譯不過照 cargo 的結束碼。
 #
 # 一台電腦一次只跑一套，自己排隊：編完、要開始跑時才拿鎖檔 /tmp/foreman-full-test.lock（FOREMAN_TEST_LOCK 可以換），
 # 拿不到就等前面那套跑完。外面已經拿著同一把鎖（`flock 鎖檔 bash 這支`、`exec 9>鎖檔; flock 9` 都算）就不再拿，不然會等自己。
+#   - 外面拿著鎖、底下同時起兩套時，兩套都不排：拿鎖的人自己要一套一套起。
 #   - 認「外面拿著」是從自己往上一層一層找，所以用 `systemd-run --user` 起這支時看不到外面拿的鎖，不支援那樣包。
 #   - `--list` 平常不排隊（給它自己的測試用），有設 FOREMAN_TEST_LOCK 時才排。
 #   - 編譯不排隊：這套跑到一半時在同一個資料夾改程式重編，前後會跑到兩版程式。等跑完再改。
@@ -53,14 +54,17 @@ if [ -n "$expect" ] && [ -z "$list_file" ]; then
   usage "--expect 只能跟 --list 一起用"
 fi
 
+# 鎖檔寫相對路徑時照叫的人所在的資料夾算，所以在換資料夾之前先換成完整路徑。
+TEST_PARALLEL_LOCK=$(realpath -m "${FOREMAN_TEST_LOCK:-/tmp/foreman-full-test.lock}")
+export TEST_PARALLEL_LOCK
 cd "$(dirname "$0")/.."
 # 測試檔直接執行、不經 cargo，吃不到 .cargo/config.toml 的 [env]：補同一個預設值（開發版當成你本人下的指令，見那份檔）。
 export FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}"
 # 2 核跑 8 個、4 核以上跑 16 個，怎麼量的見檔頭。
 if [ "$(nproc)" -lt 4 ]; then jobs=8; else jobs=16; fi
 jobs=${FOREMAN_TEST_JOBS:-$jobs}
-# 0 會讓 xargs 不限數量，所以不收。
-[[ "$jobs" =~ ^[1-9][0-9]*$ ]] || usage "FOREMAN_TEST_JOBS 要是 1 以上的整數，收到：$jobs"
+# 0 會讓 xargs 不限數量，所以不收。數字一個一個列：寫成範圍的話，有些語系會連全形數字都收。
+[[ "$jobs" =~ ^[123456789][0123456789]{0,2}$ ]] || usage "FOREMAN_TEST_JOBS 要是 1 到 999 的整數，收到：$jobs"
 # 最慢的幾個先起，整套比較快結束；跟 target 名完全相等才算。只影響快慢。
 # stuck_hundred 單獨跑只要 16 秒，但吃 CPU，在 GitHub 上跟別人一起跑要 30～75 秒；太晚起的話最後只剩它在跑。
 # claude_check 真的等滿一次 60 秒，是單一個最久的，所以也排前面。
@@ -71,7 +75,6 @@ first=(stuck_hundred claude_check stage_four_walk run_and_worker_kill swap_kill 
 alone=()
 
 # 程序 $1 有沒有拿著鎖。只看「檔開著、而且系統記它拿到了」，還在排隊的不算；不看程式叫什麼名字，哪種寫法拿的都認得。
-export TEST_PARALLEL_LOCK="${FOREMAN_TEST_LOCK:-/tmp/foreman-full-test.lock}"
 holds_lock() {
   local fd
   for fd in "/proc/$1/fd/"*; do
@@ -158,8 +161,8 @@ while IFS=$'\t' read -r exe dir show name; do
   own=$(printf '%s\n' "$list" | awk -F'\t' -v d="$dir" '$2 == d && $4 != "all" { print $4 }' | grep -xF -f <(printf '%s\n' "$files") || true)
   have=$({ ls "$names"; printf '%s\n' "$own"; } | { grep -v '^$' || true; } | sort)
   if [ "$files" != "$have" ]; then
-    echo "測試檔數對不上：$dir/tests 有 $(printf '%s\n' "$files" | wc -l) 個檔，跑得到的有 $(printf '%s\n' "$have" | wc -l) 個" >&2
-    diff <(printf '%s\n' "$files") <(printf '%s\n' "$have") |
+    echo "測試檔數對不上：$dir/tests 有 $(printf '%s\n' "$files" | wc -l) 個檔，跑得到的有 $(printf '%s\n' "$have" | grep -c . || true) 個" >&2
+    diff <(printf '%s\n' "$files") <(printf '%s\n' "$have" | { grep . || true; }) |
       sed -n 's/^< \(.*\)/  跑不到：\1（在 tests\/all\/main.rs 登記了嗎？）/p; s/^> \(.*\)/  沒有這個檔，或同一個檔算了兩次：\1/p' >&2 || true
     exit 1
   fi
@@ -199,6 +202,11 @@ run_one() {
   local exe dir show names log s rc=0 secs ran skipped want pick=()
   IFS=$'\t' read -r exe dir show _ names <<< "$1"
   if [ -n "$names" ]; then
+    # 沒帶名字起 all 等於再跑一次整套，所以名單讀不到或是空的就不起。
+    if [ ! -s "$names" ]; then
+      printf '不過      0 秒  %s（測試名單不見了，沒有跑）\n' "$show"
+      return 0
+    fi
     mapfile -t pick < "$names"
     pick=(--exact "${pick[@]}")
   fi
@@ -243,14 +251,37 @@ export CARGO_BIN
 # 兩層 bash：裡面跑 run_one 的那支被訊號砍掉時，外面那支照樣 exit 0，xargs 才會繼續起後面的
 # （GNU xargs 遇到子程式被訊號砍掉回 125、不再起新的）。外層要 bash，sh（dash）會丟掉 export -f 的函式。
 one='bash -c "run_one \"\$1\"" _ "$1"; exit 0'
+# 只砍這支腳本時（kill、關掉終端機），底下的 xargs 不會跟著停，會繼續起後面的測試、一直拿著鎖。
+# 所以測試那串自己一組（set -m），這支被叫停時整組一起停。不只用 &：那樣起的程式會不理 Ctrl-C，測試裡有靠它的。
+group=""
+together() {
+  set -m
+  "$@" &
+  group=$!
+  set +m
+  local rc=0
+  wait "$group" || rc=$?
+  group=""
+  return "$rc"
+}
+stopped() {
+  echo "被叫停了：正在跑的測試一起停" >&2
+  if [ -n "$group" ]; then kill -TERM -- "-$group" 2> /dev/null || true; fi
+  exit "$1"
+}
+trap 'stopped 129' HUP
+trap 'stopped 130' INT
+trap 'stopped 143' TERM
+
 start=$(date +%s)
 xrc=0
 if [ -n "$ordered" ]; then
-  printf '%s\n' "$ordered" | xargs -P "$jobs" -d '\n' -n 1 bash -c "$one" _ || xrc=$?
+  printf '%s\n' "$ordered" > "$run/ordered"
+  together xargs -P "$jobs" -d '\n' -n 1 bash -c "$one" _ < "$run/ordered" || xrc=$?
 fi
 if [ -n "$solo" ]; then
   while IFS= read -r line; do
-    bash -c "$one" _ "$line" < /dev/null # 跟 xargs 那段一樣；不接的話，讀輸入的測試會吃掉後面的清單
+    together bash -c "$one" _ "$line" < /dev/null # 跟 xargs 那段一樣；不接的話，讀輸入的測試會吃掉後面的清單
   done <<< "${solo%$'\n'}"
 fi
 
@@ -258,7 +289,7 @@ doc=""
 doc_ok=yes
 if [ -z "$list_file" ]; then
   # 文件裡的範例測試，cargo test 原本最後會跑的那段。
-  if cargo test --workspace --locked --doc > "$logs/doc.log" 2>&1; then doc="過"; else doc="不過"; doc_ok=no; fi
+  if together cargo test --workspace --locked --doc > "$logs/doc.log" 2>&1; then doc="過"; else doc="不過"; doc_ok=no; fi
 fi
 secs=$(($(date +%s) - start))
 
@@ -280,7 +311,7 @@ if [ "$got" -ne "$total" ]; then echo "結果有 $got 筆、測試檔有 $total 
 if [ "$xrc" -ne 0 ]; then
   echo "xargs 結束碼 $xrc（不該發生：每個測試檔都包成一律回 0）"
 fi
-echo "標了要人跑所以沒跑：$(awk -F'\t' '{ n += $5 } END { print n + 0 }' "$RESULTS") 支"
+echo "標了 ignore、這次沒直接跑：$(awk -F'\t' '{ n += $5 } END { print n + 0 }' "$RESULTS") 支（要人自己跑的，加上別的測試會叫起來的幾支小幫手）"
 summary="$total 個測試檔：$((total - fail)) 過、$fail 不過；"
 if [ -n "$doc" ]; then summary+="文件裡的範例測試：$doc；"; fi
 echo "${summary}跑了 $secs 秒（最多同時 $jobs 個）"

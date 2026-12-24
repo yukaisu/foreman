@@ -3,6 +3,7 @@
 //! 與 `CARGO_MANIFEST_DIR` 跟 cargo test 一樣；測試檔數對不上、清單是空的、跑到一半被砍沒回報，
 //! 都算失敗、不印假的「0 不過」；單獨跑清單上的等其他都結束才起。
 //! 併成一支的 `all` 照原檔名拆開跑：名字互相包含的不會混，少回報一支、中途被砍、跟 `tests/*.rs` 對不上都算紅。
+//! 只砍腳本那個程序時，正在跑的跟著停、後面的不再起。
 //! 一次一套：同一把鎖被別套拿著就等；外面已經拿著時不等自己；測試起的常駐程式不會把鎖帶走。
 //!
 //! 邊界：把 repo 裡那支腳本複製到這支測試自己的暫存資料夾再跑（整套正在跑時，才不會寫到外面那次的
@@ -423,7 +424,7 @@ fn how_many_at_once_follows_the_number_of_cores() {
 /// 0 會讓 xargs 一次全起，所以跟不是數字的一樣不收。
 #[test]
 fn a_bad_job_count_exits_two() {
-    for bad in ["0", "-1", "many"] {
+    for bad in ["0", "-1", "many", "１６", "99999999999999999999"] {
         let dir = scratch("tp-bad-jobs");
         let list = write_fakes(&dir, &[fake("a", "touch \"$M/ran\"")]);
         let mut cmd = clean("bash");
@@ -532,6 +533,63 @@ fn a_file_that_dies_halfway_fails() {
     }
 }
 
+/// 只砍腳本那個程序（別人看到「前面還有一套在跑（程序 N）」很自然會這樣做）：正在跑的一起停、後面的不再起，
+/// 更不能不帶名字起 `all`（那等於每個檔各跑一次整套）；鎖也要放開。
+#[test]
+fn killing_only_the_script_stops_everything() {
+    let files = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let tests: Vec<String> = files.iter().map(|f| format!("{f}::one")).collect();
+    let all = format!(
+        "[ \"$1\" = --exact ] && echo \"$2.\" >> \"$M/started\"\n{}",
+        fake_all(
+            &tests.join(" "),
+            &format!("sleep 1; touch \"$M/$F.end\"; {REPORT_ALL}")
+        )
+    );
+    let dir = scratch("tp-kill-script");
+    std::fs::create_dir_all(dir.join("crates/fake/tests")).unwrap();
+    for f in files {
+        std::fs::write(dir.join(format!("crates/fake/tests/{f}.rs")), "").unwrap();
+    }
+    let list = write_fakes(&dir, &[fake("all", &all)]);
+    let lock = dir.join("lock");
+    let mut script = clean("bash")
+        .arg(dir.join("scripts/test-parallel.sh"))
+        .arg("--list")
+        .arg(list)
+        .env("FOREMAN_TEST_LOCK", &lock)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = || std::fs::read_to_string(dir.join("marks/started")).unwrap_or_default();
+    let until = Instant::now() + Duration::from_secs(30);
+    while started().lines().count() < JOBS {
+        assert!(Instant::now() < until, "30 秒還沒起滿 {JOBS} 個");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let kill = Command::new("kill").arg(script.id().to_string()).status();
+    assert!(kill.unwrap().success());
+    assert_eq!(script.wait().unwrap().code(), Some(143));
+    // 拿得到鎖就是底下的都停了（它們都開著鎖檔）；沒停的話，每個要睡 1 秒，8 個要好幾秒。
+    let free = Command::new("flock")
+        .args(["-w", "10"])
+        .arg(&lock)
+        .arg("true")
+        .status()
+        .unwrap();
+    assert!(free.success(), "10 秒了鎖還沒放");
+    std::thread::sleep(Duration::from_millis(1500));
+    let got = started();
+    assert_eq!(got.lines().count(), JOBS, "砍掉之後又起了新的：{got}");
+    for f in files {
+        assert!(
+            !dir.join(format!("marks/{f}.end")).exists(),
+            "{f} 沒有跟著停"
+        );
+    }
+}
+
 /// `tests/` 底下的檔跟拆出來的對不上（多一個、少一個）：不跑，直接紅並說出檔名。
 #[test]
 fn files_that_do_not_match_the_split_are_named() {
@@ -555,7 +613,11 @@ fn ignored_tests_are_counted_and_printed() {
     let own = "echo 'test result: ok. 4 passed; 0 failed; 3 ignored; 0 measured'";
     let ran = run_all("tp-ignored", &["a", "b", "own"], &all, &[fake("own", own)]);
     assert_eq!(ran.code, Some(0), "{}", ran.all);
-    assert!(ran.all.contains("標了要人跑所以沒跑：5 支"), "{}", ran.all);
+    assert!(
+        ran.all.contains("標了 ignore、這次沒直接跑：5 支"),
+        "{}",
+        ran.all
+    );
 }
 
 /// 照 `shell`（裡面用 `$LOCK`、`$SCRIPT`、`$LIST`）起一套會排隊的。

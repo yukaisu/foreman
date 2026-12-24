@@ -1,5 +1,5 @@
 //! 守「每個測試檔都編得到」：`tests/` 底下的每個 `.rs`，在 `tests/all/main.rs` 或 `crates/foreman/Cargo.toml` 的 `[[test]]`
-//! 恰好登記一次。沒登記的檔不會編、不會跑，也不會有任何別的東西變紅，所以在這裡擋。
+//! 恰好登記一次；`tests/<資料夾>/main.rs` 那種放法只准 `all`。沒登記的檔不會編、不會跑，也不會有任何別的東西變紅，所以在這裡擋。
 //!
 //! 邊界：只比名字，不管檔裡有沒有測試；跑的時候拆出來的組數另由 `scripts/test-parallel.sh` 對一次
 //! （這支自己忘了登記時，由它抓到）。
@@ -83,6 +83,18 @@ fn mismatches(files: &BTreeSet<String>, main: &[String], cargo: &[String]) -> Ve
     out
 }
 
+/// `dir` 底下一層有 `main.rs` 的資料夾名。
+fn dirs_with_main(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().join("main.rs").is_file())
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    out.sort();
+    out
+}
+
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_string()).collect()
 }
@@ -98,6 +110,12 @@ fn every_test_file_is_listed_exactly_once() {
         })
         .collect();
     assert!(files.contains("every_test_file_is_listed"), "{files:?}");
+    let own_dirs = dirs_with_main(&root.join("tests"));
+    assert_eq!(
+        own_dirs,
+        ["all"],
+        "tests/<資料夾>/main.rs 這種放法現在不會自動編：改成 tests/<名字>.rs 再登記"
+    );
     let main =
         listed_in_main(&std::fs::read_to_string(root.join("tests/all/main.rs")).unwrap()).unwrap();
     let cargo = listed_in_cargo(&std::fs::read_to_string(root.join("Cargo.toml")).unwrap());
