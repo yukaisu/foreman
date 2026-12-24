@@ -794,7 +794,7 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
     let why = r.reasons(job, "merge");
     assert_eq!(why.len(), 1, "{why:?}");
     assert!(
-        why[0].contains(&format!("你看的是 {}，現在是 {}", &seen[..7], &other[..7])),
+        why[0].contains(&format!("同意的是 {}，現在是 {}", &seen[..7], &other[..7])),
         "{why:?}"
     );
     assert_eq!(
@@ -1450,7 +1450,7 @@ fn taking_back_merge_ahead_makes_the_merged_in_version_need_your_press_until_you
     r.until_gate(job, "approve-merge");
     let why = r.reasons(job, "merge");
     assert!(
-        why.iter().any(|w| w.contains("在你按合併之後換了一版")),
+        why.iter().any(|w| w.contains("在同意合併之後換了一版")),
         "{why:?}"
     );
     assert_eq!(r.calls("merged "), 0, "自己併的那一版不算你同意的");

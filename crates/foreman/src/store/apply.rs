@@ -243,6 +243,10 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if sent_back.is_some() {
         grant::close_through(tx, now, act.job, act.actor)?;
     }
+    let applied = match act.event {
+        Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
+        _ => applied,
+    };
     if let (Some(said), Some(closed)) = (&act.said, closed) {
         write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
     }

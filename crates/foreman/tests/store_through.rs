@@ -433,6 +433,10 @@ fn one_press_goes_from_the_plan_to_the_merge_and_only_stops_at_the_direction() {
     assert_eq!(head(&w, id).as_deref(), Some("a1"));
     assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
     assert!(w.reader.carried_allowed(id).unwrap());
+    // 之前取消過〔檢查過了就自己合〕也一樣：現在開著的是做到好。
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    send(&w, id, GrantWhat::Merge, false, None).unwrap();
+    assert!(w.reader.carried_allowed(id).unwrap());
 
     // 〔計畫審過就直接做〕也勾著：照它過，後面那關照樣接著過。
     let both = w.open("both", "兩個都勾", FULL, true);
@@ -511,6 +515,8 @@ fn five_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
                  [[step]]\nid = \"collect-again\"\nkind = \"program\"\naction = \"collect-changes\"";
     // 標了 keeps_changes 的格子後面一定要接收回改動。
     let touched = insert(FULL, "ci", extra);
+    let retold = "id = \"retell\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"pr\"]";
+    let retold = insert(FULL, "ci", retold);
     let bad = |edit: fn(&mut How)| {
         let mut how = FINE;
         edit(&mut how);
@@ -520,6 +526,7 @@ fn five_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
     let cases: Vec<(&str, String, How, ThroughStop)> = vec![
         ("沒審程式", without(FULL, "review"), FINE, NotReviewed),
         ("審完又改", touched, FINE, NotReviewed),
+        ("審完又交 PR", retold, FINE, NotReviewed),
         ("審完改條件", FULL.into(), FINE, CriteriaChanged),
         ("舊步驟表", old_table(), FINE, OldTable),
         (
@@ -608,7 +615,13 @@ fn every_review_round_must_say_no_until_you_press_merge() {
         assert_eq!(stop(&w, id), Some(ThroughStop::LookFirst(want.into())));
     }
 
+    // 換到新版、那格改了名字：之前說過要看的照樣算（換版把對不到的格子編到 10000 以後）。
     let id = w.ids["改口"];
+    let moved = "UPDATE runs SET step = step + ?2 WHERE job_id = ?1 AND run IN \
+                 (SELECT run FROM lines WHERE job_id = ?1 AND value LIKE '%要%')";
+    w.exec(moved, [id, 10_000]);
+    assert!(matches!(stop(&w, id), Some(ThroughStop::LookFirst(_))));
+    w.exec(moved, [id, -10_000]);
     w.at(100);
     press_merge(&w, id);
     w.at(90);
@@ -818,6 +831,42 @@ fn stop_takes_back_every_agreement_to_merge_and_halts_the_running_merge() {
     running(&w, id, "land");
     assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
     assert!(w.reader.carried_allowed(id).unwrap());
+}
+
+/// 自己過了合併那關、還在合的時候改完成條件：停下等你按〔合併〕，勾著〔檢查過了就自己合〕也停。你自己按過〔合併〕的照合。
+#[test]
+fn changing_the_criteria_while_it_merges_by_itself_stops_it() {
+    let mut w = World::empty("through_criteria");
+    let change = |w: &World, id| {
+        let event = Event::SetCriteria {
+            items: vec!["乙".to_string()],
+            why: "講清楚".to_string(),
+        };
+        let seen = now(w, id).row.version;
+        w.event(id, event, Actor::Web { seen });
+    };
+    let id = begin(&mut w, "自己過的", FULL, true, "ci", &FINE);
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    pass(&w, id, &FINE);
+    let merging = w.run(id);
+    w.exec("UPDATE prs SET carried_head = 'c3' WHERE job_id = ?1", [id]);
+    change(&w, id);
+    let r = now(&w, id);
+    assert!(needs_merge_press(
+        &r.row.job.status,
+        r.table.as_ref(),
+        Some("mergeable")
+    ));
+    assert_eq!(told_to_stop(&w, id), [merging]);
+    assert!(w.reader.approved_heads(id).unwrap().is_empty());
+    assert_eq!(given(&w, id, "through"), Some(true));
+
+    let look = How { look: None, ..FINE };
+    let id = begin(&mut w, "你按的", FULL, true, "land", &look);
+    press_merge(&w, id);
+    change(&w, id);
+    running(&w, id, "land");
+    assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
 }
 
 /// 停在哪、放在哪都收；沒在跑合併那格的，工作照做、不叫停，之後每一關照舊問。

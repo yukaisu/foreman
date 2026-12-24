@@ -23,11 +23,13 @@
 //! - 〔停〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查過了就自己合〕、按過的〔合併〕（`prs.approved_head`）。
 //!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
 //!   在合併那關按〔退回去修〕也關掉做到好（`sent_back`，寫入在 `apply_in`）。
+//! - 五種停下只在過關那一刻判。過了之後還可能變的兩種：別人又推提交，合併那格比版本時擋；改完成條件，
+//!   由 `apply_in` 叫 `criteria_changed` 收回那一版的同意。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
 use super::{
-    Change, Loaded, change_of, checked, frozen, load, parse_state, plan_move, seen_same,
+    Change, GONE_STEP, Loaded, change_of, checked, frozen, load, parse_state, plan_move, seen_same,
     stopped_at, thaw, walk,
 };
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
@@ -254,21 +256,67 @@ fn plan_stop(
     if merged || !through_on(tx, act.job)? {
         return Err(StoreError::Refused(Refusal::NotNow));
     }
-    let mut change = only_note(row, act);
-    if let Status::Running { step, run } = job.status
-        && let (table, _) = thaw(tx, row)?
-        && let Some(Body::Program { action, .. }) = table.steps.get(step).map(|s| &s.body)
-        && action == MERGE
-    {
-        let reason = format!("{NOT_PRESSED}：你按了〔停〕。剛好已經合掉的話，按〔合併〕會接著收尾");
-        let broken = change_of(row, walk(tx, row, &Event::Broken { run, reason })?);
-        change.notes.extend(broken.notes);
-        change = Change {
-            notes: change.notes,
-            ..broken
-        };
+    let note = only_note(row, act);
+    Ok(match halt_merge(tx, row, job, "你按了〔停〕")? {
+        Some(mut halted) => {
+            halted.notes.splice(0..0, note.notes);
+            halted
+        }
+        None => note,
+    })
+}
+
+/// 正在跑合併那格時要寫的：停在那格等人按〔合併〕，並叫系統收掉那次執行。沒在跑那格回 `None`。
+fn halt_merge(
+    tx: &Transaction,
+    row: &Loaded,
+    job: &Job,
+    why: &str,
+) -> Result<Option<Change>, StoreError> {
+    let Status::Running { step, run } = job.status else {
+        return Ok(None);
+    };
+    let (table, _) = thaw(tx, row)?;
+    let body = table.steps.get(step).map(|s| &s.body);
+    if !matches!(body, Some(Body::Program { action, .. }) if action == MERGE) {
+        return Ok(None);
     }
-    Ok(change)
+    let reason = format!("{NOT_PRESSED}：{why}。剛好已經合掉的話，按〔合併〕會接著收尾");
+    let halted = walk(tx, row, &Event::Broken { run, reason })?;
+    Ok(Some(change_of(row, halted)))
+}
+
+/// 剛改了完成條件：做到好已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，沒有人按過〔合併〕。
+/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同五種停下），正在跑的合併停下等人按。你自己按過〔合併〕的不動。
+pub(super) fn criteria_changed(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+) -> Result<Option<Applied>, StoreError> {
+    let by_itself: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM grants g JOIN prs p USING (job_id) WHERE g.job_id = ?1 AND g.what = 'through' \
+         AND g.given = 1 AND g.head = p.head AND p.state <> 'merged' AND p.approved_head IS NOT p.head)",
+        [job],
+        |r| r.get(0),
+    )?;
+    if !by_itself {
+        return Ok(None);
+    }
+    tx.execute(
+        "UPDATE grants SET head = NULL, given = CASE what WHEN 'merge' THEN 0 ELSE given END, at = ?2 \
+         WHERE job_id = ?1 AND what IN ('merge', 'through')",
+        params![job, now],
+    )?;
+    tx.execute(
+        "UPDATE prs SET carried_head = NULL WHERE job_id = ?1",
+        [job],
+    )?;
+    let row = load(tx, job)?;
+    let why = "審過之後你改了完成條件，看過再按";
+    match halt_merge(tx, &row, &parse_state(&row)?, why)? {
+        Some(halted) => checked(tx, now, job, Actor::Program, &row, Ok(halted)).map(Some),
+        None => Ok(None),
+    }
 }
 
 /// 在合併那關退回去修，做到好開著：回要記的那一筆，由 `apply_in` 跟退回同一筆寫（`close_through`）。
@@ -567,7 +615,8 @@ pub fn through_stop(
 
 /// 審程式那幾格交回過或不過的每一輪都要答「不用」；第一輪沒這樣答的回它的原話（沒答是空的）。
 /// 使用者按過〔合併〕的只看之後那幾輪：之前的他看過了。比時間不比歷史筆數：換版會重編 `runs.step`、
-/// 不改歷史裡的格子序號。同一毫秒算之後，寧可多停。
+/// 不改歷史裡的格子序號。同一毫秒算之後，寧可多停。換版拿掉或改名的格子（`GONE_STEP` 以後）認不出是不是審程式，
+/// 答過這句的才算：不然改個格名，之前說的「要」就不見了。
 fn look_first(
     conn: &Connection,
     job: JobId,
@@ -584,7 +633,8 @@ fn look_first(
         .query_map(params![job, LOOK_FIRST], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<Vec<(i64, Option<String>)>, _>>()?;
     let ours = |s: i64| usize::try_from(s).is_ok_and(|s| reviews.contains(&s));
-    for (_, value) in rows.into_iter().filter(|(s, _)| ours(*s)) {
+    let gone = |s: i64| usize::try_from(s).is_ok_and(|s| s >= GONE_STEP);
+    for (_, value) in (rows.into_iter()).filter(|(s, v)| ours(*s) || (gone(*s) && v.is_some())) {
         // 存的是 JSON 字串；不是字串的照原文當成沒答「不用」。
         let value = value.unwrap_or_default();
         let said = serde_json::from_str::<String>(&value).unwrap_or(value);
