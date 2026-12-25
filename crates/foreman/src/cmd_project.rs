@@ -785,7 +785,7 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
     let again = ctx.project_cmd(&format!("check {}", shell_word(name)));
     let mut lines = Vec::new();
     match &check.state {
-        // 明講要查過的，查到的其他幾樣照樣列。
+        // 用 `project check` 明講查過的，查到缺的照樣列。
         state if !check.has_checks => {
             lines.push(format!(
                 "{name}　沒登記檢查腳本，還不能開改程式的工作；討論、量測這類照樣開得了"
