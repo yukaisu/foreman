@@ -6,7 +6,7 @@
 //! 0. AI 那份（或它的舊份）變成捷徑：什麼都不動、交 `retry`，捷徑拿掉後自己接著收。
 //!    專案的測試在控制程式那份裡跑，可能把它切走：合併那格重跑檢查被砍的照 `rerun_mark` 換回；這件自己的分支剛好一條、
 //!    現在這裡又沒有別的提交的，指回去（`back_to_work_branch`，不動資料夾裡的檔）。其他的不動，第 2 步會卡住。
-//!    遠端網址照登記的寫回（`point_origin`）；連現在在哪一版都讀不出來的在這裡就卡住。
+//!    遠端網址照登記的寫回（`point_origin`）；連現在在哪一版都讀不出來的，第 1 步之後就卡住。
 //! 1. 有 PR 就 `gh pr view`，不管資料檔記的是什麼狀態（可能是假的或舊的）：先認是不是這件的（分支名對得上；控制程式那份
 //!    不在、讀不到自己的分支名時照命名規則認，`branch::named_for`），不是的不碰。是的 → 開著就 `gh pr close`（不刪分支、不留言），
 //!    只有讀不到自己的分支名、紀錄又寫已合併的不關（認不準）；已合併、已關掉照實記；
@@ -115,14 +115,6 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             rerun_mark::undo_killed(control)?;
             back_to_work_branch(ws, order.job)?;
         }
-        if let Err(e) = head(control) {
-            let why = format!(
-                "控制程式那份（{}）讀不出現在在哪一版（{e}），看不出有沒有還沒推的，不推，資料夾先不刪；有開著的 PR 也還沒關。\n要留：最後的改動在 {}",
-                control.display(),
-                quote(ws.ai.as_os_str())
-            );
-            return Ok(stuck(ws, order, why, None));
-        }
     }
     // 第 1 步：PR。紀錄不直接信：有 GitHub 可問就一律問，查到是這件的才填 `pr`。沒有 GitHub 可問、紀錄卻寫已合併的當成沒合併。
     let claimed = ws.pr.as_ref().is_some_and(|p| p.state == MERGED);
@@ -214,6 +206,15 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
     }
     mark("tidy:pr")?;
+    if git_dir(control).is_dir()
+        && let Err(e) = head(control)
+    {
+        said.push(format!(
+            "控制程式那份（{}）讀不出現在在哪一版（{e}），看不出有沒有還沒推的，不推，資料夾先不刪。",
+            control.display()
+        ));
+        return Ok(stuck(ws, order, said.join("；"), seen_pr));
+    }
     // 第 2 步：分支。
     if git_dir(control).is_dir() {
         let kept = if opened(control)? {
@@ -286,9 +287,10 @@ fn own_merged(
     let (Some(b), Ok(gh)) = (name, gh_of(ws)) else {
         return Ok(Ok(None));
     };
-    let from = match read_ref(&ws.control, REF_FROM)? {
-        Some(f) => f,
-        None => head(&ws.control)?,
+    let from = match (read_ref(&ws.control, REF_FROM)?, head(&ws.control)) {
+        (Some(f), _) | (None, Ok(f)) => f,
+        // 讀不出現在在哪一版：認不出來，第 1 步之後會停下。
+        (None, Err(_)) => return Ok(Ok(None)),
     };
     Ok(merged_own(&gh, ws, b, &from).map(|found| found.map(|(number, _)| number)))
 }
@@ -303,7 +305,10 @@ fn opened_unseen(
     if ws.github.is_none() || !git_dir(control).is_dir() {
         return Ok(Ok(None));
     }
-    let now = head(control)?;
+    // 讀不出現在在哪一版的，第 1 步之後會停下，這裡當成沒有。
+    let Ok(now) = head(control) else {
+        return Ok(Ok(None));
+    };
     let Some(b) = branch(control)?.filter(|b| named_for(b, job)) else {
         return Ok(Ok(None));
     };
@@ -439,9 +444,10 @@ fn back_to_work_branch(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<
     let [one] = &mine[..] else { return Ok(()) };
     let one = format!("refs/heads/{one}");
     // 切到一條還沒有提交的新分支（`checkout --orphan`）時 HEAD 指不到東西：那裡沒有提交，也指得回去。
+    // 主分支的記號可能跟著遠端一起被刪（`git remote remove`）：沒有就只跟自己的分支比。
     let extra = Git::local(control)
         .args(["rev-list", "-n", "1", "HEAD", "--not", &one])
-        .arg(workspace::main_ref(&ws.project.branch))
+        .args(read_ref(control, &workspace::main_ref(&ws.project.branch))?)
         .output()?;
     if head(control).is_err() || (extra.code == 0 && extra.stdout.is_empty()) {
         Git::local(control)
@@ -521,8 +527,11 @@ fn no_main(ws: &OrderWorkspace, b: &str, e: String) -> Result<Kept, String> {
         )
     } else {
         (
-            format!("讀不到你電腦上的 repo（{path}）：{e}"),
-            "先把 repo 搬回來，再跑 ",
+            format!(
+                "讀不到你電腦上的 repo（{path}）：{}",
+                e.lines().next().unwrap_or_default()
+            ),
+            "先把 repo 搬回來（或修好），再跑 ",
         )
     };
     Ok(Kept::Stuck(format!(
@@ -989,6 +998,16 @@ fn stuck(
     ];
     if let Some(s) = &ws.staging {
         paths.push(beside(s.join(format!("j{}-", order.job)).as_os_str(), ""));
+    }
+    // 沒寫怎麼留的，至少說改動可能在哪：下一行就是刪除指令。
+    let mut why = why;
+    if !why.contains("\n要留：") {
+        why.push_str("\n要留：有改動的話在 ");
+        why.push_str(&quote(if ws.ai.exists() { ai } else { control }));
+        if ws.ai.exists() {
+            why.push_str(" 與 ");
+            why.push_str(&quote(control));
+        }
     }
     outcome(
         TidyState::Stuck,

@@ -1289,7 +1289,7 @@ type Meddle = fn(&Site, &str);
 /// 專案的測試動過控制程式那份，但看得出這件的提交在哪：接回自己的分支、推上去，資料夾才刪。
 #[test]
 fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
-    let cases: [(&str, Meddle); 16] = [
+    let cases: [(&str, Meddle); 17] = [
         ("切到主分支", |s, _| {
             meddle(s, &[&["checkout", "-q", "main"]])
         }),
@@ -1356,6 +1356,12 @@ fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
                     &["fetch", "-q", "origin"],
                     &["reset", "-q", "--hard", "origin/main"],
                 ],
+            );
+        }),
+        ("遠端刪掉又切到主分支", |s, _| {
+            meddle(
+                s,
+                &[&["remote", "remove", "origin"], &["checkout", "-q", "main"]],
             );
         }),
         ("切到還沒有提交的新分支", |s, _| {
@@ -1639,9 +1645,27 @@ fn left_alone(name: &str, case: &str, wrote: bool, change: Meddle, why: &str) {
     assert_eq!(got.state, "stuck", "{case}：{got:?}");
     assert!(got.detail.contains(why), "{case}：{got:?}");
     assert!(got.detail.contains("確定不要了就自己刪：rm -rf"), "{case}");
+    assert!(got.detail.contains("\n要留："), "{case}：{got:?}");
     assert!(!got.detail.contains('〔'), "{case}：{got:?}");
     assert!(s.ai(1).exists() && s.control(1).exists(), "{case}");
     assert_eq!(remote_refs(&s), before, "{case}：遠端動了");
+}
+
+/// 控制程式那份讀不出現在在哪一版：停下，自己開著的 PR 照樣關掉（紀錄有沒有寫已合併不影響停不停）。
+#[test]
+fn a_copy_without_a_head_still_closes_its_pr() {
+    for known in [true, false] {
+        let s = site(&format!("drop-no-head-{known}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        meddle(&s, &[&["update-ref", "-d", WORK]]);
+        let got = run(&s, 10, known.then_some(&pr));
+        assert_eq!(got.state, "stuck", "{got:?}");
+        assert!(got.detail.contains("讀不出現在在哪一版"), "{got:?}");
+        let want = if known { "CLOSED" } else { "OPEN" };
+        assert_eq!(state_of(&s, pr.number), want, "{got:?}");
+        assert!(s.ai(1).exists() && s.control(1).exists());
+    }
 }
 
 /// 遠端上沒有登記的主分支（改過名）：連得上、再試也一樣，停下。抓不到要等三輪（約 25 秒），所以每種各一支、一起跑。
@@ -1878,6 +1902,10 @@ fn repo_moved_away(wrote: bool) {
     ] {
         assert!(got.detail.contains(&want), "少了「{want}」：{got:?}");
     }
+    assert!(
+        !got.detail.contains("Please make sure"),
+        "git 的長篇英文：{got:?}"
+    );
     assert!(s.ai(1).exists() && s.control(1).exists());
 }
 
