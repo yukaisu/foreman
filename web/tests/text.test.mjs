@@ -8,7 +8,7 @@ import {
   pairText,
   ago, askedQuestion, chatHint, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
-  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, checkNotes,
+  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, testLines, reviewedLine, returnedText, allMet,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
@@ -418,6 +418,11 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   assert.match(chatHint(j('program')), /這一格沒有 AI/);
   assert.doesNotMatch(chatHint(j('program')), /送回去修/);
   assert.match(chatHint(j('program', { you: { detail: { send_back_to: '第 9 格 wait-ci' } } })), /按〔送回去修〕並寫一句/);
+  // 停在合併那格：〔送回去修〕只會先回去重看檢查，要先送出這句才會交給寫程式的 AI；PR 已經合掉的不會再交給 AI。
+  const merging = { you: { detail: { send_back_to: '第 9 格 wait-ci', at_merge: true } } };
+  assert.match(chatHint(j('program', merging)), /要它照著改，先送出這句，再按〔送回去修〕，會直接交給寫程式的 AI$/);
+  assert.doesNotMatch(chatHint(j('program', { ...merging, pr: { state: 'merged' } })), /送回去修/);
+  assert.doesNotMatch(chatHint(j('program', { you: { detail: { send_back_to: null, at_merge: true } } })), /送回去修/);
   const held = j('live');
   held.ai.blocked = { why: 'editor_open', until: null, raw: '你在編輯器開著這段對話' };
   assert.match(chatHint(held), /先存著，它起來時帶給它/);
@@ -495,18 +500,58 @@ test('摘要黃字：跳過比上一次全套多、有不穩、有沒過才寫�
   assert.equal(testsNote(null), null);
 });
 
-test('按得到〔合併〕、檢查又是靠這台電腦判過的才寫明，排在跳過變多前面', () => {
+test('按得到〔合併〕、檢查又是靠這台電腦判過的才寫明', () => {
   const B24 = { can: true };
-  const more = { total: 214, red: [], skipped: ['a'], flaky: [], skipped_before: 0 };
   const card = (local_only, buttons = { B24 }) => ({ buttons, pr: { number: 58, others: [], local_only } });
-  const [here, ...rest] = checkNotes(card(true), null);
-  assert.match(here, /GitHub 沒有跑完.*那台電腦.*沒有紅的.*PR 的留言/);
-  assert.deepEqual(rest, []);
-  assert.deepEqual(checkNotes(card(true), more), [here, testsNote(more)]);
-  assert.deepEqual(checkNotes(card(true, { B24: { can: false, why: 'checks_running' } }), null), [here]);
-  assert.deepEqual(checkNotes(card(true, {}), more), [testsNote(more)]);
-  assert.deepEqual(checkNotes(card(false), more), [testsNote(more)]);
-  assert.deepEqual(checkNotes({ buttons: { B24 }, pr: null }, null), []);
+  assert.match(ONLY_HERE, /GitHub 沒有跑完.*那台電腦.*沒有紅的.*PR 的留言/);
+  assert.equal(onlyHere(card(true)), true);
+  assert.equal(onlyHere(card(true, { B24: { can: false, why: 'checks_running' } })), true);
+  assert.equal(onlyHere(card(true, {})), false);
+  assert.equal(onlyHere(card(false)), false);
+  assert.equal(onlyHere({ buttons: { B24 }, pr: null }), false);
+});
+
+test('合併前「測試」那列：平常一行，有紅的、跳過變多、不穩才多黃字；一個都沒跑到不寫「沒有紅的」', () => {
+  const t = (o) => ({ total: 35, red: [], skipped: [], flaky: [], skipped_before: 0, ...o });
+  assert.deepEqual(testLines(t()), [['35 個，沒有紅的，沒有跳過', false]]);
+  assert.deepEqual(testLines(t({ skipped: ['a'] })), [['35 個，沒有紅的', false], ['跳過 1 個（比上次多 1 個）：a', true]]);
+  assert.deepEqual(testLines(t({ skipped: ['a'], skipped_before: 1 })), [['35 個，沒有紅的', false], ['跳過 1 個：a', false]]);
+  assert.deepEqual(testLines(t({ red: ['a', 'b', 'c', 'd', 'e'] })), [['35 個，有 5 個沒過，沒有跳過', true], ['沒過：a、b、c；另外 2 個在「檢查結果」分頁', true]]);
+  assert.deepEqual(testLines(t({ flaky: ['b'] }))[1], ['1 個不穩（第一次沒過，重跑才過）：b', true]);
+  assert.deepEqual(testLines(t({ total: 0 })), [['一個測試都沒跑到', true]]);
+  assert.deepEqual(testLines(t({ total: 2, skipped: ['a', 'b'] })), [['2 個全部跳過，等於沒檢查到', true]]);
+  assert.deepEqual(testLines(null), []);
+});
+
+test('合併前「審程式」那列：沒審過、改完沒再審、最後沒過、有別人推的都是黃字；不知道有沒有再改就不寫「沒有再改」', () => {
+  const card = (o) => ({ you: { kind: 'merge' }, pr: { others: [] }, ...o });
+  const r = (o) => ({ times: 2, last: 'passed', stale: false, ...o });
+  assert.deepEqual(reviewedLine(card(), r()), ['審過 2 次，最後一次過；之後程式沒有再改', false]);
+  assert.deepEqual(reviewedLine(card(), r({ times: 0, last: null })), ['這次沒有另一個 AI 審過程式', true]);
+  assert.deepEqual(reviewedLine(card(), r({ stale: true })), ['最後一次改完之後，還沒有另一個 AI 審過', true]);
+  assert.deepEqual(reviewedLine(card(), r({ last: 'failed' })), ['審過 2 次，最後一次沒過', true]);
+  assert.deepEqual(reviewedLine(card({ pr: { others: [{ sha: 'a' }] } }), r()), ['審過 2 次，最後一次過；沒看過上面「沒審過」的那個提交', true]);
+  assert.deepEqual(reviewedLine(card({ pr: { others: [{ sha: 'a' }, { sha: 'b' }] } }), r()), ['審過 2 次，最後一次過；沒看過上面「沒審過」的那 2 個提交', true]);
+  assert.deepEqual(reviewedLine(card({ through: { stopped: { why: 'not_latest' } } }), r()), ['審過 2 次，最後一次過', false]);
+  // 停在合併那格的失敗卡跟合併卡一樣；還在做的可能正在改，不寫「沒有再改」，還沒走到審程式就不寫這列。
+  assert.match(reviewedLine({ you: { kind: 'failed', detail: { at_merge: true } } }, r())[0], /之後程式沒有再改$/);
+  assert.deepEqual(reviewedLine({ you: null }, r()), ['審過 2 次，最後一次過', false]);
+  assert.equal(reviewedLine({ you: null }, r({ times: 0, last: null })), null);
+  assert.equal(reviewedLine(card(), null), null);
+});
+
+test('合併前「退回重做」那列：誰退的各幾次，分得出你退回與你按重試', () => {
+  assert.equal(returnedText([]), '沒有');
+  assert.equal(returnedText([{ by: '跑檢查', n: 1 }, { by: 'you', n: 2 }, { by: 'retry', n: 1 }]), '4 次：跑檢查退回 1 次、你退回 2 次、你按重試 1 次');
+});
+
+test('完成條件只有全達到、條件沒改過、判完程式沒再改才收成一行', () => {
+  const c = (verdicts, o) => ({ version: 1, judged_version: 1, items: verdicts.map((verdict) => ({ text: 'a', verdict })), ...o });
+  assert.equal(allMet(c(['met', 'met']), false), true);
+  assert.equal(allMet(c(['met', 'met']), true), false);
+  assert.equal(allMet(c(['met', 'met'], { version: 2 }), false), false);
+  for (const v of ['not_met', 'cant_tell', null]) assert.equal(allMet(c(['met', v]), false), false, String(v));
+  assert.equal(allMet(c([]), false), false);
 });
 
 
