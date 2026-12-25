@@ -497,7 +497,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Err(why) => (None, Err(why)),
     };
     let pairing = Arc::new(Pairing::new(up.clone()));
-    let inbox = match Inbox::open(&db, &writer, Arc::clone(&pairing)) {
+    let inbox = match Inbox::open(&db, &writer, Arc::clone(&pairing), gate.clone()) {
         Ok(i) => i,
         Err(why) => {
             eprintln!("{why}");

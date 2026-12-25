@@ -15,20 +15,27 @@
 mod store_common;
 
 use foreman::cmd_run::runs_dir;
-use foreman::inbox::serve::sock_path;
+use foreman::inbox::serve::{Inbox, sock_path};
 use foreman::inbox::wire::{self, Ask, RESTART, Reply, Request};
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, migrate};
 use foreman::store::writer::{Handle, Writer, lock_path};
-use foreman::store::{Actor, Applied, Edit, HistoryRow, JobId, Move, Readable, Shelf, Words};
+use foreman::store::{
+    AccountWrite, Actor, Applied, Edit, HistoryRow, JobId, Ledger, LedgerAct, Move, Readable,
+    Shelf, StopAccount, Words,
+};
+use foreman::web::pair::Pairing;
+use foreman::worker::gate::{Blocked, Gate, Why};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use foreman_core::decide::{Event, Status};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use store_common::{clock, readable, send, temp_dir};
 
@@ -1179,4 +1186,166 @@ fn upgrade_pick_and_undo_go_through_the_inbox() {
         );
     }
     assert_eq!(d.stop(), Some(0));
+}
+
+/// 遠到測試跑完之前一定不會過的時間：指令用真的時鐘判租約、停用到期了沒。
+const FAR: i64 = 4_000_000_000_000;
+
+fn waits(why: Why, raw: &str) -> Blocked {
+    Blocked {
+        why,
+        until: None,
+        raw: raw.to_string(),
+    }
+}
+
+/// 這件在 `job list` 的那一行。
+fn row(list: &Out, job: JobId) -> &str {
+    let head = format!("{job}  ");
+    (list.out.lines())
+        .find(|l| l.trim_start().starts_with(&head))
+        .unwrap()
+}
+
+/// 控制程式擋下的工作，`job list`、`job show` 寫標籤與那一句；已經交給工人的照舊寫「正在做」，清單舊了也一樣。
+/// 控制程式沒開、舊版不認得這個問法時照舊印。控制程式由測試行程扮：拿寫入權、開通道、自己交清單。
+#[test]
+fn list_and_show_say_what_a_job_is_waiting_for() {
+    let s = site("waiting");
+    for table in ["one-ai", "one-ai", "one-ai", "one-ai", "prog"] {
+        s.new_job(table, &["--now"]);
+    }
+    let gate = Gate::new(true);
+    gate.publish(BTreeMap::from([
+        (1, waits(Why::Busy, "電腦忙（等處理器），閒下來就做")),
+        (2, waits(Why::Quota, "帳號 main 的額度用完了")),
+        (3, waits(Why::Queued, "別件剛開始，隔 30 秒再做這件")),
+        (4, waits(Why::Busy, "上一輪的舊清單")),
+        // 程式格子沒有工人也算在跑，排隊中的要另外認。
+        (5, waits(Why::Queued, "別件剛開始跑檢查")),
+    ]));
+    let w = Writer::open(&s.db, clock()).unwrap();
+    let lend = Ledger::Lend {
+        worker: "foreman-test.service".to_string(),
+        lease_until: FAR,
+        proc: None,
+    };
+    let lent = LedgerAct {
+        job: 4,
+        run: 1,
+        write: lend,
+    };
+    assert!(w.handle().ledger(lent).unwrap());
+    let pairing = Arc::new(Pairing::new(Err("測試".to_string())));
+    let inbox = Inbox::open(&s.db, &w, pairing, gate).unwrap();
+
+    let list = s.run(&["job", "list"]);
+    assert_eq!(list.code, Some(0), "{list:?}");
+    let expected = [
+        (
+            1,
+            "第 1 格 write 等電腦（執行編號 1）：電腦忙（等處理器），閒下來就做",
+        ),
+        (
+            2,
+            "第 1 格 write 等額度（執行編號 1）：帳號 main 的額度用完了",
+        ),
+        (
+            3,
+            "第 1 格 write 等前一件（執行編號 1）：別件剛開始，隔 30 秒再做這件",
+        ),
+        (4, "第 1 格 write 正在做（執行編號 1）"),
+        (5, "第 1 格 a 等前一件（執行編號 1）：別件剛開始跑檢查"),
+    ];
+    for (job, status) in expected {
+        let line = row(&list, job);
+        assert!(line.contains(&format!(" · {status} · ")), "{line}");
+        let show = s.run(&["job", "show", &job.to_string()]);
+        assert_eq!(show.code, Some(0), "{show:?}");
+        let first = format!("工作 {job}「試」：本週，{status}（第 1 版）");
+        assert_eq!(show.out.lines().next(), Some(first.as_str()));
+    }
+
+    let as_before = |when: &str| {
+        let list = s.run(&["job", "list"]);
+        assert_eq!(list.code, Some(0), "{when}：{list:?}");
+        assert!(!list.out.contains("等"), "{when}：{list:?}");
+        assert!(
+            row(&list, 1).contains("第 1 格 write 正在做"),
+            "{when}：{list:?}"
+        );
+    };
+    drop(inbox);
+    as_before("通道沒開");
+
+    let old = UnixListener::bind(s.sock()).unwrap();
+    let answer = std::thread::spawn(move || {
+        let (mut stream, _) = old.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let back = Reply::<()>::Refused("讀不懂這個要求".to_string());
+        stream.write_all(&wire::line(&back).unwrap()).unwrap();
+        line
+    });
+    as_before("舊版控制程式");
+    // 只問正在做、還沒交給工人的那幾件。
+    assert_eq!(answer.join().unwrap(), "{\"waiting\":[1,2,3,5]}\n");
+}
+
+/// 真的起控制程式：帳號停著時，指令寫得出它在等額度（`foreman run` 交給通道的是巡查寫的那一份）。
+#[test]
+fn a_real_control_program_tells_the_command_why_the_ai_waits() {
+    let s = site("waiting-real");
+    s.new_job("one-ai", &["--now"]);
+    s.with_writer(|h| {
+        h.account(AccountWrite::Seen {
+            account: "main".to_string(),
+            at: 1,
+            usage: Vec::new(),
+            stop: Some(StopAccount {
+                until: Some(FAR),
+                raw: "{}".to_string(),
+                alert: "帳號 main 停著".to_string(),
+            }),
+        })
+        .unwrap();
+    });
+    let d = s.daemon();
+    wait_until(Duration::from_secs(20), "job list 寫出等額度", || {
+        let list = s.run(&["job", "list"]);
+        list.out.contains("第 1 格 write 等額度（執行編號 1）：")
+    });
+    let (code, said) = d.stop_and_said();
+    assert_eq!(code, Some(0));
+    // 問等什麼不印紀錄：不然每次 `job list` 都多一行。
+    assert_eq!(said, Vec::<String>::new());
+}
+
+/// 指令印的標籤跟網頁列上的是同一份字。
+#[test]
+fn the_labels_match_the_web_page() {
+    let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/js/text.js"))
+        .unwrap();
+    let block = js.split_once("BLOCKED_LABEL = {\n").unwrap().1;
+    let web: Vec<&str> = (block.split_once("};").unwrap().0.lines())
+        .map(str::trim)
+        .collect();
+    let all = [
+        Why::Quota,
+        Why::QuotaUnknown,
+        Why::QuotaNear,
+        Why::Busy,
+        Why::Queued,
+        Why::NoAgeGate,
+        Why::ClaudeUnverified,
+        Why::EditorOpen,
+        Why::BadGuard,
+    ];
+    let mut ours: Vec<String> = (all.iter())
+        .map(|w| format!("{}: '{}',", w.code(), w.label()))
+        .collect();
+    let mut web: Vec<String> = web.into_iter().map(String::from).collect();
+    web.sort();
+    ours.sort();
+    assert_eq!(ours, web);
 }

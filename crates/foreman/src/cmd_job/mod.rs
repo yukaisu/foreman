@@ -20,10 +20,14 @@ pub mod show;
 pub mod text;
 
 use crate::cmd_table::say;
-use crate::store::read::Reader;
+use crate::inbox::door;
+use crate::inbox::wire::Waiting;
+use crate::store::read::{Reader, ai_of};
 use crate::store::writer::{Clock, Writer};
-use crate::store::{JobId, Millis, StoreError};
+use crate::store::{JobId, Millis, Readable, RunRow, StoreError};
+use crate::worker::gate;
 use args::Cmd;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -193,6 +197,25 @@ pub fn open_reader(db: &Path) -> Result<Option<Reader>, StoreError> {
         }
         other => other.map(Some),
     }
+}
+
+/// 這幾件裡寫著「正在做」、其實在等的：控制程式最近一輪擋下的原因。原因只在它的記憶體裡，從指令通道問；
+/// 問不到（沒開、還沒結束的執行讀不到）就是空的，照原本印。
+pub fn waiting(db: &Path, reader: &Reader, reads: &[&Readable]) -> BTreeMap<JobId, Waiting> {
+    let Ok(open) = reader.open_runs() else {
+        return BTreeMap::new();
+    };
+    // 照工作、執行編號排好的：同一件後面的蓋掉前面的，跟網頁一樣取最後那次。
+    let open: BTreeMap<JobId, RunRow> = open.into_iter().map(|r| (r.job, r)).collect();
+    let now = now();
+    let jobs: Vec<JobId> = (reads.iter())
+        .filter(|r| {
+            let run = open.get(&r.row.id);
+            gate::holds(&r.row.job.status, ai_of(r, run, now).running, run)
+        })
+        .map(|r| r.row.id)
+        .collect();
+    door::waiting(db, &jobs)
 }
 
 /// 現在幾點（UTC 毫秒）。系統時間比 1970 早就當 0：只影響印的「幾分鐘前」。

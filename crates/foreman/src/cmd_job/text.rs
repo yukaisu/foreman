@@ -4,6 +4,7 @@
 //! 那邊多一種時這裡編譯不過，不會悄悄印不出來。
 
 use crate::guard::BY_AUTO_MODE;
+use crate::inbox::wire::Waiting;
 use crate::store::denials::DeniedRow;
 use crate::store::snap::AccountRow;
 use crate::store::{By, JobId, LeftoverRow, Millis, Read, RunRow, StoreError, WrapUp};
@@ -174,6 +175,19 @@ pub fn row_status(
     } else {
         status(s, steps)
     }
+}
+
+/// 寫著「正在做」、其實在等的那一格（`w` 是控制程式說的標籤與那一句，字跟網頁一樣）。不是在做的回 `None`。
+pub fn waiting_status(s: &Status, w: &Waiting, steps: &Steps) -> Option<String> {
+    let Status::Running { step, run } = s else {
+        return None;
+    };
+    Some(format!(
+        "{} {}（執行編號 {run}）：{}",
+        steps.name(*step),
+        plain(&w.label),
+        plain(&w.raw)
+    ))
 }
 
 /// 誰收的。

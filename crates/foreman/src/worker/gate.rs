@@ -22,9 +22,10 @@
 //! 程式格子不擋：它不叫 AI，不用額度。
 
 use crate::store::snap::AccountRow;
-use crate::store::{Changed, JobId, Millis, StopAccount, Usage};
+use crate::store::{Changed, JobId, Millis, RunRow, StopAccount, Usage};
 use crate::taipei;
 use crate::worker::message::Quota;
+use foreman_core::decide::Status;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -99,6 +100,18 @@ impl Why {
             Why::Queued => "queued",
         }
     }
+
+    /// 網頁列上的標籤字，`job list`、`job show` 印同一個。畫面那份是 `web/js/text.js` 的 `BLOCKED_LABEL`，
+    /// tests/cli_job_inbox.rs 比兩邊。
+    pub fn label(self) -> &'static str {
+        match self {
+            Why::Quota | Why::QuotaUnknown | Why::QuotaNear => "等額度",
+            Why::Busy => "等電腦",
+            Why::Queued => "等前一件",
+            Why::EditorOpen => "等你關對話",
+            Why::NoAgeGate | Why::ClaudeUnverified | Why::BadGuard => "沒起 AI",
+        }
+    }
 }
 
 /// 一件工作這一輪為什麼還沒起：沒叫 AI，或跑檢查那格還在排（`queue.rs`）。原因、最快幾點會再試（不知道是空的）、給人看的一句。
@@ -107,6 +120,14 @@ pub struct Blocked {
     pub why: Why,
     pub until: Option<Millis>,
     pub raw: String,
+}
+
+/// 被擋的原因對這件現在算不算數，網頁與指令共用：只對「在跑、還沒交給工人」的成立。清單一輪才換一次，
+/// 這中間工人起了就不算。`running` 是 `store::read::ai_of` 算的；程式格子一律算在跑，排隊中的那種另外認：
+/// 這次執行（`open`）還沒借出。拿掉後面那段 tests/web_data.rs 排隊那支與 tests/cli_job_inbox.rs 會紅。
+pub fn holds(status: &Status, running: Option<bool>, open: Option<&RunRow>) -> bool {
+    matches!(status, Status::Running { .. })
+        && (running != Some(true) || open.is_some_and(|o| o.worker.is_none()))
 }
 
 /// 沒設擋時那一句（每件被擋的工作、頁頂提醒都用）。

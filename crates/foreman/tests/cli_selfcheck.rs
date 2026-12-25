@@ -633,6 +633,7 @@ fn selfcheck_result_shows_on_the_running_daemons_page() {
         &db,
         &w,
         std::sync::Arc::new(Pairing::new(Err("測試".to_string()))),
+        foreman::worker::gate::Gate::new(true),
     )
     .unwrap();
     assert_eq!(upgrade_raw(&db), None);

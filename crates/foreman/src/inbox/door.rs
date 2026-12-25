@@ -14,7 +14,7 @@
 //! 刻意不處理：不重試、不重送（重送 `job new` 會開出第二件；帶版本號的由人重下，寫過了會被擋成舊的）。
 
 use super::serve::sock_path;
-use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
+use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, By, DropTrial, Dropped, EditAct, JobId,
@@ -25,6 +25,7 @@ use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
 use foreman_core::decide::{Event, Refusal};
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,10 @@ use std::time::Duration;
 /// 送出、等回覆各自最多等多久（每次讀寫的上限，不是整個要求的總時限）。一筆寫入只要幾毫秒，20 件同時送也遠不到。
 /// 什麼時候放開：控制程式那邊一筆寫入常常要好幾秒（看它印的「一輪最長」）。
 const WAIT: Duration = Duration::from_secs(10);
+
+/// 問等什麼最多等多久（每次讀寫）。只是讀的指令多一句說明，控制程式卡住時不讓它拖住；它回這個只讀記憶體，
+/// 幾毫秒。機器忙到常常超過、指令因此寫回「正在做」時放寬。
+const ASK_WAIT: Duration = Duration::from_secs(2);
 
 /// 寫入要走哪條路。
 pub enum Door {
@@ -398,7 +403,7 @@ impl Door {
                 "要求超過 16 MiB（步驟表連提示詞太大），控制程式開著時送不進去".to_string(),
             ));
         }
-        let buf = match exchange(sock, &line) {
+        let buf = match exchange(sock, &line, WAIT) {
             Ok(buf) => buf,
             Err(Exchange::NoConnect) => return Err(locked.clone()),
             Err(Exchange::NoReply) => return Err(StoreError::NoReply { job }),
@@ -421,14 +426,14 @@ enum Exchange {
     NoReply,
 }
 
-/// 連上通道、送一行、讀回一行（含換行）。
-fn exchange(sock: &Path, line: &[u8]) -> Result<Vec<u8>, Exchange> {
+/// 連上通道、送一行、讀回一行（含換行）。`wait` 是每次讀寫最多等多久。
+fn exchange(sock: &Path, line: &[u8], wait: Duration) -> Result<Vec<u8>, Exchange> {
     let Ok(mut stream) = UnixStream::connect(sock) else {
         return Err(Exchange::NoConnect);
     };
     let ready = stream
-        .set_read_timeout(Some(WAIT))
-        .and_then(|()| stream.set_write_timeout(Some(WAIT)))
+        .set_read_timeout(Some(wait))
+        .and_then(|()| stream.set_write_timeout(Some(wait)))
         .and_then(|()| stream.write_all(line));
     if ready.is_err() {
         return Err(Exchange::NoReply);
@@ -464,7 +469,7 @@ pub fn send_note(db: &Path, note: Option<String>) -> NoteSent {
     let Some(line) = wire::line(&wire::UpgradeNote { upgrade_note: note }) else {
         return NoteSent::NotWritten("試跑結果轉不成一行字".to_string());
     };
-    let buf = match exchange(&sock_path(db), &line) {
+    let buf = match exchange(&sock_path(db), &line, WAIT) {
         Ok(buf) => buf,
         Err(Exchange::NoConnect) => return NoteSent::NoDaemon,
         Err(Exchange::NoReply) => {
@@ -476,6 +481,22 @@ pub fn send_note(db: &Path, note: Option<String>) -> NoteSent {
         Ok(Reply::Err(e)) => NoteSent::NotWritten(e.to_string()),
         Ok(Reply::Refused(why)) => NoteSent::NotWritten(why),
         Err(_) => NoteSent::NotWritten("控制程式回了讀不懂的一行".to_string()),
+    }
+}
+
+/// 問開著的控制程式這幾件在等什麼。不開資料檔、不認人（只讀）。控制程式沒開、問不到、回的讀不懂都是空的：
+/// 呼叫的一方照原本印，不猜。
+pub fn waiting(db: &Path, jobs: &[JobId]) -> BTreeMap<JobId, Waiting> {
+    if jobs.is_empty() {
+        return BTreeMap::new();
+    }
+    let ask = AskWaiting {
+        waiting: jobs.to_vec(),
+    };
+    let buf = wire::line(&ask).and_then(|l| exchange(&sock_path(db), &l, ASK_WAIT).ok());
+    match buf.and_then(|b| serde_json::from_slice(&b).ok()) {
+        Some(Reply::Ok(found)) => found,
+        _ => BTreeMap::new(),
     }
 }
 
