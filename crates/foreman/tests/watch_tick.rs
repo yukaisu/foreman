@@ -3140,6 +3140,36 @@ fn row_74b_your_words_are_not_relayed_to_a_review_step() {
     assert_eq!(yours(&r, job), ["欄位順序照畫面上的|空", "按鈕改成藍色|空"]);
 }
 
+/// 起審查那一刻還沒送到的話列在派工單的 `waiting_words`：看得到，但 `chat` 是空的、審查過了也不算讀到，
+/// 之後會動手的那一格照樣收得到。
+#[test]
+fn waiting_words_are_shown_to_a_review_without_counting_as_heard() {
+    let table = AI2.replace("format = 1", "format = 4").replacen(
+        "id = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
+        1,
+    );
+    assert!(table.contains("review"));
+    let mut r = rig("r74c");
+    let job = r.open(&table);
+    let id = say_line(&r, job, "還要加匯出");
+    r.tick();
+    let order = r.order(job, 1);
+    assert!(order.chat.is_empty(), "{:?}", order.chat);
+    let listed: Vec<_> = (order.waiting_words.iter())
+        .map(|w| (w.id, w.text.as_str()))
+        .collect();
+    assert_eq!(listed, [(id, "還要加匯出")]);
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    assert_eq!(yours(&r, job), ["還要加匯出|空"], "審查看過不算讀到");
+    let next = r.order(job, 2);
+    assert_eq!(next.chat.len(), 1, "會動手的那格收得到");
+    assert!(next.waiting_words.is_empty(), "{:?}", next.waiting_words);
+}
+
 /// 收結果那輪先讀讀到紀錄：AI 讀到、交結果落在同一輪，那句照樣記成這次讀到，下一格的派工單不再帶。
 /// 拿掉 `take_result` 裡先讀 `heard.json` 的那段，那句會一直是沒送到，下一格派工單又帶一次，這列紅。
 #[test]

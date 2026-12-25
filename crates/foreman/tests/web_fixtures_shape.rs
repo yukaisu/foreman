@@ -714,6 +714,7 @@ const NESTED: &[(&str, T)] = &[
             ),
         ]),
     ),
+    ("job.words", Arr(&Obj(&[("at", Time), ("text", Str)]))),
     (
         "job.held",
         Arr(&Obj(&[

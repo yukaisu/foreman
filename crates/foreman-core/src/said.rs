@@ -14,7 +14,10 @@ pub const MOCKUP: &str = "mockup";
 /// 審查（審計畫、審程式）交的那一種。
 pub const REVIEW: &str = "review";
 
-/// 交這幾種東西的是不是審查的格子。審查的 AI 不改檔，所以使用者在〔對話〕說的話不給它：給了就算讀到，之後沒有人照做。
+/// 交接交的那一種。
+pub const HANDOFF: &str = "handoff";
+
+/// 交這幾種東西的是不是審查的格子。審查的 AI 不改檔，所以使用者在〔對話〕說的話不送給它、只列給它看：送了就算讀到，之後沒有人照做。
 /// 沒寫交什麼的（舊的步驟表）算會動手，照收。步驟表把審查的格子寫成不交 `review` 時這裡認不出來，靠程式審查。
 pub fn reviews(gives: &[String]) -> bool {
     gives.iter().any(|g| g == REVIEW)

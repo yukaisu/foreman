@@ -327,6 +327,11 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .kv .v{min-width:0;overflow-wrap:anywhere}
 .kv.full{grid-template-columns:minmax(0,1fr);row-gap:4px}
 .kv.full .md li+li{margin-top:8px}
+.kv.words .k{color:var(--wait);font-weight:600}
+.words ul{list-style:none;margin:0;padding:0;display:grid;gap:4px;max-height:min(32vh,260px);overflow:auto;overscroll-behavior:contain}   /* 很多句時自己捲，不把按鈕擠出畫面 */
+.words li{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px}
+.words li span{overflow-wrap:anywhere;white-space:pre-wrap}
+.words .at{white-space:nowrap}
 .kindline{margin-bottom:4px}
 .doc,.path{white-space:pre-wrap;overflow-wrap:anywhere}
 .hint{color:var(--fg2)}
@@ -435,6 +440,13 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
   .side{display:none}
   .lay.open .main{display:none}                   /* 面板佔滿全寬，〔← 回總表〕回來 */
   .panel{position:static;max-height:none}
+  /* 列著還沒人照做的話時，那排按鈕貼在螢幕底：窄畫面的面板不固定高度，整張卡比一個螢幕長，不貼住就要捲到底才按得到 */
+  .words ul{max-height:28vh}
+  .panel:has(.words) .pf{display:contents}
+  .panel:has(.words) .pf>*{margin:8px 12px 0}
+  .panel:has(.words) .pf>:last-child{margin-bottom:10px}
+  .panel:has(.words) .pf textarea{width:auto}
+  .panel:has(.words) .pf>.r:has([data-button="B21"],[data-button="B24"]){position:sticky;bottom:0;z-index:2;margin:8px 0 0;padding:10px 12px;background:var(--bg);border-top:1px solid var(--line)}
   .ph .back{display:inline-block}
   .ph .close{display:none}
   .l1 .right{margin-left:0}                       /* 〔⋯〕固定在列右上，進度格掉到第二行 */

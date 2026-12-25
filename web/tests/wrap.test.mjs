@@ -116,3 +116,10 @@ test('拿回來之後那句：回原本那件＝放回清單，回別件＝另�
   assert.equal(backText(from, at(9, { title: '按鈕太擠' })), '完成：另開了一件「按鈕太擠」，寫好要改什麼會停下等你');
   assert.equal(backText(from, null), '完成：拿回來了，看上面的「收尾」');
 });
+
+test('收尾：有話還沒人照做的不直接給〔合併〕，要先打開看', () => {
+  const job = { id: 1, place: 'this_week', you: { kind: 'merge' }, buttons: { B24: { can: true } }, pr: { others: [] }, words: [] };
+  const shown = (j) => buttonsOf({ item: { job: { id: 1 } }, job: j }).map((b) => b[1]);
+  assert.deepEqual(shown(job), ['看摘要', '合併']);
+  assert.deepEqual(shown({ ...job, words: [{ at: 1, text: '先別合' }] }), ['看摘要再合併']);
+});

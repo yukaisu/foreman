@@ -1212,6 +1212,9 @@ pub struct Act {
     pub chat: Option<chat::RunChat>,
     /// 這一格跑的時候盯著的檔變了：頁頂那一句，跟「停下」同一筆開提醒（`ALERT_GUARD_CHANGED`）；事件被拒就不開。
     pub changed: Option<String>,
+    /// 合併卡上看到的最後一句是哪一句（`chat` 表的編號）：會合進去的那一下，這句與更早、還沒有 AI 照做的都算你說不用了
+    /// （`apply.rs` 的 `words_left`）。只有網頁帶。
+    pub words_seen: Option<i64>,
 }
 
 impl Act {
@@ -1228,6 +1231,7 @@ impl Act {
             you_said: None,
             chat: None,
             changed: None,
+            words_seen: None,
         }
     }
 }
@@ -1837,6 +1841,11 @@ pub enum StoreError {
     StartOnWeb {
         job: JobId,
     },
+    /// 按了就會合進去，你說過的話卻還有 `count` 句沒有 AI 照做、你也沒看過（指令都帶不了）：請到網頁看過再按。這次確定沒寫。
+    WordsWaiting {
+        job: JobId,
+        count: usize,
+    },
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
     LeftoversOpen {
         job: JobId,
@@ -1994,6 +2003,11 @@ impl fmt::Display for StoreError {
                 f,
                 "這一步只在網頁收，請到新首頁打開工作 {job} 按〔開始〕。\
                  指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
+            ),
+            StoreError::WordsWaiting { job, count } => write!(
+                f,
+                "你在〔對話〕說的話還有 {count} 句沒有 AI 照做，請到新首頁打開工作 {job}，看過那幾句再按。\
+                 指令記不下你看到的是哪幾句，所以不收；資料檔沒有改"
             ),
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")

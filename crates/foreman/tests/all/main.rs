@@ -306,6 +306,8 @@ mod store_start;
 mod store_through;
 #[path = "../store_web_marks.rs"]
 mod store_web_marks;
+#[path = "../store_words.rs"]
+mod store_words;
 #[path = "../stuck_hundred.rs"]
 mod stuck_hundred;
 #[path = "../switch_forty.rs"]

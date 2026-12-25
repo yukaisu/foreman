@@ -1,5 +1,5 @@
-//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支）、使用者跟你說的話（還沒送到的）、你問過的題與使用者的答案、前面的格子交的、
-//! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查除外：話不給它）、
+//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、
+//! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
 //! 最前面是「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
@@ -12,7 +12,7 @@
 use super::message::{Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderRead};
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, TO_USER};
-use foreman_core::said::{LEFTOVERS, MOCKUP, label, reviews};
+use foreman_core::said::{HANDOFF, LEFTOVERS, MOCKUP, label, reviews};
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
 /// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
@@ -23,6 +23,9 @@ pub const ANSWERS_TITLE: &str = "## 你問過的題，使用者的答案";
 
 /// 你說的話那段的標題。
 pub const CHAT_TITLE: &str = "## 使用者跟你說的話";
+
+/// 審查的格子看的：你說過、還沒有人照做的話。
+pub const WAITING_TITLE: &str = "## 使用者說過、還沒有人照做的話";
 
 /// 「這次的改動」那段的標題。
 pub const CHANGES_TITLE: &str = "## 這次的改動";
@@ -53,7 +56,8 @@ pub fn push(text: &mut String, order: &Order) {
     if let Some(b) = &order.brief {
         push_goal(text, b, order.gives.iter().any(|g| g == MOCKUP));
     }
-    push_chat(text, &order.chat);
+    push_chat(text, &order.chat, &order.gives);
+    push_waiting(text, &order.waiting_words);
     push_answers(text, &order.answers);
     push_reads(text, &order.reads);
     if let Some(b) = &order.brief {
@@ -77,7 +81,13 @@ pub fn push(text: &mut String, order: &Order) {
         push_asking(text);
     }
     if order.brief.is_some() && !reviews(&order.gives) {
-        text.push_str(MIDWAY);
+        match merged_rule(&order.gives) {
+            None => text.push_str(MIDWAY),
+            Some(rule) => text.push_str(&format!(
+                "\n\n## 做到一半收到使用者的話時\n使用者可能在你做事時插一句話。{rule}\
+                 照表格重交時，文字照整格交，不要只交收到那句之後的部分。\n"
+            )),
+        }
     }
     if order.check_first {
         text.push_str(CHECK_FIRST);
@@ -87,15 +97,42 @@ pub fn push(text: &mut String, order: &Order) {
 
 /// 你說過、還沒送到的話（失敗後打一句帶著重做、停著時存的、上一次輸入關了才到的）。
 /// 工人起來時把這幾句當送過，題目那行被讀到就算這幾句都讀到；工人在 AI 讀到之後、記下之前被砍的話，下一次會再帶一次。
-fn push_chat(text: &mut String, chat: &[ChatLine]) {
-    if chat.is_empty() {
+fn push_chat(text: &mut String, chat: &[ChatLine], gives: &[String]) {
+    let how =
+        merged_rule(gives).unwrap_or("照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。");
+    push_lines(text, CHAT_TITLE, how, chat);
+}
+
+/// 審查的格子看的那幾句：沒做到的判不過，退回去的那一格才會收到它們。
+fn push_waiting(text: &mut String, words: &[ChatLine]) {
+    push_lines(
+        text,
+        WAITING_TITLE,
+        "你不改檔。要求改東西、這份裡卻還沒做到的，結果填不過，reason 照抄那句。\n\
+         不是要求改東西的不算沒做到；叫你先別合、先等一下的也不算，照常判：合併前程式會停下給使用者看。",
+        words,
+    );
+}
+
+fn push_lines(text: &mut String, title: &str, how: &str, words: &[ChatLine]) {
+    if words.is_empty() {
         return;
     }
-    text.push_str(&format!(
-        "\n\n{CHAT_TITLE}\n照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。\n"
-    ));
-    for c in chat {
-        text.push_str(&format!("- {}\n", c.text));
+    text.push_str(&format!("\n\n{title}\n{how}\n"));
+    for w in words {
+        text.push_str(&format!("- {}\n", w.text));
+    }
+}
+
+/// 交接的格子拿你說的話怎麼辦；別的格子回 `None`。步驟表都把交接排在合併之後，叫它照著改程式的話，改了也沒有人收。
+fn merged_rule(gives: &[String]) -> Option<&'static str> {
+    let has = |kind: &str| gives.iter().any(|g| g == kind);
+    if !has(HANDOFF) {
+        None
+    } else if has(LEFTOVERS) {
+        Some("這件已經合併。跟交接怎麼寫有關的照做；要改程式的不要動手，每一句列成一件剩下的事。")
+    } else {
+        Some("這件已經合併。跟交接怎麼寫有關的照做；要改程式的不要動手，每一句寫進交接全文。")
     }
 }
 

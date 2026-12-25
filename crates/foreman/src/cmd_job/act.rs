@@ -27,6 +27,7 @@
 use super::text::{self, Steps};
 use super::{Ctx, new, no_db, open_reader, report, show};
 use crate::cmd_table::say;
+use crate::engine::program::github::fix_from_merge;
 use crate::inbox::door::Door;
 use crate::store::{
     Act, Actor, Applied, By, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError,
@@ -426,6 +427,11 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
         ));
         return 1;
     }
+    // 退到哪一格要在送出前算：你說過、還沒有 AI 照做的話會讓它直接到寫程式那格，送出後那幾句就被 AI 帶走了。
+    let to = match fix_step(ctx, job, &read) {
+        Ok(fix) => fix.or_else(|| send_back_to(&read, at)),
+        Err(e) => return report(ctx, &e),
+    };
     let door = match Door::open(&ctx.db, super::clock()) {
         Ok(d) => d,
         Err(e) => return report(ctx, &e),
@@ -441,9 +447,7 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
         )) => return refused_here(&read, &steps, "送回去修"),
         Err(e) => return report(ctx, &e),
     };
-    let to = send_back_to(&read, at)
-        .map(|t| steps.name(t))
-        .unwrap_or_default();
+    let to = to.map(|t| steps.name(t)).unwrap_or_default();
     let version = applied.version;
     let line = match stays(ctx, job, &applied) {
         None => format!(
@@ -454,6 +458,20 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
     };
     say(&line);
     0
+}
+
+/// 停在合併那格、你說過的話還沒有 AI 照做時，送回去修直接到哪一格（`github::fix_from_merge`）；其他是 `None`。
+fn fix_step(ctx: &Ctx, job: JobId, read: &Readable) -> Result<Option<usize>, StoreError> {
+    let Some(table) = read.table.as_ref() else {
+        return Ok(None);
+    };
+    let reader = crate::store::read::Reader::open(&ctx.db)?;
+    if reader.unsent_chat(job)?.is_empty() {
+        return Ok(None);
+    }
+    let pr = reader.pr_row(job)?;
+    let state = pr.as_ref().map(|p| p.state.as_str());
+    Ok(fix_from_merge(&read.row.job.status, table, state).map(|(_, to)| to))
 }
 
 /// 程式格子表裡寫的「不過時退回到哪一格」（從 0 算）；沒寫、讀不到、不是程式格子是 `None`。

@@ -14,7 +14,10 @@
 //!   `tests/web_press_table.rs` 第二段逐列對回正本。
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
 
-use crate::engine::program::github::{MERGEABLE, MERGED, needs_merge_press};
+use crate::engine::program::github::{
+    MERGEABLE, MERGED, fix_from_merge, merges_next, needs_merge_press,
+};
+use crate::store::chat::ChatLine;
 use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
@@ -96,6 +99,7 @@ impl<'a> Seen<'a> {
     }
 
     /// 停在程式格子沒做完、那格表裡寫了退回到哪：回退回的那一格（從 0 算）；其他回 `None`。
+    /// 卡上列著還沒人照做的話時，直接到寫程式那格（`github::fix_from_merge`）。
     pub fn send_back_to(&self) -> Option<usize> {
         let r = self.ok()?;
         let Status::WaitingYou {
@@ -106,7 +110,14 @@ impl<'a> Seen<'a> {
         else {
             return None;
         };
-        foreman_core::table::send_back_to(r.table.as_ref()?, *step)
+        let table = r.table.as_ref()?;
+        if !self.words().is_empty() {
+            let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
+            if let Some((_, to)) = fix_from_merge(&r.row.job.status, table, pr) {
+                return Some(to);
+            }
+        }
+        foreman_core::table::send_back_to(table, *step)
     }
 
     /// 停在合併那格、缺的只是你按〔合併〕（`github::needs_merge_press`）。
@@ -114,6 +125,16 @@ impl<'a> Seen<'a> {
         let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
         self.ok()
             .is_some_and(|r| needs_merge_press(&r.row.job.status, r.table.as_ref(), pr))
+    }
+
+    /// 按下去就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話；其他時候是空的。卡上列的（整包 `words`）
+    /// 與按鈕帶的 `said` 都從這裡來：兩份對不上，會變成看到兩句、同意了三句。
+    pub fn words(&self) -> &'a [ChatLine] {
+        let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
+        let lands = self.ok().is_some_and(|r| {
+            (r.table.as_ref()).is_some_and(|t| merges_next(&r.row.job.status, t, pr))
+        });
+        if lands { &self.side.words } else { &[] }
     }
 
     /// 〔做到好〕開著的那一格；沒開、按過〔停〕是 `None`。
@@ -324,13 +345,15 @@ impl ChatMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOf {
     None,
+    /// 會合進去、你說過的話還沒有 AI 照做時才有：卡上最後一句的編號（`said`）。沒有這種話時整格不給。
+    Words,
     /// 給網頁看的方向確認全文指紋。
     Direction,
     /// 給網頁看的計畫、審查全文指紋（沒有審查是 null）。
     Plan,
     /// 最新一版示意圖：「第幾版:整版指紋」。
     Mockup,
-    /// PR 號；`head` 為真時加 PR 現在那一版。
+    /// PR 號；`head` 為真時加 PR 現在那一版，有沒人照做的話再加 `said`（同 `Words`）。
     Pr {
         head: bool,
     },
@@ -456,15 +479,21 @@ impl Row {
         let pr = s.side.pr.as_ref();
         Some(match self.check {
             CheckOf::None => return None,
+            CheckOf::Words => json!({"said": s.words().last()?.id}),
             CheckOf::Direction => json!({"direction": s.shown("direction")}),
             CheckOf::Plan => json!({"plan": s.shown("plan"), "review": s.shown("review")}),
             CheckOf::Mockup => {
                 let m = s.side.mockup.as_ref();
                 json!({"mockup": m.map(|m| format!("{}:{}", m.n, m.sha))})
             }
-            CheckOf::Pr { head: true } | CheckOf::PrAgree => {
-                json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)})
+            CheckOf::Pr { head: true } => {
+                let mut c = json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)});
+                if let Some(last) = s.words().last() {
+                    c["said"] = json!(last.id);
+                }
+                c
             }
+            CheckOf::PrAgree => json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)}),
             CheckOf::Pr { head: false } => json!({"pr": pr.map(|p| p.number)}),
             CheckOf::Risk => {
                 json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))})
@@ -854,7 +883,7 @@ pub static ROWS: &[Row] = &[
     Row {
         button: "B21",
         action: "job_retry",
-        check: CheckOf::None,
+        check: CheckOf::Words,
         check_fields: NONE,
         input: NONE,
         bumps: true,
