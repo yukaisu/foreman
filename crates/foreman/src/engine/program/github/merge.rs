@@ -405,6 +405,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             &merge_message::co_authors(
                 control,
                 Path::new(&ctx.ws.project.path),
+                &ctx.ws.title,
                 &tip,
                 &at,
                 v["author"]["login"].as_str().unwrap_or_default(),

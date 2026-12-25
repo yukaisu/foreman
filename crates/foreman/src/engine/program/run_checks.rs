@@ -145,8 +145,7 @@ fn not_as_collected(control: &Path, title: &str) -> Result<Option<String>, Strin
             .line(),
         None => String::new(),
     };
-    let own = subject == title.trim() || subject.starts_with(MERGED_MAIN);
-    let Some(ai) = ai.filter(|_| own) else {
+    let Some(ai) = ai.filter(|_| made_here(&subject, title)) else {
         return Ok(Some(format!(
             "控制程式那份現在在 {}，跟上次取回 AI 改動時的那一版不一樣，也認不出那一版是不是這件工作自己的，沒有跑檢查。\n\
              多半是上一次檢查被中斷、測試動了分支。按〔放棄〕另開一件（資料夾會留著，那裡會寫怎麼留、怎麼刪）。",
@@ -164,6 +163,11 @@ fn not_as_collected(control: &Path, title: &str) -> Result<Option<String>, Strin
         short(&ai),
         shell_word(&b)
     )))
+}
+
+/// 標題是 foreman 替這件工作存提交時寫的那種：取回、壓成一顆用工作標題，併主分支的看開頭。
+pub(super) fn made_here(subject: &str, title: &str) -> bool {
+    subject == title.trim() || subject.starts_with(MERGED_MAIN)
 }
 
 /// 自動併主分支那顆的標題開頭（`github/merge.rs` 的 `catch_up`）。

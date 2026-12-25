@@ -89,10 +89,13 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
         .unwrap()
         .body = Some(format!("以下由 foreman 量的：\n{SEPARATOR}{SAID}\n"));
     assert_passed(s.gh_act(&order));
-    // 做到一半你換了信箱：兩個提交各用一個，都認得出是你自己。
+    // 做到一半你換了信箱：兩個提交各用一個，之後又換，都認得出是你自己。
     sh_git(&s.user, &["config", "user.email", "new@example.com"]);
     s.coded(1, "pub fn a() { 2; }\n");
     push();
+    sh_git(&s.user, &["config", "user.email", "Third@Example.com"]);
+    // 測試把控制程式那份的信箱設成同事的：同事照列。
+    sh_git(&s.control(1), &["config", "user.email", "mate@example.com"]);
     let other = s.other_clone(BRANCH, "a.txt");
     std::fs::write(other.join("a.txt"), "x\n").unwrap();
     let message = "補清單\n\nCo-Authored-By: Pair <pair@example.com>\nco-authored-by: Mate <MATE@example.com>\n\
@@ -101,6 +104,10 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
     let by = "--author=同事 <mate@example.com>";
     sh_git(&other, &["add", "-A"]);
     sh_git(&other, &["commit", "-q", by, "-m", message]);
+    // 你自己手動存的：標題不是 foreman 寫的那種，信箱不分大小寫。
+    let mine = "--author=使用者 <third@example.com>";
+    let by_hand = ["commit", "-q", "--allow-empty", mine, "-m", "手動補的"];
+    sh_git(&other, &by_hand);
     sh_git(&other, &["push", "-q", "origin", BRANCH]);
 
     let pr = pr_of(&s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr_of(&s.gh_act(&order))), &[])));
@@ -274,6 +281,6 @@ fn what_is_taken_from_the_pr_body() {
 #[test]
 fn unreadable_commits_give_no_co_authors() {
     let s = site("merge-message-none");
-    assert!(co_authors(&s.user, &s.user, "main", "0123456", "me").is_empty());
-    assert!(co_authors(&s.dir.join("gone"), &s.user, "main", "HEAD", "me").is_empty());
+    assert!(co_authors(&s.user, &s.user, "標題", "main", "0123456", "me").is_empty());
+    assert!(co_authors(&s.dir.join("gone"), &s.user, "標題", "main", "HEAD", "me").is_empty());
 }

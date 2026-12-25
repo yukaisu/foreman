@@ -5,7 +5,6 @@
 //! 「AI」是測試自己改 AI 那份的檔。動作照正式的寫法跑 git（`workspace/git.rs`），中間不砍。
 //! 保護不到：被砍在中間再重來（tests/workspace_crash.rs）；工人那一側的取回與還原、照步驟表整條走
 //! （tests/workspace_flow.rs）；連 GitHub 要登入的那段（開工那天在 systemd 裡對私人 repo 手動驗過一次）；
-//! 使用者 repo 讀不到姓名信箱時停下（讀的是使用者的全域設定，測試行程裡改不了，靠審查）；
 //! 連外的 git 失敗隔 5 秒、20 秒再試（`workspace/git.rs` 的 `RETRY_WAITS`）：要真的等 25 秒，超出自動檢查的時間，靠審查；
 //! 家目錄的全域略過檔在 tests/workspace_home.rs。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1091,4 +1090,16 @@ fn following_your_copy_can_only_move_it_forward() {
     assert_eq!(fingerprint(&s.user), before);
     let ok = Git::follow(&s.user).args(["merge", "--ff-only", "main"]);
     assert_eq!(ok.output().unwrap().code, 0);
+}
+
+/// 使用者 repo 的姓名或信箱是空的：開資料夾停下、寫怎麼設，不留下半份。
+#[test]
+fn an_empty_name_or_email_stops_before_the_copy_is_placed() {
+    for key in ["user.name", "user.email"] {
+        let s = site(&format!("no-{key}"));
+        sh_git(&s.user, &["config", key, ""]);
+        let why = broken(s.act(1, 1, "open-workspace"));
+        assert!(why.contains(&format!("讀不到 {key}")), "{why}");
+        assert!(!s.control(1).exists(), "{key}");
+    }
 }

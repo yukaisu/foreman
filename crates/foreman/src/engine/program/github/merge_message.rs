@@ -12,6 +12,7 @@
 //! 第 1、3 段是別人寫的字，會關單的寫法一律在單號前面插「工作單」（`issue::unclose`）：提交訊息裡的程式碼字
 //! GitHub 略不略過沒有證實，不能只靠 `body::quote` 包起來。
 
+use super::super::run_checks::made_here;
 use super::{body, issue};
 use crate::workspace::git::{Git, user_config};
 use std::path::Path;
@@ -230,9 +231,17 @@ fn cut(text: &str, number: i64) -> String {
 }
 
 /// `tip`（主分支）到 `at`（要合的那一版）每個提交的作者與訊息裡的共同作者，舊的在前、同一個 email 只列一次；
-/// 你自己不列：你的 repo（`repo`）設的 email、開資料夾時存在控制程式那份的（做到一半你換過 email，之前的提交用的是舊的），與 GitHub 帳號 `login`（開 PR 的就是你）的不公開信箱，在網頁上改檔用的是它。
+/// 你自己不列：foreman 替這件工作（標題 `title`）存的提交的作者（存的當下你的 repo 設的，做到一半換過幾次都算）、
+/// 你的 repo（`repo`）現在設的 email，與 GitHub 帳號 `login`（開 PR 的就是你）的不公開信箱，在網頁上改檔用的是它。
 /// 讀不出來回空的：少記名字，不擋合併。
-pub fn co_authors(control: &Path, repo: &Path, tip: &str, at: &str, login: &str) -> Vec<String> {
+pub fn co_authors(
+    control: &Path,
+    repo: &Path,
+    title: &str,
+    tip: &str,
+    at: &str,
+    login: &str,
+) -> Vec<String> {
     let log = Git::local(control)
         .args(["log", "--reverse", "--format=%an <%ae>%n%B%x00"])
         .arg(format!("{tip}..{at}"))
@@ -240,11 +249,23 @@ pub fn co_authors(control: &Path, repo: &Path, tip: &str, at: &str, login: &str)
     let Ok(log) = log else {
         return Vec::new();
     };
-    let me = [repo, control].map(|r| {
-        user_config(r, "user.email")
-            .unwrap_or_default()
-            .to_lowercase()
-    });
+    let email_of = |who: &str| {
+        (who.rsplit_once('<'))
+            .and_then(|(_, e)| e.strip_suffix('>'))
+            .map(str::to_lowercase)
+    };
+    let commits: Vec<String> = (log.nul_split().iter())
+        .map(|one| String::from_utf8_lossy(one).trim_start().to_string())
+        .collect();
+    // 不讀控制程式那份設定的：專案的測試改得到。
+    let mut me: Vec<String> = (commits.iter())
+        .filter_map(|one| {
+            let mut lines = one.lines();
+            let author = lines.next()?;
+            made_here(lines.next()?.trim(), title).then(|| email_of(author))?
+        })
+        .collect();
+    me.extend(user_config(repo, "user.email").map(|e| e.to_lowercase()));
     let hidden = format!("{}@users.noreply.github.com", login.to_lowercase());
     let is_me = |e: &str| {
         // 新的帳號前面多一段編號：`123+名字@…`。
@@ -253,19 +274,15 @@ pub fn co_authors(control: &Path, repo: &Path, tip: &str, at: &str, login: &str)
     };
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::new();
-    for one in log.nul_split() {
-        let one = String::from_utf8_lossy(&one).into_owned();
-        let mut lines = one.trim_start().lines();
+    for one in &commits {
+        let mut lines = one.lines();
         let author = lines.next().map(str::to_string);
         let named = lines.filter_map(|l| {
             let (key, who) = l.trim().split_at_checked(CO_AUTHOR.len())?;
             (key.eq_ignore_ascii_case(CO_AUTHOR)).then(|| who.trim().to_string())
         });
         for who in author.into_iter().chain(named) {
-            let email = (who.rsplit_once('<'))
-                .and_then(|(_, e)| e.strip_suffix('>'))
-                .map(str::to_lowercase);
-            if let Some(email) = email.filter(|e| !is_me(e) && !seen.contains(e)) {
+            if let Some(email) = email_of(&who).filter(|e| !is_me(e) && !seen.contains(e)) {
                 seen.push(email);
                 out.push(who);
             }
