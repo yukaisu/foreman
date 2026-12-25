@@ -325,7 +325,7 @@ fn target(rest: &[char]) -> Option<Target> {
     let from = line.iter().take_while(|c| **c == '[').count();
     let n = number(&line[from..])?;
     Some(Target {
-        len: end.or(close).map_or(from + n, |e| (e + 1).max(from + n)),
+        len: end.or(close).map_or(from + n, |e| e + 1),
         number: from..from + n,
     })
 }

@@ -919,6 +919,8 @@ fn every_closing_word_and_mention_is_wrapped() {
         let text = format!("Closes {link} 了");
         assert_eq!(quote(&text), format!("`Closes {link}` 了"));
     }
+    // 關鍵字後面沒空格就接連結：寧可多包。
+    assert_eq!(quote("Closes[#1](x)"), "`Closes[#1](x)`");
     let same = "Closes [文件](https://github.com/o/r/wiki)";
     assert_eq!(quote(same), same);
     // 很多個 `[` 也不會把堆疊用完。
