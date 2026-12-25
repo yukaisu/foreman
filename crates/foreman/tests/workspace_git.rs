@@ -554,6 +554,42 @@ fn the_main_branch_is_always_named_in_full() {
     assert!(why.contains("main_ref"), "{why}");
     let ok = Git::local(&c).args(["ls-files", "--", "origin/a.txt"]);
     assert_eq!(ok.output().unwrap().code, 0);
+
+    // 主分支自己就叫 `origin/…` 的專案照樣開得了工作。
+    sh_git(
+        &s.user,
+        &["push", "-q", "origin", "main:refs/heads/origin/dev"],
+    );
+    for action in ["open-workspace", "open-branch"] {
+        let mut o = s.order(2, 1, action);
+        o.workspace.as_mut().unwrap().project.branch = "origin/dev".to_string();
+        assert_passed(act_with(&o, &mut |_| Ok(())).unwrap());
+    }
+}
+
+/// 分支開過、起點不見，又退回開資料夾或開分支那格：停下，不當成還沒開過，工作分支與 AI 那份都不動。
+#[test]
+fn a_missing_base_is_not_opened_over() {
+    let s = site("no-base");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let c = s.control(1);
+    let was = sh_git(
+        &c,
+        &["rev-parse", "--symbolic-full-name", "HEAD", "HEAD^{commit}"],
+    );
+    let head = workspace::head(&c).unwrap();
+    std::fs::write(s.ai(1).join("draft.txt"), "還沒取回\n").unwrap();
+    sh_git(&c, &["update-ref", "-d", REF_BASE]);
+    for action in ["open-workspace", "open-branch"] {
+        let why = broken(s.act(1, 9, action));
+        assert!(why.contains("記的起點卻不見了"), "{action}：{why}");
+    }
+    let now = sh_git(
+        &c,
+        &["rev-parse", "--symbolic-full-name", "HEAD", "HEAD^{commit}"],
+    );
+    assert_eq!((now, workspace::head(&c).unwrap()), (was, head));
+    assert!(s.ai(1).join("draft.txt").exists());
 }
 
 /// 算行數前抓不到主分支：停下、說得出改動已經存好；再試一次接得上，不會多存一個提交。

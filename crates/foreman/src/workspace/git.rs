@@ -313,9 +313,13 @@ impl Cmd {
 
     /// 跑，結束碼不是 0 也回 `Ok`（呼叫的一方自己看）。起不來回錯。連外的失敗照檔頭重試。
     pub fn output(self) -> Result<Out, String> {
-        // `--` 後面的是路徑，專案可以有叫 `origin/` 的資料夾。範圍（`A..B`、`^A`）拆開看。
+        // `--` 後面的是路徑，專案可以有叫 `origin/` 的資料夾；`-B` 後面的是要切去的分支名，主分支可以叫 `origin/…`。
+        // 範圍（`A..B`、`^A`）拆開看。
+        let to = self.args.iter().position(|a| a == "-B").map(|i| i + 1);
         if self.kind == Kind::Local
-            && let Some(a) = (self.args.iter())
+            && let Some(a) = (self.args.iter().enumerate())
+                .filter(|(i, _)| Some(*i) != to)
+                .map(|(_, a)| a)
                 .take_while(|a| *a != "--")
                 .filter_map(|a| a.to_str())
                 .find(|a| {

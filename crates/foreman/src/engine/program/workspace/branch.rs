@@ -16,7 +16,7 @@
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
-use super::open::fetch_main;
+use super::open::{base_gone, fetch_main, lost_base};
 use super::{broken, need, rerun_mark};
 use crate::store::Millis;
 use crate::workspace::git::{Git, clear_locks};
@@ -54,6 +54,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             set_ref(control, REF_BRANCH_DONE, &base)?;
         }
         return Ok(passed());
+    }
+    if lost_base(control)? {
+        return Ok(broken(base_gone(control, &p.branch)));
     }
     fetch_main(control, &p.branch)?;
     mark("branch:fetched")?;

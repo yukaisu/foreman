@@ -17,7 +17,9 @@ use super::{broken, need};
 use crate::cmd_job::shell_word;
 use crate::engine::program::github::is_ancestor;
 use crate::workspace::git::{Git, clear_locks};
-use crate::workspace::{self, REF_BASE, clear_under, git_dir, main_ref, pin, read_ref, renew_ai};
+use crate::workspace::{
+    self, REF_BASE, REF_BRANCH_DONE, clear_under, git_dir, head, main_ref, pin, read_ref, renew_ai,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -33,6 +35,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         if read_ref(control, REF_BASE)?.is_some() {
             renew_ai(control, ai, &tag, true, mark)?;
             return Ok(passed());
+        }
+        if lost_base(control)? {
+            return Ok(broken(base_gone(control, &p.branch)));
         }
         fetch_main(control, &p.branch)?;
         mark("open:fetched")?;
@@ -116,35 +121,60 @@ pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
-/// 抓主分支，接著校正工作分支的起點（`settle_base`）。
-pub(crate) fn fetch_main_and_settle(control: &Path, branch: &str) -> Result<(), String> {
-    fetch_main(control, branch)?;
-    settle_base(control, branch).map_err(|e| format!("主分支抓到了，工作分支的起點對不回來：{e}"))
+/// `fetch_main_and_settle` 沒做成的兩種。
+pub(crate) enum NoMain {
+    /// 抓不到主分支：再試可能就好。
+    Fetch(String),
+    /// 抓到了，起點對不回來：全在本機算，再試一樣，要人看。
+    Settle(String),
 }
 
-/// 工作分支的起點不見、或不在主分支的歷史裡（跑測試時被動過、又中途被停掉，來不及放回去）：用跟主分支分岔的那顆重記。
+/// 抓主分支，接著校正工作分支的起點（`settle_base`）。
+pub(crate) fn fetch_main_and_settle(control: &Path, branch: &str) -> Result<(), NoMain> {
+    fetch_main(control, branch).map_err(NoMain::Fetch)?;
+    settle_base(control, branch).map_err(|e| NoMain::Settle(format!("工作分支的起點對不回來：{e}")))
+}
+
+/// 工作分支的起點不見、或不是跟主分支分岔的那顆（跑測試時被動過、又中途被停掉，來不及放回去）：用分岔的那顆重記。
+/// 只看「在不在主分支的歷史裡」不夠：記到主分支別的提交上，壓成一個提交時會把別人的改動倒退回去、或算成這件的。
+/// 主分支併進來過、或整條工作分支已經合進主分支的，分岔的那顆會往前跑，原本的起點本來就比它舊：這時比它舊的都放過，
+/// 被移到更舊的認不出來；要重記的話會比原本的新，卡上「主分支也改了這個檔」可能少標、壓提交時接在較新的那顆後面。
 /// 主分支要剛抓過才算得準，所以不公開，外面只叫得到上面那支。
-/// 主分支已經併進來過的，重記的會是併進來那顆，比原本的新：卡上「主分支也改了這個檔」可能少標、壓提交時接在較新的那顆後面。
 fn settle_base(control: &Path, branch: &str) -> Result<(), String> {
     if !workspace::branch(control)?.is_some_and(|b| b.starts_with(PREFIX)) {
         return Ok(());
     }
     let main = main_ref(branch);
-    if let Some(base) = read_ref(control, REF_BASE)?
-        && is_ancestor(control, &base, &main)?
-    {
-        return Ok(());
-    }
-    clear_under(control, REF_BASE)?;
     let fork = Git::local(control)
         .args(["merge-base", &main, "HEAD"])
         .run()?
         .line();
+    if let Some(base) = read_ref(control, REF_BASE)?
+        && (base == fork
+            || (fork_moved(control, &main, &fork)? && is_ancestor(control, &base, &fork)?))
+    {
+        return Ok(());
+    }
+    clear_under(control, REF_BASE)?;
     pin(control, REF_BASE, &fork)
 }
 
+/// 分岔的那顆不是一開始那顆了：主分支併進來過（工作分支自己的提交裡有合併的），或工作分支整條都在主分支上了。
+fn fork_moved(control: &Path, main: &str, fork: &str) -> Result<bool, String> {
+    let merges = Git::local(control)
+        .args(["rev-list", "--merges", "-n1", "HEAD", "--not", main])
+        .run()?;
+    Ok(!merges.line().is_empty() || head(control)? == fork)
+}
+
+/// 分支開過（`branch-done` 在）、起點卻不見。這時不能當成還沒開分支往下做：會把工作分支換回主分支、改動不見。
+pub(crate) fn lost_base(control: &Path) -> Result<bool, String> {
+    Ok(read_ref(control, REF_BASE)?.is_none() && read_ref(control, REF_BRANCH_DONE)?.is_some())
+}
+
 /// 分支開過、起點卻不見，又不能在這裡抓主分支時，停下的原因：附一行貼了就補得回來的指令。
-/// 指令先拿掉兩個記號再抓，跟 `fetch_main` 同一個理由（`for-each-ref` 給了主分支那個名字，底下多一層的也會列到）。放在中間獨立一行：`foreman job show` 會在最後一行接上版本。
+/// 指令先拿掉兩個記號再抓，跟 `fetch_main` 同一個理由（`for-each-ref` 給了主分支那個名字，底下多一層的也會列到）。
+/// 放在中間獨立一行：`foreman job show` 會在最後一行接上版本。
 pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
     let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
     let name = main_ref(branch);

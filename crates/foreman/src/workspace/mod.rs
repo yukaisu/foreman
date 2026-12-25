@@ -206,6 +206,11 @@ pub fn clear_under(control: &Path, name: &str) -> Result<(), String> {
             .args(["update-ref", "--no-deref", "-d", r])
             .run()?;
     }
+    // 指到不存在的 ref 的、寫壞的，git 不列：剩下的整個資料夾刪掉。
+    let dir = git_dir(control).join(name);
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("清不掉 {}：{e}", dir.display()))?;
+    }
     Ok(())
 }
 

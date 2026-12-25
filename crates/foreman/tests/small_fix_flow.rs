@@ -701,7 +701,7 @@ fn a_mark_moved_by_red_tests_still_counts_both_rounds() {
 /// 主分支的記號同時被動過的也一樣。
 #[test]
 fn a_missing_base_stops_before_the_ai_and_the_line_puts_it_back() {
-    for name in ["base-only", "main-below", "main-to-the-work-branch"] {
+    for name in ["base-only", "main-below", "main-to-the-work-branch", "lock"] {
         let mut r = rig(
             &format!("gone-{name}"),
             Some(&[]),
@@ -723,6 +723,7 @@ fn a_missing_base_stops_before_the_ai_and_the_line_puts_it_back() {
             "main-to-the-work-branch" => {
                 sh_git(&c, &["symbolic-ref", MAIN, &work]);
             }
+            "lock" => std::fs::write(c.join(format!(".git/{BASE}.lock")), "").unwrap(),
             _ => {}
         }
         r.press(job, "B26", json!({"reason": "再改"}));

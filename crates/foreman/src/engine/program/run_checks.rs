@@ -40,7 +40,7 @@ use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, Progr
 use super::pen::{Pen, Stuck};
 use super::workspace::{broken, need};
 use super::{BackgroundDone, Mark, Watched};
-use crate::engine::program::workspace::open::fetch_main_and_settle;
+use crate::engine::program::workspace::open::{NoMain, fetch_main_and_settle};
 use crate::worker::decoy;
 use crate::workspace::git::clear_locks;
 use crate::workspace::{
@@ -87,8 +87,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     clear_locks(&git_dir(control))?;
     let branch = &ws.project.branch;
     // 待決定第 4 題：讀主分支最新那一版。抓不到停下，不改用舊的那份。
-    if let Err(e) = fetch_main_and_settle(control, branch) {
-        return Ok(broken(format!("跑檢查前抓不到主分支：{e}")).into());
+    match fetch_main_and_settle(control, branch) {
+        Ok(()) => {}
+        Err(NoMain::Fetch(e)) => {
+            return Ok(broken(format!("跑檢查前抓不到主分支：{e}")).into());
+        }
+        Err(NoMain::Settle(e)) => return Ok(broken(e).into()),
     }
     let changed = changed_paths(control, branch)?;
     let picked = pick(order, &changed);

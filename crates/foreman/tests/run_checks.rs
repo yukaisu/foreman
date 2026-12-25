@@ -548,15 +548,30 @@ fn the_rules_for_git_work_wherever_tmpdir_points() {
 fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
     use foreman::engine::program::message::write_order;
     let del = format!("git update-ref -d {BASE}");
+    let below = format!("{del}; git update-ref {BASE}/x HEAD");
     for (name, change) in [
         ("moved", format!("git update-ref {BASE} HEAD")),
         ("deleted", del.clone()),
-        ("below", format!("{del}; git update-ref {BASE}/x HEAD")),
+        ("below", below.clone()),
+        ("below-packed", format!("{below}; git pack-refs --all")),
+        (
+            "below-to-nothing",
+            format!("{del}; git symbolic-ref {BASE}/x refs/nope/x"),
+        ),
+        ("newer-main", format!("git update-ref {BASE} {MAIN}")),
+        ("older-main", format!("git update-ref {BASE} {BASE}~1")),
     ] {
-        let r = rig(&format!("mark-kill-{name}"));
+        let site = site(&format!("mark-kill-{name}"));
+        site.on_main("early", &[("early.txt", Some(b"e\n"))]);
+        site.opened(JOB);
+        let d = site.dir.join("plan");
+        std::fs::create_dir_all(&d).unwrap();
+        let r = Rig { site, d };
+        r.site.on_main("later", &[("later.txt", Some(b"l\n"))]);
         r.change(10, "a.txt", "x\n");
         let c = r.site.control(JOB);
         let was = marks(&c);
+        assert_ne!(was[0], was[1], "主分支要比起點新");
         r.plan(&[format!("0|NONE|{change}; echo $$ > \"$D/pid\"; sleep 60")]);
         let dir = foreman::worker::message::run_dir(&r.site.dir.join("runs"), JOB, 20);
         let mut o = r.order(20);

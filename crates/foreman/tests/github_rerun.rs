@@ -1142,3 +1142,23 @@ fn a_killed_rerun_leaves_a_usable_mark_even_when_github_turns_green() {
         );
     }
 }
+
+/// 主分支的歷史整個換掉、跟工作分支沒有共同的起點：全在本機算、再試一樣，馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_with_no_shared_history_stops_at_once() {
+    let mut r = pressed("mark-unrelated", |_| {});
+    let remote = r.d.site.remote.clone();
+    let tree = sh_git(&remote, &["rev-parse", "main^{tree}"]);
+    let new = sh_git(&remote, &["commit-tree", tree.trim(), "-m", "重來"]);
+    r.d.site.reset_remote("main", new.trim());
+    let mut rounds = 0;
+    let order = r.order();
+    let done = r.act_with(&order, &mut |_, m| {
+        rounds += usize::from(m == "merge:viewed");
+        Ok(())
+    });
+    let why = broken(done.unwrap().outcome);
+    assert!(why.starts_with("工作分支的起點對不回來"), "{why}");
+    assert!(!order.dir.unwrap().join(RETRY_FILE).exists());
+    assert_eq!((rounds, r.d.merges()), (0, 0));
+}
