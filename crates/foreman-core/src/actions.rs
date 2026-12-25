@@ -16,7 +16,7 @@ pub struct Action {
     /// 開 PR、合併這類先查外面做過沒的標 `false`：再進一次不會做出第二份，但做過的收不回來，那種標 `one_way`。
     pub repeat_unsafe: bool,
     /// 做了就回不去（合併）：工作走到這格（正在做、或已經過了）之後，不准換回舊版、不准退回它前面
-    /// （`switch::passed_one_way`，換版 `switch::plan`、換回 `store/apply.rs` 的 `put_back`、查表 `BackPastOneWay` 三處用）。
+    /// （`switch::passed_one_way`，換版 `switch::plan`、換回 `store/apply.rs` 的 `put_back`、查表 `BackPastOneWay`、收尾要不要再問 GitHub `worker/watch.rs` 四處用）。
     /// 停在這格等你的不算：程式查過 GitHub 上真的沒合才會停在那裡。
     pub one_way: bool,
     /// 會回報「跟主分支衝突」（`Event::Conflicted`）：只有這種動作的格子能寫 `on_conflict`（查表 `ConflictNotPossible`）。

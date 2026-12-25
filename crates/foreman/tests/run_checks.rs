@@ -1159,3 +1159,74 @@ fn a_retry_after_failing_checks_is_not_a_release() {
         "停在不過的再試不算放行：{why}"
     );
 }
+
+/// 停在跑檢查時，查狀態印出來的每一行 `foreman job …` 照貼都收，不管有沒有暫停。
+/// 一行一份資料檔：送過一行之後版本號就變了，下一行本來就該被拒。
+#[test]
+fn every_command_shown_while_stopped_at_checks_is_accepted() {
+    for paused in [false, true] {
+        let mut w = walk(&format!("commands-{paused}"), ai_passes());
+        w.plan(&[flaky_fail(), flaky_pass()].concat());
+        assert_eq!(w.stopped().0, "checks");
+        if paused {
+            let seen = Actor::Cli { seen: w.seen() };
+            let to = foreman::store::Move::To(foreman::store::Shelf::Later);
+            store_common::move_to(&w.f.h, w.job, to, seen).unwrap();
+        }
+        let show = w.show();
+        let lines: Vec<&str> = (show.lines())
+            .filter_map(|l| l.find("foreman job ").map(|at| &l[at..]))
+            .collect();
+        assert_eq!(show.contains("這次放行"), !paused, "{show}");
+        assert!(!lines.is_empty(), "{show}");
+        for (n, line) in lines.iter().enumerate() {
+            let copy = w.f.db.with_file_name(format!("copy-{n}.db"));
+            let c = rusqlite::Connection::open(&w.f.db).unwrap();
+            c.execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+                .unwrap();
+            let line = line
+                .replace(w.f.db.to_str().unwrap(), copy.to_str().unwrap())
+                .replacen("foreman", env!("CARGO_BIN_EXE_foreman"), 1);
+            let o = Command::new("bash")
+                .args(["-c", &line])
+                .env("HOME", &w.f.root)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "暫停 {paused}：{line}\n{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
+    }
+}
+
+/// 停在程式格子也一樣：實作完、跑檢查前 AI 的資料夾被換成捷徑，檢查不跑、工作停下，指去的資料夾沒動；
+/// 拿掉捷徑、搬回來再按重試就接著走。
+#[test]
+fn a_linked_folder_stops_a_program_step_too() {
+    let cwd: std::rc::Rc<std::cell::RefCell<PathBuf>> = Default::default();
+    let seen = cwd.clone();
+    let mut w = walk("linked", move |o| {
+        if o.step_name == "implement" {
+            let ai = o.ai.cwd.as_ref().unwrap();
+            let away = ai.with_file_name("away");
+            std::fs::rename(ai, &away).unwrap();
+            std::os::unix::fs::symlink(&away, ai).unwrap();
+            *seen.borrow_mut() = ai.clone();
+        }
+        Answer::passed(full(o))
+    });
+    w.plan(&[line(0, &rep(3, &[], &[]))]);
+    let (step, why) = w.stopped();
+    assert_eq!(step, "checks");
+    assert!(why.contains("變成捷徑了（指到 "), "{why}");
+    let ai = cwd.borrow().clone();
+    let away = ai.with_file_name("away");
+    assert!(away.join("src/lib.rs").exists());
+    std::fs::remove_file(&ai).unwrap();
+    std::fs::rename(&away, &ai).unwrap();
+    w.retry();
+    assert_eq!(w.f.until_it_stops(w.job), Status::Done);
+}

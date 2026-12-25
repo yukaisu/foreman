@@ -406,11 +406,36 @@ pub struct Snap {
     pub stuck: Vec<Stuck>,
 }
 
+/// AI 那份（或它的舊份）本身是不是捷徑：是就回錯，寫它指到哪。不在、是真的資料夾都算沒事。
+/// 只看最後一層：整個放資料夾的地方搬到別顆硬碟、原處留捷徑是正常用法。
+pub fn own_dir(ai: &Path) -> Result<(), String> {
+    if !std::fs::symlink_metadata(ai).is_ok_and(|m| m.is_symlink()) {
+        return Ok(());
+    }
+    let to = std::fs::read_link(ai)
+        .map(|p| format!("（指到 {}）", p.display()))
+        .unwrap_or_default();
+    Err(format!("AI 的資料夾 {} 變成捷徑了{to}", ai.display()))
+}
+
+/// 派工前、起 AI 前就停下的（`linked_note` 的 `skipped`）。
+pub const NO_AI: &str = "沒有清、沒有叫 AI";
+
+/// `own_dir` 回錯、工作停下時給人看的整句：哪些事沒做（`skipped`）、之後怎麼做。
+pub fn linked_note(why: &str, skipped: &str) -> String {
+    format!(
+        "{why}，{skipped}。\n把這個捷徑刪掉、把原本的資料夾搬回來，再按重試。找不到原本的就不要按重試：\
+         只刪捷徑，再按放棄（程式已經合併的沒有放棄，按跳過那顆）。"
+    )
+}
+
 /// 把 AI 那份現在的內容存進控制程式那份的 git（只存內容，不提交），回那份內容的編號與帶不走的檔。
 /// 每次先 `read-tree` 回 `from`（上次同步的內容）：沿用上次的清單的話，後來才寫進 `.gitignore` 的檔還會被帶走。
 /// 列出沒被忽略的新檔與改過、刪掉的檔；超過 50 MiB 的、裡面另有 git repo 的先排除並記下；自己走一遍資料夾找特殊檔
 /// （跳過 `.git` 與被忽略的資料夾）；其餘的路徑列成清單送 `add -A`，不用排除的寫法。
 pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
+    // 存、還原、放棄收尾都從這裡開始：資料夾本身是捷徑的話，git 看的、清的都是別處。
+    own_dir(ai).map_err(|why| linked_note(&why, "沒有清、沒有動裡面的檔"))?;
     ensure_excluded(&git_dir(control))?;
     over(control, ai).args(["read-tree", from]).run()?;
     // 結束碼 1 是「有檔要更新」，正常。

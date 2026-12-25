@@ -202,6 +202,9 @@ fn cleanup_crashed_between_any_two_steps_ends_the_same() {
         std::fs::create_dir_all(s.places.work.join("j1.kept-5")).unwrap();
         std::fs::create_dir_all(s.places.repos.join("j1.old-1")).unwrap();
         std::fs::write(s.places.work.join("j1.owner"), "{}").unwrap();
+        // 收尾刪東西之前自己問 GitHub：那裡也真的合併成這一版。
+        let b = foreman::workspace::branch(&s.control(1)).unwrap().unwrap();
+        s.hub_pr(1, &b, Some(&head));
         (s, head)
     }
     fn order(
@@ -209,7 +212,18 @@ fn cleanup_crashed_between_any_two_steps_ends_the_same() {
         run: u64,
         head: &str,
     ) -> foreman::engine::program::message::ProgramOrder {
-        let mut o = s.order(1, run, "cleanup");
+        let said = foreman::store::PrSaid {
+            number: 1,
+            url: "https://github.com/fake/demo/pull/1".to_string(),
+            head: head.to_string(),
+            state: "merged".to_string(),
+            updated_at: None,
+            carried: false,
+            others: None,
+            latest: false,
+            local_only: false,
+        };
+        let mut o = s.gh_order(1, run, "cleanup", Some(said), &[]);
         if let Some(ws) = &mut o.workspace {
             ws.pr = Some(foreman::engine::program::message::OrderPr {
                 state: "merged".to_string(),

@@ -14,7 +14,9 @@ pub mod open;
 pub mod rerun_mark;
 pub mod tidy;
 
+use super::github::{NOT_FOUND_PR, Step, gh_json};
 use super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
+use crate::github::gh::Gh;
 
 /// 要知道專案與兩份資料夾的動作（GitHub 那四個也是：推的是控制程式那份，`engine/program/github/`）：派工單帶 `workspace`，專案沒登記時派不出去、停下等你（`watch.rs` 的 `program_order`）。
 pub const NEEDS_WORKSPACE: &[&str] = &[
@@ -79,7 +81,7 @@ pub(crate) fn merged_with(
     now: &str,
     branch: Option<&str>,
 ) -> Result<Merged, String> {
-    use super::github::{Step, fetch_branch, have, is_ancestor, short};
+    use super::github::{fetch_branch, have, is_ancestor, short};
     let Some(pr) = pr.filter(|p| p.state == MERGED) else {
         return Ok(Merged::No);
     };
@@ -112,3 +114,86 @@ pub(crate) fn merged_with(
 
 /// `prs.state` 裡「已合併」那個字（正本在 `migrations/015_stage_four.sql` 的 CHECK）。
 pub(crate) const MERGED: &str = "merged";
+
+/// GitHub 上這張 PR 現在的樣子（`pr_now`）。
+pub(super) struct PrNow {
+    /// 從哪條分支開的。
+    pub branch: String,
+    /// 現在那一版；合併過的是合併的那一版。
+    pub head: String,
+    pub state: PrState,
+}
+
+pub(super) enum PrState {
+    Open,
+    Closed,
+    /// 合進登記的主分支。
+    Merged,
+    /// 合進了別的分支（哪一條）。
+    Elsewhere(String),
+}
+
+/// 向 GitHub 問這張 PR 現在怎樣；GitHub 說找不到是 `None`。兩種收尾都用它：資料檔記的 PR 狀態可能是假的或舊的，
+/// 刪東西、關 PR 之前都要現在問過。
+pub(super) fn pr_now(gh: &Gh, number: i64, main: &str) -> Result<Option<PrNow>, Step> {
+    let n = number.to_string();
+    let fields = "state,headRefOid,headRefName,baseRefName";
+    let viewed = gh.call(&["pr", "view", &n, "--json", fields], None);
+    if let Ok(o) = &viewed
+        && o.code != 0
+        && NOT_FOUND_PR.iter().any(|w| o.stderr.contains(w))
+    {
+        return Ok(None);
+    }
+    let v = gh_json(viewed)?;
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let base = text("baseRefName");
+    let state = match v["state"].as_str() {
+        Some("OPEN") => PrState::Open,
+        Some("CLOSED") => PrState::Closed,
+        Some("MERGED") if base == main => PrState::Merged,
+        Some("MERGED") => PrState::Elsewhere(base),
+        other => return Err(Step::Flaky(format!("gh pr view 回的狀態看不懂：{other:?}"))),
+    };
+    Ok(Some(PrNow {
+        branch: text("headRefName"),
+        head: text("headRefOid"),
+        state,
+    }))
+}
+
+/// 從分支 `b` 開、已經合進主分支的那幾張：（號碼, 合併的那一版）。
+pub(super) fn merged_from(gh: &Gh, b: &str, main: &str) -> Result<Vec<(i64, String)>, Step> {
+    let fields = "number,headRefOid,baseRefName";
+    let args = [
+        "pr", "list", "--head", b, "--state", "merged", "--json", fields,
+    ];
+    let v = gh_json(gh.call(&args, None))?;
+    Ok(v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["baseRefName"] == main)
+        .filter_map(|p| Some((p["number"].as_i64()?, p["headRefOid"].as_str()?.to_string())))
+        .collect())
+}
+
+/// 照分支名找自己合併過的那張：合的那一版就是 `at`、或 `at` 在它的歷史裡才認。
+/// 紀錄的號碼記錯、沒記到、或同一條分支後來另開一張才合併時用。
+pub(super) fn merged_own(
+    gh: &Gh,
+    ws: &OrderWorkspace,
+    b: &str,
+    at: &str,
+) -> Result<Option<(i64, String)>, Step> {
+    for (number, head) in merged_from(gh, b, &ws.project.branch)? {
+        let pr = OrderPr {
+            state: MERGED.to_string(),
+            head,
+        };
+        let merged = merged_with(&ws.control, Some(&pr), at, Some(b)).map_err(Step::Flaky)?;
+        if merged.yes() {
+            return Ok(Some((number, pr.head)));
+        }
+    }
+    Ok(None)
+}
