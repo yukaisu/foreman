@@ -1155,10 +1155,30 @@ fn a_lost_starting_point_never_deletes_unpushed_work() {
         assert!(got.detail.contains(says), "{case}：{got:?}");
     }
 
-    // 開過分支、還沒有提交，只有 AI 那份有沒取回的改動：一樣留著。
+    // 自己的分支也不在了：提交只掛在 HEAD 上、或連主分支在哪都查不到，一樣留著。
+    for case in ["head-only", "no-main"] {
+        let s = site(&format!("tidy-lost-branch-{case}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let c = s.control(1);
+        if case == "no-main" {
+            sh_git(&c, &["checkout", "-q", "--detach", "origin/main"]);
+            sh_git(&c, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        } else {
+            sh_git(&c, &["checkout", "-q", "--detach"]);
+        }
+        for r in [&format!("refs/heads/{BRANCH}"), "refs/foreman/base"] {
+            sh_git(&c, &["update-ref", "-d", r]);
+        }
+        let got = run(&s, 10, None);
+        assert_eq!(got.state, "stuck", "{case}：{got:?}");
+        assert!(s.ai(1).exists() && c.exists(), "{case}");
+    }
+
+    // 開過分支、還沒有提交，只有 AI 那份有沒取回的改動，兩個記號都不見：一樣留著。
     let s = site("tidy-lost-base-fresh");
     s.opened(1);
     ai_writes(&s, "late.txt", "還沒取回的\n");
+    sh_git(&s.control(1), &["update-ref", "-d", REF_BRANCH_DONE]);
     sh_git(&s.control(1), &["update-ref", "-d", "refs/foreman/base"]);
     let got = run(&s, 10, None);
     assert_eq!(got.state, "stuck", "{got:?}");
@@ -1191,4 +1211,22 @@ fn a_branch_merged_through_a_later_pr_is_not_pushed_back() {
     );
     assert_eq!(s.remote_branch(BRANCH), None, "{got:?}");
     assert!(gone(&s));
+}
+
+/// 你的 repo 正切在別條還沒合併的分支上（複製時會跟來）、計畫階段就放棄：沒有東西要留，照舊刪，不能卡住。
+/// 別件工作的分支也不算這件的。
+#[test]
+fn your_own_unmerged_branch_does_not_block_a_job_dropped_while_planning() {
+    for b in ["my-feature", "foreman/1217-12"] {
+        let s = site(&format!("tidy-plan-on-{}", b.replace('/', "-")));
+        sh_git(&s.user, &["checkout", "-q", "-b", b]);
+        sh_git(
+            &s.user,
+            &["commit", "-q", "--allow-empty", "-m", "你自己的"],
+        );
+        assert_passed(s.act(1, 1, "open-workspace"));
+        let got = run(&s, 10, None);
+        assert_eq!(got.state, "done", "{b}：{got:?}");
+        assert!(gone(&s), "{b}");
+    }
 }

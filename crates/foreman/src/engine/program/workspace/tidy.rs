@@ -47,8 +47,8 @@ use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, branch, git_dir, head,
-    read_ref, set_ref, snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, git_dir, head, read_ref, set_ref,
+    snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -108,7 +108,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     for look in [Look::Known, Look::MergedByName, Look::OpenByName] {
         let number = match look {
             Look::Known => Ok(known.map(|p| p.number)),
-            // 號碼可能記錯，也可能同一條分支另開一張才合：說沒合過之前先找。
+            // 號碼可能記錯，也可能同一條分支另開一張才合：說沒合過之前先找。已經合併的不用再找，只是少問一次。
             Look::MergedByName if known.is_some() && seen_pr != Some(PrEnd::Merged) => {
                 own_merged(ws, name.as_deref())?
             }
@@ -188,7 +188,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if git_dir(control).is_dir() {
         let kept = match read_ref(control, REF_BASE)? {
             Some(base) => keep_branch(order, ws, &base, pr.as_ref(), mark)?,
-            None if lost_base(ws)? => Kept::Stuck(
+            None if lost_base(ws, order.job)? => Kept::Stuck(
                 "控制程式那份裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的，不推，資料夾先不刪。"
                     .to_string(),
             ),
@@ -337,16 +337,25 @@ enum Kept {
     Stuck(String),
 }
 
-/// `refs/foreman/base` 不在時，是不是其實開過分支：開分支那格做完的記號在，或本機分支、HEAD 上有主分支沒有的提交。
-/// 都沒有的是計畫階段就放棄的，沒有東西要留。數不出來當成開過。拿掉 tests/drop_tidy.rs 會紅。
-fn lost_base(ws: &OrderWorkspace) -> Result<bool, String> {
+/// `refs/foreman/base` 不在時，是不是其實開過分支：有這件工作自己的分支，或 HEAD 上有主分支沒有的提交（數不出來也算）。
+/// 都沒有的是計畫階段就放棄的，沒有東西要留。只認自己的分支：控制程式那份是從你的 repo 複製來的，你當時切著的分支也會跟來。
+/// 三個條件各自拿掉 tests/drop_tidy.rs 都會紅。
+fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, String> {
     let control = &ws.control;
-    if read_ref(control, REF_BRANCH_DONE)?.is_some() {
+    let names = Git::local(control)
+        .args([
+            "for-each-ref",
+            "--format=%(refname:lstrip=2)",
+            "refs/heads/",
+        ])
+        .run()?;
+    let names = String::from_utf8_lossy(&names.stdout).into_owned();
+    if names.lines().any(|b| named_for(b, job)) {
         return Ok(true);
     }
     let main = format!("refs/remotes/origin/{}", ws.project.branch);
     let own = Git::local(control)
-        .args(["rev-list", "-n", "1", "HEAD", "--branches", "--not", &main])
+        .args(["rev-list", "-n", "1", "HEAD", "--not", &main])
         .output()?;
     Ok(own.code != 0 || !own.stdout.is_empty())
 }
