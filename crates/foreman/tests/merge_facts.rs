@@ -11,16 +11,19 @@ mod store_common;
 use flow_common::{Answer, Flow, brief, flow, full};
 use foreman::cmd_table::read_under;
 use foreman::store::facts::ReviewShown;
+use foreman::store::said::{Gave, Said};
 use foreman::store::{Act, Actor, Check, JobId};
 use foreman::web::data;
 use foreman::web::source::Ask;
-use foreman::worker::message::Order;
-use foreman_core::criteria::Verdict;
-use foreman_core::decide::{Event, Status};
+use foreman::worker::message::{Order, Outcome};
+use foreman_core::criteria::{Check as CheckLine, Judged, Verdict};
+use foreman_core::decide::{Event, Note, Skip, Status};
 use foreman_core::table::Value as Fact;
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use store_common::{readable, send};
 
@@ -268,6 +271,147 @@ fn stopped_on_a_refusal_then_retry_counts_as_a_return() {
     f.until_gate(job, "approve-merge");
     let returned = json!([{"by": "審程式", "n": 5}, {"by": "retry", "n": 1}]);
     assert_eq!(panel(&f, job)["facts"]["returned"], returned);
+}
+
+/// 審程式說不過的那次，逐條結果查得到、停下的卡上看得到；原因照舊是次數用完，不會寫成「看不出來」。
+#[test]
+fn a_refusal_keeps_its_verdicts_and_still_stops_for_the_same_reason() {
+    let mut f = flow("facts-verdicts", |o| {
+        let mut a = ai(&[1, 2, 3, 4, 5, 6])(o);
+        if o.step_name == "code-review" {
+            a.verdict = Some(Verdict::CantTell);
+        }
+        a
+    });
+    let job = open(&f, &formal("small-fix.toml"), 61);
+    walk_to(&mut f, job, "start-ok");
+    approve(&f, job);
+    until_running(&mut f, job, "implement", 2);
+    let line = &panel(&f, job)["criteria"]["items"][0];
+    assert_eq!(line["verdict"], "cant_tell", "退回去改的時候就看得到");
+    f.stopped_because(job);
+    assert_eq!(
+        panel(&f, job)["criteria"]["items"][0]["verdict"],
+        "cant_tell"
+    );
+    let home = data::home(&f.reader(), f.now()).unwrap();
+    let detail = &home["jobs"][0]["you"]["detail"];
+    assert_eq!(detail["why_stopped"], "used_up");
+    assert_eq!(detail["count"], 5);
+    assert_eq!(detail["judged"], true);
+    let judged = f.sql("SELECT count(*) FROM history WHERE kind = 'judged'");
+    assert_eq!(judged, ["0"], "歷史不記：〔做到好〕只認過的那次");
+}
+
+/// 審到一半你改了完成條件：不過的那次判的是舊的那份，不存。
+#[test]
+fn verdicts_on_an_older_version_of_the_criteria_are_not_kept() {
+    for edit in [false, true] {
+        let db = Rc::new(RefCell::new(PathBuf::new()));
+        let place = db.clone();
+        let mut f = flow(&format!("facts-version-{edit}"), move |o| {
+            // 派工單已經帶著第 1 版出去，交回來之前換成第 2 版。
+            if edit && o.step_name == "code-review" {
+                let sql = "UPDATE jobs SET version = version + 1, state = json_set(state, '$.criteria.locked.version', 2)";
+                let db = Connection::open(&*place.borrow()).unwrap();
+                assert_eq!(db.execute(sql, []).unwrap(), 1);
+            }
+            ai(&[1])(o)
+        });
+        db.replace(f.db.clone());
+        let job = open(&f, &formal("small-fix.toml"), 61);
+        walk_to(&mut f, job, "start-ok");
+        approve(&f, job);
+        until_running(&mut f, job, "implement", 2);
+        let kept = f.sql("SELECT returned IS NOT NULL FROM runs WHERE result = 'failed'");
+        assert_eq!(kept, [i32::from(!edit).to_string()], "改過條件：{edit}");
+    }
+}
+
+/// 條數跟鎖住的不一樣就不存：配不到是哪一條。工人那邊先比過原文，這裡是寫進資料檔前的最後一道。
+#[test]
+fn verdicts_that_do_not_match_the_number_of_criteria_are_not_kept() {
+    for (n, kept) in [(1, "1"), (2, "0")] {
+        let mut f = flow(&format!("facts-count-{n}"), ai(&[]));
+        let job = open(&f, &formal("small-fix.toml"), 61);
+        walk_to(&mut f, job, "start-ok");
+        approve(&f, job);
+        until_running(&mut f, job, "code-review", 1);
+        let line = CheckLine {
+            verdict: Verdict::NotMet,
+            evidence: "沒有總數".to_string(),
+        };
+        let judged = Some(Judged {
+            version: 1,
+            checks: vec![line; n],
+        });
+        let run = f.row(job).job.status.run().unwrap();
+        let reason = "少一個測試".to_string();
+        let gave = Gave {
+            judged,
+            ..Gave::default()
+        };
+        f.h.apply(Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(job, Event::Failed { run, reason }, Actor::Program)
+        })
+        .unwrap();
+        let got = f.sql("SELECT returned IS NOT NULL FROM runs WHERE result = 'failed'");
+        assert_eq!(got, [kept], "{n} 條");
+    }
+}
+
+/// 只數退回寫程式那一步的：計畫被退、寫程式的 AI 自己沒做完你按〔重試〕，都不會改變你要不要合。
+#[test]
+fn returns_that_are_not_to_the_coder_are_not_counted() {
+    let mut f = flow("facts-not-counted", |o| {
+        if o.step_name == "plan-review" && o.entry == 1 {
+            return Answer::failed("計畫少一塊", full(o));
+        }
+        let mut a = ai(&[])(o);
+        if o.step_name == "implement" && !o.retried {
+            a.outcome = Outcome::Broken {
+                reason: "逾時".to_string(),
+            };
+        }
+        a
+    });
+    let job = open(&f, &formal("code-change.toml"), 61);
+    walk_to(&mut f, job, "approve-plan");
+    assert_eq!(f.times("plan-review"), 2);
+    approve(&f, job);
+    f.stopped_because(job);
+    let run = f.row(job).job.status.run().unwrap();
+    let seen = f.row(job).version;
+    send(&f.h, job, Event::Retry { run }, Actor::Web { seen }).unwrap();
+    f.until_gate(job, "approve-merge");
+    assert_eq!(f.times("implement"), 2);
+    assert_eq!(panel(&f, job)["facts"]["returned"], json!([]));
+}
+
+/// 審過一次、最後一次走到時跳過了：上一輪那份講的不是現在這份程式，不給。
+#[test]
+fn a_review_from_before_the_step_was_skipped_is_not_shown() {
+    let mut f = flow("facts-skipped-later", ai(&[]));
+    let job = open(&f, &formal("code-change.toml"), 61);
+    walk_to(&mut f, job, "approve-merge");
+    assert_eq!(panel(&f, job)["review"]["of"], "code");
+    let table = f.reader().frozen(&f.row(job).fingerprint).unwrap().table;
+    let step = (table.steps.iter())
+        .position(|s| s.id == "code-review")
+        .unwrap();
+    let why = Skip::CondFalse {
+        fact: "changed_lines".to_string(),
+    };
+    let note = serde_json::to_string(&Note::Skipped { step, why }).unwrap();
+    sql(
+        &f,
+        &format!(
+            "INSERT INTO history (job_id, seq, at, version, actor, note) \
+             SELECT job_id, max(seq) + 1, at, version, actor, '{note}' FROM history WHERE job_id = {job};"
+        ),
+    );
+    assert_eq!(panel(&f, job)["review"], Value::Null);
 }
 
 /// 你沒回、照預設做的題列出題目與選的字；你自己選的不列；選項讀不懂時給存的代號。

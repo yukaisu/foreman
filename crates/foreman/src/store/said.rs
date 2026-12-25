@@ -6,6 +6,7 @@ use super::apply::{json_error, sql_int};
 use super::read::Reader;
 use super::{HistoryRow, JobId, JobRow, Millis, StoreError};
 use crate::taipei::morning;
+use foreman_core::criteria::Judged;
 use foreman_core::decide::{Note, Skip};
 use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
 use foreman_core::snapshot::Frozen;
@@ -60,6 +61,8 @@ pub struct Gave {
     pub start_check: Option<StartCheck>,
     /// AI 停下來問你的題，照問的順序：那次執行收尾成 `asked` 時一題寫成 `questions` 一列（`apply.rs` 的 `write_said`）。
     pub questions: Vec<SaidQuestion>,
+    /// AI 說「不過」那次的逐條結果；說「過」的跟著事件走（`Event::Passed` 的 `report`），這裡是空的。
+    pub judged: Option<Judged>,
 }
 
 /// AI 交的一件剩下的事（型別放這裡的理由同 `SaidQuestion`）。`kind` 是 `said::LEFTOVER_KINDS`、

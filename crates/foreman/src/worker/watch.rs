@@ -72,6 +72,7 @@ use super::message::{
 };
 use super::name::Names;
 use super::outputs;
+use super::quote::check_quotes;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
@@ -3616,11 +3617,13 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         let reason = format!("結果檔寫的執行編號是 {other}，不是 {run}");
         return (Event::Broken { run, reason }, None);
     }
-    let said = order.map(|o| Said::Gave(said_of(&finish, o)));
+    let mut said = order.map(|o| Said::Gave(said_of(&finish, o)));
     // 問了幾題：資料檔那層拿它對一起交的題目（沒派工單就沒題目，那邊不收）。
     let asked = finish.form.as_ref().map_or(0, |f| f.questions.len());
     let gives = order.is_some_and(|o| o.gives_criteria);
     let checks = order.is_some_and(|o| o.checks_criteria && o.criteria.is_some());
+    let quoted = (order.and_then(|o| o.criteria.as_ref()))
+        .is_some_and(|c| check_quotes(&c.items, finish.criteria_check.as_deref()).is_empty());
     let judged = match (checks, finish.criteria_version, finish.criteria_check) {
         (true, Some(version), Some(said)) => Some(Judged {
             version,
@@ -3645,7 +3648,14 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
             children,
             report,
         },
-        Outcome::Failed { reason } => Event::Failed { run, reason },
+        // 不過也留著逐條結果：之後查得到它當時判哪條沒過。版號對不對由 `write_said` 比過再寫。
+        // 工人只在「過」時請 AI 補正抄錯的原文，不過的要在這裡比：抄的跟條件對不上，判定會配到別條，整份不留。
+        Outcome::Failed { reason } => {
+            if let Some(Said::Gave(gave)) = &mut said {
+                gave.judged = report.judged.filter(|_| quoted);
+            }
+            Event::Failed { run, reason }
+        }
         Outcome::Broken { reason } => Event::Broken { run, reason },
         Outcome::QuotaHit => Event::QuotaHit { run },
         Outcome::Asking => Event::Asked {

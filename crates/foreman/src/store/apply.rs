@@ -66,7 +66,7 @@ use super::{
     UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use crate::engine::program::github::{fix_from_merge, merges_next};
-use foreman_core::criteria::Report;
+use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
@@ -963,12 +963,7 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
                     returned.push_str(&format!(r#","criteria":{items}"#));
                 }
                 if let Some(j) = &report.judged {
-                    let checks: Vec<_> = j
-                        .checks
-                        .iter()
-                        .map(|c| serde_json::json!({"verdict": c.verdict, "evidence": c.evidence}))
-                        .collect();
-                    let judged = serde_json::json!({"version": j.version, "checks": checks});
+                    let judged = judged_json(j);
                     returned.push_str(&format!(r#","judged":{judged}"#));
                 }
                 returned.push('}');
@@ -1420,6 +1415,42 @@ fn write_checks(
     Ok(())
 }
 
+/// 逐條結果寫進 `runs.returned` 的樣子。
+fn judged_json(j: &Judged) -> serde_json::Value {
+    let checks: Vec<_> = (j.checks.iter())
+        .map(|c| serde_json::json!({"verdict": c.verdict, "evidence": c.evidence}))
+        .collect();
+    serde_json::json!({"version": j.version, "checks": checks})
+}
+
+/// AI 說不過的那次，逐條結果也留下來：停在那裡等你時，卡上看得到它判哪條沒過。
+/// 版號或條數跟鎖住的不一樣就不寫（判的是舊的那份條件）。多一個 `said_failed`：停下的原因是它說不過，
+/// 不是看不出來（`web/data/job.rs` 的 `stopped`）。歷史不記，〔做到好〕認的還是「過」那次的。
+fn write_failed_judged(
+    tx: &Transaction,
+    job: JobId,
+    run: i64,
+    j: &Judged,
+) -> Result<(), StoreError> {
+    let state = parse_state(&load(tx, job)?)?;
+    let same = (state.criteria.locked.as_ref())
+        .is_some_and(|l| l.version == j.version && l.items.len() == j.checks.len());
+    if !same {
+        return Ok(());
+    }
+    let mut judged = judged_json(j);
+    judged["said_failed"] = true.into();
+    tx.execute(
+        "UPDATE runs SET returned = ?1 WHERE job_id = ?2 AND run = ?3 AND returned IS NULL",
+        params![
+            serde_json::json!({ "judged": judged }).to_string(),
+            job,
+            run
+        ],
+    )?;
+    Ok(())
+}
+
 /// 把一起交的文字、短句、示意圖寫進去。`run`、`result` 是這次收尾的那次執行與它算什麼（`closing`）。
 ///
 /// - 事件被拒（編號換了、取消了）就什麼都不寫：`apply_in` 收下之後才叫這裡，同一筆交易。
@@ -1470,6 +1501,9 @@ fn write_said(
         .and_then(|s| table.steps.get(s))
         .ok_or_else(|| StoreError::Db(format!("步驟表沒有第 {step} 格")))?;
     let id = at.id.as_str();
+    if let ("failed", Some(j)) = (result, &gave.judged) {
+        write_failed_judged(tx, job, run, j)?;
+    }
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
         let list = gave.leftovers.as_deref();

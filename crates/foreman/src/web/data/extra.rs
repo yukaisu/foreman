@@ -37,6 +37,9 @@ pub struct Choice {
 pub struct Judged {
     pub version: u32,
     pub checks: Vec<Check>,
+    /// 是 AI 自己說不過的那次交的（`apply.rs` 的 `write_failed_judged`）。
+    #[serde(default)]
+    pub said_failed: bool,
 }
 
 #[derive(Debug, Deserialize)]
