@@ -103,7 +103,6 @@ use crate::store::{
     Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite,
 };
 use crate::workspace::RefError;
-use crate::workspace::git::clear_locks;
 use crate::workspace::{self, Places};
 
 /// 取回那個動作的名字（`restore_for` 認它）。
@@ -1302,8 +1301,7 @@ impl<V: Services> Watcher<V> {
             && self.branch_opened(job, run, table)?
         {
             let main = self.changes_for(job, &r.row.project)?.main;
-            // 測試留下的鎖檔會讓貼的那行寫不進去。這件沒有活著的工人，沒有別的 git 在用這一份。
-            clear_locks(&workspace::git_dir(&control))?;
+            // `base_gone` 會清鎖檔：這件沒有活著的工人，沒有別的 git 在用這一份。
             return Err(NoOrder::Stop(base_gone(&control, &main)));
         }
         let restore = if use_git {

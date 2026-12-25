@@ -1159,6 +1159,7 @@ fn a_main_with_no_shared_history_stops_at_once() {
     });
     let why = broken(done.unwrap().outcome);
     assert!(why.starts_with("工作分支的起點對不回來"), "{why}");
+    assert!(why.contains("沒有共同的起點"), "{why}");
     assert!(!order.dir.unwrap().join(RETRY_FILE).exists());
     assert_eq!((rounds, r.d.merges()), (0, 0));
 }

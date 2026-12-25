@@ -3,6 +3,7 @@
 //! 已經有控制程式那份：
 //! - 分支開過了（`refs/foreman/base` 在；改版把工作退到前面才會）：只把 AI 那份換成分支現況、過。舊的 AI 那份改名留著不刪，
 //!   裡面可能有還沒取回的。
+//! - 分支開過、起點卻不見（`lost_base`）：停下，附一行補回來的指令。
 //! - 還沒開分支：抓最新的主分支、切過去，AI 那份換新。
 //!
 //! 第一次：`git clone --template= --no-checkout <你的 repo>` 到暫存名（同一顆磁碟 git 自己用硬連結，舊紀錄不多占空間）→
@@ -147,8 +148,22 @@ fn settle_base(control: &Path, branch: &str) -> Result<(), String> {
     let main = main_ref(branch);
     let fork = Git::local(control)
         .args(["merge-base", &main, "HEAD"])
-        .run()?
-        .line();
+        .output()?;
+    if fork.code == 1 {
+        return Err(
+            "主分支跟這件工作沒有共同的起點，多半是主分支的歷史被整個換掉。\
+             主分支換回來之後按〔重試〕；不換回來就按〔放棄〕，照新的主分支重開一件"
+                .to_string(),
+        );
+    }
+    if fork.code != 0 {
+        return Err(format!(
+            "git merge-base 失敗（結束碼 {}）：{}",
+            fork.code,
+            fork.stderr.trim()
+        ));
+    }
+    let fork = fork.line();
     if let Some(base) = read_ref(control, REF_BASE)?
         && (base == fork
             || (fork_moved(control, &main, &fork)? && is_ancestor(control, &base, &fork)?))
@@ -162,7 +177,7 @@ fn settle_base(control: &Path, branch: &str) -> Result<(), String> {
 /// 分岔的那顆不是一開始那顆了：主分支併進來過（工作分支自己的提交裡有合併的），或工作分支整條都在主分支上了。
 fn fork_moved(control: &Path, main: &str, fork: &str) -> Result<bool, String> {
     let merges = Git::local(control)
-        .args(["rev-list", "--merges", "-n1", "HEAD", "--not", main])
+        .args(["rev-list", "--merges", "-n1", "HEAD", "--not", main, "--"])
         .run()?;
     Ok(!merges.line().is_empty() || head(control)? == fork)
 }
@@ -173,11 +188,16 @@ pub(crate) fn lost_base(control: &Path) -> Result<bool, String> {
 }
 
 /// 分支開過、起點卻不見，又不能在這裡抓主分支時，停下的原因：附一行貼了就補得回來的指令。
+/// 先把鎖檔、兩個記號底下多一層的清掉，貼的那行才寫得進去；清不掉也照樣停，原因接在最後。
 /// 指令先拿掉兩個記號再抓，跟 `fetch_main` 同一個理由（`for-each-ref` 給了主分支那個名字，底下多一層的也會列到）。
 /// 放在中間獨立一行：`foreman job show` 會在最後一行接上版本。
 pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
-    let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
     let name = main_ref(branch);
+    let tidied = clear_locks(&git_dir(control))
+        .and_then(|_| clear_under(control, REF_BASE))
+        .and_then(|()| clear_under(control, &name));
+    let left = tidied.map_or_else(|e| format!("（{e}）"), |()| String::new());
+    let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
     let main = shell_word(&name);
     let spec = shell_word(&format!("+refs/heads/{branch}:{name}"));
     format!(
@@ -186,7 +206,7 @@ pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
          {git} for-each-ref --format='option no-deref%0adelete %(refname)' {REF_BASE}/ {main} | {git} update-ref --stdin \
          && {git} fetch -q origin {spec} \
          && {git} update-ref --no-deref {REF_BASE} \"$({git} -c core.commitGraph=false merge-base {main} HEAD)\"\n\
-         貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動會一起刪掉。"
+         貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動會一起刪掉。{left}"
     )
 }
 

@@ -567,6 +567,39 @@ fn the_main_branch_is_always_named_in_full() {
     }
 }
 
+/// 清記號底下多一層的：位置被換成捷徑時只拿掉捷徑，不順著刪到別的分支與這份以外的檔；清完寫得進去。
+#[test]
+fn clearing_a_mark_never_follows_a_link_out() {
+    let s = site("clear-links");
+    s.opened(1);
+    let c = s.control(1);
+    let refs = c.join(".git/refs/foreman");
+    let head = workspace::head(&c).unwrap();
+    let branches = || sh_git(&c, &["for-each-ref", "refs/heads"]);
+    let was = branches();
+    sh_git(&c, &["update-ref", "-d", REF_BASE]);
+    symlink("../heads", refs.join("base")).unwrap();
+    workspace::clear_under(&c, REF_BASE).unwrap();
+    workspace::pin(&c, REF_BASE, &head).unwrap();
+    assert_eq!(branches(), was);
+
+    let outside = s.dir.join("outside");
+    std::fs::create_dir_all(outside.join("base")).unwrap();
+    std::fs::write(outside.join("base/keep"), "").unwrap();
+    std::fs::remove_dir_all(&refs).unwrap();
+    symlink(&outside, &refs).unwrap();
+    workspace::clear_under(&c, REF_BASE).unwrap();
+    workspace::pin(&c, REF_BASE, &head).unwrap();
+    assert!(outside.join("base/keep").exists());
+
+    // 底下那層的紀錄檔還在，記號一樣寫不進去。
+    sh_git(&c, &["update-ref", "-d", REF_BASE]);
+    std::fs::create_dir_all(c.join(".git/logs").join(REF_BASE)).unwrap();
+    std::fs::write(c.join(".git/logs").join(REF_BASE).join("x"), "").unwrap();
+    workspace::clear_under(&c, REF_BASE).unwrap();
+    assert!(!c.join(".git/logs").join(REF_BASE).exists());
+}
+
 /// 分支開過、起點不見，又退回開資料夾或開分支那格：停下，不當成還沒開過，工作分支與 AI 那份都不動。
 #[test]
 fn a_missing_base_is_not_opened_over() {

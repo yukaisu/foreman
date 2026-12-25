@@ -605,6 +605,28 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
     }
 }
 
+/// 主分支併進來過、或工作分支整條已經在主分支上：分岔的那顆往前跑了，原本的起點沒錯，不重記。
+#[test]
+fn a_base_older_than_the_fork_is_kept_after_a_merge() {
+    for name in ["main-merged-in", "work-on-main"] {
+        let r = rig(&format!("base-kept-{name}"));
+        r.site.on_main("later", &[("later.txt", Some(b"l\n"))]);
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        let base = marks(&c)[1].clone();
+        // 有檔剛好叫 `HEAD` 也照認。
+        r.change(11, "HEAD", "x\n");
+        sh_git(&c, &["merge", "-q", "--no-edit", MAIN]);
+        if name == "work-on-main" {
+            sh_git(&c, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        }
+        r.plan(&[line(0, &rep(3, &[], &[]))]);
+        let done = r.go(&r.order(20));
+        assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+        assert_eq!(marks(&c)[1], base, "{name}");
+    }
+}
+
 /// 用自己的位置找 repo 的檢查腳本：找不到就結束碼 2、不寫回報；找到就記下跑的是哪一支（`<d>/ran`），再照表演做。
 fn by_place(d: &Path) -> String {
     let find = format!(
