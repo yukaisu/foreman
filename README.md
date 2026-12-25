@@ -166,7 +166,7 @@ exec systemd-run --user --wait --pipe --collect -q -p KillMode=process --setenv=
 
 改完用 `gh variable list` 看得到現在的值；寫成別的字等於沒設。
 
-**GitHub 的分鐘數用完時**：大檢查照樣在自己的電腦跑，測試環境裝得上；換正式版要等下個月，因為那一筆要在 GitHub 上也全過。PR 的小檢查跑不了，在本機跑 `bash scripts/checks.sh small`，在 PR 留言寫測的是哪一筆與結果，請有權限的人在 GitHub 頁面上按合併。
+**GitHub 的分鐘數用完時**：大檢查照樣在自己的電腦跑，測試環境裝得上；換正式版要等下個月，因為那一筆要在 GitHub 上也全過，急修也一樣。PR 的小檢查跑不了，在本機跑 `bash scripts/checks.sh small`，在 PR 留言寫測的是哪一筆與結果，請有權限的人在 GitHub 頁面上按合併。
 
 ## 查一份步驟表
 
