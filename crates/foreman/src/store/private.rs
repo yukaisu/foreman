@@ -9,7 +9,7 @@
 
 use crate::cmd_table::say;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 
 /// 資料檔與旁邊三個檔：別人有任何權限就改成只有本人讀寫。還沒有的跳過。
@@ -44,15 +44,15 @@ pub fn own_dir(db: &Path, data_home: &Path) {
 /// 資料檔旁邊的一個小檔（收訊網址）：別人有任何權限就改成只有本人讀寫。
 /// 不是一般的檔（捷徑、資料夾）不動：順著捷徑會改到別的東西。
 pub fn file(path: &Path) {
-    if open_to_others(path) {
+    if open_to_others(path).is_some() {
         tighten(path, 0o600);
     }
 }
 
-/// 是一般的檔、而且別人有任何權限。
-pub fn open_to_others(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o077 != 0)
+/// 是一般的檔、而且別人有任何權限：回它是哪一個檔（inode）。
+pub fn open_to_others(path: &Path) -> Option<u64> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    (meta.is_file() && meta.permissions().mode() & 0o077 != 0).then(|| meta.ino())
 }
 
 /// 剛建的暫存檔改成只有本人讀寫；改不了就回錯，不照常用。

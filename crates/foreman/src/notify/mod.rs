@@ -422,8 +422,9 @@ impl Notifier {
         names.extend(stall.map(|at| format!("stall {at}")));
         // 放棄過的事處理掉了就忘掉：之後又停下（晚點提醒到期）是新的一次。
         self.gave_up.retain(|name| names.contains(name));
-        if !(hello || stops || stall.is_some() || new.iter().any(gathered)) {
-            // 要說的都處理掉了：之後的事不必等上一件的重試時間。
+        let due = hello || stops || stall.is_some() || new.iter().any(gathered);
+        if !due || names.is_subset(&self.gave_up) {
+            // 要說的都處理掉、或放棄了：之後的事不必等上一件的重試時間。
             self.again = None;
             self.tried.clear();
             return None;
@@ -434,10 +435,6 @@ impl Notifier {
             None => within(now, self.saved.last_sent, self.times.gap),
         };
         if early {
-            return None;
-        }
-
-        if names.is_subset(&self.gave_up) {
             return None;
         }
 
@@ -519,11 +516,18 @@ impl Notifier {
                 self.refused = true;
             }
             Sent::Failed(_) => {
-                if !batch.names.is_subset(&self.tried) {
+                let more = !self.tried.is_empty() && !batch.names.is_subset(&self.tried);
+                if more || self.tried.is_empty() {
                     self.tries = 0;
                 }
+                // 因為多了別的事才從頭算的，至少隔 `gap`：一直有新的停下時才不會每分鐘送一次。
+                let least = if more { self.times.gap } else { 0 };
                 self.tried.clone_from(&batch.names);
-                self.again = self.times.retry.get(self.tries).map(|wait| now + wait);
+                self.again = self
+                    .times
+                    .retry
+                    .get(self.tries)
+                    .map(|wait| now + least.max(*wait));
                 self.tries += 1;
                 if self.again.is_none() {
                     self.fresh();
@@ -635,8 +639,9 @@ pub fn start(setup: Setup) -> (Option<Running>, String) {
         reader: None,
         read_at: None,
         changed: false,
-        loose: false,
-        trouble: None,
+        loose: None,
+        undelivered: None,
+        unkept: None,
         alert: None,
         unwritten: None,
         setup,
@@ -691,14 +696,6 @@ fn save(path: &Path, saved: Option<&Saved>) -> Result<(), String> {
         .map_err(|e| format!("{}：{e}", path.display()))
 }
 
-struct Trouble {
-    /// 哪個收訊網址的事：換了網址就不算。
-    space: String,
-    said: String,
-    /// 是狀態檔寫不進去：寫得進去就好了。別的要等送到。
-    unkept: bool,
-}
-
 struct Loop {
     setup: Setup,
     core: Arc<Mutex<Notifier>>,
@@ -709,10 +706,12 @@ struct Loop {
     read_at: Option<Millis>,
     /// 上次讀完之後資料檔有沒有變動。
     changed: bool,
-    /// 收訊網址的檔別人讀得到、收不緊：試過一次就不再試，不每輪印一行。
-    loose: bool,
-    /// 能用的網址現在有什麼毛病；頁頂提醒每輪照它寫，網址中間改壞過、又改回來也還在。
-    trouble: Option<Trouble>,
+    /// 收訊網址的檔別人讀得到、收不緊的是哪一個（inode）：同一個試過就不再試，不每輪印一行。
+    loose: Option<u64>,
+    /// 上一則沒送到的那句；送到了、拿掉網址才忘。頁頂提醒每輪照這兩句寫，網址中間改壞過、又改回來也還在。
+    undelivered: Option<String>,
+    /// 狀態檔寫不進去的那句；寫得進去就忘。
+    unkept: Option<String>,
     /// 上次寫進資料檔的頁頂提醒；`None` 是這次開著還沒寫過（上次開著留下的要收）。
     alert: Option<Option<String>>,
     /// 頁頂提醒寫不進去印過的那句。
@@ -741,11 +740,11 @@ impl Loop {
         // 每輪都收：沒貼網址時也不收的話，資料檔每次變動都會堆在記憶體裡。
         self.changed |= self.setup.changes.try_iter().count() > 0;
         // 開著時換掉的檔也只留給本人。
-        let loose = || private::open_to_others(&self.webhook);
-        if loose() && !self.loose {
+        let loose = private::open_to_others(&self.webhook);
+        if loose.is_some() && loose != self.loose {
             private::file(&self.webhook);
         }
-        self.loose = loose();
+        self.loose = loose;
         let to = match chat::load(&self.webhook) {
             Load::Off => {
                 let had = {
@@ -758,7 +757,7 @@ impl Loop {
                     let _ = std::fs::remove_file(&self.state);
                 }
                 self.read_at = None;
-                self.trouble = None;
+                (self.undelivered, self.unkept) = (None, None);
                 return self.tell(None);
             }
             Load::Bad(why) => {
@@ -768,9 +767,7 @@ impl Loop {
             Load::On(to) => to,
         };
         self.beat(now);
-        let space = to.space();
-        self.trouble = self.trouble.take().filter(|t| t.space == space);
-        self.tell(self.trouble.as_ref().map(|t| t.said.clone()));
+        self.tell_trouble();
         // 卡住先判：讀資料檔可能就卡在同一顆硬碟上，所以卡住時不讀。
         let stalled = self.setup.gate.stalled_since(now);
         let waits = if stalled.is_none() {
@@ -780,7 +777,7 @@ impl Loop {
         };
         let (text, kept) = {
             let mut n = lock(&self.core);
-            let Some(text) = n.next(now, &space, waits, stalled) else {
+            let Some(text) = n.next(now, &to.space(), waits, stalled) else {
                 return;
             };
             let kept = save(&self.state, n.to_save());
@@ -790,10 +787,10 @@ impl Loop {
             (text, kept)
         };
         if let Err(why) = kept {
-            let said = format!(
+            self.unkept = Some(format!(
                 "通知先不送：記「說過哪幾件」的檔寫不進去（{why}）。工作照做，寫得進去就自己接著送。"
-            );
-            return self.in_trouble(space, said, true);
+            ));
+            return self.tell_trouble();
         }
         // 送的時候不拿鎖：停下控制程式時要能馬上記「好好停下」。
         let sent = chat::send(&to, &text);
@@ -803,28 +800,30 @@ impl Loop {
             // 這次沒寫進去不提醒：下一次 `beat` 會再存；一直寫不進去的話，下一則送之前就會擋下。
             let _ = save(&self.state, n.to_save());
         }
-        let said = match sent {
-            Sent::Ok => {
-                self.trouble = None;
-                return self.tell(None);
-            }
-            Sent::Failed(why) => format!(
+        self.unkept = None;
+        self.undelivered = match sent {
+            Sent::Ok => None,
+            Sent::Failed(why) => Some(format!(
                 "通知送不到 Google Chat：{why}。工作照做；會再試幾次，都不行就等下次有新的事再送。"
-            ),
-            Sent::Refused(why) => format!(
+            )),
+            Sent::Refused(why) => Some(format!(
                 "通知送不到 Google Chat：{why}。先不送；網址要重貼的話，照 README〈停下時送通知到 Google Chat〉。"
-            ),
+            )),
         };
-        self.in_trouble(space, said, false);
+        self.tell_trouble();
+    }
+
+    /// 能用的網址現在有什麼毛病，頁頂就寫什麼；沒有就收掉。
+    fn tell_trouble(&mut self) {
+        self.tell(self.unkept.clone().or_else(|| self.undelivered.clone()));
     }
 
     fn beat(&mut self, now: Millis) {
         let mut n = lock(&self.core);
         if n.beat(now) {
             // 寫不進去這裡不說：要送的時候寫不進去才擋、才提醒。
-            let kept = save(&self.state, n.to_save()).is_ok();
-            if kept && self.trouble.as_ref().is_some_and(|t| t.unkept) {
-                self.trouble = None;
+            if save(&self.state, n.to_save()).is_ok() {
+                self.unkept = None;
             }
         }
     }
@@ -850,15 +849,6 @@ impl Loop {
                 None
             }
         }
-    }
-
-    fn in_trouble(&mut self, space: String, said: String, unkept: bool) {
-        self.tell(Some(said.clone()));
-        self.trouble = Some(Trouble {
-            space,
-            said,
-            unkept,
-        });
     }
 
     /// 頁頂提醒：跟上次寫進去的一樣就不動；沒寫進去下次醒來再寫，同一個原因只印一次。

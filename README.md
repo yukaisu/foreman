@@ -2524,7 +2524,7 @@ cargo test --locked -p foreman --test all service_install:: -- --nocapture
    nano ~/.local/share/foreman/foreman.db-chat-webhook
    ```
 
-   只貼一行網址，存檔。不用重開 foreman。
+   只貼一行網址，存檔。不用重開 foreman。別用 VS Code 開這個檔：它會在自己的歷史紀錄另存一份，foreman 派的 AI 讀得到那一份。
 3. 10 秒內聊天室應該收到 `foreman 的通知接好了`，當時已經在等你的工作也列在同一則。沒收到就看新首頁頁頂的提醒，或查下面〈沒收到時〉那張表。
 4. 要手機跳出來，把那個聊天室的通知設成所有訊息都通知。
 

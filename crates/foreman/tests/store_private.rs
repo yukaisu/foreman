@@ -228,3 +228,23 @@ fn the_control_program_leaves_another_programs_folder_alone() {
     );
     assert_eq!((mode(&folder), mode(&db)), (0o755, 0o644));
 }
+
+/// 收緊一個小檔（收訊網址）：是捷徑就不動，不然會改到它指的那個。
+#[test]
+fn a_shortcut_is_not_followed_when_tightening_one_file() {
+    let dir = store_common::temp_dir("private-shortcut");
+    let (file, folder) = (dir.join("file"), dir.join("folder"));
+    std::fs::write(&file, "x").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    set(&file, 0o644);
+    set(&folder, 0o755);
+    for to in [&file, &folder] {
+        let link = dir.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(to, &link).unwrap();
+        foreman::store::private::file(&link);
+    }
+    assert_eq!((mode(&file), mode(&folder)), (0o644, 0o755));
+    foreman::store::private::file(&file);
+    assert_eq!(mode(&file), 0o600);
+}

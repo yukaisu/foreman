@@ -227,6 +227,18 @@ fn another_matter_gets_its_own_four_tries_and_an_answer_is_not_one() {
     assert_eq!(first, [0, 1, 6]);
     let next = all_failed(&mut n, T0 + 11 * MIN, 300, &[wait(2, T0 + 10 * MIN)]);
     assert_eq!(next.len(), 4, "{next:?}");
+    // 每分鐘多一件、一直送不到：從頭算的次數不會變成每分鐘送一次。
+    let mut busy = ready();
+    let mut sent = 0;
+    for tick in 0..(30 * 12) {
+        let now = T0 + MIN + tick * 5_000;
+        let all: Vec<Wait> = (0..=tick / 12).map(|m| wait(m + 1, T0 + m * MIN)).collect();
+        if busy.next(now, ROOM, Some(all), None).is_some() {
+            busy.done(now, &failed());
+            sent += 1;
+        }
+    }
+    assert!((4..=8).contains(&sent), "{sent}");
     // 放棄之後按晚點提醒，到期回來（鑰匙一樣）：再說一次。
     let later = T0 + 400 * MIN;
     n.next(later, ROOM, Some(Vec::new()), None);
