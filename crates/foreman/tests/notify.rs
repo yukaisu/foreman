@@ -549,10 +549,7 @@ fn ai_halted_from_before_a_restart_waits_for_the_patrol_to_confirm_it() {
     let later = day + 5 * MIN;
     n.ai(later, true);
     let text = n.next(later, "room-b", Some(Vec::new()), None).unwrap();
-    assert!(
-        text.starts_with("AI 停著，從 16:00") || text.starts_with("AI 停著，從 12/25 16:00"),
-        "{text}"
-    );
+    assert!(text.starts_with("AI 停著，從 12/25 16:00 起"), "{text}");
 }
 
 #[test]
