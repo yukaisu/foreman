@@ -565,9 +565,17 @@ describe('起真的那支', { concurrency: 4 }, () => {
     // 要在「在跑」失效之前先被叫停。
     assert.ok(Number(/\nTimeoutStartSec=(\d+)min\n/.exec(service)[1]) < STALE_MIN);
     assert.match(readFileSync(join(s.dir, 'systemctl'), 'utf8'), /--user enable --now foreman-batch\.timer/);
-    const check = spawnSync('systemd-analyze', ['--user', 'verify', ...readdirSync(units).map((f) => join(units, f))], { encoding: 'utf8' });
+    // 不給自己的位置，它會把這台電腦共用的系統連線蓋掉，別支測試就連不上（同 service_unit.rs 的 analyze_verify）。
+    // 開在暫存資料夾最上層：放在場地底下路徑會太長，它就不開連線、下面那句會冤枉紅。
+    const own = mkdtempSync(join(tmpdir(), 'sa-'));
+    const check = spawnSync('systemd-analyze', ['--user', 'verify', ...readdirSync(units).map((f) => join(units, f))], { encoding: 'utf8', env: { ...process.env, XDG_RUNTIME_DIR: own } });
+    const used = existsSync(join(own, 'systemd'));
+    rmSync(own, { recursive: true, force: true });
     if (check.error) t.diagnostic('這台沒有 systemd-analyze，沒驗兩份設定的寫法');
-    else assert.deepEqual([check.status, check.stderr.includes('foreman-batch')], [0, false], check.stderr);
+    else {
+      assert.ok(used, '它沒用到給它的位置，可能又去蓋系統的連線');
+      assert.deepEqual([check.status, check.stderr.includes('foreman-batch')], [0, false], check.stderr);
+    }
     assert.equal((await s.run(['off'])).code, 0);
     assert.deepEqual(readdirSync(units), []);
   });
