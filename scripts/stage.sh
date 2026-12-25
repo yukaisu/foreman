@@ -23,7 +23,7 @@
 #   FOREMAN_STAGE_HOME        測試環境的資料夾（預設 ~/.local/share/foreman-stage）
 #   FOREMAN_STAGE_PROD_UNIT   正式服務檔（預設 ~/.config/systemd/user/foreman.service）
 #   FOREMAN_STAGE_WAIT_S      重起後最多等幾秒看到這次啟動的紀錄（預設 60）
-#   FOREMAN_STAGE_CHECK_WAIT_S 這次啟動在重驗 Claude Code 時最多等幾秒（預設 2000，比上一項小就用上一項）
+#   FOREMAN_STAGE_CHECK_WAIT_S 這次啟動 AI 還沒起來、在驗 Claude Code 時最多等幾秒（預設 2000，比上一項小就用上一項）
 #   FOREMAN_STAGE_SETTLE_S    看到之後再等幾秒，確認還活著、沒有「對不上收掉」（預設 3）
 #   FOREMAN_STAGE_GITLEAKS    推上 GitHub 前查金鑰用的 gitleaks（正式服務檔沒寫時才看；再沒有就找 PATH 上的）
 set -euo pipefail
@@ -34,15 +34,17 @@ PROD_UNIT=${FOREMAN_STAGE_PROD_UNIT:-$HOME/.config/systemd/user/foreman.service}
 # 重起到印「巡查開始」平常 1～2 秒（開資料檔、驗 Claude Code 版本紀錄）；60 秒是留給機器忙的餘裕。
 # 常常逾時、但服務其實起來了，再放寬。
 WAIT_S=${FOREMAN_STAGE_WAIT_S:-60}
-# 重起後先重驗 Claude Code 的話，驗完才巡查：等別人驗完最多 600 秒，加自己驗一輪約 200 秒、三項等滿 180 秒又各再試一次約 1,080 秒，
+# 重起後 AI 還沒起來、在背景驗 Claude Code 的話接著等：等別人驗完最多 600 秒，加自己驗一輪約 200 秒、三項等滿 180 秒又各再試一次約 1,080 秒，
 # 再留 120 秒。不保證蓋住最壞的情況（第 10、11、13 項的時限是 360 秒）。這段是每秒看一次，服務停了馬上回報，等久只發生在真的卡住時。
 # 驗的項數變多、一輪超過 5 分鐘時要放寬。
 CHECK_WAIT_S=${FOREMAN_STAGE_CHECK_WAIT_S:-2000}
-# 控制程式在重驗時印的三句（抄自 crates/foreman/src/cmd_run.rs，tests/stage_script.rs 逐句確認兩邊都有）。
+# 控制程式說 AI 起不起得來的兩句開頭，與「AI 沒在跑」裡接著等就會好的兩種原因
+# （抄自 crates/foreman/src/claude_keeper.rs，tests/stage_script.rs 逐句確認兩邊都有）。
+AI_IDLE='AI 沒在跑：'
+AI_READY='AI 可以跑了：'
 CHECKING=(
-	'檢查改過了，用舊檢查驗過的不算：先重驗'
-	'還沒有驗過的 Claude Code：先驗'
-	'另一個驗 Claude Code 正在跑，等它跑完'
+	'正在驗 Claude Code'
+	'另一個驗 Claude Code 正在跑'
 )
 # 巡查每秒一輪，第 1 輪就核對工人：等 3 秒＝至少跑過兩輪，該印的「對不上收掉」已經印了。
 SETTLE_S=${FOREMAN_STAGE_SETTLE_S:-3}
@@ -132,46 +134,75 @@ guard_done() {
 
 # ── 重起後怎麼算好了：只看這次啟動的紀錄 ──
 # 控制程式重起後第一輪核對還在跑的工人：有接回的印「接回工人 N 個」，0 個不印；對不上的印「對不上收掉 N 個」。
-# 所以等這次啟動印出「巡查開始」、再過 SETTLE_S 秒，服務還活著、這次的紀錄沒有「對不上收掉」才算好。
-# 印「巡查開始」之前可能要先重驗 Claude Code（幾分鐘）：紀錄裡有 CHECKING 那幾句就把上限放寬；服務停了就不再等。
+# 所以等這次啟動印出「巡查開始」、再過 SETTLE_S 秒，服務還活著、AI 起得來、這次的紀錄沒有「對不上收掉」才算好。
+# 沒有能用的 Claude Code 時控制程式照樣巡查、開網頁，只有 AI 停著：看紀錄裡最後一句是「沒在跑」還是「可以跑了」。
+# 在驗的（CHECKING 那兩種）把上限放寬接著等；別的原因等也不會好，馬上停；服務停了就不再等。
 
 invocation() { systemctl --user show -p InvocationID --value "$1" 2>/dev/null || true; }
 
-# 這次啟動的紀錄 $1 裡有沒有「在重驗」那幾句。
+# 紀錄 $1 裡最後一句說 AI 起不起得來的；都沒說過（一開就有驗過的版本）是空的。
+# awk 找不到也回 0：這支開著 set -e，用 grep 的話找不到就整支默默結束。
+ai_state() { awk -v a="$AI_IDLE" -v b="$AI_READY" 'index($0, a) == 1 || index($0, b) == 1 { l = $0 } END { if (l != "") print l }' <<<"$1"; }
+
+# 那一句 $1 是不是「沒在跑」。
+is_idle() { [[ $1 == "$AI_IDLE"* ]]; }
+
+# 那一句 $1 是不是在驗（只看這一句，不看整份紀錄：驗完沒過之後，前面那句「正在驗」還在紀錄裡）。
 is_checking() {
 	local s
 	for s in "${CHECKING[@]}"; do
-		[[ $1 == *"$s"* ]] && return 0
+		[[ $1 == "$AI_IDLE$s"* ]] && return 0
 	done
 	return 1
 }
 
+# 啟動編號 $1 的紀錄。
+journal_of() { journalctl --user "_SYSTEMD_INVOCATION_ID=$1" -o cat --no-pager 2>/dev/null || true; }
+
 # $1 服務名、$2 重起前的啟動編號（剛裝的給空字串）。
 wait_up() {
-	local unit=$1 old=$2 id= log= waited=0 limit=$WAIT_S checking=
+	local unit=$1 old=$2 id= log= ai= waited=0 limit=$WAIT_S checking= settled=
 	while :; do
 		id=$(invocation "$unit")
 		if [[ -n $id && $id != "$old" ]]; then
-			log=$(journalctl --user "_SYSTEMD_INVOCATION_ID=$id" -o cat --no-pager 2>/dev/null || true)
-			[[ $log == *巡查開始* ]] && break
-			if [[ -z $checking ]] && is_checking "$log"; then
-				checking=1
-				limit=$((CHECK_WAIT_S > WAIT_S ? CHECK_WAIT_S : WAIT_S))
-				say "$unit 先重驗 Claude Code（平常約 3 分半），驗完才開始巡查，接著等"
+			log=$(journal_of "$id")
+			ai=$(ai_state "$log")
+			if [[ $log != *巡查開始* ]]; then
+				:
+			elif ! is_idle "$ai"; then
+				# 過 SETTLE_S 秒再看一次還是好的才算：剛開始巡就發現那一份不見了的，這時才會說。
+				# 記的是啟動編號：這幾秒裡當掉又被系統重起的，要從頭看新的那次。
+				[[ $settled != "$id" ]] || break
+				# 每次看都是新的一次啟動＝一直當掉重起：等的這幾秒也要算進上限，不然永遠等不完。
+				[[ -z $settled ]] || ((waited < limit)) || stop "$unit 一直重起，$limit 秒內沒有站穩（看 journalctl --user -u $unit）"
+				settled=$id
+				sleep "$SETTLE_S"
+				waited=$((waited + ${SETTLE_S%.*} + 1))
+				continue
+			elif is_checking "$ai"; then
+				settled=
+				if [[ -z $checking ]]; then
+					checking=1
+					limit=$((CHECK_WAIT_S > WAIT_S ? CHECK_WAIT_S : WAIT_S))
+					say "$unit 網頁開了，AI 還在等驗 Claude Code（平常約 3 分半），接著等"
+				fi
+			else
+				stop "$unit 網頁開了，但 $ai"
 			fi
 			# 等著自動重起是 activating，不算停。
 			case $(systemctl --user is-active "$unit" 2>/dev/null || true) in
-			failed | inactive) stop "$unit 停了，不會自己再起（看 journalctl --user -u $unit${checking:+；停之前在重驗 Claude Code}）" ;;
+			failed | inactive) stop "$unit 停了，不會自己再起（看 journalctl --user -u $unit${checking:+；停之前在驗 Claude Code}）" ;;
 			esac
 		fi
-		((waited >= limit)) && stop "$unit 重起後 $limit 秒內沒看到這次啟動印「巡查開始」${checking:+，還在重驗 Claude Code}（看 journalctl --user -u $unit）"
+		if ((waited >= limit)); then
+			[[ -z $checking ]] || stop "$unit 重起後 $limit 秒，AI 還沒起來：$ai"
+			stop "$unit 重起後 $limit 秒內沒看到這次啟動印「巡查開始」（看 journalctl --user -u $unit）"
+		fi
 		sleep 1
 		waited=$((waited + 1))
 	done
-	sleep "$SETTLE_S"
 	[[ $(systemctl --user is-active "$unit" 2>/dev/null || true) == active ]] ||
 		stop "$unit 起來後又停了（看 journalctl --user -u $unit）"
-	log=$(journalctl --user "_SYSTEMD_INVOCATION_ID=$id" -o cat --no-pager 2>/dev/null || true)
 	if [[ $log == *對不上收掉* ]]; then
 		printf '%s\n' "$log" | grep '對不上收掉' >&2
 		stop "$unit 這次啟動有工人對不上被收掉"
@@ -449,7 +480,7 @@ cmd_hotfix() {
 }
 
 cmd_status() {
-	local bad=0 head deployed
+	local bad=0 head deployed ai
 	head=$(head_commit)
 	check() {
 		if eval "$2" >/dev/null 2>&1; then
@@ -461,6 +492,10 @@ cmd_status() {
 	}
 	check "服務 $NAME 在跑" "[[ \$(systemctl --user is-active $NAME) == active ]]"
 	check "網頁 $WEB_PORT 打得開" "curl -fsS -o /dev/null http://127.0.0.1:$WEB_PORT/"
+	# 服務在跑、這次啟動最後一句不是「沒在跑」才算；原因一起印。
+	ai=$(ai_state "$(journal_of "$(invocation "$NAME")")")
+	is_idle "$ai" || ai=
+	check "AI 在跑${ai:+（$ai）}" "[[ -z \$ai && \$(systemctl --user is-active $NAME) == active ]]"
 	check "資料檔帶測試環境記號" "'$BIN' stage check --db '$DB'"
 	deployed=$(cat "$STAGE_HOME/deployed" 2>/dev/null || true)
 	check "裝上去的是現在這個 commit（$head；裝上去的是 ${deployed:-沒有紀錄}）" "[[ '$deployed' == '$head' ]]"

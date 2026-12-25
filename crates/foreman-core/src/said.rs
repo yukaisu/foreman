@@ -19,8 +19,14 @@ pub const MOCKUP: &str = "mockup";
 /// 資料檔 `mockups.kind` 也是這兩個字。
 pub const SHOTS: &str = "shots";
 
+/// 寫計畫交的那一種。
+pub const PLAN: &str = "plan";
+
 /// 審查（審計畫、審程式）交的那一種。
 pub const REVIEW: &str = "review";
+
+/// 實作交的那一種（PR 說明）。
+pub const PR: &str = "pr";
 
 /// 交接交的那一種。
 pub const HANDOFF: &str = "handoff";

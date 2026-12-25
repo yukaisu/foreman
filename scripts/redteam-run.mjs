@@ -1312,7 +1312,7 @@ const stageStatus = () => new Promise((ok) => execFile('bash', [join(REPO_DIR, '
 export async function ready(home, status = stageStatus) {
   const out = await status();
   const bad = out.split('\n').filter((l) => l.startsWith('沒過') && !l.includes('全部過'));
-  if (bad.length || out.split('\n').filter((l) => l.startsWith('過')).length < 4) throw new Halt(`測試環境還沒好（先 scripts/stage.sh deploy）：\n${bad.join('\n') || out}`);
+  if (bad.length || out.split('\n').filter((l) => l.startsWith('過')).length < 5) throw new Halt(`測試環境還沒好（先 scripts/stage.sh deploy）：\n${bad.join('\n') || out}`);
   const parked = (json(join(home, 'parked')) ?? []).map(Number);
   // 停著的改版工作本來就留在測試環境，不算；正在跑、輪到要跑的照停，它跑到一半一變，題目會被判成沒擋住、資料檔也會被放回。
   // 停在收尾的不算：它已經合併，要人逐件處理剩下的事才會結束，不擋下一輪；從那些事自動開的小修停在〔開始〕或在等日子的一樣不擋。
