@@ -78,8 +78,6 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
     let s = site("merge-message");
     let push = || assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
     s.coded(1, "pub fn a() { 1; }\n");
-    // 測試在控制程式那份裡改了信箱：認「你自己」看你的 repo 設的，不看這份的。
-    sh_git(&s.control(1), &["config", "user.email", "t@example.com"]);
     push();
     let mut order = s.gh_order(1, 5, "open-pr", None, &[]);
     order
@@ -91,6 +89,8 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
         .unwrap()
         .body = Some(format!("以下由 foreman 量的：\n{SEPARATOR}{SAID}\n"));
     assert_passed(s.gh_act(&order));
+    // 做到一半你換了信箱：兩個提交各用一個，都認得出是你自己。
+    sh_git(&s.user, &["config", "user.email", "new@example.com"]);
     s.coded(1, "pub fn a() { 2; }\n");
     push();
     let other = s.other_clone(BRANCH, "a.txt");
@@ -103,10 +103,6 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
     sh_git(&other, &["commit", "-q", by, "-m", message]);
     sh_git(&other, &["push", "-q", "origin", BRANCH]);
 
-    // 合併前你換了信箱：之前的提交是舊信箱存的，還是認得出是你自己。
-    let was = s.control(1);
-    sh_git(&was, &["config", "user.email", "me@example.com"]);
-    sh_git(&s.user, &["config", "user.email", "new@example.com"]);
     let pr = pr_of(&s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr_of(&s.gh_act(&order))), &[])));
     s.hub_set(|h| h.faults.policy = 1);
     let done = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr.clone()), &[&pr.head]));
