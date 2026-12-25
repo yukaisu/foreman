@@ -412,7 +412,7 @@ fn rig_by_place(name: &str, path: &str) -> Rig {
     let d = site.dir.join("plan");
     std::fs::create_dir_all(&d).unwrap();
     let user = &site.user;
-    std::fs::create_dir_all(user.join("scripts")).unwrap();
+    std::fs::create_dir_all(user.join(path).parent().unwrap()).unwrap();
     write_exec(&user.join(path), &by_place(&d));
     std::fs::write(user.join("marker.txt"), "在 repo 最上層\n").unwrap();
     sh_git(user, &["add", path, "marker.txt"]);
@@ -550,17 +550,24 @@ fn the_rerun_uses_mains_version_even_if_the_first_run_touched_it() {
     }
 }
 
-/// `scripts/` 是指到專案外面的捷徑（工作分支就這樣提交、或第一次跑時才換）：外面剛好同名的檔不被寫到、也不被刪掉。
+/// 放腳本的資料夾是指到專案外面的捷徑（工作分支就這樣提交、或第一次跑時才換；最後一層或更上面那層）：
+/// 外面剛好同名的檔不被寫到、也不被刪掉。
 #[test]
 fn a_linked_folder_never_gets_the_script() {
-    let path = "scripts/check.sh";
-    for before in [true, false] {
-        let r = rig_by_place(&format!("beside-link-{before}"), path);
+    for (i, (path, top, inside, before)) in [
+        ("scripts/check.sh", "scripts", "", true),
+        ("scripts/check.sh", "scripts", "", false),
+        ("tools/ci/check.sh", "tools", "ci", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = rig_by_place(&format!("beside-link-{i}"), path);
         let outside = r.site.dir.join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        let theirs = outside.join(".foreman-main-check");
+        std::fs::create_dir_all(outside.join(inside)).unwrap();
+        let theirs = outside.join(inside).join(".foreman-main-check");
         std::fs::write(&theirs, "別人的").unwrap();
-        let link = format!("rm -r scripts; ln -s '{}' scripts", outside.display());
+        let link = format!("rm -r {top}; ln -s '{}' {top}", outside.display());
         if before {
             let control = r.site.control(JOB);
             let made = Command::new("sh")
@@ -584,7 +591,7 @@ fn a_linked_folder_never_gets_the_script() {
         assert_eq!(
             std::fs::read_to_string(&theirs).ok().as_deref(),
             Some("別人的"),
-            "開跑前就換：{before}"
+            "{path}，開跑前就換：{before}"
         );
     }
 }
