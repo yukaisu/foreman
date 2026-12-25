@@ -576,6 +576,7 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
             "state" => json!(p.state),
             "headRefOid" => json!(head),
             "baseRefName" => json!(p.base),
+            "headRefName" => json!(p.head_ref),
             "statusCheckRollup" if s.faults.rows.contains_key(&head) => {
                 s.faults.rows[&head].clone()
             }

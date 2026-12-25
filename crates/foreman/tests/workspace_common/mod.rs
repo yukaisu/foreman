@@ -304,6 +304,25 @@ impl Site {
             .to_string()
     }
 
+    /// 假 GitHub 上從 `b` 開的一張 PR。`merged` 是合併的那一版（合進 main）；沒有就是開著。
+    pub fn hub_pr(&self, number: i64, b: &str, merged: Option<&str>) {
+        self.hub_set(|st| {
+            st.prs.push(foreman::github::fake::FakePr {
+                repo: "fake/demo".to_string(),
+                number,
+                head_ref: b.to_string(),
+                base: "main".to_string(),
+                title: "標題".to_string(),
+                body: String::new(),
+                state: if merged.is_some() { "MERGED" } else { "OPEN" }.to_string(),
+                merged_head: merged.map(str::to_string),
+                shown: None,
+                lagged: 0,
+                comments: Vec::new(),
+            });
+        });
+    }
+
     /// 改假 GitHub 的狀態（演毛病）。
     pub fn hub_set(&self, f: impl FnOnce(&mut foreman::github::fake::State)) {
         foreman::github::fake::with_state(&self.hub(), f).unwrap();

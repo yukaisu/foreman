@@ -824,3 +824,26 @@ fn lessons_never_leave_with_the_changes() {
         "真的有收到東西"
     );
 }
+
+/// 還原 AI 那份時它是捷徑：回錯、什麼都不動。照樣還原的話，捷徑指去的資料夾會被清掉多的檔、寫進 repo 的檔。
+/// 存內容（取回、放棄收尾）走同一道。拿掉 `snapshot` 開頭那行會紅。
+#[test]
+fn a_link_is_never_put_back_or_saved_through() {
+    let s = site("link-put-back");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    let away = s.dir.join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    std::fs::write(away.join("mine.txt"), "我的\n").unwrap();
+    std::fs::remove_dir_all(&ai).unwrap();
+    std::os::unix::fs::symlink(&away, &ai).unwrap();
+    let before = workspace_common::fingerprint(&away);
+    let base = foreman::workspace::read_ref(&control, foreman::workspace::REF_BASE)
+        .unwrap()
+        .unwrap();
+    let why = foreman::workspace::put_back(&control, &ai, &base).unwrap_err();
+    assert!(why.contains(&format!("指到 {}", away.display())), "{why}");
+    let why = foreman::workspace::snapshot(&control, &ai, &base).unwrap_err();
+    assert!(why.contains("把這個捷徑刪掉"), "{why}");
+    assert_eq!(workspace_common::fingerprint(&away), before);
+}

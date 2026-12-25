@@ -1228,6 +1228,37 @@ fn a_swapped_order_stops_the_step_instead_of_dropping_what_was_given() {
     }
 }
 
+/// 派工之後、起 AI 之前，AI 的資料夾才被換成捷徑：AI 不起，捷徑指去的同名資料夾一個檔都不動。
+/// 這張派工單不用 git 取回（用的話更早就停了）；拿掉 `before_ai` 開頭那道會紅。
+#[test]
+fn a_work_folder_turned_into_a_link_is_never_cleared_through() {
+    let top = worker_common::temp_dir("to-user-link");
+    let away = top.join("away");
+    for (path, text) in [
+        ("foreman-to-user/own.txt", "我的報告"),
+        ("foreman-from-user/mockups/own.png", "我的圖"),
+        ("own.txt", "我的"),
+    ] {
+        let at = away.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    std::os::unix::fs::symlink(&away, top.join("work")).unwrap();
+    let pictures = top.join("mockup-v1");
+    std::fs::create_dir_all(&pictures).unwrap();
+    std::fs::write(pictures.join("new.png"), "新的圖").unwrap();
+    let before = workspace_common::fingerprint(&away);
+    let ((f, ..), _) = worker_with_in(top, "touch ai-ran", "true", true, Some(&pictures), None);
+    let Outcome::Broken { reason } = &f.outcome else {
+        panic!("該停下等你：{:?}", f.outcome);
+    };
+    assert!(
+        reason.contains(&format!("指到 {}", away.display())) && reason.contains("再按重試"),
+        "{reason}"
+    );
+    assert_eq!(workspace_common::fingerprint(&away), before);
+}
+
 /// 「這次的改動」產生不出來（這裡是派工單沒帶控制程式那份）：要交審查的那一格不起 AI、停下寫原因；別的格子照做。
 #[test]
 fn review_does_not_start_without_the_changes() {
