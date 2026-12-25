@@ -2511,7 +2511,7 @@ TABLES="$PWD/examples/tables"
 cargo test --locked -p foreman --test all service_install:: -- --nocapture
 ```
 
-應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 9 passed; 0 failed; 1 ignored`。其中劇本六裝的是叫真的 Claude Code 的服務（用假扮的 `claude`），重起、強制砍、換一支新程式重裝之後，同一把配對鑰匙讀新首頁都還是「已配對、按鈕開著」。
+應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 11 passed; 0 failed; 1 ignored`。其中劇本六裝的是叫真的 Claude Code 的服務（用假扮的 `claude`），重起、強制砍、換一支新程式重裝之後，同一把配對鑰匙讀新首頁都還是「已配對、按鈕開著」。
 
 ### 停下時送通知到 Google Chat
 
