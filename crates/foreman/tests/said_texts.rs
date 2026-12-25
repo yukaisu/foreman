@@ -574,6 +574,17 @@ fn ui_shots_same_as_the_drawing_are_taken_once_more() {
     assert_eq!(names(&f), list);
 }
 
+/// 補交時才第一次拿示意圖來充數的照擋：它還沒重拍過。
+#[test]
+fn ui_shots_drawing_first_handed_in_when_asked_again_does_not_count() {
+    let (f, _) = shot("shots-late-drawn", &["Desktop.PNG"], &["phone-drawn.png"]);
+    assert!(
+        matches!(f.outcome, Outcome::Broken { .. }),
+        "{:?}",
+        f.outcome
+    );
+}
+
 /// 先交桌機、補的時候只交手機：算交齊，兩張都在；第一輪沒收的那張不會跟著回來。
 #[test]
 fn ui_shots_from_both_rounds_count() {

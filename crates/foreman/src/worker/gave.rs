@@ -53,6 +53,8 @@ pub struct Gave {
     pub shots: Vec<String>,
     /// 沒收、但不影響交齊的事：`run.rs` 記一行步驟紀錄。
     pub notes: Vec<String>,
+    /// 因為跟示意圖是同一張而沒收的那幾張的指紋：補拍那一輪還是同一張就收。
+    pub same_as_drawn: Vec<String>,
 }
 
 impl Gave {
@@ -62,14 +64,14 @@ impl Gave {
     }
 }
 
-/// 說「過」才查；`work` 是 AI 的資料夾，`again` 是補正那一輪。沒被要求的多交了不管。
+/// 說「過」才查；`work` 是 AI 的資料夾，`retaken` 是前一輪因為跟示意圖是同一張而退回的（第一輪是空的）。沒被要求的多交了不管。
 pub fn check(
     order: &Order,
     outcome: &Outcome,
     form: &FormSaid,
     crit: &CriteriaSaid,
     work: &Path,
-    again: bool,
+    retaken: &[String],
 ) -> Gave {
     let mut out = Gave::default();
     if !matches!(outcome, Outcome::Passed { .. }) {
@@ -133,7 +135,7 @@ pub fn check(
         }
     }
     if order.gives.iter().any(|k| k == SHOTS) {
-        shots(order, form, work, again, &mut out);
+        shots(order, form, work, retaken, &mut out);
     }
     if let Some(st) = staging {
         to_user(work, st, &mut out);
@@ -152,7 +154,7 @@ fn keep_image(staging: Option<&Path>, i: Image, bytes: &[u8], out: &mut Gave) {
 }
 
 /// 改完的畫面：手機、桌機各至少一張才算交齊，不合的那張當沒交。拿掉任何一項，tests/said_texts.rs 的 `ui_shots` 那張表會紅。
-fn shots(order: &Order, form: &FormSaid, work: &Path, again: bool, out: &mut Gave) {
+fn shots(order: &Order, form: &FormSaid, work: &Path, retaken: &[String], out: &mut Gave) {
     let drawn = match drawn(order) {
         Ok(list) => list,
         Err(why) => {
@@ -160,6 +162,7 @@ fn shots(order: &Order, form: &FormSaid, work: &Path, again: bool, out: &mut Gav
             Vec::new()
         }
     };
+    let mut same = Vec::new();
     let mut names = BTreeSet::new();
     let mut good: Vec<(bool, &String, Image, Vec<u8>)> = Vec::new();
     let mut bad: Vec<(&String, String)> = Vec::new();
@@ -170,8 +173,10 @@ fn shots(order: &Order, form: &FormSaid, work: &Path, again: bool, out: &mut Gav
             if !names.insert(i.name.clone()) {
                 return Err("檔名跟另一張重複".to_string());
             }
-            // 做得跟示意圖一模一樣的，重拍還是同一個檔：只擋第一輪，請 AI 確認拍的是改完的程式。
-            if !again && drawn.contains(&i.sha) {
+            // 做得跟示意圖一模一樣的，重拍還是同一個檔：擋一次、請 AI 確認拍的是改完的程式，同一張再交就收。
+            // 補交時才第一次拿出來的照擋：還沒重拍過。
+            if drawn.contains(&i.sha) && !retaken.contains(&i.sha) {
+                same.push(i.sha);
                 return Err("跟示意圖是同一張：確認畫面跑的是改完的程式，重拍一次再交".to_string());
             }
             if !phone && i.w < DESKTOP_MIN {
@@ -184,6 +189,7 @@ fn shots(order: &Order, form: &FormSaid, work: &Path, again: bool, out: &mut Gav
             Err(why) => bad.push((said, why)),
         }
     }
+    out.same_as_drawn = same;
     let narrowest = (good.iter().filter(|g| !g.0).map(|g| g.2.w)).min();
     good.retain(|(phone, said, i, _)| {
         let too_wide = *phone && narrowest.is_some_and(|w| i.w >= w);

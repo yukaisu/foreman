@@ -183,17 +183,17 @@ fn mockup_text(m: &OrderMockup, gives: &[String]) -> String {
     }
 }
 
-/// 使用者在畫示意圖那段時間說過的話。`judges`：審程式那格。填「沒達到」會一直退回重做，填「看不出來」一次就停下讓他改完成條件。
+/// 使用者從畫示意圖那時起說過的話。`judges`：審程式那格。填「沒達到」會一直退回重做，填「看不出來」一次就停下讓他改完成條件。
 fn push_mockup_talk(text: &mut String, talk: &[String], judges: bool) {
     if talk.is_empty() {
         return;
     }
-    text.push_str("使用者在畫示意圖那段時間說過的話（舊的在前）：\n");
+    text.push_str("使用者中途說過的話（舊的在前）：\n");
     for said in talk {
         text.push_str(&format!("- {said}\n"));
     }
     text.push_str(
-        "這些話優先於「要改什麼」、完成條件與示意圖，照它改不算多做；互相衝突時照後面那句。\n",
+        "這些話優先於「要改什麼」、完成條件與示意圖，照它改不算多做；互相衝突時照比較晚說的那句。\n",
     );
     if judges {
         text.push_str(

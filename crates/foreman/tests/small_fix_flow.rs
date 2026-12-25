@@ -1037,6 +1037,80 @@ fn ui_shots_words_said_while_drawing_reach_the_coder_and_the_reviewer() {
     }
 }
 
+/// 後來改口的那句也要印：先送意見、看到新圖又在〔對話〕反悔，審程式的與重做的都拿到兩句、舊的在前。
+/// 只印舊的那句的話，審程式會照它退回、寫程式的照它改回去，然後自己合。合併那關退回時寫的一樣。
+#[test]
+fn ui_shots_changing_your_mind_later_reaches_the_reviewer_too() {
+    const BACK: &str = "那行說明還是加回來";
+    const LAST: &str = "標題也要大一點";
+    let mut one = drawing(None);
+    let mut r = rig("ui-later", Some(&["web/"]), move |o| {
+        if o.step_name == "code-review" && o.entry == 1 {
+            return Answer::failed("說明沒有加", full(o));
+        }
+        one(o)
+    });
+    let job = r.started();
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B18", json!({"text": WORDS}));
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B37", json!({"text": BACK}));
+    r.press(job, "B17", Value::Null);
+    r.until_gate(job, "approve-merge");
+    let both = format!("- {WORDS}\n- {BACK}\n");
+    for (step, entry) in [("code-review", 1), ("implement", 2), ("code-review", 2)] {
+        let text = r.asked(step, entry);
+        assert!(text.contains(&both), "{step} 第 {entry} 次：{text}");
+    }
+    r.press(job, "B26", json!({"reason": LAST}));
+    r.until_gate(job, "approve-merge");
+    let text = r.asked("code-review", 3);
+    assert!(
+        text.contains(&format!("{both}- {LAST}\n這些話優先於")),
+        "{text}"
+    );
+}
+
+/// 拍圖的 AI 問的題，答案也給寫程式與審程式的：只有拍圖的看得到的話，它不改程式，選了也沒人照做就自己合。沒畫示意圖的也一樣。
+#[test]
+fn ui_shots_answer_to_the_photographer_reaches_the_coder_and_the_reviewer() {
+    let mut one = drawing(Some("不用"));
+    let mut r = rig("ui-shots-ask", Some(&["web/"]), move |o| {
+        if o.step_name == "shots" && o.entry == 1 {
+            if o.answers.is_empty() {
+                let pick = |key: &str, best: bool| json!({"key": key, "text": key, "outcome": "做成這樣", "recommended": best});
+                let q = json!({"text": "按鈕換到第二行可以嗎？", "options": [pick("可以", true), pick("要同一行", false)],
+                               "default": "可以", "due_hours": 12, "undoable": true});
+                return Answer::asking(
+                    json!({"summary": {"asks": "要問一件事"}, "questions": [q]}),
+                );
+            }
+            return Answer::failed("使用者要同一行", full(o));
+        }
+        one(o)
+    });
+    let job = r.started();
+    let began = Instant::now();
+    while query(&r.db, "SELECT count(*) FROM questions") != ["1"] {
+        assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒問");
+        r.tick();
+    }
+    r.h.question(QuestionWrite::Answer(foreman::store::Answer {
+        job,
+        question: 1,
+        key: "要同一行".to_string(),
+        how: AnswerHow::Chosen(By::Web),
+        text: Some("按鈕換到第二行可以嗎？".to_string()),
+    }))
+    .unwrap();
+    r.until_gate(job, "approve-merge");
+    for (step, entry) in [("implement", 2), ("code-review", 1)] {
+        let text = r.asked(step, entry);
+        let want = "- 問「按鈕換到第二行可以嗎？」，答「要同一行」\n這些話優先於";
+        assert!(text.contains(want), "{step} 第 {entry} 次：{text}");
+    }
+}
+
 /// 拍圖的 AI 不收你的話（它不改程式，讀走了沒人照做）：寫程式的交件那刻說的，先存著，停在合併、不自己合。
 #[test]
 fn ui_shots_step_does_not_take_your_words() {

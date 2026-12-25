@@ -281,7 +281,8 @@ function summaryBody(job, data, ctx) {
     }
     case 'mockup':
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', data?.mockup ? '在「示意圖」分頁，點圖放大。' : null),
-        kv('AI 說', S.did), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
+        // 小修才有：完成條件已經鎖了，AI 在這句寫哪一條要跟著圖改。
+        kv('AI 說', job.buttons?.B71 ? S.did : null), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'first_take':
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('初步看法', str(S.take) ? doc(S.take) : null, none));

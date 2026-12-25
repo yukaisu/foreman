@@ -616,6 +616,7 @@ pub fn main(dir: &Path) -> u8 {
     // 要交改完的畫面的格子：第一輪收下的那幾張（補正那輪照檔名合起來）。
     let gives_shots = order.gives.iter().any(|g| g == SHOTS);
     let mut first_shots: Vec<String> = Vec::new();
+    let mut retaken: Vec<String> = Vec::new();
     let mut first_crit = CriteriaSaid::default();
     // 第一輪只有「完成條件寫了提交編號」這一個毛病時，整份留著：多問那一輪沒交好就用它。
     let mut fine: Option<Round> = None;
@@ -915,7 +916,7 @@ pub fn main(dir: &Path) -> u8 {
         let pinned = pinned_ids(&order, &outcome, &crit);
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
-        let gave = gave::check(&order, &outcome, &form, &crit, work, round2);
+        let gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
         for note in &gave.notes {
             step(dir, note);
         }
@@ -966,6 +967,7 @@ pub fn main(dir: &Path) -> u8 {
                 }
             };
             round2 = true;
+            retaken.clone_from(&gave.same_as_drawn);
             if check.verdict != Verdict::Gaps
                 && quote.is_empty()
                 && gave.short.is_empty()

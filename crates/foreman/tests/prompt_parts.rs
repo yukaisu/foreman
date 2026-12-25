@@ -462,7 +462,7 @@ fn ui_shots_which_wins_depends_on_who_passed_the_drawing() {
     }
 }
 
-/// 他在畫示意圖那段時間說過的話：派工單帶了就印，圖複製不成（沒有 `mockup`）也在；只有審程式的多一句「填看不出來」。
+/// 他從畫示意圖那時起說過的話：派工單帶了就印，圖複製不成（沒有 `mockup`）也在；只有審程式的多一句「填看不出來」。
 #[test]
 fn ui_shots_what_you_said_while_drawing_stays_without_the_drawing() {
     let brief = serde_json::json!({"title": "t", "mockup_talk": ["不要那行說明", "按鈕改成紅的"]});
@@ -473,7 +473,7 @@ fn ui_shots_what_you_said_while_drawing_stays_without_the_drawing() {
         has(&text, &[want]);
         assert_eq!(text.contains(judge), judges, "{gives}：{text}");
     }
-    assert!(!told("pr", serde_json::json!({"title": "t"})).contains("畫示意圖那段時間"));
+    assert!(!told("pr", serde_json::json!({"title": "t"})).contains("使用者中途說過的話"));
 }
 
 /// 改完的畫面在哪、拍的 AI 說了什麼，一起印給看圖的 AI；拍的那格講檔名、寬度，跟程式查的同一套字。

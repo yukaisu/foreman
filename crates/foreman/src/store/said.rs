@@ -7,7 +7,7 @@ use super::read::Reader;
 use super::{HistoryRow, JobId, JobRow, Millis, StoreError};
 use crate::taipei::morning;
 use foreman_core::decide::{Note, Skip};
-use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, MOCKUP, lines_for};
+use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, CHECK_WORDS, Table};
 use rusqlite::{OptionalExtension, params};
@@ -332,16 +332,17 @@ impl Reader {
         Ok(())
     }
 
-    /// 小修畫示意圖那一段使用者做了什麼：那關是不是他自己按過的，與那段時間他說過的話，照時間排。
+    /// 小修示意圖那關是不是使用者自己按過的，與他中途說過的話，照時間排。
     ///
-    /// 說過的話有三種：在示意圖那關〔送意見〕的、畫圖那格的 AI 讀到的〔對話〕、答畫圖那格問的題。畫圖的 AI 讀了就算送到，
-    /// 之後的格子不會再收到，所以要由派工單印給實作與審程式。題目到期照預設的不是他說的，不算。
-    /// 照格子的樣子認（交示意圖的 AI 格子、問 `mockup` 的關卡），不照名字：換版後名字可能不同。
+    /// 從第一次走到畫示意圖（或拍改完的畫面）那格算起，到現在為止：各關退回時寫的、任何一格的 AI 讀到的〔對話〕、
+    /// 答 AI 問的題。一格的 AI 讀了就算送到，之後的格子不會再收到，所以要由派工單印給實作與審程式；
+    /// 只收畫圖那段的話，後來改口的那句不在裡面，審程式會照舊的那句退回。題目到期照預設的不是他說的，不算。
+    /// 照格子的樣子認（交圖的 AI 格子、問 `mockup` 的關卡），不照名字：換版後名字可能不同。
     pub fn mockup_talk(&self, row: &JobRow) -> Result<MockupTalk, StoreError> {
-        let draws = |t: &Table, step: usize| {
-            (t.steps.get(step)).is_some_and(
-                |s| matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == MOCKUP)),
-            )
+        let pictures = |t: &Table, step: usize| {
+            (t.steps.get(step)).is_some_and(|s| {
+                matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == MOCKUP || g == SHOTS))
+            })
         };
         let gate = |t: &Table, step: usize| {
             (t.steps.get(step))
@@ -349,26 +350,27 @@ impl Reader {
         };
         let mut out = MockupTalk::default();
         let mut said: Vec<(Millis, String)> = Vec::new();
-        let (mut runs, mut asking, mut by_grant) = (Vec::new(), false, false);
+        let (mut from, mut by_grant) = (None, false);
         self.each_note(row, |table, h| match &h.note {
-            Note::Entered { step, run, .. } if draws(table, *step) => runs.push(*run),
-            Note::Rejected { step, note, .. } if gate(table, *step) => {
+            Note::Entered { step, run, .. } if from.is_none() && pictures(table, *step) => {
+                from = Some(*run);
+            }
+            Note::Rejected { note, .. } if from.is_some() => {
                 said.push((h.at, note.clone()));
             }
             Note::GrantPassed { step, .. } if gate(table, *step) => by_grant = true,
             Note::Approved { step } if gate(table, *step) => {
                 out.by_you = Some(!std::mem::take(&mut by_grant));
             }
-            Note::Asked { step, .. } => asking = draws(table, *step),
             Note::QuestionAnswered {
                 text, picked, how, ..
-            } if asking && how == "chosen" => {
+            } if from.is_some() && how == "chosen" => {
                 said.push((h.at, format!("問「{text}」，答「{picked}」")));
             }
             _ => {}
         })?;
         for c in self.chat_of(row.id)? {
-            if c.who == "you" && c.run.is_some_and(|r| runs.contains(&r)) {
+            if c.who == "you" && c.run.zip(from).is_some_and(|(run, from)| run >= from) {
                 said.push((c.at, c.text));
             }
         }
