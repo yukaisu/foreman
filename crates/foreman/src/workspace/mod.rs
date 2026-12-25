@@ -529,6 +529,10 @@ fn specials(control: &Path, ai: &Path, nested: &BTreeSet<Vec<u8>>) -> Result<Vec
                 path.push(b'/');
             }
             path.extend_from_slice(name.as_bytes());
+            // 理由同 `snapshot`：這兩個資料夾不收，裡面有特殊檔也不算帶不走。
+            if is_handover(&path) {
+                continue;
+            }
             let kind = match entry.file_type() {
                 Ok(k) => k,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,

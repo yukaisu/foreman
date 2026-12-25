@@ -283,7 +283,7 @@ fn push_given(text: &mut String, given: Option<&OrderGiven>) {
 }
 
 /// 專案以前踩過的坑（控制程式組派工單時放好 `foreman-from-user/lessons.md`，`lessons.rs`）。
-/// 不寫原檔在哪：AI 會去讀、去改原檔，或把路徑寫進 PR。不准照抄靠這段與審查那一行，程式只擋得到家目錄、email、像金鑰的字。
+/// 不主動寫原檔在哪，免得 AI 去改原檔、把路徑寫進 PR；它從保護位置的規則還是看得到，擋寫靠那邊。不准照抄靠這段與審查那一行，程式只擋得到家目錄、email、像金鑰的字。
 fn push_lessons(text: &mut String, lessons: Option<&OrderLessons>, gives: &[String]) {
     let Some(l) = lessons else {
         return;

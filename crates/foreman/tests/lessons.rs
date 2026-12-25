@@ -63,6 +63,9 @@ title = "t"
 const TITLE: &str = "## 這個專案以前踩過的坑";
 const TEXT: &str = "# 產出\n- 給門市的範本用 CSV，不用 Excel。\n";
 
+/// 把一份教訓檔弄壞。
+type Break = fn(&Path);
+
 #[derive(Clone)]
 struct Sys;
 
@@ -341,7 +344,10 @@ fn lessons_gone_still_starts_the_ai_and_shows_an_alert() {
     let mut r = rig("gone", Some(&file), |_| {});
     r.order();
     assert!(r.alerts().is_empty(), "讀得到還提醒");
-    let broken: [(&str, fn(&Path)); 3] = [
+    // 停下時叫人照貼的登記指令不帶它：原檔剛好不見時，帶了整行會被退回。
+    let words = registered("demo", &file).set_words();
+    assert!(!words.iter().any(|w| w == "--lessons"), "{words:?}");
+    let broken: [(&str, Break); 3] = [
         ("No such file or directory）", |f| {
             std::fs::remove_file(f).unwrap()
         }),
@@ -424,7 +430,7 @@ fn lessons_never_hold_back_a_step_that_gets_none() {
     assert!(!r.copy().exists(), "唯讀的舊檔沒刪掉");
 }
 
-/// 真的刪不掉、寫不進（AI 的資料夾被換成捷徑、指到的地方唯讀）：登記過的這一輪不起、下一輪再來，舊的那份不會被當成新的；
+/// AI 的資料夾本身被換成捷徑：指到的地方一個檔都不刪、不寫。放不進去，登記過的這一輪不起、下一輪再來；
 /// 沒登記的照樣派，跟沒有這個功能時一樣。
 #[test]
 fn lessons_that_cannot_be_placed_wait_only_when_registered() {
@@ -436,13 +442,15 @@ fn lessons_that_cannot_be_placed_wait_only_when_registered() {
         let mut r = rig(name, from, |_| {});
         let real = r.root.join("elsewhere");
         std::fs::rename(r.work(), &real).unwrap();
-        std::fs::create_dir(real.join("foreman-from-user")).unwrap();
+        let own = real.join("foreman-from-user/own.txt");
+        std::fs::create_dir(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "別人的").unwrap();
         symlink(&real, r.work()).unwrap();
-        mode(&real, 0o555);
         let (step, run) = r.step();
         let got = (r.watcher).start_worker(r.now + 1_000, r.job, step, run, 1);
-        mode(&real, 0o755);
         assert_eq!(got, want, "{name}");
+        assert!(own.exists(), "{name}：刪到捷徑指去的地方");
+        assert!(!own.with_file_name("lessons.md").exists(), "{name}");
     }
 }
 

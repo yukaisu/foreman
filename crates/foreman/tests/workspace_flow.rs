@@ -793,6 +793,10 @@ fn lessons_never_leave_with_the_changes() {
             .unwrap()
             .unwrap()
     };
+    // 裡面有管道也不算「帶不走的檔」，不會讓收回改動停下。
+    let pipe = ai.join("foreman-to-user/pipe.md");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
     let before = read(foreman::workspace::REF_AI_TREE);
     workspace_common::assert_passed(s.act(1, 3, "collect-changes"));
     let files: Vec<String> = s.branch_files(1).into_keys().collect();

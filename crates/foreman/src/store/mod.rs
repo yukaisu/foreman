@@ -536,6 +536,7 @@ pub struct Project {
 impl Project {
     /// 照現在登記的內容再登記一次要打的字（`set 名字 --path …`，值已經加好引號）。主分支與遠端沒給會重新從 repo 讀，
     /// 所以一律帶上：少帶 `--local`，只用本機的專案會變成連遠端。
+    /// 教訓檔不帶：位置沒變本來就沿用，帶了的話，那份檔剛好不見時整行會被退回。
     pub fn set_words(&self) -> Vec<String> {
         let mut words = vec!["set".to_string(), shell_word(&self.name)];
         let mut flag = |name: &str, value: &str| {
@@ -563,10 +564,6 @@ impl Project {
                 words.push("--ui-paths".to_string());
                 words.push(shell_word(&ui.join(",")));
             }
-        }
-        if let Some(l) = &self.lessons {
-            words.push("--lessons".to_string());
-            words.push(shell_word(l));
         }
         if self.remote.is_none() {
             words.push("--local".to_string());
