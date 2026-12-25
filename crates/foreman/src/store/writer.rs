@@ -39,6 +39,7 @@ use super::{
     StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
     UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
+use crate::engine::program::github::issue;
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -1975,6 +1976,15 @@ fn write_job(
         &f.snapshot.fingerprint,
         f.parent.is_some(),
     )?;
+    // 標題會進主分支的提交訊息，GitHub 照著關單。`job new` 打的先擋過了；程式自己開的（剩下的事、子工作、舊看板）在這裡改寫。
+    // 拿掉這段，tests/leftovers_auto.rs、engine_children.rs、cli_board.rs、pr_issue.rs 各有一支會紅。
+    let project = super::read::project_in(tx, f.project)?;
+    let title = if issue::opens_pr(&p.table, project.as_ref()) {
+        let repo = issue::repo_on_github(project.as_ref());
+        issue::unclose(f.title, f.brief.issue, repo.as_deref())
+    } else {
+        f.title.to_string()
+    };
     tx.execute(
         "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
         params![f.snapshot.fingerprint, f.snapshot.body.as_bytes(), now],
@@ -1995,7 +2005,7 @@ fn write_job(
          VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             f.project,
-            f.title,
+            title,
             f.snapshot.fingerprint,
             p.state,
             f.not_before,

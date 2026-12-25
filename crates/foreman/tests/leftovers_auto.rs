@@ -578,3 +578,26 @@ fn an_unregistered_project_never_opens_a_small_fix() {
     t.h.set_project(project(), By::Cli).unwrap();
     assert_eq!(t.tick_after(10 * MINUTE).opened, [2]);
 }
+
+/// 剩下的事寫了 `Fix #12`、開成會開 PR 的小修：標題插「工作單」，目標照原文。
+#[test]
+fn a_leftover_that_would_close_an_issue_opens_with_a_rewritten_title() {
+    let mut t = bare("closing");
+    let cells = ["open-workspace", "open-branch", "push-branch", "open-pr"]
+        .map(|a| format!("[[step]]\nid = \"{a}\"\nkind = \"program\"\naction = \"{a}\"\n"))
+        .concat();
+    let handoff = "[[step]]\nid = \"handoff\"";
+    t.publish(&SMALL.replacen(handoff, &format!("{cells}{handoff}"), 1));
+    let shop = Project {
+        remote: Some("https://github.com/o/shop.git".to_string()),
+        checks: Some("scripts/check.sh".to_string()),
+        ..project()
+    };
+    t.h.set_project(shop, By::Cli).unwrap();
+    mark_checked(&t.db, "foreman");
+    t.wrapped(&[("Fix #12 登入頁的錯字", "ai")]);
+    assert_eq!(t.ticks(1), [2]);
+    let row = t.row(2);
+    assert_eq!(row.title, "Fix 工作單 #12 登入頁的錯字");
+    assert_eq!(row.purpose.as_deref(), Some("Fix #12 登入頁的錯字"));
+}

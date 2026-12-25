@@ -154,12 +154,16 @@ impl Rig {
     }
 
     pub fn open_with(&self, table: &str, brief: Brief) -> JobId {
+        self.open_titled(table, JOB_TITLE, brief)
+    }
+
+    pub fn open_titled(&self, table: &str, title: &str, brief: Brief) -> JobId {
         let (snapshot, _) = freeze(table, &|_| Ok("做".to_string())).unwrap();
         self.h
             .open_job(NewJob {
                 stream: None,
                 project: "demo".to_string(),
-                title: JOB_TITLE.to_string(),
+                title: title.to_string(),
                 snapshot,
                 given: Default::default(),
                 after: Vec::new(),

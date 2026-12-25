@@ -224,9 +224,9 @@ fn mention(chars: &[char], i: usize) -> Option<usize> {
     Some(end - i)
 }
 
-/// 文字裡每一處會關 issue 的寫法：（整段，後面接的那個目標），例如（`Fix #12`，`#12`）。
+/// 文字裡每一處會關 issue 的寫法：（整段，後面接的那個目標，目標從第幾個字開始），例如（`Fix #12`，`#12`，4）。
 /// 給工作標題用：它會變成提交訊息，GitHub 看提交訊息時略不略過程式碼字沒有證實，所以反引號裡的也算。
-pub(super) fn closings(text: &str) -> Vec<(String, String)> {
+pub(super) fn closings(text: &str) -> Vec<(String, String, usize)> {
     let chars: Vec<char> = text.chars().collect();
     (0..chars.len())
         .filter(|i| starts_word(&chars, *i))
@@ -245,6 +245,7 @@ pub(super) fn closings(text: &str) -> Vec<(String, String)> {
             (
                 piece(i..at + t.len),
                 piece(at + t.number.start..at + t.number.end),
+                at,
             )
         })
         .collect()

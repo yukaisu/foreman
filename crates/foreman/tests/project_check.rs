@@ -325,6 +325,23 @@ fn changing_the_registration_asks_for_a_new_check() {
     }
 }
 
+/// 只改 PR 標題的格式跟跑不跑得起來無關：查過的留著。
+#[test]
+fn changing_only_the_pr_title_rule_keeps_the_check() {
+    let r = rig("pr-title", None, &[]);
+    let base = Project {
+        checks: Some(CHECKS.to_string()),
+        ..r.project()
+    };
+    r.f.h.set_project(base.clone(), By::Cli).unwrap();
+    store_common::mark_checked(&r.f.db, NAME);
+    let pr_title = Some("conventional".to_string());
+    let other = Project { pr_title, ..base };
+    r.f.h.set_project(other.clone(), By::Cli).unwrap();
+    assert_eq!(r.f.reader().project(NAME).unwrap(), Some(other));
+    assert!(matches!(r.state(), CheckState::Passed { .. }));
+}
+
 /// 查到一半改了登記：那一次的結果不算在新的登記上。
 #[test]
 fn a_registration_changed_midway_does_not_get_the_old_result() {

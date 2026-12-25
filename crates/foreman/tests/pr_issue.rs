@@ -11,7 +11,9 @@ mod store_common;
 mod workspace_common;
 
 use foreman::engine::program::github::body::SEPARATOR;
-use foreman::engine::program::github::issue::{Given, mentioned, name_it, parse, title_closes};
+use foreman::engine::program::github::issue::{
+    Given, mentioned, name_it, parse, title_closes, unclose,
+};
 use foreman::engine::program::message as program_message;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
@@ -251,7 +253,42 @@ fn titles_that_close_another_issue() {
     ] {
         let want = want.map(|(said, n)| (said.to_string(), n));
         assert_eq!(title_closes(title, mine, repo), want, "{title}");
+        // 改寫之後不再關別張，只多了插入的字；本來就不會關的一字不變。
+        let fixed = unclose(title, mine, repo);
+        assert_eq!(title_closes(&fixed, mine, repo), None, "{fixed}");
+        assert_eq!(fixed.replace("工作單 ", ""), title);
+        assert_eq!(fixed == title, want.is_none(), "{fixed}");
     }
+    for (title, mine, want) in [
+        (
+            "closes GH-12、fixes #13",
+            None,
+            "closes 工作單 GH-12、fixes 工作單 #13",
+        ),
+        (
+            "fix #12, closes: GH-13",
+            Some(12),
+            "fix #12, closes: 工作單 GH-13",
+        ),
+        ("fix [#12](x)", None, "fix 工作單 [#12](x)"),
+    ] {
+        assert_eq!(unclose(title, mine, repo), want, "{title}");
+    }
+}
+
+/// 不經過 `job new` 開的工作，標題寫了會關別張單的字：PR 標題與主分支的提交標題都插了字，那張單照舊開著。
+#[test]
+fn a_job_opened_by_the_program_closes_no_issue_by_its_title() {
+    let mut r = rig("unclose", None, each(&["改好了"]));
+    r.site
+        .hub_set(|h| h.issues = [(413, OPEN.to_string())].into());
+    let job = r.open_titled(TABLE, "Fix #413 登入頁的錯字", Brief::default());
+    r.merge(job);
+    let want = "Fix 工作單 #413 登入頁的錯字";
+    assert_eq!(r.prs()[0].0, want);
+    let subject = r.main_subject();
+    assert!(subject.starts_with(want), "{subject}");
+    assert_eq!(r.site.hub_state().issues[&413], OPEN);
 }
 
 /// repo 自己就叫 pull 時，它的工作單網址裡也有 `/pull/`：照樣是工作單。
