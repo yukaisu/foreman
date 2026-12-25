@@ -8,6 +8,7 @@
 //! （`outbound_real_gitleaks.rs`）；畫面（`scripts/web-check.mjs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod worker_common;
 mod workspace_common;
 
 use foreman::engine::program::message::{OrderScript, PrSaid, ProgramOrder, ProgramOutcome};
@@ -15,6 +16,8 @@ use foreman::engine::program::run_checks;
 use foreman::engine::program::workspace::rerun_mark;
 use foreman::github::fake::{self, Ci as FakeCi};
 use foreman::store::OtherCommit;
+use foreman::worker::collect::{Collector, GitChanged};
+use foreman::worker::message::CollectKind;
 use foreman::workspace::{REF_COLLECTED, REF_HANDING, read_ref};
 use workspace_common::{
     Site, act_with, assert_passed, broken, failed, fake_gitleaks, now_ms, pr_of, sh_git, site,
@@ -912,6 +915,28 @@ fn taking_in_a_conflict_still_works_after_our_own_unpushed_merge() {
     s.on_main("two", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
     let end = taking(&s, "wait-ci", &pr, true);
     assert!(matches!(end, ProgramOutcome::Conflict { .. }), "{end:?}");
+}
+
+/// 收進來之後 AI 接著改：開始前會把 AI 的資料夾還原成上次同步的樣子，那個樣子要有別人那段，不然下一次取回就把它默默倒退。
+#[test]
+fn what_was_taken_in_is_still_there_when_the_ai_goes_on() {
+    let (s, pr) = opened("oth-ai-has-it");
+    s.push_other(BRANCH, "x.txt");
+    taken(taking(&s, "wait-ci", &pr, false));
+    let mut o = worker_common::order("接著改", Vec::new());
+    o.job = 1;
+    o.ai.cwd = Some(s.ai(1));
+    o.collect = CollectKind::Git;
+    o.control = Some(s.control(1));
+    o.restore = true;
+    let runs = s.dir.join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    GitChanged.before(&o, &runs).unwrap();
+    assert!(s.ai(1).join("x.txt").exists(), "AI 的資料夾要有別人那段");
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.gh_act(&s.order(1, 9, "collect-changes")));
+    let files = sh_git(&s.control(1), &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(files.lines().any(|f| f == "x.txt"), "{files}");
 }
 
 /// 記號被動過、來不及寫回（跑測試途中被強制停掉）：還沒收進來的提交照樣算沒審過，收進來重審。
