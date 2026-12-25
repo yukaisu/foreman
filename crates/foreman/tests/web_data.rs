@@ -1213,8 +1213,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     let id = w.ids["through_merge"];
     let now = || job(&home(&w), id)["through"].clone();
     let stop = |what: &str, why: &str, raw: Value| {
-        let want =
-            json!({"at": ago(300), "stopped": {"why": why, "raw": raw}, "merges_itself": null});
+        let want = json!({"at": ago(300), "stopped": {"why": why, "raw": raw}});
         assert_eq!(now(), want, "{what}");
     };
     let fact = |sql: &str| {
@@ -1261,11 +1260,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     assert_eq!(now(), Value::Null, "合掉了");
     pr("state = 'mergeable'");
     w.shelve(id, foreman::store::Shelf::Paused);
-    assert_eq!(
-        now(),
-        json!({"at": ago(300), "stopped": null, "merges_itself": null}),
-        "不在本週"
-    );
+    assert_eq!(now(), json!({"at": ago(300), "stopped": null}), "不在本週");
     w.shelve(id, foreman::store::Shelf::ThisWeek);
     let reason = Words::new("不做了").unwrap();
     w.mv(id, foreman::store::Move::Drop { reason });

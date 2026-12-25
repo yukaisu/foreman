@@ -474,6 +474,26 @@ fn a_deleted_test_named_by_the_reviewer_is_not_the_coders_word() {
     assert_eq!(panel(&f, job)["summary"]["deleted"], json!([]));
 }
 
+/// 換版把寫程式那格改名：認不出是誰說的也照列，不變成「它沒有說刪了哪個」。
+#[test]
+fn a_deleted_test_from_a_step_that_is_gone_is_still_listed() {
+    let mut f = flow("facts-deleted-gone", |o| {
+        let mut a = ai(&[])(o);
+        if o.step_name == "implement" {
+            a.form["deleted_tests"] = json!([{"test": "old_total", "why": "改成算兩種"}]);
+        }
+        a
+    });
+    let job = open(&f, &formal("small-fix.toml"), 61);
+    walk_to(&mut f, job, "approve-merge");
+    let want = json!([{"test": "old_total", "why": "改成算兩種"}]);
+    assert_eq!(panel(&f, job)["summary"]["deleted"], want);
+    // 換版時認不出的格子改成 10000 加原序號（`apply.rs` 的 `GONE_STEP`）。
+    let gone = "UPDATE runs SET step = 10000 + step WHERE run IN (SELECT run FROM lines WHERE name = 'deleted_tests')";
+    sql(&f, gone);
+    assert_eq!(panel(&f, job)["summary"]["deleted"], want);
+}
+
 /// 換版把審程式那格改名：認不出是哪一格交的就不給，不標錯。
 #[test]
 fn a_review_from_a_step_that_is_gone_is_not_shown() {

@@ -2088,6 +2088,32 @@ fn our_own_merge_in_is_not_listed_after_going_back_to_waiting() {
     assert_eq!(r.others(job), [other]);
 }
 
+/// 合併那格自己把主分支併進來、推上去之後停下：面板看得出審過、之後 AI 沒有再改（卡上那句就只說 AI，不說程式沒變）。
+/// 併進來的那一版不算別人推的，也不算 AI 改過；算成 AI 改過的話，卡上會叫他等一次不會來的審查。
+#[test]
+fn our_own_merge_in_is_not_a_change_by_the_ai() {
+    let mut r = Rig::new("ghf-carried-facts");
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    let (pressed, b) = (r.pr(job).2, r.branch(job));
+    on_main(&r.site, "news", "news.txt", "別件的\n");
+    r.site.hub_set(|st| {
+        st.faults.ci.insert(pressed.clone(), fake::Ci::Green);
+        st.faults.ci_default = fake::Ci::Skipped;
+    });
+    r.press_merge(job);
+    assert_eq!(r.stopped(job).0, "merge");
+    assert_ne!(r.site.remote_branch(&b), Some(pressed), "併好的推上去了");
+    assert_eq!(r.on_web(job)["you"]["detail"]["at_merge"], true);
+    let reader = Reader::open(&r.db).unwrap();
+    let got = data::panel(&reader, foreman::web::source::Ask::Job(job), cmd_job::now());
+    let panel = got.unwrap_or_else(|_| panic!("面板讀不出來"));
+    let want = serde_json::json!({"times": 1, "last": "passed", "stale": false, "latest": true});
+    assert_eq!(panel["panel"]["facts"]["review"], want);
+}
+
 /// 開著〔做到好〕，第一版檢查紅、AI 改出第二版、自己過了合併那關，合併那格在等檢查時 PR 被倒回第一版。
 /// `main` 是倒回時主分支多的那個檔（倒回之後才推：先推的話，合併那格可能搶先把它併進第二版）。回（工作, 第一版, 第二版）。
 fn put_back_while_merging(r: &mut Rig, main: Option<(&str, &str)>) -> (JobId, String, String) {

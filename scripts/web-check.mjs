@@ -2538,15 +2538,18 @@ async function checkFixes(browser, srvUrl, doc) {
       { how: 'plain', f: 'wrap-up', id: 611, edit: true, want: { measured: COUNTED, reviewer: ['審查', '完成條件'], writer: SAID } },
       { how: 'stale', f: 'wrap-up', id: 611, stale: true, want: { measured: COUNTED, reviewer: ['審查', '完成條件'], writer: SAID } },
       { how: 'odd', f: 'normal', id: 416, want: { measured: ['沒審過', ...COUNTED, '照預設做'], reviewer: [SHOTS, '審查', '完成條件'], writer: SAID } },
-      { how: 'press', f: 'trouble', id: 465, criteria, want: { measured: ['沒審過', ...COUNTED], reviewer: ['完成條件'] } },
+      { how: 'press', f: 'trouble', id: 465, criteria, may: true, want: { measured: ['沒審過', ...COUNTED], reviewer: ['完成條件'] } },
       { how: 'rerun', f: 'trouble', id: 464, want: { measured: ['沒審過', ...COUNTED] } },
+      { how: 'rerun-on', f: 'trouble', id: 464, on: true, may: true, want: { measured: ['沒審過', ...COUNTED] } },
       { how: 'ahead', f: 'trouble', id: 458, want: { measured: ['沒審過', '改動', '審程式', '退回重做'], writer: SAID } },
     ];
     let card = null;
     await page.route('**/api/home*', async (r) => {
       const res = await r.fetch();
       const body = await res.json();
-      if (card.edit) (body.snapshot ?? body).jobs.find((j) => j.id === card.id).buttons.B71 = { can: true };
+      const job = (body.snapshot ?? body).jobs.find((j) => j.id === card.id);
+      if (card.edit) job.buttons.B71 = { can: true };
+      if (card.on) job.through = { at: job.changed_at, stopped: null };
       await r.fulfill({ response: res, json: body });
     });
     await page.route('**/api/panel?*', async (r) => {
@@ -2581,6 +2584,9 @@ async function checkFixes(browser, srvUrl, doc) {
         if (tab && JSON.stringify(tabs) !== JSON.stringify([tab])) no(`審查的分頁是 ${JSON.stringify(tabs)}，該是「${tab}」`);
         const again = await page.$$eval('#panel .kv > .k', (els) => els.filter((e) => e.textContent === '檢查').length);
         if (again) no('「測試」那列已經寫了，下面又多一列「檢查」');
+        // 開著〔做到好〕的兩種停在合併那格的卡：〔送回去修〕那句提醒可能自己合。
+        const may = (await page.textContent('#panel .pf')).includes('檢查過了可能照〔做到好〕自己合');
+        if (may !== !!card.may) no(`〔送回去修〕那句${may ? '不該' : '沒'}提醒可能照〔做到好〕自己合`);
         const m = await measure(page);
         if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
         const cut = await page.$$eval('#panel .src .v, #panel .src h3', (els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 20)));

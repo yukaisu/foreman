@@ -176,7 +176,7 @@
           "you": null,
           "waits_for": null, "ai": {"running": true, "last_output_at": null, "run_started_at": 1796781600000, "doing": null, "blocked": null, "chat_mode": "live", "retry": null},
           "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": {"at": 1796781602000, "stopped": null, "merges_itself": null}, "words": [], "held": [],
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": {"at": 1796781602000, "stopped": null}, "words": [], "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],

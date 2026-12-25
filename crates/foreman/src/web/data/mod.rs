@@ -216,12 +216,6 @@ fn jobs(
             Read::Ok(r) if at_merge => s.through_stop(r)?,
             _ => None,
         };
-        let after = match read {
-            Read::Ok(r) if job::seen(read, &side, now).through().is_some() && job::at_merge(r) => {
-                s.through_merges_after_checks(r)?
-            }
-            _ => None,
-        };
         let blocked = gate.blocked(id);
         let one = job::one(
             read,
@@ -230,7 +224,7 @@ fn jobs(
             &heads,
             now,
             blocked.as_ref(),
-            (stop.as_ref(), after),
+            stop.as_ref(),
         );
         out.push(one);
     }

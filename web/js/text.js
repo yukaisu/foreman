@@ -762,7 +762,8 @@ export function testLines(t) {
 export const stoppedAtMerge = (job) => atMerge(job) || job?.you?.detail?.at_merge === true;
 
 // 「審程式」：審過幾次、最後一次過沒過、之後有沒有再改。還在做、還沒走到審程式的回 null。
-// 「之後程式沒有再改」只在停下、確認過 PR 上的是最新那一版（`latest`）、裡面沒有別人推的提交時寫：其他時候控制程式不知道。
+// 「之後 AI 沒有再改」只在停下、確認過 PR 上的是最新那一版（`latest`）、裡面沒有別人推的提交時寫：其他時候控制程式不知道。
+// 不寫「程式沒有再改」：控制程式自己把主分支併進來的那一版也走這裡。
 export function reviewedLine(job, r) {
   if (!r) return null;
   if (!(r.times > 0)) return stoppedAtMerge(job) ? ['這次沒有另一個 AI 審過程式', true] : null;
@@ -772,7 +773,7 @@ export function reviewedLine(job, r) {
   const others = listOf(job.pr?.others).length;
   if (others) return [`${passed}；沒看過上面「沒審過」的${others > 1 ? `那 ${others} 個` : '那個'}提交`, true];
   if (!stoppedAtMerge(job)) return [passed, false];
-  return r.latest === true ? [`${passed}；之後程式沒有再改`, false] : [`${passed}；沒確認 PR 上的就是審過的那一版`, true];
+  return r.latest === true ? [`${passed}；之後 AI 沒有再改`, false] : [`${passed}；沒確認 PR 上的就是審過的那一版`, true];
 }
 
 // 「退回重做」：退回寫程式那一步幾次、誰退的。一次都沒有寫「沒有」。

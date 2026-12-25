@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { dropNotes, oversizeNote, pauseNote, retryNote, riskStop, sendBackFromMerge, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { dropNotes, oversizeNote, pauseNote, retryNote, riskStop, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -389,14 +389,23 @@ test('做到好開著時：方向確認頁的「風險」寫計畫不會停下�
   assert.equal(riskStop(off, { will_stop: null }), null);
 });
 
-test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；做到好會自己合進去的不能這樣寫', () => {
+test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {
   const [note, hold] = sendBackFromMerge('第 9 格 wait-ci');
   assert.match(note, /先退回「第 9 格 wait-ci」，跑完停在合併那張卡/);
   assert.equal(hold, '先記一句要改什麼，下一張卡才交給 AI');
-  const by = (merges_itself) => sendBackFromMerge('第 9 格 wait-ci', { through: { stopped: null, merges_itself } });
-  assert.match(by(true)[0], /檢查過了照〔做到好〕自己合，不會先交給 AI；要 AI 改就先在〔對話〕送出，再按這顆/);
-  assert.doesNotMatch(by(true)[1], /下一張卡/);
-  assert.deepEqual(by(false), [note, hold], '有要先給你看的原因時，檢查過了還是會停');
+  assert.deepEqual(sendBackFromMerge('第 9 格 wait-ci', { through: null }), [note, hold]);
+  // 停下的原因重跑之後可能就沒了，所以不管現在有沒有原因都提醒。
+  for (const stopped of [null, { why: 'guarded', raw: 'ci.yml' }]) {
+    const [said, box] = sendBackFromMerge('第 9 格 wait-ci', { through: { at: 1, stopped } });
+    assert.match(said, /檢查過了可能照〔做到好〕自己合，不一定再停下來問你；要 AI 改就先在〔對話〕送出，再按這顆/);
+    assert.doesNotMatch(said + box, /跑完停在|下一張卡/);
+  }
+});
+
+test('PR 裡有別人推的提交：開著做到好時，送回去修那句提醒可能自己合', () => {
+  const said = (through) => sendBackFromOthers('等檢查', '放行重跑', through)[0];
+  assert.match(said({ at: 1, stopped: null }), /重看檢查，檢查過了可能照〔做到好〕自己合，不一定再停下來問你；AI 改不到別人推的提交/);
+  assert.match(said(null), /重看檢查；AI 改不到別人推的提交/);
 });
 
 test('有話還沒人照做、PR 又有別人推的提交：送回去修那句提醒 AI 改不到別人推的', () => {

@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::{grant, leftovers};
+use super::apply::{GONE_STEP, grant, leftovers};
 use super::probe::ProjectCheck;
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -909,6 +909,7 @@ impl Reader {
 
     /// 每一次 AI 說刪掉的測試（測試名, 理由），照執行編號；同一個測試說過幾次就有幾筆。
     /// 有黑話、還沒查用詞的也給：藏起來畫面會變成「它沒有說刪了哪個」。`steps`：只要這幾格交的；沒給是每一格。
+    /// 換版拿掉或改名的格子（`GONE_STEP` 以後）認不出是誰，照給：多列一個，好過說沒有刪。
     pub fn deleted_tests(
         &self,
         job: JobId,
@@ -923,7 +924,7 @@ impl Reader {
             .collect::<Result<_, _>>()?;
         let wanted = |step: Option<i64>| {
             let step = step.and_then(|s| usize::try_from(s).ok());
-            steps.is_none_or(|list| step.is_some_and(|s| list.contains(&s)))
+            steps.is_none_or(|list| step.is_some_and(|s| s >= GONE_STEP || list.contains(&s)))
         };
         let mut deleted = Vec::new();
         for (text, _) in rows.into_iter().filter(|(_, step)| wanted(*step)) {

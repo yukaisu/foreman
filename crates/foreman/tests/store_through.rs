@@ -1223,10 +1223,10 @@ fn sending_back_takes_the_merge_tick_away_even_when_nothing_changed() {
     assert_eq!(given(&w, id, "merge"), Some(true));
 }
 
-/// 做到好開著、合併那格出錯停下：首頁資料說得出按〔送回去修〕、檢查過了會不會自己合，而且真的按下去就是那樣。
-/// 這種卡的 `stopped` 是空的，畫面只能靠這一欄；說成「會再停」的話，他等的下一張卡是已經合掉。
+/// 做到好開著、合併那格出錯停下，按〔送回去修〕：會不會自己合看的是重跑之後的樣子，不是按下去當時的。
+/// 所以卡上只要開著做到好就提醒「可能自己合」（`web/js/views.js` 的 `sendBackFromMerge`），不能照當時的原因說會停。
 #[test]
-fn the_card_tells_whether_sending_back_from_the_merge_step_merges_by_itself() {
+fn sending_back_from_the_merge_step_goes_by_what_the_rerun_finds() {
     let mut w = World::empty("through_after_checks");
     let guarded = How {
         guarded: "ci.yml",
@@ -1237,30 +1237,26 @@ fn the_card_tells_whether_sending_back_from_the_merge_step_merges_by_itself() {
         latest: false,
         ..FINE
     };
-    // （退回前、退回後那次檢查交的, 說會自己合, 真的自己合了）。倒回舊版的說不準，寧可說會。
-    for (key, before, after, says, merges) in [
-        ("順利", &FINE, &FINE, true, true),
-        ("檢查設定", &guarded, &guarded, false, false),
-        ("別人的提交", &others, &others, false, false),
-        ("這次補上最新", &rolled_back, &FINE, true, true),
-        ("還是舊版", &rolled_back, &rolled_back, true, false),
+    // （退回前、退回後那次檢查交的, 自己合了）。
+    for (key, before, after, merges) in [
+        ("順利", &FINE, &FINE, true),
+        ("檢查設定", &guarded, &guarded, false),
+        ("別人的提交還在", &others, &others, false),
+        ("別人的提交拿掉了", &others, &FINE, true),
+        ("這次補上最新", &rolled_back, &FINE, true),
+        ("還是舊版", &rolled_back, &rolled_back, false),
     ] {
         let id = begin(&mut w, key, FULL, true, "land", before);
-        let told = |w: &World| {
-            let home = foreman::web::data::home(&w.reader, store_common::NOW).unwrap();
-            let jobs = home["jobs"].as_array().unwrap();
-            let job = jobs.iter().find(|j| j["id"] == id).unwrap();
-            job["through"].clone()
-        };
         if !is_running(&w, id) {
-            assert!(told(&w)["merges_itself"].is_null(), "{key}：停在合併那關");
             press_merge(&w, id);
         }
         let (run, reason) = (w.run(id), "GitHub 連不上".to_string());
         w.event(id, Event::Broken { run, reason }, Actor::Program);
-        let through = told(&w);
-        assert!(through["stopped"].is_null(), "{key}：{through}");
-        assert_eq!(through["merges_itself"], says, "{key}");
+        let home = foreman::web::data::home(&w.reader, store_common::NOW).unwrap();
+        let jobs = home["jobs"].as_array().unwrap();
+        let job = jobs.iter().find(|j| j["id"] == id).unwrap();
+        // 畫面靠這一欄不是空的提醒。
+        assert!(job["through"].is_object(), "{key}：{job}");
         let (run, note) = (w.run(id), "再看一次".to_string());
         let seen = now(&w, id).row.version;
         w.event(id, Event::SendBack { run, note }, Actor::Web { seen });
@@ -1269,7 +1265,7 @@ fn the_card_tells_whether_sending_back_from_the_merge_step_merges_by_itself() {
     }
 }
 
-/// 沒開做到好、PR 被倒回舊版：面板說得出沒確認過是最新那一版，卡上才不會寫「之後程式沒有再改」。
+/// 沒開做到好、PR 被倒回舊版：面板說得出沒確認過是最新那一版，卡上才不會寫「之後 AI 沒有再改」。
 #[test]
 fn the_panel_tells_when_the_pr_is_not_the_latest_version() {
     let mut w = World::empty("facts_latest");

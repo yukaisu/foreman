@@ -526,7 +526,7 @@ test('合併前「測試」那列：平常一行，有紅的、跳過變多、�
 test('合併前「審程式」那列：沒審過、改完沒再審、最後沒過、有別人推的都是黃字；不知道有沒有再改就不寫「沒有再改」', () => {
   const card = (o) => ({ you: { kind: 'merge' }, pr: { others: [] }, ...o });
   const r = (o) => ({ times: 2, last: 'passed', stale: false, latest: true, ...o });
-  assert.deepEqual(reviewedLine(card(), r()), ['審過 2 次，最後一次過；之後程式沒有再改', false]);
+  assert.deepEqual(reviewedLine(card(), r()), ['審過 2 次，最後一次過；之後 AI 沒有再改', false]);
   assert.deepEqual(reviewedLine(card(), r({ times: 0, last: null })), ['這次沒有另一個 AI 審過程式', true]);
   assert.deepEqual(reviewedLine(card(), r({ stale: true })), ['最後一次改完之後，還沒有另一個 AI 審過', true]);
   assert.deepEqual(reviewedLine(card(), r({ last: 'failed' })), ['審過 2 次，最後一次沒過', true]);
@@ -534,7 +534,7 @@ test('合併前「審程式」那列：沒審過、改完沒再審、最後沒�
   assert.deepEqual(reviewedLine(card({ pr: { others: [{ sha: 'a' }, { sha: 'b' }] } }), r()), ['審過 2 次，最後一次過；沒看過上面「沒審過」的那 2 個提交', true]);
   for (const latest of [false, undefined]) assert.deepEqual(reviewedLine(card(), r({ latest })), ['審過 2 次，最後一次過；沒確認 PR 上的就是審過的那一版', true]);
   // 停在合併那格的失敗卡跟合併卡一樣；還在做的可能正在改，不寫「沒有再改」，還沒走到審程式就不寫這列。
-  assert.match(reviewedLine({ you: { kind: 'failed', detail: { at_merge: true } } }, r())[0], /之後程式沒有再改$/);
+  assert.match(reviewedLine({ you: { kind: 'failed', detail: { at_merge: true } } }, r())[0], /之後 AI 沒有再改$/);
   assert.deepEqual(reviewedLine({ you: null }, r()), ['審過 2 次，最後一次過', false]);
   assert.equal(reviewedLine({ you: null }, r({ times: 0, last: null })), null);
   assert.equal(reviewedLine(card(), null), null);

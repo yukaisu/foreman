@@ -663,12 +663,14 @@ export function sendBackNotes(to, again = '放行重跑') {
   ];
 }
 
+// 開著〔做到好〕、停在合併那格時按〔送回去修〕。
+const MAY_MERGE = '檢查過了可能照〔做到好〕自己合，不一定再停下來問你';
 const NOT_OURS = 'AI 改不到別人推的提交，要先在 GitHub 處理好。';
 // 停在合併那格、PR 裡有不是控制程式推的提交（查到金鑰、檢查沒過、沒查完）：上面那兩句在這裡是錯的，AI 改不到別人推的，
 // 重跑是從頭再查、不是放它過。
-export function sendBackFromOthers(to, again = '放行重跑') {
+export function sendBackFromOthers(to, again = '放行重跑', through = null) {
   return [
-    `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查；${NOT_OURS}`,
+    `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查${through ? `，${MAY_MERGE}` : ''}；${NOT_OURS}`,
     `〔${again}〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；沒過就不合。`,
   ];
 }
@@ -713,10 +715,10 @@ function prefill(job, key) {
 }
 
 // 停在合併那格的失敗卡：送回去修不會馬上叫 AI 動（退回的那格通常是等檢查），講清楚下一步在哪按。回 [那顆旁邊的說明, 輸入框的提示]。
-// 開著〔做到好〕、又沒有要先給你看的原因時（後端算好的 `through.merges_itself`），檢查過了就自己合進去，不會再停下，所以要換一句。
+// 開著〔做到好〕時檢查過了可能就自己合進去、不再停：會不會停要看重跑之後的 PR，現在算不準（別人的提交會被拿掉、AI 會再改），一律提醒。
 export function sendBackFromMerge(to, job = null) {
   const back = `〔送回去修〕：先退回${to ? `「${to}」` : '前面那格'}`;
-  if (job?.through?.merges_itself === true) return [`${back}，檢查過了照〔做到好〕自己合，不會先交給 AI；要 AI 改就先在〔對話〕送出，再按這顆。`, '記一句就好，不會先交給 AI；要 AI 改就先在〔對話〕送出'];
+  if (job?.through) return [`${back}，${MAY_MERGE}；要 AI 改就先在〔對話〕送出，再按這顆。`, '記一句就好，不會先交給 AI；要 AI 改就先在〔對話〕送出'];
   return [`${back}，跑完停在合併那張卡，要在那裡按〔退回去修〕才交給 AI。`, '先記一句要改什麼，下一張卡才交給 AI'];
 }
 
@@ -935,7 +937,7 @@ function actionFoot(job, ctx, entry = null) {
       if (again && !back && !others && retryNote(d)) notes.push(retryNote(d, goName));
       if (skip) notes.push(skipNote);
       if (others || (back && !press)) {
-        const [sent, ran] = (others ? sendBackFromOthers : sendBackNotes)(d.send_back_to, goName);
+        const [sent, ran] = others ? sendBackFromOthers(d.send_back_to, goName, job.through) : sendBackNotes(d.send_back_to, goName);
         if (back) notes.push(words ? sendBackWords(job) : others || !fromMerge ? sent : fromMerge[0]);
         notes.push(ran);
       } else if (back && !words) notes.push(fromMerge[0]);
