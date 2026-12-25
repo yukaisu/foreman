@@ -2140,7 +2140,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const r = await wheelToBottom(page, '#side');
     if (!r.movable) return ['左欄沒有比視窗高，這項沒驗到（調矮視窗或多放幾項）'];
     const bad = [];
-    if (!r.atBottom) bad.push('滑鼠在左欄滾了 30 下，左欄沒捲到底');
+    if (!r.atBottom) bad.push('滑鼠在左欄一直滾，左欄沒捲到底');
     if (r.pageAfter !== r.pageBefore) bad.push(`滑鼠在左欄滾，整頁從 ${r.pageBefore} 捲到 ${r.pageAfter}`);
     return bad;
   }, { height: 420 });
@@ -2150,7 +2150,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const r = await wheelToBottom(page, '#panel .pb');
     if (!r.movable) return ['面板內容沒有比面板高，這項沒驗到'];
     const bad = [];
-    if (!r.atBottom) bad.push('面板內容滾了 30 下沒捲到底');
+    if (!r.atBottom) bad.push('面板內容一直滾，沒捲到底');
     if (r.pageAfter !== r.pageBefore) bad.push(`面板內容捲到底再滾，後面的總表從 ${r.pageBefore} 捲到 ${r.pageAfter}`);
     return bad;
   }, { height: 420 });
