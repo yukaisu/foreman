@@ -16,23 +16,39 @@ use super::{body, issue};
 use crate::workspace::git::Git;
 use std::path::Path;
 
-/// 不進提交訊息的節：跑了哪些測試、哪一條怎麼達到的，在 PR 上看。標題裡有這幾個字就算。
-const DROPPED: [&str; 3] = ["怎麼驗", "怎麼測", "跑了哪些測試"];
-
-/// 同上，標題整個就是這幾個字才算：「驗證碼打錯會說」「測試結果頁一眼看懂」講的是改了什麼，要留。
-const DROPPED_WHOLE: [&str; 11] = [
+/// 不進提交訊息的節：跑了哪些測試、哪一條怎麼達到的，在 PR 上看。標題至少有這裡的一個字，而且拿掉這裡與 `FILLER` 的字
+/// 什麼都不剩才算：「這件工作的完成條件」算，「完成條件可以在網頁上改」講的是改了什麼，要留。
+const PROOF: [&str; 8] = [
+    "跑了哪些測試",
+    "完成條件",
+    "怎麼驗",
+    "怎麼測",
     "驗證",
-    "驗證方式",
-    "驗證結果",
     "驗收",
     "測試",
-    "測試結果",
-    "完成條件",
-    "每條完成條件",
-    "testing",
-    "test plan",
-    "verification",
+    "檢查",
 ];
+const FILLER: [&str; 16] = [
+    "這件工作",
+    "怎麼做到",
+    "怎麼達到",
+    "怎麼達成",
+    "這次",
+    "每條",
+    "逐條",
+    "對照",
+    "本機",
+    "防護",
+    "方式",
+    "結果",
+    "的",
+    "與",
+    "和",
+    " ",
+];
+
+/// 同上，英文的標題整個就是這幾個字才算。
+const PROOF_ENGLISH: [&str; 4] = ["testing", "tests", "test plan", "verification"];
 
 /// 說明最多留幾個字：`git log` 一頁多看得完；AI 寫了一大篇時不讓 GitHub 因為太長拒收。常常切到重點時再加大。
 const MAX: usize = 3000;
@@ -85,7 +101,11 @@ fn pick(text: &str, drop: bool) -> String {
     let mut skipping: Option<usize> = None;
     for line in text.lines() {
         let line = line.trim_end();
-        let edge = fence(line);
+        let edge = fence(if code.is_none() {
+            after_bullet(line)
+        } else {
+            line
+        });
         let plain = code.is_none() && edge.is_none();
         match (code, edge) {
             (None, Some((mark, n, _))) => code = Some((mark, n)),
@@ -119,24 +139,45 @@ fn heading(line: &str) -> Option<(usize, &str)> {
     if (1..=6).contains(&level) {
         return line[level..].strip_prefix(' ').map(|t| (level, t.trim()));
     }
-    let bold = line.strip_prefix("**")?.strip_suffix("**")?;
+    let bold = line
+        .trim_end_matches(['：', ':'])
+        .strip_prefix("**")?
+        .strip_suffix("**")?;
     (!bold.is_empty() && !bold.contains("**")).then_some((7, bold))
 }
 
 fn dropped(name: &str) -> bool {
-    let bare = name
-        .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '、' | ' '))
-        .trim_end_matches(['：', ':', ' ']);
+    // 編號、表情符號、粗體不算標題的字；結尾的括號是補充（「測試結果（全過）」）。
+    let bare = name.trim_start_matches(|c: char| c.is_ascii_digit() || !c.is_alphanumeric());
+    let bare = match bare.split_once('、') {
+        Some((n, rest)) if n.chars().all(|c| "一二三四五六七八九十".contains(c)) => rest,
+        _ => bare,
+    };
+    let bare = bare.split(['（', '(']).next().unwrap_or(bare);
+    let bare = bare.trim_end_matches(|c: char| !c.is_alphanumeric());
     // 「沒做，要的話說一聲」「沒做的事」；「沒做到好的工作不再卡住」講的是改了什麼。
-    let left = (bare.strip_prefix("沒做"))
-        .is_some_and(|rest| !rest.starts_with(|c: char| c != '的' && c.is_alphanumeric()));
-    let criteria = bare.contains("完成條件")
-        && ["怎麼做到", "怎麼達到", "對照", "逐條"]
-            .iter()
-            .any(|w| bare.contains(w));
-    left || criteria
-        || DROPPED.iter().any(|w| bare.contains(w))
-        || DROPPED_WHOLE.contains(&bare.to_lowercase().as_str())
+    if let Some(rest) = bare.strip_prefix("沒做") {
+        return rest == "到的" || !rest.starts_with(|c: char| c != '的' && c.is_alphanumeric());
+    }
+    let strip = |text: String, words: &[&str]| (words.iter()).fold(text, |t, w| t.replace(w, ""));
+    let left = strip(bare.to_string(), &PROOF);
+    (left != bare && strip(left, &FILLER).is_empty())
+        || bare.starts_with("怎麼驗的")
+        || PROOF_ENGLISH.contains(&bare.to_lowercase().as_str())
+}
+
+/// 拿掉行首的清單記號：程式碼區塊的框線可以跟它同一行。
+fn after_bullet(line: &str) -> &str {
+    let line = line.trim_start();
+    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marks: &[char] = if rest.len() < line.len() {
+        &['.', ')']
+    } else {
+        &['-', '*', '+']
+    };
+    (rest.strip_prefix(marks))
+        .and_then(|r| r.strip_prefix(' '))
+        .unwrap_or(line)
 }
 
 /// 程式碼區塊的框線：哪種字、幾個、後面接的字。`body::quote` 會在行首包出一長串反引號，同一行就關起來的不是框線。
