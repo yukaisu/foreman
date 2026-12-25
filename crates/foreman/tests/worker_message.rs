@@ -171,7 +171,7 @@ fn three_messages_have_fixed_text_and_read_back() {
 /// 盯著的檔那幾欄：寫了讀得回來；沒有的舊派工單、舊結果檔照讀，當成不比、沒比過（上面 `ORDER_TEXT`、`FINISH_TEXT`）。
 #[test]
 fn watched_files_fields_have_fixed_text() {
-    use foreman::guard::prints::{Installed, Skip, Spot, Watch};
+    use foreman::guard::prints::{Installed, Skip, Spot, Tables, Watch};
     let dir = temp_dir("watch-fields");
     let order = Order {
         watch: Some(Watch {
@@ -188,18 +188,27 @@ fn watched_files_fields_have_fixed_text() {
             installed: Some(Installed {
                 exe: PathBuf::from("/h/f"),
                 note: PathBuf::from("/s/f"),
+                tables: Some(Tables {
+                    dir: PathBuf::from("/s/t"),
+                    list: PathBuf::from("/s/l"),
+                }),
             }),
         }),
         ..an_order()
     };
     write_order(&dir, &order).unwrap();
     let text = std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap();
-    let want = r#","watch":{"spots":[{"path":"/h/a","committed_ok":true,"settings":false}],"skip":[{"path":"/h/k","prefix":true}],"path_env":"/bin","installed":{"exe":"/h/f","note":"/s/f"}}}"#;
+    let want = r#","watch":{"spots":[{"path":"/h/a","committed_ok":true,"settings":false}],"skip":[{"path":"/h/k","prefix":true}],"path_env":"/bin","installed":{"exe":"/h/f","note":"/s/f","tables":{"dir":"/s/t","list":"/s/l"}}}}"#;
     assert_eq!(
         text,
         format!("{}{want}", ORDER_TEXT.strip_suffix('}').unwrap())
     );
     assert_eq!(read_order(&dir).unwrap(), Some(order));
+    // 舊版寫的沒有步驟表那一項：照讀。
+    let old = text.replace(r#","tables":{"dir":"/s/t","list":"/s/l"}"#, "");
+    std::fs::write(dir.join(ORDER_FILE), old).unwrap();
+    let watch = read_order(&dir).unwrap().unwrap().watch.unwrap();
+    assert_eq!(watch.installed.unwrap().tables, None);
     let finish = Finish {
         changed: Some("變了".to_string()),
         compared: true,

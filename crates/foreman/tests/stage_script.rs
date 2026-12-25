@@ -9,6 +9,7 @@
 //! - promote 裝好馬上記下裝的是哪一筆；下一次換版的備份帶著上一筆。
 //! - promote 裝之前先記下要裝的是哪一份，正在跑的工作拿它比（`guard/prints.rs`）：照 promote 換的不停，之後又被換成別的照停。
 //!   裝上去的跟編好的不同就改記裝上去的；沒記成時，裝之前就停，裝之後照樣重起、印一句。
+//! - deploy 一樣先記再裝，另記步驟表清單：正在跑的工作不停，換完又被動過的照停；任一份沒記成就不裝。
 //! - promote 在編出新版之後、試跑資料檔之前跑兩份真瀏覽器檢查；任一份沒過就停，印得出是哪一份、哪一項，不試跑、不裝、不重起。
 //! - promote 在瀏覽器檢查之後、試跑之前，照正式服務的 PATH 用新版先驗 Claude Code；沒過、沒驗成就停，不試跑、不備份、不裝、不重起。
 //!   照那個 PATH 找不到 claude 時一開始就停。要不要真的驗由 `claude-check --if-needed` 自己判（`tests/cli_run_claude.rs`）。
@@ -43,7 +44,8 @@ use foreman::guard::prints::{Installed, Keeper, Spot, Stop, Watch, Who};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `install` 把當時的換版紀錄抄一份到 `$STATE/note-at-install`：看得出裝之前寫的是什麼。
+/// `install` 把當時的換版紀錄抄一份到 `$STATE/note-at-install`（正式那套的）與 `$STATE/<紀錄檔名>-at-install`
+/// （測試環境的兩份）：看得出裝之前寫的是什麼。
 /// `REBUILT` 有值時裝一份多一行的（真的 cargo 又編了一次、內容不同）；`NOTE_STUCK` 有值時把紀錄換成資料夾，之後補寫會失敗。
 const CARGO: &str = r##"#!/bin/sh
 echo "cargo $*" >> "$LOG"
@@ -55,6 +57,7 @@ install)
   mkdir -p "${root:-$HOME/.cargo}/bin" && cp "$FAKE_FOREMAN" "${root:-$HOME/.cargo}/bin/foreman"
   note=$(dirname "$FOREMAN_STAGE_PROD_UNIT")/foreman.db.installed-sha256
   [ -f "$note" ] && cp "$note" "$STATE/note-at-install"
+  for n in "$FOREMAN_STAGE_HOME"/foreman.db.installed-*; do [ -f "$n" ] && cp "$n" "$STATE/${n##*/}-at-install"; done
   [ -n "$REBUILT" ] && echo "# 又編了一次" >> "${root:-$HOME/.cargo}/bin/foreman"
   [ -n "$NOTE_STUCK" ] && rm -f "$note" && mkdir "$note"
   exit 0 ;;
@@ -1101,12 +1104,20 @@ fn job_meanwhile(s: &Site, run: u64, change: impl FnOnce()) -> Result<(), Stop> 
             committed_ok: false,
             settings: false,
         }],
-        installed: Some(Installed::of(&exe, &s.dir.join("prod/foreman.db"))),
+        installed: Some(Installed::of(
+            &exe,
+            &s.dir.join("prod/foreman.db"),
+            &s.dir.join("prod/tables"),
+        )),
         ..Watch::default()
     };
+    meanwhile(s, run, &watch, change)
+}
+
+fn meanwhile(s: &Site, run: u64, watch: &Watch, change: impl FnOnce()) -> Result<(), Stop> {
     let runs = s.dir.join("runs");
     std::fs::create_dir_all(&runs).unwrap();
-    let k = Keeper::new(&runs, 7, run, Who::Ai, Some(&watch));
+    let k = Keeper::new(&runs, 7, run, Who::Ai, Some(watch));
     k.take().unwrap();
     change();
     k.check()
@@ -1165,6 +1176,117 @@ fn promote_does_not_stop_running_jobs() {
     assert!(r.all.contains("停下：不換：要裝哪一份沒記成"), "{}", r.all);
     let last = steps(&r).pop().unwrap();
     assert!(last.starts_with("foreman backup "), "{}", r.log);
+}
+
+/// 測試環境換版時正在跑的工作不停（執行檔、改過的、新增的、拿掉的步驟表都是換版）；換完又被動過的照停。
+/// 拿掉 deploy 裝之前記的任一份紀錄、或控制程式不認步驟表清單，會紅。
+#[test]
+fn deploy_does_not_stop_running_jobs() {
+    let s = Site::new("deploy-jobs");
+    let stage = s.dir.join("stage");
+    let (exe, tables) = (stage.join("bin/foreman"), stage.join("tables"));
+    let put = |at: PathBuf, text: &str| {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    // 上一版裝的：執行檔不一樣、一張表是舊內容、一個檔這一版拿掉了。這一版多一個子資料夾裡的檔。
+    exec_file::write(&exe, &format!("{FOREMAN}# 舊版\n"));
+    put(tables.join("code-change.toml"), "# 舊表\n");
+    put(tables.join("gone.md"), "舊的\n");
+    put(s.repo().join("tables/prompts/report/do.md"), "新的\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-q", "-m", "加一個提示詞"]);
+    s.git(&["push", "-q", "origin", "main"]);
+    // 跟正式派工一樣：步驟表整個資料夾、提交過的不算（測試環境不在 git 裡，這條放行不了它）。
+    let spot = |path: &Path| Spot {
+        path: path.to_path_buf(),
+        committed_ok: true,
+        settings: false,
+    };
+    let watch = Watch {
+        spots: vec![spot(&exe), spot(&tables)],
+        installed: Some(Installed::of(&exe, &stage.join("foreman.db"), &tables)),
+        ..Watch::default()
+    };
+    let deploy = |vars: &[(&str, &str)]| {
+        std::fs::write(s.dir.join("state/inv"), "old-id\n").unwrap();
+        let r = s.run("deploy", vars);
+        assert_eq!(r.code, Some(0), "{}", r.all);
+    };
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+
+    let got = meanwhile(&s, 1, &watch, || deploy(&[]));
+    assert_eq!(got, Ok(()));
+    // 三種步驟表的改動都真的發生了，上面才算驗到。
+    assert_eq!(read(tables.join("code-change.toml")), "# 表\n");
+    assert_eq!(read(tables.join("prompts/report/do.md")), "新的\n");
+    assert!(!tables.join("gone.md").exists());
+    for name in [
+        "foreman.db.installed-sha256",
+        "foreman.db.installed-tables-sha256",
+    ] {
+        let early = s.dir.join(format!("state/{name}-at-install"));
+        assert_eq!(read(early), read(stage.join(name)), "{name} 裝之前就要寫好");
+    }
+
+    // 裝的時候又編出不一樣的一份：改記真的裝上去的。
+    let got = meanwhile(&s, 2, &watch, || deploy(&[("REBUILT", "1")]));
+    assert_eq!(got, Ok(()));
+
+    let stops = |run: u64, want: &str, change: &dyn Fn()| {
+        let stop = meanwhile(&s, run, &watch, change).unwrap_err();
+        assert!(stop.reason.contains(want), "{want}：{}", stop.reason);
+    };
+    // 只給比對看的檔，不會拿來執行（登記在 tests/exec_file_only.rs）。
+    let chmod = |mode: &str, at: PathBuf| {
+        let ok = Command::new("chmod").arg(mode).arg(at).status().unwrap();
+        assert!(ok.success());
+    };
+    // 內容沒變、只改能不能執行。
+    stops(3, "tables/code-change.toml（權限變了）", &|| {
+        chmod("u+x", tables.join("code-change.toml"));
+    });
+    stops(4, "tables/code-change.toml（內容變了）", &|| {
+        put(tables.join("code-change.toml"), "# AI 改的\n");
+    });
+    stops(5, "tables/extra.md（多出來的）", &|| {
+        put(tables.join("extra.md"), "多的\n");
+    });
+    stops(6, "tables/prompts/report/do.md（權限變了）", &|| {
+        chmod("o+w", tables.join("prompts/report/do.md"));
+    });
+    stops(7, "tables/prompts/report/do.md（不見了）", &|| {
+        std::fs::remove_file(tables.join("prompts/report/do.md")).unwrap();
+    });
+    // 清單是空的（沒寫完）不能當成「每個檔都拿掉了」。
+    put(stage.join("foreman.db.installed-tables-sha256"), "");
+    stops(8, "tables/extra.md（不見了）", &|| {
+        std::fs::remove_file(tables.join("extra.md")).unwrap();
+    });
+    stops(9, "bin/foreman（內容變了）", &|| {
+        std::fs::write(&exe, "別的").unwrap();
+    });
+}
+
+/// 要裝哪一份記不成就不裝、不重起：裝下去的話正在跑的工作全部停下。
+#[test]
+fn deploy_installs_nothing_unless_it_can_record_what() {
+    for (name, said) in [
+        ("foreman.db.installed-sha256", "停下：要裝哪一份沒記成"),
+        (
+            "foreman.db.installed-tables-sha256",
+            "停下：要裝哪幾個步驟表沒記成",
+        ),
+    ] {
+        let s = Site::new(&format!("deploy-{name}"));
+        std::fs::create_dir_all(s.dir.join("stage").join(name)).unwrap();
+        let r = s.run("deploy", &[]);
+        assert_eq!(r.code, Some(1), "{}", r.all);
+        assert!(r.all.contains(said), "{}", r.all);
+        assert!(!r.log.contains("cargo install"), "{}", r.log);
+        assert!(!r.log.contains(" restart "), "{}", r.log);
+        assert!(!s.dir.join("stage/tables").exists(), "步驟表換掉了");
+    }
 }
 
 /// 新版驗 Claude Code 沒過（1）、沒驗成（75）：停在試跑之前，正式那套沒動。拿掉那道後面的 `|| stop` 會紅。
@@ -1677,7 +1799,8 @@ fn readme_steps_match_promote() {
                 .any(|p| line.starts_with(p))
         {
             if line.starts_with("sha256sum ") {
-                let note = Installed::of(Path::new("x"), Path::new("/d/foreman.db")).note;
+                let [x, db, t] = ["x", "/d/foreman.db", "t"].map(Path::new);
+                let note = Installed::of(x, db, t).note;
                 let name = note.file_name().unwrap().to_str().unwrap();
                 assert!(line.ends_with(&format!("/{name}")), "{line} 該是 {name}");
             }

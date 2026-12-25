@@ -10,7 +10,7 @@
 //! 規矩：
 //! - 比不出來（檔太多、讀不到自己記的起點）一律當成有變。
 //! - 有變只停下、不改回去：分不出是誰改的，改回去可能蓋掉使用者剛做的事。
-//! - 三種平常的事不算有變（`excused`）：提交過的、照換版步驟換正式版（`Installed`）、換模型。判的途中出錯當成有變。拿掉任一種，
+//! - 三種平常的事不算有變（`excused`）：提交過的、照換版步驟換版（`Installed`）、換模型。判的途中出錯當成有變。拿掉任一種，
 //!   使用者每天更新檢查程式、換模型時，正在跑的工作會全部停下（2026-12-22 量到一天最多 34 次提交）。
 //!
 //! 刻意不處理：
@@ -56,6 +56,10 @@ const MAX_BEFORE: u64 = 64 * 1024 * 1024;
 /// 換版紀錄最多讀多大：`sha256sum` 印的一行（指紋加路徑），平常不到一百位元組；超過當沒記、會停一次。
 /// 什麼時候放寬：執行檔的路徑真的長到接近它時。
 const MAX_NOTE: u64 = 4096;
+
+/// 步驟表的換版清單最多讀多大：一個檔一行、一百位元組上下，現在三十幾個檔；超過當沒記、會停一次。
+/// 什麼時候放寬：步驟表資料夾的檔接近兩千個時。
+const MAX_LIST: u64 = 256 * 1024;
 
 /// 已經有這麼多處有變就不再一處一處問 git（每處要起好幾次）：反正要停下，只剩「變了幾處」會多算提交過的。
 /// 什麼時候調：常常看到幾處裡混著提交過的時。
@@ -124,26 +128,109 @@ pub struct Skip {
     pub prefix: bool,
 }
 
-/// 控制程式的執行檔，與換正式版時記下「裝的是哪一份」的檔（`scripts/stage.sh` 的 promote 在裝之前寫，`sha256sum` 的格式）：
-/// 對得上就是換正式版。不認「某個資料夾編出來的那一份」：換版在哪個工作樹編都可以，而且那裡之後再編一次就對不上。
+/// 控制程式的執行檔、步驟表資料夾，與換版時記下「裝的是哪一份」的兩個檔（`scripts/stage.sh` 在裝之前寫，`sha256sum` 的格式）：
+/// 對得上就是換版。不認「某個資料夾編出來的那一份」：換版在哪個工作樹編都可以，而且那裡之後再編一次就對不上。
+/// 步驟表的清單只有測試環境換版（deploy）會寫：正式版的步驟表在使用者的 git 裡，照「提交過的」放行。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installed {
     pub exe: PathBuf,
     pub note: PathBuf,
+    /// 舊版寫的起點與派工單沒有這一項：不放行步驟表。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tables: Option<Tables>,
+}
+
+/// 步驟表資料夾，與換版時記下裡面該有哪些檔的清單（一行「指紋、兩格空白、`./` 開頭的相對路徑」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tables {
+    pub dir: PathBuf,
+    pub list: PathBuf,
 }
 
 impl Installed {
     /// 紀錄放資料檔旁邊、名字以資料檔開頭：保護位置本來就整批擋寫（`machine.rs`）。
     /// 換版腳本照字面把字尾接在 `--db` 後面，這裡也一樣，不順著捷徑找真的位置。
     /// 換成絕對路徑：讀它的是工人，工作資料夾跟控制程式不同。
-    pub fn of(exe: &Path, db: &Path) -> Installed {
-        let mut note = std::path::absolute(db)
-            .unwrap_or_else(|_| db.to_path_buf())
-            .into_os_string();
-        note.push(".installed-sha256");
+    pub fn of(exe: &Path, db: &Path, tables: &Path) -> Installed {
+        let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let beside = |suffix: &str| {
+            let mut name = absolute(db).into_os_string();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
         Installed {
             exe: exe.to_path_buf(),
-            note: note.into(),
+            note: beside(".installed-sha256"),
+            tables: Some(Tables {
+                // 跟盯著的那一處同一個寫法（`watch_of`），不然對不上。
+                dir: normalize(&absolute(tables)),
+                list: beside(".installed-tables-sha256"),
+            }),
+        }
+    }
+
+    /// 這個路徑現在的樣子就是換版記下的那樣；`old`、`now` 是起點與現在，空的是不在。讀不到紀錄一律不算。
+    fn put_there(&self, path: &str, old: Option<&Print>, now: Option<&Print>) -> bool {
+        // 步驟表清單不記權限：能不能執行跟起點不一樣的不算。
+        let exec_moved = matches!(
+            (old, now),
+            (Some(Print::File { mode: a, .. }), Some(Print::File { mode: b, .. })) if (a ^ b) & 0o100 != 0
+        );
+        let path = Path::new(path);
+        let plain = matches!(now, Some(Print::File { .. } | Print::Big { .. }));
+        if path == self.exe || files::real(&self.exe).is_ok_and(|r| r == path) {
+            return plain && self.same_program(path);
+        }
+        !exec_moved
+            && (plain || now.is_none())
+            && (self.tables.as_ref()).is_some_and(|t| t.listed_as_is(path, now.is_none()))
+    }
+
+    fn same_program(&self, path: &Path) -> bool {
+        let (Ok((exe, mode)), Ok((note, _))) = (
+            read_regular(path, MAX_READ),
+            read_regular(&self.note, MAX_NOTE),
+        ) else {
+            return false;
+        };
+        note.split(u8::is_ascii_whitespace).next() == Some(fingerprint(&exe).as_bytes())
+            // 內容對、權限被動過的不是換版：不能執行的重起會起不來，多了特權或誰都能改的更不該放過。
+            // 不要求跟起點一模一樣：換版時的 umask 不同，同群組能不能寫就會不同。
+            && mode & 0o100 != 0
+            && mode & 0o7002 == 0
+    }
+}
+
+impl Tables {
+    /// 步驟表資料夾裡的這個檔跟清單一樣：清單有它、內容相同；清單沒有它、現在也不在（這一版拿掉的）。
+    /// 看的是「現在就是裝上去的那一版」：換版後有人多放的檔又被刪掉也算。
+    fn listed_as_is(&self, path: &Path, gone: bool) -> bool {
+        let real = files::real(&self.dir).ok();
+        let Some(rel) = (path.strip_prefix(&self.dir).ok())
+            .or_else(|| path.strip_prefix(real.as_deref()?).ok())
+            .filter(|r| !r.as_os_str().is_empty())
+        else {
+            return false;
+        };
+        let Ok((list, _)) = read_regular(&self.list, MAX_LIST) else {
+            return false;
+        };
+        // 空的清單不算：不然刪掉哪個檔都放過。
+        if list.is_empty() {
+            return false;
+        }
+        let sha = list.split(|b| *b == b'\n').find_map(|line| {
+            let (sha, name) = line.split_at_checked(64)?;
+            (name.strip_prefix(b"  ./")? == rel.as_os_str().as_encoded_bytes()).then_some(sha)
+        });
+        match sha {
+            None => gone,
+            Some(sha) => {
+                !gone
+                    && read_regular(path, SMALL).is_ok_and(|(bytes, mode)| {
+                        fingerprint(&bytes).as_bytes() == sha && mode & 0o7002 == 0
+                    })
+            }
         }
     }
 }
@@ -553,7 +640,7 @@ fn repos_of(watch: &Watch) -> BTreeMap<String, Repo> {
     out
 }
 
-/// 平常的事，不算有變：換正式版、提交過的（換模型的在 `without_model` 就不看了）。
+/// 平常的事，不算有變：換版、提交過的（換模型的在 `without_model` 就不看了）。
 /// `git_ok`：兩份 `PATH` 找到的 `git` 都沒換過。換過的話問到的可能是假的，提交過那一種不套。
 fn excused(
     before: &Before,
@@ -563,19 +650,8 @@ fn excused(
     asked: &mut BTreeMap<PathBuf, Option<PathBuf>>,
 ) -> bool {
     let plain = matches!(now, Some(Print::File { .. } | Print::Big { .. }));
-    if let Some(i) = &before.watch.installed
-        && plain
-        && (Path::new(path) == i.exe || files::real(&i.exe).is_ok_and(|r| r == Path::new(path)))
-        && let (Ok((exe, mode)), Ok((note, _))) = (
-            read_regular(Path::new(path), MAX_READ),
-            read_regular(&i.note, MAX_NOTE),
-        )
-        && note.split(u8::is_ascii_whitespace).next() == Some(fingerprint(&exe).as_bytes())
-        // 內容對、權限被動過的不是換版：不能執行的重起會起不來，多了特權或誰都能改的更不該放過。
-        // 不要求跟起點一模一樣：換版時的 umask 不同，同群組能不能寫就會不同。
-        && mode & 0o100 != 0
-        && mode & 0o7002 == 0
-    {
+    let old = before.seen.files.get(path);
+    if (before.watch.installed.as_ref()).is_some_and(|i| i.put_there(path, old, now)) {
         return true;
     }
     git_ok
