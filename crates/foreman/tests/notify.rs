@@ -221,6 +221,17 @@ fn another_matter_gets_its_own_four_tries_and_an_answer_is_not_one() {
     assert_eq!(all_failed(&mut n, t - MIN, 1, &[]), Vec::<Millis>::new());
     let day = all_failed(&mut n, t, 300, &[wait(2, t - MIN)]);
     assert_eq!(day, [0, 1, 6, 36]);
+    // 上一件還在重試時多了一件：也有自己的四次。
+    let mut n = ready();
+    let first = all_failed(&mut n, T0 + MIN, 10, &[wait(1, T0)]);
+    assert_eq!(first, [0, 1, 6]);
+    let next = all_failed(&mut n, T0 + 11 * MIN, 300, &[wait(2, T0 + 10 * MIN)]);
+    assert_eq!(next.len(), 4, "{next:?}");
+    // 放棄之後按晚點提醒，到期回來（鑰匙一樣）：再說一次。
+    let later = T0 + 400 * MIN;
+    n.next(later, ROOM, Some(Vec::new()), None);
+    let back = told(&mut n, later + MIN, 60, &[wait(2, T0 + 10 * MIN)]);
+    assert_eq!(back.len(), 1, "{back:?}");
 
     let mut n = ready();
     let ask = |ids: &[i64]| Wait {
@@ -452,6 +463,7 @@ fn only_one_line_of_a_known_address_is_taken() {
         ("http://chat.googleapis.com/v1/spaces/A", "bad"),
         (&"a".repeat(5_000), "bad"),
         ("http://127.0.0.1:81/x", "on"),
+        ("http://127.0.0.1:+81/x", "bad"),
         // `@` 前面是帳號，真的連的是後面那台。
         ("http://127.0.0.1:1@example.com/x", "bad"),
     ] {

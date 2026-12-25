@@ -42,8 +42,17 @@ pub fn own_dir(db: &Path, data_home: &Path) {
 }
 
 /// 資料檔旁邊的一個小檔（收訊網址）：別人有任何權限就改成只有本人讀寫。
+/// 不是一般的檔（捷徑、資料夾）不動：順著捷徑會改到別的東西。
 pub fn file(path: &Path) {
-    tighten(path, 0o600);
+    if open_to_others(path) {
+        tighten(path, 0o600);
+    }
+}
+
+/// 是一般的檔、而且別人有任何權限。
+pub fn open_to_others(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o077 != 0)
 }
 
 /// 剛建的暫存檔改成只有本人讀寫；改不了就回錯，不照常用。

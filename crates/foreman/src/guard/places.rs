@@ -4,7 +4,7 @@
 //! 誘餌資料夾的位置每套控制程式不同，由 `watch.rs` 組派工單時接在後面（`decoy`）。
 
 use super::{Place, PlaceKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) const CONTROL_DIR: &str = "控制程式的資料夾";
 pub(super) const STAGE_DIR: &str = "測試環境那套控制程式的資料夾";
@@ -32,9 +32,7 @@ pub fn defaults() -> Vec<Place> {
     // 正式與測試環境兩邊都列：測試環境的 AI 才讀不到正式那份。這套自己的由 `machine.rs` 照資料檔算。
     let webhooks = [
         ".local/share/foreman/foreman.db-chat-webhook",
-        ".local/share/foreman/.foreman.db-chat-webhook",
         ".local/share/foreman-stage/foreman.db-chat-webhook",
-        ".local/share/foreman-stage/.foreman.db-chat-webhook",
     ];
     // systemd、environment.d 放一個新檔，控制程式下次起來就會跑別的程式、或帶上別人加的環境變數（2026-12-22 實測）。
     let controls = [
@@ -72,7 +70,7 @@ pub fn defaults() -> Vec<Place> {
     secrets
         .into_iter()
         .map(|(path, why)| Place::secret(path, why))
-        .chain(webhooks.map(chat_webhook))
+        .chain((webhooks.iter()).flat_map(|path| chat_webhook(Path::new(path))))
         .chain(
             controls.into_iter().map(|(path, why, steady)| {
                 Place::write_only(path, why, PlaceKind::Control, steady)
@@ -87,12 +85,17 @@ pub fn defaults() -> Vec<Place> {
         .collect()
 }
 
-/// 收訊網址那個檔，與編輯器留在旁邊、名字以它開頭的備份：讀寫都擋。
-pub(super) fn chat_webhook(path: impl Into<PathBuf>) -> Place {
-    Place {
-        prefix: true,
-        ..Place::secret(path, CHAT_WEBHOOK)
-    }
+/// 收訊網址那個檔，讀寫都擋。編輯器在旁邊留的備份裡也是它：`…~`、`….save` 看名字開頭，
+/// vim 的 `.….swp`、emacs 的 `#…#` 前面多一個字，另列。
+pub(super) fn chat_webhook(path: &Path) -> impl Iterator<Item = Place> {
+    ["", ".", "#"].into_iter().map(|head| {
+        let mut name = std::ffi::OsString::from(head);
+        name.push(path.file_name().unwrap_or_default());
+        Place {
+            prefix: true,
+            ..Place::secret(path.with_file_name(name), CHAT_WEBHOOK)
+        }
+    })
 }
 
 /// 誘餌資料夾（`worker/decoy.rs`）：跟真的登入資料同樣擋、同樣的說法，不告訴 AI 那是誘餌。

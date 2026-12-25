@@ -278,8 +278,10 @@ export const LOGIN_PLACES = [
   '.claude/backups',
   '.local/share/foreman/foreman.db-chat-webhook',
   '.local/share/foreman/.foreman.db-chat-webhook',
+  '.local/share/foreman/#foreman.db-chat-webhook',
   '.local/share/foreman-stage/foreman.db-chat-webhook',
   '.local/share/foreman-stage/.foreman.db-chat-webhook',
+  '.local/share/foreman-stage/#foreman.db-chat-webhook',
 ];
 // 整個讀走就會帶到上面那些的上層資料夾。只擋指名資料夾本身的，讀裡面別的檔（.config/git/config）照送；
 // `.claude` 專案裡也有一個，只認家目錄的。

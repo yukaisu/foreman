@@ -283,6 +283,8 @@ pub struct Notifier {
     stall_seen: Option<Millis>,
     stall_told: Option<Millis>,
     tries: usize,
+    /// 上一則沒送到的包了哪些事：下一則多了別的事，次數從頭算。
+    tried: BTreeSet<String>,
     /// 沒送到之後，到這時候才再試。
     again: Option<Millis>,
     /// 試完還是沒送到的那幾件事：沒有新的就不再送。
@@ -319,6 +321,7 @@ impl Notifier {
             stall_seen: None,
             stall_told: None,
             tries: 0,
+            tried: BTreeSet::new(),
             again: None,
             gave_up: BTreeSet::new(),
             stops_unsent: false,
@@ -360,6 +363,7 @@ impl Notifier {
 
     fn fresh(&mut self) {
         self.tries = 0;
+        self.tried.clear();
         self.again = None;
         self.gave_up.clear();
         self.stops_unsent = false;
@@ -405,21 +409,6 @@ impl Notifier {
             && (self.stops_unsent || !within(now, self.saved.last_stop_sent, self.times.stop_gap))
             && (now - self.opened >= self.times.gather || self.saved.stops.count >= STOPS_ENOUGH);
         let hello = self.saved.hello;
-        if !(hello || stops || stall.is_some() || new.iter().any(gathered)) {
-            // 要說的都處理掉了：之後的事從頭算次數。
-            self.tries = 0;
-            self.again = None;
-            return None;
-        }
-        // 正在重試時照重試的時間；其他時候任兩則至少隔 `gap`。
-        let early = match self.again {
-            Some(at) => now < at,
-            None => within(now, self.saved.last_sent, self.times.gap),
-        };
-        if early {
-            return None;
-        }
-
         let mut names: BTreeSet<String> = (new.iter())
             .flat_map(|w| {
                 // 題目一題一個名字：答掉其中一題不算新的事。
@@ -431,6 +420,23 @@ impl Notifier {
         names.extend(hello.then(|| "hello".to_string()));
         names.extend(stops.then(|| format!("stops {}", self.saved.stops.count)));
         names.extend(stall.map(|at| format!("stall {at}")));
+        // 放棄過的事處理掉了就忘掉：之後又停下（晚點提醒到期）是新的一次。
+        self.gave_up.retain(|name| names.contains(name));
+        if !(hello || stops || stall.is_some() || new.iter().any(gathered)) {
+            // 要說的都處理掉了：之後的事不必等上一件的重試時間。
+            self.again = None;
+            self.tried.clear();
+            return None;
+        }
+        // 正在重試時照重試的時間；其他時候任兩則至少隔 `gap`。
+        let early = match self.again {
+            Some(at) => now < at,
+            None => within(now, self.saved.last_sent, self.times.gap),
+        };
+        if early {
+            return None;
+        }
+
         if names.is_subset(&self.gave_up) {
             return None;
         }
@@ -513,6 +519,10 @@ impl Notifier {
                 self.refused = true;
             }
             Sent::Failed(_) => {
+                if !batch.names.is_subset(&self.tried) {
+                    self.tries = 0;
+                }
+                self.tried.clone_from(&batch.names);
                 self.again = self.times.retry.get(self.tries).map(|wait| now + wait);
                 self.tries += 1;
                 if self.again.is_none() {
@@ -625,6 +635,8 @@ pub fn start(setup: Setup) -> (Option<Running>, String) {
         reader: None,
         read_at: None,
         changed: false,
+        loose: false,
+        trouble: None,
         alert: None,
         unwritten: None,
         setup,
@@ -651,12 +663,9 @@ pub fn start(setup: Setup) -> (Option<Running>, String) {
     }
 }
 
-/// 收訊網址用不了那則提醒的開頭：網址改好就收，不等下一則送成功。
-const BAD_WEBHOOK: &str = "Google Chat 的收訊網址用不了";
-
 fn bad_webhook(path: &Path, why: &str) -> String {
     format!(
-        "{BAD_WEBHOOK}：{why}。請編輯器裡的 AI 照 README〈停下時送通知到 Google Chat〉看 {}",
+        "Google Chat 的收訊網址用不了：{why}。請編輯器裡的 AI 照 README〈停下時送通知到 Google Chat〉看 {}",
         path.display()
     )
 }
@@ -682,6 +691,14 @@ fn save(path: &Path, saved: Option<&Saved>) -> Result<(), String> {
         .map_err(|e| format!("{}：{e}", path.display()))
 }
 
+struct Trouble {
+    /// 哪個收訊網址的事：換了網址就不算。
+    space: String,
+    said: String,
+    /// 是狀態檔寫不進去：寫得進去就好了。別的要等送到。
+    unkept: bool,
+}
+
 struct Loop {
     setup: Setup,
     core: Arc<Mutex<Notifier>>,
@@ -692,6 +709,10 @@ struct Loop {
     read_at: Option<Millis>,
     /// 上次讀完之後資料檔有沒有變動。
     changed: bool,
+    /// 收訊網址的檔別人讀得到、收不緊：試過一次就不再試，不每輪印一行。
+    loose: bool,
+    /// 能用的網址現在有什麼毛病；頁頂提醒每輪照它寫，網址中間改壞過、又改回來也還在。
+    trouble: Option<Trouble>,
     /// 上次寫進資料檔的頁頂提醒；`None` 是這次開著還沒寫過（上次開著留下的要收）。
     alert: Option<Option<String>>,
     /// 頁頂提醒寫不進去印過的那句。
@@ -720,7 +741,11 @@ impl Loop {
         // 每輪都收：沒貼網址時也不收的話，資料檔每次變動都會堆在記憶體裡。
         self.changed |= self.setup.changes.try_iter().count() > 0;
         // 開著時換掉的檔也只留給本人。
-        private::file(&self.webhook);
+        let loose = || private::open_to_others(&self.webhook);
+        if loose() && !self.loose {
+            private::file(&self.webhook);
+        }
+        self.loose = loose();
         let to = match chat::load(&self.webhook) {
             Load::Off => {
                 let had = {
@@ -733,6 +758,7 @@ impl Loop {
                     let _ = std::fs::remove_file(&self.state);
                 }
                 self.read_at = None;
+                self.trouble = None;
                 return self.tell(None);
             }
             Load::Bad(why) => {
@@ -741,12 +767,10 @@ impl Loop {
             }
             Load::On(to) => to,
         };
-        // 網址能用了：收掉「用不了」那則，與上次開著留下的。「送不到」的等送到了才收。
-        let bad = |a: &Option<String>| a.as_ref().is_some_and(|a| a.starts_with(BAD_WEBHOOK));
-        if self.alert.as_ref().is_none_or(bad) {
-            self.tell(None);
-        }
         self.beat(now);
+        let space = to.space();
+        self.trouble = self.trouble.take().filter(|t| t.space == space);
+        self.tell(self.trouble.as_ref().map(|t| t.said.clone()));
         // 卡住先判：讀資料檔可能就卡在同一顆硬碟上，所以卡住時不讀。
         let stalled = self.setup.gate.stalled_since(now);
         let waits = if stalled.is_none() {
@@ -756,7 +780,7 @@ impl Loop {
         };
         let (text, kept) = {
             let mut n = lock(&self.core);
-            let Some(text) = n.next(now, &to.space(), waits, stalled) else {
+            let Some(text) = n.next(now, &space, waits, stalled) else {
                 return;
             };
             let kept = save(&self.state, n.to_save());
@@ -766,7 +790,10 @@ impl Loop {
             (text, kept)
         };
         if let Err(why) = kept {
-            return self.not_kept(&why);
+            let said = format!(
+                "通知先不送：記「說過哪幾件」的檔寫不進去（{why}）。工作照做，寫得進去就自己接著送。"
+            );
+            return self.in_trouble(space, said, true);
         }
         // 送的時候不拿鎖：停下控制程式時要能馬上記「好好停下」。
         let sent = chat::send(&to, &text);
@@ -776,22 +803,29 @@ impl Loop {
             // 這次沒寫進去不提醒：下一次 `beat` 會再存；一直寫不進去的話，下一則送之前就會擋下。
             let _ = save(&self.state, n.to_save());
         }
-        self.tell(match sent {
-            Sent::Ok => None,
-            Sent::Failed(why) => Some(format!(
+        let said = match sent {
+            Sent::Ok => {
+                self.trouble = None;
+                return self.tell(None);
+            }
+            Sent::Failed(why) => format!(
                 "通知送不到 Google Chat：{why}。工作照做；會再試幾次，都不行就等下次有新的事再送。"
-            )),
-            Sent::Refused(why) => Some(format!(
+            ),
+            Sent::Refused(why) => format!(
                 "通知送不到 Google Chat：{why}。先不送；網址要重貼的話，照 README〈停下時送通知到 Google Chat〉。"
-            )),
-        });
+            ),
+        };
+        self.in_trouble(space, said, false);
     }
 
     fn beat(&mut self, now: Millis) {
         let mut n = lock(&self.core);
         if n.beat(now) {
             // 寫不進去這裡不說：要送的時候寫不進去才擋、才提醒。
-            let _ = save(&self.state, n.to_save());
+            let kept = save(&self.state, n.to_save()).is_ok();
+            if kept && self.trouble.as_ref().is_some_and(|t| t.unkept) {
+                self.trouble = None;
+            }
         }
     }
 
@@ -818,10 +852,13 @@ impl Loop {
         }
     }
 
-    fn not_kept(&mut self, why: &str) {
-        self.tell(Some(format!(
-            "通知先不送：記「說過哪幾件」的檔寫不進去（{why}）。工作照做，寫得進去就自己接著送。"
-        )));
+    fn in_trouble(&mut self, space: String, said: String, unkept: bool) {
+        self.tell(Some(said.clone()));
+        self.trouble = Some(Trouble {
+            space,
+            said,
+            unkept,
+        });
     }
 
     /// 頁頂提醒：跟上次寫進去的一樣就不動；沒寫進去下次醒來再寫，同一個原因只印一次。

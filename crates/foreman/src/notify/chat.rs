@@ -57,7 +57,9 @@ impl Webhook {
         // 本機那種後面一定是埠號：`127.0.0.1:1@別台` 會連到別台。
         let local = (text.strip_prefix(LOCAL))
             .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(port, _)| port.parse::<u16>().is_ok());
+            .is_some_and(|(port, _)| {
+                port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+            });
         if !local && !text.starts_with(GOOGLE) {
             return Err(
                 "不是 Google Chat 給的收訊網址（要是 https://chat.googleapis.com/v1/spaces/ 開頭）",

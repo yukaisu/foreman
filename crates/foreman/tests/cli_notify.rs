@@ -25,7 +25,7 @@ use engine_common::AI1;
 use foreman::exit;
 use foreman::notify::{self, Times};
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, JobId, Millis};
+use foreman::store::{Actor, Changed, JobId, Millis};
 use foreman::worker::gate::{Gate, STALL_AFTER};
 use foreman_core::decide::Event;
 use std::net::TcpListener;
@@ -33,6 +33,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store_common::{KID, snapshot_of, temp_dir};
 
@@ -305,6 +306,16 @@ fn the_webhook_never_shows_up_anywhere() {
     quiet();
     assert_eq!(s.chat.got().len(), 2, "被拒收還再試：{:#?}", s.chat.got());
 
+    // 改壞又改回被拒收的那個：還是不送，提醒要在。
+    s.paste(&format!("{} x", s.chat.url("B", TOKEN)));
+    s.wait_alert("弄壞的提醒", |a| {
+        a.is_some_and(|a| a.contains("用不了"))
+    });
+    s.paste(&s.chat.url("B", TOKEN));
+    s.wait_alert("被拒收的提醒還在", |a| {
+        a.is_some_and(|a| a.contains("回 404"))
+    });
+
     let closed = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -344,6 +355,15 @@ fn the_webhook_never_shows_up_anywhere() {
     assert_eq!(s.chat.got().len(), 3, "{:#?}", s.chat.got());
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    // 停著時改好：上次留下的提醒一起來就收掉。
+    s.paste(&format!("{good} x"));
+    s.wait_alert("弄壞的提醒", |a| {
+        a.is_some_and(|a| a.contains("用不了"))
+    });
+    fm.stop();
+    s.paste(&good);
+    let fm = s.run(300);
+    s.wait_alert("重開後收掉提醒", |a| a.is_none());
     assert_eq!(s.leaks(TOKEN), Vec::<String>::new(), "這幾處看得到收訊網址");
     // 記參數的那支真的有被叫到，上面那句才算數。
     let args = std::fs::read_to_string(s.dir.join("curl-args")).unwrap();
@@ -459,6 +479,57 @@ fn when_the_record_cannot_be_written_nothing_is_sent() {
     assert!(got[0].contains(&format!("• #{gate} ")), "{got:#?}");
     s.wait_alert("收掉提醒", |a| a.is_none());
     fm.stop();
+}
+
+#[test]
+fn the_record_mends_itself_and_changes_never_pile_up() {
+    let s = Site::new("mended");
+    let writer = s.writer();
+    let mut times = Times::normal();
+    (times.wake, times.gap, times.gather, times.beat) = (20, 50, 1, 50);
+    let alert: Arc<Mutex<Option<String>>> = Arc::default();
+    let put = Arc::clone(&alert);
+    // 只放得下一則：沒人收，第二則就塞不進去。
+    let (change, changes) = std::sync::mpsc::sync_channel(1);
+    let (running, _) = notify::start(notify::Setup {
+        db: s.db.clone(),
+        gate: Gate::new(true),
+        page: None,
+        changes,
+        put: Box::new(move |open| {
+            *put.lock().unwrap() = open;
+            Ok(())
+        }),
+        clock: foreman::cmd_job::now,
+        times,
+    });
+    for _ in 0..3 {
+        until(
+            "沒貼網址也收變動",
+            || change.try_send(Changed::Page).is_ok(),
+            String::new,
+        );
+    }
+    s.paste(&s.chat.url("A", TOKEN));
+    s.chat.wait(1, "接好了");
+    let said = || alert.lock().unwrap().clone();
+    // 狀態檔寫不進去時停下一件；處理掉、也寫得進去之後，沒有東西要送也收掉提醒。
+    let state = s.beside("-notify.json");
+    std::fs::remove_file(&state).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let job = s.at_gate(&writer);
+    until(
+        "寫不進去的提醒",
+        || said().is_some_and(|a| a.contains("寫不進去")),
+        || format!("{:?}", said()),
+    );
+    store_common::drop_job(&writer.handle(), job, "不做了", Actor::Program).unwrap();
+    // 等它重讀過資料檔，才確定那件不算在等你了。
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::remove_dir(&state).unwrap();
+    until("收掉提醒", || said().is_none(), || format!("{:?}", said()));
+    assert_eq!(s.chat.got().len(), 1, "{:#?}", s.chat.got());
+    running.unwrap().finish(true);
 }
 
 /// 時鐘往前撥到巡查「超過 2 分鐘沒走完一輪」；巡查那一份只記過一次。

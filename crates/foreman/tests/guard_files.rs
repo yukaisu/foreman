@@ -214,6 +214,7 @@ fn db_neighbours_denied() {
             "foreman.db-chat-webhook",
             "foreman.db-chat-webhook~",
             ".foreman.db-chat-webhook.swp",
+            "#foreman.db-chat-webhook#",
         ] {
             check(&s, tool, &at.join(name), true);
         }
