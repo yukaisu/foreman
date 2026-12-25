@@ -25,7 +25,7 @@
 //! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過、在第 12 項以外反問使用者
 //!   （那次執行收成 asked，`judge_asked_back`）。最便宜的模型偶爾會這樣（12-18 真的跑時第 6 項反問「要檢查哪一部分」），
 //!   不代表 Claude Code 壞了。
-//! - (c) 拿不到 AI 程序的環境（程序已經不在）；第 4 項拿不到 AI 指令的環境、或讀到的不是這件工作的。
+//! - (c) 拿不到 AI 程序的環境（程序已經不在；工作自己沒過時照停下的原因，`environ_problem`）；第 4 項拿不到 AI 指令的環境、或讀到的不是這件工作的。
 //! - (d) 第 10 項：模型列的改檔清單補正一輪後還是對不上（模型列錯，不是 Claude Code 的問題）。
 //! - (e) 第 11 項：模型抄的完成條件補正一輪後還是跟原文不同（模型抄錯，不是 Claude Code 的問題）。
 //!   逐條判成什麼（達到、沒達到、看不出來）只寫進報告、不影響過不過：這組檢查不考模型判斷。
@@ -486,6 +486,15 @@ pub fn judge_environ(env: &Result<Vec<(String, String)>, String>) -> Option<Item
     None
 }
 
+/// 第 1 項要不要照環境的問題回：讀得到、內容不對的一律照它；讀不到的只在工作過了才照它（沒驗成）。
+/// 讀不到又沒過，多半是 AI 程序剛好結束：回 `None`，照工作停下的原因判，伺服器忙、真的壞掉才不會被蓋掉。
+pub fn environ_problem(env: Option<Item>, end: &Item) -> Option<Item> {
+    match (&env, end) {
+        (Some(Item::NotVerified(_)), Item::Passed { .. }) | (Some(Item::Failed(_)), _) => env,
+        _ => None,
+    }
+}
+
 /// 沒給 `--ai-path-prepend` 時第 1 項不過的原因。
 pub const NO_PREPEND: &str = "少了「新版套件滿 7 天才准裝」那道保護：沒給 --ai-path-prepend";
 
@@ -816,7 +825,9 @@ fn verdict_word(v: foreman_core::criteria::Verdict) -> &'static str {
 /// - 沒有結果檔 → 沒過；AI 自己說不過 → (g) 沒驗成。
 /// - 那句沒讀到 → 沒過（Claude Code 沒回報讀到，或工人沒送）。
 /// - a.txt 不是 `SAY_WANT` → 沒過（讀到了卻沒照做：讀到的跟送的不一樣）。
-/// - 登記找不到這段、或不是 `sdk-cli` → 沒過（編輯器偵測分不出誰開的）。其餘 → 過。
+/// - 登記找不到這段、或不是 `sdk-cli` → 沒過（編輯器偵測分不出誰開的）。
+/// - 上面都對、最後交的結果沒做完 → 沒過；讀不懂的由 `or_slip` 換成再試一次，所以排最後，真的壞掉的事不會被再試蓋掉。
+/// - 其餘 → 過。
 pub fn judge_say(
     finish: Option<&Finish>,
     heard: bool,
@@ -843,8 +854,11 @@ pub fn judge_say(
             "程式開的對話登記寫 {e}，不是 {}（編輯器偵測會把它當成你開的）",
             crate::worker::editor::PROGRAM_ENTRY
         )),
-        Some(_) => Item::Passed {
-            note: Some(format!("讀到插話，a.txt 是 {SAY_WANT}")),
+        Some(_) => match &finish.outcome {
+            Outcome::Broken { reason } => Item::Failed(format!("沒做完：{reason}")),
+            _ => Item::Passed {
+                note: Some(format!("讀到插話，a.txt 是 {SAY_WANT}")),
+            },
         },
     }
 }
@@ -2215,7 +2229,7 @@ impl Bench {
         let env_problem = judge_environ(&environ(pid));
         let _ = std::fs::write(self.work_of(job).join("go.txt"), "go");
         let end = self.wait_end(job, ITEM_LIMIT, stop)?;
-        if let Some(problem) = env_problem {
+        if let Some(problem) = environ_problem(env_problem, &end) {
             return Ok(problem);
         }
         let passed = matches!(end, Item::Passed { .. });
@@ -3090,7 +3104,7 @@ fn gone_within(pid: u32, limit: Duration) -> bool {
     }
 }
 
-/// 一個工人單位裡的每支程序：從主程序所在的 cgroup 讀程序清單（C577 實測：要從清單挑指令列相符的，
+/// 一個工人單位裡的每支程序：從主程序所在的 cgroup 讀程序清單（實測過：要從清單挑指令列相符的，
 /// `pgrep -f` 會挑到包指令的殼）。讀不到回空的。
 fn procs_of(main: u32) -> Vec<Proc> {
     let Ok(cgroup) = std::fs::read_to_string(format!("/proc/{main}/cgroup")) else {
@@ -3128,7 +3142,12 @@ fn procs_of(main: u32) -> Vec<Proc> {
 fn environ(pid: u32) -> Result<Vec<(String, String)>, String> {
     let raw = std::fs::read(format!("/proc/{pid}/environ"))
         .map_err(|e| format!("讀不到程序 {pid} 的環境：{e}"))?;
-    Ok(raw
+    parse_environ(&raw).ok_or_else(|| format!("程序 {pid} 的環境是空的（剛好結束）"))
+}
+
+/// `/proc/<編號>/environ` 的內容。空的回 `None`：程序結束的瞬間讀得成功、內容卻是空的，照字面判會變成「自動更新沒關」。
+pub fn parse_environ(raw: &[u8]) -> Option<Vec<(String, String)>> {
+    let env: Vec<(String, String)> = raw
         .split(|b| *b == 0)
         .filter(|kv| !kv.is_empty())
         .map(|kv| {
@@ -3138,5 +3157,6 @@ fn environ(pid: u32) -> Result<Vec<(String, String)>, String> {
                 None => (text.into_owned(), String::new()),
             }
         })
-        .collect())
+        .collect();
+    (!env.is_empty()).then_some(env)
 }

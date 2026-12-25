@@ -7,6 +7,8 @@
 //! - promote 另外要在 GitHub 上也全過：只在自己的電腦過、查不到，都停在動任何東西之前；deploy 不問這個。
 //! - deploy 先開 rc 分支才裝（同一筆沿用、同一天換一筆編 -2）；promote 要有 rc 指到這一筆，換好開同名的 releases 分支。
 //! - promote 裝好馬上記下裝的是哪一筆；下一次換版的備份帶著上一筆。
+//! - promote 裝之前先記下要裝的是哪一份，正在跑的工作拿它比（`guard/prints.rs`）：照 promote 換的不停，之後又被換成別的照停。
+//!   裝上去的跟編好的不同就改記裝上去的；沒記成時，裝之前就停，裝之後照樣重起、印一句。
 //! - promote 在編出新版之後、試跑資料檔之前跑兩份真瀏覽器檢查；任一份沒過就停，印得出是哪一份、哪一項，不試跑、不裝、不重起。
 //! - promote 在瀏覽器檢查之後、試跑之前，照正式服務的 PATH 用新版先驗 Claude Code；沒過、沒驗成就停，不試跑、不備份、不裝、不重起。
 //!   照那個 PATH 找不到 claude 時一開始就停。要不要真的驗由 `claude-check --if-needed` 自己判（`tests/cli_run_claude.rs`）。
@@ -37,9 +39,12 @@ mod exec_file;
 mod scratch;
 
 use foreman::claude_keeper::{IDLE_HEAD, Idle, READY_HEAD, idle_text};
+use foreman::guard::prints::{Installed, Keeper, Spot, Stop, Watch, Who};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// `install` 把當時的換版紀錄抄一份到 `$STATE/note-at-install`：看得出裝之前寫的是什麼。
+/// `REBUILT` 有值時裝一份多一行的（真的 cargo 又編了一次、內容不同）；`NOTE_STUCK` 有值時把紀錄換成資料夾，之後補寫會失敗。
 const CARGO: &str = r##"#!/bin/sh
 echo "cargo $*" >> "$LOG"
 case "$1" in
@@ -47,7 +52,12 @@ build) mkdir -p target/release && cp "$FAKE_FOREMAN" target/release/foreman ;;
 install)
   root=; prev=
   for a in "$@"; do [ "$prev" = --root ] && root=$a; prev=$a; done
-  mkdir -p "${root:-$HOME/.cargo}/bin" && cp "$FAKE_FOREMAN" "${root:-$HOME/.cargo}/bin/foreman" ;;
+  mkdir -p "${root:-$HOME/.cargo}/bin" && cp "$FAKE_FOREMAN" "${root:-$HOME/.cargo}/bin/foreman"
+  note=$(dirname "$FOREMAN_STAGE_PROD_UNIT")/foreman.db.installed-sha256
+  [ -f "$note" ] && cp "$note" "$STATE/note-at-install"
+  [ -n "$REBUILT" ] && echo "# 又編了一次" >> "${root:-$HOME/.cargo}/bin/foreman"
+  [ -n "$NOTE_STUCK" ] && rm -f "$note" && mkdir "$note"
+  exit 0 ;;
 esac
 "##;
 
@@ -344,6 +354,8 @@ impl Site {
             .env("FOREMAN_STAGE_BACKUPS", self.backups())
             .env_remove("NO_BACKUP")
             .env_remove("CLAUDE_BAD")
+            .env_remove("REBUILT")
+            .env_remove("NOTE_STUCK")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CARGO_HOME")
             .env_remove("TOUCH_PROD")
@@ -1075,6 +1087,82 @@ fn promote_runs_the_steps_in_order() {
     );
 }
 
+/// 一件工作做到一半：記起點、做 `change`、再比，跟工人做的一樣（`Keeper`）。正式的執行檔在 `$HOME/.cargo/bin`，
+/// 換版紀錄的位置照資料檔算（`Installed::of`，正式派工也用它）；腳本在 `repo/` 編，跟資料檔、步驟表不在同一個資料夾。
+fn job_meanwhile(s: &Site, run: u64, change: impl FnOnce()) -> Result<(), Stop> {
+    let exe = s.dir.join("home/.cargo/bin/foreman");
+    let watch = Watch {
+        spots: vec![Spot {
+            path: exe.clone(),
+            committed_ok: false,
+            settings: false,
+        }],
+        installed: Some(Installed::of(&exe, &s.dir.join("prod/foreman.db"))),
+        ..Watch::default()
+    };
+    let runs = s.dir.join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let k = Keeper::new(&runs, 7, run, Who::Ai, Some(&watch));
+    k.take().unwrap();
+    change();
+    k.check()
+}
+
+/// 換正式版時正在跑的工作不停；換完執行檔又被換成別的照停。拿掉 promote 裝之前記指紋那行、或兩邊的檔名對不上，會紅。
+#[test]
+fn promote_does_not_stop_running_jobs() {
+    let s = Site::new("promote-jobs");
+    s.passed(&s.head());
+    let exe = s.dir.join("home/.cargo/bin/foreman");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    exec_file::write(&exe, "舊版");
+    let promote = |vars: &[(&str, &str)]| {
+        let r = s.run("promote", vars);
+        assert_eq!(r.code, Some(0), "{}", r.all);
+        assert!(r.log.contains("systemctl --user restart foreman"));
+        r.all
+    };
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+    let note = s.dir.join("prod/foreman.db.installed-sha256");
+    let early = s.dir.join("state/note-at-install");
+
+    let got = job_meanwhile(&s, 1, || {
+        promote(&[]);
+    });
+    assert_eq!(got, Ok(()));
+    assert_ne!(read(exe.clone()), "舊版", "沒換到，上面等於沒驗");
+    assert_eq!(read(early.clone()), read(note.clone()), "裝之前就要寫好");
+
+    let stop = job_meanwhile(&s, 2, || std::fs::write(&exe, "別的").unwrap()).unwrap_err();
+    assert!(
+        stop.reason.contains("bin/foreman（內容變了）"),
+        "{}",
+        stop.reason
+    );
+
+    // 裝的時候又編出不一樣的一份：改記真的裝上去的。
+    let got = job_meanwhile(&s, 3, || {
+        promote(&[("REBUILT", "1")]);
+    });
+    assert_eq!(got, Ok(()));
+    assert_ne!(read(early), read(note.clone()));
+
+    // 這次補寫失敗：程式已經換了，照樣重起，印一句；正在跑的工作停下給人看。
+    std::fs::write(&exe, "舊版").unwrap();
+    let got = job_meanwhile(&s, 4, || {
+        let said = promote(&[("REBUILT", "1"), ("NOTE_STUCK", "1")]);
+        assert!(said.contains("新的紀錄沒寫成"), "{said}");
+    });
+    assert!(got.is_err());
+
+    // 裝之前就寫不成（上面留下的資料夾還在）：不裝、不重起。
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("停下：不換：要裝哪一份沒記成"), "{}", r.all);
+    let last = steps(&r).pop().unwrap();
+    assert!(last.starts_with("foreman backup "), "{}", r.log);
+}
+
 /// 新版驗 Claude Code 沒過（1）、沒驗成（75）：停在試跑之前，正式那套沒動。拿掉那道後面的 `|| stop` 會紅。
 #[test]
 fn promote_stops_when_claude_code_does_not_pass() {
@@ -1531,8 +1619,8 @@ fn checking_lines_come_from_the_controller() {
     }
 }
 
-/// README「換新版之前先試跑」code 區塊裡的指令行（cargo、node、target/、systemctl 開頭），每一行都出現在 promote 裡；
-/// `--db` 後面的值兩邊寫法不同（README 寫路徑、腳本寫變數），比到 `--db` 為止。
+/// README「換新版之前先試跑」code 區塊裡的指令行（cargo、node、target/、systemctl、sha256sum 開頭），每一行都出現在 promote 裡；
+/// `--db` 與 ` >` 後面的值兩邊寫法不同（README 寫路徑、腳本寫變數），比到那裡為止。換版紀錄的檔名另外對程式讀的那個。
 #[test]
 fn readme_steps_match_promote() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1560,14 +1648,20 @@ fn readme_steps_match_promote() {
             continue;
         }
         if inside
-            && ["cargo ", "node ", "target/", "systemctl "]
+            && ["cargo ", "node ", "target/", "systemctl ", "sha256sum "]
                 .iter()
                 .any(|p| line.starts_with(p))
         {
-            lines.push(line.split(" --db ").next().unwrap().to_string());
+            if line.starts_with("sha256sum ") {
+                let note = Installed::of(Path::new("x"), Path::new("/d/foreman.db")).note;
+                let name = note.file_name().unwrap().to_str().unwrap();
+                assert!(line.ends_with(&format!("/{name}")), "{line} 該是 {name}");
+            }
+            let line = line.split(" --db ").next().unwrap();
+            lines.push(line.split(" >").next().unwrap().to_string());
         }
     }
-    assert!(lines.len() >= 8, "README 那節的指令行少於八行：{lines:?}");
+    assert!(lines.len() >= 9, "README 那節的指令行少於九行：{lines:?}");
     for line in &lines {
         assert!(
             promote.lines().any(|l| l.trim().starts_with(line.as_str())),
