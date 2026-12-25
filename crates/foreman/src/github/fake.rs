@@ -550,17 +550,16 @@ fn sneak(remote: &Path, b: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// PR 只有一個提交時，那個提交的標題。
-fn only_commit(remote: &Path, base: &str, head: &str) -> Option<String> {
+/// PR 只有一個提交時，那個提交的標題；不只一個是 `None`。
+fn only_commit(remote: &Path, base: &str, head: &str) -> Result<Option<String>, String> {
     let out = Git::fake_remote(remote)
         .args(["log", "--format=%s", &format!("{base}..{head}")])
-        .output()
-        .ok()
-        .filter(|o| o.code == 0)?;
+        .run()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let mut subjects = text.lines();
-    let first = subjects.next()?.to_string();
-    subjects.next().is_none().then_some(first)
+    Ok(match text.lines().collect::<Vec<_>>()[..] {
+        [one] => Some(one.to_string()),
+        _ => None,
+    })
 }
 
 fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
@@ -617,11 +616,10 @@ fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
     // 沒帶 `--subject` 時照專案設定 `COMMIT_OR_PR_TITLE`：只有一個提交用那個提交的標題，不然用 PR 標題。
     let message = match flag(rest, "--subject") {
         Some(t) => t.to_string(),
-        None => format!(
-            "{} (#{})",
-            only_commit(remote, &base, &head).unwrap_or_else(|| p.title.clone()),
-            p.number
-        ),
+        None => match only_commit(remote, &base, &head) {
+            Ok(one) => format!("{} (#{})", one.unwrap_or_else(|| p.title.clone()), p.number),
+            Err(e) => return fail(1, &e),
+        },
     };
     let made = Git::fake_remote(remote)
         .args(["commit-tree", &tree, "-p", &base, "-m", &message])
