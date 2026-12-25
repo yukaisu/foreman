@@ -144,17 +144,16 @@ fn settle_base(control: &Path, branch: &str) -> Result<(), String> {
 }
 
 /// 分支開過、起點卻不見，又不能在這裡抓主分支時，停下的原因：附一行貼了就補得回來的指令。
-/// 指令先拿掉兩個記號再抓，跟 `fetch_main` 同一個理由。放在中間獨立一行：`foreman job show` 會在最後一行接上版本。
+/// 指令先拿掉兩個記號再抓，跟 `fetch_main` 同一個理由（`for-each-ref` 給了主分支那個名字，底下多一層的也會列到）。放在中間獨立一行：`foreman job show` 會在最後一行接上版本。
 pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
     let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
     let name = main_ref(branch);
     let main = shell_word(&name);
-    let below = shell_word(&format!("{name}/"));
     let spec = shell_word(&format!("+refs/heads/{branch}:{name}"));
     format!(
         "工作分支開過了，foreman 那份資料夾裡記的起點卻不見了，AI 會看不到這次改了什麼，所以沒往下做。\n\
          在終端機貼這行補回來：\n\
-         {git} for-each-ref --format='option no-deref%0adelete %(refname)' {REF_BASE}/ {main} {below} | {git} update-ref --stdin \
+         {git} for-each-ref --format='option no-deref%0adelete %(refname)' {REF_BASE}/ {main} | {git} update-ref --stdin \
          && {git} fetch -q origin {spec} \
          && {git} update-ref --no-deref {REF_BASE} \"$({git} -c core.commitGraph=false merge-base {main} HEAD)\"\n\
          貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動會一起刪掉。"
