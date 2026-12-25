@@ -610,7 +610,7 @@ impl Reader {
     /// 登記的專案；沒登記回 `None`。
     pub fn project(&self, name: &str) -> Result<Option<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick, ui_paths FROM projects WHERE name = ?1",
+            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons FROM projects WHERE name = ?1",
         )?;
         let mut rows = stmt.query_map([name], project_row)?;
         Ok(rows.next().transpose()?)
@@ -619,7 +619,7 @@ impl Reader {
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick, ui_paths FROM projects ORDER BY name",
+            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons FROM projects ORDER BY name",
         )?;
         let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
@@ -628,14 +628,14 @@ impl Reader {
     /// 有遠端、有工作合進去過的專案：最晚那次合併的時間、`local_repo` 提醒開著沒有。照名字排。
     pub fn merged_projects(&self) -> Result<Vec<(Project, Millis, bool)>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, max(r.updated_at),
+            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, max(r.updated_at),
                EXISTS (SELECT 1 FROM alerts a WHERE a.kind = ?1 AND a.subject = p.name AND a.cleared_at IS NULL)
              FROM projects p JOIN jobs j ON j.project = p.name JOIN prs r ON r.job_id = j.id AND r.state = 'merged'
              WHERE p.remote IS NOT NULL GROUP BY p.name ORDER BY p.name",
         )?;
         let rows = stmt
             .query_map([super::ALERT_LOCAL_REPO], |r| {
-                Ok((project_row(r)?, r.get(7)?, r.get(8)?))
+                Ok((project_row(r)?, r.get(8)?, r.get(9)?))
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
@@ -2223,6 +2223,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         checks: r.get(4)?,
         pick: json_cell(r, 5)?,
         ui_paths: json_cell(r, 6)?,
+        lessons: r.get(7)?,
     })
 }
 

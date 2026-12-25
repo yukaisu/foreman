@@ -64,11 +64,12 @@
 use super::collect::base_dir;
 use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
+use super::lessons;
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
-    OrderChangesPr, OrderCriteria, OrderGiven, OrderMockup, OrderRead, OrderShots, Outcome, Quota,
-    RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat, read_finish, read_heard, read_json,
-    read_order, run_dir, write_json, write_order, write_say,
+    OrderChangesPr, OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots,
+    Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat, read_finish,
+    read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -1212,7 +1213,7 @@ impl<V: Services> Watcher<V> {
     }
 
     fn order(
-        &self,
+        &mut self,
         r: &Readable,
         t: Ticket,
         opened_at: Option<Millis>,
@@ -1311,6 +1312,8 @@ impl<V: Services> Watcher<V> {
             purpose: r.row.purpose.clone(),
             about: r.row.about.clone(),
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
+            // 會改 AI 的資料夾：走到這裡時確定沒有舊工人活著。原檔讀不到不擋，題目與首頁都會說。
+            lessons: self.lessons_for(&r.row.project, gives, &work)?,
             style,
             risk,
             mockup,
@@ -1434,6 +1437,31 @@ impl<V: Services> Watcher<V> {
         })
     }
 
+    /// 把登記的教訓檔抄進 AI 的資料夾（`lessons.rs`）；這一格不給的只刪掉上一格留的那份。
+    /// 放不進：要給的這一輪不起、下一輪再試；不給的（多半是沒登記）只記錯、照樣派，不因為這個功能多擋。
+    fn lessons_for(
+        &mut self,
+        project: &str,
+        gives: &[String],
+        work: &Path,
+    ) -> Result<Option<OrderLessons>, NoOrder> {
+        let from = if lessons::wanted(gives) {
+            (self.reader.project(project))
+                .map_err(|e| NoOrder::Later(e.to_string()))?
+                .and_then(|p| p.lessons)
+        } else {
+            None
+        };
+        match lessons::give(work, from.as_deref()) {
+            Ok(given) => Ok(given),
+            Err(why) if from.is_some() => Err(NoOrder::Later(format!("教訓檔放不進去：{why}"))),
+            Err(why) => {
+                self.error(format!("上一格的教訓檔沒刪掉：{why}"));
+                Ok(None)
+            }
+        }
+    }
+
     /// 這一格前後要比的檔：這次派工的保護位置裡挑的，加兩份程式碼裡 git 的設定（`prints::watch_of`）。沒打開是空的。
     /// `control`：控制程式那份的 git 設定要不要一起盯。
     fn watch_for(&self, job: JobId, work: &Path, control: bool) -> Result<Option<Watch>, String> {
@@ -1457,8 +1485,13 @@ impl<V: Services> Watcher<V> {
         if !self.config.guarded() {
             return Ok(None);
         }
+        let mut places = self.guard_places(Some(work))?;
+        // 登記的教訓檔（每個專案的都列）AI 只准讀。加在這裡、不加在 `guard_places`：那份也拿去比前後有沒有被改，
+        // 使用者在 AI 做事時補一條教訓，那一格會被誤停。
+        let all = self.reader.projects().map_err(|e| e.to_string())?;
+        places.extend(all.iter().filter_map(lessons::place));
         Ok(Some(GuardSpec {
-            places: self.guard_places(Some(work))?,
+            places,
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
             fault: self.config.guard_fault,
@@ -2084,6 +2117,10 @@ impl<V: Services> Watcher<V> {
         if let Some(file) = &self.config.guard_file {
             let missing = matches!(local::load(file, &home_dir()), Ok(None));
             (self.config.gate).set_places_missing(missing.then_some(file), now);
+        }
+        // 登記的教訓檔讀不到就亮提醒，跟派工用同一個讀法。讀不到資料檔時不動原本的提醒，那件事別處會報。
+        if let Ok(all) = self.reader.projects() {
+            (self.config.gate).set_lessons(lessons::unreadable(&all), now);
         }
         self.round(now, catch_up);
         self.lent_now.clear();

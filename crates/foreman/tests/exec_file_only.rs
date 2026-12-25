@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, usize, &str)] = &[
     ("cli_run.rs", 3, "資料夾權限"),
     ("job_outputs.rs", 6, "資料夾權限、讀不了的資料檔"),
+    ("lessons.rs", 1, "資料夾權限"),
     ("service_unit.rs", 1, "資料夾權限"),
     ("workspace_cleanup.rs", 1, "資料夾權限"),
     ("workspace_git.rs", 2, "把檔改成不能執行"),
@@ -103,5 +104,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (14, 24));
+    assert_eq!((ALLOWED.len(), total), (15, 25));
 }

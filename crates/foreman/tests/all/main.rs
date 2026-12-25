@@ -160,6 +160,8 @@ mod leftovers_flow;
 mod leftovers_later;
 #[path = "../leftovers_settle.rs"]
 mod leftovers_settle;
+#[path = "../lessons.rs"]
+mod lessons;
 #[path = "../linger_switch_debug_only.rs"]
 mod linger_switch_debug_only;
 #[path = "../load.rs"]

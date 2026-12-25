@@ -26,6 +26,7 @@ fn project(remote: Option<&str>) -> Project {
         checks: None,
         pick: None,
         ui_paths: None,
+        lessons: None,
     }
 }
 

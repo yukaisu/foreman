@@ -100,6 +100,11 @@ impl Site {
         out(self.command(args))
     }
 
+    /// 當成 demo 已經查過、跑得起來。
+    fn checked(&self) {
+        store_common::mark_checked(&self.db, "demo");
+    }
+
     fn rows(&self) -> Vec<String> {
         let conn = rusqlite::Connection::open(&self.db).unwrap();
         let mut stmt = conn
@@ -170,7 +175,7 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
         o.out,
         format!(
             "登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n\
-             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面沒有沿用；要用就加 --checks、--pick、--ui-paths 再登記一次\n{}",
+             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons 再登記一次\n{}",
             probing(2)
         )
     );
@@ -344,6 +349,92 @@ fn ui_paths_are_registered_kept_and_checked() {
     );
     assert_eq!(now(), "[]");
     assert!(listed().contains("畫面 這個專案沒有畫面"), "{}", listed());
+}
+
+/// 教訓檔：登記、列出、沿用、換位置不沿用、取消；讀不到的不收、說原因。沿用的那份後來不見了，登記別的照收、說一聲。
+/// 改這一樣不會重查專案（查一次要跑完整套測試）。
+#[test]
+fn lessons_are_registered_kept_and_dropped() {
+    let s = site("lessons");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let set_at = |path: &str, more: &[&str]| {
+        s.run(&[&["project", "set", "demo", "--path", path], more].concat())
+    };
+    let set = |more: &[&str]| set_at(repo, more);
+    let ask = |sql: &str| {
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap()
+    };
+    let now = || ask("SELECT IFNULL(lessons, '空') FROM projects");
+    let jobs = || ask("SELECT CAST(count(*) AS TEXT) FROM jobs");
+    let real = s.dir.canonicalize().unwrap().join("notes.md");
+    std::fs::write(&real, "# 一\n- 二\n").unwrap();
+    let link = s.dir.join("link.md");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let kept = real.to_str().unwrap();
+
+    assert_eq!(set(&[]).code, Some(0));
+    assert_eq!((now(), jobs()), ("空".to_string(), "1".to_string()));
+    let o = set(&["--lessons", link.to_str().unwrap()]);
+    let said = format!("教訓檔：{kept}（2 行）\n");
+    assert!(o.out.contains(&said), "{}{}", o.out, o.err);
+    assert_eq!(now(), kept, "存走到底的真正位置");
+    assert_eq!(jobs(), "1", "正在查的那件還算數，不另開");
+    s.checked();
+    let listed = s.run(&["project", "list"]).out;
+    assert!(listed.contains(&format!("，教訓檔 {kept}，")), "{listed}");
+    let o = set(&[]);
+    assert!(o.out.contains(&said), "{}", o.out);
+    assert_eq!(now(), kept, "沒給的要沿用");
+
+    std::fs::write(s.dir.join("empty.md"), "\n").unwrap();
+    std::fs::write(s.dir.join("raw.md"), [0xff, 0xfe]).unwrap();
+    for (bad, why) in [
+        ("gone.md", "No such file"),
+        ("seed", "不是一般的檔"),
+        ("empty.md", "檔是空的"),
+        ("raw.md", "不是 UTF-8 文字"),
+    ] {
+        let at = s.dir.join(bad);
+        let o = set(&["--lessons", at.to_str().unwrap()]);
+        assert_eq!(o.code, Some(2), "{bad}：{}", o.out);
+        assert!(
+            o.err.contains(why) && o.err.contains(bad),
+            "{bad}：{}",
+            o.err
+        );
+    }
+    let o = set(&["--lessons", kept, "--no-lessons"]);
+    assert_eq!(o.code, Some(2), "{}", o.out);
+    assert!(
+        o.err.contains("--lessons 與 --no-lessons 只能給一個"),
+        "{}",
+        o.err
+    );
+    assert_eq!(now(), kept, "寫錯的不動登記");
+
+    std::fs::remove_file(&real).unwrap();
+    let o = set(&["--no-ui"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(
+        o.out
+            .contains(&format!("教訓檔：{kept} 現在讀不到（No such file")),
+        "{}",
+        o.out
+    );
+    assert_eq!(now(), kept);
+    assert_eq!(set(&["--no-lessons"]).code, Some(0));
+    assert_eq!(
+        (now(), jobs()),
+        ("空".to_string(), "1".to_string()),
+        "不重查"
+    );
+
+    std::fs::write(&real, "一\n").unwrap();
+    assert_eq!(set(&["--lessons", kept]).code, Some(0));
+    let o = set_at(alone, &["--branch", "trunk"]);
+    assert!(o.out.contains("教訓檔沒有沿用"), "{}{}", o.out, o.err);
+    assert_eq!(now(), "空", "換了位置不沿用");
 }
 
 #[test]
