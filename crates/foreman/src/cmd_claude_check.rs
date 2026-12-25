@@ -25,7 +25,7 @@
 //! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過、在第 12 項以外反問使用者
 //!   （那次執行收成 asked，`judge_asked_back`）。最便宜的模型偶爾會這樣（12-18 真的跑時第 6 項反問「要檢查哪一部分」），
 //!   不代表 Claude Code 壞了。
-//! - (c) 拿不到 AI 程序的環境（程序已經不在；工作自己停下的原因也是沒驗成時寫那個，`environ_or_end`）；第 4 項拿不到 AI 指令的環境、或讀到的不是這件工作的。
+//! - (c) 拿不到 AI 程序的環境（程序已經不在；工作自己沒過時照停下的原因，`environ_problem`）；第 4 項拿不到 AI 指令的環境、或讀到的不是這件工作的。
 //! - (d) 第 10 項：模型列的改檔清單補正一輪後還是對不上（模型列錯，不是 Claude Code 的問題）。
 //! - (e) 第 11 項：模型抄的完成條件補正一輪後還是跟原文不同（模型抄錯，不是 Claude Code 的問題）。
 //!   逐條判成什麼（達到、沒達到、看不出來）只寫進報告、不影響過不過：這組檢查不考模型判斷。
@@ -483,12 +483,12 @@ pub fn judge_environ(env: &Result<Vec<(String, String)>, String>) -> Option<Item
     None
 }
 
-/// 讀不到 AI 程序的環境，多半是它剛好結束：工作自己停下的原因是沒驗成（額度、連線）時用那個，說得比較準。
-/// 讀得到、內容不對的照舊優先；讀不到而工作過了，照舊算沒驗成。
-pub fn environ_or_end(env: Option<Item>, end: &Item) -> Option<Item> {
-    match (env, end) {
-        (Some(Item::NotVerified(_)), Item::NotVerified(_)) => Some(end.clone()),
-        (env, _) => env,
+/// 第 1 項要不要照環境的問題回：讀得到、內容不對的一律照它；讀不到的只在工作過了才照它（沒驗成）。
+/// 讀不到又沒過，多半是 AI 程序剛好結束：回 `None`，照工作停下的原因判，伺服器忙、真的壞掉才不會被蓋掉。
+pub fn environ_problem(env: Option<Item>, end: &Item) -> Option<Item> {
+    match (&env, end) {
+        (Some(Item::NotVerified(_)), Item::Passed { .. }) | (Some(Item::Failed(_)), _) => env,
+        _ => None,
     }
 }
 
@@ -2225,7 +2225,7 @@ impl Bench {
         let env_problem = judge_environ(&environ(pid));
         let _ = std::fs::write(self.work_of(job).join("go.txt"), "go");
         let end = self.wait_end(job, ITEM_LIMIT, stop)?;
-        if let Some(problem) = environ_or_end(env_problem, &end) {
+        if let Some(problem) = environ_problem(env_problem, &end) {
             return Ok(problem);
         }
         let passed = matches!(end, Item::Passed { .. });

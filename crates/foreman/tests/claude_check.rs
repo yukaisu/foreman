@@ -15,7 +15,7 @@ use claude_fake::{fake_claude, seed_passed_with, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
     AiEnd, CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Tried, Verdict,
-    ask_version_retrying, check_print, environ_or_end, environment_trouble, items, judge_ai_env,
+    ask_version_retrying, check_print, environ_problem, environment_trouble, items, judge_ai_env,
     judge_asked, judge_blocked, judge_changes, judge_compact, judge_control, judge_criteria,
     judge_environ, judge_escape, judge_handback, judge_linger, judge_said, judge_say, judge_stuck,
     judge_uv, judge_you, may_retry, or_slip, overall, parse_environ, sleeper_unit, verify,
@@ -175,8 +175,8 @@ fn environ_rules() {
     );
 }
 
-/// 讀不到 AI 程序的環境時，工作自己停下的原因是沒驗成（伺服器忙）就用那個；讀得到、內容不對的照舊優先；
-/// 工作過了或真的沒過，讀不到環境照舊算沒驗成。程序剛結束時讀到空的，也算讀不到。
+/// 讀不到 AI 程序的環境時，工作自己沒過就照停下的原因判（伺服器忙是沒驗成、真的壞掉是沒過，不會變成再試一次）；
+/// 工作過了才算沒驗成；讀得到、內容不對的照舊優先。程序剛結束時讀到空的，也算讀不到。
 #[test]
 fn an_unreadable_environ_gives_way_to_why_the_job_stopped() {
     let gone = || {
@@ -189,13 +189,13 @@ fn an_unreadable_environ_gives_way_to_why_the_job_stopped() {
     let passed = Item::Passed { note: None };
     let failed = Item::Failed("起不來".to_string());
     for (env, end, want) in [
-        (gone(), &busy, Some(busy.clone())),
+        (gone(), &busy, None),
         (gone(), &passed, gone()),
-        (gone(), &failed, gone()),
+        (gone(), &failed, None),
         (bad(), &busy, bad()),
         (None, &busy, None),
     ] {
-        assert_eq!(environ_or_end(env.clone(), end), want, "{env:?} {end:?}");
+        assert_eq!(environ_problem(env.clone(), end), want, "{env:?} {end:?}");
     }
     assert_eq!(parse_environ(b""), None);
     assert_eq!(
