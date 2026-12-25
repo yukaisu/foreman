@@ -26,16 +26,29 @@ pub fn run(ctx: &Ctx) -> u8 {
         return 0;
     }
     let now = super::now();
+    let readable: Vec<_> = (jobs.iter())
+        .filter_map(|r| match r {
+            Read::Ok(r) => Some(&**r),
+            Read::Unreadable(_) => None,
+        })
+        .collect();
+    let waiting = super::waiting(&ctx.db, &reader, &readable);
     for read in &jobs {
         let cols = match read {
             // 做完、取消的工作沒帶回步驟表：狀態句是「走完了／取消了」，用不到格子名，不補讀。
             Read::Ok(r) => {
                 let row = &r.row;
                 let steps = Steps::new(r.table.as_ref());
+                let status = (waiting.get(&row.id))
+                    .and_then(|w| text::waiting_status(&row.job.status, w, &steps))
+                    .unwrap_or_else(|| {
+                        let (status, place) = (&row.job.status, row.place);
+                        text::row_status(status, r.wrap_up, place, row.started, &steps)
+                    });
                 line(
                     row.id,
                     text::place(row.place).to_string(),
-                    text::row_status(&row.job.status, r.wrap_up, row.place, row.started, &steps),
+                    status,
                     &row.project,
                     &row.title,
                     row.version,

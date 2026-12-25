@@ -22,6 +22,7 @@
 //! 它是換新版前用**新版**程式跑 `foreman selfcheck` 時，交給開著的**舊版**控制程式寫的：兩邊的格式號、資料檔結構版本
 //! 多半不同，照上面第 1 步一律回「先重啟」，頁頂就永遠看不到「換新版沒換成」。所以它不帶號碼、長相跟回覆外殼一樣永遠不改，
 //! 收的一方先試讀它、讀不成才走上面兩步。只能開、收 `upgrade` 那一種提醒，動不了工作。
+//! 只讀的問等什麼（`AskWaiting`）也不帶號碼，理由寫在它上面。
 //!
 //! 刻意不處理：版本不同時不試著轉換舊長相（叫人重啟控制程式就好，兩邊是同一支程式）；不壓縮、不分段
 //! （一行最多 16 MiB，本機送幾毫秒）。
@@ -429,6 +430,27 @@ pub fn read_note(line: &[u8]) -> Option<UpgradeNote> {
         return None;
     }
     serde_json::from_value(v).ok()
+}
+
+/// 問控制程式這幾件在等什麼（`job list`、`job show`）：那份只在它的記憶體裡（`worker::gate`）。
+/// 只讀、不認人、不印紀錄。跟試跑結果一樣不帶號碼：舊的控制程式回「不收」、或回的讀不懂，問的一方都當成不知道、
+/// 照原本印，不用靠格式號擋。回 `Reply<BTreeMap<JobId, Waiting>>`，沒被擋的不在裡面。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskWaiting {
+    pub waiting: Vec<JobId>,
+}
+
+/// 一件在等什麼：網頁列上的標籤（`Why::label`）與它下面那一句（`Blocked::raw`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub label: String,
+    pub raw: String,
+}
+
+/// 收到的一行是不是在問等什麼；不是回 `None`，照一般要求讀。
+pub fn read_waiting(line: &[u8]) -> Option<AskWaiting> {
+    serde_json::from_slice(line).ok()
 }
 
 /// 一行回覆。`T` 是開工作時的編號、發布時的 `Published`、取消試用時的 `Dropped`、

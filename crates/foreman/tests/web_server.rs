@@ -388,7 +388,7 @@ fn approving_from_the_terminal_reaches_the_open_page_within_a_second() {
     with_web("web-approve", |at, writer, dir| {
         let db = dir.join("foreman.db");
         let pairing = Arc::new(Pairing::new(Err("測試".to_string())));
-        let _inbox = Inbox::open(&db, writer, pairing).unwrap();
+        let _inbox = Inbox::open(&db, writer, pairing, Gate::new(true)).unwrap();
         let h = writer.handle();
         let job = h.open_job(started_walk_job("等你核准", true)).unwrap();
         store_common::send(

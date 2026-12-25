@@ -12,7 +12,7 @@ use crate::store::{
 };
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
-use crate::worker::gate::Blocked;
+use crate::worker::gate::{self, Blocked};
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::{MergeDoubt, Status, Why, can_skip, merge_doubt};
 use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
@@ -377,15 +377,8 @@ fn readable(
         state,
         you,
     } = view(r, side, now);
-    // 被擋只對「在跑、還沒交給工人」的成立（看工人的那一塊只留這種）；巡查一輪才換一次，這中間工人起了就不算。
-    // 程式格子一律算在跑（`ai_now`），排隊中的那種另外認：這次執行還沒借出。拿掉 tests/web_data.rs 排隊那支會紅。
-    let queued_program =
-        ai.running == Some(true) && (side.open_run.as_ref()).is_some_and(|o| o.worker.is_none());
     let blocked = blocked
-        .filter(|_| {
-            (ai.running != Some(true) || queued_program)
-                && matches!(r.row.job.status, Status::Running { .. })
-        })
+        .filter(|_| gate::holds(&r.row.job.status, ai.running, side.open_run.as_ref()))
         .map_or(
             Value::Null,
             |b| json!({"why": b.why.code(), "until": b.until, "raw": b.raw}),
@@ -419,7 +412,8 @@ fn readable(
         }),
         waits_for: waits_for(r, heads, now),
         ai: json!({
-            "running": ai.running.filter(|_| blocked.is_null() || !queued_program),
+            // 排隊中的程式格子算在跑，被擋就不寫在跑。
+            "running": ai.running.filter(|on| blocked.is_null() || !on),
             "last_output_at": side.last_output_at,
             "run_started_at": side.open_run.as_ref().map(|o| o.started_at),
             "doing": side.doing,

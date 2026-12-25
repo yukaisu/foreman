@@ -56,13 +56,17 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let now = super::now();
 
     // 按過開始、還在等開始的，是在等要等的（下面那行印在等什麼）。
-    let status = text::row_status(
-        &row.job.status,
-        read.wrap_up,
-        row.place,
-        row.started,
-        &steps,
-    );
+    let status = (super::waiting(&ctx.db, &reader, &[&read]).get(&job))
+        .and_then(|w| text::waiting_status(&row.job.status, w, &steps))
+        .unwrap_or_else(|| {
+            text::row_status(
+                &row.job.status,
+                read.wrap_up,
+                row.place,
+                row.started,
+                &steps,
+            )
+        });
     say(&format!(
         "工作 {job}「{}」：{}，{status}（第 {} 版）",
         row.title,

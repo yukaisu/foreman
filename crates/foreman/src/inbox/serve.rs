@@ -6,7 +6,8 @@
 //! - 收：一條執行緒（`foreman-inbox`）不擋住地等連線、每 100 毫秒看一次要不要停；每個連線另起一條執行緒，
 //!   讀一行要求總共最多等 5 秒、回一行最多等 5 秒。寫照舊排進寫入的執行緒，一件一件寫，跟巡查同一隊。
 //! - 每處理完一個要求印一行（`指令：核准 工作 1 → 照做了（第 4 版）`）：拿到結束碼 4 的人回來查得到那次寫了沒。
-//!   連上卻一個字都沒送就斷的連線不回、不印（指令那一側不會這樣做）。
+//!   連上卻一個字都沒送就斷的連線不回、不印（指令那一側不會這樣做）。問等什麼（`wire::AskWaiting`）只讀，
+//!   不認人也不印：每次 `job list` 都會問。
 //! - 停：設停止旗標、等收件的執行緒與還在處理的連線都結束（每個連線最多等讀寫各 5 秒）、刪連接口：
 //!   停下當下送進來、已經寫了的要求，那一行一定印得出來。`Inbox` 借著 `Writer`，一定比它先丟：
 //!   反過來的話，鎖放掉後新起的控制程式開好的通道會被這裡刪掉。
@@ -23,7 +24,7 @@
 //! 刻意不處理：連線數不設上限（只有本人連得進來）；壞的要求回「不收」、印一行，控制程式照常跑。
 
 use super::peer;
-use super::wire::{self, Ask, Column, LIMIT, Reply};
+use super::wire::{self, Ask, AskWaiting, Column, LIMIT, Reply, Waiting};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
@@ -33,7 +34,9 @@ use crate::store::{
 };
 use crate::web::pair::{PairCode, Pairing};
 use crate::who::{self, Asker, Kind};
+use crate::worker::gate::Gate;
 use foreman_core::decide::Event;
+use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::marker::PhantomData;
@@ -88,7 +91,13 @@ pub struct Inbox<'w> {
 impl<'w> Inbox<'w> {
     /// 開通道。失敗回給人看的一句話（控制程式照它結束、結束碼 2）。
     /// `pairing` 是網頁後端也拿著的那一份：取配對碼、關網頁按鈕從這裡進來。
-    pub fn open(db: &Path, writer: &'w Writer, pairing: Arc<Pairing>) -> Result<Inbox<'w>, String> {
+    /// `gate` 是巡查與網頁共用的那一份：指令問哪件在等什麼從這裡答。
+    pub fn open(
+        db: &Path,
+        writer: &'w Writer,
+        pairing: Arc<Pairing>,
+        gate: Gate,
+    ) -> Result<Inbox<'w>, String> {
         let path = sock_path(db);
         let temp = fits(db)?;
         for old in [&path, &temp] {
@@ -116,7 +125,7 @@ impl<'w> Inbox<'w> {
         let db = db.to_path_buf();
         let thread = std::thread::Builder::new()
             .name("foreman-inbox".to_string())
-            .spawn(move || accept(listener, &handle, &pairing, stage, &db, &flag))
+            .spawn(move || accept(listener, &handle, &pairing, &gate, stage, &db, &flag))
             .map_err(|e| {
                 let _ = fs::remove_file(&path);
                 format!("起不了收指令的執行緒：{e}")
@@ -149,6 +158,7 @@ fn accept(
     listener: UnixListener,
     handle: &Handle,
     pairing: &Arc<Pairing>,
+    gate: &Gate,
     stage: bool,
     db: &Path,
     stop: &AtomicBool,
@@ -159,10 +169,11 @@ fn accept(
         match listener.accept() {
             Ok((stream, _)) => {
                 let (h, p, db) = (handle.clone(), Arc::clone(pairing), db.to_path_buf());
+                let g = gate.clone();
                 // 起不了執行緒時連線跟著關掉，指令那一側拿到結束碼 4（這時其實沒寫，但它分不出來）。
                 if let Ok(t) = std::thread::Builder::new()
                     .name("foreman-inbox-conn".to_string())
-                    .spawn(move || serve_one(stream, &h, &p, stage, &db))
+                    .spawn(move || serve_one(stream, &h, &p, &g, stage, &db))
                 {
                     busy.push(t);
                 }
@@ -178,7 +189,14 @@ fn accept(
 }
 
 /// 一個連線：讀一行要求 → 寫 → 印一行 → 回一行。
-fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool, db: &Path) {
+fn serve_one(
+    stream: UnixStream,
+    h: &Handle,
+    pairing: &Pairing,
+    gate: &Gate,
+    stage: bool,
+    db: &Path,
+) {
     let ready = stream
         .set_nonblocking(false)
         .and_then(|()| stream.set_write_timeout(Some(IO_WAIT)));
@@ -207,6 +225,9 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool, db:
     buf.pop();
     if let Some(note) = wire::read_note(&buf) {
         return serve_note(&stream, h, note);
+    }
+    if let Some(ask) = wire::read_waiting(&buf) {
+        return serve_waiting(&stream, gate, &ask);
     }
     let req = match wire::read_request(&buf) {
         Ok(req) => req,
@@ -301,6 +322,20 @@ fn serve_note(stream: &UnixStream, h: &Handle, note: wire::UpgradeNote) {
         "指令：試跑結果（{what}「換新版沒換成」提醒） → {said}"
     ));
     if let Some(line) = line {
+        let _ = (&*stream).write_all(&line);
+    }
+}
+
+/// 問到的幾件裡被擋的各在等什麼（`wire::AskWaiting`）。
+fn serve_waiting(stream: &UnixStream, gate: &Gate, ask: &AskWaiting) {
+    let found: BTreeMap<JobId, Waiting> = (ask.waiting.iter())
+        .filter_map(|&job| {
+            let b = gate.blocked(job)?;
+            let label = b.why.label().to_string();
+            Some((job, Waiting { label, raw: b.raw }))
+        })
+        .collect();
+    if let Some(line) = wire::line(&Reply::Ok(found)) {
         let _ = (&*stream).write_all(&line);
     }
 }
