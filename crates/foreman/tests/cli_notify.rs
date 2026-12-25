@@ -132,7 +132,7 @@ impl Site {
             .stderr(out)
             .spawn()
             .unwrap();
-        let fm = Fm(child);
+        let fm = Fm(child, self.db.clone());
         until(
             "開場的「通知」那行",
             || self.printed()[before..].contains("\n通知："),
@@ -225,8 +225,8 @@ impl Site {
     }
 }
 
-/// 跑著的一支；丟掉時一定收掉。
-struct Fm(Child);
+/// 跑著的一支（第二個是資料檔）；丟掉時一定收掉。
+struct Fm(Child, PathBuf);
 
 impl Fm {
     /// 好好停下。
@@ -244,6 +244,7 @@ impl Fm {
     fn crash(mut self) {
         self.0.kill().unwrap();
         self.0.wait().unwrap();
+        store_common::wait_lock_released(&self.1);
     }
 }
 

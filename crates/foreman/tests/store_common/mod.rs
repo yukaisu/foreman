@@ -7,7 +7,7 @@
 pub mod scratch;
 
 use foreman::store::read::Reader;
-use foreman::store::writer::{Clock, Handle, Writer};
+use foreman::store::writer::{Clock, Handle, Writer, lock_path};
 use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, Move, MoveAct, NewChild, NewJob, Opening,
     Read, Readable, Shelf, StoreError, Words,
@@ -19,8 +19,10 @@ use foreman_core::table::{FileError, Value};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant};
 
 /// 固定的時間：2026-12-09 00:00 UTC。
 pub const NOW: Millis = 1_796_774_400_000;
@@ -376,4 +378,34 @@ pub fn dump(db: &std::path::Path) -> String {
         }
     }
     out
+}
+
+/// 剛被強制砍掉的 `foreman run` 放掉資料檔的鎖之前不往下走：每 20 毫秒叫一次 `flock -n` 試，最多 2 秒。
+/// 為什麼要等：被砍的那一刻它可能正在開子程序，子程序剛複製出來、還沒換成要跑的程式，手上有鎖檔的副本；
+/// 它自己被砍來不及先放鎖，鎖要等那個子程序換掉才放（幾毫秒）。緊接著起的第二支就會說「有人在寫」。
+/// 正式服務被砍後系統隔 1 秒才重起（服務檔的 `RestartSec=1`），碰不到這種。
+/// 用子程序試，不在這支測試程式自己開鎖檔：自己開會變成這邊握著鎖檔，別的測試開子程序時又帶出去。
+/// 2 秒：換程式平常幾毫秒，機器很忙時量到近 100 毫秒，約 20 倍餘裕；到 2 秒還拿不到就是真的有人沒放，
+/// 讓這列紅，不要調大。
+pub fn wait_lock_released(db: &std::path::Path) {
+    let lock = lock_path(db);
+    let began = Instant::now();
+    loop {
+        let free = Command::new("flock")
+            .arg("-n")
+            .arg(&lock)
+            .arg("true")
+            .status()
+            .unwrap()
+            .success();
+        if free {
+            return;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "被砍掉的 foreman run 2 秒後還沒放掉資料檔的鎖（{}）",
+            lock.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

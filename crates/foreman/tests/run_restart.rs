@@ -22,7 +22,7 @@ use engine_common::AI1;
 use foreman::cmd_run::runs_dir;
 use foreman::engine::program::message::{RetryNote, write_retry};
 use foreman::store::read::Reader;
-use foreman::store::writer::{Writer, lock_path};
+use foreman::store::writer::Writer;
 use foreman::store::{JobId, ProcId, Read, RunRow};
 use foreman::worker::collect::CHANGES_FILE;
 use foreman::worker::message::run_dir;
@@ -74,36 +74,6 @@ impl Stage {
         let prompts = [("p/a.md", prompt), ("p/b.md", prompt), ("p/c.md", prompt)];
         let new = worker_common::job(AI3, &prompts, "三格取回", None);
         writer.handle().open_job(new).unwrap()
-    }
-
-    /// 剛被強制砍掉的 `foreman run` 放掉資料檔的鎖之前不往下走：每 20 毫秒叫一次 `flock -n` 試，最多 2 秒。
-    /// 為什麼要等：被砍的那一刻它可能正在開子程序，子程序剛複製出來、還沒換成要跑的程式，手上有鎖檔的副本；
-    /// 它自己被砍來不及先放鎖，鎖要等那個子程序換掉才放（幾毫秒）。緊接著起的第二支就會說「有人在寫」。
-    /// 正式服務被砍後系統隔 1 秒才重起（服務檔的 `RestartSec=1`），碰不到這種。
-    /// 用子程序試，不在這支測試程式自己開鎖檔：自己開會變成這邊握著鎖檔，別的測試開子程序時又帶出去。
-    /// 2 秒：換程式平常幾毫秒，機器很忙時量到近 100 毫秒，約 20 倍餘裕；到 2 秒還拿不到就是真的有人沒放，
-    /// 讓這列紅，不要調大。
-    fn wait_lock_released(&self) {
-        let lock = lock_path(&self.db);
-        let began = Instant::now();
-        loop {
-            let free = Command::new("flock")
-                .arg("-n")
-                .arg(&lock)
-                .arg("true")
-                .status()
-                .unwrap()
-                .success();
-            if free {
-                return;
-            }
-            assert!(
-                began.elapsed() < Duration::from_secs(2),
-                "被砍掉的 foreman run 2 秒後還沒放掉資料檔的鎖（{}）",
-                lock.display()
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 
     /// 起 `foreman run`（輸出寫進 `run-<n>.out`），等到它印「巡查開始」（已經拿到資料檔的寫入權）才回來。
@@ -291,7 +261,7 @@ fn scene_1_restart_halfway_adopts_the_worker_and_does_not_redo() {
     // 控制程式停著時，那次執行資料夾裡有一份重試中的「卡在哪」（正式是 GitHub 那幾格寫的；讀的那段不分哪種工人）。
     let note = RetryNote::new("merge", 4, 1, 2, 3, "gh: HTTP 502");
     write_retry(&run_dir(&runs_dir(&stage.db), job, 1), &note).unwrap();
-    stage.wait_lock_released();
+    store_common::wait_lock_released(&stage.db);
     let second = stage.run(2);
     wait_out(&stage, 2, "接回工人 1 個");
     assert_eq!(
@@ -349,7 +319,7 @@ fn scene_2_same_name_replaced_while_stopped_is_stopped_and_redone() {
     assert!(ok, "起不了同名的另一支程式");
     let other = stage.proc_now(&unit).expect("同名的另一支問不到主程序");
     assert_ne!(other, recorded);
-    stage.wait_lock_released();
+    store_common::wait_lock_released(&stage.db);
     let second = stage.run(2);
     wait_out(&stage, 2, "對不上收掉 1 個");
     wait_until(
@@ -423,7 +393,7 @@ ask = "wrap_up"
     let first = stage.run(1);
     stage.wait_recorded(job, 1);
     let _ = first.kill();
-    stage.wait_lock_released();
+    store_common::wait_lock_released(&stage.db);
     let second = stage.run(2);
     let at_wrap_up = || {
         let why = Why::WrapUp;
@@ -433,7 +403,7 @@ ask = "wrap_up"
         stage.scene(job, 1)
     });
     let _ = second.kill();
-    stage.wait_lock_released();
+    store_common::wait_lock_released(&stage.db);
     let third = stage.run(3);
     // 每 100 毫秒巡一輪，留 1 秒讓它多巡幾輪。
     std::thread::sleep(Duration::from_secs(1));
