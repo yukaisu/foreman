@@ -599,7 +599,7 @@ export function sendBackFromOthers(to) {
 }
 
 // 〔檢查過了就自己合〕：兩處面板同一格。
-const mergeAhead = (job, ctx, rs) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { sure: '檢查一過就合，不會再停下來問你。' });
+const mergeAhead = (job, ctx, rs) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { sure: '檢查一過就合，不會再停下來問你；你在〔對話〕說的話還沒有 AI 照做時會先停下。' });
 
 // 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
 const MERGE_NOTE = '按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。';

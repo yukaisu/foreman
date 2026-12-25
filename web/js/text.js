@@ -259,10 +259,10 @@ export function shownQuestion(job) {
 // 對話輸入框裡的提示：有題目沒答時，打的一句先存著，不會叫醒 AI。
 // 〔對話〕輸入框的提示：送出之後會怎樣，照後端算好的 `ai.chat_mode`（格式說明「### `ai`」），畫面不自己猜。
 // 只有 AI 那一格失敗停下（retry、retry_review）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
-// 審查的 AI 不改檔、不收這些話，所以存著的一律寫交給「會改的 AI」。
+// 審查的 AI 不改檔、不收這些話，所以存著的要寫審查除外。不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
 export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'later'];
 const NOT_DONE = '還沒有 AI 照做';
-const LATER = '先存著，之後叫會改的 AI 時帶給它；這件之後不一定會再叫 AI';
+const LATER = '先存著，之後叫 AI 時帶給它，審查的 AI 除外；這件之後不一定會再叫 AI';
 // 停在合併那張卡：後端給的是 later，跟停在核准計畫同一個，要看停的是哪一種。
 const atMerge = (job) => job?.you?.kind === 'merge';
 export function chatHint(job) {
@@ -305,7 +305,7 @@ export function unreadText(job) {
     case 'program':
     case 'later':
       if (atMerge(job)) return `${NOT_DONE}：要改就按〔退回去修〕，會一起帶給寫程式的 AI`;
-      return '還沒送到：之後叫會改的 AI 時帶給它';
+      return '還沒送到：之後叫 AI 時帶給它，審查的 AI 除外';
     default:
       return ['done', 'dropped'].includes(job?.place) ? '沒送到：這件已經結束' : null;
   }

@@ -410,7 +410,7 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   assert.equal(chatHint(j('reviewing', { you: { kind: 'choose', detail: { questions: [{ id: 1, chosen: null }] } } })), reviewing);
   assert.equal(chatHint(j('retry_review')), '打字給這件的 AI；送出後會重審一次；審的 AI 不改檔，這句先存著，之後交給會改的 AI');
   assert.match(chatHint(j('asked')), /有題目還沒選/);
-  assert.equal(chatHint(j('later')), '打字給這件的 AI；先存著，之後叫會改的 AI 時帶給它；這件之後不一定會再叫 AI');
+  assert.equal(chatHint(j('later')), '打字給這件的 AI；先存著，之後叫 AI 時帶給它，審查的 AI 除外；這件之後不一定會再叫 AI');
   // 停在合併與停在核准計畫，後端給的都是 later：只有合併卡有〔退回去修〕。
   const gate = (kind) => j('later', { you: { kind } });
   assert.equal(chatHint(gate('merge')), '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI');
@@ -425,7 +425,7 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   assert.equal(unreadText(held), '先存著，它起來時帶給它');
   assert.equal(unreadText(j('retry')), '已送到，重做時會帶給它');
   assert.equal(unreadText(j('asked')), '還沒送到：選了之後才會帶給它');
-  assert.equal(unreadText(j('later')), '還沒送到：之後叫會改的 AI 時帶給它');
+  assert.equal(unreadText(j('later')), '還沒送到：之後叫 AI 時帶給它，審查的 AI 除外');
   for (const mode of ['reviewing', 'retry_review']) assert.equal(unreadText(j(mode)), '還沒送到：審的 AI 不收，之後交給會改的 AI');
   assert.equal(unreadText(gate('merge')), '還沒有 AI 照做：要改就按〔退回去修〕，會一起帶給寫程式的 AI');
   assert.equal(unreadText(gate('approve_plan')), unreadText(j('later')));
