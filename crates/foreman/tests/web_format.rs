@@ -178,6 +178,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::ReportRefused { .. } => "ReportRefused",
         StoreError::MergeOnWeb { .. } => "MergeOnWeb",
         StoreError::StartOnWeb { .. } => "StartOnWeb",
+        StoreError::CiOnWeb { .. } => "CiOnWeb",
         StoreError::WordsWaiting { .. } => "WordsWaiting",
         StoreError::LeftoversOpen { .. } => "LeftoversOpen",
         StoreError::NoSuchLeftover(_) => "NoSuchLeftover",
@@ -271,6 +272,7 @@ fn store_section_names_every_store_error() {
         },
         StoreError::MergeOnWeb { job: 1, pr: 1 },
         StoreError::StartOnWeb { job: 1 },
+        StoreError::CiOnWeb { job: 1 },
         StoreError::WordsWaiting { job: 1, count: 1 },
         StoreError::ProjectNotReady {
             project: "p".to_string(),

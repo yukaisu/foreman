@@ -434,8 +434,12 @@ pub enum Sent {
 /// 要推的那一版裡，`.github/` 的改動是誰的。必填：之後多一個會推的地方，要先選一種才編得過。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ci<'a> {
-    /// 這件自己的改動：`looked` 是使用者看過的那份指紋（`Job::looked`，沒看過是空的）。
-    Own { looked: &'a str },
+    /// 這件自己的改動：`looked` 是使用者看過的那份指紋（`Job::looked`，沒看過是空的）；`pushed` 是推過的那一版，
+    /// 平常就是 `there`，合併後遠端分支被 GitHub 刪掉時是 PR 記得的那一版（放棄收尾）。
+    Own {
+        looked: &'a str,
+        pushed: Option<&'a str>,
+    },
     /// 程式自己併主分支、沒有衝突的那一版（只有 `merge.rs` 的 `catch_up`）：每一段都有人看過或已經在主分支上，不比。
     MergedMain,
 }
@@ -469,8 +473,8 @@ pub fn push(spec: Option<&OutboundSpec>, p: &Push) -> Result<Sent, String> {
         )));
     }
     // 使用者沒看過的 `.github/` 不推：推上去、還沒合併 GitHub 就可能照新的跑。拿掉 tests/github_actions.rs 會紅。
-    if let Ci::Own { looked } = p.ci
-        && ci::not_yet_pushed(p.control, p.main, p.there)?
+    if let Ci::Own { looked, pushed } = p.ci
+        && ci::not_yet_pushed(p.control, p.main, pushed)?
         && ci::fingerprint(p.control, p.main)? != looked
     {
         return Ok(Sent::CiUnseen(ci::paths(p.control, p.main)?));

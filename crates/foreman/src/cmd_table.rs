@@ -5,7 +5,8 @@
 use foreman_core::actions;
 use foreman_core::snapshot;
 use foreman_core::table::{
-    self, Body, CI_FILES, Cond, FileError, OUTSIDE, OVER_SIZE, Op, Problem, Step, Table, Value, WRAP_UP,
+    self, Body, CI_FILES, Cond, FileError, OUTSIDE, OVER_SIZE, Op, Problem, Step, Table, Value,
+    WRAP_UP,
 };
 use std::io::Write;
 use std::path::Path;

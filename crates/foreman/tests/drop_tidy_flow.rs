@@ -279,6 +279,7 @@ impl Rig {
                 report: None,
                 checks: None,
                 probe: None,
+                ci: None,
                 changed: None,
                 compared: false,
             },

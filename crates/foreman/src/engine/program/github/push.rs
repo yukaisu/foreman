@@ -29,8 +29,8 @@ use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::{Step, broken, failed, have, is_ancestor, need, passed, retrying, short};
 use crate::engine::program::workspace::branch::PREFIX;
-use crate::outbound::diff::commits;
 use crate::engine::program::workspace::ci;
+use crate::outbound::diff::commits;
 use crate::outbound::{self, Ci, Sent};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
@@ -91,6 +91,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             main: &ctx.ws.project.branch,
             ci: Ci::Own {
                 looked: &ctx.gh_order.looked,
+                pushed: there.as_deref(),
             },
         };
         match outbound::push(ctx.outbound, &p)? {

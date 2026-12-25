@@ -107,6 +107,7 @@ names!(skip_name, SKIP_NAMES, Skip, {
     Skip::NoChildren => "跳過:沒有子工作",
     Skip::ApprovedBefore => "跳過:核准過了",
     Skip::ByYou => "跳過:你按的",
+    Skip::CiFiles { .. } => "跳過:.github 不用看",
 });
 
 thread_local! {
@@ -1626,6 +1627,77 @@ fn s_over_size_asks_once() {
     }));
 }
 
+fn s_ci_files_asks_when_not_seen() {
+    // 推上去前看一眼：看的是取回算的指紋。空的不停、沒看過就停、看過沒再變不停、變了再停。
+    let t = parse(&format!(
+        "format = 10\nname = \"t\"\ntitle = \"看一眼\"\n\
+         [facts.ci_files]\ntype = \"string\"\nset_by = \"c\"\n{}\
+         [[step]]\nid = \"c\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"ci_files\"]\n\
+         [[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"看\"\nask = \"ci_files\"\nreject_to = \"a\"\n\
+         [[step]]\nid = \"b\"\nkind = \"ai\"\nprompt = \"b.md\"\n\
+         on_fail = {{ back_to = \"a\", max = 9 }}\n",
+        ai("a")
+    ))
+    .unwrap();
+    let mut w = W::new(t, &[]);
+    w.start();
+    let round = |w: &mut W, print: &str| {
+        w.go("a");
+        w.pass();
+        w.go("c");
+        let run = w.run();
+        w.ok(Event::Passed {
+            run,
+            facts: BTreeMap::from([("ci_files".to_string(), Value::Str(print.to_string()))]),
+            children: None,
+            report: Report::default(),
+        });
+    };
+    let skipped = |w: &W, seen: bool| {
+        let why = Skip::CiFiles { seen };
+        w.notes
+            .iter()
+            .filter(|n| {
+                **n == Note::Skipped {
+                    step: 2,
+                    why: why.clone(),
+                }
+            })
+            .count()
+    };
+    round(&mut w, "");
+    w.go("b");
+    assert_eq!((skipped(&w, false), w.job.looked.as_str()), (1, ""));
+    w.fail("再改");
+    // 改到了：停；退回帶得到那句話，沒記成看過。
+    round(&mut w, "p1");
+    w.go("g");
+    assert_eq!(w.why(), &Why::Gate);
+    let run = w.run();
+    w.ok(Event::Reject {
+        run,
+        note: "拿掉".to_string(),
+    });
+    assert_eq!(w.job.looked, "", "退回不算看過");
+    assert_eq!(w.job.feedback.last().unwrap().reason, "拿掉");
+    round(&mut w, "p1");
+    w.go("g");
+    w.approve();
+    assert_eq!(w.job.looked, "p1");
+    // 看過的沒再變：不問。
+    w.go("b");
+    w.fail("再改");
+    round(&mut w, "p1");
+    w.go("b");
+    assert_eq!(skipped(&w, true), 1);
+    // 又變了：再停一次。
+    w.fail("再改");
+    round(&mut w, "p2");
+    w.go("g");
+    w.approve();
+    assert_eq!(w.job.looked, "p2");
+}
+
 fn s_outside_never_goes_on() {
     // 改到不能改的地方：核准、退回都不收、什麼都沒變，只剩放棄或移出本週。
     let mut w = scope_gate("outside");
@@ -1899,6 +1971,7 @@ const SCENARIOS: &[(&str, fn())] = &[
     ("直線走到做完", s_straight_line),
     ("交完剩下的事停在收尾", s_wrap_up),
     ("改太多行只問一次", s_over_size_asks_once),
+    ("沒看過的 .github 改動才停", s_ci_files_asks_when_not_seen),
     ("改到不能改的地方不往下走", s_outside_never_goes_on),
     ("條件不成立跳過、最後一格被跳過也到做完", s_skip_until_done),
     (

@@ -25,9 +25,9 @@
 //!    有列 `ci_files` 的，`.github/` 不算進 `guarded`：推之前有一關給使用者看，推得上去的都看過了，合併時不為它再停。
 //!    這時交改動的指紋，有改到的另交給卡片看的內容（`ci.rs`）。
 
-use super::super::{BackgroundDone, Mark};
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::super::run_checks::git_path;
+use super::super::{BackgroundDone, Mark};
 use super::branch::PREFIX;
 use super::tidy::fetch_cmd;
 use super::{CI_DIR, broken, ci, need, rerun_mark};

@@ -210,6 +210,7 @@ fn program_does(dir: &Path, order: &program_message::ProgramOrder, stop: &Atomic
         report: done.report,
         checks: done.checks,
         probe: None,
+        ci: done.ci,
         changed: None,
         compared: false,
     };

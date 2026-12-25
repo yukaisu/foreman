@@ -26,7 +26,7 @@ use foreman::engine::program::github::{merge, open_pr, push, wait_ci};
 use foreman::engine::program::message::{
     FORMAT, OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome,
 };
-use foreman::engine::program::workspace::{branch, cleanup, collect, open};
+use foreman::engine::program::workspace::{branch, ci, cleanup, collect, open};
 use foreman::store::{JobId, Project};
 use foreman::workspace::Places;
 use sha2::{Digest, Sha256};
@@ -268,6 +268,13 @@ impl Site {
             body: (action == "open-pr").then(|| format!("工作 {job} 的內文 r{run}")),
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
             carried_allowed: action == "merge",
+            // 當成使用者看過現在這份 `.github/` 改動；要驗沒看過的，測試自己改這一欄。
+            looked: if action == "push-branch" {
+                ci::fingerprint(&self.control(job), "main").unwrap_or_default()
+            } else {
+                String::new()
+            },
+            asks_ci: false,
             local: None,
             local_red: None,
             poll_ms: Some(10),
@@ -403,7 +410,7 @@ pub fn act_with(
     match order.action.as_str() {
         "open-workspace" => open::run(order, mark),
         "open-branch" => branch::run(order, mark),
-        "collect-changes" => collect::run(order, mark),
+        "collect-changes" => collect::run(order, mark).map(|d| d.outcome),
         "cleanup" => cleanup::run(order, mark),
         "push-branch" => push::run(order, mark),
         "open-pr" => open_pr::run(order, mark),

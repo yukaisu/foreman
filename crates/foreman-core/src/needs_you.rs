@@ -15,7 +15,9 @@
 //! - 一件現在最多一類在等你（選一個只在跑的時候、其他只在停下時），所以不做「同一件還有哪幾類」。
 
 use crate::decide::{Event, Job, Status, Why, decide, holds};
-use crate::table::{Body, CI_FILES, CONFIRM_START, FactType, OUTSIDE, OVER_SIZE, Table, Value, WRAP_UP};
+use crate::table::{
+    Body, CI_FILES, CONFIRM_START, FactType, OUTSIDE, OVER_SIZE, Table, Value, WRAP_UP,
+};
 
 /// 一題還沒答的題：題目編號，與哪一次執行問的。讀資料檔那層給。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

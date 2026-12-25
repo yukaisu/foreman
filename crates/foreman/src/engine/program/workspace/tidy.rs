@@ -43,8 +43,8 @@ use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, git_dir,
-    head, read_ref, set_ref, snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, git_dir, head, read_ref, set_ref,
+    snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -387,7 +387,7 @@ fn keep_branch(
         branch: &b,
         there: there.as_deref(),
         main: &ws.project.branch,
-        ci: Ci::Own { looked: "" },
+        ci: Ci::Own { looked: "", pushed },
     };
     match outbound::push(order.outbound.as_ref(), &p)? {
         Sent::Pushed => {}
