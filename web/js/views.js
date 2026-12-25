@@ -5,7 +5,7 @@ import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
 import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, checkNotes, onlyHere, testsVerdict, throughLine, agreedLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
-import { draft, markSeen, resultFor, setDraft } from './act.js';
+import { draft, dropFilled, fillDraft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
@@ -633,24 +633,22 @@ function goLabel(job) {
   const others = job.you?.detail?.at_merge === true && objects(job.pr?.others).length > 0;
   return job.buttons?.B77 || others ? '放行重跑' : '重試';
 }
-// 他自己先到 GitHub 上合掉的那句。沒有這種話時照舊只有停在合併的卡寫短的。
+// 他自己先到 GitHub 上合掉的那句。沒有這種話時照舊只有停在合併的卡寫短的；卡上沒有那一顆（暫停中的）就不寫，不叫他按不存在的按鈕。
 function mergedOutside(job, merging) {
   const go = settleLabel(job, goLabel(job));
   if (!waitingWords(job).length) return merging ? `已經在 GitHub 上合掉的，改按〔${go}〕。` : '';
+  if (!merging && !job.buttons?.B21) return '';
   const back = job.you?.kind === 'merge' ? '退回去修' : job.buttons?.B77 ? '送回去修' : null;
   return `已經在 GitHub 上合掉的，按〔${go}〕接著收尾${back ? `，不要按〔${back}〕` : ''}；那幾句還要做，就另開一件。合進去的不是這一版會再停下，那就只能〔放棄〕。`;
 }
-// 〔送回去修〕那格先填好的字：一張卡只填一次，他清掉就不再填回來；話處理掉之後沒改過的收掉，別留到下一張卡。
+// 〔送回去修〕那格先填好的字：一張卡只填一次，他清掉就不再填回來；話處理掉之後沒改過的收掉，別留到下一張卡（他自己打的不收）。
 const prefilled = new Set();
 function prefill(job, key) {
-  if (!waitingWords(job).length) {
-    if (draft(key) === AS_SAID) setDraft(key, '');
-    return;
-  }
+  if (!waitingWords(job).length) return dropFilled(key);
   const card = `${key}|${job.version}`;
   if (prefilled.has(card)) return;
   prefilled.add(card);
-  if (!draft(key)) setDraft(key, AS_SAID);
+  if (!draft(key)) fillDraft(key, AS_SAID);
 }
 
 // 停在合併那格、只缺你按〔合併〕的失敗卡：送回去修不會馬上叫 AI 動（退回的那格通常是等檢查），講清楚下一步在哪按。
@@ -719,7 +717,7 @@ export function dropNotes(job, ctx) {
   }
   if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
     out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${mergedOutside(job, merging)}`);
-  } else if (waitingWords(job).length) out.push(mergedOutside(job, merging));
+  } else if (mergedOutside(job, merging)) out.push(mergedOutside(job, merging));
   const kids = job.children;
   if (kids && kids.done + kids.cancelled < kids.total) out.push('還沒做完的子工作會一起放棄，停在收尾的不會。');
   out.push('放棄要寫一句原因，按兩下才送出。');

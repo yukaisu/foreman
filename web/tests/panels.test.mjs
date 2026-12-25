@@ -307,6 +307,11 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     assert.ok(notes({ ...j, words }).join('').includes(want), notes({ ...j, words }).join(''));
     assert.ok(!notes({ ...j, words: [] }).join('').includes('另開一件'));
   }
+  // 暫停中的卡只有〔回本週〕〔放棄〕：不叫他按卡上沒有的〔這幾句不用了，…〕。
+  for (const state of ['checking', 'closed']) {
+    const paused = job(null, { place: 'paused', pr: { state } });
+    assert.deepEqual(notes({ ...paused, words }), notes({ ...paused, words: [] }), state);
+  }
   // 還沒決定去處那排的〔放棄〕是 B31，剩事也一起記成不用做，照樣要先寫出來。
   const fresh = job(null, { buttons: { B31: can } });
   assert.equal(newJobNote(fresh, wrap), GONE);

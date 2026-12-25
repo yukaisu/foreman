@@ -139,6 +139,7 @@ function land(id, mine) {
 }
 const results = new Map();
 const drafts = new Map();
+const filled = new Set(); // 哪幾格的字是程式先填的、他還沒改過
 let armed = null; // {id, at, last, timed}；at 是第一下（3 秒從它算），last 是上一次按（隔多久從它算）
 
 export function isPending(me) {
@@ -174,8 +175,17 @@ export function resultFor(jobOrScope) {
 // 打到一半的字：鍵是那格的用途加工作編號（chat:418、reason:B23:430），畫格子時照鍵填回。
 export const draft = (key) => drafts.get(key) ?? '';
 export function setDraft(key, value) {
+  filled.delete(key);
   if (value === '' || value === null || value === undefined) drafts.delete(key);
   else drafts.set(key, String(value));
+}
+// 程式先填好的字。不需要了就用 dropFilled 收掉；他改過或自己打的（就算一字不差）不收。
+export function fillDraft(key, value) {
+  setDraft(key, value);
+  filled.add(key);
+}
+export function dropFilled(key) {
+  if (filled.has(key)) setDraft(key, '');
 }
 
 function actionOf(code, action) {
@@ -366,6 +376,7 @@ export function resetAct() {
   flights.clear();
   results.clear();
   drafts.clear();
+  filled.clear();
   armed = null;
   answered.clear();
   seenSent.clear();

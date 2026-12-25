@@ -2402,6 +2402,8 @@ async function checkFixes(browser, srvUrl, doc) {
       job.buttons[card.code].check = { ...(job.buttons[card.code].check ?? {}), said: 77 };
       await r.fulfill({ response: res, json: body });
     });
+    // 按下去都回「畫面過期」，重抓到的那包已經沒有話：先填好的那句要跟著收掉，不留給下一次。
+    await page.route('**/api/press*', (r) => r.fulfill({ json: { format: 4, ok: false, error: 'stale' } }));
     const sent = [];
     page.on('request', (q) => { if (q.method() === 'POST' && q.url().includes('/api/press')) sent.push(q.postDataJSON()); });
     const foot = '#panel .pf';
@@ -2444,15 +2446,20 @@ async function checkFixes(browser, srvUrl, doc) {
           }
           sent.length = 0;
           const go = `${foot} button[data-button="${card.code}"]`;
+          if (card.code !== 'B24') list = [];
           await page.click(go);
           if (card.code === 'B24') {
             if ((await page.textContent(go)) !== `確定${card.go}？`) no(`按一下變成「${await page.textContent(go)}」`);
             await page.waitForTimeout(CONFIRM_GAP_MS + 100);
+            list = [];
             await page.click(go);
           }
           await page.waitForTimeout(300);
           const out = sent.filter((b) => b.button === card.code);
           if (out.length !== 1 || out[0].check?.said !== 77) no(`送出的是 ${JSON.stringify(out)}，該帶著最後一句的編號`);
+          if (card.how === 'card') await page.click(`${foot} button[data-button="B26"]`);
+          const left = await page.inputValue(card.how === 'card' ? `${foot} .reason input` : `${foot} textarea`, { timeout: 2000 }).catch(() => null);
+          if (left !== '' || (await page.$('#panel .words'))) no(`話處理掉之後，先填好的那句還留著「${left}」`);
         }
       }
     }
