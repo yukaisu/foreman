@@ -535,6 +535,27 @@ fn ai_halted_is_said_again_to_a_new_webhook() {
 }
 
 #[test]
+fn ai_halted_from_before_a_restart_waits_for_the_patrol_to_confirm_it() {
+    let mut n = ready();
+    assert_eq!(halting(&mut n, T0, 30 * MIN, |_| true).len(), 1);
+    n.stopping(T0 + 31 * MIN);
+    // 關著時換了聊天室；起來第一次醒來，巡查還沒交出清單。
+    let day = T0 + 17 * 60 * MIN;
+    let mut n = reopen(&n, day);
+    let text = n.next(day, "room-b", Some(Vec::new()), None).unwrap();
+    assert!(!text.contains("AI 停著"), "{text}");
+    n.done(day, &Sent::Ok);
+    // 巡查說還停著：隔開之後照樣跟新聊天室說。
+    let later = day + 5 * MIN;
+    n.ai(later, true);
+    let text = n.next(later, "room-b", Some(Vec::new()), None).unwrap();
+    assert!(
+        text.starts_with("AI 停著，從 16:00") || text.starts_with("AI 停著，從 12/25 16:00"),
+        "{text}"
+    );
+}
+
+#[test]
 fn ai_halted_before_the_webhook_was_pasted_keeps_its_start() {
     let mut n = Notifier::open(None, T0 - MIN, Some(PAGE.to_string()), Times::normal());
     for tick in 0..240 {

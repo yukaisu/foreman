@@ -298,7 +298,7 @@ pub struct Notifier {
     /// 上一次醒來看到的卡住：連兩次都一樣才算，整台電腦睡醒那一下不誤報。
     stall_seen: Option<Millis>,
     stall_told: Option<Millis>,
-    /// AI 恢復後第一次看到沒停的時間；只放記憶體。
+    /// 那次停著從幾點起不確定還停不停：恢復了還不滿 `gather`，或剛重開、巡查還沒說。這段不送；只放記憶體。
     halt_gone: Option<Millis>,
     tries: usize,
     /// 上一則沒送到的包了哪些事：下一則多了別的事，次數從頭算。
@@ -331,6 +331,8 @@ impl Notifier {
         }
         saved.stopped = None;
         saved.alive = Some(now);
+        // 上次留下的停著要等巡查再說一次才算數：關著的時候可能已經修好了。
+        let halt_gone = saved.halt.as_ref().map(|_| now);
         Notifier {
             times,
             saved,
@@ -340,7 +342,7 @@ impl Notifier {
             first: BTreeMap::new(),
             stall_seen: None,
             stall_told: None,
-            halt_gone: None,
+            halt_gone,
             tries: 0,
             tried: BTreeSet::new(),
             again: None,
