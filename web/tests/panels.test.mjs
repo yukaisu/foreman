@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { ciBlind, diffLines, dropNotes, oversizeNote, pauseNote, retryNote, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { ciBlind, diffLines, dropNotes, oversizeNote, pauseNote, rechecks, retryNote, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -434,10 +434,35 @@ test('PR 裡有別人推的提交：開著做到好時，送回去修那句提�
   assert.match(said(null), /重看檢查；AI 改不到別人推的提交/);
 });
 
+test('停在合併、PR 裡別人推的都審過：送回去修那句跟一般卡一樣，不說 AI 改不到；重跑那句不提重審', () => {
+  for (const through of [null, { at: 1, stopped: null }]) {
+    const [back, again] = sendBackFromOthers('等檢查', '放行重跑', through, false);
+    assert.equal(back, sendBackFromMerge('等檢查', { through })[0]);
+    assert.doesNotMatch(back, /AI 改不到/);
+    assert.match(again, /^〔放行重跑〕：從頭再查一次；.*就直接合；沒過就不合。$/);
+  }
+  assert.match(sendBackFromOthers('等檢查', '放行重跑', null, true)[1], /就直接合；沒過，或那幾個還要收進來重審，就不會直接合。$/);
+});
+
+test('停在合併那格、下一步是重查一次：有沒審過的，或都審過但那格沒做完', () => {
+  const job = (others, why_stopped, at_merge = true) => ({ pr: { others }, you: { detail: { at_merge, why_stopped } } });
+  const [yes, no] = [{ sha: 'a', seen: true }, { sha: 'b', seen: false }];
+  for (const why of ['not_finished', 'used_up', 'not_pressed']) assert.equal(rechecks(job([yes, no], why)), true, why);
+  assert.equal(rechecks(job([yes], 'not_finished')), true);
+  assert.equal(rechecks(job([yes], 'used_up')), false);
+  assert.equal(rechecks(job([yes], 'not_pressed')), false);
+  assert.equal(rechecks(job([], 'not_finished')), false);
+  assert.equal(rechecks(job([yes, no], 'not_finished', false)), false);
+  assert.equal(rechecks({ pr: { others: [no] }, you: null }), false);
+});
+
 test('有話還沒人照做、PR 又有別人推的提交：送回去修那句提醒 AI 改不到別人推的', () => {
   const FIRST = '〔送回去修〕：上面那幾句連同你寫的這句，直接交給寫程式的 AI。';
   assert.equal(sendBackWords({ pr: { others: [] } }), FIRST);
   assert.equal(sendBackWords({ pr: { others: [{ sha: 'a', title: 'b' }] } }), `${FIRST}AI 改不到別人推的提交，要先在 GitHub 處理好。`);
+  // 收進來審過的 AI 改得到：不提醒；還有一個沒審過就照寫。
+  assert.equal(sendBackWords({ pr: { others: [{ sha: 'a', seen: true }] } }), FIRST);
+  assert.match(sendBackWords({ pr: { others: [{ sha: 'a', seen: true }, { sha: 'b', seen: false }] } }), /AI 改不到別人推的提交/);
 });
 
 test('改動全文：檔名、第幾行起、加的、刪的分得開；內容自己長得像 git 標頭也照內容放', () => {

@@ -140,7 +140,7 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
-| `pr` | PR：`{number, state, url, others: [{sha, title}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（沒經過程式審查，舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上寫「有 N 個沒審過」，`local_only` 是真代表這一版的檢查 GitHub 沒跑完、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
+| `pr` | PR：`{number, state, url, others: [{sha, title, seen}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；`seen` 是真代表已經收進來、另一個 AI 審過，其他一律當沒審過（資料檔裡沒記的，後端送假）；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上分兩格：沒審過的寫「沒審過」（黃字，附按下去會怎樣），審過的寫「別人推的」（一般字），各數各的，`local_only` 是真代表這一版的檢查 GitHub 沒跑完、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
 | `words` | 你在〔對話〕說過、還沒有 AI 照做的話 `[{at, text}]`，舊的在前：只有按了就會合進去的卡才有（停在合併那關；停在合併那格、〔合併〕或〔重試〕會直接接著合），PR 已經合掉的、其他時候是空陣列。按鈕 B24、B21 的 `check.said` 指的就是這份的最後一句；不要拿面板的 `chat` 算，兩份抓的時間不同 | 陣列 | 否 | 不會 | 有 |
@@ -243,7 +243,7 @@
 | `kind` | `detail` |
 |---|---|
 | `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
-| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged, merge_doubt}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、`pr.others` 不是空的、又沒給 B24 時，畫面把〔放行重跑〕（B21）當主要按鈕，兩顆的說明改成「AI 改不到別人推的」「從頭再查一次」；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫；`merge_doubt` 是清資料夾那格刪東西前問 GitHub 的結果：`not_merged` 說還沒合併、`unseen` 問不到，其他停下是 null。有值時畫面不寫「程式已經合併」（資料檔的 `pr.state` 這時可能還寫 `merged`） |
+| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged, merge_doubt}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、又沒給 B24，而且 `pr.others` 有還沒審過的、或 `why_stopped` 是 `not_finished` 而 `pr.others` 不是空的（審過的合併前也會再查一次金鑰）時，畫面把〔放行重跑〕（B21）當主要按鈕，說明寫「從頭再查一次」；「AI 改不到別人推的」只在有還沒審過的時候寫；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫；`merge_doubt` 是清資料夾那格刪東西前問 GitHub 的結果：`not_merged` 說還沒合併、`unseen` 問不到，其他停下是 null。有值時畫面不寫「程式已經合併」（資料檔的 `pr.state` 這時可能還寫 `merged`） |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
 | `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
 | `child_cancelled` | `{count}`：幾件子工作被取消 |
@@ -269,7 +269,7 @@
 
 〔做到好〕（B83）開著時是 `{at, stopped}`：`at` 是你按下去的時間；`stopped` 平常是 null，停在合併那關、或停在合併那格只差你按〔合併〕時是 `{why, raw}`，畫面照它寫為什麼沒自己合。停在別的地方等你時（方向、AI 問問題、出錯）`stopped` 是 null，處理完那張卡就接著走。出錯停在合併那格時按〔送回去修〕，重跑之後會不會自己合進去現在算不準，所以只要這欄不是 null，畫面就提醒可能會。
 
-`why` 是第一個中的原因：`not_latest` PR 上的不是控制程式最後做出來的那一版，`not_reviewed` 最後一次改完還沒審過，`criteria_changed` 審過之後你改了完成條件，`old_table` 舊的步驟表、判斷不了，`guarded` 改到自動檢查的設定或檢查腳本（步驟表有「推上去前看一眼」那關的，`.github/` 在那裡看過了，只剩檢查腳本會停在合併），`look_first` 審的 AI 說要先給你看，`ui_not_seen` 改到畫面、開工前說不用畫示意圖，所以你還沒看過，`others` PR 裡有不是控制程式推的提交，`words_waiting` 你在〔對話〕說的話還沒有 AI 讀到（排最後；那幾句畫面列在這格上面，這裡不再重複），`other` 查不出是哪一種。`raw` 只有 `guarded`（哪個檔）與 `look_first`（審的 AI 那句）有，沒寫到的與其他種是 null。
+`why` 是第一個中的原因：`not_latest` PR 上的不是控制程式最後做出來的那一版，`not_reviewed` 最後一次改完還沒審過，`criteria_changed` 審過之後你改了完成條件，`old_table` 舊的步驟表、判斷不了，`guarded` 改到自動檢查的設定或檢查腳本（步驟表有「推上去前看一眼」那關的，`.github/` 在那裡看過了，只剩檢查腳本會停在合併），`look_first` 審的 AI 說要先給你看，`ui_not_seen` 改到畫面、開工前說不用畫示意圖，所以你還沒看過，`others` PR 裡有不是控制程式推的、還沒審過的提交，`words_waiting` 你在〔對話〕說的話還沒有 AI 讀到（排最後；那幾句畫面列在這格上面，這裡不再重複），`other` 查不出是哪一種。`raw` 只有 `guarded`（哪個檔）與 `look_first`（審的 AI 那句）有，沒寫到的與其他種是 null。
 
 ### `held`
 
@@ -557,7 +557,7 @@
 | B18 送意見 | `mockup_comment` | 難 | 否 | — | 加一 | `{mockup}` | `{text}` | 有 |
 | B19 談完了（量測、寫文件那種寫〔可以〕） | `take_accept` | 不可 | 是 | — | 加一 | `{take}` | — | 有 |
 | B20 回一句（量測、寫文件那種寫〔退回重做〕） | `take_comment` | 難 | 否 | — | 加一 | `{take}` | `{text}` | 有 |
-| B21 重試 | `job_retry` | 難 | 否 | 停在合併那格、缺的只是你按〔合併〕時不列（重跑只會再停一次），那種列 B24。停在合併那格、PR 裡有不是控制程式推的提交時，按了從頭再查一次金鑰與自動檢查，不是放它過。`words` 不是空的時候 `check` 是 `{said}`（同 B24），畫面的字前面加「這幾句不用了，」；是空的就沒有 `check` | 加一 | — | — | 有 |
+| B21 重試 | `job_retry` | 難 | 否 | 停在合併那格、缺的只是你按〔合併〕時不列（重跑只會再停一次），那種列 B24。停在合併那格、PR 裡有不是控制程式推的提交時，按了從頭再查一次金鑰與自動檢查，不是放它過；還沒審過的可能先收進來重審，不會直接合。`words` 不是空的時候 `check` 是 `{said}`（同 B24），畫面的字前面加「這幾句不用了，」；是空的就沒有 `check` | 加一 | — | — | 有 |
 | B22 暫停 | `place_pause` | 可 | 否 | B38 回本週；超出小修範圍那類也有，字是〔交回 wf〕。停著等你看 AI 的回覆也有。沒停下等你、還沒合併的工作（在做、AI 不見了、在等日子或等別件、本週還沒開始）也有；等子工作的沒有，暫停停不了子工作 | 加一 | — | — | 有 |
 | B23 放棄 | `place_drop` | 難 | 是 | 兩次：預設，可改；子工作被取消面板的〔放棄整件〕也是它。哪些狀態會列、剩事會不會一起記成不用做，見下面「〔放棄〕什麼時候有」 | 加一 | — | `{reason}` | 有 |
 | B24 合併 | `pr_merge` | 不可 | 是 | 〔不等它，照樣合併〕規格沒編號，這次不寫。停在合併那關時列；失敗卡只有「停在合併那格、缺的只是你按、PR 還能合」時列，按了記下你看到的那一版、重跑那格。等檢查時 PR 已經在 GitHub 上合掉的也按得動，按了照已經合併往下走。`words` 不是空的時候 `check` 多一格 `said`＝最後一句的編號，畫面的字改成〔這幾句不用了，合併〕：那句與更早的算你說不用了，之後不再給任何 AI；沒帶、或送出那一刻又多一句，回畫面過期、什麼都不寫 | 加一 | `{pr, head}` | — | 有 |

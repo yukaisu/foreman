@@ -580,7 +580,7 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
     })
 }
 
-/// 停在合併那格：PR 裡又有別人推的提交時，畫面照它換按鈕主次與說明（格式說明 `failed` 那列）。
+/// 停在合併那格：PR 裡又有別人推的提交時，畫面照它、`why_stopped` 與 `seen` 換按鈕主次與說明（格式說明 `failed` 那列）。
 fn at_merge(r: &Readable) -> bool {
     let Status::WaitingYou { step, .. } = &r.row.job.status else {
         return false;

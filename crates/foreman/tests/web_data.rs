@@ -1582,9 +1582,9 @@ fn a_stopped_job_says_the_real_reason_and_where_retry_goes() {
     assert_eq!(judged_now(&w, "cant_tell"), json!(false));
 }
 
-/// 別人推的提交在資料檔裡多記的欄位不送到網頁：格式說明寫的只有 `sha`、`title`。
+/// 別人推的提交送到網頁時帶審過沒：資料檔沒記的（換版前寫的）算沒審過。檔名那些只給題目用，不送。
 #[test]
-fn others_only_carry_sha_and_title() {
+fn others_say_if_reviewed() {
     let w = World::full("web-data-others");
     let id = w.ids["merge"];
     w.exec(
@@ -1593,6 +1593,6 @@ fn others_only_carry_sha_and_title() {
     );
     assert_eq!(
         job(&home(&w), id)["pr"]["others"],
-        json!([{"sha": "f0", "title": "別人推的"}, {"sha": "f1", "title": "舊的"}])
+        json!([{"sha": "f0", "title": "別人推的", "seen": true}, {"sha": "f1", "title": "舊的", "seen": false}])
     );
 }
