@@ -220,6 +220,7 @@ pub struct Visit {
 }
 
 /// 見 `Reader::mockup_talk`。`by_you`：示意圖那關是使用者自己按過的（`false` 是〔做到好〕代過的）；還沒過是空的。
+/// `said`：他中途說過的話，舊的在前。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MockupTalk {
     pub by_you: Option<bool>,
@@ -310,14 +311,18 @@ impl Reader {
         Ok(())
     }
 
-    /// 小修示意圖那關是不是使用者自己按過的，與他中途說過的話，照時間排。
+    /// 示意圖那關是不是使用者自己按過的，與他中途說過的話，照時間排。
     ///
-    /// 從你按〔開始〕之後第一次進的那格算起（程式自動開始的也算）；沒有那一關的表，從第一次走到畫示意圖（或拍改完的畫面）那格算起。
-    /// 〔開始〕之前就被讀走的不算：寫「要改什麼」的 AI 已經寫進那段字裡。到現在為止：各關退回時寫的、任何一格的 AI 讀到的〔對話〕、
-    /// 答 AI 問的題、改完成條件時動到的那幾條與原因。一格的 AI 讀了就算送到，之後的格子不會再收到，所以要由派工單印給實作與審程式；
+    /// 從使用者按〔開始〕（小修）或〔方向對〕（大工作）之後第一次進的那格算起（程式自動過的也算）；兩關都沒有的表，
+    /// 從第一次走到畫示意圖（或拍改完的畫面）那格、或核准計畫之後那格算起。那之前就被讀走的不算：已經寫進「要改什麼」或方向裡。
+    /// 計畫是他自己按核准的，核准之前就被讀走的也不算：他看過計畫才按，再帶會拿舊的話蓋掉它。授權代過的、風險低跳過的分不出
+    /// 他看過沒有，照帶。`all` 是真的時候不管核准、全部都給：寫計畫、審計畫的格子用，核准後又退回重寫時才看得到之前的話。
+    ///
+    /// 到現在為止：各關退回時寫的、任何一格的 AI 讀到的〔對話〕、答 AI 問的題、改完成條件時動到的那幾條與原因（還沒鎖的草稿也算）。
+    /// 一格的 AI 讀了就算送到，之後的格子不會再收到，所以要由派工單印給後面的格子；
     /// 只收畫圖那段的話，後來改口的那句不在裡面，審程式會照舊的那句退回。題目到期照預設的不是他說的，不算。
-    /// 照格子的樣子認（交圖的 AI 格子、問 `mockup` 的關卡），不照名字：換版後名字可能不同。
-    pub fn mockup_talk(&self, row: &JobRow) -> Result<MockupTalk, StoreError> {
+    /// 照格子的樣子認（交圖的 AI 格子、關卡的 `ask`），不照名字：換版後名字可能不同。
+    pub fn mockup_talk(&self, row: &JobRow, all: bool) -> Result<MockupTalk, StoreError> {
         let pictures = |t: &Table, step: usize| {
             (t.steps.get(step)).is_some_and(|s| {
                 matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == MOCKUP || g == SHOTS))
@@ -328,29 +333,49 @@ impl Reader {
                 .is_some_and(|s| matches!(&s.body, Body::Gate { ask: Some(a), .. } if a == MOCKUP))
         };
         let starts = |t: &Table, step: usize| {
-            gate_ask(ask_at(t, step)) == GateAsk::Kind(GateKind::ConfirmStart)
+            matches!(
+                gate_ask(ask_at(t, step)),
+                GateAsk::Kind(GateKind::ConfirmStart | GateKind::ConfirmDirection)
+            )
+        };
+        let plan_gate = |t: &Table, step: usize| {
+            gate_ask(ask_at(t, step)) == GateAsk::Kind(GateKind::ApprovePlan)
         };
         let mut out = MockupTalk::default();
         let mut said: Vec<(Millis, String)> = Vec::new();
         let (mut from, mut by_grant, mut started) = (None, false, false);
-        let mut criteria: Vec<String> = Vec::new();
+        let mut plan_by_grant = false;
+        // 他改之前的那一份。AI 交的草稿歷史只記條數，那時不知道原文，是空的。
+        let mut criteria: Option<Vec<String>> = None;
         self.each_note(row, |table, h| match &h.note {
             Note::Entered { step, run, .. }
                 if from.is_none() && (started || pictures(table, *step)) =>
             {
                 from = Some(*run);
             }
+            Note::GrantPassed { step, .. } if plan_gate(table, *step) => plan_by_grant = true,
+            Note::Approved { step } if plan_gate(table, *step) => {
+                // 使用者自己按的：他看過計畫才按，之前被讀走的話已經在裡面，不再蓋過它。
+                if !std::mem::take(&mut plan_by_grant) && !all {
+                    said.clear();
+                    from = None;
+                }
+                started = true;
+            }
             Note::Approved { step } if from.is_none() && starts(table, *step) => started = true,
             Note::Rejected { note, .. } if from.is_some() => {
                 said.push((h.at, note.clone()));
             }
-            Note::CriteriaLocked { items, .. } => criteria.clone_from(items),
+            Note::CriteriaGiven {
+                after_lock: false, ..
+            } => criteria = None,
+            Note::CriteriaLocked { items, .. } => criteria = Some(items.clone()),
             // 改條件也是改主意：不照時間排進來，早先那句會蓋過他後來親手改的條件。
             // 送來的一定是整份：只印他動到的那幾條，沒動的印了會反過來蓋掉他先前的意見。
-            Note::CriteriaChanged { items, why, .. } => {
-                let old = std::mem::replace(&mut criteria, items.clone());
+            Note::CriteriaChanged { items, why, .. } | Note::CriteriaDraftEdited { items, why } => {
+                let old = criteria.replace(items.clone());
                 if from.is_some() {
-                    said.push((h.at, criteria_edit(&old, items, why)));
+                    said.push((h.at, criteria_edit(old.as_deref(), items, why)));
                 }
             }
             Note::GrantPassed { step, .. } if gate(table, *step) => by_grant = true,
@@ -605,7 +630,14 @@ pub(super) fn visit_note(out: &mut BTreeMap<String, Visit>, table: &Table, h: &H
 }
 
 /// 使用者改完成條件那次動到的：拿掉、加上哪幾條與原因。改一條的字就是拿掉舊的、加上新的；只換順序、或多寫少寫一條一樣的，兩種都沒有。
-fn criteria_edit(old: &[String], new: &[String], why: &str) -> String {
+/// 不知道改之前那份的原文（`old` 是空的）就列整份，講明沒動的也在內。
+fn criteria_edit(old: Option<&[String]>, new: &[String], why: &str) -> String {
+    let Some(old) = old else {
+        return format!(
+            "把完成條件改成這一整份（他沒動的也在內）：「{}」，原因：{why}",
+            new.join("」「")
+        );
+    };
     let only = |a: &[String], b: &[String], how: &str| {
         let list: Vec<&str> = a
             .iter()
