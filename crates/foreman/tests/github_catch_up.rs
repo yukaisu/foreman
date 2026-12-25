@@ -132,6 +132,44 @@ fn main_moved_without_conflict_is_merged_in_and_merged_after_ci_is_green() {
     );
 }
 
+/// 主分支上別人合進去的 `.github/` 跟著併進來：程式自己併的，不停下來問，照推照合。
+/// 這件自己看過、推過的那個檔，主分支改了別段也一樣（合併那格的派工單不帶看過哪一份）。
+#[test]
+fn ci_changes_already_on_main_are_merged_in_and_pushed_without_asking() {
+    const WF: &str = ".github/workflows/x.yml";
+    let base = "a: 1\nb: 1\nc: 1\nd: 1\ne: 1\nf: 1\ng: 1\n";
+    for both in [false, true] {
+        let s = site(&format!("cu-ci-{both}"));
+        s.on_main("base", &[(WF, Some(base.as_bytes()))]);
+        sh_git(&s.user, &["pull", "-q", "origin", "main"]);
+        let mine = base.replace("a: 1", "a: 2");
+        let h = if both {
+            coded_with(&s, &[(WF, Some(mine.as_bytes()))])
+        } else {
+            coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))])
+        };
+        let pr = opened_pr(&s);
+        let theirs = base.replace("g: 1", "g: 2");
+        s.on_main("ci", &[(WF, Some(theirs.as_bytes()))]);
+        let order = s.gh_order(1, 6, "merge", Some(pr), &[&h]);
+        let gh = order.workspace.as_ref().unwrap().github.as_ref().unwrap();
+        assert_eq!(gh.looked, "", "合併那格不帶看過哪一份");
+        let got = pr_of(&s.gh_act(&order));
+        assert_eq!(
+            (got.state.as_str(), got.carried),
+            ("merged", true),
+            "{both}"
+        );
+        let main = s.remote_branch("main").unwrap();
+        let want = if both {
+            mine.replace("g: 1", "g: 2")
+        } else {
+            theirs
+        };
+        assert_eq!(file_in(&s, &main, WF), Some(want), "{both}");
+    }
+}
+
 /// 拿掉合併前看 CI（`merge.rs` 的 `if ours` 那段）這支會紅：CI 還在跑、紅了都會照合。
 #[test]
 fn the_merged_in_version_is_not_merged_while_ci_runs_or_is_red_even_on_a_second_try() {

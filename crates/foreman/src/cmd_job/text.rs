@@ -257,6 +257,16 @@ pub fn skip(s: &Skip) -> String {
         Skip::NoChildren => "沒有子工作可開".into(),
         Skip::ApprovedBefore => "先前核准過，不再問".into(),
         Skip::ByYou => "你按了跳過".into(),
+        Skip::CiFiles { seen } => ci_skipped(*seen).into(),
+    }
+}
+
+/// 推上去前看一眼那關跳過的原因。
+pub fn ci_skipped(seen: bool) -> &'static str {
+    if seen {
+        "你看過了，.github/ 的內容沒再變"
+    } else {
+        "沒改到 .github/"
     }
 }
 

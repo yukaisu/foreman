@@ -24,6 +24,8 @@ pub enum Said {
     Words { runs: Vec<(u64, bool)> },
     /// 跑檢查那格的結果：寫 `checks` 一列（同一次執行同一個地方重寫覆蓋）。過、不過、停下都寫。
     Checks(CheckSaid),
+    /// 取回那格算的 `.github/` 改動內容（JSON，`engine/program/workspace/ci.rs` 的 `CiNote`）：過了才寫一列 `texts`（`ci_files`）。
+    CiFiles(String),
 }
 
 /// 一格檢查要存的（資料檔 `checks` 一列，`017_check_head.sql`）。
@@ -296,6 +298,9 @@ impl Reader {
                         Skip::NoChildren => "沒有要開的子工作".to_string(),
                         Skip::ApprovedBefore => "先前核准過，不再問".to_string(),
                         Skip::ByYou => "你按了跳過".to_string(),
+                        Skip::CiFiles { seen } => {
+                            crate::cmd_job::text::ci_skipped(*seen).to_string()
+                        }
                         // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
                         Skip::CondFalse { fact } => (s.when.iter())
                             .filter(|c| c.fact == *fact)

@@ -2467,6 +2467,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
             report: None,
             checks: None,
             probe: None,
+            ci: None,
             changed: None,
             compared: false,
         },

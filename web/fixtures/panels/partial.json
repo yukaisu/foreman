@@ -14,7 +14,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "471": {
       "summary": {"want":"門市頁看得到最近的公車站與走路幾分鐘。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -28,7 +28,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "418": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -42,7 +42,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "412": {
       "summary": {"want":"搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。","how":["每小時從門市系統抓一次庫存。","搜尋結果每本書標「門市有貨」或「可調貨」。","點下去列出各門市剩幾本，照距離排。"],"not_doing":"不做即時庫存，也不動搜尋結果的排序。","review_note":"另一個 AI 審過兩輪：2 個中度問題（更新頻率的寫法、舊資料留多久）都已改進計畫，沒有剩下的。","outcome":"搜尋「哈利波特」，每本旁邊寫「門市有貨」，點下去看到信義店剩 3 本。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -56,7 +56,7 @@
       "criteria": {"version":1,"items":[{"text":"搜尋結果每本書看得到門市有沒有貨","verdict":null,"evidence":null},{"text":"點下去列出各門市剩幾本","verdict":null,"evidence":null}],"judged_version":null},
       "tests": null,
       "risk": {"value":"high","why":"會改搜尋結果頁，顧客每天都在用","plan_shown":true,"will_stop":true,"by_you":false},
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "440": {
       "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -70,7 +70,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "405": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -84,7 +84,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     }
   },
   "revisions": {},

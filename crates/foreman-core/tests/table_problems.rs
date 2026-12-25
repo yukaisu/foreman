@@ -134,7 +134,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 10\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 11\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -328,6 +328,8 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t7(&G.replace("核准\"", "開始\"\nask = \"confirm_start\"")), FieldNotAllowed, Some(1)),
         (t7(&G.replace("核准\"", "改太多\"\nask = \"over_size\"")), FieldNotAllowed, Some(1)),
         (t7(&G.replace("核准\"", "改到別處\"\nask = \"outside\"")), FieldNotAllowed, Some(1)),
+        // 格式 10 才有的關卡：寫在格式 9 會被指出要換新格式。
+        (t7(&G.replace("核准\"", "看一眼\"\nask = \"ci_files\"")).replace("format = 7", "format = 9"), FieldNotAllowed, Some(1)),
         (t7(&format!("{}{}{}", left7("a", ""), left7("b", ""), wrap7(""))), LeftoversInvalid, Some(2)),
         (t7(&format!("{}{}{G}", left7("a", ""), wrap7(""))), LeftoversInvalid, Some(2)),
         (t7(&format!("{}{}", left7("a", ""), wrap7("reject_to = \"a\"\n"))), LeftoversInvalid, Some(2)),
@@ -835,11 +837,11 @@ fn list_problems_keep_their_place_in_the_list() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 10\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 11\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10"),
         "{problems:#?}"
     );
 }

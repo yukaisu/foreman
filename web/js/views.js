@@ -173,6 +173,7 @@ function jobSpec(id, from = null) {
   const tabs = [{ key: 'sum', label: '摘要' }];
   if (data?.plan) tabs.push({ key: 'plan', label: '計畫全文' });
   if (data?.review) tabs.push({ key: 'review', label: '審查全文' });
+  if (data?.ci_files) tabs.push({ key: 'ci', label: '改動全文' });
   if (data?.mockup) tabs.push({ key: 'mockup', label: '示意圖' });
   if (data?.tests) tabs.push({ key: 'tests', label: '檢查結果' });
   if (data?.outputs) tabs.push({ key: 'outputs', label: '產出' });
@@ -185,6 +186,7 @@ function jobSpec(id, from = null) {
       switch (data ? tab : 'sum') {
         case 'plan': return renderMd(data.plan.text);
         case 'review': return renderMd(data.review.text);
+        case 'ci': return ciFull(data.ci_files);
         case 'mockup': return mockupBody(data.mockup);
         case 'tests': return testsBody(job, data.tests, ctx);
         case 'outputs': return outputsBody(key, job, data.outputs);
@@ -309,6 +311,9 @@ function summaryBody(job, data, ctx) {
       break;
     case 'scope':
       rows.push(...scopeRows(S.scope), kv('原本想做', planned));
+      break;
+    case 'ci_files':
+      rows.push(...ciRows(data, S), kv('你要的', planned));
       break;
     case 'missing_fact':
       rows.push(kv('在問什麼', asks ?? `要你補一項：${d.fact ?? '資料'}`), kv('為什麼要問', d.why), kv('這件', job.title));
@@ -524,6 +529,69 @@ function scopeRows(s) {
   ];
 }
 
+// ---- 推上去前看一眼（面板的 ci_files）：AI 改到 .github/，推上 GitHub 之前先給你看 ----
+
+const CI_WHAT = { added: '新加', changed: '改了', deleted: '刪掉' };
+const CI_HEAD = 40; // 卡上先放幾行改動，其餘在「改動全文」分頁
+// 認得出是哪個檔就好：最常見的那個資料夾省掉，別的照寫全（不同資料夾的檔名可能一樣）。
+const ciName = (path) => String(path).replace(/^\.github\/workflows\//, '');
+
+// `git diff` 的原文換成畫面上一行一行：{cls, text}。每個檔開頭只留檔名（新加、刪掉的寫在後面），
+// git 自己用的那幾行（index、---、+++）不列；換了執行權限的照原文留著。
+export function diffLines(diff) {
+  const out = [];
+  let head = false;
+  for (const l of diff ? diff.replace(/\n$/, '').split('\n') : []) {
+    const at = /^@@ -(\d+)\S* \+(\d+)\S* @@/.exec(l);
+    if (l.startsWith('diff --git ')) {
+      head = true;
+      out.push({ cls: 'fh', text: /^diff --git a\/(.+) b\/\1$/.exec(l)?.[1] ?? l.slice(11) });
+    } else if (at) {
+      head = false;
+      out.push({ cls: 'at', text: `第 ${at[2] === '0' ? at[1] : at[2]} 行起` });
+    } else if (!head) out.push({ cls: l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : '', text: l });
+    else if (l === 'new file mode 100644') out.at(-1).text += '（新加的檔）';
+    else if (/^Binary files .* differ$/.test(l)) out.push({ cls: 'bin', text: '不是文字檔，看不到內容' });
+    else if (l.startsWith('deleted file mode ')) out.at(-1).text += '（刪掉的檔）';
+    else if (!/^(index |--- |\+\+\+ )/.test(l)) out.push({ cls: '', text: l });
+  }
+  return out;
+}
+const diffBox = (lines, attrs = {}) => h('div', { class: 'cidiff', ...attrs }, lines.map((l) => h('div', { class: l.cls || null }, l.text || ' ')));
+
+function ciRows(data, S) {
+  const why = kv('為什麼停', 'AI 改到 .github/ 裡的檔。這裡寫著 GitHub 要自動跑什麼，推上去、還沒合併就可能照新的跑。還沒推。');
+  const c = data?.ci_files;
+  if (!c) return [why];
+  const count = (f) => [f.add ? `加 ${f.add} 行` : '', f.del ? `刪 ${f.del} 行` : '', f.main_too ? '主分支也改了這個檔' : ''].filter(Boolean).join('、');
+  const files = objects(c.files).map((f) => h('li', {}, h('b', {}, CI_WHAT[f.what] ?? '改了'), ' ', h('code', { class: 'path' }, f.path), count(f) ? `（${count(f)}）` : null));
+  const hot = objects(c.hot);
+  const more = Number.isFinite(c.hot_more) ? c.hot_more : 0;
+  const lines = diffLines(c.diff);
+  const blind = lines.some((l) => l.cls === 'bin') ? '有檔不是文字檔，看不到內容，也沒辦法找。' : '';
+  const left = Math.max(0, lines.length - CI_HEAD) + (c.cut_lines > 0 ? c.cut_lines : 0);
+  return [
+    why,
+    kv('改了哪些檔', h('ul', { class: 'cifiles' }, files)),
+    kv('AI 說', S.changes ?? 'AI 沒寫為什麼改，按〔退回重改〕可以叫它補。'),
+    kv('留意這幾行', h('div', { class: 'cihot' },
+      h('div', {}, hot.length ? `程式在改動裡找到 ${hot.length + more} 行，跟登入、金鑰或權限有關：` : blind ? '看得到的部分沒找到跟登入、金鑰或權限有關的行。' : '程式在改動裡沒找到跟登入、金鑰或權限有關的行。'),
+      blind ? h('div', {}, h('b', {}, blind)) : null,
+      hot.map((x) => h('code', { class: 'raw' }, `${ciName(x.path)} 第 ${x.line} 行${x.gone ? '（拿掉了）' : ''}\n${x.text}`)),
+      more > 0 ? h('div', {}, `另外 ${more} 行沒列在這裡，按下面的〔看全文〕找。`) : null,
+      h('div', {}, '程式只認幾個常見的字，沒列出來不代表一定安全。'))),
+    h('div', { class: 'kv full' }, h('span', { class: 'k' }, '改了什麼'), h('div', { class: 'v' },
+      diffBox(lines.slice(0, CI_HEAD), { tabindex: 0, role: 'region', 'aria-label': '改動的前面一段' }),
+      left > 0 ? h('div', { class: 'r cimore' }, h('b', {}, `還有 ${left} 行`), h('button', { class: 'btn sm line', type: 'button', 'data-more': 'ci', on: { click: () => showTab('ci') } }, '看全文')) : null)),
+  ];
+}
+
+// 「改動全文」分頁：全部攤開，不另外捲。
+const ciFull = (c) => [
+  c.cut_lines > 0 ? h('p', { class: 'cicut' }, `太大，還有 ${c.cut_lines} 行放不下。建議按〔退回重改〕要 AI 拆小。`) : null,
+  diffBox(diffLines(c.diff)),
+];
+
 // 沒在等你的工作：原本想做、現在在做什麼、在等什麼、做出了、PR、放棄原因、併進、併進來的。
 function generalRows(job, S, data, ctx) {
   const slot = slotOf(job);
@@ -595,6 +663,11 @@ const textInput = (key, rs) => () => {
 // 面板內容還沒抓好（剛打開、這件換了一版正在重抓）或抓不到時，這幾顆先按不動：
 // 它們是看著面板上的計畫、示意圖、檢查結果、方向才按的，面板上可能還是上一版。
 export const NEEDS_PANEL = new Set(['B14', 'B17', 'B24', 'B57', 'B71']);
+// 推上去前看一眼的那兩顆：比對值跟著整包來、改動另外抓，要兩邊是同一份才按得下去，不然會放行沒看過的那一版。
+export const seenCi = (job, code, data) => {
+  const sha = job.buttons?.[code]?.check?.ci_files;
+  return typeof sha === 'string' && sha !== '' && data?.ci_files?.sha === sha;
+};
 export const PANEL_LOADING = '內容還在更新';
 export const PANEL_BAD = '拿不到這件的內容，重新整理再按';
 
@@ -768,7 +841,8 @@ function actionFoot(job, ctx, entry = null) {
   const fresh = entry?.state === 'ok';
   const b = (code, label, opts) => {
     const el = button(ctx, rs, job, code, label, opts);
-    if (el && NEEDS_PANEL.has(code) && !fresh && !el.disabled) {
+    const wait = kind === 'ci_files' && (code === 'B73' || code === 'B77') ? !seenCi(job, code, entry?.data) : NEEDS_PANEL.has(code) && !fresh;
+    if (el && wait && !el.disabled) {
       el.disabled = true;
       rs.whys.add(entry?.state === 'bad' ? PANEL_BAD : PANEL_LOADING);
     }
@@ -855,7 +929,7 @@ function actionFoot(job, ctx, entry = null) {
       const words = waitingWords(job).length > 0;
       if (back) prefill(job, back);
       if (back) more.push(words ? textBox(back, '要改什麼', '寫一句要改什麼，連同上面那幾句交給 AI') : press ? textBox(back, '要改什麼', '先記一句要改什麼，下一張卡才交給 AI') : others ? textBox(back, '要改什麼', '先記一句要改什麼（不一定用得到）') : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
-      const send = back ? b('B77', '送回去修', { cls: !words && (press || others) ? 'line' : '', input: textInput(back, rs), draftKeys: [back], okText: words ? sentBackSay(job) : undefined }) : null;
+      const send = back ? b('B77', '送回去修', { action: 'job_send_back', cls: !words && (press || others) ? 'line' : '', input: textInput(back, rs), draftKeys: [back], okText: words ? sentBackSay(job) : undefined }) : null;
       if (press) {
         if (words) line.push(send);
         line.push(b('B24', settleLabel(job, '合併'), { cls: words && send ? 'line' : '' }));
@@ -883,7 +957,7 @@ function actionFoot(job, ctx, entry = null) {
     }
     case 'other': {
       const other = job.you?.other;
-      if (other === 'gate_unknown') line.push(b('B73', '讓它往下走', { cls: '' }));
+      if (other === 'gate_unknown') line.push(b('B73', '讓它往下走', { cls: '', action: 'gate_pass' }));
       if (other === 'after_cancelled') line.push(b('B72', '照樣開始', { cls: '' }));
       line.push(b('B23', '放棄', { reason: true }));
       if (Object.hasOwn(OTHER_NOTE, other) && (job.buttons?.B73 || job.buttons?.B72)) notes.push(OTHER_NOTE[other]);
@@ -915,12 +989,21 @@ function actionFoot(job, ctx, entry = null) {
     }
     case 'scope':
       // 改太多行時後端才給 B73；改到小修不能改的地方（.github/、檢查腳本）的不收核准，只剩交回與放棄。
-      line.push(b('B73', '這次照樣審完合併', { cls: '' }));
+      line.push(b('B73', '這次照樣審完合併', { cls: '', action: 'gate_pass' }));
       line.push(b('B22', '交回 wf', { cls: job.buttons?.B73 ? 'line' : '', okText: () => '完成：移到「暫停」，程式與分支都留著' }), b('B23', '放棄', { reason: true }));
       if (job.buttons?.B73) notes.push(oversizeNote(job));
       if (job.buttons?.B22) notes.push('〔交回 wf〕＝移到左欄「暫停」，程式與分支都留著；要在編輯器裡叫 AI 照上面的分支接著做。');
       notes.push(...dropNotes(job, ctx));
       break;
+    case 'ci_files': {
+      const k = `ci:${job.id}`;
+      line.push(b('B73', '看過了，推上去', { cls: '', action: 'ci_pass', okText: () => '完成：接著推上 GitHub' }));
+      if (job.buttons?.B77) more.push(textBox(k, '要它改哪裡', '哪裡不對？寫一句按〔退回重改〕，AI 改好、檢查過了，再停在這裡給你看'));
+      line.push(b('B77', '退回重改', { cls: 'line', action: 'ci_return', input: textInput(k, rs), draftKeys: [k] }), b('B23', '放棄', { reason: true }));
+      notes.push('〔看過了，推上去〕：接著開 PR、另一個 AI 審、等 GitHub 檢查；按兩下才送出，推上去就收不回來。之後 AI 又改到這幾個檔，會再停一次給你看。');
+      notes.push(...dropNotes(job, ctx));
+      break;
+    }
     case 'missing_fact':
       line.push(...factInputs(job, ctx, rs));
       if (d.type === 'int') notes.push('只收整數。');

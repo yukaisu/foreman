@@ -91,10 +91,14 @@ kind = "children"
 from = "plan"
 "#;
 
-/// 關卡標了九種 `ask`，一關一種；照順序核准走得到每一關（最後那關不收核准）。
-const TABLE2: &str = r#"format = 8
+/// 關卡標了十種 `ask`，一關一種；照順序核准走得到每一關（最後那關不收核准）。
+const TABLE2: &str = r#"format = 10
 name = "t2"
 title = "關卡分種類"
+
+[facts.ci_files]
+type = "string"
+given = true
 
 [[step]]
 id = "confirm-direction"
@@ -143,6 +147,12 @@ id = "over-size"
 kind = "gate"
 title = "改超過 150 行"
 ask = "over_size"
+
+[[step]]
+id = "ci-ok"
+kind = "gate"
+title = "推上去前看一眼"
+ask = "ci_files"
 
 [[step]]
 id = "outside"
@@ -221,7 +231,8 @@ type Made<'a> = (&'a Table, Job, Vec<OpenQuestion>);
 
 /// 一關一種的那張表停在格子名 `id` 那關的工作（前面的關卡都核准）。
 fn at_gate2(t2: &Table, id: &str) -> Job {
-    let mut j = send(t2, &new_job(t2, BTreeMap::new()).unwrap(), Event::Start);
+    let given = BTreeMap::from([("ci_files".to_string(), Value::Str("ab".to_string()))]);
+    let mut j = send(t2, &new_job(t2, given).unwrap(), Event::Start);
     loop {
         let Status::WaitingYou { step, .. } = j.status else {
             panic!("一關一種的那張表走到不是關卡的地方：{:?}", j.status);
@@ -273,6 +284,10 @@ fn made<'a>(t: &'a Table, t2: &'a Table, t7: &'a Table) -> Vec<(&'static str, Ve
         (
             "`waiting_you`＋`gate`，關卡標改到小修不能改的地方",
             gate("outside"),
+        ),
+        (
+            "`waiting_you`＋`gate`，關卡標推上去前看 `.github/` 的改動",
+            gate("ci-ok"),
         ),
         (
             "`waiting_you`＋`wrap_up`，關卡標收尾",

@@ -129,7 +129,7 @@ fn where_is(db: &Path, job: JobId) -> (String, i64) {
     (step, version)
 }
 
-/// 每格交「過」時帶的東西：寫計畫交完成條件、取回改動交改了幾行與改到哪個檢查設定、審程式交逐條結果、拆子工作交清單。
+/// 每格交「過」時帶的東西：寫計畫交完成條件、取回改動交改了幾行、改到哪個檢查設定與 `.github/` 的指紋（空的＝沒改到）、審程式交逐條結果、拆子工作交清單。
 fn passed(step: &str, run: u64) -> Event {
     let mut facts = BTreeMap::new();
     let mut report = Report::default();
@@ -144,6 +144,7 @@ fn passed(step: &str, run: u64) -> Event {
         "collect" => {
             facts.insert("changed_lines".to_string(), Value::Int(10));
             facts.insert("guarded".to_string(), Value::Str(String::new()));
+            facts.insert("ci_files".to_string(), Value::Str(String::new()));
         }
         // 幾行都審：A 停在核准合併時審程式在身後、跑過了。
         "code-review" => {

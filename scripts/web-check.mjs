@@ -637,7 +637,9 @@ const onBoardJob = (j) => j.place === 'this_week' || unreadable(j);
 // 落在等你組或晚點提醒（不會收進指揮線的攤開處）。
 const waitsYou = (j) => unreadable(j) || (YOU_STATES.includes(j.state) && typeof j.you?.kind === 'string');
 const catOf = (j) => (unreadable(j) ? 'unreadable' : waitsYou(j) ? j.you.kind : 'general');
-const PANEL_TABS = ['plan', 'review', 'mockup', 'tests', 'outputs'];
+// 面板的欄位名 → 分頁的鍵；沒寫的兩個同名。
+const PANEL_TABS = ['plan', 'review', 'ci_files', 'mockup', 'tests', 'outputs'];
+const TAB_KEY = { ci_files: 'ci' };
 
 // 每列〔看摘要〕打開的面板該長什麼樣：只讀假資料與面板假資料原文。
 // 列：本週（加讀不出來的）有 B10 的工作，收進指揮線攤開處的子工作沒有〔看摘要〕不算；改版報告每份一列。
@@ -649,7 +651,7 @@ function expectedPanels(fx, panels) {
     if (!onBoardJob(j) || !j.buttons?.B10) continue;
     if (j.parent && board.has(j.parent.id) && !waitsYou(j)) continue;
     const p = panels?.jobs && Object.hasOwn(panels.jobs, String(j.id)) ? panels.jobs[String(j.id)] : null;
-    const tabs = p ? ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] !== undefined), ...(p.chat !== null && p.chat !== undefined ? ['chat'] : [])] : ['sum'];
+    const tabs = p ? ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] !== undefined).map((k) => TAB_KEY[k] ?? k), ...(p.chat !== null && p.chat !== undefined ? ['chat'] : [])] : ['sum'];
     rows.push({ kind: 'job', id: j.id, key: `job:${j.id}`, title: j.title, tabs, cat: catOf(j), list: j.buttons, panel: p });
   }
   for (const r of s.revisions) {
@@ -2867,6 +2869,43 @@ async function checkFixes(browser, srvUrl, doc) {
       return bad;
     });
   }
+  // 推上去前看一眼（#473）：卡上看得到改了哪些檔、留意的行、前 40 行；〔看全文〕切到整份；面板上的改動不是最新那份時兩顆都按不下去。
+  await add(at('normal'), '推上去前看一眼', async (page) => {
+    const ci = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'panels', 'normal.json'), 'utf8')).jobs[473].ci_files;
+    const bad = [];
+    const foot = (code) => `#panel .pf button[data-button="${code}"]`;
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto(at('normal'), { waitUntil: 'load' });
+      if (!(await waitReady(page)) || !(await openJob(page, 473))) return [...bad, `寬 ${width} 473 的面板沒打開`];
+      const text = await page.textContent('#panel .pb');
+      for (const want of [...ci.files.map((f) => f.path), ...ci.hot.map((x) => x.text), '沒列出來不代表一定安全']) if (!text.includes(want)) bad.push(`寬 ${width} 卡上看不到「${want}」`);
+      const lines = () => page.$$eval('#panel .cidiff > div', (els) => els.map((e) => e.textContent));
+      const head = await lines();
+      if (head.length !== 40) bad.push(`寬 ${width} 卡上放了 ${head.length} 行改動，該是 40`);
+      await shot(page, `ci-files-${width}`);
+      await page.click('#panel [data-more="ci"]');
+      if (!(await appear(page, '#panel [data-tab="ci"][aria-selected="true"]'))) { bad.push(`寬 ${width} 按〔看全文〕沒切到「改動全文」`); continue; }
+      const all = await lines();
+      const changed = ci.diff.split('\n').filter((l) => /^[+-](?![+-]{2} )/.test(l));
+      for (const l of changed) if (!all.includes(l)) bad.push(`寬 ${width}「改動全文」少了「${l}」`);
+      if (!(await page.$(`${foot('B73')}:not([disabled])`)) || !(await page.$(`${foot('B77')}:not([disabled])`))) bad.push(`寬 ${width} 看得到全文時〔看過了，推上去〕〔退回重改〕該按得下去`);
+      await shot(page, `ci-files-full-${width}`);
+    }
+    // 整包已經是新的那份、面板抓回來的還是舊的。
+    await page.route('**/api/panel?*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      body.panel.ci_files.sha = '舊的那份';
+      await r.fulfill({ response: res, json: body });
+    });
+    await page.goto(at('normal'), { waitUntil: 'load' });
+    if (!(await waitReady(page)) || !(await openJob(page, 473))) return [...bad, '473 的面板沒打開（舊的那份）'];
+    for (const code of ['B73', 'B77']) if (!(await page.$(`${foot(code)}[disabled]`))) bad.push(`面板上是舊的改動，${code} 還按得下去`);
+    if (!(await page.textContent('#panel .pf')).includes('內容還在更新')) bad.push('按不下去時沒寫為什麼');
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
   // 第 16 件：〔送意見〕送出後切到對話分頁，最後一則是剛送的字。
   await add(at('normal'), '送意見後看得到', async (page) => {
     await page.click('#board [data-job="414"] button[data-button="B10"]');
@@ -3006,8 +3045,8 @@ const outDir = () => resolve(arg('--out') ?? join(REPO, 'target', 'web-shots'));
 const shot = (page, name) => snap(page, { path: join(outDir(), `tryout-${name}.png`), fullPage: false });
 // 左欄收成窄條時每項的兩個字（目標另外算：目標字的前兩個字）。照規格寫死一份，畫面那份在 side.js。
 const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', notes: '記下', reports: '回報', digest: '整理', quiz: '考題', course: '課程', checks: '檢討', plan: '規劃', review: '回顧' };
-// 總表〔看摘要〕在這七類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
-const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停' };
+// 總表〔看摘要〕在這八類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
+const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
 const GRANT_SAY = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
@@ -3016,7 +3055,7 @@ const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒
 const NO_ASKS_SAY = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
 // 停在五種關卡、AI 沒寫那句時列上寫的（格式說明 `asks` 那格；這裡另抄一份，畫面改錯才比得出來）。
 const GATE_SAY = {
-  confirm_direction: '方向寫好了，等你確認', confirm_start: '要改什麼寫好了，等你按開始', scope: '超出小修範圍，先停下了', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
+  confirm_direction: '方向寫好了，等你確認', confirm_start: '要改什麼寫好了，等你按開始', scope: '超出小修範圍，先停下了', ci_files: '改到 GitHub 自動跑的設定，推上去前等你看', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
   first_take: '初步看法寫好了，等你看', merge: '做完了，等你決定要不要合併',
 };
 const JUST_STARTED_SAY = '剛開始，AI 還沒回報在做什麼';
