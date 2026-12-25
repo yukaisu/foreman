@@ -10,7 +10,7 @@ import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.j
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
 import {
   answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
-  prTag, retryOf,
+  prTag, retryOf, tell,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
@@ -479,11 +479,11 @@ function criteriaEditor(job, ctx, rs, b) {
     input: () => {
       const items = draft(k).split('\n').map((l) => l.trim()).filter(Boolean);
       if (!items.length) {
-        fill(rs.res, '至少要寫一條完成條件');
+        tell(rs, '至少要寫一條完成條件');
         return null;
       }
       if (!draft(why).trim()) {
-        fill(rs.res, '先寫一句為什麼要改再送');
+        tell(rs, '先寫一句為什麼要改再送');
         return null;
       }
       return { items, reason: draft(why).trim() };
@@ -728,7 +728,7 @@ function textBox(key, label, placeholder) {
 // 送一段話：空白不送，旁邊寫一句。
 const textInput = (key, rs) => () => {
   if (draft(key).trim()) return { text: draft(key).trim() };
-  fill(rs.res, '先寫一句再送');
+  tell(rs, '先寫一句再送');
   return null;
 };
 
@@ -936,7 +936,7 @@ function copyRaw(jobId, raw, rs) {
 // 底部按鈕區：照類別放會改東西的按鈕；結果字、停用原因、原因框都在這裡，按鈕按完不見了也看得到「完成」。
 // entry 是這件面板內容的快取（見 loadEntry）：還沒抓好時 NEEDS_PANEL 那幾顆按不動。
 function actionFoot(job, ctx, entry = null) {
-  const rs = rowState(job.id);
+  const rs = rowState(job.id, { hints: true });
   const slot = slotOf(job);
   const isYou = slot === 'you' || slot === 'snoozed';
   const kind = isYou ? kindOf(job) : null;
@@ -1160,10 +1160,9 @@ function actionFoot(job, ctx, entry = null) {
   const why = whyLine(rs);
   return [
     extra.length ? extra : null,
-    btns.length ? h('div', { class: 'r' }, btns) : null,
-    rs.below,
+    btns.length ? h('div', { class: 'r over' }, btns, rs.below) : rs.below,
     why ? h('div', { class: 'r' }, why) : null,
-    rs.res.textContent ? h('div', { class: 'r' }, rs.res) : rs.res,
+    rs.res.textContent || rs.res.dataset.room ? h('div', { class: 'r' }, rs.res) : rs.res,
     notes.length && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled && x.dataset.button !== 'B75') ? notes.map(footNote) : null,
   ];
 }

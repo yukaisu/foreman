@@ -215,6 +215,17 @@ export function dropFilled(key) {
   if (filled.has(key)) setDraft(key, '');
 }
 
+// 按第一下時收掉同一件上一次的「完成」與「內容剛更新」：跟〔確定…？〕並排會以為這一顆已經送出。
+// 只是看不見，位置留著（was）：整行拿掉的話按鈕會往下掉，原地再按一下就按到別顆。
+// 「先寫一句再送」這種提示也記進來：只寫在畫面上的話，一重畫整行不見，按鈕就往下掉。
+export function hint(jobOrScope, text) {
+  results.set(typeof jobOrScope === 'number' ? `job:${jobOrScope}` : jobOrScope, { code: null, phase: 'hint', text });
+}
+function clearSaid(key) {
+  const r = results.get(key);
+  if (r?.phase === 'ok' || r?.phase === 'hint' || r?.text === CHANGED_TEXT) results.set(key, { code: r.code, phase: 'gone', text: '', was: r.text, look: r.phase });
+}
+
 function actionOf(code, action) {
   const list = ACTIONS[code];
   if (!list) throw new Error(`${code} 不是會送出的按鈕`);
@@ -247,6 +258,7 @@ export async function press(me) {
   let reason = null;
   if (me.reason) {
     if (!isArmed(me)) {
+      clearSaid(scopeOf(me));
       armed = { id, at: deps.now(), last: deps.now(), timed: false };
       deps.redraw();
       return 'armed';
@@ -259,8 +271,7 @@ export async function press(me) {
       return 'need_reason';
     }
   } else if (twice && !isArmed(me)) {
-    // 上一次寫的「內容剛更新」已經看過了，不跟〔確定…？〕並排。
-    if (results.get(scopeOf(me))?.text === CHANGED_TEXT) results.delete(scopeOf(me));
+    clearSaid(scopeOf(me));
     armed = { id, at: deps.now(), last: deps.now(), timed: true, seen: seenOf(me), code: me.code, scope: scopeOf(me), job: me.job ?? null };
     deps.later(() => {
       if (armed?.id === id && deps.now() - armed.at >= ARM_MS) {
@@ -285,7 +296,7 @@ export async function press(me) {
   const body = { format: 4, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
   const key = scopeOf(me);
   pending.add(id);
-  for (const [k, r] of results) if (k !== key && r.phase === 'ok') results.delete(k);
+  for (const [k, r] of results) if (k !== key && ['ok', 'gone', 'hint'].includes(r.phase)) results.delete(k);
   // 同一件改按了別顆：原本在等第二下的那顆就算了，不然這顆成功讓版本加一，會被當成換版、蓋掉「完成」。
   if (armed?.timed && armed.scope === key) armed = null;
   results.set(key, { code: me.code, phase: 'pending', text: '處理中…' });

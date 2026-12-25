@@ -10,6 +10,8 @@
 //   打到一半的字：回應回來重畫後，對話框的字與游標、搜尋框的字與過濾後的列都還在。
 // 〔做到好〕（寬 1000、500，checkThrough）：第一下的確認句、連點不送、送出後原位置再點按不到〔停〕、停在合併的原因；--foreman 那種在方向確認那張卡上真的按一次再按〔停〕。
 // 按到一半剛好收到新資料（checkHeld，滑鼠、手指、空白鍵）：按住時不重畫、放開後那一下照算；同意類的按鈕內容剛換過就不送、寫一句；那句寬 1000、500 各截一張 held-changed-*.png。
+// 原地按兩下（寬 1000、1280、1920、390，checkInPlace）：要按兩下的每一種，用真的滑鼠座標按第一下，按鈕的位置與大小不變、原地第二下還是同一顆；
+//   旁邊已經有上一次的字、上一列的框還開著、字最長時也一樣。act.js 的 TWICE 有任何一項沒按到就紅。
 // 面板的複製（只在寬 1000，checkPanelCopy）：〔複製路徑〕〔複製原文〕的結果字重畫後還在、不帶到別件。
 // 收尾（只在寬 1000，checkWrap）：〔帶我討論〕〔討論結果〕複製到什麼、複製不了時怎麼辦、〔合併〕按兩下才送；--foreman 那種把複製到的指令真的拿去跑。
 // 試用時找到的畫面錯誤（只在寬 1000，checkFixes）：配對列、左欄與面板各自捲動、按了沒反應的鈕寫得出原因這些，每件一條。
@@ -55,7 +57,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
-import { CONFIRM_GAP_MS, NEXT_QUESTION_MS } from '../web/js/act.js';
+import { CONFIRM_GAP_MS, NEXT_QUESTION_MS, TWICE } from '../web/js/act.js';
 import { stoppedBecause } from '../web/js/text.js';
 import { NEEDS_PANEL } from '../web/js/views.js';
 
@@ -478,7 +480,7 @@ async function countBoard(page, want, label) {
 // 剛打開時：分頁標題、總表件數、左欄件數與黃點、〔選單〕黃點、等你組順序、模式標示。
 // 各項比了幾筆，印在結尾那行：數字是 0 就代表那項檢查空轉。
 // 「這一份情境有沒有比到」不能拿它的前後差來看：好幾份同時跑，別份比到的也會加進來。要看單獨一份的，像 week、pick 那樣各份自己數再加進來。
-const seen = { lists: 0, listJumps: 0, listPresses: 0, menu: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0, held: 0 };
+const seen = { lists: 0, listJumps: 0, listPresses: 0, menu: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0, held: 0, placed: 0, placedOf: '' };
 
 async function checkFresh(page, want, width, order) {
   const got = await page.evaluate(() => ({
@@ -1710,6 +1712,420 @@ async function checkHeld(browser, base, out) {
   return { bad, consoleErrors };
 }
 
+// 要按兩下的按鈕，按完第一下手不用動，原地再按就是同一顆（checkInPlace）。
+// 用真的滑鼠座標按，不用 locator.click：它會自己找到移走的按鈕，位移就看不出來。頁面的時鐘停住再往前撥，不等真的 0.7 秒。
+// 1280、1920 是電腦常見寬度，1000 是版面收窄前，390 是手機：按鈕擠不擠得下、面板往上還是往下長都跟寬度有關。
+const PLACE_WIDTHS = [1000, 1280, 1920, 390];
+// 一個瀏覽器裡同時開幾頁：2026-12-26 單獨跑 8 頁約 18 秒、6 頁約 28 秒。電腦換了、開始有頁等到逾時才調小。
+const PLACE_AT_ONCE = 8;
+const HINT_SAY = '先寫一句再送';
+const LONG_BAD = '控制程式說這件剛剛被另一個動作改過，請先重新整理再看一次，還是不行就到終端機看紀錄再決定';
+// 沒寫字就送不出去的；〔退回去修〕看原因框是不是已經先填好。其他的原地按兩下剛好送一次。
+const NEEDS_WORDS = new Set(['B23', 'B44 放棄', 'B70']);
+
+async function openPlace(browser, base, f, width, tweak = null) {
+  const got = await openPage(browser, width, `${base}?f=${f}`, {
+    expectNet: true, // 有幾份假資料沒有面板內容，打開會是 404
+    before: async (page) => {
+      page.setDefaultTimeout(SLOW_MS);
+      // 送出在頁面裡就攔下：按下去的那一刻就數得到，不必等網路。給了 __answer 照它回，沒給當成斷線。
+      await page.addInitScript(() => {
+        const real = window.fetch;
+        window.__sent = [];
+        window.__reading = 0; // 還有幾份面板內容沒讀完
+        window.__answer = null;
+        window.fetch = async (url, init) => {
+          const path = new URL(url, location.href).pathname;
+          if (path.endsWith('/api/home')) {
+            const res = await real(url, init);
+            window.__jobs = (await res.clone().json()).jobs;
+            return res;
+          }
+          if (path.endsWith('/api/panel')) {
+            window.__reading++;
+            try {
+              const res = await real(url, init);
+              return new Response(await res.text(), res);
+            } finally {
+              window.__reading--;
+            }
+          }
+          if (!path.endsWith('/api/press')) return real(url, init);
+          const body = JSON.parse(init.body);
+          if (body.action !== 'job_seen') window.__sent.push(body.button);
+          const reply = body.action === 'job_seen' ? { format: 4, ok: false, error: 'refused', reason: 'not_now' } : window.__answer?.(body);
+          if (!reply) throw new TypeError('斷線');
+          return new Response(JSON.stringify(reply), { headers: { 'content-type': 'application/json' } });
+        };
+      });
+      if (tweak) {
+        await page.route('**/api/home*', async (r) => {
+          const res = await r.fetch();
+          const snap = await res.json();
+          tweak(snap);
+          await r.fulfill({ response: res, json: snap });
+        });
+      }
+    },
+  });
+  const { page } = got;
+  if (!(await waitReady(page))) throw new Error('頁面沒畫完');
+  let ms = await page.evaluate(() => Date.now());
+  const pass = (n) => page.clock.setFixedTime((ms += n));
+  await pass(0);
+  await page.evaluate(async (twice) => {
+    const act = await import('/js/act.js');
+    const { redraw } = await import('/js/main.js');
+    const tick = () => new Promise((ok) => { setTimeout(ok, 0); });
+    const seenEl = (e) => !!e && e.getClientRects().length > 0;
+    const p = (window.__place = {
+      act, redraw, tick,
+      // 頁頂的提醒先收起來：手機寬時它長到蓋住面板底部的按鈕，那是另一回事。
+      clear: () => { for (let e; (e = document.querySelector('#sys [data-fold]')); ) e.click(); },
+      close: () => [...document.querySelectorAll('#panel .close, #panel .back')].find(seenEl)?.click(),
+      unfold: () => [...document.querySelectorAll('#board button')].find((e) => e.textContent === '全部攤開')?.click(),
+      // 等面板內容讀完、畫上去：內容晚到時面板會變高，按鈕本來就會跟著動。
+      read: async () => {
+        for (let i = 0; window.__reading; i++) {
+          if (i === 2000) throw new Error('面板一直沒讀完');
+          await tick();
+        }
+        for (let i = 0; i < 5; i++) await tick();
+      },
+      open: async (id) => {
+        document.querySelector(`#board [data-job="${id}"] [data-button="B10"], #wrap [data-job="${id}"] [data-button="B10"]`).click();
+        await p.read();
+        await Promise.all([...document.querySelectorAll('#panel img')].map((e) => e.decode().catch(() => {})));
+      },
+      // 這顆是 TWICE 的哪一項；不用按兩下、按不動、看不到的回 null。
+      item: (e) => {
+        if (e.disabled || !seenEl(e)) return null;
+        const c = e.dataset.button;
+        const v = e.type === 'checkbox' ? (e.checked ? '' : `${c} 勾上`) : `${c} ${e.textContent}`;
+        return [c, v].find((x) => twice.includes(x)) ?? null;
+      },
+      // 這一區要按兩下的。sig 一樣的是同一種排法：同一區、同一顆、那排按鈕也相同（總表另分是不是組裡最後一列，框會不會被切掉看它）。停用原因不算，另有一輪專驗很長的。
+      list: (zone, job) => [...document.querySelectorAll(`${zone} [data-button]`)].filter(p.item).map((e) => {
+        const id = job ?? Number(e.closest('[data-job]').dataset.job);
+        const foot = zone === '#panel .pf';
+        const around = foot ? document.querySelectorAll('#panel .pf :is([data-button],textarea)') : e.closest('.acts, .r, .right').children;
+        const last = !foot && !e.closest('.row')?.nextElementSibling;
+        const sel = `${zone} ${foot ? '' : `[data-job="${id}"] `}[data-button="${e.dataset.button}"]${e.dataset.to ? `[data-to="${e.dataset.to}"]` : ''}${e.type === 'checkbox' ? '[type="checkbox"]' : ''}`;
+        return { zone, id, item: p.item(e), sel, sig: JSON.stringify([zone, p.item(e), last, [...around].map((x) => x.dataset.button ?? x.className)]) };
+      }),
+      box: (sel) => { const r = document.querySelector(sel)?.getBoundingClientRect(); return r?.width ? [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 10) / 10) : null; },
+      // 先做出上一次的結果，走真的那條路。job 是手上那包裡的那件。
+      before: async (kind, id) => {
+        act.resetAct();
+        const job = window.__jobs.find((j) => j.id === id);
+        if (kind === '完成' || kind === '沒成功') {
+          window.__answer = () => (kind === '完成' ? { format: 4, ok: true, job } : { format: 4, ok: false, error: 'server', raw: window.__long });
+          await act.press({ code: 'B56', key: 'place', job, input: {} });
+          window.__answer = null;
+        } else if (kind === '剛更新') await act.press({ code: 'B57', job: { ...job, version: job.version - 1 } });
+        else if (kind === '提醒') act.hint(id, window.__hint);
+        redraw();
+      },
+      // 跳出來的框有沒有被外面那幾層切掉、四個角點不點得到。
+      cut: () => {
+        const box = document.querySelector('.over > :is(.reason, .pop)');
+        if (!box) return null;
+        const r = box.getBoundingClientRect();
+        for (let n = box.parentElement; n && n !== document.body; n = n.parentElement) {
+          if (getComputedStyle(n).overflowY === 'visible') continue;
+          const o = n.getBoundingClientRect();
+          if (r.top < o.top - 1 || r.bottom > o.bottom + 1) return `被 .${n.className} 切掉`;
+        }
+        if (r.left < 0 || r.right > document.documentElement.clientWidth) return '超出畫面左右';
+        for (const [x, y] of [[r.left + 4, r.top + 4], [r.right - 4, r.top + 4], [r.left + 4, r.bottom - 4], [r.right - 4, r.bottom - 4]]) {
+          if (y < 0 || y > innerHeight) continue;
+          const top = document.elementFromPoint(x, y);
+          if (!box.contains(top) && !top?.closest('.top')) return `被 .${top?.className} 蓋住`;
+        }
+        return null;
+      },
+    });
+  }, [...TWICE]);
+  await page.evaluate(([long, hint]) => { window.__long = long; window.__hint = hint; }, [LONG_BAD, HINT_SAY]);
+  await page.evaluate(() => { window.__place.clear(); window.__place.close(); window.__place.unfold(); });
+  return { ...got, pass };
+}
+
+// 對 sel 那顆原地按兩下，對不上的寫進 no。gone：按第一下就該看不到的字；stays：還沒看過、不能收的字。
+async function pressInPlace({ page, pass }, { sel, item }, no, { gone = null, stays = null, wait = 5000 } = {}) {
+  await pass(wait); // 離上一顆夠久：不會被當成連點，剛換版的 0.6 秒也過了
+  const at = await page.evaluate(async (s) => {
+    const e = document.querySelector(s);
+    if (!e) return null;
+    e.scrollIntoView({ block: 'nearest' });
+    // 頁頂那條黏在上面：捲到它底下的再捲下來。
+    const top = document.querySelector('.top').getBoundingClientRect().bottom;
+    if (e.getBoundingClientRect().top < top) scrollBy(0, e.getBoundingClientRect().top - top - 8);
+    window.__sent.length = 0;
+    return window.__place.box(s);
+  }, sel);
+  if (!at) return no('量不到位置');
+  const mid = [at[0] + at[2] / 2, at[1] + at[3] / 2];
+  await page.mouse.click(...mid);
+  await pass(700);
+  const got = await page.evaluate(async ([s, x, y, gone]) => {
+    await window.__place.tick();
+    const e = document.querySelector(s);
+    const hit = document.elementFromPoint(x, y);
+    const foot = document.querySelector('#panel .pf');
+    const res = [...document.querySelectorAll('.res[data-room]')];
+    return {
+      box: window.__place.box(s), same: !!hit && (e.contains(hit) || e.closest('label')?.contains(hit) === true), on: hit?.textContent.slice(0, 20),
+      armed: e.type === 'checkbox' ? !!document.querySelector('#panel .pop .confirm') : e.classList.contains('confirm'),
+      empty: document.querySelector('.reason input')?.value === '' || (e.dataset.button === 'B70' && !foot.querySelector('textarea:not(.crit-edit *)').value.trim()),
+      cut: window.__place.cut(), sent: window.__sent.length, text: [...document.querySelectorAll('.res')].map((r) => r.textContent),
+      shown: !!gone && res.some((r) => getComputedStyle(r, '::after').visibility !== 'hidden'),
+    };
+  }, [sel, ...mid, gone]);
+  if (JSON.stringify(got.box) !== JSON.stringify(at)) no(`按第一下後位置與大小從 ${at} 變成 ${got.box}`);
+  if (!got.armed) no('按第一下後沒變成〔確定…？〕');
+  if (!got.same) no(`原地是「${got.on}」，不是同一顆`);
+  if (got.sent) no(`按第一下就送了 ${got.sent} 次`);
+  if (got.cut) no(`跳出來的框${got.cut}`);
+  if (gone && (got.shown || got.text.some((t) => t.includes(gone)))) no(`按第一下後還看得到「${gone}」`);
+  if (stays && !got.text.some((t) => t.includes(stays))) no(`按第一下後「${stays}」不見了，還沒看過`);
+  await page.mouse.click(...mid);
+  const sent = await page.evaluate(async () => {
+    for (let i = 0; i < 5; i++) await window.__place.tick(); // 等這次的回應寫完，才不會寫到下一顆上
+    return window.__sent.length;
+  });
+  if (NEEDS_WORDS.has(item) && !got.empty) no('沒有要寫字的格子，或裡面已經有字');
+  const want = got.empty ? 0 : 1;
+  if (sent !== want) no(`原地按兩下送了 ${sent} 次，該是 ${want} 次`);
+}
+
+export async function checkInPlace(browser, base) {
+  const bad = [];
+  const consoleErrors = [];
+  const hit = new Map(PLACE_WIDTHS.map((w) => [w, new Set()])); // 每種寬度真的按到了 TWICE 的哪幾項
+  let pressed = 0;
+  const run = async (tasks) => {
+    const left = [...tasks];
+    await Promise.all(Array.from({ length: PLACE_AT_ONCE }, async () => {
+      while (left.length) {
+        const { name, f, width, tweak, go } = left.shift();
+        const no = (s) => bad.push(`原地按兩下，寬 ${width}，${name}：${s}`);
+        let at = null;
+        try {
+          at = await openPlace(browser, base, f, width, tweak);
+          await go(at, no);
+        } catch (e) {
+          no(String(e?.message ?? e).split('\n')[0]);
+        }
+        if (!at) continue;
+        consoleErrors.push(...at.consoleErrors.map((e) => `${name}：${e}`));
+        await at.page.close();
+      }
+    }));
+  };
+  // 按一顆、記下按過哪一項。
+  const press = async (at, width, one, no, opts) => {
+    await pressInPlace(at, one, no, opts);
+    hit.get(width).add(one.item);
+    pressed++;
+  };
+  const list = (page, zone, id) => page.evaluate(([z, i]) => window.__place.list(z, i), [zone, id]);
+  const show = (page, zone, id) => page.evaluate(([z, i]) => (z === '#panel .pf' ? window.__place.open(i) : window.__place.close()), [zone, id]);
+  // 一顆按五輪：旁邊沒有字，與旁邊已經有上一次的各種字。1280、1920 面板跟 1000 差不多寬，後三種字只在 1000 與 390 按，整段才壓得在 20 秒上下。
+  const rounds = async (at, width, one, no) => {
+    const { page } = at;
+    const label = `${one.id} 的 ${one.item}（${one.zone === '#panel .pf' ? '面板' : one.zone === '#wrap' ? '「收尾」' : '總表'}）`;
+    for (const [before, want, how] of [
+      [null], ['完成', '完成', 'gone'],
+      ...(width === 1000 || width === 390 ? [['沒成功', LONG_BAD, 'stays'], ['剛更新', CHANGED_SAY, 'gone'], ...(one.zone === '#panel .pf' ? [['提醒', HINT_SAY, 'gone']] : [])] : []),
+    ]) {
+      const say = (s) => no(`${label}${before ? `，旁邊已經有「${before}」` : ''}：${s}`);
+      await page.evaluate(([k, i]) => window.__place.before(k, i), [before, one.id]);
+      if (before) {
+        const where = await page.evaluate((t) => Object.fromEntries(['#board', '#panel .pf'].map((z) => [z, [...document.querySelectorAll(`${z} .res`)].some((r) => r.textContent.includes(t))])), want);
+        if (one.zone !== '#wrap' && !where[one.zone]) say('沒做出那句字，這輪等於沒驗');
+        if (before === '提醒' && where['#board']) say('總表那列也寫了，那裡沒有格子可寫');
+      }
+      await press(at, width, one, say, how ? { [how]: want } : {});
+    }
+  };
+
+  // 先在寬 1000 把每份假資料的每張卡打開，找出所有要按兩下的；排法相同的只留一顆，由它代表。
+  const found = [];
+  // 從工作少的假資料挑起：同一種排法在兩份都有時按少的那份，重畫快得多（最大的那份有一千多件）。
+  const size = new Map();
+  for (const f of await fixtureNames()) size.set(f, JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${f}.json`), 'utf8')).snapshot?.jobs?.length ?? 0);
+  const names = [...size.keys()].sort((a, b) => size.get(a) - size.get(b));
+  // 件數多的那份分幾頁找，不然全部等它一份。
+  await run(names.flatMap((f) => {
+    const parts = Math.ceil((size.get(f) || 1) / 200);
+    return Array.from({ length: parts }, (_, part) => ({
+      name: `找 ${f} 裡要按兩下的`, f, width: PLACE_WIDTHS[0],
+      go: async ({ page }) => {
+        const got = await page.evaluate(async ([n, k]) => {
+          const p = window.__place;
+          const all = k ? [] : [...p.list('#board'), ...p.list('#wrap')];
+          const ids = [...new Set([...document.querySelectorAll(':is(#board, #wrap) [data-job] [data-button="B10"]')].map((e) => Number(e.closest('[data-job]').dataset.job)))];
+          for (const id of ids.filter((_, i) => i % n === k)) {
+            await p.open(id);
+            all.push(...p.list('#panel .pf', id));
+          }
+          return all;
+        }, [parts, part]);
+        found.push(...got.map((x) => ({ f, ...x })));
+      },
+    }));
+  }));
+  found.sort((a, b) => names.indexOf(a.f) - names.indexOf(b.f) || a.id - b.id); // 哪頁先讀完不影響留下哪一顆
+  const picked = [...new Map(found.toReversed().map((x) => [x.sig, x])).values()].reverse();
+
+  const tasks = [];
+  const add = (name, f, go, { tweak, widths = PLACE_WIDTHS } = {}) => {
+    for (const width of widths) tasks.push({ name, f, width, tweak, go: (at, no) => go(at, no, width) });
+  };
+  for (const f of names) {
+    const mine = picked.filter((x) => x.f === f);
+    for (let i = 0; i < mine.length; i += 6) {
+      add(f, f, async (at, no, width) => {
+        for (const one of mine.slice(i, i + 6)) {
+          await show(at.page, one.zone, one.id);
+          await rounds(at, width, one, no);
+        }
+      });
+    }
+  }
+
+  // 字最長的：步驟名 9 個字、〔這幾句不用了，合併〕、停用原因折成兩行。
+  const words = (id) => (snap) => {
+    const job = snap.jobs.find((j) => j.id === id);
+    job.words = ['先別合，還要加匯出', '欄位也要'].map((text, i) => ({ at: job.changed_at + i, text }));
+    job.buttons.B24.check = { ...(job.buttons.B24.check ?? {}), said: 77 };
+  };
+  const longest = [
+    ['步驟名很長', 'trouble', 467, (snap) => Object.assign(snap.jobs.find((j) => j.id === 467).you.detail, { step: '拍改完的畫面給你看', skip: 'step' }), '拍改完的畫面給你看'],
+    ['還有話沒照做的合併卡', 'normal', 416, words(416), '這幾句不用了，合併'],
+    ['還有話沒照做、有別人推的合併卡', 'trouble', 465, words(465), '這幾句不用了，合併'],
+    ['停用原因很長', 'trouble', 465, (snap) => { snap.jobs.find((j) => j.id === 465).buttons.B22 = { can: false, why: '這裡放一個很長很長、一行一定放不下、會折成兩行的停用原因，看按鈕會不會跟著動' }; }, '會折成兩行'],
+  ];
+  for (const [name, f, id, tweak, must] of longest) {
+    add(name, f, async (at, no, width) => {
+      await show(at.page, '#panel .pf', id);
+      if (!(await at.page.textContent('#panel .pf')).includes(must)) return no(`面板底部沒有「${must}」，這輪等於沒驗`);
+      for (const one of await list(at.page, '#panel .pf', id)) await rounds(at, width, one, no);
+    }, { tweak });
+  }
+  // 手機寬、按鈕排貼在螢幕底的那張：原因框整個看得到、打得了字。
+  add('按鈕排貼在螢幕底時的原因框', 'normal', async ({ page }, no) => {
+    await show(page, '#panel .pf', 416);
+    if ((await page.evaluate(() => getComputedStyle(document.querySelector('#panel .pf [data-button="B26"]').closest('.r')).position)) !== 'sticky') no('按鈕排沒有貼在螢幕底，這條等於沒驗');
+    await page.click(footBtn('B26'));
+    const r = await page.locator('#panel .pf .reason').boundingBox();
+    if (r.x < 0 || r.y < 0 || r.x + r.width > 390 || r.y + r.height > HEIGHT) no(`原因框超出畫面：${JSON.stringify(r)}`);
+    const input = await page.locator('#panel .pf .reason input').boundingBox();
+    await page.mouse.click(input.x + input.width / 2, input.y + input.height / 2);
+    await page.keyboard.press('End');
+    await page.keyboard.type('改短');
+    if (!(await page.inputValue('#panel .pf .reason input')).endsWith('改短')) no('點原因框打不了字');
+  }, { tweak: words(416), widths: [390] });
+
+  // 真的先按別顆：沒寫字按〔送回去修〕這類、完成條件沒填好就送，旁邊留著一句提醒；再對同一張卡要按兩下的原地按。
+  const tap = (page, sel) => page.evaluate(async (s) => {
+    const all = document.querySelectorAll(s);
+    all[all.length - 1].click();
+    await window.__place.tick();
+  }, sel);
+  const CRIT = ['至少要寫一條完成條件', '先寫一句為什麼要改再送'];
+  for (const [f, id, first, then, hints] of [
+    ['trouble', 464, 'B77', 'B23', [HINT_SAY]], ['trouble', 463, 'B77', 'B23', [HINT_SAY]], ['trouble', 465, 'B77', 'B23', [HINT_SAY]],
+    ['normal', 412, 'B70', 'B14', [HINT_SAY]], ['normal', 412, 'B71', 'B14', CRIT], ['trouble', 469, 'B71', 'B23', CRIT],
+  ]) {
+    add(`${id} 先按 ${first} 再按 ${then}`, f, async (at, no, width) => {
+      const { page } = at;
+      await show(page, '#panel .pf', id);
+      if (first === 'B71') await tap(page, '#panel [data-button="B71"]');
+      for (const hint of hints) {
+        if (first === 'B71') {
+          await page.fill(`#panel [data-draft="crit:${id}"]`, hint === CRIT[0] ? '' : '看得到庫存');
+          await page.fill(`#panel [data-draft="critwhy:${id}"]`, '');
+        }
+        await at.pass(5000);
+        await tap(page, footBtn(first));
+        if (first === 'B70') {
+          // 〔退回重寫〕自己要按兩下，第二下才發現沒寫字。
+          await at.pass(700);
+          await tap(page, footBtn(first));
+        }
+        if (!(await page.textContent('#panel .pf')).includes(hint)) no(`按了 ${first} 沒寫「${hint}」`);
+        await page.evaluate(() => window.__place.redraw());
+        if (!(await page.textContent('#panel .pf')).includes(hint)) no(`重畫後「${hint}」不見了，按鈕會跟著掉`);
+        if ((await page.textContent('#board')).includes(hint)) no(`總表那列也寫了「${hint}」，那裡沒有格子可寫`);
+        if (await page.$('#panel [data-tab="chat"]')) {
+          const now = await page.getAttribute('#panel [data-tab][aria-selected="true"]', 'data-tab');
+          await tap(page, '#panel [data-tab="chat"]');
+          if ((await page.textContent('#panel')).includes(hint)) no(`對話分頁也寫了「${hint}」`);
+          await tap(page, `#panel [data-tab="${now}"]`);
+        }
+        await press(at, width, { sel: footBtn(then), item: then }, no, { gone: hint });
+      }
+    });
+  }
+  // 總表：上面一列剛按過、它的框還開著，再按下面一列，下面那列不能動。
+  for (const [f, item, up, down] of [['normal', 'B83 做到好', 470, 414], ['review', 'B44 放棄', 460, 418], ['planning', 'B44 放棄', 472, 470]]) {
+    add(`總表先按 ${up} 再按 ${down} 的 ${item}`, f, async (at, no, width) => {
+      const { page } = at;
+      const sel = (id) => `#board [data-job="${id}"] [data-button="${item.slice(0, 3)}"]${item.startsWith('B44') ? '[data-to="dropped"]' : ''}`;
+      if (!(await page.evaluate(([a, b]) => document.querySelector(a).getBoundingClientRect().top < document.querySelector(b).getBoundingClientRect().top, [sel(up), sel(down)]))) no(`${up} 不在 ${down} 上面，這條等於沒驗`);
+      await tap(page, sel(up));
+      if (!(await page.$(`#board [data-job="${up}"] .over > :is(.reason, .pop)`))) no(`${up} 按第一下沒跳出框`);
+      await press(at, width, { sel: sel(down), item }, no, { wait: 1000 });
+    });
+  }
+  // 真的走一次：核准卡勾〔計畫審過就直接做〕等到「完成」，再按〔核准〕兩下。
+  add('勾了〔計畫審過就直接做〕再按〔核准〕', 'normal', async (at, no, width) => {
+    const { page } = at;
+    await show(page, '#panel .pf', 412);
+    await page.evaluate(() => {
+      window.__answer = (b) => {
+        const job = window.__jobs.find((j) => j.id === b.job);
+        return b.button === 'B15' ? { format: 4, ok: true, job: { ...job, version: job.version + 1, grants: { ...job.grants, plan: true } } } : null;
+      };
+    });
+    await page.click('#panel .pf input[data-button="B15"]');
+    if (!(await appear(page, '#panel .pf .res[data-result="ok"]'))) return no('勾了沒寫「完成」');
+    await page.evaluate(() => window.__place.read());
+    await press(at, width, { sel: footBtn('B14'), item: 'B14' }, no, { gone: '完成' });
+  });
+  // 沒成功的紅字：選中的列、有新消息的列、頁頂配對列，三種亮底上都看得清楚。
+  const red = async (page, where, no) => {
+    const text = await page.evaluate((s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).map((e) => e.textContent).join(''), where);
+    if (!text) no(`${where} 沒有紅字，這條等於沒驗`);
+    for (const x of (await measure(page)).findings) if (x.type === 'contrast') no(`${where}：對比不夠 ${x.detail}：${x.label}`);
+  };
+  add('紅字看得清楚', 'normal', async ({ page }, no) => {
+    const id = await page.evaluate(() => Number([...document.querySelectorAll('#board .row.new')].find((e) => e.querySelector('[data-button="B10"]')).dataset.job));
+    await page.evaluate((i) => window.__place.before('沒成功', i), id);
+    await red(page, '#board .row.new:not(.sel) .res.bad', no);
+    await show(page, '#panel .pf', id);
+    await red(page, '#board .row.sel .res.bad', no);
+  }, { widths: [PLACE_WIDTHS[0]] });
+  add('配對列的紅字看得清楚', 'unpaired', async ({ page }, no) => {
+    await page.click('#pairbar [data-button="B03"]');
+    await page.fill('#pairbar [data-pair="code"]', '12345678');
+    await page.click('#pairbar [data-pair="go"]');
+    await page.waitForSelector('#pairbar .res.bad:not(:empty)');
+    await red(page, '#pairbar .res.bad', no);
+  }, { widths: [PLACE_WIDTHS[0]] });
+
+  await run(tasks);
+  for (const [width, got] of hit) {
+    const missed = [...TWICE].filter((x) => !got.has(x));
+    if (missed.length) bad.push(`原地按兩下，寬 ${width}：${missed.join('、')} 一次都沒按到。假資料裡要有一張按得到它的卡`);
+  }
+  seen.placed = pressed;
+  seen.placedOf = `找到 ${found.length} 顆、排法不同的 ${picked.length} 顆都按過`;
+  return { bad, consoleErrors };
+}
+
 // 回顧中那段兩顆〔看摘要〕：「以後裡放超過四週的 N 件」打開以後清單、檢討建議那項打開檢討與試行清單。
 async function checkReviewLinks(browser, url) {
   const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url);
@@ -1959,9 +2375,9 @@ async function checkThrough(browser, base, out) {
     // 那排〔做到好〕前面的按鈕各在哪；下面那句寫什麼、什麼字色。
     const look = (id) => page.evaluate((sel) => {
       const row = document.querySelector(sel);
-      const all = [...row.querySelectorAll('.acts > *')];
+      const all = [...row.querySelectorAll('.acts > :not(.pop)')];
       const me = row.querySelector('button[data-button="B83"]');
-      const due = row.querySelector('.acts ~ .due');
+      const due = row.querySelector('.acts > .due');
       return {
         text: me?.textContent, red: me?.classList.contains('confirm'),
         before: all.slice(0, all.indexOf(me)).map((e) => { const r = e.getBoundingClientRect(); const top = row.getBoundingClientRect().top; return [e.textContent, Math.round(r.left), Math.round(r.top - top)]; }),
@@ -5584,6 +6000,7 @@ async function runFixtures(chromium) {
   const out = resolve(arg('--out') ?? join(REPO, 'target', 'web-shots'));
   await mkdir(out, { recursive: true });
   const srv = await start({ port: 0 });
+  const quick = await start({ port: 0, delay: 0 }); // 「原地按兩下」要開幾百次面板，不等假後端那 0.25 秒
   const names = await fixtureNames();
   const total = { hscroll: 0, console: 0, csp: 0, small: 0, contrast: 0, top: 0, board: 0, panel: 0, lists: 0, press: 0, typing: 0, week: 0, pick: 0, fixes: 0, tryout: 0 };
   const order = [...(await kindOrderFromDoc())];
@@ -5748,13 +6165,14 @@ async function runFixtures(chromium) {
       { kind: 'typing', name: '打到一半的字', go: async (b) => checkTyping(b, `${srv.url}?f=normal`, await loadFx('normal')) },
       { kind: 'lists', name: '清單上的按鈕', go: (b) => checkListPresses(b, `${srv.url}?f=normal`) },
       { kind: 'press', name: '按到一半收到新資料', go: (b) => checkHeld(b, srv.url, out) },
+      { kind: 'press', name: '原地按兩下', go: (b) => checkInPlace(b, quick.url) },
       { kind: 'lists', name: '還沒配對時的清單', go: async (b) => checkListsLocked(b, `${srv.url}?f=unpaired`, await loadFx('unpaired')) },
       { kind: 'lists', name: '回顧中的〔看摘要〕', go: (b) => checkReviewLinks(b, `${srv.url}?f=review`) },
       { kind: 'fixes', name: '試用時找到的畫面錯誤', go: (b) => checkFixes(b, srv.url, doc) },
       { kind: 'tryout', name: '試用後的修正', go: (b) => checkTryout(b, srv.url) },
     ].map((f) => ({ ...f, run: async (b) => (f.got = await f.go(b)), result: () => f.got }));
-    // 最久的兩段先起，才不會最後只剩它們在跑。
-    const long = flows.filter((f) => f.kind === 'fixes' || f.kind === 'tryout');
+    // 最久的三段先起，才不會最後只剩它們在跑。
+    const long = flows.filter((f) => f.kind === 'fixes' || f.kind === 'tryout' || f.name === '原地按兩下');
     const failed = await runTogether(chromium, [
       ...long,
       ...names.map((name) => ({ name, run: (b) => checkOne(b, name) })),
@@ -5792,6 +6210,7 @@ async function runFixtures(chromium) {
     if (mockups) throwFailed(await runTogether(chromium, [{ name: '並排', run: async (b) => (side = await sideBySide(b, srv.url, resolve(mockups), out)) }]));
   } finally {
     srv.server.close();
+    quick.server.close();
   }
   const rel = out.startsWith(REPO) ? out.slice(REPO.length + 1) + '/' : out;
   if (side) {
@@ -5806,6 +6225,7 @@ async function runFixtures(chromium) {
   if (!seen.listPresses) total.lists++;
   if (!seen.replies) total.press++;
   if (!seen.held) total.press++;
+  if (!seen.placed) total.press++;
   if (!seen.typing) total.typing++;
   if (!fixesRun?.n) total.fixes++;
   if (!tryoutRun?.n) total.tryout++;
@@ -5816,7 +6236,7 @@ async function runFixtures(chromium) {
       `每週內容對不上 ${total.week}（比了 ${seen.week} 項）、挑選欄對不上 ${total.pick}（比了 ${seen.pick} 件）、修過的錯誤對不上 ${total.fixes}（查了 ${fixesRun?.n ?? 0} 條）、` +
       `試用修正對不上 ${total.tryout}（查了 ${tryoutRun?.n ?? 0} 條）` +
       `（數了 ${seen.jobs} 列工作、比了 ${seen.youRows} 列等你的類別、${seen.buttons} 顆會改東西的按鈕、` +
-      `${seen.panels} 個面板（${seen.panelCats.size} 種類別）與裡面 ${seen.panelButtons} 顆按鈕、${seen.replies} 筆回應與 ${seen.replyKinds.size} 種送出情況、${seen.typing} 種打字情況；` +
+      `${seen.panels} 個面板（${seen.panelCats.size} 種類別）與裡面 ${seen.panelButtons} 顆按鈕、${seen.replies} 筆回應與 ${seen.replyKinds.size} 種送出情況、${seen.typing} 種打字情況、原地按兩下 ${seen.placed} 次（${seen.placedOf}）；` +
       `共 ${Math.round((Date.now() - started) / 1000)} 秒）；截圖在 ${rel}`,
   );
   return Object.values(total).every((v) => v === 0) && !(side && side.missing.length);
