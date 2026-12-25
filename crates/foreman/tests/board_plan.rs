@@ -628,22 +628,16 @@ fn a_line_already_moved_is_not_listed_again() {
     assert_eq!(stays, [("T903", &Stay::ByHand(9))]);
 }
 
-/// `table_for` 寫死的表名都有真的步驟表檔。還沒有檔的列在例外；有了就要從例外拿掉，不然這支紅。
+/// `table_for` 寫死的表名都有真的步驟表檔。
 #[test]
 fn every_table_name_has_a_real_table() {
-    // 討論、寫報告那兩張由另一個改動加。
-    let coming = ["topic", "report"];
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tables");
     for (kind, trivial) in KINDS {
         let (name, _) = table_for(kind, trivial).unwrap();
         let exists = std::path::Path::new(dir)
             .join(format!("{name}.toml"))
             .is_file();
-        assert_ne!(
-            exists,
-            coming.contains(&name),
-            "{name}.toml：檔在的話把它從例外拿掉；不在的話 table_for 寫錯了"
-        );
+        assert!(exists, "{name}.toml 不在：table_for 寫錯了");
     }
 }
 
