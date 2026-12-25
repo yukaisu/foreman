@@ -502,6 +502,7 @@ pub fn main(dir: &Path) -> u8 {
         step(dir, "記完底");
     }
     // AI 那份最上層的兩個資料夾：清掉上一格留在 `foreman-to-user/` 的、放最新一版示意圖（放不成題目就不提它）。
+    // 派工之後 AI 那份才被換成捷徑的在這裡停下。
     let mut order = order;
     if let Err(reason) = before_ai(dir, &root, &mut order) {
         return deliver(
@@ -1732,11 +1733,15 @@ const CLEARED_FILE: &str = "to-user.json";
 ///   來源不在就不放、題目也不提（把派工單的 `mockup` 拿掉再組題目），步驟紀錄記一行，不擋這一格。
 ///
 /// 清不掉、記不下只記一行步驟紀錄：多送一次舊檔不壞事，不為它擋 AI。
-/// 只有一種回錯、這一格不起 AI：要交審查的格子拿不到「這次的改動」。
+/// 只有兩種回錯、這一格不起 AI（整句給人看的原因）：
+/// - AI 那份本身是捷徑：什麼都不動，清的、放的都會落在捷徑指去的那個資料夾。
+///   `clear_to_user`、`put_from_user` 只看自己那一層是不是捷徑，靠這裡擋上一層；拿掉 tests/job_outputs.rs 會紅。
+/// - 要交審查的格子拿不到「這次的改動」。
 fn before_ai(dir: &Path, root: &Path, order: &mut Order) -> Result<(), String> {
     let Some(work) = order.ai.cwd.clone() else {
         return Ok(());
     };
+    crate::workspace::own_dir(&work).map_err(|why| crate::workspace::linked_note(&why))?;
     if order.staging.is_some()
         && let Err(why) = clear_to_user(root, order, &work)
     {

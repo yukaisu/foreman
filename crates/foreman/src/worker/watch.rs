@@ -928,30 +928,33 @@ impl<V: Services> Watcher<V> {
                 _ => None,
             });
         let work = if program == Some(CLEANUP) {
-            Places::beside_work(&self.config.work_root).ai(job)
+            Ok(Places::beside_work(&self.config.work_root).ai(job))
         } else {
             match self.prepare_work(now, job, readable.row.created_at) {
-                Ok(work) => work,
-                Err(why) => {
+                Err(NoOrder::Later(why)) => {
                     self.error(format!("工作 {job}：{why}"));
                     return Err(UnitStart::NotYet);
                 }
+                // 停下的那種照派工單組不出來的走（下面 `NoOrder::Stop`）。
+                other => other,
             }
         };
-        let wrote = if is_program {
-            self.program_order(readable, t, opened, now)
+        let wrote = match work {
+            Err(stop) => Err(stop),
+            Ok(_) if is_program => self
+                .program_order(readable, t, opened, now)
                 .and_then(|o| {
                     program_message::write_order(&dir, &o)
                         .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
                 })
-                .map(|()| self.config.program_argv.clone())
-        } else {
-            self.order(readable, t, opened, work, seen.interrupted, seen.retried)
+                .map(|()| self.config.program_argv.clone()),
+            Ok(work) => self
+                .order(readable, t, opened, work, seen.interrupted, seen.retried)
                 .and_then(|o| {
                     write_order(&dir, &o)
                         .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
                 })
-                .map(|()| self.config.worker_argv.clone())
+                .map(|()| self.config.worker_argv.clone()),
         };
         let mut argv = match wrote {
             Ok(argv) => argv,
@@ -1078,7 +1081,12 @@ impl<V: Services> Watcher<V> {
     /// 再寫記號、建資料夾。先寫記號再建資料夾：死在中間，下一輪記號對得上、補建就好。
     /// 不看「是不是這件工作第一次執行」：程式格也發執行編號，第一格不是 AI 格就認不出來。
     /// 拿掉搬開 tests/watch_tick.rs 第 45 列會紅。
-    fn prepare_work(&self, now: Millis, job: JobId, created_at: Millis) -> Result<PathBuf, String> {
+    fn prepare_work(
+        &self,
+        now: Millis,
+        job: JobId,
+        created_at: Millis,
+    ) -> Result<PathBuf, NoOrder> {
         let root = &self.config.work_root;
         let work = root.join(format!("j{job}"));
         let owner_name = format!("j{job}.owner");
@@ -1088,10 +1096,10 @@ impl<V: Services> Watcher<V> {
             Ok(Some(o)) => o.created_at == created_at,
             Ok(None) | Err(ReadError::Bad { .. }) => false,
             Err(ReadError::Io(e)) => {
-                return Err(format!(
+                return Err(NoOrder::Later(format!(
                     "歸屬記號 {} 讀不到：{e}",
                     root.join(&owner_name).display()
-                ));
+                )));
             }
         };
         if !ours {
@@ -1114,6 +1122,8 @@ impl<V: Services> Watcher<V> {
                 .map_err(|e| format!("建不了 AI 資料夾的上層 {}：{e}", root.display()))?;
             write_owner(root, job, created_at)?;
         }
+        // 是捷徑就停下等你：AI 格子與程式格子都從這裡過。指去的地方不在時，下面那行會回錯、每輪再試，沒有卡。
+        workspace::own_dir(&work).map_err(|why| NoOrder::Stop(workspace::linked_note(&why)))?;
         std::fs::create_dir_all(&work)
             .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
         Ok(work)
