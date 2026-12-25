@@ -567,7 +567,7 @@ fn the_main_branch_is_always_named_in_full() {
     }
 }
 
-/// 清記號底下多一層的：位置被換成捷徑時只拿掉捷徑，不順著刪到別的分支與這份以外的檔；清完寫得進去。
+/// 清記號底下多一層的：位置被換成捷徑時只拿掉捷徑，不順著刪到別的分支與這份以外的檔；清完寫得進去。上層是捷徑就停下、不刪。
 #[test]
 fn clearing_a_mark_never_follows_a_link_out() {
     let s = site("clear-links");
@@ -583,14 +583,28 @@ fn clearing_a_mark_never_follows_a_link_out() {
     workspace::pin(&c, REF_BASE, &head).unwrap();
     assert_eq!(branches(), was);
 
+    // 捷徑在底下那層裡，指到自己的與使用者 repo 的分支。
+    let user = || sh_git(&s.user, &["for-each-ref", "refs/heads"]);
+    let user_was = user();
+    sh_git(&c, &["update-ref", "-d", REF_BASE]);
+    std::fs::create_dir_all(refs.join("base")).unwrap();
+    symlink("../../heads", refs.join("base/x")).unwrap();
+    symlink(s.user.join(".git/refs/heads"), refs.join("base/y")).unwrap();
+    workspace::clear_under(&c, REF_BASE).unwrap();
+    workspace::pin(&c, REF_BASE, &head).unwrap();
+    assert_eq!((branches(), user()), (was, user_was));
+
     let outside = s.dir.join("outside");
     std::fs::create_dir_all(outside.join("base")).unwrap();
     std::fs::write(outside.join("base/keep"), "").unwrap();
-    std::fs::remove_dir_all(&refs).unwrap();
+    let aside = s.dir.join("aside");
+    std::fs::rename(&refs, &aside).unwrap();
     symlink(&outside, &refs).unwrap();
-    workspace::clear_under(&c, REF_BASE).unwrap();
-    workspace::pin(&c, REF_BASE, &head).unwrap();
-    assert!(outside.join("base/keep").exists());
+    let why = workspace::clear_under(&c, REF_BASE).unwrap_err();
+    assert!(why.contains("refs/foreman 被換成捷徑"), "{why}");
+    assert!(outside.join("base/keep").exists() && refs.is_symlink());
+    std::fs::remove_file(&refs).unwrap();
+    std::fs::rename(&aside, &refs).unwrap();
 
     // 底下那層的紀錄檔還在，記號一樣寫不進去。
     sh_git(&c, &["update-ref", "-d", REF_BASE]);

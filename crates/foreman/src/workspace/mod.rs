@@ -196,18 +196,26 @@ pub fn pin(control: &Path, name: &str, value: &str) -> Result<(), String> {
 }
 
 /// 清掉 `name` 底下多出來的一層（`<name>/…`）：git 不准一個 ref 同時是資料夾，不清的話 `name` 寫不進去。
-/// 位置被換成指到別處的捷徑時只拿掉捷徑：順著清會刪到別的 ref、甚至這份以外的檔。
+/// 不順著捷徑清：會刪到別的 ref、甚至這份以外的檔。位置本身是捷徑就只拿掉捷徑；更上層是捷徑就回錯停下，那裡還放著別的記號。
+/// 先刪資料夾再問 git：git 會走進底下的捷徑，列出來的可能是別的分支。
 pub fn clear_under(control: &Path, name: &str) -> Result<(), String> {
     let git = git_dir(control);
-    let places = [git.join(name), git.join("logs").join(name)];
-    for place in &places {
-        let links = place.ancestors().take_while(|p| *p != git);
-        for at in links.collect::<Vec<_>>().into_iter().rev() {
-            if std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink()) {
-                std::fs::remove_file(at).map_err(|e| format!("清不掉 {}：{e}", at.display()))?;
-            }
+    let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+    for place in [git.join(name), git.join("logs").join(name)] {
+        let mut above = place.ancestors().skip(1).take_while(|p| *p != git);
+        if let Some(at) = above.find(|p| link(p)) {
+            return Err(format!("{} 被換成捷徑，不往裡面清", at.display()));
         }
+        let gone = if link(&place) {
+            std::fs::remove_file(&place)
+        } else if place.is_dir() {
+            std::fs::remove_dir_all(&place)
+        } else {
+            Ok(())
+        };
+        gone.map_err(|e| format!("清不掉 {}：{e}", place.display()))?;
     }
+    // 剩下的只有打包過的（`packed-refs`）。
     let under = Git::local(control)
         .args(["for-each-ref", "--format=%(refname)"])
         .arg(format!("{name}/"))
@@ -216,12 +224,6 @@ pub fn clear_under(control: &Path, name: &str) -> Result<(), String> {
         Git::local(control)
             .args(["update-ref", "--no-deref", "-d", r])
             .run()?;
-    }
-    // 指到不存在的 ref 的、寫壞的，git 不列：剩下的整個資料夾刪掉。
-    for dir in places {
-        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            std::fs::remove_dir_all(&dir).map_err(|e| format!("清不掉 {}：{e}", dir.display()))?;
-        }
     }
     Ok(())
 }
