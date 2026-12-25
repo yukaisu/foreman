@@ -1324,6 +1324,8 @@ pub const ALERT_MODEL: &str = "model";
 pub const ALERT_BACKUP: &str = "backup";
 /// 合併後你電腦上那份沒跟著更新（`local_repo/`）：`subject` 是專案名，一個專案一則。更新好了收掉。
 pub const ALERT_LOCAL_REPO: &str = "local_repo";
+/// 通知送不到 Google Chat（`notify/`）：`subject` 一律空字串。送到了、或不送了就收掉。
+pub const ALERT_NOTIFY: &str = "notify";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

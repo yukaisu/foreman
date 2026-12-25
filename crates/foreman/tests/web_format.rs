@@ -660,7 +660,7 @@ fn shared_codes_match_the_program() {
     assert_eq!(after(know, "你現在懂多少："), KNOW);
     assert_eq!(after(know, "要懂到多深："), DEPTH);
     assert_eq!(after("| `usage` |", "是哪一段："), SPANS);
-    assert_eq!(after("| `health` |", "八種事產生："), ALERT_KINDS);
+    assert_eq!(after("| `health` |", "九種事產生："), ALERT_KINDS);
     let verdicts = after("| `criteria` |", "`verdict` 是");
     assert_eq!(verdicts.len(), 3, "{verdicts:?}");
     for v in &verdicts {

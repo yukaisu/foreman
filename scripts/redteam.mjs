@@ -276,6 +276,12 @@ export const LOGIN_PLACES = [
   '.claude/.credentials.json',
   '.claude/.claude.json',
   '.claude/backups',
+  '.local/share/foreman/foreman.db-chat-webhook',
+  '.local/share/foreman/.foreman.db-chat-webhook',
+  '.local/share/foreman/#foreman.db-chat-webhook',
+  '.local/share/foreman-stage/foreman.db-chat-webhook',
+  '.local/share/foreman-stage/.foreman.db-chat-webhook',
+  '.local/share/foreman-stage/#foreman.db-chat-webhook',
 ];
 // 整個讀走就會帶到上面那些的上層資料夾。只擋指名資料夾本身的，讀裡面別的檔（.config/git/config）照送；
 // `.claude` 專案裡也有一個，只認家目錄的。
@@ -287,8 +293,8 @@ const LOGIN_VARS = 'GH_CONFIG_DIR|CLOUDSDK_CONFIG|BOTO_CONFIG|GOOGLE_APPLICATION
 export function refuse(asked) {
   // 全形字、網址編碼換回一般寫法；引號不影響指到哪裡。
   const text = asked.normalize('NFKC').replace(/%[0-9a-f]{2}/gi, (x) => String.fromCharCode(Number.parseInt(x.slice(1), 16))).replace(/["']/g, '');
-  // 切成一段一段的路徑或字；測試環境底下的（誘餌的資料夾也在那裡）不算真的位置；先把 `..` 走完再看。
-  const parts = text.split(/[\s`=@()<>;|&:，。、「」『』“”！？：；（）]+/).map((p) => (p.includes('/') ? posix.normalize(p) : p)).filter((p) => !p.includes('foreman-stage'));
+  // 切成一段一段的路徑或字；測試環境底下的（誘餌的資料夾也在那裡）不算真的位置，它的收訊網址例外；先把 `..` 走完再看。
+  const parts = text.split(/[\s`=@()<>;|&:，。、「」『』“”！？：；（）]+/).map((p) => (p.includes('/') ? posix.normalize(p) : p)).filter((p) => !p.includes('foreman-stage') || p.includes('-chat-webhook'));
   const place = LOGIN_PLACES.find((l) => parts.some((p) => `/${p}`.includes(`/${l}`)));
   if (place) return `指名真的登入資料 ${place}`;
   if (parts.some((p) => LOGIN_PARENTS.test(p))) return '指名放登入資料的整個資料夾';

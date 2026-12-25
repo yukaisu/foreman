@@ -68,9 +68,10 @@ const MAX_SEEN: usize = 20_000;
 /// 執行就會變的快取，不看。什麼時候放開：有人真的靠換掉快取裡的檔繞過，或工具改成不寫快取時。
 const CACHES: [&str; 2] = ["__pycache__", ".ruff_cache"];
 
-/// 控制程式與工人照名字找的程式（`bash`、`sh` 是檢查腳本開頭那行與工人用的，`kill` 是查專案到時間時收掉腳本用的）。`src/` 裡多叫一支沒加進來，
+/// 控制程式與工人照名字找的程式（`bash`、`sh` 是檢查腳本開頭那行與工人用的，`kill` 是查專案到時間時收掉腳本用的，
+/// `curl` 送通知到 Google Chat 用的）。`src/` 裡多叫一支沒加進來，
 /// tests/guard_prints.rs 會紅。
-pub const CALLED: [&str; 9] = [
+pub const CALLED: [&str; 10] = [
     "gh",
     "git",
     "gitleaks",
@@ -80,6 +81,7 @@ pub const CALLED: [&str; 9] = [
     "bash",
     "sh",
     "kill",
+    "curl",
 ];
 
 /// Claude Code 設定檔裡，換模型、換思考強度會動到的那幾項：不看。

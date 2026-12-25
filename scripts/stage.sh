@@ -410,6 +410,7 @@ cmd_deploy() {
 	"$BIN" service add-gitleaks --name "$NAME" --gitleaks "$GITLEAKS"
 	# 測試環境也每天備份（放它自己的資料夾）：不帶的話，換正式版之前沒有真的走過這段程式。
 	"$BIN" service add-backups --name "$NAME" --backups "$STAGE_HOME/backups"
+	"$BIN" service add-down-notice --name "$NAME"
 	old=$(invocation "$NAME")
 	systemctl --user restart "$NAME"
 	wait_up "$NAME" "$old"
@@ -614,6 +615,7 @@ cmd_promote() {
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（位置在開頭已定好，找不到早就停了）。
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-gitleaks --name foreman --gitleaks "$GITLEAKS"
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-backups --name foreman --backups "$backups"
+	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-down-notice --name foreman
 	local old
 	old=$(invocation foreman)
 	systemctl --user restart foreman

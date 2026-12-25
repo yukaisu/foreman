@@ -123,8 +123,13 @@ pub const USAGE: &str = "用法：
                                       已經有了就不動。換版時由 scripts/stage.sh 在裝好新版、重起之前叫
   foreman service add-backups --backups <資料夾> [--name <名字>] [--runtime]
                                       同上，補的是 --backups（每天的備份放哪）；已經有而且不一樣就換掉，印舊的與新的
+  foreman service add-down-notice [--name <名字>] [--runtime]
+                                      同上，補的是「停了、不會自己起來時送一則到 Google Chat」要的那份與兩行
   foreman service remove [--name <名字>] [--runtime]
                                       停掉、取消開機自己起、刪掉服務檔；還在跑的工人不受影響
+  foreman notify down --db <資料檔> --name <服務名字>
+                                      系統叫的，不用自己下：foreman 停了、不會再自己起來時，送一則到 Google Chat；
+                                      沒貼收訊網址就什麼都不做。0 送了或不用送、2 網址用不了、75 試了三次都沒送成
   foreman web pair                    打開新首頁的按鈕、拿一組 8 位數的配對碼，在首頁頁頂輸入；碼用一次就作廢。
                                       只能在你自己的終端機下，控制程式要開著
   foreman web off                     關掉新首頁的按鈕，配過的瀏覽器一起失效
@@ -172,6 +177,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], USAGE),
         ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
         ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),
+        ["notify", ..] => crate::cmd_notify::main(&raw[1..], USAGE),
         ["web", ..] => crate::cmd_web::main(&raw[1..], USAGE),
         ["stage", ..] => crate::cmd_stage::main(&raw[1..], USAGE),
         ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),

@@ -86,6 +86,7 @@ fn the_list_tool_refuses_the_same_login_places() {
     let home = Path::new("/h");
     let machine = of_machine(&Machine {
         home: home.into(),
+        db: home.join(".local/share/foreman/foreman.db"),
         claude_dir: home.join(".claude"),
         ..Machine::default()
     });

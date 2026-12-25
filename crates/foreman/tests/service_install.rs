@@ -12,10 +12,13 @@
 //! 叫真的 Claude Code（`--ai claude`，這裡用假扮的 `claude`）：服務檔抄的 PATH 讓服務裡的工人起得到它；
 //! 重起、強制砍、換一支新程式重裝之後，開著的新首頁用同一把配對鑰匙照樣是「已配對、按鈕開著」。
 //!
+//! 停了的通知（`scene_7`）：砍一次由起來的那支說「停過」；換版重起不說停了；砍到系統不再起它，`<名字>.down.service` 說一次。
+//!
 //! 保護不到：隨機砍很多次（tests/run_kill.rs、tests/run_and_worker_kill.rs、tests/swap_kill.rs）；開機自己起（要真的重開機，只驗 `enable` 之後系統記成開機會起）；
-//! 撞到 60 秒 5 次的上限（只驗服務檔寫了，`service_unit.rs`）。
+//! Google Chat 那頭（收件端是測試自己開的假的）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod chat_common;
 mod claude_fake;
 mod engine_common;
 mod http_common;
@@ -60,10 +63,17 @@ fn tear_down(unit_name: &str, units_dir: &Path, workers: &Systemd, worker_prefix
     };
     let unit = format!("{unit_name}.service");
     quiet(&["disable", "--runtime", "--now", &unit]);
-    let _ = std::fs::remove_file(units_dir.join(&unit));
-    let _ = std::fs::remove_dir_all(units_dir.join(format!("{unit}.d")));
+    // 停了送通知的那份也收：主要那份先停掉，才不會又叫起它。
+    let down = foreman::cmd_service::down_name(unit_name);
+    quiet(&["stop", &down]);
+    for unit in [&unit, &down] {
+        let _ = std::fs::remove_file(units_dir.join(unit));
+        let _ = std::fs::remove_dir_all(units_dir.join(format!("{unit}.d")));
+    }
     quiet(&["daemon-reload"]);
-    quiet(&["reset-failed", &unit]);
+    for unit in [&unit, &down] {
+        quiet(&["reset-failed", unit]);
+    }
     if let Some(prefix) = worker_prefix
         && let Ok(units) = workers.alive(prefix)
     {
@@ -955,4 +965,187 @@ fn add_backups_matches_a_fresh_install_and_replaces_the_old_place() {
     std::fs::write(&file, &edited).unwrap();
     assert_eq!(add("/disk/backups"), 1);
     assert_eq!(now(), edited, "手改過的被動了");
+}
+
+/// 停了的通知補進已經裝好的服務（`service add-down-notice`）：兩份都跟用同樣參數重裝的一字不差；
+/// 少一份補那份、只補了送通知那份也重新載入、都對就什麼都不做；哪一份被手改過都不動。
+#[test]
+fn add_down_notice_matches_a_fresh_install_and_mends_either_half() {
+    use foreman::cmd_service::{Places, Unit, add_down_notice, unit_text, with_down_notice};
+    // 資料檔、步驟表的路徑夾著別的參數的樣子：認得出哪一段才是資料檔。
+    let unit = Unit {
+        name: "fmsvc-x".to_string(),
+        backups: Some(r#"/b/x" --db "/no"#.to_string()),
+        ..Unit::new(
+            Path::new("/opt/run foreman/bin/foreman"),
+            Path::new("/d/out.log"),
+            Path::new(r#"/d/ta --db "bles"#),
+            Path::new("/d/%h $X/foreman.db"),
+        )
+        .unwrap()
+    };
+    let new = unit_text(&unit);
+    assert_eq!(with_down_notice(&new, "fmsvc-x").unwrap(), None);
+    // 舊版寫的：少那兩行，指紋照內容重算。
+    let old = without_down_notice(&new);
+
+    let dir = temp_dir("add-down-notice");
+    let units = dir.join("config/systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    let places = Places {
+        runtime: None,
+        config: Some(units.clone()),
+        home: Some(dir.join("home")),
+        path: None,
+    };
+    let called = dir.join("called");
+    let fake = dir.join("systemctl");
+    worker_common::exec_file::write(
+        &fake,
+        &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", called.display()),
+    );
+    let sys = Systemctl::with_program(&fake);
+    let (main, down) = (
+        units.join("fmsvc-x.service"),
+        units.join("fmsvc-x.down.service"),
+    );
+    // 回（結束碼, 有沒有重新載入）。
+    let add = || {
+        let _ = std::fs::remove_file(&called);
+        let code = add_down_notice("fmsvc-x", false, &places, &sys);
+        let calls = std::fs::read_to_string(&called).unwrap_or_default();
+        (code, calls.contains("daemon-reload"))
+    };
+    let read = |file: &Path| std::fs::read_to_string(file).unwrap();
+    std::fs::write(&main, &old).unwrap();
+    assert_eq!(add(), (0, true));
+    assert_eq!(read(&main), new);
+    let notice = read(&down);
+    assert!(
+        notice.contains(
+            "\nExecStart=\"/opt/run foreman/bin/foreman\" notify down --db \"/d/%%h $$X/foreman.db\" --name fmsvc-x\n"
+        ),
+        "{notice}"
+    );
+    assert_eq!(add(), (0, false), "都對了還動");
+    std::fs::remove_file(&down).unwrap();
+    assert_eq!(add(), (0, true), "只補送通知那份也要重新載入");
+    assert_eq!((read(&main), read(&down)), (new.clone(), notice.clone()));
+
+    let edited = notice.replace("Type=oneshot", "Type=exec");
+    std::fs::write(&down, &edited).unwrap();
+    std::fs::write(&main, &old).unwrap();
+    assert_eq!(add(), (1, false), "送通知那份被手改過");
+    assert_eq!((read(&main), read(&down)), (old.clone(), edited));
+    let edited = old.replace("RestartSec=1", "RestartSec=5");
+    std::fs::remove_file(&down).unwrap();
+    std::fs::write(&main, &edited).unwrap();
+    assert_eq!(add(), (1, false), "主要那份被手改過");
+    assert_eq!(read(&main), edited);
+    assert!(!down.exists());
+}
+
+/// 上一版寫的服務檔：沒有停了送通知的那兩行，標記是那份內容自己的指紋。
+fn without_down_notice(new: &str) -> String {
+    let (mark, body) = new.split_once('\n').unwrap();
+    let old: String = body
+        .lines()
+        .filter(|l| !l.starts_with("OnFailure=") && *l != "RestartMode=direct")
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let print = |text: &str| foreman_core::snapshot::fingerprint(text.as_bytes())[..16].to_string();
+    assert!(mark.contains(&print(body)), "{mark}");
+    format!("{}\n{old}", mark.replace(&print(body), &print(&old)))
+}
+
+#[test]
+fn scene_7_only_a_service_that_stays_down_is_reported_as_down() {
+    const DOWN: &str = "foreman 停了，不會自己起來";
+    let stage = Stage::new("notice");
+    stage.empty_db();
+    let chat = chat_common::Chat::open();
+    std::fs::write(
+        stage.dir.join("foreman.db-chat-webhook"),
+        chat.url("A", "t"),
+    )
+    .unwrap();
+    stage.log_to_file();
+    let down = foreman::cmd_service::down_name(&stage.name);
+    let extra = |unit: &str, text: &str| {
+        let dir = stage.units.join(format!("{unit}.d"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("test.conf"), text).unwrap();
+    };
+    // 停下時先卡住 5 秒、系統只等 1 秒：演「重起時舊的那支逾時」。
+    extra(
+        &stage.unit(),
+        "[Service]\nEnvironment=FOREMAN_TEST_NOTIFY_SPEED=300\nExecStop=/bin/sleep 5\nTimeoutStopSec=1\n",
+    );
+    extra(
+        &down,
+        &format!(
+            "[Service]\nEnvironment=FOREMAN_TEST_NOTIFY_SPEED=5\nStandardError=append:{}\n",
+            stage.out_path().display()
+        ),
+    );
+    let (code, out) = stage.install();
+    assert_eq!(code, Some(0), "{out}");
+    chat.wait(1, "接好了");
+    let count = |text: &str| chat.got().iter().filter(|t| t.contains(text)).count();
+    let all = || format!("{:#?}\n{}", chat.got(), stage.printed());
+    // 送通知那份叫起過幾次看它的編號：沒叫過是空的。
+    let called = || {
+        let p = stage.ctl.show(&down, &["InvocationID"]).unwrap();
+        p["InvocationID"].clone()
+    };
+    let kill = || {
+        let before = stage.main_pid();
+        stage.systemctl(&["kill", "--signal=SIGKILL", &stage.unit()]);
+        let mut state = String::new();
+        wait_until(Duration::from_secs(15), "砍掉之後的下一步", || {
+            let p = stage.show(&["MainPID", "ActiveState"]);
+            state = p["ActiveState"].clone();
+            let pid: u32 = p["MainPID"].parse().unwrap();
+            state == "failed" || (state == "active" && pid != 0 && pid != before)
+        });
+        state
+    };
+
+    // 當掉一次、系統起回來：起來的那支自己說「停過」，不叫送通知那份。
+    stage.systemctl(&["reset-failed", &stage.unit()]);
+    assert_eq!(kill(), "active");
+    chat_common::until("停過那則", || count("foreman 停過，大約 ") == 1, all);
+    assert_eq!(called(), "", "當掉一次就叫了送「停了」的那份");
+
+    // 重起時舊的逾時：系統叫了送通知那份，但新的已經在跑，不說停了。
+    stage.systemctl(&["reset-failed", &stage.unit()]);
+    stage.systemctl(&["restart", &stage.unit()]);
+    let gone = || stage.ctl.show(&down, &["ActiveState"]).unwrap()["ActiveState"] == "inactive";
+    wait_until(Duration::from_secs(30), "送通知那份跑完", || {
+        !called().is_empty() && gone()
+    });
+    assert_eq!(stage.state("ActiveState"), "active");
+    assert_eq!(count(DOWN), 0, "{}", all());
+
+    // 一直砍到系統不再起它：說一次。
+    stage.systemctl(&["reset-failed", &stage.unit()]);
+    let kills = (1..=10).find(|_| kill() == "failed");
+    assert!(kills.is_some(), "砍了十次系統還在起它");
+    chat_common::until("停了那則", || count(DOWN) == 1, all);
+    wait_until(Duration::from_secs(30), "送通知那份跑完", gone);
+    assert_eq!(count(DOWN), 1, "{}", all());
+
+    // 送通知那份被手改過：重裝不動它；改回來，移除時兩份都拿掉。
+    let file = stage.units.join(&down);
+    let ours = std::fs::read_to_string(&file).unwrap();
+    let edited = ours.replace("Type=oneshot", "Type=exec");
+    std::fs::write(&file, &edited).unwrap();
+    let (code, out) = stage.install();
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("不動它"), "{out}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+    std::fs::write(&file, &ours).unwrap();
+    let (code, out) = stage.remove();
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!file.exists() && !stage.file().exists(), "{out}");
 }
