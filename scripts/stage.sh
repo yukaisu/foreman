@@ -5,7 +5,8 @@
 #   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
 #   scripts/stage.sh deploy    把現在這個 commit（要是大檢查全過的綠點）開成 rc 分支、裝進測試環境、重起測試環境的控制程式
 #   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
-#   scripts/stage.sh promote   換正式版：只換綠點（在 GitHub 上也要全過）、在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；先驗 Claude Code、備份才裝，換好開 releases 分支
+#   scripts/stage.sh hotfix <提交>…  急修：從正式版那一筆另開 rc 分支與工作樹，只把主分支上那幾筆修正挑過去（README〈急修〉）
+#   scripts/stage.sh promote   換正式版：只換綠點（在 GitHub 上也要全過）、在測試環境全部過、工作樹乾淨、已經進主分支（或是合規矩的急修）、真瀏覽器檢查也過的 commit；先驗 Claude Code、備份才裝，換好開 releases 分支
 #
 # 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
@@ -187,6 +188,49 @@ clean_tree() {
 
 head_commit() { git -C "$REPO" rev-parse HEAD; }
 
+# commit $1 從主分支的哪一筆分出來（在主分支上就是它自己）；查不出印「查不出」加編號，跟誰都不會相同。
+fork_of() { git -C "$REPO" merge-base origin/main "$1" 2>/dev/null || printf '查不出 %s\n' "$1"; }
+
+# 急修那條 rc 的名字（不含 rc/）；要裝的在主分支上就是空的。need_from_main 填。
+HOTFIX_RC=
+# commit $1 要在主分支上，或是急修：不在主分支的每一筆都是從那裡挑過來的、從現在的正式版分出來、是某條 rc 最新的那一筆。
+# 都不是就停。$2 開頭的字、$3 結尾的字。
+need_from_main() {
+	local rc=0 list file
+	git -C "$REPO" fetch -q origin || stop "$2連不上 GitHub$3"
+	git -C "$REPO" merge-base --is-ancestor "$1" origin/main && return 0
+	list=$(node "$REPO/scripts/batch.mjs" picked "$1") || rc=$?
+	case $rc in
+	0) ;;
+	1) stop "$2這個 commit 還沒進主分支（origin/main）$3。當急修也不行，這幾筆不是從主分支挑過來的："$'\n'"$list" ;;
+	*) stop "$2這個 commit 還沒進主分支（origin/main）$3。是不是急修也查不出來（原因在上面）" ;;
+	esac
+	# 上面只看挑過來的那幾筆；底不是現在的正式版，會帶上還沒測完的新東西，或把正式版退回舊的。
+	file=$(installed_file)
+	[[ -f $file ]] || stop "$2這是急修，但不知道正式版裝的是哪一筆$3（$file 不在）"
+	[[ $(fork_of "$1") == "$(fork_of "$(cat "$file")")" ]] ||
+		stop "$2這是急修，但不是從現在的正式版（$(cat "$file")）分出來的$3：用 scripts/stage.sh hotfix 重開一條"
+	HOTFIX_RC=$(branch_at rc "$1") || stop "$2連不上 GitHub$3"
+	[[ -n $HOTFIX_RC ]] || stop "$2這是急修，但不是哪條 rc 最新的那一筆$3：先把 PR 合進那條 rc，再切到它"
+}
+
+# 正式版裝著哪一筆的紀錄（promote 寫的）。
+installed_file() { printf '%s\n' "$(dirname "$(prod_db 2>/dev/null)")/installed-commit"; }
+
+# 正式版上急修過的，要換上去的 commit $1 也要有：不然換完，修好的又壞回去。
+need_fixes() {
+	local file list rc=0
+	file=$(installed_file)
+	[[ -f $file ]] || return 0
+	list=$(node "$REPO/scripts/batch.mjs" keeps "$(cat "$file")" "$1") || rc=$?
+	((rc != 0)) || return 0
+	((rc == 1)) || stop "$2查不出正式版急修過的在不在這一筆裡（原因在上面）"
+	# 急修不能叫人改裝主分支的綠點：會連還沒打算上的新東西一起換上去。
+	[[ -z $HOTFIX_RC ]] ||
+		stop "$2這條急修開好之後，正式版又急修過一次，這個 commit（$1）沒有那次的，換上去會再壞一次。用 scripts/stage.sh hotfix 重開一條。少了："$'\n'"$list"
+	stop "$2正式版急修過的，這個 commit（$1）沒有，換上去會再壞一次。改裝比它新的綠點。少了："$'\n'"$list"
+}
+
 # $1 這個 commit 不是綠點就停，印最新的綠點怎麼切過去；查不到也停。$2 是停下那句開頭的字（promote 給「不換：」）。
 need_green() {
 	command -v node >/dev/null || stop "$2找不到 node（查大檢查的結果與真瀏覽器檢查要用）"
@@ -194,6 +238,7 @@ need_green() {
 	node "$REPO/scripts/batch.mjs" green "$1" >/dev/null || rc=$?
 	((rc != 0)) || return 0
 	((rc == 1)) || stop "$2查不到大檢查的結果（原因在上面）"
+	[[ -z $HOTFIX_RC ]] || stop "$2這個 commit（$1）大檢查還沒全過：先叫一輪 gh workflow run full.yml --ref rc/$HOTFIX_RC"
 	rc=0
 	newest=$(node "$REPO/scripts/batch.mjs" green) || rc=$?
 	case $rc in
@@ -221,23 +266,31 @@ branches() { git -C "$REPO" ls-remote --heads origin "refs/heads/$1/*"; }
 name_at() { awk -v c="$2" -v p="refs/heads/$1/" '$1 == c { sub(p, "", $2); print $2 }' | sort -V | tail -1; }
 branch_at() { branches "$1" | name_at "$1" "$2"; }
 
+# 今天的日期，在 $1（branches rc 印的）裡用過就編 -2、-3。
+free_name() {
+	local day name n=1
+	day=$(TZ=Asia/Taipei date +%F)
+	name=$day
+	while grep -q "refs/heads/rc/$name\$" <<<"$1"; do
+		n=$((n + 1))
+		name=$day-$n
+	done
+	printf '%s\n' "$name"
+}
+# 只在這個名字還不存在時推：剛好有人先開了同名的，不把那條移走。
+push_rc() { git -C "$REPO" push -q --force-with-lease="refs/heads/rc/$1:" origin "$2:refs/heads/rc/$1"; }
+
 # 替 commit $1 開 rc 分支。已經有就沿用（重裝一次不多開一條）；同一天換了別的 commit 就編 -2、-3。
 open_rc() {
-	local name day n=1 taken
+	local name taken
 	taken=$(branches rc) || stop "連不上 GitHub，沒裝"
 	name=$(name_at rc "$1" <<<"$taken")
 	if [[ -n $name ]]; then
 		say "沿用 rc/$name"
 		return
 	fi
-	day=$(TZ=Asia/Taipei date +%F)
-	name=$day
-	while grep -q "refs/heads/rc/$name\$" <<<"$taken"; do
-		n=$((n + 1))
-		name=$day-$n
-	done
-	# 只在這個名字還不存在時推：剛好有人先開了同名的，不把那條移走。
-	git -C "$REPO" push -q --force-with-lease="refs/heads/rc/$name:" origin "$1:refs/heads/rc/$name" || stop "rc/$name 沒推上去，沒裝"
+	name=$(free_name "$taken")
+	push_rc "$name" "$1" || stop "rc/$name 沒推上去，沒裝"
 	say "開了 rc/$name"
 }
 
@@ -264,7 +317,9 @@ cmd_setup() {
 	clean_tree
 	local head
 	head=$(head_commit)
+	need_from_main "$head" "" "，沒裝"
 	need_green "$head" ""
+	need_fixes "$head" ""
 	guard_start
 	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
 	install_files
@@ -307,16 +362,19 @@ cmd_deploy() {
 	clean_tree
 	local head old
 	head=$(head_commit)
-	git -C "$REPO" fetch -q origin || stop "連不上 GitHub，沒裝"
-	git -C "$REPO" merge-base --is-ancestor "$head" origin/main || stop "這個 commit 還沒進主分支（origin/main），沒裝"
+	need_from_main "$head" "" "，沒裝"
 	need_green "$head" ""
+	need_fixes "$head" ""
 	guard_start
 	open_rc "$head"
 	# 裝到一半失敗時，服務跑的可能已經是新版：先拿掉舊紀錄，成功才寫，免得替舊 commit 記過關。
 	rm -f "$STAGE_HOME/deployed"
 	install_files
 	say "用新版試跑測試環境的資料檔"
+	# 測試環境常常先裝過比正式版新的，資料檔已經升上去，急修這一版（比較舊）讀不回來。
+	[[ -z $HOTFIX_RC ]] || ON_FAIL="測試環境的資料檔可能是比急修新的版本留下的：照 README〈急修〉第 5 步的「測試環境太新」重建"
 	"$BIN" selfcheck --db "$DB"
+	ON_FAIL=
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（已經有就不動；位置在開頭已定好）。
 	"$BIN" service add-gitleaks --name "$NAME" --gitleaks "$GITLEAKS"
 	# 測試環境也每天備份（放它自己的資料夾）：不帶的話，換正式版之前沒有真的走過這段程式。
@@ -327,6 +385,66 @@ cmd_deploy() {
 	printf '%s\n' "$head" >"$STAGE_HOME/deployed"
 	guard_done
 	say "測試環境換成 $head。要用 repo 這一版的步驟表就另外 $BIN table publish（deploy 不自動發布）"
+}
+
+# 收掉急修開到一半的工作樹 $1 與本機分支 $2；還沒開出來的那個略過。收的時候再按一次 Ctrl-C 也收完。
+undo_hotfix() {
+	trap '' INT TERM HUP
+	git -C "$REPO" worktree remove --force "$1" 2>/dev/null || true
+	git -C "$REPO" branch -q -D "$2" 2>/dev/null || true
+}
+
+# 急修的開頭：$@ 是主分支上那筆修正（好幾筆就舊的寫前面）。從正式版那一筆另開一條 rc、一個工作樹，把修正挑過去。
+# 先挑成了才開 rc：挑不過去時 GitHub 上什麼都沒多。
+cmd_hotfix() {
+	(($# > 0)) || stop "要給主分支上那筆修正：scripts/stage.sh hotfix <提交>…"
+	command -v node >/dev/null || stop "找不到 node（查修正是不是從主分支挑來的要用）"
+	local base file fix sha name taken tree root picks=()
+	file=$(installed_file)
+	[[ -f $file ]] || stop "不知道正式版裝的是哪一筆（$file 不在）：用 promote 換過一次之後才走得了急修"
+	base=$(cat "$file")
+	git -C "$REPO" fetch -q origin || stop "連不上 GitHub"
+	git -C "$REPO" cat-file -e "$base^{commit}" 2>/dev/null || stop "正式版裝的那一筆（$base）在 GitHub 上找不到"
+	git -C "$REPO" grep -q "'rc/\*\*'" "$base" -- .github/workflows/ci.yml ||
+		stop "正式版那一筆（$base）還沒有急修要的檢查，急修走不了：用平常的步驟換上主分支最新的綠點"
+	for fix in "$@"; do
+		sha=$(git -C "$REPO" rev-parse --verify -q "$fix^{commit}") || stop "找不到 $fix 這筆提交"
+		git -C "$REPO" merge-base --is-ancestor "$sha" origin/main || stop "$fix 還沒進主分支：修正先照平常的步驟合進去"
+		if git -C "$REPO" merge-base --is-ancestor "$sha" "$base" ||
+			grep -q "^(cherry picked from commit $sha)\$" <<<"$(git -C "$REPO" log --format=%B "origin/main..$base")"; then
+			stop "正式版已經有 $fix"
+		fi
+		picks+=("$sha")
+	done
+	taken=$(branches rc) || stop "連不上 GitHub"
+	name=$(free_name "$taken")
+	root=$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")
+	tree=$root/.claude/worktrees/hotfix-$name
+	# 本來就在的不是這次開的，下面收尾不能收到它：先開分支佔住名字（同名的只有一個開得成），佔到才設收尾。
+	[[ ! -e $tree ]] ||
+		stop "$tree 已經在了。確認裡面沒有要留的東西，收掉再來：git worktree remove --force $tree && git branch -D hotfix/$name"
+	git -C "$REPO" branch -q --no-track "hotfix/$name" "$base" ||
+		stop "本機分支 hotfix/$name 開不成（原因在上面）。是上次留下、用不到的，收掉再來：git branch -D hotfix/$name"
+	# 從這裡到推完，停下、被中斷都把這兩樣收掉。訊號要自己接，不能只靠 EXIT：只有這支收到 TERM 時，要等 git 做完才收，
+	# 不然收完它又把資料夾開出來；git 剛做完才收到 Ctrl-C 時，不接會當沒事繼續開。
+	trap "undo_hotfix $(printf '%q %q' "$tree" "hotfix/$name")" EXIT
+	trap 'say "被中斷了，工作樹與本機分支收掉。GitHub 上要是已經有 rc/$name，留著不用管，再開一次會編下一號" >&2; exit 130' INT TERM HUP
+	git -C "$REPO" worktree add -q "$tree" "hotfix/$name" || stop "工作樹開不起來（原因在上面）"
+	if ! git -C "$tree" cherry-pick -x "${picks[@]}" >&2; then
+		# 停在某一筆、卻沒有任何改動：不是撞到，是那筆的內容已經有了。
+		if fix=$(git -C "$tree" rev-parse -q --verify CHERRY_PICK_HEAD) && [[ -z $(git -C "$tree" status --porcelain) ]]; then
+			stop "正式版本來就是 $fix 改完的樣子，什麼都沒留下。好幾筆一起挑的，拿掉這筆再來；只有這筆的話，先確認正式版壞的是不是這裡"
+		fi
+		[[ -z $(git -C "$tree" diff --name-only --diff-filter=U) ]] ||
+			stop "挑不過去，跟還沒上版的東西改到同一處（看上面 CONFLICT 那幾行），什麼都沒留下。停下來問使用者，不要自己解"
+		stop "修正挑不成（原因在上面），什麼都沒留下"
+	fi
+	if ! node "$REPO/scripts/batch.mjs" picked "$(git -C "$tree" rev-parse HEAD)" >&2; then
+		stop "挑過去的來源編號對不回主分支（上面那幾筆），什麼都沒留下"
+	fi
+	push_rc "$name" "$base" || stop "rc/$name 沒推上去，什麼都沒留下"
+	trap - EXIT INT TERM HUP
+	say "開了 rc/$name（跟正式版同一筆）。修正挑好在 $tree，照 README〈急修〉第 3 步開 PR"
 }
 
 cmd_status() {
@@ -388,10 +506,9 @@ cmd_promote() {
 		stop "不換：工作樹有還沒提交的改動"
 	[[ -f $STAGE_HOME/passed/$head ]] ||
 		stop "不換：這個 commit（$head）還沒在測試環境全部過（先 deploy，再跑 node scripts/stage-walk.mjs）"
-	git -C "$REPO" fetch -q origin || stop "不換：連不上 GitHub"
-	git -C "$REPO" merge-base --is-ancestor "$head" origin/main ||
-		stop "不換：這個 commit 還沒進主分支（origin/main）"
+	need_from_main "$head" "不換：" ""
 	need_green "$head" "不換："
+	need_fixes "$head" "不換："
 	rc=$(branch_at rc "$head") || stop "不換：連不上 GitHub，查不到 rc 分支"
 	[[ -n $rc ]] || stop "不換：沒有 rc 分支指到這個 commit（先 deploy）"
 	need_github "$head" "$rc"
@@ -468,9 +585,10 @@ case ${1:-} in
 setup) cmd_setup ;;
 deploy) cmd_deploy ;;
 status) cmd_status ;;
+hotfix) cmd_hotfix "${@:2}" ;;
 promote) cmd_promote ;;
 *)
-	sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+	sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 	;;
 esac

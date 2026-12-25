@@ -97,10 +97,10 @@ fn every_workflow_has_only_the_listed_rights_and_is_pinned_and_strict() {
 #[test]
 fn the_small_one_runs_for_every_pr_that_is_ready() {
     let yml = workflow("ci.yml");
-    // 只有 PR 會觸發；標成可以審、之後再推，都要跑。
+    // 只有 PR 會觸發，目標是 main 或急修的 rc；標成可以審、之後再推，都要跑。
     assert_eq!(
         top(&yml, "on"),
-        "on:\n  pull_request:\n    branches: [main]\n    types: [opened, synchronize, reopened, ready_for_review]\n\n"
+        "on:\n  pull_request:\n    branches: [main, 'rc/**'] # rc/ 是急修：把修正挑進正式版那條分支的 PR\n    types: [opened, synchronize, reopened, ready_for_review]\n\n"
     );
     // 同一個 PR 一組、草稿另外一組，新的停舊的。
     has(
@@ -214,6 +214,8 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
             // 定時的看開關；手動叫的不看，換正式版前要在這裡補跑。
             "    if: ${{ github.event_name != 'schedule' || vars.BATCH_WHERE != 'local' }}\n",
             "      run: ${{ steps.due.outputs.run }}\n",
+            // 只抓最近一筆的話，急修的 rc 每一次都查不出來、一輪都跑不成。
+            "          fetch-depth: 0",
             "      - id: due\n",
             "        run: node scripts/batch.mjs due \"$GITHUB_EVENT_NAME\" >> \"$GITHUB_OUTPUT\"",
         ],
@@ -223,7 +225,7 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
         full,
         &[
             "    needs: due\n",
-            "    if: ${{ !cancelled() && needs.due.result != 'skipped' && needs.due.outputs.run != 'no' }}\n",
+            "    if: ${{ !cancelled() && needs.due.result != 'skipped' && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}\n",
             "          bash scripts/checks.sh full\n",
             "cat target/checks/result.txt",
         ],

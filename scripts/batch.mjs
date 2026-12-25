@@ -5,8 +5,12 @@
 //   node scripts/batch.mjs end                full.yml 用：照 target/checks/result.txt 標綠、紅或沒跑完
 //   node scripts/batch.mjs local              在這台電腦、現在這個資料夾跑一輪，結果標到現在這一筆（定時跑與專用資料夾在 batch-local.mjs）。0 綠、1 紅或停下、2 查不到、3 別處正在跑
 //   node scripts/batch.mjs green [[--github] <提交>]  印主分支最新的綠點；給了完整的提交編號就只問那一筆，--github 只認在 GitHub 上綠的。0 是、1 不是或還沒有、2 查不到
-//   node scripts/batch.mjs status [--wait]    現在測到哪、紅在哪、裝著哪一筆。0 沒有紅的、1 紅或沒跑完、2 查不到、3 有一輪在跑
-//                                             --wait 用在剛叫完一輪之後：等主分支最新那一筆跑完才印；一直沒開始、沒有結果是 3
+//   node scripts/batch.mjs status [rc/<名字>] [--wait]
+//                                             現在測到哪、紅在哪、裝著哪一筆。沒給分支看主分支。0 沒有紅的、1 紅或沒跑完、2 查不到、3 有一輪在跑
+//                                             --wait 用在剛叫完一輪之後：等那條分支最新那一筆跑完才印；一直沒開始、沒有結果是 3
+//   node scripts/batch.mjs picked <提交>      急修用：不在主分支上的每一筆，都是從主分支挑過來的嗎。0 是、1 不是（印哪幾筆）、2 查不出
+//   node scripts/batch.mjs keeps <正式版那筆> <要裝的>
+//                                             正式版急修過的，要裝的這一筆都有嗎。0 有、1 少了（印哪幾筆）、2 查不出
 //
 // 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
@@ -39,9 +43,12 @@ const ask = (body, ...more) =>
   JSON.parse(gh('graphql', '-F', 'owner={owner}', '-F', 'name={repo}', ...more, '-f', `query=${body}`)).data.repository;
 const one = (sha) =>
   ask(`query($owner:String!,$name:String!,$sha:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$sha){... on Commit{${STATUS}}}}}`, '-f', `sha=${sha}`).object;
-// 主分支最近 100 筆（GitHub 一次給的上限），新的在前。
-export const recent = () =>
-  ask(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){ref(qualifiedName:"refs/heads/main"){target{... on Commit{history(first:100){nodes{${STATUS}}}}}}}}`).ref.target.history.nodes;
+// 那條分支最近 100 筆（GitHub 一次給的上限），新的在前。
+export function recent(branch = 'main') {
+  const { ref } = ask(`query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{... on Commit{history(first:100){nodes{${STATUS}}}}}}}}`, '-f', `ref=refs/heads/${branch}`);
+  if (!ref) throw new Error(`沒有 ${branch} 這條分支`);
+  return ref.target.history.nodes;
+}
 
 // 一筆提交現在算什麼：green 全過、red 沒過、broken 沒跑完（不知道好壞）、running 在跑、none 還沒測。
 export function stateOf(commit, now = Date.now()) {
@@ -125,10 +132,10 @@ function show(commits) {
   return code;
 }
 
-// 等主分支最新那一筆跑完。只認它自己新標上去的結果：前一筆的、它上一輪的，都不是剛叫的這一輪。
-async function wait() {
+// 等那條分支最新那一筆跑完。只認它自己新標上去的結果：前一筆的、它上一輪的，都不是剛叫的這一輪。
+async function wait(branch) {
   const tick = Number(process.env.BATCH_TICK_MS ?? 30_000);
-  let commits = recent();
+  let commits = recent(branch);
   const { oid } = commits[0];
   const stamp = (c) => c?.status?.context?.createdAt;
   const old = stateOf(commits[0]) === 'running' ? null : stamp(commits[0]);
@@ -151,13 +158,25 @@ async function wait() {
     // 查不到的那幾次不算「沒開始」：不知道開始了沒。
     for (let missed = 0; ; ) {
       await new Promise((ok) => setTimeout(ok, tick));
-      try { commits = recent(); break; } catch (e) { if (++missed >= MAX_MISSED) throw e; }
+      try { commits = recent(branch); break; } catch (e) { if (++missed >= MAX_MISSED) throw e; }
     }
   }
 }
 
 function due(event) {
   const sha = process.env.GITHUB_SHA;
+  if (process.env.GITHUB_REF?.startsWith('refs/heads/rc/')) {
+    let got = null;
+    try {
+      const bad = strays(sha);
+      if (bad.length) got = verdict(`紅：不是從主分支挑過來的：${bad.map((c) => c.oid.slice(0, 8)).join('、')}`);
+    } catch (e) { console.error(`查不出每一筆從哪來：${why(e)}`); got = verdict(null); }
+    if (got) {
+      console.log('run=no');
+      try { mark(sha, got); } catch (e) { console.error(`沒標上去（一樣不跑）：${why(e)}`); }
+      return 0;
+    }
+  }
   let yes = true;
   try { const c = one(sha); yes = isDue(event, stateOf(c), onGitHub(c)); } catch (e) { console.error(`查不到這一筆測過沒，當成要跑：${why(e)}`); }
   if (yes) {
@@ -174,9 +193,32 @@ function end() {
   return 0;
 }
 
+// 急修的 rc 上只准有「主分支某一筆用 git cherry-pick -x 挑過來」的提交：那個指令會在說明最後留這一行。
+const PICKED = /^\(cherry picked from commit ([0-9a-f]{40})\)$/gm;
+// 編號寫錯、根本沒有這筆時 git 會印一行 fatal：那也是「不在」，不印出來。
+const isIn = (sha, tip) => works('git', ['merge-base', '--is-ancestor', sha, tip], { stdio: 'ignore' });
+// sha 有、主分支沒有的每一筆，新的在前。from 是它標的來源。
+const offMain = (sha) =>
+  run('git', ['log', '--format=%H%x1f%P%x1f%B%x1e', `origin/main..${sha}`]).split('\x1e').slice(0, -1).map((text) => {
+    const [oid, parents, body] = text.trimStart().split('\x1f');
+    return { oid, parents: parents.split(' ').length, messageHeadline: body.split('\n')[0], from: [...body.matchAll(PICKED)].map((m) => m[1]) };
+  });
+// 不是挑過來的那幾筆。合併提交一律算：把主分支整個併進來，等於把還沒測完的都帶上。
+// 只看標的來源、不比內容：旁邊幾行先被改過時，正常挑過來的內容本來就會不一樣。
+const strays = (sha) => offMain(sha).filter((c) => c.parents !== 1 || !c.from.length || !c.from.every((id) => isIn(id, 'origin/main')));
+// 正式版 was 上急修過、換成 sha 會不見的那幾筆。
+function lost(was, sha) {
+  const again = new Set(offMain(sha).flatMap((c) => c.from));
+  return offMain(was).filter((c) => !isIn(c.oid, sha) && !(c.from.length && c.from.every((id) => isIn(id, sha) || again.has(id))));
+}
+const list = (commits) => {
+  if (commits.length) console.log(commits.map(line).join('\n'));
+  return commits.length ? 1 : 0;
+};
+
 const head = () => run('git', ['rev-parse', 'HEAD']).trim();
 const clean = () => run('git', ['status', '--porcelain']) === '';
-const works = (cmd, args) => { try { run(cmd, args); return true; } catch { return false; } };
+const works = (cmd, args, more) => { try { run(cmd, args, more); return true; } catch { return false; } };
 
 // local 標好「在跑」才印這句：batch-local.mjs 靠它分得出「真的開始測了」與「還沒開始就停」。
 export const BEGAN = '開始測：';
@@ -185,7 +227,8 @@ async function local() {
   const sha = head();
   if (!clean()) return halt('有還沒提交的改動，測的會跟這一筆對不上');
   if (!works('git', ['fetch', '-q', 'origin'])) return halt('連不上 GitHub');
-  if (!works('git', ['merge-base', '--is-ancestor', sha, 'origin/main'])) return halt('這一筆不在主分支（origin/main）上');
+  const bad = strays(sha);
+  if (bad.length) return halt(`這幾筆不在主分支（origin/main）上，也不是從那裡挑過來的：\n${bad.map(line).join('\n')}`);
   // 少了工具會一路紅下去，看起來像這一筆壞了。
   const lacks = ['cargo', 'jq'].filter((t) => !works('sh', ['-c', `command -v ${t}`]));
   if (lacks.length) return halt(`找不到 ${lacks.join('、')}`);
@@ -231,9 +274,15 @@ async function main([what, arg, ...rest]) {
   if (what === 'local' && !arg) return local();
   if (what === 'green' && arg === '--github' && rest.length === 1 && rest[0]) return green(rest[0], true);
   if (what === 'green' && arg !== '' && arg !== '--github' && !rest.length) return green(arg);
-  if (what === 'status' && !arg) return show(recent());
-  if (what === 'status' && arg === '--wait' && !rest.length) return wait();
-  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 9).map((l) => l.slice(5)).join('\n'));
+  if (what === 'picked' && arg && !rest.length) return list(strays(arg));
+  if (what === 'keeps' && arg && rest.length === 1) return list(lost(arg, rest[0]));
+  if (what === 'status') {
+    const all = arg === undefined ? [] : [arg, ...rest];
+    const branch = all[0]?.startsWith('rc/') ? all.shift() : undefined;
+    if (!all.length) return show(recent(branch));
+    if (all.length === 1 && all[0] === '--wait') return wait(branch);
+  }
+  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 13).map((l) => l.slice(5)).join('\n'));
   return 2;
 }
 
@@ -241,6 +290,6 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   // 用 exitCode 不用 exit()：輸出接管線時，馬上結束會把還沒寫完的字截掉。
   main(process.argv.slice(2)).then(
     (code) => { process.exitCode = code; },
-    (e) => { console.error(`GitHub 沒回應或不收：${why(e)}`); process.exitCode = 2; },
+    (e) => { console.error(`查不到：${why(e)}`); process.exitCode = 2; },
   );
 }

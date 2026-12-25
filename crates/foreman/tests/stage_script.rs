@@ -1,6 +1,9 @@
 //! 守 `scripts/stage.sh`（測試環境的裝、換版、換正式版）：
 //! - promote 只換「測試環境全部過、工作樹乾淨、已經進主分支」的 commit；任一不成立時不叫 cargo、不叫 node、不叫系統重起服務。
 //! - 只裝綠點（大檢查全過的那一筆）：不是、查不到，deploy、promote 都停在動任何東西之前。
+//! - 急修（不在主分支、但每一筆都是從那裡挑過來的）要從現在的正式版分出來、有 rc 最新指到它，才裝得上測試環境、換得上正式版。
+//! - 正式版急修過的，換上去的版本少了就停，deploy 與 promote 都擋。
+//! - hotfix 從正式版那一筆另開 rc 與工作樹，只多指定的修正；任何一步不成，工作樹、本機分支、GitHub 上的 rc 都跟之前一樣。
 //! - promote 另外要在 GitHub 上也全過：只在自己的電腦過、查不到，都停在動任何東西之前；deploy 不問這個。
 //! - deploy 先開 rc 分支才裝（同一筆沿用、同一天換一筆編 -2）；promote 要有 rc 指到這一筆，換好開同名的 releases 分支。
 //! - promote 裝好馬上記下裝的是哪一筆；下一次換版的備份帶著上一筆。
@@ -22,7 +25,7 @@
 //!
 //! 邊界：腳本複製到這支測試自己的暫存 git repo（系統暫存區）（另建一個光禿 repo 當 origin）再跑；PATH 前面放假的
 //! `cargo`、`node`、`systemctl`、`journalctl`，被叫到就在記錄檔寫一行，不碰真的服務與 `~/.cargo`（HOME 也換掉）。
-//! 大檢查過了沒由假的 `node` 回答，查得對不對在 `web/tests/batch.test.mjs`。
+//! 大檢查過了沒、急修合不合規矩由假的 `node` 回答，查得對不對在 `web/tests/batch.test.mjs`。
 //! 保護不到：setup（要真的 gh、Claude Code、常駐服務，靠真的裝一次）、真的系統紀錄長什麼樣（靠真的 deploy 一次）、
 //! 真瀏覽器檢查本身查得對不對（`scripts/web-check.mjs`，換版時真的跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -47,6 +50,7 @@ esac
 "##;
 
 /// 大檢查過了沒：`GREEN` 是問某一筆時的結束碼、`NEWEST` 是問最新綠點時的、`ON_GITHUB` 是問在 GitHub 上過了沒時的，沒給都是 0。
+/// 急修：`PICKED` 是問「都是從主分支挑過來的嗎」的結束碼（沒給是 1，不是）、`KEEPS` 是問「正式版急修過的都有嗎」的（沒給是 0，都有）；1 都印一筆。
 /// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
 /// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
 const NODE: &str = r##"#!/bin/sh
@@ -58,6 +62,12 @@ case "$1 $2" in
   [ -n "$3" ] && exit "${GREEN:-0}"
   [ "${NEWEST:-0}" = 0 ] && echo 1111111111111111111111111111111111111111
   exit "${NEWEST:-0}" ;;
+*"/scripts/batch.mjs picked")
+  [ "${PICKED:-1}" = 1 ] && echo "f1c3af2b  手改"
+  exit "${PICKED:-1}" ;;
+*"/scripts/batch.mjs keeps")
+  [ "${KEEPS:-0}" = 1 ] && echo "de37ff41  fix: 修正 (#9)"
+  exit "${KEEPS:-0}" ;;
 esac
 which=fixtures
 case " $* " in *" --foreman "*) which=real ;; esac
@@ -89,10 +99,12 @@ echo "$which 的總數：0 處"
 
 /// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）；`NO_BACKUP` 有值時 `backup` 回 75。
 /// `CLAUDE_BAD` 有值時 `claude-check` 用那個結束碼結束；它拿到的 PATH 記在 `$STATE/claude-path`。
+/// `SELF_BAD` 有值時 `selfcheck` 回 1（這一版讀不了那個資料檔）。
 /// 備份帶到的 installed-commit 抄一份到 `$STATE/kept-commit`：看得出備份當下寫的是哪一筆。
 const FOREMAN: &str = r##"#!/bin/sh
 echo "foreman $*" >> "$LOG"
 [ "$1 $2" = "stage check" ] && [ -n "$NOT_STAGE" ] && exit 1
+[ "$1" = selfcheck ] && [ -n "$SELF_BAD" ] && { echo "沒過：資料檔比這一版新"; exit 1; }
 [ "$1" = claude-check ] && echo "$PATH" > "$STATE/claude-path"
 [ "$1" = claude-check ] && [ -n "$CLAUDE_BAD" ] && { echo "沒過第 7 項"; exit "$CLAUDE_BAD"; }
 [ "$1" = backup ] && [ -n "$NO_BACKUP" ] && { echo "備份沒做成：沒空間了" >&2; exit 75; }
@@ -293,13 +305,17 @@ impl Site {
     }
 
     fn run(&self, what: &str, vars: &[(&str, &str)]) -> Ran {
+        self.run_args(&[what], vars)
+    }
+
+    fn run_args(&self, args: &[&str], vars: &[(&str, &str)]) -> Ran {
         let log = self.dir.join("calls.log");
         std::fs::write(&log, "").unwrap();
         // 不接真的 PATH：這台機器裝了 gitleaks 的話，「找不到 gitleaks」那列會被它騙過。
         let path = format!("{}:/usr/bin:/bin", self.dir.join("fake").display());
         let out = Command::new("bash")
             .arg(self.repo().join("scripts/stage.sh"))
-            .arg(what)
+            .args(args)
             .current_dir(self.repo())
             .env("PATH", path)
             .env("HOME", self.dir.join("home"))
@@ -325,6 +341,9 @@ impl Site {
             .env_remove("NODE_BAD")
             .env_remove("GREEN")
             .env_remove("NEWEST")
+            .env_remove("PICKED")
+            .env_remove("KEEPS")
+            .env_remove("SELF_BAD")
             .env_remove("ON_GITHUB")
             .env_remove("NODE_OPTIONS")
             .env_remove("IS_ACTIVE")
@@ -344,11 +363,18 @@ impl Site {
     }
 }
 
-/// 沒叫 cargo 與 node（問大檢查過了沒只是讀，不算），也沒叫系統重起或換服務（`show` 只是讀），foreman 只叫過查記號（`stage check` 只讀）。
+/// 這行是問 `batch.mjs`（大檢查過了沒、急修合不合規矩）：只是讀，不算動到什麼。
+fn asks(line: &str) -> bool {
+    ["green", "picked", "keeps"]
+        .iter()
+        .any(|what| line.contains(&format!("/scripts/batch.mjs {what}")))
+}
+
+/// 沒叫 cargo 與 node（問 `batch.mjs` 的不算），也沒叫系統重起或換服務（`show` 只是讀），foreman 只叫過查記號（`stage check` 只讀）。
 fn touched_nothing(r: &Ran) -> bool {
     !r.log.lines().any(|l| {
         l.starts_with("cargo ")
-            || (l.starts_with("node ") && !l.contains("/scripts/batch.mjs green"))
+            || (l.starts_with("node ") && !asks(l))
             || (l.starts_with("systemctl ") && !l.contains(" show "))
             || (l.starts_with("foreman ") && !l.starts_with("foreman stage check "))
     })
@@ -380,7 +406,8 @@ fn promote_refuses_unless_passed_clean_and_on_main() {
     let r = s.run("promote", &[]);
     assert_eq!(r.code, Some(1), "{}", r.all);
     assert!(
-        r.all.contains("不換：這個 commit 還沒進主分支"),
+        r.all
+            .contains("不換：這個 commit 還沒進主分支（origin/main）。當急修也不行，這幾筆不是從主分支挑過來的：\nf1c3af2b  手改\n"),
         "{}",
         r.all
     );
@@ -428,7 +455,7 @@ fn only_a_green_commit_is_installed() {
     let script = std::fs::read_to_string(s.repo().join("scripts/stage.sh")).unwrap();
     let setup = script.split("cmd_setup() {").nth(1).unwrap();
     let before = setup.split("\tinstall_files\n").next().unwrap();
-    assert!(before.contains("\thead=$(head_commit)\n\tneed_green \"$head\" \"\"\n"));
+    assert!(before.contains("\thead=$(head_commit)\n\tneed_from_main \"$head\" \"\" \"，沒裝\"\n\tneed_green \"$head\" \"\"\n\tneed_fixes \"$head\" \"\"\n"));
 }
 
 /// 只在自己的電腦過、查不到在哪過的：promote 停在動任何東西之前，印得出拿哪條 rc 去補跑；deploy 照裝。
@@ -510,7 +537,8 @@ fn deploy_opens_the_rc_branch_first_or_stops() {
     s.git(&["commit", "-q", "--allow-empty", "-m", "還沒推"]);
     let r = s.run("deploy", &[]);
     assert_eq!(r.code, Some(1), "{}", r.all);
-    assert!(r.all.contains("還沒進主分支（origin/main），沒裝"));
+    let says = "停下：這個 commit 還沒進主分支（origin/main），沒裝。當急修也不行，這幾筆不是從主分支挑過來的：\nf1c3af2b  手改\n";
+    assert!(r.all.contains(says), "{}", r.all);
     assert!(touched_nothing(&r), "{}", r.log);
     assert_eq!(s.branches("rc"), want);
     s.git(&["remote", "set-url", "origin", "/nowhere.git"]);
@@ -518,6 +546,372 @@ fn deploy_opens_the_rc_branch_first_or_stops() {
     assert_eq!(r.code, Some(1), "{}", r.all);
     assert!(r.all.contains("停下：連不上 GitHub，沒裝"), "{}", r.all);
     assert!(touched_nothing(&r), "{}", r.log);
+}
+
+/// 台北今天的日期，rc 用它取名。
+fn today() -> String {
+    let out = Command::new("date")
+        .arg("+%F")
+        .env("TZ", "Asia/Taipei")
+        .output();
+    let text = String::from_utf8(out.unwrap().stdout).unwrap();
+    text.trim().to_string()
+}
+
+/// 急修用的暫存 repo：正式版裝著 `base`；主分支上它後面依序是還沒測完的功能、兩筆修正、一筆跟功能撞在一起的修正、一筆對正式版沒有作用的。
+struct Hotfix {
+    s: Site,
+    base: String,
+    feature: String,
+    fix: String,
+    fix2: String,
+    clash: String,
+    noop: String,
+}
+
+impl Hotfix {
+    fn new(test: &str) -> Hotfix {
+        let s = Site::new(test);
+        // hotfix 自己會提交；工作樹開在 repo 底下，不能讓主資料夾看起來有沒提交的東西。
+        s.git(&["config", "user.name", "t"]);
+        s.git(&["config", "user.email", "t@t"]);
+        std::fs::write(s.repo().join(".git/info/exclude"), "/.claude/\n").unwrap();
+        let save = |file: &str, text: &str| {
+            let path = s.repo().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("{text}\n")).unwrap();
+            s.git(&["add", "-A"]);
+            s.git(&["commit", "-q", "-m", text]);
+            s.head()
+        };
+        let base = save(".github/workflows/ci.yml", "    branches: [main, 'rc/**']");
+        let feature = save("feature.txt", "feat: 還沒測完");
+        let fix = save("fix.txt", "fix: 修正");
+        let fix2 = save("fix2.txt", "fix: 另一筆修正");
+        let clash = save("feature.txt", "fix: 修功能的");
+        // 對正式版沒有作用的一筆：把正式版本來就沒有的東西改回去。
+        save(".github/workflows/ci.yml", "壞掉的 'rc/**'");
+        let noop = save(".github/workflows/ci.yml", "    branches: [main, 'rc/**']");
+        s.git(&["push", "-q", "origin", "main"]);
+        let h = Hotfix {
+            s,
+            base,
+            feature,
+            fix,
+            fix2,
+            clash,
+            noop,
+        };
+        h.installs(&h.base);
+        h
+    }
+
+    /// 正式版裝著 `commit`。
+    fn installs(&self, commit: &str) {
+        let file = self.s.dir.join("prod/installed-commit");
+        std::fs::write(file, format!("{commit}\n")).unwrap();
+    }
+
+    /// 切到 `at`、把 `fix` 挑上去，回新的那一筆。
+    fn pick(&self, at: &str, fix: &str) -> String {
+        self.s.git(&["switch", "-q", "--detach", at]);
+        self.s.git(&["cherry-pick", "-x", fix]);
+        self.s.head()
+    }
+
+    fn push(&self, commit: &str, rc: &str) {
+        let to = format!("{commit}:refs/heads/rc/{rc}");
+        self.s.git(&["push", "-q", "origin", &to]);
+    }
+}
+
+/// 不在主分支上的只收合規矩的急修；少一個條件，deploy、promote 都停在動任何東西之前。拿掉 `need_from_main` 任一道會紅。
+#[test]
+fn off_main_only_a_proper_hotfix_is_installed() {
+    let h = Hotfix::new("hotfix-install");
+    let s = &h.s;
+    let stops = |at: &str, vars: &[(&str, &str)], word: &str| {
+        s.git(&["switch", "-q", "--detach", at]);
+        s.passed(at);
+        let rcs = s.branches("rc");
+        for (what, start) in [("deploy", "停下：這"), ("promote", "停下：不換：這")] {
+            let r = s.run(what, vars);
+            assert_eq!(r.code, Some(1), "{what} {word}：{}", r.all);
+            assert!(r.all.contains(start), "{what} {word}：{}", r.all);
+            assert!(r.all.contains(word), "{what} {word}：{}", r.all);
+            assert!(touched_nothing(&r), "{what} {word}：{}", r.log);
+        }
+        assert_eq!(s.branches("rc"), rcs, "{word}");
+    };
+    let ok = [("PICKED", "0")];
+    let newer = h.pick(&h.feature, &h.fix);
+    let good = h.pick(&h.base, &h.fix);
+    stops(&good, &[("PICKED", "1")], "當急修也不行");
+    stops(&good, &[("PICKED", "2")], "是不是急修也查不出來");
+    stops(&good, &ok, "不是哪條 rc 最新的那一筆");
+    h.push(&good, "2026-12-28");
+    h.push(&newer, "2026-12-29");
+    let forked = "不是從現在的正式版";
+    stops(&newer, &ok, forked);
+    h.installs(&h.feature);
+    stops(&good, &ok, forked);
+    h.installs(&"2".repeat(40));
+    stops(&good, &ok, forked);
+    std::fs::remove_file(s.dir.join("prod/installed-commit")).unwrap();
+    stops(&good, &ok, "不知道正式版裝的是哪一筆");
+    h.installs(&h.base);
+    // 沒全過：叫的是那條 rc 的一輪，不是叫人切到主分支的綠點（那會連沒測完的一起上）。
+    let red = [("PICKED", "0"), ("GREEN", "1")];
+    stops(
+        &good,
+        &red,
+        "大檢查還沒全過：先叫一輪 gh workflow run full.yml --ref rc/2026-12-28\n",
+    );
+
+    let r = s.run("deploy", &ok);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert!(r.all.contains("沿用 rc/2026-12-28\n"), "{}", r.all);
+    // 只在自己的電腦跑過大檢查的急修也不換，補跑的是它自己那條 rc。
+    let r = s.run("promote", &[("PICKED", "0"), ("ON_GITHUB", "1")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    let again = "只在自己的電腦測過。先跑 gh workflow run full.yml --ref rc/2026-12-28，";
+    assert!(r.all.contains(again), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
+    let r = s.run("promote", &ok);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    let release = [("2026-12-28".to_string(), good.clone())];
+    assert_eq!(s.branches("releases"), release);
+    assert_eq!(s.installed(), Some(good.clone()));
+    // 急修過的正式版再急修一次。
+    let again = h.pick(&good, &h.fix2);
+    h.push(&again, "2026-12-30");
+    let r = s.run("deploy", &ok);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+}
+
+/// 正式版急修過的，換上去的版本少了、或查不出來：deploy 與 promote 都停。主分支上的也要查。拿掉任一處 `need_fixes` 會紅。
+#[test]
+fn what_was_hotfixed_is_never_lost() {
+    let h = Hotfix::new("hotfix-keeps");
+    let s = &h.s;
+    let head = s.head();
+    s.passed(&head);
+    let asked = format!("/scripts/batch.mjs keeps {} {head}", h.base);
+    for (what, start) in [("deploy", "停下："), ("promote", "停下：不換：")] {
+        let lost = format!(
+            "{start}正式版急修過的，這個 commit（{head}）沒有，換上去會再壞一次。改裝比它新的綠點。少了：\nde37ff41  fix: 修正 (#9)\n"
+        );
+        let unknown = format!("{start}查不出正式版急修過的在不在這一筆裡");
+        for (keeps, word) in [("1", lost), ("2", unknown)] {
+            let r = s.run(what, &[("KEEPS", keeps)]);
+            assert_eq!(r.code, Some(1), "{what} {keeps}：{}", r.all);
+            assert!(r.all.contains(&word), "{what} {keeps}：{}", r.all);
+            assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
+            assert!(touched_nothing(&r), "{what} {keeps}：{}", r.log);
+        }
+    }
+    // 要裝的自己也是急修：不能叫人改裝主分支的綠點，那會連還沒測完的一起上。
+    let good = h.pick(&h.base, &h.fix);
+    h.push(&good, "2026-12-28");
+    s.passed(&good);
+    for what in ["deploy", "promote"] {
+        let r = s.run(what, &[("PICKED", "0"), ("KEEPS", "1")]);
+        assert_eq!(r.code, Some(1), "{what}：{}", r.all);
+        assert!(
+            r.all.contains("正式版又急修過一次")
+                && r.all
+                    .contains("用 scripts/stage.sh hotfix 重開一條。少了：\nde37ff41"),
+            "{what}：{}",
+            r.all
+        );
+        assert!(!r.all.contains("綠點"), "{what}：{}", r.all);
+        assert!(touched_nothing(&r), "{what}：{}", r.log);
+    }
+    s.git(&["switch", "-q", "main"]);
+    // 還沒有「裝的是哪一筆」的紀錄：沒有東西可以比，照裝。
+    std::fs::remove_file(s.dir.join("prod/installed-commit")).unwrap();
+    let r = s.run("deploy", &[("KEEPS", "1")]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert!(!r.log.contains("batch.mjs keeps"), "{}", r.log);
+}
+
+/// 測試環境裝過更新的版本時，急修這一版讀不了它的資料檔：急修才多印怎麼重建，而且只在試跑沒過時印。
+#[test]
+fn a_hotfix_says_how_to_rebuild_a_stage_that_is_too_new() {
+    let h = Hotfix::new("hotfix-old-db");
+    let s = &h.s;
+    let hint = "照 README〈急修〉第 5 步的「測試環境太新」重建";
+    let says = |vars: &[(&str, &str)]| {
+        std::fs::write(s.dir.join("state/inv"), "old-id\n").unwrap();
+        let r = s.run("deploy", vars);
+        assert_eq!(r.code, Some(1), "{}", r.all);
+        r.all.contains(hint)
+    };
+    assert!(!says(&[("SELF_BAD", "1")]));
+    let good = h.pick(&h.base, &h.fix);
+    h.push(&good, "2026-12-28");
+    assert!(says(&[("PICKED", "0"), ("SELF_BAD", "1")]));
+    assert!(!says(&[("PICKED", "0"), ("JOURNAL", "mismatch")]));
+    // 說的那一節、那一步、那幾個字要在 README 裡。
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let readme = std::fs::read_to_string(readme).unwrap();
+    let part = readme
+        .split("\n### 急修")
+        .nth(1)
+        .expect("README 沒有〈急修〉");
+    let step = part.split("\n5. ").nth(1).unwrap();
+    assert!(step.split("\n6. ").next().unwrap().contains("測試環境太新"));
+}
+
+/// 開不成的每一種：停下、說得出原因，工作樹、本機分支、GitHub 上的 rc 都跟之前一樣。
+#[test]
+fn a_hotfix_that_cannot_start_leaves_nothing_behind() {
+    let h = Hotfix::new("hotfix-stop");
+    let s = &h.s;
+    let first = s.git(&["rev-list", "--max-parents=0", "main"]);
+    let fixed = h.pick(&h.base, &h.fix);
+    let local = h.pick(&h.base, &h.fix2);
+    s.git(&["switch", "-q", "main"]);
+    let state = || {
+        (
+            s.git(&["worktree", "list"]),
+            s.git(&["branch", "--list"]),
+            s.branches("rc"),
+            std::fs::read_dir(s.repo().join(".claude/worktrees")).map_or(0, Iterator::count),
+        )
+    };
+    let stops = |args: &[&str], installed: &str, vars: &[(&str, &str)], word: &str| {
+        h.installs(installed);
+        let before = state();
+        let r = s.run_args(&[&["hotfix"], args].concat(), vars);
+        assert_eq!(r.code, Some(1), "{word}：{}", r.all);
+        let line = r.all.lines().find(|l| l.starts_with("停下："));
+        assert!(line.is_some_and(|l| l.contains(word)), "{word}：{}", r.all);
+        assert_eq!(state(), before, "{word}");
+        assert!(touched_nothing(&r), "{word}：{}", r.log);
+    };
+    let ok = [("PICKED", "0")];
+    let (base, fix) = (h.base.as_str(), h.fix.as_str());
+    let has = format!("正式版已經有 {fix}");
+    stops(&[], base, &ok, "要給主分支上那筆修正");
+    stops(&[fix], &"2".repeat(40), &ok, "在 GitHub 上找不到");
+    stops(&[fix], &first, &ok, "還沒有急修要的檢查");
+    stops(&["nosuch"], base, &ok, "找不到 nosuch 這筆提交");
+    stops(&[&local], base, &ok, "還沒進主分支");
+    stops(&[fix], &h.fix2, &ok, &has);
+    stops(&[fix], &fixed, &ok, &has);
+    stops(&[&h.clash], base, &ok, "挑不過去");
+    let merge = {
+        s.git(&["switch", "-q", "--detach", fix]);
+        s.git(&["merge", "-q", "--no-ff", "-m", "併", &h.fix2]);
+        let merge = s.head();
+        s.git(&["push", "-q", "-f", "origin", "HEAD:main"]);
+        s.git(&["switch", "-q", "main"]);
+        merge
+    };
+    stops(&[&merge], base, &ok, "修正挑不成（原因在上面）");
+    s.git(&["push", "-q", "-f", "origin", "main"]);
+    // 前面一筆挑得過去、後面一筆撞到：前面那筆也不留。
+    stops(&[fix, &h.clash], base, &ok, "挑不過去");
+    stops(&[fix], base, &[], "來源編號對不回主分支");
+    let noop = format!("正式版本來就是 {} 改完的樣子", h.noop);
+    stops(&[&h.noop], base, &ok, &noop);
+    // 資料夾、分支本來就在：停下，不收別人的。
+    let day = today();
+    let place = s.repo().join(format!(".claude/worktrees/hotfix-{day}"));
+    let own = format!("hotfix/{day}");
+    std::fs::create_dir_all(&place).unwrap();
+    let there = s.run_args(&["hotfix", fix], &ok);
+    let kept = place.is_dir();
+    let _ = std::fs::remove_dir(&place);
+    s.git(&["branch", &own, base]);
+    let named = s.run_args(&["hotfix", fix], &ok);
+    let branch = s.git(&["branch", "--list", &own]);
+    if today() != day {
+        return; // 剛好跨過半夜，名字會不一樣
+    }
+    assert!(there.all.contains("已經在了") && kept, "{}", there.all);
+    assert!(
+        named.all.contains("開不成") && !branch.is_empty(),
+        "{}",
+        named.all
+    );
+    assert!(!place.exists(), "分支沒佔到，不該開資料夾");
+    s.git(&["branch", "-q", "-D", &own]);
+    // 推到一半被中斷、收的時候又來一次：一樣收乾淨。
+    let git = s.dir.join("fake/git");
+    for signal in ["INT", "TERM", "HUP"] {
+        let text = format!(
+            "#!/bin/sh\n[ \"$3\" = push ] && {{ kill -{signal} $PPID; exit 1; }}\n[ \"$3 $4\" = \"worktree remove\" ] && kill -{signal} $PPID\nexec /usr/bin/git \"$@\"\n"
+        );
+        exec_file::write(&git, &text);
+        let before = state();
+        let r = s.run_args(&["hotfix", fix], &ok);
+        assert_eq!(r.code, Some(130), "{signal}：{}", r.all);
+        assert!(r.all.contains("被中斷了"), "{signal}：{}", r.all);
+        assert_eq!(state(), before, "{signal}");
+    }
+    std::fs::remove_file(&git).unwrap();
+    // 遠端有一條就叫 rc 的分支時，rc/… 推不上去。
+    s.drop_rc();
+    s.git(&["push", "-q", "origin", "main:refs/heads/rc"]);
+    stops(&[fix], base, &ok, "沒推上去");
+    s.git(&["remote", "set-url", "origin", "/nowhere.git"]);
+    let r = s.run_args(&["hotfix", fix], &ok);
+    assert!(r.all.contains("停下：連不上 GitHub"), "{}", r.all);
+    std::fs::remove_file(s.dir.join("prod/installed-commit")).unwrap();
+    let r = s.run_args(&["hotfix", fix], &ok);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("不知道正式版裝的是哪一筆"), "{}", r.all);
+    // 用法印得到最後一個指令：開頭多一行說明時，印到第幾行要跟著改。
+    let r = s.run("nosuch", &[]);
+    assert_eq!(r.code, Some(2), "{}", r.all);
+    assert!(r.all.contains("scripts/stage.sh hotfix <提交>…"));
+    assert!(r.all.contains("scripts/stage.sh promote "), "{}", r.all);
+}
+
+/// 開成了：新的 rc 跟正式版同一筆，工作樹比它只多指定的那幾筆、都帶著來源編號；原來的 rc 不動、同一天的往下編號。
+#[test]
+fn a_hotfix_branch_has_only_the_picked_fixes() {
+    let h = Hotfix::new("hotfix-open");
+    let s = &h.s;
+    let today = today();
+    h.push(&h.feature, &today);
+    let before = s.branches("rc");
+    let r = s.run_args(&["hotfix", &h.fix, &h.fix2], &[("PICKED", "0")]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    if self::today() != today {
+        return; // 剛好跨過半夜，名字會不一樣
+    }
+    let name = format!("{today}-2");
+    let mut want = before;
+    want.push((name.clone(), h.base.clone()));
+    want.sort();
+    assert_eq!(s.branches("rc"), want);
+    let tree = s
+        .repo()
+        .join(".claude/worktrees")
+        .join(format!("hotfix-{name}"));
+    let says = format!(
+        "開了 rc/{name}（跟正式版同一筆）。修正挑好在 {}，照 README〈急修〉第 3 步開 PR\n",
+        tree.display()
+    );
+    assert!(r.all.contains(&says), "{}", r.all);
+    let range = format!("{}..hotfix/{name}", h.base);
+    let picked = |sha: &str| format!("(cherry picked from commit {sha})");
+    let log = s.git(&["log", "--reverse", "--format=%s%n%b", &range]);
+    let lines: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        [
+            "fix: 修正",
+            &picked(&h.fix),
+            "fix: 另一筆修正",
+            &picked(&h.fix2)
+        ]
+    );
+    assert!(tree.join("fix.txt").exists() && !tree.join("feature.txt").exists());
+    assert_eq!(s.git(&["status", "--porcelain"]), "");
 }
 
 /// 查完名字、還沒推之前，別人用同一個名字開了 rc：停下，不把那條移到自己這一筆。
@@ -604,7 +998,7 @@ fn promote_records_what_is_installed_and_opens_the_release_branch() {
     assert_eq!(kept.trim(), first, "備份要在記下新的那一筆之前做");
 }
 
-/// 指令記錄裡會改東西或跑檢查的那幾行（讀紀錄、讀啟動編號、問服務在不在、問大檢查過了沒的不算）。
+/// 指令記錄裡會改東西或跑檢查的那幾行（讀紀錄、讀啟動編號、問服務在不在、問 `batch.mjs` 的不算）。
 fn steps(r: &Ran) -> Vec<String> {
     r.log
         .lines()
@@ -612,7 +1006,7 @@ fn steps(r: &Ran) -> Vec<String> {
             !l.starts_with("journalctl ")
                 && !l.contains(" show ")
                 && !l.contains("is-active")
-                && !l.contains("/scripts/batch.mjs green")
+                && !asks(l)
         })
         .map(str::to_string)
         .collect()

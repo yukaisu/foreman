@@ -1,10 +1,10 @@
 name: ci
 
-# 小檢查：合進 main 之前跑，只跑跟這次改動有關的。全部跑一遍的大檢查在 full.yml，合併之後攢一批跑。
+# 小檢查：合進 main、或急修合進 rc/ 之前跑，只跑跟這次改動有關的。全部跑一遍的大檢查在 full.yml，合併之後攢一批跑。
 # PR 分支的 push 不另外跑：開著 PR 時 pull_request 已經會跑，兩個都開分鐘數加倍。
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'rc/**'] # rc/ 是急修：把修正挑進正式版那條分支的 PR
     # 寫了 types 就只認列出的；前三個是 GitHub 預設，ready_for_review 是「草稿標成可以審」那一刻。
     types: [opened, synchronize, reopened, ready_for_review]
 
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
-          fetch-depth: 2 # 這輪抓的是 PR 跟 main 合起來的提交，多抓一層才有 HEAD^1（main）可以比
+          fetch-depth: 2 # 這輪抓的是 PR 跟它的目標（main 或 rc）合起來的提交，多抓一層才有 HEAD^1（目標那條）可以比
       # 機器自帶 rustup；不帶參數的 toolchain install 會照 rust-toolchain.toml 裝對的版本。
       # 不靠「第一次叫 cargo 時自動裝」：rustup 已經把那個行為標成之後會拿掉。
       - name: 裝編譯器
