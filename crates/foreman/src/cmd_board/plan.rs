@@ -538,7 +538,8 @@ fn row(
         still: deps.still,
         given_up: deps.given_up,
         about,
-        issue: line.issue,
+        // 沒寫是哪個專案的，不知道是誰的單：不帶，免得關到別人的。
+        issue: line.issue.filter(|_| filled(line.repo.as_ref()).is_some()),
         was,
     }
 }

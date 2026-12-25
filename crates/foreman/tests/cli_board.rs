@@ -402,9 +402,17 @@ fn an_issue_number_comes_along_only_when_there_will_be_a_pr() {
         .unwrap()
         .unwrap();
     shop.remote = Some("https://github.com/o/shop.git".to_string());
-    w.handle().set_project(shop, By::Cli).unwrap();
+    let local = Project {
+        name: "local".to_string(),
+        remote: None,
+        ..shop.clone()
+    };
+    for p in [shop, local] {
+        let name = p.name.clone();
+        w.handle().set_project(p, By::Cli).unwrap();
+        store_common::mark_checked(&s.db, &name);
+    }
     drop(w);
-    store_common::mark_checked(&s.db, "shop");
     for mut l in lines() {
         let n = match l["id"].as_str().unwrap() {
             "C903" => 41,
@@ -415,11 +423,30 @@ fn an_issue_number_comes_along_only_when_there_will_be_a_pr() {
         s.line(&l);
     }
     s.line(&json!({"id": "C910", "kind": "code", "state": "planned", "repo": "shop", "issue": 0, "title": "feat(web): 頁尾"}));
-    let o = s.import();
+    // 只用本機的專案不會有 PR；沒寫專案的不知道是誰的單。
+    s.line(&json!({"id": "C911", "kind": "code", "state": "planned", "repo": "local", "issue": 43, "title": "feat(web): 側欄"}));
+    s.line(&json!({"id": "C912", "kind": "code", "state": "planned", "issue": 44, "title": "feat(web): 頁首"}));
+    let show = s.run(&[
+        "board",
+        "show",
+        s.board.to_str().unwrap(),
+        "--no-repo",
+        "shop",
+    ]);
+    let code = code_in(&show.out);
+    let o = s.run(&[
+        "board",
+        "import",
+        s.board.to_str().unwrap(),
+        "--no-repo",
+        "shop",
+        "--code",
+        &code,
+    ]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let all = s.live();
-    let got = ["C903", "M904", "C910"].map(|id| all[id].issue);
-    assert_eq!(got, [Some(41), None, None]);
+    let got = ["C903", "M904", "C910", "C911", "C912"].map(|id| all[id].issue);
+    assert_eq!(got, [Some(41), None, None, None, None]);
 }
 
 #[test]
