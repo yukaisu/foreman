@@ -20,6 +20,7 @@ pub mod body;
 pub mod issue;
 mod local_pass;
 pub mod merge;
+pub mod merge_message;
 mod no_machine;
 pub mod open_pr;
 pub mod others;

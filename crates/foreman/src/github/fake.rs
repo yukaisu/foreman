@@ -45,7 +45,7 @@ pub struct State {
     /// 哪幾版跑過檢查：PR 跟主分支衝突時 GitHub 不跑檢查，所以沒在不衝突時被看過的那一版查不到任何檢查。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ran: BTreeSet<String>,
-    /// 工作單：號碼 → `OPEN`、`CLOSED`。合併時照 PR 內文與提交標題關（`closes`）。
+    /// 工作單：號碼 → `OPEN`、`CLOSED`。合併時照 PR 內文與提交訊息關（`closes`）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub issues: BTreeMap<i64, String>,
 }
@@ -272,7 +272,7 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
             None => fail(1, &format!("no pull requests found for {n}")),
         },
         ["pr", "merge", n, rest @ ..] => match find(s, repo, n) {
-            Some(i) => merge(s, remote, i, rest),
+            Some(i) => merge(s, remote, i, rest, input),
             None => fail(1, &format!("no pull requests found for {n}")),
         },
         // 照真的 gh：開著的關掉；已經關著的照樣成功；已經合併的回錯。不刪分支。
@@ -573,6 +573,7 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
                 json!("")
             }
             "title" => json!(p.title),
+            "body" => json!(p.body),
             "state" => json!(p.state),
             "headRefOid" => json!(head),
             "baseRefName" => json!(p.base),
@@ -642,19 +643,23 @@ fn sneak(remote: &Path, b: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// PR 只有一個提交時，那個提交的標題；不只一個是 `None`。
-fn only_commit(remote: &Path, base: &str, head: &str) -> Result<Option<String>, String> {
+/// PR 每個提交的（標題, 內文），舊的在前。
+fn messages(remote: &Path, base: &str, head: &str) -> Result<Vec<(String, String)>, String> {
     let out = Git::fake_remote(remote)
-        .args(["log", "--format=%s", &format!("{base}..{head}")])
+        .args(["log", "--reverse", "--format=%s%n%b%x00"])
+        .arg(format!("{base}..{head}"))
         .run()?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    Ok(match text.lines().collect::<Vec<_>>()[..] {
-        [one] => Some(one.to_string()),
-        _ => None,
-    })
+    Ok((out.nul_split().iter())
+        .map(|m| String::from_utf8_lossy(m).trim().to_string())
+        .filter(|m| !m.is_empty())
+        .map(|m| match m.split_once('\n') {
+            Some((title, body)) => (title.to_string(), body.trim().to_string()),
+            None => (m, String::new()),
+        })
+        .collect())
 }
 
-fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
+fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str], input: &str) -> GhOut {
     if s.prs[i].state != "OPEN" {
         let n = s.prs[i].number;
         return fail(
@@ -705,14 +710,26 @@ fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
         Ok(None) => return fail(1, "Pull request is not mergeable: merge conflict"),
         Err(e) => return fail(1, &e),
     };
-    // 沒帶 `--subject` 時照專案設定 `COMMIT_OR_PR_TITLE`：只有一個提交用那個提交的標題，不然用 PR 標題。
-    let message = match flag(rest, "--subject") {
-        Some(t) => t.to_string(),
-        None => match only_commit(remote, &base, &head) {
-            Ok(one) => format!("{} (#{})", one.unwrap_or_else(|| p.title.clone()), p.number),
-            Err(e) => return fail(1, &e),
-        },
+    let commits = match messages(remote, &base, &head) {
+        Ok(c) => c,
+        Err(e) => return fail(1, &e),
     };
+    // 沒帶 `--subject` 時照專案設定 `COMMIT_OR_PR_TITLE`：只有一個提交用那個提交的標題，不然用 PR 標題。
+    let subject = match (flag(rest, "--subject"), &commits[..]) {
+        (Some(t), _) => t.to_string(),
+        (None, [(one, _)]) => format!("{one} (#{})", p.number),
+        (None, _) => format!("{} (#{})", p.title, p.number),
+    };
+    // 沒帶內文時照專案設定 `COMMIT_MESSAGES`：只有一個提交用它的內文，不然每個提交列一條。
+    let text = match (flag(rest, "--body-file"), &commits[..]) {
+        (Some("-"), _) => input.to_string(),
+        (Some(_), _) => return fail(1, "假 GitHub 的 pr merge 只演 --body-file -"),
+        (None, [(_, body)]) => body.clone(),
+        (None, all) => (all.iter())
+            .map(|(title, body)| format!("* {title}\n\n{body}\n\n"))
+            .collect(),
+    };
+    let message = format!("{subject}\n\n{text}");
     let made = Git::fake_remote(remote)
         .args(["commit-tree", &tree, "-p", &base, "-m", &message])
         .run()
@@ -732,7 +749,8 @@ fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
     }
     s.prs[i].state = "MERGED".to_string();
     s.prs[i].merged_head = Some(head);
-    for n in closes(&format!("{message}\n{}", p.body)) {
+    // 提交訊息裡的反引號擋不擋得住關單沒有證實：當成擋不住。
+    for n in closes(&format!("{}\n{}", message.replace('`', " "), p.body)) {
         if let Some(state) = s.issues.get_mut(&n) {
             *state = "CLOSED".to_string();
         }

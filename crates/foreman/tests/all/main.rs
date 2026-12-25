@@ -178,6 +178,8 @@ mod local_repo;
 mod local_update;
 #[path = "../merge_facts.rs"]
 mod merge_facts;
+#[path = "../merge_message.rs"]
+mod merge_message;
 #[path = "../merge_on_web.rs"]
 mod merge_on_web;
 #[path = "../needs_you_format.rs"]

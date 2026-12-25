@@ -1,7 +1,7 @@
 //! `merge`：你按〔合併〕之後合併 PR。合併退不回來，所以只合你同意的那一版，而且把那一版交給 GitHub 比。
 //!
 //! 每一輪（回錯時整輪重來，見 `mod.rs`；按重試、被砍重來也是從第 1 步重查）：
-//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision,title`（PR 現在那一版叫 `at`）。
+//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision,title,body`（PR 現在那一版叫 `at`）。
 //!    PR 的目標不是登記的主分支 → 停下，已經合進別的分支的也是（`wrong_base`）；合完再查一次時也比。
 //! 2. 已經合併：合的那一版在你同意的清單裡、就是資料檔記的那一版、或是自己併主分支做出的那一版（合完、交回之前被砍）→ 過；
 //!    都不是 → 停下。被關掉 → 停下。
@@ -33,7 +33,7 @@
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
 //!    全部跳過、從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 停下。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
-//! 8. `gh pr merge <號> --squash --match-head-commit <at> --subject "<PR 標題> (#<號>)"`：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
+//! 8. `gh pr merge <號> --squash --match-head-commit <at> --subject "<PR 標題> (#<號>)" --body-file -`（內文見 `merge_message.rs`）：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
 //!    要排隊合併的 repo → 停下（還不支援）。GitHub 說專案的規則不准合（`held`）：這句話不講是哪條規則，走到這裡檢查剛看過是綠的，
 //!    所以看審查：要有人審過、審的人要求修改 → 馬上停；都不是 → 可能有一關晚出現，等到 PR 這一版與檢查清單一段時間
 //!    （同等 CI 那格）都沒變才停。等的期間每輪照樣重查，檢查變成在跑或變紅由第 7 步接走。合完再查一次確定已合併才交回。
@@ -71,8 +71,8 @@ use super::push::{remote_head, work_branch};
 use super::wait_ci::Ci;
 use super::{
     CHECKING, Ctx, MARGIN, MERGED, NOT_PRESSED, Step, broken, fetch_branch, gh_json, gh_ok, have,
-    is_ancestor, local_pass, merged_elsewhere, need, others, passed, retrying, short, take_in,
-    wrong_base,
+    is_ancestor, local_pass, merge_message, merged_elsewhere, need, others, passed, retrying,
+    short, take_in, wrong_base,
 };
 use crate::guard::prints::Keeper;
 use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
@@ -162,7 +162,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 "view",
                 &n,
                 "--json",
-                "state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision,title",
+                "state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision,title,body",
             ],
             None,
         )) {
@@ -396,6 +396,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             )));
         };
         let subject = format!("{title} (#{n})");
+        let message = merge_message::compose(
+            v["body"].as_str().unwrap_or_default(),
+            &ctx.ws.title,
+            pr.number,
+            &merge_message::co_authors(control, &tip, &at),
+        );
         mark("merge:checked")?;
         let out = ctx.gh.call(
             &[
@@ -407,8 +413,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 &at,
                 "--subject",
                 &subject,
+                "--body-file",
+                "-",
             ],
-            None,
+            Some(&message),
         );
         if let Ok(o) = &out
             && (o.stderr.contains("merge queue") || o.stdout.contains("merge queue"))

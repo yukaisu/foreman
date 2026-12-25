@@ -1,0 +1,178 @@
+//! 合併後主分支那個提交的內文。標題是 PR 標題（`merge.rs`），這裡管標題底下那段。
+//!
+//! 不帶的話 GitHub 照專案設定自己填，有的專案設成附上各個提交的訊息，填進去的就是「collect 第 1 次」：
+//! 那是取回那格寫給程式認的，看歷史的人讀不懂。
+//!
+//! 由上到下三段，沒有的不寫：
+//! 1. 改了什麼、為什麼：從 GitHub 上 PR 現在的內文挑（使用者合併前改過就照改過的）。只要分隔線之後 AI 寫的說明，
+//!    怎麼驗的、沒做的那幾節不要（`dropped`），認不得的節照留；太長切掉。一個字都沒有就用工作標題，不送空的。
+//! 2. `Closes #412`：只有程式在 PR 內文寫了要關的那張（`issue::closing_in`）。
+//! 3. 共同作者：這張 PR 每個提交的作者（你自己除外）與提交訊息裡原有的。帶了內文，GitHub 就不會替我們補。
+//!
+//! 第 1、3 段是別人寫的字，會關單的寫法一律在單號前面插「工作單」（`issue::unclose`）：提交訊息裡的程式碼字
+//! GitHub 略不略過沒有證實，不能只靠 `body::quote` 包起來。
+
+use super::{body, issue};
+use crate::workspace::git::Git;
+use std::path::Path;
+
+/// 不進提交訊息的節，標題裡有這幾個字就算：跑了哪些測試、哪一條怎麼達到的，在 PR 上看。
+const DROPPED: [&str; 6] = [
+    "怎麼驗",
+    "怎麼測",
+    "驗證方式",
+    "驗證結果",
+    "測試結果",
+    "完成條件",
+];
+
+/// 同上，標題整個就是這幾個字才算：「驗證碼打錯時…」這種講的是改了什麼。
+const DROPPED_WHOLE: [&str; 6] = [
+    "驗證",
+    "驗收",
+    "測試",
+    "testing",
+    "test plan",
+    "verification",
+];
+
+/// 說明最多留幾個字：`git log` 一頁多看得完；AI 寫了一大篇時不讓 GitHub 因為太長拒收。常常切到重點時再加大。
+const MAX: usize = 3000;
+
+const CO_AUTHOR: &str = "co-authored-by:";
+
+/// 組內文。`pr_body` 是 GitHub 上 PR 現在的內文，`people` 是 `co_authors` 列的。
+pub fn compose(pr_body: &str, job_title: &str, number: i64, people: &[String]) -> String {
+    // 在 GitHub 網頁上改過的內文換行是 \r\n，不換掉會認不出分隔線。
+    let pr_body = pr_body.replace("\r\n", "\n");
+    let (ours, said) = (pr_body.split_once(body::SEPARATOR)).unwrap_or(("", &pr_body));
+    let said = if said.trim() == body::NO_TEXT {
+        ""
+    } else {
+        said
+    };
+    let mut text = pick(said, true);
+    if text.is_empty() {
+        text = pick(said, false);
+    }
+    if text.is_empty() {
+        text = job_title.trim().to_string();
+    }
+    // 先切再包：切在程式碼字中間時，剩下的那半要重新包。
+    let mut out = issue::unclose(&body::quote(&cut(&text, number)), None, None);
+    if let Some(n) = issue::closing_in(ours) {
+        out.push_str(&format!("\n\nCloses #{n}"));
+    }
+    if !people.is_empty() {
+        out.push('\n');
+    }
+    for p in people {
+        out.push_str(&format!(
+            "\nCo-authored-by: {}",
+            issue::unclose(p, None, None)
+        ));
+    }
+    out.push('\n');
+    out
+}
+
+/// 挑出要的那幾節（`drop` 是假的就全留），標題的 `#` 拿掉：git 的編輯器把 `#` 開頭的行當註解刪掉。
+/// 整行只有一句關單的也拿掉：要關哪張由程式寫。
+fn pick(text: &str, drop: bool) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_code = false;
+    // 正在略過的那一節是第幾層：更深的標題也算它裡面的。
+    let mut skipping: Option<usize> = None;
+    for line in text.lines() {
+        let line = line.trim_end();
+        let fence = line.trim_start().starts_with("```");
+        in_code ^= fence;
+        let head = (!in_code && !fence).then(|| heading(line)).flatten();
+        if let Some((level, name)) = head
+            && skipping.is_none_or(|s| level <= s)
+        {
+            skipping = (drop && dropped(name)).then_some(level);
+        }
+        if skipping.is_some() || (!in_code && only_closes(line)) {
+            continue;
+        }
+        let line = head.map_or(line, |(_, name)| name);
+        if !(line.is_empty() && out.last().is_none_or(String::is_empty)) {
+            out.push(line.to_string());
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
+/// 標題行：第幾層、標題的字。整行粗體也當標題（AI 有時這樣寫），算最深的一層。
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|c| *c == '#').count();
+    if (1..=6).contains(&level) {
+        return line[level..].strip_prefix(' ').map(|t| (level, t.trim()));
+    }
+    let bold = line.strip_prefix("**")?.strip_suffix("**")?;
+    (!bold.is_empty() && !bold.contains("**")).then_some((7, bold))
+}
+
+fn dropped(name: &str) -> bool {
+    let whole = name.trim_end_matches(['：', ':']).trim().to_lowercase();
+    name.starts_with("沒做")
+        || DROPPED.iter().any(|w| name.contains(w))
+        || DROPPED_WHOLE.contains(&whole.as_str())
+}
+
+/// 整行就是一句關單的（``` `Closes #12` ```、`- Fixes #12.`）。
+fn only_closes(line: &str) -> bool {
+    let bare = line.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '`' | '*' | '_' | '-' | '.' | '。')
+    });
+    matches!(&body::closings(bare)[..], [(said, _, _)] if said == bare)
+}
+
+fn cut(text: &str, number: i64) -> String {
+    let Some((end, _)) = text.char_indices().nth(MAX) else {
+        return text.to_string();
+    };
+    let kept = &text[..end];
+    // 切在整行的地方；只有一行就照字數切。
+    let kept = kept.rfind('\n').map_or(kept, |at| &kept[..at]);
+    format!("{}\n\n（後面還有，全文在 PR #{number}）", kept.trim_end())
+}
+
+/// `tip`（主分支）到 `at`（要合的那一版）每個提交的作者與訊息裡的共同作者，舊的在前、同一個 email 只列一次；
+/// 控制程式那份設定的 email 是你，合併的人就是你，不列。讀不出來回空的：少記名字，不擋合併。
+pub fn co_authors(control: &Path, tip: &str, at: &str) -> Vec<String> {
+    let log = Git::local(control)
+        .args(["log", "--reverse", "--format=%an <%ae>%n%B%x00"])
+        .arg(format!("{tip}..{at}"))
+        .run();
+    let Ok(log) = log else {
+        return Vec::new();
+    };
+    let me = Git::local(control)
+        .args(["config", "user.email"])
+        .output()
+        .map(|o| o.line())
+        .unwrap_or_default();
+    let mut seen = vec![me.to_lowercase()];
+    let mut out = Vec::new();
+    for one in log.nul_split() {
+        let one = String::from_utf8_lossy(&one).into_owned();
+        let mut lines = one.trim_start().lines();
+        let author = lines.next().map(str::to_string);
+        let named = lines.filter_map(|l| {
+            let (key, who) = l.trim().split_at_checked(CO_AUTHOR.len())?;
+            (key.eq_ignore_ascii_case(CO_AUTHOR)).then(|| who.trim().to_string())
+        });
+        for who in author.into_iter().chain(named) {
+            let email = (who.rsplit_once('<'))
+                .and_then(|(_, e)| e.strip_suffix('>'))
+                .map(str::to_lowercase);
+            if let Some(email) = email.filter(|e| !seen.contains(e)) {
+                seen.push(email);
+                out.push(who);
+            }
+        }
+    }
+    out
+}
