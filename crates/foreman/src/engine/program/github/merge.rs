@@ -404,6 +404,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             pr.number,
             &merge_message::co_authors(
                 control,
+                Path::new(&ctx.ws.project.path),
                 &tip,
                 &at,
                 v["author"]["login"].as_str().unwrap_or_default(),
@@ -886,6 +887,7 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> 
             );
             let x = Git::local(control)
                 .args(["commit-tree", &tree, "-p", at, "-p", &m, "-F", "-"])
+                .signed_as(Path::new(&ctx.ws.project.path))
                 .input(message.into_bytes())
                 .run()?
                 .line();

@@ -452,6 +452,22 @@ fn dropping_with_a_broken_setting_still_closes_the_pr() {
         "{why}"
     );
     assert_eq!(s.hub_state().prs[0].state, "CLOSED");
+
+    // 讀得到、但整理不了的：被切走的分支也不換回，那份一個 git 指令都不下。
+    let s = site("origin-drop-as-is");
+    with_pr(&s);
+    let o = on_pr(&s, tidy::ACTION);
+    let control = s.control(1);
+    sh_git(&control, &["checkout", "-q", "--detach"]);
+    let at = control.join(".git/config");
+    let kept = s.dir.join("kept-config");
+    std::fs::rename(&at, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &at).unwrap();
+    let head = control.join(".git/HEAD");
+    let was = std::fs::read_to_string(&head).unwrap();
+    drop_it(&o);
+    assert_eq!(std::fs::read_to_string(&head).unwrap(), was);
+    assert_eq!(s.hub_state().prs[0].state, "CLOSED");
 }
 
 /// 跑檢查：照正式的走法起 `foreman program`，設定在它外層整理。
@@ -518,7 +534,7 @@ fn a_fresh_copy_loses_nothing() {
     }
 }
 
-/// 留著的項目被改了值、檔多出來、上一次寫到一半留下的，都整理回剛開好的樣子；姓名信箱不見的猜不出來，停下。
+/// 留著的項目被改了值、檔多出來、上一次寫到一半留下的，都整理回剛開好的樣子；整個檔被清掉的猜不出來，停下。
 #[test]
 fn changed_values_and_leftovers_are_put_right() {
     let s = site("origin-values");
@@ -563,9 +579,63 @@ fn changed_values_and_leftovers_are_put_right() {
     point_origin(&control, None).unwrap();
     assert_eq!(settings(&control), was);
 
-    sh_git(&control, &["config", "--unset", "user.email"]);
-    let why = point_origin(&control, None).unwrap_err();
-    assert!(why.contains("user.email 不見了"), "{why}");
+    // 整個檔被清掉：猜不出原本的樣子，停下，寫得出是哪個檔。
+    std::fs::write(git.join("config"), "").unwrap();
+    for why in [
+        point_origin(&control, None).unwrap_err(),
+        touched(&control).unwrap_err(),
+    ] {
+        let at = git.join("config").display().to_string();
+        assert!(why.contains(&at) && why.contains("不見了"), "{why}");
+    }
+}
+
+/// 測試在控制程式那份裡改掉、或拿掉姓名信箱：foreman 存的每一種提交，作者都還是使用者的 repo 設的那個。
+#[test]
+fn commits_are_signed_by_the_owner_of_the_repo() {
+    let mine = "使用者 me@example.com 使用者 me@example.com";
+    let who = |repo: &Path, at: &str| {
+        sh_git(repo, &["log", "-1", "--format=%an %ae %cn %ce", at])
+            .trim()
+            .to_string()
+    };
+    // 改成別的、整項拿掉。
+    let meddle = |control: &Path, gone: bool| {
+        for key in ["user.name", "user.email"] {
+            let how = if gone {
+                ["config", "--unset", key]
+            } else {
+                ["config", key, "Test"]
+            };
+            sh_git(control, &how);
+        }
+    };
+    for gone in [false, true] {
+        let s = site(&format!("origin-sign-{gone}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let control = s.control(1);
+        meddle(&control, gone);
+        // 取回。
+        s.coded(1, "pub fn a() { 2; }\n");
+        assert_eq!(who(&control, "HEAD"), mine, "取回");
+        // 推之前壓成一顆，跟主分支往前走、合併時併進來。
+        with_pr(&s);
+        let squashed = sh_git(&control, &["log", "-1", "--format=%b", "HEAD"]);
+        assert!(squashed.contains("壓成一顆"), "{squashed}");
+        assert_eq!(who(&control, "HEAD"), mine, "壓成一顆");
+        main_moves(&s);
+        assert_passed(s.gh_act(&on_pr(&s, "merge")));
+        assert_eq!(who(&control, "refs/foreman/carried"), mine, "併主分支");
+
+        // 放棄時存 AI 那份還沒取回的。
+        let s = site(&format!("origin-sign-drop-{gone}"));
+        with_pr(&s);
+        meddle(&s.control(1), gone);
+        std::fs::write(s.ai(1).join("late.txt"), "還沒取回\n").unwrap();
+        drop_it(&on_pr(&s, tidy::ACTION));
+        sh_git(&s.remote, &["show", &format!("{BRANCH}:late.txt")]);
+        assert_eq!(who(&s.remote, BRANCH), mine, "放棄");
+    }
 }
 
 /// 控制程式那份整個不見、旁邊還留著跑檢查前的紀錄：新開的不照舊的還原，接著走得下去。

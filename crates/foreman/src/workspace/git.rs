@@ -26,6 +26,9 @@
 //! 也不准用 `origin/` 開頭的短名字（`output` 擋）：同名的標籤、分支排在前面，比對的起點會換掉，要寫 `workspace::main_ref`。
 //! 本機與連外的都不看加速用的提交索引（`core.commitGraph=false`）：它記的「上一個是誰」可以跟提交本身不一樣。
 //!
+//! 存提交（`commit-tree`）一律帶 `Cmd::signed_as`：作者用使用者 repo 當下設的姓名信箱，不用控制程式那份設定檔裡的，
+//! 專案的測試在那份裡跑 `git config user.name …` 就會改掉它。
+//!
 //! 路徑一律用 `-z` 讀、用 `--literal-pathspecs` 加 `--pathspec-from-file=- --pathspec-file-nul` 送（`Cmd::paths`），
 //! 不經過 shell：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
 //!
@@ -197,6 +200,15 @@ impl Out {
     }
 }
 
+/// 使用者 repo 讀得到的一項設定（含全域那份）；沒設、空的、讀不到都是 `None`。
+pub fn user_config(repo: &Path, key: &str) -> Option<String> {
+    let out = Git::user(repo)
+        .args(["config", "--get", key])
+        .output()
+        .ok()?;
+    Some(out.line()).filter(|v| out.code == 0 && !v.is_empty())
+}
+
 /// 入口（見檔頭）。
 pub struct Git;
 
@@ -309,6 +321,22 @@ impl Cmd {
     /// 最多等這麼久，超過就砍掉，結束碼回 `STUCK`。只給 `workspace::read_ref_soon` 這種輸出一兩行的讀法用：輸出多的要邊跑邊讀，這裡不讀。
     pub fn within(mut self, limit: Duration) -> Cmd {
         self.limit = Some(limit);
+        self
+    }
+
+    /// 存提交的人：使用者 repo（`repo`）讀得到的姓名信箱。讀不到（repo 搬走了）就用這份設定檔裡的，開資料夾時存過一次。
+    pub fn signed_as(mut self, repo: &Path) -> Cmd {
+        if let (Some(name), Some(email)) = (
+            user_config(repo, "user.name"),
+            user_config(repo, "user.email"),
+        ) {
+            for who in ["AUTHOR", "COMMITTER"] {
+                self.env
+                    .push((format!("GIT_{who}_NAME").into(), name.clone().into()));
+                self.env
+                    .push((format!("GIT_{who}_EMAIL").into(), email.clone().into()));
+            }
+        }
         self
     }
 

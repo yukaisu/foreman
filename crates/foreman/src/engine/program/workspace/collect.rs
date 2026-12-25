@@ -181,6 +181,7 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             .arg(&snap.tree)
             .args(&parent_args)
             .args(["-F", "-"])
+            .signed_as(Path::new(&p.path))
             .input(message.into_bytes())
             .run()?
             .line();

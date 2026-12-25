@@ -78,6 +78,8 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
     let s = site("merge-message");
     let push = || assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
     s.coded(1, "pub fn a() { 1; }\n");
+    // 測試在控制程式那份裡改了信箱：認「你自己」看你的 repo 設的，不看這份的。
+    sh_git(&s.control(1), &["config", "user.email", "t@example.com"]);
     push();
     let mut order = s.gh_order(1, 5, "open-pr", None, &[]);
     order
@@ -272,6 +274,6 @@ fn what_is_taken_from_the_pr_body() {
 #[test]
 fn unreadable_commits_give_no_co_authors() {
     let s = site("merge-message-none");
-    assert!(co_authors(&s.user, "main", "0123456", "me").is_empty());
-    assert!(co_authors(&s.dir.join("gone"), "main", "HEAD", "me").is_empty());
+    assert!(co_authors(&s.user, &s.user, "main", "0123456", "me").is_empty());
+    assert!(co_authors(&s.dir.join("gone"), &s.user, "main", "HEAD", "me").is_empty());
 }

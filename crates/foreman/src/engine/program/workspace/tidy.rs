@@ -329,7 +329,7 @@ fn own_merged(
 
 /// 找 PR 的路上抓不到東西：是有記號壞掉的話當成沒查到，往下走，第 2 步會停下說是哪一個；不是的照原本的再試。
 fn not_fetched(control: &Path, step: Step) -> Result<Result<Option<i64>, Step>, String> {
-    let broken = matches!(step, Step::Flaky(_)) && rerun_mark::broken_ref(control)?.is_some();
+    let broken = rerun_mark::broken_ref(control)?.is_some();
     Ok(if broken { Ok(None) } else { Err(step) })
 }
 
@@ -664,13 +664,14 @@ fn keep_branch(
     };
     // 2a：舊份由舊到新，再 AI 那份。
     let mut stuck_files: Vec<String> = Vec::new();
+    let repo = Path::new(&ws.project.path);
     for kept in kept_copies(&ws.ai, order.job)? {
-        if let Some(s) = save_kept(control, base, &kept)? {
+        if let Some(s) = save_kept(control, repo, base, &kept)? {
             stuck_files.extend(s);
             mark("tidy:saved")?;
         }
     }
-    if let Some(s) = save_ai(control, &ws.ai, &main)? {
+    if let Some(s) = save_ai(control, repo, &ws.ai, &main)? {
         stuck_files.extend(s);
         mark("tidy:saved")?;
     }
@@ -875,7 +876,12 @@ fn kept_head(kept: &Path) -> Option<String> {
 }
 
 /// 存一份舊份（見檔頭 2a）。沒改動、已經存過回 `None`；存了回帶不走的檔。
-fn save_kept(control: &Path, base: &str, kept: &Path) -> Result<Option<Vec<String>>, String> {
+fn save_kept(
+    control: &Path,
+    repo: &Path,
+    base: &str,
+    kept: &Path,
+) -> Result<Option<Vec<String>>, String> {
     let name = kept
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -912,13 +918,14 @@ fn save_kept(control: &Path, base: &str, kept: &Path) -> Result<Option<Vec<Strin
     }
     let k1 = commit(
         control,
+        repo,
         &snap.tree,
         &[&k0],
         &format!("放棄時舊份 {name} 裡沒取回的改動"),
     )?;
     let now = head(control)?;
     let tree = tree_of(control, &now)?;
-    let m = commit(control, &tree, &[&now, &k1], &joined)?;
+    let m = commit(control, repo, &tree, &[&now, &k1], &joined)?;
     move_head(control, &m, &now)?;
     Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
 }
@@ -961,7 +968,12 @@ fn in_history(control: &Path, tree: &str, main: &str) -> Result<bool, String> {
 }
 
 /// 存 AI 那份沒取回的（見檔頭 2a）。沒有、已經存過回 `None`；存了回帶不走的檔。
-fn save_ai(control: &Path, ai: &Path, main: &str) -> Result<Option<Vec<String>>, String> {
+fn save_ai(
+    control: &Path,
+    repo: &Path,
+    ai: &Path,
+    main: &str,
+) -> Result<Option<Vec<String>>, String> {
     if std::fs::symlink_metadata(ai).is_err() {
         return Ok(None);
     }
@@ -971,20 +983,33 @@ fn save_ai(control: &Path, ai: &Path, main: &str) -> Result<Option<Vec<String>>,
         // 沒有東西要存，帶不走的檔照樣列出來（資料夾刪掉之後就沒了）。
         return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
     }
-    let c = commit(control, &snap.tree, &[&now], "放棄時 AI 那份還沒取回的改動")?;
+    let c = commit(
+        control,
+        repo,
+        &snap.tree,
+        &[&now],
+        "放棄時 AI 那份還沒取回的改動",
+    )?;
     move_head(control, &c, &now)?;
     set_ref(control, REF_AI_HEAD, &c)?;
     set_ref(control, REF_AI_TREE, &snap.tree)?;
     Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
 }
 
-fn commit(control: &Path, tree: &str, parents: &[&str], message: &str) -> Result<String, String> {
+fn commit(
+    control: &Path,
+    repo: &Path,
+    tree: &str,
+    parents: &[&str],
+    message: &str,
+) -> Result<String, String> {
     let mut cmd = Git::local(control).args(["commit-tree", tree]);
     for p in parents {
         cmd = cmd.args(["-p", p]);
     }
     Ok(cmd
         .args(["-F", "-"])
+        .signed_as(repo)
         .input(format!("{message}\n").into_bytes())
         .run()?
         .line())

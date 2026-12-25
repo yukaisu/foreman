@@ -263,12 +263,12 @@ fn checks_that_touch_watched_files_stop() {
     assert!(matches!(f.outcome, ProgramOutcome::Broken { .. }), "{f:?}");
     assert_eq!(r.file("n"), before, "測試被跑了");
 
-    // git 設定每次跑之前都先改回來，再試不等於接受：那句話要說對；檢查每次都改的話每次都停。
+    // git 設定每次跑之前都先整理好，再試不等於接受：那句話要說對；檢查每次都改的話每次都停。
     let stops = |run: u64| match go(run).outcome {
         ProgramOutcome::Broken { reason } => reason,
         other => panic!("該停下：{other:?}"),
     };
-    let again = "會再檢查一次。控制程式那份的 git 設定每次檢查之前都會先改回來";
+    let again = "會再檢查一次。控制程式那份的 git 設定每次檢查之前都會先整理好";
     let accept = "就是接受現在的樣子，之後不再報";
     for run in [24, 25] {
         let why = stops(run);
@@ -283,15 +283,19 @@ fn checks_that_touch_watched_files_stop() {
     r.plan(&[format!("{}{only}", line(0, &rep(3, &[], &[])))]);
     let why = stops(27);
     assert!(!why.contains(again) && why.contains(accept), "{why}");
-    // 裝 hooks 的那一項留著（foreman 自己的 git 不跑 hooks）：第一次停，再試就過。
-    let hooks = format!(
-        "git -C '{}' config core.hooksPath .husky",
-        control.display()
-    );
-    r.plan(&[format!("{}{hooks}", line(0, &rep(3, &[], &[])))]);
-    stops(28);
-    let f = go(29);
-    assert!(matches!(f.outcome, ProgramOutcome::Passed { .. }), "{f:?}");
+    // 裝 hooks 的那一項與姓名信箱留著（foreman 自己的 git 不跑 hooks、存提交不用這份的姓名）：第一次停，再試就過。
+    for (run, set) in [
+        (28, "core.hooksPath .husky"),
+        (30, "user.name Test"),
+        (32, "--unset user.email"),
+    ] {
+        // 拿掉的那一項第二次已經不在，git 會回錯：不影響檢查的結果。
+        let set = format!("git -C '{}' config {set}; :", control.display());
+        r.plan(&[format!("{}{set}", line(0, &rep(3, &[], &[])))]);
+        stops(run);
+        let f = go(run + 1);
+        assert!(matches!(f.outcome, ProgramOutcome::Passed { .. }), "{f:?}");
+    }
 }
 
 #[test]

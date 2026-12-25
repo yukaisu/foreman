@@ -13,7 +13,7 @@
 //! GitHub 略不略過沒有證實，不能只靠 `body::quote` 包起來。
 
 use super::{body, issue};
-use crate::workspace::git::Git;
+use crate::workspace::git::{Git, user_config};
 use std::path::Path;
 
 /// 不進提交訊息的節：跑了哪些測試、哪一條怎麼達到的，在 PR 上看。標題至少有這裡的一個字，而且拿掉這裡與 `FILLER` 的字
@@ -230,9 +230,9 @@ fn cut(text: &str, number: i64) -> String {
 }
 
 /// `tip`（主分支）到 `at`（要合的那一版）每個提交的作者與訊息裡的共同作者，舊的在前、同一個 email 只列一次；
-/// 你自己不列：控制程式那份設定的 email，與 GitHub 帳號 `login`（開 PR 的就是你）的不公開信箱，在網頁上改檔用的是它。
+/// 你自己不列：你的 repo（`repo`）設的 email，存提交用的就是它，與 GitHub 帳號 `login`（開 PR 的就是你）的不公開信箱，在網頁上改檔用的是它。
 /// 讀不出來回空的：少記名字，不擋合併。
-pub fn co_authors(control: &Path, tip: &str, at: &str, login: &str) -> Vec<String> {
+pub fn co_authors(control: &Path, repo: &Path, tip: &str, at: &str, login: &str) -> Vec<String> {
     let log = Git::local(control)
         .args(["log", "--reverse", "--format=%an <%ae>%n%B%x00"])
         .arg(format!("{tip}..{at}"))
@@ -240,11 +240,7 @@ pub fn co_authors(control: &Path, tip: &str, at: &str, login: &str) -> Vec<Strin
     let Ok(log) = log else {
         return Vec::new();
     };
-    let me = Git::local(control)
-        .args(["config", "user.email"])
-        .output()
-        .map(|o| o.line())
-        .unwrap_or_default();
+    let me = user_config(repo, "user.email").unwrap_or_default();
     let hidden = format!("{}@users.noreply.github.com", login.to_lowercase());
     let is_me = |e: &str| {
         // 新的帳號前面多一段編號：`123+名字@…`。

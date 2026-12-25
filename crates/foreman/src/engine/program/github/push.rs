@@ -108,6 +108,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let there = there.filter(|t| have(control, t).unwrap_or(false));
         let now = squash_unpushed(
             control,
+            Path::new(&ctx.ws.project.path),
             &ctx.ws.title,
             there.as_deref(),
             &ctx.ws.project.branch,
@@ -171,9 +172,10 @@ pub(super) fn work_branch(control: &Path) -> Result<Option<String>, String> {
 /// 壓到一半的記號：壓之前的 HEAD（見檔頭）。
 pub const REF_SQUASH_FROM: &str = "refs/foreman/squash-from";
 
-/// 還沒推的自己的提交壓成一顆（見檔頭）；回壓完（或不用壓）的 HEAD。`there` 是遠端同名分支那顆（控制程式那份有的才給）。
+/// 還沒推的自己的提交壓成一顆（見檔頭）；回壓完（或不用壓）的 HEAD。`there` 是遠端同名分支那顆（控制程式那份有的才給），`repo` 是使用者的 repo。
 pub fn squash_unpushed(
     control: &Path,
+    repo: &Path,
     title: &str,
     there: Option<&str>,
     main: &str,
@@ -266,6 +268,7 @@ pub fn squash_unpushed(
     }
     let squashed = cmd
         .args(["-F", "-"])
+        .signed_as(repo)
         .input(message.into_bytes())
         .run()?
         .line();

@@ -855,7 +855,7 @@ pub struct Keeper {
     run: u64,
     who: Who,
     watch: Option<Watch>,
-    /// 每次跑之前都會先改回來的檔：控制程式那份的 git 設定。只有跑專案測試的格子有，這幾個檔按重試接受不了。
+    /// 每次跑之前都會先整理的檔：控制程式那份的 git 設定。只有跑專案測試的格子有，這幾個檔按重試不等於接受。
     tidied: Vec<PathBuf>,
     state: RefCell<State>,
 }
@@ -1129,8 +1129,8 @@ impl Keeper {
             (self.tidied.iter()).any(|p| line.starts_with(&changed_line(&key(p), "")))
         };
         let accept = "就是接受現在的樣子，之後不再報；不是你改的，先改回來或刪掉再按。";
-        // git 設定每次跑之前都先改回來，按重試不等於接受：檢查每次都改它的話，每次都停。
-        let config = "會再檢查一次。控制程式那份的 git 設定每次檢查之前都會先改回來：每次都停在這裡的話，\
+        // git 設定每次跑之前都先整理好，按重試不等於接受：檢查每次都改它的話，每次都停。
+        let config = "會再檢查一次。控制程式那份的 git 設定每次檢查之前都會先整理好：每次都停在這裡的話，\
              把檢查裡改 git 設定的那一步關掉。";
         let next = match all.iter().filter(|l| tidied(l)).count() {
             0 => format!("{AGAIN}{accept}"),

@@ -7,7 +7,8 @@
 //!
 //! - 只留 `keeps` 認得的項目，網址照專案登記的、抓下來放哪寫固定值。`git clone` 新寫了一項卻沒加進來，
 //!   `tests/workspace_origin.rs` 的「剛開好的一項都不少」會紅。
-//!   `core.bare`、`core.filemode`、版本的值也固定；姓名信箱不見就停下，不猜。
+//!   `core.bare`、`core.filemode`、版本的值也固定；連版本那項都沒有的是整個檔被清掉了，編號用哪一種猜不出來，停下。
+//! - 姓名信箱留著不改回：存提交不用這份的（`Cmd::signed_as`）。改回的話，檢查腳本每次都設姓名的專案每次重跑都算「有變」、永遠過不了。
 //! - `.git/commondir`、`.git/config.worktree` 一律刪掉：前者讓 git 去別的資料夾讀設定與記號，foreman 開的那份兩個都沒有。
 //! - 讀寫都用 `git config --file <那個檔> --no-includes`，不用 `--local`：那份壞到 git 不認得時，`--local` 會整個回錯。
 //! - 那份、它的 `.git`、設定檔不是平常的資料夾與檔（捷徑、管道）就回錯：順著寫會改到別人的檔。
@@ -28,7 +29,7 @@ const FETCH_ALL: &str = "+refs/heads/*:refs/remotes/origin/*";
 /// `git clone`、`git init` 自己寫的 `core.` 項目（各平台合起來），另加 `core.hookspath`：foreman 的每個 git 指令都關掉 hooks，
 /// 留著沒有作用；拿掉的話，檢查會裝 hooks 的專案（husky 這類）每次重跑都算「有變」、永遠過不了。
 const CORE: [&str; 8] = [
-    "core.repositoryformatversion",
+    VERSION,
     "core.filemode",
     "core.bare",
     "core.logallrefupdates",
@@ -38,8 +39,7 @@ const CORE: [&str; 8] = [
     "core.hookspath",
 ];
 
-/// 少了就停下的：猜不出來。開資料夾時一定有寫。
-const MUST: [&str; 2] = ["user.name", "user.email"];
+const VERSION: &str = "core.repositoryformatversion";
 
 fn keeps(key: &str) -> bool {
     CORE.contains(&key)
@@ -59,7 +59,7 @@ pub fn config_file(control: &Path) -> PathBuf {
     git_dir(control).join("config")
 }
 
-/// 每次整理都會改回來的那幾個檔（重試時接受不了，`guard/prints.rs` 用它挑停下的那句）。
+/// 每次整理都會看的那幾個檔（按重試不等於接受，`guard/prints.rs` 用它挑停下的那句）。
 pub fn tidied_files(control: &Path) -> [PathBuf; 3] {
     let [a, b] = strays(control);
     [config_file(control), a, b]
@@ -70,14 +70,17 @@ fn strays(control: &Path) -> [PathBuf; 2] {
     ["commondir", "config.worktree"].map(|name| git_dir(control).join(name))
 }
 
+fn cannot(control: &Path, why: &str) -> String {
+    let file = config_file(control);
+    format!(
+        "控制程式那份的 git 設定（{}）整理不了：{why}",
+        file.display()
+    )
+}
+
 /// 整理設定；`url` 是專案登記的網址，沒給就留現在的（只在本機動、不連外的地方用）。做不到回錯，呼叫的一方不能再連外。
 pub fn point_origin(control: &Path, url: Option<&str>) -> Result<(), String> {
-    let cannot = |why: String| {
-        format!(
-            "控制程式那份的 git 設定（{}）整理不了：{why}",
-            config_file(control).display()
-        )
-    };
+    let cannot = |why: String| cannot(control, &why);
     for dir in [control.to_path_buf(), git_dir(control)] {
         if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
             return Err(cannot(format!("{} 不是資料夾", dir.display())));
@@ -99,7 +102,8 @@ pub fn touched(control: &Path) -> Result<Option<PathBuf>, String> {
     if extra.is_some() {
         return Ok(extra);
     }
-    Ok(settled(control, None)?.map(|_| config_file(control)))
+    let rows = settled(control, None).map_err(|why| cannot(control, &why))?;
+    Ok(rows.map(|_| config_file(control)))
 }
 
 /// 整理完該有哪幾項；現在就對的回 `None`。
@@ -125,8 +129,8 @@ fn settled(control: &Path, url: Option<&str>) -> Result<Option<Vec<(String, Stri
             _ => dropped = true,
         }
     }
-    if let Some(lost) = MUST.iter().find(|m| !rows.iter().any(|(k, _)| k == *m)) {
-        return Err(format!("裡面的 {lost} 不見了"));
+    if !rows.iter().any(|(k, _)| k == VERSION) {
+        return Err("裡面原本的東西不見了".to_string());
     }
     let sha256 = rows.iter().any(|(k, _)| k == "extensions.objectformat");
     // 值也算得出來的，跟這個不同就是被動過。`bare`、版本被改掉時 git 什麼都做不了；`filemode` 關掉時，AI 把檔改成可執行會取不回來
@@ -135,7 +139,7 @@ fn settled(control: &Path, url: Option<&str>) -> Result<Option<Vec<(String, Stri
     for (key, want) in [
         ("core.filemode", "true"),
         ("core.bare", "false"),
-        ("core.repositoryformatversion", version),
+        (VERSION, version),
     ] {
         let has: Vec<&str> = (rows.iter().filter(|(k, _)| k == key))
             .map(|(_, v)| v.as_str())
