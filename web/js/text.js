@@ -259,7 +259,8 @@ export function shownQuestion(job) {
 // 對話輸入框裡的提示：有題目沒答時，打的一句先存著，不會叫醒 AI。
 // 〔對話〕輸入框的提示：送出之後會怎樣，照後端算好的 `ai.chat_mode`（格式說明「### `ai`」），畫面不自己猜。
 // 只有 AI 那一格失敗停下（retry、retry_review）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
-// 審查的 AI 不改檔、不收這些話，所以存著的要寫審查除外。不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
+// 沒在審查時存著的（program、later）寫「審查的 AI 除外」，不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
+// 正在審查的兩種（reviewing、retry_review）在合併之前，照寫交給會改的 AI。
 export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'later'];
 const NOT_DONE = '還沒有 AI 照做';
 const LATER = '先存著，之後叫 AI 時帶給它，審查的 AI 除外；這件之後不一定會再叫 AI';
