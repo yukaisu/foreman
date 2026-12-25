@@ -10,8 +10,8 @@ mod pr_common;
 mod store_common;
 mod workspace_common;
 
-use foreman::engine::program::github::body::{NO_TEXT, SEPARATOR};
-use foreman::engine::program::github::merge_message::compose;
+use foreman::engine::program::github::body::{NO_TEXT, SEPARATOR, quote};
+use foreman::engine::program::github::merge_message::{co_authors, compose};
 use foreman::store::Brief;
 use pr_common::{JOB_TITLE, TABLE, each, rig};
 use workspace_common::{assert_passed, pr_of, sh_git, site};
@@ -94,10 +94,11 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
     let other = s.other_clone(BRANCH, "a.txt");
     std::fs::write(other.join("a.txt"), "x\n").unwrap();
     let message = "補清單\n\nCo-Authored-By: Pair <pair@example.com>\nco-authored-by: Mate <MATE@example.com>\n\
-         Co-authored-by: Me <ME@example.com>\nCo-authored-by: 沒寫信箱";
+         Co-authored-by: Me <ME@example.com>\n\
+         Co-authored-by: Me <12+fake-me@users.noreply.github.com>\nCo-authored-by: 沒寫信箱";
     let by = "--author=同事 <mate@example.com>";
     sh_git(&other, &["add", "-A"]);
-    sh_git(&other, &["commit", "-q", by, "-m", &message]);
+    sh_git(&other, &["commit", "-q", by, "-m", message]);
     sh_git(&other, &["push", "-q", "origin", BRANCH]);
 
     let pr = pr_of(&s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr_of(&s.gh_act(&order))), &[])));
@@ -121,7 +122,8 @@ fn what_is_taken_from_the_pr_body() {
     let front = "以下由 foreman 量的：\n- 改了 3 行\n";
     let closing = format!("{front}- 合併後會關掉工作單：Closes #412\n");
     let of = |front: &str, said: &str| {
-        let body = format!("{front}{SEPARATOR}{said}\n");
+        // 真的內文一定先經過 `quote`，行首會多出一長串反引號。
+        let body = format!("{front}{SEPARATOR}{}\n", quote(said));
         compose(&body, JOB_TITLE, 7, &[])
     };
     for (front, said, want) in [
@@ -138,6 +140,33 @@ fn what_is_taken_from_the_pr_body() {
             front,
             "甲\n```\n# 沒做\n```\n乙",
             "甲\n```\n# 沒做\n```\n乙",
+        ),
+        (
+            front,
+            "甲\n~~~\n# 沒做\n```\n~~~",
+            "甲\n~~~\n# 沒做\n```\n~~~",
+        ),
+        // 說明裡有程式碼區塊時，`quote` 在行首包出的反引號比框線還長：不是框線，後面的節照挑。
+        (
+            front,
+            "Closes #413\n\n## 改了什麼\n\n```\nx\n```\n\n## 怎麼驗的\n\n跑過",
+            "改了什麼\n\n```\nx\n```",
+        ),
+        (
+            front,
+            "## 測試\n\n```\n@app.get(x)\n```\n\n## 為什麼\n\n甲",
+            "為什麼\n\n甲",
+        ),
+        // 標題講的是改了什麼，要留。
+        (
+            front,
+            "## 完成條件可以在網頁上改\n## 測試結果頁一眼看懂\n## 沒做到好的不再卡住",
+            "完成條件可以在網頁上改\n測試結果頁一眼看懂\n沒做到好的不再卡住",
+        ),
+        (
+            front,
+            "甲\n## 每條完成條件怎麼做到的\n乙\n## 沒做的事\n丙\n## 4. 測試\n丁",
+            "甲",
         ),
         (closing.as_str(), "甲", "甲\n\nCloses #412"),
         // 單已經關了，不寫關單的字。
@@ -157,6 +186,12 @@ fn what_is_taken_from_the_pr_body() {
         compose(&web, JOB_TITLE, 7, &[]),
         "甲\n\n乙\n\nCloses #412\n"
     );
+    // 使用者把說明刪光，連結尾的空行也沒了。
+    let emptied = format!("{closing}{SEPARATOR}");
+    assert_eq!(
+        compose(emptied.trim_end(), JOB_TITLE, 7, &[]),
+        format!("{JOB_TITLE}\n\nCloses #412\n")
+    );
     // 使用者整份改寫，沒有分隔線。
     assert_eq!(compose("我自己寫的", JOB_TITLE, 7, &[]), "我自己寫的\n");
     // 工作標題也不能關單。
@@ -168,4 +203,15 @@ fn what_is_taken_from_the_pr_body() {
         long.ends_with("字\n\n（後面還有，全文在 PR #7）\n\nCloses #412\n"),
         "{long}"
     );
+    // 一整段沒有換行：照字數切，不是只剩標題。
+    let long = of(front, &format!("## 改了什麼\n\n{}", "字".repeat(3500)));
+    assert!(long.chars().count() > 2900, "{long}");
+}
+
+/// 提交讀不出來：少記名字，不擋合併。
+#[test]
+fn unreadable_commits_give_no_co_authors() {
+    let s = site("merge-message-none");
+    assert!(co_authors(&s.user, "main", "0123456", "me").is_empty());
+    assert!(co_authors(&s.dir.join("gone"), "main", "HEAD", "me").is_empty());
 }

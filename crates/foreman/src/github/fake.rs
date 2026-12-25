@@ -574,6 +574,7 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
             }
             "title" => json!(p.title),
             "body" => json!(p.body),
+            "author" => json!({"login": "Fake-Me"}),
             "state" => json!(p.state),
             "headRefOid" => json!(head),
             "baseRefName" => json!(p.base),

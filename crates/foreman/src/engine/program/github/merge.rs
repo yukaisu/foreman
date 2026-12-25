@@ -1,7 +1,7 @@
 //! `merge`：你按〔合併〕之後合併 PR。合併退不回來，所以只合你同意的那一版，而且把那一版交給 GitHub 比。
 //!
 //! 每一輪（回錯時整輪重來，見 `mod.rs`；按重試、被砍重來也是從第 1 步重查）：
-//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision,title,body`（PR 現在那一版叫 `at`）。
+//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision,title,body,author`（PR 現在那一版叫 `at`）。
 //!    PR 的目標不是登記的主分支 → 停下，已經合進別的分支的也是（`wrong_base`）；合完再查一次時也比。
 //! 2. 已經合併：合的那一版在你同意的清單裡、就是資料檔記的那一版、或是自己併主分支做出的那一版（合完、交回之前被砍）→ 過；
 //!    都不是 → 停下。被關掉 → 停下。
@@ -162,7 +162,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 "view",
                 &n,
                 "--json",
-                "state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision,title,body",
+                "state,headRefOid,baseRefName,mergeable,statusCheckRollup,reviewDecision,title,body,author",
             ],
             None,
         )) {
@@ -400,7 +400,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             v["body"].as_str().unwrap_or_default(),
             &ctx.ws.title,
             pr.number,
-            &merge_message::co_authors(control, &tip, &at),
+            &merge_message::co_authors(
+                control,
+                &tip,
+                &at,
+                v["author"]["login"].as_str().unwrap_or_default(),
+            ),
         );
         mark("merge:checked")?;
         let out = ctx.gh.call(
