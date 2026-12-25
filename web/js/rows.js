@@ -32,14 +32,13 @@ export function resultSpan(r) {
 }
 
 // 一列（或一個面板底部）的「結果字」「停用原因」「按第一下才跳出來的」三格。結果字照那件（或 scope）最後一次按的結果。
-// tip 是「先寫一句再送」這類提醒，只有面板底部那份有（見 tell）。
 export function rowState(key = null) {
-  return { key, res: resultSpan(key === null ? null : resultFor(key)), tip: null, whys: new Set(), below: [] };
+  return { res: resultSpan(key === null ? null : resultFor(key)), whys: new Set(), below: [] };
 }
 
-// 沒送出、只提醒一句。面板底部的記下來，重畫後還在；列上那種寫在結果字那格，重畫就沒了。
-export function tell(rs, text) {
-  if (rs.tip) hint(rs.key, text);
+// 沒送出、只提醒一句。面板底部的（rs.job 有值）記下來，重畫後還在；列上那種寫在結果字那格，重畫就沒了。
+export function tell(rs, text, box = null) {
+  if (rs.job) hint(rs.job, text, box);
   else fill(rs.res, text);
 }
 

@@ -142,7 +142,7 @@ export function openJobPanel(job, tab = null, from = null) {
   const key = `job:${job.id}`;
   const back = from ? { ...from, place: from.place ?? null } : null;
   if (!jobSpec(job.id, back)) return;
-  dropHint(job.id);
+  dropHint(job);
   copied = null; // 重新打開：剪貼簿可能早就換別的了，不再寫「已複製」。
   // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫；連不上時 loadEntry 當場記成拿不到，所以 spec 在它之後才組。
   loadEntry(key, { job: job.id });
@@ -476,15 +476,15 @@ function criteriaEditor(job, ctx, rs, b) {
   if (!job.buttons?.B71 || !ctx.isOpen(k)) return null;
   const why = `critwhy:${job.id}`;
   const send = b('B71', '送出新的完成條件', {
-    cls: '',
+    cls: '', attrs: { 'data-option': '送出' }, // 跟〔收起改完成條件〕分得開，重畫後焦點才找得回這一顆
     input: () => {
       const items = draft(k).split('\n').map((l) => l.trim()).filter(Boolean);
       if (!items.length) {
-        tell(rs, '至少要寫一條完成條件');
+        tell(rs, '至少要寫一條完成條件', k);
         return null;
       }
       if (!draft(why).trim()) {
-        tell(rs, '先寫一句為什麼要改再送');
+        tell(rs, '先寫一句為什麼要改再送', why);
         return null;
       }
       return { items, reason: draft(why).trim() };
@@ -729,7 +729,7 @@ function textBox(key, label, placeholder) {
 // 送一段話：空白不送，旁邊寫一句。
 const textInput = (key, rs) => () => {
   if (draft(key).trim()) return { text: draft(key).trim() };
-  tell(rs, '先寫一句再送');
+  tell(rs, '先寫一句再送', key);
   return null;
 };
 
@@ -937,7 +937,8 @@ function copyRaw(jobId, raw, rs) {
 // 底部按鈕區：照類別放會改東西的按鈕；結果字、停用原因、原因框都在這裡，按鈕按完不見了也看得到「完成」。
 // entry 是這件面板內容的快取（見 loadEntry）：還沒抓好時 NEEDS_PANEL 那幾顆按不動。
 function actionFoot(job, ctx, entry = null) {
-  const rs = { ...rowState(job.id), tip: resultSpan(hintFor(job.id)) };
+  const rs = { ...rowState(job.id), job };
+  const tip = hintFor(job);
   const slot = slotOf(job);
   const isYou = slot === 'you' || slot === 'snoozed';
   const kind = isYou ? kindOf(job) : null;
@@ -1163,7 +1164,8 @@ function actionFoot(job, ctx, entry = null) {
     extra.length ? extra : null,
     btns.length ? h('div', { class: 'r over' }, btns, rs.below) : rs.below,
     why ? h('div', { class: 'r' }, why) : null,
-    ...[rs.res, rs.tip].map((el) => (el.textContent || el.dataset.room ? h('div', { class: 'r' }, el) : el)),
+    rs.res.textContent || rs.res.dataset.room ? h('div', { class: 'r' }, rs.res) : rs.res,
+    tip ? h('div', { class: 'r' }, resultSpan(tip)) : null,
     notes.length && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled && x.dataset.button !== 'B75') ? notes.map(footNote) : null,
   ];
 }

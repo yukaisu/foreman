@@ -1824,7 +1824,7 @@ async function openPlace(browser, base, f, width, tweak = null) {
           await act.press({ code: 'B56', key: 'place', job, input: {} });
           window.__answer = null;
         } else if (kind === '剛更新') await act.press({ code: 'B57', job: { ...job, version: job.version - 1 } });
-        else if (kind === '提醒') act.hint(id, window.__hint);
+        else if (kind === '提醒') act.hint(job, window.__hint);
         redraw();
       },
       // 跳出來的框有沒有被外面那幾層切掉、四個角點不點得到。
@@ -2060,6 +2060,13 @@ export async function checkInPlace(browser, base) {
         if (!(await page.textContent('#panel .pf')).includes(hint)) no(`按了 ${first} 沒寫「${hint}」`);
         await page.evaluate(() => window.__place.redraw());
         if (!(await page.textContent('#panel .pf')).includes(hint)) no(`重畫後「${hint}」不見了，按鈕會跟著掉`);
+        if (hint === CRIT[0]) {
+          await page.fill(`#panel [data-draft="critwhy:${id}"]`, '改得更清楚');
+          await page.focus('#panel .crit-edit [data-button="B71"]');
+          await page.keyboard.press('Enter');
+          if (!(await page.textContent('#panel .pf')).includes(hint)) no(`只寫了為什麼要改，「${hint}」就不見了`);
+          if (!(await page.evaluate(() => !!document.activeElement?.closest('.crit-edit')))) no('用鍵盤按〔送出新的完成條件〕後，焦點跑到別顆');
+        }
         if ((await page.textContent('#board')).includes(hint)) no(`總表那列也寫了「${hint}」，那裡沒有格子可寫`);
         if (await page.$('#panel [data-tab="chat"]')) {
           const now = await page.getAttribute('#panel [data-tab][aria-selected="true"]', 'data-tab');
@@ -3307,7 +3314,7 @@ async function checkFixes(browser, srvUrl, doc) {
     if (label !== '放行重跑') bad.push(`能送回去修的卡〔重試〕寫「${label}」`);
     if (!(await page.textContent(foot)).includes('退回「第 3 格 code」')) bad.push('說明沒寫退回哪一格');
     await page.click(`${foot} button[data-button="B77"]`);
-    if (!(await page.waitForFunction((f) => document.querySelector(`${f} .res`)?.textContent === '先寫一句再送', foot, { timeout: 2000 }).then(() => true, () => false))) bad.push('沒寫就按〔送回去修〕沒寫「先寫一句再送」');
+    if (!(await page.waitForFunction((f) => document.querySelector(`${f} .res:not(:empty)`)?.textContent === '先寫一句再送', foot, { timeout: 2000 }).then(() => true, () => false))) bad.push('沒寫就按〔送回去修〕沒寫「先寫一句再送」');
     await page.fill(`${foot} textarea[data-draft="back:463"]`, 'two_tabs 時好時壞，查是不是兩個分頁共用同一個暫存檔');
     await shot(page, 'send-back');
     await page.click(`${foot} button[data-button="B77"]`);
