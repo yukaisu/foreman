@@ -717,11 +717,9 @@ fn general_table(with_ci: bool) -> Snapshot {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
     let mut text = std::fs::read_to_string(dir.join("code-change.toml")).unwrap();
     if !with_ci {
-        let keep = |sep: &str, text: String, gone: &str| {
-            let parts: Vec<&str> = text.split(sep).filter(|p| !p.contains(gone)).collect();
-            parts.join(sep)
-        };
-        text = keep("[[step]]", text, "id = \"ci-ok\"");
+        let steps = text.split("[[step]]");
+        let kept: Vec<&str> = steps.filter(|p| !p.contains("id = \"ci-ok\"")).collect();
+        text = kept.join("[[step]]");
         text = text.replace(
             "[facts.ci_files]\ntype = \"string\"\nset_by = \"collect\"\n",
             "",
@@ -848,14 +846,17 @@ fn only_the_web_with_the_latest_content_lets_ci_changes_out() {
     assert!(pushed_ci(&r, job).unwrap().contains("第 2 版"));
 }
 
-/// 看過之後審程式說不過、AI 重改：沒動 `.github/` 不再問，動了再停一次，停著時遠端還是看過的那版。
+/// 看過、推過之後審程式說不過、AI 重改：沒動 `.github/` 不再問；動了再停一次，停著時遠端還是看過的那版；
+/// 全改回原樣也不再問，照樣推得上去、一路合進去（不會卡在推上去那格）。
 #[test]
 fn a_refused_review_asks_again_only_when_ci_changed() {
-    for again in [false, true] {
+    for second in ["沒動", "又改", "改回原樣"] {
         let mut hand_in = ai(move |d, n| {
             write(d, "a.txt", &format!("{n}\n"));
-            if n == 1 || again {
+            if n == 1 || second == "又改" {
                 write(d, WF, &format!("# 第 {n} 版\n"));
+            } else if second == "改回原樣" {
+                std::fs::remove_file(d.join(WF)).unwrap();
             }
         });
         let one = move |o: &Order| {
@@ -866,22 +867,28 @@ fn a_refused_review_asks_again_only_when_ci_changed() {
             }
             a
         };
-        let (mut r, job) = general(&format!("again-{again}"), true, false, one);
+        let (mut r, job) = general(&format!("again-{}", second.len()), true, false, one);
         r.until_gate(job, "ci-ok");
         r.press(job, "B73", Value::Null);
-        if again {
+        if second == "又改" {
             r.until_gate(job, "ci-ok");
             assert_eq!(pushed_ci(&r, job).as_deref(), Some("# 第 1 版\n"));
             r.press(job, "B73", Value::Null);
         }
         r.until_gate(job, "approve-merge");
-        assert_eq!(r.times("implement"), 2, "動了：{again}");
-        let want = if again {
-            "# 第 2 版\n"
-        } else {
-            "# 第 1 版\n"
+        assert_eq!(r.times("implement"), 2, "{second}");
+        let want = match second {
+            "沒動" => Some("# 第 1 版\n"),
+            "又改" => Some("# 第 2 版\n"),
+            _ => None,
         };
-        assert_eq!(pushed_ci(&r, job).as_deref(), Some(want));
+        assert_eq!(pushed_ci(&r, job).as_deref(), want, "{second}");
+        let at = r.site.remote_branch(&r.branch(job)).unwrap();
+        let a = sh_git(&r.site.remote, &["show", &format!("{at}:a.txt")]);
+        assert_eq!(a, "2\n", "{second}：第二版沒推上去");
+        r.press(job, "B24", Value::Null);
+        assert_eq!(r.stop(job), None, "{second}：合併沒走完");
+        assert_eq!(r.merged(), 1, "{second}");
     }
 }
 
@@ -922,6 +929,9 @@ fn a_job_on_the_old_table_never_pushes_ci_you_have_not_seen() {
                 panic!("該停成沒做完");
             };
             assert_eq!(step, "push");
+            // 舊表沒有那一關：推過的舊工作開著〔做到好〕時，靠這一項停在合併。
+            let guarded = &r.read(job).row.job.facts["guarded"];
+            assert_eq!(guarded, &Fact::Str(WF.to_string()));
             assert!(
                 reason.contains(WF) && reason.contains("〔送回去修〕"),
                 "{reason}"

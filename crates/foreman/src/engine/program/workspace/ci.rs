@@ -8,6 +8,7 @@
 
 use super::CI_DIR;
 use crate::cmd_job::text::plain;
+use crate::outbound::diff::EMPTY_TREE;
 use crate::store::said::TextRow;
 use crate::workspace::git::Git;
 use crate::workspace::{REF_BASE, REF_MERGING, changed_paths, lossy, read_ref};
@@ -160,7 +161,10 @@ pub fn note(control: &Path, main: &str) -> Result<CiNote, String> {
         cut_lines: 0,
     };
     for f in &files {
+        // 屬性從空的樹讀，同 `outbound/diff.rs`：repo 裡的 `.gitattributes` 寫 `-diff` 時，git 只說「二進位檔不同」，
+        // 卡上就看不到改了什麼。拿掉 tests/ci_look.rs 會紅。
         let text = Git::local(control)
+            .arg(format!("--attr-source={EMPTY_TREE}"))
             .args([
                 "diff",
                 "--no-color",

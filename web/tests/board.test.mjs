@@ -190,14 +190,14 @@ test('搜尋：比標題、問句、#編號、主線，不分大小寫；空字�
   assert.equal(c.flat, true);
 });
 
-test('分頁標題的件數：平常那份 13（12 件加一則沒看過的系統通知）、沒有等你時 0', () => {
-  assert.equal(tabCount(classify(fixtures.normal.snapshot)), 13);
+test('分頁標題的件數：平常那份 14（13 件加一則沒看過的系統通知）、沒有等你時 0', () => {
+  assert.equal(tabCount(classify(fixtures.normal.snapshot)), 14);
   assert.equal(tabCount(classify(snap([job()]))), 0);
 });
 
 test('左欄去處件數照 place 算', () => {
   const c = placeCounts(fixtures.normal.snapshot.jobs);
-  assert.deepEqual(c, { undecided: 3, later: 1, this_week: 22, paused: 1, done: 2, dropped: 2 });
+  assert.deepEqual(c, { undecided: 3, later: 1, this_week: 23, paused: 1, done: 2, dropped: 2 });
 });
 
 // ---- 審查第 1 輪：用手造的亂序輸入釘住排法 ----

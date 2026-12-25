@@ -30,6 +30,8 @@ mod checks_leftovers;
 mod checks_script;
 #[path = "../ci_files.rs"]
 mod ci_files;
+#[path = "../ci_look.rs"]
+mod ci_look;
 #[path = "../claude_check.rs"]
 mod claude_check;
 #[path = "../claude_keeper.rs"]

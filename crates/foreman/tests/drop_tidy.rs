@@ -10,7 +10,7 @@
 mod workspace_common;
 
 use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
-use foreman::engine::program::workspace::tidy;
+use foreman::engine::program::workspace::{ci, tidy};
 use foreman::workspace::{REF_AI_TREE, REF_MERGING, renew_ai, set_ref, snapshot, tree_of};
 use foreman_core::table::Value;
 use std::path::Path;
@@ -687,14 +687,16 @@ fn a_file_too_big_to_keep_is_named_even_when_nothing_else_changed() {
 
 const WF: &str = ".github/workflows/x.yml";
 
-/// 沒推過的 `.github/` 改動放棄時不推：推上去 GitHub 就可能照新的跑。資料夾留著，寫得出怎麼抓回來。
+/// 沒推過的 `.github/` 改動放棄時不推（按過〔看過了，推上去〕、還沒推的也一樣）：推上去 GitHub 就可能照新的跑。
+/// 資料夾留著，寫得出怎麼抓回來。
 #[test]
 fn unpushed_ci_settings_are_never_pushed_when_dropped() {
-    for case in ["從沒推過", "推過別的", "推過再改"] {
-        let s = site(&format!("drop-ci-{}", case.chars().count() + case.len()));
+    let cases = ["從沒推過", "看過、還沒推", "推過別的", "推過再改"];
+    for (n, case) in cases.into_iter().enumerate() {
+        let s = site(&format!("drop-ci-{n}"));
         s.opened(1);
         let pr = match case {
-            "從沒推過" => None,
+            "從沒推過" | "看過、還沒推" => None,
             "推過別的" => {
                 ai_writes(&s, "src/lib.rs", "pub fn a() { 1; }\n");
                 assert_passed(s.act(1, 3, "collect-changes"));
@@ -708,11 +710,21 @@ fn unpushed_ci_settings_are_never_pushed_when_dropped() {
         };
         let before = s.remote_branch(BRANCH);
         ai_writes(&s, WF, "on: [push, pull_request]\n");
-        let got = run(&s, 10, pr.as_ref());
+        let mut order = order(&s, 10, pr.as_ref());
+        if case == "看過、還沒推" {
+            assert_passed(s.act(1, 3, "collect-changes"));
+            let gh = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
+            gh.looked = ci::fingerprint(&s.control(1), "main").unwrap();
+            assert_ne!(gh.looked, "");
+        }
+        let got = said(tidy::run(&order, &mut |_| Ok(())).unwrap());
         assert_eq!(got.state, "stuck", "{case}：{got:?}");
         assert_eq!(s.remote_branch(BRANCH), before, "{case}：推上去了");
         assert!(s.control(1).exists(), "{case}：資料夾刪了");
-        assert!(got.detail.contains("改到 .github/"), "{case}：{got:?}");
+        // 收尾自己那道寫得出為什麼不推；拿掉它還有 `outbound::push` 那道擋著，但沒有這句。
+        let why =
+            got.detail.contains("改到 .github/") && got.detail.contains("推上去就可能照新的跑");
+        assert!(why, "{case}：{got:?}");
         // 印的那行照貼，分支就進了使用者的 repo。
         let line = (got.detail.lines()).find_map(|l| l.strip_prefix("要留："));
         let ok = std::process::Command::new("sh")

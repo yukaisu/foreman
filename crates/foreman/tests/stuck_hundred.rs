@@ -302,7 +302,7 @@ impl Run {
     }
 }
 
-/// 塞一份格式 11 的凍結內容給 `job`（內容是它現在那份把 `format` 改成 10，指紋照新內容算對）。
+/// 塞一份格式 11 的凍結內容給 `job`（內容是它現在那份把 `format` 改成 11，指紋照新內容算對）。
 fn make_format_three(db: &Path, job: JobId) {
     let conn = Connection::open(db).unwrap();
     let body: Vec<u8> = conn
