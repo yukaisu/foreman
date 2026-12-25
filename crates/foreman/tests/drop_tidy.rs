@@ -1166,13 +1166,29 @@ fn a_lost_starting_point_never_deletes_unpushed_work() {
         } else {
             sh_git(&c, &["checkout", "-q", "--detach"]);
         }
-        for r in [&format!("refs/heads/{BRANCH}"), "refs/foreman/base"] {
+        for r in [
+            &format!("refs/heads/{BRANCH}"),
+            "refs/foreman/base",
+            REF_BRANCH_DONE,
+        ] {
             sh_git(&c, &["update-ref", "-d", r]);
         }
         let got = run(&s, 10, None);
         assert_eq!(got.state, "stuck", "{case}：{got:?}");
         assert!(s.ai(1).exists() && c.exists(), "{case}");
     }
+
+    // 分支不在、HEAD 也停在主分支，只剩開分支那格做完的記號：一樣留著。
+    let s = site("tidy-lost-only-mark");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let c = s.control(1);
+    sh_git(&c, &["checkout", "-q", "--detach", "origin/main"]);
+    for r in [&format!("refs/heads/{BRANCH}"), "refs/foreman/base"] {
+        sh_git(&c, &["update-ref", "-d", r]);
+    }
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(s.ai(1).exists() && c.exists());
 
     // 開過分支、還沒有提交，只有 AI 那份有沒取回的改動，兩個記號都不見：一樣留著。
     let s = site("tidy-lost-base-fresh");

@@ -47,8 +47,8 @@ use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, git_dir, head, read_ref, set_ref,
-    snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, branch, git_dir, head,
+    read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -337,11 +337,16 @@ enum Kept {
     Stuck(String),
 }
 
-/// `refs/foreman/base` 不在時，是不是其實開過分支：有這件工作自己的分支，或 HEAD 上有主分支沒有的提交（數不出來也算）。
+/// `refs/foreman/base` 不在時，是不是其實開過分支：開分支那格做完的記號在、有這件工作自己的分支，
+/// 或 HEAD 上有主分支沒有的提交（數不出來也算）。
 /// 都沒有的是計畫階段就放棄的，沒有東西要留。只認自己的分支：控制程式那份是從你的 repo 複製來的，你當時切著的分支也會跟來。
-/// 三個條件各自拿掉 tests/drop_tidy.rs 都會紅。
+/// 開分支做到一半（切好、還沒記下 base）就被砍、接著放棄的也會停在這裡：跟記號不見分不出來，寧可留著。
+/// 各個條件拿掉 tests/drop_tidy.rs 都會紅。
 fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, String> {
     let control = &ws.control;
+    if read_ref(control, REF_BRANCH_DONE)?.is_some() {
+        return Ok(true);
+    }
     let names = Git::local(control)
         .args([
             "for-each-ref",
