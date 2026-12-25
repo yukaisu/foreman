@@ -950,12 +950,12 @@ changed() { git diff -z --no-renames --name-only "$@"; }
 {
   comm -z -12 <(changed "$OLD" | sort -z) <(changed "$NEW" | sort -z)
   changed --diff-filter=A "$OLD" "$NEW" | while IFS= read -r -d '' f; do
-    [ ! -e "$f" ] || git show "$NEW:$f" | cmp -s - "$f" || printf '%s\0' "$f"
+    [ ! -e "$f" ] || git show "$NEW:$f" | cmp -s -- - "$f" || printf '%s\0' "$f"
   done
 } | sort -zu | tr '\0' '\n'
 ```
 
-列出來的跟舊版、新版都不一樣：打開看，是你改的就另外存一份，下一步會蓋掉它；只有半截內容的是砍到一半寫壞的，不用留。什麼都沒列就是沒有你改的。
+列出來的跟舊版、新版都不一樣：打開看，是你改的就另外存一份，下一步會蓋掉它；只有半截內容的是砍到一半寫壞的，不用留；是資料夾的（會多一行 `Is a directory`），看裡面有沒有你自己的檔。什麼都沒列就是沒有你改的。
 
 確定沒有 git 在這個資料夾做事（`pgrep -a git`），把紀錄裡寫的鎖檔都刪掉（可能有兩個；沒寫就跳過），再換到新的那一版：
 

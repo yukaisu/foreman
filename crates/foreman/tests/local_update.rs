@@ -3,7 +3,8 @@
 //! 邊界：repo 與遠端是 `workspace_common::site` 造的（遠端是同一台機器上的裸 repo），叫真的 git；`/proc` 換成假的資料夾。
 //! 「不動」比的是整個資料夾每個檔的內容，加上 `.git` 裡的 HEAD、清單、分支、鎖檔（`mine`）。
 //! 換到一半被砍的那種直接擺出小檔加半套，不靠真的砍（時間抓不準）；分支更新時才被鎖住，用不能寫的 `refs/heads` 重現。
-//! 拿掉會紅的：`once` 的每一道判斷（換完再看一次分支例外：它跟 `--no-squash` 防同一件事）、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
+//! 拿掉會紅的：`once` 的每一道判斷（兩個例外：換完再看一次分支，它跟 `--no-squash` 防同一件事；
+//! git 動手前那幾毫秒你剛好改了檔時要收掉小檔，時間排不出來）、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
 //! 保護不到：真的 GitHub 與登入；抓、換檔案超過時限；最後一次查完到 git 上鎖之間的幾毫秒。
 //! 什麼時候看、提醒怎麼開在 `tests/local_repo.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -137,7 +138,7 @@ fn a_main_that_already_has_it_is_fine_wherever_you_are() {
 #[test]
 fn anything_of_yours_is_left_alone() {
     type Case = (&'static str, fn(&Site), Why, &'static str);
-    let cases: [Case; 21] = [
+    let cases: [Case; 22] = [
         (
             "dirty",
             |s| {
@@ -253,6 +254,18 @@ fn anything_of_yours_is_left_alone() {
             "covers-dir",
             |s| write(s, "new.txt/裡面", "我的\n"),
             Why::Covers(vec!["new.txt".into()]),
+            "",
+        ),
+        (
+            // 新版把資料夾換成檔，裡面有你被忽略的檔。
+            "covers-old-dir",
+            |s| {
+                s.on_main("unbox", &[("src/lib.rs", None)]);
+                s.on_main("file", &[("src", Some(b"x"))]);
+                write(s, ".git/info/exclude", "*.log\n");
+                write(s, "src/我的.log", "我的\n");
+            },
+            Why::Covers(vec!["src".into()]),
             "",
         ),
         (
@@ -528,11 +541,23 @@ fn a_registered_worktree_counts_its_own_programs() {
     assert!(tree.join("new.txt").exists());
 }
 
-/// 會被蓋掉的檔名有換行、引號也列得全，首頁那行不會斷成兩行；網址裡的 token 不進紀錄。
+/// 新版把進了 git 的資料夾換成檔、你剛好有同名的空資料夾：都沒有你的檔，照樣更新。
+#[test]
+fn a_folder_without_your_files_does_not_block() {
+    let s = site("folder");
+    std::fs::create_dir(s.user.join("tool")).unwrap();
+    s.on_main("unbox", &[("src/lib.rs", None)]);
+    let tip = s.on_main("file", &[("src", Some(b"x")), ("tool", Some(b"x"))]);
+    assert_eq!(look(&s), Ok((tip.clone(), true)));
+    updated(&s, &tip);
+    assert!(s.user.join("src").is_file() && s.user.join("tool").is_file());
+}
+
+/// 會被蓋掉的檔名有換行、引號、讓字倒著顯示的字也列得全，首頁那行不會斷成兩行；網址裡的 token 不進紀錄。
 #[test]
 fn odd_names_and_tokens() {
     let s = site("odd");
-    let names = ["a\tb", "a\nPlease b", "c\n\nd", "z\"q", "新 檔.txt"];
+    let names = ["a\tb", "a\nPlease b", "c\n\u{202e}d", "z\"q", "新 檔.txt"];
     s.on_main("odd", &names.map(|n| (n, Some(&b"x"[..]))));
     names.iter().for_each(|n| write(&s, n, "我的\n"));
     let why = look(&s).unwrap_err().0;
@@ -540,6 +565,15 @@ fn odd_names_and_tokens() {
     assert!(
         words.contains("：a b、a Please b、c  d 等 5 個。"),
         "{words}"
+    );
+    // 登入失敗時 git 會把帳號印出來，token 可能就放在那裡。
+    let asks = "echo \"could not read Password for 'https://sec_ret@github.com'\" >&2; false";
+    sh_git(&s.user, &["config", "remote.origin.uploadpack", asks]);
+    let (why, said) = look(&s).unwrap_err();
+    assert_eq!(why, Why::Fetch);
+    assert!(
+        said.contains("could not read Password") && !said.contains("sec_ret"),
+        "{said}"
     );
     let url = "https://me:secret@github.com/you/x";
     sh_git(&s.user, &["remote", "set-url", "origin", url]);
@@ -604,10 +638,11 @@ fn a_lost_version_and_a_replaced_link_do_not_block() {
 fn a_half_done_update_is_not_called_your_change() {
     let s = site("half");
     let from = head(&s);
-    // 新版另外有一個中文名的新檔、一個改了名的檔：git 預設印法會讓這兩種漏列。
+    // 新版另外有一個名字像選項的新檔、一個中文名的新檔、一個改了名的檔：git 預設印法會讓這兩種漏列。
     merged(&s);
     let run_sh = std::fs::read(s.user.join("run.sh")).unwrap();
-    let more: [(&str, Option<&[u8]>); 3] = [
+    let more: [(&str, Option<&[u8]>); 4] = [
+        ("-x", Some(b"x")),
         ("子/新 檔\"\\\t.txt", Some(b"x")),
         ("run.sh", None),
         ("after.sh", Some(&run_sh)),
@@ -616,6 +651,7 @@ fn a_half_done_update_is_not_called_your_change() {
     let step = format!(r#"{{"demo":{{"from":"{from}","to":"{tip}"}}}}"#);
     std::fs::write(note(&s), step).unwrap();
     write(&s, "src/lib.rs", "pub fn b() {}\n");
+    write(&s, "-x", "x");
     // 之後你改了一個舊檔、一個新版才有的檔；GitHub 又往前，多了一個跟你沒進 git 的檔同名的。
     write(&s, "README.md", "我改的\n");
     for f in ["new.txt", "子/新 檔\"\\\t.txt", "after.sh"] {

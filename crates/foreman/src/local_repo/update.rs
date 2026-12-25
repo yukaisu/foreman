@@ -23,6 +23,8 @@
 //!   git 沒有「只在某條分支上才做」的參數。
 //! - 放專案的硬碟整個沒回應：這條執行緒會卡住，其他專案也跟著不更新，巡查與工作照走。
 
+use crate::cmd_job::text::plain;
+use crate::guard::mask;
 use crate::store::Project;
 use crate::workspace::git::{Git, Out, STUCK};
 use serde::{Deserialize, Serialize};
@@ -92,8 +94,7 @@ impl Why {
             Why::Covers(names) => {
                 let more = if names.len() > NAMES { format!(" 等 {} 個", names.len()) } else { String::new() };
                 // 檔名可以有換行，首頁一則一行。
-                let shown = names[..names.len().min(NAMES)].join("、");
-                let shown = shown.replace(char::is_control, " ");
+                let shown = plain(&names[..names.len().min(NAMES)].join("、"));
                 format!("更新會蓋掉你沒進 git 的檔：{shown}{more}。移走或改名之後，10 分鐘內會自己更新。")
             }
             Why::Running => "有 python 或 uv 正在跑裡面的程式。跑完之後，10 分鐘內會自己更新。".to_string(),
@@ -208,10 +209,10 @@ fn read(dir: &Path, args: &[&str]) -> Result<Out, Miss> {
     Err((Why::GitFailed, said(args[0], &out)))
 }
 
-/// git 的原話排成一行，太長就截掉。網址裡的帳號與 token git 自己會拿掉。
+/// git 的原話排成一行，太長就截掉。網址裡的密碼 git 自己會拿掉，但問密碼那句會印帳號，token 可能就放在那裡：遮掉。
 fn said(what: &str, out: &Out) -> String {
     let lines: Vec<&str> = out.stderr.lines().map(str::trim).collect();
-    let text: String = lines.join("；").chars().take(500).collect();
+    let text: String = mask(&lines.join("；")).chars().take(500).collect();
     format!("git {what} 結束碼 {}：{text}", out.code)
 }
 
@@ -351,7 +352,8 @@ impl<'a> Repo<'a> {
             && self.added(&step.from, &step.to)?.is_empty())
     }
 
-    /// `to` 比 `from` 多出來的檔裡，資料夾現在已經有的那幾個。哪一版查不到（遠端改寫過歷史、舊的被 git 清掉）就當成沒有。
+    /// `to` 比 `from` 多出來的檔裡，資料夾現在已經有的那幾個。那裡是資料夾的不算：可能是舊版的，新版才換成檔；
+    /// 裡面有你的檔時 git 會擋（`blame`）。哪一版查不到（遠端改寫過歷史、舊的被 git 清掉）就當成沒有。
     fn added(&self, from: &str, to: &str) -> Result<Vec<String>, Miss> {
         let args = [
             "diff",
@@ -370,7 +372,8 @@ impl<'a> Repo<'a> {
             let file = Path::new(std::ffi::OsStr::from_bytes(f));
             // 上層是捷徑的話，看到的是捷徑指到的別處，不是這個檔。
             let linked = |dir: &Path| self.root.join(dir).is_symlink();
-            !file.ancestors().skip(1).any(linked) && self.root.join(file).symlink_metadata().is_ok()
+            let here = self.root.join(file).symlink_metadata();
+            !file.ancestors().skip(1).any(linked) && here.is_ok_and(|m| !m.is_dir())
         };
         let names = if out.code == 0 {
             out.nul_split()
@@ -510,7 +513,7 @@ impl<'a> Repo<'a> {
 /// `merge` 沒做成是為什麼，與 git 有沒有明講還沒動到檔。先信 git 自己說的，認不出來才當成別的。
 fn blame(out: &Out) -> (Why, bool) {
     let text = &out.stderr;
-    // 同名的檔動手前查過了，這裡只剩你的檔剛好叫新版某個資料夾的名字這類。
+    // 同名的檔動手前查過了，這裡只剩一邊是檔、一邊是資料夾的。
     let covers: Vec<String> = [
         "untracked working tree files would be overwritten",
         "would lose untracked files",
