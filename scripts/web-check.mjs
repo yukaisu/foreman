@@ -2302,8 +2302,9 @@ async function checkFixes(browser, srvUrl, doc) {
       await page.route('**/api/home*', async (r) => {
         const res = await r.fetch();
         const body = await res.json();
-        job = (body.snapshot ?? body).jobs.find((j) => j.id === id);
-        edit(job);
+        const found = (body.snapshot ?? body).jobs.find((j) => j.id === id);
+        // 前一頁定時重抓首頁時，卡已經換成下一張，那一包裡沒有這件：原樣回。
+        if (found) edit((job = found));
         await r.fulfill({ response: res, json: body });
       });
       await page.goto(at(f));
@@ -2379,9 +2380,10 @@ async function checkFixes(browser, srvUrl, doc) {
           Object.assign(j.you.detail, { why_stopped: 'not_finished', send_back_to: null });
           delete j.buttons.B77;
         } },
+        // 退回次數用完只有寫了「不過退到哪」的格子才會有，合併那格退到等檢查。
         { how: 'used-up', f: 'trouble', id: 464, edit: (j) => {
           allSeen(j);
-          Object.assign(j.you.detail, { how: 'not_passed', why_stopped: 'used_up', count: 3, send_back_to: null });
+          Object.assign(j.you.detail, { how: 'not_passed', why_stopped: 'used_up', count: 3, send_back_to: null, retry_from: '等自動檢查' });
           delete j.buttons.B77;
         } },
       ];
@@ -2406,7 +2408,7 @@ async function checkFixes(browser, srvUrl, doc) {
         }
         if (c.how === 'no-back' && (got.btns[0]?.[0] !== '放行重跑' || got.btns[0]?.[1] !== true)) no(`送不回去時底部按鈕是「${got.btns.map((b) => b[0]).join('、')}」`);
         if (c.how === 'used-up' && (!got.btns.some((b) => b[0] === '重試') || got.btns.some((b) => b[0] === '放行重跑'))) no(`退回次數用完的底部按鈕是「${got.btns.map((b) => b[0]).join('、')}」`);
-        if (c.how === 'used-up' && (!got.foot.includes('〔重試〕：只重做「合併」這一步') || got.foot.includes('從頭再查一次'))) no(`退回次數用完的說明是「${got.foot}」`);
+        if (c.how === 'used-up' && (!got.foot.includes('〔重試〕：退回「等自動檢查」，從那一步起重做一輪') || got.foot.includes('從頭再查一次'))) no(`退回次數用完的說明是「${got.foot}」`);
         const m = await measure(page);
         if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
         await shot(page, `reviewed-${c.how}-${width}`);

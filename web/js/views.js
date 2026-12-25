@@ -772,11 +772,11 @@ const MAY_MERGE = '檢查過了可能照〔做到好〕自己合，不一定再�
 const NOT_OURS = 'AI 改不到別人推的提交，要先在 GitHub 處理好。';
 // 停在合併那格、PR 裡有不是控制程式推的提交（查到金鑰、檢查沒過、沒查完）：上面那兩句在這裡是錯的，AI 改不到別人推的，
 // 重跑是從頭再查、不是放它過。
-// unseen：還有沒審過的。都審過的 AI 改得到，〔送回去修〕那句跟沒有別人推的卡一樣；重跑一樣會再查一次金鑰。
-export function sendBackFromOthers(to, again = '放行重跑', through = null, unseen = true) {
+// unseen：還有幾個沒審過。都審過的 AI 改得到，〔送回去修〕那句跟沒有別人推的卡一樣；重跑一樣會再查一次金鑰。
+export function sendBackFromOthers(to, again = '放行重跑', through = null, unseen = 1) {
   return [
     unseen ? `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查${through ? `，${MAY_MERGE}` : ''}；${NOT_OURS}` : sendBackFromMerge(to, { through })[0],
-    `〔${again}〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；${unseen ? '沒過，或那幾個還要收進來重審，就不會直接合' : '沒過就不合'}。`,
+    `〔${again}〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；${unseen ? `沒過，或${unseen > 1 ? '那幾個' : '那個'}還要收進來重審，就不會直接合` : '沒過就不合'}。`,
   ];
 }
 
@@ -1041,7 +1041,7 @@ function actionFoot(job, ctx, entry = null) {
       if (again && !back && !others && retryNote(d)) notes.push(retryNote(d, goName));
       if (skip) notes.push(skipNote);
       if (others || (back && !press)) {
-        const [sent, ran] = others ? sendBackFromOthers(d.send_back_to, goName, job.through, unseenOf(job).length > 0) : sendBackNotes(d.send_back_to, goName);
+        const [sent, ran] = others ? sendBackFromOthers(d.send_back_to, goName, job.through, unseenOf(job).length) : sendBackNotes(d.send_back_to, goName);
         if (back) notes.push(words ? sendBackWords(job) : others || !fromMerge ? sent : fromMerge[0]);
         notes.push(ran);
       } else if (back && !words) notes.push(fromMerge[0]);

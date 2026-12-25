@@ -436,12 +436,12 @@ test('PR 裡有別人推的提交：開著做到好時，送回去修那句提�
 
 test('停在合併、PR 裡別人推的都審過：送回去修那句跟一般卡一樣，不說 AI 改不到；重跑那句不提重審', () => {
   for (const through of [null, { at: 1, stopped: null }]) {
-    const [back, again] = sendBackFromOthers('等檢查', '放行重跑', through, false);
+    const [back, again] = sendBackFromOthers('等檢查', '放行重跑', through, 0);
     assert.equal(back, sendBackFromMerge('等檢查', { through })[0]);
     assert.doesNotMatch(back, /AI 改不到/);
     assert.match(again, /^〔放行重跑〕：從頭再查一次；.*就直接合；沒過就不合。$/);
   }
-  assert.match(sendBackFromOthers('等檢查', '放行重跑', null, true)[1], /就直接合；沒過，或那幾個還要收進來重審，就不會直接合。$/);
+  for (const [n, these] of [[1, '那個'], [2, '那幾個']]) assert.ok(sendBackFromOthers('等檢查', '放行重跑', null, n)[1].endsWith(`就直接合；沒過，或${these}還要收進來重審，就不會直接合。`));
 });
 
 test('停在合併那格、下一步是重查一次：有沒審過的，或都審過但那格沒做完', () => {
