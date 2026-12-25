@@ -780,7 +780,12 @@ fn moving_to_another_repo_lists_the_jobs_that_carry_an_issue() {
     // 只看工作那一列：步驟表、怎麼開的都不影響。
     let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables/small-fix.toml");
     store_common::mark_checked(&s.db, "demo");
-    for (title, issue) in [("甲", Some("7")), ("乙", None), ("丙", Some("9"))] {
+    for (title, issue) in [
+        ("甲", Some("7")),
+        ("乙", None),
+        ("丙", Some("9")),
+        ("丁", Some("11")),
+    ] {
         let base = [
             "job",
             "new",
@@ -794,8 +799,17 @@ fn moving_to_another_repo_lists_the_jobs_that_carry_an_issue() {
         let o = s.run(&[&base[..], &more].concat());
         assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     }
-    conn.execute("UPDATE jobs SET version = version + 1, state = json_set(state, '$.status', json('{\"kind\":\"done\"}')) WHERE title = '丙'", [])
-        .unwrap();
+    // 做完的、已經合併只剩收尾的都不會再關單，不列。
+    for (title, status) in [
+        ("丙", r#"{"kind":"done"}"#),
+        (
+            "丁",
+            r#"{"kind":"waiting_you","step":0,"run":1,"why":{"kind":"wrap_up"}}"#,
+        ),
+    ] {
+        let sql = "UPDATE jobs SET version = version + 1, state = json_set(state, '$.status', json(?1)) WHERE title = ?2";
+        assert_eq!(conn.execute(sql, [status, title]).unwrap(), 1);
+    }
     // 同一個 repo 換寫法、改成只用本機：不會關錯，不提醒。
     assert!(!set(&["--remote", "git@github.com:o/shop.git"]).contains(warned));
     assert!(!set(&["--local"]).contains(warned));
