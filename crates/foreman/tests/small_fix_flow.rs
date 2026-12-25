@@ -1078,8 +1078,11 @@ fn ui_shots_changing_your_mind_later_reaches_the_reviewer_too() {
 #[test]
 fn ui_shots_changed_criteria_come_after_what_you_said_before() {
     const NEW: &str = "搜尋頁看得到那行說明";
-    let say =
-        |why: &str| format!("- {WORDS}\n- 把完成條件改成「{NEW}」，原因：{why}\n這些話優先於");
+    let say = |why: &str| {
+        format!(
+            "- {WORDS}\n- 改完成條件：拿掉「{CRITERION}」、加上「{NEW}」，原因：{why}\n這些話優先於"
+        )
+    };
     for unsure in [false, true] {
         let mut one = drawing(None);
         let mut r = rig(
@@ -1115,6 +1118,39 @@ fn ui_shots_changed_criteria_come_after_what_you_said_before() {
         if !unsure {
             assert!(r.asked("implement", 1).contains(&say("還是要")));
         }
+    }
+}
+
+/// 送來的完成條件一定是整份：他沒動的那條不算他剛說的話，不然題目照比較晚的，會反過來蓋掉他先前的意見。
+/// 只換順序的也留得下原因、不列條文。
+#[test]
+fn ui_shots_criteria_you_did_not_touch_are_not_your_words() {
+    const OLD: [&str; 2] = ["搜尋頁的按鈕是紅的", "按鈕上寫「清除」"];
+    const NEW: &str = "按鈕上寫「清除條件」";
+    let mut one = drawing(None);
+    let mut r = rig("ui-criteria-one", Some(&["web/"]), move |o| {
+        let mut a = one(o);
+        if o.step_name == "brief" {
+            a.criteria = Some(OLD.map(str::to_string).to_vec());
+        }
+        a
+    });
+    let job = r.started();
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B18", json!({"text": WORDS}));
+    r.until_gate(job, "mockup-ok");
+    for (items, reason) in [([OLD[0], NEW], "字要寫完整"), ([NEW, OLD[0]], "先看字")] {
+        r.press(job, "B71", json!({"items": items, "reason": reason}));
+    }
+    r.press(job, "B17", Value::Null);
+    r.until_gate(job, "approve-merge");
+    let want = format!(
+        "- {WORDS}\n- 改完成條件：拿掉「{}」、加上「{NEW}」，原因：字要寫完整\n- 改了完成條件的順序，原因：先看字\n這些話優先於",
+        OLD[1]
+    );
+    for step in ["implement", "code-review"] {
+        let text = r.asked(step, 1);
+        assert!(text.contains(&want), "{step}：{text}");
     }
 }
 

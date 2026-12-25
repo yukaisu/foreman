@@ -467,7 +467,7 @@ fn ui_shots_which_wins_depends_on_who_passed_the_drawing() {
 fn ui_shots_what_you_said_while_drawing_stays_without_the_drawing() {
     let brief = serde_json::json!({"title": "t", "mockup_talk": ["不要那行說明", "按鈕改成紅的"]});
     let want = "- 不要那行說明\n- 按鈕改成紅的\n這些話優先於「要改什麼」、完成條件與示意圖";
-    let judge = "那條填看不出來（cant_tell），證據寫是哪一句";
+    let judge = "最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；被後面的話或改過的完成條件蓋掉的早先那句不算衝突";
     for (gives, judges) in [("pr", false), ("review", true)] {
         let text = told(gives, brief.clone());
         has(&text, &[want]);

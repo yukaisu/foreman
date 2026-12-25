@@ -234,7 +234,8 @@ fn push_mockup_talk(text: &mut String, talk: &[String], judges: bool) {
     );
     if judges {
         text.push_str(
-            "某條完成條件跟這幾句衝突時，那條填看不出來（cant_tell），證據寫是哪一句。\n",
+            "某條完成條件跟這幾句裡最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；\
+             被後面的話或改過的完成條件蓋掉的早先那句不算衝突。\n",
         );
     }
 }
