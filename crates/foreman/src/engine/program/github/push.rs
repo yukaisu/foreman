@@ -37,8 +37,8 @@ use crate::outbound::diff::commits;
 use crate::outbound::{self, Ci, Sent};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    REF_AI_HEAD, REF_BASE, REF_CARRIED, REF_TAKEN, branch, delete_ref, git_dir, head, parents,
-    read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_BASE, REF_CARRIED, REF_COLLECTED, REF_TAKEN, branch, delete_ref, git_dir,
+    head, parents, read_ref, set_ref, tree_of,
 };
 use std::path::Path;
 
@@ -272,10 +272,14 @@ pub fn squash_unpushed(
     Ok(squashed)
 }
 
-/// 分支已經換到 `to`：`ai-head` 原本是 `from` 就換成 `to`，再刪記號。
+/// 分支已經換到 `to`：`ai-head`、`collected` 原本是 `from` 就換成 `to`，再刪記號。內容一樣，審過的範圍沒有變大；
+/// `collected` 不換的話，之後主分支往前走時它不在歷史裡，審過的別人的提交會白白重審（`merge.rs` 的 `point_head`）。
 fn finish(control: &Path, from: &str, to: &str, mark: Mark) -> Result<(), String> {
     if read_ref(control, REF_AI_HEAD)?.as_deref() == Some(from) {
         set_ref(control, REF_AI_HEAD, to)?;
+    }
+    if read_ref(control, REF_COLLECTED)?.as_deref() == Some(from) {
+        set_ref(control, REF_COLLECTED, to)?;
     }
     mark("push:squash-ai-head")?;
     delete_ref(control, REF_SQUASH_FROM)

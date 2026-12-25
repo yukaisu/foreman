@@ -2306,6 +2306,39 @@ fn others_commit_with_through_merges_after_the_review() {
     }
 }
 
+/// 收進別人的提交、那一輪檢查紅過一次（沒推的壓成一顆），再按〔合併〕時主分支剛好往前走：審過的還是審過，不重審，直接合。
+#[test]
+fn others_commit_reviewed_after_a_red_check_is_not_reviewed_again_when_main_moves() {
+    let ai = ai(|d, n| {
+        write(d, "a.txt", &format!("{n}\n"));
+        match n {
+            2 => write(d, "bad.txt", "x\n"),
+            3 => std::fs::remove_file(d.join("bad.txt")).unwrap(),
+            _ => {}
+        }
+    });
+    let mut r = rig("others-squash", Some(&[]), ai);
+    let red = format!(
+        "#!/bin/sh\n[ ! -e bad.txt ] || {{ printf '{{\"format\":1,\"total\":1,\"red\":[\"x\"],\"skipped\":[]}}' > \"$FOREMAN_REPORT\"; exit 1; }}\n{}",
+        CHECK.strip_prefix("#!/bin/sh\n").unwrap()
+    );
+    let files: [(&str, Option<&[u8]>); 1] = [("scripts/check.sh", Some(red.as_bytes()))];
+    r.site.on_main("red", &files);
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    r.press(job, "B57", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site.push_other(&r.branch(job), "x.txt");
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    let times = |r: &Rig| (r.times("implement"), r.times("code-review"), r.merged());
+    assert_eq!(times(&r), (3, 2, 0), "要真的紅過一次");
+    r.site.on_main("news", &[("news.txt", Some(b"n\n"))]);
+    r.press(job, "B24", Value::Null);
+    assert_eq!(r.stop(job), None);
+    assert_eq!(times(&r), (3, 2, 1));
+}
+
 /// 每次審完又有人推：次數用完就停在等檢查，沒有合。
 #[test]
 fn others_commit_every_round_stops_at_the_limit() {

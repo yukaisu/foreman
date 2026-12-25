@@ -1001,7 +1001,7 @@ pub(super) fn point_head(
                 short(at)
             )))));
         }
-        // 取回那格記的一定在換過去之前的歷史裡。不在就不是它記的：刪掉、全部重審，不然剛收進來、沒審過的會算成審過。
+        // 取回那格記的一定在換過去之前的歷史裡（壓成一顆時跟著換，`push.rs` 的 `finish`）。不在就不是它記的：刪掉、全部重審，不然剛收進來、沒審過的會算成審過。
         if let Some(c) = read_ref(control, REF_COLLECTED)?
             && !(have(control, &c)? && is_ancestor(control, &c, &old)?)
         {

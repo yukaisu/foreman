@@ -755,7 +755,7 @@ fn a_killed_rerun_is_put_back_from_any_step() {
 }
 
 /// 合併那格重跑檢查時別人推了一個，測試又留下「等檢查做到一半」的記號：跑完停下、被砍之後直接到等檢查、
-/// 被砍又連重跑的記號都不見再按重試，三種之後等檢查那格都照樣把那個提交收進來重審，不會從清單上消失。
+/// 被砍又連重跑的記號都不見（再按重試、直接到等檢查各一次），四種之後等檢查那格都照樣把那個提交收進來重審，不會從清單上消失。
 #[test]
 fn others_commit_pushed_during_a_rerun_is_still_taken_in() {
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -763,6 +763,7 @@ fn others_commit_pushed_during_a_rerun_is_still_taken_in() {
         Stopped,
         Killed,
         KilledNoNote,
+        KilledNoNoteToWait,
     }
     use End::*;
     let taking = |r: &mut Rig, gate: &str| {
@@ -771,7 +772,7 @@ fn others_commit_pushed_during_a_rerun_is_still_taken_in() {
         o
     };
     each(
-        &[Stopped, Killed, KilledNoNote],
+        &[Stopped, Killed, KilledNoNote, KilledNoNoteToWait],
         |end| moved(&format!("others-{end:?}")),
         |end, r| {
             r.plan(&[&format!(
@@ -792,8 +793,10 @@ fn others_commit_pushed_during_a_rerun_is_still_taken_in() {
                 let c = r.control();
                 sh_git(&c, &["update-ref", "refs/foreman/handing", "FETCH_HEAD"]);
             }
-            if *end == KilledNoNote {
+            if matches!(end, KilledNoNote | KilledNoNoteToWait) {
                 std::fs::remove_file(r.control().join(".git").join(RERUN_FILE)).unwrap();
+            }
+            if *end == KilledNoNote {
                 let order = taking(r, "merge");
                 failed(r.act_with(&order, &mut |_, _| Ok(())).unwrap().outcome);
             }
