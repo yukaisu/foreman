@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, hint, hintFor, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okLink, okSrc } from '../js/dom.js';
 
@@ -604,7 +604,7 @@ test('換版後看過再按兩下：送一次、帶新的版本號；按第一�
   assert.equal(await press(approve()), 'changed', '換上來 0.6 秒內不算第一下');
   clock += 1;
   assert.equal(await press(approve()), 'armed');
-  assert.equal(said(), undefined, '不跟〔確定核准？〕並排');
+  assert.equal(said(), '', '不跟〔確定核准？〕並排');
   clock += CONFIRM_GAP_MS;
   assert.equal(await press(approve()), 'ok');
   assert.deepEqual(sent.map((b) => [b.action, b.version]), [['plan_approve', 8]]);
@@ -726,4 +726,101 @@ test('〔核准〕按了第一下、改按同一件的別顆：成功寫「完�
   assert.equal(await press(one('B15', { input: { on: true } })), 'ok');
   assert.equal(view.snapshot.jobs[0].version, 8);
   assert.equal(said(), '完成');
+});
+
+// ---- 按第一下時，旁邊上一次的字 ----
+
+test('按第一下：同一件的「完成」看不見但位置留著，不用寫原因與要寫原因的都一樣；別件的不動', async () => {
+  for (const me of [() => approve(), () => one('B23', { reason: true })]) {
+    resetAct();
+    assert.equal(await press(one('B15', { input: { on: true } })), 'ok');
+    assert.equal(said(), '完成');
+    clock += CONFIRM_GAP_MS;
+    assert.equal(await press({ ...me(), job: { id: 421, version: 2 } }), 'armed');
+    assert.equal(said(), '完成', '按的是別件的第一下');
+    assert.equal(await press(me()), 'armed');
+    assert.deepEqual(resultFor(412), { code: 'B15', phase: 'gone', text: '', was: '完成', look: 'ok' });
+  }
+});
+
+test('按第一下：「沒成功」留著，那是還沒看過的壞消息', async () => {
+  reply = { format: 4, ok: false, error: 'server', raw: '寫不進資料檔' };
+  assert.equal(await press(one('B15', { input: { on: true } })), 'bad');
+  const text = said();
+  assert.match(text, /寫不進資料檔/);
+  for (const me of [approve(), one('B23', { reason: true })]) {
+    assert.equal(await press(me), 'armed');
+    assert.equal(said(), text);
+  }
+});
+
+test('提醒：存得住，按第一下時收掉、位置留著；取代同一件的「完成」，不蓋「沒成功」與「處理中」', async () => {
+  reply = { format: 4, ok: true, job: J412() };
+  await press(one('B15', { input: { on: true } }));
+  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  assert.equal(resultFor(412), null, '「完成」');
+  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'hint', text: '先寫一句再送', box: 'back:412', had: '', version: 7 });
+  assert.equal(await press(approve()), 'armed');
+  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'gone', text: '', box: 'back:412', had: '', version: 7, was: '先寫一句再送', look: 'hint' });
+  reply = new Error('斷線');
+  const going = press(one('B15', { input: { on: true } }));
+  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  assert.equal(resultFor(412).phase, 'pending');
+  await going;
+  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  assert.equal(resultFor(412).phase, 'bad');
+});
+
+test('原因框開著時空白按確定：只寫要寫原因那句，別顆留下的提醒收掉', async () => {
+  const drop = () => one('B23', { reason: true });
+  await press(drop());
+  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(drop()), 'need_reason');
+  assert.equal(said(), '先寫一句原因再送');
+  assert.equal(hintFor(view.snapshot.jobs[0]).phase, 'gone');
+});
+
+test('原因空白按過確定，再空白按別顆：只寫後面那句', async () => {
+  const drop = () => one('B23', { reason: true });
+  await press(drop());
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(drop()), 'need_reason');
+  hint(view.snapshot.jobs[0], '先寫一句再送');
+  assert.equal(resultFor(412), null);
+});
+
+test('提醒：要寫的那格有字就收掉、位置留著，寫別格不算；那件換了一版就整句不要', () => {
+  const now = () => hintFor(view.snapshot.jobs[0]);
+  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  setDraft('chat:412', '別格');
+  setDraft('back:412', '  ');
+  assert.equal(now().phase, 'hint');
+  setDraft('back:412', '補');
+  assert.equal(now().phase, 'gone');
+  setDraft('back:412', '');
+  assert.equal(now().phase, 'hint');
+  setDraft('fact:412', 'abc');
+  hint(view.snapshot.jobs[0], '只收整數，例如 3', 'fact:412');
+  assert.equal(now().phase, 'hint', '填錯的還在');
+  setDraft('fact:412', '3');
+  assert.equal(now().phase, 'gone', '改過了');
+  view.snapshot.jobs[0].version = 8;
+  assert.equal(now(), null);
+});
+
+test('真的送出後：提醒與別件收掉後留的位置都清掉，別件的「沒成功」不清', async () => {
+  const other = () => press({ code: 'B33', job: { id: 421, version: 2 } });
+  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  await other();
+  assert.equal(hintFor(view.snapshot.jobs[0]), null, '提醒');
+  await press(one('B15', { input: { on: true } }));
+  await press(approve());
+  assert.equal(resultFor(412).phase, 'gone');
+  await other();
+  assert.equal(resultFor(412), null, '留的位置');
+  reply = new Error('斷線');
+  await press(one('B15', { input: { on: true } }));
+  await other();
+  assert.equal(resultFor(412)?.phase, 'bad', '沒成功');
 });

@@ -54,14 +54,16 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .btn.ghost,.btn.line{background:var(--raise);border-color:var(--edge);color:var(--fg)}
 .btn.ghost:hover,.btn.line:hover{background:#3e4451}
 .btn.sm{padding:2px 10px}
+.btn[data-room]::after,.res[data-room]::after{content:attr(data-room);content:attr(data-room) / "";visibility:hidden}   /* 看不見、只佔位置：按第一下前後大小一樣 */
+.btn[data-room]::after{display:block;height:0;overflow:hidden}
 .btn[disabled],.btn[disabled]:hover{background:var(--raise);border-color:var(--raise);color:var(--fg3);cursor:not-allowed}
 .btn.confirm{background:var(--stuck);border-color:var(--stuck);color:var(--ink)}   /* 按兩下的第二下〔確定…？〕：確認紅 */
 .btn.confirm:hover{background:#ec9aa0;border-color:var(--stuck);color:var(--ink)}   /* 字色與框線要寫：等第二下時被停用，不能混到停用的灰字 */
 .res{white-space:nowrap}                    /* 按鈕旁的結果字 */
-.res:empty{display:none}                    /* 沒字時不佔 flex 的間距 */
+.res:empty:not([data-room]){display:none}   /* 沒字時不佔 flex 的間距 */
 .res.ok{color:var(--done)}
 .res.ask{color:var(--wait);font-weight:600;white-space:normal}
-.res.bad{color:var(--stuck);font-weight:600;white-space:normal}
+.res.bad{color:#f1a9ad;font-weight:600;white-space:normal}   /* 比 --stuck 亮：選中的列、有新消息的列、配對列底色較亮，--stuck 在那裡對比不到 4.5 */
 .res.why{white-space:normal}               /* 停用原因 */
 .thru{font-weight:600}                     /* 做到好中、做到好停下來的原因 */
 .btn.on.keep{background:#3a423f;border-color:var(--done);color:var(--done)}   /* 去處選了「下週繼續」 */
@@ -435,6 +437,11 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .lc .l2 .tx .n{margin-right:6px}
 .lc .was,.lc .got{grid-template-columns:64px minmax(0,1fr)}
 .pf{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
+.over{position:relative}
+.over>.reason,.over>.pop{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:3;margin:0;padding:8px 10px;background:var(--panel);border:1px solid var(--edge);border-radius:6px}   /* 按第一下才跳出來的：浮在那排上面，不推動按鈕 */
+.over.down>.reason,.over.down>.pop{bottom:auto;top:calc(100% + 6px)}
+.grp:has(.over>.reason,.over>.pop){overflow:visible}   /* 最後一列的框會伸到組框外面 */
+.over>.pop{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .pf .foot-note{color:var(--fg)}
 .pf textarea{width:100%;min-height:64px;resize:vertical;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:7px 9px}
 

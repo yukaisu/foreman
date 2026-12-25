@@ -194,6 +194,7 @@ export function disarm(me) {
 }
 
 // 那件工作（數字）或頁面層的 scope（字串）最後一次按的結果：{code, phase: 'pending'|'ok'|'bad', text} 或 null。
+// 按第一下收掉的是 {phase: 'gone', text: '', was, look}：原本的字與樣子，給畫面留位置用。
 export function resultFor(jobOrScope) {
   const key = typeof jobOrScope === 'number' ? `job:${jobOrScope}` : jobOrScope ?? 'page';
   return results.get(key) ?? null;
@@ -213,6 +214,35 @@ export function fillDraft(key, value) {
 }
 export function dropFilled(key) {
   if (filled.has(key)) setDraft(key, '');
+}
+
+// 沒送出、只提醒一句的字（「先寫一句再送」），只在面板底部看得到。跟結果分開記：旁邊還沒看過的「沒成功」、別顆的「處理中…」不能被它蓋掉。
+// 記下來才寫：只寫在畫面上的話，一重畫整行不見，按鈕就往下掉。box 是在叫人寫哪一格（打字格的鍵）：那格的字改過了，下次重畫就看不見。
+const NEED_REASON = '先寫一句原因再送';
+const hints = new Map();
+export function hint(job, text, box = null) {
+  const key = `job:${job.id}`;
+  const r = results.get(key);
+  if (['ok', 'gone'].includes(r?.phase) || r?.text === NEED_REASON) results.delete(key);
+  hints.set(key, { phase: 'hint', text, box, had: box && draft(box).trim(), version: job.version });
+  deps.redraw();
+}
+// 這件現在要寫的提醒；換了一版就不算，那張卡可能已經沒有那一格。
+export function hintFor(job) {
+  const r = hints.get(`job:${job.id}`);
+  if (!r || r.version !== job.version) return null;
+  return r.box && draft(r.box).trim() !== r.had ? vanish(r) : r;
+}
+// 重新打開那件的面板：上次的提醒不留。
+export const dropHint = (job) => hints.delete(`job:${job.id}`);
+
+// 只是看不見，位置留著（was）：整行拿掉的話按鈕會往下掉，原地再按一下就按到別顆。
+const vanish = (r) => (r.phase === 'gone' ? r : { ...r, phase: 'gone', text: '', was: r.text, look: r.phase });
+// 按第一下時收掉同一件上一次的「完成」「內容剛更新」與提醒：跟〔確定…？〕並排會以為這一顆已經送出。
+function clearSaid(key) {
+  const r = results.get(key);
+  if (r?.phase === 'ok' || r?.text === CHANGED_TEXT) results.set(key, vanish(r));
+  if (hints.has(key)) hints.set(key, vanish(hints.get(key)));
 }
 
 function actionOf(code, action) {
@@ -247,20 +277,21 @@ export async function press(me) {
   let reason = null;
   if (me.reason) {
     if (!isArmed(me)) {
+      clearSaid(scopeOf(me));
       armed = { id, at: deps.now(), last: deps.now(), timed: false };
       deps.redraw();
       return 'armed';
     }
     reason = draft(reasonKey(me)).trim();
     if (!reason) {
-      // 沒寫原因按確定：不送，寫一句說為什麼沒反應；原因框照樣開著。
-      results.set(scopeOf(me), { code: me.code, phase: 'bad', text: '先寫一句原因再送' });
+      // 沒寫原因按確定：不送，寫一句說為什麼沒反應；原因框照樣開著。別顆的提醒先收掉，不然兩句並排不知道寫哪格。
+      clearSaid(scopeOf(me));
+      results.set(scopeOf(me), { code: me.code, phase: 'bad', text: NEED_REASON });
       deps.redraw();
       return 'need_reason';
     }
   } else if (twice && !isArmed(me)) {
-    // 上一次寫的「內容剛更新」已經看過了，不跟〔確定…？〕並排。
-    if (results.get(scopeOf(me))?.text === CHANGED_TEXT) results.delete(scopeOf(me));
+    clearSaid(scopeOf(me));
     armed = { id, at: deps.now(), last: deps.now(), timed: true, seen: seenOf(me), code: me.code, scope: scopeOf(me), job: me.job ?? null };
     deps.later(() => {
       if (armed?.id === id && deps.now() - armed.at >= ARM_MS) {
@@ -285,7 +316,8 @@ export async function press(me) {
   const body = { format: 4, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
   const key = scopeOf(me);
   pending.add(id);
-  for (const [k, r] of results) if (k !== key && r.phase === 'ok') results.delete(k);
+  for (const [k, r] of results) if (k !== key && ['ok', 'gone'].includes(r.phase)) results.delete(k);
+  hints.clear();
   // 同一件改按了別顆：原本在等第二下的那顆就算了，不然這顆成功讓版本加一，會被當成換版、蓋掉「完成」。
   if (armed?.timed && armed.scope === key) armed = null;
   results.set(key, { code: me.code, phase: 'pending', text: '處理中…' });
@@ -413,6 +445,7 @@ export function resetAct() {
   pending.clear();
   flights.clear();
   results.clear();
+  hints.clear();
   drafts.clear();
   filled.clear();
   armed = null;
