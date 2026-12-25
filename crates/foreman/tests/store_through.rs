@@ -1,7 +1,8 @@
 //! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
 //! 超出範圍照停。合併另有九種照樣停，就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
 //! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
-//! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。
+//! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。只勾〔檢查過了就自己合〕的，
+//! 退回去修、送回去修都把勾拿掉。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，GitHub 那幾格的結果由測試交。按鈕還沒有（下一條做），這裡直接送寫入那層。
 //! `look_first` 直接寫進 `lines`、`latest` 直接交；AI 真的交得出那句、等檢查真的比得出是不是最新，在 `github_flow.rs`、
@@ -1147,4 +1148,77 @@ fn sending_back_at_the_merge_gate_turns_it_off() {
     };
     w.event(id, event, you(&w, id));
     assert_eq!(given(&w, id, "through"), Some(true));
+}
+
+/// 只勾〔檢查過了就自己合〕、沒開做到好：在合併那關退回、在哪一格〔送回去修〕都把勾拿掉。
+/// AI 一行沒改、檢查又過（PR 還是勾的那一版）也停在合併等他再按一次。
+#[test]
+fn sending_back_takes_the_merge_tick_away_even_when_nothing_changed() {
+    let mut w = World::empty("tick_sent_back");
+    // 沒開做到好：路上的關卡一關一關按過，走到停在合併那關或在跑 `until`。
+    let start = |w: &mut World, key, until: &str| {
+        let id = begin(w, key, FULL, false, until, &FINE);
+        while !matches!(step(w, id).as_str(), "merge" | "land") && step(w, id) != until {
+            w.approve(id);
+            go(w, id, until, &FINE);
+        }
+        id
+    };
+    let web = |w: &World, id| Actor::Web {
+        seen: now(w, id).row.version,
+    };
+    let off = Note::Granted {
+        what: "merge".to_string(),
+        on: false,
+    };
+    let taken = |w: &World, id| {
+        assert_eq!(given(w, id, "merge"), Some(false));
+        let notes = w.reader.history(id).unwrap();
+        assert_eq!(notes.iter().filter(|h| h.note == off).count(), 1);
+        go(w, id, "land", &FINE);
+        at_gate(w, id, "merge");
+    };
+    let note = || "不要這樣".to_string();
+    let tick = |w: &World, id: JobId| {
+        w.exec(
+            "INSERT OR REPLACE INTO grants (job_id, what, given, head, actor, at) VALUES (?1, 'merge', 1, 'a1', 'web', 1)",
+            [id],
+        );
+    };
+
+    // 合併那關退回：停在那關時才勾會直接過，所以直接寫進資料檔。
+    let id = start(&mut w, "合併那關", "merge");
+    at_gate(&w, id, "merge");
+    tick(&w, id);
+    w.exec("UPDATE prs SET carried_head = 'a1' WHERE job_id = ?1", [id]);
+    let run = w.run(id);
+    w.event(id, Event::Reject { run, note: note() }, web(&w, id));
+    assert!(w.reader.approved_heads(id).unwrap().is_empty());
+    taken(&w, id);
+
+    // 合併那格、等檢查那格出錯，按〔送回去修〕。
+    for (key, stuck) in [("合併那格", "land"), ("等檢查", "ci")] {
+        let id = start(&mut w, key, "ci");
+        send(&w, id, GrantWhat::Merge, true, None).unwrap();
+        if stuck == "land" {
+            pass(&w, id, &FINE);
+        }
+        running(&w, id, stuck);
+        let run = w.run(id);
+        let reason = "GitHub 連不上".to_string();
+        w.event(id, Event::Broken { run, reason }, Actor::Program);
+        assert_eq!(given(&w, id, "merge"), Some(true), "停下不算他說要修");
+        let run = w.run(id);
+        w.event(id, Event::SendBack { run, note: note() }, web(&w, id));
+        taken(&w, id);
+    }
+
+    // 別種關卡的退回不關：他說的不是這份程式。
+    let id = w.open("方向", "方向", FULL, true);
+    go(&w, id, "land", &FINE);
+    at_gate(&w, id, "dir");
+    tick(&w, id);
+    let run = w.run(id);
+    w.event(id, Event::Reject { run, note: note() }, web(&w, id));
+    assert_eq!(given(&w, id, "merge"), Some(true));
 }
