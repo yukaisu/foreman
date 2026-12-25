@@ -188,6 +188,9 @@ pub fn one(
         },
         // 〔做到好〕：開著從幾點起、停在合併是為什麼；沒開、合掉了是 null。
         "through": through(&seen(read, side, now), stop),
+        // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
+        "words": seen(read, side, now).words().iter()
+            .map(|w| json!({"at": w.at, "text": w.text})).collect::<Vec<_>>(),
         // 按了先等 10 秒的選擇（`web/press/held.rs`）；畫面照它畫倒數與〔復原〕。
         "held": held::listed(&side.held),
         "intended": extra.said("intended"),
@@ -405,7 +408,7 @@ fn readable(
                 "asks": asks(&y.need, r, side, extra),
                 "other": y.need.other(),
                 "more": [],
-                "detail": detail(&y.need, r, side, extra),
+                "detail": detail(&y.need, &seen, r, extra),
             })
         }),
         waits_for: waits_for(r, heads, now),
@@ -463,7 +466,8 @@ fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Opti
     extra.said("asks").filter(|_| current)
 }
 
-fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
+fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
+    let side = seen.side;
     match &need.waiting {
         Waiting::Choose { questions } => {
             let list: Vec<Value> = side
@@ -502,7 +506,7 @@ fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
             let s = stopped(r, side, extra).unwrap_or_default();
             json!({
                 "how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number),
-                "send_back_to": send_back_name(r),
+                "send_back_to": send_back_name(seen, r),
                 "at_merge": at_merge(r),
                 "why_stopped": s.why, "step": s.step, "retry_from": s.retry_from,
                 "count": s.count, "skip": s.skip, "judged": s.judged,
@@ -577,19 +581,14 @@ fn at_merge(r: &Readable) -> bool {
     matches!(step.map(|s| &s.body), Some(Body::Program { action, .. }) if action == MERGE)
 }
 
-/// 能〔送回去修〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`foreman_core::table::send_back_to`）。
-fn send_back_name(r: &Readable) -> Option<String> {
-    let Status::WaitingYou {
-        step,
-        why: Why::Broken { .. },
-        ..
-    } = &r.row.job.status
-    else {
-        return None;
-    };
-    let t = r.table.as_ref()?;
-    let to = foreman_core::table::send_back_to(t, *step)?;
-    Some(format!("第 {} 格 {}", to + 1, t.steps.get(to)?.id))
+/// 能〔送回去修〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`Seen::send_back_to`）。
+fn send_back_name(s: &Seen, r: &Readable) -> Option<String> {
+    let to = s.send_back_to()?;
+    Some(format!(
+        "第 {} 格 {}",
+        to + 1,
+        r.table.as_ref()?.steps.get(to)?.id
+    ))
 }
 
 /// 在等什麼：只有還沒開始走的才算在等（按過〔照樣開始〕的就不等了，等的那幾件可能還沒結束）。

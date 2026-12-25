@@ -312,7 +312,8 @@ pub(super) fn criteria_changed(
 }
 
 /// 在合併那關退回去修，做到好開著：回要記的那一筆，由 `apply_in` 跟退回同一筆寫（`close_through`）。
-/// 他剛說過不行，改完要再給他看。別種關卡的退回不關，合併那格出錯時的〔送回去修〕也不關（那是程式卡住）。
+/// 他剛說過不行，改完要再給他看。別種關卡的退回不關，合併那格出錯時的〔送回去修〕也不關（那是程式卡住）；
+/// 你說過的話還沒有 AI 照做時例外：那一下當成在合併那關退回（`apply.rs` 的 `returned_at_gate`），所以會關。
 pub(super) fn sent_back(
     tx: &Transaction,
     row: &Loaded,

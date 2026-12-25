@@ -417,7 +417,7 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   assert.equal(chatHint(gate('approve_plan')), chatHint(j('later')));
   assert.match(chatHint(j('program')), /這一格沒有 AI/);
   assert.doesNotMatch(chatHint(j('program')), /送回去修/);
-  assert.match(chatHint(j('program', { you: { detail: { send_back_to: 1 } } })), /按〔送回去修〕並寫一句/);
+  assert.match(chatHint(j('program', { you: { detail: { send_back_to: '第 9 格 wait-ci' } } })), /按〔送回去修〕並寫一句/);
   const held = j('live');
   held.ai.blocked = { why: 'editor_open', until: null, raw: '你在編輯器開著這段對話' };
   assert.match(chatHint(held), /先存著，它起來時帶給它/);
@@ -429,6 +429,10 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   for (const mode of ['reviewing', 'retry_review']) assert.equal(unreadText(j(mode)), '還沒送到：這一步的 AI 不收，之後交給會改的 AI');
   assert.equal(unreadText(gate('merge')), '還沒有 AI 照做：要改就按〔退回去修〕，會一起帶給寫程式的 AI');
   assert.equal(unreadText(gate('approve_plan')), unreadText(j('later')));
+  // 停在合併那格、有話還沒人照做：那張卡上是〔送回去修〕，不是〔退回去修〕。
+  const step = { you: { kind: 'failed', detail: { send_back_to: '第 5 格 code' } }, words: [{ at: 1, text: '先別合' }] };
+  assert.equal(unreadText(j('program', step)), '還沒有 AI 照做：要改就按〔送回去修〕，會一起帶給寫程式的 AI');
+  assert.equal(unreadText(j('program', { ...step, words: [] })), '還沒送到：之後叫 AI 時帶給它，審查與拍圖的 AI 除外');
   assert.equal(unreadText(j(null, { place: 'done' })), '沒送到：這件已經結束');
   assert.equal(unreadText(j(null, { place: 'this_week' })), null);
 });
@@ -677,25 +681,26 @@ test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎
   assert.equal(throughLine(job({ at: NOW, stopped: null }), TZ), `開著（${clock(NOW, TZ)} 起）`);
   assert.equal(throughLine(job({ at: NOW, stopped: { why: 'criteria_changed', raw: null } }), TZ), '停下來了：審過之後你改了完成條件');
   assert.equal(throughLine(job({ at: NOW, stopped: null }, 'paused'), TZ), '開著，移回本週才接著做；要停先移回本週。');
-  // 為了別的停下、又有話沒照做：後面補一句；話都讀到了、或停的就是這個原因，不補。
-  const said = (read) => [{ who: 'ai', read: true }, { who: 'you', read }];
-  const held = (why) => job({ at: NOW, stopped: { why, raw: null } });
-  assert.equal(throughLine(held('criteria_changed'), TZ, said(false)), '停下來了：審過之後你改了完成條件；另外，你在〔對話〕說的話還沒有 AI 照做');
-  assert.equal(throughLine(held('criteria_changed'), TZ, said(true)), '停下來了：審過之後你改了完成條件');
-  assert.equal(throughLine(held('words_waiting'), TZ, said(false)), '停下來了：你在〔對話〕說的話還沒有 AI 照做，看過再決定要不要合');
+  // 有話還沒人照做：那幾句就列在上面，這格不再講一次；為了別的停下照寫原因。
+  const words = [{ at: NOW, text: '先別合' }];
+  const held = (why, kind) => ({ ...job({ at: NOW, stopped: { why, raw: null } }), you: { kind }, words });
+  assert.equal(throughLine(held('words_waiting', 'merge'), TZ), '停下來了：上面那幾句還沒有 AI 照做');
+  assert.equal(throughLine(held('criteria_changed', 'merge'), TZ), '停下來了：審過之後你改了完成條件');
+  // 引用的按鈕名要跟卡上的一樣。
+  assert.equal(throughLine(held('not_latest', 'merge'), TZ), '停下來了：PR 上的不是最新那一版，按〔這幾句不用了，合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停');
+  assert.match(throughLine(held('not_latest', 'failed'), TZ), /要最新的就按〔送回去修〕，做到好會跟著停$/);
 });
 
 test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話沒照做才寫為什麼停', () => {
-  const chat = [{ who: 'you', read: false }];
-  const job = (more = {}) => ({ you: { kind: 'merge' }, grants: { merge: true }, through: null, ...more });
-  assert.equal(agreedLine(job(), chat), '停下來了：你在〔對話〕說的話還沒有 AI 照做，看過再決定要不要合');
+  const words = [{ at: NOW, text: '先別合' }];
+  const job = (more = {}) => ({ you: { kind: 'merge' }, grants: { merge: true }, through: null, words, ...more });
+  assert.equal(agreedLine(job()), '停下來了：上面那幾句還沒有 AI 照做');
   const none = [
-    ['話都讀到了', job(), [{ who: 'you', read: true }]],
-    ['沒有對話', job(), null],
-    ['沒勾', job({ grants: { merge: false } }), chat],
-    ['開著做到好（那格自己寫）', job({ through: { at: NOW, stopped: null } }), chat],
-    ['停在別的卡', job({ you: { kind: 'approve_plan' } }), chat],
-    ['還在做', job({ you: null }), chat],
+    ['沒有還沒照做的話', job({ words: [] })],
+    ['沒勾', job({ grants: { merge: false } })],
+    ['開著做到好（那格自己寫）', job({ through: { at: NOW, stopped: null } })],
+    ['停在別的卡', job({ you: { kind: 'approve_plan' } })],
+    ['還在做', job({ you: null })],
   ];
-  for (const [name, j, c] of none) assert.equal(agreedLine(j, c), null, name);
+  for (const [name, j] of none) assert.equal(agreedLine(j), null, name);
 });

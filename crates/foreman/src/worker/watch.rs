@@ -1344,6 +1344,16 @@ impl<V: Services> Watcher<V> {
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
+        // 你說過、還沒送到的話。審查與拍圖的 AI 不改檔：給了它就算讀到，之後沒有人照做，所以留給會動手的那一格。
+        // 審查的列給它看（`waiting_words`），沒做到的判不過；拍圖的只管拍，不列。
+        let unsent = (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?;
+        let (chat, waiting_words) = if gives.iter().any(|g| g == REVIEW) {
+            (Vec::new(), unsent)
+        } else if s.reviews() {
+            (Vec::new(), Vec::new())
+        } else {
+            (unsent, Vec::new())
+        };
         Ok(Order {
             format: FORMAT,
             job,
@@ -1412,13 +1422,9 @@ impl<V: Services> Watcher<V> {
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
             // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
             may_ask: self.config.may_ask,
-            // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
-            // 審查與拍圖的 AI 不改檔：給了它就算讀到，之後沒有人照做。留給會動手的那一格。
-            chat: if s.reviews() {
-                Vec::new()
-            } else {
-                (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?
-            },
+            // 題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
+            chat,
+            waiting_words,
             // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
             rules_note: self.config.rules_note && !table.redteam,
             check_first: (self.reader.checks_first(job, table, step))

@@ -61,14 +61,14 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
     Ok(Ok((panel, side.output_dir)))
 }
 
-/// `{who, at, text, read}`：你說的那句 AI 讀到了才是 true，AI 說的一律 true（格式說明「面板的欄位」`chat`）。
+/// `{who, at, text, read, settled}`：`read` 你說的那句 AI 讀到了才是 true，AI 說的一律 true；`settled` 是你說這句不用了（格式說明「面板的欄位」`chat`）。
 fn chat(s: &Snap, id: JobId) -> Result<Value, StoreError> {
     let rows: Vec<Value> = s
         .chat(id)?
         .into_iter()
         .map(|c| {
             let read = c.who != "you" || c.delivered_at.is_some();
-            json!({"who": c.who, "at": c.at, "text": c.text, "read": read})
+            json!({"who": c.who, "at": c.at, "text": c.text, "read": read, "settled": c.settled_at.is_some()})
         })
         .collect();
     Ok(Value::Array(rows))

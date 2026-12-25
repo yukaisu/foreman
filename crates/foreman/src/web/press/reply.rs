@@ -72,6 +72,8 @@ pub fn of_store(e: &StoreError) -> Value {
         // 網頁〔合併〕〔開始〕一定帶他看到的那一版，不會遇到。
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
+        // 網頁的回 `Stale`（畫面重抓，看得到新的那句），不會遇到。
+        | StoreError::WordsWaiting { .. }
         | StoreError::NoSuchEffect(_)
         | StoreError::NoReply { .. }
         | StoreError::Missing(_)

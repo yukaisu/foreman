@@ -117,7 +117,7 @@ INSERT INTO "projects" ("name", "path", "remote", "branch", "checks", "updated_a
 INSERT INTO "texts" ("job_id", "run", "kind", "step", "entry", "body", "sha", "at", "words") VALUES (3, 1, 'plan', 'plan', 1, '# 計畫', '2cfe0dcba04c4ce43c9f85a6c8c2972762a108e348b144de1f34e4ef230a1429', 1796774400000, NULL);
 INSERT INTO "lines" ("job_id", "run", "name", "value", "at", "words") VALUES (3, 1, 'how', '["加指令","加測試"]', 1796774400000, NULL);
 INSERT INTO "lines" ("job_id", "run", "name", "value", "at", "words") VALUES (15, 1, 'asks', '"匯出前要問兩件事"', 1796774400000, NULL);
-INSERT INTO "mockups" ("job_id", "n", "run", "images", "sha", "at", "kind") VALUES (3, 1, 1, '[{"name":"a.png","sha":"1111111111111111111111111111111111111111111111111111111111111111","w":1000,"h":800}]', '3138bb9bc78df27c473ecfd1410f7bd45ebac1f59cf3ff9cfe4db77aab7aedd3', 1796774400000, 'mockup');
+INSERT INTO "mockups" ("job_id", "n", "run", "images", "sha", "at") VALUES (3, 1, 1, '[{"name":"a.png","sha":"1111111111111111111111111111111111111111111111111111111111111111","w":1000,"h":800}]', '3138bb9bc78df27c473ecfd1410f7bd45ebac1f59cf3ff9cfe4db77aab7aedd3', 1796774400000);
 INSERT INTO "snoozes" ("job_id", "until", "on_news", "pressed_at") VALUES (3, 9, 0, 2);
 INSERT INTO "seen" ("job_id", "at") VALUES (3, 2);
 INSERT INTO "prs" ("job_id", "number", "url", "head", "state", "approved_head", "approved_at", "carried_head", "updated_at", "others", "latest", "local_only") VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4, '[{"sha":"fed987","title":"補抽查用的商品照清單"}]', 1, 1);
@@ -127,9 +127,9 @@ INSERT INTO "accounts" ("account", "stopped_at", "stopped_until", "stopped_raw",
 INSERT INTO "account_usage" ("account", "span", "used", "resets_at") VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO "alerts" ("id", "kind", "subject", "raw", "since", "cleared_at") VALUES (1, 'account', 'a@example.com', 'rejected', 2, 9);
 INSERT INTO "reports" ("id", "job_id", "title", "gist", "body", "at", "seen_at") VALUES (1, 5, '改版做完', '換了 2 件', '全文', 3, 4);
-INSERT INTO "chat" ("id", "job_id", "who", "text", "at", "run", "delivered_at", "seq") VALUES (1, 2, 'you', '欄位順序照畫面上的', 1796774400000, 1, 1796774400000, NULL);
-INSERT INTO "chat" ("id", "job_id", "who", "text", "at", "run", "delivered_at", "seq") VALUES (2, 2, 'ai', '收到，欄位順序改成照畫面', 1796774400000, 1, NULL, 1);
-INSERT INTO "chat" ("id", "job_id", "who", "text", "at", "run", "delivered_at", "seq") VALUES (3, 2, 'you', '先做匯出', 2, 1, 3, NULL);
+INSERT INTO "chat" ("id", "job_id", "who", "text", "at", "run", "delivered_at", "seq", "settled_at") VALUES (1, 2, 'you', '欄位順序照畫面上的', 1796774400000, 1, 1796774400000, NULL, NULL);
+INSERT INTO "chat" ("id", "job_id", "who", "text", "at", "run", "delivered_at", "seq", "settled_at") VALUES (2, 2, 'ai', '收到，欄位順序改成照畫面', 1796774400000, 1, NULL, 1, NULL);
+INSERT INTO "chat" ("id", "job_id", "who", "text", "at", "run", "delivered_at", "seq", "settled_at") VALUES (3, 2, 'you', '先做匯出', 2, 1, 3, NULL, NULL);
 INSERT INTO "held" ("id", "job_id", "slot", "press", "at", "due_at", "ended", "ended_at") VALUES (1, 15, 'question:1', '{"button":"B12"}', 3, 10003, 'sent', 10003);
 INSERT INTO "web_state" ("id", "buttons_open", "buttons_at", "seen_all_at") VALUES (1, 1, 2, 3);
 INSERT INTO "pair_keys" ("sha", "at", "revoked_at") VALUES ('0000000000000000000000000000000000000000000000000000000000000003', 2, 9);

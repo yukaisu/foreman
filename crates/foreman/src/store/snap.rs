@@ -4,6 +4,7 @@
 //! 只搬不判：存成 JSON 的欄位照原文給，型別對不對由組畫面資料那層看（壞了只空那一格，不讓整包失敗）。
 //! 表的意思見 `migrations/015_stage_four.sql` 的註解。
 
+use super::chat::{ChatLine, UNSENT};
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
 use super::risk::{self, RiskSet};
 use super::said::{LineRow, TextRow};
@@ -219,6 +220,8 @@ pub struct Side {
     pub risk_set: Option<RiskSet>,
     /// 還沒結束的等 10 秒選擇，照編號排。
     pub held: Vec<HeldRow>,
+    /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
+    pub words: Vec<ChatLine>,
 }
 
 /// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
@@ -686,6 +689,19 @@ impl<'a> Snap<'a> {
             ),
             &|s, r| {
                 s.held.push(held_row(r)?);
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, id, text, at FROM chat WHERE {UNSENT} AND job_id {THESE} ORDER BY id"
+            ),
+            &|s, r| {
+                s.words.push(ChatLine {
+                    id: r.get(1)?,
+                    text: r.get(2)?,
+                    at: r.get(3)?,
+                });
                 Ok(())
             },
         )?;

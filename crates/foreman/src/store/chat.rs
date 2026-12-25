@@ -3,7 +3,8 @@
 //! 你說的：網頁按〔送出〕先存一列（`run`、`delivered_at` 空的），不加版本號（`MarkAct::Say`）；工作停在 AI 格子失敗、
 //! 能重試時，跟〔重試〕同一筆交易寫（`Act::you_said`），那筆照重試加版本號。之後巡查把還沒送到的寫成工人的 `say/` 檔，
 //! 或組派工單時放進題目；AI 回報讀到了才填 `run` 與 `delivered_at`（`RunChat::heard`）。
-//! 審查的格子不收（`foreman_core::said::reviews`）：留到會動手的那一格；到了合併還沒讀到的，自己合會停下（`grant.rs`）。
+//! 審查的格子不收（`foreman_core::said::reviews`）：留到會動手的那一格；到了合併還沒讀到的，自己合會停下（`grant.rs`），
+//! 你按的也要先看過那幾句（`store/apply.rs` 的 `words_left`）。你看過、說不用了的填 `settled_at`，之後誰都不再收到。
 //! 剩下的事換日子時，由 `store/leftovers.rs` 的 `look_again` 複製到接手的那件，當成還沒送到。
 //!
 //! AI 說的：工人接在 `ai-said.jsonl` 的每一段，巡查讀新的幾行寫成 `who = 'ai'` 的列，`seq` 是工人數的第幾段，
@@ -72,14 +73,19 @@ pub struct ChatRow {
     pub at: Millis,
     pub run: Option<u64>,
     pub delivered_at: Option<Millis>,
+    /// 你說這句不用了的時間（合併卡上按的）。
+    pub settled_at: Option<Millis>,
 }
 
-/// 這件工作你說過、還沒送到 AI 的話，舊的在前。
+/// 你說過、還沒送到 AI、也沒說不用了的（`chat` 表的條件）。整包一次讀好幾件的那句（`store/snap.rs`）也用它：
+/// 擋的與列的要是同一批。
+pub(super) const UNSENT: &str = "who = 'you' AND delivered_at IS NULL AND settled_at IS NULL";
+
+/// 這件工作你說過、還沒送到 AI、也沒說不用了的話，舊的在前。派工、插話、自己合、合併卡都問這一支。
 pub(super) fn unsent(conn: &Connection, job: JobId) -> Result<Vec<ChatLine>, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, text, at FROM chat WHERE job_id = ?1 AND who = 'you' AND delivered_at IS NULL \
-         ORDER BY id",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, text, at FROM chat WHERE job_id = ?1 AND {UNSENT} ORDER BY id"
+    ))?;
     let rows = stmt.query_map([job], |r| {
         Ok(ChatLine {
             id: r.get(0)?,
@@ -93,7 +99,7 @@ pub(super) fn unsent(conn: &Connection, job: JobId) -> Result<Vec<ChatLine>, Sto
 /// 這件工作的整段對話，照編號（就是寫入的先後）。
 pub(super) fn of_job(conn: &Connection, job: JobId) -> Result<Vec<ChatRow>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, who, text, at, run, delivered_at FROM chat WHERE job_id = ?1 ORDER BY id",
+        "SELECT id, who, text, at, run, delivered_at, settled_at FROM chat WHERE job_id = ?1 ORDER BY id",
     )?;
     let rows = stmt.query_map([job], |r| {
         Ok(ChatRow {
@@ -105,6 +111,7 @@ pub(super) fn of_job(conn: &Connection, job: JobId) -> Result<Vec<ChatRow>, Stor
                 .get::<_, Option<i64>>(4)?
                 .and_then(|n| u64::try_from(n).ok()),
             delivered_at: r.get(5)?,
+            settled_at: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

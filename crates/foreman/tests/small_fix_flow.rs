@@ -440,12 +440,12 @@ fn unheard(r: &Rig) -> Vec<String> {
     query(&r.db, sql)
 }
 
-/// 審查的 AI 不收你的話：審過就停在合併、不自己合、寫得出原因；按〔退回去修〕，寫程式的 AI 拿得到那句。
+/// 審查的 AI 看得到你的話、但不算收到：審過就停在合併、不自己合、寫得出原因；按〔退回去修〕，寫程式的 AI 拿得到那句。
 #[test]
 fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
     let (mut r, job, stop) = said_while_handing_in("words-stop", false);
     assert_eq!(stop, Some(("approve-merge".to_string(), Why::Gate)));
-    assert!(!r.asked("code-review", 1).contains(WORDS));
+    assert!(r.asked("code-review", 1).contains(WORDS), "只列給它看");
     assert_eq!(unheard(&r), [WORDS], "審查的 AI 讀走了");
     assert_eq!(r.merged(), 0);
     let why = r.on_web(job)["through"]["stopped"]["why"].clone();
@@ -457,12 +457,14 @@ fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
 }
 
 /// 審查第一次說不過：退回寫程式的 AI 時帶著那句，改完重審過了照樣自己合一次。
+/// 寫程式的 AI 讀到之後，重審的題目就沒有那句：同一句話最多讓審查多退一輪。
 #[test]
 fn your_words_go_with_a_refused_review_and_it_still_merges_by_itself() {
     let (r, _, stop) = said_while_handing_in("words-back", true);
     assert_eq!(stop, None, "要自己合、自己結束");
-    assert!(!r.asked("code-review", 1).contains(WORDS));
+    assert!(r.asked("code-review", 1).contains(WORDS));
     assert!(r.asked("implement", 2).contains(WORDS));
+    assert!(!r.asked("code-review", 2).contains(WORDS), "寫程式的讀到了");
     assert_eq!((r.times("code-review"), r.merged()), (2, 1));
 }
 
@@ -1160,7 +1162,7 @@ fn ui_shots_answer_to_the_photographer_reaches_the_coder_and_the_reviewer() {
 #[test]
 fn ui_shots_step_does_not_take_your_words() {
     // 畫過示意圖，停下的原因才會是「還有話沒人照做」。
-    let (r, job, stop) = said_while("ui-words", false, drawing(None));
+    let (mut r, job, stop) = said_while("ui-words", false, drawing(None));
     assert_eq!(stop, Some(("approve-merge".to_string(), Why::Gate)));
     assert_eq!(r.times("shots"), 1);
     assert!(!r.asked("shots", 1).contains(WORDS));
@@ -1168,6 +1170,15 @@ fn ui_shots_step_does_not_take_your_words() {
     assert_eq!(r.merged(), 0);
     let why = r.on_web(job)["through"]["stopped"]["why"].clone();
     assert_eq!(why, "words_waiting");
+    // 還沒有人照做時列在「還沒有人照做的話」，寫程式的讀到之後改列在「中途說過的話」：每一份題目只印一次，不漏也不重複。
+    let printed = |r: &Rig, step: &str, entry| r.asked(step, entry).matches(WORDS).count();
+    assert_eq!(printed(&r, "code-review", 1), 1);
+    r.press(job, "B26", json!({"reason": "照我說的改"}));
+    r.until_gate(job, "approve-merge");
+    assert!(unheard(&r).is_empty());
+    for (step, times) in [("implement", 1), ("shots", 0), ("code-review", 1)] {
+        assert_eq!(printed(&r, step, 2), times, "{step}");
+    }
 }
 
 /// 看示意圖那關改得了完成條件（〔開始〕時就鎖了）：改了之後，寫程式的與審程式的拿到的只有新的。

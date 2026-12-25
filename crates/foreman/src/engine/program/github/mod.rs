@@ -35,8 +35,9 @@ use super::message::{
 use crate::github::gh::{Gh, GhOut, Mode, NOT_INSTALLED, NOT_LOGGED_IN};
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
-use foreman_core::decide::{Status, Why};
-use foreman_core::table::{Body, Table};
+use foreman_core::decide::{Status, Why, retry_to};
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use foreman_core::table::{Body, Table, send_back_to};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -71,6 +72,61 @@ pub fn needs_merge_press(status: &Status, table: Option<&Table>, pr: Option<&str
     reason.starts_with(NOT_PRESSED)
         && matches!(body, Some(Body::Program { action, .. }) if action == MERGE)
         && pr == Some(MERGEABLE)
+}
+
+/// 合併那一關（`ask = "merge"` 的關卡）是不是在第 `step` 格。
+fn merge_gate(table: &Table, step: usize) -> bool {
+    gate_ask(ask_at(table, step)) == GateAsk::Kind(GateKind::Merge)
+}
+
+/// 核准或重試這一下，會不會不再經過合併那一關就合進去：會的話，你說過、還沒有 AI 照做的要先看過。
+/// 擋的（`store/apply.rs` 的 `words_left`）與畫面列不列那幾句（`web/press/table.rs` 的 `Seen::words`）同一個判斷：
+/// 兩邊不一樣時，不是擋了卻看不到為什麼，就是列了卻擋不住。
+pub fn merges_next(status: &Status, table: &Table, pr: Option<&str>) -> bool {
+    if pr.is_none_or(|s| s == MERGED) {
+        return false;
+    }
+    let Status::WaitingYou { step, why, .. } = status else {
+        return false;
+    };
+    match why {
+        Why::Gate => merge_gate(table, *step),
+        Why::Broken { .. } | Why::Failed { .. } => {
+            let body = table.steps.get(*step).map(|s| &s.body);
+            matches!(body, Some(Body::Program { action, .. }) if action == MERGE)
+                && retry_to(table, *step, why)
+                    .is_ok_and(|to| !(to..*step).any(|i| merge_gate(table, i)))
+        }
+        _ => false,
+    }
+}
+
+/// 停在合併那格沒做完、按下去就會合進去（`merges_next`）時，前面最近那道合併關卡：（它是第幾格, 它退回到第幾格）。
+/// 你說過的話還沒有 AI 照做時，〔送回去修〕當成在那一關退回，直接到寫程式那格，不先回等檢查。
+/// 本來就送不回去的（合併那格沒寫退回到哪）、那一關沒寫 `reject_to` 的回 `None`，照舊。
+/// 換狀態的（`store/apply.rs`）、寫退到哪一格的（網頁、`job retry --send-back`）都問它，才不會寫錯格。
+pub fn fix_from_merge(status: &Status, table: &Table, pr: Option<&str>) -> Option<(usize, usize)> {
+    let Status::WaitingYou {
+        step,
+        why: Why::Broken { .. },
+        ..
+    } = status
+    else {
+        return None;
+    };
+    if !merges_next(status, table, pr) {
+        return None;
+    }
+    send_back_to(table, *step)?;
+    let gate = (0..*step).rev().find(|i| merge_gate(table, *i))?;
+    let Body::Gate {
+        reject_to: Some(to),
+        ..
+    } = &table.steps[gate].body
+    else {
+        return None;
+    };
+    Some((gate, table.steps.iter().position(|s| &s.id == to)?))
 }
 
 /// `prs.state` 的五個字（正本在 `migrations/015_stage_four.sql` 的 CHECK）裡這裡用到的。

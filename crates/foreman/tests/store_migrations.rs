@@ -174,8 +174,12 @@ const PINNED: &[(&str, &str)] = &[
         "fece306d1c135a6b2d6e5c54bfc805880286a2a00992bda241b4f2df3538768b",
     ),
     (
-        "033_shots",
-        "22112c5bd1301c6163513bc049b7de60a972aee10ac5c59abfe0faab53fb80ac",
+        "033_chat_settled",
+        "c614605f487517310f2400e6022de2bc563406f5442a170812ff3d96641174a2",
+    ),
+    (
+        "034_shots",
+        "9954928093b507e696289ad59528dd20d8cad2877b3f36e5ad43432c7467566a",
     ),
 ];
 
@@ -277,6 +281,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (31, BUILT_V18),
     (32, BUILT_V18),
     (33, BUILT_V18),
+    (34, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。

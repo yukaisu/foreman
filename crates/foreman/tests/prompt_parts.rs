@@ -637,6 +637,67 @@ fn the_midway_section_is_only_for_steps_that_get_your_words() {
     }
 }
 
+fn said(text: &str) -> foreman::store::chat::ChatLine {
+    foreman::store::chat::ChatLine {
+        id: 7,
+        text: text.to_string(),
+        at: NOW,
+    }
+}
+
+/// 審查的題目看得到你說過、還沒有人照做的話：沒做到的判不過，「先別合」這種不算；沒有就不印。
+/// 寫的不是「照這幾句調整你做的事」：審查不改檔。
+#[test]
+fn waiting_words_are_listed_for_a_review_to_judge() {
+    let mut o = worker_common::order("審這份。", Vec::new());
+    o.gives = vec!["review".to_string()];
+    assert!(!prompt_text(&o).contains("還沒有人照做的話"), "沒有話不印");
+    o.waiting_words = vec![said("先別合，還要加匯出"), said("謝謝")];
+    let text = prompt_text(&o);
+    has(
+        &text,
+        &[
+            "## 使用者說過、還沒有人照做的話\n你不改檔。要求改東西、這份裡卻還沒做到的，結果填不過，reason 照抄那句。\n\
+             不是要求改東西的不算沒做到；叫你先別合、先等一下的也不算，照常判：合併前程式會停下給使用者看。\n\
+             - 先別合，還要加匯出\n- 謝謝\n",
+        ],
+    );
+    assert!(!text.contains("照這幾句調整你做的事"), "{text}");
+}
+
+/// 交接時已經合併：你說的話要改程式的不動手，記成剩下的事；舊表不交剩下的事，寫進交接全文。插話那段同一個說法。
+/// 別的格子照舊是「照這幾句調整」。
+#[test]
+fn waiting_words_become_leftovers_at_the_handoff() {
+    let brief = serde_json::json!({"title": "加搜尋"});
+    let mut o = worker_common::order("寫交接。", Vec::new());
+    o.brief = Some(serde_json::from_value(brief).unwrap());
+    o.chat = vec![said("還要加匯出")];
+    let leave = "這件已經合併。跟交接怎麼寫有關的照做；要改程式的不要動手，每一句";
+    let kinds = |gives: &[&str]| gives.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+    for (gives, last) in [
+        (kinds(&["handoff", "leftovers"]), "列成一件剩下的事。"),
+        (kinds(&["handoff"]), "寫進交接全文。"),
+    ] {
+        o.gives = gives;
+        let text = prompt_text(&o);
+        has(
+            &text,
+            &[
+                &format!("## 使用者跟你說的話\n{leave}{last}\n- 還要加匯出\n"),
+                &format!("使用者可能在你做事時插一句話。{leave}{last}照表格重交時，文字照整格交"),
+            ],
+        );
+        for old in ["照這幾句調整你做的事", "照那句改完"] {
+            assert!(!text.contains(old), "{old}：\n{text}");
+        }
+    }
+    o.gives = kinds(&["pr"]);
+    let text = prompt_text(&o);
+    has(&text, &["照這幾句調整你做的事", "照那句改完"]);
+    assert!(!text.contains("這件已經合併"), "{text}");
+}
+
 /// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；
 /// 帶了前面幾格的檔（工人填了檔名）才印那段，檔名照工人給的順序。都沒帶時題目跟改前一字不差。
 #[test]
