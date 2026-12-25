@@ -386,7 +386,7 @@ fn a_commit_id_in_the_criteria_gets_one_rewrite_and_never_stops_the_job() {
     }
 }
 
-/// 只為了提交編號多問的那一輪沒交好（沒交就結束、條件形狀不對、交空的、漏交、沒交改檔清單）：用第一輪那份，照樣過。
+/// 只為了提交編號多問的那一輪沒交好（沒交就結束、條件形狀不對、交空的、其中一條只有空白、漏交、改檔清單沒交或列錯）：用第一輪那份，照樣過。
 /// AI 改口說不過的，照它說的走；那一輪真的動了檔的，停下。
 #[test]
 fn a_failed_rewrite_falls_back_to_the_first_answer() {
