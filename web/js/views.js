@@ -944,13 +944,14 @@ function actionFoot(job, ctx, entry = null) {
   const line = [];
   const more = [];
   const notes = [];
-  const behind = Number.isFinite(entry?.version) && entry.version !== job.version;
-  const fresh = entry?.state === 'ok' && !behind;
-  const old = !!entry?.data && !fresh;
+  const fresh = entry?.state === 'ok';
   const was = shown.get(`job:${job.id}`);
   // 記的是內容那一版：第一次打開的途中就換版時，先畫上來的舊內容也要記，新的到了才認得是換上來的。
   if (entry?.state === 'ok' && was?.version !== entry.version) shown.set(`job:${job.id}`, { version: entry.version, at: was ? nowMs() : -Infinity });
-  const swapped = shown.get(`job:${job.id}`)?.at;
+  const now = shown.get(`job:${job.id}`);
+  const swapped = now?.at;
+  // 面板上有字、但不是現在這一版的。同一版只是這次重抓失敗的不算：字已經看過了。
+  const old = !!entry?.data && now?.version !== job.version;
   const notYet = entry?.state === 'bad' ? PANEL_BAD : PANEL_LOADING;
   const b = (code, label, opts) => {
     const el = button(ctx, rs, job, code, label, { ...opts, swapped });

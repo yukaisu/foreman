@@ -1130,7 +1130,7 @@ const HELD_AT_ONCE = 6;
 const footBtn = (code) => `#panel .pf [data-button="${code}"]`;
 const openBtn = (id) => `#board [data-job="${id}"] [data-button="B10"]`;
 
-async function openHeld(browser, base, { f = 'normal', width = WIDTHS[0], touch = false, expectNet = false } = {}) {
+async function openHeld(browser, base, { f = 'normal', width = WIDTHS[0], touch = false, expectNet = false, tweak = () => {} } = {}) {
   const st = { n: 0, jobs: [], down: false, sent: [], panelBad: false, panelGate: null, homeGate: null };
   const got = await openPage(browser, width, `${base}?f=${f}`, {
     touch, expectNet,
@@ -1169,6 +1169,7 @@ async function openHeld(browser, base, { f = 'normal', width = WIDTHS[0], touch 
         const res = await r.fetch();
         const snap = await res.json();
         for (const j of snap.jobs) j.version += st.n;
+        tweak(snap);
         st.jobs = snap.jobs;
         snap.health = [{ raw: '一直都在', since: snap.at }, { raw: `第 ${st.n} 包`, since: snap.at }];
         // 不說自己是假後端：畫面才不會把按過的結果疊回去，換版看得到。
@@ -1404,7 +1405,12 @@ async function checkHeld(browser, base, out) {
       await page.mouse.up();
       if (drag) {
         await page.waitForFunction(() => document.querySelector('#panel [role="tab"].on')?.textContent === '對話', null, { timeout: 3000 }).catch(() => no('放開後沒切到「對話」'));
-        same(no, await page.$eval('#panel .pb', (e) => e.scrollTop), 0, '捲動位置');
+        const top = () => page.$eval('#panel .pb', (e) => e.scrollTop);
+        same(no, await top(), 0, '捲動位置');
+        await page.$eval('#panel .pb', (e) => { e.scrollTop = 30; });
+        await t.turn();
+        await t.settled();
+        same(no, await top(), 30, '自己捲過、又收到新資料之後，捲動位置');
       } else if (!(await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 3000 }).then(() => true, () => false))) no('放開後面板沒關');
     });
   }
@@ -1587,6 +1593,46 @@ async function checkHeld(browser, base, out) {
       await refused(t, no, '什麼都不按，', sel, where);
     }, { f });
   }
+  // 第一次打開、內容還沒到就按得動的：剛換版那一下一樣不算，過了照常。
+  add('〔併回 main〕第一次打開、內容還沒到就按', async ({ page, t, st }, no) => {
+    const sel = footBtn('B51');
+    await t.freeze();
+    const free = t.gate('panelGate');
+    await page.click(openBtn(433));
+    await page.waitForSelector(sel);
+    await t.turn();
+    await page.click(sel);
+    await refused(t, no, '剛換版就按', sel);
+    await t.pass(700);
+    await page.click(sel);
+    if (!(await t.label(sel)).startsWith('確定')) no('隔 0.7 秒再按，沒變成等第二下');
+    same(no, st.sent, [], '送出');
+    free();
+  });
+  // 同一版關掉再打開不是換版：馬上按就算。
+  add('〔方向對〕沒換版、關掉再打開馬上按', async ({ page, t, st }, no) => {
+    await t.open(470, 'B57');
+    await t.freeze();
+    await page.click('#panel .ph .close');
+    await page.click(openBtn(470));
+    await page.click(footBtn('B57'));
+    await reach(page, () => st.sent.length > 0);
+    same(no, st.sent, ['direction_ok v3'], '送出');
+  });
+  // 取消勾是往安全的方向：面板上還是上一版也照樣按得動。
+  add('面板上還是上一版時取消勾〔檢查過了就自己合〕', async ({ page, t, st }, no) => {
+    const sel = '#panel .pf input[data-button="B25"]';
+    await t.open(458, 'B25');
+    const free = t.gate('panelGate');
+    await t.turn();
+    if (await page.evaluate((x) => document.querySelector(x).disabled, sel)) no('按不動');
+    else {
+      await page.click(sel);
+      await reach(page, () => st.sent.length > 0);
+      same(no, st.sent, ['pr_merge_agree v14'], '送出');
+    }
+    free();
+  }, { f: 'trouble', tweak: (snap) => { snap.jobs.find((j) => j.id === 458).grants.merge = true; } });
   // 換版後新內容晚到、抓不到：面板上還是上一版的字，要看過才同意的都按不動；內容一到就按也不算。
   const olds = [
     ['〔併回 main〕', 'normal', 433, footBtn('B51')],
@@ -1599,11 +1645,21 @@ async function checkHeld(browser, base, out) {
     add(`${what}面板上還是上一版`, async ({ page, t, st }, no) => {
       await t.open(id, sel.match(/"(B\d+)"/)[1]);
       await t.freeze();
-      const n = await t.panels();
+      const can = () => page.evaluate((s) => document.querySelector(s)?.disabled === false, sel);
+      // 沒換版、只是重開時這次抓不到：字已經看過了，照樣按得動。
+      let n = await t.panels();
+      st.panelBad = true;
+      await page.click('#panel .ph .close');
+      await page.click(openBtn(id));
+      await t.panelsTo(++n);
+      if (!(await can())) no('沒換版、只是重抓失敗，就按不動了');
+      st.panelBad = false;
+      await page.click('#panel .ph .close');
+      await page.click(openBtn(id));
+      await t.panelsTo(++n);
       const free = t.gate('panelGate');
       await t.turn();
       await t.pass(5000); // 換版已經過很久
-      const can = () => page.evaluate((s) => document.querySelector(s)?.disabled === false, sel);
       if (await can()) no('新內容還沒到就按得動');
       free();
       await t.panelsTo(n + 1);
