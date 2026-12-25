@@ -443,9 +443,11 @@ fn press(
         }
         Go::Reply { run } => {
             let text = words(input, "text", "先打一句再送")?;
+            // 那段只帶還沒送到的話：做到一半沒過、你按〔重試〕時它已經送過，題目裡沒有那段，這句還在，所以兩種都要講。
+            let note = "使用者回了一句，見〈使用者跟你說的話〉；沒有那一段就是你在這段對話裡讀過了，照他最後說的做";
             let event = Event::Reject {
                 run,
-                note: "使用者回了一句，見〈使用者跟你說的話〉".to_string(),
+                note: note.to_string(),
             };
             h.apply(Act {
                 you_said: Some(text.as_str().to_string()),

@@ -990,6 +990,7 @@ function actionFoot(job, ctx, entry = null) {
       line.push(b('B20', say.back, sayTo(job, k, rs)));
       line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));
       if (job.buttons?.B19) notes.push(say.note);
+      notes.push(...dropNotes(job, ctx));
       break;
     }
     case 'failed': {

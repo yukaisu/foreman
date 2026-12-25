@@ -60,7 +60,7 @@ pub const PICK_KEYS: &[&str] = &["paths", "run"];
 pub const RUN_CHECKS: &str = "run-checks";
 /// 查 AI 交的文字有沒有用黑話的那個動作：`script` 是詞表檔，`reads` 是查哪幾格交的。
 pub const CHECK_WORDS: &str = "check-words";
-/// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始、收尾、
+/// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看 AI 的回覆、合併、等你按開始、收尾、
 /// 小修開始前看一眼、改太多行、改到小修不能改的地方、推上去前看改到 `.github/` 的內容。
 /// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
 pub const ASKS: &[&str] = &[

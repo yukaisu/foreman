@@ -734,6 +734,15 @@ fn an_order_without_changes_never_talks_about_files_or_merging() {
     }
     let old = told("handoff", serde_json::json!({"title": "t"}));
     has(&old, &["這件已經合併"]);
+    // 剩下的事：到了日子會被開成改程式的小修，所以不教它用 later；改程式的表照舊四種。
+    let left = told("leftovers", brief(serde_json::json!({})));
+    has(
+        &left,
+        &["kind 三種：ai（要改這個專案的程式", "要等日子的也是"],
+    );
+    assert!(!left.contains("later"), "{left}");
+    let old = told("leftovers", serde_json::json!({"title": "t"}));
+    has(&old, &["kind 四種：ai（AI 做得了", "later 要寫在等什麼"]);
     has(
         &told("pr", serde_json::json!({"title": "t"})),
         &["files 與文字照整格交"],

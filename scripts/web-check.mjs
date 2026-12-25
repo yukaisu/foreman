@@ -2894,7 +2894,8 @@ async function checkFixes(browser, srvUrl, doc) {
       if (got.kv['交代'] !== want.about) bad.push(`交代寫「${got.kv['交代']}」`);
       if (String(got.btns) !== String(want.btns)) bad.push(`按鈕是 [${got.btns}]`);
       if (got.box !== want.box) bad.push(`輸入框提示是「${got.box}」`);
-      if (!got.notes.includes(want.note)) bad.push(`下面那句是 [${got.notes}]`);
+      // 第二句由 dropNotes 寫：從剩事來的那件也靠它說剩事會一起記成不用做（各種卡寫什麼由 panels.test 守）。
+      for (const note of [want.note, '放棄要寫一句原因，按兩下才送出。']) if (!got.notes.includes(note)) bad.push(`下面沒寫「${note}」，有 [${got.notes}]`);
       return bad;
     });
   }

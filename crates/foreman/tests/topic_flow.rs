@@ -149,3 +149,31 @@ fn a_discussion_about_no_registered_project_can_be_paused_and_dropped() {
     };
     assert_eq!(row.row.place, Place::Dropped);
 }
+
+/// 回一句之後 AI 讀到了卻沒交看法，按〔重試〕：那句送過了，題目不再有那一段，退回的原因要講得通，不叫它找一段不存在的字。
+#[test]
+fn retrying_after_a_reply_does_not_point_at_a_missing_section() {
+    let mut rig = Rig::new("topic-retry");
+    rig.script("talk", 1, &[&take("先不要換")]);
+    rig.script("talk", 2, &[]);
+    rig.script("talk", 3, &[&take("那就只換排序")]);
+    let job = rig.open("topic", "demo");
+    rig.until_look(job);
+    let ok = |v: Value| assert_eq!(v["ok"], true, "{v}");
+    ok(rig.press(job, "B20", "take_comment", json!({"text": "只換排序呢"})));
+    rig.until_it_stops(job);
+    assert_eq!(rig.row(job)["you"]["kind"], "failed");
+
+    ok(rig.press(job, "B21", "job_retry", Value::Null));
+    rig.until_look(job);
+    let again = rig.asked("talk", 3);
+    let section = foreman::worker::parts::CHAT_TITLE;
+    assert!(
+        !again.contains(section),
+        "前提變了，那段又帶了一次：{again}"
+    );
+    assert!(
+        again.contains("沒有那一段就是你在這段對話裡讀過了"),
+        "{again}"
+    );
+}

@@ -943,7 +943,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號）；AI 已經結束也算這列，它是問完在等你 | this_week | needs_you | choose | — | 是 | 有 | normal |
 | `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 有 | normal |
 | `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 有 | normal |
-| `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 有 | review |
+| `waiting_you`＋`gate`，關卡標看 AI 的回覆 | this_week | needs_you | first_take | — | 是 | 有 | review |
 | `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 有 | normal |
 | `waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true） | this_week | not_started | — | — | — | 有 | normal |
 | `waiting_you`＋`wrap_up`，關卡標收尾 | this_week | waiting | — | — | — | 有 | normal |

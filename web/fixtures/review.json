@@ -26,7 +26,7 @@
       "lines": [
         {"n": 1, "stream": "找書", "part": "done", "job": 407, "text": "解碼速度量測做完：顯卡比 CPU 快 2.3 倍。", "dropped": false},
         {"n": 2, "stream": "找書", "part": "doing", "job": 418, "text": "書目頁的作者連結：正在補作者頁的測試。", "dropped": false},
-        {"n": 3, "stream": "找書", "part": "you", "job": 460, "text": "要不要改用新的搜尋引擎：初步看法寫好了，等你看。", "dropped": false},
+        {"n": 3, "stream": "找書", "part": "you", "job": 460, "text": "要不要改用新的搜尋引擎：AI 寫好了，等你看。", "dropped": false},
         {"n": 4, "stream": "工具與流程", "part": "done", "job": 482, "text": "早會稿改成依專案分段做完。", "dropped": false},
         {"n": 5, "stream": "工具與流程", "part": "doing", "job": 481, "text": "首頁改成新版：在做。", "dropped": false}
       ]
@@ -308,15 +308,15 @@
           "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
           "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-          "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": "初步看法：先不換，現在的搜尋夠快，換的好處是錯字容錯", "other": null, "more": [], "detail": null},
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+          "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "reply", "retry": null},
           "snooze": null, "progress": {"track": "topic", "at": 1}, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "words": [], "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 1, "review_pick": "keep",
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B19": {"can": true, "check": {"take": "4be0a7d1"}}, "B20": {"can": true, "check": {"take": "4be0a7d1"}}, "B44": {"can": true}, "B35": {"can": true}}
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B19": {"can": true, "check": {"take": "4be0a7d1"}}, "B20": {"can": true, "check": {"take": "4be0a7d1"}}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B37": {"can": true}, "B44": {"can": true}, "B35": {"can": true}}
         }
       }
     },
