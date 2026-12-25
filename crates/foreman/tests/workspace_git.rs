@@ -1047,6 +1047,25 @@ fn put_back_restores_a_huge_tracked_file_with_an_odd_name() {
     assert_eq!(std::fs::read(ai.join(name)).unwrap(), b"small\n");
 }
 
+/// 那份裡有 git 舊功能 grafts 的檔：本機與連外的都不照它算誰接在誰後面，也不會多印英文提醒混進給人看的原因。
+#[test]
+fn a_grafts_file_changes_nothing_and_prints_nothing() {
+    let s = site("no-grafts");
+    let work = s.coded(1, "pub fn a() { 1; }\n");
+    let c = s.control(1);
+    let main = sh_git(&c, &["rev-parse", "origin/main"]);
+    let main = main.trim();
+    std::fs::create_dir_all(c.join(".git/info")).unwrap();
+    std::fs::write(c.join(".git/info/grafts"), format!("{main} {work}\n")).unwrap();
+    for git in [Git::local, Git::remote] {
+        let got = git(&c)
+            .args(["merge-base", "--is-ancestor", &work, main])
+            .output()
+            .unwrap();
+        assert_eq!((got.code, got.stderr.as_str()), (1, ""));
+    }
+}
+
 /// 合併後更新使用者那份只准往前接：會切分支、還原、暫存、推送、改設定、刪工作樹的都不跑。
 #[test]
 fn following_your_copy_can_only_move_it_forward() {

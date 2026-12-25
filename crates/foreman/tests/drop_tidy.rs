@@ -13,8 +13,8 @@ mod workspace_common;
 use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
 use foreman::engine::program::workspace::{ci, rerun_mark, tidy};
 use foreman::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, renew_ai, set_ref, snapshot,
-    tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_COLLECTED, REF_MERGING, REF_TAKEN,
+    renew_ai, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::path::Path;
@@ -519,6 +519,16 @@ fn a_pr_the_store_never_heard_of_is_closed_too() {
     let got = run(&s, 10, None);
     assert_eq!(got.state, "stuck", "{got:?}");
     assert_eq!(s.hub_state().prs[0].state, "OPEN", "別人的 PR 不關");
+
+    // 推過之後又取回一次、還沒推：遠端比這裡舊，還是自己的。
+    let s = site("tidy-unseen-behind");
+    s.coded(1, "pub fn a() { 1; }\n");
+    opened_pr(&s);
+    ai_writes(&s, "late.txt", "取回了還沒推的\n");
+    assert_passed(s.act(1, 6, "collect-changes"));
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(s.hub_state().prs[0].state, "CLOSED", "{got:?}");
 
     let s = site("tidy-never-pushed");
     s.opened(1);
@@ -1289,7 +1299,7 @@ type Meddle = fn(&Site, &str);
 /// 專案的測試動過控制程式那份，但看得出這件的提交在哪：接回自己的分支、推上去，資料夾才刪。
 #[test]
 fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
-    let cases: [(&str, Meddle); 18] = [
+    let cases: [(&str, Meddle); 19] = [
         ("切到主分支", |s, _| {
             meddle(s, &[&["checkout", "-q", "main"]])
         }),
@@ -1391,6 +1401,15 @@ fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
         ("本機的主分支記號移到最新", |s, _| {
             meddle(s, &[&["update-ref", MAIN, "HEAD"]]);
         }),
+        (
+            "主分支最新的提交被寫成接在這件後面",
+            |s, work| {
+                let main = sh_git(&s.control(1), &["rev-parse", MAIN]);
+                let info = s.control(1).join(".git/info");
+                std::fs::create_dir_all(&info).unwrap();
+                std::fs::write(info.join("grafts"), format!("{} {work}\n", main.trim())).unwrap();
+            },
+        ),
     ];
     for (n, (case, change)) in cases.into_iter().enumerate() {
         let s = site(&format!("drop-moved-{n}"));
@@ -1520,7 +1539,7 @@ fn work_that_cannot_be_told_apart_is_left_alone() {
     const NOT_OURS: &str = "沒有切在這件工作自己的分支";
     const LOST: &str = "找不到上次從 AI 那份取回的那一版";
     const NO_MARK: &str = "記號不見了";
-    let cases: [(&str, bool, Meddle, &str); 13] = [
+    let cases: [(&str, bool, Meddle, &str); 17] = [
         (
             "分支改名",
             true,
@@ -1655,10 +1674,64 @@ fn work_that_cannot_be_told_apart_is_left_alone() {
             },
             "開分支那一步沒做完",
         ),
+        (
+            "什麼都不見，只剩一個壞掉的起點",
+            true,
+            |s, _| only_broken(s, REF_BASE),
+            NO_MARK,
+        ),
+        (
+            "什麼都不見，只剩一個壞掉的開好了沒",
+            true,
+            |s, _| only_broken(s, REF_BRANCH_DONE),
+            NO_MARK,
+        ),
+        (
+            "這件有兩條分支，切在別件的",
+            true,
+            |s, _| {
+                let twin = format!("{BRANCH}-2");
+                meddle(
+                    s,
+                    &[
+                        &["branch", &twin],
+                        &["checkout", "-q", "-b", "foreman/1217-9"],
+                    ],
+                );
+            },
+            NOT_OURS,
+        ),
+        (
+            "這件有兩條分支，切在主分支",
+            true,
+            |s, _| {
+                let twin = format!("{BRANCH}-2");
+                meddle(s, &[&["branch", &twin], &["checkout", "-q", "main"]]);
+            },
+            NOT_OURS,
+        ),
     ];
     for (n, (case, wrote, change, why)) in cases.into_iter().enumerate() {
         left_alone(&format!("drop-unsure-{n}"), case, wrote, change, why);
     }
+}
+
+/// 這件的分支與全部記號都刪掉、切到主分支那一版，只留 `mark` 這個檔、內容是亂字。
+fn only_broken(s: &Site, mark: &str) {
+    let c = s.control(1);
+    sh_git(&c, &["checkout", "-q", "--detach", MAIN]);
+    let names = ["for-each-ref", "--format=%(refname)", "refs/foreman/", WORK];
+    for name in sh_git(&c, &names).lines() {
+        sh_git(&c, &["update-ref", "-d", name]);
+    }
+    break_ref(s, mark, "亂字\n");
+}
+
+/// 某個記號的檔直接寫成這個內容。
+fn break_ref(s: &Site, name: &str, text: &str) {
+    let at = s.control(1).join(".git").join(name);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(at, text).unwrap();
 }
 
 /// 動過之後放棄：停下、資料夾在、遠端一點都沒動，原因裡有 `why`、沒有按鈕名。
@@ -2018,4 +2091,166 @@ fn a_pr_that_could_not_be_looked_up_is_mentioned() {
     meddle(&s, &[&["update-ref", "-d", WORK]]);
     let got = run(&s, 10, None);
     assert!(got.detail.contains("自己到 GitHub 看一下"), "{got:?}");
+}
+
+/// 這件的 PR 在放棄時是什麼情況。
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pushed {
+    Never,
+    /// 推過、開了 PR，資料檔記著號碼。
+    Known,
+    /// 推過、開了 PR，資料檔沒記到。
+    Unseen,
+    /// 同上，別人又在 PR 上多推過一個。
+    UnseenAhead,
+}
+
+/// 控制程式那份有一個記號壞掉，抓什麼都會失敗：停下、說是哪一個，不說成連不上、一直再試。不推不刪，附的指令貼了真的留得住；
+/// 記著號碼的 PR 照樣先關掉，沒記到的說可能還開著；AI 那份沒取回的也要提。
+/// 照記號分成四支，同時跑比較快。
+fn a_broken_mark_stops_and_says_which_one(mark: &str) {
+    const MISSING: &str = "0123456789012345678901234567890123456789\n";
+    let ways = [
+        Pushed::Never,
+        Pushed::Known,
+        Pushed::Unseen,
+        Pushed::UnseenAhead,
+    ];
+    let short = mark.rsplit('/').next().unwrap();
+    for text in ["亂字\n", MISSING] {
+        for way in ways {
+            let case = format!("{mark}、{}、{way:?}", text.trim());
+            let s = site(&format!("drop-mark-{short}-{}-{way:?}", text.len()));
+            s.coded(1, "pub fn a() { 1; }\n");
+            let pr = (way != Pushed::Never).then(|| opened_pr(&s));
+            if way == Pushed::UnseenAhead {
+                s.push_other(BRANCH, "other.txt");
+            }
+            ai_writes(&s, "late.txt", "還沒取回的\n");
+            let (work, was) = (head(&s), remote_refs(&s));
+            break_ref(&s, mark, text);
+            let got = run(&s, 10, pr.as_ref().filter(|_| way == Pushed::Known));
+            assert_eq!(got.state, "stuck", "{case}：{got:?}");
+            let says = format!("記號 {mark} 壞了，不是連不上");
+            assert!(got.detail.contains(&says), "{case}：{got:?}");
+            assert_eq!(remote_refs(&s), was, "{case}：遠端動了");
+            assert!(s.ai(1).join("late.txt").exists() && s.control(1).exists());
+            assert_eq!(
+                got.detail.contains("可能還開著"),
+                way != Pushed::Known,
+                "{case}：{got:?}"
+            );
+            if let Some(pr) = pr {
+                let want = if way == Pushed::Known {
+                    "CLOSED"
+                } else {
+                    "OPEN"
+                };
+                assert_eq!(state_of(&s, pr.number), want, "{case}");
+            }
+            let keep = (got.detail.lines())
+                .find_map(|l| l.strip_prefix("要留："))
+                .unwrap_or_else(|| panic!("{case}：{got:?}"));
+            let (paste, rest) = keep.split_once('；').unwrap();
+            let ai = format!("'{}' 裡可能還有沒取回的", s.ai(1).display());
+            assert!(rest.contains(&ai), "{case}：{rest}");
+            let ran = std::process::Command::new("sh")
+                .args(["-c", paste])
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{case}：{ran:?}");
+            assert_eq!(sh_git(&s.user, &["rev-parse", BRANCH]).trim(), work);
+        }
+    }
+}
+
+#[test]
+fn a_broken_starting_point_stops_and_says_so() {
+    a_broken_mark_stops_and_says_which_one(REF_BASE);
+}
+
+#[test]
+fn a_broken_collected_mark_stops_and_says_so() {
+    a_broken_mark_stops_and_says_which_one(REF_COLLECTED);
+}
+
+#[test]
+fn a_broken_taken_mark_stops_and_says_so() {
+    a_broken_mark_stops_and_says_which_one(REF_TAKEN);
+}
+
+#[test]
+fn a_broken_main_mark_stops_and_says_so() {
+    a_broken_mark_stops_and_says_which_one(MAIN);
+}
+
+/// 記號壞掉、遠端也真的連不上：照舊再試，接回來再停。
+#[test]
+fn a_broken_mark_does_not_hide_a_remote_that_is_away() {
+    let s = site("drop-mark-away");
+    s.coded(1, "pub fn a() { 1; }\n");
+    break_ref(&s, REF_COLLECTED, "亂字\n");
+    let away = s.dir.join("away.git");
+    std::fs::rename(&s.remote, &away).unwrap();
+    assert_eq!(run(&s, 10, None).state, "retry");
+    std::fs::rename(&away, &s.remote).unwrap();
+    let got = run(&s, 11, None);
+    assert!(got.detail.contains("壞了，不是連不上"), "{got:?}");
+}
+
+/// 記號壞掉：專案沒有遠端的不說成讀不到你的 repo；要抓分支才認得出的那張合併過的 PR，也不會讓它一直再試。
+#[test]
+fn a_broken_mark_is_named_without_a_remote_and_with_a_merged_pr() {
+    let s = site("drop-mark-local");
+    s.coded(1, "pub fn a() { 1; }\n");
+    break_ref(&s, REF_COLLECTED, "亂字\n");
+    let got = said(tidy::run(&local(order(&s, 10, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(got.detail.contains("壞了，不是連不上"), "{got:?}");
+    assert!(!got.detail.contains("讀不到"), "{got:?}");
+
+    let s = site("drop-mark-merged");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    s.hub_set(|st| st.prs[0].state = "CLOSED".to_string());
+    let more = s.push_other(BRANCH, "other.txt");
+    s.hub_pr(2, BRANCH, Some(&more));
+    break_ref(&s, REF_COLLECTED, "亂字\n");
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(got.detail.contains("壞了，不是連不上"), "{got:?}");
+}
+
+/// 別人推的提交收進來過、你又從 PR 拿掉：放棄時不推回去，停下。沒拿掉的照舊推、照舊刪。
+#[test]
+fn a_commit_taken_out_of_the_pr_is_not_pushed_back_when_dropped() {
+    for out in [true, false] {
+        let s = site(&format!("drop-taken-{out}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        s.push_other(BRANCH, "theirs.txt");
+        let mut o = s.gh_order(1, 8, "wait-ci", Some(pr.clone()), &[]);
+        o.workspace.as_mut().unwrap().take_in = true;
+        workspace_common::failed(s.gh_act(&o));
+        ai_writes(&s, "late.txt", "收進來之後 AI 又改的\n");
+        if out {
+            s.reset_remote(BRANCH, &pr.head);
+        }
+        let was = remote_refs(&s);
+        let got = run(&s, 10, Some(&pr));
+        assert_eq!(state_of(&s, pr.number), "CLOSED", "{got:?}");
+        if !out {
+            assert_eq!(got.state, "done", "{got:?}");
+            let tip = s.remote_branch(BRANCH).unwrap();
+            assert!(file_on(&s, &tip, "late.txt").is_some());
+            assert!(file_on(&s, &tip, "theirs.txt").is_some());
+            assert!(gone(&s));
+            continue;
+        }
+        assert_eq!(got.state, "stuck", "{got:?}");
+        assert!(got.detail.contains("卻從 PR 拿掉了"), "{got:?}");
+        assert!(got.detail.contains("\n要留：git -C "), "{got:?}");
+        assert_eq!(remote_refs(&s), was, "{got:?}");
+        assert!(s.ai(1).exists() && s.control(1).exists());
+    }
 }

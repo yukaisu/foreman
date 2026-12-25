@@ -19,7 +19,8 @@
 //!    `lost_base`；控制程式那份整個不見、AI 那份或舊份還在 → 卡住）。控制程式那份裡的記號專案的測試都碰得到，
 //!    「有沒有還沒推的」只跟這一次剛抓的主分支比，不信記著的起點。先過這幾道，過不了的都卡住、什麼都不推：
 //!    - 切在這件自己的分支上。
-//!    - 抓得到主分支（起點最後才校正，前面幾道要看校正之前的）。抓不到時：沒有遠端、或遠端上沒有這條主分支 → 卡住（再試一樣）；其他 → 再試。
+//!    - 抓得到主分支（起點最後才校正，前面幾道要看校正之前的）。抓不到時：沒有遠端、或遠端上沒有這條主分支 → 卡住（再試一樣）；
+//!      連得上、上面也有 → 那份有記號壞掉的卡住、寫是哪一個（`rerun_mark::broken_ref`）；其他 → 再試。
 //!    - 上次取回的那一版（`ai-head`）在分支裡。分支被退回去的接回來；分岔、內容又不一樣的卡住。
 //!    - 開分支做完了。沒做完（`branch-done` 不在、分支上沒有自己的提交）、AI 那份又有東西、或留著舊份的，可能是計畫草稿，不能推。
 //!    - 分支不是停在主分支後來拿掉的那一版（推上去等於把拿掉的東西放回 GitHub）。
@@ -33,6 +34,7 @@
 //!    b. PR 已合併、存之前的 HEAD 在合併的那一版的歷史裡、2a 沒存出新提交 → 不用推（GitHub 合併後自動刪掉的分支不推回去）。
 //!    HEAD 在剛抓的主分支歷史裡 → 沒有東西要推。不在：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
 //!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。
+//!    收進來過的別人的提交、你又從 PR 拿掉的（`push::taken_out`）→ 不推、卡住。
 //!    要推的改到 `.github/`、GitHub 上還沒有 → 不推、卡住、資料夾留著（`ci::not_yet_pushed`；所有步驟表都這樣，使用者看過也不推）。
 //!    推之前交給送出前的關口（`outbound::push`）：查到金鑰、家目錄路徑、email → 不推、卡住、資料夾留著；
 //!    gitleaks 逾時 → 再試；其他沒查完（沒給 gitleaks、被換過、讀不懂）→ 卡住。`mark("tidy:pushed")`。
@@ -46,7 +48,7 @@
 //! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，接著做得從 GitHub 上的分支重開。
 
 use super::super::Mark;
-use super::super::github::push::remote_head;
+use super::super::github::push::{remote_head, taken_out};
 use super::super::github::{
     Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, is_local, short,
 };
@@ -237,7 +239,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     // 第 2 步：分支。
     if git_dir(control).is_dir() {
         let kept = if opened(control)? {
-            keep_branch(order, ws, pr.as_ref(), mark)?
+            keep_branch(order, ws, pr.as_ref(), unseen, mark)?
         } else if lost_base(ws, order.job)? {
             Kept::Stuck(
                 "控制程式那份裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的，不推，資料夾先不刪。"
@@ -311,7 +313,16 @@ fn own_merged(
         // 讀不出現在在哪一版：認不出來，第 1 步之後會停下。
         (None, Err(_)) => return Ok(Ok(None)),
     };
-    Ok(merged_own(&gh, ws, b, &from).map(|found| found.map(|(number, _)| number)))
+    match merged_own(&gh, ws, b, &from) {
+        Ok(found) => Ok(Ok(found.map(|(number, _)| number))),
+        Err(step) => not_fetched(&ws.control, step),
+    }
+}
+
+/// 找 PR 的路上抓不到東西：是有記號壞掉的話當成沒查到，往下走，第 2 步會停下說是哪一個；不是的照原本的再試。
+fn not_fetched(control: &Path, step: Step) -> Result<Result<Option<i64>, Step>, String> {
+    let broken = matches!(step, Step::Flaky(_)) && rerun_mark::broken_ref(control)?.is_some();
+    Ok(if broken { Ok(None) } else { Err(step) })
 }
 
 /// 資料檔沒記著的、這條分支開著的 PR。只有自己的提交已經推上去才查：沒推過的不會有 PR，不為它多要一次 GitHub 登入；
@@ -342,13 +353,13 @@ fn opened_unseen(
     if !have(control, &there)?
         && let Err(step) = fetch_branch(control, &b)
     {
-        return Ok(Err(step));
+        return not_fetched(control, step);
     }
     // 這件自己的提交（剛抓的主分支沒有的）跟遠端那條有上下關係才算自己的；一個都沒有就不會有自己的 PR。
     match fetch_main(control, &ws.project.branch) {
         Ok(()) => {}
-        Err(NoMain::Fetch(_)) if branch_gone(control, &ws.project.branch)? => return Ok(Ok(None)),
-        Err(NoMain::Fetch(e)) => return Ok(Err(Step::Flaky(e))),
+        Err(NoMain::Fetch(_)) if branch_gone(control, &ws.project.branch) => return Ok(Ok(None)),
+        Err(NoMain::Fetch(e)) => return not_fetched(control, Step::Flaky(e)),
         Err(_) => return Ok(Ok(None)),
     }
     let main = workspace::main_ref(&ws.project.branch);
@@ -444,8 +455,8 @@ fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, Stri
 }
 
 /// 連得上遠端、上面卻沒有這條分支。
-fn branch_gone(control: &Path, b: &str) -> Result<bool, String> {
-    Ok(matches!(remote_head(control, b), Ok(None)))
+fn branch_gone(control: &Path, b: &str) -> bool {
+    matches!(remote_head(control, b), Ok(None))
 }
 
 /// 開過分支：起點、開好了沒兩個記號有一個讀得到就算。兩個都讀不到的交給 `lost_base` 認。
@@ -509,13 +520,24 @@ fn own(control: &Path, commit: &str, main: &str) -> Result<bool, String> {
     })
 }
 
-/// 抓不到主分支：再試也一樣的停下，其他的再試。
-fn no_main(ws: &OrderWorkspace, b: &str, e: String) -> Result<Kept, String> {
+/// 抓不到主分支：再試也一樣的停下，其他的再試。`unseen` 是「PR 可能還開著」那句（看到了就是空的）。
+fn no_main(ws: &OrderWorkspace, b: &str, e: String, unseen: &str) -> Result<Kept, String> {
     let main = &ws.project.branch;
     let local = ws.project.remote.is_none();
     // 你的 repo 整個不在就不必再問它有沒有那條分支（要等三輪）。
     let there = !local || Path::new(&ws.project.path).exists();
-    let gone = there && branch_gone(&ws.control, main)?;
+    let on_remote = there.then(|| remote_head(&ws.control, main));
+    let gone = matches!(on_remote, Some(Ok(None)));
+    // 連得上、上面也有這條，卻抓不下來：多半是那份自己有記號壞了，再試一樣。這時還沒把 AI 那份存成提交，所以也提它的資料夾。
+    if matches!(on_remote, Some(Ok(Some(_))))
+        && let Some(name) = rerun_mark::broken_ref(&ws.control)?
+    {
+        return Ok(Kept::Stuck(format!(
+            "控制程式那份的記號 {name} 壞了，不是連不上；看不出有沒有還沒推的，不推，資料夾先不刪。{unseen}\n{}；AI 的資料夾 {} 裡可能還有沒取回的，也看一下",
+            fetch_hint(ws, b),
+            quote(ws.ai.as_os_str())
+        )));
+    }
     if !local {
         return Ok(if gone {
             Kept::Stuck(format!(
@@ -562,6 +584,7 @@ fn keep_branch(
     order: &ProgramOrder,
     ws: &OrderWorkspace,
     pr: Option<&OrderPr>,
+    unseen: &str,
     mark: Mark,
 ) -> Result<Kept, String> {
     let control = &ws.control;
@@ -574,7 +597,7 @@ fn keep_branch(
     // 「有沒有還沒推的」一律跟剛抓的主分支比，不信那份裡記的起點：專案的測試碰得到。
     match fetch_main(control, &ws.project.branch) {
         Ok(()) => {}
-        Err(NoMain::Fetch(e)) => return no_main(ws, &b, e),
+        Err(NoMain::Fetch(e)) => return no_main(ws, &b, e, unseen),
         Err(e) => return Ok(unsettled(e)),
     }
     let main = workspace::main_ref(&ws.project.branch);
@@ -709,6 +732,14 @@ fn keep_branch(
     };
     if local {
         return Ok(Kept::Stuck(outside_your_repo(ws, &b, n)));
+    }
+    // 別人的提交收進來過、又被你從 PR 拿掉：推上去等於放回 GitHub（同推分支那格）。
+    if let Some(taken) = taken_out(control, &now, there.as_deref())? {
+        return Ok(Kept::Stuck(format!(
+            "別人推的提交已經收進來，卻從 PR 拿掉了（{}），推上去等於放回 GitHub，所以還沒推的 {n} 個提交不推，資料夾先不刪。\n{}",
+            short(&taken),
+            fetch_hint(ws, &b)
+        )));
     }
     // 推上去 GitHub 就可能照新的設定跑：沒推過的 `.github/` 改動不推。拿掉 tests/drop_tidy.rs 會紅。
     // 遠端分支已經刪掉（合併後 GitHub 自動刪）時，拿 PR 記得推過的那一版比。

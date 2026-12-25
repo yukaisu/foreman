@@ -16,7 +16,7 @@
 //! 舊格式（合併重跑記在 `.git/foreman-rerun`）：更新之前留下的照原本的做法換回一次。測試自己寫得出這個檔，所以每次還原完順手刪掉。
 
 use super::branch::PREFIX;
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::{Git, Out, clear_locks};
 use crate::workspace::{
     REF_AI_HEAD, REF_HANDING, branch, clear_under, drop_ref, git_dir, head, main_ref, own_config,
     pin, read_ref, remove_tree, reset_tracked,
@@ -210,7 +210,16 @@ fn read(control: &Path, at: &Path) -> Result<Option<Note>, String> {
 
 /// 紀錄指到的東西有哪個不在了；都在回 `None`。git 自己做不下去（設定檔壞掉之類）是錯，不當成不在：當成不在會叫人放棄。
 fn missing(control: &Path, note: &Note) -> Result<Option<String>, String> {
-    let all: BTreeSet<&String> = note.refs.values().chain([&note.head]).collect();
+    let gone = absent(control, note.refs.values().chain([&note.head]))?;
+    Ok(gone.first().map(|s| s[..s.len().min(7)].to_string()))
+}
+
+/// 這幾個編號裡，那份沒有的。
+fn absent<'a>(
+    control: &Path,
+    ids: impl Iterator<Item = &'a String>,
+) -> Result<BTreeSet<String>, String> {
+    let all: BTreeSet<&String> = ids.collect();
     let input: String = all.iter().map(|s| format!("{s}\n")).collect();
     let out = Git::local(control)
         .args(["cat-file", "--batch-check"])
@@ -218,8 +227,28 @@ fn missing(control: &Path, note: &Note) -> Result<Option<String>, String> {
         .run()?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
-        .find_map(|l| l.strip_suffix(" missing"))
-        .map(|s| s[..s.len().min(7)].to_string()))
+        .filter_map(|l| l.strip_suffix(" missing"))
+        .map(str::to_string)
+        .collect())
+}
+
+/// 壞掉的 ref（內容讀不懂，或指到不存在的提交）裡的第一個；都好的回 `None`。有一個壞掉，那份抓什麼都失敗，看起來像連不上。
+/// 指到別的 ref 的捷徑不算：`refs/remotes/origin/HEAD` 指向主分支，主分支壞了要說主分支。
+pub(super) fn broken_ref(control: &Path) -> Result<Option<String>, String> {
+    let out = each_ref(control)?;
+    let unread = (out.stderr.lines())
+        .find_map(|l| l.split_once("ignoring broken ref "))
+        .map(|(_, name)| name.trim().to_string());
+    if unread.is_some() {
+        return Ok(unread);
+    }
+    let mut rows = rows(&out);
+    rows.retain(|_, r| !r.link);
+    let gone = absent(control, rows.values().map(|r| &r.at))?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, r)| gone.contains(&r.at))
+        .map(|(name, _)| name))
 }
 
 /// 這個名字是要記、要還原的記號。
@@ -235,13 +264,20 @@ struct Row {
 
 /// git 認得的全部 ref。寫成亂字的它不列。
 fn listed(control: &Path) -> Result<BTreeMap<String, Row>, String> {
-    let out = Git::local(control)
+    Ok(rows(&each_ref(control)?))
+}
+
+fn each_ref(control: &Path) -> Result<Out, String> {
+    Git::local(control)
         .args([
             "for-each-ref",
             "--format=%(refname) %(objectname) %(symref)",
         ])
-        .run()?;
-    Ok(String::from_utf8_lossy(&out.stdout)
+        .run()
+}
+
+fn rows(out: &Out) -> BTreeMap<String, Row> {
+    String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| {
             let mut parts = l.splitn(3, ' ');
@@ -250,7 +286,7 @@ fn listed(control: &Path) -> Result<BTreeMap<String, Row>, String> {
             let at = at.to_string();
             Some((name.to_string(), Row { at, link }))
         })
-        .collect())
+        .collect()
 }
 
 /// 刪掉紀錄裡沒有、現在卻有的記號，與占住 `want` 上層名字的 ref（`refs/heads/foreman` 會擋住 `refs/heads/foreman/…`）。

@@ -22,6 +22,7 @@
 //!   照實數行。`Git::local` 下的 `diff`、`show`、`diff-tree` 只准列檔名（`output` 擋），不走這裡的當場回錯。
 //!
 //! 本機的（`Git::local`、`Git::content`）另外不理會 `git replace`：列出來的內容要跟真的推上去的是同一份。
+//! 本機與連外的都不理會 `.git/info/grafts`（舊功能，能把一個提交寫成接在別的後面）：理會的話，還沒推的改動會被當成早就在主分支上。
 //! 也不准用 `origin/` 開頭的短名字（`output` 擋）：同名的標籤、分支排在前面，比對的起點會換掉，要寫 `workspace::main_ref`。
 //! 本機與連外的都不看加速用的提交索引（`core.commitGraph=false`）：它記的「上一個是誰」可以跟提交本身不一樣。
 //!
@@ -59,6 +60,8 @@ const LOCAL_CONFIG: &[&str] = &[
     "core.commitGraph=false",
     "core.quotePath=false",
     "advice.detachedHead=false",
+    // 有給 `GIT_GRAFT_FILE` 時 git 每次多印八行英文，會混進給人看的原因。
+    "advice.graftFileDeprecated=false",
     "init.defaultBranch=main",
 ];
 
@@ -66,6 +69,7 @@ const LOCAL_CONFIG: &[&str] = &[
 const REMOTE_CONFIG: &[&str] = &[
     "core.hooksPath=/dev/null",
     "core.commitGraph=false",
+    "advice.graftFileDeprecated=false",
     "gc.auto=0",
     "maintenance.auto=false",
     "http.lowSpeedLimit=1000",
@@ -443,10 +447,14 @@ impl Cmd {
                 // 專案的測試在控制程式那份下 `git replace`，列出來的內容就不是真的要推的那份：不理會替換。
                 cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_NO_REPLACE_OBJECTS", "1");
+                    .env("GIT_NO_REPLACE_OBJECTS", "1")
+                    .env("GIT_GRAFT_FILE", "/dev/null");
                 LOCAL_CONFIG
             }
-            Kind::Remote => REMOTE_CONFIG,
+            Kind::Remote => {
+                cmd.env("GIT_GRAFT_FILE", "/dev/null");
+                REMOTE_CONFIG
+            }
             Kind::FakeRemote => {
                 cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .env("GIT_CONFIG_NOSYSTEM", "1")

@@ -97,10 +97,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
         // 收進來過、後來從 PR 拿掉的：不默默推回去（檔頭第 3 點）。
         if ctx.ws.take_in
-            && let Some(t) = &there
-            && let Some(taken) = read_ref(control, REF_TAKEN)?
-            && is_ancestor(control, &taken, &now)?
-            && !is_ancestor(control, &taken, t)?
+            && let Some(taken) = taken_out(control, &now, there.as_deref())?
         {
             return Ok(Step::done(broken(format!(
                 "別人推的提交已經收進來，卻從 PR 拿掉了，先不推回去。不要那段：先按〔送回去修〕寫一句要拿掉什麼，AI 改完會再停在這裡，這時貼下面那行、按〔放行重跑〕。要留：現在就貼下面那行、按〔放行重跑〕。\ngit -C {} push origin {taken}:refs/heads/{b}",
@@ -148,6 +145,21 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         mark("push:pushed")?;
         Ok(Step::done(passed(None)))
     })
+}
+
+/// 收進來過、`now` 的歷史裡有、遠端那顆（`there`）的歷史裡卻沒有＝你從 PR 拿掉了：推上去等於放回 GitHub。回是哪一顆。
+/// 遠端沒有這條分支時分不出來（合併後會自動刪），不算。推分支與放棄收尾（`workspace/tidy.rs`）共用；
+/// 派工單的 `take_in` 不在這裡看：放棄收尾的那欄固定是假。
+pub(crate) fn taken_out(
+    control: &Path,
+    now: &str,
+    there: Option<&str>,
+) -> Result<Option<String>, String> {
+    let (Some(there), Some(taken)) = (there, read_ref(control, REF_TAKEN)?) else {
+        return Ok(None);
+    };
+    let out = is_ancestor(control, &taken, now)? && !is_ancestor(control, &taken, there)?;
+    Ok(out.then_some(taken))
 }
 
 /// 控制程式那份現在切的工作分支；切在別條（主分支、測試自己開的）或沒切在分支上回 `None`。
