@@ -162,6 +162,10 @@ mod leftovers_settle;
 mod linger_switch_debug_only;
 #[path = "../load.rs"]
 mod load;
+#[path = "../local_repo.rs"]
+mod local_repo;
+#[path = "../local_update.rs"]
+mod local_update;
 #[path = "../merge_on_web.rs"]
 mod merge_on_web;
 #[path = "../needs_you_format.rs"]

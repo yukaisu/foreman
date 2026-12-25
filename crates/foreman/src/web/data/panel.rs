@@ -151,7 +151,7 @@ fn summary(r: &Readable, side: &Side, extra: &Extra) -> Value {
         "outcome": extra.said("outcome"),
         "changes": extra.said("changes"),
         "checks": extra.said("checks"),
-        // 初步看法、回報、合併後本機沒更新這三樣還沒有來源。
+        // 初步看法、回報這兩樣還沒有來源；合併後本機沒更新寫在頁頂的提醒（`local_repo/`），不放這裡。
         "take": null,
         "report": null,
         "steps": null,

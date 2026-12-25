@@ -1313,6 +1313,8 @@ pub const ALERT_GUARD_CHANGED: &str = "guard_changed";
 pub const ALERT_MODEL: &str = "model";
 /// 每天的備份沒做成、卡住、或沒設定放哪（`backup_daily.rs`）：`subject` 一律空字串。做成就收掉。
 pub const ALERT_BACKUP: &str = "backup";
+/// 合併後你電腦上那份沒跟著更新（`local_repo/`）：`subject` 是專案名，一個專案一則。更新好了收掉。
+pub const ALERT_LOCAL_REPO: &str = "local_repo";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

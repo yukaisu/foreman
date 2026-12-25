@@ -30,6 +30,7 @@ pub mod github;
 pub mod guard;
 pub mod inbox;
 pub mod load;
+pub mod local_repo;
 pub mod outbound;
 pub mod read_file;
 pub mod run_limited;
