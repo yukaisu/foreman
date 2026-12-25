@@ -63,7 +63,7 @@ struct World {
     alive: BTreeSet<String>,
     starts: Vec<String>,
     stops: usize,
-    /// 接下來幾次起的時候回錯。`true`：其實起來了，只是晚一點才看得到（`late`）。
+    /// 接下來幾次起的時候回錯。
     errors: u32,
 }
 
@@ -610,9 +610,9 @@ fn a_start_that_errors_still_takes_the_turn() {
     r.pass(CROWDED_GAP - SEC);
     assert_eq!(r.sys.0.borrow().errors, 0, "起不來的那件每輪都要重試");
     assert!(!r.up(next), "前一件可能已經起來，還沒隔 10 分鐘");
-    r.sys.0.borrow_mut().errors = 1;
+    r.sys.0.borrow_mut().errors = 2;
     r.pass(2 * SEC);
-    assert_eq!(r.ups(&[stuck, next]), [stuck, next]);
+    assert_eq!(r.ups(&[stuck, next]), [next], "被一直起不來的那件往後推了");
 }
 
 /// 起的時候回錯，下一輪換成被排隊擋下：那一輪沒叫系統起，位置要留著，後面的照樣算它一件。
@@ -636,6 +636,15 @@ fn a_failed_start_keeps_its_place_when_it_has_to_wait_again() {
     r.pass(3 * SEC);
     assert_eq!(r.why(stuck), Some(Why::Busy));
     assert!(r.raw(next).ends_with("；前面還有 1 件"), "{}", r.raw(next));
+    // 一直忙：離上一件滿 10 分鐘它才真的起來，後面那件從這一刻再隔 10 分鐘，不是從它回錯那時算。
+    while !r.up(stuck) {
+        assert!(r.t < at(0) + CROWDED_GAP + MIN, "{}", r.raw(stuck));
+        r.after(SEC);
+    }
+    r.pass(CROWDED_GAP - SEC);
+    assert!(!r.up(next), "緊跟著起了");
+    r.after(SEC);
+    assert!(r.up(next), "{}", r.raw(next));
 }
 
 /// 你剛回話、剛答了題的那一步，忙的時候也馬上起；但額度快用完時還是要等。停著等你的工作不算手上有事。

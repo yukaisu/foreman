@@ -131,11 +131,14 @@ impl Queue {
         Some(blocked)
     }
 
-    /// 起了（或叫系統起、它沒說清楚起了沒）：記著，後面的照它算隔多久。同一次執行只記第一次：
-    /// 一直起不來的那件每輪重試，時間跟著往後的話後面的永遠輪不到。
-    pub fn started(&mut self, job: JobId, run: u64, kind: Kind, now: Millis) {
+    /// 起了（`sure`），或叫系統起、它沒說清楚起了沒：記著，後面的照它算隔多久。沒說清楚的只記第一次：
+    /// 一直起不來的那件每輪重試，時間跟著往後的話後面的永遠輪不到。真的起了就換成那一刻：回錯之後可能又排了很久。
+    pub fn started(&mut self, job: JobId, run: u64, kind: Kind, now: Millis, sure: bool) {
         self.waiting.remove(&job);
-        self.running.entry((job, run)).or_insert((kind, now));
+        let at = self.running.entry((job, run)).or_insert((kind, now));
+        if sure {
+            at.1 = now;
+        }
     }
 
     /// 不排了：被別的關卡擋下，或不用等電腦。

@@ -2043,7 +2043,7 @@ impl<V: Services> Watcher<V> {
         let Some(kind) = step.and_then(|s| queue::kind_of(&s.body)) else {
             return;
         };
-        self.queue.started(readable.row.id, run, kind, now);
+        self.queue.started(readable.row.id, run, kind, now, sure);
         if let (Kind::Ai, true, Some((_, Ok(all)))) = (kind, sure, &self.accounts_now) {
             for n in gate::near(all, &self.quota_heard, now) {
                 if n.old {
