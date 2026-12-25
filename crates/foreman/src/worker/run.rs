@@ -83,7 +83,7 @@ use crate::run_limited::{self, Ran};
 use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use foreman_core::criteria::{commit_ids, problem};
-use foreman_core::said::SHOTS;
+use foreman_core::said::{REVIEW, SHOTS};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -502,7 +502,19 @@ pub fn main(dir: &Path) -> u8 {
         step(dir, "記完底");
     }
     // AI 那份最上層的兩個資料夾：清掉上一格留在 `foreman-to-user/` 的、放最新一版示意圖（放不成題目就不提它）。
-    let order = before_ai(dir, &root, order);
+    let mut order = order;
+    if let Err(reason) = before_ai(dir, &root, &mut order) {
+        return deliver(
+            dir,
+            Some(&order),
+            &keeper,
+            Outcome::Broken { reason },
+            "AI 沒起",
+            None,
+            started,
+            Said::default(),
+        );
+    }
     // 要給 AI 看的檔都放好了才記起點，工人自己放的不會被當成 AI 改的。記不下來就不起 AI。
     if let Err(stop) = keeper.take() {
         return deliver(
@@ -1720,12 +1732,13 @@ const CLEARED_FILE: &str = "to-user.json";
 ///   來源不在就不放、題目也不提（把派工單的 `mockup` 拿掉再組題目），步驟紀錄記一行，不擋這一格。
 ///
 /// 清不掉、記不下只記一行步驟紀錄：多送一次舊檔不壞事，不為它擋 AI。
-fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
+/// 只有一種回錯、這一格不起 AI：要交審查的格子拿不到「這次的改動」。
+fn before_ai(dir: &Path, root: &Path, order: &mut Order) -> Result<(), String> {
     let Some(work) = order.ai.cwd.clone() else {
-        return order;
+        return Ok(());
     };
     if order.staging.is_some()
-        && let Err(why) = clear_to_user(root, &order, &work)
+        && let Err(why) = clear_to_user(root, order, &work)
     {
         step(dir, &format!("{} 沒清：{why}", super::TO_USER));
     }
@@ -1764,8 +1777,13 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
             None => Err("派工單沒有控制程式那份".to_string()),
         };
         if let Err(why) = put {
-            step(dir, &format!("這次的改動沒放進 AI 那份：{why}"));
+            let why = format!("這次的改動沒放進 AI 那份：{why}");
+            step(dir, &why);
             drop_half(dir, &work, super::CHANGES_FILE);
+            // 審查的沒有這份就不審：題目會叫它自己下 `git diff`，那裡藏得住改動（`.gitattributes`、NUL）。
+            if order.gives.iter().any(|g| g == REVIEW) {
+                return Err(format!("{why}。沒有這份不能審，處理好再試"));
+            }
             if let Some(b) = &mut order.brief {
                 b.changes = None;
             }
@@ -1785,7 +1803,7 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
             };
         }
     }
-    order
+    Ok(())
 }
 
 /// AI 那份的 `foreman-from-user/` 底下某一項的路徑。`foreman-from-user` 本身不是真的資料夾（AI 換成捷徑或檔）時先拿掉它本身，

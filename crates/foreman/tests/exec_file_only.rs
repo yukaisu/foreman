@@ -30,6 +30,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("backup.rs", 1, "資料夾權限"),
     ("backup_daily.rs", 1, "資料夾權限"),
     ("local_update.rs", 2, "資料夾權限"),
+    ("guard_prints.rs", 1, "改權限看比不比得出來，那個檔不執行"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
