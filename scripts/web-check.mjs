@@ -2381,7 +2381,7 @@ async function checkFixes(browser, srvUrl, doc) {
   // 416 的面板多塞兩句再畫，不改假資料。innerText 照畫出來的樣子給字，換行被併掉會讀成一行。
   await add(at('normal'), '對話照原本換行', async (page) => {
     const bad = [];
-    const LONG = `兩個做法，我建議第一個。\n\n- 每小時抓一次庫存\n  縮排的補充也留著\n- 點下去再查：${'很長不斷行的網址'.repeat(12)}\n\n要照第一個做嗎？`;
+    const LONG = `兩個做法，我建議第一個。\n\n- 每小時抓一次庫存\n  縮排的補充也留著\n- 點下去再查：https://example.com/${'abcdefghij'.repeat(30)}\n\n要照第一個做嗎？`;
     await page.route('**/api/panel?*', async (r) => {
       const res = await r.fetch();
       const body = await res.json();
@@ -2401,7 +2401,9 @@ async function checkFixes(browser, srvUrl, doc) {
       }));
       if (got[0]?.text !== LONG) bad.push(`寬 ${width}：AI 那段畫成 ${JSON.stringify(got[0]?.text)}`);
       if (got[1]?.text !== '好' || got[1]?.lines !== 1) bad.push(`寬 ${width}：一個字的短句畫成 ${JSON.stringify(got[1])}`);
-      if ((await measure(page)).hscroll) bad.push(`寬 ${width}：對話有橫向捲動`);
+      // 面板裡面自己會捲（.pb），字太寬時整頁寬度不變，兩層都要量。
+      const wide = await page.$eval('#panel .pb', (e) => e.scrollWidth - e.clientWidth);
+      if (wide > 0 || (await measure(page)).hscroll) bad.push(`寬 ${width}：對話有橫向捲動（面板裡多 ${wide}px）`);
       await shot(page, `chat-lines-${width}`);
     }
     await page.unrouteAll({ behavior: 'ignoreErrors' });
