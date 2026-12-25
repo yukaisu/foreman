@@ -136,9 +136,10 @@ export function pieces(text) {
     return p[0] === '`' ? { t: 'code', text: p.slice(1, -1) } : { t: 'b', parts: pieces(p.slice(2, -2)) };
   }).filter((p) => p !== '');
 }
-// 短的程式碼字（數字、短指令、短檔名）標 short：窄的表格裡不從中間切開（now.css），長路徑照舊可斷。
-const SHORT = 12;
-const draw = (p) => (typeof p === 'string' ? p : p.t === 'code' ? h('code', { class: p.text.length <= SHORT ? 'short' : null }, p.text) : h('b', {}, p.parts.map(draw)));
+// 反引號包的數字（數字開頭、沒有斜線）標 num：窄的表格裡不從中間切開（now.css）。
+// 只認數字，不照字數：檔名、路徑也不准斷的話，旁邊中文那欄會被擠成一行一兩個字。
+const NUM = /^[+~-]?\d[^/]*$/;
+const draw = (p) => (typeof p === 'string' ? p : p.t === 'code' ? h('code', { class: NUM.test(p.text) ? 'num' : null }, p.text) : h('b', {}, p.parts.map(draw)));
 export const inline = (text) => pieces(text).map(draw);
 
 const HEADS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];

@@ -421,7 +421,7 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .mdt th{background:var(--panel);font-weight:700}
 .mdt code{overflow-wrap:anywhere;white-space:normal}
 .msg .mdt{--bg:var(--panel)}   /* 對話那格的底色不同：左右兩端蓋陰影的漸層要跟著換，不然表格兩邊各多一條色帶 */
-.kv:not(.full) .mdt :is(th,td,code.short),.msg .mdt :is(th,td,code.short){overflow-wrap:break-word}   /* AI 回覆那兩處很窄：數字不從中間切開，放不下就在表格框裡捲。長的檔名（code）照舊可斷，不然中文那欄擠成一行一個字 */
+.kv:not(.full) .mdt :is(th,td,code.num),.msg .mdt :is(th,td,code.num){overflow-wrap:break-word}   /* AI 回覆那兩處很窄：數字不從中間切開，放不下就在表格框裡捲。檔名、路徑（code）照舊可斷，不然中文那欄擠成一行一個字 */
 .cells{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .cells ol{padding-left:18px}
 .mk.changed{color:var(--wait)}

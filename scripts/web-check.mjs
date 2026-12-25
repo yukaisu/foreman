@@ -2428,10 +2428,12 @@ async function checkFixes(browser, srvUrl, doc) {
     const bad = [];
     const RAW = ['[說明](https://example.com/a)', '<img src="x" onerror="alert(1)">', '<script>alert(1)</script>'];
     const COLS = Array.from({ length: 10 }, (_, i) => `第${i + 1}欄`);
+    const PATH = 'crates/foreman/src/guard/a_rather_long_folder_name/places_and_rules.rs';
     const row = (cells) => `| ${cells.join(' | ')} |`;
     const REPLY = [
       '**先說明一件事**：上一版少了一欄。', '', '## 為什麼先不做', '', `- **結果不變**：中位數 \`0.165\` 秒`, ...RAW.map((r) => `- ${r}`), '',
-      row(COLS), row(COLS.map(() => '---')), row(COLS.map((_, i) => `0.16${i}`)), row(COLS.map((_, i) => `\`123${i}.56\``)), '', '```', 'python3 -m todo list --all', '```',
+      row(COLS), row(COLS.map(() => '---')), row(COLS.map((_, i) => `0.16${i}`)), row(COLS.map((_, i) => (i ? `\`123${i}.56\`` : '`12.34%→11.98%`'))), '',
+      row(['檔案', '說明']), row(['---', '---']), row([`\`${PATH}\``, '這一欄是中文說明']), '', '```', 'python3 -m todo list --all', '```',
     ].join('\n');
     await page.route('**/api/panel?*', async (r) => {
       const res = await r.fetch();
@@ -2452,27 +2454,31 @@ async function checkFixes(browser, srvUrl, doc) {
           bad.push(`${here}：回覆沒有排版`);
           continue;
         }
-        const got = await page.$eval(sel, (md) => {
+        const got = await page.$eval(sel, (md, path) => {
+          // 這格的字畫成幾塊，超過一塊＝換行了。只量文字：連元素一起量，反引號包的那格一行也會算成兩塊。
+          const pieces = (td) => {
+            const r = document.createRange();
+            r.selectNodeContents(td.firstElementChild ?? td);
+            return r.getClientRects().length;
+          };
+          const tds = [...md.querySelectorAll('.mdt td')];
           const box = md.querySelector('.mdt');
           const pb = document.querySelector('#panel .pb');
           return {
             has: ['h2', 'p > b', 'ul > li > b', 'li > code', '.mdt table', 'pre > code'].filter((q) => !md.querySelector(q)),
             text: md.textContent, made: md.querySelectorAll('a, img, script').length,
             inBox: box ? box.scrollWidth - box.clientWidth : 0, wide: pb.scrollWidth - pb.clientWidth,
-            // 一個數字的字畫成兩塊＝從中間斷開了。只量文字節點：連元素一起量，反引號包的那格一行也會算成兩塊。
-            cut: [...md.querySelectorAll('.mdt td')].filter((td) => {
-              const r = document.createRange();
-              r.selectNodeContents(td.firstElementChild ?? td);
-              return r.getClientRects().length > 1;
-            }).map((td) => td.textContent),
+            cut: tds.filter((td) => /^\d/.test(td.textContent) && pieces(td) > 1).map((td) => td.textContent),
+            pathLines: pieces(tds.find((td) => td.textContent === path)),
           };
-        });
+        }, PATH);
         if (got.has.length) bad.push(`${here}：沒排出 ${got.has.join('、')}`);
         for (const mark of ['**', '##', '|', '`']) if (got.text.includes(mark)) bad.push(`${here}：還印著記號 ${mark}`);
         for (const raw of RAW) if (!got.text.includes(raw)) bad.push(`${here}：沒照原字出現「${raw}」`);
         if (got.made) bad.push(`${here}：回覆裡多出 ${got.made} 個連結、圖片或程式元素`);
         if (!(got.inBox > 0)) bad.push(`${here}：十欄的表格沒有在自己的框裡捲`);
         if (got.cut.length) bad.push(`${here}：表格裡的數字從中間斷開：${got.cut.join('、')}`);
+        if (!(got.pathLines > 1)) bad.push(`${here}：長路徑沒有換行（旁邊中文那欄會被擠扁）`);
         const m = await measure(page);
         if (got.wide > 0 || m.hscroll) bad.push(`${here}：有橫向捲動（面板裡多 ${got.wide}px）`);
         if (m.findings.length) bad.push(`${here}：${m.findings[0].detail}（${m.findings[0].where}）`);
