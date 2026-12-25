@@ -704,6 +704,42 @@ fn waiting_words_become_leftovers_at_the_handoff() {
     assert!(!text.contains("這件已經合併"), "{text}");
 }
 
+/// 不收改檔的派工單（討論、量測、寫文件）：不叫它列檔、不說「已經合併」；交看法的格子寫專案在哪，沒登記的叫它照說明找。
+/// 沒帶這兩欄的派工單照舊。
+#[test]
+fn an_order_without_changes_never_talks_about_files_or_merging() {
+    let brief = |more: serde_json::Value| {
+        let mut b = serde_json::json!({"title": "t", "no_changes": true});
+        b.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        b
+    };
+    let here = "這個專案在使用者電腦上的位置：/srv/shop（只能看，不能改";
+    let nowhere = "這個專案沒有登記位置：要看它的檔時照說明裡寫的路徑找";
+    let at = told(
+        "take",
+        brief(serde_json::json!({"project_at": "/srv/shop"})),
+    );
+    has(&at, &[here, "文字照整格交"]);
+    let bare = told("take", brief(serde_json::json!({})));
+    has(&bare, &[nowhere]);
+    let end = told("handoff", brief(serde_json::json!({})));
+    has(&end, &["這件也沒有要合併的程式"]);
+    assert!(!end.contains(nowhere), "只有交看法的格子寫：{end}");
+    for text in [&at, &bare, &end] {
+        for not in ["files 與文字照整格交", "這件已經合併"] {
+            assert!(!text.contains(not), "不該有「{not}」：{text}");
+        }
+    }
+    let old = told("handoff", serde_json::json!({"title": "t"}));
+    has(&old, &["這件已經合併"]);
+    has(
+        &told("pr", serde_json::json!({"title": "t"})),
+        &["files 與文字照整格交"],
+    );
+}
+
 /// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；
 /// 帶了前面幾格的檔（工人填了檔名）才印那段，檔名照工人給的順序。都沒帶時題目跟改前一字不差。
 #[test]
