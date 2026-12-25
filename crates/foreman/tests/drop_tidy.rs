@@ -1154,6 +1154,15 @@ fn a_lost_starting_point_never_deletes_unpushed_work() {
         assert_eq!(state_of(&s, pr.number), end, "{case}");
         assert!(got.detail.contains(says), "{case}：{got:?}");
     }
+
+    // 開過分支、還沒有提交，只有 AI 那份有沒取回的改動：一樣留著。
+    let s = site("tidy-lost-base-fresh");
+    s.opened(1);
+    ai_writes(&s, "late.txt", "還沒取回的\n");
+    sh_git(&s.control(1), &["update-ref", "-d", "refs/foreman/base"]);
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(s.ai(1).join("late.txt").exists());
 }
 
 /// 紀錄的那張關掉了、同一條分支另開的一張才合併：算合併過，分支不推回去。
