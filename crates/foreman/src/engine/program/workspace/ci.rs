@@ -220,7 +220,6 @@ fn read_diff(text: &str, path: &str, out: &mut CiNote) -> (u64, u64, bool) {
                 (old_at, old_left) = o;
                 (new_at, new_left) = n;
             }
-            // 只認區塊外面的：內容裡寫著同一句的文字檔不算。
             binary |= line.starts_with("Binary files ") && line.ends_with(" differ");
             continue;
         }

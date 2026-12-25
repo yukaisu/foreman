@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { diffLines, dropNotes, oversizeNote, pauseNote, retryNote, riskStop, seenCi, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { ciBlind, diffLines, dropNotes, oversizeNote, pauseNote, retryNote, riskStop, seenCi, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -143,7 +143,7 @@ function checkPanel(p, where) {
     // 不是真時沒有的那兩欄，有的話一定是 true。
     const maybe = (o, k) => { const { [k]: v, ...rest } = o; assert.ok(v === undefined || v === true, `${where}.ci_files ${k}`); return rest; };
     for (const f of c.files) {
-      keysAre(maybe(f, 'main_too'), ['path', 'what', 'add', 'del'], `${where}.ci_files.files`);
+      keysAre(maybe(maybe(f, 'main_too'), 'binary'), ['path', 'what', 'add', 'del'], `${where}.ci_files.files`);
       assert.ok(isStr(f.path) && CI_WHAT.includes(f.what) && isInt(f.add) && isInt(f.del), `${where}.ci_files 的檔 ${f.path}`);
     }
     for (const x of c.hot) {
@@ -414,6 +414,13 @@ test('改動全文：檔名、第幾行起、加的、刪的分得開；內容�
     ['fh', '.github/x.bin'], ['bin', '不是文字檔，看不到內容'],
   ]);
   assert.deepEqual(diffLines(''), []);
+});
+
+test('推上去前看一眼：有看不到內容的檔，全文放不下那行時也看得出來', () => {
+  const bin = 'diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n';
+  assert.equal(ciBlind({ files: [{ binary: true }], diff: '' }), true, '只有檔案清單標了');
+  assert.equal(ciBlind({ files: [{}], diff: bin }), true, '升級前存的：只有全文那一行');
+  assert.equal(ciBlind({ files: [{}], diff: '' }), false);
 });
 
 test('〔看過了，推上去〕〔退回重改〕：面板上的改動跟按鈕要送的是同一份才按得下去', () => {
