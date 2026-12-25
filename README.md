@@ -21,6 +21,7 @@
 | 看控制程式現在幾行 | 控制程式行數 |
 | 在終端機跑巡查，讓工作自己往下走 | 巡查（在前景跑） |
 | 讓巡查開機自己起、被砍掉系統自己起回來 | 巡查（裝成常駐服務） |
+| 工作停下等你、foreman 停了時，在 Google Chat 收到一則通知 | 巡查（停下時送通知到 Google Chat） |
 | 換新版程式之前先試跑，確定新版開得了現在的資料檔 | 巡查（換新版之前先試跑） |
 | 看控制程式怎麼領要做的事、被砍掉怎麼接著走 | 巡查 |
 | 在本機打開新首頁、檢查畫面 | 新首頁 |
@@ -2390,7 +2391,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-program.toml --
 cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tables --db "$DB"
 ```
 
-應該看到開場七行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`、`少了推上 GitHub 前查金鑰，…`（沒給 `--gitleaks` 才有）、`網頁：http://127.0.0.1:7341/`（見〈新首頁〉）與 `沒設定備份放哪，…`（沒給 `--backups` 才有；這裡只是示範，兩行都不用管），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印（電腦擠起來或閒下來時會多印一行）。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：處理待辦 N 毫秒、收工人結果 N 毫秒、其他 N 毫秒；系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
+應該看到開場八行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`、`少了推上 GitHub 前查金鑰，…`（沒給 `--gitleaks` 才有）、`網頁：http://127.0.0.1:7341/`（見〈新首頁〉）、`通知：沒設定；要停下等你時送到 Google Chat，把收訊網址貼進 …`（見〈停下時送通知到 Google Chat〉）與 `沒設定備份放哪，…`（沒給 `--backups` 才有；這裡只是示範，後面三行都不用管），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印（電腦擠起來或閒下來時會多印一行）。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：處理待辦 N 毫秒、收工人結果 N 毫秒、其他 N 毫秒；系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
 
 - `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。選填：只有步驟表用到 `fake-external` 才要給；沒給時走到那一格停下，原因寫 `沒給 --ledger：…用 --ledger <檔> 重開控制程式再按重試`，其他格照走。檔第一次記才建，放它的資料夾要先在。最後一行寫到一半（被砍、斷電）算那次沒寫，下次寫之前切掉；指到的檔最後一行看不出是流水帳寫的（例如打錯指到別的檔），每輪報錯、不動那個檔。
 - `--tables`：開子工作時去哪個資料夾找表。
@@ -2472,7 +2473,7 @@ TABLES="$PWD/examples/tables"
 | 換新版程式 | 照〈換新版之前先試跑〉做：先編、真瀏覽器檢查、驗 Claude Code、試跑、備份，都過了才 `cargo install` 與 `systemctl --user restart foreman` | 試跑印 `過了：可以換成這一版`；重啟後紀錄有 `第 1 輪：接回工人 N 個` |
 | 換流水帳、步驟表、資料檔的位置 | 換掉參數再跑一次 `service install` | 第一行變成 `換好服務檔：…`，控制程式換一支 |
 
-什麼時候系統會把它起回來：被砍掉、當掉、寫資料檔的那一支停了（結束碼 75）都會，1 秒後起。這幾種不起：你用 `systemctl --user stop` 停的；結束碼 2（參數或檔案錯了，重起也一樣錯）；結束碼 3（另一支程式在寫同一個資料檔，例如你在終端機手動跑的 `foreman run`，服務不搶）；結束碼 78（沒有驗過、能用的 Claude Code，重起會先在前景驗、要用額度）。60 秒內起了 5 次就停下不再起，而且**不會通知你**，要自己看 `systemctl --user status foreman`。
+什麼時候系統會把它起回來：被砍掉、當掉、寫資料檔的那一支停了（結束碼 75）都會，1 秒後起。這幾種不起：你用 `systemctl --user stop` 停的；結束碼 2（參數或檔案錯了，重起也一樣錯）；結束碼 3（另一支程式在寫同一個資料檔，例如你在終端機手動跑的 `foreman run`，服務不搶）；結束碼 78（沒有驗過、能用的 Claude Code，重起會先在前景驗、要用額度）。60 秒內起了 5 次也停下不再起。除了你自己停的，停下不再起時會送一則通知到 Google Chat，要先貼好收訊網址（見〈停下時送通知到 Google Chat〉）；沒貼就不會有人說，要自己看 `systemctl --user status foreman`。
 
 拿掉：
 
@@ -2511,6 +2512,55 @@ cargo test --locked -p foreman --test all service_install:: -- --nocapture
 ```
 
 應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 9 passed; 0 failed; 1 ignored`。其中劇本六裝的是叫真的 Claude Code 的服務（用假扮的 `claude`），重起、強制砍、換一支新程式重裝之後，同一把配對鑰匙讀新首頁都還是「已配對、按鈕開著」。
+
+### 停下時送通知到 Google Chat
+
+貼好一個 Google Chat 聊天室的收訊網址（incoming webhook，拿到它的人都能往那個聊天室發訊息）之後，不用開著網頁也知道工作停下來等你。沒貼就完全不送。
+
+1. 在 Google Chat 開一個只有你的聊天室，點聊天室名稱 →〔應用程式與整合〕→〔Webhook〕，取名後複製網址。公司帳號看不到〔Webhook〕的話，是管理員沒開放。
+2. 貼進 foreman 建好的空檔。正式版是這個（其他的看開場印的 `通知：…` 那行寫哪個檔）：
+
+   ```
+   nano ~/.local/share/foreman/foreman.db-chat-webhook
+   ```
+
+   只貼一行網址，存檔。不用重開 foreman。
+3. 10 秒內聊天室應該收到 `foreman 的通知接好了`，當時已經在等你的工作也列在同一則。沒收到就看新首頁頁頂的提醒，或查下面〈沒收到時〉那張表。
+4. 要手機跳出來，把那個聊天室的通知設成所有訊息都通知。
+
+會收到這幾種，都只有工作編號和一句固定的話，沒有標題、內容與原因：
+
+| 什麼時候 | 收到什麼 |
+|---|---|
+| 工作停下等你滿 1 分鐘（新首頁列在「等你」與「沒過」的都算） | `foreman：2 件在等你`，一件一行，例如 `#100512 等你核准計畫` |
+| foreman 當掉、斷電，或停了超過 10 分鐘才開回來 | `foreman 停過，大約 15:02 停、15:03 起來，現在接著做。` |
+| foreman 開著，但超過 2 分鐘沒有往下走 | `foreman 卡住了，從 15:02 起沒動` |
+| foreman 停了，系統也不會再起它（什麼時候會這樣見〈裝成常駐服務〉） | `foreman 停了，不會自己起來，工作都停在原地。…` |
+
+前三種任兩則至少隔 5 分鐘，這段時間發生的合成一則；同一件只說一次，處理完又停下才再說；「停過」一小時最多一則。最後一行的〔打開首頁〕只有在跑 foreman 的那台電腦上點得開。
+
+這些不會送：你自己重開、換新版（10 分鐘內回來）、停在收尾等你談剩下的事、頁頂的其他提醒、整台電腦關著的時候。
+
+不想收了，把那個檔清空存檔。收訊網址不在備份裡，換電腦或還原到別的資料夾要重貼。
+
+「停了，不會自己起來」那則由另一個小服務 `foreman.down.service` 送，`service install` 會一起裝，需要 systemd 254 以上（`systemctl --version` 第一行；更舊的會變成每當掉一次就送一次）。之前就裝好的服務用這行補，`scripts/stage.sh` 換版時會自己補：
+
+```
+~/.cargo/bin/foreman service add-down-notice
+```
+
+應該看到 `補上停了時送通知，已重新載入；還沒重起，重起後生效`；已經補過的印 `已經會在停了時送通知，不動`。
+
+沒收到時：
+
+| 你看到的 | 怎麼辦 |
+|---|---|
+| 頁頂 `Google Chat 的收訊網址用不了：…` | 檔裡只能有一行，要是 `https://chat.googleapis.com/v1/spaces/` 開頭。重貼一次 |
+| 頁頂 `通知送不到 Google Chat：Google Chat 不收（回 404），…` | 網址貼錯，或聊天室那頭刪掉了。照第 1 步重建一個、貼上 |
+| 頁頂 `通知送不到 Google Chat：連不上。…` 或 `等太久沒有回應` | 網路斷了。1、5、30 分鐘後各再試一次，都不行就等下次有新的事一起送 |
+| 頁頂 `通知送不到 Google Chat：這台電腦找不到 curl，…` | 裝 `curl`，再 `systemctl --user restart foreman` |
+| 頁頂 `通知先不送：記「說過哪幾件」的檔寫不進去…` | 先看磁碟是不是滿了（`df -h ~`），寫得進去就自己接著送 |
+| foreman 停了卻沒收到 | `journalctl --user -u foreman.down -n 20` 看原因。那則只試三次，約一分半鐘 |
 
 ### 換新版之前先試跑
 
@@ -2587,7 +2637,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到 `備份好了：` 加備份的位置與幾件工作。**沒做成就停在這一步**，舊的照跑；promote 這時印 `停下：不換：換版前的備份沒做成（原因在上面），正式那套沒動`。
 
-6. 備份好了，先記下要裝的是哪一份，再裝、記下裝的是哪一筆、補上查金鑰與每天備份的啟動參數（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`）、重啟：
+6. 備份好了，先記下要裝的是哪一份，再裝、記下裝的是哪一筆、補上查金鑰與每天備份的啟動參數、停了時送通知的設定（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`、`已經會在停了時送通知，不動`）、重啟：
 
    ```
    sha256sum target/release/foreman > ~/.local/share/foreman/foreman.db.installed-sha256
@@ -2595,12 +2645,13 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
    git rev-parse HEAD > ~/.local/share/foreman/installed-commit
    ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
    ~/.cargo/bin/foreman service add-backups --name foreman --backups /mnt/omo12t/ivan/foreman-backups
+   ~/.cargo/bin/foreman service add-down-notice --name foreman
    systemctl --user restart foreman
    ```
 
    第一行一定要在裝之前。正在跑的工作每做完一格，會比 foreman 的執行檔有沒有被換過；跟這行記下的是同一份就知道是換版，照常往下走。漏了這行、或之後又自己下 `cargo install` 裝了別份，當時在跑的工作會各停一次，寫 `~/.cargo/bin/foreman（內容變了）`：確認是你換的，按〔重試〕。這行沒寫成，promote 印 `停下：不換：要裝哪一份沒記成（原因在上面），正式那套沒動`。
 
-   `add-gitleaks`、`add-backups` 真的改到服務檔時（換備份位置、第一次補參數），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
+   `add-gitleaks`、`add-backups`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
 
 7. 看新版有沒有接回還在跑的工人：
 
@@ -2696,7 +2747,7 @@ scripts/stage.sh setup
 scripts/stage.sh deploy
 ```
 
-資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
 ~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db

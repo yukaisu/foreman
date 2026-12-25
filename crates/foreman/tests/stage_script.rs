@@ -1061,6 +1061,7 @@ fn promote_runs_the_steps_in_order() {
             "foreman service add-backups --name foreman --backups {}",
             s.backups().display()
         ),
+        "foreman service add-down-notice --name foreman".to_string(),
         "systemctl --user restart foreman".to_string(),
     ];
     let mut calls = steps(&r);
@@ -1686,7 +1687,9 @@ fn the_backup_place_is_remembered_and_moved_with_the_list() {
         own.display()
     ));
     assert!(at("cargo install") < add);
-    assert!(add < at("systemctl --user restart stage-foreman"));
+    let restart = at("systemctl --user restart stage-foreman");
+    assert!(add < restart);
+    assert!(at("foreman service add-down-notice --name stage-foreman\n") < restart);
     // setup 要真的 GitHub 與 Claude Code，跑不了：看腳本原文。
     let script = std::fs::read_to_string(s.repo().join("scripts/stage.sh")).unwrap();
     let setup = script.split("cmd_setup() {").nth(1).unwrap();

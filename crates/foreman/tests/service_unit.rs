@@ -241,6 +241,13 @@ fn parse_reads_flags_and_reports_every_mistake() {
             backups: "/disk/b".into(),
         })
     );
+    assert_eq!(
+        parse(&os(&["add-down-notice", "--name", "stage", "--runtime"])),
+        Ok(Cmd::AddDownNotice {
+            name: "stage".to_string(),
+            runtime: true,
+        })
+    );
     match parse(&os(&["install", "--tables", "t", "--backups", "/disk/b"])) {
         Ok(Cmd::Install { backups, .. }) => assert_eq!(backups, Some("/disk/b".into())),
         other => panic!("{other:?}"),

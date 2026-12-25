@@ -14,11 +14,13 @@
 //! （tests/service_install.rs）；Google Chat 那頭的樣子。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod chat_common;
 mod engine_common;
 mod exec_file;
 mod http_common;
 mod store_common;
 
+use chat_common::{Chat, LIMIT, until};
 use engine_common::AI1;
 use foreman::exit;
 use foreman::notify::{self, Times};
@@ -26,13 +28,11 @@ use foreman::store::writer::Writer;
 use foreman::store::{Actor, JobId, Millis};
 use foreman::worker::gate::{Gate, STALL_AFTER};
 use foreman_core::decide::Event;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use store_common::{KID, snapshot_of, temp_dir};
 
@@ -40,98 +40,6 @@ use store_common::{KID, snapshot_of, temp_dir};
 const PRIVATE: &str = "MARKPRIVATE";
 /// 放在收訊網址裡的記號字：除了那個檔，哪裡都不能有。
 const TOKEN: &str = "MARKTOKEN";
-/// 只防卡死：機器忙時起程式要幾秒。
-const LIMIT: Duration = Duration::from_secs(40);
-
-/// 假收件端：收下每一則的字，回現在設定的碼；設成 0 時收了不回。
-struct Chat {
-    at: SocketAddr,
-    code: Arc<AtomicU16>,
-    got: Arc<Mutex<Vec<String>>>,
-}
-
-impl Chat {
-    fn open() -> Chat {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let chat = Chat {
-            at: listener.local_addr().unwrap(),
-            code: Arc::new(AtomicU16::new(200)),
-            got: Arc::default(),
-        };
-        let (code, got) = (Arc::clone(&chat.code), Arc::clone(&chat.got));
-        std::thread::spawn(move || {
-            let mut silent = Vec::new();
-            for s in listener.incoming() {
-                let mut s = s.unwrap();
-                let Some(body) = body_of(&mut s) else {
-                    continue;
-                };
-                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                let code = code.load(Ordering::SeqCst);
-                if code == 0 {
-                    silent.push(s);
-                } else {
-                    let _ = write!(
-                        s,
-                        "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    );
-                }
-                let text = body["text"].as_str().unwrap().to_string();
-                got.lock().unwrap().push(text);
-            }
-        });
-        chat
-    }
-
-    fn url(&self, room: &str) -> String {
-        format!(
-            "http://{}/v1/spaces/{room}/messages?key=k&token={TOKEN}",
-            self.at
-        )
-    }
-
-    fn got(&self) -> Vec<String> {
-        self.got.lock().unwrap().clone()
-    }
-
-    fn wait(&self, n: usize, what: &str) -> Vec<String> {
-        until(
-            what,
-            || self.got().len() >= n,
-            || format!("{:#?}", self.got()),
-        );
-        self.got()
-    }
-}
-
-/// 一個請求的內文：照 `Content-Length` 收滿。連上又斷掉（送的那支被砍）回 `None`。
-fn body_of(s: &mut std::net::TcpStream) -> Option<Vec<u8>> {
-    let (mut all, mut buf) = (Vec::new(), [0; 4096]);
-    loop {
-        let n = s.read(&mut buf).ok().filter(|n| *n > 0)?;
-        all.extend_from_slice(&buf[..n]);
-        let text = String::from_utf8_lossy(&all);
-        let Some(end) = text.find("\r\n\r\n") else {
-            continue;
-        };
-        let len: usize = text[..end]
-            .lines()
-            .find_map(|l| l.strip_prefix("Content-Length: "))
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap();
-        if all.len() >= end + 4 + len {
-            return Some(all.split_off(end + 4));
-        }
-    }
-}
-
-fn until(what: &str, mut ok: impl FnMut() -> bool, why: impl Fn() -> String) {
-    let end = Instant::now() + LIMIT;
-    while !ok() {
-        assert!(Instant::now() < end, "等不到{what}：{}", why());
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
 
 /// 一個現場：資料檔、收件端、`curl` 前面那支記參數的。
 struct Site {
@@ -356,7 +264,7 @@ fn stopped_jobs_are_told_once_without_their_words() {
         let w = s.writer();
         (s.at_gate(&w), s.failed(&w))
     };
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     let fm = s.run(300);
     let got = s.chat.wait(1, "第一則");
     // 兩件誰先列照資料檔的順序；內容除了這幾句沒有別的。
@@ -385,12 +293,12 @@ fn stopped_jobs_are_told_once_without_their_words() {
 #[test]
 fn the_webhook_never_shows_up_anywhere() {
     let s = Site::new("secret");
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     let fm = s.run(300);
     s.chat.wait(1, "接好了");
 
     s.chat.code.store(404, Ordering::SeqCst);
-    s.paste(&s.chat.url("B"));
+    s.paste(&s.chat.url("B", TOKEN));
     s.wait_alert("被拒收的提醒", |a| {
         a.is_some_and(|a| a.contains("回 404"))
     });
@@ -414,7 +322,7 @@ fn the_webhook_never_shows_up_anywhere() {
     assert!(health.contains("收訊網址用不了"), "{health}");
 
     s.chat.code.store(200, Ordering::SeqCst);
-    s.paste(&s.chat.url("C"));
+    s.paste(&s.chat.url("C", TOKEN));
     s.wait_alert("換好網址收掉提醒", |a| a.is_none());
     assert_eq!(s.leaks(TOKEN), Vec::<String>::new(), "這幾處看得到收訊網址");
     // 記參數的那支真的有被叫到，上面那句才算數。
@@ -437,7 +345,7 @@ fn without_a_webhook_nothing_is_sent_until_one_is_pasted() {
     assert!(!s.beside("-notify.json").exists(), "沒網址也記了");
     assert!(!s.dir.join("curl-args").exists(), "沒網址也叫了 curl");
 
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     let got = s.chat.wait(1, "貼上之後的那則");
     assert!(
         got[0].starts_with("foreman 的通知接好了\nforeman：1 件在等你\n")
@@ -458,7 +366,7 @@ fn without_a_webhook_nothing_is_sent_until_one_is_pasted() {
 fn a_silent_receiver_holds_nothing_up_and_a_broken_one_gets_four() {
     let s = Site::new("silent");
     s.chat.code.store(0, Ordering::SeqCst);
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     let fm = s.run(1_000);
     s.chat.wait(1, "收了不回的那則");
     let demo =
@@ -474,7 +382,7 @@ fn a_silent_receiver_holds_nothing_up_and_a_broken_one_gets_four() {
 
     let s = Site::new("broken");
     s.chat.code.store(500, Ordering::SeqCst);
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     let fm = s.run(1_000);
     s.chat.wait(4, "試滿四次");
     quiet();
@@ -488,7 +396,7 @@ fn a_silent_receiver_holds_nothing_up_and_a_broken_one_gets_four() {
 #[test]
 fn crashes_are_counted_and_your_own_restart_is_not() {
     let s = Site::new("crash");
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     let fm = s.run(300);
     s.chat.wait(1, "接好了");
     // 等送成功記進檔，不然下一次起來會再說一次「接好了」。
@@ -516,7 +424,7 @@ fn crashes_are_counted_and_your_own_restart_is_not() {
 fn when_the_record_cannot_be_written_nothing_is_sent() {
     let s = Site::new("unwritable");
     let gate = s.at_gate(&s.writer());
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     // 那個名字被一個資料夾占著：改名蓋不過去。
     let blocked = s.beside("-notify.json");
     std::fs::create_dir(&blocked).unwrap();
@@ -541,7 +449,7 @@ fn later() -> Millis {
 #[test]
 fn a_stuck_patrol_is_told_once() {
     let s = Site::new("stuck");
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     let writer = s.writer();
     let gate = Gate::new(true);
     gate.round_done(foreman::cmd_job::now());
@@ -612,7 +520,7 @@ fn down_is_told_once_and_only_when_it_is_really_down() {
         (exit::OK, String::new(), 0),
         "沒網址"
     );
-    s.paste(&s.chat.url("A"));
+    s.paste(&s.chat.url("A", TOKEN));
     // 換版重起、有人自己另外開著一支：都不是停了。
     assert_eq!(notify_down(&s, "active").0, exit::OK);
     assert_eq!(notify_down(&s, "activating").0, exit::OK);
