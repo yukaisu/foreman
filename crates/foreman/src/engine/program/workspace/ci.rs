@@ -8,7 +8,6 @@
 
 use super::CI_DIR;
 use crate::cmd_job::text::plain;
-use crate::outbound::diff::EMPTY_TREE;
 use crate::store::said::TextRow;
 use crate::workspace::git::Git;
 use crate::workspace::{REF_BASE, REF_MERGING, changed_paths, lossy, read_ref};
@@ -67,6 +66,9 @@ pub struct CiFile {
     /// 這件開始之後主分支也改過這個檔。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main_too: bool,
+    /// git 當成二進位檔、不列內容。全文放不下時那一行可能不在 `diff` 裡，卡片靠這欄說「有檔看不到內容」。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binary: bool,
 }
 
 /// 一行要留意的：哪個檔、第幾行（拿掉的是舊檔的行號）、原文、是不是拿掉的。
@@ -161,24 +163,15 @@ pub fn note(control: &Path, main: &str) -> Result<CiNote, String> {
         cut_lines: 0,
     };
     for f in &files {
-        // 屬性從空的樹讀，同 `outbound/diff.rs`：repo 裡的 `.gitattributes` 寫 `-diff` 時，git 只說「二進位檔不同」，
-        // 卡上就看不到改了什麼。拿掉 tests/ci_look.rs 會紅。
-        let text = Git::local(control)
-            .arg(format!("--attr-source={EMPTY_TREE}"))
-            .args([
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-            ])
+        // `Git::content` 不看 repo 的 `.gitattributes`：寫 `-diff` 時 git 只說「二進位檔不同」，卡上就看不到改了什麼。
+        let text = Git::content(control, &["diff"])
             .arg(range(main))
             .arg("--")
             .arg(OsStr::from_bytes(&f.path))
             .run()?
             .stdout;
         let path = lossy(&f.path);
-        let (add, del) = read_diff(&String::from_utf8_lossy(&text), &path, &mut out);
+        let (add, del, binary) = read_diff(&String::from_utf8_lossy(&text), &path, &mut out);
         out.files.push(CiFile {
             what: match f.letter {
                 'A' => "added",
@@ -189,6 +182,7 @@ pub fn note(control: &Path, main: &str) -> Result<CiNote, String> {
             add,
             del,
             main_too: theirs.contains(&f.path),
+            binary,
             path,
         });
     }
@@ -208,10 +202,10 @@ fn main_changed(control: &Path, main: &str) -> Result<Vec<Vec<u8>>, String> {
     Ok(out.nul_split())
 }
 
-/// 讀一個檔的改動：全文接進 `out.diff`（滿了就只數行）、挑出留意的行，回加了幾行、刪了幾行。
+/// 讀一個檔的改動：全文接進 `out.diff`（滿了就只數行）、挑出留意的行，回加了幾行、刪了幾行、是不是二進位檔。
 /// 哪一行是內容照 `@@` 寫的行數數，不看開頭的字：內容自己也可能以 `--- `、`+++ ` 開頭。
-fn read_diff(text: &str, path: &str, out: &mut CiNote) -> (u64, u64) {
-    let (mut add, mut del) = (0, 0);
+fn read_diff(text: &str, path: &str, out: &mut CiNote) -> (u64, u64, bool) {
+    let (mut add, mut del, mut binary) = (0, 0, false);
     // 這一段還剩幾行舊的、幾行新的，與下一行的行號。
     let (mut old_left, mut new_left, mut old_at, mut new_at) = (0u64, 0u64, 0u64, 0u64);
     for line in text.split_terminator('\n') {
@@ -226,6 +220,7 @@ fn read_diff(text: &str, path: &str, out: &mut CiNote) -> (u64, u64) {
                 (old_at, old_left) = o;
                 (new_at, new_left) = n;
             }
+            binary |= line.starts_with("Binary files ") && line.ends_with(" differ");
             continue;
         }
         let (at, gone) = match line.as_bytes().first() {
@@ -265,7 +260,7 @@ fn read_diff(text: &str, path: &str, out: &mut CiNote) -> (u64, u64) {
             }
         }
     }
-    (add, del)
+    (add, del, binary)
 }
 
 /// 一段的起點與行數。

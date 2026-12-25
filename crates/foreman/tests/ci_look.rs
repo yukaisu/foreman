@@ -160,6 +160,25 @@ fn a_change_too_big_is_cut_at_a_whole_line_and_still_scanned_to_the_end() {
     assert_eq!(n.files[0].add, (many + MAX_HOT + 3) as u64);
 }
 
+/// 前面的檔就把全文放滿了，後面二進位檔那一行放不進去：檔案清單還是標得出它看不到內容。
+#[test]
+fn a_binary_file_after_a_too_big_one_is_still_marked() {
+    let s = with_old("ci-big-bin");
+    let big = format!("# {}\n", "長".repeat(30)).repeat(MAX_DIFF / 90 + 50);
+    write(&s, ".github/a.yml", big.as_bytes());
+    write(&s, ".github/z.bin", &[0u8, 159, 146, 150, 0, 1]);
+    collect(&s, 3);
+    let got = look(&s);
+    assert!(
+        !got.diff.contains("Binary files"),
+        "這支要試的是放不下的情況"
+    );
+    let marked: Vec<(&str, bool)> = (got.files.iter())
+        .map(|f| (f.path.as_str(), f.binary))
+        .collect();
+    assert_eq!(marked, [(".github/a.yml", false), (".github/z.bin", true)]);
+}
+
 /// repo 裡的 `.gitattributes` 叫 git 不要列內容（AI 加的、本來就有的、放在 `.github/` 裡的）：卡上照樣列得出改了什麼。
 #[test]
 fn attributes_in_the_repo_cannot_hide_the_change() {

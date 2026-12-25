@@ -6,7 +6,7 @@
 //!   兩個的（衝突解完那顆、放棄時接舊份那顆）：`show --remerge-diff -U0`，只列「AI 解衝突時寫的、跟自動合併結果不一樣的」；
 //!   12-21 實測 git 2.43：解衝突那行、同一顆另加在檔尾的行、同一顆新加的檔都列成 `+`。
 //!   三個以上的 `--remerge-diff` 什麼都不列：回錯、不當成沒東西（控制程式自己不會做出這種，別人推的會）。
-//! - 屬性一律從空的樹讀（`--attr-source`）：AI 在 repo 裡放 `.gitattributes` 寫 `-diff`，不會把文字檔變成「二進位、不列內容」。
+//! - 走 `Git::content`（屬性從空的樹讀）：AI 在 repo 裡放 `.gitattributes` 寫 `-diff`，不會把文字檔變成「二進位、不列內容」。
 //!   真的二進位檔（git 自己判的）只有「Binary files differ」，內容不查（README 擋不住那節）。
 //! - 檔名另跑一次同一種 diff 的 `--name-only -z`：二進位檔、空檔在 `-p` 的輸出裡沒有 `+++` 那行，檔名只能從這裡拿；
 //!   `-z` 不加引號，怪字元的檔名也原樣拿到。
@@ -18,9 +18,6 @@ use crate::engine::program::github::have;
 use crate::workspace::git::Git;
 use crate::workspace::{lossy, parents};
 use std::path::Path;
-
-/// git 內建的空樹。
-pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// 範圍裡的提交（新的在前）。`not` 是要排除的那幾個 ref 或提交，不在控制程式那份的先拿掉。
 pub fn commits(control: &Path, tip: &str, not: &[String]) -> Result<Vec<String>, String> {
@@ -66,24 +63,16 @@ pub fn pieces_of(control: &Path, commit: &str) -> Result<Vec<Piece>, String> {
             "提交 {short} 一次合了三條以上的分支，讀不出多了什麼，要把它從分支拿掉才查得完"
         ));
     }
-    let attr = format!("--attr-source={EMPTY_TREE}");
     // 兩個上一個的：只看解衝突時寫的；一個上一個的：跟上一顆比。`-p` 拿內容、`--name-only -z` 拿檔名。
     let diff = |format: &[&str]| -> Result<Vec<u8>, String> {
-        let mut cmd = Git::local(control).arg(attr.as_str());
-        cmd = if ps.len() >= 2 {
-            cmd.args(["show", "--remerge-diff", "--format="])
+        let sub: &[&str] = if ps.len() >= 2 {
+            &["show", "--remerge-diff", "--format="]
         } else {
-            cmd.args(["diff-tree", "-r", "--root", "--no-commit-id"])
+            &["diff-tree", "-r", "--root", "--no-commit-id"]
         };
-        Ok(cmd
+        Ok(Git::content(control, sub)
             .args(format)
-            .args([
-                "--no-renames",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                commit,
-            ])
+            .arg(commit)
             .run()?
             .stdout)
     };
