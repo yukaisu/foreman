@@ -1071,6 +1071,51 @@ fn ui_shots_changing_your_mind_later_reaches_the_reviewer_too() {
     );
 }
 
+/// 改完成條件也是改主意，照時間排在早先那句後面：看圖那關改的，與審程式填「看不出來」停下後改的。
+/// 不印的話，題目叫 AI 拿早先那句蓋過他剛改的條件，第二種會一直停在同一個地方。
+#[test]
+fn ui_shots_changed_criteria_come_after_what_you_said_before() {
+    const NEW: &str = "搜尋頁看得到那行說明";
+    let say =
+        |why: &str| format!("- {WORDS}\n- 把完成條件改成「{NEW}」，原因：{why}\n這些話優先於");
+    for unsure in [false, true] {
+        let mut one = drawing(None);
+        let mut r = rig(
+            &format!("ui-criteria-{unsure}"),
+            Some(&["web/"]),
+            move |o| {
+                let mut a = one(o);
+                if unsure && o.step_name == "code-review" && o.entry == 1 {
+                    a.verdict = Some(Verdict::CantTell);
+                }
+                a
+            },
+        );
+        let job = r.started();
+        r.until_gate(job, "mockup-ok");
+        r.press(job, "B18", json!({"text": WORDS}));
+        r.until_gate(job, "mockup-ok");
+        let change = json!({"items": [NEW], "reason": "還是要"});
+        if !unsure {
+            r.press(job, "B71", change.clone());
+        }
+        r.press(job, "B17", Value::Null);
+        if unsure {
+            let stop = r.stop(job).expect("看不出來要停下").0;
+            assert_eq!(stop, "code-review");
+            r.press(job, "B71", change);
+            r.press(job, "B21", Value::Null);
+        }
+        r.until_gate(job, "approve-merge");
+        let last = r.times("code-review") as u32;
+        let text = r.asked("code-review", last);
+        assert!(text.contains(&say("還是要")), "{unsure}：{text}");
+        if !unsure {
+            assert!(r.asked("implement", 1).contains(&say("還是要")));
+        }
+    }
+}
+
 /// 拍圖的 AI 問的題，答案也給寫程式與審程式的：只有拍圖的看得到的話，它不改程式，選了也沒人照做就自己合。沒畫示意圖的也一樣。
 #[test]
 fn ui_shots_answer_to_the_photographer_reaches_the_coder_and_the_reviewer() {

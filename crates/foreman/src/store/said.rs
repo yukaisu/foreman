@@ -335,7 +335,7 @@ impl Reader {
     /// 小修示意圖那關是不是使用者自己按過的，與他中途說過的話，照時間排。
     ///
     /// 從第一次走到畫示意圖（或拍改完的畫面）那格算起，到現在為止：各關退回時寫的、任何一格的 AI 讀到的〔對話〕、
-    /// 答 AI 問的題。一格的 AI 讀了就算送到，之後的格子不會再收到，所以要由派工單印給實作與審程式；
+    /// 答 AI 問的題、改完成條件時寫的。一格的 AI 讀了就算送到，之後的格子不會再收到，所以要由派工單印給實作與審程式；
     /// 只收畫圖那段的話，後來改口的那句不在裡面，審程式會照舊的那句退回。題目到期照預設的不是他說的，不算。
     /// 照格子的樣子認（交圖的 AI 格子、問 `mockup` 的關卡），不照名字：換版後名字可能不同。
     pub fn mockup_talk(&self, row: &JobRow) -> Result<MockupTalk, StoreError> {
@@ -357,6 +357,11 @@ impl Reader {
             }
             Note::Rejected { note, .. } if from.is_some() => {
                 said.push((h.at, note.clone()));
+            }
+            // 改條件也是改主意：不照時間排進來，早先那句會蓋過他後來親手改的條件。
+            Note::CriteriaChanged { items, why, .. } if from.is_some() => {
+                let items = items.join("」「");
+                said.push((h.at, format!("把完成條件改成「{items}」，原因：{why}")));
             }
             Note::GrantPassed { step, .. } if gate(table, *step) => by_grant = true,
             Note::Approved { step } if gate(table, *step) => {

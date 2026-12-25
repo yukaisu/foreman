@@ -454,6 +454,7 @@ fn shot(name: &str, first: &[&str], fix: &[&str]) -> (Finish, String) {
         put("phone-desktop.png", 390, 5);
         put("page.png", 390, 6);
         put("phone-drawn.png", 390, 7);
+        put("drawn-copy.png", 390, 7);
         put("desktop-drawn.png", 1280, 8);
         put("foreman-from-user/kept/phone.png", 390, 9);
         put("old/phone.png", 390, 10);
@@ -572,6 +573,22 @@ fn ui_shots_same_as_the_drawing_are_taken_once_more() {
     assert!(asked.contains("跟示意圖是同一張"), "{asked}");
     assert_eq!(f.outcome, Outcome::Passed { children: None });
     assert_eq!(names(&f), list);
+}
+
+/// 檔名也不對的那張：改了名再交是同一張，擋過一次了，收。
+#[test]
+fn ui_shots_same_as_the_drawing_count_after_a_rename() {
+    let (f, asked) = shot(
+        "shots-renamed",
+        &["drawn-copy.png", "Desktop.PNG"],
+        &["phone-drawn.png"],
+    );
+    assert!(
+        asked.contains("跟示意圖是同一張") && asked.contains("檔名要有 phone"),
+        "{asked}"
+    );
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert_eq!(names(&f), ["Desktop.PNG", "phone-drawn.png"]);
 }
 
 /// 補交時才第一次拿示意圖來充數的照擋：它還沒重拍過。

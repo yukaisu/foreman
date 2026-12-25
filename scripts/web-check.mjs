@@ -3286,10 +3286,11 @@ async function checkTryout(browser, srvUrl) {
   await add(at('normal'), '看示意圖時改完成條件', async (page) => {
     const bad = [];
     const SAYS = '完成條件第 1 條要改：分享按鈕放右上比較好按。';
+    let locked = true;
     await page.route('**/api/home*', async (r) => {
       const res = await r.fetch();
       const body = await res.json();
-      (body.snapshot ?? body).jobs.find((j) => j.id === 414).buttons.B71 = { can: true, check: { criteria: 1 } };
+      if (locked) (body.snapshot ?? body).jobs.find((j) => j.id === 414).buttons.B71 = { can: true, check: { criteria: 1 } };
       await r.fulfill({ response: res, json: body });
     });
     await page.route('**/api/panel?*', async (r) => {
@@ -3322,6 +3323,11 @@ async function checkTryout(browser, srvUrl) {
       }))) return bad;
       if (sent?.action !== 'criteria_edit' || sent.job !== 414 || sent.input?.items?.join() !== '分享按鈕在右上' || sent.input.reason !== '看圖改了主意') bad.push(`寬 ${width}：送出的是 ${JSON.stringify(sent)}`);
     }
+    // 一般工作這關還沒鎖條件（沒有 B71）：那句是 AI 寫給程式的，不放。
+    locked = false;
+    await page.goto(at('normal'));
+    if (!(await waitReady(page)) || !(await openJob(page, 414))) return [...bad, '沒有〔改完成條件〕時 414 的面板沒打開'];
+    if ((await page.textContent('#panel .pb')).includes(SAYS)) bad.push('一般工作看示意圖那張卡也放了 AI 說的那句');
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });

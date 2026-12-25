@@ -169,15 +169,16 @@ fn shots(order: &Order, form: &FormSaid, work: &Path, retaken: &[String], out: &
     for said in &form.mockups {
         let one = this_run(order, work, said).and_then(|()| {
             let (i, bytes) = image(work, said)?;
-            let phone = is_phone(&i.name)?;
-            if !names.insert(i.name.clone()) {
-                return Err("檔名跟另一張重複".to_string());
-            }
             // 做得跟示意圖一模一樣的，重拍還是同一個檔：擋一次、請 AI 確認拍的是改完的程式，同一張再交就收。
+            // 排在看檔名前面：檔名也不對的那張，改名再交時才認得出擋過了。
             // 補交時才第一次拿出來的照擋：還沒重拍過。
             if drawn.contains(&i.sha) && !retaken.contains(&i.sha) {
                 same.push(i.sha);
                 return Err("跟示意圖是同一張：確認畫面跑的是改完的程式，重拍一次再交".to_string());
+            }
+            let phone = is_phone(&i.name)?;
+            if !names.insert(i.name.clone()) {
+                return Err("檔名跟另一張重複".to_string());
             }
             if !phone && i.w < DESKTOP_MIN {
                 return Err(format!("只有 {} 像素寬，桌機那張至少要 {DESKTOP_MIN}", i.w));
