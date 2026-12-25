@@ -381,7 +381,7 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .msg{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin-bottom:6px}
 .msg.me{background:var(--selbg)}
 .msg>.ic{margin-top:3px}
-.msg .tx{overflow-wrap:anywhere}
+.msg .tx{white-space:pre-wrap;overflow-wrap:anywhere}
 .shots{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.4fr);grid-auto-flow:dense;gap:8px}   /* 合併卡「改完的畫面」：手機一欄、桌機一欄 */
 .shots .shot-ph{grid-column:1}
 .shots .shot-dt{grid-column:2}

@@ -2379,6 +2379,38 @@ async function checkFixes(browser, srvUrl, doc) {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });
+  // 〔對話〕的字照原文換行（寬 1000、390）：AI 的分段、條列不擠成一段；頭尾的空行拿掉，短句不會上下空一塊。
+  // 416 的面板多塞兩句再畫，不改假資料。innerText 照畫出來的樣子給字，換行被併掉會讀成一行。
+  await add(at('normal'), '對話照原本換行', async (page) => {
+    const bad = [];
+    const LONG = `兩個做法，我建議第一個。\n\n- 每小時抓一次庫存\n  縮排的補充也留著\n- 點下去再查：https://example.com/${'abcdefghij'.repeat(30)}\n\n要照第一個做嗎？`;
+    await page.route('**/api/panel?*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const chat = (body.panel ?? body).chat;
+      const at = chat?.[0]?.at;
+      chat?.push({ who: 'ai', at, text: `\n\n${LONG}\n\n`, read: true, settled: false }, { who: 'you', at, text: '\n好\n\n\n', read: true, settled: false });
+      await r.fulfill({ response: res, json: body });
+    });
+    for (const width of [1000, 390]) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto(at('normal'));
+      if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, `寬 ${width}：416 的面板沒打開`];
+      await page.click('#panel [data-tab="chat"]');
+      const got = await page.$$eval('#panel .pb .msg', (els) => els.slice(-2).map((e) => {
+        const tx = e.querySelector('.tx');
+        return { text: tx.innerText, lines: Math.round(tx.getBoundingClientRect().height / parseFloat(getComputedStyle(tx).lineHeight)) };
+      }));
+      if (got[0]?.text !== LONG) bad.push(`寬 ${width}：AI 那段畫成 ${JSON.stringify(got[0]?.text)}`);
+      if (got[1]?.text !== '好' || got[1]?.lines !== 1) bad.push(`寬 ${width}：一個字的短句畫成 ${JSON.stringify(got[1])}`);
+      // 面板裡面自己會捲（.pb），字太寬時整頁寬度不變，兩層都要量。
+      const wide = await page.$eval('#panel .pb', (e) => e.scrollWidth - e.clientWidth);
+      if (wide > 0 || (await measure(page)).hscroll) bad.push(`寬 ${width}：對話有橫向捲動（面板裡多 ${wide}px）`);
+      await shot(page, `chat-lines-${width}`);
+    }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
   // 清資料夾那格問過 GitHub（寬 1000、500）：說還沒合併的給〔重試〕〔放棄〕、放棄按得到送出；問不到的給〔先不清〕、沒有〔放棄〕。
   // 兩張都不寫「程式已經合併」，原因全文看得到。
   await add(at('from-store'), '清資料夾前問過 GitHub', async (page) => {

@@ -1144,6 +1144,7 @@ function actionFoot(job, ctx, entry = null) {
 // ---- 對話 ----
 
 // 你說的那句 AI 還沒讀到（`read` 是 false）時，下面多一行它什麼時候會讀到（照這件的 `ai.chat_mode`），一般字色。
+// 字照原文換行（now.css 的 `.msg .tx`），頭尾的空行拿掉：不然一句短話上下會空一大塊。
 function chatBody(chat, ctx, job) {
   const list = objects(chat);
   if (!list.length) return hint('還沒講過話。');
@@ -1152,7 +1153,7 @@ function chatBody(chat, ctx, job) {
     icon(m.who === 'you' ? 'me' : 'chat', m.who === 'you' ? 'plain' : 'run'),
     h('div', {},
       h('div', { class: 'l1' }, h('span', { class: 'hd' }, m.who === 'you' ? '你' : '這件的 AI'), h('span', { class: 'right' }, h('span', { class: 'n' }, clock(m.at, ctx.tz)))),
-      h('div', { class: 'tx' }, m.text),
+      h('div', { class: 'tx' }, String(m.text ?? '').replace(/^\s*\n/, '').trimEnd()),
       m.who === 'you' && m.settled ? h('div', { class: 'tx' }, '你說這句不用了，不會再交給 AI') : m.who === 'you' && m.read === false && unread ? h('div', { class: 'tx' }, unread) : null)));
 }
 
