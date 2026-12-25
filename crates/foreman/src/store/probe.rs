@@ -61,6 +61,8 @@ pub enum CheckState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCheck {
     pub state: CheckState,
+    /// 登記了檢查腳本沒有：沒有的查了也不會過，叫人去查沒有用。
+    pub has_checks: bool,
     pub last: Option<LastProbe>,
 }
 
@@ -82,11 +84,14 @@ pub enum ProbeNow {
 
 /// 讀一個專案查得怎樣；沒登記回 `None`。寫入的交易與唯讀的連線共用。
 pub fn read(conn: &Connection, name: &str) -> Result<Option<ProjectCheck>, StoreError> {
-    let sql = "SELECT check_state, check_found, check_at FROM projects WHERE name = ?1";
-    let row: Option<(Option<String>, Option<String>, Option<Millis>)> = conn
-        .query_row(sql, [name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    type Row = (Option<String>, Option<String>, Option<Millis>, bool);
+    let sql = "SELECT check_state, check_found, check_at, checks IS NOT NULL FROM projects WHERE name = ?1";
+    let row: Option<Row> = conn
+        .query_row(sql, [name], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .optional()?;
-    let Some((state, found, at)) = row else {
+    let Some((state, found, at, has_checks)) = row else {
         return Ok(None);
     };
     let at = at.unwrap_or_default();
@@ -102,6 +107,7 @@ pub fn read(conn: &Connection, name: &str) -> Result<Option<ProjectCheck>, Store
     };
     Ok(Some(ProjectCheck {
         state,
+        has_checks,
         last: last_probe(conn, name)?,
     }))
 }
@@ -168,6 +174,9 @@ pub fn not_ready(name: &str, check: &ProjectCheck, table: &Table) -> Option<Stri
             l.job
         ),
         (CheckState::Failed { .. }, None) => format!("專案 {name} 查過、還不能開工作"),
+        (CheckState::Unknown, None) if !check.has_checks => {
+            format!("專案 {name} 沒登記檢查腳本，開不了改程式的工作（討論、量測這類照樣開得了）")
+        }
         (CheckState::Unknown, None) => format!("專案 {name} 還沒查過跑不跑得起來"),
     })
 }

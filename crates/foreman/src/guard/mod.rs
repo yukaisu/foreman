@@ -126,14 +126,15 @@ pub struct Place {
     /// 沒人動時內容不會變、可以拿來比對有沒有被改；資料檔這種一直在變的是 `false`。不代表重不重要。
     #[serde(default)]
     pub steady: bool,
-    /// 底下這幾處不算（AI 自己的資料夾）；只有 `machine::for_run` 填。
+    /// 底下這幾處不算（AI 自己的資料夾）；只有 `machine::spare_work` 填。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub except: Vec<PathBuf>,
     /// 同一個資料夾裡、名字以它開頭的也算（資料檔旁邊那一組、登入檔的副本）。
     #[serde(default)]
     pub prefix: bool,
-    /// 只比寫的那個路徑，不去看它真的在哪（`files::roots`）。只有放備份的資料夾用：那顆硬碟卡住時，
-    /// 去看一眼就會讓派工與 AI 的每個動作跟著卡。代價：給的是捷徑的話，直接寫真的位置擋不到。
+    /// 只比寫的那個路徑，不去看它真的在哪（`files::roots`）。放備份的資料夾與登記的專案用：那顆硬碟卡住時，
+    /// 去看一眼就會讓派工與 AI 的每個動作跟著卡。代價：給的是捷徑的話，直接寫真的位置擋不到
+    /// （專案登記時已經換成真的位置，之後搬走、原處改成捷徑才會）。AI 寫的那個路徑照樣跟著捷徑看。
     #[serde(default)]
     pub literal: bool,
 }
@@ -184,7 +185,7 @@ impl Place {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardSpec {
     /// 受保護的位置；控制程式組派工單時放（`worker/watch.rs` 的 `guard_places`：程式裡的、開場算好的、誘餌登入的資料夾、設定檔所在資料夾、
-    /// 本機清單，再由 `machine::for_run` 接上 AI 資料夾裡那幾樣）。
+    /// 本機清單，再由 `machine::for_run` 接上 AI 資料夾裡那幾樣；`guard_spec` 最後接登記的教訓檔與專案資料夾）。
     pub places: Vec<Place>,
     /// 起 AI 後等它確認「會先問」最多多久（毫秒）；沒寫是 `worker/run.rs` 的預設。只有測試寫短。
     #[serde(default, skip_serializing_if = "Option::is_none")]
