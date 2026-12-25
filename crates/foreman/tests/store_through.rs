@@ -200,6 +200,8 @@ struct How {
     guarded: &'static str,
     outside: bool,
     others: usize,
+    /// 其中前幾個審過了。
+    seen: usize,
     /// PR 那一版是控制程式自己最後做出來的。
     latest: bool,
     /// 使用者在〔對話〕說了一句，沒有 AI 讀到。
@@ -212,6 +214,7 @@ const FINE: How = How {
     guarded: "",
     outside: false,
     others: 0,
+    seen: 0,
     latest: true,
     said: false,
 };
@@ -256,6 +259,8 @@ fn pr(how: &How, state: &str) -> PrSaid {
     let other = |n: usize| OtherCommit {
         sha: format!("{n:040}"),
         title: "別人推的".to_string(),
+        seen: n < how.seen,
+        files: Vec::new(),
     };
     PrSaid {
         number: 7,
@@ -485,6 +490,19 @@ fn one_press_goes_from_the_plan_to_the_merge_and_only_stops_at_the_direction() {
     assert!(passed(&w, off).is_empty());
 }
 
+/// 別人推的提交都收進來審過了，而且是最新那一版：照樣自己合。
+#[test]
+fn commits_from_others_that_were_reviewed_do_not_stop_the_merge() {
+    let mut w = World::empty("through_seen");
+    let how = How {
+        others: 2,
+        seen: 2,
+        ..FINE
+    };
+    let id = begin(&mut w, "seen", FULL, true, "land", &how);
+    running(&w, id, "land");
+}
+
 /// 每一種關卡各自過不過。
 #[test]
 fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
@@ -587,6 +605,18 @@ fn nine_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other
             UiNotSeen,
         ),
         ("別人推的", FULL.into(), bad(|h| h.others = 1), Others),
+        (
+            "別人推的只審過一個",
+            FULL.into(),
+            bad(|h| (h.others, h.seen) = (2, 1)),
+            Others,
+        ),
+        (
+            "別人推的都審過、分支被倒回舊版",
+            FULL.into(),
+            bad(|h| (h.others, h.seen, h.latest) = (2, 2, false)),
+            NotLatest,
+        ),
         (
             "不是最新",
             FULL.into(),

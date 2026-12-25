@@ -36,7 +36,8 @@ use super::{
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
 use crate::store::{
-    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, StoreError, chat, grant_head_current,
+    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, OtherCommit, StoreError, chat,
+    grant_head_current,
 };
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
@@ -569,7 +570,7 @@ pub enum ThroughStop {
     LookFirst(String),
     /// 改到畫面，開工前卻說不用畫示意圖：使用者答應時卡上沒說要動版面，到這裡一眼都沒看過。
     UiNotSeen,
-    /// PR 裡有不是控制程式推的提交。
+    /// PR 裡有不是控制程式推的提交，而且有一個還沒審過（`OtherCommit::seen`）；讀不懂也算。
     Others,
     /// 使用者在〔對話〕說的話還沒有 AI 讀到（審查的格子不收，見 `foreman_core::said::reviews`）。
     WordsWaiting,
@@ -665,8 +666,10 @@ pub fn through_stop(
     let Some((others, latest)) = mergeable(conn, job)? else {
         return Ok(None);
     };
-    let clean = serde_json::from_str::<Vec<serde_json::Value>>(&others).is_ok_and(|l| l.is_empty());
-    // 排最前面：先講別的，你會照那句去看，按下去合到的卻是舊版。有別人的提交時走到最後回 `Others`。
+    // 沒有別人的提交，或每個都收進來審過了。
+    let clean =
+        serde_json::from_str::<Vec<OtherCommit>>(&others).is_ok_and(|l| l.iter().all(|c| c.seen));
+    // 排最前面：先講別的，你會照那句去看，按下去合到的卻是舊版。有沒審過的別人的提交時走到最後回 `Others`。
     if clean && !latest {
         return Ok(Some(ThroughStop::NotLatest));
     }

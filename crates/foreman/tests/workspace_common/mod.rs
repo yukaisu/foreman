@@ -173,6 +173,8 @@ impl Site {
                 title: format!("工作 {job} 的標題"),
                 pr: None,
                 staging: None,
+                take_in: false,
+                no_judging: false,
                 github: None,
             }),
             outbound: Some(fake_gitleaks::spec(&self.gitleaks())),
@@ -351,6 +353,7 @@ impl Site {
     /// 同上，指定檔案內容與提交說明。
     pub fn push_other_with(&self, b: &str, file: &str, text: &str, message: &str) -> String {
         let tmp = self.other_clone(b, file);
+        std::fs::create_dir_all(tmp.join(file).parent().unwrap()).unwrap();
         std::fs::write(tmp.join(file), text).unwrap();
         self.push_from(&tmp, b, message)
     }

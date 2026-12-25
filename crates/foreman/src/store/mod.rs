@@ -1186,12 +1186,19 @@ pub struct LocalRed {
     pub re_registered: bool,
 }
 
-/// PR 裡一個不是控制程式推的提交：沒經過程式審查，也沒經過推上去前那道金鑰檢查（怎麼認見 `engine/program/github/others.rs`）。
+/// PR 裡一個不是控制程式推的提交：沒經過推上去前那道金鑰檢查，審過沒看 `seen`（怎麼認見 `engine/program/github/others.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtherCommit {
     pub sha: String,
     /// 提交說明的第一段，最多 200 個字。外面來的文字，只能當純文字顯示。
     pub title: String,
+    /// 已經收進控制程式那份、重新取回過，之後一定走過審程式才回得到合併（怎麼算見 `github/others.rs` 檔頭）。
+    /// 沒寫（舊資料、不會收的表）當沒審過。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seen: bool,
+    /// 改到哪些檔（跟第一個上一個比，最多 20 個，控制字元換成空白；兩個上一個的留空）。只給題目用。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// 一次「這件工作發生了一件事」。

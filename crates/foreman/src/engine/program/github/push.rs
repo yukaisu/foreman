@@ -5,6 +5,9 @@
 //! 2. 查遠端同名分支（`ls-remote`）：不在、或是 HEAD 的祖先 → `git push origin HEAD:refs/heads/<分支>`（不帶 `--force`）；
 //!    就是 HEAD → 過（上次推完才被砍）。
 //! 3. 遠端那顆不在控制程式那份的歷史裡（別人往這條分支推過）→ 停下說明，不蓋掉。
+//!    會收別人提交的表（派工單的 `take_in`）先抓下來比：那顆是 HEAD 的後代（這一輪 AI 沒改東西）→ 過、不推，等檢查那格會收；
+//!    真的分岔才停。收進來過的（`refs/foreman/taken`）在 HEAD 的歷史裡、卻不在遠端那顆的歷史裡＝你從 PR 拿掉了 → 停下，
+//!    不推回去，附一行照貼的指令。比記號不比清單：提交不在 PR 之後，清單重算就沒有它。排在壓成一顆之前：壓過就認不出來。
 //!
 //! 4. 推之前把這件工作「還沒推上 GitHub」的自己的提交壓成一顆（`squash_unpushed`，見下面）。
 //! 5. 推之前交給送出前的關口（`outbound::push`）查金鑰、家目錄路徑、email，查過才推：查到的全在 AI 這一輪的改動裡
@@ -34,8 +37,8 @@ use crate::outbound::diff::commits;
 use crate::outbound::{self, Ci, Sent};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    REF_AI_HEAD, REF_BASE, REF_CARRIED, branch, delete_ref, git_dir, head, parents, read_ref,
-    set_ref, tree_of,
+    REF_AI_HEAD, REF_BASE, REF_CARRIED, REF_TAKEN, branch, delete_ref, git_dir, head, parents,
+    read_ref, set_ref, tree_of,
 };
 use std::path::Path;
 
@@ -66,12 +69,41 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         match there {
             Some(t) if t == now => return Ok(Step::done(passed(None))),
             Some(t) if !(have(control, &t)? && is_ancestor(control, &t, &now)?) => {
+                if ctx.ws.take_in {
+                    // 會收的表：這輪 AI 沒改東西的話，那幾個等檢查那格會收，不用在這裡停。
+                    if let Err(step) = super::fetch_branch(control, &b) {
+                        return Ok(step);
+                    }
+                    if !have(control, &t)? {
+                        // 查完遠端到抓之間又換了一顆：下一輪再看。
+                        return Ok(Step::Wait);
+                    }
+                    if is_ancestor(control, &now, &t)? {
+                        return Ok(Step::done(passed(None)));
+                    }
+                    return Ok(Step::done(broken(format!(
+                        "PR 上有別人推的提交（{}），跟這件自己的改動分岔了，先不蓋掉。把別人的那幾個從 PR 拿掉再按〔放行重跑〕（要留就先存到別的分支），或按〔放棄〕另開一件",
+                        short(&t)
+                    ))));
+                }
                 return Ok(Step::done(broken(format!(
                     "遠端分支 {b} 上有不是控制程式推的提交（{}），先不蓋掉；確定不要那顆的話自己在 GitHub 上處理掉再按重試",
                     short(&t)
                 ))));
             }
             _ => {}
+        }
+        // 收進來過、後來從 PR 拿掉的：不默默推回去（檔頭第 3 點）。
+        if ctx.ws.take_in
+            && let Some(t) = &there
+            && let Some(taken) = read_ref(control, REF_TAKEN)?
+            && is_ancestor(control, &taken, &now)?
+            && !is_ancestor(control, &taken, t)?
+        {
+            return Ok(Step::done(broken(format!(
+                "別人推的提交已經收進來，卻從 PR 拿掉了，先不推回去。不要那段：先按〔送回去修〕寫一句要拿掉什麼，AI 改完會再停在這裡，這時貼下面那行、按〔放行重跑〕。要留：現在就貼下面那行、按〔放行重跑〕。\ngit -C {} push origin {taken}:refs/heads/{b}",
+                crate::cmd_job::shell_word(&control.to_string_lossy())
+            ))));
         }
         mark("push:checked")?;
         let there = there.filter(|t| have(control, t).unwrap_or(false));

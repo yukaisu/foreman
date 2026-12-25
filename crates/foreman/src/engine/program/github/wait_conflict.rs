@@ -5,18 +5,20 @@
 //! 別人推的提交先查金鑰才交（同 `merge.rs` 檔頭第 5 點），清單跟著衝突一起交回：AI 解完它們就進了控制程式那份，之後減不出來。
 //! 交回之前控制程式那份會先對齊到 PR 那一版，這中間被砍、重來時一減也是 0 個，所以動手前記下原本在哪（`REF_HANDING`），
 //! 重來先退回去再從頭查（`undo_half`）。拿掉它，`tests/github_crash.rs` 等檢查那幾支會紅。
+//! 會收別人提交的表（`take_in.rs`）：收不進來的（`refuse`）先停下、不交；交了就記 `REF_TAKEN`。這樣進來的還沒審過，
+//! 清單照 `collected` 算得出來，解完那一輪本來就會重審。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
 use super::merge::{both_changed, keys_first};
-use super::{CHECKING, Ctx, Step, is_ancestor, others};
+use super::{CHECKING, Ctx, Step, broken, is_ancestor, others, take_in};
 use crate::store::OtherCommit;
 use crate::workspace::git::Git;
 use crate::workspace::merge_tree::merge_tree;
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, delete_ref, head, put_back,
-    read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, REF_TAKEN, delete_ref, head,
+    put_back, read_ref, set_ref, tree_of,
 };
 
 /// 看錯了、其實不是金鑰時怎麼走。不能照合併那格叫人自己合：有衝突要先解，解了再合就是別的版本，會停在「要再改請另開一件」。
@@ -43,7 +45,17 @@ pub(super) fn hand_over(
     if is_ancestor(control, &m, at)? || merge_tree(control, at, &m)?.clean() {
         return Ok(None);
     }
-    let known = others::list(control, main, at, before)?;
+    // 不能收的跟著解衝突進來，之後會停在沒有按鈕能走的那關（小修改到不能改的檔）。
+    if ctx.ws.take_in
+        && let Some(why) = take_in::refuse(ctx, at)?
+    {
+        return Ok(Some(Step::done(broken(format!(
+            "PR #{} 跟主分支衝突，先不交給 AI 解：{why}{}",
+            pr.number,
+            take_in::WAY_AT_WAIT
+        )))));
+    }
+    let known = others::list(control, main, at, before, ctx.ws.take_in)?;
     if let Err(stop) = keys_first(ctx, pr.number, at, &known, &mut Vec::new(), NOT_A_KEY)? {
         return Ok(Some(stop));
     }
@@ -55,6 +67,9 @@ pub(super) fn hand_over(
     if let Some(Step::Done(o)) = &step
         && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
     {
+        if ctx.ws.take_in && !known.is_empty() {
+            set_ref(control, REF_TAKEN, at)?;
+        }
         // 清單沒變也帶 PR：`at` 可能是別人剛推的那一版，資料檔要跟著記。
         return Ok(Some(Step::done(ProgramOutcome::Conflict {
             reason: reason.clone(),
