@@ -103,6 +103,10 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
     sh_git(&other, &["commit", "-q", by, "-m", message]);
     sh_git(&other, &["push", "-q", "origin", BRANCH]);
 
+    // 合併前你換了信箱：之前的提交是舊信箱存的，還是認得出是你自己。
+    let was = s.control(1);
+    sh_git(&was, &["config", "user.email", "me@example.com"]);
+    sh_git(&s.user, &["config", "user.email", "new@example.com"]);
     let pr = pr_of(&s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr_of(&s.gh_act(&order))), &[])));
     s.hub_set(|h| h.faults.policy = 1);
     let done = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr.clone()), &[&pr.head]));

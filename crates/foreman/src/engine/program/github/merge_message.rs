@@ -230,7 +230,7 @@ fn cut(text: &str, number: i64) -> String {
 }
 
 /// `tip`（主分支）到 `at`（要合的那一版）每個提交的作者與訊息裡的共同作者，舊的在前、同一個 email 只列一次；
-/// 你自己不列：你的 repo（`repo`）設的 email，存提交用的就是它，與 GitHub 帳號 `login`（開 PR 的就是你）的不公開信箱，在網頁上改檔用的是它。
+/// 你自己不列：你的 repo（`repo`）設的 email、開資料夾時存在控制程式那份的（做到一半你換過 email，之前的提交用的是舊的），與 GitHub 帳號 `login`（開 PR 的就是你）的不公開信箱，在網頁上改檔用的是它。
 /// 讀不出來回空的：少記名字，不擋合併。
 pub fn co_authors(control: &Path, repo: &Path, tip: &str, at: &str, login: &str) -> Vec<String> {
     let log = Git::local(control)
@@ -240,12 +240,16 @@ pub fn co_authors(control: &Path, repo: &Path, tip: &str, at: &str, login: &str)
     let Ok(log) = log else {
         return Vec::new();
     };
-    let me = user_config(repo, "user.email").unwrap_or_default();
+    let me = [repo, control].map(|r| {
+        user_config(r, "user.email")
+            .unwrap_or_default()
+            .to_lowercase()
+    });
     let hidden = format!("{}@users.noreply.github.com", login.to_lowercase());
     let is_me = |e: &str| {
         // 新的帳號前面多一段編號：`123+名字@…`。
         let tail = e.split_once('+').map_or(e, |(_, t)| t);
-        e == me.to_lowercase() || (!login.is_empty() && tail == hidden)
+        me.iter().any(|m| m == e) || (!login.is_empty() && tail == hidden)
     };
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::new();

@@ -17,7 +17,7 @@ use super::branch::PREFIX;
 use super::{broken, need, ready, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::engine::program::github::is_ancestor;
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::{Git, clear_locks, user_config};
 use crate::workspace::{
     self, REF_BASE, REF_BRANCH_DONE, clear_under, git_dir, head, main_ref, pin, read_ref, renew_ai,
 };
@@ -81,17 +81,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     }
     let repo = Path::new(&p.path);
     for key in ["user.name", "user.email"] {
-        let value = Git::user(repo).args(["config", "--get", key]).output()?;
-        if value.code != 0 || value.line().is_empty() {
+        let Some(value) = user_config(repo, key) else {
             std::fs::remove_dir_all(&tmp).map_err(|e| format!("刪不掉 {}：{e}", tmp.display()))?;
             return Ok(broken(format!(
                 "你的 repo {} 讀不到 {key}，控制程式存提交要用它：在 repo 裡跑 git config {key} \"…\"（或設在全域），再按再試",
                 p.path
             )));
-        }
-        Git::local(&tmp)
-            .args(["config", key, &value.line()])
-            .run()?;
+        };
+        Git::local(&tmp).args(["config", key, &value]).run()?;
     }
     copy_excludes(repo, &tmp)?;
     workspace::ensure_excluded(&git_dir(&tmp))?;

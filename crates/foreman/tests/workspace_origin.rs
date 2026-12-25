@@ -433,6 +433,23 @@ fn dropping_pushes_to_the_registered_place() {
 /// 設定整理不了時放棄：資料檔記得的 PR 照樣先關掉。
 #[test]
 fn dropping_with_a_broken_setting_still_closes_the_pr() {
+    // 讀得到、但整理不了的：被切走的分支也不換回，那份一個 git 指令都不下。
+    let s = site("origin-drop-as-is");
+    with_pr(&s);
+    let o = on_pr(&s, tidy::ACTION);
+    let control = s.control(1);
+    sh_git(&control, &["checkout", "-q", "--detach"]);
+    let at = control.join(".git/config");
+    let kept = s.dir.join("kept-config");
+    std::fs::rename(&at, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &at).unwrap();
+    let head = control.join(".git/HEAD");
+    let was = std::fs::read_to_string(&head).unwrap();
+    drop_it(&o);
+    assert_eq!(std::fs::read_to_string(&head).unwrap(), was);
+    assert_eq!(s.hub_state().prs[0].state, "CLOSED");
+
+    // 換成管道的：讀下去會一直等。
     let s = site("origin-drop-close");
     with_pr(&s);
     let o = on_pr(&s, tidy::ACTION);
@@ -451,22 +468,6 @@ fn dropping_with_a_broken_setting_still_closes_the_pr() {
         why.contains("已關掉 PR #1") && why.contains("整理不了") && why.contains("rm -rf"),
         "{why}"
     );
-    assert_eq!(s.hub_state().prs[0].state, "CLOSED");
-
-    // 讀得到、但整理不了的：被切走的分支也不換回，那份一個 git 指令都不下。
-    let s = site("origin-drop-as-is");
-    with_pr(&s);
-    let o = on_pr(&s, tidy::ACTION);
-    let control = s.control(1);
-    sh_git(&control, &["checkout", "-q", "--detach"]);
-    let at = control.join(".git/config");
-    let kept = s.dir.join("kept-config");
-    std::fs::rename(&at, &kept).unwrap();
-    std::os::unix::fs::symlink(&kept, &at).unwrap();
-    let head = control.join(".git/HEAD");
-    let was = std::fs::read_to_string(&head).unwrap();
-    drop_it(&o);
-    assert_eq!(std::fs::read_to_string(&head).unwrap(), was);
     assert_eq!(s.hub_state().prs[0].state, "CLOSED");
 }
 
@@ -599,6 +600,18 @@ fn commits_are_signed_by_the_owner_of_the_repo() {
             .trim()
             .to_string()
     };
+    // 你的 repo 讀不到信箱、整個搬走：用開資料夾時存過的。
+    let s = site("origin-sign-away");
+    s.coded(1, "pub fn a() { 1; }\n");
+    sh_git(&s.user, &["config", "user.name", "換了"]);
+    sh_git(&s.user, &["config", "user.email", ""]);
+    s.coded(1, "pub fn a() { 2; }\n");
+    assert_eq!(who(&s.control(1), "HEAD"), mine, "信箱是空的");
+    std::fs::rename(&s.user, s.dir.join("moved")).unwrap();
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 3; }\n").unwrap();
+    assert_passed(s.act(1, 5, "collect-changes"));
+    assert_eq!(who(&s.control(1), "HEAD"), mine, "搬走了");
+
     // 改成別的、整項拿掉。
     let meddle = |control: &Path, gone: bool| {
         for key in ["user.name", "user.email"] {
