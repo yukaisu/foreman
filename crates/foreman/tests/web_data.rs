@@ -299,6 +299,15 @@ fn panel_tests_carry_full_script_changed_and_outcome() {
         t["skipped_before"], 1,
         "只挑一部分那次跳過 3 個不算，比的是再前一次全套的 1 個"
     );
+    // 腳本沒交出結果的那次（共 0 個、跳過 0 個）也不拿來比。
+    add("[]", 1, "failed");
+    w.exec(
+        "UPDATE checks SET total = 0 WHERE job_id = ?1 AND run = (SELECT max(run) FROM checks WHERE job_id = ?1)",
+        [merge],
+    );
+    add(r#"["a","b"]"#, 1, "passed");
+    let t = panel(&w, merge)["tests"].clone();
+    assert_eq!(t["skipped_before"], 2, "比的是再前一次全套的 2 個");
 }
 
 #[test]

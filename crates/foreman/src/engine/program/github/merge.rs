@@ -23,7 +23,10 @@
 //!    退回到你先前同意過的那一版的，等檢查那格更是沒判過。綠才往下；在跑就等；
 //!    GitHub 沒開機器跑（`no_machine.rs`）→ 這台電腦跑過同樣的內容而且過了就照綠的走（`local_pass.rs`）；
 //!    沒有能用的結果（多半是主分支剛併進來，內容變了）→ 在這台電腦整套跑一次（`Rerun`）：過了等一輪、從第 1 步整個重問，
-//!    主分支又動就再併、再跑；沒過、結果不能信都停下，寫是哪一種。不准代替的不管是誰推的都停下，不跑；
+//!    主分支又動就再併、再跑。沒過（單獨重跑還是紅、腳本沒寫出看得懂的回報）→ 不過，照步驟表退回等 CI，那格看到同樣的內容
+//!    剛剛沒過就再退給 AI；退之前主分支又動了就先併新的再跑一次（一次執行只多給一次），免得白叫 AI。不分是不是主分支自己壞的，
+//!    一樣叫 AI 在這件裡修。結果不能信的（時好時壞、一個都沒跑到、到時限、檔變了、收不光）停下，寫是哪一種：
+//!    不一定是程式寫錯，AI 改了也沒用。不准代替的不管是誰推的都停下，不跑；
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
 //!    全部跳過、從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 停下。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
@@ -52,10 +55,11 @@
 
 use super::super::Mark;
 use super::super::message::{
-    CheckFacts, LocalPass, PrSaid, ProgramOrder, ProgramOutcome, clear_retry,
+    CheckFacts, CheckPlace, LocalPass, PrSaid, ProgramOrder, ProgramOutcome, clear_retry,
 };
 use super::super::run_checks::{self, Full};
 use super::super::workspace::open::fetch_main;
+use super::super::workspace::rerun_mark::{self, not_on_work_branch, put_branch_back};
 use super::super::{BackgroundDone, Watched};
 use super::local_pass::Stand;
 use super::no_machine::{self, Known, More, settle};
@@ -75,8 +79,8 @@ use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_MERGING, delete_ref, git_dir, head, parents,
     put_back, read_ref, set_ref, tree_of,
 };
-use foreman_core::check_report::CheckReport;
-use foreman_core::check_run::Round;
+use foreman_core::check_report::{self, CheckReport};
+use foreman_core::check_run::{self, Round};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -91,9 +95,6 @@ const MAX_CHAIN: usize = 60;
 /// 給 AI 的衝突原因最多列幾個檔名：原因會寫進題目與資料檔，幾百個檔全列太長；AI 自己在資料夾裡找得到全部帶記號的檔。
 /// 常常一次衝突超過 20 個檔、AI 只看前面幾個就漏解時再加大。
 const MAX_LISTED: usize = 20;
-
-/// 重跑檢查途中的記號（控制程式那份的 `.git/` 底下）：工作分支、那一版、那時的 `REF_AI_HEAD`，各一行。見 `undo_killed`。
-pub const RERUN_FILE: &str = "foreman-rerun";
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let ctx = match need(order) {
@@ -121,7 +122,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         });
     }
     clear_locks(&git_dir(control))?;
-    undo_killed(control)?;
+    rerun_mark::undo_killed(control)?;
     let main = ctx.ws.project.branch.clone();
     let tip = format!("refs/remotes/origin/{main}");
     let seen = approved.first().cloned().unwrap_or_default();
@@ -138,9 +139,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let mut posted = None;
     // 規則不准合、又看不出是哪一條時：那時的版本與檢查清單、從幾點起沒變（`held`）。
     let mut waiting: Option<(String, i64)> = None;
-    // 在這台電腦重跑的：每一次的幾輪（認得出同一個測試第二次不穩），與最後一次的結果。
+    // 在這台電腦重跑的：每一次的幾輪（認得出同一個測試第二次不穩）、最後一次的結果，與沒過之後因為主分支又動多給過一次了沒。
     let mut rounds: Vec<Round> = Vec::new();
     let mut last = Last::default();
+    let mut again = false;
     let outcome = retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
         if let Err(e) = fetch_main(control, &main) {
@@ -285,17 +287,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 match local_pass::stand_in(&ctx, pr.number, &at, &off, fresh, &mut posted, mark)? {
                     Stand::Step(step) => return Ok(step),
                     Stand::Green => Ci::Green,
+                    // `Red` 走不到：派工單不帶沒過的那欄（`watch.rs`）。帶了會一直重跑到時限，不會合。
                     // 過了也只回「等一輪」：跑了很久，手上的檢查、主分支都舊了，下一輪整個重問才留言、才合。
-                    Stand::Rerun => {
+                    Stand::Rerun | Stand::Red(_) => {
                         let one = Rerun {
                             ctx: &ctx,
                             order,
                             keeper: &keeper,
-                            number: pr.number,
+                            pr: said(&at, CHECKING, ours, Some(known.clone())),
                             at: &at,
                             which,
+                            ours,
                         };
-                        return one.go(&mut rounds, &mut last, mark);
+                        return one.go(&mut rounds, &mut last, &mut again, mark);
                     }
                 }
             }
@@ -421,11 +425,15 @@ struct Last {
     changed: Option<String>,
 }
 
-/// 沒過時怎麼往下走。〔送回去修〕要按兩次：第一次只退到等檢查那格。
-const AFTER_RED: &str = "主分支修好了、或只想再檢查一次：按〔放行重跑〕。要 AI 改：按〔送回去修〕，寫上哪個測試沒過；\
-                         它會先停在等自動檢查，在那裡再按一次〔送回去修〕才交給 AI。";
+/// 沒過、交給 AI 時多寫的：跑的一律是主分支那版腳本，改了也沒用；改到這兩樣，之後就不准拿這台電腦的結果代替（`local_pass.rs`）。
+/// 這件自己本來就要改它們的走不到這裡，不會擋到。
+const KEEP_CHECKS: &str = "不要改檢查腳本與 .github/：改了這次不會生效，之後這件還會合不進去。";
 
-/// 結果不能信時怎麼往下走：不一定是測試的錯，所以先寫再檢查一次。
+/// 併進主分支的那一版才寫。不分辨是誰壞的：要分辨得切到主分支再跑一次。
+const MAYBE_MAIN: &str =
+    "這一版剛併進主分支，也可能是主分支自己壞的：一樣在這件裡修到檢查通過，只修沒過的那幾處。";
+
+/// 結果不能信時怎麼往下走：不一定是測試的錯，所以先寫再檢查一次。〔送回去修〕要按兩次：第一次只退到等檢查那格。
 const AFTER_ODD: &str = "只想再檢查一次：按〔放行重跑〕。每次都停在這裡，就是測試要改：按〔送回去修〕，寫上這一句；要按兩次，第二次才交給 AI。";
 
 /// 檢查沒做完：不一定跟測試有關（登記的腳本不見了、關不住腳本），不叫人直接送回去修。
@@ -437,15 +445,24 @@ struct Rerun<'a> {
     ctx: &'a Ctx<'a>,
     order: &'a ProgramOrder,
     keeper: &'a Keeper,
-    number: i64,
+    /// 沒過時交回的 PR：`head` 是檢查的這一版。
+    pr: PrSaid,
     at: &'a str,
     /// 這一版怎麼來的（「把主分支併進來的那一版」）。
     which: &'a str,
+    /// 這一版是自己把主分支併進來做出的。
+    ours: bool,
 }
 
 impl Rerun<'_> {
-    /// 過了記進 `last`、等一輪；其他都停下。跑的是 AI 寫的測試，它碰得到控制程式那份：跑之前、跑之後都認分支與提交。
-    fn go(&self, rounds: &mut Vec<Round>, last: &mut Last, mark: Mark) -> Result<Step, String> {
+    /// 過了記進 `last`、等一輪；沒過交給 `red`；其他都停下。跑的是 AI 寫的測試，它碰得到控制程式那份：跑之前、跑之後都認分支與提交。
+    fn go(
+        &self,
+        rounds: &mut Vec<Round>,
+        last: &mut Last,
+        again: &mut bool,
+        mark: Mark,
+    ) -> Result<Step, String> {
         *last = Last::default();
         let control = &self.ctx.ws.control;
         let Some(dir) = self.ctx.dir else {
@@ -464,16 +481,13 @@ impl Rerun<'_> {
         let _ = clear_retry(dir);
         let left = self.ctx.deadline - now_ms() - super::ms(MARGIN);
         let until = Instant::now() + Duration::from_millis(u64::try_from(left).unwrap_or(0));
-        let ai = read_ref(control, REF_AI_HEAD)?.unwrap_or_default();
-        let note = git_dir(control).join(RERUN_FILE);
-        std::fs::write(&note, format!("{b}\n{}\n{ai}\n", self.at))
-            .map_err(|e| format!("寫不進 {}：{e}", note.display()))?;
+        rerun_mark::write(control, &b, self.at)?;
         let ran = self
             .keeper
             .around(|| run_checks::full(self.order, until, rounds, mark))?;
         let away = put_branch_back(control, &b, self.at)?;
         // 換回了就刪：留著的話，停下之後有人在那份存的提交，下一次會被默默換掉。
-        std::fs::remove_file(&note).map_err(|e| format!("刪不掉 {}：{e}", note.display()))?;
+        rerun_mark::clear(control)?;
         let why = match ran {
             Err(stop) => {
                 last.changed = stop.alert;
@@ -508,7 +522,9 @@ impl Rerun<'_> {
                         mark("merge:rerun")?;
                         return Ok(Step::Wait);
                     }
-                    (ProgramOutcome::Failed { reason, .. }, _) => format!("{reason}\n{AFTER_RED}"),
+                    (ProgramOutcome::Failed { reason, .. }, _) => {
+                        return self.red(&reason, last, again);
+                    }
                     (ProgramOutcome::Broken { reason }, _) => format!("{reason}\n{AFTER_ODD}"),
                     (other, _) => format!("檢查回了看不懂的結果：{other:?}"),
                 }
@@ -517,62 +533,65 @@ impl Rerun<'_> {
         Ok(self.stop(&why))
     }
 
+    /// 沒過：交回「不過」，照步驟表退到等檢查、再到 AI。主分支又動了就先併新的再檢查，免得白叫 AI；
+    /// 一次執行只多給一次（`again`）：主分支很忙時，不限的話永遠輪不到 AI。
+    fn red(&self, reason: &str, last: &mut Last, again: &mut bool) -> Result<Step, String> {
+        let control = &self.ctx.ws.control;
+        let main = &self.ctx.ws.project.branch;
+        // 抓不到就不管主分支，直接交出去。
+        if !*again
+            && fetch_main(control, main).is_ok()
+            && !is_ancestor(control, &format!("refs/remotes/origin/{main}"), self.at)?
+        {
+            *again = true;
+            *last = Last::default();
+            return Ok(Step::Wait);
+        }
+        if last.report.is_none() {
+            // 腳本沒交出結果也要留一列：等檢查那格靠它認出「同樣的內容剛剛沒過」。
+            last.report = Some(CheckReport {
+                format: check_report::FORMAT,
+                total: 0,
+                red: Vec::new(),
+                skipped: Vec::new(),
+            });
+            last.checks = Some(CheckFacts {
+                place: CheckPlace::Local,
+                outcome: check_run::FAILED.to_string(),
+                flaky: Vec::new(),
+                first_red: None,
+                head: self.at.to_string(),
+                full: true,
+                script_changed: false,
+            });
+        }
+        let main = if self.ours {
+            format!("\n{MAYBE_MAIN}")
+        } else {
+            String::new()
+        };
+        Ok(Step::done(ProgramOutcome::Failed {
+            reason: self.say(&format!("{reason}\n{KEEP_CHECKS}{main}")),
+            pr: Some(self.pr.clone()),
+        }))
+    }
+
     fn stop(&self, why: &str) -> Step {
-        Step::done(broken(format!(
+        Step::done(broken(self.say(why)))
+    }
+
+    fn say(&self, why: &str) -> String {
+        format!(
             "PR #{} 沒有合併：GitHub 沒有開機器檢查，{}（{}）改在這台電腦檢查。\n{why}",
-            self.number,
+            self.pr.number,
             self.which,
             short(self.at)
-        )))
+        )
     }
 }
 
 fn count(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
-}
-
-fn not_on_work_branch(control: &Path) -> Result<String, String> {
-    Ok(format!(
-        "控制程式那份（{}）沒有切在工作分支上（現在{}），沒有往下：照這樣推會推錯分支。多半是上一次檢查跑到一半被中斷，測試切走了。\
-         在那個資料夾切回 foreman/ 開頭的那條分支，再按〔放行重跑〕。",
-        control.display(),
-        on(crate::workspace::branch(control)?)
-    ))
-}
-
-fn on(branch: Option<String>) -> String {
-    branch.map_or("不在任何分支上".to_string(), |b| format!("切在 {b}"))
-}
-
-/// 上一次重跑檢查跑到一半被砍、沒人換回的：照跑之前記的換回去，不然測試多存的提交會被當成別人推的，每次按都停。
-/// 之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
-fn undo_killed(control: &Path) -> Result<(), String> {
-    let note = git_dir(control).join(RERUN_FILE);
-    let Ok(text) = std::fs::read_to_string(&note) else {
-        return Ok(());
-    };
-    let ai = read_ref(control, REF_AI_HEAD)?.unwrap_or_default();
-    if let [b, from, then] = text.split('\n').take(3).collect::<Vec<_>>()[..]
-        && then == ai
-    {
-        put_branch_back(control, b, from)?;
-    }
-    std::fs::remove_file(&note).map_err(|e| format!("刪不掉 {}：{e}", note.display()))
-}
-
-/// 測試把控制程式那份切到別條、或多存了提交：換回工作分支 `b` 的 `at`。本來就在那裡回 `None`，換過回那時切在哪。
-/// 不能用 `update-ref HEAD`：切到主分支時，移的會是本機的主分支。拿掉這段，之後 `catch_up` 會照切走的分支推。
-fn put_branch_back(control: &Path, b: &str, at: &str) -> Result<Option<String>, String> {
-    let now = crate::workspace::branch(control)?;
-    if now.as_deref() == Some(b) && head(control)? == at {
-        return Ok(None);
-    }
-    clear_locks(&git_dir(control))?;
-    Git::local(control)
-        .args(["checkout", "-q", "-f", "-B", b, at])
-        .run()?;
-    Git::local(control).args(["clean", "-ffdq"]).run()?;
-    Ok(Some(on(now)))
 }
 
 /// 專案的規則不准合時 `gh pr merge` 印的字（照 `gh` 2.106 的原始碼，沒真的看過）：哪一條規則都是同一句。

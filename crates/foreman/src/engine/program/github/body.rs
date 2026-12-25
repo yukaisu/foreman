@@ -34,7 +34,8 @@ pub fn compose(f: &BodyFacts) -> String {
                 c.total,
                 (c.total - red - skipped).max(0)
             ));
-            if let Some(before) = f.checks.iter().rev().nth(1) {
+            // 共 0 個的是腳本沒交出結果，跳過 0 個不是真的：拿它比會誤報「比上一次多」（`store/snap.rs` 的 `checks_sql` 同一種比法）。
+            if let Some(before) = f.checks.iter().rev().skip(1).find(|b| b.total > 0) {
                 let more: Vec<String> = (c.skipped.iter())
                     .filter(|s| !before.skipped.contains(s))
                     .map(|s| quote(s))

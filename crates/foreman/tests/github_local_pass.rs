@@ -8,7 +8,7 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{LocalPass, PrSaid};
+use foreman::engine::program::message::{LocalPass, LocalRed, PrSaid, ProgramOutcome};
 use serde_json::json;
 use std::path::Path;
 use workspace_common::no_machine::{ALL, Desk, GATES, LAST_RUN, Scene, notes_of};
@@ -50,6 +50,7 @@ fn ready(name: &str, on_main: &[(&str, Option<&[u8]>)], edit: fn(&Path)) -> (Des
         pr,
         run: 6,
         local: Some(local),
+        local_red: None,
         checks: Some("./scripts/checks.sh".to_string()),
     };
     (desk, first)
@@ -235,7 +236,7 @@ fn any_missing_condition_never_merges() {
             let runs = gate == "merge" && matches!(want, NoResult(_));
             match want {
                 NoResult(_) if runs => {
-                    let why = broken(d.act(gate));
+                    let why = failed(d.act(gate));
                     assert!(why.contains("檢查沒過：1 個紅"), "{case}：{why}");
                     assert_eq!(d.merges(), 0, "{case}");
                 }
@@ -258,6 +259,57 @@ fn any_missing_condition_never_merges() {
             assert_eq!(more, if runs { 2 } else { 0 }, "{gate}、{case}：跑了幾次");
         }
     }
+}
+
+/// 同樣的內容剛才在這台電腦檢查沒過：等檢查那格直接退回，說得出是哪個，GitHub 的規則擋著也一樣。
+/// 內容不同、之後重新登記過、改到腳本的不算數，停下。
+#[test]
+fn the_same_content_that_just_failed_here_goes_back() {
+    let (mut d, first) = ready("lp-red", &[], |_| {});
+    let tested = d.local.take().unwrap().head;
+    let red = |head: &str, names: &[&str], re_registered| {
+        Some(LocalRed {
+            head: head.to_string(),
+            names: names.iter().map(|n| (*n).to_string()).collect(),
+            re_registered,
+        })
+    };
+    d.show(&Scene::whole(&d.head()));
+    for (names, part) in [
+        (&["a::b", "c"][..], "沒過的是 a::b、c。"),
+        (&[], "腳本沒交出結果。"),
+    ] {
+        for state in ["CLEAN", "BLOCKED"] {
+            d.site
+                .hub_set(|st| st.faults.merge_state = vec![state.to_string()]);
+            d.local_red = red(&tested, names, false);
+            let o = d.act("wait-ci");
+            let ProgramOutcome::Failed { pr: Some(pr), .. } = &o else {
+                panic!("{state}：{o:?}");
+            };
+            assert_eq!((&pr.head, pr.state.as_str()), (&d.head(), "checking"));
+            assert!(!pr.local_only, "沒過的不能寫成靠這台電腦過了");
+            let why = failed(o);
+            assert!(
+                why.starts_with("PR #1 的檢查沒過：GitHub 沒有開機器"),
+                "{why}"
+            );
+            assert!(why.contains(part), "{state}：{why}");
+        }
+    }
+    d.site.hub_set(|st| st.faults.merge_state.clear());
+    for bad in [
+        red(&tested, &["a::b"], true),
+        red(&first, &["a::b"], false),
+        red(&"0".repeat(40), &["a::b"], false),
+    ] {
+        d.local_red = bad;
+        d.stops_as("wait-ci", ALL, true);
+    }
+    d.local_red = red(&tested, &["a::b"], false);
+    d.checks = None;
+    d.stops("wait-ci", ALL);
+    assert_eq!((d.merges(), comments(&d).len()), (0, 0));
 }
 
 /// 新加、搬走 `.github/` 裡的檔都算改到；主分支自己有、這次沒動的不算。
