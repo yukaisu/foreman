@@ -21,9 +21,9 @@ pub fn run(ctx: &Ctx, args: &Args, plan: &Plan, known: &Known) -> u8 {
     let why = match args.code.as_deref() {
         Some(c) if c == plan.code => None,
         Some(_) => {
-            Some("沒有搬：這串碼跟現在的表對不上（看過之後看板又變了，或是抄錯），下面是現在的表。")
+            Some("沒有搬：這串碼跟現在的表對不上（看過之後看板又變了，或是抄錯），上面是現在的表。")
         }
-        None => Some("沒有搬：先看過下面這張表，再帶它的碼下一次。"),
+        None => Some("沒有搬：先看過上面這張表，再帶它的碼下一次。"),
     };
     if let Some(why) = why {
         print_plan(ctx, args, plan);

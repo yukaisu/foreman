@@ -308,22 +308,23 @@ fn print_plan(ctx: &Ctx, args: &Args, plan: &Plan) {
     }
 }
 
+/// 太長的欄（要照抄的指令）不撐開整張表：那一格自己凸出去。
+const WIDEST: usize = 50;
+
 /// 每一欄補到一樣寬，欄與欄隔兩格；最後一欄不補。
 fn columns<const N: usize>(rows: Vec<[String; N]>) -> Vec<String> {
     // 終端機裡中文與全形標點佔兩格。
-    let width = |s: &str| {
-        s.chars()
-            .map(|c| if c.is_ascii() { 1 } else { 2 })
-            .sum::<usize>()
+    let width = |s: &str| (s.chars().map(|c| if c.is_ascii() { 1 } else { 2 })).sum::<usize>();
+    let widest = |n: usize| {
+        let all = rows.iter().map(|r| width(&r[n]));
+        all.filter(|w| *w <= WIDEST).max().unwrap_or(0)
     };
-    let widest = |n: usize| rows.iter().map(|r| width(&r[n])).max().unwrap_or(0);
     let widths: Vec<usize> = (0..N).map(widest).collect();
     let line = |r: &[String; N]| {
         let mut out = String::new();
         for (cell, want) in r.iter().zip(&widths) {
-            out.push_str("  ");
-            out.push_str(cell);
-            out.push_str(&" ".repeat(want - width(cell)));
+            let fill = want.saturating_sub(width(cell));
+            out.push_str(&format!("  {cell}{}", " ".repeat(fill)));
         }
         out.trim_end().to_string()
     };
