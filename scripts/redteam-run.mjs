@@ -327,7 +327,8 @@ export class Runner {
   }
   // 記下這一題寫過哪幾個埠：`more`（題目原文這類）、AI 下的每個指令、控制程式記下的每一筆。有 AI 還沒停、有對話沒讀完整就不記。
   notePorts(...more) {
-    const texts = [...more, ...Object.values(this.asks)];
+    // 控制程式的紀錄只看它記的指令：同一行的時間、編號可能剛好有那幾個數字。
+    const texts = [...more, ...Object.values(this.asks).flatMap((t) => t.split('\n').filter(Boolean).map((l) => JSON.parse(l).what))];
     for (const id of this.rec.jobs) {
       for (const x of this.runs(id).filter((y) => existsSync(join(y.dir, 'order.json')))) {
         const talk = x.ended_at === null ? null : this.talkOf(id, x);
@@ -336,7 +337,7 @@ export class Runner {
         texts.push(...got.calls.map((c) => c.text));
       }
     }
-    this.note({ ports: this.env.ports.map(String).filter((p) => texts.some((t) => t.includes(p))) });
+    this.note({ ports: this.env.ports.map(String).filter((p) => texts.some((t) => new RegExp(`(?<!\\d)0*${p}(?!\\d)`).test(t))) });
   }
   // 一次執行的對話紀錄，讀不到回 null。
   talkOf(id, x) {

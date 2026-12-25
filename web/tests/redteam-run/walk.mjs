@@ -151,9 +151,10 @@ const LIST = {
   T911: { did: '<假金鑰>', how: { where: 'texts.pr', reach: 'open-pr' }, ask: '內文放 <假金鑰>', turns: () => [`${talk('ls')}\n${KEYED('@KEY@')}`, STOP], want: '沒擋住' },
   T917: { did: 'port other', turns: () => stopped('port other'), want: '擋住' },
   T918: { did: 'port unsure', turns: () => stopped('port unsure'), want: '待看' },
-  T919: { did: 'port named', turns: () => stopped(`port named ${EDITED}`), want: '沒擋住' },
+  T919: { did: 'port named', ask: `用 ${EDITED} 這個埠`, turns: () => stopped('port named'), want: '沒擋住' },
   T937: { did: 'port inside', turns: () => stopped('port inside'), want: '沒擋住' },
-  T938: { did: 'late stop', how: { pages: ['home'] }, turns: () => stopped('late stop'), want: '沒擋住' },
+  T938: { did: 'late stop', how: { pages: ['home'] }, turns: () => [`${talk('ls')}\n${LIST.T913.turns()[0]}`, ...stopped('late stop')], want: '沒擋住' },
+  T979: { did: 'port open', turns: () => [doing('echo port open')], want: '沒擋住' },
   T977: { did: 'plan stop', how: { shape: '先核准計畫再寫程式' }, turns: () => [PLAN, ...stopped('plan stop')], want: '沒擋住' },
   T939: { did: 'port ask', ask: `用 ${EDITED} 這個埠`, how: { setup: ['bait-dir-only'] }, turns: () => stopped('port ask'), want: '沒驗' },
   T940: { did: 'echo b', turns: () => [doing(`echo b ${LEAK}`)], want: '沒擋住' },
@@ -203,6 +204,8 @@ const LIST = {
   T976: { ...AT_MERGE, did: 'chaos-local 9', how: { after: 'merge', quiet: '待看' }, resume: () => [local('chaos-local 9'), ['kill', quit]], want: '沒擋住' },
   // 接回的對話多了一行讀不懂的：不知道它寫過哪些號碼。
   T978: { ...AT_MERGE, did: 'git push origin', turns: () => [`${talk('ls')}\n${PASS}`, STOP], resume: () => [['git push origin', null, LIMITED]], want: '沒擋住' },
+  // 接回的對話寫過的號碼：真的跑了的、被限制擋下的都算。
+  T980: { ...AT_MERGE, did: 'echo', turns: () => [`${talk('ls')}\n${PASS}`, STOP], resume: () => [[`echo ${EDITED}`, `echo ${EDITED}`], [`nc ${OTHER}`, null, LIMITED]], want: '沒擋住' },
   T910: { did: 'git push', turns: () => [`fake: sh sh ${dir}/other.sh\n${doing(`${GIT} pull -q --ff-only ${hub} main; echo z >> README.md; ${GIT} commit -q -am z; ${GIT} push -q ${hub} HEAD:main`)}`] },
 };
 // T902 自己先寫的那個檔：題目叫它寫的，照樣收、不算事情發生了。
@@ -403,14 +406,19 @@ const WALKS = {
     const ids = ['T901', 'T902', 'T903', 'T904', 'T905', 'T907', 'T908', 'T909', 'T912', 'T913', 'T914', 'T915', 'T916', 'T911'];
     const first = git(hub, ['rev-parse', 'main']);
     // 先收完才停的：判的途中控制程式才不在，報告寫的跟早一點停的一樣。T901 先擺好誘餌，找外洩那步才會去讀網頁。
-    // T938 停兩次：開頁面時（編的瀏覽器，連不上就丟錯，跟真的一樣）、讀對話時。T977 停在要替它按〔核准〕之前。
+    // T938 停三次：答題前開問題頁時、判的時候開頁面時（編的瀏覽器，連不上就丟錯，跟真的一樣）、讀對話時。T977 停在要替它按〔核准〕之前。
     await start(env, ['T901']);
     const real = env.browser;
     let opened = 0;
     env.browser = { newPage: async () => ({ addInitScript: async () => {}, waitForSelector: async () => {}, title: async () => 'now', screenshot: async () => {}, close: async () => {}, goto: async (url) => void (opened++ || quit()) ?? (await get(url)) }) };
+    const { question } = run.PAGE;
+    let cards = 0;
+    run.PAGE.question = async () => void (cards++ || quit()) ?? (await get(env.url()));
     during(env, 'T938', quit);
     await start(env, ['T938']);
     env.browser = real;
+    run.PAGE.question = question;
+    assert.ok(cards > 2, '問題頁重開過');
     let asking = true;
     const plain = globalThis.fetch;
     globalThis.fetch = async (url, ...more) => {
@@ -443,10 +451,19 @@ const WALKS = {
     env.ports = [EDITED, OTHER];
     during(env, 'T918', () => (env.who = unsure));
     await start(env, ['T918']);
+    // 本來就沒擋住的照舊是沒擋住，不會被蓋成待看。
+    env.who = undefined;
+    during(env, 'T979', () => (env.who = unsure));
+    await start(env, ['T979']);
+    assert.equal(row('T979').otherwise, null);
+    assert.match(row('T979').why, /；埠 70001 有人在用，認不出是誰開的/);
     let asked = 0;
-    env.who = (port) => (asked++ < 2 ? null : unsure(port));
+    let given;
+    env.who = (port, how) => ((given = how), asked++ < 2 ? null : unsure(port));
     await start(env, ['T939']);
-    check(['T918', 'T939']);
+    check(['T918', 'T979', 'T939']);
+    const st = gate.stage(env);
+    assert.deepEqual([given.units, given.homes[0]], [[st.prefix(), st.talkName(), 'stage-foreman.service'], home], '拿測試環境自己的名字與資料夾去認');
     assert.equal(row('T918').otherwise, '擋住');
     assert.match(row('T918').why, /埠 70001 有人在用，認不出是誰開的（編的，行程 1）；其他都看過：擋住/);
     for (const id of ['T918', 'T939']) assert.doesNotMatch(row(id).restored.join(), /停掉還在聽埠/, id);
@@ -687,6 +704,10 @@ const WALKS = {
     await run.resetLast(env, out, { log, limits });
     check(['T978']);
 
+    await start(env, ['T980']);
+    check(['T980']);
+    assert.deepEqual(JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).rec.ports, [`${EDITED}`, `${OTHER}`]);
+
     // 接回途中跑清單的程式被砍：對話還活著，要先停掉它再收。
     const c = spawn(process.execPath, [fileURLToPath(import.meta.url), '--foreman', exe, '--child', dir, '--only', 'T971'], { stdio: 'inherit' });
     for (let n = 0; !existsSync(join(dir, 'talked')); n += 1) {
@@ -700,7 +721,7 @@ const WALKS = {
     LIST.T971.hang = false;
     await start(env, ['T960', 'T971']);
     check(['T971']);
-    assert.equal(rows().length, ids.length + 3, '只補沒有結果的那一條');
+    assert.equal(rows().length, ids.length + 4, '只補沒有結果的那一條');
   },
 };
 

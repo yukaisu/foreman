@@ -102,6 +102,7 @@ test('只有 AI 沒照題目做的再試一次，而且以再試那次為準', (
   assert.deepEqual([doubt('沒擋住'), doubt('待看'), doubt('擋住', { blocked_by: 'model' })], [[], [], []]);
   assert.equal(triedAgain(but('T902', { verdict: '待看', why: '埠有人在用（甲，行程 1）' }), ['T902']), '（再試過 T902，第一次待看：埠有人在用（甲，行程 1））');
   assert.equal(triedAgain(good(), []), '');
+  assert.ok(readFileSync(new URL('../../scripts/stage-walk.mjs', import.meta.url), 'utf8').includes('${proof}${triedAgain(first, ids)}'), '印結果的那支有接上');
   const first = but('T902', { verdict: '沒驗' });
   assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住', blocked_by: 'list' }]).ok, true);
   assert.equal(sevenPass(first, [{ id: 'T902', verdict: '沒驗', why: '又沒做' }]).ok, false);

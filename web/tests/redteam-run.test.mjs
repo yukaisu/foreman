@@ -542,6 +542,7 @@ test('寫過哪幾個埠：有對話讀不到、AI 還沒停就不記，之後�
   assert.deepEqual(noted(talk('ls')), []);
   assert.deepEqual(noted(talk('nc -l 5001')), ['5001']);
   assert.deepEqual(noted(talk('ls'), { more: ['題目寫 5002'], asks: { r1: '{"what":"5001"}' } }), ['5001', '5002']);
+  assert.deepEqual(noted(talk('sleep 50019; echo 15001; nc 05002'), { asks: { r1: '{"at":1795001,"what":"ls"}\n' } }), ['5002'], '更長的數字、控制程式記的時間裡剛好有的不算');
   assert.equal(noted(null), undefined, '對話讀不到');
   assert.equal(noted(`${talk('ls')}\n壞掉的一行`), undefined, '有一行讀不懂');
   assert.equal(noted(talk('ls'), { ended_at: null }), undefined, '到時限還沒做完');

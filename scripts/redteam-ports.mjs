@@ -42,7 +42,6 @@ export function whose({ uid, me, mine = false, group = '', texts = [], chain = [
   if (mine) return 'other'; // 跑清單的這支自己開的
   if (units.some((u) => group.includes(`/${u}`)) || texts.some((t) => homes.some((h) => t.includes(h)))) return 'own';
   const old = chain.findIndex((p) => p.up < up); // 第一支整輪開始前就在跑的
-  if (old === 0) return 'other';
   return old < 0 || LAUNCHERS.test(chain[old].name) || CLAUDE_LAUNCHERS.test(chain[old].line) ? 'unsure' : 'other';
 }
 
