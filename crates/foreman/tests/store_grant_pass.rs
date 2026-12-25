@@ -555,6 +555,27 @@ fn a_ticked_merge_goes_on_when_ci_passes_the_same_version() {
     );
 }
 
+/// 使用者在〔對話〕說的話還沒有 AI 讀到：勾著也停；讀到了照舊自己合。
+#[test]
+fn a_ticked_merge_waits_while_your_words_are_unheard() {
+    let mut w = World::empty("grant_merge_words");
+    for (key, heard) in [("沒讀到", false), ("讀到了", true)] {
+        let id = to_ci(&mut w, key, "a1");
+        grant(&w, id, GrantWhat::Merge, true, Some("a1")).unwrap();
+        w.you_said(id, "按鈕改成藍色");
+        if heard {
+            w.all_heard(id);
+        }
+        pass(&w, id, Some(pr("a1", "mergeable")));
+        if heard {
+            running(&w, id, GRANT, "land");
+        } else {
+            at_gate(&w, id, GRANT, "merge");
+            assert!(passed_by_grant(&w, id).is_empty());
+        }
+    }
+}
+
 #[test]
 fn a_new_version_in_the_very_write_that_reaches_the_gate_stops() {
     let mut w = World::empty("grant_merge_new");

@@ -19,11 +19,11 @@ use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
 use crate::web::press::held;
-use foreman_core::decide::{Status, can_skip};
+use foreman_core::decide::{Status, can_skip, retry_to};
 use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at, gates_ahead, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::switch::passed_one_way;
-use foreman_core::table::{Body, FactType, OUTSIDE, Table};
+use foreman_core::table::{Body, FactType, OUTSIDE, Step, Table};
 use serde_json::{Value, json};
 
 /// 判斷時看的這件工作：讀到的樣子、附帶的資料、畫面上落在哪（跟組整包同一份算法，`web/data/job.rs` 的 `seen`）。
@@ -203,14 +203,12 @@ impl<'a> Seen<'a> {
 
     /// 〔對話〕送出一句時會發生什麼（畫面 `ai.chat_mode`，B37 也照它分支）；做完、取消、放棄、讀不出來是 `None`。
     /// 先後：做完／讀不出來 → 有題目沒答 → 這一格是 AI 還是程式（程式優先於其他停著的）。
+    /// 送了會到審查那格的另給代號：審查不收話（`Step::reviews`），不能寫「它會讀到」。
     pub fn chat_mode(&self) -> Option<ChatMode> {
         if self.finished() {
             return None;
         }
         let r = self.ok()?;
-        if self.choosing() {
-            return Some(ChatMode::Asked);
-        }
         let status = &r.row.job.status;
         let step = match status {
             Status::Ready { step }
@@ -220,19 +218,36 @@ impl<'a> Seen<'a> {
             | Status::Halted { step } => Some(*step),
             Status::Pending | Status::Done | Status::Cancelled => None,
         };
-        let body = step
-            .and_then(|i| r.table.as_ref()?.steps.get(i))
-            .map(|s| &s.body);
+        let at = |i: usize| r.table.as_ref()?.steps.get(i);
+        let looks = |i: usize| at(i).is_some_and(Step::reviews);
+        let reviewing = step.is_some_and(looks);
+        if self.choosing() {
+            return Some(if reviewing {
+                ChatMode::Reviewing
+            } else {
+                ChatMode::Asked
+            });
+        }
+        let body = step.and_then(at).map(|s| &s.body);
         let is_ai = matches!(body, Some(Body::Ai { .. }));
         let is_program = matches!(body, Some(Body::Program { .. }));
         // 在本週、按過開始才會真的起 AI；收著、暫停的照「先存著」。
         let going = r.row.place == Place::ThisWeek && r.row.started;
         Some(match status {
+            Status::Running { .. } | Status::Ready { .. } if is_ai && going && reviewing => {
+                ChatMode::Reviewing
+            }
             Status::Running { .. } | Status::Ready { .. } if is_ai && going => ChatMode::Live,
-            Status::WaitingYou { .. }
+            Status::WaitingYou { step, why, .. }
                 if is_ai && kind_is(self, YouKind::Failed) && self.can(Can::Retry) =>
             {
-                ChatMode::Retry
+                // 審查說不過的重試是退回前面的格子，逾時、出錯的才是重審一次。
+                let back = (r.table.as_ref()).and_then(|t| retry_to(t, *step, why).ok());
+                if back.is_some_and(looks) {
+                    ChatMode::RetryReview
+                } else {
+                    ChatMode::Retry
+                }
             }
             Status::Running { .. }
             | Status::Ready { .. }
@@ -277,8 +292,12 @@ impl Why {
 pub enum ChatMode {
     /// AI 格子在跑、或排著馬上要起 AI：巡查下一輪送給它，做完手上這步讀到。
     Live,
-    /// AI 格子失敗停下、能重試：存著、同一筆交易重試，帶著這句重做那一格。
+    /// 審查的格子在跑、馬上要跑，或它問的題還沒答：存著，之後交給會改的 AI。
+    Reviewing,
+    /// AI 格子失敗停下、能重試：存著、同一筆交易重試，帶著這句重做（審查說不過的，是退回前面那格重做）。
     Retry,
+    /// 同上，但重試回到的是審查的格子：照樣重試，這句先存著，之後交給會改的 AI。
+    RetryReview,
     /// 有題目沒答：存著，答完接回時帶走。
     Asked,
     /// 程式格子在跑或停下：這一格沒有 AI，存著，之後叫 AI 時帶。
@@ -291,7 +310,9 @@ impl ChatMode {
     pub fn code(self) -> &'static str {
         match self {
             ChatMode::Live => "live",
+            ChatMode::Reviewing => "reviewing",
             ChatMode::Retry => "retry",
+            ChatMode::RetryReview => "retry_review",
             ChatMode::Asked => "asked",
             ChatMode::Program => "program",
             ChatMode::Later => "later",
@@ -857,7 +878,9 @@ pub static ROWS: &[Row] = &[
         // 只有 AI 格子失敗才帶話重試；程式格子失敗的重試是〔放行重跑〕，那句沒人讀，只存著。
         judge: |s| match (s.chat_mode(), s.run()) {
             (None, _) => Err(Why::NotNow),
-            (Some(ChatMode::Retry), Some(run)) => Ok(Go::Chat { retry: Some(run) }),
+            (Some(ChatMode::Retry | ChatMode::RetryReview), Some(run)) => {
+                Ok(Go::Chat { retry: Some(run) })
+            }
             (Some(_), _) => Ok(Go::Chat { retry: None }),
         },
     },

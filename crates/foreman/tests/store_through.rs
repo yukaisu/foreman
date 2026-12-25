@@ -1,6 +1,6 @@
 //! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
-//! 超出範圍照停。合併另有七種照樣停，就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
-//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、混進別人的提交。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
+//! 超出範圍照停。合併另有八種照樣停，就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
+//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、混進別人的提交、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
 //! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，GitHub 那幾格的結果由測試交。按鈕還沒有（下一條做），這裡直接送寫入那層。
@@ -192,6 +192,8 @@ struct How {
     others: usize,
     /// PR 那一版是控制程式自己最後做出來的。
     latest: bool,
+    /// 使用者在〔對話〕說了一句，沒有 AI 讀到。
+    said: bool,
 }
 
 const FINE: How = How {
@@ -201,6 +203,7 @@ const FINE: How = How {
     outside: false,
     others: 0,
     latest: true,
+    said: false,
 };
 
 fn now(w: &World, id: JobId) -> Readable {
@@ -513,9 +516,9 @@ fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
     }
 }
 
-/// 七種停下，〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
+/// 八種停下，〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
 #[test]
-fn seven_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
+fn eight_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_tick() {
     let mut w = World::empty("through_stops");
     let extra = "id = \"touch\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nkeeps_changes = true\n\n\
                  [[step]]\nid = \"collect-again\"\nkind = \"program\"\naction = \"collect-changes\"";
@@ -578,6 +581,18 @@ fn seven_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
             bad(|h| (h.latest, h.others) = (false, 1)),
             Others,
         ),
+        (
+            "說的話沒人照做",
+            FULL.into(),
+            bad(|h| h.said = true),
+            WordsWaiting,
+        ),
+        (
+            "要先看、說的話也沒人照做：先講要先看",
+            FULL.into(),
+            bad(|h| (h.look, h.said) = (Some("要：改到登入"), true)),
+            LookFirst("要：改到登入".into()),
+        ),
     ];
     for (name, table, how, want) in cases {
         for tick in [false, true] {
@@ -586,6 +601,9 @@ fn seven_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
             running(&w, id, "ci");
             if tick {
                 send(&w, id, GrantWhat::Merge, true, None).unwrap();
+            }
+            if how.said {
+                w.you_said(id, "謝謝");
             }
             if want == CriteriaChanged {
                 let event = Event::SetCriteria {

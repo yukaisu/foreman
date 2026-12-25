@@ -11,6 +11,15 @@ pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff"
 /// 示意圖不是文字（交的是圖檔），步驟表 `gives` 寫這個字。
 pub const MOCKUP: &str = "mockup";
 
+/// 審查（審計畫、審程式）交的那一種。
+pub const REVIEW: &str = "review";
+
+/// 交這幾種東西的是不是審查的格子。審查的 AI 不改檔，所以使用者在〔對話〕說的話不給它：給了就算讀到，之後沒有人照做。
+/// 沒寫交什麼的（舊的步驟表）算會動手，照收。步驟表把審查的格子寫成不交 `review` 時這裡認不出來，靠程式審查。
+pub fn reviews(gives: &[String]) -> bool {
+    gives.iter().any(|g| g == REVIEW)
+}
+
 /// 剩下的事也不是文字（一件件的清單，沒有就是空的），步驟表 `gives` 寫這個字（格式 7 起）。
 pub const LEFTOVERS: &str = "leftovers";
 

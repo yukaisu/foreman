@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, checkNotes, onlyHere, testsVerdict, throughLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, checkNotes, onlyHere, testsVerdict, throughLine, agreedLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -319,8 +319,9 @@ function summaryBody(job, data, ctx) {
     default:
       rows.push(...generalRows(job, S, ctx));
   }
-  // 做到好放最上面；合併卡、失敗卡的第一格是「沒審過」（沒有時是 null），那格照舊排它前面。
-  rows.splice(top + (kind === 'merge' || kind === 'failed' ? 1 : 0), 0, kv('做到好', throughLine(job, ctx.tz)));
+  // 做到好放最上面（沒開的是「自己合」，兩格不會同時有）；合併卡、失敗卡的第一格是「沒審過」（沒有時是 null），那格照舊排它前面。
+  rows.splice(top + (kind === 'merge' || kind === 'failed' ? 1 : 0), 0,
+    kv('做到好', throughLine(job, ctx.tz, data?.chat)), kv('自己合', agreedLine(job, data?.chat)));
   // 跳過變多、有不穩、有沒過的那行黃字：停在合併時接在「檢查」那格裡（上面），其他時候放在摘要最後。
   // 按得到〔合併〕、GitHub 又沒跑完檢查的，改排在「沒審過」後面：放最後不捲就看不到，〔合併〕卻按得到。
   if (kind !== 'merge') rows.splice(onlyHere(job) ? top + 1 : rows.length, 0, kv('檢查', withNote(null, checkNotes(job, data?.tests))));
@@ -601,7 +602,7 @@ export function sendBackFromOthers(to) {
 }
 
 // 〔檢查過了就自己合〕：兩處面板同一格。
-const mergeAhead = (job, ctx, rs) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { sure: '檢查一過就合，不會再停下來問你。' });
+const mergeAhead = (job, ctx, rs) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { sure: '檢查一過就合，不會再停下來問你；你在〔對話〕說的話還沒有 AI 照做時會先停下。' });
 
 // 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
 const MERGE_NOTE = '按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。';

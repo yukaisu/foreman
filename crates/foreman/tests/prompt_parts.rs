@@ -545,9 +545,9 @@ fn unsent_chat_is_printed_before_the_answers() {
     assert!(chat < answers, "對話那段在答案前面");
 }
 
-/// 「做到一半收到使用者的話時」只給控制程式派的格子（派工單帶這件工作那段的）；舊派工單沒有。
+/// 「做到一半收到使用者的話時」只給控制程式派的格子（派工單帶這件工作那段的）；舊派工單沒有，審查的格子也沒有（話不給它）。
 #[test]
-fn the_midway_section_is_only_for_orders_with_a_brief() {
+fn the_midway_section_is_only_for_steps_that_get_your_words() {
     let o = worker_common::order("照下面做。", Vec::new());
     assert!(o.brief.is_none());
     assert!(!prompt_text(&o).contains("做到一半收到使用者的話時"));
@@ -558,6 +558,17 @@ fn the_midway_section_is_only_for_orders_with_a_brief() {
         &text,
         &["## 做到一半收到使用者的話時\n", "files 與文字照整格交"],
     );
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    o.brief = Some(serde_json::from_value(serde_json::json!({"title": "加搜尋"})).unwrap());
+    for (gives, printed) in [("pr", true), ("review", false)] {
+        o.gives = vec![gives.to_string()];
+        let text = prompt_text(&o);
+        assert_eq!(
+            text.contains("做到一半收到使用者的話時"),
+            printed,
+            "{gives}"
+        );
+    }
 }
 
 /// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；

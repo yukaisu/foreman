@@ -1177,7 +1177,7 @@ fn every_pr_says_whether_only_this_computer_checked_it() {
 /// 停在別的地方、PR 合掉、工作放棄了不寫原因。改完成條件之後「幾點起」不變。
 /// 規則怎麼判在 `store_through.rs`，這裡只看判出來的有沒有原樣送到；拿掉 `data/mod.rs` 查原因那段會紅。
 #[test]
-fn every_through_stop_reaches_the_page() {
+fn every_through_stop_with_your_words_reaches_the_page() {
     let w = World::full("web-data-through");
     let id = w.ids["through_merge"];
     let now = || job(&home(&w), id)["through"].clone();
@@ -1199,6 +1199,8 @@ fn every_through_stop_reaches_the_page() {
     stop("審的人沒答", "look_first", Value::Null);
     look("不用");
     stop("一種都沒中", "other", Value::Null);
+    w.you_said(id, "按鈕改成藍色");
+    stop("說的話沒人照做", "words_waiting", Value::Null);
     pr("others = '[{\"sha\":\"f0\",\"title\":\"別人推的\"}]'");
     stop("別人推的", "others", Value::Null);
     fact("json_set(state, '$.facts.guarded', '.github/workflows/ci.yml')");

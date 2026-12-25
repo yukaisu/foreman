@@ -107,7 +107,7 @@ const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::said::{LEFTOVERS, LOOK_FIRST, MOCKUP, lines_for};
+use foreman_core::said::{LEFTOVERS, LOOK_FIRST, MOCKUP, lines_for, reviews};
 use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1388,7 +1388,12 @@ impl<V: Services> Watcher<V> {
             // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
             may_ask: self.config.may_ask,
             // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
-            chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
+            // 審查的 AI 不改檔：給了它就算讀到，之後沒有人照做。留給會動手的那一格。
+            chat: if s.reviews() {
+                Vec::new()
+            } else {
+                (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?
+            },
             // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
             rules_note: self.config.rules_note && !table.redteam,
             check_first: (self.reader.checks_first(job, table, step))
@@ -3022,7 +3027,8 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 這件工作你說過、還沒送到的話，寫成執行資料夾的 `say/<編號>.json`（同名已在就跳過）。只給叫 AI 的那種執行
-    /// （有派工單 `order.json`；程式格子沒有 AI 可送）。寫不進去記一筆錯、下一輪再寫。
+    /// （有派工單 `order.json`；程式格子沒有 AI 可送），審查那格也不給（理由同 `order` 的 `chat`）。
+    /// 派工單讀不懂、寫不進去都記一筆錯、下一輪再試。
     fn relay_say(&mut self, job: JobId, run: u64, dir: &Path) {
         if !dir.join(ORDER_FILE).exists() {
             return;
@@ -3031,6 +3037,18 @@ impl<V: Services> Watcher<V> {
             Ok(lines) => lines,
             Err(e) => return self.error(format!("工作 {job} 執行 {run}：還沒送到的話讀不到：{e}")),
         };
+        if lines.is_empty() {
+            return;
+        }
+        match read_order(dir) {
+            Ok(Some(o)) if !reviews(&o.gives) => {}
+            Ok(_) => return,
+            Err(e) => {
+                return self.error(format!(
+                    "工作 {job} 執行 {run}：派工單讀不懂，插話先不送：{e}"
+                ));
+            }
+        }
         for line in &lines {
             if let Err(e) = write_say(dir, line) {
                 return self.error(format!("工作 {job} 執行 {run}：插話寫不進去：{e}"));

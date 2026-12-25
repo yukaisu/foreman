@@ -2322,6 +2322,58 @@ async function checkFixes(browser, srvUrl, doc) {
     }
     return bad;
   });
+  // 你在〔對話〕說的話還沒有 AI 照做、停在合併（寬 1000、500）：勾了〔檢查過了就自己合〕的摘要寫得出為什麼停，輸入框與那句下面寫怎麼讓 AI 照著改；
+  // 話都讀到了就沒有那格。416 改首頁那包的勾與〔送出〕、面板多塞一句再畫，不改假資料。
+  await add(at('normal'), '話沒人照做', async (page) => {
+    const bad = [];
+    const WAITS = '停下來了：你在〔對話〕說的話還沒有 AI 照做，看過再決定要不要合';
+    let read = false;
+    let through = null;
+    await page.route('**/api/home*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const job = (body.snapshot ?? body).jobs.find((j) => j.id === 416);
+      job.grants.merge = true;
+      job.through = through && { at: job.changed_at, ...through };
+      job.buttons.B37 = { can: true };
+      await r.fulfill({ response: res, json: body });
+    });
+    await page.route('**/api/panel?*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const chat = (body.panel ?? body).chat;
+      chat?.push({ who: 'you', at: chat[0].at, text: '按鈕改成藍色', read });
+      await r.fulfill({ response: res, json: body });
+    });
+    const cell = (key) => page.$$eval('#panel .pb .kv', (els, k) => els.find((e) => e.querySelector('.k')?.textContent === k)?.querySelector('.v')?.textContent ?? null, key);
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      for (read of [false, true]) {
+        await page.goto(at('normal'));
+        if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, `寬 ${width}：416 的面板沒打開`];
+        const got = await cell('自己合');
+        if (got !== (read ? null : WAITS)) bad.push(`寬 ${width}、那句${read ? '讀到了' : '沒讀到'}：「自己合」那格是「${got}」`);
+        if (read) continue;
+        if ((await measure(page)).hscroll) bad.push(`寬 ${width}：摘要有橫向捲動`);
+        await shot(page, `words-waiting-${width}`);
+        await page.click('#panel [data-tab="chat"]');
+        const hint = await page.getAttribute('#panel textarea[data-draft]', 'placeholder');
+        if (hint !== '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI') bad.push(`寬 ${width}：輸入框寫「${hint}」`);
+        const under = await page.$eval('#panel .msg.me:last-of-type', (e) => e.textContent).catch(() => '');
+        if (!under.includes('還沒有 AI 照做：要改就按〔退回去修〕，會一起帶給寫程式的 AI')) bad.push(`寬 ${width}：那句下面寫「${under}」`);
+        if ((await measure(page)).hscroll) bad.push(`寬 ${width}：對話有橫向捲動`);
+        await shot(page, `words-waiting-${width}-chat`);
+      }
+    }
+    // 開著〔做到好〕、為了別的停下：原因後面補一句，「自己合」那格不出現。
+    [read, through] = [false, { stopped: { why: 'others', raw: null } }];
+    await page.goto(at('normal'));
+    if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, '開著做到好：416 的面板沒打開'];
+    const both = [await cell('做到好'), await cell('自己合')];
+    if (both[0] !== '停下來了：PR 裡有別人推的提交，沒有審過；另外，你在〔對話〕說的話還沒有 AI 照做' || both[1] !== null) bad.push(`開著做到好：兩格是 ${JSON.stringify(both)}`);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
   // 檢查是靠這台電腦判過的（寬 1000、500）：按得到〔合併〕的兩種卡，一打開、不捲動就看得到整句黃字；GitHub 檢查過的沒有；
   // 「收尾」清單裡那種只給〔看摘要再合併〕（改首頁那包再畫，不改假資料：別的檢查靠 611 按〔合併〕）。
   await add(at('from-store'), '靠這台電腦檢查過', async (page) => {
@@ -2866,7 +2918,7 @@ const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', don
 const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停' };
 const GRANT_SAY = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
-  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你',
+  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
 };
 const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事', after_cancelled: '這件原本要等的那件被取消了，還要做嗎？' };
 const NO_ASKS_SAY = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';

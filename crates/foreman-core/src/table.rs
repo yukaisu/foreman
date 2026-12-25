@@ -6,7 +6,7 @@
 //! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
 
 use crate::actions;
-use crate::said::{LEFTOVERS, MOCKUP, TEXT_KINDS};
+use crate::said::{LEFTOVERS, MOCKUP, TEXT_KINDS, reviews};
 use std::collections::BTreeMap;
 use std::fmt;
 use toml::Value as Raw;
@@ -156,6 +156,11 @@ impl Step {
     /// 這一格交不交剩下的事。
     pub fn gives_leftovers(&self) -> bool {
         matches!(&self.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == LEFTOVERS))
+    }
+
+    /// 這一格是不是審查（`said::reviews`）：使用者在〔對話〕說的話不給它。
+    pub fn reviews(&self) -> bool {
+        matches!(&self.body, Body::Ai { gives, .. } if reviews(gives))
     }
 
     /// 給人看的格子名：寫了 `label` 用它，關卡用 `title`，其他用 `id`。網頁的改版報告與改版通知都只經過這裡取格子名。
