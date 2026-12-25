@@ -150,7 +150,8 @@ fn a_discussion_about_no_registered_project_can_be_paused_and_dropped() {
     assert_eq!(row.row.place, Place::Dropped);
 }
 
-/// 回一句之後 AI 讀到了卻沒交看法，按〔重試〕：那句送過了，題目不再有那一段，退回的原因要講得通，不叫它找一段不存在的字。
+/// 回一句之後 AI 讀到了卻沒交看法，按〔重試〕：那句送過了，題目不再有那一段，提示詞要講那時去哪裡看；
+/// 退回的原因也印在歷史給使用者看，只寫發生什麼。
 #[test]
 fn retrying_after_a_reply_does_not_point_at_a_missing_section() {
     let mut rig = Rig::new("topic-retry");
@@ -172,8 +173,9 @@ fn retrying_after_a_reply_does_not_point_at_a_missing_section() {
         !again.contains(section),
         "前提變了，那段又帶了一次：{again}"
     );
+    assert!(again.contains("- 使用者回了一句\n"), "{again}");
     assert!(
-        again.contains("沒有那一段就是你在這段對話裡讀過了"),
+        again.contains("沒有那一段，就是你在這段對話裡讀過了"),
         "{again}"
     );
 }
