@@ -18,6 +18,8 @@
 mod backup;
 #[path = "../backup_daily.rs"]
 mod backup_daily;
+#[path = "../board_plan.rs"]
+mod board_plan;
 #[path = "../chat_flow.rs"]
 mod chat_flow;
 #[path = "../check_alongside.rs"]
@@ -44,6 +46,8 @@ mod claude_real;
 mod claude_versions;
 #[path = "../cli_backup.rs"]
 mod cli_backup;
+#[path = "../cli_board.rs"]
+mod cli_board;
 #[path = "../cli_discuss.rs"]
 mod cli_discuss;
 #[path = "../cli_job.rs"]

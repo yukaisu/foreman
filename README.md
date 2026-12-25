@@ -567,19 +567,65 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。資料檔、旁邊的 `-wal`、`-shm`、`.lock` 只有你的帳號能讀寫（舊的檔下次有程式開來寫時收緊）；放它的資料夾在 `$XDG_DATA_HOME`（沒設就 `~/.local/share`）底下時，控制程式啟動時也收緊成只有你進得去，放在別處（例如 `/tmp`）就不動那個資料夾。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
 
+### 把舊看板搬進來
+
+以前的工作記在一個舊看板資料夾裡（一條線一個資料夾，裡面有 `item.json`）。三個指令把還開著、沒人在做的一次開成這裡的工作：先看、再搬、搬錯整批退掉。**都不改舊看板的任何一個檔。**
+
+先看會搬成什麼樣，這一步什麼都不寫。`~/old-board` 換成你的看板資料夾：
+
+```
+foreman board show ~/old-board --no-repo 不分專案
+```
+
+應該看到兩張表：`會搬 N 件` 一件一行（舊代號、種類、專案、放哪、標題），`不搬 N 件` 一件一行寫為什麼；`看過沒問題，照這張表搬` 底下是可以照抄的 `foreman board import … --code <碼>`；搬過的話最後再列 `之前搬過 N 件`。
+
+- `--no-repo`：沒有寫專案的工作（討論、個人事務）用哪個專案名。有這種工作卻沒給會停下，結束碼 2。
+- `--keep P901,P902`：點名留在舊流程的。點到看板上沒有的、已經做完的、已經搬過的會停下說是哪個。
+
+看過沒問題，照抄 `foreman board import …` 那行搬。應該看到一件一行 `T902 → 工作 21`，最後 `搬好了 N 件，沒有一件現在就開始。`。那串碼代表你看過的那張表：沒帶、抄錯，或看過之後看板又變了，都不搬、重印新的表，結束碼 1。搬到一半斷掉時碼不會變，同一句再下一次會接著搬，不會開出第二件；兩個搬移同時下，後面那個不做，結束碼 3；全搬完再下一次印 `沒有新的要搬`。印的對照是歷次搬過的整份，`board show` 也看得到。
+
+照哪張步驟表、放哪：
+
+| 舊看板上的種類 | 步驟表 |
+|---|---|
+| 討論 | `topic` |
+| 量測、寫文件 | `report` |
+| 改程式 | `code-change`；標了小改的 `small-fix`（專案要登記過、查過） |
+
+| 舊看板上的樣子（由上往下，第一個符合的算） | 放哪 |
+|---|---|
+| 寫了等到哪一天（還在等你做事的除外） | 本週，到那天自己開始；已經到了就等你按〔開始〕；日期看不懂的放「暫停」 |
+| 開始過、現在沒人拿著 | 本週，等你按〔開始〕 |
+| 還沒開始，或擱著、標了「有空再做」 | 以後 |
+| 擱著、沒寫日期 | 暫停 |
+
+留在舊看板的：最上層的主線（變成底下每件的「主線」標籤）、有對話正拿著的、有分支或 PR 的、指揮線與歸它管的、互相等的、讀不出來的、步驟表還沒發布或專案還沒登記（沒查過）的、你自己用 `job new --moved-from` 開過的。每一條寫了為什麼；對話放掉了、檔案或登記補好了，再跑一次就會搬，主線與有分支的不會。
+
+會改程式的一律當成高風險，專案沒說「沒有畫面」就當成會改到畫面：寧可多停一次給你看。筆記不抄，位置寫在每件的說明裡（`foreman job show <編號>` 看得到，每一步 AI 的題目裡也有），還有擱著的原因、還在等誰、沒回答的題、你說過的話的摘要。
+
+搬完要自己到舊看板把搬走的停掉，不然舊的排程到日期照樣會派，同一件會做兩次。
+
+整批退掉也是先看再做：
+
+```
+foreman board undo
+```
+
+應該看到 `會退 N 件` 與 `不退 N 件`，`照這樣退` 後面是照抄的 `foreman board undo --code <碼>`（只收你本人）；只看、還沒退時結束碼是 1（沒有可以退的是 0）。留下來的工作有在等會被退掉的，也會列出來。退的是歷次搬進來、還沒動過的全部；移過、改過標題、按過開始、留過話、到日期自己開始了的都算動過，要退就一件一件 `foreman job drop`。退掉的可以再搬一次；趁舊看板那邊還沒停掉時退，停掉之後才退的，舊看板的日期要照說明裡「在舊看板原本」那行放回去。
+
 ### 誰下的指令收不收
 
 會改東西的指令先認是誰下的：你本人在自己的終端機下、編輯器裡的 AI（Claude Code 對話裡下的，例如指揮線）、還是工作裡的 AI（控制程式派的 AI 與它跑的程式，包括「跑測試」那一格跑的測試程式）。核准這類按下去就算數的只收你本人；工作裡的 AI 下的一律不收。
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
-| `job approve`（合併那關到網頁按，見下）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |
+| `job approve`（合併那關到網頁按，見下）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
 | `job criteria --set`（核准之後，改已經鎖住的那份） | 收 | 不收 | 不收 |
 | `web pair`（測試環境的資料檔，見「測試環境」） | 收 | 收 | 不收 |
 
-只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`upgrade show`、`table list` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`upgrade show`、`table list`、`board show` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
 
 停在合併那關、有 PR 的工作，`job approve` 連你本人下的也不收：指令記不下你看到的是 PR 哪一版，合併只在新首頁按〔合併〕。印 `沒有照做：合併只在網頁收，請到新首頁打開工作 3 按〔合併〕（PR #12）…`，結束碼 1，什麼都沒寫。還沒有 PR 的（示範用的表）照收。
 
