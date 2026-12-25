@@ -5510,6 +5510,9 @@ ask = "confirm_start"
 reject_to = "brief"
 `;
 
+// 在假 repo 下 git：固定的假提交者、不讀本機的 git 設定。`run` 由呼叫端給：整關驗收那支起的程式中途要收得掉。
+const fakeGit = (run, cwd, args) => run('git', ['-c', 'user.name=測試', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+
 // 放棄等日子的小修、再拿回來，兩種各一次：剩下它的那件工作還有一件沒處理的放回清單；只剩這一件的（那件工作已經收完）另開一件。
 // 另開要專案登記過（不然不知道 repo 在哪）：收完的那種先在沒登記時拿一次，要寫原因、那件不能不見；登記好再拿一次。
 // 專案名不跟別段共用：登記了會改到別段同名工作的行為。
@@ -5533,7 +5536,7 @@ async function walkDrop(browser, f, look) {
     const register = async () => {
       const repo = join(dir, 'repo');
       await mkdir(repo);
-      const git = (...args) => run('git', ['-c', 'user.name=測試', '-c', 'user.email=t@example.com', ...args], { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+      const git = (...args) => fakeGit(run, repo, args);
       await git('init', '-q', '-b', 'main');
       await git('commit', '-q', '--allow-empty', '-m', '第一顆');
       await cli('project', 'set', project, '--path', repo, '--branch', 'main');
@@ -5949,7 +5952,7 @@ async function walkStageFour(browser, exe, out) {
     return got;
   };
   const db = join(dir, 'foreman.db');
-  const git = (cwd, args) => run('git', ['-c', 'user.name=測試', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  const git = (cwd, args) => fakeGit(run, cwd, args);
   // 推上 GitHub 前查金鑰的工具：這段演的是流程，給一支假的（讀完輸入、說乾淨）；真的那支由 tests/outbound_real_gitleaks.rs 守。
   const gitleaks = join(dir, 'gitleaks');
   await writeFile(gitleaks, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
