@@ -28,7 +28,8 @@ pub const USAGE: &str = "用法：
                                       --purpose、--about 寫進每一格 AI 的題目；會跳過核准計畫的工作要給 --risk-why
                                       --issue 是對應的工作單，PR 合併後自動關；標題、目標、說明提到單號卻
                                       不用關時加 --no-issue，兩個都沒給就先不開；標題寫 Fix #12 這種會關單的字，
-                                      關的又不是 --issue 那張，也不開
+                                      關的又不是 --issue 那張，也不開。不會開 PR 的工作（討論、量測、寫文件）
+                                      提到單號、標題寫這種字都照開，也不會關單
   foreman job start <編號> --seen <版本號>
                                       叫工作開始走（不在本週先移到本週）；版本號照 job show 印的抄
   foreman job approve <編號> --seen <版本號>
