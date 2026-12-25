@@ -681,7 +681,7 @@ fn base_gone(r: &mut Rig, job: JobId, step: &str) {
     assert_eq!(at, step, "{why:?}");
     let show = r.show(job);
     assert!(show.contains("記的起點卻不見了"), "{show}");
-    assert!(show.contains("要放棄也先貼這行"), "{show}");
+    assert!(show.contains("貼完再按〔重試〕。"), "{show}");
 }
 
 /// 檢查沒過、退回重做的那一輪：第一輪的測試動了主分支的記號，第二輪的行數照樣從頭算，超過 150 行停下。
@@ -780,6 +780,36 @@ fn a_copy_opened_again_is_not_taken_for_a_missing_base() {
     assert_eq!(r.times("brief"), 2);
 }
 
+/// 開分支那格沒做成（分支沒開過）、退回前面的 AI 格子：起點不在是對的，照常叫 AI，不能說起點不見。
+#[test]
+fn a_branch_that_never_opened_is_not_taken_for_a_missing_base() {
+    let mut r = rig(
+        "never-opened",
+        Some(&[]),
+        ai(|dir, _| write(dir, "a.txt", &lines(3))),
+    );
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    r.site.link_mains(job);
+    r.press(job, "B57", Value::Null);
+    let (at, why) = r.stop(job).expect("開分支該停下");
+    assert_eq!(at, "open-branch", "{why:?}");
+    let to = r.publish("小修第二版");
+    r.h.switch_table(SwitchAct {
+        job,
+        to,
+        how: SwitchHow::MoveBack {
+            to: "brief".to_string(),
+        },
+        why: Words::new("說明要重寫").unwrap(),
+        seen: r.read(job).row.version,
+        by: By::Cli,
+    })
+    .unwrap();
+    r.until_gate(job, "start-ok");
+    assert_eq!(r.times("brief"), 2);
+}
+
 /// 停在取回那格時起點不見：同一段原因、同一行指令。
 #[test]
 fn a_missing_base_at_collect_gives_the_same_line() {
@@ -803,9 +833,9 @@ fn a_missing_base_at_collect_gives_the_same_line() {
     assert_eq!(r.times("implement"), 1);
 }
 
-/// 起點不見、還沒推過：先貼那行再按〔放棄〕，改動推上 GitHub 的工作分支才刪資料夾。
+/// 起點不見、還沒推過：不用先貼那行，直接按〔放棄〕，改動也推上 GitHub 的工作分支才刪資料夾。
 #[test]
-fn pasting_the_line_before_dropping_keeps_the_work() {
+fn dropping_without_pasting_the_line_keeps_the_work() {
     let mut r = rig(
         "gone-drop",
         Some(&[]),
@@ -821,7 +851,6 @@ fn pasting_the_line_before_dropping_keeps_the_work() {
     sh_git(&c, &["update-ref", "-d", BASE]);
     r.press(job, "B77", json!({"text": "再改"}));
     base_gone(&mut r, job, "implement");
-    paste(&r, job);
     let head = sh_git(&c, &["rev-parse", "HEAD"]).trim().to_string();
     r.press(job, "B23", json!({"reason": "不要了"}));
     let began = Instant::now();

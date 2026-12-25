@@ -129,18 +129,23 @@ pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), NoMain> {
         .map_err(NoMain::Fetch)
 }
 
-/// `fetch_main`、`fetch_main_and_settle` 沒做成的兩種。會重試的呼叫者要分開：後面那種直接停。
+/// `fetch_main`、`fetch_main_and_settle` 沒做成的三種。會重試的呼叫者要分開：後面兩種直接停。
 pub(crate) enum NoMain {
     /// 抓不到主分支：再試可能就好。
     Fetch(String),
     /// 主分支的記號整理不了、或抓到了起點卻對不回來：全在本機算，再試一樣，要人看。
     Settle(String),
+    /// 主分支跟這件工作沒有共同的起點（主分支的歷史被整個換掉）：要人看。放棄收尾的說法不同（`tidy.rs`），所以分開。
+    Unrelated,
 }
 
 impl From<NoMain> for String {
     fn from(e: NoMain) -> String {
         match e {
             NoMain::Fetch(why) | NoMain::Settle(why) => why,
+            NoMain::Unrelated => "工作分支的起點對不回來：主分支跟這件工作沒有共同的起點，多半是主分支的歷史被整個換掉。\
+             主分支換回來之後按〔重試〕；不換回來就按〔放棄〕，照新的主分支重開一件"
+                .to_string(),
         }
     }
 }
@@ -148,28 +153,33 @@ impl From<NoMain> for String {
 /// 抓主分支，接著校正工作分支的起點（`settle_base`）。
 pub(crate) fn fetch_main_and_settle(control: &Path, branch: &str) -> Result<(), NoMain> {
     fetch_main(control, branch)?;
-    settle_base(control, branch).map_err(|e| NoMain::Settle(format!("工作分支的起點對不回來：{e}")))
+    settle(control, branch)
+}
+
+/// 只校正起點。主分支要剛抓過才算得準：只給自己先抓過、中間還要看校正之前的起點的放棄收尾用（`tidy.rs`），別的叫上面那支。
+pub(super) fn settle(control: &Path, branch: &str) -> Result<(), NoMain> {
+    match settle_base(control, branch) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(NoMain::Unrelated),
+        Err(e) => Err(NoMain::Settle(format!("工作分支的起點對不回來：{e}"))),
+    }
 }
 
 /// 工作分支的起點不見、或不是跟主分支分岔的那顆（跑測試時被動過、又中途被停掉，來不及放回去）：用分岔的那顆重記。
 /// 只看「在不在主分支的歷史裡」不夠：記到主分支別的提交上，壓成一個提交時會把別人的改動倒退回去、或算成這件的。
 /// 主分支併進來過、或整條工作分支已經合進主分支的，分岔的那顆會往前跑，原本的起點本來就比它舊：這時比它舊的都放過，
 /// 被移到更舊的認不出來；要重記的話會比原本的新，卡上「主分支也改了這個檔」可能少標、壓提交時接在較新的那顆後面。
-/// 主分支要剛抓過才算得準，所以不公開，外面只叫得到上面那支。
-fn settle_base(control: &Path, branch: &str) -> Result<(), String> {
+/// 主分支要剛抓過才算得準，所以不公開，外面叫的是上面兩支。主分支跟這件沒有共同的起點回 `false`。
+fn settle_base(control: &Path, branch: &str) -> Result<bool, String> {
     if !workspace::branch(control)?.is_some_and(|b| b.starts_with(PREFIX)) {
-        return Ok(());
+        return Ok(true);
     }
     let main = main_ref(branch);
     let fork = Git::local(control)
         .args(["merge-base", &main, "HEAD"])
         .output()?;
     if fork.code == 1 {
-        return Err(
-            "主分支跟這件工作沒有共同的起點，多半是主分支的歷史被整個換掉。\
-             主分支換回來之後按〔重試〕；不換回來就按〔放棄〕，照新的主分支重開一件"
-                .to_string(),
-        );
+        return Ok(false);
     }
     if fork.code != 0 {
         return Err(format!(
@@ -183,10 +193,10 @@ fn settle_base(control: &Path, branch: &str) -> Result<(), String> {
         && (base == fork
             || (fork_moved(control, &main, &fork)? && is_ancestor(control, &base, &fork)?))
     {
-        return Ok(());
+        return Ok(true);
     }
     clear_under(control, REF_BASE)?;
-    pin(control, REF_BASE, &fork)
+    pin(control, REF_BASE, &fork).map(|()| true)
 }
 
 /// 分岔的那顆不是一開始那顆了：主分支併進來過（工作分支自己的提交裡有合併的），或工作分支整條都在主分支上了。
@@ -215,7 +225,7 @@ pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
     if let Err(e) = tidied {
         return format!(
             "{lost}\n要先處理這個才補得回來：{e}。\n\
-             處理好再按〔重試〕；先不要按〔放棄〕，還沒推的改動推不上去、資料夾會一直留著。"
+             處理好再按〔重試〕。"
         );
     }
     let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
@@ -227,7 +237,7 @@ pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
          {git} for-each-ref --format='option no-deref%0adelete %(refname)' {REF_BASE}/ {main} | {git} update-ref --stdin \
          && {git} fetch -q origin {spec} \
          && {git} update-ref --no-deref {REF_BASE} \"$({git} -c core.commitGraph=false merge-base {main} HEAD)\"\n\
-         貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動推不上去、資料夾會一直留著。"
+         貼完再按〔重試〕。"
     )
 }
 

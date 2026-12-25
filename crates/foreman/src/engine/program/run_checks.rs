@@ -94,7 +94,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         Err(NoMain::Fetch(e)) => {
             return Ok(broken(format!("跑檢查前抓不到主分支：{e}")).into());
         }
-        Err(NoMain::Settle(e)) => return Ok(broken(e).into()),
+        Err(e) => return Ok(broken(String::from(e)).into()),
     }
     let changed = changed_paths(control, branch)?;
     let picked = pick(order, &changed);
