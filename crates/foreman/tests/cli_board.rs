@@ -391,8 +391,7 @@ fn nothing_is_written_without_the_right_code() {
     assert_eq!(o.code, Some(1));
     assert!(
         o.out
-            .ends_with("沒有搬：先看過下面這張表，再帶它的碼下一次。\n")
-            || o.out.contains("沒有搬：先看過"),
+            .ends_with("沒有搬：先看過上面這張表，再帶它的碼下一次。\n"),
         "{}",
         o.out
     );
@@ -531,6 +530,7 @@ fn undo_takes_back_only_what_nobody_touched() {
     s.import();
     let all = s.live();
     let id = |old: &str| all[old].id;
+    assert_eq!(all["T950"].place, Place::Undecided, "自己開的不替他移");
     s.with(|w| {
         let edit = Edit::Title(Words::new("換了").unwrap());
         let actor = Actor::Web { seen: 2 };
@@ -552,14 +552,19 @@ fn undo_takes_back_only_what_nobody_touched() {
     let seen = s.run(&["board", "undo"]);
     assert_eq!(seen.code, Some(1));
     let expect = format!(
-        "會退 3 件：工作 {}、{}、{}\n不退 4 件：\n  工作 {}（搬進來之後動過；它在等工作 {}，退掉後會停下問你）\n",
+        "會退 3 件：工作 {}、{}、{}\n不退 4 件：\n  工作 {}（搬進來之後動過）\n",
         id("T902"),
         id("M904"),
         id("P905"),
+        id("C903")
+    );
+    assert!(seen.out.starts_with(&expect), "{}", seen.out);
+    let left = format!(
+        "工作 {} 在等工作 {}：退掉後它會停下問你\n",
         id("C903"),
         id("T902")
     );
-    assert!(seen.out.starts_with(&expect), "{}", seen.out);
+    assert!(seen.out.contains(&left), "{}", seen.out);
     let code = code_in(&seen.out);
     assert_eq!(
         s.run(&["board", "undo", "--code", "00000000"]).code,
@@ -736,4 +741,106 @@ fn an_ai_inside_a_job_cannot_import() {
     assert_eq!(dump(&s.db), db);
     assert_eq!(s.run_as(&args, "editor").code, Some(0));
     assert_eq!(s.rows().len(), 4);
+}
+
+/// 兩支同時搬：後面那支不做。控制程式開著時沒有這道鎖，每條會各開一件。
+#[test]
+fn two_imports_at_once_do_not_open_everything_twice() {
+    let s = site("two");
+    let (code, db) = (s.code(), dump(&s.db));
+    let lock = std::fs::File::create(s.dir.join("f.db.board-lock")).unwrap();
+    lock.lock().unwrap();
+    let o = s.board("import", &["--code", &code]);
+    assert_eq!((o.code, o.out.as_str()), (Some(3), ""), "{}", o.err);
+    assert!(o.err.contains("正在跑"), "{}", o.err);
+    assert_eq!(dump(&s.db), db);
+    drop(lock);
+    let _daemon = s.daemon();
+    let old = s.board.to_str().unwrap();
+    let args = [
+        "board",
+        "import",
+        old,
+        "--no-repo",
+        "不分專案",
+        "--code",
+        &code,
+    ];
+    let both: Vec<Child> = (0..2)
+        .map(|_| s.command(&args, "person").spawn().unwrap())
+        .collect();
+    for c in both {
+        let code = c.wait_with_output().unwrap().status.code();
+        assert!(matches!(code, Some(0 | 3)), "{code:?}");
+    }
+    assert_eq!(s.rows().len(), 4);
+}
+
+/// 中途有一件寫不進去：停下、說停在哪、印已經搬的；好了再下同一句會補完。
+#[test]
+fn an_error_in_the_middle_stops_and_says_where() {
+    let s = site("stop");
+    let code = s.code();
+    let sql = |text: &str| {
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        conn.execute_batch(text).unwrap();
+    };
+    sql(
+        "CREATE TRIGGER t_stop BEFORE INSERT ON jobs WHEN NEW.moved_from = 'M904' BEGIN SELECT RAISE(ABORT, 'x'); END",
+    );
+    let o = s.board("import", &["--code", &code]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert!(o.err.starts_with("出錯："), "{}", o.err);
+    let said = "停在 M904（measure(web): 改版一個月後重量速度），這次搬好 2 件。再下一次會接著搬：";
+    assert!(o.out.starts_with(said), "{}", o.out);
+    assert!(
+        o.out.ends_with("T902 → 工作 1\nC903 → 工作 2\n"),
+        "{}",
+        o.out
+    );
+    sql("DROP TRIGGER t_stop");
+    assert_eq!(s.board("import", &["--code", &code]).code, Some(0));
+    assert_eq!(s.live().len(), 4);
+}
+
+/// 用指令改的（不是網頁按的）也算動過：只靠版本號認得出來。有日期的那種搬完是第 1 版。
+#[test]
+fn a_change_from_the_command_line_counts_as_touched() {
+    let s = site("cli");
+    s.import();
+    for (job, seen) in [(1, 2), (3, 1)] {
+        let edit = Edit::Title(Words::new("換了").unwrap());
+        let actor = Actor::Cli { seen };
+        s.with(|w| w.handle().edit_job(EditAct { job, edit, actor }).unwrap());
+    }
+    // 使用者自己開的在等會被退掉的那件，也要說。
+    let topic = s.dir.join("t/topic.toml");
+    let mine = [
+        "job",
+        "new",
+        topic.to_str().unwrap(),
+        "--project",
+        "x",
+        "--title",
+        "自己開的",
+        "--after",
+        "4",
+    ];
+    assert_eq!(s.run(&mine).code, Some(0));
+    let o = s.run(&["board", "undo"]).out;
+    assert!(o.starts_with("會退 2 件：工作 2、4\n不退 2 件：\n  工作 1（搬進來之後動過）\n  工作 3（搬進來之後動過）\n工作 5 在等工作 4："), "{o}");
+}
+
+#[test]
+fn a_folder_that_cannot_be_entered_is_listed_and_an_empty_keep_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = site("closed");
+    let mode = |m| std::fs::set_permissions(s.board.join("T902"), PermissionsExt::from_mode(m));
+    mode(0o000).unwrap();
+    let o = s.board("show", &[]);
+    mode(0o755).unwrap();
+    assert!(o.out.contains("  T902  item.json 讀不到："), "{}", o.out);
+    let o = s.board("show", &["--keep", ","]);
+    assert_eq!(o.code, Some(2), "{}", o.out);
+    assert!(o.err.contains("--keep 後面要接一個值"), "{}", o.err);
 }

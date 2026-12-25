@@ -7,6 +7,7 @@ use crate::read_file;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// 一份 `item.json` 最多讀多大；真的看板最大的幾百 KB。
@@ -173,7 +174,8 @@ pub fn board(dir: &Path) -> Result<Board, String> {
         let home = entry.path();
         let at = home.join("item.json");
         // 連捷徑本身都不在才算「這個資料夾不是一條線」；在卻讀不到的要列出來。
-        if at.symlink_metadata().is_err() {
+        let gone = [ErrorKind::NotFound, ErrorKind::NotADirectory];
+        if (at.symlink_metadata()).is_err_and(|e| gone.contains(&e.kind())) {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();

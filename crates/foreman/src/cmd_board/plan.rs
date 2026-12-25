@@ -235,7 +235,11 @@ pub fn decide(board: &Board, known: &Known, want: &Want) -> Result<Plan, String>
         rows.push(row(&board.lines[id], ready, deps, board, was, want.now));
     }
     // 搬過的這次才變成不搬（例如專案的登記拿掉了），不列進「不搬」：它已經在 foreman 了。
-    stays.retain(|id, stay| matches!(stay, Stay::ByHand(_)) || !known.moved.contains_key(*id));
+    // 只開好、還沒移的照列：這次不會補移動，不說的話沒有人知道它停在「還沒決定」。
+    stays.retain(|id, stay| {
+        let moved = known.moved.get(*id);
+        matches!(stay, Stay::ByHand(_)) || moved.is_none_or(|m| m.now == MovedNow::Half)
+    });
     let title = |id: &str| board.lines.get(id).map_or("", Line::title).to_string();
     let mut stays: Vec<(String, String, Stay)> = (stays.into_iter())
         .map(|(id, stay)| (id.to_string(), title(id), stay))
@@ -276,7 +280,7 @@ fn ready(line: &Line, board: &Board, known: &Known, want: &Want) -> Result<Optio
     if want.keep.contains(&line.id) {
         return Err(Stay::Kept);
     }
-    if let Some(stay) = stays(line, &board.lines) {
+    if let Some(stay) = stays(line, board) {
         return Err(stay);
     }
     let kind = line.kind.as_deref().unwrap_or_default();
@@ -320,7 +324,7 @@ fn ready(line: &Line, board: &Board, known: &Known, want: &Want) -> Result<Optio
 }
 
 /// 留在舊流程的那幾種；順序就是優先順序。
-fn stays(line: &Line, all: &BTreeMap<String, Line>) -> Option<Stay> {
+fn stays(line: &Line, board: &Board) -> Option<Stay> {
     if filled(line.parent.as_ref()).is_none() && filled(line.stream.as_ref()).is_some() {
         return Some(Stay::Mainline(label(line)));
     }
@@ -334,9 +338,12 @@ fn stays(line: &Line, all: &BTreeMap<String, Line>) -> Option<Stay> {
     if line.control == Some(true) {
         return Some(Stay::Control);
     }
-    let boss = filled(line.commander.as_ref()).and_then(|c| all.get(c));
-    boss.filter(|b| !b.is_done())
-        .map(|b| Stay::Under(b.id.clone()))
+    // 指揮線那份讀不出來時不知道它收了沒，當成還在管。
+    let open = |b: &&str| match board.lines.get(*b) {
+        Some(boss) => !boss.is_done(),
+        None => board.broken.contains_key(*b),
+    };
+    (filled(line.commander.as_ref()).filter(open)).map(|b| Stay::Under(b.to_string()))
 }
 
 /// 給表的資料：只認得兩個名字，其他的不給（`fits` 會說少了哪個）。

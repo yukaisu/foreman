@@ -642,3 +642,21 @@ fn every_table_name_has_a_real_table() {
         );
     }
 }
+
+/// 指揮線那份讀不出來時不知道它收了沒：歸它管的跟著留下。
+#[test]
+fn a_line_under_an_unreadable_boss_stays() {
+    let mut b = board(&[json!({"id": "T901", "commander": "P990"})]);
+    b.broken.insert("P990".into(), "壞了".into());
+    let p = decide(&b, &known(), &want()).unwrap();
+    assert_eq!(stay(&p, "T901"), &Stay::Under("P990".into()));
+}
+
+/// 只開好、還沒移就斷掉，舊看板那條又被人拿走：這次補不了，要列出來，不能兩張表都沒有。
+#[test]
+fn a_half_moved_line_that_now_stays_is_still_listed() {
+    let mut k = known();
+    k.moved.insert("T901".into(), moved(7, MovedNow::Half));
+    let p = plan(&[json!({"id": "T901", "owner": {"s": 1}})], &k);
+    assert_eq!(stay(&p, "T901"), &Stay::Held);
+}

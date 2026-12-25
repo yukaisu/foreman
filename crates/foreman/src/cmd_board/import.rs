@@ -31,7 +31,9 @@ pub fn run(ctx: &Ctx, args: &Args, plan: &Plan, known: &Known) -> u8 {
     }
     let todo: Vec<&Row> = plan.rows.iter().filter(|r| r.todo()).collect();
     if todo.is_empty() {
-        say(&format!("沒有新的要搬：{} 件之前搬過了", plan.rows.len()));
+        // 使用者自己開的不算：底下的對照也不印它。
+        let ours = plan.rows.iter().filter(|r| r.was.is_some_and(|m| m.ours));
+        say(&format!("沒有新的要搬：{} 件之前搬過了", ours.count()));
         return print_all(ctx, OK);
     }
     let door = match Door::open(&ctx.db, cmd_job::clock()) {

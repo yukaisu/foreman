@@ -14,11 +14,12 @@ use foreman_core::place::Place;
 use foreman_core::snapshot;
 use std::collections::BTreeSet;
 
-/// 會退的（編號、版本號）與不退的（編號、為什麼）。
+/// 會退的（編號、版本號）、不退的（編號、為什麼），與留下來卻在等會被退掉的（編號、等哪幾件）。
 #[derive(Default)]
 struct Found {
     go: Vec<(JobId, i64)>,
-    stay: Vec<(JobId, String)>,
+    stay: Vec<(JobId, &'static str)>,
+    left: Vec<(JobId, Vec<JobId>)>,
 }
 
 /// 整批退掉的指令，給人照抄。
@@ -109,9 +110,13 @@ fn list(found: &Found) {
             say(&format!("  工作 {job}（{why}）"));
         }
     }
+    for (job, on) in &found.left {
+        let on = ids(on.iter().copied());
+        say(&format!("工作 {job} 在等{on}：退掉後它會停下問你"));
+    }
 }
 
-/// 這支程式搬進來、還沒結束的，分成退與不退。
+/// 這支程式搬進來、還沒結束的，分成退與不退；留下來的（含使用者自己開的）有誰在等會被退掉的，也找出來。
 fn find(reader: &Reader) -> Result<Found, StoreError> {
     let mut out = Found::default();
     let mut waiting: Vec<(JobId, Vec<JobId>)> = Vec::new();
@@ -120,53 +125,42 @@ fn find(reader: &Reader) -> Result<Found, StoreError> {
             Read::Ok(r) => {
                 let row = &r.row;
                 let ended = matches!(row.job.status, Status::Done | Status::Cancelled);
-                let ours = plan::is_ours(row.moved_from.as_deref(), row.about.as_deref());
-                if !ours || ended || row.place == Place::Dropped {
+                if ended || row.place == Place::Dropped {
                     continue;
                 }
-                if untouched(reader, row)? {
+                let ours = plan::is_ours(row.moved_from.as_deref(), row.about.as_deref());
+                if ours && untouched(reader, row)? {
                     out.go.push((row.id, row.version));
-                } else {
-                    out.stay.push((row.id, "搬進來之後動過".to_string()));
-                    waiting.push((row.id, row.waits.clone()));
+                    continue;
                 }
+                if ours {
+                    out.stay.push((row.id, "搬進來之後動過"));
+                }
+                waiting.push((row.id, row.waits.clone()));
             }
             Read::Unreadable(u) => {
                 let ours = plan::is_ours(u.moved_from.as_deref(), u.about.as_deref());
                 if ours && Place::parse(&u.place) != Some(Place::Dropped) {
-                    out.stay
-                        .push((u.id, "讀不出來，要退就自己放棄它".to_string()));
+                    out.stay.push((u.id, "讀不出來，要退就自己放棄它"));
                 }
             }
         }
     }
-    for (job, why) in &mut out.stay {
-        let on = waiting
-            .iter()
-            .filter(|(w, _)| w == job)
-            .flat_map(|(_, on)| on);
-        let lost: Vec<JobId> = (on.copied())
-            .filter(|on| out.go.iter().any(|(go, _)| go == on))
-            .collect();
-        if !lost.is_empty() {
-            why.push_str(&format!(
-                "；它在等{}，退掉後會停下問你",
-                ids(lost.into_iter())
-            ));
+    for (job, mut on) in waiting {
+        on.retain(|on| out.go.iter().any(|(go, _)| go == on));
+        if !on.is_empty() {
+            out.left.push((job, on));
         }
     }
     Ok(out)
 }
 
-/// 搬進來之後沒動過：版本號還是搬完那一刻的（改去處、改標題、按開始、勾授權都會加一），沒跑過任何一格，
-/// 沒有一筆歷史是網頁按的（開好還沒移就斷掉、使用者自己移走的，版本號剛好一樣），也沒有留過話。
+/// 搬進來之後沒動過：版本號還是搬完那一刻的（改去處、改標題、按開始、勾授權、跑任何一格都會加一），
+/// 沒有一筆歷史是網頁按的（開好還沒移就斷掉、使用者自己移走的，版本號剛好一樣），也沒有留過話（不加版本號）。
 fn untouched(reader: &Reader, row: &JobRow) -> Result<bool, StoreError> {
     // 有日期的一次寫完；其他的開好再移一次，移之前就斷掉的停在第 1 版。
-    let fresh = match row.not_before {
-        Some(_) => row.version == 1,
-        None => row.version <= 2 && !row.started,
-    };
-    if !fresh || !reader.runs(row.id)?.is_empty() {
+    let fresh = if row.not_before.is_some() { 1 } else { 2 };
+    if row.version > fresh {
         return Ok(false);
     }
     let web = By::Web.as_str();

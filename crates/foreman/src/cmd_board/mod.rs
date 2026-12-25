@@ -7,7 +7,7 @@
 //! 與說明的開頭認（`plan::is_ours`）。
 //!
 //! 結束碼：0 照做了或沒有要做的；1 沒帶碼、碼對不上，或資料檔不收；2 參數、看板資料夾錯，或不收這個人下的；
-//! 其他照 `cmd_job::code`。
+//! 3 另一個搬看板的指令正在跑；其他照 `cmd_job::code`。
 
 mod import;
 pub mod plan;
@@ -16,7 +16,7 @@ mod undo;
 
 use crate::cmd_job::{self, Ctx, open_reader, report, shell_word};
 use crate::cmd_table::say;
-use crate::exit::{BAD_INPUT, NOT_DONE, OK};
+use crate::exit::{BAD_INPUT, BUSY, NOT_DONE, OK};
 use crate::store::read::Reader;
 use crate::store::{JobId, Read, Shelf, StoreError};
 use crate::taipei;
@@ -26,6 +26,8 @@ use foreman_core::place::Place;
 use plan::{Dep, Known, Moved, MovedNow, Plan, Put, Row, Stay, Want};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::fs::{File, TryLockError};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 /// 整批退掉寫的放棄原因：看到它就當成沒搬過，可以再搬一次。
@@ -71,6 +73,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         db,
         db_flag: args.db.clone(),
     };
+    // 從讀現況到寫完只准一支在跑：控制程式開著時寫入一件件送過去，兩支同時搬會每條各開一件。
+    // 拿掉的話 tests/cli_board.rs 兩支同時搬那條會紅。
+    let _alone = match (args.code.is_some()).then(|| alone(&ctx)).transpose() {
+        Ok(lock) => lock,
+        Err(code) => return code,
+    };
     if sub == "undo" {
         return undo::run(&ctx, args.code.as_deref());
     }
@@ -83,6 +91,27 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     }
     print_plan(&ctx, &args, &plan);
     print_moved(&ctx)
+}
+
+/// 拿「只有一支在搬」的鎖；拿著的那個檔關掉（程式結束、被砍也算）就放開。
+fn alone(ctx: &Ctx) -> Result<File, u8> {
+    let mut at = ctx.db.clone().into_os_string();
+    at.push(".board-lock");
+    let at = PathBuf::from(at);
+    let bad = |e: &dyn std::fmt::Display| {
+        eprintln!("出錯：鎖不了 {}：{e}", at.display());
+        BAD_INPUT
+    };
+    let mut open = File::options();
+    let file = (open.create(true).append(true).mode(0o600).open(&at)).map_err(|e| bad(&e))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("另一個搬舊看板的指令正在跑，這次什麼都沒寫；等它結束再下一次");
+            Err(BUSY)
+        }
+        Err(TryLockError::Error(e)) => Err(bad(&e)),
+    }
 }
 
 fn parse(args: &[OsString]) -> Result<(String, Args), String> {
@@ -132,6 +161,9 @@ fn parse(args: &[OsString]) -> Result<(String, Args), String> {
             _ => {
                 let ids = word.split([',', '、']).map(str::trim);
                 out.keep = ids.filter(|s| !s.is_empty()).map(str::to_string).collect();
+                if out.keep.is_empty() {
+                    return Err(format!("{text} 後面要接一個值"));
+                }
             }
         }
     }
@@ -360,7 +392,10 @@ fn place_text(r: &Row, now: crate::store::Millis) -> String {
             Dep::Row(old) => old.clone(),
             Dep::Job(job) => format!("工作 {job}"),
         });
-        out.push(format!("等 {} 做完", ids.collect::<Vec<_>>().join("、")));
+        let ids = ids.collect::<Vec<_>>().join("、");
+        // 舊代號是英文開頭，前面空一格；「工作 7」不用。
+        let gap = if ids.starts_with("工作") { "" } else { " " };
+        out.push(format!("等{gap}{ids} 做完"));
     }
     if !r.still.is_empty() {
         out.push(format!("還在等 {}（留在舊看板）", r.still.join("、")));
