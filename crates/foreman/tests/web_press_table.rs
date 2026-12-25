@@ -1370,14 +1370,14 @@ fn chat_mode_follows_where_the_job_is() {
 
 /// 按鈕送出時核對的那一份，就是點開後面板給的那一份，而且不是空的：不然他按下去同意的，是畫面上沒有的字。
 /// 對每種比對值逐種寫、不寫萬用分支：之後多一種，沒想好面板放哪就編不過。
-/// 沒守到：示意圖只比第幾版（面板沒有指紋那半）；畫面有沒有真的畫出來（真瀏覽器檢查在看）。
+/// 沒守到：示意圖只比第幾版（面板沒有指紋那半）；全文的字是不是那個指紋的（`web_data.rs` 與 `web_fixtures_store.rs` 在看）；畫面有沒有真的畫出來（真瀏覽器檢查在看）。
 #[test]
 fn the_panel_shows_what_the_button_checks() {
     use table::CheckOf;
     let w = World::full("web-press-panel-same");
     let home = home(&w);
     let mut bad = Vec::new();
-    let mut compared: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut compared: BTreeSet<String> = BTreeSet::new();
     for job in home["jobs"].as_array().unwrap() {
         let id = job["id"].as_i64().unwrap();
         let (read, side) = data::for_press(&w.reader, id).unwrap().unwrap();
@@ -1389,10 +1389,8 @@ fn the_panel_shows_what_the_button_checks() {
             if !row.shows(&seen) {
                 continue;
             }
-            let kind = match row.check {
-                CheckOf::Direction => "direction",
-                CheckOf::Plan => "plan",
-                CheckOf::Mockup => "mockup",
+            match row.check {
+                CheckOf::Direction | CheckOf::Plan | CheckOf::Mockup => {}
                 // 不是一份文字或圖：PR 與它的版本、風險、缺哪一項、完成條件第幾版、題號。
                 CheckOf::None
                 | CheckOf::Pr { .. }
@@ -1401,7 +1399,7 @@ fn the_panel_shows_what_the_button_checks() {
                 | CheckOf::Fact
                 | CheckOf::Criteria
                 | CheckOf::Question { .. } => continue,
-            };
+            }
             // 停用的按鈕不帶比對值。
             let Some(check) = b.get("check") else {
                 continue;
@@ -1427,16 +1425,16 @@ fn the_panel_shows_what_the_button_checks() {
                     ));
                 }
                 if !want.is_null() {
-                    *compared.entry(kind).or_default() += 1;
+                    compared.insert(key.clone());
                 }
             }
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    let kinds: Vec<_> = compared.keys().copied().collect();
+    // 數的是核對的每一欄，不是按鈕種類：〔核准〕一次核對計畫與審查兩欄。
     assert_eq!(
-        kinds,
-        ["direction", "mockup", "plan"],
-        "每種都要真的比到至少一筆"
+        compared.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["direction", "mockup", "plan", "review"],
+        "每一欄都要真的比到至少一筆"
     );
 }
