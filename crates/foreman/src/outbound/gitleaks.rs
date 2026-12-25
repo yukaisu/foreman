@@ -12,12 +12,12 @@
 //!   不附 gitleaks 的輸出原文（可能夾著那串值）。
 
 use super::OutboundSpec;
+use crate::run_limited::{self, Ran};
 use serde_json::Value;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// 編進程式的規則檔（見檔頭）。
 pub const RULES: &str = include_str!("../../gitleaks.toml");
@@ -119,8 +119,6 @@ pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize, show: Show) -> Scan 
         ])
         .args((show == Show::Redacted).then_some("--redact"))
         .current_dir(&dir.0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("GITLEAKS_") {
@@ -185,40 +183,15 @@ fn read_hits(out: &[u8], lines: usize, show: Show) -> Result<Vec<RawHit>, String
 }
 
 /// 跑完的（結束碼（被訊號結束是空的）, 標準輸出）。
-type Ran = (Option<i32>, Vec<u8>);
+type Finished = (Option<i32>, Vec<u8>);
 
-/// 起程式、送標準輸入、收標準輸出；超過 `limit` 砍掉回 `Ok(None)`。
-fn run(mut cmd: Command, input: &[u8], limit: Duration) -> Result<Option<Ran>, String> {
-    let mut child = cmd.spawn().map_err(|e| format!("起不了 gitleaks：{e}"))?;
-    let mut stdin = child.stdin.take().ok_or("拿不到 gitleaks 的標準輸入")?;
-    let mut stdout = child.stdout.take().ok_or("拿不到 gitleaks 的標準輸出")?;
-    let input = input.to_vec();
-    // 另開執行緒送與收：內容大時兩邊都會塞住，同一條執行緒先寫完再讀會卡死。送到一半它結束了（管線斷掉）不算錯，看結束碼。
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let began = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if began.elapsed() >= limit => {
-                let _ = child.kill();
-                let _ = child.wait();
-                // 不等送與收那兩條執行緒：它自己另起的程式可能還握著管線，等下去會跟著卡住；兩條各自在管線關掉時結束。
-                return Ok(None);
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("等 gitleaks 結束時出錯：{e}")),
-        }
-    };
-    let _ = writer.join();
-    let out = reader.join().unwrap_or_default();
-    Ok(Some((status.code(), out)))
+/// 起程式、送標準輸入、收標準輸出；超過 `limit` 砍掉回 `Ok(None)`。它結束了、另起的程式卻還握著輸出的也算超過。
+fn run(cmd: Command, input: &[u8], limit: Duration) -> Result<Option<Finished>, String> {
+    match run_limited::run(cmd, Some(input.to_vec()), Some(limit)) {
+        Ok(Ran::Done(out)) => Ok(Some((out.status.code(), out.stdout))),
+        Ok(Ran::TooLong { .. }) => Ok(None),
+        Err(e) => Err(format!("起不了 gitleaks：{e}")),
+    }
 }
 
 /// 一次查用的暫存資料夾，用完刪掉（刪不掉吞掉：裡面只有規則檔與空檔）。

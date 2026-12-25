@@ -81,6 +81,8 @@ struct Spec {
     account: Vec<Field>,
     /// 整包可以整欄不給的那幾欄（「可以整欄不給的」那段第一句）；其他欄少了照樣報。
     optional: BTreeSet<String>,
+    /// 平常整欄不給、出事才給的（「平常整欄不給的」那段第一句）。
+    rare: BTreeSet<String>,
     /// 「每週功能」那節的四張表：週與目標、早會稿、記下的事每則、檢討與試行每筆。
     week: Vec<Field>,
     standup: Vec<Field>,
@@ -155,6 +157,13 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
     ),
     ("failed.how", "### `you`", "| `failed` |", "`how` 是"),
     (
+        "failed.why_stopped",
+        "### `you`",
+        "| `failed` |",
+        "`why_stopped` 是",
+    ),
+    ("failed.skip", "### `you`", "| `failed` |", "`skip` 是"),
+    (
         "missing_fact.type",
         "### `you`",
         "| `missing_fact` |",
@@ -197,6 +206,12 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "### `ai`",
         "`retry` 是控制程式自己做的那一格",
         "`after_you` 是這個動作是不是你按過才做的：",
+    ),
+    (
+        "through.why",
+        "### `through`",
+        "`why` 是第一個中的原因",
+        "原因：",
     ),
     (
         "usage.span",
@@ -268,9 +283,9 @@ fn page_parts(page: &str) -> (&str, &str, &str) {
     (top, accounts, revisions)
 }
 
-/// 「可以整欄不給的」那段第一句列的欄位。
-fn optional_columns(page: &str) -> BTreeSet<String> {
-    let line = line_with(page, "**可以整欄不給的**");
+/// 整包可以少哪幾欄：`heading` 那段（「可以整欄不給的」「平常整欄不給的」）第一句列的欄位。
+fn columns_in(page: &str, heading: &str) -> BTreeSet<String> {
+    let line = line_with(page, &format!("**{heading}**"));
     ticked(line.split('。').next().unwrap())
         .into_iter()
         .collect()
@@ -476,7 +491,8 @@ impl Spec {
                 &table(page_accounts, "| 欄位 | 型別 | 意思 |"),
                 None,
             ),
-            optional: optional_columns(&page),
+            optional: columns_in(&page, "可以整欄不給的"),
+            rare: columns_in(&page, "平常整欄不給的"),
             week: fields("week", &weekly_table(doc, "week"), None),
             standup: fields("standup", &weekly_table(doc, "standup"), None),
             note: fields("note", &weekly_table(doc, "note"), None),
@@ -685,8 +701,20 @@ const NESTED: &[(&str, T)] = &[
             ("state", Code("pr.state")),
             ("url", Str),
             ("others", Arr(&Obj(&[("sha", Str), ("title", Str)]))),
+            ("local_only", Bool),
         ]),
     ),
+    (
+        "job.through",
+        Obj(&[
+            ("at", Time),
+            (
+                "stopped",
+                Opt(&Obj(&[("why", Code("through.why")), ("raw", Opt(&Str))])),
+            ),
+        ]),
+    ),
+    ("job.words", Arr(&Obj(&[("at", Time), ("text", Str)]))),
     (
         "job.held",
         Arr(&Obj(&[
@@ -798,6 +826,12 @@ const DETAILS: &[(&str, T)] = &[
             ("pr_draft", Opt(&Int)),
             ("send_back_to", Opt(&Str)),
             ("at_merge", Bool),
+            ("why_stopped", Opt(&Code("failed.why_stopped"))),
+            ("step", Opt(&Str)),
+            ("retry_from", Opt(&Str)),
+            ("count", Opt(&Int)),
+            ("skip", Opt(&Code("failed.skip"))),
+            ("judged", Opt(&Bool)),
         ]),
     ),
     ("unreadable", Obj(&[("raw", Str)])),
@@ -1276,7 +1310,10 @@ impl Checker<'_> {
         let here: Vec<Field> = spec
             .snapshot
             .iter()
-            .filter(|f| !spec.optional.contains(&f.name) || v.get(&f.name).is_some())
+            .filter(|f| {
+                let may_miss = spec.optional.contains(&f.name) || spec.rare.contains(&f.name);
+                !may_miss || v.get(&f.name).is_some()
+            })
             .cloned()
             .collect();
         self.fields(at, v, &here);
@@ -1846,7 +1883,7 @@ impl Checker<'_> {
             }
             let obj = b.as_object().unwrap();
             for k in obj.keys() {
-                if !["can", "check", "why"].contains(&k.as_str()) {
+                if !["can", "check", "why", "settles", "ahead"].contains(&k.as_str()) {
                     self.push(
                         &format!("{here}.{k}"),
                         ProblemKind::Extra,
@@ -1860,6 +1897,13 @@ impl Checker<'_> {
             }
             if let Some(c) = obj.get("check") {
                 self.value(&format!("{here}.check"), c, AnyObj);
+            }
+            // 後面還會問你的關卡：代號是等你那張表裡的，只有〔做到好〕給。
+            if let Some(a) = obj.get("ahead") {
+                self.value(&format!("{here}.ahead"), a, Arr(&Code("you.kind")));
+                if name != "B83" {
+                    self.push(&here, ProblemKind::Extra, "只有 B83 給 ahead");
+                }
             }
             if let Some(w) = obj.get("why") {
                 self.value(&format!("{here}.why"), w, Code("button.why"));
@@ -2447,10 +2491,24 @@ fn only_the_listed_columns_can_be_left_out() {
         .keys()
         .cloned()
         .collect();
-    assert_eq!(&all - &given, spec.optional, "partial.json 少的欄");
+    assert!(spec.rare.is_subset(&all), "{:?}", spec.rare);
+    assert_eq!(
+        &(&all - &given) - &spec.rare,
+        spec.optional,
+        "partial.json 少的欄"
+    );
+    // 平常不給的那欄只有演出事的那份有。
+    assert!(!spec.rare.is_empty());
+    for name in SCENARIOS {
+        for column in &spec.rare {
+            let has = fixture(name)["snapshot"].get(column).is_some();
+            assert_eq!(has, name == "stalled", "{name}.json 的 {column}");
+        }
+    }
     // act-replies 那份大多給了空的：拿掉哪一欄都不影響別的規則，看得出是這一條放行的。
     let full = fixture("act-replies");
-    for name in &all {
+    for name in &all - &spec.rare {
+        let name = &name;
         let mut f = full.clone();
         f["snapshot"].as_object_mut().unwrap().remove(name);
         let missing = check_fixture("act-replies", &f, &spec)

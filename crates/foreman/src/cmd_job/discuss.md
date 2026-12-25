@@ -27,5 +27,5 @@
 4. 合併，請他自己在首頁按；上正式環境、刪資料，要他明確說可以才做。
 ----
      小的：`{foreman} job new small-fix --project {project} --title "改完有什麼不一樣" --about "要改什麼、為什麼" --now`
-     比小修大的（超過 150 行、要改畫面、要他先看計畫）：`{foreman} job new code-change --project {project} --title "改完有什麼不一樣" --about "要改什麼、為什麼" --given touches_ui=<true 或 false> --given risk=high --now`
+     比小修大的（超過 150 行、要他先看計畫）：`{foreman} job new code-change --project {project} --title "改完有什麼不一樣" --about "要改什麼、為什麼" --given touches_ui=<true 或 false> --given risk=high --now`
      不要自己直接改專案的檔。

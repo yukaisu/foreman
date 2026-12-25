@@ -7,13 +7,20 @@
 //! - 有一行剛好是「# 實作細節」時，它下面的：那一半寫給動手的人看。
 //! - 這件工作的標題、目標、說明裡出現過的詞：使用者自己用的詞他看得懂。
 //!
+//! 查過了順便算要不要先畫示意圖（`needs_mockup`，表的 `sets` 有列才交）：這一格是寫「要改什麼」與〔開始〕中間唯一的程式格子，
+//! AI 不能直接設資料。只有剛好答「不用」是不畫；漏答、答別的都畫：多停一次是小事，沒給你看就改了版面才麻煩。
+//!
 //! 詞表讀不懂算「沒做完」、停下等你，不當成外面出錯（那樣會每一輪重試，重讀還是同一份凍結的檔）。
 
 use super::{Done, Turn};
 use crate::engine::outside::Outside;
 use crate::store::said::Said;
 use foreman_core::decide::Event;
-use foreman_core::said::label;
+use foreman_core::said::{LOOK_FIRST_NO, MOCKUP_FIRST, label};
+use foreman_core::table::Value;
+
+/// 交回的資料名（步驟表 `sets` 要列）：要不要先畫示意圖。
+pub const NEEDS_MOCKUP: &str = "needs_mockup";
 
 const BEGIN: &str = "# 選詞開始 黑話詞";
 const END: &str = "# 選詞結束 黑話詞";
@@ -63,7 +70,7 @@ pub fn run(_outside: &mut dyn Outside, turn: &Turn) -> Result<Done, String> {
         runs.push((gave.run, clean));
     }
     let event = if hits.is_empty() {
-        turn.passed()
+        turn.passed_setting(NEEDS_MOCKUP, Value::Bool(needs_mockup(turn)))
     } else {
         let reason = reason(&dirty, &hits);
         Event::Failed { run, reason }
@@ -72,6 +79,12 @@ pub fn run(_outside: &mut dyn Outside, turn: &Turn) -> Result<Done, String> {
         event,
         said: Some(Said::Words { runs }),
     })
+}
+
+/// 交的短句裡沒有剛好答「不用」就是要畫。
+fn needs_mockup(turn: &Turn) -> bool {
+    let mut said = (turn.gave.iter().flat_map(|g| &g.lines)).filter(|(n, _)| n == MOCKUP_FIRST);
+    !said.any(|(_, v)| v.as_str().is_some_and(|s| s.trim() == LOOK_FIRST_NO))
 }
 
 /// 詞表檔裡的詞。題目列「不能用的詞」也讀這一份（`worker/watch.rs`）。詞可以帶引號、逗號、開頭的 `- `。

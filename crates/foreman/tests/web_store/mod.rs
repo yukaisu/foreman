@@ -11,9 +11,9 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Act, Actor, By, CheckResult, Edit, EditAct, ItemVerdict, JobId, Ledger, LedgerAct, Millis,
-    Move, MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish, Read, Shelf, Skipped,
-    UpgradeOpening, UpgradeWrite, Words,
+    Act, Actor, By, CheckResult, Edit, EditAct, GrantAct, GrantWhat, ItemVerdict, JobId, Ledger,
+    LedgerAct, Millis, Move, MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish,
+    Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Status};
@@ -38,7 +38,7 @@ pub const FLOW: &str = r#"format = 3
 name = "flow"
 title = "改程式"
 
-[facts.ui]
+[facts.touches_ui]
 type = "bool"
 given = true
 
@@ -136,6 +136,55 @@ when = [{ fact = "risk", op = "ne", value = "low" }]
 id = "code"
 kind = "ai"
 prompt = "p/a.md"
+"#;
+
+/// 開著〔做到好〕走到合併的：確認方向 → 實作 → 審程式 → 合併。有沒有改到檢查設定那兩樣直接給，不走真的收回改動。
+const THROUGH_FLOW: &str = r#"format = 8
+name = "through"
+title = "做到好"
+
+[facts.guarded]
+type = "string"
+given = true
+
+[facts.outside]
+type = "bool"
+given = true
+
+[[step]]
+id = "brief"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["direction"]
+gives_criteria = true
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "方向確認"
+ask = "confirm_direction"
+reject_to = "brief"
+locks_criteria = true
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["pr"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["review"]
+checks_criteria = true
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+reject_to = "code"
 "#;
 
 /// 第一步就是方向確認、而且沒寫退回到哪一步：照表退回會取消整件，〔改方向〕要畫成按不動。
@@ -249,6 +298,53 @@ title = "收尾"
 ask = "wrap_up"
 "#;
 
+/// 合併 → 交接 → 清資料夾 → 收尾。
+const AFTER_FLOW: &str = r#"format = 7
+name = "after-flow"
+title = "合併到收尾"
+
+[[step]]
+id = "merge"
+label = "合併"
+kind = "program"
+action = "merge"
+
+[[step]]
+id = "handoff"
+label = "交接"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "cleanup"
+label = "清資料夾"
+kind = "program"
+action = "cleanup"
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+/// 舊版的：合併、交接就結束，沒有收尾那關。
+const AFTER_OLD: &str = r#"format = 4
+name = "after-old"
+title = "合併到交接"
+
+[[step]]
+id = "merge"
+kind = "program"
+action = "merge"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
 /// 小修的〔開始〕：寫要改什麼、怎樣算做完 → 等你按開始（鎖住完成條件）→ 寫程式。
 const START_FLOW: &str = r#"format = 8
 name = "start-flow"
@@ -332,7 +428,7 @@ title = "先問改不改畫面"
 type = "bool"
 given = true
 
-[facts.ui]
+[facts.touches_ui]
 type = "bool"
 set_by = "guess"
 
@@ -345,14 +441,14 @@ prompt = "p/a.md"
 id = "guess"
 kind = "program"
 action = "fake-facts"
-sets = ["ui"]
+sets = ["touches_ui"]
 when = [{ fact = "look", op = "eq", value = true }]
 
 [[step]]
 id = "draw"
 kind = "ai"
 prompt = "p/a.md"
-when = [{ fact = "ui", op = "eq", value = true }]
+when = [{ fact = "touches_ui", op = "eq", value = true }]
 "#;
 
 /// 先做一格、停在一關、再做一格；`ask` 是那一關問什麼，空字串是沒標。
@@ -456,7 +552,7 @@ impl World {
     ) -> JobId {
         let given = if table == FLOW {
             BTreeMap::from([
-                fact_bool("ui", false),
+                fact_bool("touches_ui", false),
                 fact_bool("hold", false),
                 ("risk".to_string(), Fact::Str("low".to_string())),
             ])
@@ -508,6 +604,18 @@ impl World {
         for (name, value) in says.as_object().unwrap() {
             self.put("lines", json!({"job_id": job, "run": run, "name": name, "value": value.to_string(), "at": self.time()}));
         }
+    }
+
+    /// 你在〔對話〕說一句，還沒有 AI 讀到。
+    pub fn you_said(&self, job: JobId, text: &str) {
+        let row = json!({"job_id": job, "who": "you", "text": text, "at": self.time()});
+        self.put("chat", row);
+    }
+
+    /// 你說過的每一句 AI 都讀到了。
+    pub fn all_heard(&self, job: JobId) {
+        let sql = "UPDATE chat SET run = 1, delivered_at = at WHERE job_id = ?1 AND who = 'you'";
+        self.exec(sql, [job]);
     }
 
     /// 你在網頁按核准。
@@ -569,6 +677,11 @@ impl World {
     fn pr(&self, job: JobId, n: i64, state: &str, minutes: i64) {
         let url = format!("https://github.com/example/shop/pull/{n}");
         self.put("prs", json!({"job_id": job, "number": n, "url": url, "head": "a1b2c3", "state": state, "updated_at": ago(minutes)}));
+    }
+
+    /// 這件 PR 的檢查是靠這台電腦的結果判過的。
+    fn local_only(&self, job: JobId) {
+        self.exec("UPDATE prs SET local_only = 1 WHERE job_id = ?1", [job]);
     }
 
     pub fn exec(&self, sql: &str, args: impl rusqlite::Params) {
@@ -640,8 +753,11 @@ impl World {
     /// 開一件大工作，走到開子工作那格、開出這幾件（每件一個關卡，核准就做完）。
     fn parent(&mut self, key: &'static str, title: &str, kids: &[&str]) -> (JobId, Vec<JobId>) {
         use super::store_common::{KID, WALK, child};
-        let job = self.open_with(key, title, WALK, true, |j| {
-            j.given = BTreeMap::from([fact_bool("ui", false)]);
+        let walk = WALK
+            .replace("[facts.ui]", "[facts.touches_ui]")
+            .replace("fact = \"ui\"", "fact = \"touches_ui\"");
+        let job = self.open_with(key, title, &walk, true, |j| {
+            j.given = BTreeMap::from([fact_bool("touches_ui", false)]);
         });
         let list = kids.iter().map(|k| child(k)).collect();
         self.event(job, passed(self.run(job), Some(list)), P);
@@ -691,7 +807,51 @@ impl World {
         w.merging();
         w.wrapping();
         w.small_fix();
+        w.after_merge();
+        w.through();
         w
+    }
+
+    /// 按過〔做到好〕的一件，停在合併：審的 AI 說要先給你看。跟 `merging` 一樣開在最後面。
+    fn through(&mut self) {
+        self.at(310);
+        let id = self.open_with(
+            "through_merge",
+            "登入頁多一顆記住我",
+            THROUGH_FLOW,
+            true,
+            |j| {
+                j.given.extend([
+                    ("guarded".to_string(), Fact::Str(String::new())),
+                    fact_bool("outside", false),
+                ]);
+            },
+        );
+        let items = ["下次打開不用再登入", "登出之後就不記得"];
+        self.pass(
+            id,
+            criteria(&items),
+            json!({"want": "登入頁多一顆〔記住我〕"}),
+        );
+        self.at(300);
+        let seen = readable(self.reader.job(id).unwrap().unwrap()).row.version;
+        let act = GrantAct {
+            job: id,
+            what: GrantWhat::Through,
+            on: true,
+            head: None,
+            actor: Actor::Web { seen },
+            check: None,
+        };
+        self.h.grant(act).unwrap();
+        self.approve(id);
+        self.at(200);
+        self.pass(id, Report::default(), json!({}));
+        self.pr(id, 67, "mergeable", 60);
+        self.exec("UPDATE prs SET latest = 1 WHERE job_id = ?1", [id]);
+        self.at(5);
+        let said = json!({"look_first": "改到登入檢查"});
+        self.pass(id, judged(&[Verdict::Met, Verdict::Met]), said);
     }
 
     /// 合併那一段的三件：缺的只是你按〔合併〕、等檢查時有人在 GitHub 上先合了、停在合併但原因是別的。
@@ -730,6 +890,9 @@ impl World {
                 self.event(id, Event::Broken { run, reason }, P);
             }
             self.pr(id, pr, state, 455);
+            if key == "merge_unpressed" {
+                self.local_only(id);
+            }
         }
     }
 
@@ -758,6 +921,64 @@ impl World {
             })
             .unwrap();
         id
+    }
+
+    /// 停下的原因與〔跳過〕〔暫停〕〔放棄〕各種該有不該有的。跟 `merging` 一樣開在最後面。
+    fn after_merge(&mut self) {
+        self.at(420);
+        for (key, title, table) in [
+            ("merging_now", "搜尋結果記得捲到哪", AFTER_FLOW),
+            ("handing_off", "書封載入前先放灰底", AFTER_FLOW),
+            ("handoff_stuck", "活動頁的倒數改成整點換", AFTER_FLOW),
+            ("cleanup_stuck", "會員頁的生日可以改一次", AFTER_FLOW),
+            ("old_stuck", "訂單編號可以整串複製", AFTER_OLD),
+        ] {
+            let id = self.open(key, title, table, true);
+            if key == "merging_now" {
+                continue;
+            }
+            self.pass(id, Report::default(), json!({}));
+            if key == "cleanup_stuck" {
+                let said = Some(Said::Gave(Gave {
+                    leftovers: Some(vec![left("說明頁的截圖要重拍", "you", "照新畫面重拍")]),
+                    ..Gave::default()
+                }));
+                let event = passed(self.run(id), None);
+                let act = Act::new(id, event, P);
+                self.h.apply(Act { said, ..act }).unwrap();
+            }
+            if key != "handing_off" {
+                let reason = match key {
+                    "cleanup_stuck" => "GitHub 上的分支刪不掉：分支設了保護",
+                    _ => "逾時：這一格跑了 60 分鐘沒交回",
+                };
+                let (run, reason) = (self.run(id), reason.to_string());
+                self.event(id, Event::Broken { run, reason }, P);
+            }
+        }
+        // 審程式只有看不出來：沒退回過，直接停下。
+        let id = self.open("cant_tell", "手機上的書單改成兩欄", FLOW, true);
+        let items = ["書單頁桌機寬度排成兩欄", "手機上看起來不擠"];
+        self.pass(id, criteria(&items), json!({}));
+        self.approve(id);
+        self.pass(id, Report::default(), json!({}));
+        let unsure = judged(&[Verdict::Met, Verdict::CantTell]);
+        self.pass(id, unsure, json!({}));
+        // 還在做、停著的，PR 已經在 GitHub 上被合掉。
+        for (key, title, n) in [
+            ("working_merged", "書單封面改用小圖", 65),
+            ("paused_merged", "結帳頁的備註欄加長", 66),
+        ] {
+            let id = self.open(key, title, FLOW, true);
+            self.pr(id, n, "merged", 415);
+            if key == "paused_merged" {
+                self.shelve(id, Shelf::Paused);
+            }
+        }
+        // 做到一半移到「暫停」、又拉回本週，還沒按開始。
+        let id = self.open("halted", "通知信改成每天一封", FLOW, true);
+        self.shelve(id, Shelf::Paused);
+        self.shelve(id, Shelf::ThisWeek);
     }
 
     /// 小修流程的四件：等你按開始、改太多行、改到畫面、改到 GitHub 自動檢查設定後按過〔交回 wf〕。跟 `merging` 一樣開在最後面。
@@ -932,6 +1153,7 @@ impl World {
         );
         self.text(id, run, "review", "審了一輪，沒有剩下的問題。\n");
         self.pr(id, 58, "mergeable", 48);
+        self.local_only(id);
         self.put(
             "grants",
             json!({"job_id": id, "what": "plan", "given": 1, "actor": "web", "at": ago(1_700)}),
@@ -988,7 +1210,7 @@ impl World {
         self.at(1_600);
         let id = self.open_with("start", "搜尋結果加上庫存", FLOW, true, |j| {
             j.given
-                .extend([fact_bool("hold", true), fact_bool("ui", true)]);
+                .extend([fact_bool("hold", true), fact_bool("touches_ui", true)]);
             j.stream = Words::new("找書");
             j.project = "findmybook".to_string();
         });

@@ -1,14 +1,15 @@
 //! GitHub 那四個背景動作，一個動作一個檔：推分支（`push`）、開 PR（`open_pr`）、等 CI（`wait_ci`）、合併（`merge`）；
 //! PR 內文在 `body`（控制程式組好放進派工單）；
-//! GitHub 沒開機器跑檢查時認不認這台電腦跑過的結果在 `local_pass`。叫 `gh` 走 `crate::github::gh`，叫 git 走 `workspace/git.rs`。
+//! GitHub 沒開機器跑檢查時認不認這台電腦跑過的結果在 `local_pass`，合併那格要不要重跑也在那裡判、由 `merge` 跑。叫 `gh` 走 `crate::github::gh`，叫 git 走 `workspace/git.rs`。
 //!
 //! 被砍掉重來：四個都不靠流水帳，每次從頭查外面（遠端分支在哪一版、PR 開過沒、合過沒）再決定做什麼，
 //! 所以做到一半被砍、換執行編號重來，PR 還是一張、合併還是一次（`tests/github_crash.rs`）。每個小步驟之間叫 `mark`。
 //!
-//! 回錯怎麼辦（`retrying`）：`gh` 回「沒登入」（結束碼 4）→ 馬上停下叫你登入，不重試。其他 `gh` 失敗、`git push` 失敗 →
+//! 回錯怎麼辦（`retrying`）：`gh` 回「沒登入」（結束碼 4）→ 馬上停下叫你登入，不重試。其他 `gh`、`git` 失敗先看是哪一種
+//! （`trouble.rs`）：登入失效 → 馬上停；GitHub 明白說不行 → 從頭重查一次，連續兩次同一種就停；斷線與認不出來的 →
 //! 整個動作從第一步重查再做，隔 15、30、60 秒（之後每 60 秒），連續回錯滿 28 分鐘（`ERRORS`，GitHub 正常回一次就重算）
 //! 或到派工單時限前 1 分鐘，先到的那個還不行 → 停下附最後一次的錯。
-//! 重查會把「其實是被拒」的情況改判成停下或退回（例如合併時 PR 多了一版）。分不出斷線與沒權限，寧可晚停。
+//! 重查會把「其實是被拒」的情況改判成停下或退回（例如合併時 PR 多了一版）。認不出來的寧可晚停。
 //! `Git::remote` 自己還會試三次（隔 5、20 秒），疊在裡面，刻意不拆：外面看的是時間，不看次數。
 //!
 //! 重試期間看得到卡在哪：連續回錯第 2 次起，每次等下一輪之前把「哪個動作、第幾次、從幾點起、下次幾點、最晚幾點停、
@@ -22,7 +23,9 @@ mod no_machine;
 pub mod open_pr;
 pub mod others;
 pub mod push;
+pub mod trouble;
 pub mod wait_ci;
+mod wait_conflict;
 
 use super::Mark;
 use super::message::{
@@ -32,12 +35,14 @@ use super::message::{
 use crate::github::gh::{Gh, GhOut, Mode, NOT_INSTALLED, NOT_LOGGED_IN};
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
-use foreman_core::decide::{Status, Why};
-use foreman_core::table::{Body, Table};
+use foreman_core::decide::{Status, Why, retry_to};
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use foreman_core::table::{Body, Table, send_back_to};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
+use trouble::Kind;
 
 /// 四個動作的名字（動作名單正本在 `foreman_core::actions`）。
 pub const PUSH_BRANCH: &str = "push-branch";
@@ -69,6 +74,61 @@ pub fn needs_merge_press(status: &Status, table: Option<&Table>, pr: Option<&str
         && pr == Some(MERGEABLE)
 }
 
+/// 合併那一關（`ask = "merge"` 的關卡）是不是在第 `step` 格。
+fn merge_gate(table: &Table, step: usize) -> bool {
+    gate_ask(ask_at(table, step)) == GateAsk::Kind(GateKind::Merge)
+}
+
+/// 核准或重試這一下，會不會不再經過合併那一關就合進去：會的話，你說過、還沒有 AI 照做的要先看過。
+/// 擋的（`store/apply.rs` 的 `words_left`）與畫面列不列那幾句（`web/press/table.rs` 的 `Seen::words`）同一個判斷：
+/// 兩邊不一樣時，不是擋了卻看不到為什麼，就是列了卻擋不住。
+pub fn merges_next(status: &Status, table: &Table, pr: Option<&str>) -> bool {
+    if pr.is_none_or(|s| s == MERGED) {
+        return false;
+    }
+    let Status::WaitingYou { step, why, .. } = status else {
+        return false;
+    };
+    match why {
+        Why::Gate => merge_gate(table, *step),
+        Why::Broken { .. } | Why::Failed { .. } => {
+            let body = table.steps.get(*step).map(|s| &s.body);
+            matches!(body, Some(Body::Program { action, .. }) if action == MERGE)
+                && retry_to(table, *step, why)
+                    .is_ok_and(|to| !(to..*step).any(|i| merge_gate(table, i)))
+        }
+        _ => false,
+    }
+}
+
+/// 停在合併那格沒做完、按下去就會合進去（`merges_next`）時，前面最近那道合併關卡：（它是第幾格, 它退回到第幾格）。
+/// 你說過的話還沒有 AI 照做時，〔送回去修〕當成在那一關退回，直接到寫程式那格，不先回等檢查。
+/// 本來就送不回去的（合併那格沒寫退回到哪）、那一關沒寫 `reject_to` 的回 `None`，照舊。
+/// 換狀態的（`store/apply.rs`）、寫退到哪一格的（網頁、`job retry --send-back`）都問它，才不會寫錯格。
+pub fn fix_from_merge(status: &Status, table: &Table, pr: Option<&str>) -> Option<(usize, usize)> {
+    let Status::WaitingYou {
+        step,
+        why: Why::Broken { .. },
+        ..
+    } = status
+    else {
+        return None;
+    };
+    if !merges_next(status, table, pr) {
+        return None;
+    }
+    send_back_to(table, *step)?;
+    let gate = (0..*step).rev().find(|i| merge_gate(table, *i))?;
+    let Body::Gate {
+        reject_to: Some(to),
+        ..
+    } = &table.steps[gate].body
+    else {
+        return None;
+    };
+    Some((gate, table.steps.iter().position(|s| &s.id == to)?))
+}
+
 /// `prs.state` 的五個字（正本在 `migrations/015_stage_four.sql` 的 CHECK）裡這裡用到的。
 pub const CHECKING: &str = "checking";
 pub const MERGEABLE: &str = "mergeable";
@@ -84,10 +144,10 @@ const NO_CHECKS: Duration = Duration::from_secs(10 * 60);
 /// 這裡比巡查長，巡查會先判逾時、這一格拿不到自己停下的原因。要放寬就在步驟表那格寫 `timeout_min`，兩邊一起變。
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// GitHub 連續回錯多久就停下（從這一串第一次失敗算，GitHub 正常回一次就重算）。28 分鐘：比沒寫時限的格子（30 分鐘）
-/// 短一點，跟那一格的時限分開：等檢查、合併的時限放寬到幾小時是給檢查跑的，GitHub 壞掉或沒權限時不該跟著白試幾小時。
+/// 短一點，跟那一格的時限分開：等檢查、合併的時限放寬到幾小時是給檢查跑的，GitHub 壞掉時不該跟著白試幾小時。
 /// GitHub 常常壞超過半小時又自己好、你得一直按重試時再放寬。
 const ERRORS: Duration = Duration::from_secs(28 * 60);
-/// 時限前留這麼久給停下回報：巡查判逾時從交出去那刻算，跟派工單的開始時間差不到一秒。
+/// 時限前留這麼久給停下回報（合併那格重跑檢查也趕在這之前收掉）：巡查判逾時從交出去那刻算，跟派工單的開始時間差不到一秒。
 const MARGIN: Duration = Duration::from_secs(60);
 
 /// 從專案登記的遠端網址解出 `owner/name`：`https://github.com/o/n(.git)`、`git@github.com:o/n(.git)`、`ssh://git@github.com/o/n(.git)`。
@@ -255,6 +315,8 @@ pub(crate) fn retrying(
     let mut failures = 0u32;
     // 這一串失敗第一次的時間：第 1 次就記下（寫檔從第 2 次起，但「從幾點起」要是第 1 次的）；還在跑就清掉。
     let mut first_fail: Option<i64> = None;
+    // 上一次回錯是 GitHub 明白說不行的哪一種（比白話那句，不比原文：裡面可能有時間、編號）；中間換了別種或正常回就忘掉。
+    let mut refused: Option<&str> = None;
     // 建立時刪掉上一次留下的（同一次執行被重起時從頭數），離開這個函式時刪（`?` 提早回、停下、做完都刪）。
     let mut note = NoteFile::new(ctx.dir);
     loop {
@@ -273,15 +335,36 @@ pub(crate) fn retrying(
             Step::Wait => {
                 failures = 0;
                 first_fail = None;
+                refused = None;
                 note.clear();
                 (ctx.poll, None)
             }
             Step::Flaky(why) => {
+                let hint = match trouble::sort(&why) {
+                    Kind::Login(how) => return Ok(broken(format!("{how}。原話：{why}"))),
+                    Kind::Refused(plain) if refused == Some(plain) => {
+                        return Ok(broken(format!(
+                            "{what}時 GitHub 不收：{plain}。原話：{why}。處理好再按重試"
+                        )));
+                    }
+                    Kind::Refused(plain) => {
+                        refused = Some(plain);
+                        format!("{plain}，處理好再按重試")
+                    }
+                    kind => {
+                        refused = None;
+                        match kind {
+                            Kind::Soon(hint) => hint,
+                            _ => "這句不在程式認得的清單裡，不一定是網路問題，照原文查過再按重試",
+                        }
+                        .to_string()
+                    }
+                };
                 failures += 1;
                 first_fail.get_or_insert_with(now_ms);
                 // 回錯後隔 1、2、4 倍查詢間隔再試（正式是 15、30、60 秒），之後都 4 倍：短暫斷線一兩分鐘內接回，
                 // 一直壞（權限、GitHub 掛了）時一分鐘一次也不會把錯誤訊息洗滿；真的停是看時間（下面的 `last`），不看次數。
-                (ctx.poll * 2u32.pow(failures.min(3) - 1), Some(why))
+                (ctx.poll * 2u32.pow(failures.min(3) - 1), Some((why, hint)))
             }
         };
         // 最晚幾點停：這一格的時限前 1 分鐘；正在回錯的，跟「連續回錯多久」取先到的。停不停與寫給網頁看的是同一個數。
@@ -290,8 +373,8 @@ pub(crate) fn retrying(
         if now_ms() + ms(wait) > last {
             let minutes = (now_ms() - first_fail.unwrap_or(began)).max(0) / 60_000;
             return Ok(broken(match why {
-                Some(why) => format!(
-                    "{what}時 GitHub 一直回錯（{minutes} 分鐘、{failures} 次）：{why}；確定網路與權限沒問題再按重試"
+                Some((why, hint)) => format!(
+                    "{what}時 GitHub 一直回錯（{minutes} 分鐘、{failures} 次）：{why}；{hint}"
                 ),
                 None => {
                     format!("{what}等了 {minutes} 分鐘還沒有結果，快到這一格的時限；之後再按重試")
@@ -300,7 +383,7 @@ pub(crate) fn retrying(
         }
         // 連續失敗第 2 次起才寫：只錯一次就接回的（GitHub 偶爾回錯一下）不讓畫面閃一下。
         // 最後一次直接判到時限的上面已經回了，不寫，錯誤只進停下原因。
-        if let (Some(why), Some(since)) = (&why, first_fail)
+        if let (Some((why, _)), Some(since)) = (&why, first_fail)
             && failures >= 2
         {
             note.write(&RetryNote::new(

@@ -227,3 +227,11 @@ test('重試中的動作與「你按過什麼」代號跟格式說明「`retry` 
   assert.deepEqual(Object.keys(RETRY_ACTION).sort(), codesIn(lead, '`action` 是哪個動作：').sort());
   assert.deepEqual(Object.keys(RETRY_AFTER_YOU).sort(), codesIn(lead, '`after_you` 是這個動作是不是你按過才做的：').sort());
 });
+
+test('做到好停在合併的原因代號跟格式說明「### `through`」那段一樣', async () => {
+  const { THROUGH_STOP } = await import('../js/text.js');
+  const line = doc.split('\n').find((l) => l.startsWith('`why` 是第一個中的原因：'));
+  assert.ok(line, '格式說明找不到「`why` 是第一個中的原因：」那段');
+  const codes = [...line.split('。')[0].matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).filter((c) => c !== 'why');
+  assert.deepEqual(Object.keys(THROUGH_STOP), codes);
+});

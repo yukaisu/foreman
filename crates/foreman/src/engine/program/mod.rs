@@ -18,6 +18,7 @@ mod fake_facts;
 mod fake_wait;
 pub mod github;
 pub mod message;
+pub(crate) mod pen;
 pub mod probe;
 pub mod run_checks;
 pub mod workspace;
@@ -29,7 +30,7 @@ use crate::store::said::{Said, ToCheck};
 use foreman_core::check_report::CheckReport;
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
-use foreman_core::table::RUN_CHECKS;
+use foreman_core::table::{RUN_CHECKS, Value};
 use std::collections::BTreeMap;
 
 /// 格子 `script` 指的檔：表裡寫的路徑與凍結的內容。
@@ -39,7 +40,7 @@ pub struct Script<'a> {
     pub text: &'a str,
 }
 
-/// 這一次要做的：哪件工作、格子名、執行編號、第幾次進這一格、腳本。`gave`、`own` 只有 `check-words` 有：
+/// 這一次要做的：哪件工作、格子名、執行編號、第幾次進這一格、腳本、步驟表寫這一格會交哪幾筆資料（`sets`）。`gave`、`own` 只有 `check-words` 有：
 /// 要查的、使用者自己寫過的字（標題、目標、說明）。
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
@@ -48,6 +49,7 @@ pub struct Turn<'a> {
     pub run: u64,
     pub entry: u32,
     pub script: Option<Script<'a>>,
+    pub sets: &'a [String],
     pub gave: &'a [ToCheck],
     pub own: &'a str,
 }
@@ -66,6 +68,17 @@ impl Turn<'_> {
             children: None,
             report: Report::default(),
         }
+    }
+
+    /// 過了，交 `name` 這一筆；步驟表的 `sets` 沒列就不交：換版前開的工作凍結的表沒宣告它，交了會被判成沒做完。
+    fn passed_setting(&self, name: &str, value: Value) -> Event {
+        let mut event = self.passed();
+        if let Event::Passed { facts, .. } = &mut event
+            && self.sets.iter().any(|s| s == name)
+        {
+            facts.insert(name.to_string(), value);
+        }
+        event
     }
 }
 
@@ -104,6 +117,15 @@ pub struct BackgroundDone {
     pub report: Option<CheckReport>,
     pub checks: Option<message::CheckFacts>,
     pub probe: Option<ProbeSaid>,
+    /// 那格自己比了盯著的檔（`watches_itself`）時的結果；別格由 `cmd_program.rs` 在外面比，這裡是空的。
+    pub watched: Watched,
+}
+
+/// 盯著的檔比的結果，意思同 `message::ProgramFinish` 的同名欄位。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Watched {
+    pub changed: Option<String>,
+    pub compared: bool,
 }
 
 impl From<message::ProgramOutcome> for BackgroundDone {
@@ -113,6 +135,7 @@ impl From<message::ProgramOutcome> for BackgroundDone {
             report: None,
             checks: None,
             probe: None,
+            watched: Watched::default(),
         }
     }
 }
@@ -138,7 +161,7 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     }),
     ("open-pr", |o, m| github::open_pr::run(o, m).map(Into::into)),
     ("wait-ci", |o, m| github::wait_ci::run(o, m).map(Into::into)),
-    ("merge", |o, m| github::merge::run(o, m).map(Into::into)),
+    ("merge", github::merge::run),
     ("cleanup", |o, m| {
         workspace::cleanup::run(o, m).map(Into::into)
     }),
@@ -146,10 +169,16 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     (PROBE_PROJECT, probe::run),
 ];
 
-/// 會跑專案的檢查腳本的動作：派工單要帶誘餌登入與盯檔的清單。兩個動作拿到的環境一樣，查過了真的跑才不會紅
-/// （tests/run_checks_who.rs 同一支測試比兩邊）。
+/// 會跑專案的檢查腳本的動作：派工單要帶誘餌登入與盯檔的清單。跑檢查、查專案拿到的環境一樣，查過了真的跑才不會紅
+/// （tests/run_checks_who.rs 同一支測試比兩邊）；合併那格主分支往前走、GitHub 沒開機器時才跑，走同一段程式。
 pub fn runs_checks(action: &str) -> bool {
-    matches!(action, RUN_CHECKS | PROBE_PROJECT)
+    matches!(action, RUN_CHECKS | PROBE_PROJECT | github::MERGE)
+}
+
+/// 盯著的檔由那格自己比、只包住跑測試那一段，`cmd_program.rs` 不在外面整格比：合併那格自己會把主分支併進 AI 那份，
+/// 整格包住會當成有人動過，合完才停下。
+pub fn watches_itself(action: &str) -> bool {
+    action == github::MERGE
 }
 
 /// 不是步驟表的動作、只有巡查的工人層派得到的背景程式：放棄的工作的收尾（`workspace/tidy.rs`）。

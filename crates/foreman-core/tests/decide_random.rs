@@ -289,7 +289,7 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
                 run: *run,
                 reason: reason(),
             },
-            // 衝突只有合併那類格子會回報；送給別的格子也要守得住（照沒做完停下）。
+            // 衝突只有等檢查、合併那類格子會回報；送給別的格子也要守得住（照沒做完停下）。
             7 => Event::Conflicted {
                 run: *run,
                 reason: reason(),
@@ -371,10 +371,11 @@ fn off_run(job: &Job, rng: &mut Rng) -> Event {
     }
 }
 
-/// 不管狀態亂按的核准、退回、再試（帶現在的編號，沒有就帶 0），加上不管狀態亂送的「要等的被取消」（件數可能是 0）。
+/// 不管狀態亂按的核准、退回、再試、跳過（帶現在的編號，沒有就帶 0），加上不管狀態亂送的「要等的被取消」（件數可能是 0）。
 fn random_you(job: &Job, rng: &mut Rng) -> Event {
     let run = job.status.run().unwrap_or(0);
-    match rng.below(4) {
+    match rng.below(5) {
+        4 => Event::SkipAfterMerge { run },
         3 => Event::AfterCancelled {
             count: rng.below(3) as u32,
         },

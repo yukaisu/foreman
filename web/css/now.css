@@ -63,6 +63,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .res.ask{color:var(--wait);font-weight:600;white-space:normal}
 .res.bad{color:var(--stuck);font-weight:600;white-space:normal}
 .res.why{white-space:normal}               /* 停用原因 */
+.thru{font-weight:600}                     /* 做到好中、做到好停下來的原因 */
 .btn.on.keep{background:#3a423f;border-color:var(--done);color:var(--done)}   /* 去處選了「下週繼續」 */
 .btn.on.held{background:#43423f;border-color:var(--wait);color:var(--wait)}   /* 去處選了以後、暫停、放棄 */
 .row.need{box-shadow:inset 0 0 0 1px var(--sysedge)}   /* 還沒選去處的那列 */
@@ -324,6 +325,13 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .kv:last-child{border-bottom:0}
 .kv .k{color:var(--fg3)}
 .kv .v{min-width:0;overflow-wrap:anywhere}
+.kv.full{grid-template-columns:minmax(0,1fr);row-gap:4px}
+.kv.full .md li+li{margin-top:8px}
+.kv.words .k{color:var(--wait);font-weight:600}
+.words ul{list-style:none;margin:0;padding:0;display:grid;gap:4px;max-height:min(32vh,260px);overflow:auto;overscroll-behavior:contain}   /* 很多句時自己捲，不把按鈕擠出畫面 */
+.words li{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px}
+.words li span{overflow-wrap:anywhere;white-space:pre-wrap}
+.words .at{white-space:nowrap}
 .kindline{margin-bottom:4px}
 .doc,.path{white-space:pre-wrap;overflow-wrap:anywhere}
 .hint{color:var(--fg2)}
@@ -364,17 +372,21 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .tr-sec code{font-family:"Noto Sans Mono",monospace;color:var(--fg);overflow-wrap:anywhere}
 .tr-why{color:var(--fg2)}
 .tr-flag{display:inline-block;background:var(--wait);color:var(--ink);border-radius:2em;padding:0 8px;margin-right:6px}
-.tr-note{color:var(--wait);font-weight:600;margin-top:4px}   /* 摘要「檢查」那格：跳過變多、不穩、沒過 */
+.tr-note{color:var(--wait);font-weight:600;margin-top:4px}   /* 摘要「檢查」那格：靠這台電腦檢查過、跳過變多、不穩、沒過 */
 .msg{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin-bottom:6px}
 .msg.me{background:var(--selbg)}
 .msg>.ic{margin-top:3px}
 .msg .tx{overflow-wrap:anywhere}
+.shots{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.4fr);grid-auto-flow:dense;gap:8px}   /* 合併卡「改完的畫面」：手機一欄、桌機一欄 */
+.shots .shot-ph{grid-column:1}
+.shots .shot-dt{grid-column:2}
+.shots .thumb img{width:100%;height:136px;object-fit:cover;object-position:top}
 .thumbs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
 .thumb{display:flex;flex-direction:column;gap:4px;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:6px;color:var(--fg);text-align:left}
 .thumb:hover{border-color:var(--blue)}
 .thumb img,.big{display:block;max-width:100%;height:auto;border-radius:4px}
 .big{margin-top:8px}
-/* 示意圖放大：蓋滿整個視窗、後面變暗，圖照原本大小，比視窗大就能捲 */
+/* 圖放大：蓋滿整個視窗、後面變暗，圖照原本大小，比視窗大就能捲 */
 dialog.zoom{position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;color:var(--fg);display:flex;flex-direction:column}
 dialog.zoom:not([open]){display:none}
 dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
@@ -416,6 +428,7 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .lc .l2 .tx .n{margin-right:6px}
 .lc .was,.lc .got{grid-template-columns:64px minmax(0,1fr)}
 .pf{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
+.pf .foot-note{color:var(--fg)}
 .pf textarea{width:100%;min-height:64px;resize:vertical;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:7px 9px}
 
 /* 寬 640 以下：左欄不顯示，頁頂多〔選單〕，記一句換到第二行 */
@@ -431,6 +444,13 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
   .side{display:none}
   .lay.open .main{display:none}                   /* 面板佔滿全寬，〔← 回總表〕回來 */
   .panel{position:static;max-height:none}
+  /* 列著還沒人照做的話時，那排按鈕貼在螢幕底：窄畫面的面板不固定高度，整張卡比一個螢幕長，不貼住就要捲到底才按得到 */
+  .words ul{max-height:28vh}
+  .panel:has(.words) .pf{display:contents}
+  .panel:has(.words) .pf>*{margin:8px 12px 0}
+  .panel:has(.words) .pf>:last-child{margin-bottom:10px}
+  .panel:has(.words) .pf textarea{width:auto}
+  .panel:has(.words) .pf>.r:has([data-button="B21"],[data-button="B24"]){position:sticky;bottom:0;z-index:2;margin:8px 0 0;padding:10px 12px;background:var(--bg);border-top:1px solid var(--line)}
   .ph .back{display:inline-block}
   .ph .close{display:none}
   .l1 .right{margin-left:0}                       /* 〔⋯〕固定在列右上，進度格掉到第二行 */

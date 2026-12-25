@@ -23,7 +23,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     # 最久是改到編譯設定、久的測試全跑的那種：4 核機器約 6 分半到 8 分鐘（2026-12-24 量），GitHub 的機器有快有慢，會差三成左右。
-    # repo 是私人時機器只有 2 核，估約 9 到 13 分鐘，還沒量過。
+    # repo 是私人時機器只有 2 核，但不跑 Rust 測試（見「小檢查」那步），估約 2 到 3 分鐘；設 PR_TESTS=yes 照跑時約 9 到 13 分鐘。
     # 設 25 是卡住時不要吃到預設的 6 小時。連續十輪「久的全跑」都在 10 分鐘以內，才把這個數字調低。
     # 比這慢時，先看「測試」那步每行的秒數找出變慢的那個測試檔；加快取只省得到外部套件那十幾秒的編譯。
     timeout-minutes: 25
@@ -51,7 +51,18 @@ jobs:
           for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
           echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
       # 跑哪幾步、怎麼挑都在腳本裡，本機跑的是同一支。這台沒裝瀏覽器：改到畫面的，本機與大檢查會看。
+      # repo 是私人時不跑 Rust 測試（每月額度不夠）；公開時不扣額度，照跑。變數 PR_TESTS 可以蓋過：yes 跑、no 不跑。
       - name: 小檢查
+        env:
+          PR_TESTS: ${{ vars.PR_TESTS }}
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
           echo "這台機器有 $(nproc) 顆核心"
-          bash scripts/checks.sh small --base HEAD^1 --no-browser
+          less=()
+          case "${PR_TESTS,,}/$PRIVATE" in
+            no/*) less=(--no-tests) ;;
+            yes/*) ;;
+            */true) less=(--no-tests) ;;
+          esac
+          [ ${#less[@]} -eq 0 ] || echo "::notice::這一輪沒跑 Rust 測試：推之前在本機跑、合併後的大檢查再跑"
+          bash scripts/checks.sh small --base HEAD^1 --no-browser "${less[@]}"

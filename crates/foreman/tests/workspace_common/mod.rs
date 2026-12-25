@@ -20,6 +20,7 @@ pub mod exec_file;
 pub mod fake_gitleaks;
 
 pub mod no_machine;
+pub mod unit;
 
 use foreman::engine::program::github::{merge, open_pr, push, wait_ci};
 use foreman::engine::program::message::{
@@ -89,6 +90,9 @@ pub fn site(name: &str) -> Site {
     sh_git(&user, &["init", "-q"]);
     sh_git(&user, &["config", "user.name", "使用者"]);
     sh_git(&user, &["config", "user.email", "me@example.com"]);
+    // git 自己在背景整理時會留一下鎖檔，比「一個檔都沒動」的測試會時好時壞。
+    sh_git(&user, &["config", "maintenance.auto", "false"]);
+    sh_git(&user, &["config", "gc.auto", "0"]);
     sh_git(&user, &["add", "-A"]);
     sh_git(&user, &["commit", "-q", "-m", "第一顆"]);
     sh_git(
@@ -265,6 +269,7 @@ impl Site {
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
             carried_allowed: action == "merge",
             local: None,
+            local_red: None,
             poll_ms: Some(10),
             no_checks_ms: Some(2_000),
             errors_ms: None,
@@ -403,7 +408,7 @@ pub fn act_with(
         "push-branch" => push::run(order, mark),
         "open-pr" => open_pr::run(order, mark),
         "wait-ci" => wait_ci::run(order, mark),
-        "merge" => merge::run(order, mark),
+        "merge" => merge::run(order, mark).map(|d| d.outcome),
         other => panic!("不認得的動作 {other}"),
     }
 }

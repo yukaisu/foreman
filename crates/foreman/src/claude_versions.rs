@@ -19,15 +19,16 @@
 
 use crate::cmd_claude_check::check_print;
 use crate::read_file::{RUN_FILE_MAX, new_tmp, read_regular, text};
+use crate::run_limited::{self, Ran};
 use crate::store::Millis;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// 紀錄檔現在的格式號。
 pub const FORMAT: u32 = 1;
@@ -654,56 +655,30 @@ impl Seen {
 }
 
 /// 跑 `<程式> --version`（帶關自動更新），`VERSION_TIMEOUT` 內拿不到算讀不到；結束碼不是 0 也算讀不到。
-/// 讀輸出在另一條執行緒：程式結束了但它留下的程序還握著輸出時，等滿時限就不等了（那條執行緒留著，等握著的程序結束自己收）。
+/// 時限到就砍、馬上回：程式結束了但它留下的程序還握著輸出時，也是等滿時限就不等了。
 pub fn ask_version(program: &Path) -> Result<String, String> {
-    let mut child = Command::new(program)
-        .arg("--version")
+    let mut cmd = Command::new(program);
+    cmd.arg("--version")
         .env(NO_AUTOUPDATE.0, NO_AUTOUPDATE.1)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{} --version 起不來：{e}", program.display()))?;
-    let began = Instant::now();
-    let (tx, rx) = std::sync::mpsc::channel();
-    if let Some(mut s) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let mut out = String::new();
-            let _ = s.read_to_string(&mut out);
-            let _ = tx.send(out);
-        });
-    }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if began.elapsed() >= VERSION_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "{} --version 等了 {} 秒沒結束",
-                    program.display(),
-                    VERSION_TIMEOUT.as_secs()
-                ));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("{} --version 等不到結束：{e}", program.display())),
+        .stderr(Stdio::null());
+    let (shown, secs) = (program.display(), VERSION_TIMEOUT.as_secs());
+    let out = match run_limited::run(cmd, None, Some(VERSION_TIMEOUT)) {
+        Ok(Ran::Done(out)) => out,
+        Ok(Ran::TooLong { exited: None, .. }) => {
+            return Err(format!("{shown} --version 等了 {secs} 秒沒結束"));
         }
+        Ok(Ran::TooLong { .. }) => {
+            return Err(format!(
+                "{shown} --version 結束了，但 {secs} 秒內輸出沒收完（它留下的程序還握著）"
+            ));
+        }
+        Err(e) => return Err(format!("{shown} --version 起不來：{e}")),
     };
-    let left = VERSION_TIMEOUT.saturating_sub(began.elapsed());
-    let out = rx.recv_timeout(left).map_err(|_| {
-        format!(
-            "{} --version 結束了，但 {} 秒內輸出沒收完（它留下的程序還握著）",
-            program.display(),
-            VERSION_TIMEOUT.as_secs()
-        )
-    })?;
-    if !status.success() {
-        return Err(format!(
-            "{} --version 結束碼 {}",
-            program.display(),
-            status.code().map_or("不明".to_string(), |c| c.to_string())
-        ));
+    if !out.status.success() {
+        let code = (out.status.code()).map_or("不明".to_string(), |c| c.to_string());
+        return Err(format!("{shown} --version 結束碼 {code}"));
     }
+    let out = String::from_utf8_lossy(&out.stdout);
     parse_version(&out).ok_or_else(|| {
         format!(
             "{} --version 印的不是版本號：{}",

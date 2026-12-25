@@ -151,7 +151,7 @@ const WORDS: &[(&str, &str, &[&str])] = &[
     ("jobs", "know", KNOW),
     ("jobs", "depth", DEPTH),
     ("questions", "answered_as", &["chosen", "default"]),
-    ("grants", "what", &["plan", "merge", "children_plan", "children_merge"]),
+    ("grants", "what", &["plan", "merge", "children_plan", "children_merge", "through"]),
     ("grants", "actor", &["web", "cli", "program"]),
     ("prs", "state", &["checking", "mergeable", "merged", "draft", "closed"]),
     ("checks", "place", &["local", "ci"]),

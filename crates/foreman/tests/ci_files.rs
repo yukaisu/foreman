@@ -2,9 +2,11 @@
 //! 最要防的是該跑的沒跑卻顯示綠燈：叫的不是 `scripts/checks.sh`、出錯不算、標成可以審了卻不觸發、跑完沒把結果標回去。
 //! 另一件是寫得到 GitHub 的權杖：只有大檢查有、只能標提交狀態，跑測試的那一步拿不到。
 //!
+//! 小檢查要不要跑 Rust 測試（看 repo 是不是私人與變數 `PR_TESTS`）那段，照原文取出來跑。
+//!
 //! 另守 `CLAUDE.md` 教 AI 等檢查的那段指令：沒綠的不會當成綠。那段照原文取出來跑。
 //!
-//! 邊界：兩份設定只看字面，不解析 YAML。等檢查那段用假的 `gh`，回 GitHub 原本格式的 JSON，再用真的 `jq` 套篩選；
+//! 邊界：兩份設定只看字面，不解析 YAML；取出來跑的那段配假的 `scripts/checks.sh`，只記拿到的參數。等檢查那段用假的 `gh`，回 GitHub 原本格式的 JSON，再用真的 `jq` 套篩選；
 //! 假的 `sleep` 不等。需要機器上有 bash 與 jq。腳本裡跑哪幾步在 `checks_script.rs`。
 //! 保護不到：GitHub 真的回的格式變了、`concurrency` 在 GitHub 上實際怎麼停與排隊（要看真的那一輪）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -117,11 +119,67 @@ fn the_small_one_runs_for_every_pr_that_is_ready() {
             "\n    if: ${{ !github.event.pull_request.draft }}\n",
             // 少抓一層就沒有 main 可以比。
             "          fetch-depth: 2",
-            "          bash scripts/checks.sh small --base HEAD^1 --no-browser\n",
+            "          bash scripts/checks.sh small --base HEAD^1 --no-browser \"${less[@]}\"\n",
+            // 兩個值原樣傳進去，怎麼判斷由下一支測試照原文跑。
+            "          PR_TESTS: ${{ vars.PR_TESTS }}\n",
+            "          PRIVATE: ${{ github.event.repository.private }}\n",
         ],
     );
     // 只有整關那個草稿條件：步驟自己帶條件，跳過了整關照樣是綠的。
     assert_eq!(jobs.matches(" if:").count(), 1, "{jobs}");
+}
+
+/// 「小檢查」那步照原文跑：私人才不跑 Rust 測試，`PR_TESTS` 蓋得過；寫錯字、讀不到時寧可多跑。
+/// 不跑時頁面上要有提示；檢查紅了這一步也要紅。
+#[test]
+fn a_private_repo_leaves_tests_out_unless_told_otherwise() {
+    let yml = workflow("ci.yml");
+    let step = between(&yml, "      - name: 小檢查\n", "");
+    let run = step.split_once("        run: |\n").unwrap().1;
+    let run: String = (run.lines())
+        .map(|l| format!("{}\n", l.strip_prefix("          ").expect(l)))
+        .collect();
+    let dir = scratch::make("foreman-name", "ci-small-args");
+    std::fs::create_dir(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts/checks.sh"),
+        "echo \"參數：$*\"\nexit \"$CODE\"\n",
+    )
+    .unwrap();
+    // 每列：變數的值，私人、公開、讀不到時各跑不跑測試。
+    for (pr_tests, runs) in [
+        ("", [false, true, true]),
+        ("yes", [true, true, true]),
+        ("Yes", [true, true, true]),
+        ("no", [false, false, false]),
+        ("NO", [false, false, false]),
+        ("on", [false, true, true]),
+    ] {
+        for (private, runs) in ["true", "false", ""].into_iter().zip(runs) {
+            for code in [0, 1] {
+                // GitHub 沒寫 shell 時就是這樣叫。
+                let out = Command::new("bash")
+                    .args(["-e", "-c", &run])
+                    .current_dir(&dir)
+                    .env("PR_TESTS", pr_tests)
+                    .env("PRIVATE", private)
+                    .env("CODE", code.to_string())
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+                let at = format!("PR_TESTS={pr_tests} PRIVATE={private}：{said}");
+                let less = if runs { "" } else { " --no-tests" };
+                let want = format!("參數：small --base HEAD^1 --no-browser{less}");
+                assert_eq!(said.lines().last(), Some(want.as_str()), "{at}");
+                assert_eq!(
+                    said.contains("::notice::這一輪沒跑 Rust 測試"),
+                    !runs,
+                    "{at}"
+                );
+                assert_eq!(out.status.code(), Some(code), "{at}");
+            }
+        }
+    }
 }
 
 /// `jobs` 底下、從 `from` 這一行到 `to` 之前（`to` 是空的就到最後）。
@@ -153,6 +211,8 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
     has(
         between(jobs, "\n  due:\n", "\n  full:\n"),
         &[
+            // 定時的看開關；手動叫的不看，換正式版前要在這裡補跑。
+            "    if: ${{ github.event_name != 'schedule' || vars.BATCH_WHERE != 'local' }}\n",
             "      run: ${{ steps.due.outputs.run }}\n",
             "      - id: due\n",
             "        run: node scripts/batch.mjs due \"$GITHUB_EVENT_NAME\" >> \"$GITHUB_OUTPUT\"",
@@ -163,14 +223,14 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
         full,
         &[
             "    needs: due\n",
-            "    if: ${{ !cancelled() && needs.due.outputs.run != 'no' }}\n",
+            "    if: ${{ !cancelled() && needs.due.result != 'skipped' && needs.due.outputs.run != 'no' }}\n",
             "          bash scripts/checks.sh full\n",
             "cat target/checks/result.txt",
         ],
     );
-    // 測的就是觸發它的那一筆，不能另外指定。條件只有三個：整關一個、寫摘要、標結果；別的步驟自己帶條件，跳過了整關照樣是綠的。
+    // 測的就是觸發它的那一筆，不能另外指定。條件只有四個：兩關各一個、寫摘要、標結果；別的步驟自己帶條件，跳過了整關照樣是綠的。
     assert!(!jobs.contains(" ref:"), "{jobs}");
-    assert_eq!(jobs.matches(" if:").count(), 3, "{jobs}");
+    assert_eq!(jobs.matches(" if:").count(), 4, "{jobs}");
     has(
         between(
             full,

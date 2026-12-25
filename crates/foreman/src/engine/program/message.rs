@@ -10,7 +10,7 @@ use crate::guard::prints::Watch;
 use crate::read_file::RUN_FILE_MAX;
 use crate::store::probe::ProbeSaid;
 use crate::store::{JobId, Millis, Project};
-pub use crate::store::{LocalPass, PrSaid};
+pub use crate::store::{LocalPass, LocalRed, PrSaid};
 use crate::worker::message::{
     ReadError, head, read_json, read_text, write_json, write_json_unsynced,
 };
@@ -50,7 +50,7 @@ pub struct ProgramOrder {
     /// 改到哪些路徑先跑哪幾種檢查：專案登記的那份（`store::ProjectPick`），步驟表的 `pick` 不算。空的是全跑。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pick: Vec<OrderPick>,
-    /// 這件工作之前不穩過、還算數的測試（你放行之後的）：同一個再不穩就停下。只有跑檢查那格有。
+    /// 這件工作之前不穩過、還算數的測試（你放行之後的）：同一個再不穩就停下。跑檢查與合併那兩格有。
     /// 正本是資料檔 `checks` 表，每次組派工單現讀（`Reader::flaky_seen`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky_before: Vec<FlakyBefore>,
@@ -71,10 +71,11 @@ pub struct ProgramOrder {
     /// 這時推送、開 PR、放棄收尾都不送。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound: Option<crate::outbound::OutboundSpec>,
-    /// 這一格前後要比的檔（`guard::prints`）：跑檢查、查專案那兩格才有（跑的是專案的測試）。
+    /// 這一格前後要比的檔（`guard::prints`）：跑檢查、查專案、合併那三格才有（會跑專案的測試）。
+    /// 合併那格只在重跑測試那一段比（`engine::program::watches_itself`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
-    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。跑檢查、查專案那兩格才有；叫假 AI 時、換版前派的沒有，
+    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。跑檢查、查專案、合併那三格才有；叫假 AI 時、換版前派的沒有，
     /// 那一格改放在這次執行的資料夾裡，不會退回用真的登入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoy: Option<std::path::PathBuf>,
@@ -134,16 +135,19 @@ pub struct OrderGithub {
     /// 開 PR 那一格才有：控制程式組好的內文（`github/body.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    /// 合併那一格才有：你同意合的那幾版（按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的），沒有的不列。
+    /// 合併那一格才有：你同意合的那幾版（按〔合併〕時看到的、〔先同意合併〕勾著時的、〔做到好〕過合併那關時的、程式併主分支後推的），沒有的不列。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved: Vec<String>,
     /// 合併那一格才有：程式自己把主分支併進來的那一版（上一個提交是你同意的）能不能算你同意的。
-    /// 你取消〔先同意合併〕之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
+    /// 你收回同意（取消〔先同意合併〕、按〔停〕）之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried_allowed: bool,
     /// 等檢查、合併兩格才有：這台電腦最近一次整套檢查，結論是過的才帶。沒有（含舊的派工單）就不能代替 GitHub 的檢查。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalPass>,
+    /// 等檢查那一格才有：同一次檢查，結論是沒過的才帶。跟 `local` 分兩欄：漏讀一欄只會停下，不會把沒過的當成過。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_red: Option<LocalRed>,
     /// 多久查一次 GitHub、回錯後第一次隔多久再試（毫秒）；空的是 15 秒。只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_ms: Option<u64>,
@@ -252,11 +256,11 @@ pub enum ProgramOutcome {
     Broken {
         reason: String,
     },
-    /// 跟主分支有文字衝突（只有合併那格會交）：帶衝突記號的內容已經放進 AI 那份，照步驟表的 `on_conflict` 退回。
+    /// 跟主分支有文字衝突（等檢查與合併會交）：帶衝突記號的內容已經放進 AI 那份，照步驟表的 `on_conflict` 退回。
     /// `reason` 是給 AI 看的那句（衝突的檔與怎麼解）。
     Conflict {
         reason: String,
-        /// 合併那格算出的「不是控制程式推的提交」跟資料檔記的不一樣時才帶：解完衝突它們就進了控制程式那份，之後算不出來。
+        /// 等檢查那格一律帶（PR 那一版可能是別人剛推的）；合併那格算出的「不是控制程式推的提交」跟資料檔記的不一樣時才帶：解完衝突它們就進了控制程式那份，之後算不出來。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pr: Option<PrSaid>,
     },

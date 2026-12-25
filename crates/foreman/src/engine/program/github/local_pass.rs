@@ -1,12 +1,17 @@
 //! GitHub 因為付款失敗或到花費上限沒開機器跑檢查時（`no_machine.rs`），拿這台電腦整套跑過同樣內容、過了的結果代替。
 //! 等檢查（`wait_ci`）與合併（`merge`）共用 `stand_in`：沒開機器的要當成過，只准走這裡
-//! （`tests/github_local_pass.rs` 每一種不成立各有一列，兩格都跑）。這裡不重跑檢查，只認「跑檢查」那格的結果。
+//! （`tests/github_local_pass.rs` 每一種不成立各有一列，兩格都跑）。這裡不跑檢查，只認「跑檢查」那格
+//! 或合併那格（`merge.rs` 的 `rerun`）跑出來的結果。
 //!
-//! 照順序查，任一項不成立或查不出來就停下、寫為什麼，不合：
+//! 照順序查，任一項不成立或查不出來就停下、寫為什麼，不合。只有第 4 項不成立時，合併那格改成在這台電腦重跑（`Stand::Rerun`），
+//! 而且要第 5 項也成立才跑：不該跑的先擋掉，免得跑了二十分鐘才說不准合。
+//! 第 3 項之後、第 4 項之前先看反過來的：等檢查那格的派工單帶了「最近一次整套沒過」（`local_red`），內容跟 PR 這一版一模一樣、
+//! 之後沒重新登記過 → 直接當沒過（`Stand::Red`），不問 GitHub 准不准合：多半是合併那格剛檢查完退回來的，再等也不會好。
 //! 1. 每一關都是付款那句。別關跑完了沒在 `settle` 就擋過了。
-//! 2. 專案登記了檢查腳本；最近一次整套的結論是過；這次沒改到那支腳本；從那次開跑起沒重新登記過。
-//! 3. 那次跑的內容跟 PR 這一版一模一樣（比 `tree_of`：推之前會把提交壓成一顆，編號不同、內容相同）。
-//! 4. 沒改到 `.github/`：GitHub 上的檢查設定，腳本驗不到。
+//! 2. 專案登記了檢查腳本，這次沒改到它：跑的一律是主分支那一版，新版還沒人驗過。
+//! 3. 沒改到 `.github/`：GitHub 上的檢查設定，腳本驗不到。
+//! 4. 手上有能用的結果：最近一次整套的結論是過、從那次開跑起沒重新登記過、那次跑的內容跟 PR 這一版一模一樣
+//!    （比 `tree_of`：推之前會把提交壓成一顆，編號不同、內容相同）。
 //! 5. 重問一次 GitHub：還是這一版（換了就等一輪重判），而且沒擋這張 PR（`mergeStateStatus`，不認得的字一律停）。
 //! 6. 這一版在 PR 留過言。沒有就查金鑰、留言，然後等一輪：查金鑰最久兩分鐘，手上的檢查已經舊了，
 //!    下一輪整個重問、重查一遍才算數。留言認裡面藏的記號，被砍重來、換到合併那格都不會再留一則。
@@ -16,7 +21,7 @@
 
 use super::super::Mark;
 use super::super::run_checks::git_path;
-use super::no_machine::{PAID_OUT, is_payment, stopped};
+use super::no_machine::{More, PAID_OUT, is_payment, stopped};
 use super::wait_ci::Off;
 use super::{Ctx, MERGE, Step, body::code, gh_json, have, short};
 use crate::outbound::{self, Blocked};
@@ -29,42 +34,72 @@ const GITHUB_DIR: &str = ".github";
 /// 停下的原因最多列幾個檔名：只要看得出是碰到檢查設定，全部列出來太長。
 const MAX_LISTED: usize = 3;
 
-/// 這台電腦的結果能不能代替 GitHub 沒跑的檢查。`None` 是可以，照綠的往下走；`Some` 照它回（停下或等一輪）。
-/// `at` 是 PR 現在那一版；`posted` 是這次執行替哪一版留過言，GitHub 的清單晚一點才列出來時不會每一輪再留一則。
+/// 這台電腦的結果能不能代替 GitHub 沒跑的檢查。
+pub(super) enum Stand {
+    /// 照它回（停下或等一輪）。
+    Step(Step),
+    /// 可以，照綠的往下走。
+    Green,
+    /// 同樣的內容剛才在這台電腦檢查沒過，帶還紅的測試名（腳本沒交出結果是空的）。只有等檢查那格會拿到。
+    Red(Vec<String>),
+    /// 只差沒有能用的結果：在這台電腦跑一次。只有合併那格會拿到，等檢查那格照舊停下。
+    Rerun,
+}
+
+/// 見檔頭。`at` 是 PR 現在那一版；`fresh` 是這次執行剛跑過的結果（合併那格才有），有就用它、不用派工單帶的；`posted` 是這次執行替哪一版留過言，GitHub 的清單晚一點才列出來時不會每一輪再留一則。
 pub(super) fn stand_in(
     ctx: &Ctx,
     number: i64,
     at: &str,
     off: &Off,
+    fresh: Option<&LocalPass>,
     posted: &mut Option<String>,
     mark: Mark,
-) -> Result<Option<Step>, String> {
-    let stop = |why: Option<&str>| Ok(Some(stopped(number, off, why, false)));
+) -> Result<Stand, String> {
+    let step = |step: Step| Ok(Stand::Step(step));
+    let stop = |why: Option<&str>, more: More| step(stopped(number, off, why, more));
     if !is_payment(&off.said) {
-        return stop(None);
+        return stop(None, More::Usual);
     }
-    let (script, local) = match same_content(ctx, at)? {
-        Ok(found) => found,
-        Err(why) => {
-            return stop(Some(&format!("這台電腦的檢查結果不能代替：{why}。")));
-        }
+    let no = |why: &str| format!("這台電腦的檢查結果不能代替：{why}。");
+    let script = match may_stand(ctx, at)? {
+        Ok(script) => script,
+        Err(why) => return stop(Some(&no(&why)), More::Usual),
     };
+    // 重新登記過的不算數，落到下面停下。
+    let control = &ctx.ws.control;
+    if let Some(red) = &ctx.gh_order.local_red
+        && !red.re_registered
+        && have(control, &red.head)?
+        && tree_of(control, &red.head)? == tree_of(control, at)?
+    {
+        return Ok(Stand::Red(red.names.clone()));
+    }
+    let found = usable(ctx, at, fresh)?;
+    if let Err(why) = &found
+        && ctx.action != MERGE
+    {
+        return stop(Some(&no(why)), More::NoResult);
+    }
     let n = number.to_string();
     let fields = "headRefOid,mergeStateStatus,comments";
     let v = match gh_json(ctx.gh.call(&["pr", "view", &n, "--json", fields], None)) {
         Ok(v) => v,
-        Err(step) => return Ok(Some(step)),
+        Err(e) => return step(e),
     };
     mark("ci:looked")?;
     if v["headRefOid"] != at {
-        return Ok(Some(Step::Wait));
+        return step(Step::Wait);
     }
-    let passed = format!("這台電腦整套跑過同樣的內容，過了（{}）", counts(local));
+    let passed = match &found {
+        Ok(local) => format!("這台電腦整套跑過同樣的內容，過了（{}）", counts(local)),
+        Err(_) => "這一版還沒在這台電腦檢查過".to_string(),
+    };
     match v["mergeStateStatus"].as_str().unwrap_or("讀不到") {
         "CLEAN" | "UNSTABLE" | "HAS_HOOKS" => {}
         // 落後或衝突：合併那格自己會併主分支。那格走到這裡時已經併好了，是 GitHub 還沒算完。
         "BEHIND" | "DIRTY" if ctx.action != MERGE => {}
-        "BEHIND" | "DIRTY" | "UNKNOWN" => return Ok(Some(Step::Wait)),
+        "BEHIND" | "DIRTY" | "UNKNOWN" => return step(Step::Wait),
         state => {
             let rule = state == "BLOCKED";
             let guess = if rule {
@@ -72,15 +107,23 @@ pub(super) fn stand_in(
             } else {
                 ""
             };
+            let more = match found {
+                Err(_) => More::NotChecked,
+                Ok(_) if rule => More::Rule,
+                Ok(_) => More::Usual,
+            };
             let why = format!("{passed}，但 GitHub 不讓這張 PR 合（狀態 {state}{guess}）。");
-            return Ok(Some(stopped(number, off, Some(&why), rule)));
+            return stop(Some(&why), more);
         }
     }
+    let Ok(local) = found else {
+        return Ok(Stand::Rerun);
+    };
     let sign = format!("<!-- foreman 本機檢查 {at} -->");
     let listed = (v["comments"].as_array().into_iter().flatten())
         .any(|c| c["body"].as_str().is_some_and(|b| b.contains(&sign)));
     if listed || posted.as_deref() == Some(at) {
-        return Ok(None);
+        return Ok(Stand::Green);
     }
     let repo = std::path::Path::new(&ctx.ws.project.path);
     let text = comment(at, off, &script, local, &sign);
@@ -88,46 +131,32 @@ pub(super) fn stand_in(
         Ok(_) => {
             *posted = Some(at.to_string());
             mark("ci:commented")?;
-            return Ok(Some(Step::Wait));
+            return step(Step::Wait);
         }
-        Err(Blocked::Gh(step)) => return Ok(Some(step)),
+        Err(Blocked::Gh(e)) => return step(e),
         Err(Blocked::Hit(found)) => outbound::say_found(&found),
         Err(Blocked::Error(why)) => format!("留言前查金鑰沒做完：{why}"),
     };
-    stop(Some(&format!(
-        "{passed}，但要寫在 PR 上的留言沒送，所以先不往下：{why}。"
-    )))
+    let why = format!("{passed}，但要寫在 PR 上的留言沒送，所以先不往下：{why}。");
+    stop(Some(&why), More::Usual)
 }
 
-/// 檔頭第 2～4 項。成立回登記的腳本與那次的結果，不成立回哪裡不成立（裡層的 `Err`）。
-fn same_content<'a>(
-    ctx: &'a Ctx,
-    at: &str,
-) -> Result<Result<(String, &'a LocalPass), String>, String> {
+/// 檔頭第 2、3 項：這一版准不准拿這台電腦的結果代替。准就回登記的腳本，不准回為什麼（裡層的 `Err`）。
+fn may_stand(ctx: &Ctx, at: &str) -> Result<Result<String, String>, String> {
     let project = &ctx.ws.project;
     let control = &ctx.ws.control;
     let no = |why: String| Ok(Err(why));
     let Some(script) = project.checks.as_deref().map(git_path) else {
         return no("專案沒有登記檢查腳本".to_string());
     };
-    let Some(local) = &ctx.gh_order.local else {
-        return no("最近一次整套檢查沒有過，或沒有整套跑過".to_string());
-    };
-    if local.script_changed {
+    if !git_dir(control).is_dir() || !have(control, at)? {
+        return no("PR 這一版已經不在這台電腦上，比不了".to_string());
+    }
+    // 自己查，不只看那一次記的：那一次可能是併主分支之前跑的，或根本沒有。
+    let recorded = (ctx.gh_order.local.as_ref()).is_some_and(|l| l.script_changed);
+    if recorded || !changed_under(control, &project.branch, at, &script)?.is_empty() {
         return no(format!(
             "這次改到登記的檢查腳本（{script}），跑的是主分支上舊的那份"
-        ));
-    }
-    if local.re_registered {
-        return no("那次檢查開始之後專案重新登記過，跑的不一定是現在登記的那支腳本".to_string());
-    }
-    if !git_dir(control).is_dir() || !have(control, &local.head)? || !have(control, at)? {
-        return no("那次跑的內容或 PR 這一版已經不在這台電腦上，比不了".to_string());
-    }
-    if tree_of(control, &local.head)? != tree_of(control, at)? {
-        return no(format!(
-            "這台電腦整套跑過的內容跟 PR 現在這一版（{}）不一樣",
-            short(at)
         ));
     }
     let changed = changed_under(control, &project.branch, at, GITHUB_DIR)?;
@@ -141,7 +170,33 @@ fn same_content<'a>(
             "這次改到 GitHub 的檢查設定（{shown}{more}），腳本驗不到它"
         ));
     }
-    Ok(Ok((script, local)))
+    Ok(Ok(script))
+}
+
+/// 檔頭第 4 項：手上有沒有能用的結果，沒有回為什麼（裡層的 `Err`）。
+fn usable<'a>(
+    ctx: &'a Ctx,
+    at: &str,
+    fresh: Option<&'a LocalPass>,
+) -> Result<Result<&'a LocalPass, String>, String> {
+    let control = &ctx.ws.control;
+    let no = |why: &str| Ok(Err(why.to_string()));
+    let Some(local) = fresh.or(ctx.gh_order.local.as_ref()) else {
+        return no("最近一次整套檢查沒有過，或沒有整套跑過");
+    };
+    if local.re_registered {
+        return no("那次檢查開始之後專案重新登記過，跑的不一定是現在登記的那支腳本");
+    }
+    if !have(control, &local.head)? {
+        return no("那次跑的內容已經不在這台電腦上，比不了");
+    }
+    if tree_of(control, &local.head)? != tree_of(control, at)? {
+        return no(&format!(
+            "這台電腦整套跑過的內容跟 PR 現在這一版（{}）不一樣",
+            short(at)
+        ));
+    }
+    Ok(Ok(local))
 }
 
 fn counts(l: &LocalPass) -> String {

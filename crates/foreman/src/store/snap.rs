@@ -4,10 +4,15 @@
 //! 只搬不判：存成 JSON 的欄位照原文給，型別對不對由組畫面資料那層看（壞了只空那一格，不讓整包失敗）。
 //! 表的意思見 `migrations/015_stage_four.sql` 的註解。
 
+use super::chat::{ChatLine, UNSENT};
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
 use super::risk::{self, RiskSet};
 use super::said::{LineRow, TextRow};
-use super::{HistoryRow, ItemRow, JobId, Millis, Read, ReportRow, RunRow, StoreError, UpgradeRow};
+use super::{
+    HistoryRow, ItemRow, JobId, Millis, Read, Readable, ReportRow, RunRow, StoreError, ThroughStop,
+    UpgradeRow,
+};
+use foreman_core::said::{MOCKUP, SHOTS};
 use foreman_core::snapshot::Frozen;
 use rusqlite::{OptionalExtension, Row};
 use std::collections::BTreeMap;
@@ -38,6 +43,17 @@ pub struct PrRow {
     pub approved_head: Option<String>,
     /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title}]`）。
     pub others: String,
+    /// 那一版的檢查 GitHub 沒跑完、是靠這台電腦的結果判過的（`prs.local_only`）。
+    pub local_only: bool,
+}
+
+/// 一格授權（`grants` 表）；`head` 是勾 merge、做到好自己過合併那關時 PR 那一版。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantRow {
+    pub what: String,
+    pub given: bool,
+    pub head: Option<String>,
+    pub at: Millis,
 }
 
 /// 收尾連不上、正在重試的一件（`Snap::tidies_failing`）。
@@ -86,7 +102,7 @@ pub struct QuestionRow {
 }
 
 /// 最近一次檢查；三個清單是 JSON 原文。`skipped_before` 是同一個地方（本機或 GitHub）再上一次**全套**跳過幾個
-/// （挑一部分那次跳過的本來就少，跟它比會誤報）。後面五欄是第 17 版加的，之前寫的列是空的。
+/// （挑一部分那次跳過的本來就少，跟它比會誤報；共 0 個的是腳本沒交出結果，也不拿來比）。後面五欄是第 17 版加的，之前寫的列是空的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRow {
     pub run: i64,
@@ -112,7 +128,7 @@ pub(super) fn checks_sql(filter: &str) -> String {
     format!(
         "SELECT c.job_id, c.run, c.place, c.total, c.red, c.skipped, c.flaky, c.at, \
          (SELECT json_array_length(p.skipped) FROM checks p WHERE p.job_id = c.job_id \
-          AND p.place = c.place AND p.run < c.run AND coalesce(p.full, 1) = 1 ORDER BY p.run DESC LIMIT 1), \
+          AND p.place = c.place AND p.run < c.run AND coalesce(p.full, 1) = 1 AND p.total > 0 ORDER BY p.run DESC LIMIT 1), \
          c.head, c.full, c.script_changed, c.first_red, c.outcome \
          FROM (SELECT job_id, place, max(run) AS run, total, red, skipped, flaky, at, \
                head, full, script_changed, first_red, outcome \
@@ -170,9 +186,10 @@ pub struct Side {
     pub risk_why: Option<String>,
     pub lines: Vec<LineRow>,
     pub mockup: Option<MockupRow>,
+    /// 最近一次拍的改完的畫面。
+    pub shots: Option<MockupRow>,
     pub pr: Option<PrRow>,
-    /// （哪一格授權, 給了沒, 勾 merge 時 PR 那一版）。
-    pub grants: Vec<(String, bool, Option<String>)>,
+    pub grants: Vec<GrantRow>,
     pub snooze: Option<SnoozeRow>,
     pub seen_at: Option<Millis>,
     pub output_dir: Option<String>,
@@ -186,8 +203,8 @@ pub struct Side {
     /// 這件所有執行裡最晚的 AI 輸出時間；最後一次執行的編號。
     pub last_output_at: Option<Millis>,
     pub last_run: Option<i64>,
-    /// 最後一次逐條判完的結果（JSON 原文）與那次執行結束的時間。
-    pub judged: Option<(String, Millis)>,
+    /// 最後一次逐條判完的結果（JSON 原文）、那次執行結束的時間、那次執行的編號（跟 `last_run` 一樣才是這次停下的）。
+    pub judged: Option<(String, Millis, i64)>,
     /// 你最後一次回應它（核准、退回、再試、補資料）的時間。
     pub answered_at: Option<Millis>,
     /// 被條件跳過的格子（第幾格, 歷史第幾筆）。跟問句同一次寫入，時間一樣，所以比筆數不比時間。
@@ -203,6 +220,8 @@ pub struct Side {
     pub risk_set: Option<RiskSet>,
     /// 還沒結束的等 10 秒選擇，照編號排。
     pub held: Vec<HeldRow>,
+    /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
+    pub words: Vec<ChatLine>,
 }
 
 /// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
@@ -288,6 +307,14 @@ impl<'a> Snap<'a> {
         self.reader.report(id)
     }
 
+    /// 做到好停在合併是因為什麼（規則正本是 `store::through_stop`）；步驟表讀不出來是 `None`。
+    pub fn through_stop(&self, r: &Readable) -> Result<Option<ThroughStop>, StoreError> {
+        let Some(table) = r.table.as_ref() else {
+            return Ok(None);
+        };
+        super::through_stop(&self.reader.conn, r.row.id, table, &r.row.job)
+    }
+
     /// 一件工作每種能給人看的文字最後一份。
     pub fn texts(&self, id: JobId) -> Result<Vec<TextRow>, StoreError> {
         Ok(self
@@ -311,7 +338,7 @@ impl<'a> Snap<'a> {
         self.reader.denials_recent(id, limit)
     }
 
-    /// 一件工作第 `n` 版示意圖。
+    /// 一件工作第 `n` 版的圖（示意圖與改完的畫面共用版號）。
     pub fn mockup(&self, id: JobId, n: i64) -> Result<Option<MockupRow>, StoreError> {
         let sql = "SELECT job_id, n, images, at, sha FROM mockups WHERE job_id = ?1 AND n = ?2";
         let conn = &self.reader.conn;
@@ -463,7 +490,8 @@ impl<'a> Snap<'a> {
         put(
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
-                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others FROM jobs j \
+                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others, \
+                 p.local_only FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
                  WHERE j.id {THESE}"
@@ -480,6 +508,7 @@ impl<'a> Snap<'a> {
                         head: r.get(10)?,
                         approved_head: r.get(11)?,
                         others: r.get(12)?,
+                        local_only: r.get(13)?,
                     });
                 }
                 if let Some(pressed_at) = r.get(7)? {
@@ -494,17 +523,27 @@ impl<'a> Snap<'a> {
         )?;
         put(
             &format!(
-                "SELECT job_id, max(n), images, at, sha FROM mockups WHERE job_id {THESE} GROUP BY job_id"
+                "SELECT job_id, max(n), images, at, sha, kind FROM mockups WHERE job_id {THESE} GROUP BY job_id, kind"
             ),
             &|s, r| {
-                s.mockup = Some(mockup_row(r)?);
+                let row = Some(mockup_row(r)?);
+                match r.get::<_, String>(5)?.as_str() {
+                    MOCKUP => s.mockup = row,
+                    SHOTS => s.shots = row,
+                    _ => {}
+                }
                 Ok(())
             },
         )?;
         put(
-            &format!("SELECT job_id, what, given, head FROM grants WHERE job_id {THESE}"),
+            &format!("SELECT job_id, what, given, head, at FROM grants WHERE job_id {THESE}"),
             &|s, r| {
-                s.grants.push((r.get(1)?, r.get(2)?, r.get(3)?));
+                s.grants.push(GrantRow {
+                    what: r.get(1)?,
+                    given: r.get(2)?,
+                    head: r.get(3)?,
+                    at: r.get(4)?,
+                });
                 Ok(())
             },
         )?;
@@ -563,7 +602,7 @@ impl<'a> Snap<'a> {
                  FROM runs WHERE json_type(returned, '$.judged') IS NOT NULL AND job_id {THESE} GROUP BY job_id"
             ),
             &|s, r| {
-                s.judged = Some((r.get(2)?, r.get(3)?));
+                s.judged = Some((r.get(2)?, r.get(3)?, r.get(1)?));
                 Ok(())
             },
         )?;
@@ -650,6 +689,19 @@ impl<'a> Snap<'a> {
             ),
             &|s, r| {
                 s.held.push(held_row(r)?);
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, id, text, at FROM chat WHERE {UNSENT} AND job_id {THESE} ORDER BY id"
+            ),
+            &|s, r| {
+                s.words.push(ChatLine {
+                    id: r.get(1)?,
+                    text: r.get(2)?,
+                    at: r.get(3)?,
+                });
                 Ok(())
             },
         )?;

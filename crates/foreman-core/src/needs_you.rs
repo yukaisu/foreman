@@ -14,7 +14,7 @@
 //! - 停在收尾（`Why::WrapUp`）也回 None：剩下的事集中在一處談，工作放在「在等」組。
 //! - 一件現在最多一類在等你（選一個只在跑的時候、其他只在停下時），所以不做「同一件還有哪幾類」。
 
-use crate::decide::{Event, Job, Status, Why, decide};
+use crate::decide::{Event, Job, Status, Why, decide, holds};
 use crate::table::{Body, CONFIRM_START, FactType, OUTSIDE, OVER_SIZE, Table, Value, WRAP_UP};
 
 /// 一題還沒答的題：題目編號，與哪一次執行問的。讀資料檔那層給。
@@ -123,6 +123,58 @@ pub fn ask_at(table: &Table, step: usize) -> Option<&str> {
         Body::Gate { ask, .. } => ask.as_deref(),
         Body::Ai { .. } | Body::Program { .. } | Body::Children { .. } => None,
     }
+}
+
+/// 合併那關還在前面：停著、在跑的那一格已經到了，不算。按〔做到好〕收不收（`store/grant.rs` 的 `plan_through`）
+/// 與首頁那顆畫不畫都問這支，兩邊才不會不一樣。
+pub fn merge_ahead(table: &Table, status: &Status) -> bool {
+    let from = match status {
+        Status::Pending => 0,
+        Status::Ready { step } => *step,
+        Status::Running { step, .. }
+        | Status::WaitingYou { step, .. }
+        | Status::WaitingChildren { step, .. }
+        | Status::Halted { step } => step + 1,
+        Status::Done | Status::Cancelled => return false,
+    };
+    let merge = |step: usize| gate_ask(ask_at(table, step)) == GateAsk::Kind(GateKind::Merge);
+    !(from > 0 && merge(from - 1)) && (from..table.steps.len()).any(merge)
+}
+
+/// 從現在這格（含）往後，還會問你的哪幾關（只算〔做到好〕確認句要講的四種），照表的順序。
+/// 那關的條件有一條已經有值、而且不成立的不算（會跳過）；資料還沒有值的算有：寧可多講一關。
+pub fn gates_ahead(table: &Table, job: &Job) -> Vec<&'static str> {
+    let from = match &job.status {
+        Status::Pending => 0,
+        Status::Ready { step }
+        | Status::Running { step, .. }
+        | Status::WaitingYou { step, .. }
+        | Status::WaitingChildren { step, .. }
+        | Status::Halted { step } => *step,
+        Status::Done | Status::Cancelled => return Vec::new(),
+    };
+    let skipped = |step: usize| {
+        table.steps[step].when.iter().any(|c| {
+            let have = job.facts.get(&c.fact);
+            have.is_some_and(|v| holds(c.op, v, &c.value) == Ok(false))
+        })
+    };
+    let told = |step: usize| match gate_ask(ask_at(table, step)) {
+        GateAsk::Kind(GateKind::ConfirmDirection) => Some("confirm_direction"),
+        GateAsk::Kind(GateKind::ConfirmStart) => Some("confirm_start"),
+        GateAsk::Kind(GateKind::Mockup) => Some("mockup"),
+        GateAsk::Kind(GateKind::ApprovePlan) => Some("approve_plan"),
+        GateAsk::Kind(
+            GateKind::FirstTake | GateKind::Merge | GateKind::OverSize | GateKind::Outside,
+        )
+        | GateAsk::Start
+        | GateAsk::WrapUp
+        | GateAsk::Unknown => None,
+    };
+    (from..table.steps.len())
+        .filter(|&step| !skipped(step))
+        .filter_map(told)
+        .collect()
 }
 
 /// 停在標「等你按開始」的關卡（畫面 `approved_waiting_start`）。跟 `needs_you` 用同一個判斷。
@@ -373,10 +425,10 @@ fn event(can: Can, run: u64, waiting: &Waiting) -> Option<Event> {
     })
 }
 
-/// 要不要改畫面（畫面 `touches_ui`）：工作的資料 `ui` 是真假時給那個值；
-/// 步驟表沒宣告 `ui`、或還沒有值，給 `None`。
+/// 要不要改畫面（畫面 `touches_ui`）：工作的資料 `touches_ui` 是真假時給那個值；
+/// 步驟表沒宣告這項資料、或還沒有值，給 `None`。正式步驟表宣告的就是這個名字，有測試守著。
 pub fn touches_ui(job: &Job) -> Option<bool> {
-    match job.facts.get("ui") {
+    match job.facts.get("touches_ui") {
         Some(Value::Bool(b)) => Some(*b),
         _ => None,
     }

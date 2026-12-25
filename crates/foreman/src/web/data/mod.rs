@@ -96,6 +96,10 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         if let Some((raw, since)) = gate.places_health() {
             health.push(json!({"raw": raw, "since": since}));
         }
+        if let Some((raw, since)) = gate.trouble() {
+            let raw = format!("控制程式有一件事一直做不成：{raw}");
+            health.push(json!({"raw": raw, "since": since}));
+        }
         if let Some((raw, since)) = backup.filter(|(raw, _)| !raw.is_empty()) {
             health.push(json!({"raw": raw, "since": since}));
         }
@@ -125,7 +129,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
                 json!({"account": a.account, "stopped": stopped, "usage": usage, "read_at": a.read_at})
             })
             .collect();
-        Ok(json!({
+        let mut all = json!({
             "format": FORMAT,
             "at": now,
             "mode": "normal",
@@ -139,7 +143,12 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "health": health,
             "accounts": accounts,
             "wrap_up": wrap::wrap_up(s, now)?,
-        }))
+        });
+        // 平常整欄不給。給「上一輪幾點」的話每秒都在變，整頁會一直重畫；這個值停住期間不變。
+        if let Some(since) = gate.stalled_since(now) {
+            all["stalled_since"] = json!(since);
+        }
+        Ok(all)
     })
 }
 
@@ -193,16 +202,33 @@ fn jobs(
     let mut sides = s.sides(&ids)?;
     let heads: BTreeMap<JobId, Head> = s.heads(&job::mentioned(reads))?;
     let mut bad = Vec::new();
-    let jobs = reads
-        .iter()
-        .map(|read| {
-            let id = job::id_of(read);
-            let side = sides.remove(&id).unwrap_or_default();
-            let extra = Extra::new(id, &side, &mut bad);
-            job::one(read, &side, &extra, &heads, now, gate.blocked(id).as_ref())
-        })
-        .collect();
-    Ok((jobs, bad))
+    let mut out = Vec::new();
+    for read in reads {
+        let id = job::id_of(read);
+        let side = sides.remove(&id).unwrap_or_default();
+        let extra = Extra::new(id, &side, &mut bad);
+        // 做到好停在合併的原因：只有真的停在那裡的才查（一件一次，不是每件都查）。
+        let at_merge = {
+            let seen = job::seen(read, &side, now);
+            seen.through().is_some() && seen.stopped_at_merge()
+        };
+        let stop = match read {
+            Read::Ok(r) if at_merge => s.through_stop(r)?,
+            _ => None,
+        };
+        let blocked = gate.blocked(id);
+        let one = job::one(
+            read,
+            &side,
+            &extra,
+            &heads,
+            now,
+            blocked.as_ref(),
+            stop.as_ref(),
+        );
+        out.push(one);
+    }
+    Ok((out, bad))
 }
 
 /// 按鈕送出時要看的這一件：讀到的樣子與附帶的資料（跟組整包同一份）；沒有這件回 `None`。

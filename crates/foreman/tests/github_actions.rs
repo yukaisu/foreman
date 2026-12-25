@@ -138,7 +138,9 @@ fn open_pr_keeps_retrying_when_it_cannot_compare() {
     order.deadline = Some(now_ms() + 60_000 + 300);
     let why = broken(s.gh_act(&order));
     assert!(
-        why.contains("一直回錯") && why.contains("Head ref must be a branch"),
+        why.contains("一直回錯")
+            && why.contains("Head ref must be a branch")
+            && why.contains("GitHub 上找不到這條分支"),
         "{why}"
     );
 }
@@ -366,7 +368,7 @@ fn merge_sends_back_when_the_pr_moved_after_you_pressed() {
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&seen]));
     let why = failed(o.clone());
     assert!(
-        why.contains("在你按合併之後換了一版")
+        why.contains("在同意合併之後換了一版")
             && why.contains(&seen[..7])
             && why.contains(&other[..7]),
         "{why}"
@@ -391,7 +393,7 @@ fn github_refuses_a_merge_when_a_commit_sneaks_in_after_the_check() {
     s.hub_set(|st| st.faults.sneak_on_merge = true);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
     let why = failed(o);
-    assert!(why.contains("在你按合併之後換了一版"), "{why}");
+    assert!(why.contains("在同意合併之後換了一版"), "{why}");
     assert_eq!(main_of(&s), before, "GitHub 拒合");
     assert!(!s.hub_state().calls.iter().any(|c| c.starts_with("merge")));
 }
@@ -828,6 +830,19 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
     );
     assert!(ai.contains("`Closes #3`，請 `@someone` 看"), "{body}");
     assert_eq!(measured.matches("以下由 foreman 量的").count(), 1);
+
+    // 中間那次腳本沒交出結果（共 0 個）：不拿它比，不然會說跳過的變多。
+    let row = |total, skipped: &[&str]| CheckRow {
+        total,
+        red: vec![],
+        skipped: skipped.iter().map(|s| (*s).to_string()).collect(),
+    };
+    let body = compose(&BodyFacts {
+        checks: vec![row(5, &["x"]), row(0, &[]), row(5, &["x"])],
+        ..BodyFacts::default()
+    });
+    assert!(body.contains("共 5 個，過 4、跳過 1"), "{body}");
+    assert!(!body.contains("上一次檢查多"), "{body}");
 
     let empty = compose(&BodyFacts::default());
     assert!(empty.contains("- 本機檢查：還沒有紀錄"), "{empty}");

@@ -15,10 +15,12 @@ mod exec_file;
 
 use foreman::store::ProcId;
 use foreman::worker::service::{
-    STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand, parse_procs,
+    ASK_LIMIT, MAX_LEFT, STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand,
+    parse_procs,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 const UNIT: &str = "foreman-x-j7-r2.service";
 
@@ -295,6 +297,20 @@ fn start_passes_settings_and_environment() {
         &timeout,
         "-p",
         "KillMode=control-group",
+        "-p",
+        "MemoryMax=15%",
+        "-p",
+        "MemorySwapMax=0",
+        "-p",
+        "OOMPolicy=continue",
+        "-p",
+        "CPUWeight=100",
+        "-p",
+        "TasksMax=4096",
+        "-p",
+        "LimitFSIZE=10G",
+        "-p",
+        "Delegate=memory",
         "-E",
         "FOO=有 空白",
         "--",
@@ -404,4 +420,89 @@ fn procs_asks_with_the_pattern_and_errors_when_system_cannot_be_asked() {
     drop(fake);
     let missing = Systemd::with_programs("/沒有這支/systemctl", "/沒有這支/systemd-run");
     assert_err(missing.procs("foreman-x-"), "叫不起");
+}
+
+/// 時限調短的系統，兩支系統指令都不回來：印半份名單就停住（每次被叫照樣記一行）。
+fn hanging(name: &str) -> (Fake, Systemd) {
+    let fake = Fake::new(name, ok());
+    for file in ["systemctl", "systemd-run"] {
+        let log = fake.dir.join("systemctl.log");
+        let half = active("foreman-x-j1-r1.service");
+        exec_file::write(
+            &fake.dir.join(file),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho '{}'\nexec sleep 60\n",
+                log.display(),
+                half.trim()
+            ),
+        );
+    }
+    let systemd = fake.systemd().with_limit(Duration::from_secs(1));
+    (fake, systemd)
+}
+
+#[test]
+fn a_system_that_never_answers_is_an_error_in_time_not_half_a_list() {
+    let (_fake, s) = hanging("hang");
+    let began = Instant::now();
+    // 印了半份名單才停住：不能當成名單只有那一個。
+    assert_err(s.alive("foreman-x-"), "等了 1 秒沒有回應（");
+    assert_err(s.procs("foreman-x-"), "等了 1 秒沒有回應（");
+    // 起、收、砍逾時後再列一次也逾時：回錯誤，不當成起好了、收掉了。
+    assert_err(s.start(UNIT, &worker()), "再問一次也問不到：等了 1 秒");
+    assert_err(s.stop(UNIT), "再問一次也問不到：等了 1 秒");
+    assert_err(s.kill(UNIT), "再問一次也問不到：等了 1 秒");
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(30), "8 個逾時花了 {took:?}");
+}
+
+#[test]
+fn a_round_that_used_up_its_time_asks_nothing_more_until_the_next_round() {
+    let (fake, s) = hanging("round");
+    s.new_round();
+    for unit in ["a.service", "b.service", "c.service"] {
+        assert_err(s.stop(unit), "前面的指令等太久了，過幾秒再試");
+    }
+    assert_err(s.start(UNIT, &worker()), "前面的指令等太久了，過幾秒再試");
+    assert_err(s.kill(UNIT), "前面的指令等太久了，過幾秒再試");
+    // 數次數、不量時間：第一個用滿之後，同一輪一個都不再叫（連「再列一次」也是）。
+    assert_eq!(
+        fake.systemctl_calls().len(),
+        1,
+        "{:?}",
+        fake.systemctl_calls()
+    );
+    assert_eq!(s.spent().0, 1, "被拒的不算叫過");
+    s.new_round();
+    assert_err(s.alive("foreman-x-"), "等了 1 秒沒有回應");
+    assert_eq!(fake.systemctl_calls().len(), 2, "新的一輪從頭算");
+}
+
+#[test]
+fn two_full_waits_stay_below_the_gap_that_means_the_patrol_was_away() {
+    // 一輪最多兩個逾時；到了 `BACK_GAP`，巡查會當成自己停過、把所有計時重算。
+    let two = i64::try_from(2 * ASK_LIMIT.as_millis()).unwrap();
+    assert!(two < foreman::engine::BACK_GAP, "{two} 毫秒");
+}
+
+#[test]
+fn ones_that_cannot_be_killed_stop_piling_up() {
+    let (fake, s) = hanging("pile");
+    let s = s.with_limit(Duration::from_millis(100)).with_kill(|_| {});
+    for _ in 0..20 {
+        s.new_round();
+        s.alive("foreman-x-").unwrap_err();
+    }
+    assert_err(s.alive("foreman-x-"), "個系統指令沒結束，先不叫新的");
+    // 時限短到有的可能還沒寫紀錄就輪到下一個，所以看上限；0 個代表腳本沒跑到。
+    let calls = fake.systemctl_calls().len();
+    assert!((1..=MAX_LEFT).contains(&calls), "叫了 {calls} 個");
+    // 砍得死的不會卡在上限：多叫幾個都是「沒有回應」。
+    let (_fake, s) = hanging("pile-ok");
+    let s = s.with_limit(Duration::from_millis(100));
+    for _ in 0..MAX_LEFT + 4 {
+        assert_err(s.alive("foreman-x-"), "沒有回應");
+        // 收屍在另一條執行緒：給它一點時間，忙的機器上也不會剛好疊到上限。
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

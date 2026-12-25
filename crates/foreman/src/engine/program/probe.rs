@@ -5,7 +5,8 @@
 //! 在別的地方跑會拿到你真的登入，查過了真的跑還是會紅。
 //!
 //! 查了沒過也交「過」：這件工作照樣走到收尾、做完，過不過只看專案上記的。停下等人的話，重查要先放棄舊的那件，
-//! 而放棄只收你本人。只有「沒查成」才停下，專案的狀態不動：抓不到主分支、下面兩種舊資料夾、途中別處的設定變了
+//! 而放棄只收你本人。只有「沒查成」才停下，專案的狀態不動：抓不到主分支、下面兩種舊資料夾、關不住檢查腳本、
+//! 它留下的程式收不掉（兩種都見 `pen.rs`；還有程式活著，連「缺什麼」都不能信）、途中別處的設定變了
 //! （盯檔那道，`cmd_program.rs` 的 `finish`，會把這裡交的整份丟掉）。
 //!
 //! 一份資料夾只查一次（`PROBED`）：查第二次時上一次裝好的套件、改過的 git 設定都還在，會誤過。
@@ -15,6 +16,7 @@
 //! 分不出「連不上網」與「套件壞了」，兩種都算沒過，連上後重查。
 
 use super::message::{ProgramOrder, ProgramOutcome};
+use super::pen::Stuck;
 use super::run_checks::{Runner, moved, on_main, one_round, put_script};
 use super::workspace::open::{checkout_main, fetch_main};
 use super::workspace::{broken, need};
@@ -33,8 +35,10 @@ use std::time::{Duration, Instant};
 /// （tests/table_real.rs 對）：專案的測試真的要更久時，兩邊一起調長。
 pub const CHECKS_MIN: u32 = 30;
 
-/// 腳本結束後，等它留在背景的程式收尾多久。測試框架的背景程式通常一兩秒內自己結束，5 秒夠寬；更久的多半不會自己停，
+/// 腳本結束後，等還在寫的程式收尾多久。測試框架的背景程式通常一兩秒內自己結束，5 秒夠寬；更久的多半不會自己停，
 /// 等也沒用。真的有專案收尾就是比較久（訊息會說清不掉），再調長。
+/// 正式跑時腳本自己起的已經先收光（`pen.rs`），這裡等的是別的服務裡還在收尾的程式；直接叫函式的測試收不到
+/// 另開一組的，也靠它（tests/project_check.rs 的 `folders_turned_read_only_while_waiting_are_cleaned`）。
 const SETTLE: Duration = Duration::from_secs(5);
 
 /// 這份資料夾跑過腳本了（控制程式那份的 `.git/` 底下；盯檔、比 git 設定都不看它）。
@@ -98,15 +102,19 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
                 .unchecked
                 .push("套件與測試（沒有檢查腳本可跑）".to_string());
         }
-        Ok((text, _, same_in_repo)) => {
+        Ok(script) => {
             let before = GitSettings::of(control)?;
-            let script = put_script(control, dir, &text, same_in_repo.as_deref(), mark)?;
+            let placed = put_script(control, dir, &script, mark)?;
             let tested = head(control)?;
+            // 先開關住腳本的那一組：開不出時腳本還沒跑，排除原因後可以直接再試。
+            let mut runner = Runner::new(order, &placed, control, dir)?;
             std::fs::write(git.join(PROBED), "")
                 .map_err(|e| format!("寫不進 {}：{e}", git.join(PROBED).display()))?;
             mark("probe:marked")?;
-            let mut runner = Runner::new(order, &script, control, dir);
-            run_all(&mut runner, control, p, limit, &mut found, mark)?;
+            let ran = run_all(&mut runner, control, p, limit, &mut found, mark);
+            // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
+            runner.shut()?;
+            ran?;
             if let Some(why) = moved(control, &tested)? {
                 (found.missing).push(format!(
                     "裝套件或跑測試會改到進了版控的檔，真的工作跑到這裡也會停：{why}"
@@ -156,7 +164,7 @@ fn run_all(
     }
     let began = Instant::now();
     // 跑一次（含重跑紅的），到 `until` 還沒完就收掉；回結果與是不是被收掉的。
-    let mut go = |checks: &[String], until: Instant| {
+    let mut go = |runner: &mut Runner, checks: &[String], until: Instant| {
         runner.until = Some(until);
         let got = one_round(runner, checks, checks.is_empty(), mark)?;
         Ok::<_, String>((got, std::mem::take(&mut runner.late)))
@@ -169,11 +177,11 @@ fn run_all(
     };
     let dirty = |e: String| {
         format!(
-            "跑測試留下清不掉的檔，後面的查不了；多半是還有程式在寫，讓檢查腳本結束前把自己開的程式收掉。{e}"
+            "跑測試留下清不掉的檔，後面的查不了；多半是用別的帳號建的檔，或別的服務裡的程式（例如 docker 的容器）還在寫。看檢查腳本有沒有開了沒收。{e}"
         )
     };
 
-    let (got, late) = go(&[], began + limit)?;
+    let (got, late) = go(runner, &[], began + limit)?;
     if let Some(why) = full_problem(&[], &got, late, "測試", limit) {
         found.missing.push(why);
         found.unchecked.extend(left(0, "全部跑一次還沒過"));
@@ -200,12 +208,12 @@ fn run_all(
                 found.unchecked.extend(left(i, "時間用完"));
                 return Ok(());
             }
-            if let Err(e) = clean(control) {
+            if let Err(e) = clean(runner, control)? {
                 found.missing.push(dirty(e));
                 found.unchecked.extend(left(i, "清不掉上一次留下的檔"));
                 return Ok(());
             }
-            let (got, late) = go(std::slice::from_ref(kind), Instant::now() + limit)?;
+            let (got, late) = go(runner, std::slice::from_ref(kind), Instant::now() + limit)?;
             if late {
                 found
                     .missing
@@ -222,14 +230,14 @@ fn run_all(
         return Ok(());
     }
 
-    if let Err(e) = clean(control) {
+    if let Err(e) = clean(runner, control)? {
         found.missing.push(dirty(e));
         found.unchecked.push(WALK.to_string());
         return Ok(());
     }
     let start = Instant::now();
     let slow = format!("{WALK}，合起來算");
-    let (part, late) = go(&kinds, start + limit)?;
+    let (part, late) = go(runner, &kinds, start + limit)?;
     if late {
         found.missing.push(too_long(&slow, limit));
         return Ok(());
@@ -239,7 +247,7 @@ fn run_all(
         found.unchecked.push(not_walked);
         return Ok(());
     }
-    let (got, late) = go(&[], start + limit)?;
+    let (got, late) = go(runner, &[], start + limit)?;
     let what = if late { &slow } else { WALK };
     let before: Vec<Round> = part.into_iter().collect();
     (found.missing).extend(full_problem(&before, &got, late, what, limit));
@@ -336,18 +344,20 @@ impl Found {
 }
 
 /// 把沒進版控的檔清乾淨，回到剛開好的樣子。清不掉先當成有唯讀的資料夾（Go 的套件快取就是），補上寫入權限再清；
-/// 還不行就是有程式還在寫，從這時起每 0.2 秒再清一次、最多 `SETTLE`，再不行回錯。
-fn clean(control: &Path) -> Result<(), String> {
+/// 還不行多半是別的帳號建的檔，或單位外的程式還在寫，從這時起每 0.2 秒再清一次、最多 `SETTLE`，再不行回裡層的錯。
+/// 清之前先收掉前一段留在背景的程式（下一段要從全新的樣子開始）；收不掉回外層的錯，整格停下。
+fn clean(runner: &mut Runner, control: &Path) -> Result<Result<(), String>, Stuck> {
+    runner.shut()?;
     let sweep = || Git::local(control).args(["clean", "-ffdxq"]).run();
     if sweep().is_ok() {
-        return Ok(());
+        return Ok(Ok(()));
     }
     dirs_writable(control);
     let until = Instant::now() + SETTLE;
     loop {
         match sweep() {
-            Ok(_) => return Ok(()),
-            Err(e) if Instant::now() >= until => return Err(e),
+            Ok(_) => return Ok(Ok(())),
+            Err(e) if Instant::now() >= until => return Ok(Err(e)),
             Err(_) => {
                 std::thread::sleep(Duration::from_millis(200));
                 // 等的時候才冒出來的唯讀資料夾也要補。

@@ -231,6 +231,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::NoRiskWhy { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
+        | StoreError::WordsWaiting { .. }
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::NoSuchBlock(_)

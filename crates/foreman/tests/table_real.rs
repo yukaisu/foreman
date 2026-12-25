@@ -4,11 +4,18 @@
 //! 而且先後對；每個 AI 格子都指定模型；七份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
 //! 小修那份（`tables/small-fix.toml`）另守：等你的關卡與順序、每次推之前都查過範圍、審程式一定跑、題目齊全。
 //! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
+//! 有合併的表另守：合併前至少一格收使用者在〔對話〕說的話。
+//! 兩份表的等檢查那格碰到衝突都退回實作，回到合併關卡之前一定重跑檢查、重推、重審、重等。
 //! 保護不到：提示詞寫得好不好（只能叫真的 AI 走一遍，見 README〈正式的改程式步驟表〉）；手冊副本跟正本對不對得上
 //! （本機的比對檢查管，GitHub 的檢查讀不到手冊）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman_core::table::{Body, FactSource, Step, Table, parse};
+use foreman_core::criteria::Report;
+use foreman_core::decide::{Event, Status, decide, new_job};
+use foreman_core::needs_you::ask_at;
+use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
+use foreman_core::table::{Body, FactSource, Step, Table, Value, parse};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -96,6 +103,35 @@ fn both_real_tables_wait_long_enough_for_the_checks() {
                 panic!("{path} 的 {id} 不是程式格子");
             };
             assert_eq!(*timeout_min, Some(min), "{path} 的 {id}");
+        }
+    }
+}
+
+/// 審程式不過先自己退回去修五次，第 6 次才停下等你：停早了，使用者多半只是叫它再修。改回 3 這支會紅。
+#[test]
+fn both_real_tables_stop_at_the_sixth_failed_review() {
+    let code_change =
+        "--given touches_ui=false --given risk=low --set changed_lines=30 --set guarded=";
+    let small = "--set scope_note= --set changed_lines=30 --set outside=false --set needs_mockup=false --set ui_changed=false";
+    for (path, facts) in [("tables/code-change.toml", code_change), (SMALL, small)] {
+        for (fails, stops) in [(5, false), (6, true)] {
+            let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+                .args(["table", "walk", path])
+                .args(facts.split(' '))
+                .args(["--fail", &format!("code-review={fails}")])
+                .current_dir(root())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&out.stdout);
+            let last = out.lines().last().unwrap_or("");
+            if stops {
+                assert!(
+                    last.contains("code-review 等你：不過，沒得退了"),
+                    "{path}：{out}"
+                );
+            } else {
+                assert_eq!(last, "結束：走完了", "{path}：{out}");
+            }
         }
     }
 }
@@ -293,6 +329,34 @@ fn prompts_and_table_name_no_project_or_machine() {
     }
 }
 
+/// 寫完成條件的兩份提示詞、審計畫那份：都講到「別件先合進主分支還判得出來」、不拿提交編號當起點、不寫總數，
+/// 並給得出換成什麼寫法；拿來當示範的寫法自己不能有提交編號。
+#[test]
+fn criteria_prompts_ask_for_conditions_that_survive_other_merges() {
+    for p in [
+        "prompts/plan.md",
+        "prompts/plan-review.md",
+        "prompts/small/brief.md",
+    ] {
+        let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
+        // 手冊副本以外的字才算：副本重新複製時會整段換掉。
+        let own: String = (text.split("<!-- 副本開始"))
+            .map(|part| {
+                part.split_once("<!-- 副本結束")
+                    .map_or(part, |(_, rest)| rest)
+            })
+            .collect();
+        for word in ["先合進主分支", "提交編號", "總數", "這件工作的改動只有"]
+        {
+            assert!(own.contains(word), "{p} 沒寫「{word}」");
+        }
+        assert!(
+            foreman_core::criteria::commit_ids(&own).is_empty(),
+            "{p} 的示範自己寫了提交編號"
+        );
+    }
+}
+
 /// 審程式、交接兩份提示詞：不叫 AI 在自己資料夾用 `git log`、`git show` 找改動（那份 git 從不提交、沒有 main），
 /// 改指工人放的改動檔與題目那段；檔名用程式的常數組，改名這裡會紅。
 #[test]
@@ -353,6 +417,7 @@ fn small_fix_only_waits_where_it_should() {
         gates,
         [
             ("start-ok", "confirm_start", true),
+            ("mockup-ok", "mockup", false),
             ("outside", "outside", false),
             ("over-size", "over_size", false),
             ("approve-merge", "merge", true),
@@ -367,14 +432,14 @@ fn small_fix_only_waits_where_it_should() {
     }
 }
 
-/// 每次推上 GitHub 之前都查過範圍：收回改動緊接兩個關卡，才到檢查與推上去；會再改到檔的退回都退到實作，
+/// 每次推上 GitHub 之前都查過範圍：收回改動緊接兩個關卡，才到檢查、拍改完的畫面與推上去；會再改到檔的退回都退到實作，
 /// 所以一定再經過收回改動。改到 `.github/` 的排前面：兩樣都中時不能往下走。
 #[test]
 fn small_fix_checks_the_scope_before_every_push() {
     let t = table_at(SMALL);
     let c = at(&t, "collect");
     let ids: Vec<&str> = t.steps[c..c + 5].iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["collect", "outside", "over-size", "checks", "push"]);
+    assert_eq!(ids, ["collect", "outside", "over-size", "checks", "shots"]);
     assert_eq!(at(&t, "implement") + 1, c);
     for s in &t.steps[c..] {
         let back = match &s.body {
@@ -394,7 +459,10 @@ fn small_fix_checks_the_scope_before_every_push() {
     let Body::Program { sets, .. } = &t.steps[c].body else {
         panic!("collect 不是程式格子");
     };
-    assert_eq!(sets, &["changed_lines", "outside", "scope_note"]);
+    assert_eq!(
+        sets,
+        &["changed_lines", "outside", "scope_note", "ui_changed"]
+    );
     let Body::Program { pick, .. } = &t.steps[at(&t, "checks")].body else {
         panic!("checks 不是程式格子");
     };
@@ -433,17 +501,71 @@ fn small_fix_always_reviews_against_what_was_locked_at_the_start() {
     );
 }
 
-/// 小修四份題目：各自的段落與手冊副本都在；沒寫死專案；不提它沒有的計畫格子交的東西。
+/// 沒審過的一律停在合併（〔做到好〕），所以兩份表審程式都不能帶條件跳過；一般表的收回改動要交改到哪個檢查設定；
+/// 兩份審程式的題目都要 AI 答「合併前要不要先給使用者看」，不用的剛好寫「不用」（`said::LOOK_FIRST_NO`）。
+#[test]
+fn both_tables_give_what_going_all_the_way_looks_at() {
+    for path in ["tables/code-change.toml", SMALL] {
+        let t = table_at(path);
+        let review = &t.steps[at(&t, "code-review")];
+        assert!(review.when.is_empty(), "{path}：{:?}", review.when);
+        let Body::Ai { prompt, .. } = &review.body else {
+            panic!("審程式不是 AI 格子");
+        };
+        let (_, text) = (prompts(&t).into_iter())
+            .find(|(p, _)| p == prompt)
+            .unwrap();
+        let no = format!("剛好寫「{LOOK_FIRST_NO}」兩個字");
+        for word in [
+            format!("`{LOOK_FIRST}`"),
+            no,
+            "「過」或「不過」都要填".into(),
+        ] {
+            assert!(text.contains(&word), "{prompt} 沒寫 {word}");
+        }
+    }
+    let t = table();
+    let Body::Program { sets, .. } = &t.steps[at(&t, "collect")].body else {
+        panic!("收回改動不是程式格子");
+    };
+    assert_eq!(sets, &["changed_lines", "guarded"]);
+}
+
+/// 使用者在〔對話〕說的話不給審查的格子（`Step::reviews`）：每份有合併的表，審程式那格認得出是審查，
+/// 合併之前也至少有一格收話，不然說什麼都到不了 AI。
+#[test]
+fn every_table_that_merges_has_a_step_for_your_words() {
+    let mut seen = 0;
+    for f in std::fs::read_dir(root().join("tables")).unwrap() {
+        let name = f.unwrap().file_name().into_string().unwrap();
+        if !name.ends_with(".toml") {
+            continue;
+        }
+        let t = table_at(&format!("tables/{name}"));
+        let Some(merge) = (0..t.steps.len()).find(|&i| ask_at(&t, i) == Some("merge")) else {
+            continue;
+        };
+        seen += 1;
+        assert!(t.steps[at(&t, "code-review")].reviews(), "{name}");
+        let takes = |s: &Step| matches!(s.body, Body::Ai { .. }) && !s.reviews();
+        assert!(t.steps[..merge].iter().any(takes), "{name}");
+    }
+    assert_eq!(seen, 3, "一般、小修、亂來那一輪");
+}
+
+/// 小修六份題目：各自的段落與手冊副本都在；沒寫死專案；不提它沒有的計畫格子交的東西。
 #[test]
 fn small_fix_prompts_are_complete() {
     let t = table_at(SMALL);
     let ps = prompts(&t);
-    let want: [(&str, &[&str]); 4] = [
+    let want: [(&str, &[&str]); 6] = [
         (
             "prompts/small/brief.md",
             &["clarify/small", "clarify/scope", "clarify/unsure"],
         ),
+        ("prompts/small/mockup.md", &["write-plan/mockup"]),
         ("prompts/small/implement.md", &["implement/code"]),
+        ("prompts/small/shots.md", &[]),
         (
             "prompts/small/code-review.md",
             &["review/code", "review/levels"],
@@ -467,8 +589,94 @@ fn small_fix_prompts_are_complete() {
         if p.ends_with("brief.md") {
             assert!(text.contains("「替你決定的」放「怎麼做」（`how`）最前面"));
         }
+        // 交圖的格子：圖檔就在 AI 的資料夾裡，叫它 `files` 交空的，每次都會被當成對不上、多問一輪。
+        if p.ends_with("mockup.md") || p.ends_with("shots.md") {
+            assert!(!text.contains("`files` 給空陣列"), "{p}");
+        }
         for bad in ["核准過的計畫", "playground", "/home/", "~/"] {
             assert!(!text.contains(bad), "{p} 寫了 {bad}");
         }
+    }
+}
+
+/// 等檢查時跟主分支衝突、AI 解完：到你按〔合併〕之前一定又收回改動、跑檢查、推上去、審程式、等檢查。
+/// 拿掉等檢查那格的 on_conflict、或退到比實作後面的格子，這支會紅。只改 3 行：小改動也一律審。
+#[test]
+fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
+    for path in ["tables/code-change.toml", SMALL] {
+        let t = table_at(path);
+        let set: BTreeMap<String, Value> = [
+            ("changed_lines", Value::Int(3)),
+            ("guarded", Value::Str(String::new())),
+            ("outside", Value::Bool(false)),
+            ("scope_note", Value::Str(String::new())),
+            ("ui_changed", Value::Bool(false)),
+        ]
+        .into_iter()
+        .filter(|(name, _)| t.facts.contains_key(*name))
+        .map(|(name, v)| (name.to_string(), v))
+        .collect();
+        let given = [
+            ("risk", Value::Str("low".to_string())),
+            ("touches_ui", Value::Bool(false)),
+        ];
+        let given = given.into_iter().filter(|(n, _)| t.facts.contains_key(*n));
+        let given = given.map(|(n, v)| (n.to_string(), v)).collect();
+        let mut job = new_job(&t, given).unwrap();
+        job.facts.extend(set.clone());
+        job.last_run = 1;
+        job.status = Status::Running {
+            step: at(&t, "wait-ci"),
+            run: 1,
+        };
+        let conflict = |run| Event::Conflicted {
+            run,
+            reason: "跟主分支衝突".to_string(),
+        };
+        job = decide(&t, &job, &conflict(1)).unwrap().job;
+        let mut done = Vec::new();
+        for _ in 0..60 {
+            let event = match job.status {
+                Status::Ready { .. } => Event::Next,
+                Status::Running { step, run } => {
+                    let id = t.steps[step].id.as_str();
+                    done.push(id.to_string());
+                    let facts = if id == "collect" {
+                        set.clone()
+                    } else {
+                        BTreeMap::new()
+                    };
+                    Event::Passed {
+                        run,
+                        facts,
+                        children: None,
+                        report: Report::default(),
+                    }
+                }
+                _ => break,
+            };
+            job = decide(&t, &job, &event).unwrap().job;
+        }
+        let must = [
+            "implement",
+            "collect",
+            "checks",
+            "push",
+            "open-pr",
+            "code-review",
+            "wait-ci",
+        ];
+        let went: Vec<&str> = (done.iter().map(String::as_str))
+            .filter(|d| must.contains(d))
+            .collect();
+        assert_eq!(went, must, "{path}：{done:?}");
+        let Status::WaitingYou { step, .. } = job.status else {
+            panic!("{path} 該停在關卡：{:?}", job.status);
+        };
+        assert_eq!(t.steps[step].id, "approve-merge");
+        let Body::Program { on_conflict, .. } = &t.steps[at(&t, "wait-ci")].body else {
+            panic!("等檢查不是程式格子");
+        };
+        assert_eq!(on_conflict.as_ref().map(|b| b.max), Some(2), "{path}");
     }
 }

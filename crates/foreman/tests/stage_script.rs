@@ -1,6 +1,7 @@
 //! 守 `scripts/stage.sh`（測試環境的裝、換版、換正式版）：
 //! - promote 只換「測試環境全部過、工作樹乾淨、已經進主分支」的 commit；任一不成立時不叫 cargo、不叫 node、不叫系統重起服務。
 //! - 只裝綠點（大檢查全過的那一筆）：不是、查不到，deploy、promote 都停在動任何東西之前。
+//! - promote 另外要在 GitHub 上也全過：只在自己的電腦過、查不到，都停在動任何東西之前；deploy 不問這個。
 //! - deploy 先開 rc 分支才裝（同一筆沿用、同一天換一筆編 -2）；promote 要有 rc 指到這一筆，換好開同名的 releases 分支。
 //! - promote 裝好馬上記下裝的是哪一筆；下一次換版的備份帶著上一筆。
 //! - promote 在編出新版之後、試跑資料檔之前跑兩份真瀏覽器檢查；任一份沒過就停，印得出是哪一份、哪一項，不試跑、不裝、不重起。
@@ -45,7 +46,7 @@ install)
 esac
 "##;
 
-/// 大檢查過了沒：`GREEN` 是問某一筆時的結束碼、`NEWEST` 是問最新綠點時的，沒給都是 0。
+/// 大檢查過了沒：`GREEN` 是問某一筆時的結束碼、`NEWEST` 是問最新綠點時的、`ON_GITHUB` 是問在 GitHub 上過了沒時的，沒給都是 0。
 /// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
 /// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
 const NODE: &str = r##"#!/bin/sh
@@ -53,6 +54,7 @@ echo "node $*" >> "$LOG"
 [ -n "$NODE_OPTIONS" ] && echo "node 帶著 NODE_OPTIONS=$NODE_OPTIONS" >> "$LOG"
 case "$1 $2" in
 *"/scripts/batch.mjs green")
+  [ "$3" = --github ] && exit "${ON_GITHUB:-0}"
   [ -n "$3" ] && exit "${GREEN:-0}"
   [ "${NEWEST:-0}" = 0 ] && echo 1111111111111111111111111111111111111111
   exit "${NEWEST:-0}" ;;
@@ -323,6 +325,7 @@ impl Site {
             .env_remove("NODE_BAD")
             .env_remove("GREEN")
             .env_remove("NEWEST")
+            .env_remove("ON_GITHUB")
             .env_remove("NODE_OPTIONS")
             .env_remove("IS_ACTIVE")
             .env_remove("FOREMAN_STAGE_CHECK_WAIT_S")
@@ -426,6 +429,35 @@ fn only_a_green_commit_is_installed() {
     let setup = script.split("cmd_setup() {").nth(1).unwrap();
     let before = setup.split("\tinstall_files\n").next().unwrap();
     assert!(before.contains("\thead=$(head_commit)\n\tneed_green \"$head\" \"\"\n"));
+}
+
+/// 只在自己的電腦過、查不到在哪過的：promote 停在動任何東西之前，印得出拿哪條 rc 去補跑；deploy 照裝。
+#[test]
+fn promote_wants_a_pass_on_github_too() {
+    let s = Site::new("on-github");
+    let head = s.head();
+    s.passed(&head);
+    for (on_github, word) in [
+        (
+            "1",
+            format!("只在自己的電腦測過。先跑 gh workflow run full.yml --ref rc/{RC}，"),
+        ),
+        ("2", "查不到大檢查是在哪裡跑的".to_string()),
+    ] {
+        let r = s.run("promote", &[("ON_GITHUB", on_github)]);
+        assert_eq!(r.code, Some(1), "{on_github}：{}", r.all);
+        let line = r.all.lines().find(|l| l.starts_with("停下：不換："));
+        assert!(line.is_some_and(|l| l.contains(&word)), "{}", r.all);
+        assert!(touched_nothing(&r), "{}", r.log);
+        assert_eq!(s.installed(), None);
+        // 問的就是要換的這一筆。
+        let asked = format!("/scripts/batch.mjs green --github {head}");
+        assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
+    }
+    let r = s.run("deploy", &[("ON_GITHUB", "1")]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
 }
 
 /// deploy 只裝主分支上的，而且先開好 rc 才裝：開不成就什麼都不裝。

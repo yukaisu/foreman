@@ -13,9 +13,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
+mod exec_file;
 mod store_common;
 
 use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, tables_dir};
+use foreman::cmd_run::Troubles;
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
@@ -36,7 +38,9 @@ use foreman::worker::message::{
     Quota, QuotaWindow, RESULT_FILE, SAY_DIR, append_ai_said, read_order, run_dir, write_beat,
     write_finish, write_heard, write_order,
 };
-use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
+use foreman::worker::service::{
+    STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand,
+};
 use foreman::worker::talks::talks_path;
 use foreman::worker::watch::{self, Config, Watcher};
 use foreman::workspace::Places;
@@ -97,8 +101,14 @@ struct World {
     list_fails: bool,
     /// 接下來幾次起不來。
     start_fails: u32,
+    /// 接下來幾次起的時候回錯、其實起來了（等太久沒回應的那種）。
+    start_lies: u32,
     /// 接下來幾次請收失敗。
     stop_fails: u32,
+    /// 強制砍一直失敗。
+    kill_fails: bool,
+    /// 說過幾次「新的一輪」。
+    rounds: u32,
     /// 問過「哪些還活著」幾次。
     alive_asked: u32,
     /// 五個動作合計被叫幾次（`spent` 回它）。
@@ -159,6 +169,10 @@ impl Services for Sys {
             w.alive.insert(unit.to_string());
             let p = w.new_proc();
             w.procs.insert(unit.to_string(), p);
+            if w.start_lies > 0 {
+                w.start_lies -= 1;
+                return Err(ServiceError("測試：等太久".to_string()));
+            }
             w.on_start.take()
         };
         if let Some(hook) = hook {
@@ -186,6 +200,9 @@ impl Services for Sys {
         w.calls += 1;
         if w.unreachable {
             return Err(ServiceError("測試：問不到".to_string()));
+        }
+        if w.kill_fails {
+            return Err(ServiceError("測試：砍的時候沒回應".to_string()));
         }
         w.kills.push(unit.to_string());
         Ok(())
@@ -221,6 +238,10 @@ impl Services for Sys {
 
     fn spent(&self) -> (u64, std::time::Duration) {
         (self.w().calls, std::time::Duration::ZERO)
+    }
+
+    fn new_round(&self) {
+        self.w().rounds += 1;
     }
 }
 
@@ -2054,8 +2075,10 @@ fn row_54_one_round_starting_three_workers_asks_the_system_once() {
         1,
         "起 3 個工人加巡一輪，只問一次活著的名單"
     );
+    assert_eq!(r.sys.w().rounds, 1, "同一輪只說一次「新的一輪」");
     r.tick();
     assert_eq!(r.sys.w().alive_asked, 2, "下一輪再問一次");
+    assert_eq!(r.sys.w().rounds, 2);
     for job in jobs {
         assert_eq!(
             r.run_row(job, 1).worker.as_deref(),
@@ -2595,8 +2618,66 @@ script = "w.json"
     assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
 }
 
+/// 合併那格可能在這台電腦重跑檢查：派工單帶盯著的檔（含控制程式那份的 git 設定）、誘餌登入、之前不穩過的測試，
+/// 不帶先跑哪幾種（只跑整套）。少帶不穩過的，同一個測試第二次不穩認不出來。
+#[test]
+fn the_merge_order_carries_what_a_rerun_needs() {
+    const MERGE1: &str = r#"title = "只合併"
+name = "merge1"
+format = 1
+
+[[step]]
+id = "merge"
+kind = "program"
+action = "merge"
+"#;
+    let decoy = "/d/foreman.db-claude/decoy-gh";
+    let mut r = rig_config("merge-order", None, |c| {
+        c.watch_files = true;
+        c.ai_env
+            .insert("GH_CONFIG_DIR".to_string(), decoy.to_string());
+    });
+    let project = Project {
+        name: "foreman".to_string(),
+        path: "/srv/repo".to_string(),
+        remote: Some("https://github.com/o/r".to_string()),
+        branch: "main".to_string(),
+        checks: Some("check.sh".to_string()),
+        pick: Some(vec![foreman::store::ProjectPick {
+            paths: vec!["web/".to_string()],
+            run: vec!["web".to_string()],
+        }]),
+        ui_paths: None,
+    };
+    r.h.set_project(project, By::Program).unwrap();
+    let job = r.open_new(with_files(MERGE1, "合併"));
+    rusqlite::Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "INSERT INTO checks (job_id, run, place, total, red, skipped, flaky, at, first_red, outcome) \
+             VALUES (?1, 0, 'local', 3, '[]', '[]', '[\"a::b\"]', 1, '第一次紅', 'passed')",
+            [job],
+        )
+        .unwrap();
+    r.tick();
+    let o = program_order(&r, job, 1);
+    assert_eq!(o.action, "merge");
+    assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
+    let spots = o.watch.unwrap().spots;
+    let control = format!("-repos/j{job}/.git/config");
+    assert!(
+        spots
+            .iter()
+            .any(|s| s.path.to_string_lossy().ends_with(&control)),
+        "沒盯控制程式那份的 git 設定：{spots:?}"
+    );
+    assert_eq!(o.flaky_before.len(), 1);
+    assert_eq!(o.flaky_before[0].name, "a::b");
+    assert!(o.pick.is_empty(), "{:?}", o.pick);
+}
+
 /// AI 格子的派工單：這件工作有控制程式那份（開資料夾那格做過）就改用 git 取回、帶那份的位置；
-/// 分支還沒開（計畫階段）不還原。沒有那份的照設定（預設複製）取回、不帶位置。每次派工都重看一次。
+/// 第一個做事的 AI 不還原。沒有那份的照設定（預設複製）取回、不帶位置。每次派工都重看一次。
 #[test]
 fn row_66_ai_order_collects_with_git_only_when_the_control_copy_exists() {
     let mut r = rig("r66");
@@ -3021,6 +3102,72 @@ fn row_74_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
         .unwrap()
         .count();
     assert_eq!(says, 1);
+}
+
+/// 插話只送給會動手的格子：寫程式那格寫 `say/`；審查那格不寫、派工單也不帶，那句一直是沒送到。
+#[test]
+fn row_74b_your_words_are_not_relayed_to_a_review_step() {
+    let table = AI2.replace("format = 1", "format = 4").replacen(
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
+        1,
+    );
+    assert!(table.contains("review"));
+    let mut r = rig("r74b");
+    let job = r.open(&table);
+    r.tick();
+    let first = say_line(&r, job, "欄位順序照畫面上的");
+    r.tick();
+    let say = |r: &Rig, run: u64, id: i64| {
+        let file = r.dir(job, run).join(SAY_DIR).join(format!("{id}.json"));
+        file.exists()
+    };
+    assert!(say(&r, 1, first), "寫程式那格照舊送");
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    let second = say_line(&r, job, "按鈕改成藍色");
+    r.tick();
+    r.tick();
+    assert!(
+        r.order(job, 2).chat.is_empty(),
+        "{:?}",
+        r.order(job, 2).chat
+    );
+    assert!(!say(&r, 2, first) && !say(&r, 2, second), "審查那格不送");
+    assert_eq!(yours(&r, job), ["欄位順序照畫面上的|空", "按鈕改成藍色|空"]);
+}
+
+/// 起審查那一刻還沒送到的話列在派工單的 `waiting_words`：看得到，但 `chat` 是空的、審查過了也不算讀到，
+/// 之後會動手的那一格照樣收得到。
+#[test]
+fn waiting_words_are_shown_to_a_review_without_counting_as_heard() {
+    let table = AI2.replace("format = 1", "format = 4").replacen(
+        "id = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
+        1,
+    );
+    assert!(table.contains("review"));
+    let mut r = rig("r74c");
+    let job = r.open(&table);
+    let id = say_line(&r, job, "還要加匯出");
+    r.tick();
+    let order = r.order(job, 1);
+    assert!(order.chat.is_empty(), "{:?}", order.chat);
+    let listed: Vec<_> = (order.waiting_words.iter())
+        .map(|w| (w.id, w.text.as_str()))
+        .collect();
+    assert_eq!(listed, [(id, "還要加匯出")]);
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    assert_eq!(yours(&r, job), ["還要加匯出|空"], "審查看過不算讀到");
+    let next = r.order(job, 2);
+    assert_eq!(next.chat.len(), 1, "會動手的那格收得到");
+    assert!(next.waiting_words.is_empty(), "{:?}", next.waiting_words);
 }
 
 /// 收結果那輪先讀讀到紀錄：AI 讀到、交結果落在同一輪，那句照樣記成這次讀到，下一格的派工單不再帶。
@@ -3823,4 +3970,535 @@ fn a_pipe_in_the_control_git_config_stops_only_that_job() {
     assert!(!t.join().unwrap(), "巡查卡在 git");
     assert!(r.why(job).contains(".git"), "{:?}", r.status(job));
     assert_eq!(r.status(other), Status::Done);
+}
+
+/// 起的時候回錯、其實起來了：下一輪認得它、接著用，不起第二個。
+#[test]
+fn row_85_start_error_that_did_start_is_picked_up_next_round() {
+    let mut r = rig("r85");
+    let job = r.open(AI1);
+    r.sys.w().start_lies = 1;
+    let report = r.tick();
+    assert!(
+        r.has_error("這一步還沒開始做，下一輪再試"),
+        "{:?}",
+        r.w().errors
+    );
+    assert!(
+        report.claim_errors.iter().any(|e| e.contains("還沒開始做")),
+        "起不成的要算在處理待辦那段：{report:?}"
+    );
+    r.ticks(3);
+    assert_eq!(r.starts(), vec![r.unit(job, 1)]);
+    assert_eq!(
+        r.run_row(job, 1).worker.as_deref(),
+        Some(r.unit(job, 1).as_str())
+    );
+    assert_eq!(r.count(job, "worker_lost"), 0);
+}
+
+/// 起的時候回錯，接著你暫停再繼續：工作換成執行 2，執行 1 起了沒還不知道。
+fn unsure_then_resumed(name: &str) -> (Rig, JobId) {
+    let mut r = rig(name);
+    let job = r.open(AI1);
+    r.sys.w().start_fails = 1;
+    r.tick();
+    assert!(r.has_error("還沒開始做"), "{:?}", r.w().errors);
+    move_to(
+        &r.h,
+        job,
+        foreman::store::Move::To(foreman::store::Shelf::Paused),
+        P,
+    )
+    .unwrap();
+    bring_in_and_start(&r.h, job);
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    (r, job)
+}
+
+/// 舊的晚一步才出現：不起第二個，先請它停，不在了才起新的。
+#[test]
+fn row_81_late_worker_is_stopped_before_the_next_run_starts() {
+    let (mut r, job) = unsure_then_resumed("r81");
+    r.ticks(20);
+    assert!(r.starts().is_empty(), "舊的可能晚一點才出現就起了第二個");
+    // 暫停時已經請過一次（那時還沒出現），從現在起多的那一次才算。
+    let asked = r.stops_of(job, 1);
+    r.alive(job, 1);
+    r.ticks(3);
+    assert!(r.starts().is_empty());
+    assert_eq!(r.stops_of(job, 1), asked + 1, "出現了就請它停");
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 2)]);
+}
+
+/// 一直沒出現：從問得到名單、看不到它那一刻起滿 60 秒才起新的。
+#[test]
+fn row_82_a_worker_that_never_shows_up_holds_the_next_run_for_a_minute() {
+    let (mut r, job) = unsure_then_resumed("r82");
+    // 名單問不到的那幾輪不算：還不能確定看不到它。
+    r.sys.w().list_fails = true;
+    r.ticks(5);
+    r.sys.w().list_fails = false;
+    r.ticks(60);
+    assert!(r.starts().is_empty(), "還沒滿 60 秒就起了");
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 2)]);
+}
+
+/// 中間隔了 16 分鐘才輪到下一輪（整台電腦停住）：恢復後的第一輪還不知道，不起。
+#[test]
+fn row_83_a_long_gap_does_not_count_as_waiting() {
+    let (mut r, job) = unsure_then_resumed("r83");
+    r.tick_after(16 * 60 * SEC);
+    assert!(r.starts().is_empty(), "停住的那 16 分鐘不能算進 60 秒");
+    let asked = r.stops_of(job, 1);
+    r.alive(job, 1);
+    r.tick();
+    assert!(r.starts().is_empty());
+    assert_eq!(r.stops_of(job, 1), asked + 1, "出現了就請它停");
+}
+
+/// 請停的時候它還沒出現、之後名單問不到幾輪、它在這段時間冒出來：看到了要再請一次，不等到強制砍。
+#[test]
+fn row_91_a_stop_accepted_before_it_showed_up_does_not_count() {
+    let (mut r, job) = unsure_then_resumed("r91");
+    r.sys.w().list_fails = true;
+    r.ticks(3);
+    let asked = r.stops_of(job, 1);
+    assert_eq!(asked, 1, "暫停時請過一次");
+    r.alive(job, 1);
+    r.sys.w().list_fails = false;
+    r.ticks(5);
+    assert_eq!(r.stops_of(job, 1), asked + 1, "出現了就請它停");
+    assert_eq!(r.kills_of(job, 1), 0);
+}
+
+/// 名單問到過一次之後又問不到、或整台停住：那段時間最多算 10 秒。
+#[test]
+fn row_92_time_without_a_list_does_not_count_towards_the_minute() {
+    let (mut r, job) = unsure_then_resumed("r92");
+    r.tick();
+    r.sys.w().list_fails = true;
+    r.ticks(60);
+    r.sys.w().list_fails = false;
+    r.tick();
+    r.tick_after(16 * 60 * SEC);
+    // 那兩段各只算 10 秒。
+    r.ticks(39);
+    assert!(r.starts().is_empty(), "問不到、停住的時間也算進去了");
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 2)]);
+}
+
+/// 同名、但派工單不是這次的（重建過資料檔）：請停一直失敗時照樣砍，不會一直等。
+#[test]
+fn row_97_a_same_name_worker_from_before_is_killed_when_stop_keeps_failing() {
+    let mut r = rig("r97");
+    let job = r.open(AI1);
+    r.sys.w().start_fails = 1;
+    r.tick();
+    let dir = r.dir(job, 1);
+    let mut order = read_order(&dir).unwrap().unwrap();
+    order.opened_at = order.opened_at.map(|t| t - 99);
+    write_order(&dir, &order).unwrap();
+    r.alive(job, 1);
+    r.sys.w().stop_fails = u32::MAX;
+    r.ticks(33);
+    assert_eq!(r.kills_of(job, 1), 1);
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
+}
+
+/// 工人沒回報、請停一直失敗：滿 30 秒砍一次，但系統沒收下過請停，還不判收不掉；砍完再滿 30 秒還在才判。
+#[test]
+fn row_93_a_silent_worker_is_not_given_up_before_the_system_took_a_request() {
+    let mut r = rig("r93");
+    let job = r.open(AI1);
+    r.tick();
+    r.sys.w().stop_fails = u32::MAX;
+    r.ticks(61 + 30);
+    assert_eq!(r.kills_of(job, 1), 1);
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
+    r.ticks(30);
+    assert!(r.why(job).contains("工人收不掉"), "{}", r.why(job));
+}
+
+/// 逾期的工人，請停與砍都失敗 1 分鐘後恢復：從系統收下請停那一輪起再給 30 秒，不是一收下就砍。
+#[test]
+fn row_96_a_silent_worker_gets_its_time_after_the_system_comes_back() {
+    let mut r = rig("r96");
+    let job = r.open(AI1);
+    r.tick();
+    r.sys.w().stop_fails = u32::MAX;
+    r.sys.w().kill_fails = true;
+    r.ticks(121);
+    r.sys.w().stop_fails = 0;
+    until_stop_taken(&mut r, job);
+    r.sys.w().kill_fails = false;
+    r.ticks(29);
+    assert_eq!(r.kills_of(job, 1), 0, "剛收下請停就砍");
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
+    r.tick();
+    assert!(r.why(job).contains("工人收不掉"), "{}", r.why(job));
+}
+
+/// 名單一輪問得到、一輪問不到：照樣累計得滿，不會永遠不起。
+#[test]
+fn row_95_a_list_that_comes_and_goes_does_not_hold_the_next_run_forever() {
+    let (mut r, job) = unsure_then_resumed("r95");
+    for n in 0..70 {
+        r.sys.w().list_fails = n % 2 == 0;
+        r.tick();
+    }
+    assert_eq!(r.starts(), vec![r.unit(job, 2)]);
+}
+
+/// 請停的指令每次都等滿時限、強制砍叫得動：四種都要砍得到。用真的 `Systemd` 配會卡住的假指令：
+/// 馬上回錯的演不出「請停把這一輪的時間用完」。
+#[test]
+fn row_94_a_stop_that_always_hangs_does_not_keep_the_kill_from_running() {
+    for case in ["orphan", "silent", "paused", "resumed"] {
+        let mut r = rig(&format!("r94-{case}"));
+        let dir = r.db.parent().unwrap().to_path_buf();
+        let job = r.open(AI1);
+        r.tick();
+        let unit = match case {
+            "orphan" => r.unit(99, 1),
+            _ => r.unit(job, 1),
+        };
+        exec_file::write(
+            &dir.join("systemctl"),
+            &format!(
+                "#!/bin/sh\ncd '{}' || exit 9\ncase \"$2\" in\nstop) exec sleep 60;;\nkill) : > killed;;\n\
+                 list-units) [ -e killed ] || echo '{unit} loaded active running x';;\n\
+                 show) printf 'Id={unit}\\nMainPID=7\\nExecMainStartTimestampMonotonic=9\\n\\n';;\nesac\n",
+                dir.display()
+            ),
+        );
+        if case == "paused" || case == "resumed" {
+            let to = foreman::store::Move::To(foreman::store::Shelf::Paused);
+            move_to(&r.h, job, to, P).unwrap();
+        }
+        if case == "resumed" {
+            bring_in_and_start(&r.h, job);
+        }
+        let systemd = Systemd::with_programs(dir.join("systemctl"), "/bin/true")
+            .with_limit(std::time::Duration::from_millis(400));
+        let mut w = Watcher::new(
+            r.h.clone(),
+            Reader::open(&r.db).unwrap(),
+            systemd,
+            config(&r.runs),
+        )
+        .unwrap();
+        for _ in 0..16 {
+            r.t += 10 * SEC;
+            r.clock.set(r.t);
+            // 巡查每輪先再試一次還沒做成的那筆，再巡工人。
+            match case {
+                "paused" => drop(w.stop_worker(r.t, job, 1)),
+                "resumed" => drop(w.start_worker(r.t, job, 0, 2, 1)),
+                _ => {}
+            }
+            w.tick(r.t);
+            if dir.join("killed").exists() {
+                break;
+            }
+        }
+        assert!(dir.join("killed").exists(), "{case}：一直沒砍到");
+    }
+}
+
+/// 巡到執行 1 的請停被系統收下為止；砍與請停一輪一種，最多兩輪就輪得到。
+fn until_stop_taken(r: &mut Rig, job: JobId) {
+    let taken = (0..3).any(|_| {
+        r.tick();
+        r.stops_of(job, 1) > 0
+    });
+    assert!(taken, "系統恢復了，請停一直沒送到");
+}
+
+/// 請停失敗過一次、之後又正常回報的工人：下次要停它時照樣先請停，不直接砍。
+#[test]
+fn row_98_an_old_failed_stop_does_not_make_the_next_stop_a_kill() {
+    let mut r = rig("r98");
+    let job = r.open(AI1);
+    r.tick();
+    r.sys.w().stop_fails = 1;
+    r.ticks(61);
+    assert!(r.has_error("請收失敗"), "{:?}", r.w().errors);
+    for seq in 1..=60 {
+        r.beat(job, 1, seq, None);
+        r.tick();
+    }
+    let to = foreman::store::Move::To(foreman::store::Shelf::Paused);
+    move_to(&r.h, job, to, P).unwrap();
+    r.tick();
+    assert_eq!((r.stops_of(job, 1), r.kills_of(job, 1)), (1, 0));
+}
+
+/// 要停的工人已經不在、請停又每次卡滿時限，同時有一件一直起不了（它先問到名單）：叫停馬上算完成，沒人管的那個砍得到。
+#[test]
+fn row_99_stopping_a_worker_that_is_gone_does_not_use_up_every_round() {
+    let mut r = rig("r99");
+    let dir = r.db.parent().unwrap().to_path_buf();
+    let (gone, waiting) = (r.open(AI1), r.open(AI1));
+    let orphan = r.unit(99, 1);
+    exec_file::write(
+        &dir.join("systemctl"),
+        &format!(
+            "#!/bin/sh\ncd '{}' || exit 9\ncase \"$2\" in\nstop) exec sleep 60;;\nkill) : > killed;;\n\
+             list-units) [ -e killed ] || echo '{orphan} loaded active running x';;\nesac\n",
+            dir.display()
+        ),
+    );
+    let systemd = Systemd::with_programs(dir.join("systemctl"), "/bin/false")
+        .with_limit(std::time::Duration::from_millis(400));
+    let reader = Reader::open(&r.db).unwrap();
+    let mut w = Watcher::new(r.h.clone(), reader, systemd, config(&r.runs)).unwrap();
+    for _ in 0..12 {
+        r.t += 10 * SEC;
+        r.clock.set(r.t);
+        assert_eq!(w.start_worker(r.t, waiting, 0, 1, 1), Dispatch::NotYet);
+        assert_eq!(w.stop_worker(r.t, gone, 1), Dispatch::Done);
+        w.tick(r.t);
+        if dir.join("killed").exists() {
+            return;
+        }
+    }
+    panic!("沒人管的一直沒砍到");
+}
+
+/// 同一刻起執行 1 回錯、換成執行 2：還沒有一份起之後才問的名單，不知道執行 1 起了沒，不起第二個。
+#[test]
+fn row_89_no_second_worker_before_a_list_taken_after_the_failed_start() {
+    let r = rig("r89");
+    let job = r.open(AI1);
+    let mut w = r.fresh();
+    r.sys.w().start_fails = 1;
+    assert_eq!(w.start_worker(r.t, job, 0, 1, 1), Dispatch::NotYet);
+    send(&r.h, job, Event::Lost { run: 1 }, P).unwrap();
+    assert_eq!(w.start_worker(r.t, job, 0, 2, 1), Dispatch::NotYet);
+    assert!(r.starts().is_empty());
+}
+
+/// 暫停再繼續，執行 1 的工人還在：工作換成執行 2。暫停那一刻起請停一直失敗。
+fn old_worker_unasked(name: &str) -> (Rig, JobId) {
+    let mut r = rig(name);
+    let job = r.open(AI1);
+    r.tick();
+    r.sys.w().stop_fails = u32::MAX;
+    move_to(
+        &r.h,
+        job,
+        foreman::store::Move::To(foreman::store::Shelf::Paused),
+        P,
+    )
+    .unwrap();
+    bring_in_and_start(&r.h, job);
+    (r, job)
+}
+
+/// 請舊工人停、強制砍都沒回應：不判「收不掉」。恢復後收下了請停，再給它 30 秒，還在才判。
+#[test]
+fn row_84_no_answer_to_stop_and_kill_does_not_halt_the_job() {
+    let running = Status::Running { step: 0, run: 2 };
+    let (mut r, job) = old_worker_unasked("r84");
+    r.sys.w().kill_fails = true;
+    r.ticks(40);
+    // 砍與請停一輪一種，同一輪只試一次（另一次是問名單）；請停沒收下那句每輪都在，首頁才算得出一直做不成。
+    let mut kill_failed = 0;
+    for _ in 0..4 {
+        let before = r.sys.w().calls;
+        r.tick();
+        assert_eq!(r.sys.w().calls - before, 2, "同一輪試了不只一次");
+        assert!(r.has_error("請收失敗"), "{:?}", r.w().errors);
+        kill_failed += usize::from(r.has_error("砍的時候沒回應"));
+    }
+    assert_eq!(kill_failed, 2);
+    assert_eq!(r.status(job), running, "沒回應不等於收不掉");
+    // 巡到請停被收下為止。
+    r.sys.w().stop_fails = 0;
+    until_stop_taken(&mut r, job);
+    r.sys.w().kill_fails = false;
+    r.ticks(29);
+    assert_eq!((r.stops_of(job, 1), r.kills_of(job, 1)), (1, 0));
+    assert_eq!(r.status(job), running, "剛收下請停，還沒給它時間");
+    // 請停收下滿 30 秒、砍又沒回應：照樣不判，砍成了才判。
+    r.sys.w().kill_fails = true;
+    r.ticks(10);
+    assert_eq!(r.status(job), running, "沒砍成就判收不掉");
+    r.sys.w().kill_fails = false;
+    r.tick();
+    assert!(r.why(job).contains("舊工人收不掉"), "{}", r.why(job));
+    assert_eq!(r.starts().len(), 1);
+}
+
+/// 恢復後舊工人照請停結束：接著起新的，工作沒停下過。
+#[test]
+fn row_90_after_the_system_comes_back_the_old_worker_stops_and_the_next_starts() {
+    let (mut r, job) = old_worker_unasked("r90");
+    r.sys.w().kill_fails = true;
+    r.ticks(40);
+    r.sys.w().stop_fails = 0;
+    r.sys.w().kill_fails = false;
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 1), r.unit(job, 2)]);
+}
+
+/// 請停一直失敗、強制砍叫得動：滿 30 秒照樣砍，但還不判收不掉；砍完再滿 30 秒還在才判。
+#[test]
+fn row_88_a_worker_whose_stop_always_fails_is_still_killed() {
+    let (mut r, job) = old_worker_unasked("r88");
+    r.ticks(32);
+    assert_eq!(r.kills_of(job, 1), 1);
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    r.ticks(32);
+    assert!(r.why(job).contains("舊工人收不掉"), "{}", r.why(job));
+}
+
+/// 系統整個不回應，一件等著停、一件等著起：一輪只輪得到一件，錯輪流出現，照樣要算得出一直做不成。
+#[test]
+fn row_87_errors_that_take_turns_still_count_as_lasting() {
+    let r = rig("r87");
+    let dir = r.db.parent().unwrap().to_path_buf();
+    let slow = dir.join("slow");
+    exec_file::write(&slow, "#!/bin/sh\nexec sleep 60\n");
+    let stopping = r.open(AI1);
+    move_to(
+        &r.h,
+        stopping,
+        foreman::store::Move::To(foreman::store::Shelf::Paused),
+        P,
+    )
+    .unwrap();
+    r.open(AI1);
+    // 比一輪處理要做的事的上限長：一輪只輪得到一件。
+    let limit = std::time::Duration::from_millis(400);
+    let watcher = Watcher::new(
+        r.h.clone(),
+        Reader::open(&r.db).unwrap(),
+        Systemd::with_programs(&slow, &slow).with_limit(limit),
+        config(&r.runs),
+    )
+    .unwrap();
+    let mut engine = Engine::new(
+        r.h.clone(),
+        Reader::open(&r.db).unwrap(),
+        watcher,
+        AppendLog::new(log_path(&r.db)),
+        tables_dir(&r.db),
+    );
+    let mut troubles = Troubles::default();
+    let mut seen = BTreeSet::new();
+    let told = (0..12).find_map(|n| {
+        let t = at(0) + n * 20 * SEC;
+        r.clock.set(t);
+        let report = engine.tick(t).unwrap();
+        seen.insert(report.errors.clone());
+        troubles.next(t, &report)
+    });
+    assert!(seen.len() > 1, "錯要輪流出現才演得到：{seen:?}");
+    assert!(told.is_some(), "4 分鐘都沒回應，首頁沒寫：{seen:?}");
+}
+
+/// 真的 `Systemd`、假扮系統的腳本：活著的單位一個一檔放 `units/`，`hang-<指令>` 在的時候那個指令不回來。
+/// 用滿一個時限（1 秒）之後同一輪不再叫，所以一輪最多兩個時限。
+#[test]
+fn row_86_system_commands_that_hang_never_hold_a_round() {
+    let r = rig("r86");
+    let dir = r.db.parent().unwrap().to_path_buf();
+    let units = dir.join("units");
+    std::fs::create_dir_all(&units).unwrap();
+    let hang = |what: &str| dir.join(format!("hang-{what}"));
+    exec_file::write(
+        &dir.join("systemctl"),
+        &format!(
+            "#!/bin/sh\ncd '{}' || exit 9\n[ -e \"hang-$2\" ] && exec sleep 60\ncase \"$2\" in\n\
+             list-units) for u in $(ls units); do echo \"$u loaded active running x\"; done;;\n\
+             show) for u in $(ls units); do printf 'Id=%s\\nMainPID=7\\nExecMainStartTimestampMonotonic=9\\n\\n' \"$u\"; done;;\n\
+             stop|kill) for u in \"$3\" \"$4\"; do [ -n \"$u\" ] && rm -f \"units/$u\"; done;;\nesac\nexit 0\n",
+            dir.display()
+        ),
+    );
+    exec_file::write(
+        &dir.join("systemd-run"),
+        &format!(
+            "#!/bin/sh\ncd '{}' || exit 9\necho \"${{2#--unit=}}\" >> started\n[ -e hang-run ] && exec sleep 60\n\
+             : > \"units/${{2#--unit=}}\"\n",
+            dir.display()
+        ),
+    );
+    let limit = std::time::Duration::from_secs(1);
+    let systemd = Systemd::with_programs(dir.join("systemctl"), dir.join("systemd-run"));
+    let watcher = Watcher::new(
+        r.h.clone(),
+        Reader::open(&r.db).unwrap(),
+        systemd.with_limit(limit),
+        config(&r.runs),
+    )
+    .unwrap();
+    let mut engine = Engine::new(
+        r.h.clone(),
+        Reader::open(&r.db).unwrap(),
+        watcher,
+        AppendLog::new(log_path(&r.db)),
+        tables_dir(&r.db),
+    );
+    let mut t = at(0);
+    let mut round = |engine: &mut Engine<Handle, Watcher<Systemd>, AppendLog>| {
+        t += SEC;
+        r.clock.set(t);
+        let began = std::time::Instant::now();
+        let report = engine.tick(t).unwrap();
+        let took = began.elapsed();
+        assert!(
+            took < 2 * limit + std::time::Duration::from_secs(5),
+            "{took:?}"
+        );
+        report
+    };
+    let says = |report: &engine::Report, part: &str| {
+        assert!(report.errors.iter().any(|e| e.contains(part)), "{report:?}");
+    };
+    // 起工人的指令不回來、一次排三件。
+    let jobs = [r.open(AI1), r.open(AI1), r.open(AI1)];
+    std::fs::write(hang("run"), "").unwrap();
+    for _ in 0..4 {
+        let report = round(&mut engine);
+        says(&report, "這一步還沒開始做，下一輪再試");
+        says(&report, "秒沒有回應（");
+    }
+    std::fs::remove_file(hang("run")).unwrap();
+    // 三件要好幾輪才輪得完（一輪處理要做的事有上限）；多巡幾輪，多起的會在名單上看到。
+    for _ in 0..12 {
+        round(&mut engine);
+    }
+    let names = || {
+        let mut all: Vec<String> = std::fs::read_dir(&units)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        all
+    };
+    let mut want: Vec<String> = jobs.iter().map(|j| r.unit(*j, 1)).collect();
+    want.sort();
+    assert_eq!(names(), want, "三件各自只有一個工人");
+    for job in jobs {
+        assert_eq!(r.run_row(job, 1).worker, Some(r.unit(job, 1)));
+    }
+    // 問誰在跑的指令不回來：寫出原因，在跑的不當成不見。
+    std::fs::write(hang("list-units"), "").unwrap();
+    for _ in 0..3 {
+        let report = round(&mut engine);
+        says(&report, "叫這台電腦的系統做事，等了 1 秒沒有回應（");
+    }
+    for job in jobs {
+        assert_eq!(r.count(job, "worker_lost"), 0);
+        assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
+    }
 }

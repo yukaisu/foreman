@@ -134,7 +134,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 9\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 10\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -800,6 +800,23 @@ fn format_four_fields_are_read_into_the_table() {
     }
 }
 
+/// 改完的畫面（`shots`）格式 9 才收；跟示意圖同一格不收（圖都列在同一欄，分不出哪張是哪種），拆成兩格就行。
+#[test]
+fn ui_shots_need_format_nine_and_their_own_step() {
+    let t9 = |rest: &str| t4(rest).replace("format = 4", "format = 9");
+    let shots = ai3("a", "gives = [\"shots\"]\n");
+    let two = ai3("b", "gives = [\"mockup\"]\n");
+    check(&t9(&format!("{shots}{two}"))).unwrap();
+    let same = t9(&ai3("a", "gives = [\"mockup\", \"shots\"]\n"));
+    let old = t4(&shots).replace("format = 4", "format = 8");
+    for (text, field, says) in [(old, "gives[0]", "9"), (same, "gives", "拆成兩格")] {
+        let problems = check(&text).unwrap_err();
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert_eq!(problems[0].field, field);
+        assert!(problems[0].detail.contains(says), "{problems:#?}");
+    }
+}
+
 /// 清單裡前面有一個型別就不對：後面的照樣用表裡的位置報，不重新編號。
 #[test]
 fn list_problems_keep_their_place_in_the_list() {
@@ -818,11 +835,11 @@ fn list_problems_keep_their_place_in_the_list() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 9\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 10\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7、8"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9"),
         "{problems:#?}"
     );
 }

@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, CONFIRM_GAP_MS, draft, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, CONFIRM_GAP_MS, draft, dropFilled, fillDraft, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okLink, okSrc } from '../js/dom.js';
 
@@ -89,6 +89,15 @@ test('B25 勾上要按兩下，取消勾一下就送', async () => {
   assert.equal(await press(box('勾上', true)), 'ok');
   assert.equal(await press(box('取消勾', false)), 'ok');
   assert.deepEqual(sent.map((b) => b.input), [{ on: true }, { on: false }]);
+});
+
+test('B83〔做到好〕要按兩下，〔停〕一下就送', async () => {
+  const key = (variant, on) => ({ code: 'B83', variant, job: view.snapshot.jobs[0], input: { on } });
+  assert.equal(await press(key('做到好', true)), 'armed');
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(key('做到好', true)), 'ok');
+  assert.equal(await press(key('停', false)), 'ok');
+  assert.deepEqual(sent.map((b) => [b.action, b.input]), [['job_through', { on: true }], ['job_through', { on: false }]]);
 });
 
 test('要按兩下的：過了 3 秒變回原字（重畫一次），再按又是第一下', async () => {
@@ -366,6 +375,29 @@ test('okText：成功時把話說完，取代「完成」；沒成功照舊', as
   reply = { format: 4, ok: false, error: 'stale' };
   await press({ code: 'B11', action: 'snooze_set', job: J412(), input: { until: 2 }, okText: () => '不該出現' });
   assert.equal(resultFor(412).text, '沒成功：畫面過期，重新整理再按');
+});
+
+test('畫面過期：重抓一次整包，看得到換成什麼；別種沒成功不重抓', async () => {
+  const before = reloads;
+  reply = { format: 4, ok: false, error: 'stale' };
+  await press({ code: 'B33', job: J412() });
+  assert.equal(reloads, before + 1);
+  reply = { format: 4, ok: false, error: 'refused', reason: 'not_now' };
+  await press({ code: 'B33', job: J412() });
+  assert.equal(reloads, before + 1);
+});
+
+test('程式先填好的字：不需要了收得掉；他改過、或自己打一模一樣的不收', () => {
+  fillDraft('reason:B26:1', '照我說的改');
+  dropFilled('reason:B26:1');
+  assert.equal(draft('reason:B26:1'), '');
+  fillDraft('reason:B26:1', '照我說的改');
+  setDraft('reason:B26:1', '照我說的改，還有欄位');
+  dropFilled('reason:B26:1');
+  assert.equal(draft('reason:B26:1'), '照我說的改，還有欄位');
+  setDraft('reason:B26:2', '照我說的改');
+  dropFilled('reason:B26:2');
+  assert.equal(draft('reason:B26:2'), '照我說的改');
 });
 
 test('選完一題馬上再按：同一件的下一題先不收，過了 0.6 秒才收；別件不受影響', async () => {

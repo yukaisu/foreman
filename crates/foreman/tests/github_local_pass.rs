@@ -8,7 +8,7 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{LocalPass, PrSaid};
+use foreman::engine::program::message::{LocalPass, LocalRed, PrSaid, ProgramOutcome};
 use serde_json::json;
 use std::path::Path;
 use workspace_common::no_machine::{ALL, Desk, GATES, LAST_RUN, Scene, notes_of};
@@ -50,6 +50,7 @@ fn ready(name: &str, on_main: &[(&str, Option<&[u8]>)], edit: fn(&Path)) -> (Des
         pr,
         run: 6,
         local: Some(local),
+        local_red: None,
         checks: Some("./scripts/checks.sh".to_string()),
     };
     (desk, first)
@@ -94,9 +95,9 @@ fn both_real_shapes_go_on_to_merge_with_one_comment() {
         for gate in GATES {
             let pr = pr_of(&d.act(gate));
             assert_eq!(
-                (pr.state.as_str(), &pr.head),
-                (done(gate), &head),
-                "{shape}"
+                (pr.state.as_str(), &pr.head, pr.local_only),
+                (done(gate), &head, gate != "merge"),
+                "{shape}：等檢查那格要說是靠這台電腦判的，合完就不說"
             );
         }
         assert_eq!(d.merges(), 1);
@@ -115,6 +116,8 @@ fn both_real_shapes_go_on_to_merge_with_one_comment() {
 
 enum Want {
     Stops(&'static str),
+    /// 只差沒有能用的結果：等檢查那格停下，合併那格在這台電腦跑一次（`github_rerun.rs`）。
+    NoResult(&'static str),
     Waits,
     Back,
 }
@@ -171,7 +174,7 @@ fn any_missing_condition_never_merges() {
         ),
         (
             "沒有過的結果",
-            Stops("最近一次整套檢查沒有過"),
+            NoResult("最近一次整套檢查沒有過"),
             |d, _, _| d.local = None,
         ),
         (
@@ -183,15 +186,19 @@ fn any_missing_condition_never_merges() {
         ),
         (
             "重新登記過",
-            Stops("專案重新登記過"),
+            NoResult("專案重新登記過"),
             |d, _, _| {
                 local(d).re_registered = true;
             },
         ),
-        ("內容差一個字", Stops("不一樣"), |d, _, first| {
-            local(d).head = first.to_string();
-        }),
-        ("那次的版本不在", Stops("比不了"), |d, _, _| {
+        (
+            "內容差一個字",
+            NoResult("不一樣"),
+            |d, _, first| {
+                local(d).head = first.to_string();
+            },
+        ),
+        ("那次的版本不在", NoResult("比不了"), |d, _, _| {
             local(d).head = "0".repeat(40);
         }),
         (
@@ -212,8 +219,12 @@ fn any_missing_condition_never_merges() {
         ),
         ("GitHub 一直在算", Waits, |d, _, _| state(d, "UNKNOWN")),
     ];
-    let (mut d, first) = ready("lp-missing", &[], |_| {});
+    // 每跑一次多記一行、回一個紅的：真的跑了就停在紅，不會合。
+    let script = "#!/bin/sh\necho x >> \"$(dirname \"$FOREMAN_REPORT\")/../ran\"\nprintf '{\"format\":1,\"total\":1,\"red\":[\"r\"],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\nexit 1\n";
+    let main: &[(&str, Option<&[u8]>)] = &[("scripts/checks.sh", Some(script.as_bytes()))];
+    let (mut d, first) = ready("lp-missing", main, |_| {});
     let good = (d.local.clone(), d.checks.clone());
+    let ran = |d: &Desk| std::fs::read_to_string(d.site.dir.join("runs/ran")).unwrap_or_default();
     for gate in GATES {
         for (case, want, change) in cases {
             (d.local, d.checks) = good.clone();
@@ -221,7 +232,18 @@ fn any_missing_condition_never_merges() {
             let mut scene = Scene::whole(&d.head());
             change(&mut d, &mut scene, &first);
             d.show(&scene);
+            let before = ran(&d).lines().count();
+            let runs = gate == "merge" && matches!(want, NoResult(_));
             match want {
+                NoResult(_) if runs => {
+                    let why = failed(d.act(gate));
+                    assert!(why.contains("檢查沒過：1 個紅"), "{case}：{why}");
+                    assert_eq!(d.merges(), 0, "{case}");
+                }
+                NoResult(part) => {
+                    let why = d.stops_as(gate, ALL, true);
+                    assert!(why.contains(part), "{gate}、{case}：{why}");
+                }
                 Waits => waits(&mut d, gate, case),
                 Back => d.sends_back(gate, "檢查甲", case),
                 Stops(part) => {
@@ -232,8 +254,62 @@ fn any_missing_condition_never_merges() {
                 }
             }
             assert_eq!(comments(&d), [""; 0], "{gate}、{case}：留了言");
+            // 紅了單獨再跑一次，所以是兩行。
+            let more = ran(&d).lines().count() - before;
+            assert_eq!(more, if runs { 2 } else { 0 }, "{gate}、{case}：跑了幾次");
         }
     }
+}
+
+/// 同樣的內容剛才在這台電腦檢查沒過：等檢查那格直接退回，說得出是哪個，GitHub 的規則擋著也一樣。
+/// 內容不同、之後重新登記過、改到腳本的不算數，停下。
+#[test]
+fn the_same_content_that_just_failed_here_goes_back() {
+    let (mut d, first) = ready("lp-red", &[], |_| {});
+    let tested = d.local.take().unwrap().head;
+    let red = |head: &str, names: &[&str], re_registered| {
+        Some(LocalRed {
+            head: head.to_string(),
+            names: names.iter().map(|n| (*n).to_string()).collect(),
+            re_registered,
+        })
+    };
+    d.show(&Scene::whole(&d.head()));
+    for (names, part) in [
+        (&["a::b", "c"][..], "沒過的是 a::b、c。"),
+        (&[], "腳本沒交出結果。"),
+    ] {
+        for state in ["CLEAN", "BLOCKED"] {
+            d.site
+                .hub_set(|st| st.faults.merge_state = vec![state.to_string()]);
+            d.local_red = red(&tested, names, false);
+            let o = d.act("wait-ci");
+            let ProgramOutcome::Failed { pr: Some(pr), .. } = &o else {
+                panic!("{state}：{o:?}");
+            };
+            assert_eq!((&pr.head, pr.state.as_str()), (&d.head(), "checking"));
+            assert!(!pr.local_only, "沒過的不能寫成靠這台電腦過了");
+            let why = failed(o);
+            assert!(
+                why.starts_with("PR #1 的檢查沒過：GitHub 沒有開機器"),
+                "{why}"
+            );
+            assert!(why.contains(part), "{state}：{why}");
+        }
+    }
+    d.site.hub_set(|st| st.faults.merge_state.clear());
+    for bad in [
+        red(&tested, &["a::b"], true),
+        red(&first, &["a::b"], false),
+        red(&"0".repeat(40), &["a::b"], false),
+    ] {
+        d.local_red = bad;
+        d.stops_as("wait-ci", ALL, true);
+    }
+    d.local_red = red(&tested, &["a::b"], false);
+    d.checks = None;
+    d.stops("wait-ci", ALL);
+    assert_eq!((d.merges(), comments(&d).len()), (0, 0));
 }
 
 /// 新加、搬走 `.github/` 裡的檔都算改到；主分支自己有、這次沒動的不算。
@@ -474,7 +550,11 @@ fn when_github_did_run_nothing_more_is_asked_or_posted() {
     for gate in GATES {
         let mut looked = false;
         let o = d.act_marked(gate, false, &mut |_: &Site, m| looked |= m == "ci:looked");
-        assert_eq!((pr_of(&o).state.as_str(), looked), (done(gate), false));
+        let pr = pr_of(&o);
+        assert_eq!(
+            (pr.state.as_str(), pr.local_only, looked),
+            (done(gate), false, false)
+        );
     }
     let st = d.site.hub_state();
     assert_eq!((st.asked.len(), st.prs[0].comments.len()), (0, 0));

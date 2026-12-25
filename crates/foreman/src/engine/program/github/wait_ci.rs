@@ -1,4 +1,4 @@
-//! `wait-ci`：等 PR 上的自動檢查跑完。每隔一段時間（正式 15 秒）`gh pr view --json state,headRefOid,baseRefName,statusCheckRollup`。
+//! `wait-ci`：等 PR 上的自動檢查跑完。每隔一段時間（正式 15 秒）`gh pr view --json state,headRefOid,baseRefName,mergeable,statusCheckRollup`。
 //! PR 的目標不是登記的主分支 → 停下（`wrong_base`）。
 //!
 //! 先看 GitHub 上 PR 現在是哪一版（`headRefOid`），跟資料檔記的那一版（`head`，控制程式推的）比：
@@ -10,24 +10,32 @@
 //! | `head` 本來就不是控制程式推的（不在控制程式那份 HEAD 的歷史裡） | GitHub 換成什麼就改等什麼：例如你把帶金鑰的提交從 PR 拿掉、改寫成別的 |
 //! | 兩邊不是祖先關係 | 停下：分支被改寫過 |
 //! 最後那種，GitHub 短暫回舊的一版時也會跟著換回舊的：不會合錯，合併那格看到不是你同意的那一版會退回。
+//! GitHub 說跟主分支衝突、這台電腦算也有 → 不看檢查，交回「衝突」（`wait_conflict.rs`）；這台電腦算沒有、GitHub 還在算 → 照舊看檢查。
 //! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
+//! 判綠時再比一次：這一版就是控制程式那份的 HEAD 才算「最新那一版」（`PrSaid.latest`）。分支被倒回這件更早推的一版時，
+//! 檢查照樣是綠的、也沒有別人的提交，只有這一項看得出來；開著〔做到好〕就靠它停下。
+//! 開頭先把合併那格重跑檢查被砍、沒換回的換回工作分支（`rerun_mark.rs`）；換不回來、還切在別條就停下：上面的比法都拿控制程式那份的 HEAD，
+//! 照切走的比會把這件自己的提交記成別人推的。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
-//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，不能代替就停下），不是就不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
+//! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，同樣的內容剛才沒過就照紅的走，不能代替就停下），不是就不過（照步驟表退回實作）；靠這台電腦判過的一起交回（`PrSaid.local_only`），合併卡寫明；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 停下（沒有檢查不算過）。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
-use super::no_machine::{self, Known, settle};
+use super::super::workspace::rerun_mark;
+use super::local_pass::Stand;
+use super::no_machine::{self, Known, More, settle};
+use super::push::work_branch;
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
-    local_pass, merged_elsewhere, need, others, passed, retrying, short, wrong_base,
+    local_pass, merged_elsewhere, need, others, passed, retrying, short, wait_conflict, wrong_base,
 };
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::git::clear_locks;
-use crate::workspace::git_dir;
+use crate::workspace::{git_dir, head};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -45,6 +53,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     if git_dir(control).is_dir() {
         clear_locks(&git_dir(control))?;
+        // 跟 `undo_half` 的記號不會同時在；先換回分支，之後的比法都拿 HEAD。
+        rerun_mark::undo_killed(control)?;
+        if work_branch(control)?.is_none() {
+            return Ok(broken(rerun_mark::not_on_work_branch(control)?));
+        }
+        wait_conflict::undo_half(&ctx, &pr, mark)?;
     }
     // 「多久沒出現檢查」從這一版記進資料檔那刻算；跟著換成更新的一版時從換的那刻重算（新一版的檢查要重新排隊）。
     let mut since = pr.updated_at.unwrap_or(order.started_at);
@@ -61,7 +75,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 "view",
                 &n,
                 "--json",
-                "state,headRefOid,baseRefName,statusCheckRollup",
+                "state,headRefOid,baseRefName,mergeable,statusCheckRollup",
             ],
             None,
         )) {
@@ -79,6 +93,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             updated_at: None,
             carried: false,
             others,
+            latest: false,
+            local_only: false,
             ..pr.clone()
         };
         match v["state"].as_str() {
@@ -106,6 +122,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 Err(step) => return Ok(step),
             }
         }
+        // 有衝突時 GitHub 不跑檢查，等不到：這台電腦也算有，就直接交給 AI 解，不看檢查。
+        let says_conflict = v["mergeable"] == "CONFLICTING";
+        if says_conflict
+            && git_dir(control).is_dir()
+            && let Some(step) = wait_conflict::hand_over(&ctx, &pr, &want, &before, mark)?
+        {
+            return Ok(step);
+        }
         let checks = v["statusCheckRollup"]
             .as_array()
             .cloned()
@@ -114,11 +138,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Ok(ci) => ci,
             Err(step) => return Ok(step),
         };
+        // 綠是靠這台電腦的結果判的：合併卡要寫明。
+        let mut local_only = false;
         let ci = match ci {
             Ci::NotStarted(off) => {
-                match local_pass::stand_in(&ctx, pr.number, &want, &off, &mut posted, mark)? {
-                    Some(step) => return Ok(step),
-                    None => Ci::Green,
+                match local_pass::stand_in(&ctx, pr.number, &want, &off, None, &mut posted, mark)? {
+                    Stand::Step(step) => return Ok(step),
+                    Stand::Green => {
+                        local_only = true;
+                        Ci::Green
+                    }
+                    Stand::Red(names) => Ci::Red(vec![red_here(&names)]),
+                    // 只有合併那格會拿到；真的走到就在下面停下。
+                    Stand::Rerun => Ci::NotStarted(off),
                 }
             }
             other => other,
@@ -136,21 +168,45 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 reason: format!("PR #{} 的檢查沒過：{}", pr.number, names.join("、")),
                 pr: Some(said(&want, CHECKING, theirs)),
             }),
-            Ci::Green => Step::done(passed(Some(said(&want, MERGEABLE, theirs)))),
+            // 控制程式那份不在就當成不是最新：寧可停下等你。
+            Ci::Green => {
+                let latest = git_dir(control).is_dir() && head(control)? == want;
+                let pr = said(&want, MERGEABLE, theirs);
+                Step::done(passed(Some(PrSaid {
+                    latest,
+                    local_only,
+                    ..pr
+                })))
+            }
             Ci::Running => Step::Wait,
             // 上面換掉了，走不到；真的走到就停下，不當成過。
-            Ci::NotStarted(off) => no_machine::stopped(pr.number, &off, None, false),
+            Ci::NotStarted(off) => no_machine::stopped(pr.number, &off, None, More::Usual),
             Ci::AllSkipped => Step::done(broken(format!(
                 "PR #{} 的檢查全部跳過，不算過（草稿 PR 有些 repo 不跑檢查）；讓它真的跑一輪再按重試",
                 pr.number
             ))),
             Ci::Nothing if now_ms() - since >= no_checks => Step::done(broken(format!(
-                "PR #{} 一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
-                pr.number
+                "PR #{} 一個檢查都沒有，不算過{}；確定這個 repo 有自動檢查再按重試",
+                pr.number,
+                if says_conflict {
+                    "（GitHub 說跟主分支衝突，這台電腦算沒有）"
+                } else {
+                    ""
+                }
             ))),
             Ci::Nothing => Step::Wait,
         })
     })
+}
+
+/// 同樣的內容剛才在這台電腦檢查沒過，退給 AI 的說法。輸出不再抄一次：合併那格退回的原因還在，AI 兩段都看得到。
+fn red_here(names: &[String]) -> String {
+    let what = if names.is_empty() {
+        "腳本沒交出結果".to_string()
+    } else {
+        format!("沒過的是 {}", names.join("、"))
+    };
+    format!("GitHub 沒有開機器，同樣的內容剛才在這台電腦檢查，{what}。輸出在合併那一步退回的原因裡")
 }
 
 /// GitHub 那一版跟資料檔那一版不一樣時怎麼辦（見檔頭的表）。

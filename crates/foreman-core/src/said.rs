@@ -11,6 +11,23 @@ pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff"
 /// 示意圖不是文字（交的是圖檔），步驟表 `gives` 寫這個字。
 pub const MOCKUP: &str = "mockup";
 
+/// 改完的畫面（截圖）也是圖檔，步驟表 `gives` 寫這個字（格式 9 起）。跟示意圖走同一個交件欄位 `mockups`，所以同一格不能兩個都交。
+/// 資料檔 `mockups.kind` 也是這兩個字。
+pub const SHOTS: &str = "shots";
+
+/// 審查（審計畫、審程式）交的那一種。
+pub const REVIEW: &str = "review";
+
+/// 交接交的那一種。
+pub const HANDOFF: &str = "handoff";
+
+/// 交這幾種東西的是不是審查或拍改完的畫面的格子。這兩種 AI 不改程式，所以使用者在〔對話〕說的話不送給它：
+/// 送了就算讀到，之後沒有人照做（審查的只列給它看）。沒寫交什麼的（舊的步驟表）算會動手，照收。
+/// 步驟表把審查的格子寫成不交 `review` 時這裡認不出來，靠程式審查。
+pub fn reviews(gives: &[String]) -> bool {
+    gives.iter().any(|g| g == REVIEW || g == SHOTS)
+}
+
 /// 剩下的事也不是文字（一件件的清單，沒有就是空的），步驟表 `gives` 寫這個字（格式 7 起）。
 pub const LEFTOVERS: &str = "leftovers";
 
@@ -30,6 +47,8 @@ pub const LINE_NAMES: &[&str] = &[
     "how",
     "not_doing",
     "review_note",
+    "look_first",
+    "mockup_first",
     "outcome",
     "changes",
     "checks",
@@ -38,7 +57,19 @@ pub const LINE_NAMES: &[&str] = &[
     "deleted_tests",
 ];
 
-/// 交哪種文字，就要一起交哪幾句短句；示意圖不用。「哪一格交哪幾句」只有這一份：題目照它寫、工人照它查有沒有少交、
+/// 審程式的 AI 答「合併前要不要先給使用者看」的那句短句（`lines.name`），與「不用」的寫法。
+/// 〔做到好〕開著時，每一輪審程式都要剛好答這兩個字才自己合（`foreman` 的 `store/grant.rs`）。
+/// 不放進 `LINES_FOR`：放了，審計畫那格也要交，漏答還會請 AI 補一次，補問容易得到順手的「不用」；漏答就停在合併。
+/// 收結果時交 `review` 的格子一律留下這句（`foreman` 的 `worker/watch.rs`）。
+pub const LOOK_FIRST: &str = "look_first";
+pub const LOOK_FIRST_NO: &str = "不用";
+
+/// 小修寫「要改什麼」的 AI 答「要不要先畫示意圖」的那句短句：剛好寫 `LOOK_FIRST_NO` 是不用畫，寫別的、漏答都畫
+/// （`foreman` 的 `check_words.rs`）。不放進 `LINES_FOR`：一般工作的方向確認也交 `direction`，放了會連它也要交；
+/// 補問也容易得到順手的「不用」。題目有問的格子才留下這句（`foreman` 的 `worker/watch.rs`）。
+pub const MOCKUP_FIRST: &str = "mockup_first";
+
+/// 交哪種文字，就要一起交哪幾句短句；示意圖與截圖不用。「哪一格交哪幾句」只有這一份：題目照它寫、工人照它查有沒有少交、
 /// 核准與合併前照它列該有哪幾句。每個 AI 格另外都存 `did`，有刪測試才存 `deleted_tests`；
 /// `asks`（要問你的題）、`checks`（檢查跑了什麼）不是跟著文字交的，不在這裡。
 pub const LINES_FOR: &[(&str, &[&str])] = &[
@@ -48,6 +79,7 @@ pub const LINES_FOR: &[(&str, &[&str])] = &[
     ("pr", &["changes"]),
     ("handoff", &["delivered"]),
     (MOCKUP, &[]),
+    (SHOTS, &[]),
     (LEFTOVERS, &[]),
 ];
 
@@ -74,6 +106,7 @@ pub fn label(code: &str) -> &str {
         "pr" => "PR 說明",
         "handoff" => "交接",
         MOCKUP => "示意圖",
+        SHOTS => "改完的畫面",
         LEFTOVERS => "剩下的事",
         "asks" => "要問你的",
         "want" => "你要的",
@@ -81,6 +114,8 @@ pub fn label(code: &str) -> &str {
         "how" => "怎麼做",
         "not_doing" => "不做",
         "review_note" => "審查一句",
+        "look_first" => "要不要先給你看",
+        "mockup_first" => "要不要先畫示意圖",
         "outcome" => "做完會看到什麼",
         "changes" => "改了什麼",
         "checks" => "檢查跑了什麼",
@@ -96,7 +131,8 @@ pub fn label(code: &str) -> &str {
 /// 等 10 秒的那個選擇最後送不出去（`alerts.subject` 填 `held.slot`；同一題下次送成功、或題目答掉時收掉）、
 /// 某一格跑的時候盯著的檔變了（`alerts.subject` 填工作編號；那件離開「停下等你」時收掉）、
 /// 步驟表同一個寫法實際用的模型換了一版（按〔全部看過〕收掉）、
-/// 每天的備份沒做成或沒設定放哪（做成就收掉）。
+/// 每天的備份沒做成或沒設定放哪（做成就收掉）、
+/// 合併後你電腦上那份沒跟著更新（`alerts.subject` 填專案名；更新好了收掉）。
 pub const ALERT_KINDS: &[&str] = &[
     "claude_check",
     "upgrade",
@@ -105,6 +141,7 @@ pub const ALERT_KINDS: &[&str] = &[
     "guard_changed",
     "model",
     "backup",
+    "local_repo",
 ];
 
 /// 額度算哪一段（`account_usage.span`）：5 小時、7 天。

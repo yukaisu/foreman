@@ -1,5 +1,5 @@
 //! 整支程式叫 git 的唯一出口（`tests/only_one_place_runs_git.rs` 守：`Command::new("git")` 只准在這個檔）。
-//! 三個入口，各管一種要碰的東西：
+//! 每個入口各管一種要碰的東西：
 //!
 //! - `Git::local`：會碰到 AI 那份的、只在本機動的都走它。不讀使用者與系統的 git 設定、先拿掉環境裡所有 `GIT_` 開頭的變數，
 //!   固定關掉 hooks、fsmonitor、自動整理、簽章：AI 在自己那份 `.git/config` 設的東西不會被執行（12-17 實測 fsmonitor、filter），
@@ -12,6 +12,9 @@
 //!   設定跟本機的一樣隔開，另帶固定的作者（光禿 repo 沒有使用者設定，`commit-tree` 要有名字）。只有測試與 `--github fake` 用得到。
 //! - `Git::user`：讀使用者 repo 的東西（設定、最上層在哪、有沒有某條分支、遠端的主分支）。只准讀：
 //!   開頭的子指令不在 `USER_READS` 裡就不跑。留全域設定，讀到的跟使用者自己下指令看到的一樣。
+//! - `Git::follow`：合併後把使用者那份往前更新（`local_repo/update.rs`）。只准 `FOLLOW` 裡的子指令，`merge` 後面一定要接 `--ff-only`：
+//!   切分支、還原、暫存、推送都跑不了。留全域設定（要用 gh 的登入小幫手），關掉 hooks（不替使用者執行專案的東西）；
+//!   查狀態時不去搶清單的鎖（`GIT_OPTIONAL_LOCKS=0`）。結束碼 128 不自動再試，由排程那層管。
 //!
 //! 路徑一律用 `-z` 讀、用 `--literal-pathspecs` 加 `--pathspec-from-file=- --pathspec-file-nul` 送（`Cmd::paths`），
 //! 不經過 shell：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
@@ -19,11 +22,12 @@
 //! 鎖檔：git 寫到一半被強制砍會在 `.git` 底下留 `*.lock`，之後每個 git 指令都回 128。`clear_locks` 只收控制程式那份的路徑，
 //! 每個動作開頭叫一次；安全是因為同一件工作同時最多一個工人（`watch.rs` 的 `start_worker` 守），沒有別的 git 在用這一份。
 
+use crate::run_limited::{self, Ran};
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// `within` 等太久砍掉時的結束碼：git 自己不會回負的，被別人砍的是 -1。
 pub const STUCK: i32 = -2;
@@ -56,6 +60,31 @@ const REMOTE_CONFIG: &[&str] = &[
     "http.lowSpeedTime=60",
 ];
 
+/// `Git::follow` 固定帶的設定。
+const FOLLOW_CONFIG: &[&str] = &[
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "gc.auto=0",
+    "maintenance.auto=false",
+    "submodule.recurse=false",
+    "core.quotePath=false",
+    "http.lowSpeedLimit=1000",
+    "http.lowSpeedTime=60",
+];
+
+/// `Git::follow` 准跑的子指令；`worktree` 只准 `list`，`merge` 只准往前接。
+const FOLLOW: &[&str] = &[
+    "rev-parse",
+    "symbolic-ref",
+    "config",
+    "fetch",
+    "merge-base",
+    "status",
+    "diff",
+    "worktree",
+    "merge",
+];
+
 /// `Git::user` 准跑的子指令（只讀）。
 const USER_READS: &[&str] = &["config", "rev-parse", "symbolic-ref", "ls-remote"];
 
@@ -80,6 +109,7 @@ enum Kind {
     Local,
     Remote,
     User,
+    Follow,
     FakeRemote,
 }
 
@@ -142,6 +172,11 @@ impl Git {
     /// 讀使用者 repo 的指令（只准 `USER_READS` 裡的子指令）。
     pub fn user(repo: &Path) -> Cmd {
         Cmd::new(Kind::User, repo)
+    }
+
+    /// 合併後把使用者那份往前更新（`local_repo/update.rs`）：只准 `FOLLOW` 裡的子指令，`merge` 後面一定要接 `--ff-only`。
+    pub fn follow(repo: &Path) -> Cmd {
+        Cmd::new(Kind::Follow, repo)
     }
 }
 
@@ -222,10 +257,24 @@ impl Cmd {
 
     /// 跑，結束碼不是 0 也回 `Ok`（呼叫的一方自己看）。起不來回錯。連外的失敗照檔頭重試。
     pub fn output(self) -> Result<Out, String> {
-        if self.kind == Kind::User {
+        if matches!(self.kind, Kind::User | Kind::Follow) {
             let first = self.args.first().and_then(|a| a.to_str()).unwrap_or("");
-            if !USER_READS.contains(&first) {
+            if self.kind == Kind::User && !USER_READS.contains(&first) {
                 return Err(format!("讀使用者 repo 只准 {USER_READS:?}，這次是 {first}"));
+            }
+            if self.kind == Kind::Follow {
+                let second = self.args.get(1).and_then(|a| a.to_str());
+                let fits = match first {
+                    "merge" => second == Some("--ff-only"),
+                    "worktree" => second == Some("list"),
+                    _ => FOLLOW.contains(&first),
+                };
+                if !fits {
+                    let second = second.unwrap_or("");
+                    return Err(format!(
+                        "更新使用者 repo 只准 {FOLLOW:?}（merge 後面接 --ff-only、worktree 後面接 list），這次是 {first} {second}"
+                    ));
+                }
             }
             if first == "config"
                 && !matches!(
@@ -312,6 +361,10 @@ impl Cmd {
                 LOCAL_CONFIG
             }
             Kind::User => &["core.hooksPath=/dev/null", "core.fsmonitor=false"][..],
+            Kind::Follow => {
+                cmd.env("GIT_OPTIONAL_LOCKS", "0");
+                FOLLOW_CONFIG
+            }
         };
         for c in config {
             cmd.arg("-c").arg(c);
@@ -324,39 +377,23 @@ impl Cmd {
         for (k, v) in &self.env {
             cmd.env(k, v);
         }
-        cmd.stdin(if self.input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("叫不起 git（{}）：{e}", self.describe()))?;
-        if let (Some(input), Some(mut stdin)) = (&self.input, child.stdin.take()) {
-            // 寫不進去（git 提早結束）照樣等它結束，看它的結束碼。
-            let _ = stdin.write_all(input);
+        cmd.stderr(Stdio::piped());
+        // 換你的檔案時另開一組：在終端機跑 `foreman run` 按 Ctrl-C，中斷會送給整組，git 跟著停就留下半套。
+        if self.kind == Kind::Follow && self.args.first().is_some_and(|a| a == "merge") {
+            cmd.process_group(0);
         }
-        if let Some(limit) = self.limit {
-            let until = Instant::now() + limit;
-            let failed = |e| format!("等不到 git（{}）：{e}", self.describe());
-            while child.try_wait().map_err(failed)?.is_none() {
-                if Instant::now() >= until {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Ok(Out {
-                        code: STUCK,
-                        stdout: Vec::new(),
-                        stderr: format!("git {} 超過 {} 秒沒回", self.describe(), limit.as_secs()),
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(2));
+        let out = match run_limited::run(cmd, self.input.clone(), self.limit) {
+            Ok(Ran::Done(out)) => out,
+            Ok(Ran::TooLong { .. }) => {
+                let secs = self.limit.unwrap_or_default().as_secs();
+                return Ok(Out {
+                    code: STUCK,
+                    stdout: Vec::new(),
+                    stderr: format!("git {} 超過 {secs} 秒沒回", self.describe()),
+                });
             }
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("等不到 git（{}）：{e}", self.describe()))?;
+            Err(e) => return Err(format!("叫不起 git（{}）：{e}", self.describe())),
+        };
         Ok(Out {
             code: out.status.code().unwrap_or(-1),
             stdout: out.stdout,

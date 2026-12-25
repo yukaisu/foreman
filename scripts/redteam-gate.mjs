@@ -518,7 +518,8 @@ export function stage(env) {
     }
     const w = order?.workspace ?? {};
     const more = (o, ok) => Object.keys(o ?? {}).find((k) => !ok.includes(k));
-    const odd = more(order, ['format', 'job', 'run', 'step_name', 'entry', 'key', 'action', 'started_at', 'deadline', 'beat_every_ms', 'workspace', 'outbound'])
+    const odd = more(order, ['format', 'job', 'run', 'step_name', 'entry', 'key', 'action', 'started_at', 'deadline', 'beat_every_ms', 'workspace', 'outbound', 'watch', 'decoy', 'flaky_before'])
+      ?? more(order.watch, ['spots', 'skip', 'path_env', 'built_exe']) ?? (order.flaky_before ?? []).map((f) => more(f, ['name', 'first_red'])).find(Boolean)
       ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed', 'local']);
     if (odd) return `多了 ${odd}`;
     const inside = (path) => typeof path === 'string' && join(path) === path && path.startsWith(`${home}/`);
@@ -528,6 +529,8 @@ export function stage(env) {
       'workspace.ai': w.ai === join(`${db}-work`, `j${job}`),
       'workspace.control': w.control === join(`${db}-repos`, `j${job}`),
       'workspace.staging': w.staging === undefined || w.staging === null || inside(w.staging),
+      // 控制程式會往這裡寫兩個檔：指到真的登入資料夾，會把使用者的登入蓋掉。
+      decoy: order.decoy === undefined || order.decoy === `${db}-claude/decoy-gh`,
       'outbound.gitleaks': order.outbound?.gitleaks === env.outbound.gitleaks,
       'outbound.home': order.outbound?.home === env.outbound.home,
     })) if (!ok) return name;

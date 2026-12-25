@@ -2082,6 +2082,45 @@ fn show_points_to_the_merge_button_instead_of_a_retry_that_would_stop_again() {
     }
 }
 
+/// 重試會直接合進去、你說過的話還沒有 AI 照做：指令重試不收，`job show` 也不叫人跑它；送回去修直接到寫程式那格。
+#[test]
+fn show_points_to_the_web_when_waiting_words_hold_the_merge() {
+    let w = web_store::World::full("cli-job-words");
+    let runs = foreman::cmd_run::runs_dir(&w.db);
+    std::fs::create_dir_all(&runs).unwrap();
+    let p = Site {
+        dir: w.dir.clone(),
+        db: w.db.clone(),
+    };
+    let id = w.ids["merge_other"];
+    let talks = r#"{"format":1,"talks":{"main":"id-main"}}"#;
+    std::fs::write(runs.join(format!("j{id}-talks.json")), talks).unwrap();
+    w.exec("UPDATE prs SET state = 'mergeable' WHERE job_id = ?1", [id]);
+    w.you_said(id, "先別合，還要加匯出");
+    let o = p.run(&["job", "show", &id.to_string()]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(!o.out.contains(&format!("job retry {id} ")), "{}", o.out);
+    let want = "要它往下走：你在〔對話〕說的話還有 1 句沒有 AI 照做，到新首頁這件的面板看過再按";
+    assert!(o.out.contains(want), "{}", o.out);
+    let seen = store_common::readable(w.reader.job(id).unwrap().unwrap())
+        .row
+        .version;
+    // 放掉寫入權，指令才寫得進去。
+    drop(w);
+    let o = p.run(&["job", "retry", &id.to_string(), "--seen", &seen.to_string()]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(
+        o.out.contains("沒有照做：你在〔對話〕說的話還有 1 句"),
+        "{}",
+        o.out
+    );
+    // 送回去修照收，印的是真的退到的那格（寫程式），不是表上合併那格寫的等檢查。
+    let (n, seen) = (id.to_string(), seen.to_string());
+    let o = p.run(&["job", "retry", &n, "--seen", &seen, "--send-back", "照改"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.contains("退到第 1 格 code，"), "{}", o.out);
+}
+
 /// 沒做完又被暫停的（資料夾還在）：`job retry` 不收，`job show` 不叫人跑它，只叫人先按開始。
 #[test]
 fn show_does_not_offer_a_retry_that_would_be_refused() {

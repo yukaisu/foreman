@@ -46,6 +46,10 @@ pub const ACCOUNT_LIMIT: Duration = Duration::from_secs(2);
 /// tests/watch_tick.rs 第 67 列數讀了幾次。
 pub const ACCOUNT_KEEP: crate::store::Millis = 15_000;
 
+/// 巡查多久沒走完一輪算停住（毫秒），首頁寫出來。2 分鐘：2026-12-19 到 24 日的紀錄扣掉整台電腦停住那次，
+/// 正式版最慢一輪 16.4 秒、測試環境 51.9 秒，不會為了普通的慢亂叫。正常的一輪會超過它時再放寬。
+pub const STALL_AFTER: Millis = 120_000;
+
 /// 為什麼沒叫 AI（網頁格式 `ai.blocked.why` 的字）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
@@ -114,8 +118,24 @@ struct Shared {
     places: Option<(String, Millis)>,
     /// 每天的備份那則提醒寫不進資料檔：（原文, 從幾點開始），要收掉的原文是空字串；寫進去了清掉。
     backup: Option<(String, Millis)>,
+    /// 巡查上一輪走完的時間；沒有巡查在記的（測試、`claude-check`）是空的。
+    round_at: Option<Millis>,
+    /// 巡查同一件事一直做不成：（那個錯的原文, 第一次出現的時間）；好了是空的。
+    trouble: Option<(String, Millis)>,
     version: u64,
     subscribers: Vec<Sender<Changed>>,
+}
+
+impl Shared {
+    /// 記一次變動、跟訂閱的說一聲。
+    fn changed(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        self.subscribers.retain(|tx| tx.send(Changed::Page).is_ok());
+    }
+}
+
+fn stalled(round_at: Option<Millis>, now: Millis) -> Option<Millis> {
+    round_at.filter(|at| now.saturating_sub(*at) >= STALL_AFTER)
 }
 
 impl Gate {
@@ -204,6 +224,35 @@ impl Gate {
         done
     }
 
+    /// 巡查走完一輪。**只准巡查那條執行緒叫**（`cmd_run.rs` 的 `patrol`）：由別處定時更新的話，巡查死了它還會說平安
+    /// （那樣改的話 tests/cli_run.rs「卡住期間時間不變」會紅）。平常不通知網頁，不然每秒重抓整頁；停過、剛恢復才通知。
+    pub fn round_done(&self, now: Millis) {
+        let mut g = self.lock();
+        let was_stalled = stalled(g.round_at, now).is_some();
+        g.round_at = Some(now);
+        if was_stalled {
+            g.changed();
+        }
+    }
+
+    /// 巡查停住了：從幾點起沒動（上一輪走完的時間，停住期間不變）。沒停、或沒有巡查在記是空的。
+    pub fn stalled_since(&self, now: Millis) -> Option<Millis> {
+        stalled(self.lock().round_at, now)
+    }
+
+    /// 巡查每輪報一次同一件事是不是一直做不成。變了才通知網頁。開始時間由巡查給，不用 `note`：它會設成現在。
+    pub fn set_trouble(&self, trouble: Option<(String, Millis)>) {
+        let mut g = self.lock();
+        if g.trouble != trouble {
+            g.trouble = trouble;
+            g.changed();
+        }
+    }
+
+    pub fn trouble(&self) -> Option<(String, Millis)> {
+        self.lock().trouble.clone()
+    }
+
     /// 換掉一則頁頂提醒：`raw` 跟現在的一樣就不動（開始時間照舊），變了才通知網頁。
     fn note(
         &self,
@@ -222,8 +271,7 @@ impl Gate {
             return;
         }
         *held = raw.map(|raw| (raw, now));
-        g.version = g.version.wrapping_add(1);
-        g.subscribers.retain(|tx| tx.send(Changed::Page).is_ok());
+        g.changed();
     }
 
     /// 被擋的工作變了就收到一則 `Changed::Page`。收的一方丟掉了就不再送。
@@ -248,8 +296,7 @@ impl Gate {
         let mut g = self.lock();
         if g.blocked != blocked {
             g.blocked = blocked;
-            g.version = g.version.wrapping_add(1);
-            g.subscribers.retain(|tx| tx.send(Changed::Page).is_ok());
+            g.changed();
         }
     }
 

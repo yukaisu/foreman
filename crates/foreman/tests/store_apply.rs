@@ -500,3 +500,85 @@ fn a_drawing_placed_under_the_wrong_version_is_refused_whole() {
     h.apply(drawn(1)).unwrap();
     assert_eq!(count("SELECT n FROM mockups WHERE job_id = 1"), 1);
 }
+
+/// 示意圖之後又拍了改完的畫面，兩種共用版號：看示意圖那關比的、之後的 AI 拿到的都是示意圖那一版；
+/// 下一批圖的版號看全部。照 `gives` 記是哪一種，不看 AI 說的。
+#[test]
+fn ui_shots_do_not_replace_the_drawing_you_agree_to() {
+    use foreman::store::said::{Gave, Image, Said};
+    use foreman::store::{Act, Check};
+    const T: &str = "format = 9\nname = \"t\"\ntitle = \"t\"\n\
+        [[step]]\nid = \"draw\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"mockup\"]\n\
+        [[step]]\nid = \"shots\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"shots\"]\n\
+        [[step]]\nid = \"look\"\nkind = \"gate\"\ntitle = \"看示意圖\"\nask = \"mockup\"\nreject_to = \"draw\"\n";
+    let dir = temp_dir("apply-shots-kind");
+    let db = dir.join("foreman.db");
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let h = writer.handle();
+    let read = |_: &str| Ok("照做。".to_string());
+    let snapshot = foreman_core::snapshot::freeze(T, &read).unwrap().0;
+    let job = h
+        .open_job(NewJob {
+            snapshot,
+            given: Default::default(),
+            ..store_common::new_job("改畫面")
+        })
+        .unwrap();
+    store_common::bring_in_and_start(&h, job);
+    let give = |run: u64, c: char| {
+        let image = Image {
+            name: "phone.png".to_string(),
+            sha: c.to_string().repeat(64),
+            w: 390,
+            h: 844,
+        };
+        let gave = Gave {
+            mockups: vec![image],
+            mockup_n: Some(run as i64),
+            ..Gave::default()
+        };
+        h.apply(Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(job, passed(run, None), P)
+        })
+        .unwrap();
+    };
+    give(1, 'a');
+    give(2, 'b');
+    let conn = Connection::open(&db).unwrap();
+    let rows: Vec<(i64, String, String)> = conn
+        .prepare("SELECT n, kind, sha FROM mockups ORDER BY n")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let kinds: Vec<(i64, &str)> = rows.iter().map(|r| (r.0, r.1.as_str())).collect();
+    assert_eq!(kinds, [(1, "mockup"), (2, "shots")]);
+    let r = foreman::store::read::Reader::open(&db).unwrap();
+    assert_eq!(r.latest_mockup(job).unwrap().unwrap().0, 1);
+    assert_eq!(r.latest_shots(job).unwrap().unwrap().0, 2);
+    assert_eq!(r.next_mockup_n(job).unwrap(), 3);
+    let (_, side) = foreman::web::data::for_press(&r, job).unwrap().unwrap();
+    assert_eq!(side.mockup.unwrap().n, 1);
+    assert_eq!(side.shots.unwrap().n, 2);
+
+    let press = |row: &(i64, String, String)| {
+        let seen = store_common::readable(r.job(job).unwrap().unwrap())
+            .row
+            .version;
+        let check = Check::Mockup {
+            n: row.0,
+            sha: row.2.clone(),
+        };
+        h.apply(Act {
+            check: Some(check),
+            ..Act::new(job, Event::Approve { run: 3 }, Actor::Web { seen })
+        })
+    };
+    assert!(
+        matches!(press(&rows[1]), Err(StoreError::Stale { .. })),
+        "帶截圖那一版不算看過示意圖"
+    );
+    press(&rows[0]).unwrap();
+}

@@ -24,6 +24,8 @@ mod chat_flow;
 mod check_alongside;
 #[path = "../check_words.rs"]
 mod check_words;
+#[path = "../checks_leftovers.rs"]
+mod checks_leftovers;
 #[path = "../checks_script.rs"]
 mod checks_script;
 #[path = "../ci_files.rs"]
@@ -104,8 +106,14 @@ mod github_local_pass;
 mod github_no_machine;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_refused.rs"]
+mod github_refused;
+#[path = "../github_rerun.rs"]
+mod github_rerun;
 #[path = "../github_retry_note.rs"]
 mod github_retry_note;
+#[path = "../github_wait_conflict.rs"]
+mod github_wait_conflict;
 #[path = "../guard_control.rs"]
 mod guard_control;
 #[path = "../guard_files.rs"]
@@ -152,12 +160,20 @@ mod leftovers_later;
 mod leftovers_settle;
 #[path = "../linger_switch_debug_only.rs"]
 mod linger_switch_debug_only;
+#[path = "../load.rs"]
+mod load;
+#[path = "../local_repo.rs"]
+mod local_repo;
+#[path = "../local_update.rs"]
+mod local_update;
 #[path = "../merge_on_web.rs"]
 mod merge_on_web;
 #[path = "../needs_you_format.rs"]
 mod needs_you_format;
 #[path = "../not_from_a_job.rs"]
 mod not_from_a_job;
+#[path = "../only_listed_files_start_programs.rs"]
+mod only_listed_files_start_programs;
 #[path = "../only_one_place_runs_gh.rs"]
 mod only_one_place_runs_gh;
 #[path = "../only_one_place_runs_git.rs"]
@@ -210,6 +226,8 @@ mod run_checks;
 mod run_checks_who;
 #[path = "../run_kill.rs"]
 mod run_kill;
+#[path = "../run_limited.rs"]
+mod run_limited;
 #[path = "../run_restart.rs"]
 mod run_restart;
 #[path = "../said_texts.rs"]
@@ -284,8 +302,12 @@ mod store_single_writer;
 mod store_stage_four;
 #[path = "../store_start.rs"]
 mod store_start;
+#[path = "../store_through.rs"]
+mod store_through;
 #[path = "../store_web_marks.rs"]
 mod store_web_marks;
+#[path = "../store_words.rs"]
+mod store_words;
 #[path = "../stuck_hundred.rs"]
 mod stuck_hundred;
 #[path = "../switch_forty.rs"]
@@ -350,6 +372,8 @@ mod worker_guard;
 mod worker_kill;
 #[path = "../worker_launch.rs"]
 mod worker_launch;
+#[path = "../worker_limits.rs"]
+mod worker_limits;
 #[path = "../worker_message.rs"]
 mod worker_message;
 #[path = "../worker_name.rs"]

@@ -434,3 +434,201 @@ fn drawings_are_measured_and_bad_ones_are_refused() {
     let (f, _) = worked("none", &["mockup"], "{}", good, true);
     assert_eq!(f.mockup_files.len(), 2, "補了就算數");
 }
+
+/// 要交改完的畫面的一次工人：資料夾裡有示意圖（`drawn/`，兩張）、給 AI 參考的舊圖、很久以前的檔。
+/// `say` 是第一輪、補正那輪列的圖。
+fn shot(name: &str, first: &[&str], fix: &[&str]) -> (Finish, String) {
+    let list = |all: &[&str]| format!(r#"{{"mockups":{}}}"#, serde_json::json!(all));
+    let opened = foreman::cmd_job::now();
+    worked_with(name, &["shots"], &list(first), &list(fix), true, |o| {
+        let work = o.ai.cwd.clone().unwrap();
+        let put = |rel: &str, w: u32, h: u32| {
+            let p = work.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, png(w, h)).unwrap();
+        };
+        put("phone.png", 1081, 1);
+        put("Desktop.PNG", 1280, 2);
+        put("desktop-same.png", 1081, 3);
+        put("desktop-small.png", 999, 4);
+        put("phone-desktop.png", 390, 5);
+        put("page.png", 390, 6);
+        put("phone-drawn.png", 390, 7);
+        put("drawn-copy.png", 390, 7);
+        put("desktop-drawn.png", 1280, 8);
+        put("foreman-from-user/kept/phone.png", 390, 9);
+        put("old/phone.png", 390, 10);
+        let old = std::fs::File::options()
+            .write(true)
+            .open(work.join("old/phone.png"))
+            .unwrap();
+        old.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+        let drawn = work.parent().unwrap().join("drawn");
+        std::fs::create_dir_all(&drawn).unwrap();
+        for f in ["phone-drawn.png", "desktop-drawn.png"] {
+            std::fs::write(drawn.join(f), std::fs::read(work.join(f)).unwrap()).unwrap();
+        }
+        o.opened_at = Some(opened - 1_000);
+        let brief = serde_json::json!({"title": "t", "mockup": {"n": 1, "dir": drawn}});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+    })
+}
+
+fn names(f: &Finish) -> Vec<&str> {
+    f.mockup_files.iter().map(|m| m.name.as_str()).collect()
+}
+
+/// 改完的畫面：一列一種不收的，都當沒交、請 AI 補一次；補了還少算沒做完（不是不過，不退回實作），原因是給使用者看的話。
+#[test]
+fn ui_shots_that_do_not_count_stop_the_step() {
+    let (f, asked) = shot("shots-ok", &["phone.png", "Desktop.PNG"], &[]);
+    assert_eq!(
+        (f.outcome.clone(), asked.as_str()),
+        (Outcome::Passed { children: None }, "")
+    );
+    assert_eq!(
+        names(&f),
+        ["phone.png", "Desktop.PNG"],
+        "檔名不分大小寫、高解析度手機圖也算"
+    );
+
+    const PHONE: &str = "手機寬度那張";
+    const DESKTOP: &str = "桌機寬度那張";
+    const BOTH: &str = "手機與桌機寬度各一張";
+    let cases: [(&str, &[&str], &str, &str); 9] = [
+        ("none", &[], "手機寬度那張（檔名要有 phone", BOTH),
+        (
+            "one",
+            &["Desktop.PNG"],
+            "手機寬度那張（檔名要有 phone",
+            PHONE,
+        ),
+        (
+            "wide",
+            &["phone.png"],
+            "手機那張寬 1081，桌機要比它寬",
+            DESKTOP,
+        ),
+        (
+            "same",
+            &["phone.png", "desktop-same.png"],
+            "沒有比桌機那張窄",
+            PHONE,
+        ),
+        (
+            "small",
+            &["phone.png", "desktop-small.png"],
+            "只有 999 像素寬",
+            DESKTOP,
+        ),
+        (
+            "both-names",
+            &["phone-desktop.png", "Desktop.PNG"],
+            "檔名看不出是手機還是桌機",
+            PHONE,
+        ),
+        (
+            "no-name",
+            &["page.png", "Desktop.PNG"],
+            "檔名看不出是手機還是桌機",
+            PHONE,
+        ),
+        (
+            "given",
+            &["foreman-from-user/kept/phone.png", "Desktop.PNG"],
+            "給你參考的舊圖",
+            PHONE,
+        ),
+        (
+            "old",
+            &["old/phone.png", "Desktop.PNG"],
+            "這一步開始之前就有的檔",
+            PHONE,
+        ),
+    ];
+    for (name, list, ask, short) in cases {
+        let (f, asked) = shot(&format!("shots-{name}"), list, list);
+        assert!(asked.contains(ask), "{name}：{asked}");
+        assert!(
+            asked.contains("did 第一句再寫一次為什麼拍不到"),
+            "{name}：{asked}"
+        );
+        let Outcome::Broken { reason } = &f.outcome else {
+            panic!("{name} 該算沒做完：{:?}", f.outcome);
+        };
+        assert!(
+            reason.starts_with(&format!("少了改完的畫面：{short}")),
+            "{name}：{reason}"
+        );
+        assert!(f.mockup_files.is_empty(), "{name}");
+    }
+}
+
+/// 直接拿示意圖來交：第一輪請它重拍；重拍後還是一模一樣就收（畫面真的做得跟示意圖一樣）。
+#[test]
+fn ui_shots_same_as_the_drawing_are_taken_once_more() {
+    let list = ["phone-drawn.png", "desktop-drawn.png"];
+    let (f, asked) = shot("shots-drawn", &list, &list);
+    assert!(asked.contains("跟示意圖是同一張"), "{asked}");
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert_eq!(names(&f), list);
+}
+
+/// 檔名也不對的那張：改了名再交是同一張，擋過一次了，收。
+#[test]
+fn ui_shots_same_as_the_drawing_count_after_a_rename() {
+    let (f, asked) = shot(
+        "shots-renamed",
+        &["drawn-copy.png", "Desktop.PNG"],
+        &["phone-drawn.png"],
+    );
+    assert!(
+        asked.contains("跟示意圖是同一張") && asked.contains("檔名要有 phone"),
+        "{asked}"
+    );
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert_eq!(names(&f), ["Desktop.PNG", "phone-drawn.png"]);
+}
+
+/// 補交時才第一次拿示意圖來充數的照擋：它還沒重拍過。
+#[test]
+fn ui_shots_drawing_first_handed_in_when_asked_again_does_not_count() {
+    let (f, _) = shot("shots-late-drawn", &["Desktop.PNG"], &["phone-drawn.png"]);
+    assert!(
+        matches!(f.outcome, Outcome::Broken { .. }),
+        "{:?}",
+        f.outcome
+    );
+}
+
+/// 先交桌機、補的時候只交手機：算交齊，兩張都在；第一輪沒收的那張不會跟著回來。
+#[test]
+fn ui_shots_from_both_rounds_count() {
+    let (f, _) = shot(
+        "shots-two",
+        &["Desktop.PNG", "old/phone.png"],
+        &["phone.png"],
+    );
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert_eq!(names(&f), ["Desktop.PNG", "phone.png"]);
+}
+
+/// 拍不到的原因是拍的 AI 說的那句，接在少了哪張後面。
+#[test]
+fn ui_shots_reason_carries_what_the_ai_said() {
+    let did = r#""files_said":{"did":"這一頁是手機 App 的，打不開","files":[]}"#;
+    let say = format!(r#"{{"type":"result","outcome":{{"kind":"passed"}},{did},"form":{{}}}}"#);
+    let (f, _) = worked_with("shots-did", &["shots"], "{}", "{}", true, |o| {
+        o.ai.argv = sh(&format!(
+            r#"printf '{{"type":"session","id":"%s"}}\n' "$1"; IFS= read -r line; echo '{say}'; cat > /dev/null"#
+        ));
+    });
+    let want = "少了改完的畫面：手機與桌機寬度各一張\n拍的 AI 說：這一頁是手機 App 的，打不開";
+    assert_eq!(
+        f.outcome,
+        Outcome::Broken {
+            reason: want.to_string()
+        }
+    );
+}

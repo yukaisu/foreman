@@ -17,6 +17,9 @@
 //! 結果表讀不懂（哪一格不合格、沒附表）：也接回同一段對話請 AI 把整張表重交，跟補正共用那一輪；讀得懂的部分留著，
 //! 重交時漏掉的拿它補。還是讀不懂、或沒有對話編號，算沒做完、原因逐條寫哪一格。
 //!
+//! 交的完成條件寫了提交編號（`pinned_ids`）：也用那一輪請 AI 改寫。只為這件事多問、那一輪又沒交好（`worse`），
+//! 就換回第一輪那份，拿它的清單再對一次實際改動；改完還有編號照收。
+//!
 //! 連不上 AI 的伺服器（斷線、伺服器出錯，`AiError::outage`）：等 `OUTAGE_WAIT`（回報照常），接回同一段對話請 AI 接著做，
 //! 一次執行只一次、不算在上面那一輪補正裡。不收回改動也不重記底：底是起第一個 AI 前記的，最後收一次就含前後兩次改的。
 //! 再斷、或還沒報對話編號就斷，算沒做完、原因寫連不上。額度、沒登入、接不回對話與沒見過的錯不等，照舊停下。
@@ -76,8 +79,11 @@ use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
 use crate::guard;
 use crate::guard::prints::{Keeper, Who, joined};
+use crate::run_limited::{self, Ran};
 use crate::store::said::Image;
 use crate::store::{JobId, Millis};
+use foreman_core::criteria::{commit_ids, problem};
+use foreman_core::said::SHOTS;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -607,7 +613,13 @@ pub fn main(dir: &Path) -> u8 {
     let mut round2 = false;
     let mut first_quote: Vec<String> = Vec::new();
     let mut first_form = FormSaid::default();
+    // 要交改完的畫面的格子：第一輪收下的那幾張（補正那輪照檔名合起來）。
+    let gives_shots = order.gives.iter().any(|g| g == SHOTS);
+    let mut first_shots: Vec<String> = Vec::new();
+    let mut retaken: Vec<String> = Vec::new();
     let mut first_crit = CriteriaSaid::default();
+    // 第一輪只有「完成條件寫了提交編號」這一個毛病時，整份留著：多問那一輪沒交好就用它。
+    let mut fine: Option<Round> = None;
     // 連不上伺服器時等多久；這次執行等過了沒。
     let outage_wait = (order.outage_wait_ms).map_or(OUTAGE_WAIT, Duration::from_millis);
     let mut waited = false;
@@ -846,11 +858,21 @@ pub fn main(dir: &Path) -> u8 {
         if !matches!(outcome, Outcome::Asking) {
             first_form.questions.clear();
         }
+        let sent_now = form.mockups.clone();
         form.fill_from(std::mem::take(&mut first_form));
+        // 改完的畫面兩輪照檔名合：先交桌機、補的時候只交手機也算交齊。上一輪沒收的不帶；同名用新的。
+        // 拿掉這段 tests/said_texts.rs 的 `ui_shots_from_both_rounds_count` 會紅。
+        if gives_shots && round2 {
+            let name = |p: &String| Path::new(p).file_name().map(std::ffi::OsStr::to_owned);
+            let old =
+                (first_shots.drain(..)).filter(|p| !sent_now.iter().any(|n| name(n) == name(p)));
+            form.mockups = old.collect();
+            form.mockups.extend(sent_now);
+        }
         // 逐條結果也沿用：題目說交過的不用再交，少交剩下的事而補正時多半只補那樣。
         crit.criteria = crit.criteria.or(first_crit.criteria.take());
         crit.check = crit.check.or(first_crit.check.take());
-        let unread = !problems.is_empty();
+        let mut unread = !problems.is_empty();
         let was = outcome.clone();
         // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
         let (outcome, ai, check) = wrap_up(
@@ -866,11 +888,38 @@ pub fn main(dir: &Path) -> u8 {
         if outcome != was {
             problems.clear();
         }
+        // 只為了提交編號才多問的那一輪沒交好：用第一輪那份，不能因為多問一句把本來過的弄停。
+        // 收不回改動、AI 改口說不過或要問你的，照它說的走；那一輪讀到你新說的話也不換回：換了那句就沒人照做。拿掉這段 tests/worker_criteria.rs 的
+        // `a_failed_rewrite_falls_back_to_the_first_answer` 會紅。
+        let (outcome, check) = match fine.take() {
+            Some(f)
+                if outcome == was
+                    && lock(&chat).heard_count() == f.heard
+                    && worse(&f, &outcome, &crit, &check) =>
+            {
+                problems.clear();
+                unread = false;
+                let what = "改寫完成條件那一輪沒交好，用改寫之前那份".to_string();
+                lock(&seen).said.again.push(what);
+                (files_said, crit, form) = (f.files_said, f.crit, f.form);
+                // 那一輪可能又動了檔：拿第一輪的清單再對一次現在的改動，不沿用第一輪對的結果。
+                let (said, ai) = (files_said.as_ref(), String::new());
+                let collector = collector.as_deref();
+                let (o, _, c) = wrap_up(dir, &order, &root, collector, f.outcome, said, ai);
+                (o, c)
+            }
+            _ => (outcome, check),
+        };
         // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
         let quote = quote_gaps(&order, &outcome, &crit);
+        // 交的完成條件把提交編號寫死了：別件先合進主分支就判不出來。只請 AI 改一次，改完還有照收（編號可能本來就是要講的）。
+        let pinned = pinned_ids(&order, &outcome, &crit);
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
-        let gave = gave::check(&order, &outcome, &form, &crit, work);
+        let gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
+        for note in &gave.notes {
+            step(dir, note);
+        }
         // 寫不進暫存處（磁碟滿、權限）：不請 AI 補，直接算沒做完（下面換掉結果）。
         // 第一輪讀不懂、對不上（改檔清單或抄的原文）或少交、AI 報過對話編號：接回同一段對話補正一輪。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
         if !round2
@@ -878,6 +927,7 @@ pub fn main(dir: &Path) -> u8 {
             && (check.verdict == Verdict::Gaps
                 || !quote.is_empty()
                 || !gave.short.is_empty()
+                || !pinned.is_empty()
                 || !problems.is_empty())
             && let Some(id) = &session
         {
@@ -885,7 +935,12 @@ pub fn main(dir: &Path) -> u8 {
                 let what = format!("結果讀不懂，請 AI 重交：{}", problems.join("；"));
                 lock(&seen).said.again.push(what);
             }
-            running = match resume(id, &fix_prompt(&check, &quote, &gave, &problems)) {
+            if !pinned.is_empty() {
+                let what = format!("完成條件寫了提交編號，請 AI 改寫：{}", pinned.join("；"));
+                lock(&seen).said.again.push(what);
+            }
+            let heard = lock(&chat).heard_count();
+            running = match resume(id, &fix_prompt(&check, &quote, &gave, &pinned, &problems)) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
                     beats.stop();
@@ -912,6 +967,22 @@ pub fn main(dir: &Path) -> u8 {
                 }
             };
             round2 = true;
+            retaken.clone_from(&gave.same_as_drawn);
+            if check.verdict != Verdict::Gaps
+                && quote.is_empty()
+                && gave.short.is_empty()
+                && problems.is_empty()
+                && problem(crit.criteria.as_deref().unwrap_or_default()).is_none()
+            {
+                fine = Some(Round {
+                    outcome,
+                    files_said,
+                    check: check.clone(),
+                    crit: crit.clone(),
+                    form: form.clone(),
+                    heard,
+                });
+            }
             // 第一輪有對清單（對上或對不上）就記著：補正那一輪的清單照同一套規矩判（`settle`），
             // 只為抄錯補正、補正那輪清單反而對不上或沒交，一樣算沒做完。沒對清單的格子兩輪都不對。
             if check.verdict != Verdict::NotChecked {
@@ -919,6 +990,7 @@ pub fn main(dir: &Path) -> u8 {
             }
             first_quote = quote;
             first_form = form;
+            first_shots = gave.shots;
             first_crit = crit;
             continue;
         }
@@ -957,6 +1029,10 @@ pub fn main(dir: &Path) -> u8 {
         // 還是少交：算不過（照步驟表的 `on_fail` 走；沒寫就停下等你），原因寫少了哪幾樣。排在前面兩種後面：
         // 那兩種是「交的東西對不起來」，要人看，不該再叫 AI 重寫一次。
         let outcome = match outcome {
+            // 少的是改完的畫面：停在這一格等你，〔重試〕只重拍。算不過會退回實作，把沒壞的程式重做一輪。
+            Outcome::Passed { .. } if gives_shots && !gave.short.is_empty() => Outcome::Broken {
+                reason: no_shots_say(&gave, files_said.as_ref()),
+            },
             Outcome::Passed { .. } if !gave.short.is_empty() => Outcome::Failed {
                 reason: format!(
                     "{}少了：{}",
@@ -1337,7 +1413,13 @@ fn unreadable(problems: &[String], again: bool, talk: bool) -> String {
 }
 
 /// 補正那一輪的題目：差在哪逐條，請 AI 補做或照實重交。`problems` 有值是結果表讀不懂：那時別的都沒得比，只請它重交整張。
-fn fix_prompt(check: &FilesCheck, quote: &[String], gave: &Gave, problems: &[String]) -> String {
+fn fix_prompt(
+    check: &FilesCheck,
+    quote: &[String],
+    gave: &Gave,
+    pinned: &[String],
+    problems: &[String],
+) -> String {
     let mut text = String::new();
     if !problems.is_empty() {
         text.push_str("你交的結果讀不懂，這一次不算：\n");
@@ -1374,8 +1456,33 @@ fn fix_prompt(check: &FilesCheck, quote: &[String], gave: &Gave, problems: &[Str
             text.push_str(&format!("- {what}\n"));
         }
         text.push_str("照題目「這一格要交的」補上；已經交過、沒列在上面的不用再交。\n");
+        if gave.no_shots.is_some() {
+            text.push_str("還是拍不到就不要拿別的圖頂替，did 第一句再寫一次為什麼拍不到。\n");
+        }
+    }
+    if !pinned.is_empty() {
+        text.push_str(&format!(
+            "你交的完成條件寫了提交編號：{}。\n\
+             從現在到開工，別件可能先合進主分支，那一顆就不是起點，到時判不出來。\
+             拿它當「開工前的版本」來比的，改成講「這件工作的改動」，例如「這件工作的改動只有 README.md 一個檔」。\n\
+             criteria 每一條都重交；全文裡同一條也改，全文整份重交。編號本來就是要講的東西（例如要還原那一次修改），照原樣重交。\n",
+            pinned.join("；")
+        ));
     }
     text.push_str("沒做完的補做，列錯的照實際重交一次結果；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n");
+    text
+}
+
+/// 補過一輪還是少了改完的畫面：給使用者看的原因，接上拍的 AI 怎麼說（拍不到的原因只有它知道）。
+/// 少的是別的（給你看的檔放錯）就寫少了什麼。
+fn no_shots_say(gave: &Gave, said: Option<&FilesSaid>) -> String {
+    let mut text = match &gave.no_shots {
+        Some(why) => why.clone(),
+        None => format!("少了：{}", gave.short_text()),
+    };
+    if let Some(did) = said.map(|s| s.did.trim()).filter(|d| !d.is_empty()) {
+        text.push_str(&format!("\n拍的 AI 說：{did}"));
+    }
     text
 }
 
@@ -1391,6 +1498,52 @@ fn quote_gaps(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<Stri
 
 /// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字。`claude-check` 靠它認出不是失手（`cmd_claude_check.rs` 的 `or_slip`）。
 pub const ALSO_NOT_COLLECTED: &str = "改動也取不回來";
+
+/// 交條件的格子說過、條件還沒鎖時，哪幾條寫了提交編號（`commit_ids`），一條一句。鎖住之後再交的只是建議，不查。
+fn pinned_ids(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<String> {
+    if !order.gives_criteria
+        || order.criteria.is_some()
+        || !matches!(outcome, Outcome::Passed { .. })
+    {
+        return Vec::new();
+    }
+    (crit.criteria.iter().flatten().enumerate())
+        .filter_map(|(k, item)| {
+            let mut ids = commit_ids(item);
+            ids.sort_unstable();
+            ids.dedup();
+            (!ids.is_empty()).then(|| format!("第 {} 條的 {}", k + 1, ids.join("、")))
+        })
+        .collect()
+}
+
+/// 一輪交的整份。
+struct Round {
+    outcome: Outcome,
+    files_said: Option<FilesSaid>,
+    check: FilesCheck,
+    crit: CriteriaSaid,
+    form: FormSaid,
+    /// 交的時候讀到你說的幾句話。
+    heard: usize,
+}
+
+/// 改寫完成條件那一輪比第一輪差、不能用：沒做完、條件不合格或變少、第一輪對過的改檔清單這輪沒交或對不上
+/// （可能只是列錯；換回後會拿第一輪的清單再對，真的動了檔照樣停）。
+fn worse(first: &Round, outcome: &Outcome, crit: &CriteriaSaid, check: &FilesCheck) -> bool {
+    let count = |c: &CriteriaSaid| c.criteria.as_ref().map_or(0, Vec::len);
+    match outcome {
+        Outcome::Broken { .. } => true,
+        Outcome::Passed { .. } => {
+            crit.criteria
+                .as_deref()
+                .is_some_and(|c| problem(c).is_some())
+                || count(crit) < count(&first.crit)
+                || (check.verdict != Verdict::Matched && first.check.verdict != Verdict::NotChecked)
+        }
+        _ => false,
+    }
+}
 
 /// 改動收不回來時結果改成什麼：一律沒做完，原因留著 AI 原本說的。
 fn not_collected(outcome: Outcome, why: &str) -> Outcome {
@@ -1537,42 +1690,17 @@ pub fn account_now(ai: &Launch, cwd: &Path, limit: Duration) -> Result<String, S
 }
 
 /// 跑讀帳號那串指令、收它印的。輸入接空的、錯誤輸出丟掉；不看結束碼（沒登入時 Claude Code 結束碼 1，照樣印讀得懂的 JSON）。
-/// 讀輸出在另一條執行緒：指令留下的孫程序握著輸出時，這裡照樣在時限到時離開。
+/// 時限到就砍它這一支、馬上回；印完了、只是還沒結束的照樣算讀到。它自己開的孫程序這裡不收：
+/// 工人交給系統起時，工人結束時系統整組收掉。
 fn run_account(mut cmd: Command, program: &str, limit: Duration) -> Result<String, String> {
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{program} 起不來：{e}"))?;
-    let (tx, rx) = mpsc::channel();
-    if let Some(mut stdout) = child.stdout.take() {
-        thread::spawn(move || {
-            let mut text = String::new();
-            let read = std::io::Read::read_to_string(&mut stdout, &mut text);
-            let _ = tx.send(read.map(|_| text));
-        });
-    }
-    let deadline = Instant::now() + limit;
-    let got = rx.recv_timeout(limit);
-    // 讀到結尾後再等它結束（同一個時限內）；時限到了強制砍它這一支。它自己開的孫程序這裡不收：
-    // 工人交給系統起時，工人結束時系統整組收掉。
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if got.is_ok() && Instant::now() < deadline => thread::sleep(WAIT_POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        }
-    }
-    match got {
-        Ok(Ok(text)) => Ok(text),
-        Ok(Err(e)) => Err(format!("讀不到它印的：{e}")),
-        Err(_) => Err(format!("{:.1} 秒內沒印完", limit.as_secs_f64())),
-    }
+    cmd.stderr(Stdio::null());
+    let stdout = match run_limited::run(cmd, None, Some(limit)) {
+        Ok(Ran::Done(out)) => Some(out.stdout),
+        Ok(Ran::TooLong { stdout, .. }) => stdout,
+        Err(e) => return Err(format!("{program} 起不來：{e}")),
+    };
+    let stdout = stdout.ok_or_else(|| format!("{:.1} 秒內沒印完", limit.as_secs_f64()))?;
+    String::from_utf8(stdout).map_err(|e| format!("讀不到它印的：{e}"))
 }
 
 /// `foreman-to-user/` 上次在哪一格哪一次進格清過（`j<工作>-base/to-user.json`，只有工人讀寫）。
@@ -1603,7 +1731,7 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
     }
     let wanted = order.brief.as_ref().and_then(|b| b.mockup.clone());
     if let Some(m) = wanted
-        && let Err(why) = put_from_user(&work, &m.dir)
+        && let Err(why) = put_from_user(&work, &m.dir, super::outputs::MOCKUPS)
     {
         step(dir, &format!("第 {} 版示意圖沒放進 AI 那份：{why}", m.n));
         if let Some(b) = &mut order.brief {
@@ -1617,6 +1745,17 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
             dir,
             &format!("{} 裡上一次的改動與檔沒刪掉：{why}", super::FROM_USER),
         );
+    }
+    // 最近一次拍的改完的畫面：同上，放不成題目就不提。
+    let shots = order.brief.as_ref().and_then(|b| b.shots.clone());
+    if let Some(s) = shots
+        && let Err(why) = put_from_user(&work, &s.dir, super::SHOTS_DIR)
+    {
+        step(dir, &format!("改完的畫面沒放進 AI 那份：{why}"));
+        drop_half(dir, &work, super::SHOTS_DIR);
+        if let Some(b) = &mut order.brief {
+            b.shots = None;
+        }
     }
     let changes = order.brief.as_ref().and_then(|b| b.changes.clone());
     if let Some(c) = changes {
@@ -1661,10 +1800,10 @@ fn from_user_dir(work: &Path, sub: &str) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-/// 刪掉上一次放的「這次的改動」與前面幾格的檔；一項刪不掉照樣試另一項，錯誤併在一起回。
+/// 刪掉上一次放的「這次的改動」、前面幾格的檔與改完的畫面；一項刪不掉照樣試另一項，錯誤併在一起回。
 /// 「一項刪不掉」沒有測試守：`remove_tree` 會先把權限改回來再刪，不用 root 做不出刪不掉的檔，靠審查。
 fn clear_looks(work: &Path) -> Result<(), String> {
-    let errs: Vec<String> = [super::CHANGES_FILE, super::GIVEN_DIR]
+    let errs: Vec<String> = [super::CHANGES_FILE, super::GIVEN_DIR, super::SHOTS_DIR]
         .into_iter()
         .filter_map(|sub| from_user_dir(work, sub).err())
         .collect();
@@ -1751,9 +1890,9 @@ fn clear_to_user(root: &Path, order: &Order, work: &Path) -> Result<(), String> 
         .map_err(|e| format!("寫不進 {}：{e}", base.join(CLEARED_FILE).display()))
 }
 
-/// 把 `from` 底下的圖複製進 AI 那份的 `foreman-from-user/mockups/`（先清空）。`from` 不在或沒有圖回錯。
-fn put_from_user(work: &Path, from: &Path) -> Result<(), String> {
-    let to = from_user_dir(work, super::outputs::MOCKUPS)?;
+/// 把 `from` 底下的圖複製進 AI 那份的 `foreman-from-user/<sub>/`（先清空）。`from` 不在或沒有圖回錯。
+fn put_from_user(work: &Path, from: &Path, sub: &str) -> Result<(), String> {
+    let to = from_user_dir(work, sub)?;
     let entries = std::fs::read_dir(from).map_err(|e| format!("{} 讀不到：{e}", from.display()))?;
     let mut n = 0;
     std::fs::create_dir_all(&to).map_err(|e| format!("建不了 {}：{e}", to.display()))?;
@@ -1969,7 +2108,7 @@ fn answer_ask(
         }
         None => guard::answer(guard::rules::RULES, ask, &g.ctx),
     };
-    let mut line = guard::AskLine::of(ask, &verdict);
+    let line = guard::AskLine::of(ask, &verdict);
     #[cfg(debug_assertions)]
     if let Some(rule) = match g.fault {
         // 開發建置的故障：故障放在回答這一步（不放判斷那一層），才驗得到 Claude Code 的「出錯就擋」。
@@ -1981,6 +2120,7 @@ fn answer_ask(
         // 這一種在註冊那一步就出錯（`claude.rs` 的 `hello`），真的收到詢問時照常回答。
         Some(guard::Fault::NoHello) | None => None,
     } {
+        let mut line = line;
         line.verdict = "deny".to_string();
         line.layer = Some(guard::Layer::List);
         line.rule = Some(rule.to_string());

@@ -58,6 +58,8 @@ pub struct Extra {
     said: BTreeMap<String, String>,
     pub how: Option<Vec<String>>,
     pub mockup: Option<(i64, Vec<Image>)>,
+    /// 最近一次拍的改完的畫面。
+    pub shots: Option<(i64, Vec<Image>)>,
     /// 還沒答的題各有哪些選項，鍵是題目編號；讀壞的那題是空的。
     pub choices: BTreeMap<i64, Vec<Choice>>,
     pub judged: Option<Judged>,
@@ -67,7 +69,7 @@ pub struct Extra {
 }
 
 /// 畫面要的每一句，與提醒裡怎麼叫它：頁頂是給人看的，不寫資料檔裡的英文名。
-/// 刪掉的測試不在這裡，畫面沒有要；其他要跟 `said::LINE_NAMES` 一樣（`tests/web_data.rs` 比）。
+/// 刪掉的測試、「要不要先給你看」不在這裡，畫面沒有要（後面那句帶在停在合併的原因裡）；其他要跟 `said::LINE_NAMES` 一樣（`tests/web_data.rs` 比）。
 pub const LABELS: &[(&str, &str)] = &[
     ("asks", "在問什麼"),
     ("want", "你要的"),
@@ -111,10 +113,14 @@ impl Extra {
                 note(label, value, &why, *at);
             }
         }
-        if let Some(m) = &side.mockup {
+        for (row, what, to) in [
+            (&side.mockup, "示意圖", &mut x.mockup),
+            (&side.shots, "改完的畫面", &mut x.shots),
+        ] {
+            let Some(m) = row else { continue };
             match images(&m.images) {
-                Ok(list) => x.mockup = Some((m.n, list)),
-                Err(why) => note("示意圖", &m.images, &why, m.at),
+                Ok(list) => *to = Some((m.n, list)),
+                Err(why) => note(what, &m.images, &why, m.at),
             }
         }
         for q in &side.questions {
@@ -125,7 +131,7 @@ impl Extra {
             });
             x.choices.insert(q.id, choices);
         }
-        if let Some((raw, at)) = &side.judged {
+        if let Some((raw, at, _)) = &side.judged {
             match json(raw) {
                 Ok(j) => x.judged = Some(j),
                 Err(why) => note("完成條件逐條結果", raw, &why, *at),

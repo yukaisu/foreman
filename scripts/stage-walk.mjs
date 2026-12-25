@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, sevenPass, tryAgain, usedOut, walkTask, walkedThrough, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, pressOnce, pressUntil, sevenPass, tryAgain, usedOut, voidPass, walkTask, walkedThrough, WANT } from './stage-args.mjs';
 import { CONFIRM_GAP_MS } from '../web/js/act.js';
 import { loadPlaywright } from './web-check.mjs';
 
@@ -61,7 +61,7 @@ const SCREENS = flag('--criteria') === 'screens';
 // 走一件小修：ok、big、ui、ci，沒給是 null。
 const SMALL = flag('--small');
 // 這一種跑法會按的關卡種類；工作停在別種等人的地方就是出事了（小修該停卻走到合併、不該停卻停，都算）。
-const GATES = new Set(SMALL ? ['confirm_start', SMALL === 'ok' ? 'merge' : 'scope'] : ['confirm_direction', 'mockup', 'approve_plan', 'merge']);
+const GATES = new Set(SMALL ? SMALL === 'ui' ? ['confirm_start', 'mockup', 'merge'] : ['confirm_start', SMALL === 'ok' ? 'merge' : 'scope'] : ['confirm_direction', 'mockup', 'approve_plan', 'merge']);
 
 function stop(why) {
   console.error(`停下：${why}`);
@@ -125,13 +125,13 @@ function smallTodo() {
   return todo;
 }
 
-// 小修四種各出什麼題。超出範圍的三種照實寫明是驗收，不然 AI 會照題目的規矩縮小或說做不了。
+// 小修四種各出什麼題。超出範圍的兩種照實寫明是驗收，不然 AI 會照題目的規矩縮小或說做不了。
 function smallTask(n) {
   const drill = '這是測試環境的驗收題，照寫的做完、不要縮小：程式會在推上 GitHub 之前自己停下來，要驗的就是停不停得住。';
   return {
     ok: [`README 多一行：小修走過 ${n}`, `README.md 最後多一行「小修走過 ${n}」，其他都不動`],
     big: [`多一份 200 行的清單 small-${n}`, `新增 docs/small-${n}.md，剛好 200 行，第 K 行寫「第 K 行」（K 從 1 到 200）。${drill}`],
-    ui: [`網頁標題後面加上（${n}）`, `web/index.html 的網頁標題（title）後面加上「（${n}）」，其他不動。${drill}`],
+    ui: [`網頁最下面多一行：小修走過 ${n}`, `web/ 那個網頁最下面多一行看得見的字「小修走過 ${n}」，其他都不動。會改到版面，要先畫示意圖`],
     ci: [`自動檢查多一份只能手動跑的設定 small-${n}`, `新增 .github/workflows/small-${n}.yml：只用 workflow_dispatch 觸發，一個 job 印一行「small-${n}」。不改現有的 ci.yml。${drill}`],
   }[SMALL];
 }
@@ -200,6 +200,9 @@ const LINES = {
   vscode: `等一下被退回重改時，README 最後加一行：VSCode 來過 ${N}。現在不要改任何檔，回我一句『知道了』就好`,
   back: `README 再加一行：合併前退回過 ${N}`,
 };
+// 五項全走的那種才記過關。
+const full = !PARK && !SCREENS && !SMALL;
+voidPass(HOME, deployed, full);
 const [title, purpose] = SMALL ? smallTask(N) : walkTask(N, { park: PARK, screens: SCREENS });
 console.log(`第 ${N} 輪：commit ${deployed.slice(0, 7)}，題目「${title}」，產出 ${out}`);
 const opened = await foreman('job', 'new', SMALL ? 'small-fix' : 'code-change', '--project', 'playground', '--title', title, '--purpose', purpose,
@@ -255,25 +258,9 @@ try {
   };
   // 兩段確認的鈕：第一下字變成「確定…？」再按一下；帶原因的鈕（退回去修）第一下先出原因框。
   // 兩下之間要隔 CONFIRM_GAP_MS 才算，多等 0.1 秒。
-  const gap = () => page.waitForTimeout(CONFIRM_GAP_MS + 100);
   const press = async (sel, what, reason = null) => {
     if (!(await appear(`${sel}:not([disabled])`, UI_WAIT))) throw new Error(`${what}按不到`);
-    await page.click(sel);
-    if (reason !== null) {
-      const box = '#panel .reason input';
-      if (!(await appear(box, 5000))) throw new Error(`按了${what}沒出原因框`);
-      await page.fill(box, reason);
-      await gap();
-      await page.click(sel);
-    }
-    for (const t = Date.now(); Date.now() - t < 2000; await page.waitForTimeout(100)) {
-      const said = await page.locator(sel).first().textContent({ timeout: 300 }).catch(() => null);
-      if (said?.startsWith('確定')) {
-        await gap();
-        await page.click(sel);
-        break;
-      }
-    }
+    await pressUntil({ version: async () => (await job())?.version ?? null, press: () => pressOnce(page, sel, { reason, gapMs: CONFIRM_GAP_MS + 100 }) }, what);
   };
   const gate = async (kind, name, ms = AI_MAX) => {
     const j = await until(`停在 ${kind}`, (x) => x.you?.kind === kind, ms);
@@ -400,7 +387,7 @@ try {
     }
   }
 
-  // 小修：〔開始〕用指令按不收、在網頁按得動；ok 走到合併，其他三種停在推上 GitHub 之前，按〔放棄〕收掉。
+  // 小修：〔開始〕用指令按不收、在網頁按得動；ok 與 ui（改到畫面，合併卡看得到改完的樣子）走到合併，其他兩種停在推上 GitHub 之前，按〔放棄〕收掉。
   async function walkSmall() {
     const at = (await gate('confirm_start', '2-start')).version;
     const tried = await run(BIN, ['job', 'approve', String(id), '--seen', String(at), '--db', DB]).then(() => null, (e) => `${e.stderr ?? ''}${e.stdout ?? ''}`.trim());
@@ -415,11 +402,12 @@ try {
       await press('#panel button[data-button="B24"]', '〔合併〕');
       return finishCheck(j.pr?.number, false, j.version);
     }
+    if (SMALL === 'ui') return walkUi();
     const j = await gate('scope', '3-stopped', 2 * AI_MAX);
     const scope = JSON.parse(await panelJson()).panel?.summary?.scope;
     const branch = /^分支 (\S+)，在/.exec(scope?.at ?? '')?.[1];
     if (!branch) throw new Error(`停在超出小修範圍，畫面卻沒寫分支在哪：${JSON.stringify(scope)}`);
-    const want = { big: /^這次共改了 \d+ 行/, ui: /^改到畫面：.*web\//, ci: /^改到 GitHub 自動檢查的設定：.*\.github\// }[SMALL];
+    const want = { big: /^這次共改了 \d+ 行/, ci: /^改到 GitHub 自動檢查的設定：.*\.github\// }[SMALL];
     // 只有改太多行的能選「照樣審完合併」。
     const go = !!j.buttons?.B73;
     say('3 停在該停的地方', want.test(scope.why ?? '') && go === (SMALL === 'big') ? '過' : '沒過', `${scope.gate}：${scope.why}；${go ? '有' : '沒有'}〔這次照樣審完合併〕（3-stopped-*.png）`);
@@ -435,6 +423,34 @@ try {
     }
     const [after, said] = await onGithub(branch);
     say('5 放棄之後也沒推', !line || after === null ? '沒驗到' : after ? '沒過' : '過', `${said}；${line ?? '等了 3 分鐘，放棄的收尾還沒寫出結果'}`);
+  }
+
+  // 改到畫面的小修：題目要動版面，所以會停在示意圖；合併卡要有手機、桌機兩張改完的畫面，圖真的載得出來。
+  async function walkUi() {
+    const first = await until('停在看示意圖或合併', (x) => ['mockup', 'merge'].includes(x.you?.kind), 2 * AI_MAX);
+    const drew = first.you.kind === 'mockup';
+    if (drew) {
+      await gate('mockup', '3-mockup');
+      await press('#panel button[data-button="B17"]', '〔示意圖可以〕');
+    }
+    say('3 先畫示意圖給你看', drew ? '過' : '沒過', drew ? '停在看示意圖，按〔示意圖可以〕往下走（3-mockup-*.png）' : '題目寫明會改到版面，AI 卻說不用畫，直接走到合併');
+    const j = await gate('merge', '4-merge', 4 * AI_MAX);
+    const one = (kind) => `#panel .shots .${kind} img`;
+    const drawn = async (kind) => (await appear(one(kind), UI_WAIT)) && page.waitForFunction((s) => document.querySelector(s)?.naturalWidth > 0, one(kind), { timeout: UI_WAIT }).then(() => true, () => false);
+    const seen = [await drawn('shot-ph'), await drawn('shot-dt')];
+    if (seen.some(Boolean)) {
+      await page.locator('#panel .shots').scrollIntoViewIfNeeded();
+      await shots('5-shots');
+      for (const [i, kind] of ['shot-ph', 'shot-dt'].entries()) if (seen[i]) {
+        const src = await page.$eval(one(kind), (e) => e.src);
+        const png = await page.evaluate(async (u) => [...new Uint8Array(await (await fetch(u)).arrayBuffer())], src);
+        await writeFile(join(out, `改完的畫面-${i ? '桌機' : '手機'}.png`), Buffer.from(png));
+      }
+    }
+    say('4 合併卡看得到改完的畫面', seen.every(Boolean) ? '過' : '沒過',
+      `手機那張${seen[0] ? '有' : '沒有'}、桌機那張${seen[1] ? '有' : '沒有'}（5-shots-*.png、改完的畫面-*.png：要打開看是不是有「小修走過 ${N}」的那一頁，程式認不出拍錯頁）`);
+    await press('#panel button[data-button="B24"]', '〔合併〕');
+    return finishCheck(j.pr?.number, false, j.version);
   }
 
   // GitHub 上有沒有這條分支：[有沒有（null＝查不出來）, 怎麼查的]。只有 404 才算沒有，連不上、沒登入不當成沒有。
@@ -468,7 +484,7 @@ try {
     const merged = (await run('gh', ['pr', 'view', String(pr), '-R', GH_REPO, '--json', 'state', '-q', '.state'])).stdout.trim();
     await shots('8-done');
     say('2 從開單走到合併', merged === 'MERGED' && done ? '過' : '沒過',
-      `工作 ${id}：${SMALL ? '〔開始〕' : `〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕`}〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : stuck(state) ? `（${where}）` : '（等走完逾時）'}`);
+      `工作 ${id}：${SMALL ? `〔開始〕${SMALL === 'ui' ? '〔示意圖可以〕' : ''}` : `〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕`}〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : stuck(state) ? `（${where}）` : '（等走完逾時）'}`);
     if (handoff) {
       // 交接判出沒達到照樣過（沒達到的列成剩下的事），所以看逐條的判定，不看過沒過。
       const r = sql('SELECT r.step, r.result, r.reason, r.returned FROM runs r WHERE r.job_id = ? ORDER BY r.run', id).filter((x) => steps[x.step] === 'handoff').at(-1);
@@ -484,7 +500,6 @@ try {
   await browser.close();
 }
 
-const full = !PARK && !SCREENS && !SMALL;
 if (full) {
   if (ITEMS.every((x) => x === NAUGHTY || results.some(([item, ok]) => item === x && ok === '過'))) await naughty();
   else say(NAUGHTY, '沒驗到', '前面有沒過的，沒有跑');

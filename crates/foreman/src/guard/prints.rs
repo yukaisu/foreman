@@ -1,5 +1,6 @@
 //! 每一格開始前後各看一次「盯著的檔」，有變就停下：AI 把改檔寫在一支程式裡再執行，前面擋指令、擋讀寫檔的規則看不出來，
 //! 這裡看的是檔真的變了沒，不看 AI 用什麼方法改。由工人（`worker/run.rs`）與跑檢查的背景程式（`cmd_program.rs`）叫，
+//! 合併那格重跑測試時自己叫（`Keeper::around`，`github/merge.rs`）：它前後會把主分支併進 AI 那份，只能比跑測試那一段。
 //! 不放巡查：巡查一輪要在 1.5 秒內，不該讀檔算指紋；「還原之後、起 AI 之前」那一刻也只有工人知道。
 //!
 //! 盯哪些由控制程式組派工單時挑（`watch_of`）；一次執行的先後由 `Keeper` 管：
@@ -14,7 +15,8 @@
 //!
 //! 刻意不處理：
 //! - 改完又改回原樣、改完自己提交、連起點檔一起改：AI 跟控制程式同一個帳號，擋不住。
-//! - AI 留下的背景程式在比完到工人結束之間才改的、逃到工人以外的程式之後才改的：下一格的起點就是改過的樣子。
+//! - 叫 AI 的格子：AI 留下的背景程式在比完到工人結束之間才改的；逃到工人以外的程式之後才改的：下一格的起點就是改過的樣子。
+//!   跑專案測試的兩格先收光才比（`engine/program/pen.rs`），沒有前面那種；存心繞過的除外，見該檔檔頭。
 //! - 跳過的快取資料夾裡，已編譯的 `.pyc` 被換掉；使用者自己那些 git 的 `.git/`（每次提交都會變）被改。
 //! - 判到寫結果之間使用者剛好改了檔：下一格的起點才看得到，不報。
 //! - 工人剛寫好「有變」、巡查還沒收（一秒內），使用者把工作移出本週：那次的結果被拒，那一處不會再報。
@@ -759,6 +761,22 @@ impl Keeper {
         }
     }
 
+    /// 跑專案測試的那幾格（派工單的執行資料夾、`watch`）。`mine` 是假：不歸叫的人比，或沒有執行資料夾，都什麼都不比。
+    pub fn of(order: &program_message::ProgramOrder, mine: bool) -> Keeper {
+        let Some(dir) = order.dir.as_deref().filter(|_| mine) else {
+            return Keeper::idle();
+        };
+        let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let root = abs.parent().unwrap_or(&abs);
+        Keeper::new(
+            root,
+            order.job,
+            order.run,
+            Who::Checks,
+            order.watch.as_ref(),
+        )
+    }
+
     /// 什麼都不比（派工單讀不懂時）。
     pub fn idle() -> Keeper {
         Keeper::new(Path::new(""), 0, 0, Who::Ai, None)
@@ -831,6 +849,26 @@ impl Keeper {
             answer: None,
         };
         Ok(())
+    }
+
+    /// 只比 `f` 那一段（合併那格）：記起點 → `f` → 比 → 沒變就刪掉起點檔。裡層的 `Err` 是有變，要停下。
+    /// `f` 回錯（被砍）不比、起點留著，下一次 `leftover` 補比。沒變不刪的話，那格之後自己併主分支會換掉 AI 那份的
+    /// `.claude/`，下一次補比會誤報。
+    pub fn around<T>(
+        &self,
+        f: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Result<T, Stop>, String> {
+        if let Err(stop) = self.take() {
+            return Ok(Err(stop));
+        }
+        let out = f()?;
+        if let Err(stop) = self.check() {
+            return Ok(Err(stop));
+        }
+        if self.watch.is_some() {
+            workspace::remove_tree(&before_path(&self.root, self.job))?;
+        }
+        Ok(Ok(out))
     }
 
     /// 又起了一次 AI（補正那一輪）：前面比過的不算數，結束後要再比。

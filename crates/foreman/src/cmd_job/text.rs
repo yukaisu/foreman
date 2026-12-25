@@ -256,6 +256,7 @@ pub fn skip(s: &Skip) -> String {
         Skip::CondFalse { fact } => format!("條件不成立（{fact}）"),
         Skip::NoChildren => "沒有子工作可開".into(),
         Skip::ApprovedBefore => "先前核准過，不再問".into(),
+        Skip::ByYou => "你按了跳過".into(),
     }
 }
 
@@ -425,6 +426,11 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             steps.name(*step)
         ),
         Note::RiskSet { from, to } => format!("風險從{}改成{}", risk(from), risk(to)),
+        // 〔做到好〕是按鈕，不是勾選框。
+        Note::Granted { what, on } if what == "through" => match on {
+            true => format!("按了{}", grant_name(what)),
+            false => format!("{}停了", grant_name(what)),
+        },
         Note::Granted { what, on } => {
             let did = if *on { "勾了" } else { "取消勾" };
             format!("{did}{}", grant_name(what))
@@ -467,11 +473,12 @@ pub fn note(n: &Note, steps: &Steps) -> String {
     }
 }
 
-/// 授權那格的按鈕字：`plan`、`merge` 寫成畫面上的勾選框，其他照原字（只有手改的資料會有）。
+/// 授權那格的按鈕字：`plan`、`merge`、`through` 寫成畫面上的字，其他照原字（只有手改的資料會有）。
 fn grant_name(what: &str) -> String {
     match what {
         "plan" => "〔計畫審過就直接做〕".into(),
         "merge" => "〔檢查過了就自己合〕".into(),
+        "through" => "〔做到好〕".into(),
         other => format!("授權 {other}"),
     }
 }

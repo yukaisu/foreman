@@ -48,7 +48,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     }
     clear_locks(&git_dir(control))?;
-    let Some(b) = branch(control)?.filter(|b| b.starts_with(PREFIX)) else {
+    let Some(b) = work_branch(control)? else {
         return Ok(broken(
             "控制程式那份沒有切在工作分支上：步驟表在推分支之前要有開分支那格（open-branch），不然會推到主分支",
         ));
@@ -103,6 +103,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         mark("push:pushed")?;
         Ok(Step::done(passed(None)))
     })
+}
+
+/// 控制程式那份現在切的工作分支；切在別條（主分支、測試自己開的）或沒切在分支上回 `None`。
+/// 推之前都要先認：照現在的分支名推，切在主分支上就會推進 GitHub 的主分支。推分支與合併（`merge.rs`）兩格共用。
+pub(super) fn work_branch(control: &Path) -> Result<Option<String>, String> {
+    Ok(branch(control)?.filter(|b| b.starts_with(PREFIX)))
 }
 
 /// 壓到一半的記號：壓之前的 HEAD（見檔頭）。

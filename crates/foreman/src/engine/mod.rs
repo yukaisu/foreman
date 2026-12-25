@@ -37,6 +37,7 @@
 //!   表沒寫 `timeout_min` 時，AI 格子用 `DEFAULT_AI_MIN`、背景做的程式格子用 `DEFAULT_PROGRAM_MIN`。
 //!   巡查隔了 30 秒以上才回來（剛起來、機器睡眠）的那一輪起，起點最早算到回來那一刻（`back_at`）：
 //!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
+//!   電腦擠的時候不算，最多多給一倍（`load.rs`）：每種格子都一樣，紀錄與停下的原因都寫得出來。
 //!   巡查裡當場做的程式格子，能被判逾時的只有對外動作一直出錯、每輪重試的；動作本身卡死會卡住整輪，判不到，
 //!   所以會跑久的動作一律標 `background`。
 //! - 這一輪自己寫進去的新要做的事，下一輪才領（清單在開頭列一次）。
@@ -58,6 +59,7 @@ pub mod program;
 pub(crate) mod upgrade;
 
 use crate::cmd_table::read_under;
+use crate::load::{Load, Slack};
 use crate::store::read::{Reader, WaitingParent};
 use crate::store::writer::Handle;
 use crate::store::{
@@ -94,7 +96,7 @@ pub const CLAIM_BUDGET: Duration = Duration::from_millis(300);
 /// 等 GitHub 檢查那種會等很久的由表自己寫。什麼時候調：有動作正常就要超過它、又不該每張表都寫時。
 pub const DEFAULT_PROGRAM_MIN: u32 = 30;
 
-/// AI 格子，步驟表沒寫 `timeout_min` 時最多做幾分鐘：卡住的 AI（例如一直重複跑同一個指令）最晚這時停下等你。
+/// AI 格子，步驟表沒寫 `timeout_min` 時最多做幾分鐘：卡住的 AI（例如一直重複跑同一個指令）最晚這時停下等你（電腦擠時最多多一倍）。
 /// 120 分鐘：2026-12-24 量這台機器上 AI 審查 886 次，扣掉中間停住的空檔最久約 39 分鐘，抓三倍；
 /// 砍到正常在做的比晚一點停更糟。會更久的格子由表自己寫。
 /// 什麼時候調：用控制程式做完 20 件真的工作後，拿最久的那一格重看一次。拿掉它 tests/engine_start.rs 沒寫時限那支會紅。
@@ -218,6 +220,9 @@ pub struct Report {
     pub unreadable: Vec<JobId>,
     /// 這一輪遇到的錯，一筆一句。
     pub errors: Vec<String>,
+    /// `errors` 裡處理要做的事那段遇到的（含做工人的那一塊交工人、叫停時記的）：有留到下一輪的（`deferred`）時，
+    /// 這一輪沒再出現可能只是沒輪到，不代表好了。
+    pub claim_errors: BTreeSet<String>,
     /// 子工作都結束、推往下走的大工作件數。
     pub pushed: u32,
     /// 從剩下的事自動開出來的工作。
@@ -232,10 +237,19 @@ pub struct Report {
     pub hand: Vec<(&'static str, u32, &'static str)>,
     /// 這一輪叫系統指令的（次數, 毫秒），由 `Hand::report_into` 填；沒有工人的那一塊是 0。
     pub sys: (u64, u64),
+    /// 這一輪花在哪（毫秒）：從開頭到處理完要做的事、做工人的那一塊收結果與看工人。其餘是整輪減這兩個。
+    pub claims_ms: u64,
+    pub hand_ms: u64,
     /// 這一輪等寫資料檔回覆的（次數, 毫秒）。所有寫入的複本合計，指令通道同時寫的也算進去。
     pub writes: (u64, u64),
     /// 等 10 秒的選擇到時送出了的，一筆一句（「網頁：〔併進〕到時送出 工作 12 → 成功（第 8 版）」）。
     pub fired: Vec<String>,
+    /// 電腦擠不擠跟上一輪不同種時才有值（只有百分比、原因變了不算）。
+    pub crowd: Option<Load>,
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// 一筆處理完的去向。
@@ -278,6 +292,12 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     claim_budget: Duration,
     /// 上一輪因為上限停下時，最後做的那一筆：這一輪從它後面開始。整輪做完是 `None`。
     resume_after: Option<EffectId>,
+    /// 怎麼看電腦擠不擠。沒設時永遠不擠。
+    look: Box<dyn Fn() -> Load + Send>,
+    /// 上一輪看到的。
+    load: Load,
+    /// 每次執行期間電腦擠了多久。
+    slack: Slack,
 }
 
 impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
@@ -298,7 +318,16 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             back_at: Millis::MIN,
             claim_budget: CLAIM_BUDGET,
             resume_after: None,
+            look: Box::new(|| Load::Free),
+            load: Load::Free,
+            slack: Slack::default(),
         }
+    }
+
+    /// 設怎麼看電腦擠不擠，每輪看一次。
+    pub fn with_crowd(mut self, look: impl Fn() -> Load + Send + 'static) -> Self {
+        self.look = Box::new(look);
+        self
     }
 
     /// 設 AI 做事的資料夾（改版工作的題目檔、答案檔放這裡）與工人的執行資料夾（要跟巡查派工用的同一個）。
@@ -339,8 +368,15 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             .is_none_or(|last| now.saturating_sub(last) > BACK_GAP)
         {
             self.back_at = now;
+            self.slack.forget_all();
         }
         self.last_tick = Some(now);
+        let load = (self.look)();
+        self.slack.see(now, matches!(load, Load::Crowded(_)));
+        if std::mem::discriminant(&load) != std::mem::discriminant(&self.load) {
+            report.crowd = Some(load.clone());
+        }
+        self.load = load;
         let mut rows = match self.reader.open_effects() {
             Ok(rows) => rows,
             Err(e) => {
@@ -414,6 +450,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         if !cut {
             self.resume_after = None;
         }
+        report.claim_errors = report.errors.iter().cloned().collect();
+        report.claims_ms = millis(began.elapsed());
         match self.reader.waiting_parents() {
             Ok(parents) => {
                 for p in parents {
@@ -422,7 +460,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             }
             Err(e) => report.errors.push(format!("列不出等子工作的工作：{e}")),
         }
+        let handing = Instant::now();
         self.hand.tick(now);
+        report.hand_ms = millis(handing.elapsed());
         self.hand.report_into(&mut report);
         // 停在收尾的：AI 做得了的剩事開成工作，一輪最多一件。
         self.open_leftovers(now, &mut report)?;
@@ -436,7 +476,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         let wrote_now = self.store.spent();
         report.writes = (
             wrote_now.0.saturating_sub(wrote.0),
-            u64::try_from(wrote_now.1.saturating_sub(wrote.1).as_millis()).unwrap_or(u64::MAX),
+            millis(wrote_now.1.saturating_sub(wrote.1)),
         );
         // 不等回覆：讓這一輪寫的在兩輪中間的空檔進磁碟，下一輪開頭那次多半不用等。
         self.store.flush_soon();
@@ -554,6 +594,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 return Ok(());
             }
         };
+        let open: BTreeSet<_> = runs.iter().map(|r| (r.job, r.run)).collect();
+        self.slack.keep(|run| open.contains(&run));
         if runs.is_empty() {
             return Ok(());
         }
@@ -608,14 +650,17 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 _ => continue,
             };
             let since = since.max(self.back_at);
-            if now.saturating_sub(since) < i64::from(limit).saturating_mul(60_000) {
+            let given = i64::from(limit).saturating_mul(60_000);
+            // 電腦擠的時候不算，最多多給一倍。拿掉它 tests/engine_start.rs「一直擠」那支會紅。
+            let slack = self.slack.of((r.job, r.run), given);
+            if now.saturating_sub(since) < given.saturating_add(slack) {
                 continue;
             }
             let act = Act::new(
                 r.job,
                 Event::Broken {
                     run: r.run,
-                    reason: format!("做超過時限 {limit} 分鐘"),
+                    reason: too_long(limit, slack),
                 },
                 Actor::Program,
             );
@@ -797,12 +842,17 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Err(e) => return Ok(Outcome::Retry(e.to_string())),
         };
         let own = readable.row.own_words();
+        let sets = match found.map(|s| &s.body) {
+            Some(Body::Program { sets, .. }) => sets.as_slice(),
+            _ => &[],
+        };
         let turn = program::Turn {
             job: row.job,
             id: &id,
             run,
             entry,
             script,
+            sets,
             gave: &gave,
             own: &own,
         };
@@ -822,6 +872,19 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         let act = Act::new(job, event, Actor::Program);
         outcome_of(job, self.store.apply(act).map(|_| ()))
     }
+}
+
+/// 做太久的原因。`slack` 是電腦擠、沒算進去的毫秒：不到 1 分鐘不提。
+fn too_long(limit: u32, slack: Millis) -> String {
+    let minutes = slack / 60_000;
+    let more = if minutes == 0 {
+        String::new()
+    } else if minutes >= i64::from(limit) {
+        format!("（電腦忙，已經多給 {minutes} 分鐘）")
+    } else {
+        format!("（電腦忙的 {minutes} 分鐘沒算進去）")
+    };
+    format!("做超過時限 {limit} 分鐘{more}")
 }
 
 /// 程式送給資料檔的寫入結果分去向（`send` 與改版那幾格共用）。

@@ -4,10 +4,10 @@
 
 use super::apply::{json_error, sql_int};
 use super::read::Reader;
-use super::{JobId, JobRow, Millis, StoreError};
+use super::{HistoryRow, JobId, JobRow, Millis, StoreError};
 use crate::taipei::morning;
 use foreman_core::decide::{Note, Skip};
-use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, lines_for};
+use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, CHECK_WORDS, Table};
 use rusqlite::{OptionalExtension, params};
@@ -213,6 +213,13 @@ pub struct Visit {
     pub skipped: Option<String>,
 }
 
+/// 見 `Reader::mockup_talk`。`by_you`：示意圖那關是使用者自己按過的（`false` 是〔做到好〕代過的）；還沒過是空的。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MockupTalk {
+    pub by_you: Option<bool>,
+    pub said: Vec<String>,
+}
+
 /// 前面一格交的，給後面那格的題目用。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Handed {
@@ -270,24 +277,13 @@ pub struct LineRow {
 impl Reader {
     /// 這件工作走過的每個格子，照名字。從歷史走一遍，遇到換版就換表；讀不回來的舊版那幾段認不出名字，略過。
     pub fn visits(&self, row: &JobRow) -> Result<BTreeMap<String, Visit>, StoreError> {
-        let history = self.history(row.id)?;
-        let first = history.iter().find_map(|h| match &h.note {
-            Note::TableSwitched { from, .. } => Some(from.as_str()),
-            _ => None,
-        });
-        let mut table = self.table_or_none(first.unwrap_or(&row.fingerprint))?;
         let mut out: BTreeMap<String, Visit> = BTreeMap::new();
-        for h in &history {
-            let step = match &h.note {
-                Note::TableSwitched { to, .. } => {
-                    table = self.table_or_none(to)?;
-                    continue;
-                }
-                Note::Entered { step, .. } | Note::Skipped { step, .. } => *step,
-                _ => continue,
+        self.each_note(row, |table, h| {
+            let (Note::Entered { step, .. } | Note::Skipped { step, .. }) = &h.note else {
+                return;
             };
-            let Some(s) = table.as_ref().and_then(|t| t.steps.get(step)) else {
-                continue;
+            let Some(s) = table.steps.get(*step) else {
+                return;
             };
             let visit = out.entry(s.id.clone()).or_default();
             match &h.note {
@@ -299,6 +295,7 @@ impl Reader {
                     visit.skipped = Some(match why {
                         Skip::NoChildren => "沒有要開的子工作".to_string(),
                         Skip::ApprovedBefore => "先前核准過，不再問".to_string(),
+                        Skip::ByYou => "你按了跳過".to_string(),
                         // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
                         Skip::CondFalse { fact } => (s.when.iter())
                             .filter(|c| c.fact == *fact)
@@ -309,7 +306,87 @@ impl Reader {
                 }
                 _ => {}
             }
+        })?;
+        Ok(out)
+    }
+
+    /// 歷史從頭走一遍，每一筆連同當時那份步驟表交給 `f`；換版那筆換表。讀不回來的舊版那幾段認不出格子，略過。
+    fn each_note(
+        &self,
+        row: &JobRow,
+        mut f: impl FnMut(&Table, &HistoryRow),
+    ) -> Result<(), StoreError> {
+        let history = self.history(row.id)?;
+        let first = history.iter().find_map(|h| match &h.note {
+            Note::TableSwitched { from, .. } => Some(from.as_str()),
+            _ => None,
+        });
+        let mut table = self.table_or_none(first.unwrap_or(&row.fingerprint))?;
+        for h in &history {
+            if let Note::TableSwitched { to, .. } = &h.note {
+                table = self.table_or_none(to)?;
+            } else if let Some(table) = &table {
+                f(table, h);
+            }
         }
+        Ok(())
+    }
+
+    /// 小修示意圖那關是不是使用者自己按過的，與他中途說過的話，照時間排。
+    ///
+    /// 從第一次走到畫示意圖（或拍改完的畫面）那格算起，到現在為止：各關退回時寫的、任何一格的 AI 讀到的〔對話〕、
+    /// 答 AI 問的題、改完成條件時動到的那幾條與原因。一格的 AI 讀了就算送到，之後的格子不會再收到，所以要由派工單印給實作與審程式；
+    /// 只收畫圖那段的話，後來改口的那句不在裡面，審程式會照舊的那句退回。題目到期照預設的不是他說的，不算。
+    /// 照格子的樣子認（交圖的 AI 格子、問 `mockup` 的關卡），不照名字：換版後名字可能不同。
+    pub fn mockup_talk(&self, row: &JobRow) -> Result<MockupTalk, StoreError> {
+        let pictures = |t: &Table, step: usize| {
+            (t.steps.get(step)).is_some_and(|s| {
+                matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == MOCKUP || g == SHOTS))
+            })
+        };
+        let gate = |t: &Table, step: usize| {
+            (t.steps.get(step))
+                .is_some_and(|s| matches!(&s.body, Body::Gate { ask: Some(a), .. } if a == MOCKUP))
+        };
+        let mut out = MockupTalk::default();
+        let mut said: Vec<(Millis, String)> = Vec::new();
+        let (mut from, mut by_grant) = (None, false);
+        let mut criteria: Vec<String> = Vec::new();
+        self.each_note(row, |table, h| match &h.note {
+            Note::Entered { step, run, .. } if from.is_none() && pictures(table, *step) => {
+                from = Some(*run);
+            }
+            Note::Rejected { note, .. } if from.is_some() => {
+                said.push((h.at, note.clone()));
+            }
+            Note::CriteriaLocked { items, .. } => criteria.clone_from(items),
+            // 改條件也是改主意：不照時間排進來，早先那句會蓋過他後來親手改的條件。
+            // 送來的一定是整份：只印他動到的那幾條，沒動的印了會反過來蓋掉他先前的意見。
+            Note::CriteriaChanged { items, why, .. } => {
+                let old = std::mem::replace(&mut criteria, items.clone());
+                if from.is_some() {
+                    said.push((h.at, criteria_edit(&old, items, why)));
+                }
+            }
+            Note::GrantPassed { step, .. } if gate(table, *step) => by_grant = true,
+            Note::Approved { step } if gate(table, *step) => {
+                out.by_you = Some(!std::mem::take(&mut by_grant));
+            }
+            Note::QuestionAnswered {
+                text, picked, how, ..
+            } if from.is_some() && how == "chosen" => {
+                said.push((h.at, format!("問「{text}」，答「{picked}」")));
+            }
+            _ => {}
+        })?;
+        for c in self.chat_of(row.id)? {
+            if c.who == "you" && c.run.zip(from).is_some_and(|(run, from)| run >= from) {
+                said.push((c.at, c.text));
+            }
+        }
+        // 同一毫秒的照上面的先後。
+        said.sort_by_key(|(at, _)| *at);
+        out.said = said.into_iter().map(|(_, text)| text).collect();
         Ok(out)
     }
 
@@ -508,4 +585,24 @@ impl Reader {
         };
         Ok(images.into_iter().map(|i| i.name).collect())
     }
+}
+
+/// 使用者改完成條件那次動到的：拿掉、加上哪幾條與原因。改一條的字就是拿掉舊的、加上新的；只換順序、或多寫少寫一條一樣的，兩種都沒有。
+fn criteria_edit(old: &[String], new: &[String], why: &str) -> String {
+    let only = |a: &[String], b: &[String], how: &str| {
+        let list: Vec<&str> = a
+            .iter()
+            .filter(|i| !b.contains(i))
+            .map(String::as_str)
+            .collect();
+        (!list.is_empty()).then(|| format!("{how}「{}」", list.join("」「")))
+    };
+    let parts: Vec<String> = [only(old, new, "拿掉"), only(new, old, "加上")]
+        .into_iter()
+        .flatten()
+        .collect();
+    if parts.is_empty() {
+        return format!("改了完成條件的順序或重複的條目，原因：{why}");
+    }
+    format!("改完成條件：{}，原因：{why}", parts.join("、"))
 }
