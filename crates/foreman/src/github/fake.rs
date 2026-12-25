@@ -238,6 +238,9 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
         ["pr", "edit", n, rest @ ..] => match find(s, repo, n) {
             Some(i) if flag(rest, "--body-file") == Some("-") => {
                 s.prs[i].body = input.to_string();
+                if let Some(title) = flag(rest, "--title") {
+                    s.prs[i].title = title.to_string();
+                }
                 let number = s.prs[i].number;
                 s.calls.push(format!("edited {number}"));
                 ok(format!("{}\n", url(repo, number)))
@@ -478,6 +481,7 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
         let v = match f {
             "number" => json!(p.number),
             "url" => json!(url(&p.repo, p.number)),
+            "title" => json!(p.title),
             "state" => json!(p.state),
             "headRefOid" => json!(head),
             "baseRefName" => json!(p.base),
@@ -546,6 +550,19 @@ fn sneak(remote: &Path, b: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// PR 只有一個提交時，那個提交的標題。
+fn only_commit(remote: &Path, base: &str, head: &str) -> Option<String> {
+    let out = Git::fake_remote(remote)
+        .args(["log", "--format=%s", &format!("{base}..{head}")])
+        .output()
+        .ok()
+        .filter(|o| o.code == 0)?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut subjects = text.lines();
+    let first = subjects.next()?.to_string();
+    subjects.next().is_none().then_some(first)
+}
+
 fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
     if s.prs[i].state != "OPEN" {
         let n = s.prs[i].number;
@@ -597,7 +614,15 @@ fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
         Ok(None) => return fail(1, "Pull request is not mergeable: merge conflict"),
         Err(e) => return fail(1, &e),
     };
-    let message = format!("{} (#{})", p.title, p.number);
+    // 沒帶 `--subject` 時照專案設定 `COMMIT_OR_PR_TITLE`：只有一個提交用那個提交的標題，不然用 PR 標題。
+    let message = match flag(rest, "--subject") {
+        Some(t) => t.to_string(),
+        None => format!(
+            "{} (#{})",
+            only_commit(remote, &base, &head).unwrap_or_else(|| p.title.clone()),
+            p.number
+        ),
+    };
     let made = Git::fake_remote(remote)
         .args(["commit-tree", &tree, "-p", &base, "-m", &message])
         .run()

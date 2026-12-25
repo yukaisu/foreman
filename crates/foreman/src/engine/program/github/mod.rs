@@ -1,5 +1,5 @@
 //! GitHub 那四個背景動作，一個動作一個檔：推分支（`push`）、開 PR（`open_pr`）、等 CI（`wait_ci`）、合併（`merge`）；
-//! PR 內文在 `body`（控制程式組好放進派工單）；
+//! PR 內文在 `body`（控制程式組好放進派工單），AI 寫的標題合不合專案的格式在 `title`；
 //! GitHub 沒開機器跑檢查時認不認這台電腦跑過的結果在 `local_pass`，合併那格要不要重跑也在那裡判、由 `merge` 跑。叫 `gh` 走 `crate::github::gh`，叫 git 走 `workspace/git.rs`。
 //!
 //! 被砍掉重來：四個都不靠流水帳，每次從頭查外面（遠端分支在哪一版、PR 開過沒、合過沒）再決定做什麼，
@@ -23,6 +23,7 @@ mod no_machine;
 pub mod open_pr;
 pub mod others;
 pub mod push;
+pub mod title;
 pub mod trouble;
 pub mod wait_ci;
 mod wait_conflict;

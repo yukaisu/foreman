@@ -16,7 +16,11 @@ use super::message::{
 };
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
+use crate::engine::program::github::title;
 use foreman_core::said::{HANDOFF, LEFTOVERS, MOCKUP, REVIEW, SHOTS, label, reviews};
+
+/// 交 PR 說明的那種文字。
+pub const PR: &str = "pr";
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
 /// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
@@ -407,6 +411,8 @@ fn push_gives(text: &mut String, order: &Order) {
             )
         } else if kind == LEFTOVERS {
             leftovers_text(order.brief.as_ref())
+        } else if let Some(t) = order.pr_title.as_ref().filter(|_| kind == PR) {
+            format!("- {}全文：放進 texts，kind 寫 {kind}\n{}", label(kind), title::ask(t.last.as_deref()))
         } else {
             format!("- {}全文：放進 texts，kind 寫 {kind}\n", label(kind))
         });

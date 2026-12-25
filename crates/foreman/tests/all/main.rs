@@ -198,6 +198,8 @@ mod outbound_scan;
 mod outbound_squash;
 #[path = "../power_loss.rs"]
 mod power_loss;
+#[path = "../pr_title.rs"]
+mod pr_title;
 #[path = "../practice_only.rs"]
 mod practice_only;
 #[path = "../program_background.rs"]

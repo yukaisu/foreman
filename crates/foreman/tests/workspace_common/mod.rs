@@ -126,6 +126,7 @@ impl Site {
             pick: None,
             ui_paths: None,
             lessons: None,
+            pr_title: None,
         }
     }
 
@@ -177,6 +178,7 @@ impl Site {
             }),
             outbound: Some(fake_gitleaks::spec(&self.gitleaks())),
             decoy: None,
+            said_title: None,
             dir: None,
             watch: None,
         }
@@ -267,6 +269,8 @@ impl Site {
             fake: Some(self.hub()),
             pr,
             body: (action == "open-pr").then(|| format!("工作 {job} 的內文 r{run}")),
+            title: None,
+            issue: None,
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
             carried_allowed: action == "merge",
             // 當成使用者看過現在這份 `.github/` 改動；要驗沒看過的，測試自己改這一欄。

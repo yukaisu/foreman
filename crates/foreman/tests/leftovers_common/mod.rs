@@ -69,6 +69,7 @@ pub fn project() -> Project {
         checks: None,
         ui_paths: None,
         lessons: None,
+        pr_title: None,
         pick: None,
     }
 }

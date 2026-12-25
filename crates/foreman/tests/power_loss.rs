@@ -528,6 +528,7 @@ fn tidy_worker_is_started_only_after_the_drop_is_on_disk() {
             pick: None,
             ui_paths: None,
             lessons: None,
+            pr_title: None,
         },
         By::Cli,
     )

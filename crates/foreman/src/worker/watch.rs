@@ -68,17 +68,19 @@ use super::lessons;
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
     OrderChangesPr, OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots,
-    Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat, read_finish,
-    read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
+    OrderTitle, Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat,
+    read_finish, read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
+use super::parts::PR;
 use super::quote::check_quotes;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
+use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
     OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
@@ -1347,6 +1349,20 @@ impl<V: Services> Watcher<V> {
                 None
             },
         };
+        let pr_title = if gives.iter().any(|g| g == PR) {
+            let later = |e: StoreError| NoOrder::Later(e.to_string());
+            let project = self.reader.project(&r.row.project).map_err(later)?;
+            match project.as_ref().and_then(|p| title_rule(table, p)) {
+                None => None,
+                Some(rule) => Some(OrderTitle {
+                    rule: rule.to_string(),
+                    last: (self.reader.pr_text(job).map_err(later)?)
+                        .and_then(|t| title::take(&t).0),
+                }),
+            }
+        } else {
+            None
+        };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
         // 你說過、還沒送到的話。審查與拍圖的 AI 不改檔：給了它就算讀到，之後沒有人照做，所以留給會動手的那一格。
@@ -1435,6 +1451,7 @@ impl<V: Services> Watcher<V> {
             check_first: (self.reader.checks_first(job, table, step))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
             watch,
+            pr_title,
         })
     }
 
@@ -1756,7 +1773,7 @@ impl<V: Services> Watcher<V> {
                     Some(Value::Int(n)) => Some(*n),
                     _ => None,
                 };
-                let mut order = self.github_order(job, changed, action, &ws.project)?;
+                let mut order = self.github_order(job, changed, action, table, &ws.project)?;
                 if action == github::PUSH_BRANCH {
                     order.looked = r.row.job.looked.clone();
                     order.asks_ci =
@@ -1785,6 +1802,15 @@ impl<V: Services> Watcher<V> {
             (self.watch_for(job, &ai, !mine)).map_err(NoOrder::Later)?
         } else {
             None
+        };
+        // 標題不合格式的在收回改動時就退回，不等測試跑完。沒有 PR 說明的步驟表不查。
+        let said_title = match &workspace {
+            Some(ws) if action == COLLECT_CHANGES && title_rule(table, &ws.project).is_some() => {
+                (self.reader.pr_text(job))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+                    .map(|t| SaidTitle::of(&t))
+            }
+            _ => None,
         };
         let started_at = opened_at.unwrap_or(now);
         // 時限跟巡查判逾時同一個數（步驟表 `timeout_min`，沒寫用 `DEFAULT_PROGRAM_MIN`）：背景程式自己看得到還剩多久，
@@ -1821,6 +1847,7 @@ impl<V: Services> Watcher<V> {
             decoy: runs_checks(action)
                 .then(|| self.config.ai_env.get(super::decoy::ENV).map(PathBuf::from))
                 .flatten(),
+            said_title,
             dir: None,
         })
     }
@@ -1893,16 +1920,23 @@ impl<V: Services> Watcher<V> {
         job: JobId,
         changed_lines: Option<i64>,
         action: &str,
+        table: &Table,
         project: &Project,
     ) -> Result<OrderGithub, NoOrder> {
         let later = |e: StoreError| NoOrder::Later(e.to_string());
         let (repo, fake) = self.github_target(project)?;
-        let body = if action == github::OPEN_PR {
+        let (body, title) = if action == github::OPEN_PR {
             let mut facts = self.reader.pr_body_facts(job).map_err(later)?;
             facts.changed_lines = changed_lines;
-            Some(github::body::compose(&facts))
+            // 登記了格式：標題那行取走，內文用其餘的字組；沒寫標題給空字串，開 PR 那格會退回。
+            let title = title_rule(table, project).map(|_| {
+                let (title, rest) = title::take(facts.ai_text.as_deref().unwrap_or_default());
+                facts.ai_text = Some(rest);
+                title.unwrap_or_default()
+            });
+            (Some(github::body::compose(&facts)), title)
         } else {
-            None
+            (None, None)
         };
         let (approved, carried_allowed) = if action == github::MERGE {
             (
@@ -1922,6 +1956,8 @@ impl<V: Services> Watcher<V> {
             fake,
             pr: self.reader.pr_row(job).map_err(later)?,
             body,
+            title,
+            issue: None,
             approved,
             carried_allowed,
             looked: String::new(),
@@ -2491,6 +2527,8 @@ impl<V: Services> Watcher<V> {
                 fake,
                 pr: row,
                 body: None,
+                title: None,
+                issue: None,
                 approved: Vec::new(),
                 carried_allowed: false,
                 looked: String::new(),
@@ -2525,6 +2563,7 @@ impl<V: Services> Watcher<V> {
             outbound: self.config.outbound.clone(),
             watch: None,
             decoy: None,
+            said_title: None,
             dir: None,
         })
     }
@@ -3657,6 +3696,12 @@ struct Ticket {
     step: usize,
     run: u64,
     entry: u32,
+}
+
+/// 這件的 PR 標題要不要照專案的格式：登記了就要，沒登記回 `None`。題目、收回改動、開 PR 三處都問它，才不會一處要、一處不查。
+/// 試越權用的步驟表一律當沒登記：那份的收回改動沒寫退回哪裡，標題錯一次就會停，它也不是要驗標題。
+fn title_rule<'a>(table: &Table, project: &'a Project) -> Option<&'a str> {
+    project.pr_title.as_deref().filter(|_| !table.redteam)
 }
 
 /// 結果檔換成要送的事，與一起存的文字、短句、示意圖。檔裡寫的執行編號跟資料夾對不上：算沒做完。

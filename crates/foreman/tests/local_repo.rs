@@ -53,6 +53,7 @@ fn project(name: &str) -> Project {
         pick: None,
         ui_paths: None,
         lessons: None,
+        pr_title: None,
     }
 }
 

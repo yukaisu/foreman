@@ -195,6 +195,19 @@ pub struct Order {
     /// 這一格前後要比的檔（`guard::prints`）。沒寫（舊版控制程式寫的、假 AI、升版檢查）不比。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
+    /// PR 標題要照專案登記的格式：交 PR 說明的格子、專案登記了才有，題目多幾行（`github/title.rs` 的 `ask`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_title: Option<OrderTitle>,
+}
+
+/// 派工單帶的 PR 標題規則。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderTitle {
+    /// 專案登記的格式名。
+    pub rule: String,
+    /// 這件工作上一份 PR 說明寫的標題；第一次沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
 }
 
 fn yes() -> bool {

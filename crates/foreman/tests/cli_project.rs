@@ -175,7 +175,7 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
         o.out,
         format!(
             "登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n\
-             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons 再登記一次\n{}",
+             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔、PR 標題的格式沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons、--pr-title 再登記一次\n{}",
             probing(2)
         )
     );
@@ -433,8 +433,71 @@ fn lessons_are_registered_kept_and_dropped() {
     std::fs::write(&real, "一\n").unwrap();
     assert_eq!(set(&["--lessons", kept]).code, Some(0));
     let o = set_at(alone, &["--branch", "trunk"]);
-    assert!(o.out.contains("教訓檔沒有沿用"), "{}{}", o.out, o.err);
+    assert!(
+        o.out.contains("教訓檔、PR 標題的格式沒有沿用"),
+        "{}{}",
+        o.out,
+        o.err
+    );
     assert_eq!(now(), "空", "換了位置不沿用");
+}
+
+/// PR 標題的格式：認得的才收、沒給沿用、換位置不沿用、清得掉、只改它不重查。
+#[test]
+fn the_pr_title_format_is_registered_kept_and_dropped() {
+    let s = site("pr-title");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let set_at = |path: &str, more: &[&str]| {
+        let mut args = vec!["project", "set", "demo", "--path", path, "--local"];
+        args.extend(["--branch", if path == repo { "main" } else { "trunk" }]);
+        args.extend(more);
+        s.run(&args)
+    };
+    let list = || s.run(&["project", "list"]).out;
+    let shown = "PR 標題的格式 type(範圍): 描述";
+
+    assert_eq!(set_at(repo, &[]).code, Some(0));
+    assert!(!list().contains("PR 標題的格式"), "{}", list());
+
+    let o = set_at(repo, &["--pr-title", "conventional"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(
+        o.out.contains("PR 標題的格式：type(範圍): 描述"),
+        "{}",
+        o.out
+    );
+    // 跑檢查要用的沒變：正在查的那件照用，不另開一件。
+    assert!(o.out.contains("正在查跑不跑得起來：工作 1"), "{}", o.out);
+    assert!(list().contains(shown), "{}", list());
+
+    for (more, why) in [
+        (
+            &["--pr-title", "gitmoji"][..],
+            "--pr-title 不認得「gitmoji」",
+        ),
+        (
+            &["--pr-title", "conventional", "--no-pr-title"][..],
+            "--pr-title 與 --no-pr-title 只能給一個",
+        ),
+    ] {
+        let o = set_at(repo, more);
+        assert_eq!(o.code, Some(2), "{}", o.out);
+        assert!(o.err.contains(why), "{}", o.err);
+    }
+
+    set_at(repo, &["--no-ui"]);
+    assert!(list().contains(shown), "沒給就沿用：{}", list());
+    set_at(repo, &["--no-pr-title"]);
+    assert!(!list().contains("PR 標題的格式"), "{}", list());
+    set_at(repo, &["--pr-title", "conventional"]);
+    let o = set_at(alone, &[]);
+    assert!(
+        o.out.contains("PR 標題的格式沒有沿用"),
+        "{}{}",
+        o.out,
+        o.err
+    );
+    assert!(!list().contains("PR 標題的格式"), "{}", list());
 }
 
 #[test]

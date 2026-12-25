@@ -12,6 +12,8 @@
 //!    （照取回那格的 `on_fail` 退回實作），列檔名與第幾行。
 //! 4. 存 AI 那份的內容（`workspace::snapshot`）；有帶不走的檔（超過 50 MB、特殊檔、另開的 repo）→ 不過，逐個列出，
 //!    照步驟表退給 AI 或停下等你。
+//!    派工單帶了 AI 寫的 PR 標題（專案登記過格式）而標題不合 → 也不過：這時還沒跑檢查，AI 只要重寫說明。
+//!    跟第 3 步的衝突記號、搬不了的檔一起錯時，原因接在一起一次講：退回的次數共用，分兩次講會白用掉一次。
 //! 5. 內容跟現在一樣（而且不是合到一半）就不提交，只把控制程式那份的檔對齊分支（上次可能被砍在推進分支之後、換檔之前）；不一樣：
 //!    `commit-tree` → 先記 `ai-head` 再推進分支 → 控制程式那份 `reset --hard`、`clean`（不清被忽略的，編譯結果留著）。先推進分支再記 `ai-head` 的話，被砍在中間下次會被第 3 步當成沒跟上。
 //!    合到一半時多帶 `merging` 當第二個上一個提交（內容跟現在一樣也照存：AI 全選這件的寫法也要記下主分支併進來了），推進之後才刪 `merging`。
@@ -25,6 +27,7 @@
 //!    有列 `ci_files` 的，`.github/` 不算進 `guarded`：推之前有一關給使用者看，推得上去的都看過了，合併時不為它再停。
 //!    這時交改動的指紋，有改到的另交給卡片看的內容（`ci.rs`）。
 
+use super::super::github::title;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::super::run_checks::git_path;
 use super::super::{BackgroundDone, Mark};
@@ -109,6 +112,8 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
     }
     let now = head(control)?;
+    // PR 標題不合專案的格式：沒有別的錯時等下面的檔都看過才退。
+    let title = order.said_title.as_ref().and_then(title::refuse);
     let mut merging = read_ref(control, REF_MERGING)?;
     if let Some(m) = &merging
         && crate::engine::program::github::is_ancestor(control, m, &now)?
@@ -121,27 +126,30 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if let Some(m) = &merging {
         let left = markers_left(control, ai, &now, m)?;
         if !left.is_empty() {
-            return Ok(ProgramOutcome::Failed {
-                pr: None,
-                reason: format!(
+            return Ok(back(
+                format!(
                     "跟主分支衝突的檔還留著衝突記號：{}。讀懂兩邊、改成對的樣子，把 <<<<<<< 到 >>>>>>> 那幾行整理掉再交",
                     left.join("、")
                 ),
-            });
+                title,
+            ));
         }
     }
     let snap = snapshot(control, ai, &tree_of(control, &now)?)?;
     mark("collect:snapshot")?;
     if !snap.stuck.is_empty() {
         let list: Vec<String> = snap.stuck.iter().map(|s| s.say()).collect();
-        return Ok(ProgramOutcome::Failed {
-            pr: None,
-            reason: format!(
+        return Ok(back(
+            format!(
                 "有 {} 個檔搬不了：{}。不用送出去就刪掉或寫進 .gitignore",
                 snap.stuck.len(),
                 list.join("、")
             ),
-        });
+            title,
+        ));
+    }
+    if let Some(reason) = title {
+        return Ok(ProgramOutcome::Failed { pr: None, reason });
     }
     if snap.tree != tree_of(control, &now)? || merging.is_some() {
         let mut message = format!(
@@ -235,6 +243,17 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         facts.retain(|k, _| order.sets.contains(k));
     }
     Ok(ProgramOutcome::Passed { facts, pr: None })
+}
+
+/// 退回 AI；標題也不合的話接在後面一起講。
+fn back(reason: String, title: Option<String>) -> ProgramOutcome {
+    ProgramOutcome::Failed {
+        pr: None,
+        reason: match title {
+            Some(t) => format!("{reason}。另外，{t}"),
+            None => reason,
+        },
+    }
 }
 
 /// 改到小修不能改的地方：回給人看的原因，沒有回 `None`。`.github/` 先看（推上去 GitHub 就可能照新的跑），
