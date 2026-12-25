@@ -117,6 +117,8 @@ pub struct BackgroundDone {
     pub report: Option<CheckReport>,
     pub checks: Option<message::CheckFacts>,
     pub probe: Option<ProbeSaid>,
+    /// 意思同 `message::ProgramFinish::ci`。
+    pub ci: Option<String>,
     /// 那格自己比了盯著的檔（`watches_itself`）時的結果；別格由 `cmd_program.rs` 在外面比，這裡是空的。
     pub watched: Watched,
 }
@@ -135,6 +137,7 @@ impl From<message::ProgramOutcome> for BackgroundDone {
             report: None,
             checks: None,
             probe: None,
+            ci: None,
             watched: Watched::default(),
         }
     }
@@ -153,9 +156,7 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     ("open-branch", |o, m| {
         workspace::branch::run(o, m).map(Into::into)
     }),
-    ("collect-changes", |o, m| {
-        workspace::collect::run(o, m).map(Into::into)
-    }),
+    ("collect-changes", workspace::collect::run),
     ("push-branch", |o, m| {
         github::push::run(o, m).map(Into::into)
     }),

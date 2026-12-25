@@ -28,6 +28,7 @@
 //! | 開 PR、改 PR 內文前查（`github/open_pr.rs`） | `tests/outbound_other_paths.rs` PR 那幾列 |
 //! | 在 PR 留言前查（`github/local_pass.rs`） | `tests/github_local_pass.rs` 誘餌那支 |
 //! | 合併前查別人直接推上 PR 的提交（`github/merge.rs` 叫 `keys_in`，只查金鑰） | `tests/github_others.rs` 誘餌那幾列；原因不印那串值另有 `tests/outbound_real_gitleaks.rs` |
+//! | 使用者沒看過的 `.github/` 改動不推（`push` 的 `Ci`） | `tests/github_actions.rs` 沒看過那幾列 |
 //! | 送上 GitHub 只能經過這裡 | `tests/only_outbound_sends.rs` |
 //!
 //! 之後要加任何會把文字送上 GitHub 的動作（開 issue、`gh api`），一律在這個模組加一個入口、先 `check` 再送；
@@ -42,6 +43,7 @@ pub mod gitleaks;
 
 use crate::engine::program::github::body::SEPARATOR;
 use crate::engine::program::github::{Step, gh_ok};
+use crate::engine::program::workspace::ci;
 use crate::github::gh::{Gh, GhOut};
 use crate::workspace::git::Git;
 use crate::workspace::lossy;
@@ -425,6 +427,21 @@ pub enum Sent {
     Timeout(String),
     /// 抓主分支或推的時候 GitHub 回錯（呼叫的一方照自己的規矩重試）。
     Flaky(String),
+    /// 改到 `.github/` 的這幾個檔，使用者還沒看過這一份、不推。再試結果一樣，要人看。
+    CiUnseen(Vec<String>),
+}
+
+/// 要推的那一版裡，`.github/` 的改動是誰的。必填：之後多一個會推的地方，要先選一種才編得過。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ci<'a> {
+    /// 這件自己的改動：`looked` 是使用者看過的那份指紋（`Job::looked`，沒看過是空的）；`pushed` 是推過的那一版，
+    /// 平常就是 `there`，合併後遠端分支被 GitHub 刪掉時是 PR 記得的那一版（放棄收尾）。
+    Own {
+        looked: &'a str,
+        pushed: Option<&'a str>,
+    },
+    /// 程式自己併主分支、沒有衝突的那一版（只有 `merge.rs` 的 `catch_up`）：每一段都有人看過或已經在主分支上，不比。
+    MergedMain,
 }
 
 /// 要推的那一份：控制程式那份、專案 repo、要推的提交、分支、遠端同名分支現在那顆、主分支名。
@@ -435,6 +452,7 @@ pub struct Push<'a> {
     pub branch: &'a str,
     pub there: Option<&'a str>,
     pub main: &'a str,
+    pub ci: Ci<'a>,
 }
 
 /// 查過才推（見檔頭與 `diff.rs`）。只往前推、不強推；hooks 照關（`Git::remote`）。
@@ -453,6 +471,13 @@ pub fn push(spec: Option<&OutboundSpec>, p: &Push) -> Result<Sent, String> {
             out.code,
             out.stderr.trim()
         )));
+    }
+    // 使用者沒看過的 `.github/` 不推：推上去、還沒合併 GitHub 就可能照新的跑。拿掉 tests/github_actions.rs 會紅。
+    if let Ci::Own { looked, pushed } = p.ci
+        && ci::not_yet_pushed(p.control, p.main, pushed)?
+        && ci::fingerprint(p.control, p.main)? != looked
+    {
+        return Ok(Sent::CiUnseen(ci::paths(p.control, p.main)?));
     }
     let mut not = vec![main_ref, crate::workspace::REF_BASE.to_string()];
     not.extend(p.there.map(str::to_string));

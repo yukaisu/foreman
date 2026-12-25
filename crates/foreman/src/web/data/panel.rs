@@ -3,15 +3,17 @@
 use super::Miss;
 use super::extra::{Extra, Image};
 use crate::cmd_job::text::plain;
+use crate::engine::program::workspace::ci::stored;
 use crate::engine::program::workspace::collect::{SCOPE_NOTE, UI_CHANGED};
 use crate::store::facts::{MergeFacts, ReturnedBy};
 use crate::store::risk;
+use crate::store::said::TextRow;
 use crate::store::snap::{Side, Snap};
 use crate::store::{By, JobId, Read, Readable, StoreError};
 use crate::web::files::encode;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
-use foreman_core::table::{Body, Value as Fact};
+use foreman_core::table::{Body, CI_FILES, Value as Fact};
 use serde_json::{Value, json};
 
 /// 一件工作的面板（`outputs` 先空著），與它的產出資料夾。
@@ -30,9 +32,8 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         let t = texts.iter().find(|t| t.kind == kind)?;
         Some(json!({"text": t.body, "sha": t.sha}))
     };
-    let walked = s.walked(&r)?;
-    let review =
-        (r.table.as_ref().zip(walked.as_ref())).and_then(|(t, w)| w.review_shown(t, &texts));
+    let (table, walked) = (s.panel_table(&r)?, s.walked(&r)?);
+    let review = (table.as_ref().zip(walked.as_ref())).and_then(|(t, w)| w.review_shown(t, &texts));
     let pictures = |(n, images): &(i64, Vec<Image>)| {
         let images: Vec<Value> = images
             .iter()
@@ -48,13 +49,13 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
     let on_screen = r.row.job.facts.get(UI_CHANGED) == Some(&Fact::Bool(true));
     let shots = extra.shots.as_ref().filter(|_| on_screen).map(pictures);
     let panel = json!({
-        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), s.deleted_tests(&r)?),
+        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), s.deleted_tests(id, table.as_ref())?),
         "direction": text("direction"),
         "plan": text("plan"),
         "review": review.map(|v| json!({
             "of": if v.of_code { "code" } else { "plan" }, "text": v.text.body, "sha": v.text.sha,
         })),
-        "facts": s.merge_facts(&r, walked.as_ref())?.map(|f| facts(&f)),
+        "facts": s.merge_facts(&r, table.as_ref(), walked.as_ref())?.map(|f| facts(&f)),
         "mockup": extra.mockup.as_ref().map(pictures),
         "shots": shots,
         "outputs": null,
@@ -64,6 +65,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         "tests": tests(&side, &extra),
         "risk": risk(s, &r, &side)?,
         "denied": denied(s, id)?,
+        CI_FILES: ci(&r, &texts),
     });
     Ok(Ok((panel, side.output_dir)))
 }
@@ -129,29 +131,63 @@ fn denied(s: &Snap, id: JobId) -> Result<Value, StoreError> {
     Ok(json!({"total": total, "recent": recent}))
 }
 
-/// 停在超出小修範圍那兩關時：`{gate, why, at, fetch}`（關卡標題、為什麼停、程式在哪、抓回你的 repo 的指令）。
-/// 不看去處：移到「暫停」之後還要看得到分支在哪。
-fn scope(r: &Readable) -> Value {
+/// 停在哪一種關卡、那一關的標題；沒停在關卡、讀不出步驟表、沒標種類是 `None`。
+/// 不看去處：移到「暫停」之後卡上還要看得到。
+fn stopped_gate(r: &Readable) -> Option<(GateKind, &str)> {
     let Status::WaitingYou {
         step,
         why: Why::Gate,
         ..
     } = r.row.job.status
     else {
-        return Value::Null;
+        return None;
     };
-    let Some(table) = &r.table else {
-        return Value::Null;
+    let table = r.table.as_ref()?;
+    let GateAsk::Kind(kind) = gate_ask(ask_at(table, step)) else {
+        return None;
     };
-    if !matches!(
-        gate_ask(ask_at(table, step)),
-        GateAsk::Kind(GateKind::OverSize | GateKind::Outside)
-    ) {
-        return Value::Null;
-    }
-    let gate = match table.steps.get(step).map(|s| &s.body) {
+    let title = match table.steps.get(step).map(|s| &s.body) {
         Some(Body::Gate { title, .. }) => title.as_str(),
         _ => "",
+    };
+    Some((kind, title))
+}
+
+/// 停在推上去前看一眼時：程式算的 `.github/` 改動（`engine/program/workspace/ci.rs` 的 `CiNote`）加那一份的指紋 `sha`，
+/// 跟〔看過了，推上去〕帶的比對值同一個。不是停在那關、讀不懂存的那份是 null（畫面不讓按）。
+/// 原文是 AI 寫的：一行一行過 `plain`（整份過會黏成一行），行首的空白另外留著，看得出縮排。
+fn ci(r: &Readable, texts: &[TextRow]) -> Value {
+    if !matches!(stopped_gate(r), Some((GateKind::CiFiles, _))) {
+        return Value::Null;
+    }
+    let Some((t, mut note)) = stored(texts) else {
+        return Value::Null;
+    };
+    for f in &mut note.files {
+        f.path = plain(&f.path);
+    }
+    for h in &mut note.hot {
+        h.path = plain(&h.path);
+        h.text = plain(&h.text);
+    }
+    let diff: Vec<String> = note.diff.split_terminator('\n').map(plain_line).collect();
+    json!({
+        "sha": t.sha, "files": note.files, "hot": note.hot, "hot_more": note.hot_more,
+        "diff": diff.join("\n"), "cut_lines": note.cut_lines,
+    })
+}
+
+/// 改動的一行過 `plain`，開頭的 `+`／`-`／空白與縮排留著。
+fn plain_line(l: &str) -> String {
+    let (mark, rest) = l.split_at(usize::from(l.starts_with(['+', '-', ' '])));
+    let lead = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    format!("{mark}{}{}", &rest[..lead], plain(rest))
+}
+
+/// 停在超出小修範圍那兩關時：`{gate, why, at, fetch}`（關卡標題、為什麼停、程式在哪、抓回你的 repo 的指令）。
+fn scope(r: &Readable) -> Value {
+    let Some((GateKind::OverSize | GateKind::Outside, gate)) = stopped_gate(r) else {
+        return Value::Null;
     };
     let note = match r.row.job.facts.get(SCOPE_NOTE) {
         Some(Fact::Str(n)) => n.as_str(),

@@ -46,7 +46,9 @@
 
 use crate::criteria::{self, Criteria, Locked, Report, Verdict};
 use crate::place::Place;
-use crate::table::{Body, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WRAP_UP};
+use crate::table::{
+    Body, CI_FILES, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WRAP_UP,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -92,6 +94,10 @@ pub struct Job {
     /// 舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub conflicts: BTreeMap<usize, u32>,
+    /// 你在「推上去前看一眼」那一關看過的那份 `.github/` 改動的指紋；沒看過是空字串。
+    /// 舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub looked: String,
 }
 
 /// 八種狀態。帶 `run` 的三種，回報與你的回答都要帶同一個編號才收。
@@ -470,6 +476,8 @@ pub enum Skip {
     ApprovedBefore,
     /// 合併之後的那一格做不完，你按了跳過。
     ByYou,
+    /// 推上去前看一眼那一關：沒改到 `.github/`（或還沒算過）；`seen` 真的是你看過、內容沒再變。
+    CiFiles { seen: bool },
 }
 
 /// 拒絕的原因。拒絕時工作完全不動。
@@ -596,6 +604,7 @@ pub fn new_job(table: &Table, given: BTreeMap<String, Value>) -> Result<Job, Ref
         lost: BTreeMap::new(),
         criteria: Criteria::default(),
         conflicts: BTreeMap::new(),
+        looked: String::new(),
     })
 }
 
@@ -779,6 +788,8 @@ impl<'a> Walk<'a> {
                     Some(OVER_SIZE) => {
                         self.bump(step)?;
                     }
+                    // 記下看過的是哪一份：內容沒再變就不再問，推之前那道也比它。
+                    Some(CI_FILES) => self.job.looked = self.ci_files().to_string(),
                     _ => {}
                 }
                 self.notes.push(Note::Approved { step });
@@ -892,6 +903,14 @@ impl<'a> Walk<'a> {
         crate::needs_you::ask_at(self.table, s)
     }
 
+    /// 這件現在改到 `.github/` 的那份指紋；沒有值、不是字串都當空的。
+    fn ci_files(&self) -> &str {
+        match self.job.facts.get(CI_FILES) {
+            Some(Value::Str(s)) => s,
+            _ => "",
+        }
+    }
+
     /// 表裡指到別格的名字換成序號。
     fn index(&self, id: &str) -> Result<usize, Refusal> {
         let found = self.table.steps.iter().position(|st| st.id == id);
@@ -993,6 +1012,16 @@ impl<'a> Walk<'a> {
                 if self.job.entries.get(&s).copied().unwrap_or(0) > 0 {
                     self.skip(s, Skip::ApprovedBefore);
                 } else {
+                    self.stop(s, Why::Gate)?;
+                }
+            }
+            Body::Gate { ask, .. } if ask.as_deref() == Some(CI_FILES) => {
+                let now = self.ci_files();
+                if now.is_empty() || now == self.job.looked {
+                    let seen = !now.is_empty();
+                    self.skip(s, Skip::CiFiles { seen });
+                } else {
+                    self.bump(s)?;
                     self.stop(s, Why::Gate)?;
                 }
             }

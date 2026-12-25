@@ -161,6 +161,7 @@ impl Rig {
             checks: None,
             pick: None,
             ui_paths: None,
+            lessons: None,
         };
         self.h.set_project(p, By::Program).unwrap();
     }
@@ -279,6 +280,7 @@ impl Rig {
                 report: None,
                 checks: None,
                 probe: None,
+                ci: None,
                 changed: None,
                 compared: false,
             },

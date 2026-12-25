@@ -34,7 +34,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use dedupe::{Enter, Key};
 use foreman_core::decide::Event;
-use foreman_core::table::{FactType, Value as Fact};
+use foreman_core::table::{CI_FILES, FactType, Value as Fact};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
@@ -544,6 +544,7 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
         CheckOf::None | CheckOf::Words => None,
         CheckOf::Direction => Some(Check::Texts(vec![text("direction")?])),
         CheckOf::Plan => Some(Check::Texts(vec![text("plan")?, text("review")?])),
+        CheckOf::CiFiles => Some(Check::Texts(vec![text(CI_FILES)?])),
         CheckOf::Mockup => match sent.get("mockup")? {
             // 畫面那時沒有示意圖：現在也要沒有（有了就是 AI 剛交，他沒看過）。
             Value::Null => return seen.side.mockup.is_none().then_some(None),

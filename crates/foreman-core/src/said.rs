@@ -8,6 +8,10 @@
 /// AI 交的整份文字有哪幾種（`texts.kind`）：方向確認、計畫、審查、PR 說明、交接。
 pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff"];
 
+/// 程式算的「這件改到 `.github/` 的哪些、改了什麼」（JSON），跟文字放同一張表（`texts.kind`）。
+/// 不放進 `TEXT_KINDS`：放進去步驟表就能叫 AI 交這一種，卡上「程式算的改動」會變成 AI 寫的。
+pub const CI_FILES: &str = "ci_files";
+
 /// 示意圖不是文字（交的是圖檔），步驟表 `gives` 寫這個字。
 pub const MOCKUP: &str = "mockup";
 

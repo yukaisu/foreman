@@ -406,6 +406,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         report: last.report,
         checks: last.checks,
         probe: None,
+        ci: None,
         watched: Watched {
             changed: last.changed,
             compared: keeper.compared(),
@@ -834,9 +835,17 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> 
                 branch: &b,
                 there: there.as_deref(),
                 main: &ctx.ws.project.branch,
+                ci: outbound::Ci::MergedMain,
             };
             match outbound::push(ctx.outbound, &p)? {
                 Sent::Pushed => {}
+                // `MergedMain` 不比，走不到；走到了照樣不推。
+                Sent::CiUnseen(files) => {
+                    return Ok(Step::done(broken(format!(
+                        "併好主分支要推上去前發現改到你沒看過的 {}，不推",
+                        files.join("、")
+                    ))));
+                }
                 Sent::Hit(found) => {
                     return Ok(Step::done(broken(format!(
                         "併好主分支要推上去前{}（這一版是程式自動併的，不該有 AI 寫的新內容），不推；看過後按重試",

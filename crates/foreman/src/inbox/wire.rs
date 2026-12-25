@@ -61,7 +61,9 @@ use std::collections::BTreeMap;
 /// 21：多了登記剩下的事、拿回來兩種要求（回 `Settled`、`TookBack`）、專案改回要等你按〔開始〕（只有關；回有沒有這個專案）。
 /// 22：多了把剩下的事拿出來、記下談到哪的要求（回 `BlockDone`），`StoreError` 多 `NoSuchBlock`。
 /// 23：`StoreError` 多 `WordsWaiting`（會合進去的重試，還有你說過、沒有 AI 照做的話就不收）。
-pub const FORMAT: u32 = 23;
+/// 24：登記專案多 `lessons`（以前踩過的坑記在哪份檔）。
+/// 25：`Job` 多 `looked`（看過哪一份 `.github/` 改動），`StoreError` 多 `CiOnWeb`（推上去前看一眼用指令核准不收）。
+pub const FORMAT: u32 = 25;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

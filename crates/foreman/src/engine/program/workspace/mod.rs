@@ -7,6 +7,7 @@
 //! （`tests/workspace_crash.rs` 讓第 k 個回錯、換執行編號重來，比結果跟沒被砍一樣）。
 
 pub mod branch;
+pub mod ci;
 pub mod cleanup;
 pub mod collect;
 pub mod open;
@@ -44,7 +45,8 @@ pub(super) fn need(order: &ProgramOrder) -> Result<&OrderWorkspace, ProgramOutco
         })
 }
 
-/// 決定 GitHub 自動跑什麼的資料夾：推上去就可能照新的內容跑。小修改到就停（`collect.rs`），放棄時沒推過的不推（`tidy.rs`）。
+/// 決定 GitHub 自動跑什麼的資料夾：推上去就可能照新的內容跑。小修改到就停（`collect.rs`），放棄時沒推過的不推（`tidy.rs`），
+/// 其他的使用者看過才推（`ci.rs`）。
 pub(super) const CI_DIR: &str = ".github/";
 
 /// 停下等你的那種結果。

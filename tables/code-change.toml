@@ -1,10 +1,11 @@
 # 正式用的改程式步驟表：一件程式工作從確認方向、寫計畫、實作、審查走到合併與交接。
 # 欄位的意思見 examples/tables/code-change.toml（範例那份每個欄位第一次出現的地方有註解）；
+# 格式 10 的關卡 `ask` 多一個值 ci_files：推上去前看改到 .github/ 的內容，沒改到或看過的沒變就不停，只收網頁按的。
 # 格式 2～7 多的欄位見 examples/tables/next/demo-gates.toml、criteria-demo.toml、format4-demo.toml、leftovers-demo.toml。
 # 怎麼發布、怎麼在練習專案走一遍：README「正式的改程式步驟表」。
 # 提示詞裡「副本開始…副本結束」圈起來的段落是從手冊原樣複製的，不在這裡改（README 同一節）。
 
-format = 7
+format = 10
 name = "code-change"
 title = "改一段程式：確認方向、寫計畫、實作、審查、合併"
 style = "style/writing.md"
@@ -22,6 +23,10 @@ type = "int"
 set_by = "collect"
 
 [facts.guarded]
+type = "string"
+set_by = "collect"
+
+[facts.ci_files]
 type = "string"
 set_by = "collect"
 
@@ -149,7 +154,7 @@ id = "collect"
 kind = "program"
 label = "收回改動"
 action = "collect-changes"
-sets = ["changed_lines", "guarded"]
+sets = ["changed_lines", "guarded", "ci_files"]
 on_fail = { back_to = "implement", max = 2 }
 progress = "implement"
 
@@ -162,6 +167,16 @@ script = "checks/run.sh"        # 專案用 foreman project set --checks 登記�
 timeout_min = 30
 on_fail = { back_to = "implement", max = 5 }
 # 改了哪裡先跑哪幾種，看專案登記的（foreman project set --pick）；沒登記就全跑。
+progress = "implement"
+
+# 不寫 when：舊工作換過來時資料可能還沒有值，寫了會停成「補一項資料」。沒改到 .github/、或看過的內容沒變，程式自己跳過。
+[[step]]
+id = "ci-ok"
+kind = "gate"
+title = "推上去前看一眼"
+label = "推上去前看一眼"
+ask = "ci_files"
+reject_to = "implement"
 progress = "implement"
 
 [[step]]

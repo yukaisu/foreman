@@ -30,6 +30,8 @@ mod checks_leftovers;
 mod checks_script;
 #[path = "../ci_files.rs"]
 mod ci_files;
+#[path = "../ci_look.rs"]
+mod ci_look;
 #[path = "../claude_check.rs"]
 mod claude_check;
 #[path = "../claude_keeper.rs"]
@@ -158,6 +160,8 @@ mod leftovers_flow;
 mod leftovers_later;
 #[path = "../leftovers_settle.rs"]
 mod leftovers_settle;
+#[path = "../lessons.rs"]
+mod lessons;
 #[path = "../linger_switch_debug_only.rs"]
 mod linger_switch_debug_only;
 #[path = "../load.rs"]

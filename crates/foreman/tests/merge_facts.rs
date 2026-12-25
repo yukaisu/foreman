@@ -61,7 +61,7 @@ fn open(f: &Flow, table: &str, lines: i64) -> JobId {
     let facts = if small {
         json!({"changed_lines": lines, "outside": false, "scope_note": "", "ui_changed": false})
     } else {
-        json!({"changed_lines": lines, "guarded": ""})
+        json!({"changed_lines": lines, "guarded": "", "ci_files": ""})
     };
     let facts = json!({ "facts": facts }).to_string();
     let read = |rel: &str| match rel {

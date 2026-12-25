@@ -178,6 +178,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::ReportRefused { .. } => "ReportRefused",
         StoreError::MergeOnWeb { .. } => "MergeOnWeb",
         StoreError::StartOnWeb { .. } => "StartOnWeb",
+        StoreError::CiOnWeb { .. } => "CiOnWeb",
         StoreError::WordsWaiting { .. } => "WordsWaiting",
         StoreError::LeftoversOpen { .. } => "LeftoversOpen",
         StoreError::NoSuchLeftover(_) => "NoSuchLeftover",
@@ -271,6 +272,7 @@ fn store_section_names_every_store_error() {
         },
         StoreError::MergeOnWeb { job: 1, pr: 1 },
         StoreError::StartOnWeb { job: 1 },
+        StoreError::CiOnWeb { job: 1 },
         StoreError::WordsWaiting { job: 1, count: 1 },
         StoreError::ProjectNotReady {
             project: "p".to_string(),
@@ -278,7 +280,7 @@ fn store_section_names_every_store_error() {
         },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 37, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 38, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()
@@ -433,7 +435,7 @@ fn version_section_and_replies_cover_everything() {
 
 /// 等你類別的代號，照畫面規格的順序由上到下，最後加 `other`；`confirm_start`、`scope` 是小修流程的，規格還沒有，位置是這個 repo 定的。
 /// 正本是 now 新版《版面規格》第 8 節的類別表（不在這個 repo）；規格改了先改這裡，再改說明。
-const SPEC_CATEGORIES: [&str; 16] = [
+const SPEC_CATEGORIES: [&str; 17] = [
     "choose",
     "confirm_direction",
     "confirm_start",
@@ -442,6 +444,7 @@ const SPEC_CATEGORIES: [&str; 16] = [
     "mockup",
     "first_take",
     "scope",
+    "ci_files",
     "child_cancelled",
     "failed",
     "unreadable",

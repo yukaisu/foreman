@@ -26,7 +26,7 @@ use foreman_core::decide::{Status, can_skip, retry_to};
 use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at, gates_ahead, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::switch::passed_one_way;
-use foreman_core::table::{Body, FactType, OUTSIDE, Step, Table};
+use foreman_core::table::{Body, CI_FILES, FactType, OUTSIDE, Step, Table};
 use serde_json::{Value, json};
 
 /// 判斷時看的這件工作：讀到的樣子、附帶的資料、畫面上落在哪（跟組整包同一份算法，`web/data/job.rs` 的 `seen`）。
@@ -351,6 +351,8 @@ pub enum CheckOf {
     Direction,
     /// 給網頁看的計畫、審查全文指紋（沒有審查是 null）。
     Plan,
+    /// 給網頁看的那份 `.github/` 改動內容的指紋（面板 `ci_files.sha`）。
+    CiFiles,
     /// 最新一版示意圖：「第幾版:整版指紋」。
     Mockup,
     /// PR 號；`head` 為真時加 PR 現在那一版，有沒人照做的話再加 `said`（同 `Words`）。
@@ -482,6 +484,7 @@ impl Row {
             CheckOf::Words => json!({"said": s.words().last()?.id}),
             CheckOf::Direction => json!({"direction": s.shown("direction")}),
             CheckOf::Plan => json!({"plan": s.shown("plan"), "review": s.shown("review")}),
+            CheckOf::CiFiles => json!({"ci_files": s.shown(CI_FILES)}),
             CheckOf::Mockup => {
                 let m = s.side.mockup.as_ref();
                 json!({"mockup": m.map(|m| format!("{}:{}", m.n, m.sha))})
@@ -941,7 +944,13 @@ pub static ROWS: &[Row] = &[
         shows: |s| {
             matches!(
                 s.kind(),
-                Some(YouKind::Failed | YouKind::ChildCancelled | YouKind::Other | YouKind::Scope)
+                Some(
+                    YouKind::Failed
+                        | YouKind::ChildCancelled
+                        | YouKind::Other
+                        | YouKind::Scope
+                        | YouKind::CiFiles
+                )
             ) && !s.can_skip()
                 || matches!(s.read, Read::Unreadable(_))
                 || not_wanted(s)
@@ -1195,6 +1204,18 @@ pub static ROWS: &[Row] = &[
         judge: approve,
     },
     Row {
+        // 推上去前看一眼的〔看過了，推上去〕：一定帶看到的是哪一份，沒帶的寫入那邊不收（`store/apply.rs` 的 `unseen_ci`）。
+        button: "B73",
+        action: "ci_pass",
+        check: CheckOf::CiFiles,
+        check_fields: &["ci_files"],
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::CiFiles),
+        judge: approve,
+    },
+    Row {
         button: "B70",
         action: "plan_return",
         check: CheckOf::Plan,
@@ -1242,6 +1263,18 @@ pub static ROWS: &[Row] = &[
             (Some(run), Some(_)) => Ok(Go::SendBack { run }),
             _ => Err(Why::NotNow),
         },
+    },
+    Row {
+        // 推上去前看一眼的〔退回重改〕：那是關卡，走退回，不是上面那種「控制程式停下、送回去修」。
+        button: "B77",
+        action: "ci_return",
+        check: CheckOf::CiFiles,
+        check_fields: &["ci_files"],
+        input: &["text"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::CiFiles),
+        judge: |s| reject(s, "text"),
     },
     Row {
         button: "B82",

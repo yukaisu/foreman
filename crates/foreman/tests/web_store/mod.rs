@@ -7,6 +7,7 @@
 
 use super::store_common::{NOW, new_job, passed, readable, send, snapshot_of, temp_dir};
 use foreman::engine::program::github::NOT_PRESSED;
+use foreman::engine::program::workspace::ci::{CiFile, CiHot, CiNote};
 use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
@@ -421,6 +422,39 @@ kind = "ai"
 prompt = "p/a.md"
 "#;
 
+/// 一般工作推上去前看改到 `.github/` 的內容：寫程式 → 收回改動 → 看一眼 → 推上去。
+const LOOK_FLOW: &str = r#"format = 10
+name = "look-flow"
+title = "推上去前看一眼"
+
+[facts.ci_files]
+type = "string"
+set_by = "collect"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "fake-facts"
+sets = ["ci_files"]
+
+[[step]]
+id = "ci-ok"
+kind = "gate"
+title = "推上去前看一眼"
+ask = "ci_files"
+reject_to = "code"
+
+[[step]]
+id = "push"
+kind = "program"
+action = "push-branch"
+"#;
+
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
 const NEEDS_UI: &str = r#"format = 2
 name = "needs-ui"
@@ -811,6 +845,7 @@ impl World {
         w.small_fix();
         w.after_merge();
         w.through();
+        w.look_at_ci();
         w
     }
 
@@ -1056,6 +1091,83 @@ impl World {
                 self.shelve(id, Shelf::Paused);
             }
         }
+    }
+
+    /// 一般工作改到 `.github/`，停在推上去前看一眼：改了一個、新加一個，全文比卡上放得下的長。開在最後面。
+    fn look_at_ci(&mut self) {
+        self.at(410);
+        let id = self.open("ci_files", "測試沒過時通知群組", LOOK_FLOW, true);
+        self.pass(
+            id,
+            Report::default(),
+            json!({
+                "want": "測試沒過時，群組裡馬上看得到",
+                "asks": "要不要順便改檔名？",
+                "changes": "測試那份多一步：沒過時發一則通知到群組，要用到群組的金鑰。另外新加一份每天半夜跑的測試。",
+            }),
+        );
+        let run = self.run(id);
+        let night: Vec<String> = (1..=48)
+            .map(|n| match n {
+                1 => "name: 每天半夜跑一次".to_string(),
+                2 => "on:".to_string(),
+                3 => "  schedule:".to_string(),
+                4 => "    - cron: '0 18 * * *'".to_string(),
+                5 => "permissions: write-all".to_string(),
+                6 => "jobs:".to_string(),
+                _ => format!("  # 第 {n} 行 <b>原字</b>"),
+            })
+            .collect();
+        let (test, nightly) = (
+            ".github/workflows/test.yml",
+            ".github/workflows/nightly.yml",
+        );
+        let diff = format!(
+            "diff --git a/{nightly} b/{nightly}\nnew file mode 100644\n--- /dev/null\n+++ b/{nightly}\n@@ -0,0 +1,48 @@\n+{}\n\
+             diff --git a/{test} b/{test}\n--- a/{test}\n+++ b/{test}\n@@ -29,3 +29,5 @@ jobs:\n       - run: npm test\n\
+             -        timeout-minutes: 5\n+        env:\n+          CHAT_WEBHOOK: ${{{{ secrets.CHAT_WEBHOOK }}}}\n+        timeout-minutes: 9\n       - run: npm run build\n",
+            night.join("\n+"),
+        );
+        let file = |path: &str, what: &str, add, del| CiFile {
+            path: path.to_string(),
+            what: what.to_string(),
+            add,
+            del,
+            main_too: false,
+        };
+        let hot = |path: &str, line, text: &str| CiHot {
+            path: path.to_string(),
+            line,
+            text: text.to_string(),
+            gone: false,
+        };
+        let note = CiNote {
+            print: "ab".to_string(),
+            files: vec![file(nightly, "added", 48, 0), file(test, "changed", 3, 1)],
+            hot: vec![
+                hot(nightly, 5, "permissions: write-all"),
+                hot(
+                    test,
+                    31,
+                    "          CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}",
+                ),
+            ],
+            hot_more: 0,
+            diff,
+            cut_lines: 0,
+        };
+        self.event(
+            id,
+            Event::Passed {
+                run,
+                facts: BTreeMap::from([("ci_files".to_string(), Fact::Str("ab".to_string()))]),
+                children: None,
+                report: Report::default(),
+            },
+            P,
+        );
+        let body = serde_json::to_string(&note).unwrap();
+        self.text(id, i64::try_from(run).unwrap(), "ci_files", &body);
     }
 
     /// 停在各種關卡的。

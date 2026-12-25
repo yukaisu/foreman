@@ -530,6 +530,21 @@
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
+      },
+      {
+        "id": 473, "version": 21, "changed_at": 1796776500000,
+        "title": "測試沒過時通知群組", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796736600000,
+        "place": "this_week", "place_since": 1796736600000, "state": "needs_you",
+        "you": {"kind": "ci_files", "blocks_ai": true, "since": 1796776500000, "asks": null, "other": null, "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796776500000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "words": [], "held": [],
+        "intended": "測試沒過時，群組裡馬上看得到，不用等人去翻", "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B73": {"can": true, "check": {"ci_files": "c1f11e50"}}, "B77": {"can": true, "check": {"ci_files": "c1f11e50"}}, "B23": {"can": true}}
       }
     ]
   },
@@ -1503,6 +1518,166 @@
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 1, "review_pick": null,
           "buttons": {"B23": {"can": true, "settles": true}, "B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B73",
+      "job": 473,
+      "sent": {
+        "format": 4,
+        "button": "B73",
+        "action": "ci_pass",
+        "job": 473,
+        "version": 21,
+        "check": {
+          "ci_files": "c1f11e50"
+        },
+        "input": null
+      },
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 473,
+          "version": 22,
+          "changed_at": 1796781602000,
+          "title": "測試沒過時通知群組",
+          "project": "findmybook",
+          "stream": "找書",
+          "moved_from": null,
+          "kind": "work",
+          "parent": null,
+          "children": null,
+          "created_at": 1796736600000,
+          "place": "this_week",
+          "place_since": 1796736600000,
+          "state": "working",
+          "you": null,
+          "waits_for": null,
+          "ai": {
+            "running": null,
+            "last_output_at": 1796776500000,
+            "run_started_at": null,
+            "doing": null,
+            "blocked": null,
+            "chat_mode": "program",
+            "retry": null
+          },
+          "snooze": null,
+          "progress": {
+            "track": "work",
+            "at": 2
+          },
+          "pr": null,
+          "grants": {
+            "plan": false,
+            "merge": false,
+            "children_plan": null,
+            "children_merge": null
+          },
+          "through": null,
+          "words": [],
+          "held": [],
+          "intended": "測試沒過時，群組裡馬上看得到，不用等人去翻",
+          "delivered": null,
+          "dropped_reason": null,
+          "seen_at": null,
+          "touches_ui": null,
+          "approved_waiting_start": false,
+          "merged_into": null,
+          "merged_in": [],
+          "goal": null,
+          "review_pick": null,
+          "buttons": {
+            "B10": {
+              "can": true
+            },
+            "B36": {
+              "can": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "button": "B77",
+      "job": 473,
+      "sent": {
+        "format": 4,
+        "button": "B77",
+        "action": "ci_return",
+        "job": 473,
+        "version": 21,
+        "check": {
+          "ci_files": "c1f11e50"
+        },
+        "input": {
+          "text": "半夜那份不要開全部權限"
+        }
+      },
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 473,
+          "version": 22,
+          "changed_at": 1796781602000,
+          "title": "測試沒過時通知群組",
+          "project": "findmybook",
+          "stream": "找書",
+          "moved_from": null,
+          "kind": "work",
+          "parent": null,
+          "children": null,
+          "created_at": 1796736600000,
+          "place": "this_week",
+          "place_since": 1796736600000,
+          "state": "working",
+          "you": null,
+          "waits_for": null,
+          "ai": {
+            "running": true,
+            "last_output_at": 1796781602000,
+            "run_started_at": 1796781602000,
+            "doing": null,
+            "blocked": null,
+            "chat_mode": "live",
+            "retry": null
+          },
+          "snooze": null,
+          "progress": {
+            "track": "work",
+            "at": 2
+          },
+          "pr": null,
+          "grants": {
+            "plan": false,
+            "merge": false,
+            "children_plan": null,
+            "children_merge": null
+          },
+          "through": null,
+          "words": [],
+          "held": [],
+          "intended": "測試沒過時，群組裡馬上看得到，不用等人去翻",
+          "delivered": null,
+          "dropped_reason": null,
+          "seen_at": null,
+          "touches_ui": null,
+          "approved_waiting_start": false,
+          "merged_into": null,
+          "merged_in": [],
+          "goal": null,
+          "review_pick": null,
+          "buttons": {
+            "B10": {
+              "can": true
+            },
+            "B36": {
+              "can": true
+            }
+          }
         }
       }
     }

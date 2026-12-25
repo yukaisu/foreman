@@ -15,6 +15,7 @@ use super::{
 };
 use foreman_core::said::{MOCKUP, SHOTS};
 use foreman_core::snapshot::Frozen;
+use foreman_core::table::Table;
 use rusqlite::{OptionalExtension, Row};
 use std::collections::BTreeMap;
 
@@ -333,22 +334,36 @@ impl<'a> Snap<'a> {
         }
     }
 
-    /// 合併卡「控制程式量到的」那一塊；步驟表讀不出來是 `None`。
+    /// 面板認格子用的步驟表。做完的工作平常不帶（`Readable::table`），這裡另讀：不讀的話，審查全文與那一句在合併之後就不見了。
+    /// 讀不出來是 `None`。
+    pub fn panel_table(&self, r: &Readable) -> Result<Option<Table>, StoreError> {
+        match &r.table {
+            Some(t) => Ok(Some(t.clone())),
+            None => self.reader.table_or_none(&r.row.fingerprint),
+        }
+    }
+
+    /// 合併卡「控制程式量到的」那一塊；步驟表（`panel_table`）或歷史讀不出來是 `None`。
     pub fn merge_facts(
         &self,
         r: &Readable,
+        table: Option<&Table>,
         walked: Option<&Walked>,
     ) -> Result<Option<MergeFacts>, StoreError> {
-        (r.table.as_ref().zip(walked))
+        (table.zip(walked))
             .map(|(t, w)| self.reader.merge_facts(&r.row, t, w))
             .transpose()
     }
 
     /// 寫程式的 AI 說刪掉的測試（測試名, 理由），照說的先後。別的格子填的不給：那一塊寫的是「寫程式的 AI 說的」，
     /// 而且它們的改動不留。步驟表讀不出來、那一格換版後認不出來時分不出是誰說的，照給。
-    pub fn deleted_tests(&self, r: &Readable) -> Result<Vec<(String, String)>, StoreError> {
-        let coders = r.table.as_ref().map(super::apply::grant::changes_code);
-        self.reader.deleted_tests(r.row.id, coders.as_deref())
+    pub fn deleted_tests(
+        &self,
+        id: JobId,
+        table: Option<&Table>,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let coders = table.map(super::apply::grant::changes_code);
+        self.reader.deleted_tests(id, coders.as_deref())
     }
 
     /// 一件工作的整段對話（你說的與 AI 說的），照寫入先後。

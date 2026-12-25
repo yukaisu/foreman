@@ -181,7 +181,7 @@ export function clock(ms, timeZone) {
   return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
 }
 
-// 等你的十五類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
+// 等你的十六類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
 export const KIND_LABEL = {
   choose: '選一個',
   confirm_direction: '方向確認',
@@ -191,6 +191,7 @@ export const KIND_LABEL = {
   mockup: '看示意圖',
   first_take: '看初步看法',
   scope: '超出小修範圍',
+  ci_files: '推上去前看一眼',
   child_cancelled: '子工作被取消',
   failed: '失敗了',
   unreadable: '讀不出來',
@@ -206,7 +207,7 @@ export const OTHER_LABEL = {
   gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事',
   after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
 };
-// 停在七種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
+// 停在八種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
 // 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
 export const GATE_SAY = {
   confirm_direction: '方向寫好了，等你確認',
@@ -215,6 +216,7 @@ export const GATE_SAY = {
   approve_plan: '計畫寫好了，等你核准',
   first_take: '初步看法寫好了，等你看',
   scope: '超出小修範圍，先停下了',
+  ci_files: '改到 GitHub 自動跑的設定，推上去前等你看',
   merge: '做完了，等你決定要不要合併',
 };
 // 其他等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
@@ -854,7 +856,7 @@ export const THROUGH_STOP = {
   not_reviewed: ['最後一次改完之後，還沒有另一個 AI 審過'],
   criteria_changed: ['審過之後你改了完成條件'],
   old_table: ['這件是照舊的步驟表做的，判斷不了該不該先給你看'],
-  guarded: ['改到自動檢查的設定或檢查腳本', '改到自動檢查的設定：'],
+  guarded: ['改到自動檢查的設定或檢查腳本', '改到自動檢查的設定或檢查腳本：'],
   look_first: ['審的 AI 沒說要不要先給你看', '審的人說要先給你看——'],
   ui_not_seen: ['改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定'],
   others: ['PR 裡有別人推的提交，沒有審過'],

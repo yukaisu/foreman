@@ -1,6 +1,6 @@
-# foreman table walk tables/code-change.toml --given touches_ui=true --given risk=high --set changed_lines=100 --set guarded=
-code-change：23 格，收進 10 個檔，指紋 9966952993bf
-假工作帶的資料：開工作時給 risk="high"、touches_ui=true；程式格子算出 changed_lines=100、guarded=""
+# foreman table walk tables/code-change.toml --given touches_ui=true --given risk=high --set changed_lines=100 --set guarded= --set ci_files=
+code-change：24 格，收進 10 個檔，指紋 a430f0b7d6c5
+假工作帶的資料：開工作時給 risk="high"、touches_ui=true；程式格子算出 changed_lines=100、ci_files=""、guarded=""
   1  開始走
   2  第 1 格 open-workspace 開始做（第 1 次進這一格，執行編號 1），由程式做（動作 open-workspace）
   3  第 1 格 open-workspace 過了
@@ -32,25 +32,26 @@ code-change：23 格，收進 10 個檔，指紋 9966952993bf
  29  第 13 格 collect 過了
  30  第 14 格 checks 開始做（第 1 次進這一格，執行編號 14），由程式做（動作 run-checks）
  31  第 14 格 checks 過了
- 32  第 15 格 push 開始做（第 1 次進這一格，執行編號 15），由程式做（動作 push-branch）
- 33  第 15 格 push 過了
- 34  第 16 格 open-pr 開始做（第 1 次進這一格，執行編號 16），由程式做（動作 open-pr）
- 35  第 16 格 open-pr 過了
- 36  第 17 格 code-review 開始做（第 1 次進這一格，執行編號 17），由 AI 做
- 37  第 17 格 code-review 照完成條件第 1 版逐條判：達到 1 條、沒達到 0 條、看不出來 0 條
- 38  第 17 格 code-review 過了
- 39  第 18 格 wait-ci 開始做（第 1 次進這一格，執行編號 18），由程式做（動作 wait-ci）
- 40  第 18 格 wait-ci 過了
- 41  第 19 格 approve-merge 停下等你：關卡
- 42  第 19 格 approve-merge 核准了
- 43  第 20 格 merge 開始做（第 1 次進這一格，執行編號 20），由程式做（動作 merge）
- 44  第 20 格 merge 過了
- 45  第 21 格 handoff 開始做（第 1 次進這一格，執行編號 21），由 AI 做
- 46  第 21 格 handoff 照完成條件第 1 版逐條判：達到 1 條、沒達到 0 條、看不出來 0 條
- 47  第 21 格 handoff 過了
- 48  第 22 格 cleanup 開始做（第 1 次進這一格，執行編號 22），由程式做（動作 cleanup）
- 49  第 22 格 cleanup 過了
- 50  第 23 格 wrap-up 停在收尾：等剩下的事處理完
- 51  第 23 格 wrap-up 核准了
- 52  走完了
+ 32  第 15 格 ci-ok 跳過：沒改到 .github/
+ 33  第 16 格 push 開始做（第 1 次進這一格，執行編號 15），由程式做（動作 push-branch）
+ 34  第 16 格 push 過了
+ 35  第 17 格 open-pr 開始做（第 1 次進這一格，執行編號 16），由程式做（動作 open-pr）
+ 36  第 17 格 open-pr 過了
+ 37  第 18 格 code-review 開始做（第 1 次進這一格，執行編號 17），由 AI 做
+ 38  第 18 格 code-review 照完成條件第 1 版逐條判：達到 1 條、沒達到 0 條、看不出來 0 條
+ 39  第 18 格 code-review 過了
+ 40  第 19 格 wait-ci 開始做（第 1 次進這一格，執行編號 18），由程式做（動作 wait-ci）
+ 41  第 19 格 wait-ci 過了
+ 42  第 20 格 approve-merge 停下等你：關卡
+ 43  第 20 格 approve-merge 核准了
+ 44  第 21 格 merge 開始做（第 1 次進這一格，執行編號 20），由程式做（動作 merge）
+ 45  第 21 格 merge 過了
+ 46  第 22 格 handoff 開始做（第 1 次進這一格，執行編號 21），由 AI 做
+ 47  第 22 格 handoff 照完成條件第 1 版逐條判：達到 1 條、沒達到 0 條、看不出來 0 條
+ 48  第 22 格 handoff 過了
+ 49  第 23 格 cleanup 開始做（第 1 次進這一格，執行編號 22），由程式做（動作 cleanup）
+ 50  第 23 格 cleanup 過了
+ 51  第 24 格 wrap-up 停在收尾：等剩下的事處理完
+ 52  第 24 格 wrap-up 核准了
+ 53  走完了
 結束：走完了

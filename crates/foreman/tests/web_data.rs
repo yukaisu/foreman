@@ -597,8 +597,10 @@ fn what_is_not_wired_yet_stays_out() {
         let kind = j["you"]["kind"].as_str().unwrap_or("-");
         let has = |b: &str| buttons.contains_key(b);
         // 做不下去的一定有一顆收得掉：〔放棄〕或〔跳過〕，不會兩顆都有。
-        let stuck = matches!(kind, "unreadable" | "failed" | "scope" | "child_cancelled")
-            || j["you"]["other"].is_string();
+        let stuck = matches!(
+            kind,
+            "unreadable" | "failed" | "scope" | "ci_files" | "child_cancelled"
+        ) || j["you"]["other"].is_string();
         assert!(!stuck || has("B23") != has("B82"), "工作 {}", j["id"]);
         // 可以退回去改的三關、還沒決定去處的、停在收尾的、PR 已經合掉的合併卡，沒有這顆〔放棄〕。
         let never = matches!(kind, "approve_plan" | "confirm_direction" | "mockup")

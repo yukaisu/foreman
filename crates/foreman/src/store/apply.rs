@@ -70,7 +70,7 @@ use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{LINE_NAMES, MOCKUP, SHOTS, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, LINE_NAMES, MOCKUP, SHOTS, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
@@ -169,6 +169,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     // 拿掉這道 tests/merge_on_web.rs 會紅。
     let computed = if let Some(pr) = unseen_merge(tx, &row, act)? {
         Err(StoreError::MergeOnWeb { job: act.job, pr })
+    } else if unseen_ci(tx, &row, act)? {
+        // 推上去前看一眼：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令核准不收」會紅。
+        Err(StoreError::CiOnWeb { job: act.job })
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
         Err(StoreError::StartOnWeb { job: act.job })
@@ -354,6 +357,19 @@ fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, Store
         return Ok(false);
     }
     stopped_at(tx, row, run, GateKind::ConfirmStart)
+}
+
+/// 停在「推上去前看一眼」，核准卻沒帶「你看到的是哪一份改動」：只有網頁〔看過了，推上去〕帶，指令一律不收，理由同 `unseen_start`。
+fn unseen_ci(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreError> {
+    let Event::Approve { run } = act.event else {
+        return Ok(false);
+    };
+    if let Some(Check::Texts(seen)) = &act.check
+        && (seen.iter()).any(|(kind, sha)| kind == CI_FILES && sha.is_some())
+    {
+        return Ok(false);
+    }
+    stopped_at(tx, row, run, GateKind::CiFiles)
 }
 
 /// 這一下會合進去（`merges_next`）時：先把你看過的那幾句（`act.words_seen` 與更早的）收成「不用了」，再看還有沒有剩，
@@ -1473,16 +1489,17 @@ fn write_said(
     if result == "asked" {
         return match said {
             Said::Gave(gave) => write_asked(tx, now, job, run, gave),
-            Said::Words { .. } | Said::Checks(_) => Ok(()),
+            Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) => Ok(()),
         };
     }
     if !matches!(result, "passed" | "failed") {
         return Ok(());
     }
     let gave = match said {
-        Said::Gave(gave) => gave,
+        Said::Gave(gave) => Some(gave),
         Said::Words { runs } => return write_words(tx, job, runs),
         Said::Checks(_) => return Ok(()),
+        Said::CiFiles(_) => None,
     };
     let run = sql_int(run)?;
     let at: Option<(i64, i64)> = tx
@@ -1502,6 +1519,17 @@ fn write_said(
         .and_then(|s| table.steps.get(s))
         .ok_or_else(|| StoreError::Db(format!("步驟表沒有第 {step} 格")))?;
     let id = at.id.as_str();
+    let Some(gave) = gave else {
+        // 種類字不在 `TEXT_KINDS`：AI 交的走不到這裡，卡上「程式算的改動」只會是程式寫的。
+        if let (Said::CiFiles(body), "passed") = (said, result) {
+            tx.execute(
+                "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![job, run, CI_FILES, id, entry, body, sha256(body), now],
+            )?;
+        }
+        return Ok(());
+    };
     if let ("failed", Some(j)) = (result, &gave.judged) {
         write_failed_judged(tx, job, run, j)?;
     }

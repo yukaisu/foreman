@@ -529,11 +529,15 @@ pub struct Project {
     /// 哪些路徑算畫面（`/` 結尾是整個資料夾，其他是那個檔；資料夾漏了 `/` 也當整個資料夾）；`None` 是沒登記，空清單是沒有畫面。
     #[serde(default)]
     pub ui_paths: Option<Vec<String>>,
+    /// 以前踩過的坑記在哪份檔（絕對路徑，走到底的真正位置）；`None` 是沒登記。用法見 `worker/lessons.rs`。
+    #[serde(default)]
+    pub lessons: Option<String>,
 }
 
 impl Project {
     /// 照現在登記的內容再登記一次要打的字（`set 名字 --path …`，值已經加好引號）。主分支與遠端沒給會重新從 repo 讀，
     /// 所以一律帶上：少帶 `--local`，只用本機的專案會變成連遠端。
+    /// 教訓檔不帶：位置沒變本來就沿用，帶了的話，那份檔剛好不見時整行會被退回。
     pub fn set_words(&self) -> Vec<String> {
         let mut words = vec!["set".to_string(), shell_word(&self.name)];
         let mut flag = |name: &str, value: &str| {
@@ -1842,6 +1846,10 @@ pub enum StoreError {
     StartOnWeb {
         job: JobId,
     },
+    /// 停在推上去前看一眼，核准卻沒帶你看到的是哪一份 `.github/` 改動（指令都帶不了）：請到網頁按。這次確定沒寫。
+    CiOnWeb {
+        job: JobId,
+    },
     /// 按了就會合進去，你說過的話卻還有 `count` 句沒有 AI 照做、你也沒看過（指令都帶不了）：請到網頁看過再按。這次確定沒寫。
     WordsWaiting {
         job: JobId,
@@ -2003,6 +2011,11 @@ impl fmt::Display for StoreError {
             StoreError::StartOnWeb { job } => write!(
                 f,
                 "這一步只在網頁收，請到新首頁打開工作 {job} 按〔開始〕。\
+                 指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
+            ),
+            StoreError::CiOnWeb { job } => write!(
+                f,
+                "這一步只在網頁收，請到新首頁打開工作 {job}，看過改到 .github/ 的內容再按〔看過了，推上去〕。\
                  指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
             ),
             StoreError::WordsWaiting { job, count } => write!(

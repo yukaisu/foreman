@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～9 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～10 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -57,7 +57,7 @@ pub const RUN_CHECKS: &str = "run-checks";
 /// 查 AI 交的文字有沒有用黑話的那個動作：`script` 是詞表檔，`reads` 是查哪幾格交的。
 pub const CHECK_WORDS: &str = "check-words";
 /// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始、收尾、
-/// 小修開始前看一眼、改太多行、改到小修不能改的地方。
+/// 小修開始前看一眼、改太多行、改到小修不能改的地方、推上去前看改到 `.github/` 的內容。
 /// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
 pub const ASKS: &[&str] = &[
     "confirm_direction",
@@ -70,6 +70,7 @@ pub const ASKS: &[&str] = &[
     "confirm_start",
     "over_size",
     "outside",
+    "ci_files",
 ];
 /// 小修開始前那一關的 `ask`（格式 8 起）：看完「要改什麼、怎樣算做完」按〔開始〕，算等你。跟 `start` 不同：
 /// `start` 是計畫核准過、等你排時間，不算等你。只收網頁按的（`foreman` 的 `store/apply.rs`）。
@@ -78,6 +79,11 @@ pub const CONFIRM_START: &str = "confirm_start";
 pub const OVER_SIZE: &str = "over_size";
 /// 改到不能改的地方那一關的 `ask`（格式 8 起）：核准、退回都不收，只能移出本週或放棄（`decide` 的 `apply`）。
 pub const OUTSIDE: &str = "outside";
+/// 推上去前看改到 `.github/` 的內容那一關的 `ask`（格式 10 起）：`ci_files` 這項資料是空的、還沒有值、
+/// 或跟你上次看過的（`Job::looked`）一樣就跳過（`decide` 的 `next`）。只收網頁按的（`foreman` 的 `store/apply.rs`）。
+/// 沒有值也跳過不會漏：推之前那道會再查一次（`foreman` 的 `outbound::push`）。
+/// 資料名跟它同一個字，由 `collect-changes` 算。
+pub const CI_FILES: &str = "ci_files";
 /// 格式 8 才有的 `ask`。
 const FORMAT8_ASKS: &[&str] = &[CONFIRM_START, OVER_SIZE, OUTSIDE];
 /// 收尾關卡的 `ask`（格式 7 起）：`gives` 寫了 `said::LEFTOVERS` 的那格交的剩事都處理完才過，見 `Why::WrapUp`。
@@ -1063,6 +1069,7 @@ impl Checker<'_> {
         let w = self.string(t, "", key, false)?;
         let since = match w.as_str() {
             WRAP_UP => 7,
+            CI_FILES => 10,
             a if FORMAT8_ASKS.contains(&a) => 8,
             _ => 2,
         };

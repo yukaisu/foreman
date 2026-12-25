@@ -490,3 +490,17 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .unrev .tr-note{margin-top:0}
 .unrev ul{list-style:none;display:grid;gap:2px}
 .unrev a{color:var(--blue)}
+
+/* 推上去前看一眼：改到 .github/ 的檔、留意的行、改動全文（等寬字是程式原文） */
+.cifiles{list-style:none;display:grid;gap:4px}
+.cihot{display:grid;gap:6px}
+.cihot .raw{display:block;padding:4px 8px}
+.cidiff{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:1px solid var(--edge);border-radius:4px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg)}
+.cidiff>div{padding:1px 10px}
+.cidiff .fh{font-weight:600;padding:6px 10px;background:var(--raise)}
+.cidiff .at{padding-top:6px;color:var(--fg2)}
+.cidiff .add{background:color-mix(in srgb,var(--done) 16%,transparent)}
+.cidiff .del{background:color-mix(in srgb,var(--stuck) 16%,transparent)}
+.kv .cidiff{max-height:min(40vh,26em);overflow:auto}
+.cimore{margin-top:8px}
+.cicut{color:var(--wait);font-weight:600;margin-bottom:8px}

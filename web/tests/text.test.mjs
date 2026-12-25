@@ -709,7 +709,7 @@ test('throughStopText：停在合併的原因每種一句，有原話的接在�
   assert.equal(say('not_reviewed'), '最後一次改完之後，還沒有另一個 AI 審過');
   assert.equal(say('criteria_changed'), '審過之後你改了完成條件');
   assert.equal(say('old_table'), '這件是照舊的步驟表做的，判斷不了該不該先給你看');
-  assert.equal(say('guarded', '.github/workflows/ci.yml'), '改到自動檢查的設定：.github/workflows/ci.yml');
+  assert.equal(say('guarded', '.github/workflows/ci.yml'), '改到自動檢查的設定或檢查腳本：.github/workflows/ci.yml');
   assert.equal(say('guarded'), '改到自動檢查的設定或檢查腳本');
   assert.equal(say('look_first', '改到登入檢查'), '審的人說要先給你看——改到登入檢查');
   assert.equal(say('look_first'), '審的 AI 沒說要不要先給你看');

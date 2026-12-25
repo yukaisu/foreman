@@ -210,6 +210,7 @@ fn program_does(dir: &Path, order: &program_message::ProgramOrder, stop: &Atomic
         report: done.report,
         checks: done.checks,
         probe: None,
+        ci: done.ci,
         changed: None,
         compared: false,
     };
@@ -2230,18 +2231,16 @@ fn through_never_merges_an_old_version_you_did_not_see() {
     }
 }
 
-/// AI 改到 `.github/` 的檔：收回改動那格交的檔名一路帶到合併那關，開著〔做到好〕也停下；你看過按〔合併〕才合。
+/// 步驟表沒有「推上去前看一眼」那關時 AI 改到 `.github/` 的檔：開著〔做到好〕也停在推上去那格，遠端沒有分支、沒有 PR。
 #[test]
-fn through_stops_on_a_changed_check_file() {
+fn a_table_without_the_look_never_pushes_a_changed_check_file() {
     let mut r = Rig::new("ghf-check-file");
     std::fs::write(r.site.dir.join("touch-ci"), "").unwrap();
     let job = r.open_through(&reviewed_first(""));
-    r.sys.behind.borrow_mut().hub = None; // 合併那格照平常當場做完
-    r.until_gate(job, "approve-merge");
-    let stop = ThroughStop::Guarded(".github/workflows/ci.yml".to_string());
-    assert_eq!(r.why_through_stops(job), Some(stop));
-    assert_eq!(r.calls("merged "), 0);
-    r.press_merge(job);
-    r.until_gate(job, "after");
-    assert_eq!(r.calls("merged "), 1);
+    let (step, reason) = r.stopped(job);
+    assert_eq!(step, "push");
+    assert!(reason.contains(".github/workflows/ci.yml"), "{reason}");
+    let refs = sh_git(&r.site.remote, &["for-each-ref", "refs/heads/foreman"]);
+    assert_eq!(refs, "");
+    assert_eq!(r.calls("merged ") + r.calls("opened "), 0);
 }

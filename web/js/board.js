@@ -8,7 +8,7 @@ import { canPick } from './week.js';
 // 等你組由上到下的類別順序。格式說明 `you.kind` 表的第二份（format-sync 測試逐項比順序）。
 // `revision` 不是工作的類別，只用來排改版報告的位置。
 export const KIND_ORDER = [
-  'choose', 'confirm_direction', 'confirm_start', 'approve_plan', 'missing_fact', 'mockup', 'first_take', 'scope', 'child_cancelled',
+  'choose', 'confirm_direction', 'confirm_start', 'approve_plan', 'missing_fact', 'mockup', 'first_take', 'scope', 'ci_files', 'child_cancelled',
   'failed', 'unreadable', 'revision', 'merge', 'report', 'by_hand', 'other',
 ];
 

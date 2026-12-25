@@ -1,5 +1,6 @@
 //! 小修那份正式步驟表（`tables/small-fix.toml`）從頭走到尾：順利時只等你按〔開始〕與〔合併〕；
-//! 另走一般工作那份正式的表（`tables/code-change.toml`）：開著〔做到好〕時改到檢查設定停在合併、寫得出是哪個檔。
+//! 另走一般工作那份正式的表（`tables/code-change.toml`）：改到 `.github/` 每次推之前都停下給你看（看過的沒變不再問）、
+//! 只收網頁按的；開著〔做到好〕也停，改到登記的檢查腳本停在合併。換版前開的停在推上去那格。
 //! 按了〔做到好〕的小修只停在〔開始〕，之後自己合（你說的話還沒有 AI 照做時停下；等檢查時跟主分支衝突也一樣，解完重審才合）。
 //! 改超過 150 行問一次；改到畫面的拍過兩張才往下走（少了停在那格，GitHub 上看不到分支），開工前說不用畫示意圖的多停一次合併；
 //! 改到 `.github/` 或專案登記的檢查腳本停下、換版前開的小修改到畫面也停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
@@ -122,6 +123,7 @@ fn rig(name: &str, ui: Option<&[&str]>, ai: impl FnMut(&Order) -> Answer + 'stat
     let project = Project {
         checks: Some("./scripts/check.sh".to_string()),
         ui_paths: ui.map(|u| u.iter().map(|p| (*p).to_string()).collect()),
+        lessons: None,
         ..r.site.project()
     };
     r.h.set_project(project, By::Cli).unwrap();
@@ -274,11 +276,11 @@ impl Rig {
         got.unwrap_or_else(|_| panic!("面板讀不出來"))["panel"].clone()
     }
 
-    /// 停在合併時，合併卡「控制程式量到的」固定那幾列都有值，審查是審程式的那份。
-    fn measured(&self, job: JobId, lines: i64) {
+    /// 停在合併時（做完之後也一樣），合併卡「控制程式量到的」固定那幾列都有值，審查是審程式的那份。
+    fn measured(&self, job: JobId, lines: i64, latest: bool) {
         let p = self.panel(job);
         let want = json!({
-            "changed_lines": lines, "review": {"times": 1, "last": "passed", "stale": false, "latest": true},
+            "changed_lines": lines, "review": {"times": 1, "last": "passed", "stale": false, "latest": latest},
             "returned": [], "defaulted": [],
         });
         assert_eq!(p["facts"], want);
@@ -290,6 +292,11 @@ impl Rig {
         );
     }
 
+    /// 面板的 `ci_files`（程式算的 `.github/` 改動）。
+    fn ci(&self, job: JobId) -> Value {
+        self.panel(job)["ci_files"].clone()
+    }
+
     /// 網頁上這顆按不按得動。
     fn can(&self, job: JobId, button: &str) -> bool {
         self.on_web(job)["buttons"][button]["can"] == true
@@ -299,13 +306,26 @@ impl Rig {
     fn press(&self, job: JobId, button: &str, input: Value) {
         let seen = self.on_web(job);
         assert!(self.can(job, button), "{button} 按不動：{seen}");
-        let row = table::ROWS.iter().find(|r| r.button == button).unwrap();
+        let check = &seen["buttons"][button]["check"];
+        let reply = self.send(job, button, check, input);
+        assert_eq!(reply["ok"], true, "按 {button}：{reply}");
+    }
+
+    /// 照網頁送的寫法送一次，比對值自己給；停在推上去前看一眼時 B73、B77 是那一關的動作。
+    fn send(&self, job: JobId, button: &str, check: &Value, input: Value) -> Value {
+        let seen = self.on_web(job);
+        let of = |ci: bool| {
+            let mut rows = table::ROWS.iter().filter(|r| r.button == button);
+            rows.find(|r| r.action.starts_with("ci_") == ci)
+        };
+        let row = (of(true).filter(|_| seen["you"]["kind"] == "ci_files"))
+            .or_else(|| of(false))
+            .unwrap();
         let all = json!({
             "format": 4, "button": button, "action": row.action, "job": job, "version": seen["version"],
-            "check": seen["buttons"][button]["check"], "input": input,
+            "check": check, "input": input,
         });
-        let reply = press::once(&self.db, &self.h, &all, cmd_job::now()).0;
-        assert_eq!(reply["ok"], true, "按 {button}：{reply}");
+        press::once(&self.db, &self.h, &all, cmd_job::now()).0
     }
 
     /// 指令核准（你本人在終端機下的也一樣）。
@@ -388,7 +408,7 @@ fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
         );
     }
     assert_eq!(r.times("plan"), 0);
-    r.measured(job, 1);
+    r.measured(job, 1, true);
     r.press(job, "B24", Value::Null);
     assert_eq!(r.stop(job), None, "沒有剩下的事要自己結束");
     assert!(!r.site.control(job).exists(), "資料夾沒收");
@@ -738,50 +758,266 @@ fn touching_ui_or_ci_stops_before_anything_is_pushed() {
     }
 }
 
-/// 一般工作那份正式的表、開著〔做到好〕：改到 `.github/` 或登記的檢查腳本停在合併，資料裡是哪個檔；都沒改到、
-/// 只改一行，也審過程式才自己合，一路做完。
+/// 一般工作那份正式的表；`with_ci` 是假時拿掉「推上去前看一眼」那一關，等於換版前開的。
+fn general_table(with_ci: bool) -> Snapshot {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let mut text = std::fs::read_to_string(dir.join("code-change.toml")).unwrap();
+    if !with_ci {
+        let steps = text.split("[[step]]");
+        let kept: Vec<&str> = steps.filter(|p| !p.contains("id = \"ci-ok\"")).collect();
+        text = kept.join("[[step]]");
+        text = text.replace(
+            "[facts.ci_files]\ntype = \"string\"\nset_by = \"collect\"\n",
+            "",
+        );
+        text = (text.replace(", \"ci_files\"]", "]")).replace("format = 10", "format = 9");
+        assert!(!text.contains("ci_files\""), "{text}");
+    }
+    freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
+}
+
+/// 開一件一般工作、確認方向；`through` 是真時先按〔做到好〕。
+fn general(
+    name: &str,
+    with_ci: bool,
+    through: bool,
+    ai: impl FnMut(&Order) -> Answer + 'static,
+) -> (Rig, JobId) {
+    let mut r = rig(&format!("general-{name}"), None, ai);
+    let table = general_table(with_ci);
+    r.publish_this(table.clone());
+    let given = [
+        ("touches_ui".to_string(), Fact::Bool(false)),
+        ("risk".to_string(), Fact::Str("high".to_string())),
+    ];
+    let job = r.open_as(table, given.into());
+    r.until_gate(job, "confirm-ok");
+    if through {
+        r.press(job, "B83", json!({"on": true}));
+    }
+    r.approve_by_command(job).unwrap();
+    if !through {
+        r.until_gate(job, "approve-plan");
+        r.approve_by_command(job).unwrap();
+    }
+    (r, job)
+}
+
+/// 遠端那條分支上 `.github/` 那個檔的內容；沒有分支、沒有那個檔是 `None`。
+fn pushed_ci(r: &Rig, job: JobId) -> Option<String> {
+    let at = r.site.remote_branch(&r.branch(job))?;
+    let o = Command::new("git")
+        .args(["show", &format!("{at}:{WF}")])
+        .current_dir(&r.site.remote)
+        .output()
+        .unwrap();
+    (o.status.success()).then(|| String::from_utf8(o.stdout).unwrap())
+}
+
+/// 一般工作那份正式的表、開著〔做到好〕：改到 `.github/` 停在推之前，看過才推、之後自己合，合併不為它再停；
+/// 改到登記的檢查腳本照舊停在合併；都沒改到、只改一行，也審過程式才自己合，一路做完。
 #[test]
-fn the_general_table_stops_at_the_merge_when_a_check_file_changed() {
+fn the_general_table_stops_before_pushing_ci_and_at_the_merge_for_the_check_script() {
     let cases = [
-        ("ci", WF, true),
-        ("script", "scripts/check.sh", true),
-        ("neither", "docs/x.md", false),
+        ("ci", WF, Some("ci-ok")),
+        ("script", "scripts/check.sh", Some("approve-merge")),
+        ("neither", "docs/x.md", None),
     ];
     for (name, file, stops) in cases {
         let text = if file.ends_with(".sh") { CHECK } else { "" };
         let text = format!("{text}# 一行\n");
-        let mut r = rig(
-            &format!("general-{name}"),
-            None,
-            ai(move |d, _| write(d, file, &text)),
-        );
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
-        let toml = std::fs::read_to_string(dir.join("code-change.toml")).unwrap();
-        let snapshot = freeze(&toml, &|rel| read_under(&dir, rel)).unwrap().0;
-        let publish = Publish {
-            snapshot: snapshot.clone(),
-            trial: false,
-            why: Words::new("測試").unwrap(),
-        };
-        r.h.publish_table(publish, By::Cli).unwrap();
-        let given = [
-            ("touches_ui".to_string(), Fact::Bool(false)),
-            ("risk".to_string(), Fact::Str("high".to_string())),
-        ];
-        let job = r.open_as(snapshot, given.into());
-        r.until_gate(job, "confirm-ok");
-        r.press(job, "B83", json!({"on": true}));
-        r.approve_by_command(job).unwrap();
-        let want = stops.then(|| ("approve-merge".to_string(), Why::Gate));
+        let change = ai(move |d, _| write(d, file, &text));
+        let (mut r, job) = general(name, true, true, change);
+        let want = stops.map(|s| (s.to_string(), Why::Gate));
         assert_eq!(r.stop(job), want, "{name}");
-        let said = if stops { file } else { "" };
+        if stops == Some("ci-ok") {
+            assert_eq!(r.site.remote_branch(&r.branch(job)), None, "推上去了");
+            assert_eq!(r.on_web(job)["you"]["kind"], "ci_files");
+            r.press(job, "B73", Value::Null);
+            assert_eq!(r.stop(job), None, "看過之後要自己做完");
+        }
+        let said = if name == "script" { file } else { "" };
         let facts = r.read(job).row.job.facts;
         assert_eq!(facts["guarded"], Fact::Str(said.to_string()), "{name}");
-        if name == "ci" {
-            r.measured(job, 1);
+        if name != "script" {
+            // 這兩件已經合掉、做完，`latest` 不再是真的：審程式的全文與那一句合併後還看得到（做完的工作平常不帶步驟表，面板要另讀）。
+            r.measured(job, 1, false);
         }
         assert_eq!(r.times("code-review"), 1, "{name}");
-        assert_eq!(r.merged(), usize::from(!stops), "{name}");
+        assert_eq!(r.merged(), usize::from(name != "script"), "{name}");
+    }
+}
+
+/// 推上去前看一眼：指令核准不收、帶舊的比對值不收，都沒推；〔退回重改〕帶的話 AI 收得到，改完的新內容再停一次。
+#[test]
+fn only_the_web_with_the_latest_content_lets_ci_changes_out() {
+    let change = ai(|d, n| {
+        write(
+            d,
+            WF,
+            &format!("on: push\n# 第 {n} 版\npermissions: write-all\n"),
+        )
+    });
+    let (mut r, job) = general("look", true, false, change);
+    r.until_gate(job, "ci-ok");
+    let before = r.rows(job);
+    let by_command = r.approve_by_command(job);
+    assert!(
+        matches!(by_command, Err(StoreError::CiOnWeb { .. })),
+        "{by_command:?}"
+    );
+    assert_eq!(r.rows(job), before);
+    let said = r.show(job);
+    assert!(
+        said.contains(&format!("新加 {WF}（加 3 行、刪 0 行）")) && said.contains("看過了，推上去"),
+        "{said}"
+    );
+
+    // 面板看得到的那份，跟按鈕帶的比對值同一個。
+    let old = r.on_web(job)["buttons"]["B73"]["check"].clone();
+    let ci = r.ci(job);
+    assert_eq!(ci["sha"], old["ci_files"], "{ci}");
+    assert_eq!(ci["files"][0]["path"], WF);
+    assert_eq!(ci["hot"][0]["line"], 3, "{ci}");
+    assert_eq!(r.on_web(job)["you"]["asks"], Value::Null);
+
+    r.press(job, "B77", json!({"text": "不要開全部權限"}));
+    r.until_gate(job, "ci-ok");
+    assert!(r.asked("implement", 2).contains("不要開全部權限"));
+    assert_eq!(r.site.remote_branch(&r.branch(job)), None, "退回的那版推了");
+    let new = r.on_web(job)["buttons"]["B73"]["check"].clone();
+    assert_ne!(old, new);
+    for button in ["B73", "B77"] {
+        let reply = r.send(job, button, &old, json!({"text": "x"}));
+        assert_eq!(reply["error"], "stale", "{button}：{reply}");
+    }
+    r.press(job, "B73", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert!(pushed_ci(&r, job).unwrap().contains("第 2 版"));
+}
+
+/// 看過、推過之後審程式說不過、AI 重改：沒動 `.github/` 不再問；動了再停一次，停著時遠端還是看過的那版；
+/// 全改回原樣也不再問，照樣推得上去、一路合進去（不會卡在推上去那格）。
+#[test]
+fn a_refused_review_asks_again_only_when_ci_changed() {
+    for second in ["沒動", "又改", "改回原樣"] {
+        let mut hand_in = ai(move |d, n| {
+            write(d, "a.txt", &format!("{n}\n"));
+            if n == 1 || second == "又改" {
+                write(d, WF, &format!("# 第 {n} 版\n"));
+            } else if second == "改回原樣" {
+                std::fs::remove_file(d.join(WF)).unwrap();
+            }
+        });
+        let one = move |o: &Order| {
+            let mut a = hand_in(o);
+            if o.step_name == "code-review" && o.entry == 1 {
+                a = Answer::failed("少一個測試", full(o));
+                a.verdict = Some(Verdict::NotMet);
+            }
+            a
+        };
+        let (mut r, job) = general(&format!("again-{}", second.len()), true, false, one);
+        r.until_gate(job, "ci-ok");
+        r.press(job, "B73", Value::Null);
+        if second == "又改" {
+            r.until_gate(job, "ci-ok");
+            assert_eq!(pushed_ci(&r, job).as_deref(), Some("# 第 1 版\n"));
+            r.press(job, "B73", Value::Null);
+        }
+        r.until_gate(job, "approve-merge");
+        assert_eq!(r.times("implement"), 2, "{second}");
+        let want = match second {
+            "沒動" => Some("# 第 1 版\n"),
+            "又改" => Some("# 第 2 版\n"),
+            _ => None,
+        };
+        assert_eq!(pushed_ci(&r, job).as_deref(), want, "{second}");
+        let at = r.site.remote_branch(&r.branch(job)).unwrap();
+        let a = sh_git(&r.site.remote, &["show", &format!("{at}:a.txt")]);
+        assert_eq!(a, "2\n", "{second}：第二版沒推上去");
+        r.press(job, "B24", Value::Null);
+        assert_eq!(r.stop(job), None, "{second}：合併沒走完");
+        assert_eq!(r.merged(), 1, "{second}");
+    }
+}
+
+/// 合併時跟主分支衝突，AI 解的時候又改到 `.github/`：再停一次，停著時遠端還是看過的那版。
+#[test]
+fn ci_changed_while_solving_a_conflict_is_shown_again() {
+    let change = |d: &Path, n: u32| {
+        write(d, "README.md", &format!("第 {n} 次\n"));
+        write(d, WF, &format!("# 第 {n} 版\n"));
+    };
+    let (mut r, job) = general("conflict", true, false, ai(change));
+    r.until_gate(job, "ci-ok");
+    r.press(job, "B73", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site
+        .on_main("other", &[("README.md", Some("別人改的\n".as_bytes()))]);
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "ci-ok");
+    assert_eq!(pushed_ci(&r, job).as_deref(), Some("# 第 1 版\n"));
+    assert_eq!(r.merged(), 0);
+}
+
+/// 換版前開的一般工作（步驟表沒有那一關）改到 `.github/`：停在推上去那格、沒推，寫得出能按什麼；
+/// 〔放行重跑〕不算看過；〔送回去修〕拿掉之後推得上去；照印的指令換到新版，走到給你看的那張卡。
+#[test]
+fn a_job_on_the_old_table_never_pushes_ci_you_have_not_seen() {
+    for switch in [false, true] {
+        let change = |d: &Path, n: u32| {
+            write(d, "a.txt", &format!("{n}\n"));
+            match n {
+                1 => write(d, WF, "on: push\n"),
+                _ => std::fs::remove_file(d.join(WF)).unwrap(),
+            }
+        };
+        let (mut r, job) = general(&format!("old-{switch}"), false, false, ai(change));
+        for press in [true, false] {
+            let Some((step, Why::Broken { reason })) = r.stop(job) else {
+                panic!("該停成沒做完");
+            };
+            assert_eq!(step, "push");
+            // 舊表沒有那一關：推過的舊工作開著〔做到好〕時，靠這一項停在合併。
+            let guarded = &r.read(job).row.job.facts["guarded"];
+            assert_eq!(guarded, &Fact::Str(WF.to_string()));
+            assert!(
+                reason.contains(WF) && reason.contains("〔送回去修〕"),
+                "{reason}"
+            );
+            let line = format!("foreman job switch {job} ");
+            assert!(
+                reason.contains(&line) && reason.contains("--back-to collect"),
+                "{reason}"
+            );
+            assert_eq!(r.site.remote_branch(&r.branch(job)), None);
+            if press {
+                r.press(job, "B21", Value::Null);
+            }
+        }
+        if switch {
+            let to = r.publish_this(general_table(true));
+            r.h.switch_table(SwitchAct {
+                job,
+                to,
+                how: SwitchHow::MoveBack {
+                    to: "collect".to_string(),
+                },
+                why: Words::new("看 .github/ 的改動").unwrap(),
+                seen: r.read(job).row.version,
+                by: By::Cli,
+            })
+            .unwrap();
+            r.until_gate(job, "ci-ok");
+            assert_eq!(r.times("implement"), 1);
+            assert_eq!(r.ci(job)["files"][0]["path"], WF);
+        } else {
+            r.press(job, "B77", json!({"text": "拿掉 .github/ 的改動"}));
+            r.until_gate(job, "approve-merge");
+            assert_eq!(pushed_ci(&r, job), None);
+            assert!(r.site.remote_branch(&r.branch(job)).is_some());
+        }
     }
 }
 
