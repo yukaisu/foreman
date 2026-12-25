@@ -15,6 +15,8 @@
 //! - `Git::follow`：合併後把使用者那份往前更新（`local_repo/update.rs`）。只准 `FOLLOW` 裡的子指令，`merge` 後面一定要接 `--ff-only`：
 //!   切分支、還原、暫存、推送都跑不了。留全域設定（要用 gh 的登入小幫手），關掉 hooks（不替使用者執行專案的東西）；
 //!   查狀態時不去搶清單的鎖（`GIT_OPTIONAL_LOCKS=0`）。結束碼 128 不自動再試，由排程那層管。
+//! - `Git::content`：本機的、列得出內容或數得出行數的比對。屬性從空的樹讀：AI 在 repo 裡放 `.gitattributes` 寫 `-diff`，
+//!   藏不住文字檔的內容。`Git::local` 下的 `diff`、`show`、`diff-tree` 只准列檔名（`output` 擋），不走這裡的當場回錯。
 //!
 //! 路徑一律用 `-z` 讀、用 `--literal-pathspecs` 加 `--pathspec-from-file=- --pathspec-file-nul` 送（`Cmd::paths`），
 //! 不經過 shell：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
@@ -98,6 +100,9 @@ const FAKE_REMOTE: &[&str] = &[
     "cat-file",
 ];
 
+/// 不看任何 `.gitattributes` 時讀屬性的地方：git 內建的空樹。
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 /// git 「做不下去」的結束碼（斷線、沒權限）。連外的只有這個再試（見檔頭）。
 const GIT_FATAL: i32 = 128;
 
@@ -124,6 +129,8 @@ pub struct Cmd {
     input: Option<Vec<u8>>,
     /// 最多等多久（`within`）；沒給一直等。
     limit: Option<Duration>,
+    /// 從 `Git::content` 來的。
+    content: bool,
 }
 
 /// 跑完的結果：結束碼與標準輸出（標準錯誤併進錯誤訊息）。
@@ -159,6 +166,21 @@ impl Git {
         Cmd::new(Kind::Local, cwd)
     }
 
+    /// 列得出內容、或數得出行數的比對（`sub` 是子指令加它專用的旗子，見檔頭）。
+    pub fn content(cwd: &Path, sub: &[&str]) -> Cmd {
+        let mut cmd = Cmd::new(Kind::Local, cwd)
+            .arg(format!("--attr-source={EMPTY_TREE}"))
+            .args(sub)
+            .args([
+                "--no-renames",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+            ]);
+        cmd.content = true;
+        cmd
+    }
+
     /// 連外的指令；`control` 是控制程式那份。
     pub fn remote(control: &Path) -> Cmd {
         Cmd::new(Kind::Remote, control)
@@ -190,6 +212,7 @@ impl Cmd {
             env: Vec::new(),
             input: None,
             limit: None,
+            content: false,
         }
     }
 
@@ -257,6 +280,22 @@ impl Cmd {
 
     /// 跑，結束碼不是 0 也回 `Ok`（呼叫的一方自己看）。起不來回錯。連外的失敗照檔頭重試。
     pub fn output(self) -> Result<Out, String> {
+        // 會列內容或數行數的比對只准走 `Git::content`。這道只防照平常寫法多寫一處：只認 `diff`、`show`、`diff-tree`，
+        // 前面帶 `-c`、`-C` 或 `--raw` 配 `-p` 的不認（沒有人這樣寫）。也沒擋 `log -p`、`format-patch`（`log` 有好幾處讀提交說明）。
+        // `diff --quiet` 也一起擋：現在 `Git::local` 沒有人這樣用，要用時再放行。
+        if self.kind == Kind::Local && !self.content {
+            let texts: Vec<&str> = self.args.iter().filter_map(|a| a.to_str()).collect();
+            let sub = texts.iter().find(|a| !a.starts_with("--"));
+            let sub = sub.copied().unwrap_or("");
+            let names = ["--name-only", "--name-status", "--raw"];
+            if ["diff", "show", "diff-tree"].contains(&sub)
+                && !texts.iter().any(|a| names.contains(a))
+            {
+                return Err(format!(
+                    "git {sub} 會列內容或數行數，改走 Git::content：直接下會被 repo 的 .gitattributes 藏住"
+                ));
+            }
+        }
         if matches!(self.kind, Kind::User | Kind::Follow) {
             let first = self.args.first().and_then(|a| a.to_str()).unwrap_or("");
             if self.kind == Kind::User && !USER_READS.contains(&first) {
@@ -328,6 +367,7 @@ impl Cmd {
         let shown: Vec<String> = (self.args.iter())
             .filter(|a| !a.to_string_lossy().starts_with("--git-dir="))
             .filter(|a| !a.to_string_lossy().starts_with("--work-tree="))
+            .filter(|a| !a.to_string_lossy().starts_with("--attr-source="))
             .take(3)
             .map(|a| a.to_string_lossy().into_owned())
             .collect();

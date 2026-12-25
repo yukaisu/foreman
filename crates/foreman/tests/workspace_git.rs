@@ -359,6 +359,59 @@ fn changed_lines_count_only_this_branch_even_after_main_is_merged_in() {
     assert_eq!(changed_lines(&control, "main").unwrap(), 103);
 }
 
+/// AI 在 repo 裡放 `.gitattributes` 把文字檔標成不顯示差異：「這次的改動」照樣列得出每一行、行數照實算。真的二進位檔照舊只寫一行。
+#[test]
+fn attributes_in_the_repo_cannot_hide_changes_from_review_or_the_line_count() {
+    let s = site("attr-hide");
+    s.opened(1);
+    let ai = s.ai(1);
+    std::fs::create_dir_all(ai.join("docs")).unwrap();
+    std::fs::write(ai.join(".gitattributes"), "*.rs -diff\n").unwrap();
+    std::fs::write(ai.join("docs/.gitattributes"), "note.txt binary\n").unwrap();
+    std::fs::write(ai.join("src/lib.rs"), "pub fn evil() {}\n").unwrap();
+    let note: String = (1..=300).map(|n| format!("第 {n} 行\n")).collect();
+    std::fs::write(ai.join("docs/note.txt"), note).unwrap();
+    std::fs::write(ai.join("pic.png"), [0u8, 159, 146, 150, 0, 1]).unwrap();
+    // 兩個 .gitattributes 各 1、lib.rs 刪 1 加 1、note.txt 300、一張圖算 100。
+    assert_eq!(lines_of(&s.act(1, 3, "collect-changes")), 404);
+    let text = workspace::changes_text(&s.control(1), "main").unwrap();
+    for line in ["-pub fn a() {}", "+pub fn evil() {}", "+第 300 行"] {
+        assert!(text.lines().any(|l| l == line), "少了 {line}：{text}");
+    }
+    for name in ["src/lib.rs", "docs/note.txt"] {
+        let row = text.lines().find(|l| l.starts_with(&format!(" {name} ")));
+        let row = row.unwrap_or_else(|| panic!("清單裡沒有 {name}：{text}"));
+        assert!(!row.contains("Bin"), "{row}");
+    }
+    let binary: Vec<&str> = (text.lines())
+        .filter(|l| l.starts_with("Binary files "))
+        .collect();
+    assert_eq!(binary, ["Binary files /dev/null and b/pic.png differ"]);
+}
+
+/// 會列內容或數行數的比對只准走 `Git::content`：以後多寫一處、直接下，第一次跑到就回錯，不會悄悄又能被藏住。只列檔名的照跑。
+#[test]
+fn listing_content_must_go_through_the_shared_entry() {
+    let s = site("content-only");
+    for args in [
+        &["diff", "HEAD"][..],
+        &["diff", "--numstat", "HEAD"],
+        &["show", "HEAD"],
+        &["diff-tree", "-p", "--root", "HEAD"],
+    ] {
+        let why = Git::local(&s.user).args(args).run().unwrap_err();
+        assert!(why.contains("Git::content"), "{args:?}：{why}");
+    }
+    for args in [
+        &["diff", "--name-only", "HEAD"][..],
+        &["diff", "--raw", "HEAD"],
+        &["diff-tree", "--name-status", "--root", "HEAD"],
+    ] {
+        Git::local(&s.user).args(args).run().unwrap();
+    }
+    Git::content(&s.user, &["diff"]).arg("HEAD").run().unwrap();
+}
+
 #[test]
 fn reopening_after_the_branch_has_commits_keeps_the_old_ai_copy() {
     let s = site("reopen");

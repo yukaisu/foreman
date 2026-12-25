@@ -16,7 +16,7 @@
 //!    `commit-tree` → 先記 `ai-head` 再推進分支 → 控制程式那份 `reset --hard`、`clean`（不清被忽略的，編譯結果留著）。先推進分支再記 `ai-head` 的話，被砍在中間下次會被第 3 步當成沒跟上。
 //!    合到一半時多帶 `merging` 當第二個上一個提交（內容跟現在一樣也照存：AI 全選這件的寫法也要記下主分支併進來了），推進之後才刪 `merging`。
 //! 6. 改了幾行（`changed_lines`）＝`diff --numstat origin/<主分支>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
-//!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。
+//!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。repo 的 `.gitattributes` 不看：文字檔標成 `-diff` 照實數行。
 //! 7. 表的 `sets` 有列 `outside`、`scope_note` 才算有沒有超出小修的範圍（`out_of_scope`）：這時還沒推上 GitHub。
 //!    `sets` 另列了 `ui_changed` 的，改到畫面不算超出、只交有沒有改到：後面有一格拍改完的畫面，合併前看得到。
 //!    沒列的（換版前開的工作）沒有那一格，照舊停。沒登記哪些檔算畫面兩種都停。
@@ -355,8 +355,7 @@ fn sync(control: &Path) -> Result<(), String> {
 
 /// 從跟主分支分岔那點算起，工作分支改了幾行（見檔頭第 6 點）。
 pub fn changed_lines(control: &Path, main: &str) -> Result<u64, String> {
-    let out = Git::local(control)
-        .args(["diff", "--numstat", "-z", "--no-renames"])
+    let out = Git::content(control, &["diff", "--numstat", "-z"])
         .arg(format!("origin/{main}...HEAD"))
         .run()?;
     let mut total = 0u64;

@@ -1134,6 +1134,7 @@ impl World {
             add,
             del,
             main_too: false,
+            binary: false,
         };
         let hot = |path: &str, line, text: &str| CiHot {
             path: path.to_string(),

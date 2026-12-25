@@ -615,6 +615,8 @@ export function diffLines(diff) {
   }
   return out;
 }
+// 有沒有看不到內容的檔。全文太大時後面的檔不在 `diff` 裡，要看檔案清單的 `binary`；升級前存的那份沒有這欄，再看全文。
+export const ciBlind = (c) => objects(c?.files).some((f) => f.binary === true) || diffLines(c?.diff).some((l) => l.cls === 'bin');
 const diffBox = (lines, attrs = {}) => h('div', { class: 'cidiff', ...attrs }, lines.map((l) => h('div', { class: l.cls || null }, l.text || ' ')));
 
 function ciRows(data, S) {
@@ -626,7 +628,7 @@ function ciRows(data, S) {
   const hot = objects(c.hot);
   const more = Number.isFinite(c.hot_more) ? c.hot_more : 0;
   const lines = diffLines(c.diff);
-  const blind = lines.some((l) => l.cls === 'bin') ? '有檔不是文字檔，看不到內容，也沒辦法找。' : '';
+  const blind = ciBlind(c) ? '有檔不是文字檔，看不到內容，也沒辦法找。' : '';
   const left = Math.max(0, lines.length - CI_HEAD) + (c.cut_lines > 0 ? c.cut_lines : 0);
   return [
     why,
