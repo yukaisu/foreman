@@ -2,7 +2,7 @@
 //! 補正一輪（跟改檔清單對不上那種合在同一輪），還錯算沒做完；控制程式只轉派工單要求的欄位。
 //!
 //! 邊界：AI 是一小段 `/bin/sh`（照題目是不是補正那一句決定演哪一輪，同 `worker_compare.rs`），派工單是測試手寫的，
-//! 工人程式、檔都是真的。不取回改動、不對改檔清單（那一套在 `worker_compare.rs`）。
+//! 工人程式、檔都是真的。取回改動、對改檔清單只測跟完成條件一起發生的（那一套在 `worker_compare.rs`）。
 //! 「控制程式只轉要求的」直接叫 `watch::event_of`。
 //! 保護不到：控制程式從資料檔填派工單（`watch.rs` 的 `order`，靠 `job_criteria.rs` 與本機真跑）；
 //! Claude Code 交的表格長相（`worker_claude.rs`、`claude_real.rs`）。
@@ -12,8 +12,8 @@ mod worker_common;
 
 use foreman::store::said::Said;
 use foreman::worker::message::{
-    CollectKind, Finish, FormSaid, Order, OrderCriteria, Outcome, SaidCheck,
-    Verdict as FilesVerdict, read_finish, write_order,
+    ChatLine, CollectKind, Finish, FormSaid, Order, OrderCriteria, Outcome, SaidCheck,
+    Verdict as FilesVerdict, chat_uuid, read_finish, write_order, write_say,
 };
 use foreman::worker::quote::check_quotes;
 use foreman::worker::watch::event_of;
@@ -342,6 +342,152 @@ fn giving_step_prompt_asks_for_criteria_and_the_result_keeps_them() {
         finish(&dir).criteria_said,
         Some(vec!["甲做到了".to_string()])
     );
+}
+
+/// 交的完成條件寫了提交編號：在同一段對話請 AI 改一次，改好用新的那份；改完還有照收、不停下（編號可能本來就是要講的）。
+/// 沒寫編號、條件已經鎖住、這一格不交條件的，不多問這一輪。
+#[test]
+fn a_commit_id_in_the_criteria_gets_one_rewrite_and_never_stops_the_job() {
+    let pinned = "跑 git diff --stat 442b2a8，只列出 a.txt";
+    let clean = "這件工作的改動只有 a.txt 一個檔";
+    let line = |item: &str| {
+        say(&format!(
+            r#"{{"type":"result","outcome":{{"kind":"passed"}},"criteria":["甲做到了","{item}"]}}"#
+        ))
+    };
+    for (name, first, fix, gives, locked, asked, kept) in [
+        ("rewritten", pinned, clean, true, false, true, clean),
+        ("kept", pinned, pinned, true, false, true, pinned),
+        ("clean", clean, "沒人問", true, false, false, clean),
+        ("locked", pinned, "沒人問", true, true, false, pinned),
+        ("not-giving", pinned, "沒人問", false, false, false, pinned),
+    ] {
+        let (dir, mut o) = case(&format!("pinned-{name}"), &line(first), &line(fix));
+        o.ai.argv[2] = o.ai.argv[2].replace(FIX_WORDS, "你交的完成條件寫了提交編號");
+        o.gives_criteria = gives;
+        o.checks_criteria = false;
+        if !locked {
+            o.criteria = None;
+        }
+        write_order(&dir, &o).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert!(passed, "{name}：{:?}（{}）", f.outcome, ran.stderr);
+        assert_eq!(f.criteria_said.unwrap()[1], kept, "{name}");
+        let p2 = prompt(&dir, 2);
+        assert_eq!(!p2.is_empty(), asked, "{name}：{p2}");
+        assert_eq!(f.again.len(), usize::from(asked), "{name}：{:?}", f.again);
+        if asked {
+            assert!(p2.contains("第 2 條的 442b2a8"), "{name}：{p2}");
+            assert!(p2.contains("全文整份重交"), "{name}：{p2}");
+            assert!(f.again[0].contains("第 2 條的 442b2a8"), "{:?}", f.again);
+        }
+    }
+}
+
+/// 只為了提交編號多問的那一輪沒交好（沒交就結束、條件形狀不對、交空的、其中一條只有空白、漏交、改檔清單沒交或列錯）：用第一輪那份，照樣過。
+/// AI 改口說不過的，照它說的走；那一輪真的動了檔的，停下。
+#[test]
+fn a_failed_rewrite_falls_back_to_the_first_answer() {
+    let line = |rest: &str| {
+        format!(
+            r#"{{"type":"result","outcome":{{"kind":"passed"}},"files_said":{{"did":"讀了","files":[]}}{rest}}}"#
+        )
+    };
+    let first = line(r#","criteria":["甲做到了","跑 git diff --stat 442b2a8"]"#);
+    let no_files =
+        r#"{"type":"result","outcome":{"kind":"passed"},"criteria":["甲做到了","乙做到了"]}"#;
+    let wrong_list = r#"{"type":"result","outcome":{"kind":"passed"},"files_said":{"did":"讀了","files":[{"path":"plan.md","change":"added"}]},"criteria":["甲做到了","乙做到了"]}"#;
+    let failed = r#"{"type":"result","outcome":{"kind":"failed","reason":"方向做不出來"}}"#;
+    for (name, fix, passes) in [
+        ("gone", "exit 0".to_string(), true),
+        ("bad-shape", say(&line(r#","criteria":"甲做到了""#)), true),
+        ("empty", say(&line(r#","criteria":[]"#)), true),
+        // 條數一樣、其中一條只有空白
+        ("blank", say(&line(r#","criteria":["甲做到了"," "]"#)), true),
+        ("fewer", say(&line(r#","criteria":["甲做到了"]"#)), true),
+        ("no-files", say(no_files), true),
+        // 條件改好了，清單多列一個沒動過的檔：只是列錯，不停下
+        ("wrong-list", say(wrong_list), true),
+        ("failed", say(failed), false),
+        // 多問那一輪動了檔又沒交好：第一輪的清單蓋不住，照樣停下
+        ("gone-edited", "echo b > b.txt; exit 0".to_string(), false),
+        (
+            "fewer-edited",
+            format!(
+                "echo b > b.txt; {}",
+                say(&line(r#","criteria":["甲做到了"]"#))
+            ),
+            false,
+        ),
+    ] {
+        let (dir, mut o) = case_files(&format!("rewrite-{name}"), &say(&first), &fix);
+        o.ai.argv[2] = o.ai.argv[2].replace(FIX_WORDS, "你交的完成條件寫了提交編號");
+        o.gives_criteria = true;
+        o.checks_criteria = false;
+        o.criteria = None;
+        write_order(&dir, &o).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        assert!(!prompt(&dir, 2).is_empty(), "{name} 沒有多問");
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert_eq!(passed, passes, "{name}：{:?}（{}）", f.outcome, ran.stderr);
+        if passes {
+            let kept = f.criteria_said.unwrap();
+            assert_eq!(kept, ["甲做到了", "跑 git diff --stat 442b2a8"], "{name}");
+            // 查得出是 AI 堅持不改，還是那一輪沒交好被丟掉
+            let last = f.again.last().unwrap();
+            assert!(last.contains("用改寫之前那份"), "{name}：{:?}", f.again);
+        }
+    }
+}
+
+/// 改寫那一輪條數變少、卻不能換回第一輪的兩種：AI 讀到你剛說的話才拿掉一條（換回就沒人照你的話做）；第一輪那份本來就不合格。
+/// 同一條裡重複的編號只列一次。
+#[test]
+fn fewer_criteria_are_kept_when_you_asked_or_the_first_were_unusable() {
+    let line = |criteria: &str| {
+        format!(r#"{{"type":"result","outcome":{{"kind":"passed"}},"criteria":{criteria}}}"#)
+    };
+    let pinned = "從 442b2a8 到 4cc6d57，git diff 442b2a8 4cc6d57";
+    let two = line(&format!(r#"["甲做到了","{pinned}"]"#));
+    let blank = line(&format!(r#"["甲做到了"," ","{pinned}"]"#));
+    // 你那句在改寫那一輪才到：AI 讀到、回報讀到，再交少一條的。
+    let hear = format!(
+        r#"mv "$P/later/say" "$P/say"; IFS= read -r l2; echo '{{"type":"heard","id":"{}"}}'; "#,
+        chat_uuid(5)
+    );
+    let fixed = say(&line(r#"["甲做到了"]"#));
+    for (name, first, fix) in [
+        ("you-asked", two, format!("{hear}{fixed}")),
+        ("unusable", blank, fixed),
+    ] {
+        let (dir, mut o) = case(&format!("fewer-{name}"), &say(&first), &fix);
+        o.ai.argv[2] = o.ai.argv[2].replace(FIX_WORDS, "你交的完成條件寫了提交編號");
+        o.gives_criteria = true;
+        o.checks_criteria = false;
+        o.criteria = None;
+        write_order(&dir, &o).unwrap();
+        let word = ChatLine {
+            id: 5,
+            text: "第 2 條不要了".to_string(),
+            at: 1,
+        };
+        std::fs::create_dir_all(dir.join("later")).unwrap();
+        write_say(&dir.join("later"), &word).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert!(passed, "{name}：{:?}（{}）", f.outcome, ran.stderr);
+        assert_eq!(f.criteria_said.unwrap(), ["甲做到了"], "{name}");
+        assert_eq!(f.again.len(), 1, "{name}：{:?}", f.again);
+        assert!(
+            f.again[0].ends_with("條的 442b2a8、4cc6d57"),
+            "{:?}",
+            f.again
+        );
+    }
 }
 
 /// 控制程式收結果：只轉派工單要求的。寫程式那格（不交、不判）多交了逐條結果與條件，照常過、報告是空的。

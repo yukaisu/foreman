@@ -327,6 +327,34 @@ fn prompts_and_table_name_no_project_or_machine() {
     }
 }
 
+/// 寫完成條件的兩份提示詞、審計畫那份：都講到「別件先合進主分支還判得出來」、不拿提交編號當起點、不寫總數，
+/// 並給得出換成什麼寫法；拿來當示範的寫法自己不能有提交編號。
+#[test]
+fn criteria_prompts_ask_for_conditions_that_survive_other_merges() {
+    for p in [
+        "prompts/plan.md",
+        "prompts/plan-review.md",
+        "prompts/small/brief.md",
+    ] {
+        let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
+        // 手冊副本以外的字才算：副本重新複製時會整段換掉。
+        let own: String = (text.split("<!-- 副本開始"))
+            .map(|part| {
+                part.split_once("<!-- 副本結束")
+                    .map_or(part, |(_, rest)| rest)
+            })
+            .collect();
+        for word in ["先合進主分支", "提交編號", "總數", "這件工作的改動只有"]
+        {
+            assert!(own.contains(word), "{p} 沒寫「{word}」");
+        }
+        assert!(
+            foreman_core::criteria::commit_ids(&own).is_empty(),
+            "{p} 的示範自己寫了提交編號"
+        );
+    }
+}
+
 /// 審程式、交接兩份提示詞：不叫 AI 在自己資料夾用 `git log`、`git show` 找改動（那份 git 從不提交、沒有 main），
 /// 改指工人放的改動檔與題目那段；檔名用程式的常數組，改名這裡會紅。
 #[test]

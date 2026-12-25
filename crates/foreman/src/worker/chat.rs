@@ -95,6 +95,11 @@ impl Chat {
         self.slot = Arc::clone(slot);
     }
 
+    /// 到現在讀到幾句。
+    pub(super) fn heard_count(&self) -> usize {
+        self.heard.heard.len()
+    }
+
     fn mark(&mut self, id: i64, at: crate::store::Millis) -> bool {
         if self.heard.heard.iter().any(|h| h.id == id) {
             return false;
