@@ -916,7 +916,7 @@ impl<V: Services> Watcher<V> {
         let is_program = (readable.table.as_ref())
             .and_then(|t| t.steps.get(step))
             .is_some_and(|s| matches!(s.body, Body::Program { .. }));
-        // 第 5.5 步：要叫 AI 的格子起工人前先過 `gate.rs` 那幾關（7 天那道擋有給、有驗過的版本、帳號沒停）。沒過不起、不記借出，
+        // 第 5.5 步：要叫 AI 的格子起工人前先過 `gate.rs` 那幾關（7 天那道擋有給、有驗過的版本、帳號沒停、額度沒快用完）。沒過不起、不記借出，
         // 時限從交給工人才算（`engine/mod.rs` 的 `check_timeouts`），所以等的時間不算進那一格的時限。
         // 檢查跟「起」放同一個函式；拿掉這段 tests/watch_tick.rs 帳號停著那幾列會紅。
         // 編輯器那關看這一格要接回哪段對話；不綁撞額度開關（升版檢查的對話一樣可能被人打開）。
