@@ -462,11 +462,17 @@ fn ui_shots_which_wins_depends_on_who_passed_the_drawing() {
     }
 }
 
-/// 他從畫示意圖那時起說過的話：派工單帶了就印，圖複製不成（沒有 `mockup`）也在；只有審程式的多一句「填看不出來」。
+/// 他按〔開始〕之後說過的話：派工單帶了就印，沒有示意圖（沒畫、或複製不成）也在、而且不提示意圖；只有審程式的多一句「填看不出來」。
 #[test]
 fn ui_shots_what_you_said_while_drawing_stays_without_the_drawing() {
     let brief = serde_json::json!({"title": "t", "mockup_talk": ["不要那行說明", "按鈕改成紅的"]});
-    let want = "- 不要那行說明\n- 按鈕改成紅的\n這些話優先於「要改什麼」、完成條件與示意圖";
+    let want = "- 不要那行說明\n- 按鈕改成紅的\n這些話優先於「要改什麼」與完成條件，照它改";
+    let mut drawn = brief.clone();
+    drawn["mockup"] = serde_json::json!({"n": 1, "dir": "/srv/m/1"});
+    has(
+        &told("pr", drawn),
+        &["這些話優先於「要改什麼」、完成條件與示意圖，照它改"],
+    );
     let judge = "最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；被後面的話或改過的完成條件蓋掉的早先那句不算衝突";
     for (gives, judges) in [("pr", false), ("review", true)] {
         let text = told(gives, brief.clone());

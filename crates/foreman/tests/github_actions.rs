@@ -73,6 +73,42 @@ fn push_goes_forward_only_and_never_overwrites_someone_elses_commit() {
     assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(other.as_str()));
 }
 
+/// 改到 `.github/`：沒看過、看過的是別的內容都不推，寫得出是哪個檔；看過的正是這份才推；推過之後只改別的不再比。
+/// 沒看過那幾列是 `outbound::push` 開頭那道在擋，拿掉這支會紅。
+#[test]
+fn ci_changes_are_pushed_only_when_you_have_seen_this_content() {
+    const WF: &str = ".github/workflows/x.yml";
+    let s = site("gh-push-ci");
+    s.opened(1);
+    std::fs::create_dir_all(s.ai(1).join(".github/workflows")).unwrap();
+    std::fs::write(s.ai(1).join(WF), "on: push\n").unwrap();
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let push = |run: u64, looked: Option<&str>, asks: bool| {
+        let mut o = s.gh_order(1, run, "push-branch", None, &[]);
+        let gh = o.workspace.as_mut().unwrap().github.as_mut().unwrap();
+        if let Some(l) = looked {
+            gh.looked = l.to_string();
+        }
+        gh.asks_ci = asks;
+        s.gh_act(&o)
+    };
+    for (run, looked) in [(4, ""), (5, "別的內容")] {
+        // 步驟表有「推上去前看一眼」那關的，說怎麼走到那張卡；沒有的說怎麼拿掉、怎麼換到新版。
+        for (asks, way) in [(true, "照原樣再交一次"), (false, "foreman job switch 1 ")] {
+            let why = broken(push(run, Some(looked), asks));
+            assert!(why.contains(WF) && why.contains(way), "「{looked}」：{why}");
+            assert_eq!(s.remote_branch(BRANCH), None, "「{looked}」推上去了");
+        }
+    }
+    assert_passed(push(6, None, true));
+    assert_eq!(s.remote_branch(BRANCH), Some(head(&s)));
+
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.act(1, 7, "collect-changes"));
+    assert_passed(push(8, Some(""), true));
+    assert_eq!(s.remote_branch(BRANCH), Some(head(&s)));
+}
+
 #[test]
 fn open_pr_reuses_the_one_already_open_and_replaces_its_body() {
     let s = site("gh-open");

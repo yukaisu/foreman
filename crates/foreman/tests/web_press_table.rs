@@ -85,6 +85,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("confirm_start", &["B57", "B58", "B11", "B23"]),
     ("over_size", &["B73", "B22", "B23", "B11"]),
     ("outside", &["B22", "B23", "B11"]),
+    ("ci_files", &["B73", "B77", "B23", "B11"]),
     // 按過〔交回 wf〕：在「暫停」拉得回本週。
     ("outside_paused", &["B38", "B23"]),
     ("snoozed", &["B11"]),
@@ -121,6 +122,7 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("finished", "B37", "absent"),
     // 改到畫面或自動檢查設定的不收核准：不畫往下走的那顆。
     ("outside", "B73", "absent"),
+    ("ci_files", "B22", "absent"),
     // 改太多行是程式算的，沒有哪一格要重跑。
     ("over_size", "B21", "absent"),
     // 〔開始〕那張卡不放〔改完成條件〕：不同意就按〔改方向〕重寫。
@@ -1493,7 +1495,7 @@ fn the_panel_shows_what_the_button_checks() {
                 continue;
             }
             match row.check {
-                CheckOf::Direction | CheckOf::Plan | CheckOf::Mockup => {}
+                CheckOf::Direction | CheckOf::Plan | CheckOf::Mockup | CheckOf::CiFiles => {}
                 // 不是一份文字或圖：PR 與它的版本、風險、缺哪一項、完成條件第幾版、題號。
                 CheckOf::None
                 | CheckOf::Words
@@ -1518,8 +1520,9 @@ fn the_panel_shows_what_the_button_checks() {
                             && got["images"].as_array().is_some_and(|i| !i.is_empty())
                     }
                     (Some(want), _) => {
+                        let body = if key == "ci_files" { "diff" } else { "text" };
                         got["sha"] == want
-                            && got["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                            && got[body].as_str().is_some_and(|t| !t.trim().is_empty())
                     }
                 };
                 if !same {
@@ -1538,7 +1541,7 @@ fn the_panel_shows_what_the_button_checks() {
     // 數的是核對的每一欄，不是按鈕種類：〔核准〕一次核對計畫與審查兩欄。
     assert_eq!(
         compared.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["direction", "mockup", "plan", "review"],
+        ["ci_files", "direction", "mockup", "plan", "review"],
         "每一欄都要真的比到至少一筆"
     );
 }

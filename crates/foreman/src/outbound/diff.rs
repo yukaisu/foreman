@@ -20,7 +20,7 @@ use crate::workspace::{lossy, parents};
 use std::path::Path;
 
 /// git 內建的空樹。
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// 範圍裡的提交（新的在前）。`not` 是要排除的那幾個 ref 或提交，不在控制程式那份的先拿掉。
 pub fn commits(control: &Path, tip: &str, not: &[String]) -> Result<Vec<String>, String> {

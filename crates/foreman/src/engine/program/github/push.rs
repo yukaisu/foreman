@@ -10,6 +10,8 @@
 //! 5. 推之前交給送出前的關口（`outbound::push`）查金鑰、家目錄路徑、email，查過才推：查到的全在 AI 這一輪的改動裡
 //!    → 不過（照步驟表退回實作）；有在標題、提交說明這類 AI 改不了的地方 → 停下；沒查完（沒給 gitleaks、gitleaks 出錯）→ 停下。
 //!
+//!    推之前同一支另查 `.github/`：改到、還沒推過、又不是使用者看過的那份（`OrderGithub::looked`）→ 停下，寫能按什麼。
+//!
 //! 推的是控制程式那份的 HEAD（取回時存的那顆），不在 AI 那份下 git 指令。
 //!
 //! 壓成一顆（`squash_unpushed`）：不壓的話，AI 某一輪寫進金鑰、下一輪刪掉，寫進去的那顆還在歷史裡，一推就跟著上去。
@@ -27,8 +29,9 @@ use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::{Step, broken, failed, have, is_ancestor, need, passed, retrying, short};
 use crate::engine::program::workspace::branch::PREFIX;
+use crate::engine::program::workspace::ci;
 use crate::outbound::diff::commits;
-use crate::outbound::{self, Sent};
+use crate::outbound::{self, Ci, Sent};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
     REF_AI_HEAD, REF_BASE, REF_CARRIED, branch, delete_ref, git_dir, head, parents, read_ref,
@@ -86,9 +89,17 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             branch: &b,
             there: there.as_deref(),
             main: &ctx.ws.project.branch,
+            ci: Ci::Own {
+                looked: &ctx.gh_order.looked,
+                pushed: there.as_deref(),
+            },
         };
         match outbound::push(ctx.outbound, &p)? {
             Sent::Pushed => {}
+            Sent::CiUnseen(files) => {
+                let why = ci::say_unseen(&files, ctx.gh_order.asks_ci, order.job);
+                return Ok(Step::done(broken(why)));
+            }
             Sent::Hit(found) if found.iter().any(|f| !f.fixable) => {
                 return Ok(Step::done(broken(outbound::say_stuck(&found))));
             }

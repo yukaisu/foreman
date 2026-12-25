@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::{grant, leftovers};
+use super::apply::{GONE_STEP, grant, leftovers};
 use super::probe::ProjectCheck;
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -610,7 +610,7 @@ impl Reader {
     /// 登記的專案；沒登記回 `None`。
     pub fn project(&self, name: &str) -> Result<Option<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick, ui_paths FROM projects WHERE name = ?1",
+            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons FROM projects WHERE name = ?1",
         )?;
         let mut rows = stmt.query_map([name], project_row)?;
         Ok(rows.next().transpose()?)
@@ -619,7 +619,7 @@ impl Reader {
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick, ui_paths FROM projects ORDER BY name",
+            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons FROM projects ORDER BY name",
         )?;
         let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
@@ -628,14 +628,14 @@ impl Reader {
     /// 有遠端、有工作合進去過的專案：最晚那次合併的時間、`local_repo` 提醒開著沒有。照名字排。
     pub fn merged_projects(&self) -> Result<Vec<(Project, Millis, bool)>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, max(r.updated_at),
+            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, max(r.updated_at),
                EXISTS (SELECT 1 FROM alerts a WHERE a.kind = ?1 AND a.subject = p.name AND a.cleared_at IS NULL)
              FROM projects p JOIN jobs j ON j.project = p.name JOIN prs r ON r.job_id = j.id AND r.state = 'merged'
              WHERE p.remote IS NOT NULL GROUP BY p.name ORDER BY p.name",
         )?;
         let rows = stmt
             .query_map([super::ALERT_LOCAL_REPO], |r| {
-                Ok((project_row(r)?, r.get(7)?, r.get(8)?))
+                Ok((project_row(r)?, r.get(8)?, r.get(9)?))
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
@@ -890,25 +890,7 @@ impl Reader {
                 })
             })?
             .collect::<Result<_, _>>()?;
-        let mut stmt = self.conn.prepare(
-            "SELECT value FROM lines WHERE job_id = ?1 AND name = 'deleted_tests' ORDER BY run",
-        )?;
-        let rows: Vec<String> = stmt
-            .query_map([job], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        let mut deleted = Vec::new();
-        for text in rows {
-            let items: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
-            for it in items {
-                let get = |k: &str| {
-                    it.get(k)
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("")
-                        .to_string()
-                };
-                deleted.push((get("test"), get("why")));
-            }
-        }
+        let deleted = self.deleted_tests(job, None)?;
         let ai_text = self
             .conn
             .query_row(
@@ -923,6 +905,41 @@ impl Reader {
             deleted,
             ai_text,
         })
+    }
+
+    /// 每一次 AI 說刪掉的測試（測試名, 理由），照執行編號；同一個測試說過幾次就有幾筆。
+    /// 有黑話、還沒查用詞的也給：藏起來畫面會變成「它沒有說刪了哪個」。`steps`：只要這幾格交的；沒給是每一格。
+    /// 換版拿掉或改名的格子（`GONE_STEP` 以後）認不出是誰，照給：多列一個，好過說沒有刪。
+    pub fn deleted_tests(
+        &self,
+        job: JobId,
+        steps: Option<&[usize]>,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT l.value, r.step FROM lines l LEFT JOIN runs r ON r.job_id = l.job_id AND r.run = l.run \
+             WHERE l.job_id = ?1 AND l.name = 'deleted_tests' ORDER BY l.run",
+        )?;
+        let rows: Vec<(String, Option<i64>)> = stmt
+            .query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let wanted = |step: Option<i64>| {
+            let step = step.and_then(|s| usize::try_from(s).ok());
+            steps.is_none_or(|list| step.is_some_and(|s| s >= GONE_STEP || list.contains(&s)))
+        };
+        let mut deleted = Vec::new();
+        for (text, _) in rows.into_iter().filter(|(_, step)| wanted(*step)) {
+            let items: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+            for it in items {
+                let get = |k: &str| {
+                    it.get(k)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                };
+                deleted.push((get("test"), get("why")));
+            }
+        }
+        Ok(deleted)
     }
 
     /// 一件工作每次執行的每一列，照編號排。沒有這件工作回空的。
@@ -2223,6 +2240,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         checks: r.get(4)?,
         pick: json_cell(r, 5)?,
         ui_paths: json_cell(r, 6)?,
+        lessons: r.get(7)?,
     })
 }
 

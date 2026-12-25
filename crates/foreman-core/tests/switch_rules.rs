@@ -373,6 +373,7 @@ fn move_on_waiting_for_a_fact_needs_the_fact_in_the_new_version() {
         lost: BTreeMap::new(),
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
+        looked: String::new(),
     };
     let without = frozen(&gate("a"));
     assert_eq!(
@@ -725,10 +726,12 @@ fn move_on_moves_every_step_keyed_record_by_name_and_drops_removed_steps() {
         lost: BTreeMap::from([(0, 1)]),
         criteria: Default::default(),
         conflicts: BTreeMap::from([(0, 2)]),
+        looked: s("看過的"),
     };
     let p = plan(&job, &old, &new, &How::MoveOn).unwrap();
     assert_eq!(p.steps, BTreeMap::from([(0, 2), (1, 1)]));
     let j = p.job;
+    assert_eq!(j.looked, "看過的", "換版不用再看一次同一份");
     assert_eq!(
         j.status,
         Status::WaitingYou {
@@ -862,6 +865,7 @@ fn undo_goes_back_without_lowering_numbers_and_maps_steps_by_name() {
         lost: BTreeMap::new(),
         criteria: Criteria::default(),
         conflicts: BTreeMap::new(),
+        looked: String::new(),
     };
     let at_b = Status::WaitingYou {
         step: 1,
@@ -922,7 +926,9 @@ fn undo_goes_back_without_lowering_numbers_and_maps_steps_by_name() {
             draft: Some(vec!["新的條件".to_string()]),
             locked: None,
         };
+        n.looked = "看過的".to_string();
         let (got, only_new) = undo(&b, &n, &old.table, &new.table);
+        assert_eq!(got.looked, n.looked, "{name}：看過的留現在的");
         assert_eq!(got.status, at_b, "{name}：狀態回到換之前");
         assert_eq!(
             got.entries,

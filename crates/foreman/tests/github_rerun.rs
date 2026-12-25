@@ -156,6 +156,7 @@ impl Rig {
             report: said.report,
             checks: said.checks,
             probe: None,
+            ci: said.ci,
             changed: said.watched.changed,
             compared: said.watched.compared,
         };

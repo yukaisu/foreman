@@ -494,6 +494,7 @@ fn kind_other_and_blocks_ai_follow_what_it_waits_for() {
         (GateKind::ConfirmStart, YouKind::ConfirmStart, true),
         (GateKind::OverSize, YouKind::Scope, true),
         (GateKind::Outside, YouKind::Scope, true),
+        (GateKind::CiFiles, YouKind::CiFiles, true),
     ];
     for (g, kind, blocks) in gates {
         let n = need(Waiting::Gate { kind: g });

@@ -437,8 +437,8 @@ fn readable(
 /// 沒有關卡被條件跳過（問句問的是它後面第一個關卡；那關跳過了，就沒問你就往下走了）。
 /// 跳過和交件寫在同一次寫入、時間一樣，所以比歷史第幾筆。都不是就給空的，畫面寫「沒寫原因」。
 fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Option<&'a str> {
-    // 超出小修範圍是程式算出來停的，AI 最後那句問的是別的事；為什麼停在面板的 `scope`。
-    if need.kind() == YouKind::Scope {
+    // 超出小修範圍、推上去前看一眼是程式算出來停的，AI 最後那句問的是別的事；為什麼停在面板的 `scope`、`ci_files`。
+    if matches!(need.kind(), YouKind::Scope | YouKind::CiFiles) {
         return None;
     }
     let row = side.lines.iter().find(|l| l.name == "asks")?;
@@ -529,7 +529,7 @@ struct Stopped<'a> {
 }
 
 /// 「看不出來」不比原因那段字：最後一次執行交過逐條結果、沒有沒達到、有看不出來才算；
-/// AI 自己說不過時不寫逐條結果，編號對不上，不會把上一輪的看不出來算成這次的。
+/// AI 自己說不過的那次也有逐條結果（`said_failed`），停下是因為它說不過，不算看不出來。
 fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a>> {
     let Status::WaitingYou { step: at, why, .. } = &r.row.job.status else {
         return None;
@@ -551,12 +551,12 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
         .filter(|_| side.judged.as_ref().map(|(_, _, run)| *run) == side.last_run)
         .map(|j| {
             let n = |v: Verdict| j.checks.iter().filter(|c| c.verdict == v).count();
-            (n(Verdict::NotMet), n(Verdict::CantTell))
+            (j.said_failed, n(Verdict::NotMet), n(Verdict::CantTell))
         });
     let fresh = judged.is_some();
     let pr = side.pr.as_ref().map(|p| p.state.as_str());
     let (why, count) = match (why, judged) {
-        (Why::Failed { .. }, Some((0, n @ 1..))) => ("cant_tell", u32::try_from(n).ok()),
+        (Why::Failed { .. }, Some((false, 0, n @ 1..))) => ("cant_tell", u32::try_from(n).ok()),
         (Why::Failed { .. }, _) if on_fail => ("used_up", r.row.job.backs.get(at).copied()),
         (Why::Failed { .. }, _) => ("no_way_back", None),
         _ if needs_merge_press(&r.row.job.status, Some(table), pr) => ("not_pressed", None),

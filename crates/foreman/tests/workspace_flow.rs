@@ -769,3 +769,58 @@ fn before_the_branch_each_new_step_starts_from_main() {
         "寫計畫第一次沒起來，要重派過一次"
     );
 }
+
+/// 專案的 `.gitignore` 寫「只收 .md」時會蓋過 `info/exclude`：控制程式放的教訓檔、AI 放給你看的檔照樣不收進提交，
+/// 子資料夾裡同名的是專案自己的、照收；AI 開始前的還原也不刪教訓檔，其他多出來的照清。
+#[test]
+fn lessons_never_leave_with_the_changes() {
+    let s = site("lessons-stay");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    std::fs::write(ai.join(".gitignore"), "*\n!*/\n!*.md\n!.gitignore\n").unwrap();
+    for file in [
+        "foreman-from-user/lessons.md",
+        "foreman-to-user/report.md",
+        "docs/foreman-from-user/own.md",
+        "new.md",
+    ] {
+        let at = ai.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, "字\n").unwrap();
+    }
+    let read = |name: &str| {
+        foreman::workspace::read_ref(&control, name)
+            .unwrap()
+            .unwrap()
+    };
+    // 裡面有管道也不算「帶不走的檔」，不會讓收回改動停下。
+    let pipe = ai.join("foreman-to-user/pipe.md");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let before = read(foreman::workspace::REF_AI_TREE);
+    workspace_common::assert_passed(s.act(1, 3, "collect-changes"));
+    let files: Vec<String> = s.branch_files(1).into_keys().collect();
+    let has = |f: &str| files.iter().any(|x| x == f);
+    assert!(
+        has("new.md") && has("docs/foreman-from-user/own.md"),
+        "{files:?}"
+    );
+    assert!(
+        !files.iter().any(|f| f.starts_with("foreman-")),
+        "收走了交接的檔：{files:?}"
+    );
+
+    std::fs::write(ai.join("extra.md"), "多的\n").unwrap();
+    foreman::workspace::put_back(&control, &ai, &read(foreman::workspace::REF_AI_TREE)).unwrap();
+    assert!(!ai.join("extra.md").exists(), "多出來的沒清");
+    assert!(
+        ai.join("foreman-from-user/lessons.md").exists(),
+        "還原把教訓檔刪了"
+    );
+    assert!(ai.join("foreman-to-user/report.md").exists());
+    assert_ne!(
+        before,
+        read(foreman::workspace::REF_AI_TREE),
+        "真的有收到東西"
+    );
+}

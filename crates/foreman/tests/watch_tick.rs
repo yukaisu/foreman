@@ -2467,6 +2467,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
             report: None,
             checks: None,
             probe: None,
+            ci: None,
             changed: None,
             compared: false,
         },
@@ -2501,6 +2502,7 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
             run: vec!["web".to_string()],
         }]),
         ui_paths: None,
+        lessons: None,
     };
     r.h.set_project(project.clone(), By::Program).unwrap();
     let retry = |r: &Rig| {
@@ -2563,6 +2565,7 @@ fn row_80_a_real_project_never_gets_an_order_where_the_ai_can_merge() {
             checks: None,
             pick: None,
             ui_paths: None,
+            lessons: None,
         };
         r.h.set_project(project, By::Program).unwrap();
         store_common::mark_checked(&r.db, "foreman");
@@ -2608,6 +2611,7 @@ script = "w.json"
             run: vec!["web".to_string()],
         }]),
         ui_paths: None,
+        lessons: None,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(CHECKS1, "跑檢查"));
@@ -2648,6 +2652,7 @@ action = "merge"
             run: vec!["web".to_string()],
         }]),
         ui_paths: None,
+        lessons: None,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(MERGE1, "合併"));

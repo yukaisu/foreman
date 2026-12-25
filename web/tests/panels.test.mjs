@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { dropNotes, oversizeNote, pauseNote, retryNote, riskStop, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { diffLines, dropNotes, oversizeNote, pauseNote, retryNote, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -30,10 +30,11 @@ const KINDS = codesIn(PANEL.find((r) => r.name === 'outputs').mean.split('`kind`
 const CRITERIA_VERDICTS = codesIn(PANEL.find((r) => r.name === 'criteria').mean.split('`verdict` 是')[1].split('，或')[0]);
 const RISKS = codesIn(PANEL.find((r) => r.name === 'risk').mean.split('`value` 是')[1].split('，')[0]);
 const DENIED_LAYERS = codesIn(PANEL.find((r) => r.name === 'denied').mean.split('`layer` 誰擋的：')[1].split('，')[0]);
+const CI_WHAT = codesIn(PANEL.find((r) => r.name === 'ci_files').mean.split('`what` 是')[1].split('，')[0]);
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 12);
+  assert.equal(PANEL.length, 14);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -43,6 +44,7 @@ test('從格式說明讀到的表不是空的', () => {
   assert.deepEqual(CRITERIA_VERDICTS, ['met', 'not_met', 'cant_tell']);
   assert.deepEqual(RISKS, ['low', 'high']);
   assert.deepEqual(DENIED_LAYERS, ['list', 'claude_code']);
+  assert.deepEqual(CI_WHAT, ['added', 'changed', 'deleted']);
 });
 
 const isInt = Number.isInteger;
@@ -78,7 +80,22 @@ function checkPanel(p, where) {
     keysAre(p.summary.scope, ['gate', 'why', 'at', 'fetch'], `${where}.summary.scope`);
     assert.ok(isStr(p.summary.scope.gate) && ['why', 'at', 'fetch'].every((k) => p.summary.scope[k] === null || isStr(p.summary.scope[k])), `${where} scope 的型別`);
   }
-  for (const k of ['direction', 'plan', 'review']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
+  for (const k of ['direction', 'plan']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
+  if (p.review) { keysAre(p.review, ['of', 'text', 'sha'], `${where}.review`); assert.ok(['plan', 'code'].includes(p.review.of) && isStr(p.review.text) && isStr(p.review.sha), `${where}.review`); }
+  for (const x of p.summary.deleted) { keysAre(x, ['test', 'why'], `${where}.summary.deleted`); assert.ok(isStr(x.test) && isStr(x.why), `${where} deleted 的型別`); }
+  if (p.facts) {
+    const f = p.facts;
+    keysAre(f, ['changed_lines', 'review', 'returned', 'defaulted'], `${where}.facts`);
+    assert.ok(f.changed_lines === null || isInt(f.changed_lines), `${where} facts.changed_lines`);
+    if (f.review) {
+      keysAre(f.review, ['times', 'last', 'stale', 'latest'], `${where}.facts.review`);
+      assert.ok(isInt(f.review.times) && typeof f.review.stale === 'boolean', `${where} facts.review 的型別`);
+      assert.equal(f.review.last === null, f.review.times === 0, `${where}：一次都沒審過才沒有最後結果`);
+      assert.ok([null, 'passed', 'failed'].includes(f.review.last), `${where} facts.review.last`);
+    }
+    for (const x of f.returned) { keysAre(x, ['by', 'n'], `${where}.facts.returned`); assert.ok(isStr(x.by) && x.by && isInt(x.n) && x.n > 0, `${where} returned 的型別`); }
+    for (const x of f.defaulted) { keysAre(x, ['q', 'a'], `${where}.facts.defaulted`); assert.ok(isStr(x.q) && isStr(x.a), `${where} defaulted 的型別`); }
+  }
   for (const k of ['mockup', 'shots']) if (p[k]) {
     keysAre(p[k], ['n', 'images'], `${where}.${k}`);
     assert.ok(isInt(p[k].n) && p[k].images.length > 0, `${where}.${k}`);
@@ -132,6 +149,21 @@ function checkPanel(p, where) {
       keysAre(d, ['at', 'tool', 'what', 'layer', 'by', 'rule', 'why'], `${where}.denied.recent`);
       assert.ok(isInt(d.at) && [d.tool, d.what, d.layer].every(isStr) && [d.by, d.rule, d.why].every((v) => v === null || isStr(v)), `${where}.denied.recent 的型別`);
       assert.ok(DENIED_LAYERS.includes(d.layer), `${where} 誰擋的 ${d.layer}`);
+    }
+  }
+  if (p.ci_files) {
+    const c = p.ci_files;
+    keysAre(c, ['sha', 'files', 'hot', 'hot_more', 'diff', 'cut_lines'], `${where}.ci_files`);
+    assert.ok(isStr(c.sha) && c.sha && isStr(c.diff) && isInt(c.hot_more) && isInt(c.cut_lines) && c.files.length > 0, `${where}.ci_files`);
+    // 不是真時沒有的那兩欄，有的話一定是 true。
+    const maybe = (o, k) => { const { [k]: v, ...rest } = o; assert.ok(v === undefined || v === true, `${where}.ci_files ${k}`); return rest; };
+    for (const f of c.files) {
+      keysAre(maybe(f, 'main_too'), ['path', 'what', 'add', 'del'], `${where}.ci_files.files`);
+      assert.ok(isStr(f.path) && CI_WHAT.includes(f.what) && isInt(f.add) && isInt(f.del), `${where}.ci_files 的檔 ${f.path}`);
+    }
+    for (const x of c.hot) {
+      keysAre(maybe(x, 'gone'), ['path', 'line', 'text'], `${where}.ci_files.hot`);
+      assert.ok(isStr(x.path) && isInt(x.line) && isStr(x.text), `${where}.ci_files 留意的行`);
     }
   }
 }
@@ -248,6 +280,7 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
   assert.ok(jobs.some((p) => p.tests && p.tests.skipped.length && p.tests.flaky.length && p.tests.skipped_before !== null), '檢查');
   assert.ok(jobs.some((p) => p.summary.did), '做了什麼');
   assert.ok(jobs.some((p) => p.shots), '改完的畫面');
+  assert.ok(jobs.some((p) => p.ci_files?.hot.length && diffLines(p.ci_files.diff).length > 40), '推上去前看一眼：有留意的行、改動長到要看全文');
   assert.ok(jobs.some((p) => p.chat?.some((m) => m.who === 'you' && !m.read)), '還沒讀到的一句');
   assert.ok(all.some((p) => Object.values(p.revisions).some((r) => r.skipped.length)), '跳過的工作');
   const denied = jobs.map((p) => p.denied).filter(Boolean);
@@ -374,8 +407,54 @@ test('做到好開著時：方向確認頁的「風險」寫計畫不會停下�
   assert.equal(riskStop(off, { will_stop: null }), null);
 });
 
+test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {
+  const [note, hold] = sendBackFromMerge('第 9 格 wait-ci');
+  assert.match(note, /先退回「第 9 格 wait-ci」，跑完停在合併那張卡/);
+  assert.equal(hold, '先記一句要改什麼，下一張卡才交給 AI');
+  assert.deepEqual(sendBackFromMerge('第 9 格 wait-ci', { through: null }), [note, hold]);
+  // 停下的原因重跑之後可能就沒了，所以不管現在有沒有原因都提醒。
+  for (const stopped of [null, { why: 'guarded', raw: 'ci.yml' }]) {
+    const [said, box] = sendBackFromMerge('第 9 格 wait-ci', { through: { at: 1, stopped } });
+    assert.match(said, /檢查過了可能照〔做到好〕自己合，不一定再停下來問你；要 AI 改就先在〔對話〕送出，再按這顆/);
+    assert.doesNotMatch(said + box, /跑完停在|下一張卡/);
+  }
+});
+
+test('PR 裡有別人推的提交：開著做到好時，送回去修那句提醒可能自己合', () => {
+  const said = (through) => sendBackFromOthers('等檢查', '放行重跑', through)[0];
+  assert.match(said({ at: 1, stopped: null }), /重看檢查，檢查過了可能照〔做到好〕自己合，不一定再停下來問你；AI 改不到別人推的提交/);
+  assert.match(said(null), /重看檢查；AI 改不到別人推的提交/);
+});
+
 test('有話還沒人照做、PR 又有別人推的提交：送回去修那句提醒 AI 改不到別人推的', () => {
   const FIRST = '〔送回去修〕：上面那幾句連同你寫的這句，直接交給寫程式的 AI。';
   assert.equal(sendBackWords({ pr: { others: [] } }), FIRST);
   assert.equal(sendBackWords({ pr: { others: [{ sha: 'a', title: 'b' }] } }), `${FIRST}AI 改不到別人推的提交，要先在 GitHub 處理好。`);
+});
+
+test('改動全文：檔名、第幾行起、加的、刪的分得開；內容自己長得像 git 標頭也照內容放', () => {
+  const diff = [
+    'diff --git a/.github/a b.yml b/.github/a b.yml', 'new file mode 100644', 'index 0000000..1', '--- /dev/null', '+++ b/.github/a b.yml',
+    '@@ -0,0 +1,2 @@', '+on: push', '+++ b/x',
+    'diff --git a/.github/old.yml b/.github/old.yml', 'deleted file mode 100644', 'index 1..0', '--- a/.github/old.yml', '+++ /dev/null',
+    '@@ -7,2 +0,0 @@ jobs:', '--- a/x', '-  b',
+    'diff --git a/.github/run.sh b/.github/run.sh', 'old mode 100644', 'new mode 100755',
+    'diff --git a/.github/x.bin b/.github/x.bin', 'index 1..2 100644', 'Binary files a/.github/x.bin and b/.github/x.bin differ', '',
+  ].join('\n');
+  assert.deepEqual(diffLines(diff).map((l) => [l.cls, l.text]), [
+    ['fh', '.github/a b.yml（新加的檔）'], ['at', '第 1 行起'], ['add', '+on: push'], ['add', '+++ b/x'],
+    ['fh', '.github/old.yml（刪掉的檔）'], ['at', '第 7 行起'], ['del', '--- a/x'], ['del', '-  b'],
+    ['fh', '.github/run.sh'], ['', 'old mode 100644'], ['', 'new mode 100755'],
+    ['fh', '.github/x.bin'], ['bin', '不是文字檔，看不到內容'],
+  ]);
+  assert.deepEqual(diffLines(''), []);
+});
+
+test('〔看過了，推上去〕〔退回重改〕：面板上的改動跟按鈕要送的是同一份才按得下去', () => {
+  const job = { buttons: { B73: { can: true, check: { ci_files: 'a1' } }, B77: { can: true, check: { ci_files: 'a1' } }, B21: { can: true } } };
+  for (const code of ['B73', 'B77']) {
+    assert.equal(seenCi(job, code, { ci_files: { sha: 'a1' } }), true);
+    for (const data of [{ ci_files: { sha: 'b2' } }, { ci_files: null }, null, undefined]) assert.equal(seenCi(job, code, data), false, JSON.stringify(data));
+  }
+  assert.equal(seenCi({ buttons: { B73: { can: true } } }, 'B73', { ci_files: {} }), false, '兩邊都沒給也不算看過');
 });

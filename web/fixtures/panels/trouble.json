@@ -3,10 +3,11 @@
   "scenario": "trouble",
   "jobs": {
     "450": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -14,13 +15,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "451": {
-      "summary": {"want":"購物車頁的結帳按鈕移到最上面，運費在加入購物車時就顯示。","how":["結帳按鈕移到購物車頂端。","加入購物車時算一次運費，顯示在按鈕旁。"],"not_doing":"不改結帳流程本身。","review_note":null,"outcome":"打開購物車，第一眼看到〔結帳〕與運費。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"購物車頁的結帳按鈕移到最上面，運費在加入購物車時就顯示。","how":["結帳按鈕移到購物車頂端。","加入購物車時算一次運費，顯示在按鈕旁。"],"not_doing":"不改結帳流程本身。","review_note":null,"outcome":"打開購物車，第一眼看到〔結帳〕與運費。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": {"text": "**你要的**：購物車頁的結帳按鈕移到最上面，運費在加入購物車時就顯示。現在要捲到最底才看得到〔結帳〕，手機上很多人找不到。\n**做完你會看到**：打開購物車，第一眼看到〔結帳〕與運費；把書加進購物車時，按鈕旁邊就寫這次運費多少。\n**不做**：不改結帳流程本身，不改運費的算法，也不動 `checkout/`。\n**打算怎麼做**：結帳按鈕移到購物車頂端，往下捲時跟著留在畫面上；加入購物車時算一次運費，顯示在按鈕旁。\n**替你決定的**：還沒選送貨方式時，運費先照**宅配**算、旁邊寫「宅配」；滿額免運時寫「免運費」，不寫 0 元。\n", "sha": "7a3f90c2"},
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -28,13 +30,14 @@
       "criteria": null,
       "tests": null,
       "risk": {"value": "low", "why": "只改購物車頁的排法，不動結帳與付款。", "plan_shown": false, "will_stop": false, "by_you": false},
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "452": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -42,13 +45,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "453": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": {"text":"# 價格頁改用新資料表\n\n價格頁的資料從新的價格表讀。\n","sha":"45345301"},
-      "review": {"text":"審查第 1 輪：測試 tests/price.rs 兩筆空值沒處理。\n","sha":"45345302"},
+      "review": {"of":"code","text":"審查第 1 輪：測試 tests/price.rs 兩筆空值沒處理。\n","sha":"45345302"},
+      "facts": {"changed_lines":88,"review":{"times":4,"last":"failed","stale":false, "latest": true},"returned":[{"by":"審程式","n":3}],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -56,13 +60,14 @@
       "criteria": null,
       "tests": {"total":48,"red":["price::empty_a","price::empty_b"],"skipped":[],"flaky":[],"skipped_before":0,"at":1796776000000,"full":true,"script_changed":false,"outcome":"failed"},
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "454": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -70,13 +75,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "455": {
-      "summary": {"want":"門市頁依使用者所在的地區，先列最近的門市。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"門市頁依使用者所在的地區，先列最近的門市。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -84,13 +90,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "456": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":[{"id":471,"title":"會員等級的徽章","at":1796782800000,"by":"you","reason":"先不要，等會員系統上線再說"}],"others":{"done":2,"total":3},"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":[{"id":471,"title":"會員等級的徽章","at":1796782800000,"by":"you","reason":"先不要，等會員系統上線再說"}],"others":{"done":2,"total":3},"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": {"text":"# 會員系統分三件做\n\n註冊、登入、會員等級，各一件。\n","sha":"45645601"},
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -98,13 +105,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "457": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -112,13 +120,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "458": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"結帳頁多一行預計到貨日。","checks":"自動檢查還在跑。","take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"結帳頁多一行預計到貨日。","deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":96,"review":{"times":1,"last":"passed","stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -126,13 +135,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "459": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":["到電腦上的 findmybook 資料夾，看 web/src/style.css 的改動：要留就存成新版本，不要就丟掉。","回來按〔做好了〕，系統再更新一次。"],"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":["到電腦上的 findmybook 資料夾，看 web/src/style.css 的改動：要留就存成新版本，不要就丟掉。","回來按〔做好了〕，系統再更新一次。"],"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -140,13 +150,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "460": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -154,13 +165,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "461": {
-      "summary": {"want":"書目頁的出版社名字點了列出同一家出版社的書。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"書目頁的出版社名字點了列出同一家出版社的書。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -168,13 +180,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "462": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":40,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -182,13 +195,14 @@
       "criteria": null,
       "tests": {"total":0,"red":[],"skipped":[],"flaky":[],"skipped_before":null,"at":1796779800000,"full":true,"script_changed":false,"outcome":"stopped"},
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "463": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":52,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -196,13 +210,14 @@
       "criteria": null,
       "tests": {"total":96,"red":[],"skipped":["export::big_file"],"flaky":["search::two_tabs"],"skipped_before":1,"at":1796780400000,"full":true,"script_changed":true,"outcome":"stopped"},
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "464": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":73,"review":{"times":1,"last":"passed","stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -210,13 +225,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "465": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":61,"review":{"times":1,"last":"passed","stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -224,13 +240,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "466": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -238,13 +255,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "467": {
-      "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "checks": null, "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
+      "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "deleted": [], "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -252,13 +270,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "468": {
-      "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "checks": null, "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
+      "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "deleted": [], "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -266,13 +285,14 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     },
     "469": {
-      "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "checks": null, "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
+      "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "deleted": [], "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":47,"review":{"times":1,"last":"failed","stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -280,7 +300,7 @@
       "criteria": {"version": 2, "items": [{"text": "書單頁桌機寬度排成兩欄", "verdict": "met", "evidence": "開了書單頁，1200 寬時是兩欄"}, {"text": "手機上看起來不擠", "verdict": "cant_tell", "evidence": "這台機器沒有手機，也沒有寫多寬算不擠"}], "judged_version": 2},
       "tests": null,
       "risk": null,
-      "denied": null
+      "denied": null, "ci_files": null
     }
   },
   "revisions": {},

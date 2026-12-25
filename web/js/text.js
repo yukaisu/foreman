@@ -181,7 +181,7 @@ export function clock(ms, timeZone) {
   return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
 }
 
-// 等你的十五類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
+// 等你的十六類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
 export const KIND_LABEL = {
   choose: '選一個',
   confirm_direction: '方向確認',
@@ -191,6 +191,7 @@ export const KIND_LABEL = {
   mockup: '看示意圖',
   first_take: '看初步看法',
   scope: '超出小修範圍',
+  ci_files: '推上去前看一眼',
   child_cancelled: '子工作被取消',
   failed: '失敗了',
   unreadable: '讀不出來',
@@ -206,7 +207,7 @@ export const OTHER_LABEL = {
   gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事',
   after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
 };
-// 停在七種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
+// 停在八種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
 // 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
 export const GATE_SAY = {
   confirm_direction: '方向寫好了，等你確認',
@@ -215,6 +216,7 @@ export const GATE_SAY = {
   approve_plan: '計畫寫好了，等你核准',
   first_take: '初步看法寫好了，等你看',
   scope: '超出小修範圍，先停下了',
+  ci_files: '改到 GitHub 自動跑的設定，推上去前等你看',
   merge: '做完了，等你決定要不要合併',
 };
 // 其他等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
@@ -282,7 +284,11 @@ export function chatHint(job) {
     case 'retry_review':
       return '打字給這件的 AI；送出後會重做這一步；它不改檔，這句先存著，之後交給會改的 AI';
     case 'program': {
-      const back = typeof job?.you?.detail?.send_back_to === 'string' ? '。要它照著改，按〔送回去修〕並寫一句' : '';
+      const d = job?.you?.detail;
+      // 停在合併那格：〔送回去修〕只會先回去重看檢查，這句先送出（變成「還沒有 AI 照做的話」）才會直接交給寫程式的 AI。PR 已經合掉的不會再交給 AI，不寫。
+      const back = typeof d?.send_back_to !== 'string' || (d.at_merge === true && job.pr?.state === 'merged') ? ''
+        : d.at_merge === true ? '。要它照著改，先送出這句，再按〔送回去修〕，會直接交給寫程式的 AI'
+          : '。要它照著改，按〔送回去修〕並寫一句';
       return `打字給這件的 AI；這一格沒有 AI，${LATER}${back}`;
     }
     default:
@@ -729,10 +735,61 @@ export function testsNote(t) {
 
 // 這一版有檢查 GitHub 沒跑、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
 export const onlyHere = (job) => !!job?.buttons?.B24 && job.pr?.local_only === true;
-const ONLY_HERE = 'GitHub 沒有跑完這一版的檢查，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。哪些沒跑、檢查了什麼，寫在 PR 的留言。';
+export const ONLY_HERE = 'GitHub 沒有跑完這一版的檢查，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。哪些沒跑、檢查了什麼，寫在 PR 的留言。';
 
-// 摘要「檢查」那格要寫的黃字，一行一句，照順序。
-export const checkNotes = (job, t) => [onlyHere(job) ? ONLY_HERE : null, testsNote(t)].filter(Boolean);
+// ---- 合併前那三塊（誰說的）裡程式量到的幾列。畫成什麼樣在 views.js 的 sourceBlocks ----
+// 每一行是 [字, 要不要黃字]。這裡只收面板的 `facts`、`tests` 與首頁那包：AI 寫的句子不能進來。
+
+// 「測試」：幾個、紅的、跳過、不穩各一行，名字最多列三個。沒有檢查紀錄回空的。
+const nameSome = (xs) => `${xs.slice(0, 3).join('、')}${xs.length > 3 ? `；另外 ${xs.length - 3} 個在「檢查結果」分頁` : ''}`;
+export function testLines(t) {
+  if (!t || typeof t !== 'object') return [];
+  const red = testNames(t.red);
+  const skipped = testNames(t.skipped);
+  const flaky = testNames(t.flaky);
+  const total = Number.isInteger(t.total) ? t.total : 0;
+  const nothing = !red.length && skipped.length >= total;
+  const more = moreSkipped(t);
+  return [
+    total === 0 ? ['一個測試都沒跑到', true]
+      : nothing ? [`${total} 個全部跳過，等於沒檢查到`, true]
+        : [`${total} 個，${red.length ? `有 ${red.length} 個沒過` : '沒有紅的'}${skipped.length ? '' : '，沒有跳過'}`, red.length > 0],
+    red.length ? [`沒過：${nameSome(red)}`, true] : null,
+    skipped.length && !nothing ? [`跳過 ${skipped.length} 個${more ? `（比上次多 ${skipped.length - t.skipped_before} 個）` : ''}：${nameSome(skipped)}`, more] : null,
+    flaky.length ? [`${flaky.length} 個不穩（第一次沒過，重跑才過）：${nameSome(flaky)}`, true] : null,
+  ].filter(Boolean);
+}
+
+// 停在合併等你：合併卡，或合併那格沒做完的失敗卡。還在做的不算，程式可能正在改。
+export const stoppedAtMerge = (job) => atMerge(job) || job?.you?.detail?.at_merge === true;
+
+// 「審程式」：審過幾次、最後一次過沒過、之後有沒有再改。還在做、還沒走到審程式的回 null。
+// 「之後 AI 沒有再改」只在停下、確認過 PR 上的是最新那一版（`latest`）、裡面沒有別人推的提交時寫：其他時候控制程式不知道。
+// 不寫「程式沒有再改」：控制程式自己把主分支併進來的那一版也走這裡。
+export function reviewedLine(job, r) {
+  if (!r) return null;
+  if (!(r.times > 0)) return stoppedAtMerge(job) ? ['這次沒有另一個 AI 審過程式', true] : null;
+  if (r.stale) return ['最後一次改完之後，還沒有另一個 AI 審過', true];
+  if (r.last !== 'passed') return [`審過 ${r.times} 次，最後一次沒過`, true];
+  const passed = `審過 ${r.times} 次，最後一次過`;
+  const others = listOf(job.pr?.others).length;
+  if (others) return [`${passed}；沒看過上面「沒審過」的${others > 1 ? `那 ${others} 個` : '那個'}提交`, true];
+  if (!stoppedAtMerge(job)) return [passed, false];
+  return r.latest === true ? [`${passed}；之後 AI 沒有再改`, false] : [`${passed}；沒確認 PR 上的就是審過的那一版`, true];
+}
+
+// 「退回重做」：退回寫程式那一步幾次、誰退的。一次都沒有寫「沒有」。
+// 停下後按〔重試〕、或在〔對話〕送一句讓它重做，歷史裡是同一種，分不出來。
+const BACK_BY = { you: '你退回', retry: '你叫它重做' };
+export function returnedText(list) {
+  const rows = listOf(list);
+  if (!rows.length) return '沒有';
+  const by = rows.map((x) => `${own(BACK_BY, x.by) ?? `${thenSpace(x.by)}退回`} ${x.n} 次`);
+  return `${rows.reduce((sum, x) => sum + x.n, 0)} 次：${by.join('、')}`;
+}
+
+// 完成條件收得成一行：每一條都達到、判的是現在這一版條件、判完程式也沒再改。
+export const allMet = (c, stale) => listOf(c?.items).length > 0 && c.items.every((i) => i?.verdict === 'met') && criteriaStale(c, false) === null && !stale;
 
 // ---- 完成條件（面板的 criteria，格式說明「面板」那張表的 criteria 列）----
 
@@ -799,7 +856,7 @@ export const THROUGH_STOP = {
   not_reviewed: ['最後一次改完之後，還沒有另一個 AI 審過'],
   criteria_changed: ['審過之後你改了完成條件'],
   old_table: ['這件是照舊的步驟表做的，判斷不了該不該先給你看'],
-  guarded: ['改到自動檢查的設定或檢查腳本', '改到自動檢查的設定：'],
+  guarded: ['改到自動檢查的設定或檢查腳本', '改到自動檢查的設定或檢查腳本：'],
   look_first: ['審的 AI 沒說要不要先給你看', '審的人說要先給你看——'],
   ui_not_seen: ['改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定'],
   others: ['PR 裡有別人推的提交，沒有審過'],

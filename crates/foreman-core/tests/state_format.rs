@@ -35,6 +35,7 @@ fn job(status: Status) -> Job {
         lost: BTreeMap::new(),
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
+        looked: String::new(),
     }
 }
 
@@ -178,13 +179,14 @@ fn a_job_with_every_field_filled() {
         lost: BTreeMap::from([(2, 2)]),
         criteria: Default::default(),
         conflicts: BTreeMap::from([(2, 1)]),
+        looked: "ab".to_string(),
     };
     let want = concat!(
         r#"{"status":{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"gate"}},"#,
         r#""facts":{"lines":120,"name":"x","ui":true},"#,
         r#""lists":{"1":[{"table":"code-change","title":"子","facts":{"lines":120,"name":"x","ui":true}}]},"#,
         r#""entries":{"0":1,"2":3},"backs":{"2":1},"#,
-        r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"conflicts":{"2":1}}"#
+        r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"conflicts":{"2":1},"looked":"ab"}"#
     );
     assert_eq!(serde_json::to_string(&job).unwrap(), want, "{CHANGED}");
     assert_eq!(serde_json::from_str::<Job>(want).unwrap(), job, "{CHANGED}");
@@ -208,6 +210,7 @@ fn conflicts_may_be_missing_and_is_left_out_when_empty() {
     let old = format!(r#"{{"status":{{"kind":"ready","step":3}},{EMPTY_TAIL}"#);
     let job: Job = serde_json::from_str(&old).unwrap();
     assert!(job.conflicts.is_empty());
+    assert!(job.looked.is_empty(), "舊資料沒有 looked：當成沒看過");
     assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
     let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"conflicts":{"0":"x"}}"#);
     assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
@@ -342,6 +345,10 @@ fn note_cases() -> Vec<(Note, &'static str)> {
         (
             skipped(Skip::NoChildren),
             r#"{"kind":"skipped","step":2,"why":{"kind":"no_children"}}"#,
+        ),
+        (
+            skipped(Skip::CiFiles { seen: true }),
+            r#"{"kind":"skipped","step":2,"why":{"kind":"ci_files","seen":true}}"#,
         ),
         (
             skipped(Skip::ApprovedBefore),
@@ -673,6 +680,7 @@ fn skip_index(skip: &Skip) -> usize {
         Skip::NoChildren => 1,
         Skip::ApprovedBefore => 2,
         Skip::ByYou => 3,
+        Skip::CiFiles { .. } => 4,
     }
 }
 
@@ -717,7 +725,7 @@ fn every_note_and_effect_has_a_pinned_form() {
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
     assert_eq!(kinds.len(), 36, "表裡缺了某種歷史");
-    assert_eq!(skips.len(), 4, "表裡缺了某種跳過原因");
+    assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(
         "釘住了 {} 種歷史寫法、{} 種要做的事寫法",

@@ -210,6 +210,7 @@ fn program_does(dir: &Path, order: &program_message::ProgramOrder, stop: &Atomic
         report: done.report,
         checks: done.checks,
         probe: None,
+        ci: done.ci,
         changed: None,
         compared: false,
     };
@@ -2088,6 +2089,32 @@ fn our_own_merge_in_is_not_listed_after_going_back_to_waiting() {
     assert_eq!(r.others(job), [other]);
 }
 
+/// 合併那格自己把主分支併進來、推上去之後停下：面板看得出審過、之後 AI 沒有再改（卡上那句就只說 AI，不說程式沒變）。
+/// 併進來的那一版不算別人推的，也不算 AI 改過；算成 AI 改過的話，卡上會叫他等一次不會來的審查。
+#[test]
+fn our_own_merge_in_is_not_a_change_by_the_ai() {
+    let mut r = Rig::new("ghf-carried-facts");
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    let (pressed, b) = (r.pr(job).2, r.branch(job));
+    on_main(&r.site, "news", "news.txt", "別件的\n");
+    r.site.hub_set(|st| {
+        st.faults.ci.insert(pressed.clone(), fake::Ci::Green);
+        st.faults.ci_default = fake::Ci::Skipped;
+    });
+    r.press_merge(job);
+    assert_eq!(r.stopped(job).0, "merge");
+    assert_ne!(r.site.remote_branch(&b), Some(pressed), "併好的推上去了");
+    assert_eq!(r.on_web(job)["you"]["detail"]["at_merge"], true);
+    let reader = Reader::open(&r.db).unwrap();
+    let got = data::panel(&reader, foreman::web::source::Ask::Job(job), cmd_job::now());
+    let panel = got.unwrap_or_else(|_| panic!("面板讀不出來"));
+    let want = serde_json::json!({"times": 1, "last": "passed", "stale": false, "latest": true});
+    assert_eq!(panel["panel"]["facts"]["review"], want);
+}
+
 /// 開著〔做到好〕，第一版檢查紅、AI 改出第二版、自己過了合併那關，合併那格在等檢查時 PR 被倒回第一版。
 /// `main` 是倒回時主分支多的那個檔（倒回之後才推：先推的話，合併那格可能搶先把它併進第二版）。回（工作, 第一版, 第二版）。
 fn put_back_while_merging(r: &mut Rig, main: Option<(&str, &str)>) -> (JobId, String, String) {
@@ -2204,18 +2231,16 @@ fn through_never_merges_an_old_version_you_did_not_see() {
     }
 }
 
-/// AI 改到 `.github/` 的檔：收回改動那格交的檔名一路帶到合併那關，開著〔做到好〕也停下；你看過按〔合併〕才合。
+/// 步驟表沒有「推上去前看一眼」那關時 AI 改到 `.github/` 的檔：開著〔做到好〕也停在推上去那格，遠端沒有分支、沒有 PR。
 #[test]
-fn through_stops_on_a_changed_check_file() {
+fn a_table_without_the_look_never_pushes_a_changed_check_file() {
     let mut r = Rig::new("ghf-check-file");
     std::fs::write(r.site.dir.join("touch-ci"), "").unwrap();
     let job = r.open_through(&reviewed_first(""));
-    r.sys.behind.borrow_mut().hub = None; // 合併那格照平常當場做完
-    r.until_gate(job, "approve-merge");
-    let stop = ThroughStop::Guarded(".github/workflows/ci.yml".to_string());
-    assert_eq!(r.why_through_stops(job), Some(stop));
-    assert_eq!(r.calls("merged "), 0);
-    r.press_merge(job);
-    r.until_gate(job, "after");
-    assert_eq!(r.calls("merged "), 1);
+    let (step, reason) = r.stopped(job);
+    assert_eq!(step, "push");
+    assert!(reason.contains(".github/workflows/ci.yml"), "{reason}");
+    let refs = sh_git(&r.site.remote, &["for-each-ref", "refs/heads/foreman"]);
+    assert_eq!(refs, "");
+    assert_eq!(r.calls("merged ") + r.calls("opened "), 0);
 }

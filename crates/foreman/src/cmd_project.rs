@@ -2,8 +2,8 @@
 //! 走到開資料夾那一格才照這裡登記的找 repo；沒登記就停下，原因寫要下的指令。
 //!
 //! `set` 沒給的從 repo 讀：主分支看 `origin/HEAD`，讀不到就要求給 `--branch`；遠端看 origin 的網址（`--local` 表示不用遠端）。
-//! 檢查腳本、「改了哪裡先跑哪種」（`--pick`）、哪些檔算畫面（`--ui-paths`、`--no-ui`）不一樣：沒給就沿用上次登記的，
-//! 前兩樣要清掉寫 `--no-checks`、`--no-pick`；
+//! 檢查腳本、「改了哪裡先跑哪種」（`--pick`）、哪些檔算畫面（`--ui-paths`、`--no-ui`）、教訓檔（`--lessons`）不一樣：沒給就沿用上次登記的，
+//! 要清掉寫 `--no-checks`、`--no-pick`、`--no-lessons`（畫面那樣沒有「變回沒登記」）；
 //! 專案換了位置就不沿用，另印一句。沒給就清空的話，補一樣會默默掉另一樣。
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
 //! 登記好、還沒查過（或內容變了）就自己開一件「查專案」的工作（`tables/project-check.toml`，編在執行檔裡）；`check` 再查一次。
@@ -19,6 +19,7 @@ use crate::inbox::door::Door;
 use crate::store::probe::{CheckState, Found, ProbeNow, ProjectCheck};
 use crate::store::{Brief, By, Millis, NewJob, Opening, Project, ProjectPick, StoreError};
 use crate::taipei;
+use crate::worker::lessons;
 use crate::workspace::git::Git;
 use foreman_core::snapshot::{self, Snapshot};
 use foreman_core::table::{FileError, is_name, is_repo_path};
@@ -91,6 +92,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Sub::Set(set) => {
             let (keep_checks, keep_pick, keep_ui) =
                 (set.checks.is_none(), set.pick.is_none(), set.ui.is_none());
+            let keep_lessons = set.lessons.is_none();
             let mut project = match check(set) {
                 Ok(p) => p,
                 Err(all) => {
@@ -128,12 +130,16 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     if keep_ui {
                         project.ui_paths.clone_from(&old.ui_paths);
                     }
+                    if keep_lessons {
+                        project.lessons.clone_from(&old.lessons);
+                    }
                     false
                 }
                 Some(old) => {
                     (keep_checks && old.checks.is_some())
                         || (keep_pick && old.pick.is_some())
                         || (keep_ui && old.ui_paths.is_some())
+                        || (keep_lessons && old.lessons.is_some())
                 }
                 None => false,
             };
@@ -152,10 +158,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     Ok(on) => on,
                     Err(e) => return report(&ctx, &e),
                 };
-            // 哪些檔算畫面跟跑不跑得起來無關，只改它不用重查（`set_project` 也不清查過的結果）。
+            // 哪些檔算畫面、教訓檔跟跑不跑得起來無關，只改它們不用重查（`set_project` 也不清查過的結果）。
             let same = old.is_some_and(|old| {
-                let ui_paths = project.ui_paths.clone();
-                Project { ui_paths, ..old } == project
+                let (ui_paths, lessons) = (project.ui_paths.clone(), project.lessons.clone());
+                Project {
+                    ui_paths,
+                    lessons,
+                    ..old
+                } == project
             });
             if let Err(e) = door.set_project(project.clone()) {
                 return report(&ctx, &e);
@@ -177,9 +187,18 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     ui_text(project.ui_paths.as_deref())
                 ));
             }
+            // 沿用的那份可能已經不見了：登記別的東西照收，這裡說一聲（工作照做，首頁也會提醒）。
+            if let Some(file) = &project.lessons {
+                say(&match lessons::read(file) {
+                    Ok(text) => format!("教訓檔：{file}（{} 行）", text.lines().count()),
+                    Err(e) => format!(
+                        "教訓檔：{file} 現在讀不到（{e}）；換位置給 --lessons，不要了給 --no-lessons"
+                    ),
+                });
+            }
             if moved {
                 say(
-                    "專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面沒有沿用；要用就加 --checks、--pick、--ui-paths 再登記一次",
+                    "專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons 再登記一次",
                 );
             }
             if was_auto {
@@ -310,6 +329,8 @@ struct Set {
     pick: Option<Option<Vec<ProjectPick>>>,
     /// 同上：`Some(空的)` 是 `--no-ui`（沒有畫面），`--ui-paths` 是列出來的。這一項沒有「清回沒登記」。
     ui: Option<Vec<String>>,
+    /// 同 `checks`，`--no-lessons` 與 `--lessons`。
+    lessons: Option<Option<PathBuf>>,
 }
 
 struct Parsed {
@@ -326,17 +347,15 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
     while let Some(arg) = it.next() {
         let text = arg.to_string_lossy().into_owned();
         match text.as_str() {
-            "--local" | "--no-checks" | "--no-pick" | "--no-ui" | "--on" | "--off" => {
-                flags.push((text, None))
-            }
-            "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" | "--ui-paths" => {
-                match it.next() {
-                    Some(v) if !v.to_string_lossy().starts_with("--") => {
-                        flags.push((text, Some(v.clone())))
-                    }
-                    _ => errors.push(format!("{text} 後面要接一個值")),
+            "--local" | "--no-checks" | "--no-pick" | "--no-ui" | "--no-lessons" | "--on"
+            | "--off" => flags.push((text, None)),
+            "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" | "--ui-paths"
+            | "--lessons" => match it.next() {
+                Some(v) if !v.to_string_lossy().starts_with("--") => {
+                    flags.push((text, Some(v.clone())))
                 }
-            }
+                _ => errors.push(format!("{text} 後面要接一個值")),
+            },
             f if f.starts_with("--") => errors.push(format!("不認得 {f}")),
             _ => positional.push(text),
         }
@@ -361,6 +380,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
     let remote = take("--remote").map(|r| r.to_string_lossy().into_owned());
     let checks = take("--checks").map(|c| c.to_string_lossy().into_owned());
     let ui = take("--ui-paths").map(|u| u.to_string_lossy().into_owned());
+    let lessons = take("--lessons").map(PathBuf::from);
     let has = |flag: &str| flags.iter().any(|(f, _)| f == flag);
     let (local, no_checks, no_pick) = (has("--local"), has("--no-checks"), has("--no-pick"));
     let sub = match sub.as_deref() {
@@ -430,6 +450,10 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             if no_pick && !picks.is_empty() {
                 errors.push("--pick 與 --no-pick 只能給一個".to_string());
             }
+            let no_lessons = has("--no-lessons");
+            if no_lessons && lessons.is_some() {
+                errors.push("--lessons 與 --no-lessons 只能給一個".to_string());
+            }
             let ui = match (has("--no-ui"), ui) {
                 (true, Some(_)) => {
                     errors.push("--ui-paths 與 --no-ui 只能給一個".to_string());
@@ -462,6 +486,11 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                     (false, false) => Some(Some(picked)),
                 },
                 ui,
+                lessons: if no_lessons {
+                    Some(None)
+                } else {
+                    lessons.map(Some)
+                },
             })
         }
         _ => {
@@ -612,6 +641,14 @@ fn check(set: Set) -> Result<Project, Vec<String>> {
         }
         Some(_) => {}
     }
+    let lessons = match set.lessons.flatten().map(|l| lessons_at(&l)) {
+        None => None,
+        Some(Ok(l)) => Some(l),
+        Some(Err(why)) => {
+            errors.push(why);
+            None
+        }
+    };
     let project = Project {
         name: set.name,
         path: text,
@@ -620,12 +657,22 @@ fn check(set: Set) -> Result<Project, Vec<String>> {
         checks: set.checks.flatten(),
         pick: set.pick.flatten(),
         ui_paths: set.ui,
+        lessons,
     };
     errors.extend(no_script(&project));
     if !errors.is_empty() {
         return Err(errors);
     }
     Ok(project)
+}
+
+/// 這次給的教訓檔：走到底的真正位置（保護位置要列真的那個檔）；讀不到、是資料夾、不是文字、空的回原因。
+fn lessons_at(file: &Path) -> Result<String, String> {
+    let bad = |why: String| format!("教訓檔 {} 讀不到：{why}", file.display());
+    lessons::read(file).map_err(bad)?;
+    let real = file.canonicalize().map_err(|e| bad(e.to_string()))?;
+    (real.to_str().map(str::to_string))
+        .ok_or_else(|| format!("教訓檔的路徑不是 UTF-8：{}", real.display()))
 }
 
 /// 讀一行；讀不到、空的回 `None`。
@@ -681,8 +728,9 @@ fn list(ctx: &Ctx) -> u8 {
         let pick = (p.pick.as_ref()).map_or_else(String::new, |v| {
             format!("，改了哪裡先跑哪種 {}", picks_text(v))
         });
+        let lessons = (p.lessons.as_ref()).map_or_else(String::new, |l| format!("，教訓檔 {l}"));
         say(&format!(
-            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}，畫面 {}；{auto}；{}",
+            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}，畫面 {}；{auto}；{}",
             p.name,
             p.path,
             p.branch,

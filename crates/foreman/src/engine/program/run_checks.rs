@@ -249,6 +249,7 @@ fn judged(
             script_changed,
         }),
         probe: None,
+        ci: None,
         watched: Watched::default(),
     })
 }

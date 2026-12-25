@@ -142,6 +142,12 @@ pub struct OrderGithub {
     /// 你收回同意（取消〔先同意合併〕、按〔停〕）之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried_allowed: bool,
+    /// 推分支那格才有：你看過的那份 `.github/` 改動的指紋（`Job::looked`）。沒寫（沒看過、舊的派工單）當空的：改到就不推。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub looked: String,
+    /// 推分支那格才有：這件的步驟表有沒有「推上去前看一眼」那一關，停下的字照它寫能按什麼。沒寫當沒有。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_ci: bool,
     /// 等檢查、合併兩格才有：這台電腦最近一次整套檢查，結論是過的才帶。沒有（含舊的派工單）就不能代替 GitHub 的檢查。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalPass>,
@@ -189,6 +195,9 @@ pub struct ProgramFinish {
     /// 查專案那格查到的（`engine/program/probe.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<ProbeSaid>,
+    /// 改到 `.github/` 的內容（`workspace/ci.rs` 的 `CiNote`，JSON）：取回那格有改到、步驟表有列 `ci_files` 才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<String>,
     /// 盯著的檔變了時頁頂那一句，與這次執行的起點比過了沒：同工人的結果（`worker::message::Finish`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,

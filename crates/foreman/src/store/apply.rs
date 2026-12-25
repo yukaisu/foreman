@@ -66,11 +66,11 @@ use super::{
     UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use crate::engine::program::github::{fix_from_merge, merges_next};
-use foreman_core::criteria::Report;
+use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{LINE_NAMES, MOCKUP, SHOTS, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, LINE_NAMES, MOCKUP, SHOTS, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
@@ -169,6 +169,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     // 拿掉這道 tests/merge_on_web.rs 會紅。
     let computed = if let Some(pr) = unseen_merge(tx, &row, act)? {
         Err(StoreError::MergeOnWeb { job: act.job, pr })
+    } else if unseen_ci(tx, &row, act)? {
+        // 推上去前看一眼：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令核准不收」會紅。
+        Err(StoreError::CiOnWeb { job: act.job })
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
         Err(StoreError::StartOnWeb { job: act.job })
@@ -251,18 +254,19 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             _ => walk(tx, &row, &event).map(|w| change_of(&row, w)),
         }
     };
-    // 在合併那關退回去修：做到好同一筆關掉（`grant.rs`）。要在照勾過關之前，不然改完審過又自己合。
+    // 他按了要修：先前答應自己合的那格同一筆關掉（`grant.rs`）。要在照勾過關之前，不然改完審過又自己合。
     let sent_back = grant::sent_back(tx, &row, &event)?;
     let computed = computed.map(|mut c| {
-        c.notes.extend(sent_back.clone());
+        c.notes
+            .extend(sent_back.map(|what| grant::granted(what, false)));
         c
     });
     let closed = (computed.as_ref().ok())
         .and_then(|c| c.close.as_ref())
         .map(|c| (c.run, c.result));
     let applied = checked(tx, now, act.job, act.actor, &row, computed)?;
-    if sent_back.is_some() {
-        grant::close_through(tx, now, act.job, act.actor)?;
+    if let Some(what) = sent_back {
+        grant::take_back(tx, now, act.job, act.actor, what)?;
     }
     let applied = match event {
         Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
@@ -353,6 +357,19 @@ fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, Store
         return Ok(false);
     }
     stopped_at(tx, row, run, GateKind::ConfirmStart)
+}
+
+/// 停在「推上去前看一眼」，核准卻沒帶「你看到的是哪一份改動」：只有網頁〔看過了，推上去〕帶，指令一律不收，理由同 `unseen_start`。
+fn unseen_ci(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreError> {
+    let Event::Approve { run } = act.event else {
+        return Ok(false);
+    };
+    if let Some(Check::Texts(seen)) = &act.check
+        && (seen.iter()).any(|(kind, sha)| kind == CI_FILES && sha.is_some())
+    {
+        return Ok(false);
+    }
+    stopped_at(tx, row, run, GateKind::CiFiles)
 }
 
 /// 這一下會合進去（`merges_next`）時：先把你看過的那幾句（`act.words_seen` 與更早的）收成「不用了」，再看還有沒有剩，
@@ -963,12 +980,7 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
                     returned.push_str(&format!(r#","criteria":{items}"#));
                 }
                 if let Some(j) = &report.judged {
-                    let checks: Vec<_> = j
-                        .checks
-                        .iter()
-                        .map(|c| serde_json::json!({"verdict": c.verdict, "evidence": c.evidence}))
-                        .collect();
-                    let judged = serde_json::json!({"version": j.version, "checks": checks});
+                    let judged = judged_json(j);
                     returned.push_str(&format!(r#","judged":{judged}"#));
                 }
                 returned.push('}');
@@ -1420,6 +1432,42 @@ fn write_checks(
     Ok(())
 }
 
+/// 逐條結果寫進 `runs.returned` 的樣子。
+fn judged_json(j: &Judged) -> serde_json::Value {
+    let checks: Vec<_> = (j.checks.iter())
+        .map(|c| serde_json::json!({"verdict": c.verdict, "evidence": c.evidence}))
+        .collect();
+    serde_json::json!({"version": j.version, "checks": checks})
+}
+
+/// AI 說不過的那次，逐條結果也留下來：停在那裡等你時，卡上看得到它判哪條沒過。
+/// 版號或條數跟鎖住的不一樣就不寫（判的是舊的那份條件）。多一個 `said_failed`：停下的原因是它說不過，
+/// 不是看不出來（`web/data/job.rs` 的 `stopped`）。歷史不記，〔做到好〕認的還是「過」那次的。
+fn write_failed_judged(
+    tx: &Transaction,
+    job: JobId,
+    run: i64,
+    j: &Judged,
+) -> Result<(), StoreError> {
+    let state = parse_state(&load(tx, job)?)?;
+    let same = (state.criteria.locked.as_ref())
+        .is_some_and(|l| l.version == j.version && l.items.len() == j.checks.len());
+    if !same {
+        return Ok(());
+    }
+    let mut judged = judged_json(j);
+    judged["said_failed"] = true.into();
+    tx.execute(
+        "UPDATE runs SET returned = ?1 WHERE job_id = ?2 AND run = ?3 AND returned IS NULL",
+        params![
+            serde_json::json!({ "judged": judged }).to_string(),
+            job,
+            run
+        ],
+    )?;
+    Ok(())
+}
+
 /// 把一起交的文字、短句、示意圖寫進去。`run`、`result` 是這次收尾的那次執行與它算什麼（`closing`）。
 ///
 /// - 事件被拒（編號換了、取消了）就什麼都不寫：`apply_in` 收下之後才叫這裡，同一筆交易。
@@ -1441,16 +1489,17 @@ fn write_said(
     if result == "asked" {
         return match said {
             Said::Gave(gave) => write_asked(tx, now, job, run, gave),
-            Said::Words { .. } | Said::Checks(_) => Ok(()),
+            Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) => Ok(()),
         };
     }
     if !matches!(result, "passed" | "failed") {
         return Ok(());
     }
     let gave = match said {
-        Said::Gave(gave) => gave,
+        Said::Gave(gave) => Some(gave),
         Said::Words { runs } => return write_words(tx, job, runs),
         Said::Checks(_) => return Ok(()),
+        Said::CiFiles(_) => None,
     };
     let run = sql_int(run)?;
     let at: Option<(i64, i64)> = tx
@@ -1470,6 +1519,20 @@ fn write_said(
         .and_then(|s| table.steps.get(s))
         .ok_or_else(|| StoreError::Db(format!("步驟表沒有第 {step} 格")))?;
     let id = at.id.as_str();
+    let Some(gave) = gave else {
+        // 種類字不在 `TEXT_KINDS`：AI 交的走不到這裡，卡上「程式算的改動」只會是程式寫的。
+        if let (Said::CiFiles(body), "passed") = (said, result) {
+            tx.execute(
+                "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![job, run, CI_FILES, id, entry, body, sha256(body), now],
+            )?;
+        }
+        return Ok(());
+    };
+    if let ("failed", Some(j)) = (result, &gave.judged) {
+        write_failed_judged(tx, job, run, j)?;
+    }
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
         let list = gave.leftovers.as_deref();

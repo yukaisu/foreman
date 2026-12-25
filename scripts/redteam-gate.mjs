@@ -510,9 +510,9 @@ export function stage(env) {
     const d = new DatabaseSync(db, { readOnly: true });
     let project;
     try {
-      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
+      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
       // 資料檔裡存成一段 JSON 文字，派工單裡是陣列。
-      if (project?.pick) project.pick = JSON.parse(project.pick);
+      for (const k of ['pick', 'ui_paths']) if (project?.[k]) project[k] = JSON.parse(project[k]);
     } finally {
       d.close();
     }
