@@ -218,12 +218,18 @@ fn no_login(text: &str) -> String {
     let mut parts = text.split("://");
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {
-        let host = part.find(['/', ' ', '\'']).unwrap_or(part.len());
+        // 密碼裡可能有 `/`，所以看到整個網址結束為止，不停在第一個 `/`。
+        let host = part.find([' ', '\'']).unwrap_or(part.len());
         let from = part[..host].rfind('@').map_or(0, |at| at + 1);
         out.push_str("://");
         out.push_str(&part[from..]);
     }
     out
+}
+
+fn names(files: &[PathBuf]) -> String {
+    let all: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    all.join("、")
 }
 
 fn real(p: &Path) -> PathBuf {
@@ -322,27 +328,51 @@ impl<'a> Repo<'a> {
         Ok(&now == main || now == format!("heads/{main}"))
     }
 
-    /// 有鎖檔的話是哪一個。
-    fn locked(&self) -> Option<PathBuf> {
+    /// 留著的鎖檔，全部列：停在推分支那一刻會有兩個，少寫一個就收不了。
+    fn locked(&self) -> Vec<PathBuf> {
         let main = format!("refs/heads/{}.lock", self.p.branch);
-        [
+        let all = [
             self.git_dir.join("index.lock"),
             self.git_dir.join("HEAD.lock"),
             self.common.join(main),
             self.common.join("packed-refs.lock"),
-        ]
-        .into_iter()
-        .find(|f| f.symlink_metadata().is_ok())
+        ];
+        let there = |f: &PathBuf| f.symlink_metadata().is_ok();
+        all.into_iter().filter(there).collect()
     }
 
     /// 別的 git 正在做事、或有事做到一半。
     fn free(&self) -> Result<(), Miss> {
         let doing = DOING.iter().map(|n| self.git_dir.join(n));
-        let mut doing = doing.filter(|f| f.symlink_metadata().is_ok());
-        match self.locked().or_else(|| doing.next()) {
-            Some(f) => Err((Why::GitBusy, format!("{} 在", f.display()))),
-            None => Ok(()),
+        let mut found = self.locked();
+        found.extend(doing.filter(|f| f.symlink_metadata().is_ok()));
+        if found.is_empty() {
+            return Ok(());
         }
+        Err((Why::GitBusy, format!("{} 在", names(&found))))
+    }
+
+    /// 上次那一步其實沒動到檔：沒有鎖檔、沒有改過的檔，新版才有的檔也一個都不在。
+    /// 最後一項不能省：`changed` 不看沒進 git 的檔，而換到一半先寫進去的新檔正是這種。
+    fn untouched(&self, step: &Step) -> Result<bool, Miss> {
+        if !self.locked().is_empty() || !self.changed()?.is_empty() {
+            return Ok(false);
+        }
+        let args = [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=A",
+            "-z",
+            &step.from,
+            &step.to,
+        ];
+        let added = read(&self.root, &args)?.nul_split();
+        let there = |f: &Vec<u8>| {
+            let file = self.root.join(std::ffi::OsStr::from_bytes(f));
+            file.symlink_metadata().is_ok()
+        };
+        Ok(!added.iter().any(there))
     }
 
     /// 改了還沒提交的檔（沒進 git 的不算）。
@@ -415,7 +445,8 @@ impl<'a> Repo<'a> {
             from,
             to: to.to_string(),
         };
-        note.put(Some(step)).map_err(|e| (Why::GitFailed, e))?;
+        note.put(Some(step.clone()))
+            .map_err(|e| (Why::GitFailed, e))?;
         let args = [
             "merge",
             "--ff-only",
@@ -430,9 +461,9 @@ impl<'a> Repo<'a> {
         if self.within(to, "HEAD")? {
             return note.put(None).map_err(|e| (Why::GitFailed, e));
         }
-        let (why, untouched) = blame(&out);
-        // git 沒明講的看現場：沒有鎖檔、也沒有改過的檔，就是沒動到。留著小檔的話，之後你改的會被說成我們換的。
-        if untouched || (self.locked().is_none() && self.changed().is_ok_and(|c| c.is_empty())) {
+        let (why, clean) = blame(&out);
+        // git 沒明講的看現場。沒動到檔還留著小檔的話，之後你改的會被說成我們換的。
+        if clean || self.untouched(&step).unwrap_or(false) {
             note.put(None).map_err(|e| (Why::GitFailed, e))?;
         }
         Err((why, said("merge", &out)))
@@ -463,17 +494,23 @@ impl<'a> Repo<'a> {
 /// `merge` 沒做成是為什麼，與 git 有沒有明講還沒動到檔。先信 git 自己說的，認不出來才當成別的。
 fn blame(out: &Out) -> (Why, bool) {
     let text = &out.stderr;
+    // 檔名本身可以有換行：清單結束看後面那句，不看哪一行沒有縮排。
     let covers: Vec<String> = [
-        "untracked working tree files would be overwritten",
-        "would lose untracked files",
+        (
+            "untracked working tree files would be overwritten",
+            &["\nPlease move or remove them before"][..],
+        ),
+        (
+            "would lose untracked files",
+            &["\n\n", "\nAborting", "\nerror: "],
+        ),
     ]
     .iter()
-    .filter_map(|head| text.split_once(head)?.1.split_once("\n\t"))
-    .flat_map(|(_, rest)| {
-        // 檔名本身可以有換行：清單結束看後面那句，不看哪一行沒有縮排。
-        let ends = ["\nPlease ", "\nAborting", "\n\n", "\nerror: "];
+    .filter_map(|(head, ends)| Some((text.split_once(head)?.1.split_once("\n\t")?.1, ends)))
+    .flat_map(|(rest, ends)| {
         let end = ends.iter().filter_map(|e| rest.find(e)).min();
-        rest[..end.unwrap_or(rest.len())].trim_end().split("\n\t")
+        let list = &rest[..end.unwrap_or(rest.len())];
+        list.trim_end_matches('\n').split("\n\t")
     })
     // 首頁一則一行。
     .map(|name| name.replace(char::is_control, " "))
@@ -523,12 +560,16 @@ pub fn once(
     let mut finish = None;
     if let Some(step) = half.get(&p.name) {
         let locked = repo.locked();
-        if step.from != head || (locked.is_none() && repo.changed()?.is_empty()) {
+        if step.from != head || repo.untouched(step)? {
             drop_note(&note)?;
-        } else if locked.is_none() && repo.on_main()? && repo.same_as(&step.to)? {
+        } else if locked.is_empty() && repo.on_main()? && repo.same_as(&step.to)? {
             finish = Some(step.to.clone());
         } else {
-            let lock = locked.map_or(String::new(), |f| format!("，{} 在", f.display()));
+            let lock = if locked.is_empty() {
+                String::new()
+            } else {
+                format!("，{} 在", names(&locked))
+            };
             let detail = format!("從 {} 換到 {} 的途中{lock}", step.from, step.to);
             return Err((Why::Half, detail));
         }

@@ -460,6 +460,33 @@ fn a_refusal_that_touched_nothing_leaves_no_note() {
     updated(&s, &tip);
 }
 
+/// 只多了新檔、寫到一半失敗（底下有個資料夾不能寫）：那幾個新檔是我們寫的，不說成你沒進 git 的檔。
+#[test]
+fn new_files_written_halfway_are_ours() {
+    let s = site("half-new");
+    write(&s, "box/我的", "x");
+    let mode = |m| {
+        let to = std::fs::Permissions::from_mode(m);
+        std::fs::set_permissions(s.user.join("box"), to).unwrap();
+    };
+    let from = head(&s);
+    s.on_main(
+        "new",
+        &[("a_new.txt", Some(b"a")), ("box/z.txt", Some(b"z"))],
+    );
+    mode(0o555);
+    let first = look(&s).unwrap_err();
+    let second = look(&s).unwrap_err();
+    mode(0o755);
+    assert_eq!(first.0, Why::GitFailed, "{}", first.1);
+    assert!(
+        s.user.join("a_new.txt").exists(),
+        "該寫進一個，這支才驗得到"
+    );
+    assert_eq!(second.0, Why::Half, "{}", second.1);
+    assert_eq!(head(&s), from);
+}
+
 /// 登記的就是別的 repo 底下的一棵工作樹：在裡面跑的程式照樣算。
 #[test]
 fn a_registered_worktree_counts_its_own_programs() {
@@ -485,13 +512,16 @@ fn a_registered_worktree_counts_its_own_programs() {
 #[test]
 fn odd_names_and_tokens() {
     let s = site("odd");
-    let names = ["a\tb", "a\nb", "z\"q", "新 檔.txt"];
+    let names = ["a\tb", "a\nPlease b", "c\n\nd", "z\"q", "新 檔.txt"];
     s.on_main("odd", &names.map(|n| (n, Some(&b"x"[..]))));
     names.iter().for_each(|n| write(&s, n, "我的\n"));
     let why = look(&s).unwrap_err().0;
     let words = why.words(&s.project());
-    assert!(words.contains("：a b、a b、z\"q 等 4 個。"), "{words}");
-    let url = "https://me:secret@github.com/you/x";
+    assert!(
+        words.contains("：a b、a Please b、c  d 等 5 個。"),
+        "{words}"
+    );
+    let url = "https://me:sec/ret@github.com/you/x";
     sh_git(&s.user, &["remote", "set-url", "origin", url]);
     let said = look(&s).unwrap_err().1;
     assert_eq!(said, "origin 現在是「https://github.com/you/x」");
@@ -502,24 +532,38 @@ fn odd_names_and_tokens() {
 fn a_half_done_update_is_not_called_your_change() {
     let s = site("half");
     let from = head(&s);
-    let tip = merged(&s);
+    // 新版另外有一個中文名的新檔、一個改了名的檔：git 預設印法會讓這兩種漏列。
+    merged(&s);
+    let run_sh = std::fs::read(s.user.join("run.sh")).unwrap();
+    let more: [(&str, Option<&[u8]>); 3] = [
+        ("子/新 檔.txt", Some(b"x")),
+        ("run.sh", None),
+        ("after.sh", Some(&run_sh)),
+    ];
+    let tip = s.on_main("names", &more);
     let step = format!(r#"{{"demo":{{"from":"{from}","to":"{tip}"}}}}"#);
     std::fs::write(note(&s), step).unwrap();
     write(&s, "src/lib.rs", "pub fn b() {}\n");
     // 之後你改了一個舊檔、一個新版才有的檔；GitHub 又往前，多了一個跟你沒進 git 的檔同名的。
     write(&s, "README.md", "我改的\n");
-    write(&s, "new.txt", "我也改的\n");
+    for f in ["new.txt", "子/新 檔.txt", "after.sh"] {
+        write(&s, f, "我也改的\n");
+    }
+    write(&s, ".git/HEAD.lock", "");
     write(&s, "notes.md", "我的筆記\n");
     s.on_main("more", &[("notes.md", Some(b"theirs\n"))]);
     write(&s, ".git/index.lock", "");
     for lock in [true, false] {
         if !lock {
             std::fs::remove_file(s.user.join(".git/index.lock")).unwrap();
+            std::fs::remove_file(s.user.join(".git/HEAD.lock")).unwrap();
         }
         let before = mine(&s);
         let (why, said) = look(&s).unwrap_err();
         assert_eq!(why, Why::Half, "{said}");
-        assert_eq!(said.contains("index.lock"), lock, "{said}");
+        // 兩個鎖檔都要寫，照著刪才收得了。
+        assert_eq!(said.contains("index.lock、"), lock, "{said}");
+        assert_eq!(said.contains("HEAD.lock 在"), lock, "{said}");
         assert_eq!(mine(&s), before);
     }
     // 照 README 收：列得出你改的那兩個，退到當時要換的那一版，你的筆記還在。
@@ -545,7 +589,10 @@ fn a_half_done_update_is_not_called_your_change() {
     let before = seen();
     let listed = run(&list);
     let listed: BTreeSet<&str> = listed.lines().collect();
-    assert_eq!(listed, BTreeSet::from(["README.md", "new.txt"]));
+    assert_eq!(
+        listed,
+        BTreeSet::from(["README.md", "after.sh", "new.txt", "子/新 檔.txt"])
+    );
     assert_eq!(seen(), before);
     run(&format!("{fill}{reset}"));
     let notes = || std::fs::read_to_string(s.user.join("notes.md")).unwrap();

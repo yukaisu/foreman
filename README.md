@@ -941,14 +941,15 @@ git 換檔案的那一下（多半不到一秒），你剛好在存一個新版�
 
 **做到一半被中斷**：更新到一半斷電或被強制砍，那份會停在半新半舊，`git status` 列出來的多半不是你改的，先不要提交。
 
-先看紀錄 `journalctl --user -u foreman | grep 做到一半`，那一行最後寫著 `從 <舊的那一版> 換到 <新的那一版> 的途中`，有留下鎖檔的話再接 `，<哪個檔> 在`。在那個資料夾的最上層，把兩個版本填進去，列出你後來自己改過的檔（這段只看、不改）：
+先看紀錄 `journalctl --user -u foreman | grep 做到一半`，那一行最後寫著 `從 <舊的那一版> 換到 <新的那一版> 的途中`，有留下鎖檔的話再接 `，<哪些檔> 在`。在那個資料夾的最上層，把兩個版本填進去，列出你後來自己改過的檔（這段只看、不改）：
 
 ```
 OLD=
 NEW=
+changed() { git -c core.quotePath=false diff --no-renames --name-only "$@"; }
 {
-  comm -12 <(git diff --name-only "$OLD" | sort) <(git diff --name-only "$NEW" | sort)
-  git diff --name-only --diff-filter=A "$OLD" "$NEW" | while IFS= read -r f; do
+  comm -12 <(changed "$OLD" | sort) <(changed "$NEW" | sort)
+  changed --diff-filter=A "$OLD" "$NEW" | while IFS= read -r f; do
     [ ! -e "$f" ] || git show "$NEW:$f" | cmp -s - "$f" || echo "$f"
   done
 } | sort -u
@@ -956,7 +957,7 @@ NEW=
 
 列出來的跟舊版、新版都不一樣：打開看，是你改的就另外存一份，下一步會蓋掉它；只有半截內容的是砍到一半寫壞的，不用留。什麼都沒列就是沒有你改的。
 
-確定沒有 git 在這個資料夾做事（`pgrep -a git`），刪掉紀錄裡寫的那個鎖檔（沒寫就跳過），再換到新的那一版：
+確定沒有 git 在這個資料夾做事（`pgrep -a git`），把紀錄裡寫的鎖檔都刪掉（可能有兩個；沒寫就跳過），再換到新的那一版：
 
 ```
 git reset --hard "$NEW"
