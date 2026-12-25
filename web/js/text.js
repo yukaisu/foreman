@@ -129,10 +129,13 @@ export function idle(at, now) {
 }
 
 // 為什麼現在沒去叫 AI（`ai.blocked.why`）→ 列上的標籤字。格式說明「### `ai`」那段 `why` 的第二份（format-sync 測試比代號）。
-// 額度擋住的會自己接著做，寫〔等額度〕；你在編輯器開著那段對話，關掉就接著做，寫〔等你關對話〕；其他是少了東西、要人補，寫〔沒起 AI〕。
+// 額度擋住的會自己接著做，寫〔等額度〕；電腦忙、或前一件剛起，也會自己接著做，寫〔等電腦〕〔等前一件〕；你在編輯器開著那段對話，關掉就接著做，寫〔等你關對話〕；其他是少了東西、要人補，寫〔沒起 AI〕。
 export const BLOCKED_LABEL = {
   quota: '等額度',
   quota_unknown: '等額度',
+  quota_near: '等額度',
+  busy: '等電腦',
+  queued: '等前一件',
   no_age_gate: '沒起 AI',
   claude_unverified: '沒起 AI',
   editor_open: '等你關對話',

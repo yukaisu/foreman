@@ -172,7 +172,7 @@ pub struct OrderGithub {
     /// PR 上一個檢查都沒出現多久算「沒有檢查」（毫秒，從 `pr.updated_at` 算）；空的是 10 分鐘。只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_checks_ms: Option<u64>,
-    /// GitHub 連續回錯多久就停下（毫秒）；空的是 28 分鐘。只有測試給。
+    /// GitHub 連續回錯多久就停下（毫秒）；空的是 28 分鐘。收尾那格給 2 分鐘，其餘只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors_ms: Option<u64>,
 }
