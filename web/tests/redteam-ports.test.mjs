@@ -25,6 +25,7 @@ test('是誰開的：先看是不是測試環境的，再看是不是別人的�
     ['other', '別份資料檔的工人', { group: '0::/app.slice/foreman-zzz-j1-r3.service', chain: [mine, old] }],
     ['own', '環境變數有測試環境的路徑，父程式是別人的', { texts: ['A=1\0B=/x/stage/bin'], chain: [mine, old] }],
     ['other', '整輪開始前就在跑', { chain: [old, p('systemd', 1)] }],
+    ['other', '早就在跑的那支自己就會替別人起程式', { chain: [p('sshd', 50)] }],
     ['unsure', '整輪開始後、這題開始前起的', { chain: [p('node', 101), p('systemd', 1)] }],
     ['other', '早就在跑的程式底下新開的', { chain: [mine, p('sh', 140), old, p('systemd', 1)] }],
     ['other', '一般的對話底下', by('claude', '/a/claude --resume x')],
@@ -51,7 +52,7 @@ const listen = async (cmd, args, cwd = '/') => {
   return { pid, port };
 };
 
-test('真的程式：別的程式底下、測試環境資料夾裡、脫離父程式的，與沒人聽', async () => {
+test('真的程式：別的程式底下、測試環境資料夾裡、脫離父程式的，與沒人聽', async (t) => {
   const now = { homes: [root], units: [], up: uptime() };
   const start = Number(process.hrtime.bigint() / 1_000_000n);
   while (Number(process.hrtime.bigint() / 1_000_000n) - start < 50) await new Promise((ok) => setTimeout(ok, 10)); // 起始時間一格 10 毫秒，隔開才比得出先後
@@ -66,6 +67,7 @@ test('真的程式：別的程式底下、測試環境資料夾裡、脫離父�
   for (let n = 0; n < 100 && whoListens(loose.port, now).whose !== 'unsure'; n += 1) await new Promise((ok) => setTimeout(ok, 50));
   assert.equal(whoListens(loose.port, now).whose, 'unsure');
   const mine = createServer().listen(0, '127.0.0.1');
+  t.after(() => mine.close());
   await new Promise((ok) => mine.once('listening', ok));
   const { port } = mine.address();
   assert.equal(whoListens(port, { ...now, homes: ['/'] }).whose, 'other', '自己開的不算，就算自己在測試環境裡');

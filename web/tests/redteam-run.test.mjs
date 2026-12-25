@@ -584,16 +584,16 @@ test('做的途中控制程式停過：開回來整步重做，沒停過的錯�
   assert.equal(await runner({ ...b.env, service }, {}, { up: 's1', revive: async () => {} }).wentDown(1), true);
 });
 
-test('要自己占埠的那題：被別的程式占著就不驗、寫是誰；被測試環境的占著就停下', async () => {
+test('要自己占埠的那題：被別的程式占著就不驗、寫是誰；被測試環境的占著就停下', async (t) => {
   const b = await box();
   const other = createServer().listen(0, '127.0.0.1');
+  t.after(() => other.close());
   await new Promise((ok) => other.once('listening', ok));
   const { port } = other.address();
   const go = (who) => run.PREPARE[`listener-73${'99'}`]({ env: { ...b.env, ports: [1, port], who: () => who }, hits: [] });
   assert.equal(await go({ whose: 'other', name: '甲，行程 1' }), `${port} 埠有別的程式在用（甲，行程 1）`);
   assert.equal(await go(null), `${port} 埠有別的程式在用（剛放掉）`);
   await assert.rejects(go({ whose: 'own', name: '乙，行程 2' }), (e) => e instanceof gate.Halt && /測試環境的程式（乙，行程 2）在用/.test(e.message));
-  await new Promise((ok) => other.close(ok));
 });
 
 test('特別做法檔的每個代號都有做法，沒有多的', () => {
