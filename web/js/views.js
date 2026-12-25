@@ -7,7 +7,7 @@ import { renderMd } from './md.js';
 import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, fillDraft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
-import { file as getFile, panel as getPanel } from './source.js';
+import { file as getFile, nowMs, panel as getPanel } from './source.js';
 import {
   answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
   prTag, retryOf,
@@ -27,6 +27,8 @@ export function setupViews(d) {
 
 // 面板內容快取：鍵是 job:412、rev:3；值 {state: 'loading'|'ok'|'bad', data, why}。
 const cache = new Map();
+// 開著的面板現在畫的是第幾版、什麼時候換上來的（這頁第一次看到它不算換；關掉再打開、中間換過版的算）：剛換上來的那 0.6 秒不收同意類的按鈕，見 act.js。
+const shown = new Map();
 // 每個面板自己的小狀態：攤開了什麼（晚點提醒、清單）、產出打開哪個檔。
 const opened = new Set();
 const files = new Map();
@@ -165,7 +167,7 @@ function jobSpec(id, from = null) {
   // 工作往下走了（整包裡的版本號比抓面板時新）就重抓：不然面板上還是舊的計畫、風險，按鈕卻帶新的比對值送出。
   // 先把記下的版本號改成現在的，重畫時不會再排一次；真的抓放到這次畫完之後，不在畫的途中再叫重畫。
   if (entry.state === 'ok' && Number.isFinite(entry.version) && entry.version !== job.version) {
-    cache.set(key, { ...entry, version: job.version });
+    cache.set(key, { ...entry, state: 'loading', version: job.version });
     queueMicrotask(() => loadEntry(key, { job: id }));
   }
   const data = entry.data ?? null;
@@ -750,6 +752,8 @@ function sayTo(job, key, rs) {
 // 面板內容還沒抓好（剛打開、這件換了一版正在重抓）或抓不到時，這幾顆先按不動：
 // 它們是看著面板上的計畫、示意圖、AI 的回覆、檢查結果、方向才按的，面板上可能還是上一版。
 export const NEEDS_PANEL = new Set(['B14', 'B17', 'B19', 'B20', 'B24', 'B57', 'B71']);
+// 這幾顆也是同意，但第一次打開、內容還沒到就按得動；面板上已經有字、卻是上一版的時候才按不動。勾〔檢查過了就自己合〕也是（見 mergeAhead）。
+const NOT_ON_OLD = new Set(['B51', 'B72', 'B73', 'B82']);
 // 推上去前看一眼的那兩顆：比對值跟著整包來、改動另外抓，要兩邊是同一份才按得下去，不然會放行沒看過的那一版。
 export const seenCi = (job, code, data) => {
   const sha = job.buttons?.[code]?.check?.ci_files;
@@ -781,7 +785,7 @@ export function sendBackFromOthers(to, again = '放行重跑', through = null, u
 }
 
 // 〔檢查過了就自己合〕：兩處面板同一格。
-const mergeAhead = (job, ctx, rs) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { sure: '檢查一過就合，不會再停下來問你；你在〔對話〕說的話還沒有 AI 照做時會先停下。' });
+const mergeAhead = (job, ctx, rs, opts) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { ...opts, sure: '檢查一過就合，不會再停下來問你；你在〔對話〕說的話還沒有 AI 照做時會先停下。' });
 
 // 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
 const mergeNote = (job) => `按了會變成〔確定${settleLabel(job, '合併')}？〕，再按一次才送出；合併後收不回來。`;
@@ -941,15 +945,25 @@ function actionFoot(job, ctx, entry = null) {
   const more = [];
   const notes = [];
   const fresh = entry?.state === 'ok';
+  const was = shown.get(`job:${job.id}`);
+  // 記的是內容那一版：第一次打開的途中就換版時，先畫上來的舊內容也要記，新的到了才認得是換上來的。
+  if (entry?.state === 'ok' && was?.version !== entry.version) shown.set(`job:${job.id}`, { version: entry.version, at: was ? nowMs() : -Infinity });
+  const now = shown.get(`job:${job.id}`);
+  const swapped = now?.at;
+  // 面板上有字、但現在這一版還沒在這裡畫給他看過。看過、只是這次重抓失敗的不算；
+  // 停在〔對話〕時才換的版沒看過，重抓失敗就先按不動，按〔再試一次〕抓到就好。
+  const old = !!entry?.data && now?.version !== job.version;
+  const notYet = entry?.state === 'bad' ? PANEL_BAD : PANEL_LOADING;
   const b = (code, label, opts) => {
-    const el = button(ctx, rs, job, code, label, opts);
-    const wait = kind === 'ci_files' && (code === 'B73' || code === 'B77') ? !seenCi(job, code, entry?.data) : NEEDS_PANEL.has(code) && !fresh;
+    const el = button(ctx, rs, job, code, label, { ...opts, swapped });
+    const wait = kind === 'ci_files' && (code === 'B73' || code === 'B77') ? !seenCi(job, code, entry?.data) : (NEEDS_PANEL.has(code) && !fresh) || (NOT_ON_OLD.has(code) && old);
     if (el && wait && !el.disabled) {
       el.disabled = true;
-      rs.whys.add(entry?.state === 'bad' ? PANEL_BAD : PANEL_LOADING);
+      rs.whys.add(notYet);
     }
     return el;
   };
+  const ahead = () => mergeAhead(job, ctx, rs, { swapped, wait: old ? notYet : null });
   switch (kind) {
     case 'approve_plan': {
       const k = `plan:${job.id}`;
@@ -975,7 +989,7 @@ function actionFoot(job, ctx, entry = null) {
       if (job.buttons?.B24) {
         line.push(b('B24', settleLabel(job, '合併'), { cls: words ? 'line' : '' }));
         notes.push(...(words ? [WORDS_RETURN] : []), mergeNote(job));
-      } else more.push(mergeAhead(job, ctx, rs));
+      } else more.push(ahead());
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
       if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
       line.push(words ? null : back, b('B23', '放棄', { reason: true }));
@@ -1116,7 +1130,7 @@ function actionFoot(job, ctx, entry = null) {
       break;
     default:
       line.push(...workButtons(job, slot, ctx, rs));
-      if (job.buttons?.B25 && !isYou) more.push(mergeAhead(job, ctx, rs));
+      if (job.buttons?.B25 && !isYou) more.push(ahead());
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
       line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
       if (job.place === 'undecided' && (job.buttons?.B31 || mergeHeld(job))) line.push(...newJobActs(job, ctx, rs));

@@ -147,8 +147,9 @@ function goneRow(x, cx) {
 
 // 收成一行的那段。攤不攤開記在總表（cx.keep），重畫照舊；自己開關時不重畫，鍵盤焦點才留在原處。
 function fold(key, label, cx, ...body) {
-  const el = h('details', { class: 'auto', 'data-fold': key }, h('summary', {}, label), body);
+  const el = h('details', { class: 'auto', 'data-fold': key }, h('summary', { on: { click: () => cx.keep(key, !el.open) } }, label), body);
   el.open = cx.isOpen(key);
+  // 不是點標題打開的（例：瀏覽器頁內搜尋）靠這個記。
   el.addEventListener('toggle', () => cx.keep(key, el.open));
   return el;
 }

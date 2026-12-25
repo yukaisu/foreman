@@ -10,9 +10,12 @@
 //     origin  從左欄哪一類清單點進來的（例 later）：關掉時焦點還給左欄那一項，左欄那一項照樣框著
 //   closePanel()、panelKey()、panelOrigin()、showTab(key)、redrawPanel()
 import { h, fill } from './dom.js';
+import { later } from './hold.js';
 
 const $ = (id) => document.getElementById(id);
 let cur = null;
+let toTop = false; // 欠著的那次換了分頁：補畫時從最上面開始
+let opens = 0; // 打開過幾次：欠著的關面板，等到時又打開過就不關
 let onChange = () => {};
 
 // main.js 交進來：面板開關之後要重畫總表（選中那列的框、左欄窄條）。
@@ -44,6 +47,7 @@ function pickTab(spec, want) {
 }
 
 export function openPanel(spec) {
+  opens++;
   const same = cur?.key === spec.key;
   const want = spec.tab ?? (same ? cur.want ?? cur.tab : null);
   cur = { ...spec, ...pickTab(spec, want) };
@@ -60,6 +64,9 @@ export function openPanel(spec) {
 export function closePanel() {
   if (!cur) return;
   const key = cur.key;
+  // 等放開才關；那一下若打開了別的面板，就不關。
+  const n = opens;
+  if (later('close', () => opens === n && closePanel())) return;
   const origin = cur.origin ?? null;
   cur = null;
   lost = null;
@@ -84,12 +91,14 @@ export function showTab(key) {
   if (!cur || !hasTab(cur, key)) return;
   cur.tab = key;
   cur.want = null;
-  draw({ keepScroll: false });
+  // 送出成功後也會自己切分頁，那時可能正按著別顆。
+  toTop = later('panel', redrawPanel);
+  if (!toTop) draw({ keepScroll: false });
 }
 
 // 畫面重畫時呼叫：照 refresh 重組內容，分頁不變。
 export function redrawPanel() {
-  if (!cur) return;
+  if (!cur || later('panel', redrawPanel)) return;
   if (cur.refresh) {
     const next = cur.refresh();
     if (!next) return closePanel();
@@ -123,7 +132,8 @@ function draw({ keepScroll = true } = {}) {
   const el = $('panel');
   const active = document.activeElement;
   const focus = focusKey(active) ?? (!active || active === document.body ? lost : null);
-  const scroll = keepScroll ? el.querySelector('.pb')?.scrollTop ?? 0 : 0;
+  const scroll = keepScroll && !toTop ? el.querySelector('.pb')?.scrollTop ?? 0 : 0;
+  toTop = false;
   $('lay').classList.add('open');
   el.hidden = false;
   const crumbs = cur.crumbs ?? [];
