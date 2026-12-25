@@ -194,7 +194,12 @@ fn push_goal(text: &mut String, b: &OrderBrief, gives: &[String]) {
             (s.did.as_deref()).map_or(String::new(), |d| format!("，拍的 AI 說：{}", d.trim()))
         ));
     }
-    push_mockup_talk(text, &b.mockup_talk, gives.iter().any(|g| g == REVIEW));
+    push_mockup_talk(
+        text,
+        &b.mockup_talk,
+        b.mockup.is_some(),
+        gives.iter().any(|g| g == REVIEW),
+    );
 }
 
 /// 示意圖那一行。要交示意圖的格子再進來就是被退回重畫，不寫「照它做」；拍改完的畫面的只拿來對照。
@@ -220,8 +225,8 @@ fn mockup_text(m: &OrderMockup, gives: &[String]) -> String {
     }
 }
 
-/// 使用者從畫示意圖那時起說過的話。`judges`：審程式那格。填「沒達到」會一直退回重做，填「看不出來」一次就停下讓他改完成條件。
-fn push_mockup_talk(text: &mut String, talk: &[String], judges: bool) {
+/// 使用者按〔開始〕之後說過的話。`drawn`：題目有給示意圖，沒有就不提它。`judges`：審程式那格。填「沒達到」會一直退回重做，填「看不出來」一次就停下讓他改完成條件。
+fn push_mockup_talk(text: &mut String, talk: &[String], drawn: bool, judges: bool) {
     if talk.is_empty() {
         return;
     }
@@ -229,9 +234,14 @@ fn push_mockup_talk(text: &mut String, talk: &[String], judges: bool) {
     for said in talk {
         text.push_str(&format!("- {said}\n"));
     }
-    text.push_str(
-        "這些話優先於「要改什麼」、完成條件與示意圖，照它改不算多做；互相衝突時照比較晚說的那句。\n",
-    );
+    let over = if drawn {
+        "「要改什麼」、完成條件與示意圖"
+    } else {
+        "「要改什麼」與完成條件"
+    };
+    text.push_str(&format!(
+        "這些話優先於{over}，照它改不算多做；互相衝突時照比較晚說的那句。\n"
+    ));
     if judges {
         text.push_str(
             "某條完成條件跟這幾句裡最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；\

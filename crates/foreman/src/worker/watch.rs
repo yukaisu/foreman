@@ -1286,7 +1286,7 @@ impl<V: Services> Watcher<V> {
             && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
         let wraps = gives.iter().any(|g| g == LEFTOVERS);
         let mut mockup = self.latest_mockup(job)?;
-        // 小修的「要改什麼」與完成條件在示意圖之前就鎖了：實作與審程式要知道那關是誰過的、他從那時起說過什麼。
+        // 小修的「要改什麼」與完成條件在示意圖之前就鎖了：實作與審程式要知道那關是誰過的、他按〔開始〕之後說過什麼。
         // 一般工作的計畫寫在示意圖之後、以計畫為準，題目不變。
         let mut mockup_talk = Vec::new();
         if table.facts.contains_key(NEEDS_MOCKUP)

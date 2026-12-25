@@ -8,6 +8,7 @@ use super::{HistoryRow, JobId, JobRow, Millis, StoreError};
 use crate::taipei::morning;
 use foreman_core::criteria::Judged;
 use foreman_core::decide::{Note, Skip};
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, CHECK_WORDS, Table};
@@ -309,7 +310,8 @@ impl Reader {
 
     /// 小修示意圖那關是不是使用者自己按過的，與他中途說過的話，照時間排。
     ///
-    /// 從第一次走到畫示意圖（或拍改完的畫面）那格算起，到現在為止：各關退回時寫的、任何一格的 AI 讀到的〔對話〕、
+    /// 從你按〔開始〕之後第一次進的那格算起（程式自動開始的也算）；沒有那一關的表，從第一次走到畫示意圖（或拍改完的畫面）那格算起。
+    /// 〔開始〕之前就被讀走的不算：寫「要改什麼」的 AI 已經寫進那段字裡。到現在為止：各關退回時寫的、任何一格的 AI 讀到的〔對話〕、
     /// 答 AI 問的題、改完成條件時動到的那幾條與原因。一格的 AI 讀了就算送到，之後的格子不會再收到，所以要由派工單印給實作與審程式；
     /// 只收畫圖那段的話，後來改口的那句不在裡面，審程式會照舊的那句退回。題目到期照預設的不是他說的，不算。
     /// 照格子的樣子認（交圖的 AI 格子、問 `mockup` 的關卡），不照名字：換版後名字可能不同。
@@ -323,14 +325,20 @@ impl Reader {
             (t.steps.get(step))
                 .is_some_and(|s| matches!(&s.body, Body::Gate { ask: Some(a), .. } if a == MOCKUP))
         };
+        let starts = |t: &Table, step: usize| {
+            gate_ask(ask_at(t, step)) == GateAsk::Kind(GateKind::ConfirmStart)
+        };
         let mut out = MockupTalk::default();
         let mut said: Vec<(Millis, String)> = Vec::new();
-        let (mut from, mut by_grant) = (None, false);
+        let (mut from, mut by_grant, mut started) = (None, false, false);
         let mut criteria: Vec<String> = Vec::new();
         self.each_note(row, |table, h| match &h.note {
-            Note::Entered { step, run, .. } if from.is_none() && pictures(table, *step) => {
+            Note::Entered { step, run, .. }
+                if from.is_none() && (started || pictures(table, *step)) =>
+            {
                 from = Some(*run);
             }
+            Note::Approved { step } if from.is_none() && starts(table, *step) => started = true,
             Note::Rejected { note, .. } if from.is_some() => {
                 said.push((h.at, note.clone()));
             }

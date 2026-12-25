@@ -477,15 +477,44 @@ fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
 }
 
 /// 審查第一次說不過：退回寫程式的 AI 時帶著那句，改完重審過了照樣自己合一次。
-/// 寫程式的 AI 讀到之後，重審的題目就沒有那句：同一句話最多讓審查多退一輪。
+/// 寫程式的 AI 讀到之後，重審的題目照樣列著它（不列的話，照它改的會被當成多做）：每份題目只印一次。
 #[test]
 fn your_words_go_with_a_refused_review_and_it_still_merges_by_itself() {
     let (r, _, stop) = said_while_handing_in("words-back", true);
     assert_eq!(stop, None, "要自己合、自己結束");
     assert!(r.asked("code-review", 1).contains(WORDS));
     assert!(r.asked("implement", 2).contains(WORDS));
-    assert!(!r.asked("code-review", 2).contains(WORDS), "寫程式的讀到了");
+    let again = r.asked("code-review", 2);
+    assert_eq!(again.matches(WORDS).count(), 1, "{again}");
+    assert!(again.contains(&format!("- {WORDS}\n這些話優先於「要改什麼」與完成條件")));
     assert_eq!((r.times("code-review"), r.merged()), (2, 1));
+}
+
+/// 沒畫示意圖的小修：〔開始〕之後說的，寫程式的先讀走，審程式的照樣看得到、只印一次；
+/// 〔開始〕之前就被寫「要改什麼」的 AI 讀走的，已經寫在那段字裡，不再印。
+#[test]
+fn words_said_after_the_start_reach_the_reviewer_without_a_drawing() {
+    const EARLY: &str = "標題短一點";
+    let mut r = rig(
+        "words-start",
+        Some(&["web/"]),
+        ai(|d, n| write(d, "a.txt", &format!("{n}\n"))),
+    );
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    r.press(job, "B37", json!({"text": EARLY}));
+    r.press(job, "B58", json!({"text": "重寫"}));
+    r.until_gate(job, "start-ok");
+    assert!(r.asked("brief", 2).contains(EARLY), "寫要改什麼的讀走了");
+    r.press(job, "B37", json!({"text": WORDS}));
+    r.press(job, "B57", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.times("mockup"), 0);
+    for step in ["implement", "code-review"] {
+        let text = r.asked(step, 1);
+        assert_eq!(text.matches(WORDS).count(), 1, "{step}：{text}");
+        assert!(!text.contains(EARLY), "{step}：{text}");
+    }
 }
 
 /// 按了〔做到好〕，等檢查時主分支改了同一段：AI 解完、重新審過，自己合一次。
