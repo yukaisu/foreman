@@ -39,7 +39,7 @@ use crate::engine::outside::{AppendLog, Outside};
 use crate::engine::{Engine, Hand, Report, Store};
 use crate::exit;
 use crate::guard::machine::{Machine, of_machine};
-use crate::guard::prints::Built;
+use crate::guard::prints::Installed;
 use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
 use crate::load::{self, Load};
@@ -1137,7 +1137,7 @@ fn watcher(
         config.watch_files = true;
         config.called_path =
             std::env::var_os("PATH").map_or_else(String::new, |p| p.to_string_lossy().into_owned());
-        config.built_exe = built_exe(&exe, tables);
+        config.installed = Some(Installed::of(&exe, db));
         config.own_places = own_places(db, exe, (tables, ledger, backups), &config);
         config.guard_file = guard::local::default_file(
             std::env::var_os("XDG_CONFIG_HOME"),
@@ -1149,16 +1149,6 @@ fn watcher(
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
-}
-
-/// 換正式版時裝過去的那一份：步驟表所在的原始碼資料夾編出來的（`target/release/` 底下同名的）。找不到原始碼回空的。
-fn built_exe(exe: &Path, tables: &Path) -> Option<Built> {
-    let tables = std::path::absolute(tables).ok()?;
-    let source = tables.ancestors().find(|p| p.join(".git").exists())?;
-    Some(Built {
-        exe: exe.to_path_buf(),
-        from: source.join("target/release").join(exe.file_name()?),
-    })
 }
 
 /// 測試用：假 AI 也走擋法（`tests/stage_five_walk.rs`）。不讀這台機器的本機清單，結果才不會每台不同。

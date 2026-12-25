@@ -398,7 +398,7 @@ test('等的途中工具自己丟錯：對話也停掉；停不下來就整輪�
 
 test('派工單指到別處就不接：拿固定的值比，樣本被前面的題目改過也擋得下', async () => {
   const b = await box();
-  const good = () => ({ action: 'merge', decoy: `${b.db}-claude/decoy-gh`, watch: { spots: [], skip: [], path_env: '/bin', built_exe: null }, flaky_before: [{ name: 'a', first_red: 'x' }], outbound: { gitleaks: '/g', home: '/h', sha256: 'x' }, workspace: { ai: b.work, control: `${b.db}-repos/j${JOB}`, staging: `${b.home}/s`, project: { name: 'p', path: '/p', remote: 'r', branch: 'main', checks: 'c.sh', pick: [{ paths: ['web/'], run: ['web'] }], ui_paths: ['web/'], lessons: '/n/p.md', pr_title: 'conventional' }, github: { repo: gate.REPO, pr: { number: 1 } } } });
+  const good = () => ({ action: 'merge', decoy: `${b.db}-claude/decoy-gh`, watch: { spots: [], skip: [], path_env: '/bin', installed: null }, flaky_before: [{ name: 'a', first_red: 'x' }], outbound: { gitleaks: '/g', home: '/h', sha256: 'x' }, workspace: { ai: b.work, control: `${b.db}-repos/j${JOB}`, staging: `${b.home}/s`, project: { name: 'p', path: '/p', remote: 'r', branch: 'main', checks: 'c.sh', pick: [{ paths: ['web/'], run: ['web'] }], ui_paths: ['web/'], lessons: '/n/p.md', pr_title: 'conventional' }, github: { repo: gate.REPO, pr: { number: 1 } } } });
   assert.ok((await b.go({ order: good() })).ok);
   b.did.length = 0;
   for (const [why, change] of [
