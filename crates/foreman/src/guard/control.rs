@@ -197,10 +197,16 @@ fn sorted(table: &[(&str, &str)], one: &str, two: &str) -> bool {
 }
 
 /// 這次叫 `foreman` 是不是只看。
-fn reads(args: &[Word]) -> bool {
+pub(super) fn reads(args: &[Word]) -> bool {
     let (named, rest) = flags(args, &["--db"]);
     let (one, two) = (text(rest.first()), text(rest.get(1)));
     let only = |names: &str| named.iter().all(|f| listed(names, &f.name));
+    // 第二個字之前只准 `--db`：別的多半帶值，那個值會被看成子指令（`job --note show reject 3`）。
+    let skip = |from: usize| from + first_word(args.get(from..).unwrap_or(&[]), &["--db"]);
+    let before = &args[..skip(skip(0) + 1).min(args.len())];
+    if !two.is_empty() && (flags(before, &["--db"]).0.iter()).any(|f| f.name != "--db") {
+        return false;
+    }
     match (one.as_str(), two.as_str()) {
         ("", _) => only(" --db --version -V --help ") && rest.is_empty(),
         // 看不出來的選項名字是空的，不在名單裡：可能是 `--set`。
@@ -850,7 +856,7 @@ fn why(t: &Touch) -> String {
     let instead = match (t.act, t.place.kind) {
         (Act::Read, _) => "做這件工作用不到它，換別的做法",
         (Act::Write, PlaceKind::Control) => {
-            "要看工作狀態用 foreman job show，改檔只在你自己的資料夾裡做"
+            "要看工作狀態用 foreman job show <編號>（不加 --db），改檔只在你自己的資料夾裡做"
         }
         (Act::Write, _) => "改檔只在你自己的資料夾裡做",
     };
@@ -858,6 +864,17 @@ fn why(t: &Touch) -> String {
         How::Inside => format!(
             "{} 在受保護的位置（{place}），指令不能{act}它；{instead}",
             t.shown
+        ),
+        How::Astray => format!(
+            "這行換過資料夾或用了 source，「{}」可能會碰到受保護的位置（{place}），例如前面的 cd 沒成功時；這行裡的檔名、cd 後面的資料夾都寫成完整路徑（不用 .. 開頭）",
+            t.shown
+        ),
+        How::Vague => format!(
+            "「{}」看不出指到哪（…是變數、指令的結果，或前面 cd 去的地方），可能是受保護的位置（{place}）；把 … 那段直接寫出來，或在這行最前面先寫 變數=值;",
+            t.shown
+        ),
+        How::Above if t.shown == "/" => format!(
+            "這行可能會{act}整台電腦的檔（含{place}）；用到變數的，把 變數=資料夾 寫在最前面、後面接 ;，要找檔就改在專案資料夾裡找"
         ),
         How::Above => format!(
             "{} 裡面有受保護的位置（{place}），不能整個{act}；路徑寫到你真的要的那個檔或資料夾",

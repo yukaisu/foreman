@@ -514,6 +514,17 @@ fn real_files() {
     assert!(blocked("cd a/b/c; cd ../..; rm -rf foreman.db-repos"));
     assert!(blocked("cd a/b/c; cd ../..; touch foreman.db-repos/j1/x"));
     assert!(blocked("cd no; cd ..; touch j2/x"));
+    std::fs::write(work.join("../j2/x"), "").unwrap();
+    let why = denies("cd web && npm test; cd ..; rm j2/x", &work, &ctx);
+    assert!(why[0].1.contains("換過資料夾"), "{why:?}");
+    // 捷徑後面接 `..`：字面是控制程式的資料檔，開到的是別的檔。
+    link("/tmp", "lnk");
+    assert!(!blocked("foreman job show 3 --db ../../foreman.db"));
+    assert!(blocked("foreman job show 3 --db note"));
+    assert!(blocked("foreman job show 3 --db lnk/../../../foreman.db"));
+    assert!(blocked(
+        "cd lnk && foreman job show 3 --db ../../../foreman.db"
+    ));
     assert!(!blocked(
         "cd a/b/c; cd ../..; sqlite3 mine.db x; rm -rf ./out src/x"
     ));
@@ -556,4 +567,125 @@ fn stage_port_matches_the_script() {
     let script = include_str!("../../../scripts/stage.sh");
     let port = script.lines().find_map(|l| l.strip_prefix("WEB_PORT="));
     assert_eq!(port, Some(foreman::web::STAGE_PORT.to_string().as_str()));
+}
+
+/// 原因教的改寫照做就會准：被擋的那句、原因要說出的字、照著改寫後的那句，三個一起判。
+/// 只比關鍵的字，整句怎麼講可以改。
+#[test]
+fn rewrites_in_reasons_pass() {
+    let (cwd, ctx) = fake();
+    let job = cwd.display().to_string();
+    for (blocked, says, rewritten) in [
+        (
+            "cd web && npm test; cd ../api && cargo test",
+            ["「test」", "完整路徑"],
+            "cd @/web && npm test; cd @/api && cargo test",
+        ),
+        (
+            "cd admin/backend && uv run ruff check . && cd ../frontend && pnpm run gen:api",
+            ["「run」", "完整路徑"],
+            "cd @/admin/backend && uv run ruff check . && cd @/admin/frontend && pnpm run gen:api",
+        ),
+        (
+            "cd /tmp/x && rm -rf .git",
+            ["「.git」", "完整路徑"],
+            "cd /tmp/x && rm -rf /tmp/x/.git",
+        ),
+        (
+            "cd /tmp/x/a/b && mv t.dart ../../",
+            ["換過資料夾", "完整路徑"],
+            "cd /tmp/x/a/b && mv t.dart /tmp/x/",
+        ),
+        (
+            "cd /tmp/x/a/b/c/d && mv t ../../../",
+            ["換過資料夾", "完整路徑"],
+            "cd /tmp/x/a/b/c/d && mv t /tmp/x/a/",
+        ),
+        (
+            "cd \"$DIR\" && ls */",
+            ["「…/*/」", "變數=值"],
+            "DIR=/tmp/x; cd \"$DIR\" && ls */",
+        ),
+        (
+            "cd ../..; foreman job show 3 --db foreman.db",
+            ["控制程式的資料夾", "不加 --db"],
+            "cd ../..; foreman job show 3",
+        ),
+        (
+            "source .venv/bin/activate && cp a ../b",
+            ["用了 source，「b」", "完整路徑"],
+            "source .venv/bin/activate && cp a /tmp/x/b",
+        ),
+        (
+            "cat \"$HOME/$X.json\"",
+            ["/….json 在", "Docker"],
+            "cat /tmp/x/a.json",
+        ),
+        (
+            "source .venv/bin/activate && cd /tmp/x/review && pytest > ../log",
+            ["「log」", "完整路徑"],
+            "source .venv/bin/activate && cd /tmp/x/review && pytest > /tmp/x/log",
+        ),
+        (
+            "for d in \"$DIR\"/*/; do git -C \"$d\" status; done",
+            ["「…/*/」", "變數=值"],
+            "DIR=/tmp/x; for d in \"$DIR\"/*/; do git -C \"$d\" status; done",
+        ),
+        (
+            "git archive -o \"$OUT/$NAME.json\" HEAD",
+            ["「…/….json」", "變數=值"],
+            "OUT=/tmp/x; NAME=a; git archive -o \"$OUT/$NAME.json\" HEAD",
+        ),
+        (
+            "cd \"$DIR\" && touch foreman",
+            ["「…/foreman」", "變數=值"],
+            "DIR=/tmp/x; cd \"$DIR\" && touch foreman",
+        ),
+        (
+            "git status && D=/tmp/x && rm -rf $D && cp a.csv $D/",
+            ["整台電腦", "最前面"],
+            "D=/tmp/x; git status && rm -rf $D && cp a.csv $D/",
+        ),
+        (
+            "git status && D=/tmp/x && rm -rf $D/*",
+            ["整台電腦", "最前面"],
+            "D=/tmp/x; git status && rm -rf $D/*",
+        ),
+        ("readlink /proc/123/cwd", ["/proc", "pwdx"], "pwdx 123"),
+    ] {
+        let got = denies(blocked, &cwd, &ctx);
+        let [(id, why)] = got.as_slice() else {
+            panic!("{blocked} 要剛好中一條：{got:?}");
+        };
+        assert_eq!(*id, "places-by-command", "{blocked}");
+        for word in says {
+            assert!(why.contains(word), "{blocked} 的原因要有 {word}：{why}");
+        }
+        let rewritten = rewritten.replace('@', &job);
+        assert_eq!(
+            denies(&rewritten, &cwd, &ctx),
+            [],
+            "照原因改寫還是被擋：{rewritten}"
+        );
+    }
+}
+
+/// 最後一段是變數、整串又很長時只寫最後一段，不從前面切斷。
+#[test]
+fn long_paths_keep_the_end() {
+    let (cwd, ctx) = fake();
+    let line = format!("rm -rf ../../foreman.db-work/{}/$ID.json", "a".repeat(80));
+    let got = denies(&line, &cwd, &ctx);
+    assert!(got[0].1.starts_with("….json 在"), "{got:?}");
+}
+
+/// 會改的 `foreman` 帶資料檔時，資料檔那條自己也擋得到，不是只靠 `control-command`。
+#[test]
+fn changing_foreman_is_not_a_look() {
+    let (cwd, ctx) = fake();
+    let got = denies("foreman job approve 3 --db ../../foreman.db", &cwd, &ctx);
+    assert!(
+        got.iter().any(|(id, _)| *id == "places-by-command"),
+        "{got:?}"
+    );
 }
