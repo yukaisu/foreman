@@ -1,0 +1,47 @@
+# 討論用的步驟表：AI 說看法 → 停下等你（回一句就再說一次，幾次都可以）→ 你說談完了 → 寫結論與剩下的事 → 收尾。
+# 不開分支、不開 PR。`no_changes`（格式 11）：AI 自己資料夾裡的都是草稿，不收、不比對；要給你的檔放 foreman-to-user/。
+# 不放開資料夾那格（open-workspace）：專案沒登記、沒查過跑不跑得起來也開得了，放幾週也不占磁碟。
+# 怎麼發布、怎麼開：README〈討論、量測、寫文件〉。量測與寫文件用 report.toml，格子一樣、題目與字不同。
+
+format = 11
+name = "topic"
+title = "討論一件事：AI 說看法、你回一句，來回到談完，再寫結論"
+style = "style/writing.md"
+no_changes = true
+
+[[step]]
+id = "talk"
+kind = "ai"
+label = "想一想、回你"
+prompt = "prompts/topic/talk.md"
+model = "opus"
+conversation = "talk"
+gives = ["take"]
+progress = "research"
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看 AI 的看法"
+label = "看 AI 的看法"
+ask = "first_take"
+reject_to = "talk"
+progress = "first_take"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+label = "寫結論"
+prompt = "prompts/conclude.md"
+model = "opus"
+conversation = "talk"
+gives = ["handoff", "leftovers"]
+progress = "conclude"
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+label = "收尾"
+ask = "wrap_up"
+progress = "conclude"

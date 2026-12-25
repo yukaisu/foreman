@@ -14,7 +14,7 @@ use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
 use foreman_core::criteria::Verdict;
-use foreman_core::decide::{Status, Why, can_skip};
+use foreman_core::decide::{MergeDoubt, Status, Why, can_skip, merge_doubt};
 use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
 use foreman_core::place::Place;
 use foreman_core::table::Body;
@@ -510,6 +510,10 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
                 "at_merge": at_merge(r),
                 "why_stopped": s.why, "step": s.step, "retry_from": s.retry_from,
                 "count": s.count, "skip": s.skip, "judged": s.judged,
+                "merge_doubt": merge_doubt(&r.row.job.status).map(|d| match d {
+                    MergeDoubt::NotMerged => "not_merged",
+                    MergeDoubt::Unseen => "unseen",
+                }),
             })
         }
         Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,

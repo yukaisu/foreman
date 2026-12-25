@@ -60,6 +60,15 @@ impl<'a> Steps<'a> {
             .is_some_and(|s| matches!(s.body, Body::Ai { .. }))
     }
 
+    /// 停在收尾時前面做完了什麼：改程式的是合併，不收改檔的表（討論、量測、寫文件）是寫好結論。
+    fn wrapped(&self) -> &'static str {
+        if self.table.is_some_and(|t| t.no_changes) {
+            "結論寫好了"
+        } else {
+            "程式已合併"
+        }
+    }
+
     /// 跟 `name` 一樣，關卡多帶標題：「第 N 格 id「標題」」。
     pub fn titled(&self, step: usize) -> String {
         let title = self.table.and_then(|t| match &t.steps.get(step)?.body {
@@ -148,13 +157,16 @@ pub fn row_status(
     steps: &Steps,
 ) -> String {
     if let Some(w) = wrap_up {
+        let done = steps.wrapped();
         return match w {
             WrapUp::Open(0) => "剩下的事都處理完了，拉回本週按開始就結束".into(),
-            WrapUp::Open(n) => format!("程式已合併，還有 {n} 件剩下的事沒處理"),
+            WrapUp::Open(n) => format!("{done}，還有 {n} 件剩下的事沒處理"),
             WrapUp::NoList if place == Place::ThisWeek && started => {
-                "程式已合併，沒有交過剩下的事清單，看過再核准".into()
+                format!("{done}，沒有交過剩下的事清單，看過再核准")
             }
-            WrapUp::NoList => "程式已合併，沒有交過剩下的事清單，拉回本週按開始，看過再核准".into(),
+            WrapUp::NoList => {
+                format!("{done}，沒有交過剩下的事清單，拉回本週按開始，看過再核准")
+            }
         };
     }
     if *s == Status::Pending && place == Place::ThisWeek && started {

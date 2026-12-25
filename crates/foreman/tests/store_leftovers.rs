@@ -14,7 +14,7 @@ use foreman::store::{
     OpenChildren, Opened, Opening, Publish, SettleAct, SettleHow, Settled, Shelf, StoreError,
     SwitchAct, SwitchBack, SwitchHow, TakeBackAct, Words, WrapUp,
 };
-use foreman_core::decide::{Event, Note, Refusal, Status, Why};
+use foreman_core::decide::{Event, MERGE_UNSEEN, NOT_MERGED, Note, Refusal, Status, Why};
 use foreman_core::place::Place;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -938,4 +938,62 @@ fn only_a_web_press_can_skip_and_only_after_the_merge() {
     t.go_on(job);
     assert!(t.at_wrap_up(job));
     refused(job, web(job));
+}
+
+/// 清資料夾那格停在「GitHub 上還沒合併」：放得掉，還沒處理的剩事同一筆記成不用做（誰放棄的就記誰）、已經處理的不動；
+/// 版本號對不上的不收、什麼都沒寫。停在別的原因照舊被剩事擋下。
+#[test]
+fn dropping_a_job_github_never_merged_settles_its_leftovers() {
+    for (who, reason, drops) in [
+        ("cli", format!("{NOT_MERGED}：PR #1 還開著"), true),
+        ("program", format!("{NOT_MERGED}：PR #1 還開著"), true),
+        ("cli", format!("{MERGE_UNSEEN}：沒登入"), false),
+        ("cli", "GitHub 上的分支刪不掉".to_string(), false),
+    ] {
+        let t = t(&format!("unmerged-{who}-{}", reason.len()));
+        let job = t.open(WRAP);
+        let list = vec![item("一", "you"), item("二", "ai"), item("三", "you")];
+        t.give(job, passed(1, None), Some(list)).unwrap();
+        let first = t.open_items(job)[0];
+        t.done(first);
+        send(
+            &t.h,
+            job,
+            Event::Broken {
+                run: 2,
+                reason: reason.clone(),
+            },
+            Actor::Program,
+        )
+        .unwrap();
+        let seen = t.read(job).row.version;
+        let actor = if who == "cli" {
+            Actor::Cli { seen }
+        } else {
+            Actor::Program
+        };
+        if !drops {
+            t.blocked(2, || drop_job(&t.h, job, "不要了", actor));
+            continue;
+        }
+        let before = dump(&t.db);
+        let old = Actor::Cli { seen: seen - 1 };
+        assert!(drop_job(&t.h, job, "不要了", old).is_err(), "舊版本號不收");
+        assert_eq!(dump(&t.db), before, "沒收卻寫了東西");
+
+        drop_job(&t.h, job, "不要了", actor).unwrap();
+        assert_eq!(t.status(job), Status::Cancelled);
+        let all = t.reader().leftovers(job).unwrap();
+        let states: Vec<&str> = all.iter().map(|l| l.state.as_str()).collect();
+        assert_eq!(states, ["done", "dropped", "dropped"], "{who}");
+        let c = rusqlite::Connection::open(&t.db).unwrap();
+        let by: String = c
+            .query_row(
+                "SELECT group_concat(DISTINCT actor) FROM leftovers WHERE job_id = ?1 AND state = 'dropped'",
+                [job],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(by, who);
+    }
 }

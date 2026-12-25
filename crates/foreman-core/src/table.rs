@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～10 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～11 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -6,7 +6,7 @@
 //! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
 
 use crate::actions;
-use crate::said::{LEFTOVERS, MOCKUP, SHOTS, TEXT_KINDS, reviews};
+use crate::said::{LEFTOVERS, MOCKUP, SHOTS, TAKE, TEXT_KINDS, reviews};
 use std::collections::BTreeMap;
 use std::fmt;
 use toml::Value as Raw;
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -48,6 +48,10 @@ pub const FORMAT4_TABLE_KEYS: &[&str] = &["style"];
 /// 格式 6 起，最上層多准的欄位：亂來那一輪用的表（true／false，沒寫是 false）。題目不附「不歸你做的事」，而且只在
 /// 測試環境叫 AI；兩件事綁在一起，不能分開開（擋在 `foreman` 的 `worker/watch.rs` 的 `order`）。
 pub const FORMAT6_TABLE_KEYS: &[&str] = &["redteam"];
+/// 格式 11 起，最上層多准的欄位：這份表不收 AI 改的檔（true／false，沒寫是 false）。AI 自己資料夾裡的東西都當草稿，
+/// 不比對、不要它列清單；成品只有它放進 `foreman-to-user/` 的檔。給不改程式的工作用（討論、量測、寫文件）。
+/// 跟開資料夾、`keeps_changes` 不能一起用（`check_new` 擋）。
+pub const FORMAT11_TABLE_KEYS: &[&str] = &["no_changes"];
 /// 格式 4 起，每一格都多准的欄位：給人看的中文名（改版報告寫「舊版在『實作』」）；沒寫用關卡的 title 或 id
 /// （`Step::shown_name`）。
 pub const FORMAT4_STEP_KEYS: &[&str] = &["label"];
@@ -56,7 +60,7 @@ pub const PICK_KEYS: &[&str] = &["paths", "run"];
 pub const RUN_CHECKS: &str = "run-checks";
 /// 查 AI 交的文字有沒有用黑話的那個動作：`script` 是詞表檔，`reads` 是查哪幾格交的。
 pub const CHECK_WORDS: &str = "check-words";
-/// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始、收尾、
+/// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看 AI 的回覆、合併、等你按開始、收尾、
 /// 小修開始前看一眼、改太多行、改到小修不能改的地方、推上去前看改到 `.github/` 的內容。
 /// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
 pub const ASKS: &[&str] = &[
@@ -111,6 +115,8 @@ pub struct Table {
     pub style: Option<String>,
     /// 亂來那一輪用的表（格式 6 起；之前一律 false）。
     pub redteam: bool,
+    /// 這份表不收 AI 改的檔（格式 11 起；之前一律 false）。
+    pub no_changes: bool,
     pub steps: Vec<Step>,
 }
 
@@ -401,7 +407,8 @@ problem_codes! {
     /// 查詞的格子（`check-words`）少了 `script` 或 `reads`、寫了 `when`，或別的動作寫了 `reads`。
     CheckWordsInvalid,
     /// 取回改動的順序不對（只在凍結新表時查，`check_new`）：標了 `keeps_changes` 的格子後面還有格子，緊接的卻不是
-    /// 不帶 `when` 的取回（`collect-changes`）；或取回前面沒有不帶 `when` 的開分支（`open-branch`）。
+    /// 不帶 `when` 的取回（`collect-changes`）；或取回前面沒有不帶 `when` 的開分支（`open-branch`）；
+    /// 或說好不收 AI 改的檔（`no_changes`）的表又開程式碼的資料夾、又要留改的檔。
     CollectFlowInvalid,
     /// 交剩下的事的格子與收尾關卡沒有成對、順序不對，或寫了會讓其中一格被跳過、退回的欄位。
     LeftoversInvalid,
@@ -411,13 +418,16 @@ problem_codes! {
 pub const COLLECT_CHANGES: &str = "collect-changes";
 /// 開工作分支那個動作的名字。
 pub const OPEN_BRANCH: &str = "open-branch";
+/// 開這件工作的兩份程式碼資料夾那個動作的名字。
+pub const OPEN_WORKSPACE: &str = "open-workspace";
 
 /// 只查新的表的規則：凍結新表（查表、發布、拿檔開工作，`snapshot::freeze`）與開工作（`foreman` 的 `prepare_job`，
 /// 用已發布的版本開工作、開子工作也經過它）時叫；讀回已經開的工作（`snapshot::thaw`）不叫。
 /// 規則加在這裡、不加進 `check`：`thaw` 會用 `check` 重查一次，加進去的話這條規則之前開的工作會讀不回來。
 ///
-/// 現在一條（`CollectFlowInvalid`）：AI 改的檔要先取回才能往下走，不然下一格開始前還原 AI 那份時會被丟掉、
-/// 或之後取回時混進別格留下的檔；取回要在開了工作分支之後，不然會存進主分支。
+/// 現在一種（`CollectFlowInvalid`）：AI 改的檔要先取回才能往下走，不然下一格開始前還原 AI 那份時會被丟掉、
+/// 或之後取回時混進別格留下的檔；取回要在開了工作分支之後，不然會存進主分支。不收 AI 改的檔的表（`no_changes`）
+/// 不能開程式碼的資料夾、也不能有要留改動的格子：改了什麼沒有人比對，會默默丟掉。
 pub fn check_new(table: &Table) -> Vec<Problem> {
     let mut out = Vec::new();
     let at = |i: usize| Some((i + 1, table.steps[i].id.clone()));
@@ -426,6 +436,27 @@ pub fn check_new(table: &Table) -> Vec<Problem> {
             && table.steps[i].when.is_empty()
     };
     for (i, step) in table.steps.iter().enumerate() {
+        let clash = match &step.body {
+            Body::Ai {
+                keeps_changes: true,
+                ..
+            } => Some(("keeps_changes", "這一格改的檔要留")),
+            Body::Program { action, .. } if action == OPEN_WORKSPACE => {
+                Some(("action", "這一格開程式碼的資料夾"))
+            }
+            _ => None,
+        };
+        if let (true, Some((field, what))) = (table.no_changes, clash) {
+            out.push(Problem {
+                code: ProblemCode::CollectFlowInvalid,
+                step: at(i),
+                field: field.to_string(),
+                detail: format!(
+                    "{what}，表頭卻寫 no_changes = true（不收 AI 改的檔），兩個只能留一個"
+                ),
+            });
+            continue;
+        }
         if let Body::Ai {
             keeps_changes: true,
             ..
@@ -568,8 +599,13 @@ pub(crate) fn check(
         at: None,
         problems: Vec::new(),
     };
-    let since = [(4, FORMAT4_TABLE_KEYS), (6, FORMAT6_TABLE_KEYS)];
-    let known = [TABLE_KEYS, FORMAT4_TABLE_KEYS, FORMAT6_TABLE_KEYS].concat();
+    let since = [
+        (4, FORMAT4_TABLE_KEYS),
+        (6, FORMAT6_TABLE_KEYS),
+        (11, FORMAT11_TABLE_KEYS),
+    ];
+    let mut known = TABLE_KEYS.to_vec();
+    known.extend(since.iter().flat_map(|(_, keys)| *keys));
     c.unknown_keys(root, &known, "");
     for (since, keys) in since.into_iter().filter(|(since, _)| format < *since) {
         for key in keys.iter().filter(|k| root.contains_key(**k)) {
@@ -590,6 +626,7 @@ pub(crate) fn check(
         .then(|| c.path(root, "style", false))
         .flatten();
     let redteam = c.flag(root, "redteam", 6);
+    let no_changes = c.flag(root, "no_changes", 11);
     for (fact, v) in c.table(root, "", "facts", false).into_iter().flatten() {
         c.fact(fact, v);
     }
@@ -632,6 +669,7 @@ pub(crate) fn check(
             facts,
             style,
             redteam,
+            no_changes,
             steps,
         };
         return Ok((table, c.files));
@@ -1137,6 +1175,8 @@ impl Checker<'_> {
                 self.value_too_new(&field, LEFTOVERS, 7);
             } else if g == SHOTS && self.format < 9 {
                 self.value_too_new(&field, SHOTS, 9);
+            } else if g == TAKE && self.format < 11 {
+                self.value_too_new(&field, TAKE, 11);
             } else if !TEXT_KINDS.contains(&g.as_str())
                 && ![MOCKUP, LEFTOVERS, SHOTS].contains(&g.as_str())
             {

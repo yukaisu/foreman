@@ -1248,7 +1248,8 @@ fn install_with_real_ai_says_each_refusal() {
     );
     assert_eq!(c, code(exit::BAD_INPUT), "{err}");
     let want = format!(
-        "還沒有驗過的 Claude Code：先跑 foreman claude-check --candidate {} --db {} --ai-path-prepend {}（約 3 分鐘），過了再裝",
+        "還沒有驗過的 Claude Code：先跑 {} claude-check --candidate {} --db {} --ai-path-prepend {}（約 3 分鐘），過了再裝",
+        env!("CARGO_BIN_EXE_foreman"),
         bin.join("claude").display(),
         db.display(),
         gate.display()

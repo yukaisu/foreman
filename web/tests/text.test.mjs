@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
   pairText,
-  ago, askedQuestion, chatHint, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  ago, askedQuestion, chatHint, takeWords, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, testLines, reviewedLine, returnedText, allMet,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
@@ -179,7 +179,7 @@ test('第一行粗字：各類的例外', () => {
   assert.equal(headline(j('confirm_start')), '要改什麼寫好了，等你按開始');
   assert.equal(headline(j('scope')), '超出小修範圍，先停下了');
   assert.equal(headline(j('mockup')), '示意圖畫好了，等你看');
-  assert.equal(headline(j('first_take')), '初步看法寫好了，等你看');
+  assert.equal(headline(j('first_take')), 'AI 寫好了，等你看');
   assert.equal(headline(j('merge')), '做完了，等你決定要不要合併');
   assert.equal(headline(j('merge', { asks: '可以合了嗎？' })), '可以合了嗎？');
   // 七種以外照舊寫沒寫原因；原型鍊上的名字不當成關卡。
@@ -440,6 +440,20 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   assert.equal(unreadText(j('program', { ...step, words: [] })), '還沒送到：之後叫 AI 時帶給它，審查與拍圖的 AI 除外');
   assert.equal(unreadText(j(null, { place: 'done' })), '沒送到：這件已經結束');
   assert.equal(unreadText(j(null, { place: 'this_week' })), null);
+});
+
+// 看 AI 回覆那張卡：討論與量測、寫文件是同一張，字照進度條分；〔對話〕提示與沒送到那行寫的按鈕名要跟卡上的一樣。
+test('看 AI 的回覆：討論跟量測、寫文件的字不同，對話提示寫的是卡上那兩顆', () => {
+  const j = (progress) => ({ place: 'this_week', progress, you: { kind: 'first_take' }, ai: { chat_mode: 'reply', blocked: null } });
+  const topic = j({ track: 'topic', at: 1 });
+  assert.deepEqual([takeWords(topic).ok, takeWords(topic).back], ['談完了', '回一句']);
+  assert.equal(chatHint(topic), '打字給這件的 AI；送出後它接著回你，跟按〔回一句〕一樣');
+  assert.equal(unreadText(topic), '還沒送到：按〔回一句〕或〔談完了〕時一起帶給它');
+  for (const report of [j(null), j({ track: 'work', at: 1 })]) {
+    assert.deepEqual([takeWords(report).ok, takeWords(report).back], ['可以', '退回重做']);
+    assert.equal(chatHint(report), '打字給這件的 AI；送出後它照著重做，跟按〔退回重做〕一樣');
+    assert.equal(unreadText(report), '還沒送到：按〔退回重做〕或〔可以〕時一起帶給它');
+  }
 });
 
 // 額度那塊與被擋那列的字：同一天只寫時刻、別天加日期；沒見過的原因代號照「沒起 AI」寫，段名不認得照原值。

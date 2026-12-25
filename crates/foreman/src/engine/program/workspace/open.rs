@@ -215,7 +215,7 @@ pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
     if let Err(e) = tidied {
         return format!(
             "{lost}\n要先處理這個才補得回來：{e}。\n\
-             處理好再按〔重試〕；先不要按〔放棄〕，還沒推的改動會一起刪掉。"
+             處理好再按〔重試〕；先不要按〔放棄〕，還沒推的改動推不上去、資料夾會一直留著。"
         );
     }
     let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
@@ -227,7 +227,7 @@ pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
          {git} for-each-ref --format='option no-deref%0adelete %(refname)' {REF_BASE}/ {main} | {git} update-ref --stdin \
          && {git} fetch -q origin {spec} \
          && {git} update-ref --no-deref {REF_BASE} \"$({git} -c core.commitGraph=false merge-base {main} HEAD)\"\n\
-         貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動會一起刪掉。"
+         貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動推不上去、資料夾會一直留著。"
     )
 }
 

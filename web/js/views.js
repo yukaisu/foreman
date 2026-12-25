@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, fillDraft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -205,7 +205,8 @@ const criteriaChanged = (c) => Number.isFinite(c?.judged_version) && c.judged_ve
 export function stopText(job, criteria = null) {
   const d = job.you?.detail ?? {};
   const at = `「${d.step}」`;
-  const merged = job.buttons?.B82 ? '程式已經合併進主分支' : '';
+  // 問不到 GitHub 時還不知道合了沒：不寫已經合併。
+  const merged = job.buttons?.B82 && !d.merge_doubt ? '程式已經合併進主分支' : '';
   const lead = merged ? `${merged}。` : '';
   switch (d.why_stopped) {
     case 'cant_tell': {
@@ -351,7 +352,7 @@ function summaryBody(job, data, ctx) {
         kv('AI 說', job.buttons?.B71 ? S.did : null), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'first_take':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, str(S.take) ? doc(S.take) : null, none), aboutRow(data));
       break;
     case 'failed':
       rows.push(...failedRows(job, d, asks, planned, data, ctx));
@@ -652,7 +653,10 @@ const ciFull = (c) => [
   diffBox(diffLines(c.diff)),
 ];
 
-// 沒在等你的工作：原本想做、現在在做什麼、在等什麼、做出了、PR、放棄原因、併進、併進來的。
+// 開工作時寫的說明（`about`），全文；沒寫不列。
+const aboutRow = (data) => kv('交代', str(data?.about) ? doc(data.about) : null);
+
+// 沒在等你的工作：原本想做、交代、現在在做什麼、在等什麼、做出了、PR、放棄原因、併進、併進來的。
 function generalRows(job, S, data, ctx) {
   const slot = slotOf(job);
   const retry = slot === 'working' ? retryOf(job) : null;
@@ -660,6 +664,7 @@ function generalRows(job, S, data, ctx) {
   return [
     ...scopeRows(S.scope),
     kv('原本想做', str(job.intended) ?? str(S.want)),
+    aboutRow(data),
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
     kv('在等什麼', slot === 'waiting' && job.place === 'this_week' ? waitsText(job.waits_for, ctx.tz) : null),
@@ -719,9 +724,26 @@ const textInput = (key, rs) => () => {
   return null;
 };
 
+// 送一句給這件的 AI 的按鈕：送出後切到對話分頁、最後接一則「你：…」，看得到自己送了什麼（下次打開面板重抓時以後端為準，同 chatFoot）。
+function sayTo(job, key, rs) {
+  let said = '';
+  return {
+    input: () => {
+      const v = textInput(key, rs)();
+      said = v?.text ?? '';
+      return v;
+    },
+    draftKeys: [key],
+    onOk: (reply) => {
+      if (said) pushMine(`job:${job.id}`, said, reply);
+      showTab('chat');
+    },
+  };
+}
+
 // 面板內容還沒抓好（剛打開、這件換了一版正在重抓）或抓不到時，這幾顆先按不動：
-// 它們是看著面板上的計畫、示意圖、檢查結果、方向才按的，面板上可能還是上一版。
-export const NEEDS_PANEL = new Set(['B14', 'B17', 'B24', 'B57', 'B71']);
+// 它們是看著面板上的計畫、示意圖、AI 的回覆、檢查結果、方向才按的，面板上可能還是上一版。
+export const NEEDS_PANEL = new Set(['B14', 'B17', 'B19', 'B20', 'B24', 'B57', 'B71']);
 // 推上去前看一眼的那兩顆：比對值跟著整包來、改動另外抓，要兩邊是同一份才按得下去，不然會放行沒看過的那一版。
 export const seenCi = (job, code, data) => {
   const sha = job.buttons?.[code]?.check?.ci_files;
@@ -846,6 +868,8 @@ export function dropNotes(job, ctx) {
   const kind = job.you?.kind ?? null;
   const merging = kind === 'merge' || (kind === 'failed' && !!job.buttons.B24);
   const out = [];
+  // 紀錄寫已合併、GitHub 說沒有：照沒合併寫。
+  const unmerged = job.you?.detail?.merge_doubt === 'not_merged';
   if (fromLeftover(ctx.snapshot, job)) {
     if (drop.settles === true) {
       const instead = kind === 'confirm_start' ? '想換個做法按〔改方向〕。'
@@ -853,10 +877,11 @@ export function dropNotes(job, ctx) {
           : merging && job.buttons.B77 ? '要改就按〔送回去修〕。'
             : job.you?.other === 'after_cancelled' ? '照做就按〔照樣開始〕。' : '';
       out.push(`${DROP_SETTLES}${instead}`);
-    } else if (job.pr?.state === 'merged') out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
+    } else if (job.pr?.state === 'merged' && !unmerged) out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
     else out.push('放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。');
   }
-  if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
+  if (unmerged) out.push('這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。');
+  else if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
     out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${mergedOutside(job, merging)}`);
   } else if (mergedOutside(job, merging)) out.push(mergedOutside(job, merging));
   const kids = job.children;
@@ -958,28 +983,18 @@ function actionFoot(job, ctx, entry = null) {
       more.push(editor);
       line.push(b('B17', '示意圖可以，往下做', { cls: editor ? 'line' : '' }));
       if (job.buttons?.B18) more.push(textBox(k, '對示意圖的意見', '哪裡要改？寫了按〔送意見〕，AI 照著改下一版'));
-      // 送出後切到對話分頁、最後接一則「你：…」，看得到自己送了什麼（下次打開面板重抓時以後端為準，同 chatFoot）。
-      let said = '';
-      line.push(b('B18', '送意見', {
-        input: () => {
-          const v = textInput(k, rs)();
-          said = v?.text ?? '';
-          return v;
-        },
-        draftKeys: [k],
-        onOk: (reply) => {
-          if (said) pushMine(`job:${job.id}`, said, reply);
-          showTab('chat');
-        },
-      }));
+      line.push(b('B18', '送意見', sayTo(job, k, rs)));
       break;
     }
     case 'first_take': {
       const k = `take:${job.id}`;
-      line.push(b('B19', '同意', { cls: '' }));
-      if (job.buttons?.B20) more.push(textBox(k, '對初步看法的意見', '哪裡不同意？寫了按〔提意見〕'));
-      line.push(b('B20', '提意見', { input: textInput(k, rs), draftKeys: [k] }));
-      notes.push('按了會變成〔確定同意？〕，再按一次才送出；同意後收不回來。');
+      const say = takeWords(job);
+      line.push(b('B19', say.ok, { cls: '' }));
+      if (job.buttons?.B20) more.push(textBox(k, say.box, say.hint));
+      line.push(b('B20', say.back, sayTo(job, k, rs)));
+      line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));
+      if (job.buttons?.B19) notes.push(say.note);
+      notes.push(...dropNotes(job, ctx));
       break;
     }
     case 'failed': {

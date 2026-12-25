@@ -17,7 +17,7 @@ kind = "gate"
 title = "先看一下"
 ask = "confirm_direction"   # 選填，只有 gate 能寫。這一關問你什麼，六選一：
                             #   confirm_direction（方向確認）、approve_plan（核准計畫）、mockup（看示意圖）、
-                            #   first_take（看初步看法）、merge（合併）、start（等你按開始）
+                            #   first_take（看 AI 的回覆）、merge（合併）、start（等你按開始）
 progress = "plan"           # 選填，每一格都能寫。這一格算進度條的哪一段，兩組選一組用：
                             #   一般工作 plan（計畫）、approve（核准）、implement（實作）、review（審查）、merge（合併）
                             #   討論類 research（查資料）、first_take（初步看法）、conclude（定結論）

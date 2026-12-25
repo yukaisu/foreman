@@ -70,7 +70,7 @@ use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, LINE_NAMES, MOCKUP, SHOTS, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
@@ -286,6 +286,10 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     if let Some(c) = &act.chat {
         write_run(tx, act.job, c)?;
+    }
+    // 排在 AI 這次說的話（上面那句）之後：〔對話〕照寫入先後排，看法是它最後說的。
+    if let (Some(Said::Gave(gave)), Some((run, "passed" | "failed"))) = (&act.said, closed) {
+        write_take(tx, now, act.job, run, gave)?;
     }
     if let Some(raw) = &act.changed {
         super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
@@ -1238,7 +1242,15 @@ fn write(
     }
     // 還有剩下的事沒處理，工作不能結束：改狀態的每條路（照表走、放棄、換版、換回）都經過這裡。
     // 拿掉 tests/store_leftovers.rs 會紅。
-    if (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done | Status::Cancelled)) {
+    // 例外只有一個：停在「GitHub 上還沒合併」時放棄（或併進別件、跟著上層一起放棄）。剩事是照「已經合併」列的，沒合併就不成立，
+    // 工作寫好之後同一筆記成不用做（`leftovers::drop_unmerged`），不然這張卡沒有出口。
+    let unmerged = c.notes.iter().any(|n| {
+        matches!(n, Note::Dropped { was, .. }
+            if decide::merge_doubt(was) == Some(decide::MergeDoubt::NotMerged))
+    });
+    if !unmerged
+        && (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done | Status::Cancelled))
+    {
         let count = leftovers::open_count(tx, job)?;
         if count > 0 {
             return Err(StoreError::LeftoversOpen { job, count });
@@ -1302,6 +1314,9 @@ fn write(
     )?;
     if changed != 1 {
         return Ok(None);
+    }
+    if unmerged {
+        leftovers::drop_unmerged(tx, now, job, actor.by())?;
     }
     // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、推沒推的、
     // 刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
@@ -3492,6 +3507,24 @@ pub(super) fn write_you(
         params![job, text, now],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// 看法（`take`）也在〔對話〕留一列，不然那裡只看得到使用者說的那一半。`seq` 空的：不是工人數的那幾段。
+fn write_take(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    run: u64,
+    gave: &super::said::Gave,
+) -> Result<(), StoreError> {
+    let takes = (gave.texts.iter()).filter(|(kind, body)| kind == TAKE && !body.trim().is_empty());
+    for (_, body) in takes {
+        tx.execute(
+            "INSERT INTO chat (job_id, who, text, at, run) VALUES (?1, 'ai', ?2, ?3, ?4)",
+            params![job, body, now, sql_int(run)?],
+        )?;
+    }
+    Ok(())
 }
 
 /// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）。讀到只填還沒送到、是這件工作你說的那幾句

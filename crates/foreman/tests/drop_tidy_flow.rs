@@ -536,13 +536,31 @@ fn nothing_left_is_done_without_a_worker() {
     );
 }
 
-/// 專案取消登記了，收尾的派工單組不出來：記 `retry`（說要先登記），不卡死；登記回來、過了 `tidy_retry` 照常派。
+/// 專案沒登記、也沒開過分支與 PR（討論、量測、寫文件）：只剩 AI 自己的資料夾要刪，用不到 repo 在哪，當場派收尾。
+#[test]
+fn an_unregistered_project_without_a_branch_is_tidied_at_once() {
+    let mut r = rig("unregistered-bare");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    Connection::open(&r.db)
+        .unwrap()
+        .execute("DELETE FROM projects WHERE name = 'foreman'", [])
+        .unwrap();
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job)]);
+    assert_eq!(r.state(job), TidyState::Running);
+}
+
+/// 開過分支的（有控制程式那份）：專案取消登記了，收尾的派工單組不出來：記 `retry`（說要先登記），不卡死；
+/// 登記回來、過了 `tidy_retry` 照常派。
 #[test]
 fn an_unregistered_project_waits_for_registration_instead_of_getting_stuck() {
     let mut r = rig("unregistered");
     let wait = ms(r.watcher.config().tidy_retry);
     let job = r.open();
     r.give_folder(job, r.created_at(job));
+    std::fs::create_dir_all(r.places().control(job)).unwrap();
     r.drop_it(job);
     Connection::open(&r.db)
         .unwrap()
@@ -756,6 +774,7 @@ fn every_way_of_recording_a_retry_fills_the_next_time() {
     let mut r = rig("next-order");
     let job = r.open();
     r.give_folder(job, r.created_at(job));
+    std::fs::create_dir_all(r.places().control(job)).unwrap();
     r.drop_it(job);
     Connection::open(&r.db)
         .unwrap()
@@ -768,4 +787,81 @@ fn every_way_of_recording_a_retry_fills_the_next_time() {
         (TidyState::Retry, Some(r.t + wait), 1)
     );
     assert_eq!(health(&r).len(), 1, "{:?}", health(&r));
+}
+
+/// AI 的資料夾是捷徑：收尾交「再試」，拿掉捷徑、搬回原本的之後，下一次派出去自己收完（派工單照巡查寫的那張真的跑）。
+#[test]
+fn a_linked_folder_is_retried_and_finishes_once_the_link_is_gone() {
+    let mut r = rig("link");
+    let wait = ms(r.watcher.config().tidy_retry);
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    let ai = r.places().ai(job);
+    let away = ai.with_file_name("away");
+    std::fs::rename(&ai, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &ai).unwrap();
+    r.drop_it(job);
+    // 照巡查寫的派工單跑收尾程式，把它交的寫進結果檔、工人離開。這件沒有 PR，GitHub 那段拿掉。
+    let work = |r: &mut Rig| {
+        let mut o = r.order(job);
+        o.workspace.as_mut().unwrap().github = None;
+        let ProgramOutcome::Passed { facts, .. } = tidy::run(&o, &mut |_| Ok(())).unwrap() else {
+            panic!("收尾一律交「過」");
+        };
+        let text = |k: &str| match &facts[k] {
+            Value::Str(s) => s.clone(),
+            other => panic!("{k} 該是字串：{other:?}"),
+        };
+        r.finish(job, &text(tidy::STATE), &text(tidy::DETAIL), None);
+        let unit = r.unit(job);
+        r.die(&unit);
+        r.tick();
+    };
+    r.tick();
+    work(&mut r);
+    let t = r.tidy(job);
+    assert_eq!(t.state, TidyState::Retry);
+    assert!(t.detail.unwrap().contains("變成捷徑了"));
+    assert!(away.join("a.txt").exists());
+
+    std::fs::remove_file(&ai).unwrap();
+    std::fs::rename(&away, &ai).unwrap();
+    r.tick_after(wait);
+    assert_eq!(r.starts().len(), 2, "過了間隔要自己再派");
+    work(&mut r);
+    assert_eq!(r.state(job), TidyState::Done);
+    assert!(!ai.exists());
+}
+
+/// 兩份資料夾都不在、紀錄寫 PR 已合併：放得掉就表示 GitHub 上可能還開著，照樣派去問一次；記著已關掉的才不用派。
+#[test]
+fn a_record_that_says_merged_still_gets_a_tidy_worker() {
+    for (state, starts) in [("merged", 1), ("closed", 0)] {
+        let mut r = rig(&format!("claimed-{state}"));
+        let job = r.open();
+        r.give_pr(job);
+        Connection::open(&r.db)
+            .unwrap()
+            .execute(
+                "UPDATE prs SET state = ?1 WHERE job_id = ?2",
+                rusqlite::params![state, job],
+            )
+            .unwrap();
+        r.drop_it(job);
+        r.tick();
+        assert_eq!(r.starts().len(), starts, "{state}");
+    }
+}
+
+/// 兩份都不在、AI 那份的位置只剩一個指到不在的地方的捷徑：還有東西要收，照樣派。
+#[test]
+fn a_dangling_link_left_behind_still_gets_a_tidy_worker() {
+    let mut r = rig("dangling");
+    let job = r.open();
+    let ai = r.places().ai(job);
+    std::fs::create_dir_all(ai.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(ai.with_file_name("nowhere"), &ai).unwrap();
+    r.drop_it(job);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
 }

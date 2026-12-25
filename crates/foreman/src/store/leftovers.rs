@@ -6,6 +6,7 @@
 //! - AI 說「過期」「重複」的照收（劃掉的都印在 `job show`，看得到理由）；說「有人在做」要寫是哪件，程式查那件
 //!   真的在做（`busy_sql`）才劃掉，查不過就留著並寫原因。拿 47 件真的剩事試過，兩個 AI 都把同一件沒人做的事當成有人在做。
 //! - 「還有沒處理的就不能結束」不擋在這裡，擋在 `apply.rs` 的 `write`：改狀態的每條路都經過它。
+//!   唯一例外是停在「GitHub 上還沒合併」時放棄：清單是照「已經合併」列的，沒合併就不成立，同一筆記成不用做（`drop_unmerged`）。
 //! - 沒有清單紀錄的（換版過來才會）不自己過：不知道有沒有剩，要人看過再核准。
 //! - 「AI 做得了」的由巡查一件一件開成小修（`open_one`）。只開 `AUTO_LAYERS` 層、同時最多跑 `AUTO_AT_ONCE` 件：
 //!   修一件又冒出好幾件時停得下來。開工作跟記剩事同一筆寫入，條件含「還沒處理」，砍掉重開也只會開一件。
@@ -221,6 +222,22 @@ pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<
             now,
             block
         ],
+    )?;
+    Ok(())
+}
+
+/// 沒合併就放棄的工作：還沒處理的剩事一起記成不用做（`write` 同一筆交易叫）。誰做的照這次是誰放棄的。
+/// 三天內在「最近劃掉的」拿得回來。
+pub(super) fn drop_unmerged(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    by: By,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE leftovers SET state = 'dropped', how = '這次的修改沒有合併就放棄了', actor = ?1, \
+         settled_at = ?2, go = NULL, note = NULL, look_on = NULL WHERE job_id = ?3 AND state = 'open'",
+        params![by.as_str(), now, job],
     )?;
     Ok(())
 }
@@ -686,7 +703,7 @@ struct When {
 }
 
 /// 把一件剩下的事開成小修（現行版的 `SMALL_FIX`）、放本週直接開始，不提交、也不動那件剩下的事。
-/// 開不成（沒發布、專案沒查過）回裡面那層的原因，什麼都沒留下；資料檔本身的錯往外丟。
+/// 開不成（沒發布、專案沒登記、沒查過）回裡面那層的原因，什麼都沒留下；資料檔本身的錯往外丟。
 /// 包在存檔點裡的理由同 `open_again`：先插 `jobs` 再寫歷史，只吞錯會留下半件。
 fn open_fix(
     tx: &Transaction,
@@ -700,14 +717,17 @@ fn open_fix(
         return Ok(Err(why));
     };
     let new = tx.query_row(
-        "SELECT l.what, l.why, l.advice, j.id, j.title, j.project, j.stream \
+        "SELECT l.what, l.why, l.advice, j.id, j.title, j.project, j.stream, \
+                EXISTS (SELECT 1 FROM prs WHERE job_id = j.id) \
          FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1",
         [item],
         |r| {
             let text = |i: usize| r.get::<_, String>(i);
             let (what, why, advice, from) = (text(0)?, text(1)?, text(2)?, r.get::<_, JobId>(3)?);
+            // 沒有 PR 的（討論、量測、寫文件）沒有合併這回事。
+            let when_left = if r.get(7)? { "合併後" } else { "做完後" };
             let mut about = format!(
-                "工作 {from}「{}」合併後剩下的。為什麼要處理：{}。建議：{}",
+                "工作 {from}「{}」{when_left}剩下的。為什麼要處理：{}。建議：{}",
                 text(4)?,
                 unstopped(&why),
                 unstopped(&advice)
@@ -737,6 +757,11 @@ fn open_fix(
             })
         },
     )?;
+    // 沒登記的專案開了也停在第一格（不知道 repo 在哪）：留在清單上寫明原因，登記之後巡查會自己再開。
+    // 拿掉 tests/leftovers_auto.rs「專案沒登記」那支會紅。
+    if crate::store::probe::read(tx, &new.project)?.is_none() {
+        return Ok(Err(format!("專案 {} 還沒登記，開不了小修", new.project)));
+    }
     tx.execute_batch("SAVEPOINT open_fix")?;
     match crate::store::writer::insert_job_in(tx, now, &new) {
         Ok(id) => {

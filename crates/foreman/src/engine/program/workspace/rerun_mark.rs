@@ -73,8 +73,16 @@ pub fn put_branch_back(control: &Path, b: &str, at: &str) -> Result<Option<Strin
 /// 不在工作分支上時停下的原因。
 pub fn not_on_work_branch(control: &Path) -> Result<String, String> {
     Ok(format!(
-        "控制程式那份（{}）沒有切在工作分支上（現在{}），沒有往下：照這樣會存錯、推錯分支。多半是上一次檢查跑到一半被中斷，測試切走了。\
+        "{}，沒有往下：照這樣會存錯、推錯分支。多半是上一次檢查跑到一半被中斷，測試切走了。\
          在那個資料夾切回 {PREFIX} 開頭的那條分支，再按〔放行重跑〕。",
+        off_branch(control)?
+    ))
+}
+
+/// 沒切在工作分支上的那半句：資料夾在哪、現在切在哪。
+pub(super) fn off_branch(control: &Path) -> Result<String, String> {
+    Ok(format!(
+        "控制程式那份（{}）沒有切在工作分支上（現在{}）",
         control.display(),
         on(branch(control)?)
     ))

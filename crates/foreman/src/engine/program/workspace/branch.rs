@@ -20,7 +20,7 @@ use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::open::{base_gone, fetch_main, lost_base};
 use super::{broken, need, rerun_mark};
-use crate::store::Millis;
+use crate::store::{JobId, Millis};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
     REF_AI_HEAD, REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, main_ref,
@@ -64,10 +64,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     mark("branch:fetched")?;
     let name = match branch(control)?.filter(|b| b.starts_with(PREFIX)) {
         Some(b) => b,
-        None => free_name(
-            control,
-            &format!("{PREFIX}{}-{}", month_day(order.started_at), order.job),
-        )?,
+        None => free_name(control, &first_name(order.started_at, order.job))?,
     };
     Git::local(control)
         .args(["checkout", "-q", "-f", "-B", &name])
@@ -86,6 +83,28 @@ fn passed() -> ProgramOutcome {
         facts: BTreeMap::new(),
         pr: None,
     }
+}
+
+/// 還沒撞名的分支名。改這裡或 `free_name` 的接法，`named_for` 要一起改。
+fn first_name(started_at: Millis, job: JobId) -> String {
+    format!("{PREFIX}{}-{job}", month_day(started_at))
+}
+
+/// 只看名字，認這條分支是不是工作 `job` 開的（`foreman/<月日>-<工作編號>`，撞名時多 `-2`）。控制程式那份不在、
+/// 沒切在工作分支上，讀不到自己的分支名時用；放棄後的收尾也拿它認有沒有開過分支（認錯只會停下、不刪）。重建過資料檔、編號重來的舊分支分不出來。
+/// 跟上面的命名對不上時 tests/drop_tidy.rs、tests/workspace_cleanup.rs「控制程式那份不在」那幾列會紅。
+pub(super) fn named_for(name: &str, job: JobId) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some(rest) = name.strip_prefix(PREFIX) else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    parts
+        .next()
+        .is_some_and(|day| day.len() == 4 && digits(day))
+        && parts.next() == Some(job.to_string().as_str())
+        && parts.next().is_none_or(digits)
+        && parts.next().is_none()
 }
 
 /// `base` 沒被遠端（沒遠端時是你本機的 repo）用掉就用它，用掉了接 `-2`、`-3`…

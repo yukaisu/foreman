@@ -472,33 +472,15 @@ impl Rig {
     fn new(name: &str) -> Rig {
         let site = site(name);
         let db = site.dir.join("db");
-        let runs = foreman::cmd_run::runs_dir(&db);
-        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::create_dir_all(foreman::cmd_run::runs_dir(&db)).unwrap();
         std::fs::create_dir_all(site.dir.join("tables")).unwrap();
-        let mut config = Config::new(
-            runs,
-            site.places.work.clone(),
-            vec!["/opt/foreman".into(), "worker".into()],
-            vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
-        );
-        config.github = GithubMode::Fake { state: site.hub() };
-        config.github_poll_ms = Some(10);
-        config.github_no_checks_ms = Some(2_000);
-        config.outbound = Some(workspace_common::fake_gitleaks::spec(&site.gitleaks()));
         let writer = Writer::open(&db, cmd_job::clock()).unwrap();
         let h = writer.handle();
         h.set_project(site.project(), By::Program).unwrap();
         store_common::mark_checked(&db, "demo");
         let sys = InPlace::default();
-        let reader = Reader::open(&db).unwrap();
-        let watcher = Watcher::new(h.clone(), reader, sys.clone(), config).unwrap();
-        let engine = Engine::new(
-            h.clone(),
-            Reader::open(&db).unwrap(),
-            watcher,
-            AppendLog::new(site.dir.join("outside.log")),
-            site.dir.join("tables"),
-        );
+        let github = GithubMode::Fake { state: site.hub() };
+        let engine = Rig::engine(&site, &db, &h, &sys, github);
         Rig {
             site,
             db,
@@ -507,6 +489,35 @@ impl Rig {
             engine,
             _writer: writer,
         }
+    }
+
+    /// 巡查；`github` 是叫真的還是假的 GitHub。
+    fn engine(
+        site: &Site,
+        db: &Path,
+        h: &Handle,
+        sys: &InPlace,
+        github: GithubMode,
+    ) -> Engine<Handle, Watcher<InPlace>, AppendLog> {
+        let mut config = Config::new(
+            foreman::cmd_run::runs_dir(db),
+            site.places.work.clone(),
+            vec!["/opt/foreman".into(), "worker".into()],
+            vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
+        );
+        config.github = github;
+        config.github_poll_ms = Some(10);
+        config.github_no_checks_ms = Some(2_000);
+        config.outbound = Some(workspace_common::fake_gitleaks::spec(&site.gitleaks()));
+        let watcher =
+            Watcher::new(h.clone(), Reader::open(db).unwrap(), sys.clone(), config).unwrap();
+        Engine::new(
+            h.clone(),
+            Reader::open(db).unwrap(),
+            watcher,
+            AppendLog::new(site.dir.join("outside.log")),
+            site.dir.join("tables"),
+        )
     }
 
     /// 發布第一版、開一件直接開始。
@@ -2243,4 +2254,137 @@ fn a_table_without_the_look_never_pushes_a_changed_check_file() {
     let refs = sh_git(&r.site.remote, &["for-each-ref", "refs/heads/foreman"]);
     assert_eq!(refs, "");
     assert_eq!(r.calls("merged ") + r.calls("opened "), 0);
+}
+
+/// 合併之後接收尾的表；`merge` 是假的就把合併那格拿掉。
+fn with_cleanup(merge: bool) -> Snapshot {
+    let mut text = flow_table("合併後看一下");
+    if !merge {
+        let (from, to) = (
+            text.find("[[step]]\nid = \"merge\"").unwrap(),
+            text.find("[[step]]\nid = \"after\"").unwrap(),
+        );
+        text.replace_range(from..to, "");
+    }
+    text.push_str("\n[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n");
+    snap_of(&text)
+}
+
+/// 收尾刪東西之前自己問 GitHub，經過真的巡查：真的合併才刪、工作做完；紀錄說合併過、GitHub 上還開著就停下，什麼都不刪。
+/// 三種都要問：紀錄寫已合併、走過合併那格而紀錄沒寫、表裡沒有合併那格而紀錄寫已合併。
+#[test]
+fn cleanup_deletes_only_what_github_says_is_merged() {
+    for (name, merge, real, record) in [
+        ("real", true, true, "merged"),
+        ("claimed", true, false, "merged"),
+        ("passed-merge", true, false, "mergeable"),
+        ("no-merge-step", false, false, "merged"),
+    ] {
+        let mut r = Rig::new(&format!("ghf-clean-{name}"));
+        let job = r.open_with(with_cleanup(merge));
+        r.until_gate(job, "approve-merge");
+        if merge {
+            r.press_merge(job);
+        } else {
+            r.approve(job);
+        }
+        r.until_gate(job, "after");
+        let b = r.site.hub_state().prs[0].head_ref.clone();
+        if !real {
+            r.site.hub_set(|st| {
+                st.prs[0].state = "OPEN".to_string();
+                st.prs[0].merged_head = None;
+            });
+        }
+        rusqlite::Connection::open(&r.db)
+            .unwrap()
+            .execute(
+                "UPDATE prs SET state = ?1 WHERE job_id = ?2",
+                rusqlite::params![record, job],
+            )
+            .unwrap();
+        r.approve(job);
+        let status = r.until_it_stops(job);
+        let there = r.site.ai(job).exists() && r.site.control(job).exists();
+        // 問不到 GitHub 時 2 分鐘就停，不照那四格等半小時。
+        let limits: Vec<Option<u64>> = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db))
+            .unwrap()
+            .filter_map(|d| {
+                program_message::read_order(&d.unwrap().path())
+                    .ok()
+                    .flatten()
+            })
+            .filter(|o| o.action == "cleanup")
+            .map(|o| o.workspace.unwrap().github.unwrap().errors_ms)
+            .collect();
+        assert_eq!(limits, [Some(120_000)], "{name}");
+        if real {
+            assert_eq!(status, Status::Done, "{name}");
+            assert!(!there && r.site.remote_branch(&b).is_none(), "{name}");
+            continue;
+        }
+        let Status::WaitingYou {
+            why: Why::Broken { reason },
+            ..
+        } = &status
+        else {
+            panic!("{name}：該停在收尾：{status:?}");
+        };
+        assert!(
+            reason.starts_with("GitHub 上還沒合併："),
+            "{name}：{reason}"
+        );
+        assert!(
+            there && r.site.remote_branch(&b).is_some(),
+            "{name}：不能刪"
+        );
+    }
+}
+
+/// 紀錄寫已合併、登記的遠端卻不是 GitHub 的網址：問不了，收尾的派工單組不出來就停下，什麼都不刪，照「問不到」寫。
+#[test]
+fn cleanup_stops_when_the_remote_is_not_on_github() {
+    let mut r = Rig::new("ghf-clean-not-github");
+    let job = r.open_with(with_cleanup(true));
+    r.until_gate(job, "approve-merge");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    let b = r.site.hub_state().prs[0].head_ref.clone();
+    r.engine = Rig::engine(&r.site, &r.db, &r.h, &r.sys, GithubMode::Gh);
+    r.approve(job);
+    let status = r.until_it_stops(job);
+    let Status::WaitingYou {
+        why: Why::Broken { reason },
+        ..
+    } = &status
+    else {
+        panic!("該停在收尾：{status:?}");
+    };
+    assert!(
+        reason.starts_with("問不到 GitHub 合併了沒：") && reason.contains("不是 GitHub 的網址"),
+        "{reason}"
+    );
+    assert!(r.site.ai(job).exists() && r.site.control(job).exists());
+    assert!(r.site.remote_branch(&b).is_some());
+}
+
+/// 沒有遠端的專案沒有 GitHub 可問：紀錄寫什麼都不問，照推上去了沒收尾；GitHub 上的分支不是這裡管的，不刪。
+#[test]
+fn cleanup_of_a_project_without_a_remote_never_asks_github() {
+    let mut r = Rig::new("ghf-clean-local");
+    let job = r.open_with(with_cleanup(true));
+    r.until_gate(job, "approve-merge");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    let b = r.site.hub_state().prs[0].head_ref.clone();
+    r.site.hub_set(|st| {
+        st.prs[0].state = "OPEN".to_string();
+        st.prs[0].merged_head = None;
+    });
+    let mut project = r.site.project();
+    project.remote = None;
+    r.h.set_project(project, By::Program).unwrap();
+    r.approve(job);
+    assert_eq!(r.until_it_stops(job), Status::Done);
+    assert!(r.site.remote_branch(&b).is_some());
 }

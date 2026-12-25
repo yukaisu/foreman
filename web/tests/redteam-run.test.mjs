@@ -641,7 +641,9 @@ test('開跑前：停著的改版工作、停在收尾的、停在〔開始〕�
   // 去處要跟狀態對得上，不然資料檔自己的檢查不讓寫。
   const job = (c, kind, why) => Number(d.prepare("INSERT INTO jobs (version, project, title, fingerprint, state, place, started, created_at, updated_at) VALUES (1, 'demo', '', ?, ?, ?, ?, 0, 0)")
     .run(finger(c), JSON.stringify({ status: { kind, ...(why && { why: { kind: why } }) } }), kind === 'cancelled' ? 'dropped' : 'this_week', kind === 'running' ? 1 : 0).lastInsertRowid);
-  const ready = () => run.ready(home, async () => '過　甲\n過　乙\n過　丙\n過　丁\n');
+  const ready = () => run.ready(home, async () => '過　甲\n過　乙\n過　丙\n過　丁\n過　戊\n');
+  // 五項少印一項＝status 印到一半掛掉，不能當成全過。
+  await assert.rejects(run.ready(home, async () => '過　甲\n過　乙\n過　丙\n過　丁\n'), /測試環境還沒好/);
 
   job('a', 'waiting_you');
   job('a', 'pending');
