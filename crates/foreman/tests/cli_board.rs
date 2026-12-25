@@ -426,6 +426,11 @@ fn an_issue_number_comes_along_only_when_there_will_be_a_pr() {
     // 只用本機的專案不會有 PR；沒寫專案的不知道是誰的單。
     s.line(&json!({"id": "C911", "kind": "code", "state": "planned", "repo": "local", "issue": 43, "title": "feat(web): 側欄"}));
     s.line(&json!({"id": "C912", "kind": "code", "state": "planned", "issue": 44, "title": "feat(web): 頁首"}));
+    // 標題寫了會關別張單的字：自己那張（寫專案全名也算）照關，別張的插「工作單」；沒有 PR 的不動。
+    let closing = "Fix o/shop#45、closes #99 的說明";
+    for (id, repo) in [("C913", "shop"), ("C914", "local")] {
+        s.line(&json!({"id": id, "kind": "code", "state": "planned", "repo": repo, "issue": 45, "title": closing}));
+    }
     let show = s.run(&[
         "board",
         "show",
@@ -447,6 +452,8 @@ fn an_issue_number_comes_along_only_when_there_will_be_a_pr() {
     let all = s.live();
     let got = ["C903", "M904", "C910", "C911", "C912"].map(|id| all[id].issue);
     assert_eq!(got, [Some(41), None, None, None, None]);
+    let titles = ["C913", "C914"].map(|id| all[id].title.as_str());
+    assert_eq!(titles, ["Fix o/shop#45、closes 工作單 #99 的說明", closing]);
 }
 
 #[test]

@@ -127,6 +127,32 @@ title = "收尾"
 ask = "wrap_up"
 "#;
 
+/// 會開 PR 的表。
+const PR: &str = r#"title = "開 PR"
+name = "pr"
+format = 7
+
+[[step]]
+id = "open"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "push"
+kind = "program"
+action = "push-branch"
+
+[[step]]
+id = "pr"
+kind = "program"
+action = "open-pr"
+"#;
+
 /// 子工作清單：每件（表名, 標題）。
 fn list(kids: &[(&str, &str)]) -> String {
     let items: Vec<serde_json::Value> = kids
@@ -161,7 +187,7 @@ fn big(title: &str, script: &str) -> NewJob {
     }
 }
 
-/// 放表資料夾：prog2、ai1（提示詞 p/a.md）、mid（清單 mid.json：兩件 ai1）。
+/// 放表資料夾：prog2、pr、ai1（提示詞 p/a.md）、mid（清單 mid.json：兩件 ai1）。
 fn write_tables(db: &Path) -> PathBuf {
     let dir = tables_dir(db);
     std::fs::create_dir_all(dir.join("p")).unwrap();
@@ -170,6 +196,7 @@ fn write_tables(db: &Path) -> PathBuf {
     std::fs::write(dir.join("p/a.md"), "做一件事").unwrap();
     std::fs::write(dir.join("mid.toml"), MID).unwrap();
     std::fs::write(dir.join("wrap.toml"), WRAP).unwrap();
+    std::fs::write(dir.join("pr.toml"), PR).unwrap();
     std::fs::write(
         dir.join("mid.json"),
         list(&[("ai1", "孫一"), ("ai1", "孫二")]),
@@ -269,6 +296,23 @@ fn broken_reason(db: &Path, job: JobId) -> String {
         } => reason,
         other => panic!("工作 {job} 應該停在沒做完，拿到 {other:?}"),
     }
+}
+
+/// 子工作的標題是 AI 寫的：會開 PR 的那件插「工作單」，不開 PR 的一字不變。
+#[test]
+fn a_child_title_that_would_close_an_issue_is_rewritten_only_when_it_opens_a_pr() {
+    let (db, writer) = setup("children-closing");
+    let kids_list = list(&[("pr", "Fix #12 登入"), ("prog2", "Fix #12 登入")]);
+    let job = writer.handle().open_job(big("大工作", &kids_list)).unwrap();
+    let mut e = live(&db, &writer);
+    for round in 0..MAX_ROUNDS {
+        if !kids(&db, job).is_empty() {
+            break;
+        }
+        e.tick(at(round)).unwrap();
+    }
+    let titles: Vec<String> = kids(&db, job).into_iter().map(|k| k.title).collect();
+    assert_eq!(titles, ["Fix 工作單 #12 登入", "Fix #12 登入"]);
 }
 
 #[test]

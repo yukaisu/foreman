@@ -610,11 +610,7 @@ impl Reader {
 
     /// 登記的專案；沒登記回 `None`。
     pub fn project(&self, name: &str) -> Result<Option<Project>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title FROM projects WHERE name = ?1",
-        )?;
-        let mut rows = stmt.query_map([name], project_row)?;
-        Ok(rows.next().transpose()?)
+        project_in(&self.conn, name)
     }
 
     /// 全部登記的專案，照名字排。
@@ -2253,6 +2249,15 @@ fn json_cell<T: serde::de::DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Res
         .map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
         })
+}
+
+/// 登記的專案；寫入那一層在自己的交易裡也用它。
+pub(super) fn project_in(conn: &Connection, name: &str) -> Result<Option<Project>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title FROM projects WHERE name = ?1",
+    )?;
+    let mut rows = stmt.query_map([name], project_row)?;
+    Ok(rows.next().transpose()?)
 }
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {

@@ -3,6 +3,7 @@
 //! 單號只從 `job new --issue` 進來，存進資料檔的 `jobs.issue`，由程式把「Closes #412」寫進 PR 內文，GitHub 合併時照著關。
 //! 不放行 AI 寫的關單字樣（`body::quote` 照樣包起來），也不從文字裡猜：猜錯會關掉別人的單、通知別人。
 //! 文字裡提到單號卻沒講要不要關，開工作時就先不開（`cmd_job/new.rs`）。
+//! 標題寫了會關別張單的字時，`job new` 不開；程式自己開的工作由 `store/writer.rs` 的 `write_job` 改寫（`unclose`）。
 //!
 //! 單的狀況不好不擋工作：查到已經關了、沒有這個號碼、其實是一張 PR，內文那行照實寫、不寫關單的字；GitHub 剛好查不到
 //! （斷線）照樣寫關單那行，單真的在就會關，不在 GitHub 自己略過。所以查單失敗刻意不重試。
@@ -105,22 +106,44 @@ fn after_mark(t: &str) -> Option<&str> {
 }
 
 /// 工作標題裡會讓 GitHub 關掉別張單的寫法（`Fix #12`）與那張單的號碼（別的專案的是 `None`）；`mine`（`--issue` 那張）不算。
-/// 標題會進主分支的提交訊息，GitHub 照著關，加 `--no-issue` 擋不住，所以開工作時就要改標題。
+/// 標題會進主分支的提交訊息，GitHub 照著關，加 `--no-issue` 擋不住，所以開工作時就要改標題：
+/// `job new` 查到就不開；程式自己開的沒有人可以改，存進去前用 `unclose` 改寫。
 pub fn title_closes(
     title: &str,
     mine: Option<i64>,
     repo: Option<&str>,
 ) -> Option<(String, Option<i64>)> {
+    let first = others(title, mine, repo).into_iter().next();
+    first.map(|(said, n, _)| (said, n))
+}
+
+/// 插在單號前面的字：GitHub 只認關鍵字直接接單號的，中間隔一個字就不關
+/// （2026-12-25 查公開的 PR：隔一個字的 92 處，自動認成要關的 0 處）。
+const NOT_CLOSING: &str = "工作單 ";
+
+/// 程式自己開的工作用：標題會關掉別張單的每一處，單號前面插「工作單」，其他字不動。沒有人在旁邊可以改標題，所以不擋。
+pub fn unclose(title: &str, mine: Option<i64>, repo: Option<&str>) -> String {
+    let mut chars: Vec<char> = title.chars().collect();
+    // 從後往前插：前面先插的話，後面的位置會跑掉。
+    for (_, _, at) in others(title, mine, repo).into_iter().rev() {
+        chars.splice(at..at, NOT_CLOSING.chars());
+    }
+    chars.into_iter().collect()
+}
+
+/// 標題裡會關掉別張單的每一處，照出現的順序：（整段, 那張單的號碼, 目標從第幾個字開始）。
+fn others(title: &str, mine: Option<i64>, repo: Option<&str>) -> Vec<(String, Option<i64>, usize)> {
     (body::closings(title).into_iter())
-        .map(|(said, target)| {
+        .map(|(said, target, at)| {
             // `owner/repo#12` 寫的是自己這個專案時，等於 `#12`。
             let own = target.split_once('#').filter(|(r, _)| {
                 !r.is_empty() && repo.is_some_and(|mine| mine.eq_ignore_ascii_case(r))
             });
             let target = own.map_or(target.clone(), |(_, n)| format!("#{n}"));
-            (said, mentioned(&target, repo).first().copied())
+            (said, mentioned(&target, repo).first().copied(), at)
         })
-        .find(|(_, n)| n.is_none() || *n != mine)
+        .filter(|(_, n, _)| n.is_none() || *n != mine)
+        .collect()
 }
 
 /// 開這件工作會不會有 PR：步驟表有開 PR 那格，而且專案不是登記成只用本機。還沒登記的專案當成會。
