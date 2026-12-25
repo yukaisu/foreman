@@ -703,7 +703,16 @@ pub fn renew_ai(
 
 /// 在原地把 AI 那份的檔變成 `tree` 的內容（含合到一半、帶衝突記號的），清掉多的檔與特殊檔，留被忽略的（編譯結果）。
 /// 只動跟現在不一樣的檔：沒變的檔時間不動，不會整個重編。
+/// 做不成（AI 留下唯讀的資料夾）就把底下的資料夾補上寫入權限再做一次；拿掉的話 tests/workspace_flow.rs
+/// 「換到別格就從主分支開始」那支會停在寫計畫，按重試也一樣。
 pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
+    put_back_once(control, ai, tree).or_else(|_| {
+        dirs_writable(ai);
+        put_back_once(control, ai, tree)
+    })
+}
+
+fn put_back_once(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     let now = snapshot(control, ai, tree)?;
     // 太大的檔沒進暫存清單（清單上還是 `tree` 的內容），下面的合併不會動它：先刪掉（擋在資料夾位置上的檔也是），
     // 合併完再把跟清單不一樣的檔照清單寫回。檔名不是 UTF-8 的刪不到（`path` 是換過字的），交給最後那一步寫回。

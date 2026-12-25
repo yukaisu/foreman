@@ -1272,7 +1272,7 @@ impl<V: Services> Watcher<V> {
         let use_git =
             self.config.collect != CollectKind::Off && workspace::git_dir(&control).is_dir();
         let restore = if use_git {
-            self.restore_for(job, run, table, &control)?
+            self.restore_for(t, table, &control)?
         } else {
             false
         };
@@ -1552,32 +1552,42 @@ impl<V: Services> Watcher<V> {
         }))
     }
 
-    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。三個都成立才還原：分支開好了（`base` 在）；
+    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。分支開好了（`base` 在）之後，兩個都成立才還原：
     /// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
     /// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
-    /// 計畫階段不還原（`base` 還不在）：示意圖被退回時，AI 上一版的原始檔還在。
     /// 改成一律還原，tests/workspace_flow.rs「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
-    /// 第三條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
+    /// 第二條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
     /// 測試造不出這種工作，沒有測試守，靠審查。
-    fn restore_for(
-        &self,
-        job: JobId,
-        run: u64,
-        table: &Table,
-        control: &Path,
-    ) -> Result<bool, NoOrder> {
-        if workspace::read_ref_soon(control, workspace::REF_BASE)?.is_none() {
-            return Ok(false);
-        }
+    ///
+    /// 開分支之前沒有要留的改動：上一個真的開始過的 AI 格子不是這一格就還原（還原成主分支的樣子）；是這一格
+    /// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的）：
+    /// 沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs「換到別格就從主分支開始」那支會紅。
+    /// 換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
+    fn restore_for(&self, t: Ticket, table: &Table, control: &Path) -> Result<bool, NoOrder> {
+        let Ticket { job, run, .. } = t;
+        let branched = workspace::read_ref_soon(control, workspace::REF_BASE)?.is_some();
         let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
         let body = |step: usize| table.steps.get(step).map(|s| &s.body);
         let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
-        let last_ai = before.iter().rev().find(|r| {
+        let mut ai_runs = before.iter().rev().filter(|r| {
             !matches!(
                 body(r.step),
                 Some(Body::Program { .. } | Body::Gate { .. } | Body::Children { .. })
             )
         });
+        if !branched {
+            for r in ai_runs {
+                let Some(step) = table.steps.get(r.step) else {
+                    return Ok(true);
+                };
+                let start = workspace::entry_ref(&step.id, r.entry);
+                if workspace::read_ref_soon(control, &start)?.is_some() {
+                    return Ok(r.step != t.step);
+                }
+            }
+            return Ok(false);
+        }
+        let last_ai = ai_runs.next();
         match last_ai.map(|r| body(r.step)) {
             Some(Some(Body::Ai {
                 keeps_changes: false,
