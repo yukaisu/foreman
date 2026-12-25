@@ -1,5 +1,6 @@
 //! 起 AI 工人前要過的關，與撞額度時停帳號的那幾句話。巡查（`watch.rs` 的 `try_start` 第 5.5 步）照這裡判，
-//! 網頁拿同一份結果現算每件工作的 `ai.blocked`（`web/data/job.rs`）、頁頂多一則沒設擋的提醒（`web/data/mod.rs`）。
+//! 網頁拿同一份結果現算每件工作的 `ai.blocked`（`web/data/job.rs`）、頁頂多一則沒設擋的提醒（`web/data/mod.rs`）；
+//! 指令問哪件在等什麼，指令通道（`inbox/serve.rs`）也從這份答。
 //!
 //! 照這個順序查，先碰到哪關沒過就寫那關的原因，後面的不查：
 //! 1. 7 天那道擋（啟動時的 `--ai-path-prepend`，AI 要裝套件時新版上架不滿 7 天不准裝）有給：沒給一支 Claude Code 都不起。
@@ -146,7 +147,7 @@ pub const NO_AGE_GATE_HEALTH: &str = "少了「新版套件滿 7 天才准裝」
 pub const NO_GITLEAKS_HEALTH: &str =
     "少了推上 GitHub 前查金鑰，推送與開 PR 都會停下。補法：啟動時加 --gitleaks <路徑>";
 
-/// 巡查與網頁共用的那一份：7 天那道擋有沒有給、最近一輪每件被擋的工作。複本共用同一份（`Arc`）。
+/// 巡查、網頁與指令通道共用的那一份：7 天那道擋有沒有給、最近一輪每件被擋的工作。複本共用同一份（`Arc`）。
 /// 巡查每輪結尾換成這一輪的（`publish`），跟上一輪不一樣時 `version` 加一、跟訂閱的說一聲（`subscribe`）：
 /// 被擋的原因不寫進資料檔，沒有寫入就不會有通知，網頁要靠這一聲才知道要重拿首頁。
 #[derive(Debug, Clone)]
@@ -254,7 +255,7 @@ impl Gate {
     }
 
     /// 登記的教訓檔讀不到時的頁頂提醒：（原文, 從幾點開始）；都讀得到是空的。跟起 AI 前那幾關無關（照常起），
-    /// 放這裡是因為巡查與網頁共用的只有這一份。
+    /// 放這裡是因為巡查與網頁本來就共用這一份。
     pub fn lessons_health(&self) -> Option<(String, Millis)> {
         self.lock().lessons.clone()
     }
@@ -272,7 +273,7 @@ impl Gate {
 
     /// 巡查交備份提醒（`cmd_run.rs`）：`write` 寫進資料檔，沒寫成就先放這裡、寫成了就收掉，回 `write` 的結果。
     /// 資料檔壞的剛好是放提醒的那張表時，首頁靠這份才看得到「先不要關控制程式」。跟起 AI 前那幾關無關，
-    /// 放這裡是因為巡查與網頁共用的只有這一份。
+    /// 放這裡是因為巡查與網頁本來就共用這一份。
     pub fn backup_alert(
         &self,
         open: Option<String>,
