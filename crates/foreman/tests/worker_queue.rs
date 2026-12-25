@@ -730,7 +730,9 @@ fn an_hour_old_reading_lets_one_out_to_ask_again() {
     let resets = r.t + 48 * 60 * MIN;
     let full = || Some(quota(99, resets, "allowed"));
     r.usage(ME, &[("five_hour", 99, resets)]);
-    let jobs: Vec<JobId> = (0..4).map(|_| r.open(&table("a", ""))).collect();
+    let jobs: Vec<JobId> = (0..4)
+        .map(|_| r.open(&table("a", "timeout_min = 600\n")))
+        .collect();
     r.pass(60 * MIN - SEC);
     assert!(r.ups(&jobs).is_empty());
     r.after(SEC);
@@ -749,13 +751,18 @@ fn an_hour_old_reading_lets_one_out_to_ask_again() {
         r.after(SEC);
     }
     assert_eq!(r.ups(&jobs), jobs[..2], "重報的被當成剛問過");
+    // 第二件隔 10 分鐘才問到，數字跟資料檔的一樣、不會寫進去：下一件照樣從問到那一刻起算一小時，不是從它起的時候。
+    r.pass(10 * MIN);
+    r.beat(jobs[1], 1, full());
+    r.pass(55 * MIN);
+    assert_eq!(r.ups(&jobs), jobs[..2], "問到同樣數字沒算問過");
     // 另一個 AI 帶著它先前看到的 93%：第一次報會記，之後重報不會再把 99% 蓋回去。
-    r.beat(jobs[1], 1, Some(quota(93, resets, "allowed")));
+    r.beat(jobs[1], 2, Some(quota(93, resets, "allowed")));
     r.beat(jobs[0], 100, Some(quota(99, resets + 1, "allowed")));
     r.after(SEC);
     let used = |r: &Rig| r.reader.one_read(|s| s.accounts()).unwrap()[0].usage[0].1;
     r.usage(ME, &[("five_hour", 96, resets)]);
-    r.beat(jobs[1], 2, Some(quota(93, resets, "allowed")));
+    r.beat(jobs[1], 3, Some(quota(93, resets, "allowed")));
     r.beat(jobs[0], 101, Some(quota(99, resets + 1, "allowed")));
     r.after(SEC);
     assert_eq!(used(&r), 96, "重報的舊數字蓋掉了新的");
