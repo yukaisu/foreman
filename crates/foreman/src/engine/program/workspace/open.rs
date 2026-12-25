@@ -153,6 +153,11 @@ impl From<NoMain> for String {
 /// 抓主分支，接著校正工作分支的起點（`settle_base`）。
 pub(crate) fn fetch_main_and_settle(control: &Path, branch: &str) -> Result<(), NoMain> {
     fetch_main(control, branch)?;
+    settle(control, branch)
+}
+
+/// 只校正起點。主分支要剛抓過才算得準：只給自己先抓過、中間還要看校正之前的起點的放棄收尾用（`tidy.rs`），別的叫上面那支。
+pub(super) fn settle(control: &Path, branch: &str) -> Result<(), NoMain> {
     match settle_base(control, branch) {
         Ok(true) => Ok(()),
         Ok(false) => Err(NoMain::Unrelated),
@@ -164,7 +169,7 @@ pub(crate) fn fetch_main_and_settle(control: &Path, branch: &str) -> Result<(), 
 /// 只看「在不在主分支的歷史裡」不夠：記到主分支別的提交上，壓成一個提交時會把別人的改動倒退回去、或算成這件的。
 /// 主分支併進來過、或整條工作分支已經合進主分支的，分岔的那顆會往前跑，原本的起點本來就比它舊：這時比它舊的都放過，
 /// 被移到更舊的認不出來；要重記的話會比原本的新，卡上「主分支也改了這個檔」可能少標、壓提交時接在較新的那顆後面。
-/// 主分支要剛抓過才算得準，所以不公開，外面只叫得到上面那支。主分支跟這件沒有共同的起點回 `false`。
+/// 主分支要剛抓過才算得準，所以不公開，外面叫的是上面兩支。主分支跟這件沒有共同的起點回 `false`。
 fn settle_base(control: &Path, branch: &str) -> Result<bool, String> {
     if !workspace::branch(control)?.is_some_and(|b| b.starts_with(PREFIX)) {
         return Ok(true);

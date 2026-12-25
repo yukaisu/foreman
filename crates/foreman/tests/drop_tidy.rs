@@ -1289,7 +1289,7 @@ type Meddle = fn(&Site, &str);
 /// 專案的測試動過控制程式那份，但看得出這件的提交在哪：接回自己的分支、推上去，資料夾才刪。
 #[test]
 fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
-    let cases: [(&str, Meddle); 13] = [
+    let cases: [(&str, Meddle); 16] = [
         ("切到主分支", |s, _| {
             meddle(s, &[&["checkout", "-q", "main"]])
         }),
@@ -1347,6 +1347,31 @@ fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
         }),
         ("取回的記號不見", |s, _| {
             meddle(s, &[&["update-ref", "-d", REF_AI_HEAD]]);
+        }),
+        ("主分支往前走過才退回", |s, _| {
+            s.on_main("more", &[("more.txt", Some(b"x\n"))]);
+            meddle(
+                s,
+                &[
+                    &["fetch", "-q", "origin"],
+                    &["reset", "-q", "--hard", "origin/main"],
+                ],
+            );
+        }),
+        ("切到還沒有提交的新分支", |s, _| {
+            meddle(s, &[&["checkout", "-q", "--orphan", "x"]]);
+        }),
+        ("遠端網址換成別的", |s, _| {
+            let other = s.dir.join("elsewhere.git");
+            let other = other.to_str().unwrap();
+            sh_git(&s.dir, &["clone", "-q", "--bare", "remote.git", other]);
+            meddle(
+                s,
+                &[
+                    &["remote", "set-url", "origin", other],
+                    &["remote", "set-url", "--push", "origin", other],
+                ],
+            );
         }),
         ("本機的主分支記號移到最新", |s, _| {
             meddle(s, &[&["update-ref", MAIN, "HEAD"]]);
@@ -1458,7 +1483,7 @@ fn work_that_cannot_be_told_apart_is_left_alone() {
     const NOT_OURS: &str = "沒有切在這件工作自己的分支";
     const LOST: &str = "找不到上次從 AI 那份取回的那一版";
     const NO_MARK: &str = "記號不見了";
-    let cases: [(&str, bool, Meddle, &str); 11] = [
+    let cases: [(&str, bool, Meddle, &str); 13] = [
         (
             "分支改名",
             true,
@@ -1567,6 +1592,18 @@ fn work_that_cannot_be_told_apart_is_left_alone() {
             "沒有共同的起點",
         ),
         (
+            "工作分支刪掉",
+            true,
+            |s, _| meddle(s, &[&["update-ref", "-d", WORK]]),
+            "讀不出現在在哪一版",
+        ),
+        (
+            "HEAD 不見",
+            true,
+            |s, _| std::fs::remove_file(s.control(1).join(".git/HEAD")).unwrap(),
+            "讀不出現在在哪一版",
+        ),
+        (
             "主分支的記號放在捷徑裡",
             true,
             |s, _| s.link_mains(1),
@@ -1640,17 +1677,64 @@ fn a_job_that_wrote_nothing_touches_nothing_on_github() {
     assert_eq!(got.detail, "兩份資料夾已刪");
     assert_eq!(state_of(&s, 5), "OPEN", "別人的 PR 不關");
     assert_eq!(remote_refs(&s), before);
+}
 
-    let s = site("drop-empty-taken-back");
-    let old = sh_git(&s.user, &["rev-parse", "main"]).trim().to_string();
-    s.on_main("leak", &[("leak.txt", Some(b"x\n"))]);
-    s.opened(1);
+/// 開分支之後，主分支拿掉了它最新那顆，這件一個字都沒寫：拿掉的不推回 GitHub，別人從那顆長出來的同名分支與 PR 也不動。
+/// 起點在中間被別格重記過（跑檢查會重抓主分支）、開分支只做到一半，都一樣。
+#[test]
+fn a_commit_taken_off_main_is_never_put_back() {
+    let taken = |name: &str, open: &dyn Fn(&Site)| {
+        let s = site(name);
+        let old = sh_git(&s.user, &["rev-parse", "main"]).trim().to_string();
+        s.on_main("leak", &[("leak.txt", Some(b"x\n"))]);
+        open(&s);
+        (s, old)
+    };
+    let left = |s: &Site, case: &str| {
+        let before = remote_refs(s);
+        let got = run(s, 10, None);
+        assert_eq!(got.state, "stuck", "{case}：{got:?}");
+        assert_eq!(remote_refs(s), before, "{case}：遠端動了");
+        assert!(s.control(1).exists(), "{case}");
+        got.detail
+    };
+    let (s, old) = taken("drop-taken", &|s| s.opened(1));
     s.reset_remote("main", &old);
-    let got = run(&s, 10, None);
-    assert_eq!(got.state, "stuck", "{got:?}");
-    assert!(got.detail.contains("主分支上卻沒有它"), "{got:?}");
-    assert_eq!(s.remote_branch(BRANCH), None, "拿掉的又推回去了");
-    assert!(s.control(1).exists());
+    assert!(left(&s, "剛開好").contains("主分支上卻沒有它"));
+
+    // 跑檢查時起點照新的主分支重記了。
+    let (s, old) = taken("drop-taken-settled", &|s| s.opened(1));
+    s.reset_remote("main", &old);
+    meddle(&s, &[&["update-ref", REF_BASE, &old]]);
+    assert!(left(&s, "起點重記過").contains("主分支上卻沒有它"));
+
+    for at in ["branch:base", "renew:placed", "renew:refs"] {
+        let name = format!("drop-taken-{}", at.replace(':', "-"));
+        let (s, old) = taken(&name, &|s| {
+            assert_passed(s.act(1, 1, "open-workspace"));
+            ai_writes(s, "plan-draft.md", "計畫草稿\n");
+            cut_open_branch(s, at);
+        });
+        s.reset_remote("main", &old);
+        left(&s, at);
+    }
+
+    let (s, old) = taken("drop-taken-other", &|s| s.opened(1));
+    sh_git(&s.remote, &["branch", BRANCH, "main"]);
+    s.push_other(BRANCH, "theirs.txt");
+    s.hub_pr(5, BRANCH, None);
+    s.reset_remote("main", &old);
+    left(&s, "別人的 PR");
+    assert_eq!(state_of(&s, 5), "OPEN", "別人的 PR 不關");
+}
+
+/// 開分支那格砍在 `at`。
+fn cut_open_branch(s: &Site, at: &str) {
+    let o = s.order(1, 2, "open-branch");
+    let cut = workspace_common::act_with(&o, &mut |m| {
+        if m == at { Err("砍".into()) } else { Ok(()) }
+    });
+    assert!(cut.is_err(), "沒砍在 {at}");
 }
 
 /// 測試切到別件工作已經推上去的那條分支：那件開著的 PR 不能當成這件的關掉，這件自己的照關。
@@ -1725,11 +1809,7 @@ fn a_plan_draft_is_never_pushed_when_dropped_while_opening_the_branch() {
         let s = site(&format!("drop-half-{}", at.replace(':', "-")));
         assert_passed(s.act(1, 1, "open-workspace"));
         ai_writes(&s, "plan-draft.md", "計畫草稿\n");
-        let o = s.order(1, 2, "open-branch");
-        let cut = workspace_common::act_with(&o, &mut |m| {
-            if m == at { Err("砍".into()) } else { Ok(()) }
-        });
-        assert!(cut.is_err(), "沒砍在 {at}");
+        cut_open_branch(&s, at);
         let before = remote_refs(&s);
         let got = run(&s, 10, None);
         assert_eq!(got.state, state, "{at}：{got:?}");
@@ -1740,16 +1820,46 @@ fn a_plan_draft_is_never_pushed_when_dropped_while_opening_the_branch() {
             assert!(s.ai(1).join("plan-draft.md").exists());
         }
     }
+
+    // 又退回開資料夾那格：草稿那份改名成舊份，一樣不推。
+    let s = site("drop-half-kept");
+    assert_passed(s.act(1, 1, "open-workspace"));
+    ai_writes(&s, "plan-draft.md", "計畫草稿\n");
+    cut_open_branch(&s, "branch:base");
+    assert_passed(s.act(1, 3, "open-workspace"));
+    assert_eq!(kept_names(&s).len(), 1);
+    let before = remote_refs(&s);
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert_eq!(remote_refs(&s), before, "草稿上了遠端");
+    assert_eq!(kept_names(&s).len(), 1);
+}
+
+/// 派工單改成沒有遠端的專案。
+fn local(mut o: ProgramOrder) -> ProgramOrder {
+    let ws = o.workspace.as_mut().unwrap();
+    ws.project.remote = None;
+    ws.github = None;
+    o
+}
+
+/// 沒有遠端的專案，你的 repo 還在、只是主分支改了名：照實說，不叫人把 repo 搬回來。
+#[test]
+fn a_local_repo_whose_main_was_renamed_says_so() {
+    let s = site("drop-local-renamed");
+    for (n, a) in [(1, "open-workspace"), (2, "open-branch")] {
+        let o = local(s.order(1, n, a));
+        assert_passed(workspace_common::act_with(&o, &mut |_| Ok(())).unwrap());
+    }
+    sh_git(&s.user, &["branch", "-m", "main", "trunk"]);
+    let got = said(tidy::run(&local(order(&s, 10, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(got.detail.contains("沒有登記的主分支 main"), "{got:?}");
+    assert!(!got.detail.contains("搬回來"), "{got:?}");
 }
 
 /// 沒有遠端的專案讀不到你的 repo：再試一樣，停下、附搬回來之後抓的指令。每種各一支的理由同 `main_renamed`。
 fn repo_moved_away(wrote: bool) {
-    let local = |mut o: ProgramOrder| {
-        let ws = o.workspace.as_mut().unwrap();
-        ws.project.remote = None;
-        ws.github = None;
-        o
-    };
     let s = site(&format!("drop-repo-moved-{wrote}"));
     for (n, a) in [(1, "open-workspace"), (2, "open-branch")] {
         let o = local(s.order(1, n, a));
