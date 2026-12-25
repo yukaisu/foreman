@@ -28,6 +28,7 @@
 //!    有列 `guarded` 才交同一種檔是哪幾個（`judging_files`）：一般工作不擋，只在開著〔做到好〕時停在合併。
 //!    有列 `ci_files` 的，`.github/` 不算進 `guarded`：推之前有一關給使用者看，推得上去的都看過了，合併時不為它再停。
 //!    這時交改動的指紋，有改到的另交給卡片看的內容（`ci.rs`）。
+//! 8. 要回「過」了：會收別人提交的表（派工單的 `take_in`）記 `refs/foreman/collected`＝HEAD；不分表都刪 `refs/foreman/handing`。
 
 use super::super::github::title;
 use super::super::message::{ProgramOrder, ProgramOutcome};
@@ -42,8 +43,9 @@ use crate::store::Project;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree};
 use crate::workspace::{
-    BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_MERGING, branch, changed_paths,
-    delete_ref, git_dir, head, main_ref, parent_of, read_ref, set_ref, snapshot, tree_of,
+    BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_COLLECTED, REF_HANDING, REF_MERGING,
+    branch, changed_paths, delete_ref, git_dir, head, main_ref, parent_of, read_ref, set_ref,
+    snapshot, tree_of,
 };
 use foreman_core::table::{CI_FILES, Value};
 use std::collections::BTreeMap;
@@ -251,6 +253,14 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         );
         facts.retain(|k, _| order.sets.contains(k));
     }
+    // 會收的表之後一定走過審程式才回得到等檢查：到這一版為止的提交都算會被審到（`github/others.rs` 的 `seen`）。
+    // 停下、不過都走不到這裡，不記。
+    if ws.take_in {
+        set_ref(control, REF_COLLECTED, &head(control)?)?;
+    }
+    // 取回過＝已經交回，等檢查那格的復原用不到它了；留著，下次會退錯。
+    delete_ref(control, REF_HANDING)?;
+    mark("collect:seen")?;
     Ok(ProgramOutcome::Passed { facts, pr: None })
 }
 
@@ -301,7 +311,10 @@ fn on_screen<'a>(paths: &'a [String], ui: &[String]) -> Vec<&'a str> {
 }
 
 /// 決定檢查怎麼跑的檔：`.github/` 底下的、登記的那支腳本（`checks`）。比的是整件工作跟主分支的差別，前幾輪改到的也算。
-fn judging_files<'a>(paths: &'a [String], checks: Option<&str>) -> (Vec<&'a str>, Vec<&'a str>) {
+pub(in crate::engine::program) fn judging_files<'a>(
+    paths: &'a [String],
+    checks: Option<&str>,
+) -> (Vec<&'a str>, Vec<&'a str>) {
     let all = || paths.iter().map(String::as_str);
     (
         all().filter(|p| p.starts_with(CI_DIR)).collect(),

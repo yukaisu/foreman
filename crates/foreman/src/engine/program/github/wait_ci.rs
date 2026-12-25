@@ -5,10 +5,12 @@
 //! | GitHub 那一版 | 怎麼辦 |
 //! |---|---|
 //! | 就是 `head` | 往下看檢查 |
-//! | 是 `head` 的祖先（GitHub 還沒換過來） | 繼續等：剛推完那幾秒，查到的是上一版的檢查，不能拿來算 |
+//! | 是 `head` 的祖先（GitHub 還沒換過來） | 繼續等：剛推完那幾秒，查到的是上一版的檢查，不能拿來算。會收的表另問一次遠端分支：它也停在這一版＝收進來的被拿掉了，改等它 |
 //! | `head` 是它的祖先（有人在我們之後往 PR 推了一顆） | 改等新那一顆，交回時記新的；合併前一定會停下讓你看到這一版 |
 //! | `head` 本來就不是控制程式推的（不在控制程式那份 HEAD 的歷史裡） | GitHub 換成什麼就改等什麼：例如你把帶金鑰的提交從 PR 拿掉、改寫成別的 |
-//! | 兩邊不是祖先關係 | 停下：分支被改寫過 |
+//! | 兩邊不是祖先關係 | 停下：分支被改寫過。會收的表改等新的，之後收不進來、合併那格停下：這樣你自己到 GitHub 合了也認得 |
+//! 「會收的表」＝派工單的 `take_in`（`github::takes_in`）：有還沒審過的別人的提交就收進來、退回去重審，不等檢查（`take_in.rs`）；
+//! 收不進來的照舊看檢查，綠了走到合併那格停下，紅了在這裡停下（AI 改不到，退了只會空轉）。
 //! 最後那種，GitHub 短暫回舊的一版時也會跟著換回舊的：不會合錯，合併那格看到不是你同意的那一版會退回。
 //! GitHub 說跟主分支衝突、這台電腦算也有 → 不看檢查，交回「衝突」（`wait_conflict.rs`）；這台電腦算沒有、GitHub 還在算 → 照舊看檢查。
 //! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
@@ -27,15 +29,16 @@ use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::super::workspace::rerun_mark;
 use super::local_pass::Stand;
 use super::no_machine::{self, Known, More, settle};
-use super::push::work_branch;
+use super::push::{remote_head, work_branch};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
-    local_pass, merged_elsewhere, need, others, passed, retrying, short, wait_conflict, wrong_base,
+    local_pass, merged_elsewhere, need, others, passed, retrying, short, take_in, wait_conflict,
+    wrong_base,
 };
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::git::clear_locks;
-use crate::workspace::{git_dir, head};
+use crate::workspace::{REF_COLLECTED, delete_ref, git_dir, head};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -59,6 +62,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(broken(rerun_mark::not_on_work_branch(control)?));
         }
         wait_conflict::undo_half(&ctx, &pr, mark)?;
+        // 不會收的表不記「取回到哪」：留著的話，換回會收的表時，中間沒審過的會被算成審過。
+        if !ctx.ws.take_in {
+            delete_ref(control, REF_COLLECTED)?;
+        }
     }
     // 「多久沒出現檢查」從這一版記進資料檔那刻算；跟著換成更新的一版時從換的那刻重算（新一版的檢查要重新排隊）。
     let mut since = pr.updated_at.unwrap_or(order.started_at);
@@ -67,6 +74,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let before = pr.others.clone().unwrap_or_default();
     let mut known = Known::default();
     let mut posted = None;
+    // 看過收不收得進來的那一版，與收不進來的原因：好幾輪之後檢查才紅時還要講。
+    let mut settled: Option<(String, Option<String>)> = None;
     retrying(&ctx, "等 CI ", mark, |mark| {
         let n = pr.number.to_string();
         let v = match gh_json(ctx.gh.call(
@@ -112,7 +121,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             other => return Ok(Step::Flaky(format!("gh pr view 回的狀態看不懂：{other:?}"))),
         }
         if at != want {
-            match follow(control, &want, &at, pr.number) {
+            match follow(control, &want, &at, pr.number, ctx.ws.take_in) {
                 Ok(Follow::Wait) => return Ok(Step::Wait),
                 Ok(Follow::Newer) => {
                     want = at.clone();
@@ -129,6 +138,18 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             && let Some(step) = wait_conflict::hand_over(&ctx, &pr, &want, &before, mark)?
         {
             return Ok(step);
+        }
+        // 同一版這次執行只試一次：收不進來的不用每一輪重查金鑰。
+        if ctx.ws.take_in
+            && git_dir(control).is_dir()
+            && settled.as_ref().is_none_or(|(at, _)| *at != want)
+        {
+            let why = match take_in::take_in(&ctx, &pr, &want, &before, mark)? {
+                take_in::Taken::Step(step) => return Ok(step),
+                take_in::Taken::Refused(why) => Some(why),
+                take_in::Taken::Nothing => None,
+            };
+            settled = Some((want.clone(), why));
         }
         let checks = v["statusCheckRollup"]
             .as_array()
@@ -158,10 +179,32 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let mut theirs = None;
         // 控制程式那份不在（只有收尾後手動重跑）就不動清單：合併那格一開頭就會停下。
         if matches!(ci, Ci::Red(_) | Ci::Green) && git_dir(control).is_dir() {
-            match others::fetch_then_list(control, &ctx.ws.project.branch, &want, &before) {
+            match others::fetch_then_list(
+                control,
+                &ctx.ws.project.branch,
+                &want,
+                &before,
+                ctx.ws.take_in,
+            ) {
                 Ok(list) => theirs = Some(list),
                 Err(step) => return Ok(step),
             }
+        }
+        // 收不進來的那一版紅了：AI 改不到，停下講為什麼收不進來、怎麼往下走。
+        if ctx.ws.take_in
+            && let Ci::Red(names) = &ci
+            && git_dir(control).is_dir()
+            && !others::in_ours(control, &want)?
+        {
+            return Ok(Step::done(broken(format!(
+                "PR #{} 的檢查沒過：{}。這一版有別人推的提交、收不進來，AI 改不到。{}",
+                pr.number,
+                names.join("、"),
+                settled
+                    .as_ref()
+                    .and_then(|(_, why)| why.as_deref())
+                    .unwrap_or(take_in::WAY_AT_WAIT)
+            ))));
         }
         Ok(match ci {
             Ci::Red(names) => Step::done(ProgramOutcome::Failed {
@@ -216,7 +259,13 @@ enum Follow {
     Stop(ProgramOutcome),
 }
 
-fn follow(control: &Path, want: &str, at: &str, number: i64) -> Result<Follow, Step> {
+fn follow(
+    control: &Path,
+    want: &str,
+    at: &str,
+    number: i64,
+    take_in: bool,
+) -> Result<Follow, Step> {
     let flaky = |e: String| Step::Flaky(e);
     // 等的那一版不在控制程式那份的歷史裡＝本來就是別人推的：GitHub 換成什麼就跟什麼（例如你把帶金鑰的提交拿掉了）。
     let theirs = !others::in_ours(control, want).map_err(flaky)?;
@@ -224,6 +273,13 @@ fn follow(control: &Path, want: &str, at: &str, number: i64) -> Result<Follow, S
         && have(control, at).map_err(flaky)?
         && is_ancestor(control, at, want).map_err(flaky)?
     {
+        // 會收的表：遠端分支真的退回舊的那一版（收進來的提交被拿掉了），不是 GitHub 慢：改等它，不然會等到時限。
+        if take_in
+            && let Some(b) = crate::workspace::branch(control).map_err(flaky)?
+            && remote_head(control, &b).map_err(flaky)?.as_deref() == Some(at)
+        {
+            return Ok(Follow::Newer);
+        }
         return Ok(Follow::Wait);
     }
     let b = crate::workspace::branch(control).map_err(flaky)?;
@@ -234,7 +290,8 @@ fn follow(control: &Path, want: &str, at: &str, number: i64) -> Result<Follow, S
         // 抓了還沒有：GitHub 回的那一顆遠端分支上也沒有（GitHub 那邊落後或超前一點），下一輪再看。
         return Ok(Follow::Wait);
     }
-    if theirs || is_ancestor(control, want, at).map_err(flaky)? {
+    // 會收的表：改寫過的也改等新那一版，之後 `take_in::refuse` 判不收、合併那格停下。
+    if theirs || take_in || is_ancestor(control, want, at).map_err(flaky)? {
         return Ok(Follow::Newer);
     }
     Ok(Follow::Stop(broken(format!(

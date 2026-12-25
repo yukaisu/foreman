@@ -17,6 +17,9 @@
 //!    這一輪真的查了的，第 7、8 步留到下一輪：查金鑰要花時間，手上那份檢查與目標分支已經舊了。
 //!    要在第 6 步之前：先併主分支的話，帶金鑰的提交會進控制程式那份，你從 PR 拿掉它之後兩邊對不上（`point_head`），
 //!    每次重試都停（`tests/github_others.rs` 主分支先往前走那列守）。
+//!    金鑰沒事、裡面還有沒審過的（`others.rs` 的 `seen`），而且這份表會收（派工單的 `take_in`）→ 不合：收得進來就不過，
+//!    照步驟表退回等 CI，那格收進來重審（`take_in.rs`）；收不進來（`take_in::refuse`）就停下，寫是哪一種、兩條路。
+//!    不會收的表（換版前開的）照舊：列在合併卡上，你再按一次就合。
 //! 6. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
 //!    但 M 已經是祖先 → 等一輪（GitHub 還在算），衝突只看本機算的。
 //! 7. 再看一次 CI，不分情況：等檢查那格過了之後，同一版也可能重跑變紅；自己併出來的、有別人推的提交的、
@@ -68,7 +71,8 @@ use super::push::{remote_head, work_branch};
 use super::wait_ci::Ci;
 use super::{
     CHECKING, Ctx, MARGIN, MERGED, NOT_PRESSED, Step, broken, fetch_branch, gh_json, gh_ok, have,
-    is_ancestor, local_pass, merged_elsewhere, need, others, passed, retrying, short, wrong_base,
+    is_ancestor, local_pass, merged_elsewhere, need, others, passed, retrying, short, take_in,
+    wrong_base,
 };
 use crate::guard::prints::Keeper;
 use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
@@ -77,8 +81,8 @@ use crate::worker::run::now_ms;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_MERGING, delete_ref, git_dir, head, parents,
-    put_back, read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, delete_ref,
+    drop_ref, git_dir, head, parents, put_back, read_ref, set_ref, tree_of,
 };
 use foreman_core::check_report::{self, CheckReport};
 use foreman_core::check_run::{self, Round};
@@ -124,6 +128,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     }
     clear_locks(&git_dir(control))?;
     rerun_mark::undo_killed(control)?;
+    // 等檢查那格過了才走到這裡，它本來就不在；上一次重跑檢查被砍、連重跑的記號也不見時，留著會讓等檢查那格退錯地方。
+    drop_ref(control, REF_HANDING)?;
     let main = ctx.ws.project.branch.clone();
     let tip = format!("refs/remotes/origin/{main}");
     let seen = approved.first().cloned().unwrap_or_default();
@@ -223,7 +229,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         }
         let ours = mine(control, approved, &tip, &at)?;
         // 接著上一輪算的往下累積：這一輪併過主分支之後別人的提交就進了控制程式那份，只拿派工單那份會漏。
-        known = others::list(control, &main, &at, &known)?;
+        known = others::list(control, &main, &at, &known, ctx.ws.take_in)?;
         if !approved.contains(&at) && !(allowed && ours) {
             return Ok(Step::done(ProgramOutcome::Failed {
                 reason: format!(
@@ -236,11 +242,30 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             }));
         }
         // 別人推的提交先查金鑰再併主分支：先併的話它會進控制程式那份，你從 PR 拿掉它之後兩邊對不上、每次重試都停。
-        let looked = match keys_first(&ctx, pr.number, &at, &known, &mut clean, NOT_A_KEY)? {
+        let ways = (NOT_A_KEY, take_in::WAY_AT_MERGE);
+        let looked = match keys_first(&ctx, pr.number, &at, &known, &mut clean, ways)? {
             Ok(looked) => looked,
             Err(stop) => return Ok(stop),
         };
         mark("merge:keys")?;
+        // 還沒審過的不合（檔頭第 5 點）。跟 `gh pr merge` 同一個函式：哪條路走到合併都經過這裡。
+        let unseen = known.iter().filter(|c| !c.seen).count();
+        if ctx.ws.take_in && unseen > 0 {
+            if let Some(why) = take_in::refuse(&ctx, &at)? {
+                return Ok(Step::done(broken(format!(
+                    "PR #{} 沒有合併：{why}{}",
+                    pr.number,
+                    take_in::WAY_AT_MERGE
+                ))));
+            }
+            return Ok(Step::done(ProgramOutcome::Failed {
+                reason: format!(
+                    "PR #{} 裡有 {unseen} 個別人推的提交還沒審過，退回去收進來重審",
+                    pr.number
+                ),
+                pr: Some(said(&at, CHECKING, false, Some(known.clone()))),
+            }));
+        }
         if !is_ancestor(control, &tip, &at)? {
             // 主分支往前走了：從 PR 現在那一版（你同意的）把它併進來。沒衝突就推上去、回到開頭重查；
             // 文字衝突把帶記號的內容放進 AI 那份、交回「衝突」（步驟表 on_conflict）；別種衝突停下。
@@ -651,15 +676,40 @@ const NOT_A_KEY: &str =
     "看過確定不是金鑰，就到 GitHub 上自己合，再按〔放行重跑〕，程式會記成已合併。";
 
 /// 別人推的提交（`known`）逐個查金鑰，查到、沒查完、沒給工具都停下。這次執行查過沒事的記進 `clean`，不重查。
-/// 回這一輪有沒有真的查；`not_a_key` 是停下時最後那句（看錯了怎麼走），等檢查與合併那兩格不一樣。
+/// 回這一輪有沒有真的查；`ways` 是停下時最後那句（看錯了怎麼走、沒查完怎麼走），等檢查與合併那兩格不一樣。
 pub(super) fn keys_first(
     ctx: &Ctx,
     number: i64,
     at: &str,
     known: &[OtherCommit],
     clean: &mut Vec<String>,
-    not_a_key: &str,
+    ways: (&str, &str),
 ) -> Result<Result<bool, Step>, String> {
+    Ok(match keys_why(ctx, at, known, clean, ways.0)? {
+        Ok(looked) => Ok(looked),
+        Err(stop) => Err(Step::done(broken(format!(
+            "PR #{number} 沒有合併：{}{}",
+            stop.why,
+            if stop.found { "" } else { ways.1 }
+        )))),
+    })
+}
+
+/// 查金鑰沒過的原因。
+pub(super) struct KeysStop {
+    pub why: String,
+    /// 真的查到（原因已經寫了怎麼拿掉）；沒查完是假的。
+    pub found: bool,
+}
+
+/// 同 `keys_first`，只回原因、不停下：等檢查那格收別人的提交時，收不進來不當場停（`take_in.rs`）。
+pub(super) fn keys_why(
+    ctx: &Ctx,
+    at: &str,
+    known: &[OtherCommit],
+    clean: &mut Vec<String>,
+    not_a_key: &str,
+) -> Result<Result<bool, KeysStop>, String> {
     let control = &ctx.ws.control;
     let todo: Vec<String> = known
         .iter()
@@ -667,18 +717,23 @@ pub(super) fn keys_first(
         .filter(|sha| !clean.contains(sha))
         .collect();
     let looked = !todo.is_empty();
-    let why = match outbound::keys_in(ctx.outbound, control, &todo) {
+    Ok(match outbound::keys_in(ctx.outbound, control, &todo) {
         Keys::Clean => {
             clean.extend(todo);
-            return Ok(Ok(looked));
+            Ok(looked)
         }
-        Keys::Hit(hits) => say_keys(control, number, at, known, &hits, not_a_key)?,
-        Keys::Error(why) => format!(
-            "PR #{number} 沒有合併：查 {} 個不是控制程式推的提交有沒有金鑰時沒做完（{why}）。修好後按〔放行重跑〕。",
-            todo.len()
-        ),
-    };
-    Ok(Err(Step::done(broken(why))))
+        Keys::Hit(hits) => Err(KeysStop {
+            why: say_keys(control, at, known, &hits, not_a_key)?,
+            found: true,
+        }),
+        Keys::Error(why) => Err(KeysStop {
+            why: format!(
+                "查 {} 個不是控制程式推的提交有沒有金鑰時沒做完（{why}）。修好後按〔放行重跑〕。",
+                todo.len()
+            ),
+            found: false,
+        }),
+    })
 }
 
 /// `known` 裡還沒收進控制程式那份的：從 PR 拿掉不會跟它對不上的那幾個。
@@ -696,16 +751,13 @@ fn outside<'a>(control: &Path, known: &'a [OtherCommit]) -> Result<Vec<&'a Other
 /// 標題、檔名裡有查到的那串值就不寫（gitleaks 在那裡不一定認得出來；怎麼比見 `KeyHit::shares`）。
 fn say_keys(
     control: &Path,
-    number: i64,
     at: &str,
     known: &[OtherCommit],
     hits: &[KeyHit],
     not_a_key: &str,
 ) -> Result<String, String> {
     let leaks = |text: &str| hits.iter().any(|h| h.shares(text));
-    let mut lines = vec![format!(
-        "PR #{number} 沒有合併：不是控制程式推的提交裡查到金鑰。"
-    )];
+    let mut lines = vec!["不是控制程式推的提交裡查到金鑰。".to_string()];
     for h in hits.iter().take(MAX_LISTED) {
         let c = short(&h.commit);
         let title = known
@@ -896,16 +948,9 @@ pub(super) fn both_changed(
     mark: Mark,
 ) -> Result<Result<String, Step>, String> {
     let control = &ctx.ws.control;
-    // 遠端分支已經比 GitHub 回的那一版新（剛推完、GitHub 還沒換過來）：先等它追上，不從舊的那一版另做一個，
-    // 不然做出來的推不上去，還會蓋掉 `carried` 讓推上去的那一版不再被認成自己併的。
-    if let Some(b) = crate::workspace::branch(control)? {
-        match remote_head(control, &b) {
-            Err(e) => return Ok(Err(Step::Flaky(e))),
-            Ok(Some(t)) if t != at && have(control, &t)? && is_ancestor(control, at, &t)? => {
-                return Ok(Err(Step::Wait));
-            }
-            Ok(_) => {}
-        }
+    // 不從舊的那一版另做一個：做出來的推不上去，還會蓋掉 `carried` 讓推上去的那一版不再被認成自己併的。
+    if let Some(step) = remote_ahead(control, at)? {
+        return Ok(Err(step));
     }
     let merged = merge_tree(control, at, m)?;
     if !merged.other.is_empty() {
@@ -921,11 +966,26 @@ pub(super) fn both_changed(
     Ok(Ok(merged.tree))
 }
 
+/// 遠端分支已經比 GitHub 回的那一版 `at` 新（剛推完、GitHub 還沒換過來）：回「等一輪」讓它追上；沒有回 `None`。
+/// 併主分支、解衝突、收別人的提交（`take_in.rs`）動手之前都先問。
+pub(super) fn remote_ahead(control: &Path, at: &str) -> Result<Option<Step>, String> {
+    let Some(b) = crate::workspace::branch(control)? else {
+        return Ok(None);
+    };
+    Ok(match remote_head(control, &b) {
+        Err(e) => Some(Step::Flaky(e)),
+        Ok(Some(t)) if t != at && have(control, &t)? && is_ancestor(control, at, &t)? => {
+            Some(Step::Wait)
+        }
+        Ok(_) => None,
+    })
+}
+
 /// 控制程式那份換到 `to`（比對舊值，重來不會換兩次），檔跟著換。舊的要是 `at` 的祖先或就是 `at`、
 /// 或上一次自己併的那個（`prev`，`refs/foreman/carried` 在這一輪換掉之前指的）而且它的第一個上一個是 `at` 或 `at` 的祖先
 /// （還沒推上去、主分支在推之前又動了，丟掉它）；都不是回停下：控制程式那份有沒推上去的別的提交
-/// （例如取回存了還沒推，就算它也有兩個上一個），換掉就丟了。只看形狀認不出是誰做的，所以看 `carried`。
-fn point_head(
+/// （例如取回存了還沒推，就算它也有兩個上一個），換掉就丟了（`can_point`）。
+pub(super) fn point_head(
     control: &Path,
     at: &str,
     prev: Option<&str>,
@@ -934,16 +994,18 @@ fn point_head(
 ) -> Result<Option<Step>, String> {
     let old = head(control)?;
     if old != to {
-        let mine = match parents(control, &old)?.first() {
-            Some(first) if prev == Some(old.as_str()) => is_ancestor(control, first, at)?,
-            _ => false,
-        };
-        if !(is_ancestor(control, &old, at)? || mine) {
+        if !can_point(control, at, prev)? {
             return Ok(Some(Step::done(broken(format!(
                 "控制程式那份（{}）跟 PR 現在那一版（{}）對不上，先不併主分支；看過 PR 上的提交再按重試",
                 short(&old),
                 short(at)
             )))));
+        }
+        // 取回那格記的一定在換過去之前的歷史裡（壓成一顆時跟著換，`push.rs` 的 `finish`）。不在就不是它記的：刪掉、全部重審，不然剛收進來、沒審過的會算成審過。
+        if let Some(c) = read_ref(control, REF_COLLECTED)?
+            && !(have(control, &c)? && is_ancestor(control, &c, &old)?)
+        {
+            drop_ref(control, REF_COLLECTED)?;
         }
         Git::local(control)
             .args(["update-ref", "-m", "foreman merge", "HEAD", to, &old])
@@ -953,6 +1015,16 @@ fn point_head(
     Git::local(control).args(["reset", "-q", "--hard"]).run()?;
     Git::local(control).args(["clean", "-ffdq"]).run()?;
     Ok(None)
+}
+
+/// 控制程式那份換到 `at` 會不會丟掉沒推的東西：不會是真的。自己併的那個只看形狀認不出是誰做的，所以看 `carried`（`prev`）。
+pub(super) fn can_point(control: &Path, at: &str, prev: Option<&str>) -> Result<bool, String> {
+    let old = head(control)?;
+    let mine = match parents(control, &old)?.first() {
+        Some(first) if prev == Some(old.as_str()) => is_ancestor(control, first, at)?,
+        _ => false,
+    };
+    Ok(is_ancestor(control, &old, at)? || mine)
 }
 
 /// 文字衝突：控制程式那份對齊 `at`，記好 AI 那份從哪個提交開始、跟主分支哪個提交合到一半、放進去的內容，

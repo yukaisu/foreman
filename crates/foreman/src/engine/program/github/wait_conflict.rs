@@ -5,18 +5,20 @@
 //! 別人推的提交先查金鑰才交（同 `merge.rs` 檔頭第 5 點），清單跟著衝突一起交回：AI 解完它們就進了控制程式那份，之後減不出來。
 //! 交回之前控制程式那份會先對齊到 PR 那一版，這中間被砍、重來時一減也是 0 個，所以動手前記下原本在哪（`REF_HANDING`），
 //! 重來先退回去再從頭查（`undo_half`）。拿掉它，`tests/github_crash.rs` 等檢查那幾支會紅。
+//! 會收別人提交的表（`take_in.rs`）：收不進來的（`refuse`）先停下、不交；交了就記 `REF_TAKEN`。這樣進來的還沒審過，
+//! 清單照 `collected` 算得出來，解完那一輪本來就會重審。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
-use super::merge::{both_changed, keys_first};
-use super::{CHECKING, Ctx, Step, is_ancestor, others};
+use super::merge::{both_changed, can_point, keys_first, remote_ahead};
+use super::{CHECKING, Ctx, Step, broken, is_ancestor, others, take_in};
 use crate::store::OtherCommit;
 use crate::workspace::git::Git;
 use crate::workspace::merge_tree::merge_tree;
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, delete_ref, head, put_back,
-    read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, REF_TAKEN, delete_ref, head,
+    put_back, read_ref, set_ref, tree_of,
 };
 
 /// 看錯了、其實不是金鑰時怎麼走。不能照合併那格叫人自己合：有衝突要先解，解了再合就是別的版本，會停在「要再改請另開一件」。
@@ -43,8 +45,44 @@ pub(super) fn hand_over(
     if is_ancestor(control, &m, at)? || merge_tree(control, at, &m)?.clean() {
         return Ok(None);
     }
-    let known = others::list(control, main, at, before)?;
-    if let Err(stop) = keys_first(ctx, pr.number, at, &known, &mut Vec::new(), NOT_A_KEY)? {
+    if ctx.ws.take_in {
+        if let Some(step) = remote_ahead(control, at)? {
+            return Ok(Some(step));
+        }
+        // PR 被退回自己這份較早的一版、又衝突：對齊回去會丟掉後面那幾個，AI 也接不上，重試只會停在同一句。
+        if others::in_ours(control, at)?
+            && !can_point(control, at, read_ref(control, REF_CARRIED)?.as_deref())?
+        {
+            let n = pr.number;
+            let gone = match read_ref(control, REF_TAKEN)? {
+                Some(taken) => !is_ancestor(control, &taken, at)?,
+                None => false,
+            };
+            return Ok(Some(Step::done(broken(if gone {
+                // 推分支那格會講怎麼選。
+                format!(
+                    "PR #{n} 上別人推的提交收進來之後又被拿掉，剩下的跟主分支衝突。按〔送回去修〕寫一句要不要留那段，AI 改完會停在推分支，再照那裡寫的做"
+                )
+            } else {
+                format!(
+                    "PR #{n} 被退回較早的一版，又跟主分支衝突。按〔送回去修〕寫一句接下來要怎麼改，AI 會從 foreman 最新的那一版接著做，做完推回 PR"
+                )
+            }))));
+        }
+    }
+    // 不能收的跟著解衝突進來，之後會停在沒有按鈕能走的那關（小修改到不能改的檔）。
+    if ctx.ws.take_in
+        && let Some(why) = take_in::refuse(ctx, at)?
+    {
+        return Ok(Some(Step::done(broken(format!(
+            "PR #{} 跟主分支衝突，先不交給 AI 解：{why}{}",
+            pr.number,
+            take_in::WAY_AT_WAIT
+        )))));
+    }
+    let known = others::list(control, main, at, before, ctx.ws.take_in)?;
+    let ways = (NOT_A_KEY, take_in::WAY_AT_WAIT);
+    if let Err(stop) = keys_first(ctx, pr.number, at, &known, &mut Vec::new(), ways)? {
         return Ok(Some(stop));
     }
     mark("wait-ci:keys")?;
@@ -55,6 +93,9 @@ pub(super) fn hand_over(
     if let Some(Step::Done(o)) = &step
         && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
     {
+        if ctx.ws.take_in && !known.is_empty() {
+            set_ref(control, REF_TAKEN, at)?;
+        }
         // 清單沒變也帶 PR：`at` 可能是別人剛推的那一版，資料檔要跟著記。
         return Ok(Some(Step::done(ProgramOutcome::Conflict {
             reason: reason.clone(),
@@ -76,11 +117,12 @@ pub(super) fn hand_over(
 /// 上次交到一半被砍：退回交之前的樣子。做到一半再被砍，重來結果一樣，所以兩個記號最後才刪。
 /// `HEAD` 就是派工單那一版＝已經交回、資料檔記好了，不退。不查原本那顆是不是 `HEAD` 的祖先：合併那格併好主分支、還沒推上去時，
 /// 別人推的那一版不是從它長出來的，查了就不退，那個提交會從清單上消失。
+/// 原本那顆比 `HEAD` 還新就不是交之前記的，不照它換：退只會往回退。
 pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String> {
     let control = &ctx.ws.control;
     let now = head(control)?;
     let to = match read_ref(control, REF_HANDING)? {
-        Some(from) if now != pr.head => from,
+        Some(from) if now != pr.head && !is_ancestor(control, &now, &from)? => from,
         _ => now.clone(),
     };
     if to != now || read_ref(control, REF_MERGING)?.is_some() {

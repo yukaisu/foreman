@@ -1,5 +1,7 @@
 //! PR 裡不是控制程式推的提交：等檢查與合併那兩格認得出來、交回清單；按了〔合併〕之後、真的合之前逐個查金鑰、
 //! 再看一次自動檢查，有一樣沒過或沒查完就停下，原因不寫金鑰內容。
+//! 會收的表（派工單的 `take_in`，`taking_` 開頭的幾支）：等檢查那格先收進來、交回重審；收不進來的有哪幾種、停在哪、講什麼；
+//! 沒審過的合併那格不合；推分支那格碰到別人推的怎麼辦。
 //! 直接叫那兩格（`engine/program/github/`），用本機的假遠端、假 GitHub（`github/fake.rs`）、假 gitleaks（`fake_gitleaks`）。
 //!
 //! 保護不到：巡查怎麼把清單帶進派工單、拿掉提交後走回合併卡、衝突解完清單還在（`github_flow.rs`）；真的 gitleaks 認得哪些
@@ -8,9 +10,10 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{PrSaid, ProgramOutcome};
+use foreman::engine::program::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use foreman::github::fake::{self, Ci as FakeCi};
 use foreman::store::OtherCommit;
+use foreman::workspace::{REF_COLLECTED, REF_HANDING, read_ref};
 use workspace_common::{
     Site, act_with, assert_passed, broken, failed, fake_gitleaks, now_ms, pr_of, sh_git, site,
     write_exec,
@@ -498,6 +501,9 @@ fn a_commit_taken_out_of_the_pr_leaves_the_list() {
     old.others = Some(vec![OtherCommit {
         sha: "0123456789012345678901234567890123456789".into(),
         title: "早就不在".into(),
+        seen: false,
+        files: Vec::new(),
+        cut: false,
     }]);
     assert_eq!(titles(&wait_ci(&s, &old)), []);
 }
@@ -673,5 +679,366 @@ fn the_list_survives_merging_main_in_within_one_run() {
         };
         let said = said.unwrap_or_else(|| panic!("{tag} 沒交回清單"));
         assert_eq!(titles(&said), [(other, "別人推的".into())], "{tag}");
+    }
+}
+
+/// 會收的表那樣叫一格；`small` 是小修（不准改 `.github/` 與檢查腳本）。合併那格的同意清單就是 PR 那一版。
+fn taking_order(s: &Site, action: &str, pr: &PrSaid, small: bool) -> ProgramOrder {
+    let mut o = s.gh_order(1, 8, action, Some(pr.clone()), &[&pr.head]);
+    let ws = o.workspace.as_mut().unwrap();
+    (ws.take_in, ws.no_judging) = (true, small);
+    o
+}
+
+fn taking(s: &Site, action: &str, pr: &PrSaid, small: bool) -> ProgramOutcome {
+    s.gh_act(&taking_order(s, action, pr, small))
+}
+
+/// 等檢查那格收進來了：回交回的原因與 PR。
+fn taken(o: ProgramOutcome) -> (String, PrSaid) {
+    match o {
+        ProgramOutcome::Failed {
+            reason,
+            pr: Some(pr),
+        } => (reason, kept(&pr)),
+        other => panic!("該收進來、交回重審：{other:?}"),
+    }
+}
+
+/// 照順序做、最多 30 輪（一直等的話這裡會紅）；`each` 收到第幾輪。
+fn rounds(o: &ProgramOrder, mut each: impl FnMut(u32)) -> (u32, ProgramOutcome) {
+    let mut n = 0;
+    let end = act_with(o, &mut |m| {
+        if m == "wait-ci:viewed" {
+            n += 1;
+            each(n);
+        }
+        if n < 30 {
+            Ok(())
+        } else {
+            Err("30 輪還在等".into())
+        }
+    });
+    (n, end.unwrap())
+}
+
+fn set_ci(s: &Site, at: &str, ci: FakeCi) {
+    s.hub_set(|st| {
+        st.faults.ci.insert(at.to_string(), ci);
+    });
+}
+
+/// 你自己到 GitHub 上按合併。
+fn merge_by_hand(s: &Site, pr: &PrSaid) {
+    let n = pr.number.to_string();
+    let args = ["pr", "merge", &n, "--squash"];
+    let out = fake::run(&s.hub(), &s.remote, "fake/demo", &args, "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+}
+
+/// 收進來、取回過，等檢查才算審過；沒取回過的不合：就算你同意的就是那一版，也退回去收。
+#[test]
+fn taking_in_counts_as_reviewed_only_after_it_was_collected() {
+    let (s, pr) = opened("oth-take");
+    let x = s.push_other(BRANCH, "x.txt");
+    let there = PrSaid {
+        head: x.clone(),
+        ..pr.clone()
+    };
+    let (reason, back) = taken(taking(&s, "merge", &there, false));
+    assert!(reason.contains("1 個別人推的提交還沒審過"), "{reason}");
+    assert_eq!((back.state.as_str(), merges(&s)), ("checking", 0));
+    let (_, pr) = taken(taking(&s, "wait-ci", &back, false));
+    assert_eq!(pr.head, x);
+    let mut c = s.order(1, 9, "collect-changes");
+    let note = |name| read_ref(&s.control(1), name).unwrap();
+    // 不會收的表取回過不算審過，不記；交回去的記號不分表都收掉。
+    assert_passed(s.gh_act(&c));
+    assert_eq!((note(REF_COLLECTED), note(REF_HANDING)), (None, None));
+    c.workspace.as_mut().unwrap().take_in = true;
+    assert_passed(s.gh_act(&c));
+    assert_eq!(note(REF_COLLECTED), Some(x));
+    let pr = kept(&pr_of(&taking(&s, "wait-ci", &pr, false)));
+    assert!(pr.latest && pr.others.as_ref().unwrap()[0].seen);
+    // 換到不會收的表：就算記號還在，也不當審過。
+    s.push_other(BRANCH, "y.txt");
+    let old = taken(merge(&s, &pr)).1.others.unwrap();
+    assert!(old.len() == 2 && old.iter().all(|c| !c.seen), "{old:?}");
+    s.reset_remote(BRANCH, &pr.head);
+    assert_eq!(pr_of(&taking(&s, "merge", &pr, false)).state, "merged");
+}
+
+/// 收不進來的四種：檢查綠了照走到合併、那格停下；好幾輪之後才紅的停在等檢查，還講得出是哪一種。金鑰整段只查一次、不印出來。
+#[test]
+fn taking_in_is_refused_and_both_steps_say_why() {
+    let key = format!("k = \"{}\"\n", decoy());
+    for (tag, file, text, tool, small, want) in [
+        ("key", "k.toml", key.as_str(), true, false, "查到金鑰"),
+        ("tool", "a.txt", "x\n", false, false, "沒做完"),
+        ("ci", ".github/x.yml", "x\n", true, true, "小修不能改的檔"),
+        ("amend", "", "", true, false, "被改寫過"),
+    ] {
+        let (s, pr) = opened(&format!("oth-no-{tag}"));
+        let at = if file.is_empty() {
+            let tmp = s.other_clone(BRANCH, "re");
+            sh_git(&tmp, &["commit", "-q", "--amend", "-m", "改寫"]);
+            sh_git(&tmp, &["push", "-qf", "origin", BRANCH]);
+            sh_git(&tmp, &["rev-parse", "HEAD"]).trim().to_string()
+        } else {
+            s.push_other_with(BRANCH, file, text, "別人")
+        };
+        let (count, log) = (s.dir.join("counting"), s.dir.join("count.log"));
+        std::fs::write(&log, "").unwrap();
+        let ran = format!("#!/bin/sh\necho ran >> '{}'\n", log.display());
+        write_exec(
+            &count,
+            &fake_gitleaks::DECOY.replacen("#!/bin/sh\n", &ran, 1),
+        );
+        let outbound = tool.then(|| fake_gitleaks::spec(&count));
+        set_ci(&s, &at, FakeCi::Running);
+        let mut o = taking_order(&s, "wait-ci", &pr, small);
+        o.outbound = outbound.clone();
+        let (n, end) = rounds(&o, |n| {
+            if n == 4 {
+                set_ci(&s, &at, FakeCi::Red);
+            }
+        });
+        let why = stopped(&s, end);
+        assert!(
+            n >= 4 && why.contains(want) && why.contains("先不要合"),
+            "{tag}：{why}"
+        );
+        assert!(std::fs::read_to_string(&log).unwrap().lines().count() <= 1);
+        // 綠了：等檢查過、還是沒審過，合併停下講同一種；自己看過合掉就記成已合併。
+        set_ci(&s, &at, FakeCi::Green);
+        let green = kept(&pr_of(&s.gh_act(&o)));
+        assert!(!green.others.as_ref().unwrap()[0].seen, "{tag}");
+        assert_eq!(
+            (green.state.as_str(), green.head == at),
+            ("mergeable", true)
+        );
+        let mut m = taking_order(&s, "merge", &green, small);
+        m.outbound = outbound;
+        let why = stopped(&s, s.gh_act(&m));
+        assert!(
+            why.contains(want) && why.contains("到 GitHub 上"),
+            "{tag}：{why}"
+        );
+        merge_by_hand(&s, &green);
+        assert_eq!(pr_of(&s.gh_act(&m)).state, "merged");
+    }
+}
+
+/// 等的途中換成另一版：收不進來的原因跟著換，不留上一版的。
+#[test]
+fn taking_in_says_why_for_the_version_it_is_waiting_on() {
+    let (s, pr) = opened("oth-swap");
+    let x = s.push_other_with(BRANCH, "k.toml", &format!("{}\n", decoy()), "金鑰");
+    set_ci(&s, &x, FakeCi::Running);
+    s.hub_set(|st| st.faults.ci_default = FakeCi::Red);
+    let (_, end) = rounds(&taking_order(&s, "wait-ci", &pr, true), |n| {
+        if n == 3 {
+            s.reset_remote(BRANCH, &pr.head);
+            s.push_other(BRANCH, ".github/x.yml");
+        }
+    });
+    let why = broken(end);
+    assert!(
+        why.contains("小修不能改的檔") && !why.contains("金鑰"),
+        "{why}"
+    );
+}
+
+/// GitHub 還回舊的那一版、遠端分支已經更新：先等它追上再收，一次收齊。
+#[test]
+fn taking_in_waits_for_github_to_catch_up() {
+    let (s, pr) = opened("oth-behind");
+    let x = s.push_other(BRANCH, "x.txt");
+    let there = PrSaid {
+        head: x.clone(),
+        ..pr.clone()
+    };
+    set_ci(&s, &x, FakeCi::Running);
+    let mut y = String::new();
+    // 查完 PR 是 x 之後別人又推了 y。
+    let end = act_with(&taking_order(&s, "wait-ci", &there, false), &mut |m| {
+        if m == "wait-ci:viewed" && y.is_empty() {
+            y = s.push_other(BRANCH, "y.txt");
+            sh_git(&s.control(1), &["fetch", "-q", "origin", BRANCH]);
+        }
+        Ok(())
+    });
+    let (_, got) = taken(end.unwrap());
+    assert_eq!((got.head.as_str(), titles(&got).len()), (y.as_str(), 2));
+}
+
+/// 解衝突也一樣先等 GitHub 追上：舊的那版收不進來、遠端已經改回去了，不當場停下。
+#[test]
+fn taking_in_a_conflict_waits_for_github_to_catch_up() {
+    let (s, pr) = opened("oth-behind-con");
+    s.push_other(BRANCH, ".github/x.yml");
+    s.on_main("m", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let mut fixed = false;
+    let end = act_with(&taking_order(&s, "wait-ci", &pr, true), &mut |m| {
+        if m == "wait-ci:viewed" && !fixed {
+            fixed = true;
+            let tmp = s.other_clone(BRANCH, "fix");
+            std::fs::remove_dir_all(tmp.join(".github")).unwrap();
+            s.push_from(&tmp, BRANCH, "改回去");
+            sh_git(&s.control(1), &["fetch", "-q", "origin", BRANCH]);
+        }
+        Ok(())
+    });
+    assert!(
+        matches!(end, Ok(ProgramOutcome::Conflict { .. })),
+        "{end:?}"
+    );
+}
+
+/// 自己併好主分支、還沒推就被砍，主分支又動成衝突：那個是自己併的、丟得掉，照舊交給 AI 解，不說成 PR 被退回舊版。
+#[test]
+fn taking_in_a_conflict_still_works_after_our_own_unpushed_merge() {
+    let (s, pr) = opened("oth-own-merge");
+    s.on_main("one", &[("one.txt", Some(b"1\n"))]);
+    let cut = act_with(&taking_order(&s, "merge", &pr, true), &mut |m| match m {
+        "merge:advanced" => Err("砍".into()),
+        _ => Ok(()),
+    });
+    assert!(cut.is_err(), "{cut:?}");
+    let ours = sh_git(&s.control(1), &["rev-parse", "HEAD"]);
+    assert_ne!(ours.trim(), pr.head, "自己併的還沒推");
+    s.on_main("two", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let end = taking(&s, "wait-ci", &pr, true);
+    assert!(matches!(end, ProgramOutcome::Conflict { .. }), "{end:?}");
+}
+
+/// 記號被動過、來不及寫回（跑測試途中被強制停掉）：還沒收進來的提交照樣算沒審過，收進來重審。
+#[test]
+fn taking_in_does_not_trust_a_moved_mark_for_what_was_never_taken() {
+    let (s, pr) = opened("oth-moved-mark");
+    let x = s.push_other(BRANCH, "x.txt");
+    set_ci(&s, &x, FakeCi::Green);
+    sh_git(&s.control(1), &["fetch", "-q", "origin", BRANCH]);
+    sh_git(&s.control(1), &["update-ref", "refs/foreman/collected", &x]);
+    let (reason, pr) = taken(taking(&s, "wait-ci", &pr, false));
+    assert!(reason.contains("x.txt"), "{reason}");
+    assert_eq!(pr.others.unwrap().len(), 1);
+}
+
+/// 每個提交都列得完、加起來超過 20 個檔：一樣說還有沒列出的。
+#[test]
+fn taking_in_two_commits_that_add_up_says_the_list_is_cut() {
+    let (s, pr) = opened("oth-add-up");
+    let tmp = s.other_clone(BRANCH, "add-up");
+    for part in ["a", "b"] {
+        for i in 0..15 {
+            std::fs::write(tmp.join(format!("{part}{i:02}")), "x\n").unwrap();
+        }
+        s.push_from(&tmp, BRANCH, part);
+    }
+    let (reason, pr) = taken(taking(&s, "wait-ci", &pr, false));
+    assert!(pr.others.unwrap().iter().all(|c| !c.cut));
+    assert!(reason.contains("、b04，還有沒列出的。"), "{reason}");
+}
+
+/// 等檢查時跟主分支衝突、金鑰沒查完：不交給 AI 解，停下的字兩條路都寫（有的提交怎麼修都查不完）。
+#[test]
+fn taking_in_a_conflict_with_keys_unchecked_says_both_ways() {
+    let (s, pr) = opened("oth-key-con");
+    s.push_other(BRANCH, "x.txt");
+    s.on_main("m", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let mut o = taking_order(&s, "wait-ci", &pr, true);
+    o.outbound = None;
+    let why = stopped(&s, s.gh_act(&o));
+    for want in ["沒做完", "從 PR 拿掉再按〔放行重跑〕", "先不要合"] {
+        assert!(why.contains(want), "少了「{want}」：{why}");
+    }
+}
+
+/// 收進來、取回過，等檢查時才從 PR 拿掉：改等拿掉後的那一版，不會一直等；它不是最新，〔做到好〕靠這個停下。
+/// GitHub 只是慢（遠端已經是新的、舊的那版又是紅的）不算被拿掉，照舊等到新版。
+#[test]
+fn taking_in_follows_what_was_taken_out_but_not_a_slow_github() {
+    let (s, pr) = opened("oth-out");
+    s.push_other(BRANCH, "x.txt");
+    let (_, theirs) = taken(taking(&s, "wait-ci", &pr, false));
+    let mut c = s.order(1, 9, "collect-changes");
+    c.workspace.as_mut().unwrap().take_in = true;
+    assert_passed(s.gh_act(&c));
+    s.reset_remote(BRANCH, &pr.head);
+    let (_, end) = rounds(&taking_order(&s, "wait-ci", &theirs, false), |_| {});
+    let got = pr_of(&end);
+    assert_eq!((got.head.as_str(), got.latest), (pr.head.as_str(), false));
+
+    let (s, pr) = opened("oth-lag");
+    let first = pr.head.clone();
+    set_ci(&s, &first, FakeCi::Red);
+    drop(taking(&s, "wait-ci", &pr, false));
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.gh_act(&s.order(1, 9, "collect-changes")));
+    assert_passed(taking(&s, "push-branch", &pr, false));
+    let second = s.remote_branch(BRANCH).unwrap();
+    s.hub_set(|st| st.faults.lag = 3);
+    let now = PrSaid {
+        head: second.clone(),
+        ..pr
+    };
+    let (n, end) = rounds(&taking_order(&s, "wait-ci", &now, false), |_| {});
+    let got = pr_of(&end);
+    assert_eq!((n, got.head, got.latest), (4, second, true));
+}
+
+/// 推分支：遠端多了別人推的，這一輪 AI 沒改就算過、不推（等檢查那格會收）；AI 也改了就是分岔，停下、不蓋掉。
+#[test]
+fn taking_in_leaves_a_newer_branch_alone_and_stops_when_it_split() {
+    let (s, pr) = opened("oth-push");
+    let x = s.push_other(BRANCH, "x.txt");
+    assert_passed(taking(&s, "push-branch", &pr, false));
+    assert_eq!(s.remote_branch(BRANCH), Some(x.clone()));
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.gh_act(&s.order(1, 9, "collect-changes")));
+    let why = broken(taking(&s, "push-branch", &pr, false));
+    assert!(why.contains("分岔") && why.contains("另開一件"), "{why}");
+    assert_eq!(s.remote_branch(BRANCH), Some(x));
+}
+
+/// 每個提交改到哪些檔：改名兩邊都列、最多 20 個、合併提交是空的、檔名的換行不會多出一行；換版前列進清單、沒有檔名的補算。
+#[test]
+fn taking_in_lists_the_files_of_each_commit() {
+    let (s, pr) = opened("oth-files");
+    s.on_main("m", &[("m.txt", Some(b"m\n"))]);
+    let tmp = s.other_clone(BRANCH, "f");
+    let first = {
+        std::fs::rename(tmp.join("run.sh"), tmp.join("新 的.sh")).unwrap();
+        std::fs::write(tmp.join("a\nb.txt"), "x\n").unwrap();
+        s.push_from(&tmp, BRANCH, "改名")
+    };
+    sh_git(&tmp, &["merge", "-q", "--no-edit", "origin/main"]);
+    for i in 0..25 {
+        std::fs::write(tmp.join(format!("f{i:02}")), "x\n").unwrap();
+    }
+    s.push_from(&tmp, BRANCH, "很多");
+    let mut old = pr.clone();
+    old.others = Some(vec![OtherCommit {
+        sha: first,
+        title: "改名".into(),
+        seen: false,
+        files: Vec::new(),
+        cut: false,
+    }]);
+    sh_git(&s.control(1), &["fetch", "-q", "origin", BRANCH]);
+    let (reason, pr) = taken(taking(&s, "wait-ci", &old, false));
+    let list = pr.others.unwrap();
+    assert_eq!(list[0].files, ["a b.txt", "run.sh", "新 的.sh"]);
+    assert_eq!((list[1].files.len(), list[2].files.len()), (0, 20));
+    assert_eq!((list[0].cut, list[2].cut), (false, true));
+    assert_eq!(reason.lines().count(), 1, "{reason}");
+    for want in [
+        "多了 3 個",
+        "改到：a b.txt、run.sh、新 的.sh、f00",
+        "、f16，還有沒列出的。",
+        "其中 1 個是合併",
+    ] {
+        assert!(reason.contains(want), "少了「{want}」：{reason}");
     }
 }

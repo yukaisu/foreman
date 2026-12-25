@@ -754,6 +754,64 @@ fn a_killed_rerun_is_put_back_from_any_step() {
     r.goes_on("記號被測試刪掉");
 }
 
+/// 合併那格重跑檢查時別人推了一個，測試又留下「等檢查做到一半」的記號：跑完停下、被砍之後直接到等檢查、
+/// 被砍又連重跑的記號都不見（再按重試、直接到等檢查各一次），四種之後等檢查那格都照樣把那個提交收進來重審，不會從清單上消失。
+#[test]
+fn others_commit_pushed_during_a_rerun_is_still_taken_in() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum End {
+        Stopped,
+        Killed,
+        KilledNoNote,
+        KilledNoNoteToWait,
+    }
+    use End::*;
+    let taking = |r: &mut Rig, gate: &str| {
+        let mut o = r.d.order(gate, false);
+        o.workspace.as_mut().unwrap().take_in = true;
+        o
+    };
+    each(
+        &[Stopped, Killed, KilledNoNote, KilledNoNoteToWait],
+        |end| moved(&format!("others-{end:?}")),
+        |end, r| {
+            r.plan(&[&format!(
+                "git fetch -q origin {BRANCH}; git update-ref refs/foreman/handing FETCH_HEAD; rep 0"
+            )]);
+            let order = taking(r, "merge");
+            let done = r.act_with(&order, &mut |r, m| match m {
+                "checks:reset" => {
+                    r.d.site.push_other(BRANCH, "other.txt");
+                    Ok(())
+                }
+                "checks:first" if *end != Stopped => Err("被砍了".to_string()),
+                _ => Ok(()),
+            });
+            assert_eq!(done.is_err(), *end != Stopped, "{end:?}：{done:?}");
+            if *end != Stopped {
+                // 用回錯當被砍，跑完那段收尾還是會做；真的被砍來不及收，照那時的樣子放回去。
+                let c = r.control();
+                sh_git(&c, &["update-ref", "refs/foreman/handing", "FETCH_HEAD"]);
+            }
+            if matches!(end, KilledNoNote | KilledNoNoteToWait) {
+                std::fs::remove_file(r.control().join(".git").join(RERUN_FILE)).unwrap();
+            }
+            if *end == KilledNoNote {
+                let order = taking(r, "merge");
+                failed(r.act_with(&order, &mut |_, _| Ok(())).unwrap().outcome);
+            }
+            let order = taking(r, "wait-ci");
+            let ProgramOutcome::Failed { reason, pr } = r.d.site.gh_act(&order) else {
+                panic!("{end:?}：該收進來重審");
+            };
+            assert!(reason.contains("改到：other.txt。"), "{end:?}：{reason}");
+            let others = pr.unwrap().others.unwrap();
+            assert!(others.len() == 1 && !others[0].seen, "{end:?}：{others:?}");
+            assert_eq!(r.d.merges(), 0, "{end:?}");
+        },
+    );
+}
+
 /// 不該在這台電腦檢查的：腳本一次都沒跑、不合、不叫人自己去合一份沒檢查過的。
 #[test]
 fn what_must_not_run_here_never_runs() {

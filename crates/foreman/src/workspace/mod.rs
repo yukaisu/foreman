@@ -15,6 +15,11 @@
 //! - `refs/foreman/carried`：合併那格自己把主分支併進來做出的那個提交（沒衝突、AI 沒動手）；做過、還沒推被砍，重來認得出來。
 //! - `refs/foreman/merging`：等檢查或合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）把它當第二個上一個提交，存好才刪。
 //! - `refs/foreman/handing`：等檢查那格把衝突交給 AI 之前，這份原本在哪個提交；交到一半被砍，重來照它退回（`wait_conflict.rs`）。
+//! - `refs/foreman/collected`：取回那格最後一次過的時候在哪個提交，在它歷史裡的別人的提交都算審過（`github/others.rs`）。
+//!   推分支那格把沒推的壓成一顆時跟著換（`push.rs`）。
+//!   只有會收別人提交的表（`github::takes_in`）記；不會收的表在等檢查那格刪掉它。
+//! - `refs/foreman/taken`：最後一次收進別人的提交（含解衝突帶進來的）時，PR 在哪一版；推分支那格靠它認出「收進來又被拿掉」。
+//!   這兩個跟比對的起點一樣，跑檢查前後照原樣保住，原本沒有的跑完也沒有；`handing` 跑檢查時不該在，跑之前、之後都收掉。
 //! - `.git/foreman-rerun`（檔，不是 ref）：合併那格重跑檢查途中，原本在哪條分支的哪一版；被砍後照它換回（`engine/program/workspace/rerun_mark.rs`）。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
@@ -51,6 +56,10 @@ pub const REF_MERGING: &str = "refs/foreman/merging";
 
 /// 等檢查那格把衝突交給 AI 之前，控制程式那份原本在哪個提交（見檔頭）。
 pub const REF_HANDING: &str = "refs/foreman/handing";
+/// 取回那格最後一次過的時候，控制程式那份在哪個提交；只有會收別人提交的表才記（見檔頭）。
+pub const REF_COLLECTED: &str = "refs/foreman/collected";
+/// 最後一次收進別人推的提交時，收的是哪一版（推之前看它還在不在 PR）。
+pub const REF_TAKEN: &str = "refs/foreman/taken";
 
 /// 超過這個大小（位元組）的檔不帶走，取回那格算不過。50 MiB：GitHub 從這個大小開始警告、100 MiB 直接擋；
 /// 再大的多半是下載的資料、模型、編譯產物。跟第一版取回（`collect.rs` 的 `MAX_COPY_BYTES`）同一個數字。
@@ -276,11 +285,25 @@ pub fn delete_ref(control: &Path, name: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
+/// 同 `delete_ref`，給專案的測試碰得到的記號用：被換成指到別的 ref 時只刪記號自己，底下多出來的一層也清掉。
+pub fn drop_ref(control: &Path, name: &str) -> Result<(), String> {
+    clear_under(control, name)?;
+    Git::local(control)
+        .args(["update-ref", "--no-deref", "-d", name])
+        .run()
+        .map(|_| ())
+}
+
 /// 工作分支從跟主分支分岔那點起改了哪些路徑（相對於 repo；跟 `changed_lines` 同一個起點，刪掉、改名的兩邊都算）。
 pub fn changed_paths(control: &Path, main: &str) -> Result<Vec<String>, String> {
+    changed_paths_at(control, main, "HEAD")
+}
+
+/// 同 `changed_paths`，比的是 `tip` 那一版（別人推的、還沒收進來時用）。
+pub fn changed_paths_at(control: &Path, main: &str, tip: &str) -> Result<Vec<String>, String> {
     let out = Git::local(control)
         .args(["diff", "--name-only", "-z", "--no-renames"])
-        .arg(format!("{}...HEAD", main_ref(main)))
+        .arg(format!("{}...{tip}", main_ref(main)))
         .run()?;
     Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
 }

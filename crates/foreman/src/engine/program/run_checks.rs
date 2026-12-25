@@ -15,7 +15,8 @@
 //! 5. 第一次跑；有紅的就只重跑紅的（`FOREMAN_ONLY`）。挑了一部分而且過了，同一格接著跑全套。
 //! 6. 把腳本留在背景的程式全部收掉（`pen.rs`）；收不掉就停下，這次結果不算。不管第 5 步跑成什麼樣都收：
 //!    之後的核對、與 `cmd_program.rs` 比盯著的檔才作數。中間不收，第一次跑起的服務重跑時還用得到。
-//!    收光之後把比對的兩個起點（主分支上次抓到哪、工作分支從哪開始）寫回第 5 步之前的值：測試碰得到它們。
+//!    收光之後把比對的兩個起點（主分支上次抓到哪、工作分支從哪開始）、收別人提交的兩個記號（`collected`、`taken`）
+//!    寫回第 5 步之前的值，原本沒有的刪掉：測試碰得到它們。`handing` 只有等檢查那格做到一半才該在，跑之前、之後都收掉。
 //!    之後多寫一處跑專案測試的地方，也要走 `go`。
 //! 7. 核對 HEAD 還是第 4 步那顆、已追蹤的檔沒被改；不符算腳本起不來。
 //! 8. 判（`check_run::judge`），交回結果與回報。
@@ -44,8 +45,9 @@ use crate::engine::program::workspace::open::{NoMain, fetch_main_and_settle};
 use crate::worker::decoy;
 use crate::workspace::git::clear_locks;
 use crate::workspace::{
-    MAIN_SCRIPT, REF_BASE, changed_paths, clear_under, file_at, git_dir, head, main_ref, pin,
-    read_ref, remove_tree, reset_tracked, tracked_changes,
+    MAIN_SCRIPT, REF_BASE, REF_COLLECTED, REF_HANDING, REF_TAKEN, changed_paths, clear_under,
+    drop_ref, file_at, git_dir, head, main_ref, pin, read_ref, remove_tree, reset_tracked,
+    tracked_changes,
 };
 use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
 use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
@@ -203,6 +205,8 @@ fn go(
     let placed = put_script(control, dir, script, mark)?;
     let tested = head(control)?;
     mark("checks:reset")?;
+    // 走到這裡都取回過了，它本來就不在；在的話是上一次跑到一半被砍留下的，照原樣保住會讓等檢查那格退錯地方。
+    drop_ref(control, REF_HANDING)?;
     let marks = marks(control, order)?;
     let mut runner = Runner::new(order, &placed, control, dir)?;
     runner.until = until;
@@ -213,8 +217,13 @@ fn go(
     // 測試留下的鎖檔、記號底下多的一層會讓它寫不進去，先清掉。
     clear_locks(&git_dir(control))?;
     for (name, at) in &marks {
-        clear_under(control, name)?;
-        pin(control, name, at)?;
+        match at {
+            Some(at) => {
+                clear_under(control, name)?;
+                pin(control, name, at)?;
+            }
+            None => drop_ref(control, name)?,
+        }
     }
     Ok(Ran {
         rounds: ran?,
@@ -223,8 +232,8 @@ fn go(
     })
 }
 
-/// 比對的兩個起點現在的值（還沒有的不列）。
-fn marks(control: &Path, order: &ProgramOrder) -> Result<Vec<(String, String)>, String> {
+/// 比對的兩個起點現在的值（還沒有的不列），與收別人的提交用的三個記號現在的值（還沒有的是 `None`：跑完也不該有）。
+fn marks(control: &Path, order: &ProgramOrder) -> Result<Vec<(String, Option<String>)>, String> {
     let main = order
         .workspace
         .as_ref()
@@ -232,8 +241,11 @@ fn marks(control: &Path, order: &ProgramOrder) -> Result<Vec<(String, String)>, 
     let mut out = Vec::new();
     for name in main.into_iter().chain([REF_BASE.to_string()]) {
         if let Some(at) = read_ref(control, &name)? {
-            out.push((name, at));
+            out.push((name, Some(at)));
         }
+    }
+    for name in [REF_COLLECTED, REF_TAKEN, REF_HANDING] {
+        out.push((name.to_string(), read_ref(control, name)?));
     }
     Ok(out)
 }

@@ -77,6 +77,8 @@ fn order() -> ProgramOrder {
                 head: "abc123".to_string(),
             }),
             staging: Some(PathBuf::from("/out/.foreman-staging")),
+            take_in: false,
+            no_judging: false,
             github: Some(OrderGithub {
                 repo: "o/demo".to_string(),
                 fake: Some(PathBuf::from("/d/foreman.db-github.json")),

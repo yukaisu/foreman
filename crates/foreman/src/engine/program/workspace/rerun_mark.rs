@@ -4,13 +4,17 @@
 //! 跑到一半被砍時沒人換，記號留著。之後不一定回到合併那格（按〔送回去修〕、換步驟表版本），所以開分支、等檢查、取回、合併
 //! 四格開頭都叫 `undo_killed`，拿掉任一處 `tests/github_rerun.rs` 的「從別格接著走」會紅。
 //!
+//! 記號在＝那次跑到一半：這時不會有等檢查那格做到一半的 `refs/foreman/handing`，一起收掉，不然那格會照它退錯地方。
+//!
 //! 記號是測試碰得到的檔：不見、內容不對、分支名不合格、那個提交不存在，一律當沒有它，不出錯。這時那份可能還切在別條，
 //! 靠推分支、等檢查、取回、合併各自認分支（`not_on_work_branch`）停下。開分支不認：那時走到它，AI 那份會換成別條的內容，
 //! 舊的那份改名留著；要換版本、被中斷、記號不見三件同時發生，不處理。
 
 use super::branch::PREFIX;
 use crate::workspace::git::{Git, clear_locks};
-use crate::workspace::{REF_AI_HEAD, branch, git_dir, head, read_ref, remove_tree};
+use crate::workspace::{
+    REF_AI_HEAD, REF_HANDING, branch, drop_ref, git_dir, head, read_ref, remove_tree,
+};
 use std::path::Path;
 
 /// 記號的檔名（控制程式那份的 `.git/` 底下）：工作分支、那一版、那時的 `REF_AI_HEAD`，各一行。
@@ -35,7 +39,11 @@ pub fn clear(control: &Path) -> Result<(), String> {
 pub fn undo_killed(control: &Path) -> Result<(), String> {
     let note = git_dir(control).join(RERUN_FILE);
     // 只讀一般的檔：被換成管道時，讀會一直等下去。
-    let plain = std::fs::symlink_metadata(&note).is_ok_and(|m| m.is_file());
+    let there = std::fs::symlink_metadata(&note);
+    if there.is_ok() {
+        drop_ref(control, REF_HANDING)?;
+    }
+    let plain = there.is_ok_and(|m| m.is_file());
     let Some(text) = plain.then(|| std::fs::read_to_string(&note).ok()).flatten() else {
         return clear(control);
     };

@@ -93,6 +93,62 @@ fn the_redteam_table_is_switched_on_and_never_sends_work_back_by_itself() {
     }
 }
 
+/// 兩份正式的表都收別人推的提交，亂來那份不收；少了一定會重審的任何一樣就不收，不然收進來就沒人審。
+#[test]
+fn only_tables_that_always_review_again_take_in_other_peoples_commits() {
+    use foreman::engine::program::github::takes_in;
+    assert!(!takes_in(&table_at("tables/redteam.toml")));
+    for path in ["tables/code-change.toml", "tables/small-fix.toml"] {
+        let real = table_at(path);
+        assert!(takes_in(&real), "{path}");
+        let without = |change: &dyn Fn(&mut Table)| {
+            let mut t = real.clone();
+            change(&mut t);
+            assert!(!takes_in(&t), "{path}");
+        };
+        let when = real.steps.iter().find(|s| !s.when.is_empty()).unwrap();
+        let when = when.when.clone();
+        let back = |t: &mut Table, id: &str, to: Option<&str>| {
+            let i = at(t, id);
+            let Body::Program { on_fail, .. } = &mut t.steps[i].body else {
+                panic!("{id} 不是程式格子");
+            };
+            match to {
+                Some(to) => on_fail.as_mut().unwrap().back_to = to.to_string(),
+                None => *on_fail = None,
+            }
+        };
+        without(&|t| {
+            let i = at(t, "code-review");
+            t.steps[i].when = when.clone()
+        });
+        without(&|t| {
+            let i = at(t, "collect");
+            t.steps[i].when = when.clone()
+        });
+        without(&|t| {
+            let i = at(t, "code-review");
+            drop(t.steps.remove(i))
+        });
+        without(&|t| back(t, "wait-ci", None));
+        without(&|t| back(t, "wait-ci", Some("push")));
+        for id in ["wait-ci", "merge"] {
+            without(&|t| {
+                let i = at(t, id);
+                if let Body::Program { on_conflict, .. } = &mut t.steps[i].body {
+                    on_conflict.as_mut().unwrap().back_to = "open-pr".to_string();
+                }
+            });
+        }
+        without(&|t| back(t, "merge", None));
+        without(&|t| back(t, "merge", Some("approve-merge")));
+        without(&|t| {
+            let s = t.steps[at(t, "wait-ci")].clone();
+            t.steps.push(s)
+        });
+    }
+}
+
 /// 討論與量測、寫文件：查得過、格子順序一樣、沒有程式格子（不開資料夾、不推、不合），退回的是第一格、同一段對話；
 /// 只有討論標進度段（畫面靠它分兩種的字）；三份提示詞都有「交什麼」、都叫 AI 改檔清單給空的。
 #[test]

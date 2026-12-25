@@ -2192,7 +2192,8 @@ fn through_gets_out_after_main_moved() {
     let news = ("src/lib.rs", "pub fn a() { 主分支改的; }\n");
     let (job, first, _) = put_back_while_merging(&mut r, Some(news));
     let (step, why) = r.stopped(job);
-    assert!(step == "wait-ci" && why.contains("對不上"), "{step}：{why}");
+    let want = "退回較早的一版，又跟主分支衝突。按〔送回去修〕";
+    assert!(step == "wait-ci" && why.contains(want), "{step}：{why}");
     let reply = r.press(job, "B77", serde_json::json!({"text": "要最新的那一版"}));
     assert_eq!(reply["ok"], true, "{reply}");
     r.until_gate(job, "after");

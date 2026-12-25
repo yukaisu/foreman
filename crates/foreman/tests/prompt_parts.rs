@@ -881,6 +881,9 @@ fn the_changes_and_given_sections_follow_the_order() {
         assert!(!before.contains(not), "沒帶不印：{before}");
     }
     let pr = |state: &str| OrderChangesPr {
+        others: 0,
+        other_files: Vec::new(),
+        other_cut: false,
         number: 4,
         url: "https://github.com/o/r/pull/4".to_string(),
         state: state.to_string(),
@@ -970,6 +973,42 @@ fn the_changes_and_given_sections_follow_the_order() {
         text.find("## 這個 repo 的 CLAUDE.md").unwrap(),
     );
     assert!(c < g && g < notes, "{text}");
+}
+
+/// PR 裡有別人推的提交：「這次的改動」多一句，講幾個、改到哪些檔、多做的事怎麼報；只有合併提交時不印空的；沒有時一個字都不多。
+#[test]
+fn the_changes_section_says_which_files_someone_else_pushed() {
+    use foreman::worker::message::{OrderChanges, OrderChangesPr};
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    o.brief = Some(serde_json::from_value(serde_json::json!({"title": "加搜尋"})).unwrap());
+    let mut text = |others: usize, files: &[&str], other_cut: bool| {
+        let pr = OrderChangesPr {
+            number: 4,
+            url: "u".to_string(),
+            state: "checking".to_string(),
+            others,
+            other_cut,
+            other_files: files.iter().map(|f| (*f).to_string()).collect(),
+        };
+        let main = "main".to_string();
+        o.brief.as_mut().unwrap().changes = Some(OrderChanges { main, pr: Some(pr) });
+        prompt_text(&o)
+    };
+    assert!(!text(0, &[], false).contains("不是這件工作的 AI"));
+    has(
+        &text(2, &["a.txt", "b.txt"], false),
+        &[
+            "還沒合併。\n裡面有 2 個提交不是這件工作的 AI 推的，改到：a.txt、b.txt。一樣逐行審",
+            "不列成問題、不因此填不過，只寫進「合併前要不要先給使用者看」那句",
+        ],
+    );
+    let merges = text(1, &[], false);
+    has(
+        &text(1, &["a.txt"], true),
+        &["改到：a.txt，還有沒列出的。", "檔沒列完"],
+    );
+    has(&merges, &["推的，列不出改到哪些檔（合併提交或空的提交）。"]);
+    assert!(!merges.contains("改到：。"), "{merges}");
 }
 
 /// 「不歸你做的事」：控制程式組的派工單每格都印（在提示詞後面、這件工作前面）；舊版控制程式寫的派工單（沒有這欄）讀成要印；

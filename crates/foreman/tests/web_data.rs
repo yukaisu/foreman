@@ -1581,3 +1581,18 @@ fn a_stopped_job_says_the_real_reason_and_where_retry_goes() {
     // 面板的完成條件還帶著上一輪的「看不出來」，要說得出那不是這次判的。
     assert_eq!(judged_now(&w, "cant_tell"), json!(false));
 }
+
+/// 別人推的提交在資料檔裡多記的欄位不送到網頁：格式說明寫的只有 `sha`、`title`。
+#[test]
+fn others_only_carry_sha_and_title() {
+    let w = World::full("web-data-others");
+    let id = w.ids["merge"];
+    w.exec(
+        r#"UPDATE prs SET others = '[{"sha":"f0","title":"別人推的","seen":true,"files":["a.txt"]},{"sha":"f1","title":"舊的"}]' WHERE job_id = ?1"#,
+        [id],
+    );
+    assert_eq!(
+        job(&home(&w), id)["pr"]["others"],
+        json!([{"sha": "f0", "title": "別人推的"}, {"sha": "f1", "title": "舊的"}])
+    );
+}

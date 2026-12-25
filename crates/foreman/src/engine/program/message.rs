@@ -107,6 +107,12 @@ pub struct FlakyBefore {
 /// 碰程式碼的動作要知道的（`engine/program/workspace/`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderWorkspace {
+    /// 這份步驟表收不收別人推的提交（`github::takes_in`）。沒寫（舊的派工單）當不收，照舊列在合併卡上。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_in: bool,
+    /// 這份步驟表不能改 `.github/` 與登記的檢查腳本（有 `ask = "outside"` 那一關）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_judging: bool,
     /// 登記的專案（repo 在哪、遠端、主分支）。
     pub project: Project,
     /// AI 那份。

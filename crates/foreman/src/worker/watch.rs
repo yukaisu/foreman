@@ -1771,6 +1771,18 @@ impl<V: Services> Watcher<V> {
                 number: p.number,
                 url: p.url,
                 state: p.state,
+                others: p.others.as_ref().map_or(0, Vec::len),
+                // 有一個沒列完就算：別的提交剛好補齊時也這樣說，寧可少報，不把別人改的算成這件的 AI 多做的。
+                other_cut: p.others.iter().flatten().any(|c| c.cut),
+                other_files: {
+                    let mut files: Vec<String> = Vec::new();
+                    for f in p.others.iter().flatten().flat_map(|c| &c.files) {
+                        if !files.contains(f) {
+                            files.push(f.clone());
+                        }
+                    }
+                    files
+                },
             });
         Ok(OrderChanges { main, pr })
     }
@@ -1901,6 +1913,11 @@ impl<V: Services> Watcher<V> {
         }
         let workspace = if NEEDS_WORKSPACE.contains(&action.as_str()) {
             let mut ws = self.workspace_part(job, &r.row.project, &r.row.title)?;
+            ws.take_in = github::takes_in(table);
+            ws.no_judging = table
+                .steps
+                .iter()
+                .any(|s| matches!(&s.body, Body::Gate { ask: Some(a), .. } if a == "outside"));
             if github::ACTIONS.contains(&action.as_str()) {
                 let changed = match r.row.job.facts.get(CHANGED_LINES) {
                     Some(Value::Int(n)) => Some(*n),
@@ -2040,6 +2057,8 @@ impl<V: Services> Watcher<V> {
             pr,
             staging: self.staging_root(job)?,
             github: None,
+            take_in: false,
+            no_judging: false,
         })
     }
 
@@ -2758,6 +2777,8 @@ impl<V: Services> Watcher<V> {
                 pr: None,
                 staging: self.staging_root(t.job)?,
                 github: None,
+                take_in: false,
+                no_judging: false,
             }
         } else {
             self.workspace_part(t.job, &t.project, &t.title)?

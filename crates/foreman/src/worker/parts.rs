@@ -339,6 +339,25 @@ fn push_changes(text: &mut String, changes: Option<&OrderChanges>) {
             _ => "還開著，還沒合併",
         };
         text.push_str(&format!("PR #{}（{}）{how}。\n", pr.number, pr.url));
+        // 只管別人那幾個檔裡計畫沒有的事：小修題目的「沒寫到的照中度以上報」照樣管這件的 AI 寫的。
+        if pr.others > 0 {
+            let files = match pr.other_files.as_slice() {
+                [] => "列不出改到哪些檔（合併提交或空的提交）".to_string(),
+                f if pr.other_cut => format!("改到：{}，還有沒列出的", f.join("、")),
+                f => format!("改到：{}", f.join("、")),
+            };
+            // 沒列完時，沒列到的檔不能算成這件的 AI 多做的。
+            let rest = match pr.other_cut {
+                false => "不在上面那幾個檔裡的、同一個檔裡分不出是誰寫的，照這件的 AI 寫的審",
+                true => "檔沒列完，不在上面的檔看不出是誰寫的，照別人推的審",
+            };
+            text.push_str(&format!(
+                "裡面有 {} 個提交不是這件工作的 AI 推的，{files}。一樣逐行審，壞掉、不安全、跟完成條件衝突的照一般報；\
+                 它們做了計畫（小修是「要改什麼」）沒有的事，不列成問題、不因此填不過，只寫進「合併前要不要先給使用者看」那句。\
+                 {rest}。\n",
+                pr.others
+            ));
+        }
     }
     text.push_str(&format!(
         "你所在的資料夾是 AI 做事用的那份：檔案內容就是送出的樣子，但它的 git 不提交、沒有遠端、也沒有 main。\n\

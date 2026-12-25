@@ -15,6 +15,7 @@
 mod workspace_common;
 
 use foreman::engine::program::message::{PrSaid, ProgramOutcome};
+use foreman::store::OtherCommit;
 use foreman::workspace::{REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, read_ref};
 use std::cell::Cell;
 use workspace_common::{
@@ -650,4 +651,58 @@ fn crash_then_stopped_then_sent_back_stops_at_the_push() {
         "{o:?}"
     );
     assert_eq!(s.remote_branch(BRANCH), Some(other));
+}
+
+/// 等檢查那格收別人的提交（會收的表），每個小步驟各砍一次、重來：都照樣交回重審，清單還在、AI 那份看得到；取回過之後才算審過。
+/// 資料檔記的是舊的一版（等檢查時才看到）與已經是新的一版（合併那格退回來的）各走一輪。
+#[test]
+fn crash_while_taking_in_is_still_reviewed() {
+    // 回砍到了沒；`k` 是第幾個小步驟。
+    let go = |moved: bool, k: usize| {
+        let tag = format!("{moved}-{k}");
+        let (s, mut pr) = opened(&format!("ghc-take-{tag}"));
+        let other = s.push_other(BRANCH, "a.txt");
+        if moved {
+            // 那格退回時清單一起交回，已經在資料檔裡。
+            pr.head = other.clone();
+            pr.others = Some(vec![OtherCommit {
+                sha: other.clone(),
+                title: "別人推的".into(),
+                seen: false,
+                files: Vec::new(),
+                cut: false,
+            }]);
+        }
+        let order = |run, action, pr: Option<PrSaid>| {
+            let mut o = s.gh_order(1, run, action, pr, &[]);
+            o.workspace.as_mut().unwrap().take_in = true;
+            o
+        };
+        let wait = order(6, "wait-ci", Some(pr));
+        let mut n = 0;
+        let first = act_with(&wait, &mut |m| {
+            n += 1;
+            if n == k {
+                Err(format!("砍在 {m}"))
+            } else {
+                Ok(())
+            }
+        });
+        let killed = first.is_err();
+        let end = first.unwrap_or_else(|_| s.gh_act(&wait));
+        let ProgramOutcome::Failed { pr: Some(p), .. } = &end else {
+            panic!("{tag}：該交回重審：{end:?}");
+        };
+        assert_eq!(listed(&end), std::slice::from_ref(&other), "{tag}");
+        assert!(!p.others.as_ref().unwrap()[0].seen, "{tag}：還沒審");
+        assert!(s.ai(1).join("a.txt").exists(), "{tag}");
+        assert_passed(s.gh_act(&order(9, "collect-changes", None)));
+        let p = pr_of(&s.gh_act(&order(10, "wait-ci", Some(kept(p)))));
+        assert!(p.latest && p.others.unwrap()[0].seen, "{tag}");
+        killed
+    };
+    for moved in [false, true] {
+        let steps = (1..).take_while(|k| go(moved, *k)).count();
+        assert!(steps > 6, "只砍到 {steps} 處");
+    }
 }

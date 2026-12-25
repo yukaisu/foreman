@@ -24,6 +24,7 @@ mod no_machine;
 pub mod open_pr;
 pub mod others;
 pub mod push;
+mod take_in;
 pub mod title;
 pub mod trouble;
 pub mod wait_ci;
@@ -75,6 +76,58 @@ pub fn needs_merge_press(status: &Status, table: Option<&Table>, pr: Option<&str
     reason.starts_with(NOT_PRESSED)
         && matches!(body, Some(Body::Program { action, .. }) if action == MERGE)
         && pr == Some(MERGEABLE)
+}
+
+/// 這份表收不收別人推的提交（派工單的 `take_in`，取回與 GitHub 那四格問的都是它）：收進來之後一定有路回去重審才收。
+/// 全部成立才是真：
+/// - 剛好一格 `wait-ci`、後面剛好一格 `merge`，兩格都寫了 `on_fail`，`merge` 退到的不晚於 `wait-ci`；
+/// - `wait-ci` 退到的那格到它之間，先有一格 `collect-changes`、後面再有一格交 `review` 的 AI，兩格都沒寫 `when`（一定會走到）；
+/// - 那兩格有寫 `on_conflict` 的，也退到取回那格或更前面。
+///
+/// 不成立的照舊：只列在合併卡上。`tests/table_real.rs` 守正式的表是哪一種。
+pub fn takes_in(table: &Table) -> bool {
+    let at = |id: &str| table.steps.iter().position(|s| s.id == id);
+    let action = |i: usize, name: &str| {
+        let s = &table.steps[i];
+        s.when.is_empty() && matches!(&s.body, Body::Program { action, .. } if action == name)
+    };
+    let review = |i: usize| {
+        let s = &table.steps[i];
+        s.when.is_empty()
+            && matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == "review"))
+    };
+    let back = |i: usize| match &table.steps[i].body {
+        Body::Program {
+            on_fail: Some(b), ..
+        } => at(&b.back_to),
+        _ => None,
+    };
+    let all = |name: &str| -> Vec<usize> {
+        (0..table.steps.len())
+            .filter(
+                |i| matches!(&table.steps[*i].body, Body::Program { action, .. } if action == name),
+            )
+            .collect()
+    };
+    let (waits, merges) = (all(WAIT_CI), all(MERGE));
+    let ([w], [m]) = (waits.as_slice(), merges.as_slice()) else {
+        return false;
+    };
+    let (Some(from), Some(m_from)) = (back(*w), back(*m)) else {
+        return false;
+    };
+    let Some(c) = (from..*w).find(|i| action(*i, "collect-changes")) else {
+        return false;
+    };
+    // 別人的提交也會跟著解衝突進來：衝突退到取回之後，就沒有取回與重審。
+    let conflict = |i: usize| match &table.steps[i].body {
+        Body::Program {
+            on_conflict: Some(b),
+            ..
+        } => at(&b.back_to).is_some_and(|to| to <= c),
+        _ => true,
+    };
+    m_from <= *w && w < m && (c..*w).any(review) && conflict(*w) && conflict(*m)
 }
 
 /// 合併那一關（`ask = "merge"` 的關卡）是不是在第 `step` 格。
