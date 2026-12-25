@@ -72,6 +72,7 @@ fn an_order() -> Order {
         rules_note: true,
         check_first: false,
         watch: None,
+        pr_title: None,
     }
 }
 

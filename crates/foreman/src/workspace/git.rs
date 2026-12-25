@@ -102,6 +102,7 @@ const FAKE_REMOTE: &[&str] = &[
     "update-ref",
     "merge-base",
     "cat-file",
+    "log",
 ];
 
 /// 不看任何 `.gitattributes` 時讀屬性的地方：git 內建的空樹。

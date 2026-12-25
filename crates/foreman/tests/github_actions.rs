@@ -889,7 +889,13 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
 fn every_closing_word_and_mention_is_wrapped() {
     assert_eq!(CLOSING_WORDS.len(), 9);
     for w in CLOSING_WORDS {
-        for target in ["#12", "o/r#12", "https://github.com/o/r/issues/12"] {
+        for target in [
+            "#12",
+            "GH-12",
+            "gh-12",
+            "o/r#12",
+            "https://github.com/o/r/issues/12",
+        ] {
             for word in [w.to_string(), w.to_uppercase(), format!("{w}:")] {
                 let text = format!("這次 {word} {target} 了");
                 assert_eq!(quote(&text), format!("這次 `{word} {target}` 了"), "{text}");
@@ -897,9 +903,58 @@ fn every_closing_word_and_mention_is_wrapped() {
         }
     }
     assert_eq!(quote("fix #1, fixes #2"), "`fix #1`, `fixes #2`");
+    // 冒號後面沒空格、`http://` 的網址：GitHub 認不認沒證實，寧可多包。
+    assert_eq!(quote("Closes:GH-1"), "`Closes:GH-1`");
+    // 斜體、冒號前面有空白：真的 GitHub 照樣關單、通知人。
+    assert_eq!(quote("_Closes #1_"), "_`Closes #1`_");
+    assert_eq!(quote("_@boss 看_"), "_`@boss` 看_");
+    assert_eq!(quote("Closes : #1"), "`Closes : #1`");
+    // 連結看的是網址，中括號裡寫什麼都會關單：整個連結一起包。不成連結的包到右中括號或數字。
+    for link in [
+        "[文件](https://github.com/o/r/issues/1)",
+        "[看 [這張]](https://github.com/o/r/issues/1)",
+        "[#1](x)",
+        "[[#1]](x)",
+    ] {
+        let text = format!("Closes {link} 了");
+        assert_eq!(quote(&text), format!("`Closes {link}` 了"));
+    }
+    // 關鍵字後面沒空格就接連結：寧可多包。
+    assert_eq!(quote("Closes[#1](x)"), "`Closes[#1](x)`");
+    let same = "Closes [文件](https://github.com/o/r/wiki)";
+    assert_eq!(quote(same), same);
+    // 很多個 `[` 也不會把堆疊用完。
+    let many = format!("Closes {}#1", "[".repeat(100_000));
+    assert_eq!(quote(&many), format!("`{many}`"));
+    assert_eq!(
+        quote("Closes [#1](https://github.com/o/r/issues/1) 了"),
+        "`Closes [#1](https://github.com/o/r/issues/1)` 了"
+    );
+    assert_eq!(quote("Closes [#1] (x)"), "`Closes [#1]` (x)");
+    assert_eq!(quote("Closes [#1](x\ny)"), "`Closes [#1]`(x\ny)");
+    assert_eq!(quote("Closes [#1](x\ry)"), "`Closes [#1]`(x\ry)");
+    assert_eq!(quote("Closes [文件](x)"), "Closes [文件](x)");
+    // 包完一段，緊接的 `@名字` 會變成真的通知：一起包。
+    assert_eq!(quote("@vue/core@latest"), "`@vue/core` `@latest`");
+    // 緊貼反斜線：空一格，不然反引號變成普通的字。
+    assert_eq!(quote("\\Closes #1"), "\\ `Closes #1`");
+    // 全形空白：GitHub 認不認沒證實，寧可多包。換行不認。
+    assert_eq!(quote("Closes\u{3000}#1"), "`Closes\u{3000}#1`");
+    assert_eq!(quote("Closes\n: #1"), "Closes\n: #1");
+    assert_eq!(quote("Closes\r: #1"), "Closes\r: #1");
+    assert_eq!(
+        quote("fix http://github.com/o/r/issues/1"),
+        "`fix http://github.com/o/r/issues/1`"
+    );
     // 後面直接接標點：GitHub 照樣認得，只包到數字為止。
     for w in CLOSING_WORDS {
-        for target in ["#12", "o/r#12", "https://github.com/o/r/issues/12"] {
+        for target in [
+            "#12",
+            "GH-12",
+            "gh-12",
+            "o/r#12",
+            "https://github.com/o/r/issues/12",
+        ] {
             for p in [".", ";", "!", "?", ":", "。"] {
                 let text = format!("{w} {target}{p}");
                 assert_eq!(quote(&text), format!("`{w} {target}`{p}"), "{text}");
@@ -955,6 +1010,8 @@ fn every_closing_word_and_mention_is_wrapped() {
         "fix the bug",
         "`fixes #3`",
         "closes 3",
+        "fix GH-",
+        "見 GH-3",
     ] {
         assert_eq!(quote(same), same);
     }

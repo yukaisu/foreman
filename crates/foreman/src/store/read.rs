@@ -49,7 +49,8 @@ pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ende
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
-     started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why";
+     started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why, \
+     issue";
 
 const UPGRADE_COLUMNS: &str =
     "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
@@ -610,7 +611,7 @@ impl Reader {
     /// 登記的專案；沒登記回 `None`。
     pub fn project(&self, name: &str) -> Result<Option<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons FROM projects WHERE name = ?1",
+            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title FROM projects WHERE name = ?1",
         )?;
         let mut rows = stmt.query_map([name], project_row)?;
         Ok(rows.next().transpose()?)
@@ -619,7 +620,7 @@ impl Reader {
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons FROM projects ORDER BY name",
+            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title FROM projects ORDER BY name",
         )?;
         let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
@@ -628,14 +629,14 @@ impl Reader {
     /// 有遠端、有工作合進去過的專案：最晚那次合併的時間、`local_repo` 提醒開著沒有。照名字排。
     pub fn merged_projects(&self) -> Result<Vec<(Project, Millis, bool)>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, max(r.updated_at),
+            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, max(r.updated_at),
                EXISTS (SELECT 1 FROM alerts a WHERE a.kind = ?1 AND a.subject = p.name AND a.cleared_at IS NULL)
              FROM projects p JOIN jobs j ON j.project = p.name JOIN prs r ON r.job_id = j.id AND r.state = 'merged'
              WHERE p.remote IS NOT NULL GROUP BY p.name ORDER BY p.name",
         )?;
         let rows = stmt
             .query_map([super::ALERT_LOCAL_REPO], |r| {
-                Ok((project_row(r)?, r.get(8)?, r.get(9)?))
+                Ok((project_row(r)?, r.get(9)?, r.get(10)?))
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
@@ -891,20 +892,24 @@ impl Reader {
             })?
             .collect::<Result<_, _>>()?;
         let deleted = self.deleted_tests(job, None)?;
-        let ai_text = self
+        Ok(PrBodyFacts {
+            changed_lines: None,
+            checks,
+            deleted,
+            ai_text: self.pr_text(job)?,
+        })
+    }
+
+    /// AI 最新一份 PR 說明；還沒交過是 `None`。
+    pub fn pr_text(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self
             .conn
             .query_row(
                 "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'pr' ORDER BY run DESC LIMIT 1",
                 [job],
                 |r| r.get(0),
             )
-            .optional()?;
-        Ok(PrBodyFacts {
-            changed_lines: None,
-            checks,
-            deleted,
-            ai_text,
-        })
+            .optional()?)
     }
 
     /// 每一次 AI 說刪掉的測試（測試名, 理由），照執行編號；同一個測試說過幾次就有幾筆。
@@ -1446,6 +1451,18 @@ impl Reader {
         raws.into_iter().map(|raw| self.read_one(raw)).collect()
     }
 
+    /// 這個專案還沒合併、帶著工作單號碼的工作：（編號, 單號），照編號排。專案換到別的 repo 時提醒用。
+    pub fn open_issues(&self, project: &str) -> Result<Vec<(JobId, i64)>, StoreError> {
+        let sql = format!(
+            "SELECT id, issue FROM jobs WHERE project = ?1 AND issue IS NOT NULL AND {} AND NOT {} ORDER BY id",
+            child_open("status"),
+            wrapping("jobs")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// 表名是 `name`、用的那份沒登記成任何一版（發布之前開的）、還沒結束的工作件數（給 `table diff` 另列一行）。
     /// 凍結內容讀不回來的不算（認不出表名）。
     pub fn unregistered(&self, name: &str) -> Result<i64, StoreError> {
@@ -1474,7 +1491,7 @@ impl Reader {
     /// 一件讀不出來只標那一件。
     pub fn old_unfinished(&self, name: &str, keep: &[i64]) -> Result<Vec<(i64, Read)>, StoreError> {
         let sql = format!(
-            "SELECT {}, v.version FROM jobs j \
+            "SELECT {}, v.version AS table_version FROM jobs j \
              JOIN table_versions v ON v.fingerprint = j.fingerprint AND v.name = ?1 \
              WHERE {} ORDER BY j.id",
             JOB_COLUMNS
@@ -1486,7 +1503,10 @@ impl Reader {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let raws = stmt
-            .query_map([name], |r| Ok((r.get::<_, i64>(24)?, raw_row(r)?)))?
+            .query_map([name], |r| {
+                // 照欄名讀：版號接在 `JOB_COLUMNS` 後面，寫欄號的話那邊加一欄就讀錯。
+                Ok((r.get::<_, i64>("table_version")?, raw_row(r)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter()
             .filter(|(v, _)| !keep.contains(v))
@@ -1717,6 +1737,7 @@ impl Reader {
             purpose: raw.purpose.clone(),
             about: raw.about.clone(),
             risk_why: raw.risk_why.clone(),
+            issue: raw.issue,
         };
         // 判等你不讀回表：做完、取消的不會再等你，讀回壞掉的表只會讓早就收掉的工作一起冒出讀不出來。
         // 做完的只為進度格另讀一次，讀壞了進度格空著、那件照樣讀得出來；讀了也不放進 `table`
@@ -2114,6 +2135,7 @@ struct RawRow {
     purpose: Option<String>,
     about: Option<String>,
     risk_why: Option<String>,
+    issue: Option<i64>,
 }
 
 impl RawRow {
@@ -2142,6 +2164,7 @@ impl RawRow {
             purpose: self.purpose,
             about: self.about,
             risk_why: self.risk_why,
+            issue: self.issue,
             error,
         }
     }
@@ -2174,6 +2197,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         purpose: r.get(21)?,
         about: r.get(22)?,
         risk_why: r.get(23)?,
+        issue: r.get(24)?,
     })
 }
 
@@ -2241,6 +2265,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         pick: json_cell(r, 5)?,
         ui_paths: json_cell(r, 6)?,
         lessons: r.get(7)?,
+        pr_title: r.get(8)?,
     })
 }
 

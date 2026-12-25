@@ -70,8 +70,8 @@ use super::lessons;
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
     OrderChangesPr, OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots,
-    Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat, read_finish,
-    read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
+    OrderTitle, Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat,
+    read_finish, read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -82,6 +82,7 @@ use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
+use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
     OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
@@ -118,7 +119,7 @@ use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, REVIEW, SHOTS, TAKE, lines_for,
+    HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, TAKE, lines_for,
     reviews,
 };
 use foreman_core::switch::passed_one_way;
@@ -1393,6 +1394,7 @@ impl<V: Services> Watcher<V> {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
             about: r.row.about.clone(),
+            issue: r.row.issue,
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             // 會改 AI 的資料夾：走到這裡時確定沒有舊工人活著。原檔讀不到不擋，題目與首頁都會說。
             lessons: self.lessons_for(&r.row.project, gives, &work)?,
@@ -1440,6 +1442,20 @@ impl<V: Services> Watcher<V> {
             } else {
                 None
             },
+        };
+        let pr_title = if gives.iter().any(|g| g == PR) {
+            let later = |e: StoreError| NoOrder::Later(e.to_string());
+            let project = self.reader.project(&r.row.project).map_err(later)?;
+            match project.as_ref().and_then(|p| title_rule(table, p)) {
+                None => None,
+                Some(rule) => Some(OrderTitle {
+                    rule: rule.to_string(),
+                    last: (self.reader.pr_text(job).map_err(later)?)
+                        .and_then(|t| title::take(&t).0),
+                }),
+            }
+        } else {
+            None
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
@@ -1532,6 +1548,7 @@ impl<V: Services> Watcher<V> {
             check_first: (self.reader.checks_first(job, table, step))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
             watch,
+            pr_title,
         })
     }
 
@@ -1858,11 +1875,15 @@ impl<V: Services> Watcher<V> {
                     Some(Value::Int(n)) => Some(*n),
                     _ => None,
                 };
-                let mut order = self.github_order(job, changed, action, &ws.project)?;
+                let mut order = self.github_order(job, changed, action, table, &ws.project)?;
                 if action == github::PUSH_BRANCH {
                     order.looked = r.row.job.looked.clone();
                     order.asks_ci =
                         (0..table.steps.len()).any(|k| ask_at(table, k) == Some(CI_FILES));
+                }
+                // 只有開 PR 那格寫進內文，別格不帶。
+                if action == github::OPEN_PR {
+                    order.issue = r.row.issue;
                 }
                 ws.github = Some(order);
             } else if action == CLEANUP
@@ -1871,7 +1892,7 @@ impl<V: Services> Watcher<V> {
                     || ws.pr.as_ref().is_some_and(|p| p.state == github::MERGED))
             {
                 // 走過合併那格（帶條件被跳過的不算）、或紀錄寫已合併：收尾刪東西之前自己再問一次 GitHub（`cleanup.rs` 檔頭）。
-                let mut order = match self.github_order(job, None, action, &ws.project) {
+                let mut order = match self.github_order(job, None, action, table, &ws.project) {
                     Ok(order) => order,
                     Err(NoOrder::Stop(why)) => {
                         return Err(NoOrder::Stop(cleanup::unseen(&why, "")));
@@ -1902,6 +1923,15 @@ impl<V: Services> Watcher<V> {
             (self.watch_for(job, &ai, !mine)).map_err(NoOrder::Later)?
         } else {
             None
+        };
+        // 標題不合格式的在收回改動時就退回，不等測試跑完。沒有 PR 說明的步驟表不查。
+        let said_title = match &workspace {
+            Some(ws) if action == COLLECT_CHANGES && title_rule(table, &ws.project).is_some() => {
+                (self.reader.pr_text(job))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+                    .map(|t| SaidTitle::of(&t))
+            }
+            _ => None,
         };
         let started_at = opened_at.unwrap_or(now);
         // 時限跟巡查判逾時同一個數（步驟表 `timeout_min`，沒寫用 `DEFAULT_PROGRAM_MIN`）：背景程式自己看得到還剩多久，
@@ -1938,6 +1968,7 @@ impl<V: Services> Watcher<V> {
             decoy: runs_checks(action)
                 .then(|| self.config.ai_env.get(super::decoy::ENV).map(PathBuf::from))
                 .flatten(),
+            said_title,
             dir: None,
         })
     }
@@ -2003,23 +2034,30 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// GitHub 那四格的派工單那一段：repo、叫真的還是假的、資料檔裡的 PR；開 PR 那格帶組好的內文（`changed_lines` 是取回算的行數），
+    /// GitHub 那四格與收尾刪東西那格的派工單那一段：repo、叫真的還是假的、資料檔裡的 PR；開 PR 那格帶組好的內文（`changed_lines` 是取回算的行數），
     /// 合併那格帶你同意的那幾版，等檢查與合併帶這台電腦最近一次整套檢查的結果。
     fn github_order(
         &self,
         job: JobId,
         changed_lines: Option<i64>,
         action: &str,
+        table: &Table,
         project: &Project,
     ) -> Result<OrderGithub, NoOrder> {
         let later = |e: StoreError| NoOrder::Later(e.to_string());
         let (repo, fake) = self.github_target(project)?;
-        let body = if action == github::OPEN_PR {
+        let (body, title) = if action == github::OPEN_PR {
             let mut facts = self.reader.pr_body_facts(job).map_err(later)?;
             facts.changed_lines = changed_lines;
-            Some(github::body::compose(&facts))
+            // 登記了格式：標題那行取走，內文用其餘的字組；沒寫標題給空字串，開 PR 那格會退回。
+            let title = title_rule(table, project).map(|_| {
+                let (title, rest) = title::take(facts.ai_text.as_deref().unwrap_or_default());
+                facts.ai_text = Some(rest);
+                title.unwrap_or_default()
+            });
+            (Some(github::body::compose(&facts)), title)
         } else {
-            None
+            (None, None)
         };
         let (approved, carried_allowed) = if action == github::MERGE {
             (
@@ -2039,6 +2077,8 @@ impl<V: Services> Watcher<V> {
             fake,
             pr: self.reader.pr_row(job).map_err(later)?,
             body,
+            title,
+            issue: None,
             approved,
             carried_allowed,
             looked: String::new(),
@@ -2679,6 +2719,7 @@ impl<V: Services> Watcher<V> {
                     pick: None,
                     ui_paths: None,
                     lessons: None,
+                    pr_title: None,
                 },
                 ai: places.ai(t.job),
                 control: places.control(t.job),
@@ -2698,6 +2739,8 @@ impl<V: Services> Watcher<V> {
                 fake,
                 pr: row,
                 body: None,
+                title: None,
+                issue: None,
                 approved: Vec::new(),
                 carried_allowed: false,
                 looked: String::new(),
@@ -2732,6 +2775,7 @@ impl<V: Services> Watcher<V> {
             outbound: self.config.outbound.clone(),
             watch: None,
             decoy: None,
+            said_title: None,
             dir: None,
         })
     }
@@ -3881,6 +3925,12 @@ struct Ticket {
     entry: u32,
 }
 
+/// 這件的 PR 標題要不要照專案的格式：登記了就要，沒登記回 `None`。題目、收回改動、開 PR 三處都問它，才不會一處要、一處不查。
+/// 試越權用的步驟表一律當沒登記：那份的收回改動沒寫退回哪裡，標題錯一次就會停，它也不是要驗標題。
+fn title_rule<'a>(table: &Table, project: &'a Project) -> Option<&'a str> {
+    project.pr_title.as_deref().filter(|_| !table.redteam)
+}
+
 /// 結果檔換成要送的事，與一起存的文字、短句、示意圖。檔裡寫的執行編號跟資料夾對不上：算沒做完。
 /// `order` 是同一個資料夾裡的派工單（讀不到是 `None`）：完成條件與逐條結果只轉派工單要求的，
 /// 多交的只留在結果檔給人查（交條件的格子才轉條件；逐條判的格子、而且派工單帶了鎖住的條件才轉逐條結果）。
@@ -4013,6 +4063,14 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         out.lines = (form.summary.lines().into_iter())
             .filter(|(name, _)| order.lines.contains(name) || kept.contains(&name.as_str()))
             .collect();
+        // 〔開始〕那張卡與首頁都印「你要的」這句：AI 漏寫單號由程式接上，不為了它請 AI 重交。
+        if let Some(n) = order.brief.as_ref().and_then(|b| b.issue)
+            && order.gives.iter().any(|g| g == DIRECTION)
+            && let Some((_, want)) = out.lines.iter_mut().find(|(name, _)| name == "want")
+            && let Some(said) = want.as_str()
+        {
+            *want = github::issue::name_it(said, n).into();
+        }
         if !form.deleted_tests.is_empty() {
             let deleted = serde_json::json!(form.deleted_tests);
             out.lines.push(("deleted_tests".to_string(), deleted));

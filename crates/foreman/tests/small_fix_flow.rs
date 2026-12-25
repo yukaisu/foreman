@@ -125,6 +125,7 @@ fn rig(name: &str, ui: Option<&[&str]>, ai: impl FnMut(&Order) -> Answer + 'stat
         checks: Some("./scripts/check.sh".to_string()),
         ui_paths: ui.map(|u| u.iter().map(|p| (*p).to_string()).collect()),
         lessons: None,
+        pr_title: None,
         ..r.site.project()
     };
     r.h.set_project(project, By::Cli).unwrap();

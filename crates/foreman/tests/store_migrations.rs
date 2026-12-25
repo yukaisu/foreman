@@ -185,6 +185,10 @@ const PINNED: &[(&str, &str)] = &[
         "035_project_lessons",
         "d4ddaf95982cd5442b44196dd86673b55757761329f483bc03e954b0d5052254",
     ),
+    (
+        "036_pr_title_and_issue",
+        "402583d64e10e88e55aab2396c0655eb634cdb30cbc5207b79d5cce0c54a6d68",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -287,6 +291,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (33, BUILT_V18),
     (34, BUILT_V18),
     (35, BUILT_V18),
+    (36, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1144,10 +1149,10 @@ fn a_newer_file_is_refused_and_left_alone() {
 /// 那條路由 `job_switch`、`job_upgrade` 兩支測試走；這裡只要每張表有一列，直接塞。
 /// 剩下的事三張表同樣直接塞，走程式的由 `store_leftovers` 走。
 const FILL_UNWRITTEN: &str = "
-UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令',
+UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1,
-  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md');
+  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional');
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);

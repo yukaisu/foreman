@@ -77,6 +77,7 @@ impl T {
             ui_paths: None,
             lessons: None,
             pick: None,
+            pr_title: None,
         };
         w.handle().set_project(project, By::Cli).unwrap();
         drop(w);

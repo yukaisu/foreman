@@ -28,4 +28,5 @@
 ----
      小的：`{foreman} job new small-fix --project {project} --title "改完有什麼不一樣" --about "要改什麼、為什麼" --now`
      比小修大的（超過 150 行、要他先看計畫）：`{foreman} job new code-change --project {project} --title "改完有什麼不一樣" --about "要改什麼、為什麼" --given touches_ui=<true 或 false> --given risk=high --now`
+     有對應的 GitHub 工作單就加 `--issue <號碼>`，合併後自動關；標題或說明只是提到單號、不用關，加 `--no-issue`。標題不要寫 `Fix #12` 這種字，GitHub 會照著關。
      不要自己直接改專案的檔。

@@ -100,6 +100,7 @@ fn a_job_ai_cannot_run_a_program_order() {
         outbound: None,
         watch: None,
         decoy: None,
+        said_title: None,
         dir: None,
     };
     foreman::engine::program::message::write_order(&dir, &order).unwrap();
