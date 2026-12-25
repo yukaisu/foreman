@@ -81,8 +81,8 @@ use crate::worker::run::now_ms;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_MERGING, delete_ref, git_dir, head, parents,
-    put_back, read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, delete_ref,
+    drop_ref, git_dir, head, parents, put_back, read_ref, set_ref, tree_of,
 };
 use foreman_core::check_report::{self, CheckReport};
 use foreman_core::check_run::{self, Round};
@@ -128,6 +128,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     }
     clear_locks(&git_dir(control))?;
     rerun_mark::undo_killed(control)?;
+    // 等檢查那格過了才走到這裡，它本來就不在；上一次重跑檢查被砍、連重跑的記號也不見時，留著會讓等檢查那格退錯地方。
+    drop_ref(control, REF_HANDING)?;
     let main = ctx.ws.project.branch.clone();
     let tip = format!("refs/remotes/origin/{main}");
     let seen = approved.first().cloned().unwrap_or_default();
@@ -979,6 +981,12 @@ pub(super) fn point_head(
                 short(&old),
                 short(at)
             )))));
+        }
+        // 取回那格記的一定在換過去之前的歷史裡。不在就不是它記的：刪掉、全部重審，不然剛收進來、沒審過的會算成審過。
+        if let Some(c) = read_ref(control, REF_COLLECTED)?
+            && !(have(control, &c)? && is_ancestor(control, &c, &old)?)
+        {
+            drop_ref(control, REF_COLLECTED)?;
         }
         Git::local(control)
             .args(["update-ref", "-m", "foreman merge", "HEAD", to, &old])

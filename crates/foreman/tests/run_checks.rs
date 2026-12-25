@@ -512,6 +512,54 @@ fn tests_that_move_the_marks_of_other_peoples_commits_leave_them_too() {
     }
 }
 
+/// 跑之前沒有的記號，測試做出來也留不下：不然推分支會誤停、等檢查會退錯地方。上一次被砍留下的 `handing` 也收掉。
+/// 做成指到別的 ref 的，收掉時不動到那個 ref。
+#[test]
+fn marks_that_were_not_there_before_are_not_left_by_the_tests() {
+    let names = ["collected", "taken", "handing"].map(|n| format!("refs/foreman/{n}"));
+    let r = rig("marks-made");
+    r.change(10, "a.txt", "x\n");
+    let c = r.site.control(JOB);
+    sh_git(&c, &["branch", "keep"]);
+    let left = || {
+        let list = sh_git(&c, &["for-each-ref", "--format=%(refname)"]);
+        let ours = |l: &&str| names.iter().any(|n| l.starts_with(n.as_str()));
+        list.lines()
+            .filter(ours)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let none: Vec<String> = Vec::new();
+    for (i, how) in [
+        "update-ref NAME HEAD",
+        "update-ref NAME/x HEAD",
+        "symbolic-ref NAME refs/heads/keep",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let change = names
+            .clone()
+            .map(|n| format!("git {}", how.replace("NAME", &n)));
+        r.plan(&[format!(
+            "{}{}",
+            line(0, &rep(3, &[], &[])),
+            change.join("; ")
+        )]);
+        let done = r.go(&r.order(20 + i as u64));
+        assert!(
+            matches!(done.outcome, ProgramOutcome::Passed { .. }),
+            "{how}"
+        );
+        assert_eq!(left(), none, "{how}");
+        sh_git(&c, &["rev-parse", "--verify", "refs/heads/keep"]);
+    }
+    sh_git(&c, &["update-ref", &names[2], "HEAD"]);
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    r.go(&r.order(30));
+    assert_eq!(left(), none, "上一次留下的");
+}
+
 /// 給 git 的規則檔放在 `TMPDIR` 指的地方（整支程式共用，所以另外起一支）：開不了就停下，不會當成沒有規則、少算行數；
 /// 寫成相對路徑也算得對；用完不留東西。
 #[test]

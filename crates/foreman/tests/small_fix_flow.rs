@@ -2344,28 +2344,38 @@ fn others_commit_while_redoing_is_taken_in_too() {
 }
 
 /// 自動解衝突的次數用完時一起帶進來的別人的提交：主分支改回去、衝突自己消失之後按重跑，也是重審過才合。
+/// 收進來之前「取回到哪」的記號被動過也一樣。
 #[test]
 fn others_commit_after_conflicts_ran_out_is_still_reviewed() {
-    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
-    let (mut r, job) = coding(false, "ran-out", true, move |o| {
-        if o.step_name == "code-review" && o.entry <= 3 {
-            let s = site_of(o);
-            let text = format!("別人改 {}\n", o.entry);
-            let files = [("README.md", Some(text.as_bytes()))];
-            s.on_main(&format!("other{}", o.entry), &files);
-            if o.entry == 3 {
-                s.push_other(&branch_of(&s), "other.txt");
+    for touched in [false, true] {
+        let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+        let name = format!("ran-out-{touched}");
+        let (mut r, job) = coding(false, &name, true, move |o| {
+            if o.step_name == "code-review" && o.entry <= 3 {
+                let s = site_of(o);
+                let text = format!("別人改 {}\n", o.entry);
+                let files = [("README.md", Some(text.as_bytes()))];
+                s.on_main(&format!("other{}", o.entry), &files);
+                if o.entry == 3 {
+                    let x = s.push_other(&branch_of(&s), "other.txt");
+                    if touched {
+                        let c = s.places.control(1);
+                        sh_git(&c, &["fetch", "-q", "origin", &branch_of(&s)]);
+                        sh_git(&c, &["update-ref", "refs/foreman/collected", &x]);
+                    }
+                }
             }
-        }
-        one(o)
-    });
-    let stop = r.stop(job).expect("次數用完該停下");
-    assert_eq!((stop.0.as_str(), r.times("code-review")), ("wait-ci", 3));
-    let back = [("README.md", Some("別人改 2\n".as_bytes()))];
-    r.site.on_main("back", &back);
-    r.press(job, "B21", Value::Null);
-    assert_eq!(r.stop(job), None);
-    assert_eq!((r.times("code-review"), r.merged()), (4, 1));
+            one(o)
+        });
+        let stop = r.stop(job).expect("次數用完該停下");
+        assert_eq!((stop.0.as_str(), r.times("code-review")), ("wait-ci", 3));
+        let back = [("README.md", Some("別人改 2\n".as_bytes()))];
+        r.site.on_main("back", &back);
+        r.press(job, "B21", Value::Null);
+        assert_eq!(r.stop(job), None, "{touched}");
+        let times = (r.times("code-review"), r.merged());
+        assert_eq!(times, (4, 1), "{touched}");
+    }
 }
 
 /// 小修的表；`old` 是換版前那種：審程式改 50 行以內不審，所以不收別人的提交。

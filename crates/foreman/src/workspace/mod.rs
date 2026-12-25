@@ -18,7 +18,7 @@
 //! - `refs/foreman/collected`：取回那格最後一次過的時候在哪個提交，在它歷史裡的別人的提交都算審過（`github/others.rs`）。
 //!   只有會收別人提交的表（`github::takes_in`）記；不會收的表在等檢查那格刪掉它。
 //! - `refs/foreman/taken`：最後一次收進別人的提交（含解衝突帶進來的）時，PR 在哪一版；推分支那格靠它認出「收進來又被拿掉」。
-//!   這兩個跟比對的起點一樣，跑檢查前後照原樣保住。
+//!   這兩個跟比對的起點一樣，跑檢查前後照原樣保住，原本沒有的跑完也沒有；`handing` 跑檢查時不該在，跑之前、之後都收掉。
 //! - `.git/foreman-rerun`（檔，不是 ref）：合併那格重跑檢查途中，原本在哪條分支的哪一版；被砍後照它換回（`engine/program/workspace/rerun_mark.rs`）。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
@@ -280,6 +280,15 @@ pub fn parents(control: &Path, commit: &str) -> Result<Vec<String>, String> {
 pub fn delete_ref(control: &Path, name: &str) -> Result<(), String> {
     Git::local(control)
         .args(["update-ref", "-d", name])
+        .run()
+        .map(|_| ())
+}
+
+/// 同 `delete_ref`，給專案的測試碰得到的記號用：被換成指到別的 ref 時只刪記號自己，底下多出來的一層也清掉。
+pub fn drop_ref(control: &Path, name: &str) -> Result<(), String> {
+    clear_under(control, name)?;
+    Git::local(control)
+        .args(["update-ref", "--no-deref", "-d", name])
         .run()
         .map(|_| ())
 }
