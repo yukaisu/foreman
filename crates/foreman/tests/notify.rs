@@ -377,6 +377,72 @@ fn stuck_is_told_once_and_not_for_a_single_glance() {
     }
 }
 
+// ---- AI 停著 ----
+
+/// 每 5 秒醒一次、送的都成功：`halted(過了幾毫秒)` 給 AI 是不是全停著。回（第幾毫秒, 內容）。
+fn halting(
+    n: &mut Notifier,
+    from: Millis,
+    len: Millis,
+    halted: impl Fn(Millis) -> bool,
+) -> Vec<(Millis, String)> {
+    let mut out = Vec::new();
+    for tick in 0..=(len / 5_000) {
+        let at = tick * 5_000;
+        n.ai(from + at, halted(at));
+        if let Some(text) = n.next(from + at, ROOM, Some(Vec::new()), None) {
+            n.done(from + at, &Sent::Ok);
+            out.push((at, text));
+        }
+    }
+    out
+}
+
+#[test]
+fn ai_back_before_ten_minutes_is_never_told() {
+    let got = halting(&mut ready(), T0, 60 * MIN, |at| at < 9 * MIN + 30_000);
+    assert_eq!(got, Vec::<(Millis, String)>::new());
+}
+
+#[test]
+fn time_while_closed_is_not_counted_as_ai_halted() {
+    let mut n = ready();
+    assert_eq!(halting(&mut n, T0, 2 * MIN - 5_000, |_| true), Vec::new());
+    n.stopping(T0 + 2 * MIN);
+    // 隔天台北 09:00。
+    let day = T0 + 17 * 60 * MIN;
+    let mut n = reopen(&n, day);
+    let got: Vec<(Millis, String)> = (halting(&mut n, day, 30 * MIN, |_| true).into_iter())
+        .filter(|(_, t)| t.contains("AI 停著"))
+        .collect();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, 10 * MIN, "{got:?}");
+    assert!(got[0].1.contains("AI 停著，從 09:00 起"), "{got:?}");
+}
+
+#[test]
+fn ai_halted_is_told_once_until_it_has_been_back_for_a_minute() {
+    let text = "AI 停著，從 16:00 起要叫 AI 的工作都在等，原因看首頁。\n<http://127.0.0.1:7341/|打開首頁>（要在跑 foreman 的那台電腦上開）";
+    let mut n = ready();
+    let got = halting(&mut n, T0, 600 * MIN, |_| true);
+    assert_eq!(got, [(10 * MIN, text.to_string())]);
+    // 重開後不再說。
+    let t = T0 + 601 * MIN;
+    n.stopping(t);
+    let mut n = reopen(&n, t + MIN);
+    assert_eq!(halting(&mut n, t + MIN, 60 * MIN, |_| true), Vec::new());
+    // 閃 30 秒、恢復不滿 1 分鐘：同一次。
+    let t = T0 + 700 * MIN;
+    assert_eq!(halting(&mut n, t, 60 * MIN, |at| at >= 30_000), Vec::new());
+    let t = T0 + 800 * MIN;
+    assert_eq!(halting(&mut n, t, 60 * MIN, |at| at >= 60_000), Vec::new());
+    // 恢復滿 1 分鐘又停滿 10 分鐘：再說一次。
+    let t = T0 + 900 * MIN;
+    let again = halting(&mut n, t, 60 * MIN, |at| at > 60_000);
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0].0, 11 * MIN + 5_000, "{again:?}");
+}
+
 // ---- 送一則 ----
 
 /// 假收件端：收一個請求、回 `status`（`None` 是一直不回）。回（網址, 收到的請求）。

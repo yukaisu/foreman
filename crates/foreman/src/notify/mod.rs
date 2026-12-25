@@ -1,4 +1,4 @@
-//! 工作停下等你、foreman 停過、foreman 卡住時，送一則短訊到 Google Chat。沒貼收訊網址就完全不送。
+//! 工作停下等你、foreman 停過、foreman 卡住、AI 停著時，送一則短訊到 Google Chat。沒貼收訊網址就完全不送。
 //!
 //! 送到公司外的服務，所以訊息只有工作編號、固定的字與時間：不寫標題、專案、題目、停下的原因原文。
 //! 怎麼送、收訊網址放哪在 `chat.rs`；foreman 整支停掉、系統不再起它的那則由 `cmd_notify.rs` 送。
@@ -15,10 +15,12 @@
 //!   送成功才記 `told`；兩次寫檔之間被砍會重送一次（使用者選過寧可多發）。
 //! - 停過：起來時檔裡有上次活著的時間就算停過一次。你自己重開、換新版（收到停止訊號、好好停下）在 `Times::planned`
 //!   內回來的不算。這次活滿 `gather` 或累積滿 `STOPS_ENOUGH` 次才送，兩則至少隔 `Times::stop_gap`。
+//! - AI 全停著（`Why::stops_all`）滿 `Times::halt` 才送，同一次只說一次；恢復滿 `gather` 才算另一次。
 
 pub mod chat;
 
 use crate::cmd_table::say;
+use crate::exit;
 use crate::store::read::Reader;
 use crate::store::{Changed, JobId, Millis, Read, StoreError, private, writer};
 use crate::web::data::{looking, seen};
@@ -57,6 +59,8 @@ pub struct Times {
     pub retry: Vec<Millis>,
     /// 兩則「停過」至少隔多久。1 小時：一直當掉時說次數就好。
     pub stop_gap: Millis,
+    /// AI 全停著多久才送。10 分鐘：手上沒有驗過的 Claude Code 時要先驗約 3 分半，那段不吵；常在驗的時候誤送再加。
+    pub halt: Millis,
     /// 好好停下之後多久內回來算你自己重開。換新版要編譯，幾分鐘內會回來。
     pub planned: Millis,
     /// 執行緒多久醒一次。5 秒：貼上網址後很快看得到「接好了」，醒來多半只讀一個小檔。
@@ -73,6 +77,7 @@ impl Times {
             gap: 5 * MIN,
             retry: vec![MIN, 5 * MIN, 30 * MIN],
             stop_gap: 60 * MIN,
+            halt: 10 * MIN,
             planned: 10 * MIN,
             wake: 5_000,
             beat: MIN,
@@ -87,6 +92,7 @@ impl Times {
             &mut t.gather,
             &mut t.gap,
             &mut t.stop_gap,
+            &mut t.halt,
             &mut t.planned,
             &mut t.wake,
             &mut t.beat,
@@ -234,6 +240,15 @@ pub struct Saved {
     stopped: Option<Millis>,
     last_sent: Option<Millis>,
     last_stop_sent: Option<Millis>,
+    /// AI 全停著：從幾點起、說過沒。舊的檔沒有這欄，讀成沒停。
+    halt: Option<Halt>,
+}
+
+/// AI 全停著的一次。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Halt {
+    since: Millis,
+    told: bool,
 }
 
 /// 狀態檔：資料檔旁邊的 `<資料檔名>-notify.json`。
@@ -263,6 +278,7 @@ struct Batch {
     names: BTreeSet<String>,
     stops: bool,
     stall: Option<Millis>,
+    halt: Option<Millis>,
     /// 這則之前的 `last_sent`、`last_stop_sent`：沒送就放回去。
     before: (Option<Millis>, Option<Millis>),
 }
@@ -282,6 +298,8 @@ pub struct Notifier {
     /// 上一次醒來看到的卡住：連兩次都一樣才算，整台電腦睡醒那一下不誤報。
     stall_seen: Option<Millis>,
     stall_told: Option<Millis>,
+    /// AI 恢復後第一次看到沒停的時間；只放記憶體。
+    halt_gone: Option<Millis>,
     tries: usize,
     /// 上一則沒送到的包了哪些事：下一則多了別的事，次數從頭算。
     tried: BTreeSet<String>,
@@ -301,6 +319,8 @@ impl Notifier {
     pub fn open(saved: Option<Saved>, now: Millis, page: Option<String>, times: Times) -> Notifier {
         let mut saved = saved.unwrap_or_default();
         saved.format = FORMAT;
+        // 還沒說的重新算：關著的時間不算進 `Times::halt`。
+        saved.halt = saved.halt.filter(|h| h.told);
         if let Some(alive) = saved.alive {
             // 時鐘被校正往回（`at` 在未來）也算剛停下。
             let back = |at: Millis| now - at <= times.planned;
@@ -320,6 +340,7 @@ impl Notifier {
             first: BTreeMap::new(),
             stall_seen: None,
             stall_told: None,
+            halt_gone: None,
             tries: 0,
             tried: BTreeSet::new(),
             again: None,
@@ -351,11 +372,29 @@ impl Notifier {
         self.saved.stopped = Some(now);
     }
 
+    /// 每次醒來報一次 AI 是不是全停著（`Gate::ai_halted`）。恢復滿 `gather` 才算另一次：閃一下不該再說。
+    pub fn ai(&mut self, now: Millis, halted: bool) {
+        if halted {
+            self.halt_gone = None;
+            self.saved.halt.get_or_insert(Halt {
+                since: now,
+                told: false,
+            });
+        } else if self.saved.halt.is_some() {
+            let gone = *self.halt_gone.get_or_insert(now);
+            if now - gone >= self.times.gather {
+                (self.saved.halt, self.halt_gone) = (None, None);
+            }
+        }
+    }
+
     /// 收訊網址拿掉了：全部忘掉，之後再貼就是新的一次。
     pub fn off(&mut self) {
         self.saved = Saved {
             format: FORMAT,
             alive: self.saved.alive,
+            // 從幾點起停著留著：之後貼上網址，說得出正確的時間。
+            halt: self.saved.halt.take().map(|h| Halt { told: false, ..h }),
             ..Saved::default()
         };
         self.fresh();
@@ -389,6 +428,9 @@ impl Notifier {
             // 換了地方，跟上一個隔多久無關：剛貼好就要看得到「接好了」。
             self.saved.last_sent = None;
             self.saved.last_stop_sent = None;
+            if let Some(h) = &mut self.saved.halt {
+                h.told = false;
+            }
             self.fresh();
         }
         if let Some(waits) = waits {
@@ -409,6 +451,10 @@ impl Notifier {
             && (self.stops_unsent || !within(now, self.saved.last_stop_sent, self.times.stop_gap))
             && (now - self.opened >= self.times.gather || self.saved.stops.count >= STOPS_ENOUGH);
         let hello = self.saved.hello;
+        let halt = (self.saved.halt.as_ref())
+            .filter(|_| self.halt_gone.is_none() && stalled.is_none())
+            .filter(|h| !h.told && now - h.since >= self.times.halt)
+            .map(|h| h.since);
         let mut names: BTreeSet<String> = (new.iter())
             .flat_map(|w| {
                 // 題目一題一個名字：答掉其中一題不算新的事。
@@ -420,9 +466,10 @@ impl Notifier {
         names.extend(hello.then(|| "hello".to_string()));
         names.extend(stops.then(|| format!("stops {}", self.saved.stops.count)));
         names.extend(stall.map(|at| format!("stall {at}")));
+        names.extend(halt.map(|at| format!("halt {at}")));
         // 放棄過的事處理掉了就忘掉：之後又停下（晚點提醒到期）是新的一次。
         self.gave_up.retain(|name| names.contains(name));
-        let due = hello || stops || stall.is_some() || new.iter().any(gathered);
+        let due = hello || stops || stall.is_some() || halt.is_some() || new.iter().any(gathered);
         if !due || names.is_subset(&self.gave_up) {
             // 要說的都處理掉、或放棄了：之後的事不必等上一件的重試時間。
             self.again = None;
@@ -449,6 +496,12 @@ impl Notifier {
             let at = taipei::clock(now, at);
             parts.push(format!("foreman 卡住了，從 {at} 起沒動"));
         }
+        if let Some(at) = halt {
+            let at = taipei::clock(now, at);
+            parts.push(format!(
+                "AI 停著，從 {at} 起要叫 AI 的工作都在等，原因看首頁。"
+            ));
+        }
         if !new.is_empty() {
             parts.push(waits_text(&new));
         }
@@ -468,6 +521,7 @@ impl Notifier {
             names,
             stops,
             stall,
+            halt,
             before: (self.saved.last_sent, self.saved.last_stop_sent),
         });
         // 送之前就記下時間（叫的一方先存檔才送）：送到一半被砍、重開之後照樣隔得開。
@@ -509,6 +563,9 @@ impl Notifier {
                     self.saved.stops = Stops::default();
                 }
                 self.stall_told = batch.stall.or(self.stall_told);
+                if let (Some(_), Some(h)) = (batch.halt, &mut self.saved.halt) {
+                    h.told = true;
+                }
                 self.fresh();
             }
             Sent::Refused(_) => {
@@ -592,11 +649,11 @@ pub struct Running {
 }
 
 impl Running {
-    /// 停下：`clean` 是你叫停的（下次很快回來就不算停過）。正在送的最多等 `FINISH`。
-    pub fn finish(self, clean: bool) {
+    /// 停下。`code` 是這支要交出去的結束碼：`exit::OK` 是你叫停的（下次很快回來就不算停過）。正在送的最多等 `FINISH`。
+    pub fn finish(self, code: u8) {
         self.stop.store(true, Ordering::SeqCst);
         // 在這裡記，不等那條執行緒：它可能正卡在送。它之後存檔會帶著這一筆。
-        if clean {
+        if code == exit::OK {
             let mut n = lock(&self.core);
             n.stopping((self.clock)());
             let _ = save(&self.state, n.to_save());
@@ -745,6 +802,13 @@ impl Loop {
             private::file(&self.webhook);
         }
         self.loose = loose;
+        // 卡住時不報：那份清單是卡住之前的。放在讀網址之前：沒貼網址時也記得從幾點起。
+        let stalled = self.setup.gate.stalled_since(now);
+        if stalled.is_none()
+            && let Some(halted) = self.setup.gate.ai_halted()
+        {
+            lock(&self.core).ai(now, halted);
+        }
         let to = match chat::load(&self.webhook) {
             Load::Off => {
                 let had = {
@@ -769,7 +833,6 @@ impl Loop {
         self.beat(now);
         self.tell_trouble();
         // 卡住先判：讀資料檔可能就卡在同一顆硬碟上，所以卡住時不讀。
-        let stalled = self.setup.gate.stalled_since(now);
         let waits = if stalled.is_none() {
             self.waits(now)
         } else {

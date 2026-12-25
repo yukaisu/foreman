@@ -86,6 +86,20 @@ pub enum Why {
 }
 
 impl Why {
+    /// 這個原因是不是「一支 AI 都起不來」：通知靠它認 AI 停著（`Gate::ai_halted`）。
+    /// 額度與排隊時間到了自己接著做，編輯器只擋那一件，都不算。不寫 `_`：多一種時這裡編不過。
+    pub fn stops_all(self) -> bool {
+        match self {
+            Why::NoAgeGate | Why::ClaudeUnverified | Why::BadGuard => true,
+            Why::Quota
+            | Why::QuotaUnknown
+            | Why::QuotaNear
+            | Why::EditorOpen
+            | Why::Busy
+            | Why::Queued => false,
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             Why::Quota => "quota",
@@ -151,6 +165,8 @@ struct Shared {
     round_at: Option<Millis>,
     /// 巡查同一件事一直做不成：（那個錯的原文, 第一次出現的時間）；好了是空的。
     trouble: Option<(String, Millis)>,
+    /// 巡查交過第一輪清單了沒。
+    published: bool,
     version: u64,
     subscribers: Vec<Sender<Changed>>,
 }
@@ -326,6 +342,13 @@ impl Gate {
         self.lock().blocked.get(&job).cloned()
     }
 
+    /// 有工作在等 AI、而 AI 全停著（最近一輪的結果）；巡查還沒交過第一輪是空的：不知道，不能當成沒停。
+    pub fn ai_halted(&self) -> Option<bool> {
+        let g = self.lock();
+        g.published
+            .then(|| g.blocked.values().any(|b| b.why.stops_all()))
+    }
+
     /// 變過幾次（網頁拿來判斷要不要重送）。
     pub fn version(&self) -> u64 {
         self.lock().version
@@ -334,6 +357,7 @@ impl Gate {
     /// 換成這一輪的；跟上一輪不一樣才加 `version`。
     pub fn publish(&self, blocked: BTreeMap<JobId, Blocked>) {
         let mut g = self.lock();
+        g.published = true;
         if g.blocked != blocked {
             g.blocked = blocked;
             g.changed();
