@@ -1,6 +1,7 @@
 //! 通知到 Google Chat：什麼時候送、送什麼（`notify::Notifier`，時間由測試給），與送一則的結果怎麼分（`chat::send`）。
 //!
-//! 邊界：判斷那半不碰檔案與時鐘；送的那半叫真的 `curl`，收件端是測試自己在 127.0.0.1 開的假的，不送到 Google。
+//! 邊界：判斷那半用給定的時間、不碰檔案與時鐘；只有晚點提醒那支開真的資料檔再讀，哪些原因算全停直接問 `Gate`。
+//! 送的那半叫真的 `curl`，收件端是測試自己在 127.0.0.1 開的假的，不送到 Google。
 //! 保護不到：接上真的 `foreman run`（tests/cli_notify.rs）、foreman 停了那則（tests/service_install.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
