@@ -13,10 +13,10 @@
 
 use super::OutboundSpec;
 use crate::run_limited::{self, Ran};
+use crate::scratch::Scratch;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// 編進程式的規則檔（見檔頭）。
@@ -91,11 +91,11 @@ pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize, show: Show) -> Scan 
         }
         Ok(_) => {}
     }
-    let dir = match Scratch::new() {
+    let dir = match Scratch::new("gitleaks") {
         Ok(d) => d,
         Err(why) => return error(why),
     };
-    let (config, ignore) = (dir.0.join("rules.toml"), dir.0.join("ignore"));
+    let (config, ignore) = (dir.path().join("rules.toml"), dir.path().join("ignore"));
     if let Err(e) = std::fs::write(&config, RULES).and_then(|()| std::fs::write(&ignore, "")) {
         return error(format!("寫不了 gitleaks 的暫存設定：{e}"));
     }
@@ -118,7 +118,7 @@ pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize, show: Show) -> Scan 
             "42",
         ])
         .args((show == Show::Redacted).then_some("--redact"))
-        .current_dir(&dir.0)
+        .current_dir(dir.path())
         .stderr(Stdio::null());
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("GITLEAKS_") {
@@ -191,30 +191,6 @@ fn run(cmd: Command, input: &[u8], limit: Duration) -> Result<Option<Finished>, 
         Ok(Ran::Done(out)) => Ok(Some((out.status.code(), out.stdout))),
         Ok(Ran::TooLong { .. }) => Ok(None),
         Err(e) => Err(format!("起不了 gitleaks：{e}")),
-    }
-}
-
-/// 一次查用的暫存資料夾，用完刪掉（刪不掉吞掉：裡面只有規則檔與空檔）。
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Result<Scratch, String> {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "foreman-gitleaks-{}-{}-{}",
-            std::process::id(),
-            crate::worker::run::now_ms(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&dir)
-            .map_err(|e| format!("開不了 gitleaks 的暫存資料夾 {}：{e}", dir.display()))?;
-        Ok(Scratch(dir))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

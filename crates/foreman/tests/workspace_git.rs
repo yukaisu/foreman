@@ -387,6 +387,81 @@ fn attributes_in_the_repo_cannot_hide_changes_from_review_or_the_line_count() {
         .filter(|l| l.starts_with("Binary files "))
         .collect();
     assert_eq!(binary, ["Binary files /dev/null and b/pic.png differ"]);
+    // `pic.png` 有 NUL 但不列內容：不能因為它就說有檔夾了 NUL。
+    assert!(!text.contains("NUL 字元"), "{text}");
+}
+
+/// 檔案裡一個 NUL，git 自己就當二進位、不列內容也不數行數：表上副檔名（`NOT_TEXT`）以外的照樣逐行列出、照實算。
+#[test]
+fn a_nul_byte_cannot_hide_changes_from_review_or_the_line_count() {
+    let s = site("nul-hide");
+    s.opened(1);
+    let ai = s.ai(1);
+    std::fs::write(
+        ai.join("src/lib.rs"),
+        "pub fn a() {}\npub fn evil() {} // \0\n",
+    )
+    .unwrap();
+    let big: String = (2..=300).map(|n| format!("// 第 {n} 行\n")).collect();
+    std::fs::write(ai.join("src/big.rs"), format!("// \0\n{big}")).unwrap();
+    std::fs::write(ai.join("run"), "\0\u{1}\necho b\necho c\n").unwrap();
+    // Python 啟動時會自己執行它裡面的 `import`：不在表上。
+    std::fs::write(ai.join("x.pth"), "import os # \0\n").unwrap();
+    for pic in ["pic.png", "PIC2.PNG"] {
+        std::fs::write(ai.join(pic), [0u8, 159, 146, 150, 0, 1]).unwrap();
+    }
+    // lib.rs 加 1、big.rs 300、run 3、x.pth 1、兩張圖各算 100。
+    assert_eq!(lines_of(&s.act(1, 3, "collect-changes")), 505);
+    let text = workspace::changes_text(&s.control(1), "main").unwrap();
+    for line in [
+        "+pub fn evil() {} // ␀",
+        "+// 第 300 行",
+        "+echo c",
+        "+import os # ␀",
+    ] {
+        assert!(text.lines().any(|l| l == line), "少了 {line}：{text}");
+    }
+    for name in ["src/lib.rs", "src/big.rs", "run", "x.pth"] {
+        let row = text.lines().find(|l| l.starts_with(&format!(" {name} ")));
+        let row = row.unwrap_or_else(|| panic!("清單裡沒有 {name}：{text}"));
+        assert!(!row.contains("Bin"), "{row}");
+    }
+    let binary: Vec<&str> = (text.lines())
+        .filter(|l| l.starts_with("Binary files "))
+        .collect();
+    assert_eq!(
+        binary,
+        [
+            "Binary files /dev/null and b/PIC2.PNG differ",
+            "Binary files /dev/null and b/pic.png differ"
+        ]
+    );
+    assert!(!text.contains('\0'), "{text:?}");
+    assert!(text.contains("有檔夾了看不見的 NUL 字元"), "{text}");
+}
+
+/// `git replace` 讓 git 列某個檔時換成另一份內容，推上去的還是原本那份；專案的測試在控制程式那份跑得到它。
+#[test]
+fn a_replaced_object_does_not_change_what_review_sees() {
+    let s = site("replaced");
+    s.opened(1);
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn evil() {}\n").unwrap();
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let control = s.control(1);
+    let text = workspace::changes_text(&control, "main").unwrap();
+    let lines = changed_lines(&control, "main").unwrap();
+    let real = sh_git(&control, &["rev-parse", "HEAD:src/lib.rs"]);
+    let harmless = s.dir.join("harmless.rs");
+    std::fs::write(&harmless, "pub fn a() {}\n").unwrap();
+    let fake = sh_git(&control, &["hash-object", "-w", harmless.to_str().unwrap()]);
+    sh_git(&control, &["replace", real.trim(), fake.trim()]);
+    // 一般的 git 看到的是換過的那份：這支真的有換到。
+    assert_eq!(
+        sh_git(&control, &["show", "HEAD:src/lib.rs"]),
+        "pub fn a() {}\n"
+    );
+    assert_eq!(workspace::changes_text(&control, "main").unwrap(), text);
+    assert_eq!(changed_lines(&control, "main").unwrap(), lines);
 }
 
 /// 會列內容或數行數的比對只准走 `Git::content`：以後多寫一處、直接下，第一次跑到就回錯，不會悄悄又能被藏住。只列檔名的照跑。

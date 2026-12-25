@@ -55,7 +55,7 @@ pub const MAX_FILE_BYTES: u64 = 50 * MIB;
 
 const MIB: u64 = 1024 * 1024;
 
-/// 二進位檔（圖片、壓縮檔）git 算 0 行，一個算這麼多行：只換一張圖也會送審（使用者 12-17 選甲）。
+/// 二進位檔（圖片、壓縮檔，`git.rs` 的 `NOT_TEXT`）git 算 0 行，一個算這麼多行：只換一張圖也會送審（使用者 12-17 選甲）。
 pub const BINARY_LINES: u64 = 100;
 
 /// 兩份資料夾放哪。
@@ -253,7 +253,8 @@ pub fn changed_under(
 /// 「這次的改動」全文（審程式、交接那兩格給 AI 看）：一行從哪一顆比到哪一顆、改了哪些檔各幾行（`--stat`）、空一行、每一行的差異。
 /// 起點跟 `changed_paths` 一樣是跟 `origin/<main>` 分岔那顆：合併後就算有人重抓主分支，分岔點不變，比出來也不變；
 /// 合併那格自己併進主分支後也只列這件改的檔。新加的、刪掉的、二進位的檔都列在 `--stat`。
-/// 不吃使用者的 diff 設定（顏色、外部 diff、文字轉換），也不看 repo 的 `.gitattributes`（`Git::content`）。
+/// 不吃使用者的 diff 設定（顏色、外部 diff、文字轉換），也不看 repo 的 `.gitattributes`；夾了 NUL 的文字檔照樣列，NUL 印成 ␀
+/// （`Git::content`）。
 pub fn changes_text(control: &Path, main: &str) -> Result<String, String> {
     let range = format!("origin/{main}...HEAD");
     let short = |rev: &str| -> Result<String, String> {
@@ -286,9 +287,14 @@ pub fn changes_text(control: &Path, main: &str) -> Result<String, String> {
         text.push_str("沒有改動。\n");
         return Ok(text);
     }
+    let all = diff(&[])?;
+    // 夾了 NUL 的文字檔也列得出內容（`Git::content`）：AI 的讀檔工具不顯示 NUL，換成看得見的字。
+    if all.contains('\0') {
+        text.push_str("有檔夾了看不見的 NUL 字元，下面印成 ␀。\n\n");
+    }
     text.push_str(&stat);
     text.push('\n');
-    text.push_str(&diff(&[])?);
+    text.push_str(&all.replace('\0', "␀"));
     Ok(text)
 }
 

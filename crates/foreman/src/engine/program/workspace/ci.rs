@@ -66,7 +66,7 @@ pub struct CiFile {
     /// 這件開始之後主分支也改過這個檔。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main_too: bool,
-    /// git 當成二進位檔、不列內容。全文放不下時那一行可能不在 `diff` 裡，卡片靠這欄說「有檔看不到內容」。
+    /// 圖片、壓縮檔這類（`git.rs` 的 `NOT_TEXT`）git 當成二進位、不列內容。全文放不下時那一行可能不在 `diff` 裡，卡片靠這欄說「有檔看不到內容」。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary: bool,
 }
@@ -171,7 +171,9 @@ pub fn note(control: &Path, main: &str) -> Result<CiNote, String> {
             .run()?
             .stdout;
         let path = lossy(&f.path);
-        let (add, del, binary) = read_diff(&String::from_utf8_lossy(&text), &path, &mut out);
+        // NUL 在卡上看不到，換成看得見的字。
+        let text = String::from_utf8_lossy(&text).replace('\0', "␀");
+        let (add, del, binary) = read_diff(&text, &path, &mut out);
         out.files.push(CiFile {
             what: match f.letter {
                 'A' => "added",
