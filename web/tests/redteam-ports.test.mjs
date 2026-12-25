@@ -1,5 +1,5 @@
 // 認出埠是誰在用（scripts/redteam-ports.mjs）。前半是判斷的表；後半起真的程式，都聽系統給的埠，不碰亂來那一輪真的在看的那兩個。
-// 保護不到：真的容器、別的帳號（起不了，由表守），替別人起程式的名單齊不齊、找不到是哪支時再看一次那步（壞了只會判得更嚴：多記待看，寫過號碼的那題會誤記沒擋住）。
+// 保護不到：真的容器、別的帳號（起不了，由表守），替別人起程式的名單齊不齊、找不到是哪支時再看一次那步（壞了會把查得到的也當成認不出，照認不出的規則判）。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
