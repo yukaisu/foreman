@@ -566,13 +566,14 @@ fn odd_names_and_tokens() {
         words.contains("：a b、a Please b、c  d 等 5 個。"),
         "{words}"
     );
-    // 登入失敗時 git 會把帳號印出來，token 可能就放在那裡。
-    let asks = "echo \"could not read Password for 'https://sec_ret@github.com'\" >&2; false";
+    // 登入失敗時 git 會把帳號印出來，token 可能就放在那裡；檔名裡的 `@` 不遮。
+    let asks =
+        "echo \"could not read Password for 'https://sec_ret@gitserver': logo@2x.png\" >&2; false";
     sh_git(&s.user, &["config", "remote.origin.uploadpack", asks]);
     let (why, said) = look(&s).unwrap_err();
     assert_eq!(why, Why::Fetch);
     assert!(
-        said.contains("could not read Password") && !said.contains("sec_ret"),
+        said.contains("〔帳號〕@gitserver': logo@2x.png") && !said.contains("sec_ret"),
         "{said}"
     );
     let url = "https://me:secret@github.com/you/x";

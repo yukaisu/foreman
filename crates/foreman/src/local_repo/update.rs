@@ -24,7 +24,6 @@
 //! - 放專案的硬碟整個沒回應：這條執行緒會卡住，其他專案也跟著不更新，巡查與工作照走。
 
 use crate::cmd_job::text::plain;
-use crate::guard::mask;
 use crate::store::Project;
 use crate::workspace::git::{Git, Out, STUCK};
 use serde::{Deserialize, Serialize};
@@ -210,10 +209,24 @@ fn read(dir: &Path, args: &[&str]) -> Result<Out, Miss> {
 }
 
 /// git 的原話排成一行，太長就截掉。網址裡的密碼 git 自己會拿掉，但問密碼那句會印帳號，token 可能就放在那裡：遮掉。
+/// 只遮網址裡的：檔名也可以有 `@`（`logo@2x.png`），遮了就不知道是哪個檔。
 fn said(what: &str, out: &Out) -> String {
     let lines: Vec<&str> = out.stderr.lines().map(str::trim).collect();
-    let text: String = mask(&lines.join("；")).chars().take(500).collect();
+    let text: String = no_login(&lines.join("；")).chars().take(500).collect();
     format!("git {what} 結束碼 {}：{text}", out.code)
+}
+
+/// `://` 到同一個網址裡最後一個 `@` 之間換成 `〔帳號〕`。
+fn no_login(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        let host = part.find(['/', '\'', '"', ' ', '；']).unwrap_or(part.len());
+        let at = part[..host].rfind('@');
+        out += "://";
+        out += &at.map_or(part.to_string(), |i| format!("〔帳號〕{}", &part[i..]));
+    }
+    out
 }
 
 fn names(files: &[PathBuf]) -> String {
