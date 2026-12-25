@@ -120,11 +120,13 @@ pub fn quote(text: &str) -> String {
             open = None;
         }
         if open.is_none()
-            && starts_word(&chars, i)
+            // 前一段剛包起來的，後面緊接的 `@名字` 本來不算，隔了反引號就算了（`@vue/core@latest`）。
+            && (starts_word(&chars, i) || out.ends_with('`'))
             && let Some(n) = mention(&chars, i).or_else(|| closing(&chars, i).map(|(_, n)| n))
         {
             let piece: String = chars[i..i + n].iter().collect();
-            if out.ends_with('`') {
+            // 緊貼著反斜線時，反引號會變成普通的字、包了等於沒包。
+            if out.ends_with(['`', '\\']) {
                 out.push(' ');
             }
             out.push_str(&fence);
@@ -226,6 +228,8 @@ pub(super) fn closings(text: &str) -> Vec<(String, String)> {
     let chars: Vec<char> = text.chars().collect();
     (0..chars.len())
         .filter(|i| starts_word(&chars, *i))
+        // `hot_fix #12` 是一個名字；斜體的 `_` 前面不會緊貼英數字。
+        .filter(|i| !(*i >= 2 && chars[i - 1] == '_' && chars[i - 2].is_ascii_alphanumeric()))
         .filter_map(|i| closing(&chars, i).map(|(at, n)| (i, at, n)))
         // 數字後面緊接英數字的是別的東西（`#1a73e8` 是顏色）：這裡會擋下人寫的標題，不能像 `quote` 那樣寧可多認。
         .filter(|(i, _, n)| !(chars.get(i + n)).is_some_and(|c| c.is_ascii_alphanumeric()))
@@ -266,7 +270,8 @@ fn closing(chars: &[char], i: usize) -> Option<(usize, usize)> {
     target(&chars[j..]).map(|n| (j - i, j + n - i))
 }
 
-/// 關鍵字後面接的目標有幾個字：`#數字`、`GH-數字`（不分大小寫）、`owner/repo#數字`、`https://github.com/o/r/issues/數字`（或 `/pull/`）。
+/// 關鍵字後面接的目標有幾個字：`#數字`、`GH-數字`（不分大小寫）、`owner/repo#數字`、`https://github.com/o/r/issues/數字`（或 `/pull/`），
+/// 或拿它們當字的連結 `[#12](網址)`（整個連結都算，GitHub 照樣關單，查過公開的 PR）。
 /// 只取到數字為止，後面接的標點（`.` `;` `!` `?` `:` 這類）不算進去，GitHub 也是這樣認的。不是回 `None`。
 fn target(rest: &[char]) -> Option<usize> {
     let digits = |from: usize| {
@@ -275,6 +280,15 @@ fn target(rest: &[char]) -> Option<usize> {
             .take_while(|c| c.is_ascii_digit())
             .count()
     };
+    if rest.first() == Some(&'[') {
+        let n = 1 + target(&rest[1..])?;
+        let link = rest[n..].starts_with(&[']', '(']);
+        let end = (rest[n..].iter())
+            .take_while(|c| !matches!(c, '\n' | '\r'))
+            .position(|c| *c == ')')
+            .filter(|_| link);
+        return Some(end.map_or(n, |e| n + e + 1));
+    }
     if rest.first() == Some(&'#') {
         let d = digits(1);
         return (d > 0).then_some(1 + d);

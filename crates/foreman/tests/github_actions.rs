@@ -909,8 +909,22 @@ fn every_closing_word_and_mention_is_wrapped() {
     assert_eq!(quote("_Closes #1_"), "_`Closes #1`_");
     assert_eq!(quote("_@boss 看_"), "_`@boss` 看_");
     assert_eq!(quote("Closes : #1"), "`Closes : #1`");
+    // 拿單號當字的連結也會關單：整個連結一起包。沒寫完的連結只包到數字。
+    assert_eq!(
+        quote("Closes [#1](https://github.com/o/r/issues/1) 了"),
+        "`Closes [#1](https://github.com/o/r/issues/1)` 了"
+    );
+    assert_eq!(quote("Closes [#1] (x)"), "`Closes [#1`] (x)");
+    assert_eq!(quote("Closes [#1](x\ny)"), "`Closes [#1`](x\ny)");
+    assert_eq!(quote("Closes [文件](x)"), "Closes [文件](x)");
+    // 包完一段，緊接的 `@名字` 會變成真的通知：一起包。
+    assert_eq!(quote("@vue/core@latest"), "`@vue/core` `@latest`");
+    // 緊貼反斜線：空一格，不然反引號變成普通的字。
+    assert_eq!(quote("\\Closes #1"), "\\ `Closes #1`");
+    // 全形空白：GitHub 認不認沒證實，寧可多包。換行不認。
     assert_eq!(quote("Closes\u{3000}#1"), "`Closes\u{3000}#1`");
     assert_eq!(quote("Closes\n: #1"), "Closes\n: #1");
+    assert_eq!(quote("Closes\r: #1"), "Closes\r: #1");
     assert_eq!(
         quote("fix http://github.com/o/r/issues/1"),
         "`fix http://github.com/o/r/issues/1`"

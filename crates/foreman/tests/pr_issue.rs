@@ -232,6 +232,8 @@ fn titles_that_close_another_issue() {
         ("fix: #1a73e8 換成品牌色", None, None),
         ("fix #3d 模型載不進來", None, None),
         ("fix GH-12a", None, None),
+        ("hot_fix #12 的說明", None, None),
+        ("fix [#12](x)", None, Some(("fix [#12](x)", Some(12)))),
         ("修 #12", None, None),
         ("prefix #12", None, None),
         ("寄信給 @someone", None, None),
