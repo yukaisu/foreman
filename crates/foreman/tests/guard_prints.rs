@@ -91,7 +91,8 @@ fn scene(name: &str) -> Scene {
     put(&source.join(".gitignore"), "/target\n");
     git(&source, &["init", "-q", "--template=", "-b", "main"]);
     commit(&source);
-    put(&home.join("app/foreman"), "v1");
+    create_dir_all(home.join("app")).unwrap();
+    exec_file::write(&home.join("app/foreman"), "v1");
     put(
         &home.join(".config/systemd/user/foreman.service"),
         "[Unit]\n",
@@ -169,6 +170,18 @@ fn note(s: &Scene, text: &str) {
     put(
         &s.home.join("data/foreman.db.installed-sha256"),
         &format!("{}  target/release/foreman\n", fingerprint(text.as_bytes())),
+    );
+}
+
+/// 只改給比對看的檔，不會拿來執行（登記在 tests/exec_file_only.rs）。
+fn chmod(at: &Path, mode: &str) {
+    assert!(
+        Command::new("chmod")
+            .arg(mode)
+            .arg(at)
+            .status()
+            .unwrap()
+            .success()
     );
 }
 
@@ -518,9 +531,33 @@ fn committed_release_and_model_changes_are_excused() {
                 "換正式版",
                 |s| {
                     note(s, "v2");
-                    put(&s.home.join("app/foreman"), "v2");
+                    exec_file::write(&s.home.join("app/foreman"), "v2");
                 },
                 &[],
+            ),
+            (
+                "內容對得上，權限改成不能執行",
+                |s| {
+                    note(s, "v1");
+                    chmod(&s.home.join("app/foreman"), "600");
+                },
+                &["app/foreman（"],
+            ),
+            (
+                "內容對得上，權限改成誰都能改",
+                |s| {
+                    note(s, "v1");
+                    chmod(&s.home.join("app/foreman"), "757");
+                },
+                &["app/foreman（"],
+            ),
+            (
+                "內容對得上，多了特權",
+                |s| {
+                    note(s, "v1");
+                    chmod(&s.home.join("app/foreman"), "4755");
+                },
+                &["app/foreman（"],
             ),
             (
                 "換完正式版，執行檔又被換成別的",

@@ -53,7 +53,8 @@ const MAX_READ: u64 = 512 * 1024 * 1024;
 /// 什麼時候放寬：`MAX_SEEN` 調大、或 AI 交的文字真的接近它時。
 const MAX_BEFORE: u64 = 64 * 1024 * 1024;
 
-/// 換版紀錄最多讀多大：`sha256sum` 印的一行（指紋加路徑），路徑再長也到不了。
+/// 換版紀錄最多讀多大：`sha256sum` 印的一行（指紋加路徑），平常一百多位元組；超過當沒記、會停一次。
+/// 什麼時候放寬：執行檔的路徑真的長到接近它時。
 const MAX_NOTE: u64 = 4096;
 
 /// 已經有這麼多處有變就不再一處一處問 git（每處要起好幾次）：反正要停下，只剩「變了幾處」會多算提交過的。
@@ -563,11 +564,15 @@ fn excused(
     if let Some(i) = &before.watch.installed
         && plain
         && (Path::new(path) == i.exe || files::real(&i.exe).is_ok_and(|r| r == Path::new(path)))
-        && let (Ok((exe, _)), Ok((note, _))) = (
+        && let (Ok((exe, mode)), Ok((note, _))) = (
             read_regular(Path::new(path), MAX_READ),
             read_regular(&i.note, MAX_NOTE),
         )
         && note.split(u8::is_ascii_whitespace).next() == Some(fingerprint(&exe).as_bytes())
+        // 內容對、權限被動過的不是換版：不能執行的重起會起不來，多了特權或誰都能改的更不該放過。
+        // 不要求跟起點一模一樣：換版時的 umask 不同，同群組能不能寫就會不同。
+        && mode & 0o100 != 0
+        && mode & 0o7002 == 0
     {
         return true;
     }
