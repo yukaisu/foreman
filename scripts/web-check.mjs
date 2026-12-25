@@ -2344,7 +2344,7 @@ async function checkFixes(browser, srvUrl, doc) {
         if (c.labels && got.btns.map((b) => b[0]).join('、') !== c.labels) no(`底部按鈕是「${got.btns.map((b) => b[0]).join('、')}」`);
         if (c.how === 'stop') {
           if (got.btns[0]?.[1] !== true || got.btns[1]?.[1] !== false) no('主要的那顆不是〔放行重跑〕');
-          for (const s of ['AI 改不到別人推的提交，要先在 GitHub 處理好', '〔放行重跑〕：從頭再查一次']) if (!got.foot.includes(s)) no(`說明少了「${s}」`);
+          for (const s of ['AI 改不到別人推的提交，要先在 GitHub 處理好', '〔放行重跑〕：從頭再查一次', '或那幾個還要收進來重審']) if (!got.foot.includes(s)) no(`說明少了「${s}」`);
           if (got.foot.includes('這次過了才往下')) no('還寫著「這次過了才往下」');
           if (got.hold !== '先記一句要改什麼（不一定用得到）') no(`輸入框提示寫「${got.hold}」`);
         }
