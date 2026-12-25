@@ -759,9 +759,9 @@ test('提醒：存得住，按第一下時收掉、位置留著；取代同一�
   await press(one('B15', { input: { on: true } }));
   hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
   assert.equal(resultFor(412), null, '「完成」');
-  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'hint', text: '先寫一句再送', box: 'back:412', version: 7 });
+  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'hint', text: '先寫一句再送', box: 'back:412', had: '', version: 7 });
   assert.equal(await press(approve()), 'armed');
-  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'gone', text: '', box: 'back:412', version: 7, was: '先寫一句再送', look: 'hint' });
+  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'gone', text: '', box: 'back:412', had: '', version: 7, was: '先寫一句再送', look: 'hint' });
   reply = new Error('斷線');
   const going = press(one('B15', { input: { on: true } }));
   hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
@@ -800,6 +800,11 @@ test('提醒：要寫的那格有字就收掉、位置留著，寫別格不算�
   assert.equal(now().phase, 'gone');
   setDraft('back:412', '');
   assert.equal(now().phase, 'hint');
+  setDraft('fact:412', 'abc');
+  hint(view.snapshot.jobs[0], '只收整數，例如 3', 'fact:412');
+  assert.equal(now().phase, 'hint', '填錯的還在');
+  setDraft('fact:412', '3');
+  assert.equal(now().phase, 'gone', '改過了');
   view.snapshot.jobs[0].version = 8;
   assert.equal(now(), null);
 });

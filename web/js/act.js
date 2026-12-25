@@ -217,21 +217,21 @@ export function dropFilled(key) {
 }
 
 // 沒送出、只提醒一句的字（「先寫一句再送」），只在面板底部看得到。跟結果分開記：旁邊還沒看過的「沒成功」、別顆的「處理中…」不能被它蓋掉。
-// 記下來才寫：只寫在畫面上的話，一重畫整行不見，按鈕就往下掉。box 是在叫人寫哪一格（打字格的鍵）：那格有字了，下次重畫就看不見。
+// 記下來才寫：只寫在畫面上的話，一重畫整行不見，按鈕就往下掉。box 是在叫人寫哪一格（打字格的鍵）：那格的字改過了，下次重畫就看不見。
 const NEED_REASON = '先寫一句原因再送';
 const hints = new Map();
 export function hint(job, text, box = null) {
   const key = `job:${job.id}`;
   const r = results.get(key);
   if (['ok', 'gone'].includes(r?.phase) || r?.text === NEED_REASON) results.delete(key);
-  hints.set(key, { phase: 'hint', text, box, version: job.version });
+  hints.set(key, { phase: 'hint', text, box, had: box && draft(box).trim(), version: job.version });
   deps.redraw();
 }
 // 這件現在要寫的提醒；換了一版就不算，那張卡可能已經沒有那一格。
 export function hintFor(job) {
   const r = hints.get(`job:${job.id}`);
   if (!r || r.version !== job.version) return null;
-  return r.box && draft(r.box).trim() ? vanish(r) : r;
+  return r.box && draft(r.box).trim() !== r.had ? vanish(r) : r;
 }
 // 重新打開那件的面板：上次的提醒不留。
 export const dropHint = (job) => hints.delete(`job:${job.id}`);

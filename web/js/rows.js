@@ -353,7 +353,7 @@ export function factInputs(job, ctx, rs) {
     if (!raw) return null;
     if (!isInt) return { value: raw };
     if (!/^-?\d+$/.test(raw)) {
-      tell(rs, '只收整數，例如 3');
+      tell(rs, '只收整數，例如 3', key);
       return null;
     }
     return { value: Number(raw) };

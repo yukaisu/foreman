@@ -2076,6 +2076,14 @@ export async function checkInPlace(browser, base) {
         }
         await press(at, width, { sel: footBtn(then), item: then }, no, { gone: hint });
       }
+      if (first === 'B71') {
+        await page.evaluate(() => window.__place.act.disarm());
+        await tap(page, footBtn(first));
+        await tap(page, '#panel [data-button="B71"]:not([data-option])');
+        if (await page.$('#panel .crit-edit')) no('編輯框沒收起來');
+        const left = await page.textContent('#panel .pf');
+        if (CRIT.some((t) => left.includes(t))) no('編輯框收起來了，還在叫人寫那幾格');
+      }
     });
   }
   // 旁邊有還沒看過的「沒成功」時空白按〔送回去修〕：兩句都在，不互相蓋掉；開始寫字、重開面板，提醒就不再出現。

@@ -464,6 +464,7 @@ function criteriaEdit(job, c, ctx) {
     local: () => {
       // 攤開時把現在的條件填進格子（一行一條）；收起時留著打到一半的字。
       if (!open && !draft(k)) setDraft(k, objects(c.items).map((it) => it.text).join('\n'));
+      if (open) dropHint(job); // 那幾格收起來了，就不叫人寫
       ctx.toggle(k);
     },
   });
