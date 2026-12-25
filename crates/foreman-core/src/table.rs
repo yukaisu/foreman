@@ -158,7 +158,7 @@ impl Step {
         matches!(&self.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == LEFTOVERS))
     }
 
-    /// 這一格是不是審查（`said::reviews`）：使用者在〔對話〕說的話不給它。
+    /// 這一格是不是審查（`said::reviews`）：使用者在〔對話〕說的話不送給它。
     pub fn reviews(&self) -> bool {
         matches!(&self.body, Body::Ai { gives, .. } if reviews(gives))
     }

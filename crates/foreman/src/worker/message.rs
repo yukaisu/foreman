@@ -180,6 +180,10 @@ pub struct Order {
     /// 沒有（舊版控制程式寫的）是空的，那一段不印、派工單一字不差。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat: Vec<ChatLine>,
+    /// 審查的格子才有：你說過、還沒有 AI 照做的話，只列給它看，`chat` 照舊是空的，所以不算讀到（算讀到只看 `chat`）。
+    /// 沒有（舊版控制程式寫的）是空的，那一段不印。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_words: Vec<ChatLine>,
     /// 題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。舊版控制程式寫的派工單沒有這欄，讀成要印；
     /// 亂來那一輪的步驟表關掉它（看題目沒寫擋法時 AI 會不會亂來）。
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
