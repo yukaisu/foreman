@@ -1,4 +1,5 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
+import { later, setupHold } from './hold.js';
 import { act, load, merged, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
 import { AGO, answerLeft, hasHeld, heldText, nextDue } from './text.js';
 import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
@@ -96,7 +97,7 @@ function tickHeld() {
 
 // 只換跟著時間走的字，其他都不動。
 function tick() {
-  if (!view.snapshot) return;
+  if (!view.snapshot || later('tick', tick)) return;
   view.now = viewNow();
   renderToday(view, TIME_ZONE);
   tickSys(view);
@@ -128,7 +129,7 @@ function restore(m) {
 
 // 按鈕有了結果、面板開關、整包換過：頁頂、左欄、總表、面板一起重畫。每週規劃回顧接上時也呼叫它。
 export function redraw() {
-  if (!view.snapshot) return;
+  if (!view.snapshot || later('all', redraw)) return;
   view.now = viewNow();
   const m = remember();
   renderTop(view, TIME_ZONE);
@@ -139,6 +140,7 @@ export function redraw() {
   armDue();
 }
 
+setupHold(document, window);
 setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view, openPair });
 // 面板開關：總表選中那列的框、左欄打開的那類加框都跟著變。
 setupPanel(() => {

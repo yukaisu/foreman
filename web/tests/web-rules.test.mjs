@@ -17,7 +17,7 @@ function offenders(pattern, except = []) {
 }
 
 test('有掃到網頁程式', () => {
-  for (const f of ['dom.js', 'source.js', 'text.js', 'rules.js', 'board.js', 'topbar.js', 'main.js', 'rows.js', 'table.js', 'side.js', 'act.js', 'panel.js', 'views.js']) assert.ok(files.includes(f), f);
+  for (const f of ['dom.js', 'source.js', 'text.js', 'rules.js', 'board.js', 'topbar.js', 'main.js', 'rows.js', 'table.js', 'side.js', 'act.js', 'panel.js', 'views.js', 'hold.js']) assert.ok(files.includes(f), f);
 });
 
 test('不把字串當 HTML 塞進畫面', () => {
