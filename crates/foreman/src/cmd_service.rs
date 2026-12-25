@@ -20,9 +20,12 @@
 //! - 起了之後看 3 秒：中途停了、等著被系統重起、或系統已經重起過，就照實說「沒起來」和結束碼、回 1，服務檔留著。
 //!   系統回「起不了」、但這次真的起過時也看（控制程式起來馬上結束時系統可能先回失敗，見 `start_and_watch`）。
 //!
-//! 刻意不處理：
-//! - 連續當掉撞到系統的上限（60 秒內起 5 次）停下時不通知，要自己 `systemctl --user status` 看；
+//! - 不會再自己起來時（60 秒內起了 5 次、或結束碼寫成不重起的），系統去叫 `<名字>.down.service`，它送一則到 Google Chat
+//!   （`cmd_notify.rs`；沒貼收訊網址就什麼都不做）。`RestartMode=direct`：不加的話每當掉一次就叫一次（systemd 255 實測），
+//!   254 以前的 systemd 不認得這行。那份跟服務檔一起寫、一起刪，已經裝好的用 `service add-down-notice` 補。
 //!   `install` 起之前先 `reset-failed` 把次數歸零。
+//!
+//! 刻意不處理：
 //! - 正式版不擋從建置資料夾（`target/`）裝，只多印一行提醒；開發版一律不裝（`refuse_dev_build`）。
 //! - 不加看狀態、看紀錄的子指令：系統的 `systemctl --user status`、`journalctl --user -u` 就有。
 //! - 只查服務檔放的兩處（設定資料夾、`--runtime` 那處），系統其他放服務檔的位置不查。
@@ -86,6 +89,11 @@ pub enum Cmd {
         runtime: bool,
         gitleaks: PathBuf,
     },
+    /// 補上「停了、不會自己起來」時送通知的那份（`add_down_notice`）。
+    AddDownNotice {
+        name: String,
+        runtime: bool,
+    },
     /// 服務檔啟動參數補上或換掉 `--backups`（`add_backups`）。
     AddBackups {
         name: String,
@@ -98,13 +106,21 @@ pub enum Cmd {
 pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     let Some((what, rest)) = args.split_first() else {
         return Err(vec![
-            "service 後面要接 install、remove、add-gitleaks 或 add-backups".to_string(),
+            "service 後面要接 install、remove、add-gitleaks、add-backups 或 add-down-notice"
+                .to_string(),
         ]);
     };
     let what = what.to_string_lossy();
-    if !["install", "remove", "add-gitleaks", "add-backups"].contains(&what.as_ref()) {
+    let known = [
+        "install",
+        "remove",
+        "add-gitleaks",
+        "add-backups",
+        "add-down-notice",
+    ];
+    if !known.contains(&what.as_ref()) {
         return Err(vec![format!(
-            "service 後面要接 install、remove、add-gitleaks 或 add-backups，給的是 {what}"
+            "service 後面要接 install、remove、add-gitleaks、add-backups 或 add-down-notice，給的是 {what}"
         )]);
     }
     let install = what == "install";
@@ -186,10 +202,10 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
         };
     }
     if !install {
-        return if errors.is_empty() {
-            Ok(Cmd::Remove { name, runtime })
-        } else {
-            Err(errors)
+        return match errors.is_empty() {
+            true if what == "remove" => Ok(Cmd::Remove { name, runtime }),
+            true => Ok(Cmd::AddDownNotice { name, runtime }),
+            false => Err(errors),
         };
     }
     if tables.is_none() {
@@ -334,6 +350,8 @@ impl Places {
 /// 要寫進服務檔的四個完整路徑，都已確認是 UTF-8、沒有換行或其他控制字元，執行檔的路徑也沒有 systemd 不收的引號與反斜線。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
+    /// 服務名字（不含 `.service`），`new` 之後再填；`OnFailure=` 用。
+    pub name: String,
     pub exe: String,
     /// 流水帳；空字串是沒給（服務檔不帶 `--ledger`）。
     pub ledger: String,
@@ -419,6 +437,7 @@ impl Unit {
             Some(s) => s.to_string(),
         };
         let unit = Unit {
+            name: DEFAULT_NAME.to_string(),
             exe: text("執行檔", exe),
             ledger: text("流水帳", ledger),
             tables: text("步驟表資料夾", tables),
@@ -457,8 +476,10 @@ pub fn unit_text(u: &Unit) -> String {
 Description=foreman 控制程式
 StartLimitIntervalSec={START_LIMIT_SEC}
 StartLimitBurst={START_LIMIT_BURST}
+{ON_FAILURE}{}
 [Service]
 Type=exec
+{DIRECT}
 ExecStart={} run{}{}{} --tables {} --db {}{}{}{}{}
 {}Restart=always
 RestartSec=1
@@ -467,6 +488,7 @@ KillMode=mixed
 [Install]
 WantedBy=default.target
 ",
+        down_name(&u.name),
         quote_exe(&u.exe),
         backups_arg(u.backups.as_deref()),
         gitleaks_arg(u.gitleaks.as_deref()),
@@ -492,6 +514,33 @@ WantedBy=default.target
         exit::BAD_INPUT,
         exit::BUSY,
         exit::CLAUDE_UNTESTED,
+    );
+    format!("{MARK_HEAD}{}{MARK_TAIL}\n{body}", mark_of(&body))
+}
+
+/// 不會再自己起來時叫哪一份。
+const ON_FAILURE: &str = "OnFailure=";
+/// 一次次的重起不叫 `OnFailure`（見檔頭）。
+const DIRECT: &str = "RestartMode=direct";
+/// 送「foreman 停了」最多跑多久（秒）：`cmd_notify.rs` 的三次與中間的等待（約 145 秒），加上系統不回話時每次多等的。
+/// 改那三次的間隔時一起看。
+const DOWN_LIMIT_SEC: u32 = 300;
+
+/// 送「foreman 停了」那份的檔名。用點不用 `-`：`--name` 不收點，不會跟別的服務撞名。
+pub fn down_name(name: &str) -> String {
+    format!("{name}.down.service")
+}
+
+/// 那份的全文：叫 `foreman notify down`，第一行同樣是標記加指紋。執行檔與資料檔是寫進主要那份的同樣兩段字（已經跳脫）。
+fn down_unit_text(name: &str, exe: &str, db: &str) -> String {
+    let body = format!(
+        "[Unit]
+Description=foreman 控制程式停了，送一則通知
+[Service]
+Type=oneshot
+TimeoutStartSec={DOWN_LIMIT_SEC}
+ExecStart={exe} notify down --db {db} --name {name}
+"
     );
     format!("{MARK_HEAD}{}{MARK_TAIL}\n{body}", mark_of(&body))
 }
@@ -660,6 +709,15 @@ impl Systemctl {
         }
     }
 
+    /// 這個單位現在的 `ActiveState`；問不到、或回空的是錯。
+    pub fn active_state(&self, unit: &str) -> Result<String, String> {
+        let p = self.show(unit, &["ActiveState"])?;
+        match prop(&p, "ActiveState") {
+            "" => Err(format!("系統沒說 {unit} 現在怎樣")),
+            state => Ok(state.to_string()),
+        }
+    }
+
     /// 重讀服務檔。失敗不再問：沒 reload 時問到的狀態判不準。
     pub fn daemon_reload(&self) -> Result<(), String> {
         match self.call(&["daemon-reload"])? {
@@ -793,6 +851,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             runtime,
             backups,
         } => add_backups(&name, runtime, &backups, &Places::process(), &sys),
+        Cmd::AddDownNotice { name, runtime } => {
+            add_down_notice(&name, runtime, &Places::process(), &sys)
+        }
     }
 }
 
@@ -926,6 +987,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         (Ok(exe), Ok(ledger), Ok(tables), Some(Ok(db))) => {
             match Unit::new(&exe, &ledger, &tables, &db) {
                 Ok(u) => Some(Unit {
+                    name: name.to_string(),
                     web_port: opts.web_port,
                     outputs: outputs.clone(),
                     github: (opts.github == Github::Gh).then(|| "gh".to_string()),
@@ -973,7 +1035,17 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
             return exit::BAD_INPUT;
         }
     };
-    if let Err(e) = write_unit(&dir, &file, &unit_text(&unit)) {
+    // 先寫送通知那份：主要那份指到它。
+    let down = down_unit_text(name, &quote_exe(&unit.exe), &quote(&unit.db));
+    let written = match write_down(&dir, name, &down) {
+        Ok(Down::NotOurs(file)) => {
+            eprintln!("{} 不是這裡寫的或被手改過，不動它", file.display());
+            return exit::NOT_DONE;
+        }
+        Ok(_) => write_unit(&dir, &file, &unit_text(&unit)),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = written {
         eprintln!("{e}");
         return exit::BAD_INPUT;
     }
@@ -1215,6 +1287,108 @@ pub fn add_backups(
     })
 }
 
+/// 送「foreman 停了」那份寫得怎樣。
+enum Down {
+    Wrote,
+    Same,
+    NotOurs(PathBuf),
+}
+
+/// 寫那份：一樣就不動；被手改過、不是這裡寫的不碰。
+fn write_down(dir: &Path, name: &str, text: &str) -> Result<Down, String> {
+    let file = dir.join(down_name(name));
+    match std::fs::read(&file) {
+        Ok(old) if old == text.as_bytes() => return Ok(Down::Same),
+        Ok(old) if owned(&String::from_utf8_lossy(&old)) != Owned::Ours => {
+            return Ok(Down::NotOurs(file));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("讀不到 {}：{e}", file.display())),
+    }
+    write_unit(dir, &file, text).map(|()| Down::Wrote)
+}
+
+/// 已經裝好的服務補上「停了、不會自己起來」時送通知的那份與主要那份的兩行（怎麼改見 `edit_unit`）。
+/// 補完跟重裝的一字不差；兩邊都對就不動。主要那份不用改、只補了送通知那份時，`edit_unit` 不會重新載入，這裡自己叫。
+pub fn add_down_notice(name: &str, runtime: bool, places: &Places, sys: &Systemctl) -> u8 {
+    let dir = places.pick(runtime).map(|(dir, _)| dir);
+    let mut wrote = false;
+    let code = edit_unit(name, runtime, places, sys, dir, |text, dir| {
+        let (exe, db) = exe_and_db(text)?;
+        match write_down(dir, name, &down_unit_text(name, exe, db))? {
+            Down::NotOurs(file) => {
+                return Err(format!("{} 不是這裡寫的或被手改過，不動它", file.display()));
+            }
+            Down::Wrote => wrote = true,
+            Down::Same => {}
+        }
+        Ok(match with_down_notice(text, name)? {
+            None if wrote => Edit::Same(format!("不用改；補好 {}", down_name(name))),
+            None => Edit::Same("已經會在停了時送通知，不動".to_string()),
+            Some(new) => Edit::New {
+                text: new,
+                did: "補上停了時送通知".to_string(),
+                then: None,
+            },
+        })
+    });
+    if code == exit::OK
+        && wrote
+        && let Err(e) = sys.daemon_reload()
+    {
+        eprintln!("{e}");
+        return exit::SYSTEM_FAILED;
+    }
+    code
+}
+
+/// 服務檔裡執行檔與資料檔那兩段（連雙引號，已經跳脫的原文）。
+fn exe_and_db(text: &str) -> Result<(&str, &str), String> {
+    let line = (text.lines().find_map(|l| l.strip_prefix("ExecStart=")))
+        .ok_or("服務檔裡找不到 ExecStart")?;
+    let quoted_at = |from: usize| {
+        let inside = line.get(from + 1..)?;
+        let end = from + 1 + closing_quote(inside)? + 1;
+        line.get(from..end)
+    };
+    // 執行檔那段沒有跳脫的字（`Unit::new` 擋）。`--db` 前面一定是步驟表那段的收尾雙引號，
+    // 別的值裡夾著 ` --db "` 會先寫成 `\"`，不會認錯。
+    let exe = quoted_at(0).ok_or("ExecStart 的執行檔沒有收尾的雙引號")?;
+    let flag = "\" --db \"";
+    let at = line.find(flag).ok_or("ExecStart 沒有 --db")? + flag.len() - 1;
+    let db = quoted_at(at).ok_or("ExecStart 的 --db 沒有收尾的雙引號")?;
+    Ok((exe, db))
+}
+
+/// 服務檔全文補上 `OnFailure=` 與 `RestartMode=direct`（位置跟 `unit_text` 一樣）；都有了回 `Ok(None)`。
+pub fn with_down_notice(text: &str, name: &str) -> Result<Option<String>, String> {
+    let (_, body) = text.split_once('\n').unwrap_or((text, ""));
+    let on_failure = format!("{ON_FAILURE}{}", down_name(name));
+    let mut out = String::with_capacity(body.len() + 80);
+    let mut found = 0;
+    for line in body.lines() {
+        // 舊的先拿掉再寫在固定的位置：只有一半的也補得對。
+        if line.starts_with(ON_FAILURE) || line == DIRECT {
+            continue;
+        }
+        if line == "[Service]" {
+            out.push_str(&format!("{on_failure}\n"));
+            found += 1;
+        }
+        out.push_str(line);
+        out.push('\n');
+        if line == "Type=exec" {
+            out.push_str(&format!("{DIRECT}\n"));
+            found += 1;
+        }
+    }
+    if found != 2 {
+        return Err("服務檔裡找不到 [Service] 或 Type=exec".to_string());
+    }
+    Ok((out != body).then(|| format!("{MARK_HEAD}{}{MARK_TAIL}\n{out}", mark_of(&out))))
+}
+
 /// 改服務檔的結果：不用動，或新的全文。
 enum Edit {
     Same(String),
@@ -1231,13 +1405,13 @@ enum Edit {
 /// 為什麼不重跑 `service install`：正式那份的參數要從服務檔逐項抄回來，抄漏一項就換掉了你的設定；這裡只動一項。
 /// - 服務檔被手改過、不是這裡寫的 → 不動、回 1（說明配合換版當下：新版已裝、服務還沒重起）。
 /// - 指紋用同一個 `mark_of` 重算：改完之後重裝、移除都認得是這裡寫的。
-fn edit_unit(
+fn edit_unit<T>(
     name: &str,
     runtime: bool,
     places: &Places,
     sys: &Systemctl,
-    value: Result<String, String>,
-    edit: impl FnOnce(&str, &str) -> Result<Edit, String>,
+    value: Result<T, String>,
+    edit: impl FnOnce(&str, &T) -> Result<Edit, String>,
 ) -> u8 {
     let picked = check_name(name)
         .and(value)
@@ -1552,17 +1726,30 @@ pub fn remove(name: &str, runtime: bool, places: &Places, sys: &Systemctl) -> u8
         eprintln!("{e}");
         return exit::SYSTEM_FAILED;
     }
-    match std::fs::remove_file(&file) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            eprintln!("停了，但刪不掉服務檔 {}：{e}", file.display());
-            return exit::BAD_INPUT;
+    let down = dir.join(down_name(name));
+    // 送通知那份：不是這裡寫的、被手改過的留著。
+    let down_ours = std::fs::read(&down)
+        .is_ok_and(|text| owned(&String::from_utf8_lossy(&text)) == Owned::Ours);
+    for file in [Some(&file), down_ours.then_some(&down)]
+        .into_iter()
+        .flatten()
+    {
+        match std::fs::remove_file(file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                eprintln!("停了，但刪不掉服務檔 {}：{e}", file.display());
+                return exit::BAD_INPUT;
+            }
         }
     }
     if let Err(e) = gone(sys, &file_name) {
         eprintln!("{e}");
         return exit::SYSTEM_FAILED;
+    }
+    if down_ours {
+        // 它上次沒送成的話會一直列在失敗的單位裡；清不掉不影響這裡做完。
+        let _ = sys.reset_failed(&down_name(name));
     }
     say(&format!(
         "停了、取消開機自己起、刪掉服務檔：{}\n還在跑的工人不受影響，做完的結果留在它的資料夾，下次控制程式起來再收。",

@@ -113,6 +113,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     if let Some(about) = &row.about {
         say(&format!("說明：{about}"));
     }
+    if let Some(n) = row.issue {
+        say(&format!("工作單：#{n}（合併後自動關）"));
+    }
     if let Some(why) = &row.risk_why {
         say(&format!("風險的理由：{why}"));
     }

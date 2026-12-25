@@ -166,6 +166,7 @@ fn rig(name: &str) -> Rig {
         pick: None,
         ui_paths: None,
         lessons: None,
+        pr_title: None,
     };
     h.set_project(project, By::Program).unwrap();
     let mut r = Rig {

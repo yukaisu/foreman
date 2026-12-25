@@ -6,6 +6,7 @@ use super::plan::{Dep, Known, Moved, Plan, Put, Row};
 use super::{Args, again, moved_lines, not_done, print_plan};
 use crate::cmd_job::{self, Ctx, code, report};
 use crate::cmd_table::say;
+use crate::engine::program::github::issue::opens_pr;
 use crate::exit::OK;
 use crate::inbox::door::Door;
 use crate::store::risk::RISK;
@@ -133,6 +134,9 @@ fn new_job(r: &Row, known: &Known, jobs: &BTreeMap<&str, JobId>) -> Result<NewJo
         Put::At(at) => (Opening::StartNow, Some(at)),
         Put::Shelf(_) => (Opening::Undecided, None),
     };
+    // 跟 `job new --issue` 同一個規矩：這件會開 PR 才記，不然 `job show` 會說合併後自動關，卻不會有 PR。
+    let project = known.projects.get(&r.project).map(|(p, _)| p);
+    let issue = (r.issue).filter(|n| *n > 0 && opens_pr(&frozen.table, project));
     let risky = frozen.table.facts.contains_key(RISK);
     Ok(NewJob {
         project: r.project.clone(),
@@ -149,6 +153,7 @@ fn new_job(r: &Row, known: &Known, jobs: &BTreeMap<&str, JobId>) -> Result<NewJo
             purpose: None,
             about: Words::new(&r.about),
             risk_why: Words::new(RISK_WHY).filter(|_| risky),
+            issue,
         },
     })
 }

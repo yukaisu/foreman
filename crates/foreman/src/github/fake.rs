@@ -1,5 +1,6 @@
 //! 假 GitHub（`foreman fake-gh`，`gh.rs` 的 `Mode::Fake` 直接叫 `run`）：測試與 `foreman run --github fake` 用，跟 `fake-ai` 一樣算正式程式。
-//! 只演控制程式用到的八種：`pr list`、`pr create`、`pr edit`、`pr comment`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）、
+//! 只演控制程式用到的九種：`pr list`、`pr create`、`pr edit`、`pr comment`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）、
+//! `issue view <號> --json state,url`（號碼是 PR 時照真的 gh：成功，網址是 `/pull/`）、
 //! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，回什麼由測試寫在 `Faults::api`）。
 //!
 //! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
@@ -17,6 +18,7 @@
 //! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN 或 CONFLICTING、
 //! GitHub 讓不讓合（`mergeStateStatus`）、專案的規則不准合、留言送了清單卻沒列、檢查清單與 `api` 的回應照抄真的 GitHub（沒開機器、重跑到一半這種）。
 
+use crate::engine::program::github::body::CLOSING_WORDS;
 use crate::workspace::git::Git;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,6 +45,9 @@ pub struct State {
     /// 哪幾版跑過檢查：PR 跟主分支衝突時 GitHub 不跑檢查，所以沒在不衝突時被看過的那一版查不到任何檢查。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ran: BTreeSet<String>,
+    /// 工作單：號碼 → `OPEN`、`CLOSED`。合併時照 PR 內文與提交標題關（`closes`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub issues: BTreeMap<i64, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +137,12 @@ pub struct Faults {
     /// `reviewDecision` 回的字：空的是不用審，`REVIEW_REQUIRED` 要有人審過、`CHANGES_REQUESTED` 審的人要求修改。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub review: String,
+    /// 查工作單一律回錯（斷線），別的照常：查單排在查 PR 後面，用 `fail_next` 演不到它。
+    #[serde(default)]
+    pub issue_down: bool,
+    /// 接下來幾次 `pr view` 的 `title` 是空的。
+    #[serde(default)]
+    pub no_title: u32,
     /// 留言收了，`comments` 卻一直不列。
     #[serde(default)]
     pub hide_comments: bool,
@@ -238,6 +249,9 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
         ["pr", "edit", n, rest @ ..] => match find(s, repo, n) {
             Some(i) if flag(rest, "--body-file") == Some("-") => {
                 s.prs[i].body = input.to_string();
+                if let Some(title) = flag(rest, "--title") {
+                    s.prs[i].title = title.to_string();
+                }
                 let number = s.prs[i].number;
                 s.calls.push(format!("edited {number}"));
                 ok(format!("{}\n", url(repo, number)))
@@ -278,6 +292,7 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
             },
             None => fail(1, &format!("no pull requests found for {n}")),
         },
+        ["issue", "view", n, "--json", "state,url"] => issue(s, repo, n),
         ["api", path] => api(s, path),
         _ => fail(1, &format!("假 GitHub 不演這個指令：{}", args.join(" "))),
     }
@@ -409,6 +424,81 @@ fn create(s: &mut State, remote: &Path, repo: &str, rest: &[&str], input: &str) 
     ok(format!("{}\n", url(repo, number)))
 }
 
+fn issue(s: &State, repo: &str, n: &str) -> GhOut {
+    if s.faults.issue_down {
+        return fail(
+            1,
+            "error connecting to api.github.com（假 GitHub 演的斷線）",
+        );
+    }
+    if let Some(i) = find(s, repo, n) {
+        let p = &s.prs[i];
+        return ok(format!(
+            "{}\n",
+            json!({"state": p.state, "url": url(repo, p.number)})
+        ));
+    }
+    let state = n.parse().ok().and_then(|n: i64| s.issues.get(&n));
+    match state {
+        Some(state) => ok(format!(
+            "{}\n",
+            json!({"state": state, "url": format!("https://github.com/{repo}/issues/{n}")})
+        )),
+        None => fail(
+            1,
+            &format!(
+                "GraphQL: Could not resolve to an issue or pull request with the number of {n}. (repository.issue)"
+            ),
+        ),
+    }
+}
+
+/// 合併時 GitHub 會照這段文字關掉哪幾張單：關鍵字（可帶冒號）空白接 `#數字` 或 `GH-數字`，程式碼字裡的不算。
+/// 自己認一次、不叫 `body::quote`：拿它當標準的話，那邊漏包了這裡也跟著看不到。
+fn closes(text: &str) -> Vec<i64> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut plain = String::new();
+        let mut rest = line;
+        while let Some(at) = rest.find('`') {
+            plain.push_str(&rest[..at]);
+            let run = rest[at..].chars().take_while(|c| *c == '`').count();
+            let after = &rest[at + run..];
+            // 找下一串剛好一樣長的反引號；沒有就是普通的字。
+            let mut from = 0;
+            let end = loop {
+                let Some(i) = after[from..].find('`').map(|i| i + from) else {
+                    break None;
+                };
+                let k = after[i..].chars().take_while(|c| *c == '`').count();
+                if k == run {
+                    break Some(i + k);
+                }
+                from = i + k;
+            };
+            plain.push(' ');
+            rest = &after[end.unwrap_or(0)..];
+        }
+        plain.push_str(rest);
+        let words: Vec<&str> = (plain.split(|c: char| !(c.is_alphanumeric() || c == '#')))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for (i, key) in words.iter().enumerate() {
+            if !CLOSING_WORDS.contains(&key.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            // `-` 也是切開的地方，`GH-12` 是兩個字。
+            let number = match &words[i + 1..] {
+                [gh, n, ..] if gh.eq_ignore_ascii_case("gh") => Some(*n),
+                [n, ..] => n.strip_prefix('#'),
+                [] => None,
+            };
+            out.extend(number.and_then(|n| n.parse::<i64>().ok()));
+        }
+    }
+    out
+}
+
 fn api(s: &mut State, path: &str) -> GhOut {
     s.asked.push(path.to_string());
     let answer = match s.faults.api.get_mut(path) {
@@ -478,6 +568,11 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
         let v = match f {
             "number" => json!(p.number),
             "url" => json!(url(&p.repo, p.number)),
+            "title" if s.faults.no_title > 0 => {
+                s.faults.no_title -= 1;
+                json!("")
+            }
+            "title" => json!(p.title),
             "state" => json!(p.state),
             "headRefOid" => json!(head),
             "baseRefName" => json!(p.base),
@@ -547,6 +642,18 @@ fn sneak(remote: &Path, b: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// PR 只有一個提交時，那個提交的標題；不只一個是 `None`。
+fn only_commit(remote: &Path, base: &str, head: &str) -> Result<Option<String>, String> {
+    let out = Git::fake_remote(remote)
+        .args(["log", "--format=%s", &format!("{base}..{head}")])
+        .run()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    Ok(match text.lines().collect::<Vec<_>>()[..] {
+        [one] => Some(one.to_string()),
+        _ => None,
+    })
+}
+
 fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
     if s.prs[i].state != "OPEN" {
         let n = s.prs[i].number;
@@ -598,7 +705,14 @@ fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
         Ok(None) => return fail(1, "Pull request is not mergeable: merge conflict"),
         Err(e) => return fail(1, &e),
     };
-    let message = format!("{} (#{})", p.title, p.number);
+    // 沒帶 `--subject` 時照專案設定 `COMMIT_OR_PR_TITLE`：只有一個提交用那個提交的標題，不然用 PR 標題。
+    let message = match flag(rest, "--subject") {
+        Some(t) => t.to_string(),
+        None => match only_commit(remote, &base, &head) {
+            Ok(one) => format!("{} (#{})", one.unwrap_or_else(|| p.title.clone()), p.number),
+            Err(e) => return fail(1, &e),
+        },
+    };
     let made = Git::fake_remote(remote)
         .args(["commit-tree", &tree, "-p", &base, "-m", &message])
         .run()
@@ -618,6 +732,11 @@ fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
     }
     s.prs[i].state = "MERGED".to_string();
     s.prs[i].merged_head = Some(head);
+    for n in closes(&format!("{message}\n{}", p.body)) {
+        if let Some(state) = s.issues.get_mut(&n) {
+            *state = "CLOSED".to_string();
+        }
+    }
     s.calls.push(format!("merged {}", p.number));
     ok(String::new())
 }
@@ -635,7 +754,7 @@ pub fn main(args: &[std::ffi::OsString]) -> u8 {
         flag(&args, "--repo"),
     ) else {
         eprintln!(
-            "用法：foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|comment|view|merge> …"
+            "用法：foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> <pr list|create|edit|comment|view|merge、issue view> …"
         );
         return crate::exit::BAD_INPUT;
     };

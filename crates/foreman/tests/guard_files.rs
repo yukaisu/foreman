@@ -208,6 +208,24 @@ fn db_neighbours_denied() {
         check(&s, "Write", &at.join(name), true);
         check(&s, "Read", &at.join(name), false);
     }
+    // 收訊網址等於密碼：同樣在資料檔旁邊，這份連讀都不准。
+    for tool in ["Read", "Write"] {
+        for name in [
+            "foreman.db-chat-webhook",
+            "foreman.db-chat-webhook~",
+            ".foreman.db-chat-webhook.swp",
+            "#foreman.db-chat-webhook#",
+        ] {
+            check(&s, tool, &at.join(name), true);
+        }
+        // 正式與測試環境那兩份也列在預設清單：這套的資料檔放別處時照樣讀不到它們的。
+        for other in ["foreman", "foreman-stage"] {
+            for name in ["foreman.db-chat-webhook~", ".foreman.db-chat-webhook.swp"] {
+                let file = format!(".local/share/{other}/{name}");
+                check(&s, tool, &s.home.join(file), true);
+            }
+        }
+    }
     check(&s, "Write", &at.join("foreman.d"), false);
     check(&s, "Write", &at.join("other.db"), false);
     check(&s, "Write", &s.work.join("src/a.rs"), false);

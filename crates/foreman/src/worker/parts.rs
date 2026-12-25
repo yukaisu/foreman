@@ -16,6 +16,7 @@ use super::message::{
 };
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
+use crate::engine::program::github::title;
 use foreman_core::said::{
     HANDOFF, LEFTOVERS, MOCKUP, PLAN, PR, REVIEW, SHOTS, TAKE, label, reviews,
 };
@@ -198,6 +199,11 @@ fn push_goal(text: &mut String, b: &OrderBrief, order: &Order) {
     ));
     if let Some(about) = &b.about {
         text.push_str(&format!("說明：{about}\n"));
+    }
+    if let Some(n) = b.issue {
+        text.push_str(&format!(
+            "對應的 GitHub 工作單：#{n}，合併後由程式關掉，你不用寫關單的字\n"
+        ));
     }
     if order.gives.iter().any(|g| g == TAKE) {
         text.push_str(&match &b.project_at {
@@ -503,6 +509,8 @@ fn push_gives(text: &mut String, order: &Order) {
             )
         } else if kind == LEFTOVERS {
             leftovers_text(order.brief.as_ref())
+        } else if let Some(t) = order.pr_title.as_ref().filter(|_| kind == PR) {
+            format!("- {}全文：放進 texts，kind 寫 {kind}\n{}", label(kind), title::ask(t.last.as_deref()))
         } else {
             format!("- {}全文：放進 texts，kind 寫 {kind}\n", label(kind))
         });

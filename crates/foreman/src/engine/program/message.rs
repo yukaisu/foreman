@@ -6,6 +6,7 @@
 //! 只加欄位不換格式號，新欄位給 `#[serde(default)]`。各動作自己要交回的東西（例如 PR 號、網址）由做那個動作的程式加選填欄位。
 //! 檔放在同一次執行的資料夾（`worker::message::run_dir`），名字跟工人的不同，不會互相蓋掉。
 
+use super::github::title::SaidTitle;
 use crate::guard::prints::Watch;
 use crate::read_file::RUN_FILE_MAX;
 use crate::store::probe::ProbeSaid;
@@ -79,6 +80,10 @@ pub struct ProgramOrder {
     /// 那一格改放在這次執行的資料夾裡，不會退回用真的登入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoy: Option<std::path::PathBuf>,
+    /// AI 最新一份 PR 說明的標題寫了什麼：收回改動那格、專案登記了標題格式、有交過 PR 說明才有，不合就當場退回
+    /// （`github/title.rs` 的 `refuse`）。沒有就不查。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_title: Option<SaidTitle>,
     /// 這次執行的資料夾：背景程式讀派工單之後自己填，不寫進檔（跑檢查把腳本、回報、輸出放這裡）。
     #[serde(skip)]
     pub dir: Option<std::path::PathBuf>,
@@ -141,6 +146,13 @@ pub struct OrderGithub {
     /// 開 PR 那一格才有：控制程式組好的內文（`github/body.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// 開 PR 那一格、專案登記了標題格式才有：AI 寫的標題，沒寫是空字串（算不合，不會退成工作標題）。
+    /// 沒有就用工作標題，跟沒登記一樣。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 開 PR 那一格、這件有對應的 GitHub 工作單才有：單號。合併後關掉它的那行由程式寫進內文（`open_pr.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<i64>,
     /// 合併那一格才有：你同意合的那幾版（按〔合併〕時看到的、〔先同意合併〕勾著時的、〔做到好〕過合併那關時的、程式併主分支後推的），沒有的不列。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved: Vec<String>,
@@ -166,7 +178,7 @@ pub struct OrderGithub {
     /// PR 上一個檢查都沒出現多久算「沒有檢查」（毫秒，從 `pr.updated_at` 算）；空的是 10 分鐘。只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_checks_ms: Option<u64>,
-    /// GitHub 連續回錯多久就停下（毫秒）；空的是 28 分鐘。只有測試給。
+    /// GitHub 連續回錯多久就停下（毫秒）；空的是 28 分鐘。收尾那格給 2 分鐘，其餘只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors_ms: Option<u64>,
 }

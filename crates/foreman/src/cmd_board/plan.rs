@@ -160,6 +160,8 @@ pub struct Row {
     /// 原本在等、搬過去之後在 foreman 放棄了的。
     pub given_up: Vec<String>,
     pub about: String,
+    /// 看板上寫的 GitHub 工作單號碼。
+    pub issue: Option<i64>,
     /// 之前搬過的那件。
     pub was: Option<Moved>,
 }
@@ -536,6 +538,8 @@ fn row(
         still: deps.still,
         given_up: deps.given_up,
         about,
+        // 沒寫是哪個專案的，不知道是誰的單：不帶，免得關到別人的。
+        issue: line.issue.filter(|_| filled(line.repo.as_ref()).is_some()),
         was,
     }
 }

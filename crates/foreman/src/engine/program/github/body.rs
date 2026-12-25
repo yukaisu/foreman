@@ -2,10 +2,13 @@
 //!
 //! 程式量的那段：改了幾行（取回那格算的 `changed_lines`）、本機檢查最近一次（沒有寫「還沒有紀錄」）、
 //! 跳過比這件工作上一次檢查多的、這件工作**每一次** AI 自己說刪掉的測試（照時間合併、同名只列一次，理由標明是 AI 寫的）。
+//! 工作有對應的 GitHub 工作單時，那段最後多一行（`with_issue`，開 PR 那格送之前才查得到單的狀況）。
 //! 分隔線之後是 AI 交的 PR 說明原文；AI 就算寫了一段長得像程式量那段的字，也在分隔線後、「AI 寫的說明」底下。
 //!
 //! AI 寫的字（說明與刪測試的理由、名字）裡，GitHub 會當成通知人（`@名字`）或關 issue（九種關鍵字接 `#數字`、
-//! `owner/repo#數字`、issue 網址）的寫法，包成程式碼字：AI 說的不當真，不讓它替你通知人、關 issue。
+//! `GH-數字`、`owner/repo#數字`、issue 網址）的寫法，包成程式碼字：AI 說的不當真，不讓它替你通知人、關 issue。
+
+use std::ops::Range;
 
 /// GitHub 認的關 issue 關鍵字（不分大小寫）。一份，測試逐個用。
 pub const CLOSING_WORDS: &[&str] = &[
@@ -73,6 +76,12 @@ pub fn compose(f: &BodyFacts) -> String {
     out
 }
 
+/// 把工作單那一行（`issue::line`）接在程式量的那段最後、分隔線前面。
+pub fn with_issue(body: &str, line: &str) -> String {
+    let at = body.find(SEPARATOR).unwrap_or(body.len());
+    format!("{}{line}{}", &body[..at], &body[at..])
+}
+
 /// AI 寫的字裡，會通知人與關 issue 的寫法包成程式碼字（見檔頭）。已經在程式碼字裡的不動。
 /// 程式碼字照 GitHub（CommonMark）的認法：一串 k 個反引號要等到後面另一串剛好 k 個才算開始，
 /// 前面有反斜線的那個反引號是普通的字；找不到成對的就是普通的字，後面照樣要包。
@@ -113,11 +122,13 @@ pub fn quote(text: &str) -> String {
             open = None;
         }
         if open.is_none()
-            && starts_word(&chars, i)
-            && let Some(n) = mention(&chars, i).or_else(|| closing(&chars, i))
+            // 前一段剛包起來的，後面緊接的 `@名字` 本來不算，隔了反引號就算了（`@vue/core@latest`）。
+            && (starts_word(&chars, i) || out.ends_with('`'))
+            && let Some(n) = mention(&chars, i).or_else(|| closing(&chars, i).map(|(at, t)| at + t.len - i))
         {
             let piece: String = chars[i..i + n].iter().collect();
-            if out.ends_with('`') {
+            // 緊貼著反斜線時，反引號會變成普通的字、包了等於沒包。
+            if out.ends_with(['`', '\\']) {
                 out.push(' ');
             }
             out.push_str(&fence);
@@ -183,9 +194,9 @@ fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
     false
 }
 
-/// `i` 是一個字的開頭（前面不是英數字、`_`）。
+/// `i` 是一個字的開頭（前面不是英數字）。前面是 `_` 也算：斜體 `_Closes #12_` GitHub 照樣關單（查過公開的 PR）。
 fn starts_word(chars: &[char], i: usize) -> bool {
-    i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_')
+    i == 0 || !chars[i - 1].is_ascii_alphanumeric()
 }
 
 /// `@名字`（GitHub 帳號：英數字與 `-`，也可帶 `/團隊`）有幾個字；不是回 `None`。
@@ -213,8 +224,35 @@ fn mention(chars: &[char], i: usize) -> Option<usize> {
     Some(end - i)
 }
 
-/// 關鍵字（可帶冒號）＋空白＋（`#數字`、`owner/repo#數字`、issue 網址）有幾個字；不是回 `None`。
-fn closing(chars: &[char], i: usize) -> Option<usize> {
+/// 文字裡每一處會關 issue 的寫法：（整段，後面接的那個目標），例如（`Fix #12`，`#12`）。
+/// 給工作標題用：它會變成提交訊息，GitHub 看提交訊息時略不略過程式碼字沒有證實，所以反引號裡的也算。
+pub(super) fn closings(text: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len())
+        .filter(|i| starts_word(&chars, *i))
+        // `hot_fix #12` 是一個名字；斜體的 `_` 前面不會緊貼英數字。
+        .filter(|i| {
+            let before = (chars[..*i].iter().rev()).find(|c| **c != '_');
+            *i == 0 || chars[i - 1] != '_' || !before.is_some_and(char::is_ascii_alphanumeric)
+        })
+        .filter_map(|i| closing(&chars, i).map(|(at, t)| (i, at, t)))
+        // 數字後面緊接英數字的是別的東西（`#1a73e8` 是顏色）：這裡會擋下人寫的標題，不能像 `quote` 那樣寧可多認。
+        .filter(|(_, at, t)| {
+            !(chars.get(at + t.number.end)).is_some_and(|c| c.is_ascii_alphanumeric())
+        })
+        .map(|(i, at, t)| {
+            let piece = |r: Range<usize>| chars[r].iter().collect();
+            (
+                piece(i..at + t.len),
+                piece(at + t.number.start..at + t.number.end),
+            )
+        })
+        .collect()
+}
+
+/// 關鍵字（可帶冒號）＋空白＋（`#數字`、`GH-數字`、`owner/repo#數字`、issue 網址）：
+/// 回目標從第幾個字開始、目標；不是回 `None`。
+fn closing(chars: &[char], i: usize) -> Option<(usize, Target)> {
     let word: String = chars[i..]
         .iter()
         .take_while(|c| c.is_ascii_alphabetic())
@@ -222,24 +260,79 @@ fn closing(chars: &[char], i: usize) -> Option<usize> {
     if !CLOSING_WORDS.contains(&word.to_ascii_lowercase().as_str()) {
         return None;
     }
+    let blanks = |from: usize| {
+        (chars[from..].iter())
+            .take_while(|c| c.is_whitespace() && !matches!(c, '\n' | '\r'))
+            .count()
+    };
     let mut j = i + word.chars().count();
-    if chars.get(j) == Some(&':') {
-        j += 1;
+    // 冒號前面可以有空白：`Closes : #12` GitHub 照樣關單（查過公開的 PR）。
+    let before = j + blanks(j);
+    let colon = chars.get(before) == Some(&':');
+    if colon {
+        j = before + 1;
     }
-    let spaces = chars[j..]
-        .iter()
-        .take_while(|c| **c == ' ' || **c == '\t')
-        .count();
-    if spaces == 0 && chars.get(j) != Some(&'#') {
+    let spaces = blanks(j);
+    if spaces == 0 && !colon && !matches!(chars.get(j), Some('#' | '[')) {
         return None;
     }
     j += spaces;
-    target(&chars[j..]).map(|n| j + n - i)
+    target(&chars[j..]).map(|t| (j, t))
 }
 
-/// 關鍵字後面接的目標有幾個字：`#數字`、`owner/repo#數字`、`https://github.com/o/r/issues/數字`（或 `/pull/`）。
+/// 關鍵字後面接的目標，位置都從目標的開頭算。
+struct Target {
+    /// 整個目標有幾個字；是連結時到右括號為止。
+    len: usize,
+    /// 單號那一段（`#12`、`GH-12`、網址）。
+    number: Range<usize>,
+}
+
+/// 關鍵字後面接的目標：單號，或用中括號包著的。連結看網址：`[文件](工作單網址)` GitHub 照樣關單，中括號裡寫什麼都一樣
+/// （查過公開的 PR）；網址不是工作單的，看中括號裡是不是單號開頭。
+fn target(rest: &[char]) -> Option<Target> {
+    if rest.first() != Some(&'[') {
+        return number(rest).map(|n| Target {
+            len: n,
+            number: 0..n,
+        });
+    }
+    let line = (rest.iter().position(|c| matches!(c, '\n' | '\r'))).unwrap_or(rest.len());
+    let line = &rest[..line];
+    // 對應的右中括號：裡面可以再有成對的。
+    let mut depth = 0_usize;
+    let close = line.iter().position(|c| {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    });
+    let url = close
+        .map(|c| c + 2)
+        .filter(|u| line.get(u - 1) == Some(&'('));
+    let end = url.and_then(|u| Some(u + line[u..].iter().position(|c| *c == ')')?));
+    if let (Some(u), Some(end)) = (url, end)
+        && let Some(n) = number(&line[u..end])
+    {
+        return Some(Target {
+            len: end + 1,
+            number: u..u + n,
+        });
+    }
+    // 只跳過開頭連著的 `[`，一次數完：不遞迴，AI 寫幾千個也不會當掉。
+    let from = line.iter().take_while(|c| **c == '[').count();
+    let n = number(&line[from..])?;
+    Some(Target {
+        len: end.or(close).map_or(from + n, |e| e + 1),
+        number: from..from + n,
+    })
+}
+
+/// 開頭是單號時有幾個字：`#數字`、`GH-數字`（不分大小寫）、`owner/repo#數字`、`https://github.com/o/r/issues/數字`（或 `/pull/`）。
 /// 只取到數字為止，後面接的標點（`.` `;` `!` `?` `:` 這類）不算進去，GitHub 也是這樣認的。不是回 `None`。
-fn target(rest: &[char]) -> Option<usize> {
+fn number(rest: &[char]) -> Option<usize> {
     let digits = |from: usize| {
         rest[from.min(rest.len())..]
             .iter()
@@ -250,8 +343,17 @@ fn target(rest: &[char]) -> Option<usize> {
         let d = digits(1);
         return (d > 0).then_some(1 + d);
     }
-    let url = "https://github.com/";
-    if rest.iter().take(url.len()).copied().eq(url.chars()) {
+    if let [g, h, '-', ..] = rest
+        && g.eq_ignore_ascii_case(&'g')
+        && h.eq_ignore_ascii_case(&'h')
+    {
+        let d = digits(3);
+        if d > 0 {
+            return Some(3 + d);
+        }
+    }
+    let starts = |url: &str| rest.iter().take(url.len()).copied().eq(url.chars());
+    if starts("https://github.com/") || starts("http://github.com/") {
         let n = rest
             .iter()
             .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))

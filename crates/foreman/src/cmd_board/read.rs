@@ -48,6 +48,8 @@ pub struct Line {
     pub branch: Option<String>,
     pub worktree: Option<String>,
     pub pr: Option<i64>,
+    /// 對應的 GitHub 工作單的號碼。
+    pub issue: Option<i64>,
     /// 標了「有空再做」。
     pub later: Option<Value>,
     pub blocked_by: Option<Vec<String>>,

@@ -13,7 +13,7 @@
 //!
 //! 查哪些字（`diff.rs`、`pr_create`）：只查多出來的。推送是這次要推的提交裡的新增行、新增或改過的檔名、提交說明、分支名；
 //! PR 是標題與內文。每一筆記「在哪」與「AI 改不改得掉」：AI 這一輪的改動（行與檔名）、PR 內文分隔線之後那段是改得掉的；
-//! 標題、提交說明、分支名、內文分隔線之前（含舊輪 AI 說刪掉的測試）改不掉。呼叫的一方照這個決定退回 AI 還是停下等你。
+//! 工作標題、提交說明、分支名、內文分隔線之前（含舊輪 AI 說刪掉的測試）改不掉；專案登記了標題格式時 PR 標題是 AI 寫的，改得掉。呼叫的一方照這個決定退回 AI 還是停下等你。
 //!
 //! 出錯一律不送：沒給 `--gitleaks`、gitleaks 被換過、跑不起來、超過時限、輸出讀不懂、讀不到 email 設定。
 //! 原因只寫哪個檔第幾行、哪一種，不寫那串值。
@@ -511,11 +511,32 @@ pub(crate) enum Blocked {
     Gh(Step),
 }
 
-/// PR 標題與內文要查的字：標題、內文分隔線之前 AI 改不了，分隔線之後改得掉。
-fn pr_pieces(title: Option<&str>, body: &str) -> Vec<Piece> {
+/// PR 標題：哪來的決定查到金鑰時退回 AI 還是停下等你。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrTitle<'a> {
+    /// AI 照專案的格式寫的，改得掉。
+    Ai(&'a str),
+    /// 工作標題，AI 改不了。
+    Job(&'a str),
+}
+
+impl<'a> PrTitle<'a> {
+    fn text(self) -> &'a str {
+        match self {
+            PrTitle::Ai(t) | PrTitle::Job(t) => t,
+        }
+    }
+}
+
+/// PR 標題與內文要查的字：工作標題、內文分隔線之前 AI 改不了，AI 寫的標題、分隔線之後改得掉。
+fn pr_pieces(title: Option<PrTitle>, body: &str) -> Vec<Piece> {
     let mut out = Vec::new();
     if let Some(t) = title {
-        out.push(Piece::new(t.as_bytes(), "PR 標題".to_string(), false));
+        out.push(Piece::new(
+            t.text().as_bytes(),
+            "PR 標題".to_string(),
+            matches!(t, PrTitle::Ai(_)),
+        ));
     }
     let (ours, ai) = match body.split_once(SEPARATOR) {
         Some((a, b)) => (a, Some(b)),
@@ -554,7 +575,7 @@ pub(crate) fn pr_create(
     repo: &Path,
     head: &str,
     base: &str,
-    title: &str,
+    title: PrTitle,
     body: &str,
 ) -> Result<GhOut, Blocked> {
     pr_check(spec, repo, &pr_pieces(Some(title), body))?;
@@ -567,7 +588,7 @@ pub(crate) fn pr_create(
             "--base",
             base,
             "--title",
-            title,
+            title.text(),
             "--body-file",
             "-",
         ],
@@ -576,16 +597,32 @@ pub(crate) fn pr_create(
     .map_err(Blocked::Gh)
 }
 
-/// 查過才 `gh pr edit <號> --body-file -`。標題這裡不送，所以只查內文。
+/// 查過才 `gh pr edit <號> --body-file -`；`title` 有給就一起換標題，沒給的不送、不查。
 pub(crate) fn pr_edit(
     gh: &Gh,
     spec: Option<&OutboundSpec>,
     repo: &Path,
     number: &str,
+    title: Option<PrTitle>,
     body: &str,
 ) -> Result<GhOut, Blocked> {
-    pr_check(spec, repo, &pr_pieces(None, body))?;
-    gh_ok(gh.call(&["pr", "edit", number, "--body-file", "-"], Some(body))).map_err(Blocked::Gh)
+    pr_check(spec, repo, &pr_pieces(title, body))?;
+    gh_ok(match title {
+        Some(t) => gh.call(
+            &[
+                "pr",
+                "edit",
+                number,
+                "--title",
+                t.text(),
+                "--body-file",
+                "-",
+            ],
+            Some(body),
+        ),
+        None => gh.call(&["pr", "edit", number, "--body-file", "-"], Some(body)),
+    })
+    .map_err(Blocked::Gh)
 }
 
 /// 查過才 `gh pr comment <號> --body-file -`：留言只有控制程式組的字，沒有 AI 改得掉的。

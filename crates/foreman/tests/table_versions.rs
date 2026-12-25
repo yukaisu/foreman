@@ -9,7 +9,9 @@
 //!    拿掉 `writer.rs` 的 `check_published` 這支紅；從沒發布過的表名照以前，同名不同內容也開得成。
 //! 3. 子工作：表名發布過用現行版（資料夾的檔改過也一樣）、沒發布過照讀資料夾的檔；寫入時剛好有人發布，
 //!    這一輪記一筆錯、下一輪照新的現行版開成；現行版的凍結內容讀不回來，大工作停下等你、不一直重試。
-//! 4. 指令：`table publish／drop-trial／list`、`job new <表名> [--trial]` 印的字與結束碼。
+//! 4. 改版列清單（`old_unfinished`）：舊版還沒結束的工作配得到自己的版號，帶不帶工作單號碼都一樣。
+//!    整條改版的測試，沒改到改版程式時小檢查不跑；這支每次都跑：工作那張表加了欄、版號讀到別欄，這支紅。
+//! 5. 指令：`table publish／drop-trial／list`、`job new <表名> [--trial]` 印的字與結束碼。
 //!
 //! 保護不到：控制程式開著時走通道（`cli_job_inbox.rs` 的「table_commands」那支）；
 //! 100 件舊工作照舊版走完（`stuck_hundred.rs`）。
@@ -24,8 +26,8 @@ use foreman::engine::{Engine, NoHand, Store};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Act, Applied, By, DropTrial, EffectId, MoveAct, NewJob, OpenChildren, Opened, Opening, Publish,
-    PublishOutcome, Published, StoreError, TableRefusal, Words,
+    Act, Applied, Brief, By, DropTrial, EffectId, MoveAct, NewJob, OpenChildren, Opened, Opening,
+    Publish, PublishOutcome, Published, Read, StoreError, TableRefusal, Words,
 };
 use foreman::store::{UpgradeDone, UpgradeWrite};
 use foreman_core::decide::Status;
@@ -277,6 +279,39 @@ fn content_that_was_not_published_does_not_open() {
         "{e:?}"
     );
     assert!(e.to_string().contains("這份是表第 1 版"), "{e}");
+}
+
+#[test]
+fn old_unfinished_pairs_each_job_with_its_table_version() {
+    let (db, writer) = setup("tv-old-unfinished");
+    let h = writer.handle();
+    publish(&h, &walk(1), false).unwrap();
+    let plain = open_with(&h, &walk(1)).unwrap();
+    // 單號故意不等於任何版號：讀到隔壁欄就對不上。
+    let with_issue = h
+        .open_job(NewJob {
+            snapshot: walk(1),
+            brief: Brief {
+                issue: Some(77),
+                ..Brief::default()
+            },
+            ..walk_job("帶單號", true)
+        })
+        .unwrap();
+    publish(&h, &walk(2), false).unwrap();
+    let second = open_with(&h, &walk(2)).unwrap();
+
+    let old = |keep: &[i64]| -> Vec<(i64, i64, Option<i64>)> {
+        let got = Reader::open(&db).unwrap().old_unfinished("walk", keep);
+        (got.unwrap().into_iter())
+            .map(|(v, read)| match read {
+                Read::Ok(x) => (v, x.row.id, x.row.issue),
+                Read::Unreadable(u) => panic!("工作 {} 讀不出來：{}", u.id, u.error),
+            })
+            .collect()
+    };
+    assert_eq!(old(&[2]), [(1, plain, None), (1, with_issue, Some(77))]);
+    assert_eq!(old(&[1]), [(2, second, None)]);
 }
 
 #[test]

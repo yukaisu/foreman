@@ -49,6 +49,7 @@ fn project(known: &mut Known, name: &str, ui: Option<Vec<String>>, state: CheckS
         pick: None,
         ui_paths: ui,
         lessons: None,
+        pr_title: None,
     };
     let check = ProjectCheck {
         state,

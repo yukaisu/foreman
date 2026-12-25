@@ -216,6 +216,7 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                 pick: None,
                 ui_paths: None,
                 lessons: None,
+                pr_title: None,
             })),
         ),
         (

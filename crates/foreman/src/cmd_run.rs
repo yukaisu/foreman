@@ -12,6 +12,7 @@
 //!   錯誤只印這一輪新出現的。同一個錯每秒都會再遇到一次，每秒印會把畫面洗掉。
 //! - 資料檔每天自動備份一份到 `--backups`（`backup_daily.rs`）；沒給照開，頁頂亮提醒。
 //! - 工作合進主分支之後，你電腦上那份專案跟著更新（`local_repo/`）；更新不了頁頂亮提醒，工作照做。
+//! - 工作停下等你、這支停過、卡住時送一則到 Google Chat（`notify/`，另一條執行緒）；沒貼收訊網址就不送。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
 //!
@@ -46,6 +47,7 @@ use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
 use crate::load::{self, Load};
 use crate::local_repo::LocalRepos;
+use crate::notify;
 use crate::outbound::OutboundSpec;
 use crate::store::ALERT_LOCAL_REPO;
 use crate::store::read::Reader;
@@ -575,11 +577,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             })
             .ok()
     });
+    let page_url = up.as_ref().ok().filter(|_| page.is_some()).cloned();
     match (&page, up) {
         (Some(_), Ok(url)) => say(&format!("網頁：{url}")),
         (_, Err(why)) => say(&format!("網頁開不了：{why}")),
         (None, Ok(_)) => {}
     }
+    let notice = notice(&db, &writer, &gate, page_url);
     let mut keeper = match (launch, slot) {
         (Launch::Claude { pinned, setup, .. }, Some(slot)) => Some(Keeper::new(
             Paths::for_db(&db),
@@ -635,6 +639,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         &mut guard,
         &gate,
     );
+    if let Some(n) = notice {
+        n.finish(code == exit::OK);
+    }
     // 正在換你那份的檔就等它做完：這支一結束，系統會強制砍剩下的。
     locals.finish();
     // 背景驗在巡查之後、丟掉巡查之前收：它起的驗的工人要收掉，不留著用額度。
@@ -648,6 +655,34 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     drop(engine);
     drop(writer);
     code
+}
+
+/// 起送通知到 Google Chat 的那條執行緒（`notify/`），印它的那行。起不來照常巡。
+fn notice(
+    db: &Path,
+    writer: &Writer,
+    gate: &Gate,
+    page: Option<String>,
+) -> Option<notify::Running> {
+    let alerts = writer.handle();
+    let changes = match alerts.subscribe() {
+        Ok(c) => c,
+        Err(e) => {
+            say(&format!("通知：收不到資料檔的變動（{e}），不送"));
+            return None;
+        }
+    };
+    let (running, line) = notify::start(notify::Setup {
+        db: db.to_path_buf(),
+        gate: gate.clone(),
+        page,
+        changes,
+        put: Box::new(move |open| put_alert(&alerts, crate::store::ALERT_NOTIFY, "", open)),
+        clock: cmd_job::now,
+        times: notify::Times::from_env(),
+    });
+    say(&line);
+    running
 }
 
 /// 開始巡之前查檔案：資料檔在不在、指令通道的路徑放不放得下、流水帳的資料夾在不在、`--tables` 是不是資料夾。全部錯一起回；

@@ -2,7 +2,7 @@
 //! 參數或資料檔錯回 2、沒試成回 75；不管哪一種，原本的資料檔都沒被升級。
 //!
 //! 邊界：真的起編好的執行檔（正式版 `foreman` 與測試用的「下一版」`foreman-next`）、真的 SQLite；
-//! 資料檔由測試行程用 `Writer` 造（第 35 版的檔用 `foreman-next job new` 造，這支測試不換改版檔清單）。
+//! 資料檔由測試行程用 `Writer` 造（第 36 版的檔用 `foreman-next job new` 造，這支測試不換改版檔清單）。
 //! 一張情境表跑一個迴圈。只比結束碼、「過了／沒過／沒試成」開頭與關鍵字，不逐字比對整段輸出。
 //! 拿掉「件數比對」：「改版把工作弄丟」那列會紅；拿掉「還沒結束的讀不回就不過」：「未結束的工作凍結內容被改壞」那列會紅。
 //! 試跑結果交給開著的控制程式（新首頁頁頂「換新版沒換成」那行）：沒過開、過了收；控制程式沒開時用下一版試跑，
@@ -199,7 +199,7 @@ fn selfcheck_cases() {
                 name: "少一號的結構，用下一版試",
                 bin: Bin::Next("table"),
                 code: 0,
-                says: &["第 35 版 → 第 36 版", "過了："],
+                says: &["第 36 版 → 第 37 版", "過了："],
                 copy_left: false,
                 file_version_after: Some(current),
             },
@@ -331,10 +331,10 @@ fn selfcheck_cases() {
         ),
         (
             Case {
-                name: "資料檔已經是第 36 版，用正式版試",
+                name: "資料檔已經是第 37 版，用正式版試",
                 bin: Bin::Foreman,
                 code: 1,
-                says: &["只懂到第 35 版", "沒過："],
+                says: &["只懂到第 36 版", "沒過："],
                 copy_left: true,
                 file_version_after: Some(next),
             },
@@ -345,7 +345,7 @@ fn selfcheck_cases() {
         ),
         (
             Case {
-                name: "資料檔已經是第 35 版，壞的是第 36 號",
+                name: "資料檔已經是第 36 版，壞的是第 37 號",
                 bin: Bin::Next("broken"),
                 code: 1,
                 says: &["no_such_table", "沒過："],
@@ -477,7 +477,7 @@ fn selfcheck_cases() {
     Reader::open(&root.join("c1/data/foreman.db")).unwrap();
 }
 
-/// 用「下一版」開一件工作，資料檔就是第 35 版。
+/// 用「下一版」開一件工作，資料檔就是第 36 版。
 fn next_job_new(home: &Path, db: &Path) {
     let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/demo-gates.toml");
     let out = run(
@@ -492,7 +492,7 @@ fn next_job_new(home: &Path, db: &Path) {
             "--project",
             "p",
             "--title",
-            "第 35 版開的",
+            "第 36 版開的",
             "--given",
             "extra=true",
         ],

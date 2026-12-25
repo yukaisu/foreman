@@ -98,6 +98,7 @@ fn site(name: &str) -> Site {
         pick: None,
         ui_paths: Some(vec!["web/".to_string()]),
         lessons: None,
+        pr_title: None,
     };
     w.handle().set_project(shop, By::Cli).unwrap();
     drop(w);
@@ -382,6 +383,72 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
     assert_eq!(seen[0], seen[1]);
 }
 
+/// 看板上寫了 GitHub 工作單的：會開 PR 的才帶著號碼搬，合併後那張單自動關。
+#[test]
+fn an_issue_number_comes_along_only_when_there_will_be_a_pr() {
+    let s = site("issue");
+    let more = ["open-branch", "push-branch", "open-pr"]
+        .map(|a| format!("[[step]]\nid = \"{a}\"\nkind = \"program\"\naction = \"{a}\"\n"));
+    let opens = "action = \"open-workspace\"\n";
+    let at = s.dir.join("t/code-change.toml");
+    let text = table("code-change").replace(opens, &format!("{opens}{}", more.concat()));
+    std::fs::write(&at, text).unwrap();
+    let o = s.run(&["table", "publish", at.to_str().unwrap(), "--why", "會開 PR"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let w = Writer::open(&s.db, clock()).unwrap();
+    let mut shop = Reader::open(&s.db)
+        .unwrap()
+        .project("shop")
+        .unwrap()
+        .unwrap();
+    shop.remote = Some("https://github.com/o/shop.git".to_string());
+    let local = Project {
+        name: "local".to_string(),
+        remote: None,
+        ..shop.clone()
+    };
+    for p in [shop, local] {
+        let name = p.name.clone();
+        w.handle().set_project(p, By::Cli).unwrap();
+        store_common::mark_checked(&s.db, &name);
+    }
+    drop(w);
+    for mut l in lines() {
+        let n = match l["id"].as_str().unwrap() {
+            "C903" => 41,
+            "M904" => 42,
+            _ => continue,
+        };
+        l["issue"] = json!(n);
+        s.line(&l);
+    }
+    s.line(&json!({"id": "C910", "kind": "code", "state": "planned", "repo": "shop", "issue": 0, "title": "feat(web): 頁尾"}));
+    // 只用本機的專案不會有 PR；沒寫專案的不知道是誰的單。
+    s.line(&json!({"id": "C911", "kind": "code", "state": "planned", "repo": "local", "issue": 43, "title": "feat(web): 側欄"}));
+    s.line(&json!({"id": "C912", "kind": "code", "state": "planned", "issue": 44, "title": "feat(web): 頁首"}));
+    let show = s.run(&[
+        "board",
+        "show",
+        s.board.to_str().unwrap(),
+        "--no-repo",
+        "shop",
+    ]);
+    let code = code_in(&show.out);
+    let o = s.run(&[
+        "board",
+        "import",
+        s.board.to_str().unwrap(),
+        "--no-repo",
+        "shop",
+        "--code",
+        &code,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let all = s.live();
+    let got = ["C903", "M904", "C910", "C911", "C912"].map(|id| all[id].issue);
+    assert_eq!(got, [Some(41), None, None, None, None]);
+}
+
 #[test]
 fn nothing_is_written_without_the_right_code() {
     let s = site("code");
@@ -484,6 +551,7 @@ fn half(s: &Site, rows: &[JobRow], last_is_half: bool) {
                 purpose: None,
                 about: Words::new(&about),
                 risk_why: r.risk_why.as_deref().and_then(Words::new),
+                issue: None,
             },
         };
         let job = s.with(|w| w.handle().open_job(new).unwrap());

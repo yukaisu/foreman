@@ -1,7 +1,7 @@
 //! `open-pr`：替工作分支開一張 PR，開過就沿用。內文由控制程式組好放在派工單（`body.rs`），這裡只送出去。
 //!
 //! 每一輪（回錯時整輪重來，見 `mod.rs`）先用分支名查開過沒（`gh pr list --head <分支> --state all`）：
-//! - 有開著的 → 沿用，內文換成最新的（`gh pr edit --body-file -`）。
+//! - 有開著的 → 沿用，內文換成最新的（`gh pr edit --body-file -`）；標題是 AI 寫的就一起換。
 //! - 有已合併的 → 合的就是控制程式那份現在這一顆：交回已合併（之後合併那格直接過）；不是：停下（之後的改動合不進去）。
 //! - 上面兩種的目標不是登記的主分支（有人在 GitHub 上改過）→ 停下（`wrong_base`）。
 //! - 只有關掉的或沒有 → `gh pr create`（不開成草稿：有些 repo 草稿不跑 CI，等 CI 會等不到）。GitHub 沒收、工作分支又沒有
@@ -10,17 +10,22 @@
 //!
 //! 開完、記進資料檔之前被砍：重來時查得到剛開的那張，沿用，不會開第二張。交回的 `head` 一律是控制程式那份 HEAD。
 //!
-//! 開 PR、改內文之前都交給送出前的關口（`outbound::pr_create`、`pr_edit`）查標題與內文：查到的全在 AI 寫的說明裡
-//! → 不過（照步驟表退回實作）；有在標題或控制程式量的那段 → 停下；沒查完 → 停下。
+//! 標題：派工單帶了 AI 寫的（專案登記過格式）就用它，送之前再查一次合不合（`title.rs`），不合 → 不過（照步驟表退回實作），
+//! GitHub 上什麼都沒開、沒改；沒帶就用工作標題，沿用開著的 PR 時不換標題。已經合併的那條路不查標題。
+//!
+//! 對應的工作單：派工單帶了單號，送之前查一次單，內文多程式寫的那一行（`issue.rs`）；查不到、已經關了都照樣送。
+//!
+//! 開 PR、改內文之前都交給送出前的關口（`outbound::pr_create`、`pr_edit`）查標題與內文：查到的全在 AI 寫的說明、AI 寫的標題裡
+//! → 不過（照步驟表退回實作）；有在工作標題或控制程式量的那段 → 停下；沒查完 → 停下。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::{
-    CHECKING, MERGED, Step, broken, failed, gh_json, is_ancestor, merged_elsewhere, need, passed,
-    retrying, wrong_base,
+    CHECKING, MERGED, Step, body, broken, failed, gh_json, is_ancestor, issue, merged_elsewhere,
+    need, passed, retrying, title, wrong_base,
 };
 use crate::engine::program::workspace::branch::PREFIX;
-use crate::outbound::{self, Blocked};
+use crate::outbound::{self, Blocked, PrTitle};
 use crate::workspace::git::clear_locks;
 use crate::workspace::{branch, git_dir, head};
 use serde_json::Value;
@@ -48,9 +53,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     };
     let now = head(control)?;
-    let body = ctx.gh_order.body.clone().unwrap_or_default();
+    // 每一輪重新接，不接在上一輪接過的後面：重試時那行只有一條。
+    let body = || {
+        let text = ctx.gh_order.body.clone().unwrap_or_default();
+        match ctx.gh_order.issue {
+            Some(n) => body::with_issue(&text, &issue::line(&ctx.gh, n)),
+            None => text,
+        }
+    };
     let base = ctx.ws.project.branch.clone();
-    let title = ctx.ws.title.trim().to_string();
+    let ai_title = ctx.gh_order.title.as_deref();
+    let job_title = ctx.ws.title.trim();
+    // 收回改動時查過；擋不經過那格的（見 `title.rs` 檔頭）。拿掉 tests/pr_title.rs 會紅。
+    let bad_title = || Some(Step::done(failed(title::say(&title::trouble(ai_title?)?))));
     let repo = Path::new(&ctx.ws.project.path);
     retrying(&ctx, "開 PR", mark, |mark| {
         let list = match gh_json(ctx.gh.call(
@@ -79,8 +94,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             if let Some(stop) = wrong_base(&open, &base, pr.number) {
                 return Ok(stop);
             }
+            if let Some(back) = bad_title() {
+                return Ok(back);
+            }
             let n = pr.number.to_string();
-            if let Err(b) = outbound::pr_edit(&ctx.gh, ctx.outbound, repo, &n, &body) {
+            let new = ai_title.map(PrTitle::Ai);
+            if let Err(b) = outbound::pr_edit(&ctx.gh, ctx.outbound, repo, &n, new, &body()) {
                 return Ok(blocked(b));
             }
             mark("open-pr:edited")?;
@@ -99,7 +118,11 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 merged_elsewhere(pr.number)
             }));
         }
-        let made = match outbound::pr_create(&ctx.gh, ctx.outbound, repo, &b, &base, &title, &body)
+        if let Some(back) = bad_title() {
+            return Ok(back);
+        }
+        let title = ai_title.map_or(PrTitle::Job(job_title), PrTitle::Ai);
+        let made = match outbound::pr_create(&ctx.gh, ctx.outbound, repo, &b, &base, title, &body())
         {
             Ok(o) => o,
             // GitHub 沒收，而且這一顆本來就在主分支裡：再試也一樣。看提交、不認錯誤訊息的字。控制程式那份的主分支可能比
@@ -146,7 +169,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     })
 }
 
-/// 送出前的關口沒送的結果：查到的全在 AI 寫的說明裡 → 不過（照步驟表退回實作重寫）；有在標題、
+/// 送出前的關口沒送的結果：查到的全在 AI 寫的說明、標題裡 → 不過（照步驟表退回實作重寫）；有在工作標題、
 /// 控制程式量的那段 → 停下；沒查完 → 停下；`gh` 回錯照 `mod.rs` 的規矩。
 fn blocked(b: Blocked) -> Step {
     match b {

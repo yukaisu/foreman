@@ -80,7 +80,7 @@ pub struct NewJob {
     pub brief: Brief,
 }
 
-/// 開工作時寫給 AI 看的三句，都選填。
+/// 開工作時寫給 AI 看的三句，與對應的 GitHub 工作單，都選填。
 /// JSON 長相是指令通道格式的一部分（`inbox/wire.rs`），改了那邊的格式號要加一。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,6 +91,9 @@ pub struct Brief {
     pub about: Option<Words>,
     /// 風險為什麼標成這樣。會跳過核准計畫的工作一定要有（`writer.rs` 的 `prepare_job` 擋）。
     pub risk_why: Option<Words>,
+    /// 對應的 GitHub 工作單，同一個專案的號碼；合併後由程式寫進 PR 的那行關掉（`engine/program/github/body.rs`）。
+    #[serde(default)]
+    pub issue: Option<i64>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -532,6 +535,9 @@ pub struct Project {
     /// 以前踩過的坑記在哪份檔（絕對路徑，走到底的真正位置）；`None` 是沒登記。用法見 `worker/lessons.rs`。
     #[serde(default)]
     pub lessons: Option<String>,
+    /// PR 標題用哪種格式（`engine/program/github/title.rs` 的名字，登記指令查過認得）；`None` 是沒登記，標題就是工作標題。
+    #[serde(default)]
+    pub pr_title: Option<String>,
 }
 
 impl Project {
@@ -565,6 +571,10 @@ impl Project {
                 words.push("--ui-paths".to_string());
                 words.push(shell_word(&ui.join(",")));
             }
+        }
+        if let Some(rule) = &self.pr_title {
+            words.push("--pr-title".to_string());
+            words.push(shell_word(rule));
         }
         if self.remote.is_none() {
             words.push("--local".to_string());
@@ -990,6 +1000,8 @@ pub struct JobRow {
     pub purpose: Option<String>,
     pub about: Option<String>,
     pub risk_why: Option<String>,
+    /// 對應的 GitHub 工作單。
+    pub issue: Option<i64>,
 }
 
 impl JobRow {
@@ -1065,6 +1077,8 @@ pub struct Unreadable {
     pub purpose: Option<String>,
     pub about: Option<String>,
     pub risk_why: Option<String>,
+    /// 對應的 GitHub 工作單。
+    pub issue: Option<i64>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,
@@ -1334,6 +1348,8 @@ pub const ALERT_MODEL: &str = "model";
 pub const ALERT_BACKUP: &str = "backup";
 /// 合併後你電腦上那份沒跟著更新（`local_repo/`）：`subject` 是專案名，一個專案一則。更新好了收掉。
 pub const ALERT_LOCAL_REPO: &str = "local_repo";
+/// 通知送不到 Google Chat（`notify/`）：`subject` 一律空字串。送到了、或不送了就收掉。
+pub const ALERT_NOTIFY: &str = "notify";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

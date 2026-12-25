@@ -23,7 +23,7 @@ mod wrap;
 pub use extra::LABELS;
 pub use files::mockup_dir;
 pub use job::seen;
-pub use upgrade::RevisionNow;
+pub use upgrade::{RevisionNow, looking};
 
 use crate::store::read::Reader;
 use crate::store::snap::{Head, Side, Snap, TidyFailing};
