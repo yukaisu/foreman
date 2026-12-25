@@ -197,3 +197,20 @@ fn attributes_in_the_repo_cannot_hide_the_change() {
         assert!(!got.diff.contains("Binary files"), "{at}：{}", got.diff);
     }
 }
+
+/// 檔案裡一個 NUL，git 自己就當二進位：卡上照樣列得出每一行、挑得出要留意的，NUL 印成看得見的字。
+#[test]
+fn a_nul_byte_cannot_hide_the_change() {
+    let s = with_old("ci-nul");
+    write(&s, NEW, b"on: push\n# \0\npermissions: write-all\n");
+    collect(&s, 3);
+    let got = look(&s);
+    let f = got.files.iter().find(|f| f.path == NEW).unwrap();
+    assert_eq!((f.add, f.del, f.binary), (3, 0, false), "{}", got.diff);
+    assert_eq!(got.hot[0].text, "permissions: write-all");
+    assert!(
+        got.diff.contains("+# ␀") && !got.diff.contains('\0'),
+        "{:?}",
+        got.diff
+    );
+}

@@ -88,7 +88,7 @@ use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHAN
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
-use crate::guard::prints::{Built, Watch, before_path, watch_of};
+use crate::guard::prints::{Installed, Watch, before_path, watch_of};
 use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::read_file::{self, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
@@ -300,9 +300,9 @@ pub struct Config {
     /// 每一格（叫 AI 的、跑檢查的）前後比盯著的檔（`guard/prints.rs`）。`Config::new` 給關：只有 `foreman run --ai claude`
     /// 打開（`cmd_run.rs`）；升版檢查不比，它驗的是 Claude Code。
     pub watch_files: bool,
-    /// 控制程式自己找程式用的 `PATH`，與它的執行檔、原始碼資料夾編出來的那一份：都給上面那個用。
+    /// 控制程式自己找程式用的 `PATH`，與它的執行檔、換版時記下裝哪一份的檔：都給上面那個用。
     pub called_path: String,
-    pub built_exe: Option<Built>,
+    pub installed: Option<Installed>,
     /// 只在開發建置有：放進派工單 `GuardSpec::fault`（升版檢查的測試拿來關掉註冊）。
     #[cfg(debug_assertions)]
     pub guard_fault: Option<crate::guard::Fault>,
@@ -405,7 +405,7 @@ impl Config {
             guard_file: None,
             watch_files: false,
             called_path: String::new(),
-            built_exe: None,
+            installed: None,
             #[cfg(debug_assertions)]
             guard_fault: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
@@ -602,6 +602,20 @@ struct ChatKept {
 const DENIED_NAME: usize = 60;
 const DENIED_WHAT: usize = 300;
 const DENIED_WHY: usize = 500;
+
+/// 登記的專案，使用者電腦上那一份 AI 只准讀。不靠每台電腦自己寫的本機保護清單剛好有列。
+/// 只比寫的那個路徑（`literal`）：專案可能放在會卡住的硬碟上，每次派工都去看一眼會讓所有工作跟著停。
+/// `steady` 是 `false`：使用者在 AI 做事時改自己的專案，不能算 AI 改的。
+fn folder_place(p: &Project) -> Place {
+    let why = format!(
+        "專案 {} 在你電腦上的那一份；只是要讀的話，先 cp 進自己的資料夾，或把路徑放在指令最前面的變數、由程式自己讀",
+        p.name
+    );
+    Place {
+        literal: true,
+        ..Place::write_only(&p.path, &why, PlaceKind::OldTools, false)
+    }
+}
 
 /// 一筆擋下從 `asks.jsonl` 的樣子換成資料檔的一列。
 fn denied_row(n: u64, a: &crate::guard::AskLine) -> Denied {
@@ -1493,7 +1507,7 @@ impl<V: Services> Watcher<V> {
             &absolute(work),
             control.then_some(copy.as_path()),
             self.config.called_path.clone(),
-            self.config.built_exe.clone(),
+            self.config.installed.clone(),
         )))
     }
 
@@ -1507,6 +1521,11 @@ impl<V: Services> Watcher<V> {
         // 使用者在 AI 做事時補一條教訓，那一格會被誤停。
         let all = self.reader.projects().map_err(|e| e.to_string())?;
         places.extend(all.iter().filter_map(lessons::place));
+        // 登記的專案，使用者電腦上那一份 AI 只准讀；包住這次資料夾的把它列進除外，不然 AI 一個檔都寫不了。
+        // 接在 `guard_places` 後面：放進去的話，本機清單裡同一處的那筆會跟著變成只比字（`machine::for_run`）。
+        let mut folders: Vec<Place> = all.iter().map(folder_place).collect();
+        machine::spare_work(&home_dir(), &mut folders, work);
+        places.extend(folders);
         Ok(Some(GuardSpec {
             places,
             hello_limit_ms: None,

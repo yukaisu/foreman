@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 /// 不是寫要執行的檔、可以直接寫的：（檔、處數、理由）。多登記一列要同時改 `allowed_list_is_what_was_reviewed` 的總數。
 const ALLOWED: &[(&str, usize, &str)] = &[
+    ("cli_board.rs", 1, "資料夾權限"),
     ("cli_run.rs", 3, "資料夾權限"),
     ("job_outputs.rs", 6, "資料夾權限、讀不了的資料檔"),
     ("lessons.rs", 1, "資料夾權限"),
@@ -29,6 +30,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("backup.rs", 1, "資料夾權限"),
     ("backup_daily.rs", 1, "資料夾權限"),
     ("local_update.rs", 2, "資料夾權限"),
+    ("guard_prints.rs", 1, "改權限看比不比得出來，那個檔不執行"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -104,5 +106,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (15, 25));
+    assert_eq!((ALLOWED.len(), total), (17, 27));
 }

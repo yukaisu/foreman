@@ -392,6 +392,27 @@ fn criteria_prompts_ask_for_conditions_that_survive_other_merges() {
     }
 }
 
+/// 審程式不因為 `.github/` 的改動要使用者合併前先看：推之前那一關已經給看過，再寫一次，開著〔做到好〕的會為同一份
+/// 內容停第二次。這句話靠表的順序成立：先看、再推、才審。
+#[test]
+fn code_review_does_not_ask_to_look_again_at_ci_changes() {
+    let t = table();
+    assert!(at(&t, "ci-ok") < at(&t, "push") && at(&t, "push") < at(&t, "code-review"));
+    let text = std::fs::read_to_string(root().join("tables/prompts/code-review.md")).unwrap();
+    let look = text
+        .split("（放進 `summary` 的 `look_first`）")
+        .nth(1)
+        .and_then(|t| t.split("\n- ").next())
+        .expect("審程式那份沒有「要不要先給使用者看」那段");
+    for want in [
+        "`.github/` 底下的改動不算進下面四種，不因此寫要先看",
+        "內容再變會再停一次",
+        "在 `.github/` 以外碰到任何一種，照樣寫",
+    ] {
+        assert!(look.contains(want), "沒寫「{want}」：{look}");
+    }
+}
+
 /// 審程式、交接兩份提示詞：不叫 AI 在自己資料夾用 `git log`、`git show` 找改動（那份 git 從不提交、沒有 main），
 /// 改指工人放的改動檔與題目那段；檔名用程式的常數組，改名這裡會紅。
 #[test]

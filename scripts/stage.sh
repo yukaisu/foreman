@@ -10,7 +10,7 @@
 #
 # 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
-# 你自己、編輯器裡的 AI 下照樣會裝。
+# 你自己、編輯器裡的 AI 下照樣會裝，但沒有記下裝的是哪一份，當時在跑的工作會各停一次。
 #
 # 綠點怎麼來、怎麼查：scripts/batch.mjs。沒有「沒測過也照樣裝」的開關：急的時候手動叫一輪大檢查，約 10 分鐘。
 # 上版時開的 rc/<日期>、releases/<日期> 都留著不刪：看得出哪天上了哪一筆。
@@ -566,9 +566,16 @@ cmd_promote() {
 	if [[ -f $installed ]]; then keep=(--keep "$installed"); fi
 	target/release/foreman backup --db "$db" --to "$backups" --keep "$(prod_bin)" --keep "$PROD_UNIT" "${keep[@]}" ||
 		stop "不換：換版前的備份沒做成（原因在上面），正式那套沒動"
+	# 裝之前先記下要裝哪一份：正在跑的工作做完一格會比執行檔有沒有被換，對得上這份才不停（guard/prints.rs 的 Installed）。
+	sha256sum target/release/foreman >"$db.installed-sha256" ||
+		stop "不換：要裝哪一份沒記成（原因在上面），正式那套沒動"
 	cargo install --locked --path crates/foreman
 	# 程式這一刻就換了：後面哪一步沒過，裝著的都是這一筆。
 	printf '%s\n' "$head" >"$installed"
+	# 平常裝的就是上面編好的那份；cargo 又編了一次、內容不同時，改記真的裝上去的。寫不成照樣往下重起：程式已經換了。
+	cmp -s target/release/foreman "${CARGO_HOME:-$HOME/.cargo}/bin/foreman" ||
+		sha256sum "${CARGO_HOME:-$HOME/.cargo}/bin/foreman" >"$db.installed-sha256" ||
+		say "裝上去的跟編好的不一樣，新的紀錄沒寫成：正在跑的工作會各停一次，看過按〔重試〕"
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（位置在開頭已定好，找不到早就停了）。
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-gitleaks --name foreman --gitleaks "$GITLEAKS"
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-backups --name foreman --backups "$backups"

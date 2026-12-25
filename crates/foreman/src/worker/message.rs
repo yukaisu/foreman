@@ -251,7 +251,7 @@ pub struct OrderBrief {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shots: Option<OrderShots>,
     /// 這次的改動：分支開好後、不留改動的 AI 格子（審程式、交接）才有；工人寫成 `foreman-from-user/changes.txt`，
-    /// 題目多一段「這次的改動」（`parts.rs`）。放不成時工人把它拿掉，題目就不提。
+    /// 題目多一段「這次的改動」（`parts.rs`）。放不成時，要交審查的格子不起 AI、停下；其他格子工人把它拿掉，題目就不提。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<OrderChanges>,
     /// 前面幾格給使用者看的檔：同上的格子、記過產出資料夾才有；工人把產出資料夾最上層的檔複製進

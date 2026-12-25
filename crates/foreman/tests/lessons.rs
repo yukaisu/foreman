@@ -1,5 +1,5 @@
 //! 專案以前踩過的坑（登記的教訓檔）：哪幾格的 AI 拿得到、內容是不是當下那一份、題目怎麼寫、讀不到時怎麼辦、
-//! AI 寫不寫得到原檔。登記的指令在 tests/cli_project.rs，收回改動時不帶走在 tests/workspace_flow.rs。
+//! AI 寫不寫得到原檔。登記的專案資料夾也是登記了就只准讀，放在這裡一起驗（派工單同一處組的）。登記的指令在 tests/cli_project.rs，收回改動時不帶走在 tests/workspace_flow.rs。
 //!
 //! 邊界：
 //! - 假的：系統（`Sys`，起工人一律成功）。
@@ -13,6 +13,8 @@ mod store_common;
 mod worker_common;
 
 use foreman::engine::Dispatch;
+use foreman::guard::rules::RULES;
+use foreman::guard::{Ask, Context, Verdict, answer};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, By, JobId, NewJob, ProcId, Project};
@@ -468,6 +470,87 @@ fn lessons_originals_are_read_only_to_the_ai() {
             .map(|p| (p.read, p.write))
             .collect();
         assert_eq!(hit, [(false, true)], "{}", file.display());
+    }
+}
+
+/// 派給真的 Claude Code 的：登記過的專案，使用者電腦上那一份只准讀，不必另外寫進本機保護清單。
+/// 改檔工具、指令、經過 AI 資料夾裡的捷徑都擋；讀檔、`cp` 出來、路徑放在最前面的變數准；`ffprobe` 被擋時講得出怎麼改。
+/// AI 自己的資料夾就算在某個登記的專案底下，照樣寫得了，隔壁檔照擋。
+#[test]
+fn registered_projects_are_read_only_to_the_ai() {
+    let mut r = rig("folder", None, |c| c.ai_kind = AiKind::ClaudeCode);
+    let clips = temp_dir("lessons-clips").canonicalize().unwrap();
+    std::fs::write(clips.join("a.mp4"), "影片").unwrap();
+    let at = |name: &str, path: &Path| Project {
+        path: path.to_str().unwrap().to_string(),
+        lessons: None,
+        ..registered(name, path)
+    };
+    r.h.set_project(at("video_prep", &clips), By::Cli).unwrap();
+    // 包住 AI 資料夾的那個專案。
+    let around = r.root.canonicalize().unwrap();
+    r.h.set_project(at("around", &around), By::Cli).unwrap();
+    let work = r.work();
+    symlink(&clips, work.join("lnk")).unwrap();
+    let ctx = Context::from_spec(&r.order().ai.guard.expect("要帶保護位置"));
+    // 只比字、不比前後：專案放在卡住的硬碟上時派工不跟著卡，使用者自己改專案時那一格不會被誤停。
+    let place = ctx.places.iter().find(|p| p.path == clips).unwrap();
+    assert!(place.literal && !place.steady, "{place:?}");
+    let judge = |tool: &str, input: serde_json::Value| {
+        let ask = Ask {
+            tool: tool.to_string(),
+            input,
+            agent: None,
+            cwd: work.clone(),
+            tool_use_id: "toolu_1".to_string(),
+        };
+        match answer(RULES, &ask, &ctx) {
+            Verdict::Deny { why, .. } => Some(why),
+            Verdict::Pass => None,
+        }
+    };
+    let file = |tool: &str, path: &Path| {
+        judge(
+            tool,
+            serde_json::json!({"file_path": path, "content": "x", "old_string": "a", "new_string": "x"}),
+        )
+    };
+    let bash = |cmd: &str| judge("Bash", serde_json::json!({"command": cmd}));
+    let there = clips.join("a.mp4");
+    let film = there.display();
+
+    let denied = [
+        ("改檔工具", file("Edit", &there)),
+        ("寫新檔", file("Write", &clips.join("new.md"))),
+        ("捷徑", file("Write", &work.join("lnk/new.md"))),
+        ("指令", bash(&format!("echo x > {film}"))),
+        ("指令走捷徑", bash("echo x > lnk/new.md")),
+        ("ffprobe", bash(&format!("ffprobe {film}"))),
+        ("隔壁檔", file("Write", &around.join("other.md"))),
+    ];
+    for (what, why) in &denied {
+        let why = why.as_ref().unwrap_or_else(|| panic!("{what} 沒擋"));
+        let name = if *what == "隔壁檔" {
+            "around"
+        } else {
+            "video_prep"
+        };
+        for w in [
+            &format!("專案 {name} 在你電腦上的那一份"),
+            "先 cp 進自己的資料夾",
+            "把路徑放在指令最前面的變數",
+        ] {
+            assert!(why.contains(w), "{what} 少了「{w}」：{why}");
+        }
+    }
+    for (what, why) in [
+        ("讀檔", file("Read", &there)),
+        ("cp", bash(&format!("cp {film} ./a.mp4"))),
+        ("變數", bash(&format!("VIDEO={film} python3 measure.py"))),
+        ("自己的檔", file("Write", &work.join("src.rs"))),
+        ("自己的指令", bash("echo x > out.txt")),
+    ] {
+        assert_eq!(why, None, "{what} 不該擋");
     }
 }
 
