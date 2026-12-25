@@ -106,5 +106,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (16, 26));
+    assert_eq!((ALLOWED.len(), total), (17, 27));
 }
