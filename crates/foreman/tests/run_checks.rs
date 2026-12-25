@@ -391,44 +391,229 @@ fn a_registered_script_is_read_from_main_not_from_the_branch() {
     assert!(done.checks.unwrap().script_changed);
 }
 
-/// 登記的腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."`）：工作分支沒改它時，在控制程式那份裡原地跑，找得到；
-/// AI 在工作分支改了它，照舊跑主分支那版的副本（放在執行資料夾，用位置找 repo 會找錯，回報寫不出來）。
-/// 12-18 真的跑時，練習專案的檢查腳本就是這樣寫的，副本放在執行資料夾裡跑，一直找不到 repo。
-/// 拿掉「一字不差就原地跑」那段，第一段會紅。
-#[test]
-fn an_unchanged_registered_script_runs_where_it_lives_in_the_repo() {
-    let site = site("in-place");
-    let user = &site.user;
-    let text = format!(
-        "#!/bin/sh\ncd \"$(dirname \"$0\")/..\" || exit 2\ntest -f marker.txt || exit 2\nprintf '%s\\n' '{}' > \"$FOREMAN_REPORT\"\n",
-        rep(1, &[], &[])
+/// 用自己的位置找 repo 的檢查腳本：找不到就結束碼 2、不寫回報；找到就記下跑的是哪一支（`<d>/ran`），再照表演做。
+fn by_place(d: &Path) -> String {
+    let find = format!(
+        "#!/bin/sh\ncd \"$(dirname \"$0\")/..\" || exit 2\ntest -f marker.txt || exit 2\necho \"$0\" >> '{}/ran'\n",
+        d.display()
     );
-    std::fs::create_dir_all(user.join("scripts")).unwrap();
-    write_exec(&user.join("scripts/check.sh"), &text);
+    script(d).replacen("#!/bin/sh\n", &find, 1)
+}
+
+/// `git status` 多出東西就不寫回報（表演裡「跑之前多做的一句」）。
+const CLEAN: &str = "if [ -n \"$(git status --porcelain)\" ]; then git status; exit 3; fi";
+
+/// AI 改成一律過的那版：總數 99，看得出跑的是不是它。
+const ALWAYS_GREEN: &str = "#!/bin/sh\nprintf '{\"format\":1,\"total\":99,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
+
+/// 主分支的 `path` 是 `by_place` 那支、可以執行，工作已經開好。
+fn rig_by_place(name: &str, path: &str) -> Rig {
+    let site = site(name);
+    let d = site.dir.join("plan");
+    std::fs::create_dir_all(&d).unwrap();
+    let user = &site.user;
+    std::fs::create_dir_all(user.join(path).parent().unwrap()).unwrap();
+    write_exec(&user.join(path), &by_place(&d));
     std::fs::write(user.join("marker.txt"), "在 repo 最上層\n").unwrap();
-    sh_git(user, &["add", "scripts/check.sh", "marker.txt"]);
+    sh_git(user, &["add", path, "marker.txt"]);
     sh_git(user, &["commit", "-q", "-m", "加檢查腳本"]);
     sh_git(user, &["push", "-q", "origin", "main"]);
     site.opened(JOB);
-    let d = site.dir.join("plan");
-    std::fs::create_dir_all(&d).unwrap();
-    let r = Rig { site, d };
-    let with_checks = |o: &mut ProgramOrder| {
-        o.workspace.as_mut().unwrap().project.checks = Some("scripts/check.sh".to_string());
-    };
-    let mut o = r.order(10);
-    with_checks(&mut o);
-    let done = r.go(&o);
+    Rig { site, d }
+}
+
+impl Rig {
+    fn registered(&self, run: u64, path: &str) -> ProgramOrder {
+        let mut o = self.order(run);
+        o.workspace.as_mut().unwrap().project.checks = Some(path.to_string());
+        o
+    }
+
+    /// 最後一次跑的是哪一支（檔名）；沒跑到是空的。
+    fn ran(&self) -> String {
+        let all = self.file("ran").unwrap_or_default();
+        let last = all.lines().last().unwrap_or_default();
+        last.rsplit('/').next().unwrap_or_default().to_string()
+    }
+
+    /// `scripts/` 裡控制程式放的那份還在不在。
+    fn left_beside(&self) -> bool {
+        let scripts = std::fs::read_dir(self.site.control(JOB).join("scripts")).unwrap();
+        scripts.flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".foreman-main-")
+        })
+    }
+}
+
+/// 過了，而且結果是主分支那版給的（總數 3）。
+fn passed_by_main(done: &BackgroundDone) {
     assert!(
         matches!(done.outcome, ProgramOutcome::Passed { .. }),
-        "沒改過的登記腳本要在 repo 裡原地跑：{done:?}"
+        "{done:?}"
     );
-    // AI 改了腳本：跑主分支那版的副本，用位置找 repo 找錯，回報寫不出來。
-    r.change(11, "scripts/check.sh", &format!("{text}# 改過\n"));
-    let mut o = r.order(12);
-    with_checks(&mut o);
-    let done = r.go(&o);
-    assert!(failed(&done).ends_with(SCRIPT_CHANGED), "{done:?}");
+    assert_eq!(done.report.as_ref().unwrap().total, 3, "跑的不是主分支那版");
+}
+
+/// 工作分支沒改登記的腳本、也可以執行：直接跑 repo 裡那支，不另外放一份。
+/// 12-18 真的跑時，練習專案的檢查腳本靠自己的位置找 repo，副本放在執行資料夾裡跑，一直找不到。
+#[test]
+fn an_unchanged_registered_script_runs_where_it_lives_in_the_repo() {
+    let r = rig_by_place("in-place", "scripts/check.sh");
+    r.plan(&[format!("{}{CLEAN}", line(0, &rep(3, &[], &[])))]);
+    // 上次放在旁邊、跑到一半被砍留下的，這次用不到也清掉。
+    let left = "scripts/.foreman-main-check";
+    std::fs::write(r.site.control(JOB).join(left), "").unwrap();
+    passed_by_main(&r.go(&r.registered(10, "scripts/check.sh")));
+    assert_eq!(r.ran(), "check.sh");
+    assert!(!r.left_beside());
+}
+
+/// 主分支那版放在登記的那支旁邊跑，靠自己的位置找得到 repo：這次改了腳本、別件先改了主分支那支、整個資料夾被刪，都一樣。
+/// 跑的時候工作裡那支還是 AI 改過的樣子、`git status` 是乾淨的；跑完不留，上次被砍留下的也清掉。
+/// 12-25 測試環境只在腳本加一行註解的工作，就是放在外面跑、一個測試都沒跑到。
+#[test]
+fn a_changed_script_runs_mains_version_next_to_it() {
+    // 檔名不留副檔名，免得專案裡掃「每一支 .py」的測試掃到；node 的要留，它靠副檔名決定怎麼讀。
+    for (i, (path, beside)) in [
+        ("scripts/check.sh", ".foreman-main-check"),
+        ("scripts/check.mjs", ".foreman-main-check.mjs"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = rig_by_place(&format!("beside-{i}"), path);
+        r.change(3, path, ALWAYS_GREEN);
+        let left = r.site.control(JOB).join("scripts").join(beside);
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("x"), "上次被砍留下的").unwrap();
+        r.plan(&[format!(
+            "{}{CLEAN}; if ! grep -q 99 {path}; then exit 4; fi",
+            line(0, &rep(3, &[], &[]))
+        )]);
+        let done = r.go(&r.registered(10, path));
+        passed_by_main(&done);
+        assert!(done.checks.unwrap().script_changed);
+        assert_eq!(r.ran(), beside);
+        assert!(!r.left_beside(), "跑完沒刪");
+        // 主分支那版說紅就是紅，照舊註明改了腳本。
+        r.plan(&[line(1, &rep(3, &["t"], &[]))]);
+        let done = r.go(&r.registered(11, path));
+        let why = failed(&done);
+        assert!(
+            why.contains("：t") && why.ends_with(SCRIPT_CHANGED),
+            "{why}"
+        );
+    }
+
+    let path = "scripts/check.sh";
+    let r = rig_by_place("beside-main-moved", path);
+    let newer = format!("{}# 別件改的\n", by_place(&r.d));
+    r.site.on_main("newer", &[(path, Some(newer.as_bytes()))]);
+    r.plan(&[format!(
+        "{}{CLEAN}; if ! grep -q 別件改的 \"$0\"; then exit 4; fi",
+        line(0, &rep(3, &[], &[]))
+    )]);
+    let done = r.go(&r.registered(10, path));
+    passed_by_main(&done);
+    assert!(!done.checks.unwrap().script_changed, "這件沒改腳本");
+
+    let r = rig_by_place("beside-gone", path);
+    std::fs::remove_dir_all(r.site.ai(JOB).join("scripts")).unwrap();
+    assert_passed(r.site.act(JOB, 3, "collect-changes"));
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    passed_by_main(&r.go(&r.registered(10, path)));
+}
+
+/// 第一次跑的測試把旁邊那份改掉、刪掉、換成資料夾：單獨重跑用的仍是主分支那版。
+#[test]
+fn the_rerun_uses_mains_version_even_if_the_first_run_touched_it() {
+    let path = "scripts/check.sh";
+    let r = rig_by_place("beside-rerun", path);
+    r.change(3, path, ALWAYS_GREEN);
+    let touch = [
+        "cp scripts/check.sh \"$0.new\"; chmod +x \"$0.new\"; mv \"$0.new\" \"$0\"",
+        "rm \"$0\"",
+        "rm \"$0\"; mkdir -p \"$0/x\"",
+    ];
+    for (run, cmd) in (10..).zip(touch) {
+        r.plan(&[
+            format!("{}{cmd}", line(1, &rep(3, &["t"], &[]))),
+            line(0, &rep(1, &[], &[])),
+        ]);
+        let done = r.go(&r.registered(run, path));
+        passed_by_main(&done);
+        assert_eq!(done.checks.unwrap().flaky, names(&["t"]), "{cmd}");
+        assert_eq!(r.file("n").as_deref(), Some("2\n"), "重跑的不是它：{cmd}");
+        assert!(!r.left_beside(), "{cmd}");
+    }
+}
+
+/// 放腳本的資料夾是指到專案外面的捷徑（工作分支就這樣提交、或第一次跑時才換；最後一層或更上面那層）：
+/// 外面剛好同名的檔不被寫到、也不被刪掉。
+#[test]
+fn a_linked_folder_never_gets_the_script() {
+    for (i, (path, top, inside, before)) in [
+        ("scripts/check.sh", "scripts", "", true),
+        ("scripts/check.sh", "scripts", "", false),
+        ("tools/ci/check.sh", "tools", "ci", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = rig_by_place(&format!("beside-link-{i}"), path);
+        let outside = r.site.dir.join("outside");
+        std::fs::create_dir_all(outside.join(inside)).unwrap();
+        let theirs = outside.join(inside).join(".foreman-main-check");
+        std::fs::write(&theirs, "別人的").unwrap();
+        let link = format!("rm -r {top}; ln -s '{}' {top}", outside.display());
+        if before {
+            let control = r.site.control(JOB);
+            let made = Command::new("sh")
+                .args(["-c", &link])
+                .current_dir(&control)
+                .status();
+            assert!(made.unwrap().success());
+            sh_git(&control, &["add", "-A"]);
+            sh_git(&control, &["commit", "-q", "-m", "換成捷徑"]);
+            r.plan(&[line(0, &rep(3, &[], &[]))]);
+            // 放不進去就跑執行資料夾那份：這支靠自己的位置，找不到 repo，退回並附原因。
+            let done = r.go(&r.registered(10, path));
+            assert!(failed(&done).contains("結束碼 2"), "{done:?}");
+        } else {
+            r.change(3, path, ALWAYS_GREEN);
+            r.plan(&[format!("{}{link}", line(1, &rep(3, &["t"], &[])))]);
+            let why = run_checks::run(&r.registered(10, path), &mut |_| Ok(())).unwrap_err();
+            assert!(why.contains("在檢查途中被換成檔或捷徑"), "{why}");
+            assert_eq!(r.file("n").as_deref(), Some("1\n"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&theirs).ok().as_deref(),
+            Some("別人的"),
+            "{path}，開跑前就換：{before}"
+        );
+    }
+}
+
+/// AI 提交一個跟旁邊那份同名的檔、還在 `.gitignore` 寫明不要忽略：跑的仍是主分支那版，而且這次不算過，點名那個檔。
+#[test]
+fn a_committed_file_with_the_same_name_is_not_run() {
+    let path = "scripts/check.sh";
+    let name = "scripts/.foreman-main-check";
+    let r = rig_by_place("beside-same-name", path);
+    r.change(3, ".gitignore", "target/\n!.foreman-main-*\n");
+    r.change(4, path, ALWAYS_GREEN);
+    r.change(5, name, ALWAYS_GREEN);
+    assert!(r.site.branch_files(JOB).contains_key(name), "沒進提交");
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    let done = r.go(&r.registered(10, path));
+    let why = failed(&done);
+    assert!(
+        why.contains("改了已追蹤的檔") && why.contains(name),
+        "{why}"
+    );
+    assert_eq!(r.file("n").as_deref(), Some("1\n"), "跑的不是主分支那版");
 }
 
 /// 另一支程序開著 `path` 的寫入端（`exec 3>>`），印出 ready 才回來；丟掉 `stdin` 它就結束、放掉寫入端。

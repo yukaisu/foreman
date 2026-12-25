@@ -82,6 +82,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             .run()?;
     }
     copy_excludes(repo, &tmp)?;
+    workspace::ensure_excluded(&git_dir(&tmp))?;
     mark("open:configured")?;
     std::fs::rename(&tmp, control)
         .map_err(|e| format!("控制程式那份換不上去 {}：{e}", control.display()))?;

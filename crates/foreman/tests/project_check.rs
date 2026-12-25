@@ -299,7 +299,7 @@ fn changing_the_registration_asks_for_a_new_check() {
 #[test]
 fn a_registration_changed_midway_does_not_get_the_old_result() {
     let slow = says(
-        "touch \"$0.started\"; while [ ! -e \"$0.go\" ]; do sleep 0.05; done",
+        "touch \"$FOREMAN_REPORT.started\"; while [ ! -e \"$FOREMAN_REPORT.go\" ]; do sleep 0.05; done",
         0,
         r#"{"format":1,"total":1,"red":[],"skipped":[]}"#,
     );
@@ -314,14 +314,14 @@ fn a_registration_changed_midway_does_not_get_the_old_result() {
             ..r.project()
         },
     );
-    // 腳本跑的是執行資料夾那份（推上去的沒有執行權限），記號就在它旁邊。
+    // 記號放在第一次跑的回報檔旁邊（執行資料夾裡）。
     let watcher = std::thread::spawn(move || {
         let until = Instant::now() + Duration::from_secs(60);
         while Instant::now() < until {
             for d in std::fs::read_dir(&runs).unwrap().flatten() {
-                if d.path().join("checks-script.started").exists() {
+                if d.path().join("report-1.json.started").exists() {
                     h.set_project(other, By::Cli).unwrap();
-                    std::fs::write(d.path().join("checks-script.go"), "").unwrap();
+                    std::fs::write(d.path().join("report-1.json.go"), "").unwrap();
                     return;
                 }
             }
@@ -332,6 +332,20 @@ fn a_registration_changed_midway_does_not_get_the_old_result() {
     assert_eq!(r.f.until_it_stops(job), Status::Done);
     watcher.join().unwrap();
     assert_eq!(r.state(), CheckState::Unknown);
+}
+
+/// 登記的腳本沒有執行權限、又用自己的位置找 repo：放在它旁邊跑，整趟（全部、每一種、最後那一趟，中間資料夾清空兩次）
+/// 都找得到，`git status` 也是乾淨的。
+#[test]
+fn a_script_without_the_exec_bit_finds_the_repo() {
+    let text = r#"#!/bin/sh
+cd "$(dirname "$0")/.." && test -f src/lib.rs || exit 2
+[ -z "$(git status --porcelain)" ] || { git status; exit 3; }
+printf '%s' '{"format":1,"total":1,"red":[],"skipped":[]}' > "$FOREMAN_REPORT"
+"#;
+    let mut r = rig("no-exec", Some(text), &[("web/", "web"), ("todo/", "py")]);
+    let state = r.check();
+    assert!(matches!(state, CheckState::Passed { .. }), "{state:?}");
 }
 
 /// 資料夾開好之後專案改登記到別的 repo：不查那份舊的，停下、專案狀態不動；再查一次查的是新的那份。

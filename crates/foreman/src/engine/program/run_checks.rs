@@ -7,8 +7,9 @@
 //! 2. 照專案登記的 `pick` 挑檢查種類：每個路徑都對到 → 那幾種；有一個沒對到、專案沒登記、沒改任何檔 → 全跑。
 //! 3. 拿腳本：專案登記了 `checks` → 先抓一次主分支，讀主分支上那一版（AI 改得到工作分支上那支，不用它）；
 //!    主分支沒有就停下。沒登記 → 用表裡凍結的那支。腳本寫進這次執行的資料夾，在控制程式那份的最上層跑。
-//!    登記的那支在工作分支上跟主分支一字不差、而且可以執行（多數時候如此）：直接跑控制程式那份裡的那支，
-//!    腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."` 這類寫法）才找得到；不一樣時照舊跑執行資料夾那份。
+//!    登記的那支在工作分支上跟主分支一字不差、而且可以執行（多數時候如此）：直接跑控制程式那份裡的那支；
+//!    其餘（這次改了、主分支先動了、沒有執行權限）把主分支那版放在它旁邊跑（`Placed`）。兩種都在 repo 裡，
+//!    腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."` 這類寫法）才找得到。不蓋掉原本那支：第 7 步會看成檔被改過。
 //! 4. 已追蹤的檔還原成 HEAD（上一次被砍在測試途中留下的改動不算到這次；被忽略的編譯結果留著），記下 HEAD。
 //! 5. 第一次跑；有紅的就只重跑紅的（`FOREMAN_ONLY`）。挑了一部分而且過了，同一格接著跑全套。
 //! 6. 把腳本留在背景的程式全部收掉（`pen.rs`）；收不掉就停下，這次結果不算。不管第 5 步跑成什麼樣都收：
@@ -39,10 +40,13 @@ use super::{BackgroundDone, Mark, Watched};
 use crate::engine::program::workspace::open::fetch_main;
 use crate::worker::decoy;
 use crate::workspace::git::clear_locks;
-use crate::workspace::{changed_paths, file_at, git_dir, head, reset_tracked, tracked_changes};
+use crate::workspace::{
+    MAIN_SCRIPT, changed_paths, file_at, git_dir, head, remove_tree, reset_tracked, tracked_changes,
+};
 use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
 use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -85,7 +89,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         Ok(found) => found,
         Err(stop) => return Ok(broken(stop).into()),
     };
-    let script_changed = found.1;
+    let script_changed = found.changed;
     let ran = go(order, control, dir, &found, picked, None, mark)?;
     let rounds = match ran.rounds {
         Ok(rounds) => rounds,
@@ -156,10 +160,10 @@ fn full_or_err(
     }
     mark("checks:verified")?;
     Ok(Full::Done(Box::new(match ran.rounds {
-        Err(why) => failed(why, found.1).into(),
+        Err(why) => failed(why, found.changed).into(),
         Ok(new) => {
             rounds.extend(new);
-            judged(order, rounds, ran.tested, found.1)?
+            judged(order, rounds, ran.tested, found.changed)?
         }
     })))
 }
@@ -179,15 +183,15 @@ fn go(
     order: &ProgramOrder,
     control: &Path,
     dir: &Path,
-    (script, _, same_in_repo): &Found,
+    script: &Script,
     picked: Option<Vec<String>>,
     until: Option<Instant>,
     mark: Mark,
 ) -> Result<Ran, String> {
-    let script_path = put_script(control, dir, script, same_in_repo.as_deref(), mark)?;
+    let placed = put_script(control, dir, script, mark)?;
     let tested = head(control)?;
     mark("checks:reset")?;
-    let mut runner = Runner::new(order, &script_path, control, dir)?;
+    let mut runner = Runner::new(order, &placed, control, dir)?;
     runner.until = until;
     let ran = all_rounds(&mut runner, picked, mark);
     // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
@@ -352,16 +356,23 @@ fn covers(want: &str, path: &str) -> bool {
     }
 }
 
-/// 找到的腳本：內容、這次改了登記的腳本、登記的那支在 HEAD 上跟主分支一字不差時它在 repo 裡的路徑。
-pub(super) type Found = (Vec<u8>, bool, Option<String>);
+/// 要跑的腳本。
+pub(super) struct Script {
+    text: Vec<u8>,
+    /// 這次改了登記的腳本。
+    changed: bool,
+    /// 登記的那支在 repo 裡的路徑；步驟表那支沒有。
+    rel: Option<String>,
+    /// 登記的那支在 HEAD 上跟主分支一字不差。
+    same: bool,
+}
 
-/// 要跑的腳本內容、「這次改了登記的腳本」，與登記的腳本在 HEAD 上跟主分支一字不差時它在 repo 裡的路徑；
-/// 找不到回停下的原因（裡層的 `Err`）。
+/// 找要跑的腳本；找不到回停下的原因（裡層的 `Err`）。
 fn script_of(
     order: &ProgramOrder,
     ws: &OrderWorkspace,
     changed: &[String],
-) -> Result<Result<Found, String>, String> {
+) -> Result<Result<Script, String>, String> {
     let control = &ws.control;
     if let Some(registered) = ws.project.checks.as_deref() {
         // 待決定第 4 題：讀主分支最新那一版，不讀 AI 改得到的工作分支那支。抓不到主分支停下，不改用舊的那份。
@@ -373,7 +384,12 @@ fn script_of(
         return Ok(on_main(ws, registered, changed)?.ok_or_else(|| not_on_main(ws, registered)));
     }
     Ok(match &order.script {
-        Some(s) => Ok((s.text.clone().into_bytes(), false, None)),
+        Some(s) => Ok(Script {
+            text: s.text.clone().into_bytes(),
+            changed: false,
+            rel: None,
+            same: false,
+        }),
         None => Err("沒有檢查腳本：步驟表這一格沒寫 script，專案也沒登記 --checks".to_string()),
     })
 }
@@ -391,7 +407,7 @@ pub(super) fn on_main(
     ws: &OrderWorkspace,
     registered: &str,
     changed: &[String],
-) -> Result<Option<Found>, String> {
+) -> Result<Option<Script>, String> {
     let control = &ws.control;
     // 登記時收 `./scripts/x.sh` 這種寫法；git 印的改檔清單沒有 `./`，整理成同一種寫法才比得到。
     let path = git_path(registered);
@@ -399,8 +415,12 @@ pub(super) fn on_main(
         return Ok(None);
     };
     let same = file_at(control, "HEAD", &path)?.as_ref() == Some(&text);
-    let touched = changed.contains(&path);
-    Ok(Some((text, touched, same.then_some(path))))
+    Ok(Some(Script {
+        text,
+        changed: changed.contains(&path),
+        rel: Some(path),
+        same,
+    }))
 }
 
 /// repo 裡的相對路徑寫成 git 印的樣子：拿掉 `.` 與空的段（`./a//b.sh` → `a/b.sh`）。
@@ -412,24 +432,118 @@ pub(super) fn git_path(rel: &str) -> String {
     parts.join("/")
 }
 
-/// 腳本擺好、已追蹤的檔還原成 HEAD，回要跑哪一支：登記的那支在 HEAD 上跟主分支一字不差（`same_in_repo`）、
-/// 而且可以執行就直接跑 repo 裡那支，不然跑執行資料夾那份。
-pub(super) fn put_script(
-    control: &Path,
+/// 腳本擺好、已追蹤的檔還原成 HEAD，回要跑哪一支：登記的那支在 HEAD 上跟主分支一字不差、而且可以執行就直接跑 repo 裡
+/// 那支，不然跑它旁邊那份。步驟表那支、上層資料夾被工作分支換成檔或捷徑的，跑執行資料夾那份。
+/// 執行資料夾那份每次都寫：事後查得到這次用的是哪一版。
+pub(super) fn put_script<'a>(
+    control: &'a Path,
     dir: &Path,
-    script: &[u8],
-    same_in_repo: Option<&str>,
+    script: &'a Script,
     mark: Mark,
-) -> Result<PathBuf, String> {
+) -> Result<Placed<'a>, String> {
     let copied = dir.join(SCRIPT_FILE);
-    write_script(&copied, script)?;
+    write_script(&copied, &script.text)?;
     mark("checks:script")?;
     reset_tracked(control)?;
+    let fixed = |at| Placed { at, beside: None };
+    let Some(rel) = script.rel.as_deref() else {
+        return Ok(fixed(copied));
+    };
+    if !real_folders(control, rel, true)? {
+        return Ok(fixed(copied));
+    }
     // 還原之後，控制程式那份裡的那支就是 HEAD 那版（含可不可以執行）。
-    Ok(match same_in_repo.map(|rel| control.join(rel)) {
-        Some(p) if is_executable(&p) => p,
-        _ => copied,
+    let own = control.join(rel);
+    let at = own.with_file_name(beside_name(&own));
+    remove_tree(&at)?; // 上一次被砍留下的
+    if script.same && is_executable(&own) {
+        return Ok(fixed(own));
+    }
+    let text = &script.text;
+    Ok(Placed {
+        at,
+        beside: Some(Beside { control, rel, text }),
     })
+}
+
+/// 擺好的腳本。`beside` 有值的是登記的那支旁邊那份：每跑一次重寫，用完刪掉。
+pub(super) struct Placed<'a> {
+    at: PathBuf,
+    beside: Option<Beside<'a>>,
+}
+
+struct Beside<'a> {
+    control: &'a Path,
+    rel: &'a str,
+    text: &'a [u8],
+}
+
+impl Placed<'_> {
+    /// 每跑一次之前叫，回要跑的那支。上一次跑的測試可能改過、刪過它，或把上層換成捷徑；查專案每一段之前也會把
+    /// 沒進版控的檔清光。先刪再新建（`create_new`），不順著捷徑寫。
+    fn ready(&self) -> Result<&Path, String> {
+        if let Some(b) = &self.beside {
+            if !real_folders(b.control, b.rel, true)? {
+                return Err(format!(
+                    "{} 的上層資料夾在檢查途中被換成檔或捷徑，檢查腳本放不進去",
+                    b.rel
+                ));
+            }
+            remove_tree(&self.at)?;
+            (File::options().write(true).create_new(true).open(&self.at))
+                .and_then(|mut f| f.write_all(b.text))
+                .map_err(|e| format!("寫不進 {}：{e}", self.at.display()))?;
+            set_executable(&self.at)?;
+        }
+        Ok(&self.at)
+    }
+}
+
+impl Drop for Placed<'_> {
+    /// 刪不掉不算錯：結果已經有了，下一次跑檢查開頭會再刪。
+    fn drop(&mut self) {
+        if let Some(b) = &self.beside
+            && real_folders(b.control, b.rel, false) == Ok(true)
+        {
+            let _ = remove_tree(&self.at);
+        }
+    }
+}
+
+/// `rel` 的上層從 repo 最上層往下每一段都是真的資料夾；`make` 時缺的補上。有一段是檔或捷徑（或缺了沒補）回 `false`：
+/// 在那裡寫、刪會動到別的地方的檔。
+fn real_folders(control: &Path, rel: &str, make: bool) -> Result<bool, String> {
+    let mut at = control.to_path_buf();
+    let above = rel.rsplit_once('/').map_or("", |(above, _)| above);
+    for part in above.split('/').filter(|p| !p.is_empty()) {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::NotFound && !make => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                std::fs::create_dir(&at).map_err(|e| format!("建不了 {}：{e}", at.display()))?
+            }
+            Err(e) => return Err(format!("看不到 {} 是什麼：{e}", at.display())),
+        }
+    }
+    Ok(true)
+}
+
+/// 旁邊那份的檔名：`MAIN_SCRIPT` 加原檔名。副檔名只留 node 的（node 靠它決定怎麼讀），其餘靠檔案第一行 `#!` 起；
+/// 留著的話，專案裡掃「每一支 .py」的測試會掃到這份。
+fn beside_name(own: &Path) -> String {
+    const NODE: [&str; 6] = ["js", "mjs", "cjs", "ts", "mts", "cts"];
+    let node = (own.extension()).is_some_and(|e| NODE.iter().any(|n| e == *n));
+    let name = if node {
+        own.file_name()
+    } else {
+        own.file_stem()
+    };
+    format!(
+        "{MAIN_SCRIPT}{}",
+        name.unwrap_or_default().to_string_lossy()
+    )
 }
 
 fn write_script(path: &Path, text: &[u8]) -> Result<(), String> {
@@ -482,7 +596,7 @@ pub(super) fn moved(control: &Path, tested: &str) -> Result<Option<String>, Stri
 /// 跑腳本的一方：每跑一次編號加一，回報、輸出、名單各寫一個檔（`report-<n>.json`、`output-<n>.txt`、`only-<n>.txt`）。
 /// 要跑的都跑完，呼叫的一方叫 `shut` 收光，才往下核對。
 pub(super) struct Runner<'a> {
-    script: &'a Path,
+    script: &'a Placed<'a>,
     control: &'a Path,
     dir: &'a Path,
     /// 誘餌登入的資料夾：派工單寫的那個，沒寫用這次執行資料夾裡的。
@@ -500,7 +614,7 @@ impl<'a> Runner<'a> {
     /// 關不住腳本時回錯（給人看的原因），呼叫的一方不跑、停下。
     pub(super) fn new(
         order: &ProgramOrder,
-        script: &'a Path,
+        script: &'a Placed<'a>,
         control: &'a Path,
         dir: &'a Path,
     ) -> Result<Runner<'a>, String> {
@@ -534,7 +648,7 @@ impl<'a> Runner<'a> {
             .map_err(|e| format!("建不了 {}：{e}", output_path.display()))?;
         // 每跑一次重擺一次：上一次跑的測試程式可能改過它。擺不好就不跑，停下寫原因。
         decoy::place(&self.decoy)?;
-        let mut cmd = Command::new(self.script);
+        let mut cmd = Command::new(self.script.ready()?);
         // 測試程式是 AI 寫的：`gh` 只給誘餌登入，會蓋過它的權杖變數拿掉，雲端登入指到空的位置。`SSH_AUTH_SOCK` 另外讓它能拿你的 ssh 鑰匙連到別台、
         // 再連回來進到你登入那一組（在那裡下的核准會被認成你本人；直接 ssh 回本機的 `who` 認得出來）。
         // 後兩個讓它能叫系統另開程式，兩個都要拿掉：只剩一個照樣連得到使用者層 systemd。
