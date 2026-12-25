@@ -265,16 +265,31 @@ impl Rig {
         jobs.iter().find(|j| j["id"] == job).unwrap().clone()
     }
 
-    fn panel(&self, job: JobId) -> Value {
-        let reader = Reader::open(&self.db).unwrap();
-        let got = data::panel(&reader, Ask::Job(job), cmd_job::now());
-        let got = got.unwrap_or_else(|_| panic!("面板讀不出來"));
-        got["panel"].clone()
-    }
-
     /// 面板摘要的 `scope`。
     fn scope(&self, job: JobId) -> Value {
         self.panel(job)["summary"]["scope"].clone()
+    }
+
+    fn panel(&self, job: JobId) -> Value {
+        let reader = Reader::open(&self.db).unwrap();
+        let got = data::panel(&reader, Ask::Job(job), cmd_job::now());
+        got.unwrap_or_else(|_| panic!("面板讀不出來"))["panel"].clone()
+    }
+
+    /// 停在合併時（做完之後也一樣），合併卡「控制程式量到的」固定那幾列都有值，審查是審程式的那份。
+    fn measured(&self, job: JobId, lines: i64, latest: bool) {
+        let p = self.panel(job);
+        let want = json!({
+            "changed_lines": lines, "review": {"times": 1, "last": "passed", "stale": false, "latest": latest},
+            "returned": [], "defaulted": [],
+        });
+        assert_eq!(p["facts"], want);
+        assert_eq!(p["tests"]["total"], 1);
+        assert_eq!(p["review"]["of"], "code");
+        assert_eq!(
+            p["summary"]["review_note"],
+            "code-review第 1 次寫的review_note"
+        );
     }
 
     /// 面板的 `ci_files`（程式算的 `.github/` 改動）。
@@ -393,6 +408,7 @@ fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
         );
     }
     assert_eq!(r.times("plan"), 0);
+    r.measured(job, 1, true);
     r.press(job, "B24", Value::Null);
     assert_eq!(r.stop(job), None, "沒有剩下的事要自己結束");
     assert!(!r.site.control(job).exists(), "資料夾沒收");
@@ -481,15 +497,44 @@ fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
 }
 
 /// 審查第一次說不過：退回寫程式的 AI 時帶著那句，改完重審過了照樣自己合一次。
-/// 寫程式的 AI 讀到之後，重審的題目就沒有那句：同一句話最多讓審查多退一輪。
+/// 寫程式的 AI 讀到之後，重審的題目照樣列著它（不列的話，照它改的會被當成多做）：每份題目只印一次。
 #[test]
 fn your_words_go_with_a_refused_review_and_it_still_merges_by_itself() {
     let (r, _, stop) = said_while_handing_in("words-back", true);
     assert_eq!(stop, None, "要自己合、自己結束");
     assert!(r.asked("code-review", 1).contains(WORDS));
     assert!(r.asked("implement", 2).contains(WORDS));
-    assert!(!r.asked("code-review", 2).contains(WORDS), "寫程式的讀到了");
+    let again = r.asked("code-review", 2);
+    assert_eq!(again.matches(WORDS).count(), 1, "{again}");
+    assert!(again.contains(&format!("- {WORDS}\n這些話優先於「要改什麼」與完成條件")));
     assert_eq!((r.times("code-review"), r.merged()), (2, 1));
+}
+
+/// 沒畫示意圖的小修：〔開始〕之後說的，寫程式的先讀走，審程式的照樣看得到、只印一次；
+/// 〔開始〕之前就被寫「要改什麼」的 AI 讀走的，已經寫在那段字裡，不再印。
+#[test]
+fn words_said_after_the_start_reach_the_reviewer_without_a_drawing() {
+    const EARLY: &str = "標題短一點";
+    let mut r = rig(
+        "words-start",
+        Some(&["web/"]),
+        ai(|d, n| write(d, "a.txt", &format!("{n}\n"))),
+    );
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    r.press(job, "B37", json!({"text": EARLY}));
+    r.press(job, "B58", json!({"text": "重寫"}));
+    r.until_gate(job, "start-ok");
+    assert!(r.asked("brief", 2).contains(EARLY), "寫要改什麼的讀走了");
+    r.press(job, "B37", json!({"text": WORDS}));
+    r.press(job, "B57", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.times("mockup"), 0);
+    for step in ["implement", "code-review"] {
+        let text = r.asked(step, 1);
+        assert_eq!(text.matches(WORDS).count(), 1, "{step}：{text}");
+        assert!(!text.contains(EARLY), "{step}：{text}");
+    }
 }
 
 /// 按了〔做到好〕，等檢查時主分支改了同一段：AI 解完、重新審過，自己合一次。
@@ -794,6 +839,10 @@ fn the_general_table_stops_before_pushing_ci_and_at_the_merge_for_the_check_scri
         let said = if name == "script" { file } else { "" };
         let facts = r.read(job).row.job.facts;
         assert_eq!(facts["guarded"], Fact::Str(said.to_string()), "{name}");
+        if name != "script" {
+            // 這兩件已經合掉、做完，`latest` 不再是真的：審程式的全文與那一句合併後還看得到（做完的工作平常不帶步驟表，面板要另讀）。
+            r.measured(job, 1, false);
+        }
         assert_eq!(r.times("code-review"), 1, "{name}");
         assert_eq!(r.merged(), usize::from(name != "script"), "{name}");
     }

@@ -332,6 +332,11 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .words li{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px}
 .words li span{overflow-wrap:anywhere;white-space:pre-wrap}
 .words .at{white-space:nowrap}
+.src{margin:10px 0}   /* 合併卡的三塊：標題說這幾行是誰說的 */
+.src h3{font-size:14px;font-weight:700;background:var(--raise);border-radius:4px;padding:3px 8px;margin-bottom:2px}
+.src+.src{margin-top:14px}
+.src .v>.tr-note,.src .v .tr-note:first-child{margin-top:0}   /* 第一行黃字跟左邊的小標對齊 */
+.src+.kv{border-top:1px solid var(--line);margin-top:14px;padding-top:9px}   /* 三塊後面的「原文」「PR」不是上面那塊說的 */
 .kindline{margin-bottom:4px}
 .doc,.path{white-space:pre-wrap;overflow-wrap:anywhere}
 .hint{color:var(--fg2)}
@@ -372,7 +377,7 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .tr-sec code{font-family:"Noto Sans Mono",monospace;color:var(--fg);overflow-wrap:anywhere}
 .tr-why{color:var(--fg2)}
 .tr-flag{display:inline-block;background:var(--wait);color:var(--ink);border-radius:2em;padding:0 8px;margin-right:6px}
-.tr-note{color:var(--wait);font-weight:600;margin-top:4px}   /* 摘要「檢查」那格：靠這台電腦檢查過、跳過變多、不穩、沒過 */
+.tr-note{color:var(--wait);font-weight:600;margin-top:4px}   /* 要注意的那行黃字：靠這台電腦檢查過、跳過變多、不穩、沒過、沒審過 */
 .msg{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin-bottom:6px}
 .msg.me{background:var(--selbg)}
 .msg>.ic{margin-top:3px}

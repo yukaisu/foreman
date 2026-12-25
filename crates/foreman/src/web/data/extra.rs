@@ -37,6 +37,9 @@ pub struct Choice {
 pub struct Judged {
     pub version: u32,
     pub checks: Vec<Check>,
+    /// 是 AI 自己說不過的那次交的（`apply.rs` 的 `write_failed_judged`）。
+    #[serde(default)]
+    pub said_failed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,7 +72,8 @@ pub struct Extra {
 }
 
 /// 畫面要的每一句，與提醒裡怎麼叫它：頁頂是給人看的，不寫資料檔裡的英文名。
-/// 刪掉的測試、「要不要先給你看」不在這裡，畫面沒有要（後面那句帶在停在合併的原因裡）；其他要跟 `said::LINE_NAMES` 一樣（`tests/web_data.rs` 比）。
+/// 不在這裡的：刪掉的測試另外讀（`Snap::deleted_tests`）；「檢查」那句是 AI 寫的，合併卡改放程式量的數字；
+/// 「要不要先給你看」帶在停在合併的原因裡。其他要跟 `said::LINE_NAMES` 一樣（`tests/web_data.rs` 比）。
 pub const LABELS: &[(&str, &str)] = &[
     ("asks", "在問什麼"),
     ("want", "你要的"),
@@ -79,7 +83,6 @@ pub const LABELS: &[(&str, &str)] = &[
     ("review_note", "審查"),
     ("outcome", "做完看到"),
     ("changes", "改了什麼"),
-    ("checks", "檢查"),
     ("delivered", "做出了"),
     ("did", "做了什麼"),
 ];
