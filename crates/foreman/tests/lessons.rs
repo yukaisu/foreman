@@ -24,7 +24,7 @@ use foreman::worker::message::{AiKind, Order, OrderLessons, read_order, run_dir,
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, Watcher, claim_work};
-use foreman_core::decide::Status;
+use foreman_core::decide::{Status, Why};
 use foreman_core::snapshot::{fingerprint, freeze};
 use foreman_core::table::{Body, FileError};
 use std::collections::BTreeMap;
@@ -432,14 +432,16 @@ fn lessons_never_hold_back_a_step_that_gets_none() {
     assert!(!r.copy().exists(), "唯讀的舊檔沒刪掉");
 }
 
-/// AI 的資料夾本身被換成捷徑：指到的地方一個檔都不刪、不寫。放不進去，登記過的這一輪不起、下一輪再來；
-/// 沒登記的照樣派，跟沒有這個功能時一樣。
+/// AI 的資料夾本身被換成捷徑：不派工人，工作停下等你，卡片寫指到哪、怎麼處理；指到的地方一個檔都不刪、不寫。
+/// 登記過教訓檔的、沒登記的、指到的地方不在的都一樣。整個放資料夾的地方是捷徑（搬到別顆硬碟）照常派。
+/// 派工前那道拿掉的話，沒登記的照樣派、登記過的與指到不在的每輪空等、沒有卡。
 #[test]
-fn lessons_that_cannot_be_placed_wait_only_when_registered() {
+fn a_work_folder_turned_into_a_link_stops_the_job_before_a_worker_starts() {
     let file = notes("stuck");
-    for (name, from, want) in [
-        ("stuck", Some(file.as_path()), Dispatch::NotYet),
-        ("stuck-free", None, Dispatch::Done),
+    for (name, from, there) in [
+        ("stuck", Some(file.as_path()), true),
+        ("stuck-free", None, true),
+        ("stuck-nowhere", None, false),
     ] {
         let mut r = rig(name, from, |_| {});
         let real = r.root.join("elsewhere");
@@ -447,13 +449,44 @@ fn lessons_that_cannot_be_placed_wait_only_when_registered() {
         let own = real.join("foreman-from-user/own.txt");
         std::fs::create_dir(own.parent().unwrap()).unwrap();
         std::fs::write(&own, "別人的").unwrap();
-        symlink(&real, r.work()).unwrap();
+        let to = if there {
+            real.clone()
+        } else {
+            r.root.join("nowhere")
+        };
+        symlink(&to, r.work()).unwrap();
         let (step, run) = r.step();
         let got = (r.watcher).start_worker(r.now + 1_000, r.job, step, run, 1);
-        assert_eq!(got, want, "{name}");
+        assert_eq!(got, Dispatch::Done, "{name}");
+        let read = Reader::open(&r.db).unwrap().job(r.job).unwrap();
+        let status = store_common::readable(read.unwrap()).row.job.status;
+        let Status::WaitingYou {
+            why: Why::Broken { reason },
+            ..
+        } = status
+        else {
+            panic!("{name}：該停下等你：{status:?}");
+        };
+        for want in [
+            &format!("變成捷徑了（指到 {}）", to.display()),
+            "把這個捷徑刪掉、把原本的資料夾搬回來，再按重試",
+        ] {
+            assert!(reason.contains(want), "{name} 少了「{want}」：{reason}");
+        }
         assert!(own.exists(), "{name}：刪到捷徑指去的地方");
         assert!(!own.with_file_name("lessons.md").exists(), "{name}");
+        assert!(!r.root.join("nowhere").exists(), "{name}");
+        // 放教訓檔那支自己也擋：派工前那道之後才被換掉的，走到這裡一樣不刪、不寫。
+        assert!(foreman::worker::lessons::give(&r.work(), Some(TEXT)).is_err());
+        assert!(own.exists(), "{name}：放教訓檔時刪到捷徑指去的地方");
     }
+
+    let mut r = rig("stuck-moved-disk", Some(&file), |_| {});
+    let disk = r.root.join("other-disk");
+    std::fs::rename(r.root.join("work"), &disk).unwrap();
+    symlink(&disk, r.root.join("work")).unwrap();
+    r.order();
+    assert_eq!(std::fs::read_to_string(r.copy()).unwrap(), TEXT);
 }
 
 /// 派給真的 Claude Code 的：每個專案登記的原檔都在保護位置，只擋寫。

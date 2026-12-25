@@ -6,6 +6,7 @@
 //! - AI 說「過期」「重複」的照收（劃掉的都印在 `job show`，看得到理由）；說「有人在做」要寫是哪件，程式查那件
 //!   真的在做（`busy_sql`）才劃掉，查不過就留著並寫原因。拿 47 件真的剩事試過，兩個 AI 都把同一件沒人做的事當成有人在做。
 //! - 「還有沒處理的就不能結束」不擋在這裡，擋在 `apply.rs` 的 `write`：改狀態的每條路都經過它。
+//!   唯一例外是停在「GitHub 上還沒合併」時放棄：清單是照「已經合併」列的，沒合併就不成立，同一筆記成不用做（`drop_unmerged`）。
 //! - 沒有清單紀錄的（換版過來才會）不自己過：不知道有沒有剩，要人看過再核准。
 //! - 「AI 做得了」的由巡查一件一件開成小修（`open_one`）。只開 `AUTO_LAYERS` 層、同時最多跑 `AUTO_AT_ONCE` 件：
 //!   修一件又冒出好幾件時停得下來。開工作跟記剩事同一筆寫入，條件含「還沒處理」，砍掉重開也只會開一件。
@@ -221,6 +222,22 @@ pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<
             now,
             block
         ],
+    )?;
+    Ok(())
+}
+
+/// 沒合併就放棄的工作：還沒處理的剩事一起記成不用做（`write` 同一筆交易叫）。誰做的照這次是誰放棄的。
+/// 三天內在「最近劃掉的」拿得回來。
+pub(super) fn drop_unmerged(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    by: By,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE leftovers SET state = 'dropped', how = '這次的修改沒有合併就放棄了', actor = ?1, \
+         settled_at = ?2, go = NULL, note = NULL, look_on = NULL WHERE job_id = ?3 AND state = 'open'",
+        params![by.as_str(), now, job],
     )?;
     Ok(())
 }

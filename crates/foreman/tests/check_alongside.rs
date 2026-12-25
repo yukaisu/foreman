@@ -55,6 +55,19 @@ impl Scene {
         )
         .unwrap();
         std::fs::write(tables.join("p/a.md"), WAIT_PROMPT).unwrap();
+        // 看電腦放行讀這幾個檔：一律當成很閒。讀真的那台忙的時候，第二件正式工作會等 10 分鐘才起。
+        for file in ["io", "cpu"] {
+            std::fs::write(
+                dir.join(file),
+                "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            dir.join("meminfo"),
+            "MemTotal: 100 kB\nMemAvailable: 90 kB\n",
+        )
+        .unwrap();
         // 7 天那道擋：沒給的話控制程式一支 AI 都不起、也不在背景驗。
         let guard = dir.join("guard");
         std::fs::create_dir_all(&guard).unwrap();
@@ -88,6 +101,8 @@ impl Scene {
         // 第 6 項正式等 60 秒，這裡縮成 15 秒：驗的工人大半時間只在這段等待裡活著，要趁這時候砍控制程式，
         // 再短的話慢機器上可能還沒砍、驗就跑完了。守真的 60 秒的是 tests/claude_check.rs。
         c.env("FOREMAN_TEST_LINGER_MS", "15000");
+        c.env("FOREMAN_TEST_PRESSURE", &self.dir)
+            .env("FOREMAN_TEST_MEMINFO", self.dir.join("meminfo"));
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
@@ -276,6 +291,10 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
         );
         std::thread::sleep(Duration::from_millis(100));
     };
+    // 兩件一起開始，叫 AI 要隔 5 秒放一件（`worker/queue.rs`）：這裡只抓 2 秒，留給系統起程式的快慢差。
+    // `cmd_run.rs` 沒把排隊打開的話兩件同一輪就起，這裡會紅。
+    let apart = workers[0].started.abs_diff(workers[1].started);
+    assert!(apart >= 2_000_000, "兩件正式工作只差 {apart} 微秒就起了");
     run.signal("KILL");
     run.wait(Duration::from_secs(10));
     assert_eq!(

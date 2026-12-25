@@ -122,12 +122,12 @@ pub struct OrderWorkspace {
     /// 放這件工作暫存處的上層（`<產出資料夾的上層>/.foreman-staging/`）：收尾刪 `j<工作>-*`。沒設產出資料夾是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staging: Option<std::path::PathBuf>,
-    /// GitHub 那四個動作（推分支、開 PR、等 CI、合併）要的；別的動作沒有。
+    /// GitHub 那四個動作（推分支、開 PR、等 CI、合併）與兩種收尾要的（刪東西、關 PR 之前自己問 GitHub）；別的動作沒有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<OrderGithub>,
 }
 
-/// GitHub 那四個動作要知道的（`engine/program/github/`）。組派工單時從資料檔讀（`watch.rs` 的 `program_order`）。
+/// GitHub 那四個動作（`engine/program/github/`）與兩種收尾（`engine/program/workspace/` 的 `cleanup`、`tidy`）要知道的。組派工單時從資料檔讀（`watch.rs` 的 `program_order`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderGithub {
     /// `owner/name`：從專案登記的遠端網址解出來；用假 GitHub 時是 `fake/<專案名>`。

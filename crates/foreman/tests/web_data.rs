@@ -1104,6 +1104,44 @@ fn blocked_and_quota_come_from_the_gate() {
     );
 }
 
+/// 跑檢查那格還在排隊（這次執行還沒借出）：寫得出在等什麼、`running` 是 null、照樣算在做；真的起了就都不給。
+/// 沒被擋、只是還沒借出的那一瞬間照舊算在跑。
+#[test]
+fn a_queued_check_shows_what_it_waits_for() {
+    const CHECKS: &str = r#"format = 1
+name = "checks"
+title = "只跑檢查"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+"#;
+    let mut w = World::empty("web-data-queued");
+    let id = w.open("queued", "跑檢查", CHECKS, true);
+    let gate = Gate::new(true);
+    let ai = |w: &World| {
+        let home = data::home_gated(&w.reader, NOW, &gate).unwrap();
+        let j = job(&home, id);
+        assert_eq!(j["state"], "working");
+        (j["ai"]["running"].clone(), j["ai"]["blocked"].clone())
+    };
+    assert_eq!(ai(&w), (json!(true), Value::Null));
+    let raw = "別件剛開始跑檢查，隔 1 分鐘再跑這件";
+    gate.publish(BTreeMap::from([(
+        id,
+        Blocked {
+            why: Why::Queued,
+            until: None,
+            raw: raw.to_string(),
+        },
+    )]));
+    let want = json!({"why": "queued", "until": null, "raw": raw});
+    assert_eq!(ai(&w), (Value::Null, want));
+    w.lend(id);
+    assert_eq!(ai(&w), (json!(true), Value::Null));
+}
+
 /// 備份提醒寫不進資料檔：首頁先寫新的那則、舊的不列；要收掉那次沒寫進去，舊的也不再冒出來；寫進去之後只剩資料檔那則。
 #[test]
 fn a_backup_alert_that_cannot_be_written_still_shows() {

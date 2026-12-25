@@ -10,13 +10,14 @@ pub struct Action {
     pub ready: bool,
     /// 交給另一支程式在背景做（`foreman program`），巡查不等它；跟 AI 格子走同一條路（起、回報、砍掉重開接得回）。
     /// 會跑幾秒以上的（碰 git、跑檢查、等 GitHub）標 `true`，巡查裡當場做的一輪最多卡它那麼久。
+    /// 很吃電腦的（跑整套測試那種）還要加進 `foreman` 的 `worker::queue::kind_of`，電腦忙時才會先等；忘了加沒有程式會提醒。
     pub background: bool,
     /// 再進一次這格會在外面多做一份：只靠流水帳的鑰匙防重做、或根本查不到做過沒有。
     /// 換版時會讓它再做一次的換法不收（`switch::plan`）。README「巡查」表「換版退回時擋不擋」那欄由測試對回這裡。
     /// 開 PR、合併這類先查外面做過沒的標 `false`：再進一次不會做出第二份，但做過的收不回來，那種標 `one_way`。
     pub repeat_unsafe: bool,
     /// 做了就回不去（合併）：工作走到這格（正在做、或已經過了）之後，不准換回舊版、不准退回它前面
-    /// （`switch::passed_one_way`，換版 `switch::plan`、換回 `store/apply.rs` 的 `put_back`、查表 `BackPastOneWay` 三處用）。
+    /// （`switch::passed_one_way`，換版 `switch::plan`、換回 `store/apply.rs` 的 `put_back`、查表 `BackPastOneWay`、收尾要不要再問 GitHub `worker/watch.rs` 四處用）。
     /// 停在這格等你的不算：程式查過 GitHub 上真的沒合才會停在那裡。
     pub one_way: bool,
     /// 會回報「跟主分支衝突」（`Event::Conflicted`）：只有這種動作的格子能寫 `on_conflict`（查表 `ConflictNotPossible`）。

@@ -148,6 +148,7 @@ impl<'a> Seen<'a> {
     }
 
     /// 停在合併後的格子做不完、跳得過去（`decide::can_skip`）：給〔跳過〕、不給〔放棄〕（程式都合進去了，記成放棄是錯的）。
+    /// 收尾問過 GitHub、說其實沒合的不算：給〔放棄〕、不給〔跳過〕。
     fn can_skip(&self) -> bool {
         kind_is(self, YouKind::Failed)
             && (self.ok())

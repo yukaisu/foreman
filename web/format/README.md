@@ -243,7 +243,7 @@
 | `kind` | `detail` |
 |---|---|
 | `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
-| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、`pr.others` 不是空的、又沒給 B24 時，畫面把〔放行重跑〕（B21）當主要按鈕，兩顆的說明改成「AI 改不到別人推的」「從頭再查一次」；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫 |
+| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged, merge_doubt}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、`pr.others` 不是空的、又沒給 B24 時，畫面把〔放行重跑〕（B21）當主要按鈕，兩顆的說明改成「AI 改不到別人推的」「從頭再查一次」；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫；`merge_doubt` 是清資料夾那格刪東西前問 GitHub 的結果：`not_merged` 說還沒合併、`unseen` 問不到，其他停下是 null。有值時畫面不寫「程式已經合併」（資料檔的 `pr.state` 這時可能還寫 `merged`） |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
 | `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
 | `child_cancelled` | `{count}`：幾件子工作被取消 |
@@ -253,9 +253,9 @@
 
 ### `ai`
 
-`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 最後一段話的第一行，超過 80 字截掉加「…」；還沒說過話時是它最後一個指令的說明；不另外叫模型整理），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
+`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI），還在排隊、沒開始跑（`blocked` 有值）時是 null；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 最後一段話的第一行，超過 80 字截掉加「…」；還沒說過話時是它最後一個指令的說明；不另外叫模型整理），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
 
-`blocked` 是為什麼現在沒去叫 AI：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 有帳號停著、但讀不到現在登入的是哪個帳號（寧可晚跑），`no_age_gate` 控制程式啟動時沒設「新版套件滿 7 天才准裝」那道保護（`--ai-path-prepend`），`claude_unverified` 手上沒有驗過、能用的 Claude Code（原因與怎麼修在頁頂的系統提醒，好了自己接著做），`editor_open` 你開著這一格要接回的那段對話（打 /exit 或關掉那個視窗就接著做），`bad_guard` 本機保護清單讀不懂（原文寫哪個檔哪裡不對，修好就接著做）；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
+`blocked` 是為什麼現在沒去叫 AI、或跑檢查那格還沒開始跑：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 有帳號停著、但讀不到現在登入的是哪個帳號（寧可晚跑），`no_age_gate` 控制程式啟動時沒設「新版套件滿 7 天才准裝」那道保護（`--ai-path-prepend`），`claude_unverified` 手上沒有驗過、能用的 Claude Code（原因與怎麼修在頁頂的系統提醒，好了自己接著做），`editor_open` 你開著這一格要接回的那段對話（打 /exit 或關掉那個視窗就接著做），`bad_guard` 本機保護清單讀不懂（原文寫哪個檔哪裡不對，修好就接著做），`quota_near` 現在登入的帳號額度快用完、先等重算或換到別的帳號，`busy` 電腦忙、還沒輪到這件，`queued` 電腦不忙、但前一件剛開始不久。後兩種跑檢查、新專案第一次檢查那兩種程式格子也會有，其他只有叫 AI 的格子有；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
 
 `chat_mode` 是你在〔對話〕送一句（B37）會怎樣，由後端照步驟表算好，畫面照它寫輸入框的提示與你那句下面那行，不自己猜。值：`live` AI 那一格在跑或馬上要起（送給它，做完手上這步讀到，被擋住時先存著、它起來時帶給它）、`reviewing` 審查或拍改完的畫面那一格在跑、馬上要起，或它問的題還沒答（這兩格的 AI 不改檔、不收，存著，之後交給會改的 AI）、`retry` AI 那一格失敗停下（送出＝帶著這句重做，版本號加一，審查、拍圖說不過的是退回前面那格重做）、`retry_review` 審查那一格逾時或出錯、拍圖那一格少了圖停下（送出＝重做這一格，版本號加一，這句照樣存著，之後交給會改的 AI）、`asked` 審查與拍圖以外的 AI 有題目沒答（存著，選了之後帶給它）、`program` 程式自己跑的格子在跑或停下（這一格沒有 AI，存著，之後叫審查與拍圖以外的 AI 時帶，停下而且表裡寫了退回到哪時提示多一句「要它照著改，按〔送回去修〕並寫一句」，停在合併那格的改寫「先送出這句，再按〔送回去修〕，會直接交給寫程式的 AI」、PR 已經合掉的不寫）、`reply` 停著等你看 AI 的回覆、在本週也按過開始（送出＝按〔回一句〕或〔退回重做〕：這句交給 AI，它接著同一段對話做，版本號加一，它交了回覆之後才到、還沒帶到的那句，按哪一顆都會帶）、`later` 其他還沒結束的（別的關卡、等子工作、還沒開始、收著、暫停：存著，之後叫審查與拍圖以外的 AI 時帶，這件之後不一定會再叫 AI，停在合併那張卡時畫面改寫「要它照著改，按〔退回去修〕」）；做完、放棄、讀不出來是 null。
 
@@ -632,7 +632,7 @@
 | B77 退回重改（同一顆的另一種，格式先編） | `ci_return` | 難 | 否 | 停在推上去前看一眼（`ci_files`）時才有；帶你寫的那句退回寫程式那格，改好、檢查過了再停在這裡。那一版沒推上去 | 加一 | `{ci_files}` | `{text}` | 有 |
 | B78 看過這件（規格沒編號，格式先編） | `job_seen` | — | 否 | 打開這件的面板時畫面自動送，只在配對過、按鈕開著時送；不列在 `buttons` 裡。不比版本號（送 `version` 照樣帶，對不上也收）、做完放棄的也收；寫 `seen_at` | 不變（`seen_at` 不讓版本號加一） | — | — | 有 |
 | B81 拿回來（規格沒編號，格式先編） | `leftover_take_back` | 難 | 否 | 「收尾」裡最近劃掉的一件。剩下它的那件工作還沒收完，就放回清單留給使用者；已經收完，就另開一件小修，寫好要改什麼會停在〔開始〕。`leftover` 是那件剩事的 `id`。回應的 `job` 是另開的那件；沒有另開就是剩下它的那件，畫面靠這個分得出是哪一種 | — | `{leftover}` | — | 有 |
-| B82 跳過合併後的步驟（規格沒編號，格式先編） | `skip_after_merge` | 難 | 是 | 只在程式已經合併、之後的步驟（交接、清資料夾）做不完停下、後面還有收尾那關時列，這時不列 B23。工作往下走，「收尾」多一件要你決定的剩事，處理完工作才結束；字照 `detail.skip` 寫。送出後不能在網頁上回去做那一步 | 加一 | — | — | 有 |
+| B82 跳過合併後的步驟（規格沒編號，格式先編） | `skip_after_merge` | 難 | 是 | 只在程式已經合併、之後的步驟（交接、清資料夾）做不完停下、後面還有收尾那關時列，這時不列 B23。例外：清資料夾那格問過 GitHub、說還沒合併的（`detail.merge_doubt` 是 `not_merged`）不列這顆、改列 B23。工作往下走，「收尾」多一件要你決定的剩事，處理完工作才結束；字照 `detail.skip` 寫。送出後不能在網頁上回去做那一步 | 加一 | — | — | 有 |
 | B83 做到好 | `job_through` | 不可 | 是 | 送 `{on: true}`。示意圖、計畫、合併都不再問你，方向與小修的〔開始〕照樣問；還沒開始的同一筆一起開始，停在示意圖、核准計畫的當場過（過一關版本號再加一）。只收網頁按的。什麼時候有見下面 | 加一 | — | `{on}` | 有 |
 | B83 停 | `job_through` | 可 | 否 | 送 `{on: false}`；再按一次〔做到好〕。AI 不會停下，之後每一關照舊問你；〔檢查過了就自己合〕與按過的〔合併〕一起收回 | 加一 | — | `{on}` | 有 |
 
@@ -647,7 +647,7 @@
 | 還沒動工（在等日子或等別件、本週還沒按開始、等按〔開始寫程式〕、一格都沒做就收在「以後」「暫停」）、等按〔開始〕（`confirm_start`）、看 AI 的回覆（`first_take`）、合併（`merge`，與停在合併那格只缺按〔合併〕的 `failed`）、選一個（`choose`）、要等的被取消（`after_cancelled`） | 一起記成不用做，原因同一句 |
 | 做到一半的（在做、AI 不見了、等子工作、做到一半被停掉）、停在合併只缺按〔合併〕但先移到「暫停」的、其他 `failed`、`gate_unknown`、超出小修範圍（`scope`）、子工作被取消、讀不出來 | 不記，回到「收尾」等使用者決定 |
 
-`merge`、`choose` 而 `pr.state` 已經是 `merged` 的不列：事情做完了，不是不做。停在收尾的、核准計畫、確認方向、看示意圖的不列；程式已經合併的（正在合、合併後在做的、有 B82 的失敗卡）也不列，記成放棄是錯的。會一起記成不用做的，那顆多一欄 `settles: true`，其他不給這欄；畫面照它寫剩事會去哪。還沒決定去處的用 B31 放棄，那件剩事也一起記成不用做。
+`merge`、`choose` 而 `pr.state` 已經是 `merged` 的不列：事情做完了，不是不做。停在收尾的、核准計畫、確認方向、看示意圖的不列；程式已經合併的（正在合、合併後在做的、有 B82 的失敗卡）也不列，記成放棄是錯的。停在清資料夾、GitHub 說還沒合併的照樣列：這時放棄會把交接列的、還沒處理的剩事一起記成不用做。從剩事開的工作放棄時，那件剩事會一起記成不用做的，那顆多一欄 `settles: true`，其他不給這欄；畫面照它寫剩事會去哪。還沒決定去處的用 B31 放棄，那件剩事也一起記成不用做。
 
 記成不用做是放棄之後的另一筆寫入：那一筆沒成功時照樣回成功，那件剩事會回到「收尾」。
 
@@ -958,7 +958,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`missing_fact` | this_week | needs_you | missing_fact | — | 是 | 有 | trouble |
 | `waiting_you`＋`child_cancelled` | this_week | needs_you | child_cancelled | — | 是 | 有 | trouble |
 | `waiting_you`＋`after_cancelled`（開始前要等的工作被取消） | this_week | needs_you | other | after_cancelled | 是 | 有 | trouble |
-| `running`，被額度或叫 AI 前的檢查擋住（`ai.blocked` 有值） | this_week | working | — | — | — | 有 | partial |
+| `running`，被額度、叫 AI 前的檢查或排隊擋住（`ai.blocked` 有值） | this_week | working | — | — | — | 有 | partial |
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 有 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
