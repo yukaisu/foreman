@@ -252,6 +252,13 @@ impl Rig {
         .to_string()
     }
 
+    /// 遠端主分支最新那個提交的內文。
+    pub fn main_body(&self) -> String {
+        sh_git(&self.site.remote, &["log", "-1", "--format=%b", "main"])
+            .trim()
+            .to_string()
+    }
+
     pub fn entries(&self) -> usize {
         self.orders.borrow().len()
     }

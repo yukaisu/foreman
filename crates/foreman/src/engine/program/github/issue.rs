@@ -18,6 +18,9 @@ const SITES: [&str; 2] = ["https://github.com/", "http://github.com/"];
 /// `gh issue view` 沒有這個號碼時錯誤訊息裡的字（12-25 對真的 gh 抄下來的）。
 pub const NOT_FOUND: &str = "Could not resolve to an issue or pull request";
 
+/// PR 內文裡要關單的那一行，後面接號碼。
+const CLOSING: &str = "- 合併後會關掉工作單：Closes #";
+
 /// `--issue` 給的：號碼，給網址時另帶是哪個專案（`owner/name`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Given {
@@ -189,5 +192,14 @@ pub fn line(gh: &Gh, n: i64) -> String {
             return format!("- 對應的工作單 #{n} 已經關了\n");
         }
     }
-    format!("- 合併後會關掉工作單：Closes #{n}\n")
+    format!("{CLOSING}{n}\n")
+}
+
+/// PR 內文程式量的那段寫了要關哪張單：`line` 寫的那一行，沒有（沒單號、已經關了、使用者在 GitHub 上拿掉）是 `None`。
+/// AI 寫得進那段的字（刪測試的理由）都被 `body::quote` 包過，長不成這一行。
+pub fn closing_in(ours: &str) -> Option<i64> {
+    let (n, after) = ours
+        .lines()
+        .find_map(|l| leading(l.strip_prefix(CLOSING)?))?;
+    after.trim().is_empty().then_some(n)
 }

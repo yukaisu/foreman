@@ -18,6 +18,9 @@ pub const CLOSING_WORDS: &[&str] = &[
 /// 程式量的那段與 AI 寫的說明之間的分隔：送出前的關口（`outbound`）照它分兩段，前段 AI 改不了、後段改得掉。
 pub const SEPARATOR: &str = "\n---\n\nAI 寫的說明：\n\n";
 
+/// AI 沒交說明時分隔線後面寫的。
+pub const NO_TEXT: &str = "AI 沒交 PR 說明";
+
 /// 組內文要的東西（`store/read.rs` 讀資料檔填）。
 pub use crate::store::read::{PrBodyFacts as BodyFacts, PrCheckRow as CheckRow};
 
@@ -70,7 +73,7 @@ pub fn compose(f: &BodyFacts) -> String {
     out.push_str(SEPARATOR);
     match f.ai_text.as_deref().map(str::trim) {
         Some(t) if !t.is_empty() => out.push_str(&quote(t)),
-        _ => out.push_str("AI 沒交 PR 說明"),
+        _ => out.push_str(NO_TEXT),
     }
     out.push('\n');
     out
