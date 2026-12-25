@@ -424,6 +424,28 @@ fn lessons_never_hold_back_a_step_that_gets_none() {
     assert!(!r.copy().exists(), "唯讀的舊檔沒刪掉");
 }
 
+/// 真的刪不掉、寫不進（AI 的資料夾被換成捷徑、指到的地方唯讀）：登記過的這一輪不起、下一輪再來，舊的那份不會被當成新的；
+/// 沒登記的照樣派，跟沒有這個功能時一樣。
+#[test]
+fn lessons_that_cannot_be_placed_wait_only_when_registered() {
+    let file = notes("stuck");
+    for (name, from, want) in [
+        ("stuck", Some(file.as_path()), Dispatch::NotYet),
+        ("stuck-free", None, Dispatch::Done),
+    ] {
+        let mut r = rig(name, from, |_| {});
+        let real = r.root.join("elsewhere");
+        std::fs::rename(r.work(), &real).unwrap();
+        std::fs::create_dir(real.join("foreman-from-user")).unwrap();
+        symlink(&real, r.work()).unwrap();
+        mode(&real, 0o555);
+        let (step, run) = r.step();
+        let got = (r.watcher).start_worker(r.now + 1_000, r.job, step, run, 1);
+        mode(&real, 0o755);
+        assert_eq!(got, want, "{name}");
+    }
+}
+
 /// 派給真的 Claude Code 的：每個專案登記的原檔都在保護位置，只擋寫。
 #[test]
 fn lessons_originals_are_read_only_to_the_ai() {

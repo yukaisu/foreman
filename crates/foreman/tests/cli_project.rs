@@ -375,11 +375,12 @@ fn lessons_are_registered_kept_and_dropped() {
 
     assert_eq!(set(&[]).code, Some(0));
     assert_eq!((now(), jobs()), ("空".to_string(), "1".to_string()));
-    s.checked();
     let o = set(&["--lessons", link.to_str().unwrap()]);
     let said = format!("教訓檔：{kept}（2 行）\n");
     assert!(o.out.contains(&said), "{}{}", o.out, o.err);
     assert_eq!(now(), kept, "存走到底的真正位置");
+    assert_eq!(jobs(), "1", "正在查的那件還算數，不另開");
+    s.checked();
     let listed = s.run(&["project", "list"]).out;
     assert!(listed.contains(&format!("，教訓檔 {kept}，")), "{listed}");
     let o = set(&[]);
