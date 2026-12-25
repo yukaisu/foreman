@@ -29,7 +29,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use store_common::send;
-use workspace_common::{Site, assert_passed, sh_git, site, write_exec};
+use workspace_common::{Site, assert_passed, lines_of, sh_git, site, write_exec};
 
 /// 假的檢查腳本：每跑一次把次數記在 `<d>/n`，照 `<d>/plan` 第 n 行做（沒有第 n 行就照最後一行）。
 /// 一行是「結束碼|回報 JSON（NONE＝不寫回報）|跑之前多做的一句 sh（可空）」。順便把拿到的
@@ -488,6 +488,58 @@ fn a_moved_main_mark_does_not_swap_the_check_script() {
         let done = r.go(&o);
         assert_eq!(done.report.unwrap().total, 1, "{name}：跑到工作分支那版");
         assert!(done.checks.unwrap().script_changed, "{name}");
+    }
+}
+
+/// 給 git 的規則檔放在 `TMPDIR` 指的地方（整支程式共用，所以另外起一支）：開不了就停下，不會當成沒有規則、少算行數；
+/// 寫成相對路徑也算得對；用完不留東西。
+#[test]
+fn the_rules_for_git_work_wherever_tmpdir_points() {
+    use foreman::engine::program::message::{read_finish, write_order};
+    let r = rig("tmpdir");
+    let from = r.site.dir.join("cwd");
+    let full = from.join("full");
+    for d in ["rel", "full"] {
+        std::fs::create_dir_all(from.join(d)).unwrap();
+    }
+    // 夾了 NUL 的程式檔：沒有規則的話 git 當它是二進位，算成 100 行。
+    let body: String = (0..160).map(|i| format!("// \0 {i}\n")).collect();
+    std::fs::write(r.site.ai(JOB).join("n.rs"), body).unwrap();
+    let ways = [
+        ("/no/such/dir", None),
+        ("rel", Some(160)),
+        (full.to_str().unwrap(), Some(160)),
+    ];
+    for (i, (tmp, want)) in ways.into_iter().enumerate() {
+        let run = 40 + i as u64;
+        let dir = foreman::worker::message::run_dir(&r.site.dir.join("runs"), JOB, run);
+        let mut o = r.site.order(JOB, run, "collect-changes");
+        o.dir = Some(dir.clone());
+        write_order(&dir, &o).unwrap();
+        let ran = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .arg("program")
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
+            .env("TMPDIR", tmp)
+            .current_dir(&from)
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(ran.success(), "{tmp}");
+        let got = read_finish(&dir).unwrap().unwrap().outcome;
+        match (&got, want) {
+            (ProgramOutcome::Broken { reason }, None) => {
+                assert!(reason.contains("暫存資料夾"), "{reason}");
+            }
+            (_, want) => assert_eq!(Some(lines_of(&got)), want, "{tmp}"),
+        }
+    }
+    for d in ["rel", "full"] {
+        let left: Vec<_> = std::fs::read_dir(from.join(d))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{d} 留下 {left:?}");
     }
 }
 

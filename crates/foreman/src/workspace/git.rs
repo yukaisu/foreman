@@ -113,11 +113,11 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// 本來就不是文字的副檔名（空白分開）：只有這些照 git 自己判（有 NUL 就當二進位、只寫一行），其他一律當文字列出來。
 /// 漏了一種，它的亂碼會被列出來、行數變多，看得見，補進來就好；反過來把會是程式碼或設定的放進來，夾一個 NUL 就藏得住整個檔，
-/// 所以拿不準的不放：`.ts` 也是 TypeScript、`.dat` 看不出是什麼、`.pth` Python 會自己執行、`.pkl` 也是設定語言。
-const NOT_TEXT: &str = "png jpg jpeg gif webp avif heic bmp ico icns tif tiff psd woff woff2 ttf otf eot \
-    zip gz tgz bz2 xz zst 7z rar tar jar whl mp3 wav ogg flac m4a aac mp4 mov webm avi mkv \
+/// 所以拿不準的不放：`.ts` 也是 TypeScript、`.dat` 看不出是什麼、`.pth` Python 會自己執行、`.pkl` 也是設定語言；`.keystore` 本身就是金鑰，要讓審查注意到。
+const NOT_TEXT: &str = "png jpg jpeg gif webp avif heic heif jfif bmp ico icns tif tiff psd woff woff2 ttf ttc otf eot \
+    zip gz tgz bz2 xz zst 7z rar tar jar whl apk mp3 wav ogg flac m4a aac mp4 mov webm avi mkv \
     pdf doc docx xls xlsx ppt pptx db sqlite sqlite3 coverage parquet npy npz h5 \
-    bin pt onnx safetensors tflite so dylib dll exe a o class pyc wasm";
+    bin pt onnx safetensors tflite so dylib dll exe a o class pyc wasm lockb";
 
 /// 給 git 的屬性規則：全部當文字（`diff`），`NOT_TEXT` 的還給 git 自己判（`!diff`）。副檔名大小寫都認。
 fn text_rules() -> String {

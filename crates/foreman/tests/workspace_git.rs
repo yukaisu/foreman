@@ -408,17 +408,23 @@ fn a_nul_byte_cannot_hide_changes_from_review_or_the_line_count() {
     std::fs::write(ai.join("run"), "\0\u{1}\necho b\necho c\n").unwrap();
     // Python 啟動時會自己執行它裡面的 `import`：不在表上。
     std::fs::write(ai.join("x.pth"), "import os # \0\n").unwrap();
-    for pic in ["pic.png", "PIC2.PNG"] {
+    let binaries = [
+        "PIC2.PNG", "a.apk", "a.heif", "a.jfif", "a.lockb", "a.ttc", "pic.png",
+    ];
+    for pic in binaries {
         std::fs::write(ai.join(pic), [0u8, 159, 146, 150, 0, 1]).unwrap();
     }
-    // lib.rs 加 1、big.rs 300、run 3、x.pth 1、兩張圖各算 100。
-    assert_eq!(lines_of(&s.act(1, 3, "collect-changes")), 505);
+    // 金鑰檔不在表上：審查要看得到它。
+    std::fs::write(ai.join("a.keystore"), "k\0\n").unwrap();
+    // lib.rs 加 1、big.rs 300、run 3、x.pth 1、a.keystore 1、七個二進位檔各算 100。
+    assert_eq!(lines_of(&s.act(1, 3, "collect-changes")), 1006);
     let text = workspace::changes_text(&s.control(1), "main").unwrap();
     for line in [
         "+pub fn evil() {} // ␀",
         "+// 第 300 行",
         "+echo c",
         "+import os # ␀",
+        "+k␀",
     ] {
         assert!(text.lines().any(|l| l == line), "少了 {line}：{text}");
     }
@@ -430,13 +436,8 @@ fn a_nul_byte_cannot_hide_changes_from_review_or_the_line_count() {
     let binary: Vec<&str> = (text.lines())
         .filter(|l| l.starts_with("Binary files "))
         .collect();
-    assert_eq!(
-        binary,
-        [
-            "Binary files /dev/null and b/PIC2.PNG differ",
-            "Binary files /dev/null and b/pic.png differ"
-        ]
-    );
+    let want = binaries.map(|b| format!("Binary files /dev/null and b/{b} differ"));
+    assert_eq!(binary, want);
     assert!(!text.contains('\0'), "{text:?}");
     assert!(text.contains("有檔夾了看不見的 NUL 字元"), "{text}");
 }
