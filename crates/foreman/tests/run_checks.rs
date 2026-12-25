@@ -910,8 +910,11 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
             continue;
         }
         // 專案裝的 hook 不跑：它回失敗的話，切換有成功、整行卻像沒做成。
-        std::fs::create_dir_all(c.join(".git/hooks")).unwrap();
-        write_exec(&c.join(".git/hooks/post-checkout"), "#!/bin/sh\nexit 1\n");
+        // 位置寫進那份的設定：這台電腦自己有設 hooksPath 時，放在 `.git/hooks` 的不會跑。
+        let hooks = c.join(".git/my-hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        write_exec(&hooks.join("post-checkout"), "#!/bin/sh\nexit 1\n");
+        sh_git(&c, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
         let paste = why.lines().last().unwrap();
         let did = Command::new("bash").args(["-c", paste]).status().unwrap();
         assert!(did.success(), "{paste}");
