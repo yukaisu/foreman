@@ -219,6 +219,9 @@ pub struct Visit {
     pub skipped: Option<String>,
 }
 
+/// 按〔回一句〕〔退回重做〕時存的退回原因：也印在 `job show` 的歷史給使用者看，所以只寫發生什麼；他打的那句存在〔對話〕。
+pub const REPLIED: &str = "使用者回了一句";
+
 /// 見 `Reader::mockup_talk`。`by_you`：示意圖那關是使用者自己按過的（`false` 是〔做到好〕代過的）；還沒過是空的。
 /// `said`：他中途說過的話，舊的在前。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -314,7 +317,8 @@ impl Reader {
     /// 示意圖那關是不是使用者自己按過的，與他中途說過的話，照時間排。
     ///
     /// 從使用者按〔開始〕（小修）或〔方向對〕（一般工作）之後第一次進的那格算起（程式自動過的也算）；兩關都沒有的表，
-    /// 從第一次走到畫示意圖（或拍改完的畫面）那格、或核准計畫（代過、跳過也算）之後那格算起。那之前就被讀走的不算：已經寫進「要改什麼」或方向裡。
+    /// 從第一次走到畫示意圖（或拍改完的畫面）那格、或核准計畫（代過、跳過也算）之後那格算起；
+    /// 不收改檔的表（討論、量測、寫文件）從頭算起，程式自己寫的退回原因（`REPLIED`）不算他說的。那之前就被讀走的不算：已經寫進「要改什麼」或方向裡。
     /// 計畫是他自己按核准的，核准之前就被讀走的也不算：他看過計畫才按，再帶會拿舊的話蓋掉它。授權代過的、風險低跳過的分不出
     /// 他看過沒有，照帶。`all` 是真的時候不管核准、全部都給：寫計畫、審計畫的格子用，核准後又退回重寫時才看得到之前的話。
     ///
@@ -343,7 +347,10 @@ impl Reader {
         };
         let mut out = MockupTalk::default();
         let mut said: Vec<(Millis, String)> = Vec::new();
-        let (mut from, mut by_grant, mut started) = (None, false, false);
+        // 不收改檔的表（討論、量測、寫文件）沒有上面那幾關：從頭算起。寫結論的 AI 接同一段對話，平常都讀過；
+        // 對話太長被濃縮、或放太久被清掉換新的時，只剩這裡有。
+        let whole = (self.frozen(&row.fingerprint)?.table).no_changes;
+        let (mut from, mut by_grant, mut started) = (whole.then_some(0), false, false);
         let mut plan_by_grant = false;
         // 他改之前的那一份。AI 交的草稿歷史只記條數，原文在那次執行交回的東西裡。
         let mut criteria: Vec<String> = Vec::new();
@@ -366,7 +373,7 @@ impl Reader {
                 started = true;
             }
             Note::Approved { step } if from.is_none() && starts(table, *step) => started = true,
-            Note::Rejected { note, .. } if from.is_some() => {
+            Note::Rejected { note, .. } if from.is_some() && note != REPLIED => {
                 said.push((h.at, note.clone()));
             }
             Note::CriteriaGiven {

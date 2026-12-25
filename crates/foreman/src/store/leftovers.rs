@@ -686,7 +686,7 @@ struct When {
 }
 
 /// 把一件剩下的事開成小修（現行版的 `SMALL_FIX`）、放本週直接開始，不提交、也不動那件剩下的事。
-/// 開不成（沒發布、專案沒查過）回裡面那層的原因，什麼都沒留下；資料檔本身的錯往外丟。
+/// 開不成（沒發布、專案沒登記、沒查過）回裡面那層的原因，什麼都沒留下；資料檔本身的錯往外丟。
 /// 包在存檔點裡的理由同 `open_again`：先插 `jobs` 再寫歷史，只吞錯會留下半件。
 fn open_fix(
     tx: &Transaction,
@@ -700,14 +700,17 @@ fn open_fix(
         return Ok(Err(why));
     };
     let new = tx.query_row(
-        "SELECT l.what, l.why, l.advice, j.id, j.title, j.project, j.stream \
+        "SELECT l.what, l.why, l.advice, j.id, j.title, j.project, j.stream, \
+                EXISTS (SELECT 1 FROM prs WHERE job_id = j.id) \
          FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1",
         [item],
         |r| {
             let text = |i: usize| r.get::<_, String>(i);
             let (what, why, advice, from) = (text(0)?, text(1)?, text(2)?, r.get::<_, JobId>(3)?);
+            // 沒有 PR 的（討論、量測、寫文件）沒有合併這回事。
+            let when_left = if r.get(7)? { "合併後" } else { "做完後" };
             let mut about = format!(
-                "工作 {from}「{}」合併後剩下的。為什麼要處理：{}。建議：{}",
+                "工作 {from}「{}」{when_left}剩下的。為什麼要處理：{}。建議：{}",
                 text(4)?,
                 unstopped(&why),
                 unstopped(&advice)
@@ -737,6 +740,11 @@ fn open_fix(
             })
         },
     )?;
+    // 沒登記的專案開了也停在第一格（不知道 repo 在哪）：留在清單上寫明原因，登記之後巡查會自己再開。
+    // 拿掉 tests/leftovers_auto.rs「專案沒登記」那支會紅。
+    if crate::store::probe::read(tx, &new.project)?.is_none() {
+        return Ok(Err(format!("專案 {} 還沒登記，開不了小修", new.project)));
+    }
     tx.execute_batch("SAVEPOINT open_fix")?;
     match crate::store::writer::insert_job_in(tx, now, &new) {
         Ok(id) => {
