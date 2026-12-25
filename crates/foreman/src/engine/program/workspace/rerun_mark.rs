@@ -112,27 +112,30 @@ pub fn undo(control: &Path) -> Result<Option<String>, String> {
 
 /// 同 `undo`，原因後面接上怎麼往下走：給還沒按放棄的那幾格用。
 pub fn undo_or_say(control: &Path) -> Result<Option<String>, String> {
-    Ok(undo(control)?.map(|why| {
-        format!("{why}沒有往下做。按〔放棄〕另開一件（資料夾會留著，那裡會寫怎麼留、怎麼刪）。")
-    }))
+    Ok(undo(control)?.map(|why| stop_here(&why)))
+}
+
+fn stop_here(why: &str) -> String {
+    format!("{why}沒有往下做。按〔放棄〕另開一件（資料夾會留著，那裡會寫怎麼留、怎麼刪）。")
 }
 
 /// 剛跑完：照紀錄還原。測試切走過的，回那時切在哪。git 設定被動過就先不還原、紀錄留著：這裡先改回來的話，
 /// 盯檔的那道比不出測試動過它；照被動過的設定還原又可能改到別的資料夾。下一次開頭整理完設定才照紀錄還原。
 pub fn put_back(control: &Path) -> Result<Option<String>, String> {
-    if own_config::touched(control)? {
+    if let Some(file) = own_config::touched(control)? {
         return Err(format!(
             "檢查途中控制程式那份的 git 設定被改了（{}），這次結果不算",
-            own_config::config_file(control).display()
+            file.display()
         ));
     }
     match restore(control)? {
         Back::Done(away) => Ok(away),
-        Back::Cannot(why) => Err(why),
+        Back::Cannot(why) => Err(stop_here(&why)),
     }
 }
 
-/// 照紀錄還原，做完刪掉紀錄。每一步重做結果一樣：中途再被砍，下一次從頭來。
+/// 照紀錄還原，做完刪掉紀錄。鎖檔呼叫的一方清過了。中途再被砍，下一次從頭來：分支、記號、已追蹤的檔結果一樣；
+/// 剛好砍在記號寫回之後、切檔之前的，測試留下的沒追蹤的檔會留著（平常沒動到分支時也不清它）。
 fn restore(control: &Path) -> Result<Back, String> {
     let at = note_of(control);
     let Some(note) = read(control, &at)? else {
@@ -146,7 +149,6 @@ fn restore(control: &Path) -> Result<Back, String> {
             "上一次檢查動過控制程式那份，檢查之前的那一版裡有東西不在了（{gone}），還原不了，",
         )));
     }
-    clear_locks(&git_dir(control))?;
     // 要在動任何記號之前看：記號寫回之後，分支看起來就像沒被動過，資料夾裡的檔卻還是測試那版。
     let work = note.branch.as_deref().filter(|b| b.starts_with(PREFIX));
     let was = branch(control)?;
@@ -343,16 +345,15 @@ fn put_ref(
     to: &str,
     now: &BTreeMap<String, Row>,
 ) -> Result<(), String> {
-    clear_under(control, name)?;
+    // 要在 `clear_under` 前面看：它會把捷徑刪掉，後面看就像本來沒有檔、`now` 又說值是對的，記號就不見了。
     let file = git_dir(control).join(name);
     let there = std::fs::symlink_metadata(&file).ok();
+    clear_under(control, name)?;
     let plain = there.as_ref().is_none_or(std::fs::Metadata::is_file);
     if plain && now.get(name).is_some_and(|r| !r.link && r.at == to) {
         return Ok(());
     }
-    if there.is_some() {
-        remove_tree(&file)?;
-    }
+    remove_tree(&file)?;
     pin(control, name, to)
 }
 

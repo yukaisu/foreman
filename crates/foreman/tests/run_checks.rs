@@ -738,6 +738,17 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
             "folder-link",
             "mv .git/refs/foreman .git/elsewhere; ln -s ../elsewhere .git/refs/foreman".to_string(),
         ),
+        // 值沒變，只是檔換成捷徑。
+        (
+            "file-links",
+            format!(
+                "{work}; n=0; {each} $W; do n=$((n+1)); mv .git/$r \"$D/ref$n\"; ln -s \"$D/ref$n\" .git/$r; done"
+            ),
+        ),
+        (
+            "away-with-a-new-file",
+            "git checkout -q -B main HEAD~1; echo x > left.txt".to_string(),
+        ),
         (
             "extra",
             "git update-ref refs/foreman/handing HEAD; echo 亂字 > .git/refs/foreman/merging"
@@ -789,7 +800,9 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
             .current_dir(&c)
             .output()
             .unwrap();
-        let link = std::fs::read_link(c.join(".git/refs/foreman")).is_ok();
+        let link = [".git/refs/foreman", ".git/refs/foreman/base"]
+            .iter()
+            .any(|p| std::fs::read_link(c.join(p)).is_ok());
         let at = std::fs::read_to_string(c.join(".git/HEAD")).unwrap();
         let touched = String::from_utf8(touched.stdout).unwrap() + &at;
         assert!(link || touched != all, "{name}：這支要真的動到");
@@ -802,7 +815,38 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
         assert_eq!(marks(&c), was, "{name}");
         assert_eq!(whole(&c), all, "{name}");
         assert!(!note_of(&c).exists(), "{name}");
+        assert!(!c.join("left.txt").exists(), "{name}");
     }
+}
+
+/// 照紀錄還原時只動該動的：分支沒被動過，改掉的檔一樣換回來；AI 格子自己記的 `entry/` 不記、不還原、也不刪；
+/// 紀錄裡有不是 foreman 的名字就當成讀不懂，不照它改使用者的分支。剛跑完就還原不了的，停下那句也寫怎麼往下走。
+#[test]
+fn putting_back_touches_only_what_it_should() {
+    let r = rig("only-own");
+    r.change(10, "a.txt", "x\n");
+    let c = r.site.control(JOB);
+    let at = |name: &str| sh_git(&c, &["rev-parse", name]);
+    let (old, new) = ("refs/foreman/entry/a-1", "refs/foreman/entry/b-1");
+    sh_git(&c, &["update-ref", old, MAIN]);
+    rerun_mark::write(&c, Some("main")).unwrap();
+    std::fs::write(c.join("a.txt"), "測試改的\n").unwrap();
+    sh_git(&c, &["update-ref", old, "HEAD"]);
+    sh_git(&c, &["update-ref", new, "HEAD"]);
+    assert_eq!(rerun_mark::undo(&c).unwrap(), None);
+    assert_eq!((at(old), at(new)), (at("HEAD"), at("HEAD")));
+    assert_eq!(sh_git(&c, &["status", "--porcelain"]), "");
+
+    let main = at("refs/heads/main");
+    rerun_mark::write(&c, Some("main")).unwrap();
+    let text = std::fs::read_to_string(note_of(&c)).unwrap();
+    let text = text.replace("refs/foreman/ai-head", "refs/heads/main");
+    std::fs::write(note_of(&c), text).unwrap();
+    let why = rerun_mark::undo(&c).unwrap().unwrap();
+    assert!(why.contains("讀不懂"), "{why}");
+    assert_eq!(at("refs/heads/main"), main);
+    let why = rerun_mark::put_back(&c).unwrap_err();
+    assert!(why.contains("按〔放棄〕另開一件"), "{why}");
 }
 
 /// 紀錄在、卻還原不了：停下、紀錄留著，不跑測試。沒有紀錄、分支跟上次取回的對不上的也停下；
@@ -865,6 +909,9 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
             assert!(!why.contains("git -C") && why.contains("〔放棄〕"), "{why}");
             continue;
         }
+        // 專案裝的 hook 不跑：它回失敗的話，切換有成功、整行卻像沒做成。
+        std::fs::create_dir_all(c.join(".git/hooks")).unwrap();
+        write_exec(&c.join(".git/hooks/post-checkout"), "#!/bin/sh\nexit 1\n");
         let paste = why.lines().last().unwrap();
         let did = Command::new("bash").args(["-c", paste]).status().unwrap();
         assert!(did.success(), "{paste}");

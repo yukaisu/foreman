@@ -12,7 +12,7 @@ use foreman::engine::program::message::{
 };
 use foreman::engine::program::workspace::{rerun_mark, tidy};
 use foreman::github::fake;
-use foreman::workspace::own_config::point_origin;
+use foreman::workspace::own_config::{point_origin, touched};
 use foreman::workspace::{REF_AI_HEAD, REF_COLLECTED};
 use foreman_core::table::Value;
 use std::path::{Path, PathBuf};
@@ -518,6 +518,69 @@ fn a_fresh_copy_loses_nothing() {
     }
 }
 
+/// 留著的項目被改了值、檔多出來、上一次寫到一半留下的，都整理回剛開好的樣子；姓名信箱不見的猜不出來，停下。
+#[test]
+fn changed_values_and_leftovers_are_put_right() {
+    let s = site("origin-values");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let control = s.control(1);
+    let git = control.join(".git");
+    let was = settings(&control);
+    for (key, value) in [
+        ("core.bare", "true"),
+        ("core.filemode", "false"),
+        ("core.repositoryformatversion", "99"),
+    ] {
+        sh_git(
+            &s.dir,
+            &[
+                "config",
+                "--file",
+                git.join("config").to_str().unwrap(),
+                key,
+                value,
+            ],
+        );
+        assert_eq!(
+            touched(&control).unwrap(),
+            Some(git.join("config")),
+            "{key}"
+        );
+        point_origin(&control, None).unwrap();
+        assert_eq!(settings(&control), was, "{key}");
+        assert_eq!(touched(&control).unwrap(), None, "{key}");
+    }
+    std::fs::write(git.join("config.worktree"), "[core]\n\tbare = true\n").unwrap();
+    assert_eq!(
+        touched(&control).unwrap(),
+        Some(git.join("config.worktree"))
+    );
+    point_origin(&control, None).unwrap();
+    assert!(!git.join("config.worktree").exists());
+
+    std::fs::write(git.join("config.foreman-new"), "[a]\n\tb = c\n").unwrap();
+    sh_git(&control, &["config", "x.y", "z"]);
+    point_origin(&control, None).unwrap();
+    assert_eq!(settings(&control), was);
+
+    sh_git(&control, &["config", "--unset", "user.email"]);
+    let why = point_origin(&control, None).unwrap_err();
+    assert!(why.contains("user.email 不見了"), "{why}");
+}
+
+/// 控制程式那份整個不見、旁邊還留著跑檢查前的紀錄：新開的不照舊的還原，接著走得下去。
+#[test]
+fn a_new_copy_does_not_follow_the_old_note() {
+    let s = site("origin-old-note");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let control = s.control(1);
+    rerun_mark::write(&control, Some("main")).unwrap();
+    std::fs::remove_dir_all(&control).unwrap();
+    assert_passed(s.act(1, 7, "open-workspace"));
+    assert!(!rerun_mark::has_note(&control));
+    assert_passed(s.act(1, 8, "open-branch"));
+}
+
 /// 檢查被砍之後照紀錄還原：設定叫 git 改看別的資料夾時，先整理好才還原，不然會還原到別處、弄丟使用者的檔。
 #[test]
 fn a_killed_check_is_put_back_here_not_where_the_settings_point() {
@@ -550,6 +613,12 @@ fn a_killed_check_is_put_back_here_not_where_the_settings_point() {
         // 剛跑完那一步先不還原、紀錄留著；下一次開頭才還原。
         let why = rerun_mark::put_back(&control).unwrap_err();
         assert!(why.contains("設定被改了"), "{how}：{why}");
+        let file = if how == "commondir" {
+            "/commondir）"
+        } else {
+            "/config）"
+        };
+        assert!(why.contains(file), "{how}：{why}");
         assert!(rerun_mark::has_note(&control), "{how}");
         assert_eq!(rerun_mark::undo(&control).unwrap(), None, "{how}");
         for name in ["HEAD", REF_AI_HEAD] {

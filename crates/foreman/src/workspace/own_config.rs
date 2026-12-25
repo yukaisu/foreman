@@ -7,6 +7,7 @@
 //!
 //! - 只留 `keeps` 認得的項目，網址照專案登記的、抓下來放哪寫固定值。`git clone` 新寫了一項卻沒加進來，
 //!   `tests/workspace_origin.rs` 的「剛開好的一項都不少」會紅。
+//!   `core.bare`、`core.filemode`、版本的值也固定；姓名信箱不見就停下，不猜。
 //! - `.git/commondir`、`.git/config.worktree` 一律刪掉：前者讓 git 去別的資料夾讀設定與記號，foreman 開的那份兩個都沒有。
 //! - 讀寫都用 `git config --file <那個檔> --no-includes`，不用 `--local`：那份壞到 git 不認得時，`--local` 會整個回錯。
 //! - 那份、它的 `.git`、設定檔不是平常的資料夾與檔（捷徑、管道）就回錯：順著寫會改到別人的檔。
@@ -36,6 +37,9 @@ const CORE: [&str; 8] = [
     "core.symlinks",
     "core.hookspath",
 ];
+
+/// 少了就停下的：猜不出來。開資料夾時一定有寫。
+const MUST: [&str; 2] = ["user.name", "user.email"];
 
 fn keeps(key: &str) -> bool {
     CORE.contains(&key)
@@ -89,10 +93,13 @@ pub fn point_origin(control: &Path, url: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// 設定被動過：有認不得的項目、多出那兩個檔。測試剛跑完要還原之前看（`rerun_mark::put_back`）。
-pub fn touched(control: &Path) -> Result<bool, String> {
-    let extra = (strays(control).iter()).any(|p| std::fs::symlink_metadata(p).is_ok());
-    Ok(extra || settled(control, None)?.is_some())
+/// 設定被動過的話，是哪個檔：有認不得的項目、值不對，或多出那兩個檔。測試剛跑完要還原之前看（`rerun_mark::put_back`）。
+pub fn touched(control: &Path) -> Result<Option<PathBuf>, String> {
+    let extra = (strays(control).into_iter()).find(|p| std::fs::symlink_metadata(p).is_ok());
+    if extra.is_some() {
+        return Ok(extra);
+    }
+    Ok(settled(control, None)?.map(|_| config_file(control)))
 }
 
 /// 整理完該有哪幾項；現在就對的回 `None`。
@@ -116,6 +123,27 @@ fn settled(control: &Path, url: Option<&str>) -> Result<Option<Vec<(String, Stri
             Some((FETCH, v)) => fetches.push(v.to_string()),
             Some((k, v)) if keeps(k) => rows.push((k.to_string(), v.to_string())),
             _ => dropped = true,
+        }
+    }
+    if let Some(lost) = MUST.iter().find(|m| !rows.iter().any(|(k, _)| k == *m)) {
+        return Err(format!("裡面的 {lost} 不見了"));
+    }
+    let sha256 = rows.iter().any(|(k, _)| k == "extensions.objectformat");
+    // 值也算得出來的，跟這個不同就是被動過。`bare`、版本被改掉時 git 什麼都做不了；`filemode` 關掉時，AI 把檔改成可執行會取不回來
+    // （資料檔放在分不出能不能執行的磁碟，例如掛進來的 Windows 磁碟時，這一項要改）。
+    let version = if sha256 { "1" } else { "0" };
+    for (key, want) in [
+        ("core.filemode", "true"),
+        ("core.bare", "false"),
+        ("core.repositoryformatversion", version),
+    ] {
+        let has: Vec<&str> = (rows.iter().filter(|(k, _)| k == key))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        if has != [want] {
+            dropped = true;
+            rows.retain(|(k, _)| k != key);
+            rows.insert(0, (key.to_string(), want.to_string()));
         }
     }
     let same_url = url.is_none_or(|u| urls == [u]);

@@ -1467,6 +1467,24 @@ fn an_unreadable_note_closes_the_pr_then_stops() {
     }
 }
 
+/// 紀錄讀得懂、還原到一半 git 自己做不下去（測試把它的檔弄壞）：一樣先關 PR 再停，寫得出怎麼留、怎麼刪。
+#[test]
+fn a_copy_git_cannot_work_in_still_closes_the_pr() {
+    for file in ["HEAD", "index"] {
+        let s = site(&format!("drop-half-{file}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        rerun_mark::write(&s.control(1), Some("main")).unwrap();
+        std::fs::write(s.control(1).join(".git").join(file), "亂字\n").unwrap();
+        let got = run(&s, 10, Some(&pr));
+        assert_eq!(state_of(&s, pr.number), "CLOSED", "{file}：{got:?}");
+        assert_eq!(got.state, "stuck", "{file}：{got:?}");
+        assert!(got.detail.contains("\n要留："), "{file}：{got:?}");
+        assert!(got.detail.contains("rm -rf"), "{file}：{got:?}");
+        assert!(s.ai(1).exists() && s.control(1).exists());
+    }
+}
+
 /// 分支與「上次取回」的記號一起退回去：那顆提交找不到了，內容還在 AI 那份，存成新的提交推上去。
 #[test]
 fn work_whose_commit_was_dropped_is_saved_again_from_the_ai_copy() {
@@ -1755,6 +1773,7 @@ fn left_alone(name: &str, case: &str, wrote: bool, change: Meddle, why: &str) {
     assert!(got.detail.contains(why), "{case}：{got:?}");
     assert!(got.detail.contains("確定不要了就自己刪：rm -rf"), "{case}");
     assert!(got.detail.contains("\n要留："), "{case}：{got:?}");
+    assert!(got.detail.contains("j1.checking'*"), "{case}：{got:?}");
     assert!(!got.detail.contains('〔'), "{case}：{got:?}");
     assert!(s.ai(1).exists() && s.control(1).exists(), "{case}");
     assert_eq!(remote_refs(&s), before, "{case}：遠端動了");

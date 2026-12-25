@@ -118,7 +118,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 bad_config = true;
                 Some(format!("{why}，"))
             }
-            Ok(()) => rerun_mark::undo(control)?,
+            // git 自己做不下去也先記著：直接丟出去的話 PR 沒關、也沒有留法與刪法，之後又不會再派。
+            Ok(()) => match rerun_mark::undo(control) {
+                Ok(why) => why,
+                Err(e) => Some(format!(
+                    "上一次檢查動過控制程式那份，還原到一半做不下去（{e}），"
+                )),
+            },
         };
         if cannot.is_none() && opened(control)? {
             back_to_work_branch(ws, order.job)?;
@@ -149,6 +155,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let number = match number {
             Ok(Some(n)) => n,
             Ok(None) => continue,
+            // 反正要停：那份壞到還原不了時，抓什麼都可能失敗，當成連不上會一直再試。
+            Err(Step::Flaky(_)) if cannot.is_some() => continue,
             Err(step) => return Ok(retry(step, seen_pr)),
         };
         let gh = match gh_of(ws) {

@@ -97,12 +97,13 @@ fn everything_pushed_is_removed_and_a_second_run_is_fine() {
     implemented(&s);
     let b = branch_of(&s);
     let head = s.push(1);
-    // 寫交接時多留的檔（沒取回）、這件工作改名留著的舊份、上次刪到一半的、暫存處。
+    // 寫交接時多留的檔（沒取回）、這件工作改名留著的舊份、上次刪到一半的、暫存處、跑檢查前留的紀錄。
     std::fs::write(s.ai(1).join("handoff-extra.md"), "交接\n").unwrap();
     std::fs::create_dir_all(s.places.work.join("j1.kept-5")).unwrap();
     std::fs::create_dir_all(s.places.work.join("j1.drop-r9")).unwrap();
     std::fs::create_dir_all(s.places.repos.join("j1.new-r9")).unwrap();
     std::fs::create_dir_all(s.dir.join("out/.foreman-staging/j1-r4/files")).unwrap();
+    std::fs::write(s.places.repos.join("j1.checking"), "{}").unwrap();
     // 不是這件的：資料檔重建時搬開的舊工作（裡面有沒推的提交也不碰）、別件工作、別件工作的暫存處。
     std::fs::create_dir_all(s.places.repos.join("j1.old-1/.git")).unwrap();
     std::fs::create_dir_all(s.places.work.join("j1.old-2")).unwrap();

@@ -1000,6 +1000,8 @@ fn the_real_program_watches_only_the_rerun() {
                 assert!(f.report.is_none() && f.checks.is_none(), "{f:?}");
                 let why = broken(f.outcome);
                 assert!(why.contains(".git/config（內容變了）"), "{why}");
+                // 停下之前就還原好：紀錄留著的話，有人在那份存的提交下一次會被換掉。
+                assert!(!note_of(&r.control()).exists());
                 assert_eq!(r.d.merges(), 0);
                 order = r.order();
                 order.watch = Some(r.watch());
