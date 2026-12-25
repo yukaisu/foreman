@@ -11,13 +11,15 @@
 //! 只給控制程式起：工作裡的 AI 下的不做、回 2，什麼都不寫（`who::not_from_a_job`）。
 
 use crate::engine::program::message::{
-    FORMAT, ProgramFinish, ProgramOutcome, RESULT_FILE, read_order, write_finish,
+    FORMAT, ProgramFinish, ProgramOrder, ProgramOutcome, RESULT_FILE, read_order, write_finish,
 };
+use crate::engine::program::workspace::point_origin;
 use crate::engine::program::{BackgroundDone, pen, run_background, watches_itself};
 use crate::guard::prints::{Keeper, joined};
 use crate::worker::message::{Beat, FORMAT as BEAT_FORMAT, read_beat, write_beat};
 use crate::worker::run::now_ms;
 use crate::worker::{EXIT_OK, EXIT_WRITE_FAILED};
+use crate::workspace::git_dir;
 use foreman_core::check_run;
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -97,13 +99,28 @@ pub fn work(dir: &Path) -> u8 {
     });
     // 有 `watch`（跑的是 AI 寫的測試）：先補比被砍的那次、記起點，跑完在 `finish` 比。自己比的那格這裡什麼都不比。
     let keeper = Keeper::of(&order, !watches_itself(&order.action));
-    let done = match keeper.leftover().and_then(|()| keeper.take()) {
-        Ok(()) => run_background(&order, &mut |_| Ok(())),
+    // 跑檢查那格的 git 設定在這裡整理，不在 `run_checks::run` 裡：要在補比之後（先改回來就比不出上一次動過）、
+    // 記起點之前（之後才改會被當成這一次動的）。
+    let done = match keeper.leftover() {
         Err(stop) => broken(&stop.reason),
+        Ok(()) => match settle_checks(&order) {
+            Some(why) => broken(&why),
+            None => match keeper.take() {
+                Ok(()) => run_background(&order, &mut |_| Ok(())),
+                Err(stop) => broken(&stop.reason),
+            },
+        },
     };
     let _ = stop_tx.send(());
     let _ = beats.join();
     finish(dir, order.run, &keeper, done)
+}
+
+/// 跑檢查那格之前整理控制程式那份的 git 設定；別的動作自己在開頭整理，還沒有那份的由那格自己說。
+fn settle_checks(order: &ProgramOrder) -> Option<String> {
+    let ws = (order.workspace.as_ref())
+        .filter(|w| order.action == "run-checks" && git_dir(&w.control).is_dir())?;
+    point_origin(ws)
 }
 
 fn broken(reason: &str) -> BackgroundDone {

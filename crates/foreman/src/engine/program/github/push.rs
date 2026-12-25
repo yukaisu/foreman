@@ -32,10 +32,10 @@ use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::{Step, broken, failed, have, is_ancestor, need, passed, retrying, short};
 use crate::engine::program::workspace::branch::PREFIX;
-use crate::engine::program::workspace::{ci, rerun_mark};
+use crate::engine::program::workspace::{ci, ready};
 use crate::outbound::diff::commits;
 use crate::outbound::{self, Ci, Sent};
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::{
     REF_AI_HEAD, REF_BASE, REF_CARRIED, REF_COLLECTED, REF_TAKEN, branch, delete_ref, git_dir,
     head, parents, read_ref, set_ref, tree_of,
@@ -53,8 +53,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             "還沒有控制程式那份：步驟表在推分支之前要有開資料夾那格（open-workspace）",
         ));
     }
-    clear_locks(&git_dir(control))?;
-    if let Some(why) = rerun_mark::undo_or_say(control)? {
+    if let Some(why) = ready(ctx.ws)? {
         return Ok(broken(why));
     }
     let Some(b) = work_branch(control)? else {

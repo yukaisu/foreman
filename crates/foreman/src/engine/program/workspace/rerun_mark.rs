@@ -18,8 +18,8 @@
 use super::branch::PREFIX;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    REF_AI_HEAD, REF_HANDING, branch, clear_under, drop_ref, git_dir, head, main_ref, pin,
-    read_ref, remove_tree, reset_tracked,
+    REF_AI_HEAD, REF_HANDING, branch, clear_under, drop_ref, git_dir, head, main_ref, own_config,
+    pin, read_ref, remove_tree, reset_tracked,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,7 +97,9 @@ pub fn write(control: &Path, main: Option<&str>) -> Result<(), String> {
 }
 
 /// 上一次跑到一半被砍、沒人還原的，照紀錄還原；沒有紀錄就沒事。還原不了回原因（紀錄留著），呼叫的那格要停下。
+/// 先整理 git 設定：測試可能讓 git 改看別的資料夾（`commondir`、`core.worktree`），照那樣還原會改到別處、這裡卻沒變。
 pub fn undo(control: &Path) -> Result<Option<String>, String> {
+    own_config::point_origin(control, None)?;
     if !has_note(control) {
         undo_old(control)?;
         return Ok(None);
@@ -115,8 +117,15 @@ pub fn undo_or_say(control: &Path) -> Result<Option<String>, String> {
     }))
 }
 
-/// 剛跑完：照紀錄還原。測試切走過的，回那時切在哪。
+/// 剛跑完：照紀錄還原。測試切走過的，回那時切在哪。git 設定被動過就先不還原、紀錄留著：這裡先改回來的話，
+/// 盯檔的那道比不出測試動過它；照被動過的設定還原又可能改到別的資料夾。下一次開頭整理完設定才照紀錄還原。
 pub fn put_back(control: &Path) -> Result<Option<String>, String> {
+    if own_config::touched(control)? {
+        return Err(format!(
+            "檢查途中控制程式那份的 git 設定被改了（{}），這次結果不算",
+            own_config::config_file(control).display()
+        ));
+    }
     match restore(control)? {
         Back::Done(away) => Ok(away),
         Back::Cannot(why) => Err(why),

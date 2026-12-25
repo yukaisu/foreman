@@ -703,14 +703,21 @@ fn an_order_that_cannot_ask_github_does_not_trust_the_record() {
     kept(&s, act_with(&far, &mut |_| Ok(())).unwrap(), UNSEEN, "far");
 
     // 沒有遠端的專案沒有 GitHub 可問：紀錄寫已合併不算數，照沒合併走（提交不在你的 repo 裡就不刪）。
+    let s = site("clean-local-record");
+    let local = |run: u64, action: &str| {
+        let mut o = s.order(1, run, action);
+        o.workspace.as_mut().unwrap().project.remote = None;
+        o
+    };
+    let act = |o: &ProgramOrder| act_with(o, &mut |_| Ok(())).unwrap();
+    assert_passed(act(&local(1, "open-workspace")));
+    assert_passed(act(&local(2, "open-branch")));
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 1; }\n").unwrap();
+    assert_passed(act(&local(3, "collect-changes")));
     let mut local = asking(&s, 12, Some(1), true);
     let ws = local.workspace.as_mut().unwrap();
     ws.github = None;
     ws.project.remote = None;
-    sh_git(
-        &s.control(1),
-        &["commit", "-q", "--allow-empty", "-m", "多一顆"],
-    );
     // 紀錄連合的那一版都寫成現在這一版，也不算。
     local.workspace.as_mut().unwrap().pr.as_mut().unwrap().head =
         sh_git(&s.control(1), &["rev-parse", "HEAD"])

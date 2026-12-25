@@ -14,7 +14,7 @@
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::branch::PREFIX;
-use super::{broken, need, rerun_mark};
+use super::{broken, need, ready, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::engine::program::github::is_ancestor;
 use crate::workspace::git::{Git, clear_locks};
@@ -32,9 +32,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let (control, ai, p) = (&ws.control, &ws.ai, &ws.project);
     let tag = format!("r{}", order.run);
     if git_dir(control).is_dir() {
-        clear_locks(&git_dir(control))?;
         // 換步驟表版本會退到這格：AI 那份照現在的 HEAD 換掉之前，先還原成跑測試之前的樣子。
-        if let Some(why) = rerun_mark::undo_or_say(control)? {
+        if let Some(why) = ready(ws)? {
             return Ok(broken(why));
         }
         if read_ref(control, REF_BASE)?.is_some() {

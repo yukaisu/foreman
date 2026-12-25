@@ -9,7 +9,8 @@
 //!
 //! 規矩：
 //! - 比不出來（檔太多、讀不到自己記的起點）一律當成有變。
-//! - 有變只停下、不改回去：分不出是誰改的，改回去可能蓋掉使用者剛做的事。
+//! - 有變只停下、不改回去：分不出是誰改的，改回去可能蓋掉使用者剛做的事。例外是控制程式那份自己的 git 設定：
+//!   正確內容算得出來，不改回就會推到別處，所以每次連外前都整理（`workspace/own_config.rs`，跟這裡分開做，比完才整理）。
 //! - 三種平常的事不算有變（`excused`）：提交過的、照換版步驟換版（`Installed`）、換模型。判的途中出錯當成有變。拿掉任一種，
 //!   使用者每天更新檢查程式、換模型時，正在跑的工作會全部停下（2026-12-22 量到一天最多 34 次提交）。
 //!
@@ -29,6 +30,7 @@ use crate::read_file::{RUN_FILE_MAX, read_regular};
 use crate::store::{JobId, Millis};
 use crate::worker::message::{RESULT_FILE, run_dir, write_json};
 use crate::worker::run::now_ms;
+use crate::workspace::own_config;
 use crate::{taipei, workspace};
 use foreman_core::snapshot::fingerprint;
 use serde::{Deserialize, Serialize};
@@ -759,9 +761,14 @@ fn differences(before: &Before, now: &Seen) -> Vec<String> {
             (_, Some(Print::Link { .. })) => "變成捷徑或捷徑換了",
             _ => "內容變了",
         };
-        out.push(format!("{}（{how}）", shown(path, SHOWN_CHARS - 12)));
+        out.push(changed_line(path, &format!("{how}）")));
     }
     out
+}
+
+/// 有變的一個檔寫成一句：路徑，括號裡是 `how`（自己帶右括號；空的拿來認是哪個檔）。
+fn changed_line(path: &str, how: &str) -> String {
+    format!("{}（{how}", shown(path, SHOWN_CHARS - 12))
 }
 
 /// 找到的程式換了：寫現在會先找到哪支、原本是哪支。
@@ -848,6 +855,8 @@ pub struct Keeper {
     run: u64,
     who: Who,
     watch: Option<Watch>,
+    /// 每次跑之前都會先改回來的檔：控制程式那份的 git 設定。只有跑專案測試的格子有，這幾個檔按重試接受不了。
+    tidied: Vec<PathBuf>,
     state: RefCell<State>,
 }
 
@@ -860,6 +869,7 @@ impl Keeper {
             run,
             who,
             watch: watch.cloned(),
+            tidied: Vec::new(),
             state: RefCell::default(),
         }
     }
@@ -871,13 +881,19 @@ impl Keeper {
         };
         let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         let root = abs.parent().unwrap_or(&abs);
-        Keeper::new(
-            root,
-            order.job,
-            order.run,
-            Who::Checks,
-            order.watch.as_ref(),
-        )
+        let control = order.workspace.as_ref().map(|w| &w.control);
+        Keeper {
+            tidied: (control.into_iter())
+                .flat_map(|c| own_config::tidied_files(c))
+                .collect(),
+            ..Keeper::new(
+                root,
+                order.job,
+                order.run,
+                Who::Checks,
+                order.watch.as_ref(),
+            )
+        }
     }
 
     /// 什麼都不比（派工單讀不懂時）。
@@ -1109,10 +1125,22 @@ impl Keeper {
         };
         let (n, held) = (all.len(), self.held());
         let list: String = first.iter().map(|l| format!("\n- {l}")).collect();
+        let tidied = |line: &String| {
+            (self.tidied.iter()).any(|p| line.starts_with(&changed_line(&key(p), "")))
+        };
+        let accept = "就是接受現在的樣子，之後不再報；不是你改的，先改回來或刪掉再按。";
+        // git 設定每次跑之前都先改回來，按重試不等於接受：檢查每次都改它的話，每次都停。
+        let config = "會再檢查一次。控制程式那份的 git 設定每次檢查之前都會先改回來：每次都停在這裡的話，\
+             把檢查裡改 git 設定的那一步關掉。";
+        let next = match all.iter().filter(|l| tidied(l)).count() {
+            0 => format!("{AGAIN}{accept}"),
+            some if some == n => format!("{AGAIN}{config}"),
+            _ => format!("{AGAIN}{config}別的檔，按了{accept}"),
+        };
         Some(Stop {
             reason: format!(
                 "{when}，不該動的檔變了 {n} 處，{held}：{list}{}\n可能是 AI 改的，也可能是你或別的程式。\
-                 {AGAIN}就是接受現在的樣子，之後不再報；不是你改的，先改回來或刪掉再按。",
+                 {next}",
                 rest("\n- ")
             ),
             alert: Some(format!(

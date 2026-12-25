@@ -213,14 +213,16 @@ fn checks_that_touch_watched_files_stop() {
     let control = r.site.control(JOB);
     let runs = r.site.dir.join("runs");
     let config = control.join(".git/config");
+    let other = r.site.dir.join("other-tool");
     let go = |run: u64| -> ProgramFinish {
         let mut o = r.order(run);
+        let spot = |path: &Path| Spot {
+            path: path.to_path_buf(),
+            committed_ok: false,
+            settings: false,
+        };
         o.watch = Some(Watch {
-            spots: vec![Spot {
-                path: config.clone(),
-                committed_ok: false,
-                settings: false,
-            }],
+            spots: vec![spot(&config), spot(&other)],
             ..Watch::default()
         });
         let dir = foreman::worker::message::run_dir(&runs, JOB, run);
@@ -260,6 +262,36 @@ fn checks_that_touch_watched_files_stop() {
     let f = go(23);
     assert!(matches!(f.outcome, ProgramOutcome::Broken { .. }), "{f:?}");
     assert_eq!(r.file("n"), before, "測試被跑了");
+
+    // git 設定每次跑之前都先改回來，再試不等於接受：那句話要說對；檢查每次都改的話每次都停。
+    let stops = |run: u64| match go(run).outcome {
+        ProgramOutcome::Broken { reason } => reason,
+        other => panic!("該停下：{other:?}"),
+    };
+    let again = "會再檢查一次。控制程式那份的 git 設定每次檢查之前都會先改回來";
+    let accept = "就是接受現在的樣子，之後不再報";
+    for run in [24, 25] {
+        let why = stops(run);
+        assert!(why.contains(again) && !why.contains(accept), "{why}");
+    }
+    // 別的檔也變了：那個照舊按了就是接受，兩件都要講。
+    let both = format!("{touch}; echo x > '{}'", other.display());
+    r.plan(&[format!("{}{both}", line(0, &rep(3, &[], &[])))]);
+    let why = stops(26);
+    assert!(why.contains(again) && why.contains(accept), "{why}");
+    let only = format!("echo y > '{}'", other.display());
+    r.plan(&[format!("{}{only}", line(0, &rep(3, &[], &[])))]);
+    let why = stops(27);
+    assert!(!why.contains(again) && why.contains(accept), "{why}");
+    // 裝 hooks 的那一項留著（foreman 自己的 git 不跑 hooks）：第一次停，再試就過。
+    let hooks = format!(
+        "git -C '{}' config core.hooksPath .husky",
+        control.display()
+    );
+    r.plan(&[format!("{}{hooks}", line(0, &rep(3, &[], &[])))]);
+    stops(28);
+    let f = go(29);
+    assert!(matches!(f.outcome, ProgramOutcome::Passed { .. }), "{f:?}");
 }
 
 #[test]

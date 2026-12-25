@@ -37,10 +37,10 @@ use super::super::{BackgroundDone, Mark};
 use super::branch::PREFIX;
 use super::open::{base_gone, fetch_main, lost_base};
 use super::tidy::fetch_cmd;
-use super::{CI_DIR, broken, ci, need, rerun_mark};
+use super::{CI_DIR, broken, ci, need, ready, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::store::Project;
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{MARKERS, merge_tree};
 use crate::workspace::{
     BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_COLLECTED, REF_HANDING, REF_MERGING,
@@ -85,8 +85,7 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             "還沒有控制程式那份：步驟表在取回之前要有開資料夾那格（open-workspace）",
         ));
     }
-    clear_locks(&git_dir(control))?;
-    if let Some(why) = rerun_mark::undo_or_say(control)? {
+    if let Some(why) = ready(ws)? {
         return Ok(broken(why));
     }
     if lost_base(control)? {

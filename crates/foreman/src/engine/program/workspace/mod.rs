@@ -3,7 +3,7 @@
 //! 共用的位置、git 指令、存內容與換新 AI 那份在 `crate::workspace`；合併那格重跑檢查被砍後換回工作分支在 `rerun_mark`。
 //!
 //! 被砍掉重來：四個都不靠流水帳，靠控制程式那份裡的東西認做到哪（資料夾在不在、`refs/foreman/` 底下的 ref）。
-//! 每個動作開頭先刪 `.git` 底下留下的鎖檔（`workspace::git::clear_locks`），每個小步驟之間叫一次 `mark`
+//! 每個動作開頭先刪 `.git` 底下留下的鎖檔、整理 git 設定、還原上一次檢查弄亂的（`ready`），每個小步驟之間叫一次 `mark`
 //! （`tests/workspace_crash.rs` 讓第 k 個回錯、換執行編號重來，比結果跟沒被砍一樣）。
 
 pub mod branch;
@@ -17,6 +17,8 @@ pub mod tidy;
 use super::github::{NOT_FOUND_PR, Step, gh_json};
 use super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use crate::github::gh::Gh;
+use crate::guard::prints::AGAIN;
+use crate::workspace::own_config;
 
 /// 要知道專案與兩份資料夾的動作（GitHub 那四個也是：推的是控制程式那份，`engine/program/github/`）：派工單帶 `workspace`，專案沒登記時派不出去、停下等你（`watch.rs` 的 `program_order`）。
 pub const NEEDS_WORKSPACE: &[&str] = &[
@@ -31,6 +33,27 @@ pub const NEEDS_WORKSPACE: &[&str] = &[
     "run-checks",
     "probe-project",
 ];
+
+/// 專案登記的網址；沒有遠端的專案，控制程式那份的 origin 就是使用者的 repo。
+fn origin_url(ws: &OrderWorkspace) -> &str {
+    ws.project.remote.as_deref().unwrap_or(&ws.project.path)
+}
+
+/// 連外之前把控制程式那份的 git 設定整理回來（`workspace::own_config`）。整理不了回停下的原因：照走會推到別處。
+pub(crate) fn point_origin(ws: &OrderWorkspace) -> Option<String> {
+    own_config::point_origin(&ws.control, Some(origin_url(ws)))
+        .err()
+        .map(|why| format!("{why}。沒有往下做，處理好再{AGAIN}。"))
+}
+
+/// 會連外、會讓分支或記號往前走的格子開頭都叫這支：清鎖檔、整理 git 設定，再把上一次檢查弄亂的還原。
+/// 有原因就停下。先整理設定：還原也要下 git 指令，設定可能把它帶到別的資料夾。
+pub(super) fn ready(ws: &OrderWorkspace) -> Result<Option<String>, String> {
+    if let Some(why) = point_origin(ws) {
+        return Ok(Some(why));
+    }
+    rerun_mark::undo_or_say(&ws.control)
+}
 
 /// 收尾那個動作的名字：巡查派它時不叫 `prepare_work`（見 `cleanup.rs` 檔頭）。
 pub const CLEANUP: &str = "cleanup";

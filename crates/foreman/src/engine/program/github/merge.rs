@@ -63,7 +63,8 @@ use super::super::message::{
 };
 use super::super::run_checks::{self, Full, MERGED_MAIN};
 use super::super::workspace::open::{fetch_main, fetch_main_and_settle};
-use super::super::workspace::rerun_mark::{self, not_on_work_branch};
+use super::super::workspace::ready;
+use super::super::workspace::rerun_mark::not_on_work_branch;
 use super::super::{BackgroundDone, Watched};
 use super::local_pass::Stand;
 use super::no_machine::{self, Known, More, settle};
@@ -78,7 +79,7 @@ use crate::guard::prints::Keeper;
 use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
 use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, delete_ref,
@@ -126,8 +127,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             ..broken(stop.reason).into()
         });
     }
-    clear_locks(&git_dir(control))?;
-    if let Some(why) = rerun_mark::undo_or_say(control)? {
+    if let Some(why) = ready(ctx.ws)? {
         return Ok(broken(why).into());
     }
     // 等檢查那格過了才走到這裡，它本來就不在；上一次重跑檢查被砍、連重跑的記號也不見時，留著會讓等檢查那格退錯地方。
@@ -547,7 +547,7 @@ impl Rerun<'_> {
             .keeper
             .around(|| run_checks::full(self.order, until, rounds, mark))?;
         // 收不光時 `go` 沒走到還原：在這裡補。留著紀錄的話，停下之後有人在那份存的提交，下一次會被默默換掉。
-        if let Some(why) = rerun_mark::undo_or_say(control)? {
+        if let Some(why) = ready(self.ctx.ws)? {
             return Ok(self.stop(&why));
         }
         let why = match ran {

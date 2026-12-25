@@ -32,6 +32,7 @@
 
 pub mod git;
 pub mod merge_tree;
+pub mod own_config;
 
 use crate::engine::program::workspace::rerun_mark;
 use crate::store::JobId;

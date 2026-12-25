@@ -6,7 +6,7 @@
 //! 0. AI 那份（或它的舊份）變成捷徑：什麼都不動、交 `retry`，捷徑拿掉後自己接著收。
 //!    專案的測試在控制程式那份裡跑，可能把它切走：跑到一半被砍的照 `rerun_mark` 還原，還原不了的關完 PR 就卡住；這件自己的分支剛好一條、
 //!    現在這裡又沒有別的提交的，指回去（`back_to_work_branch`，不動資料夾裡的檔）。其他的不動，第 2 步會卡住。
-//!    遠端網址照登記的寫回（`point_origin`）；連現在在哪一版都讀不出來的，第 1 步之後就卡住。
+//!    git 設定照登記的整理回來（`workspace::own_config`）；整理不了、連現在在哪一版都讀不出來的，第 1 步之後就卡住。
 //! 1. 有 PR 就 `gh pr view`，不管資料檔記的是什麼狀態（可能是假的或舊的）：先認是不是這件的（分支名對得上；控制程式那份
 //!    不在、讀不到自己的分支名時照命名規則認，`branch::named_for`），不是的不碰。是的 → 開著就 `gh pr close`（不刪分支、不留言），
 //!    只有讀不到自己的分支名、紀錄又寫已合併的不關（認不準）；已合併、已關掉照實記；
@@ -54,15 +54,16 @@ use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcom
 use super::branch::{PREFIX, named_for};
 use super::open::{NoMain, fetch_main, settle};
 use super::{
-    CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, pr_now, rerun_mark,
+    CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, origin_url, pr_now,
+    rerun_mark,
 };
 use crate::github::gh::{Gh, Mode};
 use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::{
     self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, branch,
-    git_dir, head, read_ref, set_ref, snapshot, tree_of,
+    git_dir, head, own_config, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -93,11 +94,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         Err(o) => return Ok(o),
     };
     let mut said: Vec<String> = Vec::new();
-    // 上次被砍掉留下的鎖檔先清：第 1 步就可能要抓分支。
     let control = &ws.control;
-    if git_dir(control).is_dir() {
-        clear_locks(&git_dir(control))?;
-    }
     // 資料夾是捷徑：不關 PR、不存、不刪，過幾分鐘再看。走到 `snapshot` 才回錯會變成卡住、之後沒有東西重派。
     for dir in std::iter::once(ws.ai.clone()).chain(kept_copies(&ws.ai, order.job)?) {
         if let Err(why) = workspace::own_dir(&dir) {
@@ -108,13 +105,20 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(outcome(TidyState::Retry, detail, None));
         }
     }
-    // 測試動過控制程式那份、又被砍：先還原。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR；
+    // 測試動過控制程式那份、又被砍：先清鎖檔、整理 git 設定，再還原。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR；
     // 也放在 `opened` 之前：記號全被刪掉時，還原了才看得出開過分支。還原不了的先記著，關完 PR 才停。
     let mut cannot = None;
+    // git 設定整理不了：那份的 git 指令一個都不下（會推到別處、讀到別人的檔），PR 照資料檔記的號碼與命名規則認。
+    let mut bad_config = false;
     if git_dir(control).is_dir() {
-        cannot = rerun_mark::undo(control)?;
+        cannot = match own_config::point_origin(control, Some(origin_url(ws))) {
+            Err(why) => {
+                bad_config = true;
+                Some(format!("{why}，"))
+            }
+            Ok(()) => rerun_mark::undo(control)?,
+        };
         if cannot.is_none() && opened(control)? {
-            point_origin(ws)?;
             back_to_work_branch(ws, order.job)?;
         }
     }
@@ -124,7 +128,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let known = ws.github.as_ref().and_then(|g| g.pr.as_ref());
     let mut seen_pr: Option<PrEnd> = None;
     // 這件的分支名；讀不到（控制程式那份不在、沒切在工作分支上）是 `None`。
-    let name = if git_dir(control).is_dir() {
+    let name = if git_dir(control).is_dir() && !bad_config {
         branch(control)?.filter(|b| named_for(b, order.job))
     } else {
         None
@@ -133,6 +137,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let number = match look {
             Look::Known => Ok(known.map(|p| p.number)),
             // 號碼可能記錯，也可能同一條分支另開一張才合：說沒合過之前先找。已經合併的不用再找，只是少問一次。
+            Look::MergedByName | Look::OpenByName if bad_config => Ok(None),
             Look::MergedByName if known.is_some() && seen_pr != Some(PrEnd::Merged) => {
                 own_merged(ws, name.as_deref())?
             }
@@ -485,19 +490,6 @@ fn work_branches(control: &Path, job: crate::store::JobId) -> Result<Vec<String>
         .filter(|b| named_for(b, job))
         .map(str::to_string)
         .collect())
-}
-
-/// 遠端網址照登記的寫回去：專案的測試改得到，改掉之後會推到別的地方、還說推好了就刪資料夾。
-fn point_origin(ws: &OrderWorkspace) -> Result<(), String> {
-    let url = ws.project.remote.as_deref().unwrap_or(&ws.project.path);
-    Git::local(&ws.control)
-        .args(["config", "--replace-all", "remote.origin.url", url])
-        .run()?;
-    // 只管推的另一個網址；沒設過時 git 回 5。
-    Git::local(&ws.control)
-        .args(["config", "--unset-all", "remote.origin.pushurl"])
-        .output()
-        .map(|_| ())
 }
 
 /// 這一顆是不是這件自己的：不在剛抓的主分支（`main`）裡，也不是開分支時就有的。只看前面那個不夠：
