@@ -74,9 +74,7 @@ pub fn give(work: &Path, from: Option<&str>) -> Result<Option<OrderLessons>, Str
 
 fn put(work: &Path, text: Option<&String>) -> Result<(), String> {
     // AI 的資料夾本身被換成捷徑：底下刪的、寫的都會落在別處，什麼都不動。
-    if std::fs::symlink_metadata(work).is_ok_and(|m| m.is_symlink()) {
-        return Err(format!("AI 的資料夾 {} 變成捷徑了", work.display()));
-    }
+    crate::workspace::own_dir(work)?;
     let dir = work.join(FROM_USER);
     remove_tree(&dir)?;
     let Some(text) = text else {

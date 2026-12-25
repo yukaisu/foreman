@@ -261,8 +261,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     print_history(
         ctx, job, &history, &runs, &denied, table, &tables, &checked, now,
     );
-    print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
     let may_go = foreman_core::place::may_go(row.place, row.started);
+    print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref(), may_go);
     let state = pr.as_ref().map(|p| p.state.as_str());
     let press = needs_merge_press(&row.job.status, table, state);
     // 重試會直接合進去、你說過的話還有沒有 AI 照做的：指令不收（`store/apply.rs` 的 `words_left`）。
@@ -526,6 +526,7 @@ fn print_checks_way_on(
     steps: &Steps,
     history: &[HistoryRow],
     latest: Option<&crate::store::snap::CheckRow>,
+    may_go: bool,
 ) {
     let row = &read.row;
     let Status::WaitingYou {
@@ -557,10 +558,13 @@ fn print_checks_way_on(
             && u64::try_from(c.run).ok() == last_in
     });
     let retry = ctx.cmd(&format!("retry {job} --seen {v}"));
-    if judged_stop {
-        say(&format!("看過了、這次放行（之前的不穩從頭數）：{retry}"));
-    } else {
-        say(&format!("這一格再跑一次（之前的不穩照算）：{retry}"));
+    // 暫停中（或還沒按開始）再試不收，照貼會被拒：不印，最後一行會叫人先按〔開始〕。
+    if may_go {
+        say(&if judged_stop {
+            format!("看過了、這次放行（之前的不穩從頭數）：{retry}")
+        } else {
+            format!("這一格再跑一次（之前的不穩照算）：{retry}")
+        });
     }
     if let Some(to) = super::act::send_back_to(read, step) {
         say(&format!(
