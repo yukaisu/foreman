@@ -253,6 +253,14 @@ impl Cli {
     }
 }
 
+/// 怎麼開：步驟表、專案、標題、其他選項。
+type Open = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
 const FIX: &str = "tables/small-fix.toml";
 const NO_PR: &str = "examples/tables/demo-gates.toml";
 
@@ -347,29 +355,36 @@ fn a_job_that_would_miss_its_issue_is_not_opened() {
 #[test]
 fn jobs_that_say_so_or_do_not_open_a_pr_go_through() {
     let c = Cli::new("opened");
-    let cases: [(&str, &str, &str, &[&str], Option<i64>); 8] = [
-        (FIX, "shop", "修 #704", &["--issue", "704"], Some(704)),
+    let cases: [(Open, Option<i64>); 8] = [
+        ((FIX, "shop", "修 #704", &["--issue", "704"]), Some(704)),
         (
-            FIX,
-            "shop",
-            "修",
-            &["--issue", "https://github.com/O/Shop/issues/7"],
+            (
+                FIX,
+                "shop",
+                "修",
+                &["--issue", "https://github.com/O/Shop/issues/7"],
+            ),
             Some(7),
         ),
-        (FIX, "nobody", "修", &["--issue", "#7"], Some(7)),
-        (FIX, "shop", "修 #704", &["--no-issue"], None),
-        (FIX, "local", "修 #704", &[], None),
-        (NO_PR, "shop", "談 #704", &["--given", "extra=false"], None),
+        ((FIX, "nobody", "修", &["--issue", "#7"]), Some(7)),
+        ((FIX, "shop", "修 #704", &["--no-issue"]), None),
+        ((FIX, "local", "修 #704", &[]), None),
         (
-            FIX,
-            "shop",
-            "照 https://github.com/o/other/issues/7 改",
-            &[],
+            (NO_PR, "shop", "談 #704", &["--given", "extra=false"]),
             None,
         ),
-        (FIX, "shop", "o/r#7 與 abc#7", &[], None),
+        (
+            (
+                FIX,
+                "shop",
+                "照 https://github.com/o/other/issues/7 改",
+                &[],
+            ),
+            None,
+        ),
+        ((FIX, "shop", "o/r#7 與 abc#7", &[]), None),
     ];
-    for (i, (table, project, title, more, issue)) in cases.into_iter().enumerate() {
+    for (i, ((table, project, title, more), issue)) in cases.into_iter().enumerate() {
         let (code, said) = c.open(table, project, title, more);
         assert_eq!(code, Some(0), "{title} {more:?}：{said}");
         let (_, shown) = c.run(&["job", "show", &(i + 1).to_string()]);

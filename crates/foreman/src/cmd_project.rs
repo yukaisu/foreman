@@ -8,6 +8,7 @@
 //! 專案換了位置就不沿用，另印一句。沒給就清空的話，補一樣會默默掉另一樣。
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
 //! 登記好、還沒查過（或內容變了）就自己開一件「查專案」的工作（`tables/project-check.toml`，編在執行檔裡）；`check` 再查一次。
+//! 沒登記檢查腳本的不自己開：查了一定不過，只印缺它、不改程式的工作照樣開得了。`check` 是明講要查，照開。
 //! 兩個都只會開新的一件，不動舊的：放棄只收你本人，編輯器裡的 AI 補好之後才重查得了。查什麼見 `engine/program/probe.rs`。
 //! `auto-start --off`：這個專案自動開的小修改回要等你按〔開始〕。`--on` 不收：打開是先同意，指令通道沒有這種要求（`inbox/wire.rs`）。
 //! 刻意不做成 `set` 的一個參數：那樣關一次也會白白重查一次專案。
@@ -214,13 +215,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             if was_auto {
                 say(&format!("專案換了位置或遠端，{}", auto_text(false)));
             }
-            after_set(&ctx, &door, &project.name, same)
+            after_set(&ctx, &door, &project.name, same, project.checks.is_some())
         }
     }
 }
 
 /// 登記好之後：查過而且登記沒變就不再查（重複登記不會每次都跑半小時），正在查同一份的印編號，其他開一件。
-fn after_set(ctx: &Ctx, door: &Door, name: &str, same: bool) -> u8 {
+/// `has_checks` 看沿用上次之後的那份登記，不是這次有沒有給 `--checks`：不然只改遠端再登記一次就不會重查。
+fn after_set(ctx: &Ctx, door: &Door, name: &str, same: bool, has_checks: bool) -> u8 {
     let check = match read_check(ctx, name) {
         Ok(c) => c,
         Err(code) => return code,
@@ -233,6 +235,13 @@ fn after_set(ctx: &Ctx, door: &Door, name: &str, same: bool) -> u8 {
                 wait_note(door),
                 see(ctx, name)
             ));
+            0
+        }
+        // 沒有檢查腳本，查了一定不過；用到子模組的還會停在開資料夾那格，變成一件等使用者的工作。
+        _ if !has_checks => {
+            say(
+                "沒登記檢查腳本，先不查跑不跑得起來：不改程式的工作（討論、量測）現在就開得了；要開改程式的，補一支再登記一次 --checks <腳本>",
+            );
             0
         }
         Some(c) if c.state != CheckState::Unknown => {
@@ -780,6 +789,7 @@ fn brief_state(check: &Option<ProjectCheck>) -> String {
         return "還沒查跑不跑得起來".to_string();
     };
     let state = match &c.state {
+        _ if !c.has_checks => "還不能開改程式的工作".to_string(),
         CheckState::Unknown => "還沒查跑不跑得起來".to_string(),
         CheckState::Passed { at, .. } => format!("可以開工作（{} 查過）", at_text(*at)),
         CheckState::Failed { at, found } => format!(
@@ -808,6 +818,15 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
     let again = ctx.project_cmd(&format!("check {}", shell_word(name)));
     let mut lines = Vec::new();
     match &check.state {
+        // 用 `project check` 明講查過的，查到缺的照樣列。
+        state if !check.has_checks => {
+            lines.push(format!(
+                "{name}　沒登記檢查腳本，還不能開改程式的工作；討論、量測這類照樣開得了"
+            ));
+            if let CheckState::Failed { found, .. } = state {
+                lines.extend(missing_lines(found));
+            }
+        }
         CheckState::Unknown => lines.push(format!("{name}　還沒查過跑不跑得起來，還不能開工作")),
         CheckState::Passed { at, found } => {
             let took = found.took_min.unwrap_or_default();
@@ -823,12 +842,7 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
                 found.missing.len(),
                 at_text(*at)
             ));
-            // 附著輸出的那幾項有好幾行：後面幾行往內縮，看得出是同一項。
-            let one = |m: &String| format!("　✗ {}", m.replace('\n', "\n　　"));
-            lines.extend(found.missing.iter().map(one));
-            if !found.unchecked.is_empty() {
-                lines.push(format!("　沒查：{}", found.unchecked.join("、")));
-            }
+            lines.extend(missing_lines(found));
             if found.total > 0 {
                 lines.push(tests_text(found, false));
             }
@@ -849,7 +863,7 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
         }
         _ => false,
     };
-    if !running {
+    if !running && check.has_checks {
         lines.push(match check.state {
             CheckState::Unknown => format!("要查：{again}"),
             CheckState::Passed { .. } => format!("要重查：{again}"),
@@ -858,11 +872,16 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
             }
         });
     }
-    if matches!(check.state, CheckState::Failed { .. }) {
+    let failed = matches!(check.state, CheckState::Failed { .. });
+    if failed || !(check.has_checks || running) {
         match open_reader(&ctx.db).and_then(|r| match r {
             Some(r) => r.project(name),
             None => Ok(None),
         }) {
+            Ok(Some(p)) if !check.has_checks => lines.push(format!(
+                "補好後再登記：{} --checks <腳本>",
+                ctx.project_cmd(&p.set_words().join(" "))
+            )),
             Ok(Some(p)) => lines.push(format!(
                 "要改登記的話，拿現在這份去改：{}",
                 ctx.project_cmd(&p.set_words().join(" "))
@@ -871,8 +890,22 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
             Err(e) => return report(ctx, &e),
         }
     }
+    if failed && check.has_checks {
+        lines.push("　擋的只有改程式的工作；討論、量測這類照樣開得了".to_string());
+    }
     say(&lines.join("\n"));
     0
+}
+
+/// 查到缺的每一樣，與沒查到的。
+fn missing_lines(found: &Found) -> Vec<String> {
+    // 附著輸出的那幾項有好幾行：後面幾行往內縮，看得出是同一項。
+    let one = |m: &String| format!("　✗ {}", m.replace('\n', "\n　　"));
+    let mut lines: Vec<String> = found.missing.iter().map(one).collect();
+    if !found.unchecked.is_empty() {
+        lines.push(format!("　沒查：{}", found.unchecked.join("、")));
+    }
+    lines
 }
 
 /// 跑了幾個、跳過哪些。`all_green`：沒有紅的才寫過幾個。

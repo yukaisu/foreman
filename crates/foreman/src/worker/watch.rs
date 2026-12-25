@@ -605,6 +605,20 @@ const DENIED_NAME: usize = 60;
 const DENIED_WHAT: usize = 300;
 const DENIED_WHY: usize = 500;
 
+/// 登記的專案，使用者電腦上那一份 AI 只准讀。不靠每台電腦自己寫的本機保護清單剛好有列。
+/// 只比寫的那個路徑（`literal`）：專案可能放在會卡住的硬碟上，每次派工都去看一眼會讓所有工作跟著停。
+/// `steady` 是 `false`：使用者在 AI 做事時改自己的專案，不能算 AI 改的。
+fn folder_place(p: &Project) -> Place {
+    let why = format!(
+        "專案 {} 在你電腦上的那一份；只是要讀的話，先 cp 進自己的資料夾，或把路徑放在指令最前面的變數、由程式自己讀",
+        p.name
+    );
+    Place {
+        literal: true,
+        ..Place::write_only(&p.path, &why, PlaceKind::OldTools, false)
+    }
+}
+
 /// 一筆擋下從 `asks.jsonl` 的樣子換成資料檔的一列。
 fn denied_row(n: u64, a: &crate::guard::AskLine) -> Denied {
     let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
@@ -1509,6 +1523,11 @@ impl<V: Services> Watcher<V> {
         // 使用者在 AI 做事時補一條教訓，那一格會被誤停。
         let all = self.reader.projects().map_err(|e| e.to_string())?;
         places.extend(all.iter().filter_map(lessons::place));
+        // 登記的專案，使用者電腦上那一份 AI 只准讀；包住這次資料夾的把它列進除外，不然 AI 一個檔都寫不了。
+        // 接在 `guard_places` 後面：放進去的話，本機清單裡同一處的那筆會跟著變成只比字（`machine::for_run`）。
+        let mut folders: Vec<Place> = all.iter().map(folder_place).collect();
+        machine::spare_work(&home_dir(), &mut folders, work);
+        places.extend(folders);
         Ok(Some(GuardSpec {
             places,
             hello_limit_ms: None,

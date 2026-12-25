@@ -14,7 +14,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     New {
-        cmd: NewCmd,
+        /// 裝箱：欄位多，不裝的話每個指令都跟著占這麼大。
+        cmd: Box<NewCmd>,
         db: Option<PathBuf>,
     },
     Start {
@@ -327,7 +328,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 (None, None) => IssueSaid::Unsaid,
             };
             Ok(Cmd::New {
-                cmd: NewCmd {
+                cmd: Box::new(NewCmd {
                     table: PathBuf::from(table),
                     trial: raw.trial.is_some(),
                     project: raw.project.ok_or("job new 要給 --project <專案>")?,
@@ -342,7 +343,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     about: raw.about,
                     risk_why: raw.risk_why,
                     issue,
-                },
+                }),
                 db: raw.db.map(PathBuf::from),
             })
         }

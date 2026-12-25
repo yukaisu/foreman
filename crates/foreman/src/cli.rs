@@ -80,7 +80,7 @@ pub const USAGE: &str = "用法：
                                       --ui-paths web/：這些檔算畫面，小修改到就停下；沒有畫面的專案寫 --no-ui
                                       --lessons <檔>：以前踩過的坑記在這份檔（在 repo 外面也行），寫方向、寫計畫、實作、審查的 AI 開工時拿得到一份
                                       --pr-title conventional：PR 標題由 AI 照「type(範圍): 描述」寫，程式查過才開 PR；沒登記就用工作標題
-                                      --checks、--pick、--ui-paths、--lessons、--pr-title 沒給就沿用上次的。登記好會自己開一件工作查它跑不跑得起來
+                                      --checks、--pick、--ui-paths、--lessons、--pr-title 沒給就沿用上次的。有檢查腳本的，登記好會自己開一件工作查它跑不跑得起來
   foreman project check <專案>        在全新的資料夾裡查一次套件裝不裝得起來、測試過不過；查過才開得了會改程式的工作
   foreman project auto-start <專案> --off
                                       程式從剩下的事自動開的小修，改回要等你按〔開始〕（沒動過的本來就要等；不收 --on）

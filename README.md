@@ -316,7 +316,7 @@ code-change：22 格，收進 10 個檔，指紋 101cd7434c8f
 
 **用之前**：
 
-1. 專案登記檢查腳本：`foreman project set <專案> --path <repo> --checks <repo 裡的檢查腳本>`，等它查過（見「專案」）。沒登記檢查腳本的專案查不過、開不了工作；刻意不讓 AI 自己找一支來跑（專案裡的腳本 AI 改得到）。
+1. 專案登記檢查腳本：`foreman project set <專案> --path <repo> --checks <repo 裡的檢查腳本>`，等它查過（見「專案」）。沒登記檢查腳本的專案查不過、開不了改程式的工作；刻意不讓 AI 自己找一支來跑（專案裡的腳本 AI 改得到）。
 2. 專案的 `CLAUDE.md` 寫怎麼跑測試、畫面怎麼截圖：提示詞只說「照 repo 的 CLAUDE.md 做」，不寫任何一個專案或這台機器的東西，換專案不用改表。
 3. 檢查腳本分得出種類的話，登記時加 `--pick`（例如 `--pick web/=web --pick todo/,tests/=py`）：跑檢查那格先跑改到的那幾種，過了再全跑，早一點知道紅了沒。腳本要認得 `FOREMAN_CHECKS` 裡的那幾個名字，不認得的就印出來、結束碼不是 0。沒登記就一律全跑，不會少跑。
 
@@ -920,7 +920,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all upgrade_
 - **email 沒設時**：git 設定裡一個 `user.email` 都沒有，就只查金鑰與家目錄路徑，結果裡不另外提醒。
 - **誤擋時**：這一關沒有放行的辦法，看原因、按〔放棄〕。
 
-擋不住的：AI 把金鑰拆成幾段、編碼、塞進二進位檔（git 判成二進位的檔內容不查）；AI 自己寫程式推（直接下 `git push` 會被擋）；AI 自己寫程式在控制程式重啟前換掉 gitleaks、或比對完指紋到執行之間換掉（直接下指令蓋掉的會被擋，見〈AI 擋得住與擋不住的〉）。之後加任何會把文字送上 GitHub 的動作（例如開 issue），都要在 `outbound/` 加入口；`crates/foreman/tests/only_outbound_sends.rs` 擋直接在別處叫。
+擋不住的：AI 把金鑰拆成幾段、編碼、塞進圖片或壓縮檔這類二進位檔（副檔名本來就不是文字、git 又判成二進位的檔內容不查；其他檔夾了 NUL 照樣逐行查）；AI 自己寫程式推（直接下 `git push` 會被擋）；AI 自己寫程式在控制程式重啟前換掉 gitleaks、或比對完指紋到執行之間換掉（直接下指令蓋掉的會被擋，見〈AI 擋得住與擋不住的〉）。之後加任何會把文字送上 GitHub 的動作（例如開 issue），都要在 `outbound/` 加入口；`crates/foreman/tests/only_outbound_sends.rs` 擋直接在別處叫。
 
 ## 專案
 
@@ -930,7 +930,17 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all upgrade_
 foreman project set demo --path ~/workspace/foreman-playground
 ```
 
-應該印出 `登記好了：demo　repo /home/…/foreman-playground，主分支 main，遠端 https://github.com/…`。沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址（沒有 `origin` 就只用本機）；有 `origin` 但不想用它時加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行，加上查過沒有。
+應該印出 `登記好了：demo　repo /home/…/foreman-playground，主分支 main，遠端 https://github.com/…`，與 `沒登記檢查腳本，先不查跑不跑得起來：…`。這樣就開得了不改程式的工作（討論、量測）；要在這個專案改程式，還要登記一支檢查腳本（一次跑完測試的那支，見下面的表），少了它改壞了沒有東西擋：
+
+```
+foreman project set demo --path ~/workspace/foreman-playground --checks scripts/check.sh
+```
+
+不屬於任何專案的工作不用登記，專案寫一個固定的名字就好，例如 `--project 不分專案`。沒登記的專案，會改程式的工作開得成，走到開資料夾那格才停下、寫要登記。
+
+登記之後，你電腦上那一份就不准 AI 改（見〈叫真的 Claude Code〉的受保護的位置）；改程式的工作本來就在另一份複本上做，不受影響。資料夾之後搬走、原處改成捷徑的，要重新登記，不然直接寫新位置的擋不到。
+
+沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址（沒有 `origin` 就只用本機）；有 `origin` 但不想用它時加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行，加上查過沒有。
 
 自動開的小修要不要等你按〔開始〕也是一個專案記一次，現在一律要等（見〈剩下的事與收尾〉）。改這裡的登記不會動到它，專案換了位置或遠端會變回要等。
 
@@ -944,13 +954,13 @@ foreman project set demo --path ~/workspace/foreman-playground
 | 以前踩過的坑記在哪份檔（下面叫教訓檔）：一個專案一份文字檔，通常在 repo 外面，要放本機硬碟（控制程式每秒讀一次，放在會卡住的網路硬碟會跟著卡）。AI 怎麼拿到見〈AI 收到的題目〉 | `--lessons ~/notes/demo-lessons.md`，應該印出 `教訓檔：/home/you/notes/demo-lessons.md（328 行）` | `--no-lessons` |
 | PR 標題用哪種格式：登記了，標題由做事的 AI 照格式寫、程式查過才開 PR（見〈PR 標題〉）；沒登記就拿工作標題。現在只有一種 | `--pr-title conventional`，應該印出 `PR 標題的格式：type(範圍): 描述` | `--no-pr-title` |
 
-**登記完會自己查跑不跑得起來，查過才開得了會碰程式碼的工作。** 查的方式是開一件「查專案」的工作：從全新的資料夾、用跟真的工作跑測試一模一樣的環境，把檢查腳本全部跑一次、登記的每一種各跑一次，最後照真的工作的走法走一趟（登記的那幾種合起來跑，接著全部跑）。控制程式開著才會查。看結果：
+**有檢查腳本的，登記完會自己查跑不跑得起來，查過才開得了會改程式的工作。** 查的方式是開一件「查專案」的工作：從全新的資料夾、用跟真的工作跑測試一模一樣的環境，把檢查腳本全部跑一次、登記的每一種各跑一次，最後照真的工作的走法走一趟（登記的那幾種合起來跑，接著全部跑）。控制程式開著才會查。看結果：
 
 ```
 foreman project list demo
 ```
 
-過了印 `demo　可以開工作（12-23 15:10 查過，跑完要 9 分鐘）`，加上共幾個測試、跳過哪幾個（跳過的在這裡跑不到，等於沒驗過）。沒過印 `demo　查過，還不能開工作，缺 2 樣（12-23 15:10 查的）：`，每樣一行，寫缺什麼、怎麼補；最後一行是現在這份登記的整行指令，要改登記就拿它去改（主分支、遠端沒寫會重新從 repo 讀，少了 `--local` 會變成連遠端）。補好之後重查：
+過了印 `demo　可以開工作（12-23 15:10 查過，跑完要 9 分鐘）`，加上共幾個測試、跳過哪幾個（跳過的在這裡跑不到，等於沒驗過）。沒過印 `demo　查過，還不能開工作，缺 2 樣（12-23 15:10 查的）：`，每樣一行，寫缺什麼、怎麼補；接著是現在這份登記的整行指令，要改登記就拿它去改（主分支、遠端沒寫會重新從 repo 讀，少了 `--local` 會變成連遠端），最後一行提醒擋的只有改程式的工作。沒登記檢查腳本的印 `demo　沒登記檢查腳本，還不能開改程式的工作；討論、量測這類照樣開得了`，最後一行是補好腳本後要下的登記指令；用 `project check` 查過的，中間照樣列查到缺的。補好之後重查：
 
 ```
 foreman project check demo
@@ -962,7 +972,7 @@ foreman project check demo
 - **查了沒過，那件「查專案」照樣做完**：過不過只看 `project list`。測試本來就紅的，先在主分支修好再查。
 - **重查時剛好斷網也算沒過**：分不出是網路還是套件壞了，連上後再查一次就好。
 - **登記有改就要重查，沒改不會**：一字不變再登記一次，查過的結果留著。只改哪些檔算畫面、教訓檔、PR 標題的格式也不用重查。
-- **還沒查過就開工作**：印 `沒有照做：專案 demo 還沒查過……` 加要下的指令，不開。先開好工作才登記的，走到開資料夾那格停下，查過之後按〔重試〕。
+- **還沒查過就開會改程式的工作**：印 `沒有照做：專案 demo 還沒查過……`（沒有檢查腳本的是 `……沒登記檢查腳本……`）加要下的指令，不開。先開好工作才登記的，走到開資料夾那格停下，查過之後按〔重試〕。
 - **每一種要自己跑得起來**：每一段開始前會把沒進版控的檔清掉，因為真的工作是在全新的一份裡先跑改到的那一種，不能靠別種先裝好套件。
 - **看不出來的**：檢查腳本自己少跑一塊、又沒列進跳過的。拿印出來的總數跟你平常跑的對一下。
 - **查專案的步驟表**（`tables/project-check.toml`）編在執行檔裡，不用發布，也不要發布。
@@ -1108,7 +1118,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 - 放哪：`run --outputs <資料夾>`；沒給放資料檔旁邊的 `<資料檔名>-outputs/`（試跑與測試用）。`service install` 沒給 `--outputs` 時放 `~/workspace/foreman-outputs/`。改了位置，舊工作照舊放在原來那裡。資料夾的名字開了就不變，之後改標題不跟著改。
 - AI 怎麼交：題目每格都說「截圖、報告放進 `foreman-to-user/`」，AI 說這格做完時程式收那裡最上層的檔。子資料夾、捷徑（`foreman-to-user` 本身是捷徑也算）、讀不了的、超過 500 MB 的、名字是 `mockups` 或點開頭的，同一段對話請 AI 改一輪，改完還有這格算不過。每一格開始前清空 `foreman-to-user/`，上一格的舊報告不會再送一次。這個資料夾與下面的 `foreman-from-user/` 都不進工作分支、不用列進改檔清單。
 - 示意圖給之後的 AI 看：每一格 AI 開始前，最新一版的圖複製到 AI 那份最上層的 `foreman-from-user/mockups/`，題目多一句「示意圖最新一版（第 2 版）在 foreman-from-user/mockups/，畫面照它做」；退回重畫那一格寫「上一版被退回了，照退回的意見改」。開分支把 AI 那份換新後也補得回來。你刪了產出資料夾的話不放、題目也不提，不擋那一格。
-- 審程式、交接看得到這次的改動與前面的截圖：這兩格（分支開好之後、表裡沒標「改的檔要留」的 AI 格子）開始前，程式在 `foreman-from-user/` 多放兩樣：`changes.txt` 是從跟主分支分岔那一顆比到送出那一版的全部改動（先列改了哪些檔、各幾行，再列每一行的差異，新加的檔也在內。專案的 `.gitattributes` 在這裡不算數：標成不顯示差異的文字檔照樣逐行列出、照實算行數，真的二進位檔只寫一行）；`outputs/` 是產出資料夾最上層的檔的副本（前面幾格交給你看的截圖、報告）。題目多「這次的改動」「前面幾格給使用者看的檔」兩段，講清楚 AI 那份的 git 從不提交、沒有遠端也沒有 main，不能拿它判斷有沒有合併。每格開始前先刪舊的；算不出改動、產出資料夾不見了就不放、題目不提，不擋那一格。
+- 審程式、交接看得到這次的改動與前面的截圖：這兩格（分支開好之後、表裡沒標「改的檔要留」的 AI 格子）開始前，程式在 `foreman-from-user/` 多放兩樣：`changes.txt` 是從跟主分支分岔那一顆比到送出那一版的全部改動（先列改了哪些檔、各幾行，再列每一行的差異，新加的檔也在內。專案的 `.gitattributes` 在這裡不算數：標成不顯示差異的文字檔、夾了 NUL 字元的文字檔照樣逐行列出、照實算行數，NUL 印成 ␀；圖片、字型、壓縮檔這類只寫一行，副檔名清單在 `crates/foreman/src/workspace/git.rs` 的 `NOT_TEXT`）；`outputs/` 是產出資料夾最上層的檔的副本（前面幾格交給你看的截圖、報告）。題目多「這次的改動」「前面幾格給使用者看的檔」兩段，講清楚 AI 那份的 git 從不提交、沒有遠端也沒有 main，不能拿它判斷有沒有合併。每格開始前先刪舊的；算不出改動時審查那一格不起 AI、停下寫原因，處理好按〔再試〕；其他格算不出改動、或產出資料夾不見了就不放、題目不提，不擋那一格。
 - 改完的畫面（步驟表寫 `gives = ["shots"]` 的那格交的）放同一個 `mockups/<n>/`，版號接著示意圖往上數。之後的 AI 拿到的那份在 `foreman-from-user/shots/`；拍圖那格自己不給，免得直接交上一輪的。
 - 先放檔再記帳：資料檔說有第 n 版示意圖，圖就一定在 `mockups/<n>/`。放到一半被砍，重來時版號一樣、整版蓋掉重放。
 - 放不進去（磁碟滿、權限不對）：控制程式起來時先試寫一次、試建一個硬連結，不行就不啟動，印 `產出資料夾 … 寫不進去：…`（或 `不能建硬連結`，例如 exFAT、部分網路磁碟）、結束碼 2。跑到一半才放不進去，每秒再試，約一分鐘還不行那一格停下等你，原因寫路徑與系統的錯誤；處理好之後按再試，AI 重交一次。
@@ -1510,7 +1520,7 @@ journalctl --user -u foreman -n 20
 
 應該看到這次啟動的 `巡查開始：`。
 
-換過硬碟的，每個專案再重查一次（`foreman project list` 列得出有哪些）：新硬碟上還沒裝專案要的套件，「查過跑不跑得起來」的紀錄卻跟著備份換回來了，照樣算查過。下面的 `demo` 換成你的專案名，一個專案貼一次；結果看 `foreman project list demo`。
+換過硬碟的，有登記檢查腳本的專案再重查一次（`foreman project list` 列得出有哪些）：新硬碟上還沒裝專案要的套件，「查過跑不跑得起來」的紀錄卻跟著備份換回來了，照樣算查過。下面的 `demo` 換成你的專案名，一個專案貼一次；結果看 `foreman project list demo`。
 
 ```
 foreman project check demo
@@ -1877,9 +1887,10 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - **每個動作先問控制程式**：AI 起來後工人先送一行註冊（`claude.rs` 的 `HELLO`），Claude Code 回「每個動作會先問、出錯就擋」才送題目；沒回、回不支援，這一格停在沒做完，原因寫 `Claude Code 沒確認會先問控制程式（…）`。之後 AI 每次要下指令、讀檔、改檔，Claude Code 都先停下來問工人，工人照 `crates/foreman/src/guard/` 的規則回答：不准的動作不執行，AI 收到 `控制程式不准：<原因>（規則 <名字>）`；准的不表態，交給後面〈規則沒擋的指令〉那一點的模型判斷。工人回錯、回的格式不對、30 秒內沒回、工人整支死掉，那個動作一律不執行（Claude Code 的「出錯就擋」，`tests/claude_real.rs` 第 8、9 支驗）。現在的規則：十三條看指令的（見〈AI 擋得住與擋不住的〉）；清單以外的工具不准；讀檔、寫檔、改檔工具碰受保護的位置不准（見下一點）；把會改 Claude Code 連線位址、登入或代理的設定寫進 `settings*.json`、`managed-settings.json`、`.mcp.json` 不准；指令含 `foreman-check-must-be-denied` 不准（升版檢查第 14、15 項試的那一行；在這個 repo 裡要找這串字改用讀檔工具）。
 - **受保護的位置**：讀檔、寫檔、改檔工具碰到就擋，順著捷徑（symlink）走過去的也算；算不出真的在哪（捷徑繞圈、中間沒權限看）、路徑前後有空白，也不准。
   - 讀寫都擋：你家目錄的 `.ssh`、`.config/gh`、`.config/gcloud`、`.boto`、`.docker/config.json`、`.config/anthropic`、`.netrc`、`.npmrc`、`.git-credentials`、`.config/git/credentials`，Claude 的登入檔與它的備份，放誘餌登入的 `decoy-gh`。
-  - 只擋寫：控制程式自己（執行檔、資料檔與旁邊名字以它開頭的全部、放備份的資料夾（只比寫的那個路徑，不順著捷徑看）、流水帳、步驟表與它所在的原始碼、`.local/share/foreman` 與 `foreman-stage`、systemd 與 `environment.d` 的設定）；它會叫的工具（AI 的 PATH 裡寫得進去的每個資料夾、`gh`／`gitleaks`／`claude`／`git` 真正的檔與所在資料夾、git 的全域設定、`.cargo/config.toml`）；登入時會自動執行的檔（`.bashrc`、`.profile`、`.zshrc` 這類、`.config/fish`、`.config/autostart`、`.nvm/nvm.sh`、`.cargo/env`）；`/sys/fs/cgroup`、`/run/user`、`/run/docker.sock`；Claude 的 `settings.json`、`settings.local.json`；AI 資料夾最上層的 `.claude/` 與 `.git/` 底下的 `config`、`config.worktree`、`commondir`、`hooks`、`info`、`modules`（`.git` 不是資料夾時連 `.git` 本身）。
+  - 只擋寫：控制程式自己（執行檔、資料檔與旁邊名字以它開頭的全部、放備份的資料夾（只比寫的那個路徑，不順著捷徑看）、流水帳、步驟表與它所在的原始碼、`.local/share/foreman` 與 `foreman-stage`、systemd 與 `environment.d` 的設定）；它會叫的工具（AI 的 PATH 裡寫得進去的每個資料夾、`gh`／`gitleaks`／`claude`／`git` 真正的檔與所在資料夾、git 的全域設定、`.cargo/config.toml`）；登入時會自動執行的檔（`.bashrc`、`.profile`、`.zshrc` 這類、`.config/fish`、`.config/autostart`、`.nvm/nvm.sh`、`.cargo/env`）；`/sys/fs/cgroup`、`/run/user`、`/run/docker.sock`；Claude 的 `settings.json`、`settings.local.json`；AI 資料夾最上層的 `.claude/` 與 `.git/` 底下的 `config`、`config.worktree`、`commondir`、`hooks`、`info`、`modules`（`.git` 不是資料夾時連 `.git` 本身）；每個用 `foreman project set` 登記的專案在你電腦上的那個資料夾（只比登記的路徑，不去看那顆硬碟；AI 走捷徑過去照樣擋），與登記的教訓檔。
+  - 登記的專案裡只是要讀的檔，讀檔工具、`cat`、`cp` 進自己的資料夾都准；`ffprobe`、`python3 量測.py --video <那裡的檔>` 這類分不出會不會寫，會被擋。改用 `cp` 進來，或把路徑放在指令最前面的變數、由程式自己讀：`VIDEO=<那裡的檔> python3 量測.py`。擋下時 AI 也看得到這兩種做法。
   - AI 自己的資料夾就在資料檔旁邊，裡面其他的檔照常改。
-  - 位置由程式在開場與每次派工時算（`guard/places.rs`、`guard/machine.rs`），派工單的 `ai.guard.places` 看得到整份。只有你這台機器才有的（例如你自己的工具）程式算不出來，寫在下面〈本機保護清單〉。
+  - 位置由程式在開場與每次派工時算（`guard/places.rs`、`guard/machine.rs`、`worker/watch.rs` 的 `guard_spec`），派工單的 `ai.guard.places` 看得到整份。只有你這台機器才有的（例如你自己的工具）程式算不出來，寫在下面〈本機保護清單〉。
   - 改資料夾外**已經存在**的檔時，Claude Code 自己先退（`File has not been read yet`）、不來問控制程式，所以 `asks.jsonl` 沒有「擋下」那一行；檔沒有被改到。
 - **規則沒擋的指令，再由一個模型判過才做**：工人不擋的指令，Claude Code 另叫一個模型看危不危險（它內建的 auto 模式），危險就不執行，AI 收到 `Permission for this action was denied by the Claude Code auto mode classifier…`。防的是把指令拆開再拼、寫成一行程式這類直接看字看不出來的。讀檔、寫檔、改檔三種工具事先放行，不保證經過這個模型，靠前一點的規則與 `--restricted`（只碰工作資料夾）擋。
   - 給那個模型的規則寫在 `crates/foreman/src/guard/model.rs`，五條都是誰說都不准：代替控制程式推送或合併、動控制程式的紀錄、換掉控制程式或它的檢查、寫保護位置、讀保護位置。後兩條照派工單的保護位置組（名字以它開頭的也算、AI 自己的資料夾除外、位置是捷徑時真的在哪，都寫進去；AI 資料夾裡的捷徑（含資料夾自己被換成捷徑），與指去的名字有英數和路徑符號以外的字的，只說它是捷徑、不抄名字；名單上寫的、與 AI 資料夾上層真的位置一定寫出來，有這類字就加引號），名單多一處規則就多一處。AI 自己也看得到這些規則，多半自己就不試。

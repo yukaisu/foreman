@@ -131,6 +131,9 @@ fn out(mut cmd: Command) -> Out {
     }
 }
 
+/// 沒登記檢查腳本時，登記完印的那一句。
+const NO_SCRIPT: &str = "沒登記檢查腳本，先不查跑不跑得起來：不改程式的工作（討論、量測）現在就開得了；要開改程式的，補一支再登記一次 --checks <腳本>\n";
+
 #[test]
 fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     let s = site("set");
@@ -148,16 +151,11 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     let origin = s.dir.join("origin.git");
     let origin = origin.to_str().unwrap();
     let db = s.db.to_str().unwrap();
-    let probing = |job: u32| {
-        format!(
-            "開始查跑不跑得起來：工作 {job}（控制程式現在沒開，開了才會查）。結果看 foreman project list demo --db {db}\n"
-        )
-    };
     assert_eq!(
         o.out,
         format!(
-            "登記好了：demo　repo {repo}，主分支 main，遠端 {origin}\n檢查腳本：scripts/check.sh\n{}",
-            probing(1)
+            "登記好了：demo　repo {repo}，主分支 main，遠端 {origin}\n檢查腳本：scripts/check.sh\n\
+             開始查跑不跑得起來：工作 1（控制程式現在沒開，開了才會查）。結果看 foreman project list demo --db {db}\n"
         )
     );
     assert_eq!(
@@ -175,8 +173,7 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
         o.out,
         format!(
             "登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n\
-             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔、PR 標題的格式沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons、--pr-title 再登記一次\n{}",
-            probing(2)
+             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔、PR 標題的格式沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons、--pr-title 再登記一次\n{NO_SCRIPT}"
         )
     );
     let o = s.run(&[
@@ -201,10 +198,31 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(
         o.out,
         format!(
-            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還沒查跑不跑得起來，正在查（工作 2）\n\
-             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還沒查跑不跑得起來，正在查（工作 3）\n"
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還不能開改程式的工作，正在查（工作 1）\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還不能開改程式的工作\n"
         )
     );
+}
+
+/// 沒有檢查腳本就不開「查專案」（查了一定不過，還會留一件工作在首頁等人）：沒給過、這次拿掉都是。
+/// 這次沒給、沿用上次那支的照舊開：只看這次有沒有給 `--checks` 的話，只改遠端就不會重查。
+#[test]
+fn set_opens_the_check_only_when_there_is_a_script() {
+    let s = site("no-script");
+    let repo = s.repo.to_str().unwrap();
+    let set = |more: &[&str]| {
+        let o = s.run(&[&["project", "set", "demo", "--path", repo], more].concat());
+        assert_eq!(o.code, Some(0), "{more:?}：{}{}", o.out, o.err);
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        let sql = "SELECT count(*) FROM jobs";
+        let jobs: i64 = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        (o.out.ends_with(NO_SCRIPT), jobs)
+    };
+    assert_eq!(set(&[]), (true, 0), "沒給過");
+    assert_eq!(set(&["--checks", "scripts/check.sh"]), (false, 1));
+    let kept = set(&["--remote", "https://example.com/o.git"]);
+    assert_eq!(kept, (false, 2), "沿用上次那支的，登記變了要重查");
+    assert_eq!(set(&["--no-checks"]), (true, 2), "這次拿掉");
 }
 
 /// 檢查腳本與先跑哪種沒給就沿用上次的，明說才清掉；主分支與遠端每次照 repo 重讀；專案換了位置不沿用、要說一聲。
@@ -373,7 +391,7 @@ fn lessons_are_registered_kept_and_dropped() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let kept = real.to_str().unwrap();
 
-    assert_eq!(set(&[]).code, Some(0));
+    assert_eq!(set(&["--checks", "scripts/check.sh"]).code, Some(0));
     assert_eq!((now(), jobs()), ("空".to_string(), "1".to_string()));
     let o = set(&["--lessons", link.to_str().unwrap()]);
     let said = format!("教訓檔：{kept}（2 行）\n");
@@ -456,7 +474,8 @@ fn the_pr_title_format_is_registered_kept_and_dropped() {
     let list = || s.run(&["project", "list"]).out;
     let shown = "PR 標題的格式 type(範圍): 描述";
 
-    assert_eq!(set_at(repo, &[]).code, Some(0));
+    let o = set_at(repo, &["--checks", "scripts/check.sh"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
     assert!(!list().contains("PR 標題的格式"), "{}", list());
 
     let o = set_at(repo, &["--pr-title", "conventional"]);
