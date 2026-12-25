@@ -2431,7 +2431,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const row = (cells) => `| ${cells.join(' | ')} |`;
     const REPLY = [
       '**先說明一件事**：上一版少了一欄。', '', '## 為什麼先不做', '', `- **結果不變**：中位數 \`0.165\` 秒`, ...RAW.map((r) => `- ${r}`), '',
-      row(COLS), row(COLS.map(() => '---')), row(COLS.map((_, i) => `0.16${i}`)), '', '```', 'python3 -m todo list --all', '```',
+      row(COLS), row(COLS.map(() => '---')), row(COLS.map((_, i) => `0.16${i}`)), row(COLS.map((_, i) => `\`123${i}.56\``)), '', '```', 'python3 -m todo list --all', '```',
     ].join('\n');
     await page.route('**/api/panel?*', async (r) => {
       const res = await r.fetch();
@@ -2459,10 +2459,10 @@ async function checkFixes(browser, srvUrl, doc) {
             has: ['h2', 'p > b', 'ul > li > b', 'li > code', '.mdt table', 'pre > code'].filter((q) => !md.querySelector(q)),
             text: md.textContent, made: md.querySelectorAll('a, img, script').length,
             inBox: box ? box.scrollWidth - box.clientWidth : 0, wide: pb.scrollWidth - pb.clientWidth,
-            // 一個數字畫成兩塊＝從中間斷開了。
+            // 一個數字的字畫成兩塊＝從中間斷開了。只量文字節點：連元素一起量，反引號包的那格一行也會算成兩塊。
             cut: [...md.querySelectorAll('.mdt td')].filter((td) => {
               const r = document.createRange();
-              r.selectNodeContents(td);
+              r.selectNodeContents(td.firstElementChild ?? td);
               return r.getClientRects().length > 1;
             }).map((td) => td.textContent),
           };

@@ -1,4 +1,4 @@
-// 長文（方向全文、計畫全文、審查全文、產出裡的 .md 檔）的排版：只認五種寫法——
+// 長文（方向全文、計畫全文、審查全文、產出裡的 .md 檔、AI 的回覆——停下等你看的卡片與〔對話〕裡 AI 說的）的排版：只認五種寫法——
 //   行首 # 到 ###### 的標題；- 或 * 開頭的條列；1. 開頭的編號；以 | 開頭、下一行是 |---| 的表格；``` 包起來的程式碼。
 // 行內只認反引號包起來的 `程式碼` 與 **粗體**。連結、圖片、HTML 這些都照原字顯示：字一律當純文字放進畫面（dom.js 的 h），
 // 不產生連結、圖片、程式元素，網址也不變成連結（整頁不放外面來的連結）。認不出來的照原字當段落。
@@ -136,7 +136,9 @@ export function pieces(text) {
     return p[0] === '`' ? { t: 'code', text: p.slice(1, -1) } : { t: 'b', parts: pieces(p.slice(2, -2)) };
   }).filter((p) => p !== '');
 }
-const draw = (p) => (typeof p === 'string' ? p : p.t === 'code' ? h('code', {}, p.text) : h('b', {}, p.parts.map(draw)));
+// 短的程式碼字（數字、短指令、短檔名）標 short：窄的表格裡不從中間切開（now.css），長路徑照舊可斷。
+const SHORT = 12;
+const draw = (p) => (typeof p === 'string' ? p : p.t === 'code' ? h('code', { class: p.text.length <= SHORT ? 'short' : null }, p.text) : h('b', {}, p.parts.map(draw)));
 export const inline = (text) => pieces(text).map(draw);
 
 const HEADS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
