@@ -65,7 +65,7 @@ use super::{
     QuestionWrite, RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
     UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
-use crate::engine::program::github::merges_next;
+use crate::engine::program::github::{fix_from_merge, merges_next};
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
@@ -144,7 +144,7 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
 
 /// `apply` 寫進外面開好的交易、不提交：改版工作的寫入把格子的結果跟它要記的東西放同一筆。
 fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
-    let row = load(tx, act.job)?;
+    let mut row = load(tx, act.job)?;
     // 人看到的那一份（計畫、示意圖、PR 那一版）跟現在的不一樣：他同意的不是現在這份，什麼都不寫。
     // 跟寫入同一筆交易比，中間那一瞬間 AI 交了新版也擋得到。拿掉 tests/store_press_check.rs「版本號一樣、指紋不同」會紅。
     if let Some(check) = &act.check
@@ -156,6 +156,15 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             seen: act.actor.seen().unwrap_or(row.version),
         });
     }
+    // 停在合併那格、你說過的話還沒有 AI 照做：〔送回去修〕當成在前面那道合併關卡退回，直接交給寫程式的 AI。
+    // 以下看的都是換過的那件事與狀態。拿掉 tests/store_words.rs「送回去修」會紅。
+    let event = match returned_at_gate(tx, &row, act)? {
+        Some((state, event)) => {
+            row.state = state;
+            event
+        }
+        None => act.event.clone(),
+    };
     // 合併那關：核准一定要帶你看到的是 PR 哪一版（只有網頁〔合併〕帶），不然走到合併那格會停住。
     // 拿掉這道 tests/merge_on_web.rs 會紅。
     let computed = if let Some(pr) = unseen_merge(tx, &row, act)? {
@@ -167,11 +176,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         // 按了就會合進去，你說過的話卻還有沒有 AI 照做、你也沒看過的。拿掉 tests/store_words.rs 會紅。
         Err(e)
     } else {
-        match act.event {
+        match event {
             // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
             Event::Start if act.actor == Actor::Program => {
                 program_gate(tx, &row, now).and_then(|gate| match gate {
-                    Gate::Go => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
+                    Gate::Go => walk(tx, &row, &event).map(|w| change_of(&row, w)),
                     Gate::Wait | Gate::Cancelled { .. } => {
                         Err(StoreError::Refused(Refusal::NotNow))
                     }
@@ -181,7 +190,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             Event::AfterCancelled { count } if act.actor == Actor::Program => {
                 program_gate(tx, &row, now).and_then(|gate| match gate {
                     Gate::Cancelled { count: n } if n == count => {
-                        walk(tx, &row, &act.event).map(|w| change_of(&row, w))
+                        walk(tx, &row, &event).map(|w| change_of(&row, w))
                     }
                     _ => Err(StoreError::Refused(Refusal::NotNow)),
                 })
@@ -235,15 +244,15 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
                 Err(StoreError::Refused(Refusal::NotNow))
             }
             // 改完成條件不動狀態：停在關卡上「從什麼時候開始等你」照留，不因為改了一次條件就重算。
-            Event::SetCriteria { .. } => walk(tx, &row, &act.event).map(|w| Change {
+            Event::SetCriteria { .. } => walk(tx, &row, &event).map(|w| Change {
                 waiting_since: Some(row.waiting_since),
                 ..change_of(&row, w)
             }),
-            _ => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
+            _ => walk(tx, &row, &event).map(|w| change_of(&row, w)),
         }
     };
     // 在合併那關退回去修：做到好同一筆關掉（`grant.rs`）。要在照勾過關之前，不然改完審過又自己合。
-    let sent_back = grant::sent_back(tx, &row, &act.event)?;
+    let sent_back = grant::sent_back(tx, &row, &event)?;
     let computed = computed.map(|mut c| {
         c.notes.extend(sent_back.clone());
         c
@@ -255,7 +264,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if sent_back.is_some() {
         grant::close_through(tx, now, act.job, act.actor)?;
     }
-    let applied = match act.event {
+    let applied = match event {
         Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
         _ => applied,
     };
@@ -278,7 +287,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
     }
     // 跳過合併後的格子：同一筆留一件要人決定的剩事。要在 `pass_if_settled` 之前，不然工作會自己結束。
-    if matches!(act.event, Event::SkipAfterMerge { .. }) {
+    if matches!(event, Event::SkipAfterMerge { .. }) {
         leftovers::skipped(tx, now, &row)?;
     }
     // 按〔合併〕收下了：同一筆記下你同意的是哪一版，之後又推新的就不照這次的同意合
@@ -383,6 +392,47 @@ fn words_left(
             count,
         },
     }))
+}
+
+/// 停在合併那格收到〔送回去修〕、你說過的話還沒有 AI 照做時：回換成「停在前面那道合併關卡」的狀態，與在那一關退回那件事。
+/// 之後照原路走：退到那一關寫的 `reject_to`、退回次數重算、做到好一起關掉（`grant::sent_back`）。其他回 `None`。
+/// 那幾句不在這裡收掉：寫程式的 AI 的派工單本來就帶 `unsent`。
+fn returned_at_gate(
+    tx: &Transaction,
+    row: &Loaded,
+    act: &Act,
+) -> Result<Option<(String, Event)>, StoreError> {
+    let Event::SendBack { run, note } = &act.event else {
+        return Ok(None);
+    };
+    if super::chat::unsent(tx, act.job)?.is_empty() {
+        return Ok(None);
+    }
+    let (table, mut job) = match thaw(tx, row) {
+        Ok(both) => both,
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let pr = pr_state(tx, row.id)?;
+    let Some((gate, _)) = fix_from_merge(&job.status, &table, pr.as_deref()) else {
+        return Ok(None);
+    };
+    let Status::WaitingYou { step, run: at, .. } = job.status else {
+        return Ok(None);
+    };
+    // 跟〔送回去修〕一樣，合併那格「工人不見」的次數重新算：不清的話，下次不見一次就停。
+    job.lost.remove(&step);
+    job.status = Status::WaitingYou {
+        step: gate,
+        run: at,
+        why: Why::Gate,
+    };
+    let state = serde_json::to_string(&job).map_err(|e| StoreError::BadState {
+        job: row.id,
+        detail: e.to_string(),
+    })?;
+    let (run, note) = (*run, note.clone());
+    Ok(Some((state, Event::Reject { run, note })))
 }
 
 /// 這件現在按核准或重試會不會直接合進去（`merges_next`）。狀態或表讀不回來回 `false`（理由見 `unseen_merge`）。

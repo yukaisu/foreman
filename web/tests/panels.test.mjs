@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { dropNotes, oversizeNote, pauseNote, retryNote, riskStop, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { dropNotes, oversizeNote, pauseNote, retryNote, riskStop, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -98,8 +98,8 @@ function checkPanel(p, where) {
     }
   }
   for (const m of p.chat ?? []) {
-    keysAre(m, ['who', 'at', 'text', 'read'], `${where}.chat`);
-    assert.ok(['ai', 'you'].includes(m.who) && isInt(m.at) && isStr(m.text) && typeof m.read === 'boolean', `${where}.chat`);
+    keysAre(m, ['who', 'at', 'text', 'read', 'settled'], `${where}.chat`);
+    assert.ok(['ai', 'you'].includes(m.who) && isInt(m.at) && isStr(m.text) && typeof m.read === 'boolean' && typeof m.settled === 'boolean', `${where}.chat`);
     assert.ok(m.who === 'you' || m.read, `${where}.chat：AI 說的 read 一律是 true`);
   }
   if (p.criteria) {
@@ -295,6 +295,18 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     assert.deepEqual(notes(j, { wrap_up: { blocks: [] } }), want.slice(1), JSON.stringify(j.you));
     assert.deepEqual(notes({ ...j, buttons: {} }), []);
   }
+  // 有話還沒人照做：會合進去的三種卡都寫完整的那句，引用的按鈕名跟卡上的一樣；沒有話時跟以前一樣。
+  const words = [{ at: 1, text: '先別合' }];
+  const outside = (go, back) => `已經在 GitHub 上合掉的，按〔這幾句不用了，${go}〕接著收尾，不要按〔${back}〕；那幾句還要做，就另開一件。合進去的不是這一版會再停下，那就只能〔放棄〕。`;
+  const cards = [
+    [job({ kind: 'merge' }, { buttons: { B23: can, B24: can } }), outside('合併', '退回去修')],
+    [job({ kind: 'failed' }, { buttons: { B23: can, B24: can, B77: can } }), outside('合併', '送回去修')],
+    [job({ kind: 'failed' }, { buttons: { B23: can, B21: can, B77: can } }), outside('放行重跑', '送回去修')],
+  ];
+  for (const [j, want] of cards) {
+    assert.ok(notes({ ...j, words }).join('').includes(want), notes({ ...j, words }).join(''));
+    assert.ok(!notes({ ...j, words: [] }).join('').includes('另開一件'));
+  }
   // 還沒決定去處那排的〔放棄〕是 B31，剩事也一起記成不用做，照樣要先寫出來。
   const fresh = job(null, { buttons: { B31: can } });
   assert.equal(newJobNote(fresh, wrap), GONE);
@@ -352,4 +364,10 @@ test('做到好開著時：方向確認頁的「風險」寫計畫不會停下�
   assert.deepEqual(riskStop(off, { will_stop: true }), ['計畫寫好會先停下給你看。']);
   assert.equal(riskStop(off, { will_stop: false }).join(''), '所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式。');
   assert.equal(riskStop(off, { will_stop: null }), null);
+});
+
+test('有話還沒人照做、PR 又有別人推的提交：送回去修那句提醒 AI 改不到別人推的', () => {
+  const FIRST = '〔送回去修〕：上面那幾句連同你寫的這句，直接交給寫程式的 AI。';
+  assert.equal(sendBackWords({ pr: { others: [] } }), FIRST);
+  assert.equal(sendBackWords({ pr: { others: [{ sha: 'a', title: 'b' }] } }), `${FIRST}AI 改不到別人推的提交，要先在 GitHub 處理好。`);
 });

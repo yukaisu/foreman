@@ -6,6 +6,7 @@
 //! 3. 不會合進去的不擋：PR 已經合掉、沒有 PR、合併那格不過而重試會先回到等檢查。
 //! 4. 〔做到好〕開著、正在合時說一句再按〔停〕：之後一樣要帶。
 //! 5. 說了不用的，工人晚到的「讀到」不會改它。
+//! 6. 停在合併那格按〔送回去修〕：有話時直接到寫程式那格、〔做到好〕關掉；沒有話時照舊先回等檢查（`returned_at_gate` 拿掉會紅）。
 //!
 //! 會合進去是哪幾種由 `github::merges_next` 判，把 `words_left` 裡查剩幾句的那段拿掉，1、2、4 會紅；`merges_next` 永遠回真，3 會紅。
 //! 邊界：真的資料檔與寫入的執行緒，直接送寫入那層；格子的結果由測試交。網頁那個入口在 `web_press_table.rs`。
@@ -406,4 +407,98 @@ fn waiting_words_you_dropped_stay_dropped_when_a_late_report_comes() {
     let all = w.reader.one_read(|s| s.chat(id)).unwrap();
     assert_eq!(all[0].delivered_at, None);
     assert!(all[0].settled_at.is_some());
+}
+
+/// 網頁按〔送回去修〕。
+fn send_back(w: &World, id: JobId) {
+    let r = now(w, id);
+    let event = Event::SendBack {
+        run: w.run(id),
+        note: "照我在對話說的改".to_string(),
+    };
+    let actor = Actor::Web {
+        seen: r.row.version,
+    };
+    w.h.apply(Act::new(id, event, actor)).unwrap();
+}
+
+fn through(w: &World, id: JobId) -> bool {
+    let sides = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+    let on = |g: &foreman::store::snap::GrantRow| g.what == "through" && g.given;
+    sides[&id].grants.iter().any(on)
+}
+
+fn turn_through_on(w: &World, id: JobId) {
+    let seen = now(w, id).row.version;
+    w.h.grant(GrantAct {
+        job: id,
+        what: GrantWhat::Through,
+        on: true,
+        head: None,
+        actor: Actor::Web { seen },
+        check: None,
+    })
+    .unwrap();
+}
+
+/// 〔做到好〕開著，走到合併那格沒做完停下。
+fn stuck_with_through(w: &mut World) -> JobId {
+    let id = w.open("a", "首頁加匯出", TABLE, true);
+    turn_through_on(w, id);
+    while !at(w, id).1 {
+        pass(w, id);
+    }
+    approve(w, id, None).unwrap();
+    broken(w, id, "GitHub 一直回錯");
+    assert!(through(w, id));
+    id
+}
+
+/// 停在合併那格、有話還沒人照做：〔送回去修〕直接到寫程式那格，那幾句還在（派工單會帶），你寫的那句也帶著，〔做到好〕關掉。
+#[test]
+fn waiting_words_sent_back_from_the_merge_step_go_straight_to_the_writer() {
+    let mut w = World::empty("words-back-to-code");
+    let id = stuck_with_through(&mut w);
+    is_at(&w, id, "land", true);
+    say(&w, id, "先別合，還要加匯出");
+    send_back(&w, id);
+    is_at(&w, id, "code", false);
+    assert_eq!(left(&w, id), ["先別合，還要加匯出"]);
+    let job = now(&w, id).row.job;
+    assert!(
+        format!("{:?}", job.feedback).contains("照我在對話說的改"),
+        "{:?}",
+        job.feedback
+    );
+    assert!(!through(&w, id), "他說了話就不是單純卡住：做到好要關掉");
+}
+
+/// 沒有話時照舊：先回等檢查，〔做到好〕不關。
+#[test]
+fn without_waiting_words_sending_back_goes_to_the_checks_as_before() {
+    let mut w = World::empty("words-back-to-ci");
+    let id = stuck_with_through(&mut w);
+    send_back(&w, id);
+    is_at(&w, id, "ci", false);
+    assert!(through(&w, id));
+}
+
+/// 合併那格「工人不見」的次數跟著歸零，跟平常的〔送回去修〕一樣。
+#[test]
+fn waiting_words_sent_back_also_reset_the_lost_count_of_the_merge_step() {
+    let mut w = World::empty("words-lost");
+    let id = at_merge_gate(&mut w, "a", TABLE);
+    approve(&w, id, None).unwrap();
+    let run = w.run(id);
+    w.event(id, Event::Lost { run }, Actor::Program);
+    broken(&w, id, "GitHub 一直回錯");
+    // 沒做完停下時照規則會歸零：手動放一次，看的是這一下有沒有清。
+    w.exec(
+        "UPDATE jobs SET state = json_set(state, '$.lost', json('{\"5\": 1}')), version = version + 1 WHERE id = ?1",
+        [id],
+    );
+    assert_eq!(now(&w, id).row.job.lost.len(), 1);
+    say(&w, id, "先別合");
+    send_back(&w, id);
+    assert!(now(&w, id).row.job.lost.is_empty());
 }

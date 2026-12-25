@@ -284,6 +284,12 @@ export async function press(me) {
     // 要原因的沒成功：原因框照樣開著（字也還在），改一改再按；處理中已經開了別顆的就不搶。
     if (me.reason && !armed) armed = { id, at: deps.now(), last: deps.now(), timed: false };
     me.onBad?.();
+    // 畫面過期：重抓一次，看得到換成什麼（例：合併那一下你又說了一句）。平常後端會通知，那條線斷了也看得到。
+    if (reply?.error === 'stale') {
+      try {
+        await deps.reload();
+      } catch {}
+    }
     deps.redraw();
     return 'bad';
   }

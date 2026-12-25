@@ -95,7 +95,7 @@ export function button(ctx, rs, job, code, label, opts = {}) {
   const red = armed && needsConfirm(me);
   const el = h('button', {
     ...attrs, class: `${attrs.class}${red ? ' confirm' : ''}`, disabled: !state.can || isPending(me),
-    on: { click: () => press(me), ...(needsConfirm(me) ? noHold : {}) },
+    on: { click: () => { if (opts.fill && !armed && !draft(reasonKey(me))) setDraft(reasonKey(me), opts.fill); press(me); }, ...(needsConfirm(me) ? noHold : {}) },
   }, red ? confirmLabel(me, label) : label);
   noteWhy(rs, el, state);
   return el;

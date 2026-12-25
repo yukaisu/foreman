@@ -77,12 +77,15 @@ pub struct ChatRow {
     pub settled_at: Option<Millis>,
 }
 
+/// 你說過、還沒送到 AI、也沒說不用了的（`chat` 表的條件）。整包一次讀好幾件的那句（`store/snap.rs`）也用它：
+/// 擋的與列的要是同一批。
+pub(super) const UNSENT: &str = "who = 'you' AND delivered_at IS NULL AND settled_at IS NULL";
+
 /// 這件工作你說過、還沒送到 AI、也沒說不用了的話，舊的在前。派工、插話、自己合、合併卡都問這一支。
 pub(super) fn unsent(conn: &Connection, job: JobId) -> Result<Vec<ChatLine>, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, text, at FROM chat WHERE job_id = ?1 AND who = 'you' AND delivered_at IS NULL \
-         AND settled_at IS NULL ORDER BY id",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, text, at FROM chat WHERE job_id = ?1 AND {UNSENT} ORDER BY id"
+    ))?;
     let rows = stmt.query_map([job], |r| {
         Ok(ChatLine {
             id: r.get(0)?,

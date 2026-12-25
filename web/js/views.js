@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, checkNotes, onlyHere, testsVerdict, throughLine, agreedLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, checkNotes, onlyHere, testsVerdict, throughLine, agreedLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -217,7 +217,7 @@ export function stopText(job, criteria = null) {
     }
     case 'no_way_back': return `${lead}${at}沒過${merged ? '，' : '。'}步驟表沒寫這一步沒過要退回哪裡，所以${merged ? '' : '直接'}停下。`;
     case 'not_finished': return merged ? `${merged}，只剩${at}沒做完，原因在下面。` : `${at}沒做完，原因在下面。`;
-    case 'not_pressed': return '在等你按〔合併〕，原因在下面。';
+    case 'not_pressed': return `在等你按〔${settleLabel(job, '合併')}〕，原因在下面。`;
     default: return d.how === 'not_passed' ? '這一步沒過。' : '這一步沒做完，原因在下面。';
   }
 }
@@ -242,6 +242,14 @@ function directionRows(S, data, w) {
   const text = str(data?.direction?.text);
   if (text) return [h('div', { class: 'kv full' }, h('span', { class: 'k' }, '方向全文'), h('div', { class: 'v' }, renderMd(text, { eachLine: true })))];
   return [kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w)];
+}
+
+// 你在〔對話〕說過、還沒有 AI 照做的話：合併卡、停在合併那格的卡都列出來。跟按鈕帶的編號是整包裡的同一份，不從面板的 chat 算。
+function wordsBlock(job, ctx) {
+  const words = waitingWords(job);
+  if (!words.length) return null;
+  return h('div', { class: 'kv full words' }, h('span', { class: 'k' }, `你說過、還沒有 AI 照做的（${words.length} 句）`),
+    h('ul', { class: 'v' }, words.map((w) => h('li', {}, h('span', { class: 'at' }, whenLabel(w.at, ctx.now, ctx.tz)), h('span', {}, w.text)))));
 }
 
 // 摘要分頁：照等你的類別挑要寫哪幾格；沒在等你的寫一般摘要。
@@ -321,10 +329,12 @@ function summaryBody(job, data, ctx) {
   }
   // 做到好放最上面（沒開的是「自己合」，兩格不會同時有）；合併卡、失敗卡的第一格是「沒審過」（沒有時是 null），那格照舊排它前面。
   rows.splice(top + (kind === 'merge' || kind === 'failed' ? 1 : 0), 0,
-    kv('做到好', throughLine(job, ctx.tz, data?.chat)), kv('自己合', agreedLine(job, data?.chat)));
+    kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job)));
   // 跳過變多、有不穩、有沒過的那行黃字：停在合併時接在「檢查」那格裡（上面），其他時候放在摘要最後。
   // 按得到〔合併〕、GitHub 又沒跑完檢查的，改排在「沒審過」後面：放最後不捲就看不到，〔合併〕卻按得到。
   if (kind !== 'merge') rows.splice(onlyHere(job) ? top + 1 : rows.length, 0, kv('檢查', withNote(null, checkNotes(job, data?.tests))));
+  // 沒人照做的話排最上面：按鈕寫「這幾句不用了」，一打開就要看得到是哪幾句。
+  rows.splice(top, 0, wordsBlock(job, ctx));
   rows.push(...deniedBlock(job, data?.denied, ctx));
   const shown = rows.filter(Boolean);
   return shown.length ? shown : hint(s ? '這件沒有別的可以看。' : '');
@@ -483,7 +493,7 @@ const LISTED = 5;
 function unreviewed(job, how) {
   const list = objects(job.pr?.others);
   if (!list.length) return null;
-  const [head, rest] = unreviewedText(list.length, how);
+  const [head, rest] = unreviewedText(list.length, how, settleLabel(job, '合併'));
   const more = list.length - LISTED;
   const link = (path, text) => (okLink(job.pr.url) ? h('a', { href: `${job.pr.url}/${path}` }, text) : text);
   return h('div', { class: 'unrev' },
@@ -585,19 +595,20 @@ export const PANEL_LOADING = '內容還在更新';
 export const PANEL_BAD = '拿不到這件的內容，重新整理再按';
 
 // 失敗了、能〔送回去修〕的那種卡（控制程式自己停下）：兩顆各一句說明，退到哪一格照 detail.send_back_to 寫。
-export function sendBackNotes(to) {
+export function sendBackNotes(to, again = '放行重跑') {
   return [
     `〔送回去修〕：退回${to ? `「${to}」` : '寫程式那格'}，AI 帶著你這句去修，修完重跑檢查；不算進自動退回次數。`,
-    '〔放行重跑〕：你看過了，在停下的這格再跑一次，這次過了才往下；之前「時好時壞」的次數從頭數。',
+    `〔${again}〕：你看過了，在停下的這格再跑一次，這次過了才往下；之前「時好時壞」的次數從頭數。`,
   ];
 }
 
+const NOT_OURS = 'AI 改不到別人推的提交，要先在 GitHub 處理好。';
 // 停在合併那格、PR 裡有不是控制程式推的提交（查到金鑰、檢查沒過、沒查完）：上面那兩句在這裡是錯的，AI 改不到別人推的，
 // 重跑是從頭再查、不是放它過。
-export function sendBackFromOthers(to) {
+export function sendBackFromOthers(to, again = '放行重跑') {
   return [
-    `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查；AI 改不到別人推的提交，要先在 GitHub 處理好。`,
-    '〔放行重跑〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；沒過就不合。',
+    `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查；${NOT_OURS}`,
+    `〔${again}〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；沒過就不合。`,
   ];
 }
 
@@ -605,7 +616,42 @@ export function sendBackFromOthers(to) {
 const mergeAhead = (job, ctx, rs) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { sure: '檢查一過就合，不會再停下來問你；你在〔對話〕說的話還沒有 AI 照做時會先停下。' });
 
 // 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
-const MERGE_NOTE = '按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。';
+const mergeNote = (job) => `按了會變成〔確定${settleLabel(job, '合併')}？〕，再按一次才送出；合併後收不回來。`;
+
+// ---- 你說過、還沒有 AI 照做的話（waitingWords）列在卡上時，合併那兩張卡換的字 ----
+
+// 退回時先填好的那句：他要說的已經在〔對話〕說過了，不用再打一次。
+const AS_SAID = '照我在對話說的改';
+const WORDS_RETURN = '〔退回去修〕：上面那幾句會一起交給寫程式的 AI。';
+// 停在合併那格的〔送回去修〕：有這種話時後端直接退到寫程式那格，不先回等檢查。
+export function sendBackWords(job) {
+  return `〔送回去修〕：上面那幾句連同你寫的這句，直接交給寫程式的 AI。${objects(job.pr?.others).length ? NOT_OURS : ''}`;
+}
+// 會合進去的那顆原本叫什麼：〔合併〕、〔放行重跑〕（能送回去修、或 PR 裡有別人推的提交）、〔重試〕。
+function goLabel(job) {
+  if (job.buttons?.B24 || job.you?.kind === 'merge') return '合併';
+  const others = job.you?.detail?.at_merge === true && objects(job.pr?.others).length > 0;
+  return job.buttons?.B77 || others ? '放行重跑' : '重試';
+}
+// 他自己先到 GitHub 上合掉的那句。沒有這種話時照舊只有停在合併的卡寫短的。
+function mergedOutside(job, merging) {
+  const go = settleLabel(job, goLabel(job));
+  if (!waitingWords(job).length) return merging ? `已經在 GitHub 上合掉的，改按〔${go}〕。` : '';
+  const back = job.you?.kind === 'merge' ? '退回去修' : job.buttons?.B77 ? '送回去修' : null;
+  return `已經在 GitHub 上合掉的，按〔${go}〕接著收尾${back ? `，不要按〔${back}〕` : ''}；那幾句還要做，就另開一件。合進去的不是這一版會再停下，那就只能〔放棄〕。`;
+}
+// 〔送回去修〕那格先填好的字：一張卡只填一次，他清掉就不再填回來；話處理掉之後沒改過的收掉，別留到下一張卡。
+const prefilled = new Set();
+function prefill(job, key) {
+  if (!waitingWords(job).length) {
+    if (draft(key) === AS_SAID) setDraft(key, '');
+    return;
+  }
+  const card = `${key}|${job.version}`;
+  if (prefilled.has(card)) return;
+  prefilled.add(card);
+  if (!draft(key)) setDraft(key, AS_SAID);
+}
 
 // 停在合併那格、只缺你按〔合併〕的失敗卡：送回去修不會馬上叫 AI 動（退回的那格通常是等檢查），講清楚下一步在哪按。
 export function sendBackFromMerge(to) {
@@ -620,9 +666,9 @@ const OTHER_NOTE = {
 export const UNREADABLE_NOTE = '這件讀不回來，只能放棄；〔複製原文〕把錯誤原文複製起來，貼給 AI 或自己查。';
 
 // 失敗卡〔重試〕從哪一步重來；後端算不出來（步驟表讀不出來）就不寫。
-export function retryNote(d) {
+export function retryNote(d, again = '重試') {
   if (!str(d?.step) || !str(d?.retry_from)) return null;
-  return d.retry_from === d.step ? `〔重試〕：只重做「${d.step}」這一步。` : `〔重試〕：退回「${d.retry_from}」，從那一步起重做一輪。`;
+  return d.retry_from === d.step ? `〔${again}〕：只重做「${d.step}」這一步。` : `〔${again}〕：退回「${d.retry_from}」，從那一步起重做一輪。`;
 }
 
 // 〔跳過〕合併後的步驟（B82）：[按鈕的字, 旁邊那句]，照 detail.skip 分。
@@ -672,8 +718,8 @@ export function dropNotes(job, ctx) {
     else out.push('放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。');
   }
   if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
-    out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${merging ? '已經在 GitHub 上合掉的，改按〔合併〕。' : ''}`);
-  }
+    out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${mergedOutside(job, merging)}`);
+  } else if (waitingWords(job).length) out.push(mergedOutside(job, merging));
   const kids = job.children;
   if (kids && kids.done + kids.cancelled < kids.total) out.push('還沒做完的子工作會一起放棄，停在收尾的不會。');
   out.push('放棄要寫一句原因，按兩下才送出。');
@@ -742,17 +788,22 @@ function actionFoot(job, ctx, entry = null) {
       notes.push('按了會變成〔確定核准？〕，再按一次才送出。');
       break;
     }
-    case 'merge':
+    case 'merge': {
       more.push(criteriaEditor(job, ctx, rs, b));
+      // 有話還沒人照做：〔退回去修〕排第一、藍的那顆，原因先填好；〔合併〕改叫〔這幾句不用了，合併〕。
+      const words = waitingWords(job).length > 0;
+      const back = b('B26', '退回去修', { ...(words ? { cls: '', fill: AS_SAID } : {}), reason: true, okText: sentBackSay(job) });
+      if (words) line.push(back);
       if (job.buttons?.B24) {
-        line.push(b('B24', '合併', { cls: '' }));
-        notes.push(MERGE_NOTE);
+        line.push(b('B24', settleLabel(job, '合併'), { cls: words ? 'line' : '' }));
+        notes.push(...(words ? [WORDS_RETURN] : []), mergeNote(job));
       } else more.push(mergeAhead(job, ctx, rs));
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
       if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
-      line.push(b('B26', '退回去修', { reason: true, okText: sentBackSay(job) }), b('B23', '放棄', { reason: true }));
+      line.push(words ? null : back, b('B23', '放棄', { reason: true }));
       notes.push(...dropNotes(job, ctx));
       break;
+    }
     case 'choose':
       // 選了、還在等 10 秒的那幾題：每題一行倒數加〔復原〕，放在選項上面（同總表那列）。
       more.push(...answerWaits(job, ctx, rs));
@@ -795,25 +846,33 @@ function actionFoot(job, ctx, entry = null) {
       const press = !!job.buttons?.B24;
       // 停在合併那格、PR 裡有別人推的提交：下一步是在 GitHub 處理好再重查，所以〔放行重跑〕是主要的那顆。
       const others = !press && d.at_merge === true && objects(job.pr?.others).length > 0;
-      if (back) more.push(press ? textBox(back, '要改什麼', '先記一句要改什麼，下一張卡才交給 AI') : others ? textBox(back, '要改什麼', '先記一句要改什麼（不一定用得到）') : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
+      // 按了就會合進去、有話還沒人照做：〔送回去修〕排第一、藍的那顆，連那幾句直接交給 AI。
+      const words = waitingWords(job).length > 0;
+      if (back) prefill(job, back);
+      if (back) more.push(words ? textBox(back, '要改什麼', '寫一句要改什麼，連同上面那幾句交給 AI') : press ? textBox(back, '要改什麼', '先記一句要改什麼，下一張卡才交給 AI') : others ? textBox(back, '要改什麼', '先記一句要改什麼（不一定用得到）') : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
+      const send = back ? b('B77', '送回去修', { cls: !words && (press || others) ? 'line' : '', input: textInput(back, rs), draftKeys: [back], okText: words ? sentBackSay(job) : undefined }) : null;
       if (press) {
-        line.push(b('B24', '合併', { cls: '' }));
-        notes.push(MERGE_NOTE);
+        if (words) line.push(send);
+        line.push(b('B24', settleLabel(job, '合併'), { cls: words && send ? 'line' : '' }));
+        notes.push(...(words && back ? [sendBackWords(job)] : []), mergeNote(job));
       }
-      const send = back ? b('B77', '送回去修', { cls: press || others ? 'line' : '', input: textInput(back, rs), draftKeys: [back] }) : null;
       // 改條件的框打開時，藍的只留〔送出新的完成條件〕，免得沒送出就按到〔重試〕。
       const editor = criteriaEditor(job, ctx, rs, b);
       more.push(editor);
-      const again = b('B21', back || others ? '放行重跑' : '重試', { cls: (back && !others) || editor ? 'line' : '' });
+      const goName = settleLabel(job, goLabel(job));
+      const again = b('B21', goName, { cls: (back && (words || !others)) || editor ? 'line' : '' });
       const [skipLabel, skipNote] = skipSay(d);
       const skip = b('B82', skipLabel, { cls: 'line' });
-      line.push(...(others ? [again, send] : [send, again]), skip, b('B22', '暫停'), b('B23', '放棄', { reason: true }));
+      line.push(...(others && !words ? [again, send] : [press && words ? null : send, again]), skip, b('B22', '暫停'), b('B23', '放棄', { reason: true }));
       const c = job.buttons?.B71 ? entry?.data?.criteria : null;
       if (d.why_stopped === 'cant_tell' && c && !criteriaChanged(c)) notes.push('先按〔改完成條件〕把看不出來的那條寫清楚，再按〔重試〕。');
-      if (again && !back && !others && retryNote(d)) notes.push(retryNote(d));
+      if (again && !back && !others && retryNote(d)) notes.push(retryNote(d, goName));
       if (skip) notes.push(skipNote);
-      if (others) notes.push(...sendBackFromOthers(d.send_back_to).slice(back ? 0 : 1));
-      else if (back) notes.push(...(press ? [sendBackFromMerge(d.send_back_to)] : sendBackNotes(d.send_back_to)));
+      if (others || (back && !press)) {
+        const [sent, ran] = (others ? sendBackFromOthers : sendBackNotes)(d.send_back_to, goName);
+        if (back) notes.push(words ? sendBackWords(job) : sent);
+        notes.push(ran);
+      } else if (back && !words) notes.push(sendBackFromMerge(d.send_back_to));
       notes.push(...dropNotes(job, ctx));
       break;
     }
@@ -926,7 +985,7 @@ function chatBody(chat, ctx, job) {
     h('div', {},
       h('div', { class: 'l1' }, h('span', { class: 'hd' }, m.who === 'you' ? '你' : '這件的 AI'), h('span', { class: 'right' }, h('span', { class: 'n' }, clock(m.at, ctx.tz)))),
       h('div', { class: 'tx' }, m.text),
-      m.who === 'you' && m.read === false && unread ? h('div', { class: 'tx' }, unread) : null)));
+      m.who === 'you' && m.settled ? h('div', { class: 'tx' }, '你說這句不用了，不會再交給 AI') : m.who === 'you' && m.read === false && unread ? h('div', { class: 'tx' }, unread) : null)));
 }
 
 function chatFoot(job, ctx, key) {

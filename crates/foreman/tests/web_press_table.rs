@@ -1494,6 +1494,7 @@ fn the_panel_shows_what_the_button_checks() {
                 CheckOf::Direction | CheckOf::Plan | CheckOf::Mockup => {}
                 // 不是一份文字或圖：PR 與它的版本、風險、缺哪一項、完成條件第幾版、題號。
                 CheckOf::None
+                | CheckOf::Words
                 | CheckOf::Pr { .. }
                 | CheckOf::PrAgree
                 | CheckOf::Risk
@@ -1538,4 +1539,99 @@ fn the_panel_shows_what_the_button_checks() {
         ["direction", "mockup", "plan", "review"],
         "每一欄都要真的比到至少一筆"
     );
+}
+
+/// 這一顆照畫面給的 `check` 原樣送要收下；拿掉 `said`、或換成不是這件裡你說的編號，回畫面過期、什麼都沒寫。
+/// 走 `press::once`（網頁真的進來的那個入口）：`press/mod.rs` 漏帶時怎麼按都合不了，寫入那層的測試看不出來。
+fn takes_only_what_was_seen(name: &'static str, pr_open: bool, button: &str) {
+    let w = World::full(&format!("web-press-words-{name}"));
+    let id = w.ids[name];
+    if pr_open {
+        w.exec("UPDATE prs SET state = 'mergeable' WHERE job_id = ?1", [id]);
+    }
+    let before = job_of(&home(&w), id)["buttons"][button].clone();
+    assert!(
+        before["check"].get("said").is_none(),
+        "沒有話時不帶：{before}"
+    );
+    w.you_said(id, "先別合，還要加匯出");
+    w.you_said(id, "欄位也要");
+    let home = home(&w);
+    let job = job_of(&home, id);
+    let last = w.reader.unsent_chat(id).unwrap().pop().unwrap();
+    let check = &job["buttons"][button]["check"];
+    assert_eq!(check["said"], last.id, "要是清單最後一句");
+    let words: Vec<_> = job["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["text"])
+        .collect();
+    assert_eq!(words, ["先別合，還要加匯出", "欄位也要"]);
+    let row = table::ROWS.iter().find(|r| r.button == button).unwrap();
+    let mut none = check.clone();
+    none.as_object_mut().unwrap().remove("said");
+    let mut other = check.clone();
+    other["said"] = json!(last.id + 1_000);
+    for (what, bad) in [("沒帶", none), ("編號不是這件的", other)] {
+        let db = copy(&w, "stale");
+        let was = store_common::dump(&db);
+        let (reply, _, _) = press_on(&db, &body(row, job, &bad, id));
+        assert_eq!(reply["error"], "stale", "{what}：{reply}");
+        assert_eq!(was, store_common::dump(&db), "{what}：資料檔變了");
+    }
+    let (reply, version, _) = press_on(&copy(&w, "seen"), &body(row, job, check, id));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(version > job["version"].as_i64().unwrap());
+    assert_eq!(reply["job"]["words"], json!([]), "收下之後就不列了");
+}
+
+#[test]
+fn waiting_words_on_the_merge_card_go_with_the_button() {
+    takes_only_what_was_seen("merge", true, "B24");
+}
+
+#[test]
+fn waiting_words_on_a_card_that_only_waits_for_the_press_go_with_the_button() {
+    takes_only_what_was_seen("merge_unpressed", false, "B24");
+}
+
+#[test]
+fn waiting_words_on_a_merge_that_stopped_for_another_reason_go_with_the_button() {
+    takes_only_what_was_seen("merge_other", false, "B21");
+}
+
+/// 沒有話時，會合進去的兩顆帶的比對值跟以前一樣；有話時別張卡不列、也不帶。
+#[test]
+fn waiting_words_change_nothing_on_other_cards() {
+    let w = World::full("web-press-words-none");
+    let all = home(&w);
+    for job in all["jobs"].as_array().unwrap() {
+        assert_eq!(job["words"], json!([]), "{}", job["id"]);
+        assert!(job["buttons"]["B21"].get("check").is_none());
+        if let Some(c) = job["buttons"]["B24"].get("check") {
+            let keys: Vec<_> = c.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["head", "pr"]);
+        }
+    }
+    let id = w.ids["failed"];
+    w.you_said(id, "欄位也要");
+    let all = home(&w);
+    let job = job_of(&all, id);
+    assert_eq!(job["words"], json!([]), "重試不會合進去");
+    assert!(job["buttons"]["B21"].get("check").is_none());
+}
+
+/// 卡上寫〔送回去修〕退到哪：有話時是寫程式那格，沒有話時照舊是表裡寫的那格。
+#[test]
+fn waiting_words_change_where_send_back_says_it_goes() {
+    let w = World::full("web-press-words-back");
+    let id = w.ids["merge_unpressed"];
+    let to = |w: &World| job_of(&home(w), id)["you"]["detail"]["send_back_to"].clone();
+    let before = to(&w);
+    w.you_said(id, "先別合");
+    let after = to(&w);
+    assert_ne!(before, after);
+    assert!(before.as_str().unwrap().ends_with("wait-ci"), "{before}");
+    assert!(after.as_str().unwrap().ends_with("code"), "{after}");
 }

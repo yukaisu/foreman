@@ -2326,7 +2326,7 @@ async function checkFixes(browser, srvUrl, doc) {
   // 話都讀到了就沒有那格。416 改首頁那包的勾與〔送出〕、面板多塞一句再畫，不改假資料。
   await add(at('normal'), '話沒人照做', async (page) => {
     const bad = [];
-    const WAITS = '停下來了：你在〔對話〕說的話還沒有 AI 照做，看過再決定要不要合';
+    const WAITS = '停下來了：上面那幾句還沒有 AI 照做';
     let read = false;
     let through = null;
     await page.route('**/api/home*', async (r) => {
@@ -2335,6 +2335,7 @@ async function checkFixes(browser, srvUrl, doc) {
       const job = (body.snapshot ?? body).jobs.find((j) => j.id === 416);
       job.grants.merge = true;
       job.through = through && { at: job.changed_at, ...through };
+      job.words = read ? [] : [{ at: job.changed_at, text: '按鈕改成藍色' }];
       job.buttons.B37 = { can: true };
       await r.fulfill({ response: res, json: body });
     });
@@ -2342,7 +2343,7 @@ async function checkFixes(browser, srvUrl, doc) {
       const res = await r.fetch();
       const body = await res.json();
       const chat = (body.panel ?? body).chat;
-      chat?.push({ who: 'you', at: chat[0].at, text: '按鈕改成藍色', read });
+      chat?.push({ who: 'you', at: chat[0].at, text: '按鈕改成藍色', read, settled: false });
       await r.fulfill({ response: res, json: body });
     });
     const cell = (key) => page.$$eval('#panel .pb .kv', (els, k) => els.find((e) => e.querySelector('.k')?.textContent === k)?.querySelector('.v')?.textContent ?? null, key);
@@ -2365,12 +2366,96 @@ async function checkFixes(browser, srvUrl, doc) {
         await shot(page, `words-waiting-${width}-chat`);
       }
     }
-    // 開著〔做到好〕、為了別的停下：原因後面補一句，「自己合」那格不出現。
+    // 開著〔做到好〕、為了別的停下：照寫原因（那幾句列在上面，不再講一次），「自己合」那格不出現。
     [read, through] = [false, { stopped: { why: 'others', raw: null } }];
     await page.goto(at('normal'));
     if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, '開著做到好：416 的面板沒打開'];
     const both = [await cell('做到好'), await cell('自己合')];
-    if (both[0] !== '停下來了：PR 裡有別人推的提交，沒有審過；另外，你在〔對話〕說的話還沒有 AI 照做' || both[1] !== null) bad.push(`開著做到好：兩格是 ${JSON.stringify(both)}`);
+    if (both[0] !== '停下來了：PR 裡有別人推的提交，沒有審過' || both[1] !== null) bad.push(`開著做到好：兩格是 ${JSON.stringify(both)}`);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
+  // 按了就會合進去的三種卡，有話還沒人照做（寬 1000、500）：清單在最上面、字不截短；藍色的是退回那顆、排第一，原本那顆前面加「這幾句不用了，」；
+  // 退回的那句先填好；送出帶著最後一句的編號；10 句、其中一句 300 字時清單自己捲，第一排按鈕不用捲就在畫面內。改首頁那包再畫，不改假資料。
+  await add(at('normal'), '合併前看說過的話', async (page) => {
+    const bad = [];
+    const load = async (f) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${f}.json`), 'utf8')).snapshot.jobs;
+    const closed = (await load('from-store')).find((j) => j.state === 'failed' && /被關掉/.test(j.you?.detail?.raw ?? ''));
+    if (!closed) return ['from-store 找不到 PR 被關掉的那件，重產情境了嗎'];
+    const OUT = '那幾句還要做，就另開一件。';
+    const CARDS = [
+      { f: 'normal', id: 416, how: 'card', code: 'B24', first: '退回去修', go: '這幾句不用了，合併', say: ['〔退回去修〕：上面那幾句會一起交給寫程式的 AI。', OUT] },
+      { f: 'trouble', id: 465, how: 'press', code: 'B24', first: '送回去修', go: '這幾句不用了，合併', say: ['直接交給寫程式的 AI。AI 改不到別人推的提交', OUT] },
+      { f: 'from-store', id: closed.id, how: 'rerun', code: 'B21', first: '送回去修', go: '這幾句不用了，放行重跑', say: ['直接交給寫程式的 AI。', '〔這幾句不用了，放行重跑〕：你看過了', OUT] },
+    ];
+    const LONG = `匯出的欄位照這個順序：${'書名、作者、出版社、定價、庫存；'.repeat(20)}`.slice(0, 300);
+    const LISTS = { two: ['先別合，還要加匯出', '欄位也要'], many: [LONG, ...Array.from({ length: 9 }, (_, i) => `第 ${i + 2} 句：這頁還要再改一個地方`)] };
+    let card = null;
+    let list = null;
+    await page.route('**/api/home*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const job = (body.snapshot ?? body).jobs.find((j) => j.id === card.id);
+      job.words = list.map((text, i) => ({ at: job.changed_at + i, text }));
+      // 頁頂的系統提醒跟這張卡無關，窄畫面上會把整張卡往下推：這裡先拿掉。
+      (body.snapshot ?? body).health = [];
+      job.buttons[card.code].check = { ...(job.buttons[card.code].check ?? {}), said: 77 };
+      await r.fulfill({ response: res, json: body });
+    });
+    const sent = [];
+    page.on('request', (q) => { if (q.method() === 'POST' && q.url().includes('/api/press')) sent.push(q.postDataJSON()); });
+    const foot = '#panel .pf';
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      for (card of CARDS) {
+        for (const [size, texts] of Object.entries(LISTS)) {
+          list = texts;
+          const no = (t) => bad.push(`寬 ${width}、#${card.id}、${texts.length} 句：${t}`);
+          await page.goto(at(card.f));
+          if (!(await waitReady(page)) || !(await openJob(page, card.id))) return [...bad, `寬 ${width}：#${card.id} 的面板沒打開`];
+          if (!(await appear(page, `${foot} button[data-button="${card.code}"]:not([disabled])`, 2000))) { no(`沒有按得動的 ${card.code}`); continue; }
+          const got = await page.evaluate(() => {
+            const ul = document.querySelector('#panel .words ul');
+            const btns = [...document.querySelectorAll('#panel .pf button[data-button]')];
+            const at = btns[0].getBoundingClientRect();
+            const box = ul?.getBoundingClientRect();
+            return {
+              head: document.querySelector('#panel .words .k')?.textContent, texts: [...(ul?.querySelectorAll('li span:last-child') ?? [])].map((e) => e.textContent),
+              top: [...document.querySelectorAll('#panel .pb .kv')][0]?.classList.contains('words'), labels: btns.map((e) => e.textContent),
+              blue: btns.filter((e) => !/\b(ghost|line)\b/.test(e.className)).map((e) => e.textContent),
+              seen: at.top >= 0 && at.bottom <= innerHeight, list: Boolean(box) && box.top >= 0 && box.top < innerHeight - 60, foot: document.querySelector('#panel .pf').textContent,
+              cut: ul ? [...ul.querySelectorAll('span')].some((e) => getComputedStyle(e).textOverflow === 'ellipsis' || e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflow === 'hidden') : null,
+              fill: document.querySelector('#panel .pf textarea')?.value ?? null,
+            };
+          });
+          if (got.head !== `你說過、還沒有 AI 照做的（${texts.length} 句）` || JSON.stringify(got.texts) !== JSON.stringify(texts) || !got.top || got.cut) no(`清單是「${got.head}」${got.texts.length} 句、在最上面 ${got.top}、截短 ${got.cut}`);
+          if (got.labels[0] !== card.first || got.labels[1] !== card.go || got.blue.join('、') !== card.first) no(`按鈕是「${got.labels.join('、')}」、藍的是「${got.blue.join('、')}」`);
+          if (!got.seen || !got.list) no(`不捲動看得到第一顆按鈕 ${got.seen}、清單 ${got.list}`);
+          for (const t of card.say) if (!got.foot.includes(t)) no(`說明少了「${t}」`);
+          if (card.how !== 'card' && got.fill !== '照我在對話說的改') no(`〔送回去修〕那格先填的是「${got.fill}」`);
+          const m = await measure(page);
+          if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+          await shot(page, `words-${card.how}-${size}-${width}`);
+          if (size !== 'two' || width !== WIDTHS[0]) continue;
+          if (card.how === 'card') {
+            await page.click(`${foot} button[data-button="B26"]`);
+            const why = await page.inputValue(`${foot} .reason input`).catch(() => null);
+            if (why !== '照我在對話說的改') no(`〔退回去修〕的原因先填的是「${why}」`);
+          }
+          sent.length = 0;
+          const go = `${foot} button[data-button="${card.code}"]`;
+          await page.click(go);
+          if (card.code === 'B24') {
+            if ((await page.textContent(go)) !== `確定${card.go}？`) no(`按一下變成「${await page.textContent(go)}」`);
+            await page.waitForTimeout(CONFIRM_GAP_MS + 100);
+            await page.click(go);
+          }
+          await page.waitForTimeout(300);
+          const out = sent.filter((b) => b.button === card.code);
+          if (out.length !== 1 || out[0].check?.said !== 77) no(`送出的是 ${JSON.stringify(out)}，該帶著最後一句的編號`);
+        }
+      }
+    }
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });

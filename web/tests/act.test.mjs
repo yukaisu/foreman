@@ -377,6 +377,16 @@ test('okText：成功時把話說完，取代「完成」；沒成功照舊', as
   assert.equal(resultFor(412).text, '沒成功：畫面過期，重新整理再按');
 });
 
+test('畫面過期：重抓一次整包，看得到換成什麼；別種沒成功不重抓', async () => {
+  const before = reloads;
+  reply = { format: 4, ok: false, error: 'stale' };
+  await press({ code: 'B33', job: J412() });
+  assert.equal(reloads, before + 1);
+  reply = { format: 4, ok: false, error: 'refused', reason: 'not_now' };
+  await press({ code: 'B33', job: J412() });
+  assert.equal(reloads, before + 1);
+});
+
 test('選完一題馬上再按：同一件的下一題先不收，過了 0.6 秒才收；別件不受影響', async () => {
   const pick = (question, id = 412) => ({ code: 'B12', key: 'a', job: { id, version: 7 }, check: { question }, input: { key: 'a' } });
   assert.equal(await press(pick(88)), 'ok');
