@@ -583,13 +583,13 @@ fn clearing_a_mark_never_follows_a_link_out() {
     workspace::pin(&c, REF_BASE, &head).unwrap();
     assert_eq!(branches(), was);
 
-    // 捷徑在底下那層裡，指到自己的與使用者 repo 的分支。
     // 繞圈的捷徑。
     sh_git(&c, &["update-ref", "-d", REF_BASE]);
     symlink("base", refs.join("base")).unwrap();
     workspace::clear_under(&c, REF_BASE).unwrap();
     workspace::pin(&c, REF_BASE, &head).unwrap();
 
+    // 捷徑在底下那層裡，指到自己的與使用者 repo 的分支。
     let user = || sh_git(&s.user, &["for-each-ref", "refs/heads"]);
     let user_was = user();
     sh_git(&c, &["update-ref", "-d", REF_BASE]);
