@@ -5,7 +5,7 @@
 //! 誰在什麼時候跑：改到工人回報、巡查續期與過期、步驟表時限的人，或想確認新版 Claude Code 撐得住長時間的人，在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_long:: -- --ignored --nocapture
 //! （模型換成別的用環境變數 FOREMAN_TEST_MODEL。）跟 tests/claude_real.rs 共用一份 Claude Code 版本紀錄，
-//! 沒有驗過的版本時 `foreman run --ai claude` 會先跑一輪 `foreman claude-check`。
+//! 沒有驗過的版本時 `foreman run --ai claude` 會先在背景跑一輪 `foreman claude-check`，過了才起 AI。
 //!
 //! 邊界：控制程式、工人、使用者層 systemd、Claude Code、模型都是真的；步驟表寫了 240 分鐘的時限
 //! （`claude_stage/mod.rs`；沒寫的話 AI 格子滿 120 分鐘就停下（電腦擠時最多多一倍），這支多半跑不完）。AI 用 Bash 前景跑 14 次 `timeout 590 tail -f /dev/null`、每次之後記一行時間

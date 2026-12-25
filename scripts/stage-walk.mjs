@@ -86,8 +86,8 @@ async function ready() {
   const lines = out.split('\n');
   const bad = lines.filter((l) => l.startsWith('沒過') && !l.includes('全部過'));
   if (bad.length) stop(`測試環境還沒好（先 scripts/stage.sh deploy）：\n${bad.join('\n')}`);
-  // status 中途掛掉什麼都沒印時不當成全過：除了過關紀錄那項，其他四項都要印「過」。
-  if (lines.filter((l) => l.startsWith('過')).length < 4) stop(`scripts/stage.sh status 沒印出四項「過」：\n${out}`);
+  // status 中途掛掉什麼都沒印時不當成全過：除了過關紀錄那項，其他五項都要印「過」。
+  if (lines.filter((l) => l.startsWith('過')).length < 5) stop(`scripts/stage.sh status 沒印出五項「過」：\n${out}`);
   return (await readFile(join(HOME, 'deployed'), 'utf8')).trim();
 }
 

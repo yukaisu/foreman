@@ -28,7 +28,7 @@ use foreman::worker::message::{
 };
 use foreman::worker::queue::{AI_GAP, ASK_OLD, CHECK_GAP, CROWDED_GAP, Look, kind_of};
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
-use foreman::worker::watch::{Config, Watcher};
+use foreman::worker::watch::{AiProgram, Config, Watcher};
 use foreman_core::actions::ACTIONS;
 use foreman_core::decide::Status;
 use foreman_core::snapshot::freeze;
@@ -117,6 +117,8 @@ struct Rig {
     clock: FakeClock,
     sys: Sys,
     engine: Engine<Handle, Watcher<Sys>, AppendLog>,
+    /// 現在能用的 Claude Code；清掉就是一個能用的都沒有。
+    claude: AiProgram,
     t: Millis,
 }
 
@@ -144,6 +146,8 @@ fn rig(name: &str) -> Rig {
         pressure: dir.clone(),
         meminfo: dir.join("meminfo"),
     });
+    let claude = AiProgram::new(config.ai_argv.first().cloned());
+    config.ai_program = Some(claude.clone());
     let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     let engine = Engine::new(
         h.clone(),
@@ -174,6 +178,7 @@ fn rig(name: &str) -> Rig {
         clock,
         sys,
         engine,
+        claude,
         t: at(0),
     };
     r.cpu("0.00");
@@ -748,6 +753,32 @@ fn waiting_for_quota_gives_up_the_place_in_line() {
     r.pass(2 * SEC);
     assert_eq!(r.why(ai), Some(Why::QuotaNear));
     assert!(r.raw(check).ends_with("放一件"), "{}", r.raw(check));
+}
+
+/// 沒有能用的 Claude Code、額度快用完、電腦忙三樣同時成立：先寫沒有 Claude Code，不占電腦的隊伍、跑檢查照輪；
+/// 好一樣就換寫下一樣，都好了自己起。
+#[test]
+fn without_a_usable_claude_ai_steps_say_so_first_and_do_not_hold_the_line() {
+    let mut r = rig("no-claude");
+    let running = r.open(&table("a", ""));
+    r.after(SEC);
+    assert!(r.up(running));
+    r.claude.clear();
+    r.cpu("52.00");
+    let resets = r.t + 60 * MIN;
+    r.usage(ME, &[("five_hour", 99, resets)]);
+    let (ai, check) = (r.open(&table("a", "")), r.open(&table("c", "")));
+    r.after(SEC);
+    assert_eq!(r.why(ai), Some(Why::ClaudeUnverified));
+    assert_eq!(r.why(check), Some(Why::Busy));
+    assert!(r.raw(check).ends_with("放一件"), "{}", r.raw(check));
+    r.pass(CROWDED_GAP);
+    assert!(r.up(check), "沒起 AI 的那件擋到跑檢查了");
+    r.claude.set(env!("CARGO_BIN_EXE_foreman").to_string());
+    r.after(SEC);
+    assert_eq!(r.why(ai), Some(Why::QuotaNear));
+    r.pass(resets - r.t);
+    assert!(r.up(ai), "{:?}", r.blocked(ai));
 }
 
 fn say(r: &Rig, job: JobId, text: &str) {
