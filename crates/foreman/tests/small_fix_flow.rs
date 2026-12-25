@@ -1724,7 +1724,16 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     const NEW: &str = "搜尋頁看得到那行說明";
     const MORE: &str = "手機上也看得到";
     const BACK: &str = "計畫少寫一段";
-    let (mut r, job) = general_at("before", true, "high", plain());
+    // 第二次交的草稿跟第一次不同、頭尾帶空白：比的要是最新那份、空白不算動過。
+    const REDO: &str = "匯出兩次，內容一樣";
+    let mut one = plain();
+    let (mut r, job) = general_at("before", true, "high", move |o| {
+        let mut a = one(o);
+        if o.step_name == "plan" && o.entry == 2 {
+            a.criteria = Some(vec![format!("\u{3000}{REDO} ")]);
+        }
+        a
+    });
     r.approve_by_command(job).unwrap();
     r.until_gate(job, "approve-mockup");
     r.say(job, CHAT);
@@ -1757,7 +1766,7 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     r.press(
         job,
         "B71",
-        json!({"items": [CRITERION, LAST], "reason": "換一條"}),
+        json!({"items": [REDO, LAST], "reason": "換一條"}),
     );
     let talk = Reader::open(&r.db).unwrap();
     let talk = talk.mockup_talk(&r.read(job).row, true).unwrap();
@@ -1870,6 +1879,7 @@ fn general_words_count_from_the_plan_without_a_direction_gate() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
     let text = std::fs::read_to_string(dir.join("code-change.toml")).unwrap();
     let text = text.replace("ask = \"confirm_direction\"\n", "");
+    assert!(!text.contains("confirm_direction"), "沒拿掉〔方向對〕");
     for how in ["press", "plan", "low"] {
         let table = freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0;
         let risk = if how == "low" { "low" } else { "high" };
