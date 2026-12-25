@@ -34,7 +34,7 @@ pub const DESKTOP: &[u8] = include_bytes!("desktop.png");
 const P: Actor = Actor::Program;
 
 /// 一般改程式的流程：計畫（交完成條件）→ 核准計畫 → 有標 `hold` 的停下等按開始 → 寫程式 → 逐條審 → 合併。
-pub const FLOW: &str = r#"format = 3
+pub const FLOW: &str = r#"format = 4
 name = "flow"
 title = "改程式"
 
@@ -78,12 +78,14 @@ id = "code"
 kind = "ai"
 prompt = "p/a.md"
 progress = "implement"
+gives = ["pr"]
 
 [[step]]
 id = "review"
 kind = "ai"
 prompt = "p/a.md"
 progress = "review"
+gives = ["review"]
 checks_criteria = true
 on_fail = { back_to = "code", max = 1 }
 

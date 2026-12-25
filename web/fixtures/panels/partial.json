@@ -3,10 +3,11 @@
   "scenario": "partial",
   "jobs": {
     "470": {
-      "summary": {"want":"門市地圖上看得到附近哪裡可以停車。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"門市地圖上看得到附近哪裡可以停車。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -17,10 +18,11 @@
       "denied": null
     },
     "471": {
-      "summary": {"want":"門市頁看得到最近的公車站與走路幾分鐘。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"門市頁看得到最近的公車站與走路幾分鐘。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -31,10 +33,11 @@
       "denied": null
     },
     "418": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": {"text":"# 書目頁的作者連結改成可點\n\n作者名字改成連結，點了到作者頁；兩個作者各自一個連結。\n","sha":"b81c2e04"},
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -45,10 +48,11 @@
       "denied": null
     },
     "412": {
-      "summary": {"want":"搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。","how":["每小時從門市系統抓一次庫存。","搜尋結果每本書標「門市有貨」或「可調貨」。","點下去列出各門市剩幾本，照距離排。"],"not_doing":"不做即時庫存，也不動搜尋結果的排序。","review_note":"另一個 AI 審過兩輪：2 個中度問題（更新頻率的寫法、舊資料留多久）都已改進計畫，沒有剩下的。","outcome":"搜尋「哈利波特」，每本旁邊寫「門市有貨」，點下去看到信義店剩 3 本。","changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。","how":["每小時從門市系統抓一次庫存。","搜尋結果每本書標「門市有貨」或「可調貨」。","點下去列出各門市剩幾本，照距離排。"],"not_doing":"不做即時庫存，也不動搜尋結果的排序。","review_note":"另一個 AI 審過兩輪：2 個中度問題（更新頻率的寫法、舊資料留多久）都已改進計畫，沒有剩下的。","outcome":"搜尋「哈利波特」，每本旁邊寫「門市有貨」，點下去看到信義店剩 3 本。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": {"text":"# 搜尋結果加上庫存\n\n## 目的\n搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。\n\n## 怎麼做\n1. 每小時從門市系統抓一次庫存，存成一張「書號 × 門市」的表。\n2. 搜尋結果每本書標「門市有貨」或「可調貨」。\n3. 點下去列出各門市剩幾本，照距離排。\n\n## 不做\n- 不做即時庫存：門市系統一小時才更新一次。\n- 不動搜尋結果的排序。\n\n## 怎麼知道做對了\n- 抓下來的庫存跟門市系統對 20 本，數字一樣。\n- 搜尋結果頁的載入時間不多於現在 0.1 秒。\n\n## 改哪些檔\n| 檔案 | 改什麼 | 大約幾行 |\n|---|---|---|\n| `search/stock_sync.py` | 新檔：每小時從門市系統抓庫存，寫進 `stock_by_store` 表 | 120 |\n| `search/results.py` | 每本書查 `stock_by_store`，有貨標「門市有貨」，沒有但別店有標「可調貨」 | 40 |\n| `web/book_card.vue` | 書卡右下角加一塊庫存標示，點了展開各門市剩幾本 | 60 |\n\n## 排程\n```\n# 每小時第 5 分跑一次\n5 * * * * python -m search.stock_sync --stores all | tee -a sync.log\n```\n\n## 參考\n門市系統的說明在 [庫存 API](https://example.com/stock-api)，原始網址 https://example.com/stock-api?v=2 ；畫面草圖 ![草圖](https://example.com/sketch.png)。\n測試資料裡有一筆書名是 <script>alert(1)</script>，要照原字顯示。\n","sha":"9f2c41d0"},
-      "review": {"text":"審查第 1 輪（另一個 AI）\n- 中度：門市系統一小時更新一次，計畫寫「即時」的地方要改。→ 已改。\n- 中度：庫存表沒寫舊資料留多久。→ 已補：只留最新一份。\n- 輕度：「可調貨」的意思要寫清楚。→ 已補。\n\n審查第 2 輪\n- 沒有剩下的問題。\n","sha":"a01b77e3"},
+      "review": {"of":"plan","text":"審查第 1 輪（另一個 AI）\n- 中度：門市系統一小時更新一次，計畫寫「即時」的地方要改。→ 已改。\n- 中度：庫存表沒寫舊資料留多久。→ 已補：只留最新一份。\n- 輕度：「可調貨」的意思要寫清楚。→ 已補。\n\n審查第 2 輪\n- 沒有剩下的問題。\n","sha":"a01b77e3"},
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -59,10 +63,11 @@
       "denied": null
     },
     "440": {
-      "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": null,
       "review": null,
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
@@ -73,10 +78,11 @@
       "denied": null
     },
     "405": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "direction": null,
       "plan": {"text":"# 書目頁圖片延遲載入\n\n書目頁的圖片捲到才載入。\n","sha":"40540540"},
-      "review": {"text":"審查第 1 輪：沒有問題。\n","sha":"40540541"},
+      "review": {"of":"plan","text":"審查第 1 輪：沒有問題。\n","sha":"40540541"},
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,

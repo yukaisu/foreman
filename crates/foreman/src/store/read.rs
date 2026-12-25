@@ -890,6 +890,26 @@ impl Reader {
                 })
             })?
             .collect::<Result<_, _>>()?;
+        let deleted = self.deleted_tests(job)?;
+        let ai_text = self
+            .conn
+            .query_row(
+                "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'pr' ORDER BY run DESC LIMIT 1",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(PrBodyFacts {
+            changed_lines: None,
+            checks,
+            deleted,
+            ai_text,
+        })
+    }
+
+    /// 每一次 AI 說刪掉的測試（測試名, 理由），照執行編號；同一個測試說過幾次就有幾筆。
+    /// 有黑話、還沒查用詞的也給：藏起來畫面會變成「它沒有說刪了哪個」。
+    pub fn deleted_tests(&self, job: JobId) -> Result<Vec<(String, String)>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT value FROM lines WHERE job_id = ?1 AND name = 'deleted_tests' ORDER BY run",
         )?;
@@ -909,20 +929,7 @@ impl Reader {
                 deleted.push((get("test"), get("why")));
             }
         }
-        let ai_text = self
-            .conn
-            .query_row(
-                "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'pr' ORDER BY run DESC LIMIT 1",
-                [job],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(PrBodyFacts {
-            changed_lines: None,
-            checks,
-            deleted,
-            ai_text,
-        })
+        Ok(deleted)
     }
 
     /// 一件工作每次執行的每一列，照編號排。沒有這件工作回空的。

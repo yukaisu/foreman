@@ -816,7 +816,8 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `summary` | 物件 | 摘要分頁要的、首頁那包沒有的句子，見「面板的摘要」 |
 | `direction` | 物件或 null | 方向全文 `{text, sha}`：AI 動手前寫的整份方向，〔方向對…〕〔開始〕（B57）與〔改方向〕（B58）核對的就是這一份的 `sha`；還沒寫、或舊工作沒有是 null |
 | `plan` | 物件或 null | 計畫全文 `{text, sha}`：`text` 原文、`sha` 那一版的指紋 |
-| `review` | 物件或 null | 審查全文 `{text, sha}` |
+| `review` | 物件或 null | 審查全文 `{of, text, sha}`：`of` 審的是哪一種：`plan` 審計畫、`code` 審程式。走過審程式之後只給審程式那份；審程式那格跳過、或認不出是哪一格交的是 null，不拿審計畫那份頂 |
+| `facts` | 物件或 null | 合併卡「控制程式量到的」那一塊 `{changed_lines, review, returned, defaulted}`，裡面沒有 AI 寫的句子（`defaulted` 的題目原文除外）；步驟表或歷史讀不出來是 null。`changed_lines` 改了幾行（整數或 null＝還沒算過）；`review` 審程式審到哪 `{times, last, stale}`，步驟表沒有會改程式的格子是 null：`times` 交回過或不過幾次，`last` 最後一次是 `passed` 過、`failed` 不過或 null 還沒審過，`stale` 真假＝最後一次改完之後還沒審過；`returned` 退回寫程式那格幾次 `[{by, n}]`，照第一次出現的先後，`by` 是 `you` 你退回的、`retry` 停下後你按重試、其他是哪一步退的（步驟表裡的名字）；`defaulted` 你沒回、照預設做的題 `[{q, a}]`，`a` 是選的那個選項的字 |
 | `mockup` | 物件或 null | 示意圖 `{n, images}`：`n` 第幾版，`images` 每張 `{name, url, w, h}`（`url` 見下面「圖的網址」） |
 | `shots` | 物件或 null | 改完的畫面，形狀跟 `mockup` 一樣。檔名有 `phone`（不分大小寫）的是手機寬度，其他是桌機寬度，兩種都有。最新那一版程式沒改到畫面、或還沒拍過是 null |
 | `outputs` | 物件或 null | 產出資料夾 `{dir, files}`：`dir` 資料夾路徑原文，`files` 每個檔 `{name, kind, size, rows, modified_at}`；`kind` 是 `text`、`table`、`image`、`other`，`size` 位元組數，`rows` 表格有幾列資料（不算第一列表頭；不是表格、或檔太大沒數是 null），`modified_at` 時間 |
@@ -841,10 +842,10 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `want` | 字串或 null | 你要的：方向確認時 AI 讀到的需求；核准計畫時 `intended` 還是 null，畫面拿它當「原本想做」 |
 | `how` | 陣列或 null | 怎麼做（或打算怎麼做），一步一個字串 |
 | `not_doing` | 字串或 null | 不做什麼 |
-| `review_note` | 字串或 null | 審查一句：審了幾輪、還剩什麼 |
+| `review_note` | 字串或 null | 審查一句：審了幾輪、還剩什麼；跟面板 `review` 那份全文同一次交的，那份是 null 時這句也是 null |
 | `outcome` | 字串或 null | 做完你會看到什麼 |
 | `changes` | 字串或 null | 改了什麼（合併前） |
-| `checks` | 字串或 null | 檢查跑了什麼、結果（合併前） |
+| `deleted` | 陣列 | 寫程式的 AI 說刪掉的測試 `[{test, why}]`，同一個測試只留最後一次說的；沒說過是空陣列 |
 | `take` | 字串或 null | 初步看法全文 |
 | `report` | 字串或 null | 回報全文 |
 | `cancelled` | 陣列或 null | 被取消的子工作 `[{id, title, at, by, reason}]`：`by` 是 `you` 你放棄的或 `ai` 失敗後停掉的，`reason` 原因原文 |

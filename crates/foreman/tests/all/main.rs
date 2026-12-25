@@ -166,6 +166,8 @@ mod load;
 mod local_repo;
 #[path = "../local_update.rs"]
 mod local_update;
+#[path = "../merge_facts.rs"]
+mod merge_facts;
 #[path = "../merge_on_web.rs"]
 mod merge_on_web;
 #[path = "../needs_you_format.rs"]

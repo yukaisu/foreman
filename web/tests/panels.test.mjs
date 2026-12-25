@@ -33,7 +33,7 @@ const DENIED_LAYERS = codesIn(PANEL.find((r) => r.name === 'denied').mean.split(
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 12);
+  assert.equal(PANEL.length, 13);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -78,7 +78,22 @@ function checkPanel(p, where) {
     keysAre(p.summary.scope, ['gate', 'why', 'at', 'fetch'], `${where}.summary.scope`);
     assert.ok(isStr(p.summary.scope.gate) && ['why', 'at', 'fetch'].every((k) => p.summary.scope[k] === null || isStr(p.summary.scope[k])), `${where} scope 的型別`);
   }
-  for (const k of ['direction', 'plan', 'review']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
+  for (const k of ['direction', 'plan']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
+  if (p.review) { keysAre(p.review, ['of', 'text', 'sha'], `${where}.review`); assert.ok(['plan', 'code'].includes(p.review.of) && isStr(p.review.text) && isStr(p.review.sha), `${where}.review`); }
+  for (const x of p.summary.deleted) { keysAre(x, ['test', 'why'], `${where}.summary.deleted`); assert.ok(isStr(x.test) && isStr(x.why), `${where} deleted 的型別`); }
+  if (p.facts) {
+    const f = p.facts;
+    keysAre(f, ['changed_lines', 'review', 'returned', 'defaulted'], `${where}.facts`);
+    assert.ok(f.changed_lines === null || isInt(f.changed_lines), `${where} facts.changed_lines`);
+    if (f.review) {
+      keysAre(f.review, ['times', 'last', 'stale'], `${where}.facts.review`);
+      assert.ok(isInt(f.review.times) && typeof f.review.stale === 'boolean', `${where} facts.review 的型別`);
+      assert.equal(f.review.last === null, f.review.times === 0, `${where}：一次都沒審過才沒有最後結果`);
+      assert.ok([null, 'passed', 'failed'].includes(f.review.last), `${where} facts.review.last`);
+    }
+    for (const x of f.returned) { keysAre(x, ['by', 'n'], `${where}.facts.returned`); assert.ok(isStr(x.by) && x.by && isInt(x.n) && x.n > 0, `${where} returned 的型別`); }
+    for (const x of f.defaulted) { keysAre(x, ['q', 'a'], `${where}.facts.defaulted`); assert.ok(isStr(x.q) && isStr(x.a), `${where} defaulted 的型別`); }
+  }
   for (const k of ['mockup', 'shots']) if (p[k]) {
     keysAre(p[k], ['n', 'images'], `${where}.${k}`);
     assert.ok(isInt(p[k].n) && p[k].images.length > 0, `${where}.${k}`);

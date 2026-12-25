@@ -1,0 +1,166 @@
+//! 合併卡「控制程式量到的」那一塊，與面板要放哪一份審查。算在這裡，網頁後端只轉成 JSON。
+//!
+//! 量到的那一塊（`merge_facts`）只讀工作資料、`runs`、`history`、`questions`，不讀 `lines`、`texts`：那兩張表是 AI 寫的句子，
+//! 使用者就是要分得出哪幾行不是 AI 說的（`tests/merge_facts.rs` 清空那兩張表再組一次，要一字不變）。
+//! 唯一的例外是題目原文與選項的字（`defaulted`）：題是 AI 問的，但「你沒回、照預設做了」是控制程式做的。
+
+use super::apply::grant::{changes_code, code_reviewed};
+use super::read::Reader;
+use super::said::{SaidOption, TextRow, Visit, visit_note};
+use super::{JobRow, StoreError};
+use foreman_core::decide::Note;
+use foreman_core::table::{Table, Value};
+use std::collections::BTreeMap;
+
+/// 歷史走一遍記下的：走過的每個格子、退回寫程式那格各幾次。`Reader::merge_facts` 與 `Reader::review_shown` 共用一份。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Walked {
+    visits: BTreeMap<String, Visit>,
+    returned: Vec<(ReturnedBy, u32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeFacts {
+    /// 改了幾行；收回改動那格還沒算過是空的。
+    pub changed_lines: Option<i64>,
+    /// 步驟表裡沒有會改程式的格子是空的。
+    pub review: Option<Reviewed>,
+    /// 退回寫程式那格幾次，照第一次出現的先後。
+    pub returned: Vec<(ReturnedBy, u32)>,
+    /// 你沒回、到期照預設做的題：（題目, 選的那個選項的字）。
+    pub defaulted: Vec<(String, String)>,
+}
+
+/// 審程式審到哪了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reviewed {
+    /// 交回過或不過幾次。
+    pub times: u32,
+    /// 最後那次過了沒；一次都沒有是空的。
+    pub last: Option<bool>,
+    /// 最後一次改完之後還沒有審過（最後一次改晚於最後一次交回，過不過都算）；一次都沒審過是假的，看 `times`。
+    pub stale: bool,
+}
+
+/// 誰退回寫程式那格的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReturnedBy {
+    /// 你在關卡退回、或按〔送回去修〕。
+    You,
+    /// 停下之後你按〔重試〕，從寫程式那格重來。
+    Retry,
+    /// 程式照表退的：哪一格（步驟表裡給人看的名字）。
+    Step(String),
+}
+
+/// 面板要放的那份審查。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewShown<'a> {
+    /// 審的是程式（`true`）還是計畫。
+    pub of_code: bool,
+    pub text: &'a TextRow,
+}
+
+impl Reader {
+    /// 歷史只走這一次，照當時那份步驟表認格子（換過版也對）。
+    pub fn walked(&self, row: &JobRow) -> Result<Walked, StoreError> {
+        let mut out = Walked::default();
+        self.each_note(row, |table, h| {
+            visit_note(&mut out.visits, table, h);
+            let (by, to) = match &h.note {
+                Note::WentBack { step, to, .. } => {
+                    let name = table.steps.get(*step).map_or("", |s| s.shown_name());
+                    (ReturnedBy::Step(name.to_string()), *to)
+                }
+                Note::Rejected { to: Some(to), .. } => (ReturnedBy::You, *to),
+                // 重做原格的不算退回：那格自己沒做完。
+                Note::Retried { step, to } if to != step => (ReturnedBy::Retry, *to),
+                _ => return,
+            };
+            if !changes_code(table).contains(&to) {
+                return;
+            }
+            match out.returned.iter_mut().find(|(b, _)| *b == by) {
+                Some((_, n)) => *n += 1,
+                None => out.returned.push((by, 1)),
+            }
+        })?;
+        Ok(out)
+    }
+
+    pub fn merge_facts(
+        &self,
+        row: &JobRow,
+        table: &Table,
+        walked: &Walked,
+    ) -> Result<MergeFacts, StoreError> {
+        let review = if changes_code(table).is_empty() {
+            None
+        } else {
+            let r = code_reviewed(&self.conn, row.id, table)?;
+            Some(Reviewed {
+                times: r.times,
+                last: r.last,
+                stale: r.stale,
+            })
+        };
+        Ok(MergeFacts {
+            changed_lines: match row.job.facts.get("changed_lines") {
+                Some(Value::Int(n)) => Some(*n),
+                _ => None,
+            },
+            review,
+            returned: walked.returned.clone(),
+            defaulted: self.defaulted(row)?,
+        })
+    }
+
+    fn defaulted(&self, row: &JobRow) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT question, answer, coalesce(options, '[]') FROM questions \
+             WHERE job_id = ?1 AND answered_as = 'default' ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([row.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<(String, String, String)>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(q, key, options)| {
+                // 選項讀不懂時用存的代號：少一題比字難懂更糟。
+                let options: Vec<SaidOption> = serde_json::from_str(&options).unwrap_or_default();
+                let picked = options.into_iter().find(|o| o.key == key).map(|o| o.text);
+                (q, picked.unwrap_or(key))
+            })
+            .collect())
+    }
+}
+
+impl Walked {
+    /// 進過 `step` 那格幾次。
+    pub fn times_in(&self, step: &str) -> usize {
+        self.visits.get(step).map_or(0, |v| v.runs.len())
+    }
+
+    /// 能給人看的審查（`texts`）是審程式還是審計畫的那份；該放審程式的卻沒有時不給，不拿審計畫那份頂。
+    ///
+    /// 看它是哪一格交的：第一個會改程式的格子之後的是審程式。審程式那格最後一次走到時跳過了、
+    /// 走過審程式卻只剩審計畫那份、交的那格在現在的表裡找不到（換版改名），都不給：寧可少一個分頁也不標錯。
+    pub fn review_shown<'a>(&self, table: &Table, texts: &'a [TextRow]) -> Option<ReviewShown<'a>> {
+        let text = texts.iter().find(|t| t.kind == "review")?;
+        let run = u64::try_from(text.run).ok()?;
+        let (id, owner) =
+            (self.visits.iter()).find(|(_, v)| v.runs.iter().any(|(r, _)| *r == run))?;
+        let at = table.steps.iter().position(|s| s.id == *id)?;
+        let first = changes_code(table).first().copied().unwrap_or(usize::MAX);
+        let of_code = at > first;
+        let been_to_code_review = || {
+            super::apply::grant::reviews_code(table)
+                .into_iter()
+                .any(|s| self.visits.contains_key(&table.steps[s].id))
+        };
+        if owner.skipped.is_some() || (!of_code && been_to_code_review()) {
+            return None;
+        }
+        Some(ReviewShown { of_code, text })
+    }
+}

@@ -278,40 +278,12 @@ impl Reader {
     /// 這件工作走過的每個格子，照名字。從歷史走一遍，遇到換版就換表；讀不回來的舊版那幾段認不出名字，略過。
     pub fn visits(&self, row: &JobRow) -> Result<BTreeMap<String, Visit>, StoreError> {
         let mut out: BTreeMap<String, Visit> = BTreeMap::new();
-        self.each_note(row, |table, h| {
-            let (Note::Entered { step, .. } | Note::Skipped { step, .. }) = &h.note else {
-                return;
-            };
-            let Some(s) = table.steps.get(*step) else {
-                return;
-            };
-            let visit = out.entry(s.id.clone()).or_default();
-            match &h.note {
-                Note::Entered { run, entry, .. } => {
-                    visit.runs.push((*run, *entry));
-                    visit.skipped = None;
-                }
-                Note::Skipped { why, .. } => {
-                    visit.skipped = Some(match why {
-                        Skip::NoChildren => "沒有要開的子工作".to_string(),
-                        Skip::ApprovedBefore => "先前核准過，不再問".to_string(),
-                        Skip::ByYou => "你按了跳過".to_string(),
-                        // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
-                        Skip::CondFalse { fact } => (s.when.iter())
-                            .filter(|c| c.fact == *fact)
-                            .map(|c| c.unmet())
-                            .collect::<Vec<_>>()
-                            .join("，或 "),
-                    });
-                }
-                _ => {}
-            }
-        })?;
+        self.each_note(row, |table, h| visit_note(&mut out, table, h))?;
         Ok(out)
     }
 
     /// 歷史從頭走一遍，每一筆連同當時那份步驟表交給 `f`；換版那筆換表。讀不回來的舊版那幾段認不出格子，略過。
-    fn each_note(
+    pub(super) fn each_note(
         &self,
         row: &JobRow,
         mut f: impl FnMut(&Table, &HistoryRow),
@@ -584,6 +556,37 @@ impl Reader {
             Some(text) => serde_json::from_str(&text).map_err(json_error)?,
         };
         Ok(images.into_iter().map(|i| i.name).collect())
+    }
+}
+
+/// 歷史的一筆記進「走過的每個格子」（`Reader::visits`、`Reader::walked` 共用）。
+pub(super) fn visit_note(out: &mut BTreeMap<String, Visit>, table: &Table, h: &HistoryRow) {
+    let (Note::Entered { step, .. } | Note::Skipped { step, .. }) = &h.note else {
+        return;
+    };
+    let Some(s) = table.steps.get(*step) else {
+        return;
+    };
+    let visit = out.entry(s.id.clone()).or_default();
+    match &h.note {
+        Note::Entered { run, entry, .. } => {
+            visit.runs.push((*run, *entry));
+            visit.skipped = None;
+        }
+        Note::Skipped { why, .. } => {
+            visit.skipped = Some(match why {
+                Skip::NoChildren => "沒有要開的子工作".to_string(),
+                Skip::ApprovedBefore => "先前核准過，不再問".to_string(),
+                Skip::ByYou => "你按了跳過".to_string(),
+                // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
+                Skip::CondFalse { fact } => (s.when.iter())
+                    .filter(|c| c.fact == *fact)
+                    .map(|c| c.unmet())
+                    .collect::<Vec<_>>()
+                    .join("，或 "),
+            });
+        }
+        _ => {}
     }
 }
 

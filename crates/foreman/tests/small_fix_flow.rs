@@ -265,10 +265,29 @@ impl Rig {
 
     /// 面板摘要的 `scope`。
     fn scope(&self, job: JobId) -> Value {
+        self.panel(job)["summary"]["scope"].clone()
+    }
+
+    fn panel(&self, job: JobId) -> Value {
         let reader = Reader::open(&self.db).unwrap();
         let got = data::panel(&reader, Ask::Job(job), cmd_job::now());
-        let got = got.unwrap_or_else(|_| panic!("面板讀不出來"));
-        got["panel"]["summary"]["scope"].clone()
+        got.unwrap_or_else(|_| panic!("面板讀不出來"))["panel"].clone()
+    }
+
+    /// 停在合併時，合併卡「控制程式量到的」固定那幾列都有值，審查是審程式的那份。
+    fn measured(&self, job: JobId, lines: i64) {
+        let p = self.panel(job);
+        let want = json!({
+            "changed_lines": lines, "review": {"times": 1, "last": "passed", "stale": false},
+            "returned": [], "defaulted": [],
+        });
+        assert_eq!(p["facts"], want);
+        assert_eq!(p["tests"]["total"], 1);
+        assert_eq!(p["review"]["of"], "code");
+        assert_eq!(
+            p["summary"]["review_note"],
+            "code-review第 1 次寫的review_note"
+        );
     }
 
     /// 網頁上這顆按不按得動。
@@ -369,6 +388,7 @@ fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
         );
     }
     assert_eq!(r.times("plan"), 0);
+    r.measured(job, 1);
     r.press(job, "B24", Value::Null);
     assert_eq!(r.stop(job), None, "沒有剩下的事要自己結束");
     assert!(!r.site.control(job).exists(), "資料夾沒收");
@@ -728,6 +748,9 @@ fn the_general_table_stops_at_the_merge_when_a_check_file_changed() {
         let said = if stops { file } else { "" };
         let facts = r.read(job).row.job.facts;
         assert_eq!(facts["guarded"], Fact::Str(said.to_string()), "{name}");
+        if name == "ci" {
+            r.measured(job, 1);
+        }
         assert_eq!(r.times("code-review"), 1, "{name}");
         assert_eq!(r.merged(), usize::from(!stops), "{name}");
     }

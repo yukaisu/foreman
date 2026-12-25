@@ -354,7 +354,7 @@ fn each_panel_has_the_sentences_it_needs() {
             "/job/delivered",
             "/job/pr/url",
             "/panel/summary/changes",
-            "/panel/summary/checks",
+            "/panel/facts/review/times",
             "/panel/criteria/items/1/evidence",
             "/panel/tests/skipped",
         ],
@@ -957,8 +957,8 @@ fn each_picking_rule_holds() {
 #[test]
 fn line_labels_follow_the_shared_list() {
     let mut names: Vec<&str> = data::LABELS.iter().map(|(n, _)| *n).collect();
-    // 畫面沒有要這三句：刪掉的測試寫進 PR；「要不要先畫示意圖」只決定停不停示意圖那關；「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`）。
-    names.extend(["deleted_tests", "look_first", "mockup_first"]);
+    // 不從這份清單給的：刪掉的測試另外讀（面板 `summary.deleted`）；「檢查」那句合併卡改放程式量的；「要不要先畫示意圖」只決定停不停示意圖那關；「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`）。
+    names.extend(["checks", "deleted_tests", "look_first", "mockup_first"]);
     let mut want = foreman_core::said::LINE_NAMES.to_vec();
     names.sort();
     want.sort();

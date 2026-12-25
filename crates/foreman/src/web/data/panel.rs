@@ -4,6 +4,7 @@ use super::Miss;
 use super::extra::{Extra, Image};
 use crate::cmd_job::text::plain;
 use crate::engine::program::workspace::collect::{SCOPE_NOTE, UI_CHANGED};
+use crate::store::facts::{MergeFacts, ReturnedBy};
 use crate::store::risk;
 use crate::store::snap::{Side, Snap};
 use crate::store::{By, JobId, Read, Readable, StoreError};
@@ -29,6 +30,9 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         let t = texts.iter().find(|t| t.kind == kind)?;
         Some(json!({"text": t.body, "sha": t.sha}))
     };
+    let walked = s.walked(&r)?;
+    let review =
+        (r.table.as_ref().zip(walked.as_ref())).and_then(|(t, w)| w.review_shown(t, &texts));
     let pictures = |(n, images): &(i64, Vec<Image>)| {
         let images: Vec<Value> = images
             .iter()
@@ -44,10 +48,13 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
     let on_screen = r.row.job.facts.get(UI_CHANGED) == Some(&Fact::Bool(true));
     let shots = extra.shots.as_ref().filter(|_| on_screen).map(pictures);
     let panel = json!({
-        "summary": summary(&r, &side, &extra),
+        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), s.deleted_tests(id)?),
         "direction": text("direction"),
         "plan": text("plan"),
-        "review": text("review"),
+        "review": review.map(|v| json!({
+            "of": if v.of_code { "code" } else { "plan" }, "text": v.text.body, "sha": v.text.sha,
+        })),
+        "facts": s.merge_facts(&r, walked.as_ref())?.map(|f| facts(&f)),
         "mockup": extra.mockup.as_ref().map(pictures),
         "shots": shots,
         "outputs": null,
@@ -59,6 +66,30 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         "denied": denied(s, id)?,
     });
     Ok(Ok((panel, side.output_dir)))
+}
+
+/// 合併卡「控制程式量到的」那一塊（格式說明「面板的欄位」`facts`）。不收 `Extra`：那裡面是 AI 寫的句子。
+fn facts(f: &MergeFacts) -> Value {
+    let returned: Vec<Value> = (f.returned.iter())
+        .map(|(by, n)| {
+            let by = match by {
+                ReturnedBy::You => "you",
+                ReturnedBy::Retry => "retry",
+                ReturnedBy::Step(name) => name,
+            };
+            json!({"by": by, "n": n})
+        })
+        .collect();
+    let defaulted: Vec<Value> = (f.defaulted.iter())
+        .map(|(q, a)| json!({"q": q, "a": a}))
+        .collect();
+    let last = |passed| if passed { "passed" } else { "failed" };
+    json!({
+        "changed_lines": f.changed_lines,
+        "review": f.review.map(|r| json!({"times": r.times, "last": r.last.map(last), "stale": r.stale})),
+        "returned": returned,
+        "defaulted": defaulted,
+    })
 }
 
 /// `{who, at, text, read, settled}`：`read` 你說的那句 AI 讀到了才是 true，AI 說的一律 true；`settled` 是你說這句不用了（格式說明「面板的欄位」`chat`）。
@@ -130,7 +161,27 @@ fn scope(r: &Readable) -> Value {
     json!({"gate": gate, "why": lines.next(), "at": lines.next(), "fetch": lines.next()})
 }
 
-fn summary(r: &Readable, side: &Side, extra: &Extra) -> Value {
+/// `review_run` 是面板放的那份審查是第幾次執行交的，`deleted` 是 AI 說刪掉的測試（舊的在前）。
+fn summary(
+    r: &Readable,
+    side: &Side,
+    extra: &Extra,
+    review_run: Option<i64>,
+    mut deleted: Vec<(String, String)>,
+) -> Value {
+    // 跟全文同一次交的才給：不然審程式的全文旁邊寫的是審計畫那一句。
+    let note_run = (side.lines.iter())
+        .find(|l| l.name == "review_note")
+        .map(|l| l.run);
+    let review_note = (extra.said("review_note")).filter(|_| note_run == review_run);
+    // 同一個測試說過好幾次的，只留最後一次說的理由。
+    let mut seen = std::collections::BTreeSet::new();
+    deleted.reverse();
+    deleted.retain(|(test, _)| seen.insert(test.clone()));
+    deleted.reverse();
+    let deleted: Vec<Value> = (deleted.iter())
+        .map(|(test, why)| json!({"test": test, "why": why}))
+        .collect();
     let cancelled: Vec<Value> = side
         .children
         .iter()
@@ -151,10 +202,10 @@ fn summary(r: &Readable, side: &Side, extra: &Extra) -> Value {
         "want": extra.said("want"),
         "how": extra.how,
         "not_doing": extra.said("not_doing"),
-        "review_note": extra.said("review_note"),
+        "review_note": review_note,
         "outcome": extra.said("outcome"),
         "changes": extra.said("changes"),
-        "checks": extra.said("checks"),
+        "deleted": deleted,
         // 初步看法、回報這兩樣還沒有來源；合併後本機沒更新寫在頁頂的提醒（`local_repo/`），不放這裡。
         "take": null,
         "report": null,

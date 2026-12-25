@@ -5,6 +5,7 @@
 //! 表的意思見 `migrations/015_stage_four.sql` 的註解。
 
 use super::chat::{ChatLine, UNSENT};
+use super::facts::{MergeFacts, Walked};
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
 use super::risk::{self, RiskSet};
 use super::said::{LineRow, TextRow};
@@ -322,6 +323,30 @@ impl<'a> Snap<'a> {
             .texts_shown(&[id])?
             .remove(&id)
             .unwrap_or_default())
+    }
+
+    /// 歷史走一遍記下的（`merge_facts` 與挑哪一份審查共用）；歷史讀不回來是 `None`：面板照開，只空這兩格。
+    pub fn walked(&self, r: &Readable) -> Result<Option<Walked>, StoreError> {
+        match self.reader.walked(&r.row) {
+            Err(StoreError::BadState { .. }) => Ok(None),
+            other => other.map(Some),
+        }
+    }
+
+    /// 合併卡「控制程式量到的」那一塊；步驟表讀不出來是 `None`。
+    pub fn merge_facts(
+        &self,
+        r: &Readable,
+        walked: Option<&Walked>,
+    ) -> Result<Option<MergeFacts>, StoreError> {
+        (r.table.as_ref().zip(walked))
+            .map(|(t, w)| self.reader.merge_facts(&r.row, t, w))
+            .transpose()
+    }
+
+    /// AI 說刪掉的測試（測試名, 理由），照說的先後。
+    pub fn deleted_tests(&self, id: JobId) -> Result<Vec<(String, String)>, StoreError> {
+        self.reader.deleted_tests(id)
     }
 
     /// 一件工作的整段對話（你說的與 AI 說的），照寫入先後。
