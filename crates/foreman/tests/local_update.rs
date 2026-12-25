@@ -551,7 +551,8 @@ fn odd_names_and_tokens() {
 /// 認出「上次做到一半」靠的三個跡象各自單獨出現：只換了一個既有的檔、只留下鎖檔、只寫進一個改了名的檔。
 #[test]
 fn each_trace_of_a_half_done_update_is_enough() {
-    let traces: [(&str, fn(&Site)); 3] = [
+    type Leave = fn(&Site);
+    let traces: [(&str, Leave); 3] = [
         ("changed", |s| write(s, "src/lib.rs", "pub fn b() {}\n")),
         ("lock", |s| write(s, ".git/index.lock", "")),
         ("renamed", |s| {
