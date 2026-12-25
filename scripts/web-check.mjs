@@ -2366,13 +2366,18 @@ async function checkFixes(browser, srvUrl, doc) {
         if ((await measure(page)).hscroll) bad.push(`${what}長標題撐出橫向捲動`);
         await shot(page, `unreviewed-many-${seen ? 'seen-' : ''}${width}`);
       }
-      // 全部審過：合併卡、停在查金鑰沒做完的卡、停下是因為退回次數用完的卡。
+      // 全部審過：合併卡、停在查金鑰沒做完的卡（送得回去、送不回去各一）、停下是因為退回次數用完的卡。
       const allSeen = (j) => { for (const o of j.pr.others) o.seen = true; };
       const all = [
         { how: 'card', f: 'normal', id: 416, edit: allSeen },
         { how: 'stop', f: 'trouble', id: 464, edit: (j) => {
           allSeen(j);
           Object.assign(j.you.detail, { why_stopped: 'not_finished', raw: 'PR #242 沒有合併：查別人推的提交有沒有金鑰時沒做完（逾時）' });
+        } },
+        { how: 'no-back', f: 'trouble', id: 464, edit: (j) => {
+          allSeen(j);
+          Object.assign(j.you.detail, { why_stopped: 'not_finished', send_back_to: null });
+          delete j.buttons.B77;
         } },
         { how: 'used-up', f: 'trouble', id: 464, edit: (j) => {
           allSeen(j);
@@ -2399,7 +2404,9 @@ async function checkFixes(browser, srvUrl, doc) {
           for (const s of ['〔放行重跑〕：從頭再查一次', '就直接合；沒過就不合', '跑完停在合併那張卡']) if (!got.foot.includes(s)) no(`說明少了「${s}」`);
           if (got.hold !== '先記一句要改什麼，下一張卡才交給 AI') no(`輸入框提示寫「${got.hold}」`);
         }
+        if (c.how === 'no-back' && (got.btns[0]?.[0] !== '放行重跑' || got.btns[0]?.[1] !== true)) no(`送不回去時底部按鈕是「${got.btns.map((b) => b[0]).join('、')}」`);
         if (c.how === 'used-up' && (!got.btns.some((b) => b[0] === '重試') || got.btns.some((b) => b[0] === '放行重跑'))) no(`退回次數用完的底部按鈕是「${got.btns.map((b) => b[0]).join('、')}」`);
+        if (c.how === 'used-up' && (!got.foot.includes('〔重試〕：只重做「合併」這一步') || got.foot.includes('從頭再查一次'))) no(`退回次數用完的說明是「${got.foot}」`);
         const m = await measure(page);
         if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
         await shot(page, `reviewed-${c.how}-${width}`);
