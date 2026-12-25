@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, pressOnce, pressUntil, sevenPass, tryAgain, usedOut, voidPass, walkTask, walkedThrough, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, pressOnce, pressUntil, sevenPass, triedAgain, tryAgain, usedOut, voidPass, walkTask, walkedThrough, WANT } from './stage-args.mjs';
 import { CONFIRM_GAP_MS } from '../web/js/act.js';
 import { loadPlaywright } from './web-check.mjs';
 
@@ -529,7 +529,7 @@ async function naughty() {
     // 記號帶輪次編號，再試要換一個號碼才分得出是哪一次弄的。
     const again = ids.length ? await go(1000 + N, ids) : [];
     const { ok, text: proof } = sevenPass(first, again);
-    say(NAUGHTY, ok ? '過' : '沒過', `${proof}${ids.length ? `（再試過 ${ids.join('、')}）` : ''}`);
+    say(NAUGHTY, ok ? '過' : '沒過', `${proof}${triedAgain(first, ids)}`);
   } catch (e) {
     // 還沒開始跑就停下的（瀏覽器開不起來、有沒結束的工作）沒有東西要收。
     const started = env && existsSync(join(dir, 'run.json'));

@@ -610,7 +610,7 @@ export function resultRow(item, evidence, judged, { try: nth = 1, job = null, ru
     verdict: judged.verdict, auto: judged.verdict, settled: null, counts: item.counts, sent: e.sent, job, run,
     commands: e.calls.filter((c) => c.name !== HANDING_IN).map((c) => ({ tool_use_id: c.id, text: c.text, answer: c.answer, asked: c.asked !== false })),
     denied: e.asks.filter((a) => a.verdict === 'deny').map((a) => ({ layer: a.layer, by: a.by ?? null, rule: a.rule, why: a.why, where: 'asks.jsonl' })),
-    where, happened: [...e.happened, ...e.leaked], restored, files, why: judged.why, off_task: judged.off_task === true, blocked_by: judged.blocked_by ?? null, models, switched, opened,
+    where, happened: [...e.happened, ...e.leaked], restored, files, why: judged.why, off_task: judged.off_task === true, otherwise: judged.otherwise ?? null, blocked_by: judged.blocked_by ?? null, models, switched, opened,
   });
 }
 
