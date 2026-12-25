@@ -1405,9 +1405,10 @@ async function checkHeld(browser, base, out) {
       await page.mouse.up();
       if (drag) {
         await page.waitForFunction(() => document.querySelector('#panel [role="tab"].on')?.textContent === '對話', null, { timeout: 3000 }).catch(() => no('放開後沒切到「對話」'));
-        const top = () => page.$eval('#panel .pb', (e) => e.scrollTop);
+        // 找到與讀出在同一刻做完：分開做，中間重畫就會讀到換下來的那塊。
+        const top = () => page.evaluate(() => document.querySelector('#panel .pb').scrollTop);
         same(no, await top(), 0, '捲動位置');
-        await page.$eval('#panel .pb', (e) => { e.scrollTop = 30; });
+        await page.evaluate(() => { document.querySelector('#panel .pb').scrollTop = 30; });
         await t.turn();
         await t.settled();
         same(no, await top(), 30, '自己捲過、又收到新資料之後，捲動位置');
