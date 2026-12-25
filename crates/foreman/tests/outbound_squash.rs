@@ -11,7 +11,7 @@ mod workspace_common;
 
 use foreman::engine::program::message::PrSaid;
 use foreman::engine::program::message::ProgramOutcome;
-use foreman::workspace::{REF_AI_HEAD, REF_BASE, REF_CARRIED, read_ref};
+use foreman::workspace::{REF_AI_HEAD, REF_BASE, REF_CARRIED, REF_COLLECTED, read_ref, set_ref};
 use std::cell::Cell;
 use workspace_common::fake_gitleaks::MARK;
 use workspace_common::{
@@ -182,13 +182,14 @@ fn the_merge_steps_own_commit_is_not_squashed_away() {
     assert_eq!(read_ref(&control, REF_CARRIED).unwrap(), Some(x));
 }
 
-/// 壓成一顆每個小步驟之間被砍、換執行編號重來：推上去的一樣只有一顆、內容一樣、ai-head 對得上、記號收乾淨。
+/// 壓成一顆每個小步驟之間被砍、換執行編號重來：推上去的一樣只有一顆、內容一樣、ai-head 與 collected 對得上、記號收乾淨。
 #[test]
 fn squashing_crashed_anywhere_ends_the_same() {
     let mut k = 1;
     loop {
         let s = site(&format!("sq-crash-{k}"));
         let tree = wrote_then_removed(&s);
+        set_ref(&s.control(1), REF_COLLECTED, &rev(&s, "HEAD")).unwrap();
         let seen = Cell::new(0);
         let r = act_with(&s.gh_order(1, 6, "push-branch", None, &[]), &mut |_| {
             seen.set(seen.get() + 1);
@@ -211,11 +212,13 @@ fn squashing_crashed_anywhere_ends_the_same() {
         assert_eq!(parents(&control, &pushed), vec![base], "第 {k} 個");
         assert_eq!(rev(&s, "HEAD"), pushed, "第 {k} 個");
         assert_eq!(rev(&s, "HEAD^{tree}"), tree, "第 {k} 個");
-        assert_eq!(
-            read_ref(&control, REF_AI_HEAD).unwrap().as_deref(),
-            Some(pushed.as_str()),
-            "第 {k} 個"
-        );
+        for name in [REF_AI_HEAD, REF_COLLECTED] {
+            assert_eq!(
+                read_ref(&control, name).unwrap().as_deref(),
+                Some(pushed.as_str()),
+                "第 {k} 個：{name}"
+            );
+        }
         assert_eq!(
             read_ref(&control, "refs/foreman/squash-from").unwrap(),
             None,
