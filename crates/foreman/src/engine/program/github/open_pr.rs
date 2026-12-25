@@ -13,14 +13,16 @@
 //! 標題：派工單帶了 AI 寫的（專案登記過格式）就用它，送之前再查一次合不合（`title.rs`），不合 → 不過（照步驟表退回實作），
 //! GitHub 上什麼都沒開、沒改；沒帶就用工作標題，沿用開著的 PR 時不換標題。已經合併的那條路不查標題。
 //!
+//! 對應的工作單：派工單帶了單號，送之前查一次單，內文多程式寫的那一行（`issue.rs`）；查不到、已經關了都照樣送。
+//!
 //! 開 PR、改內文之前都交給送出前的關口（`outbound::pr_create`、`pr_edit`）查標題與內文：查到的全在 AI 寫的說明、AI 寫的標題裡
 //! → 不過（照步驟表退回實作）；有在工作標題或控制程式量的那段 → 停下；沒查完 → 停下。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::{
-    CHECKING, MERGED, Step, broken, failed, gh_json, is_ancestor, merged_elsewhere, need, passed,
-    retrying, title, wrong_base,
+    CHECKING, MERGED, Step, body, broken, failed, gh_json, is_ancestor, issue, merged_elsewhere,
+    need, passed, retrying, title, wrong_base,
 };
 use crate::engine::program::workspace::branch::PREFIX;
 use crate::outbound::{self, Blocked, PrTitle};
@@ -51,7 +53,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     };
     let now = head(control)?;
-    let body = ctx.gh_order.body.clone().unwrap_or_default();
+    // 每一輪重新接，不接在上一輪接過的後面：重試時那行只有一條。
+    let body = || {
+        let text = ctx.gh_order.body.clone().unwrap_or_default();
+        match ctx.gh_order.issue {
+            Some(n) => body::with_issue(&text, &issue::line(&ctx.gh, n)),
+            None => text,
+        }
+    };
     let base = ctx.ws.project.branch.clone();
     let ai_title = ctx.gh_order.title.as_deref();
     let job_title = ctx.ws.title.trim();
@@ -90,7 +99,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             }
             let n = pr.number.to_string();
             let new = ai_title.map(PrTitle::Ai);
-            if let Err(b) = outbound::pr_edit(&ctx.gh, ctx.outbound, repo, &n, new, &body) {
+            if let Err(b) = outbound::pr_edit(&ctx.gh, ctx.outbound, repo, &n, new, &body()) {
                 return Ok(blocked(b));
             }
             mark("open-pr:edited")?;
@@ -113,7 +122,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(back);
         }
         let title = ai_title.map_or(PrTitle::Job(job_title), PrTitle::Ai);
-        let made = match outbound::pr_create(&ctx.gh, ctx.outbound, repo, &b, &base, title, &body) {
+        let made = match outbound::pr_create(&ctx.gh, ctx.outbound, repo, &b, &base, title, &body())
+        {
             Ok(o) => o,
             // GitHub 沒收，而且這一顆本來就在主分支裡：再試也一樣。看提交、不認錯誤訊息的字。控制程式那份的主分支可能比
             // GitHub 舊，但主分支只往前走：舊的那份裡有的，GitHub 上一定也有。

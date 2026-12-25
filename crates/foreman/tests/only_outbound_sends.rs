@@ -2,7 +2,7 @@
 //! 四條：
 //! 1. 帶 `"push"` 字面（git 推送）的只准在 `outbound/` 與收尾刪遠端分支那處（`workspace/cleanup.rs`，只刪不送內容）。
 //!    擋 AI 推送的規則（`guard/github.rs`）拿這個字來比對，例外；同時查它叫不到任何程式，例外才不會變成洞。
-//! 2. 每個 `gh.call(&[…])` 的前兩個字要在唯讀或已知動作的清單上（看 PR、列 PR、合併、關 PR、看檢查）；
+//! 2. 每個 `gh.call(&[…])` 的前兩個字要在唯讀或已知動作的清單上（看 PR、列 PR、合併、關 PR、看檢查、看工作單）；
 //!    清單外的（開 PR、改內文、發留言、開 issue、`gh api`）只准在 `outbound/` 與假 GitHub（`github/fake.rs`）。
 //!    `gh api` 例外開一個只讀的入口（`Gh::api`，只收路徑，不收方法與欄位），只准 `no_machine.rs` 叫。
 //! 3. `.api(` 只准出現在 `no_machine.rs`，而且那個入口的參數只有路徑：多收一個參數就能拿去寫東西。
@@ -43,7 +43,14 @@ const STARTERS: &[&str] = &[
 ];
 
 /// `gh` 准在別處叫的（前兩個字）。
-const GH_READS: &[&str] = &["pr view", "pr list", "pr merge", "pr close", "pr checks"];
+const GH_READS: &[&str] = &[
+    "pr view",
+    "pr list",
+    "pr merge",
+    "pr close",
+    "pr checks",
+    "issue view",
+];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {

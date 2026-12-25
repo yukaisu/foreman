@@ -1314,6 +1314,7 @@ impl<V: Services> Watcher<V> {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
             about: r.row.about.clone(),
+            issue: r.row.issue,
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             // 會改 AI 的資料夾：走到這裡時確定沒有舊工人活著。原檔讀不到不擋，題目與首頁都會說。
             lessons: self.lessons_for(&r.row.project, gives, &work)?,
@@ -1778,6 +1779,10 @@ impl<V: Services> Watcher<V> {
                     order.looked = r.row.job.looked.clone();
                     order.asks_ci =
                         (0..table.steps.len()).any(|k| ask_at(table, k) == Some(CI_FILES));
+                }
+                // 只有開 PR 那格寫進內文，別格不帶。
+                if action == github::OPEN_PR {
+                    order.issue = r.row.issue;
                 }
                 ws.github = Some(order);
             }
@@ -3836,6 +3841,14 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         out.lines = (form.summary.lines().into_iter())
             .filter(|(name, _)| order.lines.contains(name) || kept.contains(&name.as_str()))
             .collect();
+        // 〔開始〕那張卡與首頁都印「你要的」這句：AI 漏寫單號由程式接上，不為了它請 AI 重交。
+        if let Some(n) = order.brief.as_ref().and_then(|b| b.issue)
+            && order.gives.iter().any(|g| g == DIRECTION)
+            && let Some((_, want)) = out.lines.iter_mut().find(|(name, _)| name == "want")
+            && let Some(said) = want.as_str()
+        {
+            *want = github::issue::name_it(said, n).into();
+        }
         if !form.deleted_tests.is_empty() {
             let deleted = serde_json::json!(form.deleted_tests);
             out.lines.push(("deleted_tests".to_string(), deleted));

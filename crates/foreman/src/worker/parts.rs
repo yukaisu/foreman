@@ -190,6 +190,11 @@ fn push_goal(text: &mut String, b: &OrderBrief, gives: &[String]) {
     if let Some(about) = &b.about {
         text.push_str(&format!("說明：{about}\n"));
     }
+    if let Some(n) = b.issue {
+        text.push_str(&format!(
+            "對應的 GitHub 工作單：#{n}，合併後由程式關掉，你不用寫關單的字\n"
+        ));
+    }
     if let Some(script) = &b.script {
         text.push_str(&format!("這個專案登記的檢查腳本：{script}\n"));
     }

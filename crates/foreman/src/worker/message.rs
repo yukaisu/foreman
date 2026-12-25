@@ -242,6 +242,9 @@ pub struct OrderBrief {
     pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// 對應的 GitHub 工作單，合併後由程式關掉；沒有是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<i64>,
     /// AI 資料夾最上層 `CLAUDE.md` 的全文；沒有那個檔是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_notes: Option<String>,

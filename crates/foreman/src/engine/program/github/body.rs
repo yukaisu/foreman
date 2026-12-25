@@ -2,6 +2,7 @@
 //!
 //! 程式量的那段：改了幾行（取回那格算的 `changed_lines`）、本機檢查最近一次（沒有寫「還沒有紀錄」）、
 //! 跳過比這件工作上一次檢查多的、這件工作**每一次** AI 自己說刪掉的測試（照時間合併、同名只列一次，理由標明是 AI 寫的）。
+//! 工作有對應的 GitHub 工作單時，那段最後多一行（`with_issue`，開 PR 那格送之前才查得到單的狀況）。
 //! 分隔線之後是 AI 交的 PR 說明原文；AI 就算寫了一段長得像程式量那段的字，也在分隔線後、「AI 寫的說明」底下。
 //!
 //! AI 寫的字（說明與刪測試的理由、名字）裡，GitHub 會當成通知人（`@名字`）或關 issue（九種關鍵字接 `#數字`、
@@ -71,6 +72,12 @@ pub fn compose(f: &BodyFacts) -> String {
     }
     out.push('\n');
     out
+}
+
+/// 把工作單那一行（`issue::line`）接在程式量的那段最後、分隔線前面。
+pub fn with_issue(body: &str, line: &str) -> String {
+    let at = body.find(SEPARATOR).unwrap_or(body.len());
+    format!("{}{line}{}", &body[..at], &body[at..])
 }
 
 /// AI 寫的字裡，會通知人與關 issue 的寫法包成程式碼字（見檔頭）。已經在程式碼字裡的不動。

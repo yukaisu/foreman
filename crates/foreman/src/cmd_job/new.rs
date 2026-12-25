@@ -1,5 +1,6 @@
 //! `foreman job new <步驟表檔或表名> [--trial] --project … --title … [--stream 主線] [--moved-from 舊線代號] [--now]
-//! [--given 名字=值]… [--after 編號]… [--not-before 時間] [--purpose 目標] [--about 說明] [--risk-why 理由]`：開一件工作。
+//! [--given 名字=值]… [--after 編號]… [--not-before 時間] [--purpose 目標] [--about 說明] [--risk-why 理由]
+//! [--issue 單號 | --no-issue]`：開一件工作。
 //! 目標、說明、理由是寫給後面的 AI 看的，都選填；會跳過核准計畫的工作沒寫理由開不了（`writer.rs` 的 `prepare_job` 擋）。
 //!
 //! 給表名（只有小寫英文、數字、`-`）就拿登記的現行版，加 `--trial` 拿試用版；給檔案就現讀現凍結。
@@ -9,10 +10,12 @@
 //! 開工作與開始是同一次寫入，開始那步出錯就整件不開。
 //! `--after`、`--not-before` 是開始前要等的：按過開始後（含 `--now`），要等的都做完、時間也到了，
 //! 巡查才讓它真的開始。`+2h` 這種從現在算，印的「2 小時後」用同一個現在，所以一定印得跟寫的一樣。
+//! 對應的 GitHub 工作單只從 `--issue` 進來；標題、目標、說明提到單號卻沒講要不要關，先不開（`which_issue`）。
 
-use super::args::{NewCmd, NotBefore};
+use super::args::{IssueSaid, NewCmd, NotBefore};
 use super::{Ctx, open_reader, report, text};
 use crate::cmd_table::{print_problems, read_under, say};
+use crate::engine::program::github::issue;
 use crate::inbox::door::Door;
 use crate::store::read::Reader;
 use crate::store::{Brief, By, JobId, Millis, NewJob, Opening, Words};
@@ -36,6 +39,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         purpose,
         about,
         risk_why,
+        issue,
     } = cmd;
     let table_path = table.as_path();
     let at = super::now();
@@ -84,6 +88,15 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             Err(code) => return code,
         },
     };
+    let texts = [
+        title.as_str(),
+        purpose.as_ref().map_or("", Words::as_str),
+        about.as_ref().map_or("", Words::as_str),
+    ];
+    let issue = match which_issue(ctx, &frozen.table, &project, issue, &texts) {
+        Ok(n) => n,
+        Err(code) => return code,
+    };
     if let Some(parent) = ctx.db.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(e) = crate::store::private::make_dir(parent)
     {
@@ -113,7 +126,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             purpose,
             about,
             risk_why,
-            issue: None,
+            issue,
         },
     };
     let fingerprint = new.snapshot.fingerprint.clone();
@@ -149,6 +162,76 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         }
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 合併後要關哪張工作單。給了 `--issue`：這件要會開 PR、網址要是這個專案的，不然印原因、回 2。
+/// 兩個選項都沒給、這件會開 PR、文字裡卻提到單號：先不開，印該加哪個選項、回 2。只印提醒會被略過，單就一直開著。
+/// 不連 GitHub：號碼其實是 PR、單已經關了，等開 PR 那格查到再照實寫進內文。只讀，不碰資料檔。
+fn which_issue(
+    ctx: &Ctx,
+    table: &Table,
+    project: &str,
+    said: IssueSaid,
+    texts: &[&str],
+) -> Result<Option<i64>, u8> {
+    if said == IssueSaid::No {
+        return Ok(None);
+    }
+    let registered = match open_reader(&ctx.db) {
+        Ok(None) => None,
+        Ok(Some(r)) => r.project(project).map_err(|e| report(ctx, &e))?,
+        Err(e) => return Err(report(ctx, &e)),
+    };
+    let pr = issue::opens_pr(table, registered.as_ref());
+    let repo = issue::repo_on_github(registered.as_ref());
+    let no = |why: String| {
+        eprintln!("沒有開：{why}");
+        Err(2)
+    };
+    let IssueSaid::Close(given) = said else {
+        let mut found: Vec<i64> = Vec::new();
+        for n in (texts.iter()).flat_map(|t| issue::mentioned(t, repo.as_deref())) {
+            if !found.contains(&n) {
+                found.push(n);
+            }
+        }
+        let Some(first) = found.first().filter(|_| pr) else {
+            return Ok(None);
+        };
+        let all: Vec<String> = found.iter().map(|n| format!("#{n}")).collect();
+        let which = if found.len() > 1 {
+            format!("合併後要自動關掉其中一張，加 --issue <號碼>（例如 --issue {first}）")
+        } else {
+            format!("合併後要自動關掉它，加 --issue {first}")
+        };
+        return no(format!(
+            "文字裡提到 {}。{which}；只是提到，加 --no-issue",
+            all.join("、")
+        ));
+    };
+    if !pr {
+        return no(format!(
+            "這件不會有 PR，工作單 #{} 不會自動關；拿掉 --issue，寫進 --about 就好",
+            given.number
+        ));
+    }
+    if let Some(theirs) = &given.repo {
+        let same = repo
+            .as_deref()
+            .is_some_and(|r| r.eq_ignore_ascii_case(theirs));
+        if registered.is_none() {
+            return no(format!(
+                "專案 {project} 還沒登記，看不出 {theirs} 是不是它；--issue 改給號碼（--issue {}）",
+                given.number
+            ));
+        }
+        if !same {
+            return no(format!(
+                "{theirs} 不是專案 {project} 登記的 GitHub repo，別的專案的工作單不會自動關；拿掉 --issue，寫進 --about 就好"
+            ));
+        }
+    }
+    Ok(Some(given.number))
 }
 
 /// 給的是表名（只有小寫英文、數字、`-`，例如 `demo-gates`）就回它；其他（有 `/`、`.toml`）當檔案。

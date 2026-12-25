@@ -1,10 +1,11 @@
 //! 讀 `foreman job …` 的參數。不用現成的參數套件：它的錯誤訊息是英文、改不成中文。
 //!
-//! 規矩：旗標放在哪個位置都可以；除了 `--now`、`--trial`，每個旗標後面接一個值（`--seen 3`）；
-//! 這兩個不接值，寫成 `--now=…` 算打錯；`--given`、`--after` 可以給好幾次，其他旗標給兩次算打錯。
+//! 規矩：旗標放在哪個位置都可以；除了 `--now`、`--trial`、`--no-issue`，每個旗標後面接一個值（`--seen 3`）；
+//! 這三個不接值，寫成 `--now=…` 算打錯；`--given`、`--after` 可以給好幾次，其他旗標給兩次算打錯。
 //! 打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
+use crate::engine::program::github::issue;
 use crate::store::{BlockWrite, JobId, Millis, SettleHow, Words};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -155,6 +156,18 @@ pub struct NewCmd {
     pub purpose: Option<String>,
     pub about: Option<String>,
     pub risk_why: Option<String>,
+    pub issue: IssueSaid,
+}
+
+/// 開工作時講的對應工作單。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueSaid {
+    /// 兩個選項都沒給：文字裡提到單號就先不開，問清楚。
+    Unsaid,
+    /// `--no-issue`：只是提到，不要關。
+    No,
+    /// `--issue`：合併後關這張；給網址時是不是這個專案的，由 `new.rs` 對。
+    Close(issue::Given),
 }
 
 /// `--not-before` 的兩種寫法。
@@ -189,6 +202,9 @@ struct Raw {
     purpose: Option<String>,
     about: Option<String>,
     risk_why: Option<String>,
+    issue: Option<String>,
+    /// `--no-issue` 給了沒（不接值）。
+    no_issue: Option<()>,
     send_back: Option<String>,
     done: Option<String>,
     drop: Option<String>,
@@ -203,10 +219,10 @@ struct Raw {
 }
 
 /// 不接值的旗標。
-const SWITCHES: [&str; 2] = ["--now", "--trial"];
+const SWITCHES: [&str; 3] = ["--now", "--trial", "--no-issue"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 23] = [
+const FLAGS: [&str; 24] = [
     "--db",
     "--project",
     "--title",
@@ -225,6 +241,7 @@ const FLAGS: [&str; 23] = [
     "--purpose",
     "--about",
     "--risk-why",
+    "--issue",
     "--send-back",
     "--done",
     "--drop",
@@ -255,6 +272,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--purpose",
             "--about",
             "--risk-why",
+            "--issue",
+            "--no-issue",
         ],
         "start" | "approve" | "give" => &["--db", "--seen"],
         "retry" => &["--db", "--seen", "--send-back"],
@@ -299,6 +318,14 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let not_before = raw.not_before.as_deref().map(not_before).transpose()?;
+            let issue = match (raw.issue.as_deref(), raw.no_issue) {
+                (Some(_), Some(())) => {
+                    return Err("--issue 與 --no-issue 只能給一個".to_string());
+                }
+                (Some(text), None) => IssueSaid::Close(issue::parse(text)?),
+                (None, Some(())) => IssueSaid::No,
+                (None, None) => IssueSaid::Unsaid,
+            };
             Ok(Cmd::New {
                 cmd: NewCmd {
                     table: PathBuf::from(table),
@@ -314,6 +341,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     purpose: raw.purpose,
                     about: raw.about,
                     risk_why: raw.risk_why,
+                    issue,
                 },
                 db: raw.db.map(PathBuf::from),
             })
@@ -561,10 +589,10 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
         // 不接值的旗標先認：它不在 FLAGS 裡，放後面會被說成不認得。
         if SWITCHES.contains(&flag.as_str()) {
             raw.flags.push(flag.clone());
-            let slot = if flag == "--now" {
-                &mut raw.now
-            } else {
-                &mut raw.trial
+            let slot = match flag.as_str() {
+                "--now" => &mut raw.now,
+                "--trial" => &mut raw.trial,
+                _ => &mut raw.no_issue,
             };
             once(slot, ()).ok_or_else(|| format!("{flag} 給了兩次"))?;
             continue;
@@ -613,6 +641,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--purpose" => once(&mut raw.purpose, lossy()).ok_or_else(twice)?,
             "--about" => once(&mut raw.about, lossy()).ok_or_else(twice)?,
             "--risk-why" => once(&mut raw.risk_why, lossy()).ok_or_else(twice)?,
+            "--issue" => once(&mut raw.issue, lossy()).ok_or_else(twice)?,
             "--send-back" => once(&mut raw.send_back, lossy()).ok_or_else(twice)?,
             "--done" => once(&mut raw.done, lossy()).ok_or_else(twice)?,
             "--drop" => once(&mut raw.drop, lossy()).ok_or_else(twice)?,

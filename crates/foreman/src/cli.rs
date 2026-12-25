@@ -20,11 +20,14 @@ pub const USAGE: &str = "用法：
                   [--moved-from <舊線代號>] [--now] [--given 名字=值]…
                   [--after <編號>]… [--not-before <+30m、+2h、+1d 或 2026-12-10T09:00+08:00>]
                   [--purpose <目標>] [--about <說明>] [--risk-why <風險為什麼這樣標>]
+                  [--issue <GitHub 工作單的號碼或網址> | --no-issue]
                                       開一件工作；開出來停著，還沒決定哪週做；帶 --now 直接放本週並開始。
                                       給表名用登記的現行版，加 --trial 用試用版；表發布過之後，給檔案時內容要跟
                                       現行版或試用版一樣
                                       --after、--not-before 是開始前要等的：按過開始後等到了才真的開始
                                       --purpose、--about 寫進每一格 AI 的題目；會跳過核准計畫的工作要給 --risk-why
+                                      --issue 是對應的工作單，PR 合併後自動關；標題、目標、說明提到單號卻
+                                      不用關時加 --no-issue，兩個都沒給就先不開
   foreman job start <編號> --seen <版本號>
                                       叫工作開始走（不在本週先移到本週）；版本號照 job show 印的抄
   foreman job approve <編號> --seen <版本號>
