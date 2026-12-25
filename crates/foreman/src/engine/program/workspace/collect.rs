@@ -86,7 +86,9 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     }
     clear_locks(&git_dir(control))?;
-    rerun_mark::undo_killed(control)?;
+    if let Some(why) = rerun_mark::undo_or_say(control)? {
+        return Ok(broken(why));
+    }
     if lost_base(control)? {
         return Ok(broken(base_gone(control, &p.branch)));
     }

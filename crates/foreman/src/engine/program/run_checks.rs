@@ -11,14 +11,16 @@
 //!    登記的那支在工作分支上跟主分支一字不差、而且可以執行（多數時候如此）：直接跑控制程式那份裡的那支；
 //!    其餘（這次改了、主分支先動了、沒有執行權限）把主分支那版放在它旁邊跑（`Placed`）。兩種都在 repo 裡，
 //!    腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."` 這類寫法）才找得到。不蓋掉原本那支：第 7 步會看成檔被改過。
-//! 4. 已追蹤的檔還原成 HEAD（上一次被砍在測試途中留下的改動不算到這次；被忽略的編譯結果留著），記下 HEAD。
+//!    最前面先照上一次留的紀錄還原（`rerun_mark::undo`）；沒有紀錄、分支卻跟上次取回的對不上就停下（`not_as_collected`）。
+//! 4. 已追蹤的檔還原成 HEAD（上一次被砍在測試途中留下的改動不算到這次；被忽略的編譯結果留著），記下 HEAD；
+//!    再把分支、提交與全部記號記在控制程式那份的外面（`rerun_mark::write`）。
 //! 5. 第一次跑；有紅的就只重跑紅的（`FOREMAN_ONLY`）。挑了一部分而且過了，同一格接著跑全套。
 //! 6. 把腳本留在背景的程式全部收掉（`pen.rs`）；收不掉就停下，這次結果不算。不管第 5 步跑成什麼樣都收：
 //!    之後的核對、與 `cmd_program.rs` 比盯著的檔才作數。中間不收，第一次跑起的服務重跑時還用得到。
-//!    收光之後把比對的兩個起點（主分支上次抓到哪、工作分支從哪開始）、收別人提交的兩個記號（`collected`、`taken`）
-//!    寫回第 5 步之前的值，原本沒有的刪掉：測試碰得到它們。`handing` 只有等檢查那格做到一半才該在，跑之前、之後都收掉。
-//!    之後多寫一處跑專案測試的地方，也要走 `go`。
 //! 7. 核對 HEAD 還是第 4 步那顆、已追蹤的檔沒被改；不符算腳本起不來。
+//!    看完就照第 4 步的紀錄還原（`rerun_mark::put_back`）：測試碰得到分支與記號，不還原的話結果退給 AI，AI 改完也取不回來。
+//!    `handing` 只有等檢查那格做到一半才該在，跑之前先收掉，所以紀錄裡沒有它。
+//!    之後多寫一處跑專案測試的地方，也要走 `go`：被砍時只有它留得下紀錄。
 //! 8. 判（`check_run::judge`），交回結果與回報。
 //!
 //! 每次跑之前擺好誘餌登入（`worker/decoy.rs`），腳本裡的 `gh` 只拿得到它；擺不好就不跑、停下。
@@ -41,13 +43,16 @@ use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, Progr
 use super::pen::{Pen, Stuck};
 use super::workspace::{broken, need};
 use super::{BackgroundDone, Mark, Watched};
+use crate::cmd_job::shell_word;
+use crate::engine::program::github::short;
+use crate::engine::program::workspace::branch::PREFIX;
 use crate::engine::program::workspace::open::{NoMain, fetch_main_and_settle};
+use crate::engine::program::workspace::rerun_mark;
 use crate::worker::decoy;
-use crate::workspace::git::clear_locks;
+use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    MAIN_SCRIPT, REF_BASE, REF_COLLECTED, REF_HANDING, REF_TAKEN, changed_paths, clear_under,
-    drop_ref, file_at, git_dir, head, main_ref, pin, read_ref, remove_tree, reset_tracked,
-    tracked_changes,
+    MAIN_SCRIPT, REF_AI_HEAD, REF_HANDING, branch, changed_paths, drop_ref, file_at, git_dir, head,
+    main_ref, read_ref, remove_tree, reset_tracked, tracked_changes,
 };
 use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
 use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
@@ -87,6 +92,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         .into());
     }
     clear_locks(&git_dir(control))?;
+    if let Some(why) = rerun_mark::undo_or_say(control)? {
+        return Ok(broken(why).into());
+    }
+    if let Some(why) = not_as_collected(control, &ws.title)? {
+        return Ok(broken(why).into());
+    }
     let branch = &ws.project.branch;
     // 待決定第 4 題：讀主分支最新那一版。抓不到停下，不改用舊的那份。
     match fetch_main_and_settle(control, branch) {
@@ -109,17 +120,60 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         Ok(rounds) => rounds,
         Err(why) => return Ok(failed(why, script_changed).into()),
     };
-    if let Some(why) = moved(control, &ran.tested)? {
+    if let Some(why) = ran.moved {
         return Ok(failed(why, script_changed).into());
     }
     mark("checks:verified")?;
     judged(order, &rounds, ran.tested, script_changed)
 }
 
+/// 沒有紀錄可照時的後備：切在工作分支上，現在這一版卻不是上次取回的那一版（`ai-head`），回停下的原因。
+/// 照步驟表走到這裡一定剛取回過，兩個一樣；不一樣多半是更新 foreman 之前的檢查被中斷，測試動了分支。照跑的話會把別人的提交當成自己的。
+/// `ai-head` 測試也碰得到：標題認得出是這件自己存的（取回、壓成一顆、併主分支）才附換回去的指令，不然照貼會換到別人那顆。
+fn not_as_collected(control: &Path, title: &str) -> Result<Option<String>, String> {
+    let Some(b) = branch(control)?.filter(|b| b.starts_with(PREFIX)) else {
+        return Ok(None);
+    };
+    let now = head(control)?;
+    let ai = read_ref(control, REF_AI_HEAD)?;
+    if ai.as_ref() == Some(&now) {
+        return Ok(None);
+    }
+    let subject = match &ai {
+        Some(a) => (Git::local(control).args(["log", "-1", "--format=%s", a]))
+            .output()?
+            .line(),
+        None => String::new(),
+    };
+    let own = subject == title.trim() || subject.starts_with(MERGED_MAIN);
+    let Some(ai) = ai.filter(|_| own) else {
+        return Ok(Some(format!(
+            "控制程式那份現在在 {}，跟上次取回 AI 改動時的那一版不一樣，也認不出那一版是不是這件工作自己的，沒有跑檢查。\n\
+             多半是上一次檢查被中斷、測試動了分支。按〔放棄〕另開一件（資料夾會留著，那裡會寫怎麼留、怎麼刪）。",
+            short(&now)
+        )));
+    };
+    let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
+    let kept = format!("kept-{}", short(&now));
+    Ok(Some(format!(
+        "控制程式那份現在在 {}，跟上次取回 AI 改動時的 {}「{subject}」不一樣，沒有跑檢查。\n\
+         多半是上一次檢查被中斷、測試動了分支。要回到 {}，在終端機貼這行，再按〔放行重跑〕（現在那一版另存成分支 {kept}，沒存成提交的不留）：\n\
+         {git} branch {kept} && {git} -c core.hooksPath=/dev/null checkout -f -B {} {ai}",
+        short(&now),
+        short(&ai),
+        short(&ai),
+        shell_word(&b)
+    )))
+}
+
+/// 自動併主分支那顆的標題開頭（`github/merge.rs` 的 `catch_up`）。
+pub(super) const MERGED_MAIN: &str = "併進主分支";
+
 /// 合併那格重跑的結果。只有 `Done` 的結果算數。
 pub(super) enum Full {
     /// 跑完、判過了：過、沒過（含沒寫出回報）或停下。
-    Done(Box<BackgroundDone>),
+    /// 第二個：測試把控制程式那份切走過的，那時切在哪（已經換回來了）。
+    Done(Box<BackgroundDone>, Option<String>),
     /// 到 `until` 還沒跑完。
     Late,
     /// 換了提交、改了進版控的檔：給人看的原因。
@@ -129,7 +183,7 @@ pub(super) enum Full {
 }
 
 /// 合併那格用：主分支併進來之後，在這台電腦整套重跑。呼叫的一方這一輪剛抓過主分支，這裡不再抓：再抓會拿到還沒併進來的腳本。
-/// 外層的 `Err` 只有 `mark` 回錯（被砍）：其他出錯都是 `Stuck`，呼叫的一方才有機會把控制程式那份換回去。
+/// 外層的 `Err` 只有 `mark` 回錯（被砍）：其他出錯都是 `Stuck`，呼叫的一方才有機會再還原一次。
 /// `rounds` 由呼叫的一方留著：同一次執行跑兩次時，同一個測試第二次不穩只有這裡認得出來。
 /// 先後不能換：收不光 → 到時限 → 檔變了 → 看回報。被收掉的腳本多半沒寫回報，先看回報會說成「沒寫回報」。
 pub(super) fn full(
@@ -169,20 +223,21 @@ fn full_or_err(
     if ran.late {
         return Ok(Full::Late);
     }
-    if let Some(why) = moved(control, &ran.tested)? {
+    if let Some(why) = ran.moved {
         return Ok(Full::Moved(why));
     }
     mark("checks:verified")?;
-    Ok(Full::Done(Box::new(match ran.rounds {
+    let done = match ran.rounds {
         Err(why) => failed(why, found.changed).into(),
         Ok(new) => {
             rounds.extend(new);
             judged(order, rounds, ran.tested, found.changed)?
         }
-    })))
+    };
+    Ok(Full::Done(Box::new(done), ran.away))
 }
 
-/// 跑完、收光之後的樣子。還沒核對提交與檔（`moved`），呼叫的一方要接著查。
+/// 跑完、收光、還原之後的樣子。`moved` 有值的結果不算，呼叫的一方要看。
 struct Ran {
     /// 裡層的 `Err` 是腳本沒寫出看得懂的回報。
     rounds: Result<Vec<Round>, String>,
@@ -190,9 +245,13 @@ struct Ran {
     tested: String,
     /// 有一次到 `until` 被收掉。
     late: bool,
+    /// 測試換了提交、弄掉分支、改了進版控的檔：給人看的原因（還原之前看的）。
+    moved: Option<String>,
+    /// 測試切走過的，那時切在哪。
+    away: Option<String>,
 }
 
-/// 擺好腳本、跑（`picked` 空的是全套）、把留下的程式收光。收不光回錯。
+/// 記下現在的樣子、擺好腳本、跑（`picked` 空的是全套）、把留下的程式收光、照記的還原。收不光回錯，紀錄留給下一次。
 fn go(
     order: &ProgramOrder,
     control: &Path,
@@ -207,47 +266,29 @@ fn go(
     mark("checks:reset")?;
     // 走到這裡都取回過了，它本來就不在；在的話是上一次跑到一半被砍留下的，照原樣保住會讓等檢查那格退錯地方。
     drop_ref(control, REF_HANDING)?;
-    let marks = marks(control, order)?;
     let mut runner = Runner::new(order, &placed, control, dir)?;
     runner.until = until;
+    let main = order.workspace.as_ref().map(|w| w.project.branch.as_str());
+    rerun_mark::write(control, main)?;
     let ran = all_rounds(&mut runner, picked, mark);
-    // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
+    // 不管跑成什麼樣都先收光：之後的核對與還原才作數。收不光就留著紀錄，下一次再還原。
     runner.shut()?;
-    // 收光之後才寫，留下的程式才改不回去。不管變了沒都寫、不停下：正常的測試也可能自己抓主分支。
-    // 測試留下的鎖檔、記號底下多的一層會讓它寫不進去，先清掉。
     clear_locks(&git_dir(control))?;
-    for (name, at) in &marks {
-        match at {
-            Some(at) => {
-                clear_under(control, name)?;
-                pin(control, name, at)?;
-            }
-            None => drop_ref(control, name)?,
-        }
-    }
+    // 先看、還原完才往外丟：看的途中出錯就出去的話，每次重跑都停在同一句。
+    let moved = match head(control) {
+        Ok(_) => moved(control, &tested),
+        Err(_) => Ok(Some(
+            "檢查途中工作分支被刪掉或弄壞，這次結果不算".to_string(),
+        )),
+    };
+    let away = rerun_mark::put_back(control)?;
     Ok(Ran {
         rounds: ran?,
         tested,
         late: runner.late,
+        moved: moved?,
+        away,
     })
-}
-
-/// 比對的兩個起點現在的值（還沒有的不列），與收別人的提交用的三個記號現在的值（還沒有的是 `None`：跑完也不該有）。
-fn marks(control: &Path, order: &ProgramOrder) -> Result<Vec<(String, Option<String>)>, String> {
-    let main = order
-        .workspace
-        .as_ref()
-        .map(|w| main_ref(&w.project.branch));
-    let mut out = Vec::new();
-    for name in main.into_iter().chain([REF_BASE.to_string()]) {
-        if let Some(at) = read_ref(control, &name)? {
-            out.push((name, Some(at)));
-        }
-    }
-    for name in [REF_COLLECTED, REF_TAKEN, REF_HANDING] {
-        out.push((name.to_string(), read_ref(control, name)?));
-    }
-    Ok(out)
 }
 
 /// 照跑完的幾輪判，組成交回的結果。

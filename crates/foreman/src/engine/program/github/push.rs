@@ -32,7 +32,7 @@ use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::{Step, broken, failed, have, is_ancestor, need, passed, retrying, short};
 use crate::engine::program::workspace::branch::PREFIX;
-use crate::engine::program::workspace::ci;
+use crate::engine::program::workspace::{ci, rerun_mark};
 use crate::outbound::diff::commits;
 use crate::outbound::{self, Ci, Sent};
 use crate::workspace::git::{Git, clear_locks};
@@ -54,6 +54,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     }
     clear_locks(&git_dir(control))?;
+    if let Some(why) = rerun_mark::undo_or_say(control)? {
+        return Ok(broken(why));
+    }
     let Some(b) = work_branch(control)? else {
         return Ok(broken(
             "控制程式那份沒有切在工作分支上：步驟表在推分支之前要有開分支那格（open-branch），不然會推到主分支",

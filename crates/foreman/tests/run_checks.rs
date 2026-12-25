@@ -20,6 +20,7 @@ use foreman::engine::program::message::{
     FlakyBefore, OrderPick, OrderScript, ProgramOrder, ProgramOutcome,
 };
 use foreman::engine::program::run_checks::{self, BUSY_LIMIT, SCRIPT_CHANGED};
+use foreman::engine::program::workspace::rerun_mark::{self, note_of};
 use foreman::store::{Actor, By, JobId, Project};
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::table::FileError;
@@ -333,8 +334,7 @@ fn moving_head_or_touching_tracked_files_during_the_tests_is_not_a_pass() {
     r.plan(&[format!("0|{}|{commit}", rep(1, &[], &[]))]);
     let why = failed(&r.go(&r.order(10))).to_string();
     assert!(why.contains("換了一顆提交"), "{why}");
-    // 已追蹤的檔被改：下一次跑之前先還原，所以這一次照樣被抓到、上一次留下的不算進來。
-    sh_git(&r.site.control(JOB), &["reset", "-q", "--hard", "HEAD~1"]);
+    // 已追蹤的檔被改：分支已經自己換回來了，這一次照樣被抓到、上一次留下的不算進來。
     r.plan(&[format!("0|{}|echo 改了 >> README.md", rep(1, &[], &[]))]);
     let why = failed(&r.go(&r.order(11))).to_string();
     assert!(
@@ -627,12 +627,32 @@ fn the_rules_for_git_work_wherever_tmpdir_points() {
     }
 }
 
-/// 測試動了起點、那一格又被強制停掉，來不及放回去：再跑一次就回到原本那顆。
+/// 分支、全部記號、切在哪、已追蹤的檔跟那一版差在哪。
+fn whole(c: &Path) -> String {
+    let refs = sh_git(
+        c,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+        ],
+    );
+    let at = std::fs::read_to_string(c.join(".git/HEAD")).unwrap();
+    let files = sh_git(c, &["status", "--porcelain", "--untracked-files=no"]);
+    format!("{refs}{at}{files}")
+}
+
+/// 測試動了起點、分支或別的記號，那一格又被強制停掉，來不及放回去：再跑一次就回到原本的樣子。
 #[test]
 fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
     use foreman::engine::program::message::write_order;
     let del = format!("git update-ref -d {BASE}");
     let below = format!("{del}; git update-ref {BASE}/x HEAD");
+    // 別人推的那顆：不在這件的歷史裡。
+    let theirs = format!(
+        "git config user.name t; git config user.email t@e; X=$(git commit-tree {MAIN}^{{tree}} -p {MAIN} -m 別人的)"
+    );
+    let work = "W=$(git symbolic-ref HEAD)";
+    let each = "for r in $(git for-each-ref --format='%(refname)' refs/foreman/)";
     for (name, change) in [
         ("moved", format!("git update-ref {BASE} HEAD")),
         ("deleted", del.clone()),
@@ -644,6 +664,48 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
         ),
         ("newer-main", format!("git update-ref {BASE} {MAIN}")),
         ("older-main", format!("git update-ref {BASE} {BASE}~1")),
+        ("branch", format!("{theirs}; git reset -q --hard $X")),
+        (
+            "branch-and-marks",
+            format!("{theirs}; git reset -q --hard $X; {each}; do git update-ref $r $X; done"),
+        ),
+        ("away", "git checkout -q -B main HEAD~1".to_string()),
+        ("branch-gone", format!("{work}; git update-ref -d $W")),
+        (
+            "all-gone",
+            format!(
+                "{work}; {each}; do git update-ref -d $r; done; git checkout -q --detach {MAIN}; git update-ref -d $W"
+            ),
+        ),
+        (
+            "nonsense",
+            format!("{work}; {each} $W; do echo 亂字 > .git/$r; done"),
+        ),
+        (
+            "branch-below",
+            format!(
+                "{work}; git checkout -q --detach; git update-ref -d $W; git update-ref $W/x HEAD"
+            ),
+        ),
+        (
+            "branch-above",
+            format!(
+                "{work}; git checkout -q --detach; git update-ref -d $W; git update-ref refs/heads/foreman HEAD; git pack-refs --all"
+            ),
+        ),
+        (
+            "branch-link",
+            format!("{work}; git symbolic-ref $W refs/heads/main"),
+        ),
+        (
+            "folder-link",
+            "mv .git/refs/foreman .git/elsewhere; ln -s ../elsewhere .git/refs/foreman".to_string(),
+        ),
+        (
+            "extra",
+            "git update-ref refs/foreman/handing HEAD; echo 亂字 > .git/refs/foreman/merging"
+                .to_string(),
+        ),
     ] {
         let site = site(&format!("mark-kill-{name}"));
         site.on_main("early", &[("early.txt", Some(b"e\n"))]);
@@ -656,6 +718,7 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
         let c = r.site.control(JOB);
         let was = marks(&c);
         assert_ne!(was[0], was[1], "主分支要比起點新");
+        let all = whole(&c);
         r.plan(&[format!("0|NONE|{change}; echo $$ > \"$D/pid\"; sleep 60")]);
         let dir = foreman::worker::message::run_dir(&r.site.dir.join("runs"), JOB, 20);
         let mut o = r.order(20);
@@ -681,11 +744,121 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
         // 腳本自己一個程序群組，foreman 被強制停掉時它還在。
         let kill = ["-9", "--", &format!("-{pid}")];
         assert!(Command::new("kill").args(kill).status().unwrap().success());
-        assert_ne!(marks(&c), was, "{name}：這支要真的動到");
+        let touched = Command::new("git")
+            .args([
+                "for-each-ref",
+                "--format=%(refname) %(objectname) %(symref)",
+            ])
+            .current_dir(&c)
+            .output()
+            .unwrap();
+        let link = std::fs::read_link(c.join(".git/refs/foreman")).is_ok();
+        let at = std::fs::read_to_string(c.join(".git/HEAD")).unwrap();
+        let touched = String::from_utf8(touched.stdout).unwrap() + &at;
+        assert!(link || touched != all, "{name}：這支要真的動到");
         r.plan(&[line(0, &rep(3, &[], &[]))]);
         let done = r.go(&r.order(21));
-        assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+        assert!(
+            matches!(done.outcome, ProgramOutcome::Passed { .. }),
+            "{name}：{done:?}"
+        );
         assert_eq!(marks(&c), was, "{name}");
+        assert_eq!(whole(&c), all, "{name}");
+        assert!(!note_of(&c).exists(), "{name}");
+    }
+}
+
+/// 紀錄在、卻還原不了：停下、紀錄留著，不跑測試。沒有紀錄、分支跟上次取回的對不上的也停下；
+/// 認得出是這件自己的才附指令，照貼就走得下去、原本那一版還在。
+#[test]
+fn what_cannot_be_put_back_stops_before_the_tests_run() {
+    for name in ["gone", "unreadable"] {
+        let r = rig(&format!("cannot-{name}"));
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        rerun_mark::write(&c, Some("main")).unwrap();
+        if name == "gone" {
+            // 連同記號一起移走，再把沒人指到的清掉。
+            let marks = sh_git(
+                &c,
+                &["for-each-ref", "--format=%(refname)", "refs/foreman/"],
+            );
+            sh_git(&c, &["reset", "-q", "--hard", MAIN]);
+            for m in marks.lines() {
+                sh_git(&c, &["update-ref", m, "HEAD"]);
+            }
+            sh_git(&c, &["update-ref", "-d", "ORIG_HEAD"]);
+            sh_git(&c, &["reflog", "expire", "--expire=now", "--all"]);
+            sh_git(&c, &["gc", "-q", "--prune=now"]);
+        } else {
+            std::fs::write(note_of(&c), "{\"format\":1").unwrap();
+        }
+        r.plan(&[line(0, &rep(3, &[], &[]))]);
+        for run in [20, 21] {
+            let done = r.go(&r.order(run));
+            let why = stopped(&done);
+            let want = if name == "gone" {
+                "不在了"
+            } else {
+                "讀不懂"
+            };
+            assert!(
+                why.contains(want) && why.contains("〔放棄〕"),
+                "{name}：{why}"
+            );
+            assert!(note_of(&c).exists(), "{name}：紀錄要留著");
+        }
+        assert_eq!(r.file("n"), None, "{name}：跑了測試");
+    }
+    for name in ["own", "not-own"] {
+        let r = rig(&format!("off-{name}"));
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        let at = r.head();
+        sh_git(&c, &["commit", "-q", "--allow-empty", "-m", "別人的"]);
+        let now = r.head();
+        if name == "not-own" {
+            sh_git(&c, &["update-ref", "refs/foreman/ai-head", MAIN]);
+        }
+        r.plan(&[line(0, &rep(3, &[], &[]))]);
+        let done = r.go(&r.order(20));
+        let why = stopped(&done).to_string();
+        assert!(why.contains("沒有跑檢查"), "{why}");
+        if name == "not-own" {
+            assert!(!why.contains("git -C") && why.contains("〔放棄〕"), "{why}");
+            continue;
+        }
+        let paste = why.lines().last().unwrap();
+        let did = Command::new("bash").args(["-c", paste]).status().unwrap();
+        assert!(did.success(), "{paste}");
+        assert_eq!(r.head().trim(), at.trim());
+        let done = r.go(&r.order(21));
+        assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+        let kept = sh_git(&c, &["rev-parse", &format!("kept-{}", &now.trim()[..7])]);
+        assert_eq!(kept.trim(), now.trim());
+    }
+}
+
+/// 測試刪掉工作分支、多存提交，沒被砍、正常跑完：不算過、退給 AI，分支換回來，AI 改完取得回來。
+#[test]
+fn a_branch_the_tests_broke_goes_back_to_the_ai_and_can_be_collected() {
+    for (name, body) in [
+        ("gone", "git update-ref -d $(git symbolic-ref HEAD)"),
+        (
+            "more",
+            "git -c user.name=t -c user.email=t@e commit -q --allow-empty -m x",
+        ),
+    ] {
+        let r = rig(&format!("broke-{name}"));
+        r.change(10, "a.txt", "x\n");
+        let was = whole(&r.site.control(JOB));
+        for run in [20, 21] {
+            r.plan(&[format!("0|{}|{body}", rep(1, &[], &[]))]);
+            let done = r.go(&r.order(run));
+            assert!(failed(&done).contains("這次結果不算"), "{name}");
+            assert_eq!(whole(&r.site.control(JOB)), was, "{name}");
+        }
+        r.change(30, "a.txt", "y\n");
     }
 }
 
@@ -701,6 +874,7 @@ fn a_base_older_than_the_fork_is_kept_after_a_merge() {
         // 有檔剛好叫 `HEAD` 也照認。
         r.change(11, "HEAD", "x\n");
         sh_git(&c, &["merge", "-q", "--no-edit", MAIN]);
+        sh_git(&c, &["update-ref", "refs/foreman/ai-head", "HEAD"]);
         if name == "work-on-main" {
             sh_git(&c, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
         }
@@ -897,6 +1071,7 @@ fn a_linked_folder_never_gets_the_script() {
             assert!(made.unwrap().success());
             sh_git(&control, &["add", "-A"]);
             sh_git(&control, &["commit", "-q", "-m", "換成捷徑"]);
+            sh_git(&control, &["update-ref", "refs/foreman/ai-head", "HEAD"]);
             r.plan(&[line(0, &rep(3, &[], &[]))]);
             // 放不進去就跑執行資料夾那份：這支靠自己的位置，找不到 repo，退回並附原因。
             let done = r.go(&r.registered(10, path));

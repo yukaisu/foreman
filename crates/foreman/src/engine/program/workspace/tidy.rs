@@ -4,7 +4,7 @@
 //!
 //! 順序（改之前先讀；每一步都先查再做，被砍掉重來不會做出兩份；每一步之後 `mark`）：
 //! 0. AI 那份（或它的舊份）變成捷徑：什麼都不動、交 `retry`，捷徑拿掉後自己接著收。
-//!    專案的測試在控制程式那份裡跑，可能把它切走：合併那格重跑檢查被砍的照 `rerun_mark` 換回；這件自己的分支剛好一條、
+//!    專案的測試在控制程式那份裡跑，可能把它切走：跑到一半被砍的照 `rerun_mark` 還原，還原不了的關完 PR 就卡住；這件自己的分支剛好一條、
 //!    現在這裡又沒有別的提交的，指回去（`back_to_work_branch`，不動資料夾裡的檔）。其他的不動，第 2 步會卡住。
 //!    遠端網址照登記的寫回（`point_origin`）；連現在在哪一版都讀不出來的，第 1 步之後就卡住。
 //! 1. 有 PR 就 `gh pr view`，不管資料檔記的是什麼狀態（可能是假的或舊的）：先認是不是這件的（分支名對得上；控制程式那份
@@ -108,11 +108,15 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(outcome(TidyState::Retry, detail, None));
         }
     }
-    // 測試把控制程式那份切走了：先換回來。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR。
-    if git_dir(control).is_dir() && opened(control)? {
-        point_origin(ws)?;
-        rerun_mark::undo_killed(control)?;
-        back_to_work_branch(ws, order.job)?;
+    // 測試動過控制程式那份、又被砍：先還原。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR；
+    // 也放在 `opened` 之前：記號全被刪掉時，還原了才看得出開過分支。還原不了的先記著，關完 PR 才停。
+    let mut cannot = None;
+    if git_dir(control).is_dir() {
+        cannot = rerun_mark::undo(control)?;
+        if cannot.is_none() && opened(control)? {
+            point_origin(ws)?;
+            back_to_work_branch(ws, order.job)?;
+        }
     }
     // 第 1 步：PR。紀錄不直接信：有 GitHub 可問就一律問，查到是這件的才填 `pr`。沒有 GitHub 可問、紀錄卻寫已合併的當成沒合併。
     let claimed = ws.pr.as_ref().is_some_and(|p| p.state == MERGED);
@@ -204,14 +208,21 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
     }
     mark("tidy:pr")?;
+    // 停下之後不會再派收尾，這次沒看到的 PR 也就沒有人關：寫出來。
+    let unseen = if ws.github.is_some() && seen_pr.is_none() {
+        "開過 PR 的話可能還開著，自己到 GitHub 看一下。"
+    } else {
+        ""
+    };
+    if let Some(why) = cannot {
+        said.push(format!(
+            "{why}看不出有沒有還沒推的，不推，資料夾先不刪。{unseen}"
+        ));
+        return Ok(stuck(ws, order, said.join("；"), seen_pr));
+    }
     if git_dir(control).is_dir()
         && let Err(e) = head(control)
     {
-        let unseen = if ws.github.is_some() && seen_pr.is_none() {
-            "開過 PR 的話可能還開著，自己到 GitHub 看一下。"
-        } else {
-            ""
-        };
         said.push(format!(
             "控制程式那份（{}）讀不出現在在哪一版（{e}），看不出有沒有還沒推的，不推，資料夾先不刪。{unseen}",
             control.display()
@@ -998,6 +1009,7 @@ fn stuck(
         quote(control),
         beside(control, ".new-"),
         beside(control, ".drop-"),
+        beside(control, rerun_mark::NOTE_SUFFIX),
     ];
     if let Some(s) = &ws.staging {
         paths.push(beside(s.join(format!("j{}-", order.job)).as_os_str(), ""));

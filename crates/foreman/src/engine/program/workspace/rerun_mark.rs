@@ -1,51 +1,329 @@
-//! 合併那格在這台電腦重跑檢查（`github/merge.rs` 的 `Rerun`）時的記號，與照它把控制程式那份換回工作分支。
+//! 跑專案的測試之前，把控制程式那份的分支、提交與全部記號記下來；跑完、或跑到一半被砍的下一次接著做時，照它還原。
 //!
-//! 重跑的是 AI 寫的測試，它碰得到控制程式那份：可能切到別條、多存提交。跑之前先在 `.git/` 底下記「原本在哪」，跑完換回就刪；
-//! 跑到一半被砍時沒人換，記號留著。之後不一定回到合併那格（按〔送回去修〕、換步驟表版本），所以開分支、等檢查、取回、合併
-//! 四格開頭都叫 `undo_killed`，拿掉任一處 `tests/github_rerun.rs` 的「從別格接著走」會紅。
+//! 跑的是 AI 寫的測試，它碰得到控制程式那份：可能切到別條、多存提交、把分支移到別人推的提交上、改掉或刪掉記號。跑完就核對、還原；
+//! 跑到一半被砍時沒人還原，紀錄留著。記與跑完的還原只在 `run_checks.rs` 的 `go`（跑專案測試的唯一入口，跑檢查與合併重跑都走它）。
 //!
-//! 記號在＝那次跑到一半：這時不會有等檢查那格做到一半的 `refs/foreman/handing`，一起收掉，不然那格會照它退錯地方。
+//! 紀錄放控制程式那份的旁邊（`note_of`：`<資料檔名>-repos/j<工作>.checking`），不放它的 `.git/` 裡：測試清資料夾會弄掉。
+//! 擋不到存心翻到那份外面去改的：測試跟使用者同一個帳號。
 //!
-//! 記號是測試碰得到的檔：不見、內容不對、分支名不合格、那個提交不存在，一律當沒有它，不出錯。這時那份可能還切在別條，
-//! 靠推分支、等檢查、取回、合併各自認分支（`not_on_work_branch`）停下。開分支不認：那時走到它，AI 那份會換成別條的內容，
-//! 舊的那份改名留著；要換版本、被中斷、記號不見三件同時發生，不處理。
+//! 每一個會讓分支或記號往前走的格子，開頭都要先叫 `undo`（開資料夾、開分支、取回、推分支、等檢查、合併、跑檢查、放棄收尾、
+//! 工人起 AI 之前）：漏掉一格的話，那格存的新提交會在下一次被換回舊的。每格都叫，紀錄就不會活到 AI 交新的之後。
+//! 拿掉任一處 `tests/github_rerun.rs` 的「從別格接著走」會紅。
+//!
+//! 紀錄在、卻讀不懂或裡面的提交不在了：停下、紀錄留著，不當成沒有。當成沒有的話，測試把分支與記號一起移走時，
+//! 後面沒有一道認得出來。
+//!
+//! 舊格式（合併重跑記在 `.git/foreman-rerun`）：更新之前留下的照原本的做法換回一次。測試自己寫得出這個檔，所以每次還原完順手刪掉。
 
 use super::branch::PREFIX;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    REF_AI_HEAD, REF_HANDING, branch, drop_ref, git_dir, head, read_ref, remove_tree,
+    REF_AI_HEAD, REF_HANDING, branch, clear_under, drop_ref, git_dir, head, main_ref, pin,
+    read_ref, remove_tree, reset_tracked,
 };
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
-/// 記號的檔名（控制程式那份的 `.git/` 底下）：工作分支、那一版、那時的 `REF_AI_HEAD`，各一行。
+/// 舊格式的檔名（控制程式那份的 `.git/` 底下）：工作分支、那一版、那時的 `REF_AI_HEAD`，各一行。
 pub const RERUN_FILE: &str = "foreman-rerun";
 
-/// 重跑檢查之前記下現在在工作分支 `b` 的 `at`。
-pub fn write(control: &Path, b: &str, at: &str) -> Result<(), String> {
-    let ai = read_ref(control, REF_AI_HEAD)?.unwrap_or_default();
-    let note = git_dir(control).join(RERUN_FILE);
-    std::fs::write(&note, format!("{b}\n{at}\n{ai}\n"))
-        .map_err(|e| format!("寫不進 {}：{e}", note.display()))
+/// 紀錄的檔名接在控制程式那份的名字後面。
+pub const NOTE_SUFFIX: &str = ".checking";
+
+const FORMAT: u32 = 1;
+
+/// foreman 自己的記號都在這底下；`entry/` 是 AI 格子自己記的，不記也不還原。
+const MARKS: &str = "refs/foreman/";
+const ENTRIES: &str = "refs/foreman/entry/";
+
+/// 跑測試之前的樣子。
+#[derive(Debug, Serialize, Deserialize)]
+struct Note {
+    format: u32,
+    /// 切在哪條分支；沒切在分支上是空的。
+    branch: Option<String>,
+    head: String,
+    /// 記號與主分支上次抓到哪：名字 → 指到哪。
+    refs: BTreeMap<String, String>,
 }
 
-/// 本來就不在算刪好；被換成資料夾也刪得掉。
-pub fn clear(control: &Path) -> Result<(), String> {
-    remove_tree(&git_dir(control).join(RERUN_FILE))
+/// 還原的結果。
+enum Back {
+    /// 還原好了（或沒有紀錄）；切走過的回那時切在哪。
+    Done(Option<String>),
+    /// 還原不了：原因。紀錄還留著。
+    Cannot(String),
 }
 
-/// 上一次重跑檢查跑到一半被砍、沒人換回的：照跑之前記的換回去，不然測試多存的提交會被當成別人推的，每次按都停。
-/// 之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
-/// 換到一半失敗的（磁碟滿之類）回錯、留著記號；分支那時多半已經切好，下一次只會刪記號、不再換檔，檔由取回、合併自己對齊。
-pub fn undo_killed(control: &Path) -> Result<(), String> {
+/// 紀錄放哪。
+pub fn note_of(control: &Path) -> PathBuf {
+    let mut name = control.file_name().unwrap_or_default().to_os_string();
+    name.push(NOTE_SUFFIX);
+    control.with_file_name(name)
+}
+
+/// 有沒有還沒用掉的紀錄。只看檔在不在：巡查那條執行緒用的，不在那裡還原。
+pub fn has_note(control: &Path) -> bool {
+    std::fs::symlink_metadata(note_of(control)).is_ok()
+}
+
+/// 跑測試之前記下現在的樣子。先寫暫存檔再改名：被砍在中間不會留半份。
+pub fn write(control: &Path, main: Option<&str>) -> Result<(), String> {
+    let main = main.map(main_ref);
+    let refs = listed(control)?
+        .into_iter()
+        .filter(|(name, _)| ours(name) || Some(name) == main.as_ref())
+        .map(|(name, row)| (name, row.at))
+        .collect();
+    let note = Note {
+        format: FORMAT,
+        branch: branch(control)?,
+        head: head(control)?,
+        refs,
+    };
+    let at = note_of(control);
+    let mut tmp = at.clone().into_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let text = serde_json::to_vec(&note).map_err(|e| e.to_string())?;
+    remove_tree(&tmp)?;
+    (std::fs::File::create_new(&tmp))
+        .and_then(|mut f| f.write_all(&text).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, &at))
+        .map_err(|e| format!("寫不進 {}：{e}", at.display()))
+}
+
+/// 上一次跑到一半被砍、沒人還原的，照紀錄還原；沒有紀錄就沒事。還原不了回原因（紀錄留著），呼叫的那格要停下。
+pub fn undo(control: &Path) -> Result<Option<String>, String> {
+    if !has_note(control) {
+        undo_old(control)?;
+        return Ok(None);
+    }
+    Ok(match restore(control)? {
+        Back::Done(_) => None,
+        Back::Cannot(why) => Some(why),
+    })
+}
+
+/// 同 `undo`，原因後面接上怎麼往下走：給還沒按放棄的那幾格用。
+pub fn undo_or_say(control: &Path) -> Result<Option<String>, String> {
+    Ok(undo(control)?.map(|why| {
+        format!("{why}沒有往下做。按〔放棄〕另開一件（資料夾會留著，那裡會寫怎麼留、怎麼刪）。")
+    }))
+}
+
+/// 剛跑完：照紀錄還原。測試切走過的，回那時切在哪。
+pub fn put_back(control: &Path) -> Result<Option<String>, String> {
+    match restore(control)? {
+        Back::Done(away) => Ok(away),
+        Back::Cannot(why) => Err(why),
+    }
+}
+
+/// 照紀錄還原，做完刪掉紀錄。每一步重做結果一樣：中途再被砍，下一次從頭來。
+fn restore(control: &Path) -> Result<Back, String> {
+    let at = note_of(control);
+    let Some(note) = read(control, &at)? else {
+        return Ok(Back::Cannot(format!(
+            "上一次檢查開始前留的紀錄（{}）讀不懂，沒辦法把控制程式那份還原成檢查之前的樣子，",
+            at.display()
+        )));
+    };
+    if let Some(gone) = missing(control, &note)? {
+        return Ok(Back::Cannot(format!(
+            "上一次檢查動過控制程式那份，檢查之前的那一版裡有東西不在了（{gone}），還原不了，",
+        )));
+    }
+    clear_locks(&git_dir(control))?;
+    // 要在動任何記號之前看：記號寫回之後，分支看起來就像沒被動過，資料夾裡的檔卻還是測試那版。
+    let work = note.branch.as_deref().filter(|b| b.starts_with(PREFIX));
+    let was = branch(control)?;
+    let moved = was != note.branch || head(control).ok().as_ref() != Some(&note.head);
+    let mut want = note.refs.clone();
+    if let Some(b) = work {
+        want.insert(format!("refs/heads/{b}"), note.head.clone());
+    }
+    // 先刪多出來的：`refs/foreman/base/x` 這種會擋住 `refs/foreman/base` 寫回。
+    drop_extra(control, &want)?;
+    let now = listed(control)?;
+    for (name, to) in &want {
+        put_ref(control, name, to, &now)?;
+    }
+    // 沒有開分支那格的步驟表：切在主分支上，只還原記號，不動分支。
+    if let Some(b) = work {
+        if moved {
+            Git::local(control)
+                .args(["checkout", "-q", "-f", "-B", b, &note.head])
+                .run()?;
+            Git::local(control).args(["clean", "-ffdq"]).run()?;
+        } else {
+            reset_tracked(control)?;
+        }
+    }
+    remove_tree(&git_dir(control).join(RERUN_FILE))?;
+    remove_tree(&at)?;
+    Ok(Back::Done(
+        (work.is_some() && was != note.branch).then(|| on(was)),
+    ))
+}
+
+/// 讀紀錄；讀不懂、欄位的樣子不對回 `None`。讀不了（權限、磁碟）是錯，不當成讀不懂。
+fn read(control: &Path, at: &Path) -> Result<Option<Note>, String> {
+    // 只讀一般的檔：被換成管道時，讀會一直等下去。
+    if !std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file()) {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(at).map_err(|e| format!("讀不了 {}：{e}", at.display()))?;
+    let Ok(note) = serde_json::from_slice::<Note>(&bytes) else {
+        return Ok(None);
+    };
+    let sha = |s: &String| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let named = |n: &String| n.starts_with(MARKS) || n.starts_with("refs/remotes/origin/");
+    if note.format != FORMAT
+        || !sha(&note.head)
+        || !note.refs.iter().all(|(n, to)| named(n) && sha(to))
+    {
+        return Ok(None);
+    }
+    if let Some(b) = &note.branch {
+        let fits = Git::local(control)
+            .args(["check-ref-format", "--branch", b])
+            .output()?;
+        if fits.code != 0 {
+            return Ok(None);
+        }
+    }
+    Ok(Some(note))
+}
+
+/// 紀錄指到的東西有哪個不在了；都在回 `None`。git 自己做不下去（設定檔壞掉之類）是錯，不當成不在：當成不在會叫人放棄。
+fn missing(control: &Path, note: &Note) -> Result<Option<String>, String> {
+    let all: BTreeSet<&String> = note.refs.values().chain([&note.head]).collect();
+    let input: String = all.iter().map(|s| format!("{s}\n")).collect();
+    let out = Git::local(control)
+        .args(["cat-file", "--batch-check"])
+        .input(input.into_bytes())
+        .run()?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_suffix(" missing"))
+        .map(|s| s[..s.len().min(7)].to_string()))
+}
+
+/// 這個名字是要記、要還原的記號。
+fn ours(name: &str) -> bool {
+    name.starts_with(MARKS) && !name.starts_with(ENTRIES)
+}
+
+struct Row {
+    at: String,
+    /// 指到別的 ref。
+    link: bool,
+}
+
+/// git 認得的全部 ref。寫成亂字的它不列。
+fn listed(control: &Path) -> Result<BTreeMap<String, Row>, String> {
+    let out = Git::local(control)
+        .args([
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+        ])
+        .run()?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.splitn(3, ' ');
+            let (name, at) = (parts.next()?, parts.next()?);
+            let link = parts.next().is_some_and(|s| !s.is_empty());
+            let at = at.to_string();
+            Some((name.to_string(), Row { at, link }))
+        })
+        .collect())
+}
+
+/// 刪掉紀錄裡沒有、現在卻有的記號，與占住 `want` 上層名字的 ref（`refs/heads/foreman` 會擋住 `refs/heads/foreman/…`）。
+/// 先刪檔再問 git：寫成亂字的 git 不列，`update-ref` 也刪不掉。
+fn drop_extra(control: &Path, want: &BTreeMap<String, String>) -> Result<(), String> {
+    let git = git_dir(control);
+    for name in want.keys() {
+        for root in [git.clone(), git.join("logs")] {
+            // 上層是捷徑或一般的檔：拿掉它自己，不順著進去。
+            let mut above = root.clone();
+            let parts: Vec<&str> = name.split('/').collect();
+            for part in &parts[..parts.len() - 1] {
+                above.push(part);
+                if std::fs::symlink_metadata(&above).is_ok_and(|m| !m.is_dir()) {
+                    remove_tree(&above)?;
+                }
+            }
+        }
+    }
+    let marks = git.join("refs").join("foreman");
+    let mut todo = vec![marks.clone()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.parent() == Some(&marks) && entry.file_name() == OsStr::new("entry") {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(&git).ok().and_then(Path::to_str);
+            if !name.is_some_and(|n| want.contains_key(n)) {
+                remove_tree(&path)?;
+            }
+        }
+    }
+    let blocks = |name: &str| {
+        let under = format!("{name}/");
+        want.keys().any(|w| w.starts_with(&under))
+    };
+    for name in listed(control)?.keys() {
+        if !want.contains_key(name) && (ours(name) || blocks(name)) {
+            drop_ref(control, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// 一個 ref 寫回 `to`；本來就對的不動。寫成亂字的 `update-ref` 會失敗，所以先把檔刪掉。
+fn put_ref(
+    control: &Path,
+    name: &str,
+    to: &str,
+    now: &BTreeMap<String, Row>,
+) -> Result<(), String> {
+    clear_under(control, name)?;
+    let file = git_dir(control).join(name);
+    let there = std::fs::symlink_metadata(&file).ok();
+    let plain = there.as_ref().is_none_or(std::fs::Metadata::is_file);
+    if plain && now.get(name).is_some_and(|r| !r.link && r.at == to) {
+        return Ok(());
+    }
+    if there.is_some() {
+        remove_tree(&file)?;
+    }
+    pin(control, name, to)
+}
+
+/// 舊格式：合併重跑檢查跑到一半被砍的，照跑之前記的換回去。之後 AI 又交過新的（`REF_AI_HEAD` 變了）就不照舊的換，只刪記號。
+/// 記號不見、內容不對、分支名不合格、那個提交不存在，都當沒有它。
+fn undo_old(control: &Path) -> Result<(), String> {
     let note = git_dir(control).join(RERUN_FILE);
     // 只讀一般的檔：被換成管道時，讀會一直等下去。
     let there = std::fs::symlink_metadata(&note);
-    if there.is_ok() {
-        drop_ref(control, REF_HANDING)?;
+    if there.is_err() {
+        return Ok(());
     }
+    drop_ref(control, REF_HANDING)?;
     let plain = there.is_ok_and(|m| m.is_file());
     let Some(text) = plain.then(|| std::fs::read_to_string(&note).ok()).flatten() else {
-        return clear(control);
+        return remove_tree(&note);
     };
     let ai = read_ref(control, REF_AI_HEAD)?.unwrap_or_default();
     // 要是工作分支的名字：記號被改成 `main` 時，`checkout -B main` 會動到本機的主分支。
@@ -57,25 +335,15 @@ pub fn undo_killed(control: &Path) -> Result<(), String> {
             .code
             == 0
         && read_ref(control, &format!("{from}^{{commit}}"))?.is_some()
+        && (branch(control)?.as_deref() != Some(b) || head(control)? != from)
     {
-        put_branch_back(control, b, from)?;
+        clear_locks(&git_dir(control))?;
+        Git::local(control)
+            .args(["checkout", "-q", "-f", "-B", b, from])
+            .run()?;
+        Git::local(control).args(["clean", "-ffdq"]).run()?;
     }
-    clear(control)
-}
-
-/// 測試把控制程式那份切到別條、或多存了提交：換回工作分支 `b` 的 `at`。本來就在那裡回 `None`，換過回那時切在哪。
-/// 不能用 `update-ref HEAD`：切到主分支時，移的會是本機的主分支。拿掉這段，之後 `merge.rs` 的 `catch_up` 會照切走的分支推。
-pub fn put_branch_back(control: &Path, b: &str, at: &str) -> Result<Option<String>, String> {
-    let now = branch(control)?;
-    if now.as_deref() == Some(b) && head(control)? == at {
-        return Ok(None);
-    }
-    clear_locks(&git_dir(control))?;
-    Git::local(control)
-        .args(["checkout", "-q", "-f", "-B", b, at])
-        .run()?;
-    Git::local(control).args(["clean", "-ffdq"]).run()?;
-    Ok(Some(on(now)))
+    remove_tree(&note)
 }
 
 /// 不在工作分支上時停下的原因。

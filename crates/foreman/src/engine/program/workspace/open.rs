@@ -14,7 +14,7 @@
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::branch::PREFIX;
-use super::{broken, need};
+use super::{broken, need, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::engine::program::github::is_ancestor;
 use crate::workspace::git::{Git, clear_locks};
@@ -33,6 +33,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let tag = format!("r{}", order.run);
     if git_dir(control).is_dir() {
         clear_locks(&git_dir(control))?;
+        // 換步驟表版本會退到這格：AI 那份照現在的 HEAD 換掉之前，先還原成跑測試之前的樣子。
+        if let Some(why) = rerun_mark::undo_or_say(control)? {
+            return Ok(broken(why));
+        }
         if read_ref(control, REF_BASE)?.is_some() {
             renew_ai(control, ai, &tag, true, mark)?;
             return Ok(passed());
@@ -93,6 +97,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     copy_excludes(repo, &tmp)?;
     workspace::ensure_excluded(&git_dir(&tmp))?;
     mark("open:configured")?;
+    // 控制程式那份整個不見、紀錄還在的：是舊的那份的，不能拿來還原新的。
+    workspace::remove_tree(&rerun_mark::note_of(control))?;
     std::fs::rename(&tmp, control)
         .map_err(|e| format!("控制程式那份換不上去 {}：{e}", control.display()))?;
     mark("open:placed")?;

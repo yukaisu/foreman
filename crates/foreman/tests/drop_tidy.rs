@@ -1311,8 +1311,8 @@ fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
                 &[&["checkout", "-q", "-b", "foreman/1217-9", "origin/main"]],
             );
         }),
-        ("重跑檢查被砍", |s, work| {
-            rerun_mark::write(&s.control(1), BRANCH, work).unwrap();
+        ("重跑檢查被砍", |s, _| {
+            rerun_mark::write(&s.control(1), Some("main")).unwrap();
             meddle(
                 s,
                 &[

@@ -57,7 +57,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if git_dir(control).is_dir() {
         clear_locks(&git_dir(control))?;
         // 跟 `undo_half` 的記號不會同時在；先換回分支，之後的比法都拿 HEAD。
-        rerun_mark::undo_killed(control)?;
+        if let Some(why) = rerun_mark::undo_or_say(control)? {
+            return Ok(broken(why));
+        }
         if work_branch(control)?.is_none() {
             return Ok(broken(rerun_mark::not_on_work_branch(control)?));
         }

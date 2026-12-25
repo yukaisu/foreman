@@ -61,9 +61,9 @@ use super::super::Mark;
 use super::super::message::{
     CheckFacts, CheckPlace, LocalPass, PrSaid, ProgramOrder, ProgramOutcome, clear_retry,
 };
-use super::super::run_checks::{self, Full};
+use super::super::run_checks::{self, Full, MERGED_MAIN};
 use super::super::workspace::open::{fetch_main, fetch_main_and_settle};
-use super::super::workspace::rerun_mark::{self, not_on_work_branch, put_branch_back};
+use super::super::workspace::rerun_mark::{self, not_on_work_branch};
 use super::super::{BackgroundDone, Watched};
 use super::local_pass::Stand;
 use super::no_machine::{self, Known, More, settle};
@@ -127,7 +127,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         });
     }
     clear_locks(&git_dir(control))?;
-    rerun_mark::undo_killed(control)?;
+    if let Some(why) = rerun_mark::undo_or_say(control)? {
+        return Ok(broken(why).into());
+    }
     // 等檢查那格過了才走到這裡，它本來就不在；上一次重跑檢查被砍、連重跑的記號也不見時，留著會讓等檢查那格退錯地方。
     drop_ref(control, REF_HANDING)?;
     let main = ctx.ws.project.branch.clone();
@@ -529,9 +531,9 @@ impl Rerun<'_> {
             return Ok(self.stop("派工單沒有這次執行的資料夾，沒有跑"));
         };
         // 上一次跑到一半被砍，測試切走的分支沒人換回：先認分支，再看是不是這一版。
-        let Some(b) = work_branch(control)? else {
+        if work_branch(control)?.is_none() {
             return Ok(self.stop(&not_on_work_branch(control)?));
-        };
+        }
         if head(control)? != self.at {
             return Ok(self.stop(
                 "這一版是別人推的，跟控制程式那份不一樣，這台電腦不跑它。請 GitHub 跑：處理好付款，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了再按〔放行重跑〕。",
@@ -541,13 +543,13 @@ impl Rerun<'_> {
         let _ = clear_retry(dir);
         let left = self.ctx.deadline - now_ms() - super::ms(MARGIN);
         let until = Instant::now() + Duration::from_millis(u64::try_from(left).unwrap_or(0));
-        rerun_mark::write(control, &b, self.at)?;
         let ran = self
             .keeper
             .around(|| run_checks::full(self.order, until, rounds, mark))?;
-        let away = put_branch_back(control, &b, self.at)?;
-        // 換回了就刪：留著的話，停下之後有人在那份存的提交，下一次會被默默換掉。
-        rerun_mark::clear(control)?;
+        // 收不光時 `go` 沒走到還原：在這裡補。留著紀錄的話，停下之後有人在那份存的提交，下一次會被默默換掉。
+        if let Some(why) = rerun_mark::undo_or_say(control)? {
+            return Ok(self.stop(&why));
+        }
         let why = match ran {
             Err(stop) => {
                 last.changed = stop.alert;
@@ -559,11 +561,10 @@ impl Rerun<'_> {
                 "到這一步的時間上限還沒跑完，這次結果不算。按〔放行重跑〕會重新算時間、重新檢查。"
                     .to_string()
             }
-            Ok(Full::Done(_)) if away.is_some() => format!(
-                "檢查途中控制程式那份變成{}，這次結果不算；已經換回工作分支。\n{AFTER_ODD}",
-                away.unwrap_or_default()
+            Ok(Full::Done(_, Some(away))) => format!(
+                "檢查途中控制程式那份變成{away}，這次結果不算；已經換回工作分支。\n{AFTER_ODD}"
             ),
-            Ok(Full::Done(done)) => {
+            Ok(Full::Done(done, None)) => {
                 let flaky = rounds.last().map_or(0, |r| r.flaky.len());
                 last.report = done.report;
                 last.checks = done.checks;
@@ -880,7 +881,7 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> 
                 Err(step) => return Ok(step),
             };
             let message = format!(
-                "併進主分支 {}\n\n合併前 foreman 自動併進來，沒有衝突、AI 沒動手\n",
+                "{MERGED_MAIN} {}\n\n合併前 foreman 自動併進來，沒有衝突、AI 沒動手\n",
                 short(&m)
             );
             let x = Git::local(control)

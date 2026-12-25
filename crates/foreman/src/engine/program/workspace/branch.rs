@@ -44,7 +44,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     }
     let tag = format!("r{}", order.run);
     clear_locks(&git_dir(control))?;
-    rerun_mark::undo_killed(control)?;
+    if let Some(why) = rerun_mark::undo_or_say(control)? {
+        return Ok(broken(why));
+    }
     if let Some(base) = read_ref(control, REF_BASE)? {
         let done = read_ref(control, REF_BRANCH_DONE)?.is_some();
         let now = head(control)?;
