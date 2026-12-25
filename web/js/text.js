@@ -438,6 +438,14 @@ export function prText(pr) {
   return { text: quiet ? `#${pr.number} ${s.text}` : `#${pr.number}`, cls: s.cls, title: `PR #${pr.number}：${s.text}` };
 }
 
+// PR 裡別人推的提交分兩種：`seen` 是真的已經收進來、另一個 AI 審過；其他（沒寫的也算）都當沒審過。
+// 只有沒審過的 AI 改不到、要提醒；審過的跟這件自己的改動一樣。
+export const othersOf = (job, seen) => listOf(job?.pr?.others).filter((c) => (c.seen === true) === seen);
+export const unseenOf = (job) => othersOf(job, false);
+
+// 「別人推的」那格的一句：收進來審過的有幾個。
+export const seenText = (n) => `PR 裡有 ${n} 個提交不是控制程式推的，已經收進來、跟這件一起審過`;
+
 // 「沒審過」那格的兩句：有幾個、按下去會怎樣。how：card 合併卡（審查寫在下面）、press 失敗卡只缺你按〔合併〕、ahead 先勾〔檢查過了就自己合〕。
 export function unreviewedText(n, how, go = '合併') {
   const these = n > 1 ? `這 ${n} 個` : '這個';
@@ -445,7 +453,7 @@ export function unreviewedText(n, how, go = '合併') {
   const when = how === 'ahead' ? '勾了〔檢查過了就自己合〕，合之前會先查' : `按〔${go}〕後會先查`;
   return [
     `PR 裡有 ${n} 個提交不是控制程式推的，沒審過`,
-    `${review}沒看過${these}，要不要合請先點開看。${when}裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。`,
+    `${review}沒看過${these}，要不要合請先點開看。${when}裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過，或${these}還要收進來重審，就不會直接合，會寫是為什麼。`,
   ];
 }
 
@@ -777,7 +785,7 @@ export function testLines(t) {
 export const stoppedAtMerge = (job) => atMerge(job) || job?.you?.detail?.at_merge === true;
 
 // 「審程式」：審過幾次、最後一次過沒過、之後有沒有再改。還在做、還沒走到審程式的回 null。
-// 「之後 AI 沒有再改」只在停下、確認過 PR 上的是最新那一版（`latest`）、裡面沒有別人推的提交時寫：其他時候控制程式不知道。
+// 「之後 AI 沒有再改」只在停下、確認過 PR 上的是最新那一版（`latest`）、裡面沒有還沒審過的提交時寫：其他時候控制程式不知道。
 // 不寫「程式沒有再改」：控制程式自己把主分支併進來的那一版也走這裡。
 export function reviewedLine(job, r) {
   if (!r) return null;
@@ -785,7 +793,7 @@ export function reviewedLine(job, r) {
   if (r.stale) return ['最後一次改完之後，還沒有另一個 AI 審過', true];
   if (r.last !== 'passed') return [`審過 ${r.times} 次，最後一次沒過`, true];
   const passed = `審過 ${r.times} 次，最後一次過`;
-  const others = listOf(job.pr?.others).length;
+  const others = unseenOf(job).length;
   if (others) return [`${passed}；沒看過上面「沒審過」的${others > 1 ? `那 ${others} 個` : '那個'}提交`, true];
   if (!stoppedAtMerge(job)) return [passed, false];
   return r.latest === true ? [`${passed}；之後 AI 沒有再改`, false] : [`${passed}；沒確認 PR 上的就是審過的那一版`, true];

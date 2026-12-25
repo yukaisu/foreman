@@ -706,7 +706,10 @@ const NESTED: &[(&str, T)] = &[
             ("number", Int),
             ("state", Code("pr.state")),
             ("url", Str),
-            ("others", Arr(&Obj(&[("sha", Str), ("title", Str)]))),
+            (
+                "others",
+                Arr(&Obj(&[("sha", Str), ("title", Str), ("seen", Bool)])),
+            ),
             ("local_only", Bool),
         ]),
     ),

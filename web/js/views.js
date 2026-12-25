@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, fillDraft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -278,6 +278,7 @@ function sourceBlocks(job, data, ctx, how) {
   return [
     sourceBlock('measured', '控制程式量到的', [
       kv('沒審過', unreviewed(job, how)),
+      kv('別人推的', taken(job)),
       kv('改動', measured ? `${f.changed_lines} 行` : null),
       kv('測試', t ? said(testLines(t)) : data && stopped ? warn('還沒有檢查的紀錄') : null),
       kv('檢查腳本', t?.script_changed === true ? warn(SCRIPT_CHANGED) : null),
@@ -554,20 +555,25 @@ function riskLine(job, risk) {
   return h('div', { class: 'risk' }, h('div', {}, ...first), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
 
-// PR 裡不是控制程式推的提交：一句黃字、每個一行（點了到 GitHub 看那一個），再一句按下去會怎樣。只放在按下去會合進去的那三種卡。
+// PR 裡不是控制程式推的提交，每個一行（點了到 GitHub 看那一個）。沒審過的一句黃字、再一句按下去會怎樣；收進來審過的只說有幾個。
+// 只放在按下去會合進去的那三種卡。
 // 標題是外面來的文字，只當純文字放。網址不是 GitHub 的就不給連結（同 prTag）。
 const LISTED = 5;
 function unreviewed(job, how) {
-  const list = objects(job.pr?.others);
+  const list = unseenOf(job);
   if (!list.length) return null;
   const [head, rest] = unreviewedText(list.length, how, settleLabel(job, goLabel(job)));
+  return h('div', { class: 'unrev' }, h('div', { class: 'tr-note' }, head), commitList(job, list), h('div', {}, rest));
+}
+function taken(job) {
+  const list = othersOf(job, true);
+  return list.length ? h('div', { class: 'unrev' }, h('div', {}, seenText(list.length)), commitList(job, list)) : null;
+}
+function commitList(job, list) {
   const more = list.length - LISTED;
   const link = (path, text) => (okLink(job.pr.url) ? h('a', { href: `${job.pr.url}/${path}` }, text) : text);
-  return h('div', { class: 'unrev' },
-    h('div', { class: 'tr-note' }, head),
-    h('ul', {}, list.slice(0, LISTED).map((c) => h('li', {}, link(`commits/${c.sha}`, str(c.title) ?? '（沒寫標題）'), ' ', h('code', {}, String(c.sha).slice(0, 7)))),
-      more > 0 ? h('li', {}, link('commits', `另外 ${more} 個，到 GitHub 看`)) : null),
-    h('div', {}, rest));
+  return h('ul', {}, list.slice(0, LISTED).map((c) => h('li', {}, link(`commits/${c.sha}`, str(c.title) ?? '（沒寫標題）'), ' ', h('code', {}, String(c.sha).slice(0, 7)))),
+    more > 0 ? h('li', {}, link('commits', `另外 ${more} 個，到 GitHub 看`)) : null);
 }
 
 function prLine(job) {
@@ -762,13 +768,15 @@ export function sendBackNotes(to, again = '放行重跑') {
 
 // 開著〔做到好〕、停在合併那格時按〔送回去修〕。
 const MAY_MERGE = '檢查過了可能照〔做到好〕自己合，不一定再停下來問你';
+// 只講還沒審過的：收進來審過的 AI 改得到。
 const NOT_OURS = 'AI 改不到別人推的提交，要先在 GitHub 處理好。';
 // 停在合併那格、PR 裡有不是控制程式推的提交（查到金鑰、檢查沒過、沒查完）：上面那兩句在這裡是錯的，AI 改不到別人推的，
 // 重跑是從頭再查、不是放它過。
-export function sendBackFromOthers(to, again = '放行重跑', through = null) {
+// unseen：還有沒審過的。都審過的 AI 改得到，〔送回去修〕那句跟沒有別人推的卡一樣；重跑一樣會再查一次金鑰。
+export function sendBackFromOthers(to, again = '放行重跑', through = null, unseen = true) {
   return [
-    `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查${through ? `，${MAY_MERGE}` : ''}；${NOT_OURS}`,
-    `〔${again}〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；沒過就不合。`,
+    unseen ? `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查${through ? `，${MAY_MERGE}` : ''}；${NOT_OURS}` : sendBackFromMerge(to, { through })[0],
+    `〔${again}〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；${unseen ? '沒過，或那幾個還要收進來重審，就不會直接合' : '沒過就不合'}。`,
   ];
 }
 
@@ -785,13 +793,18 @@ const AS_SAID = '照我在對話說的改';
 const WORDS_RETURN = '〔退回去修〕：上面那幾句會一起交給寫程式的 AI。';
 // 停在合併那格的〔送回去修〕：有這種話時後端直接退到寫程式那格，不先回等檢查。
 export function sendBackWords(job) {
-  return `〔送回去修〕：上面那幾句連同你寫的這句，直接交給寫程式的 AI。${objects(job.pr?.others).length ? NOT_OURS : ''}`;
+  return `〔送回去修〕：上面那幾句連同你寫的這句，直接交給寫程式的 AI。${unseenOf(job).length ? NOT_OURS : ''}`;
 }
-// 會合進去的那顆原本叫什麼：〔合併〕、〔放行重跑〕（能送回去修、或 PR 裡有別人推的提交）、〔重試〕。
+// 停在合併那格、下一步是重查一次（主要的那顆是〔放行重跑〕）：有沒審過的；或都審過、但那格沒做完：
+// 停下的多半是外面的事（查金鑰沒查完、要人審），處理好再查一次就好。
+export function rechecks(job) {
+  const d = job.you?.detail;
+  return d?.at_merge === true && (unseenOf(job).length > 0 || (d.why_stopped === 'not_finished' && objects(job.pr?.others).length > 0));
+}
+// 會合進去的那顆原本叫什麼：〔合併〕、〔放行重跑〕（能送回去修、或下一步是重查）、〔重試〕。
 function goLabel(job) {
   if (job.buttons?.B24 || job.you?.kind === 'merge') return '合併';
-  const others = job.you?.detail?.at_merge === true && objects(job.pr?.others).length > 0;
-  return job.buttons?.B77 || others ? '放行重跑' : '重試';
+  return job.buttons?.B77 || rechecks(job) ? '放行重跑' : '重試';
 }
 // 他自己先到 GitHub 上合掉的那句。沒有這種話時照舊只有停在合併的卡寫短的；卡上沒有那一顆（暫停中的）就不寫，不叫他按不存在的按鈕。
 function mergedOutside(job, merging) {
@@ -1002,13 +1015,13 @@ function actionFoot(job, ctx, entry = null) {
       const back = job.buttons?.B77 ? `back:${job.id}` : null;
       // 停在合併那格、只缺你按〔合併〕：後端這時給 B24、不給 B21，〔送回去修〕照給、改成次要的那顆。
       const press = !!job.buttons?.B24;
-      // 停在合併那格、PR 裡有別人推的提交：下一步是在 GitHub 處理好再重查，所以〔放行重跑〕是主要的那顆。
-      const others = !press && d.at_merge === true && objects(job.pr?.others).length > 0;
+      // 停在合併那格、PR 裡有別人推的提交：下一步是處理好再重查，所以〔放行重跑〕是主要的那顆。
+      const others = !press && rechecks(job);
       // 按了就會合進去、有話還沒人照做：〔送回去修〕排第一、藍的那顆，連那幾句直接交給 AI。
       const words = waitingWords(job).length > 0;
       if (back) prefill(job, back);
       const fromMerge = press || d.at_merge === true ? sendBackFromMerge(d.send_back_to, job) : null;
-      if (back) more.push(words ? textBox(back, '要改什麼', '寫一句要改什麼，連同上面那幾句交給 AI') : others ? textBox(back, '要改什麼', '先記一句要改什麼（不一定用得到）') : fromMerge ? textBox(back, '要改什麼', fromMerge[1]) : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
+      if (back) more.push(words ? textBox(back, '要改什麼', '寫一句要改什麼，連同上面那幾句交給 AI') : others && unseenOf(job).length ? textBox(back, '要改什麼', '先記一句要改什麼（不一定用得到）') : fromMerge ? textBox(back, '要改什麼', fromMerge[1]) : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
       const send = back ? b('B77', '送回去修', { action: 'job_send_back', cls: !words && (press || others) ? 'line' : '', input: textInput(back, rs), draftKeys: [back], okText: words ? sentBackSay(job) : undefined }) : null;
       if (press) {
         if (words) line.push(send);
@@ -1028,7 +1041,7 @@ function actionFoot(job, ctx, entry = null) {
       if (again && !back && !others && retryNote(d)) notes.push(retryNote(d, goName));
       if (skip) notes.push(skipNote);
       if (others || (back && !press)) {
-        const [sent, ran] = others ? sendBackFromOthers(d.send_back_to, goName, job.through) : sendBackNotes(d.send_back_to, goName);
+        const [sent, ran] = others ? sendBackFromOthers(d.send_back_to, goName, job.through, unseenOf(job).length > 0) : sendBackNotes(d.send_back_to, goName);
         if (back) notes.push(words ? sendBackWords(job) : others || !fromMerge ? sent : fromMerge[0]);
         notes.push(ran);
       } else if (back && !words) notes.push(fromMerge[0]);
