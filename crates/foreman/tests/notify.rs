@@ -553,6 +553,21 @@ fn ai_halted_from_before_a_restart_waits_for_the_patrol_to_confirm_it() {
 }
 
 #[test]
+fn one_late_list_without_the_job_after_a_restart_is_not_a_recovery() {
+    let mut n = ready();
+    assert_eq!(halting(&mut n, T0, 30 * MIN, |_| true).len(), 1);
+    n.stopping(T0 + 31 * MIN);
+    // 重開後過了一分鐘才有第一份清單，而且剛好漏掉被擋的那件；下一份就有了。
+    let t = T0 + 36 * MIN;
+    let mut n = reopen(&n, t);
+    n.ai(t + MIN, false);
+    assert_eq!(
+        halting(&mut n, t + MIN + 5_000, 60 * MIN, |_| true),
+        Vec::new()
+    );
+}
+
+#[test]
 fn ai_halted_before_the_webhook_was_pasted_keeps_its_start() {
     let mut n = Notifier::open(None, T0 - MIN, Some(PAGE.to_string()), Times::normal());
     for tick in 0..240 {

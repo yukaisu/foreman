@@ -298,8 +298,10 @@ pub struct Notifier {
     /// 上一次醒來看到的卡住：連兩次都一樣才算，整台電腦睡醒那一下不誤報。
     stall_seen: Option<Millis>,
     stall_told: Option<Millis>,
-    /// 那次停著從幾點起不確定還停不停：恢復了還不滿 `gather`，或剛重開、巡查還沒說。這段不送；只放記憶體。
+    /// AI 恢復後第一次看到沒停的時間；恢復還不滿 `gather` 時不送。只放記憶體。
     halt_gone: Option<Millis>,
+    /// 剛重開，上次留下的停著巡查還沒說在不在：關著的時候可能已經修好了，這段不送。
+    halt_unsure: bool,
     tries: usize,
     /// 上一則沒送到的包了哪些事：下一則多了別的事，次數從頭算。
     tried: BTreeSet<String>,
@@ -331,8 +333,7 @@ impl Notifier {
         }
         saved.stopped = None;
         saved.alive = Some(now);
-        // 上次留下的停著要等巡查再說一次才算數：關著的時候可能已經修好了。
-        let halt_gone = saved.halt.as_ref().map(|_| now);
+        let halt_unsure = saved.halt.is_some();
         Notifier {
             times,
             saved,
@@ -342,7 +343,8 @@ impl Notifier {
             first: BTreeMap::new(),
             stall_seen: None,
             stall_told: None,
-            halt_gone,
+            halt_gone: None,
+            halt_unsure,
             tries: 0,
             tried: BTreeSet::new(),
             again: None,
@@ -376,6 +378,7 @@ impl Notifier {
 
     /// 每次醒來報一次 AI 是不是全停著（`Gate::ai_halted`）。恢復滿 `gather` 才算另一次：閃一下不該再說。
     pub fn ai(&mut self, now: Millis, halted: bool) {
+        self.halt_unsure = false;
         if halted {
             self.halt_gone = None;
             self.saved.halt.get_or_insert(Halt {
@@ -454,7 +457,7 @@ impl Notifier {
             && (now - self.opened >= self.times.gather || self.saved.stops.count >= STOPS_ENOUGH);
         let hello = self.saved.hello;
         let halt = (self.saved.halt.as_ref())
-            .filter(|_| self.halt_gone.is_none() && stalled.is_none())
+            .filter(|_| !self.halt_unsure && self.halt_gone.is_none() && stalled.is_none())
             .filter(|h| !h.told && now - h.since >= self.times.halt)
             .map(|h| h.since);
         let mut names: BTreeSet<String> = (new.iter())
