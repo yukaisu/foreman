@@ -436,6 +436,10 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
     let mut add: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut nested: BTreeSet<Vec<u8>> = BTreeSet::new();
     for path in changed.into_iter().chain(new) {
+        // `info/exclude` 排在專案的 `.gitignore` 後面：專案寫了「.md 都要收」就會把這兩個資料夾收走，所以這裡再擋一次。
+        if is_handover(&path) {
+            continue;
+        }
         if let Some(dir) = path.strip_suffix(b"/") {
             nested.insert(dir.to_vec());
             stuck.push(Stuck::NestedRepo { path: lossy(dir) });
@@ -742,8 +746,11 @@ fn put_back_once(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
                 .args(["read-tree", "-u", "--reset", tree])
                 .run()
         })?;
-    // 沒被忽略、清單上沒有的（太大的、另開的 repo）清掉；被忽略的留著。
-    over(control, ai).args(["clean", "-ffdq"]).run()?;
+    // 沒被忽略、清單上沒有的（太大的、另開的 repo）清掉；被忽略的留著。兩個交接資料夾另外寫，理由同 `snapshot`。
+    over(control, ai)
+        .args(["clean", "-ffdq"])
+        .args(handover_dirs().iter().flat_map(|d| ["-e", d.as_str()]))
+        .run()?;
     if too_big {
         // 合併之後清單就是 `tree`；資料夾裡跟清單不一樣的只剩上面那些（被刪掉的、刪不到的），照清單寫回。
         let refreshed = over(control, ai)
@@ -779,13 +786,23 @@ fn put_back_once(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// AI 跟控制程式互相放檔的兩個資料夾，寫成 git 忽略規則的樣子（只指最上層的）。
+fn handover_dirs() -> [String; 2] {
+    [crate::worker::TO_USER, crate::worker::FROM_USER].map(|d| format!("/{d}/"))
+}
+
+/// `path` 是不是那兩個資料夾或在它們底下（只看最上層；本身被換成捷徑或檔的也算）。
+fn is_handover(path: &[u8]) -> bool {
+    let top = path.split(|b| *b == b'/').next().unwrap_or(path);
+    [crate::worker::TO_USER, crate::worker::FROM_USER]
+        .iter()
+        .any(|d| d.as_bytes() == top)
+}
+
 /// `.git/info/exclude` 裡要有的三行：AI 放給使用者的檔、控制程式放給 AI 看的檔、檢查時放的主分支那版腳本，都不進提交、不算改動。
 fn excluded_lines() -> [String; 3] {
-    [
-        format!("/{}/", crate::worker::TO_USER),
-        format!("/{}/", crate::worker::FROM_USER),
-        format!("{MAIN_SCRIPT}*"),
-    ]
+    let [to, from] = handover_dirs();
+    [to, from, format!("{MAIN_SCRIPT}*")]
 }
 
 /// 把 `excluded_lines` 補進一份 `.git` 的 `info/exclude`（已經有就不寫）。`.git` 不在（AI 把它刪了）不算錯。

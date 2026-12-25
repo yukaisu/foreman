@@ -68,6 +68,7 @@ pub fn project() -> Project {
         branch: "main".to_string(),
         checks: None,
         ui_paths: None,
+        lessons: None,
         pick: None,
     }
 }

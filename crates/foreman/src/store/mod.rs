@@ -528,6 +528,9 @@ pub struct Project {
     /// 哪些路徑算畫面（`/` 結尾是整個資料夾，其他是那個檔；資料夾漏了 `/` 也當整個資料夾）；`None` 是沒登記，空清單是沒有畫面。
     #[serde(default)]
     pub ui_paths: Option<Vec<String>>,
+    /// 以前踩過的坑記在哪份檔（絕對路徑，走到底的真正位置）；`None` 是沒登記。用法見 `worker/lessons.rs`。
+    #[serde(default)]
+    pub lessons: Option<String>,
 }
 
 impl Project {
@@ -560,6 +563,10 @@ impl Project {
                 words.push("--ui-paths".to_string());
                 words.push(shell_word(&ui.join(",")));
             }
+        }
+        if let Some(l) = &self.lessons {
+            words.push("--lessons".to_string());
+            words.push(shell_word(l));
         }
         if self.remote.is_none() {
             words.push("--local".to_string());
