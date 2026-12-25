@@ -388,6 +388,8 @@ mod worker_name;
 mod worker_outage;
 #[path = "../worker_prints.rs"]
 mod worker_prints;
+#[path = "../worker_queue.rs"]
+mod worker_queue;
 #[path = "../worker_run.rs"]
 mod worker_run;
 #[path = "../worker_service.rs"]

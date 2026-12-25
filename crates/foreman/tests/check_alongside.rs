@@ -55,6 +55,19 @@ impl Scene {
         )
         .unwrap();
         std::fs::write(tables.join("p/a.md"), WAIT_PROMPT).unwrap();
+        // 看電腦放行讀這幾個檔：一律當成很閒。讀真的那台忙的時候，第二件正式工作會等 10 分鐘才起。
+        for file in ["io", "cpu"] {
+            std::fs::write(
+                dir.join(file),
+                "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            dir.join("meminfo"),
+            "MemTotal: 100 kB\nMemAvailable: 90 kB\n",
+        )
+        .unwrap();
         // 7 天那道擋：沒給的話控制程式一支 AI 都不起、也不在背景驗。
         let guard = dir.join("guard");
         std::fs::create_dir_all(&guard).unwrap();
@@ -88,6 +101,8 @@ impl Scene {
         // 第 6 項正式等 60 秒，這裡縮成 15 秒：驗的工人大半時間只在這段等待裡活著，要趁這時候砍控制程式，
         // 再短的話慢機器上可能還沒砍、驗就跑完了。守真的 60 秒的是 tests/claude_check.rs。
         c.env("FOREMAN_TEST_LINGER_MS", "15000");
+        c.env("FOREMAN_TEST_PRESSURE", &self.dir)
+            .env("FOREMAN_TEST_MEMINFO", self.dir.join("meminfo"));
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))

@@ -32,6 +32,7 @@
 //! - `outputs`：產出資料夾：名字怎麼取、暫存處在哪、巡查怎麼把工人複製的檔放進去。
 //! - `compare`：AI 說「過」時，拿它交的改檔清單對取回的清單；對不上工人先補正一輪、再錯停下等人。
 //! - `decoy`：起 AI 前最後一關：環境沒有像金鑰的變數、`gh` 會讀到的誘餌登入寫好了。
+//! - `queue`：看電腦放行：好幾件的重步驟同時要起時誰先起、隔多久起一件。
 //! - `run`：工人本體。
 //! - `fake_ai`：測試用的假 AI（`foreman fake-ai`），指令表寫在它的檔頭。
 //! - `name`：工人在系統裡的名字，只在這裡組。
@@ -54,6 +55,7 @@ pub mod message;
 pub mod name;
 pub mod outputs;
 pub mod parts;
+pub mod queue;
 pub mod quote;
 pub mod run;
 pub mod service;

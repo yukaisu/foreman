@@ -10,6 +10,7 @@ pub struct Action {
     pub ready: bool,
     /// 交給另一支程式在背景做（`foreman program`），巡查不等它；跟 AI 格子走同一條路（起、回報、砍掉重開接得回）。
     /// 會跑幾秒以上的（碰 git、跑檢查、等 GitHub）標 `true`，巡查裡當場做的一輪最多卡它那麼久。
+    /// 很吃電腦的（跑整套測試那種）還要加進 `foreman` 的 `worker::queue::kind_of`，電腦忙時才會先等；忘了加沒有程式會提醒。
     pub background: bool,
     /// 再進一次這格會在外面多做一份：只靠流水帳的鑰匙防重做、或根本查不到做過沒有。
     /// 換版時會讓它再做一次的換法不收（`switch::plan`）。README「巡查」表「換版退回時擋不擋」那欄由測試對回這裡。

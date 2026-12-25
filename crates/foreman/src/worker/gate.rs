@@ -1,7 +1,7 @@
 //! 起 AI 工人前要過的關，與撞額度時停帳號的那幾句話。巡查（`watch.rs` 的 `try_start` 第 5.5 步）照這裡判，
 //! 網頁拿同一份結果現算每件工作的 `ai.blocked`（`web/data/job.rs`）、頁頂多一則沒設擋的提醒（`web/data/mod.rs`）。
 //!
-//! 三關：
+//! 照順序：
 //! 1. 7 天那道擋（啟動時的 `--ai-path-prepend`，AI 要裝套件時新版上架不滿 7 天不准裝）有給：沒給一支 Claude Code 都不起。
 //!    只查有沒有給、資料夾在不在由 `cmd_run.rs` 開場查；驗過紀錄沒記當初用哪個資料夾，換資料夾擋不到（README 寫了）。
 //! 2. 這次會用的帳號沒停著：資料檔有帳號停著時，讀一次現在登入的是誰（跟工人同一支指令，上限 `ACCOUNT_LIMIT`），
@@ -15,11 +15,16 @@
 //! 5. 本機保護清單讀得懂（`guard/local.rs`；只有 `foreman run --ai claude` 有這份）。讀不懂不起、修好下一輪自己接著做；
 //!    檔不在照常起，頁頂亮一則提醒（`set_places_missing`、`places_health`）。
 //!
-//! 前兩關只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
-//! 程式格子不擋：它不叫 AI。
+//! 6. 這次會用的帳號沒有快用完（`near`）：做到一半撞上限被停，不如先等重算或換到別的帳號。讀不到現在登入誰就不擋：
+//!    這一關只是省得白做一半，真的用完還有第 2 關接。
+//!
+//! 都過了才問電腦忙不忙（`queue.rs`），那一關連跑檢查的程式格子也要問。
+//!
+//! 第 1、2、6 關只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
+//! 程式格子不擋：它不叫 AI，不用額度。
 
-use crate::store::read::Reader;
-use crate::store::{Changed, JobId, Millis, StopAccount, StoreError, Usage};
+use crate::store::snap::AccountRow;
+use crate::store::{Changed, JobId, Millis, StopAccount, Usage};
 use crate::taipei;
 use crate::worker::message::Quota;
 use std::collections::BTreeMap;
@@ -46,6 +51,14 @@ pub const ACCOUNT_LIMIT: Duration = Duration::from_secs(2);
 /// tests/watch_tick.rs 第 67 列數讀了幾次。
 pub const ACCOUNT_KEEP: crate::store::Millis = 15_000;
 
+/// 額度用到幾成（百分比）就先不起新的 AI：（段名, 給人看的, 門檻）。只管某個模型的那幾段不看。
+/// 這台電腦的換帳號工具 5 小時用到 90%、7 天用到 98% 就換；門檻要比它高，不然有帳號可換卻先停住。它改了要一起看。
+pub const NEAR: [(&str, &str, i64); 2] = [("five_hour", "5 小時", 95), ("seven_day", "7 天", 99)];
+
+/// 額度數字離上次問到多久（毫秒）算舊，要放一件出去問新的。數字只有自己的 AI 在跑時才會更新：官方提早重算、
+/// 換了方案時，不重問的話一個舊的 99% 會讓全部停到 7 天後。
+pub const READ_OLD: Millis = 3_600_000;
+
 /// 巡查多久沒走完一輪算停住（毫秒），首頁寫出來。2 分鐘：2026-12-19 到 24 日的紀錄扣掉整台電腦停住那次，
 /// 正式版最慢一輪 16.4 秒、測試環境 51.9 秒，不會為了普通的慢亂叫。正常的一輪會超過它時再放寬。
 pub const STALL_AFTER: Millis = 120_000;
@@ -63,6 +76,12 @@ pub enum Why {
     EditorOpen,
     /// 本機保護清單讀不懂（`guard/local.rs`）。
     BadGuard,
+    /// 現在登入的帳號額度快用完。
+    QuotaNear,
+    /// 電腦忙，還沒輪到（`queue.rs`）。
+    Busy,
+    /// 電腦不忙，離上一件開始還不夠久（`queue.rs`）。
+    Queued,
 }
 
 impl Why {
@@ -73,11 +92,14 @@ impl Why {
             Why::NoAgeGate => "no_age_gate",
             Why::EditorOpen => "editor_open",
             Why::BadGuard => "bad_guard",
+            Why::QuotaNear => "quota_near",
+            Why::Busy => "busy",
+            Why::Queued => "queued",
         }
     }
 }
 
-/// 一件工作這一輪為什麼沒叫 AI：原因、最快幾點會再試（不知道是空的）、給人看的一句。
+/// 一件工作這一輪為什麼還沒起：沒叫 AI，或跑檢查那格還在排（`queue.rs`）。原因、最快幾點會再試（不知道是空的）、給人看的一句。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocked {
     pub why: Why,
@@ -323,13 +345,70 @@ impl Gate {
 pub type Stopped = Vec<(String, Option<Millis>)>;
 
 /// 停著的帳號：（帳號, 停到幾點）。停到的時間已經過了的不算（到期放開那筆寫入要等這一輪結尾，這裡先當放開了）。
-pub fn stopped(reader: &Reader, now: Millis) -> Result<Vec<(String, Option<Millis>)>, StoreError> {
-    let all = reader.one_read(|s| s.accounts())?;
-    Ok(all
-        .into_iter()
-        .filter_map(|a| a.stopped.map(|(_, until, _)| (a.account, until)))
+pub fn stopped(accounts: &[AccountRow], now: Millis) -> Stopped {
+    (accounts.iter())
+        .filter_map(|a| (a.stopped.as_ref()).map(|(_, until, _)| (a.account.clone(), *until)))
         .filter(|(_, until)| until.is_none_or(|u| u > now))
-        .collect())
+        .collect()
+}
+
+/// 額度到門檻、還沒重算的一個帳號；兩段都到時是比較晚重算的那段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Near {
+    pub account: String,
+    pub span: &'static str,
+    pub used: i64,
+    pub resets_at: Millis,
+    /// 數字太舊（`READ_OLD`）：不擋，放一件出去問新的。
+    pub old: bool,
+}
+
+/// 額度快用完的帳號。`heard` 是每個帳號最近一次有 AI 問到額度的時間（只在記憶體）：問到同樣的數字不寫資料檔，
+/// 光看 `read_at` 會以為沒問過。停著的不看（第 2 關管）。沒有 `read_at` 的也不看、不拿 `heard` 補：人工放開帳號時
+/// 會清掉它（`store/writer.rs`），清掉就是「別管那個數字，照常叫」。
+pub fn near(accounts: &[AccountRow], heard: &BTreeMap<String, Millis>, now: Millis) -> Vec<Near> {
+    let mut out = Vec::new();
+    let held = stopped(accounts, now);
+    for a in accounts {
+        if held.iter().any(|(name, _)| *name == a.account) {
+            continue;
+        }
+        let Some(read_at) = a.read_at else { continue };
+        let at = heard.get(&a.account).map_or(read_at, |h| read_at.max(*h));
+        let hit = (a.usage.iter())
+            .filter_map(|(span, used, resets_at)| {
+                let (_, name, full) = NEAR.iter().find(|(s, _, _)| s == span)?;
+                let resets_at = resets_at.filter(|r| *r > now)?;
+                (used >= full).then_some((resets_at, *name, *used))
+            })
+            .max();
+        if let Some((resets_at, span, used)) = hit {
+            out.push(Near {
+                account: a.account.clone(),
+                span,
+                used,
+                resets_at,
+                old: now.saturating_sub(at) >= READ_OLD,
+            });
+        }
+    }
+    out
+}
+
+/// 額度快用完那一關：現在登入的（`current`）是數字還新的那幾個之一就擋。
+pub fn judge_near(now: Millis, near: &[Near], current: &str) -> Option<Blocked> {
+    let hit = near.iter().find(|n| !n.old && n.account == current)?;
+    Some(Blocked {
+        why: Why::QuotaNear,
+        until: Some(hit.resets_at),
+        raw: format!(
+            "帳號 {} 的 {}額度用了 {}%，{} 重算後自己接著做",
+            hit.account,
+            hit.span,
+            hit.used,
+            taipei::clock(now, hit.resets_at)
+        ),
+    })
 }
 
 /// 帳號那一關：`stopped` 是停著的帳號，`current` 是現在登入的（讀不到是原因）。過了回空的。

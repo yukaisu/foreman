@@ -54,6 +54,7 @@ use crate::worker::decoy;
 use crate::worker::editor::config_dir;
 use crate::worker::gate::{self, Gate};
 use crate::worker::message::AiKind;
+use crate::worker::queue;
 use crate::worker::service::Systemd;
 use crate::worker::watch::{AiProgram, Config, GithubMode, Watcher};
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -985,6 +986,11 @@ fn pressure_dir() -> PathBuf {
     std::env::var_os("FOREMAN_TEST_PRESSURE").map_or_else(|| load::DIR.into(), PathBuf::from)
 }
 
+/// 看記憶體剩多少的檔；測試用 `FOREMAN_TEST_MEMINFO` 換成假的。
+fn meminfo_file() -> PathBuf {
+    std::env::var_os("FOREMAN_TEST_MEMINFO").map_or_else(|| queue::MEMINFO.into(), PathBuf::from)
+}
+
 /// 拿驗 Claude Code 的鎖：被別人拿著就每 `PIN_RETRY` 再試，最多等 `wait`，等的時候印一次。
 /// 只有鎖被別人拿著（`Busy`）才等；鎖檔開不了（`Io`，權限、磁碟）再等也一樣，直接回 75。
 /// 超過回 75（等一下再開）；等的時候收到 Ctrl-C／SIGTERM 回 0（跟驗到一半被中斷一樣）。
@@ -1143,6 +1149,10 @@ fn watcher(
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),
         );
+        config.queue = Some(queue::Look {
+            pressure: pressure_dir(),
+            meminfo: meminfo_file(),
+        });
     }
     config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
     config.gate = gate.clone();
