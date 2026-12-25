@@ -932,3 +932,61 @@ fn releasing_an_account_really_lets_it_go() {
     r.after(SEC);
     assert!(r.up(job), "{}", r.raw(job));
 }
+
+/// 輪到了卻一直準備不好的那件（資料夾的位置被一個檔占住），不擋住後面的。
+#[test]
+fn a_job_that_cannot_be_prepared_does_not_block_the_next() {
+    let mut r = rig("cannot-prepare");
+    let (bad, next) = (r.open(&table("a", "")), r.open(&table("a", "")));
+    // 讓一件先占掉第一輪：頭一次來問要排一輪，之後才輪到。
+    let running = r.open(&table("a", ""));
+    Connection::open(&r.db)
+        .unwrap()
+        .execute("UPDATE effects SET id = -1 WHERE job_id = ?1", [running])
+        .unwrap();
+    std::fs::create_dir_all(r.dir.join("work")).unwrap();
+    std::fs::write(r.dir.join(format!("work/j{bad}")), "x").unwrap();
+    r.pass(MIN);
+    assert!(!r.up(bad));
+    assert!(r.up(next), "{}", r.raw(next));
+}
+
+/// 撞額度的結果帶的數字跟上一次回報一樣，帳號照樣要停。
+#[test]
+fn a_quota_hit_repeating_the_last_numbers_still_stops_the_account() {
+    let mut r = rig("same-numbers");
+    let job = r.open(&table("a", ""));
+    r.after(SEC);
+    let q = quota(100, r.t + 60 * MIN, "rejected");
+    r.beat(job, 1, Some(q.clone()));
+    r.pass(2 * SEC);
+    r.finish_with(job, Some(q));
+    r.pass(3 * SEC);
+    assert_eq!(r.why(job), Some(Why::Quota), "{:?}", r.blocked(job));
+}
+
+/// 電腦的時鐘往回調一小時：下一件照樣很快輪到，不等一小時。
+#[test]
+fn a_clock_set_back_does_not_hold_the_line() {
+    let mut r = rig("clock-back");
+    r.cpu("60.00");
+    let jobs = [r.open(&table("a", "")), r.open(&table("a", ""))];
+    r.after(SEC);
+    assert_eq!(r.ups(&jobs), jobs[..1]);
+    r.t -= 60 * MIN;
+    r.pass(2 * SEC);
+    assert_eq!(r.ups(&jobs), jobs);
+}
+
+/// 你剛回話的那件會先起，只算 AI 那幾格：跑檢查那格有沒送到的話也照排。
+#[test]
+fn a_check_step_does_not_jump_the_line_for_unsent_words() {
+    let mut r = rig("check-words");
+    r.cpu("60.00");
+    let (a, c) = (r.open(&table("a", "")), r.open(&table("c", "")));
+    r.after(SEC);
+    assert!(r.up(a));
+    say(&r, c, "日期用台北時間");
+    r.pass(3 * SEC);
+    assert!(!r.up(c));
+}

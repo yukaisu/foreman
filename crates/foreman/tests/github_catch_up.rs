@@ -613,7 +613,9 @@ fn twenty_five_merge_ins_in_a_row_still_count_as_what_you_pressed() {
     let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
     s.on_main("n0", &[("n0.txt", Some(b"0\n"))]);
-    let order = s.gh_order(1, 6, "merge", Some(pr), &[&h]);
+    let mut order = s.gh_order(1, 6, "merge", Some(pr), &[&h]);
+    // 只是防卡死：程式會扣掉 1 分鐘餘裕，電腦忙時併入 25 次要一分鐘以上。平常 4～5 秒，閒的時候也要幾分鐘時是程式變慢，不再放寬。
+    order.deadline = Some(now_ms() + 600_000);
     let mut pushed = 0;
     let o = act_with(&order, &mut |m| {
         if m == "merge:pushed" {

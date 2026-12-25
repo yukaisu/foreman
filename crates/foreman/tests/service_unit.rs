@@ -1331,17 +1331,28 @@ fn a_dev_build_does_not_install_a_service() {
 /// 掃 `crates/` 底下所有 `.rs`（各 crate 的 `src/`、`tests/` 與其他資料夾），去掉空白與換行再比字面（照 `only_one_place_runs_git.rs`）。
 /// 要搜的字用 `concat!` 拆開寫，這支自己不會被數到。保護不到：程式名存在變數裡、經過 shell 的，
 /// 以及字串後面沒緊接右括號的寫法（`"systemd-analyze".to_string()`、`OsStr::new("systemd-analyze")`、`r"systemd-analyze"`）——審查時看。
+///
+/// `web/tests/`、`scripts/` 的 `.mjs`、`.sh` 也掃：那裡只准 `batch-local.test.mjs` 一處（它一樣給自己的位置）。
+/// 程式名後面緊接引號或右括號，或空白之後接英數字與半形符號的（`--user`、`$x`、`"$@"`、換行用的 `\`），都算直接起它；後面接中文的是說明，不算。
 #[test]
 fn systemd_analyze_runs_in_one_place() {
-    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    fn files_of(kinds: &[&str], dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                rust_files(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
+                files_of(kinds, &path, out);
+            } else if path
+                .extension()
+                .is_some_and(|e| kinds.iter().any(|k| e == *k))
+            {
                 out.push(path);
             }
         }
+    }
+    fn starts_it(after: &str) -> bool {
+        let next = after.trim_start_matches([' ', '\t']);
+        after.starts_with(['\'', '"', '`', ')'])
+            || (next.len() < after.len() && next.starts_with(|c: char| c.is_ascii_graphic()))
     }
     // 兩種寫法都認：只寫程式名，或寫完整路徑（`…/systemd-analyze"`）。
     let needles = [
@@ -1350,7 +1361,7 @@ fn systemd_analyze_runs_in_one_place() {
     ];
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    rust_files(&repo.join("crates"), &mut files);
+    files_of(&["rs"], &repo.join("crates"), &mut files);
     let mut found = Vec::new();
     for file in &files {
         let text: String = std::fs::read_to_string(file)
@@ -1363,13 +1374,29 @@ fn systemd_analyze_runs_in_one_place() {
             found.push((file.strip_prefix(&repo).unwrap().display().to_string(), n));
         }
     }
+    let mut others = Vec::new();
+    for dir in ["web/tests", "scripts"] {
+        files_of(&["mjs", "sh"], &repo.join(dir), &mut others);
+    }
+    for file in &others {
+        let text = std::fs::read_to_string(file).unwrap();
+        let name = concat!("systemd-", "analyze");
+        let n = text.split(name).skip(1).filter(|a| starts_it(a)).count();
+        if n > 0 {
+            found.push((file.strip_prefix(&repo).unwrap().display().to_string(), n));
+        }
+    }
     println!(
         "掃了 {} 個檔，直接起 systemd-analyze 的：{found:?}",
-        files.len()
+        files.len() + others.len()
     );
     assert_eq!(
         found,
-        [("crates/foreman/tests/service_unit.rs".to_string(), 1)],
-        "直接起 systemd-analyze 的地方多了：改呼叫 service_unit.rs 的 analyze_verify（它給暫存的 XDG_RUNTIME_DIR，不蓋系統的專線）"
+        [
+            ("crates/foreman/tests/service_unit.rs".to_string(), 1),
+            ("web/tests/batch-local.test.mjs".to_string(), 1),
+        ],
+        "直接起 systemd-analyze 的地方多了：Rust 的改呼叫 service_unit.rs 的 analyze_verify，\
+         網頁測試與腳本的照 batch-local.test.mjs 給它自己的 XDG_RUNTIME_DIR，不然會蓋掉系統的專線"
     );
 }

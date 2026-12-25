@@ -562,17 +562,32 @@ fn a_file_that_dies_halfway_fails() {
     }
 }
 
+/// 放行檔的名字帶這次的程序編號：上一次失敗時留下的假測試（最多活約 2 分鐘）不會被這次的放行。
+fn go() -> String {
+    format!("go-{}", std::process::id())
+}
+
+/// 假測試等放行檔出現才往下走；約 2 分鐘等不到就直接結束，不寫後面的記號：這裡中途失敗時不留下程序。
+fn until_go() -> String {
+    let go = go();
+    format!(
+        "n=0; while [ ! -e \"$M/{go}\" ]; do [ $n -lt 1200 ] || exit 1; sleep 0.1; n=$((n + 1)); done"
+    )
+}
+
 /// 只砍腳本那個程序（別人看到「前面還有一套在跑（程序 N）」很自然會這樣做）：正在跑的一起停、後面的不再起，
 /// 更不能不帶名字起 `all`（那等於每個檔各跑一次整套）；鎖也要放開。
+/// 假測試等放行檔才寫 `.end`，砍完才放行：電腦忙、砍得晚時，它不會在被砍之前自己做完。
 #[test]
 fn killing_only_the_script_stops_everything() {
     let files = ["a", "b", "c", "d", "e", "f", "g", "h"];
     let tests: Vec<String> = files.iter().map(|f| format!("{f}::one")).collect();
+    let until_go = until_go();
     let all = format!(
         "[ \"$1\" = --exact ] && echo \"$2.\" >> \"$M/started\"\n{}",
         fake_all(
             &tests.join(" "),
-            &format!("sleep 1; touch \"$M/$F.end\"; {REPORT_ALL}")
+            &format!("{until_go}; touch \"$M/$F.end\"; {REPORT_ALL}")
         )
     );
     let dir = scratch("tp-kill-script");
@@ -602,7 +617,7 @@ fn killing_only_the_script_stops_everything() {
     let kill = Command::new("kill").arg(script.id().to_string()).status();
     assert!(kill.unwrap().success());
     assert_eq!(script.wait().unwrap().code(), Some(143));
-    // 拿得到鎖，就是 xargs 與包著測試的那層都停了；沒停的話，每個要睡 1 秒，8 個要好幾秒。測試本身停了沒，看下面的 .end。
+    // 拿得到鎖，就是 xargs 與包著測試的那層都停了；沒停的話，它們一直等放行檔、鎖放不開。測試本身停了沒，看下面的 .end。
     let free = Command::new("flock")
         .args(["-w", "10"])
         .arg(&lock)
@@ -610,6 +625,8 @@ fn killing_only_the_script_stops_everything() {
         .status()
         .unwrap();
     assert!(free.success(), "10 秒了鎖還沒放");
+    // 放行：沒跟著停的，這時會寫出 .end。
+    std::fs::write(dir.join("marks").join(go()), "").unwrap();
     std::thread::sleep(Duration::from_millis(1500));
     let got = started();
     assert_eq!(got.lines().count(), JOBS, "砍掉之後又起了新的：{got}");
@@ -653,8 +670,8 @@ fn ignored_tests_are_counted_and_printed() {
 
 /// 照 `shell`（裡面用 `$LOCK`、`$SCRIPT`、`$LIST`）起一套會排隊的。
 fn queued(dir: &Path, lock: &Path, list: &Path, shell: &str) -> Command {
-    let mut cmd = clean("timeout"); // 等到自己時會卡死：60 秒砍掉，回 124
-    cmd.args(["60", "bash", "-c", shell])
+    let mut cmd = clean("timeout"); // 等到自己時會卡死：3 分鐘砍掉，回 124。要比 `until_go` 的 2 分鐘長
+    cmd.args(["180", "bash", "-c", shell])
         .env("FOREMAN_TEST_LOCK", lock)
         .env("LOCK", lock)
         .env("SCRIPT", dir.join("scripts/test-parallel.sh"))
@@ -669,10 +686,12 @@ const FLOCK_O: &str = "flock -o \"$LOCK\" bash \"$SCRIPT\" --list \"$LIST\"";
 
 #[test]
 fn a_second_run_waits_for_the_first() {
-    let body = "date +%s%N > \"$M/$N.start\"; sleep 1; date +%s%N > \"$M/$N.end\"";
     let (one, two) = (scratch("tp-queue-1"), scratch("tp-queue-2"));
     let lock = one.join("lock");
-    let list = write_fakes(&one, &[fake("a", body)]);
+    // 第一套等放行才結束，看到第二套說在等才放行：只睡一下的話，電腦忙時第二套還沒來拿鎖，第一套就跑完了。
+    let until_go = until_go();
+    let body = format!("date +%s%N > \"$M/$N.start\"; {until_go}; date +%s%N > \"$M/$N.end\"");
+    let list = write_fakes(&one, &[fake("a", &body)]);
     let first: Child = queued(&one, &lock, &list, PLAIN)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -684,8 +703,30 @@ fn a_second_run_waits_for_the_first() {
         assert!(Instant::now() < until, "第一套 30 秒還沒開始");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let list = write_fakes(&two, &[fake("a", body)]);
-    let second = finish(&two, queued(&two, &lock, &list, PLAIN));
+    let list = write_fakes(&two, &[fake("a", "date +%s%N > \"$M/$N.start\"")]);
+    let said = two.join("said");
+    let out = std::fs::File::create(&said).unwrap();
+    let mut second = queued(&two, &lock, &list, PLAIN)
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap();
+    let read = || std::fs::read_to_string(&said).unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while !read().contains("前面還有一套在跑") {
+        let done = second.try_wait().unwrap();
+        assert!(done.is_none(), "第二套沒等就跑完了：{}", read());
+        assert!(Instant::now() < until, "第二套 60 秒還沒說在等：{}", read());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(one.join("marks").join(go()), "").unwrap();
+    let code = second.wait().unwrap().code();
+    let second = Ran {
+        dir: two,
+        code,
+        stdout: read(),
+        all: read(),
+    };
     let first = ran(&one, first.wait_with_output().unwrap());
     assert_eq!(first.code, Some(0), "{}", first.all);
     assert_eq!(second.code, Some(0), "{}", second.all);
