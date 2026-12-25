@@ -1122,7 +1122,7 @@ fn ui_shots_changed_criteria_come_after_what_you_said_before() {
 }
 
 /// 送來的完成條件一定是整份：他沒動的那條不算他剛說的話，不然題目照比較晚的，會反過來蓋掉他先前的意見。
-/// 只換順序的也留得下原因、不列條文。
+/// 只換順序、多寫一條一樣的，也留得下原因、不列條文。
 #[test]
 fn ui_shots_criteria_you_did_not_touch_are_not_your_words() {
     const OLD: [&str; 2] = ["搜尋頁的按鈕是紅的", "按鈕上寫「清除」"];
@@ -1139,13 +1139,17 @@ fn ui_shots_criteria_you_did_not_touch_are_not_your_words() {
     r.until_gate(job, "mockup-ok");
     r.press(job, "B18", json!({"text": WORDS}));
     r.until_gate(job, "mockup-ok");
-    for (items, reason) in [([OLD[0], NEW], "字要寫完整"), ([NEW, OLD[0]], "先看字")] {
+    for (items, reason) in [
+        (vec![OLD[0], NEW], "字要寫完整"),
+        (vec![NEW, OLD[0]], "先看字"),
+        (vec![NEW, OLD[0], NEW], "多貼一行"),
+    ] {
         r.press(job, "B71", json!({"items": items, "reason": reason}));
     }
     r.press(job, "B17", Value::Null);
     r.until_gate(job, "approve-merge");
     let want = format!(
-        "- {WORDS}\n- 改完成條件：拿掉「{}」、加上「{NEW}」，原因：字要寫完整\n- 改了完成條件的順序，原因：先看字\n這些話優先於",
+        "- {WORDS}\n- 改完成條件：拿掉「{}」、加上「{NEW}」，原因：字要寫完整\n- 改了完成條件的順序或重複的條目，原因：先看字\n- 改了完成條件的順序或重複的條目，原因：多貼一行\n這些話優先於",
         OLD[1]
     );
     for step in ["implement", "code-review"] {

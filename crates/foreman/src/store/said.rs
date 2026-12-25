@@ -587,7 +587,7 @@ impl Reader {
     }
 }
 
-/// 使用者改完成條件那次動到的：拿掉、加上哪幾條與原因。改一條的字就是拿掉舊的、加上新的；只換順序的兩種都沒有。
+/// 使用者改完成條件那次動到的：拿掉、加上哪幾條與原因。改一條的字就是拿掉舊的、加上新的；只換順序、或多寫少寫一條一樣的，兩種都沒有。
 fn criteria_edit(old: &[String], new: &[String], why: &str) -> String {
     let only = |a: &[String], b: &[String], how: &str| {
         let list: Vec<&str> = a
@@ -602,7 +602,7 @@ fn criteria_edit(old: &[String], new: &[String], why: &str) -> String {
         .flatten()
         .collect();
     if parts.is_empty() {
-        return format!("改了完成條件的順序，原因：{why}");
+        return format!("改了完成條件的順序或重複的條目，原因：{why}");
     }
     format!("改完成條件：{}，原因：{why}", parts.join("、"))
 }
