@@ -119,6 +119,21 @@ fn a_commit_pushed_while_checks_run_is_listed_and_our_own_is_not() {
     assert_eq!(got.head, two);
 }
 
+/// 工作分支的起點被移到別人推的那個提交上：照樣列得出來。
+#[test]
+fn a_moved_base_does_not_hide_someone_elses_commit() {
+    let (s, pr) = opened("oth-base");
+    let own = kept(&wait_ci(&s, &pr));
+    let other = s.push_other(BRANCH, "a.txt");
+    wait_ci(&s, &own); // 先把別人那個提交抓下來
+    sh_git(
+        &s.control(1),
+        &["update-ref", "refs/foreman/base", other.as_str()],
+    );
+    let got = titles(&wait_ci(&s, &own));
+    assert_eq!(got, [(other, "別人推的".into())]);
+}
+
 #[test]
 fn a_commit_pushed_after_you_pressed_is_listed_when_it_goes_back() {
     let (s, pr) = opened("oth-pressed");

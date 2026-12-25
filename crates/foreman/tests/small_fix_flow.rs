@@ -656,6 +656,190 @@ fn over_150_lines_asks_once() {
     assert_eq!((r.times("implement"), r.times("code-review")), (2, 2));
 }
 
+const BASE: &str = "refs/foreman/base";
+const MAIN: &str = "refs/remotes/origin/main";
+
+/// 停下的原因裡那行補起點的指令，照使用者貼的那樣交給 `sh` 跑；要跑得過。
+fn paste(r: &Rig, job: JobId) {
+    let show = r.show(job);
+    let line = show.lines().find(|l| l.trim_start().starts_with("git -C"));
+    let line = line.unwrap_or_else(|| panic!("沒有指令：{show}")).trim();
+    let o = Command::new("sh").args(["-c", line]).output().unwrap();
+    assert!(o.status.success(), "{line}：{o:?}");
+}
+
+/// 停在 `step`、原因是「起點不見了」那段；指令獨立一行，後面還有一句。
+fn base_gone(r: &mut Rig, job: JobId, step: &str) {
+    let (at, why) = r.stop(job).expect("該停下");
+    assert_eq!(at, step, "{why:?}");
+    let show = r.show(job);
+    assert!(show.contains("記的起點卻不見了"), "{show}");
+    assert!(show.contains("要放棄也先貼這行"), "{show}");
+}
+
+/// 檢查沒過、退回重做的那一輪：第一輪的測試動了主分支的記號，第二輪的行數照樣從頭算，超過 150 行停下。
+#[test]
+fn a_mark_moved_by_red_tests_still_counts_both_rounds() {
+    let mut r = rig(
+        "mark-red",
+        Some(&[]),
+        ai(|dir, n| write(dir, if n == 1 { "a.txt" } else { "b.txt" }, &lines(140))),
+    );
+    let red = format!(
+        "#!/bin/sh\ngit update-ref {MAIN} HEAD\n[ -e b.txt ] || {{ printf '{{\"format\":1,\"total\":1,\"red\":[\"x\"],\"skipped\":[]}}' > \"$FOREMAN_REPORT\"; exit 1; }}\n{}",
+        CHECK.trim_start_matches("#!/bin/sh\n")
+    );
+    let files: [(&str, Option<&[u8]>); 1] = [("scripts/check.sh", Some(red.as_bytes()))];
+    r.site.on_main("red", &files);
+    let job = r.started();
+    r.until_gate(job, "over-size");
+    assert_eq!(r.times("implement"), 2, "第一輪的檢查要先沒過");
+    assert_eq!(r.scope(job)["why"], "這次共改了 280 行（加的與刪的都算）");
+}
+
+/// 分支開過、起點不見：不叫 AI，停下並附指令。照貼、按〔重試〕之後走得到合併，工作分支沒被動到。
+/// 主分支的記號同時被動過的也一樣。
+#[test]
+fn a_missing_base_stops_before_the_ai_and_the_line_puts_it_back() {
+    for name in ["base-only", "main-below", "main-to-the-work-branch"] {
+        let mut r = rig(
+            &format!("gone-{name}"),
+            Some(&[]),
+            ai(|dir, n| write(dir, "a.txt", &lines(n as usize + 1))),
+        );
+        let job = r.started();
+        r.until_gate(job, "approve-merge");
+        let later: [(&str, Option<&[u8]>); 1] = [("later.txt", Some(b"x\n"))];
+        r.site.on_main("later", &later);
+        let c = r.site.control(job);
+        let work = sh_git(&c, &["symbolic-ref", "HEAD"]).trim().to_string();
+        let was = sh_git(&c, &["rev-parse", "HEAD", BASE]);
+        sh_git(&c, &["update-ref", "-d", BASE]);
+        match name {
+            "main-below" => {
+                sh_git(&c, &["update-ref", "-d", MAIN]);
+                sh_git(&c, &["update-ref", &format!("{MAIN}/x"), "HEAD"]);
+            }
+            "main-to-the-work-branch" => {
+                sh_git(&c, &["symbolic-ref", MAIN, &work]);
+            }
+            _ => {}
+        }
+        r.press(job, "B26", json!({"reason": "再改"}));
+        base_gone(&mut r, job, "implement");
+        assert_eq!(r.times("implement"), 1, "{name}：AI 被叫起來了");
+        paste(&r, job);
+        assert_eq!(sh_git(&c, &["rev-parse", "HEAD", BASE]), was, "{name}");
+        r.press(job, "B21", Value::Null);
+        r.until_gate(job, "approve-merge");
+        assert_eq!(r.times("implement"), 2, "{name}");
+    }
+}
+
+/// 控制程式那份整個不見、退回開資料夾重來：分支以前開過、現在這份還沒開，起點不在是對的，照常往下做。
+#[test]
+fn a_copy_opened_again_is_not_taken_for_a_missing_base() {
+    let mut r = rig(
+        "gone-all",
+        Some(&[]),
+        ai(|dir, _| write(dir, "a.txt", &lines(3))),
+    );
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+    std::fs::remove_dir_all(r.site.control(job)).unwrap();
+    let to = r.publish("小修第二版");
+    r.h.switch_table(SwitchAct {
+        job,
+        to,
+        how: SwitchHow::MoveBack {
+            to: "open-workspace".to_string(),
+        },
+        why: Words::new("資料夾不見了").unwrap(),
+        seen: r.read(job).row.version,
+        by: By::Cli,
+    })
+    .unwrap();
+    r.until_gate(job, "start-ok");
+    assert_eq!(r.times("brief"), 2);
+}
+
+/// 停在取回那格時起點不見：同一段原因、同一行指令。
+#[test]
+fn a_missing_base_at_collect_gives_the_same_line() {
+    let control = Rc::new(RefCell::new(None::<PathBuf>));
+    let see = control.clone();
+    let mut one = ai(|dir, _| write(dir, "a.txt", &lines(3)));
+    let mut r = rig("gone-collect", Some(&[]), move |o| {
+        if o.step_name == "implement" {
+            sh_git(see.borrow().as_ref().unwrap(), &["update-ref", "-d", BASE]);
+        }
+        one(o)
+    });
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    *control.borrow_mut() = Some(r.site.control(job));
+    r.press(job, "B57", Value::Null);
+    base_gone(&mut r, job, "collect");
+    paste(&r, job);
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.times("implement"), 1);
+}
+
+/// 起點不見、還沒推過：先貼那行再按〔放棄〕，改動推上 GitHub 的工作分支才刪資料夾。
+#[test]
+fn pasting_the_line_before_dropping_keeps_the_work() {
+    let mut r = rig(
+        "gone-drop",
+        Some(&[]),
+        ai(|dir, _| write(dir, "a.txt", &lines(3))),
+    );
+    // 一個測試都沒跑到：檢查那格停下，還沒推。
+    let none = CHECK.replace("\"total\":1", "\"total\":0");
+    let files: [(&str, Option<&[u8]>); 1] = [("scripts/check.sh", Some(none.as_bytes()))];
+    r.site.on_main("none", &files);
+    let job = r.started();
+    assert_eq!(r.stop(job).unwrap().0, "checks");
+    let (c, branch) = (r.site.control(job), r.branch(job));
+    sh_git(&c, &["update-ref", "-d", BASE]);
+    r.press(job, "B77", json!({"text": "再改"}));
+    base_gone(&mut r, job, "implement");
+    paste(&r, job);
+    let head = sh_git(&c, &["rev-parse", "HEAD"]).trim().to_string();
+    r.press(job, "B23", json!({"reason": "不要了"}));
+    let began = Instant::now();
+    while c.exists() {
+        assert!(began.elapsed() < Duration::from_secs(60), "資料夾沒收");
+        r.tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(r.site.remote_branch(&branch), Some(head));
+}
+
+/// 起點不見，但下一格會自己抓主分支（跑檢查、合併）：自己補回來，不停、不用貼指令，審查照樣拿得到改動。
+#[test]
+fn a_missing_base_is_put_back_where_main_is_fetched() {
+    let mut r = rig(
+        "gone-later",
+        Some(&[]),
+        ai(|dir, _| write(dir, "a.txt", &lines(151))),
+    );
+    let job = r.started();
+    r.until_gate(job, "over-size");
+    let c = r.site.control(job);
+    let was = sh_git(&c, &["rev-parse", BASE]);
+    sh_git(&c, &["update-ref", "-d", BASE]);
+    r.press(job, "B73", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(sh_git(&c, &["rev-parse", BASE]), was);
+    assert!(r.asked("code-review", 1).contains("changes.txt"));
+
+    sh_git(&c, &["update-ref", "-d", BASE]);
+    r.press(job, "B24", Value::Null);
+    assert_eq!(r.stop(job), None);
+    assert_eq!(r.merged(), 1);
+}
+
 /// 換版前開的小修改到畫面（新增、刪掉、改名搬走都算；現在的表改到畫面走得下去，見 `ui_shots` 那幾支）、`.github/` 或專案登記的檢查腳本：停在推之前，網頁與指令都沒辦法讓它往下走。
 #[test]
 fn touching_ui_or_ci_stops_before_anything_is_pushed() {

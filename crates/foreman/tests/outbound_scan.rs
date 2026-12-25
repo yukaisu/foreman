@@ -267,3 +267,27 @@ fn clean_changes_push_as_before() {
     assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(h.as_str()));
     assert!(!remote_log(&s).contains(MARK));
 }
+
+/// 比對的起點被動過（移到工作分支最新那顆、改掉加速用的提交索引）：還沒推過的提交照樣每個都查，沒推上去。
+#[test]
+fn a_moved_mark_does_not_shrink_what_is_scanned() {
+    let base = "refs/foreman/base";
+    for name in ["base", "commit-graph"] {
+        let s = site(&format!("ob-mark-{name}"));
+        s.on_main("more", &[("m.txt", Some(b"m\n"))]);
+        s.coded(
+            1,
+            &format!("pub fn a() {{}}\nconst K: &str = \"{MARK}aaaa\";\n"),
+        );
+        let c = s.control(1);
+        match name {
+            "base" => {
+                sh_git(&c, &["update-ref", base, "HEAD"]);
+            }
+            _ => workspace_common::bend_commit_graph(&c),
+        }
+        let why = failed(push(&s, 4));
+        assert!(why.contains("src/lib.rs 第 2 行"), "{name}：{why}");
+        assert_eq!(s.remote_branch(BRANCH), None, "{name}：推上去了");
+    }
+}
