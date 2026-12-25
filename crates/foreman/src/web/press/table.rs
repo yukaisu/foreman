@@ -279,6 +279,7 @@ impl<'a> Seen<'a> {
             {
                 ChatMode::Program
             }
+            _ if kind_is(self, YouKind::FirstTake) && going => ChatMode::Reply,
             _ => ChatMode::Later,
         })
     }
@@ -326,6 +327,8 @@ pub enum ChatMode {
     Program,
     /// 其他還沒結束的（關卡、等子工作、還沒開始、收著、暫停）：存著，下一次叫 AI 時帶。
     Later,
+    /// 停著等你看 AI 的回覆（看法那關）：送出就等於按〔回一句〕／〔退回重做〕，AI 接著同一段對話做。
+    Reply,
 }
 
 impl ChatMode {
@@ -338,6 +341,7 @@ impl ChatMode {
             ChatMode::Asked => "asked",
             ChatMode::Program => "program",
             ChatMode::Later => "later",
+            ChatMode::Reply => "reply",
         }
     }
 }
@@ -350,6 +354,8 @@ pub enum CheckOf {
     Words,
     /// 給網頁看的方向確認全文指紋。
     Direction,
+    /// 給網頁看的那份看法（AI 的回覆、說明）全文指紋。
+    Take,
     /// 給網頁看的計畫、審查全文指紋（沒有審查是 null）。
     Plan,
     /// 給網頁看的那份 `.github/` 改動內容的指紋（面板 `ci_files.sha`）。
@@ -440,6 +446,11 @@ pub enum Go {
     },
     /// 〔重新開始〕：不寫，回這件現在的樣子。
     Restart,
+    /// 看法那關回 AI 一句（`input.text`）：同一筆退回那一格、存那句。那句只從 `chat` 給 AI，退回的原因寫固定一句，
+    /// 不然同一句會在題目出現兩次。
+    Reply {
+        run: u64,
+    },
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
     NotWired(&'static str),
 }
@@ -484,6 +495,7 @@ impl Row {
             CheckOf::None => return None,
             CheckOf::Words => json!({"said": s.words().last()?.id}),
             CheckOf::Direction => json!({"direction": s.shown("direction")}),
+            CheckOf::Take => json!({"take": s.shown("take")}),
             CheckOf::Plan => json!({"plan": s.shown("plan"), "review": s.shown("review")}),
             CheckOf::CiFiles => json!({"ci_files": s.shown(CI_FILES)}),
             CheckOf::Mockup => {
@@ -556,6 +568,14 @@ fn reject(s: &Seen, field: &'static str) -> Result<Go, Why> {
     }
 }
 
+/// 看法那關回一句：〔回一句〕〔退回重做〕與〔對話〕送出走同一條。
+fn reply(s: &Seen) -> Result<Go, Why> {
+    match s.run() {
+        Some(run) if s.can(Can::Reject) && s.rejects_back() => Ok(Go::Reply { run }),
+        _ => Err(Why::NotNow),
+    }
+}
+
 fn pr_merge(s: &Seen) -> Result<Go, Why> {
     // 停在合併那格、只缺你按：記下你看到的那一版，同一筆重跑那格。
     if s.needs_merge_press() {
@@ -611,7 +631,7 @@ fn not_wanted(s: &Seen) -> bool {
     // 資料檔記著 PR 已經合掉的：事情做完了，不是不做。剛在 GitHub 上合掉、還沒記到的認不出來。
     let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
     match s.kind() {
-        Some(YouKind::ConfirmStart) => true,
+        Some(YouKind::ConfirmStart | YouKind::FirstTake) => true,
         Some(YouKind::Merge | YouKind::Choose) => !merged,
         Some(YouKind::Failed) => s.needs_merge_press(),
         Some(YouKind::Other) => s.other() == Some("after_cancelled"),
@@ -789,6 +809,28 @@ const NONE: &[&str] = &[];
 /// 這條接上的每一列。順序照格式說明動作表。
 pub static ROWS: &[Row] = &[
     Row {
+        button: "B19",
+        action: "take_accept",
+        check: CheckOf::Take,
+        check_fields: &["take"],
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::FirstTake),
+        judge: approve,
+    },
+    Row {
+        button: "B20",
+        action: "take_comment",
+        check: CheckOf::Take,
+        check_fields: &["take"],
+        input: &["text"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::FirstTake),
+        judge: reply,
+    },
+    Row {
         button: "B11",
         action: "snooze_set",
         check: CheckOf::None,
@@ -916,6 +958,7 @@ pub static ROWS: &[Row] = &[
             (Some(ChatMode::Retry | ChatMode::RetryReview), Some(run)) => {
                 Ok(Go::Chat { retry: Some(run) })
             }
+            (Some(ChatMode::Reply), _) => reply(s),
             (Some(_), _) => Ok(Go::Chat { retry: None }),
         },
     },
@@ -928,7 +971,12 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         // 超出小修範圍那種卡也有，字是〔交回 wf〕：程式與分支留著，移到「暫停」。
-        shows: |s| kind_is(s, YouKind::Failed) || kind_is(s, YouKind::Scope) || pause_shows(s),
+        shows: |s| {
+            kind_is(s, YouKind::Failed)
+                || kind_is(s, YouKind::Scope)
+                || kind_is(s, YouKind::FirstTake)
+                || pause_shows(s)
+        },
         judge: |s| match s.place() {
             Some(Place::ThisWeek) => Ok(Go::To(Shelf::Paused)),
             _ => Err(Why::NotNow),
@@ -1304,12 +1352,10 @@ pub static ROWS: &[Row] = &[
 ];
 
 /// 畫面會畫、這一關還沒接上的按鈕：（編號, 哪種卡會畫）。整包照樣列、標 `not_wired`。
+/// 現在都接上了，清單留著：下一批畫面先做好的按鈕要用。
 type Shows = fn(&Seen) -> bool;
 
-static NOT_WIRED: &[(&str, Shows)] = &[
-    ("B19", |s| kind_is(s, YouKind::FirstTake)),
-    ("B20", |s| kind_is(s, YouKind::FirstTake)),
-];
+static NOT_WIRED: &[(&str, Shows)] = &[];
 
 /// 這顆、這個動作是哪一列；沒有回 `None`。
 pub fn find(button: &str, action: &str) -> Option<&'static Row> {

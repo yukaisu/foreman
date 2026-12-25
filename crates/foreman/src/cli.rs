@@ -80,6 +80,12 @@ pub const USAGE: &str = "用法：
   foreman project auto-start <專案> --off
                                       程式從剩下的事自動開的小修，改回要等你按〔開始〕（沒動過的本來就要等；不收 --on）
   foreman project list [專案]         每個登記的專案一行；帶名字印那一個查到的每一項：缺什麼、怎麼補、跳過哪些測試
+  foreman board show <看板資料夾> [--no-repo <專案名>] [--keep <舊代號,舊代號>]
+                                      舊看板上還開著的每一條會搬成什麼、不搬的為什麼；只看，印出這張表的碼。
+                                      --no-repo：沒有程式庫的工作用哪個專案名；--keep：點名的留在舊流程
+  foreman board import <看板資料夾> --code <碼> [--no-repo <專案名>] [--keep <舊代號,舊代號>]
+                                      照看過的那張表搬；碼對不上就不搬、重印。斷在一半再下一次會接著搬。不改舊看板
+  foreman board undo [--code <碼>]    搬進來、還沒動過的整批放棄；不帶碼只印會退哪幾件
   foreman account                     每個訂閱帳號一行：5 小時與 7 天各用了幾成、幾點重算、停到幾點
   foreman account release <帳號>      放開撞額度停著的帳號（沒說幾點重算、或額度狀態沒見過的要人放開）；
                                       工人起的 AI 下這個指令不收
@@ -88,7 +94,7 @@ pub const USAGE: &str = "用法：
               [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--backups <資料夾>] [--model-rules off]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
-                                      只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
+                                      只用在這台機器驗過的版本，一個都沒有時網頁照開、AI 先不起，在背景驗（約 3 分半），過了自己接著做。
                                       開著時每 10 分鐘看一次版本，新版在背景驗、過了才換
                                       --ai-path-prepend：把這個資料夾排到 AI 找程式的最前面
                                       --claude-every：開著時每幾毫秒看一次版本（測試用，預設與上限都是 600000）
@@ -140,7 +146,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、account 底下的指令、table publish／drop-trial／list／diff、run、web、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、board、account 底下的指令、table publish／drop-trial／list／diff、run、web、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -172,6 +178,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["backup", ..] => crate::cmd_backup::main(&raw[1..], USAGE),
         ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
         ["project", ..] => crate::cmd_project::main(&raw[1..], USAGE),
+        ["board", ..] => crate::cmd_board::main(&raw[1..], USAGE),
         ["account", ..] => crate::cmd_account::main(&raw[1..], USAGE),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
         ["program", _] => crate::cmd_program::main(raw[1].as_ref()),

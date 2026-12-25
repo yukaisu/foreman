@@ -242,8 +242,8 @@ pub struct OrderBrief {
     /// 題目多一句（`parts.rs`）。還沒有示意圖、或還沒放進產出資料夾的是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mockup: Option<OrderMockup>,
-    /// 使用者按〔開始〕之後說過的話，舊的在前（`store::said` 的 `mockup_talk`）：先讀到的那個 AI 讀了就算送到，
-    /// 不印給實作與審程式的話沒有人照做。只有小修（步驟表宣告了 `needs_mockup`）的這兩種格子有。
+    /// 使用者中途說過的話，舊的在前，從哪裡算起見 `store::said` 的 `mockup_talk`：先讀到的那個 AI 讀了就算送到，
+    /// 不印給後面的格子就沒有人照做。寫計畫、審計畫、實作、審程式、交接的格子有。
     /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup_talk: Vec<String>,
@@ -274,6 +274,12 @@ pub struct OrderBrief {
     /// 登記的教訓檔這次抄給 AI 的那份（`lessons.rs`）；沒登記、這一格不給是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lessons: Option<OrderLessons>,
+    /// 這份步驟表不收 AI 改的檔（討論、量測、寫文件；`Table::no_changes`）：題目不叫它列改檔，收話時也不說「已經合併」。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_changes: bool,
+    /// 專案登記的位置（使用者電腦上那份）：只有交看法（`take`）的格子有，AI 照它去看；專案沒登記是空的，題目改寫沒有登記。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_at: Option<String>,
 }
 
 /// 派工單帶的教訓檔：只記幾行與指紋，不存全文（每件工作派好幾次，一份幾十 KB）。要對內容時拿原檔再算一次指紋。

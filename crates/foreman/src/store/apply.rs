@@ -70,7 +70,7 @@ use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, LINE_NAMES, MOCKUP, SHOTS, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
@@ -286,6 +286,10 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     if let Some(c) = &act.chat {
         write_run(tx, act.job, c)?;
+    }
+    // 排在 AI 這次說的話（上面那句）之後：〔對話〕照寫入先後排，看法是它最後說的。
+    if let (Some(Said::Gave(gave)), Some((run, "passed" | "failed"))) = (&act.said, closed) {
+        write_take(tx, now, act.job, run, gave)?;
     }
     if let Some(raw) = &act.changed {
         super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
@@ -3503,6 +3507,24 @@ pub(super) fn write_you(
         params![job, text, now],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// 看法（`take`）也在〔對話〕留一列，不然那裡只看得到使用者說的那一半。`seq` 空的：不是工人數的那幾段。
+fn write_take(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    run: u64,
+    gave: &super::said::Gave,
+) -> Result<(), StoreError> {
+    let takes = (gave.texts.iter()).filter(|(kind, body)| kind == TAKE && !body.trim().is_empty());
+    for (_, body) in takes {
+        tx.execute(
+            "INSERT INTO chat (job_id, who, text, at, run) VALUES (?1, 'ai', ?2, ?3, ?4)",
+            params![job, body, now, sql_int(run)?],
+        )?;
+    }
+    Ok(())
 }
 
 /// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）。讀到只填還沒送到、是這件工作你說的那幾句

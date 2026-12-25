@@ -34,7 +34,7 @@ const CI_WHAT = codesIn(PANEL.find((r) => r.name === 'ci_files').mean.split('`wh
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 14);
+  assert.equal(PANEL.length, 15);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -309,6 +309,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can, B77: can } }), [`${GONE}要改就按〔送回去修〕。`, PR, ASK]],
     [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can } }), [GONE, PR, ASK]],
     [job({ kind: 'choose' }, settled), [GONE, ASK]],
+    [job({ kind: 'first_take' }, settled), [GONE, ASK]],
     [job(null, settled), [GONE, ASK]],
     [job({ kind: 'other', other: 'after_cancelled' }, settled), [`${GONE}照做就按〔照樣開始〕。`, ASK]],
     [job({ kind: 'other', other: 'gate_unknown' }), [BACK, ASK]],

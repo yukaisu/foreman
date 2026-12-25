@@ -435,12 +435,17 @@ fn every_listed_button_does_what_it_shows() {
             let (reply, after, last) = press_on(&db, &all);
             if b["can"] == true {
                 assert_eq!(reply["ok"], true, "{what} 畫成能按，按了沒成功：{reply}");
-                // 〔對話〕送出版本號「看情況」：AI 格子失敗停下那種跟重試同一筆、加一，其他只存著。
+                // 〔對話〕送出版本號「看情況」：AI 格子失敗停下那種跟重試同一筆、
+                // 停在看 AI 回覆那關等於回一句，兩種都加一；其他只存著。
                 let bumps = row.bumps
                     || (row.action == "chat_send"
                         && matches!(
                             seen.chat_mode(),
-                            Some(table::ChatMode::Retry | table::ChatMode::RetryReview)
+                            Some(
+                                table::ChatMode::Retry
+                                    | table::ChatMode::RetryReview
+                                    | table::ChatMode::Reply
+                            )
                         ));
                 let want = if bumps { version + 1 } else { version };
                 // 〔做到好〕停在它管的關卡時，同一筆當場過關，過一關再加一。
@@ -466,22 +471,9 @@ fn every_listed_button_does_what_it_shows() {
                 assert_eq!(after, version, "{what} 不能按的不能寫");
             }
         }
-        // 畫面會畫、還沒接上的：按了回「還沒接上」。只剩第 14 條之後那兩顆。
+        // 畫面會畫、還沒接上的：按了回「還沒接上」。現在一顆都沒有。
         for (button, b) in job["buttons"].as_object().unwrap() {
-            if b["why"] == "not_wired" {
-                assert!(
-                    ["B19", "B20"].contains(&button.as_str()),
-                    "{name} 的 {button} 還標還沒接上"
-                );
-            }
-            if b["why"] == "not_wired" && table::not_wired(button) {
-                let all = json!({"format": 4, "button": button, "action": "probe", "job": id, "version": version, "check": null, "input": null});
-                let db = copy(&w, &format!("wire-{id}-{button}"));
-                let (reply, after, _) = press_on(&db, &all);
-                assert_eq!(reply["reason"], "failed", "{name} 的 {button}：{reply}");
-                assert_eq!(reply["raw"], "這顆按鈕還沒接上", "{name} 的 {button}");
-                assert_eq!(after, version);
-            }
+            assert_ne!(b["why"], "not_wired", "{name} 的 {button} 還標還沒接上");
         }
     }
     assert!(n >= 40, "按了 {n} 次，World::full 少了幾種情況？");
@@ -859,6 +851,10 @@ fn taking_back_a_dropped_leftover_from_the_page() {
     assert_eq!(settled(&w, items[0]).0, "dropped");
     w.publish_small_fix();
     let reply = take(items[0]);
+    let raw = reply["raw"].as_str().unwrap_or_default();
+    assert!(raw.contains("還沒登記"), "專案沒登記開不成：{reply}");
+    register(&w, source);
+    let reply = take(items[0]);
     assert_eq!(reply["ok"], true, "{reply}");
     let opened = reply["job"]["id"].as_i64().unwrap();
     assert_ne!(opened, source, "收完了要另開一件：{reply}");
@@ -867,6 +863,26 @@ fn taking_back_a_dropped_leftover_from_the_page() {
     assert_eq!((state.as_str(), by.as_deref()), ("job", Some("web")));
     let from = w.reader.became_from(opened).unwrap();
     assert_eq!(from, [items[0]]);
+}
+
+/// 把這件工作的專案登記起來、標成查過。
+fn register(w: &World, job: JobId) {
+    let Some(foreman::store::Read::Ok(r)) = w.reader.job(job).unwrap() else {
+        panic!("工作 {job} 讀不出來");
+    };
+    let name = r.row.project;
+    let project = foreman::store::Project {
+        name: name.clone(),
+        path: "/work/demo".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        ui_paths: None,
+        lessons: None,
+        pick: None,
+    };
+    w.h.set_project(project, By::Cli).unwrap();
+    store_common::mark_checked(&w.db, &name);
 }
 
 /// 讀取端開不了時〔拿回來〕回沒成功，而且什麼都還沒動：先寫再開的話，會回沒成功卻已經拿回來。
@@ -1502,7 +1518,11 @@ fn the_panel_shows_what_the_button_checks() {
                 continue;
             }
             match row.check {
-                CheckOf::Direction | CheckOf::Plan | CheckOf::Mockup | CheckOf::CiFiles => {}
+                CheckOf::Direction
+                | CheckOf::Take
+                | CheckOf::Plan
+                | CheckOf::Mockup
+                | CheckOf::CiFiles => {}
                 // 不是一份文字或圖：PR 與它的版本、風險、缺哪一項、完成條件第幾版、題號。
                 CheckOf::None
                 | CheckOf::Words
@@ -1521,6 +1541,12 @@ fn the_panel_shows_what_the_button_checks() {
             for (key, want) in check.as_object().unwrap() {
                 let got = &all["panel"][key];
                 let same = match (want.as_str(), row.check) {
+                    // 看法的全文在摘要裡、不帶指紋：拿資料檔裡那個指紋的那份比。
+                    (Some(want), CheckOf::Take) => {
+                        let sql = "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'take' AND sha = ?2";
+                        let body = w.sql.query_row(sql, (id, want), |r| r.get::<_, String>(0));
+                        all["panel"]["summary"]["take"] == body.unwrap()
+                    }
                     (None, _) => got.is_null(),
                     (Some(want), CheckOf::Mockup) => {
                         want.split(':').next() == Some(got["n"].to_string().as_str())
@@ -1548,7 +1574,7 @@ fn the_panel_shows_what_the_button_checks() {
     // 數的是核對的每一欄，不是按鈕種類：〔核准〕一次核對計畫與審查兩欄。
     assert_eq!(
         compared.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["ci_files", "direction", "mockup", "plan", "review"],
+        ["ci_files", "direction", "mockup", "plan", "review", "take"],
         "每一欄都要真的比到至少一筆"
     );
 }

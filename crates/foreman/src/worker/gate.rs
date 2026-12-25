@@ -7,7 +7,8 @@
 //! 2. 這次會用的帳號沒停著：資料檔有帳號停著時，讀一次現在登入的是誰（跟工人同一支指令，上限 `ACCOUNT_LIMIT`），
 //!    是停著的那個、或讀不到，就不起（寧可晚跑，不冒險起 AI 撞牆）。`NO_ACCOUNT` 那一列停著時一律不起：
 //!    撞額度那次讀不到是哪個帳號，不知道換了沒。沒有帳號停著就不讀（平常一輪不多花時間）。
-//! 3. 這版 Claude Code 驗過：不在這裡加程式。開場沒驗過不起（`cmd_run.rs` 的 `pin`）、開著時只換驗過的（`claude_keeper.rs`）。
+//! 3. 手上有驗過、能用的 Claude Code：換版那一格（`watch.rs` 的 `AiProgram`）是空的就不起，`claude_keeper.rs` 挑到驗過的填上才放行。
+//!    查的順序在第 1 關後面、第 2 關前面。原因與怎麼修寫在頁頂那則提醒（`claude_keeper::idle_text`），列上只叫人看頁頂。
 //!
 //! 4. 你沒在編輯器開著這一格要接回的那段對話（`editor.rs`）。不綁撞額度開關：升版檢查的對話一樣可能被人打開。
 //!    登記讀不懂時照常起，頁頂亮一則提醒（`set_editor`、`editor_health`）。
@@ -15,7 +16,7 @@
 //! 5. 本機保護清單讀得懂（`guard/local.rs`；只有 `foreman run --ai claude` 有這份）。讀不懂不起、修好下一輪自己接著做；
 //!    檔不在照常起，頁頂亮一則提醒（`set_places_missing`、`places_health`）。
 //!
-//! 前兩關只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
+//! 前三關只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
 //! 程式格子不擋：它不叫 AI。
 
 use crate::store::read::Reader;
@@ -59,6 +60,8 @@ pub enum Why {
     QuotaUnknown,
     /// 少了 7 天那道擋。
     NoAgeGate,
+    /// 沒有驗過、能用的 Claude Code。
+    ClaudeUnverified,
     /// 使用者在編輯器開著這一格要接回的那段對話（`editor.rs`）。
     EditorOpen,
     /// 本機保護清單讀不懂（`guard/local.rs`）。
@@ -71,6 +74,7 @@ impl Why {
             Why::Quota => "quota",
             Why::QuotaUnknown => "quota_unknown",
             Why::NoAgeGate => "no_age_gate",
+            Why::ClaudeUnverified => "claude_unverified",
             Why::EditorOpen => "editor_open",
             Why::BadGuard => "bad_guard",
         }
@@ -88,6 +92,9 @@ pub struct Blocked {
 /// 沒設擋時那一句（每件被擋的工作、頁頂提醒都用）。
 pub const NO_AGE_GATE_ROW: &str =
     "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起；設好那道擋、重開控制程式就接著做";
+/// 沒有驗過的版本時，那件工作列上那一句。原因每種不同、會變，只放頁頂那則。
+pub const NO_CLAUDE_ROW: &str =
+    "沒有驗過、能用的 Claude Code，AI 先不起；好了自己接著做，原因看頁頂";
 /// 編輯器開著那段對話時，那件工作列上那一句。
 pub const EDITOR_OPEN_ROW: &str = "你開著這段對話，打 /exit 或關掉那個視窗就接著做";
 /// 登記讀不懂時頁頂那一句的開頭（後面接哪一筆、怎麼讀不懂）。

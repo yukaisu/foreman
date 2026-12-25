@@ -5,8 +5,8 @@
 //! `store_stage_four`、`web_format`），多一個、少一個都會紅。
 //! 保護不到：之後寫資料檔的程式忘了先問這裡，要靠那條線的程式審查。
 
-/// AI 交的整份文字有哪幾種（`texts.kind`）：方向確認、計畫、審查、PR 說明、交接。
-pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff"];
+/// AI 交的整份文字有哪幾種（`texts.kind`）：方向確認、計畫、審查、PR 說明、交接、看法。
+pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff", TAKE];
 
 /// 程式算的「這件改到 `.github/` 的哪些、改了什麼」（JSON），跟文字放同一張表（`texts.kind`）。
 /// 不放進 `TEXT_KINDS`：放進去步驟表就能叫 AI 交這一種，卡上「程式算的改動」會變成 AI 寫的。
@@ -19,11 +19,20 @@ pub const MOCKUP: &str = "mockup";
 /// 資料檔 `mockups.kind` 也是這兩個字。
 pub const SHOTS: &str = "shots";
 
+/// 寫計畫交的那一種。
+pub const PLAN: &str = "plan";
+
 /// 審查（審計畫、審程式）交的那一種。
 pub const REVIEW: &str = "review";
 
+/// 實作交的那一種（PR 說明）。
+pub const PR: &str = "pr";
+
 /// 交接交的那一種。
 pub const HANDOFF: &str = "handoff";
+/// `gives` 裡代表看法（回給使用者的那段話）的那個字（步驟表格式 11 起；`TEXT_KINDS` 其中一個）。討論的回覆、
+/// 量測與寫文件的說明都用它；存的時候對話那邊也留一列（`foreman` 的 `store/apply.rs`）。
+pub const TAKE: &str = "take";
 
 /// 交這幾種東西的是不是審查或拍改完的畫面的格子。這兩種 AI 不改程式，所以使用者在〔對話〕說的話不送給它：
 /// 送了就算讀到，之後沒有人照做（審查的只列給它看）。沒寫交什麼的（舊的步驟表）算會動手，照收。
@@ -82,6 +91,7 @@ pub const LINES_FOR: &[(&str, &[&str])] = &[
     ("review", &["review_note"]),
     ("pr", &["changes"]),
     ("handoff", &["delivered"]),
+    (TAKE, &[]),
     (MOCKUP, &[]),
     (SHOTS, &[]),
     (LEFTOVERS, &[]),
@@ -109,6 +119,7 @@ pub fn label(code: &str) -> &str {
         "review" => "審查",
         "pr" => "PR 說明",
         "handoff" => "交接",
+        TAKE => "看法",
         MOCKUP => "示意圖",
         SHOTS => "改完的畫面",
         LEFTOVERS => "剩下的事",
