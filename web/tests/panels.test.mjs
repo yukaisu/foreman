@@ -33,7 +33,7 @@ const DENIED_LAYERS = codesIn(PANEL.find((r) => r.name === 'denied').mean.split(
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 11);
+  assert.equal(PANEL.length, 12);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -79,15 +79,17 @@ function checkPanel(p, where) {
     assert.ok(isStr(p.summary.scope.gate) && ['why', 'at', 'fetch'].every((k) => p.summary.scope[k] === null || isStr(p.summary.scope[k])), `${where} scope 的型別`);
   }
   for (const k of ['direction', 'plan', 'review']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
-  if (p.mockup) {
-    keysAre(p.mockup, ['n', 'images'], `${where}.mockup`);
-    assert.ok(isInt(p.mockup.n) && p.mockup.images.length > 0, `${where}.mockup`);
-    for (const im of p.mockup.images) {
-      keysAre(im, ['name', 'url', 'w', 'h'], `${where}.mockup.images`);
+  for (const k of ['mockup', 'shots']) if (p[k]) {
+    keysAre(p[k], ['n', 'images'], `${where}.${k}`);
+    assert.ok(isInt(p[k].n) && p[k].images.length > 0, `${where}.${k}`);
+    for (const im of p[k].images) {
+      keysAre(im, ['name', 'url', 'w', 'h'], `${where}.${k}.images`);
       assert.ok(im.url.startsWith('fixtures/panels/img/'), im.url);
-      assert.ok(isStr(im.name) && isInt(im.w) && isInt(im.h), `${where} 示意圖的型別`);
+      assert.ok(isStr(im.name) && isInt(im.w) && isInt(im.h), `${where} ${k} 的型別`);
     }
   }
+  // 走得到這裡的一定手機、桌機都有。
+  if (p.shots) assert.deepEqual([...new Set(p.shots.images.map((i) => /phone/i.test(i.name)))].sort(), [false, true], `${where}.shots`);
   if (p.outputs) {
     keysAre(p.outputs, ['dir', 'files'], `${where}.outputs`);
     for (const f of p.outputs.files) {
@@ -230,7 +232,7 @@ for (const name of names) {
     if (s.digest) assert.equal(pf.digests[s.digest.date].items.length, s.digest.count, `${name}：整包寫那天 ${s.digest.count} 則`);
     // 每張圖的檔都在（網址是 web/ 底下的相對路徑）。
     const urls = [
-      ...Object.values(pf.jobs).flatMap((p) => p.mockup?.images.map((i) => i.url) ?? []),
+      ...Object.values(pf.jobs).flatMap((p) => [p.mockup, p.shots].flatMap((m) => m?.images.map((i) => i.url) ?? [])),
       ...Object.values(pf.files).filter((r) => r.kind === 'image').map((r) => r.url),
     ];
     for (const u of urls) await access(new URL(u, WEB));
@@ -245,6 +247,7 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
   assert.deepEqual([...new Set(jobs.filter((p) => p.risk).map((p) => p.risk.value))].sort(), [...RISKS].sort());
   assert.ok(jobs.some((p) => p.tests && p.tests.skipped.length && p.tests.flaky.length && p.tests.skipped_before !== null), '檢查');
   assert.ok(jobs.some((p) => p.summary.did), '做了什麼');
+  assert.ok(jobs.some((p) => p.shots), '改完的畫面');
   assert.ok(jobs.some((p) => p.chat?.some((m) => m.who === 'you' && !m.read)), '還沒讀到的一句');
   assert.ok(all.some((p) => Object.values(p.revisions).some((r) => r.skipped.length)), '跳過的工作');
   const denied = jobs.map((p) => p.denied).filter(Boolean);

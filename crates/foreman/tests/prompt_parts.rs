@@ -429,6 +429,72 @@ fn the_hand_over_folders_are_mentioned_only_when_they_are_set() {
     assert!(!text.contains("畫面照它做"), "{text}");
 }
 
+/// 派工單帶這件工作那段（`brief` 是 JSON）、要交 `gives` 的題目。
+fn told(gives: &str, brief: serde_json::Value) -> String {
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    o.brief = Some(serde_json::from_value(brief).unwrap());
+    o.gives = vec![gives.to_string()];
+    prompt_text(&o)
+}
+
+/// 小修的「要改什麼」在示意圖之前就鎖了，兩邊不同時照哪個看示意圖那關是誰過的：他自己按過的照圖，〔做到好〕代過的照他看過的字。
+/// 沒寫是誰過的（一般工作）照舊「畫面照它做」；拍改完的畫面的只拿來對照。每種只印自己那一句，不打架。
+#[test]
+fn ui_shots_which_wins_depends_on_who_passed_the_drawing() {
+    let brief = |by_you: Option<bool>| serde_json::json!({"title": "t", "mockup": {"n": 1, "dir": "/srv/m/1", "by_you": by_you}});
+    let all = [
+        "畫面照它做",
+        "使用者看過、按了可以：畫面照示意圖，照它做不算多做",
+        "使用者沒看過這張圖：跟「要改什麼」不同時照「要改什麼」",
+        "拿來對照，不要交這裡的圖",
+    ];
+    for (gives, by_you, want) in [
+        ("pr", None, 0),
+        ("pr", Some(true), 1),
+        ("review", Some(true), 1),
+        ("pr", Some(false), 2),
+        ("review", Some(false), 2),
+        ("shots", None, 3),
+    ] {
+        let text = told(gives, brief(by_you));
+        let got: Vec<usize> = (0..all.len()).filter(|i| text.contains(all[*i])).collect();
+        assert_eq!(got, [want], "{gives} {by_you:?}：{text}");
+    }
+}
+
+/// 他從畫示意圖那時起說過的話：派工單帶了就印，圖複製不成（沒有 `mockup`）也在；只有審程式的多一句「填看不出來」。
+#[test]
+fn ui_shots_what_you_said_while_drawing_stays_without_the_drawing() {
+    let brief = serde_json::json!({"title": "t", "mockup_talk": ["不要那行說明", "按鈕改成紅的"]});
+    let want = "- 不要那行說明\n- 按鈕改成紅的\n這些話優先於「要改什麼」、完成條件與示意圖";
+    let judge = "最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；被後面的話或改過的完成條件蓋掉的早先那句不算衝突";
+    for (gives, judges) in [("pr", false), ("review", true)] {
+        let text = told(gives, brief.clone());
+        has(&text, &[want]);
+        assert_eq!(text.contains(judge), judges, "{gives}：{text}");
+    }
+    assert!(!told("pr", serde_json::json!({"title": "t"})).contains("使用者中途說過的話"));
+}
+
+/// 改完的畫面在哪、拍的 AI 說了什麼，一起印給看圖的 AI；拍的那格講檔名、寬度，跟程式查的同一套字。
+#[test]
+fn ui_shots_come_with_what_the_photographer_said() {
+    let shots = serde_json::json!({"dir": "/srv/m/2", "did": "拍了搜尋頁；桌機那張右邊被切掉"});
+    let text = told("review", serde_json::json!({"title": "t", "shots": shots}));
+    has(
+        &text,
+        &["foreman-from-user/shots/，拍的 AI 說：拍了搜尋頁；桌機那張右邊被切掉\n"],
+    );
+    let text = told("shots", serde_json::json!({"title": "t"}));
+    has(
+        &text,
+        &[
+            "檔名要有 phone，桌機寬度的檔名要有 desktop（至少 1000 像素寬）",
+            "did 第一句寫為什麼拍不到",
+        ],
+    );
+}
+
 const ASKING_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tables/prompts/asking.md"

@@ -30,7 +30,7 @@ use crate::store::said::{Said, ToCheck};
 use foreman_core::check_report::CheckReport;
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
-use foreman_core::table::RUN_CHECKS;
+use foreman_core::table::{RUN_CHECKS, Value};
 use std::collections::BTreeMap;
 
 /// 格子 `script` 指的檔：表裡寫的路徑與凍結的內容。
@@ -40,7 +40,7 @@ pub struct Script<'a> {
     pub text: &'a str,
 }
 
-/// 這一次要做的：哪件工作、格子名、執行編號、第幾次進這一格、腳本。`gave`、`own` 只有 `check-words` 有：
+/// 這一次要做的：哪件工作、格子名、執行編號、第幾次進這一格、腳本、步驟表寫這一格會交哪幾筆資料（`sets`）。`gave`、`own` 只有 `check-words` 有：
 /// 要查的、使用者自己寫過的字（標題、目標、說明）。
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
@@ -49,6 +49,7 @@ pub struct Turn<'a> {
     pub run: u64,
     pub entry: u32,
     pub script: Option<Script<'a>>,
+    pub sets: &'a [String],
     pub gave: &'a [ToCheck],
     pub own: &'a str,
 }
@@ -67,6 +68,17 @@ impl Turn<'_> {
             children: None,
             report: Report::default(),
         }
+    }
+
+    /// 過了，交 `name` 這一筆；步驟表的 `sets` 沒列就不交：換版前開的工作凍結的表沒宣告它，交了會被判成沒做完。
+    fn passed_setting(&self, name: &str, value: Value) -> Event {
+        let mut event = self.passed();
+        if let Event::Passed { facts, .. } = &mut event
+            && self.sets.iter().any(|s| s == name)
+        {
+            facts.insert(name.to_string(), value);
+        }
+        event
     }
 }
 

@@ -218,6 +218,7 @@ fn small_fix_stops_once_when_too_big_and_for_good_when_outside() {
         );
         let mut args = vec!["table", "walk", "tables/small-fix.toml"];
         args.extend(["--set", "scope_note=x", "--set", &lines, "--set", &outside]);
+        args.extend(["--set", "needs_mockup=false", "--set", "ui_changed=false"]);
         args.extend(more);
         foreman(&args)
     };

@@ -114,6 +114,8 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("working", "B25", "absent"),
     // 表裡沒有核准計畫那一關（只有一關、問的是看示意圖）：不畫〔計畫審過就直接做〕。
     ("mockup", "B15", "absent"),
+    // 一般工作看示意圖時完成條件還沒鎖（計畫在後面）；小修那關改得了，由 `small_fix_flow.rs` 的 `ui_shots` 守。
+    ("mockup", "B71", "absent"),
     // 〔對話〕：讀不出來的不知道該送給誰；做完的整顆不畫。
     ("unreadable", "B37", "not_now"),
     ("finished", "B37", "absent"),
@@ -1634,4 +1636,29 @@ fn waiting_words_change_where_send_back_says_it_goes() {
     assert_ne!(before, after);
     assert!(before.as_str().unwrap().ends_with("wait-ci"), "{before}");
     assert!(after.as_str().unwrap().ends_with("code"), "{after}");
+}
+
+/// 你說不用了的那句：停在會合進去的卡上不再列（整包一次讀好幾件的那句 SQL），面板的對話標成 `settled`。
+#[test]
+fn waiting_words_you_dropped_are_not_listed_again() {
+    let w = World::full("web-press-words-dropped");
+    let id = w.ids["merge_other"];
+    w.you_said(id, "先別合");
+    w.you_said(id, "欄位也要");
+    let first = w.reader.unsent_chat(id).unwrap()[0].id;
+    w.exec(
+        "UPDATE chat SET settled_at = ?2 WHERE id = ?1",
+        [first, NOW],
+    );
+    let all = home(&w);
+    let words = job_of(&all, id)["words"].as_array().unwrap();
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert_eq!(words[0]["text"], "欄位也要");
+    let all = data::panel(&w.reader, Ask::Job(id), NOW).unwrap();
+    let chat = all["panel"]["chat"].as_array().unwrap();
+    let marked = |text: &str| &chat.iter().find(|c| c["text"] == text).unwrap()["settled"];
+    assert_eq!(
+        (marked("先別合"), marked("欄位也要")),
+        (&json!(true), &json!(false))
+    );
 }

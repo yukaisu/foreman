@@ -230,6 +230,7 @@ function failedRows(job, d, asks, data, ctx) {
   return [
     job.buttons?.B24 ? kv('沒審過', unreviewed(job, 'press')) : null,
     kv('發生什麼', stopText(job, c)),
+    job.buttons?.B24 ? shotsBody(data?.shots) : null,
     kv('AI 在問', asks),
     kv('完成條件', block),
     kv('原文', !same && str(d.raw) ? doc(d.raw) : null),
@@ -273,7 +274,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'merge':
-      rows.push(kv('沒審過', unreviewed(job, job.buttons?.B24 ? 'card' : 'ahead')), kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, checkNotes(job, data?.tests))), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
+      rows.push(kv('沒審過', unreviewed(job, job.buttons?.B24 ? 'card' : 'ahead')), kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), shotsBody(data?.shots), kv('檢查', withNote(S.checks, checkNotes(job, data?.tests))), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
       break;
     case 'choose': {
       const q = askedQuestion(job);
@@ -287,7 +288,9 @@ function summaryBody(job, data, ctx) {
       break;
     }
     case 'mockup':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', data?.mockup ? '在「示意圖」分頁，點圖放大。' : null));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', data?.mockup ? '在「示意圖」分頁，點圖放大。' : null),
+        // 小修才有：完成條件已經鎖了，AI 在這句寫哪一條要跟著圖改。
+        kv('AI 說', job.buttons?.B71 ? S.did : null), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'first_take':
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
@@ -322,10 +325,10 @@ function summaryBody(job, data, ctx) {
       break;
     case 'other':
       rows.push(kv('等你處理', headline(job)), kv('在問什麼', asks));
-      rows.push(...generalRows(job, S, ctx));
+      rows.push(...generalRows(job, S, data, ctx));
       break;
     default:
-      rows.push(...generalRows(job, S, ctx));
+      rows.push(...generalRows(job, S, data, ctx));
   }
   // 做到好放最上面（沒開的是「自己合」，兩格不會同時有）；合併卡、失敗卡的第一格是「沒審過」（沒有時是 null），那格照舊排它前面。
   rows.splice(top + (kind === 'merge' || kind === 'failed' ? 1 : 0), 0,
@@ -522,7 +525,7 @@ function scopeRows(s) {
 }
 
 // 沒在等你的工作：原本想做、現在在做什麼、在等什麼、做出了、PR、放棄原因、併進、併進來的。
-function generalRows(job, S, ctx) {
+function generalRows(job, S, data, ctx) {
   const slot = slotOf(job);
   const retry = slot === 'working' ? retryOf(job) : null;
   const mi = objects(job.merged_in);
@@ -534,6 +537,7 @@ function generalRows(job, S, ctx) {
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
     kv('在等什麼', slot === 'waiting' && job.place === 'this_week' ? waitsText(job.waits_for, ctx.tz) : null),
     kv('做出了', job.delivered),
+    job.buttons?.B25 ? shotsBody(data?.shots) : null,
     kv('PR', prLine(job)),
     kv('放棄的原因', job.place === 'dropped' && !job.merged_into ? job.dropped_reason : null),
     kv('併進', job.merged_into ? `「${job.merged_into.title}」（${clock(job.merged_into.at, ctx.tz)}）` : null),
@@ -811,7 +815,10 @@ function actionFoot(job, ctx, entry = null) {
       break;
     case 'mockup': {
       const k = `mockup:${job.id}`;
-      line.push(b('B17', '示意圖可以，開始寫計畫', { cls: '' }));
+      // 小修這關已經鎖了完成條件：看圖改了主意就在這裡改。編輯框打開時藍的只留送出那顆，同失敗卡。
+      const editor = criteriaEditor(job, ctx, rs, b);
+      more.push(editor);
+      line.push(b('B17', '示意圖可以，往下做', { cls: editor ? 'line' : '' }));
       if (job.buttons?.B18) more.push(textBox(k, '對示意圖的意見', '哪裡要改？寫了按〔送意見〕，AI 照著改下一版'));
       // 送出後切到對話分頁、最後接一則「你：…」，看得到自己送了什麼（下次打開面板重抓時以後端為準，同 chatFoot）。
       let said = '';
@@ -907,7 +914,7 @@ function actionFoot(job, ctx, entry = null) {
       break;
     }
     case 'scope':
-      // 改太多行時後端才給 B73；改到畫面、.github/ 或檢查腳本的不收核准，只剩交回與放棄。
+      // 改太多行時後端才給 B73；改到小修不能改的地方（.github/、檢查腳本）的不收核准，只剩交回與放棄。
       line.push(b('B73', '這次照樣審完合併', { cls: '' }));
       line.push(b('B22', '交回 wf', { cls: job.buttons?.B73 ? 'line' : '', okText: () => '完成：移到「暫停」，程式與分支都留著' }), b('B23', '放棄', { reason: true }));
       if (job.buttons?.B73) notes.push(oversizeNote(job));
@@ -1014,18 +1021,31 @@ function img(url, alt, cls = null) {
   return okSrc(url) ? h('img', { class: cls, src: url, alt }) : h('p', { class: 'miss' }, '這張圖的網址不對');
 }
 
+// 「改完的畫面」那格：手機在左、桌機在右，點了照原本大小看。沒改到畫面的工作是 null，不畫。
+// 檔名帶 phone 的是手機，其他是桌機（後端收圖時查過，兩種都有才會走到合併）。
+function shotsBody(m) {
+  const images = objects(m?.images);
+  if (!images.length) return null;
+  return h('div', { class: 'kv full' }, h('span', { class: 'k' }, '改完的畫面（點圖看原本大小）'), h('div', { class: 'v shots' }, images.map((i, n) => {
+    const phone = str(i.name)?.toLowerCase().includes('phone');
+    const label = phone ? '手機' : '桌機';
+    return h('button', { class: `thumb ${phone ? 'shot-ph' : 'shot-dt'}`, type: 'button', 'data-shot': n, on: { click: (e) => openZoom(images, n, '改完的畫面', e.currentTarget) } },
+      img(i.url, `改完的畫面：${label}`), h('span', {}, label));
+  })));
+}
+
 function mockupBody(m) {
   const images = objects(m.images);
   return [
     hint(`第 ${m.n} 版，${images.length} 張；點圖照原本大小看。`),
-    h('div', { class: 'thumbs' }, images.map((i, n) => h('button', { class: 'thumb', type: 'button', 'data-zoom': n, on: { click: (e) => openZoom(images, n, m.n, e.currentTarget) } },
+    h('div', { class: 'thumbs' }, images.map((i, n) => h('button', { class: 'thumb', type: 'button', 'data-zoom': n, on: { click: (e) => openZoom(images, n, `示意圖第 ${m.n} 版`, e.currentTarget) } },
       img(i.url, `示意圖：${i.name}`), h('span', {}, i.name)))),
   ];
 }
 
-// 示意圖放大：蓋滿整個視窗、後面變暗，圖照原本大小，比視窗大就能捲。頂端一條：圖名、第幾張、〔上一張〕〔下一張〕〔關閉〕。
+// 圖放大（`title` 是哪一組圖）：蓋滿整個視窗、後面變暗，圖照原本大小，比視窗大就能捲。頂端一條：圖名、第幾張、〔上一張〕〔下一張〕〔關閉〕。
 // 點圖外面、按〔關閉〕或 Esc 關掉，焦點還給點的那張縮圖。用原生 <dialog> 的 showModal：焦點自動進去，後面按不到。
-export function openZoom(images, index, version, thumb = null) {
+export function openZoom(images, index, title, thumb = null) {
   document.querySelector('dialog.zoom')?.remove();
   let at = index;
   const name = h('b', { class: 'zt' });
@@ -1035,16 +1055,16 @@ export function openZoom(images, index, version, thumb = null) {
   const next = h('button', { class: 'btn ghost sm', type: 'button', 'data-zoom-go': 'next', on: { click: () => go(at + 1) } }, '下一張');
   const close = h('button', { class: 'btn sm', type: 'button', 'data-zoom-go': 'close', on: { click: () => box.close() } }, '關閉');
   const scroller = h('div', { class: 'zs' }, pic);
-  const box = h('dialog', { class: 'zoom', 'aria-label': `示意圖第 ${version} 版` },
+  const box = h('dialog', { class: 'zoom', 'aria-label': title },
     h('div', { class: 'zb' }, name, count, h('span', { class: 'sp' }), images.length > 1 ? [prev, next] : null, close),
     scroller);
   function go(i) {
     if (i < 0 || i >= images.length) return;
     at = i;
     const it = images[at];
-    fill(name, `第 ${version} 版：${it.name}`);
+    fill(name, `${title}：${it.name}`);
     fill(count, `${at + 1}／${images.length}`);
-    fill(pic, img(it.url, `示意圖第 ${version} 版：${it.name}`, 'full'));
+    fill(pic, img(it.url, `${title}：${it.name}`, 'full'));
     scroller.scrollTo(0, 0);
     prev.disabled = at === 0;
     next.disabled = at === images.length - 1;

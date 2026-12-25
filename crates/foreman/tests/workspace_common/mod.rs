@@ -90,6 +90,9 @@ pub fn site(name: &str) -> Site {
     sh_git(&user, &["init", "-q"]);
     sh_git(&user, &["config", "user.name", "使用者"]);
     sh_git(&user, &["config", "user.email", "me@example.com"]);
+    // git 自己在背景整理時會留一下鎖檔，比「一個檔都沒動」的測試會時好時壞。
+    sh_git(&user, &["config", "maintenance.auto", "false"]);
+    sh_git(&user, &["config", "gc.auto", "0"]);
     sh_git(&user, &["add", "-A"]);
     sh_git(&user, &["commit", "-q", "-m", "第一顆"]);
     sh_git(

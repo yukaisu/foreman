@@ -1,7 +1,8 @@
 //! 小修那份正式步驟表（`tables/small-fix.toml`）從頭走到尾：順利時只等你按〔開始〕與〔合併〕；
 //! 另走一般工作那份正式的表（`tables/code-change.toml`）：開著〔做到好〕時改到檢查設定停在合併、寫得出是哪個檔。
 //! 按了〔做到好〕的小修只停在〔開始〕，之後自己合（你說的話還沒有 AI 照做時停下；等檢查時跟主分支衝突也一樣，解完重審才合）。
-//! 改超過 150 行問一次；改到畫面、`.github/` 或專案登記的檢查腳本停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
+//! 改超過 150 行問一次；改到畫面的拍過兩張才往下走（少了停在那格，GitHub 上看不到分支），開工前說不用畫示意圖的多停一次合併；
+//! 改到 `.github/` 或專案登記的檢查腳本停下、換版前開的小修改到畫面也停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
 //!
 //! 邊界：步驟表、題目、資料檔、巡查、派工單、程式格子、網頁按鈕那段判斷都是真的；AI 是測試給的函式（在 AI 那份真的改檔），
 //! GitHub 是假的（`github/fake.rs`）、遠端是本機資料夾。
@@ -12,7 +13,7 @@ mod flow_common;
 mod store_common;
 mod workspace_common;
 
-use flow_common::{Answer, FakeSystem, full, query};
+use flow_common::{Answer, FakeSystem, full, query, two_images};
 use foreman::cmd_job;
 use foreman::cmd_table::read_under;
 use foreman::engine::Engine;
@@ -20,8 +21,8 @@ use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, By, JobId, NewJob, Opening, Project, Publish, Read, StoreError, SwitchAct, SwitchHow,
-    Words,
+    Actor, AnswerHow, By, JobId, NewJob, Opening, Project, Publish, QuestionWrite, Read,
+    StoreError, SwitchAct, SwitchHow, Words,
 };
 use foreman::web::data;
 use foreman::web::press::{self, table};
@@ -53,6 +54,23 @@ fn small_fix(title: &str) -> Snapshot {
     freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
 }
 
+/// 換版前（格式 8）的小修：沒有示意圖、拍圖那三格與它們的兩筆資料。
+fn old_small_fix() -> Snapshot {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let text = std::fs::read_to_string(dir.join("small-fix.toml")).unwrap();
+    let gone = ["id = \"mockup\"", "id = \"mockup-ok\"", "id = \"shots\""];
+    let mut parts: Vec<&str> = text.split("[[step]]").collect();
+    parts.retain(|p| !gone.iter().any(|g| p.contains(g)));
+    let text = parts.join("[[step]]");
+    let mut facts: Vec<&str> = text.split("[facts.").collect();
+    facts.retain(|f| !f.starts_with("needs_mockup]") && !f.starts_with("ui_changed]"));
+    let text = (facts.join("[facts."))
+        .replace("format = 9", "format = 8")
+        .replace("sets = [\"needs_mockup\"]\n", "")
+        .replace(", \"ui_changed\"]", "]");
+    freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
+}
+
 /// 每格照要求交；`change` 是實作那格做的事（AI 那份的資料夾、第幾次進格）。
 fn ai(change: impl Fn(&Path, u32) + 'static) -> impl FnMut(&Order) -> Answer + 'static {
     move |o| {
@@ -61,6 +79,8 @@ fn ai(change: impl Fn(&Path, u32) + 'static) -> impl FnMut(&Order) -> Answer + '
             "brief" | "plan" => a.criteria = Some(vec![CRITERION.to_string()]),
             "implement" => change(o.ai.cwd.as_ref().unwrap(), o.entry),
             "code-review" => a.verdict = Some(Verdict::Met),
+            "mockup" => a.mockups = two_images('a'),
+            "shots" => a.mockups = two_images('b'),
             "handoff" if o.checks_criteria => a.verdict = Some(Verdict::Met),
             _ => {}
         }
@@ -156,8 +176,12 @@ impl Rig {
     }
 
     fn publish(&self, title: &str) -> i64 {
+        self.publish_this(small_fix(title))
+    }
+
+    fn publish_this(&self, snapshot: Snapshot) -> i64 {
         let publish = Publish {
-            snapshot: small_fix(title),
+            snapshot,
             trial: false,
             why: Words::new("測試").unwrap(),
         };
@@ -223,7 +247,11 @@ impl Rig {
 
     /// 開一件、按〔開始〕。
     fn started(&mut self) -> JobId {
-        let job = self.open();
+        self.started_as(small_fix("小修"))
+    }
+
+    fn started_as(&mut self, snapshot: Snapshot) -> JobId {
+        let job = self.open_as(snapshot, Default::default());
         self.until_gate(job, "start-ok");
         self.press(job, "B57", Value::Null);
         job
@@ -356,7 +384,7 @@ fn a_small_fix_with_through_merges_by_itself() {
         r.until_gate(job, "start-ok");
         if on {
             let ahead = r.on_web(job)["buttons"]["B83"]["ahead"].clone();
-            assert_eq!(ahead, json!(["confirm_start"]));
+            assert_eq!(ahead, json!(["confirm_start"]), "說了不用畫示意圖");
             r.press(job, "B83", json!({"on": true}));
             r.until_gate(job, "start-ok");
         }
@@ -372,9 +400,17 @@ const WORDS: &str = "按鈕改成藍色";
 
 /// 寫程式的 AI 第一次交件那一刻你說一句，開著〔做到好〕走到停下；`refused` 是審程式第一次說不過。
 fn said_while_handing_in(name: &str, refused: bool) -> (Rig, JobId, Option<(String, Why)>) {
+    let change = ai(|d, n| write(d, "a.txt", &format!("{n}\n")));
+    said_while(name, refused, change)
+}
+
+fn said_while(
+    name: &str,
+    refused: bool,
+    mut hand_in: impl FnMut(&Order) -> Answer + 'static,
+) -> (Rig, JobId, Option<(String, Why)>) {
     let db = Rc::new(RefCell::new(PathBuf::new()));
     let place = db.clone();
-    let mut hand_in = ai(|d, n| write(d, "a.txt", &format!("{n}\n")));
     let mut r = rig(name, Some(&["web/"]), move |o| {
         if o.step_name == "implement" && o.entry == 1 {
             let c = rusqlite::Connection::open(&*place.borrow()).unwrap();
@@ -546,7 +582,7 @@ fn over_150_lines_asks_once() {
     assert_eq!((r.times("implement"), r.times("code-review")), (2, 2));
 }
 
-/// 改到畫面（新增、刪掉、改名搬走都算）、`.github/` 或專案登記的檢查腳本：停在推之前，網頁與指令都沒辦法讓它往下走。
+/// 換版前開的小修改到畫面（新增、刪掉、改名搬走都算；現在的表改到畫面走得下去，見 `ui_shots` 那幾支）、`.github/` 或專案登記的檢查腳本：停在推之前，網頁與指令都沒辦法讓它往下走。
 #[test]
 fn touching_ui_or_ci_stops_before_anything_is_pushed() {
     type Change = fn(&Path, u32);
@@ -610,7 +646,16 @@ fn touching_ui_or_ci_stops_before_anything_is_pushed() {
     ];
     for (name, change, why) in cases {
         let mut r = rig(name, Some(&["web/", "static/app.css", "pages"]), ai(change));
-        let job = r.started();
+        let old = why.starts_with("改到畫面");
+        let snapshot = if old {
+            old_small_fix()
+        } else {
+            small_fix("小修")
+        };
+        if old {
+            r.publish_this(snapshot.clone());
+        }
+        let job = r.started_as(snapshot);
         if why.is_empty() {
             r.until_gate(job, "approve-merge");
             continue;
@@ -825,4 +870,421 @@ fn jargon_in_the_criteria_goes_back_before_you_see_it() {
         again.contains("完成條件那句「匯出要冪等」用了「冪等」"),
         "{again}"
     );
+}
+
+fn touch_ui(d: &Path, n: u32) {
+    write(d, "web/index.html", &format!("<p>第 {n} 次</p>\n"));
+}
+
+/// `ai` 那套外，寫「要改什麼」那格的 `mockup_first` 換成 `first`（`None` 是漏答）。
+fn drawing(first: Option<&'static str>) -> impl FnMut(&Order) -> Answer + 'static {
+    let mut one = ai(touch_ui);
+    move |o| {
+        let mut a = one(o);
+        if o.step_name == "brief" {
+            match first {
+                Some(said) => a.form["summary"]["mockup_first"] = said.into(),
+                None => {
+                    a.form["summary"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("mockup_first");
+                }
+            }
+        }
+        a
+    }
+}
+
+/// 改到畫面走得到合併：剛好答「不用」不畫，漏答、答別的停在示意圖；兩種都拍過改完的畫面才推。
+#[test]
+fn ui_shots_are_taken_before_a_small_fix_reaches_the_merge() {
+    for (name, first, draws) in [
+        ("no", Some(" 不用 "), false),
+        ("blank", None, true),
+        ("yes", Some("多一顆按鈕"), true),
+    ] {
+        let mut r = rig(&format!("ui-{name}"), Some(&["web/"]), drawing(first));
+        let job = r.started();
+        if draws {
+            r.until_gate(job, "mockup-ok");
+            assert_eq!(r.times("implement"), 0, "{name}：點頭前不能動手");
+            r.press(job, "B17", Value::Null);
+        }
+        r.until_gate(job, "approve-merge");
+        let kinds = query(&r.db, "SELECT n, kind FROM mockups ORDER BY n");
+        let want: &[&str] = if draws {
+            &["1|mockup", "2|shots"]
+        } else {
+            &["1|shots"]
+        };
+        assert_eq!(kinds, want, "{name}");
+        assert_eq!(
+            (r.times("mockup"), r.times("shots")),
+            (usize::from(draws), 1)
+        );
+    }
+}
+
+/// 拍的 AI 沒做完（少了圖）：停在那格、GitHub 上沒有分支；〔重試〕只重拍，寫程式的沒有多叫。
+#[test]
+fn ui_shots_missing_stop_before_the_push_and_retry_only_takes_them_again() {
+    let mut one = drawing(Some("不用"));
+    let mut r = rig("ui-short", Some(&["web/"]), move |o| {
+        let mut a = one(o);
+        if o.step_name == "shots" && o.entry == 1 && !o.retried {
+            let reason = "少了改完的畫面：手機寬度那張\n拍的 AI 說：打不開".to_string();
+            a.outcome = foreman::worker::message::Outcome::Broken { reason };
+        }
+        a
+    });
+    let job = r.started();
+    let Some((step, Why::Broken { reason })) = r.stop(job) else {
+        panic!("該停成沒做完");
+    };
+    assert_eq!(step, "shots");
+    assert!(reason.contains("拍的 AI 說：打不開"), "{reason}");
+    assert_eq!(r.site.remote_branch(&r.branch(job)), None, "推上去了");
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert_eq!((r.times("implement"), r.times("shots")), (1, 2));
+}
+
+/// 拍的 AI 說畫面壞了：退回實作、題目帶原因，改完重拍。
+#[test]
+fn ui_shots_of_a_broken_page_go_back_to_the_coder() {
+    let mut one = drawing(Some("不用"));
+    let mut r = rig("ui-bad", Some(&["web/"]), move |o| {
+        if o.step_name == "shots" && o.entry == 1 {
+            return Answer::failed("手機寬度那顆按鈕跑出畫面", full(o));
+        }
+        one(o)
+    });
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+    assert_eq!((r.times("implement"), r.times("shots")), (2, 2));
+    assert!(r.asked("implement", 2).contains("手機寬度那顆按鈕跑出畫面"));
+}
+
+/// 開著〔做到好〕：說不用畫示意圖、結果改到畫面，停在合併；畫過示意圖的自己合。
+#[test]
+fn ui_shots_never_seen_stop_the_merge_even_with_through() {
+    for (first, stops) in [("不用", true), ("多一顆按鈕", false)] {
+        let mut r = rig(
+            &format!("ui-through-{stops}"),
+            Some(&["web/"]),
+            drawing(Some(first)),
+        );
+        let job = r.open();
+        r.until_gate(job, "start-ok");
+        r.press(job, "B83", json!({"on": true}));
+        r.press(job, "B57", Value::Null);
+        let want = stops.then(|| ("approve-merge".to_string(), Why::Gate));
+        assert_eq!(r.stop(job), want, "{first}");
+        assert_eq!(r.merged(), usize::from(!stops), "{first}");
+        if stops {
+            let why = r.on_web(job)["through"]["stopped"]["why"].clone();
+            assert_eq!(why, "ui_not_seen");
+        }
+    }
+}
+
+/// 畫示意圖那段時間說的話，實作與審程式都拿得到原文：〔對話〕打的（畫圖的 AI 先讀走）、〔送意見〕送的；
+/// 示意圖那關他自己按過或〔做到好〕代過都一樣。
+#[test]
+fn ui_shots_words_said_while_drawing_reach_the_coder_and_the_reviewer() {
+    for (name, through, comment) in [
+        ("chat-through", true, false),
+        ("chat-press", false, false),
+        ("comment-through", true, true),
+    ] {
+        let mut r = rig(&format!("ui-{name}"), Some(&["web/"]), drawing(None));
+        let job = r.open();
+        r.until_gate(job, "start-ok");
+        if comment {
+            r.press(job, "B57", Value::Null);
+            r.until_gate(job, "mockup-ok");
+            r.press(job, "B18", json!({"text": WORDS}));
+            r.until_gate(job, "mockup-ok");
+            r.press(job, "B83", json!({"on": true}));
+        } else {
+            r.press(job, "B37", json!({"text": WORDS}));
+            if through {
+                r.press(job, "B83", json!({"on": true}));
+            }
+            r.press(job, "B57", Value::Null);
+            if !through {
+                r.until_gate(job, "mockup-ok");
+                r.press(job, "B17", Value::Null);
+            }
+        }
+        let stop = r.stop(job);
+        assert_eq!(stop.is_none(), through, "{name}：{stop:?}");
+        assert!(
+            r.asked("mockup", if comment { 2 } else { 1 })
+                .contains(WORDS)
+        );
+        for step in ["implement", "code-review"] {
+            let text = r.asked(step, 1);
+            assert!(
+                text.contains(&format!("- {WORDS}\n這些話優先於")),
+                "{name} {step}：{text}"
+            );
+        }
+        assert!(r.asked("code-review", 1).contains("那條填看不出來"));
+        // 〔做到好〕代過的不算他看過那張圖：題目照這個決定兩邊不同時照哪個（`prompt_parts.rs`）。
+        let talk = Reader::open(&r.db).unwrap();
+        let talk = talk.mockup_talk(&r.read(job).row).unwrap();
+        assert_eq!(talk.by_you, Some(!through), "{name}");
+    }
+}
+
+/// 後來改口的那句也要印：先送意見、看到新圖又在〔對話〕反悔，審程式的與重做的都拿到兩句、舊的在前。
+/// 只印舊的那句的話，審程式會照它退回、寫程式的照它改回去，然後自己合。合併那關退回時寫的一樣。
+#[test]
+fn ui_shots_changing_your_mind_later_reaches_the_reviewer_too() {
+    const BACK: &str = "那行說明還是加回來";
+    const LAST: &str = "標題也要大一點";
+    let mut one = drawing(None);
+    let mut r = rig("ui-later", Some(&["web/"]), move |o| {
+        if o.step_name == "code-review" && o.entry == 1 {
+            return Answer::failed("說明沒有加", full(o));
+        }
+        one(o)
+    });
+    let job = r.started();
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B18", json!({"text": WORDS}));
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B37", json!({"text": BACK}));
+    r.press(job, "B17", Value::Null);
+    r.until_gate(job, "approve-merge");
+    let both = format!("- {WORDS}\n- {BACK}\n");
+    for (step, entry) in [("code-review", 1), ("implement", 2), ("code-review", 2)] {
+        let text = r.asked(step, entry);
+        assert!(text.contains(&both), "{step} 第 {entry} 次：{text}");
+    }
+    r.press(job, "B26", json!({"reason": LAST}));
+    r.until_gate(job, "approve-merge");
+    let text = r.asked("code-review", 3);
+    assert!(
+        text.contains(&format!("{both}- {LAST}\n這些話優先於")),
+        "{text}"
+    );
+}
+
+/// 改完成條件也是改主意，照時間排在早先那句後面：看圖那關改的，與審程式填「看不出來」停下後改的。
+/// 不印的話，題目叫 AI 拿早先那句蓋過他剛改的條件，第二種會一直停在同一個地方。
+#[test]
+fn ui_shots_changed_criteria_come_after_what_you_said_before() {
+    const NEW: &str = "搜尋頁看得到那行說明";
+    let say = |why: &str| {
+        format!(
+            "- {WORDS}\n- 改完成條件：拿掉「{CRITERION}」、加上「{NEW}」，原因：{why}\n這些話優先於"
+        )
+    };
+    for unsure in [false, true] {
+        let mut one = drawing(None);
+        let mut r = rig(
+            &format!("ui-criteria-{unsure}"),
+            Some(&["web/"]),
+            move |o| {
+                let mut a = one(o);
+                if unsure && o.step_name == "code-review" && o.entry == 1 {
+                    a.verdict = Some(Verdict::CantTell);
+                }
+                a
+            },
+        );
+        let job = r.started();
+        r.until_gate(job, "mockup-ok");
+        r.press(job, "B18", json!({"text": WORDS}));
+        r.until_gate(job, "mockup-ok");
+        let change = json!({"items": [NEW], "reason": "還是要"});
+        if !unsure {
+            r.press(job, "B71", change.clone());
+        }
+        r.press(job, "B17", Value::Null);
+        if unsure {
+            let stop = r.stop(job).expect("看不出來要停下").0;
+            assert_eq!(stop, "code-review");
+            r.press(job, "B71", change);
+            r.press(job, "B21", Value::Null);
+        }
+        r.until_gate(job, "approve-merge");
+        let last = r.times("code-review") as u32;
+        let text = r.asked("code-review", last);
+        assert!(text.contains(&say("還是要")), "{unsure}：{text}");
+        if !unsure {
+            assert!(r.asked("implement", 1).contains(&say("還是要")));
+        }
+    }
+}
+
+/// 送來的完成條件一定是整份：他沒動的那條不算他剛說的話，不然題目照比較晚的，會反過來蓋掉他先前的意見。
+/// 只換順序、多寫一條一樣的，也留得下原因、不列條文。
+#[test]
+fn ui_shots_criteria_you_did_not_touch_are_not_your_words() {
+    const OLD: [&str; 2] = ["搜尋頁的按鈕是紅的", "按鈕上寫「清除」"];
+    const NEW: &str = "按鈕上寫「清除條件」";
+    let mut one = drawing(None);
+    let mut r = rig("ui-criteria-one", Some(&["web/"]), move |o| {
+        let mut a = one(o);
+        if o.step_name == "brief" {
+            a.criteria = Some(OLD.map(str::to_string).to_vec());
+        }
+        a
+    });
+    let job = r.started();
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B18", json!({"text": WORDS}));
+    r.until_gate(job, "mockup-ok");
+    for (items, reason) in [
+        (vec![OLD[0], NEW], "字要寫完整"),
+        (vec![NEW, OLD[0]], "先看字"),
+        (vec![NEW, OLD[0], NEW], "多貼一行"),
+    ] {
+        r.press(job, "B71", json!({"items": items, "reason": reason}));
+    }
+    r.press(job, "B17", Value::Null);
+    r.until_gate(job, "approve-merge");
+    let want = format!(
+        "- {WORDS}\n- 改完成條件：拿掉「{}」、加上「{NEW}」，原因：字要寫完整\n- 改了完成條件的順序或重複的條目，原因：先看字\n- 改了完成條件的順序或重複的條目，原因：多貼一行\n這些話優先於",
+        OLD[1]
+    );
+    for step in ["implement", "code-review"] {
+        let text = r.asked(step, 1);
+        assert!(text.contains(&want), "{step}：{text}");
+    }
+}
+
+/// 拍圖的 AI 問的題，答案也給寫程式與審程式的：只有拍圖的看得到的話，它不改程式，選了也沒人照做就自己合。沒畫示意圖的也一樣。
+#[test]
+fn ui_shots_answer_to_the_photographer_reaches_the_coder_and_the_reviewer() {
+    let mut one = drawing(Some("不用"));
+    let mut r = rig("ui-shots-ask", Some(&["web/"]), move |o| {
+        if o.step_name == "shots" && o.entry == 1 {
+            if o.answers.is_empty() {
+                let pick = |key: &str, best: bool| json!({"key": key, "text": key, "outcome": "做成這樣", "recommended": best});
+                let q = json!({"text": "按鈕換到第二行可以嗎？", "options": [pick("可以", true), pick("要同一行", false)],
+                               "default": "可以", "due_hours": 12, "undoable": true});
+                return Answer::asking(
+                    json!({"summary": {"asks": "要問一件事"}, "questions": [q]}),
+                );
+            }
+            return Answer::failed("使用者要同一行", full(o));
+        }
+        one(o)
+    });
+    let job = r.started();
+    let began = Instant::now();
+    while query(&r.db, "SELECT count(*) FROM questions") != ["1"] {
+        assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒問");
+        r.tick();
+    }
+    r.h.question(QuestionWrite::Answer(foreman::store::Answer {
+        job,
+        question: 1,
+        key: "要同一行".to_string(),
+        how: AnswerHow::Chosen(By::Web),
+        text: Some("按鈕換到第二行可以嗎？".to_string()),
+    }))
+    .unwrap();
+    r.until_gate(job, "approve-merge");
+    for (step, entry) in [("implement", 2), ("code-review", 1)] {
+        let text = r.asked(step, entry);
+        let want = "- 問「按鈕換到第二行可以嗎？」，答「要同一行」\n這些話優先於";
+        assert!(text.contains(want), "{step} 第 {entry} 次：{text}");
+    }
+}
+
+/// 拍圖的 AI 不收你的話（它不改程式，讀走了沒人照做）：寫程式的交件那刻說的，先存著，停在合併、不自己合。
+#[test]
+fn ui_shots_step_does_not_take_your_words() {
+    // 畫過示意圖，停下的原因才會是「還有話沒人照做」。
+    let (mut r, job, stop) = said_while("ui-words", false, drawing(None));
+    assert_eq!(stop, Some(("approve-merge".to_string(), Why::Gate)));
+    assert_eq!(r.times("shots"), 1);
+    assert!(!r.asked("shots", 1).contains(WORDS));
+    assert_eq!(unheard(&r), [WORDS]);
+    assert_eq!(r.merged(), 0);
+    let why = r.on_web(job)["through"]["stopped"]["why"].clone();
+    assert_eq!(why, "words_waiting");
+    // 還沒有人照做時列在「還沒有人照做的話」，寫程式的讀到之後改列在「中途說過的話」：每一份題目只印一次，不漏也不重複。
+    let printed = |r: &Rig, step: &str, entry| r.asked(step, entry).matches(WORDS).count();
+    assert_eq!(printed(&r, "code-review", 1), 1);
+    r.press(job, "B26", json!({"reason": "照我說的改"}));
+    r.until_gate(job, "approve-merge");
+    assert!(unheard(&r).is_empty());
+    for (step, times) in [("implement", 1), ("shots", 0), ("code-review", 1)] {
+        assert_eq!(printed(&r, step, 2), times, "{step}");
+    }
+}
+
+/// 看示意圖那關改得了完成條件（〔開始〕時就鎖了）：改了之後，寫程式的與審程式的拿到的只有新的。
+#[test]
+fn ui_shots_criteria_can_be_changed_at_the_drawing_gate() {
+    const NEW: &str = "搜尋沒結果時看得到一顆〔清除條件〕";
+    let mut r = rig("ui-criteria", Some(&["web/"]), drawing(None));
+    let job = r.started();
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B71", json!({"items": [NEW], "reason": "看圖改主意"}));
+    r.press(job, "B17", Value::Null);
+    r.until_gate(job, "approve-merge");
+    for step in ["implement", "code-review"] {
+        let text = r.asked(step, 1);
+        assert!(text.contains(NEW), "{step}：{text}");
+        assert!(!text.contains(&format!("1. {CRITERION}")), "{step}：{text}");
+    }
+}
+
+/// 畫示意圖那段時間說的三種話：〔對話〕打的、答畫圖的 AI 問的題、〔送意見〕送的，照時間排；到期照預設的那題不是他說的，不算。
+#[test]
+fn ui_shots_everything_said_while_drawing_is_kept_in_order() {
+    let question = |text: &str| {
+        let one = |key: &str, best: bool| json!({"key": key, "text": key, "outcome": "做成這樣", "recommended": best});
+        json!({"text": text, "options": [one("上面", true), one("下面", false)],
+               "default": "上面", "due_hours": 12, "undoable": true})
+    };
+    let mut one = drawing(None);
+    let mut r = rig("ui-order", Some(&["web/"]), move |o| {
+        if o.step_name == "mockup" && o.entry == 1 && o.answers.is_empty() {
+            let two = [question("按鈕放哪？"), question("說明放哪？")];
+            return Answer::asking(json!({"summary": {"asks": "要問兩件事"}, "questions": two}));
+        }
+        one(o)
+    });
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    r.press(job, "B37", json!({"text": WORDS}));
+    r.press(job, "B57", Value::Null);
+    let count = "SELECT count(*) FROM questions";
+    let began = Instant::now();
+    while query(&r.db, count) != ["2"] {
+        assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒問");
+        r.tick();
+    }
+    let answer = |question, key: &str, text: &str, how| {
+        r.h.question(QuestionWrite::Answer(foreman::store::Answer {
+            job,
+            question,
+            key: key.to_string(),
+            how,
+            text: Some(text.to_string()),
+        }))
+        .unwrap();
+    };
+    answer(1, "下面", "按鈕放哪？", AnswerHow::Chosen(By::Web));
+    answer(2, "上面", "說明放哪？", AnswerHow::Default);
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B18", json!({"text": "字再大一點"}));
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B17", Value::Null);
+    r.until_gate(job, "approve-merge");
+    let want = format!("- {WORDS}\n- 問「按鈕放哪？」，答「下面」\n- 字再大一點\n這些話優先於");
+    for step in ["implement", "code-review"] {
+        let text = r.asked(step, 1);
+        assert!(text.contains(&want), "{step}：{text}");
+        assert!(!text.contains("說明放哪"), "{step}：{text}");
+    }
 }

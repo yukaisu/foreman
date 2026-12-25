@@ -242,6 +242,14 @@ pub struct OrderBrief {
     /// 題目多一句（`parts.rs`）。還沒有示意圖、或還沒放進產出資料夾的是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mockup: Option<OrderMockup>,
+    /// 使用者從畫示意圖那時起說過的話，舊的在前（`store::said` 的 `mockup_talk`）：畫圖的 AI 讀了就算送到，
+    /// 不印給實作與審程式的話沒有人照做。只有小修（步驟表宣告了 `needs_mockup`）的這兩種格子有。
+    /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockup_talk: Vec<String>,
+    /// 最近一次拍的改完的畫面：改到畫面、拍過才有，工人複製進 `foreman-from-user/shots/`。拍的那格自己不給，免得交舊的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shots: Option<OrderShots>,
     /// 這次的改動：分支開好後、不留改動的 AI 格子（審程式、交接）才有；工人寫成 `foreman-from-user/changes.txt`，
     /// 題目多一段「這次的改動」（`parts.rs`）。放不成時工人把它拿掉，題目就不提。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -270,6 +278,18 @@ pub struct OrderBrief {
 pub struct OrderMockup {
     pub n: i64,
     pub dir: PathBuf,
+    /// 示意圖那關是使用者自己按過的（`false` 是〔做到好〕代過的）：跟「要改什麼」對不上時照哪個靠它決定。
+    /// 只有小修的實作與審程式有；空的照舊印「畫面照它做」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_you: Option<bool>,
+}
+
+/// 派工單帶的改完的畫面：圖在哪個資料夾、拍的 AI 那句「做了什麼」（拍到什麼、為什麼）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderShots {
+    pub dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub did: Option<String>,
 }
 
 /// 派工單帶的「這次的改動」：主分支名（工人在控制程式那份算 `origin/<main>...HEAD`）與這件工作的 PR（還沒開是空的）。
@@ -389,6 +409,8 @@ pub struct Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_first: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mockup_first: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<String>,
@@ -424,6 +446,7 @@ impl Summary {
             not_doing: line(self.not_doing),
             review_note: line(self.review_note),
             look_first: line(self.look_first),
+            mockup_first: line(self.mockup_first),
             outcome: line(self.outcome),
             changes: line(self.changes),
             checks: line(self.checks),
@@ -432,8 +455,8 @@ impl Summary {
     }
 
     /// 沒交的那幾句沿用 `before` 的。整個拆開寫：之後多一句，這裡漏了就編不過。
-    /// 「要不要先給你看」例外：`before` 說過要看，這一輪改口成「不用」也留 `before` 的。補正是為了別的東西重交整張表，
-    /// 順手填的「不用」蓋掉它，開著〔做到好〕就會自己合。
+    /// 「要不要先給你看」「要不要先畫示意圖」例外：`before` 說過要，這一輪改口成「不用」也留 `before` 的。補正是為了別的東西重交整張表，
+    /// 順手填的「不用」蓋掉它，開著〔做到好〕就會自己合、或沒給你看示意圖就開工。
     fn fill_from(&mut self, before: Summary) {
         fn keep<T>(now: &mut Option<T>, old: Option<T>) {
             if now.is_none() {
@@ -448,6 +471,7 @@ impl Summary {
             not_doing,
             review_note,
             look_first,
+            mockup_first,
             outcome,
             changes,
             checks,
@@ -460,10 +484,14 @@ impl Summary {
         keep(&mut self.not_doing, not_doing);
         keep(&mut self.review_note, review_note);
         let no = |s: &String| s.trim() == LOOK_FIRST_NO;
-        if look_first.as_ref().is_some_and(|s| !no(s)) && self.look_first.as_ref().is_some_and(no) {
-            self.look_first = None;
-        }
-        keep(&mut self.look_first, look_first);
+        let keep_yes = |now: &mut Option<String>, old: Option<String>| {
+            if old.as_ref().is_some_and(|s| !no(s)) && now.as_ref().is_some_and(no) {
+                *now = None;
+            }
+            keep(now, old);
+        };
+        keep_yes(&mut self.look_first, look_first);
+        keep_yes(&mut self.mockup_first, mockup_first);
         keep(&mut self.outcome, outcome);
         keep(&mut self.changes, changes);
         keep(&mut self.checks, checks);
@@ -548,7 +576,7 @@ impl FormSaid {
 
     /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交。
     /// 文字一種一種看、短句一句一句看、刪掉的測試一個一個看（少記一個，之後 PR 說明就會漏報）；
-    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換。
+    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換（要交改完的畫面的格子另外照檔名合，見 `run.rs`）。
     pub fn fill_from(&mut self, before: FormSaid) {
         /// 上一輪有、這一輪沒再交的排在前面，接這一輪交的；`same` 說哪兩筆是同一個。
         fn add_missing<T>(now: &mut Vec<T>, before: Vec<T>, same: impl Fn(&T, &T) -> bool) {

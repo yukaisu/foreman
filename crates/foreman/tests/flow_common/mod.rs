@@ -79,7 +79,7 @@ impl Answer {
 pub fn full(order: &Order) -> serde_json::Value {
     let body = |what: &str| format!("{}第 {} 次寫的{what}", order.step_name, order.entry);
     let texts: Vec<_> = (order.gives.iter())
-        .filter(|g| !matches!(g.as_str(), "mockup" | "leftovers"))
+        .filter(|g| !matches!(g.as_str(), "mockup" | "shots" | "leftovers"))
         .map(|g| serde_json::json!({"kind": g, "body": body(g)}))
         .collect();
     let summary: BTreeMap<&str, serde_json::Value> = (order.lines.iter())
@@ -92,10 +92,25 @@ pub fn full(order: &Order) -> serde_json::Value {
     if order.gives.iter().any(|g| g == "review") {
         form["summary"]["look_first"] = "不用".into();
     }
+    // 小修寫「要改什麼」那格：預設不用先畫示意圖。
+    if order.prompt.contains("mockup_first") {
+        form["summary"]["mockup_first"] = "不用".into();
+    }
     if order.gives.iter().any(|g| g == "leftovers") {
         form["leftovers"] = serde_json::json!([]);
     }
     form
+}
+
+/// 工人量過的兩張圖（`c` 是指紋用的字）：手機與桌機。
+pub fn two_images(c: char) -> Vec<Image> {
+    let one = |name: &str, w| Image {
+        name: name.to_string(),
+        sha: c.to_string().repeat(64),
+        w,
+        h: 900,
+    };
+    vec![one("phone.png", 390), one("desktop.png", 1280)]
 }
 
 type Ai = Rc<RefCell<dyn FnMut(&Order) -> Answer>>;

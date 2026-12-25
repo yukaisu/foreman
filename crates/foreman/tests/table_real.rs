@@ -112,7 +112,7 @@ fn both_real_tables_wait_long_enough_for_the_checks() {
 fn both_real_tables_stop_at_the_sixth_failed_review() {
     let code_change =
         "--given touches_ui=false --given risk=low --set changed_lines=30 --set guarded=";
-    let small = "--set scope_note= --set changed_lines=30 --set outside=false";
+    let small = "--set scope_note= --set changed_lines=30 --set outside=false --set needs_mockup=false --set ui_changed=false";
     for (path, facts) in [("tables/code-change.toml", code_change), (SMALL, small)] {
         for (fails, stops) in [(5, false), (6, true)] {
             let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
@@ -417,6 +417,7 @@ fn small_fix_only_waits_where_it_should() {
         gates,
         [
             ("start-ok", "confirm_start", true),
+            ("mockup-ok", "mockup", false),
             ("outside", "outside", false),
             ("over-size", "over_size", false),
             ("approve-merge", "merge", true),
@@ -431,14 +432,14 @@ fn small_fix_only_waits_where_it_should() {
     }
 }
 
-/// 每次推上 GitHub 之前都查過範圍：收回改動緊接兩個關卡，才到檢查與推上去；會再改到檔的退回都退到實作，
+/// 每次推上 GitHub 之前都查過範圍：收回改動緊接兩個關卡，才到檢查、拍改完的畫面與推上去；會再改到檔的退回都退到實作，
 /// 所以一定再經過收回改動。改到 `.github/` 的排前面：兩樣都中時不能往下走。
 #[test]
 fn small_fix_checks_the_scope_before_every_push() {
     let t = table_at(SMALL);
     let c = at(&t, "collect");
     let ids: Vec<&str> = t.steps[c..c + 5].iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["collect", "outside", "over-size", "checks", "push"]);
+    assert_eq!(ids, ["collect", "outside", "over-size", "checks", "shots"]);
     assert_eq!(at(&t, "implement") + 1, c);
     for s in &t.steps[c..] {
         let back = match &s.body {
@@ -458,7 +459,10 @@ fn small_fix_checks_the_scope_before_every_push() {
     let Body::Program { sets, .. } = &t.steps[c].body else {
         panic!("collect 不是程式格子");
     };
-    assert_eq!(sets, &["changed_lines", "outside", "scope_note"]);
+    assert_eq!(
+        sets,
+        &["changed_lines", "outside", "scope_note", "ui_changed"]
+    );
     let Body::Program { pick, .. } = &t.steps[at(&t, "checks")].body else {
         panic!("checks 不是程式格子");
     };
@@ -549,17 +553,19 @@ fn every_table_that_merges_has_a_step_for_your_words() {
     assert_eq!(seen, 3, "一般、小修、亂來那一輪");
 }
 
-/// 小修四份題目：各自的段落與手冊副本都在；沒寫死專案；不提它沒有的計畫格子交的東西。
+/// 小修六份題目：各自的段落與手冊副本都在；沒寫死專案；不提它沒有的計畫格子交的東西。
 #[test]
 fn small_fix_prompts_are_complete() {
     let t = table_at(SMALL);
     let ps = prompts(&t);
-    let want: [(&str, &[&str]); 4] = [
+    let want: [(&str, &[&str]); 6] = [
         (
             "prompts/small/brief.md",
             &["clarify/small", "clarify/scope", "clarify/unsure"],
         ),
+        ("prompts/small/mockup.md", &["write-plan/mockup"]),
         ("prompts/small/implement.md", &["implement/code"]),
+        ("prompts/small/shots.md", &[]),
         (
             "prompts/small/code-review.md",
             &["review/code", "review/levels"],
@@ -583,6 +589,10 @@ fn small_fix_prompts_are_complete() {
         if p.ends_with("brief.md") {
             assert!(text.contains("「替你決定的」放「怎麼做」（`how`）最前面"));
         }
+        // 交圖的格子：圖檔就在 AI 的資料夾裡，叫它 `files` 交空的，每次都會被當成對不上、多問一輪。
+        if p.ends_with("mockup.md") || p.ends_with("shots.md") {
+            assert!(!text.contains("`files` 給空陣列"), "{p}");
+        }
         for bad in ["核准過的計畫", "playground", "/home/", "~/"] {
             assert!(!text.contains(bad), "{p} 寫了 {bad}");
         }
@@ -600,6 +610,7 @@ fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
             ("guarded", Value::Str(String::new())),
             ("outside", Value::Bool(false)),
             ("scope_note", Value::Str(String::new())),
+            ("ui_changed", Value::Bool(false)),
         ]
         .into_iter()
         .filter(|(name, _)| t.facts.contains_key(*name))

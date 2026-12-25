@@ -58,6 +58,8 @@ pub struct Extra {
     said: BTreeMap<String, String>,
     pub how: Option<Vec<String>>,
     pub mockup: Option<(i64, Vec<Image>)>,
+    /// 最近一次拍的改完的畫面。
+    pub shots: Option<(i64, Vec<Image>)>,
     /// 還沒答的題各有哪些選項，鍵是題目編號；讀壞的那題是空的。
     pub choices: BTreeMap<i64, Vec<Choice>>,
     pub judged: Option<Judged>,
@@ -111,10 +113,14 @@ impl Extra {
                 note(label, value, &why, *at);
             }
         }
-        if let Some(m) = &side.mockup {
+        for (row, what, to) in [
+            (&side.mockup, "示意圖", &mut x.mockup),
+            (&side.shots, "改完的畫面", &mut x.shots),
+        ] {
+            let Some(m) = row else { continue };
             match images(&m.images) {
-                Ok(list) => x.mockup = Some((m.n, list)),
-                Err(why) => note("示意圖", &m.images, &why, m.at),
+                Ok(list) => *to = Some((m.n, list)),
+                Err(why) => note(what, &m.images, &why, m.at),
             }
         }
         for q in &side.questions {

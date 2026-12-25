@@ -26,7 +26,7 @@ use foreman::worker::message::{
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::{
-    DROP_AS, LEFTOVER_KINDS, LEFTOVERS, LINE_NAMES, LINES_FOR, MOCKUP, TEXT_KINDS,
+    DROP_AS, LEFTOVER_KINDS, LEFTOVERS, LINE_NAMES, LINES_FOR, MOCKUP, SHOTS, TEXT_KINDS,
 };
 use foreman_core::table::Value as FactValue;
 use serde_json::{Value, json};
@@ -827,6 +827,7 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             not_doing: text("不改儲存格式"),
             review_note: text("審了一輪，沒有剩下的"),
             look_first: text("不用"),
+            mockup_first: text("多一顆按鈕"),
             outcome: text("多一個匯出指令"),
             changes: text("新增 export"),
             checks: text("12 個測試全過"),
@@ -1602,8 +1603,8 @@ fn compactions_reach_the_result_file() {
 fn lines_for_each_text_fit_the_form_and_the_readme() {
     let kinds: BTreeSet<&str> = LINES_FOR.iter().map(|(k, _)| *k).collect();
     let mut all: BTreeSet<&str> = TEXT_KINDS.iter().copied().collect();
-    all.extend([MOCKUP, LEFTOVERS]);
-    assert_eq!(kinds, all, "每種文字、示意圖與剩下的事各一列");
+    all.extend([MOCKUP, SHOTS, LEFTOVERS]);
+    assert_eq!(kinds, all, "每種文字、兩種圖與剩下的事各一列");
     let schema: Value = serde_json::from_str(RESULT_SCHEMA).unwrap();
     let summary = schema.pointer("/properties/summary/properties").unwrap();
     for line in LINES_FOR.iter().flat_map(|(_, l)| l.iter()) {

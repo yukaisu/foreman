@@ -195,6 +195,7 @@ fn action_without_code_is_broken_with_its_name() {
         run: 3,
         entry: 1,
         script: None,
+        sets: &[],
         gave: &[],
         own: "",
     };

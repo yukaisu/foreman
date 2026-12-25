@@ -18,6 +18,8 @@
 //! 6. 改了幾行（`changed_lines`）＝`diff --numstat origin/<主分支>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
 //!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。
 //! 7. 表的 `sets` 有列 `outside`、`scope_note` 才算有沒有超出小修的範圍（`out_of_scope`）：這時還沒推上 GitHub。
+//!    `sets` 另列了 `ui_changed` 的，改到畫面不算超出、只交有沒有改到：後面有一格拍改完的畫面，合併前看得到。
+//!    沒列的（換版前開的工作）沒有那一格，照舊停。沒登記哪些檔算畫面兩種都停。
 //!    專案登記的檢查腳本也算超出：合進去之後每一件工作都照新的那版判紅綠。只認登記的那一個檔，它再叫起來的認不出。
 //!    有列 `guarded` 才交同一種檔是哪幾個（`judging_files`）：一般工作不擋，只在開著〔做到好〕時停在合併。
 
@@ -44,6 +46,8 @@ pub const CHANGED_LINES: &str = "changed_lines";
 /// 改到小修不能改的地方沒有，與給人看的為什麼停、程式在哪（三行，畫面照行拆：為什麼、在哪、抓回你的 repo 的指令）。
 pub const OUTSIDE: &str = "outside";
 pub const SCOPE_NOTE: &str = "scope_note";
+/// 有沒有改到專案登記的畫面檔。
+pub const UI_CHANGED: &str = "ui_changed";
 /// 改到決定檢查怎麼跑的檔（`.github/` 底下、專案登記的檢查腳本）是哪幾個；沒改到是空字串。
 /// 〔做到好〕靠它停在合併（`store/grant.rs` 的 `through_stop`）。
 pub const GUARDED: &str = "guarded";
@@ -179,13 +183,18 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Value::Str(names(&[ci, script].concat())),
         );
     }
-    if order.sets.iter().any(|s| s == OUTSIDE || s == SCOPE_NOTE) {
+    let shots_later = order.sets.iter().any(|s| s == UI_CHANGED);
+    if shots_later || order.sets.iter().any(|s| s == OUTSIDE || s == SCOPE_NOTE) {
         // 改動已經存好才判：沒登記停下時，AI 寫的不會不見，登記完重試就接著走。
         let Some(ui) = &p.ui_paths else {
             return Ok(broken(ui_not_registered(p, control, order.job)));
         };
         let checks = p.checks.as_deref().map(git_path);
-        let why = out_of_scope(&changed_paths(control, &p.branch)?, checks.as_deref(), ui);
+        let paths = changed_paths(control, &p.branch)?;
+        let seen = on_screen(&paths, ui);
+        let stops: &[&str] = if shots_later { &[] } else { &seen };
+        let why = out_of_scope(&paths, checks.as_deref(), stops);
+        facts.insert(UI_CHANGED.to_string(), Value::Bool(!seen.is_empty()));
         facts.insert(OUTSIDE.to_string(), Value::Bool(why.is_some()));
         let why = match why {
             Some(why) => why,
@@ -209,16 +218,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 }
 
 /// 改到小修不能改的地方：回給人看的原因，沒有回 `None`。`.github/` 先看（推上去 GitHub 就可能照新的跑），
-/// 再看登記的檢查腳本（`checks`，已經整理成 git 印的樣子），最後看畫面。
-/// `/` 結尾是整個資料夾，其他是那個檔；登記資料夾時漏了 `/` 也當整個資料夾（不然這道檢查默默失效）。
-fn out_of_scope(paths: &[String], checks: Option<&str>, ui: &[String]) -> Option<String> {
-    let hit = |want: &dyn Fn(&str) -> bool| -> Vec<&str> {
-        paths
-            .iter()
-            .map(String::as_str)
-            .filter(|p| want(p))
-            .collect()
-    };
+/// 再看登記的檢查腳本（`checks`，已經整理成 git 印的樣子），最後看畫面（`seen`，`on_screen` 挑的；改到畫面不停的表給空的）。
+fn out_of_scope(paths: &[String], checks: Option<&str>, seen: &[&str]) -> Option<String> {
     let (ci, script) = judging_files(paths, checks);
     if !ci.is_empty() {
         return Some(format!(
@@ -232,13 +233,23 @@ fn out_of_scope(paths: &[String], checks: Option<&str>, ui: &[String]) -> Option
             names(&script)
         ));
     }
-    let seen = hit(&|p| {
+    (!seen.is_empty()).then(|| format!("改到畫面：{}。還沒推上 GitHub", names(seen)))
+}
+
+/// 改到的檔裡，專案登記成畫面的那幾個。`/` 結尾是整個資料夾，其他是那個檔；
+/// 登記資料夾時漏了 `/` 也當整個資料夾（不然這道檢查默默失效）。
+fn on_screen<'a>(paths: &'a [String], ui: &[String]) -> Vec<&'a str> {
+    let hit = |p: &str| {
         ui.iter().any(|u| {
             let rest = p.strip_prefix(u.strip_suffix('/').unwrap_or(u));
             rest.is_some_and(|r| r.starts_with('/') || (r.is_empty() && !u.ends_with('/')))
         })
-    });
-    (!seen.is_empty()).then(|| format!("改到畫面：{}。還沒推上 GitHub", names(&seen)))
+    };
+    paths
+        .iter()
+        .map(String::as_str)
+        .filter(|p| hit(p))
+        .collect()
 }
 
 /// 決定檢查怎麼跑的檔：`.github/` 底下的、登記的那支腳本（`checks`）。比的是整件工作跟主分支的差別，前幾輪改到的也算。

@@ -411,7 +411,7 @@ fn content_not_shaped_like_a_snapshot_is_malformed_even_with_a_matching_fingerpr
 #[test]
 fn a_table_the_current_check_rejects_does_not_read_back() {
     let (snapshot, _) = small();
-    let (stored, body) = rewritten(&snapshot.body, "\"format\":1", "\"format\":9");
+    let (stored, body) = rewritten(&snapshot.body, "\"format\":1", "\"format\":10");
     match thaw(&stored, body.as_bytes()) {
         Err(ThawError::BadTable(problems)) => {
             let codes: Vec<ProblemCode> = problems.iter().map(|p| p.code).collect();

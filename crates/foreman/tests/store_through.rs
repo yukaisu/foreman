@@ -1,6 +1,6 @@
 //! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
-//! 超出範圍照停。合併另有八種照樣停，就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
-//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、混進別人的提交、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
+//! 超出範圍照停。合併另有九種照樣停，就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
+//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
 //! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，GitHub 那幾格的結果由測試交。按鈕還沒有（下一條做），這裡直接送寫入那層。
@@ -155,6 +155,15 @@ fn outside_only() -> String {
     t
 }
 
+/// 收回改動那格多算有沒有改到畫面（現在的小修）；這條測試裡一律算有。
+fn with_ui() -> String {
+    let fact = "[facts.ui_changed]\ntype = \"bool\"\nset_by = \"collect\"\n\n";
+    let t = FULL.replace(GUARDED, &format!("{GUARDED}{fact}"));
+    let t = t.replace("\"guarded\", ", "\"guarded\", \"ui_changed\", ");
+    assert_eq!(t.matches("ui_changed").count(), 2);
+    t
+}
+
 /// 兩樣都不算（現在的一般工作）。
 fn old_table() -> String {
     let t = outside_only().replace(OUTSIDE, "");
@@ -290,6 +299,7 @@ fn pass(w: &World, id: JobId, how: &How) {
             for name in sets {
                 let v = match name.as_str() {
                     "guarded" => Fact::Str(how.guarded.to_string()),
+                    "ui_changed" => Fact::Bool(true),
                     _ => Fact::Bool(how.outside),
                 };
                 facts.insert(name.clone(), v);
@@ -516,9 +526,9 @@ fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
     }
 }
 
-/// 八種停下，〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
+/// 九種停下，〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
 #[test]
-fn eight_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_tick() {
+fn nine_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_tick() {
     let mut w = World::empty("through_stops");
     let extra = "id = \"touch\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nkeeps_changes = true\n\n\
                  [[step]]\nid = \"collect-again\"\nkind = \"program\"\naction = \"collect-changes\"";
@@ -561,6 +571,19 @@ fn eight_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_othe
             FULL.into(),
             bad(|h| h.look = None),
             LookFirst(String::new()),
+        ),
+        ("沒看過畫面", with_ui(), FINE, UiNotSeen),
+        (
+            "沒看過畫面、審的人也說要先看：先講要先看",
+            with_ui(),
+            bad(|h| h.look = Some("要：改到登入")),
+            LookFirst("要：改到登入".into()),
+        ),
+        (
+            "沒看過畫面、別人也推了：先講沒看過",
+            with_ui(),
+            bad(|h| h.others = 1),
+            UiNotSeen,
         ),
         ("別人推的", FULL.into(), bad(|h| h.others = 1), Others),
         (
@@ -623,6 +646,19 @@ fn eight_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_othe
     for (key, table) in [("都好", FULL.to_string()), ("小修", outside_only())] {
         let id = begin(&mut w, key, &table, true, "land", &FINE);
         running(&w, id, "land");
+    }
+    // 改到畫面、拍過改完的畫面還是停（不是示意圖）；畫過示意圖的自己合。
+    for (kind, stops) in [("shots", true), ("mockup", false)] {
+        let key: &'static str = Box::leak(format!("畫面-{kind}").into_boxed_str());
+        let id = begin(&mut w, key, &with_ui(), true, "ci", &FINE);
+        w.mockup(id, 1, ["phone.png", "desktop.png"]);
+        w.exec(
+            "UPDATE mockups SET kind = ?2 WHERE job_id = ?1",
+            rusqlite::params![id, kind],
+        );
+        pass(&w, id, &FINE);
+        assert_eq!(step(&w, id) == "merge", stops, "{kind}");
+        assert_eq!(stop(&w, id), stops.then_some(UiNotSeen), "{kind}");
     }
     // PR 還不能合：不過，也沒有原因。
     let id = begin(&mut w, "在檢查", FULL, true, "ci", &FINE);

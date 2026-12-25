@@ -66,23 +66,23 @@ use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
-    OrderChangesPr, OrderCriteria, OrderGiven, OrderMockup, OrderRead, Outcome, Quota, RESULT_FILE,
-    ReadError, SaidText, read_ai_said, read_beat, read_finish, read_heard, read_json, read_order,
-    run_dir, write_json, write_order, write_say,
+    OrderChangesPr, OrderCriteria, OrderGiven, OrderMockup, OrderRead, OrderShots, Outcome, Quota,
+    RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat, read_finish, read_heard, read_json,
+    read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
-use crate::engine::program::check_words::words_in;
+use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
     OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::runs_checks;
-use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE};
+use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHANGED};
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
@@ -107,7 +107,9 @@ const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::said::{LEFTOVERS, LOOK_FIRST, MOCKUP, lines_for, reviews};
+use foreman_core::said::{
+    LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, REVIEW, SHOTS, lines_for, reviews,
+};
 use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1282,6 +1284,27 @@ impl<V: Services> Watcher<V> {
             && !*keeps_changes
             && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
         let wraps = gives.iter().any(|g| g == LEFTOVERS);
+        let mut mockup = self.latest_mockup(job)?;
+        // 小修的「要改什麼」與完成條件在示意圖之前就鎖了：實作與審程式要知道那關是誰過的、他從那時起說過什麼。
+        // 一般工作的計畫寫在示意圖之後、以計畫為準，題目不變。
+        let mut mockup_talk = Vec::new();
+        if table.facts.contains_key(NEEDS_MOCKUP)
+            && (*keeps_changes || gives.iter().any(|g| g == REVIEW))
+        {
+            let talk =
+                (self.reader.mockup_talk(&r.row)).map_err(|e| NoOrder::Later(e.to_string()))?;
+            if let Some(m) = &mut mockup {
+                m.by_you = talk.by_you;
+            }
+            mockup_talk = talk.said;
+        }
+        // 後來改成不碰畫面的不給：那是舊圖。拍的那格也不給，免得直接交。
+        let ui_changed = r.row.job.facts.get(UI_CHANGED) == Some(&Value::Bool(true));
+        let shots = if ui_changed && !gives.iter().any(|g| g == SHOTS) {
+            self.latest_shots(job)?
+        } else {
+            None
+        };
         let brief = OrderBrief {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
@@ -1289,7 +1312,9 @@ impl<V: Services> Watcher<V> {
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             style,
             risk,
-            mockup: self.latest_mockup(job)?,
+            mockup,
+            mockup_talk,
+            shots,
             changes: if looks {
                 Some(self.changes_for(job, &r.row.project)?)
             } else {
@@ -1319,11 +1344,13 @@ impl<V: Services> Watcher<V> {
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
-        // 你說過、還沒送到的話。審查的 AI 不改檔：給了它就算讀到，之後沒有人照做，所以只列給它看（`waiting_words`）、
-        // 留給會動手的那一格。
+        // 你說過、還沒送到的話。審查與拍圖的 AI 不改檔：給了它就算讀到，之後沒有人照做，所以留給會動手的那一格。
+        // 審查的列給它看（`waiting_words`），沒做到的判不過；拍圖的只管拍，不列。
         let unsent = (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?;
-        let (chat, waiting_words) = if s.reviews() {
+        let (chat, waiting_words) = if gives.iter().any(|g| g == REVIEW) {
             (Vec::new(), unsent)
+        } else if s.reviews() {
+            (Vec::new(), Vec::new())
         } else {
             (unsent, Vec::new())
         };
@@ -1523,9 +1550,20 @@ impl<V: Services> Watcher<V> {
             (Some(dir), Some((n, _))) => Some(OrderMockup {
                 n,
                 dir: outputs::mockup_dir(Path::new(&dir), n),
+                by_you: None,
             }),
             _ => None,
         })
+    }
+
+    /// 最近一次拍的改完的畫面在產出資料夾的哪裡（派工單的 `brief.shots`）；沒拍過、或沒記產出資料夾回 `None`。
+    fn latest_shots(&self, job: JobId) -> Result<Option<OrderShots>, String> {
+        let dir = self.reader.output_dir(job).map_err(|e| e.to_string())?;
+        let latest = self.reader.latest_shots(job).map_err(|e| e.to_string())?;
+        Ok(dir.zip(latest).map(|(dir, (n, did))| OrderShots {
+            dir: outputs::mockup_dir(Path::new(&dir), n),
+            did,
+        }))
     }
 
     /// 「這次的改動」那段要的：專案的主分支名與這件工作的 PR（合併了沒照資料檔記的 `prs.state`）。
@@ -2964,8 +3002,8 @@ impl<V: Services> Watcher<V> {
         }
         // 同一件工作同時最多一個工人、示意圖只有這裡放，所以讀到放、送到記之間不會有別人插進來；
         // 真的對不上（資料檔被手改）由記帳那邊整筆拒絕（`apply.rs` 的 `write_said`），下一輪重讀再放。
-        let latest = self.reader.latest_mockup(job).map_err(|e| e.to_string())?;
-        let n = latest.map_or(0, |(n, _)| n) + 1;
+        // 示意圖與改完的畫面共用版號：要看全部，只看示意圖的話截圖會放到舊的位置、記帳一直被拒絕。
+        let n = (self.reader.next_mockup_n(job)).map_err(|e| e.to_string())?;
         outputs::place_mockup(staging, &out, n, &gave.mockups)?;
         Ok(Some(n))
     }
@@ -3677,14 +3715,21 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
     let mut out = Gave::default();
     // 「要不要先給你看」不在 `order.lines`（漏答不請 AI 補），交審查、題目有問的格子才留。
     // 題目沒問的（換版前開的工作凍結的是舊題目）不留：AI 沒看過哪幾種要先看，順手填的「不用」不算答過。
-    let looks = order.gives.iter().any(|g| g == "review") && order.prompt.contains(LOOK_FIRST);
+    // 「要不要先畫示意圖」同一套：交方向確認、題目有問的格子才留。
+    let asked = |line: &str, kind: &str| {
+        order.gives.iter().any(|g| g == kind) && order.prompt.contains(line)
+    };
+    let kept: Vec<&str> = [(LOOK_FIRST, REVIEW), (MOCKUP_FIRST, DIRECTION)]
+        .into_iter()
+        .filter_map(|(line, kind)| asked(line, kind).then_some(line))
+        .collect();
     if let Some(form) = &finish.form {
         out.texts = (form.texts.iter())
             .filter(|t| order.gives.contains(&t.kind))
             .map(|t| (t.kind.clone(), t.body.clone()))
             .collect();
         out.lines = (form.summary.lines().into_iter())
-            .filter(|(name, _)| order.lines.contains(name) || (looks && name == LOOK_FIRST))
+            .filter(|(name, _)| order.lines.contains(name) || kept.contains(&name.as_str()))
             .collect();
         if !form.deleted_tests.is_empty() {
             let deleted = serde_json::json!(form.deleted_tests);
@@ -3707,7 +3752,7 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
     if let Some(did) = did.filter(|d| !d.is_empty()) {
         out.lines.push(("did".to_string(), did.into()));
     }
-    if order.gives.iter().any(|g| g == MOCKUP) {
+    if order.gives.iter().any(|g| g == MOCKUP || g == SHOTS) {
         out.mockups = finish.mockup_files.clone();
     }
     out

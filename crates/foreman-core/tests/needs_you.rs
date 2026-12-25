@@ -734,6 +734,10 @@ fn what_is_still_ahead_follows_the_real_tables() {
         ("risk", Value::Str("low".to_string())),
     ];
     let high: &[(&str, Value)] = &[("risk", Value::Str("high".to_string()))];
+    let (draw, no_draw): (&[_], &[_]) = (
+        &[("needs_mockup", Value::Bool(true))],
+        &[("needs_mockup", Value::Bool(false))],
+    );
     let rows: &[Row] = &[
         (&full, "", &[], &[dir, mock, plan], true),
         (&full, "confirm-ok", &[], &[dir, mock, plan], true),
@@ -747,8 +751,10 @@ fn what_is_still_ahead_follows_the_real_tables() {
         (&full, "approve-merge", &[], &[], false),
         (&full, "merge", &[], &[], false),
         (&full, "wrap-up", &[], &[], false),
-        (&small, "", &[], &["confirm_start"], true),
-        (&small, "start-ok", &[], &["confirm_start"], true),
+        (&small, "", &[], &["confirm_start", mock], true),
+        (&small, "start-ok", draw, &["confirm_start", mock], true),
+        (&small, "start-ok", no_draw, &["confirm_start"], true),
+        (&small, "mockup-ok", draw, &[mock], true),
         (&small, "over-size", &[], &[], true),
         (&small, "approve-merge", &[], &[], false),
     ];

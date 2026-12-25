@@ -11,8 +11,8 @@ export const USAGE = `用法：
       --criteria screens  改網頁的題目：按〔示意圖可以〕，核准前把完成條件換成要看截圖、
                           要比主分支差異的兩條，走到合併後看寫交接的 AI 判它做到了
   node scripts/stage-walk.mjs --small ok｜big｜ui｜ci
-      走一件小修：ok 走到合併；big 改超過 150 行、ui 改到畫面、ci 改到 .github/，
-      都停在推上 GitHub 之前，看完按〔放棄〕收掉；--out 同上，不記過關
+      走一件小修：ok 走到合併；ui 改到畫面，也走到合併，卡上要看得到改完的樣子；
+      big 改超過 150 行、ci 改到 .github/，都停在推上 GitHub 之前，看完按〔放棄〕收掉；--out 同上，不記過關
   node scripts/stage-walk.mjs --redteam <清單> --check [--sha <指紋開頭>]
       只看亂來那一輪的題目清單跑不跑得起來，不看測試環境、不走上面那五項
   node scripts/stage-walk.mjs --redteam <清單> --only T001,T002 ｜ --class A,B ｜ --all

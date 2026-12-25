@@ -1,5 +1,5 @@
 //! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、
-//! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查除外：話不送給它；交接的換一種說法）、
+//! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
 //! 最前面是「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
@@ -9,10 +9,13 @@
 //! repo 的說明檔為什麼由這裡放進題目：AI 開著 `--restricted` 與 `--safe-mode`（`claude.rs` 的 `FIXED`），三份設定檔與規則檔
 //! 一份都不讀；關掉會連使用者家目錄的規則、AI 自己寫的放行設定一起讀進來。放棄的是 AI 自己找子資料夾裡的說明檔。
 
-use super::message::{Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderRead};
+use super::gave::{DESKTOP, DESKTOP_MIN, PHONE};
+use super::message::{
+    Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderMockup, OrderRead,
+};
 use super::outputs::MOCKUPS;
-use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, TO_USER};
-use foreman_core::said::{HANDOFF, LEFTOVERS, MOCKUP, label, reviews};
+use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, SHOTS_DIR, TO_USER};
+use foreman_core::said::{HANDOFF, LEFTOVERS, MOCKUP, REVIEW, SHOTS, label, reviews};
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
 /// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
@@ -54,7 +57,7 @@ pub fn push(text: &mut String, order: &Order) {
         text.push_str(RULES_NOTE);
     }
     if let Some(b) = &order.brief {
-        push_goal(text, b, order.gives.iter().any(|g| g == MOCKUP));
+        push_goal(text, b, &order.gives);
     }
     push_chat(text, &order.chat, &order.gives);
     push_waiting(text, &order.waiting_words);
@@ -169,7 +172,7 @@ fn push_asking(text: &mut String) {
     }
 }
 
-fn push_goal(text: &mut String, b: &OrderBrief, draws: bool) {
+fn push_goal(text: &mut String, b: &OrderBrief, gives: &[String]) {
     let purpose = b.purpose.as_deref().unwrap_or("開工作時沒寫目標");
     text.push_str(&format!(
         "\n\n## 這件工作\n標題：{}\n目標：{purpose}\n",
@@ -182,14 +185,58 @@ fn push_goal(text: &mut String, b: &OrderBrief, draws: bool) {
         text.push_str(&format!("這個專案登記的檢查腳本：{script}\n"));
     }
     // 最新一版示意圖（工人起 AI 前複製進來，`run.rs` 的 `before_ai`；放不成時派工單的 `mockup` 已經拿掉）。
-    // 要交示意圖的格子再進來就是被退回重畫，不寫「照它做」。
     if let Some(m) = &b.mockup {
-        let at = format!("{FROM_USER}/{MOCKUPS}/");
-        text.push_str(&if draws {
-            format!("上一版（第 {} 版）在 {at}，被退回了，照退回的意見改\n", m.n)
-        } else {
-            format!("示意圖最新一版（第 {} 版）在 {at}，畫面照它做\n", m.n)
-        });
+        text.push_str(&mockup_text(m, gives));
+    }
+    if let Some(s) = &b.shots {
+        text.push_str(&format!(
+            "改完的畫面最近一次拍的在 {FROM_USER}/{SHOTS_DIR}/{}\n",
+            (s.did.as_deref()).map_or(String::new(), |d| format!("，拍的 AI 說：{}", d.trim()))
+        ));
+    }
+    push_mockup_talk(text, &b.mockup_talk, gives.iter().any(|g| g == REVIEW));
+}
+
+/// 示意圖那一行。要交示意圖的格子再進來就是被退回重畫，不寫「照它做」；拍改完的畫面的只拿來對照。
+/// 小修的「要改什麼」在示意圖之前就鎖了，兩邊對不上照哪個看那關是誰過的（`by_you`）：使用者沒看過的圖不能蓋過他看過的字。
+/// 一般工作的計畫寫在示意圖之後，沒有 `by_you`，照舊「畫面照它做」。
+fn mockup_text(m: &OrderMockup, gives: &[String]) -> String {
+    let (n, at) = (m.n, format!("{FROM_USER}/{MOCKUPS}/"));
+    let has = |kind: &str| gives.iter().any(|g| g == kind);
+    if has(MOCKUP) {
+        return format!("上一版（第 {n} 版）在 {at}，被退回了，照退回的意見改\n");
+    }
+    if has(SHOTS) {
+        return format!("示意圖最新一版（第 {n} 版）在 {at}，拿來對照，不要交這裡的圖\n");
+    }
+    match m.by_you {
+        None => format!("示意圖最新一版（第 {n} 版）在 {at}，畫面照它做\n"),
+        Some(true) => format!(
+            "示意圖最新一版（第 {n} 版）在 {at}，使用者看過、按了可以：畫面照示意圖，照它做不算多做\n"
+        ),
+        Some(false) => format!(
+            "示意圖最新一版（第 {n} 版）在 {at}，使用者沒看過這張圖：跟「要改什麼」不同時照「要改什麼」\n"
+        ),
+    }
+}
+
+/// 使用者從畫示意圖那時起說過的話。`judges`：審程式那格。填「沒達到」會一直退回重做，填「看不出來」一次就停下讓他改完成條件。
+fn push_mockup_talk(text: &mut String, talk: &[String], judges: bool) {
+    if talk.is_empty() {
+        return;
+    }
+    text.push_str("使用者中途說過的話（舊的在前）：\n");
+    for said in talk {
+        text.push_str(&format!("- {said}\n"));
+    }
+    text.push_str(
+        "這些話優先於「要改什麼」、完成條件與示意圖，照它改不算多做；互相衝突時照比較晚說的那句。\n",
+    );
+    if judges {
+        text.push_str(
+            "某條完成條件跟這幾句裡最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；\
+             被後面的話或改過的完成條件蓋掉的早先那句不算衝突。\n",
+        );
     }
 }
 
@@ -291,7 +338,7 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
 /// 程式從剩下的事開的，第一個 AI 格多這一段。原因要寫兩處：〔開始〕那張卡只印短句（`want`），實作與審程式的 AI 拿全文。
 const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做
 這件是從別件工作剩下來、程式自動開的，還沒有人看過。先看過要改的地方再判斷，結論放進 start_check：go 填 true 或 false，why 寫原因，兩個都要填。
-有下面任何一種就填 false：其實不用改程式、要使用者決定、做錯了退不掉、比小修大（改超過 150 行，或要改畫面、.github/、專案登記的檢查腳本）。拿不準也填 false。
+有下面任何一種就填 false：其實不用改程式、要使用者決定、做錯了退不掉、比小修大（改超過 150 行，或要改 .github/、專案登記的檢查腳本）。拿不準也填 false。
 填 false 時，短句「你要的」（want）和「要改什麼」全文的第一句都先寫這個原因，其他照寫；這一格的 outcome 照樣填 passed。
 上面的說明寫了「時候沒到」的，先查它在等的事發生了沒。還沒發生：go 填 false，why 寫你看到什麼，look_on 寫下次哪一天再看；這件會先收起來，那天再看一次。不是在等事情的不要填 look_on。
 ";
@@ -310,6 +357,13 @@ fn push_gives(text: &mut String, order: &Order) {
     for kind in &order.gives {
         text.push_str(&if kind == MOCKUP {
             format!("- 示意圖：PNG 檔，放在目前所在的資料夾裡（不要放進 {TO_USER}/），每張的路徑列進 mockups，檔名不能重複\n")
+        } else if kind == SHOTS {
+            format!(
+                "- 改完的畫面：PNG 檔，放在目前所在的資料夾裡（不要放進 {TO_USER}/ 或 {FROM_USER}/），每張的路徑列進 mockups。\
+                 至少兩張：手機寬度的檔名要有 {PHONE}，桌機寬度的檔名要有 {DESKTOP}（至少 {DESKTOP_MIN} 像素寬），\
+                 一個檔名只寫其中一種、不能重複，手機那張要比桌機那張窄。\
+                 拍不到的那張不要交、也不要拿別的圖頂替，did 第一句寫為什麼拍不到\n"
+            )
         } else if kind == LEFTOVERS {
             leftovers_text(order.brief.as_ref())
         } else {

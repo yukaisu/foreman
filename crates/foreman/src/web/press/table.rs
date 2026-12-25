@@ -725,7 +725,8 @@ fn judged_and_failed(s: &Seen) -> bool {
     })
 }
 
-/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁、判條件那格不過的失敗卡已經鎖了。
+/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁、判條件那格不過的失敗卡已經鎖了；
+/// 小修看示意圖那關也鎖了（〔開始〕在前面）：看圖改了主意，當場就能改。一般工作那關還沒鎖，不畫。
 /// 規則正本在 `decide.rs` 的 `set_criteria`（寫入那筆再判一次），這裡只決定畫不畫。
 fn criteria_edit_shows(s: &Seen) -> bool {
     let Some(r) = s.ok() else {
@@ -735,6 +736,7 @@ fn criteria_edit_shows(s: &Seen) -> bool {
     if c.locked.is_some() {
         return kind_is(s, YouKind::ApprovePlan)
             || kind_is(s, YouKind::Merge)
+            || kind_is(s, YouKind::Mockup)
             || judged_and_failed(s);
     }
     let locks = |step: usize| {

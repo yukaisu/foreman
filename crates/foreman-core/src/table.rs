@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～8 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～9 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -6,7 +6,7 @@
 //! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
 
 use crate::actions;
-use crate::said::{LEFTOVERS, MOCKUP, TEXT_KINDS, reviews};
+use crate::said::{LEFTOVERS, MOCKUP, SHOTS, TEXT_KINDS, reviews};
 use std::collections::BTreeMap;
 use std::fmt;
 use toml::Value as Raw;
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -158,7 +158,12 @@ impl Step {
         matches!(&self.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == LEFTOVERS))
     }
 
-    /// 這一格是不是審查（`said::reviews`）：使用者在〔對話〕說的話不送給它。
+    /// 這一格交不交改完的畫面。
+    pub fn gives_shots(&self) -> bool {
+        matches!(&self.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == SHOTS))
+    }
+
+    /// 這一格是不是審查或拍改完的畫面（`said::reviews`）：使用者在〔對話〕說的話不送給它。
     pub fn reviews(&self) -> bool {
         matches!(&self.body, Body::Ai { gives, .. } if reviews(gives))
     }
@@ -718,7 +723,7 @@ struct Decl {
 }
 
 struct Checker<'a> {
-    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～8 的欄位准不准。
+    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～9 的欄位准不准。
     format: u32,
     /// 每一格讀得出來的完成條件標記（第幾格, 交, 判, 鎖），最後一起查擺的位置。
     criteria: Vec<(usize, bool, bool, bool)>,
@@ -1112,7 +1117,8 @@ impl Checker<'_> {
         self.add(ProblemCode::FieldNotAllowed, field, detail);
     }
 
-    /// 這一格交哪幾種文字：字要在 `TEXT_KINDS` 裡（示意圖寫 `MOCKUP`，剩下的事寫 `LEFTOVERS`），不重複。
+    /// 這一格交哪幾種文字：字要在 `TEXT_KINDS` 裡（示意圖寫 `MOCKUP`，剩下的事寫 `LEFTOVERS`，改完的畫面寫 `SHOTS`），不重複。
+    /// 示意圖與改完的畫面不能同一格：AI 交圖只有一個欄位，分不出哪張是哪種。
     fn gives(&mut self, t: &toml::Table) -> Vec<String> {
         if self.format < 4 {
             return Vec::new();
@@ -1122,9 +1128,14 @@ impl Checker<'_> {
             let field = format!("gives[{n}]");
             if g == LEFTOVERS && self.format < 7 {
                 self.value_too_new(&field, LEFTOVERS, 7);
-            } else if !TEXT_KINDS.contains(&g.as_str()) && g != MOCKUP && g != LEFTOVERS {
+            } else if g == SHOTS && self.format < 9 {
+                self.value_too_new(&field, SHOTS, 9);
+            } else if !TEXT_KINDS.contains(&g.as_str())
+                && ![MOCKUP, LEFTOVERS, SHOTS].contains(&g.as_str())
+            {
                 let known = TEXT_KINDS.join("、");
-                let detail = format!("{field} 寫 \"{g}\"，只能是 {known}、{MOCKUP}、{LEFTOVERS}");
+                let detail =
+                    format!("{field} 寫 \"{g}\"，只能是 {known}、{MOCKUP}、{LEFTOVERS}、{SHOTS}");
                 self.add(ProblemCode::BadValue, &field, detail);
             } else if gives.iter().take(at).any(|(_, before)| before == g) {
                 self.add(
@@ -1133,6 +1144,13 @@ impl Checker<'_> {
                     format!("gives 把 {g} 寫了兩次"),
                 );
             }
+        }
+        let has = |kind: &str| gives.iter().any(|(_, g)| g == kind);
+        if has(MOCKUP) && has(SHOTS) {
+            let detail = format!(
+                "同一格不能又交 {MOCKUP} 又交 {SHOTS}：圖都列在同一欄，分不出哪張是示意圖、哪張是改完的畫面，拆成兩格"
+            );
+            self.add(ProblemCode::BadValue, "gives", detail);
         }
         gives.into_iter().map(|(_, g)| g).collect()
     }

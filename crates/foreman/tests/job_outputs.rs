@@ -614,6 +614,142 @@ fn outputs_and_two_drawings_land_where_the_web_reads_them_and_the_next_ai_sees_t
     );
 }
 
+/// 小修的樣子：示意圖 → 實作 → 收回 → 拍改完的畫面 → 審程式 → 你看，退回重畫。
+const TABLE_SHOTS: &str = r#"title = "畫圖表"
+name = "outputs"
+format = 9
+
+[facts.ui_changed]
+type = "bool"
+set_by = "collect"
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "draw"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["mockup"]
+
+[[step]]
+id = "open-branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/a.md"
+keeps_changes = true
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"
+sets = ["ui_changed"]
+
+[[step]]
+id = "shots"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["shots"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看一下"
+reject_to = "draw"
+"#;
+
+/// 示意圖、截圖、再一次示意圖、截圖：版號一路往上、每一版的圖都在自己的位置；審程式的 AI 拿得到最近一次的截圖與拍的 AI 那句話，
+/// 拍的那格拿不到上一次的（資料夾清掉、題目不提），免得直接交舊的。
+#[test]
+fn ui_shots_share_the_version_numbers_with_the_drawings() {
+    let mut rig = Rig::new("outputs-shots");
+    let mut project = rig.site.project();
+    project.ui_paths = Some(vec!["web/".to_string()]);
+    rig.h.set_project(project, By::Program).unwrap();
+    let ls = |record: &Path| {
+        format!(
+            "fake: sh ls foreman-from-user/shots > '{0}' 2>/dev/null || echo 沒有 > '{0}'",
+            record.display()
+        )
+    };
+    let dir = rig.site.dir.clone();
+    let seen = |step: &str, n: u32| dir.join(format!("seen-{step}-{n}.txt"));
+    for n in [1u32, 2] {
+        // 每次的高不一樣：檔案內容才不同。
+        let (drawn, phone, desktop) = (
+            png(&rig.site, &format!("a{n}.png"), 1280, 10 + n),
+            png(&rig.site, &format!("p{n}.png"), 390, 20 + n),
+            png(&rig.site, &format!("d{n}.png"), 1280, 30 + n),
+        );
+        rig.script("draw", n, &strs(&draw(&drawn, "a.png")));
+        rig.script(
+            "write",
+            n,
+            &[
+                &format!("fake: sh mkdir -p web && echo {n} > web/a.css"),
+                &files(&[("web/a.css", if n == 1 { "added" } else { "modified" })]),
+            ],
+        );
+        rig.script(
+            "shots",
+            n,
+            &[
+                &ls(&seen("shots", n)),
+                &format!(
+                    "fake: sh cp '{}' phone.png && cp '{}' desktop.png",
+                    phone.display(),
+                    desktop.display()
+                ),
+                r#"fake: form {"mockups":["phone.png","desktop.png"]}"#,
+                &files(&[("phone.png", "added"), ("desktop.png", "added")]),
+            ],
+        );
+        rig.script("review", n, &[&ls(&seen("review", n)), &files(&[])]);
+    }
+    let job = rig.open_with("拍畫面", TABLE_SHOTS);
+    rig.until_gate(job);
+    rig.reject(job, "再畫一版");
+    rig.until_gate(job);
+    let two = || vec!["phone.png".to_string(), "desktop.png".to_string()];
+    let one = || vec!["a.png".to_string()];
+    let all = [(1, one()), (2, two()), (3, one()), (4, two())];
+    assert_eq!(rig.mockups(job), all);
+    let out = rig.output_dir(job);
+    for (n, names) in all {
+        let mut names = names;
+        names.sort();
+        assert_eq!(listing(&mockup_dir(out.to_str().unwrap(), n)), names);
+    }
+    let read = |step: &str, n: u32| std::fs::read_to_string(seen(step, n)).unwrap();
+    for n in [1, 2] {
+        assert_eq!(read("shots", n), "沒有\n", "第 {n} 次拍拿到了舊圖");
+        assert!(!rig.asked("shots", n).contains("改完的畫面最近一次拍的在"));
+        assert_eq!(read("review", n), "desktop.png\nphone.png\n");
+        let text = rig.asked("review", n);
+        assert!(
+            text.contains(
+                "改完的畫面最近一次拍的在 foreman-from-user/shots/，拍的 AI 說：照題目做了"
+            ),
+            "{text}"
+        );
+    }
+    assert!(
+        rig.asked("draw", 2).contains("上一版（第 1 版）"),
+        "重畫要看上一版示意圖，不是截圖"
+    );
+}
+
 #[test]
 fn a_leftover_from_a_crash_before_recording_is_replaced_and_the_version_does_not_skip() {
     let mut rig = Rig::new("outputs-crash");

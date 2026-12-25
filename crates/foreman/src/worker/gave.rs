@@ -4,28 +4,39 @@
 //! 示意圖在工人這裡量：圖檔在 AI 的資料夾，控制程式不讀那裡的大檔；結果檔記的就是這一刻的內容。
 //! 只收 PNG：網頁與截圖工具都用它，長寬從檔頭固定位置就讀得到。
 //!
+//! 改完的畫面（截圖）走同一條路，另查是不是真的手機、桌機各一張、是不是這一次拍的（`shots`）。程式認不出拍錯頁：
+//! 審程式的 AI 會打開看，使用者按〔合併〕前也看得到。
+//!
 //! 派工單有暫存處（`staging`，設了產出資料夾才有）時，量指紋那次讀進來的圖順便寫進暫存處 `mockups/`，
 //! `foreman-to-user/` 最上層的一般檔複製進 `files/`（巡查再放進產出資料夾，`outputs.rs`）。開始前先清空暫存處：
 //! 補正那一輪重交、同一次執行被重起都從乾淨的開始。寫不進暫存處（磁碟滿、權限）算沒做完，原因寫路徑與系統的錯誤。
 //! `foreman-to-user/` 的規矩：只收最上層的一般檔；子資料夾、捷徑、特殊檔、超過 `TO_USER_MAX_BYTES` 的、名字是 `mockups`、
 //! 點開頭、網頁開不了的檔名，各列一條請 AI 改。資料夾不在或空的不算少交（給你看的檔是選填）。
 
-use super::TO_USER;
 use super::message::{CriteriaSaid, FormSaid, Order, Outcome};
 use super::outputs::{FILES, MOCKUPS};
+use super::{FROM_USER, TO_USER};
 use crate::store::said::Image;
 use crate::workspace::remove_tree;
 use foreman_core::criteria::Verdict;
-use foreman_core::said::{LEFTOVERS, MOCKUP, label};
+use foreman_core::said::{LEFTOVERS, MOCKUP, SHOTS, label};
 use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 給使用者看的檔一個最多多大（位元組）。500 MiB：產出不進提交，取回用的 50 MiB（GitHub 的限制）不適用；
 /// 擋的是 AI 把整包資料誤放進來，螢幕錄影一般在這以內。
 pub const TO_USER_MAX_BYTES: u64 = 500 * MIB;
 
 const MIB: u64 = 1024 * 1024;
+
+/// 改完的畫面靠檔名分手機與桌機（不分大小寫，只能有其中一個）。不看固定寬度：高解析度的手機截圖有 1000 多像素寬。
+pub const PHONE: &str = "phone";
+pub const DESKTOP: &str = "desktop";
+/// 桌機那張至少多寬（像素）。比這窄的多半是把手機那張改了名；要驗更窄的桌機版面時再調。
+pub const DESKTOP_MIN: u32 = 1000;
+/// 請 AI 補拍桌機時說的寬度：有的手機圖寬 1290 以內，照這個拍多半就比它寬。
+const DESKTOP_ASK: u32 = 1280;
 
 /// 查的結果。`short` 是空的就是交齊了。
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -36,6 +47,14 @@ pub struct Gave {
     pub to_user: Vec<String>,
     /// 寫不進暫存處：這一格算沒做完的原因。
     pub broken: Option<String>,
+    /// 少了改完的畫面：給使用者看的一句（`short` 那幾句是講給 AI 聽的，寫檔名與寬度）。
+    pub no_shots: Option<String>,
+    /// 收下的改完的畫面，路徑照 AI 寫的：補拍那一輪沒再交的沿用。
+    pub shots: Vec<String>,
+    /// 沒收、但不影響交齊的事：`run.rs` 記一行步驟紀錄。
+    pub notes: Vec<String>,
+    /// 因為跟示意圖是同一張而沒收的那幾張的指紋：補拍那一輪還是同一張就收。
+    pub same_as_drawn: Vec<String>,
 }
 
 impl Gave {
@@ -45,13 +64,14 @@ impl Gave {
     }
 }
 
-/// 說「過」才查；`work` 是 AI 的資料夾。沒被要求的多交了不管。
+/// 說「過」才查；`work` 是 AI 的資料夾，`retaken` 是前一輪因為跟示意圖是同一張而退回的（第一輪是空的）。沒被要求的多交了不管。
 pub fn check(
     order: &Order,
     outcome: &Outcome,
     form: &FormSaid,
     crit: &CriteriaSaid,
     work: &Path,
+    retaken: &[String],
 ) -> Gave {
     let mut out = Gave::default();
     if !matches!(outcome, Outcome::Passed { .. }) {
@@ -88,7 +108,7 @@ pub fn check(
                 .to_string(),
         );
     }
-    for kind in (order.gives.iter()).filter(|k| *k != MOCKUP && *k != LEFTOVERS) {
+    for kind in (order.gives.iter()).filter(|k| ![MOCKUP, SHOTS, LEFTOVERS].contains(&k.as_str())) {
         if !form.texts.iter().any(|t| t.kind == *kind) {
             out.short.push(format!("{}全文", label(kind)));
         }
@@ -110,22 +130,161 @@ pub fn check(
                 Ok((i, _)) if !names.insert(i.name.clone()) => {
                     out.short.push(format!("示意圖 {said}（檔名跟另一張重複）"));
                 }
-                Ok((i, bytes)) => {
-                    if let Some(st) = staging
-                        && let Err(why) =
-                            put(&st.join(MOCKUPS), &i.name, |to| std::fs::write(to, &bytes))
-                    {
-                        out.broken.get_or_insert(why);
-                    }
-                    out.mockups.push(i);
-                }
+                Ok((i, bytes)) => keep_image(staging, i, &bytes, &mut out),
             }
         }
+    }
+    if order.gives.iter().any(|k| k == SHOTS) {
+        shots(order, form, work, retaken, &mut out);
     }
     if let Some(st) = staging {
         to_user(work, st, &mut out);
     }
     out
+}
+
+/// 收下一張圖：放進暫存處（有的話）、記進 `mockups`。
+fn keep_image(staging: Option<&Path>, i: Image, bytes: &[u8], out: &mut Gave) {
+    if let Some(st) = staging
+        && let Err(why) = put(&st.join(MOCKUPS), &i.name, |to| std::fs::write(to, bytes))
+    {
+        out.broken.get_or_insert(why);
+    }
+    out.mockups.push(i);
+}
+
+/// 改完的畫面：手機、桌機各至少一張才算交齊，不合的那張當沒交。拿掉任何一項，tests/said_texts.rs 的 `ui_shots` 那張表會紅。
+fn shots(order: &Order, form: &FormSaid, work: &Path, retaken: &[String], out: &mut Gave) {
+    let drawn = match drawn(order) {
+        Ok(list) => list,
+        Err(why) => {
+            (out.notes).push(format!("示意圖讀不到，沒比截圖是不是直接拿它來交：{why}"));
+            Vec::new()
+        }
+    };
+    let mut same = Vec::new();
+    let mut names = BTreeSet::new();
+    let mut good: Vec<(bool, &String, Image, Vec<u8>)> = Vec::new();
+    let mut bad: Vec<(&String, String)> = Vec::new();
+    for said in &form.mockups {
+        let one = this_run(order, work, said).and_then(|()| {
+            let (i, bytes) = image(work, said)?;
+            // 做得跟示意圖一模一樣的，重拍還是同一個檔：擋一次、請 AI 確認拍的是改完的程式，同一張再交就收。
+            // 排在看檔名前面：檔名也不對的那張，改名再交時才認得出擋過了。
+            // 補交時才第一次拿出來的照擋：還沒重拍過。
+            if drawn.contains(&i.sha) && !retaken.contains(&i.sha) {
+                same.push(i.sha);
+                return Err("跟示意圖是同一張：確認畫面跑的是改完的程式，重拍一次再交".to_string());
+            }
+            let phone = is_phone(&i.name)?;
+            if !names.insert(i.name.clone()) {
+                return Err("檔名跟另一張重複".to_string());
+            }
+            if !phone && i.w < DESKTOP_MIN {
+                return Err(format!("只有 {} 像素寬，桌機那張至少要 {DESKTOP_MIN}", i.w));
+            }
+            Ok((phone, said, i, bytes))
+        });
+        match one {
+            Ok(one) => good.push(one),
+            Err(why) => bad.push((said, why)),
+        }
+    }
+    out.same_as_drawn = same;
+    let narrowest = (good.iter().filter(|g| !g.0).map(|g| g.2.w)).min();
+    good.retain(|(phone, said, i, _)| {
+        let too_wide = *phone && narrowest.is_some_and(|w| i.w >= w);
+        if too_wide {
+            let why = format!(
+                "{} 像素寬，沒有比桌機那張窄：兩張要用手機與桌機的寬度各拍一次",
+                i.w
+            );
+            bad.push((said, why));
+        }
+        !too_wide
+    });
+    let has = |phone: bool| good.iter().any(|g| g.0 == phone);
+    let (phone, desktop) = (has(true), has(false));
+    let refused = (bad.iter()).map(|(said, why)| format!("改完的畫面 {said}（{why}）"));
+    if phone && desktop {
+        out.notes.extend(refused.map(|r| format!("沒收：{r}")));
+    } else {
+        out.short.extend(refused);
+        if !phone {
+            (out.short).push(format!(
+                "改完的畫面：手機寬度那張（檔名要有 {PHONE}，比桌機那張窄）"
+            ));
+        }
+        if !desktop {
+            let wider = (good.iter().map(|g| g.2.w).max())
+                .map_or(String::new(), |w| format!("；手機那張寬 {w}，桌機要比它寬"));
+            out.short.push(format!(
+                "改完的畫面：桌機寬度那張（檔名要有 {DESKTOP}，拍 {DESKTOP_ASK} 像素以上{wider}）"
+            ));
+        }
+        let which = match (phone, desktop) {
+            (false, false) => "手機與桌機寬度各一張",
+            (false, true) => "手機寬度那張",
+            _ => "桌機寬度那張",
+        };
+        out.no_shots = Some(format!("少了{}：{which}", label(SHOTS)));
+    }
+    for (_, said, i, bytes) in good {
+        out.shots.push(said.clone());
+        keep_image(order.staging.as_deref(), i, &bytes, out);
+    }
+}
+
+/// 檔名看得出是手機（`true`）還是桌機。
+fn is_phone(name: &str) -> Result<bool, String> {
+    let name = name.to_lowercase();
+    match (name.contains(PHONE), name.contains(DESKTOP)) {
+        (true, false) => Ok(true),
+        (false, true) => Ok(false),
+        _ => Err(format!(
+            "檔名看不出是手機還是桌機：要有 {PHONE} 或 {DESKTOP} 其中一個"
+        )),
+    }
+}
+
+/// 這張是這一次執行拍的：控制程式放給 AI 參考的那個資料夾裡都是舊的；檔案時間比這次執行開始還早的，
+/// 是留在被 git 忽略的資料夾裡、還原清不掉的。派工單沒寫開始時間（舊的）就不看時間。
+fn this_run(order: &Order, work: &Path, said: &str) -> Result<(), String> {
+    let (root, path) = real(work, said)?;
+    let given = root.join(FROM_USER);
+    if path.starts_with(given.canonicalize().unwrap_or(given)) {
+        return Err(format!("{FROM_USER}/ 裡的是給你參考的舊圖，自己重拍一張"));
+    }
+    let Some(opened) = order.opened_at else {
+        return Ok(());
+    };
+    let made = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .map_err(|e| format!("看不到檔案時間：{e}"))?;
+    let made = made
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    if i64::try_from(made.as_millis()).unwrap_or(i64::MAX) < opened {
+        return Err("這一步開始之前就有的檔，重拍一張".to_string());
+    }
+    Ok(())
+}
+
+/// 最新一版示意圖每張的指紋（產出資料夾裡的原檔，AI 改不到）；沒有示意圖是空的。
+fn drawn(order: &Order) -> Result<Vec<String>, String> {
+    let Some(m) = order.brief.as_ref().and_then(|b| b.mockup.as_ref()) else {
+        return Ok(Vec::new());
+    };
+    let fail = |e: std::io::Error| format!("{}：{e}", m.dir.display());
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&m.dir).map_err(fail)? {
+        let path = entry.map_err(fail)?.path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).map_err(fail)?;
+            out.push(foreman_core::snapshot::fingerprint(&bytes));
+        }
+    }
+    Ok(out)
 }
 
 /// 清空並建好暫存處。
@@ -290,8 +449,8 @@ fn copy_checked(from: &Path, seen: &std::fs::Metadata, dir: &Path, name: &str) -
     Copied::Ok
 }
 
-/// 一張示意圖。路徑照連結走到底才比在不在資料夾裡：連到外面的檔，資料夾收掉後就指不到了。
-fn image(work: &Path, said: &str) -> Result<(Image, Vec<u8>), String> {
+/// AI 寫的路徑實際在哪：（AI 的資料夾, 那個檔）。照連結走到底才比在不在資料夾裡：連到外面的檔，資料夾收掉後就指不到了。
+fn real(work: &Path, said: &str) -> Result<(PathBuf, PathBuf), String> {
     let root = work
         .canonicalize()
         .map_err(|e| format!("資料夾讀不到：{e}"))?;
@@ -305,6 +464,12 @@ fn image(work: &Path, said: &str) -> Result<(Image, Vec<u8>), String> {
     if !path.is_file() {
         return Err("不是檔案".to_string());
     }
+    Ok((root, path))
+}
+
+/// 一張圖（示意圖、改完的畫面）的檔名、指紋、長寬與內容。
+fn image(work: &Path, said: &str) -> Result<(Image, Vec<u8>), String> {
+    let (_, path) = real(work, said)?;
     let name = (Path::new(said).file_name())
         .and_then(|n| n.to_str())
         .ok_or("檔名不是文字")?

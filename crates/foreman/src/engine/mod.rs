@@ -842,12 +842,17 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Err(e) => return Ok(Outcome::Retry(e.to_string())),
         };
         let own = readable.row.own_words();
+        let sets = match found.map(|s| &s.body) {
+            Some(Body::Program { sets, .. }) => sets.as_slice(),
+            _ => &[],
+        };
         let turn = program::Turn {
             job: row.job,
             id: &id,
             run,
             entry,
             script,
+            sets,
             gave: &gave,
             own: &own,
         };

@@ -1,9 +1,9 @@
 //! 點開一件工作的面板。欄位照格式說明「面板的欄位」「面板的摘要」兩張表。
 
 use super::Miss;
-use super::extra::Extra;
+use super::extra::{Extra, Image};
 use crate::cmd_job::text::plain;
-use crate::engine::program::workspace::collect::SCOPE_NOTE;
+use crate::engine::program::workspace::collect::{SCOPE_NOTE, UI_CHANGED};
 use crate::store::risk;
 use crate::store::snap::{Side, Snap};
 use crate::store::{By, JobId, Read, Readable, StoreError};
@@ -29,7 +29,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         let t = texts.iter().find(|t| t.kind == kind)?;
         Some(json!({"text": t.body, "sha": t.sha}))
     };
-    let mockup = extra.mockup.as_ref().map(|(n, images)| {
+    let pictures = |(n, images): &(i64, Vec<Image>)| {
         let images: Vec<Value> = images
             .iter()
             .map(|i| {
@@ -39,13 +39,17 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
             })
             .collect();
         json!({"n": n, "images": images})
-    });
+    };
+    // 後來改成不碰畫面的，先前拍的圖不是現在這一版，不給。
+    let on_screen = r.row.job.facts.get(UI_CHANGED) == Some(&Fact::Bool(true));
+    let shots = extra.shots.as_ref().filter(|_| on_screen).map(pictures);
     let panel = json!({
         "summary": summary(&r, &side, &extra),
         "direction": text("direction"),
         "plan": text("plan"),
         "review": text("review"),
-        "mockup": mockup,
+        "mockup": extra.mockup.as_ref().map(pictures),
+        "shots": shots,
         "outputs": null,
         // 對話：你說的與 AI 說的，舊的在上；還沒講過話是空陣列（分頁照樣出現）。
         "chat": chat(s, id)?,
