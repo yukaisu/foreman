@@ -111,7 +111,7 @@ use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::needs_you::ask_at;
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, REVIEW, SHOTS, lines_for, reviews,
+    LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, REVIEW, SHOTS, TAKE, lines_for, reviews,
 };
 use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
@@ -1325,7 +1325,12 @@ impl<V: Services> Watcher<V> {
             } else {
                 None
             },
-            given: if looks { self.given_for(job)? } else { None },
+            // 不收改檔的表：每次進格 `foreman-to-user/` 會先清空，被退回時要從這裡拿上一版接著改。
+            given: if looks || table.no_changes {
+                self.given_for(job)?
+            } else {
+                None
+            },
             checks: if gives.iter().any(|g| g == "review") {
                 (self.reader.latest_checks(job))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -1343,6 +1348,14 @@ impl<V: Services> Watcher<V> {
                 (self.reader.project(&r.row.project))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
                     .and_then(|p| p.checks)
+            } else {
+                None
+            },
+            no_changes: table.no_changes,
+            project_at: if gives.iter().any(|g| g == TAKE) {
+                (self.reader.project(&r.row.project))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+                    .map(|p| p.path)
             } else {
                 None
             },
@@ -1393,12 +1406,15 @@ impl<V: Services> Watcher<V> {
             wait_after_result_ms: self.config.wait_after_result_ms,
             outage_wait_ms: self.config.outage_wait_ms,
             account_limit_ms: None,
-            collect: if use_git {
+            // 不收改檔的表：AI 自己的資料夾都是草稿（複製進來的專案、中間檔），不取回也不跟它交的清單比。
+            collect: if table.no_changes {
+                CollectKind::Off
+            } else if use_git {
                 CollectKind::Git
             } else {
                 self.config.collect
             },
-            check_files: self.config.check_files,
+            check_files: self.config.check_files && !table.no_changes,
             retried,
             control: use_git.then_some(control),
             restore,
@@ -2478,11 +2494,35 @@ impl<V: Services> Watcher<V> {
     /// GitHub 那段只在專案接得上 GitHub 時有（沒有遠端、不是 GitHub 的遠端：不關 PR，推的照推）；資料檔沒有 PR 也帶，
     /// 剛開好、還沒記下的那張收尾程式自己查。
     fn tidy_order(&self, now: Millis, t: &Tidy) -> Result<ProgramOrder, NoOrder> {
-        let mut ws = self.workspace_part(t.job, &t.project, &t.title)?;
-        let row = self
-            .reader
-            .pr_row(t.job)
-            .map_err(|e| NoOrder::Later(e.to_string()))?;
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let row = self.reader.pr_row(t.job).map_err(later)?;
+        let places = Places::beside_work(&self.config.work_root);
+        // 沒登記的專案、也沒開過分支與 PR：只剩 AI 自己的資料夾要刪，用不到 repo 在哪，不等登記。
+        let bare = row.is_none()
+            && !places.control(t.job).exists()
+            && self.reader.project(&t.project).map_err(later)?.is_none();
+        let mut ws = if bare {
+            OrderWorkspace {
+                project: Project {
+                    name: t.project.clone(),
+                    path: String::new(),
+                    remote: None,
+                    branch: String::new(),
+                    checks: None,
+                    pick: None,
+                    ui_paths: None,
+                    lessons: None,
+                },
+                ai: places.ai(t.job),
+                control: places.control(t.job),
+                title: t.title.clone(),
+                pr: None,
+                staging: self.staging_root(t.job)?,
+                github: None,
+            }
+        } else {
+            self.workspace_part(t.job, &t.project, &t.title)?
+        };
         if ws.project.remote.is_some()
             && let Ok((repo, fake)) = self.github_target(&ws.project)
         {

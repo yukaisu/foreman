@@ -441,6 +441,18 @@ fn press(
                     .map(|v| v.unwrap_or(current)),
             }
         }
+        Go::Reply { run } => {
+            let text = words(input, "text", "先打一句再送")?;
+            let event = Event::Reject {
+                run,
+                note: "使用者回了一句，見〈使用者跟你說的話〉".to_string(),
+            };
+            h.apply(Act {
+                you_said: Some(text.as_str().to_string()),
+                ..act(job, event, actor, check)
+            })
+            .map(ver)
+        }
         Go::Restart => return back(&reader, job, current, now, gate),
         Go::NotWired(raw) => return Err(reply::refused("failed", raw)),
     };
@@ -543,6 +555,7 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
         // `said` 不在這裡比：帶進 `Act.words_seen`，由寫入那筆收掉那幾句、再查還有沒有剩。
         CheckOf::None | CheckOf::Words => None,
         CheckOf::Direction => Some(Check::Texts(vec![text("direction")?])),
+        CheckOf::Take => Some(Check::Texts(vec![text("take")?])),
         CheckOf::Plan => Some(Check::Texts(vec![text("plan")?, text("review")?])),
         CheckOf::CiFiles => Some(Check::Texts(vec![text(CI_FILES)?])),
         CheckOf::Mockup => match sent.get("mockup")? {

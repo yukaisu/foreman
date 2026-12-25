@@ -13,6 +13,7 @@ use crate::store::{By, JobId, Read, Readable, StoreError};
 use crate::web::files::encode;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use foreman_core::said::TAKE;
 use foreman_core::table::{Body, CI_FILES, Value as Fact};
 use serde_json::{Value, json};
 
@@ -49,7 +50,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
     let on_screen = r.row.job.facts.get(UI_CHANGED) == Some(&Fact::Bool(true));
     let shots = extra.shots.as_ref().filter(|_| on_screen).map(pictures);
     let panel = json!({
-        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), s.deleted_tests(id, table.as_ref())?),
+        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), texts.iter().find(|t| t.kind == TAKE).map(|t| t.body.as_str()), s.deleted_tests(id, table.as_ref())?),
         "direction": text("direction"),
         "plan": text("plan"),
         "review": review.map(|v| json!({
@@ -203,6 +204,7 @@ fn summary(
     side: &Side,
     extra: &Extra,
     review_run: Option<i64>,
+    take: Option<&str>,
     mut deleted: Vec<(String, String)>,
 ) -> Value {
     // 跟全文同一次交的才給：不然審程式的全文旁邊寫的是審計畫那一句。
@@ -242,8 +244,8 @@ fn summary(
         "outcome": extra.said("outcome"),
         "changes": extra.said("changes"),
         "deleted": deleted,
-        // 初步看法、回報這兩樣還沒有來源；合併後本機沒更新寫在頁頂的提醒（`local_repo/`），不放這裡。
-        "take": null,
+        // 回報還沒有來源；合併後本機沒更新寫在頁頂的提醒（`local_repo/`），不放這裡。
+        "take": take,
         "report": null,
         "steps": null,
         "cancelled": (!cancelled.is_empty()).then_some(cancelled),

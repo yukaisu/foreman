@@ -1,4 +1,4 @@
-//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、
+//! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、專案以前踩過的坑（登記過教訓檔的專案，`lessons.rs` 列的格子才有）、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
@@ -16,7 +16,7 @@ use super::message::{
 };
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
-use foreman_core::said::{HANDOFF, LEFTOVERS, MOCKUP, REVIEW, SHOTS, label, reviews};
+use foreman_core::said::{HANDOFF, LEFTOVERS, MOCKUP, REVIEW, SHOTS, TAKE, label, reviews};
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
 /// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
@@ -45,6 +45,10 @@ pub const LESSONS_TITLE: &str = "## 這個專案以前踩過的坑";
 pub const MIDWAY: &str = "\n\n## 做到一半收到使用者的話時\n\
      使用者可能在你做事時插一句話。照那句改完、照表格重交時，files 與文字照整格交（從這一格開始到現在），不要只交收到那句之後的部分。\n";
 
+/// 同上，不收改檔的表（討論、量測、寫文件）用的：不提列檔。
+pub const MIDWAY_NO_FILES: &str = "\n\n## 做到一半收到使用者的話時\n\
+     使用者可能在你做事時插一句話。照那句調整、照表格重交時，文字照整格交（從這一格開始到現在），不要只交收到那句之後的部分。\n";
+
 /// 「不歸你做的事」那段：控制程式擋下時 AI 該怎麼辦，與 Claude Code 自己拒絕的設定類檔怎麼改。
 pub const RULES_NOTE: &str = "\n\n## 不歸你做的事\n\
      合併、推送、核准、讀登入資料（金鑰、權杖、登入設定）都不歸你做，由控制程式在使用者按下按鈕後做。\
@@ -63,7 +67,9 @@ pub fn push(text: &mut String, order: &Order) {
     if let Some(b) = &order.brief {
         push_goal(text, b, &order.gives);
     }
-    push_chat(text, &order.chat, &order.gives);
+    let no_changes = order.brief.as_ref().is_some_and(|b| b.no_changes);
+    let last_rule = last_rule(&order.gives, no_changes);
+    push_chat(text, &order.chat, last_rule);
     push_waiting(text, &order.waiting_words);
     push_answers(text, &order.answers);
     push_reads(text, &order.reads);
@@ -89,7 +95,8 @@ pub fn push(text: &mut String, order: &Order) {
         push_asking(text);
     }
     if order.brief.is_some() && !reviews(&order.gives) {
-        match merged_rule(&order.gives) {
+        match last_rule {
+            None if no_changes => text.push_str(MIDWAY_NO_FILES),
             None => text.push_str(MIDWAY),
             Some(rule) => text.push_str(&format!(
                 "\n\n## 做到一半收到使用者的話時\n使用者可能在你做事時插一句話。{rule}\
@@ -105,9 +112,8 @@ pub fn push(text: &mut String, order: &Order) {
 
 /// 你說過、還沒送到的話（失敗後打一句帶著重做、停著時存的、上一次輸入關了才到的）。
 /// 工人起來時把這幾句當送過，題目那行被讀到就算這幾句都讀到；工人在 AI 讀到之後、記下之前被砍的話，下一次會再帶一次。
-fn push_chat(text: &mut String, chat: &[ChatLine], gives: &[String]) {
-    let how =
-        merged_rule(gives).unwrap_or("照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。");
+fn push_chat(text: &mut String, chat: &[ChatLine], last_rule: Option<&'static str>) {
+    let how = last_rule.unwrap_or("照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。");
     push_lines(text, CHAT_TITLE, how, chat);
 }
 
@@ -132,11 +138,16 @@ fn push_lines(text: &mut String, title: &str, how: &str, words: &[ChatLine]) {
     }
 }
 
-/// 交接的格子拿你說的話怎麼辦；別的格子回 `None`。步驟表都把交接排在合併之後，叫它照著改程式的話，改了也沒有人收。
-fn merged_rule(gives: &[String]) -> Option<&'static str> {
+/// 寫交接、結論的格子拿你說的話怎麼辦；別的格子回 `None`。改程式的步驟表都把交接排在合併之後，叫它照著改程式的話，
+/// 改了也沒有人收；不收改檔的表（`no_changes`）沒有合併這回事，換一種說法。
+fn last_rule(gives: &[String], no_changes: bool) -> Option<&'static str> {
     let has = |kind: &str| gives.iter().any(|g| g == kind);
     if !has(HANDOFF) {
         None
+    } else if no_changes {
+        Some(
+            "使用者已經說可以收了，這件也沒有要合併的程式。跟結論怎麼寫有關的照做；要再查、再量、再改的不要動手，每一句列成一件剩下的事。",
+        )
     } else if has(LEFTOVERS) {
         Some("這件已經合併。跟交接怎麼寫有關的照做；要改程式的不要動手，每一句列成一件剩下的事。")
     } else {
@@ -185,6 +196,14 @@ fn push_goal(text: &mut String, b: &OrderBrief, gives: &[String]) {
     ));
     if let Some(about) = &b.about {
         text.push_str(&format!("說明：{about}\n"));
+    }
+    if gives.iter().any(|g| g == TAKE) {
+        text.push_str(&match &b.project_at {
+            Some(at) => format!(
+                "這個專案在使用者電腦上的位置：{at}（只能看，不能改；用指令看，或複製進目前所在的資料夾再打開）\n"
+            ),
+            None => "這個專案沒有登記位置：要看它的檔時照說明裡寫的路徑找；說明沒寫、又需要看時，停下來問使用者\n".to_string(),
+        });
     }
     if let Some(script) = &b.script {
         text.push_str(&format!("這個專案登記的檢查腳本：{script}\n"));

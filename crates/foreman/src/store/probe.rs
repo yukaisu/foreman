@@ -9,7 +9,7 @@ use super::writer::pick_text;
 use super::{JobId, Millis, Project, StoreError};
 use crate::cmd_job::shell_word;
 use foreman_core::snapshot;
-use foreman_core::table::{Body, Table};
+use foreman_core::table::{Body, OPEN_WORKSPACE, Table};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 /// 查專案那張步驟表的表名與動作名。
 pub const PROBE_TABLE: &str = "project-check";
 pub const PROBE_PROJECT: &str = "probe-project";
-const OPEN_WORKSPACE: &str = "open-workspace";
 
 /// 查一次查到的。`missing` 是空的就是可以開工作，不另外存一個「過不過」。
 /// 存成 `projects.check_found` 的 JSON：欄位只加不改，新的給預設值。
