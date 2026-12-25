@@ -50,7 +50,11 @@ fn project(known: &mut Known, name: &str, ui: Option<Vec<String>>, state: CheckS
         ui_paths: ui,
         lessons: None,
     };
-    let check = ProjectCheck { state, last: None };
+    let check = ProjectCheck {
+        state,
+        last: None,
+        has_checks: true,
+    };
     known.projects.insert(name.to_string(), (p, check));
 }
 
