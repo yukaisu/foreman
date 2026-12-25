@@ -1491,7 +1491,7 @@ impl Reader {
     /// 一件讀不出來只標那一件。
     pub fn old_unfinished(&self, name: &str, keep: &[i64]) -> Result<Vec<(i64, Read)>, StoreError> {
         let sql = format!(
-            "SELECT {}, v.version FROM jobs j \
+            "SELECT {}, v.version AS table_version FROM jobs j \
              JOIN table_versions v ON v.fingerprint = j.fingerprint AND v.name = ?1 \
              WHERE {} ORDER BY j.id",
             JOB_COLUMNS
@@ -1503,7 +1503,10 @@ impl Reader {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let raws = stmt
-            .query_map([name], |r| Ok((r.get::<_, i64>(24)?, raw_row(r)?)))?
+            .query_map([name], |r| {
+                // 照欄名讀：版號接在 `JOB_COLUMNS` 後面，寫欄號的話那邊加一欄就讀錯。
+                Ok((r.get::<_, i64>("table_version")?, raw_row(r)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter()
             .filter(|(v, _)| !keep.contains(v))
