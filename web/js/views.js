@@ -950,7 +950,8 @@ function actionFoot(job, ctx, entry = null) {
   if (entry?.state === 'ok' && was?.version !== entry.version) shown.set(`job:${job.id}`, { version: entry.version, at: was ? nowMs() : -Infinity });
   const now = shown.get(`job:${job.id}`);
   const swapped = now?.at;
-  // 面板上有字、但不是現在這一版的。同一版只是這次重抓失敗的不算：字已經看過了。
+  // 面板上有字、但現在這一版還沒在這裡畫給他看過。看過、只是這次重抓失敗的不算；
+  // 停在〔對話〕時才換的版沒看過，重抓失敗就先按不動，按〔再試一次〕抓到就好。
   const old = !!entry?.data && now?.version !== job.version;
   const notYet = entry?.state === 'bad' ? PANEL_BAD : PANEL_LOADING;
   const b = (code, label, opts) => {
