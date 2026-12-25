@@ -137,6 +137,9 @@ pub struct Faults {
     /// `reviewDecision` 回的字：空的是不用審，`REVIEW_REQUIRED` 要有人審過、`CHANGES_REQUESTED` 審的人要求修改。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub review: String,
+    /// 接下來幾次列 PR 回錯（斷線），別的照常：列 PR 排在查 PR 後面，用 `fail_next` 演不到它。
+    #[serde(default)]
+    pub list_down: u32,
     /// 查工作單一律回錯（斷線），別的照常：查單排在查 PR 後面，用 `fail_next` 演不到它。
     #[serde(default)]
     pub issue_down: bool,
@@ -244,6 +247,13 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
         );
     }
     match args {
+        ["pr", "list", ..] if s.faults.list_down > 0 => {
+            s.faults.list_down -= 1;
+            fail(
+                1,
+                "error connecting to api.github.com（假 GitHub 演的斷線）",
+            )
+        }
         ["pr", "list", rest @ ..] => list(s, remote, repo, rest),
         ["pr", "create", rest @ ..] => create(s, remote, repo, rest, input),
         ["pr", "edit", n, rest @ ..] => match find(s, repo, n) {

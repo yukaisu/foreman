@@ -1245,6 +1245,11 @@ fn a_branch_merged_through_a_later_pr_is_not_pushed_back() {
         &s.remote,
         &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
     );
+    // 找那張的時候斷線：不當成沒有那張、把分支推回去，等一下再試。
+    s.hub_set(|st| st.faults.list_down = 1);
+    let got = run(&s, 9, Some(&pr));
+    assert_eq!(got.state, "retry", "{got:?}");
+    assert_eq!(s.remote_branch(BRANCH), None, "{got:?}");
     let got = run(&s, 10, Some(&pr));
     assert_eq!(
         (got.state.as_str(), got.pr.as_deref()),
@@ -2192,7 +2197,11 @@ fn a_broken_mark_does_not_hide_a_remote_that_is_away() {
     break_ref(&s, REF_COLLECTED, "亂字\n");
     let away = s.dir.join("away.git");
     std::fs::rename(&s.remote, &away).unwrap();
-    assert_eq!(run(&s, 10, None).state, "retry");
+    // 不帶 GitHub 那段：帶了的話，找 PR 那步就先說連不上，走不到抓主分支。
+    let mut o = order(&s, 10, None);
+    o.workspace.as_mut().unwrap().github = None;
+    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "retry", "{got:?}");
     std::fs::rename(&away, &s.remote).unwrap();
     let got = run(&s, 11, None);
     assert!(got.detail.contains("壞了，不是連不上"), "{got:?}");
@@ -2219,6 +2228,24 @@ fn a_broken_mark_is_named_without_a_remote_and_with_a_merged_pr() {
     let got = run(&s, 10, Some(&pr));
     assert_eq!(got.state, "stuck", "{got:?}");
     assert!(got.detail.contains("壞了，不是連不上"), "{got:?}");
+}
+
+/// 「收進來過」的記號被移到跟這件無關的提交：不算從 PR 拿掉，還沒推的照推。
+#[test]
+fn a_taken_mark_on_someone_elses_work_does_not_stop_the_push() {
+    let s = site("drop-taken-elsewhere");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    sh_git(&s.remote, &["branch", "theirs", "main"]);
+    let x = s.push_other("theirs", "theirs.txt");
+    let c = s.control(1);
+    sh_git(&c, &["fetch", "-q", "origin", "theirs"]);
+    sh_git(&c, &["update-ref", REF_TAKEN, &x]);
+    ai_writes(&s, "late.txt", "還沒推的\n");
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(got.state, "done", "{got:?}");
+    let tip = s.remote_branch(BRANCH).unwrap();
+    assert!(file_on(&s, &tip, "late.txt").is_some());
 }
 
 /// 別人推的提交收進來過、你又從 PR 拿掉：放棄時不推回去，停下。沒拿掉的照舊推、照舊刪。
