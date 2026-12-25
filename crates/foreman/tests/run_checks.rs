@@ -895,10 +895,16 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
         }
         assert_eq!(r.file("n"), None, "{name}：跑了測試");
     }
-    for name in ["own", "not-own"] {
+    for name in ["own", "merged-main", "not-own"] {
         let r = rig(&format!("off-{name}"));
         r.change(10, "a.txt", "x\n");
         let c = r.site.control(JOB);
+        if name == "merged-main" {
+            // 上次停在 foreman 自己併主分支的那顆。
+            let subject = "併進主分支 1234567";
+            sh_git(&c, &["commit", "-q", "--allow-empty", "-m", subject]);
+            sh_git(&c, &["update-ref", "refs/foreman/ai-head", "HEAD"]);
+        }
         let at = r.head();
         sh_git(&c, &["commit", "-q", "--allow-empty", "-m", "別人的"]);
         let now = r.head();
