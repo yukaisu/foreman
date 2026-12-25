@@ -514,8 +514,10 @@ enum Flow {
 enum UnitStart {
     /// 這件工作還有別的單位活著（同一件工作同時最多一個工人），沒起：那些單位。
     Busy(Vec<String>),
-    /// 這一輪不起（問不到系統、準備還沒好、起不來），下一輪再來。
+    /// 這一輪不起（問不到系統、準備還沒好、還沒輪到），下一輪再來。
     NotYet,
+    /// 叫系統起了、它回錯：不確定起了沒（記在 `Watcher::unsure`），下一輪再來。
+    Unclear,
     /// 準備時就有了結論（補記借出、派工單組不出來停下）：照這個回巡查。
     Stopped(Dispatch),
     Started,
@@ -795,12 +797,12 @@ impl<V: Services> Watcher<V> {
         });
         match started {
             UnitStart::Busy(alive) => self.wait_for_old(now, job, run, &alive),
-            UnitStart::NotYet => {
-                // 叫系統起了、它回錯：多半是等太久，晚一點可能真的起來。電腦擠時最容易這樣，不算的話後面的會一輪起一件。
-                // 拿掉 tests/worker_queue.rs 的 `a_start_that_errors_still_takes_the_turn` 會紅。
-                if self.unsure.get(&job).is_some_and(|u| u.unit == mine) {
-                    self.took_turn(now, &readable, step, run, false);
-                }
+            UnitStart::NotYet => Dispatch::NotYet,
+            // 多半是等太久，晚一點可能真的起來。電腦擠時最容易這樣，不算的話後面的會一輪起一件。
+            // 拿掉 tests/worker_queue.rs 的 `a_start_that_errors_still_takes_the_turn` 會紅；上面那種也算的話
+            // `a_failed_start_keeps_its_place_when_it_has_to_wait_again` 會紅。
+            UnitStart::Unclear => {
+                self.took_turn(now, &readable, step, run, false);
                 Dispatch::NotYet
             }
             UnitStart::Stopped(d) => d,
@@ -863,7 +865,7 @@ impl<V: Services> Watcher<V> {
                     },
                 );
                 self.error(format!("工作 {job} 這一步還沒開始做，下一輪再試：{e}"));
-                return UnitStart::NotYet;
+                return UnitStart::Unclear;
             }
         }
         self.unsure.remove(&job);
@@ -2497,7 +2499,7 @@ impl<V: Services> Watcher<V> {
                 }
                 // 準備時寫入那支停了。
                 UnitStart::Stopped(_) => return Err(Flow::Closed),
-                UnitStart::Busy(_) | UnitStart::NotYet => {}
+                UnitStart::Busy(_) | UnitStart::NotYet | UnitStart::Unclear => {}
             }
         }
         Ok(running)

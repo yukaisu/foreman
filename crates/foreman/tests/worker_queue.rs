@@ -26,12 +26,13 @@ use foreman::worker::gate::{Blocked, Why};
 use foreman::worker::message::{
     Beat, FORMAT, Finish, Outcome, Quota, QuotaWindow, run_dir, write_beat, write_finish,
 };
-use foreman::worker::queue::{AI_GAP, ASK_OLD, CHECK_GAP, CROWDED_GAP, Look};
+use foreman::worker::queue::{AI_GAP, ASK_OLD, CHECK_GAP, CROWDED_GAP, Look, kind_of};
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, Watcher};
+use foreman_core::actions::ACTIONS;
 use foreman_core::decide::Status;
 use foreman_core::snapshot::freeze;
-use foreman_core::table::FileError;
+use foreman_core::table::{Body, FileError};
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -385,6 +386,29 @@ fn quota(used: u32, resets_at: Millis, status: &str) -> Quota {
     }
 }
 
+/// 程式動作只有跑檢查、新專案第一次檢查要排。推分支、開 PR、你按過的合併、收尾一排，電腦忙時就會被擋在半路。
+/// 名單加了新動作時這裡不會紅：很吃電腦的要自己加進 `kind_of` 與這裡。
+#[test]
+fn only_the_two_check_actions_line_up() {
+    let lines_up: Vec<&str> = (ACTIONS.iter())
+        .filter(|a| {
+            let body = Body::Program {
+                action: a.name.to_string(),
+                script: None,
+                sets: Vec::new(),
+                timeout_min: None,
+                on_fail: None,
+                pick: Vec::new(),
+                reads: Vec::new(),
+                on_conflict: None,
+            };
+            kind_of(&body).is_some()
+        })
+        .map(|a| a.name)
+        .collect();
+    assert_eq!(lines_up, ["run-checks", "probe-project"]);
+}
+
 /// 電腦閒：叫 AI 隔 5 秒、跑檢查隔 60 秒放一件；跑檢查在等不擋叫 AI；編號小的先。
 #[test]
 fn when_idle_each_kind_keeps_its_own_gap() {
@@ -591,6 +615,29 @@ fn a_start_that_errors_still_takes_the_turn() {
     assert_eq!(r.ups(&[stuck, next]), [stuck, next]);
 }
 
+/// 起的時候回錯，下一輪換成被排隊擋下：那一輪沒叫系統起，位置要留著，後面的照樣算它一件。
+#[test]
+fn a_failed_start_keeps_its_place_when_it_has_to_wait_again() {
+    let mut r = rig("again");
+    let (stuck, next) = (r.open(&table("a", "")), r.open(&table("a", "")));
+    let running = r.open(&table("a", ""));
+    // 編號大的先來問、先起，後面兩件才有人要等。
+    Connection::open(&r.db)
+        .unwrap()
+        .execute("UPDATE effects SET id = -1 WHERE job_id = ?1", [running])
+        .unwrap();
+    r.after(SEC);
+    assert_eq!(r.ups(&[stuck, next, running]), [running]);
+    r.sys.0.borrow_mut().errors = 1;
+    r.pass(AI_GAP);
+    assert_eq!(r.sys.0.borrow().errors, 0);
+    assert!(!r.up(stuck));
+    r.cpu("52.00");
+    r.pass(3 * SEC);
+    assert_eq!(r.why(stuck), Some(Why::Busy));
+    assert!(r.raw(next).ends_with("；前面還有 1 件"), "{}", r.raw(next));
+}
+
 /// 你剛回話、剛答了題的那一步，忙的時候也馬上起；但額度快用完時還是要等。停著等你的工作不算手上有事。
 #[test]
 fn a_step_you_just_answered_goes_first() {
@@ -633,6 +680,44 @@ fn a_step_you_just_answered_goes_first() {
     r.pass(5 * MIN);
     assert_eq!(r.ups(&three), [answered, spoke]);
     assert_eq!(r.why(plain), Some(Why::Busy));
+}
+
+/// 審查那幾步收不到你說的話，有話沒送到也照樣排；收得到話的那一步才先起。
+#[test]
+fn a_review_step_does_not_jump_the_line_for_unsent_words() {
+    let mut r = rig("review");
+    r.cpu("52.00");
+    let running = r.open(&table("a", ""));
+    r.after(SEC);
+    assert!(r.up(running));
+    let review = table("a", "gives = [\"review\"]\n").replace("format = 1", "format = 4");
+    let (review, writes) = (r.open(&review), r.open(&table("a", "")));
+    say(&r, review, "日期用台北時間");
+    say(&r, writes, "日期用台北時間");
+    r.pass(3 * SEC);
+    assert_eq!(r.ups(&[review, writes]), [writes]);
+    assert_eq!(r.why(review), Some(Why::Busy));
+}
+
+/// 在等電腦的那件改成等額度：離開隊伍，後面的跑檢查不再算它一件。
+#[test]
+fn waiting_for_quota_gives_up_the_place_in_line() {
+    let mut r = rig("place");
+    r.cpu("52.00");
+    let running = r.open(&table("a", ""));
+    r.after(SEC);
+    assert!(r.up(running));
+    let (ai, check) = (r.open(&table("a", "")), r.open(&table("c", "")));
+    r.after(SEC);
+    assert!(
+        r.raw(check).ends_with("；前面還有 1 件"),
+        "{}",
+        r.raw(check)
+    );
+    r.usage(ME, &[("five_hour", 99, r.t + 60 * MIN)]);
+    r.pass(2 * SEC);
+    assert_eq!(r.why(ai), Some(Why::QuotaNear));
+    assert!(r.raw(check).ends_with("放一件"), "{}", r.raw(check));
 }
 
 fn say(r: &Rig, job: JobId, text: &str) {
