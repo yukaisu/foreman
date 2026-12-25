@@ -921,12 +921,31 @@ fn list_of_one_project_says_what_is_missing_and_what_still_opens() {
         text.starts_with(missing) && text.contains("正在查：工作 1"),
         "{text}"
     );
+    // 正在查同一份時再登記一次：印那一件的編號，不說「先不查」。
+    let text = run(&[
+        "project", "set", "demo", "--path", user, "--branch", "main", "--local",
+    ]);
+    assert!(
+        text.contains("正在查跑不跑得起來：工作 1") && !text.contains("先不查"),
+        "{text}"
+    );
 
-    set(&["--checks", CHECKS]);
     let sql = |sql: &str| {
         let conn = rusqlite::Connection::open(&cli.db).unwrap();
         conn.execute(sql, []).unwrap();
     };
+    // 明講要查、查完沒過：查到的其他幾樣照列，一樣不叫人去查。
+    sql(
+        r#"UPDATE projects SET check_state = 'failed', check_at = 1, check_found = '{"missing":["PATH 指到專案裡"]}'"#,
+    );
+    let text = shown();
+    assert!(
+        text.starts_with(&format!("{missing}　✗ PATH 指到專案裡\n"))
+            && !text.contains("project check"),
+        "{text}"
+    );
+
+    set(&["--checks", CHECKS]);
     sql(
         r#"UPDATE jobs SET state = json_set(state, '$.status', json('{"kind":"done"}')), version = version + 1"#,
     );

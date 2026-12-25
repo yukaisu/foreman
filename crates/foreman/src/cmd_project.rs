@@ -213,13 +213,6 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
 /// 登記好之後：查過而且登記沒變就不再查（重複登記不會每次都跑半小時），正在查同一份的印編號，其他開一件。
 /// `has_checks` 看沿用上次之後的那份登記，不是這次有沒有給 `--checks`：不然只改遠端再登記一次就不會重查。
 fn after_set(ctx: &Ctx, door: &Door, name: &str, same: bool, has_checks: bool) -> u8 {
-    // 沒有檢查腳本，查了一定不過；用到子模組的還會停在開資料夾那格，變成一件等使用者的工作。
-    if !has_checks {
-        say(
-            "沒登記檢查腳本，先不查跑不跑得起來：不改程式的工作（討論、量測）現在就開得了；要開改程式的，補一支再登記一次 --checks <腳本>",
-        );
-        return 0;
-    }
     let check = match read_check(ctx, name) {
         Ok(c) => c,
         Err(code) => return code,
@@ -232,6 +225,13 @@ fn after_set(ctx: &Ctx, door: &Door, name: &str, same: bool, has_checks: bool) -
                 wait_note(door),
                 see(ctx, name)
             ));
+            0
+        }
+        // 沒有檢查腳本，查了一定不過；用到子模組的還會停在開資料夾那格，變成一件等使用者的工作。
+        _ if !has_checks => {
+            say(
+                "沒登記檢查腳本，先不查跑不跑得起來：不改程式的工作（討論、量測）現在就開得了；要開改程式的，補一支再登記一次 --checks <腳本>",
+            );
             0
         }
         Some(c) if c.state != CheckState::Unknown => {
@@ -785,9 +785,15 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
     let again = ctx.project_cmd(&format!("check {}", shell_word(name)));
     let mut lines = Vec::new();
     match &check.state {
-        _ if !check.has_checks => lines.push(format!(
-            "{name}　沒登記檢查腳本，還不能開改程式的工作；討論、量測這類照樣開得了"
-        )),
+        // 明講要查過的，查到的其他幾樣照樣列。
+        state if !check.has_checks => {
+            lines.push(format!(
+                "{name}　沒登記檢查腳本，還不能開改程式的工作；討論、量測這類照樣開得了"
+            ));
+            if let CheckState::Failed { found, .. } = state {
+                lines.extend(missing_lines(found));
+            }
+        }
         CheckState::Unknown => lines.push(format!("{name}　還沒查過跑不跑得起來，還不能開工作")),
         CheckState::Passed { at, found } => {
             let took = found.took_min.unwrap_or_default();
@@ -803,12 +809,7 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
                 found.missing.len(),
                 at_text(*at)
             ));
-            // 附著輸出的那幾項有好幾行：後面幾行往內縮，看得出是同一項。
-            let one = |m: &String| format!("　✗ {}", m.replace('\n', "\n　　"));
-            lines.extend(found.missing.iter().map(one));
-            if !found.unchecked.is_empty() {
-                lines.push(format!("　沒查：{}", found.unchecked.join("、")));
-            }
+            lines.extend(missing_lines(found));
             if found.total > 0 {
                 lines.push(tests_text(found, false));
             }
@@ -861,6 +862,17 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
     }
     say(&lines.join("\n"));
     0
+}
+
+/// 查到缺的每一樣，與沒查到的。
+fn missing_lines(found: &Found) -> Vec<String> {
+    // 附著輸出的那幾項有好幾行：後面幾行往內縮，看得出是同一項。
+    let one = |m: &String| format!("　✗ {}", m.replace('\n', "\n　　"));
+    let mut lines: Vec<String> = found.missing.iter().map(one).collect();
+    if !found.unchecked.is_empty() {
+        lines.push(format!("　沒查：{}", found.unchecked.join("、")));
+    }
+    lines
 }
 
 /// 跑了幾個、跳過哪些。`all_green`：沒有紅的才寫過幾個。

@@ -316,7 +316,7 @@ code-change：22 格，收進 10 個檔，指紋 101cd7434c8f
 
 **用之前**：
 
-1. 專案登記檢查腳本：`foreman project set <專案> --path <repo> --checks <repo 裡的檢查腳本>`，等它查過（見「專案」）。沒登記檢查腳本的專案查不過、開不了工作；刻意不讓 AI 自己找一支來跑（專案裡的腳本 AI 改得到）。
+1. 專案登記檢查腳本：`foreman project set <專案> --path <repo> --checks <repo 裡的檢查腳本>`，等它查過（見「專案」）。沒登記檢查腳本的專案查不過、開不了改程式的工作；刻意不讓 AI 自己找一支來跑（專案裡的腳本 AI 改得到）。
 2. 專案的 `CLAUDE.md` 寫怎麼跑測試、畫面怎麼截圖：提示詞只說「照 repo 的 CLAUDE.md 做」，不寫任何一個專案或這台機器的東西，換專案不用改表。
 3. 檢查腳本分得出種類的話，登記時加 `--pick`（例如 `--pick web/=web --pick todo/,tests/=py`）：跑檢查那格先跑改到的那幾種，過了再全跑，早一點知道紅了沒。腳本要認得 `FOREMAN_CHECKS` 裡的那幾個名字，不認得的就印出來、結束碼不是 0。沒登記就一律全跑，不會少跑。
 
@@ -1495,7 +1495,7 @@ journalctl --user -u foreman -n 20
 
 應該看到這次啟動的 `巡查開始：`。
 
-換過硬碟的，每個專案再重查一次（`foreman project list` 列得出有哪些）：新硬碟上還沒裝專案要的套件，「查過跑不跑得起來」的紀錄卻跟著備份換回來了，照樣算查過。下面的 `demo` 換成你的專案名，一個專案貼一次；結果看 `foreman project list demo`。
+換過硬碟的，有登記檢查腳本的專案再重查一次（`foreman project list` 列得出有哪些）：新硬碟上還沒裝專案要的套件，「查過跑不跑得起來」的紀錄卻跟著備份換回來了，照樣算查過。下面的 `demo` 換成你的專案名，一個專案貼一次；結果看 `foreman project list demo`。
 
 ```
 foreman project check demo
