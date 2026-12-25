@@ -39,7 +39,7 @@ pub(crate) fn list(
             let mut c = c.clone();
             // 換版前記的沒有檔名，補算（合併提交本來就空，多算一次也是空的）。
             if c.files.is_empty() {
-                c.files = files_of(control, &c.sha)?;
+                (c.files, c.more) = files_of(control, &c.sha)?;
             }
             out.push(c);
         }
@@ -52,11 +52,12 @@ pub(crate) fn list(
     for sha in diff::commits(control, at, &not)?.into_iter().rev() {
         if !out.iter().any(|c| c.sha == sha) {
             let title = title(control, &sha)?;
-            let files = files_of(control, &sha)?;
+            let (files, more) = files_of(control, &sha)?;
             out.push(OtherCommit {
                 sha,
                 title,
                 files,
+                more,
                 seen: false,
             });
         }
@@ -93,9 +94,9 @@ pub(crate) fn in_ours(control: &Path, commit: &str) -> Result<bool, String> {
 /// 一個提交最多記幾個檔名：給 AI 知道看哪裡，不是清單。再多只會把資料檔與題目撐大。
 const FILES: usize = 20;
 
-/// 這個提交改到哪些檔（舊的檔名與新的檔名都算）：跟第一個上一個比，沒有上一個的全部算新加；兩個上一個的 `diff-tree` 不列、
+/// 這個提交改到哪些檔與沒列完的還有幾個（舊的檔名與新的檔名都算）：跟第一個上一個比，沒有上一個的全部算新加；兩個上一個的 `diff-tree` 不列、
 /// 回空的（跟第一個比會列出整段主分支）。檔名是外面來的，控制字元換成空白，免得在題目裡多出一行。
-fn files_of(control: &Path, sha: &str) -> Result<Vec<String>, String> {
+fn files_of(control: &Path, sha: &str) -> Result<(Vec<String>, usize), String> {
     let out = Git::content(
         control,
         &[
@@ -109,12 +110,10 @@ fn files_of(control: &Path, sha: &str) -> Result<Vec<String>, String> {
     )
     .arg(sha)
     .run()?;
-    Ok(out
-        .nul_split()
-        .iter()
-        .take(FILES)
-        .map(|p| lossy(p).replace(|c: char| c.is_control(), " "))
-        .collect())
+    let all = out.nul_split();
+    let clean = |p: &[u8]| lossy(p).replace(|c: char| c.is_control(), " ");
+    let files = all.iter().take(FILES).map(|p| clean(p)).collect();
+    Ok((files, all.len().saturating_sub(FILES)))
 }
 
 /// 提交說明的第一段：控制字元換成空白（會印在終端機），切到 `TITLE` 個字。

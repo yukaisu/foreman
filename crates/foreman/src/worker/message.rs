@@ -322,11 +322,14 @@ pub struct OrderChangesPr {
     pub number: i64,
     pub url: String,
     pub state: String,
-    /// 裡面有幾個提交不是這件工作的 AI 推的，與它們改到哪些檔（只有合併提交時是空的）。
+    /// 裡面有幾個提交不是這件工作的 AI 推的，與它們改到哪些檔（合併提交、空的提交沒有檔）。
     #[serde(default, skip_serializing_if = "none_of")]
     pub others: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_files: Vec<String>,
+    /// 上面沒列完的還有幾個檔。
+    #[serde(default, skip_serializing_if = "none_of")]
+    pub other_more: usize,
 }
 
 fn none_of(n: &usize) -> bool {

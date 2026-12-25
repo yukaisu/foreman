@@ -11,7 +11,7 @@
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
-use super::merge::{both_changed, keys_first};
+use super::merge::{both_changed, keys_first, remote_ahead};
 use super::{CHECKING, Ctx, Step, broken, is_ancestor, others, take_in};
 use crate::store::OtherCommit;
 use crate::workspace::git::Git;
@@ -44,6 +44,22 @@ pub(super) fn hand_over(
         .line();
     if is_ancestor(control, &m, at)? || merge_tree(control, at, &m)?.clean() {
         return Ok(None);
+    }
+    if ctx.ws.take_in {
+        if let Some(step) = remote_ahead(control, at)? {
+            return Ok(Some(step));
+        }
+        // 收進來過的被拿掉、剩下的又衝突：對齊回去會丟掉那幾個，AI 也接不上。推分支那格會講怎麼選。
+        if let Some(taken) = read_ref(control, REF_TAKEN)?
+            && is_ancestor(control, &taken, &head(control)?)?
+            && !is_ancestor(control, &taken, at)?
+            && others::in_ours(control, at)?
+        {
+            return Ok(Some(Step::done(broken(format!(
+                "PR #{} 上別人推的提交收進來之後又被拿掉，剩下的跟主分支衝突。按〔送回去修〕寫一句要不要留那段，AI 改完會停在推分支，再照那裡寫的做",
+                pr.number
+            )))));
+        }
     }
     // 不能收的跟著解衝突進來，之後會停在沒有按鈕能走的那關（小修改到不能改的檔）。
     if ctx.ws.take_in

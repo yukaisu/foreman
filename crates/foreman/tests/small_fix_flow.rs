@@ -2457,6 +2457,35 @@ fn others_commit_taken_out_while_waiting_does_not_merge() {
     }
 }
 
+/// 等檢查時拿掉、剩下的又跟主分支衝突：停下的字照著做走得完。
+#[test]
+fn others_commit_taken_out_while_waiting_with_a_conflict_has_a_way_out() {
+    let mut one = ai(|d, n| write(d, "README.md", &format!("{n}\n")));
+    let (mut r, job) = coding(false, "wait-con", false, move |o| {
+        let s = site_of(o);
+        match (o.step_name.as_str(), o.entry) {
+            ("code-review", 1) => drop(s.push_other(&branch_of(&s), "x.txt")),
+            ("code-review", 2) => {
+                let first = sh_git(&s.remote, &["rev-parse", &format!("{}~2", branch_of(&s))]);
+                s.reset_remote(&branch_of(&s), first.trim());
+                other_first(&s.dir);
+            }
+            _ => {}
+        }
+        one(o)
+    });
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "wait-ci");
+    assert!(reason.contains("按〔送回去修〕"), "{reason}");
+    r.press(job, "B77", json!({"text": "留著"}));
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "push");
+    paste(&reason);
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    press_and_finish(&mut r, job);
+}
+
 /// 解衝突時一起帶進來的，AI 解的途中從 PR 拿掉：一樣停在推分支、不推回去；要留的貼那一行就走得完。
 #[test]
 fn others_commit_brought_in_by_a_conflict_then_taken_out_is_not_pushed_back() {
@@ -2525,7 +2554,7 @@ fn others_commit_does_not_stop_when_it_should_not() {
         r.press(job, "B24", Value::Null);
         r.until_gate(job, "approve-merge");
         if case == "update" {
-            let only = "推的，列不出改到哪些檔（只有合併提交）。";
+            let only = "推的，列不出改到哪些檔（合併提交或空的提交）。";
             assert!(r.asked("code-review", 2).contains(only));
             assert!(r.asked("implement", 2).contains("其中 1 個是合併提交。"));
         }

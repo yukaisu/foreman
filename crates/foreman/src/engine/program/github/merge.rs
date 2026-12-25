@@ -238,9 +238,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             }));
         }
         // 別人推的提交先查金鑰再併主分支：先併的話它會進控制程式那份，你從 PR 拿掉它之後兩邊對不上、每次重試都停。
-        let looked = match keys_first(&ctx, pr.number, &at, &known, &mut clean, NOT_A_KEY)? {
+        let looked = match keys_why(&ctx, &at, &known, &mut clean, NOT_A_KEY)? {
             Ok(looked) => looked,
-            Err(stop) => return Ok(stop),
+            Err(stop) => {
+                let way = if stop.found {
+                    ""
+                } else {
+                    take_in::WAY_AT_MERGE
+                };
+                return Ok(Step::done(broken(format!(
+                    "PR #{} 沒有合併：{}{way}",
+                    pr.number, stop.why
+                ))));
+            }
         };
         mark("merge:keys")?;
         // 還沒審過的不合（檔頭第 5 點）。跟 `gh pr merge` 同一個函式：哪條路走到合併都經過這裡。

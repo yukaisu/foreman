@@ -1199,6 +1199,13 @@ pub struct OtherCommit {
     /// 改到哪些檔（跟第一個上一個比，最多 20 個，控制字元換成空白；兩個上一個的留空）。只給題目用。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// `files` 沒列完的還有幾個檔。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// 一次「這件工作發生了一件事」。

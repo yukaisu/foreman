@@ -1644,6 +1644,7 @@ impl<V: Services> Watcher<V> {
                 url: p.url,
                 state: p.state,
                 others: p.others.as_ref().map_or(0, Vec::len),
+                other_more: p.others.iter().flatten().map(|c| c.more).sum(),
                 other_files: {
                     let mut files: Vec<String> = Vec::new();
                     for f in p.others.iter().flatten().flat_map(|c| &c.files) {

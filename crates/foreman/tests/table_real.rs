@@ -131,6 +131,14 @@ fn only_tables_that_always_review_again_take_in_other_peoples_commits() {
         });
         without(&|t| back(t, "wait-ci", None));
         without(&|t| back(t, "wait-ci", Some("push")));
+        for id in ["wait-ci", "merge"] {
+            without(&|t| {
+                let i = at(t, id);
+                if let Body::Program { on_conflict, .. } = &mut t.steps[i].body {
+                    on_conflict.as_mut().unwrap().back_to = "open-pr".to_string();
+                }
+            });
+        }
         without(&|t| back(t, "merge", None));
         without(&|t| back(t, "merge", Some("approve-merge")));
         without(&|t| {

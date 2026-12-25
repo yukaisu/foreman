@@ -477,6 +477,7 @@ fn a_commit_taken_out_of_the_pr_leaves_the_list() {
         title: "早就不在".into(),
         seen: false,
         files: Vec::new(),
+        more: 0,
     }]);
     assert_eq!(titles(&wait_ci(&s, &old)), []);
 }
@@ -793,7 +794,10 @@ fn taking_in_is_refused_and_both_steps_say_why() {
         let mut m = taking_order(&s, "merge", &green, small);
         m.outbound = outbound;
         let why = stopped(&s, s.gh_act(&m));
-        assert!(why.contains(want), "{tag}：{why}");
+        assert!(
+            why.contains(want) && why.contains("到 GitHub 上"),
+            "{tag}：{why}"
+        );
         merge_by_hand(&s, &green);
         assert_eq!(pr_of(&s.gh_act(&m)).state, "merged");
     }
@@ -840,6 +844,29 @@ fn taking_in_waits_for_github_to_catch_up() {
     });
     let (_, got) = taken(end.unwrap());
     assert_eq!((got.head.as_str(), titles(&got).len()), (y.as_str(), 2));
+}
+
+/// 解衝突也一樣先等 GitHub 追上：舊的那版收不進來、遠端已經改回去了，不當場停下。
+#[test]
+fn taking_in_a_conflict_waits_for_github_to_catch_up() {
+    let (s, pr) = opened("oth-behind-con");
+    s.push_other(BRANCH, ".github/x.yml");
+    s.on_main("m", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let mut fixed = false;
+    let end = act_with(&taking_order(&s, "wait-ci", &pr, true), &mut |m| {
+        if m == "wait-ci:viewed" && !fixed {
+            fixed = true;
+            let tmp = s.other_clone(BRANCH, "fix");
+            std::fs::remove_dir_all(tmp.join(".github")).unwrap();
+            s.push_from(&tmp, BRANCH, "改回去");
+            sh_git(&s.control(1), &["fetch", "-q", "origin", BRANCH]);
+        }
+        Ok(())
+    });
+    assert!(
+        matches!(end, Ok(ProgramOutcome::Conflict { .. })),
+        "{end:?}"
+    );
 }
 
 /// 收進來、取回過，等檢查時才從 PR 拿掉：改等拿掉後的那一版，不會一直等；它不是最新，〔做到好〕靠這個停下。
@@ -911,17 +938,19 @@ fn taking_in_lists_the_files_of_each_commit() {
         title: "改名".into(),
         seen: false,
         files: Vec::new(),
+        more: 0,
     }]);
     sh_git(&s.control(1), &["fetch", "-q", "origin", BRANCH]);
     let (reason, pr) = taken(taking(&s, "wait-ci", &old, false));
     let list = pr.others.unwrap();
     assert_eq!(list[0].files, ["a b.txt", "run.sh", "新 的.sh"]);
     assert_eq!((list[1].files.len(), list[2].files.len()), (0, 20));
+    assert_eq!(list[2].more, 5, "沒列完的要數得出來");
     assert_eq!(reason.lines().count(), 1, "{reason}");
     for want in [
         "多了 3 個",
         "改到：a b.txt、run.sh、新 的.sh、f00",
-        " 等 23 個檔",
+        " 等 28 個檔",
         "其中 1 個是合併",
     ] {
         assert!(reason.contains(want), "少了「{want}」：{reason}");
