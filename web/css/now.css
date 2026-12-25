@@ -325,6 +325,8 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .kv:last-child{border-bottom:0}
 .kv .k{color:var(--fg3)}
 .kv .v{min-width:0;overflow-wrap:anywhere}
+.kv.full{grid-template-columns:minmax(0,1fr);row-gap:4px}
+.kv.full .md li+li{margin-top:8px}
 .kindline{margin-bottom:4px}
 .doc,.path{white-space:pre-wrap;overflow-wrap:anywhere}
 .hint{color:var(--fg2)}

@@ -56,6 +56,7 @@ import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mj
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 import { CONFIRM_GAP_MS, NEXT_QUESTION_MS } from '../web/js/act.js';
 import { stoppedBecause } from '../web/js/text.js';
+import { NEEDS_PANEL } from '../web/js/views.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // 寬度：已點頭的示意圖量的就是桌機 1000、手機 500（版面在 640 換排法），兩邊各開一次。
@@ -2679,17 +2680,49 @@ async function checkFixes(browser, srvUrl, doc) {
     const t = await page.textContent('#panel-title');
     return t.startsWith('放棄') ? [`標題寫「${t}」`] : [];
   });
-  // 小修等你開始：按之前看不到全文，AI 替你決定的只有「打算怎麼做」這列講得到，少了就等於沒告訴你。
-  await add(at('normal'), '小修開始前看得到替你決定的', async (page) => {
-    if (!(await openJob(page, 470))) return ['470 的面板沒打開'];
-    const rows = await page.$$eval('#panel .kv', (els) => els.map((e) => [e.querySelector('.k')?.textContent, e.querySelector('.v li, .v')?.textContent ?? '']));
-    const how = rows.find(([k]) => k === '打算怎麼做');
-    const missing = ['你要的', '做完看到', '不做', '怎樣算做完'].filter((k) => !rows.some(([r]) => r === k));
-    return [
-      ...(how?.[1].startsWith('替你決定的：') ? [] : [`「打算怎麼做」那列是 ${JSON.stringify(how ?? null)}，第一項該是「替你決定的：」開頭`]),
-      ...(missing.length ? [`少了 ${missing.join('、')}`] : []),
-    ];
-  });
+  // 方向確認與小修的〔開始〕：按下去記成同意的是方向全文，卡上就要一字不少看得到那一份，不能只有短句。
+  // 三件各是 AI 常用的一種寫法（標題加空行、每行一段、條列），期望的字從假資料原文算。
+  for (const [f, id, kind, okText] of [['normal', 470, 'confirm_start', '開始'], ['trouble', 451, 'confirm_direction', '方向對，先做示意圖'], ['wrap-up', 612, 'confirm_start', '開始']]) {
+    await add(at(f), `方向全文看得到（#${id}）`, async (page) => {
+      const raw = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'panels', `${f}.json`), 'utf8')).jobs?.[id]?.direction?.text;
+      if (!raw?.includes('替你決定的')) return [`${f} 的面板假資料 #${id} 沒有寫「替你決定的」的方向全文`];
+      const plain = raw.split('\n').map((l) => l.replace(/^\s*(#{1,6}|-|\d+\.)\s+/, '')).join('').replaceAll('**', '').replace(/[`\s]/g, '');
+      const bad = [];
+      for (const width of WIDTHS) {
+        await page.goto(at(f), { waitUntil: 'load' });
+        await page.setViewportSize({ width, height: HEIGHT });
+        if (!(await waitReady(page))) return [...bad, `寬 ${width} 頁面沒畫完`];
+        // 612 只在「收尾」那塊看得到。
+        await page.click(`${f === 'wrap-up' ? '#wrap' : '#board'} [data-job="${id}"] button[data-button="B10"]`);
+        if (!(await panelLoaded(page, `job:${id}`))) return [...bad, `寬 ${width} #${id} 的面板沒打開`];
+        const got = await page.evaluate(() => {
+          const kvs = [...document.querySelectorAll('#panel .kv')];
+          const full = kvs.find((e) => e.querySelector('.k')?.textContent === '方向全文')?.querySelector('.v');
+          const md = full?.querySelector('.md');
+          const gap = (a, b) => ({ gap: b.getBoundingClientRect().top - a.getBoundingClientRect().bottom, at: b.textContent.slice(0, 12) });
+          const next = (els) => els.slice(1).map((e, n) => gap(els[n], e));
+          return {
+            keys: kvs.map((e) => e.querySelector('.k')?.textContent),
+            text: full?.textContent ?? null,
+            gaps: md ? [...next([...md.children]), ...[...md.querySelectorAll('ul,ol')].flatMap((l) => next([...l.children]))] : [],
+            ok: document.querySelector('#panel .pf button[data-button="B57"]')?.textContent ?? null,
+          };
+        });
+        const where = `寬 ${width} #${id}`;
+        if (got.text === null) { bad.push(`${where} 沒有「方向全文」那格，有的是 ${got.keys.join('、')}`); continue; }
+        if (got.text.replace(/\s/g, '') !== plain) bad.push(`${where} 的方向全文跟原文不一樣：畫面「${got.text}」`);
+        if (got.text.includes('**')) bad.push(`${where} 的方向全文看得到星號`);
+        const shorts = ['你要的', '做完看到', '不做', '打算怎麼做'].filter((k) => got.keys.includes(k));
+        if (shorts.length) bad.push(`${where} 有全文還畫四句短句：${shorts.join('、')}`);
+        if (kind === 'confirm_start' && !got.keys.includes('怎樣算做完')) bad.push(`${where} 少了「怎樣算做完」那格`);
+        if (got.gaps.length < 4) bad.push(`${where} 只量到 ${got.gaps.length} 個段距，該有好幾段`);
+        for (const g of got.gaps) if (g.gap < 7.5) bad.push(`${where}「${g.at}」那段跟上一段只空 ${g.gap.toFixed(1)}px，至少要 8`);
+        if (got.ok !== okText) bad.push(`${where} 那顆寫「${got.ok}」，該是「${okText}」`);
+        await shot(page, `direction-${id}-${width}`);
+      }
+      return bad;
+    });
+  }
   // 第 16 件：〔送意見〕送出後切到對話分頁，最後一則是剛送的字。
   await add(at('normal'), '送意見後看得到', async (page) => {
     await page.click('#board [data-job="414"] button[data-button="B10"]');
@@ -2829,8 +2862,8 @@ const outDir = () => resolve(arg('--out') ?? join(REPO, 'target', 'web-shots'));
 const shot = (page, name) => snap(page, { path: join(outDir(), `tryout-${name}.png`), fullPage: false });
 // 左欄收成窄條時每項的兩個字（目標另外算：目標字的前兩個字）。照規格寫死一份，畫面那份在 side.js。
 const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', notes: '記下', reports: '回報', digest: '整理', quiz: '考題', course: '課程', checks: '檢討', plan: '規劃', review: '回顧' };
-// 總表〔看摘要〕在這四類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
-const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_start: '看要改什麼再開始', scope: '看為什麼停' };
+// 總表〔看摘要〕在這七類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
+const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停' };
 const GRANT_SAY = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你',
@@ -3045,6 +3078,12 @@ async function checkTryout(browser, srvUrl) {
     if (!(await appear(page, '#board [data-job="41"] button:has-text("對話")', 2000))) bad.push('#41 按〔⋯〕沒攤開〔對話〕');
     // 面板「在問什麼」跟列上標題同一句。
     if (!(await openJob(page, 41))) return [...bad, '#41 的面板沒打開'];
+    // 沒有方向全文的舊工作：照舊看得到四句短句那幾格。
+    const old = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'panels', 'from-store.json'), 'utf8')).jobs?.['41'];
+    if (!old || old.direction !== null) bad.push('from-store 面板第 41 件該是沒有方向全文的，重產情境了嗎');
+    const keys = await page.$$eval('#panel .kv .k', (els) => els.map((e) => e.textContent));
+    const gone = ['你要的', '做完看到', '不做', '打算怎麼做'].filter((k) => !keys.includes(k));
+    if (gone.length || keys.includes('方向全文')) bad.push(`#41 沒有方向全文，該照舊畫四句短句；現在的格子是 ${keys.join('、')}`);
     if (!(await page.textContent('#panel')).includes(`在問什麼${GATE_SAY.confirm_direction}`)) bad.push(`#41 面板「在問什麼」沒寫「${GATE_SAY.confirm_direction}」`);
     return bad;
   });
@@ -3157,7 +3196,7 @@ async function checkTryout(browser, srvUrl) {
     return bad;
   });
 
-  // 等你的四類〔看摘要〕寫明點進去做什麼、實心藍；其他照舊灰色〔看摘要〕。面板開著、關著各查一次，晚點提醒裡那件也查。
+  // 等你的七類〔看摘要〕寫明點進去做什麼、實心藍；其他照舊灰色〔看摘要〕。面板開著、關著各查一次，晚點提醒裡那件也查。
   await add(at('normal'), '按鈕新名字與實心藍', async (page) => {
     const bad = [];
     const read = (id) => page.evaluate((i) => {
@@ -3170,13 +3209,17 @@ async function checkTryout(browser, srvUrl) {
       if (!got) bad.push(`${where}：#${id} 找不到〔看摘要〕那顆`);
       else if (got.text !== want || got.ghost !== !OPEN_SAY[kind]) bad.push(`${where}：#${id}（${kind}）寫「${got.text}」${got.ghost ? '灰色' : '實心'}，該是「${want}」${OPEN_SAY[kind] ? '實心藍' : '灰色'}`);
     };
-    const rows = [[412, 'approve_plan'], [416, 'merge'], [414, 'mockup'], [413, 'choose'], [420, 'approve_plan']];
+    const rows = [[412, 'approve_plan'], [416, 'merge'], [414, 'mockup'], [413, 'choose'], [420, 'approve_plan'], [470, 'confirm_start']];
     await page.click('#board button[data-button="B09"]');
     for (const [id, k] of rows) await look('面板關著', id, k);
     await shot(page, 'open-labels');
     if (!(await openJob(page, 418))) return [...bad, '418 的面板沒打開'];
     for (const [id, k] of rows) await look('面板開著', id, k);
-    // 初步看法只有 review 有。
+    // 方向確認只有 trouble 有，初步看法只有 review 有。
+    await page.goto(at('trouble'), { waitUntil: 'load' });
+    await waitReady(page);
+    await look('trouble 面板關著', 451, 'confirm_direction');
+    await shot(page, 'open-label-direction');
     await page.goto(at('review'), { waitUntil: 'load' });
     await waitReady(page);
     await look('review 面板關著', 460, 'first_take');
@@ -4333,6 +4376,10 @@ async function runFixtures(chromium) {
           // 按〔全部攤開〕：每件該出現的恰好一次；量攤開後的字與對比、截圖；再切〔依主線〕數一次。
           await page.click('#board button[data-button="B09"]');
           boardBad.push(...(await countBoard(page, wantBoard, '全部攤開')));
+          // 要看著內容才按的（核准、示意圖可以、合併、方向對、改完成條件）不放在總表的列上：沒打開看過就按得到，等於沒看就同意。
+          // 「收尾」那塊（#wrap，畫在總表裡）的〔合併〕是故意直接給的，不算。
+          const blind = await page.$$eval('#board button[data-button]', (els, ids) => els.filter((e) => ids.includes(e.dataset.button) && !e.closest('#wrap')).map((e) => `#${e.closest('[data-job]')?.dataset.job}〔${e.textContent}〕`), [...NEEDS_PANEL]);
+          if (blind.length) boardBad.push(`總表的列上不該有要打開看過才按的：${blind.join('、')}`);
           weekBad.push(...(await checkPicks(page, fx, wantWeek, own)));
           Object.assign(mOpen, await measure(page));
           await snap(page, { path: join(out, `${name}-${width}-open.png`), fullPage: true });

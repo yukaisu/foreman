@@ -1,8 +1,8 @@
-// 長文（計畫全文、審查全文、產出裡的 .md 檔）的排版：只認五種寫法——
+// 長文（方向全文、計畫全文、審查全文、產出裡的 .md 檔）的排版：只認五種寫法——
 //   行首 # 到 ###### 的標題；- 或 * 開頭的條列；1. 開頭的編號；以 | 開頭、下一行是 |---| 的表格；``` 包起來的程式碼。
-// 行內只認反引號包起來的 `程式碼`。粗體、連結、圖片、HTML 這些都照原字顯示：字一律當純文字放進畫面（dom.js 的 h），
+// 行內只認反引號包起來的 `程式碼` 與 **粗體**。連結、圖片、HTML 這些都照原字顯示：字一律當純文字放進畫面（dom.js 的 h），
 // 不產生連結、圖片、程式元素，網址也不變成連結（整頁不放外面來的連結）。認不出來的照原字當段落。
-// parseMd 是純函式（node 測得起來）；renderMd 用 h() 畫成元素。
+// parseMd、pieces 是純函式（node 測得起來）；renderMd 用 h() 畫成元素。
 import { h } from './dom.js';
 
 // 程式碼框：三個以上的 ` 或 ~ 開頭；關的那行要同一種字、至少一樣多個。
@@ -127,15 +127,22 @@ export function parseMd(text) {
   return out;
 }
 
-// 行內：反引號包起來的畫成 code，其他照原字。沒配對的反引號照原字。
-export function inline(text) {
-  const parts = String(text).split(/(`[^`\n]+`)/);
-  return parts.filter((p) => p !== '').map((p) => (p.length > 2 && p.startsWith('`') && p.endsWith('`') ? h('code', {}, p.slice(1, -1)) : p));
+// 行內拆成一段一段：字串照原字；{t:'code', text}；{t:'b', parts}（粗體裡再拆一次）。沒配對的反引號、星號照原字。
+// split 帶一個括號時，單數位置就是比對到的那段；不看頭尾的字猜，「**」開頭的普通字才不會被當成粗體。
+const MARKS = /(`[^`\n]+`|\*\*(?!\s)(?:`[^`\n]+`|[^*`\n])+(?<!\s)\*\*)/;
+export function pieces(text) {
+  return String(text).split(MARKS).map((p, i) => {
+    if (i % 2 === 0) return p;
+    return p[0] === '`' ? { t: 'code', text: p.slice(1, -1) } : { t: 'b', parts: pieces(p.slice(2, -2)) };
+  }).filter((p) => p !== '');
 }
+const draw = (p) => (typeof p === 'string' ? p : p.t === 'code' ? h('code', {}, p.text) : h('b', {}, p.parts.map(draw)));
+export const inline = (text) => pieces(text).map(draw);
 
 const HEADS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
 
-export function renderMd(text) {
+// eachLine：一個段落照換行拆成好幾段，段與段之間才有空（方向全文的五段常常中間沒空行）。
+export function renderMd(text, { eachLine = false } = {}) {
   return h('div', { class: 'md' }, parseMd(text).map((b) => {
     switch (b.t) {
       case 'h': return h(HEADS[b.level - 1], {}, inline(b.text));
@@ -145,7 +152,7 @@ export function renderMd(text) {
       case 'table': return h('div', { class: 'mdt' }, h('table', {},
         h('thead', {}, h('tr', {}, b.head.map((c) => h('th', {}, inline(c))))),
         h('tbody', {}, b.rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, inline(c))))))));
-      default: return h('p', {}, inline(b.text));
+      default: return (eachLine ? b.text.split('\n') : [b.text]).map((t) => h('p', {}, inline(t)));
     }
   }));
 }

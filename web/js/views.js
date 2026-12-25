@@ -237,6 +237,13 @@ function failedRows(job, d, asks, data, ctx) {
   ];
 }
 
+// 方向確認與小修〔開始〕：按鈕送出時核對的是方向全文，卡上就放全文；沒有全文的（舊工作）照舊畫四句短句。
+function directionRows(S, data, w) {
+  const text = str(data?.direction?.text);
+  if (text) return [h('div', { class: 'kv full' }, h('span', { class: 'k' }, '方向全文'), h('div', { class: 'v' }, renderMd(text, { eachLine: true })))];
+  return [kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w)];
+}
+
 // 摘要分頁：照等你的類別挑要寫哪幾格；沒在等你的寫一般摘要。
 function summaryBody(job, data, ctx) {
   const s = data?.summary ?? null;
@@ -283,16 +290,12 @@ function summaryBody(job, data, ctx) {
     case 'unreadable':
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
       break;
-    case 'confirm_direction': {
-      const w = none;
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(job, data?.risk)));
+    case 'confirm_direction':
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk)));
       break;
-    }
-    case 'confirm_start': {
-      const w = none;
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), w));
+    case 'confirm_start':
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), none));
       break;
-    }
     case 'scope':
       rows.push(...scopeRows(S.scope), kv('原本想做', planned));
       break;
@@ -576,7 +579,7 @@ const textInput = (key, rs) => () => {
 
 // 面板內容還沒抓好（剛打開、這件換了一版正在重抓）或抓不到時，這幾顆先按不動：
 // 它們是看著面板上的計畫、示意圖、檢查結果、方向才按的，面板上可能還是上一版。
-const NEEDS_PANEL = new Set(['B14', 'B17', 'B24', 'B57', 'B71']);
+export const NEEDS_PANEL = new Set(['B14', 'B17', 'B24', 'B57', 'B71']);
 export const PANEL_LOADING = '內容還在更新';
 export const PANEL_BAD = '拿不到這件的內容，重新整理再按';
 

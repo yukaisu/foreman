@@ -425,10 +425,10 @@ fn event(can: Can, run: u64, waiting: &Waiting) -> Option<Event> {
     })
 }
 
-/// 要不要改畫面（畫面 `touches_ui`）：工作的資料 `ui` 是真假時給那個值；
-/// 步驟表沒宣告 `ui`、或還沒有值，給 `None`。
+/// 要不要改畫面（畫面 `touches_ui`）：工作的資料 `touches_ui` 是真假時給那個值；
+/// 步驟表沒宣告這項資料、或還沒有值，給 `None`。正式步驟表宣告的就是這個名字，有測試守著。
 pub fn touches_ui(job: &Job) -> Option<bool> {
-    match job.facts.get("ui") {
+    match job.facts.get("touches_ui") {
         Some(Value::Bool(b)) => Some(*b),
         _ => None,
     }

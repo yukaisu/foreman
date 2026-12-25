@@ -4,6 +4,7 @@
 //!   （直接叫 `press::once`，不起 HTTP）。
 //! - 期望表：寫死「哪一件哪幾顆一定要能按」，抓「判斷把該能按的判成不能按」——上一段只查說法一致，查不出這種。
 //! - 整包沒列的按鈕直接送，回不能按、資料檔不變。
+//! - 按鈕核對的那一份文字與示意圖，就是點開後面板給的那一份（`the_panel_shows_what_the_button_checks`）。
 //! - 第二段：Rust 表每一列的動作名、`check`、`input`、版本號加不加一，跟格式說明動作表那一列一樣。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；保護不到：防連按（`web_press_dedupe.rs`）、HTTP 那一層（`web_press_http.rs`）。
@@ -19,6 +20,7 @@ use foreman::store::{
 };
 use foreman::web::data;
 use foreman::web::press::{self, table};
+use foreman::web::source::Ask;
 use foreman::worker::gate::{Blocked, Gate, Why};
 use foreman_core::criteria::Report;
 use foreman_core::table::Value as Fact;
@@ -1364,4 +1366,75 @@ fn chat_mode_follows_where_the_job_is() {
         assert_eq!(reply["ok"], true, "{name}：{reply}");
         assert_eq!(reply["job"]["state"], state, "{name} 送出後的樣子：{reply}");
     }
+}
+
+/// 按鈕送出時核對的那一份，就是點開後面板給的那一份，而且不是空的：不然他按下去同意的，是畫面上沒有的字。
+/// 對每種比對值逐種寫、不寫萬用分支：之後多一種，沒想好面板放哪就編不過。
+/// 沒守到：示意圖只比第幾版（面板沒有指紋那半）；全文的字是不是那個指紋的（`web_data.rs` 與 `web_fixtures_store.rs` 在看）；畫面有沒有真的畫出來（真瀏覽器檢查在看）。
+#[test]
+fn the_panel_shows_what_the_button_checks() {
+    use table::CheckOf;
+    let w = World::full("web-press-panel-same");
+    let home = home(&w);
+    let mut bad = Vec::new();
+    let mut compared: BTreeSet<String> = BTreeSet::new();
+    for job in home["jobs"].as_array().unwrap() {
+        let id = job["id"].as_i64().unwrap();
+        let (read, side) = data::for_press(&w.reader, id).unwrap().unwrap();
+        let seen = data::seen(&read, &side, NOW);
+        for row in table::ROWS {
+            let Some(b) = job["buttons"].get(row.button) else {
+                continue;
+            };
+            if !row.shows(&seen) {
+                continue;
+            }
+            match row.check {
+                CheckOf::Direction | CheckOf::Plan | CheckOf::Mockup => {}
+                // 不是一份文字或圖：PR 與它的版本、風險、缺哪一項、完成條件第幾版、題號。
+                CheckOf::None
+                | CheckOf::Pr { .. }
+                | CheckOf::PrAgree
+                | CheckOf::Risk
+                | CheckOf::Fact
+                | CheckOf::Criteria
+                | CheckOf::Question { .. } => continue,
+            }
+            // 停用的按鈕不帶比對值。
+            let Some(check) = b.get("check") else {
+                continue;
+            };
+            let all = data::panel(&w.reader, Ask::Job(id), NOW).unwrap();
+            for (key, want) in check.as_object().unwrap() {
+                let got = &all["panel"][key];
+                let same = match (want.as_str(), row.check) {
+                    (None, _) => got.is_null(),
+                    (Some(want), CheckOf::Mockup) => {
+                        want.split(':').next() == Some(got["n"].to_string().as_str())
+                            && got["images"].as_array().is_some_and(|i| !i.is_empty())
+                    }
+                    (Some(want), _) => {
+                        got["sha"] == want
+                            && got["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                    }
+                };
+                if !same {
+                    bad.push(format!(
+                        "工作 {id} 的 {} {}：核對 {key} 是 {want}，面板給的是 {got}",
+                        row.button, row.action
+                    ));
+                }
+                if !want.is_null() {
+                    compared.insert(key.clone());
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // 數的是核對的每一欄，不是按鈕種類：〔核准〕一次核對計畫與審查兩欄。
+    assert_eq!(
+        compared.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["direction", "mockup", "plan", "review"],
+        "每一欄都要真的比到至少一筆"
+    );
 }

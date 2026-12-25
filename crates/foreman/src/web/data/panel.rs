@@ -42,6 +42,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
     });
     let panel = json!({
         "summary": summary(&r, &side, &extra),
+        "direction": text("direction"),
         "plan": text("plan"),
         "review": text("review"),
         "mockup": mockup,

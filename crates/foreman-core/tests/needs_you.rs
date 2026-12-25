@@ -24,7 +24,7 @@ const TABLE: &str = r#"format = 1
 name = "t"
 title = "示範"
 
-[facts.ui]
+[facts.touches_ui]
 type = "bool"
 given = true
 
@@ -147,7 +147,7 @@ fn passed(run: u64, facts: &[(&str, Value)], children: Option<Vec<ChildSpec>>) -
 /// 開一件工作；`flag` 決定第 1 格算不算 m。
 fn opened(t: &Table, flag: bool) -> Job {
     let given = BTreeMap::from([
-        ("ui".to_string(), Value::Bool(true)),
+        ("touches_ui".to_string(), Value::Bool(true)),
         ("flag".to_string(), Value::Bool(flag)),
     ]);
     new_job(t, given).unwrap()
@@ -506,14 +506,30 @@ fn kind_other_and_blocks_ai_follow_what_it_waits_for() {
 }
 
 #[test]
-fn touches_ui_reads_the_ui_fact() {
+fn touches_ui_reads_the_fact_by_its_name() {
     let t = table();
     let mut j = opened(&t, true);
     assert_eq!(touches_ui(&j), Some(true));
-    j.facts.insert("ui".to_string(), Value::Bool(false));
+    j.facts.insert("touches_ui".to_string(), Value::Bool(false));
     assert_eq!(touches_ui(&j), Some(false));
-    j.facts.remove("ui");
-    assert_eq!(touches_ui(&j), None, "表沒宣告 ui 時給 None");
+    j.facts.remove("touches_ui");
+    assert_eq!(touches_ui(&j), None, "表沒宣告這項資料時給 None");
+}
+
+/// 正式的改程式步驟表真的宣告了這裡讀的那項資料：名字各寫各的時，真的工作一直是「還不知道」，按鈕的字就挑錯。
+#[test]
+fn the_real_table_declares_what_touches_ui_reads() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tables/code-change.toml");
+    let t = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let ty = t.facts.get("touches_ui").map(|f| f.ty);
+    assert_eq!(ty, Some(FactType::Bool), "正式的表沒宣告 touches_ui");
+    for on in [true, false] {
+        let given = BTreeMap::from([
+            ("touches_ui".to_string(), Value::Bool(on)),
+            ("risk".to_string(), Value::Str("low".to_string())),
+        ]);
+        assert_eq!(touches_ui(&new_job(&t, given).unwrap()), Some(on));
+    }
 }
 
 /// 格式 2：每種 `ask` 一關，加一關沒寫 `ask` 的；進度段與這裡無關，只標一格讓表像真的。
