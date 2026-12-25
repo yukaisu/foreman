@@ -10,7 +10,9 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::message::{OrderScript, PrSaid, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::run_checks;
+use foreman::engine::program::workspace::rerun_mark;
 use foreman::github::fake::{self, Ci as FakeCi};
 use foreman::store::OtherCommit;
 use foreman::workspace::{REF_COLLECTED, REF_HANDING, read_ref};
@@ -923,6 +925,61 @@ fn taking_in_does_not_trust_a_moved_mark_for_what_was_never_taken() {
     let (reason, pr) = taken(taking(&s, "wait-ci", &pr, false));
     assert!(reason.contains("x.txt"), "{reason}");
     assert_eq!(pr.others.unwrap().len(), 1);
+}
+
+/// 專案的測試把工作分支連同全部記號移到別人剛推、帶金鑰的提交上，檢查途中被強制停掉：重跑之後 AI 這一輪的提交還在，
+/// 別人那個照樣算沒審過，推分支、等檢查、合併一路都不當成自己的，沒有合。AI 這一輪推過了沒，各走一次。
+#[test]
+fn a_kill_that_left_someone_elses_commit_as_ours_never_merges_it() {
+    for pushed in [true, false] {
+        let (s, mut pr) = opened(&format!("oth-killed-{pushed}"));
+        if !pushed {
+            std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+            assert_passed(s.act(1, 5, "collect-changes"));
+        }
+        let c = s.control(1);
+        let mine = sh_git(&c, &["rev-parse", "HEAD"]).trim().to_string();
+        let files = s.branch_files(1);
+        let x = s.push_other_with(BRANCH, "k.txt", &format!("k = \"{}\"\n", decoy()), "別人的");
+        set_ci(&s, &x, FakeCi::Green);
+
+        rerun_mark::write(&c, Some("main")).unwrap();
+        sh_git(&c, &["fetch", "-q", "origin", BRANCH]);
+        sh_git(&c, &["reset", "-q", "--hard", &x]);
+        let marks = ["for-each-ref", "--format=%(refname)", "refs/foreman/"];
+        for name in sh_git(&c, &marks).lines() {
+            sh_git(&c, &["update-ref", name, &x]);
+        }
+
+        let mut o = s.order(1, 6, "run-checks");
+        o.script = Some(OrderScript {
+            path: "checks/run.sh".to_string(),
+            text: "#!/bin/sh\necho '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n"
+                .to_string(),
+        });
+        let dir = s.dir.join("runs");
+        std::fs::create_dir_all(&dir).unwrap();
+        o.dir = Some(dir);
+        let done = run_checks::run(&o, &mut |_| Ok(())).unwrap();
+        assert_passed(done.outcome);
+        assert_eq!(done.checks.unwrap().head, mine, "測的是 AI 這一輪那個");
+        assert_eq!(sh_git(&c, &["rev-parse", "HEAD"]).trim(), mine);
+        assert_eq!(s.branch_files(1), files);
+
+        let push = taking(&s, "push-branch", &pr, false);
+        if pushed {
+            assert_passed(push);
+        } else {
+            broken(push);
+        }
+        assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(&x[..]));
+        pr = kept(&pr_of(&taking(&s, "wait-ci", &pr, false)));
+        let others = pr.others.clone().unwrap();
+        assert!(!pr.latest && others.len() == 1, "{pr:?}");
+        assert!(others[0].sha == x && !others[0].seen, "{others:?}");
+        stopped(&s, taking(&s, "merge", &pr, false));
+        assert_ne!(s.remote_branch("main"), Some(x));
+    }
 }
 
 /// 每個提交都列得完、加起來超過 20 個檔：一樣說還有沒列出的。

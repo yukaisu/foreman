@@ -20,6 +20,7 @@ use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, ta
 use foreman::cmd_run::Troubles;
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
+use foreman::engine::program::workspace::rerun_mark;
 use foreman::engine::{self, Dispatch, Engine};
 use foreman::guard::prints::before_path;
 use foreman::guard::{ASKS_FILE, AskLine, Layer, Place, PlaceKind, append_ask};
@@ -2797,8 +2798,16 @@ fn row_66_ai_order_collects_with_git_only_when_the_control_copy_exists() {
     let o = r.order(job, run);
     assert_eq!(
         (o.collect, o.control, o.restore),
-        (CollectKind::Git, Some(control), false)
+        (CollectKind::Git, Some(control.clone()), false)
     );
+    // 這份表沒有開分支那格：有跑測試前留的紀錄也不當成開過分支，不還原、不給「這次的改動」。
+    let was = serde_json::to_value((o.restore, &o.brief)).unwrap();
+    std::fs::write(rerun_mark::note_of(&control), "{}").unwrap();
+    r.die(job, run);
+    r.ticks(2);
+    let o = r.order(job, r.last_run(job));
+    assert_eq!(o.run, 3);
+    assert_eq!(serde_json::to_value((o.restore, &o.brief)).unwrap(), was);
 }
 
 /// 一份「5 小時那段被拒、`until` 重算」的額度（最上層被拒）。

@@ -22,6 +22,7 @@ use foreman::cmd_job;
 use foreman::cmd_table::read_under;
 use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
+use foreman::engine::program::workspace::rerun_mark;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
@@ -31,8 +32,10 @@ use foreman::store::{
 use foreman::web::data;
 use foreman::web::press::{self, table};
 use foreman::web::source::Ask;
+use foreman::worker::collect::{Collector, GitChanged};
 use foreman::worker::message::Order;
 use foreman::worker::watch::{Config, GithubMode, Watcher};
+use foreman::workspace::read_ref;
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
@@ -750,6 +753,53 @@ fn a_missing_base_stops_before_the_ai_and_the_line_puts_it_back() {
         r.press(job, "B21", Value::Null);
         r.until_gate(job, "approve-merge");
         assert_eq!(r.times("implement"), 2, "{name}");
+    }
+}
+
+/// 起點不見、但上一次跑測試前留的紀錄還在：不停下，AI 開始前照它還原；審程式照樣拿得到這次的改動，
+/// 退回實作時還不還原 AI 的資料夾也跟起點在的時候一樣。
+#[test]
+fn a_missing_base_with_a_note_left_is_put_back_before_the_ai_starts() {
+    let seen_with = |gone: bool, to: &str| {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let mut one = ai(|dir, n| write(dir, "a.txt", &lines(n as usize + 1)));
+        let mut r = rig(&format!("note-{gone}-{to}"), Some(&[]), move |o| {
+            let dir = o.ai.cwd.as_ref().unwrap().ancestors().nth(2).unwrap();
+            let runs = foreman::cmd_run::runs_dir(&dir.join("db"));
+            GitChanged.before(o, &runs).unwrap();
+            let c = o.control.as_ref().unwrap();
+            let base = read_ref(c, BASE).unwrap().is_some();
+            let changes = o.brief.as_ref().unwrap().changes.is_some();
+            let row = (o.step_name.clone(), o.entry, o.restore, changes, base);
+            log.borrow_mut().push(row);
+            one(o)
+        });
+        let job = r.started();
+        r.until_gate(job, "approve-merge");
+        let c = r.site.control(job);
+        if gone {
+            rerun_mark::write(&c, Some("main")).unwrap();
+            sh_git(&c, &["update-ref", "-d", BASE]);
+        }
+        let version = r.publish("小修第二版");
+        r.h.switch_table(SwitchAct {
+            job,
+            to: version,
+            how: SwitchHow::MoveBack { to: to.to_string() },
+            why: Words::new("再看一次").unwrap(),
+            seen: r.read(job).row.version,
+            by: By::Cli,
+        })
+        .unwrap();
+        r.until_gate(job, "approve-merge");
+        assert!(!rerun_mark::has_note(&c));
+        seen.take()
+    };
+    for to in ["code-review", "implement"] {
+        let got = seen_with(true, to);
+        assert!(got.iter().any(|(step, n, ..)| step == to && *n == 2));
+        assert_eq!(got, seen_with(false, to), "退到 {to}");
     }
 }
 

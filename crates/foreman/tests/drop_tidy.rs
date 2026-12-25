@@ -1289,7 +1289,7 @@ type Meddle = fn(&Site, &str);
 /// 專案的測試動過控制程式那份，但看得出這件的提交在哪：接回自己的分支、推上去，資料夾才刪。
 #[test]
 fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
-    let cases: [(&str, Meddle); 17] = [
+    let cases: [(&str, Meddle); 18] = [
         ("切到主分支", |s, _| {
             meddle(s, &[&["checkout", "-q", "main"]])
         }),
@@ -1320,6 +1320,15 @@ fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
                     &["commit", "-q", "--allow-empty", "-m", "測試多存的"],
                 ],
             );
+        }),
+        ("檢查被砍，記號與分支全刪又切走", |s, _| {
+            rerun_mark::write(&s.control(1), Some("main")).unwrap();
+            let c = s.control(1);
+            sh_git(&c, &["checkout", "-q", "--detach", MAIN]);
+            let marks = ["for-each-ref", "--format=%(refname)", "refs/foreman/", WORK];
+            for name in sh_git(&c, &marks).lines() {
+                sh_git(&c, &["update-ref", "-d", name]);
+            }
         }),
         ("分支落後取回的", |s, _| {
             meddle(s, &[&["reset", "-q", "--soft", "HEAD~1"]]);
@@ -1409,6 +1418,28 @@ fn work_moved_out_of_sight_is_pushed_before_the_folders_go() {
                 "{case}：{got:?}"
             );
         }
+    }
+}
+
+/// 跑測試前留的紀錄讀不懂：不推、不刪、紀錄留著，資料檔記著的 PR 照樣先關掉；沒記著的寫出可能還開著。
+#[test]
+fn an_unreadable_note_closes_the_pr_then_stops() {
+    for known in [true, false] {
+        let s = site(&format!("drop-note-{known}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = known.then(|| opened_pr(&s));
+        let was = remote_refs(&s);
+        let note = rerun_mark::note_of(&s.control(1));
+        std::fs::write(&note, "亂字").unwrap();
+        let got = run(&s, 10, pr.as_ref());
+        assert_eq!(got.state, "stuck", "{got:?}");
+        assert!(got.detail.contains("讀不懂"), "{got:?}");
+        assert_eq!(got.detail.contains("可能還開著"), !known, "{got:?}");
+        if let Some(pr) = pr {
+            assert_eq!(state_of(&s, pr.number), "CLOSED", "{got:?}");
+        }
+        assert_eq!(remote_refs(&s), was, "{got:?}");
+        assert!(s.ai(1).exists() && s.control(1).exists() && note.exists());
     }
 }
 
