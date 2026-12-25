@@ -230,6 +230,13 @@ fn cut(text: &str, number: i64) -> String {
     format!("{}\n\n（後面還有，全文在 PR #{number}）", kept.trim_end())
 }
 
+/// foreman 存提交時在內文固定寫的那行：取回的「<格名> 第 N 次」（壓成一顆時照抄過去），與自動併主分支的。
+fn foreman_wrote(line: &str) -> bool {
+    let turn = (line.trim().strip_suffix(" 次")).and_then(|l| l.rsplit_once(" 第 "));
+    turn.is_some_and(|(_, n)| n.parse::<u32>().is_ok())
+        || line.starts_with("合併前 foreman 自動併進來")
+}
+
 /// `tip`（主分支）到 `at`（要合的那一版）每個提交的作者與訊息裡的共同作者，舊的在前、同一個 email 只列一次；
 /// 你自己不列：foreman 替這件工作（標題 `title`）存的提交的作者（存的當下你的 repo 設的，做到一半換過幾次都算）、
 /// 你的 repo（`repo`）現在設的 email，與 GitHub 帳號 `login`（開 PR 的就是你）的不公開信箱，在網頁上改檔用的是它。
@@ -262,7 +269,9 @@ pub fn co_authors(
         .filter_map(|one| {
             let mut lines = one.lines();
             let author = lines.next()?;
-            made_here(lines.next()?.trim(), title).then(|| email_of(author))?
+            // 只看標題的話，同事取一樣的標題就會被當成你、漏列。
+            let own = made_here(lines.next()?.trim(), title) && lines.any(foreman_wrote);
+            own.then(|| email_of(author))?
         })
         .collect();
     me.extend(user_config(repo, "user.email").map(|e| e.to_lowercase()));

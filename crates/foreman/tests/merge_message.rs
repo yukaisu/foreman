@@ -284,3 +284,31 @@ fn unreadable_commits_give_no_co_authors() {
     assert!(co_authors(&s.user, &s.user, "標題", "main", "0123456", "me").is_empty());
     assert!(co_authors(&s.dir.join("gone"), &s.user, "標題", "main", "HEAD", "me").is_empty());
 }
+
+/// 哪些提交算 foreman 替你存的：標題與內文那行都要對。同事取一樣的標題照樣列得到。
+#[test]
+fn a_colleague_with_the_same_title_is_still_listed() {
+    let s = site("merge-message-same-title");
+    sh_git(&s.user, &["checkout", "-q", "-b", "work"]);
+    for (who, message) in [
+        ("你 <old1@example.com>", "標題\n\ncollect 第 1 次"),
+        (
+            "你 <old2@example.com>",
+            "併進主分支 1234567\n\n合併前 foreman 自動併進來，沒有衝突、AI 沒動手",
+        ),
+        ("甲 <a@example.com>", "標題"),
+        ("乙 <b@example.com>", "併進主分支最新的\n\n順手"),
+        ("丙 <c@example.com>", "別的\n\ncollect 第 1 次"),
+    ] {
+        let author = format!("--author={who}");
+        let commit = ["commit", "-q", "--allow-empty", &author, "-m", message];
+        sh_git(&s.user, &commit);
+    }
+    let got = co_authors(&s.user, &s.user, "標題", "main", "HEAD", "me");
+    let want = [
+        "甲 <a@example.com>",
+        "乙 <b@example.com>",
+        "丙 <c@example.com>",
+    ];
+    assert_eq!(got, want);
+}
