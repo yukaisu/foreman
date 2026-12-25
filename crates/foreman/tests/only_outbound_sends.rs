@@ -24,6 +24,8 @@ const SPAWNS: &[(&str, usize)] = &[
     // 跑專案的檢查腳本、查專案時到點用 `kill` 收掉腳本那一組（參數只有訊號與程式編號），`kill` 不碰 GitHub。
     ("crates/foreman/src/engine/program/run_checks.rs", 2),
     ("crates/foreman/src/github/gh.rs", 1),
+    // 叫 `curl` 送通知，只送到 Google Chat（或這台電腦自己），內容只有固定的字、時間與工作編號（tests/notify.rs 守）。
+    ("crates/foreman/src/notify/chat.rs", 1),
     ("crates/foreman/src/outbound/gitleaks.rs", 1),
     ("crates/foreman/src/worker/fake_ai.rs", 3),
     ("crates/foreman/src/worker/run.rs", 2),
@@ -179,5 +181,5 @@ fn programs_are_started_only_in_the_listed_files() {
         found, want,
         "起程式的地方變了：新加的要確定不會把東西送上 GitHub（會的話改走 outbound），再登記進 SPAWNS"
     );
-    assert_eq!(SPAWNS.len(), 10, "清單長度跟審過的不一樣");
+    assert_eq!(SPAWNS.len(), 11, "清單長度跟審過的不一樣");
 }

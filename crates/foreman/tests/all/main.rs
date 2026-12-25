@@ -178,6 +178,8 @@ mod merge_on_web;
 mod needs_you_format;
 #[path = "../not_from_a_job.rs"]
 mod not_from_a_job;
+#[path = "../notify.rs"]
+mod notify;
 #[path = "../only_listed_files_start_programs.rs"]
 mod only_listed_files_start_programs;
 #[path = "../only_one_place_runs_gh.rs"]

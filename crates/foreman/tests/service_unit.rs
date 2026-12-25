@@ -97,6 +97,9 @@ fn unit_text_has_full_paths_restart_rules_and_the_mark() {
         "RestartSec=1",
         "StartLimitIntervalSec=60",
         "StartLimitBurst=5",
+        "OnFailure=foreman.down.service",
+        // 少了這行，每當掉一次就會說一次「不會自己起來」。
+        "RestartMode=direct",
         "Type=exec",
         "KillMode=mixed",
         "WantedBy=default.target",
@@ -261,7 +264,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
     for (args, want) in [
         (
             vec![],
-            vec!["service 後面要接 install、remove、add-gitleaks 或 add-backups"],
+            vec!["service 後面要接 install、remove、add-gitleaks、add-backups 或 add-down-notice"],
         ),
         (vec!["status"], vec!["給的是 status"]),
         (vec!["add-backups"], vec!["add-backups 要給 --backups"]),

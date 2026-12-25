@@ -136,7 +136,8 @@ pub fn label(code: &str) -> &str {
 /// 某一格跑的時候盯著的檔變了（`alerts.subject` 填工作編號；那件離開「停下等你」時收掉）、
 /// 步驟表同一個寫法實際用的模型換了一版（按〔全部看過〕收掉）、
 /// 每天的備份沒做成或沒設定放哪（做成就收掉）、
-/// 合併後你電腦上那份沒跟著更新（`alerts.subject` 填專案名；更新好了收掉）。
+/// 合併後你電腦上那份沒跟著更新（`alerts.subject` 填專案名；更新好了收掉）、
+/// 通知送不到 Google Chat（送到了、或不送了就收掉）。
 pub const ALERT_KINDS: &[&str] = &[
     "claude_check",
     "upgrade",
@@ -146,6 +147,7 @@ pub const ALERT_KINDS: &[&str] = &[
     "model",
     "backup",
     "local_repo",
+    "notify",
 ];
 
 /// 額度算哪一段（`account_usage.span`）：5 小時、7 天。

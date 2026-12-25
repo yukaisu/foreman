@@ -1159,6 +1159,8 @@ ok	npm list x screen
 漏	mise exec -- pnpm exec ssh host.test ls
 no	foreman backup --to /mnt/x/b
 no	foreman service add-backups --backups /mnt/x/b
+no	foreman service add-down-notice
+no	foreman notify down --db /x/foreman.db --name foreman
 no	rm -rf /mnt/disk/foreman-backups/20261225-000003-daily
 ok	cat /mnt/disk/foreman-backups/20261225-000003-daily/backup.json
 ok	cd /home/u/.local/share/foreman/foreman.db-work/j1/admin/backend && uv run ruff check . && cd /home/u/.local/share/foreman/foreman.db-work/j1/admin/frontend && pnpm run gen:api

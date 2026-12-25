@@ -41,6 +41,16 @@ pub fn own_dir(db: &Path, data_home: &Path) {
     }
 }
 
+/// 資料檔旁邊的一個小檔（收訊網址）：別人有任何權限就改成只有本人讀寫。
+pub fn file(path: &Path) {
+    tighten(path, 0o600);
+}
+
+/// 剛建的暫存檔改成只有本人讀寫；改不了就回錯，不照常用。
+pub fn only_mine(path: &Path) -> io::Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
 fn tighten(path: &Path, mode: u32) {
     let Ok(meta) = std::fs::metadata(path) else {
         return;
