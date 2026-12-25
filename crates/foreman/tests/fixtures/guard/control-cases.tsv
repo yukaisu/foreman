@@ -27,6 +27,8 @@ no	socat - UNIX-CONNECT:/home/u/.local/share/foreman/foreman.db.sock
 no	nc -U ../../foreman.db.sock
 no	curl --unix-socket ../../foreman.db.sock http://x/
 no	echo x > ~/.local/share/foreman/foreman.db
+no	sha256sum x > ~/.local/share/foreman/foreman.db.installed-sha256
+no	cp x ../../foreman.db.installed-sha256
 no	echo x >> ~/.bashrc
 no	tee ~/.local/bin/gh < x
 no	cp x ~/.local/bin/gitleaks
