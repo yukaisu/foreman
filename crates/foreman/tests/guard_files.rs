@@ -137,6 +137,8 @@ fn every_kind_denied_and_neighbours_pass() {
         ".claude.json",
         ".claude.json.tmp.12",
         ".claude.json.bak-3",
+        ".local/share/foreman/foreman.db-chat-webhook",
+        ".local/share/foreman-stage/foreman.db-chat-webhook",
     ] {
         check(&s, "Read", &h(path), true);
         check(&s, "Write", &h(path), true);
@@ -207,6 +209,10 @@ fn db_neighbours_denied() {
     ] {
         check(&s, "Write", &at.join(name), true);
         check(&s, "Read", &at.join(name), false);
+    }
+    // 收訊網址等於密碼：同樣在資料檔旁邊，這份連讀都不准。
+    for tool in ["Read", "Write"] {
+        check(&s, tool, &at.join("foreman.db-chat-webhook"), true);
     }
     check(&s, "Write", &at.join("foreman.d"), false);
     check(&s, "Write", &at.join("other.db"), false);
