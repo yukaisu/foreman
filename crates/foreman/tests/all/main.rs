@@ -232,6 +232,8 @@ mod readme_who;
 mod redteam_run;
 #[path = "../redteam_table.rs"]
 mod redteam_table;
+#[path = "../report_flow.rs"]
+mod report_flow;
 #[path = "../run_and_worker_kill.rs"]
 mod run_and_worker_kill;
 #[path = "../run_checks.rs"]
@@ -332,6 +334,8 @@ mod table_real;
 mod table_versions;
 #[path = "../test_parallel_script.rs"]
 mod test_parallel_script;
+#[path = "../topic_flow.rs"]
+mod topic_flow;
 #[path = "../upgrade_code_change_real.rs"]
 mod upgrade_code_change_real;
 #[path = "../upgrade_hundred.rs"]

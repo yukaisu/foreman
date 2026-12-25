@@ -76,6 +76,11 @@ fn t7(rest: &str) -> String {
     format!("format = 7\nname = \"t\"\ntitle = \"示範\"\n{rest}")
 }
 
+/// 格式 11、不收 AI 改的檔的表頭。
+fn t11(rest: &str) -> String {
+    format!("format = 11\nname = \"t\"\ntitle = \"示範\"\nno_changes = true\n{rest}")
+}
+
 /// 交剩下的事的一格，`extra` 接在後面。
 fn left7(id: &str, extra: &str) -> String {
     ai3(id, &format!("gives = [\"leftovers\"]\n{extra}"))
@@ -134,7 +139,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 11\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 12\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -336,6 +341,12 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t7(&format!("{GIVEN}{}{}", left7("a", ""), wrap7("when = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"))), LeftoversInvalid, Some(2)),
         (t7(&format!("{GIVEN}{}{}", left7("a", "when = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"), wrap7(""))), LeftoversInvalid, Some(1)),
         (t7(&format!("{}{}{}", ai3("p", GIVES), left7("a", ""), wrap7("locks_criteria = true\n"))), LeftoversInvalid, Some(3)),
+        // 格式 11 才有的：看法、不收改檔；不收改檔的表不能開程式碼的資料夾、不能有要留改動的格子，值只收 true／false。
+        (t11(A).replace("format = 11", "format = 10"), FieldNotAllowed, None),
+        (t7(&ai3("a", "gives = [\"take\"]\n")).replace("format = 7", "format = 10"), FieldNotAllowed, Some(1)),
+        (t11(A).replace("= true", "= \"yes\""), BadValue, None),
+        (t11(&format!("{A}{}", act4("o", "open-workspace"))), CollectFlowInvalid, Some(2)),
+        (t11(&keeps4("i")), CollectFlowInvalid, Some(1)),
         // 取回的順序（只查新表）：改的檔要留的那格後面緊接取回；取回前面要有不帶 when 的開分支。
         (t4(&format!("{}{}{G}", act4("b", "open-branch"), keeps4("i"))), CollectFlowInvalid, Some(2)),
         (t4(&format!("{}{}{}", act4("b", "open-branch"), keeps4("i"), act4("x", "fake-wait"))), CollectFlowInvalid, Some(2)),
@@ -798,7 +809,8 @@ fn format_four_fields_are_read_into_the_table() {
         .iter()
         .chain([&foreman_core::said::MOCKUP])
     {
-        check(&t4(&ai3("a", &format!("gives = [\"{word}\"]\n")))).unwrap();
+        let one = ai3("a", &format!("gives = [\"{word}\"]\n"));
+        check(&t4(&one).replace("format = 4", "format = 11")).unwrap();
     }
 }
 
@@ -837,11 +849,11 @@ fn list_problems_keep_their_place_in_the_list() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 11\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 12\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11"),
         "{problems:#?}"
     );
 }

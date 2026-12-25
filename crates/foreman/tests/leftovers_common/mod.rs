@@ -188,6 +188,18 @@ impl T {
 
     /// 一件照 `WRAP` 走、還在做第一格的。
     pub fn busy_in(&self, project: &str) -> JobId {
+        if self.reader().project(project).unwrap().is_none() {
+            let name = project.to_string();
+            self.h
+                .set_project(
+                    Project {
+                        name,
+                        ..self::project()
+                    },
+                    By::Cli,
+                )
+                .unwrap();
+        }
         let new = NewJob {
             project: project.to_string(),
             snapshot: snapshot_of(WRAP, "做一件事"),

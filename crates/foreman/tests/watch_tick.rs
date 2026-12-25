@@ -2020,7 +2020,7 @@ fn row_51_halted_ai_switched_to_another_position_is_still_interrupted() {
 
 #[test]
 fn row_52_switching_the_ai_program_changes_only_orders_written_after() {
-    let slot = watch::AiProgram::new("/opt/claude-a".to_string());
+    let slot = watch::AiProgram::new(Some("/opt/claude-a".to_string()));
     let mut r = rig_program("r52", Some(slot.clone()));
     let first = r.open(AI1);
     r.tick();
@@ -2042,6 +2042,90 @@ fn row_52_switching_the_ai_program_changes_only_orders_written_after() {
         "/opt/claude-a",
         "之前寫好的派工單不動"
     );
+}
+
+/// 沒有驗過、能用的 Claude Code（那一格是空的）：要叫 AI 的不起、寫得出原因，程式格子照起；有了就自己接著起，
+/// 等的時間不算進那一格的時限。拿掉 `gate_check` 看那一格的那段會紅。
+#[test]
+fn no_verified_claude_holds_the_ai_until_there_is_one() {
+    let slot = watch::AiProgram::new(None);
+    let mut r = rig_program("no-claude", Some(slot.clone()));
+    let job = r.open(AI1_LIMIT);
+    r.ticks(2);
+    assert!(
+        r.starts().is_empty(),
+        "沒有版本還起了工人：{:?}",
+        r.starts()
+    );
+    let gate = r.engine.hand().config().gate.clone();
+    let b = gate.blocked(job).expect("要寫得出為什麼沒起");
+    assert_eq!(
+        (b.why.code(), b.until, b.raw.as_str()),
+        ("claude_unverified", None, watch_gate::NO_CLAUDE_ROW)
+    );
+    let program = r.open_new(with_files(WAIT1, "背景"));
+    r.tick();
+    assert_eq!(
+        r.starts(),
+        vec![r.unit(program, 1)],
+        "程式格子不叫 AI，照起"
+    );
+    // 等得比那一格的時限還久。
+    for _ in 0..5 {
+        r.tick_after(20 * SEC);
+    }
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
+    slot.set("/opt/claude-a".to_string());
+    r.tick();
+    assert_eq!(r.order(job, 1).ai.argv[0], "/opt/claude-a");
+    assert!(gate.blocked(job).is_none());
+    r.tick();
+    assert_eq!(
+        r.status(job),
+        Status::Running { step: 0, run: 1 },
+        "剛起的不能馬上算逾時"
+    );
+    // 又沒有了：已經在跑的不動，下一件才等。
+    slot.clear();
+    let next = r.open(AI1);
+    r.tick();
+    assert_eq!((r.stops_of(job, 1), r.kills_of(job, 1)), (0, 0));
+    assert!(gate.blocked(next).is_some());
+}
+
+/// 手上沒有版本時，還在跑的舊工人撞額度又沒帶帳號：照樣問得到現在登入誰（用 PATH 上那支問，它只回答、不做事），
+/// 停的是那個帳號，不是要人手動放開的「讀不到帳號」那一列。`me` 改成那一格空的就回錯，這支會紅。
+#[test]
+fn a_quota_hit_without_a_verified_claude_still_knows_the_account() {
+    let slot = watch::AiProgram::new(Some("/opt/claude-a".to_string()));
+    let mut r = rig_with("no-claude-quota", Some(slot.clone()), Some("a@x.com"));
+    let job = r.open(AI1);
+    r.tick();
+    slot.clear();
+    let until = r.t + 3_600 * SEC;
+    r.finish_quota(job, 1, Outcome::QuotaHit, None, Some(rejected(until)));
+    r.tick();
+    assert_eq!(accounts(&r)[0].0, "a@x.com", "{:?}", accounts(&r));
+}
+
+/// 第二道：沒經過起 AI 前那一關（這裡關掉整組，像升版檢查）、那一格又是空的，派工單也組不出來，
+/// 不會退回去用 `ai_argv` 裡 PATH 上沒驗過的那支。`ai_argv` 改成頂替會紅。
+#[test]
+fn an_order_never_falls_back_to_the_unverified_program() {
+    let slot = watch::AiProgram::new(None);
+    let mut r = rig_config("no-claude-order", None, |c| {
+        c.ai_program = Some(slot.clone());
+        c.quota_pause = false;
+    });
+    let job = r.open(AI1);
+    r.ticks(2);
+    assert!(r.starts().is_empty(), "{:?}", r.starts());
+    assert!(r.has_error("派工單組不出來"), "{:?}", r.w().errors);
+    assert!(read_order(&r.dir(job, 1)).unwrap().is_none(), "寫了派工單");
+    slot.set("/opt/claude-a".to_string());
+    r.tick();
+    assert_eq!(r.order(job, 1).ai.argv[0], "/opt/claude-a");
 }
 
 #[test]

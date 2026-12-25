@@ -807,6 +807,59 @@ fn waiting_words_become_leftovers_at_the_handoff() {
     assert!(!text.contains("這件已經合併"), "{text}");
 }
 
+/// 不收改檔的派工單（討論、量測、寫文件）：不叫它列檔、不說「已經合併」；交看法的格子寫專案在哪，沒登記的叫它照說明找。
+/// 沒帶這兩欄的派工單照舊。
+#[test]
+fn an_order_without_changes_never_talks_about_files_or_merging() {
+    let brief = |more: serde_json::Value| {
+        let mut b = serde_json::json!({"title": "t", "no_changes": true});
+        b.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        b
+    };
+    let here = "這個專案在使用者電腦上的位置：/srv/shop（只能看，不能改";
+    let nowhere = "這個專案沒有登記位置：要看它的檔時照說明裡寫的路徑找";
+    let at = told(
+        "take",
+        brief(serde_json::json!({"project_at": "/srv/shop"})),
+    );
+    has(&at, &[here, "文字照整格交"]);
+    let bare = told("take", brief(serde_json::json!({})));
+    has(&bare, &[nowhere]);
+    let end = told("handoff", brief(serde_json::json!({})));
+    has(&end, &["這件也沒有要合併的程式"]);
+    assert!(!end.contains(nowhere), "只有交看法的格子寫：{end}");
+    for text in [&at, &bare, &end] {
+        for not in ["files 與文字照整格交", "這件已經合併"] {
+            assert!(!text.contains(not), "不該有「{not}」：{text}");
+        }
+    }
+    let old = told("handoff", serde_json::json!({"title": "t"}));
+    has(&old, &["這件已經合併"]);
+    // 他中途說過的話：寫結論那格照它寫、沒做到的列成剩事；別種格子照各自的說法（自己寫的表可能加一格審查）。
+    let talked = || brief(serde_json::json!({"mockup_talk": ["加一欄"]}));
+    let rule = "使用者中途說過的話（舊的在前）：\n- 加一欄\n這些話優先於你先前的看法；互相衝突時照比較晚說的那句。\
+                結論照這些話寫；說了要做、這次沒做到的，每一句列成一件剩下的事；不是要求做事的不用列。\n";
+    has(&told("handoff", talked()), &[rule]);
+    let judges = told("review", talked());
+    has(&judges, &["- 加一欄\n", "那條填看不出來（cant_tell）"]);
+    assert!(!judges.contains("結論照這些話寫"), "{judges}");
+    // 剩下的事：到了日子會被開成改程式的小修，所以不教它用 later；改程式的表照舊四種。
+    let left = told("leftovers", brief(serde_json::json!({})));
+    has(
+        &left,
+        &["kind 三種：ai（要改這個專案的程式", "要等日子的也是"],
+    );
+    assert!(!left.contains("later"), "{left}");
+    let old = told("leftovers", serde_json::json!({"title": "t"}));
+    has(&old, &["kind 四種：ai（AI 做得了", "later 要寫在等什麼"]);
+    has(
+        &told("pr", serde_json::json!({"title": "t"})),
+        &["files 與文字照整格交"],
+    );
+}
+
 /// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；
 /// 帶了前面幾格的檔（工人填了檔名）才印那段，檔名照工人給的順序。都沒帶時題目跟改前一字不差。
 #[test]

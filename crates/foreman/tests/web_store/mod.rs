@@ -1346,9 +1346,9 @@ impl World {
             ),
             (
                 "first_take",
-                "要不要換搜尋套件",
+                "量搜尋一次要幾秒",
                 "first_take",
-                "先看初步看法：現在這套夠用，慢的是排序，同意往這個方向查下去嗎？",
+                "量好了，中位數 1.2 秒，這樣可以嗎？",
             ),
             (
                 "confirm_direction",
@@ -1364,12 +1364,12 @@ impl World {
             ),
         ] {
             self.at(1_500);
-            let id = self.open(
-                key,
-                title,
-                &one_gate(&format!("stop-{key}").replace('_', "-"), ask),
-                true,
-            );
+            let table = one_gate(&format!("stop-{key}").replace('_', "-"), ask);
+            let id = self.open_with(key, title, &table, true, |j| {
+                if key == "first_take" {
+                    j.brief.about = Words::new("量三次取中位數，用正式環境的書目。");
+                }
+            });
             self.at(240);
             self.pass(
                 id,
@@ -1382,6 +1382,11 @@ impl World {
             );
             if key == "mockup" {
                 self.mockup(id, 1, ["phone.png", "desktop.png"]);
+            }
+            if key == "first_take" {
+                let take =
+                    "三次是 1.2、1.3、1.2 秒，中位數 1.2 秒。\n\n表在產出資料夾的 搜尋秒數.csv。";
+                self.text(id, 1, "take", take);
             }
         }
     }
@@ -1607,6 +1612,7 @@ impl World {
         let id = self.open_with("waiting", "分享連結加上到期日", FLOW, false, |j| {
             j.after = vec![first];
             j.not_before = Some(NOW + 86_400_000);
+            j.brief.about = Words::new("等會員頁上線後再做，免得兩邊一起改到分享那段。");
         });
         self.mv(id, Move::To(Shelf::ThisWeek));
         self.mv(id, Move::Start);

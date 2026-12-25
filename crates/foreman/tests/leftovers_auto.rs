@@ -41,7 +41,7 @@ fn only_what_ai_can_do_is_opened_with_its_story() {
     assert_eq!((title, project), ("另一頁的提示 也寫錯", "foreman"));
     assert_eq!(row.stream.as_deref(), Some("首頁"));
     assert_eq!(row.purpose.as_deref(), Some("另一頁的提示\n也寫錯"));
-    let about = "工作 1「改存檔失敗的提示」合併後剩下的。為什麼要處理：會看錯。建議：照畫面改";
+    let about = "工作 1「改存檔失敗的提示」做完後剩下的。為什麼要處理：會看錯。建議：照畫面改";
     assert_eq!(row.about.as_deref(), Some(about));
     assert!(matches!(row.job.status, Status::Running { step: 0, .. }));
     assert_eq!((row.place, row.started), (Place::ThisWeek, true));
@@ -250,6 +250,7 @@ fn a_project_not_checked_yet_waits() {
     .unwrap();
     let from = t.wrapped(&[("提示", "ai")]);
     t.wrapped_in("別的專案", &[("文案", "ai")]);
+    mark_checked(&t.db, "別的專案");
     assert_eq!(t.ticks(2), [3]);
     t.shows(from, &["還沒自動開：", "還沒查過跑不跑得起來"]);
     mark_checked(&t.db, "foreman");
@@ -561,4 +562,19 @@ fn the_ai_is_asked_first_and_the_job_runs_or_waits() {
         let (_, _, text) = f.sys.asked.borrow().last().unwrap().clone();
         assert!(!text.contains(ASK), "使用者自己開的不用先看");
     }
+}
+
+/// 專案沒登記：不開小修、寫明原因；登記後補開。
+#[test]
+fn an_unregistered_project_never_opens_a_small_fix() {
+    let mut t = t("no-project");
+    let from = t.wrapped(&[("提示", "ai")]);
+    rusqlite::Connection::open(&t.db)
+        .unwrap()
+        .execute("DELETE FROM projects", [])
+        .unwrap();
+    assert!(t.ticks(2).is_empty());
+    t.shows(from, &["還沒自動開：專案 foreman 還沒登記"]);
+    t.h.set_project(project(), By::Cli).unwrap();
+    assert_eq!(t.tick_after(10 * MINUTE).opened, [2]);
 }

@@ -112,7 +112,7 @@ use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, lines_for,
+    HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, TAKE, lines_for,
     reviews,
 };
 use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
@@ -121,7 +121,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// 歸屬記號的格式號。
@@ -191,27 +191,32 @@ fn write_owner(work_root: &Path, job: JobId, created_at: Millis) -> Result<(), S
 /// 換版用的那一格：AI 程式的路徑（派工單 `ai.argv` 的第一個）。`foreman run --ai claude` 開著時換版只改這一格
 /// （`claude_keeper.rs`），之後新派的工人用新的；已經寫好的派工單不動。巡查與換版都在主執行緒，
 /// 鎖只是讓 `Config` 能跨執行緒傳；鎖被弄壞（拿著鎖的執行緒 panic）時照樣拿值，不跟著 panic。
+///
+/// 空的＝現在沒有驗過、能用的版本：起 AI 前那一關擋下（`gate_check`），派工單也組不出來（`ai_argv`）。
+/// 「有沒有能用的版本」只看這一格，不另記一份。
 #[derive(Debug, Clone)]
-pub struct AiProgram(Arc<Mutex<String>>);
+pub struct AiProgram(Arc<Mutex<Option<String>>>);
 
 impl AiProgram {
-    pub fn new(program: String) -> AiProgram {
+    pub fn new(program: Option<String>) -> AiProgram {
         AiProgram(Arc::new(Mutex::new(program)))
     }
 
-    pub fn get(&self) -> String {
-        match self.0.lock() {
-            Ok(g) => g.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+    pub fn get(&self) -> Option<String> {
+        self.lock().clone()
     }
 
     pub fn set(&self, program: String) {
-        let mut g = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *g = program;
+        *self.lock() = Some(program);
+    }
+
+    /// 沒有能用的版本了。
+    pub fn clear(&self) {
+        *self.lock() = None;
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -239,7 +244,7 @@ pub struct Config {
     /// 測試開關：假 AI 也先問控制程式（整關測試驗擋法用，`cmd_run.rs` 的 `test_guard`）。正式版沒有這一格。
     #[cfg(debug_assertions)]
     pub guard_fake: bool,
-    /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
+    /// 有這一格時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）；裡面是空的就不派。`Config::new` 給 `None`。
     pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
     pub collect: CollectKind,
@@ -896,7 +901,7 @@ impl<V: Services> Watcher<V> {
         let is_program = (readable.table.as_ref())
             .and_then(|t| t.steps.get(step))
             .is_some_and(|s| matches!(s.body, Body::Program { .. }));
-        // 第 5.5 步：要叫 AI 的格子起工人前先過 `gate.rs` 那幾關（帳號沒停、7 天那道擋有給）。沒過不起、不記借出，
+        // 第 5.5 步：要叫 AI 的格子起工人前先過 `gate.rs` 那幾關（7 天那道擋有給、有驗過的版本、帳號沒停）。沒過不起、不記借出，
         // 時限從交給工人才算（`engine/mod.rs` 的 `check_timeouts`），所以等的時間不算進那一格的時限。
         // 檢查跟「起」放同一個函式；拿掉這段 tests/watch_tick.rs 帳號停著那幾列會紅。
         // 編輯器那關看這一格要接回哪段對話；不綁撞額度開關（升版檢查的對話一樣可能被人打開）。
@@ -1217,16 +1222,19 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 派工單的 `ai.argv`：`ai_argv`，第一個換成換版那一格現在的值（有的話）。
-    fn ai_argv(&self) -> Vec<String> {
+    /// 派工單的 `ai.argv`：`ai_argv`，第一個換成換版那一格現在的值（有那一格的話）。
+    /// 那一格是空的回錯，不拿 `ai_argv` 裡的頂替：那是 PATH 上沒驗過的那支。這是 `gate_check` 之外的第二道，
+    /// 改成頂替的話 tests/watch_tick.rs 的 `an_order_never_falls_back_to_the_unverified_program` 會紅。
+    fn ai_argv(&self) -> Result<Vec<String>, String> {
         let mut argv = self.config.ai_argv.clone();
         if let Some(p) = &self.config.ai_program {
+            let program = p.get().ok_or(gate::NO_CLAUDE_ROW)?;
             match argv.first_mut() {
-                Some(first) => *first = p.get(),
-                None => argv.push(p.get()),
+                Some(first) => *first = program,
+                None => argv.push(program),
             }
         }
-        argv
+        Ok(argv)
     }
 
     fn order(
@@ -1345,7 +1353,12 @@ impl<V: Services> Watcher<V> {
             } else {
                 None
             },
-            given: if looks { self.given_for(job)? } else { None },
+            // 不收改檔的表：每次進格 `foreman-to-user/` 會先清空，被退回時要從這裡拿上一版接著改。
+            given: if looks || table.no_changes {
+                self.given_for(job)?
+            } else {
+                None
+            },
             checks: if gives.iter().any(|g| g == "review") {
                 (self.reader.latest_checks(job))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -1363,6 +1376,14 @@ impl<V: Services> Watcher<V> {
                 (self.reader.project(&r.row.project))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
                     .and_then(|p| p.checks)
+            } else {
+                None
+            },
+            no_changes: table.no_changes,
+            project_at: if gives.iter().any(|g| g == TAKE) {
+                (self.reader.project(&r.row.project))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+                    .map(|p| p.path)
             } else {
                 None
             },
@@ -1414,7 +1435,7 @@ impl<V: Services> Watcher<V> {
             ai: Launch {
                 kind: self.config.ai_kind,
                 // 換版只改那一格（`AiProgram`）：之後新派的工人用新版，已經寫好的派工單不動。
-                argv: self.ai_argv(),
+                argv: self.ai_argv().map_err(NoOrder::Later)?,
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
                 // 過關之後、組派工單之前剛好被改壞：這一輪不起，下一輪再來，不拿少一段的清單起 AI。
@@ -1427,12 +1448,15 @@ impl<V: Services> Watcher<V> {
             wait_after_result_ms: self.config.wait_after_result_ms,
             outage_wait_ms: self.config.outage_wait_ms,
             account_limit_ms: None,
-            collect: if use_git {
+            // 不收改檔的表：AI 自己的資料夾都是草稿（複製進來的專案、中間檔），不取回也不跟它交的清單比。
+            collect: if table.no_changes {
+                CollectKind::Off
+            } else if use_git {
                 CollectKind::Git
             } else {
                 self.config.collect
             },
-            check_files: self.config.check_files,
+            check_files: self.config.check_files && !table.no_changes,
             retried,
             control: use_git.then_some(control),
             restore,
@@ -1998,7 +2022,8 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// 起 AI 前那幾關（`gate.rs` 檔頭）；過了回空的。7 天那道擋只有 Claude Code 查（假 AI 不裝套件）。
+    /// 起 AI 前那幾關（`gate.rs` 檔頭）；過了回空的。7 天那道擋只有 Claude Code 查（假 AI 不裝套件），
+    /// 有沒有驗過的版本只有帶著換版那一格的查（`foreman run --ai claude`）。
     /// 停著的帳號一輪只讀一次資料檔；有帳號停著才讀現在登入誰，也是一輪一次。
     fn gate_check(&mut self, now: Millis) -> Option<Blocked> {
         if self.config.ai_kind == AiKind::ClaudeCode && !self.config.gate.age_gate() {
@@ -2006,6 +2031,14 @@ impl<V: Services> Watcher<V> {
                 why: Why::NoAgeGate,
                 until: None,
                 raw: NO_AGE_GATE_ROW.to_string(),
+            });
+        }
+        // 沒有驗過的版本。拿掉這段 tests/watch_tick.rs 的 `no_verified_claude_holds_the_ai_until_there_is_one` 會紅。
+        if (self.config.ai_program.as_ref()).is_some_and(|p| p.get().is_none()) {
+            return Some(Blocked {
+                why: Why::ClaudeUnverified,
+                until: None,
+                raw: gate::NO_CLAUDE_ROW.to_string(),
             });
         }
         if self.stopped_now.as_ref().is_none_or(|(at, _)| *at != now) {
@@ -2077,6 +2110,8 @@ impl<V: Services> Watcher<V> {
     /// 機器忙到讀不到時也不每輪多等上限 2 秒）。讀不到的那段時間照「當成停著」不起 AI，最多晚 15 秒發現讀得到了。
     /// `fresh`：不管記著的，當場讀（撞額度當下要知道是哪個帳號撞的）。
     /// 只讀、重讀沒有副作用，所以不走「先記決定要做、處理清單時才做」那條（`engine/mod.rs` 檔頭說的是會改外面的動作）。
+    /// 沒有驗過的版本時用 PATH 上那支問（`ai_argv` 裡的）：它只回登入的是誰、不做事。不問的話，還在跑的舊工人剛好撞額度
+    /// 又沒帶帳號時，會停到「讀不到帳號」那一列、要人手動放開。
     fn me(&mut self, now: Millis, fresh: bool) -> Result<String, String> {
         let stale = match &self.me_now {
             None => true,
@@ -2085,7 +2120,7 @@ impl<V: Services> Watcher<V> {
         if stale {
             let ai = Launch {
                 kind: self.config.ai_kind,
-                argv: self.ai_argv(),
+                argv: (self.ai_argv()).unwrap_or_else(|_| self.config.ai_argv.clone()),
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
                 cwd: None,
@@ -2541,11 +2576,36 @@ impl<V: Services> Watcher<V> {
     /// GitHub 那段只在專案接得上 GitHub 時有（沒有遠端、不是 GitHub 的遠端：不關 PR，推的照推）；資料檔沒有 PR 也帶，
     /// 剛開好、還沒記下的那張收尾程式自己查。
     fn tidy_order(&self, now: Millis, t: &Tidy) -> Result<ProgramOrder, NoOrder> {
-        let mut ws = self.workspace_part(t.job, &t.project, &t.title)?;
-        let row = self
-            .reader
-            .pr_row(t.job)
-            .map_err(|e| NoOrder::Later(e.to_string()))?;
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let row = self.reader.pr_row(t.job).map_err(later)?;
+        let places = Places::beside_work(&self.config.work_root);
+        // 沒登記的專案、也沒開過分支與 PR：只剩 AI 自己的資料夾要刪，用不到 repo 在哪，不等登記。
+        let bare = row.is_none()
+            && !places.control(t.job).exists()
+            && self.reader.project(&t.project).map_err(later)?.is_none();
+        let mut ws = if bare {
+            OrderWorkspace {
+                project: Project {
+                    name: t.project.clone(),
+                    path: String::new(),
+                    remote: None,
+                    branch: String::new(),
+                    checks: None,
+                    pick: None,
+                    ui_paths: None,
+                    lessons: None,
+                    pr_title: None,
+                },
+                ai: places.ai(t.job),
+                control: places.control(t.job),
+                title: t.title.clone(),
+                pr: None,
+                staging: self.staging_root(t.job)?,
+                github: None,
+            }
+        } else {
+            self.workspace_part(t.job, &t.project, &t.title)?
+        };
         if ws.project.remote.is_some()
             && let Ok((repo, fake)) = self.github_target(&ws.project)
         {

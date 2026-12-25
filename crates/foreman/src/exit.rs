@@ -31,9 +31,9 @@ pub const BUSY: u8 = 3;
 /// 75 是 Linux 慣例的「暫時失敗，等一下再試」（`EX_TEMPFAIL`），系統紀錄裡顯示成 `75/TEMPFAIL`。
 pub const TRY_AGAIN: u8 = 75;
 
-/// `run --ai claude` 沒有驗過、能用的 Claude Code：一份驗過的都沒有、開場先驗沒過或沒驗成，或正在用的那一份不見了。
-/// 重起會先在前景驗、要用額度，交給人處理、不自動重起。78 是 Linux 慣例的「設定有問題」（`EX_CONFIG`）。
-/// 服務檔一律寫成不重起（不分有沒有 `--ai claude`：假 AI 不會回 78，加了沒差）。
+/// 舊版的 `run --ai claude` 沒有驗過、能用的 Claude Code 時回這個。現在的 `run` 不回：網頁照開、只停 AI（`claude_keeper.rs`）。
+/// 留著是為了退回舊版程式：服務檔不會跟著變，少了「78 不重起」那一條，舊版會連續重起、每次都花額度驗一輪。
+/// 78 是 Linux 慣例的「設定有問題」（`EX_CONFIG`）。
 pub const CLAUDE_UNTESTED: u8 = 78;
 
 /// `table walk`：表不合格（跟 `table check` 的 1 同義）。數字跟 `NOT_DONE` 一樣，名字分開是讓讀的人知道原因不同。

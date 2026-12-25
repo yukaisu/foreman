@@ -27,8 +27,9 @@
 //! - 不加看狀態、看紀錄的子指令：系統的 `systemctl --user status`、`journalctl --user -u` 就有。
 //! - 只查服務檔放的兩處（設定資料夾、`--runtime` 那處），系統其他放服務檔的位置不查。
 
+use crate::claude_keeper::{Idle, check_cmd, idle_what};
 use crate::claude_versions::{self, Action, Detector, Paths};
-use crate::cmd_run::{self, Ai, Chosen, DEFAULT_EVERY, Github, Opts};
+use crate::cmd_run::{self, Ai, DEFAULT_EVERY, Github, Opts};
 use crate::cmd_table::say;
 use crate::exit;
 use foreman_core::snapshot::fingerprint;
@@ -448,7 +449,7 @@ impl Unit {
 /// - `Type=exec`：程式真的執行起來 `start` 才回成功，執行檔不在時 `start` 直接失敗。
 /// - `Environment="PATH=…"`：叫真的 Claude Code 才有（見檔頭）。
 /// - `Restart=always`＋`RestartPreventExitStatus`：用 `systemctl stop` 叫停的不起；參數或檔案錯了、
-///   另一支在寫的不起（重起結果一樣）、沒有驗過能用的 Claude Code 不起（重起會先在前景驗、要用額度，交給人）；其他（被砍、當掉、寫資料檔的那一半停了、自己以 0 結束）1 秒後起。
+///   另一支在寫的不起（重起結果一樣）、舊版沒有驗過能用的 Claude Code 不起（現在的不回這個，留著的理由見 `exit::CLAUDE_UNTESTED`）；其他（被砍、當掉、寫資料檔的那一半停了、自己以 0 結束）1 秒後起。
 /// - `KillMode=mixed`：停服務時停止訊號只送給控制程式本身（做完這一輪再停），逾時才整組強制砍。
 pub fn unit_text(u: &Unit) -> String {
     let body = format!(
@@ -1047,8 +1048,8 @@ struct AiSetup {
 /// `--ai claude` 時查三件事，錯一起回（不寫服務檔）；假 AI 回 `None`。
 /// 1. 有給 7 天那道擋（`--ai-path-prepend`）：沒給的話控制程式照開、AI 一格都不起，裝了也白裝。
 /// 2. 裝的當下的 PATH 找得到 `claude`（跟 `run` 同一套找法），而且寫得進服務檔（`path_text`）。
-/// 3. 這個資料檔有驗過、能用的版本（`claude_versions::decide` 回用它、繼續用舊的、退回）：沒有的話服務一起來就要先在
-///    前景驗約 3 分鐘、驗不過以 78 結束，所以裝之前擋下、印先驗的那行。不在裝的時候順便驗：驗到一半沒過時服務檔要不要留下說不清。
+/// 3. 這個資料檔有驗過、能用的版本（`claude_versions::decide` 回用它、繼續用舊的、退回）：沒有的話服務起來網頁照開、
+///    AI 卻先停著等驗，裝的人會以為好了，所以裝之前擋下、印先驗的那行。不在裝的時候順便驗：驗到一半沒過時服務檔要不要留下說不清。
 fn ai_setup(
     opts: &Opts,
     places: &Places,
@@ -1075,16 +1076,27 @@ fn ai_setup(
     let path = path_text(places.path.as_deref())
         .map_err(|why| errors.push(why))
         .ok();
-    let program = match cmd_run::choose(Ai::Claude, places.path.clone()) {
-        Ok(Chosen::Claude { program, .. }) => Some(program),
-        Ok(Chosen::Fake) => None,
-        Err(why) => {
+    let found = path
+        .as_ref()
+        .map(|_| {
+            places
+                .path
+                .as_ref()
+                .and_then(|p| p.to_str())
+                .unwrap_or_default()
+        })
+        .map(cmd_run::find_claude);
+    let program = match found {
+        Some(Ok(program)) => Some(program),
+        Some(Err(why)) => {
             errors.push(why);
             None
         }
+        // PATH 寫不進服務檔，上面報過了。
+        None => None,
     };
     let version = match (&program, db) {
-        (Some(program), Some(db)) => verified(Path::new(program), db, prepend.as_deref())
+        (Some(program), Some(db)) => verified(program, db, prepend.as_deref())
             .map_err(|why| errors.push(why))
             .ok(),
         _ => None,
@@ -1110,12 +1122,9 @@ fn verified(program: &Path, db: &Path, prepend: Option<&str>) -> Result<String, 
     }
     let candidate = Detector::default().detect(program);
     let present = |p: &Path| p.is_file();
-    let check = format!(
-        "foreman claude-check --candidate {} --db {}{}",
-        program.display(),
-        db.display(),
-        prepend.map_or_else(String::new, |p| format!(" --ai-path-prepend {p}"))
-    );
+    let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"))?;
+    let db = std::path::absolute(db).unwrap_or_else(|_| db.to_path_buf());
+    let check = check_cmd(&exe, program, &db, prepend);
     match claude_versions::decide(&record, &candidate, crate::cmd_job::now(), None, &present) {
         Action::Use(p) | Action::Fallback { to: p, .. } | Action::Keep { using: p, .. } => {
             Ok(p.version)
@@ -1124,8 +1133,8 @@ fn verified(program: &Path, db: &Path, prepend: Option<&str>) -> Result<String, 
             "還沒有驗過的 Claude Code：先跑 {check}（約 3 分鐘），過了再裝"
         )),
         Action::Stop(why) => Err(format!(
-            "{}；修好之後先跑 {check}（約 3 分鐘），過了再裝",
-            crate::claude_keeper::why_text(&why, &check, None)
+            "{}。修好之後先跑 {check}（約 3 分鐘），過了再裝",
+            idle_what(&Idle::from(why))
         )),
     }
 }

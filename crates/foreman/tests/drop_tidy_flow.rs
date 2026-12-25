@@ -537,13 +537,31 @@ fn nothing_left_is_done_without_a_worker() {
     );
 }
 
-/// 專案取消登記了，收尾的派工單組不出來：記 `retry`（說要先登記），不卡死；登記回來、過了 `tidy_retry` 照常派。
+/// 專案沒登記、也沒開過分支與 PR（討論、量測、寫文件）：只剩 AI 自己的資料夾要刪，用不到 repo 在哪，當場派收尾。
+#[test]
+fn an_unregistered_project_without_a_branch_is_tidied_at_once() {
+    let mut r = rig("unregistered-bare");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    Connection::open(&r.db)
+        .unwrap()
+        .execute("DELETE FROM projects WHERE name = 'foreman'", [])
+        .unwrap();
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job)]);
+    assert_eq!(r.state(job), TidyState::Running);
+}
+
+/// 開過分支的（有控制程式那份）：專案取消登記了，收尾的派工單組不出來：記 `retry`（說要先登記），不卡死；
+/// 登記回來、過了 `tidy_retry` 照常派。
 #[test]
 fn an_unregistered_project_waits_for_registration_instead_of_getting_stuck() {
     let mut r = rig("unregistered");
     let wait = ms(r.watcher.config().tidy_retry);
     let job = r.open();
     r.give_folder(job, r.created_at(job));
+    std::fs::create_dir_all(r.places().control(job)).unwrap();
     r.drop_it(job);
     Connection::open(&r.db)
         .unwrap()
@@ -757,6 +775,7 @@ fn every_way_of_recording_a_retry_fills_the_next_time() {
     let mut r = rig("next-order");
     let job = r.open();
     r.give_folder(job, r.created_at(job));
+    std::fs::create_dir_all(r.places().control(job)).unwrap();
     r.drop_it(job);
     Connection::open(&r.db)
         .unwrap()

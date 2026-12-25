@@ -10,9 +10,10 @@
 //! 4. 同一個錯連著好幾輪只印一次，換了內容再印；印的規則另有直接餵 `Report` 的表格測試。
 //! 5. README「在前景跑」那段：指令用到的參數用法裡都有；照那段的順序實際走一遍。
 //! 6. 開場第二行印 AI 的資料夾、那個資料夾建好了；資料檔路徑不是 UTF-8 時啟動就擋、不留下建了一半的資料夾。
-//! 7. `--ai`：不帶是假 AI；亂寫、少值、`claude` 在 PATH 找不到、讀不到它的版本（又沒有驗過的舊版）都在第一輪之前以 2 結束；
+//! 7. `--ai`：不帶是假 AI；亂寫、少值、`--ai-path-prepend` 的資料夾不在都在第一輪之前以 2 結束；`claude` 在 PATH 找不到、
+//!    讀不到它的版本（又沒有驗過的舊版）照開、先說 AI 沒在跑與原因；
 //!    找得到、這一版驗過時開場第二行印版本與驗過的那一份（PATH 裡放一支假的 `claude`，直接記成驗過，示範表沒有 AI 格子，不會真的叫它）。
-//!    開場要先驗、驗不過、正在用的那份被刪掉這幾種在 tests/cli_run_claude.rs。
+//!    開場沒有驗過的、驗不過、正在用的那份被刪掉這幾種在 tests/cli_run_claude.rs。
 //!
 //! 8. 系統起的工人與程式格子帶的 PATH（`unit_env`）：叫真的 AI 時跟 AI 同一份，假 AI 時是自己的。
 //!
@@ -572,7 +573,7 @@ fn writer_gone_stops_the_patrol_with_try_again() {
         &mut engine,
         Duration::from_millis(50),
         &stop,
-        &mut || None,
+        &mut || (),
         &gate,
     );
     assert_eq!(code, exit::TRY_AGAIN);
@@ -1005,7 +1006,7 @@ fn an_outputs_folder_that_cannot_be_written_stops_before_the_first_round() {
     );
 }
 
-/// `foreman run --ai claude`，`PATH` 換成 `path`。
+/// `foreman run --ai claude`，`PATH` 換成 `path`，7 天那道擋放 `<dir>/guard`。
 fn run_claude(dir: &Path, db: &Path, path: &str) -> Command {
     let ledger = dir.join("ledger.log");
     let t = tables();
@@ -1014,15 +1015,38 @@ fn run_claude(dir: &Path, db: &Path, path: &str) -> Command {
         ledger.to_str().unwrap(),
         t.to_str().unwrap(),
     );
-    args.extend(["--ai", "claude"]);
+    let guard = dir.join("guard");
+    args.extend([
+        "--ai",
+        "claude",
+        "--ai-path-prepend",
+        guard.to_str().unwrap(),
+    ]);
     let mut c = cmd(dir, &args);
     c.env("PATH", path);
     c
 }
 
-/// 7：找不到 claude 時第一輪之前就以 2 結束；PATH 裡第一個能執行的 claude 才算（不能執行的跳過），開場印它的路徑。
+/// 開 `foreman run --ai claude`，等到第二行（AI 沒在跑、巡查開始），停下，回印的每一行。
+fn claude_opening(dir: &Path, db: &Path, path: &str) -> Vec<String> {
+    let child = run_claude(dir, db, path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut run = Running::from(child);
+    run.wait_for("開場前兩行", |ls| ls.len() >= 2);
+    run.signal("TERM");
+    let status = run.wait();
+    let lines = run.lines();
+    assert_eq!(status.code(), Some(0), "{lines:#?}");
+    lines
+}
+
+/// 7：找不到 claude 時照開，先說 AI 沒在跑與原因；PATH 裡第一個能執行的 claude 才算（不能執行的跳過），開場印它的路徑。
+/// 放 7 天那道擋的資料夾不在才照舊以 2 結束：跑檢查的步驟也靠它擋。
 #[test]
-fn ai_claude_needs_claude_on_the_path() {
+fn ai_claude_opens_without_a_usable_claude() {
     let dir = temp_dir("cli-run-ai");
     let db = dir.join("demo.db");
     new_job(&dir, &db);
@@ -1033,14 +1057,19 @@ fn ai_claude_needs_claude_on_the_path() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), bad_input(), "{err}");
-    assert!(
-        err.contains("找不到 claude：PATH 裡每個資料夾都沒有"),
-        "{err}"
-    );
+    assert!(err.contains("--ai-path-prepend 要是存在的資料夾"), "{err}");
+    assert!(!err.contains("找不到 claude"), "{err}");
     assert!(
         !db.with_file_name("demo.db-runs").exists(),
         "擋下時不該建資料夾"
     );
+    std::fs::create_dir_all(dir.join("guard")).unwrap();
+    let lines = claude_opening(&dir, &db, empty.to_str().unwrap());
+    assert!(
+        lines[0].starts_with("AI 沒在跑：沒有能用的 Claude Code（找不到 claude"),
+        "{lines:#?}"
+    );
+    assert!(lines[1].starts_with("巡查開始"), "{lines:#?}");
 
     // 第一個資料夾裡的 claude 不能執行（跳過），第二個能。
     let (off, on) = (dir.join("bin-off"), dir.join("bin-on"));
@@ -1049,12 +1078,14 @@ fn ai_claude_needs_claude_on_the_path() {
     // 新建的檔預設不能執行，不必設權限。
     std::fs::write(off.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
     claude_fake::exec_file::write(&on.join("claude"), "#!/bin/sh\nexit 0\n");
-    // 能執行的那支 --version 印的不是版本號、也沒有驗過的舊版：讀不到版本，第一輪之前以 2 結束。
+    // 能執行的那支 --version 印的不是版本號、也沒有驗過的舊版：讀不到版本，一樣照開。
     let path = format!("{}:{}:{}", empty.display(), off.display(), on.display());
-    let out = run_claude(&dir, &db, &path).output().unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), bad_input(), "{err}");
-    assert!(err.contains("讀不到 Claude Code 的版本"), "{err}");
+    let lines = claude_opening(&dir, &db, &path);
+    assert!(
+        lines[0].starts_with("AI 沒在跑：沒有能用的 Claude Code（")
+            && lines[0].contains("--version 印的不是版本號"),
+        "{lines:#?}"
+    );
     // 改成印版本號、而且這一版驗過：開場第二行印版本與驗過的那一份（不是 PATH 上那支）。
     claude_fake::exec_file::write(
         &on.join("claude"),
@@ -1443,7 +1474,7 @@ fn a_stuck_patrol_says_since_when_and_the_time_does_not_move() {
         let (g, s) = (gate.clone(), Arc::clone(&stop));
         let patrolling = std::thread::spawn(move || {
             let every = Duration::from_millis(20);
-            patrol(&mut engine, every, &s, &mut || None, &g)
+            patrol(&mut engine, every, &s, &mut || (), &g)
         });
         wait_stuck.recv_timeout(Duration::from_secs(30)).unwrap();
         let reader = Reader::open(&db).unwrap();
