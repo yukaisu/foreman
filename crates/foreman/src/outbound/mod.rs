@@ -464,7 +464,7 @@ pub fn push(spec: Option<&OutboundSpec>, p: &Push) -> Result<Sent, String> {
     match fetch_main(p.control, p.main) {
         Ok(()) => {}
         Err(NoMain::Fetch(e)) => return Ok(Sent::Flaky(e)),
-        Err(NoMain::Settle(e)) => return Ok(Sent::Error(e)),
+        Err(e) => return Ok(Sent::Error(String::from(e))),
     }
     // 使用者沒看過的 `.github/` 不推：推上去、還沒合併 GitHub 就可能照新的跑。拿掉 tests/github_actions.rs 會紅。
     if let Ci::Own { looked, pushed } = p.ci

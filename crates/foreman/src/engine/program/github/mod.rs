@@ -293,7 +293,7 @@ impl From<NoMain> for Step {
     fn from(e: NoMain) -> Step {
         match e {
             NoMain::Fetch(why) => Step::Flaky(why),
-            NoMain::Settle(why) => Step::done(broken(why)),
+            e => Step::done(broken(String::from(e))),
         }
     }
 }

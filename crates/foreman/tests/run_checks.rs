@@ -464,6 +464,21 @@ fn tests_that_move_the_marks_leave_them_where_they_were() {
     }
 }
 
+/// 上一次的測試把那份切到主分支、又刪了起點：不照主分支重記，那樣這件的提交會變成看不到。
+#[test]
+fn a_copy_left_on_main_does_not_get_a_new_starting_point() {
+    let r = rig("mark-on-main");
+    r.site.on_main("more", &[("m.txt", Some(b"m\n"))]);
+    r.change(10, "a.txt", "x\n");
+    let c = r.site.control(JOB);
+    sh_git(&c, &["fetch", "-q", "origin"]);
+    sh_git(&c, &["checkout", "-q", "-B", "main", MAIN]);
+    sh_git(&c, &["update-ref", "-d", BASE]);
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    let _ = run_checks::run(&r.order(20), &mut |_| Ok(()));
+    assert_eq!(marks(&c)[1].0, "", "起點照主分支重記了");
+}
+
 /// 跑的是主分支上那版檢查腳本，說得出這次改過它：多了同名的標籤、上一次留下動過的主分支記號，都一樣。
 #[test]
 fn a_moved_main_mark_does_not_swap_the_check_script() {

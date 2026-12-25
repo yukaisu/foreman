@@ -404,6 +404,10 @@ fn a_record_that_says_merged_deletes_nothing_when_github_disagrees() {
         s.hub_pr(1, b, None);
         s.hub_set(|st| st.faults.logged_out = true);
     };
+    let unknown: Hub = |s, b| {
+        s.hub_pr(1, b, Some(&s.remote_branch(b).unwrap()));
+        s.hub_set(|st| st.prs[1].state = "QUEUED".to_string());
+    };
     let anew = "按放棄、另開一件";
     for (case, number, claimed, hub, start, says) in [
         (
@@ -473,6 +477,15 @@ fn a_record_that_says_merged_deletes_nothing_when_github_disagrees() {
             logged_out,
             UNSEEN,
             ["gh auth login", "按重試"],
+        ),
+        // GitHub 回了一個沒看過的狀態：不當成已合併。
+        (
+            "unknown",
+            Some(1),
+            true,
+            unknown,
+            UNSEEN,
+            ["狀態看不懂", "按重試"],
         ),
     ] {
         let s = site(&format!("clean-ask-{case}"));

@@ -4,23 +4,33 @@
 //!
 //! 順序（改之前先讀；每一步都先查再做，被砍掉重來不會做出兩份；每一步之後 `mark`）：
 //! 0. AI 那份（或它的舊份）變成捷徑：什麼都不動、交 `retry`，捷徑拿掉後自己接著收。
+//!    專案的測試在控制程式那份裡跑，可能把它切走：合併那格重跑檢查被砍的照 `rerun_mark` 換回；這件自己的分支剛好一條、
+//!    現在這裡又沒有別的提交的，指回去（`back_to_work_branch`，不動資料夾裡的檔）。其他的不動，第 2 步會卡住。
 //! 1. 有 PR 就 `gh pr view`，不管資料檔記的是什麼狀態（可能是假的或舊的）：先認是不是這件的（分支名對得上；控制程式那份
 //!    不在、讀不到自己的分支名時照命名規則認，`branch::named_for`），不是的不碰。是的 → 開著就 `gh pr close`（不刪分支、不留言），
 //!    只有讀不到自己的分支名、紀錄又寫已合併的不關（認不準）；已合併、已關掉照實記；
 //!    那張不是已合併的（號碼是別人的、找不到、關掉了）→ 照分支名找自己合併過的那張（`own_merged`），找到就不把分支推回去；
 //!    合進的不是登記的主分支 → 當成沒合過、記已關掉（主分支上沒有這件的改動，2b 照樣把改動推回工作分支）；
 //!    開 PR 那格可能開好了還沒交結果就被收掉：分支推上去過的，再用分支名查一次開著的來關（`opened_unseen`）。
-//!    兩種不查：已經合併的（不會再開一張）、遠端同名分支跟自己的分岔時（是別人的）。
+//!    三種不查：已經合併的（不會再開一張）、遠端同名分支跟自己的分岔時（是別人的）、這件沒有自己的提交（不會有自己的 PR）。
 //!    GitHub 回找不到這個 PR 當成沒有要關的，往下走（repo 被刪、換名時 gh 回的字沒驗過，認不出就當連不上、5 分鐘後再試）。`mark("tidy:pr")`。專案的遠端不是 GitHub → 沒有 PR 可關。
-//! 2. 分支開過（`refs/foreman/base` 在；記號不見、卻看得出開過分支的 → 卡住，不能當成沒開過直接刪，`lost_base`）：
+//! 2. 分支開過（`refs/foreman/base`、`branch-done` 讀得到一個，`opened`；都讀不到、卻看得出開過的 → 卡住，不能當成沒開過直接刪，
+//!    `lost_base`；控制程式那份整個不見、AI 那份或舊份還在 → 卡住）。控制程式那份裡的記號專案的測試都碰得到，
+//!    「有沒有還沒推的」只跟這一次剛抓的主分支比，不信記著的起點。先過這幾道，過不了的都卡住、什麼都不推：
+//!    - 切在這件自己的分支上。
+//!    - 抓得到主分支、起點校正得了。抓不到時：沒有遠端、或遠端上沒有這條主分支 → 卡住（再試一樣）；其他 → 再試。
+//!    - 上次取回的那一版（`ai-head`）在分支裡。分支被退回去的往前接回來；分岔、內容又不一樣的卡住。
+//!    - 開分支做完了。沒做完（`branch-done` 不在、分支上沒有自己的提交）、AI 那份又有東西的，可能是計畫草稿，不能推。
+//!    - 分支不是停在主分支後來拿掉的那一版（推上去等於把拿掉的東西放回 GitHub）。
+//!
 //!    a. 先記下存之前的 HEAD（`refs/foreman/tidy-from`，已經有就沿用）。舊份（`j<工作>.kept-*`，`renew_ai` 換新 AI 那份時改名留著的）
 //!    由舊到新：內容跟它自己的 HEAD 那顆（K0）、`base` 或分支上（`base..HEAD`）某一版一樣就是取回過、不存
 //!    （舊份自己的 HEAD 停在它被複製出來那時，取回不會動它）；不一樣存成 K1（上一顆是 K0），再用一個
 //!    「內容照 HEAD、兩個上一顆（HEAD、K1）」的提交接進分支——分支最前面的內容不會倒退成舊份的。讀不到 K0 → 上一顆改用 `base`。
-//!    AI 那份有沒取回的改動 → 存成一個提交接在 HEAD 後面。每存一個 `mark("tidy:saved")`。重來時認得做過：舊份看
+//!    AI 那份有沒取回的改動（取回過、分支上卻找不到那個內容的也算，`unsaved`）→ 存成一個提交接在 HEAD 後面。每存一個 `mark("tidy:saved")`。重來時認得做過：舊份看
 //!    `base..HEAD` 的提交訊息裡有沒有它的名字，AI 那份看快照是不是已經是 HEAD 的內容。
 //!    b. PR 已合併、存之前的 HEAD 在合併的那一版的歷史裡、2a 沒存出新提交 → 不用推（GitHub 合併後自動刪掉的分支不推回去）。
-//!    分支名不是 `foreman/` 開頭 → 卡住。HEAD 不是 `base`：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
+//!    HEAD 在剛抓的主分支歷史裡 → 沒有東西要推。不在：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
 //!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。
 //!    要推的改到 `.github/`、GitHub 上還沒有 → 不推、卡住、資料夾留著（`ci::not_yet_pushed`；所有步驟表都這樣，使用者看過也不推）。
 //!    推之前交給送出前的關口（`outbound::push`）：查到金鑰、家目錄路徑、email → 不推、卡住、資料夾留著；
@@ -41,14 +51,17 @@ use super::super::github::{
 };
 use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::branch::{PREFIX, named_for};
-use super::{CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, pr_now};
+use super::open::{NoMain, fetch_main_and_settle};
+use super::{
+    CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, pr_now, rerun_mark,
+};
 use crate::github::gh::{Gh, Mode};
 use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, branch, git_dir, head,
-    read_ref, set_ref, snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, branch,
+    git_dir, head, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -94,6 +107,11 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(outcome(TidyState::Retry, detail, None));
         }
     }
+    // 測試把控制程式那份切走了：先換回來。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR。
+    if git_dir(control).is_dir() && opened(control)? {
+        rerun_mark::undo_killed(control)?;
+        back_to_work_branch(ws, order.job)?;
+    }
     // 第 1 步：PR。紀錄不直接信：有 GitHub 可問就一律問，查到是這件的才填 `pr`。沒有 GitHub 可問、紀錄卻寫已合併的當成沒合併。
     let claimed = ws.pr.as_ref().is_some_and(|p| p.state == MERGED);
     let mut pr = (ws.pr.clone()).filter(|_| ws.github.is_none() && !claimed);
@@ -101,7 +119,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let mut seen_pr: Option<PrEnd> = None;
     // 這件的分支名；讀不到（控制程式那份不在、沒切在工作分支上）是 `None`。
     let name = if git_dir(control).is_dir() {
-        branch(control)?.filter(|b| b.starts_with(PREFIX))
+        branch(control)?.filter(|b| named_for(b, order.job))
     } else {
         None
     };
@@ -112,7 +130,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Look::MergedByName if known.is_some() && seen_pr != Some(PrEnd::Merged) => {
                 own_merged(ws, name.as_deref())?
             }
-            Look::OpenByName if seen_pr != Some(PrEnd::Merged) => opened_unseen(ws)?,
+            Look::OpenByName if seen_pr != Some(PrEnd::Merged) => opened_unseen(ws, order.job)?,
             Look::MergedByName | Look::OpenByName => Ok(None),
         };
         let number = match number {
@@ -186,13 +204,15 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     mark("tidy:pr")?;
     // 第 2 步：分支。
     if git_dir(control).is_dir() {
-        let kept = match read_ref(control, REF_BASE)? {
-            Some(base) => keep_branch(order, ws, &base, pr.as_ref(), mark)?,
-            None if lost_base(ws, order.job)? => Kept::Stuck(
+        let kept = if opened(control)? {
+            keep_branch(order, ws, pr.as_ref(), mark)?
+        } else if lost_base(ws, order.job)? {
+            Kept::Stuck(
                 "控制程式那份裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的，不推，資料夾先不刪。"
                     .to_string(),
-            ),
-            None => Kept::Fine(Vec::new()),
+            )
+        } else {
+            Kept::Fine(Vec::new())
         };
         match kept {
             Kept::Fine(mut more) => said.append(&mut more),
@@ -203,6 +223,16 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 return Ok(stuck(ws, order, said.join("；"), seen_pr));
             }
         }
+    } else if std::fs::symlink_metadata(ws.ai.join(".git")).is_ok()
+        || !kept_copies(&ws.ai, order.job)?.is_empty()
+    {
+        // AI 那份是從控制程式那份複製出來的（有 `.git`）：那份不見了，比不出 AI 改了什麼，不能當成沒有。
+        said.push(format!(
+            "控制程式那份（{}）不見了（或這件本來就沒有那份），看不出 AI 的資料夾裡有沒有還沒推的改動，資料夾先不刪。\n要留：有改動的話在 {}",
+            control.display(),
+            quote(ws.ai.as_os_str())
+        ));
+        return Ok(stuck(ws, order, said.join("；"), seen_pr));
     }
     // 第 3 步：刪。
     let work = ws.ai.parent().ok_or("AI 那份沒有上層資料夾")?;
@@ -253,17 +283,19 @@ fn own_merged(
 
 /// 資料檔沒記著的、這條分支開著的 PR。只有自己的提交已經推上去才查：沒推過的不會有 PR，不為它多要一次 GitHub 登入；
 /// 遠端同名分支跟自己的分岔時是別人的，不關它的 PR（拿掉 tests/drop_tidy.rs 會紅）。
-fn opened_unseen(ws: &OrderWorkspace) -> Result<Result<Option<i64>, Step>, String> {
+fn opened_unseen(
+    ws: &OrderWorkspace,
+    job: crate::store::JobId,
+) -> Result<Result<Option<i64>, Step>, String> {
     let control = &ws.control;
     if ws.github.is_none() || !git_dir(control).is_dir() {
         return Ok(Ok(None));
     }
-    let base = read_ref(control, REF_BASE)?;
     let now = head(control)?;
-    let Some(b) = branch(control)?.filter(|b| b.starts_with(PREFIX)) else {
+    let Some(b) = branch(control)?.filter(|b| named_for(b, job)) else {
         return Ok(Ok(None));
     };
-    if base.is_none() || base.as_ref() == Some(&now) {
+    if !opened(control)? {
         return Ok(Ok(None));
     }
     let there = match remote_head(control, &b) {
@@ -276,8 +308,20 @@ fn opened_unseen(ws: &OrderWorkspace) -> Result<Result<Option<i64>, Step>, Strin
     {
         return Ok(Err(step));
     }
-    let ours = have(control, &there)?
-        && (is_ancestor(control, &there, &now)? || is_ancestor(control, &now, &there)?);
+    // 這件自己的提交（剛抓的主分支沒有的）跟遠端那條有上下關係才算自己的；一個都沒有就不會有自己的 PR。
+    match super::open::fetch_main(control, &ws.project.branch) {
+        Ok(()) => {}
+        Err(NoMain::Fetch(_)) if branch_gone(control, &ws.project.branch)? => return Ok(Ok(None)),
+        Err(NoMain::Fetch(e)) => return Ok(Err(Step::Flaky(e))),
+        Err(_) => return Ok(Ok(None)),
+    }
+    let main = workspace::main_ref(&ws.project.branch);
+    let mut ours = false;
+    for c in std::iter::once(now).chain(read_ref(control, REF_AI_HEAD)?) {
+        ours |= have(control, &there)?
+            && !is_ancestor(control, &c, &main)?
+            && (is_ancestor(control, &there, &c)? || is_ancestor(control, &c, &there)?);
+    }
     if !ours {
         return Ok(Ok(None));
     }
@@ -337,14 +381,18 @@ enum Kept {
     Stuck(String),
 }
 
-/// `refs/foreman/base` 不在時，是不是其實開過分支：開分支那格做完的記號在、有這件工作自己的分支，
-/// 或 HEAD 上有主分支沒有的提交（數不出來也算）。
+/// 起點、開好了沒兩個記號都讀不到時，是不是其實開過分支：記號的檔在、只是讀不懂，有這件工作自己的分支，
+/// 或 HEAD、`ai-head` 上有主分支沒有的提交（數不出來也算）。
 /// 都沒有的是計畫階段就放棄的，沒有東西要留。只認自己的分支：控制程式那份是從你的 repo 複製來的，你當時切著的分支也會跟來。
 /// 開分支做到一半（切好、還沒記下 base）就被砍、接著放棄的也會停在這裡：跟記號不見分不出來，寧可留著。
 /// 各個條件拿掉 tests/drop_tidy.rs 都會紅。
 fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, String> {
     let control = &ws.control;
-    if read_ref(control, REF_BRANCH_DONE)?.is_some() {
+    // 檔在、git 卻讀不懂的（`read_ref` 回 `None`）也算開過。
+    if [REF_BASE, REF_BRANCH_DONE]
+        .iter()
+        .any(|r| std::fs::symlink_metadata(git_dir(control).join(r)).is_ok())
+    {
         return Ok(true);
     }
     let names = Git::local(control)
@@ -358,23 +406,131 @@ fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, Stri
     if names.lines().any(|b| named_for(b, job)) {
         return Ok(true);
     }
-    let main = format!("refs/remotes/origin/{}", ws.project.branch);
+    let main = workspace::main_ref(&ws.project.branch);
     let own = Git::local(control)
-        .args(["rev-list", "-n", "1", "HEAD", "--not", &main])
+        .args(["rev-list", "-n", "1", "HEAD"])
+        .args(read_ref(control, REF_AI_HEAD)?)
+        .args(["--not", &main])
         .output()?;
     Ok(own.code != 0 || !own.stdout.is_empty())
+}
+
+/// 連得上遠端、上面卻沒有這條分支。
+fn branch_gone(control: &Path, b: &str) -> Result<bool, String> {
+    Ok(matches!(remote_head(control, b), Ok(None)))
+}
+
+/// 開過分支：起點、開好了沒兩個記號有一個讀得到就算。兩個都讀不到的交給 `lost_base` 認。
+fn opened(control: &Path) -> Result<bool, String> {
+    Ok(read_ref(control, REF_BASE)?.is_some() || read_ref(control, REF_BRANCH_DONE)?.is_some())
+}
+
+/// 測試把控制程式那份切走了：這件自己的分支剛好一條、現在這裡又沒有別的提交，就指回去。分不出來的不動，後面會停下。
+fn back_to_work_branch(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<(), String> {
+    let control = &ws.control;
+    if branch(control)?.is_some_and(|b| named_for(&b, job)) {
+        return Ok(());
+    }
+    let names = Git::local(control)
+        .args(["for-each-ref", "--format=%(refname)", "refs/heads/"])
+        .run()?;
+    let names = String::from_utf8_lossy(&names.stdout).into_owned();
+    let mine: Vec<&str> = (names.lines())
+        .filter(|r| named_for(r.trim_start_matches("refs/heads/"), job))
+        .collect();
+    let [one] = mine[..] else { return Ok(()) };
+    let extra = Git::local(control)
+        .args(["rev-list", "-n", "1", "HEAD", "--not", one])
+        .arg(workspace::main_ref(&ws.project.branch))
+        .output()?;
+    if extra.code == 0 && extra.stdout.is_empty() {
+        Git::local(control)
+            .args(["symbolic-ref", "HEAD", one])
+            .run()?;
+    }
+    Ok(())
 }
 
 /// 第 2 步：存沒取回的、推沒推的（見檔頭）。
 fn keep_branch(
     order: &ProgramOrder,
     ws: &OrderWorkspace,
-    base: &str,
     pr: Option<&OrderPr>,
     mark: Mark,
 ) -> Result<Kept, String> {
     let control = &ws.control;
     let mut said = Vec::new();
+    let Some(b) = branch(control)?.filter(|b| named_for(b, order.job)) else {
+        return Ok(Kept::Stuck(format!(
+            "控制程式那份沒有切在這件工作自己的分支（{PREFIX} 開頭）上，不推，資料夾先不刪。"
+        )));
+    };
+    let was = read_ref(control, REF_BASE)?;
+    // 「有沒有還沒推的」一律跟剛抓的主分支比，不信那份裡記的起點：專案的測試碰得到。
+    match fetch_main_and_settle(control, &ws.project.branch) {
+        Ok(()) => {}
+        Err(NoMain::Fetch(e)) if ws.project.remote.is_none() => {
+            return Ok(Kept::Stuck(format!(
+                "讀不到你電腦上的 repo（{}），看不出有沒有還沒抓回去的提交，資料夾先不刪：{e}\n要留：先把 repo 搬回來，再跑 {}；AI 的資料夾 {} 裡可能還有沒存成提交的，也看一下",
+                ws.project.path,
+                fetch_cmd(ws, &b),
+                quote(ws.ai.as_os_str())
+            )));
+        }
+        Err(NoMain::Fetch(_)) if branch_gone(control, &ws.project.branch)? => {
+            return Ok(Kept::Stuck(format!(
+                "GitHub 上沒有登記的主分支 {}（改名或刪掉了），看不出有沒有還沒推的，不推，資料夾先不刪。",
+                ws.project.branch
+            )));
+        }
+        Err(NoMain::Fetch(e)) => return Ok(Kept::Retry(Step::Flaky(e))),
+        Err(NoMain::Unrelated) => {
+            return Ok(Kept::Stuck("主分支跟這件工作沒有共同的起點，多半是主分支的歷史被整個換掉，看不出有沒有還沒推的，不推，資料夾先不刪。".to_string()));
+        }
+        Err(NoMain::Settle(e)) => {
+            return Ok(Kept::Stuck(format!(
+                "看不出有沒有還沒推的（{e}），不推，資料夾先不刪。"
+            )));
+        }
+    }
+    let main = workspace::main_ref(&ws.project.branch);
+    let Some(base) = read_ref(control, REF_BASE)? else {
+        return Err("起點剛校正過卻讀不到".to_string());
+    };
+    let base = base.as_str();
+    // 取回過的那一版要在分支裡：分支被退回去的往前接回來，分岔的（內容又不一樣）停下。
+    let now = head(control)?;
+    match read_ref(control, REF_AI_HEAD)? {
+        Some(a) if is_ancestor(control, &a, &now)? || is_ancestor(control, &a, &main)? => {}
+        Some(a) if is_ancestor(control, &now, &a)? => move_head(control, &a, &now)?,
+        Some(a) if tree_of(control, &a)? == tree_of(control, &now)? => {}
+        None if !is_ancestor(control, &now, &main)? => {}
+        _ => {
+            return Ok(Kept::Stuck(
+                "控制程式那份的工作分支裡，找不到上次從 AI 那份取回的那一版，不推，資料夾先不刪。"
+                    .to_string(),
+            ));
+        }
+    }
+    // 開分支沒做完：AI 那份可能還是計畫階段的草稿，不能推上去；也可能只是記號不見，不能刪。
+    if read_ref(control, REF_BRANCH_DONE)?.is_none()
+        && is_ancestor(control, &head(control)?, &main)?
+        && unsaved(control, &ws.ai, &main)?.1
+    {
+        return Ok(Kept::Stuck(format!(
+            "開分支那一步沒做完，分不出 AI 的資料夾裡是計畫草稿還是改好的程式，不推，資料夾先不刪。\n要留：有改動的話在 {}",
+            quote(ws.ai.as_os_str())
+        )));
+    }
+    let h = head(control)?;
+    if was.as_ref() == Some(&h)
+        && read_ref(control, REF_BRANCH_DONE)?.as_ref() == Some(&h)
+        && !is_ancestor(control, &h, &main)?
+    {
+        return Ok(Kept::Stuck(
+            "分支還停在開分支時的那一版，主分支上卻沒有它（主分支改寫過，或記號被動過），看不出有沒有還沒推的，不推，資料夾先不刪。".to_string(),
+        ));
+    }
     let from = match read_ref(control, REF_FROM)? {
         Some(f) => f,
         None => {
@@ -391,7 +547,7 @@ fn keep_branch(
             mark("tidy:saved")?;
         }
     }
-    if let Some(s) = save_ai(control, &ws.ai)? {
+    if let Some(s) = save_ai(control, &ws.ai, &main)? {
         stuck_files.extend(s);
         mark("tidy:saved")?;
     }
@@ -399,23 +555,17 @@ fn keep_branch(
         said.push(format!("帶不走、沒存的檔：{}", stuck_files.join("、")));
     }
     let now = head(control)?;
-    if now == base {
+    if is_ancestor(control, &now, &main)? {
         return Ok(Kept::Fine(said));
     }
-    let name = branch(control)?;
     // 2b、2c 共用：已合併、存之前的 HEAD 在合併那一版的歷史裡、2a 沒存出新提交 → 不用推。
-    let merged = match merged_with(control, pr, &from, name.as_deref()) {
+    let merged = match merged_with(control, pr, &from, Some(&b)) {
         Ok(m) => m.yes(),
         Err(e) => return Ok(Kept::Retry(Step::Flaky(e))),
     };
     if merged && now == from {
         return Ok(Kept::Fine(said));
     }
-    let Some(b) = name.filter(|b| b.starts_with(PREFIX)) else {
-        return Ok(Kept::Stuck(format!(
-            "控制程式那份沒有切在 {PREFIX} 開頭的工作分支上，不推，資料夾先不刪。"
-        )));
-    };
     let local = ws.project.remote.is_none();
     let there = match remote_head(control, &b) {
         Ok(t) => t,
@@ -642,16 +792,51 @@ fn save_kept(control: &Path, base: &str, kept: &Path) -> Result<Option<Vec<Strin
     Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
 }
 
+/// AI 那份現在的內容，與裡面有沒有還沒取回的（跟上次同步的、或分支最新的一樣就沒有）。
+/// 跟上次同步的一樣、分支與主分支（`main`）的歷史裡卻沒有那個內容，也算還沒取回：取回過的提交被弄掉了（分支與 `ai-head` 一起退回去）。
+/// 合到一半的除外：那時同步的是帶衝突記號的內容，本來就不在分支上。
+fn unsaved(
+    control: &Path,
+    ai: &Path,
+    main: &str,
+) -> Result<(crate::workspace::Snap, bool), String> {
+    let at_head = tree_of(control, &head(control)?)?;
+    if std::fs::symlink_metadata(ai).is_err() {
+        return Ok((
+            crate::workspace::Snap {
+                tree: at_head,
+                stuck: Vec::new(),
+            },
+            false,
+        ));
+    }
+    let synced = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| at_head.clone());
+    let snap = snapshot(control, ai, &synced)?;
+    let changed = snap.tree != at_head
+        && (snap.tree != synced
+            || (read_ref(control, REF_MERGING)?.is_none()
+                && !in_history(control, &snap.tree, main)?));
+    Ok((snap, changed))
+}
+
+/// 工作分支或主分支的歷史裡有沒有哪一版的內容就是 `tree`。
+fn in_history(control: &Path, tree: &str, main: &str) -> Result<bool, String> {
+    let trees = Git::local(control)
+        .args(["log", "--format=%T", "HEAD", main, "--"])
+        .run()?;
+    Ok(String::from_utf8_lossy(&trees.stdout)
+        .lines()
+        .any(|t| t == tree))
+}
+
 /// 存 AI 那份沒取回的（見檔頭 2a）。沒有、已經存過回 `None`；存了回帶不走的檔。
-fn save_ai(control: &Path, ai: &Path) -> Result<Option<Vec<String>>, String> {
+fn save_ai(control: &Path, ai: &Path, main: &str) -> Result<Option<Vec<String>>, String> {
     if std::fs::symlink_metadata(ai).is_err() {
         return Ok(None);
     }
     let now = head(control)?;
-    let at_head = tree_of(control, &now)?;
-    let synced = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| at_head.clone());
-    let snap = snapshot(control, ai, &synced)?;
-    if snap.tree == synced || snap.tree == at_head {
+    let (snap, changed) = unsaved(control, ai, main)?;
+    if !changed {
         // 沒有東西要存，帶不走的檔照樣列出來（資料夾刪掉之後就沒了）。
         return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
     }
