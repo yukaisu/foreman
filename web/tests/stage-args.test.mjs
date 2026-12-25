@@ -243,21 +243,23 @@ function button(first, ...steps) {
   it.api = { version: async () => (it.reads++, Array.isArray(it.now) ? (it.now.length > 1 ? it.now.shift() : it.now[0]) : it.now), press: async () => { it.now = steps[Math.min(it.pressed, steps.length - 1)]; it.pressed++; } };
   return it;
 }
+// 該成功的只防卡死，給得寬：電腦忙時讀一次就可能卡幾十毫秒。該放棄的才等得短。
+const sure = { maxMs: 60_000, gapMs: 1 };
 const fast = { maxMs: 200, gapMs: 1 };
 
 test('按鈕第一下沒反應會再按；工作動了就不再按', async () => {
   for (const [what, b, times] of [['第一下就動', button(5, 6), 1], ['第三下才動', button(5, 5, 5, 6), 3], ['送出後過一下才動', button(5, [5, 5, 6]), 1]]) {
-    await pressUntil(b.api, '〔合併〕', fast);
+    await pressUntil(b.api, '〔合併〕', sure);
     assert.equal(b.pressed, times, what);
   }
 });
 
 test('版本號讀不到不算動了：按之前要先讀到，按之後讀不到就再讀', async () => {
   const late = button([null, null, 5], 6);
-  await pressUntil(late.api, '〔合併〕', fast);
+  await pressUntil(late.api, '〔合併〕', sure);
   assert.equal(late.pressed, 1);
   const blind = button(5, [null, null, 6]);
-  await pressUntil(blind.api, '〔合併〕', fast);
+  await pressUntil(blind.api, '〔合併〕', sure);
   assert.equal(blind.pressed, 1);
   const never = button(null, 6);
   await assert.rejects(pressUntil(never.api, '〔合併〕', fast), /讀不到工作現在的版本號，沒有按〔合併〕/);
@@ -266,7 +268,8 @@ test('版本號讀不到不算動了：按之前要先讀到，按之後讀不�
 
 test('一直沒動就丟錯，不會停不下來、也不會當成按完', { timeout: 10_000 }, async () => {
   const b = button(5, 5);
-  await assert.rejects(pressUntil(b.api, '〔核准〕', fast), /按了〔核准〕，過了 0 秒工作都沒有動/);
+  // 給 2 秒：要在放棄之前按到第二下。
+  await assert.rejects(pressUntil(b.api, '〔核准〕', { ...fast, maxMs: 2000 }), /按了〔核准〕，過了 2 秒工作都沒有動/);
   assert.ok(b.pressed > 1);
   await assert.rejects(pressUntil(button(5, null).api, '〔核准〕', fast), /工作都沒有動/);
 });

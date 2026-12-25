@@ -23,7 +23,9 @@ use std::io::Read;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use worker_common::{Ran, order, run_worker, sh, sigterm, start_worker, temp_dir, wait_file};
+use worker_common::{
+    Ran, order, run_worker, run_worker_within, sh, sigterm, start_worker, temp_dir, wait_file,
+};
 
 /// 資料夾外面那兩個檔的內容：複製出來的檔裡不該出現。
 const OUTSIDE: &str = "外面的內容-不該被收進來";
@@ -657,7 +659,9 @@ fn a_very_long_list_of_files_is_still_collected() {
         std::fs::write(c.work.join(format!("{i:0>70}")), "").unwrap();
     }
     let (dir, _) = c.order(2, 1, &pass("echo a > a.txt"));
-    run_ok(&dir);
+    // 十萬個檔要看兩遍：平常幾秒，電腦忙時量到 61 秒。閒的時候也要三十秒以上時是程式變慢，不再放寬。
+    let ran = run_worker_within(&dir, Duration::from_secs(120));
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     let base = std::fs::metadata(c.base_file(1)).unwrap().len();
     assert!(
         base > foreman::read_file::RUN_FILE_MAX,

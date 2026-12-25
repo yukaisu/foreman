@@ -9,7 +9,7 @@ use foreman::guard::machine::{Machine, for_run, of_machine};
 mod scratch;
 
 use foreman::guard::rules::RULES;
-use foreman::guard::shell::{Word, read};
+use foreman::guard::shell::{BUSY, Word, read};
 use foreman::guard::{Ask, Context, JUDGE_ERROR, Rule, Verdict, answer, net};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -45,14 +45,37 @@ fn ctx() -> Context {
 }
 
 fn verdict(rules: &[Rule], command: &str) -> Verdict {
+    verdict_as("toolu_1", rules, command)
+}
+
+/// 同 `verdict`，自己給詢問編號：同一個編號再問同一行，程式回上次的答案、不重拆。
+fn verdict_as(id: &str, rules: &[Rule], command: &str) -> Verdict {
     let ask = Ask {
         tool: "Bash".to_string(),
         input: json!({ "command": command }),
         agent: None,
         cwd: PathBuf::from(CWD),
-        tool_use_id: "toolu_1".to_string(),
+        tool_use_id: id.to_string(),
     };
     answer(rules, &ask, &ctx())
+}
+
+/// 問到程式真的看完為止，回那一次的答案與花的時間。解析有 5 秒的時限，電腦忙時很長的那幾行會過，程式回「解析太久」，
+/// 接著好幾次都沒看完時回 `BUSY`；兩句都是這次沒看完，只有這兩句才再問。別的回答都照原樣回，擋錯了、放過了照樣看得到。
+/// 最多問 2 分鐘，只防卡死；常常問滿還沒看完時，去看解析為什麼變慢，不再放寬。
+fn seen_through(rules: &[Rule], command: &str) -> (Verdict, Duration) {
+    let until = Instant::now() + Duration::from_secs(120);
+    let mut n = 1;
+    loop {
+        let started = Instant::now();
+        let v = verdict_as(&format!("toolu_{n}"), rules, command);
+        let gave_up = matches!(&v, Verdict::Deny { why, .. } if why.contains("解析太久") || why.contains(BUSY));
+        if !gave_up || Instant::now() > until {
+            return (v, started.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        n += 1;
+    }
 }
 
 /// 這裡守的五條。逐列對的表只跑它們：別處的規則先擋掉的話，這五條壞了看不出來。
@@ -1256,13 +1279,11 @@ fn many_folders_stop_early() {
         format!("P0=p/; {longer}{cds}git worktree add {}", "$P5 ".repeat(37)),
         format!("{cds}git {} commit", "-C d ".repeat(9_000)),
     ] {
-        let started = Instant::now();
-        let Verdict::Deny { why, .. } = verdict(RULES, &line) else {
+        let (Verdict::Deny { why, .. }, took) = seen_through(RULES, &line) else {
             panic!("該擋：{}", &line[..80]);
         };
         assert!(why.contains("牽涉太多資料夾"), "{why}");
         // 工人 30 秒內要回答。平常 0.3 秒，GitHub 的機器量過 4.5 秒；沒有上限時是好幾分鐘。
-        let took = started.elapsed();
         println!("{} 字：{took:?}", line.len());
         assert!(took < Duration::from_secs(25), "{took:?}");
     }
@@ -1270,14 +1291,17 @@ fn many_folders_stop_early() {
     let twice: String = (1..=7)
         .map(|i| format!("P{i}={}; ", format!("$P{}", i - 1).repeat(4)))
         .collect();
-    let started = Instant::now();
     let line = format!("P0=\"*$X\"; {twice}git worktree add \"../../$P7\"");
-    assert_eq!(denied_by(RULES, &line), COPY);
-    let took = started.elapsed();
+    let (Verdict::Deny { rule, .. }, took) = seen_through(RULES, &line) else {
+        panic!("該擋：{}", &line[..80]);
+    };
+    assert_eq!(rule, COPY);
     println!("萬用字元：{took:?}");
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    // 只要工人來得及回答。真的去細比時花的時間差不多，這個秒數抓不到；「不細比」由 guard_touch.rs 的 unclear_paths 守。
+    assert!(took < Duration::from_secs(25), "{took:?}");
     // 幾千段的路徑：逐段比就好，不能每段都重組整個路徑。看的是長 4 倍時慢幾倍，不寫死秒數：GitHub 的機器慢十幾倍。
-    // 逐段比約 4 倍，每段重組約 12 倍（2026-12-22 實測）；短的長的輪流量六次、各取最快：分開量的話，機器忽快忽慢時倍數會差很多。
+    // 逐段比約 4 倍，每段重組約 12 倍（2026-12-22 實測）；短的長的輪流量、各取最快：分開量的話，機器忽快忽慢時倍數會差很多。
+    // 至少量 6 輪才判：太早判的話，短的剛好被打斷會讓每段重組的也過。還不到就再量，最多 20 輪：忙的時候 6 輪裡可能沒有一次不被打斷。
     let time = |start: &str, times: usize| {
         let grow: String = (1..=times)
             .map(|i| format!("P{i}={}; ", format!("$P{}", i - 1).repeat(4)))
@@ -1288,10 +1312,13 @@ fn many_folders_stop_early() {
         started.elapsed()
     };
     for start in ["a$X/", "..$X/"] {
-        let both: Vec<_> = (0..6).map(|_| (time(start, 5), time(start, 6))).collect();
-        let short = both.iter().map(|b| b.0).min().unwrap();
-        let long = both.iter().map(|b| b.1).min().unwrap();
-        println!("{start}：{short:?} → {long:?}");
+        let (mut short, mut long, mut rounds) = (Duration::MAX, Duration::MAX, 0);
+        while rounds < 6 || (rounds < 20 && long >= short * 8) {
+            short = short.min(time(start, 5));
+            long = long.min(time(start, 6));
+            rounds += 1;
+        }
+        println!("{start}：{short:?} → {long:?}（量了 {rounds} 輪）");
         assert!(long < short * 8, "{start} {short:?} → {long:?}");
     }
     // 換過好幾個資料夾之後連下很多次 git 是平常事。

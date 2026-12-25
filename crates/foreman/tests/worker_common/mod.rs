@@ -151,11 +151,21 @@ pub fn run_worker(dir: &Path) -> Ran {
     start_worker(dir).wait()
 }
 
+/// 同 `run_worker`，自己給上限：只給事情真的多、電腦忙時 30 秒做不完的那種列用。
+/// 共用的 `WORKER_LIMIT` 不放寬：有的列靠它先到，才抓得到該砍的沒砍。
+pub fn run_worker_within(dir: &Path, limit: Duration) -> Ran {
+    let mut worker = start_worker(dir);
+    worker.limit = limit;
+    worker.wait()
+}
+
 /// 一個在跑的工人。自己一個程序群組：逾時時連它起的 AI、孫程序一起砍，失敗的列不會留下孤兒。
 pub struct Worker {
     child: Child,
     dir: PathBuf,
     started: Instant,
+    /// 多久沒結束算卡死；平常是 `WORKER_LIMIT`。
+    limit: Duration,
 }
 
 /// 只起工人、不等。
@@ -182,18 +192,19 @@ pub fn start_worker_env(dir: &Path, env: &[(&str, &str)]) -> Worker {
         child,
         dir: dir.to_path_buf(),
         started: Instant::now(),
+        limit: WORKER_LIMIT,
     }
 }
 
 impl Worker {
-    /// 工人結束了沒；從起的那一刻算超過 `WORKER_LIMIT` 就整組砍掉並讓這列失敗。
+    /// 工人結束了沒；從起的那一刻算超過 `limit` 就整組砍掉並讓這列失敗。
     pub fn exited(&mut self) -> bool {
         if self.child.try_wait().unwrap().is_some() {
             return true;
         }
-        if self.started.elapsed() > WORKER_LIMIT {
+        if self.started.elapsed() > self.limit {
             // 整組砍掉交給 Drop（panic 時也會跑）。
-            panic!("工人 {WORKER_LIMIT:?} 內沒結束：{}", self.dir.display());
+            panic!("工人 {:?} 內沒結束：{}", self.limit, self.dir.display());
         }
         false
     }

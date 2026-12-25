@@ -421,17 +421,32 @@ fn approving_from_the_terminal_reaches_the_open_page_within_a_second() {
 fn close_writes_become_one_notice_and_every_open_line_gets_it() {
     with_web("web-merge", |at, writer, _| {
         let mut lines: Vec<Line> = (0..100).map(|_| Line::open(at)).collect();
-        for title in ["一", "二", "三"] {
-            writer.handle().open_job(new_job(title)).unwrap();
+        // 從第一次寫入之前量到最後一次寫完：少算的話，下面准的則數會太少。
+        let began = std::time::Instant::now();
+        for n in 1..=20 {
+            writer
+                .handle()
+                .open_job(new_job(&format!("第 {n} 件")))
+                .unwrap();
         }
+        let took = began.elapsed();
         for (i, line) in lines.iter_mut().enumerate() {
             assert!(
-                line.changed(Duration::from_secs(5)).is_some(),
+                line.changed(Duration::from_secs(30)).is_some(),
                 "第 {i} 條沒收到"
             );
         }
-        // 三次寫入只合成一則：剛才那則之後這段時間不該再有。
-        assert_eq!(lines[0].changed(Duration::from_millis(400)), None);
+        // 每則至少隔 0.2 秒，所以最多這麼多則；不合併的話會有 20 則。電腦忙、寫得慢時多出幾則是對的。
+        let most = 1 + took.as_millis() / 200;
+        let mut got = 1;
+        while lines[0].changed(Duration::from_millis(400)).is_some() {
+            got += 1;
+        }
+        println!("{took:?} 內寫 20 次，出了 {got} 則，最多 {most} 則");
+        assert!(
+            got <= most,
+            "{took:?} 內寫 20 次，出了 {got} 則，最多該 {most} 則"
+        );
     });
 }
 

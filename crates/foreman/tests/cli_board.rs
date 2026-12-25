@@ -822,6 +822,8 @@ fn two_imports_at_once_do_not_open_everything_twice() {
     assert_eq!((o.code, o.out.as_str()), (Some(3), ""), "{}", o.err);
     assert!(o.err.contains("正在跑"), "{}", o.err);
     assert_eq!(dump(&s.db), db);
+    // 只關檔不夠：別條測試剛起的子程序可能還拿著同一把鎖，兩支就都說「正在跑」。
+    lock.unlock().unwrap();
     drop(lock);
     let _daemon = s.daemon();
     let old = s.board.to_str().unwrap();
@@ -837,11 +839,14 @@ fn two_imports_at_once_do_not_open_everything_twice() {
     let both: Vec<Child> = (0..2)
         .map(|_| s.command(&args, "person").spawn().unwrap())
         .collect();
+    let mut said = String::new();
     for c in both {
-        let code = c.wait_with_output().unwrap().status.code();
-        assert!(matches!(code, Some(0 | 3)), "{code:?}");
+        let o = c.wait_with_output().unwrap();
+        let (code, err) = (o.status.code(), String::from_utf8_lossy(&o.stderr));
+        said += &format!("結束碼 {code:?}：{err}\n");
+        assert!(matches!(code, Some(0 | 3)), "{said}");
     }
-    assert_eq!(s.rows().len(), 4);
+    assert_eq!(s.rows().len(), 4, "{said}");
 }
 
 /// 中途有一件寫不進去：停下、說停在哪、印已經搬的；好了再下同一句會補完。

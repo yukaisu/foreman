@@ -671,6 +671,7 @@ fn a_deleted_file_is_saved_from_the_running_program() {
 }
 
 /// 下了暫停、作業系統還沒停好時先等：假的 `grep` 前三次說還在跑，之後才問真的；抄檔（假的 `cat`）要排在第四次以後。
+/// 問幾次不寫死：電腦忙時真的那支會晚一點才停好，多問幾次是對的。這半的 `sleep` 真的睡，不然 100 次一瞬間就問完、直接放棄。
 /// 一直沒停住就不抄，控制程式照跑。拿掉 README 那段等的迴圈，兩半都會紅。
 #[test]
 fn the_rescue_waits_until_the_program_has_really_stopped() {
@@ -678,7 +679,7 @@ fn the_rescue_waits_until_the_program_has_really_stopped() {
     s.new_job("一", false);
     let run = s.start();
     std::fs::remove_file(&s.db).unwrap();
-    let fakes = |name: &str, running: &str| {
+    let fakes = |name: &str, running: &str, sleep: &str| {
         let dir = s.dir.join(name);
         std::fs::create_dir(&dir).unwrap();
         exec_file::write(
@@ -689,7 +690,7 @@ fn the_rescue_waits_until_the_program_has_really_stopped() {
                  if [ \"$(/bin/grep -c asked \"$STATE/{name}\")\" {running} ]; then echo 'State: S (sleeping)'; else exec /bin/grep \"$@\"; fi\n"
             ),
         );
-        exec_file::write(&dir.join("sleep"), "#!/bin/sh\nexit 0\n");
+        exec_file::write(&dir.join("sleep"), &format!("#!/bin/sh\n{sleep}\n"));
         exec_file::write(
             &dir.join("cat"),
             &format!(
@@ -700,7 +701,7 @@ fn the_rescue_waits_until_the_program_has_really_stopped() {
     };
     let log = |name: &str| std::fs::read_to_string(s.dir.join("state").join(name)).unwrap();
 
-    let never = fakes("never", "-gt 0");
+    let never = fakes("never", "-gt 0", "exit 0");
     s.block_with("救回被刪的檔", None, &never)
         .stopped("還沒停住");
     assert_eq!(log("never"), "asked\n".repeat(100));
@@ -710,9 +711,12 @@ fn the_rescue_waits_until_the_program_has_really_stopped() {
     // 什麼都沒抄：空的才刪得掉。不刪的話，同一秒內再貼一次會撞名。
     std::fs::remove_dir(s.aside("rescued-")).unwrap();
 
-    let late = fakes("late", "-le 3");
+    let late = fakes("late", "-le 3", "exec /bin/sleep \"$@\"");
     s.block_with("救回被刪的檔", None, &late).ok();
-    assert_eq!(log("late"), "asked\n".repeat(4) + "copied\ncopied\n");
+    let late = log("late");
+    let asked = late.matches("asked\n").count();
+    assert!(asked >= 4, "還沒停好就抄：{late}");
+    assert_eq!(late, "asked\n".repeat(asked) + "copied\ncopied\n");
     drop(run);
 }
 

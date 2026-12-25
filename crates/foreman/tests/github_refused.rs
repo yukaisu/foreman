@@ -388,14 +388,15 @@ fn a_policy_refusal_with_every_check_green_waits_before_it_stops() {
             st.faults.rows.insert(pr.head.clone(), one.clone());
             st.faults.rows.insert(other.clone(), one);
         });
-        let began = now_ms();
         let mut changed = None;
         let o = act_with(&order, &mut |m| {
             if m != "github:again" {
                 return Ok(());
             }
             assert!(!dir.join(RETRY_FILE).exists(), "等的時候不算回錯");
-            if changed.is_none() && now_ms() - began > LIMIT / 2 {
+            if changed.is_none() {
+                // 等過一半才換。程式停在這裡等，不會先到時限；自己等一半的話，電腦忙時一輪慢一點就先停了。
+                std::thread::sleep(std::time::Duration::from_millis(LIMIT.unsigned_abs() / 2));
                 if new_version {
                     s.reset_remote(BRANCH, &other);
                 } else {
@@ -409,7 +410,7 @@ fn a_policy_refusal_with_every_check_green_waits_before_it_stops() {
             Ok(())
         });
         let why = broken(o.unwrap());
-        let waited = now_ms() - changed.expect("沒等到一半就停了");
+        let waited = now_ms() - changed.expect("一輪都沒等就停了");
         assert!(why.contains("可能有一關必過的檢查沒出現"), "{why}");
         assert!(waited >= LIMIT, "變了之後只等了 {waited} 毫秒");
         assert_eq!(merged(&s), 0);

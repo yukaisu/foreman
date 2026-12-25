@@ -289,7 +289,8 @@ async function openPage(browser, width, url, { expectNet = false } = {}) {
 
 // 要按兩下的鈕：第一下之後要隔 CONFIRM_GAP_MS 才算第二下，多等 0.1 秒再按。
 const gap = (page) => page.waitForTimeout(CONFIRM_GAP_MS + 100);
-const waitReady = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 5000 }).then(() => true, () => false);
+// 頁面畫好：平常不到 1 秒。這裡只防卡死，電腦忙時超過 5 秒的有過；打開多慢另外量，不靠這個數字抓；常常等滿還紅，先看畫面是不是真的壞了，不再放寬。
+const waitReady = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 20_000 }).then(() => true, () => false);
 // 平常 1 秒內就到、只有機器很忙才慢的回應，最多等這麼久：這幾處驗的是回來之後對不對，不驗多快。
 // 量過回應慢 5 秒的都等得到；常常等滿還紅才放寬，畫面真的變慢要另外量，不靠這個數字抓。
 const SLOW_MS = 10_000;
@@ -1243,14 +1244,22 @@ async function checkSlip(browser, base) {
   };
   // 按住 Enter：第一次重送前那段停頓有的電腦比 0.6 秒長，先隔 0.7 秒，再每 30 毫秒重送一次。
   // 只重送 10 次（共約 1 秒）：機器忙時拖過 3 秒，紅色那顆自己收回，後面就對不上。
-  const hold = async (page) => {
+  // 給了 `at`（`freeze` 回的）：頭一下算在第一下的同一刻，之後才往前撥。
+  const hold = async (page, at = null) => {
     await page.keyboard.down('Enter');
     await gap(page);
     for (let i = 0; i < 10; i++) {
+      if (at !== null) await page.clock.setFixedTime(at + CONFIRM_GAP_MS + 100 + 30 * i);
       await page.keyboard.down('Enter');
       await page.waitForTimeout(30);
     }
     await page.keyboard.up('Enter');
+  };
+  // 要驗「第一下之後馬上」的，先把頁面的時鐘停住：電腦忙時光是打字、移焦點就超過 0.6 秒，那一下是真的第二下，本來就該送。
+  const freeze = async (page) => {
+    const at = await page.evaluate(() => Date.now());
+    await page.clock.setFixedTime(at);
+    return at;
   };
   const merge = '#panel .pf button[data-button="B24"]';
   const canMerge = (j) => j.buttons?.B24?.can && j.you?.kind === 'merge';
@@ -1277,10 +1286,11 @@ async function checkSlip(browser, base) {
   // 寫原因的格子：第一下之後馬上寫好、按住 Enter，頭一下太快不算，重送的也不算。
   const d = await open('trouble', 'B23', (j) => j.state === 'failed' && j.buttons?.B23?.can);
   const why = '#panel .reason input[data-draft]';
+  const dAt = await freeze(d.page);
   await d.page.click('#panel .pf button[data-button="B23"]');
   await d.page.fill(why, '先不做');
   await d.page.focus(why);
-  await hold(d.page);
+  await hold(d.page, dAt);
   want(d.sent, 0, '〔放棄〕寫原因的格子按住 Enter');
 
   const c = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
@@ -1297,9 +1307,10 @@ async function checkSlip(browser, base) {
   }
   // 第一下之後馬上在紅色那顆上按住 Enter：頭一下太快不算，重送的也不算。
   const e = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
+  const eAt = await freeze(e.page);
   await e.page.click(box);
   await e.page.focus('#panel button.confirm[data-button="B25"]');
-  await hold(e.page);
+  await hold(e.page, eAt);
   want(e.sent, 0, '〔確定勾上？〕按住 Enter');
   // 焦點在紅色那顆時剛好有新資料、整頁重畫：焦點要留在它上面，不然接著按 Enter 沒反應。
   const f = await open('trouble', 'B25', (j) => j.buttons?.B25?.can && j.state === 'working');
@@ -2366,7 +2377,9 @@ async function checkFixes(browser, srvUrl, doc) {
         if (hint !== '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI') bad.push(`寬 ${width}：輸入框寫「${hint}」`);
         const under = await page.$eval('#panel .msg.me:last-of-type', (e) => e.textContent).catch(() => '');
         if (!under.includes('還沒有 AI 照做：要改就按〔退回去修〕，會一起帶給寫程式的 AI')) bad.push(`寬 ${width}：那句下面寫「${under}」`);
-        if ((await measure(page)).hscroll) bad.push(`寬 ${width}：對話有橫向捲動`);
+        // 面板裡面自己會捲（.pb），字太寬時整頁寬度不變，兩層都要量。
+        const wide = await page.$eval('#panel .pb', (e) => e.scrollWidth - e.clientWidth);
+        if (wide > 0 || (await measure(page)).hscroll) bad.push(`寬 ${width}：對話有橫向捲動（面板裡多 ${wide}px）`);
         await shot(page, `words-waiting-${width}-chat`);
       }
     }
@@ -2475,6 +2488,8 @@ async function checkFixes(browser, srvUrl, doc) {
       const res = await r.fetch();
       const body = await res.json();
       const job = (body.snapshot ?? body).jobs.find((j) => j.id === card.id);
+      // 前一頁定時重抓首頁時，卡已經換成下一張，那一包裡沒有這件：原樣回。
+      if (!job) return r.fulfill({ response: res, json: body });
       job.words = list.map((text, i) => ({ at: job.changed_at + i, text }));
       // 頁頂的系統提醒跟這張卡無關，窄畫面上會把整張卡往下推：這裡先拿掉。
       (body.snapshot ?? body).health = [];
@@ -2627,8 +2642,9 @@ async function checkFixes(browser, srvUrl, doc) {
       const res = await r.fetch();
       const body = await res.json();
       const job = (body.snapshot ?? body).jobs.find((j) => j.id === card.id);
-      if (card.edit) job.buttons.B71 = { can: true };
-      if (card.on) job.through = { at: job.changed_at, stopped: null };
+      // 前一頁定時重抓首頁時，卡已經換成下一張，那一包裡沒有這件：原樣回。
+      if (job && card.edit) job.buttons.B71 = { can: true };
+      if (job && card.on) job.through = { at: job.changed_at, stopped: null };
       await r.fulfill({ response: res, json: body });
     });
     await page.route('**/api/panel?*', async (r) => {
@@ -4111,15 +4127,18 @@ async function checkDown(browser, url, doc) {
   return { bad, consoleErrors };
 }
 
-// 打到一半的字：回應晚 1 秒回來、畫面重畫後，對話框的字與游標還在；搜尋中按一顆按鈕，搜尋字與過濾後的列還在。
+// 打到一半的字：回應等字打完才回來、畫面重畫後，對話框的字與游標還在；搜尋中按一顆按鈕，搜尋字與過濾後的列還在。
 async function checkTyping(browser, url, fx) {
   const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url);
   const bad = [];
   try {
     if (!(await waitReady(page))) return { bad: ['normal 頁面沒畫完'], consoleErrors };
+    // 打完字才放行，不用固定晚幾秒：電腦忙時打字會比那幾秒還久。
+    let typedAll;
+    const untilTyped = new Promise((ok) => { typedAll = ok; });
     await page.route('**/api/press**', async (route) => {
       const res = await route.fetch();
-      await new Promise((ok) => setTimeout(ok, 1000));
+      await untilTyped;
       await route.fulfill({ response: res });
     });
     await page.click('#board [data-job="421"] button[data-button="B33"]');
@@ -4132,7 +4151,7 @@ async function checkTyping(browser, url, fx) {
     await page.locator(chat).pressSequentially(typed);
     const early = await page.evaluate(() => document.querySelector('#board [data-job="421"] .res[data-result]')?.dataset.result ?? null);
     if (early !== 'pending') bad.push(`打完字時 421 的結果是 ${early}，回應比打字先回來，這項沒驗到重畫`);
-    // 上面故意晚 1 秒才回，機器忙時加起來會超過平常等的 3 秒。
+    typedAll();
     if (!(await appear(page, '#board [data-job="421"] .res[data-result="ok"]', SLOW_MS))) bad.push('421〔開始〕的回應沒回來');
     const got = await page.evaluate((sel) => {
       const el = document.querySelector(sel);
