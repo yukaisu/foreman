@@ -318,7 +318,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'child_cancelled' }), [BACK, ASK]],
     [job({ kind: 'failed' }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 紀錄寫已合併、GitHub 說沒有：不說已經合併，寫 PR 與剩事會怎樣；問不到的照舊。
-    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '這件的 PR 還開著的話，放棄會關掉它；改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。', ASK]],
+    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。', ASK]],
     [job({ kind: 'failed', detail: { merge_doubt: 'unseen' } }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 做到一半的：還沒停下等人，剩事也回到「收尾」；有開著的 PR 才寫會關掉。
     [job(null, { state: 'working' }), [BACK, ASK]],

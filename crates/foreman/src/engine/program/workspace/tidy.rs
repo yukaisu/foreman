@@ -7,12 +7,12 @@
 //! 1. 有 PR 就 `gh pr view`，不管資料檔記的是什麼狀態（可能是假的或舊的）：先認是不是這件的（分支名對得上；控制程式那份
 //!    不在、讀不到自己的分支名時照命名規則認，`branch::named_for`），不是的不碰。是的 → 開著就 `gh pr close`（不刪分支、不留言），
 //!    只有讀不到自己的分支名、紀錄又寫已合併的不關（認不準）；已合併、已關掉照實記；
-//!    號碼是別人的、或 GitHub 上找不到 → 照分支名找自己合併過的那張（`own_merged`），找到就不把分支推回去；
+//!    那張不是已合併的（號碼是別人的、找不到、關掉了）→ 照分支名找自己合併過的那張（`own_merged`），找到就不把分支推回去；
 //!    合進的不是登記的主分支 → 當成沒合過、記已關掉（主分支上沒有這件的改動，2b 照樣把改動推回工作分支）；
 //!    開 PR 那格可能開好了還沒交結果就被收掉：分支推上去過的，再用分支名查一次開著的來關（`opened_unseen`）。
 //!    兩種不查：已經合併的（不會再開一張）、遠端同名分支跟自己的分岔時（是別人的）。
 //!    GitHub 回找不到這個 PR 當成沒有要關的，往下走（repo 被刪、換名時 gh 回的字沒驗過，認不出就當連不上、5 分鐘後再試）。`mark("tidy:pr")`。專案的遠端不是 GitHub → 沒有 PR 可關。
-//! 2. 分支開過（`refs/foreman/base` 在）：
+//! 2. 分支開過（`refs/foreman/base` 在；記號不見、卻看得出開過分支的 → 卡住，不能當成沒開過直接刪，`lost_base`）：
 //!    a. 先記下存之前的 HEAD（`refs/foreman/tidy-from`，已經有就沿用）。舊份（`j<工作>.kept-*`，`renew_ai` 換新 AI 那份時改名留著的）
 //!    由舊到新：內容跟它自己的 HEAD 那顆（K0）、`base` 或分支上（`base..HEAD`）某一版一樣就是取回過、不存
 //!    （舊份自己的 HEAD 停在它被複製出來那時，取回不會動它）；不一樣存成 K1（上一顆是 K0），再用一個
@@ -47,8 +47,8 @@ use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, git_dir, head, read_ref, set_ref,
-    snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, branch, git_dir, head,
+    read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -105,12 +105,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     } else {
         None
     };
-    // 紀錄的號碼是別人的、或 GitHub 上找不到。
-    let mut wrong_number = false;
     for look in [Look::Known, Look::MergedByName, Look::OpenByName] {
         let number = match look {
             Look::Known => Ok(known.map(|p| p.number)),
-            Look::MergedByName if wrong_number => own_merged(ws, name.as_deref())?,
+            // 號碼可能記錯，也可能同一條分支另開一張才合：說沒合過之前先找。
+            Look::MergedByName if known.is_some() && seen_pr != Some(PrEnd::Merged) => {
+                own_merged(ws, name.as_deref())?
+            }
             Look::OpenByName if seen_pr != Some(PrEnd::Merged) => opened_unseen(ws)?,
             Look::MergedByName | Look::OpenByName => Ok(None),
         };
@@ -171,28 +172,36 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 seen_pr = Some(PrEnd::Closed);
                 said.push(format!("PR #{number} 合進了 {base}，不是主分支"));
             }
-            PrSeen::NotOurs(b) => {
-                wrong_number = true;
-                said.push(format!("PR #{number} 是分支 {b} 的，不是這件的，沒有動"));
-            }
+            PrSeen::NotOurs(b) => said.push(format!(
+                "PR #{number} 是分支 {b} 的，不是這件的，沒有動"
+            )),
             PrSeen::Unsure => said.push(format!(
-                "PR #{number} 還開著，但控制程式那份不在，認不準是不是這件的，沒有關：不要了請自己到 GitHub 關"
+                "PR #{number} 還開著，但讀不到這件自己的分支名，認不準是不是這件的，沒有關：不要了請自己到 GitHub 關"
             )),
             PrSeen::Missing => {
-                wrong_number = true;
                 said.push(format!("GitHub 上找不到 PR #{number}，沒有關"));
             }
         }
     }
     mark("tidy:pr")?;
     // 第 2 步：分支。
-    if git_dir(control).is_dir()
-        && let Some(base) = read_ref(control, REF_BASE)?
-    {
-        match keep_branch(order, ws, &base, pr.as_ref(), mark)? {
+    if git_dir(control).is_dir() {
+        let kept = match read_ref(control, REF_BASE)? {
+            Some(base) => keep_branch(order, ws, &base, pr.as_ref(), mark)?,
+            None if lost_base(ws)? => Kept::Stuck(
+                "控制程式那份裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的，不推，資料夾先不刪。"
+                    .to_string(),
+            ),
+            None => Kept::Fine(Vec::new()),
+        };
+        match kept {
             Kept::Fine(mut more) => said.append(&mut more),
             Kept::Retry(step) => return Ok(retry(step, seen_pr)),
-            Kept::Stuck(why) => return Ok(stuck(ws, order, why, seen_pr)),
+            // 前面做過什麼、哪張 PR 沒關也要看得到：卡住之後不會再跑一次。
+            Kept::Stuck(why) => {
+                said.push(why);
+                return Ok(stuck(ws, order, said.join("；"), seen_pr));
+            }
         }
     }
     // 第 3 步：刪。
@@ -326,6 +335,20 @@ enum Kept {
     Fine(Vec<String>),
     Retry(Step),
     Stuck(String),
+}
+
+/// `refs/foreman/base` 不在時，是不是其實開過分支：開分支那格做完的記號在，或本機分支、HEAD 上有主分支沒有的提交。
+/// 都沒有的是計畫階段就放棄的，沒有東西要留。數不出來當成開過。拿掉 tests/drop_tidy.rs 會紅。
+fn lost_base(ws: &OrderWorkspace) -> Result<bool, String> {
+    let control = &ws.control;
+    if read_ref(control, REF_BRANCH_DONE)?.is_some() {
+        return Ok(true);
+    }
+    let main = format!("refs/remotes/origin/{}", ws.project.branch);
+    let own = Git::local(control)
+        .args(["rev-list", "-n", "1", "HEAD", "--branches", "--not", &main])
+        .output()?;
+    Ok(own.code != 0 || !own.stdout.is_empty())
 }
 
 /// 第 2 步：存沒取回的、推沒推的（見檔頭）。

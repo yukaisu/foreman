@@ -476,6 +476,9 @@ fn a_work_folder_turned_into_a_link_stops_the_job_before_a_worker_starts() {
         assert!(own.exists(), "{name}：刪到捷徑指去的地方");
         assert!(!own.with_file_name("lessons.md").exists(), "{name}");
         assert!(!r.root.join("nowhere").exists(), "{name}");
+        // 放教訓檔那支自己也擋：派工前那道之後才被換掉的，走到這裡一樣不刪、不寫。
+        assert!(foreman::worker::lessons::give(&r.work(), Some(TEXT)).is_err());
+        assert!(own.exists(), "{name}：放教訓檔時刪到捷徑指去的地方");
     }
 
     let mut r = rig("stuck-moved-disk", Some(&file), |_| {});

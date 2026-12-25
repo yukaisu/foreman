@@ -418,10 +418,13 @@ pub fn own_dir(ai: &Path) -> Result<(), String> {
     Err(format!("AI 的資料夾 {} 變成捷徑了{to}", ai.display()))
 }
 
-/// `own_dir` 回錯、工作停下時給人看的整句：什麼都沒動、之後怎麼做。
-pub fn linked_note(why: &str) -> String {
+/// 派工前、起 AI 前就停下的（`linked_note` 的 `skipped`）。
+pub const NO_AI: &str = "沒有清、沒有叫 AI";
+
+/// `own_dir` 回錯、工作停下時給人看的整句：哪些事沒做（`skipped`）、之後怎麼做。
+pub fn linked_note(why: &str, skipped: &str) -> String {
     format!(
-        "{why}，沒有清、沒有叫 AI。\n把這個捷徑刪掉、把原本的資料夾搬回來，再按重試。找不到原本的就不要按重試：\
+        "{why}，{skipped}。\n把這個捷徑刪掉、把原本的資料夾搬回來，再按重試。找不到原本的就不要按重試：\
          只刪捷徑，再按放棄（程式已經合併的沒有放棄，按跳過那顆）。"
     )
 }
@@ -432,7 +435,7 @@ pub fn linked_note(why: &str) -> String {
 /// （跳過 `.git` 與被忽略的資料夾）；其餘的路徑列成清單送 `add -A`，不用排除的寫法。
 pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
     // 存、還原、放棄收尾都從這裡開始：資料夾本身是捷徑的話，git 看的、清的都是別處。
-    own_dir(ai).map_err(|why| linked_note(&why))?;
+    own_dir(ai).map_err(|why| linked_note(&why, "沒有清、沒有動裡面的檔"))?;
     ensure_excluded(&git_dir(control))?;
     over(control, ai).args(["read-tree", from]).run()?;
     // 結束碼 1 是「有檔要更新」，正常。

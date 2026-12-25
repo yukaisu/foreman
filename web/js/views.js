@@ -859,7 +859,7 @@ export function dropNotes(job, ctx) {
     } else if (job.pr?.state === 'merged' && !unmerged) out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
     else out.push('放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。');
   }
-  if (unmerged) out.push('這件的 PR 還開著的話，放棄會關掉它；改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。');
+  if (unmerged) out.push('這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。');
   else if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
     out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${mergedOutside(job, merging)}`);
   } else if (mergedOutside(job, merging)) out.push(mergedOutside(job, merging));

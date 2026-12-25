@@ -1127,7 +1127,8 @@ impl<V: Services> Watcher<V> {
             write_owner(root, job, created_at)?;
         }
         // 是捷徑就停下等你：AI 格子與程式格子都從這裡過。指去的地方不在時，下面那行會回錯、每輪再試，沒有卡。
-        workspace::own_dir(&work).map_err(|why| NoOrder::Stop(workspace::linked_note(&why)))?;
+        workspace::own_dir(&work)
+            .map_err(|why| NoOrder::Stop(workspace::linked_note(&why, workspace::NO_AI)))?;
         std::fs::create_dir_all(&work)
             .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
         Ok(work)

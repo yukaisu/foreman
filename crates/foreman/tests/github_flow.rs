@@ -2306,6 +2306,18 @@ fn cleanup_deletes_only_what_github_says_is_merged() {
         r.approve(job);
         let status = r.until_it_stops(job);
         let there = r.site.ai(job).exists() && r.site.control(job).exists();
+        // 問不到 GitHub 時 2 分鐘就停，不照那四格等半小時。
+        let limits: Vec<Option<u64>> = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db))
+            .unwrap()
+            .filter_map(|d| {
+                program_message::read_order(&d.unwrap().path())
+                    .ok()
+                    .flatten()
+            })
+            .filter(|o| o.action == "cleanup")
+            .map(|o| o.workspace.unwrap().github.unwrap().errors_ms)
+            .collect();
+        assert_eq!(limits, [Some(120_000)], "{name}");
         if real {
             assert_eq!(status, Status::Done, "{name}");
             assert!(!there && r.site.remote_branch(&b).is_none(), "{name}");
@@ -2353,5 +2365,26 @@ fn cleanup_stops_when_the_remote_is_not_on_github() {
         "{reason}"
     );
     assert!(r.site.ai(job).exists() && r.site.control(job).exists());
+    assert!(r.site.remote_branch(&b).is_some());
+}
+
+/// 沒有遠端的專案沒有 GitHub 可問：紀錄寫什麼都不問，照推上去了沒收尾；GitHub 上的分支不是這裡管的，不刪。
+#[test]
+fn cleanup_of_a_project_without_a_remote_never_asks_github() {
+    let mut r = Rig::new("ghf-clean-local");
+    let job = r.open_with(with_cleanup(true));
+    r.until_gate(job, "approve-merge");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    let b = r.site.hub_state().prs[0].head_ref.clone();
+    r.site.hub_set(|st| {
+        st.prs[0].state = "OPEN".to_string();
+        st.prs[0].merged_head = None;
+    });
+    let mut project = r.site.project();
+    project.remote = None;
+    r.h.set_project(project, By::Program).unwrap();
+    r.approve(job);
+    assert_eq!(r.until_it_stops(job), Status::Done);
     assert!(r.site.remote_branch(&b).is_some());
 }

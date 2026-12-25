@@ -1741,7 +1741,8 @@ fn before_ai(dir: &Path, root: &Path, order: &mut Order) -> Result<(), String> {
     let Some(work) = order.ai.cwd.clone() else {
         return Ok(());
     };
-    crate::workspace::own_dir(&work).map_err(|why| crate::workspace::linked_note(&why))?;
+    crate::workspace::own_dir(&work)
+        .map_err(|why| crate::workspace::linked_note(&why, crate::workspace::NO_AI))?;
     if order.staging.is_some()
         && let Err(why) = clear_to_user(root, order, &work)
     {

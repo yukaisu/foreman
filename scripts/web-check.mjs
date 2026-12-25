@@ -1330,7 +1330,7 @@ async function checkThrough(browser, base, out) {
   const bad = [];
   const consoleErrors = [];
   const { jobs: stored } = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'from-store.json'), 'utf8')).snapshot;
-  const on = stored.find((j) => j.title === '登入頁多一顆記住我');
+  const going = stored.find((j) => j.title === '登入頁多一顆記住我');
   for (const width of WIDTHS) {
     const say = (s) => bad.push(`〔做到好〕寬 ${width}：${s}`);
     const { page, consoleErrors: errs } = await openPage(browser, width, `${base}?f=normal`);
@@ -1341,8 +1341,8 @@ async function checkThrough(browser, base, out) {
     // 小修那件按完還停在原地：回同一件、只換 through（假後端固定的回應只有還沒開始那件，按完會換到別組）。
     await page.route('**/api/press*', async (route) => {
       const body = route.request().postDataJSON();
-      if (body?.button === 'B26' && body.job === on?.id) {
-        const job = { ...on, version: body.version + 1, through: null };
+      if (body?.button === 'B26' && body.job === going?.id) {
+        const job = { ...going, version: body.version + 1, through: null };
         return route.fulfill({ json: { format: 4, ok: true, job } });
       }
       if (body?.button !== 'B83' || body.job !== 470) return route.fallback();
@@ -1447,8 +1447,8 @@ async function checkThrough(browser, base, out) {
     }
     // 開著、停在合併的那件按〔退回去修〕：回覆要說做到好停了。
     await page.goto(`${base}?f=from-store`, { waitUntil: 'load' });
-    if (!on) say('from-store 找不到「登入頁多一顆記住我」，重產情境了嗎');
-    else if (!(await waitReady(page)) || !(await openJob(page, on.id))) say(`from-store ${on.id} 的面板沒打開`);
+    if (!going) say('from-store 找不到「登入頁多一顆記住我」，重產情境了嗎');
+    else if (!(await waitReady(page)) || !(await openJob(page, going.id))) say(`from-store ${going.id} 的面板沒打開`);
     else {
       const back = '#panel .pf button[data-button="B26"]';
       await page.click(back);
@@ -2388,7 +2388,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const sent = [];
     page.on('request', (q) => { if (q.method() === 'POST' && q.url().includes('/api/press')) sent.push(q.postDataJSON()); });
     for (const [doubt, has, hasNot, says] of [
-      ['not_merged', 'B23', 'B82', ['GitHub 上還沒合併', '分支和資料夾都沒有刪', '要合就在那裡合併，再按重試；不要了就按放棄', '放棄會關掉它；改動留在 GitHub 的分支上', '一起記成不用做']],
+      ['not_merged', 'B23', 'B82', ['GitHub 上還沒合併', '分支和資料夾都沒有刪', '要合就在那裡合併，再按重試；不要了就按放棄', '認不準是不是這件的就不動，請自己到 GitHub 看', '一起記成不用做']],
       ['unseen', 'B82', 'B23', ['問不到 GitHub 合併了沒', 'gh auth login', '分支和資料夾都沒有刪', '先不清']],
     ]) {
       const job = jobs.find((j) => j.you?.detail?.merge_doubt === doubt);

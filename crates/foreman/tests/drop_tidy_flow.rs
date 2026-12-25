@@ -833,3 +833,16 @@ fn a_record_that_says_merged_still_gets_a_tidy_worker() {
         assert_eq!(r.starts().len(), starts, "{state}");
     }
 }
+
+/// 兩份都不在、AI 那份的位置只剩一個指到不在的地方的捷徑：還有東西要收，照樣派。
+#[test]
+fn a_dangling_link_left_behind_still_gets_a_tidy_worker() {
+    let mut r = rig("dangling");
+    let job = r.open();
+    let ai = r.places().ai(job);
+    std::fs::create_dir_all(ai.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(ai.with_file_name("nowhere"), &ai).unwrap();
+    r.drop_it(job);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+}

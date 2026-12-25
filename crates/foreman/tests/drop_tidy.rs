@@ -12,7 +12,9 @@ mod workspace_common;
 
 use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
 use foreman::engine::program::workspace::{ci, tidy};
-use foreman::workspace::{REF_AI_TREE, REF_MERGING, renew_ai, set_ref, snapshot, tree_of};
+use foreman::workspace::{
+    REF_AI_TREE, REF_BRANCH_DONE, REF_MERGING, renew_ai, set_ref, snapshot, tree_of,
+};
 use foreman_core::table::Value;
 use std::path::Path;
 use workspace_common::{Site, assert_passed, now_ms, pr_of, sh_git, site};
@@ -883,6 +885,53 @@ fn a_record_that_says_merged_is_asked_again_before_anything_is_dropped() {
     assert_eq!(got.state, "done", "{got:?}");
     let tip = s.remote_branch(BRANCH).unwrap();
     assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
+
+    // 同上，改動已經取回成提交、紀錄寫合的就是那一版：一樣照推，不能當成已經在主分支。
+    let s = site("tidy-claimed-nowhere-saved");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = record(&opened_pr(&s), 1, "merged");
+    ai_writes(&s, "late.txt", "取回了還沒推的\n");
+    assert_passed(s.act(1, 6, "collect-changes"));
+    let mut o = order(&s, 10, Some(&pr));
+    let ws = o.workspace.as_mut().unwrap();
+    ws.github = None;
+    ws.pr.as_mut().unwrap().head = head(&s);
+    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "done", "{got:?}");
+    let tip = s.remote_branch(BRANCH).unwrap();
+    assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
+}
+
+/// 紀錄的號碼是別人的、自己那張已經合併，AI 那份還有沒取回的：存成提交之後才被砍，重來照樣認得出自己那張合併過
+/// （比的是存之前的那一版，不是多存了一顆的 HEAD）。
+#[test]
+fn killed_after_saving_the_merged_pr_is_still_recognised() {
+    let mut saved = 0;
+    for k in 1.. {
+        let s = site(&format!("tidy-number-saved-{k}"));
+        let h = s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        really_merged(&s, &pr, &h);
+        someone_elses(&s);
+        ai_writes(&s, "late.txt", "還沒取回的\n");
+        let row = record(&pr, 77, "open");
+        let mut n = 0;
+        let first = tidy::run(&order(&s, 10, Some(&row)), &mut |_| {
+            n += 1;
+            if n == k { Err("砍".into()) } else { Ok(()) }
+        });
+        if first.is_ok() {
+            break;
+        }
+        // 控制程式那份刪掉之後才被砍的，沒有分支名可以找，不在這支看。
+        if !s.control(1).exists() {
+            continue;
+        }
+        saved += usize::from(head(&s) != h);
+        let got = run(&s, 11, Some(&row));
+        assert_eq!(got.pr.as_deref(), Some("merged"), "第 {k} 步：{got:?}");
+    }
+    assert!(saved > 0, "沒有一次砍在存好之後");
 }
 
 #[test]
@@ -1071,4 +1120,66 @@ fn a_folder_turned_into_a_link_is_left_alone_until_the_link_is_removed() {
         assert_eq!(state_of(&s, pr.number), "CLOSED", "{case}");
         assert!(gone(&s) && away.join("mine.txt").exists(), "{case}");
     }
+}
+
+/// 「從哪一版開的分支」那個記號不見：看得出開過分支的不能當成沒開過、直接刪，資料夾留著等人看。沒開過的照舊刪。
+#[test]
+fn a_lost_starting_point_never_deletes_unpushed_work() {
+    for case in ["marker", "commits", "detached"] {
+        let s = site(&format!("tidy-lost-base-{case}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        let pushed = s.remote_branch(BRANCH);
+        ai_writes(&s, "late.txt", "取回了還沒推的\n");
+        assert_passed(s.act(1, 6, "collect-changes"));
+        let c = s.control(1);
+        sh_git(&c, &["update-ref", "-d", "refs/foreman/base"]);
+        if case != "marker" {
+            sh_git(&c, &["update-ref", "-d", REF_BRANCH_DONE]);
+        }
+        if case == "detached" {
+            sh_git(&c, &["checkout", "-q", "--detach", "origin/main"]);
+        }
+        let got = run(&s, 10, Some(&record(&pr, pr.number, "merged")));
+        assert_eq!(got.state, "stuck", "{case}：{got:?}");
+        assert!(got.detail.contains("記號不見了"), "{case}：{got:?}");
+        assert!(s.ai(1).exists() && c.exists(), "{case}");
+        assert_eq!(s.remote_branch(BRANCH), pushed, "{case}");
+        // 讀得到自己的分支名就關掉；讀不到又跟紀錄不合的不關，要說得出來。
+        let (end, says) = if case == "detached" {
+            ("OPEN", "請自己到 GitHub 關")
+        } else {
+            ("CLOSED", "已關掉 PR #1")
+        };
+        assert_eq!(state_of(&s, pr.number), end, "{case}");
+        assert!(got.detail.contains(says), "{case}：{got:?}");
+    }
+}
+
+/// 紀錄的那張關掉了、同一條分支另開的一張才合併：算合併過，分支不推回去。
+#[test]
+fn a_branch_merged_through_a_later_pr_is_not_pushed_back() {
+    let s = site("tidy-reopened");
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    s.hub_set(|st| {
+        let mut p = st.prs[0].clone();
+        p.number = 2;
+        p.state = "MERGED".to_string();
+        p.merged_head = Some(h.clone());
+        st.prs[0].state = "CLOSED".to_string();
+        st.prs.push(p);
+    });
+    sh_git(
+        &s.remote,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(
+        (got.state.as_str(), got.pr.as_deref()),
+        ("done", Some("merged")),
+        "{got:?}"
+    );
+    assert_eq!(s.remote_branch(BRANCH), None, "{got:?}");
+    assert!(gone(&s));
 }

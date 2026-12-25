@@ -501,7 +501,19 @@ fn github_that_keeps_failing_stops_the_cleanup_and_a_retry_goes_through() {
     let head = s.push(1);
     s.hub_pr(1, &b, Some(&head));
     s.hub_set(|st| st.faults.fail_next = 1_000);
-    let why = kept(&s, ask(&s, 10, Some(1), true), UNSEEN, "down");
+    // 「重試中」那個檔不寫：畫面只認得 GitHub 那四格的動作名。
+    let mut order = asking(&s, 10, Some(1), true);
+    let dir = s.dir.join("run-10");
+    std::fs::create_dir_all(&dir).unwrap();
+    order.dir = Some(dir.clone());
+    let mut noted = false;
+    let got = act_with(&order, &mut |_| {
+        noted |= !names(&dir).is_empty();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!noted, "寫了「重試中」那個檔");
+    let why = kept(&s, got, UNSEEN, "down");
     assert!(why.contains("GitHub 一直回錯"), "{why}");
     assert_eq!(s.remote_branch(&b), Some(head));
     s.hub_set(|st| st.faults.fail_next = 0);
@@ -631,6 +643,25 @@ fn a_control_copy_off_its_branch_or_without_its_starting_point_is_kept() {
         }
     }
 
+    // 切在自己開的別條分支上：那條的名字不能拿來找 PR，一樣停下叫人切回。
+    let s = site("clean-off-other");
+    implemented(&s);
+    let b = branch_of(&s);
+    let head = s.push(1);
+    s.hub_pr(1, &b, Some(&head));
+    s.hub_pr(77, "someone/else", None);
+    sh_git(&s.control(1), &["checkout", "-q", "-b", "other"]);
+    let back = "切回 foreman/ 開頭的那條分支，再按重試";
+    // 後一列的號碼還是別人的：這份明明在，不能說它不見了。
+    for (run, number) in [(10, 1), (11, 77)] {
+        let why = kept(&s, ask(&s, run, Some(number), true), UNSEEN, "other");
+        assert!(
+            why.contains(back) && why.contains("沒有切在工作分支上"),
+            "{why}"
+        );
+    }
+    assert_eq!(s.remote_branch(&b), Some(head));
+
     // 「從哪一版開的分支」那個記號不見：數不出有沒有沒推的，不能當成沒開過分支、直接刪。
     let s = site("clean-no-base");
     implemented(&s);
@@ -667,6 +698,11 @@ fn an_order_that_cannot_ask_github_does_not_trust_the_record() {
         &s.control(1),
         &["commit", "-q", "--allow-empty", "-m", "多一顆"],
     );
+    // 紀錄連合的那一版都寫成現在這一版，也不算。
+    local.workspace.as_mut().unwrap().pr.as_mut().unwrap().head =
+        sh_git(&s.control(1), &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
     let why = broken(act_with(&local, &mut |_| Ok(())).unwrap());
     assert!(why.contains("還有 1 個提交不在你的 repo 裡"), "{why}");
     assert!(s.ai(1).exists() && s.control(1).exists());

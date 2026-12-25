@@ -61,7 +61,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 "控制程式那份（{}）裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的",
                 control.display()
             ),
-            "再試也一樣；要留的先自己拿出來，再按〔先不清〕，資料夾與分支都留著",
+            "再試也一樣；要留的先自己拿出來，再按〔先不清〕，資料夾與分支都留著（沒有這顆就按〔放棄〕）",
         )));
     }
     if let Some(base) = base {
@@ -354,7 +354,7 @@ fn ask(
                 "控制程式那份（{}）不見了，對不出哪張 PR 是這件的（{record}）",
                 ws.control.display()
             ),
-            "再試也一樣；到 GitHub 看這件的 PR，確定合併了就按〔先不清〕",
+            "再試也一樣；到 GitHub 看這件的 PR：沒合併的，要合就在那裡合併、不要了就在那裡關掉。處理好再按〔先不清〕（沒有這顆就按〔放棄〕）",
         )));
     }
     let (why, then) = not_merged(number, seen.as_ref(), mine, claimed, main);
@@ -373,7 +373,8 @@ fn not_merged(
 ) -> (String, String) {
     let n = number.unwrap_or_default();
     let look = |how: &str| format!("到 GitHub 看這張 PR：{how}，再按重試；不要了就按放棄");
-    let anew = "按放棄、另開一件；還沒推的改動會推到這件的分支，找得回來".to_string();
+    let anew = "按放棄、另開一件；還沒推的改動會推到這件的分支，推不了就留在資料夾裡，找得回來"
+        .to_string();
     let record = if claimed {
         format!("紀錄寫 PR #{n} 已經合併，GitHub 上卻")
     } else {
