@@ -5,6 +5,8 @@
 //! 撞到遠端已有的（重建過資料檔、編號重來）就接 `-2`、`-3`。名字以控制程式那份現在切在哪條為準，不另外存：
 //! 切到分支之後、記 `base` 之前被砍，重來時沿用現在這條。
 //!
+//! 分支開過、`base` 卻不見（`open.rs` 的 `lost_base`）：停下，不從頭開；附一行補回來的指令，記號清不掉時改寫要先處理哪個位置。
+//!
 //! 分支開過了（`base` 在）：
 //! - 第一次開分支還沒做完（`refs/foreman/branch-done` 不在：記完 `base`、換新 AI 那份之前被砍）：換新、不留舊的
 //!   （計畫階段的草稿本來就要丟）。
@@ -16,13 +18,13 @@
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
-use super::open::fetch_main;
+use super::open::{base_gone, fetch_main, lost_base};
 use super::{broken, need, rerun_mark};
 use crate::store::{JobId, Millis};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    REF_AI_HEAD, REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, read_ref,
-    renew_ai, set_ref,
+    REF_AI_HEAD, REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, main_ref,
+    read_ref, renew_ai, set_ref,
 };
 use std::collections::BTreeMap;
 
@@ -55,6 +57,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
         return Ok(passed());
     }
+    if lost_base(control)? {
+        return Ok(broken(base_gone(control, &p.branch)));
+    }
     fetch_main(control, &p.branch)?;
     mark("branch:fetched")?;
     let name = match branch(control)?.filter(|b| b.starts_with(PREFIX)) {
@@ -63,7 +68,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     Git::local(control)
         .args(["checkout", "-q", "-f", "-B", &name])
-        .arg(format!("origin/{}", p.branch))
+        .arg(main_ref(&p.branch))
         .run()?;
     mark("branch:checked-out")?;
     set_ref(control, REF_BASE, &head(control)?)?;

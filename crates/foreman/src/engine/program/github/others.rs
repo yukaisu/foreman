@@ -14,7 +14,7 @@ use super::{Step, have, is_ancestor};
 use crate::outbound::diff;
 use crate::store::OtherCommit;
 use crate::workspace::git::Git;
-use crate::workspace::{REF_BASE, head};
+use crate::workspace::{head, main_ref};
 use std::path::Path;
 
 /// 標題最多留幾個字：卡片上一個提交一兩行放得下，提交說明第一段寫成一大篇的也不會把資料檔與畫面撐大。
@@ -34,11 +34,8 @@ pub(crate) fn list(
             out.push(c.clone());
         }
     }
-    let not = [
-        "HEAD".to_string(),
-        format!("refs/remotes/origin/{main}"),
-        REF_BASE.to_string(),
-    ];
+    // 不扣 `REF_BASE`，理由見 `outbound/diff.rs` 檔頭的範圍。
+    let not = ["HEAD".to_string(), main_ref(main)];
     for sha in diff::commits(control, at, &not)?.into_iter().rev() {
         if !out.iter().any(|c| c.sha == sha) {
             let title = title(control, &sha)?;
@@ -56,7 +53,7 @@ pub(crate) fn fetch_then_list(
     before: &[OtherCommit],
 ) -> Result<Vec<OtherCommit>, Step> {
     if !in_ours(control, at).map_err(Step::Flaky)? {
-        fetch_main(control, main).map_err(Step::Flaky)?;
+        fetch_main(control, main)?;
     }
     list(control, main, at, before).map_err(Step::Flaky)
 }

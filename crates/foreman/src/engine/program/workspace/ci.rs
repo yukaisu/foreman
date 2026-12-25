@@ -3,14 +3,14 @@
 //!
 //! 用的地方：取回算指紋與內容（`collect.rs`）；推的那支推之前比指紋（`outbound::push`）；放棄時不推沒推過的（`tidy.rs`）。
 //!
-//! 起點一律是跟主分支分岔的那一顆（`origin/<主分支>...HEAD`，同 `changed_paths`）：別人合進主分支、之後併進來的不算這件改的。
+//! 起點一律是跟主分支分岔的那一顆（`<main_ref>...HEAD`，同 `changed_paths`）：別人合進主分支、之後併進來的不算這件改的。
 //! 例外是同一個檔主分支也改了別段、併進來：合起來那版的內容編號變了，會再問一次，卡上那個檔標 `main_too`。
 
 use super::CI_DIR;
 use crate::cmd_job::text::plain;
 use crate::store::said::TextRow;
 use crate::workspace::git::Git;
-use crate::workspace::{REF_BASE, REF_MERGING, changed_paths, lossy, read_ref};
+use crate::workspace::{REF_BASE, REF_MERGING, changed_paths, lossy, main_ref, read_ref};
 use foreman_core::said::CI_FILES;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -90,7 +90,7 @@ struct Raw {
 }
 
 fn range(main: &str) -> String {
-    format!("origin/{main}...HEAD")
+    format!("{}...HEAD", main_ref(main))
 }
 
 fn raw(control: &Path, main: &str) -> Result<Vec<Raw>, String> {
@@ -198,7 +198,7 @@ fn main_changed(control: &Path, main: &str) -> Result<Vec<Vec<u8>>, String> {
     };
     let out = Git::local(control)
         .args(["diff", "--name-only", "-z", "--no-renames", &base])
-        .arg(format!("origin/{main}"))
+        .arg(main_ref(main))
         .args(["--", CI_DIR])
         .run()?;
     Ok(out.nul_split())

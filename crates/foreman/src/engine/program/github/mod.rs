@@ -34,6 +34,7 @@ use super::message::{
     OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome, RetryNote, clear_retry,
     write_retry,
 };
+use super::workspace::open::NoMain;
 use crate::github::gh::{Gh, GhOut, Mode, NOT_INSTALLED, NOT_LOGGED_IN};
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
@@ -284,6 +285,16 @@ pub(crate) enum Step {
 impl Step {
     pub(crate) fn done(o: ProgramOutcome) -> Step {
         Step::Done(Box::new(o))
+    }
+}
+
+/// 抓主分支沒做成：抓不到就重試；記號整理不了、起點對不回來再試一樣，直接停。
+impl From<NoMain> for Step {
+    fn from(e: NoMain) -> Step {
+        match e {
+            NoMain::Fetch(why) => Step::Flaky(why),
+            NoMain::Settle(why) => Step::done(broken(why)),
+        }
     }
 }
 

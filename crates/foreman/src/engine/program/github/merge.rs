@@ -59,7 +59,7 @@ use super::super::message::{
     CheckFacts, CheckPlace, LocalPass, PrSaid, ProgramOrder, ProgramOutcome, clear_retry,
 };
 use super::super::run_checks::{self, Full};
-use super::super::workspace::open::fetch_main;
+use super::super::workspace::open::{fetch_main, fetch_main_and_settle};
 use super::super::workspace::rerun_mark::{self, not_on_work_branch, put_branch_back};
 use super::super::{BackgroundDone, Watched};
 use super::local_pass::Stand;
@@ -146,8 +146,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let mut again = false;
     let outcome = retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
-        if let Err(e) = fetch_main(control, &main) {
-            return Ok(Step::Flaky(e));
+        // 起點也在這裡校正：上次重跑檢查被砍、GitHub 又自己綠了的，這裡不會再跑檢查，不校正的話合完要交接才停。
+        if let Err(e) = fetch_main_and_settle(control, &main) {
+            return Ok(e.into());
         }
         let v = match gh_json(ctx.gh.call(
             &[
