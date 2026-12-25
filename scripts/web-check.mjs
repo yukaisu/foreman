@@ -1125,12 +1125,13 @@ async function checkListPresses(browser, url) {
 // 按到一半剛好收到新資料（checkHeld）：按住時不重畫、放開後那一下照算；同意類的只送看到的那一版。
 // 「有變了」的通知、面板內容什麼時候回都由這裡決定；要算 0.6 秒的先把頁面的時鐘停住再往前撥，不受電腦快慢影響。
 const CHANGED_SAY = '沒送出：內容剛更新，請再看一次';
+// 一個瀏覽器裡同時開幾頁：同時 6 頁一輪約 4 秒，跟著整套一起跑也在 15 秒內。電腦換了、開始有頁等到逾時才調小。
 const HELD_AT_ONCE = 6;
 const footBtn = (code) => `#panel .pf [data-button="${code}"]`;
 const openBtn = (id) => `#board [data-job="${id}"] [data-button="B10"]`;
 
 async function openHeld(browser, base, { f = 'normal', width = WIDTHS[0], touch = false, expectNet = false } = {}) {
-  const st = { n: 0, jobs: [], down: false, sent: [], panelGate: null, homeGate: null };
+  const st = { n: 0, jobs: [], down: false, sent: [], panelBad: false, panelGate: null, homeGate: null };
   const got = await openPage(browser, width, `${base}?f=${f}`, {
     touch, expectNet,
     before: async (page) => {
@@ -1179,6 +1180,7 @@ async function openHeld(browser, base, { f = 'normal', width = WIDTHS[0], touch 
       await page.route('**/api/press*', (r) => (r.request().postDataJSON().action === 'job_seen' ? r.fulfill({ json: { format: 4, ok: false, error: 'refused', reason: 'not_now' } }) : r.fallback()));
       await page.route('**/api/panel?*', async (r) => {
         await st.panelGate;
+        if (st.panelBad) return r.fulfill({ json: { format: 4, ok: false, error: 'server', raw: '壞了' } });
         await r.continue();
       });
     },
@@ -1219,8 +1221,10 @@ async function openHeld(browser, base, { f = 'normal', width = WIDTHS[0], touch 
     // 壓住一種回應，回放行的那一下。
     gate: (key) => {
       let free;
-      st[key] = new Promise((ok) => { free = ok; });
-      return () => { st[key] = null; free(); };
+      const mine = new Promise((ok) => { free = ok; });
+      st[key] = mine;
+      // 只放行自己壓住的：後來又壓了一道的不動它。
+      return () => { if (st[key] === mine) st[key] = null; free(); };
     },
     panels: () => page.evaluate(() => window.__got.panels),
     panelsTo: (n) => page.waitForFunction((x) => window.__got.panels >= x, n),
@@ -1376,19 +1380,34 @@ async function checkHeld(browser, base, out) {
       same(no, await panel(), want, '補畫之後的面板');
     });
   }
-  // 送意見成功後畫面自己切到「對話」。
-  add('按住〔關閉〕時意見送出去了', async ({ page, t }, no) => {
-    await t.open(414, 'B18');
-    const free = await t.late('mockup_comment');
-    await page.fill('#panel .pf textarea', '改一下');
-    await page.click(footBtn('B18'));
-    await t.hold('#panel .ph .close');
-    await free();
-    const tab = await page.textContent('#panel [role="tab"].on');
-    if (tab !== '摘要') no(`按著時就切到「${tab}」`);
-    await page.mouse.up();
-    if (!(await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 3000 }).then(() => true, () => false))) no('放開後面板沒關');
-  });
+  // 送意見成功後畫面自己切到「對話」：按〔關閉〕的照樣關；按了又拖開的，放開後從對話的最上面開始。
+  for (const [what, sel, drag] of [['按住〔關閉〕', '#panel .ph .close', false], ['按住〔看摘要〕又拖開', openBtn(412), true]]) {
+    add(`${what}時意見送出去了`, async ({ page, t }, no) => {
+      await t.open(414, 'B18');
+      const free = await t.late('mockup_comment');
+      await page.fill('#panel .pf textarea', '改一下');
+      await page.click(footBtn('B18'));
+      if (drag) {
+        // 內容框壓矮，兩個分頁都捲得動。
+        await page.evaluate(() => {
+          const css = new CSSStyleSheet();
+          css.replaceSync('#panel .pb{height:60px!important;flex:none!important;overflow:auto!important}');
+          document.adoptedStyleSheets = [css];
+          document.querySelector('#panel .pb').scrollTop = 50;
+        });
+      }
+      await t.hold(sel);
+      await free();
+      const tab = () => page.textContent('#panel [role="tab"].on');
+      if ((await tab()) !== '摘要') no(`按著時就切到「${await tab()}」`);
+      if (drag) await page.mouse.move(5, 5);
+      await page.mouse.up();
+      if (drag) {
+        await page.waitForFunction(() => document.querySelector('#panel [role="tab"].on')?.textContent === '對話', null, { timeout: 3000 }).catch(() => no('放開後沒切到「對話」'));
+        same(no, await page.$eval('#panel .pb', (e) => e.scrollTop), 0, '捲動位置');
+      } else if (!(await page.waitForFunction(() => document.getElementById('panel').hidden, null, { timeout: 3000 }).then(() => true, () => false))) no('放開後面板沒關');
+    });
+  }
 
   // 要按兩下的〔核准〕。
   const B14 = footBtn('B14');
@@ -1494,6 +1513,24 @@ async function checkHeld(browser, base, out) {
       await refused(t, no, '內容一到就按', sel);
     });
   }
+  // 第一次打開、內容還在路上就換版：先畫上來的是舊的那版，新的到了一樣是剛換上來。
+  for (const [code, id] of [['B57', 470], ['B17', 414]]) {
+    const sel = footBtn(code);
+    add(`${code === 'B57' ? '〔方向對〕' : '〔示意圖可以〕'}第一次打開途中換版、新內容一到就按`, async ({ page, t }, no) => {
+      await t.freeze();
+      const n = await t.panels();
+      const free1 = t.gate('panelGate');
+      await page.click(openBtn(id));
+      await t.turn();
+      const free2 = t.gate('panelGate');
+      free1();
+      await t.panelsTo(n + 1);
+      await t.pass(5000);
+      free2();
+      await page.click(sel);
+      await refused(t, no, '新內容一到就按', sel);
+    });
+  }
   // 同時欠整頁與面板兩筆、新內容又晚到：補畫會連著畫兩次，舊內容不能當成新版。
   add('按住〔關閉〕時兩種重畫都欠著，內容晚到馬上按〔方向對〕', async ({ page, t }, no) => {
     const sel = footBtn('B57');
@@ -1523,13 +1560,11 @@ async function checkHeld(browser, base, out) {
     ['「收尾」的〔合併〕', 'wrap-up', null, '#wrap [data-job="611"] [data-button="B24"]', '#wrap [data-job="611"]'],
     ['總表〔做到好〕', 'normal', null, '#board [data-job="414"] [data-button="B83"]', '#board [data-job="414"]'],
     ['〔檢查過了就自己合〕', 'trouble', 458, '#panel .pf input[data-button="B25"]', '#panel .pf', '#panel button.confirm[data-button="B25"]'],
-    ['內容還沒到的〔併回 main〕', 'normal', 433, footBtn('B51')],
   ];
   for (const [what, f, id, sel, where, red = sel] of others) {
     add(`${what}剛換上來就按第一下`, async ({ page, t, st }, no) => {
       if (id) await t.open(id, sel.match(/"(B\d+)"/)[1]);
       await t.freeze();
-      const free = what.startsWith('內容還沒到') ? t.gate('panelGate') : () => {};
       await t.turn();
       await page.click(sel);
       same(no, st.sent, [], '送出');
@@ -1540,7 +1575,47 @@ async function checkHeld(browser, base, out) {
       await page.click(sel);
       if (!(await armed())) no('隔 0.7 秒再按，沒變成等第二下');
       same(no, st.sent, [], '隔 0.7 秒按第一下，送出');
+    }, { f });
+  }
+  // 總表與「收尾」列上的：兩下之間換版，不必再按就變回原字、寫那句。
+  for (const [what, f, , sel, where] of others.filter((x) => x[2] === null)) {
+    add(`${what}兩下之間換版`, async ({ page, t, st }, no) => {
+      await t.freeze();
+      await page.click(sel);
+      if (!(await t.label(sel)).startsWith('確定')) no('第一下沒變成等第二下');
+      await t.turn();
+      await refused(t, no, '什麼都不按，', sel, where);
+    }, { f });
+  }
+  // 換版後新內容晚到、抓不到：面板上還是上一版的字，要看過才同意的都按不動；內容一到就按也不算。
+  const olds = [
+    ['〔併回 main〕', 'normal', 433, footBtn('B51')],
+    ['〔檢查過了就自己合〕', 'trouble', 458, '#panel .pf input[data-button="B25"]', '#panel button.confirm[data-button="B25"]'],
+    ['〔讓它往下走〕', 'trouble', 452, footBtn('B73')],
+    ['〔照樣開始〕', 'trouble', 460, footBtn('B72')],
+    ['〔跳過〕', 'trouble', 467, footBtn('B82')],
+  ];
+  for (const [what, f, id, sel, red = sel] of olds) {
+    add(`${what}面板上還是上一版`, async ({ page, t, st }, no) => {
+      await t.open(id, sel.match(/"(B\d+)"/)[1]);
+      await t.freeze();
+      const n = await t.panels();
+      const free = t.gate('panelGate');
+      await t.turn();
+      await t.pass(5000); // 換版已經過很久
+      const can = () => page.evaluate((s) => document.querySelector(s)?.disabled === false, sel);
+      if (await can()) no('新內容還沒到就按得動');
       free();
+      await t.panelsTo(n + 1);
+      await page.click(sel);
+      if (!(await t.told())) no(`內容一到就按，沒寫「${CHANGED_SAY}」`);
+      if (await page.evaluate((s) => document.querySelector(s)?.textContent.startsWith('確定') ?? false, red)) no('內容一到就按，變成在等第二下');
+      st.panelBad = true;
+      await t.turn();
+      await t.panelsTo(n + 2);
+      if (await can()) no('抓不到新內容，照樣按得動');
+      if (!(await page.textContent('#panel .pf')).includes('拿不到這件的內容')) no('抓不到時沒寫為什麼按不動');
+      same(no, st.sent, [], '送出');
     }, { f });
   }
   // 退回不是同意：寫到一半換了一版照樣送得出去。

@@ -586,6 +586,14 @@ test('兩下之間換了一版：第一下當下作廢、寫一句，不用再�
   assert.equal(sent.length, 0);
 });
 
+test('第一下早就過了 3 秒才換版：不寫沒送出', async () => {
+  dropStale();
+  await press(approve());
+  clock += ARM_MS;
+  turnTo(8);
+  assert.equal(said(), undefined);
+});
+
 test('換版後看過再按兩下：送一次、帶新的版本號；按第一下時那句就收掉', async () => {
   redrawing();
   dropStale();

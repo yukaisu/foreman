@@ -14,6 +14,7 @@ import { later } from './hold.js';
 
 const $ = (id) => document.getElementById(id);
 let cur = null;
+let toTop = false; // 欠著的那次換了分頁：補畫時從最上面開始
 let opens = 0; // 打開過幾次：欠著的關面板，等到時又打開過就不關
 let onChange = () => {};
 
@@ -91,7 +92,8 @@ export function showTab(key) {
   cur.tab = key;
   cur.want = null;
   // 送出成功後也會自己切分頁，那時可能正按著別顆。
-  if (!later('panel', redrawPanel)) draw({ keepScroll: false });
+  toTop = later('panel', redrawPanel);
+  if (!toTop) draw({ keepScroll: false });
 }
 
 // 畫面重畫時呼叫：照 refresh 重組內容，分頁不變。
@@ -130,7 +132,8 @@ function draw({ keepScroll = true } = {}) {
   const el = $('panel');
   const active = document.activeElement;
   const focus = focusKey(active) ?? (!active || active === document.body ? lost : null);
-  const scroll = keepScroll ? el.querySelector('.pb')?.scrollTop ?? 0 : 0;
+  const scroll = keepScroll && !toTop ? el.querySelector('.pb')?.scrollTop ?? 0 : 0;
+  toTop = false;
   $('lay').classList.add('open');
   el.hidden = false;
   const crumbs = cur.crumbs ?? [];

@@ -143,7 +143,8 @@ export function dropStale() {
     if (j && was?.version !== j.version) turned.set(j.id, { version: j.version, at: was ? deps.now() : -Infinity });
   }
   if (!armed?.seen || armed.job === null || liveVersion(armed.job.id) === armed.job.version) return;
-  results.set(armed.scope, { code: armed.code, phase: 'bad', text: CHANGED_TEXT });
+  // 3 秒早就過了、只是還沒清掉的：不是在等第二下，不寫字。
+  if (deps.now() - armed.at < ARM_MS) results.set(armed.scope, { code: armed.code, phase: 'bad', text: CHANGED_TEXT });
   armed = null;
 }
 // 送出去還沒回的，照工作分。兩筆在路上重疊時，先讀好、後到的那份「這件的新樣子」可能是舊的，

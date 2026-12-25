@@ -9,8 +9,9 @@ const doc = new EventTarget();
 const win = new EventTarget();
 setupHold(doc, win);
 
-// 只認得程式裡寫的那串選擇器：真的 closest 由瀏覽器檢查守。
-const button = { closest: (sel) => (sel.split(', ').includes('button') ? button : null) };
+// 只比程式裡寫的那串選擇器有沒有這一種：真的 closest 由瀏覽器檢查守。
+const kind = (name) => ({ closest: (sel) => (sel.split(', ').includes(name) ? {} : null) });
+const button = kind('button');
 const plain = { closest: () => null };
 function fire(on, type, fields = {}) {
   const e = new Event(type);
@@ -80,11 +81,7 @@ test('放開後沒等到 click（拖到別處放開）：滿 300 毫秒補畫', 
 const endings = {
   手指被捲動取消: () => fire(doc, 'pointercancel'),
   切到別的視窗: () => fire(win, 'blur'),
-  切走分頁: () => {
-    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
-    fire(doc, 'visibilitychange');
-    delete doc.hidden;
-  },
+  切走分頁: () => fire(doc, 'visibilitychange'),
   滑鼠回來時已經沒按著: () => fire(doc, 'pointermove', { buttons: 0 }),
 };
 for (const [what, end] of Object.entries(endings)) {
@@ -177,6 +174,54 @@ test('click 剛處理完、還沒補畫就又按下：留到第二下處理完',
   click();
   mock.timers.tick(0);
   assert.deepEqual(drawn, ['all']);
+});
+
+test('按得下去的五種都算：按鈕、連結、摺疊標題、勾選框與它的字', () => {
+  for (const name of ['button', 'a[href]', 'summary', 'label', 'input[type="checkbox"]']) {
+    drawn = [];
+    down({ target: kind(name) });
+    redraw();
+    assert.deepEqual(drawn, [], name);
+    fire(win, 'blur');
+  }
+});
+
+test('不相干的動作不算放開：別的指標移動、放開後 click 前的滑鼠移動、放開別的鍵', () => {
+  down();
+  redraw();
+  fire(doc, 'pointermove', { pointerId: 2, buttons: 0 });
+  space('keyup');
+  mock.timers.tick(NO_CLICK_MS);
+  assert.deepEqual(drawn, [], '手指還按著');
+  up();
+  fire(doc, 'pointermove', { buttons: 0 });
+  assert.deepEqual(drawn, [], 'click 還沒到');
+  click();
+  mock.timers.tick(0);
+  assert.deepEqual(drawn, ['all']);
+
+  space('keydown');
+  redraw();
+  fire(doc, 'keyup', { key: 'a' });
+  mock.timers.tick(NO_CLICK_MS);
+  assert.deepEqual(drawn, ['all'], '空白鍵還按著');
+});
+
+test('上一次按的不影響下一次：10 秒重新算，補過的不再補', () => {
+  down();
+  redraw();
+  up();
+  click();
+  mock.timers.tick(LONGEST_MS - 1000);
+  assert.deepEqual(drawn, ['all']);
+  down();
+  redraw('panel');
+  mock.timers.tick(1000);
+  assert.deepEqual(drawn, ['all'], '上一次的 10 秒不算在這次頭上');
+  up();
+  click();
+  mock.timers.tick(0);
+  assert.deepEqual(drawn, ['all', 'panel']);
 });
 
 test('欠著的同一種只補一次，不同種各補一次，照先後', () => {

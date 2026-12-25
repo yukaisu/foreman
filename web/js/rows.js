@@ -115,14 +115,17 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: list[code] });
   if (state === null) return null;
   const me = meOf(job, code, list, { ...opts, variant: !opts.sure ? undefined : checked === true ? '取消勾' : '勾上', input: { on: checked !== true } });
-  const input = h('input', { type: 'checkbox', 'data-button': code, checked: checked === true, disabled: !state.can || isPending(me) });
+  // opts.wait：現在還不能勾上的原因（面板上還是上一版的字）；取消勾不擋。
+  const wait = state.can && checked !== true ? opts.wait ?? null : null;
+  if (wait) rs.whys.add(wait);
+  const input = h('input', { type: 'checkbox', 'data-button': code, checked: checked === true, disabled: !state.can || !!wait || isPending(me) });
   input.addEventListener('change', () => {
     input.checked = checked === true;
     press(me);
   });
   const el = h('label', { class: 'chk' }, input, label);
   if (noteWhy(rs, el, state)) input.title = el.title;
-  if (!opts.sure || !state.can || !isArmed(me)) return el;
+  if (!opts.sure || !state.can || wait || !isArmed(me)) return el;
   // data-option：跟勾選框分得開，重畫後焦點才找得回這一顆。
   return h('div', { class: 'r' }, el,
     h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, 'data-option': '勾上', on: { click: () => press(me), ...noHold } }, confirmLabel(me, '勾上')),
