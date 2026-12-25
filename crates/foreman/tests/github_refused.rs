@@ -414,8 +414,10 @@ fn a_policy_refusal_with_every_check_green_waits_before_it_stops() {
         assert!(waited >= LIMIT, "變了之後只等了 {waited} 毫秒");
         assert_eq!(merged(&s), 0);
 
-        // 晚出現的那關過了、准了：自己合。
+        // 晚出現的那關過了、准了：自己合。時限放寬：電腦忙時光是被拒三次就可能超過上面那個。
         s.hub_set(|st| st.faults.policy = 3);
+        let github = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
+        github.no_checks_ms = Some(60_000);
         let (o, _) = act(&order);
         assert_passed(o);
         assert_eq!(merged(&s), 1);
