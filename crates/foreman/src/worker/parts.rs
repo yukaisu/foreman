@@ -225,7 +225,7 @@ fn mockup_text(m: &OrderMockup, gives: &[String]) -> String {
     }
 }
 
-/// 使用者中途說過的話。`drawn`：題目有給示意圖，沒有就不提它。讀得到計畫的格子是大工作，小修講的是「要改什麼」。
+/// 使用者中途說過的話。`drawn`：題目有給示意圖，沒有就不提它。讀得到計畫的格子是一般工作，小修講的是「要改什麼」。
 /// 審程式那格填「沒達到」會一直退回重做，填「看不出來」一次就停下讓他改完成條件。
 fn push_mockup_talk(text: &mut String, talk: &[String], drawn: bool, order: &Order) {
     if talk.is_empty() {

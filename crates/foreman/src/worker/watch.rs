@@ -1290,7 +1290,7 @@ impl<V: Services> Watcher<V> {
         let mut mockup = self.latest_mockup(job)?;
         // 使用者中途說過的話，讀走的那個 AI 之外都收不到：寫計畫、審計畫、實作、審程式、交接都再列一次。拍圖的不給：它不改程式。
         // 示意圖那關是誰過的只給小修的實作與審程式：小修的「要改什麼」與完成條件在示意圖之前就鎖了，要知道兩邊不同時照哪個；
-        // 大工作的計畫寫在示意圖之後，「畫面照它做」那句不變。
+        // 一般工作的計畫寫在示意圖之後，「畫面照它做」那句不變。
         let mut mockup_talk = Vec::new();
         let hears = |g: &String| [REVIEW, PLAN, HANDOFF].contains(&g.as_str());
         if *keeps_changes || gives.iter().any(hears) {

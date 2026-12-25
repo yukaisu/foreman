@@ -482,7 +482,7 @@ fn ui_shots_what_you_said_while_drawing_stays_without_the_drawing() {
     assert!(!told("pr", serde_json::json!({"title": "t"})).contains("使用者中途說過的話"));
 }
 
-/// 使用者中途說過的話，每種格子各印哪幾句：讀得到計畫的是大工作，優先於的東西與多的一句照格子換；
+/// 使用者中途說過的話，每種格子各印哪幾句：讀得到計畫的是一般工作，優先於的東西與多的一句照格子換；
 /// 小修的實作與審程式一字不差（期望值抄改之前印的）。
 #[test]
 fn what_you_said_is_worded_for_each_step() {

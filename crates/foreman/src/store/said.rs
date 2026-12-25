@@ -4,9 +4,9 @@
 
 use super::apply::{json_error, sql_int};
 use super::read::Reader;
-use super::{HistoryRow, JobId, JobRow, Millis, StoreError};
+use super::{HistoryRow, JobId, JobRow, Millis, RunRow, StoreError};
 use crate::taipei::morning;
-use foreman_core::criteria::Judged;
+use foreman_core::criteria::{BLANK, Judged};
 use foreman_core::decide::{Note, Skip};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
@@ -313,8 +313,8 @@ impl Reader {
 
     /// 示意圖那關是不是使用者自己按過的，與他中途說過的話，照時間排。
     ///
-    /// 從使用者按〔開始〕（小修）或〔方向對〕（大工作）之後第一次進的那格算起（程式自動過的也算）；兩關都沒有的表，
-    /// 從第一次走到畫示意圖（或拍改完的畫面）那格、或核准計畫之後那格算起。那之前就被讀走的不算：已經寫進「要改什麼」或方向裡。
+    /// 從使用者按〔開始〕（小修）或〔方向對〕（一般工作）之後第一次進的那格算起（程式自動過的也算）；兩關都沒有的表，
+    /// 從第一次走到畫示意圖（或拍改完的畫面）那格、或核准計畫（代過、跳過也算）之後那格算起。那之前就被讀走的不算：已經寫進「要改什麼」或方向裡。
     /// 計畫是他自己按核准的，核准之前就被讀走的也不算：他看過計畫才按，再帶會拿舊的話蓋掉它。授權代過的、風險低跳過的分不出
     /// 他看過沒有，照帶。`all` 是真的時候不管核准、全部都給：寫計畫、審計畫的格子用，核准後又退回重寫時才看得到之前的話。
     ///
@@ -345,8 +345,9 @@ impl Reader {
         let mut said: Vec<(Millis, String)> = Vec::new();
         let (mut from, mut by_grant, mut started) = (None, false, false);
         let mut plan_by_grant = false;
-        // 他改之前的那一份。AI 交的草稿歷史只記條數，那時不知道原文，是空的。
-        let mut criteria: Option<Vec<String>> = None;
+        // 他改之前的那一份。AI 交的草稿歷史只記條數，原文在那次執行交回的東西裡。
+        let mut criteria: Vec<String> = Vec::new();
+        let runs = self.runs(row.id)?;
         self.each_note(row, |table, h| match &h.note {
             Note::Entered { step, run, .. }
                 if from.is_none() && (started || pictures(table, *step)) =>
@@ -354,6 +355,8 @@ impl Reader {
                 from = Some(*run);
             }
             Note::GrantPassed { step, .. } if plan_gate(table, *step) => plan_by_grant = true,
+            // 被跳過的（風險低不停）也是起點，一樣不清。
+            Note::Skipped { step, .. } if plan_gate(table, *step) => started = true,
             Note::Approved { step } if plan_gate(table, *step) => {
                 // 使用者自己按的：他看過計畫才按，之前被讀走的話已經在裡面，不再蓋過它。
                 if !std::mem::take(&mut plan_by_grant) && !all {
@@ -367,15 +370,17 @@ impl Reader {
                 said.push((h.at, note.clone()));
             }
             Note::CriteriaGiven {
-                after_lock: false, ..
-            } => criteria = None,
-            Note::CriteriaLocked { items, .. } => criteria = Some(items.clone()),
+                run,
+                after_lock: false,
+                ..
+            } => criteria = criteria_given(&runs, *run),
+            Note::CriteriaLocked { items, .. } => criteria.clone_from(items),
             // 改條件也是改主意：不照時間排進來，早先那句會蓋過他後來親手改的條件。
             // 送來的一定是整份：只印他動到的那幾條，沒動的印了會反過來蓋掉他先前的意見。
             Note::CriteriaChanged { items, why, .. } | Note::CriteriaDraftEdited { items, why } => {
-                let old = criteria.replace(items.clone());
+                let old = std::mem::replace(&mut criteria, items.clone());
                 if from.is_some() {
-                    said.push((h.at, criteria_edit(old.as_deref(), items, why)));
+                    said.push((h.at, criteria_edit(&old, items, why)));
                 }
             }
             Note::GrantPassed { step, .. } if gate(table, *step) => by_grant = true,
@@ -629,15 +634,23 @@ pub(super) fn visit_note(out: &mut BTreeMap<String, Visit>, table: &Table, h: &H
     }
 }
 
+/// 第 `run` 次執行的 AI 交的完成條件（`runs.returned` 的 `criteria`），頭尾空白照鎖條件時的寫法去掉。讀不到是空的。
+fn criteria_given(runs: &[RunRow], run: u64) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Returned {
+        #[serde(default)]
+        criteria: Vec<String>,
+    }
+    let returned = (runs.iter())
+        .find(|r| r.run == run)
+        .and_then(|r| serde_json::from_str::<Returned>(r.returned.as_deref()?).ok());
+    let items = returned.map_or_else(Vec::new, |r| r.criteria);
+    let trim = |i: String| i.trim_matches(BLANK).to_string();
+    items.into_iter().map(trim).collect()
+}
+
 /// 使用者改完成條件那次動到的：拿掉、加上哪幾條與原因。改一條的字就是拿掉舊的、加上新的；只換順序、或多寫少寫一條一樣的，兩種都沒有。
-/// 不知道改之前那份的原文（`old` 是空的）就列整份，講明沒動的也在內。
-fn criteria_edit(old: Option<&[String]>, new: &[String], why: &str) -> String {
-    let Some(old) = old else {
-        return format!(
-            "把完成條件改成這一整份（他沒動的也在內）：「{}」，原因：{why}",
-            new.join("」「")
-        );
-    };
+fn criteria_edit(old: &[String], new: &[String], why: &str) -> String {
     let only = |a: &[String], b: &[String], how: &str| {
         let list: Vec<&str> = a
             .iter()

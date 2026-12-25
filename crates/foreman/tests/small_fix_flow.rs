@@ -3,8 +3,8 @@
 //! 只收網頁按的；開著〔做到好〕也停，改到登記的檢查腳本停在合併。換版前開的停在推上去那格。
 //! 按了〔做到好〕的小修只停在〔開始〕，之後自己合（你說的話還沒有 AI 照做時停下；等檢查時跟主分支衝突也一樣，解完重審才合）。
 //! 改超過 150 行問一次；改到畫面的拍過兩張才往下走（少了停在那格，GitHub 上看不到分支），開工前說不用畫示意圖的多停一次合併；
-//! 一般工作裡你中途說過的話，後面哪些格子的題目有、哪些沒有（`general_words_` 開頭的幾支）。
 //! 改到 `.github/` 或專案登記的檢查腳本停下、換版前開的小修改到畫面也停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
+//! 一般工作裡你中途說過的話，後面哪些格子的題目有、哪些沒有（`general_words_` 開頭的幾支）。
 //!
 //! 邊界：步驟表、題目、資料檔、巡查、派工單、程式格子、網頁按鈕那段判斷都是真的；AI 是測試給的函式（在 AI 那份真的改檔），
 //! GitHub 是假的（`github/fake.rs`）、遠端是本機資料夾。
@@ -1591,8 +1591,17 @@ fn general_at(
     risk: &str,
     ai: impl FnMut(&Order) -> Answer + 'static,
 ) -> (Rig, JobId) {
+    general_on(general_table(true), name, ui, risk, ai)
+}
+
+fn general_on(
+    table: Snapshot,
+    name: &str,
+    ui: bool,
+    risk: &str,
+    ai: impl FnMut(&Order) -> Answer + 'static,
+) -> (Rig, JobId) {
     let mut r = rig(&format!("words-{name}"), Some(&["web/"]), ai);
-    let table = general_table(true);
     r.publish_this(table.clone());
     let given = [
         ("touches_ui".to_string(), Fact::Bool(ui)),
@@ -1615,6 +1624,29 @@ impl Rig {
     /// 〔對話〕打一句。
     fn say(&self, job: JobId, text: &str) {
         self.press(job, "B37", json!({"text": text}));
+    }
+
+    /// 勾〔計畫審過就直接做〕。
+    fn pass_plan(&self, job: JobId) {
+        let seen = self.read(job).row.version;
+        let act = GrantAct {
+            job,
+            what: GrantWhat::Plan,
+            on: true,
+            head: None,
+            actor: Actor::Cli { seen },
+            check: None,
+        };
+        self.h.grant(act).unwrap();
+    }
+
+    /// 記一個產出資料夾：示意圖放得進題目。
+    fn set_outputs(&self, job: JobId) {
+        let c = rusqlite::Connection::open(&self.db).unwrap();
+        let dir = self.site.dir.join("out");
+        let sql = "INSERT INTO outputs (job_id, dir, at) VALUES (?1, ?2, ?3)";
+        let row = rusqlite::params![job, dir.to_str().unwrap(), cmd_job::now()];
+        c.execute(sql, row).unwrap();
     }
 
     /// 停在核准計畫時退回重寫。
@@ -1706,7 +1738,7 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     for step in ["plan", "plan-review"] {
         r.told(step, 1, &[CHAT, WORDS], over);
     }
-    // 第一次改時不知道 AI 那份草稿的原文，列整份、講明沒動的也在內；第二次比得出來，只列動到的。
+    // 每次只列他動到的：沒動的印了，會變成他比較晚說的話，蓋過先前真的說過的。
     for (items, reason) in [
         (vec![CRITERION, NEW], "還是要"),
         (vec![CRITERION, NEW, MORE], "再多一條"),
@@ -1715,13 +1747,12 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     }
     r.reject_plan(job, BACK);
     r.until_gate(job, "approve-plan");
-    let whole =
-        format!("把完成條件改成這一整份（他沒動的也在內）：「{CRITERION}」「{NEW}」，原因：還是要");
+    let first = format!("改完成條件：加上「{NEW}」，原因：還是要");
     let more = format!("改完成條件：加上「{MORE}」，原因：再多一條");
     for step in ["plan", "plan-review"] {
-        r.told(step, 2, &[CHAT, WORDS, &whole, &more, BACK], over);
+        r.told(step, 2, &[CHAT, WORDS, &first, &more, BACK], over);
     }
-    // 寫計畫的 AI 又交了一份新草稿：不拿他上次改的那份來比（會寫成他拿掉了幾條），一樣列整份。
+    // 寫計畫的 AI 又交了一份新草稿：跟新的那份比，拿他上次改的來比會寫成他拿掉了幾條。
     const LAST: &str = "平板上也看得到";
     r.press(
         job,
@@ -1730,10 +1761,8 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     );
     let talk = Reader::open(&r.db).unwrap();
     let talk = talk.mockup_talk(&r.read(job).row, true).unwrap();
-    let whole = format!(
-        "把完成條件改成這一整份（他沒動的也在內）：「{CRITERION}」「{LAST}」，原因：換一條"
-    );
-    assert_eq!(talk.said.last(), Some(&whole));
+    let last = format!("改完成條件：加上「{LAST}」，原因：換一條");
+    assert_eq!(talk.said.last(), Some(&last));
     r.press(job, "B14", Value::Null);
     r.until_gate(job, "approve-merge");
     r.press(job, "B24", Value::Null);
@@ -1751,19 +1780,7 @@ fn general_words_go_all_the_way_when_you_did_not_approve_the_plan() {
         let (mut r, job) = general_at(how, false, risk, plain());
         r.say(job, WORDS);
         match how {
-            "plan" => {
-                let act = GrantAct {
-                    job,
-                    what: GrantWhat::Plan,
-                    on: true,
-                    head: None,
-                    actor: Actor::Cli {
-                        seen: r.read(job).row.version,
-                    },
-                    check: None,
-                };
-                r.h.grant(act).unwrap();
-            }
+            "plan" => r.pass_plan(job),
             "through" => r.press(job, "B83", json!({"on": true})),
             _ => {}
         }
@@ -1844,4 +1861,56 @@ fn general_words_reach_the_handoff_of_a_small_fix_too() {
     r.press(job, "B24", Value::Null);
     assert_eq!(r.stop(job), None);
     r.told("handoff", 1, &[WORDS], "「要改什麼」與完成條件");
+}
+
+/// 沒有〔方向對〕那一關的表，從核准計畫之後算起：你自己按、授權代過、風險低跳過都一樣，合併退回時寫的審程式看得到。
+#[test]
+fn general_words_count_from_the_plan_without_a_direction_gate() {
+    const BACK: &str = "再加一行說明";
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let text = std::fs::read_to_string(dir.join("code-change.toml")).unwrap();
+    let text = text.replace("ask = \"confirm_direction\"\n", "");
+    for how in ["press", "plan", "low"] {
+        let table = freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0;
+        let risk = if how == "low" { "low" } else { "high" };
+        let (mut r, job) = general_on(table, &format!("nodir-{how}"), false, risk, plain());
+        if how == "plan" {
+            r.pass_plan(job);
+        }
+        r.approve_by_command(job).unwrap();
+        if how == "press" {
+            r.until_gate(job, "approve-plan");
+            r.press(job, "B14", Value::Null);
+        }
+        r.until_gate(job, "approve-merge");
+        r.press(job, "B26", json!({"reason": BACK}));
+        r.until_gate(job, "approve-merge");
+        r.told("code-review", 2, &[BACK], "核准的計畫與完成條件");
+    }
+}
+
+/// 示意圖那句不跟著變：一般工作的計畫寫在示意圖之後，實作照舊「畫面照它做」；
+/// 小修的交接已經合併，也不改成小修實作看的「跟要改什麼不同時照哪個」。
+#[test]
+fn general_words_leave_the_drawing_line_alone() {
+    const LINE: &str = "在 foreman-from-user/mockups/，畫面照它做\n";
+    let (mut r, job) = general_at("drawn", true, "high", plain());
+    r.approve_by_command(job).unwrap();
+    r.until_gate(job, "approve-mockup");
+    r.press(job, "B17", Value::Null);
+    r.until_gate(job, "approve-plan");
+    r.set_outputs(job);
+    r.press(job, "B14", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert!(r.asked("implement", 1).contains(LINE));
+
+    let mut r = rig("words-drawn-small", Some(&["web/"]), drawing(None));
+    let job = r.started();
+    r.until_gate(job, "mockup-ok");
+    r.press(job, "B17", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.set_outputs(job);
+    r.press(job, "B24", Value::Null);
+    assert_eq!(r.stop(job), None);
+    assert!(r.asked("handoff", 1).contains(LINE));
 }
