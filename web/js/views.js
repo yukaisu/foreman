@@ -5,12 +5,12 @@ import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
 import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
-import { draft, dropFilled, fillDraft, markSeen, resultFor, setDraft } from './act.js';
+import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
 import {
   answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
-  prTag, retryOf, tell,
+  prTag, resultSpan, retryOf, tell,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
@@ -142,6 +142,7 @@ export function openJobPanel(job, tab = null, from = null) {
   const key = `job:${job.id}`;
   const back = from ? { ...from, place: from.place ?? null } : null;
   if (!jobSpec(job.id, back)) return;
+  dropHint(job.id);
   copied = null; // 重新打開：剪貼簿可能早就換別的了，不再寫「已複製」。
   // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫；連不上時 loadEntry 當場記成拿不到，所以 spec 在它之後才組。
   loadEntry(key, { job: job.id });
@@ -936,7 +937,7 @@ function copyRaw(jobId, raw, rs) {
 // 底部按鈕區：照類別放會改東西的按鈕；結果字、停用原因、原因框都在這裡，按鈕按完不見了也看得到「完成」。
 // entry 是這件面板內容的快取（見 loadEntry）：還沒抓好時 NEEDS_PANEL 那幾顆按不動。
 function actionFoot(job, ctx, entry = null) {
-  const rs = rowState(job.id, { hints: true });
+  const rs = { ...rowState(job.id), tip: resultSpan(hintFor(job.id)) };
   const slot = slotOf(job);
   const isYou = slot === 'you' || slot === 'snoozed';
   const kind = isYou ? kindOf(job) : null;
@@ -1162,7 +1163,7 @@ function actionFoot(job, ctx, entry = null) {
     extra.length ? extra : null,
     btns.length ? h('div', { class: 'r over' }, btns, rs.below) : rs.below,
     why ? h('div', { class: 'r' }, why) : null,
-    rs.res.textContent || rs.res.dataset.room ? h('div', { class: 'r' }, rs.res) : rs.res,
+    ...[rs.res, rs.tip].map((el) => (el.textContent || el.dataset.room ? h('div', { class: 'r' }, el) : el)),
     notes.length && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled && x.dataset.button !== 'B75') ? notes.map(footNote) : null,
   ];
 }

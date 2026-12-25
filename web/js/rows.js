@@ -32,17 +32,15 @@ export function resultSpan(r) {
 }
 
 // 一列（或一個面板底部）的「結果字」「停用原因」「按第一下才跳出來的」三格。結果字照那件（或 scope）最後一次按的結果。
-export function rowState(key = null, { hints = false } = {}) {
-  const r = key === null ? null : resultFor(key);
-  // 「先寫一句再送」只在有格子可寫的面板底部看得到：總表那列、對話分頁讀的是同一件的結果。
-  const mute = !hints && (r?.phase === 'hint' || r?.look === 'hint');
-  return { key, res: resultSpan(mute ? null : r), whys: new Set(), below: [] };
+// tip 是「先寫一句再送」這類提醒，只有面板底部那份有（見 tell）。
+export function rowState(key = null) {
+  return { key, res: resultSpan(key === null ? null : resultFor(key)), tip: null, whys: new Set(), below: [] };
 }
 
-// 沒送出、只提醒一句的字。
+// 沒送出、只提醒一句。面板底部的記下來，重畫後還在；列上那種寫在結果字那格，重畫就沒了。
 export function tell(rs, text) {
-  hint(rs.key, text);
-  fill(rs.res, text);
+  if (rs.tip) hint(rs.key, text);
+  else fill(rs.res, text);
 }
 
 // 列上的按鈕排：按第一下才跳出來的（原因框、〔做到好〕那句）浮在下面，不推動下面幾列。

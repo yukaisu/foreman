@@ -1786,6 +1786,7 @@ async function openPlace(browser, base, f, width, tweak = null) {
       unfold: () => [...document.querySelectorAll('#board button')].find((e) => e.textContent === '全部攤開')?.click(),
       // 等面板內容讀完、畫上去：內容晚到時面板會變高，按鈕本來就會跟著動。
       read: async () => {
+        // 只防卡死：一圈約 4 毫秒，2000 圈約 8 秒，平常幾圈就讀完。電腦忙到常常等滿才放寬。
         for (let i = 0; window.__reading; i++) {
           if (i === 2000) throw new Error('面板一直沒讀完');
           await tick();
@@ -1804,8 +1805,8 @@ async function openPlace(browser, base, f, width, tweak = null) {
         const v = e.type === 'checkbox' ? (e.checked ? '' : `${c} 勾上`) : `${c} ${e.textContent}`;
         return [c, v].find((x) => twice.includes(x)) ?? null;
       },
-      // 這一區要按兩下的。sig 一樣的是同一種排法：同一區、同一顆、那排按鈕也相同（總表另分是不是組裡最後一列，框會不會被切掉看它）。停用原因不算，另有一輪專驗很長的。
-      list: (zone, job) => [...document.querySelectorAll(`${zone} [data-button]`)].filter(p.item).map((e) => {
+      // 這一區要按兩下的（「收尾」畫在總表裡，另外算一區）。sig 一樣的是同一種排法：同一區、同一顆、那排按鈕也相同（總表另分是不是組裡最後一列，框會不會被切掉看它）。停用原因不算，另有一輪專驗很長的。
+      list: (zone, job) => [...document.querySelectorAll(`${zone} [data-button]`)].filter((e) => p.item(e) && (zone !== '#board' || !e.closest('#wrap'))).map((e) => {
         const id = job ?? Number(e.closest('[data-job]').dataset.job);
         const foot = zone === '#panel .pf';
         const around = foot ? document.querySelectorAll('#panel .pf :is([data-button],textarea)') : e.closest('.acts, .r, .right').children;
@@ -1942,8 +1943,8 @@ export async function checkInPlace(browser, base) {
       const say = (s) => no(`${label}${before ? `，旁邊已經有「${before}」` : ''}：${s}`);
       await page.evaluate(([k, i]) => window.__place.before(k, i), [before, one.id]);
       if (before) {
-        const where = await page.evaluate((t) => Object.fromEntries(['#board', '#panel .pf'].map((z) => [z, [...document.querySelectorAll(`${z} .res`)].some((r) => r.textContent.includes(t))])), want);
-        if (one.zone !== '#wrap' && !where[one.zone]) say('沒做出那句字，這輪等於沒驗');
+        const where = await page.evaluate((t) => Object.fromEntries(['#board', '#wrap', '#panel .pf'].map((z) => [z, [...document.querySelectorAll(`${z} .res`)].some((r) => r.textContent.includes(t))])), want);
+        if (!where[one.zone]) say('沒做出那句字，這輪等於沒驗');
         if (before === '提醒' && where['#board']) say('總表那列也寫了，那裡沒有格子可寫');
       }
       await press(at, width, one, say, how ? { [how]: want } : {});
@@ -2049,6 +2050,7 @@ export async function checkInPlace(browser, base) {
           await page.fill(`#panel [data-draft="critwhy:${id}"]`, '');
         }
         await at.pass(5000);
+        await page.evaluate(() => window.__place.act.disarm()); // 上一輪的原因框收起來，這輪才是第一下
         await tap(page, footBtn(first));
         if (first === 'B70') {
           // 〔退回重寫〕自己要按兩下，第二下才發現沒寫字。
@@ -2069,6 +2071,31 @@ export async function checkInPlace(browser, base) {
       }
     });
   }
+  // 旁邊有還沒看過的「沒成功」時空白按〔送回去修〕：兩句都在，不互相蓋掉；開始寫字、重開面板，提醒就不再出現。
+  add('「沒成功」旁邊再加一句提醒', 'trouble', async (at, no, width) => {
+    const { page } = at;
+    await show(page, '#panel .pf', 464);
+    await page.evaluate(() => window.__place.before('沒成功', 464));
+    await at.pass(5000);
+    const has = (where, text) => page.evaluate(([w, t]) => [...document.querySelectorAll(`${w} .res`)].some((r) => r.textContent.includes(t)), [where, text]);
+    const again = async () => {
+      await tap(page, footBtn('B77'));
+      await page.evaluate(() => window.__place.redraw());
+      if (!(await has('#panel .pf', HINT_SAY))) no(`按了〔送回去修〕沒寫「${HINT_SAY}」`);
+    };
+    await again();
+    for (const where of ['#panel .pf', '#board [data-job="464"]']) if (!(await has(where, LONG_BAD))) no(`${where} 的「沒成功」被提醒蓋掉了`);
+    await press(at, width, { sel: footBtn('B23'), item: 'B23' }, no, { gone: HINT_SAY, stays: LONG_BAD });
+    await again();
+    await page.fill('#panel .pf textarea', '補上了');
+    await page.evaluate(() => window.__place.redraw());
+    if (await has('#panel .pf', HINT_SAY)) no('已經寫了字，還在叫人先寫一句');
+    await page.fill('#panel .pf textarea', '');
+    await again();
+    await page.evaluate(() => window.__place.close());
+    await show(page, '#panel .pf', 464);
+    if (await has('#panel .pf', HINT_SAY)) no('重開面板後，上次的提醒還在');
+  });
   // 總表：上面一列剛按過、它的框還開著，再按下面一列，下面那列不能動。
   for (const [f, item, up, down] of [['normal', 'B83 做到好', 470, 414], ['review', 'B44 放棄', 460, 418], ['planning', 'B44 放棄', 472, 470]]) {
     add(`總表先按 ${up} 再按 ${down} 的 ${item}`, f, async (at, no, width) => {

@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, hint, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, hint, hintFor, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okLink, okSrc } from '../js/dom.js';
 
@@ -754,20 +754,49 @@ test('按第一下：「沒成功」留著，那是還沒看過的壞消息', as
   }
 });
 
-test('提醒那句存得住，按第一下時收掉、位置留著', async () => {
+test('提醒：存得住，按第一下時收掉、位置留著；取代同一件的「完成」，不蓋「沒成功」與「處理中」', async () => {
+  await press(one('B15', { input: { on: true } }));
   hint(412, '先寫一句再送');
-  assert.deepEqual(resultFor(412), { code: null, phase: 'hint', text: '先寫一句再送' });
+  assert.equal(resultFor(412), null, '「完成」');
+  assert.deepEqual(hintFor(412), { phase: 'hint', text: '先寫一句再送' });
   assert.equal(await press(approve()), 'armed');
-  assert.deepEqual(resultFor(412), { code: null, phase: 'gone', text: '', was: '先寫一句再送', look: 'hint' });
+  assert.deepEqual(hintFor(412), { phase: 'gone', text: '', was: '先寫一句再送', look: 'hint' });
+  reply = new Error('斷線');
+  const going = press(one('B15', { input: { on: true } }));
+  hint(412, '先寫一句再送');
+  assert.equal(resultFor(412).phase, 'pending');
+  await going;
+  hint(412, '先寫一句再送');
+  assert.equal(resultFor(412).phase, 'bad');
 });
 
-test('別件真的送出後：這件的提醒與收掉後留的位置都清掉，「沒成功」不清', async () => {
+test('原因框開著時空白按確定：只寫要寫原因那句，別顆留下的提醒收掉', async () => {
+  const drop = () => one('B23', { reason: true });
+  await press(drop());
+  hint(412, '先寫一句再送');
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(drop()), 'need_reason');
+  assert.equal(said(), '先寫一句原因再送');
+  assert.equal(hintFor(412).phase, 'gone');
+});
+
+test('提醒：開始寫字就收掉、位置留著；清空那格不算', () => {
+  hint(412, '先寫一句再送');
+  setDraft('back:412', '');
+  assert.equal(hintFor(412).phase, 'hint');
+  setDraft('back:412', '補');
+  setDraft('back:412', '補上');
+  assert.deepEqual(hintFor(412), { phase: 'gone', text: '', was: '先寫一句再送', look: 'hint' });
+});
+
+test('真的送出後：提醒與別件收掉後留的位置都清掉，別件的「沒成功」不清', async () => {
   const other = () => press({ code: 'B33', job: { id: 421, version: 2 } });
   hint(412, '先寫一句再送');
   await other();
-  assert.equal(resultFor(412), null, '提醒');
-  hint(412, '先寫一句再送');
+  assert.equal(hintFor(412), null, '提醒');
+  await press(one('B15', { input: { on: true } }));
   await press(approve());
+  assert.equal(resultFor(412).phase, 'gone');
   await other();
   assert.equal(resultFor(412), null, '留的位置');
   reply = new Error('斷線');

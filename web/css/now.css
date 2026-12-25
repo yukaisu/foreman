@@ -63,7 +63,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .res:empty:not([data-room]){display:none}   /* 沒字時不佔 flex 的間距 */
 .res.ok{color:var(--done)}
 .res.ask{color:var(--wait);font-weight:600;white-space:normal}
-.res.bad{color:#f1a9ad;font-weight:600;white-space:normal}
+.res.bad{color:#f1a9ad;font-weight:600;white-space:normal}   /* 比 --stuck 亮：選中的列、有新消息的列、配對列底色較亮，--stuck 在那裡對比不到 4.5 */
 .res.why{white-space:normal}               /* 停用原因 */
 .thru{font-weight:600}                     /* 做到好中、做到好停下來的原因 */
 .btn.on.keep{background:#3a423f;border-color:var(--done);color:var(--done)}   /* 去處選了「下週繼續」 */
