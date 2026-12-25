@@ -223,6 +223,7 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
         Some(ThroughStop::Guarded(file)) => ("guarded", Some(file)),
         Some(ThroughStop::LookFirst(said)) => ("look_first", Some(said)),
         Some(ThroughStop::Others) => ("others", None),
+        Some(ThroughStop::WordsWaiting) => ("words_waiting", None),
         None => ("other", None),
     };
     let raw = raw.filter(|r| !r.is_empty());

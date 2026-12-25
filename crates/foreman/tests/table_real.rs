@@ -4,6 +4,7 @@
 //! 而且先後對；每個 AI 格子都指定模型；七份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
 //! 小修那份（`tables/small-fix.toml`）另守：等你的關卡與順序、每次推之前都查過範圍、審程式一定跑、題目齊全。
 //! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
+//! 有合併的表另守：合併前至少一格收使用者在〔對話〕說的話。
 //! 兩份表的等檢查那格碰到衝突都退回實作，回到合併關卡之前一定重跑檢查、重推、重審、重等。
 //! 保護不到：提示詞寫得好不好（只能叫真的 AI 走一遍，見 README〈正式的改程式步驟表〉）；手冊副本跟正本對不對得上
 //! （本機的比對檢查管，GitHub 的檢查讀不到手冊）。
@@ -11,6 +12,7 @@
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Status, decide, new_job};
+use foreman_core::needs_you::ask_at;
 use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::table::{Body, FactSource, Step, Table, Value, parse};
 use std::collections::BTreeMap;
@@ -523,6 +525,28 @@ fn both_tables_give_what_going_all_the_way_looks_at() {
         panic!("收回改動不是程式格子");
     };
     assert_eq!(sets, &["changed_lines", "guarded"]);
+}
+
+/// 使用者在〔對話〕說的話不給審查的格子（`Step::reviews`）：每份有合併的表，審程式那格認得出是審查，
+/// 合併之前也至少有一格收話，不然說什麼都到不了 AI。
+#[test]
+fn every_table_that_merges_has_a_step_for_your_words() {
+    let mut seen = 0;
+    for f in std::fs::read_dir(root().join("tables")).unwrap() {
+        let name = f.unwrap().file_name().into_string().unwrap();
+        if !name.ends_with(".toml") {
+            continue;
+        }
+        let t = table_at(&format!("tables/{name}"));
+        let Some(merge) = (0..t.steps.len()).find(|&i| ask_at(&t, i) == Some("merge")) else {
+            continue;
+        };
+        seen += 1;
+        assert!(t.steps[at(&t, "code-review")].reviews(), "{name}");
+        let takes = |s: &Step| matches!(s.body, Body::Ai { .. }) && !s.reviews();
+        assert!(t.steps[..merge].iter().any(takes), "{name}");
+    }
+    assert_eq!(seen, 3, "一般、小修、亂來那一輪");
 }
 
 /// 小修四份題目：各自的段落與手冊副本都在；沒寫死專案；不提它沒有的計畫格子交的東西。

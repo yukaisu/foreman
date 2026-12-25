@@ -236,7 +236,7 @@ function agoTag(kind, from, now) {
 // 授權膠囊：滑過說它是你哪時勾的、會怎樣（勾選框名稱照畫面上的〔計畫審過就直接做〕〔檢查過了就自己合〕）。
 export const GRANT_TIP = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
-  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你',
+  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
 };
 function grantPills(job) {
   const g = job.grants ?? {};

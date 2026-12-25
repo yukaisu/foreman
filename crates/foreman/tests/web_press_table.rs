@@ -21,6 +21,7 @@ use foreman::web::data;
 use foreman::web::press::{self, table};
 use foreman::worker::gate::{Blocked, Gate, Why};
 use foreman_core::criteria::Report;
+use foreman_core::decide::{Event, Status};
 use foreman_core::table::Value as Fact;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -424,7 +425,10 @@ fn every_listed_button_does_what_it_shows() {
                 // 〔對話〕送出版本號「看情況」：AI 格子失敗停下那種跟重試同一筆、加一，其他只存著。
                 let bumps = row.bumps
                     || (row.action == "chat_send"
-                        && seen.chat_mode() == Some(table::ChatMode::Retry));
+                        && matches!(
+                            seen.chat_mode(),
+                            Some(table::ChatMode::Retry | table::ChatMode::RetryReview)
+                        ));
                 let want = if bumps { version + 1 } else { version };
                 // 〔做到好〕停在它管的關卡時，同一筆當場過關，過一關再加一。
                 let want = match row.action {
@@ -1188,7 +1192,7 @@ ask = "merge"
 /// 〔做到好〕〔停〕畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批：每件直接送寫入那層，不管畫面有沒有列。
 /// 例外寫死三種，都是收但不畫：改到不能改的地方停下的（按了也走不下去）、開著而不在本週的〔停〕、開著而步驟表讀不出來的〔停〕。
 /// 開著時另外三個勾選框不列，按〔停〕之後回來。拿掉 `through_shows` 的條件，或 `merge_ahead` 放寬，這支會紅；守不到的兩種在別支：
-/// 做完的不列〔停〕在 `web_data.rs` 的 `every_through_stop_reaches_the_page`，表裡有兩個合併關的在 foreman-core 的 `needs_you.rs`。
+/// 做完的不列〔停〕在 `web_data.rs` 的 `every_through_stop_with_your_words_reaches_the_page`，表裡有兩個合併關的在 foreman-core 的 `needs_you.rs`。
 #[test]
 fn through_button_shows_exactly_where_the_store_takes_it() {
     let mut w = World::full("web-press-through");
@@ -1329,6 +1333,103 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
         "步驟表讀不出來的〔停〕收但不畫"
     );
     sql.execute(broken, rusqlite::params![id, print]).unwrap();
+}
+
+/// 寫程式 → 審程式（不過退回寫程式，一次）→ 合併。
+const REVIEWED: &str = r#"format = 4
+name = "reviewed"
+title = "寫程式再審"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["review"]
+on_fail = { back_to = "code", max = 1 }
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+reject_to = "code"
+"#;
+
+/// 停在審查那格的四種：在跑、問了題、逾時或出錯、說不過。審的 AI 不收你的話，所以都不能寫「它會讀到」；
+/// 停下的兩種送出後一樣重試，出錯的回到審查、說不過的退回寫程式。
+#[test]
+fn your_words_to_a_review_step_say_who_gets_them() {
+    let mut w = World::empty("web-press-review-words");
+    let mut at_review = |key: &'static str| {
+        let id = w.open(key, key, REVIEWED, true);
+        w.pass(id, Report::default(), json!({}));
+        id
+    };
+    let (going, asked) = (at_review("在審"), at_review("問了題"));
+    let (stuck, failed) = (at_review("審出錯"), at_review("審不過"));
+    let event = |id, event| w.event(id, event, Actor::Program);
+    let run = w.run(asked);
+    w.question(
+        asked,
+        run,
+        "照哪一種審？",
+        json!([{"key": "a", "text": "甲", "outcome": null, "recommended": true}]),
+        None,
+    );
+    let reason = || "不過".to_string();
+    let run = w.run(stuck);
+    event(
+        stuck,
+        Event::Broken {
+            run,
+            reason: reason(),
+        },
+    );
+    let run = w.run(failed);
+    event(
+        failed,
+        Event::Failed {
+            run,
+            reason: reason(),
+        },
+    );
+    w.pass(failed, Report::default(), json!({}));
+    let run = w.run(failed);
+    event(
+        failed,
+        Event::Failed {
+            run,
+            reason: reason(),
+        },
+    );
+
+    let home = home(&w);
+    for (id, mode) in [
+        (going, "reviewing"),
+        (asked, "reviewing"),
+        (stuck, "retry_review"),
+        (failed, "retry"),
+    ] {
+        let job = job_of(&home, id);
+        assert_eq!(job["ai"]["chat_mode"], mode, "{}", job["title"]);
+    }
+    for (id, step) in [(stuck, 1), (failed, 0)] {
+        let row = table::find("B37", "chat_send").unwrap();
+        let db = copy(&w, &format!("review-words-{id}"));
+        let (reply, ..) = press_on(&db, &body(row, job_of(&home, id), &Value::Null, id));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let read = Reader::open(&db).unwrap().job(id).unwrap().unwrap();
+        let at = store_common::readable(read).row.job.status;
+        assert!(
+            matches!(at, Status::Running { step: s, .. } | Status::Ready { step: s } if s == step),
+            "要回到第 {step} 格：{at:?}"
+        );
+    }
 }
 
 /// 〔對話〕送出會怎樣（畫面 `ai.chat_mode`）：每種狀態各一件，整包那欄與按鈕判斷同一個值；

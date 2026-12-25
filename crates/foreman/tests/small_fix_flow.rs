@@ -1,6 +1,6 @@
 //! 小修那份正式步驟表（`tables/small-fix.toml`）從頭走到尾：順利時只等你按〔開始〕與〔合併〕；
 //! 另走一般工作那份正式的表（`tables/code-change.toml`）：開著〔做到好〕時改到檢查設定停在合併、寫得出是哪個檔。
-//! 按了〔做到好〕的小修只停在〔開始〕，之後自己合（等檢查時跟主分支衝突也一樣，解完重審才合）。
+//! 按了〔做到好〕的小修只停在〔開始〕，之後自己合（你說的話還沒有 AI 照做時停下；等檢查時跟主分支衝突也一樣，解完重審才合）。
 //! 改超過 150 行問一次；改到畫面、`.github/` 或專案登記的檢查腳本停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
 //!
 //! 邊界：步驟表、題目、資料檔、巡查、派工單、程式格子、網頁按鈕那段判斷都是真的；AI 是測試給的函式（在 AI 那份真的改檔），
@@ -33,9 +33,11 @@ use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::Value as Fact;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use store_common::send;
 use workspace_common::{Site, sh_git, site};
@@ -364,6 +366,68 @@ fn a_small_fix_with_through_merges_by_itself() {
         assert_eq!(r.times("code-review"), 1);
         assert_eq!(r.merged(), usize::from(on), "按了：{on}");
     }
+}
+
+const WORDS: &str = "按鈕改成藍色";
+
+/// 寫程式的 AI 第一次交件那一刻你說一句，開著〔做到好〕走到停下；`refused` 是審程式第一次說不過。
+fn said_while_handing_in(name: &str, refused: bool) -> (Rig, JobId, Option<(String, Why)>) {
+    let db = Rc::new(RefCell::new(PathBuf::new()));
+    let place = db.clone();
+    let mut hand_in = ai(|d, n| write(d, "a.txt", &format!("{n}\n")));
+    let mut r = rig(name, Some(&["web/"]), move |o| {
+        if o.step_name == "implement" && o.entry == 1 {
+            let c = rusqlite::Connection::open(&*place.borrow()).unwrap();
+            let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', ?2, ?3)";
+            c.execute(sql, rusqlite::params![o.job, WORDS, cmd_job::now()])
+                .unwrap();
+        }
+        if refused && o.step_name == "code-review" && o.entry == 1 {
+            let mut a = Answer::failed("少一個測試", full(o));
+            a.verdict = Some(Verdict::NotMet);
+            return a;
+        }
+        hand_in(o)
+    });
+    db.replace(r.db.clone());
+    let job = r.open();
+    r.until_gate(job, "start-ok");
+    r.press(job, "B83", json!({"on": true}));
+    r.press(job, "B57", Value::Null);
+    let stop = r.stop(job);
+    (r, job, stop)
+}
+
+/// 你說的那句送到了沒（`chat.delivered_at`）。
+fn unheard(r: &Rig) -> Vec<String> {
+    let sql = "SELECT text FROM chat WHERE who = 'you' AND delivered_at IS NULL";
+    query(&r.db, sql)
+}
+
+/// 審查的 AI 不收你的話：審過就停在合併、不自己合、寫得出原因；按〔退回去修〕，寫程式的 AI 拿得到那句。
+#[test]
+fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
+    let (mut r, job, stop) = said_while_handing_in("words-stop", false);
+    assert_eq!(stop, Some(("approve-merge".to_string(), Why::Gate)));
+    assert!(!r.asked("code-review", 1).contains(WORDS));
+    assert_eq!(unheard(&r), [WORDS], "審查的 AI 讀走了");
+    assert_eq!(r.merged(), 0);
+    let why = r.on_web(job)["through"]["stopped"]["why"].clone();
+    assert_eq!(why, "words_waiting");
+    r.press(job, "B26", json!({"reason": "照我說的改"}));
+    r.until_gate(job, "approve-merge");
+    assert!(r.asked("implement", 2).contains(WORDS));
+    assert!(unheard(&r).is_empty());
+}
+
+/// 審查第一次說不過：退回寫程式的 AI 時帶著那句，改完重審過了照樣自己合一次。
+#[test]
+fn your_words_go_with_a_refused_review_and_it_still_merges_by_itself() {
+    let (r, _, stop) = said_while_handing_in("words-back", true);
+    assert_eq!(stop, None, "要自己合、自己結束");
+    assert!(!r.asked("code-review", 1).contains(WORDS));
+    assert!(r.asked("implement", 2).contains(WORDS));
+    assert_eq!((r.times("code-review"), r.merged()), (2, 1));
 }
 
 /// 按了〔做到好〕，等檢查時主分支改了同一段：AI 解完、重新審過，自己合一次。

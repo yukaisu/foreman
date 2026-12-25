@@ -1,9 +1,9 @@
 //! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支）、使用者跟你說的話（還沒送到的）、你問過的題與使用者的答案、前面的格子交的、
-//! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子）、
+//! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查除外：話不給它）、
 //! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
 //! 最前面是「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
-//! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」就印，所以舊版控制程式寫的派工單
+//! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」、這一格又不是審查就印，所以舊版控制程式寫的派工單
 //! 組出來的題目會多這一段與「不歸你做的事」，其他跟以前一字不差。
 //!
 //! repo 的說明檔為什麼由這裡放進題目：AI 開著 `--restricted` 與 `--safe-mode`（`claude.rs` 的 `FIXED`），三份設定檔與規則檔
@@ -12,7 +12,7 @@
 use super::message::{Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderRead};
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, TO_USER};
-use foreman_core::said::{LEFTOVERS, MOCKUP, label};
+use foreman_core::said::{LEFTOVERS, MOCKUP, label, reviews};
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
 /// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
@@ -76,7 +76,7 @@ pub fn push(text: &mut String, order: &Order) {
     if order.may_ask {
         push_asking(text);
     }
-    if order.brief.is_some() {
+    if order.brief.is_some() && !reviews(&order.gives) {
         text.push_str(MIDWAY);
     }
     if order.check_first {

@@ -606,6 +606,18 @@ impl World {
         }
     }
 
+    /// 你在〔對話〕說一句，還沒有 AI 讀到。
+    pub fn you_said(&self, job: JobId, text: &str) {
+        let row = json!({"job_id": job, "who": "you", "text": text, "at": self.time()});
+        self.put("chat", row);
+    }
+
+    /// 你說過的每一句 AI 都讀到了。
+    pub fn all_heard(&self, job: JobId) {
+        let sql = "UPDATE chat SET run = 1, delivered_at = at WHERE job_id = ?1 AND who = 'you'";
+        self.exec(sql, [job]);
+    }
+
     /// 你在網頁按核准。
     pub fn approve(&self, job: JobId) {
         let r = readable(self.reader.job(job).unwrap().unwrap());

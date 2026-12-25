@@ -3104,6 +3104,42 @@ fn row_74_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
     assert_eq!(says, 1);
 }
 
+/// 插話只送給會動手的格子：寫程式那格寫 `say/`；審查那格不寫、派工單也不帶，那句一直是沒送到。
+#[test]
+fn row_74b_your_words_are_not_relayed_to_a_review_step() {
+    let table = AI2.replace("format = 1", "format = 4").replacen(
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
+        1,
+    );
+    assert!(table.contains("review"));
+    let mut r = rig("r74b");
+    let job = r.open(&table);
+    r.tick();
+    let first = say_line(&r, job, "欄位順序照畫面上的");
+    r.tick();
+    let say = |r: &Rig, run: u64, id: i64| {
+        let file = r.dir(job, run).join(SAY_DIR).join(format!("{id}.json"));
+        file.exists()
+    };
+    assert!(say(&r, 1, first), "寫程式那格照舊送");
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    let second = say_line(&r, job, "按鈕改成藍色");
+    r.tick();
+    r.tick();
+    assert!(
+        r.order(job, 2).chat.is_empty(),
+        "{:?}",
+        r.order(job, 2).chat
+    );
+    assert!(!say(&r, 2, first) && !say(&r, 2, second), "審查那格不送");
+    assert_eq!(yours(&r, job), ["欄位順序照畫面上的|空", "按鈕改成藍色|空"]);
+}
+
 /// 收結果那輪先讀讀到紀錄：AI 讀到、交結果落在同一輪，那句照樣記成這次讀到，下一格的派工單不再帶。
 /// 拿掉 `take_result` 裡先讀 `heard.json` 的那段，那句會一直是沒送到，下一格派工單又帶一次，這列紅。
 #[test]

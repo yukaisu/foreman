@@ -3,6 +3,7 @@
 //! 你說的：網頁按〔送出〕先存一列（`run`、`delivered_at` 空的），不加版本號（`MarkAct::Say`）；工作停在 AI 格子失敗、
 //! 能重試時，跟〔重試〕同一筆交易寫（`Act::you_said`），那筆照重試加版本號。之後巡查把還沒送到的寫成工人的 `say/` 檔，
 //! 或組派工單時放進題目；AI 回報讀到了才填 `run` 與 `delivered_at`（`RunChat::heard`）。
+//! 審查的格子不收（`foreman_core::said::reviews`）：留到會動手的那一格；到了合併還沒讀到的，自己合會停下（`grant.rs`）。
 //! 剩下的事換日子時，由 `store/leftovers.rs` 的 `look_again` 複製到接手的那件，當成還沒送到。
 //!
 //! AI 說的：工人接在 `ai-said.jsonl` 的每一段，巡查讀新的幾行寫成 `who = 'ai'` 的列，`seq` 是工人數的第幾段，
