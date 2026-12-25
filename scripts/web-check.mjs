@@ -2297,7 +2297,7 @@ async function checkFixes(browser, srvUrl, doc) {
     };
     // 改首頁那包裡的一件再畫，不另放假資料。
     const edited = async (f, id, edit) => {
-      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await stopRoutes(page);
       let job = null;
       await page.route('**/api/home*', async (r) => {
         const res = await r.fetch();
@@ -2404,7 +2404,7 @@ async function checkFixes(browser, srvUrl, doc) {
         if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
         await shot(page, `reviewed-${c.how}-${width}`);
       }
-      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await stopRoutes(page);
     }
     return bad;
   });
