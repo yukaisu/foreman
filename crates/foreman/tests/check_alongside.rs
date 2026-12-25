@@ -291,6 +291,10 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
         );
         std::thread::sleep(Duration::from_millis(100));
     };
+    // 兩件一起開始，叫 AI 要隔 5 秒放一件（`worker/queue.rs`）：這裡只抓 2 秒，留給系統起程式的快慢差。
+    // `cmd_run.rs` 沒把排隊打開的話兩件同一輪就起，這裡會紅。
+    let apart = workers[0].started.abs_diff(workers[1].started);
+    assert!(apart >= 2_000_000, "兩件正式工作只差 {apart} 微秒就起了");
     run.signal("KILL");
     run.wait(Duration::from_secs(10));
     assert_eq!(
