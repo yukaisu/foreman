@@ -905,6 +905,12 @@ fn every_closing_word_and_mention_is_wrapped() {
     assert_eq!(quote("fix #1, fixes #2"), "`fix #1`, `fixes #2`");
     // 冒號後面沒空格、`http://` 的網址：GitHub 認不認沒證實，寧可多包。
     assert_eq!(quote("Closes:GH-1"), "`Closes:GH-1`");
+    // 斜體、冒號前面有空白：真的 GitHub 照樣關單、通知人。
+    assert_eq!(quote("_Closes #1_"), "_`Closes #1`_");
+    assert_eq!(quote("_@boss 看_"), "_`@boss` 看_");
+    assert_eq!(quote("Closes : #1"), "`Closes : #1`");
+    assert_eq!(quote("Closes\u{3000}#1"), "`Closes\u{3000}#1`");
+    assert_eq!(quote("Closes\n: #1"), "Closes\n: #1");
     assert_eq!(
         quote("fix http://github.com/o/r/issues/1"),
         "`fix http://github.com/o/r/issues/1`"

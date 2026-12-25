@@ -38,7 +38,7 @@ fn merging_closes_the_given_issue_and_no_other() {
     let mut r = rig(
         "issue",
         None,
-        each(&["改好了。\n\nCloses #413，fixes GH-414"]),
+        each(&["改好了。\n\n_Closes #413_，fixes GH-414"]),
     );
     r.site.hub_set(|h| {
         h.issues = [412, 413, 414].map(|n| (n, OPEN.to_string())).into();
@@ -227,6 +227,11 @@ fn titles_that_close_another_issue() {
         ),
         // 提交訊息裡的反引號擋不擋得住沒證實：照樣算。
         ("說明 `fix #12`", None, Some(("fix #12", Some(12)))),
+        ("_Fix #12_", None, Some(("Fix #12", Some(12)))),
+        ("Fix : #12", None, Some(("Fix : #12", Some(12)))),
+        ("fix: #1a73e8 換成品牌色", None, None),
+        ("fix #3d 模型載不進來", None, None),
+        ("fix GH-12a", None, None),
         ("修 #12", None, None),
         ("prefix #12", None, None),
         ("寄信給 @someone", None, None),

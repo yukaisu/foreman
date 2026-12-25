@@ -190,9 +190,9 @@ fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
     false
 }
 
-/// `i` 是一個字的開頭（前面不是英數字、`_`）。
+/// `i` 是一個字的開頭（前面不是英數字）。前面是 `_` 也算：斜體 `_Closes #12_` GitHub 照樣關單（查過公開的 PR）。
 fn starts_word(chars: &[char], i: usize) -> bool {
-    i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_')
+    i == 0 || !chars[i - 1].is_ascii_alphanumeric()
 }
 
 /// `@名字`（GitHub 帳號：英數字與 `-`，也可帶 `/團隊`）有幾個字；不是回 `None`。
@@ -227,6 +227,8 @@ pub(super) fn closings(text: &str) -> Vec<(String, String)> {
     (0..chars.len())
         .filter(|i| starts_word(&chars, *i))
         .filter_map(|i| closing(&chars, i).map(|(at, n)| (i, at, n)))
+        // 數字後面緊接英數字的是別的東西（`#1a73e8` 是顏色）：這裡會擋下人寫的標題，不能像 `quote` 那樣寧可多認。
+        .filter(|(i, _, n)| !(chars.get(i + n)).is_some_and(|c| c.is_ascii_alphanumeric()))
         .map(|(i, at, n)| {
             let piece = |from: usize| chars[from..i + n].iter().collect();
             (piece(i), piece(i + at))
@@ -244,15 +246,19 @@ fn closing(chars: &[char], i: usize) -> Option<(usize, usize)> {
     if !CLOSING_WORDS.contains(&word.to_ascii_lowercase().as_str()) {
         return None;
     }
+    let blanks = |from: usize| {
+        (chars[from..].iter())
+            .take_while(|c| c.is_whitespace() && !matches!(c, '\n' | '\r'))
+            .count()
+    };
     let mut j = i + word.chars().count();
-    let colon = chars.get(j) == Some(&':');
+    // 冒號前面可以有空白：`Closes : #12` GitHub 照樣關單（查過公開的 PR）。
+    let before = j + blanks(j);
+    let colon = chars.get(before) == Some(&':');
     if colon {
-        j += 1;
+        j = before + 1;
     }
-    let spaces = chars[j..]
-        .iter()
-        .take_while(|c| **c == ' ' || **c == '\t')
-        .count();
+    let spaces = blanks(j);
     if spaces == 0 && !colon && chars.get(j) != Some(&'#') {
         return None;
     }
