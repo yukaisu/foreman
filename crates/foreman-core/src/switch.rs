@@ -430,7 +430,7 @@ pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Ve
 }
 
 /// 換回：回到換之前停的地方。編號與進格次數不往回（退小了，晚到的結果收得進來、對外動作的鑰匙會撞）；
-/// 完成條件留現在的（講的是工作本身，換版也不改它）。另回新版才有的格子做過幾次（照名字），記進換回紀錄，
+/// 完成條件、你看過哪一份 `.github/` 改動留現在的（講的是工作本身，換版也不改它）。另回新版才有的格子做過幾次（照名字），記進換回紀錄，
 /// 之後再換到有同名格子的版本時接著算。`before` 是換之前的整份狀態（舊版序號），`now` 是現在的（新版序號）。
 pub fn undo(before: &Job, now: &Job, old: &Table, new: &Table) -> (Job, BTreeMap<String, u32>) {
     let mut out = before.clone();
@@ -451,6 +451,7 @@ pub fn undo(before: &Job, now: &Job, old: &Table, new: &Table) -> (Job, BTreeMap
         }
     }
     out.criteria = now.criteria.clone();
+    out.looked = now.looked.clone();
     (out, only_new)
 }
 
@@ -610,6 +611,7 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
         // 完成條件原樣帶過去：裡面沒有格子序號，換版不改它（新版沒寫檢查格就用不到）。
         criteria: job.criteria.clone(),
         conflicts: keys(&job.conflicts),
+        looked: job.looked.clone(),
     };
     if let How::MoveBack { to, why } = how
         && let Some(t) = index_of(new, to)

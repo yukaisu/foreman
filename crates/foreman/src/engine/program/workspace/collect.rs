@@ -22,13 +22,15 @@
 //!    沒列的（換版前開的工作）沒有那一格，照舊停。沒登記哪些檔算畫面兩種都停。
 //!    專案登記的檢查腳本也算超出：合進去之後每一件工作都照新的那版判紅綠。只認登記的那一個檔，它再叫起來的認不出。
 //!    有列 `guarded` 才交同一種檔是哪幾個（`judging_files`）：一般工作不擋，只在開著〔做到好〕時停在合併。
+//!    有列 `ci_files` 的，`.github/` 不算進 `guarded`：推之前有一關給使用者看，推得上去的都看過了，合併時不為它再停。
+//!    這時交改動的指紋，有改到的另交給卡片看的內容（`ci.rs`）。
 
-use super::super::Mark;
+use super::super::{BackgroundDone, Mark};
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::super::run_checks::git_path;
 use super::branch::PREFIX;
 use super::tidy::fetch_cmd;
-use super::{CI_DIR, broken, need, rerun_mark};
+use super::{CI_DIR, broken, ci, need, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::store::Project;
 use crate::workspace::git::{Git, clear_locks};
@@ -37,7 +39,7 @@ use crate::workspace::{
     BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_MERGING, branch, changed_paths,
     delete_ref, git_dir, head, parent_of, read_ref, set_ref, snapshot, tree_of,
 };
-use foreman_core::table::Value;
+use foreman_core::table::{CI_FILES, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -49,10 +51,22 @@ pub const SCOPE_NOTE: &str = "scope_note";
 /// 有沒有改到專案登記的畫面檔。
 pub const UI_CHANGED: &str = "ui_changed";
 /// 改到決定檢查怎麼跑的檔（`.github/` 底下、專案登記的檢查腳本）是哪幾個；沒改到是空字串。
+/// 步驟表另列了 `ci_files` 的只算檢查腳本（見檔頭第 7 點）。
 /// 〔做到好〕靠它停在合併（`store/grant.rs` 的 `through_stop`）。
 pub const GUARDED: &str = "guarded";
 
-pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
+pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
+    let mut done = BackgroundDone::from(take(order, mark)?);
+    if let (ProgramOutcome::Passed { facts, .. }, Some(ws)) = (&done.outcome, &order.workspace)
+        && matches!(facts.get(CI_FILES), Some(Value::Str(s)) if !s.is_empty())
+    {
+        let note = ci::note(&ws.control, &ws.project.branch)?;
+        done.ci = Some(serde_json::to_string(&note).map_err(|e| e.to_string())?);
+    }
+    Ok(done)
+}
+
+fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
         Ok(ws) => ws,
         Err(o) => return Ok(o),
@@ -175,9 +189,15 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Value::Int(i64::try_from(lines).unwrap_or(i64::MAX)),
         );
     }
+    let asks_ci = order.sets.iter().any(|s| s == CI_FILES);
+    if asks_ci {
+        let print = ci::fingerprint(control, &p.branch)?;
+        facts.insert(CI_FILES.to_string(), Value::Str(print));
+    }
     if order.sets.iter().any(|s| s == GUARDED) {
         let paths = changed_paths(control, &p.branch)?;
         let (ci, script) = judging_files(&paths, p.checks.as_deref().map(git_path).as_deref());
+        let ci = if asks_ci { Vec::new() } else { ci };
         facts.insert(
             GUARDED.to_string(),
             Value::Str(names(&[ci, script].concat())),
@@ -265,7 +285,7 @@ fn judging_files<'a>(paths: &'a [String], checks: Option<&str>) -> (Vec<&'a str>
 const MAX_NAMES: usize = 5;
 
 /// 檔名是 AI 取的：換行這類字元換成空白，不然 `scope_note` 照行拆時，後兩行（在哪、照貼的指令）會變成檔名裡的字。
-fn names(paths: &[&str]) -> String {
+pub(super) fn names(paths: &[&str]) -> String {
     let shown: Vec<String> = (paths.iter().take(MAX_NAMES))
         .map(|p| p.replace(|c: char| c.is_control(), " "))
         .collect();

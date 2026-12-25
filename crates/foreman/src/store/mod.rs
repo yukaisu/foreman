@@ -1841,6 +1841,10 @@ pub enum StoreError {
     StartOnWeb {
         job: JobId,
     },
+    /// 停在推上去前看一眼，核准卻沒帶你看到的是哪一份 `.github/` 改動（指令都帶不了）：請到網頁按。這次確定沒寫。
+    CiOnWeb {
+        job: JobId,
+    },
     /// 按了就會合進去，你說過的話卻還有 `count` 句沒有 AI 照做、你也沒看過（指令都帶不了）：請到網頁看過再按。這次確定沒寫。
     WordsWaiting {
         job: JobId,
@@ -2002,6 +2006,11 @@ impl fmt::Display for StoreError {
             StoreError::StartOnWeb { job } => write!(
                 f,
                 "這一步只在網頁收，請到新首頁打開工作 {job} 按〔開始〕。\
+                 指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
+            ),
+            StoreError::CiOnWeb { job } => write!(
+                f,
+                "這一步只在網頁收，請到新首頁打開工作 {job}，看過改到 .github/ 的內容再按〔看過了，推上去〕。\
                  指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
             ),
             StoreError::WordsWaiting { job, count } => write!(

@@ -110,7 +110,8 @@ use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
     LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, REVIEW, SHOTS, lines_for, reviews,
 };
-use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
+use foreman_core::needs_you::ask_at;
+use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -1721,7 +1722,13 @@ impl<V: Services> Watcher<V> {
                     Some(Value::Int(n)) => Some(*n),
                     _ => None,
                 };
-                ws.github = Some(self.github_order(job, changed, action, &ws.project)?);
+                let mut order = self.github_order(job, changed, action, &ws.project)?;
+                if action == github::PUSH_BRANCH {
+                    order.looked = r.row.job.looked.clone();
+                    order.asks_ci =
+                        (0..table.steps.len()).any(|k| ask_at(table, k) == Some(CI_FILES));
+                }
+                ws.github = Some(order);
             }
             Some(ws)
         } else {
@@ -1883,6 +1890,8 @@ impl<V: Services> Watcher<V> {
             body,
             approved,
             carried_allowed,
+            looked: String::new(),
+            asks_ci: false,
             local,
             // 合併那格不看：沒過的那次它照舊重跑，按重試才有用。
             local_red: red.filter(|_| action == github::WAIT_CI),
@@ -2446,6 +2455,8 @@ impl<V: Services> Watcher<V> {
                 body: None,
                 approved: Vec::new(),
                 carried_allowed: false,
+                looked: String::new(),
+                asks_ci: false,
                 local: None,
                 local_red: None,
                 poll_ms: self.config.github_poll_ms,
@@ -2816,9 +2827,11 @@ impl<V: Services> Watcher<V> {
                     // 檢查結果跟「過／不過／停下」同一筆寫進資料檔。執行編號對不上（program_event 判沒做完）不帶，不寫別次的結果。
                     changed = finish.changed.clone();
                     let said = (finish.run == run)
-                        .then(|| checks_said(&finish))
-                        .flatten()
-                        .map(Said::Checks);
+                        .then(|| {
+                            let checks = checks_said(&finish).map(Said::Checks);
+                            checks.or_else(|| finish.ci.clone().map(Said::CiFiles))
+                        })
+                        .flatten();
                     probed = finish.probe.clone().filter(|_| finish.run == run);
                     let (event, said_pr) = program_event(run, finish);
                     pr = said_pr;
