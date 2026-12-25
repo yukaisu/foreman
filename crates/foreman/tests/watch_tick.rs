@@ -2580,7 +2580,7 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
         path: "/srv/repo".to_string(),
         remote: Some("https://example.com/repo.git".to_string()),
         branch: "main".to_string(),
-        checks: None,
+        checks: Some("scripts/check.sh".to_string()),
         pick: Some(vec![foreman::store::ProjectPick {
             paths: vec!["web/".to_string()],
             run: vec!["web".to_string()],

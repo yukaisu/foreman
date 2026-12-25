@@ -112,10 +112,10 @@ use crate::workspace::{self, Places};
 const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
-use foreman_core::needs_you::ask_at;
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, REVIEW, SHOTS, lines_for, reviews,
+    HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, REVIEW, SHOTS, lines_for, reviews,
 };
 use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
@@ -623,6 +623,20 @@ struct ChatKept {
 const DENIED_NAME: usize = 60;
 const DENIED_WHAT: usize = 300;
 const DENIED_WHY: usize = 500;
+
+/// 登記的專案，使用者電腦上那一份 AI 只准讀。不靠每台電腦自己寫的本機保護清單剛好有列。
+/// 只比寫的那個路徑（`literal`）：專案可能放在會卡住的硬碟上，每次派工都去看一眼會讓所有工作跟著停。
+/// `steady` 是 `false`：使用者在 AI 做事時改自己的專案，不能算 AI 改的。
+fn folder_place(p: &Project) -> Place {
+    let why = format!(
+        "專案 {} 在你電腦上的那一份；只是要讀的話，先 cp 進自己的資料夾，或把路徑放在指令最前面的變數、由程式自己讀",
+        p.name
+    );
+    Place {
+        literal: true,
+        ..Place::write_only(&p.path, &why, PlaceKind::OldTools, false)
+    }
+}
 
 /// 一筆擋下從 `asks.jsonl` 的樣子換成資料檔的一列。
 fn denied_row(n: u64, a: &crate::guard::AskLine) -> Denied {
@@ -1336,15 +1350,18 @@ impl<V: Services> Watcher<V> {
             && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
         let wraps = gives.iter().any(|g| g == LEFTOVERS);
         let mut mockup = self.latest_mockup(job)?;
-        // 小修的「要改什麼」與完成條件在示意圖之前就鎖了：實作與審程式要知道那關是誰過的、他按〔開始〕之後說過什麼。
-        // 一般工作的計畫寫在示意圖之後、以計畫為準，題目不變。
+        // 使用者中途說過的話，讀走的那個 AI 之外都收不到：寫計畫、審計畫、實作、審程式、交接都再列一次。拍圖的不給：它不改程式。
+        // 示意圖那關是誰過的只給小修的實作與審程式：小修的「要改什麼」與完成條件在示意圖之前就鎖了，要知道兩邊不同時照哪個；
+        // 一般工作的計畫寫在示意圖之後，「畫面照它做」那句不變。
         let mut mockup_talk = Vec::new();
-        if table.facts.contains_key(NEEDS_MOCKUP)
-            && (*keeps_changes || gives.iter().any(|g| g == REVIEW))
-        {
-            let talk =
-                (self.reader.mockup_talk(&r.row)).map_err(|e| NoOrder::Later(e.to_string()))?;
-            if let Some(m) = &mut mockup {
+        let hears = |g: &String| [REVIEW, PLAN, HANDOFF].contains(&g.as_str());
+        if *keeps_changes || gives.iter().any(hears) {
+            let talk = (self.reader.mockup_talk(&r.row, before_plan_ok(table, step)))
+                .map_err(|e| NoOrder::Later(e.to_string()))?;
+            if let Some(m) = &mut mockup
+                && table.facts.contains_key(NEEDS_MOCKUP)
+                && !gives.iter().any(|g| g == HANDOFF)
+            {
                 m.by_you = talk.by_you;
             }
             mockup_talk = talk.said;
@@ -1539,6 +1556,11 @@ impl<V: Services> Watcher<V> {
         // 使用者在 AI 做事時補一條教訓，那一格會被誤停。
         let all = self.reader.projects().map_err(|e| e.to_string())?;
         places.extend(all.iter().filter_map(lessons::place));
+        // 登記的專案，使用者電腦上那一份 AI 只准讀；包住這次資料夾的把它列進除外，不然 AI 一個檔都寫不了。
+        // 接在 `guard_places` 後面：放進去的話，本機清單裡同一處的那筆會跟著變成只比字（`machine::for_run`）。
+        let mut folders: Vec<Place> = all.iter().map(folder_place).collect();
+        machine::spare_work(&home_dir(), &mut folders, work);
+        places.extend(folders);
         Ok(Some(GuardSpec {
             places,
             hello_limit_ms: None,
@@ -3660,6 +3682,11 @@ fn avoid_words(
         }
     }
     out
+}
+
+/// 這一格排在核准計畫那關前面（寫計畫、審計畫）。沒有那一關的表沒有東西要清，算在前面。
+fn before_plan_ok(table: &Table, step: usize) -> bool {
+    (0..=step).all(|s| gate_ask(ask_at(table, s)) != GateAsk::Kind(GateKind::ApprovePlan))
 }
 
 /// 前面一格交的換成派工單的長相。

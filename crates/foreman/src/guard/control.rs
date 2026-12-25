@@ -166,6 +166,7 @@ pub const READS: &[(&str, &str)] = &[
     ("job", " show list blocks discuss "),
     ("upgrade", " show list "),
     ("project", " list "),
+    ("board", " show "),
     ("stage", " check "),
 ];
 
@@ -178,6 +179,7 @@ pub const CHANGES: &[(&str, &str)] = &[
     ),
     ("upgrade", " pick undo "),
     ("project", " set check auto-start "),
+    ("board", " import undo "),
     ("account", " release "),
     ("run", "*"),
     ("service", " install add-gitleaks add-backups remove "),

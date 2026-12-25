@@ -242,8 +242,8 @@ pub struct OrderBrief {
     /// 題目多一句（`parts.rs`）。還沒有示意圖、或還沒放進產出資料夾的是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mockup: Option<OrderMockup>,
-    /// 使用者按〔開始〕之後說過的話，舊的在前（`store::said` 的 `mockup_talk`）：先讀到的那個 AI 讀了就算送到，
-    /// 不印給實作與審程式的話沒有人照做。只有小修（步驟表宣告了 `needs_mockup`）的這兩種格子有。
+    /// 使用者中途說過的話，舊的在前，從哪裡算起見 `store::said` 的 `mockup_talk`：先讀到的那個 AI 讀了就算送到，
+    /// 不印給後面的格子就沒有人照做。寫計畫、審計畫、實作、審程式、交接的格子有。
     /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup_talk: Vec<String>,
@@ -251,7 +251,7 @@ pub struct OrderBrief {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shots: Option<OrderShots>,
     /// 這次的改動：分支開好後、不留改動的 AI 格子（審程式、交接）才有；工人寫成 `foreman-from-user/changes.txt`，
-    /// 題目多一段「這次的改動」（`parts.rs`）。放不成時工人把它拿掉，題目就不提。
+    /// 題目多一段「這次的改動」（`parts.rs`）。放不成時，要交審查的格子不起 AI、停下；其他格子工人把它拿掉，題目就不提。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<OrderChanges>,
     /// 前面幾格給使用者看的檔：同上的格子、記過產出資料夾才有；工人把產出資料夾最上層的檔複製進

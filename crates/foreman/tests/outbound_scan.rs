@@ -175,6 +175,12 @@ fn only_added_lines_are_checked_and_line_numbers_are_exact() {
             ],
             "app.cfg 第 1 行",
         ),
+        // 檔案夾了 NUL，git 自己當二進位、不列內容：照樣查得到。
+        (
+            "nul",
+            vec![("app.cfg".to_string(), format!("\0\nk = {decoy}\n"))],
+            "app.cfg 第 2 行",
+        ),
         (
             "name",
             vec![(format!("{decoy}.txt"), "hi\n".to_string())],

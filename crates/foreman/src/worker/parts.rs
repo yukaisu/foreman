@@ -1,4 +1,4 @@
-//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、
+//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、專案以前踩過的坑（登記過教訓檔的專案，`lessons.rs` 列的格子才有）、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
@@ -16,7 +16,7 @@ use super::message::{
 };
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
-use foreman_core::said::{HANDOFF, LEFTOVERS, MOCKUP, REVIEW, SHOTS, label, reviews};
+use foreman_core::said::{HANDOFF, LEFTOVERS, MOCKUP, PLAN, PR, REVIEW, SHOTS, label, reviews};
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
 /// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
@@ -61,7 +61,7 @@ pub fn push(text: &mut String, order: &Order) {
         text.push_str(RULES_NOTE);
     }
     if let Some(b) = &order.brief {
-        push_goal(text, b, &order.gives);
+        push_goal(text, b, order);
     }
     push_chat(text, &order.chat, &order.gives);
     push_waiting(text, &order.waiting_words);
@@ -177,7 +177,7 @@ fn push_asking(text: &mut String) {
     }
 }
 
-fn push_goal(text: &mut String, b: &OrderBrief, gives: &[String]) {
+fn push_goal(text: &mut String, b: &OrderBrief, order: &Order) {
     let purpose = b.purpose.as_deref().unwrap_or("開工作時沒寫目標");
     text.push_str(&format!(
         "\n\n## 這件工作\n標題：{}\n目標：{purpose}\n",
@@ -191,7 +191,7 @@ fn push_goal(text: &mut String, b: &OrderBrief, gives: &[String]) {
     }
     // 最新一版示意圖（工人起 AI 前複製進來，`run.rs` 的 `before_ai`；放不成時派工單的 `mockup` 已經拿掉）。
     if let Some(m) = &b.mockup {
-        text.push_str(&mockup_text(m, gives));
+        text.push_str(&mockup_text(m, &order.gives));
     }
     if let Some(s) = &b.shots {
         text.push_str(&format!(
@@ -199,12 +199,7 @@ fn push_goal(text: &mut String, b: &OrderBrief, gives: &[String]) {
             (s.did.as_deref()).map_or(String::new(), |d| format!("，拍的 AI 說：{}", d.trim()))
         ));
     }
-    push_mockup_talk(
-        text,
-        &b.mockup_talk,
-        b.mockup.is_some(),
-        gives.iter().any(|g| g == REVIEW),
-    );
+    push_mockup_talk(text, &b.mockup_talk, b.mockup.is_some(), order);
 }
 
 /// 示意圖那一行。要交示意圖的格子再進來就是被退回重畫，不寫「照它做」；拍改完的畫面的只拿來對照。
@@ -230,8 +225,9 @@ fn mockup_text(m: &OrderMockup, gives: &[String]) -> String {
     }
 }
 
-/// 使用者按〔開始〕之後說過的話。`drawn`：題目有給示意圖，沒有就不提它。`judges`：審程式那格。填「沒達到」會一直退回重做，填「看不出來」一次就停下讓他改完成條件。
-fn push_mockup_talk(text: &mut String, talk: &[String], drawn: bool, judges: bool) {
+/// 使用者中途說過的話。`drawn`：題目有給示意圖，沒有就不提它。讀得到計畫的格子是一般工作，小修講的是「要改什麼」。
+/// 審程式那格填「沒達到」會一直退回重做，填「看不出來」一次就停下讓他改完成條件。
+fn push_mockup_talk(text: &mut String, talk: &[String], drawn: bool, order: &Order) {
     if talk.is_empty() {
         return;
     }
@@ -239,15 +235,55 @@ fn push_mockup_talk(text: &mut String, talk: &[String], drawn: bool, judges: boo
     for said in talk {
         text.push_str(&format!("- {said}\n"));
     }
-    let over = if drawn {
-        "「要改什麼」、完成條件與示意圖"
+    let gives = |kind: &str| order.gives.iter().any(|g| g == kind);
+    let reads = |kind: &str| {
+        let mut texts = order.reads.iter().flat_map(|r| &r.texts);
+        texts.any(|t| t.kind == kind)
+    };
+    let big = reads(PLAN);
+    let checks_plan = gives(REVIEW) && big && !reads(PR);
+    let over = if gives(HANDOFF) {
+        (if big {
+            "計畫與完成條件"
+        } else {
+            "「要改什麼」與完成條件"
+        })
+        .to_string()
+    } else if gives(PLAN) || checks_plan {
+        format!("確認過的方向{}", if drawn { "與示意圖" } else { "" })
     } else {
-        "「要改什麼」與完成條件"
+        let what = if big {
+            "核准的計畫"
+        } else {
+            "「要改什麼」"
+        };
+        if drawn {
+            format!("{what}、完成條件與示意圖")
+        } else {
+            format!("{what}與完成條件")
+        }
     };
     text.push_str(&format!(
         "這些話優先於{over}，照它改不算多做；互相衝突時照比較晚說的那句。\n"
     ));
-    if judges {
+    if gives(HANDOFF) {
+        let leave = if gives(LEFTOVERS) {
+            "列成一件剩下的事"
+        } else {
+            "寫進交接全文"
+        };
+        text.push_str(&format!(
+            "完成條件跟這些話衝突時，照這些話判達到沒有。這件已經合併，不要動手改；\
+             說了要做、這次沒做到的，每一句{leave}；不是要求改東西的不用列。\n"
+        ));
+    } else if gives(PLAN) {
+        text.push_str("要求改東西的，寫進計畫與完成條件。\n");
+    } else if checks_plan {
+        text.push_str(
+            "要求改東西、計畫或完成條件卻沒寫進去或寫得相反的，結果填不過，reason 照抄那句；被後面的話蓋掉的早先那句不算。\
+             不是要求改東西的不算沒做到；叫你先別合、先等一下的也不算。\n",
+        );
+    } else if gives(REVIEW) {
         text.push_str(
             "某條完成條件跟這幾句裡最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；\
              被後面的話或改過的完成條件蓋掉的早先那句不算衝突。\n",

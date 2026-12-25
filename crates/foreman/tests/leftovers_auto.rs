@@ -239,7 +239,15 @@ fn a_project_not_checked_yet_waits() {
     let mut t = bare("unchecked");
     let open = "[[step]]\nid = \"open\"\nkind = \"program\"\naction = \"open-workspace\"\n";
     t.publish(&SMALL.replacen("[[step]]\n", &format!("{open}[[step]]\n"), 1));
-    t.h.set_project(project(), By::Cli).unwrap();
+    let checks = Some("scripts/check.sh".to_string());
+    t.h.set_project(
+        Project {
+            checks,
+            ..project()
+        },
+        By::Cli,
+    )
+    .unwrap();
     let from = t.wrapped(&[("提示", "ai")]);
     t.wrapped_in("別的專案", &[("文案", "ai")]);
     assert_eq!(t.ticks(2), [3]);
