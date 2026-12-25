@@ -110,7 +110,10 @@ const listener = (cwd) => {
   listeners.push(c);
   c.unref(); // 測試中途紅掉時，不會為了它一直不結束
   for (let n = 0; !existsSync(file) || !readFileSync(file, 'utf8'); n += 1) assert.ok(n < 1500, '聽埠的程式沒起來') ?? nap(20);
-  return { port: Number(readFileSync(file, 'utf8')), stop: () => new Promise((ok) => c.once('exit', ok) && c.kill('SIGKILL')) };
+  return { port: Number(readFileSync(file, 'utf8')), stop: () => new Promise((ok) => {
+    c.ref(); // 等它結束的這段要算有事在做，不然整支會提前結束
+    c.once('exit', ok).kill('SIGKILL');
+  }) };
 };
 // 停掉控制程式，等它真的不在。
 const quit = () => {
