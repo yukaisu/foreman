@@ -238,19 +238,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             }));
         }
         // 別人推的提交先查金鑰再併主分支：先併的話它會進控制程式那份，你從 PR 拿掉它之後兩邊對不上、每次重試都停。
-        let looked = match keys_why(&ctx, &at, &known, &mut clean, NOT_A_KEY)? {
+        let ways = (NOT_A_KEY, take_in::WAY_AT_MERGE);
+        let looked = match keys_first(&ctx, pr.number, &at, &known, &mut clean, ways)? {
             Ok(looked) => looked,
-            Err(stop) => {
-                let way = if stop.found {
-                    ""
-                } else {
-                    take_in::WAY_AT_MERGE
-                };
-                return Ok(Step::done(broken(format!(
-                    "PR #{} 沒有合併：{}{way}",
-                    pr.number, stop.why
-                ))));
-            }
+            Err(stop) => return Ok(stop),
         };
         mark("merge:keys")?;
         // 還沒審過的不合（檔頭第 5 點）。跟 `gh pr merge` 同一個函式：哪條路走到合併都經過這裡。
@@ -662,20 +653,21 @@ const NOT_A_KEY: &str =
     "看過確定不是金鑰，就到 GitHub 上自己合，再按〔放行重跑〕，程式會記成已合併。";
 
 /// 別人推的提交（`known`）逐個查金鑰，查到、沒查完、沒給工具都停下。這次執行查過沒事的記進 `clean`，不重查。
-/// 回這一輪有沒有真的查；`not_a_key` 是停下時最後那句（看錯了怎麼走），等檢查與合併那兩格不一樣。
+/// 回這一輪有沒有真的查；`ways` 是停下時最後那句（看錯了怎麼走、沒查完怎麼走），等檢查與合併那兩格不一樣。
 pub(super) fn keys_first(
     ctx: &Ctx,
     number: i64,
     at: &str,
     known: &[OtherCommit],
     clean: &mut Vec<String>,
-    not_a_key: &str,
+    ways: (&str, &str),
 ) -> Result<Result<bool, Step>, String> {
-    Ok(match keys_why(ctx, at, known, clean, not_a_key)? {
+    Ok(match keys_why(ctx, at, known, clean, ways.0)? {
         Ok(looked) => Ok(looked),
         Err(stop) => Err(Step::done(broken(format!(
-            "PR #{number} 沒有合併：{}",
-            stop.why
+            "PR #{number} 沒有合併：{}{}",
+            stop.why,
+            if stop.found { "" } else { ways.1 }
         )))),
     })
 }

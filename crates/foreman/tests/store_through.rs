@@ -261,7 +261,7 @@ fn pr(how: &How, state: &str) -> PrSaid {
         title: "別人推的".to_string(),
         seen: n < how.seen,
         files: Vec::new(),
-        more: 0,
+        cut: false,
     };
     PrSaid {
         number: 7,

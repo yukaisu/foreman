@@ -477,7 +477,7 @@ fn a_commit_taken_out_of_the_pr_leaves_the_list() {
         title: "早就不在".into(),
         seen: false,
         files: Vec::new(),
-        more: 0,
+        cut: false,
     }]);
     assert_eq!(titles(&wait_ci(&s, &old)), []);
 }
@@ -869,6 +869,20 @@ fn taking_in_a_conflict_waits_for_github_to_catch_up() {
     );
 }
 
+/// 等檢查時跟主分支衝突、金鑰沒查完：不交給 AI 解，停下的字兩條路都寫（有的提交怎麼修都查不完）。
+#[test]
+fn taking_in_a_conflict_with_keys_unchecked_says_both_ways() {
+    let (s, pr) = opened("oth-key-con");
+    s.push_other(BRANCH, "x.txt");
+    s.on_main("m", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let mut o = taking_order(&s, "wait-ci", &pr, true);
+    o.outbound = None;
+    let why = stopped(&s, s.gh_act(&o));
+    for want in ["沒做完", "從 PR 拿掉再按〔放行重跑〕", "先不要合"] {
+        assert!(why.contains(want), "少了「{want}」：{why}");
+    }
+}
+
 /// 收進來、取回過，等檢查時才從 PR 拿掉：改等拿掉後的那一版，不會一直等；它不是最新，〔做到好〕靠這個停下。
 /// GitHub 只是慢（遠端已經是新的、舊的那版又是紅的）不算被拿掉，照舊等到新版。
 #[test]
@@ -938,19 +952,19 @@ fn taking_in_lists_the_files_of_each_commit() {
         title: "改名".into(),
         seen: false,
         files: Vec::new(),
-        more: 0,
+        cut: false,
     }]);
     sh_git(&s.control(1), &["fetch", "-q", "origin", BRANCH]);
     let (reason, pr) = taken(taking(&s, "wait-ci", &old, false));
     let list = pr.others.unwrap();
     assert_eq!(list[0].files, ["a b.txt", "run.sh", "新 的.sh"]);
     assert_eq!((list[1].files.len(), list[2].files.len()), (0, 20));
-    assert_eq!(list[2].more, 5, "沒列完的要數得出來");
+    assert_eq!((list[0].cut, list[2].cut), (false, true));
     assert_eq!(reason.lines().count(), 1, "{reason}");
     for want in [
         "多了 3 個",
         "改到：a b.txt、run.sh、新 的.sh、f00",
-        " 等 28 個檔",
+        "、f16，還有沒列出的。",
         "其中 1 個是合併",
     ] {
         assert!(reason.contains(want), "少了「{want}」：{reason}");

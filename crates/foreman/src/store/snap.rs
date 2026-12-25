@@ -43,7 +43,7 @@ pub struct PrRow {
     pub head: String,
     /// 你按〔合併〕時看到的那一版（`prs.approved_head`；按過就不清）。
     pub approved_head: Option<String>,
-    /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title, seen, files, more}]`，後三個沒有就不寫）。
+    /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title, seen, files, cut}]`，後三個沒有就不寫）。
     pub others: String,
     /// 那一版的檢查 GitHub 沒跑完、是靠這台電腦的結果判過的（`prs.local_only`）。
     pub local_only: bool,

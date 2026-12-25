@@ -128,9 +128,9 @@ const LISTED: usize = 20;
 /// 交回的原因：寫程式的 AI 看，次數用完時卡片也照印。不放提交標題：外面來的字不當指示給 AI。
 fn say(control: &Path, unseen: &[OtherCommit]) -> Result<String, String> {
     let mut files: Vec<&str> = Vec::new();
-    let (mut merges, mut unlisted) = (0, 0);
+    let (mut merges, mut cut) = (0, false);
     for c in unseen {
-        unlisted += c.more;
+        cut |= c.cut;
         if parents(control, &c.sha)?.len() > 1 {
             merges += 1;
         }
@@ -145,9 +145,9 @@ fn say(control: &Path, unseen: &[OtherCommit]) -> Result<String, String> {
         unseen.len()
     );
     if !files.is_empty() {
-        let more = match files.len() + unlisted {
-            n if n > LISTED => format!(" 等 {n} 個檔"),
-            _ => String::new(),
+        let more = match cut || files.len() > LISTED {
+            true => "，還有沒列出的",
+            false => "",
         };
         files.truncate(LISTED);
         text.push_str(&format!("改到：{}{more}。", files.join("、")));

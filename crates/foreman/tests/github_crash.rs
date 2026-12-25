@@ -670,7 +670,7 @@ fn crash_while_taking_in_is_still_reviewed() {
                 title: "別人推的".into(),
                 seen: false,
                 files: Vec::new(),
-                more: 0,
+                cut: false,
             }]);
         }
         let order = |run, action, pr: Option<PrSaid>| {

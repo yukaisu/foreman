@@ -333,9 +333,9 @@ pub struct OrderChangesPr {
     pub others: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_files: Vec<String>,
-    /// 上面沒列完的還有幾個檔。
-    #[serde(default, skip_serializing_if = "none_of")]
-    pub other_more: usize,
+    /// 上面沒列完。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_cut: bool,
 }
 
 fn none_of(n: &usize) -> bool {

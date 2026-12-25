@@ -2486,6 +2486,83 @@ fn others_commit_taken_out_while_waiting_with_a_conflict_has_a_way_out() {
     press_and_finish(&mut r, job);
 }
 
+/// 等檢查時 PR 被退回較早的一版（別人的提交還在、或根本沒有），又跟主分支衝突：停下的字照著做走得完。
+#[test]
+fn others_commit_rolled_back_while_waiting_with_a_conflict_has_a_way_out() {
+    for theirs in [true, false] {
+        let mut one = ai(|d, n| write(d, "README.md", &format!("{n}\n")));
+        let (mut r, job) = coding(false, &format!("back-{theirs}"), false, move |o| {
+            let s = site_of(o);
+            let mut a = one(o);
+            match (o.step_name.as_str(), o.entry) {
+                ("code-review", 1) if theirs => drop(s.push_other(&branch_of(&s), "x.txt")),
+                ("code-review", 1) => {
+                    a = Answer::failed("再改", full(o));
+                    a.verdict = Some(Verdict::NotMet);
+                }
+                ("code-review", 2) => {
+                    take_out(&s);
+                    other_first(&s.dir);
+                }
+                _ => {}
+            }
+            a
+        });
+        let (step, reason) = broken_at(r.stop(job));
+        assert_eq!(step, "wait-ci");
+        assert!(reason.contains("退回較早的一版"), "{theirs}：{reason}");
+        assert!(reason.contains("按〔送回去修〕"), "{reason}");
+        r.press(job, "B77", json!({"text": "接著做"}));
+        r.until_gate(job, "approve-merge");
+        press_and_finish(&mut r, job);
+        assert_eq!(has(&r.site, "main", "x.txt"), theirs);
+    }
+}
+
+/// 收進來的被拿掉、又推了新的、再加衝突：分支對不上，照收不進來的講，不叫人〔送回去修〕。
+#[test]
+fn others_commit_swapped_while_waiting_with_a_conflict_is_not_taken_in() {
+    let mut one = ai(|d, n| write(d, "README.md", &format!("{n}\n")));
+    let (mut r, job) = coding(false, "swap-con", false, move |o| {
+        let s = site_of(o);
+        match (o.step_name.as_str(), o.entry) {
+            ("code-review", 1) => drop(s.push_other(&branch_of(&s), "x.txt")),
+            ("code-review", 2) => {
+                let first = sh_git(&s.remote, &["rev-parse", &format!("{}~2", branch_of(&s))]);
+                s.reset_remote(&branch_of(&s), first.trim());
+                s.push_other(&branch_of(&s), "y.txt");
+                other_first(&s.dir);
+            }
+            _ => {}
+        }
+        one(o)
+    });
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!((step.as_str(), r.merged()), ("wait-ci", 0));
+    assert!(reason.contains("不要按〔送回去修〕"), "{reason}");
+}
+
+/// 一個提交改到的檔列不完：兩個 AI 的題目都說沒列完，審的 AI 不會把沒列到的算成這件多做的。
+#[test]
+fn others_commit_with_many_files_says_the_list_is_cut() {
+    let (mut r, job, b, _) = at_the_card(false, "many", once());
+    let tmp = r.site.other_clone(&b, "many");
+    for i in 0..21 {
+        write(&tmp, &format!("f{i:02}"), "x\n");
+    }
+    r.site.push_from(&tmp, &b, "很多");
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    // 審程式那份也帶著給寫程式那句，所以查它自己才有的字。
+    for (step, want) in [
+        ("implement", "、f19，還有沒列出的。看一遍"),
+        ("code-review", "檔沒列完，不在上面的檔"),
+    ] {
+        let text = r.asked(step, 2);
+        assert!(text.contains(want), "{step}：{text}");
+    }
+}
+
 /// 解衝突時一起帶進來的，AI 解的途中從 PR 拿掉：一樣停在推分支、不推回去；要留的貼那一行就走得完。
 #[test]
 fn others_commit_brought_in_by_a_conflict_then_taken_out_is_not_pushed_back() {

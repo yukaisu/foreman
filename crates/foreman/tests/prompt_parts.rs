@@ -882,7 +882,7 @@ fn the_changes_and_given_sections_follow_the_order() {
     let pr = |state: &str| OrderChangesPr {
         others: 0,
         other_files: Vec::new(),
-        other_more: 0,
+        other_cut: false,
         number: 4,
         url: "https://github.com/o/r/pull/4".to_string(),
         state: state.to_string(),
@@ -980,31 +980,31 @@ fn the_changes_section_says_which_files_someone_else_pushed() {
     use foreman::worker::message::{OrderChanges, OrderChangesPr};
     let mut o = worker_common::order("照下面做。", Vec::new());
     o.brief = Some(serde_json::from_value(serde_json::json!({"title": "加搜尋"})).unwrap());
-    let mut text = |others: usize, files: &[&str], other_more: usize| {
+    let mut text = |others: usize, files: &[&str], other_cut: bool| {
         let pr = OrderChangesPr {
             number: 4,
             url: "u".to_string(),
             state: "checking".to_string(),
             others,
-            other_more,
+            other_cut,
             other_files: files.iter().map(|f| (*f).to_string()).collect(),
         };
         let main = "main".to_string();
         o.brief.as_mut().unwrap().changes = Some(OrderChanges { main, pr: Some(pr) });
         prompt_text(&o)
     };
-    assert!(!text(0, &[], 0).contains("不是這件工作的 AI"));
+    assert!(!text(0, &[], false).contains("不是這件工作的 AI"));
     has(
-        &text(2, &["a.txt", "b.txt"], 0),
+        &text(2, &["a.txt", "b.txt"], false),
         &[
             "還沒合併。\n裡面有 2 個提交不是這件工作的 AI 推的，改到：a.txt、b.txt。一樣逐行審",
             "不列成問題、不因此填不過，只寫進「合併前要不要先給使用者看」那句",
         ],
     );
-    let merges = text(1, &[], 0);
+    let merges = text(1, &[], false);
     has(
-        &text(1, &["a.txt"], 30),
-        &["改到：a.txt 等 31 個檔。", "檔沒列完"],
+        &text(1, &["a.txt"], true),
+        &["改到：a.txt，還有沒列出的。", "檔沒列完"],
     );
     has(&merges, &["推的，列不出改到哪些檔（合併提交或空的提交）。"]);
     assert!(!merges.contains("改到：。"), "{merges}");
