@@ -33,7 +33,7 @@ const DENIED_LAYERS = codesIn(PANEL.find((r) => r.name === 'denied').mean.split(
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 10);
+  assert.equal(PANEL.length, 11);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -78,7 +78,7 @@ function checkPanel(p, where) {
     keysAre(p.summary.scope, ['gate', 'why', 'at', 'fetch'], `${where}.summary.scope`);
     assert.ok(isStr(p.summary.scope.gate) && ['why', 'at', 'fetch'].every((k) => p.summary.scope[k] === null || isStr(p.summary.scope[k])), `${where} scope 的型別`);
   }
-  for (const k of ['plan', 'review']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
+  for (const k of ['direction', 'plan', 'review']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
   if (p.mockup) {
     keysAre(p.mockup, ['n', 'images'], `${where}.mockup`);
     assert.ok(isInt(p.mockup.n) && p.mockup.images.length > 0, `${where}.mockup`);

@@ -38,7 +38,7 @@ pub const FLOW: &str = r#"format = 3
 name = "flow"
 title = "改程式"
 
-[facts.ui]
+[facts.touches_ui]
 type = "bool"
 given = true
 
@@ -428,7 +428,7 @@ title = "先問改不改畫面"
 type = "bool"
 given = true
 
-[facts.ui]
+[facts.touches_ui]
 type = "bool"
 set_by = "guess"
 
@@ -441,14 +441,14 @@ prompt = "p/a.md"
 id = "guess"
 kind = "program"
 action = "fake-facts"
-sets = ["ui"]
+sets = ["touches_ui"]
 when = [{ fact = "look", op = "eq", value = true }]
 
 [[step]]
 id = "draw"
 kind = "ai"
 prompt = "p/a.md"
-when = [{ fact = "ui", op = "eq", value = true }]
+when = [{ fact = "touches_ui", op = "eq", value = true }]
 "#;
 
 /// 先做一格、停在一關、再做一格；`ask` 是那一關問什麼，空字串是沒標。
@@ -552,7 +552,7 @@ impl World {
     ) -> JobId {
         let given = if table == FLOW {
             BTreeMap::from([
-                fact_bool("ui", false),
+                fact_bool("touches_ui", false),
                 fact_bool("hold", false),
                 ("risk".to_string(), Fact::Str("low".to_string())),
             ])
@@ -741,8 +741,11 @@ impl World {
     /// 開一件大工作，走到開子工作那格、開出這幾件（每件一個關卡，核准就做完）。
     fn parent(&mut self, key: &'static str, title: &str, kids: &[&str]) -> (JobId, Vec<JobId>) {
         use super::store_common::{KID, WALK, child};
-        let job = self.open_with(key, title, WALK, true, |j| {
-            j.given = BTreeMap::from([fact_bool("ui", false)]);
+        let walk = WALK
+            .replace("[facts.ui]", "[facts.touches_ui]")
+            .replace("fact = \"ui\"", "fact = \"touches_ui\"");
+        let job = self.open_with(key, title, &walk, true, |j| {
+            j.given = BTreeMap::from([fact_bool("touches_ui", false)]);
         });
         let list = kids.iter().map(|k| child(k)).collect();
         self.event(job, passed(self.run(job), Some(list)), P);
@@ -1195,7 +1198,7 @@ impl World {
         self.at(1_600);
         let id = self.open_with("start", "搜尋結果加上庫存", FLOW, true, |j| {
             j.given
-                .extend([fact_bool("hold", true), fact_bool("ui", true)]);
+                .extend([fact_bool("hold", true), fact_bool("touches_ui", true)]);
             j.stream = Words::new("找書");
             j.project = "findmybook".to_string();
         });
