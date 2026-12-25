@@ -22,7 +22,8 @@
 //! - 讀不出表或狀態、照表不收：不過、照停著等你，不讓整筆寫入失敗；資料庫、讀寫檔出錯照原樣回。
 //! - 〔停〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查過了就自己合〕、按過的〔合併〕（`prs.approved_head`）。
 //!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
-//!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕（`sent_back`，寫入在 `apply_in`）。
+//!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕；沒開做到好、只勾後者的，任何一格的〔送回去修〕也關掉它
+//!   （`sent_back`，寫入在 `apply_in`）。
 //! - 九種停下只在過關那一刻判。過了之後還可能變的兩種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
 //!   退回等檢查、回到這一關重判；改完成條件，由 `apply_in` 叫 `criteria_changed` 收回那一版的同意。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
@@ -181,7 +182,7 @@ fn only_note(row: &Loaded, act: &GrantAct) -> Change {
     }
 }
 
-fn granted(what: GrantWhat, on: bool) -> Note {
+pub(super) fn granted(what: GrantWhat, on: bool) -> Note {
     Note::Granted {
         what: what.as_str().to_string(),
         on,
@@ -311,32 +312,41 @@ pub(super) fn criteria_changed(
     }
 }
 
-/// 在合併那關退回去修，做到好開著：回要記的那一筆，由 `apply_in` 跟退回同一筆寫（`close_through`）。
-/// 他剛說過不行，改完要再給他看。別種關卡的退回不關，合併那格出錯時的〔送回去修〕也不關（那是程式卡住）；
-/// 你說過的話還沒有 AI 照做時例外：那一下當成在合併那關退回（`apply.rs` 的 `returned_at_gate`），所以會關。
+/// 他按了要修，回要關掉哪一格同意（沒有要關的是 `None`），由 `apply_in` 跟這一筆一起寫（`take_back`）：改完要再問他一次。
+/// 不關的話，AI 這次沒改到程式時 PR 還是勾的那一版，檢查一過就照勾合進去。
+///
+/// - 做到好開著：只有在合併那關退回才關。別種關卡的退回、合併那格出錯時的〔送回去修〕不關：後者是程式卡住，不是他不滿意。
+///   你說過的話還沒有 AI 照做時例外：那一下當成在合併那關退回（`apply.rs` 的 `returned_at_gate`），所以會關。
+/// - 沒開、勾著〔檢查過了就自己合〕：合併那關的退回、哪一格的〔送回去修〕都關。
 pub(super) fn sent_back(
     tx: &Transaction,
     row: &Loaded,
     event: &Event,
-) -> Result<Option<Note>, StoreError> {
-    let Event::Reject { run, .. } = event else {
-        return Ok(None);
+) -> Result<Option<GrantWhat>, StoreError> {
+    let at_gate = match event {
+        Event::Reject { run, .. } => stopped_at(tx, row, *run, GateKind::Merge)?,
+        Event::SendBack { .. } => false,
+        _ => return Ok(None),
     };
-    let closes = stopped_at(tx, row, *run, GateKind::Merge)? && through_on(tx, row.id)?;
-    Ok(closes.then(|| granted(GrantWhat::Through, false)))
+    if through_on(tx, row.id)? {
+        return Ok(at_gate.then_some(GrantWhat::Through));
+    }
+    let asks_again = at_gate || matches!(event, Event::SendBack { .. });
+    Ok((asks_again && merge_on(tx, row.id)?).then_some(GrantWhat::Merge))
 }
 
-/// 關掉做到好那格（在合併那關退回去修），〔檢查過了就自己合〕一起關：AI 這次沒改到程式的話，PR 還是勾的那一版，
-/// 留著就照那個勾合進去、不再問。退回的可能是程式自己併主分支那版，它的同意也清掉。
-pub(super) fn close_through(
+/// 關掉 `sent_back` 說的那一格。做到好連〔檢查過了就自己合〕一起關（做到好開著時那個勾在畫面上是藏起來的）。
+/// 退回的可能是程式自己併主分支那版，它的同意也清掉。
+pub(super) fn take_back(
     tx: &Transaction,
     now: Millis,
     job: JobId,
     actor: Actor,
+    what: GrantWhat,
 ) -> Result<(), StoreError> {
     tx.execute(
-        "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what IN ('merge', 'through')",
-        params![job, actor.by().as_str(), now],
+        "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what IN ('merge', ?4)",
+        params![job, actor.by().as_str(), now, what.as_str()],
     )?;
     tx.execute(
         "UPDATE prs SET carried_head = NULL WHERE job_id = ?1",
@@ -528,8 +538,18 @@ fn last_note(
 
 /// 做到好開著沒。
 pub(in crate::store) fn through_on(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
-    let sql = "SELECT given FROM grants WHERE job_id = ?1 AND what = 'through'";
-    Ok(conn.query_row(sql, [job], |r| r.get(0)).optional()? == Some(true))
+    given(conn, job, GrantWhat::Through)
+}
+
+/// 〔檢查過了就自己合〕勾著（不看勾的是哪一版）。
+fn merge_on(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    given(conn, job, GrantWhat::Merge)
+}
+
+fn given(conn: &Connection, job: JobId, what: GrantWhat) -> Result<bool, StoreError> {
+    let sql = "SELECT given FROM grants WHERE job_id = ?1 AND what = ?2";
+    let on = conn.query_row(sql, params![job, what.as_str()], |r| r.get(0));
+    Ok(on.optional()? == Some(true))
 }
 
 /// 做到好開著，停在合併那關時照樣停下等你的原因。
@@ -573,6 +593,66 @@ fn mergeable(conn: &Connection, job: JobId) -> Result<Option<(String, bool)>, St
         .optional()?)
 }
 
+/// 會改程式的格子：改的檔算進這件的，或交 PR 說明的（有的表只寫其中一個）。
+pub(in crate::store) fn changes_code(table: &Table) -> Vec<usize> {
+    steps_where(
+        table,
+        |b| matches!(b, Body::Ai { gives, keeps_changes, .. } if *keeps_changes || gives.iter().any(|k| k == "pr")),
+    )
+}
+
+/// 審程式的格子：第一個會改程式的格子後面交審查的；前面的是審計畫。
+pub(in crate::store) fn reviews_code(table: &Table) -> Vec<usize> {
+    let first = changes_code(table).first().copied().unwrap_or(usize::MAX);
+    let mut reviews = gives(table, "review");
+    reviews.retain(|s| *s > first);
+    reviews
+}
+
+/// 審程式審到哪了。〔做到好〕（`through_stop`）與合併卡「審程式」那列（`store/facts.rs`）都問 `code_reviewed`，不各寫一套比法。
+pub(in crate::store) struct CodeReview {
+    pub reviews: Vec<usize>,
+    /// 最後一次改完之後審過、而且過了：〔做到好〕只認這個。
+    pub fresh: bool,
+    /// 交回過或不過幾次。
+    pub times: u32,
+    /// 最後那次交回的是不是過。
+    pub last: Option<bool>,
+    /// 最後一次改晚於最後一次交回（過不過都算）；一次都沒交回過是假的。
+    pub stale: bool,
+}
+
+pub(in crate::store) fn code_reviewed(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+) -> Result<CodeReview, StoreError> {
+    let changes = changes_code(table);
+    let reviews = reviews_code(table);
+    let changed = last_passed(conn, job, &changes)?;
+    let reviewed = last_passed(conn, job, &reviews)?;
+    let fresh = matches!((changed, reviewed), (Some(c), Some(r)) if c < r);
+    // 不過的那次在歷史裡是退回或停下，不帶執行編號，所以從 `runs` 數；同一件的執行編號只會變大，比編號就是比先後。
+    let mut stmt = conn.prepare(
+        "SELECT step, run, result = 'passed' FROM runs \
+         WHERE job_id = ?1 AND result IN ('passed', 'failed') ORDER BY run",
+    )?;
+    let runs = stmt
+        .query_map([job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<Vec<(i64, i64, bool)>, _>>()?;
+    let of = |steps: &[usize], s: i64| usize::try_from(s).is_ok_and(|s| steps.contains(&s));
+    let returned: Vec<_> = runs.iter().filter(|(s, ..)| of(&reviews, *s)).collect();
+    let changed = (runs.iter().rev()).find(|(s, _, passed)| *passed && of(&changes, *s));
+    let last = returned.last();
+    Ok(CodeReview {
+        fresh,
+        times: u32::try_from(returned.len()).unwrap_or(u32::MAX),
+        last: last.map(|(_, _, passed)| *passed),
+        stale: changed.zip(last).is_some_and(|(c, r)| c.1 > r.1),
+        reviews,
+    })
+}
+
 /// 做到好照樣停下的九種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
 /// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
 /// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉任何一種 `tests/store_through.rs` 會紅。
@@ -590,18 +670,8 @@ pub fn through_stop(
     if clean && !latest {
         return Ok(Some(ThroughStop::NotLatest));
     }
-    // 會改程式的格子：改的檔算進這件的，或交 PR 說明的（有的表只寫其中一個）。
-    let changes = steps_where(
-        table,
-        |b| matches!(b, Body::Ai { gives, keeps_changes, .. } if *keeps_changes || gives.iter().any(|k| k == "pr")),
-    );
-    // 審程式的格子：第一個會改程式的格子後面交審查的；前面的是審計畫。
-    let first = changes.first().copied().unwrap_or(usize::MAX);
-    let mut reviews = gives(table, "review");
-    reviews.retain(|s| *s > first);
-    let changed = last_passed(conn, job, &changes)?;
-    let reviewed = last_passed(conn, job, &reviews)?;
-    if !matches!((changed, reviewed), (Some(c), Some(r)) if c < r) {
+    let CodeReview { reviews, fresh, .. } = code_reviewed(conn, job, table)?;
+    if !fresh {
         return Ok(Some(ThroughStop::NotReviewed));
     }
     // 沒逐條判過的表不比。

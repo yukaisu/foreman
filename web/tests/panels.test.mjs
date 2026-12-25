@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { ciBlind, diffLines, dropNotes, oversizeNote, pauseNote, retryNote, riskStop, seenCi, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { ciBlind, diffLines, dropNotes, oversizeNote, pauseNote, retryNote, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -34,7 +34,7 @@ const CI_WHAT = codesIn(PANEL.find((r) => r.name === 'ci_files').mean.split('`wh
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 13);
+  assert.equal(PANEL.length, 14);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -80,7 +80,22 @@ function checkPanel(p, where) {
     keysAre(p.summary.scope, ['gate', 'why', 'at', 'fetch'], `${where}.summary.scope`);
     assert.ok(isStr(p.summary.scope.gate) && ['why', 'at', 'fetch'].every((k) => p.summary.scope[k] === null || isStr(p.summary.scope[k])), `${where} scope 的型別`);
   }
-  for (const k of ['direction', 'plan', 'review']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
+  for (const k of ['direction', 'plan']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
+  if (p.review) { keysAre(p.review, ['of', 'text', 'sha'], `${where}.review`); assert.ok(['plan', 'code'].includes(p.review.of) && isStr(p.review.text) && isStr(p.review.sha), `${where}.review`); }
+  for (const x of p.summary.deleted) { keysAre(x, ['test', 'why'], `${where}.summary.deleted`); assert.ok(isStr(x.test) && isStr(x.why), `${where} deleted 的型別`); }
+  if (p.facts) {
+    const f = p.facts;
+    keysAre(f, ['changed_lines', 'review', 'returned', 'defaulted'], `${where}.facts`);
+    assert.ok(f.changed_lines === null || isInt(f.changed_lines), `${where} facts.changed_lines`);
+    if (f.review) {
+      keysAre(f.review, ['times', 'last', 'stale', 'latest'], `${where}.facts.review`);
+      assert.ok(isInt(f.review.times) && typeof f.review.stale === 'boolean', `${where} facts.review 的型別`);
+      assert.equal(f.review.last === null, f.review.times === 0, `${where}：一次都沒審過才沒有最後結果`);
+      assert.ok([null, 'passed', 'failed'].includes(f.review.last), `${where} facts.review.last`);
+    }
+    for (const x of f.returned) { keysAre(x, ['by', 'n'], `${where}.facts.returned`); assert.ok(isStr(x.by) && x.by && isInt(x.n) && x.n > 0, `${where} returned 的型別`); }
+    for (const x of f.defaulted) { keysAre(x, ['q', 'a'], `${where}.facts.defaulted`); assert.ok(isStr(x.q) && isStr(x.a), `${where} defaulted 的型別`); }
+  }
   for (const k of ['mockup', 'shots']) if (p[k]) {
     keysAre(p[k], ['n', 'images'], `${where}.${k}`);
     assert.ok(isInt(p[k].n) && p[k].images.length > 0, `${where}.${k}`);
@@ -390,6 +405,25 @@ test('做到好開著時：方向確認頁的「風險」寫計畫不會停下�
   assert.deepEqual(riskStop(off, { will_stop: true }), ['計畫寫好會先停下給你看。']);
   assert.equal(riskStop(off, { will_stop: false }).join(''), '所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式。');
   assert.equal(riskStop(off, { will_stop: null }), null);
+});
+
+test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {
+  const [note, hold] = sendBackFromMerge('第 9 格 wait-ci');
+  assert.match(note, /先退回「第 9 格 wait-ci」，跑完停在合併那張卡/);
+  assert.equal(hold, '先記一句要改什麼，下一張卡才交給 AI');
+  assert.deepEqual(sendBackFromMerge('第 9 格 wait-ci', { through: null }), [note, hold]);
+  // 停下的原因重跑之後可能就沒了，所以不管現在有沒有原因都提醒。
+  for (const stopped of [null, { why: 'guarded', raw: 'ci.yml' }]) {
+    const [said, box] = sendBackFromMerge('第 9 格 wait-ci', { through: { at: 1, stopped } });
+    assert.match(said, /檢查過了可能照〔做到好〕自己合，不一定再停下來問你；要 AI 改就先在〔對話〕送出，再按這顆/);
+    assert.doesNotMatch(said + box, /跑完停在|下一張卡/);
+  }
+});
+
+test('PR 裡有別人推的提交：開著做到好時，送回去修那句提醒可能自己合', () => {
+  const said = (through) => sendBackFromOthers('等檢查', '放行重跑', through)[0];
+  assert.match(said({ at: 1, stopped: null }), /重看檢查，檢查過了可能照〔做到好〕自己合，不一定再停下來問你；AI 改不到別人推的提交/);
+  assert.match(said(null), /重看檢查；AI 改不到別人推的提交/);
 });
 
 test('有話還沒人照做、PR 又有別人推的提交：送回去修那句提醒 AI 改不到別人推的', () => {

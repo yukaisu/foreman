@@ -534,6 +534,40 @@ fn only_what_the_order_asked_for_is_passed_on() {
     ));
 }
 
+/// AI 說不過的那次也轉逐條結果（查得到它判哪條沒過）；抄的跟條件對不上時整份不轉，判定會配到別條；沒要它判的不轉。
+#[test]
+fn a_refusal_carries_its_verdicts_only_when_the_quotes_match() {
+    let kept = |quotes: &[&str], asked: bool| {
+        let line = |q: &&str| SaidCheck {
+            quote: (*q).to_string(),
+            verdict: Verdict::NotMet,
+            evidence: "沒做".to_string(),
+        };
+        let f = Finish {
+            outcome: Outcome::Failed {
+                reason: "少一條".to_string(),
+            },
+            criteria_check: Some(quotes.iter().map(line).collect()),
+            criteria_version: Some(1),
+            ..bare()
+        };
+        let mut o = order("審", sh("true"));
+        o.checks_criteria = asked;
+        o.criteria = Some(OrderCriteria {
+            version: 1,
+            items: vec!["甲".to_string(), "乙".to_string()],
+        });
+        match event_of(2, f, Some(&o)) {
+            (Event::Failed { .. }, Some(Said::Gave(g))) => g.judged.map(|j| j.checks.len()),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(kept(&["甲", "乙"], true), Some(2));
+    assert_eq!(kept(&["乙", "甲"], true), None, "順序對不上");
+    assert_eq!(kept(&["甲"], true), None, "少一條");
+    assert_eq!(kept(&["甲", "乙"], false), None, "沒要它判");
+}
+
 /// 「要不要先給你看」：交審查的格子不管過或不過都留（審了說不過的那一輪說要看，也算數）；別的格子多交的不留。
 #[test]
 fn whether_to_look_first_is_kept_only_from_a_review() {

@@ -1220,6 +1220,7 @@ fn build_sample(db: &Path) -> String {
             leftovers: None,
             start_check: None,
             questions: Vec::new(),
+            judged: None,
         });
         h.apply(Act {
             said: Some(said),

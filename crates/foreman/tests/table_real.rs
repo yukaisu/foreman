@@ -681,3 +681,14 @@ fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
         assert_eq!(on_conflict.as_ref().map(|b| b.max), Some(2), "{path}");
     }
 }
+
+/// 兩份寫程式的題目都要它講「跟你點頭那份不一樣的地方」：合併卡靠這句看得出它做的跟你看過的差在哪。
+#[test]
+fn both_coding_prompts_ask_what_differs_from_what_you_agreed_to() {
+    for p in ["prompts/implement.md", "prompts/small/implement.md"] {
+        let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
+        let line = text.lines().find(|l| l.contains("（`changes`）")).unwrap();
+        assert!(line.contains("跟你點頭那份不一樣的地方："), "{p}：{line}");
+        assert!(line.contains("完全照做就寫「沒有」"), "{p}：{line}");
+    }
+}
