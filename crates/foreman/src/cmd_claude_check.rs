@@ -1,5 +1,5 @@
 //! `foreman claude-check --candidate <claude 路徑>`：拿一個 Claude Code 版本在這台機器上跑固定的幾項檢查（`PROMPTS` 每份一項），
-//! 過了才記成「驗過」、控制程式之後才會用它（`claude_versions.rs`）。`foreman run --ai claude` 開場要先驗時叫同一個函式（`verify`）。
+//! 過了才記成「驗過」、控制程式之後才會用它（`claude_versions.rs`）。`foreman run --ai claude` 在背景驗時叫同一個函式（`verify`）。
 //!
 //! 帶 `--if-needed`（換正式版前用）：先看這一版控制程式現在開場會不會直接用驗過的，會就不驗、回 0（`ready`），不會才照下面驗。
 //!
@@ -52,7 +52,7 @@
 //!   寫進報告，常常要靠再試才過看得出來。
 
 use crate::claude_versions::{
-    self, Failed, Held, NO_AUTOUPDATE, Passed, Paths, Record, Staged, looks_like_key,
+    self, Failed, Held, LockError, NO_AUTOUPDATE, Passed, Paths, Record, Staged, looks_like_key,
 };
 use crate::cmd_job;
 use crate::cmd_table::say;
@@ -376,19 +376,22 @@ pub enum Verdict {
     },
     /// 拿不到鎖：另一個驗正在跑。
     Busy(String),
+    /// 鎖檔開不了（權限、磁碟）：沒有人在驗，等也沒用，要人修。
+    NoLock(String),
     /// 被 Ctrl-C 中斷：不寫紀錄。
     Interrupted,
 }
 
 impl Verdict {
-    /// `claude-check` 的結束碼。`foreman run` 開場驗另有自己的對應（`cmd_run.rs`）。
+    /// `claude-check` 的結束碼。
     pub fn code(&self) -> u8 {
         match self {
             Verdict::Passed { .. } => exit::OK,
             Verdict::Failed { .. } => exit::NOT_PASSED,
-            Verdict::NotVerified { .. } | Verdict::Busy(_) | Verdict::Interrupted => {
-                exit::TRY_AGAIN
-            }
+            Verdict::NotVerified { .. }
+            | Verdict::Busy(_)
+            | Verdict::NoLock(_)
+            | Verdict::Interrupted => exit::TRY_AGAIN,
         }
     }
 }
@@ -971,7 +974,7 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// `foreman run --ai claude` 開場驗用的設定：工人是這支程式自己、模型用預設。
+    /// `foreman run --ai claude` 背景驗用的設定：工人是這支程式自己、模型用預設。
     pub fn for_run(path_env: String, prepend: Option<String>) -> Result<Setup, String> {
         let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"))?;
         Ok(Setup {
@@ -1140,7 +1143,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let verdict = verify(&paths, &opts.candidate, &setup, &stop, true, &mut |l| {
         say(l)
     });
-    if let Verdict::Busy(why) = &verdict {
+    if let Verdict::Busy(why) | Verdict::NoLock(why) = &verdict {
         eprintln!("{why}");
     }
     // 過了但紀錄沒存成（磁碟滿）：開場看不到這次的結果、會再驗一次。回 0 的話換版會接著裝，又變成重起之後才驗。
@@ -1154,10 +1157,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     verdict.code()
 }
 
-/// 這一版控制程式現在開場會直接用哪一個驗過的版本；`None` 是開場會先驗、或沒有能用的，要驗。
+/// 這一版控制程式現在開場會直接用哪一個驗過的版本；`None` 是沒有能用的（開場後 AI 會先停著），要驗。
 /// 跟開場（`cmd_run.rs` 的 `pin`）叫同一個 `decide`，兩邊不會判得不一樣。
-/// 鎖被別人拿著（還在跑的舊版正在背景驗）時跟開場一樣等；回來時已經放掉，`verify` 自己會再拿。
-/// 等不到、等的時候被叫停都回 75：`wait_lock` 被叫停時回 0 是給開場用的，照回的話換版會當成驗過、接著裝。
+/// 鎖被別人拿著（還在跑的舊版正在背景驗）時等；回來時已經放掉，`verify` 自己會再拿。
+/// 等不到、等的時候被叫停都回 75：`wait_lock` 被叫停時回 0，照回的話換版會當成驗過、接著裝。
 /// 拿掉那個 `map_err`，tests/cli_run_claude.rs 的 `if_needed_stopped_while_waiting_is_not_a_pass` 會紅。
 fn ready(paths: &Paths, candidate: &Path, stop: &AtomicBool) -> Result<Option<String>, u8> {
     use claude_versions::Action;
@@ -1207,7 +1210,8 @@ pub fn verify_items(
 ) -> Verdict {
     let lock = match claude_versions::take_lock(paths) {
         Ok(l) => l,
-        Err(e) => return Verdict::Busy(e.to_string()),
+        Err(e @ LockError::Busy(_)) => return Verdict::Busy(e.to_string()),
+        Err(e @ LockError::Io(_)) => return Verdict::NoLock(e.to_string()),
     };
     let (mut record, note) = match claude_versions::read_record(paths) {
         Ok(pair) => pair,

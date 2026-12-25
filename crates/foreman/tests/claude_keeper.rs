@@ -1,4 +1,5 @@
-//! 控制程式開著時管 Claude Code 版本（`claude_keeper.rs` 的 `Keeper`）：什麼時候看版本、背景驗怎麼起與收、換版、退回、原因只印一次。
+//! 控制程式開著時管 Claude Code 版本（`claude_keeper.rs` 的 `Keeper`）：什麼時候看版本、背景驗怎麼起與收、換版、退回、原因只印一次；
+//! 手上一個能用的都沒有時只停 AI（那一格清空、印「AI 沒在跑」、開頁頂提醒），有了自己接上。
 //!
 //! 邊界：
 //! - 假的：驗（`Fake`，不起工人，照測試指定的結果直接寫紀錄）、時間（`round` 收的兩個時間由測試給）。
@@ -13,12 +14,14 @@ mod claude_fake;
 mod worker_common;
 
 use claude_fake::{fake_claude_version, seed_passed, take_lock_retrying};
-use foreman::claude_keeper::{Keeper, Pinned, Turn, Verify, keep_two};
+use foreman::claude_keeper::{
+    IDLE_HEAD, Idle, Keeper, Pinned, READY_HEAD, Turn, Verify, Whereabouts, check_cmd, idle_text,
+    keep_two,
+};
 use foreman::claude_versions::{
     Detector, Failed, Paths, Unverified, ask_version, read_record, write_record,
 };
 use foreman::cmd_claude_check::{Verdict, check_print};
-use foreman::exit;
 use foreman::worker::watch::AiProgram;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -38,6 +41,8 @@ enum Then {
     Fail,
     NotVerified,
     Busy,
+    /// 鎖檔開不了。
+    NoLock,
     Panic,
     /// 讀不到版本號那種：回沒過、不寫紀錄。
     NoRecord,
@@ -120,6 +125,7 @@ impl Verify for Fake {
                 }
             }
             Then::Busy => Verdict::Busy("另一個驗 Claude Code 的正在跑".to_string()),
+            Then::NoLock => Verdict::NoLock("開不了 /x/lock：Permission denied".to_string()),
             Then::Panic => panic!("假的驗當掉（測試故意的）"),
             Then::NoRecord => Verdict::Failed {
                 version: None,
@@ -161,7 +167,7 @@ struct Rig {
     alert_writes: usize,
 }
 
-/// `passed` 依序驗過（越後面越晚驗），正在用最後一個；PATH 上是 `on_path`。
+/// `passed` 依序驗過（越後面越晚驗），正在用最後一個，空的就是手上沒有版本；PATH 上是 `on_path`。
 fn rig(name: &str, passed: &[&str], on_path: &str, then: Then) -> Rig {
     rig_said(name, passed, on_path, then, BTreeSet::new())
 }
@@ -178,18 +184,17 @@ fn rig_said(name: &str, passed: &[&str], on_path: &str, then: Then, said: BTreeS
         seed_passed(&paths, &program, v, at);
         using = Some(*v);
     }
-    let using = using.unwrap();
     point(&link, &program(&dir, on_path));
     let (record, _) = read_record(&paths).unwrap();
-    let pinned_one = record.passed(using).unwrap().clone();
+    let pinned_one = using.map(|v| record.passed(v).unwrap().clone());
     // 開場 `pin` 讀過一次版本：交給 `Keeper` 的偵測器已經記得 PATH 上那支。
     let mut detector = Detector::default();
     detector.detect(&link);
-    let slot = AiProgram::new(pinned_one.path.to_string_lossy().into_owned());
+    let slot = AiProgram::new((pinned_one.as_ref()).map(|p| p.path.to_string_lossy().into_owned()));
     let fake = Fake::new(then);
     let keeper = Keeper::new(
         paths.clone(),
-        link.clone(),
+        whereabouts(&dir),
         slot.clone(),
         Pinned {
             using: pinned_one,
@@ -197,6 +202,7 @@ fn rig_said(name: &str, passed: &[&str], on_path: &str, then: Then, said: BTreeS
             said,
             // 開場判斷是「用驗過的」那種：收掉（真的 `pin` 照判斷結果算，tests/cli_run_claude.rs 守）。
             alert: Some(None),
+            held: None,
         },
         EVERY,
         fake.clone(),
@@ -211,6 +217,16 @@ fn rig_said(name: &str, passed: &[&str], on_path: &str, then: Then, said: BTreeS
         t0: Instant::now(),
         alert: None,
         alert_writes: 0,
+    }
+}
+
+/// 在 `<dir>/path` 底下找 `claude`；指令要帶的那幾樣。
+fn whereabouts(dir: &Path) -> Whereabouts {
+    Whereabouts {
+        path_env: dir.join("path").to_string_lossy().into_owned(),
+        exe: PathBuf::from("/opt/foreman"),
+        db: dir.join("foreman.db"),
+        prepend: Some("/opt/guard".to_string()),
     }
 }
 
@@ -254,7 +270,6 @@ impl Rig {
         while self.keeper.verifying().is_some() {
             assert!(began.elapsed() < Duration::from_secs(10), "背景驗沒結束");
             let turn = self.at(secs);
-            assert_eq!(turn.exit, None);
             lines.extend(turn.lines);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -275,12 +290,40 @@ impl Rig {
         point(&self.link, &program(&self.dir, version));
     }
 
+    /// 現在開著的提醒是不是「AI 沒在跑」、含 `part`，而且那一格是空的。
+    fn idle_is(&self, part: &str) {
+        let raw = self.alert.clone().unwrap_or_default();
+        assert!(raw.starts_with(IDLE_HEAD) && raw.contains(part), "{raw}");
+        assert_eq!(self.slot.get(), None, "{part}：那一格要是空的");
+        assert!(self.keeper.using().is_none());
+    }
+
+    /// 刪掉驗過的那一份。
+    fn delete(&self, version: &str) {
+        std::fs::remove_dir_all(self.copy(version).parent().unwrap()).unwrap();
+    }
+
+    /// 把 `version` 記成沒驗成 `tries` 次、`next_at` 再試。
+    fn unverified(&self, version: &str, tries: u32, next_at: i64) {
+        let held = take_lock_retrying(&self.paths);
+        let (mut rec, _) = read_record(&self.paths).unwrap();
+        rec.unverified.insert(
+            version.to_string(),
+            Unverified {
+                tries,
+                next_at,
+                check_print: check_print(),
+            },
+        );
+        write_record(&held, &self.paths, &rec).unwrap();
+    }
+
     fn copy(&self, version: &str) -> PathBuf {
         self.paths.copy(version)
     }
 
     fn slot_is(&self, version: &str) -> bool {
-        self.slot.get() == self.copy(version).to_string_lossy()
+        self.slot.get() == Some(self.copy(version).to_string_lossy().into_owned())
     }
 }
 
@@ -337,7 +380,7 @@ fn new_version_verified_in_background_then_switched_keeping_two() {
         "{lines:?}"
     );
     assert!(r.slot_is("2.1.346"), "那一格換成新版那一份");
-    assert_eq!(r.keeper.using().version, "2.1.346");
+    assert_eq!(r.keeper.using().unwrap().version, "2.1.346");
     assert_eq!(
         has(&lines, "刪掉不再用的 Claude Code 2.1.344"),
         1,
@@ -528,13 +571,12 @@ fn keep_two_leaves_everything_when_the_record_is_unreadable() {
 // ---- 正在用的那一份出狀況 ----
 
 #[test]
-fn copy_in_use_deleted_falls_back_or_stops() {
+fn copy_in_use_deleted_falls_back_or_holds_the_ai() {
     let mut r = rig("gone", &["2.1.344", "2.1.345"], "2.1.345", Then::Pass);
     r.at(0);
     std::fs::remove_dir_all(r.copy("2.1.345").parent().unwrap()).unwrap();
     // 沒到 10 分鐘也馬上看。
     let turn = r.at(1);
-    assert_eq!(turn.exit, None);
     assert_eq!(
         has(
             &turn.lines,
@@ -545,16 +587,27 @@ fn copy_in_use_deleted_falls_back_or_stops() {
         turn.lines
     );
     assert!(r.slot_is("2.1.344"));
-    // 只剩一份也被刪：停。
-    std::fs::remove_dir_all(r.copy("2.1.344").parent().unwrap()).unwrap();
+    // 只剩一份也被刪：那一格清空，先說是哪一份不見了，再說 AI 沒在跑；同一輪就在背景驗 PATH 上那支。
+    r.delete("2.1.344");
+    r.fake.hold(true);
     let turn = r.at(2);
-    let (code, why) = turn.exit.unwrap();
-    assert_eq!(code, exit::CLAUDE_UNTESTED);
-    assert!(why.contains("2.1.344 那一份不見了"), "{why}");
+    let gone = "正在用的 Claude Code 2.1.344 那一份不見了，也沒有別的驗過的版本";
+    let at = |part: &str| turn.lines.iter().position(|l| l.contains(part));
+    assert!(
+        at(gone).unwrap() < at(IDLE_HEAD).unwrap(),
+        "{:?}",
+        turn.lines
+    );
+    r.idle_is("正在驗 Claude Code 2.1.345（約 3 分半）");
+    r.fake.hold(false);
+    let lines = r.settle(2);
+    assert_eq!(has(&lines, READY_HEAD), 1, "{lines:?}");
+    assert!(r.slot_is("2.1.345"));
+    assert_eq!(r.alert, None, "接上就收");
 }
 
 #[test]
-fn manual_reverify_failed_falls_back_or_stops() {
+fn manual_reverify_failed_falls_back_or_holds_the_ai() {
     let mut r = rig("refail", &["2.1.344", "2.1.345"], "2.1.345", Then::Pass);
     r.at(0);
     record_fail(&r.paths, "2.1.345");
@@ -572,10 +625,14 @@ fn manual_reverify_failed_falls_back_or_stops() {
     let mut r = rig("refail-one", &["2.1.345"], "2.1.345", Then::Pass);
     r.at(0);
     record_fail(&r.paths, "2.1.345");
-    let (code, why) = r.at(600).exit.unwrap();
-    assert_eq!(code, exit::CLAUDE_UNTESTED);
-    assert!(why.contains("手動重驗沒過"), "{why}");
-    assert!(!why.contains("不見了"), "{why}");
+    let turn = r.at(600);
+    assert_eq!(
+        has(&turn.lines, "2.1.345 手動重驗沒過，也沒有別的驗過的版本"),
+        1
+    );
+    assert_eq!(has(&turn.lines, "不見了"), 0, "{:?}", turn.lines);
+    r.idle_is("Claude Code 2.1.345 沒過第 6 項（原因：背景程式還在）");
+    assert!(r.fake.calls().is_empty(), "沒過的不自動重驗");
 }
 
 /// 換版前新版拿自己那套檢查先驗正在用的那一版、沒過：還在跑的這一支照用它，不退回、不停。
@@ -650,11 +707,10 @@ fn manual_reverify_not_verified_keeps_using_and_still_sees_new_versions() {
 }
 
 #[test]
-fn unreadable_record_keeps_using_without_verifying_or_stops_if_copy_gone() {
+fn unreadable_record_keeps_using_without_verifying_until_the_copy_is_gone() {
     let mut r = rig("badrec", &["2.1.345"], "2.1.346", Then::Pass);
     std::fs::write(r.paths.record(), "{ 寫壞了").unwrap();
     let turn = r.at(0);
-    assert_eq!(turn.exit, None);
     assert_eq!(has(&turn.lines, "讀不懂"), 1, "{:?}", turn.lines);
     assert_eq!(
         has(&turn.lines, "當成空的"),
@@ -666,10 +722,12 @@ fn unreadable_record_keeps_using_without_verifying_or_stops_if_copy_gone() {
     assert_eq!(r.keeper.verifying(), None, "不在背景驗（會把紀錄整份蓋掉）");
     assert!(r.at(600).lines.is_empty(), "只印一次");
     assert!(r.slot_is("2.1.345"));
-    std::fs::remove_dir_all(r.copy("2.1.345").parent().unwrap()).unwrap();
-    let (code, why) = r.at(601).exit.unwrap();
-    assert_eq!(code, exit::CLAUDE_UNTESTED);
-    assert!(why.contains("2.1.345 那一份不見了"), "{why}");
+    // 那一份也不見了：沒有要保護的了，內容壞掉的紀錄當成空的、在背景重驗，跟開場一樣。
+    r.delete("2.1.345");
+    assert_eq!(has(&r.at(601).lines, "2.1.345 那一份不見了"), 1);
+    r.idle_is("正在驗 Claude Code 2.1.346");
+    r.settle(601);
+    assert!(r.slot_is("2.1.346"));
 }
 
 #[test]
@@ -677,8 +735,7 @@ fn deleted_record_keeps_using_and_verifies_or_switches_to_manual_one() {
     let mut r = rig("norec", &["2.1.345"], "2.1.346", Then::Pass);
     r.fake.hold(true);
     std::fs::remove_file(r.paths.record()).unwrap();
-    let turn = r.at(0);
-    assert_eq!(turn.exit, None);
+    r.at(0);
     assert_eq!(
         r.keeper.verifying(),
         Some("2.1.346"),
@@ -695,6 +752,272 @@ fn deleted_record_keeps_using_and_verifies_or_switches_to_manual_one() {
     seed_passed(&r.paths, &program(&r.dir, "2.1.347"), "2.1.347", NOW);
     assert_eq!(has(&r.at(600).lines, "換到 Claude Code 2.1.347"), 1);
     assert!(r.fake.calls().is_empty());
+}
+
+// ---- 手上一個能用的都沒有 ----
+
+/// 一份驗過的都沒有：第一輪就在背景驗、說正在驗；過了自己接上、收掉提醒，之後照舊十分鐘看一次。
+#[test]
+fn nothing_verified_checks_in_background_then_connects() {
+    let mut r = rig("idle-pass", &[], "2.1.346", Then::Pass);
+    r.fake.hold(true);
+    let turn = r.at(0);
+    r.idle_is("正在驗 Claude Code 2.1.346（約 3 分半），過了自己接著跑");
+    assert_eq!(
+        turn.lines,
+        vec![r.alert.clone().unwrap()],
+        "印的跟提醒同一句"
+    );
+    for s in [60, 120, 180] {
+        assert_eq!(r.at(s), Turn::default(), "第 {s} 秒同一句不重印、不重寫");
+    }
+    r.wait_calls(1);
+    r.fake.hold(false);
+    let lines = r.settle(181);
+    let ready = format!(
+        "{READY_HEAD}用 Claude Code 2.1.346，驗過的那一份：{}",
+        r.copy("2.1.346").display()
+    );
+    assert!(lines.contains(&ready), "{lines:?}");
+    assert!(r.slot_is("2.1.346"));
+    assert_eq!(r.alert, None);
+    assert_eq!(r.fake.calls().len(), 1);
+    // 接上之後不再每分鐘看。
+    r.on_path("2.1.347");
+    r.at(400);
+    assert_eq!(r.keeper.verifying(), None, "沒到 10 分鐘");
+}
+
+/// 驗了沒過、沒驗成、試完五次：各自寫原因、不自己亂驗；沒驗成的到時間自己再試。
+#[test]
+fn each_verdict_is_told_with_the_command() {
+    let mut r = rig("idle-fail", &[], "2.1.346", Then::Fail);
+    r.at(0);
+    r.settle(0);
+    r.idle_is("沒過第 6 項（原因：背景程式還在）。同一版不會自己再試");
+    r.idle_is(" claude-check --candidate ");
+    for s in [60, 120, 600] {
+        assert_eq!(r.at(s), Turn::default());
+    }
+    assert_eq!(r.fake.calls().len(), 1, "沒過不自動重驗");
+
+    let mut r = rig("idle-wait", &[], "2.1.346", Then::NotVerified);
+    r.at(0);
+    r.settle(0);
+    r.idle_is("沒驗成（斷線、額度用完這類）");
+    let writes = r.alert_writes;
+    for i in 1..=30 {
+        r.at_now(60 * i, NOW + i64::try_from(i).unwrap() * 60_000);
+    }
+    assert_eq!(r.alert_writes, writes, "等 30 分鐘同一則不重寫");
+    r.fake.set(Then::Pass);
+    r.at_now(3600, NOW + HOUR);
+    assert_eq!(r.keeper.verifying(), Some("2.1.346"), "到了時間自己再試");
+    r.settle(3600);
+    assert!(r.slot_is("2.1.346"));
+
+    let mut r = rig("idle-gaveup", &[], "2.1.346", Then::Pass);
+    r.unverified("2.1.346", 5, NOW - HOUR);
+    r.at(0);
+    r.idle_is("試了 5 次都沒驗成，不再自己試");
+    assert!(r.fake.calls().is_empty());
+}
+
+/// 有人在終端機手動驗好：一分鐘內接上，不用重開。`LOST_EVERY` 換成平常的十分鐘會紅。
+#[test]
+fn manual_pass_connects_within_a_minute() {
+    let mut r = rig("idle-manual", &[], "2.1.346", Then::Fail);
+    r.at(0);
+    r.settle(0);
+    seed_passed(&r.paths, &program(&r.dir, "2.1.346"), "2.1.346", NOW);
+    r.at(59);
+    r.idle_is("沒過第 6 項");
+    let turn = r.at(61);
+    assert_eq!(has(&turn.lines, READY_HEAD), 1, "{:?}", turn.lines);
+    assert_eq!(turn.alert, Some(None));
+    assert!(r.slot_is("2.1.346"));
+}
+
+/// 手動驗好的是舊版、電腦上已經是更新的：接上舊版，同一輪就在背景驗新的；新的沒過就改開「先用驗過的」那則。
+#[test]
+fn an_older_manual_pass_connects_and_checks_the_newer_one_at_once() {
+    let mut r = rig("idle-older", &[], "2.1.346", Then::NotVerified);
+    r.at(0);
+    r.settle(0);
+    seed_passed(&r.paths, &program(&r.dir, "2.1.345"), "2.1.345", NOW);
+    r.on_path("2.1.347");
+    r.fake.set(Then::Fail);
+    let turn = r.at(60);
+    assert_eq!(has(&turn.lines, READY_HEAD), 1, "{:?}", turn.lines);
+    assert!(r.slot_is("2.1.345"));
+    assert_eq!(r.keeper.verifying(), Some("2.1.347"), "同一輪就起");
+    assert_eq!(r.alert, None, "AI 沒在跑那則收掉");
+    r.settle(60);
+    let raw = r.alert.clone().unwrap();
+    assert!(
+        raw.contains("2.1.347 沒過第 6 項") && raw.contains("先用驗過的 2.1.345"),
+        "{raw}"
+    );
+    assert!(r.slot_is("2.1.345"));
+}
+
+/// 找不到 `claude`、問不出版本：寫明要裝好；裝好之後一分鐘內接著驗、接上。
+#[test]
+fn a_claude_installed_later_is_found() {
+    let mut r = rig("idle-none", &[], "2.1.346", Then::Pass);
+    std::fs::remove_file(&r.link).unwrap();
+    r.at(0);
+    r.idle_is("沒有能用的 Claude Code（找不到 claude");
+    let bad = r.dir.join("v").join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    worker_common::ready_script(&bad.join("claude"), "exit 3\n");
+    point(&r.link, &bad.join("claude"));
+    r.at(60);
+    r.idle_is("--version 結束碼 3");
+    assert!(r.fake.calls().is_empty());
+    r.on_path("2.1.346");
+    r.at(120);
+    r.idle_is("正在驗");
+    r.settle(120);
+    assert!(r.slot_is("2.1.346"));
+}
+
+/// 手上有驗過的、`claude` 卻找不到了：照用舊的。
+#[test]
+fn a_missing_claude_does_not_stop_the_verified_copy() {
+    let mut r = rig("none-old", &["2.1.345"], "2.1.345", Then::Pass);
+    std::fs::remove_file(&r.link).unwrap();
+    r.at(0);
+    assert!(r.slot_is("2.1.345"));
+    assert!(r.alert.clone().unwrap().contains("先用驗過的 2.1.345"));
+}
+
+/// 版本紀錄讀不到（權限、磁碟；這裡放成資料夾）：不驗、寫是哪個檔；修好一分鐘內接著驗。
+#[test]
+fn an_unreadable_record_holds_until_fixed() {
+    let mut r = rig("idle-record", &[], "2.1.346", Then::Pass);
+    let _ = std::fs::remove_file(r.paths.record());
+    std::fs::create_dir_all(r.paths.record()).unwrap();
+    r.at(0);
+    r.idle_is(&r.paths.record().display().to_string());
+    assert!(r.fake.calls().is_empty() && r.keeper.verifying().is_none());
+    std::fs::remove_dir_all(r.paths.record()).unwrap();
+    r.at(60);
+    r.settle(60);
+    assert!(r.slot_is("2.1.346"));
+}
+
+/// 別人在驗、鎖檔開不了：連續幾分鐘句子不變、提醒只寫一次（不跟「正在驗」來回換）；好了照樣接上。
+#[test]
+fn a_held_lock_is_told_once_and_retried_every_minute() {
+    for (then, part) in [
+        (Then::Busy, "另一個驗 Claude Code 正在跑，等它跑完"),
+        (Then::NoLock, "要先占住的檔開不了（開不了 /x/lock"),
+    ] {
+        let mut r = rig(&format!("idle-{then:?}"), &[], "2.1.346", then);
+        r.at(0);
+        r.settle(0);
+        r.idle_is(part);
+        let writes = r.alert_writes;
+        for s in [60, 120, 180] {
+            r.at(s);
+            let lines = r.settle(s);
+            assert!(lines.is_empty(), "{then:?} 第 {s} 秒：{lines:?}");
+        }
+        assert_eq!(r.alert_writes, writes, "{then:?}");
+        assert_eq!(r.fake.calls().len(), 4, "{then:?}：每分鐘試一次");
+        r.fake.set(Then::Pass);
+        r.at(240);
+        r.settle(240);
+        assert!(r.slot_is("2.1.346"), "{then:?}");
+    }
+}
+
+/// 手上有驗過的時鎖檔開不了：照用，不當成驗過沒結果，下次看版本照樣再試。
+#[test]
+fn an_unopenable_lock_does_not_blacklist_the_new_version() {
+    let mut r = rig("lock-old", &["2.1.345"], "2.1.346", Then::NoLock);
+    r.at(0);
+    r.settle(0);
+    assert!(r.slot_is("2.1.345"));
+    r.fake.set(Then::Pass);
+    r.at(600);
+    assert_eq!(r.keeper.verifying(), Some("2.1.346"));
+    r.settle(600);
+    assert!(r.slot_is("2.1.346"));
+}
+
+/// 背景驗當掉、驗完沒結果：說原因、不再驗這一版。先當掉、之後最後一份才被刪的，也說得出是當掉。
+#[test]
+fn crash_and_no_result_are_told_and_not_retried() {
+    for (then, part) in [
+        (Then::Panic, "到一半 foreman 自己出錯"),
+        (Then::NoRecord, "驗完卻沒留下結果"),
+    ] {
+        let mut r = rig(&format!("idle-{then:?}"), &[], "2.1.346", then);
+        r.at(0);
+        r.settle(0);
+        r.idle_is(part);
+        for s in [60, 120] {
+            assert_eq!(r.at(s), Turn::default(), "{then:?}");
+        }
+        assert_eq!(r.fake.calls().len(), 1, "{then:?}");
+    }
+    let mut r = rig("crash-then-gone", &["2.1.345"], "2.1.346", Then::Panic);
+    r.at(0);
+    r.settle(0);
+    r.delete("2.1.345");
+    r.at(1);
+    r.idle_is("驗 Claude Code 2.1.346 到一半 foreman 自己出錯");
+    assert_eq!(r.fake.calls().len(), 1);
+}
+
+/// 停、好、又停在同一句：第二次照樣印，換版腳本才不會把停著的當成在跑。
+#[test]
+fn the_same_reason_is_printed_again_after_recovering() {
+    let mut r = rig("idle-again", &[], "2.1.346", Then::Fail);
+    r.at(0);
+    r.settle(0);
+    let first = r.alert.clone().unwrap();
+    let good = seed_passed(&r.paths, &program(&r.dir, "2.1.346"), "2.1.346", NOW);
+    r.at(60);
+    assert!(r.slot_is("2.1.346"));
+    record_fail(&r.paths, "2.1.346");
+    std::fs::remove_dir_all(good.parent().unwrap()).unwrap();
+    let turn = r.at(61);
+    assert_eq!(has(&turn.lines, &first), 1, "{:?}", turn.lines);
+    r.idle_is("沒過第 6 項");
+}
+
+/// 印給人貼的指令：拆回參數，`claude-check` 讀得懂、四樣都在；路徑有空白時有引號。沒給那道擋時看得出少了什麼。
+#[test]
+fn the_command_can_be_pasted() {
+    let (exe, program, db) = (
+        Path::new("/opt/my tools/foreman"),
+        Path::new("/home/u/.local/bin/claude"),
+        Path::new("/data dir/foreman.db"),
+    );
+    let cmd = check_cmd(exe, program, db, Some("/opt/guard dir"));
+    let version = "2.1.346".to_string();
+    let line = idle_text(&Idle::GaveUp { version, tries: 5 }, &cmd);
+    // 網頁在句尾加的字一起複製到也只是註解。
+    let pasted = format!(
+        "{}（3 分鐘前開始）",
+        line.split("在終端機貼：").nth(1).unwrap()
+    );
+    let out = std::process::Command::new("sh")
+        .args(["-c", &format!("set -- {pasted}\nprintf '%s\\n' \"$@\"")])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let words: Vec<&str> = text.lines().collect();
+    assert_eq!(words[..2], [exe.to_str().unwrap(), "claude-check"], "{cmd}");
+    let args: Vec<std::ffi::OsString> = words[2..].iter().map(Into::into).collect();
+    let opts = foreman::cmd_claude_check::parse(&args).unwrap();
+    assert_eq!(opts.candidate, program);
+    assert_eq!(opts.db.as_deref(), Some(db));
+    assert_eq!(opts.prepend.as_deref(), Some(Path::new("/opt/guard dir")));
+    assert!(check_cmd(exe, program, db, None).contains("--ai-path-prepend <放 7 天那道擋"));
 }
 
 // ---- 頁頂提醒 ----

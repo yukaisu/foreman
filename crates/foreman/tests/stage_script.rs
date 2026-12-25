@@ -14,7 +14,8 @@
 //!   不是完整路徑、上一層不在時，一開始就停。備份本身做得對不對在 `tests/backup.rs`、`tests/cli_backup.rs`。
 //! - 放備份的位置：環境變數給的優先，沒給用正式服務檔記著的；換位置而本機保護清單還寫著舊的，一開始就停。
 //!   裝好新版、重起之前寫進服務檔；測試環境裝新版也寫（它自己的資料夾）。
-//! - 重起後控制程式在重驗 Claude Code 時接著等（上限另計）；服務停了馬上說失敗；沒在重驗照舊在原本的秒數停。
+//! - 重起後網頁開了、AI 還在等驗 Claude Code 時接著等（上限另計）；AI 停著的原因不是在驗就馬上說失敗、印原因；服務停了馬上說失敗。
+//! - `status` 有一項「AI 在跑」，停著時印原因。
 //! - 重起後只看這次啟動的紀錄：只有舊的那次啟動印過「巡查開始」、或這次有「對不上收掉」都算失敗。
 //! - deploy 跑完時正式服務檔或它的執行檔變了，結束碼 1。
 //! - README「換新版之前先試跑」的指令行，每一行都出現在 promote 裡（換版步驟的正本是 stage.sh，兩邊釘在一起）。
@@ -35,6 +36,7 @@ mod exec_file;
 #[path = "scratch/mod.rs"]
 mod scratch;
 
+use foreman::claude_keeper::{IDLE_HEAD, Idle, READY_HEAD, idle_text};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -130,7 +132,8 @@ esac
 "##;
 
 /// `JOURNAL`：`new` 這次啟動印巡查開始與接回；`old-only` 只有舊的那次啟動有；`mismatch` 這次有對不上收掉。
-/// `recheck` 前 4 次只有「先重驗」、之後才有巡查開始；`recheck-stuck` 一直在等別人驗；`recheck-dead` 印了「先驗」就沒下文。
+/// 下面幾種都印了巡查開始，差在 AI：`recheck` 前 4 次在驗、之後可以跑了；`recheck-failed` 前 2 次在驗、之後沒過；
+/// `recheck-stuck` 一直在等別人驗；`recheck-dead` 在驗；`failed` 一開始就是沒過的；`lost` 第一次看是好的、之後沒在跑。
 /// 用 `-u` 看整個服務的紀錄時，一律只印舊的那次（腳本改回看全部紀錄就會被舊的那句騙過）。
 const JOURNALCTL: &str = r##"#!/bin/sh
 echo "journalctl $*" >> "$LOG"
@@ -143,12 +146,19 @@ if [ "$id" = old-id ]; then old; exit 0; fi
 case "$JOURNAL" in
 new) echo "巡查開始：這次"; echo "第 1 輪：接回工人 2 個" ;;
 mismatch) echo "巡查開始：這次"; echo "第 1 輪：對不上收掉 1 個" ;;
-recheck)
+recheck | recheck-failed | recheck-stuck | recheck-dead | failed | lost)
   n=$(($(cat "$STATE/journal-n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STATE/journal-n"
-  echo "檢查改過了，用舊檢查驗過的不算：先重驗 9.9.9（13 項）"
-  if [ "$n" -gt 4 ]; then echo "巡查開始：這次"; fi ;;
-recheck-stuck) echo "另一個驗 Claude Code 正在跑，等它跑完（最多 10 分鐘）" ;;
-recheck-dead) echo "還沒有驗過的 Claude Code：先驗 9.9.9（13 項）" ;;
+  case "$JOURNAL" in
+  recheck*) [ "$JOURNAL" = recheck-stuck ] && echo "AI 沒在跑：另一個驗 Claude Code 正在跑，等它跑完，最多再一分鐘就接上" ||
+    echo "AI 沒在跑：正在驗 Claude Code 9.9.9（約 3 分半），過了自己接著跑" ;;
+  failed) echo "AI 沒在跑：Claude Code 9.9.9 沒過第 6 項（原因：背景程式還在）" ;;
+  esac
+  echo "巡查開始：這次"
+  case "$JOURNAL-$((n > 4))-$((n > 2))-$((n > 1))" in
+  recheck-1-*) echo "AI 可以跑了：用 Claude Code 9.9.9，驗過的那一份：/x" ;;
+  recheck-failed-*-1-*) echo "AI 沒在跑：Claude Code 9.9.9 沒過第 6 項（原因：背景程式還在）" ;;
+  lost-*-*-1) echo "AI 沒在跑：沒有能用的 Claude Code（找不到 claude）" ;;
+  esac ;;
 esac
 "##;
 
@@ -1364,7 +1374,8 @@ fn deploy_installs_into_the_stage_and_guards_the_real_one() {
     );
 }
 
-/// 重起後在重驗 Claude Code：超過平常的秒數也接著等；服務停了馬上停；沒在重驗照舊。拿掉放寬上限或停了就停那段會紅。
+/// 重起後 AI 還在等驗 Claude Code：超過平常的秒數也接著等；AI 停著而且等不會好的馬上停、印原因；服務停了馬上停。
+/// 拿掉放寬上限、停了就停、或 `wait_up` 看最後一句那段會紅。
 #[test]
 fn restarts_wait_while_rechecking_and_stop_at_once_when_the_service_is_dead() {
     let s = Site::new("recheck");
@@ -1376,7 +1387,7 @@ fn restarts_wait_while_rechecking_and_stop_at_once_when_the_service_is_dead() {
             let began = std::time::Instant::now();
             (s.run(what, vars), began.elapsed().as_secs())
         };
-        // 平常的上限是 2 秒，第 5 秒才看到巡查開始。
+        // 平常的上限是 2 秒，第 5 秒 AI 才可以跑。
         let (r, _) = run(&[("JOURNAL", "recheck")]);
         assert_eq!(r.code, Some(0), "{what}：{}", r.all);
         assert_eq!(r.all.matches("接著等").count(), 1, "{what}：{}", r.all);
@@ -1388,10 +1399,34 @@ fn restarts_wait_while_rechecking_and_stop_at_once_when_the_service_is_dead() {
         assert_eq!(r.code, Some(1), "{what}：{}", r.all);
         assert!(
             r.all
-                .contains("重起後 4 秒內沒看到這次啟動印「巡查開始」，還在重驗 Claude Code"),
+                .contains("重起後 4 秒，AI 還沒起來：AI 沒在跑：另一個驗 Claude Code 正在跑"),
             "{what}：{}",
             r.all
         );
+
+        // 網頁開了、AI 卻起不來：馬上算失敗，印原因。
+        for (journal, why) in [
+            (
+                "failed",
+                "Claude Code 9.9.9 沒過第 6 項（原因：背景程式還在）",
+            ),
+            (
+                "recheck-failed",
+                "Claude Code 9.9.9 沒過第 6 項（原因：背景程式還在）",
+            ),
+            ("lost", "沒有能用的 Claude Code（找不到 claude）"),
+        ] {
+            let (r, secs) = run(&[("JOURNAL", journal), ("FOREMAN_STAGE_CHECK_WAIT_S", "60")]);
+            assert_eq!(r.code, Some(1), "{what} {journal}：{}", r.all);
+            let want = format!("網頁開了，但 AI 沒在跑：{why}");
+            assert!(r.all.contains(&want), "{what} {journal}：{}", r.all);
+            assert!(
+                !r.all.contains("起來了（這次啟動"),
+                "{what} {journal}：{}",
+                r.all
+            );
+            assert!(secs < 15, "{what} {journal}：等了 {secs} 秒才停");
+        }
 
         for dead in ["failed", "inactive"] {
             let (r, secs) = run(&[
@@ -1401,7 +1436,7 @@ fn restarts_wait_while_rechecking_and_stop_at_once_when_the_service_is_dead() {
             ]);
             assert_eq!(r.code, Some(1), "{what} {dead}：{}", r.all);
             assert!(
-                r.all.contains("停了，不會自己再起") && r.all.contains("停之前在重驗 Claude Code"),
+                r.all.contains("停了，不會自己再起") && r.all.contains("停之前在驗 Claude Code"),
                 "{what} {dead}：{}",
                 r.all
             );
@@ -1414,8 +1449,37 @@ fn restarts_wait_while_rechecking_and_stop_at_once_when_the_service_is_dead() {
         ]);
         assert_eq!(r.code, Some(1), "{what}：{}", r.all);
         assert!(r.all.contains("停了，不會自己再起"), "{what}：{}", r.all);
-        assert!(!r.all.contains("在重驗"), "{what}：{}", r.all);
+        assert!(!r.all.contains("在驗"), "{what}：{}", r.all);
         assert!(secs < 10, "{what}：等了 {secs} 秒才停");
+    }
+}
+
+/// 狀態檢查：這次啟動最後一句是「沒在跑」就沒過、印原因；可以跑了、或一開就好的算過。拿掉看最後一句那段會紅。
+#[test]
+fn status_says_whether_the_ai_is_running() {
+    let s = Site::new("status-ai");
+    for (journal, looks, want) in [
+        ("new", 1, "過　AI 在跑\n"),
+        ("recheck", 5, "過　AI 在跑\n"),
+        (
+            "recheck-dead",
+            1,
+            "沒過 AI 在跑（AI 沒在跑：正在驗 Claude Code 9.9.9",
+        ),
+        (
+            "failed",
+            1,
+            "沒過 AI 在跑（AI 沒在跑：Claude Code 9.9.9 沒過第 6 項",
+        ),
+    ] {
+        let _ = std::fs::remove_file(s.dir.join("state/journal-n"));
+        std::fs::write(s.dir.join("state/inv"), "this-id\n").unwrap();
+        let mut all = String::new();
+        for _ in 0..looks {
+            let r = s.run("status", &[("JOURNAL", journal)]);
+            all = r.all;
+        }
+        assert!(all.contains(want), "{journal}：{all}");
     }
 }
 
@@ -1423,7 +1487,6 @@ fn restarts_wait_while_rechecking_and_stop_at_once_when_the_service_is_dead() {
 fn checking_lines_come_from_the_controller() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = std::fs::read_to_string(root.join("../../scripts/stage.sh")).unwrap();
-    let source = std::fs::read_to_string(root.join("src/cmd_run.rs")).unwrap();
     let lines: Vec<&str> = script
         .split("\nCHECKING=(\n")
         .nth(1)
@@ -1434,11 +1497,36 @@ fn checking_lines_come_from_the_controller() {
         .lines()
         .map(|l| l.trim().trim_matches('\''))
         .collect();
-    assert_eq!(lines.len(), 3, "{lines:?}");
-    for line in lines {
+    let version = "9.9.9".to_string();
+    let from_program = [
+        idle_text(&Idle::Checking { version }, "x"),
+        idle_text(&Idle::Elsewhere, "x"),
+    ];
+    assert_eq!(lines.len(), from_program.len(), "{lines:?}");
+    for (line, said) in lines.iter().zip(&from_program) {
         assert!(
-            source.contains(line),
-            "cmd_run.rs 不再印「{line}」，stage.sh 認不出正在重驗"
+            said.starts_with(&format!("{IDLE_HEAD}{line}")),
+            "控制程式印「{said}」，stage.sh 認的是「{line}」"
+        );
+    }
+    for (name, head) in [("AI_IDLE", IDLE_HEAD), ("AI_READY", READY_HEAD)] {
+        assert!(script.contains(&format!("\n{name}='{head}'\n")), "{name}");
+    }
+    // 其他原因不能被認成「在驗」：等到上限才說失敗，看的人白等半小時。
+    let others = [
+        Idle::NoProgram("x".to_string()),
+        Idle::Lock("x".to_string()),
+        Idle::Crashed {
+            version: "9.9.9".to_string(),
+        },
+    ];
+    for other in &others {
+        let said = idle_text(other, "x");
+        assert!(
+            !lines
+                .iter()
+                .any(|l| said.starts_with(&format!("{IDLE_HEAD}{l}"))),
+            "{said}"
         );
     }
 }

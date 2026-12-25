@@ -1,6 +1,7 @@
-//! `foreman run --ai claude` 只用驗過的 Claude Code：有驗過的就用複製的那一份、PATH 上是沒驗過的新版時先用舊版並在背景驗、
-//! 一份驗過的都沒有就先在前景驗（過了用、沒過結束碼 78）、驗到一半 Ctrl-C 或被強制砍；開著時人手動驗過的新版換過去、
-//! 背景驗沒過不換也只印一次、正在用的那份被刪掉時退回上一個（沒有才 78）；
+//! `foreman run --ai claude` 只用驗過的 Claude Code：有驗過的就用複製的那一份、PATH 上是沒驗過的新版時先用舊版並在背景驗；
+//! 一份能用的都沒有（沒驗過、沒過、沒驗成、紀錄讀不到、別人在驗、鎖檔開不了）時網頁照開、一支 AI 都不起，過了自己接上；
+//! 驗到一半 Ctrl-C 或被強制砍；開著時人手動驗過的新版換過去、背景驗沒過不換也只印一次、
+//! 正在用的那份被刪掉時退回上一個（沒有就先停 AI，已經在跑的做完）；
 //! 以及派工單裡「AI 怎麼啟動」跟 `claude-check` 驗的時候寫的一樣（`--ai-path-prepend`、關自動更新都在）；
 //! 沒給 `--ai-path-prepend` 時照開、一支 AI 都不起，開場與背景都不驗。
 //! 換正式版前那道 `claude-check --if-needed`：開場用得到驗過的就不驗、回 0；其他一律真的驗，沒驗過、紀錄沒存成都不能回 0。
@@ -17,6 +18,7 @@ mod worker_common;
 use claude_fake::{
     fake_claude, fake_claude_version, seed_passed, seed_passed_with, take_lock_retrying,
 };
+use foreman::claude_keeper::{IDLE_HEAD, READY_HEAD};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{Setup, check_print, verify_items};
 use foreman::cmd_run::runs_dir;
@@ -124,11 +126,6 @@ impl Scene {
         self.spawn(true, extra, &[])
     }
 
-    /// 同 `run`，開場拿驗的鎖最多等 `ms` 毫秒（正式 10 分鐘）。
-    fn run_waiting(&self, ms: u64) -> Running {
-        self.spawn(true, &[], &[("FOREMAN_TEST_PIN_WAIT_MS", &ms.to_string())])
-    }
-
     /// 同 `run`，但不給 7 天那道擋（`--ai-path-prepend`）。
     fn run_without_prepend(&self) -> Running {
         self.spawn(false, &[], &[])
@@ -229,6 +226,23 @@ impl Scene {
         read_order(&dir).unwrap().unwrap().ai.argv[0].clone()
     }
 
+    /// 工作 1 有沒有派過工。
+    fn dispatched(&self) -> bool {
+        run_dir(&runs_dir(&self.db), 1, 1).exists()
+    }
+
+    /// PATH 上那支每次被叫，都先在 `calls` 檔記一行「在哪個資料夾、帶什麼參數」（複製去驗的那份也記同一個檔）。
+    fn log_calls(&self) {
+        let (link, real) = (self.bin.join("claude"), self.bin.join("claude-real"));
+        std::fs::rename(&link, &real).unwrap();
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\t%s\\n' \"$PWD\" \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            self.dir.join("calls").display(),
+            real.display()
+        );
+        worker_common::exec_file::write(&link, &body);
+    }
+
     /// 等到有驗的工人活著。
     fn wait_checkers(&self, run: &Running) {
         let until = Instant::now() + Duration::from_secs(60);
@@ -302,6 +316,37 @@ impl Running {
 
     fn text(&self) -> String {
         self.lines.lock().unwrap().join("\n")
+    }
+
+    /// 送 TERM，等它照常停下（結束碼 0），回它印的全部。
+    fn stop(&mut self) -> String {
+        self.signal("TERM");
+        // 60 秒：背景驗要先收掉驗的工人。
+        let status = self.wait(Duration::from_secs(60));
+        assert_eq!(status.code(), Some(0), "{}", self.text());
+        self.text()
+    }
+
+    /// 首頁現在的資料。網頁打不開就紅。
+    fn home(&self) -> serde_json::Value {
+        let text = self.text();
+        let url = (text.lines().find_map(|l| l.strip_prefix("網頁：")))
+            .unwrap_or_else(|| panic!("沒印網址：\n{text}"));
+        let out = Command::new("curl")
+            .args(["-sf", "--max-time", "10"])
+            .arg(format!("{url}api/home"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "網頁打不開：{out:?}\n{text}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// 首頁頁頂的系統提醒裡，「AI 沒在跑」的那幾句。
+    fn idle_alerts(&self) -> Vec<String> {
+        (self.home()["health"].as_array().unwrap().iter())
+            .map(|h| h["raw"].as_str().unwrap().to_string())
+            .filter(|raw| raw.starts_with(IDLE_HEAD))
+            .collect()
     }
 
     /// 等到印出含 `what` 的一行；`limit` 內沒等到就紅。
@@ -617,28 +662,29 @@ fn unverified_new_version_keeps_the_old_one_and_ctrl_c_stops_the_background_chec
         )),
         "{text}"
     );
-    assert!(!text.contains("先驗"), "{text}");
+    assert!(!text.contains(IDLE_HEAD), "{text}");
 }
 
-/// 一份驗過的都沒有：先在前景驗，每一項都過了用新複製的那一份。
+/// 一份驗過的都沒有：巡查與網頁先開、說正在驗，在背景驗，每一項都過了自己接上、用新複製的那一份派工。
 #[test]
-fn nothing_verified_checks_first_then_uses_the_copy() {
+fn nothing_verified_opens_first_then_connects_when_passed() {
     let s = Scene::new("check-first");
     fake_claude(&s.bin, "good");
     let mut run = s.run();
-    run.wait_line(
-        "還沒有驗過的 Claude Code：先驗 2.1.346",
-        Duration::from_secs(10),
-    );
-    run.wait_line("驗過的那一份", Duration::from_secs(400));
-    run.signal("TERM");
-    assert_eq!(
-        run.wait(Duration::from_secs(10)).code(),
-        Some(0),
-        "{}",
-        run.text()
-    );
+    run.wait_line("網頁：", Duration::from_secs(10));
     let text = run.text();
+    let (idle, began) = (
+        text.find("AI 沒在跑：正在驗 Claude Code 2.1.346"),
+        text.find("巡查開始"),
+    );
+    assert!(idle.is_some() && idle < began, "要先說 AI 沒在跑：{text}");
+    assert_eq!(run.idle_alerts().len(), 1);
+    assert!(!s.dispatched(), "還沒驗過就派工：{text}");
+    run.wait_line(READY_HEAD, Duration::from_secs(400));
+    let copy = s.paths.copy("2.1.346");
+    assert_eq!(s.order_program(1, &run), copy.to_string_lossy());
+    assert!(run.idle_alerts().is_empty(), "接上就收");
+    let text = run.stop();
     assert!(text.contains("驗 2.1.346：過了"), "{text}");
     // 測試帶了 FOREMAN_TEST_LINGER_MS=3000：第 6 項那行印的秒數要少於 60，不然開關沒生效、又回到真的等 60 秒。
     let six = text
@@ -655,18 +701,12 @@ fn nothing_verified_checks_first_then_uses_the_copy() {
         secs < 60,
         "FOREMAN_TEST_LINGER_MS 沒生效，第 6 項等了 {secs} 秒：{six}"
     );
-    assert!(
-        text.contains(&format!(
-            "驗過的那一份：{}",
-            s.paths.copy("2.1.346").display()
-        )),
-        "{text}"
-    );
+    assert_eq!(text.matches(IDLE_HEAD).count(), 1, "同一句只印一次：{text}");
     let (record, _) = read_record(&s.paths).unwrap();
     assert_eq!(record.passed.len(), 1);
 }
 
-/// 只有用舊檢查驗過的紀錄（學舊程式寫的，沒有檢查指紋）：當成沒驗過，開場先在前景驗同一版，
+/// 只有用舊檢查驗過的紀錄（學舊程式寫的，沒有檢查指紋）：當成沒驗過，照開、在背景驗同一版，過之前不派工，
 /// 拿已經複製好的那一份驗，過了記成用現在這套檢查驗過。拿掉 `Record::passed` 比指紋這列會紅（直接用舊紀錄、不先驗）。
 #[test]
 fn passes_from_an_old_check_are_checked_again() {
@@ -675,20 +715,14 @@ fn passes_from_an_old_check_are_checked_again() {
     let copy = seed_passed_with(&s.paths, &fake, "2.1.346", 1, "");
     let mut run = s.run();
     run.wait_line(
-        "檢查改過了，用舊檢查驗過的不算：先重驗 2.1.346",
+        "檢查改過了，用舊檢查驗過的 Claude Code 2.1.346 不算，要重驗",
         Duration::from_secs(10),
     );
-    // 不能等「驗過的那一份」：重驗開頭那行「拿驗過的那一份再驗」也含這幾個字，會在驗到一半就停掉。
-    run.wait_line("驗 2.1.346：過了", Duration::from_secs(400));
-    run.wait_line("AI 格子交給工人做", Duration::from_secs(10));
-    run.signal("TERM");
-    assert_eq!(
-        run.wait(Duration::from_secs(10)).code(),
-        Some(0),
-        "{}",
-        run.text()
-    );
-    let text = run.text();
+    run.wait_line("已經驗過，拿驗過的那一份再驗", Duration::from_secs(20));
+    assert!(!s.dispatched(), "舊檢查驗過的不算，還沒重驗就派工");
+    run.wait_line(READY_HEAD, Duration::from_secs(400));
+    assert_eq!(s.order_program(1, &run), copy.to_string_lossy());
+    let text = run.stop();
     assert!(text.contains("已經驗過，拿驗過的那一份再驗"), "{text}");
     let (record, _) = read_record(&s.paths).unwrap();
     // 舊檢查那筆留著（換版前先驗時，還在跑的舊版靠它），現在這套另記一筆，兩筆是同一份檔。
@@ -699,33 +733,76 @@ fn passes_from_an_old_check_are_checked_again() {
     assert!(record.passed.iter().all(|p| p.path == copy));
 }
 
-/// 一份驗過的都沒有、先驗沒過：印原因、結束碼 78，不起 AI 格子。
+/// 一份驗過的都沒有、背景驗又沒過：網頁照開、看得到工作與原因、沒有任何一步交給 AI，不叫 AI 的工作照樣走完；
+/// 重開也一樣、不自動重驗；人手動驗過之後不用重開就接著做。
+/// 假 Claude Code 記下自己每次怎麼被叫：除了問版本、問登入的是誰、驗的那幾次，不能有別的。
 #[test]
-fn nothing_verified_and_check_fails_exits_78() {
+fn a_failed_check_keeps_the_web_up_and_starts_no_ai() {
     let s = Scene::new("check-fails");
-    fake_claude(&s.bin, "broken");
+    let fake = fake_claude(&s.bin, "broken");
+    s.log_calls();
     let mut run = s.run();
-    let status = run.wait(Duration::from_secs(300));
-    let text = run.text();
-    assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{text}");
-    assert!(text.contains("沒有驗過，不起 AI 格子"), "{text}");
-    assert!(!text.contains("巡查開始"), "{text}");
-    assert!(!runs_dir(&s.db).join("j1-r1").exists(), "不該派工");
-    let (record, _) = read_record(&s.paths).unwrap();
-    assert_eq!(record.failed.len(), 1);
-    // 再開一次：沒過的不自動重驗，直接 78。
-    let mut again = s.run();
-    let status = again.wait(Duration::from_secs(10));
-    assert_eq!(
-        status.code(),
-        code(exit::CLAUDE_UNTESTED),
-        "{}",
-        again.text()
+    run.wait_line(
+        "AI 沒在跑：Claude Code 2.1.346 沒過",
+        Duration::from_secs(300),
     );
-    assert!(again.text().contains("沒過第"), "{}", again.text());
+    std::fs::write(
+        s.dir.join("tables/program.toml"),
+        "title = \"只有程式\"\nname = \"program\"\nformat = 1\n\n[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\n",
+    )
+    .unwrap();
+    let out = (s.cmd().args(["job", "new"]))
+        .arg(s.dir.join("tables/program.toml"))
+        .args(["--project", "foreman", "--title", "程式", "--now", "--db"])
+        .arg(&s.db)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    wait_until(
+        Duration::from_secs(20),
+        "程式格子的工作走完",
+        || {
+            let out = (s.cmd().args(["job", "show", "2", "--db"]).arg(&s.db))
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).contains("走完了")
+        },
+    );
+    let home = run.home();
+    assert!(home.to_string().contains("claude_unverified"), "{home}");
+    let raw = run.idle_alerts().pop().expect("頁頂要有原因");
+    for part in [
+        env!("CARGO_BIN_EXE_foreman"),
+        &format!("--db {}", s.db.display()),
+        &format!("--ai-path-prepend {}", s.guard.display()),
+    ] {
+        assert!(raw.contains(part), "少了 {part}：{raw}");
+    }
+    assert!(!s.dispatched(), "不該派工：{}", run.text());
+    run.stop();
+    // 再開一次：沒過的不自動重驗，照開。
+    let mut again = s.run();
+    again.wait_line("網頁：", Duration::from_secs(10));
+    assert!(!s.dispatched());
+    assert_eq!(read_record(&s.paths).unwrap().0.failed.len(), 1);
+    assert!(!again.text().contains("驗 2.1.346："), "{}", again.text());
+    let calls = std::fs::read_to_string(s.dir.join("calls")).unwrap();
+    let checking = s.paths.root.to_string_lossy().into_owned();
+    for call in calls.lines() {
+        let (at, args) = call.split_once('\t').unwrap();
+        assert!(
+            args == "--version" || args.starts_with("auth status") || at.starts_with(&checking),
+            "拿沒驗過的那支做事了：{call}"
+        );
+    }
+    // 人手動驗過（正式每分鐘看一次，這裡 `--every` 不影響，等到就往下）。
+    let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
+    again.wait_line(READY_HEAD, Duration::from_secs(90));
+    assert_eq!(s.order_program(1, &again), copy.to_string_lossy());
+    again.stop();
 }
 
-/// 前景驗到一半按 Ctrl-C：結束碼 0、不寫紀錄、驗的工人收掉。
+/// 一份驗過的都沒有、背景驗到一半按 Ctrl-C：結束碼 0、不寫紀錄、驗的工人收掉。
 #[test]
 fn ctrl_c_during_the_check_stops_clean() {
     let s = Scene::new("ctrl-c");
@@ -747,7 +824,7 @@ fn ctrl_c_during_the_check_stops_clean() {
     assert!(record.passed.is_empty() && record.failed.is_empty() && record.unverified.is_empty());
 }
 
-/// 前景驗到一半被強制砍：留下的驗的工人，下次開 `foreman run --ai claude` 一開場就收掉（那次不用驗也收）；紀錄沒寫。
+/// 一份驗過的都沒有、背景驗到一半被強制砍：留下的驗的工人，下次開 `foreman run --ai claude` 一開場就收掉（那次不用驗也收）；紀錄沒寫。
 #[test]
 fn killed_during_the_check_leftovers_are_swept_at_next_start() {
     let s = Scene::new("kill");
@@ -788,24 +865,48 @@ fn killed_during_the_check_leftovers_are_swept_at_next_start() {
     assert!(!again.text().contains("背景驗"), "{}", again.text());
 }
 
-/// 只驗過一版、跑著的時候正在用的那一份被刪掉：印原因、結束碼 78。
+/// 只驗過一版、跑著的時候那一份被刪掉：程式不停、說 AI 沒在跑，已經派出去的做完、收得到結果，之後開的工作才等。
 #[test]
-fn only_copy_deleted_exits_78() {
+fn only_copy_deleted_holds_new_ai_steps_and_lets_the_running_one_finish() {
     let s = Scene::new("deleted");
     let fake = fake_claude(&s.bin, "good");
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
     let mut run = s.run();
-    // 等到就往下，上限只在等不到時才用；12-16 機器極忙時等滿過 10 秒一次。
-    run.wait_line("驗過的那一份", Duration::from_secs(30));
+    assert_eq!(s.order_program(1, &run), copy.to_string_lossy());
+    // 派工單寫好到工人真的起 AI 還有一小段：等到 AI 起來了才刪（結果檔出現或已經走完）。
+    let show = || {
+        let out = (s.cmd().args(["job", "show", "1", "--db"]).arg(&s.db))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    wait_until(Duration::from_secs(30), "AI 起來了", || {
+        let t = show();
+        t.contains("模型") || t.contains("走完了")
+    });
+    // PATH 上換成會驗不過的：接不回來，看得出之後開的真的在等。
+    s.put_on_path("broken", "2.1.347");
     std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
-    let status = run.wait(Duration::from_secs(10));
-    assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{}", run.text());
+    run.wait_line(
+        "正在用的 Claude Code 2.1.346 那一份不見了，也沒有別的驗過的版本",
+        Duration::from_secs(10),
+    );
+    run.wait_line(IDLE_HEAD, Duration::from_secs(10));
+    wait_until(Duration::from_secs(20), "工作 1 走完", || {
+        show().contains("走完了")
+    });
+    let job = s.new_job();
+    wait_until(
+        Duration::from_secs(20),
+        "首頁寫出為什麼沒起",
+        || run.home().to_string().contains("claude_unverified"),
+    );
     assert!(
-        run.text()
-            .contains("正在用的 Claude Code 2.1.346 那一份不見了：沒有驗過的版本可以用"),
+        !run_dir(&runs_dir(&s.db), job, 1).exists(),
         "{}",
         run.text()
     );
+    run.stop();
 }
 
 /// 換到一版時只留正在用的與上一個驗過的：驗過三版、PATH 上是最新那版，開場後最舊那版的複製和紀錄都刪掉。
@@ -850,15 +951,62 @@ fn switching_keeps_only_two_copies() {
     );
 }
 
-/// 另一個驗一直拿著鎖：開場印一次在等，等滿（這裡縮成 1.5 秒，正式 10 分鐘）才以 75 結束，不派工。
+/// 有驗過的、有人正在手動驗（拿著鎖）：不等，照開、照派工。
 #[test]
-fn busy_lock_exits_75_after_waiting() {
+fn a_busy_lock_does_not_delay_a_verified_start() {
     let s = Scene::new("lock");
+    let fake = fake_claude(&s.bin, "good");
+    let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let _held = take_lock_retrying(&s.paths);
+    let mut run = s.run();
+    assert_eq!(s.order_program(1, &run), copy.to_string_lossy());
+    let text = run.stop();
+    assert!(!text.contains("正在跑，等它跑完"), "{text}");
+    assert!(!text.contains(IDLE_HEAD), "{text}");
+}
+
+/// 沒有驗過的、別人在驗，或鎖檔開不了（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：照開、不派工，各說各的原因。
+#[test]
+fn nothing_verified_and_no_lock_opens_without_ai() {
+    let s = Scene::new("lock-none");
+    fake_claude(&s.bin, "good");
+    let held = take_lock_retrying(&s.paths);
+    let mut run = s.run();
+    run.wait_line(
+        "AI 沒在跑：另一個驗 Claude Code 正在跑，等它跑完",
+        Duration::from_secs(10),
+    );
+    run.wait_line("網頁：", Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(run.idle_alerts().len(), 1);
+    let text = run.stop();
+    assert_eq!(text.matches(IDLE_HEAD).count(), 1, "不能來回換句子：{text}");
+    assert!(!s.dispatched());
+    drop(held);
+
+    std::fs::remove_file(s.paths.lock()).unwrap();
+    std::fs::create_dir_all(s.paths.lock()).unwrap();
+    let mut run = s.run();
+    run.wait_line(
+        "AI 沒在跑：驗 Claude Code 之前要先占住的檔開不了（",
+        Duration::from_secs(10),
+    );
+    run.wait_line("網頁：", Duration::from_secs(10));
+    let raw = run.idle_alerts().pop().expect("頁頂要有原因");
+    assert!(raw.contains(&s.paths.lock().display().to_string()), "{raw}");
+    run.stop();
+    assert!(!s.dispatched());
+}
+
+/// 換版前那道等不到鎖（這裡縮成 1.5 秒，正式 10 分鐘）：印一次在等，等滿才以 75 結束。
+#[test]
+fn if_needed_gives_up_after_waiting_for_the_lock() {
+    let s = Scene::new("if-needed-lock");
     let fake = fake_claude(&s.bin, "good");
     seed_passed(&s.paths, &fake, "2.1.346", 1);
     let _held = take_lock_retrying(&s.paths);
     let began = Instant::now();
-    let mut run = s.run_waiting(1500);
+    let mut run = s.check_if_needed(1500);
     let status = run.wait(Duration::from_secs(20));
     let text = run.text();
     assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
@@ -873,62 +1021,25 @@ fn busy_lock_exits_75_after_waiting() {
         "{text}"
     );
     assert!(text.contains("等它跑完再來一次"), "{text}");
-    assert!(!text.contains("巡查開始"), "{text}");
 }
 
-/// 開場時有人正在手動驗（拿著鎖）：等它放掉就照常開始巡，不以 75 結束。
-/// 裝成服務時馬上結束會被系統連續重起、撞到重起次數上限整個停掉。拿掉 `wait_lock` 的等待這支紅。
+/// 換版前那道等鎖時，還在跑的舊版剛好驗完放掉：接著照常判，不以 75 結束。拿掉 `wait_lock` 的等待這支紅。
 #[test]
-fn busy_lock_released_while_waiting_starts_normally() {
+fn if_needed_goes_on_when_the_lock_is_released() {
     let s = Scene::new("lock-wait");
     let fake = fake_claude(&s.bin, "good");
     seed_passed(&s.paths, &fake, "2.1.346", 1);
     let held = take_lock_retrying(&s.paths);
-    let mut run = s.run_waiting(30_000);
+    let mut run = s.check_if_needed(30_000);
     run.wait_line(
         "另一個驗 Claude Code 正在跑，等它跑完",
         Duration::from_secs(10),
     );
     drop(held);
-    run.wait_line("巡查開始", Duration::from_secs(20));
-    // 停下等 30 秒：剛開始巡就收到停止訊號，第一輪正在起工人；機器很忙（負載 30）時 10 秒不夠（實測過一次）。
-    run.signal("TERM");
-    assert_eq!(
-        run.wait(Duration::from_secs(30)).code(),
-        Some(0),
-        "{}",
-        run.text()
-    );
-    let text = run.text();
-    assert_eq!(
-        text.matches("另一個驗 Claude Code 正在跑，等它跑完")
-            .count(),
-        1,
-        "{text}"
-    );
-}
-
-/// 等鎖的時候收到停止訊號（`systemctl --user stop`、Ctrl-C）：馬上以 0 結束，不等滿、不巡。
-/// 拿掉 `wait_lock` 迴圈尾端看停止訊號那段，這支紅：睡眠一被打斷就回頭再搶鎖，空轉到等滿才停。
-#[test]
-fn busy_lock_stop_while_waiting_exits_0() {
-    let s = Scene::new("lock-stop");
-    let fake = fake_claude(&s.bin, "good");
-    seed_passed(&s.paths, &fake, "2.1.346", 1);
-    let _held = take_lock_retrying(&s.paths);
-    let mut run = s.run_waiting(60_000);
-    run.wait_line(
-        "另一個驗 Claude Code 正在跑，等它跑完",
-        Duration::from_secs(10),
-    );
-    let asked = Instant::now();
-    run.signal("TERM");
     let status = run.wait(Duration::from_secs(30));
     let text = run.text();
     assert_eq!(status.code(), Some(0), "{text}");
-    // 60 秒的等待沒等滿：機器很忙時結束也遠在 30 秒內。
-    assert!(asked.elapsed() < Duration::from_secs(30), "{text}");
-    assert!(!text.contains("巡查開始"), "{text}");
+    assert!(text.contains("不用重驗：開場會用驗過的 2.1.346"), "{text}");
 }
 
 /// 換版前那道：現在這套檢查驗過、那份還在，就不起 AI、回 0。
@@ -1023,61 +1134,69 @@ fn if_needed_stopped_while_waiting_is_not_a_pass() {
         "另一個驗 Claude Code 正在跑，等它跑完",
         Duration::from_secs(10),
     );
+    let asked = Instant::now();
     run.signal("TERM");
     let status = run.wait(Duration::from_secs(30));
     assert_eq!(status.code(), code(exit::TRY_AGAIN), "{}", run.text());
+    // 60 秒的等待沒等滿：拿掉 `wait_lock` 迴圈尾端看停止訊號那段會空轉到等滿才停。
+    assert!(asked.elapsed() < Duration::from_secs(30), "{}", run.text());
 }
 
-/// 鎖檔開不了（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：再等也一樣，馬上以 75 結束，不印「在等」。
+/// 鎖檔開不了（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：換版前那道再等也一樣，馬上以 75 結束，不印「在等」；
+/// 控制程式有驗過的就照開、照派工。
 #[test]
-fn lock_io_error_exits_75_without_waiting() {
+fn an_unopenable_lock_stops_if_needed_at_once_but_not_the_controller() {
     let s = Scene::new("lock-io");
     let fake = fake_claude(&s.bin, "good");
-    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
     // 記驗過的紀錄時已經建了鎖檔：換成資料夾。
     let _ = std::fs::remove_file(s.paths.lock());
     std::fs::create_dir_all(s.paths.lock()).unwrap();
     let began = Instant::now();
-    let mut run = s.run_waiting(60_000);
-    let status = run.wait(Duration::from_secs(30));
-    let text = run.text();
+    let mut check = s.check_if_needed(60_000);
+    let status = check.wait(Duration::from_secs(30));
+    let text = check.text();
     assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
     assert!(began.elapsed() < Duration::from_secs(30), "{text}");
     assert!(text.contains("開不了"), "{text}");
     assert!(!text.contains("正在跑，等它跑完"), "{text}");
-    assert!(!text.contains("巡查開始"), "{text}");
+    let mut run = s.run();
+    assert_eq!(s.order_program(1, &run), copy.to_string_lossy());
+    let text = run.stop();
+    assert!(!text.contains(IDLE_HEAD), "{text}");
 }
 
-/// 紀錄檔讀不到（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：結束碼 75、不先驗也不巡；
+/// 紀錄檔讀不到（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：照開、不驗、不派工，寫是哪個檔。
 /// 當成空的會把驗過的全部重驗一次，那是讀得懂但真的空時才該做的事。
 #[test]
-fn unreadable_record_exits_75() {
+fn unreadable_record_opens_without_checking() {
     let s = Scene::new("unreadable");
     fake_claude(&s.bin, "good");
     std::fs::create_dir_all(s.paths.record()).unwrap();
     let mut run = s.run();
-    let status = run.wait(Duration::from_secs(10));
-    let text = run.text();
-    assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
-    assert!(text.contains("讀不到"), "{text}");
-    assert!(!text.contains("先驗"), "{text}");
-    assert!(!text.contains("巡查開始"), "{text}");
+    run.wait_line("網頁：", Duration::from_secs(10));
+    let raw = run.idle_alerts().pop().expect("頁頂要有原因");
+    assert!(
+        raw.contains(&s.paths.record().display().to_string()),
+        "{raw}"
+    );
+    let text = run.stop();
+    assert!(!text.contains("驗 2.1.346："), "{text}");
+    assert!(!s.dispatched());
 }
 
-/// 一份驗過的都沒有、先驗沒驗成（API 一直回 529）：結束碼 78、記沒驗成第 1 次；
-/// 馬上再開：還沒到再試的時間，不重驗、直接 78。
+/// 一份驗過的都沒有、背景驗沒驗成（API 一直回 529）：照開、不派工、記沒驗成第 1 次、寫幾點再試；
+/// 馬上再開：還沒到再試的時間，不重驗。
 #[test]
-fn check_not_verified_exits_78_and_waits() {
+fn check_not_verified_waits_for_the_next_try() {
     let s = Scene::new("not-verified");
     fake_claude(&s.bin, "busy");
     let mut run = s.run();
-    let status = run.wait(Duration::from_secs(300));
-    let text = run.text();
-    assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{text}");
-    assert!(
-        text.contains("沒驗成") && text.contains("沒有驗過，不起 AI 格子"),
-        "{text}"
+    run.wait_line(
+        "AI 沒在跑：Claude Code 2.1.346 沒驗成",
+        Duration::from_secs(300),
     );
+    let text = run.stop();
     assert!(
         !text.contains("NotVerified"),
         "不該把程式內部的結構印給人看：{text}"
@@ -1085,17 +1204,18 @@ fn check_not_verified_exits_78_and_waits() {
     let (record, _) = read_record(&s.paths).unwrap();
     assert_eq!(record.unverified["2.1.346"].tries, 1);
     let mut again = s.run();
-    let status = again.wait(Duration::from_secs(10));
-    let text = again.text();
-    assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{text}");
-    assert!(!text.contains("先驗"), "{text}");
+    again.wait_line("網頁：", Duration::from_secs(10));
+    assert!(run.text().contains(&again.idle_alerts()[0]), "重開同一句");
+    let text = again.stop();
+    assert!(!text.contains("驗 2.1.346："), "{text}");
+    assert!(!s.dispatched());
     assert_eq!(
         read_record(&s.paths).unwrap().0.unverified["2.1.346"].tries,
         1
     );
 }
 
-/// 紀錄裡驗過、但複製的那份不見了：當成沒驗過、改紀錄，接著先驗（這裡用會沒過的假 Claude Code，結束碼 78）。
+/// 紀錄裡驗過、但複製的那份不見了：當成沒驗過、改紀錄，接著在背景驗（這裡用會沒過的假 Claude Code），過之前不派工。
 #[test]
 fn missing_copy_is_forgotten_then_checked() {
     let s = Scene::new("copy-gone");
@@ -1103,14 +1223,20 @@ fn missing_copy_is_forgotten_then_checked() {
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
     std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
     let mut run = s.run();
-    let status = run.wait(Duration::from_secs(300));
-    let text = run.text();
-    assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{text}");
+    run.wait_line(
+        "AI 沒在跑：Claude Code 2.1.346 沒過",
+        Duration::from_secs(300),
+    );
+    let text = run.stop();
     assert!(
         text.contains("驗過的 Claude Code 2.1.346 複製的那份不見了，當成沒驗過"),
         "{text}"
     );
-    assert!(text.contains("先驗 2.1.346"), "{text}");
+    assert!(
+        text.contains("AI 沒在跑：正在驗 Claude Code 2.1.346"),
+        "{text}"
+    );
+    assert!(!s.dispatched());
     let (record, _) = read_record(&s.paths).unwrap();
     assert!(record.passed.is_empty(), "{record:?}");
     assert_eq!(record.failed.len(), 1);
@@ -1181,7 +1307,7 @@ fn missing_prepend_starts_no_ai() {
 }
 
 /// 沒給 --ai-path-prepend、一份驗過的都沒有：開場不驗（驗了第 1 項一定不過、還會把這版記成沒過），
-/// 照開、一支 AI 都不起；紀錄不動、沒有驗的工人。拿掉 `cmd_run.rs` 的 `pin` 那段，這支會變成前景驗、結束碼 78。
+/// 照開、一支 AI 都不起；紀錄不動、沒有驗的工人。拿掉 `claude_keeper.rs` 的 `start_idle` 看 `cannot` 那段，這支會紅。
 #[test]
 fn missing_prepend_and_nothing_verified_skips_the_check() {
     let (s, text) = quiet_run("no-prepend-unverified", |s| {
@@ -1191,7 +1317,8 @@ fn missing_prepend_and_nothing_verified_skips_the_check() {
         assert!(s.alive_checkers().is_empty());
         run
     });
-    assert!(!text.contains("先驗 2.1.346"), "{text}");
+    assert!(!text.contains("驗 2.1.346："), "{text}");
+    assert!(!text.contains(READY_HEAD), "{text}");
     assert!(
         !run_dir(&runs_dir(&s.db), 1, 1).exists(),
         "沒給擋還派了工：\n{text}"
