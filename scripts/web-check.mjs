@@ -2333,7 +2333,7 @@ async function checkFixes(browser, srvUrl, doc) {
       const body = await res.json();
       const job = (body.snapshot ?? body).jobs.find((j) => j.id === 416);
       job.grants.merge = true;
-      job.through = through;
+      job.through = through && { at: job.changed_at, ...through };
       job.buttons.B37 = { can: true };
       await r.fulfill({ response: res, json: body });
     });
@@ -2365,7 +2365,7 @@ async function checkFixes(browser, srvUrl, doc) {
       }
     }
     // 開著〔做到好〕、為了別的停下：原因後面補一句，「自己合」那格不出現。
-    [read, through] = [false, { at: fxOf.normal.jobs.find((j) => j.id === 416).changed_at, stopped: { why: 'others', raw: null } }];
+    [read, through] = [false, { stopped: { why: 'others', raw: null } }];
     await page.goto(at('normal'));
     if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, '開著做到好：416 的面板沒打開'];
     const both = [await cell('做到好'), await cell('自己合')];
