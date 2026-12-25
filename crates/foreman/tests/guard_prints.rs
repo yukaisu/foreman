@@ -595,9 +595,10 @@ fn committed_release_and_model_changes_are_excused() {
                 "別的檔改成跟換版紀錄對得上的內容",
                 |s| {
                     note(s, "v2");
-                    put(&hook(s, "gate.py"), "v2");
+                    // 挑本來就能執行的：不能執行的會先被權限那條擋下，看不出有沒有比路徑。
+                    exec_file::write(&hook(s, "run.sh"), "v2");
                 },
-                &["gate.py（內容變了）"],
+                &["run.sh（內容變了）"],
             ),
             (
                 "換模型、鍵的先後對調",
