@@ -98,6 +98,7 @@ const FAST_ONLY = {
   [`${SRC}exit.rs`]: '結束碼的定義，exit_codes_one_place 與 cli_* 守',
   [`${SRC}backup`]: 'backup、backup_daily、cli_backup',
   [`${SRC}cmd_backup.rs`]: 'cli_backup',
+  [`${SRC}cmd_board/`]: 'board_plan、cli_board',
   [`${SRC}cmd_job/`]: 'cli_job、cli_job_fix、cli_job_inbox、cli_discuss、job_text、leftovers_*',
   [`${SRC}cmd_selfcheck.rs`]: 'cli_selfcheck',
   [`${SRC}cmd_stage.rs`]: 'stage_mark、practice_only',
