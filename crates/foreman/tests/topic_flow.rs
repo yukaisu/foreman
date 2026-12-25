@@ -86,6 +86,13 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
     let last = rig.asked("conclude", 1);
     assert_eq!(last.matches(late).count(), 1, "{last}");
     assert!(!last.contains("已經合併"), "{last}");
+    // 中途說過的每一句，寫結論那格再列一次（對話太長被濃縮、換新對話時只剩這裡有）；程式自己寫的退回原因不算他說的。
+    assert!(
+        last.contains(
+            "使用者中途說過的話（舊的在前）：\n- 只換排序呢\n- 先放著吧\n這些話優先於你先前的看法"
+        ),
+        "{last}"
+    );
 
     // 結論全文在產出、〔對話〕是完整的來回（AI 平常說的話不比，只看看法與你說的）。
     assert_eq!(rig.outputs(job), ["比較表.md", "結論.md"]);

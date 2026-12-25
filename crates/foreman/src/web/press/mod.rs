@@ -443,10 +443,10 @@ fn press(
         }
         Go::Reply { run } => {
             let text = words(input, "text", "先打一句再送")?;
-            // 這句也印在 `job show` 的歷史給你看，所以只寫發生什麼；AI 該去哪裡讀他說的，寫在兩份提示詞裡。
+            // AI 該去哪裡讀他說的，寫在兩份提示詞裡。
             let event = Event::Reject {
                 run,
-                note: "使用者回了一句".to_string(),
+                note: crate::store::said::REPLIED.to_string(),
             };
             h.apply(Act {
                 you_said: Some(text.as_str().to_string()),
