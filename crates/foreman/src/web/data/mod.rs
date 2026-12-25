@@ -96,6 +96,9 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         if let Some((raw, since)) = gate.places_health() {
             health.push(json!({"raw": raw, "since": since}));
         }
+        if let Some((raw, since)) = gate.lessons_health() {
+            health.push(json!({"raw": raw, "since": since}));
+        }
         if let Some((raw, since)) = gate.trouble() {
             let raw = format!("控制程式有一件事一直做不成：{raw}");
             health.push(json!({"raw": raw, "since": since}));

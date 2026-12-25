@@ -271,6 +271,21 @@ pub struct OrderBrief {
     /// 專案登記的檢查腳本在 repo 的哪裡：只有會查「超出小修範圍」的步驟表有（改到它會停），題目多一行（`parts.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
+    /// 登記的教訓檔這次抄給 AI 的那份（`lessons.rs`）；沒登記、這一格不給是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lessons: Option<OrderLessons>,
+}
+
+/// 派工單帶的教訓檔：只記幾行與指紋，不存全文（每件工作派好幾次，一份幾十 KB）。要對內容時拿原檔再算一次指紋。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderLessons {
+    pub lines: usize,
+    /// 抄給 AI 那份的 SHA-256；讀不到是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    /// 原檔這次讀不到的原因：題目改成說讀不到。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bad: Option<String>,
 }
 
 /// 派工單帶的最新一版示意圖：第幾版、圖在哪個資料夾（`<產出資料夾>/mockups/<n>/`）。

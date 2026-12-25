@@ -24,6 +24,7 @@
 //! - `message`：三種訊息的長相與讀寫。
 //! - `line`：假 AI 的行格式：AI 的一行輸出是哪一種；送進 AI 輸入的那一行怎麼組與解。
 //! - `launch`：「怎麼啟動 AI」那一塊，工人本體只認它；換一種 AI 換這裡。
+//! - `lessons`：專案登記的教訓檔（以前踩過的坑）：哪幾格給、怎麼讀、怎麼放進 AI 資料夾。
 //! - `claude`：真的 Claude Code 的啟動參數、行格式與被砍判定。
 //! - `talks`：對話編號紀錄檔。
 //! - `chat`：工人那一側的「你說的話」：送插話進 AI 輸入、記讀到了哪幾句、AI 說的話與在做什麼。
@@ -47,6 +48,7 @@ pub mod fake_ai;
 pub mod gate;
 pub mod gave;
 pub mod launch;
+pub mod lessons;
 pub mod line;
 pub mod message;
 pub mod name;
@@ -69,6 +71,8 @@ pub const CHANGES_FILE: &str = "changes.txt";
 pub const GIVEN_DIR: &str = "outputs";
 /// `FROM_USER` 底下放最近一次拍的改完的畫面的資料夾。
 pub const SHOTS_DIR: &str = "shots";
+/// `FROM_USER` 底下那份專案以前踩過的坑（專案登記過才有，`lessons.rs`）。
+pub const LESSONS_FILE: &str = "lessons.md";
 
 /// 工人正常結束：結果寫好了（含「沒做完」），或結果本來就在。
 pub const EXIT_OK: u8 = 0;

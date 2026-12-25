@@ -116,6 +116,8 @@ struct Shared {
     editor: Option<(String, Millis)>,
     /// 沒有本機保護清單：（給人看的一句, 從幾點開始）；放好了清掉。
     places: Option<(String, Millis)>,
+    /// 登記的教訓檔讀不到：（給人看的一句, 從幾點開始）；讀得到了清掉。
+    lessons: Option<(String, Millis)>,
     /// 每天的備份那則提醒寫不進資料檔：（原文, 從幾點開始），要收掉的原文是空字串；寫進去了清掉。
     backup: Option<(String, Millis)>,
     /// 巡查上一輪走完的時間；沒有巡查在記的（測試、`claude-check`）是空的。
@@ -201,6 +203,17 @@ impl Gate {
             )
         });
         self.note(|g| &mut g.places, raw, now);
+    }
+
+    /// 登記的教訓檔讀不到時的頁頂提醒：（原文, 從幾點開始）；都讀得到是空的。跟起 AI 前那幾關無關（照常起），
+    /// 放這裡是因為巡查與網頁共用的只有這一份。
+    pub fn lessons_health(&self) -> Option<(String, Millis)> {
+        self.lock().lessons.clone()
+    }
+
+    /// 巡查每輪報一次（`lessons::unreadable`）。變了才通知網頁。
+    pub fn set_lessons(&self, bad: Option<String>, now: Millis) {
+        self.note(|g| &mut g.lessons, bad, now);
     }
 
     /// 還沒寫進資料檔的那次備份提醒：（原文, 從幾點開始），要收掉的原文是空字串；都寫進去了是空的。
