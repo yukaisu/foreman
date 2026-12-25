@@ -448,7 +448,7 @@ function throughArea(job, ctx, rs) {
 
 // 這八類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
 // 〔方向對〕與小修的〔開始〕不放在列上：按下去記成同意的是整份方向全文，要先打開看過才按。只用在總表的列（含晚點提醒裡的）。
-export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
+export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
 
 // 一件工作的列。slot 是它落在哪一組（board.slotOf；等你組裡是 'you'）。
 export function jobRow(job, slot, ctx) {

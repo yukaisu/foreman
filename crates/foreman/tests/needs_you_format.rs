@@ -264,7 +264,7 @@ fn made<'a>(t: &'a Table, t2: &'a Table, t7: &'a Table) -> Vec<(&'static str, Ve
         ),
         ("`waiting_you`＋`gate`，關卡標看示意圖", gate("mockup")),
         (
-            "`waiting_you`＋`gate`，關卡標看初步看法",
+            "`waiting_you`＋`gate`，關卡標看 AI 的回覆",
             gate("first-take"),
         ),
         ("`waiting_you`＋`gate`，關卡標合併", gate("merge")),

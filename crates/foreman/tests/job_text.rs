@@ -465,6 +465,12 @@ fn wrap_up_says_what_to_do_next() {
     ] {
         let got = text::row_status(&at, Some(wrap_up), place, started, &steps);
         assert_eq!(got, want);
+        // 不收改檔的表（討論、量測、寫文件）沒有合併：同一句換成結論寫好了，其他不變。
+        let mut table = demo_table();
+        table.no_changes = true;
+        let steps = Steps::new(Some(&table));
+        let got = text::row_status(&at, Some(wrap_up), place, started, &steps);
+        assert_eq!(got, want.replace("程式已合併", "結論寫好了"));
     }
 }
 
