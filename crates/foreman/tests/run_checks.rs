@@ -697,6 +697,11 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
             "branch-link",
             format!("{work}; git symbolic-ref $W refs/heads/main"),
         ),
+        // 指到的那個現在剛好同一版：不換回來的話，之後存的提交會寫進那個記號。
+        (
+            "branch-link-same",
+            format!("{work}; git symbolic-ref $W refs/foreman/ai-head"),
+        ),
         (
             "folder-link",
             "mv .git/refs/foreman .git/elsewhere; ln -s ../elsewhere .git/refs/foreman".to_string(),
@@ -836,6 +841,26 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
         assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
         let kept = sh_git(&c, &["rev-parse", &format!("kept-{}", &now.trim()[..7])]);
         assert_eq!(kept.trim(), now.trim());
+    }
+}
+
+/// 測試自己寫一個舊格式的紀錄：跑完就刪，下一次不會照它把分支換走。
+#[test]
+fn an_old_note_written_by_the_tests_is_not_kept() {
+    let r = rig("old-note");
+    r.change(10, "a.txt", "x\n");
+    let c = r.site.control(JOB);
+    let was = whole(&c);
+    let forge = format!(
+        "{{ git branch --show-current; git rev-parse HEAD~1 refs/foreman/ai-head; }} > .git/{}",
+        rerun_mark::RERUN_FILE
+    );
+    r.plan(&[format!("0|{}|{forge}", rep(1, &[], &[]))]);
+    for run in [20, 21] {
+        let done = r.go(&r.order(run));
+        assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+        assert!(!c.join(".git").join(rerun_mark::RERUN_FILE).exists());
+        assert_eq!(whole(&c), was);
     }
 }
 
