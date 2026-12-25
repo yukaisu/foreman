@@ -17,6 +17,9 @@
 //! 結果表讀不懂（哪一格不合格、沒附表）：也接回同一段對話請 AI 把整張表重交，跟補正共用那一輪；讀得懂的部分留著，
 //! 重交時漏掉的拿它補。還是讀不懂、或沒有對話編號，算沒做完、原因逐條寫哪一格。
 //!
+//! 交的完成條件寫了提交編號（`pinned_ids`）：也用那一輪請 AI 改寫。只為這件事多問、那一輪又沒交好（`worse`），
+//! 就換回第一輪那份，拿它的清單再對一次實際改動；改完還有編號照收。
+//!
 //! 連不上 AI 的伺服器（斷線、伺服器出錯，`AiError::outage`）：等 `OUTAGE_WAIT`（回報照常），接回同一段對話請 AI 接著做，
 //! 一次執行只一次、不算在上面那一輪補正裡。不收回改動也不重記底：底是起第一個 AI 前記的，最後收一次就含前後兩次改的。
 //! 再斷、或還沒報對話編號就斷，算沒做完、原因寫連不上。額度、沒登入、接不回對話與沒見過的錯不等，照舊停下。
@@ -871,12 +874,18 @@ pub fn main(dir: &Path) -> u8 {
             problems.clear();
         }
         // 只為了提交編號才多問的那一輪沒交好：用第一輪那份，不能因為多問一句把本來過的弄停。
-        // 收不回改動、AI 改口說不過或要問你的，照它說的走。拿掉這段 tests/worker_criteria.rs 的
+        // 收不回改動、AI 改口說不過或要問你的，照它說的走；那一輪讀到你新說的話也不換回：換了那句就沒人照做。拿掉這段 tests/worker_criteria.rs 的
         // `a_failed_rewrite_falls_back_to_the_first_answer` 會紅。
         let (outcome, check) = match fine.take() {
-            Some(f) if outcome == was && worse(&f, &outcome, &crit, &check) => {
+            Some(f)
+                if outcome == was
+                    && lock(&chat).heard_count() == f.heard
+                    && worse(&f, &outcome, &crit, &check) =>
+            {
                 problems.clear();
                 unread = false;
+                let what = "改寫完成條件那一輪沒交好，用改寫之前那份".to_string();
+                lock(&seen).said.again.push(what);
                 (files_said, crit, form) = (f.files_said, f.crit, f.form);
                 // 那一輪可能又動了檔：拿第一輪的清單再對一次現在的改動，不沿用第一輪對的結果。
                 let (said, ai) = (files_said.as_ref(), String::new());
@@ -912,6 +921,7 @@ pub fn main(dir: &Path) -> u8 {
                 let what = format!("完成條件寫了提交編號，請 AI 改寫：{}", pinned.join("；"));
                 lock(&seen).said.again.push(what);
             }
+            let heard = lock(&chat).heard_count();
             running = match resume(id, &fix_prompt(&check, &quote, &gave, &pinned, &problems)) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
@@ -943,6 +953,7 @@ pub fn main(dir: &Path) -> u8 {
                 && quote.is_empty()
                 && gave.short.is_empty()
                 && problems.is_empty()
+                && problem(crit.criteria.as_deref().unwrap_or_default()).is_none()
             {
                 fine = Some(Round {
                     outcome,
@@ -950,6 +961,7 @@ pub fn main(dir: &Path) -> u8 {
                     check: check.clone(),
                     crit: crit.clone(),
                     form: form.clone(),
+                    heard,
                 });
             }
             // 第一輪有對清單（對上或對不上）就記著：補正那一輪的清單照同一套規矩判（`settle`），
@@ -1452,6 +1464,7 @@ fn pinned_ids(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<Stri
     (crit.criteria.iter().flatten().enumerate())
         .filter_map(|(k, item)| {
             let mut ids = commit_ids(item);
+            ids.sort_unstable();
             ids.dedup();
             (!ids.is_empty()).then(|| format!("第 {} 條的 {}", k + 1, ids.join("、")))
         })
@@ -1465,9 +1478,12 @@ struct Round {
     check: FilesCheck,
     crit: CriteriaSaid,
     form: FormSaid,
+    /// 交的時候讀到你說的幾句話。
+    heard: usize,
 }
 
-/// 改寫完成條件那一輪比第一輪差、不能用：沒做完、條件不合格或變少、第一輪對過的改檔清單這輪沒交。
+/// 改寫完成條件那一輪比第一輪差、不能用：沒做完、條件不合格或變少、第一輪對過的改檔清單這輪沒交或對不上
+/// （可能只是列錯；換回後會拿第一輪的清單再對，真的動了檔照樣停）。
 fn worse(first: &Round, outcome: &Outcome, crit: &CriteriaSaid, check: &FilesCheck) -> bool {
     let count = |c: &CriteriaSaid| c.criteria.as_ref().map_or(0, Vec::len);
     match outcome {
@@ -1477,8 +1493,7 @@ fn worse(first: &Round, outcome: &Outcome, crit: &CriteriaSaid, check: &FilesChe
                 .as_deref()
                 .is_some_and(|c| problem(c).is_some())
                 || count(crit) < count(&first.crit)
-                || (check.verdict == Verdict::NotChecked
-                    && first.check.verdict != Verdict::NotChecked)
+                || (check.verdict != Verdict::Matched && first.check.verdict != Verdict::NotChecked)
         }
         _ => false,
     }
