@@ -16,6 +16,7 @@ use foreman::local_repo::{FRESH, LATER, LIST, LocalRepos, Look, OLD, SOON, Seen}
 use foreman::store::writer::Writer;
 use foreman::store::{ALERT_LOCAL_REPO, AlertWrite, By, Millis, Project};
 use rusqlite::{Connection, params};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use store_common::{NOW, new_job, temp_dir, ticking_clock};
 use worker_common::{Running, wait_until_or};
-use workspace_common::{sh_git, site};
+use workspace_common::{Site, sh_git, site};
 
 const LIMIT: Duration = Duration::from_secs(20);
 const SEC: Duration = Duration::from_secs(1);
@@ -192,7 +193,8 @@ fn a_fresh_merge_is_looked_at_again() {
 #[test]
 fn one_alert_per_project_until_it_is_updated() {
     let dirty = || not(Why::Dirty);
-    let results = vec![dirty(), dirty(), not(Why::Ahead), moved()];
+    let other = Err((Why::Dirty, "換了一個檔".to_string()));
+    let results = vec![dirty(), dirty(), other, not(Why::Ahead), moved()];
     let mut d = Desk::new("alert", results);
     d.merged("demo", NOW - FRESH);
     let raw = Why::Dirty.words(&project("demo"));
@@ -207,12 +209,18 @@ fn one_alert_per_project_until_it_is_updated() {
     assert_eq!(d.looked(), 1, "不到 10 分鐘又看");
     assert!(d.step(NOW, LATER + LIST).is_empty(), "同一句又印一次");
     assert_eq!((d.looked(), open_alerts(&d.db)), (2, first.clone()));
+    // 同一個原因換了檔：紀錄查得到，首頁那則不變。
+    assert_eq!(
+        d.step(NOW, LATER * 2 + LIST * 2),
+        [format!("{raw}（換了一個檔）")]
+    );
+    assert_eq!(open_alerts(&d.db), first);
     // 換了原因：同一則換字。
-    assert_eq!(d.step(NOW, LATER * 3).len(), 1);
+    assert_eq!(d.step(NOW, LATER * 4).len(), 1);
     let now = open_alerts(&d.db);
     assert_eq!((now.len(), now[0].2), (1, first[0].2));
     assert_eq!(now[0].1, Why::Ahead.words(&project("demo")));
-    assert_eq!(d.step(NOW + FRESH, LATER * 5).len(), 1);
+    assert_eq!(d.step(NOW + FRESH, LATER * 6).len(), 1);
     assert_eq!(open_alerts(&d.db), []);
 }
 
@@ -383,35 +391,63 @@ fn stopping_waits_only_for_files_being_changed() {
     );
 }
 
+/// 開真的 `foreman run`，自成一組（終端機的 Ctrl-C 送給整組）。
+fn start(s: &Site, db: &Path, log: &Path) -> Running {
+    let tables = s.dir.join("tables");
+    std::fs::create_dir_all(&tables).unwrap();
+    let file = std::fs::File::create(log).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    c.args(["run", "--web-port", "0", "--every", "100", "--db"])
+        .arg(db)
+        .arg("--tables")
+        .arg(tables)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stderr(file.try_clone().unwrap())
+        .stdout(file);
+    Running(c.spawn().unwrap())
+}
+
+/// 場地登記好、有一件合併過的。
+fn followed(s: &Site) -> (PathBuf, PathBuf) {
+    let db = s.dir.join("foreman.db");
+    let w = Writer::open(&db, Box::new(workspace_common::now_ms)).unwrap();
+    w.handle().set_project(s.project(), By::Cli).unwrap();
+    let at = workspace_common::now_ms() - FRESH;
+    pr(&w, &db, "demo", "merged", at);
+    (db, s.dir.join("run.log"))
+}
+
+/// 終端機按 Ctrl-C 時檔案正換到一半：git 不跟著停，換完才結束，不留半套。
+#[test]
+fn ctrl_c_does_not_cut_an_update_in_half() {
+    let s = site("local-ctrl-c");
+    let files: [(&str, Option<&[u8]>); 2] = [("a.txt", Some(b"a")), ("new.txt", Some(b"new\n"))];
+    let tip = s.on_main("new", &files);
+    let (db, log) = followed(&s);
+    let began = s.dir.join("began");
+    let slow = format!("touch '{}'; sleep 1; cat", began.display());
+    sh_git(&s.user, &["config", "filter.slow.smudge", &slow]);
+    std::fs::write(s.user.join(".git/info/attributes"), "*.txt filter=slow\n").unwrap();
+    let said = || std::fs::read_to_string(&log).unwrap();
+    let mut run = start(&s, &db, &log);
+    let limit = Duration::from_secs(60);
+    wait_until_or(limit, "開始換檔案", || began.exists(), said);
+    let group = format!("-{}", run.0.id());
+    let sent = Command::new("kill").args(["-INT", "--", &group]).status();
+    assert!(sent.unwrap().success());
+    assert!(run.0.wait().unwrap().success(), "{}", said());
+    assert_eq!(sh_git(&s.user, &["rev-parse", "HEAD"]).trim(), tip);
+    assert_eq!(sh_git(&s.user, &["status", "--porcelain"]), "");
+}
+
 /// 真的開控制程式：那份有沒提交的檔，提醒開著、檔沒動；處理好再開，自己更新、提醒收掉。
 #[test]
 fn the_real_program_updates_your_copy() {
     let s = site("local-run");
-    let (db, log) = (s.dir.join("foreman.db"), s.dir.join("run.log"));
     let tip = s.on_main("new", &[("new.txt", Some(b"new\n"))]);
-    let w = Writer::open(&db, Box::new(workspace_common::now_ms)).unwrap();
-    w.handle().set_project(s.project(), By::Cli).unwrap();
-    pr(
-        &w,
-        &db,
-        "demo",
-        "merged",
-        workspace_common::now_ms() - FRESH,
-    );
-    drop(w);
-    std::fs::create_dir(s.dir.join("tables")).unwrap();
-    let start = || {
-        let file = std::fs::File::create(&log).unwrap();
-        let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
-        c.args(["run", "--web-port", "0", "--every", "100", "--db"])
-            .arg(&db)
-            .arg("--tables")
-            .arg(s.dir.join("tables"))
-            .stdin(Stdio::null())
-            .stderr(file.try_clone().unwrap())
-            .stdout(file);
-        Running(c.spawn().unwrap())
-    };
+    let (db, log) = followed(&s);
+    let start = || start(&s, &db, &log);
     let said = || std::fs::read_to_string(&log).unwrap();
     let head = || sh_git(&s.user, &["rev-parse", "HEAD"]).trim().to_string();
     let limit = Duration::from_secs(60);

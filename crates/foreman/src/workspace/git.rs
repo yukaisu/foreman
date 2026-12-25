@@ -24,6 +24,7 @@
 
 use crate::run_limited::{self, Ran};
 use std::ffi::{OsStr, OsString};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -377,6 +378,10 @@ impl Cmd {
             cmd.env(k, v);
         }
         cmd.stderr(Stdio::piped());
+        // 換你的檔案時另開一組：在終端機跑 `foreman run` 按 Ctrl-C，中斷會送給整組，git 跟著停就留下半套。
+        if self.kind == Kind::Follow && self.args.first().is_some_and(|a| a == "merge") {
+            cmd.process_group(0);
+        }
         let out = match run_limited::run(cmd, self.input.clone(), self.limit) {
             Ok(Ran::Done(out)) => out,
             Ok(Ran::TooLong { .. }) => {

@@ -72,7 +72,7 @@ struct One {
     again: Option<Instant>,
     /// 連續幾次是一下就過去的原因。
     passing: u32,
-    /// 上次印的原因，一樣就不再印。
+    /// 上次印的那一行，一樣就不再印。
     said: Option<String>,
 }
 
@@ -229,15 +229,16 @@ impl LocalRepos {
             Err((why, detail)) => {
                 one.passing = if why.passing() { one.passing + 1 } else { 0 };
                 let words = why.words(p);
-                if one.said.as_ref() != Some(&words) {
-                    let detail = if detail.is_empty() {
-                        String::new()
-                    } else {
-                        format!("（{detail}）")
-                    };
-                    lines.push(format!("{words}{detail}"));
+                // 紀錄連細節一起比：同一個原因換了檔名、換了 git 的原話，也要查得到。
+                let line = if detail.is_empty() {
+                    words.clone()
+                } else {
+                    format!("{words}（{detail}）")
+                };
+                if one.said.as_ref() != Some(&line) {
+                    lines.push(line.clone());
                 }
-                one.said = Some(words.clone());
+                one.said = Some(line);
                 let first = one.passing == 1;
                 one.again = Some(at + if first { SOON } else { LATER });
                 if !first {

@@ -27,6 +27,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("store_private.rs", 1, "資料檔與資料夾權限"),
     ("backup.rs", 1, "資料夾權限"),
     ("backup_daily.rs", 1, "資料夾權限"),
+    ("local_update.rs", 1, "資料夾權限"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -102,5 +103,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (13, 22));
+    assert_eq!((ALLOWED.len(), total), (14, 23));
 }
