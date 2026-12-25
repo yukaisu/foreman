@@ -109,12 +109,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
     }
     // 測試把控制程式那份切走了：先換回來。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR。
-    if git_dir(control).is_dir() {
-        if opened(control)? {
-            point_origin(ws)?;
-            rerun_mark::undo_killed(control)?;
-            back_to_work_branch(ws, order.job)?;
-        }
+    if git_dir(control).is_dir() && opened(control)? {
+        point_origin(ws)?;
+        rerun_mark::undo_killed(control)?;
+        back_to_work_branch(ws, order.job)?;
     }
     // 第 1 步：PR。紀錄不直接信：有 GitHub 可問就一律問，查到是這件的才填 `pr`。沒有 GitHub 可問、紀錄卻寫已合併的當成沒合併。
     let claimed = ws.pr.as_ref().is_some_and(|p| p.state == MERGED);
