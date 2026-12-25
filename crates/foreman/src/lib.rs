@@ -34,6 +34,7 @@ pub mod local_repo;
 pub mod outbound;
 pub mod read_file;
 pub mod run_limited;
+mod scratch;
 pub mod store;
 pub mod taipei;
 pub mod web;

@@ -1227,3 +1227,39 @@ fn a_swapped_order_stops_the_step_instead_of_dropping_what_was_given() {
         assert!(rig.mockups(job).is_empty(), "{kind}");
     }
 }
+
+/// 「這次的改動」產生不出來（這裡是派工單沒帶控制程式那份）：要交審查的那一格不起 AI、停下寫原因；別的格子照做。
+#[test]
+fn review_does_not_start_without_the_changes() {
+    for (name, gives) in [("review", vec!["review"]), ("handover", vec![])] {
+        let top = worker_common::temp_dir(&format!("no-changes-{name}"));
+        let (dir, work) = (top.join("j7-r2"), top.join("work"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let started = top.join("started");
+        let script = format!(
+            r#"touch '{}'; IFS= read -r line; echo '{{"type":"result","outcome":{{"kind":"passed"}}}}'; cat > /dev/null"#,
+            started.display()
+        );
+        let mut o = worker_common::order("審這件", worker_common::sh(&script));
+        o.ai.cwd = Some(work);
+        o.check_files = false;
+        o.gives = gives.iter().map(|g| g.to_string()).collect();
+        let brief = serde_json::json!({"title": "審這件", "changes": {"main": "main"}});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        write_order(&dir, &o).unwrap();
+        let ran = worker_common::run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        let outcome = read_finish(&dir).unwrap().unwrap().outcome;
+        if gives.is_empty() {
+            assert_eq!(outcome, Outcome::Passed { children: None });
+            assert!(started.exists(), "不審的格子照做");
+        } else {
+            let Outcome::Broken { reason } = &outcome else {
+                panic!("該停下：{outcome:?}")
+            };
+            assert!(reason.contains("這次的改動"), "{reason}");
+            assert!(!started.exists(), "沒有改動就不起 AI");
+        }
+    }
+}

@@ -16,7 +16,10 @@
 //!   切分支、還原、暫存、推送都跑不了。留全域設定（要用 gh 的登入小幫手），關掉 hooks（不替使用者執行專案的東西）；
 //!   查狀態時不去搶清單的鎖（`GIT_OPTIONAL_LOCKS=0`）。結束碼 128 不自動再試，由排程那層管。
 //! - `Git::content`：本機的、列得出內容或數得出行數的比對。屬性從空的樹讀：AI 在 repo 裡放 `.gitattributes` 寫 `-diff`，
-//!   藏不住文字檔的內容。`Git::local` 下的 `diff`、`show`、`diff-tree` 只准列檔名（`output` 擋），不走這裡的當場回錯。
+//!   藏不住文字檔的內容。另帶一份屬性規則（`text_rules`）：副檔名不在 `NOT_TEXT` 上的一律當文字，夾了 NUL 的程式檔照樣逐行列出、
+//!   照實數行。`Git::local` 下的 `diff`、`show`、`diff-tree` 只准列檔名（`output` 擋），不走這裡的當場回錯。
+//!
+//! 本機的（`Git::local`、`Git::content`）另外不理會 `git replace`：列出來的內容要跟真的推上去的是同一份。
 //!
 //! 路徑一律用 `-z` 讀、用 `--literal-pathspecs` 加 `--pathspec-from-file=- --pathspec-file-nul` 送（`Cmd::paths`），
 //! 不經過 shell：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
@@ -25,6 +28,7 @@
 //! 每個動作開頭叫一次；安全是因為同一件工作同時最多一個工人（`watch.rs` 的 `start_worker` 守），沒有別的 git 在用這一份。
 
 use crate::run_limited::{self, Ran};
+use crate::scratch::Scratch;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -102,6 +106,31 @@ const FAKE_REMOTE: &[&str] = &[
 
 /// 不看任何 `.gitattributes` 時讀屬性的地方：git 內建的空樹。
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// 本來就不是文字的副檔名（空白分開）：只有這些照 git 自己判（有 NUL 就當二進位、只寫一行），其他一律當文字列出來。
+/// 漏了一種，它的亂碼會被列出來、行數變多，看得見，補進來就好；反過來把會是程式碼或設定的放進來，夾一個 NUL 就藏得住整個檔，
+/// 所以拿不準的不放：`.ts` 也是 TypeScript、`.dat` 看不出是什麼、`.pth` Python 會自己執行、`.pkl` 也是設定語言。
+const NOT_TEXT: &str = "png jpg jpeg gif webp avif heic bmp ico icns tif tiff psd woff woff2 ttf otf eot \
+    zip gz tgz bz2 xz zst 7z rar tar jar whl mp3 wav ogg flac m4a aac mp4 mov webm avi mkv \
+    pdf doc docx xls xlsx ppt pptx db sqlite sqlite3 coverage parquet npy npz h5 \
+    bin pt onnx safetensors tflite so dylib dll exe a o class pyc wasm";
+
+/// 給 git 的屬性規則：全部當文字（`diff`），`NOT_TEXT` 的還給 git 自己判（`!diff`）。副檔名大小寫都認。
+fn text_rules() -> String {
+    let mut rules = String::from("* diff\n");
+    for ext in NOT_TEXT.split_whitespace() {
+        rules.push_str("*.");
+        for c in ext.chars() {
+            if c.is_ascii_alphabetic() {
+                rules.push_str(&format!("[{c}{}]", c.to_ascii_uppercase()));
+            } else {
+                rules.push(c);
+            }
+        }
+        rules.push_str(" !diff\n");
+    }
+    rules
+}
 
 /// git 「做不下去」的結束碼（斷線、沒權限）。連外的只有這個再試（見檔頭）。
 const GIT_FATAL: i32 = 128;
@@ -386,8 +415,10 @@ impl Cmd {
         cmd.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
         let config = match self.kind {
             Kind::Local => {
+                // 專案的測試在控制程式那份下 `git replace`，列出來的內容就不是真的要推的那份：不理會替換。
                 cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .env("GIT_CONFIG_NOSYSTEM", "1");
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_NO_REPLACE_OBJECTS", "1");
                 LOCAL_CONFIG
             }
             Kind::Remote => REMOTE_CONFIG,
@@ -408,6 +439,20 @@ impl Cmd {
         };
         for c in config {
             cmd.arg("-c").arg(c);
+        }
+        // 夾了 NUL 的程式檔也要列得出內容（`NOT_TEXT`）。規則檔放在專案外、每次新開：專案的測試沒辦法事先偽造。
+        // 路徑要是絕對的：git 找不到這個檔不報錯，當成沒有規則。`rules` 活到跑完才刪。
+        let rules = self
+            .content
+            .then(|| Scratch::new("git-rules"))
+            .transpose()?;
+        if let Some(dir) = &rules {
+            let file = std::path::absolute(dir.path().join("attributes"))
+                .map_err(|e| format!("算不出給 git 的規則放哪：{e}"))?;
+            std::fs::write(&file, text_rules()).map_err(|e| format!("寫不了給 git 的規則：{e}"))?;
+            let mut set = OsString::from("core.attributesFile=");
+            set.push(&file);
+            cmd.arg("-c").arg(set);
         }
         // 本機的一律照字面讀路徑：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
         if self.literal {
