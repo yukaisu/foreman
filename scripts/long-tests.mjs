@@ -40,7 +40,7 @@ const LONG = {
   cli_run_claude: [...CLAUDE, `${SRC}cmd_run.rs`],
   check_alongside: CLAUDE,
   stage_four_walk: [`${SRC}engine/program/`, `${SRC}github/`, CORE, 'tables/code-change.toml', 'tables/prompts/', 'tables/checks/', 'tables/style/'],
-  stage_script: ['scripts/stage', 'scripts/web-check.mjs', 'README.md', `${SRC}cmd_run.rs`, `${SRC}guard/prints.rs`],
+  stage_script: ['scripts/stage', 'scripts/web-check.mjs', 'README.md', `${SRC}cmd_run.rs`, `${SRC}claude_keeper.rs`, `${SRC}guard/prints.rs`],
   small_fix_flow: ['tables/small-fix.toml', 'tables/code-change.toml', 'tables/prompts/', 'tables/checks/', 'tables/style/', `${SRC}store/leftovers`, CORE],
   run_and_worker_kill: [...WORKER, `${SRC}cmd_run.rs`],
   run_kill: [...WORKER, `${SRC}cmd_run.rs`],

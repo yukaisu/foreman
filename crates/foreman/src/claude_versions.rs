@@ -276,9 +276,9 @@ pub enum Action {
     Use(Passed),
     /// 繼續用舊的；`why` 是為什麼不用候選。
     Keep { using: Passed, why: Why },
-    /// 一個能用的都沒有、候選該驗：開場先在前景驗。
+    /// 一個能用的都沒有、候選該驗：在背景驗，過之前不起 AI（`claude_keeper.rs`）。
     CheckNow { version: String },
-    /// 一個能用的都沒有、也不該驗。
+    /// 一個能用的都沒有、也不該驗：不起 AI，控制程式照開。
     Stop(Why),
     /// 正在用的那份不見了，退回上一個驗過的（巡查時查）。
     Fallback { gone: String, to: Passed },
@@ -297,7 +297,7 @@ pub enum Why {
     GaveUp { version: String, tries: u32 },
     /// 讀不到候選的版本。
     Unreadable(String),
-    /// 正在用的那份不見了，也沒有上一個驗過的。
+    /// 正在用的那份不見了，也沒有上一個驗過的：之後照手上沒有版本再判一次（`in_use` 給 `None`）。
     AllGone { gone: String },
 }
 
