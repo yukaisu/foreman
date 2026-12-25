@@ -2876,12 +2876,34 @@ async function checkFixes(browser, srvUrl, doc) {
       });
     }
   }
-  // 第 12 件：初步看法確認鈕第一下的字是〔同意〕。
-  await add(at('review'), '初步看法的字', async (page) => {
-    await page.click('#board [data-job="460"] button[data-button="B10"]');
-    if (!(await panelLoaded(page, 'job:460'))) return ['460 的面板沒打開'];
-    const t = await page.textContent('#panel .pf button[data-button="B19"]');
-    return t === '同意' ? [] : [`確認鈕第一下寫「${t}」`];
+  // 第 12 件：看 AI 回覆那張卡：討論與量測同一張，標題、四顆按鈕、輸入框提示、下面那句的字不同；兩種都看得到交代。
+  for (const [f, id, want] of [
+    ['review', 460, { says: 'AI 的看法', about: '決定下一季做不做。舊的討論在 /home/me/notes/搜尋/。', btns: ['談完了', '回一句', '暫停', '放棄', '晚點提醒'], box: '想問什麼、哪裡不同意？寫了按〔回一句〕', note: '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。' }],
+    ['from-store', null, { says: 'AI 的說明', about: '量三次取中位數，用正式環境的書目。', btns: ['可以', '退回重做', '暫停', '放棄', '晚點提醒'], box: '哪裡要改？寫了按〔退回重做〕', note: '〔可以〕按兩下才送出；AI 會寫下結論就收掉，要再改得另開一件。' }],
+  ]) {
+    await add(at(f), `看 AI 的回覆 ${f}`, async (page) => {
+      const n = id ?? await page.evaluate(() => [...document.querySelectorAll('#board [data-job]')].find((e) => e.querySelector('button[data-button="B10"]')?.textContent === '看 AI 的回覆')?.dataset.job);
+      if (!n || !(await openJob(page, n))) return [`${f} 看 AI 回覆那件的面板沒打開`];
+      const got = await page.evaluate(() => {
+        const text = (s) => [...document.querySelectorAll(s)].map((e) => e.textContent);
+        const kv = Object.fromEntries([...document.querySelectorAll('#panel .kv')].map((e) => [e.querySelector('.k')?.textContent, e.querySelector('.v')?.textContent]));
+        return { kv, btns: text('#panel .pf button[data-button]'), box: document.querySelector('#panel .pf textarea')?.placeholder, notes: text('#panel .pf .foot-note') };
+      });
+      const bad = [];
+      if (!got.kv[want.says]?.trim()) bad.push(`沒有「${want.says}」那列，有 [${Object.keys(got.kv)}]`);
+      if (got.kv['交代'] !== want.about) bad.push(`交代寫「${got.kv['交代']}」`);
+      if (String(got.btns) !== String(want.btns)) bad.push(`按鈕是 [${got.btns}]`);
+      if (got.box !== want.box) bad.push(`輸入框提示是「${got.box}」`);
+      if (!got.notes.includes(want.note)) bad.push(`下面那句是 [${got.notes}]`);
+      return bad;
+    });
+  }
+  // 還沒到日子的工作：點開看得到交代與等到哪天。
+  await add(at('from-store'), '等日子看得到交代', async (page) => {
+    const n = await page.evaluate(() => [...document.querySelectorAll('#board [data-job]')].find((e) => e.textContent.includes('分享連結加上到期日'))?.dataset.job);
+    if (!n || !(await openJob(page, n))) return ['等日子那件的面板沒打開'];
+    const kv = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#panel .kv')].map((e) => [e.querySelector('.k')?.textContent, e.querySelector('.v')?.textContent])));
+    return kv['交代'] === '等會員頁上線後再做，免得兩邊一起改到分享那段。' && kv['在等什麼'] ? [] : [`摘要是 ${JSON.stringify(kv)}`];
   });
   // 第 13 件：回報全文的欄名是「出自」。
   await add(at('normal'), '回報全文欄名', async (page) => {
@@ -3146,7 +3168,7 @@ const shot = (page, name) => snap(page, { path: join(outDir(), `tryout-${name}.p
 // 左欄收成窄條時每項的兩個字（目標另外算：目標字的前兩個字）。照規格寫死一份，畫面那份在 side.js。
 const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', notes: '記下', reports: '回報', digest: '整理', quiz: '考題', course: '課程', checks: '檢討', plan: '規劃', review: '回顧' };
 // 總表〔看摘要〕在這八類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
-const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
+const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
 const GRANT_SAY = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
@@ -3156,7 +3178,7 @@ const NO_ASKS_SAY = 'AI 停下來了，沒寫原因；打開摘要看它做到�
 // 停在五種關卡、AI 沒寫那句時列上寫的（格式說明 `asks` 那格；這裡另抄一份，畫面改錯才比得出來）。
 const GATE_SAY = {
   confirm_direction: '方向寫好了，等你確認', confirm_start: '要改什麼寫好了，等你按開始', scope: '超出小修範圍，先停下了', ci_files: '改到 GitHub 自動跑的設定，推上去前等你看', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
-  first_take: '初步看法寫好了，等你看', merge: '做完了，等你決定要不要合併',
+  first_take: 'AI 寫好了，等你看', merge: '做完了，等你決定要不要合併',
 };
 const JUST_STARTED_SAY = '剛開始，AI 還沒回報在做什麼';
 const BLUE = 'rgb(116, 173, 232)';
@@ -3597,7 +3619,7 @@ async function checkTryout(browser, srvUrl) {
     await shot(page, 'open-labels');
     if (!(await openJob(page, 418))) return [...bad, '418 的面板沒打開'];
     for (const [id, k] of rows) await look('面板開著', id, k);
-    // 方向確認只有 trouble 有，初步看法只有 review 有。
+    // 方向確認只有 trouble 有，看 AI 的回覆看 review 那件。
     await page.goto(at('trouble'), { waitUntil: 'load' });
     await waitReady(page);
     await look('trouble 面板關著', 451, 'confirm_direction');

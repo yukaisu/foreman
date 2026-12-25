@@ -51,6 +51,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
     let shots = extra.shots.as_ref().filter(|_| on_screen).map(pictures);
     let panel = json!({
         "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), texts.iter().find(|t| t.kind == TAKE).map(|t| t.body.as_str()), s.deleted_tests(id, table.as_ref())?),
+        "about": r.row.about,
         "direction": text("direction"),
         "plan": text("plan"),
         "review": review.map(|v| json!({

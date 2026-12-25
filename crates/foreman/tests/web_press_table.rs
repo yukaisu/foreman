@@ -1534,6 +1534,12 @@ fn the_panel_shows_what_the_button_checks() {
             for (key, want) in check.as_object().unwrap() {
                 let got = &all["panel"][key];
                 let same = match (want.as_str(), row.check) {
+                    // 看法的全文在摘要裡、不帶指紋：拿資料檔裡那個指紋的那份比。
+                    (Some(want), CheckOf::Take) => {
+                        let sql = "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'take' AND sha = ?2";
+                        let body = w.sql.query_row(sql, (id, want), |r| r.get::<_, String>(0));
+                        all["panel"]["summary"]["take"] == body.unwrap()
+                    }
                     (None, _) => got.is_null(),
                     (Some(want), CheckOf::Mockup) => {
                         want.split(':').next() == Some(got["n"].to_string().as_str())
@@ -1561,7 +1567,7 @@ fn the_panel_shows_what_the_button_checks() {
     // 數的是核對的每一欄，不是按鈕種類：〔核准〕一次核對計畫與審查兩欄。
     assert_eq!(
         compared.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["ci_files", "direction", "mockup", "plan", "review"],
+        ["ci_files", "direction", "mockup", "plan", "review", "take"],
         "每一欄都要真的比到至少一筆"
     );
 }

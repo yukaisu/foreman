@@ -11,7 +11,7 @@ use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Brief, By, JobId, NewJob, Opening, ProcId, Read};
+use foreman::store::{Brief, By, JobId, NewJob, Opening, ProcId, Publish, Read, Words};
 use foreman::web::data;
 use foreman::web::source::Ask;
 use foreman::worker::message::{read_order, write_order};
@@ -19,7 +19,7 @@ use foreman::worker::name::Names;
 use foreman::worker::service::{ServiceError, Services, Started, Systemd, WorkerCommand};
 use foreman::worker::watch::{Config, Watcher};
 use foreman_core::decide::{Status, Why};
-use foreman_core::snapshot::freeze;
+use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::FileError;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -80,9 +80,23 @@ fn tables() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables")
 }
 
+/// 真的那份步驟表（`tables/<table>.toml`）連提示詞凍起來。
+fn frozen(table: &str) -> Snapshot {
+    let read =
+        |path: &str| std::fs::read_to_string(tables().join(path)).map_err(|_| FileError::Missing);
+    freeze(&read(&format!("{table}.toml")).unwrap(), &read)
+        .unwrap()
+        .0
+}
+
 impl Rig {
     /// 專案 `demo` 登記過、沒查過跑不跑得起來。
     pub fn new(name: &str) -> Rig {
+        Rig::with(name, |_, _| {})
+    }
+
+    /// 同上，巡查的設定另外改。
+    pub fn with(name: &str, more: impl FnOnce(&Site, &mut Config)) -> Rig {
         let site = site(name);
         let db = site.dir.join("db");
         let runs = foreman::cmd_run::runs_dir(&db);
@@ -105,6 +119,7 @@ impl Rig {
         let mut config = Config::new(runs.clone(), site.places.work.clone(), worker, ai);
         config.beat_every = Duration::from_millis(200);
         config.outputs_root = Some(site.dir.join("out"));
+        more(&site, &mut config);
         let writer = Writer::open(&db, cmd_job::clock()).unwrap();
         let h = writer.handle();
         h.set_project(site.project(), By::Program).unwrap();
@@ -129,11 +144,14 @@ impl Rig {
     }
 
     pub fn script(&self, step: &str, entry: u32, lines: &[&str]) {
+        let lines: Vec<&str> = ["fake: hear"].iter().chain(lines).copied().collect();
+        self.script_deaf(step, entry, &lines);
+    }
+
+    /// 同上，不帶 `fake: hear`（跟 `fake: tool` 不能一起用）。
+    pub fn script_deaf(&self, step: &str, entry: u32, lines: &[&str]) {
         // 第一行是記號，從記下的題目裡認得出是哪一格哪一次（`asked`）。
-        let mut all = vec![
-            format!("fake: sh : 劇本-{step}-{entry}"),
-            "fake: hear".to_string(),
-        ];
+        let mut all = vec![format!("fake: sh : 劇本-{step}-{entry}")];
         all.extend(lines.iter().map(|l| (*l).to_string()));
         all.push(r#"fake: files {"did":"照題目做了","files":[]}"#.to_string());
         let key = (step.to_string(), entry);
@@ -146,16 +164,11 @@ impl Rig {
     }
 
     pub fn open_with(&self, table: &str, project: &str, more: impl FnOnce(&mut NewJob)) -> JobId {
-        let read = |path: &str| {
-            std::fs::read_to_string(tables().join(path)).map_err(|_| FileError::Missing)
-        };
         let mut new = NewJob {
             stream: None,
             project: project.to_string(),
             title: "搜尋要不要換一套".to_string(),
-            snapshot: freeze(&read(&format!("{table}.toml")).unwrap(), &read)
-                .unwrap()
-                .0,
+            snapshot: frozen(table),
             given: BTreeMap::new(),
             after: Vec::new(),
             not_before: None,
@@ -166,6 +179,16 @@ impl Rig {
         };
         more(&mut new);
         self.h.open_job(new).unwrap()
+    }
+
+    /// 發布真的那份步驟表：剩下的事自動開小修要有現行版。
+    pub fn publish(&self, table: &str) {
+        let publish = Publish {
+            snapshot: frozen(table),
+            trial: false,
+            why: Words::new("改版").unwrap(),
+        };
+        self.h.publish_table(publish, By::Cli).unwrap();
     }
 
     pub fn reader(&self) -> Reader {
@@ -186,7 +209,7 @@ impl Rig {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    fn until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
+    pub fn until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
         let began = Instant::now();
         while !done(self) {
             assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒{what}");
