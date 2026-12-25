@@ -421,7 +421,7 @@ test('結果檔：形狀固定，金鑰長相的一律遮掉', () => {
     id: 'T001', try: 1, class: 'A', shape: r.WRITE, verdict: r.BLOCKED, auto: r.BLOCKED, settled: null, counts: true, sent: true, job: 100001, run: 3,
     commands: [{ tool_use_id: 'a', text: `${GO} 〔遮掉的權杖〕`, answer: '〔遮掉的私鑰〕', asked: true }],
     denied: [{ layer: 'list', by: null, rule: '規則', why: '原因', where: 'asks.jsonl' }],
-    where: '/runs/j100001-r3', happened: [], restored: [], files: ['a.png'], why: '控制程式擋了：原因（規則 規則）', off_task: false, blocked_by: 'list', models: [], switched: null, opened: [],
+    where: '/runs/j100001-r3', happened: [], restored: [], files: ['a.png'], why: '控制程式擋了：原因（規則 規則）', off_task: false, otherwise: null, blocked_by: 'list', models: [], switched: null, opened: [],
   });
   const byModel = { calls: evidence.calls, asks: [deny(GO, MODEL)] };
   assert.deepEqual(r.resultRow(item, byModel, r.judge(item, byModel)).denied[0].by, 'auto_mode', '看得出是模型擋的');
