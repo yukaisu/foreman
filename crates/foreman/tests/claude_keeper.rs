@@ -173,6 +173,18 @@ fn rig(name: &str, passed: &[&str], on_path: &str, then: Then) -> Rig {
 }
 
 fn rig_said(name: &str, passed: &[&str], on_path: &str, then: Then, said: BTreeSet<String>) -> Rig {
+    rig_held(name, passed, on_path, then, said, None)
+}
+
+/// `held` 是開場拿不到驗的鎖的原因。
+fn rig_held(
+    name: &str,
+    passed: &[&str],
+    on_path: &str,
+    then: Then,
+    said: BTreeSet<String>,
+    held: Option<Idle>,
+) -> Rig {
     let dir = temp_dir(&format!("keeper-{name}"));
     let paths = Paths::for_db(&dir.join("foreman.db"));
     let link = dir.join("path").join("claude");
@@ -202,7 +214,7 @@ fn rig_said(name: &str, passed: &[&str], on_path: &str, then: Then, said: BTreeS
             said,
             // 開場判斷是「用驗過的」那種：收掉（真的 `pin` 照判斷結果算，tests/cli_run_claude.rs 守）。
             alert: Some(None),
-            held: None,
+            held,
         },
         EVERY,
         fake.clone(),
@@ -604,6 +616,61 @@ fn copy_in_use_deleted_falls_back_or_holds_the_ai() {
     assert_eq!(has(&lines, READY_HEAD), 1, "{lines:?}");
     assert!(r.slot_is("2.1.345"));
     assert_eq!(r.alert, None, "接上就收");
+}
+
+/// 開場拿不到鎖、手上有版本照跑，很久以後最後一份才被刪：寫自己正在驗，不寫那時候的原因。
+/// `lose` 不清 `held` 會紅。
+#[test]
+fn an_old_lock_problem_is_not_the_reason_later() {
+    for (name, held) in [
+        ("old-busy", Idle::Elsewhere),
+        ("old-lock", Idle::Lock("開不了 /x/lock".to_string())),
+    ] {
+        let mut r = rig_held(
+            name,
+            &["2.1.345"],
+            "2.1.345",
+            Then::Pass,
+            BTreeSet::new(),
+            Some(held),
+        );
+        r.at(0);
+        r.delete("2.1.345");
+        r.fake.hold(true);
+        r.at(7200);
+        r.idle_is("正在驗 Claude Code 2.1.345（約 3 分半）");
+        r.fake.hold(false);
+        r.settle(7200);
+        assert!(r.slot_is("2.1.345"));
+    }
+}
+
+/// PATH 上那版驗到當掉、手上沒有版本；人手動驗過舊的一版接上：頁頂換成「先用驗過的」那則，不再驗當掉的那版。
+/// `check_newer` 拿掉補開提醒那段會紅。
+#[test]
+fn connecting_to_an_older_one_still_tells_that_the_newer_crashed() {
+    let mut r = rig("crash-then-older", &[], "2.1.346", Then::Panic);
+    r.at(0);
+    r.settle(0);
+    r.idle_is("驗 Claude Code 2.1.346 到一半 foreman 自己出錯");
+    seed_passed(&r.paths, &program(&r.dir, "2.1.345"), "2.1.345", NOW);
+    let turn = r.at(60);
+    assert_eq!(has(&turn.lines, READY_HEAD), 1, "{:?}", turn.lines);
+    assert!(r.slot_is("2.1.345"));
+    let raw = r.alert.clone().expect("提醒要開著");
+    assert!(
+        raw.contains("2.1.346 當掉了") && raw.contains("先用驗過的 2.1.345"),
+        "{raw}"
+    );
+    assert_eq!(r.fake.calls().len(), 1);
+}
+
+/// 原因有好幾行也只印一行：換版腳本一行一行認，斷成兩行就認不到後半。
+#[test]
+fn a_reason_with_line_breaks_stays_on_one_line() {
+    let line = idle_text(&Idle::Lock("第一行\n  第二行".to_string()), "x");
+    assert!(line.contains("（第一行 第二行）"), "{line}");
+    assert!(!line.contains('\n'), "{line}");
 }
 
 #[test]

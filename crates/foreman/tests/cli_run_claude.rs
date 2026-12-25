@@ -1301,11 +1301,13 @@ fn missing_prepend_starts_no_ai() {
         seed_passed(&s.paths, &fake, "2.1.346", 1);
         let mut run = s.run_without_prepend();
         run.wait_line(
-            "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend",
+            // 開頭那四個字也要：換版腳本靠它認 AI 沒起來。
+            &format!("{IDLE_HEAD}少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend"),
             Duration::from_secs(10),
         );
         run
     });
+    assert!(!text.contains(READY_HEAD), "{text}");
     assert!(
         !run_dir(&runs_dir(&s.db), 1, 1).exists(),
         "沒給擋還派了工：\n{text}"

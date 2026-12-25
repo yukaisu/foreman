@@ -173,8 +173,11 @@ wait_up() {
 				# 過 SETTLE_S 秒再看一次還是好的才算：剛開始巡就發現那一份不見了的，這時才會說。
 				# 記的是啟動編號：這幾秒裡當掉又被系統重起的，要從頭看新的那次。
 				[[ $settled != "$id" ]] || break
+				# 每次看都是新的一次啟動＝一直當掉重起：等的這幾秒也要算進上限，不然永遠等不完。
+				[[ -z $settled ]] || ((waited < limit)) || stop "$unit 一直重起，$limit 秒內沒有站穩（看 journalctl --user -u $unit）"
 				settled=$id
 				sleep "$SETTLE_S"
+				waited=$((waited + ${SETTLE_S%.*} + 1))
 				continue
 			elif is_checking "$ai"; then
 				settled=
@@ -488,10 +491,10 @@ cmd_status() {
 	}
 	check "服務 $NAME 在跑" "[[ \$(systemctl --user is-active $NAME) == active ]]"
 	check "網頁 $WEB_PORT 打得開" "curl -fsS -o /dev/null http://127.0.0.1:$WEB_PORT/"
-	# 現在這次啟動最後一句不是「沒在跑」才算；原因一起印。
+	# 服務在跑、這次啟動最後一句不是「沒在跑」才算；原因一起印。
 	ai=$(ai_state "$(journal_of "$(invocation "$NAME")")")
 	is_idle "$ai" || ai=
-	check "AI 在跑${ai:+（$ai）}" "[[ -z \$ai ]]"
+	check "AI 在跑${ai:+（$ai）}" "[[ -z \$ai && \$(systemctl --user is-active $NAME) == active ]]"
 	check "資料檔帶測試環境記號" "'$BIN' stage check --db '$DB'"
 	deployed=$(cat "$STAGE_HOME/deployed" 2>/dev/null || true)
 	check "裝上去的是現在這個 commit（$head；裝上去的是 ${deployed:-沒有紀錄}）" "[[ '$deployed' == '$head' ]]"

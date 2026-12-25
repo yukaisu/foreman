@@ -845,7 +845,10 @@ fn pin(db: &Path, full: &Path, setup: &crate::cmd_claude_check::Setup) -> Pinned
                             crate::cmd_claude_check::NO_PREPEND
                         ));
                         said.insert(claude_keeper::cannot_key(&version));
-                    } else if record.passed_any(&version).is_some() {
+                    } else if record.passed_any(&version).is_some()
+                        && record.passed(&version).is_none()
+                    {
+                        // 現在這套檢查驗過、只是複製的那份不見了的不算這種（拿不到鎖、上面沒收拾到時會碰到）。
                         say(&format!(
                             "檢查改過了，用舊檢查驗過的 Claude Code {version} 不算，要重驗"
                         ));

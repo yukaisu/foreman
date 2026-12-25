@@ -2094,6 +2094,21 @@ fn no_verified_claude_holds_the_ai_until_there_is_one() {
     assert!(gate.blocked(next).is_some());
 }
 
+/// 手上沒有版本時，還在跑的舊工人撞額度又沒帶帳號：照樣問得到現在登入誰（用 PATH 上那支問，它只回答、不做事），
+/// 停的是那個帳號，不是要人手動放開的「讀不到帳號」那一列。`me` 改成那一格空的就回錯，這支會紅。
+#[test]
+fn a_quota_hit_without_a_verified_claude_still_knows_the_account() {
+    let slot = watch::AiProgram::new(Some("/opt/claude-a".to_string()));
+    let mut r = rig_with("no-claude-quota", Some(slot.clone()), Some("a@x.com"));
+    let job = r.open(AI1);
+    r.tick();
+    slot.clear();
+    let until = r.t + 3_600 * SEC;
+    r.finish_quota(job, 1, Outcome::QuotaHit, None, Some(rejected(until)));
+    r.tick();
+    assert_eq!(accounts(&r)[0].0, "a@x.com", "{:?}", accounts(&r));
+}
+
 /// 第二道：沒經過起 AI 前那一關（這裡關掉整組，像升版檢查）、那一格又是空的，派工單也組不出來，
 /// 不會退回去用 `ai_argv` 裡 PATH 上沒驗過的那支。`ai_argv` 改成頂替會紅。
 #[test]

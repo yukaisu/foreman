@@ -554,6 +554,8 @@ impl<V: Verify> Keeper<V> {
     fn lose(&mut self, what: &str, turn: &mut Turn) {
         self.slot.clear();
         self.fell_back = false;
+        // 手上有版本那段時間拿不到鎖的原因早就過時：不清的話自己正在驗，句子卻說別人在驗、或叫人去修沒壞的檔。
+        self.held = None;
         if let Some(was) = self.using.take() {
             turn.lines.push(format!(
                 "正在用的 Claude Code {} {what}，也沒有別的驗過的版本；已經在跑的工人照舊用它做完",

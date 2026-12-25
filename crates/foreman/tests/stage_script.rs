@@ -21,7 +21,7 @@
 //! - 重起後只看這次啟動的紀錄：只有舊的那次啟動印過「巡查開始」、或這次有「對不上收掉」都算失敗。
 //! - deploy 跑完時正式服務檔或它的執行檔變了，結束碼 1。
 //! - README「換新版之前先試跑」的指令行，每一行都出現在 promote 裡（換版步驟的正本是 stage.sh，兩邊釘在一起）。
-//! - stage.sh 認「在重驗」的那幾句抄自 `src/cmd_run.rs`，逐句確認兩邊都有。
+//! - stage.sh 認「AI 沒在跑」「AI 可以跑了」與在驗的那幾句抄自 `src/claude_keeper.rs`，逐句確認兩邊都有。
 //! - 推上 GitHub 前查金鑰的 gitleaks：deploy、promote 一開始就找（正式服務檔 → `FOREMAN_STAGE_GITLEAKS` → PATH），
 //!   找不到就停、什麼都沒裝；找到了，裝好新版之後、重起之前叫新版 `service add-gitleaks` 補進服務檔。
 //!   「補完指紋對得上」不在這裡驗（假的 foreman 只記一行），在 `tests/service_install.rs`。
@@ -144,6 +144,7 @@ esac
 /// `JOURNAL`：`new` 這次啟動印巡查開始與接回；`old-only` 只有舊的那次啟動有；`mismatch` 這次有對不上收掉。
 /// 下面幾種都印了巡查開始，差在 AI：`recheck` 前 4 次在驗、之後可以跑了；`recheck-failed` 前 2 次在驗、之後沒過；
 /// `recheck-stuck` 一直在等別人驗；`recheck-dead` 在驗；`failed` 一開始就是沒過的；`lost` 第一次看是好的、之後沒在跑。
+/// `crash-loop` 每次看完就當掉又重起（換啟動編號）；`crash-once` 只有第一次看完那樣。
 /// 用 `-u` 看整個服務的紀錄時，一律只印舊的那次（腳本改回看全部紀錄就會被舊的那句騙過）。
 const JOURNALCTL: &str = r##"#!/bin/sh
 echo "journalctl $*" >> "$LOG"
@@ -155,6 +156,8 @@ if [ "$id" = old-id ]; then old; exit 0; fi
 [ "$id" = "$(cat "$STATE/inv")" ] || exit 0
 case "$JOURNAL" in
 new) echo "巡查開始：這次"; echo "第 1 輪：接回工人 2 個" ;;
+crash-loop) echo "巡查開始：這次"; echo "next-$(date +%N)" > "$STATE/inv" ;;
+crash-once) echo "巡查開始：這次"; [ -f "$STATE/crashed" ] || { : > "$STATE/crashed"; echo next-id > "$STATE/inv"; } ;;
 mismatch) echo "巡查開始：這次"; echo "第 1 輪：對不上收掉 1 個" ;;
 recheck | recheck-failed | recheck-stuck | recheck-dead | failed | lost)
   n=$(($(cat "$STATE/journal-n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STATE/journal-n"
@@ -1542,6 +1545,23 @@ fn restarts_wait_while_rechecking_and_stop_at_once_when_the_service_is_dead() {
     }
 }
 
+/// 剛說「巡查開始」就當掉、又被系統重起：從頭看新的那次；一直這樣就到上限停下，不會等不完。
+/// `settled` 不記啟動編號、或等的那幾秒不算進上限會紅。
+#[test]
+fn a_service_that_keeps_restarting_is_not_up() {
+    let s = Site::new("crash-loop");
+    std::fs::write(s.dir.join("state/inv"), "old-id\n").unwrap();
+    let began = std::time::Instant::now();
+    let r = s.run("deploy", &[("JOURNAL", "crash-loop")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("一直重起，2 秒內沒有站穩"), "{}", r.all);
+    assert!(began.elapsed().as_secs() < 30);
+    std::fs::write(s.dir.join("state/inv"), "old-id\n").unwrap();
+    let r = s.run("deploy", &[("JOURNAL", "crash-once")]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert!(r.all.contains("起來了（這次啟動 next-id"), "{}", r.all);
+}
+
 /// 狀態檢查：這次啟動最後一句是「沒在跑」就沒過、印原因；可以跑了、或一開就好的算過。拿掉看最後一句那段會紅。
 #[test]
 fn status_says_whether_the_ai_is_running() {
@@ -1569,6 +1589,9 @@ fn status_says_whether_the_ai_is_running() {
         }
         assert!(all.contains(want), "{journal}：{all}");
     }
+    // 服務沒在跑時沒有這次的紀錄，不能因此算 AI 在跑。
+    let r = s.run("status", &[("JOURNAL", "none"), ("IS_ACTIVE", "inactive")]);
+    assert!(r.all.contains("沒過 AI 在跑\n"), "{}", r.all);
 }
 
 #[test]
