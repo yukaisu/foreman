@@ -311,4 +311,8 @@ fn a_colleague_with_the_same_title_is_still_listed() {
         "丙 <c@example.com>",
     ];
     assert_eq!(got, want);
+    // 工作標題有兩行：提交的標題只是第一行，照樣認得。
+    let two = "標題\n第二行";
+    let got = co_authors(&s.user, &s.user, two, "main", "HEAD", "me");
+    assert_eq!(got, want);
 }
