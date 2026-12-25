@@ -483,6 +483,108 @@ fn ui_shots_what_you_said_while_drawing_stays_without_the_drawing() {
     assert!(!told("pr", serde_json::json!({"title": "t"})).contains("使用者中途說過的話"));
 }
 
+/// 使用者中途說過的話，每種格子各印哪幾句：讀得到計畫的是一般工作，優先於的東西與多的一句照格子換；
+/// 小修的實作與審程式一字不差（期望值抄改之前印的）。
+#[test]
+fn what_you_said_is_worded_for_each_step() {
+    let told = |gives: &[&str], reads: &[&str], drawn: bool| {
+        let mut brief = serde_json::json!({"title": "t", "mockup_talk": ["加備註欄"]});
+        if drawn {
+            brief["mockup"] = serde_json::json!({"n": 1, "dir": "/srv/m/1"});
+        }
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        o.gives = gives.iter().map(|g| g.to_string()).collect();
+        let read =
+            |kind: &&str| serde_json::json!({"step": kind, "texts": [{"kind": kind, "body": "x"}]});
+        let reads: Vec<_> = reads.iter().map(read).collect();
+        o.reads = serde_json::from_value(reads.into()).unwrap();
+        let text = prompt_text(&o);
+        let from = text.find("使用者中途說過的話（舊的在前）：\n").unwrap();
+        let rest = &text[from..];
+        rest[..rest.find("\n\n").unwrap()].to_string()
+    };
+    let head = |over: &str| {
+        format!(
+            "使用者中途說過的話（舊的在前）：\n- 加備註欄\n這些話優先於{over}，照它改不算多做；互相衝突時照比較晚說的那句。"
+        )
+    };
+    let judge = "\n某條完成條件跟這幾句裡最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；被後面的話或改過的完成條件蓋掉的早先那句不算衝突。";
+    let write = "\n要求改東西的，寫進計畫與完成條件。";
+    let check = "\n要求改東西、計畫或完成條件卻沒寫進去或寫得相反的，結果填不過，reason 照抄那句；被後面的話蓋掉的早先那句不算。不是要求改東西的不算沒做到；叫你先別合、先等一下的也不算。";
+    let merged = |last: &str| {
+        format!(
+            "\n完成條件跟這些話衝突時，照這些話判達到沒有。這件已經合併，不要動手改；說了要做、這次沒做到的，每一句{last}；不是要求改東西的不用列。"
+        )
+    };
+    let list = merged("列成一件剩下的事");
+    let note = merged("寫進交接全文");
+    let small = ["direction", "pr"];
+    let big = ["plan", "pr"];
+    let both = ["handoff", "leftovers"];
+    /// 交什麼、讀得到什麼、沒有示意圖時優先於、有示意圖時優先於、多的一句。
+    type Row<'a> = (&'a [&'a str], &'a [&'a str], &'a str, &'a str, &'a str);
+    let rows: [Row; 9] = [
+        (
+            &["pr"],
+            &small[..1],
+            "「要改什麼」與完成條件",
+            "「要改什麼」、完成條件與示意圖",
+            "",
+        ),
+        (
+            &["review"],
+            &small,
+            "「要改什麼」與完成條件",
+            "「要改什麼」、完成條件與示意圖",
+            judge,
+        ),
+        (
+            &["pr"],
+            &["plan", "review"],
+            "核准的計畫與完成條件",
+            "核准的計畫、完成條件與示意圖",
+            "",
+        ),
+        (
+            &["review"],
+            &big,
+            "核准的計畫與完成條件",
+            "核准的計畫、完成條件與示意圖",
+            judge,
+        ),
+        (
+            &["plan"],
+            &["direction"],
+            "確認過的方向",
+            "確認過的方向與示意圖",
+            write,
+        ),
+        (
+            &["review"],
+            &["direction", "plan"],
+            "確認過的方向",
+            "確認過的方向與示意圖",
+            check,
+        ),
+        (&both, &big, "計畫與完成條件", "計畫與完成條件", &list),
+        (
+            &both,
+            &small,
+            "「要改什麼」與完成條件",
+            "「要改什麼」與完成條件",
+            &list,
+        ),
+        (&both[..1], &big, "計畫與完成條件", "計畫與完成條件", &note),
+    ];
+    for (gives, reads, plain, drawn, more) in rows {
+        for (has_drawing, over) in [(false, plain), (true, drawn)] {
+            let want = format!("{}{more}", head(over));
+            assert_eq!(told(gives, reads, has_drawing), want, "{gives:?} {reads:?}");
+        }
+    }
+}
+
 /// 改完的畫面在哪、拍的 AI 說了什麼，一起印給看圖的 AI；拍的那格講檔名、寬度，跟程式查的同一套字。
 #[test]
 fn ui_shots_come_with_what_the_photographer_said() {

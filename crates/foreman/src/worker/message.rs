@@ -258,8 +258,8 @@ pub struct OrderBrief {
     /// 題目多一句（`parts.rs`）。還沒有示意圖、或還沒放進產出資料夾的是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mockup: Option<OrderMockup>,
-    /// 使用者按〔開始〕之後說過的話，舊的在前（`store::said` 的 `mockup_talk`）：先讀到的那個 AI 讀了就算送到，
-    /// 不印給實作與審程式的話沒有人照做。只有小修（步驟表宣告了 `needs_mockup`）的這兩種格子有。
+    /// 使用者中途說過的話，舊的在前，從哪裡算起見 `store::said` 的 `mockup_talk`：先讀到的那個 AI 讀了就算送到，
+    /// 不印給後面的格子就沒有人照做。寫計畫、審計畫、實作、審程式、交接的格子有。
     /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup_talk: Vec<String>,

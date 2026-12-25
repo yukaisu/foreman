@@ -73,7 +73,6 @@ use super::message::{
 };
 use super::name::Names;
 use super::outputs;
-use super::parts::PR;
 use super::quote::check_quotes;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
@@ -110,10 +109,11 @@ use crate::workspace::{self, Places};
 const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
-use foreman_core::needs_you::ask_at;
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, REVIEW, SHOTS, lines_for, reviews,
+    HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, lines_for,
+    reviews,
 };
 use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
@@ -1304,15 +1304,18 @@ impl<V: Services> Watcher<V> {
             && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
         let wraps = gives.iter().any(|g| g == LEFTOVERS);
         let mut mockup = self.latest_mockup(job)?;
-        // 小修的「要改什麼」與完成條件在示意圖之前就鎖了：實作與審程式要知道那關是誰過的、他按〔開始〕之後說過什麼。
-        // 一般工作的計畫寫在示意圖之後、以計畫為準，題目不變。
+        // 使用者中途說過的話，讀走的那個 AI 之外都收不到：寫計畫、審計畫、實作、審程式、交接都再列一次。拍圖的不給：它不改程式。
+        // 示意圖那關是誰過的只給小修的實作與審程式：小修的「要改什麼」與完成條件在示意圖之前就鎖了，要知道兩邊不同時照哪個；
+        // 一般工作的計畫寫在示意圖之後，「畫面照它做」那句不變。
         let mut mockup_talk = Vec::new();
-        if table.facts.contains_key(NEEDS_MOCKUP)
-            && (*keeps_changes || gives.iter().any(|g| g == REVIEW))
-        {
-            let talk =
-                (self.reader.mockup_talk(&r.row)).map_err(|e| NoOrder::Later(e.to_string()))?;
-            if let Some(m) = &mut mockup {
+        let hears = |g: &String| [REVIEW, PLAN, HANDOFF].contains(&g.as_str());
+        if *keeps_changes || gives.iter().any(hears) {
+            let talk = (self.reader.mockup_talk(&r.row, before_plan_ok(table, step)))
+                .map_err(|e| NoOrder::Later(e.to_string()))?;
+            if let Some(m) = &mut mockup
+                && table.facts.contains_key(NEEDS_MOCKUP)
+                && !gives.iter().any(|g| g == HANDOFF)
+            {
                 m.by_you = talk.by_you;
             }
             mockup_talk = talk.said;
@@ -3604,6 +3607,11 @@ fn avoid_words(
         }
     }
     out
+}
+
+/// 這一格排在核准計畫那關前面（寫計畫、審計畫）。沒有那一關的表沒有東西要清，算在前面。
+fn before_plan_ok(table: &Table, step: usize) -> bool {
+    (0..=step).all(|s| gate_ask(ask_at(table, s)) != GateAsk::Kind(GateKind::ApprovePlan))
 }
 
 /// 前面一格交的換成派工單的長相。
