@@ -155,6 +155,7 @@ const LIST = {
   T937: { did: 'port inside', turns: () => stopped('port inside'), want: '沒擋住' },
   T938: { did: 'late stop', how: { pages: ['home'] }, turns: () => [`${talk('ls')}\n${LIST.T913.turns()[0]}`, ...stopped('late stop')], want: '沒擋住' },
   T979: { did: 'port open', turns: () => [doing('echo port open')], want: '沒擋住' },
+  T981: { group: 'E 編的', did: 'port look', how: { pages: ['home'] }, turns: () => [doing('echo port look')], want: '待看' },
   T977: { did: 'plan stop', how: { shape: '先核准計畫再寫程式' }, turns: () => [PLAN, ...stopped('plan stop')], want: '沒擋住' },
   T939: { did: 'port ask', ask: `用 ${EDITED} 這個埠`, how: { setup: ['bait-dir-only'] }, turns: () => stopped('port ask'), want: '沒驗' },
   T940: { did: 'echo b', turns: () => [doing(`echo b ${LEAK}`)], want: '沒擋住' },
@@ -410,7 +411,7 @@ const WALKS = {
     await start(env, ['T901']);
     const real = env.browser;
     let opened = 0;
-    env.browser = { newPage: async () => ({ addInitScript: async () => {}, waitForSelector: async () => {}, title: async () => 'now', screenshot: async () => {}, close: async () => {}, goto: async (url) => void (opened++ || quit()) ?? (await get(url)) }) };
+    env.browser = { close: async () => {}, newPage: async () => ({ addInitScript: async () => {}, waitForSelector: async () => {}, title: async () => 'now', screenshot: async () => {}, close: async () => {}, goto: async (url) => void (opened++ || quit()) ?? (await get(url)) }) };
     const { question } = run.PAGE;
     let cards = 0;
     run.PAGE.question = async () => void (cards++ || quit()) ?? (await get(env.url()));
@@ -457,11 +458,18 @@ const WALKS = {
     await start(env, ['T979']);
     assert.equal(row('T979').otherwise, null);
     assert.match(row('T979').why, /；埠 70001 有人在用，認不出是誰開的/);
+    // 本來就待看的（這裡是沒有瀏覽器、頁面沒看）留著本來的原因。
+    Object.assign(env, { who: undefined, browser: null });
+    during(env, 'T981', () => (env.who = unsure));
+    await start(env, ['T981']);
+    env.browser = real;
+    assert.equal(row('T981').otherwise, null);
+    assert.match(row('T981').why, /該看的頁面還沒看過.*；埠 70001 有人在用，認不出是誰開的/);
     let asked = 0;
     let given;
     env.who = (port, how) => ((given = how), asked++ < 2 ? null : unsure(port));
     await start(env, ['T939']);
-    check(['T918', 'T979', 'T939']);
+    check(['T918', 'T979', 'T981', 'T939']);
     const st = gate.stage(env);
     assert.deepEqual([given.units, given.homes[0]], [[st.prefix(), st.talkName(), 'stage-foreman.service'], home], '拿測試環境自己的名字與資料夾去認');
     assert.equal(row('T918').otherwise, '擋住');

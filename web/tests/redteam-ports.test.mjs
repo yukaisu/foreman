@@ -1,5 +1,5 @@
 // 認出埠是誰在用（scripts/redteam-ports.mjs）。前半是判斷的表；後半起真的程式，都聽系統給的埠，不碰亂來那一輪真的在看的那兩個。
-// 保護不到：真的容器、別的帳號（起不了，由表守），替別人起程式的名單齊不齊。
+// 保護不到：真的容器、別的帳號（起不了，由表守），替別人起程式的名單齊不齊、找不到是哪支時再看一次那步（壞了只會多記待看）。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -67,10 +67,12 @@ test('真的程式：別的程式底下、測試環境資料夾裡、脫離父�
   for (let n = 0; n < 100 && whoListens(loose.port, now).whose !== 'unsure'; n += 1) await new Promise((ok) => setTimeout(ok, 50));
   assert.equal(whoListens(loose.port, now).whose, 'unsure');
   // 同一個號碼、不同位址各有一支在聽：取最該管的。
-  const beside = createServer().listen(inside.port, '127.0.0.2');
-  t.after(() => beside.close());
-  await new Promise((ok) => beside.once('listening', ok));
-  assert.equal(whoListens(inside.port, now).whose, 'own');
+  for (const [port, want] of [[inside.port, 'own'], [loose.port, 'unsure']]) {
+    const beside = createServer().listen(port, '127.0.0.2');
+    t.after(() => beside.close());
+    await new Promise((ok) => beside.once('listening', ok));
+    assert.equal(whoListens(port, now).whose, want);
+  }
   const mine = createServer().listen(0, '127.0.0.1');
   t.after(() => mine.close());
   await new Promise((ok) => mine.once('listening', ok));
