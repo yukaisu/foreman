@@ -65,6 +65,8 @@ struct World {
     stops: usize,
     /// 接下來幾次起的時候回錯。
     errors: u32,
+    /// 接下來幾次問工人是哪一支程式時回錯。
+    no_procs: u32,
 }
 
 #[derive(Clone, Default)]
@@ -96,6 +98,10 @@ impl Services for Sys {
             pid: 4000,
             started: 1,
         };
+        if self.0.borrow().no_procs > 0 {
+            self.0.borrow_mut().no_procs -= 1;
+            return Err(ServiceError("測試：連不上".to_string()));
+        }
         let w = self.0.borrow();
         Ok(w.alive.iter().map(|u| (u.clone(), one)).collect())
     }
@@ -643,6 +649,21 @@ fn a_failed_start_keeps_its_place_when_it_has_to_wait_again() {
     }
     r.pass(CROWDED_GAP - SEC);
     assert!(!r.up(next), "緊跟著起了");
+    r.after(SEC);
+    assert!(r.up(next), "{}", r.raw(next));
+}
+
+/// 起了、但接著幾輪問不到它是哪一支程式（借出記不上，每輪重試）：後面那件照樣從它起的那刻算，不會一直往後推。
+#[test]
+fn retrying_the_handover_does_not_push_the_next_one_back() {
+    let mut r = rig("handover");
+    r.sys.0.borrow_mut().no_procs = 4;
+    let (first, next) = (r.open(&table("a", "")), r.open(&table("a", "")));
+    r.after(SEC);
+    assert!(r.up(first));
+    r.pass(AI_GAP - SEC);
+    assert_eq!(r.sys.0.borrow().no_procs, 0, "沒走到重試那段");
+    assert!(!r.up(next));
     r.after(SEC);
     assert!(r.up(next), "{}", r.raw(next));
 }

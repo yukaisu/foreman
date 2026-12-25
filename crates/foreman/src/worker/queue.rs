@@ -91,8 +91,8 @@ fn memory_low(file: &Path) -> bool {
 /// 誰手上有重步驟、誰在等。
 #[derive(Debug, Default)]
 pub struct Queue {
-    /// 這支控制程式起的、還沒結束的重步驟：哪一種、幾點起。
-    running: BTreeMap<(JobId, u64), (Kind, Millis)>,
+    /// 這支控制程式起的、還沒結束的重步驟：哪一種、幾點起、確定起了沒。
+    running: BTreeMap<(JobId, u64), (Kind, Millis, bool)>,
     /// 在等的工作：哪一種、最近一次來問是幾點。
     waiting: BTreeMap<JobId, (Kind, Millis)>,
     /// 這一輪量到的忙不忙（綁這一輪的時間，一輪只量一次）。
@@ -119,8 +119,8 @@ impl Queue {
             (None, Kind::Check) => CHECK_GAP,
         };
         let last = (self.running.iter())
-            .filter(|((j, _), (k, _))| *j != job && counts(*k))
-            .map(|(_, (_, at))| *at)
+            .filter(|((j, _), (k, ..))| *j != job && counts(*k))
+            .map(|(_, (_, at, _))| *at)
             .max();
         if ahead == 0 && last.is_none_or(|at| passed(now, at, gap)) {
             self.waiting.remove(&job);
@@ -132,12 +132,13 @@ impl Queue {
     }
 
     /// 起了（`sure`），或叫系統起、它沒說清楚起了沒：記著，後面的照它算隔多久。沒說清楚的只記第一次：
-    /// 一直起不來的那件每輪重試，時間跟著往後的話後面的永遠輪不到。真的起了就換成那一刻：回錯之後可能又排了很久。
+    /// 一直起不來的那件每輪重試，時間跟著往後的話後面的永遠輪不到。頭一次確定起了才換成那一刻：回錯之後可能又排了很久。
+    /// 確定之後不再動：借出記不上時每輪都會再叫一次。
     pub fn started(&mut self, job: JobId, run: u64, kind: Kind, now: Millis, sure: bool) {
         self.waiting.remove(&job);
-        let at = self.running.entry((job, run)).or_insert((kind, now));
-        if sure {
-            at.1 = now;
+        let known = self.running.entry((job, run)).or_insert((kind, now, sure));
+        if sure && !known.2 {
+            *known = (kind, now, true);
         }
     }
 
