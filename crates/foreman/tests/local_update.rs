@@ -639,23 +639,34 @@ fn a_lost_version_and_a_replaced_link_do_not_block() {
 fn a_half_done_update_is_not_called_your_change() {
     let s = site("half");
     let from = head(&s);
-    // 新版另外有一個名字像選項的新檔、一個中文名的新檔、一個改了名的檔：git 預設印法會讓這兩種漏列。
+    // 新版另外有兩個名字像選項的新檔、一個中文名的新檔、一個改了名的檔：git 預設印法會讓後兩種漏列。
     merged(&s);
     let run_sh = std::fs::read(s.user.join("run.sh")).unwrap();
-    let more: [(&str, Option<&[u8]>); 4] = [
+    let more: [(&str, Option<&[u8]>); 5] = [
         ("-x", Some(b"x")),
+        ("-", Some(b"x")),
         ("子/新 檔\"\\\t.txt", Some(b"x")),
         ("run.sh", None),
         ("after.sh", Some(&run_sh)),
     ];
-    let tip = s.on_main("names", &more);
+    s.on_main("names", &more);
+    // 還有兩個捷徑：一個已經換好、你沒動過，一個被你改成指到別處。
+    let theirs = s.dir.join("main-names");
+    for (at, to) in [(&theirs, "README.md"), (&s.user, "run.sh")] {
+        symlink("README.md", at.join("link")).unwrap();
+        symlink(to, at.join("moved")).unwrap();
+    }
+    sh_git(&theirs, &["add", "-A"]);
+    sh_git(&theirs, &["commit", "-q", "-m", "捷徑"]);
+    sh_git(&theirs, &["push", "-q", "origin", "main"]);
+    let tip = sh_git(&theirs, &["rev-parse", "HEAD"]).trim().to_string();
     let step = format!(r#"{{"demo":{{"from":"{from}","to":"{tip}"}}}}"#);
     std::fs::write(note(&s), step).unwrap();
     write(&s, "src/lib.rs", "pub fn b() {}\n");
     write(&s, "-x", "x");
     // 之後你改了一個舊檔、一個新版才有的檔；GitHub 又往前，多了一個跟你沒進 git 的檔同名的。
     write(&s, "README.md", "我改的\n");
-    for f in ["new.txt", "子/新 檔\"\\\t.txt", "after.sh"] {
+    for f in ["-", "new.txt", "子/新 檔\"\\\t.txt", "after.sh"] {
         write(&s, f, "我也改的\n");
     }
     write(&s, ".git/HEAD.lock", "");
@@ -675,7 +686,7 @@ fn a_half_done_update_is_not_called_your_change() {
         assert_eq!(said.contains("HEAD.lock 在"), lock, "{said}");
         assert_eq!(mine(&s), before);
     }
-    // 照 README 收：列得出你改的那四個，退到當時要換的那一版，你的筆記還在。
+    // 照 README 收：列得出你改的那六個，退到當時要換的那一版，你的筆記還在。
     let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
     let readme = std::fs::read_to_string(readme).unwrap();
     let part = readme.split_once("**做到一半被中斷**").unwrap().1;
@@ -700,7 +711,14 @@ fn a_half_done_update_is_not_called_your_change() {
     let listed: BTreeSet<&str> = listed.lines().collect();
     assert_eq!(
         listed,
-        BTreeSet::from(["README.md", "after.sh", "new.txt", "子/新 檔\"\\\t.txt"])
+        BTreeSet::from([
+            "-",
+            "README.md",
+            "after.sh",
+            "moved",
+            "new.txt",
+            "子/新 檔\"\\\t.txt"
+        ])
     );
     assert_eq!(seen(), before);
     run(&format!("{fill}{reset}"));

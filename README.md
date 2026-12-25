@@ -929,7 +929,7 @@ git 換檔案的那一下（多半不到一秒），你剛好在存一個新版�
 | `裡面有改了還沒提交的檔` | 在那裡跑 `git status` 看是哪些，提交或還原。`git status` 是空的，就看控制程式的紀錄，裡面有檔名（標過「不要看這個檔的改動」的檔） |
 | `現在不在 main 分支上` | 切回主分支 |
 | `main 上有 GitHub 還沒有的提交` | 推上去，或移到別的分支 |
-| `更新會蓋掉你沒進 git 的檔` | 新版有同名的檔：把列出來的移走或改名 |
+| `更新會蓋掉你沒進 git 的檔` | 新版有同名的檔：把列出來的移走或改名。列出來的是資料夾時，只移走裡面沒進 git 的檔（`git status --ignored` 看得到） |
 | `那個位置跟登記的不一樣` | 資料夾搬走了、或遠端網址換過：跑 `foreman project set` 重新登記 |
 | `上次更新做到一半被中斷` | 照下面「做到一半被中斷」收 |
 | `更新時 git 出錯` | `journalctl --user -u foreman` 找這個專案那一行，後面有 git 的原話 |
@@ -950,7 +950,9 @@ changed() { git diff -z --no-renames --name-only "$@"; }
 {
   comm -z -12 <(changed "$OLD" | sort -z) <(changed "$NEW" | sort -z)
   changed --diff-filter=A "$OLD" "$NEW" | while IFS= read -r -d '' f; do
-    [ ! -e "$f" ] || git show "$NEW:$f" | cmp -s -- - "$f" || printf '%s\0' "$f"
+    if [ -L "$f" ]; then [ "$(readlink "./$f")" = "$(git show "$NEW:$f")" ]
+    else [ ! -e "$f" ] || git show "$NEW:$f" | cmp -s - "./$f"
+    fi || printf '%s\0' "$f"
   done
 } | sort -zu | tr '\0' '\n'
 ```
