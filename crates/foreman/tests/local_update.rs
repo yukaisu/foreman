@@ -3,8 +3,7 @@
 //! 邊界：repo 與遠端是 `workspace_common::site` 造的（遠端是同一台機器上的裸 repo），叫真的 git；`/proc` 換成假的資料夾。
 //! 「不動」比的是整個資料夾每個檔的內容，加上 `.git` 裡的 HEAD、清單、分支、鎖檔（`mine`）。
 //! 換到一半被砍的那種直接擺出小檔加半套，不靠真的砍（時間抓不準）；分支更新時才被鎖住，用不能寫的 `refs/heads` 重現。
-//! 拿掉會紅的：`once` 的每一道判斷（換完再看一次分支例外：它跟 `--no-squash` 防同一件事，單拿掉一個不會紅；
-//! git 動手前那幾毫秒你剛好改了檔時要收掉小檔，時間排不出來）、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
+//! 拿掉會紅的：`once` 的每一道判斷（換完再看一次分支例外：它跟 `--no-squash` 防同一件事）、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
 //! 保護不到：真的 GitHub 與登入；抓、換檔案超過時限；最後一次查完到 git 上鎖之間的幾毫秒。
 //! 什麼時候看、提醒怎麼開在 `tests/local_repo.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -14,7 +13,7 @@ mod workspace_common;
 use foreman::local_repo::update::{Door, Miss, Why, once};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use workspace_common::{Site, fingerprint, sh_git, site, write_exec};
@@ -260,6 +259,8 @@ fn anything_of_yours_is_left_alone() {
             "covers-parent",
             |s| {
                 s.on_main("box", &[("box/z.txt", Some(b"z"))]);
+                // 被忽略的，而且同名的是上層資料夾：動手前查不到，靠 git 擋。
+                write(s, ".git/info/exclude", "box\n");
                 write(s, "box", "我的\n");
             },
             Why::Covers(vec!["box".into()]),
@@ -433,9 +434,19 @@ fn during_scan(
     assert!(made.success());
     std::thread::scope(|t| {
         let looking = t.spawn(|| look(s));
-        // 開得起來就代表那邊正在讀。
-        let open = std::fs::OpenOptions::new().write(true).open(&pipe);
-        let mut out = open.unwrap();
+        // 開得起來就代表那邊正在讀；還沒讀到就回錯。它沒掃就先看完的話當場紅，不在這裡等到天亮。
+        let mut out = loop {
+            let mut open = std::fs::OpenOptions::new();
+            if let Ok(f) = open.write(true).custom_flags(libc::O_NONBLOCK).open(&pipe) {
+                break f;
+            }
+            assert!(
+                !looking.is_finished(),
+                "沒掃到就看完了：{:?}",
+                looking.join()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
         set(s);
         let before = mine(s);
         out.write_all(b"vim\n").unwrap();
@@ -716,7 +727,13 @@ fn files_already_new_are_finished_by_itself() {
     // README 的收法要從紀錄抄這兩版。
     assert!(said.starts_with(&format!("從 {from} 換到 ")) && said.contains(" 的途中"));
     assert_eq!(mine(&s), before);
+    // 只有時間變、內容一樣的檔不算你改的。
     write(&s, "new.txt", "新的\n");
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    let file = std::fs::File::options()
+        .write(true)
+        .open(s.user.join("new.txt"));
+    file.unwrap().set_modified(old).unwrap();
     let (got, _) = during_scan(&s, |s| write(s, "new.txt", "掃到一半改的\n"));
     assert_eq!(got.unwrap_err().0, Why::Half);
     write(&s, "new.txt", "新的\n");

@@ -67,8 +67,6 @@ const FOLLOW_CONFIG: &[&str] = &[
     "gc.auto=0",
     "maintenance.auto=false",
     "submodule.recurse=false",
-    // `git diff` 會順手改寫清單檔記的時間，上面那個環境變數管不到它。
-    "diff.autoRefreshIndex=false",
     "core.quotePath=false",
     "http.lowSpeedLimit=1000",
     "http.lowSpeedTime=60",

@@ -394,14 +394,17 @@ impl<'a> Repo<'a> {
         Ok(read(&self.root, &args)?.line())
     }
 
-    /// 檔案是不是跟那一版一字不差。
+    /// 檔案是不是跟那一版一字不差：清單等於那一版，檔案又等於清單（`status` 每行第二個字是空的）。
+    /// 不直接比檔案跟那一版（`git diff <版>`）：它會順手改寫你的清單檔，叫它不改，只換過時間的檔就會被當成不一樣。
     fn same_as(&self, commit: &str) -> Result<bool, Miss> {
-        let args = ["diff", "--quiet", "--no-ext-diff", "--no-textconv", commit];
+        let args = ["diff", "--cached", "--quiet", "--no-ext-diff", commit];
         let out = git_in(&self.root, &args, READ)?;
         if out.code == STUCK {
             return Err((Why::GitFailed, said("diff", &out)));
         }
-        Ok(out.code == 0)
+        let changed = self.changed()?;
+        let clean = |l: &str| l.as_bytes().get(1) == Some(&b' ');
+        Ok(out.code == 0 && changed.lines().all(clean))
     }
 
     /// 有沒有 python 或 uv 正在跑這份裡的程式：換了檔它會前半用舊版、後半用新版。工作目錄在這份裡、又帶著這份裡的一個檔才算；
