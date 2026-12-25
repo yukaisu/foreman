@@ -66,7 +66,7 @@ use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{LINE_NAMES, TEXT_KINDS};
+use foreman_core::said::{LINE_NAMES, MOCKUP, SHOTS, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
@@ -403,7 +403,7 @@ fn seen_same(tx: &Transaction, job: JobId, check: &Check) -> Result<bool, StoreE
         Check::Mockup { n, sha } => {
             let last: Option<(i64, String)> = tx
                 .query_row(
-                    "SELECT n, sha FROM mockups WHERE job_id = ?1 ORDER BY n DESC LIMIT 1",
+                    "SELECT n, sha FROM mockups WHERE job_id = ?1 AND kind = 'mockup' ORDER BY n DESC LIMIT 1",
                     [job],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -1312,7 +1312,7 @@ fn write_checks(
 /// - 事件被拒（編號換了、取消了）就什麼都不寫：`apply_in` 收下之後才叫這裡，同一筆交易。
 /// - 那次執行算「過」或「不過」才寫（審查說不過時，全文也要留著給寫的那格看）；算「沒做完」不寫。
 ///   看收尾寫的結果、不看 AI 交的：交回的東西跟表對不上時，`decide` 會把「過」改判成沒做完。
-/// - 示意圖只有「過」才寫，不過的那次不佔版號。
+/// - 示意圖與改完的畫面只有「過」才寫，不過的那次不佔版號；是哪一種照步驟表那一格的 `gives`，不看 AI 說的。
 fn write_said(
     tx: &Transaction,
     now: Millis,
@@ -1400,14 +1400,15 @@ fn write_said(
             [job],
             |r| r.get(0),
         )?;
+        let kind = if at.gives_shots() { SHOTS } else { MOCKUP };
         if let Some(n) = gave.mockup_n.filter(|n| *n != next) {
             return Err(StoreError::Db(format!(
                 "示意圖放在第 {n} 版的位置，資料檔的下一版是第 {next} 版：不記"
             )));
         }
         tx.execute(
-            "INSERT INTO mockups (job_id, n, run, images, sha, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![job, next, run, images, sha256(&all), now],
+            "INSERT INTO mockups (job_id, n, run, images, sha, at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![job, next, run, images, sha256(&all), now, kind],
         )?;
     }
     Ok(())

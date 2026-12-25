@@ -669,7 +669,9 @@ fn shared_codes_match_the_program() {
     places.extend(field_names(&doc, "### 面板的摘要", "| 欄位 |"));
     let homeless: Vec<&&str> = LINE_NAMES
         .iter()
-        .filter(|n| !["deleted_tests", "look_first"].contains(n) && !places.contains(**n))
+        .filter(|n| {
+            !["deleted_tests", "look_first", "mockup_first"].contains(n) && !places.contains(**n)
+        })
         .collect();
     assert!(
         homeless.is_empty(),

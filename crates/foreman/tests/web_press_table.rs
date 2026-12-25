@@ -114,6 +114,8 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("working", "B25", "absent"),
     // 表裡沒有核准計畫那一關（只有一關、問的是看示意圖）：不畫〔計畫審過就直接做〕。
     ("mockup", "B15", "absent"),
+    // 一般工作看示意圖時完成條件還沒鎖（計畫在後面）；小修那關改得了，由 `small_fix_flow.rs` 的 `ui_shots` 守。
+    ("mockup", "B71", "absent"),
     // 〔對話〕：讀不出來的不知道該送給誰；做完的整顆不畫。
     ("unreadable", "B37", "not_now"),
     ("finished", "B37", "absent"),

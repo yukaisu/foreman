@@ -404,13 +404,13 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   const j = (mode, extra = {}) => ({ place: 'this_week', you: null, ai: { chat_mode: mode, blocked: null }, ...extra });
   assert.equal(chatHint(j('live')), '打字給這件的 AI；它在做，做完手上這步會讀到');
   assert.equal(chatHint(j('retry')), '打字給這件的 AI；送出後會重做，帶著這句');
-  // 審查的 AI 不改檔、不收：不能寫「它會讀到」；它問的題還沒答時也一樣。
-  const reviewing = '打字給這件的 AI；現在在審查，審的 AI 不改檔。先存著，之後交給會改的 AI；到合併還沒人照做，會停下給你看';
+  // 審查與拍圖的 AI 不改檔、不收：不能寫「它會讀到」；它問的題還沒答時也一樣。
+  const reviewing = '打字給這件的 AI；現在這一步的 AI 不改檔。先存著，之後交給會改的 AI；到合併還沒人照做，會停下給你看';
   assert.equal(chatHint(j('reviewing')), reviewing);
   assert.equal(chatHint(j('reviewing', { you: { kind: 'choose', detail: { questions: [{ id: 1, chosen: null }] } } })), reviewing);
-  assert.equal(chatHint(j('retry_review')), '打字給這件的 AI；送出後會重審一次；審的 AI 不改檔，這句先存著，之後交給會改的 AI');
+  assert.equal(chatHint(j('retry_review')), '打字給這件的 AI；送出後會重做這一步；它不改檔，這句先存著，之後交給會改的 AI');
   assert.match(chatHint(j('asked')), /有題目還沒選/);
-  assert.equal(chatHint(j('later')), '打字給這件的 AI；先存著，之後叫 AI 時帶給它，審查的 AI 除外；這件之後不一定會再叫 AI');
+  assert.equal(chatHint(j('later')), '打字給這件的 AI；先存著，之後叫 AI 時帶給它，審查與拍圖的 AI 除外；這件之後不一定會再叫 AI');
   // 停在合併與停在核准計畫，後端給的都是 later：只有合併卡有〔退回去修〕。
   const gate = (kind) => j('later', { you: { kind } });
   assert.equal(chatHint(gate('merge')), '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI');
@@ -425,8 +425,8 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   assert.equal(unreadText(held), '先存著，它起來時帶給它');
   assert.equal(unreadText(j('retry')), '已送到，重做時會帶給它');
   assert.equal(unreadText(j('asked')), '還沒送到：選了之後才會帶給它');
-  assert.equal(unreadText(j('later')), '還沒送到：之後叫 AI 時帶給它，審查的 AI 除外');
-  for (const mode of ['reviewing', 'retry_review']) assert.equal(unreadText(j(mode)), '還沒送到：審的 AI 不收，之後交給會改的 AI');
+  assert.equal(unreadText(j('later')), '還沒送到：之後叫 AI 時帶給它，審查與拍圖的 AI 除外');
+  for (const mode of ['reviewing', 'retry_review']) assert.equal(unreadText(j(mode)), '還沒送到：這一步的 AI 不收，之後交給會改的 AI');
   assert.equal(unreadText(gate('merge')), '還沒有 AI 照做：要改就按〔退回去修〕，會一起帶給寫程式的 AI');
   assert.equal(unreadText(gate('approve_plan')), unreadText(j('later')));
   assert.equal(unreadText(j(null, { place: 'done' })), '沒送到：這件已經結束');
@@ -663,6 +663,7 @@ test('throughStopText：停在合併的原因每種一句，有原話的接在�
   assert.equal(say('guarded'), '改到自動檢查的設定或檢查腳本');
   assert.equal(say('look_first', '改到登入檢查'), '審的人說要先給你看——改到登入檢查');
   assert.equal(say('look_first'), '審的 AI 沒說要不要先給你看');
+  assert.equal(say('ui_not_seen'), '改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定');
   assert.equal(say('others'), 'PR 裡有別人推的提交，沒有審過');
   assert.equal(say('words_waiting'), '你在〔對話〕說的話還沒有 AI 照做，看過再決定要不要合');
   for (const why of ['other', '以後多的', 'constructor', undefined]) assert.equal(say(why), '停在合併，等你按', String(why));

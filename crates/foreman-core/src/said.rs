@@ -11,13 +11,18 @@ pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff"
 /// 示意圖不是文字（交的是圖檔），步驟表 `gives` 寫這個字。
 pub const MOCKUP: &str = "mockup";
 
+/// 改完的畫面（截圖）也是圖檔，步驟表 `gives` 寫這個字（格式 9 起）。跟示意圖走同一個交件欄位 `mockups`，所以同一格不能兩個都交。
+/// 資料檔 `mockups.kind` 也是這兩個字。
+pub const SHOTS: &str = "shots";
+
 /// 審查（審計畫、審程式）交的那一種。
 pub const REVIEW: &str = "review";
 
-/// 交這幾種東西的是不是審查的格子。審查的 AI 不改檔，所以使用者在〔對話〕說的話不給它：給了就算讀到，之後沒有人照做。
-/// 沒寫交什麼的（舊的步驟表）算會動手，照收。步驟表把審查的格子寫成不交 `review` 時這裡認不出來，靠程式審查。
+/// 交這幾種東西的是不是審查或拍改完的畫面的格子。這兩種 AI 不改程式、後面也沒有人替它轉述，所以使用者在〔對話〕說的話不給它：
+/// 給了就算讀到，之後沒有人照做。沒寫交什麼的（舊的步驟表）算會動手，照收。
+/// 步驟表把審查的格子寫成不交 `review` 時這裡認不出來，靠程式審查。
 pub fn reviews(gives: &[String]) -> bool {
-    gives.iter().any(|g| g == REVIEW)
+    gives.iter().any(|g| g == REVIEW || g == SHOTS)
 }
 
 /// 剩下的事也不是文字（一件件的清單，沒有就是空的），步驟表 `gives` 寫這個字（格式 7 起）。
@@ -40,6 +45,7 @@ pub const LINE_NAMES: &[&str] = &[
     "not_doing",
     "review_note",
     "look_first",
+    "mockup_first",
     "outcome",
     "changes",
     "checks",
@@ -55,7 +61,12 @@ pub const LINE_NAMES: &[&str] = &[
 pub const LOOK_FIRST: &str = "look_first";
 pub const LOOK_FIRST_NO: &str = "不用";
 
-/// 交哪種文字，就要一起交哪幾句短句；示意圖不用。「哪一格交哪幾句」只有這一份：題目照它寫、工人照它查有沒有少交、
+/// 小修寫「要改什麼」的 AI 答「要不要先畫示意圖」的那句短句：剛好寫 `LOOK_FIRST_NO` 是不用畫，寫別的、漏答都畫
+/// （`foreman` 的 `check_words.rs`）。不放進 `LINES_FOR`：一般工作的方向確認也交 `direction`，放了會連它也要交；
+/// 補問也容易得到順手的「不用」。題目有問的格子才留下這句（`foreman` 的 `worker/watch.rs`）。
+pub const MOCKUP_FIRST: &str = "mockup_first";
+
+/// 交哪種文字，就要一起交哪幾句短句；示意圖與截圖不用。「哪一格交哪幾句」只有這一份：題目照它寫、工人照它查有沒有少交、
 /// 核准與合併前照它列該有哪幾句。每個 AI 格另外都存 `did`，有刪測試才存 `deleted_tests`；
 /// `asks`（要問你的題）、`checks`（檢查跑了什麼）不是跟著文字交的，不在這裡。
 pub const LINES_FOR: &[(&str, &[&str])] = &[
@@ -65,6 +76,7 @@ pub const LINES_FOR: &[(&str, &[&str])] = &[
     ("pr", &["changes"]),
     ("handoff", &["delivered"]),
     (MOCKUP, &[]),
+    (SHOTS, &[]),
     (LEFTOVERS, &[]),
 ];
 
@@ -91,6 +103,7 @@ pub fn label(code: &str) -> &str {
         "pr" => "PR 說明",
         "handoff" => "交接",
         MOCKUP => "示意圖",
+        SHOTS => "改完的畫面",
         LEFTOVERS => "剩下的事",
         "asks" => "要問你的",
         "want" => "你要的",
@@ -99,6 +112,7 @@ pub fn label(code: &str) -> &str {
         "not_doing" => "不做",
         "review_note" => "審查一句",
         "look_first" => "要不要先給你看",
+        "mockup_first" => "要不要先畫示意圖",
         "outcome" => "做完會看到什麼",
         "changes" => "改了什麼",
         "checks" => "檢查跑了什麼",

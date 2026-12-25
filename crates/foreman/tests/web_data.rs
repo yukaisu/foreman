@@ -421,6 +421,37 @@ fn verdicts_for_an_older_version_are_dropped() {
     assert_eq!(c["items"][0], first);
 }
 
+/// 改完的畫面：現在這一版改到畫面才給，跟示意圖各給各的；後來改成不碰畫面的，先前拍的圖留著也不給。
+#[test]
+fn shots_show_only_while_the_work_touches_the_screen() {
+    let w = World::full("web-data-shots");
+    let id = w.ids["merge"];
+    let ui = |yes: &str| {
+        let sql = "UPDATE jobs SET state = json_set(state, '$.facts.ui_changed', json(?2)), version = version + 1 WHERE id = ?1";
+        w.exec(sql, rusqlite::params![id, yes]);
+    };
+    ui("true");
+    assert_eq!(panel(&w, id)["shots"], Value::Null, "還沒拍過");
+    w.mockup(id, 3, ["phone-list.png", "desktop-list.png"]);
+    w.exec(
+        "UPDATE mockups SET kind = 'shots' WHERE job_id = ?1 AND n = 3",
+        [id],
+    );
+    let p = panel(&w, id);
+    assert_eq!(p["shots"]["n"], 3);
+    let first = json!({
+        "name": "phone-list.png", "w": 240, "h": 400,
+        "url": format!("api/file?job={id}&mockup=3&name=phone-list.png&raw=1"),
+    });
+    assert_eq!(p["shots"]["images"][0], first);
+    assert_eq!(p["mockup"]["n"], 2, "截圖不算新一版示意圖");
+    assert!(data::mockup_image(&w.reader, id, 3, "phone-list.png").is_ok());
+    ui("false");
+    let p = panel(&w, id);
+    assert_eq!(p["shots"], Value::Null, "舊圖不是現在這一版");
+    assert_eq!(p["mockup"]["n"], 2);
+}
+
 /// 示意圖給最新那版；網址照約定、檔名編碼過；圖只收那一版列的。
 #[test]
 fn mockups_show_the_latest_version_only() {
@@ -926,8 +957,8 @@ fn each_picking_rule_holds() {
 #[test]
 fn line_labels_follow_the_shared_list() {
     let mut names: Vec<&str> = data::LABELS.iter().map(|(n, _)| *n).collect();
-    // 畫面沒有要這兩句：刪掉的測試寫進 PR；「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`）。
-    names.extend(["deleted_tests", "look_first"]);
+    // 畫面沒有要這三句：刪掉的測試寫進 PR；「要不要先畫示意圖」只決定停不停示意圖那關；「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`）。
+    names.extend(["deleted_tests", "look_first", "mockup_first"]);
     let mut want = foreman_core::said::LINE_NAMES.to_vec();
     names.sort();
     want.sort();
@@ -967,7 +998,7 @@ fn thousand_jobs_home() {
              INSERT INTO checks (job_id, run, place, total, red, skipped, flaky, at) SELECT id, 1, 'local', 200, '[]', '[\"a\"]', '[]', 1 FROM jobs;
              INSERT INTO outputs SELECT id, '/srv/' || id, 1 FROM jobs;
              INSERT INTO seen SELECT id, 1 FROM jobs;
-             INSERT INTO mockups SELECT id, 1, 1, '[{\"name\":\"a.png\",\"w\":1,\"h\":1}]', hex(zeroblob(32)), 1 FROM jobs;
+             INSERT INTO mockups (job_id, n, run, images, sha, at) SELECT id, 1, 1, '[{\"name\":\"a.png\",\"w\":1,\"h\":1}]', hex(zeroblob(32)), 1 FROM jobs;
              COMMIT;",
         )
         .unwrap();

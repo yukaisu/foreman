@@ -11,6 +11,7 @@ use super::{
     HistoryRow, ItemRow, JobId, Millis, Read, Readable, ReportRow, RunRow, StoreError, ThroughStop,
     UpgradeRow,
 };
+use foreman_core::said::{MOCKUP, SHOTS};
 use foreman_core::snapshot::Frozen;
 use rusqlite::{OptionalExtension, Row};
 use std::collections::BTreeMap;
@@ -184,6 +185,8 @@ pub struct Side {
     pub risk_why: Option<String>,
     pub lines: Vec<LineRow>,
     pub mockup: Option<MockupRow>,
+    /// 最近一次拍的改完的畫面。
+    pub shots: Option<MockupRow>,
     pub pr: Option<PrRow>,
     pub grants: Vec<GrantRow>,
     pub snooze: Option<SnoozeRow>,
@@ -332,7 +335,7 @@ impl<'a> Snap<'a> {
         self.reader.denials_recent(id, limit)
     }
 
-    /// 一件工作第 `n` 版示意圖。
+    /// 一件工作第 `n` 版的圖（示意圖與改完的畫面共用版號）。
     pub fn mockup(&self, id: JobId, n: i64) -> Result<Option<MockupRow>, StoreError> {
         let sql = "SELECT job_id, n, images, at, sha FROM mockups WHERE job_id = ?1 AND n = ?2";
         let conn = &self.reader.conn;
@@ -517,10 +520,15 @@ impl<'a> Snap<'a> {
         )?;
         put(
             &format!(
-                "SELECT job_id, max(n), images, at, sha FROM mockups WHERE job_id {THESE} GROUP BY job_id"
+                "SELECT job_id, max(n), images, at, sha, kind FROM mockups WHERE job_id {THESE} GROUP BY job_id, kind"
             ),
             &|s, r| {
-                s.mockup = Some(mockup_row(r)?);
+                let row = Some(mockup_row(r)?);
+                match r.get::<_, String>(5)?.as_str() {
+                    MOCKUP => s.mockup = row,
+                    SHOTS => s.shots = row,
+                    _ => {}
+                }
                 Ok(())
             },
         )?;

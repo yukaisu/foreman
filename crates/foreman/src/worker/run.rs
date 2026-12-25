@@ -83,6 +83,7 @@ use crate::run_limited::{self, Ran};
 use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use foreman_core::criteria::{commit_ids, problem};
+use foreman_core::said::SHOTS;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -612,6 +613,9 @@ pub fn main(dir: &Path) -> u8 {
     let mut round2 = false;
     let mut first_quote: Vec<String> = Vec::new();
     let mut first_form = FormSaid::default();
+    // 要交改完的畫面的格子：第一輪收下的那幾張（補正那輪照檔名合起來）。
+    let gives_shots = order.gives.iter().any(|g| g == SHOTS);
+    let mut first_shots: Vec<String> = Vec::new();
     let mut first_crit = CriteriaSaid::default();
     // 第一輪只有「完成條件寫了提交編號」這一個毛病時，整份留著：多問那一輪沒交好就用它。
     let mut fine: Option<Round> = None;
@@ -853,7 +857,17 @@ pub fn main(dir: &Path) -> u8 {
         if !matches!(outcome, Outcome::Asking) {
             first_form.questions.clear();
         }
+        let sent_now = form.mockups.clone();
         form.fill_from(std::mem::take(&mut first_form));
+        // 改完的畫面兩輪照檔名合：先交桌機、補的時候只交手機也算交齊。上一輪沒收的不帶；同名用新的。
+        // 拿掉這段 tests/said_texts.rs 的 `ui_shots_from_both_rounds_count` 會紅。
+        if gives_shots && round2 {
+            let name = |p: &String| Path::new(p).file_name().map(std::ffi::OsStr::to_owned);
+            let old =
+                (first_shots.drain(..)).filter(|p| !sent_now.iter().any(|n| name(n) == name(p)));
+            form.mockups = old.collect();
+            form.mockups.extend(sent_now);
+        }
         // 逐條結果也沿用：題目說交過的不用再交，少交剩下的事而補正時多半只補那樣。
         crit.criteria = crit.criteria.or(first_crit.criteria.take());
         crit.check = crit.check.or(first_crit.check.take());
@@ -901,7 +915,10 @@ pub fn main(dir: &Path) -> u8 {
         let pinned = pinned_ids(&order, &outcome, &crit);
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
-        let gave = gave::check(&order, &outcome, &form, &crit, work);
+        let gave = gave::check(&order, &outcome, &form, &crit, work, round2);
+        for note in &gave.notes {
+            step(dir, note);
+        }
         // 寫不進暫存處（磁碟滿、權限）：不請 AI 補，直接算沒做完（下面換掉結果）。
         // 第一輪讀不懂、對不上（改檔清單或抄的原文）或少交、AI 報過對話編號：接回同一段對話補正一輪。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
         if !round2
@@ -971,6 +988,7 @@ pub fn main(dir: &Path) -> u8 {
             }
             first_quote = quote;
             first_form = form;
+            first_shots = gave.shots;
             first_crit = crit;
             continue;
         }
@@ -1009,6 +1027,10 @@ pub fn main(dir: &Path) -> u8 {
         // 還是少交：算不過（照步驟表的 `on_fail` 走；沒寫就停下等你），原因寫少了哪幾樣。排在前面兩種後面：
         // 那兩種是「交的東西對不起來」，要人看，不該再叫 AI 重寫一次。
         let outcome = match outcome {
+            // 少的是改完的畫面：停在這一格等你，〔重試〕只重拍。算不過會退回實作，把沒壞的程式重做一輪。
+            Outcome::Passed { .. } if gives_shots && !gave.short.is_empty() => Outcome::Broken {
+                reason: no_shots_say(&gave, files_said.as_ref()),
+            },
             Outcome::Passed { .. } if !gave.short.is_empty() => Outcome::Failed {
                 reason: format!(
                     "{}少了：{}",
@@ -1429,6 +1451,9 @@ fn fix_prompt(
             text.push_str(&format!("- {what}\n"));
         }
         text.push_str("照題目「這一格要交的」補上；已經交過、沒列在上面的不用再交。\n");
+        if gave.no_shots.is_some() {
+            text.push_str("還是拍不到就不要拿別的圖頂替，did 第一句再寫一次為什麼拍不到。\n");
+        }
     }
     if !pinned.is_empty() {
         text.push_str(&format!(
@@ -1440,6 +1465,19 @@ fn fix_prompt(
         ));
     }
     text.push_str("沒做完的補做，列錯的照實際重交一次結果；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n");
+    text
+}
+
+/// 補過一輪還是少了改完的畫面：給使用者看的原因，接上拍的 AI 怎麼說（拍不到的原因只有它知道）。
+/// 少的是別的（給你看的檔放錯）就寫少了什麼。
+fn no_shots_say(gave: &Gave, said: Option<&FilesSaid>) -> String {
+    let mut text = match &gave.no_shots {
+        Some(why) => why.clone(),
+        None => format!("少了：{}", gave.short_text()),
+    };
+    if let Some(did) = said.map(|s| s.did.trim()).filter(|d| !d.is_empty()) {
+        text.push_str(&format!("\n拍的 AI 說：{did}"));
+    }
     text
 }
 
@@ -1685,7 +1723,7 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
     }
     let wanted = order.brief.as_ref().and_then(|b| b.mockup.clone());
     if let Some(m) = wanted
-        && let Err(why) = put_from_user(&work, &m.dir)
+        && let Err(why) = put_from_user(&work, &m.dir, super::outputs::MOCKUPS)
     {
         step(dir, &format!("第 {} 版示意圖沒放進 AI 那份：{why}", m.n));
         if let Some(b) = &mut order.brief {
@@ -1699,6 +1737,17 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
             dir,
             &format!("{} 裡上一次的改動與檔沒刪掉：{why}", super::FROM_USER),
         );
+    }
+    // 最近一次拍的改完的畫面：同上，放不成題目就不提。
+    let shots = order.brief.as_ref().and_then(|b| b.shots.clone());
+    if let Some(s) = shots
+        && let Err(why) = put_from_user(&work, &s.dir, super::SHOTS_DIR)
+    {
+        step(dir, &format!("改完的畫面沒放進 AI 那份：{why}"));
+        drop_half(dir, &work, super::SHOTS_DIR);
+        if let Some(b) = &mut order.brief {
+            b.shots = None;
+        }
     }
     let changes = order.brief.as_ref().and_then(|b| b.changes.clone());
     if let Some(c) = changes {
@@ -1743,10 +1792,10 @@ fn from_user_dir(work: &Path, sub: &str) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-/// 刪掉上一次放的「這次的改動」與前面幾格的檔；一項刪不掉照樣試另一項，錯誤併在一起回。
+/// 刪掉上一次放的「這次的改動」、前面幾格的檔與改完的畫面；一項刪不掉照樣試另一項，錯誤併在一起回。
 /// 「一項刪不掉」沒有測試守：`remove_tree` 會先把權限改回來再刪，不用 root 做不出刪不掉的檔，靠審查。
 fn clear_looks(work: &Path) -> Result<(), String> {
-    let errs: Vec<String> = [super::CHANGES_FILE, super::GIVEN_DIR]
+    let errs: Vec<String> = [super::CHANGES_FILE, super::GIVEN_DIR, super::SHOTS_DIR]
         .into_iter()
         .filter_map(|sub| from_user_dir(work, sub).err())
         .collect();
@@ -1833,9 +1882,9 @@ fn clear_to_user(root: &Path, order: &Order, work: &Path) -> Result<(), String> 
         .map_err(|e| format!("寫不進 {}：{e}", base.join(CLEARED_FILE).display()))
 }
 
-/// 把 `from` 底下的圖複製進 AI 那份的 `foreman-from-user/mockups/`（先清空）。`from` 不在或沒有圖回錯。
-fn put_from_user(work: &Path, from: &Path) -> Result<(), String> {
-    let to = from_user_dir(work, super::outputs::MOCKUPS)?;
+/// 把 `from` 底下的圖複製進 AI 那份的 `foreman-from-user/<sub>/`（先清空）。`from` 不在或沒有圖回錯。
+fn put_from_user(work: &Path, from: &Path, sub: &str) -> Result<(), String> {
+    let to = from_user_dir(work, sub)?;
     let entries = std::fs::read_dir(from).map_err(|e| format!("{} 讀不到：{e}", from.display()))?;
     let mut n = 0;
     std::fs::create_dir_all(&to).map_err(|e| format!("建不了 {}：{e}", to.display()))?;

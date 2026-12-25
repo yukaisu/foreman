@@ -3233,6 +3233,99 @@ async function checkTryout(browser, srvUrl) {
     return bad;
   });
 
+  // 合併卡「改完的畫面」：手機在左、桌機在右、兩張都載得出來，點了照原尺寸放大；沒改到畫面的合併卡沒有這格。
+  await add(at('normal'), '合併卡看得到改完的畫面', async (page) => {
+    const bad = [];
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto(at('normal'));
+      if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, `寬 ${width}：416 的面板沒打開`];
+      if (!(await appear(page, '#panel .shots .thumb', 1000))) return [...bad, `寬 ${width}：合併卡沒有「改完的畫面」`];
+      await page.locator('#panel .shots').scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => [...document.querySelectorAll('#panel .shots img')].every((i) => i.complete), null, { timeout: 3000 }).catch(() => {});
+      const got = await page.evaluate(() => ({
+        rows: [...document.querySelectorAll('#panel .pb .kv .k')].map((e) => e.textContent),
+        pics: [...document.querySelectorAll('#panel .shots .thumb')].map((e) => ({ label: e.textContent, x: Math.round(e.getBoundingClientRect().left), y: Math.round(e.getBoundingClientRect().top), nat: e.querySelector('img')?.naturalWidth ?? 0 })),
+      }));
+      const [phone, desktop] = got.pics;
+      if (got.pics.length !== 2 || phone.label !== '手機' || desktop.label !== '桌機' || !(phone.x < desktop.x) || phone.y !== desktop.y || !phone.nat || !desktop.nat) bad.push(`寬 ${width}：兩張圖是 ${JSON.stringify(got.pics)}`);
+      const where = got.rows.indexOf('改完的畫面（點圖看原本大小）');
+      if (where < 0 || got.rows[where - 1] !== '改了什麼') bad.push(`寬 ${width}：摘要各格的順序是 ${got.rows.join('、')}`);
+      const m = await measure(page);
+      if (m.hscroll || m.findings.length) bad.push(`寬 ${width}：橫向捲動 ${m.hscroll}、${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+      await shot(page, `merge-shots-${width}`);
+      await page.click('#panel .shots .thumb[data-shot="1"]');
+      if (!(await appear(page, 'dialog.zoom[open] img.full', 1000))) return [...bad, `寬 ${width}：點桌機那張沒打開放大的圖`];
+      await page.waitForFunction(() => document.querySelector('dialog.zoom img.full')?.complete, null, { timeout: 3000 }).catch(() => {});
+      const zoom = await page.evaluate(() => { const i = document.querySelector('dialog.zoom img.full'); return { title: document.querySelector('dialog.zoom .zt').textContent, w: Math.round(i.getBoundingClientRect().width), nat: i.naturalWidth }; });
+      if (zoom.title !== '改完的畫面：photo-desktop.png' || !zoom.nat || zoom.w !== zoom.nat) bad.push(`寬 ${width}：放大的是 ${JSON.stringify(zoom)}`);
+      await shot(page, `merge-shots-zoom-${width}`);
+      await page.keyboard.press('Escape');
+    }
+    await page.goto(at('normal'));
+    if (!(await waitReady(page)) || !(await openJob(page, 433))) return [...bad, '433 的面板沒打開'];
+    if (await page.$('#panel .shots')) bad.push('沒改到畫面的 433 也有「改完的畫面」');
+    // 別的卡也能答應合併：停在合併那格只差你按〔合併〕的失敗卡（465）、勾得到〔檢查過了就自己合〕的（458），答應之前一樣看得到圖。
+    const { shots } = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'panels', 'normal.json'), 'utf8')).jobs[416];
+    await page.route('**/api/panel?*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      (body.panel ?? body).shots = shots;
+      await r.fulfill({ response: res, json: body });
+    });
+    for (const [f, id] of [['trouble', 465], ['trouble', 458]]) {
+      await page.goto(at(f));
+      if (!(await waitReady(page)) || !(await openJob(page, id))) bad.push(`${f} ${id} 的面板沒打開`);
+      else if (!(await appear(page, '#panel .shots .thumb', 1000))) bad.push(`${f} ${id}：答應合併之前看不到「改完的畫面」`);
+    }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
+
+  // 小修停在看示意圖：完成條件在〔開始〕就鎖了，看圖改了主意，在這張卡就改得了。
+  await add(at('normal'), '看示意圖時改完成條件', async (page) => {
+    const bad = [];
+    const SAYS = '完成條件第 1 條要改：分享按鈕放右上比較好按。';
+    await page.route('**/api/home*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      (body.snapshot ?? body).jobs.find((j) => j.id === 414).buttons.B71 = { can: true, check: { criteria: 1 } };
+      await r.fulfill({ response: res, json: body });
+    });
+    await page.route('**/api/panel?*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const p = body.panel ?? body;
+      p.criteria = { version: 1, judged_version: null, items: [{ text: '分享按鈕在標題下面', verdict: null, evidence: null }] };
+      p.summary.did = SAYS;
+      await r.fulfill({ response: res, json: body });
+    });
+    let sent = null;
+    await page.route('**/api/press*', async (r) => {
+      sent = r.request().postDataJSON();
+      await r.fulfill({ json: { format: 4, ok: true } });
+    });
+    const blue = () => page.$$eval('#panel .pf button[data-button]', (els) => els.filter((e) => !/\b(line|ghost|confirm)\b/.test(e.className)).map((e) => e.textContent).join('、'));
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto(at('normal'));
+      if (!(await waitReady(page)) || !(await openJob(page, 414))) return [...bad, `寬 ${width}：414 的面板沒打開`];
+      const text = await page.textContent('#panel .pb');
+      if (!text.includes(SAYS)) bad.push(`寬 ${width}：看不到畫圖的 AI 說哪條要改`);
+      if ((await blue()) !== '示意圖可以，往下做') bad.push(`寬 ${width}：藍的是「${await blue()}」`);
+      await shot(page, `mockup-criteria-${width}`);
+      if (!(await editCriteria(page, 414, ['分享按鈕在右上'], '看圖改了主意', `寬 ${width} 看示意圖時`, bad, async () => {
+        if ((await blue()) !== '送出新的完成條件') bad.push(`寬 ${width}：編輯框打開時藍的是「${await blue()}」`);
+        const m = await measure(page);
+        if (m.hscroll || m.findings.length) bad.push(`寬 ${width}：橫向捲動 ${m.hscroll}、${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+        await shot(page, `mockup-criteria-edit-${width}`);
+      }))) return bad;
+      if (sent?.action !== 'criteria_edit' || sent.job !== 414 || sent.input?.items?.join() !== '分享按鈕在右上' || sent.input.reason !== '看圖改了主意') bad.push(`寬 ${width}：送出的是 ${JSON.stringify(sent)}`);
+    }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
+
   // 從總表打開的面板，標題第一段能點、前面有「‹」，點了面板關掉。
   await add(at('normal'), '能點的標題第一段開頭是‹', async (page) => {
     if (!(await openJob(page, 412))) return ['412 的面板沒打開'];
@@ -4764,7 +4857,7 @@ function criteriaSays(got, where, head, items) {
 }
 
 // 面板上按〔改完成條件〕攤開編輯框，換成 `lines`、寫理由、按〔送出新的完成條件〕，等編輯框收起（送成功才收）。
-async function editCriteria(page, id, lines, why, where, bad) {
+async function editCriteria(page, id, lines, why, where, bad, opened = async () => {}) {
   const open = '#panel .crit-act button[data-button="B71"]';
   if (!(await page.waitForSelector(`${open}:not([disabled])`, { timeout: 10_000 }).then(() => true, () => false))) {
     bad.push(`走流程：${where}〔改完成條件〕按不到`);
@@ -4773,6 +4866,7 @@ async function editCriteria(page, id, lines, why, where, bad) {
   await page.click(open);
   await page.fill(`#panel textarea[data-draft="crit:${id}"]`, lines.join('\n'));
   await page.fill(`#panel textarea[data-draft="critwhy:${id}"]`, why);
+  await opened();
   await page.click('#panel .crit-edit button[data-button="B71"]');
   const closed = await page.waitForSelector('#panel .crit-edit', { state: 'detached', timeout: 10_000 }).then(() => true, () => false);
   if (!closed) bad.push(`走流程：${where}〔送出新的完成條件〕10 秒內沒收起編輯框（${await page.textContent('#panel .res').catch(() => '沒有回覆')}）`);

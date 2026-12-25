@@ -15,7 +15,7 @@
 //!   過關之後，過關不需要認它；認了的話「勾 A → 推 B → 你按合併 → 併成 C → C 的 CI 紅退回再綠」會照過期的勾過關。
 //!   合併那格照舊用 `approved_heads` 再擋一次。
 //! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
-//!   合併只看 `through_stop` 的八種停下，不看 `merge` 那格：看了的話，兩個都勾著時八種停下會整個被跳過，
+//!   合併只看 `through_stop` 的九種停下，不看 `merge` 那格：看了的話，兩個都勾著時九種停下會整個被跳過，
 //!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕照停。
 //! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。做到好開著時例外，接著判到停住為止：
 //!   後面那關等不到下一次寫入。
@@ -23,7 +23,7 @@
 //! - 〔停〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查過了就自己合〕、按過的〔合併〕（`prs.approved_head`）。
 //!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
 //!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕（`sent_back`，寫入在 `apply_in`）。
-//! - 八種停下只在過關那一刻判。過了之後還可能變的兩種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
+//! - 九種停下只在過關那一刻判。過了之後還可能變的兩種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
 //!   退回等檢查、回到這一關重判；改完成條件，由 `apply_in` 叫 `criteria_changed` 收回那一版的同意。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
@@ -33,7 +33,7 @@ use super::{
     stopped_at, thaw, walk,
 };
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
-use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE};
+use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
 use crate::store::{
     Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, StoreError, chat, grant_head_current,
 };
@@ -277,7 +277,7 @@ fn halt_merge(
 }
 
 /// 剛改了完成條件：做到好已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，沒有人按過〔合併〕。
-/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同八種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
+/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同九種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
 /// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。
 pub(super) fn criteria_changed(
     tx: &Transaction,
@@ -393,7 +393,7 @@ fn pass_one(
         GateAsk::Kind(GateKind::ApprovePlan) if on && plan_after_review(tx, job, &table)? => {
             GrantWhat::Through
         }
-        // 做到好開著時只看它的八種停下，不看舊的勾（看了會整個跳過，見檔頭）。
+        // 做到好開著時只看它的九種停下，不看舊的勾（看了會整個跳過，見檔頭）。
         GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, &table, &state)? => {
             GrantWhat::Through
         }
@@ -545,13 +545,15 @@ pub enum ThroughStop {
     Guarded(String),
     /// 有一輪審程式沒說「不用先給使用者看」：那一輪的原話，沒答是空的。
     LookFirst(String),
+    /// 改到畫面，開工前卻說不用畫示意圖：使用者答應時卡上沒說要動版面，到這裡一眼都沒看過。
+    UiNotSeen,
     /// PR 裡有不是控制程式推的提交。
     Others,
     /// 使用者在〔對話〕說的話還沒有 AI 讀到（審查的格子不收，見 `foreman_core::said::reviews`）。
     WordsWaiting,
 }
 
-/// PR 可合、八種停下一種都沒中。
+/// PR 可合、九種停下一種都沒中。
 fn through_may_merge(
     tx: &Transaction,
     job: JobId,
@@ -569,7 +571,7 @@ fn mergeable(conn: &Connection, job: JobId) -> Result<Option<(String, bool)>, St
         .optional()?)
 }
 
-/// 做到好照樣停下的八種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
+/// 做到好照樣停下的九種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
 /// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
 /// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉任何一種 `tests/store_through.rs` 會紅。
 pub fn through_stop(
@@ -617,12 +619,25 @@ pub fn through_stop(
     if let Some(said) = look_first(conn, job, &reviews)? {
         return Ok(Some(ThroughStop::LookFirst(said)));
     }
+    if ui_not_seen(conn, job, state)? {
+        return Ok(Some(ThroughStop::UiNotSeen));
+    }
     if !clean {
         return Ok(Some(ThroughStop::Others));
     }
     // 排最後：排前面的話，一句「謝謝」會蓋掉審的人說的「先給你看」。
     let waiting = !chat::unsent(conn, job)?.is_empty();
     Ok(waiting.then_some(ThroughStop::WordsWaiting))
+}
+
+/// 改到畫面（收回改動那格算的 `ui_changed`），而且這件從頭到尾沒畫過示意圖。畫過的照使用者 12-18 的決定自己合。
+/// 沒有 `ui_changed` 的表（一般工作、換版前的小修）不看。
+fn ui_not_seen(conn: &Connection, job: JobId, state: &Job) -> Result<bool, StoreError> {
+    if state.facts.get(UI_CHANGED) != Some(&Value::Bool(true)) {
+        return Ok(false);
+    }
+    let sql = "SELECT NOT EXISTS (SELECT 1 FROM mockups WHERE job_id = ?1 AND kind = 'mockup')";
+    Ok(conn.query_row(sql, [job], |r| r.get(0))?)
 }
 
 /// 審程式那幾格交回過或不過的每一輪都要答「不用」；第一輪沒這樣答的回它的原話（沒答是空的）。

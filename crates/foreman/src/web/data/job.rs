@@ -222,6 +222,7 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
         Some(ThroughStop::OldTable) => ("old_table", None),
         Some(ThroughStop::Guarded(file)) => ("guarded", Some(file)),
         Some(ThroughStop::LookFirst(said)) => ("look_first", Some(said)),
+        Some(ThroughStop::UiNotSeen) => ("ui_not_seen", None),
         Some(ThroughStop::Others) => ("others", None),
         Some(ThroughStop::WordsWaiting) => ("words_waiting", None),
         None => ("other", None),

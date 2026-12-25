@@ -259,17 +259,17 @@ export function shownQuestion(job) {
 // 對話輸入框裡的提示：有題目沒答時，打的一句先存著，不會叫醒 AI。
 // 〔對話〕輸入框的提示：送出之後會怎樣，照後端算好的 `ai.chat_mode`（格式說明「### `ai`」），畫面不自己猜。
 // 只有 AI 那一格失敗停下（retry、retry_review）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
-// 沒在審查時存著的（program、later）寫「審查的 AI 除外」，不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
-// 正在審查的兩種（reviewing、retry_review）在合併之前，照寫交給會改的 AI。
+// 沒在審查時存著的（program、later）寫「審查與拍圖的 AI 除外」，不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
+// 停在審查或拍改完的畫面那一格的兩種（reviewing、retry_review）在合併之前，照寫交給會改的 AI。
 export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'later'];
 const NOT_DONE = '還沒有 AI 照做';
-const LATER = '先存著，之後叫 AI 時帶給它，審查的 AI 除外；這件之後不一定會再叫 AI';
+const LATER = '先存著，之後叫 AI 時帶給它，審查與拍圖的 AI 除外；這件之後不一定會再叫 AI';
 // 停在合併那張卡：後端給的是 later，跟停在核准計畫同一個，要看停的是哪一種。
 const atMerge = (job) => job?.you?.kind === 'merge';
 export function chatHint(job) {
   const mode = job?.ai?.chat_mode;
-  // 審查的 AI 問的題也算：選了之後是它接著做，它不收這句，不能寫「選了之後帶給它」。
-  if (mode === 'reviewing') return '打字給這件的 AI；現在在審查，審的 AI 不改檔。先存著，之後交給會改的 AI；到合併還沒人照做，會停下給你看';
+  // 審查與拍圖的 AI 問的題也算：選了之後是它接著做，它不收這句，不能寫「選了之後帶給它」。
+  if (mode === 'reviewing') return '打字給這件的 AI；現在這一步的 AI 不改檔。先存著，之後交給會改的 AI；到合併還沒人照做，會停下給你看';
   // 題目全選了、還在等 10 秒時後端仍給 asked（題目還沒真的答掉）：先看題目，不然會叫你去選已經選了的題。
   if (askedQuestion(job)) return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
   if (listOf(job?.you?.detail?.questions).length) return '打字給這件的 AI；等你選的送出後一起帶給它';
@@ -280,7 +280,7 @@ export function chatHint(job) {
     case 'retry':
       return '打字給這件的 AI；送出後會重做，帶著這句';
     case 'retry_review':
-      return '打字給這件的 AI；送出後會重審一次；審的 AI 不改檔，這句先存著，之後交給會改的 AI';
+      return '打字給這件的 AI；送出後會重做這一步；它不改檔，這句先存著，之後交給會改的 AI';
     case 'program': {
       const back = Number.isInteger(job?.you?.detail?.send_back_to) ? '。要它照著改，按〔送回去修〕並寫一句' : '';
       return `打字給這件的 AI；這一格沒有 AI，${LATER}${back}`;
@@ -300,13 +300,13 @@ export function unreadText(job) {
       return '已送到，重做時會帶給它';
     case 'reviewing':
     case 'retry_review':
-      return '還沒送到：審的 AI 不收，之後交給會改的 AI';
+      return '還沒送到：這一步的 AI 不收，之後交給會改的 AI';
     case 'asked':
       return '還沒送到：選了之後才會帶給它';
     case 'program':
     case 'later':
       if (atMerge(job)) return `${NOT_DONE}：要改就按〔退回去修〕，會一起帶給寫程式的 AI`;
-      return '還沒送到：之後叫 AI 時帶給它，審查的 AI 除外';
+      return '還沒送到：之後叫 AI 時帶給它，審查與拍圖的 AI 除外';
     default:
       return ['done', 'dropped'].includes(job?.place) ? '沒送到：這件已經結束' : null;
   }
@@ -798,6 +798,7 @@ export const THROUGH_STOP = {
   old_table: ['這件是照舊的步驟表做的，判斷不了該不該先給你看'],
   guarded: ['改到自動檢查的設定或檢查腳本', '改到自動檢查的設定：'],
   look_first: ['審的 AI 沒說要不要先給你看', '審的人說要先給你看——'],
+  ui_not_seen: ['改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定'],
   others: ['PR 裡有別人推的提交，沒有審過'],
   words_waiting: [WORDS_STOP],
   other: ['停在合併，等你按'],

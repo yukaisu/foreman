@@ -673,11 +673,28 @@ impl Reader {
 
     /// 這件工作最新一版示意圖：第幾版與那一版的圖（`mockups.images` 原文，`[{name, sha, w, h}]`）；沒有回 `None`。
     pub fn latest_mockup(&self, job: JobId) -> Result<Option<(i64, String)>, StoreError> {
-        let sql = "SELECT n, images FROM mockups WHERE job_id = ?1 ORDER BY n DESC LIMIT 1";
+        let sql = "SELECT n, images FROM mockups WHERE job_id = ?1 AND kind = 'mockup' ORDER BY n DESC LIMIT 1";
         Ok(self
             .conn
             .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?)
+    }
+
+    /// 這件工作最近一次拍的改完的畫面：放在第幾版的位置、拍的 AI 那句「做了什麼」（沒交是空的）；沒拍過回 `None`。
+    pub fn latest_shots(&self, job: JobId) -> Result<Option<(i64, Option<String>)>, StoreError> {
+        let sql = "SELECT m.n, l.value FROM mockups m \
+                   LEFT JOIN lines l ON l.job_id = m.job_id AND l.run = m.run AND l.name = 'did' \
+                   WHERE m.job_id = ?1 AND m.kind = 'shots' ORDER BY m.n DESC LIMIT 1";
+        let found: Option<(i64, Option<String>)> = (self.conn)
+            .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(found.map(|(n, did)| (n, did.and_then(|d| serde_json::from_str(&d).ok()))))
+    }
+
+    /// 下一批圖（示意圖、改完的畫面都算）要放在第幾版的位置：兩種共用版號，跟記帳那邊（`apply.rs` 的 `write_said`）同一個算法。
+    pub fn next_mockup_n(&self, job: JobId) -> Result<i64, StoreError> {
+        let sql = "SELECT coalesce(max(n), 0) + 1 FROM mockups WHERE job_id = ?1";
+        Ok(self.conn.query_row(sql, [job], |r| r.get(0))?)
     }
 
     /// 這件工作的 PR 狀態與 `head`（推分支與合併那一步寫的 `prs` 那一列）；沒有回 `None`。
