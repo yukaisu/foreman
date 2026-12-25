@@ -233,6 +233,17 @@ fn titles_that_close_another_issue() {
         ("fix #3d 模型載不進來", None, None),
         ("fix GH-12a", None, None),
         ("hot_fix #12 的說明", None, None),
+        ("a__fix #12", None, None),
+        ("修 _Fix #12_", None, Some(("Fix #12", Some(12)))),
+        ("fix [o/shop#12](x)", Some(12), None),
+        ("fix: [#12] 登入壞掉", None, Some(("fix: [#12]", Some(12)))),
+        ("fix [#12](x)abc", None, Some(("fix [#12](x)", Some(12)))),
+        // 字與網址寫的不是同一張時，看網址。
+        (
+            "fix [#12](https://github.com/o/shop/issues/13)",
+            Some(12),
+            Some(("fix [#12](https://github.com/o/shop/issues/13)", Some(13))),
+        ),
         ("fix [#12](x)", None, Some(("fix [#12](x)", Some(12)))),
         ("修 #12", None, None),
         ("prefix #12", None, None),

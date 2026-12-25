@@ -909,13 +909,28 @@ fn every_closing_word_and_mention_is_wrapped() {
     assert_eq!(quote("_Closes #1_"), "_`Closes #1`_");
     assert_eq!(quote("_@boss 看_"), "_`@boss` 看_");
     assert_eq!(quote("Closes : #1"), "`Closes : #1`");
-    // 拿單號當字的連結也會關單：整個連結一起包。沒寫完的連結只包到數字。
+    // 連結看的是網址，中括號裡寫什麼都會關單：整個連結一起包。不成連結的包到右中括號或數字。
+    for link in [
+        "[文件](https://github.com/o/r/issues/1)",
+        "[看 [這張]](https://github.com/o/r/issues/1)",
+        "[#1](x)",
+        "[[#1]](x)",
+    ] {
+        let text = format!("Closes {link} 了");
+        assert_eq!(quote(&text), format!("`Closes {link}` 了"));
+    }
+    let same = "Closes [文件](https://github.com/o/r/wiki)";
+    assert_eq!(quote(same), same);
+    // 很多個 `[` 也不會把堆疊用完。
+    let many = format!("Closes {}#1", "[".repeat(100_000));
+    assert_eq!(quote(&many), format!("`{many}`"));
     assert_eq!(
         quote("Closes [#1](https://github.com/o/r/issues/1) 了"),
         "`Closes [#1](https://github.com/o/r/issues/1)` 了"
     );
-    assert_eq!(quote("Closes [#1] (x)"), "`Closes [#1`] (x)");
-    assert_eq!(quote("Closes [#1](x\ny)"), "`Closes [#1`](x\ny)");
+    assert_eq!(quote("Closes [#1] (x)"), "`Closes [#1]` (x)");
+    assert_eq!(quote("Closes [#1](x\ny)"), "`Closes [#1]`(x\ny)");
+    assert_eq!(quote("Closes [#1](x\ry)"), "`Closes [#1]`(x\ry)");
     assert_eq!(quote("Closes [文件](x)"), "Closes [文件](x)");
     // 包完一段，緊接的 `@名字` 會變成真的通知：一起包。
     assert_eq!(quote("@vue/core@latest"), "`@vue/core` `@latest`");
