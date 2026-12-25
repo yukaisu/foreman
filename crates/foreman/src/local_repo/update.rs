@@ -91,7 +91,9 @@ impl Why {
             Why::Half => "上次更新做到一半被中斷，換過的檔不是你改的，先不要提交。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉收好。".to_string(),
             Why::Covers(names) => {
                 let more = if names.len() > NAMES { format!(" 等 {} 個", names.len()) } else { String::new() };
+                // 檔名可以有換行，首頁一則一行。
                 let shown = names[..names.len().min(NAMES)].join("、");
+                let shown = shown.replace(char::is_control, " ");
                 format!("更新會蓋掉你沒進 git 的檔：{shown}{more}。移走或改名之後，10 分鐘內會自己更新。")
             }
             Why::Running => "有 python 或 uv 正在跑裡面的程式。跑完之後，10 分鐘內會自己更新。".to_string(),
@@ -206,25 +208,11 @@ fn read(dir: &Path, args: &[&str]) -> Result<Out, Miss> {
     Err((Why::GitFailed, said(args[0], &out)))
 }
 
-/// git 的原話排成一行，太長就截掉。
+/// git 的原話排成一行，太長就截掉。網址裡的帳號與 token git 自己會拿掉。
 fn said(what: &str, out: &Out) -> String {
     let lines: Vec<&str> = out.stderr.lines().map(str::trim).collect();
-    let text: String = no_login(&lines.join("；")).chars().take(500).collect();
+    let text: String = lines.join("；").chars().take(500).collect();
     format!("git {what} 結束碼 {}：{text}", out.code)
-}
-
-/// 網址裡 `//` 到 `@` 之間的帳號與 token 拿掉，才能印進紀錄。
-fn no_login(text: &str) -> String {
-    let mut parts = text.split("://");
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        // 密碼裡可能有 `/`，所以看到整個網址結束為止，不停在第一個 `/`。
-        let host = part.find([' ', '\'']).unwrap_or(part.len());
-        let from = part[..host].rfind('@').map_or(0, |at| at + 1);
-        out.push_str("://");
-        out.push_str(&part[from..]);
-    }
-    out
 }
 
 fn names(files: &[PathBuf]) -> String {
@@ -259,7 +247,9 @@ impl<'a> Repo<'a> {
             return Err((Why::GitFailed, said("config", &url)));
         }
         if Some(url.line()) != p.remote {
-            return Err(moved(format!("origin 現在是「{}」", no_login(&url.line()))));
+            // 不印網址：裡面可能帶著 token。
+            let why = "origin 的網址跟登記的不一樣（git remote get-url origin 看得到）";
+            return Err(moved(why.to_string()));
         }
         let ask = [
             "rev-parse",
@@ -354,25 +344,43 @@ impl<'a> Repo<'a> {
 
     /// 上次那一步其實沒動到檔：沒有鎖檔、沒有改過的檔，新版才有的檔也一個都不在。
     /// 最後一項不能省：`changed` 不看沒進 git 的檔，而換到一半先寫進去的新檔正是這種。
+    /// 在的一定是我們寫的：動手前查過一個都不在（`ready`）。
     fn untouched(&self, step: &Step) -> Result<bool, Miss> {
-        if !self.locked().is_empty() || !self.changed()?.is_empty() {
-            return Ok(false);
-        }
+        Ok(self.locked().is_empty()
+            && self.changed()?.is_empty()
+            && self.added(&step.from, &step.to)?.is_empty())
+    }
+
+    /// `to` 比 `from` 多出來的檔裡，資料夾現在已經有的那幾個。哪一版查不到（遠端改寫過歷史、舊的被 git 清掉）就當成沒有。
+    fn added(&self, from: &str, to: &str) -> Result<Vec<String>, Miss> {
         let args = [
             "diff",
             "--name-only",
             "--no-renames",
             "--diff-filter=A",
             "-z",
-            &step.from,
-            &step.to,
+            from,
+            to,
         ];
-        let added = read(&self.root, &args)?.nul_split();
+        let out = git_in(&self.root, &args, READ)?;
+        if out.code == STUCK {
+            return Err((Why::GitFailed, said("diff", &out)));
+        }
         let there = |f: &Vec<u8>| {
-            let file = self.root.join(std::ffi::OsStr::from_bytes(f));
-            file.symlink_metadata().is_ok()
+            let file = Path::new(std::ffi::OsStr::from_bytes(f));
+            // 上層是捷徑的話，看到的是捷徑指到的別處，不是這個檔。
+            let linked = |dir: &Path| self.root.join(dir).is_symlink();
+            !file.ancestors().skip(1).any(linked) && self.root.join(file).symlink_metadata().is_ok()
         };
-        Ok(!added.iter().any(there))
+        let names = if out.code == 0 {
+            out.nul_split()
+        } else {
+            Vec::new()
+        };
+        let found = names.iter().filter(|f| there(f));
+        Ok(found
+            .map(|f| String::from_utf8_lossy(f).into_owned())
+            .collect())
     }
 
     /// 改了還沒提交的檔（沒進 git 的不算）。
@@ -487,6 +495,11 @@ impl<'a> Repo<'a> {
             let some: Vec<&str> = changed.lines().take(NAMES).map(str::trim).collect();
             return Err((Why::Dirty, some.join("；")));
         }
+        // git 自己也會擋，但先查清楚，換到一半失敗時才分得出哪些是我們寫進去的。
+        let mine = self.added("HEAD", tip)?;
+        if !mine.is_empty() {
+            return Err((Why::Covers(mine), String::new()));
+        }
         Ok(())
     }
 }
@@ -494,26 +507,15 @@ impl<'a> Repo<'a> {
 /// `merge` 沒做成是為什麼，與 git 有沒有明講還沒動到檔。先信 git 自己說的，認不出來才當成別的。
 fn blame(out: &Out) -> (Why, bool) {
     let text = &out.stderr;
-    // 檔名本身可以有換行：清單結束看後面那句，不看哪一行沒有縮排。
+    // 同名的檔動手前查過了，這裡只剩你的檔剛好叫新版某個資料夾的名字這類。
     let covers: Vec<String> = [
-        (
-            "untracked working tree files would be overwritten",
-            &["\nPlease move or remove them before"][..],
-        ),
-        (
-            "would lose untracked files",
-            &["\n\n", "\nAborting", "\nerror: "],
-        ),
+        "untracked working tree files would be overwritten",
+        "would lose untracked files",
     ]
     .iter()
-    .filter_map(|(head, ends)| Some((text.split_once(head)?.1.split_once("\n\t")?.1, ends)))
-    .flat_map(|(rest, ends)| {
-        let end = ends.iter().filter_map(|e| rest.find(e)).min();
-        let list = &rest[..end.unwrap_or(rest.len())];
-        list.trim_end_matches('\n').split("\n\t")
-    })
-    // 首頁一則一行。
-    .map(|name| name.replace(char::is_control, " "))
+    .filter_map(|head| text.split_once(head))
+    .flat_map(|(_, rest)| rest.lines().skip(1).map_while(|l| l.strip_prefix('\t')))
+    .map(str::to_string)
     .collect();
     // 鎖被別人拿著、或你剛好也動了同一條分支；沒權限的不是這種，等不到它好。
     let held = text.contains("File exists") || text.contains("but expected");

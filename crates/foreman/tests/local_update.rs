@@ -138,7 +138,7 @@ fn a_main_that_already_has_it_is_fine_wherever_you_are() {
 #[test]
 fn anything_of_yours_is_left_alone() {
     type Case = (&'static str, fn(&Site), Why, &'static str);
-    let cases: [Case; 20] = [
+    let cases: [Case; 21] = [
         (
             "dirty",
             |s| {
@@ -257,6 +257,15 @@ fn anything_of_yours_is_left_alone() {
             "",
         ),
         (
+            "covers-parent",
+            |s| {
+                s.on_main("box", &[("box/z.txt", Some(b"z"))]);
+                write(s, "box", "我的\n");
+            },
+            Why::Covers(vec!["box".into()]),
+            "",
+        ),
+        (
             "url",
             |s| {
                 drop(sh_git(
@@ -265,7 +274,7 @@ fn anything_of_yours_is_left_alone() {
                 ))
             },
             Why::Moved,
-            "/elsewhere",
+            "網址",
         ),
         (
             "not-git",
@@ -521,10 +530,61 @@ fn odd_names_and_tokens() {
         words.contains("：a b、a Please b、c  d 等 5 個。"),
         "{words}"
     );
-    let url = "https://me:sec/ret@github.com/you/x";
+    let url = "https://me:secret@github.com/you/x";
     sh_git(&s.user, &["remote", "set-url", "origin", url]);
-    let said = look(&s).unwrap_err().1;
-    assert_eq!(said, "origin 現在是「https://github.com/you/x」");
+    let (why, said) = look(&s).unwrap_err();
+    assert_eq!(why, Why::Moved);
+    assert!(said.contains("網址") && !said.contains("secret"), "{said}");
+}
+
+/// 認出「上次做到一半」靠的三個跡象各自單獨出現：只換了一個既有的檔、只留下鎖檔、只寫進一個改了名的檔。
+#[test]
+fn each_trace_of_a_half_done_update_is_enough() {
+    let traces: [(&str, fn(&Site)); 3] = [
+        ("changed", |s| write(s, "src/lib.rs", "pub fn b() {}\n")),
+        ("lock", |s| write(s, ".git/index.lock", "")),
+        ("renamed", |s| {
+            write(s, "改名.md", "示範 repo\n");
+        }),
+    ];
+    for (name, set) in traces {
+        let s = site(&format!("trace-{name}"));
+        let from = head(&s);
+        let readme = std::fs::read(s.user.join("README.md")).unwrap();
+        let files: [(&str, Option<&[u8]>); 3] = [
+            ("src/lib.rs", Some(b"pub fn b() {}\n")),
+            ("README.md", None),
+            ("改名.md", Some(&readme)),
+        ];
+        let tip = s.on_main("new", &files);
+        let step = format!(r#"{{"demo":{{"from":"{from}","to":"{tip}"}}}}"#);
+        std::fs::write(note(&s), step).unwrap();
+        set(&s);
+        let before = mine(&s);
+        assert_eq!(look(&s).unwrap_err().0, Why::Half, "{name}");
+        assert_eq!(mine(&s), before, "{name} 動到了");
+    }
+}
+
+/// 小檔記的新那一版已經不在了（遠端改寫過歷史），那份又是乾淨的：照常更新。
+/// 新版把捷徑換成真的資料夾：從捷徑看過去有同名的檔，不算你的。
+#[test]
+fn a_lost_version_and_a_replaced_link_do_not_block() {
+    let s = site("lost");
+    symlink("src", s.user.join("box")).unwrap();
+    sh_git(&s.user, &["add", "box"]);
+    sh_git(&s.user, &["commit", "-q", "-m", "捷徑"]);
+    sh_git(&s.user, &["push", "-q", "origin", "main"]);
+    let step = format!(
+        r#"{{"demo":{{"from":"{}","to":"{}"}}}}"#,
+        head(&s),
+        "1".repeat(40)
+    );
+    std::fs::write(note(&s), step).unwrap();
+    s.on_main("unlink", &[("box", None)]);
+    let tip = s.on_main("dir", &[("box/lib.rs", Some(b"x"))]);
+    assert_eq!(look(&s), Ok((tip.clone(), true)));
+    updated(&s, &tip);
 }
 
 /// 換到一半被砍（檔案換了一些、鎖檔還在）：寫的是上次做到一半，不叫你提交；鎖檔刪了也還是。收好之後自己更新。
@@ -536,7 +596,7 @@ fn a_half_done_update_is_not_called_your_change() {
     merged(&s);
     let run_sh = std::fs::read(s.user.join("run.sh")).unwrap();
     let more: [(&str, Option<&[u8]>); 3] = [
-        ("子/新 檔.txt", Some(b"x")),
+        ("子/新 檔\"\\\t.txt", Some(b"x")),
         ("run.sh", None),
         ("after.sh", Some(&run_sh)),
     ];
@@ -546,7 +606,7 @@ fn a_half_done_update_is_not_called_your_change() {
     write(&s, "src/lib.rs", "pub fn b() {}\n");
     // 之後你改了一個舊檔、一個新版才有的檔；GitHub 又往前，多了一個跟你沒進 git 的檔同名的。
     write(&s, "README.md", "我改的\n");
-    for f in ["new.txt", "子/新 檔.txt", "after.sh"] {
+    for f in ["new.txt", "子/新 檔\"\\\t.txt", "after.sh"] {
         write(&s, f, "我也改的\n");
     }
     write(&s, ".git/HEAD.lock", "");
@@ -566,7 +626,7 @@ fn a_half_done_update_is_not_called_your_change() {
         assert_eq!(said.contains("HEAD.lock 在"), lock, "{said}");
         assert_eq!(mine(&s), before);
     }
-    // 照 README 收：列得出你改的那兩個，退到當時要換的那一版，你的筆記還在。
+    // 照 README 收：列得出你改的那四個，退到當時要換的那一版，你的筆記還在。
     let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
     let readme = std::fs::read_to_string(readme).unwrap();
     let part = readme.split_once("**做到一半被中斷**").unwrap().1;
@@ -591,7 +651,7 @@ fn a_half_done_update_is_not_called_your_change() {
     let listed: BTreeSet<&str> = listed.lines().collect();
     assert_eq!(
         listed,
-        BTreeSet::from(["README.md", "after.sh", "new.txt", "子/新 檔.txt"])
+        BTreeSet::from(["README.md", "after.sh", "new.txt", "子/新 檔\"\\\t.txt"])
     );
     assert_eq!(seen(), before);
     run(&format!("{fill}{reset}"));

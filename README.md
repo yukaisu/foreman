@@ -946,13 +946,13 @@ git 換檔案的那一下（多半不到一秒），你剛好在存一個新版�
 ```
 OLD=
 NEW=
-changed() { git -c core.quotePath=false diff --no-renames --name-only "$@"; }
+changed() { git diff -z --no-renames --name-only "$@"; }
 {
-  comm -12 <(changed "$OLD" | sort) <(changed "$NEW" | sort)
-  changed --diff-filter=A "$OLD" "$NEW" | while IFS= read -r f; do
-    [ ! -e "$f" ] || git show "$NEW:$f" | cmp -s - "$f" || echo "$f"
+  comm -z -12 <(changed "$OLD" | sort -z) <(changed "$NEW" | sort -z)
+  changed --diff-filter=A "$OLD" "$NEW" | while IFS= read -r -d '' f; do
+    [ ! -e "$f" ] || git show "$NEW:$f" | cmp -s - "$f" || printf '%s\0' "$f"
   done
-} | sort -u
+} | sort -zu | tr '\0' '\n'
 ```
 
 列出來的跟舊版、新版都不一樣：打開看，是你改的就另外存一份，下一步會蓋掉它；只有半截內容的是砍到一半寫壞的，不用留。什麼都沒列就是沒有你改的。
