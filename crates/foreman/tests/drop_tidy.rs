@@ -1651,7 +1651,7 @@ fn left_alone(name: &str, case: &str, wrote: bool, change: Meddle, why: &str) {
     assert_eq!(remote_refs(&s), before, "{case}：遠端動了");
 }
 
-/// 控制程式那份讀不出現在在哪一版：停下，自己開著的 PR 照樣關掉（紀錄有沒有寫已合併不影響停不停）。
+/// 控制程式那份讀不出現在在哪一版：停下。資料檔記得號碼的 PR 照樣關掉；沒記到的認不出來，留著、請使用者自己看。
 #[test]
 fn a_copy_without_a_head_still_closes_its_pr() {
     for known in [true, false] {
@@ -1944,4 +1944,47 @@ fn a_pr_state_nobody_knows_is_not_taken_as_merged() {
     assert_eq!((got.state.as_str(), got.pr), ("retry", None));
     assert!(got.detail.contains("狀態看不懂"), "{}", got.detail);
     assert!(s.ai(1).exists() && s.control(1).exists());
+}
+
+/// 停下時寫的「改動可能在哪」只列還在的，改名留著的舊份也列：下一行的刪除指令會連它們一起刪。
+#[test]
+fn a_stop_says_every_place_that_may_hold_changes() {
+    for (ai, control) in [(true, true), (false, true), (false, false)] {
+        let s = site(&format!("drop-places-{ai}-{control}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        ai_writes(&s, "late.txt", "舊份裡沒取回的\n");
+        keep_old(&s);
+        meddle(&s, &[&["branch", "-m", "x"]]);
+        for (there, dir) in [(ai, s.ai(1)), (control, s.control(1))] {
+            if !there {
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+        let got = run(&s, 10, None);
+        assert_eq!(got.state, "stuck", "{got:?}");
+        let kept = s.places.work.join(&kept_names(&s)[0]);
+        let say = |mark: &str| {
+            let line = got.detail.lines().find(|l| l.starts_with(mark));
+            line.unwrap_or_else(|| panic!("少了「{mark}」：{got:?}"))
+                .to_string()
+        };
+        assert!(say("改名留著的舊份").contains(&format!("'{}'", kept.display())));
+        if control {
+            let line = say("要留：");
+            assert!(line.contains(&format!("'{}'", s.control(1).display())));
+            let named = line.contains(&format!("'{}'", s.ai(1).display()));
+            assert_eq!(named, ai, "{line}");
+        }
+    }
+}
+
+/// 讀不出現在在哪一版、資料檔又沒記到 PR：關不了，至少說出來。
+#[test]
+fn a_pr_that_could_not_be_looked_up_is_mentioned() {
+    let s = site("drop-no-head-said");
+    s.coded(1, "pub fn a() { 1; }\n");
+    opened_pr(&s);
+    meddle(&s, &[&["update-ref", "-d", WORK]]);
+    let got = run(&s, 10, None);
+    assert!(got.detail.contains("自己到 GitHub 看一下"), "{got:?}");
 }

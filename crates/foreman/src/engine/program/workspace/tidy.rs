@@ -207,8 +207,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if git_dir(control).is_dir()
         && let Err(e) = head(control)
     {
+        let unseen = if ws.github.is_some() && seen_pr.is_none() {
+            "開過 PR 的話可能還開著，自己到 GitHub 看一下。"
+        } else {
+            ""
+        };
         said.push(format!(
-            "控制程式那份（{}）讀不出現在在哪一版（{e}），看不出有沒有還沒推的，不推，資料夾先不刪。",
+            "控制程式那份（{}）讀不出現在在哪一版（{e}），看不出有沒有還沒推的，不推，資料夾先不刪。{unseen}",
             control.display()
         ));
         return Ok(stuck(ws, order, said.join("；"), seen_pr));
@@ -596,7 +601,7 @@ fn keep_branch(
             && (unsaved(control, &ws.ai, &main)?.1 || !kept_copies(&ws.ai, order.job)?.is_empty())
         {
             return Ok(Kept::Stuck(format!(
-                "開分支那一步沒做完，分不出 AI 的資料夾裡是計畫草稿還是改好的程式，不推，資料夾先不刪。\n要留：有改動的話在 {}（與旁邊 .kept- 的舊份）",
+                "開分支那一步沒做完，分不出 AI 的資料夾裡是計畫草稿還是改好的程式，不推，資料夾先不刪。\n要留：有改動的話在 {}",
                 quote(ws.ai.as_os_str())
             )));
         }
@@ -997,15 +1002,20 @@ fn stuck(
     if let Some(s) = &ws.staging {
         paths.push(beside(s.join(format!("j{}-", order.job)).as_os_str(), ""));
     }
-    // 沒寫怎麼留的，至少說改動可能在哪：下一行就是刪除指令。
+    // 沒寫怎麼留的，至少說改動可能在哪；舊份一律列出來：下一行就是刪除指令，會連它們一起刪。
+    let kept = kept_copies(&ws.ai, order.job).unwrap_or_default();
     let mut why = why;
     if !why.contains("\n要留：") {
-        why.push_str("\n要留：有改動的話在 ");
-        why.push_str(&quote(if ws.ai.exists() { ai } else { control }));
-        if ws.ai.exists() {
-            why.push_str(" 與 ");
-            why.push_str(&quote(control));
-        }
+        let places: Vec<String> = [&ws.ai, &ws.control]
+            .into_iter()
+            .filter(|p| p.exists())
+            .map(|p| quote(p.as_os_str()))
+            .collect();
+        why.push_str(&format!("\n要留：有改動的話在 {}", places.join(" 與 ")));
+    }
+    if !kept.is_empty() {
+        let kept: Vec<String> = kept.iter().map(|p| quote(p.as_os_str())).collect();
+        why.push_str(&format!("\n改名留著的舊份裡也可能有：{}", kept.join("、")));
     }
     outcome(
         TidyState::Stuck,
