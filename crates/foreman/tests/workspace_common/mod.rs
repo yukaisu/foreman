@@ -142,6 +142,14 @@ impl Site {
         self.places.control(job)
     }
 
+    /// 控制程式那份放主分支記號的資料夾換成捷徑：記號整理不了。
+    pub fn link_mains(&self, job: JobId) {
+        let mains = self.control(job).join(".git/refs/remotes/origin");
+        let aside = self.dir.join("mains");
+        std::fs::rename(&mains, &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, &mains).unwrap();
+    }
+
     /// 一張派工單：`action` 是四個動作之一，`run` 是執行編號（換編號＝被砍後重派）。
     pub fn order(&self, job: JobId, run: u64, action: &str) -> ProgramOrder {
         ProgramOrder {
@@ -410,6 +418,57 @@ impl Site {
             &["update-ref", &format!("refs/heads/{b}"), to],
         );
     }
+}
+
+/// 改控制程式那份加速用的提交索引（`.git/objects/info/commit-graph`）：讓主分支看起來是從 `HEAD` 長出來的。
+/// ref 與提交本身都沒動。主分支要有兩個以上的提交。
+pub fn bend_commit_graph(control: &Path) {
+    let at = |rev: &str| sh_git(control, &["rev-parse", rev]).trim().to_string();
+    let main = "refs/remotes/origin/main";
+    let (tip, before, work) = (at(main), at(&format!("{main}~1")), at("HEAD"));
+    sh_git(control, &["commit-graph", "write", "--reachable"]);
+    let file = control.join(".git/objects/info/commit-graph");
+    let mut d = std::fs::read(&file).unwrap();
+    let be = |b: &[u8]| b.iter().fold(0usize, |n, x| (n << 8) | usize::from(*x));
+    // 開頭 8 位元組（第 7 個是有幾段），接著每段 12 位元組：4 個字的名字、8 位元組的位置。
+    let chunk = |d: &[u8], name: &[u8]| {
+        (0..usize::from(d[6]))
+            .map(|i| &d[8 + 12 * i..20 + 12 * i])
+            .find(|row| &row[..4] == name)
+            .map(|row| be(&row[4..]))
+    };
+    let (ids, data) = (chunk(&d, b"OIDL").unwrap(), chunk(&d, b"CDAT").unwrap());
+    let fanout = chunk(&d, b"OIDF").unwrap();
+    let count = be(&d[fanout + 1020..fanout + 1024]);
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let nth = |d: &[u8], sha: &str| {
+        (0..count)
+            .find(|i| hex(&d[ids + 20 * i..ids + 20 * i + 20]) == sha)
+            .unwrap()
+    };
+    // 每個提交 36 位元組：內容 20、兩個上一個各 4、第幾代與時間 8。
+    let put = |d: &mut Vec<u8>, pos: usize, bytes: &[u8]| {
+        d[pos..pos + bytes.len()].copy_from_slice(bytes);
+    };
+    let work_nth = nth(&d, &work);
+    let row = |i: usize| data + 36 * i;
+    let before_row = row(nth(&d, &before));
+    put(&mut d, before_row + 20, &(work_nth as u32).to_be_bytes());
+    put(&mut d, row(work_nth) + 20, &0x7000_0000u32.to_be_bytes());
+    let newer = chunk(&d, b"GDA2");
+    for (k, sha) in [&work, &before, &tip].into_iter().enumerate() {
+        let (i, k) = (nth(&d, sha), k as u64);
+        let age = ((k + 1) << 34) | (1_766_000_000 + k);
+        put(&mut d, row(i) + 28, &age.to_be_bytes());
+        if let Some(g) = newer {
+            put(&mut d, g + 4 * i, &[0; 4]);
+        }
+    }
+    // git 寫出來的是唯讀的：換一個檔，不改原本那個。
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, d).unwrap();
+    // 一般的 git 信它，當成工作分支上沒有自己的提交：這裡真的改到了。
+    assert_eq!(sh_git(control, &["rev-list", "HEAD", "--not", main]), "");
 }
 
 /// 現在幾點（毫秒）。

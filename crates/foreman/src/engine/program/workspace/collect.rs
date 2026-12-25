@@ -15,9 +15,10 @@
 //! 5. 內容跟現在一樣（而且不是合到一半）就不提交，只把控制程式那份的檔對齊分支（上次可能被砍在推進分支之後、換檔之前）；不一樣：
 //!    `commit-tree` → 先記 `ai-head` 再推進分支 → 控制程式那份 `reset --hard`、`clean`（不清被忽略的，編譯結果留著）。先推進分支再記 `ai-head` 的話，被砍在中間下次會被第 3 步當成沒跟上。
 //!    合到一半時多帶 `merging` 當第二個上一個提交（內容跟現在一樣也照存：AI 全選這件的寫法也要記下主分支併進來了），推進之後才刪 `merging`。
-//! 6. 改了幾行（`changed_lines`）＝`diff --numstat origin/<主分支>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
+//! 6. 改了幾行（`changed_lines`）＝`diff --numstat <main_ref>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
 //!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。repo 的 `.gitattributes` 不看：文字檔標成 `-diff` 照實數行。
 //!    副檔名不在 `git.rs` 的 `NOT_TEXT` 上的檔夾了 NUL 也照實數行。
+//!    算之前先抓一次主分支：起點記在控制程式那份，專案的測試碰得到。抓不到就停下；改動已經存好，重來走第 5 步「內容沒變」，不會多一個提交。
 //! 7. 表的 `sets` 有列 `outside`、`scope_note` 才算有沒有超出小修的範圍（`out_of_scope`）：這時還沒推上 GitHub。
 //!    `sets` 另列了 `ui_changed` 的，改到畫面不算超出、只交有沒有改到：後面有一格拍改完的畫面，合併前看得到。
 //!    沒列的（換版前開的工作）沒有那一格，照舊停。沒登記哪些檔算畫面兩種都停。
@@ -31,6 +32,7 @@ use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::super::run_checks::git_path;
 use super::super::{BackgroundDone, Mark};
 use super::branch::PREFIX;
+use super::open::{base_gone, fetch_main, lost_base};
 use super::tidy::fetch_cmd;
 use super::{CI_DIR, broken, ci, need, rerun_mark};
 use crate::cmd_job::shell_word;
@@ -39,8 +41,8 @@ use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree};
 use crate::workspace::{
     BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_COLLECTED, REF_HANDING, REF_MERGING,
-    branch, changed_paths, delete_ref, git_dir, head, parent_of, read_ref, set_ref, snapshot,
-    tree_of,
+    branch, changed_paths, delete_ref, git_dir, head, main_ref, parent_of, read_ref, set_ref,
+    snapshot, tree_of,
 };
 use foreman_core::table::{CI_FILES, Value};
 use std::collections::BTreeMap;
@@ -82,6 +84,9 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     }
     clear_locks(&git_dir(control))?;
     rerun_mark::undo_killed(control)?;
+    if lost_base(control)? {
+        return Ok(broken(base_gone(control, &p.branch)));
+    }
     if read_ref(control, REF_BASE)?.is_none() {
         return Ok(broken(
             "工作分支還沒開：步驟表在取回之前要有開分支那格（open-branch），不然改動會存進主分支",
@@ -184,6 +189,9 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         // 內容沒變：上次可能在推進分支之後、換檔之前被砍，控制程式那份的檔還是舊的。一律對齊分支（沒變的檔不重寫）。
         sync(control)?;
     }
+    fetch_main(control, &p.branch)
+        .map_err(|e| format!("改動已經存好，算行數前抓不到主分支：{}", String::from(e)))?;
+    mark("collect:fetched")?;
     let mut facts = BTreeMap::new();
     if order.sets.iter().any(|s| s == CHANGED_LINES) {
         let lines = changed_lines(control, &p.branch)?;
@@ -370,7 +378,7 @@ fn sync(control: &Path) -> Result<(), String> {
 /// 從跟主分支分岔那點算起，工作分支改了幾行（見檔頭第 6 點）。
 pub fn changed_lines(control: &Path, main: &str) -> Result<u64, String> {
     let out = Git::content(control, &["diff", "--numstat", "-z"])
-        .arg(format!("origin/{main}...HEAD"))
+        .arg(format!("{}...HEAD", main_ref(main)))
         .run()?;
     let mut total = 0u64;
     for row in out.nul_split() {

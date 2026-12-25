@@ -20,6 +20,8 @@
 //!   照實數行。`Git::local` 下的 `diff`、`show`、`diff-tree` 只准列檔名（`output` 擋），不走這裡的當場回錯。
 //!
 //! 本機的（`Git::local`、`Git::content`）另外不理會 `git replace`：列出來的內容要跟真的推上去的是同一份。
+//! 也不准用 `origin/` 開頭的短名字（`output` 擋）：同名的標籤、分支排在前面，比對的起點會換掉，要寫 `workspace::main_ref`。
+//! 本機與連外的都不看加速用的提交索引（`core.commitGraph=false`）：它記的「上一個是誰」可以跟提交本身不一樣。
 //!
 //! 路徑一律用 `-z` 讀、用 `--literal-pathspecs` 加 `--pathspec-from-file=- --pathspec-file-nul` 送（`Cmd::paths`），
 //! 不經過 shell：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
@@ -52,6 +54,7 @@ const LOCAL_CONFIG: &[&str] = &[
     "commit.gpgsign=false",
     "tag.gpgsign=false",
     "core.fsync=committed",
+    "core.commitGraph=false",
     "core.quotePath=false",
     "advice.detachedHead=false",
     "init.defaultBranch=main",
@@ -60,6 +63,7 @@ const LOCAL_CONFIG: &[&str] = &[
 /// 連外的 git 固定帶的設定。`http.lowSpeed*`：一分鐘每秒不到 1 KB 就當斷了，不無限等。
 const REMOTE_CONFIG: &[&str] = &[
     "core.hooksPath=/dev/null",
+    "core.commitGraph=false",
     "gc.auto=0",
     "maintenance.auto=false",
     "http.lowSpeedLimit=1000",
@@ -109,11 +113,11 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// 本來就不是文字的副檔名（空白分開）：只有這些照 git 自己判（有 NUL 就當二進位、只寫一行），其他一律當文字列出來。
 /// 漏了一種，它的亂碼會被列出來、行數變多，看得見，補進來就好；反過來把會是程式碼或設定的放進來，夾一個 NUL 就藏得住整個檔，
-/// 所以拿不準的不放：`.ts` 也是 TypeScript、`.dat` 看不出是什麼、`.pth` Python 會自己執行、`.pkl` 也是設定語言。
-const NOT_TEXT: &str = "png jpg jpeg gif webp avif heic bmp ico icns tif tiff psd woff woff2 ttf otf eot \
-    zip gz tgz bz2 xz zst 7z rar tar jar whl mp3 wav ogg flac m4a aac mp4 mov webm avi mkv \
+/// 所以拿不準的不放：`.ts` 也是 TypeScript、`.dat` 看不出是什麼、`.pth` Python 會自己執行、`.pkl` 也是設定語言；`.keystore` 本身就是金鑰，要讓審查注意到。
+const NOT_TEXT: &str = "png jpg jpeg gif webp avif heic heif jfif bmp ico icns tif tiff psd woff woff2 ttf ttc otf eot \
+    zip gz tgz bz2 xz zst 7z rar tar jar whl apk mp3 wav ogg flac m4a aac mp4 mov webm avi mkv \
     pdf doc docx xls xlsx ppt pptx db sqlite sqlite3 coverage parquet npy npz h5 \
-    bin pt onnx safetensors tflite so dylib dll exe a o class pyc wasm";
+    bin pt onnx safetensors tflite so dylib dll exe a o class pyc wasm lockb";
 
 /// 給 git 的屬性規則：全部當文字（`diff`），`NOT_TEXT` 的還給 git 自己判（`!diff`）。副檔名大小寫都認。
 fn text_rules() -> String {
@@ -309,6 +313,24 @@ impl Cmd {
 
     /// 跑，結束碼不是 0 也回 `Ok`（呼叫的一方自己看）。起不來回錯。連外的失敗照檔頭重試。
     pub fn output(self) -> Result<Out, String> {
+        // `--` 後面的是路徑，專案可以有叫 `origin/` 的資料夾；`-B` 後面的是要切去的分支名，主分支可以叫 `origin/…`。
+        // 範圍（`A..B`、`^A`）拆開看。
+        let to = self.args.iter().position(|a| a == "-B").map(|i| i + 1);
+        if self.kind == Kind::Local
+            && let Some(a) = (self.args.iter().enumerate())
+                .filter(|(i, _)| Some(*i) != to)
+                .map(|(_, a)| a)
+                .take_while(|a| *a != "--")
+                .filter_map(|a| a.to_str())
+                .find(|a| {
+                    a.split("..")
+                        .any(|p| p.trim_start_matches(['.', '^']).starts_with("origin/"))
+                })
+        {
+            return Err(format!(
+                "{a} 會先認到同名的標籤或分支，主分支要寫完整的名字（workspace::main_ref）"
+            ));
+        }
         // 會列內容或數行數的比對只准走 `Git::content`。這道只防照平常寫法多寫一處：只認 `diff`、`show`、`diff-tree`，
         // 前面帶 `-c`、`-C` 或 `--raw` 配 `-p` 的不認（沒有人這樣寫）。也沒擋 `log -p`、`format-patch`（`log` 有好幾處讀提交說明）。
         // `diff --quiet` 也一起擋：現在 `Git::local` 沒有人這樣用，要用時再放行。

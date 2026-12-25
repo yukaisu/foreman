@@ -122,6 +122,32 @@ fn a_commit_pushed_while_checks_run_is_listed_and_our_own_is_not() {
     assert_eq!(got.head, two);
 }
 
+/// 工作分支的起點被移到別人推的那個提交上：照樣列得出來。
+#[test]
+fn a_moved_base_does_not_hide_someone_elses_commit() {
+    let (s, pr) = opened("oth-base");
+    let own = kept(&wait_ci(&s, &pr));
+    let other = s.push_other(BRANCH, "a.txt");
+    wait_ci(&s, &own); // 先把別人那個提交抓下來
+    sh_git(
+        &s.control(1),
+        &["update-ref", "refs/foreman/base", other.as_str()],
+    );
+    let got = titles(&wait_ci(&s, &own));
+    assert_eq!(got, [(other, "別人推的".into())]);
+}
+
+/// 主分支的記號整理不了（上層被換成捷徑）：再試一樣，等檢查馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_mark_that_cannot_be_tidied_stops_the_wait_at_once() {
+    let (s, pr) = opened("oth-link");
+    let own = kept(&wait_ci(&s, &pr));
+    s.push_other(BRANCH, "a.txt");
+    s.link_mains(1);
+    let why = broken(s.gh_act(&s.gh_order(1, 8, "wait-ci", Some(own), &[])));
+    assert!(why.starts_with("主分支的記號整理不了"), "{why}");
+}
+
 #[test]
 fn a_commit_pushed_after_you_pressed_is_listed_when_it_goes_back() {
     let (s, pr) = opened("oth-pressed");
@@ -884,6 +910,19 @@ fn taking_in_a_conflict_still_works_after_our_own_unpushed_merge() {
     s.on_main("two", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
     let end = taking(&s, "wait-ci", &pr, true);
     assert!(matches!(end, ProgramOutcome::Conflict { .. }), "{end:?}");
+}
+
+/// 記號被動過、來不及寫回（跑測試途中被強制停掉）：還沒收進來的提交照樣算沒審過，收進來重審。
+#[test]
+fn taking_in_does_not_trust_a_moved_mark_for_what_was_never_taken() {
+    let (s, pr) = opened("oth-moved-mark");
+    let x = s.push_other(BRANCH, "x.txt");
+    set_ci(&s, &x, FakeCi::Green);
+    sh_git(&s.control(1), &["fetch", "-q", "origin", BRANCH]);
+    sh_git(&s.control(1), &["update-ref", "refs/foreman/collected", &x]);
+    let (reason, pr) = taken(taking(&s, "wait-ci", &pr, false));
+    assert!(reason.contains("x.txt"), "{reason}");
+    assert_eq!(pr.others.unwrap().len(), 1);
 }
 
 /// 每個提交都列得完、加起來超過 20 個檔：一樣說還有沒列出的。

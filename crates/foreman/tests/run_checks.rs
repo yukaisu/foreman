@@ -29,7 +29,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use store_common::send;
-use workspace_common::{Site, assert_passed, sh_git, site, write_exec};
+use workspace_common::{Site, assert_passed, lines_of, sh_git, site, write_exec};
 
 /// 假的檢查腳本：每跑一次把次數記在 `<d>/n`，照 `<d>/plan` 第 n 行做（沒有第 n 行就照最後一行）。
 /// 一行是「結束碼|回報 JSON（NONE＝不寫回報）|跑之前多做的一句 sh（可空）」。順便把拿到的
@@ -389,6 +389,263 @@ fn a_registered_script_is_read_from_main_not_from_the_branch() {
     let done = r.go(&o);
     assert!(failed(&done).ends_with(SCRIPT_CHANGED));
     assert!(done.checks.unwrap().script_changed);
+}
+
+/// 比對的兩個起點現在在哪（`main`、工作分支開始的那一顆），與是不是自己記著值（沒被換成指到別的 ref）。
+fn marks(control: &Path) -> Vec<(String, bool)> {
+    [MAIN, BASE]
+        .iter()
+        .map(|name| {
+            let say = |args: &[&str]| {
+                let o = Command::new("git").args(args).current_dir(control).output();
+                let o = o.unwrap();
+                (o.status.success(), String::from_utf8(o.stdout).unwrap())
+            };
+            let at = say(&["rev-parse", "-q", "--verify", name]).1;
+            (at.trim().to_string(), !say(&["symbolic-ref", "-q", name]).0)
+        })
+        .collect()
+}
+
+const MAIN: &str = "refs/remotes/origin/main";
+const BASE: &str = "refs/foreman/base";
+
+/// 測試動過比對的起點：跑完兩個都換回原本的值，那一格第一次就照測試的結果走，不會停在 git 的錯。紅的那次也一樣。
+#[test]
+fn tests_that_move_the_marks_leave_them_where_they_were() {
+    let del = |name: &str| format!("git update-ref --no-deref -d {name}");
+    let below = |name: &str| format!("{}; git update-ref {name}/x HEAD", del(name));
+    let ways = [
+        (
+            "moved",
+            format!("git update-ref {MAIN} HEAD; git update-ref {BASE} HEAD"),
+        ),
+        ("deleted", format!("{}; {}", del(MAIN), del(BASE))),
+        (
+            "to-another-ref",
+            format!(
+                "W=$(git symbolic-ref HEAD); git symbolic-ref {MAIN} $W; git symbolic-ref {BASE} $W"
+            ),
+        ),
+        ("main-below", below(MAIN)),
+        ("base-below", below(BASE)),
+        ("main-lock", format!("touch .git/{MAIN}.lock")),
+        ("base-lock", format!("touch .git/{BASE}.lock")),
+    ];
+    for (name, change) in ways {
+        let r = rig(&format!("marks-{name}"));
+        r.site.on_main("more", &[("m.txt", Some(b"m\n"))]);
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        sh_git(
+            &c,
+            &[
+                "fetch",
+                "-q",
+                "origin",
+                "+refs/heads/main:refs/remotes/origin/main",
+            ],
+        );
+        let (was, head) = (marks(&c), r.head());
+        assert_ne!(was[0], was[1], "主分支要比起點新，兩個才分得出來");
+        r.plan(&[format!("{}{change}", line(0, &rep(3, &[], &[])))]);
+        let done = run_checks::run(&r.order(20), &mut |_| Ok(()));
+        assert!(
+            matches!(&done, Ok(d) if matches!(d.outcome, ProgramOutcome::Passed { .. })),
+            "{name}：{done:?}"
+        );
+        assert_eq!(marks(&c), was, "{name}");
+        r.plan(&[format!("{}{change}", line(1, &rep(3, &["a"], &[])))]);
+        let done = run_checks::run(&r.order(21), &mut |_| Ok(()));
+        let done = done.unwrap_or_else(|e| panic!("{name}：{e}"));
+        assert!(failed(&done).contains("：a"), "{name}：{done:?}");
+        assert_eq!(marks(&c), was, "{name} 紅的那次");
+        assert_eq!(r.head(), head, "{name}：工作分支被動到");
+    }
+}
+
+/// 跑的是主分支上那版檢查腳本，說得出這次改過它：多了同名的標籤、上一次留下動過的主分支記號，都一樣。
+#[test]
+fn a_moved_main_mark_does_not_swap_the_check_script() {
+    let counts = |n: u32| {
+        let report = rep(n, &[], &[]);
+        format!("#!/bin/sh\nprintf '%s\\n' '{report}' > \"$FOREMAN_REPORT\"\n")
+    };
+    let r = rig("mark-script");
+    let path = "scripts/c.sh";
+    r.site.on_main("s", &[(path, Some(counts(1).as_bytes()))]);
+    r.change(10, path, &counts(99));
+    let c = r.site.control(JOB);
+    let ways: [(&str, &[&str]); 3] = [
+        ("none", &["status"]),
+        ("tag", &["update-ref", "refs/tags/origin/main", "HEAD"]),
+        ("moved", &["update-ref", MAIN, "HEAD"]),
+    ];
+    for (i, (name, change)) in ways.into_iter().enumerate() {
+        sh_git(&c, change);
+        let mut o = r.order(20 + i as u64);
+        o.workspace.as_mut().unwrap().project.checks = Some(path.to_string());
+        let done = r.go(&o);
+        assert_eq!(done.report.unwrap().total, 1, "{name}：跑到工作分支那版");
+        assert!(done.checks.unwrap().script_changed, "{name}");
+    }
+}
+
+/// 測試動過「別人的提交審過沒、有沒有被拿掉」那兩個記號：跑完也換回原本的值，沒審過的不會變成審過。
+#[test]
+fn tests_that_move_the_marks_of_other_peoples_commits_leave_them_too() {
+    let names = ["refs/foreman/collected", "refs/foreman/taken"];
+    let r = rig("marks-others");
+    r.change(10, "a.txt", "x\n");
+    let c = r.site.control(JOB);
+    let at = |name: &str| sh_git(&c, &["for-each-ref", "--format=%(objectname)", name]);
+    let was = sh_git(&c, &["rev-parse", MAIN]);
+    for (run, how) in [(20, "update-ref NAME HEAD"), (21, "update-ref -d NAME")] {
+        for name in names {
+            sh_git(&c, &["update-ref", name, MAIN]);
+        }
+        let change = names.map(|n| format!("git {}", how.replace("NAME", n)));
+        let change = change.join("; ");
+        r.plan(&[format!("{}{change}", line(0, &rep(3, &[], &[])))]);
+        run_checks::run(&r.order(run), &mut |_| Ok(())).unwrap();
+        assert_eq!(names.map(at), [was.clone(), was.clone()], "{how}");
+    }
+}
+
+/// 給 git 的規則檔放在 `TMPDIR` 指的地方（整支程式共用，所以另外起一支）：開不了就停下，不會當成沒有規則、少算行數；
+/// 寫成相對路徑也算得對；用完不留東西。
+#[test]
+fn the_rules_for_git_work_wherever_tmpdir_points() {
+    use foreman::engine::program::message::{read_finish, write_order};
+    let r = rig("tmpdir");
+    let from = r.site.dir.join("cwd");
+    let full = from.join("full");
+    for d in ["rel", "full"] {
+        std::fs::create_dir_all(from.join(d)).unwrap();
+    }
+    // 夾了 NUL 的程式檔：沒有規則的話 git 當它是二進位，算成 100 行。
+    let body: String = (0..160).map(|i| format!("// \0 {i}\n")).collect();
+    std::fs::write(r.site.ai(JOB).join("n.rs"), body).unwrap();
+    let ways = [
+        ("/no/such/dir", None),
+        ("rel", Some(160)),
+        (full.to_str().unwrap(), Some(160)),
+    ];
+    for (i, (tmp, want)) in ways.into_iter().enumerate() {
+        let run = 40 + i as u64;
+        let dir = foreman::worker::message::run_dir(&r.site.dir.join("runs"), JOB, run);
+        let mut o = r.site.order(JOB, run, "collect-changes");
+        o.dir = Some(dir.clone());
+        write_order(&dir, &o).unwrap();
+        let ran = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .arg("program")
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
+            .env("TMPDIR", tmp)
+            .current_dir(&from)
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(ran.success(), "{tmp}");
+        let got = read_finish(&dir).unwrap().unwrap().outcome;
+        match (&got, want) {
+            (ProgramOutcome::Broken { reason }, None) => {
+                assert!(reason.contains("暫存資料夾"), "{reason}");
+            }
+            (_, want) => assert_eq!(Some(lines_of(&got)), want, "{tmp}"),
+        }
+    }
+    for d in ["rel", "full"] {
+        let left: Vec<_> = std::fs::read_dir(from.join(d))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{d} 留下 {left:?}");
+    }
+}
+
+/// 測試動了起點、那一格又被強制停掉，來不及放回去：再跑一次就回到原本那顆。
+#[test]
+fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
+    use foreman::engine::program::message::write_order;
+    let del = format!("git update-ref -d {BASE}");
+    let below = format!("{del}; git update-ref {BASE}/x HEAD");
+    for (name, change) in [
+        ("moved", format!("git update-ref {BASE} HEAD")),
+        ("deleted", del.clone()),
+        ("below", below.clone()),
+        ("below-packed", format!("{below}; git pack-refs --all")),
+        (
+            "below-to-nothing",
+            format!("{del}; git symbolic-ref {BASE}/x refs/nope/x"),
+        ),
+        ("newer-main", format!("git update-ref {BASE} {MAIN}")),
+        ("older-main", format!("git update-ref {BASE} {BASE}~1")),
+    ] {
+        let site = site(&format!("mark-kill-{name}"));
+        site.on_main("early", &[("early.txt", Some(b"e\n"))]);
+        site.opened(JOB);
+        let d = site.dir.join("plan");
+        std::fs::create_dir_all(&d).unwrap();
+        let r = Rig { site, d };
+        r.site.on_main("later", &[("later.txt", Some(b"l\n"))]);
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        let was = marks(&c);
+        assert_ne!(was[0], was[1], "主分支要比起點新");
+        r.plan(&[format!("0|NONE|{change}; echo $$ > \"$D/pid\"; sleep 60")]);
+        let dir = foreman::worker::message::run_dir(&r.site.dir.join("runs"), JOB, 20);
+        let mut o = r.order(20);
+        o.dir = Some(dir.clone());
+        write_order(&dir, &o).unwrap();
+        let mut running = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .arg("program")
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
+            .arg(&dir)
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        let pid = loop {
+            match r.file("pid") {
+                Some(p) if p.ends_with('\n') => break p.trim().to_string(),
+                _ => assert!(began.elapsed() < Duration::from_secs(30), "{name}：沒跑到"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        running.kill().unwrap();
+        running.wait().unwrap();
+        // 腳本自己一個程序群組，foreman 被強制停掉時它還在。
+        let kill = ["-9", "--", &format!("-{pid}")];
+        assert!(Command::new("kill").args(kill).status().unwrap().success());
+        assert_ne!(marks(&c), was, "{name}：這支要真的動到");
+        r.plan(&[line(0, &rep(3, &[], &[]))]);
+        let done = r.go(&r.order(21));
+        assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+        assert_eq!(marks(&c), was, "{name}");
+    }
+}
+
+/// 主分支併進來過、或工作分支整條已經在主分支上：分岔的那顆往前跑了，原本的起點沒錯，不重記。
+#[test]
+fn a_base_older_than_the_fork_is_kept_after_a_merge() {
+    for name in ["main-merged-in", "work-on-main"] {
+        let r = rig(&format!("base-kept-{name}"));
+        r.site.on_main("later", &[("later.txt", Some(b"l\n"))]);
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        let base = marks(&c)[1].clone();
+        // 有檔剛好叫 `HEAD` 也照認。
+        r.change(11, "HEAD", "x\n");
+        sh_git(&c, &["merge", "-q", "--no-edit", MAIN]);
+        if name == "work-on-main" {
+            sh_git(&c, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        }
+        r.plan(&[line(0, &rep(3, &[], &[]))]);
+        let done = r.go(&r.order(20));
+        assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+        assert_eq!(marks(&c)[1], base, "{name}");
+    }
 }
 
 /// 用自己的位置找 repo 的檢查腳本：找不到就結束碼 2、不寫回報；找到就記下跑的是哪一支（`<d>/ran`），再照表演做。

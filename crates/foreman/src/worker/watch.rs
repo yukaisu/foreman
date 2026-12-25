@@ -88,6 +88,7 @@ use crate::engine::program::message::{
 };
 use crate::engine::program::runs_checks;
 use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHANGED};
+use crate::engine::program::workspace::open::base_gone;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::program::workspace::{cleanup, tidy};
 use crate::engine::{self, Dispatch, Hand};
@@ -113,6 +114,9 @@ use crate::workspace::{self, Places};
 const CLEANUP_ERRORS_MS: u64 = 120_000;
 /// 取回那個動作的名字（`restore_for` 認它）。
 const COLLECT_CHANGES: &str = "collect-changes";
+/// 開資料夾、開分支兩個動作的名字（`branch_opened` 認它們）。
+const OPEN_WORKSPACE: &str = "open-workspace";
+const OPEN_BRANCH: &str = "open-branch";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
@@ -1354,6 +1358,16 @@ impl<V: Services> Watcher<V> {
         let control = Places::beside_work(&self.config.work_root).control(job);
         let use_git =
             self.config.collect != CollectKind::Off && workspace::git_dir(&control).is_dir();
+        // 要在 `restore_for` 之前：它也看起點在不在，不見時會當成還沒開分支、把沒取回的改動還原掉。
+        // 這裡不自己補：組派工單在巡查那條執行緒，不能等網路；不重抓主分支，補的那顆就拿不準。
+        if use_git
+            && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_none()
+            && self.branch_opened(job, run, table)?
+        {
+            let main = self.changes_for(job, &r.row.project)?.main;
+            // `base_gone` 會清鎖檔：這件沒有活著的工人，沒有別的 git 在用這一份。
+            return Err(NoOrder::Stop(base_gone(&control, &main)));
+        }
         let restore = if use_git {
             self.restore_for(t, table, &control)?
         } else {
@@ -1701,6 +1715,23 @@ impl<V: Services> Watcher<V> {
             dir: outputs::mockup_dir(Path::new(&dir), n),
             did,
         }))
+    }
+
+    /// 控制程式那份開過工作分支了：最近一次過了的「開資料夾」或「開分支」是開分支。
+    /// 只看最近一次：那份整個重開過的，會先過開資料夾、還沒開分支，那時起點不在是對的。
+    fn branch_opened(&self, job: JobId, run: u64, table: &Table) -> Result<bool, String> {
+        let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
+        let last = (rows.iter().rev())
+            .filter(|r| r.run < run && r.result.as_deref() == Some("passed"))
+            .find_map(|r| match table.steps.get(r.step).map(|s| &s.body) {
+                Some(Body::Program { action, .. })
+                    if [OPEN_WORKSPACE, OPEN_BRANCH].contains(&action.as_str()) =>
+                {
+                    Some(action.as_str())
+                }
+                _ => None,
+            });
+        Ok(last == Some(OPEN_BRANCH))
     }
 
     /// 「這次的改動」那段要的：專案的主分支名與這件工作的 PR（合併了沒照資料檔記的 `prs.state`）。

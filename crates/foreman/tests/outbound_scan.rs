@@ -267,3 +267,52 @@ fn clean_changes_push_as_before() {
     assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(h.as_str()));
     assert!(!remote_log(&s).contains(MARK));
 }
+
+/// 主分支的記號整理不了（上層被換成捷徑）：再試一樣，馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_mark_that_cannot_be_tidied_stops_at_once() {
+    let s = site("ob-link");
+    s.coded(1, "pub fn a() { 1; }\n");
+    s.link_mains(1);
+    let why = broken(push(&s, 4));
+    assert!(why.contains("被換成捷徑"), "{why}");
+    assert!(!why.contains("GitHub 一直回錯"), "{why}");
+    assert_eq!(s.remote_branch(BRANCH), None);
+}
+
+/// 比對的起點被動過（兩個記號移到工作分支最新那顆、改掉加速用的提交索引）：還沒推過的提交照樣每個都查，沒推上去。
+/// 乾淨的照常推得上去。
+#[test]
+fn a_moved_mark_does_not_shrink_what_is_scanned() {
+    let bend = |c: &std::path::Path, name: &str| match name {
+        "commit-graph" => workspace_common::bend_commit_graph(c),
+        mark => {
+            sh_git(c, &["update-ref", mark, "HEAD"]);
+        }
+    };
+    let ways = [
+        ("base", "refs/foreman/base"),
+        ("main", "refs/remotes/origin/main"),
+        ("graph", "commit-graph"),
+    ];
+    for (name, what) in ways {
+        let s = site(&format!("ob-mark-{name}"));
+        s.on_main("more", &[("m.txt", Some(b"m\n"))]);
+        s.coded(
+            1,
+            &format!("pub fn a() {{}}\nconst K: &str = \"{MARK}aaaa\";\n"),
+        );
+        let c = s.control(1);
+        bend(&c, what);
+        let why = failed(push(&s, 4));
+        assert!(why.contains("src/lib.rs 第 2 行"), "{name}：{why}");
+        assert_eq!(s.remote_branch(BRANCH), None, "{name}：推上去了");
+
+        let s = site(&format!("ob-mark-ok-{name}"));
+        s.on_main("more", &[("m.txt", Some(b"m\n"))]);
+        let head = s.coded(1, "pub fn a() { 1; }\n");
+        bend(&s.control(1), what);
+        assert_passed(push(&s, 4));
+        assert_eq!(s.remote_branch(BRANCH), Some(head), "{name}");
+    }
+}

@@ -1095,3 +1095,82 @@ fn a_kill_at_every_step_merges_once() {
     );
     assert_eq!((r.ran(), r.d.merges()), (2, 1));
 }
+
+/// 重跑檢查途中被砍、比對的起點被動過，之後 GitHub 自己綠了、這裡不再重跑：合得進去，起點也回到主分支的歷史裡
+/// （不然合完要交接時會停下）。
+#[test]
+fn a_killed_rerun_leaves_a_usable_mark_even_when_github_turns_green() {
+    let base = "refs/foreman/base";
+    let below = format!("{base}/x");
+    let ways: [(&str, &[&[&str]]); 3] = [
+        ("moved", &[&["update-ref", base, "HEAD"]]),
+        ("deleted", &[&["update-ref", "-d", base]]),
+        (
+            "below",
+            &[&["update-ref", "-d", base], &["update-ref", &below, "HEAD"]],
+        ),
+    ];
+    for (name, change) in ways {
+        let mut r = moved(&format!("mark-{name}"));
+        let c = r.control();
+        let order = r.order();
+        let killed = r.act_with(&order, &mut |_, m| match m {
+            "checks:first" => Err("被砍了".to_string()),
+            _ => Ok(()),
+        });
+        assert!(killed.is_err());
+        // 這裡的「被砍」跑得到放回去那段，真的被砍跑不到：砍完再動一次。
+        for args in change {
+            sh_git(&c, args);
+        }
+        r.d.site.hub_set(|st| {
+            st.faults.rows.clear();
+            st.faults.ci_default = fake::Ci::Green;
+        });
+        let done = r.act();
+        assert_eq!(pr_of(&done.outcome).state, "merged", "{name}");
+        assert_eq!((r.ran(), r.d.merges()), (1, 1), "{name}：這裡不該再跑");
+        // 回錯就是起點不在主分支的歷史裡。
+        sh_git(
+            &c,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                base,
+                "refs/remotes/origin/main",
+            ],
+        );
+    }
+}
+
+/// 主分支的歷史整個換掉、跟工作分支沒有共同的起點：全在本機算、再試一樣，馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_with_no_shared_history_stops_at_once() {
+    let mut r = pressed("mark-unrelated", |_| {});
+    let remote = r.d.site.remote.clone();
+    let tree = sh_git(&remote, &["rev-parse", "main^{tree}"]);
+    let new = sh_git(&remote, &["commit-tree", tree.trim(), "-m", "重來"]);
+    r.d.site.reset_remote("main", new.trim());
+    let mut rounds = 0;
+    let order = r.order();
+    let done = r.act_with(&order, &mut |_, m| {
+        rounds += usize::from(m == "merge:viewed");
+        Ok(())
+    });
+    let why = broken(done.unwrap().outcome);
+    assert!(why.starts_with("工作分支的起點對不回來"), "{why}");
+    assert!(why.contains("沒有共同的起點"), "{why}");
+    assert!(!order.dir.unwrap().join(RETRY_FILE).exists());
+    assert_eq!((rounds, r.d.merges()), (0, 0));
+}
+
+/// 主分支的記號整理不了（上層被換成捷徑）：再試一樣，馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_mark_that_cannot_be_tidied_stops_the_merge_at_once() {
+    let mut r = pressed("mark-link", |_| {});
+    r.d.site.link_mains(1);
+    let order = r.order();
+    let why = broken(r.act_with(&order, &mut |_, _| Ok(())).unwrap().outcome);
+    assert!(why.starts_with("主分支的記號整理不了"), "{why}");
+    assert_eq!(r.d.merges(), 0);
+}

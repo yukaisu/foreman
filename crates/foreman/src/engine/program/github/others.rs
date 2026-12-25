@@ -4,6 +4,8 @@
 //! 審過沒（`OtherCommit::seen`）：在 `refs/foreman/collected`（取回那格上次過的時候在哪一版）的歷史裡，而且這份表會收
 //! （`take_in`，見 `github::takes_in`）。會收的表取回之後一定走過審程式才回得到等檢查，所以取回過就算。每次都照記號重算、不沿用舊值：
 //! 收到一半被砍、換過步驟表都不會把沒審過的算成審過。合併卡還沒用它（照舊寫沒審過）。
+//! 還要在控制程式那份 HEAD 的歷史裡：記號在專案的測試碰得到的地方，跑完會寫回（`run_checks.rs` 的 `go`），來不及寫回的靠這道，
+//! 還沒收進來的不會因為記號被動過就算審過。
 //!
 //! 怎麼認（不看作者名字，那個誰都能填）：PR 那一版的歷史裡有、控制程式那份 HEAD 的歷史裡沒有，也不在主分支上的。
 //! 控制程式推過的（含它自己併主分支做出的那個）都在它 HEAD 的歷史裡，自動扣掉。
@@ -18,7 +20,7 @@ use super::{Step, have, is_ancestor};
 use crate::outbound::diff;
 use crate::store::OtherCommit;
 use crate::workspace::git::Git;
-use crate::workspace::{REF_BASE, REF_COLLECTED, head, lossy, read_ref};
+use crate::workspace::{REF_COLLECTED, head, lossy, main_ref, read_ref};
 use std::path::Path;
 
 /// 標題最多留幾個字：卡片上一個提交一兩行放得下，提交說明第一段寫成一大篇的也不會把資料檔與畫面撐大。
@@ -44,11 +46,8 @@ pub(crate) fn list(
             out.push(c);
         }
     }
-    let not = [
-        "HEAD".to_string(),
-        format!("refs/remotes/origin/{main}"),
-        REF_BASE.to_string(),
-    ];
+    // 不扣 `REF_BASE`，理由見 `outbound/diff.rs` 檔頭的範圍。
+    let not = ["HEAD".to_string(), main_ref(main)];
     for sha in diff::commits(control, at, &not)?.into_iter().rev() {
         if !out.iter().any(|c| c.sha == sha) {
             let title = title(control, &sha)?;
@@ -65,7 +64,7 @@ pub(crate) fn list(
     let collected = read_ref(control, REF_COLLECTED)?;
     for c in &mut out {
         c.seen = match &collected {
-            Some(to) if take_in => is_ancestor(control, &c.sha, to)?,
+            Some(to) if take_in => is_ancestor(control, &c.sha, to)? && in_ours(control, &c.sha)?,
             _ => false,
         };
     }
@@ -81,7 +80,7 @@ pub(crate) fn fetch_then_list(
     take_in: bool,
 ) -> Result<Vec<OtherCommit>, Step> {
     if !in_ours(control, at).map_err(Step::Flaky)? {
-        fetch_main(control, main).map_err(Step::Flaky)?;
+        fetch_main(control, main)?;
     }
     list(control, main, at, before, take_in).map_err(Step::Flaky)
 }

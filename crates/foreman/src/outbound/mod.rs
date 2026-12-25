@@ -44,9 +44,10 @@ pub mod gitleaks;
 use crate::engine::program::github::body::SEPARATOR;
 use crate::engine::program::github::{Step, gh_ok};
 use crate::engine::program::workspace::ci;
+use crate::engine::program::workspace::open::{NoMain, fetch_main};
 use crate::github::gh::{Gh, GhOut};
 use crate::workspace::git::Git;
-use crate::workspace::lossy;
+use crate::workspace::{lossy, main_ref};
 use gitleaks::{RawHit, Scan, Secret, Show};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
@@ -460,17 +461,10 @@ pub fn push(spec: Option<&OutboundSpec>, p: &Push) -> Result<Sent, String> {
     let Some(spec) = spec else {
         return Ok(Sent::Error(NO_SPEC.to_string()));
     };
-    let main_ref = format!("refs/remotes/origin/{}", p.main);
-    let out = Git::remote(p.control)
-        .args(["fetch", "-q", "--no-tags", "origin"])
-        .arg(format!("+refs/heads/{}:{main_ref}", p.main))
-        .output()?;
-    if out.code != 0 {
-        return Ok(Sent::Flaky(format!(
-            "git fetch 失敗（結束碼 {}）：{}",
-            out.code,
-            out.stderr.trim()
-        )));
+    match fetch_main(p.control, p.main) {
+        Ok(()) => {}
+        Err(NoMain::Fetch(e)) => return Ok(Sent::Flaky(e)),
+        Err(NoMain::Settle(e)) => return Ok(Sent::Error(e)),
     }
     // 使用者沒看過的 `.github/` 不推：推上去、還沒合併 GitHub 就可能照新的跑。拿掉 tests/github_actions.rs 會紅。
     if let Ci::Own { looked, pushed } = p.ci
@@ -479,7 +473,8 @@ pub fn push(spec: Option<&OutboundSpec>, p: &Push) -> Result<Sent, String> {
     {
         return Ok(Sent::CiUnseen(ci::paths(p.control, p.main)?));
     }
-    let mut not = vec![main_ref, crate::workspace::REF_BASE.to_string()];
+    // 不扣 `REF_BASE`：它本來就在主分支裡，扣了沒有好處，被動過卻會少查。
+    let mut not = vec![main_ref(p.main)];
     not.extend(p.there.map(str::to_string));
     let mut pieces = Vec::new();
     for c in diff::commits(p.control, p.tip, &not)? {
