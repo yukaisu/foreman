@@ -147,9 +147,8 @@ pub fn in_work(work: &Path) -> Vec<Place> {
         .collect()
 }
 
-/// 一次派工的整份清單：預設的、開場算好的 `own`、AI 資料夾裡那幾樣。包住 AI 資料夾的那幾處把它列進 `except`，
-/// 不然 AI 一個檔都寫不了（它就在資料檔旁邊）。`except` 現在就寫死字面與真的位置兩筆，理由見 `files::place_hit`。
-/// AI 的資料夾本身已經是捷徑就不填：那一格什麼都寫不了，會停下讓人看到。讀帳號那份沒有 `work`。
+/// 一次派工的整份清單：預設的、開場算好的 `own`、AI 資料夾裡那幾樣。包住 AI 資料夾的那幾處
+/// 把它放出來（`spare_work`；它就在資料檔旁邊）。讀帳號那份沒有 `work`。
 pub fn for_run(home: &Path, own: &[Place], work: Option<&Path>) -> Vec<Place> {
     let mut all = places::defaults();
     all.extend(own.iter().cloned());
@@ -162,9 +161,18 @@ pub fn for_run(home: &Path, own: &[Place], work: Option<&Path>) -> Vec<Place> {
     }
     let moved: Vec<Place> = all.iter().flat_map(|p| moved_away(home, p)).collect();
     all.extend(moved);
-    let Some(work) = work.map(absolute) else {
+    let Some(work) = work else {
         return all;
     };
+    spare_work(home, &mut all, work);
+    all.extend(in_work(&absolute(work)));
+    all
+}
+
+/// 包住 AI 資料夾 `work` 的那幾處把它列進 `except`，不然 AI 一個檔都寫不了。現在就寫死字面與真的位置兩筆，
+/// 理由見 `files::place_hit`。AI 的資料夾本身已經是捷徑就不填：那一格什麼都寫不了，會停下讓人看到。
+pub fn spare_work(home: &Path, places: &mut [Place], work: &Path) {
+    let work = absolute(work);
     let is_link = std::fs::symlink_metadata(&work).is_ok_and(|m| m.file_type().is_symlink());
     if let Ok(there) = real(&work)
         && !is_link
@@ -177,14 +185,12 @@ pub fn for_run(home: &Path, own: &[Place], work: Option<&Path>) -> Vec<Place> {
             home: home.to_path_buf(),
             places: Vec::new(),
         };
-        for place in &mut all {
+        for place in places {
             if covers(&ctx, place, &spots) {
                 place.except.clone_from(&spots);
             }
         }
     }
-    all.extend(in_work(&work));
-    all
 }
 
 /// 「名字以它開頭」的那幾項裡，本身是捷徑的（例如把 `-repos` 搬到另一顆硬碟、原處留捷徑）：真的位置各補一處。

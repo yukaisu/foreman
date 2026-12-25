@@ -1,6 +1,6 @@
 //! 查專案跑不跑得起來：照 `tables/project-check.toml` 真的走（資料檔、巡查、派工單、`foreman program` 都是真的），
 //! 檢查腳本是推在假遠端主分支上的小 shell 檔。會擋的每一種各查一次：說得出缺什麼、那件工作照樣做完、專案開不了工作。
-//! 另外守：查過才開得了；一份資料夾只查一次；查到一半改登記不算數；到時間整組收掉；別處的設定變了專案狀態不動。
+//! 另外守：查過才開得了；不改程式的工作不管登記了沒、查得怎樣都開得了；`project list <名字>` 說得出缺什麼、什麼開得了；一份資料夾只查一次；查到一半改登記不算數；到時間整組收掉；別處的設定變了專案狀態不動。
 //!
 //! 邊界：只在暫存資料夾裡造的 repo 跑。套件裝不起來是腳本自己印一行錯、不寫回報（不連網路）。
 //! 保護不到：真的套件工具裝不起來時印什麼（合併後在練習專案試一次）；腳本悄悄少跑一塊、又沒列進跳過的。
@@ -29,6 +29,8 @@ const BIN: &str = env!("CARGO_BIN_EXE_foreman");
 const TABLE: &str = include_str!("../../../tables/project-check.toml");
 /// 會碰程式碼的一件：開資料夾就好。
 const WORK: &str = "format = 1\nname = \"work\"\ntitle = \"改一段\"\n\n[[step]]\nid = \"open\"\nkind = \"program\"\naction = \"open-workspace\"\n";
+/// 不改程式的一件：沒有開資料夾那格。
+const TALK: &str = "format = 1\nname = \"talk\"\ntitle = \"討論\"\n\n[[step]]\nid = \"look\"\nkind = \"gate\"\ntitle = \"看一下\"\n";
 const CHECKS: &str = "scripts/check.sh";
 const NAME: &str = "foreman";
 
@@ -113,10 +115,16 @@ impl Rig {
 
     /// 開一件會碰程式碼的工作：收了沒、不收的原因。
     fn work(&self) -> Result<JobId, String> {
-        let (snapshot, _) = foreman_core::snapshot::freeze(WORK, &none).unwrap();
+        self.try_open(WORK, NAME)
+    }
+
+    /// 照這張表替這個專案開一件（專案可以沒登記過）。
+    fn try_open(&self, table: &str, project: &str) -> Result<JobId, String> {
+        let (snapshot, _) = foreman_core::snapshot::freeze(table, &none).unwrap();
         let job = foreman::store::NewJob {
             snapshot,
             given: Default::default(),
+            project: project.to_string(),
             ..store_common::new_job("改一段")
         };
         self.f.h.open_job(job).map_err(|e| match e {
@@ -266,6 +274,28 @@ fn every_reason_to_refuse_is_named_and_blocks_work() {
     r.site.on_main("broke", &[(CHECKS, Some(red.as_bytes()))]);
     failed(r.check());
     assert!(r.work().is_err());
+}
+
+/// 不改程式的工作：沒登記檢查腳本、查了沒過、完全沒登記，三種都開得了。會改程式的前兩種當場退回；
+/// 沒登記的開得成，走到開資料夾那格才停下、講要登記（tests/watch_tick.rs 守那一格）。
+#[test]
+fn work_that_changes_no_code_opens_whatever_the_check_says() {
+    let red = says("", 1, r#"{"format":1,"total":1,"red":["甲"],"skipped":[]}"#);
+    let mut r = rig("talk", Some(&red), &[]);
+    r.register(None, &[]);
+    r.try_open(TALK, NAME).unwrap();
+    let why = r.work().unwrap_err();
+    assert!(
+        why.contains("專案 foreman 沒登記檢查腳本，開不了改程式的工作（討論、量測這類照樣開得了）")
+            && why.contains("foreman project list foreman"),
+        "{why}"
+    );
+    r.register(Some(CHECKS), &[]);
+    failed(r.check());
+    r.try_open(TALK, NAME).unwrap();
+    assert!(r.work().unwrap_err().contains("查過、還不能開工作"));
+    r.try_open(TALK, "不分專案").unwrap();
+    r.try_open(WORK, "不分專案").unwrap();
 }
 
 /// 登記的五欄有一欄變了就要重查；一字不變再登記一次，查過的留著。
@@ -848,6 +878,80 @@ fn from_the_command_line_register_fail_fix_and_check_again() {
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("專案 nope 還沒登記"), "{text}");
     assert!(Path::new(user).join(CHECKS).exists());
+}
+
+/// `project list <名字>` 每種狀態各印什麼：沒檢查腳本的看得到缺它、不叫人去查（照做一定不過）；
+/// 查了沒過的多一行「什麼照樣開得了」；還沒查、查過可以的沒有那一行。
+#[test]
+fn list_of_one_project_says_what_is_missing_and_what_still_opens() {
+    let s = site("check-list");
+    std::fs::create_dir_all(s.user.join("scripts")).unwrap();
+    std::fs::write(s.user.join(CHECKS), GOOD).unwrap();
+    let cli = Cli {
+        db: s.dir.join("f.db"),
+        home: s.dir.clone(),
+    };
+    let (user, db) = (s.user.to_str().unwrap(), cli.db.to_str().unwrap());
+    let run = |args: &[&str]| {
+        let (code, text) = cli.run(args);
+        assert_eq!(code, 0, "{args:?}：{text}");
+        text
+    };
+    let set = |more: &[&str]| {
+        let base = [
+            "project", "set", "demo", "--path", user, "--branch", "main", "--local",
+        ];
+        run(&[&base, more].concat());
+    };
+    let shown = || run(&["project", "list", "demo"]);
+    let still = "　擋的只有改程式的工作；討論、量測這類照樣開得了";
+    let missing = "demo　沒登記檢查腳本，還不能開改程式的工作；討論、量測這類照樣開得了\n";
+
+    set(&[]);
+    let again = format!(
+        "補好後再登記：foreman project set demo --path {user} --branch main --local --db {db} --checks <腳本>\n"
+    );
+    assert_eq!(shown(), format!("{missing}{again}"));
+    let all = run(&["project", "list"]);
+    assert!(all.ends_with("；還不能開改程式的工作\n"), "{all}");
+    // 明講要查的照開；查的時候看得到正在查。
+    run(&["project", "check", "demo"]);
+    let text = shown();
+    assert!(
+        text.starts_with(missing) && text.contains("正在查：工作 1"),
+        "{text}"
+    );
+
+    set(&["--checks", CHECKS]);
+    let sql = |sql: &str| {
+        let conn = rusqlite::Connection::open(&cli.db).unwrap();
+        conn.execute(sql, []).unwrap();
+    };
+    sql(
+        r#"UPDATE jobs SET state = json_set(state, '$.status', json('{"kind":"done"}')), version = version + 1"#,
+    );
+    let text = shown();
+    assert_eq!(
+        text,
+        format!(
+            "demo　還沒查過跑不跑得起來，還不能開工作\n要查：foreman project check demo --db {db}\n"
+        )
+    );
+    sql(
+        r#"UPDATE projects SET check_state = 'failed', check_at = 1, check_found = '{"missing":["甲"]}'"#,
+    );
+    let text = shown();
+    assert!(
+        text.contains("查過，還不能開工作，缺 1 樣") && text.contains("補好後重查："),
+        "{text}"
+    );
+    assert_eq!(text.lines().last(), Some(still), "{text}");
+    store_common::mark_checked(&cli.db, "demo");
+    let text = shown();
+    assert!(
+        text.starts_with("demo　可以開工作（") && !text.contains("照樣開得了"),
+        "{text}"
+    );
 }
 
 /// 印出來給人照抄的指令：名字有空白、只用本機的專案，照抄都跑得動、帶著同一份資料檔、登記不走樣。

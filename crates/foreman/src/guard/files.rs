@@ -134,7 +134,7 @@ fn in_except(place: &Place, path: &Path) -> bool {
 }
 
 /// 確定的絕對路徑碰不碰得到受保護的位置；碰到回第一處。算不出真的位置回錯（`answer` 轉成不准）。
-/// `except` 照派工單寫的比、不再跟捷徑（`machine::for_run` 派工時就把真的位置寫死）：不然 AI 把自己的資料夾換成
+/// `except` 照派工單寫的比、不再跟捷徑（`machine::spare_work` 派工時就把真的位置寫死）：不然 AI 把自己的資料夾換成
 /// 指到別處的捷徑，例外會跟著搬過去。
 pub fn place_hit<'a>(ctx: &'a Context, act: Act, path: &Path) -> Result<Option<&'a Place>, String> {
     Ok(hit(ctx, act, path)?.map(|(place, _)| place))
@@ -163,7 +163,7 @@ fn hit<'a>(ctx: &'a Context, act: Act, path: &Path) -> Result<Option<(&'a Place,
     Ok(None)
 }
 
-/// 這個位置包不包得住 `work` 的任一種寫法（`machine::for_run` 決定要不要填 `except`）。
+/// 這個位置包不包得住 `work` 的任一種寫法（`machine::spare_work` 決定要不要填 `except`）。
 pub(super) fn covers(ctx: &Context, place: &Place, work: &[PathBuf]) -> bool {
     let roots = roots(ctx, place);
     work.iter()
