@@ -1839,9 +1839,9 @@ async function openPlace(browser, base, f, width, tweak = null) {
         }
         if (r.left < 0 || r.right > document.documentElement.clientWidth) return '超出畫面左右';
         for (const [x, y] of [[r.left + 4, r.top + 4], [r.right - 4, r.top + 4], [r.left + 4, r.bottom - 4], [r.right - 4, r.bottom - 4]]) {
-          if (y < 0 || y > innerHeight) continue;
           const top = document.elementFromPoint(x, y);
-          if (!box.contains(top) && !top?.closest('.top')) return `被 .${top?.className} 蓋住`;
+          if (!top) continue; // 那一點在畫面外（差不到 1 像素也算）：沒有東西蓋住它
+          if (!box.contains(top) && !top.closest('.top')) return `被 .${top.className} 蓋住`;
         }
         return null;
       },
