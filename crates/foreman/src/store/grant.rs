@@ -664,11 +664,43 @@ pub fn through_stop(
     let Some((others, latest)) = mergeable(conn, job)? else {
         return Ok(None);
     };
-    let clean = serde_json::from_str::<Vec<serde_json::Value>>(&others).is_ok_and(|l| l.is_empty());
+    let clean = no_others(&others);
     // 排最前面：先講別的，你會照那句去看，按下去合到的卻是舊版。有別人的提交時走到最後回 `Others`。
     if clean && !latest {
         return Ok(Some(ThroughStop::NotLatest));
     }
+    stop_in_job(conn, job, table, state, clean)
+}
+
+/// 停在合併那格時按〔送回去修〕、檢查又過了，〔做到好〕會不會自己合進去。沒有要先給你看的原因就會。
+/// PR 可不可合、是不是最新那一版不看：退回去的那格會重新確認。所以被倒回舊版的也回「會」，寧可多提醒一次。
+pub fn through_merges_after_checks(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+    state: &Job,
+) -> Result<bool, StoreError> {
+    let others: Option<String> = conn
+        .query_row("SELECT others FROM prs WHERE job_id = ?1", [job], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let clean = others.is_none_or(|o| no_others(&o));
+    Ok(stop_in_job(conn, job, table, state, clean)?.is_none())
+}
+
+fn no_others(raw: &str) -> bool {
+    serde_json::from_str::<Vec<serde_json::Value>>(raw).is_ok_and(|l| l.is_empty())
+}
+
+/// 跟 PR 現在是哪一版無關的那幾種停下（`through_stop` 說的順序）。`clean`：PR 裡沒有別人推的提交。
+fn stop_in_job(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+    state: &Job,
+    clean: bool,
+) -> Result<Option<ThroughStop>, StoreError> {
     let CodeReview { reviews, fresh, .. } = code_reviewed(conn, job, table)?;
     if !fresh {
         return Ok(Some(ThroughStop::NotReviewed));

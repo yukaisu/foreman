@@ -316,6 +316,13 @@ impl<'a> Snap<'a> {
         super::through_stop(&self.reader.conn, r.row.id, table, &r.row.job)
     }
 
+    /// 停在合併那格按〔送回去修〕之後會不會自己合（`store::through_merges_after_checks`）；步驟表讀不出來是 `None`。
+    pub fn through_merges_after_checks(&self, r: &Readable) -> Result<Option<bool>, StoreError> {
+        (r.table.as_ref())
+            .map(|t| super::through_merges_after_checks(&self.reader.conn, r.row.id, t, &r.row.job))
+            .transpose()
+    }
+
     /// 一件工作每種能給人看的文字最後一份。
     pub fn texts(&self, id: JobId) -> Result<Vec<TextRow>, StoreError> {
         Ok(self
@@ -344,9 +351,11 @@ impl<'a> Snap<'a> {
             .transpose()
     }
 
-    /// AI 說刪掉的測試（測試名, 理由），照說的先後。
-    pub fn deleted_tests(&self, id: JobId) -> Result<Vec<(String, String)>, StoreError> {
-        self.reader.deleted_tests(id)
+    /// 寫程式的 AI 說刪掉的測試（測試名, 理由），照說的先後。別的格子填的不給：那一塊寫的是「寫程式的 AI 說的」，
+    /// 而且它們的改動不留。步驟表讀不出來時分不出是誰說的，全給。
+    pub fn deleted_tests(&self, r: &Readable) -> Result<Vec<(String, String)>, StoreError> {
+        let coders = r.table.as_ref().map(super::apply::grant::changes_code);
+        self.reader.deleted_tests(r.row.id, coders.as_deref())
     }
 
     /// 一件工作的整段對話（你說的與 AI 說的），照寫入先後。

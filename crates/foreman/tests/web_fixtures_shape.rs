@@ -712,6 +712,7 @@ const NESTED: &[(&str, T)] = &[
                 "stopped",
                 Opt(&Obj(&[("why", Code("through.why")), ("raw", Opt(&Str))])),
             ),
+            ("merges_itself", Opt(&Bool)),
         ]),
     ),
     ("job.words", Arr(&Obj(&[("at", Time), ("text", Str)]))),

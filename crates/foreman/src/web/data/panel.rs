@@ -48,7 +48,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
     let on_screen = r.row.job.facts.get(UI_CHANGED) == Some(&Fact::Bool(true));
     let shots = extra.shots.as_ref().filter(|_| on_screen).map(pictures);
     let panel = json!({
-        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), s.deleted_tests(id)?),
+        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), s.deleted_tests(&r)?),
         "direction": text("direction"),
         "plan": text("plan"),
         "review": review.map(|v| json!({
@@ -86,7 +86,7 @@ fn facts(f: &MergeFacts) -> Value {
     let last = |passed| if passed { "passed" } else { "failed" };
     json!({
         "changed_lines": f.changed_lines,
-        "review": f.review.map(|r| json!({"times": r.times, "last": r.last.map(last), "stale": r.stale})),
+        "review": f.review.map(|r| json!({"times": r.times, "last": r.last.map(last), "stale": r.stale, "latest": r.latest})),
         "returned": returned,
         "defaulted": defaulted,
     })

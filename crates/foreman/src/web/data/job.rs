@@ -119,7 +119,7 @@ pub fn one(
     heads: &BTreeMap<JobId, Head>,
     now: Millis,
     blocked: Option<&Blocked>,
-    stop: Option<&ThroughStop>,
+    (stop, after): (Option<&ThroughStop>, Option<bool>),
 ) -> Value {
     let s = Stored::new(read);
     let live = match read {
@@ -187,7 +187,7 @@ pub fn one(
             "children_merge": null,
         },
         // 〔做到好〕：開著從幾點起、停在合併是為什麼；沒開、合掉了是 null。
-        "through": through(&seen(read, side, now), stop),
+        "through": through(&seen(read, side, now), stop, after),
         // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
             .map(|w| json!({"at": w.at, "text": w.text})).collect::<Vec<_>>(),
@@ -212,7 +212,8 @@ pub fn one(
 
 /// 〔做到好〕那一欄（格式說明「`through`」）。結束了、PR 已經合掉的是 null：剩下的只是收尾。
 /// `stop` 是停在合併時查到的原因（`Snap::through_stop`）；沒查出來的寫 `other`，不留空讓人以為還在走。
-fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
+/// `after` 是停在合併那格時，按〔送回去修〕、檢查過了會不會自己合（`Snap::through_merges_after_checks`）。
+fn through(s: &Seen, stop: Option<&ThroughStop>, after: Option<bool>) -> Value {
     let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
     let Some(on) = s.through().filter(|_| !s.finished() && !merged) else {
         return Value::Null;
@@ -232,7 +233,7 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
     };
     let raw = raw.filter(|r| !r.is_empty());
     let stopped = (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw}));
-    json!({"at": on.at, "stopped": stopped})
+    json!({"at": on.at, "stopped": stopped, "merges_itself": after})
 }
 
 fn named(id: JobId, heads: &BTreeMap<JobId, Head>) -> Option<Value> {
@@ -573,7 +574,7 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
 }
 
 /// 停在合併那格：PR 裡又有別人推的提交時，畫面照它換按鈕主次與說明（格式說明 `failed` 那列）。
-fn at_merge(r: &Readable) -> bool {
+pub fn at_merge(r: &Readable) -> bool {
     let Status::WaitingYou { step, .. } = &r.row.job.status else {
         return false;
     };

@@ -890,7 +890,7 @@ impl Reader {
                 })
             })?
             .collect::<Result<_, _>>()?;
-        let deleted = self.deleted_tests(job)?;
+        let deleted = self.deleted_tests(job, None)?;
         let ai_text = self
             .conn
             .query_row(
@@ -908,16 +908,25 @@ impl Reader {
     }
 
     /// 每一次 AI 說刪掉的測試（測試名, 理由），照執行編號；同一個測試說過幾次就有幾筆。
-    /// 有黑話、還沒查用詞的也給：藏起來畫面會變成「它沒有說刪了哪個」。
-    pub fn deleted_tests(&self, job: JobId) -> Result<Vec<(String, String)>, StoreError> {
+    /// 有黑話、還沒查用詞的也給：藏起來畫面會變成「它沒有說刪了哪個」。`steps`：只要這幾格交的；沒給是每一格。
+    pub fn deleted_tests(
+        &self,
+        job: JobId,
+        steps: Option<&[usize]>,
+    ) -> Result<Vec<(String, String)>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT value FROM lines WHERE job_id = ?1 AND name = 'deleted_tests' ORDER BY run",
+            "SELECT l.value, r.step FROM lines l LEFT JOIN runs r ON r.job_id = l.job_id AND r.run = l.run \
+             WHERE l.job_id = ?1 AND l.name = 'deleted_tests' ORDER BY l.run",
         )?;
-        let rows: Vec<String> = stmt
-            .query_map([job], |r| r.get(0))?
+        let rows: Vec<(String, Option<i64>)> = stmt
+            .query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
+        let wanted = |step: Option<i64>| {
+            let step = step.and_then(|s| usize::try_from(s).ok());
+            steps.is_none_or(|list| step.is_some_and(|s| list.contains(&s)))
+        };
         let mut deleted = Vec::new();
-        for text in rows {
+        for (text, _) in rows.into_iter().filter(|(_, step)| wanted(*step)) {
             let items: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
             for it in items {
                 let get = |k: &str| {

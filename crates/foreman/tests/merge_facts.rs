@@ -161,7 +161,7 @@ fn both_formal_tables_have_every_measured_line_and_none_is_written_by_ai() {
         walk_to(&mut f, job, "approve-merge");
         let p = panel(&f, job);
         let want = json!({
-            "changed_lines": 61, "review": {"times": 2, "last": "passed", "stale": false},
+            "changed_lines": 61, "review": {"times": 2, "last": "passed", "stale": false, "latest": false},
             "returned": [{"by": "審程式", "n": 1}], "defaulted": [],
         });
         assert_eq!(p["facts"], want, "{file}");
@@ -193,7 +193,7 @@ fn the_plan_review_is_named_and_never_stands_in_for_the_code_review() {
             p["summary"]["review_note"],
             "plan-review第 1 次寫的review_note"
         );
-        let none = json!({"times": 0, "last": null, "stale": false});
+        let none = json!({"times": 0, "last": null, "stale": false, "latest": false});
         assert_eq!(p["facts"]["review"], none);
     };
     of_plan(&panel(&f, job));
@@ -220,7 +220,7 @@ fn a_skipped_code_review_shows_no_review_at_all() {
     let p = panel(&f, job);
     assert_eq!(p["review"], Value::Null, "拿審計畫那份頂了");
     assert_eq!(p["summary"]["review_note"], Value::Null);
-    let none = json!({"times": 0, "last": null, "stale": false});
+    let none = json!({"times": 0, "last": null, "stale": false, "latest": false});
     assert_eq!(p["facts"]["review"], none);
 }
 
@@ -233,10 +233,10 @@ fn changed_after_the_last_review_is_told_and_returns_are_counted_by_whom() {
     approve(&f, job);
     until_running(&mut f, job, "implement", 2);
     let review = |f: &Flow| panel(f, job)["facts"]["review"].clone();
-    let refused = json!({"times": 1, "last": "failed", "stale": false});
+    let refused = json!({"times": 1, "last": "failed", "stale": false, "latest": false});
     assert_eq!(review(&f), refused, "還沒改完");
     until_running(&mut f, job, "code-review", 2);
-    let changed = json!({"times": 1, "last": "failed", "stale": true});
+    let changed = json!({"times": 1, "last": "failed", "stale": true, "latest": false});
     assert_eq!(review(&f), changed);
     f.until_gate(job, "approve-merge");
     let run = f.row(job).job.status.run().unwrap();
@@ -245,7 +245,7 @@ fn changed_after_the_last_review_is_told_and_returns_are_counted_by_whom() {
     send(&f.h, job, Event::Reject { run, note }, Actor::Web { seen }).unwrap();
     until_running(&mut f, job, "code-review", 4);
     let p = panel(&f, job);
-    let changed = json!({"times": 3, "last": "passed", "stale": true});
+    let changed = json!({"times": 3, "last": "passed", "stale": true, "latest": false});
     assert_eq!(p["facts"]["review"], changed, "過了之後又改過，也要再審");
     let returned = json!([{"by": "審程式", "n": 2}, {"by": "you", "n": 1}]);
     assert_eq!(p["facts"]["returned"], returned);
@@ -260,7 +260,7 @@ fn stopped_on_a_refusal_then_retry_counts_as_a_return() {
     approve(&f, job);
     f.stopped_because(job);
     let p = panel(&f, job);
-    let six = json!({"times": 6, "last": "failed", "stale": false});
+    let six = json!({"times": 6, "last": "failed", "stale": false, "latest": false});
     assert_eq!(p["facts"]["review"], six);
     assert_eq!(p["review"]["of"], "code", "不過的那份也看得到");
     let five = json!([{"by": "審程式", "n": 5}]);
@@ -455,6 +455,23 @@ fn a_deleted_test_keeps_only_what_was_said_last() {
     walk_to(&mut f, job, "approve-merge");
     let want = json!([{"test": "old_total", "why": "第 2 次的理由"}]);
     assert_eq!(panel(&f, job)["summary"]["deleted"], want);
+}
+
+/// 審程式的 AI 也在表格填了刪掉的測試：不是寫程式的 AI 說的，不放進那一塊。
+#[test]
+fn a_deleted_test_named_by_the_reviewer_is_not_the_coders_word() {
+    let mut f = flow("facts-deleted-by", |o| {
+        let mut a = ai(&[])(o);
+        if o.step_name == "code-review" {
+            a.form["deleted_tests"] = json!([{"test": "old_total", "why": "它刪了沒說"}]);
+        }
+        a
+    });
+    let job = open(&f, &formal("small-fix.toml"), 61);
+    walk_to(&mut f, job, "start-ok");
+    approve(&f, job);
+    f.until_gate(job, "approve-merge");
+    assert_eq!(panel(&f, job)["summary"]["deleted"], json!([]));
 }
 
 /// 換版把審程式那格改名：認不出是哪一格交的就不給，不標錯。

@@ -278,7 +278,7 @@ impl Rig {
     fn measured(&self, job: JobId, lines: i64) {
         let p = self.panel(job);
         let want = json!({
-            "changed_lines": lines, "review": {"times": 1, "last": "passed", "stale": false},
+            "changed_lines": lines, "review": {"times": 1, "last": "passed", "stale": false, "latest": true},
             "returned": [], "defaulted": [],
         });
         assert_eq!(p["facts"], want);

@@ -86,7 +86,7 @@ function checkPanel(p, where) {
     keysAre(f, ['changed_lines', 'review', 'returned', 'defaulted'], `${where}.facts`);
     assert.ok(f.changed_lines === null || isInt(f.changed_lines), `${where} facts.changed_lines`);
     if (f.review) {
-      keysAre(f.review, ['times', 'last', 'stale'], `${where}.facts.review`);
+      keysAre(f.review, ['times', 'last', 'stale', 'latest'], `${where}.facts.review`);
       assert.ok(isInt(f.review.times) && typeof f.review.stale === 'boolean', `${where} facts.review 的型別`);
       assert.equal(f.review.last === null, f.review.times === 0, `${where}：一次都沒審過才沒有最後結果`);
       assert.ok([null, 'passed', 'failed'].includes(f.review.last), `${where} facts.review.last`);
@@ -393,10 +393,10 @@ test('停在合併那格的〔送回去修〕：平常說會停在合併那張�
   const [note, hold] = sendBackFromMerge('第 9 格 wait-ci');
   assert.match(note, /先退回「第 9 格 wait-ci」，跑完停在合併那張卡/);
   assert.equal(hold, '先記一句要改什麼，下一張卡才交給 AI');
-  const by = (why) => sendBackFromMerge('第 9 格 wait-ci', { through: { stopped: { why } } });
-  assert.match(by('other')[0], /檢查過了照〔做到好〕自己合，不會先交給 AI；要 AI 改就先在〔對話〕送出，再按這顆/);
-  assert.doesNotMatch(by('other')[1], /下一張卡/);
-  assert.deepEqual(by('criteria_changed'), [note, hold], '查到要先給你看的原因時，檢查過了還是會停');
+  const by = (merges_itself) => sendBackFromMerge('第 9 格 wait-ci', { through: { stopped: null, merges_itself } });
+  assert.match(by(true)[0], /檢查過了照〔做到好〕自己合，不會先交給 AI；要 AI 改就先在〔對話〕送出，再按這顆/);
+  assert.doesNotMatch(by(true)[1], /下一張卡/);
+  assert.deepEqual(by(false), [note, hold], '有要先給你看的原因時，檢查過了還是會停');
 });
 
 test('有話還沒人照做、PR 又有別人推的提交：送回去修那句提醒 AI 改不到別人推的', () => {

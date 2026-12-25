@@ -713,10 +713,10 @@ function prefill(job, key) {
 }
 
 // 停在合併那格的失敗卡：送回去修不會馬上叫 AI 動（退回的那格通常是等檢查），講清楚下一步在哪按。回 [那顆旁邊的說明, 輸入框的提示]。
-// 開著〔做到好〕、又沒有查到要先給你看的原因時，檢查過了就自己合進去，不會再停下，所以要換一句。
+// 開著〔做到好〕、又沒有要先給你看的原因時（後端算好的 `through.merges_itself`），檢查過了就自己合進去，不會再停下，所以要換一句。
 export function sendBackFromMerge(to, job = null) {
   const back = `〔送回去修〕：先退回${to ? `「${to}」` : '前面那格'}`;
-  if (job?.through?.stopped?.why === 'other') return [`${back}，檢查過了照〔做到好〕自己合，不會先交給 AI；要 AI 改就先在〔對話〕送出，再按這顆。`, '記一句就好，不會先交給 AI；要 AI 改就先在〔對話〕送出'];
+  if (job?.through?.merges_itself === true) return [`${back}，檢查過了照〔做到好〕自己合，不會先交給 AI；要 AI 改就先在〔對話〕送出，再按這顆。`, '記一句就好，不會先交給 AI；要 AI 改就先在〔對話〕送出'];
   return [`${back}，跑完停在合併那張卡，要在那裡按〔退回去修〕才交給 AI。`, '先記一句要改什麼，下一張卡才交給 AI'];
 }
 

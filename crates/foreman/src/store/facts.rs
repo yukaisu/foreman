@@ -40,6 +40,8 @@ pub struct Reviewed {
     pub last: Option<bool>,
     /// 最後一次改完之後還沒有審過（最後一次改晚於最後一次交回，過不過都算）；一次都沒審過是假的，看 `times`。
     pub stale: bool,
+    /// 等檢查那格確認過：PR 上的就是控制程式最後做出來的那一版。沒確認過、被倒回舊版、程式剛把主分支併進來都是假的。
+    pub latest: bool,
 }
 
 /// 誰退回寫程式那格的。
@@ -47,7 +49,7 @@ pub struct Reviewed {
 pub enum ReturnedBy {
     /// 你在關卡退回、或按〔送回去修〕。
     You,
-    /// 停下之後你按〔重試〕，從寫程式那格重來。
+    /// 停下之後你按〔重試〕或在〔對話〕送一句，從寫程式那格重來（歷史裡是同一種）。
     Retry,
     /// 程式照表退的：哪一格（步驟表裡給人看的名字）。
     Step(String),
@@ -102,6 +104,7 @@ impl Reader {
                 times: r.times,
                 last: r.last,
                 stale: r.stale,
+                latest: self.pr_latest(row)?,
             })
         };
         Ok(MergeFacts {
@@ -113,6 +116,11 @@ impl Reader {
             returned: walked.returned.clone(),
             defaulted: self.defaulted(row)?,
         })
+    }
+
+    fn pr_latest(&self, row: &JobRow) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM prs WHERE job_id = ?1 AND latest = 1)";
+        Ok(self.conn.query_row(sql, [row.id], |r| r.get(0))?)
     }
 
     fn defaulted(&self, row: &JobRow) -> Result<Vec<(String, String)>, StoreError> {

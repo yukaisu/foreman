@@ -1222,3 +1222,68 @@ fn sending_back_takes_the_merge_tick_away_even_when_nothing_changed() {
     w.event(id, Event::Reject { run, note: note() }, web(&w, id));
     assert_eq!(given(&w, id, "merge"), Some(true));
 }
+
+/// 做到好開著、合併那格出錯停下：首頁資料說得出按〔送回去修〕、檢查過了會不會自己合，而且真的按下去就是那樣。
+/// 這種卡的 `stopped` 是空的，畫面只能靠這一欄；說成「會再停」的話，他等的下一張卡是已經合掉。
+#[test]
+fn the_card_tells_whether_sending_back_from_the_merge_step_merges_by_itself() {
+    let mut w = World::empty("through_after_checks");
+    let guarded = How {
+        guarded: "ci.yml",
+        ..FINE
+    };
+    let others = How { others: 1, ..FINE };
+    let rolled_back = How {
+        latest: false,
+        ..FINE
+    };
+    // （退回前、退回後那次檢查交的, 說會自己合, 真的自己合了）。倒回舊版的說不準，寧可說會。
+    for (key, before, after, says, merges) in [
+        ("順利", &FINE, &FINE, true, true),
+        ("檢查設定", &guarded, &guarded, false, false),
+        ("別人的提交", &others, &others, false, false),
+        ("這次補上最新", &rolled_back, &FINE, true, true),
+        ("還是舊版", &rolled_back, &rolled_back, true, false),
+    ] {
+        let id = begin(&mut w, key, FULL, true, "land", before);
+        let told = |w: &World| {
+            let home = foreman::web::data::home(&w.reader, store_common::NOW).unwrap();
+            let jobs = home["jobs"].as_array().unwrap();
+            let job = jobs.iter().find(|j| j["id"] == id).unwrap();
+            job["through"].clone()
+        };
+        if !is_running(&w, id) {
+            assert!(told(&w)["merges_itself"].is_null(), "{key}：停在合併那關");
+            press_merge(&w, id);
+        }
+        let (run, reason) = (w.run(id), "GitHub 連不上".to_string());
+        w.event(id, Event::Broken { run, reason }, Actor::Program);
+        let through = told(&w);
+        assert!(through["stopped"].is_null(), "{key}：{through}");
+        assert_eq!(through["merges_itself"], says, "{key}");
+        let (run, note) = (w.run(id), "再看一次".to_string());
+        let seen = now(&w, id).row.version;
+        w.event(id, Event::SendBack { run, note }, Actor::Web { seen });
+        go(&w, id, "land", after);
+        assert_eq!(is_running(&w, id), merges, "{key}");
+    }
+}
+
+/// 沒開做到好、PR 被倒回舊版：面板說得出沒確認過是最新那一版，卡上才不會寫「之後程式沒有再改」。
+#[test]
+fn the_panel_tells_when_the_pr_is_not_the_latest_version() {
+    let mut w = World::empty("facts_latest");
+    for latest in [true, false] {
+        let how = How { latest, ..FINE };
+        let key = if latest { "最新" } else { "舊版" };
+        let id = begin(&mut w, key, FULL, false, "land", &how);
+        while step(&w, id) != "merge" {
+            w.approve(id);
+            go(&w, id, "land", &how);
+        }
+        let ask = foreman::web::source::Ask::Job(id);
+        let got = foreman::web::data::panel(&w.reader, ask, store_common::NOW);
+        let panel = got.unwrap_or_else(|_| panic!("面板讀不出來"));
+        assert_eq!(panel["panel"]["facts"]["review"]["latest"], latest, "{key}");
+    }
+}

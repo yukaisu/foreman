@@ -142,7 +142,7 @@
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
 | `pr` | PR：`{number, state, url, others: [{sha, title}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（沒經過程式審查，舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上寫「有 N 個沒審過」，`local_only` 是真代表這一版的檢查 GitHub 沒跑完、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
-| `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
+| `through` | 〔做到好〕：開著是 `{at, stopped, merges_itself}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
 | `words` | 你在〔對話〕說過、還沒有 AI 照做的話 `[{at, text}]`，舊的在前：只有按了就會合進去的卡才有（停在合併那關；停在合併那格、〔合併〕或〔重試〕會直接接著合），PR 已經合掉的、其他時候是空陣列。按鈕 B24、B21 的 `check.said` 指的就是這份的最後一句；不要拿面板的 `chat` 算，兩份抓的時間不同 | 陣列 | 否 | 不會 | 有 |
 | `held` | 選了、還在等 10 秒才真的送出的：`[{id, button, action, question, input, until}]`，見下面「`held`」；沒有就是空陣列 | 陣列 | 否 | 不會 | 有 |
 | `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 有欄位可讀，AI 開始交時就出現 |
@@ -242,7 +242,7 @@
 | `kind` | `detail` |
 |---|---|
 | `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
-| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、`pr.others` 不是空的、又沒給 B24 時，畫面把〔放行重跑〕（B21）當主要按鈕，兩顆的說明改成「AI 改不到別人推的」「從頭再查一次」；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫 |
+| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、`pr.others` 不是空的、又沒給 B24 時，畫面把〔放行重跑〕（B21）當主要按鈕，兩顆的說明改成「AI 改不到別人推的」「從頭再查一次」；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫 |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
 | `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
 | `child_cancelled` | `{count}`：幾件子工作被取消 |
@@ -266,7 +266,7 @@
 
 ### `through`
 
-〔做到好〕（B83）開著時是 `{at, stopped}`：`at` 是你按下去的時間；`stopped` 平常是 null，停在合併那關、或停在合併那格只差你按〔合併〕時是 `{why, raw}`，畫面照它寫為什麼沒自己合。停在別的地方等你時（方向、AI 問問題、出錯）`stopped` 是 null，處理完那張卡就接著走。
+〔做到好〕（B83）開著時是 `{at, stopped, merges_itself}`：`at` 是你按下去的時間；`stopped` 平常是 null，停在合併那關、或停在合併那格只差你按〔合併〕時是 `{why, raw}`，畫面照它寫為什麼沒自己合。停在別的地方等你時（方向、AI 問問題、出錯）`stopped` 是 null，處理完那張卡就接著走。`merges_itself` 只在停在合併那格時有值：按〔送回去修〕、檢查又過了，會不會自己合進去不再停（真假；其他時候是 null）。出錯停在合併那格的 `stopped` 是 null，所以卡上那句說明要看它。
 
 `why` 是第一個中的原因：`not_latest` PR 上的不是控制程式最後做出來的那一版，`not_reviewed` 最後一次改完還沒審過，`criteria_changed` 審過之後你改了完成條件，`old_table` 舊的步驟表、判斷不了，`guarded` 改到自動檢查的設定或檢查腳本，`look_first` 審的 AI 說要先給你看，`ui_not_seen` 改到畫面、開工前說不用畫示意圖，所以你還沒看過，`others` PR 裡有不是控制程式推的提交，`words_waiting` 你在〔對話〕說的話還沒有 AI 讀到（排最後；那幾句畫面列在這格上面，這裡不再重複），`other` 查不出是哪一種。`raw` 只有 `guarded`（哪個檔）與 `look_first`（審的 AI 那句）有，沒寫到的與其他種是 null。
 
@@ -817,7 +817,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `direction` | 物件或 null | 方向全文 `{text, sha}`：AI 動手前寫的整份方向，〔方向對…〕〔開始〕（B57）與〔改方向〕（B58）核對的就是這一份的 `sha`；還沒寫、或舊工作沒有是 null |
 | `plan` | 物件或 null | 計畫全文 `{text, sha}`：`text` 原文、`sha` 那一版的指紋 |
 | `review` | 物件或 null | 審查全文 `{of, text, sha}`：`of` 審的是哪一種：`plan` 審計畫、`code` 審程式。走過審程式之後只給審程式那份；審程式那格跳過、或認不出是哪一格交的是 null，不拿審計畫那份頂 |
-| `facts` | 物件或 null | 合併卡「控制程式量到的」那一塊 `{changed_lines, review, returned, defaulted}`，裡面沒有 AI 寫的句子（`defaulted` 的題目原文除外）；步驟表或歷史讀不出來是 null。`changed_lines` 改了幾行（整數或 null＝還沒算過）；`review` 審程式審到哪 `{times, last, stale}`，步驟表沒有會改程式的格子是 null：`times` 交回過或不過幾次，`last` 最後一次是 `passed` 過、`failed` 不過或 null 還沒審過，`stale` 真假＝最後一次改完之後還沒審過；`returned` 退回寫程式那格幾次 `[{by, n}]`，照第一次出現的先後，`by` 是 `you` 你退回的、`retry` 停下後你按重試、其他是哪一步退的（步驟表裡的名字）；`defaulted` 你沒回、照預設做的題 `[{q, a}]`，`a` 是選的那個選項的字 |
+| `facts` | 物件或 null | 合併卡「控制程式量到的」那一塊 `{changed_lines, review, returned, defaulted}`，裡面沒有 AI 寫的句子（`defaulted` 的題目原文除外）；步驟表或歷史讀不出來是 null。`changed_lines` 改了幾行（整數或 null＝還沒算過）；`review` 審程式審到哪 `{times, last, stale, latest}`，步驟表沒有會改程式的格子是 null：`times` 交回過或不過幾次，`last` 最後一次是 `passed` 過、`failed` 不過或 null 還沒審過，`stale` 真假＝最後一次改完之後還沒審過，`latest` 真假＝等檢查那格確認過 PR 上的就是控制程式最後做出來的那一版（不是真時畫面不寫「之後程式沒有再改」）；`returned` 退回寫程式那格幾次 `[{by, n}]`，照第一次出現的先後，`by` 是 `you` 你退回的、`retry` 停下後你按重試或在〔對話〕送一句讓它重做、其他是哪一步退的（步驟表裡的名字）；`defaulted` 你沒回、照預設做的題 `[{q, a}]`，`a` 是選的那個選項的字 |
 | `mockup` | 物件或 null | 示意圖 `{n, images}`：`n` 第幾版，`images` 每張 `{name, url, w, h}`（`url` 見下面「圖的網址」） |
 | `shots` | 物件或 null | 改完的畫面，形狀跟 `mockup` 一樣。檔名有 `phone`（不分大小寫）的是手機寬度，其他是桌機寬度，兩種都有。最新那一版程式沒改到畫面、或還沒拍過是 null |
 | `outputs` | 物件或 null | 產出資料夾 `{dir, files}`：`dir` 資料夾路徑原文，`files` 每個檔 `{name, kind, size, rows, modified_at}`；`kind` 是 `text`、`table`、`image`、`other`，`size` 位元組數，`rows` 表格有幾列資料（不算第一列表頭；不是表格、或檔太大沒數是 null），`modified_at` 時間 |
