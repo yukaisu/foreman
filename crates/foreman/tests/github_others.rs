@@ -869,6 +869,39 @@ fn taking_in_a_conflict_waits_for_github_to_catch_up() {
     );
 }
 
+/// 自己併好主分支、還沒推就被砍，主分支又動成衝突：那個是自己併的、丟得掉，照舊交給 AI 解，不說成 PR 被退回舊版。
+#[test]
+fn taking_in_a_conflict_still_works_after_our_own_unpushed_merge() {
+    let (s, pr) = opened("oth-own-merge");
+    s.on_main("one", &[("one.txt", Some(b"1\n"))]);
+    let cut = act_with(&taking_order(&s, "merge", &pr, true), &mut |m| match m {
+        "merge:advanced" => Err("砍".into()),
+        _ => Ok(()),
+    });
+    assert!(cut.is_err(), "{cut:?}");
+    let ours = sh_git(&s.control(1), &["rev-parse", "HEAD"]);
+    assert_ne!(ours.trim(), pr.head, "自己併的還沒推");
+    s.on_main("two", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let end = taking(&s, "wait-ci", &pr, true);
+    assert!(matches!(end, ProgramOutcome::Conflict { .. }), "{end:?}");
+}
+
+/// 每個提交都列得完、加起來超過 20 個檔：一樣說還有沒列出的。
+#[test]
+fn taking_in_two_commits_that_add_up_says_the_list_is_cut() {
+    let (s, pr) = opened("oth-add-up");
+    let tmp = s.other_clone(BRANCH, "add-up");
+    for part in ["a", "b"] {
+        for i in 0..15 {
+            std::fs::write(tmp.join(format!("{part}{i:02}")), "x\n").unwrap();
+        }
+        s.push_from(&tmp, BRANCH, part);
+    }
+    let (reason, pr) = taken(taking(&s, "wait-ci", &pr, false));
+    assert!(pr.others.unwrap().iter().all(|c| !c.cut));
+    assert!(reason.contains("、b04，還有沒列出的。"), "{reason}");
+}
+
 /// 等檢查時跟主分支衝突、金鑰沒查完：不交給 AI 解，停下的字兩條路都寫（有的提交怎麼修都查不完）。
 #[test]
 fn taking_in_a_conflict_with_keys_unchecked_says_both_ways() {

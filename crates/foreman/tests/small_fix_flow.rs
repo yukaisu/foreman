@@ -2477,6 +2477,7 @@ fn others_commit_taken_out_while_waiting_with_a_conflict_has_a_way_out() {
     let (step, reason) = broken_at(r.stop(job));
     assert_eq!(step, "wait-ci");
     assert!(reason.contains("按〔送回去修〕"), "{reason}");
+    assert!(reason.contains("AI 改完會停在推分支"), "{reason}");
     r.press(job, "B77", json!({"text": "留著"}));
     let (step, reason) = broken_at(r.stop(job));
     assert_eq!(step, "push");

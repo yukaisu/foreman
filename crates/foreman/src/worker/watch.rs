@@ -1724,6 +1724,7 @@ impl<V: Services> Watcher<V> {
                 url: p.url,
                 state: p.state,
                 others: p.others.as_ref().map_or(0, Vec::len),
+                // 有一個沒列完就算：別的提交剛好補齊時也這樣說，寧可少報，不把別人改的算成這件的 AI 多做的。
                 other_cut: p.others.iter().flatten().any(|c| c.cut),
                 other_files: {
                     let mut files: Vec<String> = Vec::new();
