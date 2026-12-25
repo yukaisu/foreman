@@ -17,10 +17,15 @@ use crate::workspace::git::Git;
 use std::path::Path;
 
 /// 不進提交訊息的節：跑了哪些測試、哪一條怎麼達到的，在 PR 上看。標題至少有這裡的一個字，而且拿掉這裡與 `FILLER` 的字
-/// 什麼都不剩才算：「這件工作的完成條件」算，「完成條件可以在網頁上改」講的是改了什麼，要留。
-const PROOF: [&str; 8] = [
+/// 什麼都不剩才算：「這件工作的完成條件」算，「完成條件可以在網頁上改」講的是改了什麼，要留。照順序拿，長的排前面。
+/// 例外：「怎麼驗的」是題目請 AI 寫的那一節，後面接標點再寫結果（「怎麼驗的：1388 支全過」）也算。
+const PROOF: [&str; 12] = [
     "跑了哪些測試",
     "完成條件",
+    "怎麼確認",
+    "怎麼驗證",
+    "怎麼驗收",
+    "怎麼測試",
     "怎麼驗",
     "怎麼測",
     "驗證",
@@ -28,12 +33,18 @@ const PROOF: [&str; 8] = [
     "測試",
     "檢查",
 ];
-const FILLER: [&str; 16] = [
+/// 跟上面的字連著寫、本身沒講改了什麼的字。「防護」：專門試擋法的工作會寫「防護測試的結果」。
+const FILLER: [&str; 27] = [
     "這件工作",
     "怎麼做到",
     "怎麼達到",
     "怎麼達成",
+    "怎麼滿足",
+    "改完",
+    "說明",
+    "如何",
     "這次",
+    "每一條",
     "每條",
     "逐條",
     "對照",
@@ -44,7 +55,13 @@ const FILLER: [&str; 16] = [
     "的",
     "與",
     "和",
-    " ",
+    "每",
+    "各",
+    "個",
+    "一",
+    "是",
+    "過",
+    "我",
 ];
 
 /// 同上，英文的標題整個就是這幾個字才算。
@@ -160,9 +177,13 @@ fn dropped(name: &str) -> bool {
         return rest == "到的" || !rest.starts_with(|c: char| c != '的' && c.is_alphanumeric());
     }
     let strip = |text: String, words: &[&str]| (words.iter()).fold(text, |t, w| t.replace(w, ""));
-    let left = strip(bare.to_string(), &PROOF);
-    (left != bare && strip(left, &FILLER).is_empty())
-        || bare.starts_with("怎麼驗的")
+    // 中間的標點與空白不算字：「怎麼驗、怎麼測」「測試/驗證」。
+    let words: String = bare.chars().filter(|c| c.is_alphanumeric()).collect();
+    let left = strip(words.clone(), &PROOF);
+    let verified = (bare.strip_prefix("怎麼驗的"))
+        .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+    (left != words && strip(left, &FILLER).is_empty())
+        || verified
         || PROOF_ENGLISH.contains(&bare.to_lowercase().as_str())
 }
 
