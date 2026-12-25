@@ -153,11 +153,16 @@ fn step_of(table: &Table, want: &str) -> Option<usize> {
         .position(|s| matches!(&s.body, Body::Program { action, .. } if action == want))
 }
 
+/// 這張表會不會碰專案的程式碼（查專案自己那張不算）。
+pub fn opens_workspace(table: &Table) -> bool {
+    step_of(table, OPEN_WORKSPACE).is_some() && table.name != PROBE_TABLE
+}
+
 /// 這張表開的工作現在能不能碰這個專案的程式碼：不能就回為什麼、怎麼辦。
 /// 只管會開資料夾的表；查專案自己那張不擋（不然永遠查不了），照表名認：別張表裡放了查專案那格也照擋，那一格查了沒過照樣往下走。
 /// 查過、正在重查的照舊能開。怎麼辦那半句由 `next_steps` 接（指令那側要帶 `--db`）。
 pub fn not_ready(name: &str, check: &ProjectCheck, table: &Table) -> Option<String> {
-    if step_of(table, OPEN_WORKSPACE).is_none() || table.name == PROBE_TABLE {
+    if !opens_workspace(table) {
         return None;
     }
     let running = (check.last.as_ref()).filter(|l| l.now == ProbeNow::Running);
