@@ -7,7 +7,7 @@ import { renderMd } from './md.js';
 import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, fillDraft, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
-import { file as getFile, panel as getPanel } from './source.js';
+import { file as getFile, nowMs, panel as getPanel } from './source.js';
 import {
   answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
   prTag, retryOf,
@@ -27,6 +27,8 @@ export function setupViews(d) {
 
 // 面板內容快取：鍵是 job:412、rev:3；值 {state: 'loading'|'ok'|'bad', data, why}。
 const cache = new Map();
+// 開著的面板現在畫的是第幾版、什麼時候換上來的（這頁第一次看到它不算換；關掉再打開、中間換過版的算）：剛換上來的那 0.6 秒不收同意類的按鈕，見 act.js。
+const shown = new Map();
 // 每個面板自己的小狀態：攤開了什麼（晚點提醒、清單）、產出打開哪個檔。
 const opened = new Set();
 const files = new Map();
@@ -165,7 +167,7 @@ function jobSpec(id, from = null) {
   // 工作往下走了（整包裡的版本號比抓面板時新）就重抓：不然面板上還是舊的計畫、風險，按鈕卻帶新的比對值送出。
   // 先把記下的版本號改成現在的，重畫時不會再排一次；真的抓放到這次畫完之後，不在畫的途中再叫重畫。
   if (entry.state === 'ok' && Number.isFinite(entry.version) && entry.version !== job.version) {
-    cache.set(key, { ...entry, version: job.version });
+    cache.set(key, { ...entry, state: 'loading', version: job.version });
     queueMicrotask(() => loadEntry(key, { job: id }));
   }
   const data = entry.data ?? null;
@@ -941,8 +943,11 @@ function actionFoot(job, ctx, entry = null) {
   const more = [];
   const notes = [];
   const fresh = entry?.state === 'ok';
+  const was = shown.get(`job:${job.id}`);
+  if (fresh && entry.version === job.version && was?.version !== job.version) shown.set(`job:${job.id}`, { version: job.version, at: was ? nowMs() : -Infinity });
+  const swapped = shown.get(`job:${job.id}`)?.at;
   const b = (code, label, opts) => {
-    const el = button(ctx, rs, job, code, label, opts);
+    const el = button(ctx, rs, job, code, label, { ...opts, swapped });
     const wait = kind === 'ci_files' && (code === 'B73' || code === 'B77') ? !seenCi(job, code, entry?.data) : NEEDS_PANEL.has(code) && !fresh;
     if (el && wait && !el.disabled) {
       el.disabled = true;

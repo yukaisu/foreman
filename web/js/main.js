@@ -5,7 +5,7 @@ import { AGO, answerLeft, hasHeld, heldText, nextDue } from './text.js';
 import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
 import { currentOnly, flashLine, onOnly, refreshTable, renderTable, setOnly } from './table.js';
-import { setupAct } from './act.js';
+import { dropStale, setupAct } from './act.js';
 import { panelKey, redrawPanel, setupPanel } from './panel.js';
 import { forgetRevealed } from './quiz.js';
 import { setupViews } from './views.js';
@@ -131,6 +131,7 @@ function restore(m) {
 export function redraw() {
   if (!view.snapshot || later('all', redraw)) return;
   view.now = viewNow();
+  dropStale();
   const m = remember();
   renderTop(view, TIME_ZONE);
   renderSide(view, TIME_ZONE);
@@ -166,6 +167,7 @@ bindTop(() => view, {
 });
 try {
   await reload();
+  dropStale();
   renderTop(view, TIME_ZONE);
   // 拿不到資料時頁頂已經寫「拿不到資料」，左欄與總表都不畫。
   if (view.snapshot) {

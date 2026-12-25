@@ -38,7 +38,7 @@ export function rowState(key = null) {
 function meOf(job, code, list, opts) {
   return {
     code, action: opts.action, variant: opts.variant, key: opts.key, job, check: list[code]?.check ?? null,
-    input: opts.input, reason: opts.reason, scope: opts.scope, draftKeys: opts.draftKeys, onOk: opts.onOk, onBad: opts.onBad, okText: opts.okText,
+    input: opts.input, reason: opts.reason, scope: opts.scope, draftKeys: opts.draftKeys, onOk: opts.onOk, onBad: opts.onBad, okText: opts.okText, swapped: opts.swapped,
   };
 }
 

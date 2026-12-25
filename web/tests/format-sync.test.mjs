@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
-import { ACTIONS, REPAIRED_TEXT, TWICE } from '../js/act.js';
+import { ACTIONS, CHANGED_TEXT, CONFIRM_GAP_MS, REPAIRED_TEXT, TWICE } from '../js/act.js';
 import { BLOCKED_LABEL, CHAT_MODES, PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
 import { SUMMARY_KEYS } from '../js/views.js';
 import { GATE_SAY, headline, NO_ASKS, OTHER_LABEL } from '../js/text.js';
@@ -184,6 +184,12 @@ test('配對沒成功的四種代號與字跟「### 配對」表一樣；「沒�
   assert.equal(unpaired, UNPAIRED_TEXT);
   const repaired = main.split('\n').find((l) => l.startsWith('| 沒配對 |'))?.split('|')[3].match(/「([^「」]+)」[^「」]*$/)?.[1];
   assert.equal(repaired, REPAIRED_TEXT, '「沒配對」那列最後一句（重抓後已配對時寫的）');
+});
+
+test('只同意看到的那一版：沒送出時那句、0.6 秒，跟格式說明那段一樣', () => {
+  const line = doc.split('\n').find((l) => l.startsWith('**只同意看到的那一版**')) ?? '';
+  assert.equal(line.match(/旁邊寫「(.+?)」/)?.[1], CHANGED_TEXT);
+  assert.equal(Number(line.match(/不到 ([\d.]+) 秒/)?.[1]) * 1000, CONFIRM_GAP_MS);
 });
 
 // 畫面自己寫的白話（`other` 認得的兩種、`asks` 是 null 時八種關卡各一句與其他那句）與 `doing` 是 null 時那句：格式說明寫了同一句，兩邊要一樣。

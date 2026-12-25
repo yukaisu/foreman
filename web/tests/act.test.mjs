@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, CONFIRM_GAP_MS, draft, dropFilled, fillDraft, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okLink, okSrc } from '../js/dom.js';
 
@@ -560,4 +560,162 @@ test('放棄、拿回剩事之後要重抓整包：「收尾」在整包外層�
   assert.equal(reloads, 2);
   assert.deepEqual(sent[1], { format: 4, button: 'B81', action: 'leftover_take_back', job: null, version: null, check: { leftover: 17 }, input: null });
   assert.equal(resultFor('back:17').text, '回來了 412');
+});
+
+// ---- 只同意看到的那一版 ----
+
+// 手上那包裡 412 換成別版；畫面重畫前都會叫 dropStale，跟 main.js 的 redraw 一樣。
+const turnTo = (version, id = 412) => {
+  view.snapshot.jobs = view.snapshot.jobs.map((j) => (j.id === id ? { ...j, version } : j));
+  dropStale();
+};
+const redrawing = () => setupAct({ redraw: () => dropStale() });
+const said = () => resultFor(412)?.text;
+const one = (code, extra = {}) => ({ code, job: view.snapshot.jobs[0], check: null, ...extra });
+const NOT_YET = CONFIRM_GAP_MS - 1;
+
+test('兩下之間換了一版：第一下當下作廢、寫一句，不用再按就看得到；再按也不會送', async () => {
+  redrawing();
+  dropStale();
+  assert.equal(await press(approve()), 'armed');
+  clock += 1000;
+  turnTo(8);
+  assert.equal(said(), CHANGED_TEXT);
+  assert.equal(isArmed(approve()), false, '紅色那顆變回原字');
+  assert.equal(await press(approve()), 'changed', '手已經要按第二下');
+  assert.equal(sent.length, 0);
+});
+
+test('換版後看過再按兩下：送一次、帶新的版本號；按第一下時那句就收掉', async () => {
+  redrawing();
+  dropStale();
+  await press(approve());
+  clock += 1000;
+  turnTo(8);
+  clock += NOT_YET;
+  assert.equal(await press(approve()), 'changed', '換上來 0.6 秒內不算第一下');
+  clock += 1;
+  assert.equal(await press(approve()), 'armed');
+  assert.equal(said(), undefined, '不跟〔確定核准？〕並排');
+  clock += CONFIRM_GAP_MS;
+  assert.equal(await press(approve()), 'ok');
+  assert.deepEqual(sent.map((b) => [b.action, b.version]), [['plan_approve', 8]]);
+});
+
+test('第一下之後只有 check 換了、版本號沒動：也不送', async () => {
+  assert.equal(await press(approve()), 'armed');
+  clock += 1000;
+  const other = approve({ check: { plan: 'p2', review: 'r' } });
+  assert.equal(isArmed(other), false);
+  assert.equal(await press(other), 'changed');
+  assert.equal(said(), CHANGED_TEXT);
+  assert.equal(sent.length, 0);
+});
+
+test('按下時手上那包已經有更新的一版（按住時換的、還沒重畫）：第一下、第二下都不送', async () => {
+  const old = approve();
+  view.snapshot.jobs[0] = { ...J412(), version: 8 };
+  assert.equal(await press(old), 'changed', '第一下');
+  assert.equal(said(), CHANGED_TEXT);
+  view.snapshot.jobs[0] = J412();
+  assert.equal(await press(old), 'armed');
+  clock += 1000;
+  view.snapshot.jobs[0] = { ...J412(), version: 8 };
+  assert.equal(await press(old), 'changed', '第二下');
+  assert.equal(isArmed(old), false);
+  assert.equal(sent.length, 0);
+});
+
+test('新的一版換上來 0.6 秒內按的不算，滿了才算：面板畫上來、整包裡換版都從那刻算', async () => {
+  dropStale();
+  clock += 5000;
+  const cases = [['B57', 'ok'], ['B17', 'ok'], ['B14', 'armed']];
+  for (const [code, after] of cases) {
+    const at = clock;
+    clock = at + NOT_YET;
+    assert.equal(await press(one(code, { swapped: at })), 'changed', `${code} 面板剛畫上來`);
+    assert.equal(said(), CHANGED_TEXT, code);
+    clock = at + CONFIRM_GAP_MS;
+    assert.equal(await press(one(code, { swapped: at })), after, `${code} 滿 0.6 秒`);
+    clock += 5000;
+  }
+  sent.length = 0;
+  for (const [code, after] of cases) {
+    turnTo(view.snapshot.jobs[0].version + 1);
+    const at = clock;
+    clock = at + NOT_YET;
+    assert.equal(await press(one(code)), 'changed', `${code} 整包裡剛換版`);
+    assert.equal(said(), CHANGED_TEXT, code);
+    assert.equal(sent.length, cases.findIndex(([c]) => c === code), code);
+    clock = at + CONFIRM_GAP_MS;
+    assert.equal(await press(one(code)), after, `${code} 整包換版滿 0.6 秒`);
+    dropStale();
+    clock += 5000;
+  }
+});
+
+test('頁面剛打開、第一次看到的那一版不算換：馬上按就收', async () => {
+  dropStale();
+  assert.equal(await press(one('B57')), 'ok');
+  assert.equal(sent.length, 1);
+});
+
+test('別件換版不影響這件：剛換版的 0.6 秒、在等的第二下都照自己那件', async () => {
+  redrawing();
+  dropStale();
+  assert.equal(await press(approve()), 'armed');
+  turnTo(3, 421);
+  assert.equal(said(), undefined);
+  assert.equal(isArmed(approve()), true);
+  clock += CONFIRM_GAP_MS;
+  turnTo(4, 421);
+  assert.equal(await press(approve()), 'ok');
+  assert.equal(sent.length, 1);
+});
+
+test('手上那包裡找不到那件：照舊送，由後端判', async () => {
+  const gone = one('B57');
+  view.snapshot.jobs = [];
+  dropStale();
+  assert.equal(await press(gone), 'ok');
+  assert.equal(sent[0].version, 7);
+});
+
+test('要寫原因的不是同意：寫到一半換了一版照樣送得出去，原因還在', async () => {
+  redrawing();
+  dropStale();
+  for (const me of [() => one('B26', { reason: true }), () => one('B23', { reason: true })]) {
+    sent.length = 0;
+    assert.equal(await press(me()), 'armed');
+    setDraft(reasonKey(me()), '標題不對');
+    turnTo(view.snapshot.jobs[0].version + 1);
+    assert.equal(isArmed(me()), true, '打字的框不收');
+    clock += CONFIRM_GAP_MS;
+    const now = view.snapshot.jobs[0].version;
+    assert.equal(await press(me()), 'ok');
+    assert.equal(sent[0].input.reason, '標題不對');
+    assert.equal(sent[0].version, now, '帶的是按下那刻最新的一版');
+  }
+});
+
+test('〔退回重寫〕的原因寫在另一格：兩下之間換了一版照樣送', async () => {
+  redrawing();
+  dropStale();
+  const back = () => one('B70', { input: { reason: '太長' } });
+  assert.equal(await press(back()), 'armed');
+  clock += CONFIRM_GAP_MS;
+  turnTo(8);
+  assert.equal(said(), undefined);
+  assert.equal(await press(back()), 'ok');
+  assert.deepEqual(sent.map((b) => [b.action, b.version, b.input]), [['plan_return', 8, { reason: '太長' }]]);
+});
+
+test('〔核准〕按了第一下、改按同一件的別顆：成功寫「完成」，不會寫成沒送出', async () => {
+  redrawing();
+  dropStale();
+  assert.equal(await press(approve()), 'armed');
+  clock += 1000;
+  assert.equal(await press(one('B15', { input: { on: true } })), 'ok');
+  assert.equal(view.snapshot.jobs[0].version, 8);
+  assert.equal(said(), '完成');
 });
