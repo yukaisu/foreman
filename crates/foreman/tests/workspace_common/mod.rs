@@ -142,6 +142,14 @@ impl Site {
         self.places.control(job)
     }
 
+    /// 控制程式那份放主分支記號的資料夾換成捷徑：記號整理不了。
+    pub fn link_mains(&self, job: JobId) {
+        let mains = self.control(job).join(".git/refs/remotes/origin");
+        let aside = self.dir.join("mains");
+        std::fs::rename(&mains, &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, &mains).unwrap();
+    }
+
     /// 一張派工單：`action` 是四個動作之一，`run` 是執行編號（換編號＝被砍後重派）。
     pub fn order(&self, job: JobId, run: u64, action: &str) -> ProgramOrder {
         ProgramOrder {

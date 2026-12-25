@@ -1163,3 +1163,14 @@ fn a_main_with_no_shared_history_stops_at_once() {
     assert!(!order.dir.unwrap().join(RETRY_FILE).exists());
     assert_eq!((rounds, r.d.merges()), (0, 0));
 }
+
+/// 主分支的記號整理不了（上層被換成捷徑）：再試一樣，馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_mark_that_cannot_be_tidied_stops_the_merge_at_once() {
+    let mut r = pressed("mark-link", |_| {});
+    r.d.site.link_mains(1);
+    let order = r.order();
+    let why = broken(r.act_with(&order, &mut |_, _| Ok(())).unwrap().outcome);
+    assert!(why.starts_with("主分支的記號整理不了"), "{why}");
+    assert_eq!(r.d.merges(), 0);
+}

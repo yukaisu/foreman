@@ -3,7 +3,7 @@
 //! 已經有控制程式那份：
 //! - 分支開過了（`refs/foreman/base` 在；改版把工作退到前面才會）：只把 AI 那份換成分支現況、過。舊的 AI 那份改名留著不刪，
 //!   裡面可能有還沒取回的。
-//! - 分支開過、起點卻不見（`lost_base`）：停下，附一行補回來的指令。
+//! - 分支開過、起點卻不見（`lost_base`）：停下，附一行補回來的指令（記號清不掉時不附，改寫要先處理哪個位置）。
 //! - 還沒開分支：抓最新的主分支、切過去，AI 那份換新。
 //!
 //! 第一次：`git clone --template= --no-checkout <你的 repo>` 到暫存名（同一顆磁碟 git 自己用硬連結，舊紀錄不多占空間）→
@@ -108,8 +108,7 @@ fn passed() -> ProgramOutcome {
 }
 
 /// 抓主分支之前整理它的記號：底下多一層時抓不下來；被換成指到別的 ref 時，抓下來會寫到那邊去（那邊可能是工作分支）。
-/// 全在本機，失敗了再試一樣；會重試的呼叫者先自己叫這支，失敗就直接停。
-pub(crate) fn tidy_main(control: &Path, branch: &str) -> Result<(), String> {
+fn tidy_main(control: &Path, branch: &str) -> Result<(), String> {
     let name = main_ref(branch);
     clear_under(control, &name)?;
     if let Some(now) = read_ref(control, &name)? {
@@ -119,17 +118,18 @@ pub(crate) fn tidy_main(control: &Path, branch: &str) -> Result<(), String> {
 }
 
 /// 抓主分支最新的那一顆到 `main_ref`。沒遠端時 origin 是你本機的 repo，抓的是你本機的主分支。
-pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
+pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), NoMain> {
     let name = main_ref(branch);
-    tidy_main(control, branch)?;
+    tidy_main(control, branch).map_err(|e| NoMain::Settle(format!("主分支的記號整理不了：{e}")))?;
     Git::remote(control)
         .args(["fetch", "-q", "--no-tags", "origin"])
         .arg(format!("+refs/heads/{branch}:{name}"))
         .run()
         .map(|_| ())
+        .map_err(NoMain::Fetch)
 }
 
-/// `fetch_main_and_settle` 沒做成的兩種。
+/// `fetch_main`、`fetch_main_and_settle` 沒做成的兩種。會重試的呼叫者要分開：後面那種直接停。
 pub(crate) enum NoMain {
     /// 抓不到主分支：再試可能就好。
     Fetch(String),
@@ -137,10 +137,17 @@ pub(crate) enum NoMain {
     Settle(String),
 }
 
+impl From<NoMain> for String {
+    fn from(e: NoMain) -> String {
+        match e {
+            NoMain::Fetch(why) | NoMain::Settle(why) => why,
+        }
+    }
+}
+
 /// 抓主分支，接著校正工作分支的起點（`settle_base`）。
 pub(crate) fn fetch_main_and_settle(control: &Path, branch: &str) -> Result<(), NoMain> {
-    tidy_main(control, branch).map_err(|e| NoMain::Settle(format!("主分支的記號整理不了：{e}")))?;
-    fetch_main(control, branch).map_err(NoMain::Fetch)?;
+    fetch_main(control, branch)?;
     settle_base(control, branch).map_err(|e| NoMain::Settle(format!("工作分支的起點對不回來：{e}")))
 }
 

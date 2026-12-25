@@ -188,7 +188,7 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         sync(control)?;
     }
     fetch_main(control, &p.branch)
-        .map_err(|e| format!("改動已經存好，算行數前抓不到主分支：{e}"))?;
+        .map_err(|e| format!("改動已經存好，算行數前抓不到主分支：{}", String::from(e)))?;
     mark("collect:fetched")?;
     let mut facts = BTreeMap::new();
     if order.sets.iter().any(|s| s == CHANGED_LINES) {

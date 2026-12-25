@@ -134,6 +134,17 @@ fn a_moved_base_does_not_hide_someone_elses_commit() {
     assert_eq!(got, [(other, "別人推的".into())]);
 }
 
+/// 主分支的記號整理不了（上層被換成捷徑）：再試一樣，等檢查馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_mark_that_cannot_be_tidied_stops_the_wait_at_once() {
+    let (s, pr) = opened("oth-link");
+    let own = kept(&wait_ci(&s, &pr));
+    s.push_other(BRANCH, "a.txt");
+    s.link_mains(1);
+    let why = broken(s.gh_act(&s.gh_order(1, 8, "wait-ci", Some(own), &[])));
+    assert!(why.starts_with("主分支的記號整理不了"), "{why}");
+}
+
 #[test]
 fn a_commit_pushed_after_you_pressed_is_listed_when_it_goes_back() {
     let (s, pr) = opened("oth-pressed");

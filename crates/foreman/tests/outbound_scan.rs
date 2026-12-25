@@ -273,10 +273,7 @@ fn clean_changes_push_as_before() {
 fn a_main_mark_that_cannot_be_tidied_stops_at_once() {
     let s = site("ob-link");
     s.coded(1, "pub fn a() { 1; }\n");
-    let mains = s.control(1).join(".git/refs/remotes/origin");
-    let aside = s.dir.join("mains");
-    std::fs::rename(&mains, &aside).unwrap();
-    std::os::unix::fs::symlink(&aside, &mains).unwrap();
+    s.link_mains(1);
     let why = broken(push(&s, 4));
     assert!(why.contains("被換成捷徑"), "{why}");
     assert!(!why.contains("GitHub 一直回錯"), "{why}");

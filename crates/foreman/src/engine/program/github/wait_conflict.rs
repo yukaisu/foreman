@@ -33,7 +33,7 @@ pub(super) fn hand_over(
     let control = &ctx.ws.control;
     let main = &ctx.ws.project.branch;
     if let Err(e) = fetch_main(control, main) {
-        return Ok(Some(Step::Flaky(e)));
+        return Ok(Some(e.into()));
     }
     let m = Git::local(control)
         .args(["rev-parse", "--verify"])

@@ -44,7 +44,7 @@ pub mod gitleaks;
 use crate::engine::program::github::body::SEPARATOR;
 use crate::engine::program::github::{Step, gh_ok};
 use crate::engine::program::workspace::ci;
-use crate::engine::program::workspace::open::{fetch_main, tidy_main};
+use crate::engine::program::workspace::open::{NoMain, fetch_main};
 use crate::github::gh::{Gh, GhOut};
 use crate::workspace::git::Git;
 use crate::workspace::{lossy, main_ref};
@@ -461,11 +461,10 @@ pub fn push(spec: Option<&OutboundSpec>, p: &Push) -> Result<Sent, String> {
     let Some(spec) = spec else {
         return Ok(Sent::Error(NO_SPEC.to_string()));
     };
-    if let Err(e) = tidy_main(p.control, p.main) {
-        return Ok(Sent::Error(format!("主分支的記號整理不了：{e}")));
-    }
-    if let Err(e) = fetch_main(p.control, p.main) {
-        return Ok(Sent::Flaky(e));
+    match fetch_main(p.control, p.main) {
+        Ok(()) => {}
+        Err(NoMain::Fetch(e)) => return Ok(Sent::Flaky(e)),
+        Err(NoMain::Settle(e)) => return Ok(Sent::Error(e)),
     }
     // 使用者沒看過的 `.github/` 不推：推上去、還沒合併 GitHub 就可能照新的跑。拿掉 tests/github_actions.rs 會紅。
     if let Ci::Own { looked, pushed } = p.ci

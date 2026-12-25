@@ -53,7 +53,7 @@ pub(crate) fn fetch_then_list(
     before: &[OtherCommit],
 ) -> Result<Vec<OtherCommit>, Step> {
     if !in_ours(control, at).map_err(Step::Flaky)? {
-        fetch_main(control, main).map_err(Step::Flaky)?;
+        fetch_main(control, main)?;
     }
     list(control, main, at, before).map_err(Step::Flaky)
 }

@@ -111,6 +111,16 @@ fn a_conflict_goes_to_the_ai_whatever_the_checks_say() {
     }
 }
 
+/// 主分支的記號整理不了（上層被換成捷徑）：再試一樣，馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_mark_that_cannot_be_tidied_stops_at_once() {
+    let (s, pr) = opened("wc-link");
+    s.on_main("same", &[("src/lib.rs", Some(THEIRS))]);
+    s.link_mains(1);
+    let why = broken(wait_ci(&s, &pr));
+    assert!(why.starts_with("主分支的記號整理不了"), "{why}");
+}
+
 #[test]
 fn a_conflict_the_ai_cannot_see_stops_and_names_the_files() {
     let (s, pr) = opened_with("wc-bin", &[("logo.png", b"\x00\x02mine")]);
