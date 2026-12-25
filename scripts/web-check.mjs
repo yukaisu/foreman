@@ -2904,6 +2904,19 @@ async function checkFixes(browser, srvUrl, doc) {
     for (const code of ['B73', 'B77']) if (!(await page.$(`${foot(code)}[disabled]`))) bad.push(`面板上是舊的改動，${code} 還按得下去`);
     if (!(await page.textContent('#panel .pf')).includes('內容還在更新')) bad.push('按不下去時沒寫為什麼');
     await page.unrouteAll({ behavior: 'ignoreErrors' });
+    // 全文放不下、後面夾二進位檔：全文裡沒有那一行，只有檔案清單標了 `binary`，卡上照樣要提醒。
+    await page.route('**/api/panel?*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      body.panel.ci_files.files.push({ path: '.github/z.bin', what: 'added', add: 0, del: 0, binary: true });
+      Object.assign(body.panel.ci_files, { hot: [], hot_more: 0, cut_lines: 1800 });
+      await r.fulfill({ response: res, json: body });
+    });
+    await page.goto(at('normal'), { waitUntil: 'load' });
+    if (!(await waitReady(page)) || !(await openJob(page, 473))) return [...bad, '473 的面板沒打開（放不下的那份）'];
+    const said = await page.textContent('#panel .cihot');
+    for (const want of ['有檔不是文字檔，看不到內容', '看得到的部分沒找到']) if (!said.includes(want)) bad.push(`全文放不下、有二進位檔時卡上看不到「${want}」`);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });
   // 第 16 件：〔送意見〕送出後切到對話分頁，最後一則是剛送的字。
