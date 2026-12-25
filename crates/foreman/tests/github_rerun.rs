@@ -1,5 +1,5 @@
 //! 按了〔合併〕、主分支又往前走、GitHub 又沒開機器：合併那格把主分支併進來之後，在這台電腦整套檢查一次，過了自己合，
-//! 沒過或結果不能信就停下、一次都不合。
+//! 沒過就交回「不過」（照步驟表退到 AI），結果不能信就停下，兩種都一次都不合。
 //!
 //! 邊界：直接叫合併那格的函式（`merge::run`），git、檢查腳本、假 GitHub 都是真的在跑；`the_real_program_…` 與收不光那段
 //! 起真的 `foreman program`。新的一版沒開機器，要等它推上去才設得了：直接叫的在 `merge:pushed` 那一步設，起真的程式的由另一條
@@ -13,6 +13,7 @@ use foreman::engine::program::message::{
     FORMAT, FlakyBefore, ProgramFinish, ProgramOrder, ProgramOutcome, RETRY_FILE, read_finish,
     write_finish, write_order,
 };
+use foreman::engine::program::workspace::rerun_mark::RERUN_FILE;
 use foreman::engine::program::{BackgroundDone, Watched};
 use foreman::github::fake;
 use foreman::guard::prints::{Spot, Watch};
@@ -70,6 +71,7 @@ fn pressed(name: &str, edit: fn(&Path)) -> Rig {
             pr,
             run: 5,
             local: None,
+            local_red: None,
             checks: Some(SCRIPT.to_string()),
         },
     };
@@ -278,18 +280,6 @@ fn every_stop_never_merges() {
     let slow = "sleep 60";
     let again = "這件工作第二次時好時壞";
     let rows = [
-        row(
-            "red",
-            &[RED],
-            "檢查沒過：1 個紅（單獨重跑還是紅）：a::b。",
-            true,
-        ),
-        row(
-            "silent",
-            &["echo 編譯不過; exit 1"],
-            "檢查腳本沒寫出看得懂的回報",
-            false,
-        ),
         Row {
             flaky: true,
             ..row("flaky-before", &[RED, GOOD], again, true)
@@ -362,13 +352,8 @@ fn every_stop_never_merges() {
                 "{name}：{why}"
             );
             assert!(why.contains(row.part), "{name}：{why}");
-            let fix = matches!(name, "red" | "silent");
-            assert_eq!(
-                why.contains("按〔送回去修〕，寫上哪個測試沒過"),
-                fix,
-                "{name}：{why}"
-            );
-            let odd = !fix && name != "config" && row.part != "時間上限還沒跑完";
+            assert!(!why.contains("不要改檢查腳本"), "{name}：{why}");
+            let odd = name != "config" && row.part != "時間上限還沒跑完";
             assert_eq!(why.contains("要按兩次"), odd, "{name}：{why}");
             assert_eq!((r.d.merges(), r.comments().len()), (0, 0), "{name}");
             assert_eq!(done.report.is_some(), row.result, "{name}");
@@ -382,6 +367,124 @@ fn every_stop_never_merges() {
             r.goes_on(name);
         },
     );
+}
+
+/// 沒過、腳本沒交出結果：交回「不過」，不停、不合、不留言，帶著檢查的那一版與結果。沒過之後主分支又動了，
+/// 先併新的再檢查一次、只多一次；併進主分支的那一版才寫「也可能是主分支自己壞的」。
+#[test]
+fn a_red_rerun_goes_to_the_ai() {
+    const SILENT: &str = "echo 編譯不過; exit 1";
+    const NO_REPORT: &str = "檢查腳本沒寫出看得懂的回報";
+    const NOT_PASSED: &str = "檢查沒過：1 個紅（單獨重跑還是紅）：a::b。";
+    // 名字、每次跑腳本做什麼、主分支在跑的時候動幾次、最後跑了幾次、原因；原因是空的＝過了、合了。
+    let rows: [(&str, &[&str], u32, usize, &str); 7] = [
+        ("red", &[RED], 0, 2, NOT_PASSED),
+        ("silent", &[SILENT], 0, 1, NO_REPORT),
+        ("own", &[RED], 0, 2, NOT_PASSED),
+        ("then-good", &[RED, RED, GOOD], 1, 3, ""),
+        ("busy", &[RED], 9, 4, NOT_PASSED),
+        ("busy-silent", &[RED, RED, SILENT], 9, 3, NO_REPORT),
+        ("no-main", &[RED], 0, 2, NOT_PASSED),
+    ];
+    each(
+        &rows,
+        |(name, ..)| match *name {
+            // 主分支沒動，只是手上沒有過的結果：檢查的是這件自己的那一版。
+            "own" => {
+                let r = pressed("red-own", |_| {});
+                no_machine_for(&r.d.site, &r.d.head());
+                r
+            }
+            _ => moved(&format!("red-{name}")),
+        },
+        |(name, steps, moves, ran, part), r| {
+            r.plan(steps);
+            let order = r.order();
+            let mut left = *moves;
+            let done = r.act_with(&order, &mut |r, m| {
+                if m == "checks:first" && left > 0 {
+                    left -= 1;
+                    r.main_moves(&format!("again-{left}"));
+                }
+                if m == "checks:verified" && *name == "no-main" {
+                    // 抓不到主分支：不管它，照樣交出去。
+                    std::fs::rename(&r.d.site.remote, r.d.site.dir.join("gone")).unwrap();
+                }
+                Ok(())
+            });
+            let done = done.unwrap();
+            assert_eq!(r.ran(), *ran, "{name}：跑了幾次");
+            if part.is_empty() {
+                assert_eq!(pr_of(&done.outcome).state, "merged", "{name}");
+                assert_eq!(r.d.merges(), 1, "{name}");
+                return;
+            }
+            if *name == "no-main" {
+                std::fs::rename(r.d.site.dir.join("gone"), &r.d.site.remote).unwrap();
+            }
+            let head = r.d.site.remote_branch(BRANCH).unwrap();
+            let ProgramOutcome::Failed { pr: Some(pr), .. } = &done.outcome else {
+                panic!("{name}：{:?}", done.outcome);
+            };
+            assert_eq!(
+                (&pr.head, pr.state.as_str(), pr.carried),
+                (&head, "checking", *name != "own"),
+                "{name}"
+            );
+            let why = failed(done.outcome);
+            assert!(why.contains(part), "{name}：{why}");
+            assert!(
+                why.contains("不要改檢查腳本與 .github/：改了這次不會生效"),
+                "{name}：{why}"
+            );
+            assert_eq!(
+                why.contains("也可能是主分支自己壞的"),
+                *name != "own",
+                "{name}：{why}"
+            );
+            assert!(!why.contains("〔"), "{name}：叫 AI 按按鈕：{why}");
+            let (report, checks) = (done.report.unwrap(), done.checks.unwrap());
+            let total = if *part == NO_REPORT { 0 } else { 3 };
+            let red: &[&str] = if total == 0 { &[] } else { &["a::b"] };
+            assert_eq!(
+                (report.total, &report.red[..]),
+                (
+                    total,
+                    &red.iter().map(|s| (*s).to_string()).collect::<Vec<_>>()[..]
+                ),
+                "{name}"
+            );
+            assert_eq!(
+                (checks.head, checks.outcome.as_str(), checks.full),
+                (head, "failed", true),
+                "{name}"
+            );
+            assert_eq!((r.d.merges(), r.comments().len()), (0, 0), "{name}");
+        },
+    );
+}
+
+/// 沒過之後主分支又動、併的時候衝突：交回衝突，不帶前一版的檢查結果。
+#[test]
+fn a_conflict_after_a_red_rerun_carries_no_result() {
+    let mut r = moved("red-conflict");
+    r.plan(&[RED]);
+    let order = r.order();
+    let mut left = true;
+    let done = r.act_with(&order, &mut |r, m| {
+        if m == "checks:first" && std::mem::take(&mut left) {
+            let text: &[u8] = b"pub fn a() { 9; }\n";
+            r.d.site.on_main("clash", &[("src/lib.rs", Some(text))]);
+        }
+        Ok(())
+    });
+    let done = done.unwrap();
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Conflict { .. }),
+        "{done:?}"
+    );
+    assert!(done.report.is_none() && done.checks.is_none(), "{done:?}");
+    assert_eq!((r.ran(), r.d.merges()), (2, 0));
 }
 
 /// 測試把控制程式那份切到別條：停下、換回來；之後主分支又動也推不進遠端的主分支。
@@ -445,14 +548,14 @@ fn a_script_that_switches_branch_never_reaches_main() {
                 r.main_moves("again");
             }
             r.goes_on(body);
-            assert!(!r.control().join(".git").join(merge::RERUN_FILE).exists());
+            assert!(!r.control().join(".git").join(RERUN_FILE).exists());
             assert_eq!(branches(r), format!("{BRANCH}\nmain\n"));
         },
     );
     // 沒被砍、正常停下之後，有人在控制程式那份存了提交：不默默換掉，停下。
     let mut r = moved("by-hand");
     r.plan(&[RED, RED, GOOD]);
-    broken(r.act().outcome);
+    failed(r.act().outcome);
     sh_git(&r.control(), &["commit", "-q", "--allow-empty", "-m", "x"]);
     assert!(broken(r.act().outcome).contains("跟控制程式那份不一樣"));
     // 記號是舊的（AI 又交過新的）不照它換，也不會推錯：認分支擋下。主分支有沒有再動走的是兩道不同的檢查。
@@ -467,7 +570,7 @@ fn a_script_that_switches_branch_never_reaches_main() {
                 _ => Ok(()),
             });
             assert!(killed.is_err());
-            let note = r.control().join(".git").join(merge::RERUN_FILE);
+            let note = r.control().join(".git").join(RERUN_FILE);
             let text = std::fs::read_to_string(&note).unwrap();
             let mut lines: Vec<&str> = text.lines().collect();
             lines[2] = "別的";
@@ -485,6 +588,169 @@ fn a_script_that_switches_branch_never_reaches_main() {
             r.goes_on("切回去");
         },
     );
+}
+
+/// 檢查途中被砍、測試把控制程式那份切走了，之後從別格接著走：開頭先換回來。記號不見或被改壞當作沒有它，不出錯；
+/// 這時還切在別條的停下，AI 的改動不會存進別條、也不會把自己的提交記成別人推的。
+#[test]
+fn a_killed_rerun_is_put_back_from_any_step() {
+    const AWAY: &str = "git checkout -q -B main origin/main";
+    /// 被砍之後對記號做什麼。
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Note {
+        Kept,
+        Gone,
+        /// 整份換成這個；`{at}`、`{ai}` 換成原本第 2、3 行。
+        Says(&'static str),
+        Folder,
+        /// 換成管道：照讀會一直等。
+        Pipe,
+    }
+    use Note::*;
+    let odd = [
+        Gone,
+        Folder,
+        Pipe,
+        Says("亂字"),
+        Says("foreman/a b\n{at}\n{ai}\n"),
+        Says("main\n{at}\n{ai}\n"),
+        Says("foreman/1217-1\n0000000000000000000000000000000000000000\n{ai}\n"),
+        Says("foreman/1217-1\n--all\n{ai}\n"),
+    ];
+    let mut rows = vec![
+        ("open-branch", Kept),
+        ("wait-ci", Kept),
+        ("collect-changes", Kept),
+    ];
+    for note in odd {
+        rows.extend([
+            ("wait-ci", note),
+            ("collect-changes", note),
+            ("merge", note),
+        ]);
+    }
+    let git = |r: &Rig, args: &[&str]| sh_git(&r.control(), args).trim().to_string();
+    let killed_in_check = |r: &mut Rig| {
+        let order = r.order();
+        let killed = r.act_with(&order, &mut |_, m| match m {
+            "checks:first" => Err("被砍了".to_string()),
+            _ => Ok(()),
+        });
+        assert!(killed.is_err());
+        assert_eq!(git(r, &["branch", "--show-current"]), "main");
+    };
+    for some in rows.chunks(8) {
+        each(
+            some,
+            // 還沒併主分支就重跑：AI 那份那顆的上一顆剛好就是主分支，認分支那道拿掉，取回會接著推進主分支。
+            |(step, note)| {
+                let i = odd.iter().position(|o| o == note).unwrap_or(9);
+                let r = pressed(&format!("back-{step}-{i}"), |_| {});
+                no_machine_for(&r.d.site, &r.d.head());
+                r
+            },
+            |(step, note), r| {
+                let case = format!("{step}、{note:?}");
+                r.plan(&[&format!("{AWAY}; rep 3"), GOOD]);
+                let at = git(r, &["rev-parse", "HEAD"]);
+                killed_in_check(r);
+                let main = git(r, &["rev-parse", "main"]);
+                let path = r.control().join(".git").join(RERUN_FILE);
+                let text = std::fs::read_to_string(&path).unwrap();
+                match note {
+                    Kept => {}
+                    Gone => std::fs::remove_file(&path).unwrap(),
+                    Folder => {
+                        std::fs::remove_file(&path).unwrap();
+                        std::fs::create_dir_all(path.join("裡面")).unwrap();
+                    }
+                    Pipe => {
+                        std::fs::remove_file(&path).unwrap();
+                        let made = Command::new("mkfifo").arg(&path).status().unwrap();
+                        assert!(made.success());
+                    }
+                    Says(new) => {
+                        let ai = text.lines().nth(2).unwrap();
+                        let new = new.replace("{at}", &at).replace("{ai}", ai);
+                        std::fs::write(&path, new).unwrap();
+                    }
+                }
+                let lib = r.d.site.ai(1).join("src/lib.rs");
+                if *step == "collect-changes" {
+                    std::fs::write(&lib, "pub fn a() { 新的; }\n").unwrap();
+                }
+                let o = match *step {
+                    "merge" => r.act().outcome,
+                    "wait-ci" => {
+                        r.d.site.hub_set(|st| {
+                            st.faults.rows.clear();
+                            st.faults.ci_default = fake::Ci::Green;
+                        });
+                        r.d.act("wait-ci")
+                    }
+                    _ => r.d.site.act(1, 90, step),
+                };
+                assert!(!path.exists(), "{case}：記號還在");
+                assert_eq!(
+                    git(r, &["rev-parse", "main"]),
+                    main,
+                    "{case}：本機主分支動了"
+                );
+                assert_eq!(r.off_main(), main, "{case}：遠端主分支動了");
+                assert_eq!(r.d.merges(), 0, "{case}");
+                if *note != Kept {
+                    let why = broken(o);
+                    assert!(
+                        why.contains("沒有切在工作分支上（現在切在 main）"),
+                        "{case}：{why}"
+                    );
+                    return;
+                }
+                assert_eq!(git(r, &["branch", "--show-current"]), BRANCH, "{case}");
+                match *step {
+                    "wait-ci" => {
+                        let pr = pr_of(&o);
+                        assert_eq!(pr.others, Some(Vec::new()), "{case}");
+                        assert!(pr.latest, "{case}");
+                    }
+                    "collect-changes" => {
+                        assert_passed(o);
+                        assert_eq!(git(r, &["rev-parse", "HEAD^"]), at, "{case}");
+                    }
+                    _ => {
+                        assert_passed(o);
+                        let text = std::fs::read_to_string(&lib).unwrap();
+                        assert_eq!(text, "pub fn a() { 1; }\n", "{case}：AI 那份變舊了");
+                    }
+                }
+            },
+        );
+    }
+
+    // 被砍之後別人往 PR 推了一版、你同意了它、主分支又動：換回來、併進去、重新檢查才合。
+    let mut r = moved("back-other");
+    r.plan(&[&format!("echo x >> README.md; {GIT} commit -qam x; rep 3")]);
+    let order = r.order();
+    let killed = r.act_with(&order, &mut |_, m| match m {
+        "checks:first" => Err("被砍了".to_string()),
+        _ => Ok(()),
+    });
+    assert!(killed.is_err());
+    let theirs = r.d.site.push_other(BRANCH, "other.txt");
+    r.main_moves("again");
+    r.plan(&[GOOD]);
+    let mut order = r.order();
+    let github = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
+    github.approved = vec![theirs];
+    let done = r.act_with(&order, &mut |_, _| Ok(())).unwrap();
+    assert_eq!(pr_of(&done.outcome).state, "merged");
+    assert_eq!((r.ran(), r.d.merges()), (2, 1));
+
+    // 測試自己刪掉記號、又切走：這次就換得回來，不出錯。
+    let mut r = moved("back-self");
+    r.plan(&[&format!("rm .git/{RERUN_FILE}; {AWAY}; rep 3")]);
+    assert!(broken(r.act().outcome).contains("這次結果不算"));
+    r.goes_on("記號被測試刪掉");
 }
 
 /// 不該在這台電腦檢查的：腳本一次都沒跑、不合、不叫人自己去合一份沒檢查過的。
@@ -741,11 +1007,14 @@ fn eating_all_the_memory_in_the_rerun_is_said_first() {
                 let o = unit::run_with(dir, "", &env, &["MemoryMax=256M"]);
                 assert!(o.status.success(), "{o:?}");
             });
-            let why = broken(f.outcome);
+            // 沒過的交給 AI，另外兩種停下。
+            let why = match *name {
+                "eat" => failed(f.outcome),
+                _ => broken(f.outcome),
+            };
             assert!(why.contains(says), "{name}：{why}");
             if *name == "eat" {
                 assert!(why.starts_with("跑的時候用掉超過 268 MB 記憶體"), "{why}");
-                assert!(why.contains("按〔放行重跑〕"), "{why}");
             } else {
                 assert!(!why.contains("記憶體"), "{name}：{why}");
             }

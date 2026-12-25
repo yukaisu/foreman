@@ -362,6 +362,36 @@ fn the_risk_line_follows_the_table() {
     }
 }
 
+/// 使用者開著〔做到好〕：該停的、要看之後才知道停不停的，都不能再說會停下來給使用者看；本來就會跳過的照舊。關掉就恢復。
+#[test]
+fn the_risk_line_does_not_promise_a_stop_when_going_all_the_way() {
+    let later = TABLE.replace(
+        r#"fact = "risk", op = "ne", value = "low""#,
+        r#"fact = "lines", op = "gt", value = 50"#,
+    );
+    let through = "使用者開了〔做到好〕：計畫審過就往下做，不會停在「核准計畫」給使用者看";
+    for (name, table, risk, on, off) in [
+        ("stops", TABLE, "high", through, "計畫寫好後會停在"),
+        ("later", &later, "low", through, "要看之後算出的 lines"),
+        ("skips", TABLE, "low", "會跳過「核准計畫」", "〔做到好〕"),
+    ] {
+        for given in [true, false] {
+            let mut r = rig(&format!("through-{name}-{given}"));
+            let job = r.open(table, risk, brief("匯出", "", "只加一個指令"));
+            let sql = "INSERT INTO grants VALUES (?1, 'through', ?2, NULL, 'web', 1)";
+            let db = rusqlite::Connection::open(&r.db).unwrap();
+            db.execute(sql, rusqlite::params![job, given]).unwrap();
+            let text = r.prompt(job);
+            let (want, not) = match given || name == "skips" {
+                true => (on, off),
+                false => (off, on),
+            };
+            assert!(text.contains(want), "{name}、{given}：{text}");
+            assert!(!text.contains(not), "{name}、{given}：{text}");
+        }
+    }
+}
+
 /// 設了產出資料夾（派工單有暫存處）才講給使用者看的檔放哪；有示意圖時講它在哪：之後的格子「照它做」，
 /// 要交示意圖的格子（退回重畫）是「被退回了」。沒設、沒有示意圖時兩句都沒有，題目跟以前一樣。
 #[test]

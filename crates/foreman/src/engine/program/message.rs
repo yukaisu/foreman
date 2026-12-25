@@ -10,7 +10,7 @@ use crate::guard::prints::Watch;
 use crate::read_file::RUN_FILE_MAX;
 use crate::store::probe::ProbeSaid;
 use crate::store::{JobId, Millis, Project};
-pub use crate::store::{LocalPass, PrSaid};
+pub use crate::store::{LocalPass, LocalRed, PrSaid};
 use crate::worker::message::{
     ReadError, head, read_json, read_text, write_json, write_json_unsynced,
 };
@@ -145,6 +145,9 @@ pub struct OrderGithub {
     /// 等檢查、合併兩格才有：這台電腦最近一次整套檢查，結論是過的才帶。沒有（含舊的派工單）就不能代替 GitHub 的檢查。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalPass>,
+    /// 等檢查那一格才有：同一次檢查，結論是沒過的才帶。跟 `local` 分兩欄：漏讀一欄只會停下，不會把沒過的當成過。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_red: Option<LocalRed>,
     /// 多久查一次 GitHub、回錯後第一次隔多久再試（毫秒）；空的是 15 秒。只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_ms: Option<u64>,

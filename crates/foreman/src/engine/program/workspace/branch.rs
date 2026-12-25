@@ -11,11 +11,13 @@
 //! - 做完過、又走回這一格（改版或退回把工作退到開分支之前）：只把 AI 那份換成分支現況；工作分支上已經有提交、
 //!   或 AI 那份有還沒取回的改動（實作做到一半被退回）、或取回存好提交還沒推進分支，舊的改名留著不刪。拿掉後一個條件，
 //!   tests/workspace_git.rs「再走回開分支，沒取回的改動留著」那列會紅。
+//!
+//! 合併那格重跑檢查被砍、測試把控制程式那份切走時，先換回工作分支（`rerun_mark.rs`）：不換的話 AI 那份會換成別條的內容。
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::open::fetch_main;
-use super::{broken, need};
+use super::{broken, need, rerun_mark};
 use crate::store::Millis;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
@@ -40,6 +42,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     }
     let tag = format!("r{}", order.run);
     clear_locks(&git_dir(control))?;
+    rerun_mark::undo_killed(control)?;
     if let Some(base) = read_ref(control, REF_BASE)? {
         let done = read_ref(control, REF_BRANCH_DONE)?.is_some();
         let now = head(control)?;

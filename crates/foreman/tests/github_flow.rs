@@ -1238,7 +1238,8 @@ fn stop_while_the_merge_waits_for_checks_keeps_it_from_merging() {
 
 /// 正式表那樣、取回之後先在這台電腦跑檢查的表。
 fn checks_first() -> Snapshot {
-    let step = "[[step]]\nid = \"checks\"\nkind = \"program\"\naction = \"run-checks\"\n\n";
+    let step = "[[step]]\nid = \"checks\"\nkind = \"program\"\naction = \"run-checks\"\n\
+                on_fail = { back_to = \"implement\", max = 1 }\n\n";
     let push = "[[step]]\nid = \"push\"";
     let text = flow_table("合併後看一下")
         .replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n")
@@ -1290,30 +1291,49 @@ fn a_job_github_never_checked_merges_on_the_local_result() {
     }
 }
 
-/// 按了〔合併〕、主分支又往前走、GitHub 沒開機器：在這台電腦整套再檢查一次，過了自己合完。沒過、腳本沒交出結果停在合併；
-/// 〔送回去修〕第一次停在等檢查（說得出還要再按一次），第二次回到實作，AI 的題目裡有你寫的那句。
-/// 腳本跑的是主分支那一版，所以讓主分支那次改動把它換成會紅的。
+/// 按了〔合併〕、主分支又往前走、GitHub 沒開機器：在這台電腦整套再檢查一次，過了自己合完。沒過、腳本沒交出結果不停，
+/// 不按任何鈕就到 AI，題目裡看得到沒過的是什麼；AI 改好停在合併，再按一次合一次。
+/// 主分支自己壞了、AI 改不好的停在跑檢查，一次都不合；主分支修好後按〔重試〕走得完。
+/// 腳本跑的是主分支那一版，所以讓主分支那次改動把它換成會紅的：AI 第 2 版的 `src/lib.rs` 才過，`always` 的一直不過。
 #[test]
 fn a_moved_main_goes_all_the_way() {
-    const RED: &str = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[\"a::b\"],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\nexit 1\n";
-    for (name, script, part) in [
+    let script = |bad: &str| {
+        format!(
+            "#!/bin/sh\n{bad}printf '{{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[]}}' > \"$FOREMAN_REPORT\"\n"
+        )
+    };
+    let red = "{ printf '{\"format\":1,\"total\":5,\"red\":[\"a::b\"],\"skipped\":[]}' > \"$FOREMAN_REPORT\"; echo 哪裡錯了; exit 1; }";
+    let first = "grep -q '{ 1; }' src/lib.rs &&";
+    for (name, bad, part) in [
         ("good", None, ""),
-        ("red", Some(RED), "檢查沒過：1 個紅（單獨重跑還是紅）：a::b"),
+        (
+            "red",
+            Some(format!("{first} {red}\n")),
+            "檢查沒過：1 個紅（單獨重跑還是紅）：a::b。",
+        ),
         (
             "silent",
-            Some("#!/bin/sh\nexit 1\n"),
+            Some(format!("{first} exit 1\n")),
             "檢查腳本沒寫出看得懂的回報",
+        ),
+        (
+            "always",
+            Some(format!("{red}\n")),
+            "檢查沒過：1 個紅（單獨重跑還是紅）：a::b。",
         ),
     ] {
         let mut r = Rig::new(&format!("ghf-again-{name}"));
         let job = without_machines(&mut r, false);
         r.until_gate(job, "approve-merge");
-        let (path, text) = script.map_or(("news.txt", "別件的\n"), |s| ("check.sh", s));
+        let text = bad.as_deref().map(script);
+        let (path, text) = text
+            .as_deref()
+            .map_or(("news.txt", "別件的\n"), |s| ("check.sh", s));
         on_main(&r.site, "news", path, text);
         r.press_merge(job);
         let full =
             format!("SELECT outcome FROM checks WHERE job_id = {job} AND full = 1 ORDER BY run");
-        if script.is_none() {
+        if name == "good" {
             r.until_gate(job, "after");
             assert_eq!(r.calls("merged "), 1);
             assert_eq!(flow_common::query(&r.db, &full), ["passed", "passed"]);
@@ -1321,53 +1341,59 @@ fn a_moved_main_goes_all_the_way() {
             assert!(said.last().unwrap().contains(&r.pr(job).2), "{said:?}");
             continue;
         }
-        let (step, why) = r.stopped(job);
-        assert_eq!(step, "merge", "{why}");
-        assert!(why.contains(part), "{why}");
-        let rows = flow_common::query(&r.db, &full);
-        let want: &[&str] = if name == "red" {
-            &["passed", "failed"]
+        if name == "always" {
+            let (step, why) = r.stopped(job);
+            assert_eq!((step.as_str(), r.calls("merged ")), ("checks", 0), "{why}");
+            on_main(&r.site, "fixed", "check.sh", &script(""));
+            r.retry(job);
+            r.until_gate(job, "approve-merge");
         } else {
-            &["passed"]
+            r.until_gate(job, "approve-merge");
+            let rows = flow_common::query(&r.db, &full);
+            assert_eq!(rows, ["passed", "failed", "passed"], "{name}");
+        }
+        assert_eq!(r.calls("merged "), 0, "{name}");
+        // 只退一次：合併那格的原因帶輸出，等檢查那格的一句說得出是哪個。
+        let why = r.reasons(job, "merge");
+        assert_eq!(why.len(), 1, "{name}：{why:?}");
+        assert!(why[0].contains(part), "{name}：{why:?}");
+        let waited = r.reasons(job, "wait-ci");
+        let short = match name {
+            "silent" => "同樣的內容剛才在這台電腦檢查，腳本沒交出結果。",
+            _ => "同樣的內容剛才在這台電腦檢查，沒過的是 a::b。",
         };
-        assert_eq!(rows, want, "{name}：沒交出結果不留一列");
-        let back = |r: &Rig, text: &str| {
-            let reply = r.press(job, "B77", serde_json::json!({"text": text}));
-            assert_eq!(reply["ok"], true, "{reply}");
-        };
-        back(&r, "先退一步");
-        let (step, why) = r.stopped(job);
-        assert_eq!(step, "wait-ci", "{why}");
-        assert!(
-            why.contains("要 AI 改的：按〔送回去修〕") && !why.contains("不用按"),
-            "{why}"
-        );
-        // 主分支修好了，AI 改完的下一版走得下去。
-        let good = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n";
-        on_main(&r.site, "fixed", "check.sh", good);
-        back(&r, "把 a::b 修好");
-        r.until_gate(job, "approve-merge");
+        assert_eq!(waited.len(), 1, "{name}：{waited:?}");
+        assert!(waited[0].contains(short), "{name}：{waited:?}");
         let runs = foreman::cmd_run::runs_dir(&r.db);
         let told = std::fs::read_dir(runs).unwrap().any(|d| {
             let order = read_order(&d.unwrap().path()).ok().flatten();
             order.is_some_and(|o| {
-                o.step_name == "implement" && format!("{o:?}").contains("把 a::b 修好")
+                let text = format!("{o:?}");
+                o.step_name == "implement"
+                    && o.entry == 2
+                    && [part, short, "不要改檢查腳本與 .github/", "主分支自己壞的"]
+                        .iter()
+                        .all(|p| text.contains(p))
             })
         });
-        assert!(told, "{name}：AI 的題目裡沒有你寫的那句");
-        assert_eq!(r.calls("merged "), 0, "{name}");
+        assert!(told, "{name}：AI 的題目裡沒有沒過的是什麼");
+        r.press_merge(job);
+        r.until_gate(job, "after");
+        assert_eq!(r.calls("merged "), 1, "{name}");
     }
 }
 
-/// 帶給等檢查與合併的只有「最近一次整套、結論是過」：只挑一部分的、紅的、停下的都不帶；開跑之後重新登記過要看得出來。
+/// 帶給等檢查與合併的只看最近一次整套：過的放過的那欄，沒過的放沒過的那欄、帶測試名，停下的兩欄都空；只挑一部分的不看；
+/// 開跑之後重新登記過要看得出來。
 #[test]
 fn only_the_latest_full_pass_is_carried() {
     let mut r = Rig::new("ghf-last-full");
     let job = without_machines(&mut r, false);
     r.until_gate(job, "approve-merge");
     let read = || {
-        let pass = Reader::open(&r.db).unwrap().last_full_local(job).unwrap();
-        pass.map(|p| {
+        let (pass, red) = Reader::open(&r.db).unwrap().last_full_local(job).unwrap();
+        let red = red.map(|l| (l.head, l.names, l.re_registered));
+        let pass = pass.map(|p| {
             (
                 p.total,
                 p.skipped,
@@ -1375,9 +1401,10 @@ fn only_the_latest_full_pass_is_carried() {
                 p.script_changed,
                 p.re_registered,
             )
-        })
+        });
+        (pass, red)
     };
-    let good = Some((5, 1, 0, false, false));
+    let good = (Some((5, 1, 0, false, false)), None);
     assert_eq!(read(), good);
 
     // 開跑那一刻、跑到一半、跑完之後重新登記都算；開跑之前的不算。
@@ -1387,26 +1414,28 @@ fn only_the_latest_full_pass_is_carried() {
         r.sql(&format!(
             "UPDATE projects SET updated_at = {began} + {plus}"
         ));
-        assert_eq!(read().unwrap().4, changed, "開跑時間加 {plus}");
+        assert_eq!(read().0.unwrap().4, changed, "開跑時間加 {plus}");
     }
     r.sql(&format!("UPDATE projects SET updated_at = {began} - 1"));
 
     // 之後又跑了一次：只挑一部分的不看；整套的看它，紅了、停下就不帶前一次的，對不到那次執行當成重新登記過。
+    let red = ("x".to_string(), vec!["r".to_string()], true);
     for (full, outcome, want) in [
-        (0, "passed", good),
-        (1, "failed", None),
-        (1, "stopped", None),
-        (1, "passed", Some((9, 0, 1, false, true))),
+        (0, "passed", good.clone()),
+        (0, "failed", good.clone()),
+        (1, "failed", (None, Some(red))),
+        (1, "stopped", (None, None)),
+        (1, "passed", (Some((9, 0, 1, false, true)), None)),
     ] {
         r.sql(&format!(
             "INSERT OR REPLACE INTO checks (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, outcome) \
-             VALUES ({job}, 900, 'local', 9, '[]', '[]', '[\"a\",\"a\"]', 1, 'x', {full}, 0, '{outcome}')"
+             VALUES ({job}, 900, 'local', 9, '[\"r\"]', '[]', '[\"a\",\"a\"]', 1, 'x', {full}, 0, '{outcome}')"
         ));
         assert_eq!(read(), want, "full {full}、{outcome}");
     }
     // 看不出改沒改到腳本，當成改了；GitHub 上跑的不算這台電腦的。
     r.sql("UPDATE checks SET script_changed = NULL WHERE run = 900");
-    assert_eq!(read(), Some((9, 0, 1, true, true)));
+    assert_eq!(read(), (Some((9, 0, 1, true, true)), None));
     r.sql("UPDATE checks SET place = 'ci' WHERE run = 900");
     assert_eq!(read(), good);
 }

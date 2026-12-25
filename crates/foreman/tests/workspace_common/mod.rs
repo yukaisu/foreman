@@ -266,6 +266,7 @@ impl Site {
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
             carried_allowed: action == "merge",
             local: None,
+            local_red: None,
             poll_ms: Some(10),
             no_checks_ms: Some(2_000),
             errors_ms: None,

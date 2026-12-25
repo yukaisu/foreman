@@ -1,7 +1,9 @@
 //! `collect-changes`：把 AI 那份的改動放進控制程式那份，存成工作分支上的一個提交，算改了幾行。
 //!
 //! 順序（改之前先讀）：
+//! 0. 合併那格重跑檢查被砍、沒換回的先換回（`rerun_mark.rs`）。
 //! 1. `base` 不在（表裡沒有開分支那格）→ 沒做完：不擋的話會存進主分支。跟推進分支放同一個函式。
+//!    沒切在工作分支上（換不回來時）也停：推進的是 HEAD，會把 AI 的改動存進別條，之後推分支還說過。
 //! 2. 有 `MERGE_HEAD`（合併到一半）→ 也先停：控制程式那份不留合到一半的狀態（等檢查與合併遇到的衝突記在 `refs/foreman/merging`）。
 //! 3. `ai-head`（AI 那份上次跟哪一顆同步）不是現在這顆：它的上一顆是現在這顆＝上次存好提交、推進分支之前被砍，接著推完；
 //!    不是＝控制程式那份往前走過（例如把主分支併進來）、AI 那份沒跟上 → 沒做完。不擋的話，取回會把別人的改動倒退回去。
@@ -22,8 +24,9 @@
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::super::run_checks::git_path;
+use super::branch::PREFIX;
 use super::tidy::fetch_cmd;
-use super::{CI_DIR, broken, need};
+use super::{CI_DIR, broken, need, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::store::Project;
 use crate::workspace::git::{Git, clear_locks};
@@ -57,10 +60,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     }
     clear_locks(&git_dir(control))?;
+    rerun_mark::undo_killed(control)?;
     if read_ref(control, REF_BASE)?.is_none() {
         return Ok(broken(
             "工作分支還沒開：步驟表在取回之前要有開分支那格（open-branch），不然改動會存進主分支",
         ));
+    }
+    if !branch(control)?.is_some_and(|b| b.starts_with(PREFIX)) {
+        return Ok(broken(rerun_mark::not_on_work_branch(control)?));
     }
     if git_dir(control).join("MERGE_HEAD").exists() {
         return Ok(broken("控制程式那份合併到一半，先處理完合併再取回"));

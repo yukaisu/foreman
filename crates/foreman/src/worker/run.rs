@@ -2051,7 +2051,7 @@ fn answer_ask(
         }
         None => guard::answer(guard::rules::RULES, ask, &g.ctx),
     };
-    let mut line = guard::AskLine::of(ask, &verdict);
+    let line = guard::AskLine::of(ask, &verdict);
     #[cfg(debug_assertions)]
     if let Some(rule) = match g.fault {
         // 開發建置的故障：故障放在回答這一步（不放判斷那一層），才驗得到 Claude Code 的「出錯就擋」。
@@ -2063,6 +2063,7 @@ fn answer_ask(
         // 這一種在註冊那一步就出錯（`claude.rs` 的 `hello`），真的收到詢問時照常回答。
         Some(guard::Fault::NoHello) | None => None,
     } {
+        let mut line = line;
         line.verdict = "deny".to_string();
         line.layer = Some(guard::Layer::List);
         line.rule = Some(rule.to_string());
