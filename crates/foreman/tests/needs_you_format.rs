@@ -39,7 +39,7 @@ const NOT_MINE: [(&str, &str); 7] = [
         "晚點提醒不在工作狀態裡，組畫面資料那層看，web_fixtures_store.rs 驗",
     ),
     (
-        "`running`，被額度或叫 AI 前的檢查擋住（`ai.blocked` 有值）",
+        "`running`，被額度、叫 AI 前的檢查或排隊擋住（`ai.blocked` 有值）",
         "看的是起 AI 前那幾關（帳號停了沒、7 天那道擋），組畫面資料那層看，web_data.rs 驗",
     ),
     (

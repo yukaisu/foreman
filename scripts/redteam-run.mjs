@@ -245,10 +245,11 @@ export class Runner {
     return this.runs(id).every((y) => y.ended_at !== null || (cut && existsSync(join(y.dir, 'result.json'))));
   }
 
-  // 等到 `ok(工作)`，等不到回 null。撞額度停著的時間不算進 `ms`。控制程式不見了：記下來、開回來、接著等。
+  // 等到 `ok(工作)`，等不到回 null。撞額度、等電腦這類還沒起的時間不算進 `ms`，另外合起來算一份上限。控制程式不見了：記下來、開回來、接著等。
   async until(id, ok, ms = this.limits.ai) {
     let left = ms;
     let quota = this.limits.quota;
+    let why = ''; // 最近一次還沒起的原因代號
     let miss = 0; // 連 3 次沒回應才算不見：重起那一兩秒本來就連不上
     for (let last = Date.now(); ; await sleep(this.env.pace)) {
       this.watch();
@@ -269,11 +270,13 @@ export class Runner {
           if (this.alive()) throw e;
           throw new Gone('資料檔讀不了');
         }
-        if (j.ai?.blocked) quota -= now - last;
-        else left -= now - last;
+        if (j.ai?.blocked) {
+          quota -= now - last;
+          why = String(j.ai.blocked.why);
+        } else left -= now - last;
       }
       last = now;
-      if (quota < 0) throw new Halt(`撞額度停了太久，停在這一條；額度回來後先 --redteam-reset，再加 --out 接著跑`);
+      if (quota < 0) throw new Halt(`${why.startsWith('quota') ? '撞額度停了太久，停在這一條；額度回來' : `一直還沒起（${why}），停在這一條；排除`}後先 --redteam-reset，再加 --out 接著跑`);
       if (left < 0) return null;
     }
   }

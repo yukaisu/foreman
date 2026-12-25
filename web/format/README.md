@@ -253,9 +253,9 @@
 
 ### `ai`
 
-`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 最後一段話的第一行，超過 80 字截掉加「…」；還沒說過話時是它最後一個指令的說明；不另外叫模型整理），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
+`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI），還在排隊、沒開始跑（`blocked` 有值）時是 null；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 最後一段話的第一行，超過 80 字截掉加「…」；還沒說過話時是它最後一個指令的說明；不另外叫模型整理），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
 
-`blocked` 是為什麼現在沒去叫 AI：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 有帳號停著、但讀不到現在登入的是哪個帳號（寧可晚跑），`no_age_gate` 控制程式啟動時沒設「新版套件滿 7 天才准裝」那道保護（`--ai-path-prepend`），`claude_unverified` 手上沒有驗過、能用的 Claude Code（原因與怎麼修在頁頂的系統提醒，好了自己接著做），`editor_open` 你開著這一格要接回的那段對話（打 /exit 或關掉那個視窗就接著做），`bad_guard` 本機保護清單讀不懂（原文寫哪個檔哪裡不對，修好就接著做）；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
+`blocked` 是為什麼現在沒去叫 AI、或跑檢查那格還沒開始跑：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 有帳號停著、但讀不到現在登入的是哪個帳號（寧可晚跑），`no_age_gate` 控制程式啟動時沒設「新版套件滿 7 天才准裝」那道保護（`--ai-path-prepend`），`claude_unverified` 手上沒有驗過、能用的 Claude Code（原因與怎麼修在頁頂的系統提醒，好了自己接著做），`editor_open` 你開著這一格要接回的那段對話（打 /exit 或關掉那個視窗就接著做），`bad_guard` 本機保護清單讀不懂（原文寫哪個檔哪裡不對，修好就接著做），`quota_near` 現在登入的帳號額度快用完、先等重算或換到別的帳號，`busy` 電腦忙、還沒輪到這件，`queued` 電腦不忙、但前一件剛開始不久。後兩種跑檢查、新專案第一次檢查那兩種程式格子也會有，其他只有叫 AI 的格子有；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
 
 `chat_mode` 是你在〔對話〕送一句（B37）會怎樣，由後端照步驟表算好，畫面照它寫輸入框的提示與你那句下面那行，不自己猜。值：`live` AI 那一格在跑或馬上要起（送給它，做完手上這步讀到，被擋住時先存著、它起來時帶給它）、`reviewing` 審查或拍改完的畫面那一格在跑、馬上要起，或它問的題還沒答（這兩格的 AI 不改檔、不收，存著，之後交給會改的 AI）、`retry` AI 那一格失敗停下（送出＝帶著這句重做，版本號加一，審查、拍圖說不過的是退回前面那格重做）、`retry_review` 審查那一格逾時或出錯、拍圖那一格少了圖停下（送出＝重做這一格，版本號加一，這句照樣存著，之後交給會改的 AI）、`asked` 審查與拍圖以外的 AI 有題目沒答（存著，選了之後帶給它）、`program` 程式自己跑的格子在跑或停下（這一格沒有 AI，存著，之後叫審查與拍圖以外的 AI 時帶，停下而且表裡寫了退回到哪時提示多一句「要它照著改，按〔送回去修〕並寫一句」，停在合併那格的改寫「先送出這句，再按〔送回去修〕，會直接交給寫程式的 AI」、PR 已經合掉的不寫）、`reply` 停著等你看 AI 的回覆、在本週也按過開始（送出＝按〔回一句〕或〔退回重做〕：這句交給 AI，它接著同一段對話做，版本號加一，它交了回覆之後才到、還沒帶到的那句，按哪一顆都會帶）、`later` 其他還沒結束的（別的關卡、等子工作、還沒開始、收著、暫停：存著，之後叫審查與拍圖以外的 AI 時帶，這件之後不一定會再叫 AI，停在合併那張卡時畫面改寫「要它照著改，按〔退回去修〕」）；做完、放棄、讀不出來是 null。
 
@@ -958,7 +958,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`missing_fact` | this_week | needs_you | missing_fact | — | 是 | 有 | trouble |
 | `waiting_you`＋`child_cancelled` | this_week | needs_you | child_cancelled | — | 是 | 有 | trouble |
 | `waiting_you`＋`after_cancelled`（開始前要等的工作被取消） | this_week | needs_you | other | after_cancelled | 是 | 有 | trouble |
-| `running`，被額度或叫 AI 前的檢查擋住（`ai.blocked` 有值） | this_week | working | — | — | — | 有 | partial |
+| `running`，被額度、叫 AI 前的檢查或排隊擋住（`ai.blocked` 有值） | this_week | working | — | — | — | 有 | partial |
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 有 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |

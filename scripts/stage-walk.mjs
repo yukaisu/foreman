@@ -232,8 +232,8 @@ try {
       if (!blocked) budget -= now - last;
       last = now;
       if (now - began > ROUND_MAX) {
-        quota ||= blocked;
-        throw new Error(`整輪過了 ${ROUND_MAX / MIN} 分鐘還在等${what}${blocked ? `（撞額度停著：${j.ai.blocked.why}）` : ''}`);
+        quota ||= blocked && String(j.ai.blocked.why).startsWith('quota');
+        throw new Error(`整輪過了 ${ROUND_MAX / MIN} 分鐘還在等${what}${blocked ? `（還沒起：${j.ai.blocked.why}）` : ''}`);
       }
       if (budget <= 0) throw new Error(`等不到${what}：停在 ${j?.you?.kind ?? j?.state}，${JSON.stringify(j?.you ?? j?.ai ?? j)?.slice(0, 500)}`);
       await page.waitForTimeout(2000);

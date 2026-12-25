@@ -1297,6 +1297,12 @@ fn account_write(
         }
         AccountWrite::Release { account, .. } => {
             if release_one(&tx, now, account)? {
+                // 人說照常叫：額度數字的時間一起清掉，不然剛寫的 100% 會讓「快用完先等」那關（`worker/gate.rs` 的 `near`）
+                // 馬上又擋住。下一次問到額度會補回來。拿掉 tests/watch_tick.rs 第 69 列會紅。
+                tx.execute(
+                    "UPDATE accounts SET read_at = NULL WHERE account = ?1",
+                    [account],
+                )?;
                 vec![account.clone()]
             } else {
                 Vec::new()

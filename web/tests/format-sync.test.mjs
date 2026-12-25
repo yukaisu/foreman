@@ -208,7 +208,7 @@ test('白話句：other 兩種、asks 與 doing 是 null 時那句，跟格式�
 
 test('沒叫 AI 的原因代號跟格式說明「`blocked` 是為什麼現在沒去叫 AI」那句一樣', () => {
   const codes = codesIn('`blocked` 是為什麼現在沒去叫 AI', '`why` 是');
-  assert.equal(codes.length, 6, codes.join());
+  assert.equal(codes.length, 9, codes.join());
   assert.deepEqual(Object.keys(BLOCKED_LABEL).sort(), codes.sort());
 });
 

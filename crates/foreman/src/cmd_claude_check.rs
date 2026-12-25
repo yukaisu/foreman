@@ -1740,7 +1740,7 @@ impl Bench {
         let (ai_env, ai_env_remove) = (config.ai_env.clone(), config.ai_env_remove.clone());
         config.check_files = check_files;
         // 驗的是 Claude Code 本身：撞額度照舊算 Claude Code 回報出錯（「沒驗成」），不停帳號、不等。
-        // 關著也讓起工人前那三關（`worker/gate.rs`）不擋這裡：升版檢查本來就是在驗版本那一關。
+        // 關著也讓起工人前看 7 天那道擋、帳號與額度的那幾關（`worker/gate.rs`）不擋這裡：升版檢查本來就是在驗版本那一關。
         config.quota_pause = false;
         #[cfg(debug_assertions)]
         let linger_ms = setup.linger_ms.or_else(short_linger_ms);
