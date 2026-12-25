@@ -88,7 +88,7 @@ use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHAN
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
-use crate::guard::prints::{Built, Watch, before_path, watch_of};
+use crate::guard::prints::{Installed, Watch, before_path, watch_of};
 use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::read_file::{self, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
@@ -300,9 +300,9 @@ pub struct Config {
     /// 每一格（叫 AI 的、跑檢查的）前後比盯著的檔（`guard/prints.rs`）。`Config::new` 給關：只有 `foreman run --ai claude`
     /// 打開（`cmd_run.rs`）；升版檢查不比，它驗的是 Claude Code。
     pub watch_files: bool,
-    /// 控制程式自己找程式用的 `PATH`，與它的執行檔、原始碼資料夾編出來的那一份：都給上面那個用。
+    /// 控制程式自己找程式用的 `PATH`，與它的執行檔、換版時記下裝哪一份的檔：都給上面那個用。
     pub called_path: String,
-    pub built_exe: Option<Built>,
+    pub installed: Option<Installed>,
     /// 只在開發建置有：放進派工單 `GuardSpec::fault`（升版檢查的測試拿來關掉註冊）。
     #[cfg(debug_assertions)]
     pub guard_fault: Option<crate::guard::Fault>,
@@ -405,7 +405,7 @@ impl Config {
             guard_file: None,
             watch_files: false,
             called_path: String::new(),
-            built_exe: None,
+            installed: None,
             #[cfg(debug_assertions)]
             guard_fault: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
@@ -1477,7 +1477,7 @@ impl<V: Services> Watcher<V> {
             &absolute(work),
             control.then_some(copy.as_path()),
             self.config.called_path.clone(),
-            self.config.built_exe.clone(),
+            self.config.installed.clone(),
         )))
     }
 

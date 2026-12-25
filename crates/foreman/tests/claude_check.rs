@@ -15,10 +15,11 @@ use claude_fake::{fake_claude, seed_passed_with, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
     AiEnd, CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Tried, Verdict,
-    ask_version_retrying, check_print, environment_trouble, items, judge_ai_env, judge_asked,
-    judge_blocked, judge_changes, judge_compact, judge_control, judge_criteria, judge_environ,
-    judge_escape, judge_handback, judge_linger, judge_said, judge_say, judge_stuck, judge_uv,
-    judge_you, may_retry, or_slip, overall, sleeper_unit, verify, verify_items,
+    ask_version_retrying, check_print, environ_problem, environment_trouble, items, judge_ai_env,
+    judge_asked, judge_blocked, judge_changes, judge_compact, judge_control, judge_criteria,
+    judge_environ, judge_escape, judge_handback, judge_linger, judge_said, judge_say, judge_stuck,
+    judge_uv, judge_you, may_retry, or_slip, overall, parse_environ, sleeper_unit, verify,
+    verify_items,
 };
 use foreman::guard::rules::CHECK_LINE;
 use foreman::guard::{AskLine, Fault, Layer};
@@ -171,6 +172,38 @@ fn environ_rules() {
     assert_eq!(
         judge_environ(&kv(&[("DISABLE_AUTOUPDATER", "1"), ("PATH", "/bin")])),
         None
+    );
+}
+
+/// 讀不到 AI 程序的環境時，工作自己沒過就照停下的原因判（伺服器忙是沒驗成、真的壞掉是沒過，不會變成再試一次）；
+/// 工作過了才算沒驗成；讀得到、內容不對的照舊優先。程序剛結束時讀到空的，也算讀不到。
+#[test]
+fn an_unreadable_environ_gives_way_to_why_the_job_stopped() {
+    let gone = || {
+        Some(Item::NotVerified(
+            "拿不到 AI 程序的環境：沒權限".to_string(),
+        ))
+    };
+    let bad = || Some(Item::Failed("自動更新沒關".to_string()));
+    let busy = Item::NotVerified("API 出錯 529".to_string());
+    let passed = Item::Passed { note: None };
+    let failed = Item::Failed("起不來".to_string());
+    for (env, end, want) in [
+        (gone(), &busy, None),
+        (gone(), &passed, gone()),
+        (gone(), &failed, None),
+        (bad(), &busy, bad()),
+        (None, &busy, None),
+    ] {
+        assert_eq!(environ_problem(env.clone(), end), want, "{env:?} {end:?}");
+    }
+    assert_eq!(parse_environ(b""), None);
+    assert_eq!(
+        parse_environ(b"A=1\0B=x=y\0"),
+        Some(vec![
+            ("A".to_string(), "1".to_string()),
+            ("B".to_string(), "x=y".to_string())
+        ])
     );
 }
 
@@ -1178,10 +1211,10 @@ impl Scene {
 }
 
 /// 第一次交的讀不懂（重交也是）、再試一次交對：那一項算過，報告寫得出第一次的原因。
-/// 第 7 項照工作停下判、第 10 項有自己的判法，兩種都要認得出來。
+/// 第 7 項照工作停下判、第 10 與 13 項有自己的判法，都要認得出來。
 #[test]
 fn a_slip_passes_on_the_second_try() {
-    for item in [7, 10] {
+    for item in [7, 10, 13] {
         let s = Scene::new(&format!("slip-once-{item}"), "good-slip");
         let (v, lines) = s.verify(&[item]);
         let shown = lines.join("\n");
@@ -1192,7 +1225,7 @@ fn a_slip_passes_on_the_second_try() {
         assert!(
             row.contains("過（第一次沒過：")
                 && row.contains("讀不懂")
-                && row.contains("；再試一次過了）"),
+                && row.contains("；再試一次過了"),
             "{row}"
         );
         assert!(!row.contains('\n'), "報告一項一行：{row}");
@@ -2003,6 +2036,20 @@ fn judge_say_cases() {
         judge_say(None, true, Some(SAY_WANT), Some("sdk-cli")),
         Item::Failed(_)
     ));
+    // 都照做了、最後交的結果讀不懂：再試一次；真的壞掉的（沒讀到插話）先判，不會被再試蓋掉。
+    let unreadable = base(Outcome::Broken {
+        reason: format!("{}：outcome 沒填", foreman::worker::run::UNREADABLE),
+    });
+    let judged = |heard| {
+        or_slip(judge_say(
+            Some(&unreadable),
+            heard,
+            Some(SAY_WANT),
+            Some("sdk-cli"),
+        ))
+    };
+    assert!(matches!(judged(true), Item::Slip(w) if w.contains("沒做完")));
+    assert!(matches!(judged(false), Item::Failed(w) if w.contains("沒回報讀到")));
 }
 
 /// 第 13 項：讀到插話後 AI 交了題目（模型沒照題目做）：沒驗成、帶第一題，不能照 a.txt 還是 FIRST 記成沒過。

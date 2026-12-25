@@ -1865,7 +1865,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - **AI 碰得到什麼**：它用的是你的帳號。讀檔、改檔工具只碰得到它的工作資料夾，碰受保護的位置會被控制程式擋；下指令不受資料夾限制，直接寫出來的一行碰到金鑰、控制程式、另開程式會被擋，清單沒擋的由模型判斷；兩層都放行的話，讀得到改得到你讀得到改得到的一切，也連得上網路。哪些擋不住見〈AI 擋得住與擋不住的〉。被擋了幾個也印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；直接在指令裡把設定加回去會被擋，寫成程式去加的擋不住。AI 跟工人同一個帳號，寫程式去改的話，改得到派工單檔與 `asks.jsonl`，擋不住。
 - **每一格做完比一次**：AI 把改檔寫在一支程式裡再執行，上面幾種擋法不一定看得出來，所以叫 AI 做的格子與跑檢查的格子（跑的是 AI 寫的測試），開始前記下「盯著的檔」長什麼樣，做完再看一次。跑測試的兩格（跑檢查、查專案）先把腳本留在背景的程式收光才看。合併那格在這台電腦重新檢查時也一樣比，只比跑測試那一段。有變就算沒做完、改動不收，頁頂亮一行寫是哪個檔。
   - 盯哪些：控制程式的執行檔、服務設定、步驟表、本機保護清單；找 `git`、`gh`、`gitleaks`、`claude`、`bash` 這幾支各會找到哪一支；git 的全域設定；你現在那套工具（Claude 的設定檔，與本機保護清單裡標 `steady = true` 的）；AI 那份與控制程式那份的 git 設定與 hooks，AI 那份另加 `.claude/`。登入檔、資料檔這種一直在變的不看。
-  - 不算有變的：你改完提交進 git 的、裝上剛編好的正式版、換模型或思考強度（設定檔的 `model`、`modelSettings`、`effortLevel`）。改了還沒提交、自己升級上面那幾支工具會停，當時在跑的每一件各停一次。
+  - 不算有變的：你改完提交進 git 的、照〈換新版之前先試跑〉裝上的正式版（自己下 `cargo install` 會停）、換模型或思考強度（設定檔的 `model`、`modelSettings`、`effortLevel`）。改了還沒提交、自己升級上面那幾支工具會停，當時在跑的每一件各停一次。
   - 停下之後：是你改的就按〔重試〕（跑檢查那格叫〔放行重跑〕）（接受現在的樣子，AI 接著原本的對話做）；不是你改的，先改回來或刪掉再按。做到一半被砍、逾時的那次，下一次叫 AI 之前先補比，訊息會寫從幾點起算。
   - 看不出來的：改完又改回原樣、改完自己提交、連起點檔（`<資料檔名>-runs/j<工作>-prints.json`）一起改、換掉專案自己的工具（`cargo`、`node`）。
 - **帳號**：工人起 AI 前先跑一次 `claude auth status --json`，讀當下登入的訂閱帳號（email），隨回報與結果送回控制程式，記在資料檔這次執行的 `account` 欄；第一次記到後就不再改，這次執行中途被切帳號工具換了帳號也照舊記開頭那個。沒登入、印的讀不懂、10 秒沒回都算讀不到：工人的錯誤輸出印一行 `工人：讀不到這次用的帳號：…`、帳號欄空著，照樣起 AI（沒登入的話 AI 自己會以「Claude Code 回報出錯」停下）。只記下、不指定：用哪個帳號照舊由你切帳號的方式決定。
@@ -2576,15 +2576,20 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到 `備份好了：` 加備份的位置與幾件工作。**沒做成就停在這一步**，舊的照跑；promote 這時印 `停下：不換：換版前的備份沒做成（原因在上面），正式那套沒動`。
 
-6. 備份好了才裝、記下裝的是哪一筆、補上查金鑰與每天備份的啟動參數（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`）、重啟：
+6. 備份好了，先記下要裝的是哪一份，再裝、記下裝的是哪一筆、補上查金鑰與每天備份的啟動參數（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`）、重啟：
 
    ```
+   sha256sum target/release/foreman > ~/.local/share/foreman/foreman.db.installed-sha256
    cargo install --locked --path crates/foreman
    git rev-parse HEAD > ~/.local/share/foreman/installed-commit
    ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
    ~/.cargo/bin/foreman service add-backups --name foreman --backups /mnt/omo12t/ivan/foreman-backups
    systemctl --user restart foreman
    ```
+
+   第一行一定要在裝之前。正在跑的工作每做完一格，會比 foreman 的執行檔有沒有被換過；跟這行記下的是同一份就知道是換版，照常往下走。漏了這行、或之後又自己下 `cargo install` 裝了別份，當時在跑的工作會各停一次，寫 `~/.cargo/bin/foreman（內容變了）`：確認是你換的，按〔重試〕。這行沒寫成，promote 印 `停下：不換：要裝哪一份沒記成（原因在上面），正式那套沒動`。
+
+   `add-gitleaks`、`add-backups` 真的改到服務檔時（換備份位置、第一次補參數），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
 
 7. 看新版有沒有接回還在跑的工人：
 

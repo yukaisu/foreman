@@ -10,7 +10,7 @@
 //! 規矩：
 //! - 比不出來（檔太多、讀不到自己記的起點）一律當成有變。
 //! - 有變只停下、不改回去：分不出是誰改的，改回去可能蓋掉使用者剛做的事。
-//! - 三種平常的事不算有變（`excused`）：提交過的、換正式版、換模型。判的途中出錯當成有變。拿掉任一種，
+//! - 三種平常的事不算有變（`excused`）：提交過的、照換版步驟換正式版（`Installed`）、換模型。判的途中出錯當成有變。拿掉任一種，
 //!   使用者每天更新檢查程式、換模型時，正在跑的工作會全部停下（2026-12-22 量到一天最多 34 次提交）。
 //!
 //! 刻意不處理：
@@ -52,6 +52,10 @@ const MAX_READ: u64 = 512 * 1024 * 1024;
 /// （中文約三倍）。
 /// 什麼時候放寬：`MAX_SEEN` 調大、或 AI 交的文字真的接近它時。
 const MAX_BEFORE: u64 = 64 * 1024 * 1024;
+
+/// 換版紀錄最多讀多大：`sha256sum` 印的一行（指紋加路徑），平常不到一百位元組；超過當沒記、會停一次。
+/// 什麼時候放寬：執行檔的路徑真的長到接近它時。
+const MAX_NOTE: u64 = 4096;
 
 /// 已經有這麼多處有變就不再一處一處問 git（每處要起好幾次）：反正要停下，只剩「變了幾處」會多算提交過的。
 /// 什麼時候調：常常看到幾處裡混著提交過的時。
@@ -98,7 +102,7 @@ pub struct Watch {
     /// 控制程式自己找程式用的 `PATH`。
     pub path_env: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub built_exe: Option<Built>,
+    pub installed: Option<Installed>,
 }
 
 /// 要看的一處：一個檔，或一個資料夾底下全部。
@@ -118,11 +122,28 @@ pub struct Skip {
     pub prefix: bool,
 }
 
-/// 控制程式的執行檔，與原始碼資料夾編出來的那一份：兩個一樣就是換正式版。
+/// 控制程式的執行檔，與換正式版時記下「裝的是哪一份」的檔（`scripts/stage.sh` 的 promote 在裝之前寫，`sha256sum` 的格式）：
+/// 對得上就是換正式版。不認「某個資料夾編出來的那一份」：換版在哪個工作樹編都可以，而且那裡之後再編一次就對不上。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Built {
+pub struct Installed {
     pub exe: PathBuf,
-    pub from: PathBuf,
+    pub note: PathBuf,
+}
+
+impl Installed {
+    /// 紀錄放資料檔旁邊、名字以資料檔開頭：保護位置本來就整批擋寫（`machine.rs`）。
+    /// 換版腳本照字面把字尾接在 `--db` 後面，這裡也一樣，不順著捷徑找真的位置。
+    /// 換成絕對路徑：讀它的是工人，工作資料夾跟控制程式不同。
+    pub fn of(exe: &Path, db: &Path) -> Installed {
+        let mut note = std::path::absolute(db)
+            .unwrap_or_else(|_| db.to_path_buf())
+            .into_os_string();
+        note.push(".installed-sha256");
+        Installed {
+            exe: exe.to_path_buf(),
+            note: note.into(),
+        }
+    }
 }
 
 /// 從這次派工的保護位置挑出要盯的：擋寫、沒人動就不會變、不是登入資料的；再加兩份程式碼裡 git 的設定
@@ -133,7 +154,7 @@ pub fn watch_of(
     work: &Path,
     control: Option<&Path>,
     path_env: String,
-    built_exe: Option<Built>,
+    installed: Option<Installed>,
 ) -> Watch {
     let at = |p: &Place| normalize(&home.join(&p.path));
     let mut spots: Vec<Spot> = Vec::new();
@@ -174,7 +195,7 @@ pub fn watch_of(
         spots,
         skip,
         path_env,
-        built_exe,
+        installed,
     }
 }
 
@@ -540,14 +561,18 @@ fn excused(
     asked: &mut BTreeMap<PathBuf, Option<PathBuf>>,
 ) -> bool {
     let plain = matches!(now, Some(Print::File { .. } | Print::Big { .. }));
-    if let Some(b) = &before.watch.built_exe
+    if let Some(i) = &before.watch.installed
         && plain
-        && (Path::new(path) == b.exe || files::real(&b.exe).is_ok_and(|r| r == Path::new(path)))
-        && let (Ok((exe, _)), Ok((from, _))) = (
+        && (Path::new(path) == i.exe || files::real(&i.exe).is_ok_and(|r| r == Path::new(path)))
+        && let (Ok((exe, mode)), Ok((note, _))) = (
             read_regular(Path::new(path), MAX_READ),
-            read_regular(&b.from, MAX_READ),
+            read_regular(&i.note, MAX_NOTE),
         )
-        && exe == from
+        && note.split(u8::is_ascii_whitespace).next() == Some(fingerprint(&exe).as_bytes())
+        // 內容對、權限被動過的不是換版：不能執行的重起會起不來，多了特權或誰都能改的更不該放過。
+        // 不要求跟起點一模一樣：換版時的 umask 不同，同群組能不能寫就會不同。
+        && mode & 0o100 != 0
+        && mode & 0o7002 == 0
     {
         return true;
     }

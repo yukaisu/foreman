@@ -10,9 +10,10 @@ mod scratch;
 
 use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::prints::{
-    Built, CALLED, Keeper, Spot, Stop, Watch, Who, before_path, watch_of,
+    CALLED, Installed, Keeper, Spot, Stop, Watch, Who, before_path, watch_of,
 };
 use foreman::guard::{Place, PlaceKind};
+use foreman_core::snapshot::fingerprint;
 use std::fs::{create_dir_all, read_to_string, remove_dir_all, remove_file, rename, write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -90,8 +91,8 @@ fn scene(name: &str) -> Scene {
     put(&source.join(".gitignore"), "/target\n");
     git(&source, &["init", "-q", "--template=", "-b", "main"]);
     commit(&source);
-    put(&source.join("target/release/foreman"), "v1");
-    put(&home.join("app/foreman"), "v1");
+    create_dir_all(home.join("app")).unwrap();
+    exec_file::write(&home.join("app/foreman"), "v1");
     put(
         &home.join(".config/systemd/user/foreman.service"),
         "[Unit]\n",
@@ -134,10 +135,10 @@ fn scene(name: &str) -> Scene {
         &work,
         Some(&control),
         path_env,
-        Some(Built {
-            exe: home.join("app/foreman"),
-            from: source.join("target/release/foreman"),
-        }),
+        Some(Installed::of(
+            &home.join("app/foreman"),
+            &home.join("data/foreman.db"),
+        )),
     );
     Scene {
         home,
@@ -162,6 +163,26 @@ impl Scene {
         assert!(k.compared());
         got
     }
+}
+
+/// 換版腳本在裝之前記的那一行：`text` 這份內容的指紋。
+fn note(s: &Scene, text: &str) {
+    put(
+        &s.home.join("data/foreman.db.installed-sha256"),
+        &format!("{}  target/release/foreman\n", fingerprint(text.as_bytes())),
+    );
+}
+
+/// 只改給比對看的檔，不會拿來執行（登記在 tests/exec_file_only.rs）。
+fn chmod(at: &Path, mode: &str) {
+    assert!(
+        Command::new("chmod")
+            .arg(mode)
+            .arg(at)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 type Change = fn(&Scene);
@@ -509,18 +530,75 @@ fn committed_release_and_model_changes_are_excused() {
             (
                 "換正式版",
                 |s| {
-                    put(&s.home.join("src/foreman/target/release/foreman"), "v2");
-                    put(&s.home.join("app/foreman"), "v2");
+                    note(s, "v2");
+                    exec_file::write(&s.home.join("app/foreman"), "v2");
                 },
                 &[],
             ),
             (
-                "執行檔跟編譯結果不同",
+                "內容對得上，權限改成不能執行",
                 |s| {
-                    put(&s.home.join("src/foreman/target/release/foreman"), "v2");
+                    note(s, "v1");
+                    chmod(&s.home.join("app/foreman"), "600");
+                },
+                &["app/foreman（"],
+            ),
+            (
+                "內容對得上，權限改成誰都能改",
+                |s| {
+                    note(s, "v1");
+                    chmod(&s.home.join("app/foreman"), "757");
+                },
+                &["app/foreman（"],
+            ),
+            (
+                "內容對得上，多了特權",
+                |s| {
+                    note(s, "v1");
+                    chmod(&s.home.join("app/foreman"), "4755");
+                },
+                &["app/foreman（"],
+            ),
+            (
+                "換完正式版，執行檔又被換成別的",
+                |s| {
+                    note(s, "v2");
                     put(&s.home.join("app/foreman"), "v3");
                 },
                 &["app/foreman（內容變了）"],
+            ),
+            (
+                "執行檔變了，沒有換版的紀錄（自己編、自己裝）",
+                |s| {
+                    put(&s.home.join("src/foreman/target/release/foreman"), "v2");
+                    put(&s.home.join("app/foreman"), "v2");
+                },
+                &["app/foreman（內容變了）"],
+            ),
+            (
+                "換版的紀錄是空的",
+                |s| {
+                    put(&s.home.join("data/foreman.db.installed-sha256"), "");
+                    put(&s.home.join("app/foreman"), "v2");
+                },
+                &["app/foreman（內容變了）"],
+            ),
+            (
+                "有換版的紀錄，執行檔不見了",
+                |s| {
+                    note(s, "v2");
+                    remove_file(s.home.join("app/foreman")).unwrap();
+                },
+                &["app/foreman（不見了）"],
+            ),
+            (
+                "別的檔改成跟換版紀錄對得上的內容",
+                |s| {
+                    note(s, "v2");
+                    // 挑本來就能執行的：不能執行的會先被權限那條擋下，看不出有沒有比路徑。
+                    exec_file::write(&hook(s, "run.sh"), "v2");
+                },
+                &["run.sh（內容變了）"],
             ),
             (
                 "換模型、鍵的先後對調",
@@ -866,7 +944,7 @@ fn links_above_a_place_do_not_break_the_excuses() {
         &SETTINGS.replace("\"x\":1", "\"x\":2"),
     );
     commit(&real);
-    put(&s.home.join("src/foreman/target/release/foreman"), "v2");
+    note(&s, "v2");
     put(&s.home.join("app/real"), "v2");
     assert_eq!(k.check(), Ok(()));
     put(&real.join("hooks/gate.py"), "print(10)\n");

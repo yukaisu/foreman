@@ -417,6 +417,12 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         assert!(watch.spots.iter().any(|x| x.path == path), "{watch:?}");
     }
     assert_eq!(watch.path_env, s.path());
+    // 換版紀錄在資料檔旁邊：換版腳本寫的是同一個（tests/stage_script.rs 對）。少了它，換正式版時在跑的工作都會停。
+    let mut note = s.db.clone().into_os_string();
+    note.push(".installed-sha256");
+    let installed = watch.installed.expect("正式派工要帶換版紀錄在哪");
+    assert_eq!(installed.note, PathBuf::from(note));
+    assert_eq!(installed.exe, Path::new(env!("CARGO_BIN_EXE_foreman")));
     let from_run: Launch = order.ai;
     assert_eq!(from_run.argv, vec![copy.to_string_lossy().into_owned()]);
     let path = &from_run.env["PATH"];
