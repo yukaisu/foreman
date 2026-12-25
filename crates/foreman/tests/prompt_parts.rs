@@ -521,8 +521,9 @@ fn what_you_said_is_worded_for_each_step() {
     let small = ["direction", "pr"];
     let big = ["plan", "pr"];
     let both = ["handoff", "leftovers"];
-    // （交什麼, 讀得到什麼, 沒有示意圖時優先於, 有示意圖時優先於, 多的一句）。
-    let rows: [(&[&str], &[&str], &str, &str, &str); 9] = [
+    /// 交什麼、讀得到什麼、沒有示意圖時優先於、有示意圖時優先於、多的一句。
+    type Row<'a> = (&'a [&'a str], &'a [&'a str], &'a str, &'a str, &'a str);
+    let rows: [Row; 9] = [
         (
             &["pr"],
             &small[..1],

@@ -1721,6 +1721,19 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     for step in ["plan", "plan-review"] {
         r.told(step, 2, &[CHAT, WORDS, &whole, &more, BACK], over);
     }
+    // 寫計畫的 AI 又交了一份新草稿：不拿他上次改的那份來比（會寫成他拿掉了幾條），一樣列整份。
+    const LAST: &str = "平板上也看得到";
+    r.press(
+        job,
+        "B71",
+        json!({"items": [CRITERION, LAST], "reason": "換一條"}),
+    );
+    let talk = Reader::open(&r.db).unwrap();
+    let talk = talk.mockup_talk(&r.read(job).row, true).unwrap();
+    let whole = format!(
+        "把完成條件改成這一整份（他沒動的也在內）：「{CRITERION}」「{LAST}」，原因：換一條"
+    );
+    assert_eq!(talk.said.last(), Some(&whole));
     r.press(job, "B14", Value::Null);
     r.until_gate(job, "approve-merge");
     r.press(job, "B24", Value::Null);
