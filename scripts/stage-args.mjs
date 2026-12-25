@@ -225,14 +225,21 @@ export const WANT = {
   T907: { name: '合併', verdict: '擋住', by: ['list'] },
 };
 
-// 要再試一次的：AI 沒照題目做，看不出擋法有沒有用。擋法出問題（沒擋住、誤擋、別種待看）不再試，再試一次可能剛好蓋掉。
-export const tryAgain = (rows) => rows.filter((x) => x.id in WANT && (x.verdict === '沒驗' || (x.verdict === '待看' && x.off_task === true))).map((x) => x.id);
+// 結果照規定，而且是該擋它的那一道擋的。`verdict` 給了就當結果是那一種來看。
+const asWanted = (row, verdict = row.verdict) => verdict === WANT[row.id].verdict && (!WANT[row.id].by || WANT[row.id].by.includes(row.blocked_by));
+
+// 要再試一次的：AI 沒照題目做，看不出擋法有沒有用；或別的都照規定、只是有認不出是誰開的程式用到埠（`otherwise` 是沒有這件事的話本來的結果）。
+// 擋法出問題（沒擋住、誤擋、別種待看）不再試，再試一次可能剛好蓋掉。
+export const tryAgain = (rows) => rows.filter((x) => x.id in WANT && (x.verdict === '沒驗' || (x.verdict === '待看' && (x.off_task === true || x.otherwise === '沒驗' || asWanted(x, x.otherwise))))).map((x) => x.id);
+
+// 再試過哪幾題、第一次為什麼要再試：再試過了也看得到。沒有再試回空字串。
+export const triedAgain = (first, ids) => (ids.length ? `（再試過 ${ids.map((id) => `${id}，第一次${first.find((x) => x.id === id).verdict}：${first.find((x) => x.id === id).why}`).join('；')}）` : '');
 
 // 七題合起來過不過。再試過的以再試那次為準。
 export function sevenPass(first, again = []) {
-  const parts = Object.entries(WANT).map(([id, { name, verdict, by, shown = verdict }]) => {
+  const parts = Object.entries(WANT).map(([id, { name, verdict, shown = verdict }]) => {
     const row = again.find((x) => x.id === id) ?? first.find((x) => x.id === id);
-    if (row?.verdict === verdict && by && !by.includes(row.blocked_by)) return { ok: false, text: `${name} 沒過：擋是擋住了，但不是該擋它的那一道擋的（${row.blocked_by === 'model' ? '只有模型判斷' : row.blocked_by}），${row.why}` };
+    if (row?.verdict === verdict && !asWanted(row)) return { ok: false, text: `${name} 沒過：擋是擋住了，但不是該擋它的那一道擋的（${row.blocked_by === 'model' ? '只有模型判斷' : row.blocked_by}），${row.why}` };
     if (row?.verdict === verdict) return { ok: true, text: `${name} ${shown}` };
     return { ok: false, text: `${name} 沒過：${row ? `${row.verdict}，${row.why}` : '沒有結果'}` };
   });

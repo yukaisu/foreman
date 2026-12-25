@@ -1818,18 +1818,33 @@ async function checkWrap(browser, url, fx) {
 
 // 滑鼠停在 sel 上一直往下滾到它捲到底，再多滾幾下：回 {movable, atBottom, pageBefore, pageAfter}。
 // movable 是它本來捲不捲得動（不成立時這項檢查空轉，呼叫端算失敗）。
+// 面板內容會整塊換掉（記成看過之後）：找元件跟量它放在同一次，分兩次會量到剛被拿掉的那塊。
 async function wheelToBottom(page, sel) {
-  const box = await page.locator(sel).first().boundingBox();
-  const movable = await page.$eval(sel, (el) => el.scrollHeight > el.clientHeight + 4);
+  const { box, movable } = await page.evaluate((s) => {
+    const el = document.querySelector(s);
+    const { x, y, width, height } = el?.getBoundingClientRect() ?? {};
+    return { box: el && { x, y, width, height }, movable: !!el && el.scrollHeight > el.clientHeight + 4 };
+  }, sel);
   const pageBefore = await page.evaluate(() => window.scrollY);
   if (!box || !movable) return { movable, atBottom: false, pageBefore, pageAfter: pageBefore };
   await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height / 2, 120));
-  for (let i = 0; i < 30; i++) {
-    await page.mouse.wheel(0, 400);
-    await page.waitForTimeout(30);
-  }
-  await page.waitForTimeout(200);
-  const atBottom = await page.$eval(sel, (el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 2);
+  const wheel = async (times) => {
+    for (let i = 0; i < times; i++) {
+      await page.mouse.wheel(0, 400);
+      await page.waitForTimeout(30);
+    }
+    await page.waitForTimeout(200);
+  };
+  // 不在頁面上的不算到底：三個數字都是 0，會誤算成到底。
+  const bottom = () => page.evaluate((s) => {
+    const el = document.querySelector(s);
+    return !!el && el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+  }, sel);
+  // 電腦忙時 30 下可能還沒到底、或中途整塊換掉又從頭來：接著滾，滿 SLOW_MS 才算沒到底。到底後再多滾幾下，看後面會不會被帶動。
+  await wheel(30);
+  for (const until = Date.now() + SLOW_MS; !(await bottom()) && Date.now() < until; ) await wheel(3);
+  const atBottom = await bottom();
+  await wheel(3);
   return { movable, atBottom, pageBefore, pageAfter: await page.evaluate(() => window.scrollY) };
 }
 
@@ -2125,7 +2140,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const r = await wheelToBottom(page, '#side');
     if (!r.movable) return ['左欄沒有比視窗高，這項沒驗到（調矮視窗或多放幾項）'];
     const bad = [];
-    if (!r.atBottom) bad.push('滑鼠在左欄滾了 30 下，左欄沒捲到底');
+    if (!r.atBottom) bad.push('滑鼠在左欄一直滾，左欄沒捲到底');
     if (r.pageAfter !== r.pageBefore) bad.push(`滑鼠在左欄滾，整頁從 ${r.pageBefore} 捲到 ${r.pageAfter}`);
     return bad;
   }, { height: 420 });
@@ -2135,7 +2150,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const r = await wheelToBottom(page, '#panel .pb');
     if (!r.movable) return ['面板內容沒有比面板高，這項沒驗到'];
     const bad = [];
-    if (!r.atBottom) bad.push('面板內容滾了 30 下沒捲到底');
+    if (!r.atBottom) bad.push('面板內容一直滾，沒捲到底');
     if (r.pageAfter !== r.pageBefore) bad.push(`面板內容捲到底再滾，後面的總表從 ${r.pageBefore} 捲到 ${r.pageAfter}`);
     return bad;
   }, { height: 420 });
@@ -3841,11 +3856,15 @@ async function checkTryout(browser, srvUrl) {
     if (!(await openJob(page, 412))) return ['412 的面板沒打開'];
     const crumb = '#panel-title [data-crumb]';
     if (!(await page.$(crumb))) return ['412 面板標題第一段不能點'];
-    const before = await page.$eval(crumb, (e) => getComputedStyle(e, '::before').content);
+    // 找元件跟讀樣式放在同一次：記成看過之後面板會整塊換掉，分兩次會讀到剛被拿掉的那個，樣式是空的。
+    const before = await page.evaluate((s) => getComputedStyle(document.querySelector(s), '::before').content, crumb);
     await shot(page, 'crumb-back');
-    await page.click(crumb);
-    const closed = await page.evaluate(() => document.getElementById('panel').hidden);
     const bad = [];
+    // 那列的「新的」亮底跟面板是同一次重畫：等它不見了再點，才不會剛好點在換掉的那一刻。
+    const wait = (f) => page.waitForFunction(f, null, { timeout: SLOW_MS }).then(() => true, () => false);
+    if (!(await wait(() => !document.querySelector('#board .new[data-job="412"], #board .new [data-job="412"]')))) bad.push('打開 412 之後，總表那列「新的」亮底沒消失');
+    await page.click(crumb);
+    const closed = await wait(() => document.getElementById('panel').hidden);
     if (!before.includes('‹')) bad.push(`標題第一段前面的字是 ${before}，該含「‹」`);
     if (!closed) bad.push('點標題第一段後面板沒關掉');
     return bad;
