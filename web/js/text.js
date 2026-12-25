@@ -189,7 +189,7 @@ export const KIND_LABEL = {
   approve_plan: '核准計畫',
   missing_fact: '補資料',
   mockup: '看示意圖',
-  first_take: '看初步看法',
+  first_take: '看 AI 的回覆',
   scope: '超出小修範圍',
   ci_files: '推上去前看一眼',
   child_cancelled: '子工作被取消',
@@ -207,6 +207,11 @@ export const OTHER_LABEL = {
   gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事',
   after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
 };
+// 停著等你看 AI 回覆（first_take）那張卡的字：討論（進度條是討論那種）與量測、寫文件用同一張卡、同兩顆按鈕，只有字不同。
+const TAKE_TOPIC = { says: 'AI 的看法', ok: '談完了', back: '回一句', box: '回 AI 一句', hint: '想問什麼、哪裡不同意？寫了按〔回一句〕', note: '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。', send: '送出後它接著回你，跟按〔回一句〕一樣' };
+const TAKE_WORK = { says: 'AI 的說明', ok: '可以', back: '退回重做', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重做〕', note: '〔可以〕按兩下才送出；AI 會寫下結論就收掉，要再改得另開一件。', send: '送出後它照著重做，跟按〔退回重做〕一樣' };
+export const takeWords = (job) => (job?.progress?.track === 'topic' ? TAKE_TOPIC : TAKE_WORK);
+
 // 停在八種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
 // 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
 export const GATE_SAY = {
@@ -214,7 +219,7 @@ export const GATE_SAY = {
   confirm_start: '要改什麼寫好了，等你按開始',
   mockup: '示意圖畫好了，等你看',
   approve_plan: '計畫寫好了，等你核准',
-  first_take: '初步看法寫好了，等你看',
+  first_take: 'AI 寫好了，等你看',
   scope: '超出小修範圍，先停下了',
   ci_files: '改到 GitHub 自動跑的設定，推上去前等你看',
   merge: '做完了，等你決定要不要合併',
@@ -263,7 +268,7 @@ export function shownQuestion(job) {
 // 只有 AI 那一格失敗停下（retry、retry_review）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
 // 沒在審查時存著的（program、later）寫「審查與拍圖的 AI 除外」，不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
 // 停在審查或拍改完的畫面那一格的兩種（reviewing、retry_review）在合併之前，照寫交給會改的 AI。
-export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'later'];
+export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'reply', 'later'];
 const NOT_DONE = '還沒有 AI 照做';
 const LATER = '先存著，之後叫 AI 時帶給它，審查與拍圖的 AI 除外；這件之後不一定會再叫 AI';
 // 停在合併那張卡：後端給的是 later，跟停在核准計畫同一個，要看停的是哪一種。
@@ -283,6 +288,8 @@ export function chatHint(job) {
       return '打字給這件的 AI；送出後會重做，帶著這句';
     case 'retry_review':
       return '打字給這件的 AI；送出後會重做這一步；它不改檔，這句先存著，之後交給會改的 AI';
+    case 'reply':
+      return `打字給這件的 AI；${takeWords(job).send}`;
     case 'program': {
       const d = job?.you?.detail;
       // 停在合併那格：〔送回去修〕只會先回去重看檢查，這句先送出（變成「還沒有 AI 照做的話」）才會直接交給寫程式的 AI。PR 已經合掉的不會再交給 AI，不寫。
@@ -309,6 +316,9 @@ export function unreadText(job) {
       return '還沒送到：這一步的 AI 不收，之後交給會改的 AI';
     case 'asked':
       return '還沒送到：選了之後才會帶給它';
+    // 它交了回覆之後才到的那句：等你按哪一顆都會帶。
+    case 'reply':
+      return `還沒送到：按〔${takeWords(job).back}〕或〔${takeWords(job).ok}〕時一起帶給它`;
     case 'program':
     case 'later':
       if (atMerge(job)) return `${NOT_DONE}：要改就按〔退回去修〕，會一起帶給寫程式的 AI`;

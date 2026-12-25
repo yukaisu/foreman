@@ -3,6 +3,7 @@
 //! 守的：查表合格；四個關卡都寫問你什麼；每一格都標進度段；完成條件寫計畫交、核准計畫鎖、審程式與交接逐條判，
 //! 而且先後對；每個 AI 格子都指定模型；七份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
 //! 小修那份（`tables/small-fix.toml`）另守：等你的關卡與順序、每次推之前都查過範圍、審程式一定跑、題目齊全。
+//! 討論（`tables/topic.toml`）與量測、寫文件（`tables/report.toml`）另守：不收改檔、不開分支、停下等你的是看 AI 回覆那關。
 //! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
 //! 有合併的表另守：合併前至少一格收使用者在〔對話〕說的話。
 //! 兩份表的等檢查那格碰到衝突都退回實作，回到合併關卡之前一定重跑檢查、重推、重審、重等。
@@ -145,6 +146,40 @@ fn only_tables_that_always_review_again_take_in_other_peoples_commits() {
             let s = t.steps[at(t, "wait-ci")].clone();
             t.steps.push(s)
         });
+    }
+}
+
+/// 討論與量測、寫文件：查得過、格子順序一樣、沒有程式格子（不開資料夾、不推、不合），退回的是第一格、同一段對話；
+/// 只有討論標進度段（畫面靠它分兩種的字）；三份提示詞都有「交什麼」、都叫 AI 改檔清單給空的。
+#[test]
+fn the_two_tables_without_code_stop_for_you_and_never_touch_the_repo() {
+    for (name, first, track) in [("topic", "talk", true), ("report", "do", false)] {
+        let path = format!("tables/{name}.toml");
+        let (code, out) = check(&path);
+        assert_eq!(code, Some(0), "{out}");
+        let t = table_at(&path);
+        assert!(t.no_changes, "{name}");
+        let ids: Vec<&str> = t.steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, [first, "look", "conclude", "wrap-up"], "{name}");
+        let mut talks = Vec::new();
+        for s in &t.steps {
+            assert_eq!(s.progress.is_some(), track, "{name} 的 {}", s.id);
+            match &s.body {
+                Body::Program { .. } => panic!("{name} 的 {} 是程式格子", s.id),
+                Body::Ai { conversation, .. } => talks.push(conversation.clone()),
+                Body::Gate { reject_to, .. } if s.id == "look" => {
+                    assert_eq!(reject_to.as_deref(), Some(first), "{name} 退回到哪")
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(talks.len(), 2, "{name}");
+        assert_eq!(talks[0], talks[1], "{name} 寫結論的接同一段對話");
+        for (p, text) in prompts(&t) {
+            for want in ["\n## 交什麼\n", "`files` 給空陣列"] {
+                assert!(text.contains(want), "{p} 少了「{want}」");
+            }
+        }
     }
 }
 

@@ -96,7 +96,7 @@ fn candidate_passed_but_copy_missing_counts_as_not_checked() {
     // 紀錄檔那邊也拿掉。
     assert_eq!(r.forget_missing(&present), vec!["2.1.346".to_string()]);
     assert!(r.passed("2.1.346").is_none());
-    // 一個舊的都沒有：前景驗。
+    // 一個舊的都沒有：先不起 AI、在背景驗。
     let mut lone = Record::empty();
     lone.pass(passed("2.1.346", NOW - HOUR));
     assert_eq!(
@@ -191,7 +191,7 @@ fn unverified_waits_for_its_next_time() {
             why: waiting.clone()
         }
     );
-    // 沒有舊的：開場停（不前景驗）。
+    // 沒有舊的：AI 停著（不驗）。
     let mut lone = Record::empty();
     lone.not_verified("2.1.346", NOW, false);
     assert_eq!(

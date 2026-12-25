@@ -9,7 +9,9 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Act, Actor, By, JobId, Move, NewJob, Opening, Publish, Shelf, Words};
+use foreman::store::{
+    Act, Actor, By, JobId, Move, NewJob, Opening, Project, Publish, Shelf, Words,
+};
 use foreman_core::decide::{Event, Status};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -64,7 +66,20 @@ struct T {
 impl T {
     fn new(name: &str) -> T {
         let dir = temp_dir(&format!("settle-{name}"));
-        drop(open_writer(&dir));
+        // 另開小修要知道 repo 在哪：來源工作的專案先登記好。
+        let w = open_writer(&dir);
+        let project = Project {
+            name: "foreman".to_string(),
+            path: "/work/foreman".to_string(),
+            remote: None,
+            branch: "main".to_string(),
+            checks: None,
+            ui_paths: None,
+            lessons: None,
+            pick: None,
+        };
+        w.handle().set_project(project, By::Cli).unwrap();
+        drop(w);
         T {
             db: dir.join("foreman.db"),
         }
@@ -383,7 +398,7 @@ fn taking_back_from_an_ended_job_opens_a_small_fix() {
         &[
             "工作 2「提示 的錯字」：本週",
             "主線 首頁",
-            "工作 1「改存檔失敗的提示」合併後剩下的。為什麼要處理：會看錯。建議：照畫面改。本來處理過，又拿回來：還沒改",
+            "工作 1「改存檔失敗的提示」做完後剩下的。為什麼要處理：會看錯。建議：照畫面改。本來處理過，又拿回來：還沒改",
         ],
     );
     let mut brief = passed(1, None);
