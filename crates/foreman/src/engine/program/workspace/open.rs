@@ -107,14 +107,21 @@ fn passed() -> ProgramOutcome {
     }
 }
 
-/// 抓主分支最新的那一顆到 `main_ref`。沒遠端時 origin 是你本機的 repo，抓的是你本機的主分支。
-pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
+/// 抓主分支之前整理它的記號：底下多一層時抓不下來；被換成指到別的 ref 時，抓下來會寫到那邊去（那邊可能是工作分支）。
+/// 全在本機，失敗了再試一樣；會重試的呼叫者先自己叫這支，失敗就直接停。
+pub(crate) fn tidy_main(control: &Path, branch: &str) -> Result<(), String> {
     let name = main_ref(branch);
-    // 記號底下多一層時抓不下來；被換成指到別的 ref 時，抓下來會寫到那邊去（那邊可能是工作分支）。先整理好再抓。
     clear_under(control, &name)?;
     if let Some(now) = read_ref(control, &name)? {
         pin(control, &name, &now)?;
     }
+    Ok(())
+}
+
+/// 抓主分支最新的那一顆到 `main_ref`。沒遠端時 origin 是你本機的 repo，抓的是你本機的主分支。
+pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
+    let name = main_ref(branch);
+    tidy_main(control, branch)?;
     Git::remote(control)
         .args(["fetch", "-q", "--no-tags", "origin"])
         .arg(format!("+refs/heads/{branch}:{name}"))
@@ -126,12 +133,13 @@ pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
 pub(crate) enum NoMain {
     /// 抓不到主分支：再試可能就好。
     Fetch(String),
-    /// 抓到了，起點對不回來：全在本機算，再試一樣，要人看。
+    /// 主分支的記號整理不了、或抓到了起點卻對不回來：全在本機算，再試一樣，要人看。
     Settle(String),
 }
 
 /// 抓主分支，接著校正工作分支的起點（`settle_base`）。
 pub(crate) fn fetch_main_and_settle(control: &Path, branch: &str) -> Result<(), NoMain> {
+    tidy_main(control, branch).map_err(|e| NoMain::Settle(format!("主分支的記號整理不了：{e}")))?;
     fetch_main(control, branch).map_err(NoMain::Fetch)?;
     settle_base(control, branch).map_err(|e| NoMain::Settle(format!("工作分支的起點對不回來：{e}")))
 }
@@ -188,7 +196,7 @@ pub(crate) fn lost_base(control: &Path) -> Result<bool, String> {
 }
 
 /// 分支開過、起點卻不見，又不能在這裡抓主分支時，停下的原因：附一行貼了就補得回來的指令。
-/// 先把鎖檔、兩個記號底下多一層的清掉，貼的那行才寫得進去；清不掉也照樣停，原因接在最後。
+/// 先把鎖檔、兩個記號底下多一層的清掉，貼的那行才寫得進去。清不掉（位置被換成捷徑）就不附指令：照貼會寫到捷徑指的那邊。
 /// 指令先拿掉兩個記號再抓，跟 `fetch_main` 同一個理由（`for-each-ref` 給了主分支那個名字，底下多一層的也會列到）。
 /// 放在中間獨立一行：`foreman job show` 會在最後一行接上版本。
 pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
@@ -196,17 +204,23 @@ pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
     let tidied = clear_locks(&git_dir(control))
         .and_then(|_| clear_under(control, REF_BASE))
         .and_then(|()| clear_under(control, &name));
-    let left = tidied.map_or_else(|e| format!("（{e}）"), |()| String::new());
+    let lost = "工作分支開過了，foreman 那份資料夾裡記的起點卻不見了，AI 會看不到這次改了什麼，所以沒往下做。";
+    if let Err(e) = tidied {
+        return format!(
+            "{lost}\n要先處理這個才補得回來：{e}。\n\
+             處理好再按〔重試〕；先不要按〔放棄〕，還沒推的改動會一起刪掉。"
+        );
+    }
     let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
     let main = shell_word(&name);
     let spec = shell_word(&format!("+refs/heads/{branch}:{name}"));
     format!(
-        "工作分支開過了，foreman 那份資料夾裡記的起點卻不見了，AI 會看不到這次改了什麼，所以沒往下做。\n\
+        "{lost}\n\
          在終端機貼這行補回來：\n\
          {git} for-each-ref --format='option no-deref%0adelete %(refname)' {REF_BASE}/ {main} | {git} update-ref --stdin \
          && {git} fetch -q origin {spec} \
          && {git} update-ref --no-deref {REF_BASE} \"$({git} -c core.commitGraph=false merge-base {main} HEAD)\"\n\
-         貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動會一起刪掉。{left}"
+         貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動會一起刪掉。"
     )
 }
 

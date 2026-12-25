@@ -584,6 +584,12 @@ fn clearing_a_mark_never_follows_a_link_out() {
     assert_eq!(branches(), was);
 
     // 捷徑在底下那層裡，指到自己的與使用者 repo 的分支。
+    // 繞圈的捷徑。
+    sh_git(&c, &["update-ref", "-d", REF_BASE]);
+    symlink("base", refs.join("base")).unwrap();
+    workspace::clear_under(&c, REF_BASE).unwrap();
+    workspace::pin(&c, REF_BASE, &head).unwrap();
+
     let user = || sh_git(&s.user, &["for-each-ref", "refs/heads"]);
     let user_was = user();
     sh_git(&c, &["update-ref", "-d", REF_BASE]);
@@ -592,7 +598,7 @@ fn clearing_a_mark_never_follows_a_link_out() {
     symlink(s.user.join(".git/refs/heads"), refs.join("base/y")).unwrap();
     workspace::clear_under(&c, REF_BASE).unwrap();
     workspace::pin(&c, REF_BASE, &head).unwrap();
-    assert_eq!((branches(), user()), (was, user_was));
+    assert_eq!((branches(), user()), (was, user_was.clone()));
 
     let outside = s.dir.join("outside");
     std::fs::create_dir_all(outside.join("base")).unwrap();
@@ -603,8 +609,21 @@ fn clearing_a_mark_never_follows_a_link_out() {
     let why = workspace::clear_under(&c, REF_BASE).unwrap_err();
     assert!(why.contains("refs/foreman 被換成捷徑"), "{why}");
     assert!(outside.join("base/keep").exists() && refs.is_symlink());
+    // 清不掉時不給那行指令：照貼會寫到捷徑指的那邊。
     std::fs::remove_file(&refs).unwrap();
     std::fs::rename(&aside, &refs).unwrap();
+    sh_git(&c, &["update-ref", "-d", REF_BASE]);
+    let mains = c.join(".git/refs/remotes/origin");
+    let mains_aside = s.dir.join("mains");
+    std::fs::rename(&mains, &mains_aside).unwrap();
+    symlink(s.user.join(".git/refs/heads"), &mains).unwrap();
+    let why = broken(s.act(1, 9, "open-branch"));
+    assert!(why.contains("refs/remotes/origin 被換成捷徑"), "{why}");
+    assert!(!why.contains("git -C"), "{why}");
+    assert_eq!(user(), user_was);
+    std::fs::remove_file(&mains).unwrap();
+    std::fs::rename(&mains_aside, &mains).unwrap();
+    workspace::pin(&c, REF_BASE, &head).unwrap();
 
     // 底下那層的紀錄檔還在，記號一樣寫不進去。
     sh_git(&c, &["update-ref", "-d", REF_BASE]);

@@ -268,6 +268,21 @@ fn clean_changes_push_as_before() {
     assert!(!remote_log(&s).contains(MARK));
 }
 
+/// 主分支的記號整理不了（上層被換成捷徑）：再試一樣，馬上停下，不當成 GitHub 回錯一直重試。
+#[test]
+fn a_main_mark_that_cannot_be_tidied_stops_at_once() {
+    let s = site("ob-link");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let mains = s.control(1).join(".git/refs/remotes/origin");
+    let aside = s.dir.join("mains");
+    std::fs::rename(&mains, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &mains).unwrap();
+    let why = broken(push(&s, 4));
+    assert!(why.contains("被換成捷徑"), "{why}");
+    assert!(!why.contains("GitHub 一直回錯"), "{why}");
+    assert_eq!(s.remote_branch(BRANCH), None);
+}
+
 /// 比對的起點被動過（兩個記號移到工作分支最新那顆、改掉加速用的提交索引）：還沒推過的提交照樣每個都查，沒推上去。
 /// 乾淨的照常推得上去。
 #[test]
