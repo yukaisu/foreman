@@ -969,13 +969,16 @@ impl World {
             ("handoff_stuck", "活動頁的倒數改成整點換", AFTER_FLOW),
             ("cleanup_stuck", "會員頁的生日可以改一次", AFTER_FLOW),
             ("old_stuck", "訂單編號可以整串複製", AFTER_OLD),
+            ("cleanup_unmerged", "會員頁的電話可以改", AFTER_FLOW),
+            ("cleanup_unmerged_bare", "會員頁的暱稱可以改", AFTER_FLOW),
+            ("cleanup_unseen", "會員頁的地址可以改", AFTER_FLOW),
         ] {
             let id = self.open(key, title, table, true);
             if key == "merging_now" {
                 continue;
             }
             self.pass(id, Report::default(), json!({}));
-            if key == "cleanup_stuck" {
+            if key.starts_with("cleanup_") && key != "cleanup_unmerged_bare" {
                 let said = Some(Said::Gave(Gave {
                     leftovers: Some(vec![left("說明頁的截圖要重拍", "you", "照新畫面重拍")]),
                     ..Gave::default()
@@ -987,6 +990,16 @@ impl World {
             if key != "handing_off" {
                 let reason = match key {
                     "cleanup_stuck" => "GitHub 上的分支刪不掉：分支設了保護",
+                    // 照收尾程式真的寫的那幾句（`cleanup.rs`）。
+                    "cleanup_unmerged" => {
+                        "GitHub 上還沒合併：紀錄寫 PR #41 已經合併，GitHub 上卻還開著。分支和資料夾都沒有刪。\n到 GitHub 看這張 PR：要合就在那裡合併，再按重試；不要了就按放棄。"
+                    }
+                    "cleanup_unmerged_bare" => {
+                        "GitHub 上還沒合併：GitHub 上找不到 PR #42。分支和資料夾都沒有刪。\n按放棄、另開一件；還沒推的改動會推到這件的分支，找得回來。"
+                    }
+                    "cleanup_unseen" => {
+                        "問不到 GitHub 合併了沒：gh 沒登入：在這台機器的終端機跑 gh auth login，登入後按重試。分支和資料夾都沒有刪。"
+                    }
                     _ => "逾時：這一格跑了 60 分鐘沒交回",
                 };
                 let (run, reason) = (self.run(id), reason.to_string());

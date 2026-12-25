@@ -205,7 +205,8 @@ const criteriaChanged = (c) => Number.isFinite(c?.judged_version) && c.judged_ve
 export function stopText(job, criteria = null) {
   const d = job.you?.detail ?? {};
   const at = `「${d.step}」`;
-  const merged = job.buttons?.B82 ? '程式已經合併進主分支' : '';
+  // 問不到 GitHub 時還不知道合了沒：不寫已經合併。
+  const merged = job.buttons?.B82 && !d.merge_doubt ? '程式已經合併進主分支' : '';
   const lead = merged ? `${merged}。` : '';
   switch (d.why_stopped) {
     case 'cant_tell': {
@@ -846,6 +847,8 @@ export function dropNotes(job, ctx) {
   const kind = job.you?.kind ?? null;
   const merging = kind === 'merge' || (kind === 'failed' && !!job.buttons.B24);
   const out = [];
+  // 紀錄寫已合併、GitHub 說沒有：照沒合併寫。
+  const unmerged = job.you?.detail?.merge_doubt === 'not_merged';
   if (fromLeftover(ctx.snapshot, job)) {
     if (drop.settles === true) {
       const instead = kind === 'confirm_start' ? '想換個做法按〔改方向〕。'
@@ -853,10 +856,11 @@ export function dropNotes(job, ctx) {
           : merging && job.buttons.B77 ? '要改就按〔送回去修〕。'
             : job.you?.other === 'after_cancelled' ? '照做就按〔照樣開始〕。' : '';
       out.push(`${DROP_SETTLES}${instead}`);
-    } else if (job.pr?.state === 'merged') out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
+    } else if (job.pr?.state === 'merged' && !unmerged) out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
     else out.push('放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。');
   }
-  if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
+  if (unmerged) out.push('這件的 PR 還開著的話，放棄會關掉它；改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。');
+  else if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
     out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${mergedOutside(job, merging)}`);
   } else if (mergedOutside(job, merging)) out.push(mergedOutside(job, merging));
   const kids = job.children;

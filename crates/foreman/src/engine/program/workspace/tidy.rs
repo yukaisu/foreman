@@ -3,7 +3,11 @@
 //! （`worker/watch.rs` 的 `tidy_round`），步驟表寫這個名字照樣報「沒有這個動作」。
 //!
 //! 順序（改之前先讀；每一步都先查再做，被砍掉重來不會做出兩份；每一步之後 `mark`）：
-//! 1. 有 PR、資料檔記的不是已合併或已關掉：`gh pr view` → 開著就 `gh pr close`（不刪分支、不留言）；已合併、已關掉照實記；
+//! 0. AI 那份（或它的舊份）變成捷徑：什麼都不動、交 `retry`，捷徑拿掉後自己接著收。
+//! 1. 有 PR 就 `gh pr view`，不管資料檔記的是什麼狀態（可能是假的或舊的）：先認是不是這件的（分支名對得上；控制程式那份
+//!    不在、讀不到自己的分支名時照命名規則認，`branch::named_for`），不是的不碰。是的 → 開著就 `gh pr close`（不刪分支、不留言），
+//!    只有讀不到自己的分支名、紀錄又寫已合併的不關（認不準）；已合併、已關掉照實記；
+//!    號碼是別人的、或 GitHub 上找不到 → 照分支名找自己合併過的那張（`own_merged`），找到就不把分支推回去；
 //!    合進的不是登記的主分支 → 當成沒合過、記已關掉（主分支上沒有這件的改動，2b 照樣把改動推回工作分支）；
 //!    開 PR 那格可能開好了還沒交結果就被收掉：分支推上去過的，再用分支名查一次開著的來關（`opened_unseen`）。
 //!    兩種不查：已經合併的（不會再開一張）、遠端同名分支跟自己的分岔時（是別人的）。
@@ -33,11 +37,11 @@
 use super::super::Mark;
 use super::super::github::push::remote_head;
 use super::super::github::{
-    NOT_FOUND_PR, Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, is_local, short,
+    Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, is_local, short,
 };
 use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
-use super::branch::PREFIX;
-use super::{CI_DIR, MERGED, ci, merged_with, need};
+use super::branch::{PREFIX, named_for};
+use super::{CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, pr_now};
 use crate::github::gh::{Gh, Mode};
 use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
@@ -80,28 +84,78 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if git_dir(control).is_dir() {
         clear_locks(&git_dir(control))?;
     }
-    // 第 1 步：PR。先關資料檔記著的那張，再照分支名找沒記下的（合併過的不找：不會再開一張）。
-    let mut pr = ws.pr.clone();
+    // 資料夾是捷徑：不關 PR、不存、不刪，過幾分鐘再看。走到 `snapshot` 才回錯會變成卡住、之後沒有東西重派。
+    for dir in std::iter::once(ws.ai.clone()).chain(kept_copies(&ws.ai, order.job)?) {
+        if let Err(why) = workspace::own_dir(&dir) {
+            let mins = RETRY_AFTER.as_secs() / 60;
+            let detail = format!(
+                "{why}，什麼都沒動。把捷徑刪掉、原本的搬回來，{mins} 分鐘內自己接著收；找不到原本的，只刪捷徑就好"
+            );
+            return Ok(outcome(TidyState::Retry, detail, None));
+        }
+    }
+    // 第 1 步：PR。紀錄不直接信：有 GitHub 可問就一律問，查到是這件的才填 `pr`。沒有 GitHub 可問、紀錄卻寫已合併的當成沒合併。
+    let claimed = ws.pr.as_ref().is_some_and(|p| p.state == MERGED);
+    let mut pr = (ws.pr.clone()).filter(|_| ws.github.is_none() && !claimed);
     let known = ws.github.as_ref().and_then(|g| g.pr.as_ref());
-    let mut seen_pr = known.and_then(|p| PrEnd::parse(&p.state));
-    for unseen in [false, true] {
-        let number = if !unseen {
-            known.filter(|_| seen_pr.is_none()).map(|p| p.number)
-        } else if seen_pr == Some(PrEnd::Merged) {
-            None
-        } else {
-            match opened_unseen(ws)? {
-                Ok(n) => n,
-                Err(step) => return Ok(retry(step, seen_pr)),
-            }
+    let mut seen_pr: Option<PrEnd> = None;
+    // 這件的分支名；讀不到（控制程式那份不在、沒切在工作分支上）是 `None`。
+    let name = if git_dir(control).is_dir() {
+        branch(control)?.filter(|b| b.starts_with(PREFIX))
+    } else {
+        None
+    };
+    // 紀錄的號碼是別人的、或 GitHub 上找不到。
+    let mut wrong_number = false;
+    for look in [Look::Known, Look::MergedByName, Look::OpenByName] {
+        let number = match look {
+            Look::Known => Ok(known.map(|p| p.number)),
+            Look::MergedByName if wrong_number => own_merged(ws, name.as_deref())?,
+            Look::OpenByName if seen_pr != Some(PrEnd::Merged) => opened_unseen(ws)?,
+            Look::MergedByName | Look::OpenByName => Ok(None),
         };
-        let Some(number) = number else { continue };
+        let number = match number {
+            Ok(Some(n)) => n,
+            Ok(None) => continue,
+            Err(step) => return Ok(retry(step, seen_pr)),
+        };
         let gh = match gh_of(ws) {
             Ok(gh) => gh,
             Err(why) => return Ok(stuck(ws, order, why, seen_pr)),
         };
-        match close_pr(&gh, number, &ws.project.branch) {
-            Ok(PrSeen::Closed(already)) => {
+        let main = &ws.project.branch;
+        let (seen, head) = match pr_now(&gh, number, main) {
+            Ok(None) => (PrSeen::Missing, None),
+            Ok(Some(now)) => {
+                let ours = (name.as_ref())
+                    .map_or_else(|| named_for(&now.branch, order.job), |b| *b == now.branch);
+                if ours {
+                    // 讀不到自己的分支名、紀錄又跟 GitHub 不合：號碼也可能不對，不關。
+                    let unsure = name.is_none() && claimed;
+                    let head = now.head.clone();
+                    match close_pr(&gh, number, now, unsure) {
+                        Ok(seen) => (seen, Some(head)),
+                        Err(step) => return Ok(retry(step, seen_pr)),
+                    }
+                } else {
+                    (PrSeen::NotOurs(now.branch), None)
+                }
+            }
+            Err(step) => return Ok(retry(step, seen_pr)),
+        };
+        // GitHub 說的那一版：後面比 `.github/` 推過哪一版要用，不能用紀錄寫的。
+        if let Some(head) = head {
+            let end = match seen {
+                PrSeen::Merged => PrEnd::Merged,
+                _ => PrEnd::Closed,
+            };
+            pr = Some(OrderPr {
+                state: end.as_str().to_string(),
+                head,
+            });
+        }
+        match seen {
+            PrSeen::Closed(already) => {
                 seen_pr = Some(PrEnd::Closed);
                 said.push(if already {
                     format!("PR #{number} 已經關掉")
@@ -109,20 +163,25 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                     format!("已關掉 PR #{number}")
                 });
             }
-            Ok(PrSeen::Merged(at)) => {
+            PrSeen::Merged => {
                 seen_pr = Some(PrEnd::Merged);
                 said.push(format!("PR #{number} 已經合併"));
-                pr = Some(OrderPr {
-                    state: MERGED.to_string(),
-                    head: at,
-                });
             }
-            Ok(PrSeen::Elsewhere(base)) => {
+            PrSeen::Elsewhere(base) => {
                 seen_pr = Some(PrEnd::Closed);
                 said.push(format!("PR #{number} 合進了 {base}，不是主分支"));
             }
-            Ok(PrSeen::Missing) => said.push(format!("GitHub 上找不到 PR #{number}，沒有關")),
-            Err(step) => return Ok(retry(step, seen_pr)),
+            PrSeen::NotOurs(b) => {
+                wrong_number = true;
+                said.push(format!("PR #{number} 是分支 {b} 的，不是這件的，沒有動"));
+            }
+            PrSeen::Unsure => said.push(format!(
+                "PR #{number} 還開著，但控制程式那份不在，認不準是不是這件的，沒有關：不要了請自己到 GitHub 關"
+            )),
+            PrSeen::Missing => {
+                wrong_number = true;
+                said.push(format!("GitHub 上找不到 PR #{number}，沒有關"));
+            }
         }
     }
     mark("tidy:pr")?;
@@ -148,12 +207,39 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 enum PrSeen {
     /// 關掉了；`true` 是本來就關著。
     Closed(bool),
-    /// 已經合併：合併的那一版。
-    Merged(String),
+    /// 已經合併。
+    Merged,
     /// 合進了別的分支：主分支上沒有這件的改動，分支照沒合過的留。
     Elsewhere(String),
     /// GitHub 上找不到這個 PR。
     Missing,
+    /// 是別條分支的 PR（哪一條）：不碰。
+    NotOurs(String),
+    /// 還開著，但認不準是不是這件的：不碰，請使用者自己看。
+    Unsure,
+}
+
+/// 三次找 PR：紀錄的號碼、照分支名找合併過的、照分支名找開著的。
+#[derive(Clone, Copy)]
+enum Look {
+    Known,
+    MergedByName,
+    OpenByName,
+}
+
+/// 紀錄的號碼不是這件的時，照分支名找自己合併過的那張：找到就不把分支推回去。比的是存之前的 HEAD（被砍掉重來時 HEAD 可能已經多存了）。
+fn own_merged(
+    ws: &OrderWorkspace,
+    name: Option<&str>,
+) -> Result<Result<Option<i64>, Step>, String> {
+    let (Some(b), Ok(gh)) = (name, gh_of(ws)) else {
+        return Ok(Ok(None));
+    };
+    let from = match read_ref(&ws.control, REF_FROM)? {
+        Some(f) => f,
+        None => head(&ws.control)?,
+    };
+    Ok(merged_own(&gh, ws, b, &from).map(|found| found.map(|(number, _)| number)))
 }
 
 /// 資料檔沒記著的、這條分支開著的 PR。只有自己的提交已經推上去才查：沒推過的不會有 PR，不為它多要一次 GitHub 登入；
@@ -196,37 +282,18 @@ fn opened_unseen(ws: &OrderWorkspace) -> Result<Result<Option<i64>, Step>, Strin
     Ok(gh_json(gh.call(&args, None)).map(|v| v[0]["number"].as_i64()))
 }
 
-/// 第 1 步：先查再關。
-fn close_pr(gh: &Gh, number: i64, main: &str) -> Result<PrSeen, Step> {
-    let n = number.to_string();
-    let viewed = gh.call(
-        &["pr", "view", &n, "--json", "state,headRefOid,baseRefName"],
-        None,
-    );
-    if let Ok(o) = &viewed
-        && o.code != 0
-        && NOT_FOUND_PR.iter().any(|w| o.stderr.contains(w))
-    {
-        return Ok(PrSeen::Missing);
-    }
-    let v = gh_json(viewed)?;
-    match v["state"].as_str() {
-        Some("OPEN") => {
-            gh_ok(gh.call(&["pr", "close", &n], None))?;
-            Ok(PrSeen::Closed(false))
+/// 第 1 步：是這件的那張，開著就關。`unsure` 是認不準，開著的不關。
+fn close_pr(gh: &Gh, number: i64, now: PrNow, unsure: bool) -> Result<PrSeen, Step> {
+    Ok(match now.state {
+        PrState::Open if unsure => PrSeen::Unsure,
+        PrState::Open => {
+            gh_ok(gh.call(&["pr", "close", &number.to_string()], None))?;
+            PrSeen::Closed(false)
         }
-        Some("CLOSED") => Ok(PrSeen::Closed(true)),
-        Some("MERGED") if v["baseRefName"] != main => Ok(PrSeen::Elsewhere(
-            v["baseRefName"]
-                .as_str()
-                .unwrap_or("（讀不到）")
-                .to_string(),
-        )),
-        Some("MERGED") => Ok(PrSeen::Merged(
-            v["headRefOid"].as_str().unwrap_or_default().to_string(),
-        )),
-        other => Err(Step::Flaky(format!("gh pr view 回的狀態看不懂：{other:?}"))),
-    }
+        PrState::Closed => PrSeen::Closed(true),
+        PrState::Elsewhere(base) => PrSeen::Elsewhere(base),
+        PrState::Merged => PrSeen::Merged,
+    })
 }
 
 /// 叫 `gh` 的那一個：假 GitHub 時遠端要是本機資料夾（同 `github::need`）。

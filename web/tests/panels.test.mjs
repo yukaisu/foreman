@@ -317,6 +317,9 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'unreadable' }), [BACK, ASK]],
     [job({ kind: 'child_cancelled' }), [BACK, ASK]],
     [job({ kind: 'failed' }, { pr: { state: 'merged' } }), [MERGED, ASK]],
+    // 紀錄寫已合併、GitHub 說沒有：不說已經合併，寫 PR 與剩事會怎樣；問不到的照舊。
+    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '這件的 PR 還開著的話，放棄會關掉它；改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。', ASK]],
+    [job({ kind: 'failed', detail: { merge_doubt: 'unseen' } }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 做到一半的：還沒停下等人，剩事也回到「收尾」；有開著的 PR 才寫會關掉。
     [job(null, { state: 'working' }), [BACK, ASK]],
     [job(null, { state: 'working', pr: { state: 'checking' } }), [BACK, OPEN_PR, ASK]],
@@ -368,6 +371,10 @@ test('失敗卡「發生什麼」照真正原因寫；合併之後才停的先�
   assert.equal(say({ why_stopped: 'not_pressed', step: '合併' }), '在等你按〔合併〕，原因在下面。');
   assert.equal(say({ why_stopped: 'no_way_back', step: '交接' }, { merged: true }), '程式已經合併進主分支。「交接」沒過，步驟表沒寫這一步沒過要退回哪裡，所以停下。');
   assert.equal(say({ why_stopped: 'not_finished', step: '交接' }, { merged: true }), '程式已經合併進主分支，只剩「交接」沒做完，原因在下面。');
+  // 問過 GitHub 說還沒合併、或問不到：不說程式已經合併。
+  for (const merge_doubt of ['not_merged', 'unseen']) {
+    assert.equal(say({ why_stopped: 'not_finished', step: '清資料夾', merge_doubt }, { merged: true }), '「清資料夾」沒做完，原因在下面。');
+  }
   // 後端算不出原因時不猜，尤其不寫次數用完。
   assert.equal(say({ why_stopped: null, how: 'not_passed' }), '這一步沒過。');
   assert.equal(say({ why_stopped: null, how: 'not_finished' }), '這一步沒做完，原因在下面。');

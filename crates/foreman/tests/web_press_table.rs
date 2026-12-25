@@ -70,6 +70,10 @@ const MUST: &[(&str, &[&str])] = &[
     // 合併之後做不完：跳得過去。舊版的表沒有收尾那關，跳過留的剩事沒有地方處理，照舊〔放棄〕。
     ("handoff_stuck", &["B21", "B82", "B22", "B37"]),
     ("cleanup_stuck", &["B21", "B82", "B22"]),
+    ("cleanup_unmerged", &["B21", "B22", "B23"]),
+    // 收尾問過 GitHub 說沒合併：沒有〔跳過〕、有〔放棄〕，有沒有剩事都一樣。問不到的照舊跳得過去。
+    ("cleanup_unmerged_bare", &["B21", "B22", "B23"]),
+    ("cleanup_unseen", &["B21", "B82", "B22"]),
     ("old_stuck", &["B21", "B22", "B23"]),
     // 逐條判的那格不過：改得了完成條件。
     ("cant_tell", &["B21", "B71", "B22", "B23"]),
@@ -150,6 +154,9 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     // 有〔跳過〕就沒有〔放棄〕；〔跳過〕只在合併之後、後面有收尾那關時有。
     ("handoff_stuck", "B23", "absent"),
     ("cleanup_stuck", "B23", "absent"),
+    ("cleanup_unmerged", "B82", "absent"),
+    ("cleanup_unmerged_bare", "B82", "absent"),
+    ("cleanup_unseen", "B23", "absent"),
     ("old_stuck", "B82", "absent"),
     ("merge_other", "B82", "absent"),
     ("merge_unpressed", "B82", "absent"),
@@ -1664,4 +1671,41 @@ fn waiting_words_you_dropped_are_not_listed_again() {
         (marked("先別合"), marked("欄位也要")),
         (&json!(true), &json!(false))
     );
+}
+
+/// 停在「GitHub 上還沒合併」、交接列過剩事：按〔放棄〕真的收，那幾件在「最近劃掉的」看得到。
+/// 沒有這條路的話，剩事擋著放棄、又跳不過去，那張卡沒有出口。
+#[test]
+fn dropping_an_unmerged_job_lists_its_leftovers_as_dropped() {
+    let w = World::full("web-press-unmerged");
+    let home = home(&w);
+    for (key, listed) in [("cleanup_unmerged", true), ("cleanup_unmerged_bare", false)] {
+        let id = w.ids[key];
+        let row = table::find("B23", "place_drop").unwrap();
+        let db = copy(&w, key);
+        let (reply, ..) = press_on(&db, &body(row, job_of(&home, id), &Value::Null, id));
+        assert_eq!(reply["ok"], true, "{key}：{reply}");
+        let after = data::home(&Reader::open(&db).unwrap(), NOW).unwrap();
+        let back = after["wrap_up"]["dropped"].as_array().unwrap();
+        assert_eq!(
+            back.iter().any(|l| l["from"]["id"] == id),
+            listed,
+            "{key}：{back:?}"
+        );
+    }
+}
+
+/// 卡片上「合併了沒」照原因寫：沒合併、問不到、別的原因各一種。
+#[test]
+fn the_card_says_whether_github_confirmed_the_merge() {
+    let w = World::full("web-press-doubt");
+    let home = home(&w);
+    for (key, want) in [
+        ("cleanup_unmerged", json!("not_merged")),
+        ("cleanup_unseen", json!("unseen")),
+        ("cleanup_stuck", Value::Null),
+    ] {
+        let you = &job_of(&home, w.ids[key])["you"];
+        assert_eq!(you["detail"]["merge_doubt"], want, "{key}：{you}");
+    }
 }

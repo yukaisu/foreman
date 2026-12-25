@@ -1,8 +1,10 @@
 //! 收尾（`cleanup`）：都推上去了就刪兩份資料夾與這件工作改名留著的舊份；有沒推上去的提交就停下不刪，原因寫分支、
 //! 幾個提交、資料夾在哪；已經合併、GitHub 上的分支還是這一版才刪 GitHub 上的。做兩次沒事。
 //!
-//! 邊界：直接叫動作（`cleanup::run`），遠端是同一台機器上的裸 repo（tests/workspace_common）。PR 的狀態直接寫在派工單裡
-//! （推分支與合併那一步還沒做，`prs` 表由它寫）。巡查派收尾時不叫 `prepare_work`、被砍掉重派的那條路在
+//! 紀錄寫已合併的一律照 GitHub 的回答走：真的合併才刪；沒合併、問不到的兩份資料夾與遠端分支都留著。
+//!
+//! 邊界：直接叫動作（`cleanup::run`），遠端是同一台機器上的裸 repo（tests/workspace_common）、GitHub 是假的。PR 的狀態直接寫在
+//! 派工單裡（`prs` 表由推分支與合併那一步寫），假 GitHub 上那張由測試另外擺，兩邊可以不一樣。巡查派收尾時不叫 `prepare_work`、被砍掉重派的那條路在
 //! tests/workspace_flow.rs；每個小步驟之間砍一次在 tests/workspace_crash.rs。
 //!
 //! 保護不到：真的 GitHub（分支保護、權限）；這裡用遠端的 `receive.denyDeletes` 模擬「刪不掉」。
@@ -10,7 +12,7 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{OrderPr, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
 use foreman::worker::watch::claim_work;
 use foreman::workspace::branch;
 use std::path::Path;
@@ -24,7 +26,14 @@ fn implemented(s: &Site) {
     assert_eq!(s.commits(1), 1);
 }
 
+/// 收尾跑一次。紀錄寫已合併的，假 GitHub 上也真的合併成 `head` 那一版（兩邊不一樣的用 `ask`）。
 fn cleanup(s: &Site, run: u64, pr: Option<(&str, &str)>) -> ProgramOutcome {
+    if let Some(("merged", head)) = pr {
+        let b = branch_of(s);
+        s.hub_set(|st| st.prs.clear());
+        s.hub_pr(1, &b, Some(head));
+        return ask(s, run, Some(1), true);
+    }
     let mut order: ProgramOrder = s.order(1, run, "cleanup");
     if let Some(ws) = &mut order.workspace {
         ws.pr = pr.map(|(state, head)| OrderPr {
@@ -34,6 +43,36 @@ fn cleanup(s: &Site, run: u64, pr: Option<(&str, &str)>) -> ProgramOutcome {
         ws.staging = Some(s.dir.join("out/.foreman-staging"));
     }
     act_with(&order, &mut |_| Ok(())).unwrap()
+}
+
+/// 要問 GitHub 的收尾派工單：紀錄的 PR 號碼（沒有是 `None`）、紀錄寫不寫已合併。紀錄寫的那一版故意是亂的：不該有人用它。
+fn asking(s: &Site, run: u64, number: Option<i64>, claimed: bool) -> ProgramOrder {
+    let state = if claimed { "merged" } else { "mergeable" };
+    let head = "f".repeat(40);
+    let said = number.map(|number| PrSaid {
+        number,
+        url: format!("https://github.com/fake/demo/pull/{number}"),
+        state: state.to_string(),
+        head: head.clone(),
+        updated_at: None,
+        carried: false,
+        others: None,
+        latest: false,
+        local_only: false,
+    });
+    let mut order = s.gh_order(1, run, "cleanup", said, &[]);
+    let ws = order.workspace.as_mut().unwrap();
+    ws.pr = number.map(|_| OrderPr {
+        state: state.to_string(),
+        head,
+    });
+    ws.staging = Some(s.dir.join("out/.foreman-staging"));
+    ws.github.as_mut().unwrap().errors_ms = Some(300);
+    order
+}
+
+fn ask(s: &Site, run: u64, number: Option<i64>, claimed: bool) -> ProgramOutcome {
+    act_with(&asking(s, run, number, claimed), &mut |_| Ok(())).unwrap()
 }
 
 /// 資料夾底下的名字，照字排。
@@ -94,7 +133,11 @@ fn unpushed_commits_stop_the_cleanup_until_they_are_pushed() {
         "{why}"
     );
     assert!(why.contains(&control.display().to_string()), "{why}");
-    assert!(why.contains("foreman job retry 1"), "{why}");
+    // 印「job retry 1」的話照貼會被拒（少帶 `--seen`）。
+    assert!(
+        why.contains("按重試") && !why.contains("job retry"),
+        "{why}"
+    );
     assert!(s.ai(1).exists() && control.exists(), "停下時不能刪");
     // 推了一部分（遠端在舊的一版）：照差幾個算。
     std::fs::write(s.ai(1).join("code.txt"), "實作二\n").unwrap();
@@ -327,4 +370,304 @@ fn a_merged_version_that_does_not_contain_this_head_still_stops() {
     ));
     assert!(why.contains("查不到合併的那一版 0123456"), "{why}");
     assert!(s.control(1).exists());
+}
+
+/// 停下的原因：開頭對得上、不印照貼會被拒的指令、兩份資料夾與 GitHub 上的分支都還在。
+fn kept(s: &Site, got: ProgramOutcome, start: &str, case: &str) -> String {
+    let why = broken(got);
+    assert!(why.starts_with(start), "{case}：{why}");
+    assert!(why.contains("分支和資料夾都沒有刪"), "{case}：{why}");
+    assert!(!why.contains("job retry"), "{case}：{why}");
+    assert!(s.ai(1).exists(), "{case}：AI 那份不能刪");
+    assert!(s.control(1).exists(), "{case}：控制程式那份不能刪");
+    why
+}
+
+const NOT: &str = "GitHub 上還沒合併：";
+const UNSEEN: &str = "問不到 GitHub 合併了沒：";
+
+#[test]
+fn a_record_that_says_merged_deletes_nothing_when_github_disagrees() {
+    // 每列：紀錄的號碼、紀錄寫不寫已合併、假 GitHub 上怎麼擺、原因開頭、原因裡要有的字。#1 是這件的，#77 是別人的。
+    type Hub = fn(&Site, &str);
+    let open: Hub = |s, b| s.hub_pr(1, b, None);
+    let closed: Hub = |s, b| {
+        s.hub_pr(1, b, None);
+        s.hub_set(|st| st.prs[1].state = "CLOSED".to_string());
+    };
+    let elsewhere: Hub = |s, b| {
+        s.hub_pr(1, b, Some(&s.remote_branch(b).unwrap()));
+        s.hub_set(|st| st.prs[1].base = "develop".to_string());
+    };
+    let nothing: Hub = |_, _| {};
+    let logged_out: Hub = |s, b| {
+        s.hub_pr(1, b, None);
+        s.hub_set(|st| st.faults.logged_out = true);
+    };
+    let anew = "按放棄、另開一件";
+    for (case, number, claimed, hub, start, says) in [
+        (
+            "open",
+            Some(1),
+            true,
+            open,
+            NOT,
+            [
+                "紀錄寫 PR #1 已經合併，GitHub 上卻還開著",
+                "要合就在那裡合併，再按重試；不要了就按放棄",
+            ],
+        ),
+        // 走過合併那格、紀錄沒寫已合併：一樣要問、一樣停。
+        (
+            "unclaimed",
+            Some(1),
+            false,
+            open,
+            NOT,
+            ["PR #1 還開著", "再按重試；不要了就按放棄"],
+        ),
+        (
+            "closed",
+            Some(1),
+            true,
+            closed,
+            NOT,
+            ["關掉了、沒有合併", "先重新打開"],
+        ),
+        (
+            "elsewhere",
+            Some(1),
+            true,
+            elsewhere,
+            NOT,
+            ["合進的是 develop，不是登記的主分支 main", "改回來再按重試"],
+        ),
+        (
+            "others",
+            Some(77),
+            true,
+            open,
+            NOT,
+            ["PR #77 是分支 someone/else 的，不是這件的", anew],
+        ),
+        (
+            "missing",
+            Some(9),
+            true,
+            nothing,
+            NOT,
+            ["找不到 PR #9", anew],
+        ),
+        (
+            "no-number",
+            None,
+            true,
+            nothing,
+            NOT,
+            ["紀錄裡沒有這件工作的 PR", anew],
+        ),
+        (
+            "logged-out",
+            Some(1),
+            true,
+            logged_out,
+            UNSEEN,
+            ["gh auth login", "按重試"],
+        ),
+    ] {
+        let s = site(&format!("clean-ask-{case}"));
+        implemented(&s);
+        let b = branch_of(&s);
+        let head = s.push(1);
+        s.hub_pr(77, "someone/else", None);
+        hub(&s, &b);
+        let why = kept(&s, ask(&s, 10, number, claimed), start, case);
+        for w in says {
+            assert!(why.contains(w), "{case} 少了「{w}」：{why}");
+        }
+        assert_eq!(
+            s.remote_branch(&b),
+            Some(head),
+            "{case}：GitHub 上的分支不能刪"
+        );
+    }
+}
+
+#[test]
+fn github_that_keeps_failing_stops_the_cleanup_and_a_retry_goes_through() {
+    let s = site("clean-ask-down");
+    implemented(&s);
+    let b = branch_of(&s);
+    let head = s.push(1);
+    s.hub_pr(1, &b, Some(&head));
+    s.hub_set(|st| st.faults.fail_next = 1_000);
+    let why = kept(&s, ask(&s, 10, Some(1), true), UNSEEN, "down");
+    assert!(why.contains("GitHub 一直回錯"), "{why}");
+    assert_eq!(s.remote_branch(&b), Some(head));
+    s.hub_set(|st| st.faults.fail_next = 0);
+    assert_passed(ask(&s, 11, Some(1), true));
+    assert_eq!(s.remote_branch(&b), None);
+    assert!(!s.ai(1).exists() && !s.control(1).exists());
+}
+
+#[test]
+fn a_job_that_really_merged_is_never_called_unmerged() {
+    // 紀錄的號碼是別人的、在 GitHub 上找不到、沒記到；或 #1 關掉、同一條分支另開的 #2 才合併。
+    for (case, number, second) in [
+        ("others", Some(77), false),
+        ("missing", Some(9), false),
+        ("no-number", None, false),
+        ("reopened", Some(1), true),
+    ] {
+        let s = site(&format!("clean-own-{case}"));
+        implemented(&s);
+        let b = branch_of(&s);
+        let head = s.push(1);
+        s.hub_pr(77, "someone/else", None);
+        s.hub_pr(if second { 2 } else { 1 }, &b, Some(&head));
+        if second {
+            s.hub_pr(1, &b, None);
+            s.hub_set(|st| st.prs[2].state = "CLOSED".to_string());
+        }
+        assert_passed(ask(&s, 10, number, true));
+        assert_eq!(s.remote_branch(&b), None, "{case}");
+        assert!(!s.ai(1).exists() && !s.control(1).exists(), "{case}");
+        assert_eq!(s.hub_state().prs[0].state, "OPEN", "{case}：別人的不能動");
+    }
+
+    // 同一條分支合併過、之後又多了沒推的提交：不算合併過，照號碼那張說的停。
+    let s = site("clean-own-older");
+    implemented(&s);
+    let b = branch_of(&s);
+    let head = s.push(1);
+    s.hub_pr(2, &b, Some(&head));
+    s.hub_pr(1, &b, None);
+    sh_git(
+        &s.control(1),
+        &["commit", "-q", "--allow-empty", "-m", "多一顆"],
+    );
+    kept(&s, ask(&s, 10, Some(1), true), NOT, "older");
+}
+
+#[test]
+fn a_missing_control_copy_still_asks_github() {
+    for (case, number, merged, start) in [
+        ("open", Some(1), false, Some(NOT)),
+        ("merged", Some(1), true, None),
+        // 對不出哪張是這件的：不說還沒合併。
+        ("others", Some(77), false, Some(UNSEEN)),
+        ("no-number", None, false, Some(UNSEEN)),
+    ] {
+        let s = site(&format!("clean-gone-{case}"));
+        implemented(&s);
+        let b = branch_of(&s);
+        let head = s.push(1);
+        s.hub_pr(77, "someone/else", None);
+        s.hub_pr(1, &b, merged.then_some(head.as_str()));
+        std::fs::remove_dir_all(s.control(1)).unwrap();
+        let Some(start) = start else {
+            assert_passed(ask(&s, 10, number, true));
+            assert!(!s.ai(1).exists(), "{case}");
+            // 兩份都不在了再跑一次（刪完才被砍）：照樣過。
+            assert_passed(ask(&s, 11, number, true));
+            continue;
+        };
+        let why = broken(ask(&s, 10, number, true));
+        assert!(why.starts_with(start), "{case}：{why}");
+        assert!(s.ai(1).exists(), "{case}");
+        // 把 AI 那份也刪掉再按重試：GitHub 上沒合併就還是沒合併，不能變成做完。
+        std::fs::remove_dir_all(s.ai(1)).unwrap();
+        for run in [11, 12] {
+            let why = broken(ask(&s, run, number, true));
+            assert!(why.starts_with(start), "{case} 第 {run} 次：{why}");
+        }
+        assert_eq!(s.remote_branch(&b), Some(head), "{case}");
+    }
+
+    // 控制程式那份不在、同一條分支有兩張：#1 還開著，合併過的 #2 是另一版 → 沒合併；#1 關掉的 → 照 #2 算合併。
+    for (state, done) in [("OPEN", false), ("CLOSED", true)] {
+        let s = site(&format!("clean-gone-two-{state}"));
+        implemented(&s);
+        let b = branch_of(&s);
+        s.push(1);
+        s.hub_pr(1, &b, None);
+        s.hub_set(|st| st.prs[0].state = state.to_string());
+        s.hub_pr(2, &b, Some(&"a".repeat(40)));
+        std::fs::remove_dir_all(s.control(1)).unwrap();
+        let got = ask(&s, 10, Some(1), true);
+        if done {
+            assert_passed(got);
+        } else {
+            assert!(broken(got).starts_with(NOT), "{state}");
+        }
+    }
+}
+
+#[test]
+fn a_control_copy_off_its_branch_or_without_its_starting_point_is_kept() {
+    // 沒切在工作分支上：GitHub 說沒合併就照說；合併了也比不出這份的提交進去了沒，停下叫人切回。
+    for (case, merged, state, start) in [
+        ("open", false, "OPEN", NOT),
+        ("closed", false, "CLOSED", NOT),
+        ("merged", true, "MERGED", UNSEEN),
+    ] {
+        let s = site(&format!("clean-off-{case}"));
+        implemented(&s);
+        let b = branch_of(&s);
+        let head = s.push(1);
+        s.hub_pr(1, &b, merged.then_some(head.as_str()));
+        s.hub_set(|st| st.prs[0].state = state.to_string());
+        sh_git(&s.control(1), &["checkout", "-q", "--detach"]);
+        let why = kept(&s, ask(&s, 10, Some(1), true), start, case);
+        assert_eq!(
+            why.contains("切回 foreman/ 開頭的那條分支，再按重試"),
+            merged,
+            "{why}"
+        );
+        assert_eq!(s.remote_branch(&b), Some(head), "{case}");
+        if merged {
+            sh_git(&s.control(1), &["checkout", "-q", &b]);
+            assert_passed(ask(&s, 11, Some(1), true));
+        }
+    }
+
+    // 「從哪一版開的分支」那個記號不見：數不出有沒有沒推的，不能當成沒開過分支、直接刪。
+    let s = site("clean-no-base");
+    implemented(&s);
+    let b = branch_of(&s);
+    let head = s.push(1);
+    s.hub_pr(1, &b, Some(&head));
+    sh_git(&s.control(1), &["update-ref", "-d", "refs/foreman/base"]);
+    let why = kept(&s, ask(&s, 10, Some(1), true), UNSEEN, "no-base");
+    assert!(why.contains("再按〔先不清〕"), "{why}");
+}
+
+#[test]
+fn an_order_that_cannot_ask_github_does_not_trust_the_record() {
+    // 換版前寫的派工單沒帶 GitHub 那段：停下，按重試（新的派工單）就會問。
+    let s = site("clean-old-order");
+    implemented(&s);
+    s.push(1);
+    let mut old = asking(&s, 10, Some(1), true);
+    old.workspace.as_mut().unwrap().github = None;
+    let why = kept(&s, act_with(&old, &mut |_| Ok(())).unwrap(), UNSEEN, "old");
+    assert!(why.contains("按重試就會問"), "{why}");
+
+    // 用假 GitHub、專案的遠端卻在網路上：叫不到，一樣不刪。
+    let mut far = asking(&s, 11, Some(1), true);
+    far.workspace.as_mut().unwrap().project.remote = Some("https://github.com/a/b".to_string());
+    kept(&s, act_with(&far, &mut |_| Ok(())).unwrap(), UNSEEN, "far");
+
+    // 沒有遠端的專案沒有 GitHub 可問：紀錄寫已合併不算數，照沒合併走（提交不在你的 repo 裡就不刪）。
+    let mut local = asking(&s, 12, Some(1), true);
+    let ws = local.workspace.as_mut().unwrap();
+    ws.github = None;
+    ws.project.remote = None;
+    sh_git(
+        &s.control(1),
+        &["commit", "-q", "--allow-empty", "-m", "多一顆"],
+    );
+    let why = broken(act_with(&local, &mut |_| Ok(())).unwrap());
+    assert!(why.contains("還有 1 個提交不在你的 repo 裡"), "{why}");
+    assert!(s.ai(1).exists() && s.control(1).exists());
 }

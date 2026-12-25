@@ -13,8 +13,9 @@
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
-    ChildSpec, Decision, Effect, Event, Feedback, Job, MAX_LOST, Note, Refusal, Skip, Status, Why,
-    can_skip, cancel, decide, new_job, retry_to,
+    ChildSpec, Decision, Effect, Event, Feedback, Job, MAX_LOST, MERGE_UNSEEN, MergeDoubt,
+    NOT_MERGED, Note, Refusal, Skip, Status, Why, can_skip, cancel, decide, merge_doubt, new_job,
+    retry_to,
 };
 use foreman_core::table::{Body, FileError, Op, Table, Value, parse, parse_with_files};
 use std::cell::RefCell;
@@ -1005,6 +1006,29 @@ fn s_skip_after_merge() {
     let run = w.run();
     assert!(!can_skip(&w.t, &w.job));
     assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    // 收尾問過 GitHub：說還沒合併就不收（跳過會把沒合併的收成做完）；問不到、分支刪不掉照收。
+    for (reason, doubt) in [
+        (
+            format!("{NOT_MERGED}：PR 還開著"),
+            Some(MergeDoubt::NotMerged),
+        ),
+        (format!("{MERGE_UNSEEN}：沒登入"), Some(MergeDoubt::Unseen)),
+        ("GitHub 上的分支刪不掉".to_string(), None),
+    ] {
+        let mut w = merged(end);
+        w.through(&["m", "h"]);
+        w.go("c");
+        w.broke(&reason);
+        let run = w.run();
+        assert_eq!(merge_doubt(&w.job.status), doubt);
+        if doubt == Some(MergeDoubt::NotMerged) {
+            assert!(!can_skip(&w.t, &w.job));
+            assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+        } else {
+            assert!(can_skip(&w.t, &w.job), "{reason}");
+            w.ok(Event::SkipAfterMerge { run });
+        }
+    }
     // 後面沒有收尾那關（舊版步驟表）：留下的剩事沒有地方處理，不收。
     let mut w = merged("");
     w.through(&["m"]);

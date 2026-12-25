@@ -664,7 +664,39 @@ pub fn retry_to(table: &Table, step: usize, why: &Why) -> Result<usize, Refusal>
     found.ok_or_else(|| broken(format!("表裡沒有 {} 這一格", b.back_to)))
 }
 
-/// 停下的那一格能不能跳過往下走，三樣都要成立：停在 AI 或程式格子；程式已經合併（`passed_one_way`，停在合併那格不算）；
+/// 收尾那格停下的原因開頭：GitHub 明白說沒合併（還開著、關掉了、合到別處、不是這件的、找不到）。
+/// 這兩句只有收尾那格（`engine/program/workspace/cleanup.rs`）能用來開頭；改了字，已經存在資料檔裡、停在那裡的舊工作會認不出來。
+pub const NOT_MERGED: &str = "GitHub 上還沒合併";
+/// 收尾那格停下的原因開頭：問不到 GitHub，不知道合了沒。
+pub const MERGE_UNSEEN: &str = "問不到 GitHub 合併了沒";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeDoubt {
+    NotMerged,
+    Unseen,
+}
+
+/// 停下的原因是不是「紀錄寫合併了，GitHub 不這樣說」。給不給〔跳過〕（`can_skip`）、剩事擋不擋放棄（`store/apply.rs` 的
+/// `write`）、畫面寫不寫「已經合併」（`web/data/job.rs`）都問這一支，不各自比字。
+pub fn merge_doubt(status: &Status) -> Option<MergeDoubt> {
+    let Status::WaitingYou {
+        why: Why::Broken { reason },
+        ..
+    } = status
+    else {
+        return None;
+    };
+    if reason.starts_with(NOT_MERGED) {
+        Some(MergeDoubt::NotMerged)
+    } else if reason.starts_with(MERGE_UNSEEN) {
+        Some(MergeDoubt::Unseen)
+    } else {
+        None
+    }
+}
+
+/// 停下的那一格能不能跳過往下走，三樣都要成立：停在 AI 或程式格子；程式已經合併（`passed_one_way`，停在合併那格不算；
+/// 收尾問過 GitHub 說沒合的也不算）；
 /// 後面還有收尾那關，跳過留下的那件剩事才有地方處理。網頁畫不畫〔跳過〕、`decide` 收不收都問這裡。
 pub fn can_skip(table: &Table, job: &Job) -> bool {
     let Status::WaitingYou {
@@ -675,6 +707,10 @@ pub fn can_skip(table: &Table, job: &Job) -> bool {
     else {
         return false;
     };
+    // 走過合併那格、GitHub 卻說沒合：跳過會把沒合併的收成做完。拿掉 tests/decide_scenarios.rs 會紅。
+    if merge_doubt(&job.status) == Some(MergeDoubt::NotMerged) {
+        return false;
+    }
     let works = |s: &Step| matches!(s.body, Body::Ai { .. } | Body::Program { .. });
     let wraps = |k| crate::needs_you::ask_at(table, k) == Some(WRAP_UP);
     table.steps.get(step).is_some_and(works)

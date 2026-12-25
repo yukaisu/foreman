@@ -243,7 +243,7 @@
 | `kind` | `detail` |
 |---|---|
 | `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
-| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、`pr.others` 不是空的、又沒給 B24 時，畫面把〔放行重跑〕（B21）當主要按鈕，兩顆的說明改成「AI 改不到別人推的」「從頭再查一次」；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫 |
+| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged, merge_doubt}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、`pr.others` 不是空的、又沒給 B24 時，畫面把〔放行重跑〕（B21）當主要按鈕，兩顆的說明改成「AI 改不到別人推的」「從頭再查一次」；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫；`merge_doubt` 是清資料夾那格刪東西前問 GitHub 的結果：`not_merged` 說還沒合併、`unseen` 問不到，其他停下是 null。有值時畫面不寫「程式已經合併」（資料檔的 `pr.state` 這時可能還寫 `merged`） |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
 | `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
 | `child_cancelled` | `{count}`：幾件子工作被取消 |
@@ -632,7 +632,7 @@
 | B77 退回重改（同一顆的另一種，格式先編） | `ci_return` | 難 | 否 | 停在推上去前看一眼（`ci_files`）時才有；帶你寫的那句退回寫程式那格，改好、檢查過了再停在這裡。那一版沒推上去 | 加一 | `{ci_files}` | `{text}` | 有 |
 | B78 看過這件（規格沒編號，格式先編） | `job_seen` | — | 否 | 打開這件的面板時畫面自動送，只在配對過、按鈕開著時送；不列在 `buttons` 裡。不比版本號（送 `version` 照樣帶，對不上也收）、做完放棄的也收；寫 `seen_at` | 不變（`seen_at` 不讓版本號加一） | — | — | 有 |
 | B81 拿回來（規格沒編號，格式先編） | `leftover_take_back` | 難 | 否 | 「收尾」裡最近劃掉的一件。剩下它的那件工作還沒收完，就放回清單留給使用者；已經收完，就另開一件小修，寫好要改什麼會停在〔開始〕。`leftover` 是那件剩事的 `id`。回應的 `job` 是另開的那件；沒有另開就是剩下它的那件，畫面靠這個分得出是哪一種 | — | `{leftover}` | — | 有 |
-| B82 跳過合併後的步驟（規格沒編號，格式先編） | `skip_after_merge` | 難 | 是 | 只在程式已經合併、之後的步驟（交接、清資料夾）做不完停下、後面還有收尾那關時列，這時不列 B23。工作往下走，「收尾」多一件要你決定的剩事，處理完工作才結束；字照 `detail.skip` 寫。送出後不能在網頁上回去做那一步 | 加一 | — | — | 有 |
+| B82 跳過合併後的步驟（規格沒編號，格式先編） | `skip_after_merge` | 難 | 是 | 只在程式已經合併、之後的步驟（交接、清資料夾）做不完停下、後面還有收尾那關時列，這時不列 B23。例外：清資料夾那格問過 GitHub、說還沒合併的（`detail.merge_doubt` 是 `not_merged`）不列這顆、改列 B23。工作往下走，「收尾」多一件要你決定的剩事，處理完工作才結束；字照 `detail.skip` 寫。送出後不能在網頁上回去做那一步 | 加一 | — | — | 有 |
 | B83 做到好 | `job_through` | 不可 | 是 | 送 `{on: true}`。示意圖、計畫、合併都不再問你，方向與小修的〔開始〕照樣問；還沒開始的同一筆一起開始，停在示意圖、核准計畫的當場過（過一關版本號再加一）。只收網頁按的。什麼時候有見下面 | 加一 | — | `{on}` | 有 |
 | B83 停 | `job_through` | 可 | 否 | 送 `{on: false}`；再按一次〔做到好〕。AI 不會停下，之後每一關照舊問你；〔檢查過了就自己合〕與按過的〔合併〕一起收回 | 加一 | — | `{on}` | 有 |
 
@@ -647,7 +647,7 @@
 | 還沒動工（在等日子或等別件、本週還沒按開始、等按〔開始寫程式〕、一格都沒做就收在「以後」「暫停」）、等按〔開始〕（`confirm_start`）、合併（`merge`，與停在合併那格只缺按〔合併〕的 `failed`）、選一個（`choose`）、要等的被取消（`after_cancelled`） | 一起記成不用做，原因同一句 |
 | 做到一半的（在做、AI 不見了、等子工作、做到一半被停掉）、停在合併只缺按〔合併〕但先移到「暫停」的、其他 `failed`、`gate_unknown`、超出小修範圍（`scope`）、子工作被取消、讀不出來 | 不記，回到「收尾」等使用者決定 |
 
-`merge`、`choose` 而 `pr.state` 已經是 `merged` 的不列：事情做完了，不是不做。停在收尾的、核准計畫、確認方向、看示意圖的不列；程式已經合併的（正在合、合併後在做的、有 B82 的失敗卡）也不列，記成放棄是錯的。會一起記成不用做的，那顆多一欄 `settles: true`，其他不給這欄；畫面照它寫剩事會去哪。還沒決定去處的用 B31 放棄，那件剩事也一起記成不用做。
+`merge`、`choose` 而 `pr.state` 已經是 `merged` 的不列：事情做完了，不是不做。停在收尾的、核准計畫、確認方向、看示意圖的不列；程式已經合併的（正在合、合併後在做的、有 B82 的失敗卡）也不列，記成放棄是錯的。停在清資料夾、GitHub 說還沒合併的照樣列：這時放棄會把交接列的、還沒處理的剩事一起記成不用做。從剩事開的工作放棄時，那件剩事會一起記成不用做的，那顆多一欄 `settles: true`，其他不給這欄；畫面照它寫剩事會去哪。還沒決定去處的用 B31 放棄，那件剩事也一起記成不用做。
 
 記成不用做是放棄之後的另一筆寫入：那一筆沒成功時照樣回成功，那件剩事會回到「收尾」。
 

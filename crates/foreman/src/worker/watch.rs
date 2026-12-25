@@ -85,8 +85,8 @@ use crate::engine::program::message::{
 };
 use crate::engine::program::runs_checks;
 use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHANGED};
-use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
+use crate::engine::program::workspace::{cleanup, tidy};
 use crate::engine::{self, Dispatch, Hand};
 use crate::guard::prints::{Installed, Watch, before_path, watch_of};
 use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
@@ -104,6 +104,9 @@ use crate::store::{
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
 
+/// 收尾那格問 GitHub 合併了沒，連續回錯多久就停下（毫秒）。2 分鐘：短暫斷線自己接得回；再久就是要人看的，
+/// 這時什麼都沒刪，按重試就好。常常停在這裡、過一會兒又自己好的話再放寬。
+const CLEANUP_ERRORS_MS: u64 = 120_000;
 /// 取回那個動作的名字（`restore_for` 認它）。
 const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
@@ -113,6 +116,7 @@ use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
     LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, REVIEW, SHOTS, lines_for, reviews,
 };
+use foreman_core::switch::passed_one_way;
 use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1792,6 +1796,21 @@ impl<V: Services> Watcher<V> {
                         (0..table.steps.len()).any(|k| ask_at(table, k) == Some(CI_FILES));
                 }
                 ws.github = Some(order);
+            } else if action == CLEANUP
+                && ws.project.remote.is_some()
+                && (passed_one_way(&r.row.job, table).is_some()
+                    || ws.pr.as_ref().is_some_and(|p| p.state == github::MERGED))
+            {
+                // 走過合併那格（帶條件被跳過的不算）、或紀錄寫已合併：收尾刪東西之前自己再問一次 GitHub（`cleanup.rs` 檔頭）。
+                let mut order = match self.github_order(job, None, action, &ws.project) {
+                    Ok(order) => order,
+                    Err(NoOrder::Stop(why)) => {
+                        return Err(NoOrder::Stop(cleanup::unseen(&why, "")));
+                    }
+                    Err(later) => return Err(later),
+                };
+                order.errors_ms = Some(CLEANUP_ERRORS_MS);
+                ws.github = Some(order);
             }
             Some(ws)
         } else {
@@ -2577,10 +2596,12 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 第 6 步：兩份資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR。查不到的一律當成還有（照常派）。
+    /// 第 6 步：兩份資料夾、舊份、暫存處都不在，資料檔裡沒有 PR、或記著已關掉。查不到的一律當成還有（照常派）。
     fn nothing_to_tidy(&self, job: JobId) -> bool {
         let places = Places::beside_work(&self.config.work_root);
-        if places.ai(job).exists() || places.control(job).exists() {
+        // 捷徑指到不在的位置也算還有。
+        let there = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
+        if there(places.ai(job)) || there(places.control(job)) {
             return false;
         }
         let starts = |dir: &Path, prefix: &str| {
@@ -2601,7 +2622,8 @@ impl<V: Services> Watcher<V> {
             Err(_) => return false,
         }
         match self.reader.pr_state(job) {
-            Ok(Some((state, _))) => PrEnd::parse(&state).is_some(),
+            // 紀錄寫已合併的不算：放得掉就表示 GitHub 上可能還開著（`decide::NOT_MERGED`），派去問一次。
+            Ok(Some((state, _))) => PrEnd::parse(&state) == Some(PrEnd::Closed),
             Ok(None) => true,
             Err(_) => false,
         }

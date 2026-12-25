@@ -1,5 +1,6 @@
 //! 放棄後的收尾程式（`tidy-dropped`）：關掉開著的 PR、沒推的改動（控制程式那份的提交、AI 那份沒取回的、改名留著的舊份）
 //! 推到 GitHub 上這件工作的分支、刪兩份資料夾；推不上去、再試也一樣的停下附指令；連不上、沒登入的交「再試」。
+//! 紀錄的 PR 號碼與狀態可能是假的或舊的：照 GitHub 的回答走，別人的 PR 一律不碰。
 //!
 //! 邊界：直接叫收尾程式（`tidy::run`），兩份資料夾、遠端（同一台機器上的裸 repo）、假 GitHub 照 tests/workspace_common 造。
 //! 派收尾的那一層（排進收尾、起收尾工人、30 分鐘、5 分鐘再試）在 tests/drop_tidy_flow.rs。
@@ -810,4 +811,264 @@ fn a_pr_merged_into_another_branch_keeps_the_work() {
     );
     assert!(got.detail.contains("合進了 release"), "{got:?}");
     assert_eq!(s.remote_branch(BRANCH), Some(h), "改動要留在工作分支上");
+}
+
+/// 別人開著的 PR #77（同一個 repo、別條分支）。
+fn someone_elses(s: &Site) {
+    s.hub_set(|st| {
+        let mut p = st.prs[0].clone();
+        p.number = 77;
+        p.head_ref = "someone/else".to_string();
+        p.state = "OPEN".to_string();
+        p.merged_head = None;
+        st.prs.push(p);
+    });
+}
+
+fn state_of(s: &Site, n: i64) -> String {
+    (s.hub_state().prs.iter())
+        .find(|p| p.number == n)
+        .unwrap()
+        .state
+        .clone()
+}
+
+/// 紀錄寫的那一列：號碼、狀態換掉，那一版換成亂的（不該有人用它）。
+fn record(pr: &PrSaid, n: i64, state: &str) -> PrSaid {
+    PrSaid {
+        number: n,
+        state: state.to_string(),
+        head: "f".repeat(40),
+        ..pr.clone()
+    }
+}
+
+/// 在假 GitHub 真的合併掉，工作分支跟著刪（GitHub 合併後自動刪）。
+fn really_merged(s: &Site, pr: &PrSaid, head: &str) {
+    s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[head]));
+    assert_eq!(state_of(s, pr.number), "MERGED");
+    sh_git(
+        &s.remote,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
+}
+
+#[test]
+fn a_record_that_says_merged_is_asked_again_before_anything_is_dropped() {
+    // 紀錄寫已合併、GitHub 上還開著：PR 關掉，還沒取回的也推上去，不會不見。
+    let s = site("tidy-claimed-open");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    ai_writes(&s, "late.txt", "還沒取回的\n");
+    let got = run(&s, 10, Some(&record(&pr, pr.number, "merged")));
+    assert_eq!(
+        (got.state.as_str(), got.pr.as_deref()),
+        ("done", Some("closed")),
+        "{got:?}"
+    );
+    assert_eq!(state_of(&s, pr.number), "CLOSED");
+    let tip = s.remote_branch(BRANCH).unwrap();
+    assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
+
+    // 專案接不上 GitHub（派工單沒有那段）：當成沒合併，照推。
+    let s = site("tidy-claimed-nowhere");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = record(&opened_pr(&s), 1, "merged");
+    ai_writes(&s, "late.txt", "還沒取回的\n");
+    let mut o = order(&s, 10, Some(&pr));
+    let ws = o.workspace.as_mut().unwrap();
+    ws.github = None;
+    ws.pr.as_mut().unwrap().head = head(&s);
+    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "done", "{got:?}");
+    let tip = s.remote_branch(BRANCH).unwrap();
+    assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
+}
+
+#[test]
+fn a_wrong_number_never_touches_someone_elses_pr() {
+    // 紀錄的號碼是別人的（#77）或 GitHub 上找不到（#99）；自己那張 #1 還開著 → 關 #1；已經合併 → 分支不推回去。
+    for number in [77, 99] {
+        for merged in [false, true] {
+            let s = site(&format!("tidy-number-{number}-{merged}"));
+            let h = s.coded(1, "pub fn a() { 1; }\n");
+            let pr = opened_pr(&s);
+            if merged {
+                really_merged(&s, &pr, &h);
+            }
+            someone_elses(&s);
+            let got = run(&s, 10, Some(&record(&pr, number, "merged")));
+            let (own, end) = if merged {
+                ("MERGED", "merged")
+            } else {
+                ("CLOSED", "closed")
+            };
+            assert_eq!(
+                (got.state.as_str(), got.pr.as_deref()),
+                ("done", Some(end)),
+                "{got:?}"
+            );
+            assert_eq!(state_of(&s, 77), "OPEN", "{got:?}");
+            assert_eq!(state_of(&s, pr.number), own, "{got:?}");
+            assert_eq!(s.remote_branch(BRANCH).is_none(), merged, "{got:?}");
+            assert!(gone(&s));
+        }
+    }
+}
+
+#[test]
+fn without_the_control_copy_only_a_pr_named_after_this_job_is_closed() {
+    for (case, number, state, own, end) in [
+        // 認得出是這件的：照關。
+        ("open", 1, "open", "CLOSED", Some("closed")),
+        // 紀錄寫已合併、GitHub 說開著：號碼也可能不對，不關，請使用者自己看。
+        ("claimed", 1, "merged", "OPEN", None),
+        ("others", 77, "open", "OPEN", None),
+    ] {
+        let s = site(&format!("tidy-gone-{case}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        someone_elses(&s);
+        std::fs::remove_dir_all(s.control(1)).unwrap();
+        let got = run(&s, 10, Some(&record(&pr, number, state)));
+        assert_eq!(
+            (got.state.as_str(), got.pr.as_deref()),
+            ("done", end),
+            "{got:?}"
+        );
+        assert_eq!(state_of(&s, pr.number), own, "{got:?}");
+        assert_eq!(state_of(&s, 77), "OPEN", "{got:?}");
+        if case == "claimed" {
+            assert!(got.detail.contains("PR #1 還開著"), "{got:?}");
+        }
+    }
+
+    // 撞名時接 `-2` 的也認得（真的走一次開分支那格造出來的名字）；別件工作的（編號只有開頭一樣）不認。
+    let s = site("tidy-gone-second");
+    sh_git(
+        &s.remote,
+        &["update-ref", &format!("refs/heads/{BRANCH}"), "main"],
+    );
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    assert_eq!(s.hub_state().prs[0].head_ref, format!("{BRANCH}-2"));
+    std::fs::remove_dir_all(s.control(1)).unwrap();
+    s.hub_set(|st| {
+        let mut p = st.prs[0].clone();
+        p.number = 12;
+        p.head_ref = "foreman/1217-12".to_string();
+        st.prs.push(p);
+    });
+    run(&s, 10, Some(&record(&pr, 12, "open")));
+    assert_eq!(state_of(&s, 12), "OPEN");
+    run(&s, 11, Some(&record(&pr, pr.number, "open")));
+    assert_eq!(state_of(&s, pr.number), "CLOSED");
+}
+
+#[test]
+fn unpushed_ci_settings_stay_put_whatever_the_record_says() {
+    // 沒推過的 `.github/` 改動、GitHub 上的分支又不在：紀錄寫的那一版不能拿來當「推過了」。
+    for (state, number) in [("merged", 1), ("closed", 1), ("open", 77)] {
+        let s = site(&format!("tidy-ci-{state}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        someone_elses(&s);
+        let c = s.control(1);
+        std::fs::create_dir_all(c.join(".github/workflows")).unwrap();
+        std::fs::write(c.join(".github/workflows/x.yml"), "on: push\n").unwrap();
+        sh_git(&c, &["add", "-A"]);
+        sh_git(&c, &["commit", "-q", "-m", "ci"]);
+        sh_git(
+            &s.remote,
+            &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+        );
+        let row = PrSaid {
+            head: head(&s),
+            ..record(&pr, number, state)
+        };
+        let got = run(&s, 10, Some(&row));
+        assert_eq!(got.state, "stuck", "{state}：{got:?}");
+        assert!(got.detail.contains(".github/"), "{got:?}");
+        assert_eq!(s.remote_branch(BRANCH), None, "{state}：不能推");
+        assert!(s.control(1).exists());
+    }
+}
+
+#[test]
+fn killed_anywhere_with_a_wrong_number_someone_elses_pr_stays_open() {
+    for merged in [true, false] {
+        for k in 1.. {
+            let s = site(&format!("tidy-number-kill-{merged}-{k}"));
+            let h = s.coded(1, "pub fn a() { 1; }\n");
+            let pr = opened_pr(&s);
+            if merged {
+                really_merged(&s, &pr, &h);
+            }
+            someone_elses(&s);
+            let row = record(&pr, 77, "open");
+            let mut n = 0;
+            let first = tidy::run(&order(&s, 10, Some(&row)), &mut |_| {
+                n += 1;
+                if n == k { Err("砍".into()) } else { Ok(()) }
+            });
+            let done = first.is_ok();
+            if !done {
+                let got = run(&s, 11, Some(&row));
+                assert_eq!(got.state, "done", "第 {k} 步：{got:?}");
+            }
+            assert_eq!(state_of(&s, 77), "OPEN", "第 {k} 步");
+            let own = if merged { "MERGED" } else { "CLOSED" };
+            assert_eq!(state_of(&s, pr.number), own, "第 {k} 步");
+            assert_eq!(s.remote_branch(BRANCH).is_none(), merged, "第 {k} 步");
+            assert!(gone(&s), "第 {k} 步");
+            if done {
+                assert!(k > 2, "一步都沒砍到");
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folder_turned_into_a_link_is_left_alone_until_the_link_is_removed() {
+    // AI 那份、AI 那份指到不在的位置、改名留著的舊份。
+    for case in ["ai", "nowhere", "kept"] {
+        let s = site(&format!("tidy-link-{case}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        let before = s.remote_branch(BRANCH);
+        let away = s.dir.join("away");
+        std::fs::create_dir_all(&away).unwrap();
+        std::fs::write(away.join("mine.txt"), "我的").unwrap();
+        let link = if case == "kept" {
+            s.places.work.join("j1.kept-5")
+        } else {
+            std::fs::remove_dir_all(s.ai(1)).unwrap();
+            s.ai(1)
+        };
+        let to = if case == "nowhere" {
+            s.dir.join("nowhere")
+        } else {
+            away.clone()
+        };
+        std::os::unix::fs::symlink(&to, &link).unwrap();
+        let got = run(&s, 10, Some(&pr));
+        assert_eq!(got.state, "retry", "{case}：{got:?}");
+        assert!(
+            got.detail.contains(&format!("指到 {}", to.display()))
+                && got.detail.contains("只刪捷徑就好"),
+            "{got:?}"
+        );
+        assert_eq!(state_of(&s, pr.number), "OPEN", "{case}：什麼都還沒動");
+        assert_eq!(s.remote_branch(BRANCH), before, "{case}");
+        assert!(s.control(1).exists(), "{case}");
+        let left: Vec<_> = std::fs::read_dir(&away).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "{case}：捷徑指去的資料夾不能動");
+
+        std::fs::remove_file(&link).unwrap();
+        let got = run(&s, 11, Some(&pr));
+        assert_eq!(got.state, "done", "{case}：{got:?}");
+        assert_eq!(state_of(&s, pr.number), "CLOSED", "{case}");
+        assert!(gone(&s) && away.join("mine.txt").exists(), "{case}");
+    }
 }

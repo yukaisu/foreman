@@ -1238,7 +1238,15 @@ fn write(
     }
     // 還有剩下的事沒處理，工作不能結束：改狀態的每條路（照表走、放棄、換版、換回）都經過這裡。
     // 拿掉 tests/store_leftovers.rs 會紅。
-    if (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done | Status::Cancelled)) {
+    // 例外只有一個：停在「GitHub 上還沒合併」時放棄（或併進別件、跟著上層一起放棄）。剩事是照「已經合併」列的，沒合併就不成立，
+    // 工作寫好之後同一筆記成不用做（`leftovers::drop_unmerged`），不然這張卡沒有出口。
+    let unmerged = c.notes.iter().any(|n| {
+        matches!(n, Note::Dropped { was, .. }
+            if decide::merge_doubt(was) == Some(decide::MergeDoubt::NotMerged))
+    });
+    if !unmerged
+        && (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done | Status::Cancelled))
+    {
         let count = leftovers::open_count(tx, job)?;
         if count > 0 {
             return Err(StoreError::LeftoversOpen { job, count });
@@ -1302,6 +1310,9 @@ fn write(
     )?;
     if changed != 1 {
         return Ok(None);
+    }
+    if unmerged {
+        leftovers::drop_unmerged(tx, now, job, actor.by())?;
     }
     // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、推沒推的、
     // 刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
