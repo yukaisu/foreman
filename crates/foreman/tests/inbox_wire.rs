@@ -50,7 +50,7 @@ fn every_ask() -> Vec<Ask> {
             purpose: Words::new("目標"),
             about: Words::new("說明"),
             risk_why: Words::new("理由"),
-            issue: Some(704),
+            issue: Some(412),
         },
     };
     let asks = vec![
@@ -688,7 +688,7 @@ fn all_lines() -> Vec<String> {
 
 /// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
 const SAMPLES: &str = r#"
-{"format":26,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由","issue":704}}}}
+{"format":26,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由","issue":412}}}}
 {"format":26,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null,"issue":null}}}}
 {"format":26,"schema":13,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
 {"format":26,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}

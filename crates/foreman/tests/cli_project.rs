@@ -508,14 +508,31 @@ fn the_pr_title_format_is_registered_kept_and_dropped() {
     assert!(list().contains(shown), "沒給就沿用：{}", list());
     set_at(repo, &["--no-pr-title"]);
     assert!(!list().contains("PR 標題的格式"), "{}", list());
-    set_at(repo, &["--pr-title", "conventional"]);
-    let o = set_at(alone, &[]);
+    // 換位置要說一聲：只有這一樣沒沿用時也要說（別樣都先清掉、從沒登記過哪些檔算畫面的另一個專案）。
+    let only = |path: &str, branch: &str, more: &[&str]| {
+        let base = [
+            "project", "set", "only", "--path", path, "--local", "--branch", branch,
+        ];
+        s.run(&[&base[..], more].concat())
+    };
+    only(repo, "main", &["--pr-title", "conventional"]);
+    let o = only(alone, "trunk", &[]);
     assert!(
         o.out.contains("PR 標題的格式沒有沿用"),
         "{}{}",
         o.out,
         o.err
     );
+    set_at(repo, &["--pr-title", "conventional"]);
+    // 停下時叫人照貼的那行登記指令要帶著它，不然專案換位置時照貼就掉了。
+    let project = foreman::store::read::Reader::open(&s.db)
+        .unwrap()
+        .project("demo")
+        .unwrap()
+        .unwrap();
+    let words = project.set_words().join(" ");
+    assert!(words.contains("--pr-title conventional"), "{words}");
+    set_at(alone, &[]);
     assert!(!list().contains("PR 標題的格式"), "{}", list());
 }
 
@@ -744,6 +761,50 @@ fn nobody_turns_auto_start_on_by_command_and_a_moved_project_loses_it() {
         assert_eq!(o.code, Some(2));
         assert!(o.err.contains(want), "{args:?}：{}", o.err);
     }
+}
+
+/// 專案換到別的 GitHub repo：還沒合併又帶著單號的工作要列出來，不然會關到新 repo 的同號單。
+#[test]
+fn moving_to_another_repo_lists_the_jobs_that_carry_an_issue() {
+    let s = site("issue-moved");
+    let repo = s.repo.to_str().unwrap();
+    let set = |remote: &[&str]| {
+        let o = s.run(&[&["project", "set", "demo", "--path", repo], remote].concat());
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        o.out
+    };
+    let warned = "合併後可能關到新 repo 的同號單";
+    let shop = ["--remote", "https://github.com/o/shop.git"];
+    assert!(!set(&shop).contains(warned));
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    // 只看工作那一列：步驟表、怎麼開的都不影響。
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables/small-fix.toml");
+    store_common::mark_checked(&s.db, "demo");
+    for (title, issue) in [("甲", Some("7")), ("乙", None), ("丙", Some("9"))] {
+        let base = [
+            "job",
+            "new",
+            table.to_str().unwrap(),
+            "--project",
+            "demo",
+            "--title",
+            title,
+        ];
+        let more = issue.map_or(vec![], |n| vec!["--issue", n]);
+        let o = s.run(&[&base[..], &more].concat());
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    }
+    conn.execute("UPDATE jobs SET version = version + 1, state = json_set(state, '$.status', json('{\"kind\":\"done\"}')) WHERE title = '丙'", [])
+        .unwrap();
+    // 同一個 repo 換寫法、改成只用本機：不會關錯，不提醒。
+    assert!(!set(&["--remote", "git@github.com:o/shop.git"]).contains(warned));
+    assert!(!set(&["--local"]).contains(warned));
+    set(&shop);
+    let said = set(&["--remote", "https://github.com/o/other.git"]);
+    assert!(
+        said.contains(warned) && said.contains("同號單：工作 1（#7）。"),
+        "{said}"
+    );
 }
 
 /// 起好的控制程式；測試中途失敗也一定收掉。

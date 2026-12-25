@@ -8,7 +8,8 @@
 //!
 //! 標題合併後是主分支的提交標題，GitHub 會照著關 issue、通知人，所以標題裡不准有單號、網址、`@名字`（單號由程式寫進內文）。
 
-use super::body;
+use super::{body, issue};
+use crate::cmd_job::text::plain;
 use serde::{Deserialize, Serialize};
 
 /// 現在唯一的一種格式：`type(範圍): 描述`（業界叫 Conventional Commits）。登記時寫的字，也是資料檔存的字。
@@ -84,8 +85,8 @@ pub fn trouble(title: &str) -> Option<String> {
     if title.trim().is_empty() {
         return Some("沒有寫 PR 標題".to_string());
     }
-    if title.chars().any(char::is_control) {
-        return bad("裡面有換行或看不見的控制字元");
+    if plain(title) != title.trim() {
+        return bad("裡面有換行或看不見的字元");
     }
     let count = title.chars().count();
     if count > MAX {
@@ -114,15 +115,19 @@ pub fn trouble(title: &str) -> Option<String> {
     let Some(text) = text.strip_prefix(' ') else {
         return bad("冒號後面要空一格再寫描述");
     };
-    if text.is_empty() || text.starts_with(char::is_whitespace) || text.ends_with(' ') {
+    if text.is_empty()
+        || text.starts_with(char::is_whitespace)
+        || text.ends_with(char::is_whitespace)
+    {
         return bad("冒號後面空一格就要接描述，前後不要多空白");
     }
     let chars: Vec<char> = title.chars().collect();
     if chars
         .windows(2)
         .any(|w| w[0] == '#' && w[1].is_ascii_digit())
+        || !issue::mentioned(title, None).is_empty()
     {
-        return bad("不要寫單號（#數字）");
+        return bad("不要寫單號（#數字、GH-數字）");
     }
     if title.contains("://") {
         return bad("不要寫網址");

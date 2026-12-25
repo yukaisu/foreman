@@ -6,7 +6,7 @@
 //! 分隔線之後是 AI 交的 PR 說明原文；AI 就算寫了一段長得像程式量那段的字，也在分隔線後、「AI 寫的說明」底下。
 //!
 //! AI 寫的字（說明與刪測試的理由、名字）裡，GitHub 會當成通知人（`@名字`）或關 issue（九種關鍵字接 `#數字`、
-//! `owner/repo#數字`、issue 網址）的寫法，包成程式碼字：AI 說的不當真，不讓它替你通知人、關 issue。
+//! `GH-數字`、`owner/repo#數字`、issue 網址）的寫法，包成程式碼字：AI 說的不當真，不讓它替你通知人、關 issue。
 
 /// GitHub 認的關 issue 關鍵字（不分大小寫）。一份，測試逐個用。
 pub const CLOSING_WORDS: &[&str] = &[
@@ -121,7 +121,7 @@ pub fn quote(text: &str) -> String {
         }
         if open.is_none()
             && starts_word(&chars, i)
-            && let Some(n) = mention(&chars, i).or_else(|| closing(&chars, i))
+            && let Some(n) = mention(&chars, i).or_else(|| closing(&chars, i).map(|(_, n)| n))
         {
             let piece: String = chars[i..i + n].iter().collect();
             if out.ends_with('`') {
@@ -220,8 +220,23 @@ fn mention(chars: &[char], i: usize) -> Option<usize> {
     Some(end - i)
 }
 
-/// 關鍵字（可帶冒號）＋空白＋（`#數字`、`owner/repo#數字`、issue 網址）有幾個字；不是回 `None`。
-fn closing(chars: &[char], i: usize) -> Option<usize> {
+/// 文字裡每一處會關 issue 的寫法：（整段，後面接的那個目標），例如（`Fix #12`，`#12`）。
+/// 給工作標題用：它會變成提交訊息，GitHub 看提交訊息時略不略過程式碼字沒有證實，所以反引號裡的也算。
+pub(super) fn closings(text: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len())
+        .filter(|i| starts_word(&chars, *i))
+        .filter_map(|i| closing(&chars, i).map(|(at, n)| (i, at, n)))
+        .map(|(i, at, n)| {
+            let piece = |from: usize| chars[from..i + n].iter().collect();
+            (piece(i), piece(i + at))
+        })
+        .collect()
+}
+
+/// 關鍵字（可帶冒號）＋空白＋（`#數字`、`GH-數字`、`owner/repo#數字`、issue 網址）：
+/// 目標從第幾個字開始、整段有幾個字；不是回 `None`。
+fn closing(chars: &[char], i: usize) -> Option<(usize, usize)> {
     let word: String = chars[i..]
         .iter()
         .take_while(|c| c.is_ascii_alphabetic())
@@ -230,21 +245,22 @@ fn closing(chars: &[char], i: usize) -> Option<usize> {
         return None;
     }
     let mut j = i + word.chars().count();
-    if chars.get(j) == Some(&':') {
+    let colon = chars.get(j) == Some(&':');
+    if colon {
         j += 1;
     }
     let spaces = chars[j..]
         .iter()
         .take_while(|c| **c == ' ' || **c == '\t')
         .count();
-    if spaces == 0 && chars.get(j) != Some(&'#') {
+    if spaces == 0 && !colon && chars.get(j) != Some(&'#') {
         return None;
     }
     j += spaces;
-    target(&chars[j..]).map(|n| j + n - i)
+    target(&chars[j..]).map(|n| (j - i, j + n - i))
 }
 
-/// 關鍵字後面接的目標有幾個字：`#數字`、`owner/repo#數字`、`https://github.com/o/r/issues/數字`（或 `/pull/`）。
+/// 關鍵字後面接的目標有幾個字：`#數字`、`GH-數字`（不分大小寫）、`owner/repo#數字`、`https://github.com/o/r/issues/數字`（或 `/pull/`）。
 /// 只取到數字為止，後面接的標點（`.` `;` `!` `?` `:` 這類）不算進去，GitHub 也是這樣認的。不是回 `None`。
 fn target(rest: &[char]) -> Option<usize> {
     let digits = |from: usize| {
@@ -257,8 +273,17 @@ fn target(rest: &[char]) -> Option<usize> {
         let d = digits(1);
         return (d > 0).then_some(1 + d);
     }
-    let url = "https://github.com/";
-    if rest.iter().take(url.len()).copied().eq(url.chars()) {
+    if let [g, h, '-', ..] = rest
+        && g.eq_ignore_ascii_case(&'g')
+        && h.eq_ignore_ascii_case(&'h')
+    {
+        let d = digits(3);
+        if d > 0 {
+            return Some(3 + d);
+        }
+    }
+    let starts = |url: &str| rest.iter().take(url.len()).copied().eq(url.chars());
+    if starts("https://github.com/") || starts("http://github.com/") {
         let n = rest
             .iter()
             .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))

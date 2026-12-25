@@ -1149,7 +1149,7 @@ fn a_newer_file_is_refused_and_left_alone() {
 /// 那條路由 `job_switch`、`job_upgrade` 兩支測試走；這裡只要每張表有一列，直接塞。
 /// 剩下的事三張表同樣直接塞，走程式的由 `store_leftovers` 走。
 const FILL_UNWRITTEN: &str = "
-UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 704,
+UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1,
   '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional');

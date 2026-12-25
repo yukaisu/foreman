@@ -11,7 +11,8 @@ mod store_common;
 mod workspace_common;
 
 use foreman::engine::program::github::body::SEPARATOR;
-use foreman::engine::program::github::issue::{Given, mentioned, name_it, parse};
+use foreman::engine::program::github::issue::{Given, mentioned, name_it, parse, title_closes};
+use foreman::engine::program::message as program_message;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Brief, By, Project};
@@ -22,7 +23,7 @@ use workspace_common::{assert_passed, site};
 
 const OPEN: &str = "OPEN";
 const CLOSED: &str = "CLOSED";
-const CLOSING_704: &str = "- 合併後會關掉工作單：Closes #704\n";
+const CLOSING_412: &str = "- 合併後會關掉工作單：Closes #412\n";
 
 /// 有單號的工作合併後那張單關掉；AI 自己寫的別張照舊開著。使用者按開始前看得到單號，AI 漏寫也不停下。
 #[test]
@@ -34,14 +35,18 @@ fn merging_closes_the_given_issue_and_no_other() {
         &format!("{direction}[[step]]\nid = \"branch\""),
         1,
     );
-    let mut r = rig("issue", None, each(&["改好了。\n\nCloses #705"]));
+    let mut r = rig(
+        "issue",
+        None,
+        each(&["改好了。\n\nCloses #413，fixes GH-414"]),
+    );
     r.site.hub_set(|h| {
-        h.issues = [(704, OPEN.to_string()), (705, OPEN.to_string())].into();
+        h.issues = [412, 413, 414].map(|n| (n, OPEN.to_string())).into();
     });
     let job = r.open_with(
         &table,
         Brief {
-            issue: Some(704),
+            issue: Some(412),
             ..Brief::default()
         },
     );
@@ -50,25 +55,45 @@ fn merging_closes_the_given_issue_and_no_other() {
     for n in 0..2 {
         let asked = r.asked(n);
         assert!(
-            asked.contains("對應的 GitHub 工作單：#704，合併後由程式關掉"),
+            asked.contains("對應的 GitHub 工作單：#412，合併後由程式關掉"),
             "{asked}"
         );
     }
     let lines = Reader::open(&r.db).unwrap().lines_shown(&[job]).unwrap();
     let want = lines[&job].iter().find(|l| l.name == "want").unwrap();
-    assert_eq!(want.value, format!("\"{WANT}（合併後關 #704）\""));
+    assert_eq!(want.value, format!("\"{WANT}（合併後關 #412）\""));
 
     let body = &r.prs()[0].1;
     let (ours, ai) = body.split_once(SEPARATOR).unwrap();
     assert!(
-        ours.ends_with(CLOSING_704.trim_end()) || ours.ends_with(CLOSING_704),
+        ours.ends_with(CLOSING_412.trim_end()) || ours.ends_with(CLOSING_412),
         "{body}"
     );
-    assert!(ai.contains("`Closes #705`"), "{body}");
+    assert!(
+        ai.contains("`Closes #413`") && ai.contains("`fixes GH-414`"),
+        "{body}"
+    );
+    // 只有開 PR 那格的派工單帶單號：別格用不到。
+    let runs = foreman::cmd_run::runs_dir(&r.db);
+    let mut seen = Vec::new();
+    for run in std::fs::read_dir(&runs).unwrap() {
+        let order = program_message::read_order(&run.unwrap().path()).unwrap();
+        let Some(o) = order else { continue };
+        let github = o.workspace.and_then(|w| w.github);
+        seen.extend(github.map(|g| (o.action, g.issue)));
+    }
+    seen.sort();
+    let want = [
+        ("merge", None),
+        ("open-pr", Some(412)),
+        ("push-branch", None),
+        ("wait-ci", None),
+    ];
+    assert_eq!(seen, want.map(|(a, n)| (a.to_string(), n)));
     let issues = r.site.hub_state().issues;
     assert_eq!(
-        (issues[&704].as_str(), issues[&705].as_str()),
-        (CLOSED, OPEN)
+        [412, 413, 414].map(|n| issues[&n].as_str()),
+        [CLOSED, OPEN, OPEN]
     );
 }
 
@@ -86,7 +111,7 @@ fn without_an_issue_nothing_is_added() {
 #[test]
 fn the_pr_opens_whatever_the_issue_looks_like() {
     let s = site("issue-open");
-    s.hub_set(|h| h.issues = [(704, OPEN.to_string()), (703, CLOSED.to_string())].into());
+    s.hub_set(|h| h.issues = [(412, OPEN.to_string()), (411, CLOSED.to_string())].into());
     let order = |job: i64, issue: i64| {
         let mut o = s.gh_order(job, 9, "open-pr", None, &[]);
         let g = o.workspace.as_mut().unwrap().github.as_mut().unwrap();
@@ -97,11 +122,11 @@ fn the_pr_opens_whatever_the_issue_looks_like() {
         o
     };
     for (i, (issue, down, line)) in [
-        (704, false, CLOSING_704),
-        (703, false, "- 對應的工作單 #703 已經關了\n"),
+        (412, false, CLOSING_412),
+        (411, false, "- 對應的工作單 #411 已經關了\n"),
         (1, false, "- 寫的工作單 #1 是一張 PR，合併後不會動它\n"),
         (999, false, "- 找不到工作單 #999，合併後沒有單可以關\n"),
-        (704, true, CLOSING_704),
+        (412, true, CLOSING_412),
     ]
     .into_iter()
     .enumerate()
@@ -130,12 +155,12 @@ fn which_numbers_count() {
         })
     };
     for (text, want) in [
-        ("704", given(704, None)),
-        ("#704", given(704, None)),
-        ("https://github.com/o/r/issues/704", given(704, Some("o/r"))),
+        ("412", given(412, None)),
+        ("#412", given(412, None)),
+        ("https://github.com/o/r/issues/412", given(412, Some("o/r"))),
         (
-            "https://github.com/o/r/issues/704#issuecomment-1",
-            given(704, Some("o/r")),
+            "https://github.com/o/r/issues/412#issuecomment-1",
+            given(412, Some("o/r")),
         ),
     ] {
         assert_eq!(parse(text), want, "{text}");
@@ -158,20 +183,74 @@ fn which_numbers_count() {
         assert!(parse(text).unwrap_err().contains("--issue 要接"), "{text}");
     }
     for (text, want) in [
-        ("補掉 #704 說的漏洞", vec![704]),
-        ("修#704、#705，還有 #704", vec![704, 705]),
+        ("改掉 #412 說的錯字", vec![412]),
+        ("修#412、#413，還有 #412", vec![412, 413]),
         ("見https://github.com/O/Shop/issues/12。", vec![12]),
         ("別的專案 https://github.com/o/other/issues/12", vec![]),
         ("https://github.com/o/shop/pull/12", vec![]),
         ("o/r#7 abc#7 a_#7 #0 #1a73e8 #", vec![]),
+        ("照 http://github.com/o/shop/issues/12 做", vec![12]),
+        ("修GH-12、gh-13", vec![12, 13]),
+        ("high-5 GH- GH-0 GH-12a", vec![]),
     ] {
         assert_eq!(mentioned(text, Some("o/shop")), want, "{text}");
     }
-    assert_eq!(name_it("補掉 #704 的漏洞", 704), "補掉 #704 的漏洞");
+    assert_eq!(name_it("改掉 #412 的錯字", 412), "改掉 #412 的錯字");
     assert_eq!(
-        name_it("像 #7041 那樣", 704),
-        "像 #7041 那樣（合併後關 #704）"
+        name_it("像 #4121 那樣", 412),
+        "像 #4121 那樣（合併後關 #412）"
     );
+}
+
+/// 工作標題裡會讓 GitHub 關掉別張單的寫法。
+#[test]
+fn titles_that_close_another_issue() {
+    let repo = Some("o/shop");
+    for (title, mine, want) in [
+        ("Fix #12: login error", None, Some(("Fix #12", Some(12)))),
+        ("Fix #12: login error", Some(12), None),
+        (
+            "fix #12, closes: GH-13",
+            Some(12),
+            Some(("closes: GH-13", Some(13))),
+        ),
+        ("fixes O/Shop#12", Some(12), None),
+        (
+            "fixes o/other#12",
+            Some(12),
+            Some(("fixes o/other#12", None)),
+        ),
+        (
+            "resolve https://github.com/o/other/issues/12",
+            Some(12),
+            Some(("resolve https://github.com/o/other/issues/12", None)),
+        ),
+        // 提交訊息裡的反引號擋不擋得住沒證實：照樣算。
+        ("說明 `fix #12`", None, Some(("fix #12", Some(12)))),
+        ("修 #12", None, None),
+        ("prefix #12", None, None),
+        ("寄信給 @someone", None, None),
+    ] {
+        let want = want.map(|(said, n)| (said.to_string(), n));
+        assert_eq!(title_closes(title, mine, repo), want, "{title}");
+    }
+}
+
+/// repo 自己就叫 pull 時，它的工作單網址裡也有 `/pull/`：照樣是工作單。
+#[test]
+fn a_repo_named_pull_still_closes_its_issue() {
+    let s = site("issue-pull");
+    s.hub_set(|h| h.issues = [(412, OPEN.to_string())].into());
+    s.opened(1);
+    s.coded(1, "一\n");
+    s.push(1);
+    let mut o = s.gh_order(1, 9, "open-pr", None, &[]);
+    let g = o.workspace.as_mut().unwrap().github.as_mut().unwrap();
+    g.repo = "o/pull".to_string();
+    g.issue = Some(412);
+    assert_passed(s.gh_act(&o));
+    let body = s.hub_state().prs[0].body.clone();
+    assert!(body.contains(CLOSING_412), "{body}");
 }
 
 struct Cli {
@@ -270,20 +349,20 @@ fn a_job_that_would_miss_its_issue_is_not_opened() {
     let c = Cli::new("refused");
     let extra = ["--given", "extra=false"];
     let no_pr = [&extra[..], &["--issue", "7"]].concat();
-    let cases: [(&str, &str, &str, &[&str], &str); 11] = [
+    let cases: [(&str, &str, &str, &[&str], &str); 16] = [
         (
             FIX,
             "shop",
-            "修 #704",
+            "修 #412",
             &[],
-            "沒有開：文字裡提到 #704。合併後要自動關掉它，加 --issue 704；只是提到，加 --no-issue",
+            "沒有開：文字裡提到 #412。合併後要自動關掉它，加 --issue 412；只是提到，加 --no-issue",
         ),
         (
             FIX,
             "shop",
             "修",
-            &["--purpose", "補掉 #704 說的漏洞"],
-            "加 --issue 704；",
+            &["--purpose", "改掉 #412 說的錯字"],
+            "加 --issue 412；",
         ),
         (
             FIX,
@@ -299,7 +378,7 @@ fn a_job_that_would_miss_its_issue_is_not_opened() {
             &["--about", "也看 #4"],
             "文字裡提到 #3、#4。合併後要自動關掉其中一張",
         ),
-        (FIX, "nobody", "修 #704", &[], "加 --issue 704；"),
+        (FIX, "nobody", "修 #412", &[], "加 --issue 412；"),
         (
             FIX,
             "local",
@@ -335,6 +414,37 @@ fn a_job_that_would_miss_its_issue_is_not_opened() {
             &["--issue", "7", "--no-issue"],
             "只能給一個",
         ),
+        // 標題會關單：選項擋不住，要改標題。
+        (
+            FIX,
+            "shop",
+            "Fix #12: login error",
+            &["--no-issue"],
+            "沒有開：標題寫了「Fix #12」，合併時 GitHub 會照著關那張單，加 --no-issue 也擋不住。\
+             要關它，加 --issue 12；不要關，改標題",
+        ),
+        (FIX, "shop", "Fix #12", &[], "要關它，加 --issue 12；"),
+        (
+            FIX,
+            "shop",
+            "Fix #12",
+            &["--issue", "412"],
+            "跟 --issue 給的 #412 不是同一張。改標題",
+        ),
+        (
+            FIX,
+            "shop",
+            "closes GH-12",
+            &["--no-issue"],
+            "標題寫了「closes GH-12」",
+        ),
+        (
+            FIX,
+            "shop",
+            "fixes o/other#12",
+            &["--no-issue"],
+            "也擋不住。改標題",
+        ),
         (
             FIX,
             "shop",
@@ -355,8 +465,8 @@ fn a_job_that_would_miss_its_issue_is_not_opened() {
 #[test]
 fn jobs_that_say_so_or_do_not_open_a_pr_go_through() {
     let c = Cli::new("opened");
-    let cases: [(Open, Option<i64>); 8] = [
-        ((FIX, "shop", "修 #704", &["--issue", "704"]), Some(704)),
+    let cases: [(Open, Option<i64>); 11] = [
+        ((FIX, "shop", "修 #412", &["--issue", "412"]), Some(412)),
         (
             (
                 FIX,
@@ -367,10 +477,22 @@ fn jobs_that_say_so_or_do_not_open_a_pr_go_through() {
             Some(7),
         ),
         ((FIX, "nobody", "修", &["--issue", "#7"]), Some(7)),
-        ((FIX, "shop", "修 #704", &["--no-issue"]), None),
-        ((FIX, "local", "修 #704", &[]), None),
+        ((FIX, "shop", "修 #412", &["--no-issue"]), None),
+        ((FIX, "local", "修 #412", &[]), None),
+        ((FIX, "shop", "Fix #412", &["--issue", "412"]), Some(412)),
+        ((FIX, "local", "Fix #412", &[]), None),
+        // 目標與說明不進提交訊息：寫了關單的字，說不用關就照開。
         (
-            (NO_PR, "shop", "談 #704", &["--given", "extra=false"]),
+            (
+                FIX,
+                "shop",
+                "修",
+                &["--no-issue", "--about", "上次寫 fix #412"],
+            ),
+            None,
+        ),
+        (
+            (NO_PR, "shop", "談 #412", &["--given", "extra=false"]),
             None,
         ),
         (

@@ -1,18 +1,18 @@
 //! 工作對應的 GitHub 工作單（issue）：單號怎麼寫、文字裡有沒有提到、開 PR 前查它現在怎樣、PR 內文那一行怎麼寫。
 //!
-//! 單號只從 `job new --issue` 進來，存進資料檔的 `jobs.issue`，由程式把「Closes #704」寫進 PR 內文，GitHub 合併時照著關。
+//! 單號只從 `job new --issue` 進來，存進資料檔的 `jobs.issue`，由程式把「Closes #412」寫進 PR 內文，GitHub 合併時照著關。
 //! 不放行 AI 寫的關單字樣（`body::quote` 照樣包起來），也不從文字裡猜：猜錯會關掉別人的單、通知別人。
 //! 文字裡提到單號卻沒講要不要關，開工作時就先不開（`cmd_job/new.rs`）。
 //!
 //! 單的狀況不好不擋工作：查到已經關了、沒有這個號碼、其實是一張 PR，內文那行照實寫、不寫關單的字；GitHub 剛好查不到
 //! （斷線）照樣寫關單那行，單真的在就會關，不在 GitHub 自己略過。所以查單失敗刻意不重試。
 
-use super::{OPEN_PR, gh_json, is_local, repo_of};
+use super::{OPEN_PR, body, gh_json, is_local, repo_of};
 use crate::github::gh::Gh;
 use crate::store::Project;
 use foreman_core::table::{Body, Table};
 
-const SITE: &str = "https://github.com/";
+const SITES: [&str; 2] = ["https://github.com/", "http://github.com/"];
 
 /// `gh issue view` 沒有這個號碼時錯誤訊息裡的字（12-25 對真的 gh 抄下來的）。
 pub const NOT_FOUND: &str = "Could not resolve to an issue or pull request";
@@ -24,11 +24,11 @@ pub struct Given {
     pub repo: Option<String>,
 }
 
-/// 讀 `--issue` 的值：`704`、`#704`、`https://github.com/<專案>/issues/704`（後面帶留言的錨點也收）。
+/// 讀 `--issue` 的值：`412`、`#412`、`https://github.com/<專案>/issues/412`（後面帶留言的錨點也收）。
 pub fn parse(text: &str) -> Result<Given, String> {
     let bad = || {
         format!(
-            "--issue 要接工作單的號碼（704、#704，或 https://github.com/<帳號>/<repo>/issues/704），收到「{text}」"
+            "--issue 要接工作單的號碼（412、#412，或 https://github.com/<帳號>/<repo>/issues/412），收到「{text}」"
         )
     };
     let t = text.trim();
@@ -56,7 +56,7 @@ pub fn parse(text: &str) -> Result<Given, String> {
 
 /// 開頭是 GitHub 網址時，拆成 `owner/name` 與後面那段。
 fn url_repo(t: &str) -> Option<(&str, &str)> {
-    let rest = t.strip_prefix(SITE)?;
+    let rest = SITES.iter().find_map(|s| t.strip_prefix(s))?;
     let owner = rest.find('/')?;
     let name = rest[owner + 1..].find('/')?;
     Some(rest.split_at(owner + 1 + name))
@@ -69,8 +69,8 @@ fn leading(t: &str) -> Option<(i64, &str)> {
     Some((n, &t[end..]))
 }
 
-/// 文字裡提到這個專案的哪幾張單，照出現的順序、不重複：`#704`（前後不緊貼英數字：`o/r#7` 是別的專案、`#1a73e8` 是顏色），
-/// 或這個專案自己的工作單網址。`repo` 是空的（沒登記、不在 GitHub 上）只看 `#704`。
+/// 文字裡提到這個專案的哪幾張單，照出現的順序、不重複：`#412`（前後不緊貼英數字：`o/r#7` 是別的專案、`#1a73e8` 是顏色）、
+/// `GH-412`（GitHub 也當單號，不分大小寫），或這個專案自己的工作單網址。`repo` 是空的（沒登記、不在 GitHub 上）只看前兩種。
 /// 別的專案的網址不算：照著加 `--issue` 會關到自己專案的同號單。
 pub fn mentioned(text: &str, repo: Option<&str>) -> Vec<i64> {
     let mut out = Vec::new();
@@ -78,8 +78,8 @@ pub fn mentioned(text: &str, repo: Option<&str>) -> Vec<i64> {
     for (i, c) in text.char_indices() {
         let found = if before.is_ascii_alphanumeric() || before == '_' {
             None
-        } else if c == '#' {
-            leading(&text[i + 1..])
+        } else if let Some(rest) = after_mark(&text[i..]) {
+            leading(rest)
                 .filter(|(_, after)| !after.starts_with(|c: char| c.is_ascii_alphanumeric()))
         } else {
             url_repo(&text[i..])
@@ -94,6 +94,33 @@ pub fn mentioned(text: &str, repo: Option<&str>) -> Vec<i64> {
         before = c;
     }
     out
+}
+
+/// 開頭是 `#` 或 `GH-` 時，後面那段。
+fn after_mark(t: &str) -> Option<&str> {
+    t.strip_prefix('#').or_else(|| {
+        let (mark, rest) = t.split_at_checked(3)?;
+        mark.eq_ignore_ascii_case("gh-").then_some(rest)
+    })
+}
+
+/// 工作標題裡會讓 GitHub 關掉別張單的寫法（`Fix #12`）與那張單的號碼（別的專案的是 `None`）；`mine`（`--issue` 那張）不算。
+/// 標題會進主分支的提交訊息，GitHub 照著關，加 `--no-issue` 擋不住，所以開工作時就要改標題。
+pub fn title_closes(
+    title: &str,
+    mine: Option<i64>,
+    repo: Option<&str>,
+) -> Option<(String, Option<i64>)> {
+    (body::closings(title).into_iter())
+        .map(|(said, target)| {
+            // `owner/repo#12` 寫的是自己這個專案時，等於 `#12`。
+            let own = target.split_once('#').filter(|(r, _)| {
+                !r.is_empty() && repo.is_some_and(|mine| mine.eq_ignore_ascii_case(r))
+            });
+            let target = own.map_or(target.clone(), |(_, n)| format!("#{n}"));
+            (said, mentioned(&target, repo).first().copied())
+        })
+        .find(|(_, n)| n.is_none() || *n != mine)
 }
 
 /// 開這件工作會不會有 PR：步驟表有開 PR 那格，而且專案不是登記成只用本機。還沒登記的專案當成會。
@@ -130,7 +157,9 @@ pub fn line(gh: &Gh, n: i64) -> String {
     }
     // 號碼是 PR 時 gh 照樣成功，只有網址看得出來。
     if let Ok(v) = gh_json(out) {
-        if v["url"].as_str().is_some_and(|u| u.contains("/pull/")) {
+        // 看 repo 後面那段，不看整個網址：repo 自己可能就叫 pull。
+        let is_pr = |u: &str| url_repo(u).is_some_and(|(_, rest)| rest.starts_with("/pull/"));
+        if v["url"].as_str().is_some_and(is_pr) {
             return format!("- 寫的工作單 #{n} 是一張 PR，合併後不會動它\n");
         }
         if v["state"] == "CLOSED" {

@@ -17,7 +17,7 @@
 
 use crate::cmd_job::{self, Ctx, open_reader, report, shell_word};
 use crate::cmd_table::say;
-use crate::engine::program::github::title;
+use crate::engine::program::github::{issue, title};
 use crate::inbox::door::Door;
 use crate::store::probe::{CheckState, Found, ProbeNow, ProjectCheck};
 use crate::store::{Brief, By, Millis, NewJob, Opening, Project, ProjectPick, StoreError};
@@ -165,6 +165,22 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     Ok(on) => on,
                     Err(e) => return report(&ctx, &e),
                 };
+            // 單號只存數字：換到別的 GitHub repo 之後，還沒合併的工作會關到新 repo 的同號單。
+            let (was_on, now_on) = (
+                issue::repo_on_github(old.as_ref()),
+                issue::repo_on_github(Some(&project)),
+            );
+            let stale = if old.is_some() && now_on.is_some() && was_on != now_on {
+                match open_reader(&ctx.db).and_then(|r| match r {
+                    Some(r) => r.open_issues(&project.name),
+                    None => Ok(Vec::new()),
+                }) {
+                    Ok(jobs) => jobs,
+                    Err(e) => return report(&ctx, &e),
+                }
+            } else {
+                Vec::new()
+            };
             // 哪些檔算畫面、教訓檔、PR 標題的格式跟跑不跑得起來無關，只改它們不用重查（`set_project` 也不清查過的結果）。
             let same = old.is_some_and(|old| {
                 let now = project.clone();
@@ -214,6 +230,15 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             }
             if was_auto {
                 say(&format!("專案換了位置或遠端，{}", auto_text(false)));
+            }
+            if !stale.is_empty() {
+                let jobs: Vec<String> = (stale.iter())
+                    .map(|(job, n)| format!("工作 {job}（#{n}）"))
+                    .collect();
+                say(&format!(
+                    "專案換了 GitHub repo，還沒合併的這幾件帶著工作單號碼，合併後可能關到新 repo 的同號單：{}。不是同一張的，合併前放棄那件、重開一件",
+                    jobs.join("、")
+                ));
             }
             after_set(&ctx, &door, &project.name, same, project.checks.is_some())
         }

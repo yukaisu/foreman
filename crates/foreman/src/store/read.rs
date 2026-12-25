@@ -1451,6 +1451,18 @@ impl Reader {
         raws.into_iter().map(|raw| self.read_one(raw)).collect()
     }
 
+    /// 這個專案還沒合併、帶著工作單號碼的工作：（編號, 單號），照編號排。專案換到別的 repo 時提醒用。
+    pub fn open_issues(&self, project: &str) -> Result<Vec<(JobId, i64)>, StoreError> {
+        let sql = format!(
+            "SELECT id, issue FROM jobs WHERE project = ?1 AND issue IS NOT NULL AND {} AND NOT {} ORDER BY id",
+            child_open("status"),
+            wrapping("jobs")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// 表名是 `name`、用的那份沒登記成任何一版（發布之前開的）、還沒結束的工作件數（給 `table diff` 另列一行）。
     /// 凍結內容讀不回來的不算（認不出表名）。
     pub fn unregistered(&self, name: &str) -> Result<i64, StoreError> {

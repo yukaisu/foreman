@@ -140,6 +140,9 @@ pub struct Faults {
     /// 查工作單一律回錯（斷線），別的照常：查單排在查 PR 後面，用 `fail_next` 演不到它。
     #[serde(default)]
     pub issue_down: bool,
+    /// 接下來幾次 `pr view` 的 `title` 是空的。
+    #[serde(default)]
+    pub no_title: u32,
     /// 留言收了，`comments` 卻一直不列。
     #[serde(default)]
     pub hide_comments: bool,
@@ -450,7 +453,7 @@ fn issue(s: &State, repo: &str, n: &str) -> GhOut {
     }
 }
 
-/// 合併時 GitHub 會照這段文字關掉哪幾張單：關鍵字（可帶冒號）空白接 `#數字`，程式碼字裡的不算。
+/// 合併時 GitHub 會照這段文字關掉哪幾張單：關鍵字（可帶冒號）空白接 `#數字` 或 `GH-數字`，程式碼字裡的不算。
 /// 自己認一次、不叫 `body::quote`：拿它當標準的話，那邊漏包了這裡也跟著看不到。
 fn closes(text: &str) -> Vec<i64> {
     let mut out = Vec::new();
@@ -480,13 +483,17 @@ fn closes(text: &str) -> Vec<i64> {
         let words: Vec<&str> = (plain.split(|c: char| !(c.is_alphanumeric() || c == '#')))
             .filter(|w| !w.is_empty())
             .collect();
-        for pair in words.windows(2) {
-            let key = pair[0].to_ascii_lowercase();
-            if CLOSING_WORDS.contains(&key.as_str())
-                && let Some(n) = pair[1].strip_prefix('#').and_then(|n| n.parse().ok())
-            {
-                out.push(n);
+        for (i, key) in words.iter().enumerate() {
+            if !CLOSING_WORDS.contains(&key.to_ascii_lowercase().as_str()) {
+                continue;
             }
+            // `-` 也是切開的地方，`GH-12` 是兩個字。
+            let number = match &words[i + 1..] {
+                [gh, n, ..] if gh.eq_ignore_ascii_case("gh") => Some(*n),
+                [n, ..] => n.strip_prefix('#'),
+                [] => None,
+            };
+            out.extend(number.and_then(|n| n.parse::<i64>().ok()));
         }
     }
     out
@@ -561,6 +568,10 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
         let v = match f {
             "number" => json!(p.number),
             "url" => json!(url(&p.repo, p.number)),
+            "title" if s.faults.no_title > 0 => {
+                s.faults.no_title -= 1;
+                json!("")
+            }
             "title" => json!(p.title),
             "state" => json!(p.state),
             "headRefOid" => json!(head),

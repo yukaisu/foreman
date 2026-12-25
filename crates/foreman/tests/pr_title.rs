@@ -11,13 +11,14 @@ mod pr_common;
 mod store_common;
 mod workspace_common;
 
-use foreman::engine::program::github::title::{ask, take, trouble};
+use foreman::engine::program::github::title::{SaidTitle, ask, take, trouble};
+use foreman::engine::program::message::ProgramOutcome;
 use foreman_core::decide::Why;
 use pr_common::{JOB_TITLE, TABLE, each, rig};
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use workspace_common::{failed, sh_git, site};
+use workspace_common::{failed, pr_of, sh_git, site};
 
 const GOOD: &str = "fix(login): 密碼打錯時看得到原因";
 const BAD: &str = "標題：修錯字\n\n說明";
@@ -31,6 +32,7 @@ fn titles_in_and_out_of_the_format() {
         "refactor(web-data)!: 換讀法",
         "docs(readme): explain how to install",
         "fix: 欄名: 完成日",
+        "test: high-5 的 \u{1f468}\u{200d}\u{1f469} 圖",
         &format!("fix: {}", "字".repeat(95)),
     ] {
         assert_eq!(trouble(t), None, "{t}");
@@ -48,8 +50,14 @@ fn titles_in_and_out_of_the_format() {
         ("fix:修錯字", "冒號後面要空一格"),
         ("fix: ", "就要接描述"),
         ("fix:  修錯字", "就要接描述"),
-        ("fix: 一\u{7}二", "控制字元"),
+        ("fix: 一\u{7}二", "看不見的字元"),
+        ("fix: 一\u{200b}二", "看不見的字元"),
+        ("fix: 一\u{202e}二", "看不見的字元"),
+        ("fix: 一\u{2028}二", "看不見的字元"),
+        ("fix: 修錯字\u{2028}", "前後不要多空白"),
         ("fix: 修 #12", "不要寫單號"),
+        ("fix: GH-12 登入頁看得到原因", "不要寫單號"),
+        ("chore: closes gh-12", "不要寫單號"),
         ("fix: 修 o/r#12", "不要寫單號"),
         ("fix: https://github.com/o/r/issues/12", "不要寫網址"),
         ("fix: 照 `https://a.b/c` 改", "不要寫網址"),
@@ -124,6 +132,23 @@ fn a_bad_title_is_sent_back_before_anything_is_pushed() {
         prs[0].1
     );
     assert_eq!(r.main_subject(), format!("{GOOD} (#1)"));
+}
+
+/// 退回的次數整件工作累計，中間合格過不歸零：壞、好、壞、好、壞，第 5 次停在收回改動。
+/// 走回實作的那一步是第二格開 PR 拿到金鑰（標題合格、過得了收回改動）。
+#[test]
+fn good_tries_in_between_do_not_reset_the_count() {
+    const KEYED: &str = "標題：fix(login): 拿掉 FOREMAN-DECOY-1\n\n說明";
+    let mut r = rig(
+        "count",
+        Some("conventional"),
+        each(&[BAD, KEYED, BAD, KEYED, BAD]),
+    );
+    let job = r.open(TABLE);
+    let why = r.stopped_at(job, 3);
+    assert!(why.contains("標題「修錯字」不合格式"), "{why}");
+    assert_eq!(r.entries(), 5);
+    assert!(r.prs().is_empty());
 }
 
 /// 沒寫標題、只有標題、一直不合：退兩次，第三次停在收回改動，GitHub 上什麼都沒有。
@@ -221,6 +246,11 @@ fn open_pr_checks_the_title_again() {
         (GOOD, "第一版"),
         "不合的不動它"
     );
+    // 換標題前一樣先查金鑰：不送、退回 AI。
+    let keyed = "fix(login): 拿掉 FOREMAN-DECOY-1";
+    let why = failed(s.gh_act(&with(keyed, "第二版")));
+    assert!(why.contains("PR 標題像金鑰"), "{why}");
+    assert_eq!(s.hub_state().prs[0].title, GOOD, "沒送出去");
     // 退回重做後又走到這裡：標題跟著換成新的。
     let newer = "fix(login): 帳號打錯時也看得到原因";
     workspace_common::assert_passed(s.gh_act(&with(newer, "第二版")));
@@ -254,6 +284,37 @@ fn a_bad_title_and_a_stuck_file_are_reported_together() {
         again.contains("搬不了") && again.contains("另外，標題「修錯字」不合格式"),
         "{again}"
     );
+}
+
+/// 標題不合又留著跟主分支衝突的記號：一樣一次講兩個原因。
+#[test]
+fn a_bad_title_and_leftover_conflict_marks_are_reported_together() {
+    let s = site("title-marks");
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    s.push(1);
+    let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+    s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
+    assert!(matches!(o, ProgramOutcome::Conflict { .. }), "{o:?}");
+    let mut o = s.order(1, 7, "collect-changes");
+    o.said_title = Some(SaidTitle::of(BAD));
+    let why = failed(s.gh_act(&o));
+    assert!(
+        why.contains("還留著衝突記號") && why.contains("另外，標題「修錯字」不合格式"),
+        "{why}"
+    );
+}
+
+/// 合併前讀不到 PR 的標題：等一下再問，不拿別的字合進主分支。
+#[test]
+fn merge_waits_until_it_can_read_the_title() {
+    let mut r = rig("no-title", Some("conventional"), each(&[FINE]));
+    let job = r.open(TABLE);
+    assert!(matches!(r.stop(job), Some((7, Why::Gate))));
+    r.site.hub_set(|h| h.faults.no_title = 2);
+    r.merge(job);
+    assert_eq!(r.main_subject(), format!("{GOOD} (#1)"));
+    assert_eq!(r.site.hub_state().faults.no_title, 0);
 }
 
 fn fifo(at: &Path) {

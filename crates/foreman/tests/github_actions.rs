@@ -889,7 +889,13 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
 fn every_closing_word_and_mention_is_wrapped() {
     assert_eq!(CLOSING_WORDS.len(), 9);
     for w in CLOSING_WORDS {
-        for target in ["#12", "o/r#12", "https://github.com/o/r/issues/12"] {
+        for target in [
+            "#12",
+            "GH-12",
+            "gh-12",
+            "o/r#12",
+            "https://github.com/o/r/issues/12",
+        ] {
             for word in [w.to_string(), w.to_uppercase(), format!("{w}:")] {
                 let text = format!("這次 {word} {target} 了");
                 assert_eq!(quote(&text), format!("這次 `{word} {target}` 了"), "{text}");
@@ -897,9 +903,21 @@ fn every_closing_word_and_mention_is_wrapped() {
         }
     }
     assert_eq!(quote("fix #1, fixes #2"), "`fix #1`, `fixes #2`");
+    // 冒號後面沒空格、`http://` 的網址：GitHub 認不認沒證實，寧可多包。
+    assert_eq!(quote("Closes:GH-1"), "`Closes:GH-1`");
+    assert_eq!(
+        quote("fix http://github.com/o/r/issues/1"),
+        "`fix http://github.com/o/r/issues/1`"
+    );
     // 後面直接接標點：GitHub 照樣認得，只包到數字為止。
     for w in CLOSING_WORDS {
-        for target in ["#12", "o/r#12", "https://github.com/o/r/issues/12"] {
+        for target in [
+            "#12",
+            "GH-12",
+            "gh-12",
+            "o/r#12",
+            "https://github.com/o/r/issues/12",
+        ] {
             for p in [".", ";", "!", "?", ":", "。"] {
                 let text = format!("{w} {target}{p}");
                 assert_eq!(quote(&text), format!("`{w} {target}`{p}"), "{text}");
@@ -955,6 +973,8 @@ fn every_closing_word_and_mention_is_wrapped() {
         "fix the bug",
         "`fixes #3`",
         "closes 3",
+        "fix GH-",
+        "見 GH-3",
     ] {
         assert_eq!(quote(same), same);
     }

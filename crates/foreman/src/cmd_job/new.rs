@@ -10,7 +10,7 @@
 //! 開工作與開始是同一次寫入，開始那步出錯就整件不開。
 //! `--after`、`--not-before` 是開始前要等的：按過開始後（含 `--now`），要等的都做完、時間也到了，
 //! 巡查才讓它真的開始。`+2h` 這種從現在算，印的「2 小時後」用同一個現在，所以一定印得跟寫的一樣。
-//! 對應的 GitHub 工作單只從 `--issue` 進來；標題、目標、說明提到單號卻沒講要不要關，先不開（`which_issue`）。
+//! 對應的 GitHub 工作單只從 `--issue` 進來；標題、目標、說明提到單號卻沒講要不要關，先不開；標題寫成會關別張單的樣子也不開（`which_issue`）。
 
 use super::args::{IssueSaid, NewCmd, NotBefore};
 use super::{Ctx, open_reader, report, text};
@@ -89,11 +89,10 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         },
     };
     let texts = [
-        title.as_str(),
         purpose.as_ref().map_or("", Words::as_str),
         about.as_ref().map_or("", Words::as_str),
     ];
-    let issue = match which_issue(ctx, &frozen.table, &project, issue, &texts) {
+    let issue = match which_issue(ctx, &frozen.table, &project, issue, &title, &texts) {
         Ok(n) => n,
         Err(code) => return code,
     };
@@ -166,17 +165,16 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
 
 /// 合併後要關哪張工作單。給了 `--issue`：這件要會開 PR、網址要是這個專案的，不然印原因、回 2。
 /// 兩個選項都沒給、這件會開 PR、文字裡卻提到單號：先不開，印該加哪個選項、回 2。只印提醒會被略過，單就一直開著。
+/// 標題寫了會關別張單的字（`Fix #12`）：不管給了哪個選項都不開，GitHub 看的是提交訊息，選項擋不住它。
 /// 不連 GitHub：號碼其實是 PR、單已經關了，等開 PR 那格查到再照實寫進內文。只讀，不碰資料檔。
 fn which_issue(
     ctx: &Ctx,
     table: &Table,
     project: &str,
     said: IssueSaid,
+    title: &str,
     texts: &[&str],
 ) -> Result<Option<i64>, u8> {
-    if said == IssueSaid::No {
-        return Ok(None);
-    }
     let registered = match open_reader(&ctx.db) {
         Ok(None) => None,
         Ok(Some(r)) => r.project(project).map_err(|e| report(ctx, &e))?,
@@ -188,9 +186,30 @@ fn which_issue(
         eprintln!("沒有開：{why}");
         Err(2)
     };
+    let mine = match &said {
+        IssueSaid::Close(given) => Some(given.number),
+        _ => None,
+    };
+    if pr && let Some((phrase, number)) = issue::title_closes(title, mine, repo.as_deref()) {
+        let more = match (mine, number) {
+            (Some(n), _) => format!("，跟 --issue 給的 #{n} 不是同一張。"),
+            (None, Some(n)) => {
+                format!("，加 --no-issue 也擋不住。要關它，加 --issue {n}；不要關，")
+            }
+            (None, None) => "，加 --no-issue 也擋不住。".to_string(),
+        };
+        return no(format!(
+            "標題寫了「{phrase}」，合併時 GitHub 會照著關那張單{more}改標題，別把 fix、close、resolve 這類字接在單號前面"
+        ));
+    }
+    if said == IssueSaid::No {
+        return Ok(None);
+    }
     let IssueSaid::Close(given) = said else {
         let mut found: Vec<i64> = Vec::new();
-        for n in (texts.iter()).flat_map(|t| issue::mentioned(t, repo.as_deref())) {
+        for n in (std::iter::once(&title).chain(texts))
+            .flat_map(|t| issue::mentioned(t, repo.as_deref()))
+        {
             if !found.contains(&n) {
                 found.push(n);
             }
