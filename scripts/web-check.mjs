@@ -5510,7 +5510,12 @@ ask = "confirm_start"
 reject_to = "brief"
 `;
 
+// 在假 repo 下 git：固定的假提交者、不讀本機的 git 設定。`run` 由呼叫端給：整關驗收那支起的程式中途要收得掉。
+const fakeGit = (run, cwd, args) => run('git', ['-c', 'user.name=測試', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+
 // 放棄等日子的小修、再拿回來，兩種各一次：剩下它的那件工作還有一件沒處理的放回清單；只剩這一件的（那件工作已經收完）另開一件。
+// 另開要專案登記過（不然不知道 repo 在哪）：收完的那種先在沒登記時拿一次，要寫原因、那件不能不見；登記好再拿一次。
+// 專案名不跟別段共用：登記了會改到別段同名工作的行為。
 async function walkDrop(browser, f, look) {
   const bad = [];
   const run = promisify(execFile);
@@ -5527,6 +5532,15 @@ async function walkDrop(browser, f, look) {
     await writeFile(join(dir, 'prompts', 'brief.md'), `寫要改什麼。\nfake: form ${JSON.stringify({ texts: [{ kind: 'direction', body: '把字改對。' }], summary: { want: '字寫對', outcome: '看得到對的字', not_doing: '不動別的字', how: ['改那一行'] } })}\n`);
     await cli('table', 'publish', join(dir, 'small.toml'), '--why', '走一遍要用');
     await writeFile(join(dir, 'table.toml'), WRAP_TABLE);
+    const project = 'drop-shop';
+    const register = async () => {
+      const repo = join(dir, 'repo');
+      await mkdir(repo);
+      const git = (...args) => fakeGit(run, repo, args);
+      await git('init', '-q', '-b', 'main');
+      await git('commit', '-q', '--allow-empty', '-m', '第一顆');
+      await cli('project', 'set', project, '--path', repo, '--branch', 'main');
+    };
     for (const [n, whats, want] of [
       ['還沒收完', ['按鈕太擠', '圖示要不要換'], '完成：放回「收尾」了'],
       ['收完了', ['欄名寫錯'], '完成：另開了一件「欄名寫錯」，寫好要改什麼會停下等你'],
@@ -5535,11 +5549,11 @@ async function walkDrop(browser, f, look) {
       const left = whats.map((what) => ({ what, why: '看不清楚', kind: 'you', kind_why: '要你選', advice: '改掉' }));
       await writeFile(join(dir, 'prompts', 'handoff.md'), `交剩下的事。\nfake: form ${JSON.stringify({ leftovers: left })}\n`);
       const no = (s) => Number(/工作 (\d+)/.exec(s)?.[1]);
-      const source = no(await cli('job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', `大改版${n}`, '--now'));
+      const source = no(await cli('job', 'new', join(dir, 'table.toml'), '--project', project, '--title', `大改版${n}`, '--now'));
       const row = `#wrap [data-block] li:has-text("${whats[0]}")`;
       if (!(await appear(page, row, 30_000))) { tell('等不到剩下的事'); continue; }
       const item = (await home()).wrap_up.blocks.flatMap((b) => b.items).find((x) => x.what === whats[0] && x.from.id === source).id;
-      const fix = no(await cli('job', 'new', 'small-fix', '--project', 'shop', '--title', whats[0], '--not-before', '+2d', '--now'));
+      const fix = no(await cli('job', 'new', 'small-fix', '--project', project, '--title', whats[0], '--not-before', '+2d', '--now'));
       await cli('job', 'settle', String(item), '--job', String(fix), '--said', '等兩天再改');
       const fold = '[data-fold="wrap-idle"]';
       const unfold = async () => {
@@ -5562,6 +5576,16 @@ async function walkDrop(browser, f, look) {
       if (!(await page.textContent(`${fold} [data-item="${item}"]`)).includes('不想做了')) tell('「最近劃掉的」沒寫放棄的原因');
       await unfold();
       await look(`drop-${source}-1-gone`, page);
+      if (whats.length === 1) {
+        await page.click(b81);
+        const why = `${fold} [data-item="${item}"]:has-text("專案 ${project} 還沒登記，開不了小修")`;
+        if (!(await appear(page, why, 10_000))) { tell(`專案沒登記時拿回來沒寫原因：${await page.textContent(`${fold} [data-item="${item}"]`).catch(() => '那件不見了')}`); continue; }
+        if (!(await page.$(b81))) { tell('專案沒登記時拿回來沒成功，那件卻不在「最近劃掉的」了'); continue; }
+        await look(`drop-${source}-2-refused`, page);
+        await register();
+        await gap(page);
+        await unfold();
+      }
       await page.click(b81);
       if (!(await appear(page, '#wrap .took .res[data-result="ok"]', 10_000))) { tell(`拿回來沒成功：${await page.textContent(`${fold} [data-item="${item}"]`).catch(() => '那件不見了')}`); continue; }
       const got = await page.textContent('#wrap .took');
@@ -5571,7 +5595,7 @@ async function walkDrop(browser, f, look) {
       // 另開的那件寫好要改什麼要真的停在〔開始〕，不是停在失敗。
       const wrote = `#wrap [data-block] [data-item="${item}"] .wt span:has-text("AI 寫好要改什麼了")`;
       if (whats.length === 1 && !(await appear(page, wrote, 30_000))) tell(`另開的那件沒停在〔開始〕：${await page.textContent(`#wrap [data-block] [data-item="${item}"]`)}`);
-      await look(`drop-${source}-2-back`, page);
+      await look(`drop-${source}-3-back`, page);
     }
     bad.push(...consoleErrors.map((e) => `放棄再拿回來：主控台錯誤：${e}`));
   } catch (e) {
@@ -5928,7 +5952,7 @@ async function walkStageFour(browser, exe, out) {
     return got;
   };
   const db = join(dir, 'foreman.db');
-  const git = (cwd, args) => run('git', ['-c', 'user.name=測試', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  const git = (cwd, args) => fakeGit(run, cwd, args);
   // 推上 GitHub 前查金鑰的工具：這段演的是流程，給一支假的（讀完輸入、說乾淨）；真的那支由 tests/outbound_real_gitleaks.rs 守。
   const gitleaks = join(dir, 'gitleaks');
   await writeFile(gitleaks, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
