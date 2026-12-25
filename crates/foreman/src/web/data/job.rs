@@ -437,8 +437,8 @@ fn readable(
 /// 沒有關卡被條件跳過（問句問的是它後面第一個關卡；那關跳過了，就沒問你就往下走了）。
 /// 跳過和交件寫在同一次寫入、時間一樣，所以比歷史第幾筆。都不是就給空的，畫面寫「沒寫原因」。
 fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Option<&'a str> {
-    // 超出小修範圍是程式算出來停的，AI 最後那句問的是別的事；為什麼停在面板的 `scope`。
-    if need.kind() == YouKind::Scope {
+    // 超出小修範圍、推上去前看一眼是程式算出來停的，AI 最後那句問的是別的事；為什麼停在面板的 `scope`、`ci_files`。
+    if matches!(need.kind(), YouKind::Scope | YouKind::CiFiles) {
         return None;
     }
     let row = side.lines.iter().find(|l| l.name == "asks")?;

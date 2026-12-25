@@ -7,8 +7,11 @@
 //! 例外是同一個檔主分支也改了別段、併進來：合起來那版的內容編號變了，會再問一次，卡上那個檔標 `main_too`。
 
 use super::CI_DIR;
+use crate::cmd_job::text::plain;
+use crate::store::said::TextRow;
 use crate::workspace::git::Git;
 use crate::workspace::{REF_BASE, REF_MERGING, changed_paths, lossy, read_ref};
+use foreman_core::said::CI_FILES;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
@@ -315,4 +318,32 @@ pub fn say_unseen(files: &[String], asks: bool, job: crate::store::JobId) -> Str
     format!(
         "{head}不要這些改動：按〔送回去修〕，寫「拿掉 {CI_DIR} 的改動」。要留著：這件是照舊流程做的，沒有給你看的卡，要在終端機換到新版：foreman job switch {job} --seen <版本號> --to <新版> --back-to collect --why \"看 {CI_DIR} 的改動\"（版本號看 foreman job show {job}）。"
     )
+}
+
+/// 存著的那份給卡片的內容與它的指紋（`texts` 裡 `ci_files` 那一列）；沒有、讀不懂是 `None`。
+pub fn stored(texts: &[TextRow]) -> Option<(&TextRow, CiNote)> {
+    let row = texts.iter().find(|t| t.kind == CI_FILES)?;
+    Some((row, serde_json::from_str(&row.body).ok()?))
+}
+
+/// `foreman job show` 停在推上去前看一眼時印的幾行。
+pub fn lines(texts: &[TextRow]) -> Vec<String> {
+    let mut out = vec![format!(
+        "為什麼停：改到 {CI_DIR}（決定 GitHub 自動跑什麼的設定），還沒推，等你看過"
+    )];
+    for f in stored(texts).map(|(_, n)| n.files).unwrap_or_default() {
+        let what = match f.what.as_str() {
+            "added" => "新加",
+            "deleted" => "刪掉",
+            _ => "改了",
+        };
+        out.push(format!(
+            "{what} {}（加 {} 行、刪 {} 行）",
+            plain(&f.path),
+            f.add,
+            f.del
+        ));
+    }
+    out.push("要它往下走：到新首頁這件的面板看過改動，按〔看過了，推上去〕（指令核准不收）".into());
+    out
 }

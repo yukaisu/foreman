@@ -277,6 +277,7 @@ fn each_situation_lands_where_it_should() {
         ("over_size", "this_week", "needs_you", "scope", "-"),
         ("outside", "this_week", "needs_you", "scope", "-"),
         ("outside_paused", "paused", "-", "-", "-"),
+        ("ci_files", "this_week", "needs_you", "ci_files", "-"),
     ];
     // 停在先看那關的改版工作只出改版報告，不列進總表。
     let up = &w.ids["upgrade"];

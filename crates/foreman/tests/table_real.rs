@@ -110,8 +110,7 @@ fn both_real_tables_wait_long_enough_for_the_checks() {
 /// 審程式不過先自己退回去修五次，第 6 次才停下等你：停早了，使用者多半只是叫它再修。改回 3 這支會紅。
 #[test]
 fn both_real_tables_stop_at_the_sixth_failed_review() {
-    let code_change =
-        "--given touches_ui=false --given risk=low --set changed_lines=30 --set guarded=";
+    let code_change = "--given touches_ui=false --given risk=low --set changed_lines=30 --set guarded= --set ci_files=";
     let small = "--set scope_note= --set changed_lines=30 --set outside=false --set needs_mockup=false --set ui_changed=false";
     for (path, facts) in [("tables/code-change.toml", code_change), (SMALL, small)] {
         for (fails, stops) in [(5, false), (6, true)] {
@@ -183,6 +182,7 @@ fn every_gate_says_what_it_asks() {
             ("confirm-ok", Some("confirm_direction")),
             ("approve-mockup", Some("mockup")),
             ("approve-plan", Some("approve_plan")),
+            ("ci-ok", Some("ci_files")),
             ("approve-merge", Some("merge")),
             ("wrap-up", Some("wrap_up")),
         ]
@@ -528,7 +528,7 @@ fn both_tables_give_what_going_all_the_way_looks_at() {
     let Body::Program { sets, .. } = &t.steps[at(&t, "collect")].body else {
         panic!("收回改動不是程式格子");
     };
-    assert_eq!(sets, &["changed_lines", "guarded"]);
+    assert_eq!(sets, &["changed_lines", "guarded", "ci_files"]);
 }
 
 /// 使用者在〔對話〕說的話不給審查的格子（`Step::reviews`）：每份有合併的表，審程式那格認得出是審查，
@@ -608,6 +608,7 @@ fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
         let set: BTreeMap<String, Value> = [
             ("changed_lines", Value::Int(3)),
             ("guarded", Value::Str(String::new())),
+            ("ci_files", Value::Str(String::new())),
             ("outside", Value::Bool(false)),
             ("scope_note", Value::Str(String::new())),
             ("ui_changed", Value::Bool(false)),

@@ -5,7 +5,7 @@ use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_run::runs_dir;
 use crate::cmd_table::say;
 use crate::engine::program::github::{merges_next, needs_merge_press};
-use crate::engine::program::workspace::collect::SCOPE_NOTE;
+use crate::engine::program::workspace::{ci, collect::SCOPE_NOTE};
 use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
 use crate::store::read::Reader;
@@ -16,7 +16,9 @@ use foreman_core::decide::{Note, Status, Why};
 use foreman_core::needs_you::ask_at;
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
-use foreman_core::table::{FactSource, OUTSIDE, OVER_SIZE, RUN_CHECKS, Table, Value as Fact};
+use foreman_core::table::{
+    CI_FILES, FactSource, OUTSIDE, OVER_SIZE, RUN_CHECKS, Table, Value as Fact,
+};
 use std::collections::BTreeMap;
 
 pub fn run(ctx: &Ctx, job: i64) -> u8 {
@@ -176,8 +178,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .job
             .facts
             .iter()
-            // 為什麼停、程式在哪有好幾行，停在那兩關時另外印。
-            .filter(|(k, _)| given_here(k) == given && k.as_str() != SCOPE_NOTE)
+            // 為什麼停、程式在哪有好幾行，停在那兩關時另外印；`.github/` 改動的指紋人看不懂，停在那關時印檔名。
+            .filter(|(k, _)| {
+                given_here(k) == given && ![SCOPE_NOTE, CI_FILES].contains(&k.as_str())
+            })
             .map(|(k, v)| format!("{k} = {}", text::value(v)))
             .collect();
         list.join("、")
@@ -207,6 +211,22 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             note.replacen('\n', "\n程式在：", 1)
                 .replace("\ngit ", "\n抓回你的 repo：git ")
         ));
+    }
+    if let (
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        },
+        Some(table),
+    ) = (&row.job.status, table)
+        && ask_at(table, *step) == Some(CI_FILES)
+    {
+        let texts = match reader.texts_shown(&[job]) {
+            Ok(mut t) => t.remove(&job).unwrap_or_default(),
+            Err(e) => return report(ctx, &e),
+        };
+        ci::lines(&texts).iter().for_each(|l| say(l));
     }
     if let Some(line) = text::criteria_line(&row.job.criteria) {
         say(&format!(
