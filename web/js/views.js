@@ -64,7 +64,7 @@ function kv(k, v, empty = null) {
   if (val === null || val === undefined || val === '') return null;
   return h('div', { class: 'kv' }, h('span', { class: 'k' }, k), h('div', { class: 'v' }, val));
 }
-// 長文（回報、錯誤原文、不是 .md 的檔）：照原文換行，不排版。計畫、審查全文與 .md 檔排版，見 md.js。
+// 長文（回報、錯誤原文、不是 .md 的檔）：照原文換行，不排版。AI 的回覆、計畫、審查全文與 .md 檔排版，見 md.js。
 const doc = (text) => h('div', { class: 'doc' }, text);
 const hint = (text) => h('p', { class: 'hint' }, text);
 // 按鈕下面那幾句：要照著做的話，用正常字色。
@@ -352,7 +352,7 @@ function summaryBody(job, data, ctx) {
         kv('AI 說', job.buttons?.B71 ? S.did : null), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'first_take':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, str(S.take) ? doc(S.take) : null, none), aboutRow(data));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, str(S.take) ? renderMd(S.take) : null, none), aboutRow(data));
       break;
     case 'failed':
       rows.push(...failedRows(job, d, asks, planned, data, ctx));
@@ -1144,16 +1144,20 @@ function actionFoot(job, ctx, entry = null) {
 // ---- 對話 ----
 
 // 你說的那句 AI 還沒讀到（`read` 是 false）時，下面多一行它什麼時候會讀到（照這件的 `ai.chat_mode`），一般字色。
-// 字照原文換行（now.css 的 `.msg .tx`），頭尾的空行拿掉：不然一句短話上下會空一大塊。
+// AI 說的照計畫全文那套排版（md.js）；你打的照原字。兩邊都照原文換行，頭尾的空行拿掉：不然一句短話上下會空一大塊。
 function chatBody(chat, ctx, job) {
   const list = objects(chat);
   if (!list.length) return hint('還沒講過話。');
   const unread = unreadText(job);
+  const said = (m) => {
+    const text = String(m.text ?? '').replace(/^\s*\n/, '').trimEnd();
+    return m.who === 'you' ? h('div', { class: 'tx' }, text) : renderMd(text);
+  };
   return list.map((m) => h('div', { class: `msg${m.who === 'you' ? ' me' : ''}` },
     icon(m.who === 'you' ? 'me' : 'chat', m.who === 'you' ? 'plain' : 'run'),
     h('div', {},
       h('div', { class: 'l1' }, h('span', { class: 'hd' }, m.who === 'you' ? '你' : '這件的 AI'), h('span', { class: 'right' }, h('span', { class: 'n' }, clock(m.at, ctx.tz)))),
-      h('div', { class: 'tx' }, String(m.text ?? '').replace(/^\s*\n/, '').trimEnd()),
+      said(m),
       m.who === 'you' && m.settled ? h('div', { class: 'tx' }, '你說這句不用了，不會再交給 AI') : m.who === 'you' && m.read === false && unread ? h('div', { class: 'tx' }, unread) : null)));
 }
 

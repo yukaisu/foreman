@@ -2379,17 +2379,23 @@ async function checkFixes(browser, srvUrl, doc) {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });
-  // 〔對話〕的字照原文換行（寬 1000、390）：AI 的分段、條列不擠成一段；頭尾的空行拿掉，短句不會上下空一塊。
-  // 416 的面板多塞兩句再畫，不改假資料。innerText 照畫出來的樣子給字，換行被併掉會讀成一行。
+  // 〔對話〕的分段（寬 1000、390）：AI 的分段、條列不擠成一段；你打的照原字；頭尾的空行拿掉，短句不會上下空一塊。
+  // 416 的面板多塞三句再畫，不改假資料。innerText 照畫出來的樣子給字，換行被併掉會讀成一行。
   await add(at('normal'), '對話照原本換行', async (page) => {
     const bad = [];
-    const LONG = `兩個做法，我建議第一個。\n\n- 每小時抓一次庫存\n  縮排的補充也留著\n- 點下去再查：https://example.com/${'abcdefghij'.repeat(30)}\n\n要照第一個做嗎？`;
+    const url = `https://example.com/${'abcdefghij'.repeat(30)}`;
+    const LONG = `兩個做法，我建議第一個。\n理由寫在下面。\n\n- 每小時抓一次庫存\n  縮排的補充也留著\n- 點下去再查：${url}\n\n要照第一個做嗎？`;
+    const WANT = [['P', '兩個做法，我建議第一個。\n理由寫在下面。'], ['UL', '每小時抓一次庫存'], ['P', '  縮排的補充也留著'], ['UL', `點下去再查：${url}`], ['P', '要照第一個做嗎？']];
+    const MINE = '先**不要**動\n- 這行照原字';
     await page.route('**/api/panel?*', async (r) => {
       const res = await r.fetch();
       const body = await res.json();
       const chat = (body.panel ?? body).chat;
       const at = chat?.[0]?.at;
-      chat?.push({ who: 'ai', at, text: `\n\n${LONG}\n\n`, read: true, settled: false }, { who: 'you', at, text: '\n好\n\n\n', read: true, settled: false });
+      const say = (who, text) => chat?.push({ who, at, text, read: true, settled: false });
+      say('ai', `\n\n${LONG}\n\n`);
+      say('ai', '\n好\n\n\n');
+      say('you', `\n${MINE}\n\n\n`);
       await r.fulfill({ response: res, json: body });
     });
     for (const width of [1000, 390]) {
@@ -2397,16 +2403,81 @@ async function checkFixes(browser, srvUrl, doc) {
       await page.goto(at('normal'));
       if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, `寬 ${width}：416 的面板沒打開`];
       await page.click('#panel [data-tab="chat"]');
-      const got = await page.$$eval('#panel .pb .msg', (els) => els.slice(-2).map((e) => {
-        const tx = e.querySelector('.tx');
-        return { text: tx.innerText, lines: Math.round(tx.getBoundingClientRect().height / parseFloat(getComputedStyle(tx).lineHeight)) };
+      const got = await page.$$eval('#panel .pb .msg', (els) => els.slice(-3).map((e) => {
+        const body = e.querySelector('.l1').nextElementSibling;
+        return {
+          text: body.innerText, blocks: [...body.children].map((c) => [c.tagName, c.innerText]),
+          lines: Math.round(body.getBoundingClientRect().height / parseFloat(getComputedStyle(body).lineHeight)),
+        };
       }));
-      if (got[0]?.text !== LONG) bad.push(`寬 ${width}：AI 那段畫成 ${JSON.stringify(got[0]?.text)}`);
-      if (got[1]?.text !== '好' || got[1]?.lines !== 1) bad.push(`寬 ${width}：一個字的短句畫成 ${JSON.stringify(got[1])}`);
+      if (JSON.stringify(got[0]?.blocks) !== JSON.stringify(WANT)) bad.push(`寬 ${width}：AI 那段畫成 ${JSON.stringify(got[0]?.blocks)}`);
+      if (got[1]?.text !== '好' || got[1]?.lines !== 1) bad.push(`寬 ${width}：AI 一個字的短句畫成 ${JSON.stringify(got[1])}`);
+      if (got[2]?.text !== MINE) bad.push(`寬 ${width}：你打的話畫成 ${JSON.stringify(got[2]?.text)}`);
       // 面板裡面自己會捲（.pb），字太寬時整頁寬度不變，兩層都要量。
       const wide = await page.$eval('#panel .pb', (e) => e.scrollWidth - e.clientWidth);
       if (wide > 0 || (await measure(page)).hscroll) bad.push(`寬 ${width}：對話有橫向捲動（面板裡多 ${wide}px）`);
       await shot(page, `chat-lines-${width}`);
+    }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
+  // 停下等你看的回覆（寬 1000、390）：卡片與〔對話〕裡 AI 寫的粗體、標題、條列、表格、程式碼照格式排好、不印記號；
+  // 欄很多的表格在自己的框裡捲，面板與整頁都不橫向捲；回覆裡的連結、HTML 照原字，不會變成元素。
+  // 460 的回覆換成下面這份再畫，不改假資料。
+  await add(at('review'), 'AI 的回覆排版', async (page) => {
+    const bad = [];
+    const RAW = ['[說明](https://example.com/a)', '<img src="x" onerror="alert(1)">', '<script>alert(1)</script>'];
+    const COLS = Array.from({ length: 10 }, (_, i) => `第${i + 1}欄`);
+    const row = (cells) => `| ${cells.join(' | ')} |`;
+    const REPLY = [
+      '**先說明一件事**：上一版少了一欄。', '', '## 為什麼先不做', '', `- **結果不變**：中位數 \`0.165\` 秒`, ...RAW.map((r) => `- ${r}`), '',
+      row(COLS), row(COLS.map(() => '---')), row(COLS.map((_, i) => `0.16${i}`)), '', '```', 'python3 -m todo list --all', '```',
+    ].join('\n');
+    await page.route('**/api/panel?*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const panel = body.panel ?? body;
+      panel.summary.take = REPLY;
+      panel.chat[0].text = REPLY;
+      await r.fulfill({ response: res, json: body });
+    });
+    for (const width of [1000, 390]) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto(at('review'));
+      if (!(await waitReady(page)) || !(await openJob(page, 460))) return [...bad, `寬 ${width}：460 的面板沒打開`];
+      for (const [tab, where, sel] of [['sum', '卡片', '#panel .pb .kv .v > .md'], ['chat', '對話', '#panel .pb .msg .md']]) {
+        await page.click(`#panel [data-tab="${tab}"]`);
+        const here = `寬 ${width} ${where}`;
+        if (!(await appear(page, sel, 1000))) {
+          bad.push(`${here}：回覆沒有排版`);
+          continue;
+        }
+        const got = await page.$eval(sel, (md) => {
+          const box = md.querySelector('.mdt');
+          const pb = document.querySelector('#panel .pb');
+          return {
+            has: ['h2', 'p > b', 'ul > li > b', 'li > code', '.mdt table', 'pre > code'].filter((q) => !md.querySelector(q)),
+            text: md.textContent, made: md.querySelectorAll('a, img, script').length,
+            inBox: box ? box.scrollWidth - box.clientWidth : 0, wide: pb.scrollWidth - pb.clientWidth,
+            // 一個數字畫成兩塊＝從中間斷開了。
+            cut: [...md.querySelectorAll('.mdt td')].filter((td) => {
+              const r = document.createRange();
+              r.selectNodeContents(td);
+              return r.getClientRects().length > 1;
+            }).map((td) => td.textContent),
+          };
+        });
+        if (got.has.length) bad.push(`${here}：沒排出 ${got.has.join('、')}`);
+        for (const mark of ['**', '##', '|', '`']) if (got.text.includes(mark)) bad.push(`${here}：還印著記號 ${mark}`);
+        for (const raw of RAW) if (!got.text.includes(raw)) bad.push(`${here}：沒照原字出現「${raw}」`);
+        if (got.made) bad.push(`${here}：回覆裡多出 ${got.made} 個連結、圖片或程式元素`);
+        if (!(got.inBox > 0)) bad.push(`${here}：十欄的表格沒有在自己的框裡捲`);
+        if (got.cut.length) bad.push(`${here}：表格裡的數字從中間斷開：${got.cut.join('、')}`);
+        const m = await measure(page);
+        if (got.wide > 0 || m.hscroll) bad.push(`${here}：有橫向捲動（面板裡多 ${got.wide}px）`);
+        if (m.findings.length) bad.push(`${here}：${m.findings[0].detail}（${m.findings[0].where}）`);
+        await shot(page, `reply-md-${width}-${tab}`);
+      }
     }
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
