@@ -9,7 +9,10 @@
 //! 5. 當掉三次送「停過 3 次」；你自己停下再開不送，再開之後馬上當掉的照算；狀態檔寫不進去就不送、頁頂提醒，好了自己接著送。
 //! 6. 直接叫 `notify::start`（不起執行檔）：配一個不再走的巡查，送一則「卡住了」；狀態檔寫不進去的提醒，寫得進去就收掉；
 //!    沒貼網址時資料檔的變動也有收，不堆著。
-//! 7. `notify down`：真的停著、或最後還是問不到系統才送；同一次停下只說一次。
+//! 7. `notify down`：真的停著、或最後還是問不到系統才送；同一次停下只說一次；收訊網址貼錯不印內容。
+//! 8. AI 停著（`bin` 放一支讀不出版本的假 `claude`）送一則，重開不再說。
+//! 9. 結束碼不是 0（寫資料檔的那一支停了）不算你自己停；讀資料檔失敗一次不重說；頁頂提醒的兩種原因分開記；
+//!    換上的新檔照樣收緊權限；`curl` 不讀使用者的 `.curlrc`。
 //!
 //! 保護不到：合併、間隔、放棄的每一種組合（tests/notify.rs 用給定的時間驗）；真的 systemd 叫起 `notify down`
 //! （tests/service_install.rs）；Google Chat 那頭的樣子。
@@ -132,6 +135,7 @@ impl Site {
             .env("HOME", &self.dir)
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
+            .env("CURL_HOME", &self.dir)
             .env("PATH", self.path())
             .env("FOREMAN_TEST_NOTIFY_SPEED", speed.to_string())
             .stdout(out.try_clone().unwrap())
@@ -705,6 +709,78 @@ fn the_two_troubles_are_remembered_apart() {
     until("回到回 500", || says("回 500"), why);
     assert_eq!(s.chat.got().len(), 4, "{:#?}", s.chat.got());
     running.finish(exit::OK);
+}
+
+#[test]
+fn only_a_clean_exit_counts_as_your_own_stop() {
+    for (code, own) in [(exit::TRY_AGAIN, false), (exit::OK, true)] {
+        let s = Site::new(&format!("code-{code}"));
+        let writer = s.writer();
+        s.paste(&s.chat.url("A", TOKEN));
+        let (running, _) = started_fast(&s, &writer);
+        s.chat.wait(1, "接好了");
+        running.finish(code);
+        let text = std::fs::read_to_string(s.beside("-notify.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(!saved["stopped"].is_null(), own, "{code} {text}");
+    }
+}
+
+#[test]
+fn a_swapped_in_file_is_tightened_too() {
+    let s = Site::new("swap");
+    let writer = s.writer();
+    let url = s.chat.url("A", TOKEN);
+    s.paste(&url);
+    let mut times = Times::normal();
+    // 兩秒醒一次：換檔要在同一次醒來的間隔裡做完，兩次看到的才是「都放寬著」的兩個檔。
+    times.wake = 2_000;
+    let (running, _) = notify::start(notify::Setup {
+        db: s.db.clone(),
+        gate: Gate::new(true),
+        page: None,
+        changes: writer.handle().subscribe().unwrap(),
+        put: Box::new(|_| Ok(())),
+        clock: foreman::cmd_job::now,
+        times,
+    });
+    s.chat.wait(1, "接好了");
+    let file = s.beside("-chat-webhook");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let open_up = |p: &Path| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    open_up(&file);
+    until("收緊", || mode(&file) == 0o600, String::new);
+    let fresh = s.dir.join("fresh");
+    std::fs::write(&fresh, &url).unwrap();
+    open_up(&fresh);
+    std::fs::rename(&fresh, &file).unwrap();
+    assert_eq!(mode(&file), 0o644);
+    until("換上的也收緊", || mode(&file) == 0o600, String::new);
+    running.unwrap().finish(exit::OK);
+}
+
+#[test]
+fn curl_does_not_read_your_curlrc() {
+    let s = Site::new("curlrc");
+    let trace = s.dir.join("curl-trace");
+    let rc = format!("trace-ascii = \"{}\"\n", trace.display());
+    std::fs::write(s.dir.join(".curlrc"), rc).unwrap();
+    s.paste(&s.chat.url("A", TOKEN));
+    let fm = s.run(300);
+    s.chat.wait(1, "接好了");
+    fm.stop();
+    assert!(!trace.exists(), "讀了 .curlrc，送的內容與網址被抄一份");
+}
+
+#[test]
+fn down_does_not_print_a_bad_webhook() {
+    let s = Site::new("down-bad");
+    s.paste(&format!("https://example.com/{TOKEN}"));
+    // 印出來的字有沒有記號字，`notify_down` 自己查。
+    let (code, said, _) = notify_down(&s, "failed");
+    assert_eq!(code, exit::BAD_INPUT, "{said}");
 }
 
 /// 叫一次 `foreman notify down`，前面放一支問到的狀態是 `state` 的假 `systemctl`（空字串是一直連不上系統）。

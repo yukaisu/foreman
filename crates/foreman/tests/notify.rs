@@ -5,13 +5,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::notify::chat::{Load, Sent, Webhook, load, send};
-use foreman::notify::{Notifier, Saved, Times, Wait};
-use foreman::store::{JobId, Millis};
-use std::collections::BTreeSet;
+use foreman::notify::{Notifier, Saved, Times, Wait, waits};
+use foreman::store::read::Reader;
+use foreman::store::writer::Writer;
+use foreman::store::{JobId, MarkAct, Millis};
+use foreman::worker::gate::{Blocked, Gate, Why};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
 
+mod engine_common;
 mod store_common;
 
 const MIN: Millis = 60_000;
@@ -377,6 +381,64 @@ fn stuck_is_told_once_and_not_for_a_single_glance() {
     }
 }
 
+#[test]
+fn a_delivered_stop_is_not_said_again() {
+    let mut n = reopen(&ready(), T0);
+    let got = told(&mut n, T0, 200, &[]);
+    assert_eq!(got.len(), 1, "{got:?}");
+}
+
+#[test]
+fn the_stop_time_follows_the_last_time_it_was_alive() {
+    let mut n = Notifier::open(None, T0, Some(PAGE.to_string()), Times::normal());
+    n.next(T0, ROOM, Some(Vec::new()), None).unwrap();
+    n.done(T0, &Sent::Ok);
+    n.beat(T0 + 30 * MIN);
+    // 沒好好停就重開。
+    let mut n = reopen(&n, T0 + 31 * MIN);
+    let got = told(&mut n, T0 + 31 * MIN, 10, &[]);
+    assert!(
+        got[0].starts_with("foreman 停過，大約 16:30 停、16:31 起來"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_new_job_does_not_wait_behind_one_that_was_given_up() {
+    let mut n = ready();
+    let one = wait(1, T0);
+    let first = all_failed(&mut n, T0 + MIN, 60, std::slice::from_ref(&one));
+    assert_eq!(first.len(), 4);
+    // #1 放棄了還在等；#2 試三次沒送到就處理掉。
+    let t = T0 + 100 * MIN;
+    let two = [one.clone(), wait(2, t - MIN)];
+    assert_eq!(all_failed(&mut n, t, 7, &two), [0, 1, 6]);
+    let gone = all_failed(&mut n, t + 7 * MIN, 1, std::slice::from_ref(&one));
+    assert_eq!(gone, Vec::<Millis>::new());
+    // #3 不必等到 #2 原本的下一次（30 分鐘後）。
+    let u = t + 8 * MIN;
+    let got = all_failed(&mut n, u, 60, &[one, wait(3, u - MIN)]);
+    assert!(got[0] <= 5, "{got:?}");
+}
+
+#[test]
+fn a_snoozed_job_is_not_waiting_for_you_until_its_day() {
+    let dir = store_common::temp_dir("notify-snooze");
+    let db = dir.join("foreman.db");
+    let writer = Writer::open(&db, store_common::clock()).unwrap();
+    let new = engine_common::started(store_common::KID, "x");
+    let job = writer.handle().open_job(new).unwrap();
+    let reader = Reader::open(&db).unwrap();
+    let now = store_common::NOW + MIN;
+    assert_eq!(waits(&reader, now).unwrap().len(), 1);
+    let day = now + 24 * 60 * MIN;
+    let until = Some(day);
+    let snooze = MarkAct::Snooze { job, until, now };
+    writer.handle().mark(snooze).unwrap();
+    assert_eq!(waits(&reader, now + 1).unwrap(), Vec::new());
+    assert_eq!(waits(&reader, day).unwrap().len(), 1);
+}
+
 // ---- AI 停著 ----
 
 /// 每 5 秒醒一次、送的都成功：`halted(過了幾毫秒)` 給 AI 是不是全停著。回（第幾毫秒, 內容）。
@@ -441,6 +503,93 @@ fn ai_halted_is_told_once_until_it_has_been_back_for_a_minute() {
     let again = halting(&mut n, t, 60 * MIN, |at| at > 60_000);
     assert_eq!(again.len(), 1, "{again:?}");
     assert_eq!(again[0].0, 11 * MIN + 5_000, "{again:?}");
+}
+
+#[test]
+fn ai_halted_that_was_not_delivered_is_tried_four_times() {
+    let mut n = ready();
+    let mut tried = Vec::new();
+    for tick in 0..(600 * 12) {
+        let now = T0 + tick * 5_000;
+        n.ai(now, true);
+        if n.next(now, ROOM, Some(Vec::new()), None).is_some() {
+            n.done(now, &failed());
+            tried.push((now - T0) / MIN);
+        }
+    }
+    assert_eq!(tried, [10, 11, 16, 46]);
+}
+
+#[test]
+fn ai_halted_is_said_again_to_a_new_webhook() {
+    let mut n = ready();
+    assert_eq!(halting(&mut n, T0, 30 * MIN, |_| true).len(), 1);
+    let now = T0 + 31 * MIN;
+    n.ai(now, true);
+    let text = n.next(now, "room-b", Some(Vec::new()), None).unwrap();
+    assert!(
+        text.starts_with("foreman 的通知接好了\nAI 停著，從 16:00 起"),
+        "{text}"
+    );
+}
+
+#[test]
+fn ai_halted_before_the_webhook_was_pasted_keeps_its_start() {
+    let mut n = Notifier::open(None, T0 - MIN, Some(PAGE.to_string()), Times::normal());
+    for tick in 0..240 {
+        n.ai(T0 + tick * 5_000, true);
+        n.off();
+    }
+    let now = T0 + 20 * MIN;
+    n.ai(now, true);
+    let text = n.next(now, ROOM, Some(Vec::new()), None).unwrap();
+    assert!(
+        text.starts_with("foreman 的通知接好了\nAI 停著，從 16:00 起"),
+        "{text}"
+    );
+}
+
+#[test]
+fn ai_halted_is_not_said_while_the_patrol_is_stuck() {
+    let mut n = ready();
+    halting(&mut n, T0, 8 * MIN, |_| true);
+    let mut got = Vec::new();
+    for tick in 0..240 {
+        let now = T0 + 9 * MIN + tick * 5_000;
+        if let Some(text) = n.next(now, ROOM, None, Some(T0 + 7 * MIN)) {
+            n.done(now, &Sent::Ok);
+            got.push(text);
+        }
+    }
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(!got[0].contains("AI 停著"), "{got:?}");
+}
+
+#[test]
+fn only_reasons_that_stop_every_ai_count_as_halted() {
+    let gate = Gate::new(true);
+    assert_eq!(gate.ai_halted(), None, "巡查還沒交過第一輪");
+    gate.publish(BTreeMap::new());
+    assert_eq!(gate.ai_halted(), Some(false));
+    for (why, want) in [
+        (Why::NoAgeGate, true),
+        (Why::ClaudeUnverified, true),
+        (Why::BadGuard, true),
+        (Why::Quota, false),
+        (Why::QuotaUnknown, false),
+        (Why::QuotaNear, false),
+        (Why::EditorOpen, false),
+        (Why::Busy, false),
+        (Why::Queued, false),
+    ] {
+        let blocked = Blocked {
+            why,
+            until: None,
+            raw: String::new(),
+        };
+        gate.publish([(1, blocked)].into());
+        assert_eq!(gate.ai_halted(), Some(want), "{why:?}");
+    }
 }
 
 // ---- 送一則 ----
