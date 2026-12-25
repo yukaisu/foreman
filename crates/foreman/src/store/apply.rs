@@ -47,6 +47,9 @@
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 //! - 合併那關的核准一定要帶你看到的是 PR 哪一版（`unseen_merge`）：只有網頁〔合併〕帶，指令核准回 `MergeOnWeb`、
 //!   什麼都不寫。檢查在 `apply_in`、跟寫入同一筆交易，指令自己寫或交給控制程式寫都經過；拿掉 `tests/merge_on_web.rs` 會紅。
+//! - 按了就會合進去的核准與重試，你說過、還沒有 AI 照做的話要先看過（`words_left`）：帶你看到的最後一句是哪一句，
+//!   那句與更早的收成不用了，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
+//!   照勾過關（`grant.rs`）不經過這裡，它自己看 `unsent`。拿掉 `tests/store_words.rs` 會紅。
 
 #[path = "grant.rs"]
 pub(super) mod grant;
@@ -62,6 +65,7 @@ use super::{
     QuestionWrite, RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
     UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
+use crate::engine::program::github::merges_next;
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
@@ -159,6 +163,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
         Err(StoreError::StartOnWeb { job: act.job })
+    } else if let Some(e) = words_left(tx, now, &row, act)? {
+        // 按了就會合進去，你說過的話卻還有沒有 AI 照做、你也沒看過的。拿掉 tests/store_words.rs 會紅。
+        Err(e)
     } else {
         match act.event {
             // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
@@ -337,6 +344,62 @@ fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, Store
         return Ok(false);
     }
     stopped_at(tx, row, run, GateKind::ConfirmStart)
+}
+
+/// 這一下會合進去（`merges_next`）時：先把你看過的那幾句（`act.words_seen` 與更早的）收成「不用了」，再看還有沒有剩，
+/// 有剩就回要回的錯。收掉與查放同一支：分開的話，之後多一個入口會只收掉、沒有查。
+/// 編號不是這件裡你說的一句就當成沒帶：隨便給一個大的編號，不能把你沒看過的也收掉。
+/// 回錯時整筆交易丟掉，收掉的也不算。
+fn words_left(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    act: &Act,
+) -> Result<Option<StoreError>, StoreError> {
+    if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
+        return Ok(None);
+    }
+    if let Some(seen) = act.words_seen {
+        tx.execute(
+            "UPDATE chat SET settled_at = ?1 WHERE job_id = ?2 AND who = 'you' AND id <= ?3 \
+             AND delivered_at IS NULL AND settled_at IS NULL \
+             AND EXISTS (SELECT 1 FROM chat WHERE id = ?3 AND job_id = ?2 AND who = 'you')",
+            params![now, act.job, seen],
+        )?;
+    }
+    let count = super::chat::unsent(tx, act.job)?.len();
+    if count == 0 {
+        return Ok(None);
+    }
+    Ok(Some(match act.actor {
+        // 畫面重抓，看得到新的那句。
+        Actor::Web { seen } => StoreError::Stale {
+            job: act.job,
+            current: row.version,
+            seen,
+        },
+        _ => StoreError::WordsWaiting {
+            job: act.job,
+            count,
+        },
+    }))
+}
+
+/// 這件現在按核准或重試會不會直接合進去（`merges_next`）。狀態或表讀不回來回 `false`（理由見 `unseen_merge`）。
+fn merging(tx: &Transaction, row: &Loaded) -> Result<bool, StoreError> {
+    let (table, job) = match thaw(tx, row) {
+        Ok(both) => both,
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+        Err(_) => return Ok(false),
+    };
+    let pr = pr_state(tx, row.id)?;
+    Ok(merges_next(&job.status, &table, pr.as_deref()))
+}
+
+/// 這件的 PR 現在怎樣（`prs.state`）；沒有 PR 是 `None`。
+fn pr_state(tx: &Transaction, job: JobId) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT state FROM prs WHERE job_id = ?1";
+    Ok(tx.query_row(sql, [job], |r| r.get(0)).optional()?)
 }
 
 /// 停在 `kind` 那種關卡、而且就是第 `run` 次執行。狀態或表讀不回來回 `false`（理由見 `unseen_merge`）。
@@ -3317,7 +3380,8 @@ pub(super) fn write_you(
     Ok(conn.last_insert_rowid())
 }
 
-/// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
+/// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）。讀到只填還沒送到、是這件工作你說的那幾句
+/// （填過的、你說不用了的不動：先到的算數）；
 /// AI 說的同一段只寫一次；在做什麼只寫還沒結束、跟上次不同的那一列。都不碰 `jobs`。
 pub(super) fn write_run(
     conn: &Connection,
@@ -3328,7 +3392,7 @@ pub(super) fn write_run(
     for h in &c.heard {
         conn.execute(
             "UPDATE chat SET run = ?1, delivered_at = ?2 \
-             WHERE id = ?3 AND job_id = ?4 AND who = 'you' AND delivered_at IS NULL",
+             WHERE id = ?3 AND job_id = ?4 AND who = 'you' AND delivered_at IS NULL AND settled_at IS NULL",
             params![run, h.at, h.id, job],
         )?;
     }
