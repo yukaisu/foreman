@@ -256,14 +256,14 @@ fn push_mockup_talk(text: &mut String, talk: &[String], drawn: bool, order: &Ord
     for said in talk {
         text.push_str(&format!("- {said}\n"));
     }
-    if order.brief.as_ref().is_some_and(|b| b.no_changes) {
+    let gives = |kind: &str| order.gives.iter().any(|g| g == kind);
+    if gives(HANDOFF) && order.brief.as_ref().is_some_and(|b| b.no_changes) {
         text.push_str(
             "這些話優先於你先前的看法；互相衝突時照比較晚說的那句。結論照這些話寫；\
              說了要做、這次沒做到的，每一句列成一件剩下的事；不是要求做事的不用列。\n",
         );
         return;
     }
-    let gives = |kind: &str| order.gives.iter().any(|g| g == kind);
     let reads = |kind: &str| {
         let mut texts = order.reads.iter().flat_map(|r| &r.texts);
         texts.any(|t| t.kind == kind)

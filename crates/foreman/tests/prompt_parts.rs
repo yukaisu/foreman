@@ -836,6 +836,14 @@ fn an_order_without_changes_never_talks_about_files_or_merging() {
     }
     let old = told("handoff", serde_json::json!({"title": "t"}));
     has(&old, &["這件已經合併"]);
+    // 他中途說過的話：寫結論那格照它寫、沒做到的列成剩事；別種格子照各自的說法（自己寫的表可能加一格審查）。
+    let talked = || brief(serde_json::json!({"mockup_talk": ["加一欄"]}));
+    let rule = "使用者中途說過的話（舊的在前）：\n- 加一欄\n這些話優先於你先前的看法；互相衝突時照比較晚說的那句。\
+                結論照這些話寫；說了要做、這次沒做到的，每一句列成一件剩下的事；不是要求做事的不用列。\n";
+    has(&told("handoff", talked()), &[rule]);
+    let judges = told("review", talked());
+    has(&judges, &["- 加一欄\n", "那條填看不出來（cant_tell）"]);
+    assert!(!judges.contains("結論照這些話寫"), "{judges}");
     // 剩下的事：到了日子會被開成改程式的小修，所以不教它用 later；改程式的表照舊四種。
     let left = told("leftovers", brief(serde_json::json!({})));
     has(
