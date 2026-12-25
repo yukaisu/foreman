@@ -280,7 +280,8 @@ impl Cmd {
 
     /// 跑，結束碼不是 0 也回 `Ok`（呼叫的一方自己看）。起不來回錯。連外的失敗照檔頭重試。
     pub fn output(self) -> Result<Out, String> {
-        // 會列內容或數行數的比對只准走 `Git::content`。沒擋 `log -p`、`format-patch`（沒有人用；`log` 有好幾處讀提交說明）。
+        // 會列內容或數行數的比對只准走 `Git::content`。這道只防照平常寫法多寫一處：只認 `diff`、`show`、`diff-tree`，
+        // 前面帶 `-c`、`-C` 或 `--raw` 配 `-p` 的不認（沒有人這樣寫）。也沒擋 `log -p`、`format-patch`（`log` 有好幾處讀提交說明）。
         // `diff --quiet` 也一起擋：現在 `Git::local` 沒有人這樣用，要用時再放行。
         if self.kind == Kind::Local && !self.content {
             let texts: Vec<&str> = self.args.iter().filter_map(|a| a.to_str()).collect();
