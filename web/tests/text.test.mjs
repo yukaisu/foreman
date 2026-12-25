@@ -11,7 +11,7 @@ import {
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, testLines, reviewedLine, returnedText, allMet,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
-  criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
+  criteriaHead, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
   deniedAct, deniedWho,
   THROUGH_STOP, agreedLine, throughLine, throughStopText, throughSure,
 } from '../js/text.js';
@@ -549,6 +549,9 @@ test('合併前「審程式」那列：沒審過、改完沒再審、最後沒�
   assert.deepEqual(reviewedLine(card(), r({ last: 'failed' })), ['審過 2 次，最後一次沒過', true]);
   assert.deepEqual(reviewedLine(card({ pr: { others: [{ sha: 'a' }] } }), r()), ['審過 2 次，最後一次過；沒看過上面「沒審過」的那個提交', true]);
   assert.deepEqual(reviewedLine(card({ pr: { others: [{ sha: 'a' }, { sha: 'b' }] } }), r()), ['審過 2 次，最後一次過；沒看過上面「沒審過」的那 2 個提交', true]);
+  // 收進來審過的跟這件自己的改動一樣：不提醒、不算進「那幾個」。
+  assert.deepEqual(reviewedLine(card({ pr: { others: [{ sha: 'a', seen: true }, { sha: 'b', seen: true }] } }), r()), ['審過 2 次，最後一次過；之後 AI 沒有再改', false]);
+  assert.deepEqual(reviewedLine(card({ pr: { others: [{ sha: 'a', seen: true }, { sha: 'b', seen: false }] } }), r()), ['審過 2 次，最後一次過；沒看過上面「沒審過」的那個提交', true]);
   for (const latest of [false, undefined]) assert.deepEqual(reviewedLine(card(), r({ latest })), ['審過 2 次，最後一次過；沒確認 PR 上的就是審過的那一版', true]);
   // 停在合併那格的失敗卡跟合併卡一樣；還在做的可能正在改，不寫「沒有再改」，還沒走到審程式就不寫這列。
   assert.match(reviewedLine({ you: { kind: 'failed', detail: { at_merge: true } } }, r())[0], /之後 AI 沒有再改$/);
@@ -692,11 +695,20 @@ test('被擋下的動作：想做什麼、誰擋的，跟終端機照同一張�
   for (const row of shared) assert.deepEqual([deniedAct(row), deniedWho(row)], [row.act, row.who], JSON.stringify(row));
 });
 
+test('別人推的提交分審過沒：只有寫明真的才算審過，沒寫、寫壞的都當沒審過', () => {
+  const job = { pr: { others: [{ sha: 'a', seen: true }, { sha: 'b', seen: false }, { sha: 'c' }, { sha: 'd', seen: 'true' }, { sha: 'e', seen: 1 }, null] } };
+  assert.deepEqual(othersOf(job, true).map((c) => c.sha), ['a']);
+  assert.deepEqual(unseenOf(job).map((c) => c.sha), ['b', 'c', 'd', 'e']);
+  for (const none of [null, {}, { pr: null }, { pr: {} }]) assert.deepEqual([othersOf(none, true), unseenOf(none)], [[], []]);
+  assert.equal(seenText(2), 'PR 裡有 2 個提交不是控制程式推的，已經收進來、跟這件一起審過');
+});
+
 test('沒審過那格：幾個、審查寫在哪、按合併還是先勾，各寫對的那句', () => {
   assert.deepEqual(unreviewedText(2, 'card'), [
     'PR 裡有 2 個提交不是控制程式推的，沒審過',
-    '下面寫的審查沒看過這 2 個，要不要合請先點開看。按〔合併〕後會先查裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。',
+    '下面寫的審查沒看過這 2 個，要不要合請先點開看。按〔合併〕後會先查裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過，或這 2 個還要收進來重審，就不會直接合，會寫是為什麼。',
   ]);
+  assert.match(unreviewedText(1, 'card')[1], /有一樣沒過，或這個還要收進來重審，就不會直接合，會寫是為什麼。$/);
   assert.match(unreviewedText(1, 'press')[1], /^程式審查沒看過這個，.*按〔合併〕後會先查/);
   assert.match(unreviewedText(1, 'ahead')[1], /勾了〔檢查過了就自己合〕，合之前會先查/);
 });

@@ -43,16 +43,16 @@ test('沒有人在做的不寫「AI 在做」：拉回本週還沒按開始、�
     '等你按〔開始寫程式〕，在下面總表按', 'AI 沒在跑，在下面總表按〔重新開始〕', '等額度，原因看下面總表']);
 });
 
-test('〔合併〕只有沒夾帶沒審過的提交、不是靠這台電腦檢查過的、也不是停在失敗時直接給；其他都要先打開看', () => {
+test('〔合併〕只有沒夾帶別人推的提交（審過的也算）、不是靠這台電腦檢查過的、也不是停在失敗時直接給；其他都要先打開看', () => {
   const B24 = { can: true };
   const jobs = [
     merge(11, { buttons: { B24 } }), merge(12, { buttons: { B24 }, pr: { number: 1, others: [{ sha: 'a' }] } }), merge(13),
     merge(14, { state: 'failed', you: { kind: 'failed' }, buttons: { B24 } }), merge(15, { you: { kind: 'confirm_start' } }), at(16, { place: 'dropped', state: null }),
-    merge(17, { buttons: { B24 }, pr: { number: 1, others: [], local_only: true } }),
+    merge(17, { buttons: { B24 }, pr: { number: 1, others: [], local_only: true } }), merge(18, { buttons: { B24 }, pr: { number: 1, others: [{ sha: 'a', seen: true }] } }),
   ];
   const items = [...jobs.map((j) => became(j.id)), became(11), left()];
   const w = wrapOf(snap(jobs, [block(5, items)]));
-  assert.deepEqual(w.blocks[0].items.map((x) => buttonsOf(x).map((b) => `${b[0]} ${b[1]}`)), [['B10 看摘要', 'B24 合併'], ['B10 看摘要再合併'], ['B10 看摘要再合併'], ['B10 看摘要'], ['B10 看要改什麼再開始'], [], ['B10 看摘要再合併'], [], []]);
+  assert.deepEqual(w.blocks[0].items.map((x) => buttonsOf(x).map((b) => `${b[0]} ${b[1]}`)), [['B10 看摘要', 'B24 合併'], ['B10 看摘要再合併'], ['B10 看摘要再合併'], ['B10 看摘要'], ['B10 看要改什麼再開始'], [], ['B10 看摘要再合併'], ['B10 看摘要再合併'], [], []]);
 });
 
 test('整塊都不用你：不列那塊，全收進不用你的', () => {
@@ -74,9 +74,11 @@ test('兩件指到同一件工作：件數算一次，第二件寫跟哪件一�
 });
 
 test('每件第二行照它停在哪：有沒審過的提交要說，沒變成工作的寫建議', () => {
-  const jobs = [merge(11, { pr: { number: 1, others: [{ sha: 'a' }, { sha: 'b' }] } }), merge(12, { you: { kind: 'confirm_start' } }), merge(13, { state: 'failed', you: { kind: 'failed', asks: '檢查連不上' } })];
-  const w = wrapOf(snap(jobs, [block(5, [became(11), became(12), became(13), left({ advice: '先問 PD。', note: '圖備好了' })])]));
-  assert.deepEqual(w.blocks[0].items.map(youLine), ['修好了，等你合併；有 2 個提交沒審過', 'AI 寫好要改什麼了', '檢查連不上', '先問 PD。圖備好了']);
+  const jobs = [merge(11, { pr: { number: 1, others: [{ sha: 'a' }, { sha: 'b' }] } }), merge(12, { you: { kind: 'confirm_start' } }), merge(13, { state: 'failed', you: { kind: 'failed', asks: '檢查連不上' } }),
+    merge(14, { pr: { number: 1, others: [{ sha: 'a', seen: true }, { sha: 'b', seen: false }] } }), merge(15, { pr: { number: 1, others: [{ sha: 'a', seen: true }] } })];
+  const w = wrapOf(snap(jobs, [block(5, [became(11), became(12), became(13), left({ advice: '先問 PD。', note: '圖備好了' }), became(14), became(15)])]));
+  assert.deepEqual(w.blocks[0].items.map(youLine), ['修好了，等你合併；有 2 個提交沒審過', 'AI 寫好要改什麼了', '檢查連不上', '先問 PD。圖備好了',
+    '修好了，等你合併；有 1 個提交沒審過', '修好了，等你合併']);
 });
 
 test('剛做完：剩幾件寫在上面哪一塊；都不用你就說不用你；沒剩不寫', () => {
