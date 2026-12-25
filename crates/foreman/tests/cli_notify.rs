@@ -9,7 +9,10 @@
 //! 5. 當掉三次送「停過 3 次」；你自己停下再開不送，再開之後馬上當掉的照算；狀態檔寫不進去就不送、頁頂提醒，好了自己接著送。
 //! 6. 直接叫 `notify::start`（不起執行檔）：配一個不再走的巡查，送一則「卡住了」；狀態檔寫不進去的提醒，寫得進去就收掉；
 //!    沒貼網址時資料檔的變動也有收，不堆著。
-//! 7. `notify down`：真的停著、或最後還是問不到系統才送；同一次停下只說一次。
+//! 7. `notify down`：真的停著、或最後還是問不到系統才送；同一次停下只說一次；收訊網址貼錯不印內容。
+//! 8. AI 停著（`bin` 放一支讀不出版本的假 `claude`）送一則，重開不再說。
+//! 9. 結束碼不是 0（寫資料檔的那一支停了）不算你自己停；讀資料檔失敗一次不重說；頁頂提醒的兩種原因分開記；
+//!    換上的新檔照樣收緊權限；`curl` 不讀使用者的 `.curlrc`。
 //!
 //! 保護不到：合併、間隔、放棄的每一種組合（tests/notify.rs 用給定的時間驗）；真的 systemd 叫起 `notify down`
 //! （tests/service_install.rs）；Google Chat 那頭的樣子。
@@ -109,6 +112,10 @@ impl Site {
     }
 
     fn run(&self, speed: u32) -> Fm {
+        self.run_with(speed, &[])
+    }
+
+    fn run_with(&self, speed: u32, more: &[&str]) -> Fm {
         let log = self.dir.join("run.out");
         let out = std::fs::OpenOptions::new()
             .create(true)
@@ -124,15 +131,18 @@ impl Site {
             .arg(self.dir.join("tables"))
             .arg("--db")
             .arg(&self.db)
+            .args(more)
             .env("HOME", &self.dir)
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
+            .env("CURL_HOME", &self.dir)
             .env("PATH", self.path())
             .env("FOREMAN_TEST_NOTIFY_SPEED", speed.to_string())
             .stdout(out.try_clone().unwrap())
             .stderr(out)
             .spawn()
             .unwrap();
-        let fm = Fm(child);
+        let fm = Fm(child, self.db.clone());
         until(
             "開場的「通知」那行",
             || self.printed()[before..].contains("\n通知："),
@@ -225,8 +235,8 @@ impl Site {
     }
 }
 
-/// 跑著的一支；丟掉時一定收掉。
-struct Fm(Child);
+/// 跑著的一支（第二個是資料檔）；丟掉時一定收掉。
+struct Fm(Child, PathBuf);
 
 impl Fm {
     /// 好好停下。
@@ -244,6 +254,7 @@ impl Fm {
     fn crash(mut self) {
         self.0.kill().unwrap();
         self.0.wait().unwrap();
+        store_common::wait_lock_released(&self.1);
     }
 }
 
@@ -530,7 +541,7 @@ fn the_record_mends_itself_and_changes_never_pile_up() {
     std::fs::remove_dir(&state).unwrap();
     until("收掉提醒", || said().is_none(), || format!("{:?}", said()));
     assert_eq!(s.chat.got().len(), 1, "{:#?}", s.chat.got());
-    running.unwrap().finish(true);
+    running.unwrap().finish(exit::OK);
 }
 
 /// 時鐘往前撥到巡查「超過 2 分鐘沒走完一輪」；巡查那一份只記過一次。
@@ -572,7 +583,204 @@ fn a_stuck_patrol_is_told_once() {
     );
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(stuck(&s.chat.got()), 1, "{:#?}", s.chat.got());
-    running.unwrap().finish(true);
+    running.unwrap().finish(exit::OK);
+}
+
+#[test]
+fn ai_halted_is_told_once_by_the_real_program() {
+    let s = Site::new("halt");
+    // `--version` 印亂字的假 claude：沒有能用的，也不受這台電腦裝了什麼影響。
+    exec_file::write(&s.dir.join("bin/claude"), "#!/bin/sh\necho 亂字\n");
+    let guard = s.dir.join("guard");
+    std::fs::create_dir_all(&guard).unwrap();
+    let more = [
+        "--ai",
+        "claude",
+        "--ai-path-prepend",
+        guard.to_str().unwrap(),
+    ];
+    let writer = s.writer();
+    writer
+        .handle()
+        .open_job(engine_common::started(AI1, "標題"))
+        .unwrap();
+    drop(writer);
+    s.paste(&s.chat.url("A", TOKEN));
+    let halted = || {
+        (s.chat.got().into_iter())
+            .filter(|t| t.contains("AI 停著"))
+            .collect::<Vec<_>>()
+    };
+    let fm = s.run_with(300, &more);
+    until(
+        "AI 停著那則",
+        || !halted().is_empty(),
+        || format!("{:?}\n{}", s.chat.got(), s.printed()),
+    );
+    let got = halted().remove(0);
+    let rest = got.strip_prefix("AI 停著，從 ").unwrap();
+    assert_eq!(
+        &rest[5..],
+        format!(
+            " 起要叫 AI 的工作都在等，原因看首頁。\n<{}|打開首頁>（要在跑 foreman 的那台電腦上開）",
+            s.page()
+        ),
+        "{got}"
+    );
+    quiet();
+    assert_eq!(halted().len(), 1, "{:#?}", s.chat.got());
+    fm.stop();
+    let fm = s.run_with(300, &more);
+    quiet();
+    assert_eq!(halted().len(), 1, "重開又說了：{:#?}", s.chat.got());
+    fm.stop();
+}
+
+/// 直接叫 `notify::start`，各種等待縮到幾十毫秒；回執行緒與現在開著的頁頂提醒。
+fn started_fast(s: &Site, writer: &Writer) -> (notify::Running, Arc<Mutex<Option<String>>>) {
+    let mut times = Times::normal();
+    (times.wake, times.gap, times.gather, times.beat) = (20, 50, 1, 50);
+    times.retry = vec![1, 1, 1];
+    let alert: Arc<Mutex<Option<String>>> = Arc::default();
+    let put = Arc::clone(&alert);
+    let (running, _) = notify::start(notify::Setup {
+        db: s.db.clone(),
+        gate: Gate::new(true),
+        page: None,
+        changes: writer.handle().subscribe().unwrap(),
+        put: Box::new(move |open| {
+            *put.lock().unwrap() = open;
+            Ok(())
+        }),
+        clock: foreman::cmd_job::now,
+        times,
+    });
+    (running.unwrap(), alert)
+}
+
+#[test]
+fn one_failed_read_does_not_say_it_again() {
+    let s = Site::new("reread");
+    let writer = s.writer();
+    s.at_gate(&writer);
+    s.paste(&s.chat.url("A", TOKEN));
+    let (running, _) = started_fast(&s, &writer);
+    s.chat.wait(1, "第一則");
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    conn.busy_timeout(LIMIT).unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON; ALTER TABLE jobs RENAME TO jobs_away;",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    conn.execute_batch("ALTER TABLE jobs_away RENAME TO jobs;")
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(s.chat.got().len(), 1, "{:#?}", s.chat.got());
+    running.finish(exit::OK);
+}
+
+#[test]
+fn the_two_troubles_are_remembered_apart() {
+    let s = Site::new("troubles");
+    let writer = s.writer();
+    s.chat.code.store(500, Ordering::SeqCst);
+    s.paste(&s.chat.url("A", TOKEN));
+    let (running, alert) = started_fast(&s, &writer);
+    let said = || alert.lock().unwrap().clone();
+    let why = || format!("{:?}", said());
+    let says = |word: &str| said().is_some_and(|a| a.contains(word));
+    s.chat.wait(4, "試滿四次");
+    until("回 500 的提醒", || says("回 500"), why);
+    let state = s.beside("-notify.json");
+    until(
+        "狀態檔占住",
+        || {
+            let _ = std::fs::remove_file(&state);
+            std::fs::create_dir(&state).is_ok()
+        },
+        why,
+    );
+    let job = s.at_gate(&writer);
+    until("寫不進去的提醒", || says("寫不進去"), why);
+    store_common::drop_job(&writer.handle(), job, "不做了", Actor::Program).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::remove_dir(&state).unwrap();
+    until("回到回 500", || says("回 500"), why);
+    assert_eq!(s.chat.got().len(), 4, "{:#?}", s.chat.got());
+    running.finish(exit::OK);
+}
+
+#[test]
+fn only_a_clean_exit_counts_as_your_own_stop() {
+    for (code, own) in [(exit::TRY_AGAIN, false), (exit::OK, true)] {
+        let s = Site::new(&format!("code-{code}"));
+        let writer = s.writer();
+        s.paste(&s.chat.url("A", TOKEN));
+        let (running, _) = started_fast(&s, &writer);
+        s.chat.wait(1, "接好了");
+        running.finish(code);
+        let text = std::fs::read_to_string(s.beside("-notify.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(!saved["stopped"].is_null(), own, "{code} {text}");
+    }
+}
+
+#[test]
+fn a_swapped_in_file_is_tightened_too() {
+    let s = Site::new("swap");
+    let writer = s.writer();
+    let url = s.chat.url("A", TOKEN);
+    s.paste(&url);
+    let mut times = Times::normal();
+    // 兩秒醒一次：換檔要在同一次醒來的間隔裡做完，兩次看到的才是「都放寬著」的兩個檔。
+    times.wake = 2_000;
+    let (running, _) = notify::start(notify::Setup {
+        db: s.db.clone(),
+        gate: Gate::new(true),
+        page: None,
+        changes: writer.handle().subscribe().unwrap(),
+        put: Box::new(|_| Ok(())),
+        clock: foreman::cmd_job::now,
+        times,
+    });
+    s.chat.wait(1, "接好了");
+    let file = s.beside("-chat-webhook");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let open_up = |p: &Path| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    open_up(&file);
+    until("收緊", || mode(&file) == 0o600, String::new);
+    let fresh = s.dir.join("fresh");
+    std::fs::write(&fresh, &url).unwrap();
+    open_up(&fresh);
+    std::fs::rename(&fresh, &file).unwrap();
+    assert_eq!(mode(&file), 0o644);
+    until("換上的也收緊", || mode(&file) == 0o600, String::new);
+    running.unwrap().finish(exit::OK);
+}
+
+#[test]
+fn curl_does_not_read_your_curlrc() {
+    let s = Site::new("curlrc");
+    let trace = s.dir.join("curl-trace");
+    let rc = format!("trace-ascii = \"{}\"\n", trace.display());
+    std::fs::write(s.dir.join(".curlrc"), rc).unwrap();
+    s.paste(&s.chat.url("A", TOKEN));
+    let fm = s.run(300);
+    s.chat.wait(1, "接好了");
+    fm.stop();
+    assert!(!trace.exists(), "讀了 .curlrc，送的內容與網址被抄一份");
+}
+
+#[test]
+fn down_does_not_print_a_bad_webhook() {
+    let s = Site::new("down-bad");
+    s.paste(&format!("https://example.com/{TOKEN}"));
+    // 印出來的字有沒有記號字，`notify_down` 自己查。
+    let (code, said, _) = notify_down(&s, "failed");
+    assert_eq!(code, exit::BAD_INPUT, "{said}");
 }
 
 /// 叫一次 `foreman notify down`，前面放一支問到的狀態是 `state` 的假 `systemctl`（空字串是一直連不上系統）。

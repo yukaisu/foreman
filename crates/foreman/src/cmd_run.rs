@@ -640,7 +640,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         &gate,
     );
     if let Some(n) = notice {
-        n.finish(code == exit::OK);
+        n.finish(code);
     }
     // 正在換你那份的檔就等它做完：這支一結束，系統會強制砍剩下的。
     locals.finish();
