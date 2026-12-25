@@ -325,12 +325,28 @@ open_rc() {
 	say "開了 rc/$name"
 }
 
-# 裝執行檔、整份換掉步驟表（正本是這個 commit 的 tables/）。
+# 裝執行檔、整份換掉步驟表（正本是這個 commit 的 tables/）。跟 promote 一樣，裝之前先記下要裝哪一份：
+# 正在跑的工作做完一格會比執行檔與步驟表有沒有被換，對得上這兩份紀錄才不停（guard/prints.rs 的 Installed）。
 install_files() {
+	local built=$REPO/target/release/foreman new=$STAGE_HOME/tables.new old=$STAGE_HOME/tables.old
+	local list=$DB.installed-tables-sha256
+	say "編執行檔（cargo build）"
+	(cd "$REPO" && cargo build --release --locked -p foreman)
+	rm -rf "$new" "$old"
+	cp -r "$REPO/tables" "$new"
+	sha256sum "$built" >"$DB.installed-sha256" || stop "要裝哪一份沒記成（原因在上面），沒裝"
+	# 寫完才改名蓋過去：寫一半的清單會讓正在比的工作把沒列到的檔當成拿掉了。
+	{ (cd "$new" && find . -type f -exec sha256sum {} +) >"$list.tmp" && mv -T "$list.tmp" "$list"; } ||
+		stop "要裝哪幾個步驟表沒記成（原因在上面），沒裝"
 	say "裝執行檔到 $STAGE_HOME/bin（cargo install）"
 	cargo install --locked --path "$REPO/crates/foreman" --root "$STAGE_HOME"
-	rm -rf "$STAGE_HOME/tables"
-	cp -r "$REPO/tables" "$STAGE_HOME/tables"
+	# 平常裝的就是上面編好的那份；cargo 又編了一次、內容不同時，改記真的裝上去的。寫不成照樣往下：程式已經換了。
+	cmp -s "$built" "$BIN" || sha256sum "$BIN" >"$DB.installed-sha256" ||
+		say "裝上去的跟編好的不一樣，新的紀錄沒寫成：正在跑的工作會各停一次，看過按〔重試〕"
+	# 改名換上去，不邊刪邊抄：正在比的工作幾乎不會看到缺檔。
+	[[ ! -e $STAGE_HOME/tables ]] || mv "$STAGE_HOME/tables" "$old"
+	mv "$new" "$STAGE_HOME/tables"
+	rm -rf "$old"
 }
 
 cmd_setup() {

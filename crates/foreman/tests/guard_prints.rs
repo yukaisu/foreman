@@ -138,6 +138,7 @@ fn scene(name: &str) -> Scene {
         Some(Installed::of(
             &home.join("app/foreman"),
             &home.join("data/foreman.db"),
+            &source.join("tables"),
         )),
     );
     Scene {

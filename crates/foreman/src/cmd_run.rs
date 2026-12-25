@@ -1128,7 +1128,7 @@ fn watcher(
         config.watch_files = true;
         config.called_path =
             std::env::var_os("PATH").map_or_else(String::new, |p| p.to_string_lossy().into_owned());
-        config.installed = Some(Installed::of(&exe, db));
+        config.installed = Some(Installed::of(&exe, db, tables));
         config.own_places = own_places(db, exe, (tables, ledger, backups), &config);
         config.guard_file = guard::local::default_file(
             std::env::var_os("XDG_CONFIG_HOME"),

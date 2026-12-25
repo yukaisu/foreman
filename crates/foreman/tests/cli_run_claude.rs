@@ -468,6 +468,11 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let installed = watch.installed.expect("正式派工要帶換版紀錄在哪");
     assert_eq!(installed.note, PathBuf::from(note));
     assert_eq!(installed.exe, Path::new(env!("CARGO_BIN_EXE_foreman")));
+    let mut list = s.db.clone().into_os_string();
+    list.push(".installed-tables-sha256");
+    let tables = installed.tables.expect("正式派工要帶步驟表的換版清單");
+    assert_eq!(tables.list, PathBuf::from(list));
+    assert_eq!(tables.dir, s.dir.join("tables"));
     let from_run: Launch = order.ai;
     assert_eq!(from_run.argv, vec![copy.to_string_lossy().into_owned()]);
     let path = &from_run.env["PATH"];
