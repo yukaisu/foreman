@@ -5,7 +5,7 @@
 #   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
 #   scripts/stage.sh deploy    把現在這個 commit（要是大檢查全過的綠點）開成 rc 分支、裝進測試環境、重起測試環境的控制程式
 #   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
-#   scripts/stage.sh promote   換正式版：只換綠點（在 GitHub 上也要全過）、在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；裝之前先備份，換好開 releases 分支
+#   scripts/stage.sh promote   換正式版：只換綠點（在 GitHub 上也要全過）、在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit；先驗 Claude Code、備份才裝，換好開 releases 分支
 #
 # 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
@@ -22,7 +22,7 @@
 #   FOREMAN_STAGE_HOME        測試環境的資料夾（預設 ~/.local/share/foreman-stage）
 #   FOREMAN_STAGE_PROD_UNIT   正式服務檔（預設 ~/.config/systemd/user/foreman.service）
 #   FOREMAN_STAGE_WAIT_S      重起後最多等幾秒看到這次啟動的紀錄（預設 60）
-#   FOREMAN_STAGE_CHECK_WAIT_S 這次啟動在重驗 Claude Code 時最多等幾秒（預設 900，比上一項小就用上一項）
+#   FOREMAN_STAGE_CHECK_WAIT_S 這次啟動在重驗 Claude Code 時最多等幾秒（預設 2000，比上一項小就用上一項）
 #   FOREMAN_STAGE_SETTLE_S    看到之後再等幾秒，確認還活著、沒有「對不上收掉」（預設 3）
 #   FOREMAN_STAGE_GITLEAKS    推上 GitHub 前查金鑰用的 gitleaks（正式服務檔沒寫時才看；再沒有就找 PATH 上的）
 set -euo pipefail
@@ -33,9 +33,10 @@ PROD_UNIT=${FOREMAN_STAGE_PROD_UNIT:-$HOME/.config/systemd/user/foreman.service}
 # 重起到印「巡查開始」平常 1～2 秒（開資料檔、驗 Claude Code 版本紀錄）；60 秒是留給機器忙的餘裕。
 # 常常逾時、但服務其實起來了，再放寬。
 WAIT_S=${FOREMAN_STAGE_WAIT_S:-60}
-# 重起後先重驗 Claude Code 的話，驗完才巡查：等別人驗完最多 600 秒，加自己驗一輪約 200 秒，再留 100 秒。
+# 重起後先重驗 Claude Code 的話，驗完才巡查：等別人驗完最多 600 秒，加自己驗一輪約 200 秒、三項等滿 180 秒又各再試一次約 1,080 秒，
+# 再留 120 秒。不保證蓋住最壞的情況（第 10、11、13 項的時限是 360 秒）。這段是每秒看一次，服務停了馬上回報，等久只發生在真的卡住時。
 # 驗的項數變多、一輪超過 5 分鐘時要放寬。
-CHECK_WAIT_S=${FOREMAN_STAGE_CHECK_WAIT_S:-900}
+CHECK_WAIT_S=${FOREMAN_STAGE_CHECK_WAIT_S:-2000}
 # 控制程式在重驗時印的三句（抄自 crates/foreman/src/cmd_run.rs，tests/stage_script.rs 逐句確認兩邊都有）。
 CHECKING=(
 	'檢查改過了，用舊檢查驗過的不算：先重驗'
@@ -408,6 +409,12 @@ cmd_promote() {
 	guard_list_moved "$old_backups" "$backups"
 	[[ -d $(dirname "$backups") ]] ||
 		stop "不換：放備份的 $backups 的上一層不在（那顆硬碟可能沒接上）"
+	# 裝之前要先驗 Claude Code，照正式服務看到的 PATH 找；少一樣就停，不等編完才發現。
+	local path prepend claude
+	path=$(prod_path)
+	prepend=$(prod_prepend)
+	[[ -n $path && -n $prepend ]] || stop "不換：正式服務檔讀不到 PATH 或 --ai-path-prepend：$PROD_UNIT"
+	claude=$(PATH=$path command -v claude) || stop "不換：照正式服務的 PATH 找不到 claude"
 	pick_gitleaks
 	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
 	cd "$REPO"
@@ -426,6 +433,12 @@ cmd_promote() {
 	web_passed "$fixtures" fixtures 假資料那份 || bad+=("假資料那份")
 	web_passed "$real" real 真程式那份 || bad+=("真程式那份")
 	((${#bad[@]} == 0)) || stop "不換：真瀏覽器檢查沒過（${bad[*]}），全部紀錄在 target/web-shots-promote/"
+	# 新版的檢查改過時在這裡先驗：等重起才驗的話，沒過正式服務就停著（12-22 停過 23 分鐘）。
+	# 舊版照常在跑，兩版的結果各記各的。放試跑之前：試跑過了要緊接著裝。
+	(
+		PATH=$path
+		target/release/foreman claude-check --if-needed --db "$db" --candidate "$claude" --ai-path-prepend "$prepend"
+	) || stop "不換：新版驗 Claude Code 沒過或沒驗成（原因在上面），正式那套沒動"
 	target/release/foreman selfcheck --db "$db"
 	# cargo install 照工作樹編：試跑那幾分鐘裡 commit 或工作樹變了，裝的就不是驗過的那份。
 	[[ $(head_commit) == "$head" && -z $(git status --porcelain) ]] ||

@@ -130,8 +130,9 @@ pub const USAGE: &str = "用法：
                                       把資料檔備份一份到那個資料夾（完整路徑，要在另一顆硬碟才有用），控制程式開著也能做；
                                       --keep：這個檔一起放進去（換新版時給當時的執行檔與服務檔）。只留最新 20 份，更舊的刪掉。
                                       0 做好、2 參數或資料檔錯、75 沒做成；工人起的 AI 下這個指令不收
-  foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>]
+  foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>] [--if-needed]
                                       拿這一版 Claude Code 在這台機器跑固定的幾項檢查，過了控制程式才會用它
+                                      --if-needed：這一版控制程式開場用得到驗過的就不驗、直接回 0（換版前用）
                                       （每項約一兩次最便宜模型的額度；0 過、1 沒過、75 沒驗成或另一個驗正在跑）
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman program <執行資料夾>         照資料夾裡的派工單在背景做一格程式動作，結果寫回同一個資料夾

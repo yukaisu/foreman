@@ -3,6 +3,7 @@
 //! 背景驗沒過不換也只印一次、正在用的那份被刪掉時退回上一個（沒有才 78）；
 //! 以及派工單裡「AI 怎麼啟動」跟 `claude-check` 驗的時候寫的一樣（`--ai-path-prepend`、關自動更新都在）；
 //! 沒給 `--ai-path-prepend` 時照開、一支 AI 都不起，開場與背景都不驗。
+//! 換正式版前那道 `claude-check --if-needed`：開場用得到驗過的就不驗、回 0；其他一律真的驗，沒驗過、紀錄沒存成都不能回 0。
 //!
 //! 邊界：真的起編好的執行檔、真的經過使用者層 systemd 起工人；Claude Code 是假扮的小腳本（tests/claude_fake/）。
 //! 每次起執行檔都把 `HOME` 指到這支測試自己的暫存資料夾。每支結束時把驗的工人與正式工人的開頭底下全部強制砍掉。
@@ -156,6 +157,24 @@ impl Scene {
         }
         let child = cmd
             .args(extra)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Running::from(child)
+    }
+
+    /// 換版前那道：`claude-check --if-needed`，拿鎖最多等 `ms` 毫秒。
+    fn check_if_needed(&self, ms: u64) -> Running {
+        let child = self
+            .cmd()
+            .env("FOREMAN_TEST_PIN_WAIT_MS", ms.to_string())
+            .args(["claude-check", "--if-needed", "--db"])
+            .arg(&self.db)
+            .arg("--candidate")
+            .arg(self.bin.join("claude"))
+            .arg("--ai-path-prepend")
+            .arg(&self.guard)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -479,6 +498,8 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         model: "claude-haiku-5-5".to_string(),
         sessions: None,
         fault: None,
+        wait_at_most: None,
+        linger_ms: None,
     };
     let _ = verify_items(
         &s.paths,
@@ -670,9 +691,12 @@ fn passes_from_an_old_check_are_checked_again() {
     let text = run.text();
     assert!(text.contains("已經驗過，拿驗過的那一份再驗"), "{text}");
     let (record, _) = read_record(&s.paths).unwrap();
-    assert_eq!(record.passed.len(), 1);
-    assert_eq!(record.passed[0].path, copy);
-    assert_eq!(record.passed[0].check_print, check_print());
+    // 舊檢查那筆留著（換版前先驗時，還在跑的舊版靠它），現在這套另記一筆，兩筆是同一份檔。
+    let prints: Vec<&str> = (record.passed.iter())
+        .map(|p| p.check_print.as_str())
+        .collect();
+    assert_eq!(prints, ["", check_print().as_str()]);
+    assert!(record.passed.iter().all(|p| p.path == copy));
 }
 
 /// 一份驗過的都沒有、先驗沒過：印原因、結束碼 78，不起 AI 格子。
@@ -848,7 +872,7 @@ fn busy_lock_exits_75_after_waiting() {
         1,
         "{text}"
     );
-    assert!(text.contains("等它跑完再開"), "{text}");
+    assert!(text.contains("等它跑完再來一次"), "{text}");
     assert!(!text.contains("巡查開始"), "{text}");
 }
 
@@ -905,6 +929,103 @@ fn busy_lock_stop_while_waiting_exits_0() {
     // 60 秒的等待沒等滿：機器很忙時結束也遠在 30 秒內。
     assert!(asked.elapsed() < Duration::from_secs(30), "{text}");
     assert!(!text.contains("巡查開始"), "{text}");
+}
+
+/// 換版前那道：現在這套檢查驗過、那份還在，就不起 AI、回 0。
+#[test]
+fn if_needed_skips_a_version_this_check_already_passed() {
+    let s = Scene::new("if-needed-skip");
+    // 真的去驗的話，這支假的每一項都不過。
+    let fake = fake_claude(&s.bin, "broken");
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let mut run = s.check_if_needed(1000);
+    let status = run.wait(Duration::from_secs(20));
+    let text = run.text();
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert_eq!(text, "不用重驗：開場會用驗過的 2.1.346");
+    assert!(!s.paths.check().join("foreman.db").exists(), "開了場地去驗");
+}
+
+/// 換版前那道：只有舊檢查驗過的，要真的驗；沒過就不是 0，而且舊檢查驗過的那筆與那一份都還在，還在跑的舊版照用。
+#[test]
+fn if_needed_checks_when_only_an_old_check_passed() {
+    let s = Scene::new("if-needed-check");
+    let fake = fake_claude(&s.bin, "broken");
+    let copy = seed_passed_with(&s.paths, &fake, "2.1.346", 1, "舊檢查");
+    let mut run = s.check_if_needed(1000);
+    let status = run.wait(Duration::from_secs(300));
+    let text = run.text();
+    assert_eq!(status.code(), code(exit::NOT_PASSED), "{text}");
+    assert!(
+        text.contains("驗 2.1.346：") && !text.contains("不用重驗"),
+        "{text}"
+    );
+    let (record, _) = read_record(&s.paths).unwrap();
+    let old: Vec<&str> = (record.passed.iter())
+        .map(|p| p.check_print.as_str())
+        .collect();
+    assert_eq!(old, ["舊檢查"]);
+    assert!(copy.is_file(), "還在跑的舊版用的那一份被刪了");
+}
+
+/// 換版前那道：PATH 上是沒驗過的新版、但有現在這套檢查驗過的舊版，開場會先用舊版，不必驗。
+#[test]
+fn if_needed_accepts_an_older_verified_version() {
+    let s = Scene::new("if-needed-older");
+    let old = fake_claude_version(&s.dir.join("old"), "good", "2.1.345");
+    seed_passed(&s.paths, &old, "2.1.345", 1);
+    fake_claude(&s.bin, "broken");
+    let mut run = s.check_if_needed(1000);
+    let status = run.wait(Duration::from_secs(20));
+    let text = run.text();
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert_eq!(text, "不用重驗：開場會用驗過的 2.1.345");
+}
+
+/// 換版前那道：現在這套檢查記著「沒過」、又沒有別的能用，開場會停著。要真的再驗，不能當成不用驗。
+#[test]
+fn if_needed_checks_again_after_a_recorded_failure() {
+    let s = Scene::new("if-needed-failed");
+    fake_claude(&s.bin, "broken");
+    for _ in 0..2 {
+        let mut run = s.check_if_needed(1000);
+        let status = run.wait(Duration::from_secs(300));
+        let text = run.text();
+        assert_eq!(status.code(), code(exit::NOT_PASSED), "{text}");
+        assert!(text.contains("驗 2.1.346："), "{text}");
+        assert_eq!(read_record(&s.paths).unwrap().0.failed.len(), 1);
+    }
+}
+
+/// 每一項都過、紀錄卻存不進去：不是 0。開場看不到這次的結果，回 0 會變成裝好重起才驗。
+#[test]
+fn a_pass_that_was_not_saved_is_not_a_pass() {
+    let s = Scene::new("if-needed-unsaved");
+    fake_claude(&s.bin, "good");
+    // 紀錄先寫到這個暫存檔再換名：放成有東西的資料夾就寫不進去。
+    std::fs::create_dir_all(s.paths.root.join(".versions.json.tmp/x")).unwrap();
+    let mut run = s.check_if_needed(1000);
+    let status = run.wait(Duration::from_secs(300));
+    let text = run.text();
+    assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
+    assert!(text.contains("紀錄沒存成"), "{text}");
+}
+
+/// 換版前那道等鎖時被叫停：75，不是 0。0 會被當成驗過、接著裝。
+#[test]
+fn if_needed_stopped_while_waiting_is_not_a_pass() {
+    let s = Scene::new("if-needed-stop");
+    let fake = fake_claude(&s.bin, "good");
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let _held = take_lock_retrying(&s.paths);
+    let mut run = s.check_if_needed(60_000);
+    run.wait_line(
+        "另一個驗 Claude Code 正在跑，等它跑完",
+        Duration::from_secs(10),
+    );
+    run.signal("TERM");
+    let status = run.wait(Duration::from_secs(30));
+    assert_eq!(status.code(), code(exit::TRY_AGAIN), "{}", run.text());
 }
 
 /// 鎖檔開不了（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：再等也一樣，馬上以 75 結束，不印「在等」。
@@ -1238,6 +1359,7 @@ fn failed_new_version_alert_survives_restart_and_clears_once_verified() {
             item: 6,
             reason: "背景程式還在".to_string(),
             report: s.paths.reports().join("failed.txt"),
+            check_print: check_print(),
         });
         write_record(&held, &s.paths, &r).unwrap();
     }

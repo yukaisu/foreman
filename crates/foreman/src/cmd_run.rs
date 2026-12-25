@@ -964,7 +964,8 @@ fn put_alert(
 
 /// 開場拿驗 Claude Code 的鎖最多等多久。有人正在手動 `claude-check`（約 3 分鐘）時等它，不馬上結束：
 /// 裝成服務時馬上結束會被系統連續重起，5 秒內撞到「60 秒起 5 次」的上限整個停掉。
-/// 什麼時候改：`claude-check` 一輪要超過 10 分鐘時。
+/// 換版前的 `claude-check --if-needed` 也等這麼久。那一輪有好幾項等滿時限又再試時會超過 10 分鐘，很少見：超過就回 75，重跑一次就好。
+/// 什麼時候改：`claude-check` 一輪平常就要超過 10 分鐘時。
 const PIN_WAIT: Duration = Duration::from_secs(600);
 
 /// 拿不到鎖時隔多久再試。2 秒：手動驗一輪約 3 分鐘，晚 2 秒開始巡沒差，試一次只是開一個檔，不佔資源。
@@ -972,7 +973,7 @@ const PIN_WAIT: Duration = Duration::from_secs(600);
 const PIN_RETRY: Duration = Duration::from_secs(2);
 
 /// `PIN_WAIT`；測試用 `FOREMAN_TEST_PIN_WAIT_MS` 縮短。
-fn pin_wait() -> Duration {
+pub(crate) fn pin_wait() -> Duration {
     std::env::var("FOREMAN_TEST_PIN_WAIT_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -987,9 +988,10 @@ fn pressure_dir() -> PathBuf {
 /// 拿驗 Claude Code 的鎖：被別人拿著就每 `PIN_RETRY` 再試，最多等 `wait`，等的時候印一次。
 /// 只有鎖被別人拿著（`Busy`）才等；鎖檔開不了（`Io`，權限、磁碟）再等也一樣，直接回 75。
 /// 超過回 75（等一下再開）；等的時候收到 Ctrl-C／SIGTERM 回 0（跟驗到一半被中斷一樣）。
+/// 換版前的 `claude-check --if-needed` 也叫它：那邊 0 會被當成驗過，所以一律換成 75（`cmd_claude_check::ready`）。
 /// 守的測試都在 tests/cli_run_claude.rs：拿掉等待，放掉鎖那支紅（變成馬上 75）；拿掉看停止訊號那段，
 /// 等的時候送 TERM 那支紅；`Io` 也改成等，鎖檔開不了那支紅。
-fn wait_lock(
+pub(crate) fn wait_lock(
     paths: &Paths,
     stop: &AtomicBool,
     wait: Duration,
@@ -1005,7 +1007,7 @@ fn wait_lock(
             }
             Err(e @ claude_versions::LockError::Busy(_)) => {
                 if Instant::now() >= until {
-                    eprintln!("{e}；等了 {} 秒還沒跑完，等它跑完再開", wait.as_secs());
+                    eprintln!("{e}；等了 {} 秒還沒跑完，等它跑完再來一次", wait.as_secs());
                     return Err(exit::TRY_AGAIN);
                 }
                 if !told {

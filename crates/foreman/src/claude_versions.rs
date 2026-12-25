@@ -134,7 +134,7 @@ pub struct Passed {
     pub check_print: String,
 }
 
-/// 沒過的版本：第幾項、原因。不自動重驗；人手動跑過了才換。
+/// 沒過的版本：第幾項、原因。同一套檢查判的不自動重驗，人手動跑過了才換；檢查改過就不算數、會重驗。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failed {
     pub version: String,
@@ -142,12 +142,18 @@ pub struct Failed {
     pub item: u32,
     pub reason: String,
     pub report: PathBuf,
+    /// 意思同 `Passed::check_print`：別套檢查判的沒過不算數，要用現在這套重驗。
+    #[serde(default)]
+    pub check_print: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unverified {
     pub tries: u32,
     pub next_at: Millis,
+    /// 意思同 `Passed::check_print`：別套檢查留下的次數與等待時間不算數，馬上可以驗。
+    #[serde(default)]
+    pub check_print: String,
 }
 
 impl Record {
@@ -158,26 +164,30 @@ impl Record {
         }
     }
 
-    /// 記一次過了：同版本之前的沒過、沒驗成紀錄拿掉，驗過的那筆換成這次的。
+    /// 記一次過了：同版本之前的沒過、沒驗成紀錄拿掉，驗過的那筆換成這次的。別套檢查寫的驗過、沒過不動（`forget`）。
     pub fn pass(&mut self, entry: Passed) {
         self.forget(&entry.version);
         self.passed.push(entry);
     }
 
-    /// 記一次沒過：同版本之前驗過的也拿掉（行為變了，舊的過不算數）。
+    /// 記一次沒過（一律記成現在這套檢查判的）：同版本、同一套檢查之前驗過的也拿掉（行為變了，舊的過不算數）。
     pub fn fail(&mut self, entry: Failed) {
         self.forget(&entry.version);
-        self.failed.push(entry);
+        self.failed.push(Failed {
+            check_print: check_print(),
+            ..entry
+        });
     }
 
     /// 記一次沒驗成。`tries` 是沒驗成的總次數，從 1 算、含第一次驗；`manual`（人手動跑的）從第 1 次重算，
     /// 控制程式自己驗的接著數。第 n 次之後隔 `RETRY_HOURS` 第 n 個再試，所以是第一次驗加四次重試；
     /// 下次幾點可以再試照 `RETRY_HOURS`；次數超過它的長度時 `next_at` 沒有意義（`decide` 判成停）。
+    /// 一版只留一筆：別套檢查留下的直接蓋掉、次數從 1 數。
     pub fn not_verified(&mut self, version: &str, now: Millis, manual: bool) {
         let before = if manual {
             0
         } else {
-            self.unverified.get(version).map_or(0, |u| u.tries)
+            self.unverified_now(version).map_or(0, |u| u.tries)
         };
         self.forget(version);
         let tries = before.saturating_add(1);
@@ -190,26 +200,48 @@ impl Record {
             Unverified {
                 tries,
                 next_at: now.saturating_add(gap * 3_600_000),
+                check_print: check_print(),
             },
         );
     }
 
+    /// 驗過、沒過只拿掉同一版、同一套檢查的（沒驗成一版只有一筆，不管哪一套寫的都拿掉）：換版前新版先驗時，還在跑的舊版靠它自己那筆，不能一起拿掉
+    /// （改回整版拿掉，tests/claude_versions.rs 的 `writing_a_result_leaves_the_other_checks_pass_alone` 會紅）。
     fn forget(&mut self, version: &str) {
-        self.passed.retain(|p| p.version != version);
-        self.failed.retain(|f| f.version != version);
+        let now = check_print();
+        self.passed
+            .retain(|p| p.version != version || p.check_print != now);
+        self.failed
+            .retain(|f| f.version != version || f.check_print != now);
         self.unverified.remove(version);
     }
 
-    /// 驗過、但複製的那一份不見了的版本，從驗過的清單拿掉（之後當沒驗過）。回拿掉的版本。
+    /// 驗過、但複製的那一份不見了的版本，從驗過的清單拿掉（之後當沒驗過）。回拿掉的版本，兩套檢查都驗過的只回一次。
     pub fn forget_missing(&mut self, present: &dyn Fn(&Path) -> bool) -> Vec<String> {
-        let gone: Vec<String> = self
-            .passed
-            .iter()
-            .filter(|p| !present(&p.path))
-            .map(|p| p.version.clone())
-            .collect();
-        self.passed.retain(|p| present(&p.path));
+        let mut gone: Vec<String> = Vec::new();
+        self.passed.retain(|p| {
+            let here = present(&p.path);
+            if !here && !gone.contains(&p.version) {
+                gone.push(p.version.clone());
+            }
+            here
+        });
         gone
+    }
+
+    /// 這一版用現在這套檢查判成沒過的那一筆；別套檢查（含舊紀錄沒有指紋的）判的不算。
+    pub fn failed_now(&self, version: &str) -> Option<&Failed> {
+        let now = check_print();
+        self.failed
+            .iter()
+            .find(|f| f.version == version && f.check_print == now)
+    }
+
+    /// 這一版用現在這套檢查沒驗成的次數與下次時間；別套檢查留下的不算。
+    pub fn unverified_now(&self, version: &str) -> Option<&Unverified> {
+        self.unverified
+            .get(version)
+            .filter(|u| u.check_print == check_print())
     }
 
     /// 這一版用現在這套檢查驗過的那一筆。用別套檢查驗過的不算（改成不比指紋 tests/claude_versions.rs
@@ -221,7 +253,8 @@ impl Record {
             .find(|p| p.version == version && p.check_print == now)
     }
 
-    /// 這一版驗過的那一筆，不管是哪一套檢查驗的。只給 `stage` 找已經複製好的那一份用（重驗時拿它驗，不另複製）。
+    /// 這一版驗過的那一筆，不管是哪一套檢查驗的。找已經複製好的那一份用：`stage` 重驗時拿它驗、不另複製；
+    /// 驗之前也先看那一份跑不跑得起來，壞了就重新複製（`cmd_claude_check::verify_items`）。
     pub fn passed_any(&self, version: &str) -> Option<&Passed> {
         self.passed.iter().find(|p| p.version == version)
     }
@@ -258,7 +291,7 @@ pub enum Why {
     NotChecked { version: String },
     /// 沒驗成、還沒到再試的時間。
     Waiting { version: String, next_at: Millis },
-    /// 沒過：不自動重驗。
+    /// 現在這套檢查判的沒過：不自動重驗。
     Failed(Failed),
     /// 沒驗成的重試都用完了：等人手動跑。
     GaveUp { version: String, tries: u32 },
@@ -313,10 +346,10 @@ pub fn decide(
     let why = match candidate {
         Candidate::Unreadable(why) => Why::Unreadable(why.clone()),
         Candidate::Version { version, .. } => {
-            if let Some(f) = record.failed.iter().find(|f| &f.version == version) {
+            if let Some(f) = record.failed_now(version) {
                 Why::Failed(f.clone())
             } else {
-                match record.unverified.get(version) {
+                match record.unverified_now(version) {
                     Some(u) if u.tries as usize > RETRY_HOURS.len() => Why::GaveUp {
                         version: version.clone(),
                         tries: u.tries,
@@ -357,6 +390,8 @@ pub fn latest_other<'a>(
 /// 換版當下保留哪些：正在用的、上一個（`previous`）以外的驗過的版本，刪掉複製的那份、從清單拿掉；
 /// `bin/` 底下不在驗過清單裡的版本資料夾（之前驗過、後來手動重驗沒過或沒驗成的）也一起刪。
 /// 只刪 `bin/` 底下一層、名字合 `parse_version` 的資料夾；暫存名（`.` 開頭）不碰，那是 `stage` 的事。
+/// 不留的版本裡，別套檢查寫的沒過、沒驗成也順手清掉（不清會一直多）；現在這套寫的一律留著：清掉的話，
+/// 沒過的那一版會被當成沒驗過、在背景自動重驗，剛好過了就換回有問題的那一版。
 /// 回刪掉的版本；刪不掉的照樣從清單拿掉（之後不會再用），原因一起回。
 pub fn prune(
     _lock: &Held,
@@ -384,6 +419,7 @@ pub fn prune(
         }
     }
     doomed.sort();
+    doomed.dedup();
     let mut removed = Vec::new();
     for version in doomed {
         // 版本號讀進來時驗過（`read_record`）；這裡再擋一次，刪的一定是 `bin/` 底下一層。
@@ -399,6 +435,13 @@ pub fn prune(
         removed.push((version, err));
     }
     record.passed.retain(|p| keep(&p.version));
+    let now = check_print();
+    record
+        .failed
+        .retain(|f| keep(&f.version) || f.check_print == now);
+    record
+        .unverified
+        .retain(|v, u| keep(v) || u.check_print == now);
     removed
 }
 
@@ -697,7 +740,8 @@ pub fn stage(
     Ok(Staged::Fresh { dir, file })
 }
 
-/// 過了：暫存名資料夾改名成 `bin/<版本>/`，回驗過的那一份的路徑。那個名字已經有東西（不在驗過清單裡的舊殘留）先刪掉。
+/// 過了：暫存名資料夾改名成 `bin/<版本>/`，回驗過的那一份的路徑。那個名字已經有東西先刪掉：不在驗過清單裡的舊殘留，
+/// 或驗過、但那一份檔壞了所以重新複製的。
 pub fn promote(
     _lock: &Held,
     paths: &Paths,
