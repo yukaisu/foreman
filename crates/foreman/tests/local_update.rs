@@ -3,7 +3,8 @@
 //! 邊界：repo 與遠端是 `workspace_common::site` 造的（遠端是同一台機器上的裸 repo），叫真的 git；`/proc` 換成假的資料夾。
 //! 「不動」比的是整個資料夾每個檔的內容，加上 `.git` 裡的 HEAD、清單、分支、鎖檔（`mine`）。
 //! 換到一半被砍的那種直接擺出小檔加半套，不靠真的砍（時間抓不準）；分支更新時才被鎖住，用不能寫的 `refs/heads` 重現。
-//! 拿掉會紅的：`once` 的每一道判斷（換完再看一次分支例外：它跟 `--no-squash` 防同一件事，單拿掉一個不會紅）、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
+//! 拿掉會紅的：`once` 的每一道判斷（換完再看一次分支例外：它跟 `--no-squash` 防同一件事，單拿掉一個不會紅；
+//! git 動手前那幾毫秒你剛好改了檔時要收掉小檔，時間排不出來）、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
 //! 保護不到：真的 GitHub 與登入；抓、換檔案超過時限；最後一次查完到 git 上鎖之間的幾毫秒。
 //! 什麼時候看、提醒怎麼開在 `tests/local_repo.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -140,7 +141,11 @@ fn anything_of_yours_is_left_alone() {
     let cases: [Case; 20] = [
         (
             "dirty",
-            |s| write(s, "README.md", "我改的\n"),
+            |s| {
+                // 同時有程式在跑：先講改動，等它跑完也更新不了。
+                write(s, "README.md", "我改的\n");
+                running(s, "7", "python3", &s.user, &["python3", "run.sh"]);
+            },
             Why::Dirty,
             "README.md",
         ),
@@ -426,7 +431,9 @@ fn during_scan(
         let before = mine(s);
         out.write_all(b"vim\n").unwrap();
         drop(out);
-        (looking.join().unwrap(), before)
+        let got = looking.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        (got, before)
     })
 }
 
@@ -530,11 +537,16 @@ fn a_half_done_update_is_not_called_your_change() {
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     };
-    let before = mine(&s);
+    // `git diff` 會順手更新清單裡記的檔案時間，內容沒變，不比那個檔。
+    let seen = || {
+        let all = mine(&s).into_iter();
+        all.filter(|(p, _)| p != ".git/index").collect::<Vec<_>>()
+    };
+    let before = seen();
     let listed = run(&list);
     let listed: BTreeSet<&str> = listed.lines().collect();
     assert_eq!(listed, BTreeSet::from(["README.md", "new.txt"]));
-    assert_eq!(mine(&s), before);
+    assert_eq!(seen(), before);
     run(&format!("{fill}{reset}"));
     let notes = || std::fs::read_to_string(s.user.join("notes.md")).unwrap();
     assert_eq!((head(&s), notes()), (tip.clone(), "我的筆記\n".into()));
@@ -592,8 +604,14 @@ fn files_already_new_are_finished_by_itself() {
     // 換完之後你又改了檔：不補。
     write(&s, "new.txt", "我改的\n");
     let before = mine(&s);
-    assert_eq!(look(&s).unwrap_err().0, Why::Half);
+    let (why, said) = look(&s).unwrap_err();
+    assert_eq!(why, Why::Half);
+    // README 的收法要從紀錄抄這兩版。
+    assert!(said.starts_with(&format!("從 {from} 換到 ")) && said.contains(" 的途中"));
     assert_eq!(mine(&s), before);
+    write(&s, "new.txt", "新的\n");
+    let (got, _) = during_scan(&s, |s| write(s, "new.txt", "掃到一半改的\n"));
+    assert_eq!(got.unwrap_err().0, Why::Half);
     write(&s, "new.txt", "新的\n");
     assert_eq!(look(&s), Ok((tip.clone(), true)));
     updated(&s, &tip);
