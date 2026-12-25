@@ -391,6 +391,153 @@ fn a_registered_script_is_read_from_main_not_from_the_branch() {
     assert!(done.checks.unwrap().script_changed);
 }
 
+/// 比對的兩個起點現在在哪（`main`、工作分支開始的那一顆），與是不是自己記著值（沒被換成指到別的 ref）。
+fn marks(control: &Path) -> Vec<(String, bool)> {
+    [MAIN, BASE]
+        .iter()
+        .map(|name| {
+            let say = |args: &[&str]| {
+                let o = Command::new("git").args(args).current_dir(control).output();
+                let o = o.unwrap();
+                (o.status.success(), String::from_utf8(o.stdout).unwrap())
+            };
+            let at = say(&["rev-parse", "-q", "--verify", name]).1;
+            (at.trim().to_string(), !say(&["symbolic-ref", "-q", name]).0)
+        })
+        .collect()
+}
+
+const MAIN: &str = "refs/remotes/origin/main";
+const BASE: &str = "refs/foreman/base";
+
+/// 測試動過比對的起點：跑完兩個都換回原本的值，那一格第一次就照測試的結果走，不會停在 git 的錯。紅的那次也一樣。
+#[test]
+fn tests_that_move_the_marks_leave_them_where_they_were() {
+    let del = |name: &str| format!("git update-ref --no-deref -d {name}");
+    let below = |name: &str| format!("{}; git update-ref {name}/x HEAD", del(name));
+    let ways = [
+        (
+            "moved",
+            format!("git update-ref {MAIN} HEAD; git update-ref {BASE} HEAD"),
+        ),
+        ("deleted", format!("{}; {}", del(MAIN), del(BASE))),
+        (
+            "to-another-ref",
+            format!(
+                "W=$(git symbolic-ref HEAD); git symbolic-ref {MAIN} $W; git symbolic-ref {BASE} $W"
+            ),
+        ),
+        ("main-below", below(MAIN)),
+        ("base-below", below(BASE)),
+        ("main-lock", format!("touch .git/{MAIN}.lock")),
+        ("base-lock", format!("touch .git/{BASE}.lock")),
+    ];
+    for (name, change) in ways {
+        let r = rig(&format!("marks-{name}"));
+        r.site.on_main("more", &[("m.txt", Some(b"m\n"))]);
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        sh_git(
+            &c,
+            &[
+                "fetch",
+                "-q",
+                "origin",
+                "+refs/heads/main:refs/remotes/origin/main",
+            ],
+        );
+        let (was, head) = (marks(&c), r.head());
+        assert_ne!(was[0], was[1], "主分支要比起點新，兩個才分得出來");
+        r.plan(&[format!("{}{change}", line(0, &rep(3, &[], &[])))]);
+        let done = run_checks::run(&r.order(20), &mut |_| Ok(()));
+        assert!(
+            matches!(&done, Ok(d) if matches!(d.outcome, ProgramOutcome::Passed { .. })),
+            "{name}：{done:?}"
+        );
+        assert_eq!(marks(&c), was, "{name}");
+        r.plan(&[format!("{}{change}", line(1, &rep(3, &["a"], &[])))]);
+        let done = run_checks::run(&r.order(21), &mut |_| Ok(()));
+        let done = done.unwrap_or_else(|e| panic!("{name}：{e}"));
+        assert!(failed(&done).contains("：a"), "{name}：{done:?}");
+        assert_eq!(marks(&c), was, "{name} 紅的那次");
+        assert_eq!(r.head(), head, "{name}：工作分支被動到");
+    }
+}
+
+/// 跑的是主分支上那版檢查腳本，說得出這次改過它：多了同名的標籤、上一次留下動過的主分支記號，都一樣。
+#[test]
+fn a_moved_main_mark_does_not_swap_the_check_script() {
+    let counts = |n: u32| {
+        let report = rep(n, &[], &[]);
+        format!("#!/bin/sh\nprintf '%s\\n' '{report}' > \"$FOREMAN_REPORT\"\n")
+    };
+    let r = rig("mark-script");
+    let path = "scripts/c.sh";
+    r.site.on_main("s", &[(path, Some(counts(1).as_bytes()))]);
+    r.change(10, path, &counts(99));
+    let c = r.site.control(JOB);
+    let ways: [(&str, &[&str]); 3] = [
+        ("none", &["status"]),
+        ("tag", &["update-ref", "refs/tags/origin/main", "HEAD"]),
+        ("moved", &["update-ref", MAIN, "HEAD"]),
+    ];
+    for (i, (name, change)) in ways.into_iter().enumerate() {
+        sh_git(&c, change);
+        let mut o = r.order(20 + i as u64);
+        o.workspace.as_mut().unwrap().project.checks = Some(path.to_string());
+        let done = r.go(&o);
+        assert_eq!(done.report.unwrap().total, 1, "{name}：跑到工作分支那版");
+        assert!(done.checks.unwrap().script_changed, "{name}");
+    }
+}
+
+/// 測試動了起點、那一格又被強制停掉，來不及放回去：再跑一次就回到原本那顆。
+#[test]
+fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
+    use foreman::engine::program::message::write_order;
+    let del = format!("git update-ref -d {BASE}");
+    for (name, change) in [
+        ("moved", format!("git update-ref {BASE} HEAD")),
+        ("deleted", del.clone()),
+        ("below", format!("{del}; git update-ref {BASE}/x HEAD")),
+    ] {
+        let r = rig(&format!("mark-kill-{name}"));
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        let was = marks(&c);
+        r.plan(&[format!("0|NONE|{change}; echo $$ > \"$D/pid\"; sleep 60")]);
+        let dir = foreman::worker::message::run_dir(&r.site.dir.join("runs"), JOB, 20);
+        let mut o = r.order(20);
+        o.dir = Some(dir.clone());
+        write_order(&dir, &o).unwrap();
+        let mut running = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .arg("program")
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
+            .arg(&dir)
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        let pid = loop {
+            match r.file("pid") {
+                Some(p) if p.ends_with('\n') => break p.trim().to_string(),
+                _ => assert!(began.elapsed() < Duration::from_secs(30), "{name}：沒跑到"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        running.kill().unwrap();
+        running.wait().unwrap();
+        // 腳本自己一個程序群組，foreman 被強制停掉時它還在。
+        let kill = ["-9", "--", &format!("-{pid}")];
+        assert!(Command::new("kill").args(kill).status().unwrap().success());
+        assert_ne!(marks(&c), was, "{name}：這支要真的動到");
+        r.plan(&[line(0, &rep(3, &[], &[]))]);
+        let done = r.go(&r.order(21));
+        assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+        assert_eq!(marks(&c), was, "{name}");
+    }
+}
+
 /// 用自己的位置找 repo 的檢查腳本：找不到就結束碼 2、不寫回報；找到就記下跑的是哪一支（`<d>/ran`），再照表演做。
 fn by_place(d: &Path) -> String {
     let find = format!(

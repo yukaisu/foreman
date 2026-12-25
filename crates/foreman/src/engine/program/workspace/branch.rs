@@ -21,8 +21,8 @@ use super::{broken, need, rerun_mark};
 use crate::store::Millis;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    REF_AI_HEAD, REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, read_ref,
-    renew_ai, set_ref,
+    REF_AI_HEAD, REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, main_ref,
+    read_ref, renew_ai, set_ref,
 };
 use std::collections::BTreeMap;
 
@@ -66,7 +66,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     Git::local(control)
         .args(["checkout", "-q", "-f", "-B", &name])
-        .arg(format!("origin/{}", p.branch))
+        .arg(main_ref(&p.branch))
         .run()?;
     mark("branch:checked-out")?;
     set_ref(control, REF_BASE, &head(control)?)?;

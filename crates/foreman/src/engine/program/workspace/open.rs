@@ -12,9 +12,12 @@
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
+use super::branch::PREFIX;
 use super::{broken, need};
+use crate::cmd_job::shell_word;
+use crate::engine::program::github::is_ancestor;
 use crate::workspace::git::{Git, clear_locks};
-use crate::workspace::{self, REF_BASE, git_dir, read_ref, renew_ai};
+use crate::workspace::{self, REF_BASE, clear_under, git_dir, main_ref, pin, read_ref, renew_ai};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -98,19 +101,70 @@ fn passed() -> ProgramOutcome {
     }
 }
 
-/// 抓主分支最新的那一顆到 `origin/<主分支>`。沒遠端時 origin 是你本機的 repo，抓的是你本機的主分支。
+/// 抓主分支最新的那一顆到 `main_ref`。沒遠端時 origin 是你本機的 repo，抓的是你本機的主分支。
 pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
+    let name = main_ref(branch);
+    // 記號底下多一層時抓不下來；被換成指到別的 ref 時，抓下來會寫到那邊去（那邊可能是工作分支）。先整理好再抓。
+    clear_under(control, &name)?;
+    if let Some(now) = read_ref(control, &name)? {
+        pin(control, &name, &now)?;
+    }
     Git::remote(control)
         .args(["fetch", "-q", "--no-tags", "origin"])
-        .arg(format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"))
+        .arg(format!("+refs/heads/{branch}:{name}"))
         .run()
         .map(|_| ())
+}
+
+/// 抓主分支，接著校正工作分支的起點（`settle_base`）。
+pub(crate) fn fetch_main_and_settle(control: &Path, branch: &str) -> Result<(), String> {
+    fetch_main(control, branch)?;
+    settle_base(control, branch).map_err(|e| format!("主分支抓到了，工作分支的起點對不回來：{e}"))
+}
+
+/// 工作分支的起點不見、或不在主分支的歷史裡（跑測試時被動過、又中途被停掉，來不及放回去）：用跟主分支分岔的那顆重記。
+/// 主分支要剛抓過才算得準，所以不公開，外面只叫得到上面那支。
+/// 主分支已經併進來過的，重記的會是併進來那顆，比原本的新：卡上「主分支也改了這個檔」可能少標、壓提交時接在較新的那顆後面。
+fn settle_base(control: &Path, branch: &str) -> Result<(), String> {
+    if !workspace::branch(control)?.is_some_and(|b| b.starts_with(PREFIX)) {
+        return Ok(());
+    }
+    let main = main_ref(branch);
+    if let Some(base) = read_ref(control, REF_BASE)?
+        && is_ancestor(control, &base, &main)?
+    {
+        return Ok(());
+    }
+    clear_under(control, REF_BASE)?;
+    let fork = Git::local(control)
+        .args(["merge-base", &main, "HEAD"])
+        .run()?
+        .line();
+    pin(control, REF_BASE, &fork)
+}
+
+/// 分支開過、起點卻不見，又不能在這裡抓主分支時，停下的原因：附一行貼了就補得回來的指令。
+/// 指令先拿掉兩個記號再抓，跟 `fetch_main` 同一個理由。放在中間獨立一行：`foreman job show` 會在最後一行接上版本。
+pub(crate) fn base_gone(control: &Path, branch: &str) -> String {
+    let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
+    let name = main_ref(branch);
+    let main = shell_word(&name);
+    let below = shell_word(&format!("{name}/"));
+    let spec = shell_word(&format!("+refs/heads/{branch}:{name}"));
+    format!(
+        "工作分支開過了，foreman 那份資料夾裡記的起點卻不見了，AI 會看不到這次改了什麼，所以沒往下做。\n\
+         在終端機貼這行補回來：\n\
+         {git} for-each-ref --format='option no-deref%0adelete %(refname)' {REF_BASE}/ {main} {below} | {git} update-ref --stdin \
+         && {git} fetch -q origin {spec} \
+         && {git} update-ref --no-deref {REF_BASE} \"$({git} -c core.commitGraph=false merge-base {main} HEAD)\"\n\
+         貼完再按〔重試〕；要放棄也先貼這行，不然還沒推的改動會一起刪掉。"
+    )
 }
 
 pub(crate) fn checkout_main(control: &Path, branch: &str) -> Result<(), String> {
     Git::local(control)
         .args(["checkout", "-q", "-f", "-B", branch])
-        .arg(format!("origin/{branch}"))
+        .arg(main_ref(branch))
         .run()
         .map(|_| ())
 }

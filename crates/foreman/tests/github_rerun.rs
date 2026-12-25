@@ -1095,3 +1095,50 @@ fn a_kill_at_every_step_merges_once() {
     );
     assert_eq!((r.ran(), r.d.merges()), (2, 1));
 }
+
+/// 重跑檢查途中被砍、比對的起點被動過，之後 GitHub 自己綠了、這裡不再重跑：合得進去，起點也回到主分支的歷史裡
+/// （不然合完要交接時會停下）。
+#[test]
+fn a_killed_rerun_leaves_a_usable_mark_even_when_github_turns_green() {
+    let base = "refs/foreman/base";
+    let below = format!("{base}/x");
+    let ways: [(&str, &[&[&str]]); 3] = [
+        ("moved", &[&["update-ref", base, "HEAD"]]),
+        ("deleted", &[&["update-ref", "-d", base]]),
+        (
+            "below",
+            &[&["update-ref", "-d", base], &["update-ref", &below, "HEAD"]],
+        ),
+    ];
+    for (name, change) in ways {
+        let mut r = moved(&format!("mark-{name}"));
+        let c = r.control();
+        let order = r.order();
+        let killed = r.act_with(&order, &mut |_, m| match m {
+            "checks:first" => Err("被砍了".to_string()),
+            _ => Ok(()),
+        });
+        assert!(killed.is_err());
+        // 這裡的「被砍」跑得到放回去那段，真的被砍跑不到：砍完再動一次。
+        for args in change {
+            sh_git(&c, args);
+        }
+        r.d.site.hub_set(|st| {
+            st.faults.rows.clear();
+            st.faults.ci_default = fake::Ci::Green;
+        });
+        let done = r.act();
+        assert_eq!(pr_of(&done.outcome).state, "merged", "{name}");
+        assert_eq!((r.ran(), r.d.merges()), (1, 1), "{name}：這裡不該再跑");
+        // 回錯就是起點不在主分支的歷史裡。
+        sh_git(
+            &c,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                base,
+                "refs/remotes/origin/main",
+            ],
+        );
+    }
+}

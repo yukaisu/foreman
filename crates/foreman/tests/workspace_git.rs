@@ -12,13 +12,14 @@
 
 mod workspace_common;
 
+use foreman::engine::program::message::ProgramOutcome;
 use foreman::engine::program::workspace::collect::changed_lines;
 use foreman::workspace::git::Git;
 use foreman::workspace::{self, REF_AI_HEAD, REF_BASE, put_back, read_ref};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 use workspace_common::{
-    assert_passed, broken, failed, files, fingerprint, lines_of, sh_git, site, write_exec,
+    act_with, assert_passed, broken, failed, files, fingerprint, lines_of, sh_git, site, write_exec,
 };
 
 #[test]
@@ -462,6 +463,123 @@ fn a_replaced_object_does_not_change_what_review_sees() {
     );
     assert_eq!(workspace::changes_text(&control, "main").unwrap(), text);
     assert_eq!(changed_lines(&control, "main").unwrap(), lines);
+}
+
+/// 專案的測試碰得到控制程式那份：比對的起點被動過之後再取回，行數與給審查看的改動跟沒動過一樣。
+/// 之後發現新的動法，在這裡加一列。
+#[test]
+fn moving_the_main_mark_does_not_change_the_line_count() {
+    let main = "refs/remotes/origin/main";
+    type Do = fn(&std::path::Path, &str, &str);
+    let ways: [(&str, Do); 9] = [
+        ("none", |_, _, _| {}),
+        ("moved", |c, main, at| {
+            sh_git(c, &["update-ref", main, at]);
+        }),
+        ("deleted", |c, main, _| {
+            sh_git(c, &["update-ref", "-d", main]);
+        }),
+        ("to-another-ref", |c, main, at| {
+            sh_git(c, &["update-ref", "refs/x/y", at]);
+            sh_git(c, &["symbolic-ref", main, "refs/x/y"]);
+        }),
+        ("to-the-work-branch", |c, main, _| {
+            let work = sh_git(c, &["symbolic-ref", "HEAD"]);
+            sh_git(c, &["symbolic-ref", main, work.trim()]);
+        }),
+        ("same-name-tag", |c, _, at| {
+            sh_git(c, &["update-ref", "refs/tags/origin/main", at]);
+        }),
+        ("same-name-branch", |c, _, at| {
+            sh_git(c, &["update-ref", "refs/heads/origin/main", at]);
+        }),
+        ("one-level-below", |c, main, at| {
+            sh_git(c, &["update-ref", "-d", main]);
+            sh_git(c, &["update-ref", &format!("{main}/x"), at]);
+        }),
+        ("commit-graph", |c, _, _| {
+            workspace_common::bend_commit_graph(c);
+        }),
+    ];
+    let lines = |n: usize| -> String { (1..=n).map(|i| format!("第 {i} 行\n")).collect() };
+    let mut wrong = Vec::new();
+    for (name, change) in ways {
+        let s = site(&format!("mark-{name}"));
+        s.on_main("more", &[("m.txt", Some(b"m\n"))]);
+        s.opened(1);
+        let control = s.control(1);
+        std::fs::write(s.ai(1).join("one.txt"), lines(140)).unwrap();
+        assert_eq!(lines_of(&s.act(1, 3, "collect-changes")), 140);
+        let first = workspace::head(&control).unwrap();
+        change(&control, main, &first);
+        std::fs::write(s.ai(1).join("two.txt"), lines(140)).unwrap();
+        let mut o = s.order(1, 4, "collect-changes");
+        o.entry = 2;
+        let got = act_with(&o, &mut |_| Ok(()));
+        let count = match &got {
+            Ok(o @ ProgramOutcome::Passed { .. }) => lines_of(o).to_string(),
+            other => format!("{other:?}"),
+        };
+        let seen = workspace::changes_text(&control, "main").unwrap_or_default();
+        let both = ["one.txt", "two.txt"].map(|f| seen.contains(f));
+        let on_top = workspace::parent_of(&control, "HEAD").unwrap();
+        if count != "280" || both != [true, true] || on_top.as_deref() != Some(first.as_str()) {
+            wrong.push(format!("{name}：{count}，看得到兩個檔 {both:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// 本機的 git 不准用 `origin/` 開頭的短名字：同名的標籤、分支排在前面，會換掉比對的起點。`--` 後面的是路徑，照跑。
+#[test]
+fn the_main_branch_is_always_named_in_full() {
+    let s = site("full-name");
+    s.opened(1);
+    let c = s.control(1);
+    for args in [
+        &["rev-parse", "origin/main"][..],
+        &["rev-list", "HEAD", "--not", "origin/main"],
+        &["merge-base", "origin/main", "HEAD"],
+        &["rev-list", "HEAD..origin/main"],
+        &["cat-file", "-e", "origin/main:README.md"],
+    ] {
+        let why = Git::local(&c).args(args).output().unwrap_err();
+        assert!(why.contains("main_ref"), "{args:?}：{why}");
+    }
+    let why = Git::content(&c, &["diff", "--numstat"])
+        .arg("origin/main...HEAD")
+        .output()
+        .unwrap_err();
+    assert!(why.contains("main_ref"), "{why}");
+    let ok = Git::local(&c).args(["ls-files", "--", "origin/a.txt"]);
+    assert_eq!(ok.output().unwrap().code, 0);
+}
+
+/// 算行數前抓不到主分支：停下、說得出改動已經存好；再試一次接得上，不會多存一個提交。
+#[test]
+fn collect_that_cannot_reach_main_stops_after_saving_and_goes_on_later() {
+    let s = site("no-main");
+    s.opened(1);
+    std::fs::write(s.ai(1).join("one.txt"), "一\n二\n").unwrap();
+    let c = s.control(1);
+    // 記號被別的程式鎖著，抓下來寫不進去（真的斷線 git 會自己等半分鐘，不在這裡等）。
+    let lock = c.join(".git/refs/remotes/origin/main.lock");
+    let o = s.order(1, 3, "collect-changes");
+    let why = act_with(&o, &mut |m| {
+        if m == "collect:synced" {
+            std::fs::write(&lock, "").unwrap();
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(
+        why.starts_with("改動已經存好，算行數前抓不到主分支"),
+        "{why}"
+    );
+    let saved = workspace::head(&c).unwrap();
+    assert_eq!(s.commits(1), 1);
+    assert_eq!(lines_of(&s.act(1, 4, "collect-changes")), 2);
+    assert_eq!(workspace::head(&c).unwrap(), saved, "多存了一個提交");
 }
 
 /// 會列內容或數行數的比對只准走 `Git::content`：以後多寫一處、直接下，第一次跑到就回錯，不會悄悄又能被藏住。只列檔名的照跑。

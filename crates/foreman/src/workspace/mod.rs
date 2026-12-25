@@ -7,6 +7,9 @@
 //! ```
 //! 控制程式那份裡記的位置（git 的 ref，不進資料檔）：
 //! - `refs/foreman/base`：工作分支從主分支哪一顆開始；有它＝分支開好了。
+//! - `refs/remotes/origin/<主分支>`（`main_ref`）：主分支上次抓到哪。這兩個是比對的起點，專案的測試碰得到這一份，所以跑檢查前後
+//!   照原樣保住：跑完寫回跑之前的值（`run_checks.rs` 的 `go`），來不及寫回的，下次抓主分支時重記（`open.rs` 的 `fetch_main_and_settle`）；
+//!   算行數、查金鑰、挑檢查腳本之前一律先重抓主分支。
 //! - `refs/foreman/branch-done`：開分支那格第一次做完（AI 那份也換新了）；之後再走回開分支，AI 那份有沒取回的改動就留舊的。
 //! - `refs/foreman/ai-head`、`refs/foreman/ai-tree`：AI 那份上次跟哪一顆提交、哪一份內容同步。
 //! - `refs/foreman/carried`：合併那格自己把主分支併進來做出的那個提交（沒衝突、AI 沒動手）；做過、還沒推被砍，重來認得出來。
@@ -178,6 +181,34 @@ pub fn set_ref(control: &Path, name: &str, value: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
+/// 主分支上次抓到哪一顆的那個 ref。一律用這個完整的名字：寫成 `origin/<主分支>` 時，git 先認同名的標籤與分支
+/// （`git.rs` 的 `output` 會擋）。
+pub fn main_ref(main: &str) -> String {
+    format!("refs/remotes/origin/{main}")
+}
+
+/// 把一個 ref 寫成 `value`。它被換成指到別的 ref 時，換回自己記著值，不順著寫到那邊去。
+pub fn pin(control: &Path, name: &str, value: &str) -> Result<(), String> {
+    Git::local(control)
+        .args(["update-ref", "--no-deref", name, value])
+        .run()
+        .map(|_| ())
+}
+
+/// 清掉 `name` 底下多出來的一層（`<name>/…`）：git 不准一個 ref 同時是資料夾，不清的話 `name` 寫不進去。
+pub fn clear_under(control: &Path, name: &str) -> Result<(), String> {
+    let under = Git::local(control)
+        .args(["for-each-ref", "--format=%(refname)"])
+        .arg(format!("{name}/"))
+        .run()?;
+    for r in String::from_utf8_lossy(&under.stdout).lines() {
+        Git::local(control)
+            .args(["update-ref", "--no-deref", "-d", r])
+            .run()?;
+    }
+    Ok(())
+}
+
 /// 控制程式那份現在切在哪一顆。
 pub fn head(control: &Path) -> Result<String, String> {
     Git::local(control)
@@ -230,7 +261,7 @@ pub fn delete_ref(control: &Path, name: &str) -> Result<(), String> {
 pub fn changed_paths(control: &Path, main: &str) -> Result<Vec<String>, String> {
     let out = Git::local(control)
         .args(["diff", "--name-only", "-z", "--no-renames"])
-        .arg(format!("origin/{main}...HEAD"))
+        .arg(format!("{}...HEAD", main_ref(main)))
         .run()?;
     Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
 }
@@ -244,7 +275,7 @@ pub fn changed_under(
 ) -> Result<Vec<String>, String> {
     let out = Git::local(control)
         .args(["diff", "--name-only", "-z", "--no-renames"])
-        .arg(format!("origin/{main}...{tip}"))
+        .arg(format!("{}...{tip}", main_ref(main)))
         .args(["--", path])
         .run()?;
     Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
@@ -256,7 +287,7 @@ pub fn changed_under(
 /// 不吃使用者的 diff 設定（顏色、外部 diff、文字轉換），也不看 repo 的 `.gitattributes`；夾了 NUL 的文字檔照樣列，NUL 印成 ␀
 /// （`Git::content`）。
 pub fn changes_text(control: &Path, main: &str) -> Result<String, String> {
-    let range = format!("origin/{main}...HEAD");
+    let range = format!("{}...HEAD", main_ref(main));
     let short = |rev: &str| -> Result<String, String> {
         Git::local(control)
             .args(["rev-parse", "--short", "--verify"])
@@ -266,7 +297,7 @@ pub fn changes_text(control: &Path, main: &str) -> Result<String, String> {
     };
     let fork = Git::local(control)
         .arg("merge-base")
-        .arg(format!("origin/{main}"))
+        .arg(main_ref(main))
         .arg("HEAD")
         .run()?
         .line();
