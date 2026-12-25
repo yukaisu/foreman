@@ -1,0 +1,521 @@
+//! 看一次你電腦上那份專案，能往前更新就更新（`once`）；不能就回為什麼，一個檔都不動。
+//! 什麼時候看、看完怎麼提醒在 `local_repo/mod.rs`。
+//!
+//! 只做一種更新：你在主分支上、沒有沒提交的改動、主分支上也沒有 GitHub 沒有的提交時，往前接到 GitHub 最新的那一版
+//! （`git merge --ff-only`）。不切分支、不暫存、不還原、不刪鎖檔，專案的 hook 也不跑（`workspace/git.rs` 的 `Git::follow`）。
+//!
+//! 順序有原因，改之前先看：
+//! 1. 位置與遠端跟登記的一樣，才去抓；抓到的那一版記成編號，後面不再用名字（名字隨時會被別的抓取換掉）。
+//! 2. 你的主分支已經有那一版就好了，不管你現在停在哪條分支。
+//! 3. 先認出「我們上次換到一半」（小檔，見下面），再看別的：半套看起來跟你改了檔一模一樣，叫你提交就錯了。
+//! 4. 先看有沒有別的 git 在做事，再看分支、提交、改動：別人做到一半時後面三樣都不準。
+//! 5. 要先查分支與改動才 `merge`：`--ff-only` 在別的分支上照樣會把那條往前推，不相干的檔已經 `git add` 時也照樣更新。
+//! 6. 掃 `/proc` 要一點時間，掃完再查一次別的 git 與分支才動手。
+//! 7. 好了沒看 HEAD，不看結束碼：`branch.main.mergeoptions` 設了 `--squash` 時結束碼 0、分支卻沒動。
+//!
+//! 小檔（`<資料檔名>-local-repo.json`，專案名對到從哪一版到哪一版）：`merge` 之前寫、確定沒動到檔或做完了才刪。
+//! 只用來分清楚「我們做到一半」與「你改的」；不見了最多是原因寫成別種，讀不懂當成沒有。
+//! 檔案已經全是新版、只差分支沒往前的，下一次自己補完：一個檔都不會變。
+//!
+//! 刻意不處理：
+//! - 最後一次查完到 git 上鎖之間的幾毫秒，你剛好切到一條沒有自己提交的舊分支：那條會被往前推到主分支。
+//!   git 沒有「只在某條分支上才做」的參數。
+//! - 放專案的硬碟整個沒回應：這條執行緒會卡住，其他專案也跟著不更新，巡查與工作照走。
+
+use crate::store::Project;
+use crate::workspace::git::{Git, Out, STUCK};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
+
+/// 抓新版最多等多久。60 秒：平常幾秒；沒抓完下次再抓，不會壞。什麼時候改：專案大到平常就要抓一分鐘。
+const FETCH: Duration = Duration::from_secs(60);
+
+/// 換檔案最多等多久。10 分鐘：砍掉會留下半套，寧可等。什麼時候改：真的有專案換一次要這麼久。
+const MERGE: Duration = Duration::from_secs(600);
+
+/// 其他每個 git 指令最多等多久。60 秒：都只是讀，平常不到一秒，等這麼久就是硬碟有問題。
+const READ: Duration = Duration::from_secs(60);
+
+/// 首頁最多列幾個會被蓋掉的檔：再多一行放不下，其他的在你那份跑一次 `git pull` 看得到。
+const NAMES: usize = 3;
+
+/// 做到一半的合併、挑提交、還原、二分找、rebase，git 會在自己的資料夾留下這些。
+const DOING: &[&str] = &[
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+];
+
+/// 為什麼這次沒更新。給人看的字每種固定（首頁收起一行認的是原文），只有 `Covers` 多列檔名；其他細節只印在紀錄裡。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    Moved,
+    Fetch,
+    GitBusy,
+    GitFailed,
+    OffBranch,
+    Ahead,
+    Dirty,
+    Half,
+    Covers(Vec<String>),
+    Running,
+}
+
+impl Why {
+    /// 多半一下就過去的：第一次不提醒。
+    pub fn passing(&self) -> bool {
+        matches!(self, Why::Fetch | Why::GitBusy | Why::Running)
+    }
+
+    /// 首頁那一行。
+    pub fn words(&self, p: &Project) -> String {
+        let main = &p.branch;
+        let why = match self {
+            Why::Moved => "那個位置跟登記的不一樣（資料夾不在、不是 git，或遠端網址換過）。跑 foreman project set 重新登記。".to_string(),
+            Why::Fetch => "從 GitHub 抓不到新版，每 10 分鐘自己再試。".to_string(),
+            Why::GitBusy => "有別的 git 指令在跑，或合併、rebase 做到一半。做完之後，10 分鐘內會自己更新。".to_string(),
+            Why::GitFailed => "更新時 git 出錯，每 10 分鐘自己再試。原話在控制程式的紀錄裡，請編輯器裡的 AI 查。".to_string(),
+            Why::OffBranch => format!("現在不在 {main} 分支上。切回 {main} 之後，10 分鐘內會自己更新。"),
+            Why::Ahead => format!("{main} 上有 GitHub 還沒有的提交。推上去或移到別的分支之後，10 分鐘內會自己更新。"),
+            Why::Dirty => "裡面有改了還沒提交的檔（在那裡跑 git status 看得到）。提交或還原之後，10 分鐘內會自己更新。".to_string(),
+            Why::Half => "上次更新做到一半被中斷，換過的檔不是你改的，先不要提交。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉收好。".to_string(),
+            Why::Covers(names) => {
+                let more = if names.len() > NAMES { format!(" 等 {} 個", names.len()) } else { String::new() };
+                let shown = names[..names.len().min(NAMES)].join("、");
+                format!("更新會蓋掉你沒進 git 的檔：{shown}{more}。移走或改名之後，10 分鐘內會自己更新。")
+            }
+            Why::Running => "有 python 或 uv 正在跑裡面的程式。跑完之後，10 分鐘內會自己更新。".to_string(),
+        };
+        format!(
+            "{} 合併好了，但你電腦上的 {} 沒跟著更新：{why}",
+            p.name, p.path
+        )
+    }
+}
+
+/// 沒更新的原因與只印在紀錄裡的細節。
+pub type Miss = (Why, String);
+
+/// 停下控制程式的那一邊與正在換檔案的這一邊對一下：關上之後不會再開始換；正在換就等它做完。
+#[derive(Default)]
+pub struct Door(AtomicU8);
+
+const IDLE: u8 = 0;
+const MERGING: u8 = 1;
+const SHUT: u8 = 2;
+
+impl Door {
+    fn swap(&self, from: u8, to: u8) -> bool {
+        (self.0)
+            .compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// 要開始換檔案了；已經關上回 `false`。
+    pub fn enter(&self) -> bool {
+        self.swap(IDLE, MERGING)
+    }
+
+    pub fn leave(&self) {
+        self.swap(MERGING, IDLE);
+    }
+
+    /// 關上。回 `false` 是正在換，關不了、要等。
+    pub fn shut(&self) -> bool {
+        self.swap(IDLE, SHUT)
+    }
+}
+
+/// 小檔裡的一筆：我們正要把這個專案從哪一版換到哪一版。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Step {
+    from: String,
+    to: String,
+}
+
+/// 小檔。
+struct Note<'a> {
+    file: &'a Path,
+    project: &'a str,
+}
+
+impl Note<'_> {
+    fn all(&self) -> Result<BTreeMap<String, Step>, String> {
+        let text = match std::fs::read(self.file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(e.to_string()),
+        };
+        serde_json::from_slice(&text).map_err(|e| e.to_string())
+    }
+
+    /// 記下這個專案那筆，`None` 是拿掉。整檔換掉，寫到一半被砍還是舊的那份。
+    fn put(&self, step: Option<Step>) -> Result<(), String> {
+        let mut all = self.all().unwrap_or_default();
+        let before = all.clone();
+        match step {
+            Some(s) => all.insert(self.project.to_string(), s),
+            None => all.remove(self.project),
+        };
+        if all == before {
+            return Ok(());
+        }
+        let fail = |e: std::io::Error| format!("{} 寫不進去：{e}", self.file.display());
+        let text = serde_json::to_vec(&all).map_err(|e| e.to_string())?;
+        let tmp = self.file.with_extension("tmp");
+        let mut out = std::fs::File::create(&tmp).map_err(fail)?;
+        out.write_all(&text)
+            .and_then(|()| out.sync_all())
+            .and_then(|()| std::fs::rename(&tmp, self.file))
+            .map_err(fail)
+    }
+}
+
+/// 你那份 repo；`root`、`git_dir`、`common` 都是真的完整路徑。
+struct Repo<'a> {
+    p: &'a Project,
+    root: PathBuf,
+    git_dir: PathBuf,
+    common: PathBuf,
+}
+
+fn git_in(dir: &Path, args: &[&str], limit: Duration) -> Result<Out, Miss> {
+    Git::follow(dir)
+        .args(args)
+        .within(limit)
+        .output()
+        .map_err(|e| (Why::GitFailed, e))
+}
+
+/// 跑完、結束碼 0 才要輸出；其他回 `GitFailed`。
+fn read(dir: &Path, args: &[&str]) -> Result<Out, Miss> {
+    let out = git_in(dir, args, READ)?;
+    if out.code == 0 {
+        return Ok(out);
+    }
+    Err((Why::GitFailed, said(args[0], &out)))
+}
+
+/// git 的原話排成一行，太長就截掉。
+fn said(what: &str, out: &Out) -> String {
+    let lines: Vec<&str> = out.stderr.lines().map(str::trim).collect();
+    let text: String = lines.join("；").chars().take(500).collect();
+    format!("git {what} 結束碼 {}：{text}", out.code)
+}
+
+fn real(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+impl<'a> Repo<'a> {
+    fn open(p: &'a Project) -> Result<Repo<'a>, Miss> {
+        let path = Path::new(&p.path);
+        let moved = |why: String| (Why::Moved, why);
+        if !path.is_dir() {
+            return Err(moved(format!("{} 不在", p.path)));
+        }
+        let root = real(path);
+        let top = git_in(&root, &["rev-parse", "--show-toplevel"], READ)?;
+        if top.code == STUCK {
+            return Err((Why::GitFailed, said("rev-parse", &top)));
+        }
+        if top.code != 0 || real(Path::new(&top.line())) != root {
+            return Err(moved(format!(
+                "不是 repo 最上層（{}）",
+                said("rev-parse", &top)
+            )));
+        }
+        let url = git_in(&root, &["config", "--get", "remote.origin.url"], READ)?;
+        if url.code == STUCK {
+            return Err((Why::GitFailed, said("config", &url)));
+        }
+        if Some(url.line()) != p.remote {
+            return Err(moved(format!("origin 現在是「{}」", url.line())));
+        }
+        let ask = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ];
+        let dirs = read(&root, &ask)?.line();
+        let (git_dir, common) = dirs.split_once('\n').unwrap_or((&dirs, &dirs));
+        Ok(Repo {
+            p,
+            git_dir: PathBuf::from(git_dir),
+            common: PathBuf::from(common),
+            root,
+        })
+    }
+
+    /// 抓 GitHub 上的主分支，回抓到的那一版。不碰 `FETCH_HEAD`：你自己的 `git pull` 可能正在用。
+    fn fetch(&self) -> Result<String, Miss> {
+        let main = &self.p.branch;
+        let to = format!("refs/remotes/origin/{main}");
+        let spec = format!("+refs/heads/{main}:{to}");
+        let args = [
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-prune",
+            "--no-write-fetch-head",
+            "origin",
+            &spec,
+        ];
+        let out = git_in(&self.root, &args, FETCH)?;
+        if out.code != 0 {
+            return Err((Why::Fetch, said("fetch", &out)));
+        }
+        let tip = format!("{to}^{{commit}}");
+        Ok(read(&self.root, &["rev-parse", "--verify", "-q", &tip])?.line())
+    }
+
+    fn head(&self) -> Result<String, Miss> {
+        Ok(read(
+            &self.root,
+            &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+        )?
+        .line())
+    }
+
+    /// `old` 是不是 `new` 的前面某一版；沒有 `old` 這條分支（128）也算不是。
+    fn within(&self, old: &str, new: &str) -> Result<bool, Miss> {
+        let args = ["merge-base", "--is-ancestor", old, new];
+        let out = git_in(&self.root, &args, READ)?;
+        if out.code == STUCK {
+            return Err((Why::GitFailed, said("merge-base", &out)));
+        }
+        Ok(out.code == 0)
+    }
+
+    fn on_main(&self) -> Result<bool, Miss> {
+        let out = git_in(&self.root, &["symbolic-ref", "-q", "--short", "HEAD"], READ)?;
+        if out.code == STUCK {
+            return Err((Why::GitFailed, said("symbolic-ref", &out)));
+        }
+        let (now, main) = (out.line(), &self.p.branch);
+        // 有同名的標籤時，git 印的短名前面會多 `heads/`。
+        Ok(&now == main || now == format!("heads/{main}"))
+    }
+
+    /// 有鎖檔的話是哪一個。
+    fn locked(&self) -> Option<PathBuf> {
+        let main = format!("refs/heads/{}.lock", self.p.branch);
+        [
+            self.git_dir.join("index.lock"),
+            self.git_dir.join("HEAD.lock"),
+            self.common.join(main),
+            self.common.join("packed-refs.lock"),
+        ]
+        .into_iter()
+        .find(|f| f.symlink_metadata().is_ok())
+    }
+
+    /// 別的 git 正在做事、或有事做到一半。
+    fn free(&self) -> Result<(), Miss> {
+        let doing = DOING.iter().map(|n| self.git_dir.join(n));
+        let mut doing = doing.filter(|f| f.symlink_metadata().is_ok());
+        match self.locked().or_else(|| doing.next()) {
+            Some(f) => Err((Why::GitBusy, format!("{} 在", f.display()))),
+            None => Ok(()),
+        }
+    }
+
+    /// 改了還沒提交的檔（沒進 git 的不算）。
+    fn changed(&self) -> Result<String, Miss> {
+        let args = [
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ];
+        Ok(read(&self.root, &args)?.line())
+    }
+
+    /// 檔案是不是跟那一版一字不差。
+    fn same_as(&self, commit: &str) -> Result<bool, Miss> {
+        let args = ["diff", "--quiet", "--no-ext-diff", "--no-textconv", commit];
+        let out = git_in(&self.root, &args, READ)?;
+        if out.code == STUCK {
+            return Err((Why::GitFailed, said("diff", &out)));
+        }
+        Ok(out.code == 0)
+    }
+
+    /// 有沒有 python 或 uv 正在跑這份裡的程式：換了檔它會前半用舊版、後半用新版。工作目錄在這份裡、又帶著這份裡的一個檔才算；
+    /// 這份底下別的工作樹不算。單一支讀不到（別的帳號、剛結束）跳過，整個列不出來才當成有。
+    fn unused(&self, proc: &Path) -> Result<(), Miss> {
+        let list = read(&self.root, &["worktree", "list", "--porcelain", "-z"])?;
+        let trees: Vec<PathBuf> = (list.nul_split().iter())
+            .filter_map(|l| l.strip_prefix(b"worktree "))
+            .map(|l| real(Path::new(std::ffi::OsStr::from_bytes(l))))
+            .filter(|t| *t != self.root)
+            .collect();
+        let inside =
+            |f: &Path| f.starts_with(&self.root) && !trees.iter().any(|t| f.starts_with(t));
+        let runs = |dir: &Path| -> Option<String> {
+            let name = std::fs::read_to_string(dir.join("comm")).ok()?;
+            let name = name.trim_end();
+            if !name.starts_with("python") && name != "uv" {
+                return None;
+            }
+            let cwd = dir.join("cwd").canonicalize().ok()?;
+            let args = std::fs::read(dir.join("cmdline")).ok()?;
+            let ours = |a: &[u8]| {
+                let file = cwd.join(std::ffi::OsStr::from_bytes(a)).canonicalize();
+                !a.is_empty()
+                    && !a.starts_with(b"-")
+                    && file.is_ok_and(|f| f.is_file() && inside(&f))
+            };
+            let hit = inside(&cwd) && args.split(|b| *b == 0).skip(1).any(ours);
+            hit.then(|| format!("{name}（{}）", dir.display()))
+        };
+        let all = std::fs::read_dir(proc)
+            .map_err(|e| (Why::Running, format!("{} 列不出來：{e}", proc.display())))?;
+        for entry in all.flatten() {
+            let name = entry.file_name();
+            if !name.as_bytes().iter().all(u8::is_ascii_digit) {
+                continue;
+            }
+            if let Some(who) = runs(&entry.path()) {
+                return Err((Why::Running, who));
+            }
+        }
+        Ok(())
+    }
+
+    /// 真的往前換到 `to`。寫了小檔才動手；確定沒動到檔或換好了才拿掉。
+    fn merge(&self, from: String, to: &str, note: &Note) -> Result<(), Miss> {
+        let step = Step {
+            from,
+            to: to.to_string(),
+        };
+        note.put(Some(step)).map_err(|e| (Why::GitFailed, e))?;
+        let args = [
+            "merge",
+            "--ff-only",
+            "-q",
+            "--no-squash",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            to,
+        ];
+        let out = git_in(&self.root, &args, MERGE)?;
+        if self.head()? == to {
+            return note.put(None).map_err(|e| (Why::GitFailed, e));
+        }
+        let (why, touched) = blame(&out);
+        if !touched {
+            note.put(None).map_err(|e| (Why::GitFailed, e))?;
+        }
+        Err((why, said("merge", &out)))
+    }
+}
+
+/// `merge` 沒做成是為什麼，與檔案可不可能已經換過。先信 git 自己說的，認不出來才當成別的。
+fn blame(out: &Out) -> (Why, bool) {
+    let text = &out.stderr;
+    let covers: Vec<String> = [
+        "untracked working tree files would be overwritten",
+        "would lose untracked files",
+    ]
+    .iter()
+    .filter_map(|head| text.split_once(head))
+    .flat_map(|(_, rest)| rest.lines().skip(1).map_while(|l| l.strip_prefix('\t')))
+    .map(str::to_string)
+    .collect();
+    if out.code == STUCK {
+        (Why::Half, true)
+    } else if !covers.is_empty() {
+        (Why::Covers(covers), false)
+    } else if text.contains("local changes") {
+        (Why::Dirty, false)
+    } else if text.contains("index.lock': File exists") {
+        (Why::GitBusy, false)
+    } else if text.contains("cannot lock ref") {
+        (Why::GitBusy, true)
+    } else {
+        (Why::GitFailed, true)
+    }
+}
+
+/// 看一次、能更新就更新。回你的主分支現在有的那一版；`false` 是本來就有了。順序與為什麼見檔頭。
+/// `proc` 是 `/proc`（測試換成假的），`note` 是那個小檔，`say` 印一行不影響結果的事。
+pub fn once(
+    p: &Project,
+    proc: &Path,
+    note: &Path,
+    door: &Door,
+    say: &mut dyn FnMut(String),
+) -> Result<(String, bool), Miss> {
+    let repo = Repo::open(p)?;
+    let note = Note {
+        file: note,
+        project: &p.name,
+    };
+    let drop_note = |note: &Note| note.put(None).map_err(|e| (Why::GitFailed, e));
+    let tip = repo.fetch()?;
+    if repo.within(&tip, &format!("refs/heads/{}", p.branch))? {
+        drop_note(&note)?;
+        return Ok((tip, false));
+    }
+    let head = repo.head()?;
+    let half = note.all().unwrap_or_else(|e| {
+        say(format!("{} 讀不懂，當成沒有：{e}", note.file.display()));
+        BTreeMap::new()
+    });
+    let mut finish = None;
+    if let Some(step) = half.get(&p.name) {
+        let locked = repo.locked();
+        if step.from != head || (locked.is_none() && repo.changed()?.is_empty()) {
+            drop_note(&note)?;
+        } else if locked.is_none() && repo.on_main()? && repo.same_as(&step.to)? {
+            finish = Some(step.to.clone());
+        } else {
+            let lock = locked.map_or(String::new(), |f| format!("，{} 在", f.display()));
+            let detail = format!("從 {} 換到 {} 的途中{lock}", step.from, step.to);
+            return Err((Why::Half, detail));
+        }
+    }
+    repo.free()?;
+    if finish.is_none() {
+        if !repo.on_main()? {
+            return Err((Why::OffBranch, String::new()));
+        }
+        if !repo.within("HEAD", &tip)? {
+            return Err((Why::Ahead, String::new()));
+        }
+        let changed = repo.changed()?;
+        if !changed.is_empty() {
+            let some: Vec<&str> = changed.lines().take(NAMES).map(str::trim).collect();
+            return Err((Why::Dirty, some.join("；")));
+        }
+    }
+    repo.unused(proc)?;
+    repo.free()?;
+    if !repo.on_main()? {
+        return Err((Why::OffBranch, String::new()));
+    }
+    let to = finish.unwrap_or_else(|| tip.clone());
+    if !door.enter() {
+        return Err((Why::GitBusy, "控制程式正在停下，這次不動".to_string()));
+    }
+    let done = repo.merge(head, &to, &note);
+    door.leave();
+    done?;
+    if to != tip {
+        // 補完上次那一版之後，GitHub 又往前了：接著跟到最新的。小檔已經拿掉，最多再走一次。
+        return once(p, proc, note.file, door, say).map(|(at, _)| (at, true));
+    }
+    Ok((tip, true))
+}

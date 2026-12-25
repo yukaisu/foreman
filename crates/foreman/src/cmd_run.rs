@@ -11,6 +11,7 @@
 //! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
 //!   錯誤只印這一輪新出現的。同一個錯每秒都會再遇到一次，每秒印會把畫面洗掉。
 //! - 資料檔每天自動備份一份到 `--backups`（`backup_daily.rs`）；沒給照開，頁頂亮提醒。
+//! - 工作合進主分支之後，你電腦上那份專案跟著更新（`local_repo/`）；更新不了頁頂亮提醒，工作照做。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
 //!
@@ -42,7 +43,9 @@ use crate::guard::prints::Built;
 use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
 use crate::load::{self, Load};
+use crate::local_repo::LocalRepos;
 use crate::outbound::OutboundSpec;
+use crate::store::ALERT_LOCAL_REPO;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::store::{JobId, Millis};
@@ -434,7 +437,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         }
         let kind = crate::store::ALERT_CLAUDE_CHECK;
         if let Some(open) = &pinned.alert
-            && let Err(why) = put_alert(&writer.handle(), kind, open.clone())
+            && let Err(why) = put_alert(&writer.handle(), kind, "", open.clone())
         {
             say(&why);
         }
@@ -604,14 +607,20 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     // 開著時看 Claude Code 版本、背景驗、換版、正在用的那份不見時退回（claude_keeper.rs）；假 AI 不看。
     let alerts = writer.handle();
     let mut daily = Daily::new(&db, opts.backups.as_deref());
+    let mut locals = LocalRepos::new(&db);
     let mut guard = || {
         // 放在看版本之前：假 AI 沒有版本可看，備份照做。
         let now = cmd_job::now();
         let mut put = |open: Option<String>| {
-            let write = |open| put_alert(&alerts, crate::store::ALERT_BACKUP, open);
+            let write = |open| put_alert(&alerts, crate::store::ALERT_BACKUP, "", open);
             gate.backup_alert(open, now, write)
         };
         for l in daily.patrol(now, Instant::now(), &mut put) {
+            say(&l);
+        }
+        // 合併後更新你電腦上那份：在另一條執行緒做，這裡只收結果。
+        let mut tell = |project: &str, open| put_alert(&alerts, ALERT_LOCAL_REPO, project, open);
+        for l in locals.patrol(now, Instant::now(), &mut tell) {
             say(&l);
         }
         let keeper = keeper.as_mut()?;
@@ -620,7 +629,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             say(l);
         }
         if let Some(open) = turn.alert
-            && let Err(why) = put_alert(&alerts, crate::store::ALERT_CLAUDE_CHECK, open)
+            && let Err(why) = put_alert(&alerts, crate::store::ALERT_CLAUDE_CHECK, "", open)
         {
             say(&why);
         }
@@ -635,6 +644,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         &mut guard,
         &gate,
     );
+    // 正在換你那份的檔就等它做完：這支一結束，系統會強制砍剩下的。
+    locals.finish();
     // 背景驗在巡查之後、丟掉巡查之前收：它起的驗的工人要收掉，不留著用額度。
     if let Some(k) = keeper {
         k.finish(&mut |l| say(l));
@@ -933,14 +944,15 @@ fn pin(
     }))
 }
 
-/// `kind` 那則頁頂提醒（同時只有一則的那幾種）寫進資料檔：`Some(原文)` 開、`None` 收。
+/// `kind` 那則頁頂提醒（`subject` 講哪一個，不分的給空字串；同一個同時只有一則）寫進資料檔：`Some(原文)` 開、`None` 收。
 /// 寫不進去回要印的那行，照常巡（只影響網頁看不看得到）。
 fn put_alert(
     h: &crate::store::writer::Handle,
     kind: &str,
+    subject: &str,
     open: Option<String>,
 ) -> Result<(), String> {
-    let (kind, subject) = (kind.to_string(), String::new());
+    let (kind, subject) = (kind.to_string(), subject.to_string());
     let w = match open {
         Some(raw) => crate::store::AlertWrite::Set { kind, subject, raw },
         None => crate::store::AlertWrite::Clear { kind, subject },

@@ -624,6 +624,34 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 有遠端、有工作合進去過的專案：最晚那次合併的時間、`local_repo` 提醒開著沒有。照名字排。
+    pub fn merged_projects(&self) -> Result<Vec<(Project, Millis, bool)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, max(r.updated_at),
+               EXISTS (SELECT 1 FROM alerts a WHERE a.kind = ?1 AND a.subject = p.name AND a.cleared_at IS NULL)
+             FROM projects p JOIN jobs j ON j.project = p.name JOIN prs r ON r.job_id = j.id AND r.state = 'merged'
+             WHERE p.remote IS NOT NULL GROUP BY p.name ORDER BY p.name",
+        )?;
+        let rows = stmt
+            .query_map([super::ALERT_LOCAL_REPO], |r| {
+                Ok((project_row(r)?, r.get(7)?, r.get(8)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// `local_repo` 提醒開著、但專案沒登記了或沒有遠端的那幾個名字。
+    pub fn stray_local_alerts(&self) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT subject FROM alerts WHERE kind = ?1 AND cleared_at IS NULL
+               AND subject NOT IN (SELECT name FROM projects WHERE remote IS NOT NULL)",
+        )?;
+        let rows = stmt
+            .query_map([super::ALERT_LOCAL_REPO], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// 自動開的小修，這個專案是不是不用等你按〔開始〕；沒登記的一律要等。
     pub fn auto_start(&self, project: &str) -> Result<bool, StoreError> {
         let sql = "SELECT auto_start FROM projects WHERE name = ?1";

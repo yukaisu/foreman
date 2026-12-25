@@ -1,0 +1,493 @@
+//! 看一次你電腦上那份專案、能更新就更新（`local_repo::update::once`）：什麼時候更新，什麼時候一個檔都不動、寫哪個原因。
+//!
+//! 邊界：repo 與遠端是 `workspace_common::site` 造的（遠端是同一台機器上的裸 repo），叫真的 git；`/proc` 換成假的資料夾。
+//! 「不動」比的是整個資料夾每個檔的內容，加上 `.git` 裡的 HEAD、清單、分支、鎖檔（`mine`）。
+//! 換到一半被砍的那種直接擺出小檔加半套，不靠真的砍（時間抓不準）；分支更新時才被鎖住，用不能寫的 `refs/heads` 重現。
+//! 拿掉會紅的：`once` 的每一道判斷、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
+//! 保護不到：真的 GitHub 與登入；抓、換檔案超過時限；最後一次查完到 git 上鎖之間的幾毫秒。
+//! 什麼時候看、提醒怎麼開在 `tests/local_repo.rs`。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod workspace_common;
+
+use foreman::local_repo::update::{Door, Miss, Why, once};
+use std::collections::BTreeMap;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use workspace_common::{Site, fingerprint, sh_git, site, write_exec};
+
+fn note(s: &Site) -> PathBuf {
+    s.dir.join("foreman.db-local-repo.json")
+}
+
+/// 空的假 `/proc`：沒有程式在跑。
+fn proc(s: &Site) -> PathBuf {
+    let dir = s.dir.join("proc");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn look(s: &Site) -> Result<(String, bool), Miss> {
+    let door = Door::default();
+    let quiet = &mut |l| panic!("不該說話：{l}");
+    once(&s.project(), &proc(s), &note(s), &door, quiet)
+}
+
+/// 你看得到的全部：每個檔的內容，加上 `.git` 裡的 HEAD、清單、分支與鎖檔。
+fn mine(s: &Site) -> BTreeMap<String, String> {
+    let git = |p: &str| {
+        let lock = Path::new(p).extension().is_some_and(|e| e == "lock");
+        [".git/HEAD", ".git/index", ".git/packed-refs"].contains(&p)
+            || p.starts_with(".git/refs/heads/")
+            || lock
+    };
+    let all = fingerprint(&s.user).into_iter();
+    all.filter(|(p, _)| !p.starts_with(".git/") || git(p))
+        .collect()
+}
+
+fn write(s: &Site, file: &str, text: &str) {
+    let full = s.user.join(file);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(full, text).unwrap();
+}
+
+fn head(s: &Site) -> String {
+    sh_git(&s.user, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+/// 新版：改一個檔、加兩個檔。
+fn merged(s: &Site) -> String {
+    let files: [(&str, Option<&[u8]>); 3] = [
+        ("src/lib.rs", Some(b"pub fn b() {}\n")),
+        ("new.txt", Some("新的\n".as_bytes())),
+        ("local.cfg", Some("新版的\n".as_bytes())),
+    ];
+    s.on_main("new", &files)
+}
+
+/// 停在新版、沒有沒提交的改動、小檔也收掉了。
+fn updated(s: &Site, tip: &str) {
+    assert_eq!(head(s), tip);
+    assert_eq!(
+        sh_git(&s.user, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/main"
+    );
+    let status = ["status", "--porcelain", "--untracked-files=no"];
+    assert_eq!(sh_git(&s.user, &status), "");
+    let left = std::fs::read_to_string(note(s)).unwrap_or_default();
+    assert!(!left.contains("demo"), "小檔沒收：{left}");
+}
+
+/// 乾淨的那份：更新到最新那一版，專案的 hook 一支都沒跑、你的 git 設定改不了做法、你自己 `git pull` 用的檔沒被碰。
+#[test]
+fn a_clean_copy_is_updated() {
+    let s = site("follow");
+    let ran = s.dir.join("hook-ran");
+    for hook in [
+        "post-merge",
+        "reference-transaction",
+        "post-index-change",
+        "post-checkout",
+    ] {
+        let text = format!("#!/bin/sh\necho {hook} >> '{}'\n", ran.display());
+        write_exec(&s.user.join(".git/hooks").join(hook), &text);
+    }
+    for (key, value) in [
+        ("branch.main.mergeoptions", "--squash"),
+        ("merge.ff", "false"),
+        ("merge.autostash", "true"),
+    ] {
+        sh_git(&s.user, &["config", key, value]);
+    }
+    write(&s, "notes/草稿.md", "沒進 git 的\n");
+    let tip = merged(&s);
+    assert_eq!(look(&s), Ok((tip.clone(), true)));
+    updated(&s, &tip);
+    assert_eq!(
+        std::fs::read_to_string(s.user.join("new.txt")).unwrap(),
+        "新的\n"
+    );
+    assert!(s.user.join("notes/草稿.md").exists());
+    assert!(!ran.exists(), "跑了專案的 hook");
+    assert!(!s.user.join(".git/FETCH_HEAD").exists(), "碰了 FETCH_HEAD");
+    let before = mine(&s);
+    assert_eq!(look(&s), Ok((tip, false)));
+    assert_eq!(mine(&s), before);
+}
+
+/// 主分支已經有新版時就好了，不管你現在停在哪條分支、有沒有沒提交的改動。
+#[test]
+fn a_main_that_already_has_it_is_fine_wherever_you_are() {
+    let s = site("had");
+    let tip = merged(&s);
+    sh_git(&s.user, &["pull", "-q", "--ff-only", "origin", "main"]);
+    sh_git(&s.user, &["checkout", "-q", "-b", "wip"]);
+    write(&s, "README.md", "改到一半\n");
+    let before = mine(&s);
+    assert_eq!(look(&s), Ok((tip, false)));
+    assert_eq!(mine(&s), before);
+}
+
+/// 一種情況一列：先弄成那樣，看一次，什麼都沒動、原因對、細節裡有那個字。
+#[test]
+fn anything_of_yours_is_left_alone() {
+    type Case = (&'static str, fn(&Site), Why, &'static str);
+    let cases: [Case; 20] = [
+        (
+            "dirty",
+            |s| write(s, "README.md", "我改的\n"),
+            Why::Dirty,
+            "README.md",
+        ),
+        (
+            "staged",
+            |s| {
+                write(s, "mine.txt", "我加的\n");
+                sh_git(&s.user, &["add", "mine.txt"]);
+            },
+            Why::Dirty,
+            "mine.txt",
+        ),
+        (
+            // `git status` 看不到的改動：git 自己擋，檔名只在紀錄裡看得到。
+            "skip",
+            |s| {
+                sh_git(&s.user, &["update-index", "--skip-worktree", "src/lib.rs"]);
+                write(s, "src/lib.rs", "我改的\n");
+            },
+            Why::Dirty,
+            "src/lib.rs",
+        ),
+        (
+            "branch",
+            |s| drop(sh_git(&s.user, &["checkout", "-q", "-b", "wip"])),
+            Why::OffBranch,
+            "",
+        ),
+        (
+            "detached",
+            |s| drop(sh_git(&s.user, &["checkout", "-q", "--detach"])),
+            Why::OffBranch,
+            "",
+        ),
+        (
+            "ahead",
+            |s| {
+                write(s, "mine.txt", "我的\n");
+                sh_git(&s.user, &["add", "-A"]);
+                sh_git(&s.user, &["commit", "-q", "-m", "還沒推"]);
+            },
+            Why::Ahead,
+            "",
+        ),
+        (
+            "index-lock",
+            |s| write(s, ".git/index.lock", ""),
+            Why::GitBusy,
+            "index.lock",
+        ),
+        (
+            "head-lock",
+            |s| write(s, ".git/HEAD.lock", ""),
+            Why::GitBusy,
+            "HEAD.lock",
+        ),
+        (
+            "main-lock",
+            |s| write(s, ".git/refs/heads/main.lock", ""),
+            Why::GitBusy,
+            "main.lock",
+        ),
+        (
+            "packed-lock",
+            |s| write(s, ".git/packed-refs.lock", ""),
+            Why::GitBusy,
+            "packed-refs.lock",
+        ),
+        (
+            "merging",
+            |s| write(s, ".git/MERGE_HEAD", ""),
+            Why::GitBusy,
+            "MERGE_HEAD",
+        ),
+        (
+            "rebasing",
+            |s| write(s, ".git/rebase-merge/x", ""),
+            Why::GitBusy,
+            "rebase-merge",
+        ),
+        (
+            "covers",
+            |s| write(s, "new.txt", "我的\n"),
+            Why::Covers(vec!["new.txt".into()]),
+            "",
+        ),
+        (
+            // 被忽略的檔，git 平常直接蓋掉。
+            "covers-ignored",
+            |s| {
+                write(s, ".git/info/exclude", "local.cfg\n");
+                write(s, "local.cfg", "我的設定\n");
+            },
+            Why::Covers(vec!["local.cfg".into()]),
+            "",
+        ),
+        (
+            "covers-dir",
+            |s| write(s, "new.txt/裡面", "我的\n"),
+            Why::Covers(vec!["new.txt".into()]),
+            "",
+        ),
+        (
+            "url",
+            |s| {
+                drop(sh_git(
+                    &s.user,
+                    &["remote", "set-url", "origin", "/elsewhere"],
+                ))
+            },
+            Why::Moved,
+            "/elsewhere",
+        ),
+        (
+            "not-git",
+            |s| std::fs::rename(s.user.join(".git"), s.user.join("git-old")).unwrap(),
+            Why::Moved,
+            "最上層",
+        ),
+        (
+            "gone",
+            |s| std::fs::rename(&s.user, s.dir.join("搬走")).unwrap(),
+            Why::Moved,
+            "不在",
+        ),
+        (
+            "no-remote",
+            |s| std::fs::rename(&s.remote, s.dir.join("remote-old")).unwrap(),
+            Why::Fetch,
+            "fetch",
+        ),
+        (
+            "python",
+            |s| running(s, "7", "python3.12", &s.user, &["python3", "run.sh"]),
+            Why::Running,
+            "python3.12",
+        ),
+    ];
+    for (name, set, why, detail) in cases {
+        let s = site(&format!("leave-{name}"));
+        merged(&s);
+        set(&s);
+        let there = s.user.exists();
+        let before = there.then(|| mine(&s));
+        let (got, said) = look(&s).expect_err(name);
+        assert_eq!(got, why, "{name}：{said}");
+        assert!(said.contains(detail), "{name}：{said}");
+        assert_eq!(there.then(|| mine(&s)), before, "{name} 動到了");
+        // 小檔留著的話，下一次會把你改的當成我們做到一半。
+        let (again, said) = look(&s).expect_err(name);
+        assert_eq!(again, why, "{name} 第二次：{said}");
+    }
+}
+
+/// 假 `/proc` 裡放一支程式。
+fn running(s: &Site, pid: &str, name: &str, cwd: &Path, args: &[&str]) {
+    let dir = proc(s).join(pid);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("comm"), format!("{name}\n")).unwrap();
+    std::fs::write(dir.join("cmdline"), args.join("\0") + "\0").unwrap();
+    symlink(cwd, dir.join("cwd")).unwrap();
+}
+
+/// 不算「正在跑裡面的程式」的：別的程式、跑別處的檔、只帶選項的、在別的工作樹裡的、讀不到的（別的帳號）。照樣更新。
+#[test]
+fn only_python_running_your_files_holds_it() {
+    let s = site("proc");
+    let tree = s.user.join("trees/a");
+    sh_git(
+        &s.user,
+        &["worktree", "add", "-q", "-b", "a", tree.to_str().unwrap()],
+    );
+    running(&s, "1", "vim", &s.user, &["vim", "run.sh"]);
+    running(&s, "2", "python3", &s.user, &["python3", "/bin/sh"]);
+    running(
+        &s,
+        "3",
+        "python3",
+        &s.user,
+        &["python3", "-run.sh", "沒這個檔"],
+    );
+    running(&s, "4", "uv", &tree, &["uv", "run", "run.sh"]);
+    running(&s, "5", "python3", &s.dir, &["python3", "user/run.sh"]);
+    running(
+        &s,
+        "6",
+        "python3",
+        Path::new("/沒有"),
+        &["python3", "run.sh"],
+    );
+    running(&s, "self", "python3", &s.user, &["python3", "run.sh"]);
+    let tip = merged(&s);
+    assert_eq!(look(&s), Ok((tip.clone(), true)));
+    updated(&s, &tip);
+    // uv 也算；整份清單列不出來當成有人在用。
+    s.on_main("more", &[("more.txt", Some(b"x"))]);
+    let before = mine(&s);
+    running(&s, "8", "uv", &s.user, &["uv", "run", "./run.sh"]);
+    assert_eq!(look(&s).unwrap_err().0, Why::Running);
+    std::fs::rename(proc(&s), s.dir.join("proc-old")).unwrap();
+    let door = Door::default();
+    let none = s.dir.join("沒有");
+    let got = once(&s.project(), &none, &note(&s), &door, &mut |_| {});
+    assert_eq!(got.unwrap_err().0, Why::Running);
+    assert_eq!(mine(&s), before);
+}
+
+/// 換到一半被砍（檔案換了一些、鎖檔還在）：寫的是上次做到一半，不叫你提交；鎖檔刪了也還是。收好之後自己更新。
+#[test]
+fn a_half_done_update_is_not_called_your_change() {
+    let s = site("half");
+    let from = head(&s);
+    let tip = merged(&s);
+    let step = format!(r#"{{"demo":{{"from":"{from}","to":"{tip}"}}}}"#);
+    std::fs::write(note(&s), step).unwrap();
+    write(&s, "src/lib.rs", "pub fn b() {}\n");
+    write(&s, ".git/index.lock", "");
+    for lock in [true, false] {
+        if !lock {
+            std::fs::remove_file(s.user.join(".git/index.lock")).unwrap();
+        }
+        let before = mine(&s);
+        let (why, said) = look(&s).unwrap_err();
+        assert_eq!(why, Why::Half, "{said}");
+        assert_eq!(said.contains("index.lock"), lock, "{said}");
+        assert_eq!(mine(&s), before);
+    }
+    // README 教的收法。
+    sh_git(&s.user, &["reset", "-q", "--hard", "origin/main"]);
+    assert_eq!(look(&s), Ok((tip.clone(), false)));
+    updated(&s, &tip);
+}
+
+/// 小檔留著、但其實沒動到檔，或你已經自己往前走了：那筆不算，照平常判。
+#[test]
+fn a_note_that_no_longer_fits_is_dropped() {
+    let s = site("stale");
+    let (from, tip) = (head(&s), merged(&s));
+    let step = |from: &str| format!(r#"{{"demo":{{"from":"{from}","to":"{tip}"}}}}"#);
+    // 不是從現在這一版換的：你改的就是你改的。
+    std::fs::write(note(&s), step(&tip)).unwrap();
+    write(&s, "README.md", "我改的\n");
+    assert_eq!(look(&s).unwrap_err().0, Why::Dirty);
+    sh_git(&s.user, &["checkout", "-q", "README.md"]);
+    // 那次還沒動到檔就停了。
+    std::fs::write(note(&s), step(&from)).unwrap();
+    assert_eq!(look(&s), Ok((tip.clone(), true)));
+    updated(&s, &tip);
+}
+
+/// 檔案換完、分支還沒往前就停住：下一次自己補完，補完接著跟到這之間又多的那一版。
+#[test]
+fn files_already_new_are_finished_by_itself() {
+    let s = site("finish");
+    let heads = s.user.join(".git/refs/heads");
+    let mode = |m| std::fs::set_permissions(&heads, std::fs::Permissions::from_mode(m)).unwrap();
+    let from = head(&s);
+    merged(&s);
+    mode(0o555);
+    let (why, said) = look(&s).unwrap_err();
+    mode(0o755);
+    assert_eq!(why, Why::GitBusy, "{said}");
+    assert_eq!(head(&s), from);
+    assert!(
+        s.user.join("new.txt").exists(),
+        "該停在一半，這支才驗得到補完"
+    );
+    let tip = s.on_main("more", &[("more.txt", Some(b"x"))]);
+    // 換完之後你又改了檔：不補。
+    write(&s, "new.txt", "我改的\n");
+    let before = mine(&s);
+    assert_eq!(look(&s).unwrap_err().0, Why::Half);
+    assert_eq!(mine(&s), before);
+    write(&s, "new.txt", "新的\n");
+    assert_eq!(look(&s), Ok((tip.clone(), true)));
+    updated(&s, &tip);
+    assert!(s.user.join("more.txt").exists());
+}
+
+/// 小檔讀不懂：說一聲，當成沒有，照樣更新。
+#[test]
+fn a_broken_note_is_said_and_ignored() {
+    let s = site("note");
+    let tip = merged(&s);
+    std::fs::write(note(&s), "壞的").unwrap();
+    let mut said = Vec::new();
+    let door = Door::default();
+    let got = once(&s.project(), &proc(&s), &note(&s), &door, &mut |l| {
+        said.push(l)
+    });
+    assert_eq!(got, Ok((tip.clone(), true)));
+    assert!(said.len() == 1 && said[0].contains("讀不懂"), "{said:?}");
+    updated(&s, &tip);
+}
+
+/// 控制程式要停了：還沒開始換的就不換；正在換的關不上，要等。
+#[test]
+fn stopping_keeps_it_from_starting() {
+    let s = site("door");
+    merged(&s);
+    let before = mine(&s);
+    let door = Door::default();
+    assert!(door.shut());
+    let got = once(&s.project(), &proc(&s), &note(&s), &door, &mut |_| {});
+    assert_eq!(got.unwrap_err().0, Why::GitBusy);
+    assert_eq!(mine(&s), before);
+    let door = Door::default();
+    assert!(door.enter() && !door.shut());
+    door.leave();
+    assert!(door.shut() && !door.enter());
+}
+
+/// 首頁那一行每種原因的字，與 README 那張表寫的一樣；檔名最多列三個。
+#[test]
+fn every_reason_is_in_the_readme() {
+    let s = site("words");
+    let p = s.project();
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let readme = std::fs::read_to_string(readme).unwrap();
+    assert!(readme.contains("\n### 合併後更新你電腦上那份\n"));
+    let names = |n: usize| (1..=n).map(|i| format!("{i}.txt")).collect::<Vec<_>>();
+    let start = format!("demo 合併好了，但你電腦上的 {} 沒跟著更新：", p.path);
+    for why in [
+        Why::Moved,
+        Why::Fetch,
+        Why::GitBusy,
+        Why::GitFailed,
+        Why::OffBranch,
+        Why::Ahead,
+        Why::Dirty,
+        Why::Half,
+        Why::Covers(names(1)),
+        Why::Running,
+    ] {
+        let words = why.words(&p);
+        let rest = words.strip_prefix(&start).unwrap();
+        let first = rest.split(['。', '，', '：', '（']).next().unwrap();
+        assert!(
+            readme.contains(&format!("| `{first}")),
+            "README 沒有：{first}"
+        );
+    }
+    let said = |n| Why::Covers(names(n)).words(&p);
+    assert!(
+        said(3).contains("：1.txt、2.txt、3.txt。移走"),
+        "{}",
+        said(3)
+    );
+    assert!(
+        said(5).contains("：1.txt、2.txt、3.txt 等 5 個。移走"),
+        "{}",
+        said(5)
+    );
+}
