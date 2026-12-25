@@ -241,6 +241,32 @@ fn giving_step_must_give_a_proper_list() {
     assert_eq!(w.job.status, Status::Ready { step: 1 });
 }
 
+/// 完成條件裡像提交編號的字：真的工作交過的寫法抓得到；日期、短色碼、檔名、工作編號不誤抓。
+#[test]
+fn commit_ids_are_spotted_in_a_criterion() {
+    let long = "0123456789abcdef0123456789abcdef01234567";
+    let cases: &[(&str, &[&str])] = &[
+        ("跑 `git diff --stat db023ab`，只列出三個檔。", &["db023ab"]),
+        ("跟開工前的版本442b2a8比", &["442b2a8"]),
+        (
+            "`git show 442b2a8:scripts/check.sh`、`4cc6d57..HEAD`",
+            &["442b2a8", "4cc6d57"],
+        ),
+        (long, &[long]),
+        (
+            "這件工作的改動只有 `README.md` 一個檔，加 1 行、刪 0 行。",
+            &[],
+        ),
+        ("2026-12-25 的紀錄檔 20261225 有 1234567 筆", &[]),
+        ("按鈕底色是 #1a2b3c，標題是 feedback、deadbeef", &[]),
+        ("`docs/through-1225u.md` 內容是「做到好驗收丙 1225u」", &[]),
+        ("sha256 是 0123456789abcdef0123456789abcdef012345678", &[]),
+    ];
+    for (item, want) in cases {
+        assert_eq!(foreman_core::criteria::commit_ids(item), *want, "{item}");
+    }
+}
+
 #[test]
 fn other_steps_giving_or_judging_is_a_mismatch() {
     // 走法這一層：不是交條件的格子交了條件、不是判的格子交了逐條結果，都算沒做完

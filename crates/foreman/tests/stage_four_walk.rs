@@ -5,6 +5,8 @@
 //!   按〔合併〕前主分支往前走、按完〔合併〕立刻砍控制程式。走到收尾，PR 開 1 次、合併 1 次、資料夾收乾淨。
 //! - 工作乙（另一支控制程式、另一份資料檔、同時跑）：按〔合併〕後 GitHub 一直回錯，網頁資料寫得出第幾次、原文、下次幾點；
 //!   時限到停成「沒做完」，原因帶同一段原文、有〔再試〕；清掉錯誤按〔再試〕合併 1 次。
+//! - 工作丙：方向卡上按〔做到好〕、確認方向，之後一顆都不按：示意圖、計畫、合併自己過，合併 1 次、走到收尾。
+//!   `press/table.rs` 沒列這顆、`grant.rs` 的 `pass_by_grant` 少過一關、劇本裡審的人說要先給你看，都會停在半路而紅。
 //!
 //! 劇本只有一份：`fixtures/stage-four/`，每個 AI 格子一個檔（檔名＝格子名），接在正式表那格的提示詞後面；
 //! `web-check.mjs --foreman` 的真瀏覽器那支也讀這一份。正式表多一格或少一格 AI，`copy_table` 當場紅。
@@ -279,4 +281,35 @@ fn job_b_merge_keeps_failing_until_the_deadline_then_retry_merges() {
     assert_eq!(w.calls("merged"), 1, "按了〔再試〕合併 1 次");
     assert_eq!(w.calls("opened"), 1);
     println!("  工作乙走完，跑了 {:?}", began.elapsed());
+}
+
+/// 工作丙：改畫面、風險高的一般工作，方向卡上按〔做到好〕、確認方向，之後不再按：一路合進去，合併剛好 1 次。
+#[test]
+fn through_from_start_to_merged() {
+    let began = Instant::now();
+    let mut w = Walk::new("stage-four-c", true, "high", 100);
+    let card = w.wait_kind("confirm_direction");
+    assert_eq!(card["through"], Value::Null, "{card}");
+    assert_eq!(
+        card["buttons"]["B83"]["ahead"],
+        json!(["confirm_direction", "mockup", "approve_plan"]),
+        "後面還會問的關卡：{card}"
+    );
+    w.press("B83", "job_through", json!({"on": true}));
+    let card = w.row();
+    assert_eq!(
+        card["you"]["kind"], "confirm_direction",
+        "方向照樣等你按一次"
+    );
+    assert!(card["through"]["at"].as_i64().is_some(), "{card}");
+    w.press("B57", "direction_ok", Value::Null);
+
+    w.wait("走完收尾", |w| w.at_step() == "done");
+    assert_eq!(w.calls("opened"), 1, "開 PR 剛好 1 次");
+    assert_eq!(w.calls("merged"), 1, "合併剛好 1 次");
+    // 不是漏掉那幾格才走得完：示意圖做過、計畫與程式都有另一個 AI 審過。
+    for step in ["mockup", "plan-review", "code-review"] {
+        assert!(w.ai_starts(step) >= 1, "{step} 沒跑過");
+    }
+    println!("  工作丙走完，跑了 {:?}", began.elapsed());
 }

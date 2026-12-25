@@ -86,6 +86,8 @@ fn order() -> ProgramOrder {
                     updated_at: Some(1500),
                     carried: false,
                     others: None,
+                    latest: false,
+                    local_only: false,
                 }),
                 body: Some("以下由 foreman 量的：".to_string()),
                 approved: vec!["abc123".to_string()],
@@ -99,6 +101,8 @@ fn order() -> ProgramOrder {
                     re_registered: true,
                     at: 1400,
                 }),
+                // 舊的派工單沒有這一欄（`ORDER` 也沒寫），照讀。
+                local_red: None,
                 poll_ms: Some(10),
                 no_checks_ms: Some(50),
                 errors_ms: None,
@@ -215,11 +219,33 @@ fn finishes_have_fixed_text_and_read_back() {
                     updated_at: None,
                     carried: true,
                     others: None,
+                    latest: false,
+                    local_only: false,
                 }),
             },
             None,
             None,
             r#"{"format":1,"run":3,"outcome":{"kind":"passed","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"mergeable","carried":true}}}"#,
+        ),
+        // 等檢查那格靠這台電腦的結果判過的。
+        (
+            ProgramOutcome::Passed {
+                facts: BTreeMap::new(),
+                pr: Some(PrSaid {
+                    number: 7,
+                    url: "https://github.com/o/demo/pull/7".to_string(),
+                    head: "abc123".to_string(),
+                    state: "mergeable".to_string(),
+                    updated_at: None,
+                    carried: false,
+                    others: None,
+                    latest: true,
+                    local_only: true,
+                }),
+            },
+            None,
+            None,
+            r#"{"format":1,"run":3,"outcome":{"kind":"passed","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"mergeable","latest":true,"local_only":true}}}"#,
         ),
         // 合併那格跟主分支文字衝突。
         (

@@ -1,5 +1,5 @@
 //! 碰程式碼那三個動作直接叫：開資料夾（`open-workspace`）、開分支（`open-branch`）、取回（`collect-changes`），
-//! 加上把控制程式那份的現況放回 AI 那份（`workspace::put_back`）。
+//! 加上把控制程式那份的現況放回 AI 那份（`workspace::put_back`），與更新使用者那份只准哪幾種 git 指令（`Git::follow`）。
 //!
 //! 邊界：使用者的 repo 與遠端都是這支測試在暫存資料夾造的（遠端是同一台機器上的裸 repo，用路徑當網址）；
 //! 「AI」是測試自己改 AI 那份的檔。動作照正式的寫法跑 git（`workspace/git.rs`），中間不砍。
@@ -13,6 +13,7 @@
 mod workspace_common;
 
 use foreman::engine::program::workspace::collect::changed_lines;
+use foreman::workspace::git::Git;
 use foreman::workspace::{self, REF_AI_HEAD, REF_BASE, put_back, read_ref};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
@@ -275,6 +276,24 @@ fn a_file_ignored_after_it_was_listed_is_not_carried() {
     std::fs::write(ai.join(".gitignore"), "target/\nsecret.env\n").unwrap();
     assert_passed(s.act(1, 3, "collect-changes"));
     assert!(!s.branch_files(1).contains_key("secret.env"));
+}
+
+#[test]
+fn asking_git_about_many_ignored_files_does_not_hang() {
+    // 送去的清單與它回的都比管線（64 KB）大：先寫完才讀的話，git 等我們讀、我們等它讀，兩邊都不動。
+    let s = site("many-ignored");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    let paths: Vec<Vec<u8>> = (0..5_000)
+        .map(|n| format!("target/debug/deps/unit-{n:05}.o").into_bytes())
+        .collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let asked = paths.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(workspace::ignored_of(&control, &ai, &asked));
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+    assert_eq!(got.expect("跟 git 互等").unwrap(), paths);
 }
 
 #[test]
@@ -677,4 +696,31 @@ fn put_back_restores_a_huge_tracked_file_with_an_odd_name() {
     std::fs::write(ai.join(name), vec![b'x'; 50 * 1024 * 1024 + 1]).unwrap();
     put_back(&control, &ai, &synced).unwrap();
     assert_eq!(std::fs::read(ai.join(name)).unwrap(), b"small\n");
+}
+
+/// 合併後更新使用者那份只准往前接：會切分支、還原、暫存、推送、改設定、刪工作樹的都不跑。
+#[test]
+fn following_your_copy_can_only_move_it_forward() {
+    let s = site("follow-only");
+    let before = fingerprint(&s.user);
+    for args in [
+        &["merge", "main"][..],
+        &["merge", "-q", "--ff-only", "main"],
+        &["checkout", "-b", "x"],
+        &["reset", "--hard"],
+        &["stash"],
+        &["push", "origin", "main"],
+        &["pull"],
+        &["update-ref", "refs/heads/x", "HEAD"],
+        &["config", "user.name", "別人"],
+        &["symbolic-ref", "HEAD", "refs/heads/x"],
+        &["worktree", "prune"],
+        &["-c", "a=b", "reset"],
+    ] {
+        let got = Git::follow(&s.user).args(args).output();
+        assert!(got.unwrap_err().contains("只准"), "{args:?}");
+    }
+    assert_eq!(fingerprint(&s.user), before);
+    let ok = Git::follow(&s.user).args(["merge", "--ff-only", "main"]);
+    assert_eq!(ok.output().unwrap().code, 0);
 }

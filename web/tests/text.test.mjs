@@ -8,11 +8,12 @@ import {
   pairText,
   ago, askedQuestion, chatHint, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
-  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
+  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, checkNotes,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
   deniedAct, deniedWho,
+  THROUGH_STOP, agreedLine, throughLine, throughStopText, throughSure,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -79,6 +80,21 @@ test('全出時照連線、按鈕、換版、提醒、網頁版本的順序，�
   assert.deepEqual(kinds(v), ['stale', 'buttons_off', 'upgrade', 'health', 'health', 'web_version']);
 });
 
+test('控制程式卡住：寫從幾點起沒動與先不要按〔重新開始〕、沒有〔收起〕；連不上時只寫連不上', () => {
+  const snapshot = snap({ stalled_since: NOW - 12 * MIN });
+  const [line, ...rest] = sysLines(view({ snapshot }));
+  assert.deepEqual(rest, []);
+  // 沒有 key 就沒有〔收起〕。
+  assert.deepEqual(line, {
+    kind: 'stalled',
+    bold: '控制程式卡住了。',
+    text: '從 12/9 09:48 起沒動（12 分鐘前開始），工作都停在原地。你按的會先存好，等它恢復才往下做。這時畫面上的「AI 沒在跑」不準，先不要按〔重新開始〕。一直沒恢復，請編輯器裡的 AI 看一下。',
+    refresh: false,
+  });
+  assert.deepEqual(kinds(view({ transport: 'down', snapshot })), ['stale']);
+  assert.deepEqual([connText(true), connText(true, true), connText(false, true)], ['連線正常', '控制程式卡住了', '連不上']);
+});
+
 test('按鈕沒開但沒給原因：只寫粗體那句', () => {
   const [line] = sysLines(view({ snapshot: snap({ buttons_open: false, buttons_off_raw: null }) }));
   assert.equal(line.text, '');
@@ -115,10 +131,10 @@ test('格式外的值不讓頁面當掉：提醒那筆不是物件就略過、�
 });
 
 test('每份假資料都畫得出系統橫條，trouble 有換版與提醒共三行、offline 寫 3 分鐘前', async () => {
-  for (const name of ['normal', 'trouble', 'offline', 'unpaired']) {
+  for (const name of ['normal', 'trouble', 'offline', 'unpaired', 'stalled']) {
     const fx = JSON.parse(await readFile(new URL(`../fixtures/${name}.json`, import.meta.url), 'utf8'));
     const lines = sysLines({ transport: fx.transport, now: fx.now, snapshot: fx.snapshot, error: null, versionChanged: false });
-    const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health', 'health'], offline: ['stale'] }[name];
+    const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health', 'health'], offline: ['stale'], stalled: ['stalled'] }[name];
     assert.deepEqual(lines.map((l) => l.kind), want, name);
     if (name === 'offline') assert.match(lines[0].bold, /^連不上，資料停在 \d+\/\d+ \d\d:\d\d（3 分鐘前）。$/);
   }
@@ -387,12 +403,21 @@ test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題�
 test('chat hint and unread line follow ai.chat_mode', () => {
   const j = (mode, extra = {}) => ({ place: 'this_week', you: null, ai: { chat_mode: mode, blocked: null }, ...extra });
   assert.equal(chatHint(j('live')), '打字給這件的 AI；它在做，做完手上這步會讀到');
-  assert.equal(chatHint(j('retry')), '打字給這件的 AI；送出後它會帶著這句重做這一格');
+  assert.equal(chatHint(j('retry')), '打字給這件的 AI；送出後會重做，帶著這句');
+  // 審查與拍圖的 AI 不改檔、不收：不能寫「它會讀到」；它問的題還沒答時也一樣。
+  const reviewing = '打字給這件的 AI；現在這一步的 AI 不改檔。先存著，之後交給會改的 AI；到合併還沒人照做，會停下給你看';
+  assert.equal(chatHint(j('reviewing')), reviewing);
+  assert.equal(chatHint(j('reviewing', { you: { kind: 'choose', detail: { questions: [{ id: 1, chosen: null }] } } })), reviewing);
+  assert.equal(chatHint(j('retry_review')), '打字給這件的 AI；送出後會重做這一步；它不改檔，這句先存著，之後交給會改的 AI');
   assert.match(chatHint(j('asked')), /有題目還沒選/);
-  assert.equal(chatHint(j('later')), '打字給這件的 AI；先存著，之後叫 AI 時帶給它；這件之後不一定會再叫 AI');
+  assert.equal(chatHint(j('later')), '打字給這件的 AI；先存著，之後叫 AI 時帶給它，審查與拍圖的 AI 除外；這件之後不一定會再叫 AI');
+  // 停在合併與停在核准計畫，後端給的都是 later：只有合併卡有〔退回去修〕。
+  const gate = (kind) => j('later', { you: { kind } });
+  assert.equal(chatHint(gate('merge')), '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI');
+  assert.equal(chatHint(gate('approve_plan')), chatHint(j('later')));
   assert.match(chatHint(j('program')), /這一格沒有 AI/);
   assert.doesNotMatch(chatHint(j('program')), /送回去修/);
-  assert.match(chatHint(j('program', { you: { detail: { send_back_to: 1 } } })), /按〔送回去修〕並寫一句/);
+  assert.match(chatHint(j('program', { you: { detail: { send_back_to: '第 9 格 wait-ci' } } })), /按〔送回去修〕並寫一句/);
   const held = j('live');
   held.ai.blocked = { why: 'editor_open', until: null, raw: '你在編輯器開著這段對話' };
   assert.match(chatHint(held), /先存著，它起來時帶給它/);
@@ -400,7 +425,14 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   assert.equal(unreadText(held), '先存著，它起來時帶給它');
   assert.equal(unreadText(j('retry')), '已送到，重做時會帶給它');
   assert.equal(unreadText(j('asked')), '還沒送到：選了之後才會帶給它');
-  assert.equal(unreadText(j('later')), '還沒送到：之後叫 AI 時帶給它');
+  assert.equal(unreadText(j('later')), '還沒送到：之後叫 AI 時帶給它，審查與拍圖的 AI 除外');
+  for (const mode of ['reviewing', 'retry_review']) assert.equal(unreadText(j(mode)), '還沒送到：這一步的 AI 不收，之後交給會改的 AI');
+  assert.equal(unreadText(gate('merge')), '還沒有 AI 照做：要改就按〔退回去修〕，會一起帶給寫程式的 AI');
+  assert.equal(unreadText(gate('approve_plan')), unreadText(j('later')));
+  // 停在合併那格、有話還沒人照做：那張卡上是〔送回去修〕，不是〔退回去修〕。
+  const step = { you: { kind: 'failed', detail: { send_back_to: '第 5 格 code' } }, words: [{ at: 1, text: '先別合' }] };
+  assert.equal(unreadText(j('program', step)), '還沒有 AI 照做：要改就按〔送回去修〕，會一起帶給寫程式的 AI');
+  assert.equal(unreadText(j('program', { ...step, words: [] })), '還沒送到：之後叫 AI 時帶給它，審查與拍圖的 AI 除外');
   assert.equal(unreadText(j(null, { place: 'done' })), '沒送到：這件已經結束');
   assert.equal(unreadText(j(null, { place: 'this_week' })), null);
 });
@@ -461,6 +493,20 @@ test('摘要黃字：跳過比上一次全套多、有不穩、有沒過才寫�
   assert.equal(testsNote(t({ skipped: ['a'], skipped_before: null })), null);
   assert.equal(testsNote(t({ skipped: ['a'], skipped_before: 1 })), null);
   assert.equal(testsNote(null), null);
+});
+
+test('按得到〔合併〕、檢查又是靠這台電腦判過的才寫明，排在跳過變多前面', () => {
+  const B24 = { can: true };
+  const more = { total: 214, red: [], skipped: ['a'], flaky: [], skipped_before: 0 };
+  const card = (local_only, buttons = { B24 }) => ({ buttons, pr: { number: 58, others: [], local_only } });
+  const [here, ...rest] = checkNotes(card(true), null);
+  assert.match(here, /GitHub 沒有跑完.*那台電腦.*沒有紅的.*PR 的留言/);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(checkNotes(card(true), more), [here, testsNote(more)]);
+  assert.deepEqual(checkNotes(card(true, { B24: { can: false, why: 'checks_running' } }), null), [here]);
+  assert.deepEqual(checkNotes(card(true, {}), more), [testsNote(more)]);
+  assert.deepEqual(checkNotes(card(false), more), [testsNote(more)]);
+  assert.deepEqual(checkNotes({ buttons: { B24 }, pr: null }, null), []);
 });
 
 
@@ -590,4 +636,71 @@ test('沒審過那格：幾個、審查寫在哪、按合併還是先勾，各�
   ]);
   assert.match(unreviewedText(1, 'press')[1], /^程式審查沒看過這個，.*按〔合併〕後會先查/);
   assert.match(unreviewedText(1, 'ahead')[1], /勾了〔檢查過了就自己合〕，合之前會先查/);
+});
+
+// ---- 〔做到好〕----
+
+const press83 = (ahead, over = {}) => ({ state: 'working', waits_for: null, you: null, buttons: { B83: { can: true, ahead } }, ...over });
+const LAST = '檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。';
+
+test('throughSure：做到好的確認句只寫這件後面還有的關卡', () => {
+  const rows = [
+    ['還沒開始、改畫面', press83(['confirm_direction', 'mockup', 'approve_plan'], { state: 'not_started' }), `會馬上開始。方向還是會問你一次。之後示意圖不再給你看，計畫審過就往下做；${LAST}`],
+    ['還沒開始、還在等', press83(['confirm_direction', 'approve_plan'], { state: 'not_started', waits_for: { until: NOW + 1 } }), `等到了就開始。方向還是會問你一次。之後計畫審過就往下做；${LAST}`],
+    ['停在示意圖', press83(['mockup', 'approve_plan'], { state: 'needs_you', you: { kind: 'mockup' } }), `示意圖不再給你看，計畫審過就往下做；${LAST}`],
+    ['過了方向、不改畫面', press83(['approve_plan']), `計畫審過就往下做；${LAST}`],
+    ['停在核准計畫', press83(['approve_plan'], { state: 'needs_you', you: { kind: 'approve_plan' } }), `這份計畫就算你核准了；${LAST}`],
+    ['過了方向、風險低（計畫不停）', press83([]), LAST],
+    ['小修停在〔開始〕', press83(['confirm_start'], { state: 'needs_you', you: { kind: 'confirm_start' } }), `AI 寫好要改什麼，照舊等你看過按〔開始〕。之後${LAST}`],
+    ['後端沒給 ahead', { state: 'working', buttons: { B83: { can: true } } }, LAST],
+  ];
+  for (const [name, job, want] of rows) assert.equal(throughSure(job), want, name);
+});
+
+test('throughStopText：停在合併的原因每種一句，有原話的接在後面，不認得的寫停在合併', () => {
+  const say = (why, raw = null) => throughStopText({ why, raw });
+  assert.match(say('not_latest'), /會合進這個舊版.*〔退回去修〕.*做到好會跟著停.*主分支動過.*〔送回去修〕/);
+  assert.equal(say('not_reviewed'), '最後一次改完之後，還沒有另一個 AI 審過');
+  assert.equal(say('criteria_changed'), '審過之後你改了完成條件');
+  assert.equal(say('old_table'), '這件是照舊的步驟表做的，判斷不了該不該先給你看');
+  assert.equal(say('guarded', '.github/workflows/ci.yml'), '改到自動檢查的設定：.github/workflows/ci.yml');
+  assert.equal(say('guarded'), '改到自動檢查的設定或檢查腳本');
+  assert.equal(say('look_first', '改到登入檢查'), '審的人說要先給你看——改到登入檢查');
+  assert.equal(say('look_first'), '審的 AI 沒說要不要先給你看');
+  assert.equal(say('ui_not_seen'), '改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定');
+  assert.equal(say('others'), 'PR 裡有別人推的提交，沒有審過');
+  assert.equal(say('words_waiting'), '你在〔對話〕說的話還沒有 AI 照做，看過再決定要不要合');
+  for (const why of ['other', '以後多的', 'constructor', undefined]) assert.equal(say(why), '停在合併，等你按', String(why));
+  // 每種各寫各的，不會兩種原因同一句。
+  assert.equal(new Set(Object.keys(THROUGH_STOP).map((k) => say(k))).size, Object.keys(THROUGH_STOP).length);
+});
+
+test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎麼停；沒開不寫', () => {
+  const job = (through, place = 'this_week') => ({ place, through });
+  assert.equal(throughLine(job(null), TZ), null);
+  assert.equal(throughLine(job({ at: NOW, stopped: null }), TZ), `開著（${clock(NOW, TZ)} 起）`);
+  assert.equal(throughLine(job({ at: NOW, stopped: { why: 'criteria_changed', raw: null } }), TZ), '停下來了：審過之後你改了完成條件');
+  assert.equal(throughLine(job({ at: NOW, stopped: null }, 'paused'), TZ), '開著，移回本週才接著做；要停先移回本週。');
+  // 有話還沒人照做：那幾句就列在上面，這格不再講一次；為了別的停下照寫原因。
+  const words = [{ at: NOW, text: '先別合' }];
+  const held = (why, kind) => ({ ...job({ at: NOW, stopped: { why, raw: null } }), you: { kind }, words });
+  assert.equal(throughLine(held('words_waiting', 'merge'), TZ), '停下來了：上面那幾句還沒有 AI 照做');
+  assert.equal(throughLine(held('criteria_changed', 'merge'), TZ), '停下來了：審過之後你改了完成條件');
+  // 引用的按鈕名要跟卡上的一樣。
+  assert.equal(throughLine(held('not_latest', 'merge'), TZ), '停下來了：PR 上的不是最新那一版，按〔這幾句不用了，合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停');
+  assert.match(throughLine(held('not_latest', 'failed'), TZ), /要最新的就按〔送回去修〕，做到好會跟著停$/);
+});
+
+test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話沒照做才寫為什麼停', () => {
+  const words = [{ at: NOW, text: '先別合' }];
+  const job = (more = {}) => ({ you: { kind: 'merge' }, grants: { merge: true }, through: null, words, ...more });
+  assert.equal(agreedLine(job()), '停下來了：上面那幾句還沒有 AI 照做');
+  const none = [
+    ['沒有還沒照做的話', job({ words: [] })],
+    ['沒勾', job({ grants: { merge: false } })],
+    ['開著做到好（那格自己寫）', job({ through: { at: NOW, stopped: null } })],
+    ['停在別的卡', job({ you: { kind: 'approve_plan' } })],
+    ['還在做', job({ you: null })],
+  ];
+  for (const [name, j] of none) assert.equal(agreedLine(j), null, name);
 });

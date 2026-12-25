@@ -6,19 +6,27 @@
 //!   例如停在「其他」卡時照步驟表也收核准，直接送〔方向對〕（B57）不能被收下。
 //! - 退回類（〔改方向〕〔送意見〕〔退回重寫〕〔退回去修〕）只在那一步寫了「退回到哪一步」時能按：
 //!   沒寫的那一步照步驟表退回會取消整件，不是你要的「退回去改」。`YouNeed.can` 把會取消的退回也算能退，所以另外查。
+//! - 停在合併後的格子做不完：給〔跳過〕（B82）、不給〔放棄〕。沒停下等你、還沒合併的給〔暫停〕〔放棄〕，
+//!   核准計畫、確認方向、看示意圖三關照舊沒有〔放棄〕（可以退回去改）。逐列的對照在 `tests/web_press_table.rs`。
+//! - 〔做到好〕〔停〕（B83）：畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批，少畫的三種見 `through_shows`。
+//!   開著時另外三個勾選框（B15、B25、B76）收起來：勾了也沒作用。
 //! - 動作名、`check` 欄名、`input` 欄名、版本號加不加一抄自格式說明「每顆按鈕的動作」，
 //!   `tests/web_press_table.rs` 第二段逐列對回正本。
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
 
-use crate::engine::program::github::{MERGEABLE, MERGED, needs_merge_press};
+use crate::engine::program::github::{
+    MERGEABLE, MERGED, fix_from_merge, merges_next, needs_merge_press,
+};
+use crate::store::chat::ChatLine;
 use crate::store::risk;
-use crate::store::snap::{HeldRow, QuestionRow, Side};
+use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
 use crate::web::press::held;
-use foreman_core::decide::Status;
-use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at};
+use foreman_core::decide::{Status, can_skip, retry_to};
+use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at, gates_ahead, merge_ahead};
 use foreman_core::place::Place;
-use foreman_core::table::{Body, FactType};
+use foreman_core::switch::passed_one_way;
+use foreman_core::table::{Body, FactType, OUTSIDE, Step, Table};
 use serde_json::{Value, json};
 
 /// 判斷時看的這件工作：讀到的樣子、附帶的資料、畫面上落在哪（跟組整包同一份算法，`web/data/job.rs` 的 `seen`）。
@@ -54,7 +62,7 @@ impl<'a> Seen<'a> {
     }
 
     /// 做完或放棄了。
-    fn finished(&self) -> bool {
+    pub fn finished(&self) -> bool {
         match self.read {
             Read::Ok(r) => {
                 matches!(r.row.job.status, Status::Done | Status::Cancelled)
@@ -91,6 +99,7 @@ impl<'a> Seen<'a> {
     }
 
     /// 停在程式格子沒做完、那格表裡寫了退回到哪：回退回的那一格（從 0 算）；其他回 `None`。
+    /// 卡上列著還沒人照做的話時，直接到寫程式那格（`github::fix_from_merge`）。
     pub fn send_back_to(&self) -> Option<usize> {
         let r = self.ok()?;
         let Status::WaitingYou {
@@ -101,14 +110,48 @@ impl<'a> Seen<'a> {
         else {
             return None;
         };
-        foreman_core::table::send_back_to(r.table.as_ref()?, *step)
+        let table = r.table.as_ref()?;
+        if !self.words().is_empty() {
+            let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
+            if let Some((_, to)) = fix_from_merge(&r.row.job.status, table, pr) {
+                return Some(to);
+            }
+        }
+        foreman_core::table::send_back_to(table, *step)
     }
 
     /// 停在合併那格、缺的只是你按〔合併〕（`github::needs_merge_press`）。
-    fn needs_merge_press(&self) -> bool {
+    pub fn needs_merge_press(&self) -> bool {
         let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
         self.ok()
             .is_some_and(|r| needs_merge_press(&r.row.job.status, r.table.as_ref(), pr))
+    }
+
+    /// 按下去就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話；其他時候是空的。卡上列的（整包 `words`）
+    /// 與按鈕帶的 `said` 都從這裡來：兩份對不上，會變成看到兩句、同意了三句。
+    pub fn words(&self) -> &'a [ChatLine] {
+        let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
+        let lands = self.ok().is_some_and(|r| {
+            (r.table.as_ref()).is_some_and(|t| merges_next(&r.row.job.status, t, pr))
+        });
+        if lands { &self.side.words } else { &[] }
+    }
+
+    /// 〔做到好〕開著的那一格；沒開、按過〔停〕是 `None`。
+    pub fn through(&self) -> Option<&'a GrantRow> {
+        (self.side.grants.iter()).find(|g| g.what == GrantWhat::Through.as_str() && g.given)
+    }
+
+    /// 停在合併那關、或停在合併那格只缺你按〔合併〕：做到好開著時，畫面要寫停下的原因。
+    pub fn stopped_at_merge(&self) -> bool {
+        kind_is(self, YouKind::Merge) || self.needs_merge_press()
+    }
+
+    /// 停在合併後的格子做不完、跳得過去（`decide::can_skip`）：給〔跳過〕、不給〔放棄〕（程式都合進去了，記成放棄是錯的）。
+    fn can_skip(&self) -> bool {
+        kind_is(self, YouKind::Failed)
+            && (self.ok())
+                .is_some_and(|r| r.table.as_ref().is_some_and(|t| can_skip(t, &r.row.job)))
     }
 
     /// 表裡現在這格或後面有沒有問 `ask` 的關卡（還沒開始的從第 0 格算；做完、取消的沒有）。
@@ -181,14 +224,12 @@ impl<'a> Seen<'a> {
 
     /// 〔對話〕送出一句時會發生什麼（畫面 `ai.chat_mode`，B37 也照它分支）；做完、取消、放棄、讀不出來是 `None`。
     /// 先後：做完／讀不出來 → 有題目沒答 → 這一格是 AI 還是程式（程式優先於其他停著的）。
+    /// 送了會到審查那格的另給代號：審查不收話（`Step::reviews`），不能寫「它會讀到」。
     pub fn chat_mode(&self) -> Option<ChatMode> {
         if self.finished() {
             return None;
         }
         let r = self.ok()?;
-        if self.choosing() {
-            return Some(ChatMode::Asked);
-        }
         let status = &r.row.job.status;
         let step = match status {
             Status::Ready { step }
@@ -198,19 +239,36 @@ impl<'a> Seen<'a> {
             | Status::Halted { step } => Some(*step),
             Status::Pending | Status::Done | Status::Cancelled => None,
         };
-        let body = step
-            .and_then(|i| r.table.as_ref()?.steps.get(i))
-            .map(|s| &s.body);
+        let at = |i: usize| r.table.as_ref()?.steps.get(i);
+        let looks = |i: usize| at(i).is_some_and(Step::reviews);
+        let reviewing = step.is_some_and(looks);
+        if self.choosing() {
+            return Some(if reviewing {
+                ChatMode::Reviewing
+            } else {
+                ChatMode::Asked
+            });
+        }
+        let body = step.and_then(at).map(|s| &s.body);
         let is_ai = matches!(body, Some(Body::Ai { .. }));
         let is_program = matches!(body, Some(Body::Program { .. }));
         // 在本週、按過開始才會真的起 AI；收著、暫停的照「先存著」。
         let going = r.row.place == Place::ThisWeek && r.row.started;
         Some(match status {
+            Status::Running { .. } | Status::Ready { .. } if is_ai && going && reviewing => {
+                ChatMode::Reviewing
+            }
             Status::Running { .. } | Status::Ready { .. } if is_ai && going => ChatMode::Live,
-            Status::WaitingYou { .. }
+            Status::WaitingYou { step, why, .. }
                 if is_ai && kind_is(self, YouKind::Failed) && self.can(Can::Retry) =>
             {
-                ChatMode::Retry
+                // 審查說不過的重試是退回前面的格子，逾時、出錯的才是重審一次。
+                let back = (r.table.as_ref()).and_then(|t| retry_to(t, *step, why).ok());
+                if back.is_some_and(looks) {
+                    ChatMode::RetryReview
+                } else {
+                    ChatMode::Retry
+                }
             }
             Status::Running { .. }
             | Status::Ready { .. }
@@ -255,8 +313,12 @@ impl Why {
 pub enum ChatMode {
     /// AI 格子在跑、或排著馬上要起 AI：巡查下一輪送給它，做完手上這步讀到。
     Live,
-    /// AI 格子失敗停下、能重試：存著、同一筆交易重試，帶著這句重做那一格。
+    /// 審查的格子在跑、馬上要跑，或它問的題還沒答：存著，之後交給會改的 AI。
+    Reviewing,
+    /// AI 格子失敗停下、能重試：存著、同一筆交易重試，帶著這句重做（審查說不過的，是退回前面那格重做）。
     Retry,
+    /// 同上，但重試回到的是審查的格子：照樣重試，這句先存著，之後交給會改的 AI。
+    RetryReview,
     /// 有題目沒答：存著，答完接回時帶走。
     Asked,
     /// 程式格子在跑或停下：這一格沒有 AI，存著，之後叫 AI 時帶。
@@ -269,7 +331,9 @@ impl ChatMode {
     pub fn code(self) -> &'static str {
         match self {
             ChatMode::Live => "live",
+            ChatMode::Reviewing => "reviewing",
             ChatMode::Retry => "retry",
+            ChatMode::RetryReview => "retry_review",
             ChatMode::Asked => "asked",
             ChatMode::Program => "program",
             ChatMode::Later => "later",
@@ -281,13 +345,15 @@ impl ChatMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOf {
     None,
+    /// 會合進去、你說過的話還沒有 AI 照做時才有：卡上最後一句的編號（`said`）。沒有這種話時整格不給。
+    Words,
     /// 給網頁看的方向確認全文指紋。
     Direction,
     /// 給網頁看的計畫、審查全文指紋（沒有審查是 null）。
     Plan,
     /// 最新一版示意圖：「第幾版:整版指紋」。
     Mockup,
-    /// PR 號；`head` 為真時加 PR 現在那一版。
+    /// PR 號；`head` 為真時加 PR 現在那一版，有沒人照做的話再加 `said`（同 `Words`）。
     Pr {
         head: bool,
     },
@@ -333,6 +399,10 @@ pub enum Go {
     Unhold,
     /// 送回去修：帶 `input.text` 那句退回表裡寫的那一格。
     SendBack {
+        run: u64,
+    },
+    /// 跳過合併後做不完的格子，留一件剩事等你決定。
+    Skip {
         run: u64,
     },
     /// 晚點提醒（`input` 的 `until`、`on_news`）；不動版本號。
@@ -409,15 +479,21 @@ impl Row {
         let pr = s.side.pr.as_ref();
         Some(match self.check {
             CheckOf::None => return None,
+            CheckOf::Words => json!({"said": s.words().last()?.id}),
             CheckOf::Direction => json!({"direction": s.shown("direction")}),
             CheckOf::Plan => json!({"plan": s.shown("plan"), "review": s.shown("review")}),
             CheckOf::Mockup => {
                 let m = s.side.mockup.as_ref();
                 json!({"mockup": m.map(|m| format!("{}:{}", m.n, m.sha))})
             }
-            CheckOf::Pr { head: true } | CheckOf::PrAgree => {
-                json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)})
+            CheckOf::Pr { head: true } => {
+                let mut c = json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)});
+                if let Some(last) = s.words().last() {
+                    c["said"] = json!(last.id);
+                }
+                c
             }
+            CheckOf::PrAgree => json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)}),
             CheckOf::Pr { head: false } => json!({"pr": pr.map(|p| p.number)}),
             CheckOf::Risk => {
                 json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))})
@@ -537,23 +613,79 @@ fn not_wanted(s: &Seen) -> bool {
         Some(YouKind::Other) => s.other() == Some("after_cancelled"),
         Some(_) => false,
         // 停在收尾的畫面也是 waiting，但它還有剩事，放不掉。
+        // 還沒動工才算不做了；做到一半被停掉的不算，那件剩事要回去給使用者決定。還沒決定去處的有自己那顆（B31）。
         None => {
-            s.state == Some("waiting")
-                && s.ok().is_some_and(|r| r.row.job.status == Status::Pending)
+            !undecided(s)
+                && s.ok()
+                    .is_some_and(|r| r.row.job.status == Status::Pending || r.waiting_start)
         }
     }
 }
 
+/// 程式還沒合併、還停得掉：讀得出步驟表、沒走過合併那格（正在合也算走過）、不在收尾、PR 沒在 GitHub 上被合掉。
+fn not_merged_yet(s: &Seen) -> bool {
+    let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
+    !merged
+        && !s.finished()
+        && s.ok().is_some_and(|r| {
+            r.wrap_up.is_none()
+                && (r.table.as_ref()).is_some_and(|t| passed_one_way(&r.row.job, t).is_none())
+        })
+}
+
+/// 沒停下等你、在本週的四組：在做、AI 不見了、在等、還沒開始。
+fn on_its_way(s: &Seen) -> bool {
+    matches!(
+        s.state,
+        Some("working" | "ai_gone" | "waiting" | "not_started")
+    )
+}
+
+/// 沒停下等你時的〔暫停〕：等子工作的不給，暫停只停得了自己，子工作會照跑。
+fn pause_shows(s: &Seen) -> bool {
+    let children = |st: &Status| matches!(st, Status::WaitingChildren { .. });
+    on_its_way(s) && not_merged_yet(s) && !s.ok().is_some_and(|r| children(&r.row.job.status))
+}
+
+/// 沒停下等你時的〔放棄〕：本週那四組，加上收在「以後」「暫停」的。還沒決定去處的有自己那顆（B31）。
+fn drop_shows(s: &Seen) -> bool {
+    let shelved = matches!(s.place(), Some(Place::Later | Place::Paused));
+    (on_its_way(s) || shelved) && not_merged_yet(s)
+}
+
 /// 〔計畫審過就直接做〕：核准計畫那頁與還沒開始那排，而且表裡現在這格或後面有核准計畫那一關。
 fn plan_pass_shows(s: &Seen) -> bool {
-    (kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start()))
+    s.through().is_none()
+        && (kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start()))
         && s.gate_ahead("approve_plan")
 }
 
 /// 〔檢查過了就自己合〕：在做的工作（沒停下等你，跟畫面 `views.js` 預設分支同一個判斷）、有沒合沒關的 PR、
 /// 表裡現在這格或後面有合併那一關。走到合併頁時直接按〔合併〕，不畫它。
 fn merge_agree_shows(s: &Seen) -> bool {
-    s.you.is_none() && s.pr_open() && s.gate_ahead("merge")
+    s.through().is_none() && s.you.is_none() && s.pr_open() && s.gate_ahead("merge")
+}
+
+/// 〔做到好〕／〔停〕：沒開時跟寫入那邊（`grant.rs` 的 `plan_through`）收的是同一批，只少「改到不能改的地方」那種卡；
+/// 開著時不在本週的不列（移回來才停得了），步驟表讀不出來的也不列。
+fn through_shows(s: &Seen) -> bool {
+    let Some(r) = s.ok().filter(|r| r.row.place == Place::ThisWeek) else {
+        return false;
+    };
+    if s.finished() {
+        return false;
+    }
+    if s.through().is_some() {
+        return s.side.pr.as_ref().is_none_or(|p| p.state != MERGED);
+    }
+    // 改到不能改的地方：按了也走不下去。看步驟表那格，不看 `you`（移回本週、還沒按開始時是空的）。
+    let status = &r.row.job.status;
+    let stuck = |t: &Table| match status {
+        Status::WaitingYou { step, .. } => ask_at(t, *step) == Some(OUTSIDE),
+        _ => false,
+    };
+    let table = r.table.as_ref();
+    r.row.parent.is_none() && table.is_some_and(|t| !stuck(t) && merge_ahead(t, status))
 }
 
 /// 完成條件第幾版：鎖住的那一版，還沒鎖有草稿是 0，沒有條件是 `None`（跟面板 `criteria.version` 同一個算法）。
@@ -566,7 +698,35 @@ fn criteria_version(s: &Seen) -> Option<u32> {
     }
 }
 
-/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁已經鎖了。
+/// 停在逐條判完成條件的那一格不過：條件寫不清楚時改了再重試才有用。沒做完的不算（重試就會照現在的條件判）；
+/// 交接那格也判，但沒達到照樣過，改條件救不了它。
+fn judged_and_failed(s: &Seen) -> bool {
+    let Some(r) = s.ok().filter(|_| kind_is(s, YouKind::Failed)) else {
+        return false;
+    };
+    let Status::WaitingYou {
+        step,
+        why: foreman_core::decide::Why::Failed { .. },
+        ..
+    } = &r.row.job.status
+    else {
+        return false;
+    };
+    let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
+    step.is_some_and(|st| {
+        let checks = matches!(
+            st.body,
+            Body::Ai {
+                checks_criteria: true,
+                ..
+            }
+        );
+        checks && !st.gives_leftovers()
+    })
+}
+
+/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁、判條件那格不過的失敗卡已經鎖了；
+/// 小修看示意圖那關也鎖了（〔開始〕在前面）：看圖改了主意，當場就能改。一般工作那關還沒鎖，不畫。
 /// 規則正本在 `decide.rs` 的 `set_criteria`（寫入那筆再判一次），這裡只決定畫不畫。
 fn criteria_edit_shows(s: &Seen) -> bool {
     let Some(r) = s.ok() else {
@@ -574,7 +734,10 @@ fn criteria_edit_shows(s: &Seen) -> bool {
     };
     let c = &r.row.job.criteria;
     if c.locked.is_some() {
-        return kind_is(s, YouKind::ApprovePlan) || kind_is(s, YouKind::Merge);
+        return kind_is(s, YouKind::ApprovePlan)
+            || kind_is(s, YouKind::Merge)
+            || kind_is(s, YouKind::Mockup)
+            || judged_and_failed(s);
     }
     let locks = |step: usize| {
         r.table
@@ -722,7 +885,7 @@ pub static ROWS: &[Row] = &[
     Row {
         button: "B21",
         action: "job_retry",
-        check: CheckOf::None,
+        check: CheckOf::Words,
         check_fields: NONE,
         input: NONE,
         bumps: true,
@@ -746,7 +909,9 @@ pub static ROWS: &[Row] = &[
         // 只有 AI 格子失敗才帶話重試；程式格子失敗的重試是〔放行重跑〕，那句沒人讀，只存著。
         judge: |s| match (s.chat_mode(), s.run()) {
             (None, _) => Err(Why::NotNow),
-            (Some(ChatMode::Retry), Some(run)) => Ok(Go::Chat { retry: Some(run) }),
+            (Some(ChatMode::Retry | ChatMode::RetryReview), Some(run)) => {
+                Ok(Go::Chat { retry: Some(run) })
+            }
             (Some(_), _) => Ok(Go::Chat { retry: None }),
         },
     },
@@ -759,7 +924,7 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         // 超出小修範圍那種卡也有，字是〔交回 wf〕：程式與分支留著，移到「暫停」。
-        shows: |s| kind_is(s, YouKind::Failed) || kind_is(s, YouKind::Scope),
+        shows: |s| kind_is(s, YouKind::Failed) || kind_is(s, YouKind::Scope) || pause_shows(s),
         judge: |s| match s.place() {
             Some(Place::ThisWeek) => Ok(Go::To(Shelf::Paused)),
             _ => Err(Why::NotNow),
@@ -777,8 +942,10 @@ pub static ROWS: &[Row] = &[
             matches!(
                 s.kind(),
                 Some(YouKind::Failed | YouKind::ChildCancelled | YouKind::Other | YouKind::Scope)
-            ) || matches!(s.read, Read::Unreadable(_))
+            ) && !s.can_skip()
+                || matches!(s.read, Read::Unreadable(_))
                 || not_wanted(s)
+                || drop_shows(s)
         },
         judge: drop_any,
     },
@@ -1058,7 +1225,7 @@ pub static ROWS: &[Row] = &[
         input: &["on"],
         bumps: true,
         only_if_can: true,
-        shows: |s| kind_is(s, YouKind::ConfirmDirection),
+        shows: |s| s.through().is_none() && kind_is(s, YouKind::ConfirmDirection),
         judge: risk_raise,
     },
     Row {
@@ -1075,6 +1242,30 @@ pub static ROWS: &[Row] = &[
             (Some(run), Some(_)) => Ok(Go::SendBack { run }),
             _ => Err(Why::NotNow),
         },
+    },
+    Row {
+        button: "B82",
+        action: "skip_after_merge",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        // 收不收的規則正本在 `decide.rs` 的 `can_skip`，寫入那筆再判一次；有它就沒有 B23。
+        shows: |s| s.can_skip(),
+        judge: |s| s.run().map(|run| Go::Skip { run }).ok_or(Why::NotNow),
+    },
+    Row {
+        button: "B83",
+        action: "job_through",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["on"],
+        bumps: true,
+        only_if_can: false,
+        // 沒開時是〔做到好〕，開著時是〔停〕。停在核准計畫、示意圖按下去當場過：比的是整件的版本號，換了一份版本號一定變。
+        shows: through_shows,
+        judge: |_| Ok(Go::Grant(GrantWhat::Through)),
     },
 ];
 
@@ -1105,10 +1296,22 @@ pub fn buttons(s: &Seen) -> Value {
             continue;
         }
         let one = match row.judge(s) {
-            Ok(_) => match row.check_now(s) {
-                Some(check) => json!({"can": true, "check": check}),
-                None => json!({"can": true}),
-            },
+            Ok(go) => {
+                let mut one = json!({"can": true});
+                if let Some(check) = row.check_now(s) {
+                    one["check"] = check;
+                }
+                // 〔放棄〕旁邊寫剩事會去哪：跟按下去做的（`Go::Drop`）是同一次判斷。
+                if let (Go::Drop { settle: true, .. }, "B23") = (go, row.button) {
+                    one["settles"] = json!(true);
+                }
+                // 〔做到好〕的確認句寫後面還有哪幾關；〔停〕沒有這欄。
+                if row.button == "B83" && s.through().is_none() {
+                    let ahead = |r: &Readable| Some(gates_ahead(r.table.as_ref()?, &r.row.job));
+                    one["ahead"] = json!(s.ok().and_then(ahead).unwrap_or_default());
+                }
+                one
+            }
             Err(_) if row.only_if_can => continue,
             Err(why) => json!({"can": false, "why": why.code()}),
         };

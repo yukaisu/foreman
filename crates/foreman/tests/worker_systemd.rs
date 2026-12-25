@@ -1,6 +1,7 @@
 //! 真的交給系統（使用者層 systemd）起、收、強制砍工人：名字跟系統列出來的一字不差、同名不起第二個、
 //! 做完的工人列不出來、收或砍不存在的回成功；工人主程序被砍時 AI 開的背景程式一起收掉；
 //! 凍住的收得掉；AI 不理客氣結束時系統等 `STOP_GRACE` 才強制砍，這段期間照樣列得到；
+//! 起的時候帶的用量上限真的套上；
 //! 問得到工人的主程序（剛起就有、不會變），主程序被砍、系統還在收的那段期間不列主程序。
 //!
 //! 邊界：系統、工人程式、檔、訊號、時間都是真的；AI 是假 AI（`foreman fake-ai`）。
@@ -125,6 +126,41 @@ fn started_unit_is_listed_by_exactly_its_name_and_not_started_twice() {
         scene.sys.alive(&scene.names.all_prefix())
     });
     assert_eq!(all.len(), 1);
+}
+
+/// 用量上限那七項都從系統讀得回來，處理器的分組真的打開（系統收下了但沒套用的話，檔不會在）。
+#[test]
+fn a_started_worker_has_its_limits() {
+    let scene = Scene::new("limits", "fake: work 60000");
+    assert_eq!(scene.start(), Started::Started);
+    let show = |what: &str| {
+        let out = std::process::Command::new("systemctl")
+            .args(["--user", "show", "--value", "-p", what, &scene.unit()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    for (what, want) in [
+        ("MemorySwapMax", "0"),
+        ("OOMPolicy", "continue"),
+        ("CPUWeight", "100"),
+        ("TasksMax", "4096"),
+        ("LimitFSIZE", "10737418240"),
+        ("Delegate", "yes"),
+    ] {
+        assert_eq!(show(what), want, "{what}");
+    }
+    let info = std::fs::read_to_string("/proc/meminfo").unwrap();
+    let total = info.lines().find_map(|l| l.strip_prefix("MemTotal:"));
+    let total: f64 = total
+        .and_then(|l| l.trim().trim_end_matches(" kB").parse().ok())
+        .unwrap();
+    let share = show("MemoryMax").parse::<f64>().unwrap() / (total * 1024.0);
+    assert!((share - 0.15).abs() < 0.005, "記憶體上限是整台的 {share}");
+    let group = Path::new("/sys/fs/cgroup").join(show("ControlGroup").trim_start_matches('/'));
+    for file in ["cpu.weight", "memory.max"] {
+        assert!(group.join(file).exists(), "{} 沒有 {file}", group.display());
+    }
 }
 
 #[test]

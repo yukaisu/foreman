@@ -23,7 +23,7 @@ pub mod writer;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, through_stop};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
-pub use apply::leftovers::SMALL_FIX;
+pub use apply::leftovers::{SMALL_FIX, skip_kind};
 
 use crate::cmd_job::shell_word;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
@@ -257,7 +257,7 @@ pub enum GrantWhat {
     Plan,
     /// 檢查過了就自己合（先同意合併）：只對勾的那一版 PR 有效。
     Merge,
-    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有五種照停。
+    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有八種照停。
     Through,
 }
 
@@ -1141,6 +1141,14 @@ pub struct PrSaid {
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是 `Some`，所以派工單自然帶著上次的清單。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<OtherCommit>>,
+    /// `head` 就是控制程式自己最後做出來的那一版：只有等檢查判過的那一刻填真（`wait_ci.rs`），其他交回的、
+    /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.latest`，不沿用舊值。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub latest: bool,
+    /// `head` 的檢查 GitHub 沒跑完、是靠這台電腦的結果判過的：只有等檢查判綠的那一刻填真（`wait_ci.rs`），其他交回的、
+    /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.local_only`，不沿用舊值。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
 }
 
 /// 這台電腦最近一次整套檢查，結論是過（`Reader::last_full_local`）。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
@@ -1159,6 +1167,18 @@ pub struct LocalPass {
     pub re_registered: bool,
     /// 跑完的時間。
     pub at: Millis,
+}
+
+/// 這台電腦最近一次整套檢查，結論是沒過（`Reader::last_full_local`）：等檢查那格看內容一樣就直接退給 AI。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRed {
+    /// 跑的是哪一顆提交，用法同 `LocalPass`。
+    pub head: String,
+    /// 還紅的測試名；腳本沒交出結果是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// 同 `LocalPass`。
+    pub re_registered: bool,
 }
 
 /// PR 裡一個不是控制程式推的提交：沒經過程式審查，也沒經過推上去前那道金鑰檢查（怎麼認見 `engine/program/github/others.rs`）。
@@ -1192,6 +1212,9 @@ pub struct Act {
     pub chat: Option<chat::RunChat>,
     /// 這一格跑的時候盯著的檔變了：頁頂那一句，跟「停下」同一筆開提醒（`ALERT_GUARD_CHANGED`）；事件被拒就不開。
     pub changed: Option<String>,
+    /// 合併卡上看到的最後一句是哪一句（`chat` 表的編號）：會合進去的那一下，這句與更早、還沒有 AI 照做的都算你說不用了
+    /// （`apply.rs` 的 `words_left`）。只有網頁帶。
+    pub words_seen: Option<i64>,
 }
 
 impl Act {
@@ -1208,6 +1231,7 @@ impl Act {
             you_said: None,
             chat: None,
             changed: None,
+            words_seen: None,
         }
     }
 }
@@ -1293,6 +1317,8 @@ pub const ALERT_GUARD_CHANGED: &str = "guard_changed";
 pub const ALERT_MODEL: &str = "model";
 /// 每天的備份沒做成、卡住、或沒設定放哪（`backup_daily.rs`）：`subject` 一律空字串。做成就收掉。
 pub const ALERT_BACKUP: &str = "backup";
+/// 合併後你電腦上那份沒跟著更新（`local_repo/`）：`subject` 是專案名，一個專案一則。更新好了收掉。
+pub const ALERT_LOCAL_REPO: &str = "local_repo";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 
@@ -1815,6 +1841,11 @@ pub enum StoreError {
     StartOnWeb {
         job: JobId,
     },
+    /// 按了就會合進去，你說過的話卻還有 `count` 句沒有 AI 照做、你也沒看過（指令都帶不了）：請到網頁看過再按。這次確定沒寫。
+    WordsWaiting {
+        job: JobId,
+        count: usize,
+    },
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
     LeftoversOpen {
         job: JobId,
@@ -1972,6 +2003,11 @@ impl fmt::Display for StoreError {
                 f,
                 "這一步只在網頁收，請到新首頁打開工作 {job} 按〔開始〕。\
                  指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
+            ),
+            StoreError::WordsWaiting { job, count } => write!(
+                f,
+                "你在〔對話〕說的話還有 {count} 句沒有 AI 照做，請到新首頁打開工作 {job}，看過那幾句再按。\
+                 指令記不下你看到的是哪幾句，所以不收；資料檔沒有改"
             ),
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")

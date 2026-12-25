@@ -1,6 +1,6 @@
 //! 碰程式碼的四個背景動作，一個動作一個檔：開資料夾（`open`）、開分支（`branch`）、取回改動（`collect`）、收尾（`cleanup`）；
 //! 另有放棄的工作的收尾（`tidy`），不是步驟表的動作，只有巡查的工人層派得到它。
-//! 共用的位置、git 指令、存內容與換新 AI 那份在 `crate::workspace`。
+//! 共用的位置、git 指令、存內容與換新 AI 那份在 `crate::workspace`；合併那格重跑檢查被砍後換回工作分支在 `rerun_mark`。
 //!
 //! 被砍掉重來：四個都不靠流水帳，靠控制程式那份裡的東西認做到哪（資料夾在不在、`refs/foreman/` 底下的 ref）。
 //! 每個動作開頭先刪 `.git` 底下留下的鎖檔（`workspace::git::clear_locks`），每個小步驟之間叫一次 `mark`
@@ -10,6 +10,7 @@ pub mod branch;
 pub mod cleanup;
 pub mod collect;
 pub mod open;
+pub mod rerun_mark;
 pub mod tidy;
 
 use super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};

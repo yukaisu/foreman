@@ -74,7 +74,7 @@ kind = "ai"
 prompt = "p/a.md"
 "#;
 
-/// 一格 `run-checks` 的表。原本用來演「還沒有程式的動作」；動作都有程式之後只剩當成「另一份表」借用（讀不回來那支）。
+/// 一格 `run-checks` 的表。原本用來演「還沒有程式的動作」；動作都有程式之後借來當「另一份表」（讀不回來那支）與背景做的程式格子（時限那支，後面自己接 `timeout_min`）。
 pub const NO_CODE1: &str = r#"title = "還沒有程式的動作"
 name = "no-code1"
 format = 1

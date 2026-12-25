@@ -41,7 +41,7 @@ const LONG = {
   check_alongside: CLAUDE,
   stage_four_walk: [`${SRC}engine/program/`, `${SRC}github/`, CORE, 'tables/code-change.toml', 'tables/prompts/', 'tables/checks/', 'tables/style/'],
   stage_script: ['scripts/stage', 'scripts/web-check.mjs', 'README.md', `${SRC}cmd_run.rs`],
-  small_fix_flow: ['tables/small-fix.toml', 'tables/prompts/small', 'tables/checks/', 'tables/style/', `${SRC}store/leftovers`, CORE],
+  small_fix_flow: ['tables/small-fix.toml', 'tables/code-change.toml', 'tables/prompts/', 'tables/checks/', 'tables/style/', `${SRC}store/leftovers`, CORE],
   run_and_worker_kill: [...WORKER, `${SRC}cmd_run.rs`],
   run_kill: [...WORKER, `${SRC}cmd_run.rs`],
   worker_kill: WORKER,
@@ -80,7 +80,7 @@ const LONG = {
 const ONLY_UPGRADE = '只從那個資料夾讀改版表與它指到的提示詞，兩個都已經認領';
 const READS_ANYWAY = {
   'redteam_run .': '拿 repo 根目錄當工作資料夾。它只跟 web-check.mjs 借找瀏覽器的函式，那支與 web/js/ 不認領，由網頁測試與瀏覽器檢查驗',
-  'small_fix_flow tables': '只從那個資料夾讀小修表與它指到的檔，已經認領',
+  'small_fix_flow tables': '只從那個資料夾讀小修表、一般工作的表與它們指到的檔，已經認領',
   'stage_four_walk tables': '整個資料夾抄一份，走的只有 code-change.toml 與它指到的檔，已經認領',
   'upgrade_hundred tables': ONLY_UPGRADE,
   'job_upgrade tables': ONLY_UPGRADE,
@@ -106,6 +106,9 @@ const FAST_ONLY = {
   [`${SRC}cmd_web.rs`]: 'web_pair、web_server',
   [`${SRC}engine/outside.rs`]: 'ledger_tail、power_loss',
   [`${SRC}inbox/`]: 'inbox_who、inbox_wire、door_gate',
+  [`${SRC}local_repo/`]: 'local_repo、local_update',
+  [`${SRC}load.rs`]: 'load、engine_start、cli_run',
+  [`${SRC}run_limited.rs`]: 'run_limited、worker_service、workspace_git',
   [`${SRC}taipei.rs`]: '換算台北時間，cli_backup、leftovers_later',
   [`${SRC}who.rs`]: 'who_asks、who_default、readme_who',
   'tables/upgrade.md': '給人看的說明，upgrade_table 對它跟表的順序',

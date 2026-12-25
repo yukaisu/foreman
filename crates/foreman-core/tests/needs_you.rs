@@ -14,9 +14,9 @@ use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Event, Job, Status, Why, decide, new_job};
 use foreman_core::needs_you::{
     Can, FailedHow, GateAsk, GateKind, OpenQuestion, Waiting, YouKind, YouNeed, gate_ask,
-    needs_you, touches_ui, waiting_start,
+    gates_ahead, merge_ahead, needs_you, touches_ui, waiting_start,
 };
-use foreman_core::table::{ASKS, FactType, Table, Value, parse};
+use foreman_core::table::{ASKS, FactSource, FactType, Table, Value, parse};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 寫計畫（交子工作清單）→ 有 flag 才算 m → 要 m 大於 0 才做 → 關卡 → 開子工作 → 收尾。
@@ -24,7 +24,7 @@ const TABLE: &str = r#"format = 1
 name = "t"
 title = "示範"
 
-[facts.ui]
+[facts.touches_ui]
 type = "bool"
 given = true
 
@@ -147,7 +147,7 @@ fn passed(run: u64, facts: &[(&str, Value)], children: Option<Vec<ChildSpec>>) -
 /// 開一件工作；`flag` 決定第 1 格算不算 m。
 fn opened(t: &Table, flag: bool) -> Job {
     let given = BTreeMap::from([
-        ("ui".to_string(), Value::Bool(true)),
+        ("touches_ui".to_string(), Value::Bool(true)),
         ("flag".to_string(), Value::Bool(flag)),
     ]);
     new_job(t, given).unwrap()
@@ -506,14 +506,30 @@ fn kind_other_and_blocks_ai_follow_what_it_waits_for() {
 }
 
 #[test]
-fn touches_ui_reads_the_ui_fact() {
+fn touches_ui_reads_the_fact_by_its_name() {
     let t = table();
     let mut j = opened(&t, true);
     assert_eq!(touches_ui(&j), Some(true));
-    j.facts.insert("ui".to_string(), Value::Bool(false));
+    j.facts.insert("touches_ui".to_string(), Value::Bool(false));
     assert_eq!(touches_ui(&j), Some(false));
-    j.facts.remove("ui");
-    assert_eq!(touches_ui(&j), None, "表沒宣告 ui 時給 None");
+    j.facts.remove("touches_ui");
+    assert_eq!(touches_ui(&j), None, "表沒宣告這項資料時給 None");
+}
+
+/// 正式的改程式步驟表真的宣告了這裡讀的那項資料：名字各寫各的時，真的工作一直是「還不知道」，按鈕的字就挑錯。
+#[test]
+fn the_real_table_declares_what_touches_ui_reads() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tables/code-change.toml");
+    let t = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let ty = t.facts.get("touches_ui").map(|f| f.ty);
+    assert_eq!(ty, Some(FactType::Bool), "正式的表沒宣告 touches_ui");
+    for on in [true, false] {
+        let given = BTreeMap::from([
+            ("touches_ui".to_string(), Value::Bool(on)),
+            ("risk".to_string(), Value::Str("low".to_string())),
+        ]);
+        assert_eq!(touches_ui(&new_job(&t, given).unwrap()), Some(on));
+    }
 }
 
 /// 格式 2：每種 `ask` 一關，加一關沒寫 `ask` 的；進度段與這裡無關，只標一格讓表像真的。
@@ -678,4 +694,113 @@ fn every_ask_word_has_a_meaning() {
     assert_eq!(gate_ask(None), GateAsk::Unknown);
     assert_eq!(gate_ask(Some("start")), GateAsk::Start);
     assert_eq!(gate_ask(Some("wrap_up")), GateAsk::WrapUp);
+}
+
+/// 〔做到好〕的確認句要講後面還有哪幾關、那顆畫不畫看合併那關還在不在前面：兩份正式步驟表，從還沒開始到收尾各停法一列。
+/// 關卡的條件已經知道不成立的（不改畫面、風險低）不講；還不知道的照講。
+#[test]
+fn what_is_still_ahead_follows_the_real_tables() {
+    let read = |name: &str| {
+        let path = format!("{}/../../tables/{name}.toml", env!("CARGO_MANIFEST_DIR"));
+        parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let (full, small) = (read("code-change"), read("small-fix"));
+    let (dir, mock, plan) = ("confirm_direction", "mockup", "approve_plan");
+    // 開工作時一定要給的先隨便給，再清掉：每列自己寫已經有哪些資料。
+    let fresh = |t: &Table| {
+        let given = |ty| match ty {
+            FactType::Bool => Value::Bool(true),
+            FactType::Int => Value::Int(0),
+            FactType::String => Value::Str("high".to_string()),
+        };
+        let facts = t.facts.iter();
+        let must = facts.filter(|(_, f)| f.source == FactSource::Given);
+        let given = must.map(|(k, f)| (k.clone(), given(f.ty))).collect();
+        let mut job = new_job(t, given).unwrap();
+        job.facts.clear();
+        job
+    };
+    // （表, 停在或在跑哪一格；空的是還沒開始, 已經有的資料, 後面還有哪幾關, 合併還在前面）
+    type Row<'a> = (
+        &'a Table,
+        &'a str,
+        &'a [(&'a str, Value)],
+        &'a [&'a str],
+        bool,
+    );
+    let no_ui: &[(&str, Value)] = &[("touches_ui", Value::Bool(false))];
+    let low: &[(&str, Value)] = &[
+        ("touches_ui", Value::Bool(true)),
+        ("risk", Value::Str("low".to_string())),
+    ];
+    let high: &[(&str, Value)] = &[("risk", Value::Str("high".to_string()))];
+    let (draw, no_draw): (&[_], &[_]) = (
+        &[("needs_mockup", Value::Bool(true))],
+        &[("needs_mockup", Value::Bool(false))],
+    );
+    let rows: &[Row] = &[
+        (&full, "", &[], &[dir, mock, plan], true),
+        (&full, "confirm-ok", &[], &[dir, mock, plan], true),
+        (&full, "confirm-ok", no_ui, &[dir, plan], true),
+        (&full, "confirm-ok", low, &[dir, mock], true),
+        (&full, "mockup", &[], &[mock, plan], true),
+        (&full, "approve-mockup", high, &[mock, plan], true),
+        (&full, "approve-plan", &[], &[plan], true),
+        (&full, "implement", &[], &[], true),
+        (&full, "wait-ci", &[], &[], true),
+        (&full, "approve-merge", &[], &[], false),
+        (&full, "merge", &[], &[], false),
+        (&full, "wrap-up", &[], &[], false),
+        (&small, "", &[], &["confirm_start", mock], true),
+        (&small, "start-ok", draw, &["confirm_start", mock], true),
+        (&small, "start-ok", no_draw, &["confirm_start"], true),
+        (&small, "mockup-ok", draw, &[mock], true),
+        (&small, "over-size", &[], &[], true),
+        (&small, "approve-merge", &[], &[], false),
+    ];
+    for (t, id, facts, want, merge) in rows {
+        let mut job = fresh(t);
+        for (k, v) in *facts {
+            job.facts.insert(k.to_string(), v.clone());
+        }
+        // 只看停在哪一格與資料，狀態直接擺；停著、在跑、排著馬上要跑、被停掉四種講的關卡一樣。
+        let step = if id.is_empty() { None } else { Some(at(t, id)) };
+        let states = match step {
+            None => vec![Status::Pending],
+            Some(step) => vec![
+                Status::WaitingYou {
+                    step,
+                    run: 1,
+                    why: Why::Gate,
+                },
+                Status::Running { step, run: 1 },
+                Status::Halted { step },
+            ],
+        };
+        for status in states {
+            job.status = status;
+            assert_eq!(gates_ahead(t, &job), *want, "{} {id} {facts:?}", t.name);
+            assert_eq!(merge_ahead(t, &job.status), *merge, "{} {id}", t.name);
+        }
+    }
+    // 有兩個合併關的表：停在第一個就算到了，不往後看第二個。
+    let mut twice = full.clone();
+    twice
+        .steps
+        .push(full.steps[at(&full, "approve-merge")].clone());
+    let step = at(&twice, "approve-merge");
+    let why = Why::Gate;
+    assert!(!merge_ahead(
+        &twice,
+        &Status::WaitingYou { step, run: 1, why }
+    ));
+    // 排著馬上要跑合併那關：還沒到，算在前面；做完、取消的兩樣都沒有。
+    let step = at(&full, "approve-merge");
+    assert!(merge_ahead(&full, &Status::Ready { step }));
+    for status in [Status::Done, Status::Cancelled] {
+        assert!(!merge_ahead(&full, &status));
+        let mut job = fresh(&full);
+        job.status = status;
+        assert!(gates_ahead(&full, &job).is_empty());
+    }
 }

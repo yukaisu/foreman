@@ -770,6 +770,35 @@ fn a_run_that_never_compared_is_compared_next_time() {
     assert_eq!(s.keeper(8).leftover(), Ok(()), "讀不懂只停一次");
 }
 
+/// 只比中間那一段（合併那格）：沒變就刪掉起點、交回結果；有變停下、留著起點；中間出錯不比、留著起點給下一次補比。
+#[test]
+fn around_compares_only_what_happens_inside() {
+    let s = scene("around");
+    let start = before_path(&s.runs, JOB);
+    let k = s.keeper(1);
+    assert_eq!(k.around(|| Ok(7)), Ok(Ok(7)));
+    assert!(k.compared() && !start.exists(), "沒變要刪掉起點");
+    put(&s.work.join(".claude/x"), "兩段之間改的不算");
+    assert_eq!(k.around(|| Ok(8)), Ok(Ok(8)));
+
+    let touch = || put(&s.work.join(".claude/y"), "y");
+    assert_eq!(
+        k.around(|| Err::<(), _>("被砍了".to_string())),
+        Err("被砍了".to_string())
+    );
+    assert!(!k.compared() && start.exists(), "出錯不算比過");
+    touch();
+    assert!(s.keeper(2).leftover().is_err(), "下一次要補比");
+    std::fs::remove_file(s.work.join(".claude/y")).unwrap();
+    let k = s.keeper(3);
+    let got = k.around(|| {
+        touch();
+        Ok(())
+    });
+    assert!(got.unwrap().unwrap_err().alert.is_some());
+    assert!(k.compared() && start.exists());
+}
+
 /// 起點檔讀不懂：停下的原因與頁頂那句不帶檔的內容（AI 改得到它）；夾了不是文字的位元組也算讀不懂。
 #[test]
 fn a_bad_starting_point_is_not_quoted() {

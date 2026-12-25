@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
-use store_common::{NOW, new_job, walk_job};
+use store_common::{NOW, new_job, readable, walk_job};
 use web_store::{FLOW, World, ago};
 
 fn home(w: &World) -> Value {
@@ -299,6 +299,15 @@ fn panel_tests_carry_full_script_changed_and_outcome() {
         t["skipped_before"], 1,
         "只挑一部分那次跳過 3 個不算，比的是再前一次全套的 1 個"
     );
+    // 腳本沒交出結果的那次（共 0 個、跳過 0 個）也不拿來比。
+    add("[]", 1, "failed");
+    w.exec(
+        "UPDATE checks SET total = 0 WHERE job_id = ?1 AND run = (SELECT max(run) FROM checks WHERE job_id = ?1)",
+        [merge],
+    );
+    add(r#"["a","b"]"#, 1, "passed");
+    let t = panel(&w, merge)["tests"].clone();
+    assert_eq!(t["skipped_before"], 2, "比的是再前一次全套的 2 個");
 }
 
 #[test]
@@ -410,6 +419,37 @@ fn verdicts_for_an_older_version_are_dropped() {
     assert_eq!(c["version"], 2);
     let first = json!({"text": "第一屏在 1 秒內出現", "verdict": null, "evidence": null});
     assert_eq!(c["items"][0], first);
+}
+
+/// 改完的畫面：現在這一版改到畫面才給，跟示意圖各給各的；後來改成不碰畫面的，先前拍的圖留著也不給。
+#[test]
+fn shots_show_only_while_the_work_touches_the_screen() {
+    let w = World::full("web-data-shots");
+    let id = w.ids["merge"];
+    let ui = |yes: &str| {
+        let sql = "UPDATE jobs SET state = json_set(state, '$.facts.ui_changed', json(?2)), version = version + 1 WHERE id = ?1";
+        w.exec(sql, rusqlite::params![id, yes]);
+    };
+    ui("true");
+    assert_eq!(panel(&w, id)["shots"], Value::Null, "還沒拍過");
+    w.mockup(id, 3, ["phone-list.png", "desktop-list.png"]);
+    w.exec(
+        "UPDATE mockups SET kind = 'shots' WHERE job_id = ?1 AND n = 3",
+        [id],
+    );
+    let p = panel(&w, id);
+    assert_eq!(p["shots"]["n"], 3);
+    let first = json!({
+        "name": "phone-list.png", "w": 240, "h": 400,
+        "url": format!("api/file?job={id}&mockup=3&name=phone-list.png&raw=1"),
+    });
+    assert_eq!(p["shots"]["images"][0], first);
+    assert_eq!(p["mockup"]["n"], 2, "截圖不算新一版示意圖");
+    assert!(data::mockup_image(&w.reader, id, 3, "phone-list.png").is_ok());
+    ui("false");
+    let p = panel(&w, id);
+    assert_eq!(p["shots"], Value::Null, "舊圖不是現在這一版");
+    assert_eq!(p["mockup"]["n"], 2);
 }
 
 /// 示意圖給最新那版；網址照約定、檔名編碼過；圖只收那一版列的。
@@ -551,21 +591,21 @@ fn what_is_not_wired_yet_stays_out() {
     let e = World::empty("web-data-no-reports");
     assert_eq!(home(&e)["reports"], serde_json::json!([]));
     // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
-    // 兩種「其他」、讀不出來、失敗了、超出小修範圍，與還沒動工、停著等你決定要不要它的都有〔放棄〕，
-    // PR 已經合掉的停在合併沒有；讀不出來的沒有〔看摘要〕〔⋯〕。
+    // 做不下去的有〔放棄〕或〔跳過〕；讀不出來的沒有〔看摘要〕〔⋯〕。
     for j in h["jobs"].as_array().unwrap() {
         let buttons = j["buttons"].as_object().unwrap();
-        let stuck = j["you"]["kind"] == "unreadable"
-            || j["you"]["other"].is_string()
-            || j["you"]["kind"] == "failed"
-            || j["you"]["kind"] == "scope"
-            || j["you"]["kind"] == "child_cancelled";
-        let merged = j["pr"]["state"] == "merged";
-        let not_wanted = j["you"]["kind"] == "confirm_start"
-            || (j["you"]["kind"] == "merge" || j["you"]["kind"] == "choose") && !merged
-            || j["state"] == "waiting" && j["waits_for"]["leftovers"].is_null();
-        let want = stuck || not_wanted;
-        assert_eq!(buttons.contains_key("B23"), want, "工作 {}", j["id"]);
+        let kind = j["you"]["kind"].as_str().unwrap_or("-");
+        let has = |b: &str| buttons.contains_key(b);
+        // 做不下去的一定有一顆收得掉：〔放棄〕或〔跳過〕，不會兩顆都有。
+        let stuck = matches!(kind, "unreadable" | "failed" | "scope" | "child_cancelled")
+            || j["you"]["other"].is_string();
+        assert!(!stuck || has("B23") != has("B82"), "工作 {}", j["id"]);
+        // 可以退回去改的三關、還沒決定去處的、停在收尾的、PR 已經合掉的合併卡，沒有這顆〔放棄〕。
+        let never = matches!(kind, "approve_plan" | "confirm_direction" | "mockup")
+            || j["place"] == "undecided"
+            || j["waits_for"]["leftovers"].is_number()
+            || kind == "merge" && j["pr"]["state"] == "merged";
+        assert!(!never || !has("B23"), "工作 {}", j["id"]);
         // 〔看摘要〕〔⋯〕只在畫面上動，讀得出來的都有、讀不出來的都沒有（〔⋯〕裡的〔對話〕要開面板）。
         for b in ["B10", "B36"] {
             assert_eq!(
@@ -917,7 +957,8 @@ fn each_picking_rule_holds() {
 #[test]
 fn line_labels_follow_the_shared_list() {
     let mut names: Vec<&str> = data::LABELS.iter().map(|(n, _)| *n).collect();
-    names.push("deleted_tests"); // 畫面沒有要這一句
+    // 畫面沒有要這三句：刪掉的測試寫進 PR；「要不要先畫示意圖」只決定停不停示意圖那關；「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`）。
+    names.extend(["deleted_tests", "look_first", "mockup_first"]);
     let mut want = foreman_core::said::LINE_NAMES.to_vec();
     names.sort();
     want.sort();
@@ -954,10 +995,10 @@ fn thousand_jobs_home() {
              INSERT INTO lines SELECT j.id, 1, n.value, '\"一句話，大約這麼長，講這件做了什麼\"', 1, 'passed' FROM jobs j,
                json_each('[\"asks\",\"want\",\"intended\",\"outcome\",\"did\",\"delivered\"]') n;
              INSERT INTO texts SELECT id, 1, 'plan', 'plan', 1, hex(zeroblob(4000)), hex(zeroblob(32)), 1, 'passed' FROM jobs;
-             INSERT INTO checks SELECT id, 1, 'local', 200, '[]', '[\"a\"]', '[]', 1 FROM jobs;
+             INSERT INTO checks (job_id, run, place, total, red, skipped, flaky, at) SELECT id, 1, 'local', 200, '[]', '[\"a\"]', '[]', 1 FROM jobs;
              INSERT INTO outputs SELECT id, '/srv/' || id, 1 FROM jobs;
              INSERT INTO seen SELECT id, 1 FROM jobs;
-             INSERT INTO mockups SELECT id, 1, 1, '[{\"name\":\"a.png\",\"w\":1,\"h\":1}]', hex(zeroblob(32)), 1 FROM jobs;
+             INSERT INTO mockups (job_id, n, run, images, sha, at) SELECT id, 1, 1, '[{\"name\":\"a.png\",\"w\":1,\"h\":1}]', hex(zeroblob(32)), 1 FROM jobs;
              COMMIT;",
         )
         .unwrap();
@@ -1105,6 +1146,34 @@ fn a_backup_alert_that_cannot_be_written_still_shows() {
     assert!(shown().is_empty());
 }
 
+/// 同一件事一直做不成多一則提醒，時間用巡查給的那個；停住那一欄平常沒有。
+#[test]
+fn trouble_is_a_reminder_and_stalled_since_is_left_out_until_it_stalls() {
+    let w = World::empty("web-data-trouble");
+    let gate = Gate::new(true);
+    let shown = || data::home_gated(&w.reader, NOW, &gate).unwrap();
+    gate.round_done(ago(1));
+    let calm = shown();
+    assert!(calm.get("stalled_since").is_none(), "平常不給這一欄");
+    assert_eq!(calm["health"], json!([]));
+    let news = gate.subscribe();
+    gate.set_trouble(Some(("流水帳讀不了".to_string(), ago(5))));
+    gate.set_trouble(Some(("流水帳讀不了".to_string(), ago(5))));
+    assert_eq!(news.try_iter().count(), 1, "變了才通知");
+    assert_eq!(
+        shown()["health"],
+        json!([{"raw": "控制程式有一件事一直做不成：流水帳讀不了", "since": ago(5)}])
+    );
+    gate.set_trouble(None);
+    assert_eq!(shown()["health"], json!([]));
+    let _ = news.try_iter().count();
+    // 每秒走完一輪不通知（不然整頁每秒重抓）；停過、剛恢復才通知一次。
+    gate.round_done(ago(0));
+    assert_eq!(news.try_iter().count(), 0);
+    gate.round_done(NOW + foreman::worker::gate::STALL_AFTER);
+    assert_eq!(news.try_iter().count(), 1);
+}
+
 /// 被擋的原因變了才跟網頁說一聲（它不寫資料檔，沒有寫入的通知）；一樣的不說。
 #[test]
 fn gate_tells_the_page_only_when_blocked_changes() {
@@ -1119,6 +1188,99 @@ fn gate_tells_the_page_only_when_blocked_changes() {
     gate.publish(BTreeMap::from([(1, b)]));
     gate.publish(BTreeMap::new());
     assert_eq!(rx.try_iter().count(), 2);
+}
+
+/// 每個 PR 都帶「檢查是不是靠這台電腦判過的」，資料檔記什麼就給什麼：合併卡的黃字靠它。
+#[test]
+fn every_pr_says_whether_only_this_computer_checked_it() {
+    let w = World::full("web-data-local-only");
+    let all = home(&w);
+    for (key, want) in [
+        ("merge", true),
+        ("merge_unpressed", true),
+        ("merge_edited", false),
+    ] {
+        assert_eq!(job(&all, w.ids[key])["pr"]["local_only"], want, "{key}");
+    }
+}
+
+/// 〔做到好〕那欄：開著時從按下去那刻起；停在合併時每一種原因都到得了首頁、代號與原話各對。
+/// 停在別的地方、PR 合掉、工作放棄了不寫原因。改完成條件之後「幾點起」不變。
+/// 規則怎麼判在 `store_through.rs`，這裡只看判出來的有沒有原樣送到；拿掉 `data/mod.rs` 查原因那段會紅。
+#[test]
+fn every_through_stop_with_your_words_reaches_the_page() {
+    let w = World::full("web-data-through");
+    let id = w.ids["through_merge"];
+    let now = || job(&home(&w), id)["through"].clone();
+    let stop = |what: &str, why: &str, raw: Value| {
+        let want = json!({"at": ago(300), "stopped": {"why": why, "raw": raw}});
+        assert_eq!(now(), want, "{what}");
+    };
+    let fact = |sql: &str| {
+        let sql = format!("UPDATE jobs SET state = {sql}, version = version + 1 WHERE id = ?1");
+        w.exec(&sql, [id]);
+    };
+    let pr = |sql: &str| w.exec(&format!("UPDATE prs SET {sql} WHERE job_id = ?1"), [id]);
+    let look = |said: &str| {
+        let sql = "UPDATE lines SET value = ?2 WHERE job_id = ?1 AND name = 'look_first'";
+        w.exec(sql, rusqlite::params![id, json!(said).to_string()]);
+    };
+    stop("審的人說要先看", "look_first", json!("改到登入檢查"));
+    look("");
+    stop("審的人沒答", "look_first", Value::Null);
+    look("不用");
+    stop("一種都沒中", "other", Value::Null);
+    w.you_said(id, "按鈕改成藍色");
+    stop("說的話沒人照做", "words_waiting", Value::Null);
+    pr("others = '[{\"sha\":\"f0\",\"title\":\"別人推的\"}]'");
+    stop("別人推的", "others", Value::Null);
+    fact("json_set(state, '$.facts.guarded', '.github/workflows/ci.yml')");
+    stop("改到檢查設定", "guarded", json!(".github/workflows/ci.yml"));
+    fact("json_remove(json_set(state, '$.facts.outside', json('true')), '$.facts.guarded')");
+    stop("只知道有改到", "guarded", Value::Null);
+    fact("json_remove(state, '$.facts.outside')");
+    stop("舊的步驟表", "old_table", Value::Null);
+    // 做到好已經自己過了合併那關，才從寫入那層改完成條件：同意收回，「幾點起」照舊。
+    w.exec(
+        "UPDATE grants SET head = 'a1b2c3' WHERE job_id = ?1 AND what = 'through'",
+        [id],
+    );
+    w.at(4);
+    let seen = readable(w.reader.job(id).unwrap().unwrap()).row.version;
+    let (items, why) = (vec!["改過的".to_string()], "換一條".to_string());
+    w.event(id, Event::SetCriteria { items, why }, Actor::Web { seen });
+    stop("改了完成條件", "criteria_changed", Value::Null);
+    // 最後那次審程式的「過」認不出來，等於改完沒再審。
+    w.exec("UPDATE history SET note = json_set(note, '$.run', 99) WHERE job_id = ?1 AND seq = (SELECT max(seq) FROM history WHERE job_id = ?1 AND kind = 'passed')", [id]);
+    stop("沒重審", "not_reviewed", Value::Null);
+    pr("others = '[]', latest = 0");
+    stop("被換回舊版", "not_latest", Value::Null);
+
+    pr("state = 'merged'");
+    assert_eq!(now(), Value::Null, "合掉了");
+    pr("state = 'mergeable'");
+    w.shelve(id, foreman::store::Shelf::Paused);
+    assert_eq!(now(), json!({"at": ago(300), "stopped": null}), "不在本週");
+    w.shelve(id, foreman::store::Shelf::ThisWeek);
+    let reason = Words::new("不做了").unwrap();
+    w.mv(id, foreman::store::Move::Drop { reason });
+    assert_eq!(now(), Value::Null, "放棄了");
+    let all = home(&w);
+    assert_eq!(job(&all, w.ids["merge"])["through"], Value::Null, "沒開");
+
+    // 已經過了合併那關、停在合併那格只缺你按〔合併〕的，一樣寫得出原因；做完的不再列〔停〕。
+    let turn_on = |id: JobId| {
+        let sql = "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES (?1, 'through', 1, NULL, 'web', ?2)";
+        w.exec(sql, [id, ago(300)]);
+        job(&home(&w), id).clone()
+    };
+    let held = turn_on(w.ids["merge_unpressed"]);
+    assert_eq!(held["you"]["kind"], "failed", "{held}");
+    let stopped = &held["through"]["stopped"];
+    assert!(stopped["why"].is_string(), "{held}");
+    let done = turn_on(w.ids["finished"]);
+    assert_eq!(done["through"], Value::Null, "做完了");
+    assert!(done["buttons"].get("B83").is_none(), "{done}");
 }
 
 /// 背景程式重試中的那一格（`runs.retry`）寫成 `ai.retry`：合併那格照你是按〔合併〕還是勾〔檢查過了就自己合〕給
@@ -1170,6 +1332,26 @@ fn retry_note_shows_with_who_asked_for_it() {
     assert_eq!(retry()["after_you"], "pr_merge");
     w.exec("UPDATE grants SET head = 'a1b2c3' WHERE job_id = ?1", [id]);
     assert_eq!(retry()["after_you"], "pr_merge_agree");
+    // 做到好自己過的就是現在這一版：算它的，排在勾的前面；自己過的是舊的一版不算。這一版你按過〔合併〕的算按的。
+    w.put("grants", json!({"job_id": id, "what": "through", "given": 1, "head": "a1b2c3", "actor": "web", "at": ago(3)}));
+    assert_eq!(retry()["after_you"], "job_through");
+    let through = |head: &str| {
+        let sql = "UPDATE grants SET head = ?2 WHERE job_id = ?1 AND what = 'through'";
+        w.exec(sql, rusqlite::params![id, head]);
+    };
+    through("old999");
+    assert_eq!(retry()["after_you"], "pr_merge_agree");
+    w.exec(
+        "DELETE FROM grants WHERE job_id = ?1 AND what = 'merge'",
+        [id],
+    );
+    assert_eq!(retry()["after_you"], "pr_merge");
+    through("a1b2c3");
+    w.exec(
+        "UPDATE prs SET approved_head = 'a1b2c3' WHERE job_id = ?1",
+        [id],
+    );
+    assert_eq!(retry()["after_you"], "pr_merge");
 
     set("push-branch");
     assert_eq!(retry()["after_you"], Value::Null, "不是合併那格不算你按的");
@@ -1201,4 +1383,161 @@ fn retry_note_shows_with_who_asked_for_it() {
         "{}",
         h["health"]
     );
+}
+
+/// 失敗卡的（原因, 停在哪步, 〔重試〕從哪步重來, 幾次或幾條, 跳過的是哪種）。
+fn stopped(w: &World, name: &str) -> (String, String, String, Value, Value) {
+    let h = home(w);
+    let id = w.ids[name];
+    let job = h["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id);
+    let d = &job.unwrap()["you"]["detail"];
+    let s = |k: &str| d[k].as_str().unwrap_or("-").to_string();
+    let (count, skip) = (d["count"].clone(), d["skip"].clone());
+    (s("why_stopped"), s("step"), s("retry_from"), count, skip)
+}
+
+/// 失敗卡的 `judged`：停下的那次有沒有逐條判。
+fn judged_now(w: &World, name: &str) -> Value {
+    let h = home(w);
+    job(&h, w.ids[name])["you"]["detail"]["judged"].clone()
+}
+
+/// 合併那格有衝突就退回寫程式，最多一次。
+const CONFLICT_FLOW: &str = r#"format = 5
+name = "conflict-flow"
+title = "寫程式到合併"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "merge"
+label = "合併"
+kind = "program"
+action = "merge"
+on_conflict = { back_to = "code", max = 1 }
+"#;
+
+/// 停下的五種原因各寫對；上一輪停在看不出來、這一輪是 AI 自己說不過的，不會還寫看不出來。
+#[test]
+fn a_stopped_job_says_the_real_reason_and_where_retry_goes() {
+    let mut w = World::full("web-data-stopped");
+    // 跟主分支衝突、退回次數用完：停在合併那格沒做完，重試只重做它。
+    let id = w.open("conflicts", "書單頁加上排序", CONFLICT_FLOW, true);
+    for _ in 0..2 {
+        w.pass(id, Report::default(), json!({}));
+        let (run, reason) = (w.run(id), "跟主分支改到同一段".to_string());
+        let event = Event::Conflicted { run, reason };
+        w.event(id, event, Actor::Program);
+    }
+    let w = w;
+    let is = |name: &str, why: &str, step: &str, from: &str, count: Value, skip: Value| {
+        let want = (
+            why.to_string(),
+            step.to_string(),
+            from.to_string(),
+            count,
+            skip,
+        );
+        assert_eq!(stopped(&w, name), want, "{name}");
+    };
+    let none = Value::Null;
+    is(
+        "failed",
+        "used_up",
+        "review",
+        "code",
+        json!(1),
+        none.clone(),
+    );
+    is(
+        "cant_tell",
+        "cant_tell",
+        "review",
+        "code",
+        json!(1),
+        none.clone(),
+    );
+    is(
+        "broken",
+        "not_finished",
+        "plan",
+        "plan",
+        none.clone(),
+        none.clone(),
+    );
+    is(
+        "merge_unpressed",
+        "not_pressed",
+        "merge",
+        "merge",
+        none.clone(),
+        none.clone(),
+    );
+    is(
+        "merge_other",
+        "not_finished",
+        "merge",
+        "merge",
+        none.clone(),
+        none.clone(),
+    );
+    is(
+        "handoff_stuck",
+        "not_finished",
+        "交接",
+        "交接",
+        none.clone(),
+        json!("handoff"),
+    );
+    is(
+        "cleanup_stuck",
+        "not_finished",
+        "清資料夾",
+        "清資料夾",
+        none.clone(),
+        json!("cleanup"),
+    );
+
+    is(
+        "conflicts",
+        "not_finished",
+        "合併",
+        "合併",
+        none.clone(),
+        none.clone(),
+    );
+    assert_eq!(judged_now(&w, "cant_tell"), json!(true));
+    assert_eq!(judged_now(&w, "broken"), json!(false));
+
+    // 交接的 AI 自己說不過：那一步沒寫退回到哪。
+    let actor = foreman::store::Actor::Program;
+    let id = w.ids["handing_off"];
+    let fail = |id| foreman_core::decide::Event::Failed {
+        run: w.run(id),
+        reason: "AI 說做不完".to_string(),
+    };
+    w.event(id, fail(id), actor);
+    is(
+        "handing_off",
+        "no_way_back",
+        "交接",
+        "交接",
+        none.clone(),
+        json!("handoff"),
+    );
+
+    // 看不出來之後重試，這一輪 AI 自己說不過，退回一次、再不過停下：原因是次數用完。
+    let id = w.ids["cant_tell"];
+    let run = w.run(id);
+    w.event(id, foreman_core::decide::Event::Retry { run }, actor);
+    for _ in 0..2 {
+        w.pass(id, foreman_core::criteria::Report::default(), json!({}));
+        w.event(id, fail(id), actor);
+    }
+    is("cant_tell", "used_up", "review", "code", json!(1), none);
+    // 面板的完成條件還帶著上一輪的「看不出來」，要說得出那不是這次判的。
+    assert_eq!(judged_now(&w, "cant_tell"), json!(false));
 }

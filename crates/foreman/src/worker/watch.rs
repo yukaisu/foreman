@@ -45,7 +45,7 @@
 //! 搬之前還活著的工人不在新名單裡，可能同一件工作多起一個：搬之前先停掉控制程式（裝成服務的話 `systemctl --user stop foreman`）、收掉所有 `foreman-` 開頭的工人。
 //!
 //! 刻意不處理（各由之後的功能接）：
-//! - 起不來、問不到不設次數上限，回「還不行」由下一秒那一輪再來；連續問不到多久要亮出來還沒做，留給之後的線。
+//! - 起不來、問不到不設次數上限，回「還不行」由下一秒那一輪再來；同一個錯連續 2 分鐘時寫在首頁（`cmd_run.rs` 的 `Troubles`）。
 //! - 舊的執行資料夾不清。同名的資料夾不是這次執行寫的（重建資料檔前留下的），起工人前搬到旁邊（`.old-<時間>`）。
 //! - AI 自己叫系統另開一個單位跑的程序：照平常習慣下的指令已經擋掉（派工單的 `env_remove` 拿掉它找系統要用的兩個設定），
 //!   在指令裡直接把設定加回去的由 `guard/control.rs` 擋；AI 自己寫程式去加的擋不住。同時幾個工人不設上限。
@@ -66,23 +66,23 @@ use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
-    OrderChangesPr, OrderCriteria, OrderGiven, OrderMockup, OrderRead, Outcome, Quota, RESULT_FILE,
-    ReadError, SaidText, read_ai_said, read_beat, read_finish, read_heard, read_json, read_order,
-    run_dir, write_json, write_order, write_say,
+    OrderChangesPr, OrderCriteria, OrderGiven, OrderMockup, OrderRead, OrderShots, Outcome, Quota,
+    RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat, read_finish, read_heard, read_json,
+    read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
-use crate::engine::program::check_words::words_in;
+use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
     OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::runs_checks;
-use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE};
+use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHANGED};
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
@@ -107,7 +107,9 @@ const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::said::{LEFTOVERS, MOCKUP, lines_for};
+use foreman_core::said::{
+    LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, REVIEW, SHOTS, lines_for, reviews,
+};
 use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -443,6 +445,8 @@ pub struct Report {
     pub unreadable: Vec<JobId>,
     /// 這一輪遇到的錯，一筆一句。句子不帶時間，印的那一層才認得出「跟上一輪同一個錯」。
     pub errors: Vec<String>,
+    /// `errors` 裡巡查交工人、叫停那段記的（`tick` 之前）：一輪不一定輪得到同一件工作，看「是不是一直做不成」時要分開算。
+    pub claim_errors: BTreeSet<String>,
     /// 這一輪（上一次 `tick` 結尾到這一次結尾，含巡查交工人時起工人的）叫了幾次系統指令、合計花多久。
     pub sys: (u64, Duration),
     /// 這一輪記了借出的執行（時間是這一輪開始的時間，期限是記進資料檔的那個）。
@@ -528,11 +532,14 @@ pub struct Watcher<V: Services> {
     sent: BTreeSet<(JobId, u64)>,
     /// 上一輪寫失敗、要跟這一輪的一起再寫的續期：（工作, 執行編號）→（那筆續期, 新回報的第幾次）。
     renew_retry: BTreeMap<(JobId, u64), Renewal>,
-    /// 單位 → 第一次請它收的時間（強制砍之後重新算）與請成功過沒。
+    /// 單位 → 請它收掉的紀錄。
     stop_asked: BTreeMap<String, Asked>,
     /// 這一輪問到的活著的名單（綁問的那一刻 `now`）：起工人與巡工人共用，這一輪自己起的加進去。
     /// 問不到記錯誤說明，同一輪不重問。
     alive_now: Option<(Millis, Result<BTreeSet<String>, String>)>,
+    /// 工作 → 起的時候回錯、不確定有沒有真的起來的單位（`start_unit`）。只在記憶體，重開就忘：
+    /// 那時或更晚才出現的，由「沒人管的單位」那一步停掉。
+    unsure: BTreeMap<JobId, Unsure>,
     /// （工作, 執行編號）→ `start_worker` 第一次因為舊工人還活著回「還不行」的時間。
     blocked_since: BTreeMap<(JobId, u64), Millis>,
     /// 這一輪累積中的、上一輪做完的。
@@ -553,6 +560,25 @@ pub struct Watcher<V: Services> {
     /// （工作, 執行編號）→ 對話已經記進資料檔的（讀到的哪幾句、AI 說到第幾段、在做什麼）：只寫新的。
     /// 收結果時清掉；重開就忘，重寫一次無害（讀到只填還沒送到的、AI 說的同一段只寫一次）。
     chat_kept: BTreeMap<(JobId, u64), ChatKept>,
+}
+
+/// 起的時候回錯的單位，問得到的名單上一直沒有它、累計滿這麼久之前，同一件工作不起別的名字。
+/// 60 秒：問得到名單代表系統已經會回話了，排在前面的起工人要求多半馬上就做；系統自己的逾時約 25 秒，抓兩倍多。
+const UNSURE_FOR: Millis = 60_000;
+
+/// 兩份名單隔再久，最多只累計這麼多：中間問不到、整台停住的那段，不知道它起了沒。
+/// 不能整段不算：名單時好時壞時會永遠累計不滿、工作停著沒人知道（tests/watch_tick.rs 第 95 列守）。
+/// 10 秒：跟一個系統指令的時限一樣長，所以至少要 7 份名單都沒有它才放開。改 `UNSURE_FOR` 時一起看，要一直比它小好幾倍。
+const UNSURE_STEP: Millis = 10_000;
+
+/// 起的時候回錯、不確定有沒有真的起來的單位（`Watcher::unsure`）。
+#[derive(Debug)]
+struct Unsure {
+    unit: String,
+    /// 名單上看不到它的時間累計多久。
+    gone_for: Millis,
+    /// 上一份名單是幾點問到的；還沒有一份起之後才問到的名單是 `None`。
+    listed_at: Option<Millis>,
 }
 
 /// 對話已經記進資料檔的（`Watcher::chat_kept`）。
@@ -615,6 +641,7 @@ impl<V: Services> Watcher<V> {
             sent: BTreeSet::new(),
             stop_asked: BTreeMap::new(),
             alive_now: None,
+            unsure: BTreeMap::new(),
             blocked_since: BTreeMap::new(),
             current: Report::default(),
             last: Report::default(),
@@ -757,7 +784,10 @@ impl<V: Services> Watcher<V> {
     /// 這件工作還有別的單位活著（`job_prefix` 開頭、不是 `unit` 本身）就回 `Busy`，不叫 `prepare`。
     /// 檢查一定在 `prepare` 之前：AI 那支的準備會搬資料夾，舊工人活著時不能做。拿掉這個檢查 tests/watch_tick.rs 第 2、6 列
     /// 與 tests/worker_kill.rs 劇本一會紅。`prepare` 回要起的指令，或不起的原因（`NotYet`、`Stopped`）。
-    /// 起不來時什麼都沒記，tick 不會把它當成不見了。同名的已經在也算起了。
+    /// 起不來時資料檔什麼都沒記，tick 不會把它當成不見了。同名的已經在也算起了。
+    ///
+    /// 起的時候回錯不等於沒起：逾時的那種，系統可能晚一點才真的起它。所以記進 `unsure`，那件工作換了執行編號
+    /// （暫停再繼續、重派）時先不起別的名字，等舊的出現（照上面的 `Busy` 請收）或確定看不到它滿 `UNSURE_FOR`。
     fn start_unit(
         &mut self,
         now: Millis,
@@ -777,6 +807,12 @@ impl<V: Services> Watcher<V> {
         if !alive.is_empty() {
             return UnitStart::Busy(alive);
         }
+        // 累計滿 `UNSURE_FOR` 的在 `alive_now` 就放開了。拿掉這段 tests/watch_tick.rs 第 81～83、89 列會紅。
+        if let Some(u) = self.unsure.get(&job)
+            && u.unit != unit
+        {
+            return UnitStart::NotYet;
+        }
         let cmd = match prepare(self) {
             Ok(cmd) => cmd,
             Err(not) => return not,
@@ -785,10 +821,20 @@ impl<V: Services> Watcher<V> {
             Ok(Started::Started) => self.current.started += 1,
             Ok(Started::AlreadyThere) => {}
             Err(e) => {
-                self.error(format!("工作 {job}：起不了工人：{e}"));
+                let unit = unit.to_string();
+                self.unsure.insert(
+                    job,
+                    Unsure {
+                        unit,
+                        gone_for: 0,
+                        listed_at: None,
+                    },
+                );
+                self.error(format!("工作 {job} 這一步還沒開始做，下一輪再試：{e}"));
                 return UnitStart::NotYet;
             }
         }
+        self.unsure.remove(&job);
         // 自己起的加進這一輪的名單：同一輪再交到同一件工作（換了執行編號）時看得到它，不會起第二個。
         if let Some((_, Ok(set))) = &mut self.alive_now {
             set.insert(unit.to_string());
@@ -916,13 +962,27 @@ impl<V: Services> Watcher<V> {
 
     /// 這一輪的活著的名單：`now` 跟上次問的不同才問系統，相同就用記著的（名單綁時間，不靠 `tick` 結尾清）。
     /// 問不到記 `unreachable`、回 `None`（同一輪不重問）。巡查一輪交工人與 `tick` 用同一個 `now`。
+    /// 問到新的一份時順手看 `unsure`：名單上有它就放開（之後照「還有別的單位活著」或補記借出走），先前請停的也不算數：
+    /// 那時它還不在（tests/watch_tick.rs 第 91 列守）。沒有它就累計離上一份名單多久
+    /// （最多 `UNSURE_STEP`，第 92 列守），滿 `UNSURE_FOR` 放開。
     fn alive_now(&mut self, now: Millis) -> Option<&BTreeSet<String>> {
         if self.alive_now.as_ref().is_none_or(|(at, _)| *at != now) {
             let got = self
                 .services
                 .alive(&self.names.all_prefix())
-                .map(|a| a.into_iter().collect())
+                .map(|a| a.into_iter().collect::<BTreeSet<String>>())
                 .map_err(|e| e.to_string());
+            if let Ok(set) = &got {
+                self.unsure.retain(|_, u| {
+                    if set.contains(&u.unit) {
+                        self.stop_asked.remove(&u.unit);
+                        return false;
+                    }
+                    let last = u.listed_at.replace(now).unwrap_or(now);
+                    u.gone_for += (now - last).clamp(0, UNSURE_STEP);
+                    u.gone_for < UNSURE_FOR
+                });
+            }
             self.alive_now = Some((now, got));
         }
         if let Some((_, Err(why))) = &self.alive_now {
@@ -1043,17 +1103,27 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 舊工人還活著：每一個都請收（請成功過的不再請）、回「還不行」；這次執行等滿 `stop_deadline` 還這樣，就強制砍舊的，
-    /// 這次執行送「沒做完：舊工人收不掉」讓工作停下等你。
+    /// 這次執行送「沒做完：舊工人收不掉」讓工作停下等你。沒回應不等於收不掉，所以每一個都要系統收下請求滿 `stop_deadline`
+    /// 才算等滿（一直沒收下的由 `ask_stop` 強制砍、砍完再等一次），有一個沒砍成也不送、下一輪再砍。
+    /// 拿掉任何一個 tests/watch_tick.rs 第 84 列會紅。
     fn wait_for_old(&mut self, now: Millis, job: JobId, run: u64, alive: &[String]) -> Dispatch {
         let first = *self.blocked_since.entry((job, run)).or_insert(now);
-        if now.saturating_sub(first) < ms(self.config.stop_deadline) {
-            for unit in alive {
-                self.ask_stop(now, unit);
-            }
+        for unit in alive {
+            self.ask_stop(now, unit);
+        }
+        let since = alive.iter().try_fold(first, |since, unit| {
+            let ok = self.stop_asked.get(unit)?.ok?;
+            Some(since.max(ok))
+        });
+        if since.is_none_or(|at| now.saturating_sub(at) < ms(self.config.stop_deadline)) {
             return Dispatch::NotYet;
         }
+        let mut killed = true;
         for unit in alive {
-            self.kill(now, unit);
+            killed &= self.kill(now, unit);
+        }
+        if !killed {
+            return Dispatch::NotYet;
         }
         let reason = format!(
             "舊工人收不掉：請系統收掉 {} 秒後還活著，已強制砍（{}）",
@@ -1192,7 +1262,9 @@ impl<V: Services> Watcher<V> {
             ),
         };
         let risk = if gives.iter().any(|g| g == DIRECTION) {
-            risk_text(table, &r.row)?
+            let through =
+                (self.reader.through_on(job)).map_err(|e| NoOrder::Later(e.to_string()))?;
+            risk_text(table, &r.row, through)?
         } else {
             None
         };
@@ -1202,7 +1274,7 @@ impl<V: Services> Watcher<V> {
         let use_git =
             self.config.collect != CollectKind::Off && workspace::git_dir(&control).is_dir();
         let restore = if use_git {
-            self.restore_for(job, run, table, &control)?
+            self.restore_for(t, table, &control)?
         } else {
             false
         };
@@ -1212,6 +1284,27 @@ impl<V: Services> Watcher<V> {
             && !*keeps_changes
             && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
         let wraps = gives.iter().any(|g| g == LEFTOVERS);
+        let mut mockup = self.latest_mockup(job)?;
+        // 小修的「要改什麼」與完成條件在示意圖之前就鎖了：實作與審程式要知道那關是誰過的、他從那時起說過什麼。
+        // 一般工作的計畫寫在示意圖之後、以計畫為準，題目不變。
+        let mut mockup_talk = Vec::new();
+        if table.facts.contains_key(NEEDS_MOCKUP)
+            && (*keeps_changes || gives.iter().any(|g| g == REVIEW))
+        {
+            let talk =
+                (self.reader.mockup_talk(&r.row)).map_err(|e| NoOrder::Later(e.to_string()))?;
+            if let Some(m) = &mut mockup {
+                m.by_you = talk.by_you;
+            }
+            mockup_talk = talk.said;
+        }
+        // 後來改成不碰畫面的不給：那是舊圖。拍的那格也不給，免得直接交。
+        let ui_changed = r.row.job.facts.get(UI_CHANGED) == Some(&Value::Bool(true));
+        let shots = if ui_changed && !gives.iter().any(|g| g == SHOTS) {
+            self.latest_shots(job)?
+        } else {
+            None
+        };
         let brief = OrderBrief {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
@@ -1219,7 +1312,9 @@ impl<V: Services> Watcher<V> {
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             style,
             risk,
-            mockup: self.latest_mockup(job)?,
+            mockup,
+            mockup_talk,
+            shots,
             changes: if looks {
                 Some(self.changes_for(job, &r.row.project)?)
             } else {
@@ -1249,6 +1344,16 @@ impl<V: Services> Watcher<V> {
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
+        // 你說過、還沒送到的話。審查與拍圖的 AI 不改檔：給了它就算讀到，之後沒有人照做，所以留給會動手的那一格。
+        // 審查的列給它看（`waiting_words`），沒做到的判不過；拍圖的只管拍，不列。
+        let unsent = (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?;
+        let (chat, waiting_words) = if gives.iter().any(|g| g == REVIEW) {
+            (Vec::new(), unsent)
+        } else if s.reviews() {
+            (Vec::new(), Vec::new())
+        } else {
+            (unsent, Vec::new())
+        };
         Ok(Order {
             format: FORMAT,
             job,
@@ -1317,8 +1422,9 @@ impl<V: Services> Watcher<V> {
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
             // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
             may_ask: self.config.may_ask,
-            // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
-            chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
+            // 題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
+            chat,
+            waiting_words,
             // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
             rules_note: self.config.rules_note && !table.redteam,
             check_first: (self.reader.checks_first(job, table, step))
@@ -1444,9 +1550,20 @@ impl<V: Services> Watcher<V> {
             (Some(dir), Some((n, _))) => Some(OrderMockup {
                 n,
                 dir: outputs::mockup_dir(Path::new(&dir), n),
+                by_you: None,
             }),
             _ => None,
         })
+    }
+
+    /// 最近一次拍的改完的畫面在產出資料夾的哪裡（派工單的 `brief.shots`）；沒拍過、或沒記產出資料夾回 `None`。
+    fn latest_shots(&self, job: JobId) -> Result<Option<OrderShots>, String> {
+        let dir = self.reader.output_dir(job).map_err(|e| e.to_string())?;
+        let latest = self.reader.latest_shots(job).map_err(|e| e.to_string())?;
+        Ok(dir.zip(latest).map(|(dir, (n, did))| OrderShots {
+            dir: outputs::mockup_dir(Path::new(&dir), n),
+            did,
+        }))
     }
 
     /// 「這次的改動」那段要的：專案的主分支名與這件工作的 PR（合併了沒照資料檔記的 `prs.state`）。
@@ -1482,32 +1599,42 @@ impl<V: Services> Watcher<V> {
         }))
     }
 
-    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。三個都成立才還原：分支開好了（`base` 在）；
+    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。分支開好了（`base` 在）之後，兩個都成立才還原：
     /// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
     /// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
-    /// 計畫階段不還原（`base` 還不在）：示意圖被退回時，AI 上一版的原始檔還在。
     /// 改成一律還原，tests/workspace_flow.rs「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
-    /// 第三條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
+    /// 第二條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
     /// 測試造不出這種工作，沒有測試守，靠審查。
-    fn restore_for(
-        &self,
-        job: JobId,
-        run: u64,
-        table: &Table,
-        control: &Path,
-    ) -> Result<bool, NoOrder> {
-        if workspace::read_ref_soon(control, workspace::REF_BASE)?.is_none() {
-            return Ok(false);
-        }
+    ///
+    /// 開分支之前沒有要留的改動：上一個真的開始過的 AI 格子不是這一格就還原（還原成主分支的樣子）；是這一格
+    /// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的）：
+    /// 沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs「換到別格就從主分支開始」那支會紅。
+    /// 換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
+    fn restore_for(&self, t: Ticket, table: &Table, control: &Path) -> Result<bool, NoOrder> {
+        let Ticket { job, run, .. } = t;
+        let branched = workspace::read_ref_soon(control, workspace::REF_BASE)?.is_some();
         let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
         let body = |step: usize| table.steps.get(step).map(|s| &s.body);
         let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
-        let last_ai = before.iter().rev().find(|r| {
+        let mut ai_runs = before.iter().rev().filter(|r| {
             !matches!(
                 body(r.step),
                 Some(Body::Program { .. } | Body::Gate { .. } | Body::Children { .. })
             )
         });
+        if !branched {
+            for r in ai_runs {
+                let Some(step) = table.steps.get(r.step) else {
+                    return Ok(true);
+                };
+                let start = workspace::entry_ref(&step.id, r.entry);
+                if workspace::read_ref_soon(control, &start)?.is_some() {
+                    return Ok(r.step != t.step);
+                }
+            }
+            return Ok(false);
+        }
+        let last_ai = ai_runs.next();
         match last_ai.map(|r| body(r.step)) {
             Some(Some(Body::Ai {
                 keeps_changes: false,
@@ -1601,7 +1728,7 @@ impl<V: Services> Watcher<V> {
             None
         };
         // 之前不穩過的：每次現讀資料檔（正本是 checks 表），不另存一份。
-        let flaky_before = if action == RUN_CHECKS {
+        let flaky_before = if matches!(action.as_str(), RUN_CHECKS | github::MERGE) {
             (self.reader.flaky_seen(job))
                 .map_err(|e| NoOrder::Later(e.to_string()))?
                 .into_iter()
@@ -1744,10 +1871,10 @@ impl<V: Services> Watcher<V> {
         } else {
             (Vec::new(), false)
         };
-        let local = if matches!(action, github::WAIT_CI | github::MERGE) {
+        let (local, red) = if matches!(action, github::WAIT_CI | github::MERGE) {
             self.reader.last_full_local(job).map_err(later)?
         } else {
-            None
+            (None, None)
         };
         Ok(OrderGithub {
             repo,
@@ -1757,6 +1884,8 @@ impl<V: Services> Watcher<V> {
             approved,
             carried_allowed,
             local,
+            // 合併那格不看：沒過的那次它照舊重跑，按重試才有用。
+            local_red: red.filter(|_| action == github::WAIT_CI),
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
             errors_ms: None,
@@ -1909,25 +2038,22 @@ impl<V: Services> Watcher<V> {
     pub fn stop_worker(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch {
         self.notice(now);
         let unit = self.names.unit(job, run);
-        match self.services.stop(&unit) {
-            Ok(()) => {
-                self.stop_asked
-                    .entry(unit)
-                    .and_modify(|a| a.ok = true)
-                    .or_insert(Asked { at: now, ok: true });
-                self.current.stop_asked += 1;
-                Dispatch::Done
-            }
-            Err(e) => {
-                self.unreachable(&e.to_string());
-                Dispatch::NotYet
-            }
+        // 這一輪問到的名單上已經沒有它：不必請。照樣請的話，請停卡住時每輪的時間都被它用掉，而 `tick` 看名單上沒有它
+        // 又把紀錄清掉、30 秒永遠從頭算，別的工人也一直砍不到（tests/watch_tick.rs 第 99 列守）。晚一點才冒出來的由 `tick` 收。
+        let gone =
+            matches!(&self.alive_now, Some((at, Ok(set))) if *at == now && !set.contains(&unit));
+        if gone || self.ask_stop(now, &unit) {
+            Dispatch::Done
+        } else {
+            Dispatch::NotYet
         }
     }
 
     /// 一輪巡查，順序見檔頭。
     pub fn tick(&mut self, now: Millis) {
         self.notice(now);
+        // 到這裡為止的錯都是交工人、叫停那段的。只挑起工人的算，tests/watch_tick.rs 第 87 列會紅。
+        self.current.claim_errors = self.current.errors.iter().cloned().collect();
         let catch_up = std::mem::take(&mut self.catch_up);
         // 停到的時間已經過了的帳號放開、提醒收掉（不等有工作要派）。起工人那一關本來就把過期的當放開了，這裡是讓資料檔跟上。
         // 先讀、有到期的才寫：平常一輪不多一次寫入（tests/watch_tick.rs 第 56 列數寫入次數）。
@@ -1963,10 +2089,14 @@ impl<V: Services> Watcher<V> {
 
     /// 每次被叫先看：離上一次被叫超過 `away_grace`（或剛起來）就是補課，請收與等舊工人的計時重新算。
     /// 拿掉「等舊工人的計時也重新算」的話 tests/watch_tick.rs 第 24 列會紅。
+    /// 時間跟上次不同就是新的一輪，系統指令的合計從頭算（同一輪的起、停、巡都帶同一個 `now`）。
     fn notice(&mut self, now: Millis) {
         let away = self
             .last_seen
             .is_none_or(|last| now.saturating_sub(last) > ms(self.config.away_grace));
+        if self.last_seen != Some(now) {
+            self.services.new_round();
+        }
         self.last_seen = Some(now);
         if away {
             self.catch_up = true;
@@ -2298,24 +2428,26 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 收尾的派工單：專案與資料夾那段照 `jobs` 表直接存的欄位組（狀態讀不出來的工作也組得出來）；
-    /// GitHub 那段只在有 PR、而且專案接得上 GitHub 時有（沒有遠端、不是 GitHub 的遠端：不關 PR，推的照推）。
+    /// GitHub 那段只在專案接得上 GitHub 時有（沒有遠端、不是 GitHub 的遠端：不關 PR，推的照推）；資料檔沒有 PR 也帶，
+    /// 剛開好、還沒記下的那張收尾程式自己查。
     fn tidy_order(&self, now: Millis, t: &Tidy) -> Result<ProgramOrder, NoOrder> {
         let mut ws = self.workspace_part(t.job, &t.project, &t.title)?;
         let row = self
             .reader
             .pr_row(t.job)
             .map_err(|e| NoOrder::Later(e.to_string()))?;
-        if let Some(pr) = row
+        if ws.project.remote.is_some()
             && let Ok((repo, fake)) = self.github_target(&ws.project)
         {
             ws.github = Some(OrderGithub {
                 repo,
                 fake,
-                pr: Some(pr),
+                pr: row,
                 body: None,
                 approved: Vec::new(),
                 carried_allowed: false,
                 local: None,
+                local_red: None,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
                 errors_ms: None,
@@ -2661,6 +2793,10 @@ impl<V: Services> Watcher<V> {
                     Sent::Refused | Sent::Retry => {}
                 }
             }
+        } else if self.stop_asked.get(&unit).is_some_and(|a| a.ok.is_none()) {
+            // 又有回報了，先前沒收下的請停不算數：留著的話下次要停它時會當成早就滿 30 秒、直接強制砍
+            // （tests/watch_tick.rs 第 98 列守）。
+            self.stop_asked.remove(&unit);
         }
         Flow::Next
     }
@@ -2866,8 +3002,8 @@ impl<V: Services> Watcher<V> {
         }
         // 同一件工作同時最多一個工人、示意圖只有這裡放，所以讀到放、送到記之間不會有別人插進來；
         // 真的對不上（資料檔被手改）由記帳那邊整筆拒絕（`apply.rs` 的 `write_said`），下一輪重讀再放。
-        let latest = self.reader.latest_mockup(job).map_err(|e| e.to_string())?;
-        let n = latest.map_or(0, |(n, _)| n) + 1;
+        // 示意圖與改完的畫面共用版號：要看全部，只看示意圖的話截圖會放到舊的位置、記帳一直被拒絕。
+        let n = (self.reader.next_mockup_n(job)).map_err(|e| e.to_string())?;
         outputs::place_mockup(staging, &out, n, &gave.mockups)?;
         Ok(Some(n))
     }
@@ -2933,7 +3069,8 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 這件工作你說過、還沒送到的話，寫成執行資料夾的 `say/<編號>.json`（同名已在就跳過）。只給叫 AI 的那種執行
-    /// （有派工單 `order.json`；程式格子沒有 AI 可送）。寫不進去記一筆錯、下一輪再寫。
+    /// （有派工單 `order.json`；程式格子沒有 AI 可送），審查那格也不給（理由同 `order` 的 `chat`）。
+    /// 派工單讀不懂、寫不進去都記一筆錯、下一輪再試。
     fn relay_say(&mut self, job: JobId, run: u64, dir: &Path) {
         if !dir.join(ORDER_FILE).exists() {
             return;
@@ -2942,6 +3079,18 @@ impl<V: Services> Watcher<V> {
             Ok(lines) => lines,
             Err(e) => return self.error(format!("工作 {job} 執行 {run}：還沒送到的話讀不到：{e}")),
         };
+        if lines.is_empty() {
+            return;
+        }
+        match read_order(dir) {
+            Ok(Some(o)) if !reviews(&o.gives) => {}
+            Ok(_) => return,
+            Err(e) => {
+                return self.error(format!(
+                    "工作 {job} 執行 {run}：派工單讀不懂，插話先不送：{e}"
+                ));
+            }
+        }
         for line in &lines {
             if let Err(e) = write_say(dir, line) {
                 return self.error(format!("工作 {job} 執行 {run}：插話寫不進去：{e}"));
@@ -3151,36 +3300,45 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 請一個活著的單位收掉（請成功過的不再請）；離第一次請它收滿 `stop_deadline` 就強制砍（計時重新算）。強制砍了回 `true`。
+    /// 請一個活著的單位收掉（`ask_stop`）。系統收下請求滿 `stop_deadline` 還活著就強制砍（計時重新算），砍了回 `true`。
+    /// 還沒收下過的不回 `true`：不知道收不收得掉（tests/watch_tick.rs 第 93 列守）。
     fn wind_down(&mut self, now: Millis, unit: &str) -> bool {
-        let first = self
-            .stop_asked
-            .entry(unit.to_string())
-            .or_insert(Asked { at: now, ok: false })
-            .at;
-        if now.saturating_sub(first) >= ms(self.config.stop_deadline) {
-            return self.kill(now, unit);
-        }
-        self.ask_stop(now, unit);
-        false
+        self.ask_stop(now, unit)
+            && (self.stop_asked.get(unit))
+                .is_some_and(|a| now.saturating_sub(a.at) >= ms(self.config.stop_deadline))
+            && self.kill(now, unit)
     }
 
-    /// 請系統收一次：請成功過就不再送（滿時限由 `wind_down`／`wait_for_old` 強制砍），失敗下一輪再請。
-    /// 拿掉「成功過就不再送」tests/watch_tick.rs 第 20 列會紅。
-    fn ask_stop(&mut self, now: Millis, unit: &str) {
-        let asked = self
-            .stop_asked
-            .entry(unit.to_string())
-            .or_insert(Asked { at: now, ok: false });
-        if asked.ok {
-            return;
+    /// 請系統收一次，回系統收下過沒。收下過就不再送（滿時限由 `wind_down`／`wait_for_old` 強制砍；拿掉這個第 20 列會紅），
+    /// 沒收下的下一輪再來，同一輪只試一次。離第一次請滿 `stop_deadline` 還沒收下過，強制砍與請停輪流，一輪一種：
+    /// 請停每次都等滿時限的話，同一輪接著的砍一定被合計上限擋掉，永遠砍不到（tests/watch_tick.rs 第 94 列守）。
+    fn ask_stop(&mut self, now: Millis, unit: &str) -> bool {
+        let asked = (self.stop_asked.entry(unit.to_string())).or_insert_with(|| Asked::new(now));
+        if asked.ok.is_some() || asked.tried == Some(now) {
+            return asked.ok.is_some();
+        }
+        asked.tried = Some(now);
+        let overdue = now.saturating_sub(asked.at) >= ms(self.config.stop_deadline);
+        if let Some(why) = asked.refused.take_if(|_| overdue) {
+            let killed = self.kill(now, unit);
+            if !killed {
+                // 請停還是沒收下：這句每輪都要在，首頁才看得出是同一件事一直做不成。
+                self.unreachable(&why);
+            }
+            return killed;
         }
         match self.services.stop(unit) {
             Ok(()) => {
-                asked.ok = true;
+                (asked.at, asked.ok) = (now, Some(now));
                 self.current.stop_asked += 1;
+                true
             }
-            Err(e) => self.error(format!("請系統收 {unit} 沒成：{e}")),
+            Err(e) => {
+                let why = e.to_string();
+                asked.refused = Some(why.clone());
+                self.unreachable(&why);
+                false
+            }
         }
     }
 
@@ -3189,8 +3347,10 @@ impl<V: Services> Watcher<V> {
         match self.services.kill(unit) {
             Ok(()) => {
                 self.current.killed += 1;
-                self.stop_asked
-                    .insert(unit.to_string(), Asked { at: now, ok: true });
+                let asked =
+                    (self.stop_asked.entry(unit.to_string())).or_insert_with(|| Asked::new(now));
+                asked.at = now;
+                asked.ok.get_or_insert(now);
                 true
             }
             Err(e) => {
@@ -3240,7 +3400,7 @@ impl<V: Services> Watcher<V> {
 
     fn unreachable(&mut self, why: &str) {
         self.current.unreachable = true;
-        self.error(format!("問不到系統：{why}"));
+        self.error(format!("叫這台電腦的系統做事，{why}"));
     }
 
     fn unreadable(&mut self, job: JobId) {
@@ -3346,14 +3506,18 @@ fn order_read(h: Handed) -> OrderRead {
 }
 
 /// 方向確認那一格題目裡的「風險」：計畫會不會停下來給使用者看（照步驟表算，不認得資料的名字）、開工作時給的資料、理由。
-/// 表裡沒有要寫計畫就沒有這一段。
-fn risk_text(table: &Table, row: &JobRow) -> Result<Option<String>, String> {
+/// 表裡沒有要寫計畫就沒有這一段。`through` 是使用者開著〔做到好〕：該停的那關審過就自己過，不能再說會停下來給他看，
+/// 不然 AI 會把他唯一還會看的方向確認寫短（`tables/prompts/confirm.md`）。題目送出後才開的，那一次仍是舊的字。
+fn risk_text(table: &Table, row: &JobRow, through: bool) -> Result<Option<String>, String> {
     let gate = plan_gate(table, &row.job.facts).map_err(|e| e.to_string())?;
     let mut text = match gate {
         PlanGate::NoPlan => return Ok(None),
         PlanGate::NoGate => {
             "這張步驟表沒有核准計畫那一關，計畫不會給使用者看；把這件事寫進方向確認。\n".to_string()
         }
+        PlanGate::Stops { title } | PlanGate::Later { title, .. } if through => format!(
+            "使用者開了〔做到好〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
+        ),
         PlanGate::Stops { title } => {
             format!("計畫寫好後會停在「{title}」給使用者看。\n")
         }
@@ -3380,11 +3544,28 @@ fn risk_text(table: &Table, row: &JobRow) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
-/// 請一個單位收掉的紀錄：第一次請的時間（強制砍後重新算）、系統回過成功沒。
-#[derive(Debug, Clone, Copy)]
+/// 請一個單位收掉的紀錄。
+#[derive(Debug)]
 struct Asked {
+    /// 強制砍的計時從這裡算：第一次請的時間；系統收下請求、強制砍成功時重新算。
     at: Millis,
-    ok: bool,
+    /// 系統第一次收下請求（或強制砍）的時間；還沒收下過是 `None`。
+    ok: Option<Millis>,
+    /// 還沒收下時，最近一次試的那一輪。
+    tried: Option<Millis>,
+    /// 上一次試的是請停、沒收下的原因；上一次試的是強制砍時是 `None`。
+    refused: Option<String>,
+}
+
+impl Asked {
+    fn new(now: Millis) -> Asked {
+        Asked {
+            at: now,
+            ok: None,
+            tried: None,
+            refused: None,
+        }
+    }
 }
 
 /// 一筆還沒寫進資料檔的續期：延到幾點、最後有輸出的時間、新回報的第幾次（補課續期沒有新回報是 `None`）、
@@ -3532,13 +3713,23 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
 /// 沒被要求卻多交的只留在結果檔。過不過都照給，寫不寫由資料檔那邊看這次執行算什麼（`apply.rs` 的 `write_said`）。
 fn said_of(finish: &Finish, order: &Order) -> Gave {
     let mut out = Gave::default();
+    // 「要不要先給你看」不在 `order.lines`（漏答不請 AI 補），交審查、題目有問的格子才留。
+    // 題目沒問的（換版前開的工作凍結的是舊題目）不留：AI 沒看過哪幾種要先看，順手填的「不用」不算答過。
+    // 「要不要先畫示意圖」同一套：交方向確認、題目有問的格子才留。
+    let asked = |line: &str, kind: &str| {
+        order.gives.iter().any(|g| g == kind) && order.prompt.contains(line)
+    };
+    let kept: Vec<&str> = [(LOOK_FIRST, REVIEW), (MOCKUP_FIRST, DIRECTION)]
+        .into_iter()
+        .filter_map(|(line, kind)| asked(line, kind).then_some(line))
+        .collect();
     if let Some(form) = &finish.form {
         out.texts = (form.texts.iter())
             .filter(|t| order.gives.contains(&t.kind))
             .map(|t| (t.kind.clone(), t.body.clone()))
             .collect();
         out.lines = (form.summary.lines().into_iter())
-            .filter(|(name, _)| order.lines.contains(name))
+            .filter(|(name, _)| order.lines.contains(name) || kept.contains(&name.as_str()))
             .collect();
         if !form.deleted_tests.is_empty() {
             let deleted = serde_json::json!(form.deleted_tests);
@@ -3561,7 +3752,7 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
     if let Some(did) = did.filter(|d| !d.is_empty()) {
         out.lines.push(("did".to_string(), did.into()));
     }
-    if order.gives.iter().any(|g| g == MOCKUP) {
+    if order.gives.iter().any(|g| g == MOCKUP || g == SHOTS) {
         out.mockups = finish.mockup_files.clone();
     }
     out
@@ -3638,6 +3829,7 @@ impl<V: Services> Hand for Watcher<V> {
         for e in &r.errors {
             report.errors.push(e.clone());
         }
+        report.claim_errors.extend(r.claim_errors.iter().cloned());
         for j in &r.unreadable {
             if !report.unreadable.contains(j) {
                 report.unreadable.push(*j);

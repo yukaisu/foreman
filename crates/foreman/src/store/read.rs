@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::leftovers;
+use super::apply::{grant, leftovers};
 use super::probe::ProjectCheck;
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -15,6 +15,7 @@ use super::{
     VERDICTS, WebState, You,
 };
 use crate::web::files::encode;
+use foreman_core::check_run;
 use foreman_core::decide::{Job, Note, Status, Why};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
@@ -624,6 +625,34 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 有遠端、有工作合進去過的專案：最晚那次合併的時間、`local_repo` 提醒開著沒有。照名字排。
+    pub fn merged_projects(&self) -> Result<Vec<(Project, Millis, bool)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, max(r.updated_at),
+               EXISTS (SELECT 1 FROM alerts a WHERE a.kind = ?1 AND a.subject = p.name AND a.cleared_at IS NULL)
+             FROM projects p JOIN jobs j ON j.project = p.name JOIN prs r ON r.job_id = j.id AND r.state = 'merged'
+             WHERE p.remote IS NOT NULL GROUP BY p.name ORDER BY p.name",
+        )?;
+        let rows = stmt
+            .query_map([super::ALERT_LOCAL_REPO], |r| {
+                Ok((project_row(r)?, r.get(7)?, r.get(8)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// `local_repo` 提醒開著、但專案沒登記了或沒有遠端的那幾個名字。
+    pub fn stray_local_alerts(&self) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT subject FROM alerts WHERE kind = ?1 AND cleared_at IS NULL
+               AND subject NOT IN (SELECT name FROM projects WHERE remote IS NOT NULL)",
+        )?;
+        let rows = stmt
+            .query_map([super::ALERT_LOCAL_REPO], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// 自動開的小修，這個專案是不是不用等你按〔開始〕；沒登記的一律要等。
     pub fn auto_start(&self, project: &str) -> Result<bool, StoreError> {
         let sql = "SELECT auto_start FROM projects WHERE name = ?1";
@@ -644,11 +673,28 @@ impl Reader {
 
     /// 這件工作最新一版示意圖：第幾版與那一版的圖（`mockups.images` 原文，`[{name, sha, w, h}]`）；沒有回 `None`。
     pub fn latest_mockup(&self, job: JobId) -> Result<Option<(i64, String)>, StoreError> {
-        let sql = "SELECT n, images FROM mockups WHERE job_id = ?1 ORDER BY n DESC LIMIT 1";
+        let sql = "SELECT n, images FROM mockups WHERE job_id = ?1 AND kind = 'mockup' ORDER BY n DESC LIMIT 1";
         Ok(self
             .conn
             .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?)
+    }
+
+    /// 這件工作最近一次拍的改完的畫面：放在第幾版的位置、拍的 AI 那句「做了什麼」（沒交是空的）；沒拍過回 `None`。
+    pub fn latest_shots(&self, job: JobId) -> Result<Option<(i64, Option<String>)>, StoreError> {
+        let sql = "SELECT m.n, l.value FROM mockups m \
+                   LEFT JOIN lines l ON l.job_id = m.job_id AND l.run = m.run AND l.name = 'did' \
+                   WHERE m.job_id = ?1 AND m.kind = 'shots' ORDER BY m.n DESC LIMIT 1";
+        let found: Option<(i64, Option<String>)> = (self.conn)
+            .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(found.map(|(n, did)| (n, did.and_then(|d| serde_json::from_str(&d).ok()))))
+    }
+
+    /// 下一批圖（示意圖、改完的畫面都算）要放在第幾版的位置：兩種共用版號，跟記帳那邊（`apply.rs` 的 `write_said`）同一個算法。
+    pub fn next_mockup_n(&self, job: JobId) -> Result<i64, StoreError> {
+        let sql = "SELECT coalesce(max(n), 0) + 1 FROM mockups WHERE job_id = ?1";
+        Ok(self.conn.query_row(sql, [job], |r| r.get(0))?)
     }
 
     /// 這件工作的 PR 狀態與 `head`（推分支與合併那一步寫的 `prs` 那一列）；沒有回 `None`。
@@ -682,19 +728,25 @@ impl Reader {
                     updated_at: Some(r.get(4)?),
                     carried: false,
                     others: Some(others),
+                    latest: false,
+                    local_only: false,
                 })
             })
             .optional()?)
     }
 
-    /// 這台電腦最近一次整套檢查，結論是過才回。先挑最新的再看結論：最近一次紅了，不能拿前一次過的。
+    /// 這台電腦最近一次整套檢查：過的只有前者，沒過的只有後者，停下的、看不出結論的兩個都空。
+    /// 先挑最新的再看結論：最近一次紅了，不能拿前一次過的。
     /// `re_registered` 比的是那次執行開始的時間，不是跑完的（`checks.at`）：用哪支腳本在開跑時就定了。
-    pub fn last_full_local(&self, job: JobId) -> Result<Option<super::LocalPass>, StoreError> {
+    pub fn last_full_local(
+        &self,
+        job: JobId,
+    ) -> Result<(Option<super::LocalPass>, Option<super::LocalRed>), StoreError> {
         let sql = "SELECT c.head, c.total, json_array_length(c.skipped), \
                    (SELECT count(DISTINCT value) FROM json_each(c.flaky)), coalesce(c.script_changed, 1), \
                    coalesce((SELECT p.updated_at >= r.started_at FROM runs r JOIN jobs j ON j.id = r.job_id \
                      JOIN projects p ON p.name = j.project WHERE r.job_id = c.job_id AND r.run = c.run), 1), \
-                   c.at, coalesce(c.outcome, '') = 'passed' \
+                   c.at, coalesce(c.outcome, ''), c.red \
                    FROM checks c WHERE c.job_id = ?1 AND c.place = 'local' AND c.full = 1 AND c.head IS NOT NULL \
                    ORDER BY c.run DESC LIMIT 1";
         let row = self.conn.query_row(sql, [job], |r| {
@@ -707,9 +759,26 @@ impl Reader {
                 re_registered: r.get(5)?,
                 at: r.get(6)?,
             };
-            Ok((pass, r.get::<_, bool>(7)?))
+            Ok((pass, r.get::<_, String>(7)?, r.get::<_, String>(8)?))
         });
-        Ok(row.optional()?.and_then(|(pass, ok)| ok.then_some(pass)))
+        let Some((pass, outcome, red)) = row.optional()? else {
+            return Ok((None, None));
+        };
+        Ok(match outcome.as_str() {
+            check_run::PASSED => (Some(pass), None),
+            check_run::FAILED => {
+                let red = super::LocalRed {
+                    head: pass.head,
+                    names: serde_json::from_str(&red).map_err(|e| StoreError::BadState {
+                        job,
+                        detail: format!("檢查結果的清單讀不懂：{e}"),
+                    })?,
+                    re_registered: pass.re_registered,
+                };
+                (None, Some(red))
+            }
+            _ => (None, None),
+        })
     }
 
     /// 還沒收完的收尾（`todo`、`retry`、`running`），照工作編號排，連工作現在是不是放棄的（巡查的工人層每輪走一次）。
@@ -731,28 +800,47 @@ impl Reader {
         Ok(self.conn.query_row(&sql, [job], tidy_row).optional()?)
     }
 
-    /// 你同意合的那幾版，照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、
-    /// 〔先同意合併〕還勾著時的、〔做到好〕開著時過合併那關的（`grants` 的 merge、through 兩格）、程式併主分支後推的（`prs.carried_head`）。
-    /// 能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
+    /// 這件工作現在開著〔做到好〕沒。
+    pub fn through_on(&self, job: JobId) -> Result<bool, StoreError> {
+        grant::through_on(&self.conn, job)
+    }
+
+    /// 你同意合的那幾版。能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
+    /// - 〔做到好〕開著、過合併那關的就是 PR 現在那一版：只有這一版。
+    /// - 其他時候照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、〔檢查過了就自己合〕還勾著時的
+    ///   （`grants` 的 merge；〔做到好〕開著時要是 PR 現在那一版才列）、程式併主分支後推的（`prs.carried_head`，要是 PR 現在那一版才列）。
     pub fn approved_heads(&self, job: JobId) -> Result<Vec<String>, StoreError> {
-        let row: Option<(Option<String>, Option<String>)> = self
+        let row: Option<(String, Option<String>, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT approved_head, carried_head FROM prs WHERE job_id = ?1",
+                "SELECT head, approved_head, carried_head FROM prs WHERE job_id = ?1",
                 [job],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let granted: Vec<String> = self
-            .conn
-            .prepare(
-                "SELECT head FROM grants WHERE job_id = ?1 AND what IN ('merge', 'through') AND given = 1 AND head IS NOT NULL",
-            )?
-            .query_map([job], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        let (approved, carried) = row.unwrap_or((None, None));
+        let Some((now, approved, carried)) = row else {
+            return Ok(Vec::new());
+        };
+        // 勾著的那格記的是哪一版：沒勾是外層的 `None`，勾了還沒記是裡層的。
+        let ticked = |what: &str| -> Result<Option<Option<String>>, StoreError> {
+            let sql = "SELECT head FROM grants WHERE job_id = ?1 AND what = ?2 AND given = 1";
+            Ok(self
+                .conn
+                .query_row(sql, params![job, what], |r| r.get(0))
+                .optional()?)
+        };
+        let through = ticked("through")?;
+        let on = through.is_some();
+        // 做到好自己過的只認過關那一版：你更早按過的可能是你退回過的那版（退回不清 `approved_head`）。
+        if through.flatten().as_deref() == Some(now.as_str()) {
+            return Ok(vec![now]);
+        }
+        // 程式自己記的（做到好過關的、自己併主分支的）換了新版就不算：沒有人看過。拿掉 `tests/store_through.rs` 會紅。
+        let carried = carried.filter(|h| *h == now);
+        // 做到好開著時〔檢查過了就自己合〕那個勾在畫面上看不到：替舊版勾的不算。
+        let merge = ticked("merge")?.flatten().filter(|h| !on || *h == now);
         let mut out = Vec::new();
-        for h in approved.into_iter().chain(granted).chain(carried) {
+        for h in approved.into_iter().chain(merge).chain(carried) {
             if !out.contains(&h) {
                 out.push(h);
             }

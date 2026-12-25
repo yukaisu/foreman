@@ -122,6 +122,19 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "030_through",
         include_str!("../../migrations/030_through.sql"),
     ),
+    (
+        "031_pr_latest",
+        include_str!("../../migrations/031_pr_latest.sql"),
+    ),
+    (
+        "032_pr_local_only",
+        include_str!("../../migrations/032_pr_local_only.sql"),
+    ),
+    (
+        "033_chat_settled",
+        include_str!("../../migrations/033_chat_settled.sql"),
+    ),
+    ("034_shots", include_str!("../../migrations/034_shots.sql")),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

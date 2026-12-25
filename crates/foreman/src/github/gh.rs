@@ -8,7 +8,7 @@
 //! 這裡不判讀，交給呼叫的一方（`engine/program/github/`）。
 
 use super::fake;
-use std::io::Write;
+use crate::run_limited::{self, Ran};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -99,8 +99,8 @@ impl Gh {
     fn real(&self, args: &[&str], input: Option<&str>, repo: bool) -> Result<GhOut, String> {
         let shown = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
         let target: &[&str] = if repo { &["--repo", &self.repo] } else { &[] };
-        let child = Command::new("gh")
-            .args(args)
+        let mut cmd = Command::new("gh");
+        cmd.args(args)
             .args(target)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -108,16 +108,11 @@ impl Gh {
             .env("NO_COLOR", "1")
             .env("GH_PAGER", "cat")
             .env_remove("GH_REPO")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        let mut child = match child {
-            Ok(c) => c,
+            .stderr(Stdio::piped());
+        // 不設時限：叫它的都在背景的格子裡，時限由那一格管。
+        let out = match run_limited::run(cmd, input.map(|t| t.as_bytes().to_vec()), None) {
+            Ok(Ran::Done(out)) => out,
+            Ok(Ran::TooLong { .. }) => return Err(format!("等不到 gh（{shown}）")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(GhOut {
                     code: NOT_INSTALLED,
@@ -127,13 +122,6 @@ impl Gh {
             }
             Err(e) => return Err(format!("叫不起 gh（{shown}）：{e}")),
         };
-        if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-            // 寫不進去（gh 提早結束）照樣等它結束，看它的結束碼。
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("等不到 gh（{shown}）：{e}"))?;
         Ok(GhOut {
             code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

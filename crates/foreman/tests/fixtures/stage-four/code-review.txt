@@ -1,3 +1,3 @@
 fake: record {{DIR}}/ai.record
 fake: check [{"quote":"書單頁右上有〔依出版年〕","verdict":"met","evidence":"sort.txt"},{"quote":"按了新書在上面","verdict":"met","evidence":"sort.txt"}]
-fake: form {"texts":[{"kind":"review","body":"對照核准的計畫與鎖住的完成條件，兩條都達到。"}],"summary":{"review_note":"兩條都達到，沒有問題"}}
+fake: form {"texts":[{"kind":"review","body":"對照核准的計畫與鎖住的完成條件，兩條都達到。"}],"summary":{"review_note":"兩條都達到，沒有問題","look_first":"不用"}}

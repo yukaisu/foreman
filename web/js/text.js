@@ -62,8 +62,9 @@ export function whyText(code) {
 }
 
 // 右上小燈旁的字。連不上時頁頂那條（sysLines 的 stale）開頭用同一個詞，兩處不會各說各的。
-export function connText(up) {
-  return up ? '連線正常' : '連不上';
+export function connText(up, stalled = false) {
+  if (!up) return '連不上';
+  return stalled ? '控制程式卡住了' : '連線正常';
 }
 
 // 系統橫條（頁頂下面，一則一行，由上往下）。每行 {kind, bold, text, refresh}：
@@ -80,6 +81,10 @@ export function sysLines(view, timeZone = 'Asia/Taipei') {
   if (transport !== 'up') {
     const bold = isTime(s.at) ? `${connText(false)}，資料停在 ${clock(s.at, timeZone)}（${ago(s.at, now)}）。` : `${connText(false)}，不知道資料停在幾點。`;
     lines.push({ kind: 'stale', bold, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}${unreadable ? unreadableHint(error.raw) : DOWN_HINT}`, refresh: true });
+  }
+  // 連得上、但控制程式從那個時間起沒動。不給 key，所以沒有〔收起〕：還停著時一定看得到。
+  if (transport === 'up' && isTime(s.stalled_since)) {
+    lines.push({ kind: 'stalled', bold: `${connText(true, true)}。`, text: `從 ${clock(s.stalled_since, timeZone)} 起沒動（${ago(s.stalled_since, now).replace('前', '前開始')}），工作都停在原地。你按的會先存好，等它恢復才往下做。這時畫面上的「AI 沒在跑」不準，先不要按〔重新開始〕。一直沒恢復，請編輯器裡的 AI 看一下。`, refresh: false });
   }
   if (s.buttons_open !== true) {
     lines.push({ kind: 'buttons_off', bold: '網頁按鈕沒開。', text: s.buttons_off_raw ?? '', refresh: false });
@@ -253,11 +258,18 @@ export function shownQuestion(job) {
 
 // 對話輸入框裡的提示：有題目沒答時，打的一句先存著，不會叫醒 AI。
 // 〔對話〕輸入框的提示：送出之後會怎樣，照後端算好的 `ai.chat_mode`（格式說明「### `ai`」），畫面不自己猜。
-// 只有 AI 那一格失敗停下（retry）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
-export const CHAT_MODES = ['live', 'retry', 'asked', 'program', 'later'];
-const LATER = '先存著，之後叫 AI 時帶給它；這件之後不一定會再叫 AI';
+// 只有 AI 那一格失敗停下（retry、retry_review）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
+// 沒在審查時存著的（program、later）寫「審查與拍圖的 AI 除外」，不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
+// 停在審查或拍改完的畫面那一格的兩種（reviewing、retry_review）在合併之前，照寫交給會改的 AI。
+export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'later'];
+const NOT_DONE = '還沒有 AI 照做';
+const LATER = '先存著，之後叫 AI 時帶給它，審查與拍圖的 AI 除外；這件之後不一定會再叫 AI';
+// 停在合併那張卡：後端給的是 later，跟停在核准計畫同一個，要看停的是哪一種。
+const atMerge = (job) => job?.you?.kind === 'merge';
 export function chatHint(job) {
   const mode = job?.ai?.chat_mode;
+  // 審查與拍圖的 AI 問的題也算：選了之後是它接著做，它不收這句，不能寫「選了之後帶給它」。
+  if (mode === 'reviewing') return '打字給這件的 AI；現在這一步的 AI 不改檔。先存著，之後交給會改的 AI；到合併還沒人照做，會停下給你看';
   // 題目全選了、還在等 10 秒時後端仍給 asked（題目還沒真的答掉）：先看題目，不然會叫你去選已經選了的題。
   if (askedQuestion(job)) return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
   if (listOf(job?.you?.detail?.questions).length) return '打字給這件的 AI；等你選的送出後一起帶給它';
@@ -266,12 +278,15 @@ export function chatHint(job) {
     case 'live':
       return job?.ai?.blocked ? '打字給這件的 AI；它還沒起來，先存著，它起來時帶給它' : '打字給這件的 AI；它在做，做完手上這步會讀到';
     case 'retry':
-      return '打字給這件的 AI；送出後它會帶著這句重做這一格';
+      return '打字給這件的 AI；送出後會重做，帶著這句';
+    case 'retry_review':
+      return '打字給這件的 AI；送出後會重做這一步；它不改檔，這句先存著，之後交給會改的 AI';
     case 'program': {
-      const back = Number.isInteger(job?.you?.detail?.send_back_to) ? '。要它照著改，按〔送回去修〕並寫一句' : '';
+      const back = typeof job?.you?.detail?.send_back_to === 'string' ? '。要它照著改，按〔送回去修〕並寫一句' : '';
       return `打字給這件的 AI；這一格沒有 AI，${LATER}${back}`;
     }
     default:
+      if (atMerge(job)) return '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI';
       return `打字給這件的 AI；${LATER}`;
   }
 }
@@ -283,11 +298,17 @@ export function unreadText(job) {
       return job?.ai?.blocked ? '先存著，它起來時帶給它' : '已送到，它做完手上這步會看到';
     case 'retry':
       return '已送到，重做時會帶給它';
+    case 'reviewing':
+    case 'retry_review':
+      return '還沒送到：這一步的 AI 不收，之後交給會改的 AI';
     case 'asked':
       return '還沒送到：選了之後才會帶給它';
     case 'program':
     case 'later':
-      return '還沒送到：之後叫 AI 時帶給它';
+      if (atMerge(job)) return `${NOT_DONE}：要改就按〔退回去修〕，會一起帶給寫程式的 AI`;
+      // 停在合併那格、按下去就會合進去的：那張卡上是〔送回去修〕。
+      if (waitingWords(job).length && typeof job?.you?.detail?.send_back_to === 'string') return `${NOT_DONE}：要改就按〔送回去修〕，會一起帶給寫程式的 AI`;
+      return '還沒送到：之後叫 AI 時帶給它，審查與拍圖的 AI 除外';
     default:
       return ['done', 'dropped'].includes(job?.place) ? '沒送到：這件已經結束' : null;
   }
@@ -399,10 +420,10 @@ export function prText(pr) {
 }
 
 // 「沒審過」那格的兩句：有幾個、按下去會怎樣。how：card 合併卡（審查寫在下面）、press 失敗卡只缺你按〔合併〕、ahead 先勾〔檢查過了就自己合〕。
-export function unreviewedText(n, how) {
+export function unreviewedText(n, how, go = '合併') {
   const these = n > 1 ? `這 ${n} 個` : '這個';
   const review = how === 'card' ? '下面寫的審查' : '程式審查';
-  const when = how === 'ahead' ? '勾了〔檢查過了就自己合〕，合之前會先查' : '按〔合併〕後會先查';
+  const when = how === 'ahead' ? '勾了〔檢查過了就自己合〕，合之前會先查' : `按〔${go}〕後會先查`;
   return [
     `PR 裡有 ${n} 個提交不是控制程式推的，沒審過`,
     `${review}沒看過${these}，要不要合請先點開看。${when}裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。`,
@@ -706,6 +727,13 @@ export function testsNote(t) {
   return parts.length ? `${parts.join('、')}：細節在「檢查結果」分頁` : null;
 }
 
+// 這一版有檢查 GitHub 沒跑、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
+export const onlyHere = (job) => !!job?.buttons?.B24 && job.pr?.local_only === true;
+const ONLY_HERE = 'GitHub 沒有跑完這一版的檢查，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。哪些沒跑、檢查了什麼，寫在 PR 的留言。';
+
+// 摘要「檢查」那格要寫的黃字，一行一句，照順序。
+export const checkNotes = (job, t) => [onlyHere(job) ? ONLY_HERE : null, testsNote(t)].filter(Boolean);
+
 // ---- 完成條件（面板的 criteria，格式說明「面板」那張表的 criteria 列）----
 
 // 每條的狀態字：AI 逐條判的三種，還沒判是 null。
@@ -741,6 +769,7 @@ export const RETRY_ACTION = {
 export const RETRY_AFTER_YOU = {
   pr_merge: ['按過', '合併'],
   pr_merge_agree: ['勾過', '檢查過了就自己合'],
+  job_through: ['按過', '做到好'],
 };
 export const retryName = (action) => own(RETRY_ACTION, action)?.[0] ?? String(action ?? '這一步');
 export const retryBy = (r) => own(RETRY_AFTER_YOU, r?.after_you);
@@ -757,6 +786,78 @@ export function retrySentence(r, now, timeZone) {
 
 // 「最晚」那行：停下後卡上照現有規則給按鈕，這裡不寫按鈕名。
 export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, timeZone)} 還不行就停下，移到「等你」。`;
+
+// ---- 〔做到好〕（B83；每件的 through）----
+
+// 停在合併、沒自己合的原因（`through.stopped.why`）→ [沒有原話時的句子, 有原話時接在前面的字]。
+// 格式說明「### `through`」那段 `why` 的第二份（format-sync 測試比代號）。不認得的當 other。
+const WORDS_WAIT = `你在〔對話〕說的話${NOT_DONE}`;
+const WORDS_STOP = `${WORDS_WAIT}，看過再決定要不要合`;
+const WORDS_ABOVE = '停下來了：上面那幾句還沒有 AI 照做';
+export const THROUGH_STOP = {
+  not_latest: ['PR 上的不是最新那一版，按〔合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停；主分支動過、合不成的，先按〔送回去修〕，再按〔退回去修〕'],
+  not_reviewed: ['最後一次改完之後，還沒有另一個 AI 審過'],
+  criteria_changed: ['審過之後你改了完成條件'],
+  old_table: ['這件是照舊的步驟表做的，判斷不了該不該先給你看'],
+  guarded: ['改到自動檢查的設定或檢查腳本', '改到自動檢查的設定：'],
+  look_first: ['審的 AI 沒說要不要先給你看', '審的人說要先給你看——'],
+  ui_not_seen: ['改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定'],
+  others: ['PR 裡有別人推的提交，沒有審過'],
+  words_waiting: [WORDS_STOP],
+  other: ['停在合併，等你按'],
+};
+export function throughStopText(stopped) {
+  const [bare, lead] = own(THROUGH_STOP, stopped?.why) ?? THROUGH_STOP.other;
+  const raw = typeof stopped?.raw === 'string' ? stopped.raw.trim() : '';
+  return lead && raw ? `${lead}${raw}` : bare;
+}
+
+// 開著從幾點起；沒開、時間讀不懂是 null。
+export const throughSince = (job, timeZone) => (isTime(job?.through?.at) ? `${clock(job.through.at, timeZone)} 起` : null);
+
+// 按了就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話（整包的 `words`）；其他時候後端給空的。
+export const waitingWords = (job) => listOf(job?.words);
+// 會合進去的那顆叫什麼：有這種話時前面加「這幾句不用了，」，沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
+export const settleLabel = (job, label) => (waitingWords(job).length ? `這幾句不用了，${label}` : label);
+
+// 摘要最上面「做到好」那格：停下的原因、開著，或移出本週了要怎麼接著做、怎麼停。沒開是 null。
+// 還沒人照做的話列在這格上面（`waitingWords`），這裡不再講一次；引用的按鈕名跟卡上的一樣。
+export function throughLine(job, timeZone) {
+  const since = throughSince(job, timeZone);
+  if (!since) return null;
+  if (job.place !== 'this_week') return '開著，移回本週才接著做；要停先移回本週。';
+  if (!job.through.stopped) return `開著（${since}）`;
+  if (waitingWords(job).length) {
+    const { why } = job.through.stopped;
+    if (why === 'words_waiting') return WORDS_ABOVE;
+    if (why === 'not_latest') return `停下來了：PR 上的不是最新那一版，按〔${settleLabel(job, '合併')}〕會合進這個舊版。要最新的就按〔${atMerge(job) ? '退回去修' : '送回去修'}〕，做到好會跟著停`;
+  }
+  return `停下來了：${throughStopText(job.through.stopped)}`;
+}
+
+// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻因為還有話沒照做停在合併卡。其他是 null。
+export function agreedLine(job) {
+  if (job.grants?.merge !== true || job.through || !atMerge(job) || !waitingWords(job).length) return null;
+  return WORDS_ABOVE;
+}
+
+// 按〔做到好〕第一下之後那句：只寫這件後面還有的關卡（後端給的 `buttons.B83.ahead`）。
+export function throughSure(job) {
+  const ahead = job.buttons?.B83?.ahead;
+  const has = (gate) => Array.isArray(ahead) && ahead.includes(gate);
+  const asks = [
+    job.state === 'not_started' ? (job.waits_for ? '等到了就開始。' : '會馬上開始。') : '',
+    has('confirm_direction') ? '方向還是會問你一次。' : '',
+    has('confirm_start') ? 'AI 寫好要改什麼，照舊等你看過按〔開始〕。' : '',
+  ].join('');
+  const passes = [
+    has('mockup') ? '示意圖不再給你看' : null,
+    // 停在核准計畫時按下去，眼前這份當場過。
+    !has('approve_plan') ? null : job.you?.kind === 'approve_plan' ? '這份計畫就算你核准了' : '計畫審過就往下做',
+  ].filter(Boolean).join('，');
+  const then = has('confirm_direction') || has('confirm_start') ? '之後' : '';
+  return `${asks}${then}${passes ? `${passes}；` : ''}檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。`;
+}
 
 // ---- AI 被擋下的動作（面板的 denied）----
 // 終端機的 `foreman job show` 另有一份一樣的對照（cmd_job/text.rs 的 denied_lines），兩邊的測試都照 denied-said.json 比。

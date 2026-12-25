@@ -2,17 +2,19 @@
 
 use super::extra::Extra;
 use super::sort;
-use crate::engine::program::github::MERGE;
+use crate::engine::program::github::{MERGE, MERGED, needs_merge_press};
 use crate::engine::program::message::RetryNote;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{
-    AiNow, JobId, Millis, OtherCommit, Read, Readable, Unreadable, WrapUp, You, grant_head_current,
+    AiNow, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable, WrapUp, You,
+    grant_head_current, skip_kind,
 };
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
-use foreman_core::decide::{Status, Why};
+use foreman_core::criteria::Verdict;
+use foreman_core::decide::{Status, Why, can_skip};
 use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
 use foreman_core::place::Place;
 use foreman_core::table::Body;
@@ -117,16 +119,18 @@ pub fn one(
     heads: &BTreeMap<JobId, Head>,
     now: Millis,
     blocked: Option<&Blocked>,
+    stop: Option<&ThroughStop>,
 ) -> Value {
     let s = Stored::new(read);
     let live = match read {
         Read::Ok(r) => readable(read, r, side, extra, heads, now, blocked),
         Read::Unreadable(u) => unreadable(read, u, side, now),
     };
-    let grant = |what: &str| side.grants.iter().find(|(w, ..)| w == what);
+    let grant = |what: &str| side.grants.iter().find(|g| g.what == what);
     // merge 那格：勾的那一版已經不是 PR 現在那一版就給沒勾（AI 推了新的一版，再勾一次才算同意新那版）。
-    let merge = grant("merge").map(|(_, given, head)| {
-        *given && grant_head_current(head.as_deref(), side.pr.as_ref().map(|p| p.head.as_str()))
+    let merge = grant("merge").map(|g| {
+        let pr_head = side.pr.as_ref().map(|p| p.head.as_str());
+        g.given && grant_head_current(g.head.as_deref(), pr_head)
     });
     let merged_in: Vec<Value> = side
         .merged_in
@@ -173,15 +177,20 @@ pub fn one(
         "pr": side.pr.as_ref().map(|p| {
             // 讀不懂（只有手改的資料）給空的：合併那格讀同一欄會停下，不會因此漏查就合。
             let others: Vec<OtherCommit> = serde_json::from_str(&p.others).unwrap_or_default();
-            json!({"number": p.number, "state": p.state, "url": p.url, "others": others})
+            json!({"number": p.number, "state": p.state, "url": p.url, "others": others, "local_only": p.local_only})
         }),
         // 子工作的兩格授權只有指揮線有值；這一關還沒有指揮線。
         "grants": {
-            "plan": grant("plan").map(|g| g.1),
+            "plan": grant("plan").map(|g| g.given),
             "merge": merge,
             "children_plan": null,
             "children_merge": null,
         },
+        // 〔做到好〕：開著從幾點起、停在合併是為什麼；沒開、合掉了是 null。
+        "through": through(&seen(read, side, now), stop),
+        // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
+        "words": seen(read, side, now).words().iter()
+            .map(|w| json!({"at": w.at, "text": w.text})).collect::<Vec<_>>(),
         // 按了先等 10 秒的選擇（`web/press/held.rs`）；畫面照它畫倒數與〔復原〕。
         "held": held::listed(&side.held),
         "intended": extra.said("intended"),
@@ -199,6 +208,31 @@ pub fn one(
         "review_pick": null,
         "buttons": live.buttons,
     })
+}
+
+/// 〔做到好〕那一欄（格式說明「`through`」）。結束了、PR 已經合掉的是 null：剩下的只是收尾。
+/// `stop` 是停在合併時查到的原因（`Snap::through_stop`）；沒查出來的寫 `other`，不留空讓人以為還在走。
+fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
+    let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
+    let Some(on) = s.through().filter(|_| !s.finished() && !merged) else {
+        return Value::Null;
+    };
+    // 種類逐一寫：規則那邊多一種，這裡編不過，要先想好畫面寫什麼。
+    let (why, raw) = match stop {
+        Some(ThroughStop::NotLatest) => ("not_latest", None),
+        Some(ThroughStop::NotReviewed) => ("not_reviewed", None),
+        Some(ThroughStop::CriteriaChanged) => ("criteria_changed", None),
+        Some(ThroughStop::OldTable) => ("old_table", None),
+        Some(ThroughStop::Guarded(file)) => ("guarded", Some(file)),
+        Some(ThroughStop::LookFirst(said)) => ("look_first", Some(said)),
+        Some(ThroughStop::UiNotSeen) => ("ui_not_seen", None),
+        Some(ThroughStop::Others) => ("others", None),
+        Some(ThroughStop::WordsWaiting) => ("words_waiting", None),
+        None => ("other", None),
+    };
+    let raw = raw.filter(|r| !r.is_empty());
+    let stopped = (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw}));
+    json!({"at": on.at, "stopped": stopped})
 }
 
 fn named(id: JobId, heads: &BTreeMap<JobId, Head>) -> Option<Value> {
@@ -266,8 +300,9 @@ fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
 
 /// 背景程式正在重試的那一格寫給畫面的樣子（`ai.retry`，格式說明「ai」那節）；沒在重試是 null。
 /// `after_you`：合併那格只在你按過〔合併〕、勾著〔先同意合併〕、或〔做到好〕自己過了合併那關時跑（`engine/program/github/merge.rs`），
-/// 勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`），否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`），兩個都不是（〔做到好〕自己過的）是 null。
-/// `approved_head` 按過就不清，所以先看勾選：先在舊的一版按〔合併〕、PR 換版後改勾的，算勾的。其他動作是 null。
+/// 做到好自己過的就是 PR 現在那一版、你沒按過那一版的〔合併〕算 `job_through`；勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`），
+/// 否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`），都不是是 null。
+/// `approved_head` 按過就不清，所以排最後：先在舊的一版按〔合併〕、PR 換版後改勾或自己過的，不算按的。其他動作是 null。
 fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
     let Some(n) = note else {
         return Value::Null;
@@ -275,12 +310,17 @@ fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
     let after_you = (n.action == MERGE)
         .then(|| {
             let pr_head = side.pr.as_ref().map(|p| p.head.as_str());
-            let agreed = side.grants.iter().any(|(what, given, head)| {
-                what == "merge" && *given && grant_head_current(head.as_deref(), pr_head)
-            });
-            if agreed {
+            let current = |what: &str| {
+                (side.grants.iter()).any(|g| {
+                    g.what == what && g.given && grant_head_current(g.head.as_deref(), pr_head)
+                })
+            };
+            let pressed = side.pr.as_ref().and_then(|p| p.approved_head.as_deref());
+            if current("through") && pressed != pr_head {
+                Some("job_through")
+            } else if current("merge") {
                 Some("pr_merge_agree")
-            } else if side.pr.as_ref().is_some_and(|p| p.approved_head.is_some()) {
+            } else if pressed.is_some() {
                 Some("pr_merge")
             } else {
                 None
@@ -368,7 +408,7 @@ fn readable(
                 "asks": asks(&y.need, r, side, extra),
                 "other": y.need.other(),
                 "more": [],
-                "detail": detail(&y.need, r, side, extra),
+                "detail": detail(&y.need, &seen, r, extra),
             })
         }),
         waits_for: waits_for(r, heads, now),
@@ -426,7 +466,8 @@ fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Opti
     extra.said("asks").filter(|_| current)
 }
 
-fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
+fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
+    let side = seen.side;
     match &need.waiting {
         Waiting::Choose { questions } => {
             let list: Vec<Value> = side
@@ -462,14 +503,73 @@ fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
         Waiting::ChildCancelled { count } => json!({ "count": count }),
         Waiting::Failed { how, raw } => {
             let draft = side.pr.as_ref().filter(|p| p.state == "draft");
+            let s = stopped(r, side, extra).unwrap_or_default();
             json!({
                 "how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number),
-                "send_back_to": send_back_name(r),
+                "send_back_to": send_back_name(seen, r),
                 "at_merge": at_merge(r),
+                "why_stopped": s.why, "step": s.step, "retry_from": s.retry_from,
+                "count": s.count, "skip": s.skip, "judged": s.judged,
             })
         }
         Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,
     }
+}
+
+/// 失敗停下的真正原因、停在哪格、〔重試〕從哪格重來（格式說明 `failed` 那列）；步驟表讀不出來時全空。
+#[derive(Default)]
+struct Stopped<'a> {
+    why: Option<&'static str>,
+    step: Option<&'a str>,
+    retry_from: Option<&'a str>,
+    count: Option<u32>,
+    skip: Option<&'static str>,
+    /// 停下的那次執行有沒有交逐條結果；沒有的話，面板 `criteria` 帶的是更早那次的。
+    judged: Option<bool>,
+}
+
+/// 「看不出來」不比原因那段字：最後一次執行交過逐條結果、沒有沒達到、有看不出來才算；
+/// AI 自己說不過時不寫逐條結果，編號對不上，不會把上一輪的看不出來算成這次的。
+fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a>> {
+    let Status::WaitingYou { step: at, why, .. } = &r.row.job.status else {
+        return None;
+    };
+    let table = r.table.as_ref()?;
+    let step = table.steps.get(*at)?;
+    let to = foreman_core::decide::retry_to(table, *at, why).ok()?;
+    let on_fail = matches!(
+        step.body,
+        Body::Ai {
+            on_fail: Some(_),
+            ..
+        } | Body::Program {
+            on_fail: Some(_),
+            ..
+        }
+    );
+    let judged = (extra.judged.as_ref())
+        .filter(|_| side.judged.as_ref().map(|(_, _, run)| *run) == side.last_run)
+        .map(|j| {
+            let n = |v: Verdict| j.checks.iter().filter(|c| c.verdict == v).count();
+            (n(Verdict::NotMet), n(Verdict::CantTell))
+        });
+    let fresh = judged.is_some();
+    let pr = side.pr.as_ref().map(|p| p.state.as_str());
+    let (why, count) = match (why, judged) {
+        (Why::Failed { .. }, Some((0, n @ 1..))) => ("cant_tell", u32::try_from(n).ok()),
+        (Why::Failed { .. }, _) if on_fail => ("used_up", r.row.job.backs.get(at).copied()),
+        (Why::Failed { .. }, _) => ("no_way_back", None),
+        _ if needs_merge_press(&r.row.job.status, Some(table), pr) => ("not_pressed", None),
+        _ => ("not_finished", None),
+    };
+    Some(Stopped {
+        why: Some(why),
+        step: Some(step.shown_name()),
+        retry_from: table.steps.get(to).map(|s| s.shown_name()),
+        count,
+        skip: can_skip(table, &r.row.job).then(|| skip_kind(step)),
+        judged: Some(fresh),
+    })
 }
 
 /// 停在合併那格：PR 裡又有別人推的提交時，畫面照它換按鈕主次與說明（格式說明 `failed` 那列）。
@@ -481,19 +581,14 @@ fn at_merge(r: &Readable) -> bool {
     matches!(step.map(|s| &s.body), Some(Body::Program { action, .. }) if action == MERGE)
 }
 
-/// 能〔送回去修〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`foreman_core::table::send_back_to`）。
-fn send_back_name(r: &Readable) -> Option<String> {
-    let Status::WaitingYou {
-        step,
-        why: Why::Broken { .. },
-        ..
-    } = &r.row.job.status
-    else {
-        return None;
-    };
-    let t = r.table.as_ref()?;
-    let to = foreman_core::table::send_back_to(t, *step)?;
-    Some(format!("第 {} 格 {}", to + 1, t.steps.get(to)?.id))
+/// 能〔送回去修〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`Seen::send_back_to`）。
+fn send_back_name(s: &Seen, r: &Readable) -> Option<String> {
+    let to = s.send_back_to()?;
+    Some(format!(
+        "第 {} 格 {}",
+        to + 1,
+        r.table.as_ref()?.steps.get(to)?.id
+    ))
 }
 
 /// 在等什麼：只有還沒開始走的才算在等（按過〔照樣開始〕的就不等了，等的那幾件可能還沒結束）。

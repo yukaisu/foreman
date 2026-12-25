@@ -9,16 +9,19 @@
 //!
 //! 系統回失敗時不讀它的錯誤訊息文字（換語言、換版本會變），改成再列一次那個名字來判斷。
 //!
-//! 系統指令不另設時限：使用者層 systemd 卡住時，一次呼叫最多等 systemd 內建的逾時（約 25 秒）；
-//! 起、收、強制砍失敗後還會再列一次，所以一個動作最多約兩次逾時。
+//! 每個系統指令最多等 `ASK_LIMIT`，到了就砍掉、回錯誤，不等它死（`run_limited`）。systemd 自己有約 25 秒的逾時，
+//! 但整台機器卡住時看過兩個指令共等了 870 秒，靠不住。巡查一輪裡加起來用滿 `ASK_LIMIT` 就不再叫新的，所以一輪合計最多約兩倍。
+//! 逾時是「不知道」、不是「沒有」：收到一半的名單一律丟掉、回錯誤；起工人逾時的，它可能晚一點才真的起來
+//! （`watch.rs` 的 `start_unit` 擋著不起第二個）。
 
+use crate::run_limited::{self, Ran};
 use crate::store::ProcId;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::process::{Command, Output, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// 客氣地請工人結束後，等多久系統自己強制砍。10 秒：工人自己不處理訊號、馬上死；AI 收到後要收尾
@@ -27,6 +30,38 @@ use std::time::{Duration, Instant};
 /// 起服務時的 `TimeoutStopSec` 從這裡算（改小或拿掉的話，tests/worker_service.rs 參數那列與
 /// tests/worker_systemd.rs「不理客氣結束」那列會紅）。
 pub const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// 一個系統指令最多等多久；一輪巡查裡加起來用滿這麼久也不再叫新的。
+/// 10 秒：2026-12-23 普通忙的一天，正式版一輪超過 5 秒的有 5 次、超過 10 秒 1 次，最後都有回來；
+/// 沒問到的那一輪不起新的 AI，所以寧可少白等幾次。
+/// 什麼時候調：首頁常寫「一直做不成」、而「慢：」那行看得出系統其實有回時放寬。它的兩倍要小於 `engine::BACK_GAP`：
+/// 兩輪隔超過那麼久，巡查會以為自己停過、把所有計時重算（tests/worker_service.rs 守）。
+pub const ASK_LIMIT: Duration = Duration::from_secs(10);
+
+/// 每件工作的用量上限，起的時候一起交給系統：失控的只傷到自己。AI、它跑的測試、跑檢查都算在同一件裡。
+/// 每件都用這一份，不做成可以調的參數；某個專案真的不夠時改這裡。tests/worker_systemd.rs 從系統一項項讀回來。
+pub const LIMITS: [&str; 7] = [
+    // 整台記憶體的一成五。2026-12 量到找書整套測試最高 4.7 GB；整台可用最低 44 GB，扣掉這 20 GB 還高於
+    // 記憶體看守程式（earlyoom）出手的線。放在記憶體裡的暫存檔也算：編譯放 /dev/shm 的專案接進來時再看夠不夠。
+    "MemoryMax=15%",
+    // 不准改用硬碟頂著：會拖慢整台。
+    "MemorySwapMax=0",
+    // 吃爆時只停吃最多的那支，其他留著，才交得出原因；預設會把整件收掉，變成「工人不見了」重派。
+    "OOMPolicy=continue",
+    // 每件一樣多。數字就是預設值，但要寫出來系統才會替這一層打開處理器的分組：不寫就照程式支數搶。
+    "CPUWeight=100",
+    // 控制程式那一側平常全部加起來最高 1,627。常常有工作開不出程式再調高。
+    "TasksMax=4096",
+    // 單一個檔。看過裝 Python 套件寫出 3.8 GB 的；一直印字約一分鐘碰到。
+    "LimitFSIZE=10G",
+    // 不是上限：告訴系統這一件底下的記憶體自己再分（`engine/program/pen.rs` 替 foreman 留的那份）。不寫的話，
+    // 有人跑一次 `systemctl --user daemon-reload`（換版、裝服務都會），系統就把分好的收回去。
+    "Delegate=memory",
+];
+
+/// 還沒結束的系統指令最多同時幾個，滿了就不叫新的、當成問不到：連強制砍都砍不死時才不會越積越多。
+/// 平常是 0。一輪最多兩個逾時，8 個等於連四輪都砍不死，那時再叫也沒用。
+pub const MAX_LEFT: usize = 8;
 
 /// 起工人的指令與要帶的環境。
 ///
@@ -77,6 +112,8 @@ pub trait Services {
     fn spent(&self) -> (u64, Duration) {
         (0, Duration::ZERO)
     }
+    /// 新的一輪巡查開始：這一輪系統指令加起來用掉多久從頭算。沒叫過的不算合計。
+    fn new_round(&self) {}
 }
 
 /// 用 `systemctl --user`、`systemd-run --user` 的正式實作。
@@ -86,6 +123,40 @@ pub struct Systemd {
     systemd_run: OsString,
     /// 叫系統指令的次數與累計奈秒（複本共用）。
     spent: Arc<(AtomicU64, AtomicU64)>,
+    /// 一個指令最多等多久（`ASK_LIMIT`）。
+    limit: Duration,
+    /// 這一輪巡查用掉多久；沒有輪的概念的地方（升版檢查的收尾、解除安裝服務）一直是 `None`，不算合計：
+    /// 不然用久了累計滿時限就全部被拒。
+    round: Arc<Mutex<Option<Duration>>>,
+    /// 還沒結束的系統指令有幾個（複本共用）。
+    left: Left,
+    /// 時限到怎麼砍。
+    kill: fn(&mut Child),
+}
+
+/// 還沒結束的系統指令有幾個。每開一個拿一張 `Slot`，全部的複本丟掉（真的結束、輸出也關了）才減回來。
+#[derive(Debug, Clone, Default)]
+struct Left(Arc<AtomicUsize>);
+
+#[derive(Debug)]
+struct Slot(Arc<AtomicUsize>);
+
+impl Left {
+    /// 再開一個；已經有 `max` 個就不給。
+    fn one_more(&self, max: usize) -> Option<Arc<Slot>> {
+        self.0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Arc::new(Slot(Arc::clone(&self.0))))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Default for Systemd {
@@ -101,17 +172,70 @@ impl Systemd {
             systemctl: systemctl.into(),
             systemd_run: systemd_run.into(),
             spent: Arc::default(),
+            limit: ASK_LIMIT,
+            round: Arc::default(),
+            left: Left::default(),
+            kill: |child| {
+                let _ = child.kill();
+            },
         }
     }
 
-    /// 叫一個系統指令、收它的輸出，順便記次數與時間。叫不起來回錯誤。
+    /// 換掉一個指令最多等多久（測試調短）。
+    pub fn with_limit(mut self, limit: Duration) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// 換掉時限到怎麼砍（測試換成什麼都不做，演砍不死的）。
+    pub fn with_kill(mut self, kill: fn(&mut Child)) -> Self {
+        self.kill = kill;
+        self
+    }
+
+    /// 叫一個系統指令、收它的輸出，順便記次數與時間。叫不起來、`limit` 內沒回、這一輪已經用滿、
+    /// 還沒結束的太多，都回錯誤。
     fn call(&self, program: &OsString, args: &[OsString]) -> Result<Output, ServiceError> {
+        // 拿掉這段，一輪要停好幾個工人時會一個一個等滿（tests/worker_service.rs「用滿就不再叫」會紅）。
+        if self.round_used().is_some_and(|used| used >= self.limit) {
+            return Err(ServiceError("前面的指令等太久了，過幾秒再試".to_string()));
+        }
+        let Some(hold) = self.left.one_more(MAX_LEFT) else {
+            return Err(ServiceError(format!(
+                "還有 {MAX_LEFT} 個系統指令沒結束，先不叫新的"
+            )));
+        };
+        let mut cmd = Command::new(program);
+        cmd.args(args).stderr(Stdio::piped());
         let began = Instant::now();
-        let out = call(program, args);
-        let took = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let ran = run_limited::run_with(cmd, None, Some(self.limit), self.kill, hold);
+        self.count(began.elapsed());
+        let name = program.to_string_lossy();
+        match ran {
+            Ok(Ran::Done(out)) => Ok(out),
+            // 收到一半的不看：半份名單會把活著的工人當成不見。
+            Ok(Ran::TooLong { .. }) => Err(ServiceError(format!(
+                "等了 {} 秒沒有回應（{name}）",
+                self.limit.as_secs()
+            ))),
+            Err(e) => Err(ServiceError(format!("叫不起 {name}：{e}"))),
+        }
+    }
+
+    /// 這一輪用掉多久；沒叫過 `new_round` 是 `None`。
+    fn round_used(&self) -> Option<Duration> {
+        *self.round.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 記一次：累計的次數與時間，還有這一輪用掉的。
+    fn count(&self, took: Duration) {
+        let nanos = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
         self.spent.0.fetch_add(1, Ordering::Relaxed);
-        self.spent.1.fetch_add(took, Ordering::Relaxed);
-        out
+        self.spent.1.fetch_add(nanos, Ordering::Relaxed);
+        let mut round = self.round.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(used) = round.as_mut() {
+            *used += took;
+        }
     }
 
     /// 收或強制砍失敗之後：再列一次，已經不在就算成功。
@@ -145,6 +269,9 @@ impl Services for Systemd {
             "-p".into(),
             "KillMode=control-group".into(),
         ];
+        for limit in LIMITS {
+            args.extend(["-p".into(), limit.into()]);
+        }
         for (name, value) in &cmd.env {
             let mut pair = name.clone();
             pair.push("=");
@@ -253,6 +380,10 @@ impl Services for Systemd {
             Duration::from_nanos(self.spent.1.load(Ordering::Relaxed)),
         )
     }
+
+    fn new_round(&self) {
+        *self.round.lock().unwrap_or_else(PoisonError::into_inner) = Some(Duration::ZERO);
+    }
 }
 
 /// 讀 `systemctl show -p Id -p MainPID -p ExecMainStartTimestampMonotonic` 對好幾個單位一次問的輸出，
@@ -343,15 +474,6 @@ pub fn parse_alive(listing: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(names)
-}
-
-/// 叫一個系統指令、收它的輸出。叫不起來回錯誤。
-fn call(program: &OsString, args: &[OsString]) -> Result<Output, ServiceError> {
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| ServiceError(format!("叫不起 {}：{e}", program.to_string_lossy())))
 }
 
 /// 失敗的系統指令：結束碼與錯誤輸出前 200 字。

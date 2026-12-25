@@ -1,5 +1,7 @@
-# 正式用的小修步驟表（格式 8）：改 150 行以內、不改畫面、不改 .github/ 與專案登記的檢查腳本的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕。
+# 正式用的小修步驟表（格式 9）：改 150 行以內、不改 .github/ 與專案登記的檢查腳本的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕；
+# 會動到版面的多按一次〔示意圖可以〕。改到畫面的都由另一個 AI 拍改完的樣子，合併那張卡看得到。
 # 欄位的意思見 examples/tables/code-change.toml；格式 4～7 多的欄位見同資料夾的 format4-demo.toml、leftovers-demo.toml。
+# 格式 9 只多一件事：gives 收 "shots"（改完的畫面，手機與桌機寬度各至少一張，少了停在那格）。
 # 格式 8 沒有新欄位，關卡的 ask 多三個值，這份都用到：
 #   confirm_start  看完「要改什麼、怎樣算做完」按〔開始〕，算等你；只收網頁按的
 #   over_size      改太多行：能照樣做完，只問一次（核准過就不再停）；不收退回
@@ -7,17 +9,25 @@
 # 跟 code-change.toml 同名的格子寫法一樣，改那邊時看這邊要不要一起改；提示詞是自己一份（prompts/small/），
 # 裡面「副本開始…副本結束」圈起來的段落從手冊原樣複製，不在這裡改。
 
-format = 8
+format = 9
 name = "small-fix"
 title = "小修：說清楚要改什麼、實作、審查、合併"
 style = "style/writing.md"
 
-# 三個都由收回改動那格算，所以開工作時不用給資料。
+# 都由程式格子算，所以開工作時不用給資料。
+[facts.needs_mockup] # 要不要先畫示意圖：寫要改什麼的 AI 剛好答「不用」才不畫，漏答、答別的都畫
+type = "bool"
+set_by = "check-brief-words"
+
 [facts.changed_lines]
 type = "int"
 set_by = "collect"
 
-[facts.outside]      # 改到 .github/、專案登記的檢查腳本或畫面檔
+[facts.outside]      # 改到 .github/ 或專案登記的檢查腳本
+type = "bool"
+set_by = "collect"
+
+[facts.ui_changed]   # 改到專案登記的畫面檔
 type = "bool"
 set_by = "collect"
 
@@ -49,6 +59,7 @@ label = "查用詞"
 action = "check-words"
 script = "style/jargon.txt"
 reads = ["brief"]
+sets = ["needs_mockup"]
 on_fail = { back_to = "brief", max = 2 }
 progress = "plan"
 
@@ -60,6 +71,29 @@ label = "等你開始"
 ask = "confirm_start"
 reject_to = "brief"
 locks_criteria = true
+progress = "approve"
+
+# 示意圖排在〔開始〕之後：多數小修不用畫，而且〔開始〕是使用者第一次看到 AI 的讀法，讀錯了就不必畫。
+# 完成條件在〔開始〕就鎖了，看圖時改主意的，那張卡也能改完成條件。
+[[step]]
+id = "mockup"
+kind = "ai"
+label = "畫示意圖"
+prompt = "prompts/small/mockup.md"
+model = "opus"
+reads = ["brief"]
+gives = ["mockup"]
+when = [{ fact = "needs_mockup", op = "eq", value = true }]
+progress = "approve"
+
+[[step]]
+id = "mockup-ok"
+kind = "gate"
+title = "看示意圖"
+label = "看示意圖"
+ask = "mockup"
+when = [{ fact = "needs_mockup", op = "eq", value = true }]
+reject_to = "mockup"
 progress = "approve"
 
 [[step]]
@@ -86,7 +120,7 @@ id = "collect"
 kind = "program"
 label = "收回改動"
 action = "collect-changes"
-sets = ["changed_lines", "outside", "scope_note"]
+sets = ["changed_lines", "outside", "scope_note", "ui_changed"]
 on_fail = { back_to = "implement", max = 2 }
 progress = "implement"
 
@@ -122,6 +156,20 @@ on_fail = { back_to = "implement", max = 5 }
 # 改了哪裡先跑哪幾種，看專案登記的（foreman project set --pick）；沒登記就全跑。
 progress = "implement"
 
+# 排在跑檢查之後，紅的程式不浪費一次拍圖；排在推上去之前，少了圖就不會有 PR、合不了。
+# 每次重新收回改動都會再走到這格，舊圖不會留著過關。
+[[step]]
+id = "shots"
+kind = "ai"
+label = "拍改完的畫面"
+prompt = "prompts/small/shots.md"
+model = "opus"
+reads = ["brief", "implement"]
+gives = ["shots"]
+when = [{ fact = "ui_changed", op = "eq", value = true }]
+on_fail = { back_to = "implement", max = 2 }   # 拍的 AI 說畫面壞了才退回；只是少圖會停在這格。2 次：同一個畫面改兩次還壞，換人看比較快
+progress = "implement"
+
 [[step]]
 id = "push"
 kind = "program"
@@ -149,7 +197,8 @@ reads = ["brief", "implement"]
 gives = ["review"]
 checks_criteria = true
 # 不寫 when：沒有計畫，幾行都審
-on_fail = { back_to = "implement", max = 3 }
+# 審不過退回 AI 修，第 6 次還不過才停下等你；為什麼是 5 次、什麼時候調，見 code-change.toml 審程式那格。
+on_fail = { back_to = "implement", max = 5 }
 progress = "review"
 
 [[step]]
@@ -161,6 +210,7 @@ action = "wait-ci"
 # 等滿了會停下叫人按〔重試〕；常常這樣停的時候再放寬。GitHub 一直回錯另外計時，最多 28 分鐘就停；時限更近就照時限。
 timeout_min = 90
 on_fail = { back_to = "implement", max = 3 }
+on_conflict = { back_to = "implement", max = 2 }   # 主分支改了同一段字，GitHub 不會跑檢查：交給 AI 解，次數同合併那格
 progress = "review"
 
 [[step]]

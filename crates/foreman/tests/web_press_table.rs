@@ -4,6 +4,7 @@
 //!   （直接叫 `press::once`，不起 HTTP）。
 //! - 期望表：寫死「哪一件哪幾顆一定要能按」，抓「判斷把該能按的判成不能按」——上一段只查說法一致，查不出這種。
 //! - 整包沒列的按鈕直接送，回不能按、資料檔不變。
+//! - 按鈕核對的那一份文字與示意圖，就是點開後面板給的那一份（`the_panel_shows_what_the_button_checks`）。
 //! - 第二段：Rust 表每一列的動作名、`check`、`input`、版本號加不加一，跟格式說明動作表那一列一樣。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；保護不到：防連按（`web_press_dedupe.rs`）、HTTP 那一層（`web_press_http.rs`）。
@@ -14,21 +15,27 @@ mod web_store;
 
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{By, JobId, SettleAct, SettleHow, Words};
+use foreman::store::{
+    Actor, By, GrantAct, GrantWhat, JobId, Move, MoveAct, SettleAct, SettleHow, Shelf, Words,
+};
 use foreman::web::data;
 use foreman::web::press::{self, table};
+use foreman::web::source::Ask;
 use foreman::worker::gate::{Blocked, Gate, Why};
+use foreman_core::criteria::Report;
+use foreman_core::decide::{Event, Status};
+use foreman_core::table::Value as Fact;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
-use web_store::{World, left};
+use web_store::{DIR_RISK, World, left};
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77；標 13 的 B12、B13、B74；標 14 的 B37）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83；標 13 的 B12、B13、B74；標 14 的 B37）。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71", "B12", "B13", "B74", "B37",
+    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -40,21 +47,32 @@ const MUST: &[(&str, &[&str])] = &[
     ("merge", &["B24", "B26", "B71", "B23"]),
     ("merge_edited", &["B24", "B26", "B71", "B23"]),
     ("going_pr", &["B25"]),
-    ("failed", &["B21", "B22", "B23", "B37"]),
+    ("failed", &["B21", "B71", "B22", "B23", "B37"]),
     ("broken", &["B21", "B22", "B23", "B37"]),
     ("missing_fact", &["B59"]),
     ("child_cancelled", &["B60", "B23"]),
-    ("not_started", &["B33", "B15"]),
-    ("start", &["B63"]),
-    ("later", &["B39"]),
-    ("paused", &["B38", "B37"]),
+    ("not_started", &["B33", "B15", "B22", "B23"]),
+    ("start", &["B63", "B22", "B23"]),
+    ("halted", &["B33", "B22", "B23"]),
+    ("later", &["B39", "B23"]),
+    ("paused", &["B38", "B37", "B23"]),
     ("undecided", &["B31"]),
     ("merge_held", &["B31", "B66"]),
     ("choose", &["B12", "B13", "B11", "B37", "B23"]),
     ("choose_held", &["B12", "B13", "B74", "B23"]),
-    // 還在等日子、等別件工作：一格都還沒開始，放得掉。
-    ("waiting", &["B23"]),
-    ("ai_gone", &["B34"]),
+    // 沒停下等你、還沒合併的都停得掉：在等日子、等別件，在做，AI 不見了。
+    ("waiting", &["B22", "B23"]),
+    ("working", &["B22", "B23"]),
+    ("going_pr", &["B22", "B23"]),
+    ("ai_gone", &["B34", "B22", "B23"]),
+    // 等子工作的只放得掉：暫停停不了子工作。
+    ("waiting_children", &["B23"]),
+    // 合併之後做不完：跳得過去。舊版的表沒有收尾那關，跳過留的剩事沒有地方處理，照舊〔放棄〕。
+    ("handoff_stuck", &["B21", "B82", "B22", "B37"]),
+    ("cleanup_stuck", &["B21", "B82", "B22"]),
+    ("old_stuck", &["B21", "B22", "B23"]),
+    // 逐條判的那格不過：改得了完成條件。
+    ("cant_tell", &["B21", "B71", "B22", "B23"]),
     ("no_reject_to", &["B57"]),
     ("gate_unknown", &["B73", "B23", "B11"]),
     ("after_cancelled", &["B72", "B23", "B11"]),
@@ -68,9 +86,10 @@ const MUST: &[(&str, &[&str])] = &[
     ("over_size", &["B73", "B22", "B23", "B11"]),
     ("outside", &["B22", "B23", "B11"]),
     // 按過〔交回 wf〕：在「暫停」拉得回本週。
-    ("outside_paused", &["B38"]),
+    ("outside_paused", &["B38", "B23"]),
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
+    ("through_merge", &["B83", "B24", "B26"]),
 ];
 
 /// 每件一定要畫成不能按、而且是這個原因的。
@@ -95,6 +114,8 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("working", "B25", "absent"),
     // 表裡沒有核准計畫那一關（只有一關、問的是看示意圖）：不畫〔計畫審過就直接做〕。
     ("mockup", "B15", "absent"),
+    // 一般工作看示意圖時完成條件還沒鎖（計畫在後面）；小修那關改得了，由 `small_fix_flow.rs` 的 `ui_shots` 守。
+    ("mockup", "B71", "absent"),
     // 〔對話〕：讀不出來的不知道該送給誰；做完的整顆不畫。
     ("unreadable", "B37", "not_now"),
     ("finished", "B37", "absent"),
@@ -104,14 +125,50 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("over_size", "B21", "absent"),
     // 〔開始〕那張卡不放〔改完成條件〕：不同意就按〔改方向〕重寫。
     ("confirm_start", "B71", "absent"),
-    // 沒有〔放棄〕的：停在收尾的還有剩事（放不掉）、核准計畫、確認方向、正在做的、等子工作的。
+    // 沒有〔放棄〕的：停在收尾的還有剩事（放不掉）、核准計畫、確認方向。
     ("wrap_up", "B23", "absent"),
     ("approve_plan", "B23", "absent"),
     ("confirm_direction", "B23", "absent"),
-    ("working", "B23", "absent"),
-    ("waiting_children", "B23", "absent"),
+    // 還沒決定去處的有自己那排的〔放棄〕（B31，會一起存懂多少），共用的那顆不能再出現一次。
+    ("undecided", "B23", "absent"),
+    ("undecided", "B22", "absent"),
+    ("merge_held", "B23", "absent"),
+    ("waiting_children", "B22", "absent"),
+    ("later", "B22", "absent"),
+    ("paused", "B22", "absent"),
+    ("wrap_up", "B22", "absent"),
+    ("approve_plan", "B22", "absent"),
+    ("finished", "B22", "absent"),
+    ("finished", "B23", "absent"),
+    // 正在合、合併後正在做的：程式已經（或馬上）合進去了，停下或記成放棄都是錯的。
+    ("merging_now", "B22", "absent"),
+    ("merging_now", "B23", "absent"),
+    ("handing_off", "B22", "absent"),
+    ("handing_off", "B23", "absent"),
+    // 有〔跳過〕就沒有〔放棄〕；〔跳過〕只在合併之後、後面有收尾那關時有。
+    ("handoff_stuck", "B23", "absent"),
+    ("cleanup_stuck", "B23", "absent"),
+    ("old_stuck", "B82", "absent"),
+    ("merge_other", "B82", "absent"),
+    ("merge_unpressed", "B82", "absent"),
+    ("failed", "B82", "absent"),
+    ("broken", "B82", "absent"),
+    // 沒做完的重試就照現在的條件判；交接改了條件也沒用。
+    ("broken", "B71", "absent"),
+    ("handoff_stuck", "B71", "absent"),
+    ("merge_other", "B71", "absent"),
     // 資料檔記著 PR 已經合掉的：事情做完了，不是不做。
     ("merge_outside", "B23", "absent"),
+    ("working_merged", "B22", "absent"),
+    ("working_merged", "B23", "absent"),
+    ("paused_merged", "B22", "absent"),
+    ("paused_merged", "B23", "absent"),
+    // 走到合併那關之後、不在本週、子工作、改到不能改的地方：沒有〔做到好〕。
+    ("merge", "B83", "absent"),
+    ("merge_unpressed", "B83", "absent"),
+    ("later", "B83", "absent"),
+    ("child", "B83", "absent"),
+    ("finished", "B83", "absent"),
 ];
 
 fn home(w: &World) -> Value {
@@ -153,7 +210,8 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
             "until" => json!(NOW + 3_600_000),
             "on_news" => json!(false),
             "value" => json!(true),
-            "on" => json!(true),
+            // 〔做到好〕開著的那件，同一顆是〔停〕。
+            "on" => json!(job["through"].is_null()),
             "items" => json!(["改過的第一條", "改過的第二條"]),
             "key" => {
                 let qs = job
@@ -371,14 +429,22 @@ fn every_listed_button_does_what_it_shows() {
                 // 〔對話〕送出版本號「看情況」：AI 格子失敗停下那種跟重試同一筆、加一，其他只存著。
                 let bumps = row.bumps
                     || (row.action == "chat_send"
-                        && seen.chat_mode() == Some(table::ChatMode::Retry));
+                        && matches!(
+                            seen.chat_mode(),
+                            Some(table::ChatMode::Retry | table::ChatMode::RetryReview)
+                        ));
                 let want = if bumps { version + 1 } else { version };
+                // 〔做到好〕停在它管的關卡時，同一筆當場過關，過一關再加一。
+                let want = match row.action {
+                    "job_through" => after.max(want),
+                    _ => want,
+                };
                 assert_eq!(after, want, "{what} 成功後的版本號");
                 assert_eq!(
                     reply["job"]["version"], want,
                     "{what} 回來的那件是寫完後的樣子"
                 );
-                if bumps {
+                if bumps && after == version + 1 {
                     assert_eq!(last, "web", "{what} 的歷史要記成網頁按的");
                 }
                 written(&db, row, &all, &what);
@@ -636,6 +702,9 @@ fn giving_up_also_drops_the_leftover_unless_the_work_went_wrong() {
         "waiting",
         "after_cancelled",
         "undecided",
+        "not_started",
+        "start",
+        "later",
     ];
     let went_wrong = [
         "failed",
@@ -646,6 +715,11 @@ fn giving_up_also_drops_the_leftover_unless_the_work_went_wrong() {
         "over_size",
         "outside",
         "child_cancelled",
+        "working",
+        "ai_gone",
+        "halted",
+        "paused",
+        "cant_tell",
     ];
     let names: Vec<&str> = not_wanted.into_iter().chain(went_wrong).collect();
     let mut jobs: Vec<JobId> = names.iter().map(|n| w.ids[n]).collect();
@@ -653,6 +727,14 @@ fn giving_up_also_drops_the_leftover_unless_the_work_went_wrong() {
     jobs.push(w.ids["confirm_start"]);
     let items = turned_into(&mut w, &jobs);
     for (i, name) in names.iter().enumerate() {
+        // 按鈕旁寫的（`settles`）要跟按下去做的一樣。
+        let shown = home(&w);
+        let b23 = &job_of(&shown, w.ids[name])["buttons"]["B23"];
+        if !b23.is_null() {
+            let settles = b23.get("settles").cloned();
+            let want = not_wanted.contains(name).then_some(json!(true));
+            assert_eq!(settles, want, "{name} 的 settles");
+        }
         give_up(&w, name);
         let (state, how, by) = settled(&w, items[i]);
         if not_wanted.contains(name) {
@@ -1093,6 +1175,267 @@ fn outer_rows_match_the_format_doc() {
     }
 }
 
+/// 停在改到不能改的地方那一關，後面還有合併。
+const OUTSIDE_FLOW: &str = r#"format = 8
+name = "outside"
+title = "停在不能改的地方"
+
+[[step]]
+id = "stop"
+kind = "gate"
+title = "改到不能改的地方"
+ask = "outside"
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+"#;
+
+/// 〔做到好〕〔停〕畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批：每件直接送寫入那層，不管畫面有沒有列。
+/// 例外寫死三種，都是收但不畫：改到不能改的地方停下的（按了也走不下去）、開著而不在本週的〔停〕、開著而步驟表讀不出來的〔停〕。
+/// 開著時另外三個勾選框不列，按〔停〕之後回來。拿掉 `through_shows` 的條件，或 `merge_ahead` 放寬，這支會紅；守不到的兩種在別支：
+/// 做完的不列〔停〕在 `web_data.rs` 的 `every_through_stop_with_your_words_reaches_the_page`，表裡有兩個合併關的在 foreman-core 的 `needs_you.rs`。
+#[test]
+fn through_button_shows_exactly_where_the_store_takes_it() {
+    let mut w = World::full("web-press-through");
+    // 夾具裡「改到不能改的地方」那幾件後面沒有合併那關，另開兩件有的；第二件暫停後移回本週、還沒按開始：
+    // 畫面沒有「超出範圍」那張卡，步驟表還停在那一格。
+    let not_drawn =
+        ["stuck_outside", "stuck_outside_back"].map(|key| w.open(key, key, OUTSIDE_FLOW, true));
+    // 風險低、停在確認方向的，後面接一關合併：〔計畫寫好先停下給我看〕（B76）只在這一關有。
+    // 夾具裡的子工作後面也沒有合併，拿一件有的改成別件開出來的。
+    let child = "UPDATE jobs SET parent_job = ?2, parent_step = 0, parent_run = 1, parent_index = 9, version = version + 1 WHERE id = ?1";
+    w.exec(child, [w.ids["broken"], w.ids["approve_plan"]]);
+    let merge = OUTSIDE_FLOW.split("[[step]]").last().unwrap();
+    let table = format!("{DIR_RISK}\n[[step]]{merge}");
+    let low = ("risk".to_string(), Fact::Str("low".to_string()));
+    let id = w.open_with("dir_low", "方向", &table, true, |j| {
+        j.given.extend([low]);
+        j.brief.risk_why = foreman::store::Words::new("只改排法");
+    });
+    w.pass(id, Report::default(), json!({}));
+    w.shelve(not_drawn[1], Shelf::Paused);
+    w.shelve(not_drawn[1], Shelf::ThisWeek);
+    let db = copy(&w, "through");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let h = writer.handle();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    let reader = Reader::open(&db).unwrap();
+    let page = |id: JobId| data::one_job(&reader, id, NOW, &Gate::new(true)).unwrap();
+    let send = |id: JobId, on: bool| {
+        let seen = page(id).unwrap()["version"].as_i64().unwrap();
+        let (what, actor) = (GrantWhat::Through, Actor::Web { seen });
+        h.grant(GrantAct {
+            job: id,
+            what,
+            on,
+            head: None,
+            actor,
+            check: None,
+        })
+        .is_ok()
+    };
+    let has = |id: JobId, b: &str| page(id).unwrap()["buttons"].get(b).is_some();
+    let names = names(&w);
+    let (mut on, mut off, mut back) = (BTreeSet::new(), 0, 0);
+    for job in home(&w)["jobs"].as_array().unwrap() {
+        let id = job["id"].as_i64().unwrap();
+        let what = format!("{}（工作 {id}）", names.get(&id).unwrap_or(&"?"));
+        if !page(id).unwrap()["through"].is_null() {
+            assert!(
+                has(id, "B83") && send(id, false),
+                "{what} 本來就開著，先按〔停〕"
+            );
+        }
+        let listed = has(id, "B83");
+        let ticks: Vec<&str> = (["B15", "B25", "B76"].into_iter())
+            .filter(|b| has(id, b))
+            .collect();
+        let took = send(id, true);
+        if not_drawn.contains(&id) {
+            assert!(took && !listed, "{what} 收但不畫");
+            continue;
+        }
+        assert_eq!(listed, took, "{what} 〔做到好〕畫的跟收的不一樣");
+        if !took {
+            off += 1;
+            continue;
+        }
+        on.extend(names.get(&id).copied());
+        assert!(!send(id, true), "{what} 已經開著");
+        if ["not_started", "halted"].contains(&names.get(&id).copied().unwrap_or("?")) {
+            assert_eq!(page(id).unwrap()["state"], "working", "{what} 一起開始");
+        }
+        for b in ["B15", "B25", "B76"] {
+            assert!(!has(id, b), "{what} 開著時不列 {b}");
+        }
+        let b = page(id).unwrap()["buttons"].clone();
+        assert!(
+            b["B83"].get("ahead").is_none(),
+            "{what} 〔停〕沒有 ahead：{b}"
+        );
+        let listed = has(id, "B83");
+        assert_eq!(listed, send(id, false), "{what} 〔停〕畫的跟收的不一樣");
+        // 按下去就往前走的（還沒開始、當場過的那一關），那幾顆照新的那一步算；其他的照原本的規則回來。
+        let there = |j: &Value| (j["state"].clone(), j["you"]["kind"].clone());
+        if listed && there(&page(id).unwrap()) == there(job) {
+            back += ticks.len();
+            for b in ticks {
+                assert!(has(id, b), "{what} 按〔停〕之後 {b} 要回來");
+            }
+        }
+    }
+    assert!(back >= 3, "三個勾選框各要有一件按〔停〕之後回來：{back}");
+    assert!(off >= 15, "沒收的只有 {off} 件，World::full 少了幾種情況？");
+    for name in [
+        "not_started",
+        "waiting",
+        "approve_plan",
+        "going_pr",
+        "dir_low",
+        "failed",
+        "choose",
+    ] {
+        assert!(on.contains(name), "{name} 要能按〔做到好〕：{on:?}");
+    }
+    // 開著之後移出本週、步驟表讀不出來：〔停〕收但不畫。
+    let id = w.ids["working"];
+    assert!(send(id, true));
+    let mv = |to: Shelf| {
+        let seen = page(id).unwrap()["version"].as_i64().unwrap();
+        let (mv, actor) = (Move::To(to), Actor::Web { seen });
+        h.move_job(MoveAct {
+            job: id,
+            mv,
+            actor,
+            grasp: None,
+        })
+        .unwrap();
+    };
+    mv(Shelf::Later);
+    assert!(
+        !has(id, "B83") && send(id, false),
+        "不在本週的〔停〕收但不畫"
+    );
+    mv(Shelf::ThisWeek);
+    // 停著的那件：在跑的要讀步驟表才知道是不是正在合，讀不出來寫入那邊也不收。
+    let id = w.ids["approve_plan"];
+    assert!(send(id, true) && has(id, "B83"));
+    let broken = "UPDATE jobs SET fingerprint = ?2, version = version + 1 WHERE id = ?1";
+    let print: String = sql
+        .query_row("SELECT fingerprint FROM jobs WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    sql.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    sql.execute(broken, rusqlite::params![id, "0".repeat(64)])
+        .unwrap();
+    assert!(
+        !has(id, "B83") && send(id, false),
+        "步驟表讀不出來的〔停〕收但不畫"
+    );
+    sql.execute(broken, rusqlite::params![id, print]).unwrap();
+}
+
+/// 寫程式 → 審程式（不過退回寫程式，一次）→ 合併。
+const REVIEWED: &str = r#"format = 4
+name = "reviewed"
+title = "寫程式再審"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["review"]
+on_fail = { back_to = "code", max = 1 }
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+reject_to = "code"
+"#;
+
+/// 停在審查那格的四種：在跑、問了題、逾時或出錯、說不過。審的 AI 不收你的話，所以都不能寫「它會讀到」；
+/// 停下的兩種送出後一樣重試，出錯的回到審查、說不過的退回寫程式。
+#[test]
+fn your_words_to_a_review_step_say_who_gets_them() {
+    let mut w = World::empty("web-press-review-words");
+    let mut at_review = |key: &'static str| {
+        let id = w.open(key, key, REVIEWED, true);
+        w.pass(id, Report::default(), json!({}));
+        id
+    };
+    let (going, asked) = (at_review("在審"), at_review("問了題"));
+    let (stuck, failed) = (at_review("審出錯"), at_review("審不過"));
+    let event = |id, event| w.event(id, event, Actor::Program);
+    let run = w.run(asked);
+    w.question(
+        asked,
+        run,
+        "照哪一種審？",
+        json!([{"key": "a", "text": "甲", "outcome": null, "recommended": true}]),
+        None,
+    );
+    let reason = || "不過".to_string();
+    let run = w.run(stuck);
+    event(
+        stuck,
+        Event::Broken {
+            run,
+            reason: reason(),
+        },
+    );
+    let run = w.run(failed);
+    event(
+        failed,
+        Event::Failed {
+            run,
+            reason: reason(),
+        },
+    );
+    w.pass(failed, Report::default(), json!({}));
+    let run = w.run(failed);
+    event(
+        failed,
+        Event::Failed {
+            run,
+            reason: reason(),
+        },
+    );
+
+    let home = home(&w);
+    for (id, mode) in [
+        (going, "reviewing"),
+        (asked, "reviewing"),
+        (stuck, "retry_review"),
+        (failed, "retry"),
+    ] {
+        let job = job_of(&home, id);
+        assert_eq!(job["ai"]["chat_mode"], mode, "{}", job["title"]);
+    }
+    for (id, step) in [(stuck, 1), (failed, 0)] {
+        let row = table::find("B37", "chat_send").unwrap();
+        let db = copy(&w, &format!("review-words-{id}"));
+        let (reply, ..) = press_on(&db, &body(row, job_of(&home, id), &Value::Null, id));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let read = Reader::open(&db).unwrap().job(id).unwrap().unwrap();
+        let at = store_common::readable(read).row.job.status;
+        assert!(
+            matches!(at, Status::Running { step: s, .. } | Status::Ready { step: s } if s == step),
+            "要回到第 {step} 格：{at:?}"
+        );
+    }
+}
+
 /// 〔對話〕送出會怎樣（畫面 `ai.chat_mode`）：每種狀態各一件，整包那欄與按鈕判斷同一個值；
 /// AI 格子失敗停下的送出後回到在做（跟重試同一筆），程式格子失敗的照舊停著。
 #[test]
@@ -1126,4 +1469,196 @@ fn chat_mode_follows_where_the_job_is() {
         assert_eq!(reply["ok"], true, "{name}：{reply}");
         assert_eq!(reply["job"]["state"], state, "{name} 送出後的樣子：{reply}");
     }
+}
+
+/// 按鈕送出時核對的那一份，就是點開後面板給的那一份，而且不是空的：不然他按下去同意的，是畫面上沒有的字。
+/// 對每種比對值逐種寫、不寫萬用分支：之後多一種，沒想好面板放哪就編不過。
+/// 沒守到：示意圖只比第幾版（面板沒有指紋那半）；全文的字是不是那個指紋的（`web_data.rs` 與 `web_fixtures_store.rs` 在看）；畫面有沒有真的畫出來（真瀏覽器檢查在看）。
+#[test]
+fn the_panel_shows_what_the_button_checks() {
+    use table::CheckOf;
+    let w = World::full("web-press-panel-same");
+    let home = home(&w);
+    let mut bad = Vec::new();
+    let mut compared: BTreeSet<String> = BTreeSet::new();
+    for job in home["jobs"].as_array().unwrap() {
+        let id = job["id"].as_i64().unwrap();
+        let (read, side) = data::for_press(&w.reader, id).unwrap().unwrap();
+        let seen = data::seen(&read, &side, NOW);
+        for row in table::ROWS {
+            let Some(b) = job["buttons"].get(row.button) else {
+                continue;
+            };
+            if !row.shows(&seen) {
+                continue;
+            }
+            match row.check {
+                CheckOf::Direction | CheckOf::Plan | CheckOf::Mockup => {}
+                // 不是一份文字或圖：PR 與它的版本、風險、缺哪一項、完成條件第幾版、題號。
+                CheckOf::None
+                | CheckOf::Words
+                | CheckOf::Pr { .. }
+                | CheckOf::PrAgree
+                | CheckOf::Risk
+                | CheckOf::Fact
+                | CheckOf::Criteria
+                | CheckOf::Question { .. } => continue,
+            }
+            // 停用的按鈕不帶比對值。
+            let Some(check) = b.get("check") else {
+                continue;
+            };
+            let all = data::panel(&w.reader, Ask::Job(id), NOW).unwrap();
+            for (key, want) in check.as_object().unwrap() {
+                let got = &all["panel"][key];
+                let same = match (want.as_str(), row.check) {
+                    (None, _) => got.is_null(),
+                    (Some(want), CheckOf::Mockup) => {
+                        want.split(':').next() == Some(got["n"].to_string().as_str())
+                            && got["images"].as_array().is_some_and(|i| !i.is_empty())
+                    }
+                    (Some(want), _) => {
+                        got["sha"] == want
+                            && got["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                    }
+                };
+                if !same {
+                    bad.push(format!(
+                        "工作 {id} 的 {} {}：核對 {key} 是 {want}，面板給的是 {got}",
+                        row.button, row.action
+                    ));
+                }
+                if !want.is_null() {
+                    compared.insert(key.clone());
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // 數的是核對的每一欄，不是按鈕種類：〔核准〕一次核對計畫與審查兩欄。
+    assert_eq!(
+        compared.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["direction", "mockup", "plan", "review"],
+        "每一欄都要真的比到至少一筆"
+    );
+}
+
+/// 這一顆照畫面給的 `check` 原樣送要收下；拿掉 `said`、或換成不是這件裡你說的編號，回畫面過期、什麼都沒寫。
+/// 走 `press::once`（網頁真的進來的那個入口）：`press/mod.rs` 漏帶時怎麼按都合不了，寫入那層的測試看不出來。
+fn takes_only_what_was_seen(name: &'static str, pr_open: bool, button: &str) {
+    let w = World::full(&format!("web-press-words-{name}"));
+    let id = w.ids[name];
+    if pr_open {
+        w.exec("UPDATE prs SET state = 'mergeable' WHERE job_id = ?1", [id]);
+    }
+    let before = job_of(&home(&w), id)["buttons"][button].clone();
+    assert!(
+        before["check"].get("said").is_none(),
+        "沒有話時不帶：{before}"
+    );
+    w.you_said(id, "先別合，還要加匯出");
+    w.you_said(id, "欄位也要");
+    let home = home(&w);
+    let job = job_of(&home, id);
+    let last = w.reader.unsent_chat(id).unwrap().pop().unwrap();
+    let check = &job["buttons"][button]["check"];
+    assert_eq!(check["said"], last.id, "要是清單最後一句");
+    let words: Vec<_> = job["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["text"])
+        .collect();
+    assert_eq!(words, ["先別合，還要加匯出", "欄位也要"]);
+    let row = table::ROWS.iter().find(|r| r.button == button).unwrap();
+    let mut none = check.clone();
+    none.as_object_mut().unwrap().remove("said");
+    let mut other = check.clone();
+    other["said"] = json!(last.id + 1_000);
+    for (what, bad) in [("沒帶", none), ("編號不是這件的", other)] {
+        let db = copy(&w, "stale");
+        let was = store_common::dump(&db);
+        let (reply, _, _) = press_on(&db, &body(row, job, &bad, id));
+        assert_eq!(reply["error"], "stale", "{what}：{reply}");
+        assert_eq!(was, store_common::dump(&db), "{what}：資料檔變了");
+    }
+    let (reply, version, _) = press_on(&copy(&w, "seen"), &body(row, job, check, id));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(version > job["version"].as_i64().unwrap());
+    assert_eq!(reply["job"]["words"], json!([]), "收下之後就不列了");
+}
+
+#[test]
+fn waiting_words_on_the_merge_card_go_with_the_button() {
+    takes_only_what_was_seen("merge", true, "B24");
+}
+
+#[test]
+fn waiting_words_on_a_card_that_only_waits_for_the_press_go_with_the_button() {
+    takes_only_what_was_seen("merge_unpressed", false, "B24");
+}
+
+#[test]
+fn waiting_words_on_a_merge_that_stopped_for_another_reason_go_with_the_button() {
+    takes_only_what_was_seen("merge_other", false, "B21");
+}
+
+/// 沒有話時，會合進去的兩顆帶的比對值跟以前一樣；有話時別張卡不列、也不帶。
+#[test]
+fn waiting_words_change_nothing_on_other_cards() {
+    let w = World::full("web-press-words-none");
+    let all = home(&w);
+    for job in all["jobs"].as_array().unwrap() {
+        assert_eq!(job["words"], json!([]), "{}", job["id"]);
+        assert!(job["buttons"]["B21"].get("check").is_none());
+        if let Some(c) = job["buttons"]["B24"].get("check") {
+            let keys: Vec<_> = c.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["head", "pr"]);
+        }
+    }
+    let id = w.ids["failed"];
+    w.you_said(id, "欄位也要");
+    let all = home(&w);
+    let job = job_of(&all, id);
+    assert_eq!(job["words"], json!([]), "重試不會合進去");
+    assert!(job["buttons"]["B21"].get("check").is_none());
+}
+
+/// 卡上寫〔送回去修〕退到哪：有話時是寫程式那格，沒有話時照舊是表裡寫的那格。
+#[test]
+fn waiting_words_change_where_send_back_says_it_goes() {
+    let w = World::full("web-press-words-back");
+    let id = w.ids["merge_unpressed"];
+    let to = |w: &World| job_of(&home(w), id)["you"]["detail"]["send_back_to"].clone();
+    let before = to(&w);
+    w.you_said(id, "先別合");
+    let after = to(&w);
+    assert_ne!(before, after);
+    assert!(before.as_str().unwrap().ends_with("wait-ci"), "{before}");
+    assert!(after.as_str().unwrap().ends_with("code"), "{after}");
+}
+
+/// 你說不用了的那句：停在會合進去的卡上不再列（整包一次讀好幾件的那句 SQL），面板的對話標成 `settled`。
+#[test]
+fn waiting_words_you_dropped_are_not_listed_again() {
+    let w = World::full("web-press-words-dropped");
+    let id = w.ids["merge_other"];
+    w.you_said(id, "先別合");
+    w.you_said(id, "欄位也要");
+    let first = w.reader.unsent_chat(id).unwrap()[0].id;
+    w.exec(
+        "UPDATE chat SET settled_at = ?2 WHERE id = ?1",
+        [first, NOW],
+    );
+    let all = home(&w);
+    let words = job_of(&all, id)["words"].as_array().unwrap();
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert_eq!(words[0]["text"], "欄位也要");
+    let all = data::panel(&w.reader, Ask::Job(id), NOW).unwrap();
+    let chat = all["panel"]["chat"].as_array().unwrap();
+    let marked = |text: &str| &chat.iter().find(|c| c["text"] == text).unwrap()["settled"];
+    assert_eq!(
+        (marked("先別合"), marked("欄位也要")),
+        (&json!(true), &json!(false))
+    );
 }

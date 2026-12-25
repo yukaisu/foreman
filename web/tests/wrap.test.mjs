@@ -43,15 +43,16 @@ test('沒有人在做的不寫「AI 在做」：拉回本週還沒按開始、�
     '等你按〔開始寫程式〕，在下面總表按', 'AI 沒在跑，在下面總表按〔重新開始〕', '等額度，原因看下面總表']);
 });
 
-test('〔合併〕只有沒夾帶沒審過的提交、也不是停在失敗時直接給；其他都要先打開看', () => {
+test('〔合併〕只有沒夾帶沒審過的提交、不是靠這台電腦檢查過的、也不是停在失敗時直接給；其他都要先打開看', () => {
   const B24 = { can: true };
   const jobs = [
     merge(11, { buttons: { B24 } }), merge(12, { buttons: { B24 }, pr: { number: 1, others: [{ sha: 'a' }] } }), merge(13),
     merge(14, { state: 'failed', you: { kind: 'failed' }, buttons: { B24 } }), merge(15, { you: { kind: 'confirm_start' } }), at(16, { place: 'dropped', state: null }),
+    merge(17, { buttons: { B24 }, pr: { number: 1, others: [], local_only: true } }),
   ];
   const items = [...jobs.map((j) => became(j.id)), became(11), left()];
   const w = wrapOf(snap(jobs, [block(5, items)]));
-  assert.deepEqual(w.blocks[0].items.map((x) => buttonsOf(x).map((b) => `${b[0]} ${b[1]}`)), [['B10 看摘要', 'B24 合併'], ['B10 看摘要再合併'], ['B10 看摘要再合併'], ['B10 看摘要'], ['B10 看要改什麼再開始'], [], [], []]);
+  assert.deepEqual(w.blocks[0].items.map((x) => buttonsOf(x).map((b) => `${b[0]} ${b[1]}`)), [['B10 看摘要', 'B24 合併'], ['B10 看摘要再合併'], ['B10 看摘要再合併'], ['B10 看摘要'], ['B10 看要改什麼再開始'], [], ['B10 看摘要再合併'], [], []]);
 });
 
 test('整塊都不用你：不列那塊，全收進不用你的', () => {
@@ -114,4 +115,11 @@ test('拿回來之後那句：回原本那件＝放回清單，回別件＝另�
   assert.equal(backText(from, at(1)), '完成：放回「收尾」了');
   assert.equal(backText(from, at(9, { title: '按鈕太擠' })), '完成：另開了一件「按鈕太擠」，寫好要改什麼會停下等你');
   assert.equal(backText(from, null), '完成：拿回來了，看上面的「收尾」');
+});
+
+test('收尾：有話還沒人照做的不直接給〔合併〕，要先打開看', () => {
+  const job = { id: 1, place: 'this_week', you: { kind: 'merge' }, buttons: { B24: { can: true } }, pr: { others: [] }, words: [] };
+  const shown = (j) => buttonsOf({ item: { job: { id: 1 } }, job: j }).map((b) => b[1]);
+  assert.deepEqual(shown(job), ['看摘要', '合併']);
+  assert.deepEqual(shown({ ...job, words: [{ at: 1, text: '先別合' }] }), ['看摘要再合併']);
 });

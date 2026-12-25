@@ -3,8 +3,11 @@ name: 大檢查
 # 全部檢查跑一遍，在 main 上跑。合進來的攢成一批、定時跑一次；等不及就手動叫一輪：gh workflow run full.yml。
 # 急修的 rc 分支也用它，加 --ref rc/<名字> 手動叫（README〈急修〉）。
 # 結果標在測的那一筆提交上（scripts/batch.mjs），全過的才裝得上測試環境與正式版。
+# 定時那一輪可以改在自己的電腦跑（scripts/batch-local.mjs）：開關是這個 repo 的變數 BATCH_WHERE，local 是自己的電腦，沒設或別的值是這裡。
+# 換正式版的那一筆一定要在這裡跑過：gh workflow run full.yml --ref rc/<日期>。
 on:
   schedule:
+    # 改間隔時，scripts/batch-local.mjs 的 EVERY 一起改。
     # 每 4 小時看一次，有還沒測過的才跑。不排整點：整點大家一起排，GitHub 常晚開始。
     # 拿 2026-12 中旬 108 次合併算：一個月約 105 輪、一批平均 3 張。分鐘數不夠時改 */8。
     - cron: '17 */4 * * *'
@@ -21,6 +24,8 @@ concurrency:
 
 jobs:
   due:
+    # 開關選了自己的電腦：定時的整輪跳過（跳過不算分鐘）；手動叫的照跑。
+    if: ${{ github.event_name != 'schedule' || vars.BATCH_WHERE != 'local' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # 平常幾十秒；問 GitHub 那兩次各自最多等 1 分鐘。那邊放寬時跟著放寬
     outputs:
@@ -36,8 +41,9 @@ jobs:
         run: node scripts/batch.mjs due "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
   full:
     needs: due
-    # 判斷那關自己壞掉時照跑：多跑一輪，比漏掉好。急修的 rc 例外：沒查過混了什麼，不能替它標綠。
-    if: ${{ !cancelled() && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}
+    # 判斷那關自己壞掉時照跑：多跑一輪，比漏掉好。兩個例外：
+    # 被開關跳過時不跑：那時 run 是空的，不等於 no，要另外看。急修的 rc 也不跑：沒查過混了什麼，不能替它標綠。
+    if: ${{ !cancelled() && needs.due.result != 'skipped' && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}
     runs-on: ubuntu-24.04
     # 4 核機器一輪約 9 到 10 分鐘（2026-12-24 量三輪：552、606、594 秒，含裝瀏覽器約 35 秒）。
     # repo 是私人時機器只有 2 核，估要兩倍；測試與瀏覽器都紅、各再跑一次，再加一倍，約 40 分鐘。

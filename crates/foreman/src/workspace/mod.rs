@@ -10,7 +10,9 @@
 //! - `refs/foreman/branch-done`：開分支那格第一次做完（AI 那份也換新了）；之後再走回開分支，AI 那份有沒取回的改動就留舊的。
 //! - `refs/foreman/ai-head`、`refs/foreman/ai-tree`：AI 那份上次跟哪一顆提交、哪一份內容同步。
 //! - `refs/foreman/carried`：合併那格自己把主分支併進來做出的那個提交（沒衝突、AI 沒動手）；做過、還沒推被砍，重來認得出來。
-//! - `refs/foreman/merging`：合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）把它當第二個上一個提交，存好才刪。
+//! - `refs/foreman/merging`：等檢查或合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）把它當第二個上一個提交，存好才刪。
+//! - `refs/foreman/handing`：等檢查那格把衝突交給 AI 之前，這份原本在哪個提交；交到一半被砍，重來照它退回（`wait_conflict.rs`）。
+//! - `.git/foreman-rerun`（檔，不是 ref）：合併那格重跑檢查途中，原本在哪條分支的哪一版；被砍後照它換回（`engine/program/workspace/rerun_mark.rs`）。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
 //! AI 那份是不可信的：只從控制程式那一側用 `--git-dir`、`--work-tree` 讀它（`Cmd::over`），不在它裡面下 git 指令，
@@ -31,6 +33,9 @@ use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// 登記的檢查腳本跟主分支不一樣時，主分支那版放在它旁邊跑，檔名用這個開頭（`run_checks.rs` 的 `Placed`）。
+pub const MAIN_SCRIPT: &str = ".foreman-main-";
+
 pub const REF_BASE: &str = "refs/foreman/base";
 pub const REF_AI_HEAD: &str = "refs/foreman/ai-head";
 pub const REF_AI_TREE: &str = "refs/foreman/ai-tree";
@@ -40,6 +45,9 @@ pub const REF_BRANCH_DONE: &str = "refs/foreman/branch-done";
 pub const REF_CARRIED: &str = "refs/foreman/carried";
 /// 跟主分支文字衝突、交給 AI 解時，主分支那個提交（見檔頭）。
 pub const REF_MERGING: &str = "refs/foreman/merging";
+
+/// 等檢查那格把衝突交給 AI 之前，控制程式那份原本在哪個提交（見檔頭）。
+pub const REF_HANDING: &str = "refs/foreman/handing";
 
 /// 超過這個大小（位元組）的檔不帶走，取回那格算不過。50 MiB：GitHub 從這個大小開始警告、100 MiB 直接擋；
 /// 再大的多半是下載的資料、模型、編譯產物。跟第一版取回（`collect.rs` 的 `MAX_COPY_BYTES`）同一個數字。
@@ -698,7 +706,16 @@ pub fn renew_ai(
 
 /// 在原地把 AI 那份的檔變成 `tree` 的內容（含合到一半、帶衝突記號的），清掉多的檔與特殊檔，留被忽略的（編譯結果）。
 /// 只動跟現在不一樣的檔：沒變的檔時間不動，不會整個重編。
+/// 做不成（AI 留下唯讀的資料夾）就把底下的資料夾補上寫入權限再做一次；拿掉的話 tests/workspace_flow.rs
+/// 「換到別格就從主分支開始」那支會停在寫計畫，按重試也一樣。
 pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
+    put_back_once(control, ai, tree).or_else(|_| {
+        dirs_writable(ai);
+        put_back_once(control, ai, tree)
+    })
+}
+
+fn put_back_once(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     let now = snapshot(control, ai, tree)?;
     // 太大的檔沒進暫存清單（清單上還是 `tree` 的內容），下面的合併不會動它：先刪掉（擋在資料夾位置上的檔也是），
     // 合併完再把跟清單不一樣的檔照清單寫回。檔名不是 UTF-8 的刪不到（`path` 是換過字的），交給最後那一步寫回。
@@ -762,11 +779,12 @@ pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `.git/info/exclude` 裡要有的兩行：AI 放給使用者的檔與控制程式放給 AI 看的檔都不進提交、不算改動。
-fn excluded_lines() -> [String; 2] {
+/// `.git/info/exclude` 裡要有的三行：AI 放給使用者的檔、控制程式放給 AI 看的檔、檢查時放的主分支那版腳本，都不進提交、不算改動。
+fn excluded_lines() -> [String; 3] {
     [
         format!("/{}/", crate::worker::TO_USER),
         format!("/{}/", crate::worker::FROM_USER),
+        format!("{MAIN_SCRIPT}*"),
     ]
 }
 

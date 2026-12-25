@@ -1,11 +1,13 @@
 //! `collect-changes`：把 AI 那份的改動放進控制程式那份，存成工作分支上的一個提交，算改了幾行。
 //!
 //! 順序（改之前先讀）：
+//! 0. 合併那格重跑檢查被砍、沒換回的先換回（`rerun_mark.rs`）。
 //! 1. `base` 不在（表裡沒有開分支那格）→ 沒做完：不擋的話會存進主分支。跟推進分支放同一個函式。
-//! 2. 有 `MERGE_HEAD`（合併到一半）→ 也先停：控制程式那份不留合到一半的狀態（合併那格的衝突記在 `refs/foreman/merging`）。
+//!    沒切在工作分支上（換不回來時）也停：推進的是 HEAD，會把 AI 的改動存進別條，之後推分支還說過。
+//! 2. 有 `MERGE_HEAD`（合併到一半）→ 也先停：控制程式那份不留合到一半的狀態（等檢查與合併遇到的衝突記在 `refs/foreman/merging`）。
 //! 3. `ai-head`（AI 那份上次跟哪一顆同步）不是現在這顆：它的上一顆是現在這顆＝上次存好提交、推進分支之前被砍，接著推完；
 //!    不是＝控制程式那份往前走過（例如把主分支併進來）、AI 那份沒跟上 → 沒做完。不擋的話，取回會把別人的改動倒退回去。
-//!    有 `refs/foreman/merging`（合併那格遇到文字衝突、交給 AI 解）：HEAD 的第二個上一個提交已經是它＝上次存好、推進之後被砍，
+//!    有 `refs/foreman/merging`（等檢查或合併那格遇到文字衝突、交給 AI 解）：HEAD 的第二個上一個提交已經是它＝上次存好、推進之後被砍，
 //!    刪掉它當沒有；不然重算當時衝突的檔（`merge_tree`），AI 那份這些檔裡還有一行以 `<<<<<<< `、`>>>>>>> ` 開頭 → 不過
 //!    （照取回那格的 `on_fail` 退回實作），列檔名與第幾行。
 //! 4. 存 AI 那份的內容（`workspace::snapshot`）；有帶不走的檔（超過 50 MB、特殊檔、另開的 repo）→ 不過，逐個列出，
@@ -16,13 +18,17 @@
 //! 6. 改了幾行（`changed_lines`）＝`diff --numstat origin/<主分支>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
 //!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。
 //! 7. 表的 `sets` 有列 `outside`、`scope_note` 才算有沒有超出小修的範圍（`out_of_scope`）：這時還沒推上 GitHub。
+//!    `sets` 另列了 `ui_changed` 的，改到畫面不算超出、只交有沒有改到：後面有一格拍改完的畫面，合併前看得到。
+//!    沒列的（換版前開的工作）沒有那一格，照舊停。沒登記哪些檔算畫面兩種都停。
 //!    專案登記的檢查腳本也算超出：合進去之後每一件工作都照新的那版判紅綠。只認登記的那一個檔，它再叫起來的認不出。
+//!    有列 `guarded` 才交同一種檔是哪幾個（`judging_files`）：一般工作不擋，只在開著〔做到好〕時停在合併。
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::super::run_checks::git_path;
+use super::branch::PREFIX;
 use super::tidy::fetch_cmd;
-use super::{CI_DIR, broken, need};
+use super::{CI_DIR, broken, need, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::store::Project;
 use crate::workspace::git::{Git, clear_locks};
@@ -40,6 +46,11 @@ pub const CHANGED_LINES: &str = "changed_lines";
 /// 改到小修不能改的地方沒有，與給人看的為什麼停、程式在哪（三行，畫面照行拆：為什麼、在哪、抓回你的 repo 的指令）。
 pub const OUTSIDE: &str = "outside";
 pub const SCOPE_NOTE: &str = "scope_note";
+/// 有沒有改到專案登記的畫面檔。
+pub const UI_CHANGED: &str = "ui_changed";
+/// 改到決定檢查怎麼跑的檔（`.github/` 底下、專案登記的檢查腳本）是哪幾個；沒改到是空字串。
+/// 〔做到好〕靠它停在合併（`store/grant.rs` 的 `through_stop`）。
+pub const GUARDED: &str = "guarded";
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
@@ -53,10 +64,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     }
     clear_locks(&git_dir(control))?;
+    rerun_mark::undo_killed(control)?;
     if read_ref(control, REF_BASE)?.is_none() {
         return Ok(broken(
             "工作分支還沒開：步驟表在取回之前要有開分支那格（open-branch），不然改動會存進主分支",
         ));
+    }
+    if !branch(control)?.is_some_and(|b| b.starts_with(PREFIX)) {
+        return Ok(broken(rerun_mark::not_on_work_branch(control)?));
     }
     if git_dir(control).join("MERGE_HEAD").exists() {
         return Ok(broken("控制程式那份合併到一半，先處理完合併再取回"));
@@ -121,7 +136,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             order.step_name,
             order.entry
         );
-        // 合到一半（合併那格遇到衝突時記的 refs/foreman/merging）：主分支那個提交當第二個上一個，這件之後就包含它。
+        // 合到一半（等檢查或合併那格遇到衝突時記的 refs/foreman/merging）：主分支那個提交當第二個上一個，這件之後就包含它。
         let mut parent_args = vec!["-p".to_string(), now.clone()];
         if let Some(m) = &merging {
             parent_args.extend(["-p".to_string(), m.clone()]);
@@ -160,13 +175,26 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Value::Int(i64::try_from(lines).unwrap_or(i64::MAX)),
         );
     }
-    if order.sets.iter().any(|s| s == OUTSIDE || s == SCOPE_NOTE) {
+    if order.sets.iter().any(|s| s == GUARDED) {
+        let paths = changed_paths(control, &p.branch)?;
+        let (ci, script) = judging_files(&paths, p.checks.as_deref().map(git_path).as_deref());
+        facts.insert(
+            GUARDED.to_string(),
+            Value::Str(names(&[ci, script].concat())),
+        );
+    }
+    let shots_later = order.sets.iter().any(|s| s == UI_CHANGED);
+    if shots_later || order.sets.iter().any(|s| s == OUTSIDE || s == SCOPE_NOTE) {
         // 改動已經存好才判：沒登記停下時，AI 寫的不會不見，登記完重試就接著走。
         let Some(ui) = &p.ui_paths else {
             return Ok(broken(ui_not_registered(p, control, order.job)));
         };
         let checks = p.checks.as_deref().map(git_path);
-        let why = out_of_scope(&changed_paths(control, &p.branch)?, checks.as_deref(), ui);
+        let paths = changed_paths(control, &p.branch)?;
+        let seen = on_screen(&paths, ui);
+        let stops: &[&str] = if shots_later { &[] } else { &seen };
+        let why = out_of_scope(&paths, checks.as_deref(), stops);
+        facts.insert(UI_CHANGED.to_string(), Value::Bool(!seen.is_empty()));
         facts.insert(OUTSIDE.to_string(), Value::Bool(why.is_some()));
         let why = match why {
             Some(why) => why,
@@ -190,37 +218,47 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 }
 
 /// 改到小修不能改的地方：回給人看的原因，沒有回 `None`。`.github/` 先看（推上去 GitHub 就可能照新的跑），
-/// 再看登記的檢查腳本（`checks`，已經整理成 git 印的樣子），最後看畫面。
-/// `/` 結尾是整個資料夾，其他是那個檔；登記資料夾時漏了 `/` 也當整個資料夾（不然這道檢查默默失效）。
-fn out_of_scope(paths: &[String], checks: Option<&str>, ui: &[String]) -> Option<String> {
-    let hit = |want: &dyn Fn(&str) -> bool| -> Vec<&str> {
-        paths
-            .iter()
-            .map(String::as_str)
-            .filter(|p| want(p))
-            .collect()
-    };
-    let ci = hit(&|p| p.starts_with(CI_DIR));
+/// 再看登記的檢查腳本（`checks`，已經整理成 git 印的樣子），最後看畫面（`seen`，`on_screen` 挑的；改到畫面不停的表給空的）。
+fn out_of_scope(paths: &[String], checks: Option<&str>, seen: &[&str]) -> Option<String> {
+    let (ci, script) = judging_files(paths, checks);
     if !ci.is_empty() {
         return Some(format!(
             "改到 GitHub 自動檢查的設定：{}。推上去 GitHub 就可能照新的跑，所以還沒推",
             names(&ci)
         ));
     }
-    let script = hit(&|p| Some(p) == checks);
     if !script.is_empty() {
         return Some(format!(
             "改到這個專案登記的檢查腳本：{}。合進去之後每一件工作都照新的檢查，小修不能改它。還沒推上 GitHub",
             names(&script)
         ));
     }
-    let seen = hit(&|p| {
+    (!seen.is_empty()).then(|| format!("改到畫面：{}。還沒推上 GitHub", names(seen)))
+}
+
+/// 改到的檔裡，專案登記成畫面的那幾個。`/` 結尾是整個資料夾，其他是那個檔；
+/// 登記資料夾時漏了 `/` 也當整個資料夾（不然這道檢查默默失效）。
+fn on_screen<'a>(paths: &'a [String], ui: &[String]) -> Vec<&'a str> {
+    let hit = |p: &str| {
         ui.iter().any(|u| {
             let rest = p.strip_prefix(u.strip_suffix('/').unwrap_or(u));
             rest.is_some_and(|r| r.starts_with('/') || (r.is_empty() && !u.ends_with('/')))
         })
-    });
-    (!seen.is_empty()).then(|| format!("改到畫面：{}。還沒推上 GitHub", names(&seen)))
+    };
+    paths
+        .iter()
+        .map(String::as_str)
+        .filter(|p| hit(p))
+        .collect()
+}
+
+/// 決定檢查怎麼跑的檔：`.github/` 底下的、登記的那支腳本（`checks`）。比的是整件工作跟主分支的差別，前幾輪改到的也算。
+fn judging_files<'a>(paths: &'a [String], checks: Option<&str>) -> (Vec<&'a str>, Vec<&'a str>) {
+    let all = || paths.iter().map(String::as_str);
+    (
+        all().filter(|p| p.starts_with(CI_DIR)).collect(),
+        all().filter(|p| Some(*p) == checks).collect(),
+    )
 }
 
 /// 超出範圍的原因最多列幾個檔名：卡上只要看得出是哪一類，全部的檔在分支上看得到。常常要去翻分支才知道改到哪時再加大。

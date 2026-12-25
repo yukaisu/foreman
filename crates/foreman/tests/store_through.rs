@@ -1,10 +1,11 @@
 //! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
-//! 超出範圍照停。合併另有五種照樣停，就算〔檢查過了就自己合〕也勾著同一版：沒重審（或審完改了完成條件）、
-//! 改到檢查設定、審的人說要先給使用者看、混進別人的提交、舊步驟表。沒按的時候每一關都停。
+//! 超出範圍照停。合併另有九種照樣停，就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
+//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
 //! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，GitHub 那幾格的結果由測試交。按鈕還沒有（下一條做），這裡直接送寫入那層。
-//! `look_first` 還沒有 AI 交得出來，直接寫進 `lines`。
+//! `look_first` 直接寫進 `lines`、`latest` 直接交；AI 真的交得出那句、等檢查真的比得出是不是最新，在 `github_flow.rs`、
+//! `worker_criteria.rs`、`github_others.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -154,6 +155,15 @@ fn outside_only() -> String {
     t
 }
 
+/// 收回改動那格多算有沒有改到畫面（現在的小修）；這條測試裡一律算有。
+fn with_ui() -> String {
+    let fact = "[facts.ui_changed]\ntype = \"bool\"\nset_by = \"collect\"\n\n";
+    let t = FULL.replace(GUARDED, &format!("{GUARDED}{fact}"));
+    let t = t.replace("\"guarded\", ", "\"guarded\", \"ui_changed\", ");
+    assert_eq!(t.matches("ui_changed").count(), 2);
+    t
+}
+
 /// 兩樣都不算（現在的一般工作）。
 fn old_table() -> String {
     let t = outside_only().replace(OUTSIDE, "");
@@ -189,6 +199,10 @@ struct How {
     guarded: &'static str,
     outside: bool,
     others: usize,
+    /// PR 那一版是控制程式自己最後做出來的。
+    latest: bool,
+    /// 使用者在〔對話〕說了一句，沒有 AI 讀到。
+    said: bool,
 }
 
 const FINE: How = How {
@@ -197,6 +211,8 @@ const FINE: How = How {
     guarded: "",
     outside: false,
     others: 0,
+    latest: true,
+    said: false,
 };
 
 fn now(w: &World, id: JobId) -> Readable {
@@ -248,6 +264,8 @@ fn pr(how: &How, state: &str) -> PrSaid {
         updated_at: None,
         carried: false,
         others: Some((0..how.others).map(other).collect()),
+        latest: how.latest,
+        local_only: false,
     }
 }
 
@@ -281,6 +299,7 @@ fn pass(w: &World, id: JobId, how: &How) {
             for name in sets {
                 let v = match name.as_str() {
                     "guarded" => Fact::Str(how.guarded.to_string()),
+                    "ui_changed" => Fact::Bool(true),
                     _ => Fact::Bool(how.outside),
                 };
                 facts.insert(name.clone(), v);
@@ -507,9 +526,9 @@ fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
     }
 }
 
-/// 五種停下，〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
+/// 九種停下，〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
 #[test]
-fn five_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
+fn nine_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_tick() {
     let mut w = World::empty("through_stops");
     let extra = "id = \"touch\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nkeeps_changes = true\n\n\
                  [[step]]\nid = \"collect-again\"\nkind = \"program\"\naction = \"collect-changes\"";
@@ -553,7 +572,50 @@ fn five_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
             bad(|h| h.look = None),
             LookFirst(String::new()),
         ),
+        ("沒看過畫面", with_ui(), FINE, UiNotSeen),
+        (
+            "沒看過畫面、審的人也說要先看：先講要先看",
+            with_ui(),
+            bad(|h| h.look = Some("要：改到登入")),
+            LookFirst("要：改到登入".into()),
+        ),
+        (
+            "沒看過畫面、別人也推了：先講沒看過",
+            with_ui(),
+            bad(|h| h.others = 1),
+            UiNotSeen,
+        ),
         ("別人推的", FULL.into(), bad(|h| h.others = 1), Others),
+        (
+            "不是最新",
+            FULL.into(),
+            bad(|h| h.latest = false),
+            NotLatest,
+        ),
+        (
+            "不是最新、也要先看：先講不是最新",
+            FULL.into(),
+            bad(|h| (h.latest, h.look) = (false, Some("要：改到登入"))),
+            NotLatest,
+        ),
+        (
+            "別人推在舊版上面：講別人推的",
+            FULL.into(),
+            bad(|h| (h.latest, h.others) = (false, 1)),
+            Others,
+        ),
+        (
+            "說的話沒人照做",
+            FULL.into(),
+            bad(|h| h.said = true),
+            WordsWaiting,
+        ),
+        (
+            "要先看、說的話也沒人照做：先講要先看",
+            FULL.into(),
+            bad(|h| (h.look, h.said) = (Some("要：改到登入"), true)),
+            LookFirst("要：改到登入".into()),
+        ),
     ];
     for (name, table, how, want) in cases {
         for tick in [false, true] {
@@ -562,6 +624,9 @@ fn five_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
             running(&w, id, "ci");
             if tick {
                 send(&w, id, GrantWhat::Merge, true, None).unwrap();
+            }
+            if how.said {
+                w.you_said(id, "謝謝");
             }
             if want == CriteriaChanged {
                 let event = Event::SetCriteria {
@@ -581,6 +646,19 @@ fn five_reasons_still_stop_at_the_merge_even_with_the_other_tick() {
     for (key, table) in [("都好", FULL.to_string()), ("小修", outside_only())] {
         let id = begin(&mut w, key, &table, true, "land", &FINE);
         running(&w, id, "land");
+    }
+    // 改到畫面、拍過改完的畫面還是停（不是示意圖）；畫過示意圖的自己合。
+    for (kind, stops) in [("shots", true), ("mockup", false)] {
+        let key: &'static str = Box::leak(format!("畫面-{kind}").into_boxed_str());
+        let id = begin(&mut w, key, &with_ui(), true, "ci", &FINE);
+        w.mockup(id, 1, ["phone.png", "desktop.png"]);
+        w.exec(
+            "UPDATE mockups SET kind = ?2 WHERE job_id = ?1",
+            rusqlite::params![id, kind],
+        );
+        pass(&w, id, &FINE);
+        assert_eq!(step(&w, id) == "merge", stops, "{kind}");
+        assert_eq!(stop(&w, id), stops.then_some(UiNotSeen), "{kind}");
     }
     // PR 還不能合：不過，也沒有原因。
     let id = begin(&mut w, "在檢查", FULL, true, "ci", &FINE);
@@ -653,6 +731,69 @@ fn a_redone_version_is_reviewed_again_and_that_version_is_recorded() {
     running(&w, id, "land");
     assert_eq!(head(&w, id).as_deref(), Some("b2"));
     assert_eq!(w.reader.approved_heads(id).unwrap(), ["b2"]);
+}
+
+/// 哪幾版算你同意過，PR 現在是 `now`。每列：做到好開著沒、它過的是哪一版、按過〔合併〕的、勾著〔檢查過了就自己合〕的、
+/// 程式併主分支做出的 → 算同意過的。程式自己過的、自己併的舊版沒有人看過，換了新版就不算。
+#[test]
+fn only_the_version_you_agreed_to_counts() {
+    let mut w = World::empty("through_agreed");
+    let id = begin(&mut w, "a", FULL, true, "land", &FINE);
+    type Row<'a> = (
+        &'a str,
+        Option<Option<&'a str>>,
+        [Option<&'a str>; 3],
+        &'a [&'a str],
+    );
+    let (now, old) = (Some("now"), Some("old"));
+    let cases: [Row; 12] = [
+        ("自己過關", Some(now), [None, None, None], &["now"]),
+        (
+            "換了新版，只剩你按的",
+            Some(old),
+            [now, None, None],
+            &["now"],
+        ),
+        ("換了新版，沒人按過", Some(old), [None, None, None], &[]),
+        ("你退回過的那版不列", Some(now), [old, None, None], &["now"]),
+        (
+            "沒過關，按過的照列",
+            Some(None),
+            [old, None, None],
+            &["old"],
+        ),
+        ("開著，替舊版勾的不算", Some(None), [None, old, None], &[]),
+        (
+            "開著，替這版勾的算",
+            Some(None),
+            [None, now, None],
+            &["now"],
+        ),
+        ("沒開，替舊版勾的照列", None, [None, old, None], &["old"]),
+        ("併出來的就是這版", None, [old, None, now], &["old", "now"]),
+        ("併出來的過期了", None, [now, None, old], &["now"]),
+        ("開著，併出來的過期了", Some(old), [None, None, old], &[]),
+        (
+            "開著，併出來的就是這版",
+            Some(old),
+            [None, None, now],
+            &["now"],
+        ),
+    ];
+    for (name, through, [pressed, ticked, carried], want) in cases {
+        let grant = |what: &str, head: Option<Option<&str>>| {
+            let (given, head) = (head.is_some(), head.flatten());
+            let sql = "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES (?1, ?2, ?3, ?4, 'web', 1)";
+            w.sql.execute(sql, (id, what, given, head)).unwrap();
+        };
+        w.exec("DELETE FROM grants WHERE job_id = ?1", [id]);
+        grant("through", through);
+        grant("merge", ticked.map(Some));
+        let sql = "UPDATE prs SET head = 'now', approved_head = ?2, approved_at = ?3, carried_head = ?4 WHERE job_id = ?1";
+        let at = pressed.map(|_| 1);
+        w.sql.execute(sql, (id, pressed, at, carried)).unwrap();
+        assert_eq!(w.reader.approved_heads(id).unwrap(), want, "{name}");
+    }
 }
 
 #[test]
@@ -789,8 +930,10 @@ fn stop_takes_back_every_agreement_to_merge_and_halts_the_running_merge() {
     pass(&w, id, &look);
     at_gate(&w, id, "merge");
     press_merge(&w, id);
-    w.exec("UPDATE prs SET carried_head = 'c3' WHERE job_id = ?1", [id]);
+    let carried = "UPDATE prs SET carried_head = 'c3', head = 'c3' WHERE job_id = ?1";
+    w.exec(carried, [id]);
     assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1", "c3"]);
+    w.exec("UPDATE prs SET head = 'a1' WHERE job_id = ?1", [id]);
     let merging = w.run(id);
 
     w.at(90);

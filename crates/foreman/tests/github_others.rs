@@ -68,6 +68,41 @@ fn stopped(s: &Site, o: ProgramOutcome) -> String {
     why
 }
 
+/// 等檢查判綠時，PR 那一版是不是控制程式自己最後做出來的：只有一模一樣才算，〔做到好〕靠它認出分支被倒回舊版。
+#[test]
+fn latest_is_only_our_own_newest() {
+    type Do = fn(&Site, &PrSaid) -> PrSaid;
+    let cases: [(&str, bool, Do); 4] = [
+        ("就是最新那一版", true, |_, pr| pr.clone()),
+        ("倒回更早推的一版", false, |s, pr| {
+            s.coded(1, "pub fn a() { 2; }\n");
+            pr.clone()
+        }),
+        ("別人推在上面", false, |s, pr| {
+            s.push_other(BRANCH, "other.txt");
+            pr.clone()
+        }),
+        ("控制程式那份不在", false, |s, pr| {
+            std::fs::remove_dir_all(s.control(1)).unwrap();
+            pr.clone()
+        }),
+    ];
+    for (i, (name, want, change)) in cases.into_iter().enumerate() {
+        let (s, pr) = opened(&format!("oth-latest-{i}"));
+        // 上一次記的不能沿用：從派工單帶進來的一律當沒有。
+        let pr = PrSaid {
+            latest: !want,
+            ..change(&s, &pr)
+        };
+        let got = wait_ci(&s, &pr);
+        assert_eq!(
+            (got.state.as_str(), got.latest),
+            ("mergeable", want),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_commit_pushed_while_checks_run_is_listed_and_our_own_is_not() {
     let (s, pr) = opened("oth-list");

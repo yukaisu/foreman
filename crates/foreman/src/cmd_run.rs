@@ -11,6 +11,7 @@
 //! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
 //!   錯誤只印這一輪新出現的。同一個錯每秒都會再遇到一次，每秒印會把畫面洗掉。
 //! - 資料檔每天自動備份一份到 `--backups`（`backup_daily.rs`）；沒給照開，頁頂亮提醒。
+//! - 工作合進主分支之後，你電腦上那份專案跟著更新（`local_repo/`）；更新不了頁頂亮提醒，工作照做。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
 //!
@@ -41,10 +42,13 @@ use crate::guard::machine::{Machine, of_machine};
 use crate::guard::prints::Built;
 use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
+use crate::load::{self, Load};
+use crate::local_repo::LocalRepos;
 use crate::outbound::OutboundSpec;
-use crate::store::JobId;
+use crate::store::ALERT_LOCAL_REPO;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
+use crate::store::{JobId, Millis};
 use crate::web::{self, pair::Pairing};
 use crate::worker::decoy;
 use crate::worker::editor::config_dir;
@@ -433,7 +437,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         }
         let kind = crate::store::ALERT_CLAUDE_CHECK;
         if let Some(open) = &pinned.alert
-            && let Err(why) = put_alert(&writer.handle(), kind, open.clone())
+            && let Err(why) = put_alert(&writer.handle(), kind, "", open.clone())
         {
             say(&why);
         }
@@ -503,6 +507,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
+    let pressure = pressure_dir();
     let mut engine = Engine::new(
         writer.handle(),
         reader,
@@ -510,7 +515,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         opts.ledger.map_or_else(AppendLog::none, AppendLog::new),
         opts.tables,
     )
-    .with_work(work.clone(), runs.clone());
+    .with_work(work.clone(), runs.clone())
+    .with_crowd(move || load::look(&pressure));
     say(&format!(
         "巡查開始：資料檔 {}，每 {}一輪。按 Ctrl-C 做完這一輪就停；再按一次馬上停。",
         db.display(),
@@ -601,14 +607,20 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     // 開著時看 Claude Code 版本、背景驗、換版、正在用的那份不見時退回（claude_keeper.rs）；假 AI 不看。
     let alerts = writer.handle();
     let mut daily = Daily::new(&db, opts.backups.as_deref());
+    let mut locals = LocalRepos::new(&db);
     let mut guard = || {
         // 放在看版本之前：假 AI 沒有版本可看，備份照做。
         let now = cmd_job::now();
         let mut put = |open: Option<String>| {
-            let write = |open| put_alert(&alerts, crate::store::ALERT_BACKUP, open);
+            let write = |open| put_alert(&alerts, crate::store::ALERT_BACKUP, "", open);
             gate.backup_alert(open, now, write)
         };
         for l in daily.patrol(now, Instant::now(), &mut put) {
+            say(&l);
+        }
+        // 合併後更新你電腦上那份：在另一條執行緒做，這裡只收結果。
+        let mut tell = |project: &str, open| put_alert(&alerts, ALERT_LOCAL_REPO, project, open);
+        for l in locals.patrol(now, Instant::now(), &mut tell) {
             say(&l);
         }
         let keeper = keeper.as_mut()?;
@@ -617,7 +629,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             say(l);
         }
         if let Some(open) = turn.alert
-            && let Err(why) = put_alert(&alerts, crate::store::ALERT_CLAUDE_CHECK, open)
+            && let Err(why) = put_alert(&alerts, crate::store::ALERT_CLAUDE_CHECK, "", open)
         {
             say(&why);
         }
@@ -630,7 +642,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Duration::from_millis(opts.every),
         &stop,
         &mut guard,
+        &gate,
     );
+    // 正在換你那份的檔就等它做完：這支一結束，系統會強制砍剩下的。
+    locals.finish();
     // 背景驗在巡查之後、丟掉巡查之前收：它起的驗的工人要收掉，不留著用額度。
     if let Some(k) = keeper {
         k.finish(&mut |l| say(l));
@@ -929,14 +944,15 @@ fn pin(
     }))
 }
 
-/// `kind` 那則頁頂提醒（同時只有一則的那幾種）寫進資料檔：`Some(原文)` 開、`None` 收。
+/// `kind` 那則頁頂提醒（`subject` 講哪一個，不分的給空字串；同一個同時只有一則）寫進資料檔：`Some(原文)` 開、`None` 收。
 /// 寫不進去回要印的那行，照常巡（只影響網頁看不看得到）。
 fn put_alert(
     h: &crate::store::writer::Handle,
     kind: &str,
+    subject: &str,
     open: Option<String>,
 ) -> Result<(), String> {
-    let (kind, subject) = (kind.to_string(), String::new());
+    let (kind, subject) = (kind.to_string(), subject.to_string());
     let w = match open {
         Some(raw) => crate::store::AlertWrite::Set { kind, subject, raw },
         None => crate::store::AlertWrite::Clear { kind, subject },
@@ -962,6 +978,11 @@ pub(crate) fn pin_wait() -> Duration {
         .ok()
         .and_then(|v| v.parse().ok())
         .map_or(PIN_WAIT, Duration::from_millis)
+}
+
+/// 看電腦擠不擠的資料夾；測試用 `FOREMAN_TEST_PRESSURE` 換成假的。
+fn pressure_dir() -> PathBuf {
+    std::env::var_os("FOREMAN_TEST_PRESSURE").map_or_else(|| load::DIR.into(), PathBuf::from)
 }
 
 /// 拿驗 Claude Code 的鎖：被別人拿著就每 `PIN_RETRY` 再試，最多等 `wait`，等的時候印一次。
@@ -1246,14 +1267,19 @@ pub(crate) fn listen(stop: &Arc<AtomicBool>) -> std::io::Result<()> {
 }
 
 /// 一直巡到 `stop` 變真；回結束碼。對 `Hand` 泛型：接上工人時換掉 `main` 傳的那一個就好。
+/// `gate`：每走完一輪記時間、報同一件事是不是一直做不成，首頁靠它寫「控制程式卡住了」。
 /// `guard` 每一輪開頭叫一次，回結束碼就印總結停下（正在用的 Claude Code 那一份不見了這類，巡下去也起不了工人）。
 pub fn patrol<S: Store, H: Hand, O: Outside>(
     engine: &mut Engine<S, H, O>,
     every: Duration,
     stop: &AtomicBool,
     guard: &mut dyn FnMut() -> Option<u8>,
+    gate: &Gate,
 ) -> u8 {
     let (mut seen, mut total) = (Seen::default(), Total::new());
+    let mut troubles = Troubles::default();
+    // 進迴圈前先記一次：剛開、第一輪就卡住也算得出停了多久。
+    gate.round_done(cmd_job::now());
     while !stop.load(Ordering::SeqCst) {
         if let Some(code) = guard() {
             say(&total.summary());
@@ -1269,6 +1295,9 @@ pub fn patrol<S: Store, H: Hand, O: Outside>(
             }
         };
         let took = began.elapsed();
+        let now = cmd_job::now();
+        gate.round_done(now);
+        gate.set_trouble(troubles.next(now, &report));
         total.add(&report, took);
         if let Some(l) = line(total.rounds, &report, &mut seen) {
             say(&l);
@@ -1301,6 +1330,48 @@ fn spell_every(ms: u64) -> String {
         format!("{} 秒", ms / 1_000)
     } else {
         format!("{ms} 毫秒")
+    }
+}
+
+/// 同一個錯從第一次到最近一次滿這麼久，才算「一直做不成」、寫在首頁。跟判停住同一個數。
+pub const TROUBLE_AFTER: Millis = gate::STALL_AFTER;
+
+/// 每一句錯第一次與最近一次出現的時間：看有沒有同一件事一直做不成。
+#[derive(Debug, Default)]
+pub struct Troubles(BTreeMap<String, Trouble>);
+
+#[derive(Debug)]
+struct Trouble {
+    first: Millis,
+    last: Millis,
+    /// 處理要做的事那段的錯。
+    claim: bool,
+}
+
+impl Troubles {
+    /// 收下這一輪的錯，回現在一直做不成的那一句（最久的）與它第一次出現的時間；沒有是 `None`。
+    ///
+    /// 這一輪沒再出現就算好了。例外：處理要做的事那段的錯，而這一輪有待辦留到下一輪，它可能只是沒輪到，
+    /// 先留著，`TROUBLE_AFTER` 內都沒再出現才算好了。看的是「最近一次減第一次」、不是「現在減第一次」：
+    /// 不然偶爾錯一兩次的會被寫成一直（tests/cli_run.rs 守）。
+    pub fn next(&mut self, now: Millis, r: &Report) -> Option<(String, Millis)> {
+        for e in &r.errors {
+            let t = self.0.entry(e.clone()).or_insert(Trouble {
+                first: now,
+                last: now,
+                claim: false,
+            });
+            t.last = now;
+            t.claim = r.claim_errors.contains(e);
+        }
+        self.0.retain(|_, t| {
+            t.last == now || (t.claim && r.deferred > 0 && now - t.last < TROUBLE_AFTER)
+        });
+        // 只交最久的那一句，不提還有別的：句子一變，收起過的提醒會再攤開。
+        (self.0.iter())
+            .filter(|(_, t)| t.last.saturating_sub(t.first) >= TROUBLE_AFTER)
+            .min_by_key(|(_, t)| t.first)
+            .map(|(what, t)| (what.clone(), t.first))
     }
 }
 
@@ -1367,20 +1438,32 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
         }
         out = Some(text);
     }
+    // 自己一行、不寫第幾輪：跟這一輪做了什麼無關。之後靠這幾行看多常擠、門檻對不對。
+    let crowd = r.crowd.as_ref().map(|load| match load {
+        Load::Crowded(what) => format!("電腦擠（{what}），在跑的工作時限先停著不算"),
+        Load::Free => "電腦不擠了，時限照常算".to_string(),
+        Load::Unknown(why) => format!("量不到電腦擠不擠（{why}），時限照原本的算"),
+    });
+    if let Some(crowd) = crowd {
+        out = Some(out.map_or(crowd.clone(), |text| format!("{crowd}\n{text}")));
+    }
     seen.errors = r.errors.iter().cloned().collect();
     seen.unreadable = unreadable;
     out
 }
 
-/// 第 `round` 輪花了 `took`：到 `SLOW`（1 秒）以上回「慢：」那一行，說時間花在系統指令、寫資料檔各多少，
-/// 還有幾件要做的事留到下一輪；沒那麼久回 `None`。
+/// 第 `round` 輪花了 `took`：到 `SLOW`（1 秒）以上回「慢：」那一行，說時間花在哪一段（處理待辦、收工人結果、其他）、
+/// 其中系統指令、寫資料檔各多少，還有幾件要做的事留到下一輪；沒那麼久回 `None`。
 pub fn slow_line(round: u64, took: Duration, r: &Report) -> Option<String> {
     if took < SLOW {
         return None;
     }
+    let took = took.as_millis();
+    let other = took.saturating_sub(u128::from(r.claims_ms) + u128::from(r.hand_ms));
     Some(format!(
-        "慢：第 {round} 輪花了 {} 毫秒：{}、留到下一輪的待辦 {} 件",
-        took.as_millis(),
+        "慢：第 {round} 輪花了 {took} 毫秒：處理待辦 {} 毫秒、收工人結果 {} 毫秒、其他 {other} 毫秒；{}、留到下一輪的待辦 {} 件",
+        r.claims_ms,
+        r.hand_ms,
         spent_words(r),
         r.deferred
     ))

@@ -9,7 +9,7 @@
 //! 兩支：
 //! 1. `old_jobs_reach_their_steps`（不叫 AI，每次都跑）：暫存資料檔發布改版用的表、兩張表第 1 版、子工作那張一格關卡的小表
 //!    （`fixtures/upgrade-code-change/child-gate.toml`），控制程式停著時由測試直接把三件推到位置：AI 格與程式格都交「過」，
-//!    交的資料照正式表要的給齊（寫計畫交完成條件、取回改動交 `changed_lines`）。斷言三件各停在預期那格。
+//!    交的資料照正式表要的給齊（寫計畫交完成條件、取回改動交 `changed_lines` 與 `guarded`、審程式交逐條結果）。斷言三件各停在預期那格。
 //!    正式表改了格子或交件要求，這支會紅，提醒跟著改。
 //! 2. `real_claude_judges_code_change_upgrade`（`#[ignore]`，本機跑）：接上一支的位置，兩張表各發布第 2 版、各開一件改版工作，
 //!    起 `foreman run --ai claude`，等兩件改版工作都停在「先看 AI 怎麼判」，讀三件的判斷。硬性條件只有：每件剛好一筆、
@@ -34,7 +34,7 @@ use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Actor, By, JobId, Move, NewJob, Opening, Publish, Read, Shelf, UpgradeOpening, Words,
 };
-use foreman_core::criteria::Report;
+use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{ChildSpec, Event, Status};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
@@ -129,7 +129,7 @@ fn where_is(db: &Path, job: JobId) -> (String, i64) {
     (step, version)
 }
 
-/// 每格交「過」時帶的東西：寫計畫交完成條件、取回改動交改了幾行、拆子工作交清單。
+/// 每格交「過」時帶的東西：寫計畫交完成條件、取回改動交改了幾行與改到哪個檢查設定、審程式交逐條結果、拆子工作交清單。
 fn passed(step: &str, run: u64) -> Event {
     let mut facts = BTreeMap::new();
     let mut report = Report::default();
@@ -141,9 +141,20 @@ fn passed(step: &str, run: u64) -> Event {
                 "按了新書在上面".to_string(),
             ]);
         }
-        // 50 行以內：審程式那格照表跳過（A 停在核准合併時審程式在身後、沒跑過）。
         "collect" => {
             facts.insert("changed_lines".to_string(), Value::Int(10));
+            facts.insert("guarded".to_string(), Value::Str(String::new()));
+        }
+        // 幾行都審：A 停在核准合併時審程式在身後、跑過了。
+        "code-review" => {
+            let met = Check {
+                verdict: Verdict::Met,
+                evidence: "看過".to_string(),
+            };
+            report.judged = Some(Judged {
+                version: 1,
+                checks: vec![met; 2],
+            });
         }
         "breakdown" => {
             children = Some(vec![ChildSpec {

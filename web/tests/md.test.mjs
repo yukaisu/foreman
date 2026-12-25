@@ -1,8 +1,8 @@
-// 長文排版的解析（md.js 的 parseMd）：只認標題、條列、編號、表格、程式碼五種，其他照原字當段落。
+// 長文排版的解析（md.js 的 parseMd）：只認標題、條列、編號、表格、程式碼五種，其他照原字當段落；行內（pieces）只認反引號與粗體。
 // 守不到：畫出來的元素（node 測試沒有 DOM；真瀏覽器檢查 web-check 查面板裡 0 個連結、圖片、程式元素與表格寬）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cells, parseMd } from '../js/md.js';
+import { cells, parseMd, pieces } from '../js/md.js';
 
 test('五種區塊各認得一例', () => {
   const got = parseMd('# 大標\n### 小標 ###\n- 一\n* 二\n1. 甲\n2) 乙\n\n| a | b |\n|---|:-:|\n| 1 | 2 |\n```\nx = 1\n```\n普通一行\n接著一行');
@@ -68,4 +68,35 @@ test('奇怪的大輸入不卡住、不當掉：標題中間兩萬個空白、�
 
 test('縮排的程式碼框（巢狀清單底下）照樣認得', () => {
   assert.deepEqual(parseMd('- a\n    ```\n    x\n    ```'), [{ t: 'ul', items: ['a'] }, { t: 'code', text: '    x' }]);
+});
+
+// 行內：每一例把結果的字接回去，除了粗體的星號與成對的反引號，一個字都不能少。
+const code = (text) => ({ t: 'code', text });
+const bold = (...parts) => ({ t: 'b', parts });
+const back = (ps) => ps.map((p) => (typeof p === 'string' ? p : p.t === 'code' ? `\`${p.text}\`` : `**${back(p.parts)}**`)).join('');
+test('行內認粗體與反引號，其他星號照原字，字不丟', () => {
+  const cases = [
+    ['**你要的**：加一個搜尋框', [bold('你要的'), '：加一個搜尋框']],
+    ['前 **甲** 中 **乙** 後', ['前 ', bold('甲'), ' 中 ', bold('乙'), ' 後']],
+    ['**只改 `web/**`**，別的不動', [bold('只改 ', code('web/**')), '，別的不動']],
+    ['反引號裡的 `**星號**` 照原字', ['反引號裡的 ', code('**星號**'), ' 照原字']],
+    ['沒配對的 **照原字', ['沒配對的 **照原字']],
+    ['**開頭沒關', ['**開頭沒關']],
+    ['** 前後有空白 **', ['** 前後有空白 **']],
+    ['不動 crates/**、也不動 `web/**`', ['不動 crates/**、也不動 ', code('web/**')]],
+    ['3 * 4 * 5', ['3 * 4 * 5']],
+    ['沒配對的 ` 反引號', ['沒配對的 ` 反引號']],
+    ['****', ['****']],
+    ['', []],
+  ];
+  for (const [text, want] of cases) {
+    assert.deepEqual(pieces(text), want, text);
+    assert.equal(back(pieces(text)), text, `「${text}」少了字`);
+  }
+});
+
+test('行內碰到很長的星號、反引號不卡住、不當掉', () => {
+  const t0 = performance.now();
+  for (const text of ['*'.repeat(20000), `**${'a'.repeat(20000)}`, '**a'.repeat(7000), '** '.repeat(7000), '`'.repeat(20000)]) assert.equal(back(pieces(text)), text);
+  assert.ok(performance.now() - t0 < 3000, '超過 3 秒');
 });

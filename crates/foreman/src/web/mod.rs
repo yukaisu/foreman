@@ -7,6 +7,7 @@
 //! | `GET api/home` | 整包首頁資料（`source.rs` 接到 `data/`），蓋上這裡才知道的六欄 | 不用；帶了會寫「配過了」 |
 //! | `GET api/events` | 有變動就說一聲（`events.rs`） | 不用 |
 //! | `GET api/panel`、`GET api/file` | 一件工作的面板、產出的檔 | 不用 |
+//! | `GET healthz` | 控制程式好不好，一句純文字，給這台電腦上的小檢查用（`healthz`） | 不用 |
 //! | `POST api/pair` | 拿配對碼換鑰匙（`pair.rs`） | 用碼換 |
 //! | `POST api/press` | 按鈕送出。這裡只有門，過得了交給 `press/`（按鈕處理表、防連按、回應） | 要 |
 //!
@@ -224,12 +225,28 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/events", get(watch))
         .route("/api/panel", get(panel))
         .route("/api/file", get(file))
+        .route("/healthz", get(healthz))
         .route("/api/pair", post(redeem))
         .route("/api/press", post(press))
         .fallback(page)
         // 最外層：上面每一種回應（含找不到、方法不對）都會經過。
         .layer(middleware::from_fn_with_state(Arc::clone(&app), guard))
         .with_state(app)
+}
+
+/// 好的回 200 `ok`；巡查停住回 503 `stalled <停了幾秒>`；同一件事一直做不成回 503 `trouble`。兩個都有時寫停住。
+/// 不開資料檔、不寫是哪件工作。
+async fn healthz(State(app): State<Arc<App>>) -> Response {
+    let now = (app.clock)();
+    let gate = app.source.gate();
+    if let Some(since) = gate.as_ref().and_then(|g| g.stalled_since(now)) {
+        let text = format!("stalled {}", (now - since) / 1_000);
+        return (StatusCode::SERVICE_UNAVAILABLE, text).into_response();
+    }
+    if gate.is_some_and(|g| g.trouble().is_some()) {
+        return (StatusCode::SERVICE_UNAVAILABLE, "trouble").into_response();
+    }
+    "ok".into_response()
 }
 
 fn security_headers() -> Result<Vec<(HeaderName, HeaderValue)>, String> {

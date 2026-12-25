@@ -235,6 +235,8 @@ fn press(
     let check = checked(row, &seen, &all["check"]).ok_or_else(|| reply::stale(Some(current)))?;
     let actor = Actor::Web { seen: version };
     let input = &all["input"];
+    // 卡上列的最後一句是哪一句。沒帶、不是整數就當沒帶：會合進去的那一下由寫入那筆擋（`store/apply.rs` 的 `words_left`）。
+    let words_seen = all["check"]["said"].as_i64();
     let ver = |a: crate::store::Applied| a.version;
     let kept = |d: HeldDone| match d {
         HeldDone::Kept { version } => version,
@@ -243,7 +245,10 @@ fn press(
     };
     let written: Result<i64, StoreError> = match go {
         Go::Approve { run } => h
-            .apply(act(job, Event::Approve { run }, actor, check))
+            .apply(Act {
+                words_seen,
+                ..act(job, Event::Approve { run }, actor, check)
+            })
             .map(ver),
         Go::Reject { run, field } => {
             let note = words(input, field, "先寫一句再送")?;
@@ -254,7 +259,13 @@ fn press(
             h.apply(act(job, event, actor, check)).map(ver)
         }
         Go::Retry { run } => h
-            .apply(act(job, Event::Retry { run }, actor, check))
+            .apply(Act {
+                words_seen,
+                ..act(job, Event::Retry { run }, actor, check)
+            })
+            .map(ver),
+        Go::Skip { run } => h
+            .apply(act(job, Event::SkipAfterMerge { run }, actor, check))
             .map(ver),
         Go::SendBack { run } => {
             let note = words(input, "text", "先寫一句要 AI 修什麼再送")?;
@@ -529,7 +540,8 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
         }
     };
     Some(match row.check {
-        CheckOf::None => None,
+        // `said` 不在這裡比：帶進 `Act.words_seen`，由寫入那筆收掉那幾句、再查還有沒有剩。
+        CheckOf::None | CheckOf::Words => None,
         CheckOf::Direction => Some(Check::Texts(vec![text("direction")?])),
         CheckOf::Plan => Some(Check::Texts(vec![text("plan")?, text("review")?])),
         CheckOf::Mockup => match sent.get("mockup")? {

@@ -178,6 +178,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::ReportRefused { .. } => "ReportRefused",
         StoreError::MergeOnWeb { .. } => "MergeOnWeb",
         StoreError::StartOnWeb { .. } => "StartOnWeb",
+        StoreError::WordsWaiting { .. } => "WordsWaiting",
         StoreError::LeftoversOpen { .. } => "LeftoversOpen",
         StoreError::NoSuchLeftover(_) => "NoSuchLeftover",
         StoreError::NoSuchBlock(_) => "NoSuchBlock",
@@ -270,13 +271,14 @@ fn store_section_names_every_store_error() {
         },
         StoreError::MergeOnWeb { job: 1, pr: 1 },
         StoreError::StartOnWeb { job: 1 },
+        StoreError::WordsWaiting { job: 1, count: 1 },
         StoreError::ProjectNotReady {
             project: "p".to_string(),
             why: "w".to_string(),
         },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 36, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 37, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()
@@ -542,7 +544,13 @@ fn fixture_fields_match_doc_tables() {
         .lines()
         .find(|l| l.starts_with("**可以整欄不給的**"))
         .expect("說明找不到「可以整欄不給的」那段");
-    let optional = ticked(optional_line.split('。').next().unwrap());
+    let mut optional = ticked(optional_line.split('。').next().unwrap());
+    // 平常不給、出事才給的（控制程式卡住）：同樣少了不算。
+    let rare = doc
+        .lines()
+        .find(|l| l.starts_with("**平常整欄不給的**"))
+        .expect("說明找不到「平常整欄不給的」那段");
+    optional.extend(ticked(rare.split('。').next().unwrap()));
     let mut wrong = Vec::new();
     for name in SCENARIOS {
         let f = fixture(name);
@@ -649,20 +657,23 @@ fn shared_codes_match_the_program() {
     assert_eq!(after(know, "你現在懂多少："), KNOW);
     assert_eq!(after(know, "要懂到多深："), DEPTH);
     assert_eq!(after("| `usage` |", "是哪一段："), SPANS);
-    assert_eq!(after("| `health` |", "七種事產生："), ALERT_KINDS);
+    assert_eq!(after("| `health` |", "八種事產生："), ALERT_KINDS);
     let verdicts = after("| `criteria` |", "`verdict` 是");
     assert_eq!(verdicts.len(), 3, "{verdicts:?}");
     for v in &verdicts {
         let known = foreman_core::criteria::Verdict::parse(v).is_some();
         assert!(known, "逐條結果的判定 {v} 程式不認得");
     }
-    // 給人看的短句每一句都有地方放：首頁那包的工作、`you`，或面板的摘要。刪掉的測試寫進 PR，不在網頁。
+    // 給人看的短句每一句都有地方放：首頁那包的工作、`you`，或面板的摘要。刪掉的測試寫進 PR，不在網頁；
+    // 「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`），面板不另放。
     let mut places = field_names(&doc, "### 欄位", "| 欄位 |");
     places.extend(field_names(&doc, "### `you`", "| 欄位 |"));
     places.extend(field_names(&doc, "### 面板的摘要", "| 欄位 |"));
     let homeless: Vec<&&str> = LINE_NAMES
         .iter()
-        .filter(|n| **n != "deleted_tests" && !places.contains(**n))
+        .filter(|n| {
+            !["deleted_tests", "look_first", "mockup_first"].contains(n) && !places.contains(**n)
+        })
         .collect();
     assert!(
         homeless.is_empty(),
