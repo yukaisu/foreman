@@ -12,8 +12,10 @@ mod workspace_common;
 
 use foreman::local_repo::update::{Door, Miss, Why, once};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use workspace_common::{Site, fingerprint, sh_git, site, write_exec};
 
 fn note(s: &Site) -> PathBuf {
@@ -94,6 +96,8 @@ fn a_clean_copy_is_updated() {
         write_exec(&s.user.join(".git/hooks").join(hook), &text);
     }
     for (key, value) in [
+        // 使用者的全域設定可能指到別處，專案的 hook 本來就不跑，那樣驗不到。
+        ("core.hooksPath", ".git/hooks"),
         ("branch.main.mergeoptions", "--squash"),
         ("merge.ff", "false"),
         ("merge.autostash", "true"),
@@ -161,7 +165,11 @@ fn anything_of_yours_is_left_alone() {
         ),
         (
             "branch",
-            |s| drop(sh_git(&s.user, &["checkout", "-q", "-b", "wip"])),
+            |s| {
+                // 又在別的分支、又有改動：先講分支，叫你提交到那條沒有用。
+                sh_git(&s.user, &["checkout", "-q", "-b", "wip"]);
+                write(s, "README.md", "我改的\n");
+            },
             Why::OffBranch,
             "",
         ),
@@ -207,7 +215,11 @@ fn anything_of_yours_is_left_alone() {
         ),
         (
             "merging",
-            |s| write(s, ".git/MERGE_HEAD", ""),
+            |s| {
+                // 合併做到一半本來就有改動，不是叫你提交。
+                write(s, "README.md", "合到一半\n");
+                write(s, ".git/MERGE_HEAD", "");
+            },
             Why::GitBusy,
             "MERGE_HEAD",
         ),
@@ -344,6 +356,42 @@ fn only_python_running_your_files_holds_it() {
     assert_eq!(mine(&s), before);
 }
 
+/// 掃 `/proc` 的時候你切了分支、或別的 git 開始做事：掃完再查一次，不動。
+/// 假 `/proc` 裡放一條管子：讀到它時停住，等這裡做完那件事才放行。
+#[test]
+fn what_you_do_during_the_scan_is_seen() {
+    type Case = (&'static str, fn(&Site), Why);
+    let cases: [Case; 2] = [
+        (
+            "branch",
+            |s| drop(sh_git(&s.user, &["checkout", "-q", "-b", "wip"])),
+            Why::OffBranch,
+        ),
+        ("merge", |s| write(s, ".git/MERGE_HEAD", ""), Why::GitBusy),
+    ];
+    for (name, set, why) in cases {
+        let s = site(&format!("scan-{name}"));
+        merged(&s);
+        let dir = proc(&s).join("9");
+        std::fs::create_dir(&dir).unwrap();
+        let pipe = dir.join("comm");
+        let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        std::thread::scope(|t| {
+            let looking = t.spawn(|| look(&s));
+            // 開得起來就代表那邊正在讀。
+            let mut out = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+            set(&s);
+            let before = mine(&s);
+            out.write_all(b"vim\n").unwrap();
+            drop(out);
+            let (got, said) = looking.join().unwrap().expect_err(name);
+            assert_eq!(got, why, "{name}：{said}");
+            assert_eq!(mine(&s), before, "{name} 動到了");
+        });
+    }
+}
+
 /// 換到一半被砍（檔案換了一些、鎖檔還在）：寫的是上次做到一半，不叫你提交；鎖檔刪了也還是。收好之後自己更新。
 #[test]
 fn a_half_done_update_is_not_called_your_change() {
@@ -381,6 +429,13 @@ fn a_note_that_no_longer_fits_is_dropped() {
     write(&s, "README.md", "我改的\n");
     assert_eq!(look(&s).unwrap_err().0, Why::Dirty);
     sh_git(&s.user, &["checkout", "-q", "README.md"]);
+    // git 還沒動到檔就退出的（會蓋掉你的檔）：之後你改的檔照樣算你的，不是我們做到一半。
+    write(&s, "new.txt", "我的\n");
+    assert_eq!(look(&s).unwrap_err().0, Why::Covers(vec!["new.txt".into()]));
+    write(&s, "README.md", "我改的\n");
+    assert_eq!(look(&s).unwrap_err().0, Why::Dirty);
+    sh_git(&s.user, &["checkout", "-q", "README.md"]);
+    std::fs::remove_file(s.user.join("new.txt")).unwrap();
     // 那次還沒動到檔就停了。
     std::fs::write(note(&s), step(&from)).unwrap();
     assert_eq!(look(&s), Ok((tip.clone(), true)));
