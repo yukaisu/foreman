@@ -522,6 +522,7 @@ const ON_FAILURE: &str = "OnFailure=";
 /// 一次次的重起不叫 `OnFailure`（見檔頭）。
 const DIRECT: &str = "RestartMode=direct";
 /// 送「foreman 停了」最多跑多久（秒）：`cmd_notify.rs` 的三次與中間的等待（約 145 秒），加上系統不回話時每次多等的。
+/// 改那三次的間隔時一起看。
 const DOWN_LIMIT_SEC: u32 = 300;
 
 /// 送「foreman 停了」那份的檔名。用點不用 `-`：`--name` 不收點，不會跟別的服務撞名。

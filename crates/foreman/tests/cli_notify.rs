@@ -29,7 +29,7 @@ use foreman::store::{Actor, JobId, Millis};
 use foreman::worker::gate::{Gate, STALL_AFTER};
 use foreman_core::decide::Event;
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::Ordering;
@@ -322,8 +322,28 @@ fn the_webhook_never_shows_up_anywhere() {
     assert!(health.contains("收訊網址用不了"), "{health}");
 
     s.chat.code.store(200, Ordering::SeqCst);
-    s.paste(&s.chat.url("C", TOKEN));
+    let good = s.chat.url("C", TOKEN);
+    s.paste(&good);
     s.wait_alert("換好網址收掉提醒", |a| a.is_none());
+    // 弄壞又改回同一個：沒有新的事要送，提醒照樣收掉。別人讀得到的檔也收緊。
+    s.chat.wait(3, "換網址後的「接好了」");
+    let state = || std::fs::read_to_string(s.beside("-notify.json")).unwrap_or_default();
+    until("記下說過", || state().contains("\"hello\":false"), state);
+    s.paste(&format!("{good} x"));
+    s.wait_alert("弄壞的提醒", |a| {
+        a.is_some_and(|a| a.contains("用不了"))
+    });
+    let file = s.beside("-chat-webhook");
+    // 有的編輯器存檔是寫一個新檔再換上去，權限是新檔的。
+    let fresh = s.dir.join("fresh");
+    let mut open = std::fs::OpenOptions::new();
+    let made = open.write(true).create_new(true).mode(0o644).open(&fresh);
+    std::io::Write::write_all(&mut made.unwrap(), good.as_bytes()).unwrap();
+    std::fs::rename(&fresh, &file).unwrap();
+    s.wait_alert("改回來收掉提醒", |a| a.is_none());
+    assert_eq!(s.chat.got().len(), 3, "{:#?}", s.chat.got());
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
     assert_eq!(s.leaks(TOKEN), Vec::<String>::new(), "這幾處看得到收訊網址");
     // 記參數的那支真的有被叫到，上面那句才算數。
     let args = std::fs::read_to_string(s.dir.join("curl-args")).unwrap();

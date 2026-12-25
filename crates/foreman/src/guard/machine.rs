@@ -45,7 +45,12 @@ pub fn of_machine(m: &Machine) -> Vec<Place> {
     });
     // 上面那筆只擋寫；收訊網址等於密碼，連讀都不准。
     let webhook = crate::notify::chat::webhook_path(&absolute(&m.db));
-    all.add(Place::secret(webhook, places::CHAT_WEBHOOK));
+    // 編輯器在旁邊留的備份（`…~`、`.….swp`）裡也是它，所以看名字開頭、連前面多一個點的也算。
+    let mut hidden = std::ffi::OsString::from(".");
+    hidden.push(webhook.file_name().unwrap_or_default());
+    for path in [webhook.with_file_name(hidden), webhook] {
+        all.add(places::chat_webhook(path));
+    }
     // 控制程式那份程式碼（`workspace::Places::repos`）上面那筆已經包進去；另列一筆是給帶變數的路徑對名字用：
     // `$X-repos/j1` 對得上這個全名，對不上「以 `foreman.db` 開頭」。
     let mut repos = absolute(&m.db).into_os_string();

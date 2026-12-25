@@ -177,6 +177,61 @@ fn a_failed_message_is_tried_four_times_then_waits_for_news() {
     );
 }
 
+/// 每 5 秒問一次、都沒送到，回第幾分鐘送的。
+fn all_failed(n: &mut Notifier, from: Millis, minutes: i64, waits: &[Wait]) -> Vec<Millis> {
+    let mut tried = Vec::new();
+    for tick in 0..(minutes * 12) {
+        let now = from + tick * 5_000;
+        if n.next(now, ROOM, Some(waits.to_vec()), None).is_some() {
+            n.done(now, &failed());
+            tried.push((now - from) / MIN);
+        }
+    }
+    tried
+}
+
+#[test]
+fn a_stop_that_was_not_delivered_is_tried_again_like_the_rest() {
+    let crashed = || reopen(&ready(), T0);
+    assert_eq!(all_failed(&mut crashed(), T0, 300, &[]), [1, 2, 7, 37]);
+    // 放棄之後有新的一件：停過的一起說，不等滿一小時。
+    let mut n = crashed();
+    all_failed(&mut n, T0, 40, &[]);
+    let t = T0 + 45 * MIN;
+    let one = vec![wait(1, t - MIN)];
+    let text = n.next(t, ROOM, Some(one), None).unwrap();
+    assert!(
+        text.starts_with("foreman 停過，") && text.contains("#1 "),
+        "{text}"
+    );
+    // 記不進檔、沒送：寫得進去就馬上接著送。
+    let mut n = crashed();
+    n.next(T0 + MIN, ROOM, Some(Vec::new()), None).unwrap();
+    n.cancel();
+    let next = n.next(T0 + MIN + 5_000, ROOM, Some(Vec::new()), None);
+    assert!(next.is_some_and(|t| t.starts_with("foreman 停過，")));
+}
+
+#[test]
+fn another_matter_gets_its_own_four_tries_and_an_answer_is_not_one() {
+    let mut n = ready();
+    assert_eq!(all_failed(&mut n, T0 + MIN, 3, &[wait(1, T0)]), [0, 1]);
+    // 那件處理掉了；隔天另一件從頭算。
+    let t = T0 + 1_000 * MIN;
+    assert_eq!(all_failed(&mut n, t - MIN, 1, &[]), Vec::<Millis>::new());
+    let day = all_failed(&mut n, t, 300, &[wait(2, t - MIN)]);
+    assert_eq!(day, [0, 1, 6, 36]);
+
+    let mut n = ready();
+    let ask = |ids: &[i64]| Wait {
+        questions: ids.iter().copied().collect(),
+        ..wait(5, T0)
+    };
+    assert_eq!(all_failed(&mut n, T0 + MIN, 300, &[ask(&[7, 8])]).len(), 4);
+    let left = all_failed(&mut n, T0 + 400 * MIN, 300, &[ask(&[8])]);
+    assert_eq!(left, Vec::<Millis>::new(), "答掉一題又送");
+}
+
 #[test]
 fn a_refused_message_waits_for_another_webhook() {
     let mut n = ready();
@@ -263,6 +318,9 @@ fn your_own_restart_is_silent_but_a_crash_right_after_counts() {
     };
     let mut n = restart(5 * MIN);
     assert_eq!(told(&mut n, T0 + 5 * MIN, 30, &[]), Vec::<String>::new());
+    // 中間時鐘被校正往回也一樣。
+    let mut n = restart(-5_000);
+    assert_eq!(told(&mut n, T0, 30, &[]), Vec::<String>::new());
     let mut n = restart(11 * MIN);
     let late = told(&mut n, T0 + 11 * MIN, 30, &[]);
     assert_eq!(late.len(), 1, "超過 10 分鐘才回來要說：{late:?}");
@@ -393,6 +451,9 @@ fn only_one_line_of_a_known_address_is_taken() {
         ("https://example.com/v1/spaces/A", "bad"),
         ("http://chat.googleapis.com/v1/spaces/A", "bad"),
         (&"a".repeat(5_000), "bad"),
+        ("http://127.0.0.1:81/x", "on"),
+        // `@` 前面是帳號，真的連的是後面那台。
+        ("http://127.0.0.1:1@example.com/x", "bad"),
     ] {
         std::fs::write(&file, text).unwrap();
         let got = match load(&file) {

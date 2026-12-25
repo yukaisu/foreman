@@ -12,7 +12,7 @@ pub(super) const SERVICES: &str = "系統服務的設定";
 pub(super) const GITHUB_LOGIN: &str = "GitHub 登入資料";
 pub(super) const GIT_PASSWORDS: &str = "git 存密碼的檔";
 pub(super) const GIT_SETTINGS: &str = "git 的全域設定";
-pub(super) const CHAT_WEBHOOK: &str = "Google Chat 的收訊網址";
+const CHAT_WEBHOOK: &str = "Google Chat 的收訊網址";
 const LOGIN_FILES: &str = "登入時會自動執行的檔";
 
 /// 每張派工單都帶的那幾處。
@@ -28,12 +28,13 @@ pub fn defaults() -> Vec<Place> {
         (".npmrc", "npm 登入資料"),
         (".git-credentials", GIT_PASSWORDS),
         (".config/git/credentials", GIT_PASSWORDS),
-        // 正式與測試環境兩邊都列：測試環境的 AI 才讀不到正式那份。這套自己的由 `machine.rs` 照資料檔算。
-        (".local/share/foreman/foreman.db-chat-webhook", CHAT_WEBHOOK),
-        (
-            ".local/share/foreman-stage/foreman.db-chat-webhook",
-            CHAT_WEBHOOK,
-        ),
+    ];
+    // 正式與測試環境兩邊都列：測試環境的 AI 才讀不到正式那份。這套自己的由 `machine.rs` 照資料檔算。
+    let webhooks = [
+        ".local/share/foreman/foreman.db-chat-webhook",
+        ".local/share/foreman/.foreman.db-chat-webhook",
+        ".local/share/foreman-stage/foreman.db-chat-webhook",
+        ".local/share/foreman-stage/.foreman.db-chat-webhook",
     ];
     // systemd、environment.d 放一個新檔，控制程式下次起來就會跑別的程式、或帶上別人加的環境變數（2026-12-22 實測）。
     let controls = [
@@ -71,6 +72,7 @@ pub fn defaults() -> Vec<Place> {
     secrets
         .into_iter()
         .map(|(path, why)| Place::secret(path, why))
+        .chain(webhooks.map(chat_webhook))
         .chain(
             controls.into_iter().map(|(path, why, steady)| {
                 Place::write_only(path, why, PlaceKind::Control, steady)
@@ -83,6 +85,14 @@ pub fn defaults() -> Vec<Place> {
         )
         .chain(git.map(|path| Place::write_only(path, GIT_SETTINGS, PlaceKind::Tool, true)))
         .collect()
+}
+
+/// 收訊網址那個檔，與編輯器留在旁邊、名字以它開頭的備份：讀寫都擋。
+pub(super) fn chat_webhook(path: impl Into<PathBuf>) -> Place {
+    Place {
+        prefix: true,
+        ..Place::secret(path, CHAT_WEBHOOK)
+    }
 }
 
 /// 誘餌資料夾（`worker/decoy.rs`）：跟真的登入資料同樣擋、同樣的說法，不告訴 AI 那是誘餌。

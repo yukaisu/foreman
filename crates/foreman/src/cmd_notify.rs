@@ -22,9 +22,9 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// 第一次送之前先等多久：`restart` 的新那支還沒起來時，狀態會短暫是停的。
+/// 第一次送之前先等多久（秒）：`restart` 的新那支還沒起來時，狀態會短暫是停的。實測 3 秒就問得到新的狀態；機器忙時誤報再加。
 const FIRST: u64 = 5;
-/// 沒成之後各等幾秒再試。連第一次共三次；加起來要在 `<名字>.down.service` 的時限內（`cmd_service.rs` 的 `DOWN_LIMIT_SEC`）。
+/// 沒成之後各等幾秒再試。連第一次共三次：短的斷線等得到，又不拖著系統的單位；加起來要在 `<名字>.down.service` 的時限內（`cmd_service.rs` 的 `DOWN_LIMIT_SEC`）。
 const AGAIN: [u64; 2] = [20, 60];
 
 const TEXT: &str = "foreman 停了，不會自己起來，工作都停在原地。請編輯器裡的 AI 看它為什麼停。";

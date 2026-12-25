@@ -26,9 +26,9 @@ const GOOGLE: &str = "https://chat.googleapis.com/v1/spaces/";
 const LOCAL: &str = "http://127.0.0.1:";
 /// 收訊網址的檔最多讀多大。真的約 200 個字。
 const FILE_MAX: u64 = 4 << 10;
-/// `curl` 自己的時限（秒）。平常一秒內；連不上時不要拖太久。
+/// `curl` 自己的時限（秒）。平常一秒內；連不上時不要拖太久。常看到「等太久沒有回應」、網路其實通時再加。
 const CURL_SEC: &str = "15";
-/// 整支 `curl` 最多等多久：比它自己的時限多一點，它卡住時才由這裡砍。
+/// 整支 `curl` 最多等多久：比它自己的時限多一點，它卡住時才由這裡砍。`CURL_SEC` 改了要跟著改。
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// 收訊網址那個檔：資料檔旁邊的 `<資料檔名>-chat-webhook`。
@@ -54,7 +54,11 @@ impl Webhook {
         if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err("只能有一行網址，中間不能有空白");
         }
-        if ![GOOGLE, LOCAL].iter().any(|head| text.starts_with(head)) {
+        // 本機那種後面一定是埠號：`127.0.0.1:1@別台` 會連到別台。
+        let local = (text.strip_prefix(LOCAL))
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(port, _)| port.parse::<u16>().is_ok());
+        if !local && !text.starts_with(GOOGLE) {
             return Err(
                 "不是 Google Chat 給的收訊網址（要是 https://chat.googleapis.com/v1/spaces/ 開頭）",
             );

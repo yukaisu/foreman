@@ -20,7 +20,7 @@ pub mod chat;
 
 use crate::cmd_table::say;
 use crate::store::read::Reader;
-use crate::store::{Changed, JobId, Millis, Read, StoreError, writer};
+use crate::store::{Changed, JobId, Millis, Read, StoreError, private, writer};
 use crate::web::data::{looking, seen};
 use crate::worker::gate::Gate;
 use crate::{read_file, taipei};
@@ -39,27 +39,27 @@ use std::time::Duration;
 const FORMAT: u32 = 1;
 /// 狀態檔最多讀多大：一件約 40 個字，一萬件也放得下。
 const STATE_MAX: u64 = 1 << 20;
-/// 停過累積滿幾次就送，不等這次活滿 `gather`：每次都活不久時才說得出來。
+/// 停過累積滿幾次就送，不等這次活滿 `gather`：每次都活不久時才說得出來。3：系統一分鐘內起 5 次就放棄，要趕在那之前。
 const STOPS_ENOUGH: u32 = 3;
-/// 一則最多列幾件，其餘寫「還有 N 件」。手機上看得完；常常超過時再改。
+/// 一則最多列幾件，其餘寫「還有 N 件」。手機上看得完；你常看到「還有」時再加。
 const SHOWN: usize = 10;
-/// 停下控制程式時最多等它多久：正在送的那則送不完就不等。
+/// 停下控制程式時最多等它多久：正在送的那則送不完就不等。平常送一則不到 1 秒；停下常把送到一半的砍掉時再加。
 const FINISH: Duration = Duration::from_secs(2);
 
-/// 各種等待（毫秒）。測試用 `FOREMAN_TEST_NOTIFY_SPEED` 整組除以同一個數。
+/// 各種等待（毫秒）。數字是使用者看過計畫定的，通知太吵或太慢時改這裡。測試用 `FOREMAN_TEST_NOTIFY_SPEED` 整組除以同一個數。
 #[derive(Debug, Clone)]
 pub struct Times {
     /// 停下多久才送：一分鐘內就處理掉的不吵。
     pub gather: Millis,
-    /// 任兩則至少隔多久。
+    /// 任兩則至少隔多久。5 分鐘：好幾件接連停下合成一則，太常響會被關靜音。
     pub gap: Millis,
-    /// 沒送到之後各等多久再試；用完就放棄。
+    /// 沒送到之後各等多久再試；用完就放棄。1、5、30 分鐘：短的斷線馬上補上，長的不一直試。
     pub retry: Vec<Millis>,
-    /// 兩則「停過」至少隔多久。
+    /// 兩則「停過」至少隔多久。1 小時：一直當掉時說次數就好。
     pub stop_gap: Millis,
     /// 好好停下之後多久內回來算你自己重開。換新版要編譯，幾分鐘內會回來。
     pub planned: Millis,
-    /// 執行緒多久醒一次。
+    /// 執行緒多久醒一次。5 秒：貼上網址後很快看得到「接好了」，醒來多半只讀一個小檔。
     pub wake: Millis,
     /// 沒有變動時多久重讀一次資料檔、多久記一次「還活著」。
     pub beat: Millis,
@@ -263,6 +263,8 @@ struct Batch {
     names: BTreeSet<String>,
     stops: bool,
     stall: Option<Millis>,
+    /// 這則之前的 `last_sent`、`last_stop_sent`：沒送就放回去。
+    before: (Option<Millis>, Option<Millis>),
 }
 
 /// 要不要送、送什麼。不碰檔案、時鐘。
@@ -285,6 +287,8 @@ pub struct Notifier {
     again: Option<Millis>,
     /// 試完還是沒送到的那幾件事：沒有新的就不再送。
     gave_up: BTreeSet<String>,
+    /// 「停過」那則送了沒送到：重試、有新的事一起送時不受 `stop_gap` 限制。只放記憶體，一直當掉重開時照樣隔開。
+    stops_unsent: bool,
     /// 被拒收：換了網址才再送。
     refused: bool,
     sending: Option<Batch>,
@@ -296,7 +300,8 @@ impl Notifier {
         let mut saved = saved.unwrap_or_default();
         saved.format = FORMAT;
         if let Some(alive) = saved.alive {
-            let back = |at: Millis| (0..=times.planned).contains(&(now - at));
+            // 時鐘被校正往回（`at` 在未來）也算剛停下。
+            let back = |at: Millis| now - at <= times.planned;
             if !saved.stopped.is_some_and(back) {
                 saved.stops.count = saved.stops.count.saturating_add(1);
                 saved.stops.last = Some((saved.stopped.unwrap_or(alive), now));
@@ -316,6 +321,7 @@ impl Notifier {
             tries: 0,
             again: None,
             gave_up: BTreeSet::new(),
+            stops_unsent: false,
             refused: false,
             sending: None,
         }
@@ -356,6 +362,7 @@ impl Notifier {
         self.tries = 0;
         self.again = None;
         self.gave_up.clear();
+        self.stops_unsent = false;
         self.refused = false;
         self.sending = None;
     }
@@ -395,10 +402,13 @@ impl Notifier {
         let since = |w: &Wait| w.since.or_else(|| self.first.get(&w.job).copied());
         let gathered = |w: &&Wait| since(w).is_some_and(|at| now - at >= self.times.gather);
         let stops = self.saved.stops.count > 0
-            && !within(now, self.saved.last_stop_sent, self.times.stop_gap)
+            && (self.stops_unsent || !within(now, self.saved.last_stop_sent, self.times.stop_gap))
             && (now - self.opened >= self.times.gather || self.saved.stops.count >= STOPS_ENOUGH);
         let hello = self.saved.hello;
         if !(hello || stops || stall.is_some() || new.iter().any(gathered)) {
+            // 要說的都處理掉了：之後的事從頭算次數。
+            self.tries = 0;
+            self.again = None;
             return None;
         }
         // 正在重試時照重試的時間；其他時候任兩則至少隔 `gap`。
@@ -411,7 +421,12 @@ impl Notifier {
         }
 
         let mut names: BTreeSet<String> = (new.iter())
-            .map(|w| format!("{} {} {:?}", w.job, w.key, w.questions))
+            .flat_map(|w| {
+                // 題目一題一個名字：答掉其中一題不算新的事。
+                let asked = (w.questions.iter()).map(|q| format!("{} 第 {q} 題", w.job));
+                let whole = (w.questions.is_empty()).then(|| format!("{} {}", w.job, w.key));
+                asked.chain(whole).collect::<Vec<_>>()
+            })
             .collect();
         names.extend(hello.then(|| "hello".to_string()));
         names.extend(stops.then(|| format!("stops {}", self.saved.stops.count)));
@@ -450,6 +465,7 @@ impl Notifier {
             names,
             stops,
             stall,
+            before: (self.saved.last_sent, self.saved.last_stop_sent),
         });
         // 送之前就記下時間（叫的一方先存檔才送）：送到一半被砍、重開之後照樣隔得開。
         self.saved.last_sent = Some(now);
@@ -470,9 +486,11 @@ impl Notifier {
         self.waits = waits;
     }
 
-    /// 那一則沒送就放掉（時間沒存進檔）。
+    /// 那一則沒送就放掉（時間沒存進檔）：時間放回去，寫得進去時馬上接著送。
     pub fn cancel(&mut self) {
-        self.sending = None;
+        if let Some(batch) = self.sending.take() {
+            (self.saved.last_sent, self.saved.last_stop_sent) = batch.before;
+        }
     }
 
     /// 那一則送完的結果。
@@ -501,6 +519,7 @@ impl Notifier {
                     self.fresh();
                     self.gave_up = batch.names;
                 }
+                self.stops_unsent = batch.stops;
             }
         }
     }
@@ -605,6 +624,7 @@ pub fn start(setup: Setup) -> (Option<Running>, String) {
         webhook,
         reader: None,
         read_at: None,
+        changed: false,
         alert: None,
         unwritten: None,
         setup,
@@ -631,9 +651,12 @@ pub fn start(setup: Setup) -> (Option<Running>, String) {
     }
 }
 
+/// 收訊網址用不了那則提醒的開頭：網址改好就收，不等下一則送成功。
+const BAD_WEBHOOK: &str = "Google Chat 的收訊網址用不了";
+
 fn bad_webhook(path: &Path, why: &str) -> String {
     format!(
-        "Google Chat 的收訊網址用不了：{why}。請編輯器裡的 AI 照 README〈停下時送通知到 Google Chat〉看 {}",
+        "{BAD_WEBHOOK}：{why}。請編輯器裡的 AI 照 README〈停下時送通知到 Google Chat〉看 {}",
         path.display()
     )
 }
@@ -654,7 +677,7 @@ fn save(path: &Path, saved: Option<&Saved>) -> Result<(), String> {
     let text = serde_json::to_vec(saved).map_err(|e| e.to_string())?;
     read_file::new_tmp(&tmp)
         .and_then(|mut f| f.write_all(&text))
-        .and_then(|()| crate::store::private::only_mine(&tmp))
+        .and_then(|()| private::only_mine(&tmp))
         .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| format!("{}：{e}", path.display()))
 }
@@ -667,6 +690,8 @@ struct Loop {
     /// 自己開一條讀的連線；讀錯就丟掉、下次重開。
     reader: Option<Reader>,
     read_at: Option<Millis>,
+    /// 上次讀完之後資料檔有沒有變動。
+    changed: bool,
     /// 上次寫進資料檔的頁頂提醒；`None` 是這次開著還沒寫過（上次開著留下的要收）。
     alert: Option<Option<String>>,
     /// 頁頂提醒寫不進去印過的那句。
@@ -692,6 +717,10 @@ impl Loop {
 
     fn round(&mut self) {
         let now = (self.setup.clock)();
+        // 每輪都收：沒貼網址時也不收的話，資料檔每次變動都會堆在記憶體裡。
+        self.changed |= self.setup.changes.try_iter().count() > 0;
+        // 開著時換掉的檔也只留給本人。
+        private::file(&self.webhook);
         let to = match chat::load(&self.webhook) {
             Load::Off => {
                 let had = {
@@ -712,6 +741,11 @@ impl Loop {
             }
             Load::On(to) => to,
         };
+        // 網址能用了：收掉「用不了」那則，與上次開著留下的。「送不到」的等送到了才收。
+        let bad = |a: &Option<String>| a.as_ref().is_some_and(|a| a.starts_with(BAD_WEBHOOK));
+        if self.alert.as_ref().is_none_or(bad) {
+            self.tell(None);
+        }
         self.beat(now);
         // 卡住先判：讀資料檔可能就卡在同一顆硬碟上，所以卡住時不讀。
         let stalled = self.setup.gate.stalled_since(now);
@@ -763,8 +797,7 @@ impl Loop {
 
     /// 有變動、或滿一陣子才重讀；讀不到回 `None`（照上次的）。
     fn waits(&mut self, now: Millis) -> Option<Vec<Wait>> {
-        let changed = self.setup.changes.try_iter().count() > 0;
-        if !changed && within(now, self.read_at, self.setup.times.beat) {
+        if !self.changed && within(now, self.read_at, self.setup.times.beat) {
             return None;
         }
         if self.reader.is_none() {
@@ -774,6 +807,7 @@ impl Loop {
         match got {
             Ok(waits) => {
                 self.read_at = Some(now);
+                self.changed = false;
                 Some(waits)
             }
             Err(_) => {
