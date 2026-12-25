@@ -404,12 +404,12 @@ fn unheard(r: &Rig) -> Vec<String> {
     query(&r.db, sql)
 }
 
-/// 審查的 AI 不收你的話：審過就停在合併、不自己合、寫得出原因；按〔退回去修〕，寫程式的 AI 拿得到那句。
+/// 審查的 AI 看得到你的話、但不算收到：審過就停在合併、不自己合、寫得出原因；按〔退回去修〕，寫程式的 AI 拿得到那句。
 #[test]
 fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
     let (mut r, job, stop) = said_while_handing_in("words-stop", false);
     assert_eq!(stop, Some(("approve-merge".to_string(), Why::Gate)));
-    assert!(!r.asked("code-review", 1).contains(WORDS));
+    assert!(r.asked("code-review", 1).contains(WORDS), "只列給它看");
     assert_eq!(unheard(&r), [WORDS], "審查的 AI 讀走了");
     assert_eq!(r.merged(), 0);
     let why = r.on_web(job)["through"]["stopped"]["why"].clone();
@@ -421,12 +421,14 @@ fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
 }
 
 /// 審查第一次說不過：退回寫程式的 AI 時帶著那句，改完重審過了照樣自己合一次。
+/// 寫程式的 AI 讀到之後，重審的題目就沒有那句：同一句話最多讓審查多退一輪。
 #[test]
 fn your_words_go_with_a_refused_review_and_it_still_merges_by_itself() {
     let (r, _, stop) = said_while_handing_in("words-back", true);
     assert_eq!(stop, None, "要自己合、自己結束");
-    assert!(!r.asked("code-review", 1).contains(WORDS));
+    assert!(r.asked("code-review", 1).contains(WORDS));
     assert!(r.asked("implement", 2).contains(WORDS));
+    assert!(!r.asked("code-review", 2).contains(WORDS), "寫程式的讀到了");
     assert_eq!((r.times("code-review"), r.merged()), (2, 1));
 }
 

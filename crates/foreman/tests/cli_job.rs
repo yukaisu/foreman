@@ -2082,7 +2082,7 @@ fn show_points_to_the_merge_button_instead_of_a_retry_that_would_stop_again() {
     }
 }
 
-/// 重試會直接合進去、你說過的話還沒有 AI 照做：指令重試不收，`job show` 也不叫人跑它。
+/// 重試會直接合進去、你說過的話還沒有 AI 照做：指令重試不收，`job show` 也不叫人跑它；送回去修直接到寫程式那格。
 #[test]
 fn show_points_to_the_web_when_waiting_words_hold_the_merge() {
     let w = web_store::World::full("cli-job-words");
@@ -2114,6 +2114,11 @@ fn show_points_to_the_web_when_waiting_words_hold_the_merge() {
         "{}",
         o.out
     );
+    // 送回去修照收，印的是真的退到的那格（寫程式），不是表上合併那格寫的等檢查。
+    let (n, seen) = (id.to_string(), seen.to_string());
+    let o = p.run(&["job", "retry", &n, "--seen", &seen, "--send-back", "照改"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.contains("退到第 1 格 code，"), "{}", o.out);
 }
 
 /// 沒做完又被暫停的（資料夾還在）：`job retry` 不收，`job show` 不叫人跑它，只叫人先按開始。
