@@ -123,6 +123,18 @@ pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String
         Some(from) if now != pr.head && !is_ancestor(control, &now, &from)? => from,
         _ => now.clone(),
     };
+    // 交的時候已經把 `REF_TAKEN` 改成這次帶進來的，退回之後它不在這一份裡：改記還在的最後一個，不然你把它也拿掉時認不出來。
+    if to != now
+        && let Some(taken) = read_ref(control, REF_TAKEN)?
+        && !is_ancestor(control, &taken, &to)?
+    {
+        for c in pr.others.iter().flatten().rev() {
+            if others::in_ours(control, &c.sha)? && is_ancestor(control, &c.sha, &to)? {
+                set_ref(control, REF_TAKEN, &c.sha)?;
+                break;
+            }
+        }
+    }
     let left = |name| read_ref(control, name).map(|r| r.is_some());
     if to != now || left(REF_MERGING)? || left(REF_PLACING)? {
         let tree = tree_of(control, &to)?;

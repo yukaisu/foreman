@@ -3105,6 +3105,38 @@ fn others_commit_taken_out_is_still_known_after_switching_to_a_table_that_takes_
     assert!(reason.contains("從 PR 拿掉了"), "{reason}");
 }
 
+/// 收過一個，又推來一個跟主分支衝突的，交給 AI 時換檔做不成而停下；你把兩個都拿掉再接著做：退回之後記的是還在的那個，推分支照樣停。
+#[test]
+fn others_commit_taken_out_is_still_known_after_a_half_done_conflict() {
+    let half = "refs/foreman/placing/x";
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job, b, first) = at_the_card(false, "half", move |o| {
+        let s = site_of(o);
+        if o.step_name == "code-review" && o.entry == 2 {
+            s.push_other(&branch_of(&s), "z.txt");
+            other_first(&s.dir);
+            // 讓「正在換檔」那個記號寫不進去，代替換檔做不成。
+            sh_git(&s.places.control(1), &["update-ref", half, "HEAD"]);
+        }
+        one(o)
+    });
+    r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
+    sh_git(&r.site.control(job), &["update-ref", "-d", half]);
+    r.site.reset_remote(&b, &first);
+    r.press(job, "B21", Value::Null);
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "wait-ci");
+    assert!(reason.contains("又被拿掉"), "{reason}");
+    r.press(job, "B77", json!({"text": "不要那段"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "y.txt"), "推回去了：{end:?}");
+    let (step, reason) = broken_at(end);
+    assert_eq!(step, "push", "{reason}");
+    assert!(reason.contains("從 PR 拿掉了"), "{reason}");
+}
+
 /// 收進來、審過，停在合併卡時才拿掉：照拿掉後的那一版走；再〔退回去修〕也不會把那段推回去。
 #[test]
 fn others_commit_taken_out_at_the_merge_card_is_not_pushed_back() {
