@@ -453,6 +453,8 @@ fn plan_prompts_split_the_plan_where_the_program_does() {
     for point in ["\n- **替你決定的**：", "\n- **該盯哪裡**："] {
         assert!(plan.contains(point), "寫計畫那份少了{point}");
     }
+    // 核准計畫那張卡先印短句，全文要另外點開：替他決定的不放進 `how`，第一頁就看不到。
+    assert!(plan.contains("「替你決定的」也放進「怎麼做」（`how`）最前面"));
 }
 
 /// 審計畫的 AI 只讀上半要答的五題，寫計畫的 AI 都先知道：審的多問一題、寫的少講一題，計畫每次都會被退。
@@ -470,6 +472,8 @@ fn the_plan_prompt_covers_every_question_the_review_asks() {
         .map(|(_, q)| q.split('：').next().unwrap())
         .collect();
     assert_eq!(asked.len(), 5, "{asked:?}");
+    // 沒寫這句，審的 AI 看得出太籠統，卻只當小地方放過。
+    assert!(section.contains("有一題答不出來，或要靠下半、程式、猜，才答得出來：算嚴重"));
     let plan = own_prompt("plan.md");
     let told = plan
         .lines()
@@ -507,7 +511,9 @@ fn no_prompt_puts_the_change_log_first_or_hides_a_question() {
         let path = root().join("tables/prompts").join(name);
         assert!(told.contains(&path), "{name} 沒講改了哪幾條寫在哪");
     }
-    assert!(!own_prompt("confirm.md").contains("寫進「拿不準」"));
+    let confirm = own_prompt("confirm.md");
+    assert!(!confirm.contains("寫進「拿不準」"));
+    assert!(confirm.contains("讀錯會整份白做的，先交題目問"));
 }
 
 /// 寫完成條件的兩份提示詞、審計畫那份：都講到「別件先合進主分支還判得出來」、不拿提交編號當起點、不寫總數，
@@ -784,8 +790,11 @@ fn small_fix_prompts_are_complete() {
                 "{p} 缺 {id}"
             );
         }
-        // 使用者按〔開始〕前先看到短句、不一定讀全文：替他決定的要放進卡上看得到的短句。
+        // 使用者按〔開始〕前看到的是全文、看不到短句（`web/js/views.js` 的 `directionRows`）：替他決定的、會先畫示意圖，
+        // 全文與短句都要寫。
         if p.ends_with("brief.md") {
+            assert!(text.contains("全文的「替你決定的」照樣要寫"));
+            assert!(text.contains("全文「要改什麼」的最後與「怎麼做」（`how`）都多一句"));
             assert!(text.contains("「替你決定的」放「怎麼做」（`how`）最前面"));
         }
         // 交圖的格子：圖檔就在 AI 的資料夾裡，叫它 `files` 交空的，每次都會被當成對不上、多問一輪。
