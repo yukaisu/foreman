@@ -55,14 +55,22 @@ function rowActs(rs, ...acts) {
 
 // 框預設在按鈕下面；那一列貼著畫面（或面板）最下緣、下面放不下時改放上面。不用捲的：捲了滑鼠底下會變成〔取消〕。
 // 每次先放回下面再量：總表重畫時還沒捲回原高度，那時量的不算數，不放回來的話開著的框會跳到上面。
-export function fitBoxes() {
+// up：重畫前框放在上面的那件（boxUp）。那件的框在上面仍整個看得到就留著：捲過之後別件進來，框才不會跳到下面。
+export const boxUp = () => document.querySelector('.over[data-up] > :is(.reason, .pop)')?.closest('[data-job]')?.dataset.job ?? null;
+export function fitBoxes(up = null) {
   for (const box of document.querySelectorAll('.over:is(.down, [data-up]) > :is(.reason, .pop)')) {
     const row = box.parentElement;
     row.classList.add('down');
-    const end = Math.min(innerHeight, box.closest('.pb')?.getBoundingClientRect().bottom ?? Infinity);
-    const up = box.getBoundingClientRect().bottom > end;
-    row.classList.toggle('down', !up);
-    row.toggleAttribute('data-up', up);
+    const pane = box.closest('.pb')?.getBoundingClientRect();
+    const end = Math.min(innerHeight, pane?.bottom ?? Infinity);
+    let above = box.getBoundingClientRect().bottom > end;
+    if (!above && up !== null && box.closest('[data-job]')?.dataset.job === up) {
+      row.classList.remove('down');
+      const r = box.getBoundingClientRect();
+      above = r.top >= (pane ?? { top: document.querySelector('.top').getBoundingClientRect().bottom }).top && r.bottom <= end;
+    }
+    row.classList.toggle('down', !above);
+    row.toggleAttribute('data-up', above);
   }
 }
 

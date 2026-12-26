@@ -12,6 +12,8 @@
 // 按到一半剛好收到新資料（checkHeld，滑鼠、手指、空白鍵）：按住時不重畫、放開後那一下照算；同意類的按鈕內容剛換過就不送、寫一句；那句寬 1000、500 各截一張 held-changed-*.png。
 // 原地按兩下（寬 1000、1280、1920、390，checkInPlace）：要按兩下的每一種，用真的滑鼠座標按第一下，按鈕的位置與大小不變、原地第二下還是同一顆；
 //   旁邊已經有上一次的字、上一列的框還開著、字最長時也一樣。act.js 的 TWICE 有任何一項沒按到就紅。
+// 版面不跑位（寬 1280、390，checkSteady）：〔晚點提醒〕都貼齊右邊；別件進到「等你」時指著的那列（沒指就是畫面裡第一列）不動；
+//   沒寫原因按第二下、取消、再按，按鈕不動；開著原因框時收到別件，按鈕與框都不動（後兩樣只在寬 1280）。
 // 面板的複製（只在寬 1000，checkPanelCopy）：〔複製路徑〕〔複製原文〕的結果字重畫後還在、不帶到別件。
 // 收尾（只在寬 1000，checkWrap）：〔帶我討論〕〔討論結果〕複製到什麼、複製不了時怎麼辦、〔合併〕按兩下才送；--foreman 那種把複製到的指令真的拿去跑。
 // 試用時找到的畫面錯誤（只在寬 1000，checkFixes）：配對列、左欄與面板各自捲動、按了沒反應的鈕寫得出原因這些，每件一條。
@@ -2614,11 +2616,11 @@ async function checkReason(browser, url, fx) {
     const box = '#panel .reason input[data-draft]';
     const before = presses.n;
     await page.click(b23);
-    if (!(await appear(page, box, 5000))) bad.push(`${job.id}〔放棄〕第一下沒出原因框`);
+    if (!(await appear(page, box, SLOW_MS))) bad.push(`${job.id}〔放棄〕第一下沒出原因框`);
     await page.click('#panel .reason button:has-text("取消")');
     if (await page.$(box)) bad.push(`${job.id} 原因框按〔取消〕沒收起來`);
     await page.click(b23);
-    await appear(page, box, 5000);
+    await appear(page, box, SLOW_MS);
     const at = () => page.locator(b23).boundingBox();
     const was = await at();
     await page.click(b23);
@@ -2666,7 +2668,7 @@ async function checkSteady(browser, base) {
       }
       await page.close();
     }
-    for (const how of ['指著', '沒指、捲過', '手指點過別列、捲走']) {
+    for (const how of ['指著', '指著系統通知', '指著改版報告', '沒指、捲過', '手指點過別列、捲走']) {
       const touch = how.startsWith('手指');
       let add = false;
       const { page, consoleErrors: e } = await openPage(browser, width, `${base}?f=normal`, { touch, before: async (p) => {
@@ -2685,13 +2687,16 @@ async function checkSteady(browser, base) {
         await page.touchscreen.tap(r.x + 4, r.y + 4);
         if (!(await page.evaluate(() => !!document.querySelector('#board .row[data-slot="you"]:hover')))) bad.push('手指點過的那列沒有算「指著」，這條等於沒驗');
       }
-      const sel = await page.evaluate(() => {
-        const row = [...document.querySelectorAll('#board .row[data-slot="working"]')].at(-1);
-        scrollBy(0, row.getBoundingClientRect().top - innerHeight / 2);
-        return `#board .row[data-job="${row.dataset.job}"]`;
-      });
+      const other = { 指著系統通知: '#board .row[data-report]', 指著改版報告: '#board .row[data-rev]' }[how];
+      const sel = await page.evaluate((q) => {
+        const row = [...document.querySelectorAll(q ?? '#board .row[data-slot="working"]')].at(-1);
+        // 通知、改版報告放在畫面最下緣：新的一件要插在畫面第一列與它之間，只穩住第一列的話它照樣會移。
+        const r = row.getBoundingClientRect();
+        scrollBy(0, q ? r.bottom + 10 - innerHeight : r.top - innerHeight / 2);
+        return q ?? `#board .row[data-job="${row.dataset.job}"]`;
+      }, other);
       const top = async () => (await page.locator(sel).boundingBox()).y;
-      if (how === '指著') {
+      if (how.startsWith('指著')) {
         const r = await page.locator(sel).boundingBox();
         await page.mouse.move(r.x + 40, r.y + r.height / 2);
       }
@@ -2734,8 +2739,8 @@ async function checkSteady(browser, base) {
     }
     await page.close();
   }
-  // 開著原因框、下面剛好放得下時收到新的一件：按鈕與框都不動。
-  {
+  // 開著原因框時收到新的一件：按鈕與框都不動。框在下面、框在上面而且捲過之後下面也放得下，兩種。
+  for (const side of ['下面', '上面']) {
     let add = false;
     const { page, consoleErrors: e } = await openPage(browser, 1280, `${base}?f=planning`, { before: async (p) => {
       await p.clock.install();
@@ -2751,16 +2756,21 @@ async function checkSteady(browser, base) {
     const box = '#board [data-job="471"] .reason';
     if (!(await waitReady(page))) bad.push('planning 頁面沒畫完');
     else {
-      await page.locator(drop).evaluate((x) => scrollBy(0, x.getBoundingClientRect().bottom + 90 - innerHeight));
+      await page.locator(drop).evaluate((x, room) => scrollBy(0, x.getBoundingClientRect().bottom + room - innerHeight), side === '下面' ? 90 : 10);
       await page.locator(drop).click();
+      if (side === '上面') {
+        await page.evaluate(() => scrollBy(0, 150));
+        await page.locator(drop).hover();
+      }
       const at = async () => [(await page.locator(drop).boundingBox()).y, (await page.locator(box).boundingBox()).y].map(Math.round);
       const was = await at();
-      if (was[1] < was[0]) bad.push('原因框一開始就在按鈕上面，這條等於沒驗');
+      if ((was[1] < was[0]) !== (side === '上面')) bad.push(`原因框一開始不在按鈕${side}，這條等於沒驗`);
+      if (side === '上面' && was[0] + 150 > 900) bad.push('捲過之後下面還是放不下，這條等於沒驗');
       add = true;
       await page.clock.fastForward(125_000);
       if (!(await appear(page, '#board [data-job="9999"]'))) bad.push('開著原因框：新的那件沒畫出來，這條等於沒驗');
       const now = await at();
-      if (now.some((y, n) => Math.abs(y - was[n]) > 1)) bad.push(`開著原因框時別件進到「等你」：按鈕與框從 ${was} 移到 ${now}`);
+      if (now.some((y, n) => Math.abs(y - was[n]) > 1)) bad.push(`開著原因框（在${side}）時別件進到「等你」：按鈕與框從 ${was} 移到 ${now}`);
     }
     await page.close();
   }
@@ -4979,9 +4989,9 @@ async function checkTryout(browser, srvUrl) {
     if (!(await openJob(page, 414))) return ['414 的面板沒打開'];
     await page.click('#panel [data-tab="mockup"]');
     const thumb = '#panel .thumb[data-zoom="2"]';
-    if (!(await appear(page, thumb, 5000))) return ['414 示意圖分頁沒有第 3 張縮圖'];
+    if (!(await appear(page, thumb, SLOW_MS))) return ['414 示意圖分頁沒有第 3 張縮圖'];
     await page.click(thumb);
-    if (!(await appear(page, 'dialog.zoom[open] img.full', 5000))) return ['點第 3 張縮圖沒打開放大的 dialog'];
+    if (!(await appear(page, 'dialog.zoom[open] img.full', SLOW_MS))) return ['點第 3 張縮圖沒打開放大的 dialog'];
     await page.waitForFunction(() => document.querySelector('dialog.zoom img.full')?.complete, null, { timeout: 3000 }).catch(() => {});
     const got = await page.evaluate(() => {
       const img = document.querySelector('dialog.zoom img.full');
@@ -5014,7 +5024,7 @@ async function checkTryout(browser, srvUrl) {
       await page.setViewportSize({ width, height: HEIGHT });
       await page.goto(at('normal'));
       if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, `寬 ${width}：416 的面板沒打開`];
-      if (!(await appear(page, '#panel .shots .thumb', 1000))) return [...bad, `寬 ${width}：合併卡沒有「改完的畫面」`];
+      if (!(await appear(page, '#panel .shots .thumb', SLOW_MS))) return [...bad, `寬 ${width}：合併卡沒有「改完的畫面」`];
       await page.locator('#panel .shots').scrollIntoViewIfNeeded();
       await page.waitForFunction(() => [...document.querySelectorAll('#panel .shots img')].every((i) => i.complete), null, { timeout: 3000 }).catch(() => {});
       const got = await page.evaluate(() => ({
@@ -5029,7 +5039,7 @@ async function checkTryout(browser, srvUrl) {
       if (m.hscroll || m.findings.length) bad.push(`寬 ${width}：橫向捲動 ${m.hscroll}、${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
       await shot(page, `merge-shots-${width}`);
       await page.click('#panel .shots .thumb[data-shot="1"]');
-      if (!(await appear(page, 'dialog.zoom[open] img.full', 5000))) return [...bad, `寬 ${width}：點桌機那張沒打開放大的圖`];
+      if (!(await appear(page, 'dialog.zoom[open] img.full', SLOW_MS))) return [...bad, `寬 ${width}：點桌機那張沒打開放大的圖`];
       await page.waitForFunction(() => document.querySelector('dialog.zoom img.full')?.complete, null, { timeout: 3000 }).catch(() => {});
       const zoom = await page.evaluate(() => { const i = document.querySelector('dialog.zoom img.full'); return { title: document.querySelector('dialog.zoom .zt').textContent, w: Math.round(i.getBoundingClientRect().width), nat: i.naturalWidth }; });
       if (zoom.title !== '改完的畫面：photo-desktop.png' || !zoom.nat || zoom.w !== zoom.nat) bad.push(`寬 ${width}：放大的是 ${JSON.stringify(zoom)}`);
@@ -5050,7 +5060,7 @@ async function checkTryout(browser, srvUrl) {
     for (const [f, id] of [['trouble', 465], ['trouble', 458]]) {
       await page.goto(at(f));
       if (!(await waitReady(page)) || !(await openJob(page, id))) bad.push(`${f} ${id} 的面板沒打開`);
-      else if (!(await appear(page, '#panel .shots .thumb', 1000))) bad.push(`${f} ${id}：答應合併之前看不到「改完的畫面」`);
+      else if (!(await appear(page, '#panel .shots .thumb', SLOW_MS))) bad.push(`${f} ${id}：答應合併之前看不到「改完的畫面」`);
     }
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
