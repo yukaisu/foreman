@@ -1145,6 +1145,7 @@ fn a_custom_marker_length_is_followed() {
         (Some("0"), None, vec![7]),
         (Some("abc"), None, vec![7]),
         (Some("+12"), None, vec![12]),
+        (Some("++12"), None, vec![7]),
         (Some("4294967303"), None, vec![7]),
         (Some("1000000000000"), None, vec![7]),
         (Some("200000"), None, vec![200_000]),
@@ -1189,7 +1190,7 @@ fn a_custom_marker_length_is_followed() {
                 "第 {i} 種、長度 {n}：{got:?}"
             );
         }
-        let other = if sizes == [7] { 12 } else { 9 };
+        let other = [7, 12, 9].into_iter().find(|n| !sizes.contains(n)).unwrap();
         let example = format!("{} 例子\npub fn a() {{ 10; }}\n", "<".repeat(other));
         std::fs::write(&file, example).unwrap();
         assert_passed(s.act(1, 9, "collect-changes"));
