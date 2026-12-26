@@ -1009,6 +1009,56 @@ fn a_big_job_takes_the_same_shots_as_a_small_fix() {
     assert_eq!(one, look("prompts/small/code-review.md"));
 }
 
+/// 畫示意圖先看改多大：大工作只有「整頁」要看 5～8 家、交「哪一塊照誰」；只改字的兩份都不看別家；小修沒有整頁那一種。
+/// 對照圖要列進 `mockups`：大工作看示意圖的那張卡只列得出那裡的圖，沒列進去使用者就看不到照誰。
+/// 手冊副本寫「3～4 個」，跟這張表不同時聽誰的要寫明；副本換了家數、外面那句沒跟著改，這支會紅。
+#[test]
+fn mockup_prompts_size_the_search() {
+    let (big, small) = (own_prompt("mockup.md"), own_prompt("small/mockup.md"));
+    // 表格裡某一列的每一格；`first` 是第一格開頭的字。
+    let row = |text: &str, first: &str| -> Vec<String> {
+        let start = format!("| {first}");
+        let line = text.lines().find(|l| l.starts_with(&start));
+        let line = line.unwrap_or_else(|| panic!("沒有「{first}」那一列"));
+        line.split('|').map(|c| c.trim().to_string()).collect()
+    };
+    for (first, houses) in [
+        ("整頁 ", "5～8 家"),
+        ("加一塊 ", "3～4 家"),
+        ("一個元件 ", "3 家"),
+        ("不用看 ", "0 家"),
+    ] {
+        assert_eq!(row(&big, first)[3], houses, "大工作「{first}」");
+    }
+    assert_eq!(big.matches("| 5～8 家 |").count(), 1, "只有整頁看這麼多家");
+    let hand_in = big.split("\n## 交什麼\n").nth(1).unwrap();
+    assert!(
+        hand_in.contains("這次算「整頁」的，`哪一塊照誰.png` 也列進 `mockups`"),
+        "{hand_in}"
+    );
+    assert_eq!(row(&small, "只改字")[2], "0 家");
+    for only_big in ["哪一塊照誰", "5～8"] {
+        assert!(!small.contains(only_big), "小修那份寫了 {only_big}");
+    }
+    for name in ["mockup.md", "small/mockup.md"] {
+        let own = own_prompt(name);
+        assert!(
+            own.contains("寫的「3～4 個」跟這張表不同時，照這張表"),
+            "{name} 沒寫家數不同時照哪個"
+        );
+        let all = std::fs::read_to_string(root().join("tables/prompts").join(name)).unwrap();
+        let copy = all
+            .split("<!-- 副本開始 write-plan/mockup ")
+            .nth(1)
+            .unwrap();
+        let copy = copy.split("<!-- 副本結束").next().unwrap();
+        assert!(
+            copy.contains("3～4 個"),
+            "{name} 的副本換了家數：外面那句「3～4 個」要跟著改"
+        );
+    }
+}
+
 /// 改任何一份正式的表，都要跑到「每一種停下都走得出去」那支（`always_a_way_out.rs`）。它跑得久，小檢查只在改到
 /// `scripts/long-tests.mjs` 替它登記的檔時才跑；加新表的人不會想到它，所以在每次都跑的這裡查。
 #[test]
