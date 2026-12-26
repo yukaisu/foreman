@@ -18,7 +18,7 @@ use foreman::store::{
 };
 use foreman::web::data;
 use foreman::web::source::Ask;
-use foreman_core::criteria::Report;
+use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{Event, Note, Status, Why};
 use foreman_core::table::Value as Fact;
 use serde_json::{Value, json};
@@ -328,4 +328,44 @@ fn a_job_on_the_old_table_follows_the_same_rule_once_it_goes_back() {
     pass(&w, id, None);
     w.approve(id);
     assert_eq!(locked(&w, id), (1, first()));
+}
+
+/// 審程式判過、退回又重寫計畫：核准卡不列上一份程式的判定。
+#[test]
+fn old_verdicts_on_the_rewritten_plan() {
+    let judge = "[[step]]\nid = \"judge\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nchecks_criteria = true\non_fail = { back_to = \"code\", max = 2 }\n\n[[step]]\nid = \"merge\"";
+    let table = AGAIN.replace("[[step]]\nid = \"merge\"", judge);
+    let mut w = World::empty("criteria_again_verdict");
+    let id = at_code(&mut w, "v", By3::You, &table);
+    pass(&w, id, None);
+    let c = |v, e: &str| Check {
+        verdict: v,
+        evidence: e.into(),
+    };
+    w.pass(
+        id,
+        Report {
+            criteria: None,
+            judged: Some(Judged {
+                version: 1,
+                checks: vec![
+                    c(Verdict::Met, "有"),
+                    c(Verdict::NotMet, "找不到分隔符號的選項"),
+                ],
+            }),
+        },
+        json!({}),
+    );
+    write_again(&w, id, first());
+    assert_eq!(at(&w, id), "等你 ok");
+    let c = card(&w, id);
+    assert_eq!(
+        (&c["version"], &c["judged_version"]),
+        (&json!(1), &Value::Null)
+    );
+    assert_eq!(
+        c["items"][1]["verdict"],
+        Value::Null,
+        "上一份程式的判定不能掛在重寫的計畫上"
+    );
 }

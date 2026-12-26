@@ -941,7 +941,8 @@ pub(in crate::store) const TAKEN: &str = "drop_as = 'taken' AND state = 'dropped
 /// 程式從剩下的事開的小修，走到〔開始〕那一筆由程式過，不等使用者按。全部成立才過：
 /// - 這一筆寫入才走到這關（`before` 是寫入前的樣子）。停著等人時的其他寫入（例如改完成條件）不能讓它開工。
 /// - AI 說能自己做，而且專案設了不用等人（`projects.auto_start`）。
-/// - 第一次到這關：使用者按過〔改方向〕的，第二次起一定等他。
+/// - 第一次到這關：使用者按過〔改方向〕的，第二次起一定等他。換步驟表時關卡改了名，次數會從頭算，所以完成條件鎖過的也算來過：
+///   不然程式會自己換掉鎖住的條件。
 ///
 /// 每一條拿掉，`tests/leftovers_auto.rs` 各有一支會紅。
 pub(super) fn start_by_itself(
@@ -957,7 +958,8 @@ pub(super) fn start_by_itself(
                 step,
                 run,
                 why: Why::Gate,
-            } => Some((step, run, state.entries.get(&step).copied())),
+            } => Some((step, run, state.entries.get(&step).copied()))
+                .filter(|_| state.criteria.locked.is_none()),
             _ => None,
         },
         Err(_) => None,

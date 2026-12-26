@@ -601,3 +601,73 @@ fn a_leftover_that_would_close_an_issue_opens_with_a_rewritten_title() {
     assert_eq!(row.title, "Fix 工作單 #12 登入頁的錯字");
     assert_eq!(row.purpose.as_deref(), Some("Fix #12 登入頁的錯字"));
 }
+
+/// 自動開的小修條件已經鎖了，換到〔開始〕那關改了名的新版、退回重寫又交了不同的條件：要停下等人，不能自己核准。
+#[test]
+fn a_renamed_start_gate_never_swaps_locked_criteria() {
+    let (t, job) = T::opened("rt-renamed", true);
+    t.checked(job, 1, Some(true));
+    let gate = "id = \"start-ok\"";
+    let new = small_with_criteria().replace(gate, "id = \"begin\"");
+    t.publish(&new);
+    let Status::Running { run, .. } = t.status(job) else {
+        panic!()
+    };
+    t.h.apply(Act::new(
+        job,
+        Event::Failed {
+            run,
+            reason: "做不出來".into(),
+        },
+        Actor::Program,
+    ))
+    .unwrap();
+    let seen = t.row(job).version;
+    t.h.switch_table(foreman::store::SwitchAct {
+        job,
+        to: 2,
+        how: foreman::store::SwitchHow::MoveBack { to: "brief".into() },
+        why: words("重想"),
+        seen,
+        by: By::Cli,
+    })
+    .unwrap();
+    let Status::Running { step: 0, run, .. } = t.status(job) else {
+        panic!("{:?}", t.status(job))
+    };
+    let gave = Gave {
+        texts: vec![("direction".to_string(), "改".to_string())],
+        start_check: Some(StartCheck {
+            go: true,
+            why: "x".into(),
+            look_on: None,
+        }),
+        ..Gave::default()
+    };
+    let report = criteria::Report {
+        criteria: Some(vec!["放寬了".to_string()]),
+        judged: None,
+    };
+    let act = Act::new(
+        job,
+        Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report,
+        },
+        Actor::Program,
+    );
+    t.h.apply(Act {
+        said: Some(Said::Gave(gave)),
+        ..act
+    })
+    .unwrap();
+    let job = t.row(job).job;
+    assert!(
+        matches!(job.status, Status::WaitingYou { why: Why::Gate, .. }),
+        "{:?}",
+        job.status
+    );
+    assert_eq!(job.criteria.locked.unwrap().version, 1, "沒人核准就換了");
+}

@@ -3946,6 +3946,9 @@ fn risk_text(
             format!("計畫會不會停在「{title}」給使用者看，要看之後算出的 {fact}。\n")
         }
     };
+    if row.job.criteria.locked.is_some() {
+        text.push_str("例外：完成條件核准過，重寫後跟核准過的不同時，一定會先停下給使用者看。\n");
+    }
     let given: Vec<String> = (row.job.facts.iter())
         .map(|(name, v)| match v {
             Value::Bool(b) => format!("{name} 是 {b}"),

@@ -419,6 +419,8 @@ test('做到好開著時：方向確認頁的「風險」寫計畫不會停下�
   assert.deepEqual(riskStop(off, { will_stop: true }), ['計畫寫好會先停下給你看。']);
   assert.equal(riskStop(off, { will_stop: false }).join(''), '所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式。');
   assert.equal(riskStop(off, { will_stop: null }), null);
+  // 完成條件核准過、又退回來確認方向的：條件變了還是會停，兩種「不停」都要講。
+  for (const job of [on, off]) assert.match(riskStop(job, { will_stop: false }, true).join(''), /核准過的完成條件有變會先停下。$/);
 });
 
 test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {

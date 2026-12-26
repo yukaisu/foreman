@@ -111,7 +111,7 @@ pub fn set(ctx: &Ctx, job: JobId, cmd: &SetCriteria) -> u8 {
                         d.len()
                     ),
                     None => format!(
-                        "改了：工作 {job} 新交的完成條件跟第 {v} 版一樣了，核准後照第 {v} 版算（工作現在是第 {now} 版）"
+                        "改了：工作 {job} 新交的完成條件跟第 {v} 版一樣了，照第 {v} 版算（工作現在是第 {now} 版）"
                     ),
                 });
                 return 0;

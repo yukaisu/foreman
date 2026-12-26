@@ -372,7 +372,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
       break;
     case 'confirm_direction':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)));
       break;
     case 'confirm_start':
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), none));
@@ -569,14 +569,14 @@ export function lowerSure(risk) {
     ...(risk?.first === 'high' ? [why ? `開工作時標高的理由：${why}。` : '開工作時沒寫為什麼標高。'] : []),
   ];
 }
-function riskLine(job, risk) {
+function riskLine(job, risk, locked) {
   if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
   const level = risk.value === 'low' ? '低' : '高';
   const why = riskWhy(risk);
   const first = risk.by_you === true
     ? [h('b', {}, level), `（你在這裡改的）。${risk.value === 'low' && risk.first === 'high' && why ? `開工作時標高的理由：${why}。` : ''}`]
     : why ? [h('b', {}, level), `：${why}。`] : [h('b', {}, level), '。'];
-  const [say, bold, rest] = riskStop(job, risk) ?? [];
+  const [say, bold, rest] = riskStop(job, risk, locked) ?? [];
   return h('div', { class: 'risk' }, h('div', {}, ...first), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
 
@@ -885,10 +885,11 @@ export function skipSay(d) {
 export const startNote = (job) => `按〔開始〕AI 就直接改，沒有計畫要再看；${job.through ? '改好、檢查過、另一個 AI 審過就自己合進去' : '改好、審過會停下等你按〔合併〕'}。`;
 export const oversizeNote = (job) => `〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，${job.through ? '檢查過、另一個 AI 審過就自己合進去' : '最後還是等你按〔合併〕'}；按兩下才送出。`;
 // 「風險」那格的停不停：[開頭, 粗體, 後面]，後兩個可以沒有；算不出來回 null，不寫這句。
-export function riskStop(job, risk) {
-  if (job.through) return ['做到好開著：計畫審過就往下做，不會停下給你看。'];
+export function riskStop(job, risk, locked = false) {
+  const but = locked ? '核准過的完成條件有變會先停下。' : '';
+  if (job.through) return [`做到好開著：計畫審過就往下做，不會停下給你看。${but}`];
   if (risk.will_stop === true) return ['計畫寫好會先停下給你看。'];
-  return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', '，審查過了就直接開始寫程式。'] : null;
+  return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', `，審查過了就直接開始寫程式。${but}`] : null;
 }
 // 在合併那關按〔退回去修〕會一起關掉做到好：開著時結果字多說一句。
 export const sentBackSay = (job) => (job.through ? () => '完成：做到好停了，改完會停下給你看' : undefined);

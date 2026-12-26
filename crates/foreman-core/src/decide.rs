@@ -387,7 +387,7 @@ pub enum Note {
         step: Option<usize>,
         why: String,
     },
-    /// 第 `step` 格（交條件的格子）交了 `count` 條完成條件；`after_lock` 是已經鎖了之後才交的（只當建議）。
+    /// 第 `step` 格（交條件的格子）交了 `count` 條完成條件；`after_lock` 是已經鎖了之後才交的（跟鎖住的不同時，要人核准才換上）。
     CriteriaGiven {
         step: usize,
         run: u64,

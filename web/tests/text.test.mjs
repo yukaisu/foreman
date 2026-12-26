@@ -690,6 +690,7 @@ test('計畫照「# 實作細節」那行切兩半；沒有那行、那行在程
 
 test('怎麼做分成替你決定的與做法；沒有審查全文時不說審過、不說你不用看', () => {
   assert.deepEqual(decided(['替你決定的：存七天', '加一格']), { mine: ['存七天'], rest: ['加一格'] });
+  assert.deepEqual(decided(['**替你決定的**：乙', '- 替你決定的：丙', ' **替你決定的：** 丁', '替你決定的：']), { mine: ['乙', '丙', '丁'], rest: null });
   assert.deepEqual(decided(null), { mine: null, rest: null });
   for (const say of [howRow, howTop]) {
     assert.match(say(true), /另一個 AI 審過，你不用看/);
@@ -697,14 +698,22 @@ test('怎麼做分成替你決定的與做法；沒有審查全文時不說審�
   }
 });
 
-test('退回重寫那句：條件變了、平常又會自動放行的，才說一樣就直接往下做', () => {
-  const changed = { criteria: { replaces: { version: 1 } } };
+test('退回重寫那句：會自動放行的不說「會再停」，條件核准過的說變了才停', () => {
+  const says = (job, data) => returnAsk(job, data).split('重寫，')[1];
+  const STOP = '寫好會再停在這裡給你看';
+  const CHANGED = '寫好後完成條件跟核准過的不同才會再停下，一樣就直接往下做';
+  const GO = '審過就直接往下做，不會再停下給你看';
+  const changed = { criteria: { version: 0, replaces: { version: 1 } } };
+  const same = { criteria: { version: 1, replaces: null } };
+  const draft = { criteria: { version: 0, replaces: null } };
   const low = { risk: { value: 'low' } };
-  const goes = (job, data) => returnAsk(job, data).endsWith('一樣就直接往下做');
-  assert.equal(goes({}, { ...changed, ...low }), true);
-  assert.equal(goes({ grants: { plan: true } }, changed), true);
-  assert.equal(goes({ through: { since: 1 } }, changed), true);
-  for (const [job, data] of [[{}, changed], [{}, low], [{ grants: { plan: true } }, {}], [{}, null]]) assert.match(returnAsk(job, data), /寫好會再停在這裡給你看$/);
+  const plan = { grants: { plan: true } };
+  const rows = [
+    [{}, changed, STOP], [{}, draft, STOP], [{}, null, STOP],
+    [{}, { ...changed, ...low }, CHANGED], [{}, { ...same, ...low }, CHANGED], [plan, changed, CHANGED], [{ through: { since: 1 } }, changed, CHANGED],
+    [plan, draft, GO],
+  ];
+  for (const [job, data, want] of rows) assert.equal(says(job, data), want, JSON.stringify([job, data]));
 });
 
 // 控制程式自己那格一直回錯、正在重試：第二行寫卡在哪；你按過〔合併〕／勾過〔檢查過了就自己合〕的照實寫是你按的，

@@ -864,21 +864,23 @@ export function planHalves(text) {
 }
 
 // 摘要的「怎麼做」分成兩份：AI 替你決定的（拿掉開頭那幾個字）、其餘的做法。沒有的那份是 null。
-const MINE = /^替你決定的[：:]\s*/;
+// AI 有時會加粗或加條列記號，一樣算：漏認的話，做法只剩一句時這條會從卡片上不見。
+const MINE = /^[\s*•-]*替你決定的\**[：:]\**\s*/;
 export function decided(how) {
   const all = (Array.isArray(how) ? how : [how]).filter((x) => typeof x === 'string' && x.trim());
   const some = (list) => (list.length ? list : null);
-  return { mine: some(all.filter((x) => MINE.test(x)).map((x) => x.replace(MINE, ''))), rest: some(all.filter((x) => !MINE.test(x))) };
+  return { mine: some(all.filter((x) => MINE.test(x)).map((x) => x.replace(MINE, '')).filter(Boolean)), rest: some(all.filter((x) => !MINE.test(x))) };
 }
 
 // 核准卡「做法」那格、〔做法〕那頁開頭。沒有審查全文就不說審過，也不說你不用看。
 export const howRow = (reviewed) => (reviewed ? '另一個 AI 審過，你不用看；想看按上面的〔做法〕。' : '寫給實作的 AI，在上面的〔做法〕。');
 export const howTop = (reviewed) => (reviewed ? '這一半寫給實作的 AI，另一個 AI 審過，你不用看。' : '這一半寫給實作的 AI。');
 
-// 〔退回重寫〕輸入框那句。條件變了才停在這裡、平常會自動放行的，重寫完不一定再停。
+// 〔退回重寫〕輸入框那句。會自動放行的（風險低、兩種授權），重寫完不一定再停：完成條件核准過的看有沒有變，沒核准過的不停。
 export function returnAsk(job, data) {
   const auto = data?.risk?.value === 'low' || job.grants?.plan === true || !!job.through;
-  const then = data?.criteria?.replaces && auto ? '寫好後完成條件跟核准過的不同才會再停下，一樣就直接往下做' : '寫好會再停在這裡給你看';
+  const approved = !!data?.criteria?.replaces || data?.criteria?.version > 0;
+  const then = !auto ? '寫好會再停在這裡給你看' : approved ? '寫好後完成條件跟核准過的不同才會再停下，一樣就直接往下做' : '審過就直接往下做，不會再停下給你看';
   return `計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，${then}`;
 }
 
