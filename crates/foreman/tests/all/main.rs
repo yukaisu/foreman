@@ -80,6 +80,8 @@ mod cli_walk;
 mod control_lines;
 #[path = "../core_deps.rs"]
 mod core_deps;
+#[path = "../criteria_again.rs"]
+mod criteria_again;
 #[path = "../decoy_login.rs"]
 mod decoy_login;
 #[path = "../deps_allowlist.rs"]

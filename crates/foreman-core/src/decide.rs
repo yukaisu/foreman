@@ -30,9 +30,11 @@
 //! - 要等的工作被取消（`AfterCancelled`）停在第 0 格等你，這時還沒進過任何一格；核准＝現在就從第 0 格開始，
 //!   其餘還在等的、最早時間沒到的一併不等（不走 `after`，不會跳過第 0 格）。這裡不知道要等誰：
 //!   能不能送由資料檔那層照 `start::gate` 判。
-//! - 完成條件（`Job.criteria`）：交條件的格子過了只記成草稿；鎖的關卡核准或被條件跳過時，還沒鎖才拿草稿鎖成第 1 版，
-//!   已經鎖了就不動（之後再交的只當建議）。改條件只收 `SetCriteria`，版本加一、狀態不動；誰能送由資料檔那層擋。
-//!   還沒鎖時只在停在會鎖條件的關卡、有草稿時改得了草稿（版號照舊 0），按核准時鎖成改過的那份；
+//! - 完成條件（`Job.criteria`）：交條件的格子過了只記成草稿；鎖的關卡核准或被條件跳過時，還沒鎖就拿草稿鎖成第 1 版。
+//!   已經鎖了、計畫重寫後又走回那一關：草稿跟鎖住的不同（`replaces_locked`）一定停下等人核准，核准才換成下一版；
+//!   一樣就清掉草稿、照平常走。程式與 AI 不能替人換掉核准過的條件，風險低會跳過的關卡也不例外。
+//!   改條件只收 `SetCriteria`，版本加一、狀態不動；誰能送由資料檔那層擋。
+//!   停在會鎖條件的關卡、按核准會鎖成草稿時，改的是草稿（鎖住的不動），按核准時鎖成改過的那份；
 //!   之後 AI 重寫計畫又交一份草稿會蓋掉它（核准頁攤的是新草稿，看得到）。
 //!   檢查格交的逐條結果決定怎麼走：有沒達到的照表的「不過」走；沒有沒達到、有看不出來的直接停下等你（不自動退回）；
 //!   全達到才算過。AI 自己說不過時不看逐條結果。跟 `lost` 一樣，舊資料沒有這一欄，空的時候不寫出來。
@@ -1029,6 +1031,12 @@ impl<'a> Walk<'a> {
                 Some(v) if !holds(c.op, v, &c.value)? => {
                     let fact = c.fact.clone();
                     self.job.lists.remove(&s);
+                    // 核准過的條件變了：會跳過的關卡也要停下給人看。
+                    // 拿掉 `tests/criteria_again.rs` 風險低那兩列會紅。
+                    if replaces_locked(self.table, &self.job, s) {
+                        self.bump(s)?;
+                        return self.stop(s, Why::Gate);
+                    }
                     // 鎖的關卡被跳過也照表鎖住：鎖防的是之後 AI 放寬，跟有沒有人看過無關。
                     self.lock(s, false)?;
                     self.skip(s, Skip::CondFalse { fact });
@@ -1169,7 +1177,7 @@ impl<'a> Walk<'a> {
                 count: items.len(),
                 after_lock,
             });
-            self.job.criteria.draft = Some(trimmed(items));
+            self.keep_draft(trimmed(items));
         }
         self.notes.push(Note::Passed { step: s, run });
         self.after(s);
@@ -1259,35 +1267,43 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// 鎖的關卡核准或被跳過時鎖住完成條件。已經鎖了不動；沒有草稿記一筆 `NoCriteria`。不是鎖的關卡什麼都不做。
+    /// 鎖的關卡核准或被跳過時鎖住完成條件。已經鎖了：草稿不同就換成下一版（要有人核准）、一樣就只清掉草稿；
+    /// 沒有草稿記一筆 `NoCriteria`。不是鎖的關卡什麼都不做。
     fn lock(&mut self, s: usize, approved: bool) -> Result<(), Refusal> {
-        let Body::Gate {
-            locks_criteria: true,
-            ..
-        } = &self.step(s)?.body
-        else {
-            return Ok(());
-        };
-        if self.job.criteria.locked.is_some() {
+        if !locks_criteria(self.table, s) {
             return Ok(());
         }
+        let version = match &self.job.criteria.locked {
+            None => 1,
+            Some(_) if !replaces_locked(self.table, &self.job, s) => {
+                // 這條規則之前留下、內容一樣的草稿。
+                self.job.criteria.draft = None;
+                return Ok(());
+            }
+            // `next` 已經先停下了，走到這裡是程式寫錯。
+            Some(_) if !approved => {
+                return Err(broken("換掉鎖住的完成條件要有人核准".to_string()));
+            }
+            Some(old) => next_version(old)?,
+        };
         let Some(items) = self.job.criteria.draft.take() else {
             self.notes.push(Note::NoCriteria { step: s });
             return Ok(());
         };
         self.notes.push(Note::CriteriaLocked {
             step: s,
-            version: 1,
+            version,
             items: items.clone(),
             approved,
         });
-        self.job.criteria.locked = Some(Locked { version: 1, items });
+        self.job.criteria.locked = Some(Locked { version, items });
         Ok(())
     }
 
     /// 人改完成條件：有理由、條目合限制、跟現在不一樣（鎖了跟鎖的那一版比，還沒鎖跟草稿比）。
     /// 已經鎖了：版本加一，狀態不動。還沒鎖：只在停在會鎖條件的關卡、有草稿時改草稿（`edit_draft`），
     /// 按核准時鎖成你改的這份；其他時候不收（還沒有畫面看得到草稿，改了也不知道核准的是哪份）。
+    /// 鎖了、但停在按核准會換掉它的關卡（`replacing`）：畫面給你看的是草稿，改的也是草稿。
     fn set_criteria(&mut self, items: &[String], why: &str) -> Result<(), Refusal> {
         let bad = |detail: String| Err(Refusal::BadCriteria { detail });
         if why.trim_matches(criteria::BLANK).is_empty() {
@@ -1298,16 +1314,16 @@ impl<'a> Walk<'a> {
         }
         let items = trimmed(items);
         let why = why.trim_matches(criteria::BLANK).to_string();
+        if replacing(self.table, &self.job) {
+            return self.edit_draft(items, why);
+        }
         let Some(old) = &self.job.criteria.locked else {
             return self.edit_draft(items, why);
         };
         if items == old.items {
             return bad(format!("跟現在的第 {} 版一字不差", old.version));
         }
-        let version = old
-            .version
-            .checked_add(1)
-            .ok_or_else(|| broken("完成條件版本用完了".to_string()))?;
+        let version = next_version(old)?;
         self.notes.push(Note::CriteriaChanged {
             version,
             items: items.clone(),
@@ -1317,7 +1333,15 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// 還沒鎖時改草稿：停在會鎖條件的關卡（`locks_criteria`）、有草稿才收；跟草稿一字不差不收。版號照舊是 0。
+    /// 記下草稿，草稿只從這裡寫。跟鎖住的一樣就不留：留著的話，之後有人改了鎖住的那版，
+    /// 這份舊草稿會被當成「變了」，按核准就把他改的換回去。
+    fn keep_draft(&mut self, items: Vec<String>) {
+        let locked = self.job.criteria.locked.as_ref();
+        let same = locked.is_some_and(|l| criteria::same_items(&l.items, &items));
+        self.job.criteria.draft = (!same).then_some(items);
+    }
+
+    /// 改草稿：停在會鎖條件的關卡（`locks_criteria`）、有草稿才收；跟草稿一字不差不收。鎖住的那版不動。
     fn edit_draft(&mut self, items: Vec<String>, why: String) -> Result<(), Refusal> {
         let Status::WaitingYou {
             step,
@@ -1327,17 +1351,10 @@ impl<'a> Walk<'a> {
         else {
             return Err(Refusal::NotNow);
         };
-        let locks = matches!(
-            self.step(step)?.body,
-            Body::Gate {
-                locks_criteria: true,
-                ..
-            }
-        );
         let Some(draft) = &self.job.criteria.draft else {
             return Err(Refusal::NotNow);
         };
-        if !locks {
+        if !locks_criteria(self.table, step) {
             return Err(Refusal::NotNow);
         }
         if items == *draft {
@@ -1349,7 +1366,7 @@ impl<'a> Walk<'a> {
             items: items.clone(),
             why,
         });
-        self.job.criteria.draft = Some(items);
+        self.keep_draft(items);
         Ok(())
     }
 
@@ -1646,6 +1663,87 @@ impl<'a> Walk<'a> {
         });
         self.job.status = Status::Ready { step: s };
         Ok(())
+    }
+}
+
+/// 下一版的版號。
+fn next_version(old: &Locked) -> Result<u32, Refusal> {
+    (old.version.checked_add(1)).ok_or_else(|| broken("完成條件版本用完了".to_string()))
+}
+
+/// 在第 `step` 格按核准會不會換掉核准過的完成條件：那格是鎖條件的關卡、已經鎖了、草稿跟鎖住的不同。
+/// 會換的一定要人親手核准：`next` 不跳過、`foreman` 的 `store/grant.rs` 不照授權代過，畫面與指令也照它顯示，都問這一支。
+pub fn replaces_locked(table: &Table, job: &Job, step: usize) -> bool {
+    let c = &job.criteria;
+    locks_criteria(table, step)
+        && matches!((&c.locked, &c.draft), (Some(l), Some(d)) if !criteria::same_items(&l.items, d))
+}
+
+/// 第 `step` 格是不是鎖條件的關卡。
+pub fn locks_criteria(table: &Table, step: usize) -> bool {
+    let body = table.steps.get(step).map(|s| &s.body);
+    matches!(
+        body,
+        Some(Body::Gate {
+            locks_criteria: true,
+            ..
+        })
+    )
+}
+
+/// 現在就停在 `replaces_locked` 為真的那一關。
+fn replacing(table: &Table, job: &Job) -> bool {
+    matches!(job.status, Status::WaitingYou { step, why: Why::Gate, .. } if replaces_locked(table, job, step))
+}
+
+/// 現在該給人看的那份完成條件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShownCriteria<'a> {
+    /// 鎖住的版號；草稿是 0。
+    pub version: u32,
+    pub items: &'a [String],
+    /// 按核准會換掉的那一版；平常是 `None`。
+    pub replaces: Option<&'a Locked>,
+}
+
+impl<'a> ShownCriteria<'a> {
+    /// 鎖住那版有、這份沒有的。
+    pub fn gone(&self) -> Vec<&'a str> {
+        let old = self.replaces.map_or(&[][..], |l| &l.items);
+        (old.iter().filter(|i| !self.items.contains(i)))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// 這份裡第幾條（從 0 算）是鎖住那版沒有的。
+    pub fn added(&self) -> Vec<usize> {
+        let Some(old) = self.replaces else {
+            return Vec::new();
+        };
+        (self.items.iter().enumerate())
+            .filter(|(_, i)| !old.items.contains(i))
+            .map(|(k, _)| k)
+            .collect()
+    }
+}
+
+/// 給人看哪一份：停在按核准會換條件的那一關給草稿；其他時候鎖住的優先，還沒鎖給草稿，都沒有是 `None`。
+/// 表讀不回來時當成不會換。
+pub fn shown_criteria<'a>(table: Option<&Table>, job: &'a Job) -> Option<ShownCriteria<'a>> {
+    let c = &job.criteria;
+    let replaces = (c.locked.as_ref()).filter(|_| table.is_some_and(|t| replacing(t, job)));
+    let draft = |items: &'a Vec<String>| ShownCriteria {
+        version: 0,
+        items,
+        replaces,
+    };
+    match &c.locked {
+        Some(l) if replaces.is_none() => Some(ShownCriteria {
+            version: l.version,
+            items: &l.items,
+            replaces,
+        }),
+        _ => c.draft.as_ref().map(draft),
     }
 }
 

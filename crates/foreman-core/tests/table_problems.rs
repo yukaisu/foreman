@@ -624,7 +624,7 @@ fn edge_cases_that_are_allowed_are_not_reported() {
     let fine3 = [
         ("格式 3 不寫新欄位", t3(&format!("{A}{G}"))),
         (
-            "交、鎖、判各一，鎖之後還能再交（只當建議）",
+            "交、鎖、判各一，鎖之後還能再交（要再核准才換上）",
             t3(&format!(
                 "{}{}{}{}{}",
                 ai3("a", GIVES),
