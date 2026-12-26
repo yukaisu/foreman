@@ -7248,7 +7248,7 @@ async function mergeShots(page, out) {
     await page.setViewportSize({ width, height: HEIGHT });
     // 面板會自己更新、整塊換掉：在頁面裡一次捲到、看完，不拿著元素等（換掉的那一刻會說元素不在了）。
     const look = () => {
-      document.querySelector('#panel .shots')?.scrollIntoView({ block: 'start' });
+      document.querySelector('#panel .shots')?.scrollIntoView({ block: 'center' }); // 頁頂與底下的按鈕列都會蓋住邊緣
       const pics = [...document.querySelectorAll('#panel .shots .thumb')].map((e) => `${e.textContent} ${e.querySelector('img')?.naturalWidth ?? 0}`);
       return pics.join('、') === '手機 390、桌機 1280';
     };
