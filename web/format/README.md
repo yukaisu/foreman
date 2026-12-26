@@ -760,7 +760,7 @@ foreman 內部怎麼做，以控制程式那邊的定案為準；定案跟這張
 | `finished` | 這件已經做完或放棄 |
 | `in_progress` | 這件有別的動作還在做 |
 | `buttons_off` | 後端的網頁按鈕沒開 |
-| `failed` | foreman 照步驟表算出來做不了，原因在 `raw`。每日整理的三個動作（B49、B54）不用這種：那一則已經不在最近 7 天、之前研究過的回 `stale`（`current_version` 是 null），其他沒成功的回 `server` |
+| `failed` | foreman 照步驟表算出來做不了，原因在 `raw`。每日整理的三個動作（B49、B54）例外：那一則已經不在最近 7 天、之前研究過的回 `stale`（`current_version` 是 null）；〔變成工作〕遇到資料檔的錯照下一節那張表；其他沒成功的回 `server` |
 
 foreman 拒絕一個動作時的原因怎麼對（資料檔本身的錯見下一節）：
 
