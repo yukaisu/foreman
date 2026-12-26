@@ -54,7 +54,7 @@ pub struct Order<'a> {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Done {
     pub back: u32,
-    /// 本來就在、收掉了、沒有這件。
+    /// 本來就在、收掉了、沒有這件、備份時就已經結束又放不回來。
     pub no_need: u32,
     pub never: u32,
     pub not_now: u32,
@@ -148,15 +148,19 @@ pub fn put_back_with(
                 (run.say)(&format!("第 {id} 件{why}"));
             }
             // 備份時就已經結束的沒得再收，也沒有要接著做的：只說沒放回什麼。
-            Err(Fail::Never(why)) if now.get(&id).is_some_and(finished) => {
+            Err(Fail::Never(why, first)) if now.get(&id).is_some_and(finished) => {
                 done.no_need += 1;
+                let first = first.map_or(String::new(), |f| {
+                    format!("。還要它的話，開控制程式之前先{f}")
+                });
                 (run.say)(&format!(
-                    "第 {id} 件備份時就已經結束了，不用收；沒放回：{why}"
+                    "第 {id} 件備份時就已經結束了，不用收；沒放回：{why}{first}"
                 ));
             }
-            Err(Fail::Never(why)) => {
+            Err(Fail::Never(why, first)) => {
                 done.never += 1;
-                (run.say)(&format!("第 {id} 件放不回來，要收掉：{why}"));
+                let first = first.map_or(String::new(), |f| format!("。收掉之前，先{f}"));
+                (run.say)(&format!("第 {id} 件放不回來，要收掉：{why}{first}"));
             }
             Err(Fail::NotNow(why)) => {
                 done.not_now += 1;
@@ -284,7 +288,8 @@ enum End {
 }
 
 enum Fail {
-    Never(String),
+    /// 為什麼、還能先試什麼（接在「先」後面）。要不要收由印的那裡講：已經結束的沒得收。
+    Never(String, Option<&'static str>),
     NotNow(String),
     /// `mark` 叫停。
     Killed(String),
@@ -327,7 +332,7 @@ impl Run<'_> {
             Err(e) => return Err(Fail::NotNow(format!("{}：{e}", control.display()))),
         }
         let Some(kept) = self.note.unpushed.iter().find(|k| k.job == id) else {
-            return Err(Fail::Never(self.why_not_kept(id)));
+            return Err(Fail::Never(self.why_not_kept(id), None));
         };
         if !owned_by(&self.places.work, id, now.created_at)? {
             return Err(Fail::NotNow(format!(
@@ -436,10 +441,10 @@ impl Run<'_> {
         if let Err(why) = backup::read_note(self.from) {
             return Fail::NotNow(format!("備份讀不到了，那顆硬碟可能沒接上（{why}）"));
         }
-        Fail::Never(format!(
-            "備份裡的 {} 壞了或不見。收掉之前，先試前一份備份：從 README〈換回備份〉重做",
-            file.display()
-        ))
+        Fail::Never(
+            format!("備份裡的 {} 壞了或不見", file.display()),
+            Some("試前一份備份：從 README〈換回備份〉重做"),
+        )
     }
 
     /// 清掉這件做到一半的（上次被砍的、這次失敗的）。
@@ -514,10 +519,13 @@ impl Run<'_> {
                     )));
                 }
                 1 => {
-                    return Err(Fail::Never(format!(
-                        "主分支 {} 上已經沒有備份那時的那一版，多半是歷史被整個換掉",
-                        project.branch
-                    )));
+                    return Err(Fail::Never(
+                        format!(
+                            "主分支 {} 上已經沒有備份那時的那一版，多半是歷史被整個換掉",
+                            project.branch
+                        ),
+                        None,
+                    ));
                 }
                 _ => return Err(Fail::NotNow(there.stderr)),
             }
@@ -658,9 +666,10 @@ impl Run<'_> {
         let (branch, path) = (&project.branch, &project.path);
         let origin = project.remote.as_ref().unwrap_or(path);
         if project.remote.is_none() && !Path::new(path).exists() {
-            return Err(Fail::Never(format!(
-                "這個專案沒設遠端，你電腦上的 repo（{path}）也不在。先把 repo 從別處找回原位再跑；找不回來才收掉"
-            )));
+            return Err(Fail::Never(
+                format!("這個專案沒設遠端，你電腦上的 repo（{path}）也不在"),
+                Some("把 repo 從別處找回原位再跑"),
+            ));
         }
         if let Some(why) = self.unreachable.get(origin) {
             return Err(Fail::NotNow(format!("{why}（前面那件試過，這件沒再等）")));

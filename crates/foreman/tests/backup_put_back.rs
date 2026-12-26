@@ -911,6 +911,32 @@ fn jobs_closed_before_the_backup_never_ask_to_be_closed() {
     let (done, said) = d.put(&from);
     assert_eq!((done.never, done.all()), (0, true), "{said}");
     assert!(said.contains("第 3 件備份時就已經結束了，不用收"), "{said}");
+    let third = said.lines().find(|l| l.starts_with("第 3 件")).unwrap();
+    assert!(third.contains("開控制程式之前先試前一份備份"), "{said}");
+    assert!(!third.contains("收掉"), "{said}");
+}
+
+/// 沒設遠端、repo 也不見，備份時就收掉的：說怎麼救，不叫人收；找回 repo 就放得回來。
+#[test]
+fn a_closed_job_without_its_repo_says_how_to_save_it() {
+    let d = desk("closed-no-repo", 1, 1);
+    d.drop(1);
+    let mut p = d.project();
+    p.remote = None;
+    d.with(|h| h.set_project(p, By::Cli).unwrap());
+    let from = d.backup();
+    d.lose(&from);
+    let away = d.site.dir.join("away");
+    std::fs::rename(&d.site.user, &away).unwrap();
+    let (done, said) = d.put(&from);
+    assert_eq!((done.no_need, done.all()), (1, true), "{said}");
+    assert!(
+        said.contains("開控制程式之前先把 repo 從別處找回原位"),
+        "{said}"
+    );
+    assert!(!said.contains("收掉"), "{said}");
+    std::fs::rename(&away, &d.site.user).unwrap();
+    assert_eq!(d.put(&from).0.back, 1);
 }
 
 /// 舊的測試前紀錄不留給新的那份；AI 那份是捷徑就不動它。
