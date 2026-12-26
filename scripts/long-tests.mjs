@@ -104,6 +104,7 @@ const FAST_ONLY = {
   [`${SRC}cli.rs`]: '指令怎麼分派，cli_* 那些測試逐個指令跑',
   [`${SRC}exit.rs`]: '結束碼的定義，exit_codes_one_place 與 cli_* 守',
   [`${SRC}backup`]: 'backup、backup_daily、cli_backup',
+  [`${SRC}batch_watch.rs`]: 'batch_watch',
   [`${SRC}cmd_backup.rs`]: 'cli_backup',
   [`${SRC}cmd_board/`]: 'board_plan、cli_board',
   [`${SRC}cmd_job/`]: 'cli_job、cli_job_fix、cli_job_inbox、cli_discuss、job_text、leftovers_*',
