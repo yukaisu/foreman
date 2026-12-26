@@ -30,7 +30,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("lessons.rs", 1, "資料夾權限"),
     ("service_unit.rs", 1, "資料夾權限"),
     ("workspace_cleanup.rs", 1, "資料夾權限"),
-    ("workspace_git.rs", 2, "把檔改成不能執行"),
+    ("workspace_git.rs", 3, "把檔改成不能執行、讀不到"),
     ("control_lines.rs", 1, "複製腳本，用 bash 讀"),
     ("test_parallel_script.rs", 1, "複製腳本，用 bash 讀"),
     ("power_loss.rs", 1, "複製資料檔"),
@@ -123,5 +123,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (22, 36));
+    assert_eq!((ALLOWED.len(), total), (22, 37));
 }

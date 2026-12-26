@@ -34,6 +34,8 @@
 //! - 檔被讀到「AI 寫到一半」的樣子：跟平常取回同一種情形，下一份備份就是新的。
 //! - 換檔換到一半被砍的 AI 那份（旁邊的鎖放了超過 `STALE_LOCK`）：內容本來就是半份，工作接著做時會重做那一步，照留。
 //! - 還原時另存過提交、還沒告訴使用者的那句（`j<工作>.checking-kept`）：不帶；另存的分支有帶。
+//! - 測試把 `ai-tree` 移到舊內容、又把 `ai-head` 移到別顆提交：看起來跟「又取回過一輪」一樣，分不出來，照現在的記號。
+//!   那時被忽略、又進了版控的檔可能漏掉。
 //! - 用 SHA-256 格式的 repo：替身借不到它的內容，算沒留到。
 //! - 分支推上去過、後來在 GitHub 被人刪掉：本機看不出來，太大時會說「已經在 GitHub 上」。多半是合併後刪的，內容在主分支上。
 //! - 資料檔與程式碼最多差 `Limits::all_time`，中間可能走了好幾格。
@@ -578,12 +580,21 @@ impl One<'_> {
         let mut saved = Saved::default();
         if with_ai {
             // 被忽略、但進了版控的檔要靠起點才認得出來。測試動得到現在的記號，所以先看紀錄；
-            // 「上次取回到哪」換過就是紀錄過期了，看現在的；不見了不算（同 `rerun_mark::stale`）。
+            // 「上次取回到哪」換過就是紀錄過期了，看現在的；不見了、變成捷徑不算（同 `rerun_mark::stale`）。
+            // 該看現在的、它卻不在，就退回紀錄：過期的也比沒有好。
             let was = self.noted(&marks, REF_AI_HEAD)?;
-            let fresh = (marks.at(REF_AI_HEAD)).is_none_or(|now| was.as_deref() == Some(now));
-            let noted = self.noted(&marks, REF_AI_TREE)?.filter(|_| fresh);
-            let from = noted
+            let link = (Git::local(&self.control)
+                .args(["symbolic-ref", "-q", REF_AI_HEAD])
+                .output())
+            .map_err(all)?
+            .code
+                == 0;
+            let fresh =
+                link || (marks.at(REF_AI_HEAD)).is_none_or(|now| was.as_deref() == Some(now));
+            let noted = self.noted(&marks, REF_AI_TREE)?;
+            let from = (noted.clone().filter(|_| fresh))
                 .or_else(|| marks.at(REF_AI_TREE).map(str::to_string))
+                .or(noted)
                 .unwrap_or(head_tree.clone());
             saved = git::until(ai_until, || self.save(&marks, &side, &from, max, ai_until))?;
         }

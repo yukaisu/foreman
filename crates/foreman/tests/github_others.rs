@@ -127,6 +127,19 @@ fn a_commit_pushed_while_checks_run_is_listed_and_our_own_is_not() {
     assert_eq!(got.head, two);
 }
 
+/// 專案最上層有檔名叫 `HEAD`：git 分不出要的是版本還是檔，沒講清楚就每次都回錯，等到逾時。
+#[test]
+fn a_file_called_head_does_not_stop_the_wait() {
+    let s = site("oth-head-file");
+    s.on_main("head", &[("HEAD", Some(b"x\n"))]);
+    s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let pr = kept(&pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[]))));
+    assert!(s.control(1).join("HEAD").is_file(), "現場沒做出來");
+    let one = s.push_other(BRANCH, "a.txt");
+    assert_eq!(titles(&wait_ci(&s, &pr)), [(one, "別人推的".into())]);
+}
+
 /// 工作分支的起點被移到別人推的那個提交上：照樣列得出來。
 #[test]
 fn a_moved_base_does_not_hide_someone_elses_commit() {

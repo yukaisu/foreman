@@ -1,5 +1,7 @@
 //! 每日整理：讀日報程式寫的檔、按的反應寫回它讀的那份紀錄、把一則變成工作（`src/digest.rs`、`src/store/digest.rs`）。
 //!
+//! 接線：真的起 `foreman run --digest`，首頁數得到。
+//!
 //! 邊界：真的資料檔、真的檔案，日報與紀錄是照舊程式的格式編的（`OLD_PAGE` 那幾行是舊網頁寫的樣子）；按鈕直接叫
 //! `press::once_gated`，只有 5 秒內開、關、再開那支起網頁後端。
 //! 守不到：舊程式改了紀錄的欄位（正本不在這個 repo）；AI 看到警語之後會不會真的不照做；畫面怎麼畫（`web/tests`）。
@@ -11,6 +13,7 @@ mod web_store;
 mod worker_common;
 
 use foreman::digest::{Digest, State, brief};
+use foreman::store::writer::Writer;
 use foreman::store::{By, JobId, Move, Publish, Read, Words};
 use foreman::web::source::Ask;
 use foreman::web::{data, press};
@@ -19,6 +22,8 @@ use foreman::worker::run::prompt_text;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
 use store_common::{KID, NOW, snapshot_of, temp_dir};
 use web_store::World;
 
@@ -92,6 +97,52 @@ impl Desk {
     fn panel(&self, date: &str) -> Value {
         self.d.panel(date, &Default::default()).unwrap().unwrap()
     }
+}
+
+/// 真的起 `foreman run --digest <資料夾>`：首頁數得到今天那份。
+#[test]
+fn the_real_program_puts_todays_digest_on_the_home_page() {
+    let desk = Desk::new("digest-run");
+    let today = foreman::taipei::date(foreman::cmd_job::now());
+    desk.put(&today, &day());
+    let db = desk.dir.join("foreman.db");
+    drop(Writer::open(&db, foreman::cmd_job::clock()).unwrap());
+    std::fs::create_dir_all(desk.dir.join("tables")).unwrap();
+    let out = desk.dir.join("run.out");
+    let log = std::fs::File::create(&out).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["run", "--web-port", "0", "--every", "100", "--ledger"])
+        .arg(desk.dir.join("ledger.log"))
+        .arg("--tables")
+        .arg(desk.dir.join("tables"))
+        .arg("--db")
+        .arg(&db)
+        .arg("--digest")
+        .arg(&desk.dir)
+        .env("HOME", &desk.dir)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let _stop = worker_common::Running(child);
+    let printed = || std::fs::read_to_string(&out).unwrap_or_default();
+    let url = || {
+        let text = printed();
+        let line = text.lines().find_map(|l| l.strip_prefix("網頁：http://"));
+        line.and_then(|l| l.trim_end_matches('/').parse().ok())
+    };
+    // 只防卡死：機器忙時起程式要幾秒。
+    worker_common::wait_until_or(
+        Duration::from_secs(40),
+        "印出網頁網址",
+        || url().is_some(),
+        printed,
+    );
+    let home = http_common::home(url().unwrap(), None);
+    assert_eq!(home["digest"]["date"], today.as_str(), "{home}");
+    assert_eq!(home["digest"]["count"], 4, "{}", home["digest"]);
 }
 
 #[test]
