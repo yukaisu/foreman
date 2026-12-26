@@ -149,7 +149,8 @@ pub fn label(code: &str) -> &str {
 /// 檢查之後還原時另存了原本那版的提交（按〔全部看過〕收掉）、
 /// 每天的備份沒做成或沒設定放哪（做成就收掉）、
 /// 合併後你電腦上那份沒跟著更新（`alerts.subject` 填專案名；更新好了收掉）、
-/// 通知送不到 Google Chat（送到了、或不送了就收掉）。
+/// 通知送不到 Google Chat（送到了、或不送了就收掉）、
+/// 這一版程式附的步驟表跟登記的現行版不同（`alerts.subject` 填哪一種；發布了就收掉）。
 pub const ALERT_KINDS: &[&str] = &[
     "claude_check",
     "upgrade",
@@ -161,6 +162,7 @@ pub const ALERT_KINDS: &[&str] = &[
     "backup",
     "local_repo",
     "notify",
+    "tables",
 ];
 
 /// 額度算哪一段（`account_usage.span`）：5 小時、7 天。

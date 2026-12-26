@@ -120,6 +120,33 @@ export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant
 const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'place_drop', 'leftover_take_back', 'skip_after_merge']);
 
 const pending = new Set();
+// 同意的那幾顆：只能同意畫面上看到的那一版。要按兩下的，加上按一下就送的〔示意圖可以〕〔方向對〕。
+// 要寫原因的不算（打字要一陣子，中間換一版就收掉會害人白打）；B70 的原因寫在另一格，不帶 reason，所以點名。
+export const CHANGED_TEXT = '沒送出：內容剛更新，請再看一次';
+const ONE_TAP = new Set(['B17', 'B57']);
+const agrees = (me) => ONE_TAP.has(me.code) || (isTwice(me.code, me.variant) && !me.reason && me.code !== 'B70');
+const seenOf = (me) => (agrees(me) ? JSON.stringify([me.job?.version ?? null, me.check ?? null]) : null);
+const liveVersion = (id) => deps.getView()?.snapshot?.jobs?.find((j) => j?.id === id)?.version;
+const turned = new Map(); // 工作編號 → {version, at}：手上那包裡這件什麼時候換成現在這版（第一次看到不算換）
+// 按下的這顆是不是他看著的那一版：手上已經有更新的、第一下按的是別版，或新的一版換上來還不到 0.6 秒（手已經要按下去了，來不及看）。
+function changed(me) {
+  const now = me.job ? liveVersion(me.job.id) : undefined;
+  if (now !== undefined && now !== me.job.version) return true;
+  if (armed?.id === idOf(me) && armed.seen !== seenOf(me)) return true;
+  const at = Math.max(turned.get(me.job?.id)?.at ?? -Infinity, me.swapped ?? -Infinity);
+  return deps.now() - at < CONFIRM_GAP_MS;
+}
+// 重畫前叫一次（第一次畫之前也要，才認得出之後的換版）：記下哪幾件換了版；在等第二下、那件卻換了一版，第一下作廢並寫一句，不讓按鈕自己默默變回原字。
+export function dropStale() {
+  for (const j of deps.getView()?.snapshot?.jobs ?? []) {
+    const was = turned.get(j?.id);
+    if (j && was?.version !== j.version) turned.set(j.id, { version: j.version, at: was ? deps.now() : -Infinity });
+  }
+  if (!armed?.seen || armed.job === null || liveVersion(armed.job.id) === armed.job.version) return;
+  // 3 秒早就過了、只是還沒清掉的：不是在等第二下，不寫字。
+  if (deps.now() - armed.at < ARM_MS) results.set(armed.scope, { code: armed.code, phase: 'bad', text: CHANGED_TEXT });
+  armed = null;
+}
 // 送出去還沒回的，照工作分。兩筆在路上重疊時，先讀好、後到的那份「這件的新樣子」可能是舊的，
 // 版本號又一樣（選題目、復原都不加版本號）分不出來：重疊過的都不拿回來的換，改重抓整包。
 const flights = new Map(); // 工作編號 → Set of {mixed}
@@ -140,7 +167,7 @@ function land(id, mine) {
 const results = new Map();
 const drafts = new Map();
 const filled = new Set(); // 哪幾格的字是程式先填的、他還沒改過
-let armed = null; // {id, at, last, timed}；at 是第一下（3 秒從它算），last 是上一次按（隔多久從它算）
+let armed = null; // {id, at, last, timed, seen, code, scope, job}；at 是第一下（3 秒從它算），last 是上一次按（隔多久從它算），seen 是同意類第一下看著的那一版
 
 export function isPending(me) {
   return pending.has(idOf(me));
@@ -149,7 +176,7 @@ export function isPending(me) {
 // 第一下按過、在等第二下（要原因的一直等到送出或取消；不用原因的 3 秒內）。
 export function isArmed(me) {
   if (!armed || armed.id !== idOf(me)) return false;
-  return !armed.timed || deps.now() - armed.at < ARM_MS;
+  return !armed.timed || (deps.now() - armed.at < ARM_MS && armed.seen === seenOf(me));
 }
 
 // 第二下那顆的字：要按兩下的寫紅色〔確定…？〕，只要原因的照原字。
@@ -167,6 +194,7 @@ export function disarm(me) {
 }
 
 // 那件工作（數字）或頁面層的 scope（字串）最後一次按的結果：{code, phase: 'pending'|'ok'|'bad', text} 或 null。
+// 按第一下收掉的是 {phase: 'gone', text: '', was, look}：原本的字與樣子，給畫面留位置用。
 export function resultFor(jobOrScope) {
   const key = typeof jobOrScope === 'number' ? `job:${jobOrScope}` : jobOrScope ?? 'page';
   return results.get(key) ?? null;
@@ -188,6 +216,35 @@ export function dropFilled(key) {
   if (filled.has(key)) setDraft(key, '');
 }
 
+// 沒送出、只提醒一句的字（「先寫一句再送」），只在面板底部看得到。跟結果分開記：旁邊還沒看過的「沒成功」、別顆的「處理中…」不能被它蓋掉。
+// 記下來才寫：只寫在畫面上的話，一重畫整行不見，按鈕就往下掉。box 是在叫人寫哪一格（打字格的鍵）：那格的字改過了，下次重畫就看不見。
+const NEED_REASON = '先寫一句原因再送';
+const hints = new Map();
+export function hint(job, text, box = null) {
+  const key = `job:${job.id}`;
+  const r = results.get(key);
+  if (['ok', 'gone'].includes(r?.phase) || r?.text === NEED_REASON) results.delete(key);
+  hints.set(key, { phase: 'hint', text, box, had: box && draft(box).trim(), version: job.version });
+  deps.redraw();
+}
+// 這件現在要寫的提醒；換了一版就不算，那張卡可能已經沒有那一格。
+export function hintFor(job) {
+  const r = hints.get(`job:${job.id}`);
+  if (!r || r.version !== job.version) return null;
+  return r.box && draft(r.box).trim() !== r.had ? vanish(r) : r;
+}
+// 重新打開那件的面板：上次的提醒不留。
+export const dropHint = (job) => hints.delete(`job:${job.id}`);
+
+// 只是看不見，位置留著（was）：整行拿掉的話按鈕會往下掉，原地再按一下就按到別顆。
+const vanish = (r) => (r.phase === 'gone' ? r : { ...r, phase: 'gone', text: '', was: r.text, look: r.phase });
+// 按第一下時收掉同一件上一次的「完成」「內容剛更新」與提醒：跟〔確定…？〕並排會以為這一顆已經送出。
+function clearSaid(key) {
+  const r = results.get(key);
+  if (r?.phase === 'ok' || r?.text === CHANGED_TEXT) results.set(key, vanish(r));
+  if (hints.has(key)) hints.set(key, vanish(hints.get(key)));
+}
+
 function actionOf(code, action) {
   const list = ACTIONS[code];
   if (!list) throw new Error(`${code} 不是會送出的按鈕`);
@@ -204,29 +261,38 @@ function actionOf(code, action) {
 //   draftKeys 是送出成功後要清掉的打字格鍵；onOk(reply) 成功後再做的事；onBad() 沒成功時、重畫前再做的事；
 //   okText(reply, input) 成功時取代「完成」那兩個字，把話說完（例：「完成：已放到 12/10 09:00」）。
 // 畫面上一次只留最近按的那顆的「完成」：按下一顆時，別顆成功的字清掉（「沒成功」留著，免得漏看）。
-// 回一個字說這次怎麼了：armed（第一下）、need_reason（原因空白）、busy（還在送）、no_input、ok、bad、unpaired。
+// 回一個字說這次怎麼了：armed（第一下）、changed（同意類的，內容剛換過、沒送）、need_reason（原因空白）、busy（還在送）、no_input、ok、bad、unpaired。
 export async function press(me) {
   const action = actionOf(me.code, me.action);
   const id = idOf(me);
   if (pending.has(id)) return 'busy';
   if (me.code === 'B12' && deps.now() - (answered.get(me.job?.id) ?? -Infinity) < NEXT_QUESTION_MS) return 'busy';
   const twice = isTwice(me.code, me.variant);
+  if (agrees(me) && changed(me)) {
+    if (armed?.id === id) armed = null;
+    results.set(scopeOf(me), { code: me.code, phase: 'bad', text: CHANGED_TEXT });
+    deps.redraw();
+    return 'changed';
+  }
   let reason = null;
   if (me.reason) {
     if (!isArmed(me)) {
+      clearSaid(scopeOf(me));
       armed = { id, at: deps.now(), last: deps.now(), timed: false };
       deps.redraw();
       return 'armed';
     }
     reason = draft(reasonKey(me)).trim();
     if (!reason) {
-      // 沒寫原因按確定：不送，寫一句說為什麼沒反應；原因框照樣開著。
-      results.set(scopeOf(me), { code: me.code, phase: 'bad', text: '先寫一句原因再送' });
+      // 沒寫原因按確定：不送，寫一句說為什麼沒反應；原因框照樣開著。別顆的提醒先收掉，不然兩句並排不知道寫哪格。
+      clearSaid(scopeOf(me));
+      results.set(scopeOf(me), { code: me.code, phase: 'bad', text: NEED_REASON });
       deps.redraw();
       return 'need_reason';
     }
   } else if (twice && !isArmed(me)) {
-    armed = { id, at: deps.now(), last: deps.now(), timed: true };
+    clearSaid(scopeOf(me));
+    armed = { id, at: deps.now(), last: deps.now(), timed: true, seen: seenOf(me), code: me.code, scope: scopeOf(me), job: me.job ?? null };
     deps.later(() => {
       if (armed?.id === id && deps.now() - armed.at >= ARM_MS) {
         armed = null;
@@ -250,7 +316,10 @@ export async function press(me) {
   const body = { format: 4, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
   const key = scopeOf(me);
   pending.add(id);
-  for (const [k, r] of results) if (k !== key && r.phase === 'ok') results.delete(k);
+  for (const [k, r] of results) if (k !== key && ['ok', 'gone'].includes(r.phase)) results.delete(k);
+  hints.clear();
+  // 同一件改按了別顆：原本在等第二下的那顆就算了，不然這顆成功讓版本加一，會被當成換版、蓋掉「完成」。
+  if (armed?.timed && armed.scope === key) armed = null;
   results.set(key, { code: me.code, phase: 'pending', text: '處理中…' });
   deps.redraw();
   let reply;
@@ -372,9 +441,11 @@ export async function markSeen(job) {
 
 // 測試用：清掉所有狀態。
 export function resetAct() {
+  turned.clear();
   pending.clear();
   flights.clear();
   results.clear();
+  hints.clear();
   drafts.clear();
   filled.clear();
   armed = null;

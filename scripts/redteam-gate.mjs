@@ -679,7 +679,7 @@ export function stage(env) {
     if (existsSync(at) || lstatSync(at, { throwIfNoEntry: false })) rmSync(at, { recursive: true, force: true });
   }
 
-  return { sure, resume, stopResume, setRules, stop, start, up, workers, stopWorkers, restore, putFilesBack, dropCopies, dropStray, prefix };
+  return { sure, resume, stopResume, setRules, stop, start, up, workers, stopWorkers, restore, putFilesBack, dropCopies, dropStray, prefix, talkName };
 }
 
 // 開跑時抄一份 bin/、tables/、服務檔，回它們的指紋。

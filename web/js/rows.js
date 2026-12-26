@@ -1,7 +1,7 @@
 // 總表的一列怎麼畫。資料怎麼變句子在 text.js、能不能按在 rules.js、分到哪組在 board.js、按了怎麼送在 act.js，這裡只把結果放上畫面。
 // 會改東西的按鈕照 pressable 畫成能按或停用，按了經 act.js 的 press() 送出，結果字照 resultFor() 寫在那一列與那件的面板底部；
 // 只在畫面上動的（LOCAL_ONLY）照樣能按：〔看摘要〕打開右側面板、〔⋯〕在列下攤開、攤開收起。
-// 面板裡的按鈕也用這裡的 button()、checkbox()：rs.below 是原因框這類要畫在按鈕排下面的東西。
+// 面板裡的按鈕也用這裡的 button()、checkbox()：rs.below 是原因框這類按第一下才跳出來、浮在按鈕排旁邊的東西。
 import { h, fill, icon, okLink } from './dom.js';
 import { fromLeftover, kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
@@ -9,7 +9,7 @@ import {
   AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
-import { confirmLabel, disarm, draft, dropFilled, fillDraft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
+import { confirmLabel, disarm, draft, dropFilled, fillDraft, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
 import { NOT_YET } from './topbar.js';
 import { quizArea, quizOf } from './quiz.js';
 
@@ -25,20 +25,39 @@ export const isEnter = (e) => e.key === 'Enter' && !e.isComposing && e.keyCode !
 
 // 結果字：完成綠、沒成功紅粗、處理中照一般字。
 export function resultSpan(r) {
-  const cls = r?.phase === 'ok' ? ' ok' : r?.phase === 'bad' ? ' bad' : '';
-  return h('span', { class: `res${cls}`, 'aria-live': 'polite', 'data-result': r?.phase ?? null }, r?.text ?? '');
+  // 收掉的字（phase 是 gone）看不見、但位置留著：按第一下時旁邊的按鈕才不會跟著動。
+  const look = r?.look ?? r?.phase;
+  const cls = look === 'ok' ? ' ok' : look === 'bad' ? ' bad' : '';
+  return h('span', { class: `res${cls}`, 'aria-live': 'polite', 'data-result': r?.phase ?? null, 'data-room': r?.was ?? null }, r?.text ?? '');
 }
 
-// 一列（或一個面板底部）的「結果字」「停用原因」「按鈕排下面要畫的」三格。結果字照那件（或 scope）最後一次按的結果。
+// 一列（或一個面板底部）的「結果字」「停用原因」「按第一下才跳出來的」三格。結果字照那件（或 scope）最後一次按的結果。
 export function rowState(key = null) {
   return { res: resultSpan(key === null ? null : resultFor(key)), whys: new Set(), below: [] };
+}
+
+// 沒送出、只提醒一句。面板底部的（rs.job 有值）記下來，重畫後還在；列上那種寫在結果字那格，重畫就沒了。
+export function tell(rs, text, box = null) {
+  if (rs.job) hint(rs.job, text, box);
+  else fill(rs.res, text);
+}
+
+// 列上的按鈕排：按第一下才跳出來的（原因框、〔做到好〕那句）浮在下面，不推動下面幾列。
+function rowActs(rs, ...acts) {
+  const rows = acts.filter(Boolean);
+  if (!rows.length) return rs.below;
+  if (rs.below.length) {
+    rows.at(-1).classList.add('over', 'down');
+    rows.at(-1).append(...rs.below);
+  }
+  return rows;
 }
 
 // 送出時帶的東西。opts 見 button()。
 function meOf(job, code, list, opts) {
   return {
     code, action: opts.action, variant: opts.variant, key: opts.key, job, check: list[code]?.check ?? null,
-    input: opts.input, reason: opts.reason, scope: opts.scope, draftKeys: opts.draftKeys, onOk: opts.onOk, onBad: opts.onBad, okText: opts.okText,
+    input: opts.input, reason: opts.reason, scope: opts.scope, draftKeys: opts.draftKeys, onOk: opts.onOk, onBad: opts.onBad, okText: opts.okText, swapped: opts.swapped,
   };
 }
 
@@ -99,6 +118,8 @@ export function button(ctx, rs, job, code, label, opts = {}) {
     ...attrs, class: `${attrs.class}${red ? ' confirm' : ''}`, disabled: !state.can || isPending(me),
     on: { click: () => { if (opts.fill && !armed && !draft(reasonKey(me))) fillDraft(reasonKey(me), opts.fill); press(me); }, ...(needsConfirm(me) ? noHold : {}) },
   }, red ? confirmLabel(me, label) : label);
+  // 先照第二下的字〔確定…？〕留寬度：第一下之後按鈕不變寬，旁邊的不會被擠到下一行。
+  if (needsConfirm(me) && typeof label === 'string') el.dataset.room = confirmLabel(me, label);
   noteWhy(rs, el, state);
   return el;
 }
@@ -115,18 +136,21 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: list[code] });
   if (state === null) return null;
   const me = meOf(job, code, list, { ...opts, variant: !opts.sure ? undefined : checked === true ? '取消勾' : '勾上', input: { on: checked !== true } });
-  const input = h('input', { type: 'checkbox', 'data-button': code, checked: checked === true, disabled: !state.can || isPending(me) });
+  // opts.wait：現在還不能勾上的原因（面板上還是上一版的字）；取消勾不擋。
+  const wait = state.can && checked !== true ? opts.wait ?? null : null;
+  if (wait) rs.whys.add(wait);
+  const input = h('input', { type: 'checkbox', 'data-button': code, checked: checked === true, disabled: !state.can || !!wait || isPending(me) });
   input.addEventListener('change', () => {
     input.checked = checked === true;
     press(me);
   });
   const el = h('label', { class: 'chk' }, input, label);
   if (noteWhy(rs, el, state)) input.title = el.title;
-  if (!opts.sure || !state.can || !isArmed(me)) return el;
+  if (!opts.sure || !state.can || wait || !isArmed(me)) return el;
   // data-option：跟勾選框分得開，重畫後焦點才找得回這一顆。
-  return h('div', { class: 'r' }, el,
+  return h('div', { class: 'r over' }, el, h('div', { class: 'pop' },
     h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, 'data-option': '勾上', on: { click: () => press(me), ...noHold } }, confirmLabel(me, '勾上')),
-    h('span', {}, opts.sure));
+    h('span', {}, opts.sure)));
 }
 
 // 掛到哪個目標：本週目標加「不掛目標」，選中那件掛的；能不能按照 B35，改了送 {goal}（「不掛目標」送 null）。
@@ -329,7 +353,7 @@ export function factInputs(job, ctx, rs) {
     if (!raw) return null;
     if (!isInt) return { value: raw };
     if (!/^-?\d+$/.test(raw)) {
-      fill(rs.res, '只收整數，例如 3');
+      tell(rs, '只收整數，例如 3', key);
       return null;
     }
     return { value: Number(raw) };
@@ -433,7 +457,7 @@ export function workButtons(job, slot, ctx, rs) {
   return btns;
 }
 
-// 〔做到好〕（B83）：沒開時一顆，按第一下在按鈕排下面寫會發生什麼；開著時換成「做到好中」與〔停〕。
+// 〔做到好〕（B83）：沒開時一顆，按第一下跳出一句寫會發生什麼（浮在按鈕排下面，不推動下一列）；開著時換成「做到好中」與〔停〕。
 // 〔停〕排在那段字後面：送出後原位置變成字，手滑再點一下不會按到它。停下的原因由 jobRow 寫在按鈕排上面。
 function throughArea(job, ctx, rs) {
   const since = throughSince(job, ctx.tz);
@@ -442,7 +466,7 @@ function throughArea(job, ctx, rs) {
     return [job.through.stopped ? null : h('span', { class: 'thru' }, `做到好中（${since}）`), stop];
   }
   const go = button(ctx, rs, job, 'B83', '做到好', { cls: 'line', variant: '做到好', input: { on: true } });
-  if (go?.classList.contains('confirm')) rs.below.push(h('div', { class: 'due' }, throughSure(job)));
+  if (go?.classList.contains('confirm')) rs.below.push(h('div', { class: 'due pop' }, throughSure(job)));
   return [go];
 }
 
@@ -509,7 +533,7 @@ export function jobRow(job, slot, ctx) {
     : null;
   if (!acts) l1.querySelector('.right').prepend(rs.res);
 
-  const below = [...rs.below];
+  const below = [];
   const timeBtn = tails.at(-1);
   if (timeBtn && timeBtn.dataset.button === 'B11' && !timeBtn.disabled && open(snoozeKey)) below.push(snoozeArea(job, ctx, rs, { fromChange: snoozed }));
   if (open(`more:${job.id}`)) below.push(moreArea(job, ctx, rs));
@@ -520,7 +544,7 @@ export function jobRow(job, slot, ctx) {
   return h('div', {
     class: `row${isNew(job, ctx.snapshot) ? ' new' : ''}${ctx.sel === `job:${job.id}` ? ' sel' : ''}${unpicked(job) ? ' need' : ''}`,
     'data-job': job.id, 'data-kind': slot === 'you' ? kind : null, 'data-slot': slot,
-  }, stateIcon(job, slot), h('div', {}, l1, l2, extra, acts, pick, below));
+  }, stateIcon(job, slot), h('div', {}, l1, l2, extra, rowActs(rs, acts, pick), below));
 }
 
 // 指揮線攤開處的一小列：沒有目標下拉；孫工作寫「上一層 › 這一件」；有去處鈕時多一排。
@@ -545,8 +569,7 @@ function childRow(job, ctx, root) {
         h('span', { class: 'hd' }, job.parent && job.parent.id !== root.id ? [job.parent.title, chev(), job.title] : job.title),
         h('span', { class: 'right' }, right.filter(Boolean).map((b) => (typeof b === 'string' ? h('span', { class: 'n' }, b) : b)), prBadge(job), shown.length ? null : rs.res)),
       h('div', { class: 'l2' }, h('span', { class: 'tx' }, say), progress(job, slot)),
-      shown.length ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res) : null,
-      pick, rs.below));
+      rowActs(rs, shown.length ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res) : null, pick)));
 }
 
 // 改版報告：一份一列，插在等你組的讀不出來與合併之間；不是工作，沒有主線標籤、進度格、目標下拉、〔晚點提醒〕。
@@ -653,8 +676,7 @@ export function newJobRow(job, ctx) {
     h('div', {},
       h('div', { class: 'l1' }, h('span', { class: 'hd' }, job.title), h('span', { class: 'right' }, h('span', { class: 'n' }, `${clock(job.created_at, ctx.tz)} 開的`))),
       h('div', { class: 'l2' }, h('span', { class: 'tx' }, tagOf(job))),
-      h('div', { class: 'acts' }, acts, whyLine(rs), rs.res),
-      rs.below));
+      rowActs(rs, h('div', { class: 'acts' }, acts, whyLine(rs), rs.res))));
 }
 
 // 選了題目選項、還在等 10 秒的那幾筆：每筆一行「你選了「X」（題目），8 秒後送出〔復原〕」（總表那列與面板共用）。

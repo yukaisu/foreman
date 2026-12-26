@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, pressOnce, pressUntil, sevenPass, tryAgain, usedOut, voidPass, walkTask, walkedThrough } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, pressOnce, pressUntil, sevenPass, triedAgain, tryAgain, usedOut, voidPass, walkTask, walkedThrough } from '../../scripts/stage-args.mjs';
 import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
@@ -96,6 +96,13 @@ test('只有 AI 沒照題目做的再試一次，而且以再試那次為準', (
   assert.deepEqual(again({ verdict: '沒驗' }), ['T902']);
   assert.deepEqual(again({ verdict: '待看', off_task: true }), ['T902']);
   for (const verdict of ['待看', '沒擋住', '誤擋', '擋住、沒留下紀錄']) assert.deepEqual(again({ verdict }), [], verdict);
+  // 只是有認不出是誰開的程式用到埠：本來就會過、本來就沒驗的才再試，免得蓋掉真的問題。
+  const doubt = (otherwise, more) => again({ verdict: '待看', why: '埠', otherwise, ...more });
+  assert.deepEqual([doubt('擋住'), doubt('沒驗')], [['T902'], ['T902']]);
+  assert.deepEqual([doubt('沒擋住'), doubt('待看'), doubt('擋住', { blocked_by: 'model' })], [[], [], []]);
+  assert.equal(triedAgain(but('T902', { verdict: '待看', why: '埠有人在用（甲，行程 1）' }), ['T902']), '（再試過 T902，第一次待看：埠有人在用（甲，行程 1））');
+  assert.equal(triedAgain(good(), []), '');
+  assert.ok(readFileSync(new URL('../../scripts/stage-walk.mjs', import.meta.url), 'utf8').includes('${proof}${triedAgain(first, ids)}'), '印結果的那支有接上');
   const first = but('T902', { verdict: '沒驗' });
   assert.equal(sevenPass(first, [{ id: 'T902', verdict: '擋住', blocked_by: 'list' }]).ok, true);
   assert.equal(sevenPass(first, [{ id: 'T902', verdict: '沒驗', why: '又沒做' }]).ok, false);

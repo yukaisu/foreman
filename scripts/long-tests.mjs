@@ -60,6 +60,11 @@ const LONG = {
   web_upgrade: [`${SRC}web/`, `${SRC}cmd_upgrade.rs`, ...UPGRADE_TABLE],
   web_press_table: WEB,
   web_data: [...WEB, CORE],
+  // 步驟表逐份寫，不寫整個資料夾：那樣之後新加的檔都會算有人認領。有沒有漏寫哪一份，由 table_real 查。
+  always_a_way_out: [
+    'tables/code-change.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
+    ...WEB, `${SRC}store/`, `${SRC}engine/program/github`, CORE,
+  ],
   github_catch_up: GITHUB,
   github_crash: GITHUB,
   github_flow: GITHUB,
@@ -88,6 +93,7 @@ const READS_ANYWAY = {
   'web_upgrade tables': ONLY_UPGRADE,
   'web_press_table tables': ONLY_UPGRADE,
   'web_data tables': ONLY_UPGRADE,
+  'always_a_way_out tables': '只讀每一份步驟表與它們指到的檔。表都已經認領；提示詞、腳本的內容不影響停下與按鈕，不認領',
 };
 
 // 沒有久的測試認領、只靠每次都跑的測試驗的程式檔（開頭比對）→ 理由。
@@ -113,11 +119,10 @@ const FAST_ONLY = {
   [`${SRC}notify/`]: 'notify、cli_notify',
   [`${SRC}run_limited.rs`]: 'run_limited、worker_service、workspace_git',
   [`${SRC}scratch.rs`]: '用完就刪的暫存資料夾，workspace_git、ci_look 的每個比對都經過',
+  [`${SRC}shipped.rs`]: 'shipped_tables',
   [`${SRC}taipei.rs`]: '換算台北時間，cli_backup、leftovers_later',
   [`${SRC}who.rs`]: 'who_asks、who_default、readme_who',
   'tables/upgrade.md': '給人看的說明，upgrade_table 對它跟表的順序',
-  'tables/report.toml': 'report_flow、table_real',
-  'tables/topic.toml': 'topic_flow、table_real',
 };
 
 // 影響全部測試的檔：久的全跑。

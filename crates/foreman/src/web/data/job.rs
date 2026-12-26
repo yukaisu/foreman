@@ -177,9 +177,9 @@ pub fn one(
         "pr": side.pr.as_ref().map(|p| {
             // 讀不懂（只有手改的資料）給空的：合併那格讀同一欄會停下，不會因此漏查就合。
             let others: Vec<OtherCommit> = serde_json::from_str(&p.others).unwrap_or_default();
-            // 畫面只要這兩欄；`seen`、`files` 還沒進網頁資料的格式。
+            // `files`、`cut` 只給題目用，不送。
             let others: Vec<_> = (others.iter())
-                .map(|c| json!({"sha": c.sha, "title": c.title}))
+                .map(|c| json!({"sha": c.sha, "title": c.title, "seen": c.seen}))
                 .collect();
             json!({"number": p.number, "state": p.state, "url": p.url, "others": others, "local_only": p.local_only})
         }),
@@ -580,7 +580,7 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
     })
 }
 
-/// 停在合併那格：PR 裡又有別人推的提交時，畫面照它換按鈕主次與說明（格式說明 `failed` 那列）。
+/// 停在合併那格：PR 裡又有別人推的提交時，畫面照它、`why_stopped` 與 `seen` 換按鈕主次與說明（格式說明 `failed` 那列）。
 fn at_merge(r: &Readable) -> bool {
     let Status::WaitingYou { step, .. } = &r.row.job.status else {
         return false;

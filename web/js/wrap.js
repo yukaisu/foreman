@@ -5,7 +5,7 @@ import { fill, h } from './dom.js';
 import { onBoard, slotOf } from './board.js';
 import { resultFor } from './act.js';
 import { button, OPEN_LABEL, resultSpan, rowState, whyLine } from './rows.js';
-import { blockedLabel, headline, onlyHere, REVIEW_PICK, snoozeText, waitingWords, waitsText } from './text.js';
+import { blockedLabel, headline, onlyHere, REVIEW_PICK, snoozeText, unseenOf, waitingWords, waitsText } from './text.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -75,7 +75,7 @@ export function youLine({ item, job, same }) {
   if (job.place === 'dropped') return `你放棄了：${stop(job.dropped_reason) || '沒寫原因。'}要不用做，還是換個做法`;
   if (job.you.kind === 'confirm_start') return 'AI 寫好要改什麼了';
   if (job.you.kind !== 'merge') return headline(job);
-  const others = objects(job.pr?.others).length;
+  const others = unseenOf(job).length;
   return `修好了，等你合併${others ? `；有 ${others} 個提交沒審過` : ''}`;
 }
 
@@ -99,7 +99,7 @@ export function doneLine(d) {
 }
 
 // 一件該畫哪幾顆 [編號, 字, 樣式]：沒變成工作的、放棄了的用談的，沒有按鈕。
-// 〔合併〕只有沒夾帶沒審過的提交、不是靠這台電腦檢查過的、你說過的話也都有 AI 照做的才直接給，不然要先打開看：後端照樣收，擋的只有這裡。
+// 〔合併〕只有 PR 裡沒有別人推的提交（審過的也算：先看過有哪些再合）、不是靠這台電腦檢查過的、你說過的話也都有 AI 照做的才直接給，不然要先打開看：後端照樣收，擋的只有這裡。
 export function buttonsOf({ item, job, same }) {
   if (same || !item.job || job.place === 'dropped') return [];
   const kind = job.you.kind;
@@ -147,8 +147,9 @@ function goneRow(x, cx) {
 
 // 收成一行的那段。攤不攤開記在總表（cx.keep），重畫照舊；自己開關時不重畫，鍵盤焦點才留在原處。
 function fold(key, label, cx, ...body) {
-  const el = h('details', { class: 'auto', 'data-fold': key }, h('summary', {}, label), body);
+  const el = h('details', { class: 'auto', 'data-fold': key }, h('summary', { on: { click: () => cx.keep(key, !el.open) } }, label), body);
   el.open = cx.isOpen(key);
+  // 不是點標題打開的（例：瀏覽器頁內搜尋）靠這個記。
   el.addEventListener('toggle', () => cx.keep(key, el.open));
   return el;
 }

@@ -2,6 +2,7 @@
 // 標題列只在第一次畫（搜尋框不被換掉，打字時游標不會跑掉）；之後切分組、攤開、搜尋都只重畫 #groups，
 // 按鈕有了結果（refreshTable）再多重畫摘要行 #sums 與標題列那幾顆按鈕。
 import { h, fill, icon } from './dom.js';
+import { later } from './hold.js';
 import { byStream, classify, GROUP_ORDER, revealKeys, slotOf, tabCount } from './board.js';
 import { button, jobRow, newJobRow, noticeRow, revisionRow, rowState, whyLine } from './rows.js';
 import { goalDone, leftoverCounts, snoozeText } from './text.js';
@@ -222,7 +223,7 @@ let flashing = null; // {sel, at, scrolled}
 const FLASH_MS = 3000;
 export function flashLine(line) {
   flashing = { sel: `[data-line="${line}"]`, at: nowMs(), scrolled: false };
-  draw();
+  if (!later('table', draw)) draw();
 }
 function applyFlash() {
   if (!flashing) return;

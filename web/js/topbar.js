@@ -1,5 +1,6 @@
 // 頁頂、系統橫條與配對列。資料怎麼變句子在 text.js、按鈕能不能按在 rules.js，這裡只把結果放上畫面。
 import { h, fill } from './dom.js';
+import { later } from './hold.js';
 import { connText, dayLabel, DOWN_TEXT, LOCKED_TEXT, pairText, sysLines, whyText } from './text.js';
 import { pressable } from './rules.js';
 import { isPending, press, resultFor } from './act.js';
@@ -170,7 +171,7 @@ function togglePair() {
 }
 
 function renderAgain() {
-  if (last.view) renderTop(last.view, last.tz);
+  if (last.view && !later('top', renderAgain)) renderTop(last.view, last.tz);
 }
 
 // 〔記下〕送出時的那筆：輸入框的字在按下那刻讀。
