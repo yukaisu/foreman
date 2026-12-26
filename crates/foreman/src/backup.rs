@@ -21,7 +21,7 @@
 //!
 //! 還沒推的改動留不到的不讓整份失敗：是哪件、為什麼寫進 `backup.json` 的 `left_out`，由叫它的人說。
 //!
-//! 刻意不備份的：工作資料夾裡被 git 忽略的檔與編譯結果（大的有好幾 GB）、對話內容（在 Claude 自己的資料夾）、登入資料。
+//! 刻意不備份的：工作資料夾裡被 git 忽略、又沒收進版控的檔與編譯結果（大的有好幾 GB）、對話內容（在 Claude 自己的資料夾）、登入資料。
 
 use crate::backup_work::{self, LeftOut, Limits, OnGithub, Packed, file_names};
 use crate::cmd_run::{runs_dir, work_dir};
