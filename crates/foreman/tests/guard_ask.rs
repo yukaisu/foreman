@@ -39,8 +39,7 @@ fn ask(name: &str, lines: &str) -> Output {
         .unwrap()
         .write_all(lines.as_bytes())
         .unwrap();
-    let out = child.wait_with_output().unwrap();
-    out
+    child.wait_with_output().unwrap()
 }
 
 fn line(cmd: &str) -> String {
