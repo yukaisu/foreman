@@ -46,6 +46,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod kill_common;
+mod store_common;
 mod worker_common;
 
 #[path = "next_version/steps.rs"]

@@ -402,6 +402,8 @@ pub fn kill_run(stage: &mut Stage, tally: &mut Tally, wait: Duration, down: Dura
         "第 {} 支不是被 SIGKILL 收掉的：{status:?}",
         stage.started
     );
+    // 鎖可能還沒放開，馬上起下一支會說「有人在寫」、起不來。
+    super::store_common::wait_lock_released(&stage.db);
     tally.run_kills += 1;
     tally.run_kills_with_worker += u32::from(with_worker);
     stage.restart_at = Some(Instant::now() + down);
