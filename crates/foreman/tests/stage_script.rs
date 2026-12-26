@@ -15,6 +15,8 @@
 //!   照那個 PATH 找不到 claude 時一開始就停。要不要真的驗由 `claude-check --if-needed` 自己判（`tests/cli_run_claude.rs`）。
 //! - promote 試跑過了先備份（連正式的執行檔與服務檔）才裝；備份沒做成就不裝、不重起。放備份的位置沒給、
 //!   不是完整路徑、上一層不在時，一開始就停。備份本身做得對不對在 `tests/backup.rs`、`tests/cli_backup.rs`。
+//! - promote 換到一半被強制砍掉（每一步前後各一次），照原指令再跑一次就換得完；帶程式的備份裡最新那份一定是換之前的程式，
+//!   README〈退回舊版〉那行查到的就是它。改換另一筆、換回上一筆、手動換過也都查得到，不會印現在裝著的這一版。
 //! - 放備份的位置：環境變數給的優先，沒給用正式服務檔記著的；換位置而本機保護清單還寫著舊的，一開始就停。
 //!   裝好新版、重起之前寫進服務檔；測試環境裝新版也寫（它自己的資料夾）。
 //! - 重起後網頁開了、AI 還在等驗 Claude Code 時接著等（上限另計）；AI 停著的原因不是在驗就馬上說失敗、印原因；服務停了馬上說失敗。
@@ -32,6 +34,9 @@
 //! 大檢查過了沒、急修合不合規矩由假的 `node` 回答，查得對不對在 `web/tests/batch.test.mjs`。
 //! 保護不到：setup（要真的 gh、Claude Code、常駐服務，靠真的裝一次）、真的系統紀錄長什麼樣（靠真的 deploy 一次）、
 //! 真瀏覽器檢查本身查得對不對（`scripts/web-check.mjs`，換版時真的跑）。
+//! 換到一半被中斷還有這幾種測不到：`cargo install` 自己搬檔的那一刻、真的停電（只用強制砍掉代表）、系統重起服務到一半、
+//! deploy；算指紋、寫小檔、推 `releases/` 這幾步不是假指令，沒有各砍一次。
+//! 備份只留最新 20 份：中斷後又做了快 20 份才再跑，會把有舊程式的那份擠掉，那次停在「沒記成」，再下一次就照常留新程式。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "exec_file/mod.rs"]
@@ -41,8 +46,25 @@ mod scratch;
 
 use foreman::claude_keeper::{IDLE_HEAD, Idle, READY_HEAD, idle_text};
 use foreman::guard::prints::{Installed, Keeper, Spot, Stop, Watch, Who};
+use std::collections::BTreeSet;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// 接在會改東西或跑檢查的假指令「寫一行記錄」後面：記錄那行是 `DIE_AT` 開頭時，把整組強制砍掉（連換版腳本自己），
+/// 演「換版換到一半被中斷」。`DIE_WHEN`：`before` 在這支做事之前，`after` 在它做完之後（中途 `exit` 的也算）。
+/// 砍的是整組，所以帶 `DIE_AT` 的那次一定要另起一組（`Site::run_args`），不然會砍到測試自己。
+const DIE: &str = r##"line="${0##*/} $*"
+die() { [ -n "$DIE_AT" ] && [ "$DIE_WHEN" = "$1" ] && case "$line" in "$DIE_AT"*) kill -KILL 0 ;; esac; }
+trap 'code=$?; die after; exit $code' EXIT
+die before
+"##;
+
+/// 記錄那行之後接上 `DIE` 的假指令。
+fn can_die(fake: &str) -> String {
+    let at = fake.find(">> \"$LOG\"\n").unwrap() + ">> \"$LOG\"\n".len();
+    format!("{}{DIE}{}", &fake[..at], &fake[at..])
+}
 
 /// `install` 把當時的換版紀錄抄一份到 `$STATE/note-at-install`（正式那套的）與 `$STATE/<紀錄檔名>-at-install`
 /// （測試環境的兩份）：看得出裝之前寫的是什麼。
@@ -116,6 +138,7 @@ echo "$which 的總數：0 處"
 /// `CLAUDE_BAD` 有值時 `claude-check` 用那個結束碼結束；它拿到的 PATH 記在 `$STATE/claude-path`。
 /// `SELF_BAD` 有值時 `selfcheck` 回 1（這一版讀不了那個資料檔）。
 /// 備份帶到的 installed-commit 抄一份到 `$STATE/kept-commit`：看得出備份當下寫的是哪一筆。
+/// `backup` 真的建 `<--to>/<序號>-manual/`，`--keep` 的檔放進 `program/`，照真的那句印（那句對不對在 `tests/cli_backup.rs`）。
 const FOREMAN: &str = r##"#!/bin/sh
 echo "foreman $*" >> "$LOG"
 [ "$1 $2" = "stage check" ] && [ -n "$NOT_STAGE" ] && exit 1
@@ -124,6 +147,14 @@ echo "foreman $*" >> "$LOG"
 [ "$1" = claude-check ] && [ -n "$CLAUDE_BAD" ] && { echo "沒過第 7 項"; exit "$CLAUDE_BAD"; }
 [ "$1" = backup ] && [ -n "$NO_BACKUP" ] && { echo "備份沒做成：沒空間了" >&2; exit 75; }
 for a in "$@"; do case "$a" in */installed-commit) cp "$a" "$STATE/kept-commit" ;; esac; done
+if [ "$1" = backup ]; then
+  n=$(($(cat "$STATE/backup-n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STATE/backup-n"
+  to=; prev=
+  for a in "$@"; do [ "$prev" = --to ] && to=$a; prev=$a; done
+  made=$to/$(printf '20260101-%06d-manual' "$n"); mkdir -p "$made"; prev=
+  for a in "$@"; do [ "$prev" = --keep ] && mkdir -p "$made/program" && cp "$a" "$made/program/"; prev=$a; done
+  echo "備份好了：$made（第 1 版、1 件工作）"
+fi
 exit 0
 "##;
 
@@ -187,6 +218,8 @@ struct Site {
 
 struct Ran {
     code: Option<i32>,
+    /// 被哪個訊號結束的（9 是強制砍掉）。
+    signal: Option<i32>,
     all: String,
     log: String,
 }
@@ -218,13 +251,13 @@ impl Site {
         // 跟真的 repo 一樣不追蹤 target/：promote 編出來的執行檔不算沒提交的改動。
         std::fs::write(dir.join("repo/.gitignore"), "/target/\n").unwrap();
         for (name, text) in [
-            ("cargo", CARGO),
-            ("node", NODE),
-            ("foreman", FOREMAN),
-            ("systemctl", SYSTEMCTL),
-            ("journalctl", JOURNALCTL),
+            ("cargo", can_die(CARGO)),
+            ("node", can_die(NODE)),
+            ("foreman", can_die(FOREMAN)),
+            ("systemctl", can_die(SYSTEMCTL)),
+            ("journalctl", JOURNALCTL.to_string()),
         ] {
-            exec_file::write(&dir.join("fake").join(name), text);
+            exec_file::write(&dir.join("fake").join(name), &text);
         }
         exec_file::write(&dir.join("prod/bin/foreman"), "#!/bin/sh\n# 正式那支\n");
         // 假 gitleaks 不放在 PATH 上（`FOREMAN_STAGE_GITLEAKS` 指過去）：找不到的那列拿掉這個變數就找不到。
@@ -258,6 +291,105 @@ impl Site {
         s.git(&["push", "-q", "origin", "main"]);
         s.git(&["push", "-q", "origin", &format!("main:refs/heads/rc/{RC}")]);
         s
+    }
+
+    /// 跟正式那套一樣：服務檔的執行檔就是 `cargo install` 裝的位置，現在裝著舊的一版。`new` 給的是另一個位置，
+    /// 裝完它也不會變，看不出「再跑一次時正式的程式已經是新的」。
+    fn like_real(test: &str) -> Site {
+        let s = Site::new(test);
+        let unit = s.dir.join("prod/foreman.service");
+        let text = std::fs::read_to_string(&unit).unwrap();
+        let from = s.dir.join("prod/bin/foreman").display().to_string();
+        assert_eq!(text.matches(&from).count(), 1, "{text}");
+        let to = s.prod_bin().display().to_string();
+        std::fs::write(&unit, text.replace(&from, &to)).unwrap();
+        std::fs::create_dir_all(s.prod_bin().parent().unwrap()).unwrap();
+        exec_file::write(&s.prod_bin(), &format!("#!/bin/sh\n{OLD}\n"));
+        std::fs::write(s.dir.join("prod/installed-commit"), "舊的那一筆\n").unwrap();
+        s.program(1);
+        s.passed(&s.head());
+        s
+    }
+
+    fn prod_bin(&self) -> PathBuf {
+        self.dir.join("home/.cargo/bin/foreman")
+    }
+
+    /// 接下來編出來的是第 `n` 版：每一版內容不同，才分得出備份裡、裝著的是哪一版。
+    fn program(&self, n: u32) {
+        let text = format!("{}# 第 {n} 版\n", can_die(FOREMAN));
+        exec_file::write(&self.dir.join("fake/foreman"), &text);
+    }
+
+    /// 主分支多一筆，它是第 `n` 版，已經可以換上正式版。回那一筆。
+    fn release(&self, n: u32) -> String {
+        self.another();
+        self.git(&[
+            "push",
+            "-q",
+            "origin",
+            &format!("main:refs/heads/rc/2026-01-{n:02}"),
+        ]);
+        self.program(n);
+        self.passed(&self.head());
+        self.head()
+    }
+
+    /// 切回第 `n` 版的那一筆。
+    fn back_to(&self, n: u32, commit: &str) {
+        self.git(&["checkout", "-q", commit]);
+        self.program(n);
+    }
+
+    /// 換正式版，要換得成。
+    fn promote(&self) -> Ran {
+        let r = self.run("promote", &[]);
+        assert_eq!(r.code, Some(0), "{}\n{}", r.all, r.log);
+        r
+    }
+
+    /// 換正式版，在 `at` 開頭那一步之前或之後被強制砍掉。
+    fn cut(&self, at: &str, when: &str) {
+        let r = self.run("promote", &[("DIE_AT", at), ("DIE_WHEN", when)]);
+        assert_eq!(r.signal, Some(9), "{when}「{at}」沒砍到：{}", r.all);
+    }
+
+    /// 有帶程式的備份，舊到新：（資料夾, 哪一版程式, 配的是哪一筆）。
+    fn kept(&self) -> Vec<(PathBuf, String, String)> {
+        let mut all: Vec<PathBuf> = std::fs::read_dir(self.backups())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.join("program/foreman").exists())
+            .collect();
+        all.sort();
+        all.into_iter()
+            .map(|p| {
+                let commit = std::fs::read_to_string(p.join("program/installed-commit")).unwrap();
+                let program = which(&p.join("program/foreman"));
+                (p, program, commit.trim().to_string())
+            })
+            .collect()
+    }
+
+    /// 照 README〈退回舊版〉那行查要用哪一份備份，回它印的位置。
+    fn asked(&self) -> PathBuf {
+        let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+        let readme = std::fs::read_to_string(readme).unwrap();
+        let section = readme.split("\n### 退回舊版\n").nth(1).unwrap();
+        let section = section.split("\n### ").next().unwrap();
+        let mut lines = section.lines().filter(|l| l.starts_with("for b in "));
+        let line = lines.next().expect("README〈退回舊版〉沒有查詢那一行");
+        assert!(lines.next().is_none(), "查詢的那一行有兩行");
+        let place = "/mnt/omo12t/ivan/foreman-backups";
+        assert!(line.contains(place), "{line}");
+        let out = Command::new("bash")
+            .args(["-c", &line.replace(place, self.backups().to_str().unwrap())])
+            .env("HOME", self.dir.join("home"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.trim().is_empty(), "一份都沒印：{out:?}");
+        PathBuf::from(text.trim())
     }
 
     /// origin 上 `prefix/` 底下的分支：（名字, 指到哪個 commit），照名字排。
@@ -339,7 +471,11 @@ impl Site {
         std::fs::write(&log, "").unwrap();
         // 不接真的 PATH：這台機器裝了 gitleaks 的話，「找不到 gitleaks」那列會被它騙過。
         let path = format!("{}:/usr/bin:/bin", self.dir.join("fake").display());
-        let out = Command::new("bash")
+        let mut c = Command::new("bash");
+        if vars.iter().any(|(k, _)| *k == "DIE_AT") {
+            c.process_group(0);
+        }
+        let out = c
             .arg(self.repo().join("scripts/stage.sh"))
             .args(args)
             .current_dir(self.repo())
@@ -362,6 +498,8 @@ impl Site {
             .env_remove("CLAUDE_BAD")
             .env_remove("REBUILT")
             .env_remove("NOTE_STUCK")
+            .env_remove("DIE_AT")
+            .env_remove("DIE_WHEN")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CARGO_HOME")
             .env_remove("TOUCH_PROD")
@@ -381,6 +519,7 @@ impl Site {
             .unwrap();
         Ran {
             code: out.status.code(),
+            signal: out.status.signal(),
             all: format!(
                 "{}{}",
                 String::from_utf8(out.stdout).unwrap(),
@@ -389,6 +528,15 @@ impl Site {
             log: std::fs::read_to_string(&log).unwrap(),
         }
     }
+}
+
+/// 換版之前裝著的那支，最後一行寫的。
+const OLD: &str = "# 舊程式";
+
+/// 這支假程式是哪一版：最後一行。
+fn which(program: &Path) -> String {
+    let text = std::fs::read_to_string(program).unwrap();
+    text.lines().last().unwrap().to_string()
 }
 
 /// 這行是問 `batch.mjs`（大檢查過了沒、急修合不合規矩）：只是讀，不算動到什麼。
@@ -1375,6 +1523,169 @@ fn promote_does_not_install_without_a_backup() {
         assert!(r.all.contains(why), "{to}：{}", r.all);
         assert!(touched_nothing(&r), "{to}：{}", r.log);
     }
+}
+
+/// 換到一半在每一步前後各被砍一次，照原指令再跑一次：都換得完，而且帶程式的備份裡最新那份是舊程式配舊的那一筆，
+/// 照 README 那行查到的就是它。要砍哪幾步從一次正常換版的記錄取，以後多一步會自己多砍一格。
+/// 拿掉 promote「只備份資料檔」的判斷、或判斷裡認「這一筆已經記了」的那半，會紅。
+#[test]
+fn a_promote_cut_short_anywhere_is_finished_by_running_it_again() {
+    let s = Site::like_real("cut-none");
+    let all = steps(&s.promote());
+    // 路徑每個暫存資料夾不同，只取到第一個完整路徑之前。
+    let places: BTreeSet<String> = all
+        .iter()
+        .map(|l| {
+            l.split_once(" /")
+                .map_or(l.clone(), |(a, _)| format!("{a} "))
+        })
+        .collect();
+    assert_eq!(places.len(), all.len(), "有兩步分不開：{all:?}");
+    assert!(places.len() >= 11, "{places:?}");
+    // 暫存資料夾要在這條執行緒建（`scratch`），砍與再跑分幾條執行緒。
+    let mut cells = Vec::new();
+    for (i, at) in places.iter().enumerate() {
+        for when in ["before", "after"] {
+            cells.push((at, when, Site::like_real(&format!("cut-{i}-{when}"))));
+        }
+    }
+    std::thread::scope(|scope| {
+        for some in cells.chunks(cells.len().div_ceil(4)) {
+            scope.spawn(move || {
+                for (at, when, s) in some {
+                    finished_after_a_cut(s, at, when);
+                }
+            });
+        }
+    });
+}
+
+fn finished_after_a_cut(s: &Site, at: &str, when: &str) {
+    let cell = format!("{when}「{at}」");
+    s.cut(at, when);
+    let already = which(&s.prod_bin()) != OLD;
+    let r = s.promote();
+    assert_eq!(which(&s.prod_bin()), "# 第 1 版", "{cell}：裝的不是新的");
+    let head = s.head();
+    assert_eq!(s.installed(), Some(head.clone()), "{cell}");
+    assert!(
+        steps(&r).contains(&"systemctl --user restart foreman".to_string()),
+        "{cell}：沒重起\n{}",
+        r.log
+    );
+    assert_eq!(
+        s.branches("releases"),
+        [(RC.to_string(), head)],
+        "{cell}：GitHub 上沒記正式版是哪一筆"
+    );
+    let kept = s.kept();
+    let (place, program, commit) = kept.last().expect("沒有帶程式的備份");
+    assert_eq!(
+        (program.as_str(), commit.as_str()),
+        (OLD, "舊的那一筆"),
+        "{cell}：最新那份帶的不是舊程式：{kept:?}"
+    );
+    assert_eq!(&s.asked(), place, "{cell}：照 README 查到的不是那一份");
+    let says = format!("這次只備份資料檔，換之前的舊程式在 {}\n", place.display());
+    assert_eq!(r.all.contains(&says), already, "{cell}：{}", r.all);
+}
+
+/// 沒被中斷的照舊：每次換版都留換之前那一版，照 README 手動換過的也是。同一筆重換只備份資料檔。
+/// 判斷寫成「紀錄對不上就算換到一半」的話，手動換過那段會紅。
+#[test]
+fn each_promote_keeps_the_version_before_it() {
+    let s = Site::like_real("keep-each");
+    let first = s.head();
+    s.promote();
+    let second = s.release(2);
+    for again in [false, true] {
+        let r = s.promote();
+        assert_eq!(r.all.contains("這次只備份資料檔"), again, "{}", r.all);
+        assert!(!r.all.contains("沒換完"), "{}", r.all);
+        let (place, program, commit) = s.kept().pop().unwrap();
+        assert_eq!((program.as_str(), &commit), ("# 第 1 版", &first));
+        assert_eq!(s.asked(), place);
+    }
+    assert_eq!(s.installed(), Some(second));
+
+    // 照 README 的步驟手動換上第 3 版：沒有人改 `installed-from`。
+    let third = s.release(3);
+    exec_file::copy(&s.dir.join("fake/foreman"), &s.prod_bin());
+    std::fs::write(s.dir.join("prod/installed-commit"), format!("{third}\n")).unwrap();
+    s.release(4);
+    s.promote();
+    let (place, program, commit) = s.kept().pop().unwrap();
+    assert_eq!((program.as_str(), &commit), ("# 第 3 版", &third));
+    assert_eq!(s.asked(), place);
+}
+
+/// 換到一半被砍，改換另一筆：說得出再往前那一版在哪，README 那行印的都不是現在裝的這一版。
+#[test]
+fn after_a_cut_another_version_still_leaves_a_way_back() {
+    // 裝好、還沒記是哪一筆就斷：第 1 版不留，認換之前那份。
+    let s = Site::like_real("cut-other-early");
+    s.cut("cargo install", "after");
+    s.release(2);
+    let r = s.promote();
+    let (old, program, _) = s.kept().pop().unwrap();
+    assert_eq!(program, OLD);
+    let says = format!("換之前的舊程式在 {}\n", old.display());
+    assert!(r.all.contains(&says), "{}", r.all);
+    assert_eq!(s.asked(), old);
+
+    // 記了才斷：第 1 版照常留，另外說再往前那份在哪。
+    let s = Site::like_real("cut-other-late");
+    let first = s.head();
+    s.cut("foreman service add-down-notice", "after");
+    let (old, _, _) = s.kept().pop().unwrap();
+    s.release(2);
+    let r = s.promote();
+    let says = format!(
+        "上次換的 {first} 沒換完：這次照常留它的程式，再往前那一版在 {}\n",
+        old.display()
+    );
+    assert!(r.all.contains(&says), "{}", r.all);
+    let (place, program, commit) = s.kept().pop().unwrap();
+    assert_eq!((program.as_str(), &commit), ("# 第 1 版", &first));
+    assert_eq!(s.asked(), place);
+
+    // 第 1 版換完，第 2 版在裝之前、或裝好就斷，換回第 1 版：要退的都是第 1 版之前那支。
+    for when in ["before", "after"] {
+        let s = Site::like_real(&format!("cut-back-{when}"));
+        let first = s.head();
+        s.promote();
+        s.release(2);
+        s.cut("cargo install", when);
+        let now = which(&s.prod_bin());
+        assert_ne!(which(&s.asked().join("program/foreman")), now, "{when}");
+        s.back_to(1, &first);
+        s.promote();
+        assert_eq!(which(&s.prod_bin()), "# 第 1 版", "{when}");
+        assert_eq!(which(&s.asked().join("program/foreman")), OLD, "{when}");
+    }
+}
+
+/// 記著的那份備份讀不到：說一句，照常留程式。旁邊留著寫到一半的 `installed-from.new`：不管它，照樣接得完，跑完也不留。
+#[test]
+fn a_cut_promote_copes_with_a_lost_backup_or_a_half_written_note() {
+    let s = Site::like_real("cut-lost");
+    s.cut("cargo install", "after");
+    let (old, _, _) = s.kept().pop().unwrap();
+    std::fs::rename(s.backups(), s.dir.join("disk/搬走了")).unwrap();
+    let r = s.promote();
+    let says = format!("上次換之前的舊程式記在 {}，現在讀不到\n", old.display());
+    assert!(r.all.contains(&says), "{}", r.all);
+    assert_eq!(s.kept().len(), 1, "沒有舊的可認時要照常留程式");
+
+    let s = Site::like_real("cut-note");
+    s.cut("cargo install", "after");
+    let half = s.dir.join("prod/foreman.db.installed-from.new");
+    std::fs::write(&half, "寫到一").unwrap();
+    s.promote();
+    let (place, program, _) = s.kept().pop().unwrap();
+    assert_eq!(program, OLD);
+    assert_eq!(s.asked(), place);
+    assert!(!half.exists(), "沒有先寫旁邊再改名");
 }
 
 /// 任一份檢查沒過：停在試跑資料檔之前。拿掉任一份 `web_passed` 的判斷會紅。
