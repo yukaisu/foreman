@@ -100,18 +100,6 @@ fn open_high(w: &mut World, key: &'static str) -> JobId {
     id
 }
 
-/// 停在關卡等你時是第幾格。
-fn ask_step(status: &Status) -> Option<usize> {
-    match status {
-        Status::WaitingYou {
-            step,
-            why: Why::Gate,
-            ..
-        } => Some(*step),
-        _ => None,
-    }
-}
-
 fn not_now(r: Result<i64, StoreError>, what: &str) {
     assert!(
         matches!(r, Err(StoreError::Refused(Refusal::NotNow))),
@@ -323,12 +311,22 @@ fn an_ai_cannot_lower_the_risk_with_its_result() {
         children: None,
         report: Report::default(),
     };
-    let _ = w.h.apply(Act::new(id, event, Actor::Program));
+    w.h.apply(Act::new(id, event, Actor::Program)).unwrap();
     assert_eq!(risk(&w, id).as_deref(), Some("high"));
     let Read::Ok(r) = w.reader.job(id).unwrap().unwrap() else {
         panic!("讀不回來");
     };
-    assert_eq!(ask_step(&r.row.job.status), None, "不能算過、走到方向確認");
+    let status = &r.row.job.status;
+    assert!(
+        matches!(
+            status,
+            Status::WaitingYou {
+                why: Why::Broken { .. },
+                ..
+            }
+        ),
+        "要停在沒做完：{status:?}"
+    );
 }
 
 /// 改不得的：不在方向確認那一關、步驟表沒宣告風險、改了計畫停不停都一樣。

@@ -129,6 +129,12 @@ export function whyLine(rs) {
   return rs.whys.size ? h('span', { class: 'res why' }, [...rs.whys].join('；')) : null;
 }
 
+// 〔取消〕按完就不見了：焦點放回同一個勾選框，用鍵盤的人不用從頁首重找。
+function cancelOff(me) {
+  disarm(me);
+  document.querySelector(`#panel input[data-button="${me.code}"]`)?.focus({ preventScroll: true });
+}
+
 // 授權的勾選框：勾不勾照後端給的；按了先彈回原樣再送 {on: 相反}，成功後照回來的那件重畫。
 // opts.sure：勾上收不回的那格（B25）給的一句話；勾上要按兩下，第一下之後旁邊出紅色〔確定勾上？〕與這句，取消勾照舊一下。
 // opts.off：反過來，取消勾才要按兩下的（B76）：{word 紅色那顆的字, sure 每行一句, wait 現在還不能取消勾的原因}。
@@ -155,7 +161,7 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   // data-option：跟勾選框分得開，重畫後焦點才找得回這一顆。
   return h('div', { class: 'r over' }, el, h('div', { class: 'pop' },
     h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, 'data-option': word, on: { click: () => press(me), ...noHold } }, confirmLabel(me, word)),
-    off ? h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => disarm(me) } }, '取消') : null,
+    off ? h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => cancelOff(me) } }, '取消') : null,
     off ? h('div', { class: 'sure' }, ...off.sure.map((t) => h('div', {}, t))) : h('span', {}, opts.sure)));
 }
 

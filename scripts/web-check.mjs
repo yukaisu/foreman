@@ -2175,6 +2175,7 @@ export async function checkInPlace(browser, base) {
       await open();
       await page.click('#panel .pf .pop .ghost');
       if (await page.$(yes)) no('按〔取消〕沒收起');
+      if (!(await page.evaluate((s) => document.activeElement === document.querySelector(s), box))) no('按〔取消〕後焦點沒回到勾選框');
       await open();
       if (await sent()) no(`還沒按紅色那顆就送了 ${await sent()}`);
       await at.pass(20000); // 看理由看了 20 秒
@@ -2188,6 +2189,22 @@ export async function checkInPlace(browser, base) {
       await page.evaluate(() => window.__place.tick());
       if ((await sent()) !== 'B76') no(`按了紅色那顆送出「${await sent()}」，該是一次 B76`);
     }, { widths: [1280, 390] });
+  }
+  // 後果與理由拿不到就不准改低：勾選框按不動，寫為什麼。
+  for (const [name, said, answer] of [
+    ['面板內容拿不到', '拿不到這件的內容', () => null],
+    ['風險讀不回來', '風險的紀錄讀不回來', (b) => ({ ...b, panel: { ...b.panel, risk: null } })],
+  ]) {
+    add(`改成低，${name}`, 'trouble', async ({ page }, no) => {
+      await page.route('**/api/panel*', async (r) => {
+        const res = await r.fetch();
+        const body = answer(await res.json());
+        await (body ? r.fulfill({ response: res, json: body }) : r.abort());
+      });
+      await show(page, '#panel .pf', 470);
+      if (!(await page.isDisabled('#panel .pf input[data-button="B76"]'))) no('還按得動');
+      if (!(await page.textContent('#panel .pf')).includes(said)) no(`沒寫「${said}」`);
+    }, { widths: [1280] });
   }
   // 沒成功的紅字：選中的列、有新消息的列、頁頂配對列，三種亮底上都看得清楚。
   const red = async (page, where, no) => {
