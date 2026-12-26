@@ -5,9 +5,11 @@
 //! 所以真的系統服務停不停得下來不在這裡驗。區塊的跑法跟編輯器裡的 AI 下指令一樣，外面多包一層 `true && { eval … ; }`：
 //! 那種包法會讓裡面的 `set -e` 失效，所以「中間一步失敗，後面就不做」要這樣跑才驗得到。
 //! 拿掉會紅的：〈救回被刪的檔〉不收沒有 `(deleted)` 的 `-wal`（只刪主檔那一種）、不先暫停就抄、改回平常的停法；〈放回對話編號〉不放 `.owner`（整顆硬碟那支）；
-//! 〈退回舊版〉先用新程式看資料檔（結構升過那種）。
+//! 〈退回舊版〉先用新程式看資料檔（結構升過那種）；「整顆硬碟壞掉」那列的順序（照 README 那列讀出來跑）、〈放回設定檔〉不蓋已經在的檔、
+//! 〈裝回服務〉看有沒有開著與重起過幾次。
 //! 每天自動那份：`foreman run --backups` 真的跑，看資料夾與首頁資料（什麼時候做、再試在 `tests/backup_daily.rs`）。
-//! 保護不到：〈開控制程式之前〉照 GitHub 對那幾步（要真的 GitHub）、正式那套的還原演練。
+//! 保護不到：〈換新硬碟之後先裝好〉（真的登入、真的裝工具）、〈開控制程式之前〉照 GitHub 對那幾步（要真的 GitHub）、
+//! 真的系統服務照抄回去的服務檔起不起得來、正式那套的還原演練。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod web_common;
@@ -25,7 +27,8 @@ use worker_common::{Running, exec_file, temp_dir, wait_until_or};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// `stop foreman` 真的停掉 `$STATE/pid` 那支、等它結束；其他單位只記一行。
+/// `stop foreman` 真的停掉 `$STATE/pid` 那支、等它結束；其他單位只記一行。`restart` 不真的起，
+/// `$STATE/restart-fails` 在就回失敗；重起過幾次從 `$STATE/restarts` 讀。
 const SYSTEMCTL: &str = r##"#!/bin/sh
 echo "$*" >> "$STATE/calls"
 pid=$(cat "$STATE/pid" 2>/dev/null || echo 0)
@@ -34,6 +37,9 @@ case "$*" in
 "--user stop foreman")
   if alive; then kill -TERM "$pid"; kill -CONT "$pid"; n=0; while alive; do sleep 0.02; n=$((n+1)); [ $n -lt 1500 ] || exit 1; done; fi ;;
 *"-p ActiveState"*) if alive; then echo active; else echo inactive; fi ;;
+*" is-active foreman") if alive; then echo active; else echo inactive; exit 3; fi ;;
+*"-p NRestarts"*) cat "$STATE/restarts" 2>/dev/null || echo 0 ;;
+"--user restart foreman") [ ! -e "$STATE/restart-fails" ] ;;
 *"-p MainPID"*) if alive; then echo "$pid"; else echo 0; fi ;;
 "--user list-units "*) cat "$STATE/units" 2>/dev/null || true ;;
 esac
@@ -94,6 +100,8 @@ impl Site {
         }
         std::fs::create_dir_all(&data).unwrap();
         exec_file::write(&dir.join("fake/systemctl"), SYSTEMCTL);
+        // 不放假的會印出開發機真的紀錄。
+        exec_file::write(&dir.join("fake/journalctl"), "#!/bin/sh\necho 最近的紀錄\n");
         let table = dir.join("tables/demo.toml");
         // 兩格 AI 中間隔一個關卡：開著還原完之後還有一格 AI 要派。
         std::fs::write(
@@ -123,8 +131,12 @@ impl Site {
         self.dir.join("home/.cargo/bin/foreman")
     }
 
+    fn config(&self) -> PathBuf {
+        self.dir.join("home/.config")
+    }
+
     fn unit(&self) -> PathBuf {
-        self.dir.join("home/.config/systemd/user/foreman.service")
+        self.config().join("systemd/user/foreman.service")
     }
 
     fn install(&self, at: &Path, text: &str) {
@@ -135,7 +147,8 @@ impl Site {
         c.env("HOME", self.dir.join("home"))
             .env("STATE", self.dir.join("state"))
             .env("FOREMAN_TEST_AS", "person")
-            .env_remove("XDG_DATA_HOME");
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME");
         c
     }
 
@@ -318,20 +331,58 @@ fn schema(db: &Path) -> i64 {
         .unwrap()
 }
 
-/// README 那段唯一一個 `bash <<'RESTORE'` 區塊的原文。
-fn block(heading: &str) -> String {
+/// README〈備份與還原〉那一節。
+fn readme() -> String {
     let readme = std::fs::read_to_string(web_common::repo().join("README.md")).unwrap();
-    let section = web_common::section(&readme, "## 備份與還原");
-    let part = web_common::section(&section, &format!("### {heading}"));
+    web_common::section(&readme, "## 備份與還原")
+}
+
+/// README 那段唯一一個 `bash <<'RESTORE'` 區塊的原文；那段沒有區塊是 `None`。
+fn find_block(heading: &str) -> Option<String> {
+    let part = web_common::section(&readme(), &format!("### {heading}"));
     let mut found = part
         .split("```\n")
         .filter(|b| b.starts_with("bash <<'RESTORE'\n"));
-    let text = found
-        .next()
-        .unwrap_or_else(|| panic!("〈{heading}〉沒有區塊"));
+    let text = found.next()?;
     assert!(found.next().is_none(), "〈{heading}〉有兩個區塊");
     assert!(text.ends_with("\nRESTORE\n"), "{text}");
-    text.to_string()
+    Some(text.to_string())
+}
+
+fn block(heading: &str) -> String {
+    find_block(heading).unwrap_or_else(|| panic!("〈{heading}〉沒有區塊"))
+}
+
+/// README 最上面那張表「整顆硬碟壞掉」那列要做的段名，照順序。
+fn lost_disk_steps() -> Vec<String> {
+    let text = readme();
+    let row = (text.lines())
+        .find(|l| l.starts_with("| 整顆硬碟壞掉"))
+        .unwrap();
+    let names = row.split('〈').skip(1);
+    names
+        .map(|n| n.split_once('〉').unwrap().0.to_string())
+        .collect()
+}
+
+/// 底下每個檔的（相對路徑, 內容, 能不能執行）。
+fn files(root: &Path) -> Vec<(PathBuf, String, bool)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let run = path.metadata().unwrap().permissions().mode() & 0o100 != 0;
+            let name = path.strip_prefix(root).unwrap().to_path_buf();
+            out.push((name, std::fs::read_to_string(&path).unwrap(), run));
+        }
+    }
+    out.sort();
+    out
 }
 
 #[test]
@@ -819,10 +870,25 @@ fn a_missing_folder_is_made_again() {
     assert_eq!(s.titles(), ["一"]);
 }
 
-/// 整顆硬碟壞掉：只剩備份。放回對話編號之後，同一件工作的下一格 AI 不會把它當成別件的搬開。
+/// 整顆硬碟壞掉：只剩備份。照 README 那列的順序做完，設定檔跟壞掉之前一樣，同一件工作派得出下一格 AI，
+/// 也不會把它的對話編號當成別件的搬開。
 #[test]
-fn a_lost_disk_keeps_the_talks() {
+fn a_lost_disk_comes_back_by_following_the_table() {
     let s = Site::new("lost");
+    let config = s.config();
+    let units = config.join("systemd/user");
+    let guard = config.join("foreman/guard.toml");
+    for dir in [config.join("foreman"), units.join("foreman.service.d")] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(&guard, "format = 1\n").unwrap();
+    exec_file::write(&config.join("foreman/batch-tell"), "#!/bin/sh\n");
+    std::fs::write(units.join("foreman-batch.timer"), "[Timer]\n").unwrap();
+    std::fs::write(
+        units.join("foreman.service.d/path.conf"),
+        "[Service]\n# 補充\n",
+    )
+    .unwrap();
     s.new_job("有對話的", true);
     let did = |step: &str| s.dir.join(format!("state/did-{step}"));
     let log = || std::fs::read_to_string(s.dir.join("state/run.log")).unwrap();
@@ -833,13 +899,82 @@ fn a_lost_disk_keeps_the_talks() {
     remember(&runs_dir(&s.db), 1, "寫", "session-1").unwrap();
     let backup = s.backup();
     run.stop();
+    let before = files(&config);
+    assert_eq!(before.len(), 5, "{before:?}");
 
-    std::fs::remove_dir_all(s.db.parent().unwrap()).unwrap();
-    std::fs::create_dir(s.db.parent().unwrap()).unwrap();
-    s.block("換回備份", Some(&backup)).ok();
-    s.block("放回對話編號", Some(&backup)).ok();
+    for gone in ["home/.local", "home/.config"] {
+        std::fs::remove_dir_all(s.dir.join(gone)).unwrap();
+    }
+    // 〈裝回服務〉等 5 秒那行不真的等。只給這一段：別段的 `sleep` 要真的睡。
+    let quick = s.dir.join("quick");
+    std::fs::create_dir(&quick).unwrap();
+    exec_file::write(&quick.join("sleep"), "#!/bin/sh\nexit 0\n");
+    let install = || s.block_with("裝回服務", None, &quick);
+    install().stopped("停下：沒有服務檔");
+
+    let mut steps = lost_disk_steps();
+    // 服務一裝回就開始做事，所以排最後；沒有區塊、要人自己做的只有兩段。
+    let by_hand = ["換新硬碟之後先裝好", "開控制程式之前"];
+    let want = [
+        by_hand[0],
+        "換回備份",
+        "放回對話編號",
+        "放回設定檔",
+        by_hand[1],
+        "裝回服務",
+    ];
+    assert_eq!(steps, want);
+    steps.pop();
+    for step in &steps {
+        match find_block(step) {
+            Some(text) => {
+                let backup = text.contains("\nBACKUP=\n").then_some(backup.as_path());
+                s.block(step, backup).ok();
+            }
+            None => assert!(by_hand.contains(&step.as_str()), "〈{step}〉沒有區塊可貼"),
+        }
+    }
     assert!(work_dir(&s.db).join("j1.owner").exists());
+    assert_eq!(files(&config), before, "設定檔跟壞掉之前不一樣");
+
+    // 已經在的不蓋，說是哪個；再貼一次結果一樣。
+    std::fs::write(&guard, "format = 1\n# 新硬碟上先寫的\n").unwrap();
+    let mine = files(&config);
+    for _ in 0..2 {
+        let out = s.block("放回設定檔", Some(&backup)).ok();
+        let kept = format!("已經有了、內容不一樣，沒動：{}", guard.display());
+        assert_eq!(out.all, format!("{kept}\n設定檔放好了\n"));
+        assert_eq!(files(&config), mine);
+    }
+    s.block("放回設定檔", None).stopped("停下：BACKUP=");
+    s.block("放回設定檔", Some(&s.dir)).stopped("裡沒有設定檔");
+
+    // 沒起來的三種都要說：重起自己就失敗、沒開著、開著但一直在重起。
+    let bad = "停下：控制程式沒起來";
+    let state = |name: &str| s.dir.join("state").join(name);
+    std::fs::write(state("restart-fails"), "").unwrap();
+    assert!(install().stopped(bad).all.contains("最近的紀錄"));
+    std::fs::remove_file(state("restart-fails")).unwrap();
+    // 紀錄印不出來也要說停下。
+    exec_file::write(&s.dir.join("fake/journalctl"), "#!/bin/sh\nexit 1\n");
+    install().stopped(bad);
     let run = s.start();
+    std::fs::write(state("restarts"), "2\n").unwrap();
+    install().stopped(bad);
+    let timer = "--user enable --now foreman-batch.timer";
+    assert!(!s.calls().contains(timer), "沒起來卻打開了大檢查");
+    std::fs::remove_file(state("restarts")).unwrap();
+    let out = install().ok();
+    assert_eq!(out.last(), "控制程式開起來了，開機會自己起");
+    for call in ["--user daemon-reload", "--user enable foreman\n", timer] {
+        assert!(s.calls().contains(call), "{call}：{}", s.calls());
+    }
+    // 沒有大檢查的定時：不碰，照樣算好。
+    std::fs::remove_file(units.join("foreman-batch.timer")).unwrap();
+    std::fs::remove_file(state("calls")).unwrap();
+    install().ok();
+    assert!(!s.calls().contains("foreman-batch"), "{}", s.calls());
+
     let list = waiting();
     let seen = list.split("第 ").nth(1).unwrap().split(' ').next().unwrap();
     s.foreman(&["job", "approve", "1", "--seen", seen]).ok();
@@ -862,6 +997,8 @@ fn the_running_program_backs_up_every_day() {
     s.new_job("一", false);
     let to = s.backups.to_str().unwrap();
     let log = || std::fs::read_to_string(s.dir.join("state/run.log")).unwrap();
+    std::fs::create_dir(s.config().join("foreman")).unwrap();
+    std::fs::write(s.config().join("foreman/guard.toml"), "format = 1\n").unwrap();
     let run = s.start_with(&["--backups", to]);
     wait_until_or(
         LIMIT,
@@ -871,6 +1008,9 @@ fn the_running_program_backs_up_every_day() {
     );
     assert_eq!((s.dailies(), s.alerts().len()), (1, 0));
     run.stop();
+    let made = std::fs::read_dir(&s.backups).unwrap().next().unwrap();
+    let settings = made.unwrap().path().join("settings");
+    assert!(settings.join("foreman/guard.toml").exists(), "沒帶設定檔");
     let before = foreman::taipei::date(foreman::cmd_job::now());
     let run = s.start_with(&["--backups", to]);
     s.new_job("二", false);
