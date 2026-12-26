@@ -22,10 +22,10 @@ use super::super::github::{self, Ctx, Step, retrying};
 use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::branch::{PREFIX, named_for};
 use super::{
-    MERGED, Merged, PrNow, PrState, broken, merged_from, merged_own, merged_with, need, pr_now,
-    rerun_mark,
+    MERGED, Merged, PrNow, PrState, broken, merged_from, merged_own, merged_with, need,
+    point_origin, pr_now, rerun_mark,
 };
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::{self, Places, REF_BASE, branch, git_dir, head, read_ref};
 use foreman_core::decide::{MERGE_UNSEEN, NOT_MERGED};
 use std::collections::BTreeMap;
@@ -39,7 +39,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let control = &ws.control;
     let here = git_dir(control).is_dir();
     let name = if here {
-        clear_locks(&git_dir(control))?;
+        if let Some(why) = point_origin(ws) {
+            return Ok(broken(why));
+        }
         branch(control)?
     } else {
         None

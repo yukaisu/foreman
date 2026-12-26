@@ -4,9 +4,9 @@
 //!
 //! 順序（改之前先讀；每一步都先查再做，被砍掉重來不會做出兩份；每一步之後 `mark`）：
 //! 0. AI 那份（或它的舊份）變成捷徑：什麼都不動、交 `retry`，捷徑拿掉後自己接著收。
-//!    專案的測試在控制程式那份裡跑，可能把它切走：合併那格重跑檢查被砍的照 `rerun_mark` 換回；這件自己的分支剛好一條、
+//!    專案的測試在控制程式那份裡跑，可能把它切走：跑到一半被砍的照 `rerun_mark` 還原，還原不了的關完 PR 就卡住；這件自己的分支剛好一條、
 //!    現在這裡又沒有別的提交的，指回去（`back_to_work_branch`，不動資料夾裡的檔）。其他的不動，第 2 步會卡住。
-//!    遠端網址照登記的寫回（`point_origin`）；連現在在哪一版都讀不出來的，第 1 步之後就卡住。
+//!    git 設定照登記的整理回來（`workspace::own_config`）；整理不了、連現在在哪一版都讀不出來的，第 1 步之後就卡住。
 //! 1. 有 PR 就 `gh pr view`，不管資料檔記的是什麼狀態（可能是假的或舊的）：先認是不是這件的（分支名對得上；控制程式那份
 //!    不在、讀不到自己的分支名時照命名規則認，`branch::named_for`），不是的不碰。是的 → 開著就 `gh pr close`（不刪分支、不留言），
 //!    只有讀不到自己的分支名、紀錄又寫已合併的不關（認不準）；已合併、已關掉照實記；
@@ -19,7 +19,8 @@
 //!    `lost_base`；控制程式那份整個不見、AI 那份或舊份還在 → 卡住）。控制程式那份裡的記號專案的測試都碰得到，
 //!    「有沒有還沒推的」只跟這一次剛抓的主分支比，不信記著的起點。先過這幾道，過不了的都卡住、什麼都不推：
 //!    - 切在這件自己的分支上。
-//!    - 抓得到主分支（起點最後才校正，前面幾道要看校正之前的）。抓不到時：沒有遠端、或遠端上沒有這條主分支 → 卡住（再試一樣）；其他 → 再試。
+//!    - 抓得到主分支（起點最後才校正，前面幾道要看校正之前的）。抓不到時：沒有遠端、或遠端上沒有這條主分支 → 卡住（再試一樣）；
+//!      連得上、上面也有 → 那份有記號壞掉的卡住、寫是哪一個（`rerun_mark::broken_ref`）；其他 → 再試。
 //!    - 上次取回的那一版（`ai-head`）在分支裡。分支被退回去的接回來；分岔、內容又不一樣的卡住。
 //!    - 開分支做完了。沒做完（`branch-done` 不在、分支上沒有自己的提交）、AI 那份又有東西、或留著舊份的，可能是計畫草稿，不能推。
 //!    - 分支不是停在主分支後來拿掉的那一版（推上去等於把拿掉的東西放回 GitHub）。
@@ -33,6 +34,7 @@
 //!    b. PR 已合併、存之前的 HEAD 在合併的那一版的歷史裡、2a 沒存出新提交 → 不用推（GitHub 合併後自動刪掉的分支不推回去）。
 //!    HEAD 在剛抓的主分支歷史裡 → 沒有東西要推。不在：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
 //!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。
+//!    收進來過的別人的提交、你又從 PR 拿掉的（`push::taken_out`）→ 不推、卡住。
 //!    要推的改到 `.github/`、GitHub 上還沒有 → 不推、卡住、資料夾留著（`ci::not_yet_pushed`；所有步驟表都這樣，使用者看過也不推）。
 //!    推之前交給送出前的關口（`outbound::push`）：查到金鑰、家目錄路徑、email → 不推、卡住、資料夾留著；
 //!    gitleaks 逾時 → 再試；其他沒查完（沒給 gitleaks、被換過、讀不懂）→ 卡住。`mark("tidy:pushed")`。
@@ -46,7 +48,7 @@
 //! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，接著做得從 GitHub 上的分支重開。
 
 use super::super::Mark;
-use super::super::github::push::remote_head;
+use super::super::github::push::{remote_head, taken_out};
 use super::super::github::{
     Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, is_local, short,
 };
@@ -54,15 +56,16 @@ use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcom
 use super::branch::{PREFIX, named_for};
 use super::open::{NoMain, fetch_main, settle};
 use super::{
-    CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, pr_now, rerun_mark,
+    CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, origin_url, pr_now,
+    rerun_mark,
 };
 use crate::github::gh::{Gh, Mode};
 use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::{
     self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, branch,
-    git_dir, head, read_ref, set_ref, snapshot, tree_of,
+    git_dir, head, own_config, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -87,17 +90,16 @@ pub const LIMIT: Duration = Duration::from_secs(30 * 60);
 /// 存之前的 HEAD（見檔頭第 2a 步）。
 const REF_FROM: &str = "refs/foreman/tidy-from";
 
+/// 控制程式那份還原不了時，為什麼停。
+const UNSURE: &str = "看不出有沒有還沒推的，不推，資料夾先不刪。";
+
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
         Ok(ws) => ws,
         Err(o) => return Ok(o),
     };
     let mut said: Vec<String> = Vec::new();
-    // 上次被砍掉留下的鎖檔先清：第 1 步就可能要抓分支。
     let control = &ws.control;
-    if git_dir(control).is_dir() {
-        clear_locks(&git_dir(control))?;
-    }
     // 資料夾是捷徑：不關 PR、不存、不刪，過幾分鐘再看。走到 `snapshot` 才回錯會變成卡住、之後沒有東西重派。
     for dir in std::iter::once(ws.ai.clone()).chain(kept_copies(&ws.ai, order.job)?) {
         if let Err(why) = workspace::own_dir(&dir) {
@@ -108,11 +110,34 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(outcome(TidyState::Retry, detail, None));
         }
     }
-    // 測試把控制程式那份切走了：先換回來。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR。
-    if git_dir(control).is_dir() && opened(control)? {
-        point_origin(ws)?;
-        rerun_mark::undo_killed(control)?;
-        back_to_work_branch(ws, order.job)?;
+    // 測試動過控制程式那份、又被砍：先清鎖檔、整理 git 設定，再還原。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR；
+    // 也放在 `opened` 之前：記號全被刪掉時，還原了才看得出開過分支。還原不了的先記著，關完 PR 才停。
+    let mut cannot = None;
+    // git 設定整理不了：那份的 git 指令一個都不下（會推到別處、讀到別人的檔），PR 照資料檔記的號碼與命名規則認。
+    let mut bad_config = false;
+    if git_dir(control).is_dir() {
+        cannot = match own_config::point_origin(control, Some(origin_url(ws))) {
+            Err(why) => {
+                bad_config = true;
+                Some(format!("{why}，{UNSURE}"))
+            }
+            // git 自己做不下去也先記著：直接丟出去的話 PR 沒關、也沒有留法與刪法，之後又不會再派。
+            Ok(()) => match rerun_mark::undo(control) {
+                // 還原時另存過提交、還沒告訴過使用者的：推的只有工作分支，刪了資料夾就沒了，留著讓他看。
+                Ok(Some(why)) => Some(format!("{why}{UNSURE}")),
+                Ok(None) => rerun_mark::told(control).map(|t| {
+                    format!(
+                        "上一次檢查之後，控制程式那份多了不在這件工作裡的提交，還沒提醒過你，不推，資料夾先不刪。{t}\n"
+                    )
+                }),
+                Err(e) => Some(format!(
+                    "上一次檢查動過控制程式那份，還原到一半做不下去（{e}），{UNSURE}"
+                )),
+            },
+        };
+        if cannot.is_none() && opened(control)? {
+            back_to_work_branch(ws, order.job)?;
+        }
     }
     // 第 1 步：PR。紀錄不直接信：有 GitHub 可問就一律問，查到是這件的才填 `pr`。沒有 GitHub 可問、紀錄卻寫已合併的當成沒合併。
     let claimed = ws.pr.as_ref().is_some_and(|p| p.state == MERGED);
@@ -120,7 +145,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let known = ws.github.as_ref().and_then(|g| g.pr.as_ref());
     let mut seen_pr: Option<PrEnd> = None;
     // 這件的分支名；讀不到（控制程式那份不在、沒切在工作分支上）是 `None`。
-    let name = if git_dir(control).is_dir() {
+    let name = if git_dir(control).is_dir() && !bad_config {
         branch(control)?.filter(|b| named_for(b, order.job))
     } else {
         None
@@ -129,6 +154,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let number = match look {
             Look::Known => Ok(known.map(|p| p.number)),
             // 號碼可能記錯，也可能同一條分支另開一張才合：說沒合過之前先找。已經合併的不用再找，只是少問一次。
+            Look::MergedByName | Look::OpenByName if bad_config => Ok(None),
             Look::MergedByName if known.is_some() && seen_pr != Some(PrEnd::Merged) => {
                 own_merged(ws, name.as_deref())?
             }
@@ -138,6 +164,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let number = match number {
             Ok(Some(n)) => n,
             Ok(None) => continue,
+            // 反正要停：那份壞到還原不了時，抓什麼都可能失敗，當成連不上會一直再試。
+            Err(Step::Flaky(_)) if cannot.is_some() => continue,
             Err(step) => return Ok(retry(step, seen_pr)),
         };
         let gh = match gh_of(ws) {
@@ -204,14 +232,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
     }
     mark("tidy:pr")?;
+    // 停下之後不會再派收尾，這次沒看到的 PR 也就沒有人關：寫出來。
+    let unseen = if ws.github.is_some() && seen_pr.is_none() {
+        "開過 PR 的話可能還開著，自己到 GitHub 看一下。"
+    } else {
+        ""
+    };
+    if let Some(why) = cannot {
+        said.push(format!("{why}{unseen}"));
+        return Ok(stuck(ws, order, said.join("；"), seen_pr));
+    }
     if git_dir(control).is_dir()
         && let Err(e) = head(control)
     {
-        let unseen = if ws.github.is_some() && seen_pr.is_none() {
-            "開過 PR 的話可能還開著，自己到 GitHub 看一下。"
-        } else {
-            ""
-        };
         said.push(format!(
             "控制程式那份（{}）讀不出現在在哪一版（{e}），看不出有沒有還沒推的，不推，資料夾先不刪。{unseen}",
             control.display()
@@ -221,7 +254,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     // 第 2 步：分支。
     if git_dir(control).is_dir() {
         let kept = if opened(control)? {
-            keep_branch(order, ws, pr.as_ref(), mark)?
+            keep_branch(order, ws, pr.as_ref(), unseen, mark)?
         } else if lost_base(ws, order.job)? {
             Kept::Stuck(
                 "控制程式那份裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的，不推，資料夾先不刪。"
@@ -295,7 +328,16 @@ fn own_merged(
         // 讀不出現在在哪一版：認不出來，第 1 步之後會停下。
         (None, Err(_)) => return Ok(Ok(None)),
     };
-    Ok(merged_own(&gh, ws, b, &from).map(|found| found.map(|(number, _)| number)))
+    match merged_own(&gh, ws, b, &from) {
+        Ok(found) => Ok(Ok(found.map(|(number, _)| number))),
+        Err(step) => not_fetched(&ws.control, step),
+    }
+}
+
+/// 找 PR 的路上抓不到東西：是有記號壞掉的話當成沒查到，往下走，第 2 步會停下說是哪一個；不是的照原本的再試。
+fn not_fetched(control: &Path, step: Step) -> Result<Result<Option<i64>, Step>, String> {
+    let broken = rerun_mark::broken_ref(control)?.is_some();
+    Ok(if broken { Ok(None) } else { Err(step) })
 }
 
 /// 資料檔沒記著的、這條分支開著的 PR。只有自己的提交已經推上去才查：沒推過的不會有 PR，不為它多要一次 GitHub 登入；
@@ -326,13 +368,13 @@ fn opened_unseen(
     if !have(control, &there)?
         && let Err(step) = fetch_branch(control, &b)
     {
-        return Ok(Err(step));
+        return not_fetched(control, step);
     }
     // 這件自己的提交（剛抓的主分支沒有的）跟遠端那條有上下關係才算自己的；一個都沒有就不會有自己的 PR。
     match fetch_main(control, &ws.project.branch) {
         Ok(()) => {}
-        Err(NoMain::Fetch(_)) if branch_gone(control, &ws.project.branch)? => return Ok(Ok(None)),
-        Err(NoMain::Fetch(e)) => return Ok(Err(Step::Flaky(e))),
+        Err(NoMain::Fetch(_)) if branch_gone(control, &ws.project.branch) => return Ok(Ok(None)),
+        Err(NoMain::Fetch(e)) => return not_fetched(control, Step::Flaky(e)),
         Err(_) => return Ok(Ok(None)),
     }
     let main = workspace::main_ref(&ws.project.branch);
@@ -428,8 +470,8 @@ fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, Stri
 }
 
 /// 連得上遠端、上面卻沒有這條分支。
-fn branch_gone(control: &Path, b: &str) -> Result<bool, String> {
-    Ok(matches!(remote_head(control, b), Ok(None)))
+fn branch_gone(control: &Path, b: &str) -> bool {
+    matches!(remote_head(control, b), Ok(None))
 }
 
 /// 開過分支：起點、開好了沒兩個記號有一個讀得到就算。兩個都讀不到的交給 `lost_base` 認。
@@ -476,19 +518,6 @@ fn work_branches(control: &Path, job: crate::store::JobId) -> Result<Vec<String>
         .collect())
 }
 
-/// 遠端網址照登記的寫回去：專案的測試改得到，改掉之後會推到別的地方、還說推好了就刪資料夾。
-fn point_origin(ws: &OrderWorkspace) -> Result<(), String> {
-    let url = ws.project.remote.as_deref().unwrap_or(&ws.project.path);
-    Git::local(&ws.control)
-        .args(["config", "--replace-all", "remote.origin.url", url])
-        .run()?;
-    // 只管推的另一個網址；沒設過時 git 回 5。
-    Git::local(&ws.control)
-        .args(["config", "--unset-all", "remote.origin.pushurl"])
-        .output()
-        .map(|_| ())
-}
-
 /// 這一顆是不是這件自己的：不在剛抓的主分支（`main`）裡，也不是開分支時就有的。只看前面那個不夠：
 /// 主分支改寫過時，它拿掉的提交也不在裡面，會被當成這件的推回 GitHub、或拿去認別人的 PR。
 /// 開分支時在哪一顆看 `branch-done`；開到一半還沒記的看起點，所以要在起點校正之前叫。
@@ -506,13 +535,24 @@ fn own(control: &Path, commit: &str, main: &str) -> Result<bool, String> {
     })
 }
 
-/// 抓不到主分支：再試也一樣的停下，其他的再試。
-fn no_main(ws: &OrderWorkspace, b: &str, e: String) -> Result<Kept, String> {
+/// 抓不到主分支：再試也一樣的停下，其他的再試。`unseen` 是「PR 可能還開著」那句（看到了就是空的）。
+fn no_main(ws: &OrderWorkspace, b: &str, e: String, unseen: &str) -> Result<Kept, String> {
     let main = &ws.project.branch;
     let local = ws.project.remote.is_none();
     // 你的 repo 整個不在就不必再問它有沒有那條分支（要等三輪）。
     let there = !local || Path::new(&ws.project.path).exists();
-    let gone = there && branch_gone(&ws.control, main)?;
+    let on_remote = there.then(|| remote_head(&ws.control, main));
+    let gone = matches!(on_remote, Some(Ok(None)));
+    // 連得上、上面也有這條，卻抓不下來：多半是那份自己有記號壞了，再試一樣。這時還沒把 AI 那份存成提交，所以也提它的資料夾。
+    if matches!(on_remote, Some(Ok(Some(_))))
+        && let Some(name) = rerun_mark::broken_ref(&ws.control)?
+    {
+        return Ok(Kept::Stuck(format!(
+            "控制程式那份的記號 {name} 壞了，不是連不上；看不出有沒有還沒推的，不推，資料夾先不刪。{unseen}\n{}；AI 的資料夾 {} 裡可能還有沒取回的，也看一下",
+            fetch_hint(ws, b),
+            quote(ws.ai.as_os_str())
+        )));
+    }
     if !local {
         return Ok(if gone {
             Kept::Stuck(format!(
@@ -559,6 +599,7 @@ fn keep_branch(
     order: &ProgramOrder,
     ws: &OrderWorkspace,
     pr: Option<&OrderPr>,
+    unseen: &str,
     mark: Mark,
 ) -> Result<Kept, String> {
     let control = &ws.control;
@@ -571,7 +612,7 @@ fn keep_branch(
     // 「有沒有還沒推的」一律跟剛抓的主分支比，不信那份裡記的起點：專案的測試碰得到。
     match fetch_main(control, &ws.project.branch) {
         Ok(()) => {}
-        Err(NoMain::Fetch(e)) => return no_main(ws, &b, e),
+        Err(NoMain::Fetch(e)) => return no_main(ws, &b, e, unseen),
         Err(e) => return Ok(unsettled(e)),
     }
     let main = workspace::main_ref(&ws.project.branch);
@@ -630,13 +671,14 @@ fn keep_branch(
     };
     // 2a：舊份由舊到新，再 AI 那份。
     let mut stuck_files: Vec<String> = Vec::new();
+    let repo = Path::new(&ws.project.path);
     for kept in kept_copies(&ws.ai, order.job)? {
-        if let Some(s) = save_kept(control, base, &kept)? {
+        if let Some(s) = save_kept(control, repo, base, &kept)? {
             stuck_files.extend(s);
             mark("tidy:saved")?;
         }
     }
-    if let Some(s) = save_ai(control, &ws.ai, &main)? {
+    if let Some(s) = save_ai(control, repo, &ws.ai, &main)? {
         stuck_files.extend(s);
         mark("tidy:saved")?;
     }
@@ -706,6 +748,14 @@ fn keep_branch(
     };
     if local {
         return Ok(Kept::Stuck(outside_your_repo(ws, &b, n)));
+    }
+    // 別人的提交收進來過、又被你從 PR 拿掉：推上去等於放回 GitHub（同推分支那格）。
+    if let Some(taken) = taken_out(control, &now, there.as_deref())? {
+        return Ok(Kept::Stuck(format!(
+            "別人推的提交已經收進來，卻從 PR 拿掉了（{}），推上去等於放回 GitHub，所以還沒推的 {n} 個提交不推，資料夾先不刪。\n{}",
+            short(&taken),
+            fetch_hint(ws, &b)
+        )));
     }
     // 推上去 GitHub 就可能照新的設定跑：沒推過的 `.github/` 改動不推。拿掉 tests/drop_tidy.rs 會紅。
     // 遠端分支已經刪掉（合併後 GitHub 自動刪）時，拿 PR 記得推過的那一版比。
@@ -833,7 +883,12 @@ fn kept_head(kept: &Path) -> Option<String> {
 }
 
 /// 存一份舊份（見檔頭 2a）。沒改動、已經存過回 `None`；存了回帶不走的檔。
-fn save_kept(control: &Path, base: &str, kept: &Path) -> Result<Option<Vec<String>>, String> {
+fn save_kept(
+    control: &Path,
+    repo: &Path,
+    base: &str,
+    kept: &Path,
+) -> Result<Option<Vec<String>>, String> {
     let name = kept
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -870,13 +925,14 @@ fn save_kept(control: &Path, base: &str, kept: &Path) -> Result<Option<Vec<Strin
     }
     let k1 = commit(
         control,
+        repo,
         &snap.tree,
         &[&k0],
         &format!("放棄時舊份 {name} 裡沒取回的改動"),
     )?;
     let now = head(control)?;
     let tree = tree_of(control, &now)?;
-    let m = commit(control, &tree, &[&now, &k1], &joined)?;
+    let m = commit(control, repo, &tree, &[&now, &k1], &joined)?;
     move_head(control, &m, &now)?;
     Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
 }
@@ -919,7 +975,12 @@ fn in_history(control: &Path, tree: &str, main: &str) -> Result<bool, String> {
 }
 
 /// 存 AI 那份沒取回的（見檔頭 2a）。沒有、已經存過回 `None`；存了回帶不走的檔。
-fn save_ai(control: &Path, ai: &Path, main: &str) -> Result<Option<Vec<String>>, String> {
+fn save_ai(
+    control: &Path,
+    repo: &Path,
+    ai: &Path,
+    main: &str,
+) -> Result<Option<Vec<String>>, String> {
     if std::fs::symlink_metadata(ai).is_err() {
         return Ok(None);
     }
@@ -929,20 +990,33 @@ fn save_ai(control: &Path, ai: &Path, main: &str) -> Result<Option<Vec<String>>,
         // 沒有東西要存，帶不走的檔照樣列出來（資料夾刪掉之後就沒了）。
         return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
     }
-    let c = commit(control, &snap.tree, &[&now], "放棄時 AI 那份還沒取回的改動")?;
+    let c = commit(
+        control,
+        repo,
+        &snap.tree,
+        &[&now],
+        "放棄時 AI 那份還沒取回的改動",
+    )?;
     move_head(control, &c, &now)?;
     set_ref(control, REF_AI_HEAD, &c)?;
     set_ref(control, REF_AI_TREE, &snap.tree)?;
     Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
 }
 
-fn commit(control: &Path, tree: &str, parents: &[&str], message: &str) -> Result<String, String> {
+fn commit(
+    control: &Path,
+    repo: &Path,
+    tree: &str,
+    parents: &[&str],
+    message: &str,
+) -> Result<String, String> {
     let mut cmd = Git::local(control).args(["commit-tree", tree]);
     for p in parents {
         cmd = cmd.args(["-p", p]);
     }
     Ok(cmd
         .args(["-F", "-"])
+        .signed_as(repo)
         .input(format!("{message}\n").into_bytes())
         .run()?
         .line())
@@ -998,6 +1072,7 @@ fn stuck(
         quote(control),
         beside(control, ".new-"),
         beside(control, ".drop-"),
+        beside(control, rerun_mark::NOTE_SUFFIX),
     ];
     if let Some(s) = &ws.staging {
         paths.push(beside(s.join(format!("j{}-", order.job)).as_os_str(), ""));

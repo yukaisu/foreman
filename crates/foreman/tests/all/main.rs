@@ -428,3 +428,5 @@ mod workspace_crash;
 mod workspace_flow;
 #[path = "../workspace_git.rs"]
 mod workspace_git;
+#[path = "../workspace_origin.rs"]
+mod workspace_origin;

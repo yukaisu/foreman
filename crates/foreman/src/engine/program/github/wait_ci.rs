@@ -26,7 +26,7 @@
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
-use super::super::workspace::rerun_mark;
+use super::super::workspace::{ready, rerun_mark};
 use super::local_pass::Stand;
 use super::no_machine::{self, Known, More, settle};
 use super::push::{remote_head, work_branch};
@@ -37,7 +37,6 @@ use super::{
 };
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
-use crate::workspace::git::clear_locks;
 use crate::workspace::{REF_COLLECTED, delete_ref, git_dir, head};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -55,9 +54,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     };
     if git_dir(control).is_dir() {
-        clear_locks(&git_dir(control))?;
         // 跟 `undo_half` 的記號不會同時在；先換回分支，之後的比法都拿 HEAD。
-        rerun_mark::undo_killed(control)?;
+        if let Some(why) = ready(ctx.ws)? {
+            return Ok(broken(why));
+        }
         if work_branch(control)?.is_none() {
             return Ok(broken(rerun_mark::not_on_work_branch(control)?));
         }

@@ -14,10 +14,10 @@
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::branch::PREFIX;
-use super::{broken, need};
+use super::{broken, need, ready, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::engine::program::github::is_ancestor;
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::{Git, clear_locks, user_config};
 use crate::workspace::{
     self, REF_BASE, REF_BRANCH_DONE, clear_under, git_dir, head, main_ref, pin, read_ref, renew_ai,
 };
@@ -32,7 +32,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let (control, ai, p) = (&ws.control, &ws.ai, &ws.project);
     let tag = format!("r{}", order.run);
     if git_dir(control).is_dir() {
-        clear_locks(&git_dir(control))?;
+        // 換步驟表版本會退到這格：AI 那份照現在的 HEAD 換掉之前，先還原成跑測試之前的樣子。
+        if let Some(why) = ready(ws)? {
+            return Ok(broken(why));
+        }
         if read_ref(control, REF_BASE)?.is_some() {
             renew_ai(control, ai, &tag, true, mark)?;
             return Ok(passed());
@@ -78,21 +81,20 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     }
     let repo = Path::new(&p.path);
     for key in ["user.name", "user.email"] {
-        let value = Git::user(repo).args(["config", "--get", key]).output()?;
-        if value.code != 0 || value.line().is_empty() {
+        let Some(value) = user_config(repo, key) else {
             std::fs::remove_dir_all(&tmp).map_err(|e| format!("刪不掉 {}：{e}", tmp.display()))?;
             return Ok(broken(format!(
                 "你的 repo {} 讀不到 {key}，控制程式存提交要用它：在 repo 裡跑 git config {key} \"…\"（或設在全域），再按再試",
                 p.path
             )));
-        }
-        Git::local(&tmp)
-            .args(["config", key, &value.line()])
-            .run()?;
+        };
+        Git::local(&tmp).args(["config", key, &value]).run()?;
     }
     copy_excludes(repo, &tmp)?;
     workspace::ensure_excluded(&git_dir(&tmp))?;
     mark("open:configured")?;
+    // 控制程式那份整個不見、紀錄還在的：是舊的那份的，不能拿來還原新的。
+    workspace::remove_tree(&rerun_mark::note_of(control))?;
     std::fs::rename(&tmp, control)
         .map_err(|e| format!("控制程式那份換不上去 {}：{e}", control.display()))?;
     mark("open:placed")?;

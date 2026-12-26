@@ -13,7 +13,7 @@ use foreman::engine::program::message::{
     FORMAT, FlakyBefore, ProgramFinish, ProgramOrder, ProgramOutcome, RETRY_FILE, read_finish,
     write_finish, write_order,
 };
-use foreman::engine::program::workspace::rerun_mark::RERUN_FILE;
+use foreman::engine::program::workspace::rerun_mark::{self, RERUN_FILE, note_of};
 use foreman::engine::program::{BackgroundDone, Watched};
 use foreman::github::fake;
 use foreman::guard::prints::{Spot, Watch};
@@ -185,6 +185,24 @@ impl Rig {
     fn off_main(&self) -> String {
         self.d.site.remote_branch("main").unwrap()
     }
+}
+
+/// 重跑檢查跑到一半被強制停掉：紀錄已經記了，測試做完 `body`，沒有人還原。
+/// 不讓 `mark` 回錯來假裝：那樣 `go` 會先還原，再把錯丟出來。真的砍掉程序的在 `run_checks.rs`。
+fn killed(r: &mut Rig, body: &str) {
+    let order = r.order();
+    let stopped = r.act_with(&order, &mut |_, m| match m {
+        "checks:reset" => Err("被砍了".to_string()),
+        _ => Ok(()),
+    });
+    assert!(stopped.is_err());
+    rerun_mark::write(&r.control(), Some("main")).unwrap();
+    let did = Command::new("bash")
+        .args(["-c", body])
+        .current_dir(r.control())
+        .status()
+        .unwrap();
+    assert!(did.success(), "{body}");
 }
 
 fn no_machine_for(site: &Site, head: &str) {
@@ -538,19 +556,31 @@ fn a_script_that_switches_branch_never_reaches_main() {
         ],
         |(body, again)| moved(&format!("killed-{}-{again}", body.len())),
         |(body, again), r| {
-            r.plan(&[&format!("{body}; rep 3")]);
-            let order = r.order();
-            let killed = r.act_with(&order, &mut |_, m| match m {
-                "checks:first" => Err("被砍了".to_string()),
-                _ => Ok(()),
-            });
-            assert!(killed.is_err());
+            r.plan(&[GOOD]);
+            killed(r, body);
             if *again {
                 r.main_moves("again");
             }
             r.goes_on(body);
-            assert!(!r.control().join(".git").join(RERUN_FILE).exists());
+            let c = r.control();
+            assert!(!note_of(&c).exists());
             assert_eq!(branches(r), format!("{BRANCH}\nmain\n"));
+            // 測試多存的那個沒有合進去，也沒有丟掉：在主分支上存的還在那裡，在工作分支上存的另存成 `kept-`。
+            let tips = [
+                "for-each-ref",
+                "--format=%(refname) %(contents:subject)",
+                "refs/heads",
+            ];
+            let tips = sh_git(&c, &tips);
+            let own = if *body == &stay {
+                "refs/heads/kept-"
+            } else {
+                "refs/heads/main "
+            };
+            let there = tips
+                .lines()
+                .any(|l| l.starts_with(own) && l.ends_with(" x"));
+            assert!(there, "{body}：{tips}");
         },
     );
     // 沒被砍、正常停下之後，有人在控制程式那份存了提交：不默默換掉，停下。
@@ -559,23 +589,17 @@ fn a_script_that_switches_branch_never_reaches_main() {
     failed(r.act().outcome);
     sh_git(&r.control(), &["commit", "-q", "--allow-empty", "-m", "x"]);
     assert!(broken(r.act().outcome).contains("跟控制程式那份不一樣"));
-    // 記號是舊的（AI 又交過新的）不照它換，也不會推錯：認分支擋下。主分支有沒有再動走的是兩道不同的檢查。
+    // 沒有紀錄、只有舊格式的，而且是舊的（AI 又交過新的）：不照它換，也不會推錯：認分支擋下。主分支有沒有再動走的是兩道不同的檢查。
     each(
         &[true, false],
         |again| moved(&format!("switch-kill-{again}")),
         |again, r| {
-            r.plan(&[&format!("{commit}; rep 3")]);
-            let order = r.order();
-            let killed = r.act_with(&order, &mut |_, m| match m {
-                "checks:first" => Err("被砍了".to_string()),
-                _ => Ok(()),
-            });
-            assert!(killed.is_err());
-            let note = r.control().join(".git").join(RERUN_FILE);
-            let text = std::fs::read_to_string(&note).unwrap();
-            let mut lines: Vec<&str> = text.lines().collect();
-            lines[2] = "別的";
-            std::fs::write(&note, lines.join("\n")).unwrap();
+            r.plan(&[GOOD]);
+            let at = sh_git(&r.control(), &["rev-parse", "HEAD"]);
+            killed(r, &commit);
+            std::fs::remove_file(note_of(&r.control())).unwrap();
+            let old = r.control().join(".git").join(RERUN_FILE);
+            std::fs::write(&old, format!("{BRANCH}\n{at}別的\n")).unwrap();
             if *again {
                 r.main_moves("again");
             }
@@ -591,8 +615,8 @@ fn a_script_that_switches_branch_never_reaches_main() {
     );
 }
 
-/// 檢查途中被砍、測試把控制程式那份切走了，之後從別格接著走：開頭先換回來。記號不見或被改壞當作沒有它，不出錯；
-/// 這時還切在別條的停下，AI 的改動不會存進別條、也不會把自己的提交記成別人推的。
+/// 檢查途中被砍、測試把控制程式那份切走了，之後從別格接著走：開頭先照紀錄還原。紀錄讀不懂、還原不了的停下、紀錄留著。
+/// 紀錄不見的，還切在別條就停下：AI 的改動不會存進別條、也不會把自己的提交記成別人推的。
 #[test]
 fn a_killed_rerun_is_put_back_from_any_step() {
     const AWAY: &str = "git checkout -q -B main origin/main";
@@ -600,9 +624,13 @@ fn a_killed_rerun_is_put_back_from_any_step() {
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Note {
         Kept,
+        /// 更新 foreman 之前留下的舊格式。
+        Old,
         Gone,
-        /// 整份換成這個；`{at}`、`{ai}` 換成原本第 2、3 行。
+        /// 整份換成這個。
         Says(&'static str),
+        /// 把第一個換成第二個；`{at}` 是那時的提交。
+        Swap(&'static str, &'static str),
         Folder,
         /// 換成管道：照讀會一直等。
         Pipe,
@@ -613,16 +641,22 @@ fn a_killed_rerun_is_put_back_from_any_step() {
         Folder,
         Pipe,
         Says("亂字"),
-        Says("foreman/a b\n{at}\n{ai}\n"),
-        Says("main\n{at}\n{ai}\n"),
-        Says("foreman/1217-1\n0000000000000000000000000000000000000000\n{ai}\n"),
-        Says("foreman/1217-1\n--all\n{ai}\n"),
+        Swap("foreman/1217-1", "foreman/a b"),
+        Swap("\"format\":1", "\"format\":2"),
+        Swap("{at}", "0000000000000000000000000000000000000001"),
+        Swap("{at}", "--all"),
     ];
-    let mut rows = vec![
-        ("open-branch", Kept),
-        ("wait-ci", Kept),
-        ("collect-changes", Kept),
-    ];
+    let mut rows: Vec<(&str, Note)> = [
+        "open-workspace",
+        "open-branch",
+        "collect-changes",
+        "push-branch",
+        "wait-ci",
+    ]
+    .into_iter()
+    .map(|step| (step, Kept))
+    .collect();
+    rows.extend([("wait-ci", Old), ("push-branch", Gone)]);
     for note in odd {
         rows.extend([
             ("wait-ci", note),
@@ -632,12 +666,7 @@ fn a_killed_rerun_is_put_back_from_any_step() {
     }
     let git = |r: &Rig, args: &[&str]| sh_git(&r.control(), args).trim().to_string();
     let killed_in_check = |r: &mut Rig| {
-        let order = r.order();
-        let killed = r.act_with(&order, &mut |_, m| match m {
-            "checks:first" => Err("被砍了".to_string()),
-            _ => Ok(()),
-        });
-        assert!(killed.is_err());
+        killed(r, AWAY);
         assert_eq!(git(r, &["branch", "--show-current"]), "main");
     };
     for some in rows.chunks(8) {
@@ -645,21 +674,26 @@ fn a_killed_rerun_is_put_back_from_any_step() {
             some,
             // 還沒併主分支就重跑：AI 那份那顆的上一顆剛好就是主分支，認分支那道拿掉，取回會接著推進主分支。
             |(step, note)| {
-                let i = odd.iter().position(|o| o == note).unwrap_or(9);
+                let i = odd.iter().position(|o| o == note).unwrap_or(9) + usize::from(*note == Old);
                 let r = pressed(&format!("back-{step}-{i}"), |_| {});
                 no_machine_for(&r.d.site, &r.d.head());
                 r
             },
             |(step, note), r| {
                 let case = format!("{step}、{note:?}");
-                r.plan(&[&format!("{AWAY}; rep 3"), GOOD]);
+                r.plan(&[GOOD]);
                 let at = git(r, &["rev-parse", "HEAD"]);
                 killed_in_check(r);
                 let main = git(r, &["rev-parse", "main"]);
-                let path = r.control().join(".git").join(RERUN_FILE);
+                let path = note_of(&r.control());
                 let text = std::fs::read_to_string(&path).unwrap();
                 match note {
                     Kept => {}
+                    Old => {
+                        std::fs::remove_file(&path).unwrap();
+                        let old = r.control().join(".git").join(RERUN_FILE);
+                        std::fs::write(old, format!("{BRANCH}\n{at}\n{at}\n")).unwrap();
+                    }
                     Gone => std::fs::remove_file(&path).unwrap(),
                     Folder => {
                         std::fs::remove_file(&path).unwrap();
@@ -670,9 +704,10 @@ fn a_killed_rerun_is_put_back_from_any_step() {
                         let made = Command::new("mkfifo").arg(&path).status().unwrap();
                         assert!(made.success());
                     }
-                    Says(new) => {
-                        let ai = text.lines().nth(2).unwrap();
-                        let new = new.replace("{at}", &at).replace("{ai}", ai);
+                    Says(new) => std::fs::write(&path, new).unwrap(),
+                    Swap(from, to) => {
+                        let new = text.replace(&from.replace("{at}", &at), to);
+                        assert_ne!(new, text, "{case}");
                         std::fs::write(&path, new).unwrap();
                     }
                 }
@@ -682,6 +717,7 @@ fn a_killed_rerun_is_put_back_from_any_step() {
                 }
                 let o = match *step {
                     "merge" => r.act().outcome,
+                    "push-branch" => r.d.act("push-branch"),
                     "wait-ci" => {
                         r.d.site.hub_set(|st| {
                             st.faults.rows.clear();
@@ -691,7 +727,8 @@ fn a_killed_rerun_is_put_back_from_any_step() {
                     }
                     _ => r.d.site.act(1, 90, step),
                 };
-                assert!(!path.exists(), "{case}：記號還在");
+                let left = std::fs::symlink_metadata(&path).is_ok();
+                assert_eq!(left, !matches!(note, Kept | Old | Gone), "{case}：紀錄");
                 assert_eq!(
                     git(r, &["rev-parse", "main"]),
                     main,
@@ -699,12 +736,15 @@ fn a_killed_rerun_is_put_back_from_any_step() {
                 );
                 assert_eq!(r.off_main(), main, "{case}：遠端主分支動了");
                 assert_eq!(r.d.merges(), 0, "{case}");
-                if *note != Kept {
+                if !matches!(note, Kept | Old) {
                     let why = broken(o);
-                    assert!(
-                        why.contains("沒有切在工作分支上（現在切在 main）"),
-                        "{case}：{why}"
-                    );
+                    let want = match note {
+                        Gone if *step == "push-branch" => "沒有切在工作分支上",
+                        Gone => "沒有切在工作分支上（現在切在 main）",
+                        Swap("{at}", to) if to.len() == 40 => "不在了",
+                        _ => "讀不懂",
+                    };
+                    assert!(why.contains(want), "{case}：{why}");
                     return;
                 }
                 assert_eq!(git(r, &["branch", "--show-current"]), BRANCH, "{case}");
@@ -730,13 +770,7 @@ fn a_killed_rerun_is_put_back_from_any_step() {
 
     // 被砍之後別人往 PR 推了一版、你同意了它、主分支又動：換回來、併進去、重新檢查才合。
     let mut r = moved("back-other");
-    r.plan(&[&format!("echo x >> README.md; {GIT} commit -qam x; rep 3")]);
-    let order = r.order();
-    let killed = r.act_with(&order, &mut |_, m| match m {
-        "checks:first" => Err("被砍了".to_string()),
-        _ => Ok(()),
-    });
-    assert!(killed.is_err());
+    killed(&mut r, &format!("echo x >> README.md; {GIT} commit -qam x"));
     let theirs = r.d.site.push_other(BRANCH, "other.txt");
     r.main_moves("again");
     r.plan(&[GOOD]);
@@ -745,17 +779,20 @@ fn a_killed_rerun_is_put_back_from_any_step() {
     github.approved = vec![theirs];
     let done = r.act_with(&order, &mut |_, _| Ok(())).unwrap();
     assert_eq!(pr_of(&done.outcome).state, "merged");
-    assert_eq!((r.ran(), r.d.merges()), (2, 1));
+    assert_eq!((r.ran(), r.d.merges()), (1, 1));
 
-    // 測試自己刪掉記號、又切走：這次就換得回來，不出錯。
+    // 測試自己寫了一個舊格式的紀錄、又切走：這次就換得回來，寫的那個不留到下次。
     let mut r = moved("back-self");
-    r.plan(&[&format!("rm .git/{RERUN_FILE}; {AWAY}; rep 3")]);
+    r.plan(&[&format!(
+        "printf 'foreman/1217-1\\nHEAD~1\\n' > .git/{RERUN_FILE}; {AWAY}; rep 3"
+    )]);
     assert!(broken(r.act().outcome).contains("這次結果不算"));
-    r.goes_on("記號被測試刪掉");
+    assert!(!r.control().join(".git").join(RERUN_FILE).exists());
+    r.goes_on("測試自己寫了舊格式的紀錄");
 }
 
 /// 合併那格重跑檢查時別人推了一個，測試又留下「等檢查做到一半」的記號：跑完停下、被砍之後直接到等檢查、
-/// 被砍又連重跑的記號都不見（再按重試、直接到等檢查各一次），四種之後等檢查那格都照樣把那個提交收進來重審，不會從清單上消失。
+/// 被砍又連紀錄都不見（再按重試、直接到等檢查各一次），四種之後等檢查那格都照樣把那個提交收進來重審，不會從清單上消失。
 #[test]
 fn others_commit_pushed_during_a_rerun_is_still_taken_in() {
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -789,12 +826,13 @@ fn others_commit_pushed_during_a_rerun_is_still_taken_in() {
             });
             assert_eq!(done.is_err(), *end != Stopped, "{end:?}：{done:?}");
             if *end != Stopped {
-                // 用回錯當被砍，跑完那段收尾還是會做；真的被砍來不及收，照那時的樣子放回去。
+                // 用回錯當被砍，跑完那段還原還是會做；真的被砍來不及，照那時的樣子放回去。
                 let c = r.control();
+                rerun_mark::write(&c, Some("main")).unwrap();
                 sh_git(&c, &["update-ref", "refs/foreman/handing", "FETCH_HEAD"]);
             }
             if matches!(end, KilledNoNote | KilledNoNoteToWait) {
-                std::fs::remove_file(r.control().join(".git").join(RERUN_FILE)).unwrap();
+                std::fs::remove_file(note_of(&r.control())).unwrap();
             }
             if *end == KilledNoNote {
                 let order = taking(r, "merge");
@@ -979,6 +1017,8 @@ fn the_real_program_watches_only_the_rerun() {
                 assert!(f.report.is_none() && f.checks.is_none(), "{f:?}");
                 let why = broken(f.outcome);
                 assert!(why.contains(".git/config（內容變了）"), "{why}");
+                // 停下之前就還原好：紀錄留著的話，有人在那份存的提交下一次會被換掉。
+                assert!(!note_of(&r.control()).exists());
                 assert_eq!(r.d.merges(), 0);
                 order = r.order();
                 order.watch = Some(r.watch());
