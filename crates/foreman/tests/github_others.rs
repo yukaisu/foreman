@@ -985,6 +985,13 @@ fn a_kill_that_left_someone_elses_commit_as_ours_never_merges_it() {
         let dir = s.dir.join("runs");
         std::fs::create_dir_all(&dir).unwrap();
         o.dir = Some(dir);
+        // 「上次取回到哪」也被移走，分不出是不是自己做的：停下，照貼第二行就回到 AI 這一輪。
+        let why = broken(run_checks::run(&o, &mut |_| Ok(())).unwrap().outcome);
+        let paste = why.lines().find(|l| l.starts_with("git -C ")).unwrap();
+        let did = std::process::Command::new("bash")
+            .args(["-c", paste])
+            .status();
+        assert!(did.unwrap().success(), "{paste}");
         let done = run_checks::run(&o, &mut |_| Ok(())).unwrap();
         assert_passed(done.outcome);
         assert_eq!(done.checks.unwrap().head, mine, "測的是 AI 這一輪那個");

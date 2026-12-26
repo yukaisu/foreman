@@ -285,13 +285,21 @@ fn go(
             "檢查途中工作分支被刪掉或弄壞，這次結果不算".to_string(),
         )),
     };
-    let away = rerun_mark::put_back(control)?;
+    let back = rerun_mark::put_back(control)?;
+    let mut moved = moved?;
+    if !back.kept.is_empty() {
+        let why = moved.unwrap_or("檢查途中工作分支被移到別的提交，這次結果不算".to_string());
+        moved = Some(format!(
+            "{why}；已經還原，那時的提交另存成分支 {}",
+            back.kept.join("、")
+        ));
+    }
     Ok(Ran {
         rounds: ran?,
         tested,
         late: runner.late,
-        moved: moved?,
-        away,
+        moved,
+        away: back.away,
     })
 }
 

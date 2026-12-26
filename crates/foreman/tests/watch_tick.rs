@@ -3674,6 +3674,31 @@ fn orders_carry_the_files_to_watch() {
     assert!(off.order(job, 1).watch.is_none());
 }
 
+/// 這一格開頭還原過控制程式那份、另存了提交：結果收下的那一筆開頁頂提醒，工作接著往下走也還在；寫過的檔刪掉，不開第二次。
+#[test]
+fn a_commit_set_aside_lights_the_top_line_and_the_job_goes_on() {
+    let mut r = rig("put-back");
+    let job = r.open(AI1);
+    r.tick();
+    let control = Places::beside_work(&work_root(&r.runs)).control(job);
+    std::fs::create_dir_all(control.parent().unwrap()).unwrap();
+    std::fs::write(rerun_mark::told_of(&control), "另存成分支 kept-1234567").unwrap();
+    r.finish(job, 1, Outcome::Passed { children: None });
+    r.die(job, 1);
+    r.ticks(3);
+    let db = rusqlite::Connection::open(&r.db).unwrap();
+    let open: Vec<String> = db
+        .prepare("SELECT raw FROM alerts WHERE kind = 'put_back' AND cleared_at IS NULL")
+        .unwrap()
+        .query_map([], |x| x.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(open[0].starts_with(&format!("工作 #{job}「")) && open[0].contains("kept-1234567"));
+    assert!(!rerun_mark::told_of(&control).exists());
+}
+
 /// 頁頂開著的「盯著的檔變了」。
 fn guard_alerts(r: &Rig) -> Vec<String> {
     let db = rusqlite::Connection::open(&r.db).unwrap();

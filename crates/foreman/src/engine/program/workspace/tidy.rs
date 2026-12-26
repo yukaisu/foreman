@@ -120,7 +120,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             }
             // git 自己做不下去也先記著：直接丟出去的話 PR 沒關、也沒有留法與刪法，之後又不會再派。
             Ok(()) => match rerun_mark::undo(control) {
-                Ok(why) => why,
+                // 還原時另存過提交、還沒告訴過使用者的：推的只有工作分支，刪了資料夾就沒了，留著讓他看。
+                Ok(why) => why.or_else(|| rerun_mark::told(control).map(|t| format!("{t}\n"))),
                 Err(e) => Some(format!(
                     "上一次檢查動過控制程式那份，還原到一半做不下去（{e}），"
                 )),

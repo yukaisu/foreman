@@ -567,6 +567,20 @@ fn changed_values_and_leftovers_are_put_right() {
         assert_eq!(settings(&control), was, "{key}");
         assert_eq!(touched(&control).unwrap(), None, "{key}");
     }
+    // 推的時候會執行別的程式、帶上別的帳密的，一項都不留；登記的網址之外多一個，推的時候兩邊都會推。
+    for (key, value) in [
+        ("credential.helper", "!touch x"),
+        ("core.sshCommand", "touch x"),
+        ("http.proxy", "http://x"),
+        ("http.https://github.com/.extraheader", "x"),
+        ("protocol.ext.allow", "always"),
+        ("filter.x.smudge", "touch x"),
+        ("remote.origin.url", "/elsewhere"),
+    ] {
+        sh_git(&control, &["config", "--add", key, value]);
+        point_origin(&control, Some(s.remote.to_str().unwrap())).unwrap();
+        assert_eq!(settings(&control), was, "{key}");
+    }
     std::fs::write(git.join("config.worktree"), "[core]\n\tbare = true\n").unwrap();
     assert_eq!(
         touched(&control).unwrap(),
@@ -672,6 +686,7 @@ fn a_killed_check_is_put_back_here_not_where_the_settings_point() {
         let head = s.coded(1, "pub fn a() { 1; }\n");
         let control = s.control(1);
         let base = sh_git(&control, &["rev-parse", "refs/foreman/base"]);
+        sh_git(&control, &["update-ref", REF_COLLECTED, "HEAD"]);
         rerun_mark::write(&control, Some("main")).unwrap();
         let yours = s.dir.join("yours");
         std::fs::create_dir_all(&yours).unwrap();
@@ -684,7 +699,7 @@ fn a_killed_check_is_put_back_here_not_where_the_settings_point() {
                 .args([&control.join(".git"), &common])
                 .status();
             assert!(copied.unwrap().success());
-            sh_git(&control, &["update-ref", REF_AI_HEAD, base.trim()]);
+            sh_git(&control, &["update-ref", REF_COLLECTED, base.trim()]);
             std::fs::write(control.join(".git/commondir"), common.to_str().unwrap()).unwrap();
         } else {
             sh_git(&control, &["update-ref", "HEAD", base.trim()]);
@@ -704,7 +719,7 @@ fn a_killed_check_is_put_back_here_not_where_the_settings_point() {
         assert!(why.contains(file), "{how}：{why}");
         assert!(rerun_mark::has_note(&control), "{how}");
         assert_eq!(rerun_mark::undo(&control).unwrap(), None, "{how}");
-        for name in ["HEAD", REF_AI_HEAD] {
+        for name in ["HEAD", REF_AI_HEAD, REF_COLLECTED] {
             let at = sh_git(&control, &["rev-parse", name]);
             assert_eq!(at.trim(), head, "{how}：{name}");
         }

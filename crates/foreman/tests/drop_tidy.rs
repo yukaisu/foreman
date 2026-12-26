@@ -1467,6 +1467,27 @@ fn an_unreadable_note_closes_the_pr_then_stops() {
     }
 }
 
+/// 檢查被砍之後有人在控制程式那份存了提交、接著按放棄：那個提交沒有推去哪裡，資料夾留著、寫出存在哪條分支。
+#[test]
+fn a_commit_made_after_a_kill_is_not_deleted_when_dropped() {
+    let s = site("drop-kept");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let c = s.control(1);
+    rerun_mark::write(&c, Some("main")).unwrap();
+    meddle(
+        &s,
+        &[&["commit", "-q", "--allow-empty", "-m", "我自己修的"]],
+    );
+    let mine = head(&s);
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(state_of(&s, pr.number), "CLOSED", "{got:?}");
+    assert_eq!(got.state, "stuck", "{got:?}");
+    let name = format!("kept-{}", &mine[..7]);
+    assert!(got.detail.contains(&name), "{got:?}");
+    assert_eq!(sh_git(&c, &["rev-parse", &name]).trim(), mine);
+}
+
 /// 紀錄讀得懂、還原到一半 git 自己做不下去（測試把它的檔弄壞）：一樣先關 PR 再停，寫得出怎麼留、怎麼刪。
 #[test]
 fn a_copy_git_cannot_work_in_still_closes_the_pr() {

@@ -3272,12 +3272,17 @@ impl<V: Services> Watcher<V> {
                 return Some(Flow::Next);
             }
         };
+        // 這一格開頭還原過控制程式那份、另存了提交的：同一筆開提醒，收下了才刪。
+        let control = Places::beside_work(&self.config.work_root).control(job);
+        let put_back = rerun_mark::told(&control);
+        let told = put_back.is_some();
         let act = Act {
             said,
             pr,
             probed,
             chat: chat.clone(),
             changed,
+            put_back,
             ..Act::new(job, event, Actor::Program)
         };
         let sent = self.send_act(run, act);
@@ -3290,6 +3295,14 @@ impl<V: Services> Watcher<V> {
         }
         if matches!(sent, Sent::Took | Sent::Refused) {
             self.chat_kept.remove(&(job, run));
+        }
+        if told
+            && matches!(sent, Sent::Took)
+            && let Err(e) = workspace::remove_tree(&rerun_mark::told_of(&control))
+        {
+            self.error(format!(
+                "工作 {job} 執行 {run}：另存過什麼的那個檔刪不掉：{e}"
+            ));
         }
         if matches!(sent, Sent::Took | Sent::Refused)
             && let Some(st) = staging

@@ -13,9 +13,19 @@
 //! 紀錄在、卻讀不懂或裡面的提交不在了：停下、紀錄留著，不當成沒有。當成沒有的話，測試把分支與記號一起移走時，
 //! 後面沒有一道認得出來。
 //!
+//! 被砍到下一次開頭之間，控制程式那份可能多了要留的東西，不照舊紀錄默默換掉：
+//! - 「上次取回到哪」（`ai-head`）換了一顆：可能換回不認得紀錄的舊版 foreman 又做完一輪（取回、收別人的提交、壓成一顆、
+//!   併主分支都會換它），也可能是測試動的。分不出來，一律停下，附兩行指令由使用者選（`stale`）。不見了、讀不懂的照還原：foreman 不會弄成那樣。
+//! - 要換掉的那一版之後會沒有人指著（多半是使用者自己存的提交，也可能是測試存的）：先另存成 `kept-` 分支再還原、照樣往下走，
+//!   寫在 `told_of` 那個檔，巡查收這一格的結果時開一則頁頂提醒。
+//!
 //! 舊格式（合併重跑記在 `.git/foreman-rerun`）：更新之前留下的照原本的做法換回一次。測試自己寫得出這個檔，所以每次還原完順手刪掉。
 
+use super::super::github::{is_ancestor, short};
 use super::branch::PREFIX;
+use crate::cmd_job::shell_word;
+use crate::guard::prints::AGAIN;
+use crate::read_file::read_regular;
 use crate::workspace::git::{Git, Out, clear_locks};
 use crate::workspace::{
     REF_AI_HEAD, REF_HANDING, branch, clear_under, drop_ref, git_dir, head, main_ref, own_config,
@@ -32,6 +42,12 @@ pub const RERUN_FILE: &str = "foreman-rerun";
 
 /// 紀錄的檔名接在控制程式那份的名字後面。
 pub const NOTE_SUFFIX: &str = ".checking";
+
+/// 還原時另存過哪幾版，寫給使用者看的話。名字接在 `NOTE_SUFFIX` 後面，收資料夾時一起刪。
+const TOLD_SUFFIX: &str = ".checking-kept";
+
+/// 那個檔最多讀多大：一次還原約三百個字，正常只有一次。超過的是別人寫的，不拿來開提醒。
+const TOLD_MAX: u64 = 64 * 1024;
 
 const FORMAT: u32 = 1;
 
@@ -52,16 +68,44 @@ struct Note {
 
 /// 還原的結果。
 enum Back {
-    /// 還原好了（或沒有紀錄）；切走過的回那時切在哪。
-    Done(Option<String>),
-    /// 還原不了：原因。紀錄還留著。
-    Cannot(String),
+    Done(PutBack),
+    /// 還原不了：原因，與沒按放棄時怎麼往下走。紀錄還留著。
+    Cannot {
+        why: String,
+        then: String,
+    },
+}
+
+/// 還原好了（或沒有紀錄）。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PutBack {
+    /// 切走過的，那時切在哪。
+    pub away: Option<String>,
+    /// 換掉之前另存成哪幾條分支。
+    pub kept: Vec<String>,
 }
 
 /// 紀錄放哪。
 pub fn note_of(control: &Path) -> PathBuf {
+    beside(control, NOTE_SUFFIX)
+}
+
+/// 還原時另存過的，寫在哪。
+pub fn told_of(control: &Path) -> PathBuf {
+    beside(control, TOLD_SUFFIX)
+}
+
+/// 還沒告訴使用者的那幾句；沒有回 `None`。告訴了就刪掉 `told_of`。
+pub fn told(control: &Path) -> Option<String> {
+    let (bytes, _) = read_regular(&told_of(control), TOLD_MAX).ok()?;
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+}
+
+fn beside(control: &Path, suffix: &str) -> PathBuf {
     let mut name = control.file_name().unwrap_or_default().to_os_string();
-    name.push(NOTE_SUFFIX);
+    name.push(suffix);
     control.with_file_name(name)
 }
 
@@ -84,70 +128,90 @@ pub fn write(control: &Path, main: Option<&str>) -> Result<(), String> {
         head: head(control)?,
         refs,
     };
-    let at = note_of(control);
-    let mut tmp = at.clone().into_os_string();
+    let text = serde_json::to_vec(&note).map_err(|e| e.to_string())?;
+    put_file(&note_of(control), &text)
+}
+
+fn put_file(at: &Path, text: &[u8]) -> Result<(), String> {
+    let mut tmp = at.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    let text = serde_json::to_vec(&note).map_err(|e| e.to_string())?;
     remove_tree(&tmp)?;
     (std::fs::File::create_new(&tmp))
-        .and_then(|mut f| f.write_all(&text).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&tmp, &at))
+        .and_then(|mut f| f.write_all(text).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, at))
         .map_err(|e| format!("寫不進 {}：{e}", at.display()))
 }
 
 /// 上一次跑到一半被砍、沒人還原的，照紀錄還原；沒有紀錄就沒事。還原不了回原因（紀錄留著），呼叫的那格要停下。
 /// 先整理 git 設定：測試可能讓 git 改看別的資料夾（`commondir`、`core.worktree`），照那樣還原會改到別處、這裡卻沒變。
 pub fn undo(control: &Path) -> Result<Option<String>, String> {
-    own_config::point_origin(control, None)?;
-    if !has_note(control) {
-        undo_old(control)?;
-        return Ok(None);
-    }
-    Ok(match restore(control)? {
+    Ok(match undone(control)? {
         Back::Done(_) => None,
-        Back::Cannot(why) => Some(why),
+        Back::Cannot { why, .. } => Some(why),
     })
 }
 
 /// 同 `undo`，原因後面接上怎麼往下走：給還沒按放棄的那幾格用。
 pub fn undo_or_say(control: &Path) -> Result<Option<String>, String> {
-    Ok(undo(control)?.map(|why| stop_here(&why)))
+    Ok(match undone(control)? {
+        Back::Done(_) => None,
+        Back::Cannot { why, then } => Some(format!("{why}{then}")),
+    })
 }
 
-fn stop_here(why: &str) -> String {
-    format!("{why}沒有往下做。按〔放棄〕另開一件（資料夾會留著，那裡會寫怎麼留、怎麼刪）。")
+fn undone(control: &Path) -> Result<Back, String> {
+    own_config::point_origin(control, None)?;
+    if !has_note(control) {
+        undo_old(control)?;
+        return Ok(Back::Done(PutBack::default()));
+    }
+    restore(control, false)
+}
+
+/// 還原不了，也沒有別的路時怎麼往下走。
+const DROP_IT: &str = "沒有往下做。按〔放棄〕另開一件（資料夾會留著，那裡會寫怎麼留、怎麼刪）。";
+
+fn cannot(why: String) -> Back {
+    Back::Cannot {
+        why,
+        then: DROP_IT.to_string(),
+    }
 }
 
 /// 剛跑完：照紀錄還原。測試切走過的，回那時切在哪。git 設定被動過就先不還原、紀錄留著：這裡先改回來的話，
 /// 盯檔的那道比不出測試動過它；照被動過的設定還原又可能改到別的資料夾。下一次開頭整理完設定才照紀錄還原。
-pub fn put_back(control: &Path) -> Result<Option<String>, String> {
+pub fn put_back(control: &Path) -> Result<PutBack, String> {
     if let Some(file) = own_config::touched(control)? {
         return Err(format!(
             "檢查途中控制程式那份的 git 設定被改了（{}），這次結果不算",
             file.display()
         ));
     }
-    match restore(control)? {
-        Back::Done(away) => Ok(away),
-        Back::Cannot(why) => Err(stop_here(&why)),
+    match restore(control, true)? {
+        Back::Done(done) => Ok(done),
+        Back::Cannot { why, then } => Err(format!("{why}{then}")),
     }
 }
 
 /// 照紀錄還原，做完刪掉紀錄。鎖檔呼叫的一方清過了。中途再被砍，下一次從頭來：分支、記號、已追蹤的檔結果一樣；
-/// 剛好砍在記號寫回之後、切檔之前的，測試留下的沒追蹤的檔會留著（平常沒動到分支時也不清它）。
-fn restore(control: &Path) -> Result<Back, String> {
+/// 測試留下的沒追蹤的檔，只有分支或切在哪被動過才清；沒動到的、剛好砍在記號寫回之後切檔之前的，都會留著。
+/// `just_ran`：記了之後一直是同一支 foreman 在跑，記號只可能是測試動的，不必看紀錄過期了沒；另存了什麼由呼叫的一方寫進結果。
+fn restore(control: &Path, just_ran: bool) -> Result<Back, String> {
     let at = note_of(control);
     let Some(note) = read(control, &at)? else {
-        return Ok(Back::Cannot(format!(
+        return Ok(cannot(format!(
             "上一次檢查開始前留的紀錄（{}）讀不懂，沒辦法把控制程式那份還原成檢查之前的樣子，",
             at.display()
         )));
     };
     if let Some(gone) = missing(control, &note)? {
-        return Ok(Back::Cannot(format!(
+        return Ok(cannot(format!(
             "上一次檢查動過控制程式那份，檢查之前的那一版裡有東西不在了（{gone}），還原不了，",
         )));
+    }
+    if !just_ran && let Some(stop) = stale(control, &at, &note)? {
+        return Ok(stop);
     }
     // 要在動任何記號之前看：記號寫回之後，分支看起來就像沒被動過，資料夾裡的檔卻還是測試那版。
     let work = note.branch.as_deref().filter(|b| b.starts_with(PREFIX));
@@ -156,6 +220,10 @@ fn restore(control: &Path) -> Result<Back, String> {
     let mut want = note.refs.clone();
     if let Some(b) = work {
         want.insert(format!("refs/heads/{b}"), note.head.clone());
+    }
+    let kept = keep_lost(control, work, &note.head)?;
+    if !just_ran {
+        tell(control, &note.head, &kept)?;
     }
     // 先刪多出來的：`refs/foreman/base/x` 這種會擋住 `refs/foreman/base` 寫回。
     drop_extra(control, &want)?;
@@ -176,9 +244,114 @@ fn restore(control: &Path) -> Result<Back, String> {
     }
     remove_tree(&git_dir(control).join(RERUN_FILE))?;
     remove_tree(&at)?;
-    Ok(Back::Done(
-        (work.is_some() && was != note.branch).then(|| on(was)),
-    ))
+    Ok(Back::Done(PutBack {
+        away: (work.is_some() && was != note.branch).then(|| on(was)),
+        kept,
+    }))
+}
+
+/// 紀錄之後「上次取回到哪」換了一顆：停下，由使用者選。沒換、不見了、讀不懂、指到別的 ref 的回 `None`。
+fn stale(control: &Path, at: &Path, note: &Note) -> Result<Option<Back>, String> {
+    let link = listed(control)?.get(REF_AI_HEAD).is_some_and(|r| r.link);
+    let then = note.refs.get(REF_AI_HEAD);
+    let Some(now) = read_ref(control, REF_AI_HEAD)?.filter(|n| !link && Some(n) != then) else {
+        return Ok(None);
+    };
+    let git = format!("git -C {}", shell_word(&control.to_string_lossy()));
+    let back = then.map_or(format!("-d {REF_AI_HEAD}"), |t| {
+        format!("{REF_AI_HEAD} {t}")
+    });
+    Ok(Some(Back::Cannot {
+        why: format!(
+            "上一次檢查跑到一半被停掉，留的紀錄寫那時是 {}；現在「上次取回到哪」換成了 {}，分不出是之後又做完一輪，還是測試動的，",
+            said(control, &note.head)?,
+            said(control, &now)?
+        ),
+        then: format!(
+            "沒有還原，也沒有往下做。選一個貼到終端機，再{AGAIN}。\n\
+             後面那一版是這件工作自己做的，照它走：\n\
+             rm -f {}\n\
+             不是，或看不出來，回到檢查之前（現在的提交先另存成分支，不會丟）：\n\
+             {git} update-ref {back}",
+            shell_word(&at.to_string_lossy())
+        ),
+    }))
+}
+
+/// 給人看的一個提交：編號、標題、什麼時候存的（同一件工作每一輪的標題都一樣，靠時間分）。
+fn said(control: &Path, commit: &str) -> Result<String, String> {
+    let subject = Git::local(control)
+        .args([
+            "log",
+            "-1",
+            "--format=%s」（%cd",
+            "--date=format:%m/%d %H:%M",
+            commit,
+        ])
+        .output()?
+        .line();
+    Ok(format!("{}「{subject} 存的）", short(commit)))
+}
+
+/// 換回 `to` 之後會沒有人指著的提交：現在這一版、工作分支上那一版。先各另存成一條分支，回分支名。
+/// 已經有別的分支、標籤或遠端記號指得到的不用；foreman 自己的記號、會被換掉或刪掉的那幾個不算有人指著。
+fn keep_lost(control: &Path, work: Option<&str>, to: &str) -> Result<Vec<String>, String> {
+    let Some(work) = work.map(|b| format!("refs/heads/{b}")) else {
+        return Ok(Vec::new());
+    };
+    let goes = |name: &str| {
+        name.starts_with(MARKS)
+            || name == work
+            || name.starts_with(&format!("{work}/"))
+            || work.starts_with(&format!("{name}/"))
+    };
+    let mut kept = Vec::new();
+    for at in ["HEAD", &work] {
+        let Some(c) = read_ref(control, &format!("{at}^{{commit}}"))? else {
+            continue;
+        };
+        if is_ancestor(control, &c, to)? {
+            continue;
+        }
+        let holds = Git::local(control)
+            .args(["for-each-ref", "--format=%(refname)", "--contains", &c])
+            .output()?;
+        // 問不出來（有記號指到不在的提交）當成沒有人指著：多存一條不會壞事。
+        let names = String::from_utf8_lossy(&holds.stdout);
+        if holds.code == 0 && names.lines().any(|n| !goes(n)) {
+            continue;
+        }
+        // 同名的已經有了、又不是這一版：用整個編號。
+        let short = format!("kept-{}", short(&c));
+        let taken = read_ref(control, &format!("refs/heads/{short}"))?;
+        let name = match taken {
+            Some(t) if t != c => format!("kept-{c}"),
+            _ => short,
+        };
+        pin(control, &format!("refs/heads/{name}"), &c)?;
+        if !kept.contains(&name) {
+            kept.push(name);
+        }
+    }
+    Ok(kept)
+}
+
+/// 另存過的寫下來，巡查收結果時開提醒。要在還原之前寫：還原到一半被砍，下一次已經看不出換掉過什麼。
+fn tell(control: &Path, to: &str, kept: &[String]) -> Result<(), String> {
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let fetch: String = (kept.iter()).map(|k| format!(" {k}:{k}")).collect();
+    let text = format!(
+        "{}上一次檢查跑到一半被停掉，foreman 手上那份程式碼已經還原成檢查之前的 {}，接著往下做。\
+         還原前那份停在別的提交，沒有算進這件工作，另存成分支 {}。是你自己存的、要留，在你的 repo 裡貼這行抓回去\
+         （這件工作收掉時那份會一起刪）：git fetch {}{fetch}",
+        told(control).map_or(String::new(), |t| format!("{t}\n")),
+        said(control, to)?,
+        kept.join("、"),
+        shell_word(&control.to_string_lossy())
+    );
+    put_file(&told_of(control), text.as_bytes())
 }
 
 /// 讀紀錄；讀不懂、欄位的樣子不對回 `None`。讀不了（權限、磁碟）是錯，不當成讀不懂。
@@ -384,6 +557,7 @@ fn undo_old(control: &Path) -> Result<(), String> {
         && (branch(control)?.as_deref() != Some(b) || head(control)? != from)
     {
         clear_locks(&git_dir(control))?;
+        tell(control, from, &keep_lost(control, Some(b), from)?)?;
         Git::local(control)
             .args(["checkout", "-q", "-f", "-B", b, from])
             .run()?;

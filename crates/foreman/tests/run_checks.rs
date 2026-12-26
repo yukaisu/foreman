@@ -567,7 +567,8 @@ fn tests_that_move_the_marks_of_other_peoples_commits_leave_them_too() {
 /// 做成指到別的 ref 的，收掉時不動到那個 ref。
 #[test]
 fn marks_that_were_not_there_before_are_not_left_by_the_tests() {
-    let names = ["collected", "taken", "handing"].map(|n| format!("refs/foreman/{n}"));
+    let names = ["collected", "taken", "handing", "merging", "squash-from"]
+        .map(|n| format!("refs/foreman/{n}"));
     let r = rig("marks-made");
     r.change(10, "a.txt", "x\n");
     let c = r.site.control(JOB);
@@ -677,6 +678,122 @@ fn whole(c: &Path) -> String {
     format!("{refs}{at}{files}")
 }
 
+/// `whole` 裡另存的分支拿掉：回剩下的，與另存的那幾行。
+fn without_kept(all: &str) -> (String, Vec<String>) {
+    let (kept, rest): (Vec<&str>, Vec<&str>) =
+        (all.lines()).partition(|l| l.starts_with("refs/heads/kept-"));
+    (
+        rest.join("\n"),
+        kept.iter().map(|l| l.to_string()).collect(),
+    )
+}
+
+/// 檢查被砍之後，使用者在控制程式那份存的提交：照樣還原、接著跑，那個提交另存成分支，也寫下存在哪、怎麼抓回去。
+/// 沒有要換掉的提交就不多存、不多說。還原到一半做不下去的，紀錄留著，下一次還原得完。
+#[test]
+fn a_commit_made_after_a_kill_is_kept_and_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = rig("kept-own");
+    r.change(10, "a.txt", "x\n");
+    let c = r.site.control(JOB);
+    let all = whole(&c);
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    rerun_mark::write(&c, Some("main")).unwrap();
+    sh_git(&c, &["checkout", "-q", "main"]);
+    let done = r.go(&r.order(20));
+    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
+    assert_eq!((whole(&c), rerun_mark::told(&c)), (all.clone(), None));
+
+    for (i, how) in ["on-branch", "detached", "stopped-halfway"]
+        .iter()
+        .enumerate()
+    {
+        rerun_mark::write(&c, Some("main")).unwrap();
+        if *how == "detached" {
+            sh_git(&c, &["checkout", "-q", "--detach"]);
+        }
+        let file = format!("mine-{i}.txt");
+        std::fs::write(c.join(&file), "我自己修的\n").unwrap();
+        sh_git(&c, &["add", &file]);
+        sh_git(&c, &["commit", "-q", "-m", "我自己修的"]);
+        let mine = r.head().trim().to_string();
+        if *how == "stopped-halfway" {
+            let dir = c.join(".git/refs/heads/foreman");
+            let set = |mode| {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            set(0o555);
+            assert!(rerun_mark::undo(&c).is_err(), "{how}");
+            set(0o755);
+            assert!(rerun_mark::has_note(&c), "{how}：紀錄先刪了");
+        }
+        let done = r.go(&r.order(21 + i as u64));
+        assert!(
+            matches!(done.outcome, ProgramOutcome::Passed { .. }),
+            "{how}：{done:?}"
+        );
+        let (rest, kept) = without_kept(&whole(&c));
+        assert_eq!(rest, without_kept(&all).0, "{how}");
+        assert_eq!(kept.len(), i + 1, "{how}：{kept:?}");
+        let name = format!("kept-{}", &mine[..7]);
+        assert_eq!(sh_git(&c, &["rev-parse", &name]).trim(), mine, "{how}");
+        let said = rerun_mark::told(&c).unwrap();
+        assert!(said.contains(&name), "{how}：{said}");
+        let paste = said.lines().last().unwrap().split_once("：git ").unwrap().1;
+        let paste = format!("cd '{}' && git {paste}", r.site.user.display());
+        let did = Command::new("bash").args(["-c", &paste]).status().unwrap();
+        assert!(did.success(), "{how}：{paste}");
+        assert_eq!(sh_git(&r.site.user, &["rev-parse", &name]).trim(), mine);
+    }
+    assert_eq!(rerun_mark::told(&c).unwrap().lines().count(), 3);
+}
+
+/// 檢查被砍、換回不認得紀錄的舊版又做完一輪，再換上新版：不照舊紀錄把新的那輪換掉，停下、什麼都沒動、沒跑測試。
+/// 兩行指令各貼一次都走得下去：照新的走測的是新的；回到檢查之前，新的那輪另存成分支。
+#[test]
+fn a_note_older_than_the_last_round_stops_and_lets_you_choose() {
+    for back in [false, true] {
+        let r = rig(&format!("stale-{back}"));
+        r.change(10, "a.txt", "x\n");
+        let c = r.site.control(JOB);
+        let old = r.head();
+        rerun_mark::write(&c, Some("main")).unwrap();
+        let aside = r.site.dir.join("aside");
+        std::fs::rename(note_of(&c), &aside).unwrap();
+        r.change(11, "a.txt", "y\n");
+        std::fs::rename(&aside, note_of(&c)).unwrap();
+        let (new, all) = (r.head(), whole(&c));
+        r.plan(&[line(0, &rep(3, &[], &[]))]);
+        for run in [20, 21] {
+            let done = r.go(&r.order(run));
+            let why = stopped(&done);
+            assert!(why.contains("分不出是之後又做完一輪"), "{why}");
+            assert_eq!((whole(&c), r.file("n")), (all.clone(), None));
+            assert!(note_of(&c).exists() && rerun_mark::told(&c).is_none());
+        }
+        let done = r.go(&r.order(22));
+        let paste = stopped(&done)
+            .lines()
+            .find(|l| l.starts_with(if back { "git -C " } else { "rm -f " }))
+            .unwrap();
+        let did = Command::new("bash").args(["-c", paste]).status().unwrap();
+        assert!(did.success(), "{paste}");
+        let done = r.go(&r.order(23));
+        assert!(
+            matches!(done.outcome, ProgramOutcome::Passed { .. }),
+            "{done:?}"
+        );
+        let want = if back { &old } else { &new };
+        assert_eq!(done.checks.unwrap().head, want.trim());
+        assert_eq!(&r.head(), want);
+        assert_eq!(rerun_mark::told(&c).is_some(), back);
+        if back {
+            let name = format!("kept-{}", &new.trim()[..7]);
+            assert_eq!(sh_git(&c, &["rev-parse", &name]).trim(), new.trim());
+        }
+    }
+}
+
 /// 測試動了起點、分支或別的記號，那一格又被強制停掉，來不及放回去：再跑一次就回到原本的樣子。
 #[test]
 fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
@@ -702,8 +819,15 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
         ("older-main", format!("git update-ref {BASE} {BASE}~1")),
         ("branch", format!("{theirs}; git reset -q --hard $X")),
         (
-            "branch-and-marks",
-            format!("{theirs}; git reset -q --hard $X; {each}; do git update-ref $r $X; done"),
+            "branch-and-other-marks",
+            format!(
+                "{theirs}; git reset -q --hard $X; {each}; do case $r in */ai-head) ;; *) git update-ref $r $X;; esac; done"
+            ),
+        ),
+        (
+            "extra-packed",
+            "git update-ref refs/foreman/taken HEAD; git update-ref refs/foreman/merging HEAD; git pack-refs --all"
+                .to_string(),
         ),
         ("away", "git checkout -q -B main HEAD~1".to_string()),
         ("branch-gone", format!("{work}; git update-ref -d $W")),
@@ -817,7 +941,11 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
             "{name}：{done:?}"
         );
         assert_eq!(marks(&c), was, "{name}");
-        assert_eq!(whole(&c), all, "{name}");
+        // 別人那顆沒有人指著：另存一條，其餘一樣。
+        let (rest, kept) = without_kept(&whole(&c));
+        assert_eq!(rest, without_kept(&all).0, "{name}");
+        assert_eq!(kept.len(), usize::from(change.contains("$X")), "{name}");
+        assert_eq!(rerun_mark::told(&c).is_some(), !kept.is_empty(), "{name}");
         assert!(!note_of(&c).exists(), "{name}");
         assert!(!c.join("left.txt").exists(), "{name}");
     }
@@ -895,7 +1023,7 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
         }
         assert_eq!(r.file("n"), None, "{name}：跑了測試");
     }
-    for name in ["own", "merged-main", "not-own"] {
+    for name in ["own", "merged-main", "not-own", "no-mark"] {
         let r = rig(&format!("off-{name}"));
         r.change(10, "a.txt", "x\n");
         let c = r.site.control(JOB);
@@ -911,11 +1039,14 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
         if name == "not-own" {
             sh_git(&c, &["update-ref", "refs/foreman/ai-head", MAIN]);
         }
+        if name == "no-mark" {
+            sh_git(&c, &["update-ref", "-d", "refs/foreman/ai-head"]);
+        }
         r.plan(&[line(0, &rep(3, &[], &[]))]);
         let done = r.go(&r.order(20));
         let why = stopped(&done).to_string();
         assert!(why.contains("沒有跑檢查"), "{why}");
-        if name == "not-own" {
+        if ["not-own", "no-mark"].contains(&name) {
             assert!(!why.contains("git -C") && why.contains("〔放棄〕"), "{why}");
             continue;
         }
@@ -972,8 +1103,14 @@ fn a_branch_the_tests_broke_goes_back_to_the_ai_and_can_be_collected() {
         for run in [20, 21] {
             r.plan(&[format!("0|{}|{body}", rep(1, &[], &[]))]);
             let done = r.go(&r.order(run));
-            assert!(failed(&done).contains("這次結果不算"), "{name}");
-            assert_eq!(whole(&r.site.control(JOB)), was, "{name}");
+            let why = failed(&done);
+            assert!(why.contains("這次結果不算"), "{name}");
+            let (rest, kept) = without_kept(&whole(&r.site.control(JOB)));
+            assert_eq!(rest, without_kept(&was).0, "{name}");
+            // 多存的那個也留著，寫在原因裡，不另外開提醒。
+            assert_eq!(kept.is_empty(), name == "gone", "{name}：{kept:?}");
+            assert_eq!(why.contains("另存成分支 kept-"), name == "more", "{why}");
+            assert_eq!(rerun_mark::told(&r.site.control(JOB)), None);
         }
         r.change(30, "a.txt", "y\n");
     }
