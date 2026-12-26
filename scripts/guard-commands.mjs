@@ -10,7 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export const AI_DIR = '/AIDIR';
+// 清單上限：3 萬種兩版一起判約一分鐘；8 萬種在機器忙時兩分鐘還跑不完（12-26 量）。抽到更多時隔著取。
 export const MOST = 30000;
+// 預設讀幾天內的對話、最多讀幾秒：三天的對話約 5.5 GB、45 秒讀得完（12-26 量），超過就停並說還有幾個沒讀。
+const DAYS = '7';
+const SECONDS = '60';
 export const dataDir = () => join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'foreman-guard');
 
 // 這個位置在不在 git 資料夾裡：從最近一層已經有的地方（照它真正指到哪）往上找 .git，還沒建的資料夾也看得出來。
@@ -45,7 +49,8 @@ export const rootOf = (cwd) => cwd.match(/^.*?\/(?:\.claude\/worktrees|foreman\.
 export function toAi(text, root, home) {
   if (!root || root === '/' || home === root || home.startsWith(`${root}/`)) return text;
   const esc = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return text.replace(new RegExp(`${esc}(?![\\w.-])`, 'g'), AI_DIR);
+  // 前面接著另一段路徑的字（`/備份/home/…`、`$HOME/tmp`）不是這個資料夾；`-I/路徑` 這種單字母選項是。
+  return text.replace(new RegExp(`(?:(?<![\\w.}])|(?<=(?:^|\\s)-[A-Za-z]))${esc}(?![\\w.-])`, 'g'), AI_DIR);
 }
 
 // foreman 派的全留，其他照讀到的順序隔幾種取一種，合起來不超過 most（own 比 most 多時也全留）。
@@ -149,7 +154,7 @@ const n = (x) => x.toLocaleString('en-US');
 
 function main() {
   const { values } = parseArgs({
-    options: { out: { type: 'string' }, days: { type: 'string', default: '7' }, seconds: { type: 'string', default: '60' } },
+    options: { out: { type: 'string' }, days: { type: 'string', default: DAYS }, seconds: { type: 'string', default: SECONDS } },
   });
   const days = Number(values.days);
   const seconds = Number(values.seconds);

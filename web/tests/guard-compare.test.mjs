@@ -6,12 +6,12 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, compare, hold, report, unpack } from '../../scripts/guard-compare.mjs';
-import { pick, rootOf, toAi } from '../../scripts/guard-commands.mjs';
+import { collect, pick, rootOf, toAi } from '../../scripts/guard-commands.mjs';
 
 const COMPARE = fileURLToPath(new URL('../../scripts/guard-compare.mjs', import.meta.url));
 const COMMANDS = fileURLToPath(new URL('../../scripts/guard-commands.mjs', import.meta.url));
@@ -100,7 +100,7 @@ test('放出來的每個檔時間都是現在（不然 cargo 拿上一版編好�
   assert.ok(!existsSync(join(dir, 'nested')), '巢狀的另一份 repo 不打包');
 });
 
-test('占著時第二個占不到；正常結束、失敗結束、收到 SIGTERM 之後鎖都不在', async () => {
+test('占著時第二個占不到；正常結束、失敗結束、收到停止訊號之後鎖都不在', async () => {
   const lock = join(root, 'hold/deep/lock');
   const code = (tail) => `import { hold } from ${JSON.stringify(COMPARE)}; process.stdout.write(String(hold(${JSON.stringify(lock)}))); ${tail}`;
   const child = (tail) => spawnSync(process.execPath, ['--input-type=module', '-e', code(tail)], { encoding: 'utf8' });
@@ -117,13 +117,16 @@ test('占著時第二個占不到；正常結束、失敗結束、收到 SIGTERM
   assert.equal(hold(join(root, 'hold/mine')), true);
   assert.equal(hold(join(root, 'hold/mine')), false);
 
-  const waiting = spawn(process.execPath, ['--input-type=module', '-e', code('setInterval(() => {}, 1000);')], { stdio: ['ignore', 'pipe', 'inherit'] });
-  await new Promise((ok) => waiting.stdout.once('data', ok));
-  assert.ok(existsSync(lock));
-  const closed = new Promise((ok) => waiting.on('close', ok));
-  waiting.kill('SIGTERM');
-  assert.equal(await closed, 143);
-  assert.ok(!existsSync(lock));
+  // SIGHUP 是關掉終端機。
+  for (const [signal, status] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) {
+    const waiting = spawn(process.execPath, ['--input-type=module', '-e', code('setInterval(() => {}, 1000);')], { stdio: ['ignore', 'pipe', 'inherit'] });
+    await new Promise((ok) => waiting.stdout.once('data', ok));
+    assert.ok(existsSync(lock));
+    const closed = new Promise((ok) => waiting.on('close', ok));
+    waiting.kill(signal);
+    assert.equal(await closed, status, signal);
+    assert.ok(!existsSync(lock), signal);
+  }
 });
 
 test('沒有清單、清單是空的：結束碼 2、叫人先抽，不編任何東西', () => {
@@ -143,6 +146,9 @@ test('專案資料夾：工作樹取到那一層；家目錄與它的上層不�
   assert.equal(rootOf('/h/.local/share/foreman/foreman.db-work/j7/src'), '/h/.local/share/foreman/foreman.db-work/j7');
   assert.equal(rootOf('/h/p/web'), '/h/p/web');
   assert.equal(toAi('cat /h/p/a /h/p-2/a /h/p.bak; cd /h/p', '/h/p', '/h'), 'cat /AIDIR/a /h/p-2/a /h/p.bak; cd /AIDIR');
+  // 前面接著另一段路徑的不換；選項、引號、`file://`、預設值寫法後面的照換。
+  assert.equal(toAi('ls /mnt/tmp/x $HOME/tmp/y ${D}/tmp/z', '/tmp', '/h'), 'ls /mnt/tmp/x $HOME/tmp/y ${D}/tmp/z');
+  assert.equal(toAi('cc -I/h/p/inc "/h/p/a" file:///h/p/b ${X:-/h/p} a=/h/p', '/h/p', '/h'), 'cc -I/AIDIR/inc "/AIDIR/a" file:///AIDIR/b ${X:-/AIDIR} a=/AIDIR');
   assert.equal(toAi('cat /h/a', '/h', '/h'), 'cat /h/a');
   assert.equal(toAi('cat /home/a', '/home', '/home/u'), 'cat /home/a');
 });
@@ -208,6 +214,29 @@ test('輸出位置在 git 資料夾裡（含還沒建的子資料夾）就不寫
     assert.ok(!existsSync(out));
   }
   assert.ok(!existsSync(join(repo, 'not')));
+  // 看起來在外面、其實經捷徑走進 git 資料夾的也一樣。
+  mkdirSync(join(repo, 'inside'));
+  symlinkSync(join(repo, 'inside'), join(home, 'shortcut'));
+  const got = run(COMMANDS, ['--out', join(home, 'shortcut/list.jsonl')], home);
+  assert.equal(got.status, 2, got.stdout);
+  assert.ok(!existsSync(join(repo, 'inside/list.jsonl')));
+});
+
+test('foreman 派的 AI 先讀：時間到時讀到的是它那批，不是比較新的其他對話', () => {
+  const home = join(root, 'order');
+  transcripts(home);
+  // 時間限制用假的時鐘：第一個檔讀完就到。
+  const real = Date.now;
+  let ticks = 0;
+  Date.now = () => (ticks++ < 2 ? 0 : 10_000);
+  try {
+    const got = collect({ dir: join(home, '.claude/projects'), home, days: 7, seconds: 1, now: real() });
+    assert.equal(got.read, 1);
+    assert.equal(got.own.length, 2);
+    assert.equal(got.rest.length, 0);
+  } finally {
+    Date.now = real;
+  }
 });
 
 test('時間到就停下、說還有幾個檔沒讀，一種都沒抽到時不蓋掉舊清單', () => {

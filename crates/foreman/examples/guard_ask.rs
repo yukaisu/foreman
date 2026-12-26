@@ -5,27 +5,44 @@
 
 use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::rules::RULES;
-use foreman::guard::{Ask, Context, Verdict, answer, home_dir, local, mask};
+use foreman::guard::{Ask, Context, Place, PlaceKind, Verdict, answer, home_dir, local, mask};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const AI_DIR: &str = "/AIDIR";
 
-/// 保護位置照這台電腦算，跟控制程式派工時一樣。回傳 AI 資料夾：正式資料檔旁邊一個不存在的資料夾。
+/// 保護位置照這台電腦算得出來的部分組（照 `worker/watch.rs` 的 `guard_places` 與 `cmd_run.rs` 的 `own_places`）。
+/// 沒算進去的：登記的專案與教訓檔（要讀資料檔）、流水帳、備份、誘餌登入資料夾（位置在服務檔、或舊版沒有）。
+/// 只跟這幾處有關的規則變化，比不出來。回傳的另一個是 AI 資料夾：正式資料檔旁邊一個不存在的資料夾。
 fn context() -> Result<(Context, PathBuf), String> {
     let home = home_dir();
     let db = home.join(".local/share/foreman/foreman.db");
     let work = home.join(".local/share/foreman/foreman.db-work/j0");
+    let xdg = |name: &str| (std::env::var_os(name).map(PathBuf::from)).filter(|d| d.is_absolute());
     let mut own = of_machine(&Machine {
         home: home.clone(),
         exe: home.join(".cargo/bin/foreman"),
         tables: std::env::var_os("GUARD_TABLES").map_or_else(PathBuf::new, PathBuf::from),
         path_env: std::env::var("PATH").unwrap_or_default(),
         claude_dir: home.join(".claude"),
+        config_home: xdg("XDG_CONFIG_HOME"),
+        data_home: xdg("XDG_DATA_HOME"),
         db,
         ..Machine::default()
     });
-    if let Some(file) = local::default_file(None, Some(home.clone().into())) {
+    let file = local::default_file(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
+    if let Some(file) = file {
+        if let Some(dir) = file.parent() {
+            own.push(Place::write_only(
+                dir,
+                "控制程式的本機設定，只有使用者改",
+                PlaceKind::Control,
+                true,
+            ));
+        }
         own.extend(local::load(&file, &home)?.unwrap_or_default());
     }
     let places = for_run(&home, &own, Some(&work));

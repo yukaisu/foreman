@@ -1,6 +1,8 @@
 //! `examples/guard_ask`（比兩版擋法用的判定程式，`scripts/guard-compare.mjs` 叫它）問的是真的規則：該擋的擋、
 //! 該准的准，順序跟清單一樣，印出來的指令與原因都遮過長金鑰；讀不懂的行整支停下，不能少印幾筆當成功。
 //! 先編：cargo build --locked -p foreman --example guard_ask
+//! 保護不到：真的把兩版各編一次再比（`scripts/guard-compare.mjs`，改它時實際跑一次）；舊版介面編不編得過；
+//! 這裡的家目錄是空的，照真的那台電腦算出來的位置（程式的資料夾、原始碼）沒有逐一驗。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod scratch;
@@ -22,11 +24,18 @@ fn bin() -> PathBuf {
     bin
 }
 
-fn ask(name: &str, lines: &str) -> Output {
+/// `toml` 有給就寫成本機保護清單；清單放 `XDG_CONFIG_HOME`，不是預設的 `~/.config`。
+fn ask_with(name: &str, lines: &str, toml: Option<&str>) -> Output {
     let home = scratch::make("foreman-worker", &format!("guard-ask-{name}"));
+    let config = home.join("elsewhere");
+    if let Some(toml) = toml {
+        std::fs::create_dir_all(config.join("foreman")).unwrap();
+        std::fs::write(config.join("foreman/guard.toml"), toml).unwrap();
+    }
     let mut child = Command::new(bin())
         .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CONFIG_HOME", &config)
+        .env_remove("XDG_DATA_HOME")
         .env_remove("GUARD_TABLES")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -40,6 +49,10 @@ fn ask(name: &str, lines: &str) -> Output {
         .write_all(lines.as_bytes())
         .unwrap();
     child.wait_with_output().unwrap()
+}
+
+fn ask(name: &str, lines: &str) -> Output {
+    ask_with(name, lines, None)
 }
 
 fn line(cmd: &str) -> String {
@@ -81,6 +94,25 @@ fn answers_each_line_in_order_with_long_keys_masked() {
         "{text}"
     );
     assert_eq!(got[1]["why"], "");
+}
+
+#[test]
+fn the_local_list_under_xdg_config_home_counts_and_cannot_be_edited() {
+    let toml = "format = 1\n[[place]]\npath = \"~/vault\"\nread = true\nwrite = true\nwhy = \"自己的東西\"\n";
+    let lines =
+        line("cat ~/vault/a") + &line("echo x >> ~/elsewhere/foreman/guard.toml") + &line("ls");
+    let out = ask_with("local", &lines, Some(toml));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let denied: Vec<bool> = text
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["rule"] != "")
+        .collect();
+    assert_eq!(denied, [true, true, false], "{text}");
 }
 
 #[test]

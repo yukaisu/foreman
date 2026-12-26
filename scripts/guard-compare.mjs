@@ -73,7 +73,8 @@ export function hold(dir) {
     throw e;
   }
   process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
-  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code));
+  // SIGHUP 是跑到一半關掉終端機。
+  for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code));
   return true;
 }
 
@@ -112,6 +113,7 @@ function build(rev, label) {
   console.error(`編 ${label}…（第一次要一兩分鐘）`);
   try {
     // 中間檔也指到自己這裡：外面設了 CARGO_BUILD_BUILD_DIR 的話，舊版的東西會混進平常那份編譯。
+    // 開一級最佳化：判 3 萬種快約三倍、結果逐位元組一樣（12-26 量）。
     execFileSync('cargo', ['build', '-q', '--locked', '-p', 'foreman', '--example', 'guard_ask', '--target-dir', out], {
       cwd: dir,
       stdio: 'inherit',
@@ -188,7 +190,8 @@ async function main() {
   const bins = [base, to ? commit(to) : null].map((rev, i) => build(rev, names[i]));
   const [before, after] = await Promise.all(bins.map((bin, i) => ask(bin, file, names[i])));
   const diff = compare(before, after, count);
-  writePrivate(result, `${report(names, diff, { count, at, max: Infinity })}\n`);
+  // 結果檔全機共用一份、後跑的蓋掉前面的：寫上是哪個資料夾比的。
+  writePrivate(result, `在 ${REPO} 比的\n${report(names, diff, { count, at, max: Infinity })}\n`);
   console.log(report(names, diff, { count, at }));
   console.log(`有差別的全部寫在 ${tilde(result)}（長金鑰遮過，只有你讀得到）`);
 }
