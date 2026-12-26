@@ -25,6 +25,7 @@ use super::{
     need, passed, retrying, title, wrong_base,
 };
 use crate::engine::program::workspace::branch::PREFIX;
+use crate::engine::program::workspace::no_control;
 use crate::outbound::{self, Blocked, PrTitle};
 use crate::workspace::git::clear_locks;
 use crate::workspace::{branch, git_dir, head};
@@ -42,9 +43,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     let control = &ctx.ws.control;
     if !git_dir(control).is_dir() {
-        return Ok(broken(
-            "還沒有控制程式那份：步驟表在開 PR 之前要有開資料夾那格（open-workspace）",
-        ));
+        return Ok(no_control(control, "開 PR "));
     }
     clear_locks(&git_dir(control))?;
     let Some(b) = branch(control)?.filter(|b| b.starts_with(PREFIX)) else {

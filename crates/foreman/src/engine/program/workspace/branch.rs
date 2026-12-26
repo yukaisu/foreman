@@ -19,7 +19,7 @@
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::open::{base_gone, fetch_main, lost_base};
-use super::{broken, need, ready};
+use super::{broken, need, no_control, ready};
 use crate::store::{JobId, Millis};
 use crate::workspace::git::Git;
 use crate::workspace::{
@@ -38,9 +38,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     let (control, ai, p) = (&ws.control, &ws.ai, &ws.project);
     if !git_dir(control).is_dir() {
-        return Ok(broken(
-            "還沒有控制程式那份：步驟表在開分支之前要有開資料夾那格（open-workspace）",
-        ));
+        return Ok(no_control(control, "開分支"));
     }
     let tag = format!("r{}", order.run);
     if let Some(why) = ready(ws)? {

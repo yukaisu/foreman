@@ -527,8 +527,15 @@ fn the_record_mends_itself_and_changes_never_pile_up() {
     let said = || alert.lock().unwrap().clone();
     // 狀態檔寫不進去時停下一件；處理掉、也寫得進去之後，沒有東西要送也收掉提醒。
     let state = s.beside("-notify.json");
-    std::fs::remove_file(&state).unwrap();
-    std::fs::create_dir(&state).unwrap();
+    // 背景那條可能剛好又把檔寫回來：刪到建得成資料夾為止。
+    until(
+        "狀態檔占住",
+        || {
+            let _ = std::fs::remove_file(&state);
+            std::fs::create_dir(&state).is_ok()
+        },
+        String::new,
+    );
     let job = s.at_gate(&writer);
     until(
         "寫不進去的提醒",
