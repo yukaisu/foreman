@@ -1,6 +1,6 @@
 # 改版用的步驟表：別張表發布了新的現行版之後，控制程式自動照這份開一件「改版工作」，
 # 把還沒做完的舊工作逐件判斷怎麼換。給人讀的說明在旁邊的 upgrade.md（每一格一節，順序同這份）。
-# 欄位的意思見 examples/tables/code-change.toml。發布它：foreman table publish --shipped upgrade --why <原因>
+# 欄位的意思見 examples/tables/code-change.toml。發布它：foreman table publish tables/upgrade.toml --why <原因>
 
 format = 2
 name = "upgrade"
