@@ -3158,7 +3158,7 @@ fn others_commit_taken_out_is_still_known_when_undoing_fails_too() {
             // 讀不到的檔：換檔、退回都做不成。
             let locked = s.ai(1).join("locked.txt");
             std::fs::write(&locked, "x\n").unwrap();
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         }
         answer
     });
