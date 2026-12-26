@@ -7,7 +7,8 @@
 //! - `Git::remote`：連外的。fetch、ls-remote 只是讀；收尾刪 GitHub 上的工作分支（`push --force-with-lease=<分支>:<那一版> origin :<分支>`）
 //!   靠 lease 才能重做：上面已經不是那一版（被刪過、別人推過新的）就不會刪。留使用者的全域設定（要用 gh 的登入小幫手），
 //!   照樣關掉 hooks；結束碼 128（git 的「做不下去」：斷線、沒權限都是它，不讀錯誤文字分）隔 5 秒、20 秒再試，共三次。
-//!   其他結束碼不再試：推送被拒（分支受保護、lease 對不上）是 1，再試也一樣。它的工作資料夾一律是控制程式那份，不碰 AI 那份。
+//!   其他結束碼不再試：推送被拒（分支受保護、lease 對不上）是 1，再試也一樣。它的工作資料夾是控制程式那份，不碰 AI 那份；
+//!   只有重算怎麼合時（`github/since_agreed.rs`）在暫存 repo 裡抓，刻意不經過控制程式那份。
 //! - `Git::fake_remote`：假 GitHub（`github/fake.rs`）在假遠端（本機的光禿 repo）上算合併、記一顆提交用。只准 `FAKE_REMOTE` 裡的子指令，
 //!   設定跟本機的一樣隔開，另帶固定的作者（光禿 repo 沒有使用者設定，`commit-tree` 要有名字）。只有測試與 `--github fake` 用得到。
 //! - `Git::user`：讀使用者 repo 的東西（設定、最上層在哪、有沒有某條分支、遠端的主分支）。只准讀：
@@ -215,7 +216,7 @@ impl Git {
         cmd
     }
 
-    /// 連外的指令；`control` 是控制程式那份。
+    /// 連外的指令；`control` 是控制程式那份（例外見檔頭）。
     pub fn remote(control: &Path) -> Cmd {
         Cmd::new(Kind::Remote, control)
     }
