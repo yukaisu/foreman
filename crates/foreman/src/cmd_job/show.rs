@@ -9,6 +9,7 @@ use crate::engine::program::workspace::{ci, collect::SCOPE_NOTE};
 use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
 use crate::store::read::Reader;
+use crate::store::risk::{self, Origin};
 use crate::store::{HistoryRow, JobId, JobRow, Millis, Read, StoreError, Unreadable};
 use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
@@ -121,7 +122,14 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         say(&format!("工作單：#{n}（合併後自動關）"));
     }
     if let Some(why) = &row.risk_why {
-        say(&format!("風險的理由：{why}"));
+        let head = match risk::origin(&history, &row.job) {
+            Origin {
+                first: Some(first),
+                by_you: true,
+            } => risk::why_at_first(first),
+            _ => "風險的理由：",
+        };
+        say(&format!("{head}{why}"));
     }
     match reader.not_alone(job) {
         Ok(Some(why)) => say(&format!("AI 看過，說不該自己做：{}", text::plain(&why))),

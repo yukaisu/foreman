@@ -410,7 +410,7 @@ pub enum Note {
         cant_tell: u32,
     },
     /// 人在方向確認那一關改了風險（`risk` 這項資料，`low`／`high`）。資料檔那層記的，`decide` 不發。
-    /// 改回原本的低只准撤回人自己剛改的高，判斷看歷史最後一筆這種紀錄（`foreman` 的 `store/risk.rs`）。
+    /// 改成低只收網頁送的（`foreman` 的 `store/risk.rs`）；第一筆的 `from` 就是開工作時標的值，畫面與題目照它接理由。
     RiskSet {
         from: String,
         to: String,

@@ -2276,6 +2276,18 @@ fn new_keeps_purpose_about_and_risk_reason() {
     ] {
         assert!(o.out.contains(want), "少了「{want}」：{}", o.out);
     }
+    // 你改過風險之後，那份理由寫成當時標高的理由，不會讀成改低的理由。
+    let note = r#"{"kind":"risk_set","from":"high","to":"low"}"#;
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute(
+            "INSERT INTO history (job_id, seq, at, version, actor, note) SELECT 1, max(seq) + 1, max(at), max(version), 'web', ?1 FROM history WHERE job_id = 1",
+            [note],
+        )
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    let want = "\n開工作時標高的理由：只加一個新指令\n";
+    assert!(o.out.contains(want), "少了「{want}」：{}", o.out);
     let o = p.run(&[&base[..], &given].concat());
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let o = p.run(&["job", "show", "2"]);

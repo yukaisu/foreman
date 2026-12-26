@@ -9,7 +9,7 @@ import {
   AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
-import { confirmLabel, disarm, draft, dropFilled, fillDraft, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
+import { confirmLabel, disarm, draft, dropFilled, fillDraft, foldArmed, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
 import { NOT_YET } from './topbar.js';
 import { quizArea, quizOf } from './quiz.js';
 
@@ -131,26 +131,32 @@ export function whyLine(rs) {
 
 // 授權的勾選框：勾不勾照後端給的；按了先彈回原樣再送 {on: 相反}，成功後照回來的那件重畫。
 // opts.sure：勾上收不回的那格（B25）給的一句話；勾上要按兩下，第一下之後旁邊出紅色〔確定勾上？〕與這句，取消勾照舊一下。
+// opts.off：反過來，取消勾才要按兩下的（B76）：{word 紅色那顆的字, sure 每行一句, wait 現在還不能取消勾的原因}。
+//   等第二下時再點勾選框是收起，旁邊多一顆〔取消〕；只有紅色那顆會送出。
 export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   const list = opts.list ?? job.buttons ?? {};
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: list[code] });
   if (state === null) return null;
-  const me = meOf(job, code, list, { ...opts, variant: !opts.sure ? undefined : checked === true ? '取消勾' : '勾上', input: { on: checked !== true } });
-  // opts.wait：現在還不能勾上的原因（面板上還是上一版的字）；取消勾不擋。
-  const wait = state.can && checked !== true ? opts.wait ?? null : null;
+  const off = checked === true ? opts.off : undefined;
+  const me = meOf(job, code, list, { ...opts, variant: off ? off.word : !opts.sure ? undefined : checked === true ? '取消勾' : '勾上', input: { on: checked !== true } });
+  // opts.wait：現在還不能勾上的原因（面板上還是上一版的字）；取消勾不擋，off 另外給的才擋。
+  const wait = state.can ? (checked === true ? off?.wait : opts.wait) ?? null : null;
   if (wait) rs.whys.add(wait);
   const input = h('input', { type: 'checkbox', 'data-button': code, checked: checked === true, disabled: !state.can || !!wait || isPending(me) });
   input.addEventListener('change', () => {
     input.checked = checked === true;
-    press(me);
+    if (off && isArmed(me)) foldArmed(me);
+    else press(me);
   });
   const el = h('label', { class: 'chk' }, input, label);
   if (noteWhy(rs, el, state)) input.title = el.title;
-  if (!opts.sure || !state.can || wait || !isArmed(me)) return el;
+  if (!(off ?? opts).sure || !state.can || wait || !isArmed(me)) return el;
+  const word = off ? off.word : '勾上';
   // data-option：跟勾選框分得開，重畫後焦點才找得回這一顆。
   return h('div', { class: 'r over' }, el, h('div', { class: 'pop' },
-    h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, 'data-option': '勾上', on: { click: () => press(me), ...noHold } }, confirmLabel(me, '勾上')),
-    h('span', {}, opts.sure)));
+    h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, 'data-option': word, on: { click: () => press(me), ...noHold } }, confirmLabel(me, word)),
+    off ? h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => disarm(me) } }, '取消') : null,
+    off ? h('div', { class: 'sure' }, ...off.sure.map((t) => h('div', {}, t))) : h('span', {}, opts.sure)));
 }
 
 // 掛到哪個目標：本週目標加「不掛目標」，選中那件掛的；能不能按照 B35，改了送 {goal}（「不掛目標」送 null）。

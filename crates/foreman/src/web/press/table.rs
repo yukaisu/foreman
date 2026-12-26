@@ -603,11 +603,8 @@ fn risk_raise(s: &Seen) -> Result<Go, Why> {
     let Some(table) = r.table.as_ref() else {
         return Err(Why::NotNow);
     };
-    let last = s.side.risk_set.as_ref();
-    let by = crate::store::By::Web;
-    let up = risk::risk_may(table, &r.row.job, last, by, true).is_ok();
-    let down = risk::risk_may(table, &r.row.job, last, by, false).is_ok();
-    if up || down {
+    let may = |raise| risk::risk_may(table, &r.row.job, crate::store::By::Web, raise).is_ok();
+    if may(true) || may(false) {
         Ok(Go::Risk)
     } else {
         Err(Why::NotNow)

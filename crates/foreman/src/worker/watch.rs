@@ -100,6 +100,7 @@ use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
 use crate::store::probe::{PROBE_PROJECT, next_steps, not_ready};
 use crate::store::read::Reader;
+use crate::store::risk::{self, Origin};
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
@@ -1350,7 +1351,13 @@ impl<V: Services> Watcher<V> {
         let risk = if gives.iter().any(|g| g == DIRECTION) {
             let through =
                 (self.reader.through_on(job)).map_err(|e| NoOrder::Later(e.to_string()))?;
-            risk_text(table, &r.row, through)?
+            // 歷史讀不回來不擋派工：照沒改過的寫。
+            let origin = match self.reader.history(job) {
+                Ok(h) => Some(risk::origin(&h, &r.row.job)),
+                Err(StoreError::BadState { .. }) => None,
+                Err(e) => return Err(NoOrder::Later(e.to_string())),
+            };
+            risk_text(table, &r.row, origin, through)?
         } else {
             None
         };
@@ -3875,7 +3882,17 @@ fn order_read(h: Handed) -> OrderRead {
 /// 方向確認那一格題目裡的「風險」：計畫會不會停下來給使用者看（照步驟表算，不認得資料的名字）、開工作時給的資料、理由。
 /// 表裡沒有要寫計畫就沒有這一段。`through` 是使用者開著〔做到好〕：該停的那關審過就自己過，不能再說會停下來給他看，
 /// 不然 AI 會把他唯一還會看的方向確認寫短（`tables/prompts/confirm.md`）。題目送出後才開的，那一次仍是舊的字。
-fn risk_text(table: &Table, row: &JobRow, through: bool) -> Result<Option<String>, String> {
+/// `origin` 是風險的由來：使用者改過的寫明是他改的。理由只有開工作時那一份，寫成當時標高還是標低的理由，
+/// 不然改低之後標高的理由會被讀成跳過計畫的理由。
+fn risk_text(
+    table: &Table,
+    row: &JobRow,
+    origin: Option<Origin>,
+    through: bool,
+) -> Result<Option<String>, String> {
+    // 使用者改過的：（開工作時標的, 現在的）。
+    let changed = (origin.filter(|o| o.by_you)).and_then(|o| o.first.zip(risk::value(&row.job)));
+    let now = changed.map(|(_, now)| now);
     let gate = plan_gate(table, &row.job.facts).map_err(|e| e.to_string())?;
     let mut text = match gate {
         PlanGate::NoPlan => return Ok(None),
@@ -3886,7 +3903,15 @@ fn risk_text(table: &Table, row: &JobRow, through: bool) -> Result<Option<String
             "使用者開了〔做到好〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
         ),
         PlanGate::Stops { title } => {
-            format!("計畫寫好後會停在「{title}」給使用者看。\n")
+            let by_you = if now == Some(risk::HIGH) {
+                "使用者把風險改成高，"
+            } else {
+                ""
+            };
+            format!("{by_you}計畫寫好後會停在「{title}」給使用者看。\n")
+        }
+        PlanGate::Skips { .. } if now == Some(risk::LOW) => {
+            "使用者把風險改成低，計畫不會再給使用者看；範圍要在方向確認裡寫完整。\n".to_string()
         }
         PlanGate::Skips { title, because } => format!(
             "這件會跳過「{title}」（{because}），計畫不會再給使用者看；把這件事與理由寫進方向確認。\n"
@@ -3906,7 +3931,11 @@ fn risk_text(table: &Table, row: &JobRow, through: bool) -> Result<Option<String
         text.push_str(&format!("現在有的資料：{}\n", given.join("、")));
     }
     if let Some(why) = &row.risk_why {
-        text.push_str(&format!("風險為什麼這樣標：{why}\n"));
+        let head = match changed {
+            Some((first, _)) => risk::why_at_first(first),
+            None => "風險為什麼這樣標：",
+        };
+        text.push_str(&format!("{head}{why}\n"));
     }
     Ok(Some(text))
 }

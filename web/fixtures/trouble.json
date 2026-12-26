@@ -61,6 +61,21 @@
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "7a3f90c2"}}, "B58": {"can": true, "check": {"direction": "7a3f90c2"}}, "B76": {"can": true, "check": {"risk": "low"}}}
       },
       {
+        "id": 470, "version": 4, "changed_at": 1796760000000,
+        "title": "結帳頁的折扣移到總額上面", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
+        "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+        "you": {"kind": "confirm_direction", "blocks_ai": true, "since": 1796760000000, "asks": "要做的是把折扣移到總額上面，算法不動，對嗎？", "other": null, "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796760000000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "words": [], "held": [],
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5b1e44d7"}}, "B58": {"can": true, "check": {"direction": "5b1e44d7"}}, "B76": {"can": true, "check": {"risk": "high"}}}
+      },
+      {
         "id": 452, "version": 7, "changed_at": 1796767200000,
         "title": "庫存同步改成每小時", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
@@ -606,6 +621,12 @@
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }
+    },
+    {
+      "button": "B76",
+      "job": 470,
+      "sent": {"format": 4, "button": "B76", "action": "risk_raise", "job": 470, "version": 4, "check": {"risk": "high"}, "input": {"on": false}},
+      "reply": {"format": 4, "ok": true, "job": {"id": 470, "version": 5, "changed_at": 1796781602000, "title": "結帳頁的折扣移到總額上面", "project": "findmybook", "stream": "找書", "moved_from": null, "kind": "work", "parent": null, "children": null, "created_at": 1796608800000, "place": "this_week", "place_since": 1796608800000, "state": "needs_you", "you": {"kind": "confirm_direction", "blocks_ai": true, "since": 1796760000000, "asks": "要做的是把折扣移到總額上面，算法不動，對嗎？", "other": null, "more": [], "detail": null}, "waits_for": null, "ai": {"running": false, "last_output_at": 1796760000000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null}, "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null, "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "words": [], "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null, "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5b1e44d7"}}, "B58": {"can": true, "check": {"direction": "5b1e44d7"}}, "B76": {"can": true, "check": {"risk": "low"}}}}}
     },
     {
       "button": "B76",

@@ -77,10 +77,13 @@ export const ACTIONS = {
   B83: ['job_through'],
 };
 
-// 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上、B83 只有〔做到好〕要兩下）。
-export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B25 勾上', 'B26', 'B51', 'B70', 'B72', 'B73', 'B82', 'B44 放棄', 'B83 做到好']);
+// 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上、B83 只有〔做到好〕、B76 只有取消勾＝改成低要兩下）。
+export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B25 勾上', 'B26', 'B51', 'B70', 'B72', 'B73', 'B82', 'B44 放棄', 'B83 做到好', 'B76 改成低']);
 // 第一下之後等第二下多久；過了變回原字。照舊 now 看板。
 export const ARM_MS = 3000;
+// 改成低等久一點：要看完後果與當初標高的理由才決定，3 秒讀不完。
+export const LOWER_MS = 30000;
+const armMs = (me) => (me.code === 'B76' && me.variant === '改成低' ? LOWER_MS : ARM_MS);
 // 離上一次按不到這麼久的不算第二下：手滑連點兩下，第二下不會剛好按到紅色那顆。
 // 數字跟下面的 NEXT_QUESTION_MS 同一個由來；使用者反映常要按三次才送得出去時才改短。
 export const CONFIRM_GAP_MS = 600;
@@ -143,8 +146,8 @@ export function dropStale() {
     if (j && was?.version !== j.version) turned.set(j.id, { version: j.version, at: was ? deps.now() : -Infinity });
   }
   if (!armed?.seen || armed.job === null || liveVersion(armed.job.id) === armed.job.version) return;
-  // 3 秒早就過了、只是還沒清掉的：不是在等第二下，不寫字。
-  if (deps.now() - armed.at < ARM_MS) results.set(armed.scope, { code: armed.code, phase: 'bad', text: CHANGED_TEXT });
+  // 時間早就過了、只是還沒清掉的：不是在等第二下，不寫字。
+  if (deps.now() - armed.at < armed.ms) results.set(armed.scope, { code: armed.code, phase: 'bad', text: CHANGED_TEXT });
   armed = null;
 }
 // 送出去還沒回的，照工作分。兩筆在路上重疊時，先讀好、後到的那份「這件的新樣子」可能是舊的，
@@ -167,16 +170,16 @@ function land(id, mine) {
 const results = new Map();
 const drafts = new Map();
 const filled = new Set(); // 哪幾格的字是程式先填的、他還沒改過
-let armed = null; // {id, at, last, timed, seen, code, scope, job}；at 是第一下（3 秒從它算），last 是上一次按（隔多久從它算），seen 是同意類第一下看著的那一版
+let armed = null; // {id, at, last, timed, ms, seen, code, scope, job}；at 是第一下（等多久 ms 從它算），last 是上一次按（隔多久從它算），seen 是同意類第一下看著的那一版
 
 export function isPending(me) {
   return pending.has(idOf(me));
 }
 
-// 第一下按過、在等第二下（要原因的一直等到送出或取消；不用原因的 3 秒內）。
+// 第一下按過、在等第二下（要原因的一直等到送出或取消；不用原因的 3 秒內，改成低 30 秒內）。
 export function isArmed(me) {
   if (!armed || armed.id !== idOf(me)) return false;
-  return !armed.timed || (deps.now() - armed.at < ARM_MS && armed.seen === seenOf(me));
+  return !armed.timed || (deps.now() - armed.at < armed.ms && armed.seen === seenOf(me));
 }
 
 // 第二下那顆的字：要按兩下的寫紅色〔確定…？〕，只要原因的照原字。
@@ -191,6 +194,10 @@ export function disarm(me) {
     armed = null;
     deps.redraw();
   }
+}
+// 跳出確認後再點一次同一個勾選框是收起；離第一下太近的不收：手滑連點兩下，框才不會開了又關、看起來像沒反應。
+export function foldArmed(me) {
+  if (deps.now() - (armed?.last ?? -Infinity) >= CONFIRM_GAP_MS) disarm(me);
 }
 
 // 那件工作（數字）或頁面層的 scope（字串）最後一次按的結果：{code, phase: 'pending'|'ok'|'bad', text} 或 null。
@@ -292,13 +299,13 @@ export async function press(me) {
     }
   } else if (twice && !isArmed(me)) {
     clearSaid(scopeOf(me));
-    armed = { id, at: deps.now(), last: deps.now(), timed: true, seen: seenOf(me), code: me.code, scope: scopeOf(me), job: me.job ?? null };
+    armed = { id, at: deps.now(), last: deps.now(), timed: true, ms: armMs(me), seen: seenOf(me), code: me.code, scope: scopeOf(me), job: me.job ?? null };
     deps.later(() => {
-      if (armed?.id === id && deps.now() - armed.at >= ARM_MS) {
+      if (armed?.id === id && deps.now() - armed.at >= armed.ms) {
         armed = null;
         deps.redraw();
       }
-    }, ARM_MS);
+    }, armed.ms);
     deps.redraw();
     return 'armed';
   }
