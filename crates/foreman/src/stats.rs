@@ -244,7 +244,9 @@ pub fn count(
                     steps = table(to)?;
                     if how == SWITCH_HOWS[2] {
                         let before = before_switch.pop().unwrap_or_default();
-                        (now, moved_back) = (before.held, before.moved_back);
+                        // 換回後沒停著、又不在本週：等按〔開始〕才再做，也是換表引起的。
+                        (now, moved_back) =
+                            (before.held, before.moved_back || before.held.is_none());
                         // 回到走不下去的地方：那次換表沒有救成。
                         out.rescued_by_you -= u32::from(before.rescued);
                     } else {
@@ -358,7 +360,10 @@ pub fn count(
         if was == Some(Held::Stuck) && (moves || (switched && left)) {
             if web || only_you {
                 out.rescued_by_you += 1;
-                if let Some(b) = before_switch.last_mut().filter(|_| switched) {
+                // 換回那次的紀錄已經拿掉，最後一個是更早那次換表的，不能標。
+                let undone =
+                    has(&|n| matches!(n, Note::TableSwitched { how, .. } if how == SWITCH_HOWS[2]));
+                if let Some(b) = before_switch.last_mut().filter(|_| switched && !undone) {
                     b.rescued = true;
                 }
             } else {

@@ -441,6 +441,76 @@ fn undoing_a_switch_takes_back_what_it_changed() {
 }
 
 #[test]
+fn undoing_twice_keeps_the_rescue_the_first_undo_made() {
+    let on = || ("program", vec![switched("now", "now", "move_on")]);
+    let undo = |run| {
+        let undone = switched("now", "now", "undo");
+        ("cli", vec![undone, Note::Started, entered(CODE, run, 1)])
+    };
+    let c = counted(&[
+        ("program", vec![Note::Halted { step: CODE, run: 1 }]),
+        on(),
+        on(),
+        ("web", vec![Note::StartPressed, entered(CODE, 2, 1)]),
+        ("program", vec![broken(CODE)]),
+        undo(3),
+        undo(4),
+    ]);
+    assert_eq!((ai(&c), rescued(&c)), ((0, 1, 2), (1, 0)));
+}
+
+#[test]
+fn undoing_a_switch_keeps_a_rescue_made_by_a_retry() {
+    let c = counted(&[
+        ("program", vec![broken(CODE)]),
+        ("program", vec![switched("now", "now", "move_on")]),
+        ("web", vec![retried(CODE), entered(CODE, 2, 1)]),
+        ("cli", vec![switched("now", "now", "undo")]),
+    ]);
+    assert_eq!(rescued(&c), (1, 0));
+}
+
+#[test]
+fn undoing_out_of_this_week_goes_on_when_started_again() {
+    let c = counted(&[
+        ("program", vec![entered(PLAN, 1, 1)]),
+        ("program", vec![switched("now", "now", "move_on")]),
+        ("web", vec![Note::StartPressed, entered(CODE, 2, 1)]),
+        ("program", vec![entered(REVIEW, 3, 1)]),
+        ("cli", vec![switched("now", "now", "undo")]),
+        ("web", vec![Note::StartPressed, entered(CODE, 4, 2)]),
+    ]);
+    assert_eq!((ai(&c), rescued(&c)), ((0, 3, 1), (0, 0)));
+}
+
+#[test]
+fn a_fact_asked_right_after_a_switch_still_goes_on() {
+    let fact = || "ui".to_string();
+    let c = counted(&[
+        ("program", vec![entered(CODE, 1, 1)]),
+        ("program", vec![broken(CODE)]),
+        (
+            "cli",
+            vec![
+                switched("now", "now", "move_back"),
+                stopped(CODE, Why::MissingFact { fact: fact() }),
+            ],
+        ),
+        (
+            "web",
+            vec![
+                Note::FactGiven {
+                    step: CODE,
+                    fact: fact(),
+                },
+                entered(CODE, 2, 2),
+            ],
+        ),
+    ]);
+    assert_eq!((ai(&c), rescued(&c)), ((0, 1, 1), (1, 0)));
+}
+
+#[test]
 fn a_switch_that_only_reaches_another_dead_end_rescues_nothing() {
     let missing = Why::MissingFact {
         fact: "ui".to_string(),
