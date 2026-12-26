@@ -788,7 +788,7 @@ fn unsent_chat_is_printed_before_the_answers() {
     has(
         &text,
         &[
-            "## 使用者跟你說的話\n照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。\n- 欄位順序照畫面上的\n- 日期用台北時間\n",
+            "## 使用者跟你說的話\n照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。\n- （12/9 說的）欄位順序照畫面上的\n- （12/9 說的）日期用台北時間\n",
         ],
     );
     let (chat, answers) = (
@@ -846,7 +846,7 @@ fn waiting_words_are_listed_for_a_review_to_judge() {
         &[
             "## 使用者說過、還沒有人照做的話\n你不改檔。要求改東西、這份裡卻還沒做到的，結果填不過，reason 照抄那句。\n\
              不是要求改東西的不算沒做到；叫你先別合、先等一下的也不算，照常判：合併前程式會停下給使用者看。\n\
-             - 先別合，還要加匯出\n- 謝謝\n",
+             - （12/9 說的）先別合，還要加匯出\n- （12/9 說的）謝謝\n",
         ],
     );
     assert!(!text.contains("照這幾句調整你做的事"), "{text}");
@@ -871,7 +871,7 @@ fn waiting_words_become_leftovers_at_the_handoff() {
         has(
             &text,
             &[
-                &format!("## 使用者跟你說的話\n{leave}{last}\n- 還要加匯出\n"),
+                &format!("## 使用者跟你說的話\n{leave}{last}\n- （12/9 說的）還要加匯出\n"),
                 &format!("使用者可能在你做事時插一句話。{leave}{last}照表格重交時，文字照整格交"),
             ],
         );

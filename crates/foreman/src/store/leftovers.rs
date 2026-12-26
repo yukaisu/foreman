@@ -21,7 +21,7 @@
 
 use super::*;
 use crate::engine::program::workspace::CLEANUP;
-use crate::store::read::{LATEST, busy_sql, wrapping};
+use crate::store::read::{LATEST, busy_sql, picked, wrapping};
 use crate::store::said::{SaidLeftover, StartCheck};
 use crate::store::{
     BlockDone, BlockWrite, Brief, LeftoverDone, LeftoverWrite, SettleAct, SettleHow, Settled,
@@ -905,13 +905,40 @@ pub(super) fn look_again(
     ] {
         tx.execute(sql, [id, job])?;
     }
-    // 你對這件說過的話帶過去、當成還沒送到：真的動手的是新的那件，不帶的話那句沒有 AI 會照做。
-    let sql = "INSERT INTO chat (job_id, who, text, at) \
-         SELECT ?1, who, text, at FROM chat WHERE job_id = ?2 AND who = 'you' ORDER BY id";
-    tx.execute(sql, [id, job])?;
+    // 你對這件說過的話、答過的題帶過去、當成還沒送到：真的動手的是新的那件，不帶的話那句沒有 AI 會照做。
+    // 答過的題變成你說過的一句，再往後排一次就跟著這裡走。
+    let mut said = said_by_you(tx, job)?;
+    said.extend(answers_of(tx, job)?);
+    said.sort_by_key(|(at, _)| *at);
+    let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', ?2, ?3)";
+    for (at, text) in said {
+        tx.execute(sql, params![id, text, at])?;
+    }
     let row = load(tx, job)?;
     let gone = plan_move(tx, now, &row, &Move::MergeInto { into: id });
     checked(tx, now, job, Actor::Program, &row, gone).map(Some)
+}
+
+/// 你對這件說過的話（時間, 原話），照說的先後。
+fn said_by_you(tx: &Transaction, job: JobId) -> Result<Vec<(Millis, String)>, StoreError> {
+    let sql = "SELECT at, text FROM chat WHERE job_id = ?1 AND who = 'you' ORDER BY id";
+    let mut stmt = tx.prepare(sql)?;
+    let rows = stmt.query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// 這件問過、你自己選了答案的題，各寫成一句（時間, 那一句）。到期照預設走的不算：那不是你說的。
+fn answers_of(tx: &Transaction, job: JobId) -> Result<Vec<(Millis, String)>, StoreError> {
+    let sql = "SELECT coalesce(answered_at, asked_at), question, options, answer FROM questions \
+         WHERE job_id = ?1 AND answer IS NOT NULL AND coalesce(answered_as, 'chosen') = 'chosen' ORDER BY id";
+    let mut stmt = tx.prepare(sql)?;
+    let rows = stmt.query_map([job], |r| {
+        let (at, question) = (r.get(0)?, r.get::<_, String>(1)?);
+        let (options, key) = (r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?);
+        let picked = picked(options.as_deref(), &key);
+        Ok((at, format!("回答過「{question}」：選「{picked}」")))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// 工作 `job` 放棄了（`into` 是併進哪件）：因為「它在做」而劃掉的剩事，來源還停在收尾的放回清單、交給使用者。
