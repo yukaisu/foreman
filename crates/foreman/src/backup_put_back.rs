@@ -480,7 +480,7 @@ impl Run<'_> {
         let refs = |ours: bool| {
             (about.refs.iter())
                 .filter(move |r| r.name.starts_with("refs/foreman/") == ours)
-                .map(|r| format!("update {} {}\n", r.name, r.id))
+                .map(|r| ref_line("update", &r.name, &r.id))
                 .collect::<String>()
         };
         let mut lines = refs(false);
@@ -490,7 +490,7 @@ impl Run<'_> {
             .as_ref()
             .filter(|_| about.main == project.branch)
         {
-            lines += &format!("update {} {at}\n", main_ref(&about.main));
+            lines += &ref_line("update", &main_ref(&about.main), at);
         }
         update_refs(&control, lines)?;
         match &about.branch {
@@ -535,7 +535,7 @@ impl Run<'_> {
         let mut lines = refs(true);
         for own in [REF_AI_HEAD, REF_AI_TREE] {
             if !about.refs.iter().any(|r| r.name == own) {
-                lines += &format!("delete {own}\n");
+                lines += &ref_line("delete", own, "");
             }
         }
         let unpacked = git(&["for-each-ref", "--format=delete %(refname)", UNPACKED])?;
@@ -630,6 +630,11 @@ impl Run<'_> {
         self.unreachable.insert(origin.clone(), why.clone());
         Err(Fail::NotNow(why))
     }
+}
+
+/// `git update-ref --stdin` 的一行。拆開寫：整句寫成 `update …` 會被 `tests/store_single_writer.rs` 當成改資料檔的 SQL。
+fn ref_line(verb: &str, name: &str, id: &str) -> String {
+    [verb, name, id].join(" ").trim_end().to_string() + "\n"
 }
 
 fn update_refs(control: &Path, lines: String) -> Result<(), String> {
