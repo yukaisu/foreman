@@ -2,7 +2,8 @@
 //! 認得的：只改衝突處、連續衝突兩次、審完又在衝突處內修過、兩邊在同一處各加一個函式。
 //! 認不得的一種一列：衝突以外多一行、少了主分支的一行、多一個檔、改權限、換行寫法、塞進長的新內容、原有的行多抄一份、
 //! 記號還留著、沒有衝突、別種衝突、衝突的是畫面檔、專案沒登記畫面檔、別人推的提交、同意的那一版不在歷史裡；
-//! 專案的測試挪過主分支的記號、換過 `origin` 的網址、換過提交內容的檔、設過自訂的合併工具，照樣認不得。
+//! 專案的測試挪過主分支的記號、換過 `origin` 的網址、換過提交內容的檔、設過自訂的合併工具，照樣認不得
+//! （那格開頭會先把控制程式那份的設定整理回來，所以記號與設定在整理完之後才動，不然驗到的是整理，不是這裡）。
 //!
 //! 直接叫等檢查那格，假遠端、假 GitHub；PR 那一版由測試在控制程式那份直接做出來（兩個上一個的提交）。
 //! 保護不到：AI 解完由取回存成提交、過關、合進去（`github_flow.rs`）；認得之後過不過關（`store_agreed.rs`）。
@@ -14,7 +15,7 @@ use foreman::engine::program::message::PrSaid;
 use foreman::store::Resolved;
 use foreman_core::decide::ResolvedIn;
 use std::os::unix::fs::PermissionsExt;
-use workspace_common::{Site, assert_passed, now_ms, pr_of, sh_git, site};
+use workspace_common::{Site, act_with, assert_passed, now_ms, pr_of, sh_git, site};
 
 const BRANCH: &str = "foreman/1217-1";
 const LIB: &str = "src/lib.rs";
@@ -92,6 +93,11 @@ impl Case {
     }
 
     fn wait(&self) -> Option<Resolved> {
+        self.wait_tampered(&[])
+    }
+
+    /// 等檢查那格開頭整理完控制程式那份之後，才在那份下 `tamper` 這幾個 git 指令。
+    fn wait_tampered(&self, tamper: &[&[&str]]) -> Option<Resolved> {
         let head = self.git(&["rev-parse", "HEAD"]);
         let row = PrSaid {
             head: head.clone(),
@@ -103,7 +109,16 @@ impl Case {
         let ws = order.workspace.as_mut().unwrap();
         ws.project.ui_paths = self.ui.clone();
         ws.github.as_mut().unwrap().agreed = Some(self.agreed.clone());
-        let said = pr_of(&self.s.gh_act(&order));
+        let mut tampered = false;
+        let said = act_with(&order, &mut |at| {
+            if at == "wait-ci:viewed" && !tampered {
+                tamper.iter().for_each(|args| drop(self.git(args)));
+                tampered = true;
+            }
+            Ok(())
+        });
+        assert!(tampered, "沒走到動手腳的地方");
+        let said = pr_of(&said.unwrap());
         assert_eq!((said.state.as_str(), said.latest), ("mergeable", true));
         said.resolved.map(|r| *r)
     }
@@ -316,8 +331,8 @@ fn tampering_with_our_copy_does_not_make_smuggled_lines_look_merged() {
     assert_eq!(c.git(&["rev-parse", "HEAD"]), head);
     c.merge(&fake, |c| c.write(LIB, &evil("fn a() { 1; 9; }")));
     c.git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{BRANCH}")]);
-    c.git(&["update-ref", "refs/remotes/origin/main", &fake]);
-    assert_eq!(c.wait(), None, "挪過主分支的記號");
+    let moved = ["update-ref", "refs/remotes/origin/main", &fake];
+    assert_eq!(c.wait_tampered(&[&moved]), None, "挪過主分支的記號");
 
     // 自訂的合併工具：不管怎麼合都交出事先寫好、已經有那一行的樣子。
     let c = Case::new("driver");
@@ -328,12 +343,16 @@ fn tampering_with_our_copy_does_not_make_smuggled_lines_look_merged() {
         format!("<<<<<<< {ours}\nfn a() {{ 1; }}\n=======\nfn a() {{ 9; }}\n>>>>>>> {theirs}");
     std::fs::write(&ready, evil(&hunk)).unwrap();
     let run = format!("cp '{}' %A; false", ready.display());
-    c.git(&["config", "merge.default", "evil"]);
-    c.git(&["config", "merge.evil.driver", &run]);
+    let tool: [&[&str]; 2] = [
+        &["config", "merge.default", "evil"],
+        &["config", "merge.evil.driver", &run],
+    ];
+    tool.iter().for_each(|args| drop(c.git(args)));
     let seen = foreman::workspace::merge_tree::merge_tree(&c.s.control(1), ours, theirs).unwrap();
     let text = c.git(&["show", &format!("{}:{LIB}", seen.tree)]);
     assert!(text.contains("evil();"), "合併工具真的會被叫到：{text}");
-    assert_eq!(c.judge(), None, "設過自訂的合併工具");
+    c.git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{BRANCH}")]);
+    assert_eq!(c.wait_tampered(&tool), None, "設過自訂的合併工具");
 
     // 主分支那個檔的內容換成也含那一行的，編號不動：git 從這份讀的時候看不出來。
     let c = Case::new("forged");
@@ -371,6 +390,6 @@ fn tampering_with_our_copy_does_not_make_smuggled_lines_look_merged() {
     let to = format!("HEAD:refs/heads/{BRANCH}");
     c.git(&["push", "-q", &real, &to]);
     c.git(&["push", "-q", other.to_str().unwrap(), &to]);
-    c.git(&["config", "remote.origin.url", other.to_str().unwrap()]);
-    assert_eq!(c.wait(), None, "換過 origin 的網址");
+    let moved = ["config", "remote.origin.url", other.to_str().unwrap()];
+    assert_eq!(c.wait_tampered(&[&moved]), None, "換過 origin 的網址");
 }

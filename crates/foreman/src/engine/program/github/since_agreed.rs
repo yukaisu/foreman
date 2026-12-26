@@ -69,7 +69,7 @@ fn gather(repo: &Path, control: &Path, project: &Project, at: &str) -> Result<bo
     if got.is_err() {
         return Ok(false);
     }
-    // 照登記的網址，不照控制程式那份的 `origin`。沒遠端的是你本機的 repo（同 `tidy.rs` 的 `point_origin`）。
+    // 照登記的網址，不照控制程式那份的 `origin`。沒遠端的是你本機的 repo（同 `workspace/mod.rs` 的 `origin_url`）。
     let url = project.remote.as_deref().unwrap_or(&project.path);
     let branch = &project.branch;
     Git::remote(repo)
