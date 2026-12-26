@@ -982,6 +982,8 @@ fn markers_are_found_among_very_many_files() {
     let c = s.control(1);
     let pad = "很長的資料夾名/".repeat(3);
     let mut files: Vec<String> = (0..40_000).map(|i| format!("{pad}{i}.txt")).collect();
+    // 資料夾與它底下的檔分在兩批，也只列一次。
+    files.insert(0, "src".into());
     files.push("src/lib.rs".into());
     let left = still_marked(&c, "HEAD", &c, "HEAD", &files).unwrap();
     assert_eq!(left, ["src/lib.rs"]);
