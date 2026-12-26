@@ -952,6 +952,19 @@ pub struct TableRow {
     pub trial: Option<TableVersion>,
 }
 
+/// 一個發布過的表名跟某一份內容對起來的樣子（`Reader::table_mark`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableMark {
+    pub current: i64,
+    /// 現行版最近一次成為現行版的時間。
+    pub current_at: Millis,
+    pub trial: Option<i64>,
+    /// 那份內容登記成第幾版；沒登記過是 `None`。
+    pub this: Option<i64>,
+    /// 那份內容當過現行版沒有；只試用過不算。
+    pub was_current: bool,
+}
+
 /// 登記的一版：第幾版、步驟表的格式號、用它開的還沒結束的工作件數。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableVersion {
@@ -1350,6 +1363,9 @@ pub const ALERT_BACKUP: &str = "backup";
 pub const ALERT_LOCAL_REPO: &str = "local_repo";
 /// 通知送不到 Google Chat（`notify/`）：`subject` 一律空字串。送到了、或不送了就收掉。
 pub const ALERT_NOTIFY: &str = "notify";
+/// 這一版程式附的步驟表跟登記的現行版不同（`shipped.rs`）：`subject` 是 `new`（附的還沒發布）或 `other`（現行的可能比較新），
+/// 各一則。發布了、或兩邊又一樣就收掉。
+pub const ALERT_TABLES: &str = "tables";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

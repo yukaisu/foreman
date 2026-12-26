@@ -12,6 +12,7 @@
 //!   錯誤只印這一輪新出現的。同一個錯每秒都會再遇到一次，每秒印會把畫面洗掉。
 //! - 資料檔每天自動備份一份到 `--backups`（`backup_daily.rs`）；沒給照開，頁頂亮提醒。
 //! - 工作合進主分支之後，你電腦上那份專案跟著更新（`local_repo/`）；更新不了頁頂亮提醒，工作照做。
+//! - 這一版附的步驟表還沒發布時頁頂亮提醒（`shipped.rs`），不自動發布。
 //! - 工作停下等你、這支停過、卡住時送一則到 Google Chat（`notify/`，另一條執行緒）；沒貼收訊網址就不送。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
@@ -49,10 +50,10 @@ use crate::load::{self, Load};
 use crate::local_repo::LocalRepos;
 use crate::notify;
 use crate::outbound::OutboundSpec;
-use crate::store::ALERT_LOCAL_REPO;
+use crate::shipped::Shipped;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
-use crate::store::{JobId, Millis};
+use crate::store::{ALERT_LOCAL_REPO, ALERT_TABLES, JobId, Millis};
 use crate::web::{self, pair::Pairing};
 use crate::worker::decoy;
 use crate::worker::editor::config_dir;
@@ -584,6 +585,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         (None, Ok(_)) => {}
     }
     let notice = notice(&db, &writer, &gate, page_url);
+    let exe = cmd_job::discuss::exe();
+    let db_flag = Some(full.as_path()).filter(|p| usual.as_deref() != Some(p));
+    let (mut shipped, unread) = Shipped::new(&exe, &db, db_flag, modified(Path::new(&exe)));
+    for l in unread {
+        say(&l);
+    }
     let mut keeper = match (launch, slot) {
         (Launch::Claude { pinned, setup, .. }, Some(slot)) => Some(Keeper::new(
             Paths::for_db(&db),
@@ -621,6 +628,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         // 合併後更新你電腦上那份：在另一條執行緒做，這裡只收結果。
         let mut tell = |project: &str, open| put_alert(&alerts, ALERT_LOCAL_REPO, project, open);
         for l in locals.patrol(now, Instant::now(), &mut tell) {
+            say(&l);
+        }
+        // 這一版附的步驟表發布了沒有。
+        let mut tell = |which: &str, open| put_alert(&alerts, ALERT_TABLES, which, open);
+        for l in shipped.patrol(Instant::now(), &mut tell) {
             say(&l);
         }
         let Some(keeper) = keeper.as_mut() else {
@@ -935,6 +947,13 @@ fn tidy(lock: &claude_versions::Held, paths: &Paths) {
             say(&why);
         }
     }
+}
+
+/// 檔案的修改時間（毫秒）；讀不到是 `None`。
+fn modified(path: &Path) -> Option<Millis> {
+    let at = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Millis::try_from(since.as_millis()).ok()
 }
 
 /// `kind` 那則頁頂提醒（`subject` 講哪一個，不分的給空字串；同一個同時只有一則）寫進資料檔：`Some(原文)` 開、`None` 收。

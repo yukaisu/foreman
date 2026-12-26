@@ -623,6 +623,31 @@ fn going_back_keeps_the_file_when_the_old_program_can_read_it() {
     s.start().stop();
 }
 
+/// 換版腳本從 `備份好了：` 那句認出備份放在哪：拿它那條 `sed` 對真的輸出跑一次。那邊的測試用假的備份，這句改了它看不出來。
+#[test]
+fn the_promote_script_can_read_where_the_backup_is() {
+    let s = Site::new("where");
+    s.new_job("一", false);
+    let out = s
+        .foreman(&["backup", "--to", s.backups.to_str().unwrap()])
+        .ok();
+    let script = std::fs::read_to_string(web_common::repo().join("scripts/stage.sh")).unwrap();
+    let mut lines = script.lines().filter(|l| l.contains("備份好了："));
+    let line = lines.next().expect("stage.sh 沒有認備份位置那一行");
+    assert!(lines.next().is_none(), "stage.sh 有兩行認備份位置");
+    let sed = line.split_once("$(").unwrap().1;
+    let sed = sed.split_once(" <<<").unwrap().0;
+    let mut c = Command::new("bash");
+    c.args(["-c", &format!("{sed} <<<\"$1\""), "_", &out.all]);
+    let found = read(c).ok();
+    let made: Vec<PathBuf> = std::fs::read_dir(&s.backups)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_str().unwrap().ends_with("-manual"))
+        .collect();
+    assert_eq!(made, [PathBuf::from(found.all.trim())], "{}", out.all);
+}
+
 /// 新版改過結構：舊程式讀不懂，用同一份備份換回；結構是舊的、舊程式起得來。
 #[test]
 fn going_back_over_a_new_structure_uses_the_backup() {
@@ -649,6 +674,9 @@ fn going_back_over_a_new_structure_uses_the_backup() {
 
     let out = s.block("退回舊版", Some(&backup)).ok();
     assert!(out.last().contains("接著做〈換回備份〉"), "{}", out.all);
+    // 放回舊程式之後再查「用哪一份」答案會變：最後一句要帶著這一份的位置。
+    let same = format!("用同一份備份 {} ", backup.display());
+    assert!(out.last().contains(&same), "{}", out.all);
     assert_eq!(s.titles(), ["一", "換版之後"], "還沒說要換就動了資料檔");
     // 這份備份沒記當時裝的是哪一筆（舊的備份都沒有）：刪掉，不留已經不對的。
     assert!(!s.installed().exists(), "退回舊版後還寫著新的那一筆");
@@ -657,6 +685,19 @@ fn going_back_over_a_new_structure_uses_the_backup() {
     assert_eq!(s.titles(), ["一"]);
     s.start().stop();
     assert_eq!(schema(&s.db), old);
+}
+
+/// 舊程式放回去了、資料檔看不成：停下，並說重做這段時照樣用這一份（放回舊程式之後再查，印的會是再往前一版）。
+#[test]
+fn going_back_with_an_unreadable_file_names_the_backup_again() {
+    let s = Site::new("back-unread");
+    s.new_job("一", false);
+    let backup = s.backup();
+    std::fs::remove_file(&s.db).unwrap();
+    let out = s.block("退回舊版", Some(&backup));
+    let same = format!("BACKUP= 照樣填 {} ", backup.display());
+    assert!(out.all.contains(&same), "{}", out.all);
+    out.stopped("資料檔看不成");
 }
 
 /// 結構還沒升、換回的程式不見了：停在一開始，沒有哪一步用新程式把資料檔升上去。
