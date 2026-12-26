@@ -6,8 +6,10 @@
 //!    就是 HEAD → 過（上次推完才被砍）。
 //! 3. 遠端那顆不在控制程式那份的歷史裡（別人往這條分支推過）→ 停下說明，不蓋掉。
 //!    會收別人提交的表（派工單的 `take_in`）先抓下來比：那顆是 HEAD 的後代（這一輪 AI 沒改東西）→ 過、不推，等檢查那格會收；
-//!    真的分岔才停。收進來過的（`refs/foreman/taken`）在 HEAD 的歷史裡、卻不在遠端那顆的歷史裡＝你從 PR 拿掉了 → 停下，
-//!    不推回去，附一行照貼的指令。比記號不比清單：提交不在 PR 之後，清單重算就沒有它。排在壓成一顆之前：壓過就認不出來。
+//!    真的分岔才停。
+//!    收進來過的（`refs/foreman/taken`）在 HEAD 的歷史裡、卻不在遠端那顆的歷史裡＝你從 PR 拿掉了 → 停下，不推回去，附一行照貼的指令。
+//!    不分表：收過之後換回不收的表、不收的表解衝突或併主分支時帶進來的也算。
+//!    比記號不比清單：提交不在 PR 之後，清單重算就沒有它。排在壓成一顆之前：壓過就認不出來。
 //!
 //! 4. 推之前把這件工作「還沒推上 GitHub」的自己的提交壓成一顆（`squash_unpushed`，見下面）。
 //! 5. 推之前交給送出前的關口（`outbound::push`）查金鑰、家目錄路徑、email，查過才推：查到的全在 AI 這一輪的改動裡
@@ -94,9 +96,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             _ => {}
         }
         // 收進來過、後來從 PR 拿掉的：不默默推回去（檔頭第 3 點）。
-        if ctx.ws.take_in
-            && let Some(taken) = taken_out(control, &now, there.as_deref())?
-        {
+        if let Some(taken) = taken_out(control, &now, there.as_deref())? {
             return Ok(Step::done(broken(format!(
                 "別人推的提交已經收進來，卻從 PR 拿掉了，先不推回去。不要那段：先按〔送回去修〕寫一句要拿掉什麼，AI 改完會再停在這裡，這時貼下面那行、按〔放行重跑〕。要留：現在就貼下面那行、按〔放行重跑〕。\ngit -C {} push origin {taken}:refs/heads/{b}",
                 crate::cmd_job::shell_word(&control.to_string_lossy())
@@ -148,7 +148,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 
 /// 收進來過、`now` 的歷史裡有、遠端那顆（`there`）的歷史裡卻沒有＝你從 PR 拿掉了：推上去等於放回 GitHub。回是哪一顆。
 /// 遠端沒有這條分支時分不出來（合併後會自動刪），不算。推分支與放棄收尾（`workspace/tidy.rs`）共用；
-/// 派工單的 `take_in` 不在這裡看：放棄收尾的那欄固定是假。
+/// 不看派工單的 `take_in`：記號只有收過才有，換回不收的表也要停；放棄收尾的那欄固定是假。
 pub(crate) fn taken_out(
     control: &Path,
     now: &str,
