@@ -289,7 +289,7 @@ fn criteria(r: &Readable, extra: &Extra) -> Value {
             })
         })
         .collect();
-    // 最後一次逐條判是照第幾版（沒判過是 null）：跟 `version` 不同時畫面說「上次是照第 N 版判的」。
+    // 最後一次逐條判是照第幾版（沒判過、停在鎖條件的關卡是 null）：跟 `version` 不同時畫面說「上次是照第 N 版判的」。
     json!({"version": version, "items": items, "judged_version": last.map(|j| j.version), "replaces": replaces})
 }
 

@@ -691,6 +691,7 @@ test('計畫照「# 實作細節」那行切兩半；沒有那行、那行在程
 test('怎麼做分成替你決定的與做法；沒有審查全文時不說審過、不說你不用看', () => {
   assert.deepEqual(decided(['替你決定的：存七天', '加一格']), { mine: ['存七天'], rest: ['加一格'] });
   assert.deepEqual(decided(['**替你決定的**：乙', '- 替你決定的：丙', ' **替你決定的：** 丁', '替你決定的：']), { mine: ['乙', '丙', '丁'], rest: null });
+  assert.deepEqual(decided(['1. 替你決定的：甲', '__替你決定的__：乙', '替你決定的：**存七天**', '> 替你決定的 ：丁']).mine, ['甲', '乙', '**存七天**', '丁']);
   assert.deepEqual(decided(null), { mine: null, rest: null });
   for (const say of [howRow, howTop]) {
     assert.match(say(true), /另一個 AI 審過，你不用看/);

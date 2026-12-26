@@ -865,7 +865,8 @@ export function planHalves(text) {
 
 // 摘要的「怎麼做」分成兩份：AI 替你決定的（拿掉開頭那幾個字）、其餘的做法。沒有的那份是 null。
 // AI 有時會加粗或加條列記號，一樣算：漏認的話，做法只剩一句時這條會從卡片上不見。
-const MINE = /^[\s*•-]*替你決定的\**[：:]\**\s*/;
+// 只拿掉成對的粗體記號，後面內容自己的粗體不動。
+const MINE = /^\s*(?:(?:[-*•>]|\d+[.、])\s*)?(?:(\*\*|__)替你決定的(?:\1\s*[：:]|[：:]\s*\1)|替你決定的\s*[：:])\s*/;
 export function decided(how) {
   const all = (Array.isArray(how) ? how : [how]).filter((x) => typeof x === 'string' && x.trim());
   const some = (list) => (list.length ? list : null);

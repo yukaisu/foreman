@@ -958,8 +958,9 @@ pub(super) fn start_by_itself(
                 step,
                 run,
                 why: Why::Gate,
-            } => Some((step, run, state.entries.get(&step).copied()))
-                .filter(|_| state.criteria.locked.is_none()),
+            } if state.criteria.locked.is_none() => {
+                Some((step, run, state.entries.get(&step).copied()))
+            }
             _ => None,
         },
         Err(_) => None,

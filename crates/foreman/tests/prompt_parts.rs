@@ -376,13 +376,24 @@ fn the_risk_line_does_not_promise_a_stop_when_going_all_the_way() {
         ("later", &later, "low", through, "要看之後算出的 lines"),
         ("skips", TABLE, "low", "會跳過「核准計畫」", "〔做到好〕"),
     ] {
-        for given in [true, false] {
-            let mut r = rig(&format!("through-{name}-{given}"));
+        for (given, locked) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut r = rig(&format!("through-{name}-{given}-{locked}"));
             let job = r.open(table, risk, brief("匯出", "", "只加一個指令"));
             let sql = "INSERT INTO grants VALUES (?1, 'through', ?2, NULL, 'web', 1)";
             let db = rusqlite::Connection::open(&r.db).unwrap();
             db.execute(sql, rusqlite::params![job, given]).unwrap();
+            if locked {
+                let sql = "UPDATE jobs SET state = json_set(state, '$.criteria.locked', json('{\"version\":1,\"items\":[\"甲\"]}')), version = version + 1 WHERE id = ?1";
+                db.execute(sql, [job]).unwrap();
+            }
             let text = r.prompt(job);
+            // 說了不會停、條件又核准過的，才補一句變了會停。
+            let but = text.contains("例外：完成條件核准過");
+            assert_eq!(
+                but,
+                locked && (given || name == "skips"),
+                "{name}、{given}：{text}"
+            );
             let (want, not) = match given || name == "skips" {
                 true => (on, off),
                 false => (off, on),

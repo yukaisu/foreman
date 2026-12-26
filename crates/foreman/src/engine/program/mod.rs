@@ -41,7 +41,7 @@ pub struct Script<'a> {
 }
 
 /// 這一次要做的：哪件工作、格子名、執行編號、第幾次進這一格、腳本、步驟表寫這一格會交哪幾筆資料（`sets`）。`gave`、`own` 只有 `check-words` 有：
-/// 要查的、使用者自己寫過的字（標題、目標、說明）。
+/// 要查的、使用者自己寫過的字（標題、目標、說明、鎖住的完成條件）。
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
     pub job: JobId,
