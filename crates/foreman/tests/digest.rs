@@ -380,7 +380,12 @@ fn both_pages_writing_at_once_keep_every_line_whole() {
             }
         });
     });
-    let rows = desk.rows();
+    // 只有這支放過完全空白的行：`write` 先看檔尾是不是換行，舊網頁那行剛好寫到一半就會多補一個，
+    // 而自己那批要等舊網頁寫完才接得上，所以兩行都完整、中間多一行空白。讀反應時本來就跳過。
+    let rows: Vec<Value> = (desk.log().lines())
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}：{l}")))
+        .collect();
     let of = |k: &str| {
         rows.iter()
             .filter(|r| r["key"] == k && r["event"] == "react")
