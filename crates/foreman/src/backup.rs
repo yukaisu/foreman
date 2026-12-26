@@ -138,7 +138,7 @@ pub struct Note {
     /// 當時有哪些工作資料夾（只記名字）：AI 那份與控制程式那份。
     pub work: Vec<String>,
     pub repos: Vec<String>,
-    // 下面四欄後來才加：舊的備份沒有，讀成空的；舊版程式讀到會略過。所以 `FORMAT` 不用動。
+    // 下面這幾欄後來才加：舊的備份沒有，讀成空的；舊版程式讀到會略過。所以 `FORMAT` 不用動。
     /// 還沒推的改動留到了哪幾件。
     #[serde(default)]
     pub unpushed: Vec<Kept>,
@@ -151,6 +151,9 @@ pub struct Note {
     /// 沒留，但全部已經在 GitHub 上的。
     #[serde(default)]
     pub on_github: Vec<OnGithub>,
+    /// 連有哪些工作都列不出來時的原因：還沒推的改動全部沒留到。
+    #[serde(default)]
+    pub unlisted: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +238,7 @@ pub fn make_with(order: &Order, say: &mut dyn FnMut(&str), before: Before) -> Re
         left_out: packed.left_out.clone(),
         left_out_more: packed.left_out_more,
         on_github: packed.on_github.clone(),
+        unlisted: packed.unlisted.clone(),
     };
     let local = Local {
         copy: &copy,

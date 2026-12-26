@@ -25,7 +25,11 @@
 //! 4. HEAD 照 `branch`（沒有就直接切在 `head` 那顆），檔換成 `head` 的內容；`user_name`、`user_email`、`exclude`、`rerun` 寫回原位。
 //! 5. AI 那份：從第 4 步那份複製，再把 `ai`、`kept` 的 `tree` 內容倒進各自的資料夾。
 //!
+//! 對控制程式那份只讀，但 git 存到一樣的內容時，會把那邊同一個物件檔的修改時間更新成現在；內容不變，沒有人看那個時間。
+//!
 //! 刻意不處理：
+//! - AI 跟使用者互相放檔的兩個資料夾（`foreman-to-user/`、`foreman-from-user/`）、AI 自己 `git stash` 起來的：取回也不收。
+//! - 以前每次進格時的內容太大：不帶，只在指令那邊說。工作接著做時會再記新的。
 //! - 檔被讀到「AI 寫到一半」的樣子：跟平常取回同一種情形，下一份備份就是新的。
 //! - 換檔換到一半被砍的 AI 那份（旁邊的鎖放了超過 `STALE_LOCK`）：內容本來就是半份，工作接著做時會重做那一步，照留。
 //! - 專案的測試跑到一半、又把主分支記號改掉的那一刻備份：起點記錯會漏提交；`run_checks.rs` 跑完會放回，下一份就對。
@@ -54,12 +58,17 @@ use std::time::{Duration, Instant, SystemTime};
 /// `j<工作>.json` 的格式號。放回去的那一方不認得就要停下。
 pub const FORMAT: u32 = 1;
 
-/// 一件最多試幾次、中間隔多久。
+/// 一件最多試幾次、中間隔多久。平常換一次檔、記幾個記號不到 1 秒，等 1 秒再試多半就過；3 次還不行就是它正忙，明天再留。
+/// 什麼時候改：正式版常出現「備份時一直在變」就放寬。
 const TRIES: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(1);
 
 /// 換檔用的清單旁邊的鎖放了多久才當成上次被砍留下的。正常換完幾秒；git 換檔期間鎖的時間不變，只能看放了多久。
+/// 什麼時候改：真的有專案換一次檔要好幾分鐘時放長。
 const STALE_LOCK: Duration = Duration::from_secs(600);
+
+/// 以前每次進格時 AI 那份的內容（`workspace::entry_ref`）。控制程式不刪它們，AI 後來刪掉的大檔還會在裡面。
+const ENTRY: &str = "refs/foreman/entry/";
 
 const MIB: u64 = 1024 * 1024;
 /// 抄進 `j<工作>.json` 的小檔最多多大（`info/exclude`、重跑記號）；平常不到 1 KB。
@@ -100,6 +109,8 @@ impl Default for Limits {
 pub enum Kind {
     /// 還沒存成提交的（或舊份）合起來太大。
     PendingTooBig,
+    /// 自己不大，跟已經放進去的合起來才太大。`bytes` 是合起來多大。
+    TogetherTooBig,
     /// 只算已經存成提交的也太大。
     BranchTooBig,
     /// 單一個檔超過 `MAX_FILE_BYTES`。
@@ -124,6 +135,8 @@ pub enum Only {
     Commits,
     /// 只少換新前改名留著的舊份。
     NoOld,
+    /// 只少以前每次進格時的內容（`refs/foreman/entry/*`）。
+    NoEntries,
     /// 只少幾個檔。
     FewFiles,
     /// 整件都沒留到。
@@ -205,6 +218,8 @@ pub struct Packed {
     /// 超過 `MOST_LEFT`、沒列在 `left_out` 的還有幾件。
     pub left_out_more: usize,
     pub on_github: Vec<OnGithub>,
+    /// 連有哪些工作都列不出來時的原因：這次全部沒留到。
+    pub unlisted: Option<String>,
 }
 
 /// 一件的打包檔與說明檔叫什麼。
@@ -243,10 +258,11 @@ pub fn pack_with(
     let jobs = match jobs_in(&places.repos) {
         Ok(jobs) => jobs,
         Err(e) => {
+            let why = format!("{}：{e}", places.repos.display());
             say(&format!(
-                "列不出有哪些工作的程式碼，還沒推的改動這次都沒留：{}：{e}",
-                places.repos.display()
+                "列不出有哪些工作的程式碼，還沒推的改動這次都沒留到（{why}）"
             ));
+            packed.unlisted = Some(short(&why, LONG));
             return packed;
         }
     };
@@ -309,7 +325,7 @@ pub fn pack_with(
         }
     }
     // 記下之後才剛好收尾的：東西已經推上去或本來就不要了。
-    (packed.left_out).retain(|l| places.control(l.job).symlink_metadata().is_ok());
+    (packed.left_out).retain(|l| !gone(&places.control(l.job)));
     let over = packed
         .left_out
         .split_off(packed.left_out.len().min(MOST_LEFT));
@@ -320,7 +336,10 @@ pub fn pack_with(
 /// 哪些件還有控制程式那份：名字完全是 `j<數字>` 的資料夾（或捷徑，打包時會說讀不了）。收尾會刪掉它，所以在＝還沒收尾。
 fn jobs_in(repos: &Path) -> io::Result<BTreeSet<JobId>> {
     let entries = match std::fs::read_dir(repos) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        // 真的沒有才算沒有工作：是捷徑、指到的硬碟沒掛上時也會說不在。
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !repos.is_symlink() => {
+            return Ok(BTreeSet::new());
+        }
         entries => entries?,
     };
     let mut jobs = BTreeSet::new();
@@ -467,7 +486,8 @@ impl One<'_> {
     fn pack(&self, limits: Limits, full: bool, all_until: Instant, between: Between) -> Got {
         let began = Instant::now();
         let until = all_until.min(began + limits.job_time);
-        // AI 那部分（含重試）最多用四分之三，剩的留給「只留提交」。
+        // AI 那部分（含重試）最多用四分之三，剩的留給「只留提交」：那半只讀記號與打包，平常幾秒，30 秒夠。
+        // 什麼時候改：常看到 AI 那部分卡住、連提交也來不及留。
         let ai_until = began + until.saturating_duration_since(began) * 3 / 4;
         let max = if full { 0 } else { limits.job_max };
         // AI 那部分為什麼不留了；`None` 是還要留。
@@ -505,7 +525,7 @@ impl One<'_> {
             pause(until);
         };
         self.discard();
-        if self.control.symlink_metadata().is_err() {
+        if gone(&self.control) {
             return Got::Gone;
         }
         let miss = if full || Instant::now() >= all_until {
@@ -534,7 +554,9 @@ impl One<'_> {
         between: Between,
     ) -> Result<Done, Stop> {
         self.discard();
-        own_dir(&self.control).map_err(all)?;
+        if self.control.is_symlink() {
+            return Err(all("控制程式那份變成捷徑了".to_string()));
+        }
         let marks = self.marks()?;
         let side = self.side()?;
         if with_ai && side.busy {
@@ -548,7 +570,6 @@ impl One<'_> {
             saved = git::until(ai_until, || self.save(&marks, &side, from, max, ai_until))?;
         }
 
-        let mut put = Vec::new();
         let mut note = JobNote {
             format: FORMAT,
             job: self.id,
@@ -567,6 +588,8 @@ impl One<'_> {
             rerun: (marks.rerun.as_ref()).map(|b| String::from_utf8_lossy(b).into_owned()),
             not_taken: saved.not_taken.clone(),
         };
+        // 一定要留的（提交與平常的記號）、以前進格時的內容，分開放：後者可能夾著 AI 早就刪掉的大檔。
+        let (mut put, mut entries) = (Vec::new(), Vec::new());
         for (name, id, kind) in &marks.refs {
             let wrapped = kind == "tree";
             let at = RefAt {
@@ -584,35 +607,74 @@ impl One<'_> {
             } else {
                 id.clone()
             };
-            put.push((name.clone(), id));
+            if name.starts_with(ENTRY) {
+                entries.push((name.clone(), id));
+            } else {
+                put.push((name.clone(), id));
+            }
         }
         // HEAD 一律另包一顆：沒切在分支上時也帶得到它；什麼改動都沒有時打包檔才不會是空的（git 會回錯）。
-        let trees = [&head_tree].into_iter();
-        let trees = trees.chain(saved.ai.iter().chain(&saved.kept).map(|t| &t.tree));
-        for (n, tree) in trees.enumerate() {
-            put.push((format!("refs/backup/{n}"), self.wrap(tree, &marks.head)?));
+        put.push((
+            "refs/backup/head".into(),
+            self.wrap(&head_tree, &marks.head)?,
+        ));
+        let main_at = note.main_at.clone();
+        let mut bytes = self.size(&put, main_at.as_deref())?;
+        // 提交先放，再照重要的順序一樣一樣加，放不下的那樣不放、記下來。順序與各自記原因都不能省：
+        // 一起算的話，大的是舊份或以前的記號時，會把 AI 現在的內容一起丟掉、還怪到它頭上。
+        if bytes <= max {
+            let wrapped = |n: usize, t: &TreeAt| {
+                Ok((format!("refs/backup/{n}"), self.wrap(&t.tree, &marks.head)?))
+            };
+            let ai = (saved.ai.iter())
+                .map(|t| wrapped(0, t))
+                .collect::<Result<Vec<_>, Stop>>()?;
+            let kept = (saved.kept.iter().enumerate())
+                .map(|(n, t)| wrapped(n + 1, t))
+                .collect::<Result<Vec<_>, Stop>>()?;
+            for (more, only) in [
+                (ai, Only::Commits),
+                (kept, Only::NoOld),
+                (entries, Only::NoEntries),
+            ] {
+                if more.is_empty() || (only == Only::NoOld && saved.ai_dropped()) {
+                    continue;
+                }
+                let with = [&put[..], &more].concat();
+                let total = self.size(&with, main_at.as_deref())?;
+                if total <= max {
+                    (put, bytes) = (with, total);
+                    continue;
+                }
+                let own = total.saturating_sub(bytes);
+                let miss = if own > max {
+                    Miss::too_big(Kind::PendingTooBig, own)
+                } else {
+                    Miss::too_big(Kind::TogetherTooBig, total)
+                };
+                saved.drop_part(miss.left(self.id, only));
+                match only {
+                    Only::Commits => (note.ai, note.kept) = (None, Vec::new()),
+                    Only::NoOld => note.kept.clear(),
+                    _ => note.refs.retain(|r| !r.name.starts_with(ENTRY)),
+                }
+            }
         }
-        let lines: String = (put.iter())
-            .map(|(name, id)| ["create", name, id].join(" ") + "\n")
-            .collect();
-        (Git::local(&self.stand).args(["update-ref", "--stdin"]))
-            .input(lines.into_bytes())
-            .run()
-            .map_err(all)?;
 
-        let range = |cmd: git::Cmd| match &note.main_at {
-            Some(main) => cmd.args(["--all", "--not", main]),
-            None => cmd.arg("--all"),
-        };
-        let size = Git::local(&self.stand).args(["rev-list", "--disk-usage", "--objects"]);
-        let size = range(size).run().map_err(all)?.line();
-        let mut bytes: u64 = (size.parse()).map_err(|_| all(format!("大小看不懂：{size}")))?;
         let [bundle, note_file] = &self.files;
         if bytes <= max {
+            let lines: String = (put.iter())
+                .map(|(name, id)| ["create", name, id].join(" ") + "\n")
+                .collect();
+            (Git::local(&self.stand).args(["update-ref", "--stdin"]))
+                .input(lines.into_bytes())
+                .run()
+                .map_err(all)?;
             let create = Git::local(&self.stand)
                 .args(["bundle", "create", "-q"])
-                .arg(bundle);
-            range(create).run().map_err(all)?;
+                .arg(bundle)
+                .arg("--all");
+            not_main(create, main_at.as_deref()).run().map_err(all)?;
             bytes = (bundle.metadata()).map_err(|e| all(e.to_string()))?.len();
         }
 
@@ -636,11 +698,7 @@ impl One<'_> {
             {
                 return Ok(Done::OnGithub(branch.to_string()));
             }
-            return Err(if with_ai && !clean {
-                Stop::Ai(Miss::too_big(Kind::PendingTooBig, bytes))
-            } else {
-                Stop::All(Miss::too_big(Kind::BranchTooBig, bytes))
-            });
+            return Err(Stop::All(Miss::too_big(Kind::BranchTooBig, bytes)));
         }
         let text = serde_json::to_string_pretty(&note).map_err(|e| all(e.to_string()))?;
         std::fs::write(note_file, format!("{text}\n"))
@@ -824,6 +882,15 @@ impl One<'_> {
         })
     }
 
+    /// 這些提交（主分支有的不算）打包起來多大，不必真的打包。
+    fn size(&self, put: &[(String, String)], main: Option<&str>) -> Result<u64, Stop> {
+        let size = Git::local(&self.stand)
+            .args(["rev-list", "--disk-usage", "--objects"])
+            .args(put.iter().map(|(_, id)| id));
+        let size = not_main(size, main).run().map_err(all)?.line();
+        (size.parse()).map_err(|_| all(format!("大小看不懂：{size}")))
+    }
+
     /// 把一份內容包成接在 `head` 後面的提交。
     fn wrap(&self, tree: &str, head: &str) -> Result<String, Stop> {
         let out = Git::local(&self.stand)
@@ -848,6 +915,20 @@ struct Saved {
 }
 
 impl Saved {
+    fn ai_dropped(&self) -> bool {
+        self.left.iter().any(|l| l.only == Only::Commits)
+    }
+
+    /// 有一部分放不下。同一件不重複記：只留提交時，少幾個檔、少舊份都算在裡面了。
+    fn drop_part(&mut self, left: LeftOut) {
+        match left.only {
+            Only::Commits => self.left.clear(),
+            only if self.left.iter().any(|l| l.only == only) => return,
+            _ => {}
+        }
+        self.left.push(left);
+    }
+
     /// 記下帶不走的；太大的才算沒留到（另開的 repo、特殊檔天天都在，說了也沒事可做）。
     fn add(&mut self, big: &mut Vec<(String, u64)>, under: &str, stuck: Vec<Stuck>) {
         for s in stuck {
@@ -860,6 +941,20 @@ impl Saved {
             }
         }
     }
+}
+
+/// 指令最後加上「主分支那顆有的不要」。
+fn not_main(cmd: git::Cmd, main: Option<&str>) -> git::Cmd {
+    match main {
+        Some(main) => cmd.args(["--not", main]),
+        None => cmd,
+    }
+}
+
+/// 真的不在了（剛好收尾）：放它的資料夾在、它自己不在。讀不到（權限、硬碟出錯、整個資料夾沒掛上）不算，不然漏了不會說。
+fn gone(control: &Path) -> bool {
+    let missing = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+    control.parent().is_some_and(Path::is_dir) && control.symlink_metadata().is_err_and(missing)
 }
 
 fn pause(until: Instant) {
@@ -890,8 +985,15 @@ impl LeftOut {
         match self.kind {
             Kind::PendingTooBig => {
                 let what = match self.only {
-                    Only::NoOld => "它們",
+                    Only::NoOld | Only::NoEntries => "它們",
                     _ => "AI 還沒交的改動",
+                };
+                format!("{what}合起來{}，超過 {job_max} MB", about(self.bytes))
+            }
+            Kind::TogetherTooBig => {
+                let what = match self.only {
+                    Only::NoOld | Only::NoEntries => "跟其他改動",
+                    _ => "AI 還沒交的改動跟已經存成提交的",
                 };
                 format!("{what}合起來{}，超過 {job_max} MB", about(self.bytes))
             }
@@ -930,6 +1032,9 @@ impl LeftOut {
             Only::Nothing => "沒留到".to_string(),
             Only::Commits => "只留到已經存成提交的".to_string(),
             Only::NoOld => "少留換新前留著的舊份".to_string(),
+            Only::NoEntries => {
+                "少留以前每次進格時的內容（AI 現在的改動有留到，不用處理）".to_string()
+            }
             Only::FewFiles => format!("少留 {} 個檔", self.files_all),
         };
         let detail = match self.detail.as_str() {
@@ -945,7 +1050,7 @@ impl LeftOut {
         let less = match self.only {
             Only::Nothing | Only::FewFiles => "",
             Only::Commits => "只留到已經存成提交的：",
-            Only::NoOld => "少留換新前的舊份：",
+            Only::NoOld | Only::NoEntries => "少留換新前的舊份：",
         };
         format!("{less}{}", self.why(1, 60))
     }
@@ -964,9 +1069,13 @@ impl OnGithub {
 const ON_HOME: usize = 5;
 
 /// 首頁的提醒；都留到了是 `None`。同樣的內容每天要一字不差（見 `backup_daily.rs` 檔頭），整則不超過 600 字。
-pub fn alert(left_out: &[LeftOut], more: usize) -> Option<String> {
+/// `unlisted`：連有哪些工作都列不出來。以前進格時的內容沒留到不算：不是還沒推的改動，說了也沒事可做。
+pub fn alert(left_out: &[LeftOut], more: usize, unlisted: bool) -> Option<String> {
+    if unlisted {
+        return Some("今天的備份做好了，但列不出有哪些工作的程式碼，還沒推的改動全部沒留到。硬碟壞掉的話這些會不見，怎麼辦看 README〈備份與還原〉的〈沒留到時〉。".to_string());
+    }
     let mut each: BTreeMap<JobId, Vec<String>> = BTreeMap::new();
-    for left in left_out {
+    for left in left_out.iter().filter(|l| l.only != Only::NoEntries) {
         let why = each.entry(left.job).or_default();
         // 同一件的第二種原因只會是舊份（其他幾種不會一起出現），短寫：整則才不會超過。
         why.push(if why.is_empty() {

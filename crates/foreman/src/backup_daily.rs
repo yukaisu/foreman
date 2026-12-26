@@ -282,7 +282,9 @@ fn once(db: &Path, to: &Path, now: Millis) -> Tried {
     let today = taipei::date(now);
     let had = backup::newest_note(to, db, Some(Kind::Daily));
     let had = had.filter(|note| taipei::date(note.at) == today);
-    let missing = |note: &backup::Note| backup_work::alert(&note.left_out, note.left_out_more);
+    let missing = |note: &backup::Note| {
+        backup_work::alert(&note.left_out, note.left_out_more, note.unlisted.is_some())
+    };
     let mut notes = Vec::new();
     let got = match had {
         Some(note) => Ok(Got::Had {

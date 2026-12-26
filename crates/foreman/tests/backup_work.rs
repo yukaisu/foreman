@@ -4,7 +4,8 @@
 //! 「備份途中控制程式動了」用 `pack_with` 的 `between` 演。放進備份資料夾那段在 `tests/backup.rs`，提醒什麼時候亮在 `tests/backup_daily.rs`。
 //! 拿掉會紅的：再讀一次比對（記號、清單鎖、資料夾編號各一支）、只留提交的退路、
 //! 收整組（`a_deadline_takes_down_what_git_started`）、滿了就不再收、已經在 GitHub 的判斷。
-//! 拿掉不會紅的：指到內容的記號先包成提交（現在一定另有一顆提交，git 自己就認得出哪些主分支有）、開頭先看鎖（後面那次比對也擋得到）。
+//! 拿掉不會紅的：指到內容的記號先包成提交（現在一定另有一顆提交，git 自己就認得出哪些主分支有）、開頭先看鎖（後面那次比對也擋得到）、
+//! 做完再看一次過了時間沒有（要 git 剛好在讀記號那一刻卡住又回「沒有」，造不出來）。
 //! 保護不到：真的硬碟滿；真的跟正在跑的控制程式搶（只演幾個時間點）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -319,7 +320,7 @@ fn one_bad_job_only_loses_itself() {
                 let more: Vec<u8> = noise(300_000).split_off(150_000);
                 d.write(1, "y.bin", &more);
             },
-            Kind::PendingTooBig,
+            Kind::TogetherTooBig,
             Only::Commits,
         ),
         (
@@ -459,25 +460,31 @@ fn gits_under(dir: &Path) -> Vec<String> {
     }
 }
 
-/// 太大、但全部已經推上工作分支的，不算沒留到；多改一個檔就算。整份滿了之後的也一樣分兩種。
+/// 太大、但全部已經推上工作分支的，不算沒留到；多改一個檔、有帶不走的大檔、有舊份就算。整份滿了之後的也一樣分兩種。
 #[test]
 fn what_is_already_on_github_is_not_missing() {
-    let d = desk("pushed", 4, 4);
-    for job in [1, 2] {
+    let d = desk("pushed", 5, 5);
+    for job in 1..=4 {
         // 照正式的順序：AI 改、取回存成提交、推。
         d.write(job, "x.bin", &noise(400_000));
         workspace_common::assert_passed(d.site.act(job, 3, "collect-changes"));
         d.site.push(job);
     }
     d.write(2, "再改.txt", b"x");
+    let big = std::fs::File::create(d.site.ai(3).join("big.bin")).unwrap();
+    big.set_len(60 * MB).unwrap();
+    let kept = d.site.places.work.join("j4.kept-1");
+    copy_dir(&d.site.ai(4), &kept);
+    std::fs::write(kept.join("舊份的.txt"), "舊").unwrap();
     let branch = foreman::workspace::branch(&d.site.control(1))
         .unwrap()
         .unwrap();
     let on = [OnGithub { job: 1, branch }];
     let packed = d.pack(small(250_000));
     assert_eq!(packed.on_github, on);
-    assert_eq!(left(&packed), [(2, Kind::BranchTooBig, Only::Nothing)]);
-    assert_eq!(packed.jobs, [3, 4]);
+    let want = [2, 3, 4].map(|job| (job, Kind::BranchTooBig, Only::Nothing));
+    assert_eq!(left(&packed), want);
+    assert_eq!(packed.jobs, [5]);
 
     // 第 1 件就放不下：後面的都沒輪到，只有推過的那件不算。
     let limits = Limits {
@@ -486,14 +493,87 @@ fn what_is_already_on_github_is_not_missing() {
     };
     let packed = d.pack(limits);
     assert_eq!(packed.on_github, on);
-    let want = [2, 3, 4].map(|job| (job, Kind::NoTurn, Only::Nothing));
+    let want = [2, 3, 4, 5].map(|job| (job, Kind::NoTurn, Only::Nothing));
     assert_eq!(left(&packed), want);
     assert!(packed.jobs.is_empty());
     let limits = Limits {
         all_time: Duration::ZERO,
         ..Limits::default()
     };
-    assert_eq!(left(&d.pack(limits)).len(), 4);
+    assert_eq!(left(&d.pack(limits)).len(), 5);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    let copied = std::process::Command::new("cp")
+        .arg("-a")
+        .args([from, to])
+        .status();
+    assert!(copied.unwrap().success());
+}
+
+/// 大的是以前進格的記號、或換新前的舊份：只少那一樣，AI 現在的內容照留，原因不怪到它頭上。
+#[test]
+fn only_the_big_part_is_left_out() {
+    let d = desk("parts", 2, 2);
+    for job in [1, 2] {
+        d.commit(job, "提交.bin", &noise(150_000));
+        d.write(job, "現在.txt", b"now");
+    }
+    // 第 1 件：AI 進格時有過大檔、後來刪了。照工人記的方式記。
+    let (ai, control) = (d.site.ai(1), d.site.control(1));
+    d.write(1, "big.bin", &noise(600_000));
+    let snap = foreman::workspace::snapshot(&control, &ai, "HEAD").unwrap();
+    let entry = foreman::workspace::entry_ref("write", 1);
+    foreman::workspace::set_ref(&control, &entry, &snap.tree).unwrap();
+    std::fs::remove_file(ai.join("big.bin")).unwrap();
+    // 第 2 件：舊份自己放得下，跟提交合起來才太大。
+    let kept = d.site.places.work.join("j2.kept-1");
+    copy_dir(&d.site.ai(2), &kept);
+    std::fs::write(kept.join("old.bin"), noise(300_000).split_off(150_000)).unwrap();
+
+    let packed = d.pack(small(250_000));
+    let want = [
+        (1, Kind::PendingTooBig, Only::NoEntries),
+        (2, Kind::TogetherTooBig, Only::NoOld),
+    ];
+    assert_eq!(
+        (left(&packed), &packed.jobs[..]),
+        (want.to_vec(), &[1, 2][..])
+    );
+    for job in [1, 2] {
+        let (at, note) = d.rebuild(job);
+        let spec = format!("{}:現在.txt", note.ai.unwrap().tree);
+        assert_eq!(sh_git(&at, &["cat-file", "-p", &spec]), "now");
+        assert!(note.kept.is_empty() && !note.refs.iter().any(|r| r.name == entry));
+    }
+    // 以前進格的內容不上首頁：沒有事可做。
+    assert_eq!(alert(&packed.left_out[..1], 0, false), None);
+    assert!(
+        alert(&packed.left_out, 0, false)
+            .unwrap()
+            .contains("第 2 件（少留換新前的舊份")
+    );
+}
+
+/// 讀不到不能當成收尾了：放程式碼的資料夾進不去時，每件都說。
+#[test]
+fn what_cannot_be_read_is_not_taken_as_gone() {
+    let d = desk("denied", 2, 2);
+    let mode = |m| {
+        let mut made = std::process::Command::new("chmod");
+        assert!(
+            made.arg(m)
+                .arg(&d.site.places.repos)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    mode("600");
+    let packed = d.pack(Limits::default());
+    mode("700");
+    let want = [1, 2].map(|job| (job, Kind::Unreadable, Only::Nothing));
+    assert_eq!(left(&packed), want);
 }
 
 /// 剛好收尾、或抄完資料檔才新開的：不留，也不說沒留到。
@@ -583,9 +663,9 @@ fn what_people_read() {
             "第 17 件沒留到：那件的 git 太久沒回（原文）",
         ]
     );
-    assert_eq!(alert(&[], 0), None);
+    assert_eq!(alert(&[], 0, false), None);
     assert_eq!(
-        alert(&[big, file.clone(), stuck], 0).unwrap(),
+        alert(&[big, file.clone(), stuck], 0, false).unwrap(),
         "今天的備份做好了，但有還沒推的改動沒留到：第 15 件（只留到已經存成提交的：AI 還沒交的改動合起來約 340 MB，超過 200 MB）、\
          第 16 件（data/big.bin 約 80 MB，超過 50 MB）、第 17 件（那件的 git 太久沒回）。\
          硬碟壞掉的話這些會不見，怎麼辦看 README〈備份與還原〉的〈沒留到時〉。"
@@ -604,7 +684,7 @@ fn what_people_read() {
             ]
         })
         .collect();
-    let said = alert(&many, 7).unwrap();
+    let said = alert(&many, 7, false).unwrap();
     assert!(
         said.contains("等 207 件") && said.chars().count() <= 600,
         "{}：{said}",
@@ -615,17 +695,29 @@ fn what_people_read() {
     assert_eq!((read.kind, read.only), (Kind::Other, Only::Commits));
 }
 
-/// 正式的入口：列不出有哪些工作時說一聲，不當成都留到了。
+/// 正式的入口：列不出有哪些工作（不是資料夾、捷徑指到的硬碟沒掛上）時記下來、首頁會亮，不當成沒有工作。
 #[test]
 fn a_folder_that_cannot_be_listed_is_said() {
     let d = desk("unlisted", 1, 0);
-    std::fs::write(&d.site.places.repos, "不是資料夾").unwrap();
-    let mut said = Vec::new();
-    let packed = pack(&d.db, &d.db, &d.out, Limits::default(), &mut |l| {
-        said.push(l.to_string())
-    });
-    assert!(
-        packed.jobs.is_empty() && said.len() == 1 && said[0].contains("列不出"),
-        "{said:?}"
-    );
+    let repos = &d.site.places.repos;
+    let check = |what: &str| {
+        let mut said = Vec::new();
+        let packed = pack(&d.db, &d.db, &d.out, Limits::default(), &mut |l| {
+            said.push(l.to_string())
+        });
+        assert!(
+            packed.jobs.is_empty() && packed.unlisted.is_some(),
+            "{what}"
+        );
+        assert!(
+            said.len() == 1 && said[0].contains("列不出"),
+            "{what}：{said:?}"
+        );
+    };
+    std::fs::write(repos, "不是資料夾").unwrap();
+    check("一般檔");
+    std::fs::remove_file(repos).unwrap();
+    std::os::unix::fs::symlink("/沒掛上的硬碟/repos", repos).unwrap();
+    check("捷徑");
+    assert!(alert(&[], 0, true).unwrap().contains("全部沒留到"));
 }
