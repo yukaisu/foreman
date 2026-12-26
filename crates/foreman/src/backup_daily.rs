@@ -17,11 +17,15 @@
 //!
 //! 提醒的原文同一個原因要一字不差：使用者把那行收起來之後，字變了會當成新的一則又冒出來。
 //!
+//! 做成了、但有還沒推的改動沒留到（`backup_work.rs`）：照樣算今天做過、不再試，只亮提醒，到隔天那份都留到了才收。
+//! 同一天重開時從今天那份的 `backup.json` 再讀一次，不會誤收。
+//!
 //! 刻意不處理：
 //! - 控制程式整支停著時沒備份、也沒有提醒（頁頂那時寫的是「連不上」）。
 //! - 今天做過之後資料檔才壞掉一部分：下一次備份才查得出來。
 
 use crate::backup::{self, Failed, Kind, Order};
+use crate::backup_work::{self, Limits};
 use crate::store::Millis;
 use crate::taipei;
 use std::path::{Path, PathBuf};
@@ -29,8 +33,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-/// 沒做成之後多久再試。30 分鐘：硬碟接回去之後不用等太久，一直沒接也只是一天試 48 次小檔。
-/// 什麼時候改：備份大到試一次就明顯佔住硬碟時放長。
+/// 沒做成之後多久再試。30 分鐘：硬碟接回去之後不用等太久，一直沒接也只是一天試 48 次；
+/// 放備份的硬碟滿了時，先試寫 1 MB 就停。寫到一半才滿的那種，一次最多打包 5 分鐘、暫放約 1 GB。
+/// 什麼時候改：後面那種常碰到、明顯佔住硬碟時放長。
 pub const RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// 提醒沒寫進資料檔之後多久再交。1 分鐘：多半是硬碟滿了，好了之後頁頂不用等太久就對；一直不好也只是一分鐘試寫一列。
@@ -53,11 +58,12 @@ pub struct Tried {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Got {
-    /// 今天的已經有了。
-    Had,
+    /// 今天的已經有了。`missing`：有還沒推的改動沒留到時要亮的那句（`backup_work::alert`）。
+    Had { missing: Option<String> },
     Made {
         dir: PathBuf,
         jobs: i64,
+        missing: Option<String>,
     },
 }
 
@@ -203,13 +209,17 @@ impl Daily {
         self.newest = tried.newest.or(self.newest);
         match tried.got {
             Ok(got) => {
-                if let Got::Made { dir, jobs } = got {
-                    let line = format!("每天的備份做好了：{}（{jobs} 件工作）", dir.display());
-                    turn.lines.push(line);
-                }
+                let missing = match got {
+                    Got::Had { missing } => missing,
+                    Got::Made { dir, jobs, missing } => {
+                        let line = format!("每天的備份做好了：{}（{jobs} 件工作）", dir.display());
+                        turn.lines.push(line);
+                        missing
+                    }
+                };
                 self.done = Some(day);
                 self.again = None;
-                self.tell(turn, None);
+                self.tell(turn, missing);
             }
             Err(why) => {
                 self.again = Some(at + RETRY);
@@ -270,10 +280,14 @@ fn stuck(to: &Path, newest: Option<Millis>) -> String {
 /// 真的試一次：全部會碰放備份的硬碟的事都在這裡。
 fn once(db: &Path, to: &Path, now: Millis) -> Tried {
     let today = taipei::date(now);
-    let had = backup::newest(to, db, Some(Kind::Daily)).filter(|at| taipei::date(*at) == today);
+    let had = backup::newest_note(to, db, Some(Kind::Daily));
+    let had = had.filter(|note| taipei::date(note.at) == today);
+    let missing = |note: &backup::Note| backup_work::alert(&note.left_out, note.left_out_more);
     let mut notes = Vec::new();
     let got = match had {
-        Some(_) => Ok(Got::Had),
+        Some(note) => Ok(Got::Had {
+            missing: missing(&note),
+        }),
         None => {
             let order = Order {
                 db,
@@ -281,9 +295,11 @@ fn once(db: &Path, to: &Path, now: Millis) -> Tried {
                 kind: Kind::Daily,
                 now,
                 program: &[],
+                limits: Limits::default(),
             };
             backup::make(&order, &mut |line| notes.push(line.to_string()))
                 .map(|made| Got::Made {
+                    missing: missing(&made.note),
                     dir: made.dir,
                     jobs: made.note.jobs,
                 })

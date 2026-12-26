@@ -507,6 +507,36 @@ pub fn linked_note(why: &str, skipped: &str) -> String {
 /// 列出沒被忽略的新檔與改過、刪掉的檔；超過 50 MiB 的、裡面另有 git repo 的先排除並記下；自己走一遍資料夾找特殊檔
 /// （跳過 `.git` 與被忽略的資料夾）；其餘的路徑列成清單送 `add -A`，不用排除的寫法。
 pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
+    snapshot_up_to(control, ai, from, u64::MAX).map_err(String::from)
+}
+
+/// `snapshot_up_to` 的兩種錯。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapError {
+    /// 要存的檔合起來太大，共幾個位元組。
+    TooBig(u64),
+    Other(String),
+}
+
+impl From<String> for SnapError {
+    fn from(why: String) -> SnapError {
+        SnapError::Other(why)
+    }
+}
+
+impl From<SnapError> for String {
+    fn from(e: SnapError) -> String {
+        match e {
+            SnapError::TooBig(bytes) => {
+                format!("要存的檔合起來 {} MB，太大了", bytes.div_ceil(MIB))
+            }
+            SnapError::Other(why) => why,
+        }
+    }
+}
+
+/// 同 `snapshot`，要存的檔（超過 50 MiB 的單檔本來就不存、不算）合起來超過 `max` 位元組時，一個都還沒存就回錯（備份用）。
+pub fn snapshot_up_to(control: &Path, ai: &Path, from: &str, max: u64) -> Result<Snap, SnapError> {
     // 存、還原、放棄收尾都從這裡開始：資料夾本身是捷徑的話，git 看的、清的都是別處。
     own_dir(ai).map_err(|why| linked_note(&why, "沒有清、沒有動裡面的檔"))?;
     ensure_excluded(&git_dir(control))?;
@@ -516,10 +546,7 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
         .args(["update-index", "-q", "--refresh"])
         .output()?;
     if refreshed.code > 1 {
-        return Err(format!(
-            "git update-index 失敗：{}",
-            refreshed.stderr.trim()
-        ));
+        return Err(format!("git update-index 失敗：{}", refreshed.stderr.trim()).into());
     }
     let changed = over(control, ai)
         .args(["diff-files", "-z", "--name-only"])
@@ -532,6 +559,7 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
     let mut stuck = Vec::new();
     let mut add: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut nested: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut total: u64 = 0;
     for path in changed.into_iter().chain(new) {
         // `info/exclude` 排在專案的 `.gitignore` 後面：專案寫了「.md 都要收」就會把這兩個資料夾收走，所以這裡再擋一次。
         if is_handover(&path) {
@@ -557,12 +585,17 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
                 });
                 continue;
             }
+            Ok(m) if m.is_file() => total = total.saturating_add(m.len()),
             Ok(_) => {}
             // 刪掉的：照樣送 add -A，記成刪除。
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("看不到 {} 是什麼：{e}", full.display())),
+            Err(e) => return Err(format!("看不到 {} 是什麼：{e}", full.display()).into()),
         }
         add.insert(path);
+    }
+    // 整圈加完才判：加到一半就停的話，寫出來的大小會跟著檔案順序變。
+    if total > max {
+        return Err(SnapError::TooBig(total));
     }
     for path in specials(control, ai, &nested)? {
         stuck.push(Stuck::Special { path: lossy(&path) });

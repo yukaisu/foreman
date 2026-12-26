@@ -786,7 +786,7 @@ pub(super) fn fetch_cmd(ws: &OrderWorkspace, b: &str) -> String {
 }
 
 /// 這件工作改名留著的舊份（`j<工作>.kept-<時間>`），照名字裡的時間由舊到新。
-fn kept_copies(ai: &Path, job: crate::store::JobId) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn kept_copies(ai: &Path, job: crate::store::JobId) -> Result<Vec<PathBuf>, String> {
     let parent = ai.parent().ok_or("AI 那份沒有上層資料夾")?;
     let start = format!("j{job}.kept-");
     let entries = match std::fs::read_dir(parent) {

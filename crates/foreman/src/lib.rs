@@ -6,6 +6,7 @@
 
 pub mod backup;
 pub mod backup_daily;
+pub mod backup_work;
 pub mod claude_keeper;
 pub mod claude_versions;
 pub mod cli;
