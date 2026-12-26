@@ -467,6 +467,11 @@ fn tests_that_move_the_marks_leave_them_where_they_were() {
         ("base-below", below(BASE)),
         ("main-lock", format!("touch .git/{MAIN}.lock")),
         ("base-lock", format!("touch .git/{BASE}.lock")),
+        // 剛跑完、同一支 foreman：只可能是測試動的，照樣還原，不停下來問。
+        (
+            "ai-head",
+            format!("git update-ref refs/foreman/ai-head {MAIN}"),
+        ),
     ];
     for (name, change) in ways {
         let r = rig(&format!("marks-{name}"));
@@ -689,7 +694,7 @@ fn without_kept(all: &str) -> (String, Vec<String>) {
 }
 
 /// 檢查被砍之後，使用者在控制程式那份存的提交：照樣還原、接著跑，那個提交另存成分支，也寫下存在哪、怎麼抓回去。
-/// 沒有要換掉的提交就不多存、不多說。還原到一半做不下去的，紀錄留著，下一次還原得完。
+/// 沒有要換掉的提交就不多存、不多說。還原到一半做不下去的，紀錄留著，下一次還原得完，不講兩次；另存好、還沒寫下來就被砍的，下一次補講。
 #[test]
 fn a_commit_made_after_a_kill_is_kept_and_said() {
     use std::os::unix::fs::PermissionsExt;
@@ -704,10 +709,8 @@ fn a_commit_made_after_a_kill_is_kept_and_said() {
     assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }));
     assert_eq!((whole(&c), rerun_mark::told(&c)), (all.clone(), None));
 
-    for (i, how) in ["on-branch", "detached", "stopped-halfway"]
-        .iter()
-        .enumerate()
-    {
+    let hows = ["on-branch", "detached", "stopped-halfway", "not-said-yet"];
+    for (i, how) in hows.iter().enumerate() {
         rerun_mark::write(&c, Some("main")).unwrap();
         if *how == "detached" {
             sh_git(&c, &["checkout", "-q", "--detach"]);
@@ -727,6 +730,9 @@ fn a_commit_made_after_a_kill_is_kept_and_said() {
             set(0o755);
             assert!(rerun_mark::has_note(&c), "{how}：紀錄先刪了");
         }
+        if *how == "not-said-yet" {
+            sh_git(&c, &["branch", &format!("kept-{}", &mine[..7])]);
+        }
         let done = r.go(&r.order(21 + i as u64));
         assert!(
             matches!(done.outcome, ProgramOutcome::Passed { .. }),
@@ -745,7 +751,25 @@ fn a_commit_made_after_a_kill_is_kept_and_said() {
         assert!(did.success(), "{how}：{paste}");
         assert_eq!(sh_git(&r.site.user, &["rev-parse", &name]).trim(), mine);
     }
-    assert_eq!(rerun_mark::told(&c).unwrap().lines().count(), 3);
+    let said = rerun_mark::told(&c).unwrap();
+    assert_eq!(said.lines().count(), hows.len(), "{said}");
+
+    // 工作分支上存了一個、切走之後又存了一個：兩個都留。短的名字被占走的用整個編號。
+    rerun_mark::write(&c, Some("main")).unwrap();
+    let commit = |m: &str| {
+        sh_git(&c, &["commit", "-q", "--allow-empty", "-m", m]);
+        r.head().trim().to_string()
+    };
+    let on_branch = commit("分支上的");
+    sh_git(&c, &["checkout", "-q", "--detach", "HEAD~1"]);
+    let away = commit("切走之後的");
+    let taken = format!("kept-{}", &away[..7]);
+    sh_git(&c, &["branch", &taken, "main"]);
+    assert_eq!(rerun_mark::undo(&c).unwrap(), None);
+    let at = |name: &str| sh_git(&c, &["rev-parse", name]).trim().to_string();
+    assert_eq!(at(&format!("kept-{}", &on_branch[..7])), on_branch);
+    assert_eq!(at(&format!("kept-{away}")), away);
+    assert_eq!(at(&taken), at("main"));
 }
 
 /// 檢查被砍、換回不認得紀錄的舊版又做完一輪，再換上新版：不照舊紀錄把新的那輪換掉，停下、什麼都沒動、沒跑測試。
@@ -826,8 +850,13 @@ fn a_mark_moved_before_a_kill_is_put_right_by_the_next_run() {
         ),
         (
             "extra-packed",
-            "git update-ref refs/foreman/taken HEAD; git update-ref refs/foreman/merging HEAD; git pack-refs --all"
+            "for n in taken merging squash-from; do git update-ref refs/foreman/$n HEAD; done; git pack-refs --all"
                 .to_string(),
+        ),
+        // foreman 不會把它做成指到別的 ref：照樣還原，不當成又做完一輪。
+        (
+            "ai-head-link",
+            format!("git symbolic-ref refs/foreman/ai-head {MAIN}"),
         ),
         ("away", "git checkout -q -B main HEAD~1".to_string()),
         ("branch-gone", format!("{work}; git update-ref -d $W")),

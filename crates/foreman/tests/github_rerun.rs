@@ -562,8 +562,25 @@ fn a_script_that_switches_branch_never_reaches_main() {
                 r.main_moves("again");
             }
             r.goes_on(body);
-            assert!(!note_of(&r.control()).exists());
+            let c = r.control();
+            assert!(!note_of(&c).exists());
             assert_eq!(branches(r), format!("{BRANCH}\nmain\n"));
+            // 測試多存的那個沒有合進去，也沒有丟掉：在主分支上存的還在那裡，在工作分支上存的另存成 `kept-`。
+            let tips = [
+                "for-each-ref",
+                "--format=%(refname) %(contents:subject)",
+                "refs/heads",
+            ];
+            let tips = sh_git(&c, &tips);
+            let own = if *body == &stay {
+                "refs/heads/kept-"
+            } else {
+                "refs/heads/main "
+            };
+            let there = tips
+                .lines()
+                .any(|l| l.starts_with(own) && l.ends_with(" x"));
+            assert!(there, "{body}：{tips}");
         },
     );
     // 沒被砍、正常停下之後，有人在控制程式那份存了提交：不默默換掉，停下。

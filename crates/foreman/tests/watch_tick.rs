@@ -3683,10 +3683,19 @@ fn a_commit_set_aside_lights_the_top_line_and_the_job_goes_on() {
     let control = Places::beside_work(&work_root(&r.runs)).control(job);
     std::fs::create_dir_all(control.parent().unwrap()).unwrap();
     std::fs::write(rerun_mark::told_of(&control), "另存成分支 kept-1234567").unwrap();
+    // 第一次寫不進資料檔：那個檔要留著，下一輪收下時才開得出提醒。
+    let db = rusqlite::Connection::open(&r.db).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER test_fail BEFORE INSERT ON alerts \
+         BEGIN SELECT RAISE(ABORT, '測試故意讓寫入失敗'); END;",
+    )
+    .unwrap();
     r.finish(job, 1, Outcome::Passed { children: None });
     r.die(job, 1);
+    r.tick();
+    assert!(rerun_mark::told_of(&control).exists(), "還沒收下就刪了");
+    db.execute_batch("DROP TRIGGER test_fail;").unwrap();
     r.ticks(3);
-    let db = rusqlite::Connection::open(&r.db).unwrap();
     let open: Vec<String> = db
         .prepare("SELECT raw FROM alerts WHERE kind = 'put_back' AND cleared_at IS NULL")
         .unwrap()

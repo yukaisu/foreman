@@ -313,14 +313,6 @@ fn keep_lost(control: &Path, work: Option<&str>, to: &str) -> Result<Vec<String>
         if is_ancestor(control, &c, to)? {
             continue;
         }
-        let holds = Git::local(control)
-            .args(["for-each-ref", "--format=%(refname)", "--contains", &c])
-            .output()?;
-        // 問不出來（有記號指到不在的提交）當成沒有人指著：多存一條不會壞事。
-        let names = String::from_utf8_lossy(&holds.stdout);
-        if holds.code == 0 && names.lines().any(|n| !goes(n)) {
-            continue;
-        }
         // 同名的已經有了、又不是這一版：用整個編號。
         let short = format!("kept-{}", short(&c));
         let taken = read_ref(control, &format!("refs/heads/{short}"))?;
@@ -328,7 +320,17 @@ fn keep_lost(control: &Path, work: Option<&str>, to: &str) -> Result<Vec<String>
             Some(t) if t != c => format!("kept-{c}"),
             _ => short,
         };
-        pin(control, &format!("refs/heads/{name}"), &c)?;
+        let holds = Git::local(control)
+            .args(["for-each-ref", "--format=%(refname)", "--contains", &c])
+            .output()?;
+        // 問不出來（有記號指到不在的提交）當成沒有人指著：多存一條不會壞事。
+        // 另存的那條自己不算：上一次可能存好、還沒寫下來就被砍，這次要補講。
+        let names = String::from_utf8_lossy(&holds.stdout);
+        let own = format!("refs/heads/{name}");
+        if holds.code == 0 && names.lines().any(|n| !goes(n) && n != own) {
+            continue;
+        }
+        pin(control, &own, &c)?;
         if !kept.contains(&name) {
             kept.push(name);
         }
@@ -337,16 +339,17 @@ fn keep_lost(control: &Path, work: Option<&str>, to: &str) -> Result<Vec<String>
 }
 
 /// 另存過的寫下來，巡查收結果時開提醒。要在還原之前寫：還原到一半被砍，下一次已經看不出換掉過什麼。
+/// 寫過、還沒告訴使用者的不再寫一次（還原到一半被砍、從頭來的那種）。
 fn tell(control: &Path, to: &str, kept: &[String]) -> Result<(), String> {
-    if kept.is_empty() {
+    let before = told(control).map_or(String::new(), |t| format!("{t}\n"));
+    if kept.iter().all(|k| before.contains(&format!(" {k}:{k}"))) {
         return Ok(());
     }
     let fetch: String = (kept.iter()).map(|k| format!(" {k}:{k}")).collect();
     let text = format!(
-        "{}上一次檢查跑到一半被停掉，foreman 手上那份程式碼已經還原成檢查之前的 {}，接著往下做。\
+        "{before}上一次檢查跑到一半被停掉，foreman 手上那份程式碼已經還原成檢查之前的 {}，接著往下做。\
          還原前那份停在別的提交，沒有算進這件工作，另存成分支 {}。是你自己存的、要留，在你的 repo 裡貼這行抓回去\
          （這件工作收掉時那份會一起刪）：git fetch {}{fetch}",
-        told(control).map_or(String::new(), |t| format!("{t}\n")),
         said(control, to)?,
         kept.join("、"),
         shell_word(&control.to_string_lossy())
