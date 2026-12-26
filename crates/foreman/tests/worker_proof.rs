@@ -46,6 +46,13 @@ fn blank_evidence_is_a_gap_for_every_verdict() {
 #[test]
 fn these_say_i_ran_it() {
     for (evidence, cmd) in [
+        ("- 自己跑 cargo test 全過", "cargo test"),
+        ("1. 重跑一次 cargo test 全過", "cargo test"),
+        (
+            "我自己跑了一次 bash scripts/check.sh",
+            "bash scripts/check.sh",
+        ),
+        ("實際執行 cargo test", "cargo test"),
         ("`cargo test` 跑過", "cargo test"),
         ("cargo test 跑完全部通過", "cargo test"),
         ("這次在專案根目錄重跑 cargo test", "cargo test"),
@@ -66,7 +73,7 @@ fn these_say_i_ran_it() {
             "`cargo test --locked` 印出 30 passed",
             "cargo test --locked",
         ),
-        ("看了 a.rs。執行 npm test 全過", "npm test"),
+        ("看了 a.rs。實際執行 npm test 全過", "npm test"),
         ("`pytest tests/test_a.py` rc=0", "pytest tests/test_a.py"),
         (
             "FOREMAN_CHECKS=py bash scripts/check.sh 結束碼 0",
@@ -125,6 +132,18 @@ fn these_are_left_alone() {
         "`npm install` 的結果快取起來",
         "docs 要求執行 docker compose up",
         "條件說的是跑 npm test 要全過",
+        "cargo test 作者跑過",
+        "`cargo test` 由作者跑過，全過",
+        "作者在本機，跑過 cargo test",
+        "作者自己跑 bash scripts/check.sh 和 cargo test 全過",
+        "使用者用 bash scripts/check.sh 和 cargo test 全過",
+        "看了那段程式，先執行 git fetch，再執行 git push",
+        "按下按鈕後，執行 git push --force-with-lease",
+        "在測試裡執行 git push 用的是假的遠端",
+        "`git push` 失敗時印錯誤",
+        "用 bash scripts/check.sh 和 cargo test 全過",
+        // 只查語法的：照實寫也對不到別的，不比
+        "自己跑 bash -n scripts/check.sh 語法正確",
         // 沒跑
         "沒有跑 docker compose up",
         "這裡無法執行 npm test",
@@ -151,6 +170,35 @@ fn these_really_ran() {
     let script = "自己跑 bash scripts/check.sh";
     let test = "自己跑 cargo test -p a";
     for (evidence, line) in [
+        (
+            "自己跑 bash scripts/check.sh 跑 cargo test",
+            "bash scripts/check.sh",
+        ),
+        (script, "git bisect run bash scripts/check.sh"),
+        (script, "git rebase --exec \"bash scripts/check.sh\" HEAD~2"),
+        (script, "cat scripts/check.sh | bash -s small"),
+        (
+            "跑 pytest tests/test_a.py",
+            "pytest -k \"(a or b) and c\" -q tests/test_a.py",
+        ),
+        (
+            test,
+            "find crates -name Cargo.toml -exec cargo test --manifest-path {} \\;",
+        ),
+        ("跑 npm test", "npm --prefix=\"$(pwd)/web\" test"),
+        // 腳本裡面又叫的不必另外找得到
+        (
+            "自己跑 bash scripts/check.sh，cargo test 印 30 passed",
+            "bash scripts/check.sh",
+        ),
+        (
+            "自己跑 bash scripts/check.sh 和 cargo test 那一步全過",
+            "bash scripts/check.sh",
+        ),
+        (
+            "自己跑 bash scripts/check.sh 執行 cargo test",
+            "bash scripts/check.sh",
+        ),
         (
             script,
             "PATH=\"$(ls -d ~/x/*/bin | tail -1):$PATH\" bash scripts/check.sh",
