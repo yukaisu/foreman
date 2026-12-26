@@ -307,13 +307,9 @@ const SLOW_MS = 10_000;
 // 沒接住的話整支檢查當掉；放掉的話頁面拿不到那包資料，那一項自己會紅。
 const refetch = async (r) => {
   try {
-    return await r.fetch();
+    return await r.fetch({ maxRetries: 1 }); // 只在連線被切時重試
   } catch (e) {
-    if (!/ECONNRESET/.test(e.message)) throw e;
-  }
-  try {
-    return await r.fetch();
-  } catch {
+    if (!/Failed after/.test(e.message)) throw e;
     await r.abort().catch(() => {});
     return null;
   }

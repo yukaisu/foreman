@@ -2005,7 +2005,6 @@ impl Reader {
     }
 }
 
-/// 好幾件工作的編號，給 SQL 的 `json_each` 一次收。
 /// 選的那個選項的字；選項讀不懂、找不到時照 `key` 寫。
 pub(super) fn picked(options: Option<&str>, key: &str) -> String {
     let options: Vec<super::said::SaidOption> = options
@@ -2014,6 +2013,7 @@ pub(super) fn picked(options: Option<&str>, key: &str) -> String {
     (options.iter().find(|o| o.key == key)).map_or_else(|| key.to_string(), |o| o.text.clone())
 }
 
+/// 好幾件工作的編號，給 SQL 的 `json_each` 一次收。
 pub(super) fn ids_json(ids: &[JobId]) -> String {
     serde_json::Value::from(ids).to_string()
 }
