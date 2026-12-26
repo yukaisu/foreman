@@ -7,6 +7,7 @@
 //! - `result.json`（結果）：工人只寫一次；已經在就不再叫 AI。
 //! - `ai-stderr.log`：AI 的錯誤輸出，查問題用，接在後面寫、不蓋掉前一次的。
 //! - `say/`、`heard.json`、`ai-said.jsonl`：你說的話（控制程式寫）、AI 讀到了哪幾句、AI 說的話（工人寫），見 `chat.rs`。
+//! - `account-switches.jsonl`：AI 做到一半登入換成哪個帳號、幾點讀到的（工人寫），沒換過沒有這個檔，見 `account_switch.rs`。
 //! - `asks.jsonl`（派工單帶 `guard` 才有）：AI 每次要用工具問准不准、工人怎麼回，一行一次，只接在後面（`crate::guard`）。
 //! - `changes.json`、`changes/`（派工單要取回改動才有）：這一格 AI 改了哪些檔的清單，與新增、改過的檔各一份（`collect.rs`）。
 //!
@@ -28,6 +29,7 @@
 //! - `claude`：真的 Claude Code 的啟動參數、行格式與被砍判定。
 //! - `talks`：對話編號紀錄檔。
 //! - `chat`：工人那一側的「你說的話」：送插話進 AI 輸入、記讀到了哪幾句、AI 說的話與在做什麼。
+//! - `account_switch`：AI 做事期間看登入有沒有換成別的帳號，換了記一行。
 //! - `collect`：「怎麼取回 AI 的改動」那一塊，工人本體只認它；換一種取回的做法換這裡。
 //! - `outputs`：產出資料夾：名字怎麼取、暫存處在哪、巡查怎麼把工人複製的檔放進去。
 //! - `compare`：AI 說「過」時，拿它交的改檔清單對取回的清單；對不上工人先補正一輪、再錯停下等人。
@@ -39,6 +41,7 @@
 //! - `service`：叫系統（使用者層 systemd）起、收、強制砍工人，列出活著的。
 //! - `watch`：控制程式那一側：起工人、收結果與回報、工人不見了或卡住時確認停了再重派。
 
+pub mod account_switch;
 pub mod chat;
 pub mod claude;
 pub mod collect;

@@ -35,6 +35,8 @@
 //! （AI 讀到那句會再做一輪、再交一次），輸入關了之後才到的話不送、留給下一次叫 AI。AI 說的話一段一行接在 `ai-said.jsonl`，
 //! 最後一段的第一行當「在做什麼」放進回報。
 //!
+//! 做到一半換帳號（`account_switch.rs`）：AI 做事期間另一條執行緒定時讀登入的帳號，換了就記一行；結果寫好後讀最後一次才結束。
+//!
 //! 先問控制程式（派工單帶 `guard` 時，`crate::guard`）：起 AI 後先送註冊那一行（`Launcher::hello`），等 AI 確認
 //! 「每個動作會先問」才送題目；沒確認、不支援、`hello_limit_ms` 內沒回：砍掉 AI、算沒做完停下。之後 AI 每次要用工具，
 //! 「讀輸出」那條執行緒照派工單帶的保護位置與 `guard::rules::RULES` 判、寫回答（插話或題目正在寫時等它寫完，最多
@@ -61,6 +63,7 @@
 //!   一行是整份讀進記憶體，AI 讀很大的檔時那一行會跟著大；真的出問題（工人記憶體長到被系統砍）時再設，
 //!   現在設了反而要決定截斷後怎麼判讀。
 
+use super::account_switch::AccountWatch;
 use super::chat::{self, Chat, Talker};
 use super::collect::{self, Collector, Counts};
 use super::compare;
@@ -122,7 +125,7 @@ const OUTAGE_WAIT: Duration = Duration::from_secs(OUTAGE_MIN * 60);
 const OUTAGE_PROMPT: &str = "剛才跟伺服器的連線斷了，你做到一半停住。這是同一件工作、同一個資料夾，你改過的檔都還在。\n\
 先看哪些已經做完（git status、剛才改的檔），做過的不要再做一次，只補還沒做完的，最後照題目交結果。files 要列這一格從開始到現在改過的所有檔。\n";
 
-/// 工人起 AI 前讀帳號最多等多久。實測 0.05 秒；10 秒還沒好多半是卡住了，不為它拖住 AI 起來。測試用派工單的 `account_limit_ms` 調短。
+/// 工人讀一次帳號（起 AI 前、做事期間）最多等多久。實測 0.05 秒；10 秒還沒好多半是卡住了，不為它拖住 AI 起來。測試用派工單的 `account_limit_ms` 調短。
 /// 巡查判帳號停了沒那次另有一份（`gate.rs` 的 `ACCOUNT_LIMIT`，2 秒）：那次在巡查每輪裡同步等，要短。
 const WORKER_ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -389,6 +392,18 @@ pub(super) struct StdinSlot {
 }
 
 pub fn main(dir: &Path) -> u8 {
+    let mut switches = None;
+    let code = work(dir, &mut switches);
+    // `work` 有好幾條離開的路，放在外層每一條都會補讀到，而且結果檔已經寫好。
+    // 拿掉 tests/worker_run.rs「快做完才換帳號」那支會紅。
+    if let Some(watch) = switches {
+        watch.last();
+    }
+    code
+}
+
+/// 工人做的事，回結束碼。看帳號的執行緒起了就放進 `switches`，由 `main` 收。
+fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     // 只給控制程式起：工作裡的 AI 下的不做，要在寫任何檔之前（`step` 會寫）。
     if let Err(why) =
         crate::who::not_from_a_job(std::process::id(), &crate::who::Roots::real(), &|name| {
@@ -615,6 +630,8 @@ pub fn main(dir: &Path) -> u8 {
     }
     // 送話執行緒：工人結束時跟著結束（不用收：送出去的話讀到才算，沒讀到的下一次叫 AI 再帶）。
     let _talker = Talker::start(dir, &launcher, &chat);
+    // 做到一半登入換成別的帳號時記一行（`account_switch.rs`）。
+    *switches = AccountWatch::start(dir, &order, &launcher, account.as_deref());
     let limit = order
         .wait_after_result_ms
         .map_or(WAIT_AFTER_RESULT, Duration::from_millis);
@@ -1647,39 +1664,39 @@ fn ai_command(dir: &Path, order: &Order, program: &str) -> Command {
     cmd
 }
 
-/// 讀這次用哪個帳號（`Launcher::account_argv`／`account_from`）。這一種 AI 不讀帳號回 `None`、不印；
-/// 讀不到（起不來、`WORKER_ACCOUNT_LIMIT` 內沒結束、印的讀不出帳號）在錯誤輸出印一行原因、回 `None`，不擋 AI 起來。
-/// 不重試：下一次執行會再讀。
+/// 起 AI 前讀這次用哪個帳號。讀不到在錯誤輸出印一行原因、回 `None`，不擋 AI 起來；這一種 AI 不讀帳號也回 `None`、不印。
+/// 不重試：AI 做事期間還會再讀（`account_switch.rs`），下一次執行也會。
 fn read_account(dir: &Path, order: &Order, launcher: &dyn Launcher) -> Option<String> {
-    let argv = launcher.account_argv(&order.ai)?;
-    let limit = order
-        .account_limit_ms
-        .map_or(WORKER_ACCOUNT_LIMIT, Duration::from_millis);
-    let got = match argv.split_first() {
-        None => Err("指令是空的".to_string()),
-        Some((program, args)) => {
-            let mut cmd = ai_command(dir, order, program);
-            cmd.args(args);
-            run_account(cmd, program, limit)
-        }
-    };
-    match got {
-        Ok(stdout) => match launcher.account_from(&stdout) {
-            Some(account) => Some(account),
-            None => {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "工人：讀不到這次用的帳號：印的讀不出帳號（開頭：{}）",
-                    head(stdout.trim())
-                );
-                None
-            }
-        },
+    match ask_account(dir, order, launcher)? {
+        Ok(account) => Some(account),
         Err(why) => {
             let _ = writeln!(std::io::stderr(), "工人：讀不到這次用的帳號：{why}");
             None
         }
     }
+}
+
+/// 讀一次現在登入的帳號（`Launcher::account_argv`／`account_from`）。這一種 AI 不讀帳號回 `None`；
+/// 讀不到（起不來、`WORKER_ACCOUNT_LIMIT` 內沒結束、印的讀不出帳號）回原因。
+pub(super) fn ask_account(
+    dir: &Path,
+    order: &Order,
+    launcher: &dyn Launcher,
+) -> Option<Result<String, String>> {
+    let argv = launcher.account_argv(&order.ai)?;
+    let limit = order
+        .account_limit_ms
+        .map_or(WORKER_ACCOUNT_LIMIT, Duration::from_millis);
+    let Some((program, args)) = argv.split_first() else {
+        return Some(Err("指令是空的".to_string()));
+    };
+    let mut cmd = ai_command(dir, order, program);
+    cmd.args(args);
+    Some(run_account(cmd, program, limit).and_then(|stdout| {
+        launcher
+            .account_from(&stdout)
+            .ok_or_else(|| format!("印的讀不出帳號（開頭：{}）", head(stdout.trim())))
+    }))
 }
 
 /// 控制程式讀「現在登入的是哪個帳號」（`gate.rs`）：跟工人起 AI 前讀的同一支指令、同一份環境

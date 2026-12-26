@@ -121,6 +121,9 @@ pub struct Order {
     /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WORKER_ACCOUNT_LIMIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_limit_ms: Option<u64>,
+    /// 做事期間多久讀一次帳號（毫秒）；沒寫用工人的預設（`account_switch.rs` 的 `EVERY`）。只有測試會寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_every_ms: Option<u64>,
     /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。
     #[serde(default, skip_serializing_if = "CollectKind::is_off")]
     pub collect: CollectKind,
@@ -815,6 +818,7 @@ pub struct Beat {
     /// AI 最後一次有輸出（不含「維持連線」）是幾點；還沒有過是空的。
     pub last_output_at: Option<Millis>,
     /// 這次執行起 AI 前讀到的訂閱帳號（`Launcher::account_from`）；讀不到是空的。控制程式只記第一次讀到的。
+    /// 做到一半換的不在這裡，看 `account_switch.rs`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     /// AI 最近一次報的額度（`Quota`）；還沒報過是空的。控制程式拿它更新帳號用量（有變才寫）。

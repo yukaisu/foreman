@@ -105,6 +105,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         wait_after_result_ms: None,
         outage_wait_ms: None,
         account_limit_ms: None,
+        account_every_ms: None,
         collect: CollectKind::Off,
         check_files: false,
         retried: false,
