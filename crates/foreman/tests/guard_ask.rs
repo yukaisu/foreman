@@ -3,6 +3,8 @@
 //! 先編：cargo build --locked -p foreman --example guard_ask
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod scratch;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -21,9 +23,7 @@ fn bin() -> PathBuf {
 }
 
 fn ask(name: &str, lines: &str) -> Output {
-    let home =
-        std::env::temp_dir().join(format!("foreman-guard-ask-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
+    let home = scratch::make("foreman-worker", &format!("guard-ask-{name}"));
     let mut child = Command::new(bin())
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -40,7 +40,6 @@ fn ask(name: &str, lines: &str) -> Output {
         .write_all(lines.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
-    std::fs::remove_dir_all(&home).unwrap();
     out
 }
 
