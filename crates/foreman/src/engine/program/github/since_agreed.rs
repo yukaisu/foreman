@@ -4,27 +4,28 @@
 //! 不採信 AI 說改了哪裡：程式自己把 `H` 跟主分支重算一次怎麼合，衝突以外的每一個字都要跟算出來的一樣。
 //! 任何一步不成立、讀不到、認不出來都回 `None`＝照舊停下等人按。順序：
 //! 1. 專案登記過哪些檔算畫面（沒登記就不知道衝突的是不是畫面）；別人推的提交都在 `H` 的歷史裡（同意時就看得到）。
-//! 2. 重抓一次主分支：它的記號放在專案的測試碰得到的地方，被挪到夾帶內容的提交上，那些內容會被當成主分支的。
+//! 2. 開一個全新的暫存 repo，把 PR 那一版從控制程式那份抓進來、主分支從專案登記的網址抓進來（`gather`）。
 //! 3. `H` 是 `at` 的祖先；`M`（`at` 含到主分支的哪個提交）剛好一個。
 //! 4. `merge_tree(H, M)` 只有文字衝突、至少一個（`H` 早就有 `M` 時不會有衝突，也在這裡停）；衝突的檔沒有一個是畫面檔。
 //! 5. 算出來的內容跟 `at` 比，變動的每一筆都是衝突的那幾個檔、只改內容、權限沒變。不開改名偵測。
 //! 6. 每個衝突的檔逐行比（`only_in_hunks`）。
 //!
-//! 第 3 步起都在一個全新的暫存 repo 裡算，只借控制程式那份的提交內容：專案的測試也改得到控制程式那份的 `.git`，
-//! 設一個自訂的合併工具、或改掉「上一個是誰」的記號，算出來的樣子就會剛好跟夾帶的內容一樣。
+//! 在暫存 repo 裡算，是因為專案的測試改得到控制程式那份的整個 `.git`：挪主分支的記號、換掉 `origin` 的網址、設自訂的合併工具、
+//! 改「上一個是誰」的記號、把一個提交內容的檔換成別的（檔名不動，git 讀的時候不核對），都能讓算出來的樣子剛好跟夾帶的內容一樣。
+//! 所以主分支不經過控制程式那份，提交內容用抓的、不用借的：git 收下時會重算每一份的編號，被換過的抓不進來。
 //! 一次拿 `H` 跟最新的 `M` 比，不逐個提交往回走：連續衝突兩次、審完又在衝突處內修過、推之前壓成一個提交，都是同一種比法。
 //!
 //! 保護不到：衝突那幾處裡面寫得對不對。那靠自動檢查與審程式的 AI；這裡只限制新寫的字數。
 //! 拿掉任何一步 `tests/github_since_agreed.rs` 會紅。
 
 use super::super::workspace::collect::on_screen;
-use super::super::workspace::open::fetch_main;
+use super::super::workspace::open::NoMain;
 use super::{Step, is_ancestor};
 use crate::scratch::Scratch;
 use crate::store::{OtherCommit, Project, Resolved};
 use crate::workspace::git::Git;
+use crate::workspace::main_ref;
 use crate::workspace::merge_tree::merge_tree;
-use crate::workspace::{main_ref, read_ref};
 use foreman_core::decide::ResolvedIn;
 use std::collections::HashMap;
 use std::path::Path;
@@ -40,25 +41,53 @@ pub(super) fn only_conflicts(
     let Some(ui) = &project.ui_paths else {
         return Ok(None);
     };
-    fetch_main(control, &project.branch)?;
+    let Ok(clean) = Scratch::new("since-agreed") else {
+        return Ok(None);
+    };
+    if !gather(clean.path(), control, project, at)? {
+        return Ok(None);
+    }
     // git 出錯也當成認不出來：停下等人按，跟沒有這一支時一樣。
-    Ok(compare(control, &project.branch, ui, agreed, at, others).unwrap_or(None))
+    let main = main_ref(&project.branch);
+    Ok(compare(clean.path(), &main, ui, agreed, at, others).unwrap_or(None))
+}
+
+/// 在空的 `repo` 開一個 repo，抓進 PR 那一版（連同它的歷史）與主分支現在那一版。PR 那一版抓不進來回 `false`；
+/// `Err` 只有抓不到主分支。先抓 PR 那一版：主分支多半已經在裡面，連外只補差的那幾個提交。
+fn gather(repo: &Path, control: &Path, project: &Project, at: &str) -> Result<bool, NoMain> {
+    let got = Git::local(repo)
+        .args(["init", "-q", "--bare", "--template=", "."])
+        .run()
+        .and_then(|_| {
+            let from = std::path::absolute(control).map_err(|e| e.to_string())?;
+            Git::local(repo)
+                .args(["fetch", "-q", "--no-tags"])
+                .arg(from)
+                .arg(format!("{at}:refs/foreman/at"))
+                .run()
+        });
+    if got.is_err() {
+        return Ok(false);
+    }
+    // 照登記的網址，不照控制程式那份的 `origin`。沒遠端的是你本機的 repo（同 `tidy.rs` 的 `point_origin`）。
+    let url = project.remote.as_deref().unwrap_or(&project.path);
+    let branch = &project.branch;
+    Git::remote(repo)
+        .args(["fetch", "-q", "--no-tags", url])
+        .arg(format!("+refs/heads/{branch}:{}", main_ref(branch)))
+        .run()
+        .map_err(NoMain::Fetch)?;
+    Ok(true)
 }
 
 fn compare(
-    control: &Path,
+    repo: &Path,
     main: &str,
     ui: &[String],
     agreed: &str,
     at: &str,
     others: &[OtherCommit],
 ) -> Result<Option<Resolved>, String> {
-    let Some(main) = read_ref(control, &main_ref(main))? else {
-        return Ok(None);
-    };
-    let clean = Scratch::new("since-agreed")?;
-    let repo = clean.path();
-    borrow(control, repo)?;
     if !is_ancestor(repo, agreed, at)? {
         return Ok(None);
     }
@@ -67,7 +96,7 @@ fn compare(
             return Ok(None);
         }
     }
-    let Some(from_main) = fork(repo, at, &main)? else {
+    let Some(from_main) = fork(repo, at, main)? else {
         return Ok(None);
     };
     let merged = merge_tree(repo, agreed, &from_main)?;
@@ -110,21 +139,6 @@ fn compare(
         main: from_main,
         places,
     }))
-}
-
-/// 在空的 `repo` 開一個只借 `control` 提交內容的 repo：設定、屬性、「上一個是誰」的記號都不帶過來。
-fn borrow(control: &Path, repo: &Path) -> Result<(), String> {
-    Git::local(repo)
-        .args(["init", "-q", "--bare", "--template=", "."])
-        .run()?;
-    let from = std::path::absolute(crate::workspace::git_dir(control).join("objects"))
-        .map_err(|e| format!("算不出提交內容放哪：{e}"))?;
-    let mut line = from.into_os_string().into_encoded_bytes();
-    line.push(b'\n');
-    let to = repo.join("objects/info");
-    std::fs::create_dir_all(&to)
-        .and_then(|()| std::fs::write(to.join("alternates"), line))
-        .map_err(|e| format!("寫不了 {}：{e}", to.display()))
 }
 
 /// 兩邊從哪裡分岔；不是剛好一個回 `None`。

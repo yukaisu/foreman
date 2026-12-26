@@ -2,7 +2,7 @@
 //! 認得的：只改衝突處、連續衝突兩次、審完又在衝突處內修過、兩邊在同一處各加一個函式。
 //! 認不得的一種一列：衝突以外多一行、少了主分支的一行、多一個檔、改權限、換行寫法、塞進長的新內容、原有的行多抄一份、
 //! 記號還留著、沒有衝突、別種衝突、衝突的是畫面檔、專案沒登記畫面檔、別人推的提交、同意的那一版不在歷史裡；
-//! 專案的測試挪過主分支的記號、設過自訂的合併工具，照樣認不得。
+//! 專案的測試挪過主分支的記號、換過 `origin` 的網址、換過提交內容的檔、設過自訂的合併工具，照樣認不得。
 //!
 //! 直接叫等檢查那格，假遠端、假 GitHub；PR 那一版由測試在控制程式那份直接做出來（兩個上一個的提交）。
 //! 保護不到：AI 解完由取回存成提交、過關、合進去（`github_flow.rs`）；認得之後過不過關（`store_agreed.rs`）。
@@ -334,4 +334,43 @@ fn tampering_with_our_copy_does_not_make_smuggled_lines_look_merged() {
     let text = c.git(&["show", &format!("{}:{LIB}", seen.tree)]);
     assert!(text.contains("evil();"), "合併工具真的會被叫到：{text}");
     assert_eq!(c.judge(), None, "設過自訂的合併工具");
+
+    // 主分支那個檔的內容換成也含那一行的，編號不動：git 從這份讀的時候看不出來。
+    let c = Case::new("forged");
+    c.solve(&evil("fn a() { 1; 9; }"));
+    c.git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{BRANCH}")]);
+    let real = c.git(&["rev-parse", &format!("{}:{LIB}", c.main)]);
+    let ready = c.s.dir.join("forged");
+    std::fs::write(&ready, evil("fn a() { 9; }")).unwrap();
+    let bad = c.git(&["hash-object", "-w", ready.to_str().unwrap()]);
+    let objects = c.s.control(1).join(".git/objects");
+    let at = |id: &str| objects.join(&id[..2]).join(&id[2..]);
+    std::fs::rename(at(&bad), at(&real)).unwrap();
+    let text = c.git(&["show", &format!("{}:{LIB}", c.main)]);
+    assert!(text.contains("evil();"), "真的換掉了：{text}");
+    assert_eq!(c.wait(), None, "換過提交內容的檔");
+
+    // `origin` 換成另一份：那裡的主分支多了夾帶那一行的提交，併的也是它；推照樣推到真的那份。
+    let c = Case::new("moved-origin");
+    let other = c.s.dir.join("other.git");
+    let real = c.git(&["config", "remote.origin.url"]);
+    sh_git(&c.s.dir, &["clone", "-q", "--bare", &real, "other.git"]);
+    c.git(&["fetch", "-q", "origin"]);
+    c.git(&["checkout", "-q", "--detach", &c.main]);
+    c.write(LIB, &evil("fn a() { 9; }"));
+    c.commit();
+    let fake = c.git(&["rev-parse", "HEAD"]);
+    c.git(&[
+        "push",
+        "-q",
+        other.to_str().unwrap(),
+        "HEAD:refs/heads/main",
+    ]);
+    c.git(&["checkout", "-q", BRANCH]);
+    c.merge(&fake, |c| c.write(LIB, &evil("fn a() { 1; 9; }")));
+    let to = format!("HEAD:refs/heads/{BRANCH}");
+    c.git(&["push", "-q", &real, &to]);
+    c.git(&["push", "-q", other.to_str().unwrap(), &to]);
+    c.git(&["config", "remote.origin.url", other.to_str().unwrap()]);
+    assert_eq!(c.wait(), None, "換過 origin 的網址");
 }
