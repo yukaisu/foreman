@@ -17,6 +17,7 @@ use super::message::{
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::title;
+use crate::taipei::month_day;
 use foreman_core::said::{
     HANDOFF, LEFTOVERS, MOCKUP, PLAN, PR, REVIEW, SHOTS, TAKE, label, reviews,
 };
@@ -137,7 +138,7 @@ fn push_lines(text: &mut String, title: &str, how: &str, words: &[ChatLine]) {
     }
     text.push_str(&format!("\n\n{title}\n{how}\n"));
     for w in words {
-        text.push_str(&format!("- {}\n", w.text));
+        text.push_str(&format!("- （{} 說的）{}\n", month_day(w.at), w.text));
     }
 }
 
@@ -478,7 +479,7 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
     )
 }
 
-/// 程式從剩下的事開的，第一個 AI 格多這一段。原因要寫兩處：〔開始〕那張卡只印短句（`want`），實作與審程式的 AI 拿全文。
+/// 程式從剩下的事開的，第一個 AI 格多這一段。原因要寫兩處：〔開始〕那張卡先印短句（`want`）再印全文，實作與審程式的 AI 拿全文。
 const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做
 這件是從別件工作剩下來、程式自動開的，還沒有人看過。先看過要改的地方再判斷，結論放進 start_check：go 填 true 或 false，why 寫原因，兩個都要填。
 有下面任何一種就填 false：其實不用改程式、要使用者決定、做錯了退不掉、比小修大（改超過 150 行，或要改 .github/、專案登記的檢查腳本）。拿不準也填 false。
