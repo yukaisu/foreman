@@ -535,7 +535,26 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let p = site("typo");
     let t = demo();
     let t = t.to_str().unwrap();
-    let cases: [(&[&str], &str); 35] = [
+    let grasp = |more: &[&'static str]| -> Vec<&str> {
+        [&["job", "new", t, "--project", "p", "--title", "t"], more].concat()
+    };
+    let (wrong_depth, wrong_know) = (
+        grasp(&["--depth", "all", "--now"]),
+        grasp(&["--know", "deep", "--now"]),
+    );
+    let (depth_later, know_later) = (grasp(&["--depth", "deep"]), grasp(&["--know", "none"]));
+    let needs_now = "--know、--depth 要跟 --now 一起給：";
+    let cases: [(&[&str], &str); 39] = [
+        (
+            &wrong_depth,
+            "--depth 要寫 skip（不用管）、gist（抓重點）、edit（要能自己改）、deep（懂透）其中一個，收到「all」",
+        ),
+        (
+            &wrong_know,
+            "--know 要寫 none（不太懂）、some（懂一些）、full（懂）其中一個，收到「deep」",
+        ),
+        (&depth_later, needs_now),
+        (&know_later, needs_now),
         (&["job", "--help"], "不認得 --help"),
         (&["job", "show", "1", "--help"], "不認得 --help"),
         (
@@ -2235,6 +2254,28 @@ fn new_that_would_skip_plan_approval_needs_a_reason() {
     assert_eq!(o.code, Some(0), "不會跳過的不用理由：{}{}", o.out, o.err);
     let o = new("low", &["--risk-why", "只加一個新指令"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+}
+
+/// 懂多少、要懂到多深：帶 `--now` 就存得住，只給一個也行，沒給是空的。
+#[test]
+fn new_now_keeps_how_deep_you_want_to_understand() {
+    let p = site("new-grasp");
+    let demo = demo();
+    let base = ["job", "new", demo.to_str().unwrap(), "--project", "demo"];
+    let more = ["--title", "匯出", "--given", "extra=false", "--now"];
+    for (flags, want) in [
+        (&["--know", "none", "--depth", "deep"][..], "none|deep"),
+        (&["--depth", "deep"][..], "-|deep"),
+        (&["--know", "full"][..], "full|-"),
+        (&[][..], "-|-"),
+    ] {
+        let o = p.run(&[&base[..], &more, flags].concat());
+        assert_eq!(o.code, Some(0), "{flags:?}：{}{}", o.out, o.err);
+        let sql = "SELECT coalesce(know, '-') || '|' || coalesce(depth, '-') FROM jobs ORDER BY id DESC LIMIT 1";
+        let db = rusqlite::Connection::open(&p.db).unwrap();
+        let got: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(got, want, "{flags:?}");
+    }
 }
 
 /// 目標、說明、理由存得住、`job show` 看得到；沒給的不印，給空白打錯、什麼都不建。

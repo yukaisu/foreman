@@ -6,7 +6,7 @@ use crate::cmd_job::text::plain;
 use crate::engine::program::workspace::ci::stored;
 use crate::engine::program::workspace::collect::{SCOPE_NOTE, UI_CHANGED};
 use crate::paused_work::Asked;
-use crate::store::facts::{MergeFacts, ReturnedBy};
+use crate::store::facts::{MergeFacts, ReturnedBy, explain_shown};
 use crate::store::risk;
 use crate::store::said::TextRow;
 use crate::store::snap::{Side, Snap};
@@ -39,6 +39,7 @@ pub fn read(
     };
     let (table, walked) = (s.panel_table(&r)?, s.walked(&r)?);
     let review = (table.as_ref().zip(walked.as_ref())).and_then(|(t, w)| w.review_shown(t, &texts));
+    let merge = s.merge_facts(&r, table.as_ref(), walked.as_ref())?;
     let pictures = |(n, images): &(i64, Vec<Image>)| {
         let images: Vec<Value> = images
             .iter()
@@ -61,7 +62,8 @@ pub fn read(
         "review": review.map(|v| json!({
             "of": if v.of_code { "code" } else { "plan" }, "text": v.text.body, "sha": v.text.sha,
         })),
-        "facts": s.merge_facts(&r, table.as_ref(), walked.as_ref())?.map(|f| facts(&f)),
+        "explain": explain_shown(&r.row, review, merge.as_ref(), &texts).map(|t| json!({"text": t})),
+        "facts": merge.as_ref().map(facts),
         "mockup": extra.mockup.as_ref().map(pictures),
         "shots": shots,
         "outputs": null,

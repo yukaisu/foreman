@@ -179,6 +179,7 @@ function jobSpec(id, from = null) {
   if (halves) tabs.push({ key: 'plan', label: '做完看到' }, { key: 'how', label: '做法' });
   else if (data?.plan) tabs.push({ key: 'plan', label: '計畫全文' });
   if (data?.review) tabs.push({ key: 'review', label: data.review.of === 'code' ? '審程式的全文' : '審計畫的全文' });
+  if (str(data?.explain?.text)) tabs.splice(1, 0, { key: 'explain', label: '講解' });
   if (data?.ci_files) tabs.push({ key: 'ci', label: '改動全文' });
   if (data?.mockup) tabs.push({ key: 'mockup', label: '示意圖' });
   if (data?.tests) tabs.push({ key: 'tests', label: '檢查結果' });
@@ -193,6 +194,7 @@ function jobSpec(id, from = null) {
         case 'plan': return renderMd(halves ? halves.what : data.plan.text);
         case 'how': return [h('p', { class: 'how-top' }, howTop(!!data.review)), renderMd(halves?.how ?? '')];
         case 'review': return renderMd(data.review.text);
+        case 'explain': return [explainOld(data) ? warn(EXPLAIN_OLD) : null, renderMd(data.explain.text)];
         case 'ci': return ciFull(data.ci_files);
         case 'mockup': return mockupBody(data.mockup);
         case 'tests': return testsBody(job, data.tests, ctx);
@@ -295,6 +297,7 @@ function sourceBlocks(job, data, ctx, how) {
     ]),
     sourceBlock('reviewer', '另一個 AI 看過的', [
       shotsBody(data?.shots),
+      kv('講解', explainRow(data)),
       // 還沒審程式時，這句是審計畫的，不放在這裡。
       kv('審查', data?.review?.of === 'code' ? S.review_note : null),
       kv('完成條件', criteriaFold(job, data?.criteria, f.review?.stale === true, stopped, ctx)),
@@ -305,6 +308,16 @@ function sourceBlocks(job, data, ctx, how) {
       kv('刪掉的測試', deleted.length ? said(deleted.map((x) => [`${x.test}：${x.why}`, false])) : S.changes ? '它沒有說刪了哪個' : null),
     ]),
   ];
+}
+
+// 標了懂透的工作才有的講解（格式說明「面板的欄位」`explain`）：null 不提，`text` 是空的寫沒有寫成。改了程式、還沒重審時講的是上一版，要寫明。
+const EXPLAIN_OLD = '講的是改之前的那一版';
+const explainOld = (data) => data?.facts?.review?.stale === true;
+function explainRow(data) {
+  if (!data?.explain) return null;
+  if (!str(data.explain.text)) return warn('這次沒有寫成，不影響合併');
+  return h('div', { class: 'r' }, explainOld(data) ? warn(EXPLAIN_OLD) : h('span', {}, '這次做的東西怎麼運作'),
+    h('button', { class: 'btn ghost sm', type: 'button', 'data-explain': 'open', on: { click: () => showTab('explain') } }, '看講解'));
 }
 
 // 第二塊的完成條件：全達到收成一行，按〔看每一條〕攤開；有一條不是、條件改過、判完程式又改過就自動攤開。還在做、一條都沒判過的不寫。

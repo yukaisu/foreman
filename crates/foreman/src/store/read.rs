@@ -50,7 +50,7 @@ pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ende
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why, \
-     issue";
+     issue, depth";
 
 const UPGRADE_COLUMNS: &str =
     "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
@@ -1863,6 +1863,7 @@ impl Reader {
             about: raw.about.clone(),
             risk_why: raw.risk_why.clone(),
             issue: raw.issue,
+            depth: raw.depth.clone(),
         };
         // 判等你不讀回表：做完、取消的不會再等你，讀回壞掉的表只會讓早就收掉的工作一起冒出讀不出來。
         // 做完的只為進度格另讀一次，讀壞了進度格空著、那件照樣讀得出來；讀了也不放進 `table`
@@ -2265,6 +2266,7 @@ struct RawRow {
     about: Option<String>,
     risk_why: Option<String>,
     issue: Option<i64>,
+    depth: Option<String>,
 }
 
 impl RawRow {
@@ -2294,6 +2296,7 @@ impl RawRow {
             about: self.about,
             risk_why: self.risk_why,
             issue: self.issue,
+            depth: self.depth,
             error,
         }
     }
@@ -2327,6 +2330,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         about: r.get(22)?,
         risk_why: r.get(23)?,
         issue: r.get(24)?,
+        depth: r.get(25)?,
     })
 }
 

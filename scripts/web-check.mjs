@@ -660,7 +660,7 @@ const onBoardJob = (j) => j.place === 'this_week' || unreadable(j);
 const waitsYou = (j) => unreadable(j) || (YOU_STATES.includes(j.state) && typeof j.you?.kind === 'string');
 const catOf = (j) => (unreadable(j) ? 'unreadable' : waitsYou(j) ? j.you.kind : 'general');
 // 面板的欄位名 → 分頁的鍵；沒寫的兩個同名。
-const PANEL_TABS = ['plan', 'review', 'ci_files', 'mockup', 'tests', 'outputs'];
+const PANEL_TABS = ['explain', 'plan', 'review', 'ci_files', 'mockup', 'tests', 'outputs'];
 const TAB_KEY = { ci_files: 'ci' };
 
 // 每列〔看摘要〕打開的面板該長什麼樣：只讀假資料與面板假資料原文。
@@ -673,7 +673,7 @@ function expectedPanels(fx, panels) {
     if (!onBoardJob(j) || !j.buttons?.B10) continue;
     if (j.parent && board.has(j.parent.id) && !waitsYou(j)) continue;
     const p = panels?.jobs && Object.hasOwn(panels.jobs, String(j.id)) ? panels.jobs[String(j.id)] : null;
-    const tabs = p ? ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] !== undefined).flatMap((k) => [TAB_KEY[k] ?? k, ...(k === 'plan' && /^# 實作細節$/m.test(p.plan.text) ? ['how'] : [])]), ...(p.chat !== null && p.chat !== undefined ? ['chat'] : [])] : ['sum'];
+    const tabs = p ? ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] !== undefined && (k !== 'explain' || p.explain.text)).flatMap((k) => [TAB_KEY[k] ?? k, ...(k === 'plan' && /^# 實作細節$/m.test(p.plan.text) ? ['how'] : [])]), ...(p.chat !== null && p.chat !== undefined ? ['chat'] : [])] : ['sum'];
     rows.push({ kind: 'job', id: j.id, key: `job:${j.id}`, title: j.title, tabs, cat: catOf(j), list: j.buttons, panel: p });
   }
   for (const r of s.revisions) {
@@ -4136,11 +4136,13 @@ async function checkFixes(browser, srvUrl, doc) {
     const SHOTS = '改完的畫面（點圖看原本大小）';
     const COUNTED = ['改動', '測試', '審程式', '退回重做'];
     const SAID = ['改了什麼', '刪掉的測試'];
+    const EXPLAINED = '## 這是什麼\n改之前寫的那份講解';
     const { criteria } = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'panels', 'wrap-up.json'), 'utf8')).jobs[611];
     const CARDS = [
       { how: 'plain', f: 'wrap-up', id: 611, edit: true, want: { measured: COUNTED, reviewer: ['審查', '完成條件'], writer: SAID } },
-      { how: 'stale', f: 'wrap-up', id: 611, stale: true, want: { measured: COUNTED, reviewer: ['審查', '完成條件'], writer: SAID } },
-      { how: 'odd', f: 'normal', id: 416, want: { measured: ['沒審過', '別人推的', ...COUNTED, '照預設做'], reviewer: [SHOTS, '審查', '完成條件'], writer: SAID } },
+      { how: 'stale', f: 'wrap-up', id: 611, stale: true, explain: { text: EXPLAINED }, want: { measured: COUNTED, reviewer: ['講解', '審查', '完成條件'], writer: SAID } },
+      { how: 'unwritten', f: 'wrap-up', id: 611, explain: { text: null }, want: { measured: COUNTED, reviewer: ['講解', '審查', '完成條件'], writer: SAID } },
+      { how: 'odd', f: 'normal', id: 416, want: { measured: ['沒審過', '別人推的', ...COUNTED, '照預設做'], reviewer: [SHOTS, '講解', '審查', '完成條件'], writer: SAID } },
       { how: 'press', f: 'trouble', id: 465, criteria, may: true, want: { measured: ['沒審過', ...COUNTED], reviewer: ['完成條件'] } },
       { how: 'rerun', f: 'trouble', id: 464, want: { measured: ['沒審過', ...COUNTED] } },
       { how: 'rerun-on', f: 'trouble', id: 464, on: true, may: true, want: { measured: ['沒審過', ...COUNTED] } },
@@ -4163,6 +4165,7 @@ async function checkFixes(browser, srvUrl, doc) {
       const body = await res.json();
       const panel = body.panel ?? body;
       if (card.stale) panel.facts.review.stale = true;
+      if (card.explain) panel.explain = card.explain;
       if (card.criteria) panel.criteria = card.criteria;
       if (card.how === 'odd') panel.summary.review_note = '透明包裝還有 2 張灰邊，其他沒有要改的地方';
       if (card.how === 'ahead') {
@@ -4197,6 +4200,12 @@ async function checkFixes(browser, srvUrl, doc) {
         if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
         const cut = await page.$$eval('#panel .src .v, #panel .src h3', (els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 20)));
         if (cut.length) no(`有字被截掉：${cut.join('、')}`);
+        // 講解：有全文才有分頁與〔看講解〕；沒寫成、講的是上一版都要寫明。沒標懂透的（plain）列與分頁都沒有，列由上面逐列比。
+        const EXPLAIN = { odd: '這次做的東西怎麼運作看講解', stale: '講的是改之前的那一版看講解', unwritten: '這次沒有寫成，不影響合併' }[card.how] ?? null;
+        const explain = await page.$$eval('#panel .src .kv', (els) => els.find((e) => e.querySelector('.k')?.textContent === '講解')?.querySelector('.v')?.textContent ?? null);
+        if (explain !== EXPLAIN) no(`講解那列寫「${explain}」，該是「${EXPLAIN}」`);
+        const explainTab = (await page.$$eval('#panel [role="tab"]', (els) => els.map((e) => e.textContent.trim()))).includes('講解');
+        if (explainTab !== !!EXPLAIN?.endsWith('看講解')) no(`${explainTab ? '不該有' : '沒有'}「講解」分頁`);
         const crit = () => page.$$eval('#panel .crit .vd', (els) => els.length);
         const all = '#panel button[data-crit="toggle"]';
         if (card.how === 'plain' || card.how === 'press') {
@@ -4212,6 +4221,13 @@ async function checkFixes(browser, srvUrl, doc) {
         if (card.how === 'stale' && (!(await crit()) || !(await page.textContent('#panel .src[data-src="reviewer"]')).includes('判完之後程式又改過'))) no('判完程式又改過，沒有自己攤開或沒寫那句');
         await page.$eval('#panel', (e) => { e.style.maxHeight = 'none'; });
         await shot(page, `sources-${card.how}-${width}`);
+        if (!explainTab) continue;
+        await page.click('#panel button[data-explain="open"]');
+        const here = await page.$eval('#panel [role="tab"][aria-selected="true"]', (e) => e.textContent.trim());
+        const text = await page.textContent('#panel .pb');
+        if (here !== '講解' || !text.includes('這是什麼')) no(`按〔看講解〕到了「${here}」，或看不到全文`);
+        if (text.includes('講的是改之前的那一版') !== (card.how === 'stale')) no('講解分頁有沒有寫「講的是改之前的那一版」不對');
+        await shot(page, `sources-${card.how}-explain-${width}`);
       }
     }
     await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -5166,7 +5182,7 @@ async function checkTryout(browser, srvUrl) {
       const [phone, desktop] = got.pics;
       if (got.pics.length !== 2 || phone.label !== '手機' || desktop.label !== '桌機' || !(phone.x < desktop.x) || phone.y !== desktop.y || !phone.nat || !desktop.nat) bad.push(`寬 ${width}：兩張圖是 ${JSON.stringify(got.pics)}`);
       const where = got.rows.indexOf('改完的畫面（點圖看原本大小）');
-      if (where < 0 || got.rows[where + 1] !== '完成條件') bad.push(`寬 ${width}：摘要各格的順序是 ${got.rows.join('、')}`);
+      if (where < 0 || got.rows.slice(where + 1, where + 3).join() !== '講解,完成條件') bad.push(`寬 ${width}：摘要各格的順序是 ${got.rows.join('、')}`);
       const m = await measure(page);
       if (m.hscroll || m.findings.length) bad.push(`寬 ${width}：橫向捲動 ${m.hscroll}、${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
       await shot(page, `merge-shots-${width}`);

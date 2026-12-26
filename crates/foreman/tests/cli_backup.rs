@@ -5,11 +5,12 @@
 //! 所以真的系統服務停不停得下來不在這裡驗。區塊的跑法跟編輯器裡的 AI 下指令一樣，外面多包一層 `true && { eval … ; }`：
 //! 那種包法會讓裡面的 `set -e` 失效，所以「中間一步失敗，後面就不做」要這樣跑才驗得到。
 //! 拿掉會紅的：〈救回被刪的檔〉不收沒有 `(deleted)` 的 `-wal`（只刪主檔那一種）、不先暫停就抄、改回平常的停法；〈放回對話編號〉不放 `.owner`（整顆硬碟那支）；
-//! 〈退回舊版〉先用新程式看資料檔（結構升過那種）；「整顆硬碟壞掉」那列的順序（照 README 那列讀出來跑）、〈放回設定檔〉不蓋已經在的檔、
+//! 〈退回舊版〉先用新程式看資料檔（結構升過那種）；「整顆硬碟壞掉」那列的順序（照 README 那列讀出來跑）、那列少了〈放回還沒推的改動〉、
+//! 重做前搬開資料夾那塊少搬一個、README 引用 `put-back` 印的字而指令改了字、〈放回設定檔〉不蓋已經在的檔、
 //! 〈裝回服務〉看有沒有開著與重起過幾次。
 //! 每天自動那份：`foreman run --backups` 真的跑，看資料夾與首頁資料（什麼時候做、再試在 `tests/backup_daily.rs`）。
 //! 保護不到：〈換新硬碟之後先裝好〉（真的登入、真的裝工具）、〈開控制程式之前〉照 GitHub 對那幾步（要真的 GitHub）、
-//! 真的系統服務照抄回去的服務檔起不起得來、正式那套的還原演練。
+//! 真的系統服務照抄回去的服務檔起不起得來、正式那套的還原演練；放回程式碼時的遠端是本機的光禿 repo，不是真的 GitHub。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod web_common;
@@ -17,6 +18,8 @@ mod worker_common;
 
 use foreman::cmd_run::{runs_dir, work_dir};
 use foreman::exit;
+use foreman::worker::name::Names;
+use foreman::worker::service::{Services, Systemd};
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use rusqlite::{Connection, OpenFlags};
 use std::os::unix::fs::PermissionsExt;
@@ -228,11 +231,128 @@ impl Site {
             assert_eq!(text.matches("\nBACKUP=\n").count(), 1, "{text}");
             text = text.replace("\nBACKUP=\n", &format!("\nBACKUP={}\n", dir.display()));
         }
+        self.paste(&text, fakes)
+    }
+
+    /// 照編輯器裡的 AI 下指令的包法跑一段字。
+    fn paste(&self, text: &str, fakes: &Path) -> Out {
         let mut c = self.env(Command::new("bash"));
         let fakes = format!("{}:{}", fakes.display(), self.dir.join("fake").display());
-        c.args(["-c", "true && { eval \"$1\"; }", "_", &text])
+        c.args(["-c", "true && { eval \"$1\"; }", "_", text])
             .env("PATH", format!("{fakes}:/usr/bin:/bin"));
         read(c)
+    }
+
+    /// 清單裡這個標題那件：（編號, 第幾版）。編號不寫死：查專案會自己多開一件。
+    fn find(&self, title: &str) -> (i64, String) {
+        let list = self.foreman(&["job", "list"]).ok().all;
+        let line = list.lines().find(|l| l.contains(title));
+        let line = line.unwrap_or_else(|| panic!("清單沒有「{title}」：{list}"));
+        let id = line
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|n| !n.is_empty());
+        let seen = line.rsplit("第 ").next().unwrap().split(' ').next();
+        (id.unwrap().parse().unwrap(), seen.unwrap().to_string())
+    }
+
+    fn line(&self, title: &str) -> String {
+        let list = self.foreman(&["job", "list"]).all;
+        let line = list.lines().find(|l| l.contains(title));
+        line.unwrap_or_default().to_string()
+    }
+
+    fn approve(&self, title: &str) {
+        let (id, seen) = self.find(title);
+        self.foreman(&["job", "approve", &id.to_string(), "--seen", &seen])
+            .ok();
+    }
+
+    /// 控制程式替這件管的那份程式碼。
+    fn control(&self, id: i64) -> PathBuf {
+        let mut dir = self.db.clone().into_os_string();
+        dir.push(format!("-repos/j{id}"));
+        PathBuf::from(dir)
+    }
+
+    /// 登記專案 `demo`，等它查過；要控制程式開著。遠端是本機的光禿 repo。
+    fn register_demo(&self) {
+        let (origin, repo) = (self.dir.join("origin.git"), self.dir.join("repo"));
+        git(&self.dir, &["init", "-q", "--bare", "origin.git"]);
+        git(
+            &self.dir,
+            &["clone", "-q", origin.to_str().unwrap(), "repo"],
+        );
+        git(&repo, &["checkout", "-q", "-B", "main"]);
+        // 控制程式照專案 repo 的名字存提交，沒有就停在查專案：不設的話，只有個人設定寫過名字的電腦會過。
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "user.email", "t@t"]);
+        exec_file::write(
+            &repo.join("check.sh"),
+            "#!/bin/sh\necho '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n",
+        );
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "one"]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+        let path = repo.to_str().unwrap();
+        let set = ["project", "set", "demo", "--path", path, "--branch", "main"];
+        self.foreman(&[&set[..], &["--checks", "check.sh", "--no-ui"]].concat())
+            .ok();
+        let shown = || self.foreman(&["project", "list", "demo"]).all;
+        wait_until_or(
+            LIMIT,
+            "專案查過",
+            || shown().contains("可以開工作（"),
+            shown,
+        );
+    }
+
+    /// 開兩件改程式的工作：`停著的`取回一次後停在關卡，核准後 AI 再加一行；`在做的`的 AI 寫了一行就一直做，
+    /// 重派那次才加第二行、交出來。
+    fn open_two_code_jobs(&self) {
+        let head = "[[step]]\nid = \"ws\"\nkind = \"program\"\naction = \"open-workspace\"\n\n\
+                    [[step]]\nid = \"br\"\nkind = \"program\"\naction = \"open-branch\"\n\n";
+        let ai = |id: &str| {
+            format!(
+                "[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"p/{id}.md\"\nkeeps_changes = true\n\n\
+                 [[step]]\nid = \"{id}-in\"\nkind = \"program\"\naction = \"collect-changes\"\n\n"
+            )
+        };
+        let gate =
+            "[[step]]\nid = \"ok\"\nkind = \"gate\"\ntitle = \"核准\"\nreject_to = \"held-a\"\n\n";
+        let turns = self.dir.join("state/turns");
+        std::fs::write(
+            &turns,
+            "fake: sh echo 半 > half.txt\nfake: work 600000\n---\nfake: sh echo 完 >> half.txt\n",
+        )
+        .unwrap();
+        let tables = self.dir.join("tables");
+        for (step, fake) in [
+            ("held-a", "sh echo 一 > held.txt".to_string()),
+            ("held-b", "sh echo 二 >> held.txt".to_string()),
+            ("busy", format!("turns {}", turns.display())),
+        ] {
+            let text = format!("做一件事。\nfake: {fake}\n");
+            std::fs::write(tables.join(format!("p/{step}.md")), text).unwrap();
+        }
+        let held = format!("{}{gate}{}", ai("held-a"), ai("held-b"));
+        for (name, title, steps) in [("held", "停著的", held), ("busy", "在做的", ai("busy"))]
+        {
+            let table = tables.join(format!("{name}.toml"));
+            let text =
+                format!("format = 4\nname = \"{name}\"\ntitle = \"{title}\"\n\n{head}{steps}");
+            std::fs::write(&table, text).unwrap();
+            let new = ["job", "new", table.to_str().unwrap(), "--project", "demo"];
+            self.foreman(&[&new[..], &["--title", title, "--now"]].concat())
+                .ok();
+        }
+    }
+
+    /// 停掉這份資料檔的工人。工人是另外的系統服務，控制程式停了還活著；用真的 `systemctl`，不是假的那支。
+    fn stop_workers(&self) {
+        let prefix = Names::new(&runs_dir(&self.db)).unwrap().all_prefix();
+        let mut c = Command::new("systemctl");
+        c.args(["--user", "stop", &format!("{prefix}*")]);
+        read(c).ok();
     }
 
     /// 開著的那支現在的首頁資料：（結束碼那樣的狀態, 內容）。
@@ -289,6 +409,28 @@ impl Site {
             .collect();
         assert_eq!(found.len(), 1, "{prefix}：{found:?}");
         found[0].clone()
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let mut c = Command::new("git");
+    c.args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir);
+    read(c).ok().all.trim().to_string()
+}
+
+/// 測試中途失敗也收掉工人：在做的那件會做 10 分鐘。
+impl Drop for Site {
+    fn drop(&mut self) {
+        let sys = Systemd::default();
+        if let Ok(names) = Names::new(&runs_dir(&self.db))
+            && let Ok(units) = sys.alive(&names.all_prefix())
+        {
+            for unit in units {
+                let _ = sys.kill(&unit);
+            }
+        }
     }
 }
 
@@ -351,6 +493,35 @@ fn find_block(heading: &str) -> Option<String> {
 
 fn block(heading: &str) -> String {
     find_block(heading).unwrap_or_else(|| panic!("〈{heading}〉沒有區塊"))
+}
+
+const PUT_BACK: &str = "放回還沒推的改動";
+
+/// README〈放回還沒推的改動〉那一節。
+fn put_back_part() -> String {
+    web_common::section(&readme(), &format!("### {PUT_BACK}"))
+}
+
+/// 那一節裡含 `has` 的那一塊指令。
+fn put_back_paste(has: &str) -> String {
+    let part = put_back_part();
+    let mut found = part.split("```\n").skip(1).step_by(2);
+    let text = found.find(|b| b.contains(has));
+    text.unwrap_or_else(|| panic!("沒有含「{has}」的區塊"))
+        .to_string()
+}
+
+/// 每一段數字換成 `N`。
+fn no_numbers(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('N') {
+            out.push('N');
+        }
+    }
+    out
 }
 
 /// README 最上面那張表「整顆硬碟壞掉」那列要做的段名，照順序。
@@ -509,6 +680,49 @@ fn put_back_exit_codes_say_what_to_do() {
     std::fs::write(&note, text.replace("\"repos\": []", "\"repos\": [\"j1\"]")).unwrap();
     let why = "第 1 件放不回來，要收掉：這份備份沒留到它";
     check(&["--from", from], None, exit::NOT_DONE, why);
+
+    // 收掉的那行，照 README 寫的換上編號與版本就收得掉。
+    let line = put_back_paste("foreman job drop");
+    let (id, seen) = s.find("一");
+    let mine = line.replace(" 16 ", &format!(" {id} "));
+    let mine = mine.replace(" 34 ", &format!(" {seen} "));
+    assert!(!mine.contains("16") && !mine.contains("34"), "{mine}");
+    let bin = s.bin();
+    let out = s.paste(&mine, bin.parent().unwrap()).ok();
+    assert!(out.all.contains("放棄了工作 1"), "{}", out.all);
+}
+
+/// README〈放回還沒推的改動〉引用指令印的字：指令那頭改了字，這裡就紅。比的是原始碼（去掉註解行）：
+/// 每種情況真的印哪句在 `tests/backup_put_back.rs`，最後那行合計在 `a_lost_disk_comes_back_by_following_the_table`。
+#[test]
+fn the_readme_quotes_what_put_back_prints() {
+    let part = put_back_part();
+    let mut code = String::new();
+    for file in ["backup_put_back.rs", "cmd_backup.rs"] {
+        let at = web_common::repo().join("crates/foreman/src").join(file);
+        let text = std::fs::read_to_string(at).unwrap();
+        let lines = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+        code.extend(lines.flat_map(|l| [l, "\n"]));
+    }
+    for words in [
+        "放回去了",
+        "不用放",
+        "的資料夾還在，沒動",
+        "備份時就已經結束了，不用收",
+        "還要它的話，開控制程式之前先",
+        "這次沒放成，修好再跑一次",
+        "連不上",
+        "或沒登入",
+        "放不回來，要收掉",
+        "收掉之前，先",
+        "備份時列不出有哪些工作的程式碼",
+        "進度跟這份備份不一樣",
+        "不認得的參數：",
+        "沒做完：",
+    ] {
+        assert!(part.contains(words), "README 那一節沒有「{words}」");
+        assert!(code.contains(words), "指令不印「{words}」了，README 還寫著");
+    }
 }
 
 /// 有還沒推的改動沒留到：一件一行寫在前面，備份照樣算做好（換新版只看結束碼）。
@@ -936,7 +1150,8 @@ fn a_missing_folder_is_made_again() {
 }
 
 /// 整顆硬碟壞掉：只剩備份。照 README 那列的順序做完，設定檔跟壞掉之前一樣，同一件工作派得出下一格 AI，
-/// 也不會把它的對話編號當成別件的搬開。
+/// 也不會把它的對話編號當成別件的搬開。另外兩件改程式的（一件停在關卡、一件 AI 正在做）從備份那時的樣子接著做完，
+/// 還沒推的提交與還沒存成提交的檔都在；中途從〈換回備份〉重做一次也一樣。
 #[test]
 fn a_lost_disk_comes_back_by_following_the_table() {
     let s = Site::new("lost");
@@ -962,8 +1177,21 @@ fn a_lost_disk_comes_back_by_following_the_table() {
     let waiting = || s.foreman(&["job", "list"]).all;
     wait_until_or(LIMIT, "停在核准", || waiting().contains("核准"), waiting);
     remember(&runs_dir(&s.db), 1, "寫", "session-1").unwrap();
+    s.register_demo();
+    s.open_two_code_jobs();
+    let (held, busy) = (s.find("停著的").0, s.find("在做的").0);
+    let ai = |id: i64| work_dir(&s.db).join(format!("j{id}"));
+    let half = ai(busy).join("half.txt");
+    let wrote = || std::fs::read_to_string(&half).is_ok_and(|t| t == "半\n");
+    let at_gate = || s.line("停著的").contains("核准");
+    wait_until_or(LIMIT, "停著的停在核准", at_gate, || {
+        log() + &waiting()
+    });
+    wait_until_or(LIMIT, "在做的寫了一半", wrote, || log() + &waiting());
+    let unpushed = git(&s.control(held), &["rev-parse", "HEAD"]);
     let backup = s.backup();
     run.stop();
+    s.stop_workers();
     let before = files(&config);
     assert_eq!(before.len(), 5, "{before:?}");
 
@@ -986,11 +1214,36 @@ fn a_lost_disk_comes_back_by_following_the_table() {
         "放回對話編號",
         "放回設定檔",
         by_hand[1],
+        PUT_BACK,
         "裝回服務",
     ];
     assert_eq!(steps, want);
     steps.pop();
+    let total = "放回還沒推的改動：放回 2 件、不用放 0 件、放不回來 0 件、這次沒放成 0 件";
+    let put_back = || {
+        let out = s.block(PUT_BACK, Some(&backup)).ok();
+        assert_eq!(out.last(), total, "{}", out.all);
+        assert_eq!(out.all.matches("件放回去了").count(), 2, "{}", out.all);
+        let one = std::fs::read_to_string(ai(held).join("held.txt")).unwrap();
+        assert_eq!((one.as_str(), wrote()), ("一\n", true));
+        assert_eq!(git(&s.control(held), &["rev-parse", "HEAD"]), unpushed);
+    };
     for step in &steps {
+        if step == "放回對話編號" {
+            // 太早貼：說修好再跑，什麼都沒放；之後照順序貼仍然放得回來。
+            let out = s.block(PUT_BACK, Some(&backup));
+            assert_eq!(out.code, Some(i32::from(exit::NOT_DONE)), "{}", out.all);
+            let again = out.all.matches("件這次沒放成，修好再跑一次：").count();
+            assert_eq!(again, 2, "{}", out.all);
+            for id in [held, busy] {
+                assert!(!s.control(id).exists() && !ai(id).exists(), "第 {id} 件");
+            }
+        }
+        if step == PUT_BACK {
+            s.block(step, None).stopped("還沒填");
+            put_back();
+            continue;
+        }
         match find_block(step) {
             Some(text) => {
                 let backup = text.contains("\nBACKUP=\n").then_some(backup.as_path());
@@ -1001,6 +1254,48 @@ fn a_lost_disk_comes_back_by_following_the_table() {
     }
     assert!(work_dir(&s.db).join("j1.owner").exists());
     assert_eq!(files(&config), before, "設定檔跟壞掉之前不一樣");
+    let part = put_back_part();
+    let said = part
+        .split('`')
+        .find(|t| t.starts_with("放回還沒推的改動："));
+    let said = said.expect("README 沒寫最後一行長怎樣");
+    assert_eq!(no_numbers(said), no_numbers(total));
+
+    // 從〈換回備份〉重做：控制程式開著時不搬；關著時搬開，之後多記的對話編號不會留下來。
+    let aside = put_back_paste(".before-$(date");
+    let aside = |fakes: &Path| s.paste(&aside, fakes);
+    let fake = s.dir.join("fake");
+    remember(&runs_dir(&s.db), held, "多的", "session-2").unwrap();
+    let on = Running(Command::new("sleep").arg("600").spawn().unwrap());
+    std::fs::write(s.dir.join("state/pid"), on.0.id().to_string()).unwrap();
+    let out = aside(&fake).stopped("停下：控制程式還開著").all;
+    assert!(s.control(held).exists(), "{out}");
+    on.kill();
+    // 第一個就搬不動：停在那裡，後面的不搬。
+    let stuck = s.dir.join("stuck");
+    std::fs::create_dir(&stuck).unwrap();
+    let mv = "#!/bin/sh\ncase \"$*\" in *-repos*) echo 搬不動 >&2; exit 1 ;; esac\nexec /bin/mv \"$@\"\n";
+    exec_file::write(&stuck.join("mv"), mv);
+    aside(&stuck).stopped("搬不動");
+    assert!(
+        ai(held).exists() && runs_dir(&s.db).exists(),
+        "停下了還往下搬"
+    );
+    let out = aside(&fake).ok();
+    assert_eq!(out.last(), "搬開了");
+    let out = out.all;
+    let left = [s.control(held), ai(held), runs_dir(&s.db)];
+    assert!(left.iter().all(|d| !d.exists()), "{out}");
+    // 〈換回備份〉搬開舊資料檔的資料夾用秒取名，同一秒貼兩次會撞名。
+    std::thread::sleep(Duration::from_millis(1100));
+    s.block("換回備份", Some(&backup)).ok();
+    s.block("放回對話編號", Some(&backup)).ok();
+    put_back();
+    let talks = read_talks(&runs_dir(&s.db), held).unwrap();
+    assert!(
+        !talks.contains_key("多的"),
+        "重做後還留著之後的對話：{talks:?}"
+    );
 
     // 已經在的不蓋，說是哪個；再貼一次結果一樣。
     std::fs::write(&guard, "format = 1\n# 新硬碟上先寫的\n").unwrap();
@@ -1040,11 +1335,22 @@ fn a_lost_disk_comes_back_by_following_the_table() {
     install().ok();
     assert!(!s.calls().contains("foreman-batch"), "{}", s.calls());
 
-    let list = waiting();
-    let seen = list.split("第 ").nth(1).unwrap().split(' ').next().unwrap();
-    s.foreman(&["job", "approve", "1", "--seen", seen]).ok();
+    s.approve("有對話的");
+    s.approve("停著的");
     wait_until_or(LIMIT, "第二格 AI 做完", || did("b").exists(), log);
+    for title in ["有對話的", "停著的", "在做的"] {
+        let done = || s.line(title).contains("走完了");
+        wait_until_or(LIMIT, title, done, || log() + &waiting());
+    }
     run.stop();
+    // 備份時還沒推的提交在分支上；`half.txt` 兩行都在，所以第一行是放回來的（重派那次只加第二行）。
+    let show = |id: i64, file: &str| git(&s.control(id), &["show", &format!("HEAD:{file}")]);
+    git(
+        &s.control(held),
+        &["merge-base", "--is-ancestor", &unpushed, "HEAD"],
+    );
+    assert_eq!(show(held, "held.txt"), "一\n二");
+    assert_eq!(show(busy, "half.txt"), "半\n完");
     let talks = read_talks(&runs_dir(&s.db), 1).unwrap();
     assert_eq!(
         talks.get("寫").map(String::as_str),

@@ -72,7 +72,7 @@ use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
@@ -1492,6 +1492,7 @@ fn write_failed_judged(
 /// - 事件被拒（編號換了、取消了）就什麼都不寫：`apply_in` 收下之後才叫這裡，同一筆交易。
 /// - 那次執行算「過」或「不過」才寫（審查說不過時，全文也要留著給寫的那格看）；算「沒做完」不寫。
 ///   看收尾寫的結果、不看 AI 交的：交回的東西跟表對不上時，`decide` 會把「過」改判成沒做完。
+/// - 講解（`EXPLAIN`）只有「過」才寫：AI 說過、逐條判定沒全達到的那次在這裡已經算不過。
 /// - 示意圖與改完的畫面只有「過」才寫，不過的那次不佔版號；是哪一種照步驟表那一格的 `gives`，不看 AI 說的。
 fn write_said(
     tx: &Transaction,
@@ -1570,7 +1571,14 @@ fn write_said(
     // 後面有查詞的格子要查這一格：先記「還沒查」，查過才給網頁。
     let words = checks_words_of(&table, id).next().map(|_| "waiting");
     for (kind, body) in &gave.texts {
-        known(TEXT_KINDS, kind)?;
+        if kind == EXPLAIN {
+            // 審不過的不留：退回重改後會再審、再寫一份。
+            if result != "passed" {
+                continue;
+            }
+        } else {
+            known(TEXT_KINDS, kind)?;
+        }
         tx.execute(
             "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at, words) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

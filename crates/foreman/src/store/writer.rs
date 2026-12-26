@@ -2028,8 +2028,8 @@ fn write_job(
     tx.execute(
         "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
          waiting_since, place, place_since, started, created_at, updated_at, stream, \
-         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue) \
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         params![
             f.project,
             title,
@@ -2049,7 +2049,9 @@ fn write_job(
             f.brief.purpose.as_ref().map(Words::as_str),
             f.brief.about.as_ref().map(Words::as_str),
             f.brief.risk_why.as_ref().map(Words::as_str),
-            f.brief.issue
+            f.brief.issue,
+            f.brief.know,
+            f.brief.depth
         ],
     )?;
     let id = tx.last_insert_rowid();

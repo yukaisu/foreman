@@ -80,7 +80,7 @@ pub struct NewJob {
     pub brief: Brief,
 }
 
-/// 開工作時寫給 AI 看的三句，與對應的 GitHub 工作單，都選填。
+/// 開工作時寫給 AI 看的三句、對應的 GitHub 工作單、使用者懂多少與要懂到多深，都選填。
 /// JSON 長相是指令通道格式的一部分（`inbox/wire.rs`），改了那邊的格式號要加一。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +94,12 @@ pub struct Brief {
     /// 對應的 GitHub 工作單，同一個專案的號碼；合併後由程式寫進 PR 的那行關掉（`engine/program/github/body.rs`）。
     #[serde(default)]
     pub issue: Option<i64>,
+    /// 使用者現在懂多少、要懂到多深（`foreman_core::said` 的 `KNOW`、`DEPTH`），可以只給一個。清單外的字資料檔的 `CHECK` 不收。
+    /// 只有指令帶 `--now` 開的會給；在首頁決定要不要做的由 `Grasp` 寫。
+    #[serde(default)]
+    pub know: Option<String>,
+    #[serde(default)]
+    pub depth: Option<String>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -233,7 +239,7 @@ pub struct MoveAct {
     pub mv: Move,
     pub actor: Actor,
     /// 網頁新工作那排（〔本週做〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
-    /// 只存、不影響流程；其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
+    /// 只有「懂透」會影響做法（審程式時多交一份講解，`facts::explains`），其餘只存；其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
     pub grasp: Option<Grasp>,
 }
 
@@ -1033,6 +1039,8 @@ pub struct JobRow {
     pub risk_why: Option<String>,
     /// 對應的 GitHub 工作單。
     pub issue: Option<i64>,
+    /// 要懂到多深（`foreman_core::said::DEPTH`）；沒標是 `None`。
+    pub depth: Option<String>,
 }
 
 impl JobRow {
@@ -1114,6 +1122,8 @@ pub struct Unreadable {
     pub risk_why: Option<String>,
     /// 對應的 GitHub 工作單。
     pub issue: Option<i64>,
+    /// 要懂到多深（`foreman_core::said::DEPTH`）；沒標是 `None`。
+    pub depth: Option<String>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,

@@ -53,6 +53,7 @@
 //! - 文字衝突 → 控制程式那份對齊 `at`，記 `placing`（換完才刪）、`ai-head = at`、`merging = M`、`ai-tree = 帶記號的內容`，AI 那份換成帶記號的內容，
 //!   交回「衝突」（照步驟表 `on_conflict` 退回實作；取回時帶 M 當第二個上一個提交，見 `collect.rs`）。
 //! - 別種衝突（不是文字、沒有記號）→ 停下列檔名與種類，不交給 AI（AI 什麼都不改也會被當成解好）。
+//! - 別人推的提交跟著進了控制程式那份（換成 X、或衝突交給 AI）→ 記 `REF_TAKEN`，不分表；對不上而停下時不記。
 //!
 //! 資料檔的 `carried_head` 經 `approved_heads` 進同意清單時不看 `carried_allowed`：取消勾〔檢查過了就自己合〕
 //! （〔先同意合併〕）那一筆已經照 015 清掉它（`store/grant.rs` 的 `write_grant`）。等 CI 的那段時間 `job show` 的 PR 那行還是舊的一版（這一格做完才寫資料檔）。
@@ -80,10 +81,11 @@ use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
-use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
+use crate::workspace::merge_tree::{MARKERS, Merged, merge_tree, say_other};
 use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, REF_PLACING,
-    delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, set_ref, swap_refs, tree_of,
+    REF_TAKEN, delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, set_ref,
+    swap_refs, tree_of,
 };
 use foreman_core::check_report::{self, CheckReport};
 use foreman_core::check_run::{self, Round};
@@ -272,7 +274,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         if !is_ancestor(control, &tip, &at)? {
             // 主分支往前走了：從 PR 現在那一版（你同意的）把它併進來。沒衝突就推上去、回到開頭重查；
             // 文字衝突把帶記號的內容放進 AI 那份、交回「衝突」（步驟表 on_conflict）；別種衝突停下。
-            let step = catch_up(&ctx, &at, &tip, mark)?;
+            let step = catch_up(&ctx, &at, &tip, known.last().map(|c| c.sha.as_str()), mark)?;
             // 衝突：AI 解完，別人的提交就進了控制程式那份，現在不交回清單之後就算不出來。
             if let Step::Done(o) = &step
                 && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
@@ -862,7 +864,13 @@ fn mine(control: &Path, approved: &[String], tip: &str, at: &str) -> Result<bool
 }
 
 /// 把主分支（`tip`）併進 PR 現在那一版 `at`（見檔頭「併主分支」）。回這一輪的結果：推完是 `Wait`（下一輪從頭查）。
-fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> {
+fn catch_up(
+    ctx: &Ctx,
+    at: &str,
+    tip: &str,
+    theirs: Option<&str>,
+    mark: Mark,
+) -> Result<Step, String> {
     let control = &ctx.ws.control;
     // 先認分支再動手：重跑檢查時測試切到主分支、還沒換回就被砍，照現在的分支推會把沒檢查過的內容推進 GitHub 的主分支。
     let Some(b) = work_branch(control)? else {
@@ -879,7 +887,7 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> 
         // 做過、還沒推（或推了、GitHub 還沒換過來）：沿用，不做第二個。
         Some(x) if parents(control, x)? == [at.to_string(), m.clone()] => x.clone(),
         _ => {
-            let tree = match both_changed(ctx, at, prev.as_deref(), &m, mark)? {
+            let tree = match both_changed(ctx, at, prev.as_deref(), &m, theirs, mark)? {
                 Ok(tree) => tree,
                 Err(step) => return Ok(step),
             };
@@ -904,9 +912,10 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> 
         && read_ref(control, REF_AI_HEAD)?.as_deref() == Some(made.as_str())
         && read_ref(control, REF_AI_TREE)?.as_deref() == Some(tree.as_str())
         && read_ref(control, REF_PLACING)?.is_none()
-        && read_ref(control, REF_MERGING)?.is_none();
+        && read_ref(control, REF_MERGING)?.is_none()
+        && (theirs.is_none() || read_ref(control, REF_TAKEN)?.as_deref() == theirs);
     if !synced {
-        if let Some(stop) = point_head(control, at, prev.as_deref(), &made, &tree, None, mark)? {
+        if let Some(stop) = point_head(control, at, prev.as_deref(), &made, None, theirs, mark)? {
             return Ok(stop);
         }
         put_back(control, &ctx.ws.ai, &tree)?;
@@ -964,6 +973,7 @@ pub(super) fn both_changed(
     at: &str,
     prev: Option<&str>,
     m: &str,
+    theirs: Option<&str>,
     mark: Mark,
 ) -> Result<Result<String, Step>, String> {
     let control = &ctx.ws.control;
@@ -980,7 +990,7 @@ pub(super) fn both_changed(
         )))));
     }
     if !merged.text.is_empty() {
-        return conflict(ctx, at, prev, m, &merged.tree, &merged.text, mark).map(Err);
+        return conflict(ctx, at, prev, m, &merged, theirs, mark).map(Err);
     }
     Ok(Ok(merged.tree))
 }
@@ -1005,17 +1015,22 @@ pub(super) fn remote_ahead(control: &Path, at: &str) -> Result<Option<Step>, Str
 /// （還沒推上去、主分支在推之前又動了，丟掉它）；都不是回停下：控制程式那份有沒推上去的別的提交
 /// （例如取回存了還沒推，就算它也有兩個上一個），換掉就丟了（`can_point`）。
 ///
-/// AI 那份要跟著換成 `tree`（`merging` 是跟主分支哪一版合到一半，沒有就刪掉舊的）：這裡只記記號，叫的一方接著換檔、換完刪 `placing`。
+/// AI 那份要跟著換：`merging` 是跟主分支哪一版合到一半、帶衝突記號的內容；沒有就換成 `to` 的內容，舊的 `merging` 刪掉。
+/// 這裡只記記號，叫的一方接著換檔、換完刪 `placing`。
 /// 記號先記、檔後換，不能倒過來：換檔做不成、你按〔送回去修〕時，下一個 AI 開始前照 `ai-tree` 換檔。那時它還是舊的，
 /// AI 就看不到衝突，或把別人的改動倒退回去。檔換完了沒，看 `placing`。
 /// 記號跟 HEAD 一次換完：分開寫、停在中間，取回不是一直說沒跟上，就是照舊的內容存。
+///
+/// `theirs` 是跟著進來的最後一個別人的提交，記成 `REF_TAKEN`。也要一次換：分支先換、停在還沒記，你按〔送回去修〕又從 PR 拿掉它，推分支那格認不出來。
+/// 對不上而停下時不記：之前記的那個可能正是你拿掉的，蓋掉就認不出來。
+/// 併主分支與解衝突的給它自己、不給 PR 那一版：你只是把 PR 退回較早一版（它還在）時不算拿掉。
 pub(super) fn point_head(
     control: &Path,
     at: &str,
     prev: Option<&str>,
     to: &str,
-    tree: &str,
-    merging: Option<&str>,
+    merging: Option<(&str, &str)>,
+    theirs: Option<&str>,
     mark: Mark,
 ) -> Result<Option<Step>, String> {
     let old = head(control)?;
@@ -1034,13 +1049,16 @@ pub(super) fn point_head(
             drop_ref(control, REF_COLLECTED)?;
         }
     }
+    let clean = tree_of(control, to)?;
+    let tree = merging.map_or(clean.as_str(), |(_, tree)| tree);
     // `placing` 排第一個：git 照順序寫檔，寫到一半斷電時有它，下一個 AI 開始前就會換完。
     let mut sets = vec![(REF_PLACING, to), (REF_AI_HEAD, to), (REF_AI_TREE, tree)];
     let moved = format!("{to} {old}");
     if old != to {
         sets.push(("HEAD", &moved));
     }
-    sets.extend(merging.map(|m| (REF_MERGING, m)));
+    sets.extend(merging.map(|(m, _)| (REF_MERGING, m)));
+    sets.extend(theirs.map(|c| (REF_TAKEN, c)));
     let drops: &[&str] = if merging.is_some() {
         &[]
     } else {
@@ -1070,12 +1088,13 @@ fn conflict(
     at: &str,
     prev: Option<&str>,
     m: &str,
-    tree: &str,
-    files: &[String],
+    merged: &Merged,
+    theirs: Option<&str>,
     mark: Mark,
 ) -> Result<Step, String> {
     let control = &ctx.ws.control;
-    if let Some(stop) = point_head(control, at, prev, at, tree, Some(m), mark)? {
+    let (tree, files) = (&merged.tree, &merged.text);
+    if let Some(stop) = point_head(control, at, prev, at, Some((m, tree)), theirs, mark)? {
         return Ok(stop);
     }
     mark("merge:placing")?;

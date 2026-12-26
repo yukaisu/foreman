@@ -5,21 +5,24 @@
 //! 別人推的提交先查金鑰才交（同 `merge.rs` 檔頭第 5 點），清單跟著衝突一起交回：AI 解完它們就進了控制程式那份，之後減不出來。
 //! 交回之前控制程式那份會先對齊到 PR 那一版，這中間被砍、重來時一減也是 0 個，所以動手前記下原本在哪（`REF_HANDING`），
 //! 重來先退回去再從頭查（`undo_half`）。拿掉它，`tests/github_crash.rs` 等檢查那幾支會紅。
-//! 會收別人提交的表（`take_in.rs`）：收不進來的（`refuse`）先停下、不交；交了就記 `REF_TAKEN`。這樣進來的還沒審過，
+//! 交的時候記 `REF_TAKEN`（最後一個別人的提交，`merge.rs` 的 `point_head`），不分表：推分支那格靠它認出「收進來又被拿掉」。
+//! 會收別人提交的表（`take_in.rs`）：收不進來的（`refuse`）先停下、不交。這樣進來的還沒審過，
 //! 清單照 `collected` 算得出來，解完那一輪本來就會重審。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
 use super::merge::{both_changed, can_point, keys_first, remote_ahead};
+use super::push::taken_out;
 use super::{CHECKING, Ctx, Step, broken, is_ancestor, others, take_in};
 use crate::store::OtherCommit;
 use crate::workspace::git::Git;
 use crate::workspace::merge_tree::merge_tree;
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, REF_PLACING, REF_TAKEN,
-    delete_ref, head, put_back, read_ref, set_ref, swap_refs, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_HANDING_TAKEN, REF_MERGING,
+    REF_PLACING, REF_TAKEN, delete_ref, head, put_back, read_ref, set_ref, swap_refs, tree_of,
 };
+use std::path::Path;
 
 /// 看錯了、其實不是金鑰時怎麼走。不能照合併那格叫人自己合：有衝突要先解，解了再合就是別的版本，會停在「要再改請另開一件」。
 const NOT_A_KEY: &str = "看過確定不是金鑰，就到 GitHub 上解掉衝突（先不要合），再按〔放行重跑〕。不要按〔送回去修〕：AI 改不到別人推的提交。";
@@ -54,10 +57,7 @@ pub(super) fn hand_over(
             && !can_point(control, at, read_ref(control, REF_CARRIED)?.as_deref())?
         {
             let n = pr.number;
-            let gone = match read_ref(control, REF_TAKEN)? {
-                Some(taken) => !is_ancestor(control, &taken, at)?,
-                None => false,
-            };
+            let gone = taken_out(control, &head(control)?, Some(at))?.is_some();
             return Ok(Some(Step::done(broken(if gone {
                 // 推分支那格會講怎麼選。
                 format!(
@@ -86,16 +86,14 @@ pub(super) fn hand_over(
         return Ok(Some(stop));
     }
     mark("wait-ci:keys")?;
-    set_ref(control, REF_HANDING, &head(control)?)?;
+    note_handing(control)?;
     mark("wait-ci:handing")?;
     let prev = read_ref(control, REF_CARRIED)?;
-    let step = both_changed(ctx, at, prev.as_deref(), &m, mark)?.err();
+    let theirs = known.last().map(|c| c.sha.as_str());
+    let step = both_changed(ctx, at, prev.as_deref(), &m, theirs, mark)?.err();
     if let Some(Step::Done(o)) = &step
         && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
     {
-        if ctx.ws.take_in && !known.is_empty() {
-            set_ref(control, REF_TAKEN, at)?;
-        }
         // 清單沒變也帶 PR：`at` 可能是別人剛推的那一版，資料檔要跟著記。
         return Ok(Some(Step::done(ProgramOutcome::Conflict {
             reason: reason.clone(),
@@ -114,7 +112,17 @@ pub(super) fn hand_over(
     Ok(step)
 }
 
-/// 上次交到一半被砍：退回交之前的樣子。做到一半再被砍，重來結果一樣，所以記號最後才刪。
+/// 控制程式那份要對齊到 PR 那一版之前叫：記下原本在哪、原本的 `REF_TAKEN`，做到一半時 `undo_half` 照它們退回。
+/// `REF_HANDING` 最後寫：它在，另一個就是這次的。
+pub(super) fn note_handing(control: &Path) -> Result<(), String> {
+    match read_ref(control, REF_TAKEN)? {
+        Some(taken) => set_ref(control, REF_HANDING_TAKEN, &taken)?,
+        None => delete_ref(control, REF_HANDING_TAKEN)?,
+    }
+    set_ref(control, REF_HANDING, &head(control)?)
+}
+
+/// 上次交到一半被砍：退回交之前的樣子（`REF_TAKEN` 也是）。做到一半再被砍，重來結果一樣，所以記號最後才刪。
 /// `HEAD` 就是派工單那一版＝已經交回、資料檔記好了，不退。不查原本那顆是不是 `HEAD` 的祖先：合併那格併好主分支、還沒推上去時，
 /// 別人推的那一版不是從它長出來的，查了就不退，那個提交會從清單上消失。
 /// 原本那顆比 `HEAD` 還新就不是交之前記的，不照它換：退只會往回退。
@@ -133,15 +141,19 @@ pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String
         set_ref(control, REF_PLACING, &to)?;
         put_back(control, &ctx.ws.ai, &tree)?;
         mark("wait-ci:undo-ai")?;
-        swap_refs(
-            control,
-            &[
-                ("HEAD", &format!("{to} {now}")),
-                (REF_AI_HEAD, &to),
-                (REF_AI_TREE, &tree),
-            ],
-            &[REF_MERGING],
-        )?;
+        let moved = format!("{to} {now}");
+        let mut sets = vec![
+            ("HEAD", moved.as_str()),
+            (REF_AI_HEAD, &to),
+            (REF_AI_TREE, &tree),
+        ];
+        // 跟分支同一次還原：先還原的話，換檔又失敗時分支還含著新帶進來的，記號卻已經不是它。
+        let mut taken = None;
+        if read_ref(control, REF_HANDING)?.as_deref() == Some(to.as_str()) {
+            taken = read_ref(control, REF_HANDING_TAKEN)?;
+        }
+        sets.extend(taken.iter().map(|t| (REF_TAKEN, t.as_str())));
+        swap_refs(control, &sets, &[REF_MERGING])?;
         mark("wait-ci:undo-refs")?;
         Git::local(control).args(["reset", "-q", "--hard"]).run()?;
         mark("wait-ci:undo-files")?;

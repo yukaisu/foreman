@@ -1,6 +1,6 @@
 //! `foreman job new <步驟表檔或表名> [--trial] --project … --title … [--stream 主線] [--moved-from 舊線代號] [--now]
 //! [--given 名字=值]… [--after 編號]… [--not-before 時間] [--purpose 目標] [--about 說明] [--risk-why 理由]
-//! [--issue 單號 | --no-issue]`：開一件工作。
+//! [--know 懂多少] [--depth 要懂到多深] [--issue 單號 | --no-issue]`：開一件工作。
 //! 目標、說明、理由是寫給後面的 AI 看的，都選填；會跳過核准計畫的工作沒寫理由開不了（`writer.rs` 的 `prepare_job` 擋）。
 //!
 //! 給表名（只有小寫英文、數字、`-`）就拿登記的現行版，加 `--trial` 拿試用版；給檔案就現讀現凍結。
@@ -39,6 +39,8 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         purpose,
         about,
         risk_why,
+        know,
+        depth,
         issue,
     } = cmd;
     let table_path = table.as_path();
@@ -126,6 +128,8 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             about,
             risk_why,
             issue,
+            know,
+            depth,
         },
     };
     let fingerprint = new.snapshot.fingerprint.clone();

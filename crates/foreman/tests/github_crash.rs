@@ -22,8 +22,8 @@ use foreman::worker::collect::{Collector, GitChanged};
 use foreman::worker::message::CollectKind;
 use foreman::workspace::merge_tree::still_marked;
 use foreman::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, REF_PLACING, put_back, read_ref, set_ref,
-    snapshot,
+    REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, REF_PLACING, REF_TAKEN, put_back, read_ref,
+    set_ref, snapshot,
 };
 use std::cell::Cell;
 use workspace_common::{
@@ -842,14 +842,15 @@ fn a_solved_conflict_keeps_files_main_tracks_in_an_ignored_folder() {
 fn every_stop(kind: &str, at_least: usize) {
     for restore in [false, true] {
         for k in 1.. {
-            let (s, pr) = opened(&format!("ghc-stop-{kind}-{restore}-{k}"));
-            let head = pr.head.clone();
+            let (s, mut pr) = opened(&format!("ghc-stop-{kind}-{restore}-{k}"));
             let mut theirs: Vec<(String, &[&str])> = Vec::new();
-            if kind == "take-in" || kind == "wait-conflict" {
-                s.push_other_with(BRANCH, "target/other.txt", "o\n", "別人一");
-                let o = s.push_other_with(BRANCH, "plain.txt", "p\n", "別人二");
-                theirs.push((o, &["target/other.txt", "plain.txt"]));
+            s.push_other_with(BRANCH, "target/other.txt", "o\n", "別人一");
+            let other = s.push_other_with(BRANCH, "plain.txt", "p\n", "別人二");
+            theirs.push((other.clone(), &["target/other.txt", "plain.txt"]));
+            if kind.starts_with("merge-") {
+                pr.head = other.clone();
             }
+            let head = pr.head.clone();
             if kind == "merge-clean" {
                 let files = FROM_MAIN.map(|f| (f, Some(&b"m\n"[..])));
                 theirs.push((s.on_main("x", &files), &FROM_MAIN));
@@ -867,8 +868,13 @@ fn every_stop(kind: &str, at_least: usize) {
                 assert!(k > at_least, "{kind} 只砍到 {} 處", k - 1);
                 break;
             };
-            ai_solves(&s, restore);
             let case = format!("{kind} restore={restore} 停在 {at}");
+            // 換檔之前就要記好：這時按〔送回去修〕、再從 PR 拿掉它，推分支那格才認得出來。
+            if holds(&s, &other, &[], &case) {
+                let taken = read_ref(&s.control(1), REF_TAKEN).unwrap();
+                assert_eq!(taken, Some(other), "{case}：別人的提交進來了卻沒記");
+            }
+            ai_solves(&s, restore);
             let got = s.act(1, 9, "collect-changes");
             assert!(
                 matches!(got, ProgramOutcome::Passed { .. }),
@@ -947,6 +953,27 @@ fn merging_main_in_again_finishes_swapping_the_files() {
     assert_eq!(read_ref(&c, REF_PLACING).unwrap(), None);
 }
 
+/// 換版前併好、換好檔，只差沒記帶進了別人的哪個提交：重來會補記。
+#[test]
+fn merging_main_in_again_notes_someone_elses_commit() {
+    let (s, mut pr) = opened("ghc-catch-up-note");
+    pr.head = s.push_other(BRANCH, "a.txt");
+    pr.others = Some(vec![unseen(&pr.head)]);
+    s.on_main("x", &[("one.txt", Some(b"1\n"))]);
+    let head = pr.head.clone();
+    let o = s.gh_order(1, 6, "merge", Some(pr), &[head.as_str()]);
+    let c = s.control(1);
+    for _ in 0..2 {
+        sh_git(&c, &["update-ref", "-d", REF_TAKEN]);
+        let cut = act_with(&o, &mut |at| match at {
+            "merge:synced" => Err("被砍了".into()),
+            _ => Ok(()),
+        });
+        cut.unwrap_err();
+        assert_eq!(read_ref(&c, REF_TAKEN).unwrap(), Some(head.clone()));
+    }
+}
+
 /// 檔多到一個指令放不下時分批找，照樣列得出來。
 #[test]
 fn markers_are_found_among_very_many_files() {
@@ -969,9 +996,16 @@ fn sent_back_after_any_stop_while_undoing_loses_nothing() {
             let (s, pr) = opened(&format!("ghc-undo-back-{others}-{k}"));
             let other = others.then(|| s.push_other(BRANCH, "a.txt"));
             let m = main_moves(&s);
+            let c = s.control(1);
+            set_ref(&c, REF_TAKEN, &pr.head).unwrap();
+            let before = pr.head.clone();
             kill_at(&s, &pr, "merge:conflict").unwrap_err();
             let o = s.gh_order(1, 16, "wait-ci", Some(pr), &[]);
             let at = cut(&o, k).unwrap();
+            // 分支退回了，記的也要是原本那個；還沒退就還是新的。
+            let there = other.clone().filter(|x| holds(&s, x, &[], &at));
+            let taken = read_ref(&c, REF_TAKEN).unwrap();
+            assert_eq!(taken, there.or(Some(before)), "others={others} 停在 {at}");
             if stops > 0 && !at.starts_with("wait-ci:undo-") {
                 break;
             }

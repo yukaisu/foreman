@@ -559,6 +559,8 @@ fn half(s: &Site, rows: &[JobRow], last_is_half: bool) {
                 about: Words::new(&about),
                 risk_why: r.risk_why.as_deref().and_then(Words::new),
                 issue: None,
+                know: None,
+                depth: None,
             },
         };
         let job = s.with(|w| w.handle().open_job(new).unwrap());

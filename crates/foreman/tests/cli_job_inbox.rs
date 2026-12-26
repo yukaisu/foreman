@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use store_common::{clock, readable, send, temp_dir};
+use store_common::{clock, readable, send, temp_dir, wait_lock_released};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Out {
@@ -723,6 +723,8 @@ fn leftovers_from_a_killed_control_program_do_not_block() {
     let s = site("left");
     s.new_job("gates", &["--given", "extra=false"]);
     s.daemon().kill();
+    // 被砍那一刻它若正在開子程序，鎖與舊連接口會多掛幾毫秒：指令拿不到寫入權又連得上，回 4。
+    wait_lock_released(&s.db);
     assert!(s.sock().exists(), "被強制砍掉的會留下連接口");
     let mut half = s.sock().into_os_string();
     half.push(".new");
