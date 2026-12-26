@@ -9,7 +9,7 @@ import { AGAIN_TEXT, failLine, loadingNow, openJobPanel } from './views.js';
 import { button, newJobActs, rowState, tagOf, whyLine } from './rows.js';
 import { panel as getPanel } from './source.js';
 import {
-  CHECK_KIND, clock, courseText, dateLabel, doneWeekLabel, monthDay, quizDoneText, REACTIONS, reactionText, STANDUP_PART, TRACKS, tryText, UNDECIDED_WHERE, weekStartOf,
+  CHECK_KIND, clock, courseText, dateLabel, doneWeekLabel, monthDay, quizDoneText, REACTIONS, reactionText, STANDUP_PART, stoppedText, tryText, UNDECIDED_WHERE, weekStartOf,
 } from './text.js';
 import { isStaleLater, standupParts } from './week.js';
 import { noteCard, pickerBack } from './picker.js';
@@ -353,9 +353,8 @@ function laterRow(env, job) {
 
 // 停在哪一格：照進度格的名字（「實作」）；沒有進度格不寫。
 export function stoppedAt(job) {
-  const p = job.progress;
-  const names = typeof p?.track === 'string' && Object.hasOwn(TRACKS, p.track) ? TRACKS[p.track] : null;
-  return names && Number.isInteger(p.at) && p.at >= 0 && p.at < names.length ? `，停在「${names[p.at]}」` : '';
+  const at = stoppedText(job);
+  return at ? `，${at}` : '';
 }
 
 function pausedRow(env, job) {

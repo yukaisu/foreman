@@ -16,7 +16,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "418": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -32,7 +32,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "421": {
       "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -48,7 +48,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     }
   },
   "revisions": {},

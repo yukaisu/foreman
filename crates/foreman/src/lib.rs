@@ -6,6 +6,7 @@
 
 pub mod backup;
 pub mod backup_daily;
+pub mod backup_put_back;
 pub mod backup_work;
 pub mod batch_watch;
 pub mod claude_keeper;
@@ -39,6 +40,7 @@ pub mod load;
 pub mod local_repo;
 pub mod notify;
 pub mod outbound;
+pub mod paused_work;
 pub mod read_file;
 pub mod run_limited;
 mod scratch;

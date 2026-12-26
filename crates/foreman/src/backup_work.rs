@@ -17,7 +17,7 @@
 //! 不再試：太大、git 太久沒回、硬碟寫不進去、AI 那份是捷徑——馬上再試也一樣，還會吃掉別件的時間。重做只多寫替身，沒有對外的事。
 //! AI 那部分不成時只留已經存成提交的；整件不成只漏那一件。這支不回錯，漏了什麼寫在 `Packed` 裡。
 //!
-//! 怎麼放回去（要連得上 GitHub；`tests/backup_work.rs` 的 `rebuild` 照這個做）：
+//! 怎麼放回去（要連得上 GitHub；`foreman backup put-back`，做的是 `backup_put_back.rs`，`tests/backup_work.rs` 的 `rebuild` 另照這個拼一次）：
 //! 1. `git init` 一個空的 repo，從遠端抓主分支到 `refs/remotes/origin/<main>`。
 //! 2. `git fetch <那件>.bundle 'refs/*:refs/unpacked/*'`。印 `lacks these prerequisite commits`＝遠端已經沒有當時主分支那一顆
 //!    （歷史被整個換掉），那件放不回去。
@@ -47,8 +47,8 @@ use crate::store::JobId;
 use crate::store::read::{JobBranch, branches_of};
 use crate::workspace::git::{self, Git};
 use crate::workspace::{
-    MAX_FILE_BYTES, Places, REF_AI_HEAD, REF_AI_TREE, SnapError, Stuck, git_dir, main_ref, own_dir,
-    remove_tree, snapshot_up_to,
+    MAX_FILE_BYTES, Places, REF_AI_HEAD, REF_AI_TREE, REF_PAUSED_WORK, SnapError, Stuck, git_dir,
+    main_ref, own_dir, remove_tree, snapshot_up_to,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,8 +79,8 @@ const SMALL: u64 = MIB;
 /// `backup.json` 裡沒留到的最多記幾筆，其餘只記幾件（它太大會讀不回來，見 `backup.rs` 的 `NOTE_LIMIT`）。
 const MOST_LEFT: usize = 200;
 /// 一筆最多列幾個檔名、一個檔名與 git 原文各最多幾個字。
-const MOST_FILES: usize = 5;
-const LONG: usize = 200;
+pub(crate) const MOST_FILES: usize = 5;
+pub(crate) const LONG: usize = 200;
 
 /// 留多大、花多久。正式的一律 `default()`。
 #[derive(Debug, Clone, Copy)]
@@ -575,7 +575,7 @@ impl One<'_> {
         if with_ai && side.busy {
             return Err(Stop::Ai(Miss::new(Kind::Changing, "正在換 AI 那份的檔")));
         }
-        self.make_stand().map_err(all)?;
+        borrow_repo(&self.control, &self.stand).map_err(all)?;
         let head_tree = crate::workspace::tree_of(&self.stand, &marks.head).map_err(all)?;
         let mut saved = Saved::default();
         if with_ai {
@@ -766,6 +766,8 @@ impl One<'_> {
                 let mut parts = l.split(' ').map(str::to_string);
                 Some((parts.next()?, parts.next()?, parts.next()?))
             })
+            // 打開暫停的卡時另存的：AI 沒存的改動這裡本來就另外收，算進來會讓「太大」連還沒推的提交一起漏掉。
+            .filter(|(name, ..)| name != REF_PAUSED_WORK)
             .collect();
         // 結束碼 1 是沒切在分支上。
         let on = Git::local(&self.control)
@@ -859,38 +861,6 @@ impl One<'_> {
             0 => Ok(Some(out.line())),
             1 => Ok(None),
             _ => Err(all(out.stderr)),
-        }
-    }
-
-    fn make_stand(&self) -> Result<(), String> {
-        let parent = self.stand.parent().ok_or("替身沒有上層資料夾")?;
-        Git::local(parent)
-            .args(["init", "-q", "--template="])
-            .arg(&self.stand)
-            .run()?;
-        let git = git_dir(&self.stand);
-        let write = |name: &str, bytes: &[u8]| {
-            let path = git.join(name);
-            let up = path.parent().unwrap_or(&git);
-            std::fs::create_dir_all(up)
-                .and_then(|()| std::fs::write(&path, bytes))
-                .map_err(|e| format!("{}：{e}", path.display()))
-        };
-        let mut from = git_dir(&self.control).join("objects").into_os_string();
-        from.push("\n");
-        write("objects/info/alternates", from.as_bytes())?;
-        // 只給包內容的提交用。
-        for key in ["user.name", "user.email"] {
-            Git::local(&self.stand)
-                .args(["config", key, "foreman"])
-                .run()?;
-        }
-        // 使用者全域的忽略規則抄在這裡；讀不了就不知道哪些不該收，AI 那部分會說讀不了。
-        match read_regular(&git_dir(&self.control).join("info/exclude"), SMALL) {
-            Ok((bytes, _)) => write("info/exclude", &bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => std::fs::create_dir_all(git.join("info/exclude"))
-                .map_err(|e| format!("{}：{e}", git.display())),
         }
     }
 
@@ -989,6 +959,38 @@ impl One<'_> {
     }
 }
 
+/// 開一個借 `control` 內容的空 repo（`stand`，不能已經在）：之後寫的都在它裡面，`control` 一個檔都不動。
+/// `paused_work.rs` 也用它。
+pub(crate) fn borrow_repo(control: &Path, stand: &Path) -> Result<(), String> {
+    let parent = stand.parent().ok_or("替身沒有上層資料夾")?;
+    Git::local(parent)
+        .args(["init", "-q", "--template="])
+        .arg(stand)
+        .run()?;
+    let git = git_dir(stand);
+    let write = |name: &str, bytes: &[u8]| {
+        let path = git.join(name);
+        let up = path.parent().unwrap_or(&git);
+        std::fs::create_dir_all(up)
+            .and_then(|()| std::fs::write(&path, bytes))
+            .map_err(|e| format!("{}：{e}", path.display()))
+    };
+    let mut from = git_dir(control).join("objects").into_os_string();
+    from.push("\n");
+    write("objects/info/alternates", from.as_bytes())?;
+    // 只給包內容的提交用。
+    for key in ["user.name", "user.email"] {
+        Git::local(stand).args(["config", key, "foreman"]).run()?;
+    }
+    // 使用者全域的忽略規則抄在這裡；讀不了就不知道哪些不該收，AI 那部分會說讀不了。
+    match read_regular(&git_dir(control).join("info/exclude"), SMALL) {
+        Ok((bytes, _)) => write("info/exclude", &bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => std::fs::create_dir_all(git.join("info/exclude"))
+            .map_err(|e| format!("{}：{e}", git.display())),
+    }
+}
+
 enum Done {
     Kept(u64, Vec<LeftOut>),
     OnGithub(String),
@@ -1068,7 +1070,7 @@ fn about(bytes: u64) -> String {
 
 impl LeftOut {
     /// 為什麼。檔名最多列 `files` 個、一個 `name` 字。
-    fn why(&self, files: usize, name: usize) -> String {
+    pub(crate) fn why(&self, files: usize, name: usize) -> String {
         let limits = Limits::default();
         let job_max = limits.job_max / MIB;
         match self.kind {
@@ -1115,15 +1117,20 @@ impl LeftOut {
         }
     }
 
-    /// `foreman backup` 印的一行。
-    pub fn say(&self) -> String {
-        let less = match self.only {
+    /// 少了哪一樣。
+    pub(crate) fn less(&self) -> String {
+        match self.only {
             Only::Nothing => "沒留到".to_string(),
             Only::Commits => "只留到已經存成提交的".to_string(),
             Only::NoOld => "少留換新前留著的舊份".to_string(),
             Only::NoEntries => "少留以前每次進格時的內容（不是還沒推的改動，不用處理）".to_string(),
             Only::FewFiles => format!("少留 {} 個檔", self.files_all),
-        };
+        }
+    }
+
+    /// `foreman backup` 印的一行。
+    pub fn say(&self) -> String {
+        let less = self.less();
         let detail = match self.detail.as_str() {
             "" => String::new(),
             detail => format!("（{detail}）"),

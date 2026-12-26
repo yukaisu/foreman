@@ -20,6 +20,8 @@ mod always_a_way_out;
 mod backup;
 #[path = "../backup_daily.rs"]
 mod backup_daily;
+#[path = "../backup_put_back.rs"]
+mod backup_put_back;
 #[path = "../backup_work.rs"]
 mod backup_work;
 #[path = "../batch_watch.rs"]
@@ -224,6 +226,8 @@ mod outbound_real_gitleaks;
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../paused_work.rs"]
+mod paused_work;
 #[path = "../power_loss.rs"]
 mod power_loss;
 #[path = "../pr_issue.rs"]

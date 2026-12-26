@@ -5,7 +5,7 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::apply::{GONE_STEP, grant, leftovers};
-use super::probe::ProjectCheck;
+use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
 use super::snap::Snap;
@@ -308,6 +308,71 @@ pub fn branches_of(copy: &Path) -> Result<BTreeMap<JobId, JobBranch>, StoreError
     let rows = rows.query_map([], |r| {
         let (main, remote) = (r.get(1)?, r.get(2)?);
         Ok((r.get(0)?, JobBranch { main, remote }))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// 一件工作裡，放回還沒推的改動要看的（`jobs_for_put_back`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutBackJob {
+    pub created_at: Millis,
+    pub version: i64,
+    /// 哪件大工作開的。
+    pub parent: Option<JobId>,
+    pub done: bool,
+    pub cancelled: bool,
+    /// 查專案的工作：沒有程式碼要放。
+    pub probe: bool,
+    /// 專案現在登記的；沒登記是 `None`。
+    pub project: Option<PutBackProject>,
+}
+
+/// 專案登記的位置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutBackProject {
+    pub path: String,
+    pub remote: Option<String>,
+    pub branch: String,
+}
+
+/// 每一件工作的 `PutBackJob`。不看結構版本，由叫的一方先弄成這一版的。
+pub fn jobs_for_put_back(db: &Path) -> Result<BTreeMap<JobId, PutBackJob>, StoreError> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut probes = std::collections::BTreeSet::new();
+    let mut tables = conn.prepare("SELECT fingerprint, body FROM snapshots")?;
+    let mut rows = tables.query([])?;
+    while let Some(r) = rows.next()? {
+        let (print, body): (String, Vec<u8>) = (r.get(0)?, r.get(1)?);
+        // 讀不回來的當成一般工作：頂多多停下一次。
+        if snapshot::thaw(&print, &body).is_ok_and(|f| f.table.name == PROBE_TABLE) {
+            probes.insert(print);
+        }
+    }
+    let mut jobs = conn.prepare(
+        "SELECT j.id, j.created_at, j.version, j.parent_job, coalesce(j.status, ''), j.fingerprint, \
+         p.path, p.remote, p.branch FROM jobs j LEFT JOIN projects p ON p.name = j.project",
+    )?;
+    let rows = jobs.query_map([], |r| {
+        let status: String = r.get(4)?;
+        let path: Option<String> = r.get(6)?;
+        let project = match path {
+            None => None,
+            Some(path) => Some(PutBackProject {
+                path,
+                remote: r.get(7)?,
+                branch: r.get(8)?,
+            }),
+        };
+        let job = PutBackJob {
+            created_at: r.get(1)?,
+            version: r.get(2)?,
+            parent: r.get(3)?,
+            done: status == "done",
+            cancelled: status == "cancelled",
+            probe: probes.contains(&r.get::<_, String>(5)?),
+            project,
+        };
+        Ok((r.get(0)?, job))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

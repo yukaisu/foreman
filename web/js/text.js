@@ -420,6 +420,13 @@ export const TRACKS = {
   topic: ['查資料', '初步看法', '定結論'],
 };
 
+// 停在哪一格：「停在「實作」」；沒有進度格是 null。暫停清單與暫停那張卡共用。
+export function stoppedText(job) {
+  const p = job?.progress;
+  const names = typeof p?.track === 'string' && Object.hasOwn(TRACKS, p.track) ? TRACKS[p.track] : null;
+  return names && Number.isInteger(p.at) && p.at >= 0 && p.at < names.length ? `停在「${names[p.at]}」` : null;
+}
+
 // PR 五種狀態：字與顏色（等檢查黃、可以合綠、已合併藍、草稿與已關灰）。格式說明欄位表 `pr` 那列的第二份。
 export const PR_STATES = {
   checking: { text: '等檢查', cls: 'y' },

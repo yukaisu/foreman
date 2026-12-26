@@ -15,6 +15,7 @@
 // 版面不跑位（寬 1280、390，checkSteady）：〔晚點提醒〕都貼齊右邊；別件進到「等你」時指著的那列（沒指就是畫面裡第一列）不動；
 //   沒寫原因按第二下、取消、再按，按鈕不動；開著原因框時收到別件，按鈕與框都不動（後兩樣只在寬 1280）。
 // 面板的複製（只在寬 1000，checkPanelCopy）：〔複製路徑〕〔複製原文〕的結果字重畫後還在、不帶到別件。
+// 暫停的卡（寬 1000、500，checkPausedCopy）：程式在哪、抓回來那行不撐寬，〔複製給編輯器的 AI〕真的複製到整段；各截一張 paused-*.png。
 // 收尾（只在寬 1000，checkWrap）：〔帶我討論〕〔討論結果〕複製到什麼、複製不了時怎麼辦、〔合併〕按兩下才送；--foreman 那種把複製到的指令真的拿去跑。
 // 試用時找到的畫面錯誤（只在寬 1000，checkFixes）：配對列、左欄與面板各自捲動、按了沒反應的鈕寫得出原因這些，每件一條。
 // 試用後的修正（只在寬 1000，checkTryout）：窄條兩個字、點目標只看那個目標、長文排版、示意圖原尺寸、沒配對只寫一次這些，
@@ -659,7 +660,7 @@ const onBoardJob = (j) => j.place === 'this_week' || unreadable(j);
 const waitsYou = (j) => unreadable(j) || (YOU_STATES.includes(j.state) && typeof j.you?.kind === 'string');
 const catOf = (j) => (unreadable(j) ? 'unreadable' : waitsYou(j) ? j.you.kind : 'general');
 // 面板的欄位名 → 分頁的鍵；沒寫的兩個同名。
-const PANEL_TABS = ['plan', 'review', 'ci_files', 'mockup', 'tests', 'outputs'];
+const PANEL_TABS = ['explain', 'plan', 'review', 'ci_files', 'mockup', 'tests', 'outputs'];
 const TAB_KEY = { ci_files: 'ci' };
 
 // 每列〔看摘要〕打開的面板該長什麼樣：只讀假資料與面板假資料原文。
@@ -672,7 +673,7 @@ function expectedPanels(fx, panels) {
     if (!onBoardJob(j) || !j.buttons?.B10) continue;
     if (j.parent && board.has(j.parent.id) && !waitsYou(j)) continue;
     const p = panels?.jobs && Object.hasOwn(panels.jobs, String(j.id)) ? panels.jobs[String(j.id)] : null;
-    const tabs = p ? ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] !== undefined).flatMap((k) => [TAB_KEY[k] ?? k, ...(k === 'plan' && /^# 實作細節$/m.test(p.plan.text) ? ['how'] : [])]), ...(p.chat !== null && p.chat !== undefined ? ['chat'] : [])] : ['sum'];
+    const tabs = p ? ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] !== undefined && (k !== 'explain' || p.explain.text)).flatMap((k) => [TAB_KEY[k] ?? k, ...(k === 'plan' && /^# 實作細節$/m.test(p.plan.text) ? ['how'] : [])]), ...(p.chat !== null && p.chat !== undefined ? ['chat'] : [])] : ['sum'];
     rows.push({ kind: 'job', id: j.id, key: `job:${j.id}`, title: j.title, tabs, cat: catOf(j), list: j.buttons, panel: p });
   }
   for (const r of s.revisions) {
@@ -2881,6 +2882,63 @@ async function openCounted(page, tweak = async () => {}) {
   return packs;
 }
 
+// 暫停的卡（normal 443「訂單匯出 CSV」）：從左欄（窄的從選單）打開清單、按〔看摘要〕。假後端的回應改成小修、看不出來、沒開過分支各看一次。
+async function checkPausedCopy(browser, url, out) {
+  const bad = [];
+  const consoleErrors = [];
+  const SCOPE = { gate: '改超過 150 行', why: '這次共改了 214 行', at: '原本寫的位置', fetch: '原本寫的指令' };
+  // [名字, 怎麼改面板, 該有的列（名字與該含的字）, 有沒有複製]
+  const WAYS = [
+    ['大工作', () => {}, [['做到哪', '停在「實作」'], ['程式在哪', '分支 foreman/1205-443'], ['抓回來', 'refs/foreman/paused-work:foreman/1205-443'], ['沒推的', '3 個提交還沒推上 GitHub'], ['接手', '複製給編輯器的 AI']], true],
+    ['小修交回', (p) => { p.summary.scope = SCOPE; }, [['為什麼停', '214 行'], ['做到哪', '實作'], ['程式在哪', 'foreman/1205-443'], ['抓回來', 'paused-work'], ['沒推的', '3 個'], ['接手', '複製']], true],
+    ['小修看不出來', (p) => { p.summary.scope = SCOPE; Object.assign(p.paused_work, { state: 'unknown', branch: null, fetch: null, why: '超過 10 秒還沒讀完' }); }, [['為什麼停', '214 行'], ['程式在哪', '原本寫的位置'], ['抓回來', '原本寫的指令'], ['做到哪', '實作'], ['改到一半的', '超過 10 秒還沒讀完']], false],
+    ['沒開過分支', (p) => { p.paused_work = null; }, [], false],
+  ];
+  for (const width of WIDTHS) for (const [name, change, wants, copies] of WAYS) {
+    const say = (t) => bad.push(`暫停的卡 ${name} 寬 ${width}：${t}`);
+    const { page, consoleErrors: errs } = await openPage(browser, width, url);
+    try {
+      if (!(await waitReady(page))) { say('頁面沒畫完'); continue; }
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
+      await page.route('**/api/panel?job=443*', async (r) => {
+        const got = await r.fetch();
+        const body = await got.json();
+        change(body.panel);
+        await r.fulfill({ response: got, json: body });
+      });
+      if (width <= 640) await page.click('#menu');
+      await page.click(`${width <= 640 ? '#panel' : '#side'} [data-entry="paused"]`);
+      await page.click('#panel [data-row="paused:443"] button[data-button="B10"]');
+      await panelLoaded(page, 'job:443');
+      const rows = await page.$$eval('#panel .pb .kv', (els) => els.map((e) => [e.querySelector('.k').textContent, e.querySelector('.v').textContent]));
+      const end = rows.findIndex(([k]) => k === '原本想做');
+      const mine = rows.slice(0, end < 0 ? 0 : end);
+      if (end < 0) say(`沒有「原本想做」那列：${JSON.stringify(rows)}`);
+      if (mine.length !== wants.length || wants.some(([k, t], i) => mine[i][0] !== k || !mine[i][1].includes(t))) say(`「原本想做」上面的列是 ${JSON.stringify(mine)}`);
+      const wide = await page.$eval('#panel .pb', (e) => e.scrollWidth - e.clientWidth);
+      const m = await measure(page);
+      if (wide > 0 || m.hscroll) say(`內容撐寬了 ${wide} 像素`);
+      for (const f of m.findings) say(`字級或對比：${JSON.stringify(f)}`);
+      const b84 = '#panel button[data-button="B84"]';
+      if (!!(await page.$(b84)) !== copies) say(`〔複製給編輯器的 AI〕該${copies ? '有' : '沒有'}`);
+      else if (copies) {
+        await page.click(b84);
+        const said = await page.waitForFunction((x) => document.querySelector(x).nextElementSibling.textContent, b84, { timeout: SLOW_MS }).then((h) => h.jsonValue(), () => '');
+        if (said !== '已複製，貼到新對話') say(`按了複製寫「${said}」`);
+        const clip = await page.evaluate(() => navigator.clipboard.readText());
+        for (const w of ['接著做這件工作：「訂單匯出 CSV」', 'git -C /home/me/findmybook fetch /home/me/.local/share/foreman/foreman.db-repos/j443 refs/foreman/paused-work:foreman/1205-443\n', '怎樣算做完：\n1. 訂單頁按〔匯出〕會下載一份 CSV\n2. ', '計畫全文：\n# 訂單匯出 CSV']) if (!clip.includes(w)) say(`複製的那段沒有「${w}」：${clip}`);
+      }
+      if (name === '大工作' || name === '小修看不出來') await snap(page, { path: join(out, `paused-${copies ? 'ready' : 'unknown'}-${width}.png`), fullPage: false });
+    } catch (e) {
+      say(String(e?.message ?? e).split('\n')[0]);
+    } finally {
+      consoleErrors.push(...errs);
+      await page.close();
+    }
+  }
+  return { bad, consoleErrors };
+}
+
 // 面板的〔複製路徑〕（B64）〔複製原文〕（B75）：剪貼簿還沒回來、回來之後各重畫一次（收到新資料時就是這樣），結果字都在；
 // 換到別件、關掉重開不帶著走；之後按了別顆有新的結果字，以新的為準。剪貼簿換成由這裡決定什麼時候回。
 async function checkPanelCopy(browser, base) {
@@ -4165,9 +4223,9 @@ async function checkFixes(browser, srvUrl, doc) {
         await shot(page, `sources-${card.how}-${width}`);
         if (!explainTab) continue;
         await page.click('#panel button[data-explain="open"]');
-        const at = await page.$eval('#panel [role="tab"][aria-selected="true"]', (e) => e.textContent.trim());
+        const here = await page.$eval('#panel [role="tab"][aria-selected="true"]', (e) => e.textContent.trim());
         const text = await page.textContent('#panel .pb');
-        if (at !== '講解' || !text.includes('這是什麼')) no(`按〔看講解〕到了「${at}」，或看不到全文`);
+        if (here !== '講解' || !text.includes('這是什麼')) no(`按〔看講解〕到了「${here}」，或看不到全文`);
         if (text.includes('講的是改之前的那一版') !== (card.how === 'stale')) no('講解分頁有沒有寫「講的是改之前的那一版」不對');
         await shot(page, `sources-${card.how}-explain-${width}`);
       }
@@ -5124,7 +5182,7 @@ async function checkTryout(browser, srvUrl) {
       const [phone, desktop] = got.pics;
       if (got.pics.length !== 2 || phone.label !== '手機' || desktop.label !== '桌機' || !(phone.x < desktop.x) || phone.y !== desktop.y || !phone.nat || !desktop.nat) bad.push(`寬 ${width}：兩張圖是 ${JSON.stringify(got.pics)}`);
       const where = got.rows.indexOf('改完的畫面（點圖看原本大小）');
-      if (where < 0 || got.rows[where + 1] !== '完成條件') bad.push(`寬 ${width}：摘要各格的順序是 ${got.rows.join('、')}`);
+      if (where < 0 || got.rows.slice(where + 1, where + 3).join() !== '講解,完成條件') bad.push(`寬 ${width}：摘要各格的順序是 ${got.rows.join('、')}`);
       const m = await measure(page);
       if (m.hscroll || m.findings.length) bad.push(`寬 ${width}：橫向捲動 ${m.hscroll}、${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
       await shot(page, `merge-shots-${width}`);
@@ -6517,6 +6575,7 @@ async function runFixtures(chromium) {
       { kind: 'press', name: '每種回應', go: async (b) => checkReplies(b, `${srv.url}?f=act-replies`, await loadFx('act-replies'), doc) },
       { kind: 'press', name: '斷線', go: (b) => checkDown(b, `${srv.url}?f=normal`, doc) },
       { kind: 'press', name: '面板的複製', go: (b) => checkPanelCopy(b, srv.url) },
+      { kind: 'press', name: '暫停的卡', go: (b) => checkPausedCopy(b, `${srv.url}?f=normal`, out) },
       { kind: 'press', name: '收尾的複製與〔合併〕', go: async (b) => checkWrap(b, `${srv.url}?f=wrap-up`, await loadFx('wrap-up')) },
       { kind: 'typing', name: '打到一半的字', go: async (b) => checkTyping(b, `${srv.url}?f=normal`, await loadFx('normal')) },
       { kind: 'lists', name: '清單上的按鈕', go: (b) => checkListPresses(b, `${srv.url}?f=normal`) },

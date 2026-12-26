@@ -475,7 +475,9 @@ impl Page {
     /// 面板上那一則。
     fn shown(&self, date: &str, key: &str) -> Value {
         let ask = Ask::Digest(date.to_string());
-        let all = data::panel_gated(&self.w.reader, &self.gate, ask, NOW).unwrap();
+        let all = data::panel_gated(&self.w.reader, &self.gate, ask, NOW)
+            .unwrap()
+            .0;
         let id = self.desk.item(date, key).id;
         let items = all["digest_panel"]["items"].as_array().unwrap();
         items.iter().find(|i| i["id"] == id).unwrap().clone()
@@ -708,7 +710,10 @@ fn on_off_on_within_five_seconds_ends_on() {
     let (listener, at) = bind(0).unwrap();
     let setup = Setup {
         db: p.w.db.clone(),
-        source: Box::new(Live(p.gate.clone())),
+        source: Box::new(Live {
+            gate: p.gate.clone(),
+            places: None,
+        }),
         pairing: std::sync::Arc::new(Pairing::new(Ok(url(at)))),
         clock: || NOW,
     };

@@ -2601,3 +2601,74 @@ fn talking_then_retrying_a_carried_version_stops_it() {
     r.retry(job);
     assert_eq!(r.merged_in_the_end(job), 0);
 }
+
+/// PR 開著、AI 改到一半時暫停、打開卡、拉回本週按開始：抓得到改到一半的；PR、GitHub 上的分支、工作分支、AI 那份都沒變，
+/// 回到同一格接著做，改到一半的也一起進 PR。
+#[test]
+fn a_paused_job_can_be_fetched_and_still_goes_on() {
+    use foreman::web::source::{Ask, Live, Source as _};
+    let mut r = Rig::new("flow-paused");
+    r.publish_snap(returns_to_implement());
+    let job = r.open_with(returns_to_implement());
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B26", serde_json::json!({"reason": "再改一下"}));
+    let Status::Running { step, .. } = r.status(job) else {
+        panic!("該回到實作：{:?}", r.status(job));
+    };
+    assert_eq!(r.step_name(job, step), "implement");
+    let (ai, b) = (r.site.ai(job), r.branch(job));
+    std::fs::write(ai.join("half.txt"), "改到一半\n").unwrap();
+    let seen = |r: &Rig| {
+        let head = sh_git(&r.site.control(job), &["rev-parse", &b]);
+        let open = r.site.hub_state().prs[0].state.clone();
+        let files = workspace_common::fingerprint(&r.site.ai(job));
+        (r.pr(job), open, r.site.remote_branch(&b), head, files)
+    };
+    let before = seen(&r);
+
+    r.press(job, "B22", serde_json::Value::Null);
+    assert_eq!(r.on_web(job)["place"], "paused");
+    let live = Live {
+        gate: foreman::worker::gate::Gate::new(true),
+        places: Some(r.site.places.clone()),
+    };
+    let panel = |after: i64| {
+        let reader = Reader::open(&r.db).unwrap();
+        let all = live.panel(&reader, Ask::Job(job), cmd_job::now() + after);
+        all.unwrap()["panel"]["paused_work"].clone()
+    };
+    assert_eq!(panel(0)["state"], "stopping");
+    let card = panel(60_000);
+    assert_eq!(
+        (&card["state"], &card["unpushed"]),
+        (&"ready".into(), &1.into())
+    );
+    let line = card["fetch"].as_str().unwrap();
+    let done = std::process::Command::new("sh").args(["-c", line]).output();
+    assert!(done.unwrap().status.success(), "{line}");
+    let half = format!("{b}:half.txt");
+    assert_eq!(
+        sh_git(&r.site.user, &["cat-file", "-p", &half]),
+        "改到一半\n"
+    );
+
+    assert_eq!(seen(&r), before);
+    store_common::bring_in_and_start(&r.h, job);
+    let Status::Running { step, .. } = r.status(job) else {
+        panic!("該接著做：{:?}", r.status(job));
+    };
+    assert_eq!(r.step_name(job, step), "implement");
+    assert_eq!(seen(&r), before);
+    let reader = Reader::open(&r.db).unwrap();
+    let all = live.panel(&reader, Ask::Job(job), cmd_job::now());
+    assert!(all.unwrap()["panel"]["paused_work"].is_null(), "在做的不算");
+    r.until_gate(job, "approve-merge");
+    let prs = r.site.hub_state().prs;
+    assert_eq!((prs.len(), prs[0].state.as_str()), (1, "OPEN"));
+    let pushed = r.site.remote_branch(&b).unwrap();
+    let half = format!("{pushed}:half.txt");
+    assert_eq!(
+        sh_git(&r.site.remote, &["cat-file", "-p", &half]),
+        "改到一半\n"
+    );
+}

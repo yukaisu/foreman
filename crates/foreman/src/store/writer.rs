@@ -243,6 +243,36 @@ pub fn beside(db: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// 拿資料檔的鎖，不開資料檔。`Writer` 開檔與放回還沒推的改動（`backup_put_back.rs`，不寫資料檔，只要控制程式開不起來）共用。
+pub(crate) fn take_lock(db: &Path) -> Result<DbLock, StoreError> {
+    let lock_file = lock_path(db);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_file)
+        .map_err(|e| StoreError::Io(format!("開不了鎖檔 {}：{e}", lock_file.display())))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(StoreError::Locked { lock_file });
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(StoreError::Io(format!(
+                "拿不到鎖 {}：{e}",
+                lock_file.display()
+            )));
+        }
+    }
+    let mut lock = DbLock(file);
+    // 只給人看是誰拿著，程式不讀它；寫不進去不影響鎖。
+    let _ = lock
+        .0
+        .set_len(0)
+        .and_then(|()| writeln!(lock.0, "{}", std::process::id()));
+    Ok(lock)
+}
+
 impl Writer {
     /// 照順序：拿鎖 → 開連線 → 不是 foreman 的檔就停 → 看結構版本（比程式新就回 TooNew；到這裡還沒寫過檔）→ 設 WAL 與 synchronous
     /// → 升級（migrate 自己關、開外鍵）→ 起執行緒。任何一步失敗都不起執行緒。
@@ -278,32 +308,8 @@ impl Writer {
         mark: Option<(i32, i64)>,
     ) -> Result<Writer, StoreError> {
         crate::cmd_stage::refuse_real_db(path).map_err(StoreError::Inbox)?;
-        let lock_file = lock_path(path);
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_file)
-            .map_err(|e| StoreError::Io(format!("開不了鎖檔 {}：{e}", lock_file.display())))?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(StoreError::Locked { lock_file });
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(StoreError::Io(format!(
-                    "拿不到鎖 {}：{e}",
-                    lock_file.display()
-                )));
-            }
-        }
         // 從這裡起任何一步失敗返回，丟掉 `lock` 都先放鎖再關檔。
-        let mut lock = DbLock(file);
-        // 只給人看是誰拿著，程式不讀它；寫不進去不影響鎖。
-        let _ = lock
-            .0
-            .set_len(0)
-            .and_then(|()| writeln!(lock.0, "{}", std::process::id()));
+        let lock = take_lock(path)?;
 
         let mut conn = Connection::open(path)?;
         // 先認是不是 foreman 的檔，再看結構版本：別支程式的檔結構版本很大時，該說「不是 foreman 的」，

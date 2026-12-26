@@ -162,14 +162,7 @@ pub fn claim_work(
     created_at: Millis,
 ) -> Result<PathBuf, String> {
     let work = work_root.join(format!("j{job}"));
-    let owner = read_json::<Owner>(work_root, &format!("j{job}.owner"), OWNER_FORMAT);
-    if let Err(ReadError::Io(e)) = &owner {
-        return Err(format!(
-            "AI 資料夾 {} 的歸屬記號讀不到：{e}",
-            work.display()
-        ));
-    }
-    let ours = matches!(owner, Ok(Some(o)) if o.created_at == created_at);
+    let ours = owned_by(work_root, job, created_at)?;
     if !ours && std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some()) {
         let old = work_root.join(format!("j{job}.old-{}", super::run::now_ms()));
         std::fs::rename(&work, &old)
@@ -191,6 +184,18 @@ pub fn claim_work(
         .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
     write_owner(work_root, job, created_at)?;
     Ok(work)
+}
+
+/// `j<工作>.owner` 是不是寫著這一件（建立時間對得上）；不在、讀不懂都算不是，讀不到（磁碟的錯、權限）回錯。
+pub(crate) fn owned_by(work_root: &Path, job: JobId, created_at: Millis) -> Result<bool, String> {
+    let owner = read_json::<Owner>(work_root, &format!("j{job}.owner"), OWNER_FORMAT);
+    if let Err(ReadError::Io(e)) = &owner {
+        return Err(format!(
+            "AI 資料夾 {} 的歸屬記號讀不到：{e}",
+            work_root.join(format!("j{job}")).display()
+        ));
+    }
+    Ok(matches!(owner, Ok(Some(o)) if o.created_at == created_at))
 }
 
 /// 寫 `j<工作>.owner`（這個 AI 資料夾屬於哪一件工作）。`claim_work` 與巡查派工前的 `prepare_work` 共用。

@@ -14,11 +14,14 @@
 //! - `refs/foreman/ai-head`、`refs/foreman/ai-tree`：AI 那份上次跟哪一顆提交、哪一份內容同步。
 //! - `refs/foreman/carried`：合併那格自己把主分支併進來做出的那個提交（沒衝突、AI 沒動手）；做過、還沒推被砍，重來認得出來。
 //! - `refs/foreman/merging`：等檢查或合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）把它當第二個上一個提交，存好才刪。
+//! - `refs/foreman/placing`：正在把 AI 那份換成帶衝突記號的內容、或換回來；換完就刪。它在的時候 AI 那份沒有要留的東西，
+//!   內容也可能只換了一半：暫停的卡不帶那一份（`paused_work.rs`），下一個 AI 開始前先換完（`worker/collect.rs`）。
 //! - `refs/foreman/handing`：等檢查那格把衝突交給 AI 之前，這份原本在哪個提交；交到一半被砍，重來照它退回（`wait_conflict.rs`）。
 //! - `refs/foreman/collected`：取回那格最後一次過的時候在哪個提交，在它歷史裡的別人的提交都算審過（`github/others.rs`）。
 //!   推分支那格把沒推的壓成一顆時跟著換（`push.rs`）。
 //!   只有會收別人提交的表（`github::takes_in`）記；不會收的表在等檢查那格刪掉它。
 //! - `refs/foreman/taken`：最後一次收進別人的提交（含解衝突帶進來的）時，PR 在哪一版；推分支那格靠它認出「收進來又被拿掉」。
+//! - `refs/foreman/paused-work`：暫停時要給使用者抓的那一顆（AI 改到一半的也在裡面）；只有 `paused_work.rs` 寫，工作接著走不看它。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
 //! 專案的測試碰得到這一份：跑之前把分支與上面全部的記號記在旁邊的 `j12.checking`（檔），跑完或下次接著做時照它還原
@@ -56,6 +59,8 @@ pub const REF_BRANCH_DONE: &str = "refs/foreman/branch-done";
 pub const REF_CARRIED: &str = "refs/foreman/carried";
 /// 跟主分支文字衝突、交給 AI 解時，主分支那個提交（見檔頭）。
 pub const REF_MERGING: &str = "refs/foreman/merging";
+/// 正在換 AI 那份的檔（見檔頭）。
+pub const REF_PLACING: &str = "refs/foreman/placing";
 
 /// 等檢查那格把衝突交給 AI 之前，控制程式那份原本在哪個提交（見檔頭）。
 pub const REF_HANDING: &str = "refs/foreman/handing";
@@ -63,6 +68,8 @@ pub const REF_HANDING: &str = "refs/foreman/handing";
 pub const REF_COLLECTED: &str = "refs/foreman/collected";
 /// 最後一次收進別人推的提交時，收的是哪一版（推之前看它還在不在 PR）。
 pub const REF_TAKEN: &str = "refs/foreman/taken";
+/// 暫停時要給使用者抓的那一顆（見檔頭）。
+pub const REF_PAUSED_WORK: &str = "refs/foreman/paused-work";
 
 /// 超過這個大小（位元組）的檔不帶走，取回那格算不過。50 MiB：GitHub 從這個大小開始警告、100 MiB 直接擋；
 /// 再大的多半是下載的資料、模型、編譯產物。跟第一版取回（`collect.rs` 的 `MAX_COPY_BYTES`）同一個數字。
@@ -886,6 +893,23 @@ pub fn renew_ai(
             .map_err(|e| format!("舊的 AI 那份 {} 刪不掉：{e}", old.display()))?;
     }
     Ok(())
+}
+
+/// 把 `tree` 的內容倒進 `dir`。`from`：`dir` 現在剛好是哪份內容；`None` 是空的資料夾。
+/// 不先存現在的樣子，所以只給剛做好、沒有人動過的資料夾用（`backup_put_back.rs`）；AI 正在用的走 `put_back`。
+pub(crate) fn pour(
+    control: &Path,
+    dir: &Path,
+    from: Option<&str>,
+    tree: &str,
+) -> Result<(), String> {
+    over(control, dir)
+        .args(["read-tree", from.unwrap_or("--empty")])
+        .run()?;
+    over(control, dir)
+        .args(["read-tree", "-u", "--reset", tree])
+        .run()
+        .map(|_| ())
 }
 
 /// 在原地把 AI 那份的檔變成 `tree` 的內容（含合到一半、帶衝突記號的），清掉多的檔與特殊檔，留被忽略的（編譯結果）。
