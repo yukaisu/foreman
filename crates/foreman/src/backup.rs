@@ -16,6 +16,9 @@
 //! 哪種錯再跑一次會不一樣（`Failed`）：參數錯 `BadInput`、原檔不在或開不了 `Source`、原檔壞了 `Damaged`，重跑多半一樣；
 //! 其他 `NotMade`，等一下再跑可能就好。這裡一律不重試，由叫它的人決定（每天那份 30 分鐘後再試）；重做只多寫一份暫存，不會重複做任何對外的事。
 //!
+//! `settings/`：你在這台電腦寫的設定（保護清單、大檢查的兩支腳本、服務檔），照設定資料夾底下原本的位置放，整份抄、不看內容。
+//! 抄不到的只說一聲，備份照樣算做成：資料檔重要得多。是捷徑的檔跳過，免得把別處的檔抄進來；資料夾本身是捷徑的跟過去抄。
+//!
 //! 還沒推的改動留不到的不讓整份失敗：是哪件、為什麼寫進 `backup.json` 的 `left_out`，由叫它的人說。
 //!
 //! 刻意不備份的：工作資料夾裡被 git 忽略的檔與編譯結果（大的有好幾 GB）、對話內容（在 Claude 自己的資料夾）、登入資料。
@@ -32,6 +35,7 @@ use crate::workspace::{Places, remove_tree};
 use foreman_core::snapshot::fingerprint;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -53,7 +57,7 @@ pub const KEEP_DAILY: usize = 30;
 /// 什麼時候改：備份大到好的硬碟也要寫好幾分鐘時。
 pub const WAIT: Duration = Duration::from_secs(600);
 
-/// 對話編號檔與歸屬記號一個最多多大。平常不到 1 KB；超過的不是控制程式寫的，跳過。
+/// 對話編號檔、歸屬記號、設定檔一個最多多大。前兩種平常不到 1 KB、設定檔最大約 6 KB；超過的多半是放錯的東西，跳過。
 const NOTE_LIMIT: u64 = 1024 * 1024;
 
 /// `backup.json` 最多寫多大。`NOTE_LIMIT` 的一半：超過那個就讀不回來，刪舊的那段會不認得它。
@@ -110,6 +114,9 @@ pub struct Order<'a> {
     pub program: &'a [PathBuf],
     /// 還沒推的改動最多留多大、花多久（正式的一律 `Limits::default()`，測試給小的）。
     pub limits: Limits,
+    /// 設定資料夾（平常是 `~/.config`），從裡面抄 `settings/`；`None` 不抄。這裡不自己看環境：
+    /// 直接叫這支的測試會抄到開發機真的設定。
+    pub config: Option<&'a Path>,
 }
 
 /// 一件工作還沒推的改動：`unpushed/` 裡那兩個檔（`backup_work.rs`）。
@@ -244,7 +251,7 @@ pub fn make_with(order: &Order, say: &mut dyn FnMut(&str), before: Before) -> Re
         copy: &copy,
         packed: &packed,
     };
-    let filled = fill(&tmp, &local, &db, note, order.program, say, before);
+    let filled = fill(&tmp, &local, &db, note, order, say, before);
     // 沒搬成也清：最多 1 GB，不留在資料檔那顆硬碟。
     if let Err(why) = remove_tree(&packing) {
         say(&format!("暫放的還沒推的改動{why}"));
@@ -382,7 +389,7 @@ fn fill(
     local: &Local,
     db: &Path,
     mut note: Note,
-    program: &[PathBuf],
+    order: &Order,
     say: &mut dyn FnMut(&str),
     before: Before,
 ) -> Result<Note, Failed> {
@@ -403,23 +410,42 @@ fn fill(
     let talks = tmp.join("talks");
     dir(&talks)?;
     for (from, suffix) in [(runs_dir(db), "-talks.json"), (work_dir(db), ".owner")] {
-        for (name, bytes) in small_files(&from, suffix, say) {
+        let numbered = |name: &str| {
+            let number = (name.strip_prefix('j')).and_then(|n| n.strip_suffix(suffix));
+            number.is_some_and(|n| digits(n, 1..=20))
+        };
+        for (name, bytes, _) in small_files(&from, &numbered, say) {
             write(&mut bytes.as_slice(), &talks.join(name), 0o600)?;
         }
     }
     synced(&talks)?;
-    if !program.is_empty() {
+    // 只有你讀得到；原本能執行的照樣能執行。
+    let private = |mode: u32| if mode & 0o111 != 0 { 0o700 } else { 0o600 };
+    let mut made: Vec<PathBuf> = Vec::new();
+    for (name, bytes, mode) in order.config.map_or_else(Vec::new, |c| settings(c, say)) {
+        let target = tmp.join("settings").join(name);
+        let above: Vec<&Path> = (target.ancestors().skip(1))
+            .take_while(|up| *up != tmp)
+            .collect();
+        for up in above.into_iter().rev() {
+            if !made.iter().any(|m| m == up) {
+                dir(up)?;
+                made.push(up.to_path_buf());
+            }
+        }
+        write(&mut bytes.as_slice(), &target, private(mode))?;
+    }
+    for path in made.iter().rev() {
+        synced(path)?;
+    }
+    if !order.program.is_empty() {
         let kept = tmp.join("program");
         dir(&kept)?;
-        for file in program {
+        for file in order.program {
             let from = open(file)?;
-            let run = (from.metadata()).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+            let mode = from.metadata().map_or(0, |m| m.permissions().mode());
             let name = file.file_name().unwrap_or_default();
-            write(
-                &mut &from,
-                &kept.join(name),
-                if run { 0o700 } else { 0o600 },
-            )?;
+            write(&mut &from, &kept.join(name), private(mode))?;
         }
         synced(&kept)?;
     }
@@ -513,18 +539,58 @@ fn pump(from: &mut dyn Read, into: &mut dyn Write) -> io::Result<String> {
     }
 }
 
-/// `dir` 最上層的 `j<數字><suffix>`，照名字排。工人隨時會改它們，但一律先寫暫存再改名，讀到的都是完整的一份。
-/// 捷徑、管道、太大的跳過並說一聲：那不是控制程式寫的，跟著捷徑會把別處的檔抄進備份。
-fn small_files(dir: &Path, suffix: &str, say: &mut dyn FnMut(&str)) -> Vec<(String, Vec<u8>)> {
+/// 設定資料夾裡要抄的：（相對於它的路徑, 內容, 權限）。`foreman/` 最上層的每一個；`systemd/user/` 裡 `foreman` 這個服務
+/// 與大檢查的（`foreman.`、`foreman-` 開頭），連同 `foreman.service.d/` 這種補充設定。測試環境的叫 `stage-foreman`，不收。
+fn settings(config: &Path, say: &mut dyn FnMut(&str)) -> Vec<(PathBuf, Vec<u8>, u32)> {
+    const UNITS: &str = "systemd/user";
+    let ours = |name: &str| name.starts_with("foreman.") || name.starts_with("foreman-");
+    let mut more: Vec<String> = (std::fs::read_dir(config.join(UNITS)).into_iter())
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| ours(name) && name.ends_with(".d"))
+        .collect();
+    more.sort();
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let number = (name.strip_prefix('j')).and_then(|n| n.strip_suffix(suffix));
-        if !number.is_some_and(|n| digits(n, 1..=20)) {
+    let mut take = |sub: &str, wanted: &dyn Fn(&str) -> bool| {
+        for (name, bytes, mode) in small_files(&config.join(sub), wanted, say) {
+            found.push((Path::new(sub).join(name), bytes, mode));
+        }
+    };
+    take("foreman", &|_| true);
+    take(UNITS, &|name| ours(name) && !name.ends_with(".d"));
+    for dir in more {
+        take(&format!("{UNITS}/{dir}"), &|_| true);
+    }
+    found
+}
+
+/// `dir` 最上層名字合 `wanted` 的檔（名字, 內容, 權限），照名字排；`dir` 不在是空的，列不出來說一聲。
+/// 工人隨時會改對話編號那些，但一律先寫暫存再改名，讀到的都是完整的一份。
+/// 捷徑、管道、資料夾、太大的跳過並說一聲：跟著捷徑會把別處的檔抄進備份。
+fn small_files(
+    dir: &Path,
+    wanted: &dyn Fn(&str) -> bool,
+    say: &mut dyn FnMut(&str),
+) -> Vec<(OsString, Vec<u8>, u32)> {
+    let mut found = Vec::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                say(&format!("跳過 {}：列不出來：{e}", dir.display()));
+            }
+            return found;
+        }
+    };
+    for entry in entries.flatten() {
+        // 名字照原樣留著：不是 UTF-8 的換成文字後可能撞名，整份備份就做不成。
+        let name = entry.file_name();
+        if !wanted(&name.to_string_lossy()) {
             continue;
         }
         match read_regular(&entry.path(), NOTE_LIMIT) {
-            Ok((bytes, _)) => found.push((name, bytes)),
+            Ok((bytes, mode)) => found.push((name, bytes, mode)),
             // 列出來之後才被收走的：那件工作剛收尾，不用備份。
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => say(&format!("跳過 {}：{e}", entry.path().display())),

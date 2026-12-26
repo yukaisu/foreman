@@ -9,6 +9,7 @@ use crate::backup_work::Limits;
 use crate::cmd_job;
 use crate::cmd_table::say;
 use crate::exit;
+use crate::guard::local::config_home;
 use crate::who;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -53,6 +54,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         return exit::BAD_INPUT;
     }
     let now = cmd_job::clock()();
+    let config = config_home(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
     let (send, done) = mpsc::channel();
     std::thread::spawn(move || {
         let order = Order {
@@ -62,6 +67,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             now,
             program: &flags.keep,
             limits: Limits::default(),
+            config: config.as_deref(),
         };
         // 收的那頭等不到、先走了也沒關係：整支程式跟著結束。
         let _ = send.send(backup::make(&order, &mut |line| say(line)));
