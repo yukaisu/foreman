@@ -468,6 +468,14 @@ impl Marks {
     fn was(&self) -> Option<&(String, BTreeMap<String, String>)> {
         self.checking.as_ref()?.was.as_ref()
     }
+
+    /// 沒在跑測試，或在跑、但分支與記號都還沒被動過。紀錄讀不懂就不知道，當成動過。
+    fn unmoved(&self) -> bool {
+        self.checking.is_none()
+            || self.was().is_some_and(|(head, refs)| {
+                *head == self.head && refs.iter().all(|(name, id)| self.at(name) == Some(id))
+            })
+    }
 }
 
 /// AI 那份有沒有在換：換檔用的清單的（編號, 大小, 時間）、資料夾的編號、舊份名單。
@@ -577,8 +585,12 @@ impl One<'_> {
         let head_tree = crate::workspace::tree_of(&self.stand, &marks.head).map_err(all)?;
         let mut saved = Saved::default();
         if with_ai {
-            let from = marks.at(REF_AI_TREE).unwrap_or(&head_tree);
-            saved = git::until(ai_until, || self.save(&marks, &side, from, max, ai_until))?;
+            // 被忽略、但進了版控的檔要靠起點才認得出來；測試可能把記號刪了，紀錄裡有就用紀錄的。
+            let from = match self.noted(&marks, REF_AI_TREE)? {
+                Some(id) => id,
+                None => marks.at(REF_AI_TREE).unwrap_or(&head_tree).to_string(),
+            };
+            saved = git::until(ai_until, || self.save(&marks, &side, &from, max, ai_until))?;
         }
 
         let mut note = JobNote {
@@ -720,7 +732,7 @@ impl One<'_> {
                 && clean
                 && self.remote
                 && marks.at(&main_ref(branch)) == Some(&marks.head)
-                && marks.checking.is_none()
+                && marks.unmoved()
             {
                 return Ok(Done::OnGithub(branch.to_string()));
             }
@@ -759,15 +771,23 @@ impl One<'_> {
         let rerun = match read_regular(&git_dir(&self.control).join(rerun_mark::RERUN_FILE), SMALL)
         {
             Ok((bytes, _)) => Some(bytes),
-            // 不在、被換成別的：`undo_killed` 也都當沒有。
+            // 不在、被換成別的：`undo_old` 也都當沒有。
             Err(_) => None,
         };
         let checking = rerun_mark::noted(&self.control, SMALL).map_err(all)?;
+        let branch = (on.code == 0).then(|| on.line());
+        let was = checking.as_ref().and_then(|n| n.was.as_ref());
+        // 測試切到還沒有提交的新分支、或刪掉現在這條：指不到提交，用紀錄的那一版，當成沒切在分支上（放回後照紀錄切回去）。
+        let (branch, head) = match (crate::workspace::head(&self.control), was) {
+            (Ok(head), _) => (branch, head),
+            (Err(_), Some((head, _))) => (None, head.clone()),
+            (Err(why), None) => return Err(all(why)),
+        };
         Ok(Marks {
             refs,
             checking,
-            branch: (on.code == 0).then(|| on.line()),
-            head: crate::workspace::head(&self.control).map_err(all)?,
+            branch,
+            head,
             rerun,
         })
     }
@@ -789,16 +809,20 @@ impl One<'_> {
         })
     }
 
-    /// 控制程式那份的一個設定；沒設是 `None`。
     /// 打包檔從主分支哪一顆之後開始。測試正在跑時照紀錄的：現在的可能被它移到還沒推的提交上，照那個打包會漏掉那些提交。
     fn main_at(&self, marks: &Marks) -> Result<Option<String>, Stop> {
         let name = main_ref(self.main);
-        if let Some(id) = marks.was().and_then(|(_, refs)| refs.get(&name))
-            && !self.kinds(BTreeSet::from([id]))?.is_empty()
-        {
-            return Ok(Some(id.clone()));
-        }
-        Ok(marks.at(&name).map(str::to_string))
+        let noted = self.noted(marks, &name)?;
+        Ok(noted.or_else(|| marks.at(&name).map(str::to_string)))
+    }
+
+    /// 測試跑之前這個記號指到哪；沒在跑、紀錄裡沒有、那個東西不在了都是 `None`。
+    fn noted(&self, marks: &Marks, name: &str) -> Result<Option<String>, Stop> {
+        let Some(id) = marks.was().and_then(|(_, refs)| refs.get(name)) else {
+            return Ok(None);
+        };
+        let there = !self.kinds(BTreeSet::from([id]))?.is_empty();
+        Ok(there.then(|| id.clone()))
     }
 
     /// 這幾個編號還在的，各是什麼（`commit`、`tree`）。
@@ -818,6 +842,7 @@ impl One<'_> {
         Ok(text.lines().filter_map(row).collect())
     }
 
+    /// 控制程式那份的一個設定；沒設是 `None`。
     fn setting(&self, key: &str) -> Result<Option<String>, Stop> {
         let out = Git::local(&self.control)
             .args(["config", "--get", key])

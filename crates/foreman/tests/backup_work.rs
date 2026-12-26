@@ -240,42 +240,76 @@ fn everything_comes_back_from_the_bundle_and_main() {
 }
 
 /// 專案的測試跑到一半、把分支與記號（連主分支那個）移走時備份：放回去之後照紀錄還原得了，還沒推的提交都在。
+/// 第 2 件連 HEAD 都指不到提交。
 #[test]
 fn a_backup_taken_while_tests_move_things_still_restores() {
-    let d = desk("checking", 1, 1);
-    let control = d.site.control(1);
-    let start = sh_git(&control, &["rev-parse", "HEAD"]);
-    d.commit(1, "還沒推.txt", b"mine");
-    // 只有記號指得到的內容。
-    d.write(1, "取回過.txt", b"seen");
-    let snap = foreman::workspace::snapshot(&control, &d.site.ai(1), "HEAD").unwrap();
-    foreman::workspace::set_ref(&control, "refs/foreman/ai-tree", &snap.tree).unwrap();
-    std::fs::remove_file(d.site.ai(1).join("取回過.txt")).unwrap();
-    let want = marks(&control);
-    rerun_mark::write(&control, Some("main")).unwrap();
+    let d = desk("checking", 2, 2);
+    let mut want = Vec::new();
+    for job in [1, 2] {
+        let control = d.site.control(job);
+        let git = |args: &[&str]| sh_git(&control, args);
+        let start = git(&["rev-parse", "HEAD"]);
+        // 被忽略、但進了版控的檔，AI 那份也有。
+        for dir in [&control, &d.site.ai(job)] {
+            std::fs::create_dir_all(dir.join("target")).unwrap();
+            std::fs::write(dir.join("target/keep.txt"), "keep").unwrap();
+        }
+        git(&["add", "-f", "target/keep.txt"]);
+        d.commit(job, "還沒推.txt", b"mine");
+        // 只有記號指得到的內容。
+        d.write(job, "取回過.txt", b"seen");
+        let snap = foreman::workspace::snapshot(&control, &d.site.ai(job), "HEAD").unwrap();
+        foreman::workspace::set_ref(&control, "refs/foreman/ai-tree", &snap.tree).unwrap();
+        want.push(marks(&control));
+        rerun_mark::write(&control, Some("main")).unwrap();
 
-    // 測試把主分支記號移到還沒推的那顆，分支退回起點，記號刪掉。
-    sh_git(
-        &control,
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    );
-    sh_git(&control, &["reset", "-q", "--hard", start.trim()]);
-    sh_git(&control, &["update-ref", "-d", "refs/foreman/ai-tree"]);
-    // 太大、而移走後的樣子剛好都推過：不能說已經在 GitHub 上，還沒推的那顆只有紀錄指著。
-    let branch = sh_git(&control, &["symbolic-ref", "--short", "HEAD"]);
-    let pushed = format!("refs/remotes/origin/{}", branch.trim());
-    sh_git(&control, &["update-ref", &pushed, "HEAD"]);
-    let full = d.pack(small(0));
-    assert_eq!(left(&full), [(1, Kind::BranchTooBig, Only::Nothing)]);
+        // 測試把主分支記號移到還沒推的那顆，分支退回起點，記號刪掉。
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["reset", "-q", "--hard", start.trim()]);
+        git(&["update-ref", "-d", "refs/foreman/ai-tree"]);
+        if job == 2 {
+            let branch = git(&["symbolic-ref", "HEAD"]);
+            git(&["checkout", "-q", "--orphan", "tmp"]);
+            git(&["update-ref", "-d", branch.trim()]);
+        }
+    }
     let packed = d.pack(Limits::default());
-    assert_eq!((left(&packed), &packed.jobs[..]), (vec![], &[1][..]));
+    assert_eq!((left(&packed), &packed.jobs[..]), (vec![], &[1, 2][..]));
 
-    std::fs::remove_dir_all(&control).unwrap();
-    let (at, note) = d.rebuild(1);
-    std::fs::write(rerun_mark::note_of(&at), note.checking.unwrap()).unwrap();
-    assert_eq!(rerun_mark::undo(&at), Ok(None));
-    assert_eq!(marks(&at), want);
-    assert_eq!(std::fs::read(at.join("還沒推.txt")).unwrap(), b"mine");
+    for (job, want) in [1, 2].into_iter().zip(want) {
+        std::fs::remove_dir_all(d.site.control(job)).unwrap();
+        let (at, note) = d.rebuild(job);
+        std::fs::write(rerun_mark::note_of(&at), note.checking.unwrap()).unwrap();
+        assert_eq!(rerun_mark::undo(&at), Ok(None));
+        assert_eq!(marks(&at), want);
+        assert_eq!(std::fs::read(at.join("還沒推.txt")).unwrap(), b"mine");
+        let keep = format!("{}:target/keep.txt", note.ai.unwrap().tree);
+        assert_eq!(sh_git(&at, &["cat-file", "-p", &keep]), "keep");
+    }
+}
+
+/// 太大、測試正在跑：什麼都沒動、全推過的照樣算在 GitHub 上；移走後的樣子剛好都推過的不算，還沒推的那顆只有紀錄指著。
+#[test]
+fn what_tests_moved_is_not_taken_as_pushed() {
+    let d = desk("checking-pushed", 1, 1);
+    let control = d.site.control(1);
+    let git = |args: &[&str]| sh_git(&control, args);
+    let start = git(&["rev-parse", "HEAD"]);
+    d.commit(1, "a.txt", b"a");
+    d.write(1, "a.txt", b"a");
+    let branch = git(&["symbolic-ref", "--short", "HEAD"]);
+    let pushed = format!("refs/remotes/origin/{}", branch.trim());
+    git(&["update-ref", &pushed, "HEAD"]);
+    git(&["update-ref", "refs/foreman/ai-tree", "HEAD^{tree}"]);
+    rerun_mark::write(&control, Some("main")).unwrap();
+    let packed = d.pack(small(0));
+    assert_eq!((left(&packed), packed.on_github.len()), (vec![], 1));
+
+    git(&["reset", "-q", "--hard", start.trim()]);
+    git(&["update-ref", &pushed, "HEAD"]);
+    std::fs::remove_file(d.site.ai(1).join("a.txt")).unwrap();
+    let packed = d.pack(small(0));
+    assert_eq!(left(&packed), [(1, Kind::BranchTooBig, Only::Nothing)]);
 }
 
 /// 打包途中記號動了：重做，留下的是新的；每次都動就說一直在變，不留半新半舊的。
