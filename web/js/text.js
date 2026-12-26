@@ -865,15 +865,20 @@ export function planHalves(text) {
 
 // 摘要的「怎麼做」分成兩份：AI 替你決定的（拿掉開頭那幾個字）、其餘的做法。沒有的那份是 null。
 // AI 有時會加粗或加條列記號，一樣算：漏認的話，做法只剩一句時這條會從卡片上不見。
-// 認的時候放寬（清單記號、編號、粗體斜體、引號都行）；拿掉時只拿跟開頭成對的那組記號，內容自己的粗體不動。
-const MINE = /^(?:\s|[-•>]|\*\s|\d+[.、)）]|[（(]\d+[)）])*([*_]*)[「『]?替你決定的[」』]?([*_]*)\s*[：:]\s*/;
+// 前面沒有別的字就算（清單記號、編號、粗體、引號都不是字）。拿掉的只有開頭與跟它成對的收尾；看不出怎麼收就照原文留著，不動內容。
+const MINE = /^[^\p{L}]*替你決定的/u;
+const HEAD = /^([^\p{L}]*)替你決定的([^\p{L}：:]*)[：:]\s*/u;
 function mineText(x) {
-  const [head, open, close] = MINE.exec(x);
-  const text = x.slice(head.length);
-  if (!open || close) return text;
-  // 開頭的記號在冒號後面才收：「**替你決定的：** 甲」「**替你決定的：甲**，因為…」。
-  let shut = false;
-  return text.replace(/[*_]+/g, (run) => (shut || run !== open ? run : ((shut = true), ''))).trim();
+  const m = HEAD.exec(x);
+  if (!m) return x.trim(); // 沒有冒號：整句留著
+  const text = x.slice(m[0].length).trim();
+  const open = /[*_]+(?![*_\s])/.exec(m[1])?.[0];
+  if (!open || /[*_]/.test(m[2])) return text;
+  // 記號在冒號後面才收：「**替你決定的：** 甲」「**替你決定的：甲**，因為…」「**替你決定的：甲**」。
+  if (text.startsWith(open)) return text.slice(open.length).trim();
+  const mid = open === '**' ? text.search(/\*\*[，。；、]/) : -1;
+  if (mid >= 0) return text.slice(0, mid) + text.slice(mid + 2);
+  return text.endsWith(open) ? text.slice(0, -open.length).trim() : text;
 }
 export function decided(how) {
   const all = (Array.isArray(how) ? how : [how]).filter((x) => typeof x === 'string' && x.trim());
