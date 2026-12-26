@@ -17,7 +17,7 @@
 //! 不再試：太大、git 太久沒回、硬碟寫不進去、AI 那份是捷徑——馬上再試也一樣，還會吃掉別件的時間。重做只多寫替身，沒有對外的事。
 //! AI 那部分不成時只留已經存成提交的；整件不成只漏那一件。這支不回錯，漏了什麼寫在 `Packed` 裡。
 //!
-//! 怎麼放回去（要連得上 GitHub；`tests/backup_work.rs` 的 `rebuild` 照這個做）：
+//! 怎麼放回去（要連得上 GitHub；`foreman backup put-back`，做的是 `backup_put_back.rs`，`tests/backup_work.rs` 的 `rebuild` 另照這個拼一次）：
 //! 1. `git init` 一個空的 repo，從遠端抓主分支到 `refs/remotes/origin/<main>`。
 //! 2. `git fetch <那件>.bundle 'refs/*:refs/unpacked/*'`。印 `lacks these prerequisite commits`＝遠端已經沒有當時主分支那一顆
 //!    （歷史被整個換掉），那件放不回去。
@@ -79,8 +79,8 @@ const SMALL: u64 = MIB;
 /// `backup.json` 裡沒留到的最多記幾筆，其餘只記幾件（它太大會讀不回來，見 `backup.rs` 的 `NOTE_LIMIT`）。
 const MOST_LEFT: usize = 200;
 /// 一筆最多列幾個檔名、一個檔名與 git 原文各最多幾個字。
-const MOST_FILES: usize = 5;
-const LONG: usize = 200;
+pub(crate) const MOST_FILES: usize = 5;
+pub(crate) const LONG: usize = 200;
 
 /// 留多大、花多久。正式的一律 `default()`。
 #[derive(Debug, Clone, Copy)]
@@ -1070,7 +1070,7 @@ fn about(bytes: u64) -> String {
 
 impl LeftOut {
     /// 為什麼。檔名最多列 `files` 個、一個 `name` 字。
-    fn why(&self, files: usize, name: usize) -> String {
+    pub(crate) fn why(&self, files: usize, name: usize) -> String {
         let limits = Limits::default();
         let job_max = limits.job_max / MIB;
         match self.kind {
@@ -1117,15 +1117,20 @@ impl LeftOut {
         }
     }
 
-    /// `foreman backup` 印的一行。
-    pub fn say(&self) -> String {
-        let less = match self.only {
+    /// 少了哪一樣。
+    pub(crate) fn less(&self) -> String {
+        match self.only {
             Only::Nothing => "沒留到".to_string(),
             Only::Commits => "只留到已經存成提交的".to_string(),
             Only::NoOld => "少留換新前留著的舊份".to_string(),
             Only::NoEntries => "少留以前每次進格時的內容（不是還沒推的改動，不用處理）".to_string(),
             Only::FewFiles => format!("少留 {} 個檔", self.files_all),
-        };
+        }
+    }
+
+    /// `foreman backup` 印的一行。
+    pub fn say(&self) -> String {
+        let less = self.less();
         let detail = match self.detail.as_str() {
             "" => String::new(),
             detail => format!("（{detail}）"),

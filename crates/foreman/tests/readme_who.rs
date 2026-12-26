@@ -4,7 +4,7 @@
 //!
 //! 邊界：`job criteria --set` 那兩列看第一欄有沒有「核准之後」分鎖了沒；`web pair` 那列有「測試環境」就是測試環境取碼。
 //! `selfcheck` 交的試跑結果不是 `Ask`（另一種要求，`serve_note`、`send_note` 照開工作那欄判），這裡照開工作那欄算；
-//! `backup` 不送要求、自己寫檔，指令那頭照開工作那欄判（`cmd_backup.rs`）。
+//! `backup`（含 `put-back`）不送要求、自己寫檔，指令那頭照開工作那欄判（`cmd_backup.rs`）。
 //! 保護不到：只有網頁送的要求（改去處、併進別件、改標題主線）不在表裡；表下面那幾段說明寫得對不對（靠審查）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

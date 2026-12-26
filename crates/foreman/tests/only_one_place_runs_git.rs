@@ -110,7 +110,9 @@ fn git_name_is_not_handed_to_other_starters() {
 }
 
 /// 會用控制程式那份連外的檔：直接叫 `Git::remote`，或叫幫忙連外的共用函式。
-const REACHES_OUT: [&str; 17] = [
+const REACHES_OUT: [&str; 18] = [
+    // 例外：抓進剛 `git init` 的全新 repo、網址用專案登記的，專案的測試還沒碰過，不必先叫 `ready`。
+    "backup_put_back.rs",
     "engine/program/github/merge.rs",
     "engine/program/github/mod.rs",
     "engine/program/github/others.rs",

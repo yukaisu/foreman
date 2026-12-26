@@ -895,6 +895,23 @@ pub fn renew_ai(
     Ok(())
 }
 
+/// 把 `tree` 的內容倒進 `dir`。`from`：`dir` 現在剛好是哪份內容；`None` 是空的資料夾。
+/// 不先存現在的樣子，所以只給剛做好、沒有人動過的資料夾用（`backup_put_back.rs`）；AI 正在用的走 `put_back`。
+pub(crate) fn pour(
+    control: &Path,
+    dir: &Path,
+    from: Option<&str>,
+    tree: &str,
+) -> Result<(), String> {
+    over(control, dir)
+        .args(["read-tree", from.unwrap_or("--empty")])
+        .run()?;
+    over(control, dir)
+        .args(["read-tree", "-u", "--reset", tree])
+        .run()
+        .map(|_| ())
+}
+
 /// 在原地把 AI 那份的檔變成 `tree` 的內容（含合到一半、帶衝突記號的），清掉多的檔與特殊檔，留被忽略的（編譯結果）。
 /// 只動跟現在不一樣的檔：沒變的檔時間不動，不會整個重編。
 /// 做不成（AI 留下唯讀的資料夾）就把底下的資料夾補上寫入權限再做一次；拿掉的話 tests/workspace_flow.rs

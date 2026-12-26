@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 
 /// 不是寫要執行的檔、可以直接寫的：（檔、處數、理由）。多登記一列要同時改 `allowed_list_is_what_was_reviewed` 的總數。
 const ALLOWED: &[(&str, usize, &str)] = &[
+    (
+        "backup_put_back.rs",
+        4,
+        "複製資料檔、歸屬記號與打包檔，都不執行",
+    ),
     ("cli_board.rs", 1, "資料夾權限"),
     (
         "cli_notify.rs",
@@ -118,5 +123,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (21, 33));
+    assert_eq!((ALLOWED.len(), total), (22, 37));
 }
