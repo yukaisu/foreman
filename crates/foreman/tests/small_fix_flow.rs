@@ -3730,6 +3730,7 @@ fn taken_out_while_waiting_on_an_old_table(clash: bool) {
         assert_eq!(step, "merge", "{reason}");
         assert!(reason.contains("按〔送回去修〕會停在等檢查"), "{reason}");
         assert!(!reason.contains("回到合併卡"), "{reason}");
+        assert!(reason.contains("就直接交給 AI"), "{reason}");
         r.press(job, "B77", json!({"text": "接著做"}));
         let (step, reason) = broken_at(r.stop(job));
         assert_eq!(step, "wait-ci", "{reason}");
