@@ -3105,6 +3105,96 @@ fn others_commit_taken_out_is_still_known_after_switching_to_a_table_that_takes_
     assert!(reason.contains("從 PR 拿掉了"), "{reason}");
 }
 
+/// AI 那份放一個讀不到的檔：換檔、退回都做不成，刪掉它才行。
+fn lock_one_file(ai: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let locked = ai.join("locked.txt");
+    std::fs::write(&locked, "x\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+}
+
+/// 從沒收過別人的提交，解衝突做到一半停下，你把 PR 退回 foreman 較早的一版：停下的字說退回，不說拿掉。
+#[test]
+fn others_commit_never_taken_in_is_not_said_to_be_taken_out() {
+    let half = "refs/foreman/placing/x";
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job) = coding(false, "never", false, move |o| {
+        let s = site_of(o);
+        let mut answer = one(o);
+        match (o.step_name.as_str(), o.entry) {
+            ("code-review", 1) => {
+                answer = Answer::failed("再改", full(o));
+                answer.verdict = Some(Verdict::NotMet);
+            }
+            ("code-review", 2) => {
+                s.push_other(&branch_of(&s), "z.txt");
+                other_first(&s.dir);
+                sh_git(&s.places.control(1), &["update-ref", half, "HEAD"]);
+            }
+            _ => {}
+        }
+        answer
+    });
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
+    let b = r.branch(job);
+    sh_git(&r.site.control(job), &["update-ref", "-d", half]);
+    let first = sh_git(&r.site.remote, &["rev-parse", &format!("{b}~2")]);
+    r.site.reset_remote(&b, first.trim());
+    r.press(job, "B21", Value::Null);
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "wait-ci");
+    assert!(reason.contains("退回較早的一版"), "{reason}");
+}
+
+/// 收過一個，又收第二個（不衝突）收到一半換檔做不成；兩個都拿掉：退回之後還是認得第一個，不推回去。
+#[test]
+fn others_commit_taken_out_is_still_known_after_a_half_done_take_in() {
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job, b, first) = at_the_card(false, "half-take", move |o| {
+        let s = site_of(o);
+        let answer = one(o);
+        if o.step_name == "code-review" && o.entry == 2 {
+            s.push_other(&branch_of(&s), "z.txt");
+            lock_one_file(&s.ai(1));
+        }
+        answer
+    });
+    r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    r.site.reset_remote(&b, &first);
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B26", json!({"reason": "改別的"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "y.txt"), "推回去了：{end:?}");
+    assert_eq!(broken_at(end).0, "push");
+}
+
+/// 第二個由合併那格退回、資料檔已經記成它那一版，解衝突時換檔做不成：重來時分支不退，記號也不能退，只拿掉它一樣停。
+#[test]
+fn others_commit_already_recorded_then_taken_out_is_not_pushed_back() {
+    let one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job, b, _) = at_the_card(false, "recorded", one);
+    let y = r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site.push_other(&b, "z.txt");
+    other_first(&r.site.dir);
+    lock_one_file(&r.site.ai(job));
+    r.press(job, "B24", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    r.site.reset_remote(&b, &y);
+    r.press(job, "B21", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    r.press(job, "B77", json!({"text": "接著做"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "z.txt"), "推回去了：{end:?}");
+    assert_eq!(broken_at(end).0, "push");
+}
+
 /// 收過一個，又推來一個跟主分支衝突的，交給 AI 時換檔做不成而停下；你把兩個都拿掉再接著做：退回之後記的是還在的那個，推分支照樣停。
 #[test]
 fn others_commit_taken_out_is_still_known_after_a_half_done_conflict() {
@@ -3141,7 +3231,6 @@ fn others_commit_taken_out_is_still_known_after_a_half_done_conflict() {
 #[test]
 fn others_commit_taken_out_is_still_known_when_undoing_fails_too() {
     use foreman::worker::collect::{Collector, GitChanged};
-    use std::os::unix::fs::PermissionsExt;
     let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
     let (mut r, job, b, _) = at_the_card(false, "undo-fails", move |o| {
         let s = site_of(o);
@@ -3156,9 +3245,7 @@ fn others_commit_taken_out_is_still_known_when_undoing_fails_too() {
             s.push_other(&branch_of(&s), "z.txt");
             other_first(&s.dir);
             // 讀不到的檔：換檔、退回都做不成。
-            let locked = s.ai(1).join("locked.txt");
-            std::fs::write(&locked, "x\n").unwrap();
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            lock_one_file(&s.ai(1));
         }
         answer
     });

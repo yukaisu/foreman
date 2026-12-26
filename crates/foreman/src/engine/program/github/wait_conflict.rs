@@ -13,6 +13,7 @@ use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
 use super::merge::{both_changed, can_point, keys_first, remote_ahead};
+use super::push::taken_out;
 use super::{CHECKING, Ctx, Step, broken, is_ancestor, others, take_in};
 use crate::store::OtherCommit;
 use crate::workspace::git::Git;
@@ -56,10 +57,7 @@ pub(super) fn hand_over(
             && !can_point(control, at, read_ref(control, REF_CARRIED)?.as_deref())?
         {
             let n = pr.number;
-            let gone = match read_ref(control, REF_TAKEN)? {
-                Some(taken) => !is_ancestor(control, &taken, at)?,
-                None => false,
-            };
+            let gone = taken_out(control, &head(control)?, Some(at))?.is_some();
             return Ok(Some(Step::done(broken(if gone {
                 // 推分支那格會講怎麼選。
                 format!(
