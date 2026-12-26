@@ -865,12 +865,20 @@ export function planHalves(text) {
 
 // 摘要的「怎麼做」分成兩份：AI 替你決定的（拿掉開頭那幾個字）、其餘的做法。沒有的那份是 null。
 // AI 有時會加粗或加條列記號，一樣算：漏認的話，做法只剩一句時這條會從卡片上不見。
-// 只拿掉成對的粗體記號，後面內容自己的粗體不動。
-const MINE = /^\s*(?:(?:[-*•>]|\d+[.、])\s*)?(?:(\*\*|__)替你決定的(?:\1\s*[：:]|[：:]\s*\1)|替你決定的\s*[：:])\s*/;
+// 認的時候放寬（清單記號、編號、粗體斜體、引號都行）；拿掉時只拿跟開頭成對的那組記號，內容自己的粗體不動。
+const MINE = /^(?:\s|[-•>]|\*\s|\d+[.、)）]|[（(]\d+[)）])*([*_]*)[「『]?替你決定的[」』]?([*_]*)\s*[：:]\s*/;
+function mineText(x) {
+  const [head, open, close] = MINE.exec(x);
+  const text = x.slice(head.length);
+  if (!open || close) return text;
+  // 開頭的記號在冒號後面才收：「**替你決定的：** 甲」「**替你決定的：甲**，因為…」。
+  let shut = false;
+  return text.replace(/[*_]+/g, (run) => (shut || run !== open ? run : ((shut = true), ''))).trim();
+}
 export function decided(how) {
   const all = (Array.isArray(how) ? how : [how]).filter((x) => typeof x === 'string' && x.trim());
   const some = (list) => (list.length ? list : null);
-  return { mine: some(all.filter((x) => MINE.test(x)).map((x) => x.replace(MINE, '')).filter(Boolean)), rest: some(all.filter((x) => !MINE.test(x))) };
+  return { mine: some(all.filter((x) => MINE.test(x)).map(mineText).filter(Boolean)), rest: some(all.filter((x) => !MINE.test(x))) };
 }
 
 // 核准卡「做法」那格、〔做法〕那頁開頭。沒有審查全文就不說審過，也不說你不用看。
