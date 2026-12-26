@@ -45,8 +45,8 @@ use crate::store::JobId;
 use crate::store::read::{JobBranch, branches_of};
 use crate::workspace::git::{self, Git};
 use crate::workspace::{
-    MAX_FILE_BYTES, Places, REF_AI_HEAD, REF_AI_TREE, SnapError, Stuck, git_dir, main_ref, own_dir,
-    remove_tree, snapshot_up_to,
+    MAX_FILE_BYTES, Places, REF_AI_HEAD, REF_AI_TREE, REF_PAUSED_WORK, SnapError, Stuck, git_dir,
+    main_ref, own_dir, remove_tree, snapshot_up_to,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -755,6 +755,8 @@ impl One<'_> {
                 let mut parts = l.split(' ').map(str::to_string);
                 Some((parts.next()?, parts.next()?, parts.next()?))
             })
+            // 打開暫停的卡時另存的：AI 沒存的改動這裡本來就另外收，算進來會讓「太大」連還沒推的提交一起漏掉。
+            .filter(|(name, ..)| name != REF_PAUSED_WORK)
             .collect();
         // 結束碼 1 是沒切在分支上。
         let on = Git::local(&self.control)

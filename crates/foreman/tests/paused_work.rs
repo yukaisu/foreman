@@ -253,7 +253,8 @@ fn an_unfinished_merge_is_said() {
         (both.as_str(), vec!["src/lib.rs"]),
         ("pub fn a() { 兩邊 }\n>>>>>>> x\n", vec!["src/lib.rs"]),
         ("pub fn a() { 兩邊 }\n", vec![]),
-        ("pub fn a() { 這件 }\n", vec![]),
+        // 跟分支一模一樣：可能是檔還沒換過去，寧可說還沒解完。
+        ("pub fn a() { 這件 }\n", vec!["src/lib.rs"]),
     ] {
         write(&s.ai(1), "src/lib.rs", now);
         let r = ready(&s, 1);
@@ -267,6 +268,49 @@ fn an_unfinished_merge_is_said() {
         assert_eq!(on.trim(), format!("{head} {main}"), "{now}");
         assert_eq!(r.unpushed, Some(2), "主分支的那個不算");
     }
+}
+
+/// 記號記了、主分支的改動卻不在 AI 那份：不能說併過主分支，不然你再併時 git 說早就併過，主分支新加的檔就不見。
+#[test]
+fn a_merge_that_never_reached_the_ai_is_not_claimed() {
+    let s = site("paused-handing");
+    let head = s.coded(1, "pub fn a() { 這件 }\n");
+    let main = s.on_main(
+        "x",
+        &[
+            ("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes())),
+            ("other.txt", Some("主分支新加的\n".as_bytes())),
+        ],
+    );
+    let control = s.control(1);
+    sh_git(&control, &["fetch", "-q", "origin", "main"]);
+    let merged = foreman::workspace::merge_tree::merge_tree(&control, &head, &main).unwrap();
+    let set = |name: &str, id: &str| {
+        sh_git(
+            &control,
+            &["update-ref", &format!("refs/foreman/{name}"), id],
+        );
+    };
+    let synced = at(&control, "refs/foreman/ai-tree");
+    set("merging", &main);
+    // 只記了主分支那個、連內容也記了但檔還沒換。
+    for tree in [&synced, &merged.tree] {
+        set("ai-tree", tree);
+        let r = ready(&s, 1);
+        assert_eq!((r.unsaved, r.unsolved), (false, vec![]), "{tree}");
+        assert_eq!(at(&control, MARK), head);
+    }
+    // AI 那份之後換新、又改了：照平常帶，只接在這件後面。
+    set("ai-tree", &synced);
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 又改 }\n");
+    assert!(ready(&s, 1).unsaved);
+    assert_eq!(at(&control, &format!("{MARK}^@")), head);
+    // 真的交過去的：兩個都接，新加的檔也在。
+    set("ai-tree", &merged.tree);
+    write(&s.ai(1), "other.txt", "主分支新加的\n");
+    assert_eq!(ready(&s, 1).unsolved, Vec::<String>::new());
+    assert_eq!(at(&control, &format!("{MARK}^2")), main);
+    assert!(files(&control, MARK).contains(&"other.txt".to_string()));
 }
 
 /// 取回存好提交、分支還沒推進就被停：這一輪改的要帶到。
@@ -320,6 +364,26 @@ fn work_on_an_older_version_is_not_stacked_on_top() {
     assert_eq!(at(&control, MARK), at(&control, "HEAD"));
     write(&s.ai(1), "src/lib.rs", "pub fn a() { 1 }\n");
     assert_eq!(ready(&s, 1).not_in, None, "AI 沒改就不用說");
+
+    // 分支被退回去：AI 沒再改，但退掉的那一輪只剩它那份有。
+    let work = s.coded(2, "pub fn a() { 1 }\n");
+    assert_eq!(ready(&s, 2).not_in, None);
+    let control = s.control(2);
+    sh_git(&control, &["commit", "-q", "--allow-empty", "-m", "再一輪"]);
+    sh_git(&control, &["update-ref", "refs/foreman/ai-head", "HEAD"]);
+    sh_git(&control, &["reset", "-q", "--hard", &format!("{work}^")]);
+    let r = ready(&s, 2);
+    assert_eq!((r.unsaved, r.not_in), (false, Some(s.ai(2))));
+}
+
+/// 分支名會進照貼的指令：專案的測試切到帶指令的名字時不給抓法。
+#[test]
+fn a_branch_name_that_is_not_ours_is_not_pasted() {
+    let s = site("paused-name");
+    s.coded(1, "pub fn a() { 1 }\n");
+    let bad = "foreman/1217-1;touch${IFS}PWNED";
+    sh_git(&s.control(1), &["checkout", "-q", "-b", bad]);
+    assert!(unknown(&s, 1).0.contains("認不出工作分支"));
 }
 
 /// 帶不走的檔寫得出來；檔名裡的換行不會多出一行。

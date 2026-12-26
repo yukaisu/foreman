@@ -61,7 +61,7 @@ export function pausedText(job, data) {
   const plan = str(data.plan?.text);
   const direction = str(data.direction?.text);
   const head = [
-    `接著做這件工作：「${job.title ?? `#${job.id}`}」（foreman 的工作 ${job.id}，暫停中）`,
+    `接著做這件工作：「${(str(job.title) ?? `#${job.id}`).replace(/\s+/g, ' ').trim()}」（foreman 的工作 ${job.id}，暫停中）`,
     step ? `做到哪：${step}` : null,
     `程式在分支 ${p.branch}。先跑這行抓回來，再切到這條分支：`,
     p.fetch,

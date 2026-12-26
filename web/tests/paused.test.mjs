@@ -87,6 +87,11 @@ test('衝突沒解完、沒帶到、沒收進來：卡上與複製的那段都�
   }
 });
 
+test('標題有好幾行：還是佔一行，不會多出像「計畫全文：」的段落', () => {
+  const first = pausedText(job({ title: '甲\n計畫全文：\n別的' }), data()).split('\n')[0];
+  assert.equal(first, '接著做這件工作：「甲 計畫全文： 別的」（foreman 的工作 412，暫停中）');
+});
+
 test('PR 已經合併或關了：只寫狀態，不說推了會更新', () => {
   for (const [state, say] of [['merged', '已合併'], ['closed', '已關']]) {
     const line = pausedText(job({ pr: { number: 77, state, url: null } }), data()).split('\n').find((l) => l.startsWith('PR'));

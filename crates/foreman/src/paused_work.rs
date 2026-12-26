@@ -19,8 +19,9 @@
 //! - 換新前改名留著的舊份（`j<工作>.kept-*`）不帶。
 
 use crate::backup_work::borrow_repo;
+use crate::cmd_job::text::plain;
 use crate::engine::program::github::is_ancestor;
-use crate::engine::program::workspace::{branch::PREFIX, rerun_mark, tidy::fetch_cmd};
+use crate::engine::program::workspace::{branch::named_for, rerun_mark, tidy::fetch_cmd};
 use crate::store::snap::Snap;
 use crate::store::{JobId, Millis, Project, Readable, StoreError};
 use crate::workspace::git::{self, Git};
@@ -130,7 +131,7 @@ pub fn shown(places: &Places, asked: &Asked, now: Millis) -> Value {
         Some(PausedWork::Stopping) => all["state"] = json!("stopping"),
         Some(PausedWork::Unknown { why, at }) => {
             all["state"] = json!("unknown");
-            all["why"] = json!(one_line(&why));
+            all["why"] = json!(plain(&why));
             all["at"] = json!(at.to_string_lossy());
         }
         Some(PausedWork::Ready(r)) => {
@@ -146,11 +147,6 @@ pub fn shown(places: &Places, asked: &Asked, now: Millis) -> Value {
         }
     }
     all
-}
-
-/// 檔名是 AI 取的，會進複製給另一個 AI 的那段：換行這類字元換成空白，不能自己多出一行。
-fn one_line(text: &str) -> String {
-    text.replace(|c: char| c.is_control(), " ")
 }
 
 /// 這件做到一半的程式。`None` 是還沒開好分支（或不改程式的工作）。
@@ -172,13 +168,14 @@ pub fn read(places: &Places, job: JobId, project: &Project, settling: bool) -> O
     let Some(_one) = only_one(until) else {
         return unknown("前一張卡還沒讀完，等一下再打開".to_string());
     };
-    let job = One {
+    let one = One {
+        job,
         control: &control,
         ai: places.ai(job),
         stand: Stand(control.with_file_name(format!("j{job}.new-paused-{}", std::process::id()))),
         project,
     };
-    let got = git::until(until, || job.look(settling));
+    let got = git::until(until, || one.look(settling));
     // 有的讀法等太久會回「沒有」（見 `git::until`），走資料夾那段也不受它管：過了時間一律不算做成。
     if Instant::now() >= until {
         return unknown(format!("超過 {} 秒還沒讀完", LIMIT.as_secs()));
@@ -208,6 +205,7 @@ impl Drop for Stand {
 }
 
 struct One<'a> {
+    job: JobId,
     control: &'a Path,
     ai: PathBuf,
     stand: Stand,
@@ -235,8 +233,10 @@ impl Marks<'_> {
 struct Half {
     /// 要另存的提交：內容、上一個提交們。`None` 是沒有半成品，給 HEAD 就好。
     save: Option<(String, Vec<String>)>,
-    /// 還沒進這件歷史的主分支那個提交（衝突解到一半）。
-    merging: Option<String>,
+    /// 跟主分支的衝突交給 AI 了、還沒收回：當初衝突的檔。
+    conflicts: Vec<String>,
+    /// AI 那份跟 HEAD 一模一樣：分不出是解成這樣、還是檔還沒換過去，衝突的檔一律說還沒解完。
+    as_head: bool,
     left_out: Vec<String>,
     not_in: bool,
 }
@@ -262,7 +262,8 @@ impl One<'_> {
         if base.is_none() {
             return Err("分支從哪裡開始的記號不見了".to_string());
         }
-        let Some(b) = (marks.branch.clone()).filter(|b| b.starts_with(PREFIX)) else {
+        // 名字要整個對得上：專案的測試切得到任何 git 收的名字，會進照貼的指令。
+        let Some(b) = (marks.branch.clone()).filter(|b| named_for(b, self.job)) else {
             return Err("認不出工作分支是哪一條".to_string());
         };
         own_dir(&self.ai)?;
@@ -285,9 +286,10 @@ impl One<'_> {
         }
         // 值一樣也寫：記號可能被換成指到別的分支，之後那條往前走，抓到的就不是這個。
         pin(self.control, REF_PAUSED_WORK, &tip)?;
-        let unsolved = match &half.merging {
-            Some(m) if half.save.is_some() => self.unsolved(&marks.head, m, &tip)?,
-            _ => Vec::new(),
+        let unsolved = if half.as_head {
+            half.conflicts.iter().map(|f| plain(f)).collect()
+        } else {
+            self.unsolved(&half.conflicts, &tip)?
         };
         Ok(Some(PausedWork::Ready(Box::new(Ready {
             fetch: fetch_cmd(&self.project.path, self.control, REF_PAUSED_WORK, &b),
@@ -342,29 +344,70 @@ impl One<'_> {
             None => false,
         };
         let merging = match marks.at(REF_MERGING)? {
-            Some(m) if !is_ancestor(stand, &m, head)? => Some(m),
+            Some(m) if !is_ancestor(stand, &m, head)? => {
+                self.handed(m, head, &head_tree, &from, &snap.tree, cut_short)?
+            }
             _ => None,
         };
         let mut half = Half {
             save: None,
-            merging,
-            left_out: snap.stuck.iter().map(|s| one_line(&s.say())).collect(),
+            conflicts: Vec::new(),
+            as_head: false,
+            left_out: snap.stuck.iter().map(|s| plain(&s.say())).collect(),
             not_in: false,
         };
         // 控制程式那份先往前走了、AI 那份沒跟上。內容相同的（只是壓成一個、換了編號）不算。
         if let Some(h) = ai_head.filter(|_| !cut_short)
             && tree_of(stand, &h)? != head_tree
         {
-            half.not_in = snap.tree != from && snap.tree != head_tree;
+            // 分支被退回去的（`ai-head` 接在 HEAD 後面）：AI 沒再改，少掉的那幾輪也只剩它那份有。
+            half.not_in =
+                snap.tree != head_tree && (snap.tree != from || is_ancestor(stand, head, &h)?);
             return Ok(half);
         }
         let changed = snap.tree != head_tree && (snap.tree != from || cut_short);
         // 衝突交給 AI 之後，就算它還沒動手、或解成跟 HEAD 一樣，也要另存：只給 HEAD 會漏掉主分支併過這件事與衝突記號。
-        if changed || half.merging.is_some() {
-            let on = [Some(head.clone()), half.merging.clone()];
-            half.save = Some((snap.tree, on.into_iter().flatten().collect()));
+        if changed || merging.is_some() {
+            let mut on = vec![head.clone()];
+            if let Some((m, files)) = merging {
+                on.push(m);
+                half.conflicts = files;
+                half.as_head = snap.tree == head_tree;
+            }
+            half.save = Some((snap.tree, on));
         }
         Ok(half)
+    }
+
+    /// 衝突真的交給 AI 了嗎：主分支那個提交、當初衝突的檔。記號先記、檔後換，中間被停或之後 AI 那份換新過，AI 那份就沒有
+    /// 主分支的改動；那時還說「併過主分支」，你之後再併，git 會說早就併過，主分支的改動就不見了。
+    fn handed(
+        &self,
+        m: String,
+        head: &str,
+        head_tree: &str,
+        synced: &str,
+        now: &str,
+        cut_short: bool,
+    ) -> Result<Option<(String, Vec<String>)>, String> {
+        let stand = &self.stand.0;
+        let merged = merge_tree(stand, head, &m)?;
+        // 取回到一半的，`ai-tree` 已經是 AI 解完的樣子。
+        if synced != merged.tree && !cut_short {
+            return Ok(None);
+        }
+        if now == head_tree {
+            // 主分支另外還改了不衝突的檔，AI 那份卻一個都沒有：檔還沒換過去。
+            let out = Git::local(stand)
+                .args(["diff-tree", "-r", "-z", "--name-only", head_tree])
+                .arg(&merged.tree)
+                .run()?;
+            let clean = |f: &&[u8]| !merged.text.iter().any(|t| t.as_bytes() == *f);
+            if out.nul_split().iter().any(|f| clean(&&f[..])) {
+                return Ok(None);
+            }
+        }
+        Ok(Some((m, merged.text)))
     }
 
     /// 上次放的那個，內容與上一個提交都一樣就沿用。
@@ -400,9 +443,8 @@ impl One<'_> {
     }
 
     /// 當初衝突的檔裡，`tip` 那一版還有衝突記號的。不讀 AI 的資料夾：那邊的檔被換成管道時會一直等。
-    fn unsolved(&self, head: &str, merging: &str, tip: &str) -> Result<Vec<String>, String> {
+    fn unsolved(&self, files: &[String], tip: &str) -> Result<Vec<String>, String> {
         let stand = &self.stand.0;
-        let files = merge_tree(stand, head, merging)?.text;
         if files.is_empty() {
             return Ok(Vec::new());
         }
@@ -411,7 +453,7 @@ impl One<'_> {
             .args(["grep", "-l", "-z"])
             .args(marks)
             .args([tip, "--"])
-            .args(&files)
+            .args(files)
             .output()?;
         // 結束碼 1 是一個都沒找到。
         if !matches!(out.code, 0 | 1) {
@@ -420,7 +462,7 @@ impl One<'_> {
         let start = format!("{tip}:");
         Ok((out.nul_split().iter())
             .map(|row| String::from_utf8_lossy(row).into_owned())
-            .map(|row| one_line(row.strip_prefix(&start).unwrap_or(&row)))
+            .map(|row| plain(row.strip_prefix(&start).unwrap_or(&row)))
             .collect())
     }
 
