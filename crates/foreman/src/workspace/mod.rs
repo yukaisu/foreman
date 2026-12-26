@@ -19,6 +19,7 @@
 //!   推分支那格把沒推的壓成一顆時跟著換（`push.rs`）。
 //!   只有會收別人提交的表（`github::takes_in`）記；不會收的表在等檢查那格刪掉它。
 //! - `refs/foreman/taken`：最後一次收進別人的提交（含解衝突帶進來的）時，PR 在哪一版；推分支那格靠它認出「收進來又被拿掉」。
+//! - `refs/foreman/paused-work`：暫停時要給使用者抓的那一顆（AI 改到一半的也在裡面）；只有 `paused_work.rs` 寫，工作接著走不看它。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
 //! 專案的測試碰得到這一份：跑之前把分支與上面全部的記號記在旁邊的 `j12.checking`（檔），跑完或下次接著做時照它還原
@@ -63,6 +64,8 @@ pub const REF_HANDING: &str = "refs/foreman/handing";
 pub const REF_COLLECTED: &str = "refs/foreman/collected";
 /// 最後一次收進別人推的提交時，收的是哪一版（推之前看它還在不在 PR）。
 pub const REF_TAKEN: &str = "refs/foreman/taken";
+/// 暫停時要給使用者抓的那一顆（見檔頭）。
+pub const REF_PAUSED_WORK: &str = "refs/foreman/paused-work";
 
 /// 超過這個大小（位元組）的檔不帶走，取回那格算不過。50 MiB：GitHub 從這個大小開始警告、100 MiB 直接擋；
 /// 再大的多半是下載的資料、模型、編譯產物。跟第一版取回（`collect.rs` 的 `MAX_COPY_BYTES`）同一個數字。

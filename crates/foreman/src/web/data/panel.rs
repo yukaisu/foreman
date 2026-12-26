@@ -5,6 +5,7 @@ use super::extra::{Extra, Image};
 use crate::cmd_job::text::plain;
 use crate::engine::program::workspace::ci::stored;
 use crate::engine::program::workspace::collect::{SCOPE_NOTE, UI_CHANGED};
+use crate::paused_work::Asked;
 use crate::store::facts::{MergeFacts, ReturnedBy};
 use crate::store::risk;
 use crate::store::said::TextRow;
@@ -17,9 +18,12 @@ use foreman_core::said::TAKE;
 use foreman_core::table::{Body, CI_FILES, Value as Fact};
 use serde_json::{Value, json};
 
-/// 一件工作的面板（`outputs` 先空著），與它的產出資料夾。
+/// 一件工作的面板（`outputs`、`paused_work` 先空著）、它的產出資料夾、暫停中的話做到一半的程式要怎麼算。
 #[allow(clippy::type_complexity)]
-pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>, StoreError> {
+pub fn read(
+    s: &Snap,
+    id: JobId,
+) -> Result<Result<(Value, Option<String>, Option<Asked>), Miss>, StoreError> {
     let r = match s.job(id)? {
         None => return Ok(Err(Miss::NotFound(format!("沒有工作 {id}")))),
         Some(Read::Unreadable(u)) => return Ok(Err(Miss::Server(u.error.to_string()))),
@@ -68,8 +72,9 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         "risk": risk(s, &r, &side)?,
         "denied": denied(s, id)?,
         CI_FILES: ci(&r, &texts),
+        "paused_work": null,
     });
-    Ok(Ok((panel, side.output_dir)))
+    Ok(Ok((panel, side.output_dir, Asked::of(s, &r)?)))
 }
 
 /// 合併卡「控制程式量到的」那一塊（格式說明「面板的欄位」`facts`）。不收 `Extra`：那裡面是 AI 寫的句子。

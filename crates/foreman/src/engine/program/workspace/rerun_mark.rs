@@ -350,12 +350,14 @@ fn tell(control: &Path, kept: &[String]) -> Result<(), String> {
     put_file(&told_of(control), text.as_bytes())
 }
 
-/// 備份看的紀錄（`backup_work.rs`）。
+/// 只讀不還原的那兩支看的紀錄（`backup_work.rs`、`paused_work.rs`）。
 #[derive(PartialEq, Eq)]
 pub struct Noted {
     pub text: Vec<u8>,
     /// 測試之前切在哪一版、記號與主分支各指到哪；讀不懂是 `None`。
     pub was: Option<(String, BTreeMap<String, String>)>,
+    /// 測試之前切在哪條分支（短的名字）；沒切在分支上、讀不懂是 `None`。
+    pub branch: Option<String>,
 }
 
 /// 現在有沒有紀錄。只讀，不還原：專案的測試可能正在跑，所以只讀一次、不走 `read`（檔剛好被換成管道時它會一直等）。
@@ -365,8 +367,11 @@ pub fn noted(control: &Path, max: u64) -> Result<Option<Noted>, String> {
         return Ok(None);
     }
     let (text, _) = read_regular(&at, max).map_err(|e| format!("讀不了 {}：{e}", at.display()))?;
-    let was = parse(control, &text)?.map(|note| (note.head, note.refs));
-    Ok(Some(Noted { text, was }))
+    let (was, branch) = match parse(control, &text)? {
+        Some(note) => (Some((note.head, note.refs)), note.branch),
+        None => (None, None),
+    };
+    Ok(Some(Noted { text, was, branch }))
 }
 
 /// 讀紀錄；讀不懂、欄位的樣子不對回 `None`。讀不了（權限、磁碟）是錯，不當成讀不懂。

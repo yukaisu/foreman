@@ -220,6 +220,8 @@ mod outbound_real_gitleaks;
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../paused_work.rs"]
+mod paused_work;
 #[path = "../power_loss.rs"]
 mod power_loss;
 #[path = "../pr_issue.rs"]

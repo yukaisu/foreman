@@ -612,9 +612,10 @@ fn picking_a_b_a_on_a_revision_report_within_five_seconds_ends_on_a() {
     let (listener, at) = foreman::web::bind(0).unwrap();
     let setup = foreman::web::Setup {
         db: w.db.clone(),
-        source: Box::new(foreman::web::source::Live(
-            foreman::worker::gate::Gate::new(true),
-        )),
+        source: Box::new(foreman::web::source::Live {
+            gate: foreman::worker::gate::Gate::new(true),
+            places: None,
+        }),
         pairing: std::sync::Arc::new(foreman::web::pair::Pairing::new(Ok(foreman::web::url(at)))),
         clock: || store_common::NOW,
     };

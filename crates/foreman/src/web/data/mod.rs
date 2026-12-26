@@ -25,6 +25,7 @@ pub use files::mockup_dir;
 pub use job::seen;
 pub use upgrade::{RevisionNow, looking};
 
+use crate::paused_work::Asked;
 use crate::store::read::Reader;
 use crate::store::snap::{Head, Side, Snap, TidyFailing};
 use crate::store::{JobId, Millis, Read, StoreError};
@@ -272,27 +273,35 @@ pub fn one_job(
 
 /// 點開面板要的內容，回整個成功的回應。產出清單在讀完資料檔之後才去看資料夾，不佔著唯讀交易。
 pub fn panel(reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
+    panel_with(reader, ask, now).map(|(all, _)| all)
+}
+
+/// 同 `panel`，另回做到一半的程式要怎麼算（`paused_work` 在這裡是 null，`Live::panel` 補）。
+pub fn panel_with(reader: &Reader, ask: Ask, now: Millis) -> Result<(Value, Option<Asked>), Miss> {
     let id = match ask {
         Ask::Job(id) => id,
         Ask::Revision(id) => {
             let panel = reader.one_read(|s| upgrade::revision_panel(s, id, now))??;
-            return Ok(json!({"format": FORMAT, "ok": true, "revision_panel": panel}));
+            let all = json!({"format": FORMAT, "ok": true, "revision_panel": panel});
+            return Ok((all, None));
         }
         Ask::Report(id) => {
             let panel = reader.one_read(|s| upgrade::report_panel(s, id))??;
-            return Ok(json!({"format": FORMAT, "ok": true, "report_panel": panel}));
+            let all = json!({"format": FORMAT, "ok": true, "report_panel": panel});
+            return Ok((all, None));
         }
         // 不寫 `_`：多一種面板時這裡編不過，逼著想清楚這一關給不給。
         Ask::Digest(_) | Ask::Standup(_) => {
             return Err(Miss::NotFound("這一關還沒接上".to_string()));
         }
     };
-    let (mut panel, dir) = reader.one_read(|s| panel::read(s, id))??;
+    let (mut panel, dir, paused) = reader.one_read(|s| panel::read(s, id))??;
     panel["outputs"] = match dir {
         Some(dir) => files::outputs(&dir, now),
         None => Value::Null,
     };
-    Ok(json!({"format": FORMAT, "ok": true, "panel": panel}))
+    let all = json!({"format": FORMAT, "ok": true, "panel": panel});
+    Ok((all, paused))
 }
 
 /// 產出資料夾裡的一個檔：路徑與種類。只給清單上列得出來的（`files::listed` 一條規則管清單與這裡）。

@@ -1,10 +1,12 @@
 //! 網頁要的資料從哪來：網頁後端只認 `Source` 這四支。控制程式用 `Live`，從資料檔把真的工作整理成畫面要的樣子
 //! （`web/data/`）；測試用自己的。
 
+use crate::paused_work;
 use crate::store::read::Reader;
 use crate::store::{Changed, JobId, Millis, StoreError};
 use crate::web::data;
 use crate::worker::gate::Gate;
+use crate::workspace::Places;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -64,24 +66,32 @@ pub trait Source: Send + Sync + 'static {
 }
 
 /// 資料檔裡真的工作，加上看工人的那一塊每輪算的起 AI 前那幾關（`worker/gate.rs`，每件工作的 `ai.blocked`、
-/// 沒設 7 天那道擋的頁頂提醒）。
-pub struct Live(pub Gate);
+/// 沒設 7 天那道擋的頁頂提醒）。`places` 是兩份程式碼放哪；沒給的，面板的 `paused_work` 一律 null。
+pub struct Live {
+    pub gate: Gate,
+    pub places: Option<Places>,
+}
 
 impl Source for Live {
     fn home(&self, reader: &Reader, now: Millis) -> Result<Value, StoreError> {
-        data::home_gated(reader, now, &self.0)
+        data::home_gated(reader, now, &self.gate)
     }
 
     fn changes(&self) -> Option<Receiver<Changed>> {
-        Some(self.0.subscribe())
+        Some(self.gate.subscribe())
     }
 
     fn gate(&self) -> Option<Gate> {
-        Some(self.0.clone())
+        Some(self.gate.clone())
     }
 
     fn panel(&self, reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
-        data::panel(reader, ask, now)
+        let (mut all, paused) = data::panel_with(reader, ask, now)?;
+        // 要叫 git、讀 AI 的資料夾，所以等讀完資料檔、放掉唯讀交易才算。
+        if let (Some(asked), Some(places)) = (paused, &self.places) {
+            all["panel"]["paused_work"] = paused_work::shown(places, &asked, now);
+        }
+        Ok(all)
     }
 
     fn output(&self, reader: &Reader, job: JobId, name: &str) -> Result<(PathBuf, FileKind), Miss> {

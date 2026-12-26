@@ -38,6 +38,7 @@ pub mod load;
 pub mod local_repo;
 pub mod notify;
 pub mod outbound;
+pub mod paused_work;
 pub mod read_file;
 pub mod run_limited;
 mod scratch;

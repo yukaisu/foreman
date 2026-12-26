@@ -572,7 +572,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let page = listener.and_then(|l| {
         let setup = web::Setup {
             db: db.clone(),
-            source: Box::new(web::source::Live(gate.clone())),
+            source: Box::new(web::source::Live {
+                gate: gate.clone(),
+                places: Some(crate::workspace::Places::beside_work(&work)),
+            }),
             pairing: Arc::clone(&pairing),
             clock: cmd_job::now,
         };

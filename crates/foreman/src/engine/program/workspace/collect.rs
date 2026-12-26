@@ -249,7 +249,7 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Value::Str(format!(
                 "{why}\n分支 {b}，在 {}\n{}",
                 control.display(),
-                fetch_cmd(ws, &b)
+                fetch_cmd(&p.path, control, &b, &b)
             )),
         );
         facts.retain(|k, _| order.sets.contains(k));

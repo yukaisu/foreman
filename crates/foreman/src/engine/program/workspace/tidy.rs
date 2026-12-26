@@ -579,7 +579,7 @@ fn no_main(ws: &OrderWorkspace, b: &str, e: String, unseen: &str) -> Result<Kept
     };
     Ok(Kept::Stuck(format!(
         "{why}。看不出有沒有還沒抓回去的提交，資料夾先不刪。\n要留：{first}{}；AI 的資料夾 {} 裡可能還有沒存成提交的，也看一下",
-        fetch_cmd(ws, b),
+        fetch_work(ws, b),
         quote(ws.ai.as_os_str())
     )))
 }
@@ -823,15 +823,20 @@ fn outside_your_repo(ws: &OrderWorkspace, b: &str, n: u64) -> String {
 
 /// 把分支抓進你的 repo 的整行指令。
 fn fetch_hint(ws: &OrderWorkspace, b: &str) -> String {
-    format!("要留：{}", fetch_cmd(ws, b))
+    format!("要留：{}", fetch_work(ws, b))
 }
 
-/// 你自己把這件工作的分支抓進你的 repo（控制程式不寫你的 repo）。
-pub(super) fn fetch_cmd(ws: &OrderWorkspace, b: &str) -> String {
+fn fetch_work(ws: &OrderWorkspace, b: &str) -> String {
+    fetch_cmd(&ws.project.path, &ws.control, b, b)
+}
+
+/// 你自己把這件工作抓進你的 repo（控制程式不寫你的 repo）：控制程式那份的 `from` 抓成分支 `b`。
+/// 不加 `+`：你那邊已經有同名分支、又改過時要被拒，不能蓋掉。
+pub(crate) fn fetch_cmd(project: &str, control: &Path, from: &str, b: &str) -> String {
     format!(
-        "git -C {} fetch {} {b}:{b}",
-        quote(std::ffi::OsStr::new(&ws.project.path)),
-        quote(ws.control.as_os_str())
+        "git -C {} fetch {} {from}:{b}",
+        quote(std::ffi::OsStr::new(project)),
+        quote(control.as_os_str())
     )
 }
 

@@ -1,0 +1,369 @@
+//! 暫停後做到一半的程式抓得回去（`paused_work::read`）：照貼卡上那行，拿到的跟 AI 那份一模一樣；工作自己的分支、記號、兩份資料夾都沒被動到。
+//!
+//! 邊界：真的 git、真的資料夾（`workspace_common::site`），遠端是同一台機器上的空 repo；那一行真的交給 `sh` 跑。
+//! 按〔暫停〕、拉回本週接著做、PR 還開著那條在 `tests/github_flow.rs`（`a_paused_job_can_be_fetched_and_still_goes_on`）。
+//! 拿掉會紅的：內容沒變不重做、被忽略的不收、不動工作分支（含記號被換成指到分支）、照測試前的紀錄讀、三種「看起來沒改、其實有東西」。
+//! 保護不到：真的卡住 10 秒（時限那段 `tests/backup_work.rs` 的 `a_deadline_*` 守 `git::until`）、換掉記號那一刻被砍。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod workspace_common;
+
+use foreman::engine::program::workspace::rerun_mark;
+use foreman::paused_work::{PausedWork, Ready, read};
+use foreman::store::JobId;
+use foreman::workspace::MAX_FILE_BYTES;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use workspace_common::{Site, act_with, fingerprint, sh_git, site};
+
+const MARK: &str = "refs/foreman/paused-work";
+
+fn look(s: &Site, job: JobId) -> Option<PausedWork> {
+    read(&s.places, job, &s.project(), false)
+}
+
+fn ready(s: &Site, job: JobId) -> Ready {
+    match look(s, job) {
+        Some(PausedWork::Ready(r)) => *r,
+        other => panic!("該抓得回去：{other:?}"),
+    }
+}
+
+fn unknown(s: &Site, job: JobId) -> (String, PathBuf) {
+    match look(s, job) {
+        Some(PausedWork::Unknown { why, at }) => (why, at),
+        other => panic!("該說看不出來：{other:?}"),
+    }
+}
+
+/// 照貼一行；回過不過。
+fn paste(line: &str) -> bool {
+    let out = Command::new("sh")
+        .args(["-c", line])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    out.status.success()
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    let at = dir.join(name);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(at, text).unwrap();
+}
+
+fn at(dir: &Path, rev: &str) -> String {
+    sh_git(dir, &["rev-parse", rev]).trim().to_string()
+}
+
+fn show(dir: &Path, rev: &str, file: &str) -> String {
+    sh_git(dir, &["cat-file", "-p", &format!("{rev}:{file}")])
+}
+
+fn files(dir: &Path, rev: &str) -> Vec<String> {
+    let list = sh_git(dir, &["ls-tree", "-r", "--name-only", rev]);
+    list.lines().map(str::to_string).collect()
+}
+
+/// 除了給人抓的那個記號，控制程式那份的全部記號、切在哪、清單與檔。
+fn untouched(s: &Site, job: JobId) -> (String, String, BTreeMap<String, String>) {
+    let control = s.control(job);
+    let refs = sh_git(&control, &["for-each-ref"]);
+    let refs: Vec<&str> = refs.lines().filter(|l| !l.ends_with(MARK)).collect();
+    let mut all = fingerprint(&control);
+    all.retain(|p, _| !p.starts_with(".git/") || p == ".git/index" || p == ".git/HEAD");
+    all.extend((fingerprint(&s.ai(job)).into_iter()).map(|(p, v)| (format!("AI {p}"), v)));
+    (refs.join("\n"), at(&control, "HEAD"), all)
+}
+
+/// 改檔、新檔、刪檔都帶到，被忽略的不帶；什麼都沒被動到，暫存 repo 不留著。
+#[test]
+fn half_done_work_comes_back_exactly() {
+    let s = site("paused-half");
+    s.opened(1);
+    let ai = s.ai(1);
+    write(&ai, "src/lib.rs", "pub fn a() { 一半 }\n");
+    write(&ai, "src/新的.rs", "新\n");
+    write(&ai, "target/big.o", "編譯結果\n");
+    std::fs::remove_file(ai.join("README.md")).unwrap();
+    let before = untouched(&s, 1);
+
+    let r = ready(&s, 1);
+    assert_eq!(untouched(&s, 1), before);
+    assert_eq!((r.unpushed, r.unsaved, r.on_github), (Some(1), true, true));
+    assert_eq!(r.branch, "foreman/1217-1");
+    assert!(paste(&r.fetch), "{}", r.fetch);
+
+    let b = &r.branch;
+    let want = [".gitignore", "run.sh", "src/lib.rs", "src/新的.rs"];
+    let got = sh_git(&s.user, &["ls-tree", "-r", "-z", "--name-only", b]);
+    let got: Vec<&str> = got.split_terminator('\0').collect();
+    assert_eq!(got, want);
+    for f in want {
+        let there = std::fs::read_to_string(ai.join(f)).unwrap();
+        assert_eq!(show(&s.user, b, f), there, "{f}");
+    }
+    assert_eq!(at(&s.user, &format!("{b}^")), at(&s.control(1), "HEAD"));
+    let who = sh_git(&s.user, &["log", "-1", "--format=%an <%ae>", b]);
+    assert_eq!(who.trim(), "使用者 <me@example.com>");
+    let beside: Vec<_> = std::fs::read_dir(&s.places.repos).unwrap().collect();
+    assert_eq!(beside.len(), 1, "暫存 repo 沒刪：{beside:?}");
+}
+
+/// 沒開好分支的什麼都不給；開好、還沒動手的給分支本身。
+#[test]
+fn nothing_is_shown_before_there_is_a_branch() {
+    let s = site("paused-early");
+    assert_eq!(look(&s, 1), None);
+    s.act(1, 1, "open-workspace");
+    assert_eq!(look(&s, 1), None);
+    assert_eq!(read(&s.places, 1, &s.project(), true), None);
+    s.act(1, 2, "open-branch");
+    let stopping = read(&s.places, 1, &s.project(), true);
+    assert_eq!(stopping, Some(PausedWork::Stopping));
+    let r = ready(&s, 1);
+    assert_eq!((r.unpushed, r.unsaved), (Some(0), false));
+    assert!(paste(&r.fetch));
+    assert_eq!(at(&s.user, &r.branch), at(&s.control(1), "HEAD"));
+}
+
+/// 內容沒變：同一行再跑一次會過。又做過再暫停：同名的被拒、你改的還在，換個名字抓得到、推得回原本那條。
+#[test]
+fn fetching_again_never_loses_what_you_changed() {
+    let s = site("paused-again");
+    s.coded(1, "pub fn a() { 1 }\n");
+    s.push(1);
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 2 }\n");
+    let first = ready(&s, 1);
+    assert!(paste(&first.fetch));
+    // 上次那個換成昨天存的（內容、上一個提交都一樣）：重做的話編號會不同。
+    let control = s.control(1);
+    let (tree, on) = (format!("{MARK}^{{tree}}"), format!("{MARK}^"));
+    let made = ["commit-tree", &tree, "-p", &on, "-m", "昨天存的"];
+    let mark = sh_git(&control, &made).trim().to_string();
+    sh_git(&control, &["update-ref", MARK, &mark]);
+    sh_git(
+        &s.user,
+        &["update-ref", "-d", &format!("refs/heads/{}", first.branch)],
+    );
+    assert!(paste(&first.fetch));
+    assert_eq!(ready(&s, 1), first);
+    assert_eq!(at(&control, MARK), mark, "沒變就不能重做");
+    assert!(paste(&first.fetch));
+
+    // 你在自己那邊接著改；這件又被拉回去做了一點、再暫停。
+    let b = &first.branch;
+    sh_git(&s.user, &["checkout", "-q", b]);
+    write(&s.user, "mine.txt", "我改的\n");
+    sh_git(&s.user, &["add", "-A"]);
+    sh_git(&s.user, &["commit", "-q", "-m", "我的"]);
+    let mine = at(&s.user, "HEAD");
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 3 }\n");
+    let second = ready(&s, 1);
+    assert_eq!(second.unpushed, Some(1));
+    assert!(!paste(&second.fetch), "同名的要被拒");
+    assert_eq!(at(&s.user, b), mine);
+    assert!(paste(&format!("{}-2", second.fetch)));
+    let new = format!("{b}-2");
+    assert_eq!(show(&s.user, &new, "src/lib.rs"), "pub fn a() { 3 }\n");
+    sh_git(&s.user, &["push", "-q", "origin", &format!("{new}:{b}")]);
+    assert_eq!(s.remote_branch(b), Some(at(&s.user, &new)));
+}
+
+/// 沒推的有幾個：一個都沒推、推了一部分、全推了；沒有遠端的不算。
+#[test]
+fn unpushed_commits_are_counted() {
+    let s = site("paused-count");
+    s.coded(1, "pub fn a() { 1 }\n");
+    assert_eq!(ready(&s, 1).unpushed, Some(1));
+    s.push(1);
+    let r = ready(&s, 1);
+    assert_eq!((r.unpushed, r.unsaved), (Some(0), false));
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 2 }\n");
+    s.act(1, 4, "collect-changes");
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 3 }\n");
+    let r = ready(&s, 1);
+    assert_eq!((r.unpushed, r.unsaved), (Some(2), true));
+
+    let mut local = s.project();
+    local.remote = None;
+    let Some(PausedWork::Ready(r)) = read(&s.places, 1, &local, false) else {
+        panic!("沒有遠端也抓得回去");
+    };
+    assert_eq!((r.unpushed, r.on_github), (None, false));
+}
+
+/// 專案的測試跑到一半被停：給的是測試之前那一版，不說推了沒；之後又換過「上次取回到哪」就不猜。
+#[test]
+fn what_tests_did_to_the_branch_is_not_handed_over() {
+    let s = site("paused-tests");
+    let good = s.coded(1, "pub fn a() { 1 }\n");
+    let control = s.control(1);
+    rerun_mark::write(&control, Some("main")).unwrap();
+    write(&control, "junk.txt", "測試存的\n");
+    sh_git(&control, &["add", "-A"]);
+    sh_git(&control, &["commit", "-q", "-m", "測試多存的"]);
+    let r = ready(&s, 1);
+    assert_eq!((r.unpushed, r.on_github), (None, true));
+    assert!(paste(&r.fetch));
+    assert_eq!(at(&s.user, &r.branch), good);
+
+    // 切到別條、把記號指到工作分支：不能順著寫過去。
+    sh_git(&control, &["checkout", "-q", "-b", "elsewhere"]);
+    let work = format!("refs/heads/{}", r.branch);
+    sh_git(&control, &["symbolic-ref", MARK, &work]);
+    let before = untouched(&s, 1);
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 2 }\n");
+    assert_eq!(ready(&s, 1).branch, "foreman/1217-1");
+    assert_eq!(untouched(&s, 1).0, before.0);
+    assert_eq!(show(&control, MARK, "src/lib.rs"), "pub fn a() { 2 }\n");
+    assert!(!files(&control, MARK).contains(&"junk.txt".to_string()));
+
+    sh_git(&control, &["update-ref", "refs/foreman/ai-head", "HEAD"]);
+    let (why, at) = unknown(&s, 1);
+    assert!(why.contains("分不出哪一版"), "{why}");
+    assert_eq!(at, control);
+    std::fs::write(rerun_mark::note_of(&control), "亂字").unwrap();
+    assert!(unknown(&s, 1).0.contains("讀不懂"));
+}
+
+/// 衝突交給 AI 之後：還沒動手、解到一半、解成全選這件的寫法，都帶著「併過主分支」，並說得出哪幾個檔沒解完。
+#[test]
+fn an_unfinished_merge_is_said() {
+    let s = site("paused-merge");
+    let head = s.coded(1, "pub fn a() { 這件 }\n");
+    let main = s.on_main(
+        "x",
+        &[("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes()))],
+    );
+    let control = s.control(1);
+    sh_git(&control, &["fetch", "-q", "origin", "main"]);
+    let merged = foreman::workspace::merge_tree::merge_tree(&control, &head, &main).unwrap();
+    // 跟 `github/merge.rs` 的 `conflict` 交給 AI 時一樣。
+    for (name, id) in [("merging", &main), ("ai-tree", &merged.tree)] {
+        sh_git(
+            &control,
+            &["update-ref", &format!("refs/foreman/{name}"), id],
+        );
+    }
+    let both = show(&control, &merged.tree, "src/lib.rs");
+    assert!(both.contains("<<<<<<< "));
+    for (now, left) in [
+        (both.as_str(), vec!["src/lib.rs"]),
+        ("pub fn a() { 兩邊 }\n>>>>>>> x\n", vec!["src/lib.rs"]),
+        ("pub fn a() { 兩邊 }\n", vec![]),
+        ("pub fn a() { 這件 }\n", vec![]),
+    ] {
+        write(&s.ai(1), "src/lib.rs", now);
+        let r = ready(&s, 1);
+        assert_eq!(
+            (r.unsolved, r.unsaved),
+            (left.iter().map(|f| f.to_string()).collect(), true),
+            "{now}"
+        );
+        assert_eq!(show(&control, MARK, "src/lib.rs"), now);
+        let on = sh_git(&control, &["log", "-1", "--format=%P", MARK]);
+        assert_eq!(on.trim(), format!("{head} {main}"), "{now}");
+        assert_eq!(r.unpushed, Some(2), "主分支的那個不算");
+    }
+}
+
+/// 取回存好提交、分支還沒推進就被停：這一輪改的要帶到。
+#[test]
+fn a_collect_cut_short_is_not_taken_as_nothing() {
+    let s = site("paused-cut");
+    s.opened(1);
+    for (step, run) in [("collect:ai-head-only", 3), ("collect:ai-head", 4)] {
+        write(&s.ai(1), "src/lib.rs", "pub fn a() { 取回到一半 }\n");
+        let order = s.order(1, run, "collect-changes");
+        let stop = |at: &str| {
+            if at == step {
+                Err("被停".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        // 第二次進來時會先接著推完，所以每次都退回原樣再演。
+        let control = s.control(1);
+        let base = at(&control, "refs/foreman/base");
+        assert!(act_with(&order, &mut { stop }).is_err());
+        assert_eq!(at(&control, "HEAD"), base, "{step}：分支不該推進");
+        let r = ready(&s, 1);
+        assert_eq!((r.unsaved, r.unpushed), (true, Some(1)), "{step}");
+        assert_eq!(
+            show(&control, MARK, "src/lib.rs"),
+            "pub fn a() { 取回到一半 }\n"
+        );
+        sh_git(&control, &["update-ref", "refs/foreman/ai-head", &base]);
+        let tree = at(&control, &format!("{base}^{{tree}}"));
+        sh_git(&control, &["update-ref", "refs/foreman/ai-tree", &tree]);
+    }
+}
+
+/// 控制程式那份先往前走了：接上去會把別人的改動倒退，只給分支並說 AI 那份還有。只是換了編號、內容相同的照平常帶。
+#[test]
+fn work_on_an_older_version_is_not_stacked_on_top() {
+    let s = site("paused-behind");
+    s.coded(1, "pub fn a() { 1 }\n");
+    let control = s.control(1);
+    sh_git(&control, &["commit", "-q", "--amend", "-m", "壓成一個"]);
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 2 }\n");
+    let r = ready(&s, 1);
+    assert_eq!((r.unsaved, r.not_in), (true, None));
+
+    write(&control, "others.txt", "別人的\n");
+    sh_git(&control, &["add", "-A"]);
+    sh_git(&control, &["commit", "-q", "-m", "收進別人的"]);
+    let r = ready(&s, 1);
+    assert_eq!((r.unsaved, r.not_in), (false, Some(s.ai(1))));
+    assert_eq!(at(&control, MARK), at(&control, "HEAD"));
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 1 }\n");
+    assert_eq!(ready(&s, 1).not_in, None, "AI 沒改就不用說");
+}
+
+/// 帶不走的檔寫得出來；檔名裡的換行不會多出一行。
+#[test]
+fn what_cannot_be_taken_is_named() {
+    let s = site("paused-big");
+    s.opened(1);
+    let big = std::fs::File::create(s.ai(1).join("大\n檔.bin")).unwrap();
+    big.set_len(MAX_FILE_BYTES + 1).unwrap();
+    let r = ready(&s, 1);
+    assert_eq!(r.left_out, ["大 檔.bin（51 MB，超過 50 MB）"]);
+}
+
+/// 讀不了就說在哪個資料夾、為什麼，不猜。
+#[test]
+fn what_cannot_be_read_says_why() {
+    let s = site("paused-bad");
+    for job in [1, 2, 3] {
+        s.opened(job);
+    }
+    std::fs::rename(s.ai(1), s.dir.join("moved")).unwrap();
+    assert!(unknown(&s, 1).0.contains("不在"));
+    std::os::unix::fs::symlink(s.dir.join("moved"), s.ai(1)).unwrap();
+    assert!(unknown(&s, 1).0.contains("捷徑"));
+    let url = "url./elsewhere.insteadOf";
+    sh_git(&s.control(2), &["config", url, s.dir.to_str().unwrap()]);
+    let (why, at) = unknown(&s, 2);
+    assert!(why.contains("git 設定被改過"), "{why}");
+    assert_eq!(at, s.control(2));
+    std::fs::rename(s.control(3), s.dir.join("control")).unwrap();
+    std::os::unix::fs::symlink(s.dir.join("control"), s.control(3)).unwrap();
+    assert!(unknown(&s, 3).0.contains("捷徑"));
+}
+
+/// 兩個分頁一起打開：給的一樣，都抓得到。
+#[test]
+fn two_tabs_at_once_agree() {
+    let s = site("paused-two");
+    s.opened(1);
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 一半 }\n");
+    let both: Vec<Ready> = std::thread::scope(|t| {
+        let two = [t.spawn(|| ready(&s, 1)), t.spawn(|| ready(&s, 1))];
+        two.map(|one| one.join().unwrap()).into()
+    });
+    assert_eq!(both[0], both[1]);
+    assert!(paste(&both[0].fetch));
+}
