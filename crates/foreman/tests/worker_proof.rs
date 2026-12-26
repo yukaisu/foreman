@@ -46,6 +46,9 @@ fn blank_evidence_is_a_gap_for_every_verdict() {
 #[test]
 fn these_say_i_ran_it() {
     for (evidence, cmd) in [
+        ("本機跑 cargo test 全過", "cargo test"),
+        ("已跑 cargo test", "cargo test"),
+        ("看了 a.rs，自己跑 cargo test", "cargo test"),
         ("- 自己跑 cargo test 全過", "cargo test"),
         ("1. 重跑一次 cargo test 全過", "cargo test"),
         (
@@ -142,7 +145,18 @@ fn these_are_left_alone() {
         "在測試裡執行 git push 用的是假的遠端",
         "`git push` 失敗時印錯誤",
         "用 bash scripts/check.sh 和 cargo test 全過",
+        // 主詞在前一小句，或在講程式
+        "程式先檢查金鑰，再跑 git push",
+        "按下按鈕後，跑 git push --force-with-lease",
+        "同事在本機，跑過 cargo test",
+        "在推送之前先跑 git fetch",
+        "`cargo test` 由同事跑過",
+        "`git push` 失敗就印錯誤",
+        "`git push` 的輸出留在紀錄裡",
+        "`npm install` 跑完才跑 npm test",
         // 只查語法的：照實寫也對不到別的，不比
+        "自己跑 `bash -n`，語法正確",
+        "跑 `bash -n` 檢查 scripts/check.sh",
         "自己跑 bash -n scripts/check.sh 語法正確",
         // 沒跑
         "沒有跑 docker compose up",
@@ -187,6 +201,10 @@ fn these_really_ran() {
         ),
         ("跑 npm test", "npm --prefix=\"$(pwd)/web\" test"),
         // 腳本裡面又叫的不必另外找得到
+        (
+            "自己跑 bash scripts/check.sh；cargo test 全過",
+            "bash scripts/check.sh",
+        ),
         (
             "自己跑 bash scripts/check.sh，cargo test 印 30 passed",
             "bash scripts/check.sh",
@@ -263,6 +281,8 @@ fn these_did_not_run_it() {
         "x=$(cat scripts/check.sh)",
         "test -f scripts/check.sh",
         "# bash scripts/check.sh",
+        "uv run pytest -q; cat scripts/check.sh",
+        "uv run pytest tests/*.py",
         "S=scripts/check.sh; echo \"$S\"",
         "bash scripts/precheck.sh",
         "bash scripts/check.shx",

@@ -76,23 +76,24 @@ const RUNS: &[&str] = &[
     "執行了",
     "執行",
 ];
-/// 只寫「執行」「先執行」多半在講程式會做什麼；前面有這些字才算自己做的。
+/// 前面有這些字，才算講明是自己跑的。沒有的時候認得比較嚴（`by_me`）。
 const MYSELF: &[&str] = &[
     "自己",
     "我",
-    "實際",
+    "實",
     "手動",
     "親自",
     "親手",
     "這次",
     "這一格",
     "這格",
+    "本機",
+    "重",
 ];
 /// 說自己跑時會帶的字。前面多了別的字（作者、使用者、程式、按下按鈕時、裡面）就是在講別人或在講程式，不比：
 /// 會冒出來的說法列不完，所以只列認得的這一邊。
 const MINE: &[&str] = &[
     "已",
-    "有",
     "本機",
     "親手",
     "自己",
@@ -126,7 +127,7 @@ const MINE: &[&str] = &[
 const ANDS: &[&str] = &["和", "與", "及", "跟", "再", "又", "並", "接著", "然後"];
 /// 或指令開頭、後面有這些字（在講跑出來的結果）。
 const CUES_AFTER: &[&str] = &["印", "輸出", "最後一行", "全過", "結束碼", "rc=", "exit"];
-/// 或指令開頭、後面緊接這些字。要緊接：「`cargo test` 作者跑過」是別人跑的。
+/// 或指令開頭、後面緊接這些字。要緊接：「`cargo test` 由同事跑過」是別人跑的。
 const CUES_NEXT: &[&str] = &["跑過", "跑完"];
 /// 整句（到句號、分號為止）前面講過這些人的，後面幾小句多半還在講他們，不比。
 const OTHERS: &[&str] = &["作者", "別人", "使用者"];
@@ -286,24 +287,26 @@ struct Claim {
 /// 證據裡哪些指令是在說自己跑過。一小句一小句看，認不準的那一小句整個不比。
 fn claims(evidence: &str) -> Vec<Claim> {
     let mut out = Vec::new();
+    // 已經說自己跑了一個：後面只寫「某指令印…」的，多半是那支腳本裡面又叫的。
+    let mut told = false;
     for sentence in evidence.split(['。', '；', '\n']) {
-        // 這一句已經說自己跑了一個：後面只寫「某指令印…」的，多半是那支腳本裡面又叫的。
-        let mut told = false;
+        // 前面還有別的小句：主詞可能寫在那裡（「程式先查金鑰，再跑 git push」）。
+        let mut first = true;
         for clause in sentence.split(['，', '、']) {
             if OTHERS.iter().any(|w| clause.contains(w)) {
                 break;
             }
-            if DOUBTS.iter().any(|w| clause.contains(w)) || cites_a_line(clause) {
-                continue;
+            if !DOUBTS.iter().any(|w| clause.contains(w)) && !cites_a_line(clause) {
+                told |= claims_in(clause, first, told, &mut out);
             }
-            told |= claims_in(clause, told, &mut out);
+            first = false;
         }
     }
     out
 }
 
-/// 一小句裡的，接在 `out` 後面；回有沒有。`told` 是同一句前面已經說自己跑了一個。
-fn claims_in(clause: &str, told: bool, out: &mut Vec<Claim>) -> bool {
+/// 一小句裡的，接在 `out` 後面；回有沒有。`first` 是這一句的第一小句，`told` 是前面已經說自己跑了一個。
+fn claims_in(clause: &str, first: bool, told: bool, out: &mut Vec<Claim>) -> bool {
     // 前一個指令的結尾、算不算自己跑的。
     let mut last: Option<(usize, bool)> = None;
     let mut found = false;
@@ -312,15 +315,18 @@ fn claims_in(clause: &str, told: bool, out: &mut Vec<Claim>) -> bool {
         let mine = match last {
             // 「自己跑甲 執行 乙」是甲裡面執行乙：要有連接字才算又跑一個。
             Some((_, mine)) => {
-                mine && ANDS.iter().any(|w| before.contains(w)) && by_me(before, ANDS)
+                mine && ANDS.iter().any(|w| before.contains(w)) && by_me(before, ANDS, true)
             }
             None => {
                 let after = bare(&clause[end..]);
-                // 「`git push` 失敗時印錯誤」在講程式。
-                let shows =
-                    CUES_AFTER.iter().any(|w| clause[args..].contains(w)) && !after.contains('時');
+                // 「`git push` 失敗時印錯誤」「`npm install` 跑完才跑…」「…的輸出留在紀錄裡」在講程式。
+                let shows = CUES_AFTER.iter().any(|w| clause[args..].contains(w));
                 let next = CUES_NEXT.iter().any(|w| after.starts_with(w));
-                by_me(before, &[]) || (!told && only_mine(before, &[]) && (shows || next))
+                let program = after.contains(['時', '就', '後', '再', '才'])
+                    && !after.contains("最後")
+                    || after.starts_with('的');
+                by_me(before, &[], first)
+                    || (!told && !program && only_mine(before, &[]) && (shows || next))
             }
         };
         last = Some((end, mine));
@@ -340,15 +346,15 @@ fn claims_in(clause: &str, told: bool, out: &mut Vec<Claim>) -> bool {
 
 /// 指令前面這段字是不是「自己跑」：拿掉結尾的「跑」之後只剩說自己的字；`joins` 是另外准的連接字
 /// （有連接字時不必再寫一次「跑」）。
-fn by_me(before: &str, joins: &[&str]) -> bool {
+/// 沒講明是自己（`MYSELF`）的「跑 甲」「再跑 甲」只有在句首（`first`）才算，「執行 甲」「在…跑 甲」一律不算：多半在講程式。
+fn by_me(before: &str, joins: &[&str], first: bool) -> bool {
     let text = bare(before);
-    match RUNS.iter().find_map(|w| text.strip_suffix(w)) {
-        Some(rest) => {
-            let program_talk = text.contains("執行") && !MYSELF.iter().any(|w| rest.contains(w));
-            only_mine(rest, joins) && !program_talk
-        }
-        None => !joins.is_empty() && only_mine(text, joins),
-    }
+    let Some(rest) = RUNS.iter().find_map(|w| text.strip_suffix(w)) else {
+        return !joins.is_empty() && only_mine(text, joins);
+    };
+    let sure = MYSELF.iter().any(|w| rest.contains(w));
+    let plain = first && !text.contains("執行") && !rest.contains('在');
+    only_mine(rest, joins) && (sure || plain)
 }
 
 /// 去掉頭尾的空白、引號、括號與指令前面的 `變數=值`。
@@ -423,7 +429,11 @@ fn key(program: &str, args: &str) -> Option<Vec<String>> {
         .map(|a| a.trim_matches(quotes))
         .filter(|a| !a.is_empty() && !a.starts_with('-'));
     // `bash -n` 只查語法：照實寫、照實跑的也只對得到檔名，不比。
-    if ["bash", "sh"].contains(&program) && args.split_whitespace().any(|a| a == "-n") {
+    if ["bash", "sh"].contains(&program)
+        && args
+            .split_whitespace()
+            .any(|a| a.trim_matches(quotes) == "-n")
+    {
         return None;
     }
     // `npm run test` 與 `npm test` 是同一個。
@@ -495,7 +505,9 @@ fn did(words: &[String], line: &str) -> bool {
             // 把東西交給別支跑（`xargs bash`、`find … -exec bash`、`git bisect run`、`git rebase --exec`）。
             let plain = |t: &str| t.trim_matches(['"', '\'']).to_string();
             let hands_on = (name == "xargs"
-                || rest.iter().any(|t| ["-exec", "--exec", "run"].contains(t)))
+                || rest
+                    .iter()
+                    .any(|t| ["-exec", "--exec"].contains(t) || (name == "git" && *t == "run")))
                 && rest.iter().any(|t| PROGRAMS.contains(&plain(t).as_str()));
             // `for f in …` 只是列名字，跑不跑看迴圈裡面。看差異、看歷史的 `git` 只算 `git` 自己。
             let only_reads = READERS.contains(&name)
