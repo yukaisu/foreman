@@ -104,3 +104,10 @@ test('小修沒有計畫：放方向全文；PR、條件、全文都沒有時不
   const bare = pausedText(job({ pr: null, progress: null }), data({}, { plan: null, direction: null, criteria: null }));
   assert.doesNotMatch(bare, /PR：|怎樣算做完|全文：|做到哪|null|undefined/);
 });
+
+test('複製的那段：計畫退回重寫時多一句說兩邊可能不是同一版，實作中、還沒核准過的沒有', () => {
+  const say = '計畫退回重寫中：完成條件是上次核准的那版，計畫可能是還沒核准的新版，兩邊對不上時先問我';
+  const at = (n, version = 1, track = 'work') => pausedText(job({ progress: { track, at: n } }), data({}, { criteria: { ...data().criteria, version } }));
+  for (const n of [0, 1]) assert.ok(at(n).includes(`\n\n${say}\n\n怎樣算做完：`), `第 ${n} 格`);
+  for (const text of [at(2), at(3), at(1, 0), at(1, 1, 'topic')]) assert.ok(!text.includes('退回重寫'));
+});

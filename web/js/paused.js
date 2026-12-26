@@ -60,6 +60,9 @@ export function pausedText(job, data) {
   const criteria = (Array.isArray(data.criteria?.items) ? data.criteria.items : []).map((c) => str(c?.text)).filter(Boolean);
   const plan = str(data.plan?.text);
   const direction = str(data.direction?.text);
+  // 核准過一版、又退回規劃或審計畫：條件要等新計畫核准才換，計畫的檔在 AI 交回時就換了。
+  const { track, at } = job.progress ?? {};
+  const rewriting = track === 'work' && at < 2 && data.criteria?.version > 0;
   const head = [
     `接著做這件工作：「${(str(job.title) ?? `#${job.id}`).replace(/\s+/g, ' ').trim()}」（foreman 的工作 ${job.id}，暫停中）`,
     step ? `做到哪：${step}` : null,
@@ -75,6 +78,7 @@ export function pausedText(job, data) {
   ];
   return [
     head.filter(Boolean).join('\n'),
+    rewriting ? '計畫退回重寫中：完成條件是上次核准的那版，計畫可能是還沒核准的新版，兩邊對不上時先問我' : null,
     criteria.length ? `怎樣算做完：\n${criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}` : null,
     plan ? `計畫全文：\n${plan}` : null,
     !plan && direction ? `方向全文：\n${direction}` : null,
