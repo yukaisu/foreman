@@ -3272,7 +3272,8 @@ impl<V: Services> Watcher<V> {
                 return Some(Flow::Next);
             }
         };
-        // 這一格開頭還原過控制程式那份、另存了提交的：同一筆開提醒，收下了才刪。
+        // 這一格還原過控制程式那份、另存了提交的：同一筆開提醒，收下了才刪。
+        // 結果被拒時（剛好被放棄）留著給放棄那步看；這一種測試造不出來，沒有測試守，靠審查。
         let control = Places::beside_work(&self.config.work_root).control(job);
         let put_back = rerun_mark::told(&control);
         let told = put_back.is_some();

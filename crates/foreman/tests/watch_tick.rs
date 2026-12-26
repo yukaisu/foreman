@@ -3678,7 +3678,7 @@ fn orders_carry_the_files_to_watch() {
 #[test]
 fn a_commit_set_aside_lights_the_top_line_and_the_job_goes_on() {
     let mut r = rig("put-back");
-    let job = r.open(AI1);
+    let job = r.open(AI2);
     r.tick();
     let control = Places::beside_work(&work_root(&r.runs)).control(job);
     std::fs::create_dir_all(control.parent().unwrap()).unwrap();
@@ -3696,15 +3696,24 @@ fn a_commit_set_aside_lights_the_top_line_and_the_job_goes_on() {
     assert!(rerun_mark::told_of(&control).exists(), "還沒收下就刪了");
     db.execute_batch("DROP TRIGGER test_fail;").unwrap();
     r.ticks(3);
-    let open: Vec<String> = db
+    // 下一格又另存了：另開一則，不蓋掉還沒看的那則。
+    assert!(!rerun_mark::told_of(&control).exists());
+    std::fs::write(rerun_mark::told_of(&control), "另存成分支 kept-7654321").unwrap();
+    r.finish(job, 2, Outcome::Passed { children: None });
+    r.die(job, 2);
+    r.ticks(3);
+    let mut open: Vec<String> = db
         .prepare("SELECT raw FROM alerts WHERE kind = 'put_back' AND cleared_at IS NULL")
         .unwrap()
         .query_map([], |x| x.get(0))
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(open.len(), 1, "{open:?}");
-    assert!(open[0].starts_with(&format!("工作 #{job}「")) && open[0].contains("kept-1234567"));
+    open.sort();
+    assert_eq!(open.len(), 2, "{open:?}");
+    for (raw, kept) in open.iter().zip(["kept-1234567", "kept-7654321"]) {
+        assert!(raw.starts_with(&format!("工作 #{job}「")) && raw.contains(kept));
+    }
     assert!(!rerun_mark::told_of(&control).exists());
 }
 

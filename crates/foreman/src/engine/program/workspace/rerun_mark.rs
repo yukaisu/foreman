@@ -68,21 +68,10 @@ struct Note {
 
 /// 還原的結果。
 enum Back {
-    Done(PutBack),
+    /// 還原好了（或沒有紀錄）。切走過的，那時切在哪。
+    Done(Option<String>),
     /// 還原不了：原因，與沒按放棄時怎麼往下走。紀錄還留著。
-    Cannot {
-        why: String,
-        then: String,
-    },
-}
-
-/// 還原好了（或沒有紀錄）。
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct PutBack {
-    /// 切走過的，那時切在哪。
-    pub away: Option<String>,
-    /// 換掉之前另存成哪幾條分支。
-    pub kept: Vec<String>,
+    Cannot { why: String, then: String },
 }
 
 /// 紀錄放哪。
@@ -164,7 +153,7 @@ fn undone(control: &Path) -> Result<Back, String> {
     own_config::point_origin(control, None)?;
     if !has_note(control) {
         undo_old(control)?;
-        return Ok(Back::Done(PutBack::default()));
+        return Ok(Back::Done(None));
     }
     restore(control, false)
 }
@@ -181,7 +170,7 @@ fn cannot(why: String) -> Back {
 
 /// 剛跑完：照紀錄還原。測試切走過的，回那時切在哪。git 設定被動過就先不還原、紀錄留著：這裡先改回來的話，
 /// 盯檔的那道比不出測試動過它；照被動過的設定還原又可能改到別的資料夾。下一次開頭整理完設定才照紀錄還原。
-pub fn put_back(control: &Path) -> Result<PutBack, String> {
+pub fn put_back(control: &Path) -> Result<Option<String>, String> {
     if let Some(file) = own_config::touched(control)? {
         return Err(format!(
             "檢查途中控制程式那份的 git 設定被改了（{}），這次結果不算",
@@ -189,14 +178,14 @@ pub fn put_back(control: &Path) -> Result<PutBack, String> {
         ));
     }
     match restore(control, true)? {
-        Back::Done(done) => Ok(done),
+        Back::Done(away) => Ok(away),
         Back::Cannot { why, then } => Err(format!("{why}{then}")),
     }
 }
 
 /// 照紀錄還原，做完刪掉紀錄。鎖檔呼叫的一方清過了。中途再被砍，下一次從頭來：分支、記號、已追蹤的檔結果一樣；
 /// 測試留下的沒追蹤的檔，只有分支或切在哪被動過才清；沒動到的、剛好砍在記號寫回之後切檔之前的，都會留著。
-/// `just_ran`：記了之後一直是同一支 foreman 在跑，記號只可能是測試動的，不必看紀錄過期了沒；另存了什麼由呼叫的一方寫進結果。
+/// `just_ran`：記了之後一直是同一支 foreman 在跑，記號只可能是測試動的，不必看紀錄過期了沒。
 fn restore(control: &Path, just_ran: bool) -> Result<Back, String> {
     let at = note_of(control);
     let Some(note) = read(control, &at)? else {
@@ -221,10 +210,7 @@ fn restore(control: &Path, just_ran: bool) -> Result<Back, String> {
     if let Some(b) = work {
         want.insert(format!("refs/heads/{b}"), note.head.clone());
     }
-    let kept = keep_lost(control, work, &note.head)?;
-    if !just_ran {
-        tell(control, &note.head, &kept)?;
-    }
+    tell(control, &keep_lost(control, work, &want)?)?;
     // 先刪多出來的：`refs/foreman/base/x` 這種會擋住 `refs/foreman/base` 寫回。
     drop_extra(control, &want)?;
     let now = listed(control)?;
@@ -244,10 +230,9 @@ fn restore(control: &Path, just_ran: bool) -> Result<Back, String> {
     }
     remove_tree(&git_dir(control).join(RERUN_FILE))?;
     remove_tree(&at)?;
-    Ok(Back::Done(PutBack {
-        away: (work.is_some() && was != note.branch).then(|| on(was)),
-        kept,
-    }))
+    Ok(Back::Done(
+        (work.is_some() && was != note.branch).then(|| on(was)),
+    ))
 }
 
 /// 紀錄之後「上次取回到哪」換了一顆：停下，由使用者選。沒換、不見了、讀不懂、指到別的 ref 的回 `None`。
@@ -293,24 +278,35 @@ fn said(control: &Path, commit: &str) -> Result<String, String> {
     Ok(format!("{}「{subject} 存的）", short(commit)))
 }
 
-/// 換回 `to` 之後會沒有人指著的提交：現在這一版、工作分支上那一版。先各另存成一條分支，回分支名。
-/// 已經有別的分支、標籤或遠端記號指得到的不用；foreman 自己的記號、會被換掉或刪掉的那幾個不算有人指著。
-fn keep_lost(control: &Path, work: Option<&str>, to: &str) -> Result<Vec<String>, String> {
+/// 照 `want` 寫回之後會沒有人指著的提交：現在這一版、工作分支上那一版。先各另存成一條分支，回分支名。
+/// 之後還在的分支、標籤、遠端記號指得到的不用。
+fn keep_lost(
+    control: &Path,
+    work: Option<&str>,
+    want: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
     let Some(work) = work.map(|b| format!("refs/heads/{b}")) else {
         return Ok(Vec::new());
     };
-    let goes = |name: &str| {
-        name.starts_with(MARKS)
-            || name == work
-            || name.starts_with(&format!("{work}/"))
-            || work.starts_with(&format!("{name}/"))
+    let under = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
+    // 會被寫回別的值的、占住要寫回的名字（上層或下層）而被刪掉的，都不算還在。捷徑會跟著指到的那個走，看那個就好。
+    let stays = |name: &str, row: &Row| {
+        let kind = ["refs/heads/", "refs/tags/", "refs/remotes/"];
+        !row.link
+            && kind.iter().any(|k| name.starts_with(k))
+            && match want.get(name) {
+                Some(to) => *to == row.at,
+                None => !want.keys().any(|w| under(w, name) || under(name, w)),
+            }
     };
     let mut kept = Vec::new();
     for at in ["HEAD", &work] {
         let Some(c) = read_ref(control, &format!("{at}^{{commit}}"))? else {
             continue;
         };
-        if is_ancestor(control, &c, to)? {
+        if let Some(to) = want.get(&work)
+            && is_ancestor(control, &c, to)?
+        {
             continue;
         }
         // 同名的已經有了、又不是這一版：用整個編號。
@@ -320,14 +316,13 @@ fn keep_lost(control: &Path, work: Option<&str>, to: &str) -> Result<Vec<String>
             Some(t) if t != c => format!("kept-{c}"),
             _ => short,
         };
+        let own = format!("refs/heads/{name}");
         let holds = Git::local(control)
-            .args(["for-each-ref", "--format=%(refname)", "--contains", &c])
+            .args(["for-each-ref", REF_ROWS, "--contains", &c])
             .output()?;
         // 問不出來（有記號指到不在的提交）當成沒有人指著：多存一條不會壞事。
         // 另存的那條自己不算：上一次可能存好、還沒寫下來就被砍，這次要補講。
-        let names = String::from_utf8_lossy(&holds.stdout);
-        let own = format!("refs/heads/{name}");
-        if holds.code == 0 && names.lines().any(|n| !goes(n) && n != own) {
+        if holds.code == 0 && rows(&holds).iter().any(|(n, r)| *n != own && stays(n, r)) {
             continue;
         }
         pin(control, &own, &c)?;
@@ -339,18 +334,16 @@ fn keep_lost(control: &Path, work: Option<&str>, to: &str) -> Result<Vec<String>
 }
 
 /// 另存過的寫下來，巡查收結果時開提醒。要在還原之前寫：還原到一半被砍，下一次已經看不出換掉過什麼。
+/// 只寫存在哪、怎麼抓：那時還不知道還原得完、之後往不往下做，由告訴使用者的那邊接。
 /// 寫過、還沒告訴使用者的不再寫一次（還原到一半被砍、從頭來的那種）。
-fn tell(control: &Path, to: &str, kept: &[String]) -> Result<(), String> {
+fn tell(control: &Path, kept: &[String]) -> Result<(), String> {
     let before = told(control).map_or(String::new(), |t| format!("{t}\n"));
     if kept.iter().all(|k| before.contains(&format!(" {k}:{k}"))) {
         return Ok(());
     }
     let fetch: String = (kept.iter()).map(|k| format!(" {k}:{k}")).collect();
     let text = format!(
-        "{before}上一次檢查跑到一半被停掉，foreman 手上那份程式碼已經還原成檢查之前的 {}，接著往下做。\
-         還原前那份停在別的提交，沒有算進這件工作，另存成分支 {}。是你自己存的、要留，在你的 repo 裡貼這行抓回去\
-         （這件工作收掉時那份會一起刪）：git fetch {}{fetch}",
-        said(control, to)?,
+        "{before}另存成分支 {}，在你的 repo 裡貼這行抓得回去：git fetch {}{fetch}",
         kept.join("、"),
         shell_word(&control.to_string_lossy())
     );
@@ -434,6 +427,9 @@ fn ours(name: &str) -> bool {
     name.starts_with(MARKS) && !name.starts_with(ENTRIES)
 }
 
+/// `rows` 讀得懂的樣子。
+const REF_ROWS: &str = "--format=%(refname) %(objectname) %(symref)";
+
 struct Row {
     at: String,
     /// 指到別的 ref。
@@ -446,12 +442,7 @@ fn listed(control: &Path) -> Result<BTreeMap<String, Row>, String> {
 }
 
 fn each_ref(control: &Path) -> Result<Out, String> {
-    Git::local(control)
-        .args([
-            "for-each-ref",
-            "--format=%(refname) %(objectname) %(symref)",
-        ])
-        .run()
+    Git::local(control).args(["for-each-ref", REF_ROWS]).run()
 }
 
 fn rows(out: &Out) -> BTreeMap<String, Row> {
@@ -560,7 +551,8 @@ fn undo_old(control: &Path) -> Result<(), String> {
         && (branch(control)?.as_deref() != Some(b) || head(control)? != from)
     {
         clear_locks(&git_dir(control))?;
-        tell(control, from, &keep_lost(control, Some(b), from)?)?;
+        let want = BTreeMap::from([(format!("refs/heads/{b}"), from.to_string())]);
+        tell(control, &keep_lost(control, Some(b), &want)?)?;
         Git::local(control)
             .args(["checkout", "-q", "-f", "-B", b, from])
             .run()?;

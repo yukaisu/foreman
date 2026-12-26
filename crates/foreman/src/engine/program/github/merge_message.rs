@@ -264,8 +264,6 @@ pub fn co_authors(
     let commits: Vec<String> = (log.nul_split().iter())
         .map(|one| String::from_utf8_lossy(one).trim_start().to_string())
         .collect();
-    // 工作標題有好幾行時，提交的標題只是第一行。
-    let title = title.trim().lines().next().unwrap_or_default();
     // 不讀控制程式那份設定的：專案的測試改得到。
     let mut me: Vec<String> = (commits.iter())
         .filter_map(|one| {

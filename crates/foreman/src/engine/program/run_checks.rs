@@ -167,7 +167,9 @@ fn not_as_collected(control: &Path, title: &str) -> Result<Option<String>, Strin
 
 /// 標題是 foreman 替這件工作存提交時寫的那種：取回、壓成一顆用工作標題，併主分支的看開頭。
 pub(super) fn made_here(subject: &str, title: &str) -> bool {
-    subject == title.trim() || subject.starts_with(MERGED_MAIN)
+    // 工作標題有好幾行時，提交的標題只是第一行。
+    let title = title.trim().lines().next().unwrap_or_default();
+    subject == title || subject.starts_with(MERGED_MAIN)
 }
 
 /// 自動併主分支那顆的標題開頭（`github/merge.rs` 的 `catch_up`）。
@@ -285,21 +287,13 @@ fn go(
             "檢查途中工作分支被刪掉或弄壞，這次結果不算".to_string(),
         )),
     };
-    let back = rerun_mark::put_back(control)?;
-    let mut moved = moved?;
-    if !back.kept.is_empty() {
-        let why = moved.unwrap_or("檢查途中工作分支被移到別的提交，這次結果不算".to_string());
-        moved = Some(format!(
-            "{why}；已經還原，那時的提交另存成分支 {}",
-            back.kept.join("、")
-        ));
-    }
+    let away = rerun_mark::put_back(control)?;
     Ok(Ran {
         rounds: ran?,
         tested,
         late: runner.late,
-        moved,
-        away: back.away,
+        moved: moved?,
+        away,
     })
 }
 

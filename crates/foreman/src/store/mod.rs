@@ -1241,7 +1241,7 @@ pub struct Act {
     pub chat: Option<chat::RunChat>,
     /// 這一格跑的時候盯著的檔變了：頁頂那一句，跟「停下」同一筆開提醒（`ALERT_GUARD_CHANGED`）；事件被拒就不開。
     pub changed: Option<String>,
-    /// 這一格開頭照紀錄還原控制程式那份時另存了提交：頁頂那一句，同一筆開提醒（`ALERT_PUT_BACK`）；事件被拒就不開。
+    /// 這一格照紀錄還原控制程式那份時另存了提交：頁頂那一句，同一筆開提醒（`ALERT_PUT_BACK`）；事件被拒就不開。
     pub put_back: Option<String>,
     /// 合併卡上看到的最後一句是哪一句（`chat` 表的編號）：會合進去的那一下，這句與更早、還沒有 AI 照做的都算你說不用了
     /// （`apply.rs` 的 `words_left`）。只有網頁帶。
@@ -1347,7 +1347,7 @@ pub const ALERT_GUARD_CHANGED: &str = "guard_changed";
 /// 步驟表同一個寫法實際用的模型換了一版：`subject` 是 `<寫法>|<舊版>|<新版>`，每種換法各一則、時間各自對。
 /// 你按〔全部看過〕就收掉（`MarkAct::SeenAll`）。
 pub const ALERT_MODEL: &str = "model";
-/// 檢查被停掉之後還原控制程式那份時，另存了原本那版的提交（`workspace/rerun_mark.rs`）：`subject` 是 `<工作編號>|<執行編號>`，
+/// 檢查之後還原控制程式那份時，另存了原本那版的提交（`workspace/rerun_mark.rs`）：`subject` 是 `<工作編號>|<執行編號>`，
 /// 每次各一則。你按〔全部看過〕就收掉。工作照樣往下走，所以不像上面那種跟著工作的狀態收。
 pub const ALERT_PUT_BACK: &str = "put_back";
 /// 每天的備份沒做成、卡住、或沒設定放哪（`backup_daily.rs`）：`subject` 一律空字串。做成就收掉。

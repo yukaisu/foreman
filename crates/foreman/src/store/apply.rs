@@ -295,7 +295,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
     }
     if let (Some(text), Some((run, _))) = (&act.put_back, closed) {
-        let raw = format!("工作 #{}「{}」：{text}", act.job, row.title);
+        let raw = format!(
+            "工作 #{}「{}」：檢查動過 foreman 手上那份程式碼，那裡多出來的提交沒有算進這件工作，先另外存了。\
+             是你自己存的、要留，就在工作收掉之前抓回去（收掉時會一起刪）。{text}",
+            act.job, row.title
+        );
         let subject = format!("{}|{run}", act.job);
         super::writer::set_alert(tx, ALERT_PUT_BACK, &subject, &raw, now)?;
     }

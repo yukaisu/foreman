@@ -90,6 +90,9 @@ pub const LIMIT: Duration = Duration::from_secs(30 * 60);
 /// 存之前的 HEAD（見檔頭第 2a 步）。
 const REF_FROM: &str = "refs/foreman/tidy-from";
 
+/// 控制程式那份還原不了時，為什麼停。
+const UNSURE: &str = "看不出有沒有還沒推的，不推，資料夾先不刪。";
+
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
         Ok(ws) => ws,
@@ -116,14 +119,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         cannot = match own_config::point_origin(control, Some(origin_url(ws))) {
             Err(why) => {
                 bad_config = true;
-                Some(format!("{why}，"))
+                Some(format!("{why}，{UNSURE}"))
             }
             // git 自己做不下去也先記著：直接丟出去的話 PR 沒關、也沒有留法與刪法，之後又不會再派。
             Ok(()) => match rerun_mark::undo(control) {
                 // 還原時另存過提交、還沒告訴過使用者的：推的只有工作分支，刪了資料夾就沒了，留著讓他看。
-                Ok(why) => why.or_else(|| rerun_mark::told(control).map(|t| format!("{t}\n"))),
+                Ok(Some(why)) => Some(format!("{why}{UNSURE}")),
+                Ok(None) => rerun_mark::told(control).map(|t| {
+                    format!(
+                        "上一次檢查之後，控制程式那份多了不在這件工作裡的提交，還沒提醒過你，不推，資料夾先不刪。{t}\n"
+                    )
+                }),
                 Err(e) => Some(format!(
-                    "上一次檢查動過控制程式那份，還原到一半做不下去（{e}），"
+                    "上一次檢查動過控制程式那份，還原到一半做不下去（{e}），{UNSURE}"
                 )),
             },
         };
@@ -231,9 +239,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ""
     };
     if let Some(why) = cannot {
-        said.push(format!(
-            "{why}看不出有沒有還沒推的，不推，資料夾先不刪。{unseen}"
-        ));
+        said.push(format!("{why}{unseen}"));
         return Ok(stuck(ws, order, said.join("；"), seen_pr));
     }
     if git_dir(control).is_dir()

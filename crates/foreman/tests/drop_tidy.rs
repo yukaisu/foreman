@@ -1485,6 +1485,10 @@ fn a_commit_made_after_a_kill_is_not_deleted_when_dropped() {
     assert_eq!(got.state, "stuck", "{got:?}");
     let name = format!("kept-{}", &mine[..7]);
     assert!(got.detail.contains(&name), "{got:?}");
+    // 停下的原因是這個，不是看不出來；工作放棄了，不說還會往下做。
+    for no in ["看不出有沒有還沒推的", "接著往下做"] {
+        assert!(!got.detail.contains(no), "{got:?}");
+    }
     assert_eq!(sh_git(&c, &["rev-parse", &name]).trim(), mine);
 }
 

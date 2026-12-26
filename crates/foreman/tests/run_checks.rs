@@ -697,7 +697,6 @@ fn without_kept(all: &str) -> (String, Vec<String>) {
 /// 沒有要換掉的提交就不多存、不多說。還原到一半做不下去的，紀錄留著，下一次還原得完，不講兩次；另存好、還沒寫下來就被砍的，下一次補講。
 #[test]
 fn a_commit_made_after_a_kill_is_kept_and_said() {
-    use std::os::unix::fs::PermissionsExt;
     let r = rig("kept-own");
     r.change(10, "a.txt", "x\n");
     let c = r.site.control(JOB);
@@ -721,13 +720,11 @@ fn a_commit_made_after_a_kill_is_kept_and_said() {
         sh_git(&c, &["commit", "-q", "-m", "我自己修的"]);
         let mine = r.head().trim().to_string();
         if *how == "stopped-halfway" {
-            let dir = c.join(".git/refs/heads/foreman");
-            let set = |mode| {
-                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
-            };
-            set(0o555);
+            // 分支寫回去了、換檔時 git 做不下去：下一次已經看不出換掉過什麼。
+            std::fs::write(c.join(".git/index"), "亂字").unwrap();
             assert!(rerun_mark::undo(&c).is_err(), "{how}");
-            set(0o755);
+            assert_ne!(r.head().trim(), mine, "{how}");
+            std::fs::remove_file(c.join(".git/index")).unwrap();
             assert!(rerun_mark::has_note(&c), "{how}：紀錄先刪了");
         }
         if *how == "not-said-yet" {
@@ -770,6 +767,87 @@ fn a_commit_made_after_a_kill_is_kept_and_said() {
     assert_eq!(at(&format!("kept-{}", &on_branch[..7])), on_branch);
     assert_eq!(at(&format!("kept-{away}")), away);
     assert_eq!(at(&taken), at("main"));
+}
+
+/// 還原後指不到那個提交的都不算還有人指著，照樣另存、照樣講：只剩 stash、跟著工作分支走的捷徑、會被寫回的主分支記號、
+/// 占住工作分支名字而會被刪掉的。之後還在的分支與標籤指得到的不多存。舊格式的紀錄也一樣。
+#[test]
+fn a_commit_is_kept_unless_something_that_stays_holds_it() {
+    let r = rig("kept-holds");
+    r.change(10, "a.txt", "x\n");
+    let c = r.site.control(JOB);
+    let (work, old) = (
+        sh_git(&c, &["symbolic-ref", "HEAD"]).trim().to_string(),
+        r.head().trim().to_string(),
+    );
+    for (name, keeps) in [
+        ("stash", true),
+        ("link", true),
+        ("main", true),
+        ("under", true),
+        ("above", true),
+        ("old-format", true),
+        ("branch", false),
+        ("tag", false),
+    ] {
+        rerun_mark::write(&c, Some("main")).unwrap();
+        sh_git(&c, &["commit", "-q", "--allow-empty", "-m", name]);
+        let mine = r.head().trim().to_string();
+        let set = |to: &str| sh_git(&c, &["update-ref", to, &mine]);
+        match name {
+            "stash" => {
+                std::fs::write(c.join("a.txt"), "沒存完\n").unwrap();
+                sh_git(&c, &["stash", "-q"])
+            }
+            "link" => sh_git(&c, &["symbolic-ref", "refs/heads/alias", &work]),
+            "main" => set(MAIN),
+            "under" | "above" => {
+                sh_git(&c, &["checkout", "-q", "--detach"]);
+                sh_git(&c, &["update-ref", "-d", &work]);
+                match name {
+                    "under" => set(&format!("{work}/x")),
+                    _ => set("refs/heads/foreman"),
+                }
+            }
+            "old-format" => {
+                std::fs::remove_file(note_of(&c)).unwrap();
+                let short = work.trim_start_matches("refs/heads/");
+                let ai = sh_git(&c, &["rev-parse", "refs/foreman/ai-head"]);
+                let text = format!("{short}\n{old}\n{ai}");
+                std::fs::write(c.join(".git").join(rerun_mark::RERUN_FILE), text).unwrap();
+                String::new()
+            }
+            _ => sh_git(&c, &[name, "mine-stays"]),
+        };
+        assert_eq!(rerun_mark::undo(&c).unwrap(), None, "{name}");
+        assert_eq!(r.head().trim(), old, "{name}");
+        let kept = format!("kept-{}", &mine[..7]);
+        let told = rerun_mark::told(&c).unwrap_or_default();
+        assert_eq!(told.contains(&kept), keeps, "{name}：{told}");
+        let list = sh_git(&c, &["branch", "--list", "--format=%(objectname)", &kept]);
+        assert_eq!(list.trim() == mine, keeps, "{name}");
+        // 下一種要重新看有沒有人指著。
+        if name == "link" {
+            sh_git(&c, &["symbolic-ref", "-d", "refs/heads/alias"]);
+        }
+        if name == "branch" {
+            sh_git(&c, &["branch", "-D", "mine-stays"]);
+        }
+    }
+}
+
+/// 測試多存一個提交、腳本又沒寫回報：結果只說沒寫回報，那個提交照樣要提醒。
+#[test]
+fn a_commit_made_by_checks_that_gave_no_report_is_said_too() {
+    let r = rig("kept-no-report");
+    r.change(10, "a.txt", "x\n");
+    r.plan(&[
+        "3|NONE|git -c user.name=t -c user.email=t@e commit -q --allow-empty -m t".to_string(),
+    ]);
+    let done = r.go(&r.order(20));
+    assert!(failed(&done).contains("沒寫回報"), "{done:?}");
+    let told = rerun_mark::told(&r.site.control(JOB)).unwrap();
+    assert!(told.contains("kept-"), "{told}");
 }
 
 /// 檢查被砍、換回不認得紀錄的舊版又做完一輪，再換上新版：不照舊紀錄把新的那輪換掉，停下、什麼都沒動、沒跑測試。
@@ -1052,7 +1130,7 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
         }
         assert_eq!(r.file("n"), None, "{name}：跑了測試");
     }
-    for name in ["own", "merged-main", "not-own", "no-mark"] {
+    for name in ["own", "merged-main", "not-own", "no-mark", "two-lines"] {
         let r = rig(&format!("off-{name}"));
         r.change(10, "a.txt", "x\n");
         let c = r.site.control(JOB);
@@ -1072,7 +1150,12 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
             sh_git(&c, &["update-ref", "-d", "refs/foreman/ai-head"]);
         }
         r.plan(&[line(0, &rep(3, &[], &[]))]);
-        let done = r.go(&r.order(20));
+        let mut o = r.order(20);
+        if name == "two-lines" {
+            // 提交的標題只有工作標題的第一行。
+            o.workspace.as_mut().unwrap().title += "\n第二行";
+        }
+        let done = r.go(&o);
         let why = stopped(&done).to_string();
         assert!(why.contains("沒有跑檢查"), "{why}");
         if ["not-own", "no-mark"].contains(&name) {
@@ -1136,10 +1219,10 @@ fn a_branch_the_tests_broke_goes_back_to_the_ai_and_can_be_collected() {
             assert!(why.contains("這次結果不算"), "{name}");
             let (rest, kept) = without_kept(&whole(&r.site.control(JOB)));
             assert_eq!(rest, without_kept(&was).0, "{name}");
-            // 多存的那個也留著，寫在原因裡，不另外開提醒。
+            // 多存的那個也留著，照樣要提醒。
             assert_eq!(kept.is_empty(), name == "gone", "{name}：{kept:?}");
-            assert_eq!(why.contains("另存成分支 kept-"), name == "more", "{why}");
-            assert_eq!(rerun_mark::told(&r.site.control(JOB)), None);
+            let told = rerun_mark::told(&r.site.control(JOB));
+            assert_eq!(told.is_some(), name == "more", "{told:?}");
         }
         r.change(30, "a.txt", "y\n");
     }
