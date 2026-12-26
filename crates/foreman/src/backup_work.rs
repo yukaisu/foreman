@@ -468,14 +468,6 @@ impl Marks {
     fn was(&self) -> Option<&(String, BTreeMap<String, String>)> {
         self.checking.as_ref()?.was.as_ref()
     }
-
-    /// 沒在跑測試，或在跑、但分支與記號都還沒被動過。紀錄讀不懂就不知道，當成動過。
-    fn unmoved(&self) -> bool {
-        self.checking.is_none()
-            || self.was().is_some_and(|(head, refs)| {
-                *head == self.head && refs.iter().all(|(name, id)| self.at(name) == Some(id))
-            })
-    }
 }
 
 /// AI 那份有沒有在換：換檔用的清單的（編號, 大小, 時間）、資料夾的編號、舊份名單。
@@ -732,7 +724,8 @@ impl One<'_> {
                 && clean
                 && self.remote
                 && marks.at(&main_ref(branch)) == Some(&marks.head)
-                && marks.unmoved()
+                // 測試正在跑時一律不算：紀錄沒記遠端的工作分支，它被測試動過的話看不出來。多提醒一次，好過漏掉還沒推的又不說。
+                && marks.checking.is_none()
             {
                 return Ok(Done::OnGithub(branch.to_string()));
             }

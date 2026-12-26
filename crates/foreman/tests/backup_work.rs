@@ -288,28 +288,26 @@ fn a_backup_taken_while_tests_move_things_still_restores() {
     }
 }
 
-/// 太大、測試正在跑：什麼都沒動、全推過的照樣算在 GitHub 上；移走後的樣子剛好都推過的不算，還沒推的那顆只有紀錄指著。
+/// 太大、測試正在跑：看起來全推過也不算在 GitHub 上。測試可能把遠端的工作分支那個記號移到還沒推的那顆。
 #[test]
 fn what_tests_moved_is_not_taken_as_pushed() {
     let d = desk("checking-pushed", 1, 1);
     let control = d.site.control(1);
     let git = |args: &[&str]| sh_git(&control, args);
-    let start = git(&["rev-parse", "HEAD"]);
     d.commit(1, "a.txt", b"a");
     d.write(1, "a.txt", b"a");
+    git(&["update-ref", "refs/foreman/ai-tree", "HEAD^{tree}"]);
+    rerun_mark::write(&control, Some("main")).unwrap();
     let branch = git(&["symbolic-ref", "--short", "HEAD"]);
     let pushed = format!("refs/remotes/origin/{}", branch.trim());
     git(&["update-ref", &pushed, "HEAD"]);
-    git(&["update-ref", "refs/foreman/ai-tree", "HEAD^{tree}"]);
-    rerun_mark::write(&control, Some("main")).unwrap();
-    let packed = d.pack(small(0));
-    assert_eq!((left(&packed), packed.on_github.len()), (vec![], 1));
-
-    git(&["reset", "-q", "--hard", start.trim()]);
-    git(&["update-ref", &pushed, "HEAD"]);
-    std::fs::remove_file(d.site.ai(1).join("a.txt")).unwrap();
     let packed = d.pack(small(0));
     assert_eq!(left(&packed), [(1, Kind::BranchTooBig, Only::Nothing)]);
+
+    // 跑完、紀錄收掉之後照平常的認。
+    std::fs::remove_file(rerun_mark::note_of(&control)).unwrap();
+    let packed = d.pack(small(0));
+    assert_eq!((left(&packed), packed.on_github.len()), (vec![], 1));
 }
 
 /// 打包途中記號動了：重做，留下的是新的；每次都動就說一直在變，不留半新半舊的。
