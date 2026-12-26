@@ -64,8 +64,8 @@ use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::Git;
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, branch,
-    git_dir, head, own_config, read_ref, set_ref, snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, REF_PLACING,
+    branch, git_dir, head, own_config, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -947,6 +947,7 @@ fn save_kept(
 /// AI 那份現在的內容，與裡面有沒有還沒取回的（跟上次同步的、或分支最新的一樣就沒有）。
 /// 跟上次同步的一樣、分支與主分支（`main`）的歷史裡卻沒有那個內容，也算還沒取回：取回過的提交被弄掉了（分支與 `ai-head` 一起退回去）。
 /// 合到一半的除外：那時同步的是帶衝突記號的內容，本來就不在分支上。
+/// `placing` 在＝控制程式換檔換到一半：那時 AI 那份沒有要留的東西，存起來只是半份內容。
 fn unsaved(
     control: &Path,
     ai: &Path,
@@ -964,7 +965,8 @@ fn unsaved(
     }
     let synced = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| at_head.clone());
     let snap = snapshot(control, ai, &synced)?;
-    let changed = snap.tree != at_head
+    let changed = read_ref(control, REF_PLACING)?.is_none()
+        && snap.tree != at_head
         && (snap.tree != synced
             || (read_ref(control, REF_MERGING)?.is_none()
                 && !in_history(control, &snap.tree, main)?));

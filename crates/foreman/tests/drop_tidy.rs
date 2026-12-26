@@ -13,8 +13,8 @@ mod workspace_common;
 use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
 use foreman::engine::program::workspace::{ci, rerun_mark, tidy};
 use foreman::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_COLLECTED, REF_MERGING, REF_TAKEN,
-    renew_ai, set_ref, snapshot, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_COLLECTED, REF_MERGING, REF_PLACING,
+    REF_TAKEN, renew_ai, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::path::Path;
@@ -697,6 +697,28 @@ fn conflict_markers_are_saved_only_if_the_ai_touched_them() {
         file_on(&s, &tip, "src/lib.rs").as_deref(),
         Some("pub fn a() { 10; }\n")
     );
+}
+
+/// 控制程式正在換 AI 那份的檔、換到一半就放棄：那半份不是 AI 改的，不存、不推；帶不走的檔照樣列。
+#[test]
+fn files_half_swapped_are_not_saved_as_the_ais_work() {
+    for placing in [true, false] {
+        let s = site(&format!("tidy-half-swapped-{placing}"));
+        let head = s.coded(1, "pub fn a() { 1; }\n");
+        s.push(1);
+        let pushed = s.remote_branch(BRANCH).unwrap();
+        ai_writes(&s, "news.txt", "換到一半的\n");
+        let big = std::fs::File::create(s.ai(1).join("big.bin")).unwrap();
+        big.set_len(51 * 1024 * 1024).unwrap();
+        if placing {
+            set_ref(&s.control(1), REF_PLACING, &head).unwrap();
+        }
+        let got = run(&s, 10, None);
+        assert_eq!(got.state, "done", "{got:?}");
+        assert!(format!("{got:?}").contains("big.bin"), "{got:?}");
+        let tip = s.remote_branch(BRANCH).unwrap();
+        assert_eq!(tip == pushed, placing, "真的是 AI 改的照樣存");
+    }
 }
 
 #[test]
