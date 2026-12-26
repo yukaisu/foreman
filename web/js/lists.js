@@ -15,7 +15,7 @@ import { isStaleLater, standupParts } from './week.js';
 import { noteCard, pickerBack } from './picker.js';
 import { checkItem } from './summary.js';
 import { forgetRevealed, isRevealed, quizActs } from './quiz.js';
-import { draft, setDraft } from './act.js';
+import { draft, markDigestSeen, setDraft } from './act.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v) => (typeof v === 'string' && v.trim() ? v : null);
@@ -184,6 +184,7 @@ export function countOf(snapshot, key) {
 // fromMenu：從手機〔選單〕點的，標題前面多一段點得回選單的「選單」；從一件點回來時照上次的。
 export function openList(key, { fresh = false, fromMenu = false } = {}) {
   if (!Object.hasOwn(LISTS, key)) return;
+  let tab = lastTab.get(key) ?? null;
   if (fresh) {
     listRes.delete(key);
     if (key === 'quiz') forgetRevealed();
@@ -191,11 +192,13 @@ export function openList(key, { fresh = false, fromMenu = false } = {}) {
     // 每日整理從左欄打開就重抓最新那天（頁面開著時後端可能又補了幾則，上次拿不到的也再試一次）；
     // 抓回來前上次的內容與分頁照樣畫。從一件點回來的不重抓；沒抓過的由畫的時候抓。
     const d = deps.getView()?.snapshot?.digest?.date;
+    // 一律停在最新那天：停在上次看的那天的話，黃點因為他點開而消失，他看到的卻是舊的。
+    if (key === 'digest' && typeof d === 'string') tab = d;
     if (key === 'digest' && typeof d === 'string' && cache.has(`digest:${d}`)) fetchInto(`digest:${d}`, { digest: d }, 'digest_panel', 'list:digest', { redraw: false });
   }
   const spec = listSpec(key);
   if (!spec) return;
-  openPanel({ ...spec, key: `list:${key}`, tab: lastTab.get(key) ?? null, back: pickerBack(), refresh: () => listSpec(key) });
+  openPanel({ ...spec, key: `list:${key}`, tab, back: pickerBack(), refresh: () => listSpec(key) });
 }
 
 // 現在打開的是哪一類清單（左欄那一項加框用）：清單本身，或從清單點進去的一件；都不是回 null。
@@ -540,15 +543,22 @@ function digestDays(s) {
 }
 
 function digestBody(env, s, tab) {
-  if (!s.digest || typeof s.digest.date !== 'string') return h('p', { class: 'hint', 'data-empty': 'digest' }, '還沒有每日整理。');
+  const say = (t) => (str(t) ? h('p', { 'data-note': 'digest' }, t) : null);
+  // 找不到放每日整理的資料夾：沒有日期，只有那一句。
+  if (!s.digest || typeof s.digest.date !== 'string') return say(s.digest?.note) ?? h('p', { class: 'hint', 'data-empty': 'digest' }, '還沒有每日整理。');
   const date = tab ?? s.digest.date;
   const ck = `digest:${date}`;
   const entry = ensure(ck, { digest: date }, 'digest_panel', 'list:digest');
   const items = objs(entry?.data ?? {}, 'items');
   const again = () => retry(ck, { digest: date }, 'digest_panel', 'list:digest');
+  const note = say(entry?.data?.note);
+  // 內容真的畫出來了才算看過：讀取中、拿不到都不送。
+  if (entry?.state === 'ok' && entry.data.date === date) markDigestSeen(date);
   return [
+    date === s.digest.date ? say(s.digest.note) : null,
     loadLine(entry, again),
-    items.length ? items.map((it) => digestRow(env, it, date)) : entry?.state === 'ok' ? h('p', { class: 'hint', 'data-empty': 'digest' }, '這天沒有東西。') : null,
+    note,
+    items.length ? items.map((it) => digestRow(env, it, date)) : entry?.state === 'ok' && !note ? h('p', { class: 'hint', 'data-empty': 'digest' }, '這天沒有東西。') : null,
   ];
 }
 
@@ -560,7 +570,9 @@ function digestRow(env, it, date) {
   const refetch = () => fetchInto(`digest:${date}`, { digest: date }, 'digest_panel', 'list:digest');
   const on = (k) => (k === 'fun' || k === 'known' ? it[k] === true : it.reaction === k);
   const reacts = REACTIONS.map(([k, label]) => button(env.ctx, rs, null, 'B49', label, {
-    cls: on(k) ? 'rec' : 'ghost', list, scope, key: k, input: { item: it.id, reaction: k }, onOk: refetch,
+    cls: on(k) ? 'rec' : 'ghost', list, scope, action: 'digest_react', key: k, input: { item: it.id, reaction: k, on: !on(k) }, onOk: refetch,
+    // 〔現在就想試〕會順手開一件工作：真的新開了才說放在哪；反應記下、工作沒開成時重抓，那顆照實亮著。
+    ...(k === 'now' ? { okText: (reply) => (reply.job ? '已放到「以後」，按〔開始〕才會查' : null), onBad: refetch } : {}),
     attrs: { 'aria-pressed': String(on(k)), 'data-item': `${it.id}-${k}` },
   }));
   const taken = it.taken && typeof it.taken === 'object' ? it.taken : null;

@@ -189,6 +189,10 @@ const PINNED: &[(&str, &str)] = &[
         "036_pr_title_and_issue",
         "402583d64e10e88e55aab2396c0655eb634cdb30cbc5207b79d5cce0c54a6d68",
     ),
+    (
+        "037_digest",
+        "b3bf280c663496802c61c15b772c3b5cf2fafae1044fef66a8d4848e4b86929a",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -292,6 +296,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (34, BUILT_V18),
     (35, BUILT_V18),
     (36, BUILT_V18),
+    (37, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1178,6 +1183,7 @@ INSERT INTO upgrades (job_id, table_name, to_version, at, skipped)
   VALUES (5, 'walk', 1, 2, '[{\"job\":9,\"title\":\"暫停\",\"raw\":\"讀不懂\"}]');
 INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outcome, kept_by_you)
   SELECT 5, 8, 1, fingerprint, state, 'kept', 1 FROM jobs WHERE id = 8;
+INSERT INTO digest_jobs VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin');
 UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
 UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"since\":1,\"next_at\":2,\"give_up_at\":3,\"raw\":\"gh: HTTP 502\"}' WHERE job_id = 2 AND run = 1;
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;

@@ -38,7 +38,7 @@
     "reports": [
       {"id": 21, "job": null, "stream": null, "title": "背景被拒 1 件", "gist": "一條背景工作推送時被擋，已改走別的分支名。", "at": 1796774400000, "seen": false, "buttons": {"B27": {"can": true, "check": {"report": 21}}}}
     ],
-    "digest": {"date": "2026-12-09", "count": 1, "seen": false},
+    "digest": {"date": "2026-12-09", "count": 1, "seen": false, "note": null},
     "quizzes": [
       {"id": 21, "job": {"id": 412, "title": "搜尋結果加上庫存"}, "question": "這件為什麼要先配對才能按？", "at": 1796774400000, "state": "open", "tries": [], "hint": null, "answer": null, "buttons": {"B28": {"can": true, "check": {"quiz": 21}}}}
     ],

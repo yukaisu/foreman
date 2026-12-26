@@ -80,6 +80,8 @@ mod core_deps;
 mod decoy_login;
 #[path = "../deps_allowlist.rs"]
 mod deps_allowlist;
+#[path = "../digest.rs"]
+mod digest;
 #[path = "../drop_tidy.rs"]
 mod drop_tidy;
 #[path = "../drop_tidy_flow.rs"]

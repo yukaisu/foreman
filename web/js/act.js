@@ -46,7 +46,7 @@ export const ACTIONS = {
   B46: ['week_summary_edit'],
   B47: ['rule_enforce', 'rule_observe_more', 'rule_retire', 'rule_ack', 'rule_keep', 'rule_reenforce', 'rule_fix_line'],
   B48: ['note_to_job', 'note_merge_into', 'note_later', 'note_delete'],
-  B49: ['digest_react'],
+  B49: ['digest_react', 'digest_seen'],
   B51: ['main_merge_agree'],
   B52: ['auto_main_merge'],
   B53: ['said_confirm'],
@@ -439,6 +439,31 @@ export async function markSeen(job) {
   return true;
 }
 
+// 每日整理那天看過了（B49 `digest_seen`）：那天的內容畫出來時自動送，送的條件同 markSeen；同一天送成功一次就不再送。
+// 沒成功不說、當下也不重抓重畫（畫一次就會再送一次，會停不下來），等下次重畫再送。最新那天的黃點還亮著才重抓整包。
+const digestSent = new Set();
+export async function markDigestSeen(date) {
+  const v = deps.getView();
+  if (v?.transport !== 'up' || v.snapshot?.paired !== true || v.snapshot?.buttons_open !== true || digestSent.has(date)) return false;
+  digestSent.add(date);
+  let reply = null;
+  try {
+    reply = await deps.send({ format: 4, button: 'B49', action: 'digest_seen', job: null, version: null, check: null, input: { date } });
+  } catch {}
+  if (reply?.ok !== true) {
+    digestSent.delete(date);
+    return false;
+  }
+  const latest = deps.getView()?.snapshot?.digest;
+  if (latest?.date === date && latest.seen === false) {
+    try {
+      await deps.reload();
+    } catch {}
+    deps.redraw();
+  }
+  return true;
+}
+
 // 測試用：清掉所有狀態。
 export function resetAct() {
   turned.clear();
@@ -451,4 +476,5 @@ export function resetAct() {
   armed = null;
   answered.clear();
   seenSent.clear();
+  digestSent.clear();
 }
