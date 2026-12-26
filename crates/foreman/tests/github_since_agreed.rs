@@ -175,6 +175,9 @@ fn anything_beyond_the_conflict_is_not_recognised() {
                     lib("fn a() { 1; 9; }", B9).replace("fn mid() {}\n", "fn mid() {}\nevil();\n");
                 c.solve(&text);
             }),
+            ("衝突前面的一行換成別的，行數一樣", |c| {
+                c.solve(&lib("fn a() { 1; 9; }", B9).replace("fn top() {}\n", "evil();\n"));
+            }),
             ("少了主分支的一行", |c| {
                 c.solve(&lib("fn a() { 1; 9; }", B0));
             }),
@@ -212,6 +215,10 @@ fn what_the_conflict_itself_may_not_become() {
             ("原有的行多抄好幾份", |c| {
                 let copies = "fn top() {}\n".repeat(6);
                 c.solve(&lib(&format!("{copies}fn a() {{ 1; 9; }}"), B9));
+            }),
+            ("原有的行多抄一份就超過", |c| {
+                // 兩邊都有的那一行只算一份：沒扣掉分岔點的話，這一份會當成照抄。
+                c.solve(&lib("fn top() {}\nfn a() { 1; 9; }", B9));
             }),
             ("記號還留著", |c| {
                 // 記號那兩行的字數要在上限以內，才看得出是認記號擋的。
