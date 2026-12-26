@@ -1,5 +1,6 @@
 //! 工人與完成條件：題目接上鎖住的原文與要交什麼；逐條判的格子抄的原文跟派工單帶的逐字比，抄錯接回同一段對話
-//! 補正一輪（跟改檔清單對不上那種合在同一輪），還錯算沒做完；控制程式只轉派工單要求的欄位。
+//! 補正一輪（跟改檔清單對不上那種合在同一輪），還錯算沒做完；證據是空的、說跑過卻沒跑過也用那一輪請它補，
+//! 補不好的「達到」變成看不出來；控制程式只轉派工單要求的欄位。
 //!
 //! 邊界：AI 是一小段 `/bin/sh`（照題目是不是補正那一句決定演哪一輪，同 `worker_compare.rs`），派工單是測試手寫的，
 //! 工人程式、檔都是真的。取回改動、對改檔清單只測跟完成條件一起發生的（那一套在 `worker_compare.rs`）。
@@ -10,12 +11,14 @@
 
 mod worker_common;
 
+use foreman::guard::{ASKS_FILE, GuardSpec, places};
 use foreman::store::said::Said;
 use foreman::worker::message::{
     ChatLine, CollectKind, Finish, FormSaid, Order, OrderCriteria, Outcome, SaidCheck,
     Verdict as FilesVerdict, chat_uuid, read_finish, write_order, write_say,
 };
 use foreman::worker::quote::check_quotes;
+use foreman::worker::run::prompt_text;
 use foreman::worker::watch::event_of;
 use foreman_core::criteria::{Report, Verdict};
 use foreman_core::decide::Event;
@@ -729,4 +732,292 @@ fn wrong_quote_without_a_conversation_cannot_be_fixed() {
         reason.starts_with("AI 沒報對話編號、沒法補正，抄的完成條件跟原文不同"),
         "{reason}"
     );
+}
+
+/// 請 AI 補證據的題目裡一定有的字。
+const PROOF_WORDS: &str = "這幾條的證據不能用";
+const RAN: &str = "自己跑 bash scripts/check.sh，全部過";
+
+/// 第一條的證據是 `evidence`、第二條照常的結果行。
+fn judged(verdict: &str, evidence: &str) -> String {
+    let line = passed_with(&RIGHT, "met");
+    let first = r#""verdict":"met","evidence":"看了檔""#;
+    line.replacen(
+        first,
+        &format!(r#""verdict":"{verdict}","evidence":"{evidence}""#),
+        1,
+    )
+}
+
+/// 學 AI 要跑 `cmd`：問一次、等回答（真的跑不跑不重要，工人只看問了什麼、准不准）。
+fn ask(id: &str, cmd: &str) -> String {
+    format!(
+        r#"echo '{{"type":"ask","id":"{id}","tool":"Bash","input":{{"command":"{cmd}"}},"cwd":"/"}}'; IFS= read -r _; "#
+    )
+}
+
+/// 同 `case`，帶「先問控制程式」：每一輪先回確認再收題目。補正那一輪認 `PROOF_WORDS`。
+fn proof_case(name: &str, first: &str, fix: &str) -> (PathBuf, Order) {
+    let (dir, mut o) = case(&format!("proof-{name}"), first, fix);
+    let script = o.ai.argv[2].replace(FIX_WORDS, PROOF_WORDS);
+    o.ai.argv[2] = format!(r#"IFS= read -r _; echo '{{"type":"hello","ok":true}}'; {script}"#);
+    o.ai.guard = Some(GuardSpec {
+        places: places::defaults(),
+        hello_limit_ms: Some(5_000),
+        fault: None,
+    });
+    write_order(&dir, &o).unwrap();
+    (dir, o)
+}
+
+/// 跑完，回第一條最後的判定、證據、有沒有請 AI 補、`again`。結果一律是「過」（判定交給控制程式走）。
+fn judged_first(name: &str, dir: &Path) -> (Verdict, String, bool, Vec<String>) {
+    let ran = run_worker(dir);
+    let f = finish(dir);
+    let passed = matches!(f.outcome, Outcome::Passed { .. });
+    assert!(passed, "{name}：{:?}（{}）", f.outcome, ran.stderr);
+    let first = f.criteria_check.unwrap().swap_remove(0);
+    let asked = !prompt(dir, 2).is_empty();
+    (first.verdict, first.evidence, asked, f.again)
+}
+
+/// 證據是空的：請 AI 補一次；補好照過，還是空的「達到」變成看不出來，另外兩種判定不變。
+#[test]
+fn empty_evidence_is_asked_for_once() {
+    for (name, verdict, first, fix, want, words) in [
+        (
+            "filled",
+            "met",
+            "",
+            "看了 a.txt",
+            Verdict::Met,
+            "看了 a.txt",
+        ),
+        ("still", "met", "", "", Verdict::CantTell, "卻沒寫證據"),
+        (
+            "wide-blank",
+            "met",
+            "\u{3000}",
+            " ",
+            Verdict::CantTell,
+            "卻沒寫證據",
+        ),
+        ("not-met", "not_met", "", "", Verdict::NotMet, "AI 沒寫原因"),
+        (
+            "cant-tell",
+            "cant_tell",
+            "",
+            "",
+            Verdict::CantTell,
+            "AI 沒寫原因",
+        ),
+        (
+            "why-given",
+            "cant_tell",
+            "",
+            "連不出去",
+            Verdict::CantTell,
+            "連不出去",
+        ),
+    ] {
+        let (first, fix) = (say(&judged(verdict, first)), say(&judged(verdict, fix)));
+        let (dir, _) = proof_case(&format!("empty-{name}"), &first, &fix);
+        let (got, evidence, asked, again) = judged_first(name, &dir);
+        assert_eq!(got, want, "{name}");
+        assert!(evidence.contains(words), "{name}：{evidence}");
+        assert!(asked, "{name} 沒請 AI 補");
+        assert!(prompt(&dir, 2).contains("第 1 條沒寫證據"), "{name}");
+        assert!(again[0].starts_with("請 AI 補證據"), "{name}：{again:?}");
+        let turned = again.iter().any(|a| a.contains("當成看不出來"));
+        assert_eq!(turned, words == "卻沒寫證據", "{name}：{again:?}");
+    }
+}
+
+/// 說跑過某個指令：拿這一次問過的指令對。每一列是（第一輪問的、補正那輪問的、補正那輪的證據、有沒有請它補、最後的判定）。
+#[test]
+fn a_command_said_to_have_run_must_be_in_the_record() {
+    let run = "bash scripts/check.sh";
+    let long = format!("true {}; {run}", "x".repeat(400));
+    let denied =
+        r#"echo '{"type":"denied","id":"t1","tool":"Bash","by":"auto_mode","why":"擋"}'; "#;
+    // 我們的規則擋下整行：裡面的檢查也沒跑。
+    let ours = ask("t1", &format!("{run}; gh pr merge 1 --repo example/none"));
+    let theirs = format!("{}{denied}", ask("t1", run));
+    let (met, cant) = (Verdict::Met, Verdict::CantTell);
+    for (name, first, then, fix, asked, want) in [
+        ("ran", ask("t1", run), String::new(), RAN, false, met),
+        ("past-300", ask("t1", &long), String::new(), RAN, false, met),
+        ("never", String::new(), String::new(), RAN, true, cant),
+        ("ran-in-fix", String::new(), ask("t2", run), RAN, true, met),
+        (
+            "reworded",
+            String::new(),
+            String::new(),
+            "作者跑過 bash scripts/check.sh",
+            true,
+            met,
+        ),
+        (
+            "only-read",
+            ask("t1", "cat scripts/check.sh"),
+            String::new(),
+            RAN,
+            true,
+            cant,
+        ),
+        ("we-denied", ours.clone(), String::new(), RAN, true, cant),
+        (
+            "claude-denied",
+            theirs.clone(),
+            String::new(),
+            RAN,
+            true,
+            cant,
+        ),
+        (
+            "denied-then-ran",
+            format!("{ours}{}", ask("t2", run)),
+            String::new(),
+            RAN,
+            false,
+            met,
+        ),
+    ] {
+        let first = format!("{first}{}", say(&judged("met", RAN)));
+        let fix = format!("{then}{}", say(&judged("met", fix)));
+        let (dir, _) = proof_case(name, &first, &fix);
+        let (got, evidence, was_asked, again) = judged_first(name, &dir);
+        assert_eq!(
+            (was_asked, got),
+            (asked, want),
+            "{name}：{evidence}（{again:?}）"
+        );
+        assert_eq!(
+            evidence.contains("AI 原本寫的證據：自己跑"),
+            want == cant,
+            "{name}"
+        );
+        if asked {
+            let p2 = prompt(&dir, 2);
+            assert!(
+                p2.contains("第 1 條說跑過 bash scripts/check.sh"),
+                "{name}：{p2}"
+            );
+            assert!(p2.contains("git push，一律不要跑"), "{name}：{p2}");
+        }
+    }
+}
+
+/// 紀錄不完整就不比有沒有跑過，只查空不空：沒帶先問控制程式的設定、做到一半重來過、工人重起過、有一次問的沒帶編號。
+#[test]
+fn an_incomplete_record_is_not_compared() {
+    for name in ["no-guard", "interrupted", "retried", "restarted", "no-id"] {
+        let asks = if name == "no-id" {
+            ask("", "ls")
+        } else {
+            String::new()
+        };
+        let first = format!("{asks}{}", say(&judged("met", RAN)));
+        let (dir, mut o) = proof_case(&format!("part-{name}"), &first, "exit 9");
+        match name {
+            "no-guard" => {
+                o.ai.guard = None;
+                // 沒帶設定時工人不送註冊那一行。
+                let script = o.ai.argv[2].split_once("'; ").unwrap().1.to_string();
+                o.ai.argv[2] = script;
+            }
+            "interrupted" => o.interrupted = true,
+            "retried" => o.retried = true,
+            "restarted" => std::fs::write(
+                dir.join(ASKS_FILE),
+                "{\"n\":5,\"at\":1,\"tool_use_id\":\"x\",\"tool\":\"Bash\",\"what\":\"ls\",\"agent\":null,\"verdict\":\"pass\",\"layer\":null,\"rule\":null,\"why\":null}\n",
+            )
+            .unwrap(),
+            _ => {}
+        }
+        write_order(&dir, &o).unwrap();
+        let (got, evidence, asked, _) = judged_first(name, &dir);
+        assert_eq!(
+            (got, evidence.as_str(), asked),
+            (Verdict::Met, RAN, false),
+            "{name}"
+        );
+    }
+}
+
+/// AI 沒報對話編號：沒法請它補，當場改成看不出來。
+#[test]
+fn without_a_conversation_it_is_settled_at_once() {
+    let (dir, mut o) = proof_case("no-talk", &say(&judged("met", "")), "exit 9");
+    o.ai.argv[2] = o.ai.argv[2].replace(r#""type":"session""#, r#""type":"other""#);
+    write_order(&dir, &o).unwrap();
+    let (got, _, asked, again) = judged_first("no-talk", &dir);
+    assert_eq!((got, asked), (Verdict::CantTell, false));
+    assert_eq!(again, ["第 1 條的「達到」當成看不出來"]);
+}
+
+/// 交接那一格退不回去重做：改成看不出來的那條列成一件剩下的事，AI 交了別件時也一樣。
+/// AI 根本沒交清單、或自己判了沒達到卻交空的：照舊停下，不拿程式補的那件頂替。
+#[test]
+fn at_the_handover_each_changed_condition_becomes_a_leftover() {
+    let other =
+        r#"[{"what":"別件","why":"會看錯","kind":"you","kind_why":"要選","advice":"照畫面改"}]"#;
+    let unmet = judged("met", "").replacen(
+        "\"met\",\"evidence\":\"看了檔\"",
+        "\"not_met\",\"evidence\":\"少一行\"",
+        1,
+    );
+    let plain = judged("met", "");
+    for (name, line, list, want) in [
+        ("none", &plain, Some("[]"), Some(1)),
+        ("other", &plain, Some(other), Some(2)),
+        ("not-given", &plain, None, None),
+        ("own-unlisted", &unmet, Some("[]"), None),
+    ] {
+        let line = match list {
+            Some(l) => format!(
+                "{},\"form\":{{\"leftovers\":{l}}}}}",
+                line.strip_suffix('}').unwrap()
+            ),
+            None => line.clone(),
+        };
+        let (dir, mut o) = proof_case(&format!("hand-{name}"), &say(&line), &say(&line));
+        o.gives = vec!["leftovers".to_string()];
+        write_order(&dir, &o).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert_eq!(
+            passed,
+            want.is_some(),
+            "{name}：{:?}（{}）",
+            f.outcome,
+            ran.stderr
+        );
+        let Some(count) = want else { continue };
+        let left = f.form.unwrap().leftovers.unwrap();
+        assert_eq!(left.len(), count, "{name}：{left:?}");
+        let mine = left.last().unwrap();
+        assert!(mine.complete(), "{name}：{mine:?}");
+        assert_eq!(mine.kind, "you", "{name}");
+        assert!(mine.what.contains(RIGHT[0]), "{name}：{mine:?}");
+        let evidence = &f.criteria_check.unwrap()[0].evidence;
+        assert!(evidence.ends_with("已列成剩下的事。"), "{name}：{evidence}");
+    }
+}
+
+/// 題目講清楚證據要怎麼寫：不能空白、說跑過的要真的跑過、跑不起來時寫什麼。
+#[test]
+fn the_prompt_says_what_counts_as_evidence() {
+    let mut o = order("請審查", sh("true"));
+    o.checks_criteria = true;
+    o.criteria = Some(OrderCriteria {
+        version: 1,
+        items: items(),
+    });
+    let text = prompt_text(&o);
+    for words in ["不能空白", "真的跑過的", "為什麼跑不起來、使用者可以怎麼做"]
+    {
+        assert!(text.contains(words), "{words}：{text}");
+    }
 }

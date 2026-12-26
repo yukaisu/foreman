@@ -3185,7 +3185,7 @@ async function checkWaysOut(page, width) {
   const unsure = await see(469, '1-cant-tell', {
     what: '「審程式」有 1 條完成條件看不出來有沒有達到，所以停下等你。這次沒有退回重做。',
     labels: '重試、暫停、放棄、晚點提醒', blue: '重試',
-    notes: ['先按〔改完成條件〕把看不出來的那條寫清楚，再按〔重試〕。', '〔重試〕：退回「實作」，從那一步起重做一輪。', ASK],
+    notes: ['條件寫得不清楚，先按〔改完成條件〕再按〔重試〕；條件沒問題，直接按〔重試〕。', '〔重試〕：退回「實作」，從那一步起重做一輪。', ASK],
   });
   if (unsure) {
     if (unsure.crit.join('、') !== '看不出來、達到') bad.push(`#469：條件的順序是「${unsure.crit.join('、')}」`);
@@ -3215,7 +3215,7 @@ async function checkWaysOut(page, width) {
       const after = await look();
       if (!done) bad.push(`#469：改完條件後「發生什麼」寫「${after.kv['發生什麼']}」`);
       if (!after.kv['原文']?.includes('也沒有寫多寬算不擠')) bad.push('#469：改完條件後看不到上次為什麼看不出來');
-      if (after.notes.some((t) => t.startsWith('先按〔改完成條件〕'))) bad.push('#469：條件改好了還叫人先改條件');
+      if (after.notes.some((t) => t.includes('先按〔改完成條件〕'))) bad.push('#469：條件改好了還叫人先改條件');
       if (after.blue.join('、') !== '重試') bad.push(`#469：改完條件後藍的是「${after.blue.join('、')}」`);
       await clean(469, '3-edited');
       await page.unrouteAll({ behavior: 'ignoreErrors' });

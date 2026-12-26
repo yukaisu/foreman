@@ -428,6 +428,8 @@ mod worker_name;
 mod worker_outage;
 #[path = "../worker_prints.rs"]
 mod worker_prints;
+#[path = "../worker_proof.rs"]
+mod worker_proof;
 #[path = "../worker_queue.rs"]
 mod worker_queue;
 #[path = "../worker_run.rs"]

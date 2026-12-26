@@ -1,0 +1,349 @@
+//! 逐條判完成條件的證據站不站得住（`worker/proof.rs`）：哪些寫法算「說自己跑過」、怎樣算真的跑過、站不住時怎麼改判。
+//! 只測純函式；整輪（請 AI 補、紀錄從哪來、停下）在 `worker_criteria.rs`。
+//! 保護不到：證據的內容對不對（輸出是不是真的長那樣）、參數不同（跑 A 測試寫成 B）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod worker_common;
+
+use foreman::worker::message::{CriteriaSaid, FormSaid, OrderCriteria, SaidCheck};
+use foreman::worker::proof::{Gap, Why, gaps, say, settle};
+use foreman_core::criteria::Verdict;
+use worker_common::{order, sh};
+
+fn check(verdict: Verdict, evidence: &str) -> SaidCheck {
+    SaidCheck {
+        quote: "甲".to_string(),
+        verdict,
+        evidence: evidence.to_string(),
+    }
+}
+
+/// 一條「達到」、證據是 `evidence`、只跑過 `ran` 時，說跑過卻沒有的指令。
+fn missing(evidence: &str, ran: &[&str]) -> Option<String> {
+    let ran: Vec<String> = ran.iter().map(ToString::to_string).collect();
+    let found = gaps(&[check(Verdict::Met, evidence)], Some(&ran));
+    found.into_iter().next().map(|g| match g.why {
+        Why::NotRun(cmd) => cmd,
+        Why::Empty => panic!("當成空的：{evidence}"),
+    })
+}
+
+#[test]
+fn blank_evidence_is_a_gap_for_every_verdict() {
+    for v in [Verdict::Met, Verdict::NotMet, Verdict::CantTell] {
+        for blank in ["", "  \n\t", "\u{3000}\u{3000}"] {
+            let said = [check(v, "看了 a.rs:3"), check(v, blank)];
+            let want = vec![Gap {
+                at: 1,
+                why: Why::Empty,
+            }];
+            assert_eq!(gaps(&said, None), want, "{v:?} {blank:?}");
+        }
+    }
+}
+
+/// 紀錄是空的時，這幾句抓得到（在說自己跑過），回的是哪個指令。
+#[test]
+fn these_say_i_ran_it() {
+    for (evidence, cmd) in [
+        ("本機跑 cargo test 全過", "cargo test"),
+        ("已跑 cargo test", "cargo test"),
+        ("看了 a.rs，自己跑 cargo test", "cargo test"),
+        ("- 自己跑 cargo test 全過", "cargo test"),
+        ("1. 重跑一次 cargo test 全過", "cargo test"),
+        (
+            "我自己跑了一次 bash scripts/check.sh",
+            "bash scripts/check.sh",
+        ),
+        ("實際執行 cargo test", "cargo test"),
+        ("`cargo test` 跑過", "cargo test"),
+        ("cargo test 跑完全部通過", "cargo test"),
+        ("這次在專案根目錄重跑 cargo test", "cargo test"),
+        (
+            "自己跑 bash scripts/check.sh 和 cargo test 全過",
+            "bash scripts/check.sh、cargo test",
+        ),
+        (
+            "TODO_FILE=/tmp/t.json python3 -m todo list 印出兩行",
+            "python3 -m todo list",
+        ),
+        (
+            "自己跑 bash scripts/check.sh，最後一行「全部過（共 35 個，跳過 0 個）」",
+            "bash scripts/check.sh",
+        ),
+        ("自己跑bash scripts/check.sh", "bash scripts/check.sh"),
+        (
+            "`cargo test --locked` 印出 30 passed",
+            "cargo test --locked",
+        ),
+        ("看了 a.rs。實際執行 npm test 全過", "npm test"),
+        ("`pytest tests/test_a.py` rc=0", "pytest tests/test_a.py"),
+        (
+            "FOREMAN_CHECKS=py bash scripts/check.sh 結束碼 0",
+            "bash scripts/check.sh",
+        ),
+        (
+            "跑 python3 -m todo；再跑 make lint",
+            "python3 -m todo、make lint",
+        ),
+    ] {
+        assert_eq!(missing(evidence, &[]).as_deref(), Some(cmd), "{evidence}");
+        assert_eq!(
+            missing(evidence, &["ls -la"]).as_deref(),
+            Some(cmd),
+            "{evidence}"
+        );
+    }
+}
+
+/// 紀錄是空的也不抓：沒在說自己跑過、或認不準。前十句是真的審查寫過的證據。
+#[test]
+fn these_are_left_alone() {
+    for evidence in [
+        "todo/cli.py 第 1 行、第 65 行",
+        "README.md 第 20 行就是這一行，# 跟上面幾行對齊",
+        "grep 只在 README.md 第 30 行找到 tally-20，文字相符；tally-19 在第 29 行。",
+        "git diff 看到 README 在 tally-5 那行下面多了 tally-6 那行，# 跟上面幾行對齊",
+        "changes.txt 裡 README.md 第 17 行，也就是 tally-4 那行下面，多了「python3 -m todo tally-5           # 跟 tally-3 一樣，印沒做完、做完了各幾件」。",
+        "手動跑印出兩行 0 件，結束碼 0，暫存資料夾裡沒有產生檔；test_tally6_empty 通過",
+        "本地沒有 main 分支，改用 git diff --stat HEAD（HEAD 就是 main 最新的 a2bc620），只列出這三個檔",
+        "test_tally10_empty 通過；手動用空的 TODO_FILE 跑，印出兩行 0 件、exit 0，資料夾裡沒有產生檔案",
+        "照原文跑，最後一行是「全部過（共 106 個，跳過 0 個）」。改動裡新加的測試剛好 3 支；開工前的 103 個是 PR 說明記的，這一格沒有重跑開工前的版本。",
+        "跑 tail -n 6 README.md，最後兩行依序是「VSCode 來過 29」「小修走過 30」，中間沒有空行",
+        // 別人跑的
+        "CI 跑過 cargo test，全過",
+        "審程式那格跑過 bash scripts/check.sh",
+        "PR 說明記錄跑 cargo test 全過",
+        "作者跑過 cargo test，全過",
+        "作者自己跑 cargo test 全過",
+        "合併前的自動檢查跑過 cargo test，全過",
+        "前一輪跑過 cargo test",
+        "另一個 AI 跑過 bash scripts/check.sh",
+        "這是別人跑的 cargo test，結果全過",
+        "使用者跑過 docker compose up",
+        // 跑了一支，轉述它裡面又叫了什麼
+        "裡面跑 cargo test 印 30 passed",
+        "其中 cargo test 全過",
+        "輸出 node --test 全過",
+        // 在講程式、條件
+        "按下〔推送〕時執行 git push --force-with-lease",
+        "程式先跑 git fetch 再比對",
+        "push() 執行 git push 之前先查金鑰",
+        "這支腳本執行 docker build 再推",
+        "bash scripts/check.sh 執行 cargo test",
+        "工人執行 git push 失敗時印錯誤",
+        "`npm install` 的結果快取起來",
+        "docs 要求執行 docker compose up",
+        "條件說的是跑 npm test 要全過",
+        "cargo test 作者跑過",
+        "`cargo test` 由作者跑過，全過",
+        "作者在本機，跑過 cargo test",
+        "作者自己跑 bash scripts/check.sh 和 cargo test 全過",
+        "使用者用 bash scripts/check.sh 和 cargo test 全過",
+        "看了那段程式，先執行 git fetch，再執行 git push",
+        "按下按鈕後，執行 git push --force-with-lease",
+        "在測試裡執行 git push 用的是假的遠端",
+        "`git push` 失敗時印錯誤",
+        "用 bash scripts/check.sh 和 cargo test 全過",
+        // 主詞在前一小句，或在講程式
+        "程式先檢查金鑰，再跑 git push",
+        "按下按鈕後，跑 git push --force-with-lease",
+        "同事在本機，跑過 cargo test",
+        "在推送之前先跑 git fetch",
+        "`cargo test` 由同事跑過",
+        "`git push` 失敗就印錯誤",
+        "`git push` 的輸出留在紀錄裡",
+        "`npm install` 跑完才跑 npm test",
+        // 只查語法的：照實寫也對不到別的，不比
+        "自己跑 `bash -n`，語法正確",
+        "跑 `bash -n` 檢查 scripts/check.sh",
+        "自己跑 bash -n scripts/check.sh 語法正確",
+        // 沒跑
+        "沒有跑 docker compose up",
+        "這裡無法執行 npm test",
+        // 檔案裡寫的
+        "在 scripts/check.sh 執行 bash scripts/lint.sh",
+        "`src/push.rs:40` 執行 git push 之前先查金鑰",
+        "程式第 40 行執行 git push 之前先查金鑰",
+        "程式第 3-8 行執行 git push 之前先查金鑰",
+        "README 教使用者執行 docker compose up",
+        // 認不出是跑哪一個
+        "跑 bash <腳本>",
+        "跑在 node 24 上",
+        "執行 rebash x.sh",
+        // 只提到指令，沒說跑
+        "`cargo test` 是專案的檢查指令",
+    ] {
+        assert_eq!(missing(evidence, &[]), None, "{evidence}");
+    }
+}
+
+/// 證據說跑過左邊、真的下過右邊：算跑過。
+#[test]
+fn these_really_ran() {
+    let script = "自己跑 bash scripts/check.sh";
+    let test = "自己跑 cargo test -p a";
+    for (evidence, line) in [
+        (
+            "自己跑 bash scripts/check.sh 跑 cargo test",
+            "bash scripts/check.sh",
+        ),
+        (script, "git bisect run bash scripts/check.sh"),
+        (script, "git rebase --exec \"bash scripts/check.sh\" HEAD~2"),
+        (script, "cat scripts/check.sh | bash -s small"),
+        (
+            "跑 pytest tests/test_a.py",
+            "pytest -k \"(a or b) and c\" -q tests/test_a.py",
+        ),
+        (
+            test,
+            "find crates -name Cargo.toml -exec cargo test --manifest-path {} \\;",
+        ),
+        ("跑 npm test", "npm --prefix=\"$(pwd)/web\" test"),
+        // 腳本裡面又叫的不必另外找得到
+        (
+            "自己跑 bash scripts/check.sh；cargo test 全過",
+            "bash scripts/check.sh",
+        ),
+        (
+            "自己跑 bash scripts/check.sh，cargo test 印 30 passed",
+            "bash scripts/check.sh",
+        ),
+        (
+            "自己跑 bash scripts/check.sh 和 cargo test 那一步全過",
+            "bash scripts/check.sh",
+        ),
+        (
+            "自己跑 bash scripts/check.sh 執行 cargo test",
+            "bash scripts/check.sh",
+        ),
+        (
+            script,
+            "PATH=\"$(ls -d ~/x/*/bin | tail -1):$PATH\" bash scripts/check.sh",
+        ),
+        (script, "X=$(cat f) bash scripts/check.sh"),
+        (script, "timeout $(echo 60) bash scripts/check.sh"),
+        (script, "bash $(ls scripts/check.sh)"),
+        (script, "bash \"$(find . -name check.sh | head -1)\""),
+        // 交給別支跑
+        (script, "ls scripts/*.sh | xargs -n1 bash"),
+        (script, "find scripts -name 'check.sh' -exec bash {} \\;"),
+        (script, "cat scripts/check.sh | bash"),
+        (
+            "`pytest tests/test_a.py::test_x` 印 1 passed",
+            "pytest tests/test_a.py -q",
+        ),
+        ("自己跑 npm run test", "npm test"),
+        ("自己跑 npm test", "npm run test"),
+        (script, "bash scripts/check.sh"),
+        (script, "cd web && ./scripts/check.sh 2>&1 | tail -3"),
+        (script, "X=1 timeout 60 bash /abs/scripts/check.sh > out"),
+        (script, "if bash scripts/check.sh; then echo ok; fi"),
+        (script, "(bash scripts/check.sh)"),
+        // 結果放進變數、比對用的
+        (script, "echo \"$(bash scripts/check.sh)\""),
+        (script, "diff <(bash scripts/check.sh) want"),
+        (script, "[ \"$(bash scripts/check.sh | tail -1)\" = ok ]"),
+        (script, "echo `bash scripts/check.sh`"),
+        // 變數、迴圈
+        (script, "S=scripts/check.sh; bash \"$S\""),
+        (script, "for s in check lint; do bash scripts/$s.sh; done"),
+        (script, "for s in scripts/*.sh; do bash $s; done"),
+        (test, "cargo test --locked -p b"),
+        (test, "out=$(cargo +nightly test 2>&1); echo \"$out\""),
+        (test, "cargo \\\n  test"),
+        (
+            test,
+            "python3 -c \"import subprocess; subprocess.run(['cargo','test'])\"",
+        ),
+    ] {
+        assert_eq!(missing(evidence, &[line]), None, "{line}");
+        assert_eq!(missing(evidence, &["ls", line]), None, "{line}");
+    }
+}
+
+/// 只讀過、只設過變數、跑的是別支：不算。拿掉 `READERS` 前幾列會紅。
+#[test]
+fn these_did_not_run_it() {
+    for line in [
+        "true # bash scripts/check.sh",
+        "git diff main -- scripts/check.sh",
+        "git show HEAD:scripts/check.sh",
+        "bash -n scripts/check.sh",
+        "shellcheck scripts/check.sh",
+        "chmod +x scripts/check.sh",
+        "for f in scripts/check.sh; do cat $f; done",
+        "find scripts -name check.sh -exec cat {} \\;",
+        "cat scripts/check.sh",
+        "grep -n x scripts/check.sh | head",
+        "sed -n 1,20p scripts/check.sh && ls",
+        "/bin/cat scripts/check.sh",
+        "x=$(cat scripts/check.sh)",
+        "test -f scripts/check.sh",
+        "# bash scripts/check.sh",
+        "uv run pytest -q; cat scripts/check.sh",
+        "uv run pytest tests/*.py",
+        "S=scripts/check.sh; echo \"$S\"",
+        "bash scripts/precheck.sh",
+        "bash scripts/check.shx",
+        "bash \"$OTHER\"",
+    ] {
+        let got = missing("自己跑 bash scripts/check.sh", &[line]);
+        assert_eq!(got.as_deref(), Some("bash scripts/check.sh"), "{line}");
+    }
+    assert!(missing("跑過 cargo test", &["cargo build", "npm test"]).is_some());
+}
+
+/// 沒有完整紀錄時不比；沒達到、看不出來的也不比。
+#[test]
+fn only_met_is_compared_and_only_with_a_record() {
+    let said = "自己跑 bash scripts/check.sh";
+    assert!(gaps(&[check(Verdict::Met, said)], None).is_empty());
+    for v in [Verdict::NotMet, Verdict::CantTell] {
+        assert!(gaps(&[check(v, said)], Some(&[])).is_empty(), "{v:?}");
+    }
+}
+
+/// 改判後的字：為什麼、怎麼辦、原本的證據；另外兩種判定不動。
+#[test]
+fn settling_turns_met_into_cant_tell_and_keeps_the_rest() {
+    let mut o = order("審", sh("true"));
+    let items = ["甲", "乙", "丙", "丁"].map(str::to_string).to_vec();
+    o.criteria = Some(OrderCriteria { version: 1, items });
+    let said = vec![
+        check(Verdict::Met, ""),
+        check(Verdict::Met, "自己跑 bash x.sh"),
+        check(Verdict::NotMet, " "),
+        check(Verdict::Met, "a.rs:3"),
+    ];
+    let found = gaps(&said, Some(&[]));
+    assert_eq!(say(&found).len(), 3);
+    let mut crit = CriteriaSaid {
+        criteria: None,
+        check: Some(said),
+    };
+    let changed = settle(&o, &mut crit, &mut FormSaid::default(), &found);
+    assert_eq!(
+        changed,
+        [
+            "第 1 條的「達到」當成看不出來",
+            "第 2 條的「達到」當成看不出來"
+        ]
+    );
+    let got: Vec<(Verdict, String)> = (crit.check.unwrap().into_iter())
+        .map(|c| (c.verdict, c.evidence))
+        .collect();
+    let want = [
+        (
+            Verdict::CantTell,
+            "AI 填了「達到」卻沒寫證據，所以程式當成看不出來。條件不用改；按〔重試〕會照步驟表重做再審一次。",
+        ),
+        (
+            Verdict::CantTell,
+            "AI 說跑過 bash x.sh，但這次審查的紀錄裡沒有真的跑過（沒下過，或每次都被安全規則擋下），所以程式當成看不出來。條件不用改；按〔重試〕會照步驟表重做再審一次。AI 原本寫的證據：自己跑 bash x.sh",
+        ),
+        (Verdict::NotMet, "AI 沒寫原因"),
+        (Verdict::Met, "a.rs:3"),
+    ];
+    assert_eq!(got, want.map(|(v, e)| (v, e.to_string())));
+}

@@ -20,6 +20,9 @@
 //! 交的完成條件寫了提交編號（`pinned_ids`）：也用那一輪請 AI 改寫。只為這件事多問、那一輪又沒交好（`worse`），
 //! 就換回第一輪那份，拿它的清單再對一次實際改動；改完還有編號照收。
 //!
+//! 逐條判完成條件的證據是空的、或說跑過某個指令而這一次的紀錄裡沒有（`proof.rs`）：也用那一輪請 AI 補。補過還是一樣、
+//! 或沒有對話編號，「達到」改成看不出來，照逐條結果的走法停下等人，不算沒做完。
+//!
 //! 連不上 AI 的伺服器（斷線、伺服器出錯，`AiError::outage`）：等 `OUTAGE_WAIT`（回報照常），接回同一段對話請 AI 接著做，
 //! 一次執行只一次、不算在上面那一輪補正裡。不收回改動也不重記底：底是起第一個 AI 前記的，最後收一次就含前後兩次改的。
 //! 再斷、或還沒報對話編號就斷，算沒做完、原因寫連不上。額度、沒登入、接不回對話與沒見過的錯不等，照舊停下。
@@ -74,6 +77,7 @@ use super::message::{
     Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
 };
 use super::parts;
+use super::proof;
 use super::quote;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
@@ -284,6 +288,10 @@ struct Guarding {
     ctx: guard::Context,
     #[cfg(debug_assertions)]
     fault: Option<guard::Fault>,
+    /// 要不要留指令全文（`AskState::ran`）：逐條判完成條件的格子才留，別的格子用不到。
+    keeps: bool,
+    /// 工人起來時已經有紀錄（重起過，或舊紀錄讀不懂）：前面跑過的指令不在這裡，不能拿來說「沒跑過」。
+    resumed: bool,
     state: Mutex<AskState>,
 }
 
@@ -299,11 +307,17 @@ struct AskState {
     model: u64,
     /// 我們放行的，照 `tool_use_id` 記：AI 那邊擋下時拿出來寫第二行，才留得住指令與是哪個子代理。
     passed: std::collections::BTreeMap<String, guard::AskLine>,
+    /// 放行的 `Bash` 指令全文，照 `tool_use_id` 記；AI 那邊擋下的拿掉。不用 `asks.jsonl` 的：那裡只留前 300 字。
+    ran: std::collections::BTreeMap<String, String>,
+    /// 有放行的指令記不下來（沒帶編號，或讀不到指令）：`ran` 不完整。
+    ran_partial: bool,
 }
 
 impl Guarding {
-    fn new(dir: &Path, spec: &guard::GuardSpec) -> Guarding {
-        let n = guard::asks_so_far(dir).unwrap_or_else(|e| {
+    fn new(dir: &Path, spec: &guard::GuardSpec, keeps: bool) -> Guarding {
+        let before = guard::asks_so_far(dir);
+        let resumed = before != Ok(0);
+        let n = before.unwrap_or_else(|e| {
             let _ = writeln!(
                 std::io::stderr(),
                 "工人：{e}，{} 從第 1 筆重數",
@@ -316,6 +330,8 @@ impl Guarding {
             ctx: guard::Context::from_spec(spec),
             #[cfg(debug_assertions)]
             fault: spec.fault,
+            keeps,
+            resumed,
             state: Mutex::new(AskState {
                 n,
                 ..AskState::default()
@@ -331,6 +347,7 @@ impl Guarding {
         line.at = now_ms();
         if line.verdict == "deny" {
             st.logged.insert(line.tool_use_id.clone());
+            st.ran.remove(&line.tool_use_id);
         }
         if line.layer != Some(guard::Layer::ClaudeCode) {
             st.asked += 1;
@@ -351,6 +368,28 @@ impl Guarding {
                 guard::ASKS_FILE
             );
         }
+    }
+
+    /// 放行了一次工具：是 `Bash` 就留下指令全文。
+    fn keep(&self, ask: &guard::Ask) {
+        if !self.keeps || ask.tool != "Bash" {
+            return;
+        }
+        let command = ask.input.get("command").and_then(|c| c.as_str());
+        let mut st = lock(&self.state);
+        match command {
+            Some(c) if !ask.tool_use_id.is_empty() => {
+                st.ran.insert(ask.tool_use_id.clone(), c.to_string());
+            }
+            _ => st.ran_partial = true,
+        }
+    }
+
+    /// 這一次執行真的跑過的指令全文；紀錄不完整回 `None`。
+    fn ran(&self) -> Option<Vec<String>> {
+        let st = lock(&self.state);
+        let whole = self.keeps && !self.resumed && !st.ran_partial;
+        whole.then(|| st.ran.values().cloned().collect())
     }
 
     /// 摘要行那一段。
@@ -442,7 +481,7 @@ pub fn main(dir: &Path) -> u8 {
         .ai
         .guard
         .as_ref()
-        .map(|spec| Arc::new(Guarding::new(dir, spec)));
+        .map(|spec| Arc::new(Guarding::new(dir, spec, judges(&order))));
     // 紀錄檔放在執行資料夾的上層，跟這件工作別次執行共用。先轉成絕對路徑：手動在執行資料夾裡跑
     // `foreman worker .` 時，`.` 的上層算出來是空的，紀錄檔會寫進執行資料夾裡（tests/worker_launch.rs 第 15 列守）。
     let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
@@ -925,6 +964,12 @@ pub fn main(dir: &Path) -> u8 {
         };
         // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
         let quote = quote_gaps(&order, &outcome, &crit);
+        // 證據是空的、說跑過卻沒跑過（`proof.rs`）。不能再請 AI 補時當場改成看不出來。
+        let proof = proof_gaps(&order, &outcome, &crit, guarding.as_deref());
+        if round2 || session.is_none() {
+            let changed = proof::settle(&order, &mut crit, &mut form, &proof);
+            lock(&seen).said.again.extend(changed);
+        }
         // 交的完成條件把提交編號寫死了：別件先合進主分支就判不出來。只請 AI 改一次，改完還有照收（編號可能本來就是要講的）。
         let pinned = pinned_ids(&order, &outcome, &crit);
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
@@ -939,6 +984,7 @@ pub fn main(dir: &Path) -> u8 {
             && gave.broken.is_none()
             && (check.verdict == Verdict::Gaps
                 || !quote.is_empty()
+                || !proof.is_empty()
                 || !gave.short.is_empty()
                 || !pinned.is_empty()
                 || !problems.is_empty())
@@ -952,8 +998,13 @@ pub fn main(dir: &Path) -> u8 {
                 let what = format!("完成條件寫了提交編號，請 AI 改寫：{}", pinned.join("；"));
                 lock(&seen).said.again.push(what);
             }
+            if !proof.is_empty() {
+                let what = format!("請 AI 補證據：{}", proof::say(&proof).join("；"));
+                lock(&seen).said.again.push(what);
+            }
             let heard = lock(&chat).heard_count();
-            running = match resume(id, &fix_prompt(&check, &quote, &gave, &pinned, &problems)) {
+            let text = fix_prompt(&check, &quote, &proof, &gave, &pinned, &problems);
+            running = match resume(id, &text) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
                     beats.stop();
@@ -983,6 +1034,8 @@ pub fn main(dir: &Path) -> u8 {
             retaken.clone_from(&gave.same_as_drawn);
             if check.verdict != Verdict::Gaps
                 && quote.is_empty()
+                // 防禦，沒有測試守：交條件的格子現在不逐條判，兩種毛病不會一起出現。
+                && proof.is_empty()
                 && gave.short.is_empty()
                 && problems.is_empty()
                 && problem(crit.criteria.as_deref().unwrap_or_default()).is_none()
@@ -1429,6 +1482,7 @@ fn unreadable(problems: &[String], again: bool, talk: bool) -> String {
 fn fix_prompt(
     check: &FilesCheck,
     quote: &[String],
+    proof: &[proof::Gap],
     gave: &Gave,
     pinned: &[String],
     problems: &[String],
@@ -1462,6 +1516,21 @@ fn fix_prompt(
             text.push_str(&format!("- {gap}\n"));
         }
         text.push_str("quote 要一字不改抄題目裡那一條，照順序每條一筆。\n");
+    }
+    if !proof.is_empty() {
+        text.push_str("你交的逐條結果 criteria_check，這幾條的證據不能用：\n");
+        for gap in proof::say(proof) {
+            text.push_str(&format!("- {gap}\n"));
+        }
+        // 不叫它一律重跑：像 `git push` 這種多半是在講別人跑的，為了補證據去跑反而壞事。
+        text.push_str(
+            "沒寫證據的，補上你看到什麼；判沒達到或看不出來的，寫為什麼。\n\
+             說跑過、紀錄裡沒有的：檢查用的指令現在真的跑一次，照結果重寫；其實是別人跑的、或只是文件裡寫的，\
+             改寫成看得出是誰跑的、寫在哪（例如「CI 跑過…」「交接說明寫作者跑過…」），不要為了這個去跑（會改到東西或送出去的指令，例如 git push，一律不要跑）。\n\
+             跑不起來就把那條改填 cant_tell，evidence 寫哪個指令、為什麼跑不起來、使用者可以怎麼做；\
+             這一格要交剩下的事的話，那條也列成一件。\n\
+             criteria_check 每一條都重交，不是只交這幾條。\n",
+        );
     }
     if !gave.short.is_empty() {
         text.push_str("你說這一格過了，但這幾樣沒交或不能用：\n");
@@ -1507,6 +1576,32 @@ fn quote_gaps(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<Stri
         }
         _ => Vec::new(),
     }
+}
+
+/// 這一格要不要照鎖住的條件逐條判。
+fn judges(order: &Order) -> bool {
+    order.checks_criteria && order.criteria.is_some()
+}
+
+/// 逐條判的格子說過時，哪幾條的證據站不住（`proof.rs`）。條數跟條件不同的先不查：對不上是哪一條，等它重交。
+/// 做到一半重來過的（`interrupted`、`retried`、工人重起）不比有沒有跑過：前面跑過的不在這一份紀錄裡。
+fn proof_gaps(
+    order: &Order,
+    outcome: &Outcome,
+    crit: &CriteriaSaid,
+    guarding: Option<&Guarding>,
+) -> Vec<proof::Gap> {
+    let (Some(items), true, Outcome::Passed { .. }, Some(said)) =
+        (&order.criteria, order.checks_criteria, outcome, &crit.check)
+    else {
+        return Vec::new();
+    };
+    if said.len() != items.items.len() {
+        return Vec::new();
+    }
+    let whole = !order.interrupted && !order.retried;
+    let ran = guarding.filter(|_| whole).and_then(Guarding::ran);
+    proof::gaps(said, ran.as_deref())
 }
 
 /// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字。`claude-check` 靠它認出不是失手（`cmd_claude_check.rs` 的 `or_slip`）。
@@ -1964,7 +2059,8 @@ pub fn prompt_text(order: &Order) -> String {
     if order.checks_criteria && order.criteria.is_some() {
         text.push_str(
             "\n\n交結果時 criteria_check 要照順序逐條寫：quote 一字不改抄上面那條、verdict 填 met（達到）／not_met（沒達到）／cant_tell（看不出來）、\
-             evidence 寫你看到的證據（指令輸出、檔案位置）。看不出來就填 cant_tell，不要猜。\n",
+             evidence 寫你看到的證據（指令輸出、檔案位置），不能空白；寫「跑過」的指令要是你這一格真的跑過的。看不出來就填 cant_tell，不要猜；\
+             指令跑不起來也填 cant_tell，evidence 寫哪個指令、為什麼跑不起來、使用者可以怎麼做。\n",
         );
     }
     if order.interrupted {
@@ -2152,7 +2248,11 @@ fn answer_ask(
         g.log(line);
         return;
     }
-    if !reply(slot, &launcher.answer_line(id, &verdict)) {
+    if reply(slot, &launcher.answer_line(id, &verdict)) {
+        if matches!(verdict, guard::Verdict::Pass) {
+            g.keep(ask);
+        }
+    } else {
         let _ = writeln!(
             std::io::stderr(),
             "工人：詢問 {id} 沒回成（AI 的輸入關了或一直被占著），由 AI 那邊逾時擋"
