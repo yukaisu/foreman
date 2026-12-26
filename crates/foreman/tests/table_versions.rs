@@ -712,7 +712,8 @@ fn table_commands_print_what_happened() {
         format!(
             "發布了：demo-gates 表第 2 版，從試用版轉成現行版\n\
              用舊版、還沒結束的工作 2 件，照舊版走；沒開改版工作：改版用的表還沒發布過，\
-             在 repo 根目錄先 foreman table publish tables/upgrade.toml --why <原因> --db {}，之後發布新版才會開",
+             先 {} table publish --shipped upgrade --why <原因> --db {}，之後發布新版才會開",
+            env!("CARGO_BIN_EXE_foreman"),
             c.db.display()
         )
     );
