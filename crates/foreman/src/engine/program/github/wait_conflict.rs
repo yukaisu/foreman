@@ -18,7 +18,7 @@ use crate::workspace::git::Git;
 use crate::workspace::merge_tree::merge_tree;
 use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, REF_PLACING, REF_TAKEN,
-    delete_ref, head, put_back, read_ref, set_ref, tree_of,
+    delete_ref, head, put_back, read_ref, set_ref, swap_refs, tree_of,
 };
 
 /// 看錯了、其實不是金鑰時怎麼走。不能照合併那格叫人自己合：有衝突要先解，解了再合就是別的版本，會停在「要再改請另開一件」。
@@ -118,6 +118,8 @@ pub(super) fn hand_over(
 /// `HEAD` 就是派工單那一版＝已經交回、資料檔記好了，不退。不查原本那顆是不是 `HEAD` 的祖先：合併那格併好主分支、還沒推上去時，
 /// 別人推的那一版不是從它長出來的，查了就不退，那個提交會從清單上消失。
 /// 原本那顆比 `HEAD` 還新就不是交之前記的，不照它換：退只會往回退。
+/// 記號一次換完：停在 `ai-tree` 退了、`merging` 還在，取回會說不清 AI 那份有沒有主分支的改動；停在 `HEAD` 還沒退，取回會說沒跟上。
+/// `placing` 留到控制程式那份的檔也對齊了才刪，重來才會補做。
 pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String> {
     let control = &ctx.ws.control;
     let now = head(control)?;
@@ -131,16 +133,18 @@ pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String
         set_ref(control, REF_PLACING, &to)?;
         put_back(control, &ctx.ws.ai, &tree)?;
         mark("wait-ci:undo-ai")?;
-        set_ref(control, REF_AI_HEAD, &to)?;
-        mark("wait-ci:undo-ai-head")?;
-        set_ref(control, REF_AI_TREE, &tree)?;
-        mark("wait-ci:undo-ai-tree")?;
-        Git::local(control)
-            .args(["reset", "-q", "--hard", &to])
-            .run()?;
-        mark("wait-ci:undo-head")?;
-        delete_ref(control, REF_MERGING)?;
-        mark("wait-ci:undo-merging")?;
+        swap_refs(
+            control,
+            &[
+                ("HEAD", &format!("{to} {now}")),
+                (REF_AI_HEAD, &to),
+                (REF_AI_TREE, &tree),
+            ],
+            &[REF_MERGING],
+        )?;
+        mark("wait-ci:undo-refs")?;
+        Git::local(control).args(["reset", "-q", "--hard"]).run()?;
+        mark("wait-ci:undo-files")?;
         delete_ref(control, REF_PLACING)?;
     }
     delete_ref(control, REF_HANDING)

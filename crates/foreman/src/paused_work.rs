@@ -25,7 +25,7 @@ use crate::engine::program::workspace::{branch::named_for, rerun_mark, tidy::fet
 use crate::store::snap::Snap;
 use crate::store::{JobId, Millis, Project, Readable, StoreError};
 use crate::workspace::git::{self, Git};
-use crate::workspace::merge_tree::{MARKERS, merge_tree};
+use crate::workspace::merge_tree::{merge_tree, still_marked, unlike_both};
 use crate::workspace::{
     Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, REF_PAUSED_WORK,
     REF_PLACING, branch, clear_under, git_dir, head, main_ref, own_config, own_dir, parent_of,
@@ -34,7 +34,7 @@ use crate::workspace::{
 use foreman_core::decide::Status;
 use foreman_core::place::Place;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -292,7 +292,7 @@ impl One<'_> {
         }
         // 值一樣也寫：記號可能被換成指到別的分支，之後那條往前走，抓到的就不是這個。
         pin(self.control, REF_PAUSED_WORK, &tip)?;
-        let unsolved = self.unsolved(&half.conflicts, &tip)?;
+        let unsolved = self.unsolved(&half.conflicts, &marks.head, &tip)?;
         Ok(Some(PausedWork::Ready(Box::new(Ready {
             fetch: fetch_cmd(&self.project.path, self.control, REF_PAUSED_WORK, &b),
             on_github: self.project.remote.is_some(),
@@ -388,7 +388,7 @@ impl One<'_> {
     /// 交給 AI 的衝突：主分支那個提交、當初衝突的檔。`from` 是上次同步給 AI 的內容，`now` 是 AI 那份現在的，`solved` 是已經取回到一半。
     fn handed(&self, m: String, was: [&str; 4], solved: bool) -> Result<Handed, String> {
         let [head, head_tree, from, now] = was;
-        // 在控制程式那份算，跟交給 AI 的那幾格同一個地方：git 會讀資料夾裡的 `.gitattributes`，暫存 repo 裡沒有。只多出物件。
+        // 在控制程式那份算，跟交給 AI 的那幾格同一個地方、同一個算法。只多出物件。
         let merged = merge_tree(self.control, head, &m)?;
         // 取回到一半的，AI 已經交回來、`ai-tree` 是解完的樣子。
         if solved || from == merged.tree {
@@ -397,22 +397,10 @@ impl One<'_> {
                 files: merged.text,
             });
         }
-        // 對不上：AI 那份之後換新過，或合併規則改了。說併過的話，你再併時 git 會說早就併過，主分支的改動可能就不見了；
+        // 對不上：AI 那份之後換新過，或記號被動過。說併過的話，你再併時 git 會說早就併過，主分支的改動可能就不見了；
         // 所以不說，只看帶出去的檔有沒有衝突記號。
-        // 跟主分支一樣的檔不看：主分支的檔本來就可能寫著那種記號，改很多檔時名單也會長到指令放不下。
-        let theirs: BTreeSet<String> = self.differ(&m, now)?.into_iter().collect();
-        let mut files = self.differ(head_tree, now)?;
-        files.retain(|f| theirs.contains(f));
+        let files = unlike_both(&self.stand.0, head_tree, &m, now)?;
         Ok(Handed { main: None, files })
-    }
-
-    /// 兩份內容不一樣的檔。
-    fn differ(&self, a: &str, b: &str) -> Result<Vec<String>, String> {
-        let out = Git::local(&self.stand.0)
-            .args(["diff-tree", "-r", "-z", "--name-only", a, b])
-            .run()?;
-        let name = |f: &Vec<u8>| String::from_utf8_lossy(f).into_owned();
-        Ok(out.nul_split().iter().map(name).collect())
     }
 
     /// 上次放的那個，內容與上一個提交都一樣就沿用。
@@ -447,28 +435,11 @@ impl One<'_> {
         Ok(commit)
     }
 
-    /// 當初衝突的檔裡，`tip` 那一版還有衝突記號的。不讀 AI 的資料夾：那邊的檔被換成管道時會一直等。
-    fn unsolved(&self, files: &[String], tip: &str) -> Result<Vec<String>, String> {
-        let stand = &self.stand.0;
-        if files.is_empty() {
-            return Ok(Vec::new());
-        }
-        let marks = MARKERS.iter().flat_map(|m| ["-e".into(), format!("^{m}")]);
-        let out = Git::local(stand)
-            .args(["grep", "-l", "-z"])
-            .args(marks)
-            .args([tip, "--"])
-            .args(files)
-            .output()?;
-        // 結束碼 1 是一個都沒找到。
-        if !matches!(out.code, 0 | 1) {
-            return Err(format!("找不了衝突記號：{}", out.stderr.trim()));
-        }
-        let start = format!("{tip}:");
-        Ok((out.nul_split().iter())
-            .map(|row| String::from_utf8_lossy(row).into_owned())
-            .map(|row| plain(row.strip_prefix(&start).unwrap_or(&row)))
-            .collect())
+    /// 當初衝突的檔裡，`tip` 那一版還有衝突記號的。記號多長照 `head`：`tip` 裡已經有主分支的設定，交給 AI 時還沒有。
+    /// 不讀 AI 的資料夾：那邊的檔被換成管道時會一直等。
+    fn unsolved(&self, files: &[String], head: &str, tip: &str) -> Result<Vec<String>, String> {
+        let left = still_marked(self.control, head, &self.stand.0, tip, files)?;
+        Ok(left.iter().map(|f| plain(f)).collect())
     }
 
     /// `tip` 有幾個提交，本機看到的主分支與遠端同名分支上都沒有。

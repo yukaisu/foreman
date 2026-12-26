@@ -47,8 +47,8 @@
 //! - 已經做過（`refs/foreman/carried` 指的提交兩個上一個就是 `at` 與 M）→ 沿用，不做第二個。
 //! - 遠端分支已經比 `at` 新（剛推完、GitHub 還回舊的那一版）→ 等一輪讓 GitHub 追上，不從舊版另做一個（做出來推不上去）。
 //! - `git merge-tree` 算合起來的樣子（`workspace/merge_tree.rs`）。沒衝突 → 存成兩個上一個（`at`、M）的提交 X，
-//!   記 `carried` → 控制程式那份換成 X（舊的要是 `at` 的祖先、或是還沒推上去的上一個自己併的提交）→ AI 那份換成 X 的內容
-//!   並記 `ai-head`、`ai-tree`（取回才不會說 AI 那份沒跟上）→ 送出前的關口查過（`outbound`，查到或沒查完一律停下）
+//!   記 `carried` → 控制程式那份換成 X（舊的要是 `at` 的祖先、或是還沒推上去的上一個自己併的提交），
+//!   同一次記 `ai-head`、`ai-tree`（取回才不會說 AI 那份沒跟上）與 `placing` → AI 那份換成 X 的內容、刪 `placing` → 送出前的關口查過（`outbound`，查到或沒查完一律停下）
 //!   → 推上去（只往前推）→ 等一輪。
 //! - 文字衝突 → 控制程式那份對齊 `at`，記 `placing`（換完才刪）、`ai-head = at`、`merging = M`、`ai-tree = 帶記號的內容`，AI 那份換成帶記號的內容，
 //!   交回「衝突」（照步驟表 `on_conflict` 退回實作；取回時帶 M 當第二個上一個提交，見 `collect.rs`）。
@@ -83,7 +83,7 @@ use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
 use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, REF_PLACING,
-    delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, set_ref, tree_of,
+    delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, set_ref, swap_refs, tree_of,
 };
 use foreman_core::check_report::{self, CheckReport};
 use foreman_core::check_run::{self, Round};
@@ -898,19 +898,20 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> 
             x
         }
     };
-    if let Some(stop) = point_head(control, at, prev.as_deref(), &made, mark)? {
-        return Ok(stop);
-    }
-    // 之前衝突過、主分支後來又改回去而這次沒衝突：上次記的合到一半已經用不到，留著取回會多帶一個上一個提交。
-    delete_ref(control, REF_MERGING)?;
-    // AI 那份換成 X 的內容（AI 那份裡沒有要留的東西：取回過才走到合併），記好同步到哪：取回第 3 步才不會說沒跟上。
+    // AI 那份換成 X 的內容（AI 那份裡沒有要留的東西：取回過才走到合併）：取回第 3 步才不會說沒跟上。都對得上就不重換，平常重查會一再走到。
     let tree = tree_of(control, &made)?;
-    if read_ref(control, REF_AI_HEAD)?.as_deref() != Some(made.as_str())
-        || read_ref(control, REF_AI_TREE)?.as_deref() != Some(tree.as_str())
-    {
+    let synced = head(control)? == made
+        && read_ref(control, REF_AI_HEAD)?.as_deref() == Some(made.as_str())
+        && read_ref(control, REF_AI_TREE)?.as_deref() == Some(tree.as_str())
+        && read_ref(control, REF_PLACING)?.is_none()
+        && read_ref(control, REF_MERGING)?.is_none();
+    if !synced {
+        if let Some(stop) = point_head(control, at, prev.as_deref(), &made, &tree, None, mark)? {
+            return Ok(stop);
+        }
         put_back(control, &ctx.ws.ai, &tree)?;
-        set_ref(control, REF_AI_HEAD, &made)?;
-        set_ref(control, REF_AI_TREE, &tree)?;
+        mark("merge:ai")?;
+        delete_ref(control, REF_PLACING)?;
     }
     mark("merge:synced")?;
     match remote_head(control, &b) {
@@ -1003,11 +1004,18 @@ pub(super) fn remote_ahead(control: &Path, at: &str) -> Result<Option<Step>, Str
 /// 或上一次自己併的那個（`prev`，`refs/foreman/carried` 在這一輪換掉之前指的）而且它的第一個上一個是 `at` 或 `at` 的祖先
 /// （還沒推上去、主分支在推之前又動了，丟掉它）；都不是回停下：控制程式那份有沒推上去的別的提交
 /// （例如取回存了還沒推，就算它也有兩個上一個），換掉就丟了（`can_point`）。
+///
+/// AI 那份要跟著換成 `tree`（`merging` 是跟主分支哪一版合到一半，沒有就刪掉舊的）：這裡只記記號，叫的一方接著換檔、換完刪 `placing`。
+/// 記號先記、檔後換，不能倒過來：換檔做不成、你按〔送回去修〕時，下一個 AI 開始前照 `ai-tree` 換檔。那時它還是舊的，
+/// AI 就看不到衝突，或把別人的改動倒退回去。檔換完了沒，看 `placing`。
+/// 記號跟 HEAD 一次換完：分開寫、停在中間，取回不是一直說沒跟上，就是照舊的內容存。
 pub(super) fn point_head(
     control: &Path,
     at: &str,
     prev: Option<&str>,
     to: &str,
+    tree: &str,
+    merging: Option<&str>,
     mark: Mark,
 ) -> Result<Option<Step>, String> {
     let old = head(control)?;
@@ -1025,11 +1033,21 @@ pub(super) fn point_head(
         {
             drop_ref(control, REF_COLLECTED)?;
         }
-        Git::local(control)
-            .args(["update-ref", "-m", "foreman merge", "HEAD", to, &old])
-            .run()?;
-        mark("merge:advanced")?;
     }
+    // `placing` 排第一個：git 照順序寫檔，寫到一半斷電時有它，下一個 AI 開始前就會換完。
+    let mut sets = vec![(REF_PLACING, to), (REF_AI_HEAD, to), (REF_AI_TREE, tree)];
+    let moved = format!("{to} {old}");
+    if old != to {
+        sets.push(("HEAD", &moved));
+    }
+    sets.extend(merging.map(|m| (REF_MERGING, m)));
+    let drops: &[&str] = if merging.is_some() {
+        &[]
+    } else {
+        &[REF_MERGING]
+    };
+    swap_refs(control, &sets, drops)?;
+    mark("merge:advanced")?;
     Git::local(control).args(["reset", "-q", "--hard"]).run()?;
     Git::local(control).args(["clean", "-ffdq"]).run()?;
     Ok(None)
@@ -1057,15 +1075,9 @@ fn conflict(
     mark: Mark,
 ) -> Result<Step, String> {
     let control = &ctx.ws.control;
-    if let Some(stop) = point_head(control, at, prev, at, mark)? {
+    if let Some(stop) = point_head(control, at, prev, at, tree, Some(m), mark)? {
         return Ok(stop);
     }
-    // 三個記號先記、檔後換，不能倒過來：換檔做不成、你按〔送回去修〕時，下一個 AI 開始前照 `ai-tree` 換檔。那時它還是舊的，
-    // AI 就看不到衝突，取回卻照 `merging` 存成併過主分支。檔換完了沒，看 `placing`。
-    set_ref(control, REF_PLACING, m)?;
-    set_ref(control, REF_AI_HEAD, at)?;
-    set_ref(control, REF_MERGING, m)?;
-    set_ref(control, REF_AI_TREE, tree)?;
     mark("merge:placing")?;
     put_back(control, &ctx.ws.ai, tree)?;
     mark("merge:placed")?;

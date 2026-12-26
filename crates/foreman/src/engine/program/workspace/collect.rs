@@ -8,9 +8,14 @@
 //! 3. `ai-head`（AI 那份上次跟哪一顆同步）不是現在這顆：它的上一顆是現在這顆＝上次存好提交、推進分支之前被砍，接著推完；
 //!    不是＝控制程式那份往前走過（例如把主分支併進來）、AI 那份沒跟上 → 沒做完。不擋的話，取回會把別人的改動倒退回去。
 //!    有 `refs/foreman/merging`（等檢查或合併那格遇到文字衝突、交給 AI 解）：HEAD 的第二個上一個提交已經是它＝上次存好、推進之後被砍，
-//!    刪掉它當沒有；不然重算當時衝突的檔（`merge_tree`），AI 那份這些檔裡還有一行以 `<<<<<<< `、`>>>>>>> ` 開頭 → 不過
-//!    （照取回那格的 `on_fail` 退回實作），列檔名與第幾行。
-//! 4. 存 AI 那份的內容（`workspace::snapshot`）；有帶不走的檔（超過 50 MB、特殊檔、另開的 repo）→ 不過，逐個列出，
+//!    刪掉它當沒有；不然重算當時兩邊合起來的內容（`merge_tree`），跟 `ai-tree`（AI 那份從哪份內容開始改的）比：
+//!    一樣 → 衝突真的交到 AI 手上：衝突的檔裡還有衝突記號（`markers`）→ 不過（照取回那格的 `on_fail` 退回實作），列檔名與第幾行；
+//!    `ai-tree` 是這件自己的內容 → 沒交到：刪掉它、照一般改動存，之後那兩格會再交一次；
+//!    都不是 → 分不出來，停下寫怎麼繼續（`cannot_tell`），什麼都不動。
+//!    不比就存成併過主分支的話，git 之後不再比主分支那些改動，AI 那份沒有的檔合進去就等於刪掉。
+//! 4. 存 AI 那份的內容（`workspace::snapshot`）。要存成併過主分支時拿 `ai-tree` 當起點：放在被忽略資料夾裡的檔要起點有它才會收，
+//!    HEAD 還沒有主分支剛帶進來的那些；其他時候拿 HEAD。
+//!    有帶不走的檔（超過 50 MB、特殊檔、另開的 repo）→ 不過，逐個列出，
 //!    照步驟表退給 AI 或停下等你。
 //!    派工單帶了 AI 寫的 PR 標題（專案登記過格式）而標題不合 → 也不過：這時還沒跑檢查，AI 只要重寫說明。
 //!    跟第 3 步的衝突記號、搬不了的檔一起錯時，原因接在一起一次講：退回的次數共用，分兩次講會白用掉一次。
@@ -42,7 +47,7 @@ use super::{CI_DIR, broken, ci, need, no_control, ready, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::store::Project;
 use crate::workspace::git::Git;
-use crate::workspace::merge_tree::{MARKERS, merge_tree};
+use crate::workspace::merge_tree::{markers, merge_tree, still_marked, unlike_both};
 use crate::workspace::{
     BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_COLLECTED, REF_HANDING, REF_MERGING,
     branch, changed_paths, delete_ref, git_dir, head, main_ref, parent_of, read_ref, set_ref,
@@ -131,8 +136,22 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         delete_ref(control, REF_MERGING)?;
         merging = None;
     }
+    let head_tree = tree_of(control, &now)?;
+    let given = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| head_tree.clone());
+    let mut conflicted = Vec::new();
     if let Some(m) = &merging {
-        let left = markers_left(control, ai, &now, m)?;
+        let merged = merge_tree(control, &now, m)?;
+        if given == merged.tree {
+            conflicted = merged.text;
+        } else if given == head_tree {
+            delete_ref(control, REF_MERGING)?;
+            merging = None;
+        } else {
+            return Ok(broken(cannot_tell(control, ai, [&now, m, &given])?));
+        }
+    }
+    if merging.is_some() {
+        let left = markers_left(control, ai, &now, &conflicted)?;
         if !left.is_empty() {
             return Ok(back(
                 format!(
@@ -143,7 +162,12 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             ));
         }
     }
-    let snap = snapshot(control, ai, &tree_of(control, &now)?)?;
+    let from = if merging.is_some() {
+        &given
+    } else {
+        &head_tree
+    };
+    let snap = snapshot(control, ai, from)?;
     mark("collect:snapshot")?;
     if !snap.stuck.is_empty() {
         let list: Vec<String> = snap.stuck.iter().map(|s| s.say()).collect();
@@ -159,7 +183,7 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if let Some(reason) = title {
         return Ok(ProgramOutcome::Failed { pr: None, reason });
     }
-    if snap.tree != tree_of(control, &now)? || merging.is_some() {
+    if snap.tree != head_tree || merging.is_some() {
         let mut message = format!(
             "{}\n\n{} 第 {} 次\n",
             ws.title.trim(),
@@ -361,24 +385,55 @@ fn ui_not_registered(p: &Project, control: &Path, job: crate::store::JobId) -> S
     )
 }
 
-/// 合到一半時當初衝突的那幾個文字檔（`now` 跟主分支 `m` 重算一次），AI 那份裡還有衝突記號的：「路徑 第 N 行」。
-/// 只看檔頭的兩種開頭（`MARKERS`）；檔被刪掉、讀不到（二進位）的不算。
-fn markers_left(control: &Path, ai: &Path, now: &str, m: &str) -> Result<Vec<String>, String> {
-    let merged = merge_tree(control, now, m)?;
+/// 合到一半時當初衝突的那幾個文字檔（`files`），AI 那份裡還有衝突記號的：「路徑 第 N 行」。
+/// 記號多長照 `now` 那一版（`markers`）；檔被刪掉、讀不到（二進位）的不算。
+fn markers_left(
+    control: &Path,
+    ai: &Path,
+    now: &str,
+    files: &[String],
+) -> Result<Vec<String>, String> {
     let mut left = Vec::new();
-    for path in &merged.text {
+    for (path, marks) in files.iter().zip(markers(control, now, files)?) {
         let Ok(bytes) = std::fs::read(ai.join(path)) else {
             continue;
         };
         let text = String::from_utf8_lossy(&bytes);
         if let Some(n) = text
             .lines()
-            .position(|l| MARKERS.iter().any(|k| l.starts_with(k)))
+            .position(|l| marks.iter().any(|k| l.starts_with(k)))
         {
             left.push(format!("{path} 第 {} 行", n + 1));
         }
     }
     Ok(left)
+}
+
+/// `merging` 在，`ai-tree`（`given`）卻不是兩邊合起來的內容、也不是這件自己的：為什麼停、怎麼繼續。
+/// 正常走不到，留給換版前就解到一半的、記號被別的程式動過的。還有沒解完的檔就列出來：查 AI 那份現在的，
+/// 不照重算出來衝突的檔找，重算的本來就跟當初不同，會漏。
+fn cannot_tell(control: &Path, ai: &Path, [now, m, given]: [&str; 3]) -> Result<String, String> {
+    let snap = snapshot(control, ai, given)?;
+    let files = unlike_both(control, now, m, &snap.tree)?;
+    let left = still_marked(control, now, control, &snap.tree, &files)?;
+    let left: Vec<&str> = left.iter().map(String::as_str).collect();
+    let go_on = format!(
+        "git -C {} update-ref -d {REF_MERGING}",
+        shell_word(&control.to_string_lossy())
+    );
+    let ai = ai.display();
+    Ok(if left.is_empty() {
+        format!(
+            "分不出 AI 那份有沒有主分支的改動，先不存。看過 {ai} 的改動沒問題，就跑 {go_on} ，再按〔重試〕：\
+             這一輪當一般改動存，之後會再跟主分支比一次"
+        )
+    } else {
+        format!(
+            "分不出 AI 那份有沒有主分支的改動，先不存；這幾個檔還有衝突記號：{}。到 {ai} 整理掉，再按〔重試〕；\
+             那幾行本來就該在的話，跑 {go_on} ，再按〔重試〕",
+            names(&left)
+        )
+    })
 }
 
 /// 工作分支從 `from` 推進到 `to`，控制程式那份的檔跟著換（被忽略的留著）。

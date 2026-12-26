@@ -6,7 +6,7 @@
 //! 1. 專案登記過哪些檔算畫面（沒登記就不知道衝突的是不是畫面）；別人推的提交都在 `H` 的歷史裡（同意時就看得到）。
 //! 2. 開一個全新的暫存 repo，把 PR 那一版從控制程式那份抓進來、主分支從專案登記的網址抓進來（`gather`）。
 //! 3. `H` 是 `at` 的祖先；`M`（`at` 含到主分支的哪個提交）剛好一個。
-//! 4. `merge_tree(H, M)` 只有文字衝突、至少一個（`H` 早就有 `M` 時不會有衝突，也在這裡停）；衝突的檔沒有一個是畫面檔。
+//! 4. `merge_tree_plain(H, M)` 只有文字衝突、至少一個（`H` 早就有 `M` 時不會有衝突，也在這裡停）；衝突的檔沒有一個是畫面檔。
 //! 5. 算出來的內容跟 `at` 比，變動的每一筆都是衝突的那幾個檔、只改內容、權限沒變。不開改名偵測。
 //! 6. 每個衝突的檔逐行比（`only_in_hunks`）。
 //!
@@ -25,7 +25,7 @@ use crate::scratch::Scratch;
 use crate::store::{OtherCommit, Project, Resolved};
 use crate::workspace::git::Git;
 use crate::workspace::main_ref;
-use crate::workspace::merge_tree::merge_tree;
+use crate::workspace::merge_tree::merge_tree_plain;
 use foreman_core::decide::ResolvedIn;
 use std::collections::HashMap;
 use std::path::Path;
@@ -99,7 +99,7 @@ fn compare(
     let Some(from_main) = fork(repo, at, main)? else {
         return Ok(None);
     };
-    let merged = merge_tree(repo, agreed, &from_main)?;
+    let merged = merge_tree_plain(repo, agreed, &from_main)?;
     if !merged.other.is_empty() || merged.text.is_empty() || !on_screen(&merged.text, ui).is_empty()
     {
         return Ok(None);
