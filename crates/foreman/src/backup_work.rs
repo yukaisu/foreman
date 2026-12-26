@@ -577,10 +577,12 @@ impl One<'_> {
         let head_tree = crate::workspace::tree_of(&self.stand, &marks.head).map_err(all)?;
         let mut saved = Saved::default();
         if with_ai {
-            // 被忽略、但進了版控的檔要靠起點才認得出來；測試可能把記號刪了，紀錄裡有就用紀錄的。
-            let from = match self.noted(&marks, REF_AI_TREE)? {
-                Some(id) => id,
-                None => marks.at(REF_AI_TREE).unwrap_or(&head_tree).to_string(),
+            // 被忽略、但進了版控的檔要靠起點才認得出來。測試把記號刪了才用紀錄的：紀錄可能比現在的記號舊（見 `rerun_mark::stale`）。
+            let from = match marks.at(REF_AI_TREE) {
+                Some(id) => id.to_string(),
+                None => self
+                    .noted(&marks, REF_AI_TREE)?
+                    .unwrap_or(head_tree.clone()),
             };
             saved = git::until(ai_until, || self.save(&marks, &side, &from, max, ai_until))?;
         }
