@@ -104,7 +104,7 @@ export function note(state, commits, now = Date.now()) {
   const last = commits.find(done);
   // 有任何一筆在跑就不動：上版步驟會重跑主分支上較舊的一筆，這時拿它下面的舊結果來講會講錯。
   if (last && !commits.some((c) => stateOf(c, now) === 'running')) {
-    const failed = () => short(last.status.context.description.replace(/^(在自己的電腦跑：)?(紅：)?/, ''));
+    const failed = () => short((last.status.context.description ?? '沒寫是哪一步').replace(/^(在自己的電腦跑：)?(紅：)?/, ''));
     alerts.result = stateOf(last, now) === 'red'
       ? `大檢查沒過（全部測試每隔幾小時跑一遍的那一輪）。跑到 ${last.oid.slice(0, 8)} ${short(last.messageHeadline)} 這一版時沒過，不一定是它弄壞的；沒過的是：${failed()}。正式版照常能用，但修好之前換不了新版。請編輯器裡的 AI 照 README〈大檢查〉修。`
       : undefined;
@@ -139,8 +139,8 @@ function tellFlip(state, commits) {
 
 const root = () => dirname(run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
 // 在專用工作樹跑主分支最新那一筆，回結束碼與「真的開始測了沒」。不清別人留下的改動：有就停，讓人看是誰改的。
-// starting 在準備好、要起檢查的那一刻叫。
-async function round(oid = recent()[0].oid, starting = () => {}) {
+// starting 在準備好、要起檢查的那一刻叫；begun 在它真的開始測了才叫：少套件、抓不到程式是起來之後才停的。
+async function round(oid = recent()[0].oid, starting = () => {}, begun = () => {}) {
   const trees = join(root(), '.claude/worktrees');
   mkdirSync(trees, { recursive: true });
   const tree = join(realpathSync(trees), 'batch'); // 那一層可以是捷徑（放在別顆硬碟），git 印的是真的位置
@@ -168,11 +168,16 @@ async function round(oid = recent()[0].oid, starting = () => {}) {
   starting();
   const child = spawn(process.execPath, [join(tree, 'scripts/batch.mjs'), 'local'], { cwd: tree, env, stdio: ['ignore', out, out] });
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => child.kill('SIGTERM')); // 等它標完「沒跑完」才走
+  const said = () => readFileSync(join(LOGS, name), 'utf8').trimEnd().split('\n');
+  const started = () => said().includes(`${BEGAN}${oid}`);
+  // 一秒看一次紀錄檔就夠：控制程式 30 秒才讀一次狀態檔。
+  const watch = setInterval(() => { if (started()) { clearInterval(watch); begun(); } }, 1000);
   const code = await new Promise((ok) => { child.on('close', ok); child.on('error', () => ok(null)); });
+  clearInterval(watch);
   closeSync(out);
   rmSync(build, { recursive: true, force: true });
-  const lines = readFileSync(join(LOGS, name), 'utf8').trimEnd().split('\n');
-  const began = lines.includes(`${BEGAN}${oid}`);
+  const lines = said();
+  const began = started();
   console.log(began ? lines.at(-1) : lines.join('\n'));
   if (!began) rmSync(join(LOGS, name)); // 沒開始測的不留檔：會把真的那幾輪擠掉，status 也會指到一份空的
   return { code: code ?? 1, began };
@@ -219,8 +224,10 @@ function minutes(state, now = new Date(process.env.BATCH_NOW ?? Date.now())) {
 }
 
 // 等多久、沒跑起來幾次、叫過沒：不用這台跑時全部重算，留著的話下一次該叫的不叫、不該叫的亂叫。
+// 首頁「等太久」「起不來」兩句：真的開始測了、或不用這台跑了才收。
+const unstick = (state) => Object.assign(alertsOf(state), { late: undefined, stuck: undefined });
 const reset = (state) => {
-  Object.assign(alertsOf(state), { late: undefined, stuck: undefined });
+  unstick(state);
   return Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
 };
 const SKIP = { green: '最新一筆已經全過', red: '最新一筆沒過，等修正合進來', running: '最新一筆正在跑' };
@@ -274,23 +281,29 @@ async function turn(state, now, { oid }) {
   const starting = () => {
     const at = removed(state) ? undefined : now;
     Object.assign(state, { began: now, at: now, note: '在跑一輪' });
-    Object.assign(alertsOf(state), { late: undefined, stuck: undefined });
     save({ ...state, at });
+  };
+  const begun = () => {
+    unstick(state);
+    save({ ...state, at: removed(state) ? undefined : now });
   };
   let [began, said] = [false, ''];
   try {
-    const got = await round(oid, starting);
+    const got = await round(oid, starting, begun);
     [began, said] = [got.began, `結束碼 ${got.code}`];
   } catch (e) {
     said = why(e);
     console.error(said);
   }
-  if (began) Object.assign(state, { failed: undefined, stuck: undefined, note: `跑完一輪（${said}）` });
-  else {
+  if (began) {
+    unstick(state); // 一秒內就跑完的，上面那支還沒看到
+    Object.assign(state, { failed: undefined, stuck: undefined, note: `跑完一輪（${said}）` });
+  } else {
     // 還沒開始測就停的（工作樹髒、少工具、抓不到程式）GitHub 上看不出來：不算跑過、下次再試，連幾次就叫人。
     const failed = (state.failed ?? 0) + 1;
     Object.assign(state, { began: before, failed, note: `⚠ 連續 ${failed} 次沒跑起來（${said}）` });
     if (failed >= MAX_FAILED) {
+      alertsOf(state).late = undefined; // 起不來蓋掉「太忙」：兩行一起亮，講的是兩個原因
       alertsOf(state).stuck ??= '大檢查在這台電腦連續好幾次跑不起來。請編輯器裡的 AI 看 journalctl --user -u foreman-batch -n 50。';
       if (!state.stuck) state.stuck = tell(`大檢查在這台連續 ${failed} 次沒跑起來：${said}。看原因：journalctl --user -u foreman-batch -n 50`);
     }
@@ -300,7 +313,7 @@ async function turn(state, now, { oid }) {
 // 人叫的那一輪也算「上一輪」：剛跑完，定時不用馬上再跑，等多久與沒跑起來幾次也重新算。沒開始測的不算。
 async function byHand() {
   const now = Date.now();
-  const { code, began } = await round();
+  const { code, began } = await round(undefined, undefined, () => { const state = load(); unstick(state); save(state); });
   if (began) save({ ...reset(load()), began: now });
   return code;
 }

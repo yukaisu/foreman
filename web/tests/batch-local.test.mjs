@@ -139,6 +139,9 @@ const commit = (name, state, hours = 0, description = '紅：clippy') => ({
 });
 
 test('首頁那句「沒過」：兩種說明開頭都去掉，太長的只截中間', () => {
+  const bare = {};
+  note(bare, [commit('a', 'FAILURE', 0, null)], T0); // 人手動在 GitHub 標、沒寫說明
+  assert.match(bare.alerts.result, /沒過的是：沒寫是哪一步。/);
   for (const description of ['紅：clippy', '在自己的電腦跑：紅：clippy']) {
     const state = {};
     note(state, [commit('a', 'FAILURE', 0, description)], T0);
@@ -611,6 +614,49 @@ describe('起真的那支', { concurrency: 4 }, () => {
     rmSync(s.dirt);
     await s.run(['tick']);
     assert.equal(s.saved().alerts.stuck, undefined);
+
+    // 開關切回 GitHub、最新那筆已在別處測過：不用這台跑了，兩句都收。
+    for (const [state, more] of [[undefined, { where: undefined }], ['SUCCESS', {}]]) {
+      s.patch({ alerts: { late: '太忙', stuck: '起不來' } });
+      s.world(state, more);
+      await s.run(['tick']);
+      assert.deepEqual([s.saved().alerts.late, s.saved().alerts.stuck], [undefined, undefined], String(state));
+    }
+  });
+
+  test('首頁那句起不來：起了檢查、還沒開始測就停的，中途也不消失', async () => {
+    const s = site();
+    // 假的 cargo 抓套件失敗，順手抄下那一刻的狀態檔。
+    s.put(join(s.bin, 'cargo'), '#!/bin/sh\ncp "$FAKE/home/.local/share/foreman-batch/state.json" "$FAKE/mid"\nexit 1\n', 0o755);
+    s.world();
+    s.put(join(s.share, 'state.json'), JSON.stringify({ alerts: { late: '太忙' } }));
+    const seen = () => JSON.parse(readFileSync(join(s.dir, 'mid'), 'utf8')).alerts;
+    await s.run(['tick']);
+    assert.equal(s.saved().alerts.late, '太忙'); // 還沒開始測
+    await s.ticks(2);
+    const { stuck, late } = s.saved().alerts;
+    assert.match(stuck, /連續好幾次跑不起來/);
+    assert.equal(late, undefined);
+    await s.run(['tick']);
+    assert.equal(seen().stuck, stuck);
+  });
+
+  test('首頁那句等太久、起不來：一開始測就收，不等跑完（定時跑的、人叫的都一樣）', async () => {
+    for (const how of ['tick', 'round']) {
+      const s = site(`while [ ! -e "$FAKE/go" ]; do sleep 0.05; done; ${PASS}`);
+      s.world();
+      s.put(join(s.share, 'state.json'), JSON.stringify({ alerts: { late: '太忙', stuck: '起不來' } }));
+      let during;
+      const r = await s.run([how], {}, async () => {
+        for (let i = 0; i < 1200 && JSON.stringify(during) !== '{}'; i += 1) {
+          await nap(25);
+          during = s.saved().alerts;
+        }
+        s.put(join(s.dir, 'go'), '');
+      });
+      assert.equal(r.code, 0, r.out);
+      assert.deepEqual(during, {}, how);
+    }
   });
 
   test('首頁那句「定時連續出錯」：第 6 次才記、寫第一次的原文、沒過那句還在；成功一次就清', async () => {
