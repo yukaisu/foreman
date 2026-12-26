@@ -1138,6 +1138,11 @@ fn a_custom_marker_length_is_followed() {
         let given = std::fs::read_to_string(&file).unwrap();
         let start = format!("{} ", "<".repeat(size));
         assert!(given.starts_with(&start), "第 {i} 種：{given}");
+        // 設得很長時整段放進 `git grep` 會叫不起來，暫停的卡走這條。
+        let c = s.control(1);
+        let tree = read_ref(&c, REF_AI_TREE).unwrap().unwrap();
+        let left = still_marked(&c, "HEAD", &c, &tree, &["src/lib.rs".to_string()]);
+        assert_eq!(left.unwrap(), ["src/lib.rs"], "第 {i} 種");
         let got = s.act(1, 9, "collect-changes");
         assert!(
             matches!(&got, ProgramOutcome::Failed { reason, .. } if reason.contains("src/lib.rs 第 1 行")),

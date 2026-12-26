@@ -260,6 +260,8 @@ pub fn still_marked(
         }));
     }
     found.sort();
+    // 檔換成資料夾、兩個名字剛好分在兩批時，底下的檔會列兩次。
+    found.dedup();
     Ok(found)
 }
 
