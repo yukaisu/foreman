@@ -648,6 +648,9 @@ fn ai_steps_get_the_asking_rules_and_old_orders_do_not() {
     }
     has(&text, &["## 什麼時候該問、怎麼問", "`outcome` 填 `asking`"]);
     assert!(!text.contains("<!--"), "記號那幾行不印：\n{text}");
+    // 替使用者決定的寫在他看得到的全文；`did` 核准那張卡不印。
+    has(&text, &["寫進這一格交的全文"]);
+    assert!(!text.contains("把替他決定了什麼寫進 `did`"), "{text}");
     // 舊派工單（不准問）：兩段都不印。
     let o = worker_common::order("照下面做。", Vec::new());
     let plain = prompt_text(&o);
