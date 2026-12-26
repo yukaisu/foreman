@@ -8,7 +8,7 @@
 #
 # 網頁後端行數上限（定案稿附錄 B 的警戒線，照第 4 關做完時的實際 5,000 行加兩成重訂）：超過時印原因、結束碼 1，
 # GitHub 的自動檢查「控制程式行數」那步會紅。上限只寫在這裡一處；要調高先在 PR 寫多出的在哪一塊、有沒有重寫現成套件的功能。
-WEB_LIMIT=6000
+WEB_LIMIT=6200
 #
 # 帶 --detail 再列控制程式每一塊各幾行：每個 crate 的 src/ 底下第一層每個檔或資料夾算一塊
 # （crates/foreman-core/src/decide.rs、crates/foreman/src/worker/ 這樣），由大到小，

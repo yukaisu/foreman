@@ -184,7 +184,7 @@ pub const CHANGES: &[(&str, &str)] = &[
     ("run", "*"),
     (
         "service",
-        " install add-gitleaks add-backups add-down-notice remove ",
+        " install add-gitleaks add-backups add-digest add-down-notice remove ",
     ),
     ("notify", "*"),
     ("web", " pair off "),

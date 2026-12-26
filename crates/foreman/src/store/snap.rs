@@ -425,6 +425,16 @@ impl<'a> Snap<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 每日整理的一則開成的那件（規則在 `store/digest.rs`）。
+    pub fn digest_taken(
+        &self,
+        date: &str,
+        key: &str,
+        url: &str,
+    ) -> Result<Option<(JobId, String)>, StoreError> {
+        super::apply::digest::taken(&self.reader.conn, date, key, url)
+    }
+
     /// 放棄後的收尾連不上、正在每隔一段時間重試的那幾件（`retry` 或重派途中的 `running`，次數大於 0），照工作編號排。
     pub fn tidies_failing(&self) -> Result<Vec<TidyFailing>, StoreError> {
         let mut stmt = self.reader.conn.prepare(

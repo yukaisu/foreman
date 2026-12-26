@@ -66,6 +66,8 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
                 let reply = tokio::task::spawn_blocking(move || {
                     let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
                     let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
+                    // 反應鈕 5 秒內開、關、再開，第三次跟第一次一字不差：成功不記，才會真的做；重送一次結果一樣。
+                    let ok = ok.filter(|_| sent["button"] != "B49");
                     count(&a.handle, &sent, &reply, now);
                     // 在這條執行緒裡交結果：瀏覽器中途斷線時外面那層會被丟掉，寫入照樣生效，記錄也要跟著清。
                     a.dedupe.finish(ticket, &reply, ok, (a.clock)());
@@ -94,7 +96,7 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
 /// 記一次按鈕次數（畫面過期佔幾成，`web/data` 組整包時算）。防連按接住的不算（沒真的處理）、
 /// 打開面板自動送的〔看過這件〕不算（不是人按的，也不比版本號）。寫失敗只印一行，不影響這次送出。
 pub fn count(h: &Handle, all: &Value, reply: &Value, now: Millis) {
-    if all["button"] == "B78" {
+    if all["button"] == "B78" || all["action"] == "digest_seen" {
         return;
     }
     let act = MarkAct::CountPress {
@@ -123,6 +125,12 @@ fn label(all: &Value) -> String {
             )
         } else if o.check_fields.contains(&"leftover") {
             format!("{} {} 剩事 {}", o.button, o.action, n(&check["leftover"]))
+        } else if o.action.starts_with("digest_") {
+            let which = &all["input"];
+            let on = which["date"]
+                .as_str()
+                .map_or(n(&which["item"]), str::to_string);
+            format!("{} {} 每日整理 {on}", o.button, o.action)
         } else {
             format!("{} {} 回報 {}", o.button, o.action, n(&check["report"]))
         };
@@ -193,7 +201,7 @@ fn press(
         }
         _ => {}
     }
-    // 沒有所屬工作的五個動作先分出去，不碰工作那張處理表。
+    // 沒有所屬工作的先分出去，不碰工作那張處理表。
     if let Some(o) = outer::find(button, action) {
         return outer::press(db, h, o, all, now, gate);
     }
