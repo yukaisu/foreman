@@ -60,7 +60,7 @@ const LONG = {
   web_upgrade: [`${SRC}web/`, `${SRC}cmd_upgrade.rs`, ...UPGRADE_TABLE],
   web_press_table: WEB,
   web_data: [...WEB, CORE],
-  // 步驟表逐份寫，不寫整個資料夾：那樣之後新加的檔都會算有人認領。每一份都在由 table_real 查。
+  // 步驟表逐份寫，不寫整個資料夾：那樣之後新加的檔都會算有人認領。有沒有漏寫哪一份，由 table_real 查。
   always_a_way_out: [
     'tables/code-change.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
     ...WEB, `${SRC}store/`, `${SRC}engine/program/github`, CORE,
@@ -122,8 +122,6 @@ const FAST_ONLY = {
   [`${SRC}taipei.rs`]: '換算台北時間，cli_backup、leftovers_later',
   [`${SRC}who.rs`]: 'who_asks、who_default、readme_who',
   'tables/upgrade.md': '給人看的說明，upgrade_table 對它跟表的順序',
-  'tables/report.toml': 'report_flow、table_real',
-  'tables/topic.toml': 'topic_flow、table_real',
 };
 
 // 影響全部測試的檔：久的全跑。

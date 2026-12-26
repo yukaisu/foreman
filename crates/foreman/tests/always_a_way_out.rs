@@ -15,6 +15,8 @@
 //! - 有些按鈕看「沒做完」的原因開頭那幾個字決定給不給，現在三種（`NOT_PRESSED`、`NOT_MERGED`、`MERGE_UNSEEN`）都查。
 //!   在程式別處再多認一種開頭時，這支不會自己發現：要在 `Stop` 加一種，寫進 `stops_of` 與 `stopped`。
 //! - 只查有沒有路，不查這種卡該有哪幾顆（`web_press_table.rs`），也不查網頁有沒有畫出來（`scripts/web-check.mjs`）。
+//! - 合併之前大多有〔放棄〕，按一顆就算走得出去：只剩放棄這一條路好不好，這裡不管。
+//! - 沒查的情況：〔對話〕裡有話還沒人照做、〔做到好〕開著、收在「以後」、存的狀態或步驟表讀不出來。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -48,8 +50,9 @@ use std::sync::Mutex;
 use store_common::{NOW, readable, snapshot_of};
 use web_store::World;
 
-/// 連按最多幾顆：收在「暫停」的要先拉回本週、按開始，才看得到那張卡，再按一顆。
-const PRESSES: usize = 3;
+/// 連按最多幾顆：收在「暫停」的要先拉回本週、按開始，才看得到那張卡；
+/// 缺資料的關卡補完資料，還要再按一顆過那一關。
+const PRESSES: usize = 4;
 /// `prs.state` 的五個字（`migrations/015_stage_four.sql` 的 CHECK；寫錯字存不進去）。
 const PR_STATES: [&str; 5] = ["checking", "mergeable", "merged", "draft", "closed"];
 /// 剩下的事不是按鈕收的（首頁「收尾」那區），用這個名字記。
@@ -294,7 +297,7 @@ fn facts_for(table: &Table, at: usize) -> BTreeMap<String, Fact> {
     for (name, fact) in &table.facts {
         let uses = |i: usize| table.steps[i].when.iter().filter(|c| c.fact == *name);
         let conds: Vec<&Cond> = (0..table.steps.len()).flat_map(uses).collect();
-        // 這一格要用的字不能是空的（〔補資料〕不收空白）；沒有格子用到的給空的，`ci_files` 那關才不會停。
+        // 這一格要用的字不能是空的（〔補資料〕不收空白）；這一格沒用到的給空的，`ci_files` 那關才不會停。
         let word = if uses(at).next().is_some() {
             "high"
         } else {
@@ -405,8 +408,8 @@ fn passes(table: &Table, job: &Job, facts: &BTreeMap<String, Fact>, last: Verdic
 fn walk_to(table: &Table, at: usize) -> Job {
     let facts = facts_for(table, at);
     let mut job = sent(table, &opened(table, &facts), Event::Start);
-    // 每一格最多三件事（輪到、做完或核准）；照條件跳過的更少。
-    for _ in 0..=table.steps.len() * 3 {
+    // 每一格最多兩件事（輪到、做完或核准）；照條件跳過的只有一件。
+    for _ in 0..=table.steps.len() * 2 {
         let event = match &job.status {
             Status::Ready { step } if *step == at => {
                 // 這一格的資料要是前面的格子真的交得出來的那份：沒被算到（算它的格子被跳過）的補上。
@@ -941,7 +944,7 @@ fn note(tried: &mut Vec<String>, one: String) {
     }
 }
 
-/// 停在第 `at` 格時 PR 會是什麼：有合併那格的表，合併那關與合併那格五種都查，之後的一律已合併。
+/// 停在第 `at` 格時 PR 會是什麼：有合併那格的表，合併那關與合併那格五種都查，之前的一律還在檢查、之後的一律已合併。
 fn prs(table: &Table, at: usize) -> Vec<Option<&'static str>> {
     let merges =
         |i: usize| matches!(&table.steps[i].body, Body::Program { action, .. } if action == MERGE);
@@ -959,6 +962,7 @@ fn prs(table: &Table, at: usize) -> Vec<Option<&'static str>> {
 }
 
 /// （按鈕, 動作）→ 中文名：格式說明〈每顆按鈕的動作〉一列長「| B21 重試 | `job_retry` | …」。
+/// 同一顆開著、關著叫不同名字的（〔做到好〕〔停〕）兩個都寫。
 fn names() -> BTreeMap<(String, String), String> {
     let text = include_str!("../../../web/format/README.md");
     let row = |line: &str| {
@@ -967,7 +971,15 @@ fn names() -> BTreeMap<(String, String), String> {
         let action = cells.next()?.strip_prefix('`')?.strip_suffix('`')?;
         Some(((button.to_string(), action.to_string()), name.to_string()))
     };
-    text.lines().filter_map(row).collect()
+    let mut out: BTreeMap<_, String> = BTreeMap::new();
+    for (key, name) in text.lines().filter_map(row) {
+        let one = out.entry(key).or_default();
+        if !one.is_empty() {
+            one.push('／');
+        }
+        one.push_str(&name);
+    }
+    out
 }
 
 /// 每一種停下都有一條路走得出去。一份表一個工作，最多 4 條執行緒，各用自己的資料檔。
