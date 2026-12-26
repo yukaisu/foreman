@@ -411,7 +411,8 @@ fn the_risk_line_says_when_you_changed_it() {
     );
     let plain = "風險為什麼這樣標：會動到結帳\n";
     // （名字, 開工作時標的, 依序改成高, 開著〔做到好〕, 停不停那句, 理由那句）
-    let cases: [(&str, &str, &[bool], bool, &str, &str); 8] = [
+    type Case<'a> = (&'a str, &'a str, &'a [bool], bool, &'a str, &'a str);
+    let cases: [Case; 8] = [
         (
             "same",
             "high",
