@@ -15,6 +15,7 @@ mod workspace_common;
 use foreman::backup_work::{
     JobNote, Kind, LeftOut, Limits, OnGithub, Only, Packed, alert, file_names, pack, pack_with,
 };
+use foreman::engine::program::workspace::rerun_mark;
 use foreman::store::writer::Writer;
 use foreman::store::{By, JobId};
 use foreman::workspace::git::{Git, STUCK, until};
@@ -236,6 +237,45 @@ fn everything_comes_back_from_the_bundle_and_main() {
     assert_eq!(note.user_email.as_deref(), Some("me@example.com"));
     assert!(note.exclude.unwrap().contains(".foreman-main-"));
     assert!(want.1.contains_key("新的 檔.txt") && !want.1.contains_key("README.md"));
+}
+
+/// 專案的測試跑到一半、把分支與記號（連主分支那個）移走時備份：放回去之後照紀錄還原得了，還沒推的提交都在。
+#[test]
+fn a_backup_taken_while_tests_move_things_still_restores() {
+    let d = desk("checking", 1, 1);
+    let control = d.site.control(1);
+    let start = sh_git(&control, &["rev-parse", "HEAD"]);
+    d.commit(1, "還沒推.txt", b"mine");
+    // 只有記號指得到的內容。
+    d.write(1, "取回過.txt", b"seen");
+    let snap = foreman::workspace::snapshot(&control, &d.site.ai(1), "HEAD").unwrap();
+    foreman::workspace::set_ref(&control, "refs/foreman/ai-tree", &snap.tree).unwrap();
+    std::fs::remove_file(d.site.ai(1).join("取回過.txt")).unwrap();
+    let want = marks(&control);
+    rerun_mark::write(&control, Some("main")).unwrap();
+
+    // 測試把主分支記號移到還沒推的那顆，分支退回起點，記號刪掉。
+    sh_git(
+        &control,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    sh_git(&control, &["reset", "-q", "--hard", start.trim()]);
+    sh_git(&control, &["update-ref", "-d", "refs/foreman/ai-tree"]);
+    // 太大、而移走後的樣子剛好都推過：不能說已經在 GitHub 上，還沒推的那顆只有紀錄指著。
+    let branch = sh_git(&control, &["symbolic-ref", "--short", "HEAD"]);
+    let pushed = format!("refs/remotes/origin/{}", branch.trim());
+    sh_git(&control, &["update-ref", &pushed, "HEAD"]);
+    let full = d.pack(small(0));
+    assert_eq!(left(&full), [(1, Kind::BranchTooBig, Only::Nothing)]);
+    let packed = d.pack(Limits::default());
+    assert_eq!((left(&packed), &packed.jobs[..]), (vec![], &[1][..]));
+
+    std::fs::remove_dir_all(&control).unwrap();
+    let (at, note) = d.rebuild(1);
+    std::fs::write(rerun_mark::note_of(&at), note.checking.unwrap()).unwrap();
+    assert_eq!(rerun_mark::undo(&at), Ok(None));
+    assert_eq!(marks(&at), want);
+    assert_eq!(std::fs::read(at.join("還沒推.txt")).unwrap(), b"mine");
 }
 
 /// 打包途中記號動了：重做，留下的是新的；每次都動就說一直在變，不留半新半舊的。

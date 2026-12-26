@@ -8,6 +8,8 @@
 //!   靠 lease 才能重做：上面已經不是那一版（被刪過、別人推過新的）就不會刪。留使用者的全域設定（要用 gh 的登入小幫手），
 //!   照樣關掉 hooks；結束碼 128（git 的「做不下去」：斷線、沒權限都是它，不讀錯誤文字分）隔 5 秒、20 秒再試，共三次。
 //!   其他結束碼不再試：推送被拒（分支受保護、lease 對不上）是 1，再試也一樣。它的工作資料夾一律是控制程式那份，不碰 AI 那份。
+//!   那份的設定專案的測試改得到：會連外的格子開頭要先叫 `engine/program/workspace/mod.rs` 的 `ready` 或 `point_origin` 整理，
+//!   不然推跟抓會對著別處（`tests/only_one_place_runs_git.rs` 把會連外的檔列成名單，多一個就紅）。
 //! - `Git::fake_remote`：假 GitHub（`github/fake.rs`）在假遠端（本機的光禿 repo）上算合併、記一顆提交用。只准 `FAKE_REMOTE` 裡的子指令，
 //!   設定跟本機的一樣隔開，另帶固定的作者（光禿 repo 沒有使用者設定，`commit-tree` 要有名字）。只有測試與 `--github fake` 用得到。
 //! - `Git::user`：讀使用者 repo 的東西（設定、最上層在哪、有沒有某條分支、遠端的主分支）。只准讀：
@@ -20,8 +22,12 @@
 //!   照實數行。`Git::local` 下的 `diff`、`show`、`diff-tree` 只准列檔名（`output` 擋），不走這裡的當場回錯。
 //!
 //! 本機的（`Git::local`、`Git::content`）另外不理會 `git replace`：列出來的內容要跟真的推上去的是同一份。
+//! 本機與連外的都不理會 `.git/info/grafts`（舊功能，能把一個提交寫成接在別的後面）：理會的話，還沒推的改動會被當成早就在主分支上。
 //! 也不准用 `origin/` 開頭的短名字（`output` 擋）：同名的標籤、分支排在前面，比對的起點會換掉，要寫 `workspace::main_ref`。
 //! 本機與連外的都不看加速用的提交索引（`core.commitGraph=false`）：它記的「上一個是誰」可以跟提交本身不一樣。
+//!
+//! 存提交（`commit-tree`）一律帶 `Cmd::signed_as`：作者用使用者 repo 當下設的姓名信箱，不用控制程式那份設定檔裡的，
+//! 專案的測試在那份裡跑 `git config user.name …` 就會改掉它。
 //!
 //! 路徑一律用 `-z` 讀、用 `--literal-pathspecs` 加 `--pathspec-from-file=- --pathspec-file-nul` 送（`Cmd::paths`），
 //! 不經過 shell：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
@@ -87,6 +93,8 @@ const LOCAL_CONFIG: &[&str] = &[
     "core.commitGraph=false",
     "core.quotePath=false",
     "advice.detachedHead=false",
+    // 有給 `GIT_GRAFT_FILE` 時 git 每次多印八行英文，會混進給人看的原因。
+    "advice.graftFileDeprecated=false",
     "init.defaultBranch=main",
 ];
 
@@ -94,6 +102,7 @@ const LOCAL_CONFIG: &[&str] = &[
 const REMOTE_CONFIG: &[&str] = &[
     "core.hooksPath=/dev/null",
     "core.commitGraph=false",
+    "advice.graftFileDeprecated=false",
     "gc.auto=0",
     "maintenance.auto=false",
     "http.lowSpeedLimit=1000",
@@ -221,6 +230,15 @@ impl Out {
     }
 }
 
+/// 使用者 repo 讀得到的一項設定（含全域那份）；沒設、空的、讀不到都是 `None`。
+pub fn user_config(repo: &Path, key: &str) -> Option<String> {
+    let out = Git::user(repo)
+        .args(["config", "--get", key])
+        .output()
+        .ok()?;
+    Some(out.line()).filter(|v| out.code == 0 && !v.is_empty())
+}
+
 /// 入口（見檔頭）。
 pub struct Git;
 
@@ -334,6 +352,22 @@ impl Cmd {
     /// 一串指令共用一個截止時間的用 `until`。
     pub fn within(mut self, limit: Duration) -> Cmd {
         self.limit = Some(limit);
+        self
+    }
+
+    /// 存提交的人：使用者 repo（`repo`）讀得到的姓名信箱。讀不到（repo 搬走了）就用這份設定檔裡的，開資料夾時存過一次。
+    pub fn signed_as(mut self, repo: &Path) -> Cmd {
+        if let (Some(name), Some(email)) = (
+            user_config(repo, "user.name"),
+            user_config(repo, "user.email"),
+        ) {
+            for who in ["AUTHOR", "COMMITTER"] {
+                self.env
+                    .push((format!("GIT_{who}_NAME").into(), name.clone().into()));
+                self.env
+                    .push((format!("GIT_{who}_EMAIL").into(), email.clone().into()));
+            }
+        }
         self
     }
 
@@ -472,10 +506,14 @@ impl Cmd {
                 // 專案的測試在控制程式那份下 `git replace`，列出來的內容就不是真的要推的那份：不理會替換。
                 cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_NO_REPLACE_OBJECTS", "1");
+                    .env("GIT_NO_REPLACE_OBJECTS", "1")
+                    .env("GIT_GRAFT_FILE", "/dev/null");
                 LOCAL_CONFIG
             }
-            Kind::Remote => REMOTE_CONFIG,
+            Kind::Remote => {
+                cmd.env("GIT_GRAFT_FILE", "/dev/null");
+                REMOTE_CONFIG
+            }
             Kind::FakeRemote => {
                 cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .env("GIT_CONFIG_NOSYSTEM", "1")

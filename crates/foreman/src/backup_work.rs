@@ -4,7 +4,7 @@
 //! 怎麼打包一件（`once`），照順序：
 //! 1. 開一個替身 repo（`packing/j<工作>/`），用 `objects/info/alternates` 借控制程式那份的內容。之後要寫的（存 AI 現在的樣子、包提交）
 //!    都寫在替身裡：工人可能同時在用控制程式那份，這裡對它與 AI 那份都只讀。
-//! 2. 讀控制程式那份的全部記號、AI 那份的樣子；存 AI 現在的內容與換新前改名留著的舊份（`j<工作>.kept-*`）。
+//! 2. 讀控制程式那份的全部記號（專案的測試正在跑時，連同跑之前的紀錄與它指到的）、AI 那份的樣子；存 AI 現在的內容與換新前改名留著的舊份（`j<工作>.kept-*`）。
 //! 3. 記號放進替身。指到內容（tree）的先包成接在 HEAD 後面的提交：直接打包會把整個專案包進去，包過的只有差的那一段。
 //! 4. 先算大小再打包（`--not <主分支那顆>`）。太大才算出來就不必先寫好幾 GB。
 //! 5. **再讀一次第 2 步那些，不一樣就整件重來**：控制程式剛好在併主分支、換新 AI 那份。拿掉的話，會留下舊分支配上
@@ -22,7 +22,8 @@
 //! 2. `git fetch <那件>.bundle 'refs/*:refs/unpacked/*'`。印 `lacks these prerequisite commits`＝遠端已經沒有當時主分支那一顆
 //!    （歷史被整個換掉），那件放不回去。
 //! 3. 照 `refs` 一個一個寫回原本的名字：`wrapped` 是 `false` 的寫 `id`；是 `true` 的，`id` 是內容，也直接寫 `id`（包它的那顆提交不用）。
-//! 4. HEAD 照 `branch`（沒有就直接切在 `head` 那顆），檔換成 `head` 的內容；`user_name`、`user_email`、`exclude`、`rerun` 寫回原位。
+//! 4. HEAD 照 `branch`（沒有就直接切在 `head` 那顆），檔換成 `head` 的內容；`user_name`、`user_email`、`exclude`、`rerun` 寫回原位；
+//!    `checking` 寫成那份旁邊的 `j<工作>.checking`（`rerun_mark::note_of`）：備份時專案的測試正在跑，工作接著走時會照它還原。
 //! 5. AI 那份：從第 4 步那份複製，再把 `ai`、`kept` 的 `tree` 內容倒進各自的資料夾。
 //!
 //! 對控制程式那份只讀，但 git 存到一樣的內容時，會把那邊同一個物件檔的修改時間更新成現在；內容不變，沒有人看那個時間。
@@ -32,13 +33,13 @@
 //! - 以前每次進格時的內容太大：不帶，只在指令那邊說。工作接著做時會再記新的。
 //! - 檔被讀到「AI 寫到一半」的樣子：跟平常取回同一種情形，下一份備份就是新的。
 //! - 換檔換到一半被砍的 AI 那份（旁邊的鎖放了超過 `STALE_LOCK`）：內容本來就是半份，工作接著做時會重做那一步，照留。
-//! - 專案的測試跑到一半、又把主分支記號改掉的那一刻備份：起點記錯會漏提交；`run_checks.rs` 跑完會放回，下一份就對。
+//! - 還原時另存過提交、還沒告訴使用者的那句（`j<工作>.checking-kept`）：不帶；另存的分支有帶。
 //! - 用 SHA-256 格式的 repo：替身借不到它的內容，算沒留到。
 //! - 分支推上去過、後來在 GitHub 被人刪掉：本機看不出來，太大時會說「已經在 GitHub 上」。多半是合併後刪的，內容在主分支上。
 //! - 資料檔與程式碼最多差 `Limits::all_time`，中間可能走了好幾格。
 
 use crate::cmd_run::work_dir;
-use crate::engine::program::workspace::{rerun_mark::RERUN_FILE, tidy::kept_copies};
+use crate::engine::program::workspace::{rerun_mark, tidy::kept_copies};
 use crate::read_file::read_regular;
 use crate::store::JobId;
 use crate::store::read::{JobBranch, branches_of};
@@ -203,7 +204,10 @@ pub struct JobNote {
     pub user_name: Option<String>,
     pub user_email: Option<String>,
     pub exclude: Option<String>,
+    /// 舊版 foreman 重跑檢查途中留的記號（`rerun_mark::RERUN_FILE`）。
     pub rerun: Option<String>,
+    /// 備份時專案的測試正在跑（或跑到一半被停掉）：跑之前的紀錄原文（`rerun_mark::note_of`）。
+    pub checking: Option<String>,
     /// AI 那份與舊份裡帶不走的（太大的檔、另開的 repo、特殊檔）。
     pub not_taken: Vec<String>,
 }
@@ -450,12 +454,19 @@ struct Marks {
     branch: Option<String>,
     head: String,
     rerun: Option<Vec<u8>>,
+    /// 專案的測試跑之前的樣子；沒在跑是 `None`。
+    checking: Option<rerun_mark::Noted>,
 }
 
 impl Marks {
     fn at(&self, name: &str) -> Option<&str> {
         let found = self.refs.iter().find(|(n, _, _)| n == name);
         found.map(|(_, id, _)| id.as_str())
+    }
+
+    /// 測試跑之前切在哪一版、各記號指到哪。
+    fn was(&self) -> Option<&(String, BTreeMap<String, String>)> {
+        self.checking.as_ref()?.was.as_ref()
     }
 }
 
@@ -576,7 +587,7 @@ impl One<'_> {
             branch: marks.branch.clone(),
             head: marks.head.clone(),
             main: self.main.to_string(),
-            main_at: marks.at(&main_ref(self.main)).map(str::to_string),
+            main_at: self.main_at(&marks)?,
             refs: Vec::new(),
             remotes: Vec::new(),
             ai: saved.ai.clone(),
@@ -586,6 +597,8 @@ impl One<'_> {
             exclude: (read_regular(&git_dir(&self.control).join("info/exclude"), SMALL).ok())
                 .map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned()),
             rerun: (marks.rerun.as_ref()).map(|b| String::from_utf8_lossy(b).into_owned()),
+            checking: (marks.checking.as_ref())
+                .map(|n| String::from_utf8_lossy(&n.text).into_owned()),
             not_taken: saved.not_taken.clone(),
         };
         // 一定要留的（提交與平常的記號）、以前進格時的內容，分開放：後者可能夾著 AI 早就刪掉的大檔。
@@ -611,6 +624,18 @@ impl One<'_> {
                 entries.push((name.clone(), id));
             } else {
                 put.push((name.clone(), id));
+            }
+        }
+        // 測試把分支、記號移走或刪掉時，原本那些只剩紀錄指著：不帶的話，放回去之後還原不了，還沒推的提交也不見。
+        if let Some((head, refs)) = marks.was() {
+            let ids: BTreeSet<&String> = refs.values().chain([head]).collect();
+            for (n, (id, kind)) in self.kinds(ids)?.into_iter().enumerate() {
+                let id = if kind == "tree" {
+                    self.wrap(&id, &marks.head)?
+                } else {
+                    id
+                };
+                put.push((format!("refs/backup/was/{n}"), id));
             }
         }
         // HEAD 一律另包一顆：沒切在分支上時也帶得到它；什麼改動都沒有時打包檔才不會是空的（git 會回錯）。
@@ -695,6 +720,7 @@ impl One<'_> {
                 && clean
                 && self.remote
                 && marks.at(&main_ref(branch)) == Some(&marks.head)
+                && marks.checking.is_none()
             {
                 return Ok(Done::OnGithub(branch.to_string()));
             }
@@ -730,13 +756,16 @@ impl One<'_> {
         if !matches!(on.code, 0 | 1) {
             return Err(all(on.stderr));
         }
-        let rerun = match read_regular(&git_dir(&self.control).join(RERUN_FILE), SMALL) {
+        let rerun = match read_regular(&git_dir(&self.control).join(rerun_mark::RERUN_FILE), SMALL)
+        {
             Ok((bytes, _)) => Some(bytes),
             // 不在、被換成別的：`undo_killed` 也都當沒有。
             Err(_) => None,
         };
+        let checking = rerun_mark::noted(&self.control, SMALL).map_err(all)?;
         Ok(Marks {
             refs,
+            checking,
             branch: (on.code == 0).then(|| on.line()),
             head: crate::workspace::head(&self.control).map_err(all)?,
             rerun,
@@ -761,6 +790,34 @@ impl One<'_> {
     }
 
     /// 控制程式那份的一個設定；沒設是 `None`。
+    /// 打包檔從主分支哪一顆之後開始。測試正在跑時照紀錄的：現在的可能被它移到還沒推的提交上，照那個打包會漏掉那些提交。
+    fn main_at(&self, marks: &Marks) -> Result<Option<String>, Stop> {
+        let name = main_ref(self.main);
+        if let Some(id) = marks.was().and_then(|(_, refs)| refs.get(&name))
+            && !self.kinds(BTreeSet::from([id]))?.is_empty()
+        {
+            return Ok(Some(id.clone()));
+        }
+        Ok(marks.at(&name).map(str::to_string))
+    }
+
+    /// 這幾個編號還在的，各是什麼（`commit`、`tree`）。
+    fn kinds(&self, ids: BTreeSet<&String>) -> Result<Vec<(String, String)>, Stop> {
+        let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
+        let out = Git::local(&self.control)
+            .args(["cat-file", "--batch-check"])
+            .input(input.into_bytes())
+            .run()
+            .map_err(all)?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // 不在的只有兩段（`<編號> missing`）。
+        let row = |l: &str| match l.split(' ').collect::<Vec<_>>()[..] {
+            [id, kind, _] => Some((id.to_string(), kind.to_string())),
+            _ => None,
+        };
+        Ok(text.lines().filter_map(row).collect())
+    }
+
     fn setting(&self, key: &str) -> Result<Option<String>, Stop> {
         let out = Git::local(&self.control)
             .args(["config", "--get", key])

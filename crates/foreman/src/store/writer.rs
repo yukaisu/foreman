@@ -31,10 +31,10 @@
 
 use super::schema;
 use super::{
-    ALERT_ACCOUNT, ALERT_MODEL, AccountWrite, Act, AlertWrite, Applied, BlockDone, BlockWrite,
-    Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite,
-    JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, MarkAct, Marked, Millis,
-    MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
+    ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
+    BlockWrite, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone,
+    HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, MarkAct, Marked,
+    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
     PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, SettleAct, Settled,
     StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
     UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
@@ -1495,11 +1495,11 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
                  ON CONFLICT (id) DO UPDATE SET seen_all_at = ?1",
                 [now],
             )?;
-            // 換模型那種提醒看過就收，別種不動（帳號停了、升版沒過要等事情好了才收）。
+            // 換模型、還原時另存了提交這兩種提醒看過就收，別種不動（帳號停了、升版沒過要等事情好了才收）。
             // 刻意不處理：提醒剛開、畫面還沒更新的那一瞬間按下，會沒看到就收掉；`job show` 照樣查得到。
             tx.execute(
-                "UPDATE alerts SET cleared_at = ?2 WHERE kind = ?1 AND cleared_at IS NULL",
-                params![ALERT_MODEL, now],
+                "UPDATE alerts SET cleared_at = ?3 WHERE kind IN (?1, ?2) AND cleared_at IS NULL",
+                params![ALERT_MODEL, ALERT_PUT_BACK, now],
             )?;
             None
         }

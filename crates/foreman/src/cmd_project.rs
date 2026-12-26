@@ -613,7 +613,7 @@ fn auto_text(on: bool) -> &'static str {
 /// 登記了哪些檔算畫面；沒登記的寫明會怎樣。
 fn ui_text(ui: Option<&[String]>) -> String {
     match ui {
-        None => "還沒登記（小修會停下來等你登記）".to_string(),
+        None => "還沒登記（改程式的工作會停下來等你登記）".to_string(),
         Some([]) => "這個專案沒有畫面".to_string(),
         Some(ui) => ui.join("、"),
     }

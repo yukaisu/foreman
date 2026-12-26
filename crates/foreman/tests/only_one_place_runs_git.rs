@@ -6,6 +6,8 @@
 //! 認的寫法：`Command::new("git")`、`Command::new("/usr/bin/git")`，以及把 `"git"` 當程式名丟給別的起程式函式
 //! （`Command::new(` 後面接一個值是 `"git"` 的變數認不出來）。
 //! 只拿名字來比對的檔列在 `ONLY_COMPARES`（`guard/shell.rs`），列進去的不准有起程式的寫法。
+//! 會連外的檔另列一份名單（`REACHES_OUT`）：控制程式那份的 git 設定專案的測試改得到，新的一格沒先整理就連外會推到別處。
+//! 只認檔，同一個檔裡多一處的、跟有沒有真的先叫整理，審查時看。
 //! 保護不到：`sh -c "git …"` 這種經過 shell 的、把程式名存在變數裡的——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -104,5 +106,45 @@ fn git_name_is_not_handed_to_other_starters() {
     assert!(
         outside.is_empty(),
         "這幾個檔把 \"git\" 當程式名用了：{outside:?}；叫 git 改走 workspace/git.rs"
+    );
+}
+
+/// 會用控制程式那份連外的檔：直接叫 `Git::remote`，或叫幫忙連外的共用函式。
+const REACHES_OUT: [&str; 16] = [
+    "engine/program/github/merge.rs",
+    "engine/program/github/mod.rs",
+    "engine/program/github/others.rs",
+    "engine/program/github/push.rs",
+    "engine/program/github/take_in.rs",
+    "engine/program/github/wait_ci.rs",
+    "engine/program/github/wait_conflict.rs",
+    "engine/program/probe.rs",
+    "engine/program/run_checks.rs",
+    "engine/program/workspace/branch.rs",
+    "engine/program/workspace/cleanup.rs",
+    "engine/program/workspace/collect.rs",
+    "engine/program/workspace/mod.rs",
+    "engine/program/workspace/open.rs",
+    "engine/program/workspace/tidy.rs",
+    "outbound/mod.rs",
+];
+
+#[test]
+fn every_file_that_reaches_out_is_listed() {
+    let found: Vec<String> = calls(&[
+        "Git::remote(",
+        "fetch_main(",
+        "fetch_main_and_settle(",
+        "fetch_branch(",
+        "remote_head(",
+        "outbound::push(",
+    ])
+    .into_iter()
+    .map(|(f, _)| f.replace("crates/foreman/src/", ""))
+    .collect();
+    assert_eq!(
+        found, REACHES_OUT,
+        "用控制程式那份連外的檔變了：新的一格開頭要先叫 `engine/program/workspace/mod.rs` 的 `ready`（或 `point_origin`），\
+         把 git 設定整理回來再連外，確認過才加進名單"
     );
 }

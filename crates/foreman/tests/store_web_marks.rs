@@ -15,8 +15,8 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    ALERT_ACCOUNT, ALERT_MODEL, Actor, AlertWrite, Edit, EditAct, JobId, MarkAct, Millis,
-    StoreError, Words,
+    ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, Actor, AlertWrite, Edit, EditAct, JobId, MarkAct,
+    Millis, StoreError, Words,
 };
 use foreman::web::data;
 use foreman::web::press;
@@ -134,11 +134,15 @@ fn marks_never_bump_the_version() {
     assert_eq!(home(&t, NOW)["last_seen_all_at"], NOW);
 }
 
-/// 〔全部看過〕收掉換模型那種提醒，別種（帳號停了，要等事情好了才收）留著。
+/// 〔全部看過〕收掉換模型、還原時另存了提交這兩種提醒，別種（帳號停了，要等事情好了才收）留著。
 #[test]
-fn seen_all_clears_model_alerts_only() {
+fn seen_all_clears_only_alerts_that_are_done_once_seen() {
     let t = open("marks-alerts");
-    for (kind, raw) in [(ALERT_MODEL, "換了模型"), (ALERT_ACCOUNT, "帳號停了")] {
+    for (kind, raw) in [
+        (ALERT_MODEL, "換了模型"),
+        (ALERT_PUT_BACK, "另存成分支"),
+        (ALERT_ACCOUNT, "帳號停了"),
+    ] {
         let (kind, raw) = (kind.to_string(), raw.to_string());
         let subject = "x".to_string();
         t.h.alert(AlertWrite::Set { kind, subject, raw }).unwrap();
@@ -149,7 +153,7 @@ fn seen_all_clears_model_alerts_only() {
             .map(|h| h["raw"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(health(&t), ["換了模型", "帳號停了"]);
+    assert_eq!(health(&t), ["換了模型", "另存成分支", "帳號停了"]);
     t.h.mark(MarkAct::SeenAll { now: NOW }).unwrap();
     assert_eq!(health(&t), ["帳號停了"]);
 }

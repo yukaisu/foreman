@@ -706,7 +706,7 @@ pub fn through_stop(
 }
 
 /// 改到畫面（收回改動那格算的 `ui_changed`），而且這件從頭到尾沒畫過示意圖。畫過的照使用者 12-18 的決定自己合。
-/// 沒有 `ui_changed` 的表（一般工作、換版前的小修）不看。
+/// 沒有 `ui_changed` 的表（加拍圖那格之前開的工作）不看。
 fn ui_not_seen(conn: &Connection, job: JobId, state: &Job) -> Result<bool, StoreError> {
     if state.facts.get(UI_CHANGED) != Some(&Value::Bool(true)) {
         return Ok(false);
