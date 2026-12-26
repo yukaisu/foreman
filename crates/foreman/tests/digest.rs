@@ -491,7 +491,7 @@ fn an_item_becomes_one_job_under_later() {
     assert_eq!(p.to_job(TODAY, "c")["ok"], true);
     assert_eq!(p.jobs(), 3);
     // 研究過的：後端也擋，按〔現在就想試〕只記反應。
-    assert_eq!(p.to_job(TODAY, "r")["raw"], "之前研究過，沒有開");
+    assert_eq!(p.to_job(TODAY, "r")["error"], "stale");
     let reply = p.now(TODAY, "r", true);
     assert_eq!(
         (&reply["ok"], &reply["job"]),
@@ -510,10 +510,7 @@ fn an_item_becomes_one_job_under_later() {
     assert_eq!(p.jobs(), 4);
     // 7 天以外、亂給的編號。
     let reply = p.press("B54", "digest_to_job", json!({"item": 1}));
-    assert!(
-        reply["raw"].as_str().unwrap().contains("不在最近 7 天"),
-        "{reply}"
-    );
+    assert_eq!(reply["error"], "stale", "{reply}");
 }
 
 /// 〔現在就想試〕開到一半寫不進去：什麼都沒留下、那顆亮著、旁邊寫原因；之後〔變成工作〕或同一筆再送都開得出來。

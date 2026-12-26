@@ -67,7 +67,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::SwitchMoved { .. }
         | StoreError::NoSwitch { .. }
         | StoreError::NoRiskWhy { .. }
-        // 網頁只會從每日整理開工作，專案固定是「不分專案」，不會遇到。
+        // 網頁開工作有兩處：每日整理（專案固定「不分專案」）、〔拿回來〕另開的小修（開不成包成 `BadLeftover`），都不會遇到。
         | StoreError::ProjectNotReady { .. }
         // 網頁〔合併〕〔開始〕〔看過了，推上去〕一定帶他看到的那一版，不會遇到。
         | StoreError::MergeOnWeb { .. }

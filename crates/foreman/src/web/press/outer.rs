@@ -115,7 +115,8 @@ pub fn revision_of(all: &Value) -> Option<JobId> {
 }
 
 /// 每日整理的三個動作。真的新開了工作才把那件放進回應的 `job`，畫面靠它寫「已放到「以後」」。
-/// 沒成功的：存檔的錯走 `of_store`；其他跟步驟表無關，用 `server`（`failed` 那種畫面會在前面加「照步驟表算出來做不了」）。
+/// 沒成功的：那一則已經不在最近 7 天、研究過的是畫面舊了才按得到，回畫面過期；存檔的錯走 `of_store`；
+/// 其他用 `server`（`failed` 那種畫面會在前面加「照步驟表算出來做不了」）。
 fn digest_press(
     db: &Path,
     h: &Handle,
@@ -139,7 +140,7 @@ fn digest_press(
     let id = input["item"]
         .as_i64()
         .ok_or_else(|| reply::server("送出的內容沒寫是哪一則"))?;
-    let item = digest.find(id).map_err(reply::server)?;
+    let item = (digest.find(id).map_err(reply::server)?).ok_or_else(|| reply::stale(None))?;
     // 步驟表還沒發布回 `None`。
     let open = || -> Result<Option<Value>, StoreError> {
         let act = OpenDigest {
@@ -160,7 +161,7 @@ fn digest_press(
     };
     if row.action == "digest_to_job" {
         if item.researched.is_some() {
-            return Err(reply::server("之前研究過，沒有開"));
+            return Err(reply::stale(None));
         }
         // 開過的（畫面還沒重抓時按到）：什麼都不寫。
         let taken = Reader::open(db)

@@ -252,16 +252,16 @@ impl Digest {
         Ok(day)
     }
 
-    /// 按鈕送來的編號是哪一則：只在最近 7 天裡找。
-    pub fn find(&self, id: i64) -> Result<Item, String> {
+    /// 按鈕送來的編號是哪一則：只在最近 7 天裡找，沒有回 `None`；資料夾讀不了是錯。
+    pub fn find(&self, id: i64) -> Result<Option<Item>, String> {
         for date in self.days()? {
             // 壞掉的那天跳過：它的分頁上本來就沒有按鈕。
             let items = self.read(&date).map(|d| d.items).unwrap_or_default();
             if let Some(item) = items.into_iter().find(|i| i.id == id) {
-                return Ok(item);
+                return Ok(Some(item));
             }
         }
-        Err("這一則不在最近 7 天的每日整理裡，重新整理再按".to_string())
+        Ok(None)
     }
 
     fn feedback_path(&self) -> PathBuf {

@@ -104,6 +104,16 @@ test('從左欄點都停在最新那天；拿到內容才送看過，送的是�
   assert.deepEqual(seen(), [old, fresh], '同一天不重複送');
 });
 
+test('切到還沒看過的別天：送的是那天，不是最新那天', async () => {
+  const [before, latest] = ['2026-07-01', '2026-07-02'];
+  panels = { [latest]: { items: [item()] }, [before]: { items: [item()] } };
+  show({ date: latest, count: 1, seen: false, note: null });
+  await open();
+  showTab(before);
+  await wait();
+  assert.deepEqual(seen(), [latest, before]);
+});
+
 test('上面那行：今天的還沒出只寫在最新那天；那天自己的另寫一行，有寫就不寫「這天沒有東西」', async () => {
   const [latest, before] = ['2026-11-02', '2026-11-01'];
   panels = { [latest]: { items: [item()], note: '另有 3 則掃過但沒選。' }, [before]: { items: [], note: null } };
