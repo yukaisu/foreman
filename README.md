@@ -1439,6 +1439,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 第 37 版在 `prs` 加六欄，記你最近一次同意合併（按〔合併〕或勾〔檢查過了就自己合〕）是哪一版、那時歷史與對話寫到第幾筆（`agreed_head`、`agreed_seq`、`agreed_chat`），解完衝突的那一版比它多了哪幾處（`resolved`），照它自己過了關的是哪一版（`agreed_passed`），碰過衝突沒（`agreed_hit`）。升上來時都是空的：升級前同意過的，解完衝突照舊停下等你按。升上來之後舊版程式開不了這個檔，要退就用升級前的備份。
 
+第 38 版加 `digest_jobs`：每日整理的哪一則（日期、代號、網址）開成了哪件工作，同一則、同一個網址才不會開兩件。升上來時是空的。升上來之後舊版程式開不了這個檔，要退就用升級前的備份。
+
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；`questions` 的選項、背景、再討論、是人選的還是照預設到期由 AI 問題、你答題時寫（見〈AI 問你一題〉）；其餘還沒有程式寫：`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深，只存不影響流程）；`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
 
 每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消；改版換回時叫停的那次也記這個，不記 `halted`，舊版的 AI 才不會收到「上一次做到一半」的提醒）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。`limited`（額度用完，當場收尾、換新的執行編號，等帳號放開再叫 AI，不算工人不見、也不算退回，見〈額度用完時〉）。`asked`（AI 停下來問你：交出題目那一刻就收尾，工作照樣停在那一格等你答；題目都答完才換新的執行編號、接回同一段對話，見〈AI 問你一題〉。改版檔 `015_stage_four.sql` 寫的「答完才收尾」是改之前的約定，跑過的改版檔不改）。審查第幾輪看 `entry`，結論看 `result`。`step` 換版時怎麼改見下面「工作換到步驟表另一版時」那段。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）、`account`（這次 AI 用的訂閱帳號，回報或結果第一次帶來時寫上，之後不再改；兩條路走同一句寫入）、`model` 與 `model_asked`（AI 開場時報的模型與步驟表那格寫的，一樣只記第一次；同一個寫法跟上一次記到的不同時，同一筆寫入開一則 `model` 提醒，這次開始之後你才看過收掉的同一種換法不再開）、`retry`（程式格子重試時卡在哪，見〈程式格子重試時〉）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加；`present` 翻面、`retry` 變了、或換了模型開提醒時發通知（新首頁「AI 在做」那格、重試那幾行與頁頂提醒要跟著變）。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
@@ -2972,6 +2974,7 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 - `--every <毫秒>`：每幾毫秒巡一輪，預設 1000，最多 10000（兩輪隔超過 30 秒，巡查會當成自己停過、把做太久的計時歸零）。測試用它跑快一點。
 - `--ai fake|claude`：AI 格子交給誰做，預設 `fake`（假 AI）；`claude` 叫真的 Claude Code，見〈工人〉的「叫真的 Claude Code」。
 - `--backups <資料夾>`：資料檔每天自動備份到哪（完整路徑，見〈每天自動那份〉）。不給照開，但不備份、首頁會提醒。
+- `--digest <資料夾>`：每天早上那份 AI 日報放在哪（完整路徑）。新首頁左欄「每日整理」讀裡面最近 7 天的 `<日期>.json`；按的反應、打開看過的寫進同一個資料夾的 `feedback.jsonl`，產生日報的程式靠它決定之後不再列哪幾則。資料夾不在照開，那一頁會寫找不到。不給就不讀不寫，那一項寫「還沒接上」。
 - `--outputs <資料夾>`：給你看的產出（截圖、報告、示意圖）放哪，見〈工作的資料夾〉的「產出資料夾」。不給放資料檔旁邊的 `<資料檔名>-outputs/`。起來時先試寫一次，寫不進去就不跑（結束碼 2）。
 - `--claude-every <毫秒>`：只有 `--ai claude` 收。開著時每幾毫秒看一次 Claude Code 的版本，預設與上限都是 600000（10 分鐘）；測試用它看快一點。
 
@@ -3029,6 +3032,7 @@ TABLES="$PWD/examples/tables"
 - `--ledger`、`--github`：跟 `run` 一樣，都選填；給了就寫進服務檔。
 - `--gitleaks <絕對路徑>`：推上 GitHub 前查金鑰用的 gitleaks（〈推上 GitHub 前查什麼〉）。給了 `--github gh` 卻沒給它就不裝。之後換版由 `scripts/stage.sh` 用 `foreman service add-gitleaks` 補進舊的服務檔（只加這一項、其餘原樣，補完照樣認得是這裡寫的）。
 - `--backups <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-backups`，不必重裝。
+- `--digest <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-digest`，不必重裝。
 - `--outputs <資料夾>`：給你看的產出放哪；不給放 `~/workspace/foreman-outputs/`（裝的當下展開成完整路徑寫進去，在 VSCode 好點開）。
 - `--name <名字>`：換服務名字，預設 `foreman`；只准英數字、`-`、`_`。不准 `foreman-` 開頭：工人的名字都是 `foreman-` 開頭，〈系統裡的工人〉教的收掉所有工人會連它一起收。下面的指令把 `foreman` 換成你給的名字。
 - `--ai claude`、`--ai-path-prepend <資料夾>`：服務叫真的 Claude Code（不給是測試用的假 AI）。兩個要一起給：`--ai-path-prepend` 放你「新版套件上傳滿 7 天才准裝」那道擋的資料夾，沒給的話裝之前就擋下（不然 AI 一格都不會起）。系統起的服務拿不到你終端機的 PATH，所以裝的當下把終端機那串 PATH（只留完整路徑、去掉重複）抄進服務檔；之後新裝的工具放在新的資料夾，要再跑一次 `service install`。這個資料檔還沒有驗過的 Claude Code 時不裝，印 `還沒有驗過的 Claude Code：先跑 <這支 foreman 的完整路徑> claude-check --candidate <claude 的路徑> --db <資料檔> --ai-path-prepend <資料夾>（約 3 分鐘），過了再裝`；PATH 找不到 `claude` 也擋下。裝好時多印一行 `AI：真的 Claude Code，驗過的 <版本>；PATH 照你現在的終端機（N 個資料夾）…`。
@@ -3226,7 +3230,15 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    第一行一定要在裝之前。正在跑的工作每做完一格，會比 foreman 的執行檔有沒有被換過；跟這行記下的是同一份就知道是換版，照常往下走。漏了這行、或之後又自己下 `cargo install` 裝了別份，當時在跑的工作會各停一次，寫 `~/.cargo/bin/foreman（內容變了）`：確認是你換的，按〔重試〕。這行沒寫成，promote 印 `停下：不換：要裝哪一份沒記成（原因在上面），正式那套沒動`。
 
-   `add-gitleaks`、`add-backups`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
+   新首頁左欄「每日整理」還寫「還沒接上」的話，在重啟前多跑一句，資料夾填放每日整理的完整路徑：
+
+   ```
+   ~/.cargo/bin/foreman service add-digest --name foreman --digest "$HOME/<放每日整理的資料夾>"
+   ```
+
+   應該看到 `… 的啟動參數補上 --digest …，已重新載入；還沒重起，重起後生效`。它只在服務檔的啟動參數加這一項，補一次就一直在。沒跑也不會壞，那一項照舊寫「還沒接上」。要拿掉就照原本的參數重裝服務、不帶 `--digest`（見〈裝成常駐服務〉）。
+
+   `add-gitleaks`、`add-backups`、`add-digest`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
 
 7. 看新版有沒有接回還在跑的工人：
 
@@ -3575,7 +3587,7 @@ cargo test --locked -p foreman --test all engine_children:: -- --nocapture
 bash scripts/control-lines.sh
 ```
 
-印出兩行：`控制程式行數：` 加數字（各 crate 的 `src/`，不含測試、不含網頁後端）與 `網頁後端行數：` 加數字與上限（像 `網頁後端行數：5000（上限 6000）`；哪幾個位置算網頁後端見腳本開頭的註解，還沒有時是 `0（還沒有網頁後端）`）。網頁後端超過上限時錯誤輸出寫要做什麼、結束碼 1，GitHub 自動檢查的「控制程式行數」那步紅；上限的數字只寫在腳本開頭的 `WEB_LIMIT`，要調高先在 PR 寫多出的在哪一塊、有沒有重寫現成套件的功能。加 `--detail` 再列控制程式每一塊各幾行：
+印出兩行：`控制程式行數：` 加數字（各 crate 的 `src/`，不含測試、不含網頁後端）與 `網頁後端行數：` 加數字與上限（像 `網頁後端行數：5000（上限 6200）`；哪幾個位置算網頁後端見腳本開頭的註解，還沒有時是 `0（還沒有網頁後端）`）。網頁後端超過上限時錯誤輸出寫要做什麼、結束碼 1，GitHub 自動檢查的「控制程式行數」那步紅；上限的數字只寫在腳本開頭的 `WEB_LIMIT`，要調高先在 PR 寫多出的在哪一塊、有沒有重寫現成套件的功能。加 `--detail` 再列控制程式每一塊各幾行：
 
 ```
 bash scripts/control-lines.sh --detail

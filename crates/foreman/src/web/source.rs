@@ -81,7 +81,7 @@ impl Source for Live {
     }
 
     fn panel(&self, reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
-        data::panel(reader, ask, now)
+        data::panel_gated(reader, &self.0, ask, now)
     }
 
     fn output(&self, reader: &Reader, job: JobId, name: &str) -> Result<(PathBuf, FileKind), Miss> {

@@ -84,7 +84,7 @@ fn web_backend_is_counted_apart_in_both_places() {
     let (code, out) = run_in_scratch_repo("lines-web", &files, &[]);
     assert_eq!(
         (code, out.trim()),
-        (Some(0), "控制程式行數：4\n網頁後端行數：5（上限 6000）")
+        (Some(0), "控制程式行數：4\n網頁後端行數：5（上限 6200）")
     );
 }
 

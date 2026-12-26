@@ -22,6 +22,7 @@
 //! 前四關只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
 //! 程式格子不擋：它不叫 AI，不用額度。
 
+use crate::digest::Digest;
 use crate::store::snap::AccountRow;
 use crate::store::{Changed, JobId, Millis, RunRow, StopAccount, Usage};
 use crate::taipei;
@@ -187,6 +188,8 @@ struct Shared {
     round_at: Option<Millis>,
     /// 巡查同一件事一直做不成：（那個錯的原文, 第一次出現的時間）；好了是空的。
     trouble: Option<(String, Millis)>,
+    /// 每日整理放在哪（`--digest`）；沒給是空的。
+    digest: Option<Digest>,
     /// 巡查交過第一輪清單了沒。
     published: bool,
     version: u64,
@@ -231,6 +234,15 @@ impl Gate {
         self.lock()
             .no_gitleaks
             .map(|since| (NO_GITLEAKS_HEALTH, since))
+    }
+
+    /// 每日整理放在哪（`cmd_run.rs` 開場叫）。放這裡是因為組整包、面板、按鈕本來就共用這一份。
+    pub fn with_digest(&self, digest: Option<Digest>) {
+        self.lock().digest = digest;
+    }
+
+    pub fn digest(&self) -> Option<Digest> {
+        self.lock().digest.clone()
     }
 
     pub fn age_gate(&self) -> bool {

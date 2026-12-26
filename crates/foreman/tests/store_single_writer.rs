@@ -1,7 +1,7 @@
 //! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 兩處——寫入的執行緒那條、
 //! 搬寫入日誌那條（`Mover`：只把寫好的頁抄回主檔、不改資料，所以不會跟寫入那條互相蓋掉）——
 //! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs`、`store/apply.rs` 與它的子模組 `store/grant.rs`、
-//! `store/leftovers.rs`、`store/probe.rs`（後四者只收前者開好的連線）。另驗只能讀的連線寫不進去。
+//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`（後五者只收前者開好的連線）。另驗只能讀的連線寫不進去。
 //! `store/read.rs` 的 `copy_to` 在唯讀連線上跑 `VACUUM INTO`：它寫的是另一個新檔（試跑用的副本），不算寫資料檔。
 //!
 //! 邊界：掃的是原始碼文字（每個 .rs 一行一行看），第二支拿幾行寫在這裡的樣本驗掃描認得出違規。
@@ -26,6 +26,8 @@ const APPLY: &str = "store/apply.rs";
 const GRANT: &str = "store/grant.rs";
 /// 剩下的事的寫入：同 `GRANT`，也是 `apply.rs` 的子模組。
 const LEFTOVERS: &str = "store/leftovers.rs";
+/// 每日整理的一則開成工作：同 `GRANT`，也是 `apply.rs` 的子模組。
+const DIGEST: &str = "store/digest.rs";
 /// 查專案那件工作查到的：`write` 只收 `apply.rs` 那筆交易。
 const PROBE: &str = "store/probe.rs";
 const READER: &str = "store/read.rs";
@@ -73,11 +75,11 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
                 }
             }
             for word in WRITES {
-                if ![WRITER, APPLY, GRANT, LEFTOVERS, PROBE].contains(&path.as_str())
+                if ![WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE].contains(&path.as_str())
                     && has_sql(line, word)
                 {
                     found.push(format!(
-                        "{at} 有 {word} 開頭的 SQL，寫入只准在 {WRITER}、{APPLY}、{GRANT}、{LEFTOVERS} 與 {PROBE}"
+                        "{at} 有 {word} 開頭的 SQL，寫入只准在 {WRITER}、{APPLY}、{GRANT}、{LEFTOVERS}、{DIGEST} 與 {PROBE}"
                     ));
                 }
             }
