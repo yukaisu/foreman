@@ -15,7 +15,7 @@ mod worker_common;
 use foreman::engine::Dispatch;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Brief, JobId, NewJob, ProcId, Words};
+use foreman::store::{Actor, Brief, JobId, NewJob, ProcId, RiskAct, Words};
 use foreman::worker::message::{read_order, run_dir};
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
@@ -393,6 +393,81 @@ fn the_risk_line_does_not_promise_a_stop_when_going_all_the_way() {
     }
 }
 
+/// 使用者在方向確認那頁改過風險、又按〔改方向〕：重寫方向的題目寫明是使用者改的，開工作時那份理由寫成當時標高還是標低的，
+/// 不會把標高的理由讀成跳過計畫的理由。沒改過的一字不動；開著〔做到好〕時現在是低的照樣用改低那句。
+#[test]
+fn the_risk_line_says_when_you_changed_it() {
+    let table = TABLE.replace(
+        "id = \"ok\"\nkind = \"gate\"\ntitle = \"方向對嗎\"",
+        "id = \"ok\"\nkind = \"gate\"\ntitle = \"方向對嗎\"\nask = \"confirm_direction\"\nreject_to = \"confirm\"",
+    );
+    assert_ne!(table, TABLE);
+    let low = "使用者把風險改成低，計畫不會再給使用者看；範圍要在方向確認裡寫完整。\n";
+    let high = "使用者把風險改成高，計畫寫好後會停在「核准計畫」給使用者看。\n";
+    let through = "使用者開了〔做到好〕：計畫審過就往下做";
+    let (was_high, was_low) = (
+        "開工作時標高的理由：會動到結帳\n",
+        "開工作時標低的理由：會動到結帳\n",
+    );
+    let plain = "風險為什麼這樣標：會動到結帳\n";
+    // （名字, 開工作時標的, 依序改成高, 開著〔做到好〕, 停不停那句, 理由那句）
+    type Case<'a> = (&'a str, &'a str, &'a [bool], bool, &'a str, &'a str);
+    let cases: [Case; 8] = [
+        (
+            "same",
+            "high",
+            &[],
+            false,
+            "\n計畫寫好後會停在「核准計畫」給使用者看。\n",
+            plain,
+        ),
+        (
+            "same-low",
+            "low",
+            &[],
+            false,
+            "這件會跳過「核准計畫」（risk 是 low）",
+            plain,
+        ),
+        ("hl", "high", &[false], false, low, was_high),
+        ("lh", "low", &[true], false, high, was_low),
+        ("hlh", "high", &[false, true], false, high, was_high),
+        ("lhl", "low", &[true, false], false, low, was_low),
+        ("hl-through", "high", &[false], true, low, was_high),
+        ("lh-through", "low", &[true], true, through, was_low),
+    ];
+    for (name, given, raises, all_the_way, stop, why) in cases {
+        let mut r = rig(&format!("risk-set-{name}"));
+        let job = r.open(&table, given, brief("匯出", "", "會動到結帳"));
+        r.pass(job);
+        for raise in raises {
+            let actor = Actor::Web {
+                seen: r.row(job).version,
+            };
+            let raise = *raise;
+            r.h.set_risk(RiskAct { job, raise, actor }).unwrap();
+        }
+        if all_the_way {
+            let sql = "INSERT INTO grants VALUES (?1, 'through', 1, NULL, 'web', 1)";
+            let db = rusqlite::Connection::open(&r.db).unwrap();
+            db.execute(sql, [job]).unwrap();
+        }
+        let back = Event::Reject {
+            run: r.status(job).run().unwrap(),
+            note: "範圍寫完整".to_string(),
+        };
+        let seen = r.row(job).version;
+        send(&r.h, job, back, Actor::Web { seen }).unwrap();
+        let text = r.prompt(job);
+        assert!(text.contains(stop), "{name} 少了「{stop}」：{text}");
+        assert!(text.contains(why), "{name} 少了「{why}」：{text}");
+        for other in [low, high, through, was_high, was_low, plain] {
+            let want = other == stop || other == why;
+            assert_eq!(text.contains(other), want, "{name}「{other}」：{text}");
+        }
+    }
+}
+
 /// 設了產出資料夾（派工單有暫存處）才講給使用者看的檔放哪；有示意圖時講它在哪：之後的格子「照它做」，
 /// 要交示意圖的格子（退回重畫）是「被退回了」。沒設、沒有示意圖時兩句都沒有，題目跟以前一樣。
 #[test]
@@ -648,6 +723,9 @@ fn ai_steps_get_the_asking_rules_and_old_orders_do_not() {
     }
     has(&text, &["## 什麼時候該問、怎麼問", "`outcome` 填 `asking`"]);
     assert!(!text.contains("<!--"), "記號那幾行不印：\n{text}");
+    // 替使用者決定的寫在他看得到的全文；`did` 核准那張卡不印。
+    has(&text, &["寫進這一格交的全文"]);
+    assert!(!text.contains("把替他決定了什麼寫進 `did`"), "{text}");
     // 舊派工單（不准問）：兩段都不印。
     let o = worker_common::order("照下面做。", Vec::new());
     let plain = prompt_text(&o);

@@ -58,7 +58,7 @@ pub(super) mod grant;
 #[path = "leftovers.rs"]
 pub(super) mod leftovers;
 
-use super::risk::{self, RiskSet};
+use super::risk;
 use super::said::{Said, checks_words_of};
 use super::{
     ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, ALERT_PUT_BACK, Act, Actor, Answer, AnswerHow,
@@ -666,9 +666,7 @@ pub(super) fn set_risk(
 
 fn plan_risk(tx: &Transaction, row: &Loaded, act: &RiskAct) -> Result<Change, StoreError> {
     let (table, mut job) = thaw(tx, row)?;
-    let last = last_risk_set(tx, row.id)?;
-    risk::risk_may(&table, &job, last.as_ref(), act.actor.by(), act.raise)
-        .map_err(StoreError::Refused)?;
+    risk::risk_may(&table, &job, act.actor.by(), act.raise).map_err(StoreError::Refused)?;
     let (from, to) = if act.raise {
         (risk::LOW, risk::HIGH)
     } else {
@@ -696,19 +694,6 @@ fn plan_risk(tx: &Transaction, row: &Loaded, act: &RiskAct) -> Result<Change, St
         waiting_since: Some(row.waiting_since),
         grasp: None,
     })
-}
-
-/// 歷史最後一筆改風險的紀錄；沒有回 `None`。讀不懂的那筆（只有手改的資料）當成沒有。
-pub(super) fn last_risk_set(conn: &Connection, job: JobId) -> Result<Option<RiskSet>, StoreError> {
-    let row: Option<(String, String)> = conn
-        .query_row(
-            "SELECT actor, note FROM history WHERE job_id = ?1 AND kind = 'risk_set' \
-             ORDER BY seq DESC LIMIT 1",
-            [job],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(row.and_then(|(actor, note)| risk::from_history(&actor, &note)))
 }
 
 /// 改標題、主線。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
@@ -2123,7 +2108,7 @@ pub(super) const GONE_STEP: usize = 10_000;
 
 /// 照「舊序號→新序號」改這件的每次執行與它開過的子工作。回改了哪些（`rows` 那一欄）。
 /// 每次執行：對不到的格子改成 `GONE_STEP` 加原序號（已經讓開過的不再動），換過去、換回同一條規則。
-/// 換過去（`undo_after` 是 `None`）：改全部執行與子工作；子工作的 `parent_step` 對不到的不改（只影響畫面標在哪格）。
+/// 換過去（`undo_after` 是 `None`）：改全部執行與子工作；子工作的 `parent_step` 對不到的不改（目前沒有畫面用到它）。
 /// 換回（`Some(after)`）：只改編號大於 `after` 的執行（換過去之後新開的），子工作不碰（換過去之後開過子工作的不收）。
 /// 子工作那一列改了就要加修改次數（資料檔擋）；刻意只通知大工作，不另通知子工作。
 fn renumber(

@@ -4,14 +4,14 @@
 //! 〔計畫寫好先停下給我看〕（B76）列不列、能不能按（`web/press/table.rs`）。
 //!
 //! 刻意這樣，改之前先讀：
-//! - 改成低等於跳過你核准計畫那一步，所以只准撤回「人自己剛改的高」：AI 一開始就標高的、從沒改過的，網頁上改不低。
-//!   風險是開工作時給的資料，開了之後 AI 也改不了它，所以這種現在沒有入口改低（要的話另開一件）。
-//!   判斷看歷史最後一筆改風險的紀錄（`Note::RiskSet`）。
+//! - 改成低等於跳過你核准計畫那一步，所以只收網頁送的（要配對過，AI 拿不到配對碼）：按之前畫面寫明後果與當初標高的理由。
+//!   指令送的不收：指令記不下你看過理由。以前連網頁也不收，那時沒有先給你看後果的那一步。
+//!   風險是開工作時給的資料，開了之後 AI 交結果、補資料、答題都改不了它。
 //! - 照步驟表真算：拿 `plan_gate` 對改前、改後的資料各算一次，改高要從會跳過變成會停、改低要從會停變成會跳過，
 //!   改了沒用的（表本來就會停、條件不看風險）一律不收，畫面也就不出現勾選。
-//! - 只收人送的（網頁、指令）；程式送的一律不收。
+//! - 改高收人送的（網頁、指令）；程式送的一律不收。
 
-use super::By;
+use super::{By, HistoryRow};
 use foreman_core::decide::{Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -22,31 +22,48 @@ pub const RISK: &str = "risk";
 pub const LOW: &str = "low";
 pub const HIGH: &str = "high";
 
-/// 歷史最後一筆改風險的紀錄：誰改的、從什麼改成什麼。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RiskSet {
-    pub by: By,
-    pub from: String,
-    pub to: String,
-}
-
-/// 歷史一筆（`history.actor`、`history.note` 原文）讀成改風險的紀錄；不是這種或讀不懂（只有手改的資料）回 `None`。
-pub fn from_history(actor: &str, note: &str) -> Option<RiskSet> {
-    match serde_json::from_str(note).ok()? {
-        Note::RiskSet { from, to } => Some(RiskSet {
-            by: By::parse(actor)?,
-            from,
-            to,
-        }),
-        _ => None,
-    }
-}
-
 /// 現在的風險值；沒有或不是高低兩個字回 `None`。
 pub fn value(job: &Job) -> Option<&str> {
     match job.facts.get(RISK) {
         Some(Value::Str(v)) if v == LOW || v == HIGH => Some(v),
         _ => None,
+    }
+}
+
+/// 風險的由來：開工作時標的是哪個、之後有沒有人改過。理由（`risk_why`）只有開工作時那一份，
+/// 它在說標高還是標低要看 `first`，不能看現在的值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Origin {
+    /// `low` 或 `high`；不是這兩個字（只有手改的資料）是 `None`。
+    pub first: Option<&'static str>,
+    /// 現在的值是人改的。
+    pub by_you: bool,
+}
+
+/// 從整份歷史（舊的在前）與現在的值算。
+pub fn origin(history: &[HistoryRow], job: &Job) -> Origin {
+    let mut sets = history.iter().filter_map(|h| match &h.note {
+        Note::RiskSet { from, .. } => Some((h.actor.as_str(), from.as_str())),
+        _ => None,
+    });
+    let first = sets.next();
+    let last = sets.next_back().or(first);
+    Origin {
+        first: match first.map(|(_, from)| from).or_else(|| value(job)) {
+            Some(LOW) => Some(LOW),
+            Some(HIGH) => Some(HIGH),
+            _ => None,
+        },
+        by_you: last.is_some_and(|(actor, _)| By::parse(actor).is_some_and(|b| b != By::Program)),
+    }
+}
+
+/// 人改過風險之後，開工作時那份理由前面怎麼寫（題目與 `job show` 共用）。
+pub fn why_at_first(first: &str) -> &'static str {
+    if first == HIGH {
+        "開工作時標高的理由："
+    } else {
+        "開工作時標低的理由："
     }
 }
 
@@ -61,13 +78,7 @@ pub fn will_stop(table: &Table, job: &Job) -> Option<bool> {
 }
 
 /// 准不准改：`raise` 是改成高。不准回 `NotNow`（表跟工作對不上回 `TableBroken`）。
-pub fn risk_may(
-    table: &Table,
-    job: &Job,
-    last: Option<&RiskSet>,
-    by: By,
-    raise: bool,
-) -> Result<(), Refusal> {
+pub fn risk_may(table: &Table, job: &Job, by: By, raise: bool) -> Result<(), Refusal> {
     let no = Err(Refusal::NotNow);
     if by == By::Program {
         return no;
@@ -88,10 +99,8 @@ pub fn risk_may(
     }
     let ok = match (value(job), raise) {
         (Some(LOW), true) => true,
-        // 改回低只准撤回人自己剛改的高。
-        (Some(HIGH), false) => {
-            last.is_some_and(|l| l.by != By::Program && l.from == LOW && l.to == HIGH)
-        }
+        // 改低＝跳過核准計畫，只收配對過的網頁：那裡按之前看得到後果與標高的理由。
+        (Some(HIGH), false) => by == By::Web,
         _ => false,
     };
     if !ok {

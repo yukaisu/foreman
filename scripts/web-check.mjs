@@ -1724,6 +1724,8 @@ const HINT_SAY = '先寫一句再送';
 const LONG_BAD = '控制程式說這件剛剛被另一個動作改過，請先重新整理再看一次，還是不行就到終端機看紀錄再決定';
 // 沒寫字就送不出去的；〔退回去修〕看原因框是不是已經先填好。其他的原地按兩下剛好送一次。
 const NEEDS_WORDS = new Set(['B23', 'B44 放棄', 'B70']);
+// 原地第二下是收起、不送的：取消勾跳出確認後，再點勾選框等於不改了。真的送出由「改成低」那條按紅色那顆守。
+const FOLDS = new Set(['B76 改成低']);
 
 async function openPlace(browser, base, f, width, tweak = null) {
   const got = await openPage(browser, width, `${base}?f=${f}`, {
@@ -1804,7 +1806,7 @@ async function openPlace(browser, base, f, width, tweak = null) {
       item: (e) => {
         if (e.disabled || !seenEl(e)) return null;
         const c = e.dataset.button;
-        const v = e.type === 'checkbox' ? (e.checked ? '' : `${c} 勾上`) : `${c} ${e.textContent}`;
+        const v = e.type === 'checkbox' ? `${c} ${e.checked ? '改成低' : '勾上'}` : `${c} ${e.textContent}`;
         return [c, v].find((x) => twice.includes(x)) ?? null;
       },
       // 這一區要按兩下的（「收尾」畫在總表裡，另外算一區）。sig 一樣的是同一種排法：同一區、同一顆、那排按鈕也相同（總表另分是不是組裡最後一列，框會不會被切掉看它）。停用原因不算，另有一輪專驗很長的。
@@ -1898,7 +1900,7 @@ async function pressInPlace({ page, pass }, { sel, item }, no, { gone = null, st
     return window.__sent.length;
   });
   if (NEEDS_WORDS.has(item) && !got.empty) no('沒有要寫字的格子，或裡面已經有字');
-  const want = got.empty ? 0 : 1;
+  const want = got.empty || FOLDS.has(item) ? 0 : 1;
   if (sent !== want) no(`原地按兩下送了 ${sent} 次，該是 ${want} 次`);
 }
 
@@ -2139,6 +2141,73 @@ export async function checkInPlace(browser, base) {
     await page.evaluate(() => window.__place.read());
     await press(at, width, { sel: footBtn('B14'), item: 'B14' }, no, { gone: '完成' });
   });
+  // 改成低：理由平常長短、長到要捲兩種。再點勾選框、按〔取消〕都只收起；紅色那顆看得到、按得到，按了送一次。
+  for (const [name, why] of [['理由一句', null], ['理由很長', '會改到結帳頁的金額，算錯顧客會付錯錢。'.repeat(40)]]) {
+    add(`改成低，${name}`, 'trouble', async (at, no) => {
+      const { page } = at;
+      if (why) {
+        await page.route('**/api/panel*', async (r) => {
+          const res = await r.fetch();
+          const body = await res.json();
+          if (body.panel?.risk) body.panel.risk.why = why;
+          await r.fulfill({ response: res, json: body });
+        });
+      }
+      await show(page, '#panel .pf', 470);
+      const box = '#panel .pf input[data-button="B76"]';
+      const yes = '#panel .pf .pop .confirm';
+      const sent = () => page.evaluate(() => window.__sent.join());
+      const open = async () => {
+        await at.pass(5000);
+        await page.click(box);
+        await page.evaluate(() => window.__place.tick());
+        if (!(await page.$(yes))) no('取消勾沒跳出〔確定改成低？〕');
+        if (!(await page.isChecked(box))) no('還沒確認，勾就不見了');
+      };
+      await open();
+      const cut = await page.evaluate(() => window.__place.cut());
+      if (cut) no(`確認框${cut}`);
+      const said = await page.textContent('#panel .pf .pop');
+      for (const want of ['計畫寫好不會停下給你看', '叫 AI 寫完整', '開工作時標高的理由：會改到結帳頁的金額']) if (!said.includes(want)) no(`確認框沒寫「${want}」：${said.slice(0, 200)}`);
+      const scrolls = await page.$eval('#panel .pf .pop .sure', (e) => e.scrollHeight > e.clientHeight + 1);
+      if (scrolls !== !!why) no(why ? '理由很長，那塊字卻不能捲' : '理由只有一句就要捲才看得完');
+      await at.pass(700);
+      await page.click(box);
+      if (await page.$(yes)) no('再點一次勾選框沒收起');
+      await open();
+      await page.click('#panel .pf .pop .ghost');
+      if (await page.$(yes)) no('按〔取消〕沒收起');
+      if (!(await page.evaluate((s) => document.activeElement === document.querySelector(s), box))) no('按〔取消〕後焦點沒回到勾選框');
+      await open();
+      if (await sent()) no(`還沒按紅色那顆就送了 ${await sent()}`);
+      await at.pass(20000); // 看理由看了 20 秒
+      const seen = await page.evaluate((q) => {
+        const e = document.querySelector(q);
+        const b = e.getBoundingClientRect();
+        return b.top >= 0 && b.bottom <= innerHeight && e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+      }, yes);
+      if (!seen) no('紅色那顆不用捲就要看得到、按得到');
+      await page.click(yes);
+      await page.evaluate(() => window.__place.tick());
+      if ((await sent()) !== 'B76') no(`按了紅色那顆送出「${await sent()}」，該是一次 B76`);
+    }, { widths: [1280, 390] });
+  }
+  // 後果與理由拿不到就不准改低：勾選框按不動，寫為什麼。
+  for (const [name, said, answer] of [
+    ['面板內容拿不到', '拿不到這件的內容', () => null],
+    ['風險讀不回來', '風險的紀錄讀不回來', (b) => ({ ...b, panel: { ...b.panel, risk: null } })],
+  ]) {
+    add(`改成低，${name}`, 'trouble', async ({ page }, no) => {
+      await page.route('**/api/panel*', async (r) => {
+        const res = await r.fetch();
+        const body = answer(await res.json());
+        await (body ? r.fulfill({ response: res, json: body }) : r.abort());
+      });
+      await show(page, '#panel .pf', 470);
+      if (!(await page.isDisabled('#panel .pf input[data-button="B76"]'))) no('還按得動');
+      if (!(await page.textContent('#panel .pf')).includes(said)) no(`沒寫「${said}」`);
+    }, { widths: [1280] });
+  }
   // 沒成功的紅字：選中的列、有新消息的列、頁頂配對列，三種亮底上都看得清楚。
   const red = async (page, where, no) => {
     const text = await page.evaluate((s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).map((e) => e.textContent).join(''), where);
@@ -6531,6 +6600,20 @@ async function walkFlow(browser, f, out, look) {
     await look('flow-0-through-on', page);
     if (!(await click(b83, '〔停〕'))) return bad;
     if (!(await page.waitForFunction((s) => document.querySelector(s)?.textContent === '做到好', b83, { timeout: 10_000 }).then(() => true, () => false))) return [...bad, '走流程：按了〔停〕10 秒內沒變回〔做到好〕'];
+    // 改成低再勾回高：畫面照後端回的那件換，後面照舊停在核准計畫。
+    const b76 = '#panel .pf input[data-button="B76"]';
+    const riskIs = (want) => page.waitForFunction((w) => document.querySelector('#panel .risk')?.textContent.includes(w), want, { timeout: 10_000 }).then(() => true, () => false);
+    await gap(page);
+    if (!(await click(b76, '取消勾〔計畫寫好先停下給我看〕'))) return bad;
+    await gap(page);
+    await look('flow-0-lower-sure', page);
+    if (!(await click('#panel .pf .pop .confirm', '〔確定改成低？〕'))) return bad;
+    if (!(await riskIs('低（你在這裡改的）'))) return [...bad, '走流程：改成低 10 秒內「風險」沒換'];
+    if (!(await riskIs('不會再停下給你看'))) bad.push('走流程：改成低之後沒寫計畫不會停下');
+    await look('flow-0-lowered', page);
+    await gap(page);
+    if (!(await click(`${b76}:not(:checked)`, '勾回〔計畫寫好先停下給我看〕'))) return bad;
+    if (!(await riskIs('高（你在這裡改的）'))) return [...bad, '走流程：勾回去 10 秒內「風險」沒換回高'];
     if (!(await step('方向確認', 'flow-1-direction', '#panel button[data-button="B57"]', '〔方向對〕'))) return bad;
     if (!(await step('看示意圖', 'flow-2-mockup', '#panel button[data-button="B17"]', '〔示意圖可以〕'))) return bad;
     if (!(await kindIs('核准計畫'))) return [...bad, '走流程：面板等不到「核准計畫」'];

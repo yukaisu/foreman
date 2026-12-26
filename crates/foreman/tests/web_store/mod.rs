@@ -1779,6 +1779,33 @@ impl World {
                 j.given = BTreeMap::from([fact_bool("extra", false)]);
             },
         );
+
+        // 開工作時就標高：同一顆畫成勾著的，取消勾是改成低。
+        self.at(545);
+        let id = self.open_with(
+            "risk_high",
+            "結帳頁的金額改排法",
+            DIR_RISK,
+            true,
+            |j| {
+                j.given = BTreeMap::from([("risk".to_string(), Fact::Str("high".to_string()))]);
+                j.brief.risk_why = Words::new("會改到結帳頁的金額，算錯顧客會付錯錢");
+            },
+        );
+        self.pass(
+            id,
+            Report::default(),
+            json!({
+                "asks": "我讀成：結帳頁的折扣移到總額上面，對嗎？",
+                "want": "付錢前看得懂折扣扣在哪",
+            }),
+        );
+        self.text(
+            id,
+            1,
+            "direction",
+            "# 方向\n\n結帳頁的折扣移到總額上面，算法不動。\n",
+        );
     }
 
     fn publish(&self, snapshot: foreman_core::snapshot::Snapshot) -> foreman::store::Published {

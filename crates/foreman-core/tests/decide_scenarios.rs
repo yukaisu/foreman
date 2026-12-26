@@ -631,6 +631,7 @@ fn s_give_fact() {
     w.start();
     w.go("x");
     let run = w.run();
+    let before = w.job.facts.clone();
     let give = |fact: &str, value: Value| Event::GiveFact {
         run,
         fact: fact.into(),
@@ -640,6 +641,8 @@ fn s_give_fact() {
         w.no(give("flag", Value::Bool(true))),
         Refusal::WrongFact { .. }
     ));
+    // 開工作時給的（風險就是這種）補不了、值不變。
+    assert_eq!(w.job.facts, before);
     assert!(matches!(
         w.no(give("m", Value::Str("3".into()))),
         Refusal::WrongFact { .. }

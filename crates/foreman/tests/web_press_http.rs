@@ -4,6 +4,8 @@
 //! - 方向確認 → 示意圖（送意見重畫一版後，按舊版的〔可以〕回畫面過期）→ 核准計畫（〔退回重寫〕那句進了下一次的題目）
 //!   → 等你按開始 → 合併（測試塞假 PR，〔退回去修〕回到寫程式、沒被取消）。同一份內容同時送兩次只寫一次。
 //! - 兩件標低的對照：一件在方向確認頁勾〔計畫寫好先停下給我看〕，計畫寫好停在核准；另一件跳過核准。
+//! - 兩件標高的對照：一件在方向確認頁改成低，計畫審過就往下走；另一件照樣停在核准。沒配對的改不了；
+//!   兩個分頁先後按不同的，後到的回畫面過期；同一份改低送兩次只寫一次。
 //! - 沒寫退回到哪一步的關卡：〔改方向〕畫成按不動，直接送也不會取消工作。
 //! - 改版報告上 5 秒內選做法甲、乙、再選甲（經防連按那一層）：資料檔記的是甲。這支在測試裡起網頁後端
 //!   （`Web::start`），改版工作由 `web_store` 直接寫到停在先看那關。
@@ -232,6 +234,19 @@ fn ok(reply: &Value, what: &str) {
     assert_eq!(reply["ok"], true, "{what}：{reply}");
 }
 
+/// 從方向確認按到計畫審過：回停在核准計畫、或跳過它停在等你按開始時的樣子。
+fn past_plan(s: &Site, id: i64) -> Value {
+    ok(&s.press(id, "B57", "direction_ok", Value::Null), "方向對");
+    s.wait_kind(id, "mockup");
+    ok(
+        &s.press(id, "B17", "mockup_accept", Value::Null),
+        "示意圖可以",
+    );
+    s.wait(id, "停下或往下", |j| {
+        j["you"]["kind"] == "approve_plan" || j["approved_waiting_start"] == true
+    })
+}
+
 /// 一件標高的從方向確認走到合併，每一步都從網頁送。
 #[test]
 fn a_job_walks_from_direction_to_merge_by_web_buttons() {
@@ -239,7 +254,11 @@ fn a_job_walks_from_direction_to_merge_by_web_buttons() {
     let id = s.open("購物車改排法", "high");
     let job = s.wait_kind(id, "confirm_direction");
     assert_eq!(job["buttons"]["B57"]["can"], true, "{job}");
-    assert!(job["buttons"].get("B76").is_none(), "標高的不畫勾選");
+    assert_eq!(
+        job["buttons"]["B76"],
+        json!({"can": true, "check": {"risk": "high"}}),
+        "標高的畫成勾著的"
+    );
 
     // 同一份內容同時送兩次：只寫一次，兩次回一樣。
     let b = body(
@@ -387,28 +406,112 @@ fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     let panel = http_common::get(s.at, &format!("/api/panel?job={raised}")).json();
     assert_eq!(panel["panel"]["risk"]["will_stop"], true, "{panel}");
     assert_eq!(panel["panel"]["risk"]["by_you"], true, "{panel}");
-    for id in [raised, skipped] {
-        ok(&s.press(id, "B57", "direction_ok", Value::Null), "方向對");
-        s.wait_kind(id, "mockup");
-        ok(
-            &s.press(id, "B17", "mockup_accept", Value::Null),
-            "示意圖可以",
-        );
-    }
-    let stopped = s.wait(raised, "停下或往下", |j| {
-        j["you"]["kind"] == "approve_plan" || j["approved_waiting_start"] == true
-    });
+    let (stopped, went) = (past_plan(&s, raised), past_plan(&s, skipped));
     assert_eq!(
         stopped["you"]["kind"], "approve_plan",
         "勾了要停在核准計畫：{stopped}"
     );
-    let went = s.wait(skipped, "停下或往下", |j| {
-        j["you"]["kind"] == "approve_plan" || j["approved_waiting_start"] == true
-    });
     assert_eq!(
         went["approved_waiting_start"], true,
         "沒勾的跳過核准：{went}"
     );
+}
+
+/// 兩件標高：在網頁改成低的，計畫審過就往下走、停在等你按開始；沒改的照樣停在核准計畫。
+/// 沒配對的送不進去（拿掉 `web/mod.rs` 認鑰匙那道門會紅）。
+#[test]
+fn lowering_risk_at_the_direction_gate_skips_the_plan_stop() {
+    let s = Site::up("web-press-http-lower");
+    let lowered = s.open("結帳頁改排法（改低）", "high");
+    let kept = s.open("結帳頁改排法（沒改）", "high");
+    for id in [lowered, kept] {
+        s.wait_kind(id, "confirm_direction");
+    }
+    let risk = || {
+        let panel = http_common::get(s.at, &format!("/api/panel?job={lowered}")).json();
+        panel["panel"]["risk"].clone()
+    };
+    let origin = |r: &Value| (r["value"].clone(), r["first"].clone(), r["by_you"].clone());
+    assert_eq!(
+        origin(&risk()),
+        (json!("high"), json!("high"), json!(false))
+    );
+
+    // 沒帶鑰匙。
+    let before = s.job(lowered);
+    let check = before["buttons"]["B76"]["check"].clone();
+    let lower = body(&before, "B76", "risk_raise", check, json!({"on": false}));
+    let refused = post(s.at, "/api/press", None, &lower).json();
+    assert_eq!(refused["error"], "not_paired", "{refused}");
+    let after = s.job(lowered);
+    assert_eq!(after["version"], before["version"]);
+    assert_eq!(after["buttons"]["B76"]["check"], json!({"risk": "high"}));
+
+    // 兩邊都送同一份改低：都回成功，只寫一次。
+    ok(&s.send(&lower), "改低");
+    ok(&s.send(&lower), "同一份再送");
+    let v = before["version"].as_i64().unwrap();
+    assert_eq!(s.job(lowered)["version"], v + 1, "只寫一次");
+    let sets: i64 = s
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM history WHERE job_id = ?1 AND kind = 'risk_set' AND actor = 'web'",
+            [lowered],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sets, 1);
+    // 另一個分頁照改低之前的畫面按〔方向對〕：過期，還停在同一關。
+    let check = before["buttons"]["B57"]["check"].clone();
+    let old = s.send(&body(&before, "B57", "direction_ok", check, Value::Null));
+    assert_eq!(old["error"], "stale", "{old}");
+    assert_eq!(s.job(lowered)["you"]["kind"], "confirm_direction");
+    let now = risk();
+    assert_eq!(origin(&now), (json!("low"), json!("high"), json!(true)));
+    assert_eq!(now["will_stop"], false, "{now}");
+    assert_eq!(now["why"], "只改購物車頁的排法，不動結帳與付款", "{now}");
+
+    let (went, stopped) = (past_plan(&s, lowered), past_plan(&s, kept));
+    assert_eq!(
+        went["approved_waiting_start"], true,
+        "改低的跳過核准：{went}"
+    );
+    assert_eq!(
+        stopped["you"]["kind"], "approve_plan",
+        "沒改的要停在核准計畫：{stopped}"
+    );
+}
+
+/// 反過來：先按〔方向對〕，照舊畫面送的改低回畫面過期，風險還是高。
+#[test]
+fn lowering_after_the_direction_was_accepted_is_stale() {
+    let s = Site::up("web-press-http-lower-late");
+    let id = s.open("結帳頁改排法", "high");
+    let before = s.wait_kind(id, "confirm_direction");
+    ok(&s.press(id, "B57", "direction_ok", Value::Null), "方向對");
+    let check = before["buttons"]["B76"]["check"].clone();
+    let late = s.send(&body(
+        &before,
+        "B76",
+        "risk_raise",
+        check,
+        json!({"on": false}),
+    ));
+    assert_eq!(late["error"], "stale", "{late}");
+    let job = s.wait_kind(id, "mockup");
+    assert!(
+        job["buttons"].get("B76").is_none(),
+        "過了方向確認就不畫：{job}"
+    );
+    let risk: String = s
+        .sql()
+        .query_row(
+            "SELECT json_extract(state, '$.facts.risk') FROM jobs WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(risk.contains("high"), "{risk}");
 }
 
 /// 〔做到好〕從網頁按：方向還是問一次，之後示意圖、計畫、〔開始寫程式〕都不停，走到合併；

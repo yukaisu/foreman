@@ -168,6 +168,7 @@ pub const READS: &[(&str, &str)] = &[
     ("project", " list "),
     ("board", " show "),
     ("stage", " check "),
+    ("stats", "*"),
 ];
 
 /// 不准的。`job criteria`、`account` 帶不帶參數意思不同，另外判（`reads`）。
@@ -206,6 +207,11 @@ fn sorted(table: &[(&str, &str)], one: &str, two: &str) -> bool {
 pub(super) fn reads(args: &[Word]) -> bool {
     let (named, rest) = flags(args, &["--db"]);
     let (one, two) = (text(rest.first()), text(rest.get(1)));
+    // `--weeks` 帶值，那個值不是子指令。只認 `stats` 是第一個字的：寫在別的指令前面的 `--weeks` 照擋。
+    if one == "stats" && args.first().is_some_and(|w| w.is("stats")) {
+        let (named, rest) = flags(args, &["--db", "--weeks"]);
+        return rest.len() == 1 && (named.iter()).all(|f| listed(" --db --weeks --jobs ", &f.name));
+    }
     let only = |names: &str| named.iter().all(|f| listed(names, &f.name));
     // 第二個字之前只准 `--db`：別的多半帶值，那個值會被看成子指令（`job --note show reject 3`）。
     let skip = |from: usize| from + first_word(args.get(from..).unwrap_or(&[]), &["--db"]);
