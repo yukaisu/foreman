@@ -3143,6 +3143,12 @@ impl<V: Services> Watcher<V> {
         if self.record_chat(r.job, news).is_err() {
             return Flow::Closed;
         }
+        let overdue = !catch_up && lease.is_some_and(|l| l < now);
+        if !overdue && self.stop_asked.get(&unit).is_some_and(|a| a.ok.is_none()) {
+            // 又有回報了，先前沒收下的請停不算數：留著的話下次要停它時會當成早就滿 30 秒、直接強制砍
+            // （tests/watch_tick.rs 第 98 列守）。放在第 3 步前面：問不到名單的那幾輪也要清（第 98b 列守）。
+            self.stop_asked.remove(&unit);
+        }
         // 第 3 步：問不到系統就不判。
         let Some(alive) = alive else {
             return Flow::Next;
@@ -3158,7 +3164,7 @@ impl<V: Services> Watcher<V> {
             }
             return self.lost(now, r, false);
         }
-        if !catch_up && lease.is_some_and(|l| l < now) {
+        if overdue {
             if !self.stop_asked.contains_key(&unit) {
                 self.current.lease_expired_alive += 1;
                 self.current.expired.push(Mark {
@@ -3181,10 +3187,6 @@ impl<V: Services> Watcher<V> {
                     Sent::Refused | Sent::Retry => {}
                 }
             }
-        } else if self.stop_asked.get(&unit).is_some_and(|a| a.ok.is_none()) {
-            // 又有回報了，先前沒收下的請停不算數：留著的話下次要停它時會當成早就滿 30 秒、直接強制砍
-            // （tests/watch_tick.rs 第 98 列守）。
-            self.stop_asked.remove(&unit);
         }
         Flow::Next
     }
