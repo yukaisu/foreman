@@ -19,6 +19,7 @@ mod worker_common;
 use foreman::cmd_run::{runs_dir, work_dir};
 use foreman::exit;
 use foreman::worker::name::Names;
+use foreman::worker::service::{Services, Systemd};
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use rusqlite::{Connection, OpenFlags};
 use std::os::unix::fs::PermissionsExt;
@@ -414,6 +415,20 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .args(args)
         .current_dir(dir);
     read(c).ok().all.trim().to_string()
+}
+
+/// 測試中途失敗也收掉工人：在做的那件會做 10 分鐘。
+impl Drop for Site {
+    fn drop(&mut self) {
+        let sys = Systemd::default();
+        if let Ok(names) = Names::new(&runs_dir(&self.db))
+            && let Ok(units) = sys.alive(&names.all_prefix())
+        {
+            for unit in units {
+                let _ = sys.kill(&unit);
+            }
+        }
+    }
 }
 
 /// 裝在 `~/.cargo/bin/foreman` 的那一行包裝：現在這版，或結構多一號的下一版。
@@ -1245,14 +1260,27 @@ fn a_lost_disk_comes_back_by_following_the_table() {
 
     // 從〈換回備份〉重做：控制程式開著時不搬；關著時搬開，之後多記的對話編號不會留下來。
     let aside = put_back_paste(".before-$(date");
-    let aside = || s.paste(&aside, &s.dir.join("fake")).all;
+    let aside = |fakes: &Path| s.paste(&aside, fakes);
+    let fake = s.dir.join("fake");
     remember(&runs_dir(&s.db), held, "多的", "session-2").unwrap();
     let on = Running(Command::new("sleep").arg("600").spawn().unwrap());
     std::fs::write(s.dir.join("state/pid"), on.0.id().to_string()).unwrap();
-    let out = aside();
-    assert!(out.contains("停下：") && s.control(held).exists(), "{out}");
+    let out = aside(&fake).stopped("停下：控制程式還開著").all;
+    assert!(s.control(held).exists(), "{out}");
     on.kill();
-    let out = aside();
+    // 第一個就搬不動：停在那裡，後面的不搬。
+    let stuck = s.dir.join("stuck");
+    std::fs::create_dir(&stuck).unwrap();
+    let mv = "#!/bin/sh\ncase \"$*\" in *-repos*) echo 搬不動 >&2; exit 1 ;; esac\nexec /bin/mv \"$@\"\n";
+    exec_file::write(&stuck.join("mv"), mv);
+    aside(&stuck).stopped("搬不動");
+    assert!(
+        ai(held).exists() && runs_dir(&s.db).exists(),
+        "停下了還往下搬"
+    );
+    let out = aside(&fake).ok();
+    assert_eq!(out.last(), "搬開了");
+    let out = out.all;
     let left = [s.control(held), ai(held), runs_dir(&s.db)];
     assert!(left.iter().all(|d| !d.exists()), "{out}");
     // 〈換回備份〉搬開舊資料檔的資料夾用秒取名，同一秒貼兩次會撞名。
