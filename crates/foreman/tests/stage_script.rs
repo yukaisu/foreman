@@ -37,6 +37,7 @@
 //! 換到一半被中斷還有這幾種測不到：`cargo install` 自己搬檔的那一刻、真的停電（只用強制砍掉代表）、系統重起服務到一半、
 //! deploy；算指紋、寫小檔、推 `releases/` 這幾步不是假指令，沒有各砍一次。
 //! 備份只留最新 20 份：中斷後又做了快 20 份才再跑，會把有舊程式的那份擠掉，那次停在「沒記成」，再下一次就照常留新程式。
+//! 連斷兩次、又換三個不同的版本（換乙裝好就斷、換回甲在裝之前又斷、改換丙）時，備份會留乙、配的卻是甲的紀錄：沒處理。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "exec_file/mod.rs"]
@@ -1663,6 +1664,27 @@ fn after_a_cut_another_version_still_leaves_a_way_back() {
         assert_eq!(which(&s.prod_bin()), "# 第 1 版", "{when}");
         assert_eq!(which(&s.asked().join("program/foreman")), OLD, "{when}");
     }
+}
+
+/// 換第 2 版裝好就斷、換回第 1 版（重編過，內容不同），之後照常換第 3 版：留的是換之前那支，不會一直當成換到一半。
+/// 拿掉判斷裡「上次要換的不是現在紀錄的那一筆」會紅。
+#[test]
+fn a_rebuilt_way_back_is_kept_by_the_next_promote() {
+    let s = Site::like_real("cut-rebuilt");
+    let first = s.head();
+    s.promote();
+    s.release(2);
+    s.cut("cargo install", "after");
+    s.git(&["checkout", "-q", &first]);
+    s.program(11);
+    s.promote();
+    s.git(&["checkout", "-q", "main"]);
+    s.release(3);
+    let r = s.promote();
+    assert!(!r.all.contains("這次只備份資料檔"), "{}", r.all);
+    let (place, program, commit) = s.kept().pop().unwrap();
+    assert_eq!((program.as_str(), &commit), ("# 第 11 版", &first));
+    assert_eq!(s.asked(), place);
 }
 
 /// 記著的那份備份讀不到：說一句，照常留程式。旁邊留著寫到一半的 `installed-from.new`：不管它，照樣接得完，跑完也不留。

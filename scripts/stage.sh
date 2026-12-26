@@ -621,9 +621,9 @@ cmd_promote() {
 	[[ -z $kept || -f $kept/program/foreman ]] || say "上次換之前的舊程式記在 $kept，現在讀不到"
 	now=$(cat "$installed" 2>/dev/null || true)
 	before=$(cat "$kept/program/installed-commit" 2>/dev/null || true)
-	# 裝好、還沒記是哪一筆就斷：紀錄還是換之前那筆。記了才斷、或同一筆重換：紀錄已經是這一筆。都不是就照常留。
+	# 裝好、還沒記是哪一筆就斷：紀錄還是換之前那筆，不是上次要換的。記了才斷、或同一筆重換：紀錄已經是這一筆。都不是就照常留。
 	if [[ -f $kept/program/foreman ]] && ! cmp -s "$kept/program/foreman" "$(prod_bin)" &&
-		[[ $now == "$before" || ($now == "$head" && $was == "$head") ]]; then
+		[[ ($now == "$before" && $was != "$now") || ($now == "$head" && $was == "$head") ]]; then
 		say "正式的程式已經是上次換版裝的那份：這次只備份資料檔，換之前的舊程式在 $kept"
 	else
 		# 上次裝好、記了才斷（或起不來），這次改換另一筆：正式的程式照常留，但它沒換完過，要說再往前那份在哪。

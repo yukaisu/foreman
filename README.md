@@ -1482,7 +1482,7 @@ RESTORE
 for b in $(ls -rd /mnt/omo12t/ivan/foreman-backups/*-manual); do if [ -f "$b/program/foreman" ] && ! cmp -s "$b/program/foreman" ~/.cargo/bin/foreman; then echo "$b"; break; fi; done
 ```
 
-把印出來的位置抄下來，後面〈換回備份〉用的是同一份。放回舊程式之後再查，印的會是再往前一版：確定放回去的那版也不能用，才再查一次。
+把印出來的位置抄下來，後面〈換回備份〉用的是同一份。放回舊程式之後再查，印的會是再往前一版：確定放回去的那版也不能用，才再查一次。第三次起會印回剛退掉的那一版，不要再用這行：看各份的 `program/installed-commit`，自己選更早的。
 
 用上面印的那份備份（換新版之前做的，裡面有 `program/`）。先放回舊程式與它的服務檔，再用舊程式看現在的資料檔讀不讀得懂；多數換版沒有改資料檔的結構，讀得懂就不動資料檔，換版之後的紀錄都留著。放回去的服務檔沒有 `--backups` 的話，不會每天備份、也不會提醒，之後換回新版要再給一次位置：
 
@@ -1496,7 +1496,7 @@ UNIT=~/.config/systemd/user/foreman.service
 INSTALLED=$(dirname "$DB")/installed-commit
 stop() { echo "停下：$*" >&2; exit 1; }
 [ -n "$BACKUP" ] || stop "BACKUP= 後面還沒填要用哪一份備份"
-[ -f "$BACKUP/program/foreman" ] && [ -f "$BACKUP/program/foreman.service" ] || stop "$BACKUP 裡沒有舊程式與服務檔，選換新版前那份"
+[ -f "$BACKUP/program/foreman" ] && [ -f "$BACKUP/program/foreman.service" ] || stop "$BACKUP 裡沒有舊程式與服務檔，照〈退回舊版〉開頭那行查要用哪一份"
 case $(systemctl --user show -p ActiveState --value foreman) in
 inactive | failed) ;;
 *) stop "控制程式還開著，先做〈先停下來〉" ;;
