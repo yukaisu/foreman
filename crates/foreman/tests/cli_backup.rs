@@ -914,6 +914,8 @@ fn a_lost_disk_comes_back_by_following_the_table() {
     std::fs::write(state("restart-fails"), "").unwrap();
     assert!(install().stopped(bad).all.contains("最近的紀錄"));
     std::fs::remove_file(state("restart-fails")).unwrap();
+    // 紀錄印不出來也要說停下。
+    exec_file::write(&s.dir.join("fake/journalctl"), "#!/bin/sh\nexit 1\n");
     install().stopped(bad);
     let run = s.start();
     std::fs::write(state("restarts"), "2\n").unwrap();
