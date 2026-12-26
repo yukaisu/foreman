@@ -8,7 +8,7 @@
 //! 4. `refuse` 說收不進來、金鑰查到或沒查完 → 不收，把原因交回：檢查綠了照走到合併，那格停下講同一個原因；紅了在等檢查停下。
 //!    金鑰要在對齊之前查：進了控制程式那份再從 PR 拿掉，兩邊就對不上。
 //! 5. 還不在控制程式那份的歷史裡 → 記 `REF_HANDING`、對齊過去。已經在裡面（解衝突帶進來的、上次收到一半的）→ 不動。
-//! 6. 記 `REF_TAKEN`；AI 那份沒跟上就換成一樣的，記好同步到哪。
+//! 6. 記 `REF_TAKEN`（之前記的那個被你從 PR 拿掉了就不改）；AI 那份沒跟上就換成一樣的，記好同步到哪。
 //! 7. 交回「不過」，帶 PR 與清單。不等 GitHub 的檢查。
 //!
 //! 被砍重來：第 5 步之後、資料檔還是舊的一版 → `wait_conflict::undo_half` 照 `REF_HANDING` 退回，從頭收；
@@ -20,6 +20,8 @@ use super::super::message::{PrSaid, ProgramOutcome};
 use super::super::run_checks::git_path;
 use super::super::workspace::collect::judging_files;
 use super::merge::{can_point, keys_why, point_head, remote_ahead};
+use super::push::taken_out;
+use super::wait_conflict::note_handing;
 use super::{CHECKING, Ctx, Step, fetch_branch, have, others};
 use crate::store::OtherCommit;
 use crate::workspace::{
@@ -86,7 +88,7 @@ pub(super) fn take_in(
     }
     mark("take-in:keys")?;
     if !others::in_ours(control, at)? {
-        set_ref(control, REF_HANDING, &head(control)?)?;
+        note_handing(control)?;
         mark("take-in:handing")?;
         let prev = read_ref(control, REF_CARRIED)?;
         if let Some(stop) = point_head(control, at, prev.as_deref(), at, mark)? {
@@ -95,7 +97,10 @@ pub(super) fn take_in(
         }
         mark("take-in:pointed")?;
     }
-    set_ref(control, REF_TAKEN, at)?;
+    // 之前收過、你從 PR 拿掉的那個還在這一份裡：記號留著它，不改成 `at`，推分支那格才停得下來。
+    if taken_out(control, &head(control)?, Some(at))?.is_none() {
+        set_ref(control, REF_TAKEN, at)?;
+    }
     // AI 那份沒跟上的話，取回會說沒做完（`workspace/collect.rs` 第 3 步）。
     let now = head(control)?;
     let tree = tree_of(control, &now)?;
