@@ -1515,13 +1515,16 @@ fn reviews_and_explains() {
         },
     );
     let finish = read_finish(&dir).unwrap().unwrap();
-    println!("結果：{:#?}\n逐條：{:#?}", finish.outcome, finish.judged);
+    println!(
+        "結果：{:#?}\n逐條：{:#?}",
+        finish.outcome, finish.criteria_check
+    );
     let form = finish.form.unwrap_or_default();
     for t in &form.texts {
         println!("{} {} 字：\n{}\n", t.kind, t.body.chars().count(), t.body);
     }
     assert!(matches!(finish.outcome, Outcome::Passed { .. }));
-    assert_eq!(finish.judged.unwrap().checks.len(), 2, "逐條判定要都在");
+    assert_eq!(finish.criteria_check.unwrap().len(), 2, "逐條判定要都在");
     let text = |kind: &str| form.texts.iter().find(|t| t.kind == kind);
     assert!(text("review").is_some(), "沒交審查");
     let explain = text(EXPLAIN).expect("沒交講解");
