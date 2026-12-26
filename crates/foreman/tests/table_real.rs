@@ -1,7 +1,7 @@
 //! 正式的改程式步驟表（`tables/code-change.toml`）該有的都有：拿掉任何一個，這支會紅。
 //!
 //! 守的：查表合格；四個關卡都寫問你什麼；每一格都標進度段；完成條件寫計畫交、核准計畫鎖、審程式與交接逐條判，
-//! 而且先後對；每個 AI 格子都指定模型；七份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
+//! 而且先後對；每個 AI 格子都指定模型；八份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
 //! 小修那份（`tables/small-fix.toml`）另守：等你的關卡與順序、每次推之前都查過範圍、審程式一定跑、題目齊全。
 //! 討論（`tables/topic.toml`）與量測、寫文件（`tables/report.toml`）另守：不收改檔、不開分支、停下等你的是看 AI 回覆那關。
 //! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
@@ -201,7 +201,7 @@ fn both_real_tables_wait_long_enough_for_the_checks() {
 /// 審程式不過先自己退回去修五次，第 6 次才停下等你：停早了，使用者多半只是叫它再修。改回 3 這支會紅。
 #[test]
 fn both_real_tables_stop_at_the_sixth_failed_review() {
-    let code_change = "--given touches_ui=false --given risk=low --set changed_lines=30 --set guarded= --set ci_files=";
+    let code_change = "--given touches_ui=false --given risk=low --set changed_lines=30 --set guarded= --set ci_files= --set ui_changed=false";
     let small = "--set scope_note= --set changed_lines=30 --set outside=false --set needs_mockup=false --set ui_changed=false";
     for (path, facts) in [("tables/code-change.toml", code_change), (SMALL, small)] {
         for (fails, stops) in [(5, false), (6, true)] {
@@ -360,7 +360,7 @@ fn rejecting_the_merge_goes_back_to_implement() {
 fn every_prompt_says_what_to_hand_in() {
     let t = table();
     let ps = prompts(&t);
-    assert_eq!(ps.len(), 7, "七份提示詞");
+    assert_eq!(ps.len(), 8, "八份提示詞");
     for (p, text) in ps {
         assert!(text.contains("\n## 交什麼\n"), "{p} 沒有「交什麼」那段");
         assert!(
@@ -371,7 +371,7 @@ fn every_prompt_says_what_to_hand_in() {
     }
 }
 
-/// 從手冊複製的段落要在：方向確認、畫示意圖、寫計畫、審計畫、實作、審程式、交接七份。
+/// 從手冊複製的段落要在：方向確認、畫示意圖、寫計畫、審計畫、實作、審程式、交接七份（拍圖那份沒有手冊）。
 #[test]
 fn every_ai_prompt_carries_its_manual_copies() {
     for (p, ids) in [
@@ -640,7 +640,10 @@ fn both_tables_give_what_going_all_the_way_looks_at() {
     let Body::Program { sets, .. } = &t.steps[at(&t, "collect")].body else {
         panic!("收回改動不是程式格子");
     };
-    assert_eq!(sets, &["changed_lines", "guarded", "ci_files"]);
+    assert_eq!(
+        sets,
+        &["changed_lines", "guarded", "ci_files", "ui_changed"]
+    );
 }
 
 /// 使用者在〔對話〕說的話不給審查的格子（`Step::reviews`）：每份有合併的表，審程式那格認得出是審查，
@@ -713,9 +716,11 @@ fn small_fix_prompts_are_complete() {
 
 /// 等檢查時跟主分支衝突、AI 解完：到你按〔合併〕之前一定又收回改動、跑檢查、推上去、審程式、等檢查。
 /// 拿掉等檢查那格的 on_conflict、或退到比實作後面的格子，這支會紅。只改 3 行：小改動也一律審。
+/// 改到畫面的，推上去之前還要重拍一次：不重拍的話，合併卡給的是解衝突之前的圖。
 #[test]
 fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
-    for path in ["tables/code-change.toml", SMALL] {
+    let tables = ["tables/code-change.toml", SMALL];
+    for (path, ui) in tables.into_iter().flat_map(|p| [(p, false), (p, true)]) {
         let t = table_at(path);
         let set: BTreeMap<String, Value> = [
             ("changed_lines", Value::Int(3)),
@@ -723,7 +728,7 @@ fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
             ("ci_files", Value::Str(String::new())),
             ("outside", Value::Bool(false)),
             ("scope_note", Value::Str(String::new())),
-            ("ui_changed", Value::Bool(false)),
+            ("ui_changed", Value::Bool(ui)),
         ]
         .into_iter()
         .filter(|(name, _)| t.facts.contains_key(*name))
@@ -770,19 +775,10 @@ fn a_conflict_while_waiting_redoes_everything_before_the_merge_gate() {
             };
             job = decide(&t, &job, &event).unwrap().job;
         }
-        let must = [
-            "implement",
-            "collect",
-            "checks",
-            "push",
-            "open-pr",
-            "code-review",
-            "wait-ci",
-        ];
-        let went: Vec<&str> = (done.iter().map(String::as_str))
-            .filter(|d| must.contains(d))
-            .collect();
-        assert_eq!(went, must, "{path}：{done:?}");
+        let mut must = vec!["implement", "collect", "checks"];
+        must.extend(ui.then_some("shots"));
+        must.extend(["push", "open-pr", "code-review", "wait-ci"]);
+        assert_eq!(done, must, "{path}，改到畫面：{ui}");
         let Status::WaitingYou { step, .. } = job.status else {
             panic!("{path} 該停在關卡：{:?}", job.status);
         };
@@ -803,4 +799,37 @@ fn both_coding_prompts_ask_what_differs_from_what_you_agreed_to() {
         assert!(line.contains("跟你點頭那份不一樣的地方："), "{p}：{line}");
         assert!(line.contains("完全照做就寫「沒有」"), "{p}：{line}");
     }
+}
+
+/// 一般工作的拍圖那格跟小修同一套：每次推之前排在檢查後面、「推上去前看一眼」前面（使用者按了「推上去」就真的推）；
+/// 除了讀哪幾格交的東西，其他欄位一字不差、同一份題目；審程式的題目「多看這幾張圖」那段兩份一樣。
+#[test]
+fn a_big_job_takes_the_same_shots_as_a_small_fix() {
+    let (big, small) = (table(), table_at(SMALL));
+    let c = at(&big, "collect");
+    let ids: Vec<&str> = (big.steps[c..c + 5].iter())
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids, ["collect", "checks", "shots", "ci-ok", "push"]);
+    let shots = |t: &Table| {
+        let mut s = t.steps[at(t, "shots")].clone();
+        let Body::Ai { reads, .. } = &mut s.body else {
+            panic!("shots 不是 AI 格子");
+        };
+        (std::mem::take(reads), s)
+    };
+    let ((big_reads, big_step), (small_reads, small_step)) = (shots(&big), shots(&small));
+    assert_eq!(big_step, small_step);
+    assert_eq!(big_reads, ["plan", "implement"]);
+    assert_eq!(small_reads, ["brief", "implement"]);
+    let look = |p: &str| {
+        let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
+        let part = text.split("\n## 改到畫面時多看這幾張圖\n").nth(1);
+        let part = part.and_then(|t| t.split("\n## ").next());
+        part.unwrap_or_else(|| panic!("{p} 沒有「改到畫面時多看這幾張圖」那段"))
+            .to_string()
+    };
+    let one = look("prompts/code-review.md");
+    assert!(one.contains("`foreman-from-user/shots/`"), "{one}");
+    assert_eq!(one, look("prompts/small/code-review.md"));
 }
