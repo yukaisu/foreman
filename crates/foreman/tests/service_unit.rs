@@ -195,6 +195,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             prepend: None,
             gitleaks: None,
             backups: None,
+            digest: None,
         })
     );
     assert_eq!(
@@ -220,6 +221,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             prepend: Some("/g".into()),
             gitleaks: None,
             backups: None,
+            digest: None,
         })
     );
     assert_eq!(
@@ -242,12 +244,24 @@ fn parse_reads_flags_and_reports_every_mistake() {
         })
     );
     assert_eq!(
+        parse(&os(&["add-digest", "--digest", "/d/days"])),
+        Ok(Cmd::AddDigest {
+            name: "foreman".to_string(),
+            runtime: false,
+            digest: "/d/days".into(),
+        })
+    );
+    assert_eq!(
         parse(&os(&["add-down-notice", "--name", "stage", "--runtime"])),
         Ok(Cmd::AddDownNotice {
             name: "stage".to_string(),
             runtime: true,
         })
     );
+    match parse(&os(&["install", "--tables", "t", "--digest", "/d/days"])) {
+        Ok(Cmd::Install { digest, .. }) => assert_eq!(digest, Some("/d/days".into())),
+        other => panic!("{other:?}"),
+    }
     match parse(&os(&["install", "--tables", "t", "--backups", "/disk/b"])) {
         Ok(Cmd::Install { backups, .. }) => assert_eq!(backups, Some("/disk/b".into())),
         other => panic!("{other:?}"),
@@ -271,10 +285,13 @@ fn parse_reads_flags_and_reports_every_mistake() {
     for (args, want) in [
         (
             vec![],
-            vec!["service 後面要接 install、remove、add-gitleaks、add-backups 或 add-down-notice"],
+            vec![
+                "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest 或 add-down-notice",
+            ],
         ),
         (vec!["status"], vec!["給的是 status"]),
         (vec!["add-backups"], vec!["add-backups 要給 --backups"]),
+        (vec!["add-digest"], vec!["add-digest 要給 --digest"]),
         (
             vec!["remove", "--backups", "/disk/b"],
             vec!["不認得的參數：--backups", "不認得的參數：/disk/b"],
@@ -752,6 +769,7 @@ impl Scratch {
             github_poll_ms: None,
             gitleaks: None,
             backups: None,
+            digest: None,
         };
         Scratch { dir, places, opts }
     }

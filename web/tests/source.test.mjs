@@ -237,20 +237,23 @@ test('面板查法：五種各打到自己的網址，給了好幾個照 job、r
   assert.deepEqual(asked, ['api/panel?report=31&f=normal', 'api/panel?digest=2026-12-09&f=normal', 'api/panel?standup=30&f=normal', 'api/panel?job=412&f=normal']);
 });
 
-test('開發用重放：回報看過、考題答了與跳過、每日整理反應三選一再按取消、有趣切換、變成工作；原本那份不被改', async () => {
+test('開發用重放：回報看過、考題答了與跳過、每日整理看過、反應照 on 開關與互斥、變成工作；原本那份不被改', async () => {
   const { applyLists } = await fresh();
   const snap = {
     reports: [{ id: 31, seen: false, buttons: { B27: { can: true } } }],
+    digest: { date: '2026-12-09', count: 1, seen: false, note: null },
     quizzes: [{ id: 31, state: 'open', tries: [], buttons: { B28: { can: true } } }, { id: 30, state: 'retry', tries: [], buttons: { B28: { can: true } } }],
   };
   const day = { date: '2026-12-09', items: [{ id: 901, title: 'A', reaction: null, fun: false, known: false, taken: null }] };
+  const react = (reaction, on) => ({ action: 'digest_react', input: { item: 901, reaction, on } });
   const acts = [
     { action: 'report_seen', check: { report: 31 } },
     { action: 'quiz_answer', check: { quiz: 31 }, input: { answer: '我的答案' } },
     { action: 'quiz_skip', check: { quiz: 30 } },
-    { action: 'digest_react', input: { item: 901, reaction: 'now' } },
-    { action: 'digest_react', input: { item: 901, reaction: 'later' } },
-    { action: 'digest_react', input: { item: 901, reaction: 'fun' } },
+    { action: 'digest_seen', input: { date: '2026-12-08' } },
+    react('now', true),
+    react('later', true),
+    react('fun', true),
     { action: 'digest_to_job', input: { item: 901 } },
   ];
   const { snapshot, digest } = applyLists(acts, { snapshot: snap, digest: day });
@@ -259,8 +262,17 @@ test('開發用重放：回報看過、考題答了與跳過、每日整理反�
   assert.deepEqual(snapshot.quizzes[0].tries, [{ answer: '我的答案', verdict: null, note: null }]);
   assert.equal(snapshot.quizzes[1].state, 'done');
   assert.deepEqual(digest.items[0], { id: 901, title: 'A', reaction: 'later', fun: true, known: false, taken: { id: null, title: 'A' } });
-  const again = applyLists([...acts, { action: 'digest_react', input: { item: 901, reaction: 'later' } }], { digest: day }).digest;
-  assert.equal(again.items[0].reaction, null, '同一顆再按一次是取消');
+  assert.equal(snapshot.digest.seen, false, '看過的是別天，最新那天照樣亮著');
+  const after = (...more) => {
+    const { reaction, fun } = applyLists([...acts, ...more], { digest: day }).digest.items[0];
+    return { reaction, fun };
+  };
+  assert.deepEqual(after(react('later', false)), { reaction: null, fun: true }, '關掉同一顆是取消');
+  assert.deepEqual(after(react('now', false)), { reaction: 'later', fun: true }, '關掉沒亮著的那顆不動別顆');
+  assert.deepEqual(after(react('useless', true)), { reaction: 'useless', fun: false }, '沒用會關掉有趣');
+  assert.deepEqual(after(react('useless', true), react('fun', true)), { reaction: null, fun: true }, '有趣會關掉沒用');
+  const seen = applyLists([{ action: 'digest_seen', input: { date: '2026-12-09' } }], { snapshot: snap }).snapshot;
+  assert.equal(seen.digest.seen, true);
   assert.equal(snap.reports[0].seen, false, '原本那份不改');
   assert.equal(day.items[0].reaction, null);
 });

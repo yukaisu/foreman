@@ -290,6 +290,28 @@ pub fn count_jobs(db: &Path) -> Result<i64, CopyError> {
         .map_err(sorted)
 }
 
+/// 一件工作的專案（`branches_of`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobBranch {
+    /// 專案的主分支；專案沒登記是 `None`。
+    pub main: Option<String>,
+    /// 專案有沒有遠端。
+    pub remote: bool,
+}
+
+/// 副本裡每一件工作的專案主分支（備份還沒推的改動要用）。不走 `Reader::open`：備份舊結構的檔時它會拒絕。
+pub fn branches_of(copy: &Path) -> Result<BTreeMap<JobId, JobBranch>, StoreError> {
+    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut rows = conn.prepare(
+        "SELECT j.id, p.branch, p.remote IS NOT NULL FROM jobs j LEFT JOIN projects p ON p.name = j.project",
+    )?;
+    let rows = rows.query_map([], |r| {
+        let (main, remote) = (r.get(1)?, r.get(2)?);
+        Ok((r.get(0)?, JobBranch { main, remote }))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// 讀的時候 SQLite 說的錯是哪一種：內容壞了，還是別的。
 fn sorted(e: rusqlite::Error) -> CopyError {
     use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
@@ -1936,11 +1958,7 @@ impl Reader {
         let mut out = Vec::new();
         for row in rows {
             let (text, context, options, key, how) = row?;
-            let options: Vec<super::said::SaidOption> = options
-                .and_then(|o| serde_json::from_str(&o).ok())
-                .unwrap_or_default();
-            let picked = (options.iter().find(|o| o.key == key))
-                .map_or_else(|| key.clone(), |o| o.text.clone());
+            let picked = picked(options.as_deref(), &key);
             out.push(super::said::Answered {
                 text,
                 context,
@@ -1985,6 +2003,14 @@ impl Reader {
             })
             .collect()
     }
+}
+
+/// 選的那個選項的字；選項讀不懂、找不到時照 `key` 寫。
+pub(super) fn picked(options: Option<&str>, key: &str) -> String {
+    let options: Vec<super::said::SaidOption> = options
+        .and_then(|o| serde_json::from_str(o).ok())
+        .unwrap_or_default();
+    (options.iter().find(|o| o.key == key)).map_or_else(|| key.to_string(), |o| o.text.clone())
 }
 
 /// 好幾件工作的編號，給 SQL 的 `json_each` 一次收。

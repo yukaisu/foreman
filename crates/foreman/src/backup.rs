@@ -2,8 +2,8 @@
 //! 控制程式每天自己做的（`backup_daily.rs`）。
 //!
 //! 照順序：看放備份的地方在不在 → 拿備份自己的鎖 → 複製到資料檔旁邊的暫放資料夾（`Kind::aside`，唯讀、不掛資料檔的鎖，
-//! 控制程式開著也能做）→ 查副本 → 搬到 `<放備份的資料夾>/.tmp-<碼>-<名字>/`、等磁碟、重讀比對 → 改成正式名
-//! → 刪超過份數的。**有正式名字的就是好的**：做到一半（出錯、被砍、停電）只會留下 `.tmp-` 開頭的，下一次清掉。
+//! 控制程式開著也能做）→ 查副本 → 在 `<放備份的資料夾>/.tmp-<碼>-<名字>/` 試寫一個小檔 → 把還沒推的改動打包到暫放資料夾
+//! （`backup_work.rs`）→ 全部搬過去、等磁碟、重讀比對 → 改成正式名 → 刪超過份數的。**有正式名字的就是好的**：做到一半（出錯、被砍、停電）只會留下 `.tmp-` 開頭的，下一次清掉。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 放備份的資料夾只建最後一層，上一層不在就回錯：那是硬碟沒接上，一路建下去會寫進沒掛載的空資料夾、
@@ -19,16 +19,19 @@
 //! `settings/`：你在這台電腦寫的設定（保護清單、大檢查的兩支腳本、服務檔），照設定資料夾底下原本的位置放，整份抄、不看內容。
 //! 抄不到的只說一聲，備份照樣算做成：資料檔重要得多。是捷徑的檔跳過，免得把別處的檔抄進來；資料夾本身是捷徑的跟過去抄。
 //!
-//! 刻意不備份的：工作資料夾（大的有好幾 GB，只記有哪些）、對話內容（在 Claude 自己的資料夾）、登入資料。
+//! 還沒推的改動留不到的不讓整份失敗：是哪件、為什麼寫進 `backup.json` 的 `left_out`，由叫它的人說。
+//!
+//! 刻意不備份的：工作資料夾裡被 git 忽略、又沒收進版控的檔與編譯結果（大的有好幾 GB）、對話內容（在 Claude 自己的資料夾）、登入資料。
 
+use crate::backup_work::{self, LeftOut, Limits, OnGithub, Packed, file_names};
 use crate::cmd_run::{runs_dir, work_dir};
 use crate::read_file::read_regular;
-use crate::store::Millis;
 use crate::store::aside;
 use crate::store::read::{self, CopyError};
 use crate::store::writer;
+use crate::store::{JobId, Millis};
 use crate::taipei;
-use crate::workspace::Places;
+use crate::workspace::{Places, remove_tree};
 use foreman_core::snapshot::fingerprint;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -42,19 +45,29 @@ use std::time::Duration;
 /// `backup.json` 的格式號。
 pub const FORMAT: u32 = 1;
 
-/// 下指令做的留最新幾份。20 份約 360 MB（一份約 18 MB，多半是程式），夠退回好幾次換版之前；
+/// 下指令做的留最新幾份。20 份約 360 MB（一份約 18 MB，多半是程式；還沒推的改動平常只有幾 MB），夠退回好幾次換版之前；
 /// 放備份的硬碟吃緊、或一個月換版超過 20 次時改。
 pub const KEEP_MANUAL: usize = 20;
 
-/// 每天自動做的留最新幾份：一個月。一份只有資料檔，現在不到 1 MB；想退回一個月以前、或一份大到幾百 MB 時改。
+/// 每天自動做的留最新幾份：一個月。一份是資料檔（現在不到 1 MB）加還沒推的改動（平常幾 MB，最多 1 GB）；想退回一個月以前、或一份大到幾百 MB 時改。
 pub const KEEP_DAILY: usize = 30;
 
 /// 做多久還沒好就當成硬碟卡住了：下指令的那支不再等，每天那份亮提醒。平常幾秒（一份約 18 MB）；硬碟很忙時幾十秒。
+/// 其中打包還沒推的改動最多 5 分鐘（`backup_work::Limits`）。
 /// 什麼時候改：備份大到好的硬碟也要寫好幾分鐘時。
 pub const WAIT: Duration = Duration::from_secs(600);
 
 /// 對話編號檔、歸屬記號、設定檔一個最多多大。前兩種平常不到 1 KB、設定檔最大約 6 KB；超過的多半是放錯的東西，跳過。
 const NOTE_LIMIT: u64 = 1024 * 1024;
+
+/// `backup.json` 最多寫多大。`NOTE_LIMIT` 的一半：超過那個就讀不回來，刪舊的那段會不認得它。
+const NOTE_FITS: usize = 512 * 1024;
+
+/// 打包還沒推的改動用的資料夾，在暫放資料夾底下。
+const PACKING: &str = "packing";
+
+/// 打包之前先試寫多大：放備份的硬碟滿了時，每 30 分鐘重試不用每次都先打包好幾分鐘。
+const TRY_BYTES: usize = 1024 * 1024;
 
 const TMP: &str = ".tmp-";
 
@@ -99,9 +112,21 @@ pub struct Order<'a> {
     pub now: Millis,
     /// 一起放進 `program/` 的檔（當時的執行檔與服務檔）。
     pub program: &'a [PathBuf],
+    /// 還沒推的改動最多留多大、花多久（正式的一律 `Limits::default()`，測試給小的）。
+    pub limits: Limits,
     /// 設定資料夾（平常是 `~/.config`），從裡面抄 `settings/`；`None` 不抄。這裡不自己看環境：
     /// 直接叫這支的測試會抄到開發機真的設定。
     pub config: Option<&'a Path>,
+}
+
+/// 一件工作還沒推的改動：`unpushed/` 裡那兩個檔（`backup_work.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub job: JobId,
+    pub bundle_sha256: String,
+    pub note_sha256: String,
+    /// 打包檔多大。
+    pub bytes: u64,
 }
 
 /// `backup.json`。
@@ -120,6 +145,22 @@ pub struct Note {
     /// 當時有哪些工作資料夾（只記名字）：AI 那份與控制程式那份。
     pub work: Vec<String>,
     pub repos: Vec<String>,
+    // 下面這幾欄後來才加：舊的備份沒有，讀成空的；舊版程式讀到會略過。所以 `FORMAT` 不用動。
+    /// 還沒推的改動留到了哪幾件。
+    #[serde(default)]
+    pub unpushed: Vec<Kept>,
+    /// 哪幾件沒留到、為什麼。
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+    /// 沒列在 `left_out` 的還有幾件。
+    #[serde(default)]
+    pub left_out_more: usize,
+    /// 沒留，但全部已經在 GitHub 上的。
+    #[serde(default)]
+    pub on_github: Vec<OnGithub>,
+    /// 連有哪些工作都列不出來時的原因：還沒推的改動全部沒留到。
+    #[serde(default)]
+    pub unlisted: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +227,10 @@ pub fn make_with(order: &Order, say: &mut dyn FnMut(&str), before: Before) -> Re
     let mine = format!("{TMP}{}-", code(&db));
     clear_tmp(to, &mine, order.kind).map_err(|e| broke("上次做到一半的清不掉", to, &e))?;
     let tmp = to.join(format!("{mine}{name}"));
+    try_place(&tmp)?;
+    // 資料檔先、程式碼後（理由見 backup_work.rs 檔頭）。留不到的只記下來，不讓整份失敗。
+    let packing = dir_aside.join(PACKING);
+    let packed = backup_work::pack(&copy, &db, &packing, order.limits, say);
     let note = Note {
         format: FORMAT,
         kind: order.kind.name().to_string(),
@@ -196,8 +241,22 @@ pub fn make_with(order: &Order, say: &mut dyn FnMut(&str), before: Before) -> Re
         sha256: String::new(),
         work: dirs_in(&work_dir(&db)),
         repos: dirs_in(&Places::beside_work(&work_dir(&db)).repos),
+        unpushed: Vec::new(),
+        left_out: packed.left_out.clone(),
+        left_out_more: packed.left_out_more,
+        on_github: packed.on_github.clone(),
+        unlisted: packed.unlisted.clone(),
     };
-    let note = fill(&tmp, &copy, &db, note, order, say, before)?;
+    let local = Local {
+        copy: &copy,
+        packed: &packed,
+    };
+    let filled = fill(&tmp, &local, &db, note, order, say, before);
+    // 沒搬成也清：最多 1 GB，不留在資料檔那顆硬碟。
+    if let Err(why) = remove_tree(&packing) {
+        say(&format!("暫放的還沒推的改動{why}"));
+    }
+    let note = filled?;
     before(&dir)
         .and_then(|()| std::fs::rename(&tmp, &dir))
         .and_then(|()| sync_dir(to))
@@ -309,10 +368,25 @@ fn dirs_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// 在 `tmp` 寫好整份、等過磁碟、重讀比對；回填好 SHA-256 的 `backup.json` 內容。
+/// 建這一次的暫存資料夾，試寫一個小檔再刪掉。
+fn try_place(tmp: &Path) -> Result<(), Failed> {
+    make_dir(tmp).map_err(|e| broke("建不了資料夾", tmp, &e))?;
+    let small = tmp.join("try");
+    write_file(&mut vec![0; TRY_BYTES].as_slice(), &small, 0o600)
+        .and_then(|_| std::fs::remove_file(&small))
+        .map_err(|e| broke("寫不進放備份的資料夾", &small, &e))
+}
+
+/// 暫放在本機、要搬過去的。
+struct Local<'a> {
+    copy: &'a Path,
+    packed: &'a Packed,
+}
+
+/// 在 `tmp`（已經建好、空的）寫好整份、等過磁碟、重讀比對；回填好 SHA-256 的 `backup.json` 內容。
 fn fill(
     tmp: &Path,
-    copy: &Path,
+    local: &Local,
     db: &Path,
     mut note: Note,
     order: &Order,
@@ -328,9 +402,11 @@ fn fill(
     let open = |path: &Path| File::open(path).map_err(|e| broke("讀不到", path, &e));
     let synced = |path: &Path| sync_dir(path).map_err(|e| broke("等不到磁碟寫完", path, &e));
 
-    dir(tmp)?;
+    // 寫過去之後要重讀比對的：（哪個檔, 寫的時候的指紋）。
+    let mut check = Vec::new();
     let target = tmp.join("foreman.db");
-    note.sha256 = write(&mut open(copy)?, &target, 0o600)?;
+    note.sha256 = write(&mut open(local.copy)?, &target, 0o600)?;
+    check.push((target, note.sha256.clone()));
     let talks = tmp.join("talks");
     dir(&talks)?;
     for (from, suffix) in [(runs_dir(db), "-talks.json"), (work_dir(db), ".owner")] {
@@ -373,8 +449,30 @@ fn fill(
         }
         synced(&kept)?;
     }
-    let text = serde_json::to_string_pretty(&note)
-        .map_err(|e| Failed::NotMade(format!("backup.json 組不出來：{e}")))?;
+    if !local.packed.jobs.is_empty() {
+        let unpushed = tmp.join("unpushed");
+        dir(&unpushed)?;
+        for job in &local.packed.jobs {
+            let mut one = |name: &str| {
+                let from = open(&local.packed.dir.join(name))?;
+                let bytes = from.metadata().map_or(0, |m| m.len());
+                let target = unpushed.join(name);
+                let sha = write(&mut &from, &target, 0o600)?;
+                check.push((target, sha.clone()));
+                Ok((sha, bytes))
+            };
+            let [bundle, about] = file_names(*job);
+            let ((bundle_sha256, bytes), (note_sha256, _)) = (one(&bundle)?, one(&about)?);
+            note.unpushed.push(Kept {
+                job: *job,
+                bundle_sha256,
+                note_sha256,
+                bytes,
+            });
+        }
+        synced(&unpushed)?;
+    }
+    let text = note_text(&mut note)?;
     write(
         &mut format!("{text}\n").as_bytes(),
         &tmp.join("backup.json"),
@@ -382,14 +480,34 @@ fn fill(
     )?;
     synced(tmp)?;
 
-    let back = pump(&mut open(&target)?, &mut io::sink());
-    if back.map_err(|e| broke("讀不回", &target, &e))? != note.sha256 {
-        return Err(Failed::NotMade(format!(
-            "寫進去的跟讀回來的不一樣：{}",
-            target.display()
-        )));
+    for (target, sha) in check {
+        let back = pump(&mut open(&target)?, &mut io::sink());
+        if back.map_err(|e| broke("讀不回", &target, &e))? != sha {
+            return Err(Failed::NotMade(format!(
+                "寫進去的跟讀回來的不一樣：{}",
+                target.display()
+            )));
+        }
     }
     Ok(note)
+}
+
+/// `backup.json` 的內容。太大時先拿掉沒留到的原文、再拿掉檔名：讀不回來的話，刪舊備份時會不認得這一份。
+pub fn note_text(note: &mut Note) -> Result<String, Failed> {
+    let text = |note: &Note| {
+        serde_json::to_string_pretty(note)
+            .map_err(|e| Failed::NotMade(format!("backup.json 組不出來：{e}")))
+    };
+    let mut out = text(note)?;
+    for cut in [(|l| l.detail.clear()) as fn(&mut LeftOut), |l| {
+        l.files.clear()
+    }] {
+        if out.len() > NOTE_FITS {
+            note.left_out.iter_mut().for_each(cut);
+            out = text(note)?;
+        }
+    }
+    Ok(out)
 }
 
 /// 寫一個新檔、等磁碟寫完，回內容的 SHA-256。
@@ -532,6 +650,11 @@ fn note_of(dir: &Path, db: &Path) -> Option<Note> {
 /// `to` 裡同一份資料檔（`db` 是真正的完整路徑）最新的一份是幾點做的；`kind` 給了就只看那一種。
 /// 列不到（硬碟不在、還沒做過）是 `None`。
 pub fn newest(to: &Path, db: &Path, kind: Option<Kind>) -> Option<Millis> {
+    newest_note(to, db, kind).map(|note| note.at)
+}
+
+/// 同 `newest`，回那一份的 `backup.json`。
+pub fn newest_note(to: &Path, db: &Path, kind: Option<Kind>) -> Option<Note> {
     let mut names: Vec<String> = std::fs::read_dir(to)
         .ok()?
         .flatten()
@@ -542,9 +665,7 @@ pub fn newest(to: &Path, db: &Path, kind: Option<Kind>) -> Option<Millis> {
         })
         .collect();
     names.sort();
-    (names.iter().rev())
-        .find_map(|name| note_of(&to.join(name), db))
-        .map(|note| note.at)
+    (names.iter().rev()).find_map(|name| note_of(&to.join(name), db))
 }
 
 /// 出錯的原因裡，把這一次的資料夾名字拿掉：名字裡有時間，不拿掉的話同一個原因每次寫出來都不一樣。

@@ -45,7 +45,7 @@
 //!    `tidy_pr`（這次看到 PR 已關掉或已合併才有）。連不上、`gh` 沒登入或沒裝 → `retry`（不附刪除指令：沒推的可能還沒推）；
 //!    再試也一樣的 → `stuck`，附要留的指令與自己刪的指令。
 //!
-//! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，接著做得從 GitHub 上的分支重開。
+//! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，GitHub 上的分支還在；開工作不能指定分支，另開一件是從最新的主分支重做。
 
 use super::super::Mark;
 use super::super::github::push::{remote_head, taken_out};
@@ -464,7 +464,8 @@ fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, Stri
     let own = Git::local(control)
         .args(["rev-list", "-n", "1", "HEAD"])
         .args(read_ref(control, REF_AI_HEAD)?)
-        .args(["--not", &main])
+        // `--`：專案裡有檔名叫 HEAD 時，git 才知道這是版本不是檔（下面那處也是）。
+        .args(["--not", &main, "--"])
         .output()?;
     Ok(own.code != 0 || !own.stdout.is_empty())
 }
@@ -493,6 +494,7 @@ fn back_to_work_branch(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<
     let extra = Git::local(control)
         .args(["rev-list", "-n", "1", "HEAD", "--not", &one])
         .args(read_ref(control, &workspace::main_ref(&ws.project.branch))?)
+        .arg("--")
         .output()?;
     if head(control).is_err() || (extra.code == 0 && extra.stdout.is_empty()) {
         Git::local(control)
@@ -836,7 +838,7 @@ pub(super) fn fetch_cmd(ws: &OrderWorkspace, b: &str) -> String {
 }
 
 /// 這件工作改名留著的舊份（`j<工作>.kept-<時間>`），照名字裡的時間由舊到新。
-fn kept_copies(ai: &Path, job: crate::store::JobId) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn kept_copies(ai: &Path, job: crate::store::JobId) -> Result<Vec<PathBuf>, String> {
     let parent = ai.parent().ok_or("AI 那份沒有上層資料夾")?;
     let start = format!("j{job}.kept-");
     let entries = match std::fs::read_dir(parent) {

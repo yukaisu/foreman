@@ -4,7 +4,7 @@
 //! - 寫只走 `writer`：要寫的程式先在資料檔旁邊的鎖檔掛上記號，同一時間只有一支掛得上；
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
-//!   `probe.rs`（查專案查到的）五個檔，後四個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）六個檔，後五個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 
 mod apply;
@@ -113,6 +113,24 @@ pub struct NewChild {
     pub title: Words,
     pub snapshot: Snapshot,
     pub given: BTreeMap<String, Value>,
+}
+
+/// 把每日整理的一則開成工作（`store/digest.rs`）。題目由 `crate::digest::brief` 組。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenDigest {
+    pub date: String,
+    pub key: String,
+    /// 沒有是空字串。
+    pub url: String,
+    pub brief: crate::digest::Brief,
+}
+
+/// 開好的、或本來就開過的那件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DigestOpened {
+    pub job: JobId,
+    pub version: i64,
+    pub new: bool,
 }
 
 /// 開一批子工作的結果。

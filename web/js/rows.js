@@ -9,7 +9,7 @@ import {
   AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
-import { confirmLabel, disarm, draft, dropFilled, fillDraft, foldArmed, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
+import { NEED_REASON, confirmLabel, disarm, draft, dropFilled, fillDraft, foldArmed, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
 import { NOT_YET } from './topbar.js';
 import { quizArea, quizOf } from './quiz.js';
 
@@ -51,6 +51,25 @@ function rowActs(rs, ...acts) {
     rows.at(-1).append(...rs.below);
   }
   return rows;
+}
+
+// 框預設在按鈕下面；那一列貼著畫面最下緣、下面放不下時改放上面。不用捲的：捲了滑鼠底下會變成〔取消〕。
+// 每次先放回下面再量：總表重畫時還沒捲回原高度，那時量的不算數，不放回來的話開著的框會跳到上面。
+// up：重畫前框放在上面的那件（boxUp）。那件的框在上面仍整個看得到就留著：捲過之後別件進來，框才不會跳到下面。
+export const boxUp = () => document.querySelector('.over[data-up] > :is(.reason, .pop)')?.closest('[data-job]')?.dataset.job ?? null;
+export function fitBoxes(up = null) {
+  for (const box of document.querySelectorAll('.over:is(.down, [data-up]) > :is(.reason, .pop)')) {
+    const row = box.parentElement;
+    row.classList.add('down');
+    let above = box.getBoundingClientRect().bottom > innerHeight;
+    if (!above && up !== null && box.closest('[data-job]')?.dataset.job === up) {
+      row.classList.remove('down');
+      const r = box.getBoundingClientRect();
+      above = r.top >= document.querySelector('.top').getBoundingClientRect().bottom && r.bottom <= innerHeight;
+    }
+    row.classList.toggle('down', !above);
+    row.toggleAttribute('data-up', above);
+  }
 }
 
 // 送出時帶的東西。opts 見 button()。
@@ -112,7 +131,17 @@ export function button(ctx, rs, job, code, label, opts = {}) {
   // 上次替他填好的原因，這張卡已經不該填了就收掉：留著的話，這次會帶著一句對不上的原因送出去。
   if (opts.reason && !opts.fill) dropFilled(reasonKey(me));
   const armed = state.can && isArmed(me);
-  if (armed && opts.reason) rs.below.push(reasonBox(me, typeof label === 'string' ? label : ''));
+  if (armed && opts.reason) {
+    const box = reasonBox(me, typeof label === 'string' ? label : '');
+    // 「先寫一句原因再送」寫在浮著的框裡：寫在按鈕下面會多一行，整排往上移。
+    if (rs.res.textContent === NEED_REASON) {
+      const room = rs.res.dataset.room ?? null;
+      delete rs.res.dataset.room;
+      box.append(rs.res);
+      rs.res = h('span', { class: 'res bad', 'data-room': room });
+    }
+    rs.below.push(box);
+  }
   const red = armed && needsConfirm(me);
   const el = h('button', {
     ...attrs, class: `${attrs.class}${red ? ' confirm' : ''}`, disabled: !state.can || isPending(me),

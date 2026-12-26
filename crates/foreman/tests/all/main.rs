@@ -20,6 +20,8 @@ mod always_a_way_out;
 mod backup;
 #[path = "../backup_daily.rs"]
 mod backup_daily;
+#[path = "../backup_work.rs"]
+mod backup_work;
 #[path = "../batch_watch.rs"]
 mod batch_watch;
 #[path = "../board_plan.rs"]
@@ -86,6 +88,8 @@ mod criteria_again;
 mod decoy_login;
 #[path = "../deps_allowlist.rs"]
 mod deps_allowlist;
+#[path = "../digest.rs"]
+mod digest;
 #[path = "../drop_tidy.rs"]
 mod drop_tidy;
 #[path = "../drop_tidy_flow.rs"]

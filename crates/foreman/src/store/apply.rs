@@ -51,6 +51,8 @@
 //!   那句與更早的收成不用了，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
 //!   照勾過關（`grant.rs`）不經過這裡，它自己看 `unsent`。拿掉 `tests/store_words.rs` 會紅。
 
+#[path = "digest.rs"]
+pub(super) mod digest;
 #[path = "grant.rs"]
 pub(super) mod grant;
 #[path = "leftovers.rs"]

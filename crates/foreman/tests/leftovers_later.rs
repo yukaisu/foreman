@@ -26,6 +26,9 @@ use store_common::{NOW, drop_job, dump, mark_checked, move_to, passed, snapshot_
 
 const DAY: i64 = 24 * 60 * MINUTE;
 
+/// 一題的兩個選項。
+const ASKED: &str = r#"[{"key":"old","text":"舊店名","outcome":"不動","recommended":true},{"key":"new","text":"新店名","outcome":"都改","recommended":false}]"#;
+
 /// 今天起第 `n` 天的日子。
 fn on(n: i64) -> String {
     date(NOW + n * DAY)
@@ -550,7 +553,8 @@ fn a_bad_day_never_starts_at_once() {
     assert!(!said.contains("。。"), "{said}");
 }
 
-/// 你對等著的那件說的話，讀過沒讀過都帶到接手的那件，當成還沒送到（下一次叫 AI 會寫進題目）。
+/// 你對等著的那件說的話、自己選過的答案，讀過沒讀過都帶到接手的那件，當成還沒送到（下一次叫 AI 會寫進題目）；
+/// 照說的先後排，到期照預設的題不帶。再往後排一次也都還在、不重複。
 #[test]
 fn what_you_said_goes_along() {
     let mut t = t("later-chat");
@@ -558,14 +562,28 @@ fn what_you_said_goes_along() {
     t.loose(&format!(
         "INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES
          ({job}, 'you', '英文的也改', 1, 1, 2), ({job}, 'you', '還沒讀到的', 3, NULL, NULL), (1, 'you', '對別件說的', 4, NULL, NULL);
-         INSERT INTO chat (job_id, who, text, at, run, seq) VALUES ({job}, 'ai', '好', 2, 1, 1);"
+         INSERT INTO chat (job_id, who, text, at, run, seq) VALUES ({job}, 'ai', '好', 2, 1, 1);
+         INSERT INTO questions (job_id, run, question, default_answer, undoable, asked_at, options, answer, answered_as, answered_at) VALUES
+         ({job}, 1, '店名用哪一個？', 'old', 1, 1, '{ASKED}', 'new', 'chosen', 2),
+         ({job}, 1, '沒回的那題', 'old', 1, 1, '{ASKED}', 'old', 'default', 2);"
     ));
+    let want = [
+        ("英文的也改", 1, None),
+        ("回答過「店名用哪一個？」：選「新店名」", 2, None),
+        ("還沒讀到的", 3, None),
+    ];
+    let carried = |t: &T, job| {
+        let rows = t.reader().chat_of(job).unwrap();
+        let rows: Vec<_> = (rows.iter())
+            .map(|c| (c.text.as_str(), c.at, c.delivered_at))
+            .collect();
+        assert_eq!(rows, want, "工作 {job}");
+    };
     t.looked(job, false, Some(&on(9)));
-    let rows = t.reader().chat_of(3).unwrap();
-    let rows: Vec<_> = (rows.iter())
-        .map(|c| (c.text.as_str(), c.at, c.delivered_at))
-        .collect();
-    assert_eq!(rows, [("英文的也改", 1, None), ("還沒讀到的", 3, None)]);
+    carried(&t, 3);
+    assert_eq!(t.until(nine(9)), [3]);
+    t.looked(3, false, Some(&on(20)));
+    carried(&t, 4);
 }
 
 /// 真的派工單、題目、收結果：換日子那一刻下一格的 AI 沒被叫起來，舊的那件排進收尾（刪它的資料夾）。
@@ -616,4 +634,21 @@ fn the_real_path_puts_it_off_without_starting_the_next_step() {
     assert_eq!(f.status(3), Status::Pending);
     let tidies = f.sql("SELECT job_id FROM tidies WHERE job_id = 2");
     assert_eq!(tidies, ["2"], "資料夾有排進收尾");
+    // 等的時候你說了一句；到了那天（寫入那邊的時鐘不走，直接把日子改成過去的），題目裡看得到是哪天說的。
+    let db = rusqlite::Connection::open(&f.db).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    db.execute_batch(&format!(
+        "INSERT INTO chat (job_id, who, text, at) VALUES (3, 'you', '英文的也改', {});
+         UPDATE jobs SET not_before = 1, version = version + 1 WHERE id = 3",
+        NOW - DAY
+    ))
+    .unwrap();
+    for _ in 0..3 {
+        f.tick_after(1_000);
+    }
+    let asked = f.sys.asked.borrow();
+    let briefs: Vec<_> = asked.iter().filter(|(s, ..)| s == "brief").collect();
+    assert_eq!(briefs.len(), 2);
+    let text = &briefs[1].2;
+    assert!(text.contains("\n- （12/8 說的）英文的也改\n"), "{text}");
 }

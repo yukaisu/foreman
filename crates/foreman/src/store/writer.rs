@@ -32,12 +32,13 @@
 use super::schema;
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
-    BlockWrite, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone,
-    HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, MarkAct, Marked,
-    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
-    PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, SettleAct, Settled,
-    StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
+    BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
+    HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, MarkAct,
+    Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PickAct,
+    Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, SettleAct,
+    Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite,
+    TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    probe,
 };
 use crate::engine::program::github::issue;
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
@@ -106,6 +107,11 @@ enum Request {
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 收掉一件剩下的事（規則在 `leftovers.rs`）。
     Settle(Box<SettleAct>, SyncSender<Result<Settled, StoreError>>),
+    /// 每日整理的一則開成工作（規則在 `digest.rs`）。
+    OpenDigest(
+        Box<OpenDigest>,
+        SyncSender<Result<Option<DigestOpened>, StoreError>>,
+    ),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
@@ -439,6 +445,12 @@ impl Handle {
         self.ask(|reply| Request::Settle(Box::new(act), reply))
     }
 
+    /// 每日整理的一則開成一件放在「以後」的討論；開過的回那件、不再開。「討論」的步驟表還沒發布回 `None`。
+    /// 新開的發那件的通知。
+    pub fn open_digest(&self, act: OpenDigest) -> Result<Option<DigestOpened>, StoreError> {
+        self.ask(|reply| Request::OpenDigest(Box::new(act), reply))
+    }
+
     /// 把處理過的一件剩下的事拿回來；原本那件已經結束時另開一件小修。成功發兩件的通知（另開的那件有才發）。
     pub fn take_back(&self, act: TakeBackAct) -> Result<TookBack, StoreError> {
         self.ask(|reply| Request::TakeBack(Box::new(act), reply))
@@ -710,6 +722,14 @@ fn serve(
             Request::Settle(act, reply) => {
                 let result = apply::leftovers::settle(&mut conn, clock(), &act);
                 out.answer(reply, result, |s| vec![job_changed(s.job, s.version)]);
+            }
+            Request::OpenDigest(act, reply) => {
+                let result = apply::digest::open(&mut conn, clock(), &act);
+                out.answer(reply, result, |d| {
+                    (d.iter().filter(|d| d.new))
+                        .map(|d| job_changed(d.job, d.version))
+                        .collect()
+                });
             }
             Request::TakeBack(act, reply) => {
                 let result = apply::leftovers::take_back(&mut conn, clock(), &act);
@@ -1143,7 +1163,7 @@ impl Request {
             | Request::WebOff(..)
             | Request::AddKey(..)
             | Request::AutoStartOff(..) => By::Cli,
-            Request::NoticeSeen(..) => By::Web,
+            Request::NoticeSeen(..) | Request::OpenDigest(..) => By::Web,
             // 看過、計數不等磁碟：掉了只是「新的」亮底多亮一次、少算一次，不值得每打開一次面板都等。
             Request::Mark(m, _) => match **m {
                 MarkAct::Seen { .. } | MarkAct::CountPress { .. } => By::Program,
@@ -1189,6 +1209,7 @@ impl Request {
             | Request::Risk(..)
             | Request::Grant(..)
             | Request::Settle(..)
+            | Request::OpenDigest(..)
             | Request::TakeBack(..)
             | Request::Block(..)
             | Request::Leftover(..)

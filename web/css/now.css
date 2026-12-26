@@ -306,6 +306,8 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .exp.pick{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:8px}
 .reason{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:7px}
 .reason .fld{flex:1 1 200px}
+.reason .res{flex-basis:100%}
+.pf .btn.end{margin-left:auto}   /* 放不下換到第二排時也靠右 */
 
 /* ⑦ 右側面板：表頭、分頁、內容、底部按鈕區 */
 .panel{background:var(--bg);border:1px solid var(--edge);border-radius:6px;position:sticky;top:calc(var(--toph,56px) + 14px);display:flex;flex-direction:column;max-height:calc(100vh - var(--toph,56px) - 28px);min-width:0}

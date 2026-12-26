@@ -9,6 +9,7 @@
 //! 5. 當掉三次送「停過 3 次」；你自己停下再開不送，再開之後馬上當掉的照算；狀態檔寫不進去就不送、頁頂提醒，好了自己接著送。
 //! 6. 直接叫 `notify::start`（不起執行檔）：配一個不再走的巡查，送一則「卡住了」；狀態檔寫不進去的提醒，寫得進去就收掉；
 //!    沒貼網址時資料檔的變動也有收，不堆著。
+//!    放網址的檔空了一下又寫回同一個（編輯器存檔會這樣）不再說一次。
 //! 7. `notify down`：真的停著、或最後還是問不到系統才送；同一次停下只說一次；收訊網址貼錯不印內容。
 //! 8. AI 停著（`bin` 放一支讀不出版本的假 `claude`）送一則，重開不再說。
 //! 9. 結束碼不是 0（寫資料檔的那一支停了）不算你自己停；讀資料檔失敗一次不重說；頁頂提醒的兩種原因分開記；
@@ -89,7 +90,13 @@ impl Site {
     }
 
     fn paste(&self, url: &str) {
-        std::fs::write(self.beside("-chat-webhook"), format!("{url}\n")).unwrap();
+        // 寫好再換上去：直接寫會先清空，讀的那一刻剛好是空的就跟要測的事混在一起（空檔另有一支）。
+        let fresh = self.dir.join("paste");
+        let _ = std::fs::remove_file(&fresh);
+        let mut open = std::fs::OpenOptions::new();
+        let made = open.write(true).create_new(true).mode(0o600).open(&fresh);
+        std::io::Write::write_all(&mut made.unwrap(), format!("{url}\n").as_bytes()).unwrap();
+        std::fs::rename(&fresh, self.beside("-chat-webhook")).unwrap();
     }
 
     /// 一件停在關卡的工作，標題帶記號字。
@@ -527,8 +534,15 @@ fn the_record_mends_itself_and_changes_never_pile_up() {
     let said = || alert.lock().unwrap().clone();
     // 狀態檔寫不進去時停下一件；處理掉、也寫得進去之後，沒有東西要送也收掉提醒。
     let state = s.beside("-notify.json");
-    std::fs::remove_file(&state).unwrap();
-    std::fs::create_dir(&state).unwrap();
+    // 背景那條可能剛好又把檔寫回來：刪到建得成資料夾為止。
+    until(
+        "狀態檔占住",
+        || {
+            let _ = std::fs::remove_file(&state);
+            std::fs::create_dir(&state).is_ok()
+        },
+        String::new,
+    );
     let job = s.at_gate(&writer);
     until(
         "寫不進去的提醒",
@@ -656,6 +670,25 @@ fn started_fast(s: &Site, writer: &Writer) -> (notify::Running, Arc<Mutex<Option
         times,
     });
     (running.unwrap(), alert)
+}
+
+/// 編輯器存檔會先清空再寫：空了一下又寫回同一個網址，不是新的一次。
+#[test]
+fn a_file_emptied_while_saving_does_not_say_it_again() {
+    let s = Site::new("emptied");
+    let writer = s.writer();
+    let url = s.chat.url("A", TOKEN);
+    s.paste(&url);
+    let (running, _) = started_fast(&s, &writer);
+    s.chat.wait(1, "接好了");
+    let state = || std::fs::read_to_string(s.beside("-notify.json")).unwrap_or_default();
+    until("記下說過", || state().contains("\"hello\":false"), state);
+    s.paste("");
+    std::thread::sleep(Duration::from_secs(1));
+    s.paste(&url);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(s.chat.got().len(), 1, "{:#?}", s.chat.got());
+    running.finish(exit::OK);
 }
 
 #[test]

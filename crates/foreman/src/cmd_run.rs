@@ -41,6 +41,7 @@ use crate::claude_keeper::{
 use crate::claude_versions::{self, Action, Candidate, Detector, Paths};
 use crate::cmd_job::{self, Ctx};
 use crate::cmd_table::say;
+use crate::digest::Digest;
 use crate::engine::outside::{AppendLog, Outside};
 use crate::engine::{Engine, Hand, Report, Store};
 use crate::exit;
@@ -114,6 +115,8 @@ pub struct Opts {
     pub gitleaks: Option<PathBuf>,
     /// 每天的備份放哪個資料夾（`--backups`，完整路徑）。沒給照開，但不備份、頁頂亮提醒。
     pub backups: Option<PathBuf>,
+    /// 每日整理放在哪個資料夾（`--digest`，完整路徑）。沒給照開，首頁那一項寫「還沒接上」。
+    pub digest: Option<PathBuf>,
     /// `--model-rules off`：不把自己寫的規則給模型判斷看。要經過 `no_model_rules` 才算數。
     pub model_rules_off: bool,
 }
@@ -165,7 +168,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
     let (mut web_port, mut outputs, mut github, mut github_poll) = (None, None, None, None);
-    let (mut gitleaks, mut backups, mut model_rules) = (None, None, None);
+    let (mut gitleaks, mut backups, mut digest, mut model_rules) = (None, None, None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -184,6 +187,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--github-poll-ms" => &mut github_poll,
             "--gitleaks" => &mut gitleaks, // 絕對路徑；開場算指紋（outbound/gitleaks.rs）
             "--backups" => &mut backups,
+            "--digest" => &mut digest,
             "--model-rules" => &mut model_rules,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
@@ -309,6 +313,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 github_poll_ms,
                 gitleaks: gitleaks.map(PathBuf::from),
                 backups: backups.map(PathBuf::from),
+                digest: digest.map(PathBuf::from),
                 model_rules_off: model_rules.is_some(),
             })
         }
@@ -469,7 +474,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     if outbound.is_none() {
         gate.without_gitleaks(cmd_job::now());
     }
+    gate.with_digest(opts.digest.clone().map(Digest::new));
+    // 印給人照貼的指令要不要帶 `--db`：資料檔不在預設位置才帶。
+    let db_flag = Some(full.as_path()).filter(|p| usual.as_deref() != Some(p));
     let dirs = Dirs {
+        db_flag,
         no_model_rules,
         runs: &runs,
         work: &work,
@@ -588,7 +597,6 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     }
     let notice = notice(&db, &writer, &gate, page_url);
     let exe = cmd_job::discuss::exe();
-    let db_flag = Some(full.as_path()).filter(|p| usual.as_deref() != Some(p));
     let (mut shipped, unread) = Shipped::new(&exe, &db, db_flag, modified(Path::new(&exe)));
     for l in unread {
         say(&l);
@@ -767,6 +775,10 @@ pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
     // 現在在不在不查：那顆硬碟可能剛好沒接，開起來之後會自己再試。
     if let Some(to) = opts.backups.as_ref().filter(|p| !p.is_absolute()) {
         errors.push(format!("--backups 要給完整路徑，給的是 {}", to.display()));
+    }
+    // 不在不擋啟動：首頁那一項自己寫找不到。
+    if let Some(from) = opts.digest.as_ref().filter(|p| !p.is_absolute()) {
+        errors.push(format!("--digest 要給完整路徑，給的是 {}", from.display()));
     }
     match db {
         Some(db) if errors.is_empty() => Ok(db),
@@ -1062,6 +1074,8 @@ fn is_program(file: &Path) -> bool {
 
 /// 資料檔旁邊那幾個資料夾：每次執行的、AI 的、放產出的上層。
 struct Dirs<'a> {
+    /// 資料檔不在預設位置時是它的位置（`Config::db_note`）。
+    db_flag: Option<&'a Path>,
     runs: &'a Path,
     work: &'a Path,
     outputs: &'a Path,
@@ -1087,6 +1101,7 @@ fn watcher(
     gate: &Gate,
 ) -> Result<Watcher<Systemd>, String> {
     let Dirs {
+        db_flag,
         runs,
         work,
         outputs,
@@ -1126,6 +1141,9 @@ fn watcher(
         vec![exe.clone().into_os_string(), "worker".into()],
         vec![exe_text, "fake-ai".to_string()],
     );
+    config.db_note = db_flag.map_or_else(String::new, |p| {
+        format!(" --db {}", cmd_job::shell_word(&p.to_string_lossy()))
+    });
     config.outputs_root = Some(outputs.to_path_buf());
     config.stage = crate::cmd_stage::is_stage(db);
     config.github = github.clone();

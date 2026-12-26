@@ -347,7 +347,8 @@ fn print_talks(
                 .one_read(|s| s.accounts())
                 .ok()
                 .and_then(|all| all.into_iter().find(|r| r.account == a));
-            text::account_line(a, row.as_ref(), now)
+            let release = ctx.account_cmd(&format!("release {a}"));
+            text::account_line(a, row.as_ref(), now, &release)
         }
         None => "還沒記到帳號".to_string(),
     };

@@ -10,7 +10,7 @@
 //! - 一件工作附帶的資料壞了（例如摘要那句存成數字）只空那一格，工作照常顯示，整包的 `health` 多一則
 //!   寫哪一件哪一格；使用者選的，理由是一句摘要壞了不該讓整件停擺。
 //! - 停在先看那關的改版工作只出改版報告（`revisions`），不列進 `jobs`（`upgrade.rs`）。
-//! - 還沒接上的那九欄整欄不放（見格式說明「可以整欄不給的」），不給空值：空值會被畫成「真的沒有」。
+//! - 還沒接上的那幾欄（沒給 `--digest` 時含每日整理）整欄不放（見格式說明「可以整欄不給的」），不給空值：空值會被畫成「真的沒有」。
 
 mod extra;
 pub(crate) mod files;
@@ -51,6 +51,8 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
 /// 那是「這個瀏覽器、這次開機」的事，由送出去的那一層補。
 /// `gate` 是看工人的那一塊最近一輪算的起 AI 前那幾關：每件的 `ai.blocked` 與沒設擋的那則 `health` 從它現算，不存。
 pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, StoreError> {
+    // 讀日報的檔不佔著唯讀交易。
+    let digest = gate.digest().map(|d| d.home(now));
     reader.one_read(|s| {
         let all = s.jobs()?;
         // 停在先看那關的改版工作只出改版報告，`jobs` 不再列那件（同一件事不出現兩次）。
@@ -150,6 +152,9 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         // 平常整欄不給。給「上一輪幾點」的話每秒都在變，整頁會一直重畫；這個值停住期間不變。
         if let Some(since) = gate.stalled_since(now) {
             all["stalled_since"] = json!(since);
+        }
+        if let Some(digest) = &digest {
+            all["digest"] = digest.clone();
         }
         Ok(all)
     })
@@ -270,8 +275,13 @@ pub fn one_job(
     })
 }
 
-/// 點開面板要的內容，回整個成功的回應。產出清單在讀完資料檔之後才去看資料夾，不佔著唯讀交易。
+/// 點開面板要的內容，沒接每日整理。測試用。
 pub fn panel(reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
+    panel_gated(reader, &Gate::new(true), ask, now)
+}
+
+/// 點開面板要的內容，回整個成功的回應。產出清單在讀完資料檔之後才去看資料夾，不佔著唯讀交易。
+pub fn panel_gated(reader: &Reader, gate: &Gate, ask: Ask, now: Millis) -> Result<Value, Miss> {
     let id = match ask {
         Ask::Job(id) => id,
         Ask::Revision(id) => {
@@ -283,8 +293,9 @@ pub fn panel(reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
             return Ok(json!({"format": FORMAT, "ok": true, "report_panel": panel}));
         }
         // 不寫 `_`：多一種面板時這裡編不過，逼著想清楚這一關給不給。
-        Ask::Digest(_) | Ask::Standup(_) => {
-            return Err(Miss::NotFound("這一關還沒接上".to_string()));
+        Ask::Digest(date) => return digest_panel(reader, gate, &date),
+        Ask::Standup(_) => {
+            return Err(Miss::NotFound(NOT_WIRED.to_string()));
         }
     };
     let (mut panel, dir) = reader.one_read(|s| panel::read(s, id))??;
@@ -293,6 +304,28 @@ pub fn panel(reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
         None => Value::Null,
     };
     Ok(json!({"format": FORMAT, "ok": true, "panel": panel}))
+}
+
+const NOT_WIRED: &str = "這一關還沒接上";
+
+/// 每日整理的一天：檔在交易外面讀，交易裡只查哪幾則開成了工作。
+fn digest_panel(reader: &Reader, gate: &Gate, date: &str) -> Result<Value, Miss> {
+    let digest = gate
+        .digest()
+        .ok_or_else(|| Miss::NotFound(NOT_WIRED.to_string()))?;
+    let items = digest.read(date).map(|d| d.items).unwrap_or_default();
+    let taken = reader.one_read(|s| {
+        let mut taken = BTreeMap::new();
+        for i in &items {
+            if let Some(job) = s.digest_taken(&i.date, &i.key, &i.url)? {
+                taken.insert(i.id, job);
+            }
+        }
+        Ok(taken)
+    })?;
+    let panel = (digest.panel(date, &taken).map_err(Miss::Server)?)
+        .ok_or_else(|| Miss::NotFound(format!("找不到 {date} 的每日整理")))?;
+    Ok(json!({"format": FORMAT, "ok": true, "digest_panel": panel}))
 }
 
 /// 產出資料夾裡的一個檔：路徑與種類。只給清單上列得出來的（`files::listed` 一條規則管清單與這裡）。
