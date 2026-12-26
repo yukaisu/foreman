@@ -18,6 +18,8 @@
 mod backup;
 #[path = "../backup_daily.rs"]
 mod backup_daily;
+#[path = "../backup_work.rs"]
+mod backup_work;
 #[path = "../board_plan.rs"]
 mod board_plan;
 #[path = "../chat_flow.rs"]

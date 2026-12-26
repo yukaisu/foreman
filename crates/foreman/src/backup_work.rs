@@ -900,16 +900,15 @@ impl LeftOut {
             }
             Kind::FileTooBig => {
                 let shown = self.files.iter().take(files).map(|f| short(f, name));
-                let mut shown = shown.collect::<Vec<_>>().join("、");
-                if self.files_all > files.min(self.files.len()) {
-                    shown.push_str(&format!(" 等 {} 個檔合起來", self.files_all));
-                } else if self.files_all > 1 {
-                    shown.push_str(" 合起來");
-                } else {
-                    shown.push(' ');
-                }
+                let shown = shown.collect::<Vec<_>>().join("、");
                 let one = MAX_FILE_BYTES / MIB;
-                format!("{shown}{}，一個檔超過 {one} MB", about(self.bytes))
+                if self.files_all == 1 {
+                    format!("{shown} {}，超過 {one} MB", about(self.bytes))
+                } else if self.files_all > files.min(self.files.len()) {
+                    format!("{shown} 等 {} 個檔，每個超過 {one} MB", self.files_all)
+                } else {
+                    format!("{shown}，每個超過 {one} MB")
+                }
             }
             Kind::NoTurn => format!(
                 "整份備份滿 {} GB 或 {} 分鐘，沒輪到它",
@@ -968,7 +967,13 @@ const ON_HOME: usize = 5;
 pub fn alert(left_out: &[LeftOut], more: usize) -> Option<String> {
     let mut each: BTreeMap<JobId, Vec<String>> = BTreeMap::new();
     for left in left_out {
-        each.entry(left.job).or_default().push(left.brief());
+        let why = each.entry(left.job).or_default();
+        // 同一件的第二種原因只會是舊份（其他幾種不會一起出現），短寫：整則才不會超過。
+        why.push(if why.is_empty() {
+            left.brief()
+        } else {
+            "舊份也沒留到".to_string()
+        });
     }
     if each.is_empty() {
         return None;

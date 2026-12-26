@@ -463,7 +463,7 @@ fn fill(
 }
 
 /// `backup.json` 的內容。太大時先拿掉沒留到的原文、再拿掉檔名：讀不回來的話，刪舊備份時會不認得這一份。
-fn note_text(note: &mut Note) -> Result<String, Failed> {
+pub fn note_text(note: &mut Note) -> Result<String, Failed> {
     let text = |note: &Note| {
         serde_json::to_string_pretty(note)
             .map_err(|e| Failed::NotMade(format!("backup.json 組不出來：{e}")))

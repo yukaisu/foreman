@@ -11,10 +11,13 @@
 
 mod exec_file;
 mod store_common;
+mod workspace_common;
 
 use foreman::backup::{
     Failed, KEEP_DAILY, KEEP_MANUAL, Kind, Made, Note, Order, make, make_with, newest, without_name,
 };
+use foreman::backup_work::{Kind as Why, LeftOut, Limits, Only};
+use foreman::store::By;
 use foreman::store::read::{self, CopyError};
 use foreman::store::writer::{Writer, beside};
 use rusqlite::Connection;
@@ -58,6 +61,7 @@ impl Site {
             kind: Kind::Manual,
             now: NOW,
             program,
+            limits: Limits::default(),
         }
     }
 
@@ -269,7 +273,8 @@ fn a_place_that_cannot_take_it_is_an_error() {
     let lock = std::fs::File::open(beside(&s.db, ".backup").join("backup.lock")).unwrap();
     lock.lock().unwrap();
     s.not_made("另一個備份正在跑");
-    drop(lock);
+    // 明確放掉、不靠關檔：別的測試剛好在起子程序時，子程序手上還有這個檔。
+    lock.unlock().unwrap();
     s.make().unwrap();
     // 同一秒再做一份：不蓋過好的那份。
     let before = sha(&s.to.join(NAME).join("backup.json"));
@@ -320,6 +325,149 @@ fn a_half_made_one_never_looks_good() {
         ]
     );
     assert_eq!(s.names(), BTreeSet::from([NAME.to_string()]));
+}
+
+/// 還沒推的改動放進 `unpushed/`：只有本人讀得到、指紋對；每一步（含那兩個檔）寫不進去，留下的都只叫 `.tmp-`；
+/// 寫好之後被改掉的不算做成；本機暫放的收乾淨。
+#[test]
+fn unpushed_work_goes_in_with_the_same_care() {
+    let ws = workspace_common::site("backup-unpushed");
+    let db = ws.dir.join("db");
+    let w = Writer::open(&db, clock()).unwrap();
+    w.handle().open_job(new_job("一")).unwrap();
+    let mut project = ws.project();
+    project.name = "foreman".to_string();
+    w.handle().set_project(project, By::Cli).unwrap();
+    drop(w);
+    ws.opened(1);
+    std::fs::create_dir(ws.dir.join("disk")).unwrap();
+    let to = ws.dir.join("disk/backups");
+    let order = |now| Order {
+        db: &db,
+        to: &to,
+        kind: Kind::Manual,
+        now,
+        program: &[],
+        limits: Limits::default(),
+    };
+    let made = make(&order(NOW), &mut |l| panic!("{l}")).unwrap();
+    let dir = made.dir.join("unpushed");
+    let want = [("j1.bundle", 0o600), ("j1.json", 0o600)];
+    assert_eq!(tree(&dir), want.map(|(p, m)| (p.to_string(), m)));
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let kept = &made.note.unpushed[0];
+    assert_eq!(
+        (kept.job, &kept.bundle_sha256, &kept.note_sha256),
+        (1, &sha(&dir.join("j1.bundle")), &sha(&dir.join("j1.json")))
+    );
+    assert!(made.note.left_out.is_empty() && made.note.unpushed.len() == 1);
+    let clean = BTreeSet::from(["backup.lock".to_string()]);
+    assert_eq!(names(&beside(&db, ".backup")), clean);
+
+    for stop in ["j1.bundle", "j1.json", "backup.json"] {
+        let r = make_with(&order(NOW + 1_000), &mut |_| {}, &mut |path| {
+            if path.ends_with(stop) {
+                return Err(std::io::Error::from(std::io::ErrorKind::StorageFull));
+            }
+            Ok(())
+        });
+        assert!(matches!(r, Err(Failed::NotMade(_))), "{stop}：{r:?}");
+        let odd = |n: &String| *n != NAME && !n.starts_with(".tmp-");
+        assert_eq!(names(&to).into_iter().find(odd), None, "{stop}");
+        let aside = names(&beside(&db, ".backup"));
+        assert!(!aside.contains("packing"), "{stop}：{aside:?}");
+    }
+    let r = make_with(&order(NOW + 1_000), &mut |_| {}, &mut |path| {
+        if path.ends_with("backup.json") {
+            std::fs::write(path.with_file_name("unpushed").join("j1.bundle"), "壞了")?;
+        }
+        Ok(())
+    });
+    match r {
+        Err(Failed::NotMade(why)) => assert!(why.contains("j1.bundle"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 沒留到的很多、原因很長時 `backup.json` 還讀得回來（不然刪舊的會不認得它）；沒有新欄位的舊備份讀得懂、照樣刪得到。
+#[test]
+fn the_note_stays_readable() {
+    let s = Site::new("note");
+    let repos = beside(&s.db, "-repos");
+    // 專案沒登記：每件都沒留到。
+    let w = Writer::open(&s.db, clock()).unwrap();
+    for _ in 0..300 {
+        w.handle().open_job(new_job("多")).unwrap();
+    }
+    drop(w);
+    for job in 1..=302 {
+        std::fs::create_dir_all(repos.join(format!("j{job}"))).unwrap();
+    }
+    let made = s.make().unwrap();
+    assert_eq!(
+        (made.note.left_out.len(), made.note.left_out_more),
+        (200, 102)
+    );
+    let first = LeftOut {
+        job: 1,
+        kind: Why::NoProject,
+        only: Only::Nothing,
+        bytes: 0,
+        files: Vec::new(),
+        files_all: 0,
+        detail: String::new(),
+    };
+    assert_eq!(made.note.left_out[0], first);
+
+    // 每一筆都長到底：先丟原文，還太大再丟檔名。
+    let long = LeftOut {
+        files: vec!["\u{1}長".repeat(100); 5],
+        detail: "長".repeat(200),
+        ..first
+    };
+    let mut note = Note {
+        left_out: vec![long; 200],
+        ..made.note.clone()
+    };
+    let text = foreman::backup::note_text(&mut note).unwrap();
+    assert!(text.len() <= 512 * 1024, "{}", text.len());
+    assert_eq!(serde_json::from_str::<Note>(&text).unwrap(), note);
+
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(made.dir.join("backup.json")).unwrap()).unwrap();
+    for key in ["unpushed", "left_out", "left_out_more", "on_github"] {
+        assert!(old.as_object_mut().unwrap().remove(key).is_some(), "{key}");
+    }
+    for i in 1..=KEEP_MANUAL {
+        let dir = s.to.join(format!("202601{i:02}-000000-manual"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("backup.json"), old.to_string()).unwrap();
+    }
+    let mut order = s.order(&[]);
+    order.now = NOW + 1_000;
+    make(&order, &mut |_| {}).unwrap();
+    let left = s.names();
+    assert_eq!(left.len(), KEEP_MANUAL);
+    assert!(!left.contains("20260102-000000-manual"), "{left:?}");
+}
+
+/// 放備份的地方寫不進去：還沒開始打包就停。
+#[test]
+fn nothing_is_packed_when_the_place_is_full() {
+    let s = Site::new("full");
+    std::fs::create_dir_all(beside(&s.db, "-repos").join("j1")).unwrap();
+    std::fs::create_dir(&s.to).unwrap();
+    let mode = |m| std::fs::set_permissions(&s.to, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    // 上次留下的還在＝這次沒走到打包（打包一開始就會清它）。
+    let packing = beside(&s.db, ".backup").join("packing");
+    std::fs::create_dir_all(&packing).unwrap();
+    s.not_made("建不了資料夾");
+    assert!(packing.exists(), "寫不進去還是打包了");
+    mode(0o700);
+    s.make().unwrap();
+    assert!(!packing.exists());
 }
 
 /// 檢查副本查不下去時分兩種：副本開不了不能說成資料檔壞了，不然首頁會叫人先不要關控制程式。
@@ -505,7 +653,7 @@ fn the_two_kinds_do_not_touch_each_other() {
     s.make().unwrap();
     assert!(half("daily").exists(), "把每天那份做到一半的刪了");
     assert!(!half("manual").exists());
-    drop(lock);
+    lock.unlock().unwrap();
     let _lock = held(".backup");
     make(&daily(NOW + 1_000), &mut |_| {}).unwrap();
     assert!(!half("daily").exists());
