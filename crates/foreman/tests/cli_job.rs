@@ -1877,6 +1877,100 @@ fn talks_say(out: &str, state: &str, talk: usize, again: usize) {
     assert_eq!(out.matches("要它再做一次").count(), again, "{state}：{out}");
 }
 
+/// 換過帳號的那次執行：「開始做」那行接上開始時的帳號與換成哪個、幾點，最後「最近一次記到的帳號」是換成的那個；
+/// 沒有紀錄檔、紀錄檔被換成管道：輸出跟沒換過一字不差、不卡住。壞掉的行略過、其他照印。
+#[test]
+fn show_prints_account_switch() {
+    use foreman::store::{Ledger, LedgerAct};
+    let p = site("show-switch");
+    let table =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/code-change.toml");
+    let table = table.to_str().unwrap();
+    let mut args = vec!["job", "new", table, "--project", "foreman", "--title", "換"];
+    args.extend(["--given", "touches_ui=false", "--given", "risk=low"]);
+    args.extend(["--risk-why", "只改一句話", "--now"]);
+    let o = p.run(&args);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let runs = p.dir.join("data/foreman.db-runs");
+    let run = foreman::worker::message::run_dir(&runs, 1, 1);
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        runs.join("j1-talks.json"),
+        r#"{"format":1,"talks":{"main":"x1"}}"#,
+    )
+    .unwrap();
+    let file = run.join("account-switches.jsonl");
+    let show = || {
+        let o = p.run(&["job", "show", "1"]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        o.out
+    };
+    // 2020-01-01 起第 n 天的 12:05（台北）：不是今天，時間會帶日期。
+    let line = |n: i64, account: &str| {
+        let at = 1_577_851_500_000 + n * 86_400_000;
+        format!("{{\"at\":{at},\"account\":\"{account}\"}}\n")
+    };
+
+    // 開始時沒讀到帳號，後來換過。
+    std::fs::write(&file, line(0, "b@example.com")).unwrap();
+    let out = show();
+    let want = "，開始時沒讀到帳號，1/1 12:05 換成 b@example.com\n";
+    assert!(out.contains(want), "{out}");
+    assert!(
+        out.contains("AI 對話 main：x1，最近一次記到的帳號 b@example.com\n"),
+        "{out}"
+    );
+
+    with_writer(&p.db, |h| {
+        let account = "a@example.com".to_string();
+        let write = Ledger::Account { account };
+        h.ledger(LedgerAct {
+            job: 1,
+            run: 1,
+            write,
+        })
+        .unwrap()
+    });
+    std::fs::remove_file(&file).unwrap();
+    let plain = show();
+    assert!(
+        !plain.contains("換成") && !plain.contains("開始時"),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("最近一次記到的帳號 a@example.com\n"),
+        "{plain}"
+    );
+
+    // 讀不懂的、時間大到算不出幾點的、帳號長得不像話的、還沒寫完的最後一行：都略過。控制字元不會跑到畫面上。
+    let mut text = line(0, "b@example.com") + "壞掉的一行\n";
+    text += &format!("{{\"at\":{},\"account\":\"huge\"}}\n", i64::MAX);
+    text += &line(1, &"x".repeat(5000));
+    text += &line(1, "\\u200b");
+    text += &line(1, "c\\u001b[2Jc@example.com");
+    // 不是文字的一行，最後半行切在字中間。
+    let mut bytes = b"\xff\xfe\n".to_vec();
+    bytes.extend(text.into_bytes());
+    bytes.extend(line(2, "half").trim_end().bytes().chain([0xe5]));
+    std::fs::write(&file, bytes).unwrap();
+    let out = show();
+    let want = "，開始時帳號 a@example.com，1/1 12:05 換成 b@example.com、1/2 12:05 換成 c [2Jc@example.com\n";
+    assert!(out.contains(want), "{out}");
+
+    // 換 7 次只印最近 5 次。
+    let all: String = (0..7).map(|n| line(n, &format!("u{n}@x"))).collect();
+    std::fs::write(&file, all).unwrap();
+    let out = show();
+    let want = "，開始時帳號 a@example.com，更早還換過 2 次，1/3 12:05 換成 u2@x、";
+    assert!(out.contains(want), "{out}");
+    assert!(out.contains("、1/7 12:05 換成 u6@x\n"), "{out}");
+
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    assert_eq!(show(), plain);
+}
+
 /// 工作細節最後印 AI 用過的對話與帳號；沒做完時給重試指令（帶目前的版本號），還沒收掉的指去網頁〔對話〕；
 /// 沒有對話不印；對話紀錄讀不懂印一行原因、結束碼照舊。
 #[test]

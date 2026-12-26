@@ -11,6 +11,7 @@ use crate::store::RunRow;
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
 use crate::store::{HistoryRow, JobId, JobRow, Millis, Read, StoreError, Unreadable};
+use crate::worker::account_switch;
 use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
 use foreman_core::decide::{Note, Status, Why};
@@ -335,12 +336,14 @@ fn print_talks(
             return;
         }
     };
-    // 程式格的執行也開一列、不會有帳號：取最近一次記到帳號的那次。
-    let account = match runs
-        .iter()
-        .rev()
-        .find_map(|r: &RunRow| r.account.as_deref())
-    {
+    // 程式格的執行也開一列、不會有帳號：取最近一次記到帳號的那次；那次做到一半換過的，取最後換成的那個。
+    let last = runs.iter().rev().find_map(|r: &RunRow| {
+        account_switch::read(&run_dir(&runs_dir(&ctx.db), job, r.run))
+            .pop()
+            .map(|s| text::plain(&s.account))
+            .or_else(|| r.account.clone())
+    });
+    let account = match last.as_deref() {
         // 那個帳號的用量與停用接在後面；讀不到帳號表只少那一段。
         Some(a) => {
             let row = reader
@@ -594,7 +597,7 @@ fn print_checks_way_on(
 }
 
 /// 歷史從第一筆換版的 `from` 那份表開始印（沒換過就是工作現在那份），遇到換版換成 `to` 那份。
-/// `runs` 是這件工作每次執行的列，「開始做」那行接上那次實際用的模型。
+/// `runs` 是這件工作每次執行的列，「開始做」那行接上那次實際用的模型，做到一半換過帳號的再接換成哪個。
 /// `denied` 是 AI 被擋下的動作，照時間插在中間、沒有序號（它不是工作往下走的一步）：同一時間歷史先印；
 /// 比最後一筆歷史晚的（正在跑的那一格）印在結尾。
 #[allow(clippy::too_many_arguments)]
@@ -659,6 +662,8 @@ fn print_history(
         if let Note::Entered { step, run, .. } = h.note {
             let row = runs.iter().find(|r| r.run == run);
             line.push_str(&text::model_tail(steps.is_ai(step), row));
+            let switched = account_switch::read(&run_dir(&runs_dir(&ctx.db), job, run));
+            line.push_str(&text::switched_tail(row, &switched, now));
         }
         say(&format!(
             "{:>4}  {}  {}  {line}",

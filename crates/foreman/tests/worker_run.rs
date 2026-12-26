@@ -12,12 +12,14 @@
 
 mod worker_common;
 
+use foreman::worker::account_switch;
 use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::message::{
     BEAT_FILE, Beat, ChatLine, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STEPS_FILE,
     chat_uuid, read_ai_said, read_beat, read_finish, read_heard, write_beat, write_finish,
     write_say,
 };
+use foreman::worker::run::prompt_text;
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -549,6 +551,132 @@ fn account_is_read_before_the_ai_starts() {
         "sh 當假 AI 時腳本被多跑了"
     );
     assert!(!ran.stderr.contains("讀不到這次用的帳號"), "{}", ran.stderr);
+}
+
+// ---- 做到一半換帳號：換成哪個、幾點記在執行資料夾 ----
+
+const A: &str = "a@example.com";
+const B: &str = "b@example.com";
+
+/// 登入的帳號由測試隨時改的一次執行：假 AI 等到 `finish` 才做完。`every` 是多久讀一次帳號（毫秒）。
+struct Login {
+    dir: std::path::PathBuf,
+    worker: worker_common::Worker,
+}
+
+impl Login {
+    fn start(name: &str, account: &str, every: u64) -> Login {
+        let home = temp_dir(&format!("{name}-login"));
+        let (login, log) = (home.join("login"), home.join("reads"));
+        std::fs::write(&login, account).unwrap();
+        let prompt = "fake: sh while [ ! -e go ]; do sleep 0.02; done\nfake: result passed";
+        let mut o = order(prompt, fake_ai());
+        o.account_every_ms = Some(every);
+        for (key, path) in [("FILE", &login), ("LOG", &log)] {
+            let path = path.to_string_lossy().into_owned();
+            o.ai.env.insert(format!("FOREMAN_FAKE_ACCOUNT_{key}"), path);
+        }
+        std::fs::write(home.join("prompt"), prompt_text(&o)).unwrap();
+        let dir = prepared(name, &o);
+        let worker = start_worker(&dir);
+        let l = Login { dir, worker };
+        // 有回報代表起 AI 前那次已經讀完（假 AI 先記「讀過」才讀，數次數分不出讀完沒）。
+        wait_until(Duration::from_secs(20), "第一次回報", || {
+            read_beat(&l.dir).is_ok_and(|b| b.is_some())
+        });
+        l
+    }
+
+    fn home(&self) -> std::path::PathBuf {
+        let run = self.dir.parent().unwrap();
+        let name = run.file_name().unwrap().to_string_lossy().into_owned();
+        run.with_file_name(format!("{name}-login"))
+    }
+
+    fn reads(&self) -> usize {
+        std::fs::read_to_string(self.home().join("reads")).map_or(0, |t| t.lines().count())
+    }
+
+    fn wait_reads(&self, n: usize) {
+        wait_until(Duration::from_secs(20), "再讀幾次帳號", || {
+            self.reads() >= n
+        });
+    }
+
+    /// 換登入的帳號，等工人真的用新的讀完一次：再多兩次，第二次開始讀時前一次已經判完。
+    fn switch(&self, account: &str) {
+        std::fs::write(self.home().join("login"), account).unwrap();
+        self.wait_reads(self.reads() + 2);
+    }
+
+    fn finish(self) -> (std::path::PathBuf, worker_common::Ran) {
+        std::fs::write(self.dir.join("go"), "").unwrap();
+        let ran = self.worker.wait();
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        (self.dir, ran)
+    }
+}
+
+fn switched_to(dir: &Path) -> Vec<String> {
+    account_switch::read(dir)
+        .into_iter()
+        .map(|s| s.account)
+        .collect()
+}
+
+/// 換過去、讀到之後又換回來：兩次都記，時間照順序；回報、結果的帳號仍是開始時那個；給 AI 的題目裡沒有帳號。
+#[test]
+fn account_switch_midway_is_written() {
+    let before = foreman::cmd_job::now();
+    let l = Login::start("switch-midway", A, 50);
+    l.switch(B);
+    assert_eq!(
+        read_beat(&l.dir).unwrap().unwrap().account.as_deref(),
+        Some(A)
+    );
+    l.switch(A);
+    let prompt = std::fs::read_to_string(l.home().join("prompt")).unwrap();
+    assert!(!prompt.contains("@example.com"), "{prompt}");
+    let (dir, ran) = l.finish();
+    assert_eq!(switched_to(&dir), [B, A], "{}", ran.stderr);
+    let at: Vec<i64> = account_switch::read(&dir).iter().map(|s| s.at).collect();
+    assert!(before <= at[0] && at[0] <= at[1], "{at:?}");
+    assert_eq!(finish(&dir).account.as_deref(), Some(A));
+}
+
+/// 同一個帳號、中途讀不到、再讀到同一個：都不算換，沒有紀錄檔；讀不到好幾次只印一行。
+#[test]
+fn account_switch_not_written_when_same_or_unreadable() {
+    let l = Login::start("switch-none", A, 50);
+    l.wait_reads(4);
+    l.switch("");
+    l.wait_reads(l.reads() + 3);
+    l.switch(A);
+    let (dir, ran) = l.finish();
+    assert!(!dir.join(account_switch::SWITCHES_FILE).exists());
+    assert_eq!(ran.stderr.matches("讀不到").count(), 1, "{}", ran.stderr);
+}
+
+/// 開始時讀不到：第一次讀到的只當比較的起點，之後再換才記；讀不到那行起 AI 前印過，不再印。
+#[test]
+fn account_switch_starts_from_the_first_read() {
+    let l = Login::start("switch-late", "", 50);
+    l.wait_reads(4);
+    l.switch(A);
+    l.switch(B);
+    let (dir, ran) = l.finish();
+    assert_eq!(switched_to(&dir), [B], "{}", ran.stderr);
+    assert_eq!(finish(&dir).account, None);
+    assert_eq!(ran.stderr.matches("讀不到").count(), 1, "{}", ran.stderr);
+}
+
+/// 快做完才換帳號、還沒輪到下一次讀：交出結果後補讀的那次記得到。
+#[test]
+fn account_switch_just_before_the_end() {
+    let l = Login::start("switch-end", A, 600_000);
+    std::fs::write(l.home().join("login"), B).unwrap();
+    let (dir, ran) = l.finish();
+    assert_eq!(switched_to(&dir), [B], "{}", ran.stderr);
 }
 
 // ---- 你說的話（插話）：送進 AI 輸入、讀到才算、送了沒讀到的結果不算 ----

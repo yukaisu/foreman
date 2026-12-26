@@ -9,6 +9,7 @@ use crate::store::denials::DeniedRow;
 use crate::store::snap::AccountRow;
 use crate::store::{By, JobId, LeftoverRow, Millis, Read, RunRow, StoreError, WrapUp};
 use crate::taipei;
+use crate::worker::account_switch::AccountSwitch;
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
@@ -915,6 +916,31 @@ pub fn model_tail(is_ai: bool, run: Option<&RunRow>) -> String {
         None if is_ai && run.is_none_or(|r| r.ended_at.is_some()) => "，模型沒寫".to_string(),
         None => String::new(),
     }
+}
+
+/// 「開始做」那行印幾次換帳號（最近的）；更早的只寫幾次。一格換超過 5 次很少見，全印會把一行撐得很長。
+const SWITCHES_SHOWN: usize = 5;
+
+/// 歷史「開始做」那行最後面：那次執行做到一半換過帳號才印
+/// 「，開始時帳號 a@x.com，14:05 換成 b@x.com、15:10 換成 c@x.com」。沒換過是空字串。
+/// 帳號要過 `plain`：紀錄檔在執行資料夾，AI 改得到。
+pub fn switched_tail(run: Option<&RunRow>, switched: &[AccountSwitch], now: Millis) -> String {
+    if switched.is_empty() {
+        return String::new();
+    }
+    let mut text = match run.and_then(|r| r.account.as_deref()) {
+        Some(a) => format!("，開始時帳號 {}", plain(a)),
+        None => "，開始時沒讀到帳號".to_string(),
+    };
+    let early = switched.len().saturating_sub(SWITCHES_SHOWN);
+    if early > 0 {
+        text.push_str(&format!("，更早還換過 {early} 次"));
+    }
+    let shown: Vec<String> = (switched[early..].iter())
+        .map(|s| format!("{} 換成 {}", taipei::clock(now, s.at), plain(&s.account)))
+        .collect();
+    text.push_str(&format!("，{}", shown.join("、")));
+    text
 }
 
 /// 別人寫的字給人看之前（終端機、新首頁的面板）：控制字元（含換行、Esc）與看不見的方向字元換成空白。

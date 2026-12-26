@@ -1534,6 +1534,7 @@ impl<V: Services> Watcher<V> {
             wait_after_result_ms: self.config.wait_after_result_ms,
             outage_wait_ms: self.config.outage_wait_ms,
             account_limit_ms: None,
+            account_every_ms: None,
             // 不收改檔的表：AI 自己的資料夾都是草稿（複製進來的專案、中間檔），不取回也不跟它交的清單比。
             collect: if table.no_changes {
                 CollectKind::Off
