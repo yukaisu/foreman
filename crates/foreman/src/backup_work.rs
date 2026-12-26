@@ -1032,9 +1032,7 @@ impl LeftOut {
             Only::Nothing => "沒留到".to_string(),
             Only::Commits => "只留到已經存成提交的".to_string(),
             Only::NoOld => "少留換新前留著的舊份".to_string(),
-            Only::NoEntries => {
-                "少留以前每次進格時的內容（AI 現在的改動有留到，不用處理）".to_string()
-            }
+            Only::NoEntries => "少留以前每次進格時的內容（不是還沒推的改動，不用處理）".to_string(),
             Only::FewFiles => format!("少留 {} 個檔", self.files_all),
         };
         let detail = match self.detail.as_str() {

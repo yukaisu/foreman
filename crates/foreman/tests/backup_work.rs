@@ -19,6 +19,7 @@ use foreman::store::writer::Writer;
 use foreman::store::{By, JobId};
 use foreman::workspace::git::{Git, STUCK, until};
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use store_common::{clock, new_job};
@@ -514,18 +515,20 @@ fn copy_dir(from: &Path, to: &Path) {
 /// 大的是以前進格的記號、或換新前的舊份：只少那一樣，AI 現在的內容照留，原因不怪到它頭上。
 #[test]
 fn only_the_big_part_is_left_out() {
-    let d = desk("parts", 2, 2);
-    for job in [1, 2] {
+    let d = desk("parts", 3, 3);
+    for job in [1, 2, 3] {
         d.commit(job, "提交.bin", &noise(150_000));
         d.write(job, "現在.txt", b"now");
     }
-    // 第 1 件：AI 進格時有過大檔、後來刪了。照工人記的方式記。
-    let (ai, control) = (d.site.ai(1), d.site.control(1));
-    d.write(1, "big.bin", &noise(600_000));
-    let snap = foreman::workspace::snapshot(&control, &ai, "HEAD").unwrap();
+    // 第 1、3 件：AI 進格時有過大檔，第 1 件後來刪了、第 3 件還在。照工人記的方式記。
     let entry = foreman::workspace::entry_ref("write", 1);
-    foreman::workspace::set_ref(&control, &entry, &snap.tree).unwrap();
-    std::fs::remove_file(ai.join("big.bin")).unwrap();
+    for job in [1, 3] {
+        let (ai, control) = (d.site.ai(job), d.site.control(job));
+        d.write(job, "big.bin", &noise(600_000));
+        let snap = foreman::workspace::snapshot(&control, &ai, "HEAD").unwrap();
+        foreman::workspace::set_ref(&control, &entry, &snap.tree).unwrap();
+    }
+    std::fs::remove_file(d.site.ai(1).join("big.bin")).unwrap();
     // 第 2 件：舊份自己放得下，跟提交合起來才太大。
     let kept = d.site.places.work.join("j2.kept-1");
     copy_dir(&d.site.ai(2), &kept);
@@ -535,11 +538,15 @@ fn only_the_big_part_is_left_out() {
     let want = [
         (1, Kind::PendingTooBig, Only::NoEntries),
         (2, Kind::TogetherTooBig, Only::NoOld),
+        (3, Kind::PendingTooBig, Only::NoEntries),
+        (3, Kind::PendingTooBig, Only::Commits),
     ];
     assert_eq!(
         (left(&packed), &packed.jobs[..]),
-        (want.to_vec(), &[1, 2][..])
+        (want.to_vec(), &[1, 2, 3][..])
     );
+    // 第 3 件 AI 現在的也沒留到：不能有哪一行說留到了。
+    assert!(packed.left_out.iter().all(|l| !l.say().contains("有留到")));
     for job in [1, 2] {
         let (at, note) = d.rebuild(job);
         let spec = format!("{}:現在.txt", note.ai.unwrap().tree);
@@ -560,18 +567,11 @@ fn only_the_big_part_is_left_out() {
 fn what_cannot_be_read_is_not_taken_as_gone() {
     let d = desk("denied", 2, 2);
     let mode = |m| {
-        let mut made = std::process::Command::new("chmod");
-        assert!(
-            made.arg(m)
-                .arg(&d.site.places.repos)
-                .status()
-                .unwrap()
-                .success()
-        );
+        std::fs::set_permissions(&d.site.places.repos, std::fs::Permissions::from_mode(m)).unwrap()
     };
-    mode("600");
+    mode(0o600);
     let packed = d.pack(Limits::default());
-    mode("700");
+    mode(0o700);
     let want = [1, 2].map(|job| (job, Kind::Unreadable, Only::Nothing));
     assert_eq!(left(&packed), want);
 }
