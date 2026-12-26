@@ -1146,9 +1146,9 @@ function actionFoot(job, ctx, entry = null) {
     const sk = `snooze:${job.id}`;
     // 晚點提醒裡的那件：直接給〔拿回來〕〔改時間〕；其他等你的給〔晚點提醒〕攤開時間。
     const snoozed = slot === 'snoozed';
-    const back = snoozed ? b('B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了' }) : null;
-    const s = b('B11', snoozed ? '改時間' : '晚點提醒', { cls: 'line', attrs: { 'aria-expanded': String(ctx.isOpen(sk)) }, local: () => ctx.toggle(sk) });
-    if (back || s) line.push(h('span', { class: 'sp' }), back, s);
+    const back = snoozed ? b('B11', '拿回來', { cls: 'end', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了' }) : null;
+    const s = b('B11', snoozed ? '改時間' : '晚點提醒', { cls: snoozed ? 'line' : 'line end', attrs: { 'aria-expanded': String(ctx.isOpen(sk)) }, local: () => ctx.toggle(sk) });
+    line.push(back, s);
     // 選好時間：面板關掉、總表「晚點提醒 N 件」那行亮一下，看得到那件去了哪。
     const onSet = () => {
       opened.delete(sk);

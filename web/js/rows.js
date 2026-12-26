@@ -9,7 +9,7 @@ import {
   AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
-import { confirmLabel, disarm, draft, dropFilled, fillDraft, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
+import { NEED_REASON, confirmLabel, disarm, draft, dropFilled, fillDraft, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
 import { NOT_YET } from './topbar.js';
 import { quizArea, quizOf } from './quiz.js';
 
@@ -51,6 +51,19 @@ function rowActs(rs, ...acts) {
     rows.at(-1).append(...rs.below);
   }
   return rows;
+}
+
+// 框預設在按鈕下面；那一列貼著畫面（或面板）最下緣、下面放不下時改放上面。不用捲的：捲了滑鼠底下會變成〔取消〕。
+// 每次先放回下面再量：總表重畫時還沒捲回原高度，那時量的不算數，不放回來的話開著的框會跳到上面。
+export function fitBoxes() {
+  for (const box of document.querySelectorAll('.over:is(.down, [data-up]) > :is(.reason, .pop)')) {
+    const row = box.parentElement;
+    row.classList.add('down');
+    const end = Math.min(innerHeight, box.closest('.pb')?.getBoundingClientRect().bottom ?? Infinity);
+    const up = box.getBoundingClientRect().bottom > end;
+    row.classList.toggle('down', !up);
+    row.toggleAttribute('data-up', up);
+  }
 }
 
 // 送出時帶的東西。opts 見 button()。
@@ -112,7 +125,17 @@ export function button(ctx, rs, job, code, label, opts = {}) {
   // 上次替他填好的原因，這張卡已經不該填了就收掉：留著的話，這次會帶著一句對不上的原因送出去。
   if (opts.reason && !opts.fill) dropFilled(reasonKey(me));
   const armed = state.can && isArmed(me);
-  if (armed && opts.reason) rs.below.push(reasonBox(me, typeof label === 'string' ? label : ''));
+  if (armed && opts.reason) {
+    const box = reasonBox(me, typeof label === 'string' ? label : '');
+    // 「先寫一句原因再送」寫在浮著的框裡：寫在按鈕下面會多一行，整排往上移。
+    if (rs.res.textContent === NEED_REASON) {
+      const room = rs.res.dataset.room ?? null;
+      delete rs.res.dataset.room;
+      box.append(rs.res);
+      rs.res = h('span', { class: 'res bad', 'data-room': room });
+    }
+    rs.below.push(box);
+  }
   const red = armed && needsConfirm(me);
   const el = h('button', {
     ...attrs, class: `${attrs.class}${red ? ' confirm' : ''}`, disabled: !state.can || isPending(me),

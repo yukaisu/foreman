@@ -4,7 +4,8 @@ import { act, load, merged, nowMs, pair, viewNow, watch, webVersionChanged } fro
 import { AGO, answerLeft, hasHeld, heldText, nextDue } from './text.js';
 import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
-import { currentOnly, flashLine, onOnly, refreshTable, renderTable, setOnly } from './table.js';
+import { holdRow, currentOnly, flashLine, onOnly, refreshTable, renderTable, setOnly } from './table.js';
+import { fitBoxes } from './rows.js';
 import { dropStale, setupAct } from './act.js';
 import { panelKey, redrawPanel, setupPanel } from './panel.js';
 import { forgetRevealed } from './quiz.js';
@@ -133,10 +134,13 @@ export function redraw() {
   view.now = viewNow();
   dropStale();
   const m = remember();
+  const keep = holdRow();
   renderTop(view, TIME_ZONE);
   renderSide(view, TIME_ZONE);
   refreshTable(view);
   redrawPanel();
+  keep();
+  fitBoxes();
   restore(m);
   armDue();
 }
