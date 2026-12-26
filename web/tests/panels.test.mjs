@@ -83,6 +83,12 @@ function checkPanel(p, where) {
   for (const k of ['direction', 'plan']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
   if (p.review) { keysAre(p.review, ['of', 'text', 'sha'], `${where}.review`); assert.ok(['plan', 'code'].includes(p.review.of) && isStr(p.review.text) && isStr(p.review.sha), `${where}.review`); }
   for (const x of p.summary.deleted) { keysAre(x, ['test', 'why'], `${where}.summary.deleted`); assert.ok(isStr(x.test) && isStr(x.why), `${where} deleted 的型別`); }
+  if (p.explain) {
+    keysAre(p.explain, ['text'], `${where}.explain`);
+    assert.ok(p.explain.text === null || (isStr(p.explain.text) && p.explain.text), `${where} explain.text`);
+    // 後端只在跟得上一份過了的審程式時才給（`store/facts.rs` 的 `explain_shown`）。
+    assert.ok(p.review?.of === 'code' && p.facts?.review?.last === 'passed', `${where} 沒有過了的審程式卻有講解`);
+  }
   if (p.facts) {
     const f = p.facts;
     keysAre(f, ['changed_lines', 'review', 'returned', 'defaulted'], `${where}.facts`);

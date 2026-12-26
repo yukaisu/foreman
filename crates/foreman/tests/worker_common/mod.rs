@@ -126,6 +126,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         waiting_words: Vec::new(),
         rules_note: false,
         check_first: false,
+        explain: false,
         watch: None,
         pr_title: None,
     }

@@ -12,10 +12,11 @@ use flow_common::{Answer, Flow, brief, flow, full};
 use foreman::cmd_table::read_under;
 use foreman::store::facts::ReviewShown;
 use foreman::store::said::{Gave, Said};
-use foreman::store::{Act, Actor, Check, JobId};
+use foreman::store::{Act, Actor, Brief, Check, JobId};
 use foreman::web::data;
 use foreman::web::source::Ask;
 use foreman::worker::message::{Order, Outcome};
+use foreman::worker::parts::EXPLAIN_ASK;
 use foreman_core::criteria::{Check as CheckLine, Judged, Verdict};
 use foreman_core::decide::{Event, Note, Skip, Status};
 use foreman_core::table::Value as Fact;
@@ -57,6 +58,11 @@ fn formal(file: &str) -> String {
 }
 
 fn open(f: &Flow, table: &str, lines: i64) -> JobId {
+    open_as(f, table, lines, None)
+}
+
+/// 同上，`depth` 是要懂到多深。
+fn open_as(f: &Flow, table: &str, lines: i64, depth: Option<&str>) -> JobId {
     let small = table.contains("name = \"small-fix\"");
     let facts = if small {
         json!({"changed_lines": lines, "outside": false, "scope_note": "", "ui_changed": false})
@@ -73,7 +79,11 @@ fn open(f: &Flow, table: &str, lines: i64) -> JobId {
         ("risk", Fact::Str("high".to_string())),
     ];
     let given = if small { &given[..0] } else { &given[..] };
-    f.open(table, &read, given, brief("", "", ""))
+    let brief = Brief {
+        depth: depth.map(str::to_string),
+        ..brief("", "", "")
+    };
+    f.open(table, &read, given, brief)
 }
 
 /// 要什麼交什麼；審程式第 `bad` 列的那幾次說不過。
@@ -540,4 +550,114 @@ fn a_thousand_lines_of_history_do_not_slow_the_panel() {
         .min()
         .unwrap();
     assert!(fastest < Duration::from_millis(200), "{fastest:?}");
+}
+
+/// 審程式那格順手多交一份「第 N 次的講解」，不管題目有沒有要；第 `missing` 次漏交。
+fn explaining(
+    mut base: impl FnMut(&Order) -> Answer + 'static,
+    missing: u32,
+) -> impl FnMut(&Order) -> Answer + 'static {
+    move |o| {
+        let mut a = base(o);
+        if o.step_name == "code-review" && o.entry != missing {
+            let one = json!({"kind": "explain", "body": format!("第 {} 次的講解", o.entry)});
+            a.form["texts"].as_array_mut().unwrap().push(one);
+        }
+        a
+    }
+}
+
+fn reject_merge(f: &Flow, job: JobId) {
+    let row = f.row(job);
+    let run = row.job.status.run().unwrap();
+    let note = "欄名改短一點".to_string();
+    let seen = row.version;
+    send(&f.h, job, Event::Reject { run, note }, Actor::Web { seen }).unwrap();
+}
+
+const KEPT: &str = "SELECT count(*) FROM texts WHERE kind = 'explain'";
+
+/// 標了懂透：審過才有講解；退回重改、還沒重審時給舊的而且標得出是舊的；再審過給新的；再審過卻漏交就說沒有，不拿舊的頂。
+#[test]
+fn the_explanation_always_belongs_to_the_review_on_the_card() {
+    for file in ["code-change.toml", "small-fix.toml"] {
+        let mut f = flow(&format!("explain-{file}"), explaining(ai(&[1]), 4));
+        let job = open_as(&f, &formal(file), 61, Some("deep"));
+        let shown = |f: &Flow| panel(f, job)["explain"].clone();
+        let stale = |f: &Flow| panel(f, job)["facts"]["review"]["stale"].clone();
+        for _ in 0..3 {
+            let Status::WaitingYou { step, .. } = f.until_it_stops(job) else {
+                panic!("{file} 沒停在關卡");
+            };
+            assert_eq!(shown(&f), Value::Null, "{file}：還沒審程式");
+            approve(&f, job);
+            if ["approve-plan", "start-ok"].contains(&f.step_name(job, step).as_str()) {
+                break;
+            }
+        }
+        until_running(&mut f, job, "implement", 2);
+        assert_eq!(f.sql(KEPT), ["0"], "{file}：審不過那次的不存");
+        assert_eq!(shown(&f), Value::Null, "{file}：退回重改中不提");
+        f.until_gate(job, "approve-merge");
+        assert_eq!(shown(&f), json!({"text": "第 2 次的講解"}), "{file}");
+        assert_eq!(stale(&f), false);
+
+        reject_merge(&f, job);
+        until_running(&mut f, job, "code-review", 3);
+        assert_eq!(shown(&f), json!({"text": "第 2 次的講解"}), "{file}");
+        assert_eq!(stale(&f), true, "{file}：改完還沒重審，畫面靠它標是舊的");
+        f.until_gate(job, "approve-merge");
+        assert_eq!(shown(&f), json!({"text": "第 3 次的講解"}), "{file}");
+
+        reject_merge(&f, job);
+        f.until_gate(job, "approve-merge");
+        assert_eq!(shown(&f), json!({"text": null}), "{file}：拿舊的頂了");
+        assert_eq!(f.times("code-review"), 4, "{file}：漏交多叫了一次");
+    }
+}
+
+/// 沒標、標了別的深度：AI 自己多交也不存、面板不提；題目跟標了懂透的只差講解那段，別格的題目都沒有那段。
+#[test]
+fn only_deep_jobs_are_asked_to_explain() {
+    for file in ["code-change.toml", "small-fix.toml"] {
+        let mut asked = Vec::new();
+        for depth in [None, Some("edit"), Some("deep")] {
+            let mut f = flow("explain-only", explaining(ai(&[]), 0));
+            let job = open_as(&f, &formal(file), 61, depth);
+            walk_to(&mut f, job, "approve-merge");
+            let deep = depth == Some("deep");
+            assert_eq!(f.sql(KEPT), [i32::from(deep).to_string()], "{depth:?}");
+            assert_eq!(panel(&f, job)["explain"].is_null(), !deep, "{depth:?}");
+            for (step, _, text) in f.sys.asked.borrow().iter() {
+                let here = deep && step == "code-review";
+                assert_eq!(text.contains(EXPLAIN_ASK), here, "{depth:?} {step}");
+            }
+            let root = f.db.parent().unwrap().to_str().unwrap().to_string();
+            asked.push(f.asked("code-review", 1).replace(&root, ""));
+        }
+        assert_eq!(asked[0], asked[1], "{file}");
+        assert_eq!(asked[0], asked[2].replace(EXPLAIN_ASK, ""), "{file}");
+    }
+}
+
+/// AI 說「過」、逐條判定卻有沒達到或看不出來的：程式改判不過，順手交的講解也不存。
+#[test]
+fn an_explanation_from_a_review_that_did_not_really_pass_is_not_kept() {
+    for verdict in [Verdict::NotMet, Verdict::CantTell] {
+        let base = move |o: &Order| {
+            let mut a = ai(&[])(o);
+            if o.step_name == "code-review" {
+                a.verdict = Some(verdict);
+            }
+            a
+        };
+        let mut f = flow(&format!("explain-{verdict:?}"), explaining(base, 0));
+        let job = open_as(&f, &formal("small-fix.toml"), 61, Some("deep"));
+        walk_to(&mut f, job, "start-ok");
+        approve(&f, job);
+        f.stopped_because(job);
+        assert!(f.times("code-review") > 0);
+        assert_eq!(f.sql(KEPT), ["0"], "{verdict:?}");
+        assert_eq!(panel(&f, job)["explain"], Value::Null, "{verdict:?}");
+    }
 }

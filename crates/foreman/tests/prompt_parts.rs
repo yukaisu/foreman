@@ -191,6 +191,8 @@ fn brief(purpose: &str, about: &str, why: &str) -> Brief {
         about: Words::new(about),
         risk_why: Words::new(why),
         issue: None,
+        know: None,
+        depth: None,
     }
 }
 
@@ -522,6 +524,32 @@ fn told(gives: &str, brief: serde_json::Value) -> String {
     o.brief = Some(serde_json::from_value(brief).unwrap());
     o.gives = vec![gives.to_string()];
     prompt_text(&o)
+}
+
+/// 講解那段：派工單要才多，其他一字不差；寫明先審完、過了才寫、四段標題，不列進「少了會請你補」的清單。
+#[test]
+fn the_explanation_is_one_extra_section_and_nothing_else_changes() {
+    use foreman::worker::parts::EXPLAIN_ASK;
+    let mut o = worker_common::order("審這次的改動。", Vec::new());
+    o.gives = vec!["review".to_string()];
+    let plain = prompt_text(&o);
+    o.explain = true;
+    let asked = prompt_text(&o);
+    assert_eq!(asked.matches(EXPLAIN_ASK).count(), 1);
+    assert_eq!(asked.replace(EXPLAIN_ASK, ""), plain);
+    assert!(!plain.contains("explain"), "{plain}");
+    has(
+        EXPLAIN_ASK,
+        &[
+            "先照上面審完、結果定了，再寫這份",
+            "結果是「不過」就不用寫",
+            "kind 寫 explain",
+            "\n## 這是什麼\n## 分哪幾塊\n## 拿一個真實例子走一遍\n## 為什麼這樣做，不那樣做\n",
+            "不出考題",
+        ],
+    );
+    let list = asked.split("## 這一格要交的").nth(1).unwrap();
+    assert!(!list.contains("講解"), "{list}");
 }
 
 /// 小修的「要改什麼」在示意圖之前就鎖了，兩邊不同時照哪個看示意圖那關是誰過的：他自己按過的照圖，〔做到好〕代過的照他看過的字。
