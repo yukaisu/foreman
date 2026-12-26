@@ -48,27 +48,25 @@ pub(super) fn hand_over(
     if is_ancestor(control, &m, at)? || merge_tree(control, at, &m)?.clean() {
         return Ok(None);
     }
-    if ctx.ws.take_in {
-        if let Some(step) = remote_ahead(control, at)? {
-            return Ok(Some(step));
-        }
-        // PR 被退回自己這份較早的一版、又衝突：對齊回去會丟掉後面那幾個，AI 也接不上，重試只會停在同一句。
-        if others::in_ours(control, at)?
-            && !can_point(control, at, read_ref(control, REF_CARRIED)?.as_deref())?
-        {
-            let n = pr.number;
-            let gone = taken_out(control, &head(control)?, Some(at))?.is_some();
-            return Ok(Some(Step::done(broken(if gone {
-                // 推分支那格會講怎麼選。
-                format!(
-                    "PR #{n} 上別人推的提交收進來之後又被拿掉，剩下的跟主分支衝突。按〔送回去修〕寫一句要不要留那段，AI 改完會停在推分支，再照那裡寫的做"
-                )
-            } else {
-                format!(
-                    "PR #{n} 被退回較早的一版，又跟主分支衝突。按〔送回去修〕寫一句接下來要怎麼改，AI 會從 foreman 最新的那一版接著做，做完推回 PR"
-                )
-            }))));
-        }
+    if let Some(step) = remote_ahead(control, at)? {
+        return Ok(Some(step));
+    }
+    // PR 被退回自己這份較早的一版、又衝突：對齊回去會丟掉後面那幾個，AI 也接不上，重試只會停在同一句。
+    if others::in_ours(control, at)?
+        && !can_point(control, at, read_ref(control, REF_CARRIED)?.as_deref())?
+    {
+        let n = pr.number;
+        let gone = taken_out(control, &head(control)?, Some(at))?.is_some();
+        return Ok(Some(Step::done(broken(if gone {
+            // 推分支那格會講怎麼選。
+            format!(
+                "PR #{n} 上別人推的提交收進來之後又被拿掉，剩下的跟主分支衝突。按〔送回去修〕寫一句要不要留那段，AI 改完會停在推分支，再照那裡寫的做"
+            )
+        } else {
+            format!(
+                "PR #{n} 被退回較早的一版，又跟主分支衝突。按〔送回去修〕寫一句接下來要怎麼改，AI 會從 foreman 最新的那一版接著做，做完推回 PR"
+            )
+        }))));
     }
     // 不能收的跟著解衝突進來，之後會停在沒有按鈕能走的那關（小修改到不能改的檔）。
     if ctx.ws.take_in

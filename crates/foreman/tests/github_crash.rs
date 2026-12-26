@@ -22,8 +22,8 @@ use foreman::worker::collect::{Collector, GitChanged};
 use foreman::worker::message::CollectKind;
 use foreman::workspace::merge_tree::still_marked;
 use foreman::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, REF_PLACING, REF_TAKEN, put_back, read_ref,
-    set_ref, snapshot,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, REF_PLACING, REF_TAKEN,
+    put_back, read_ref, set_ref, snapshot,
 };
 use std::cell::Cell;
 use workspace_common::{
@@ -1194,5 +1194,67 @@ fn a_custom_marker_length_is_followed() {
         let example = format!("{} 例子\npub fn a() {{ 10; }}\n", "<".repeat(other));
         std::fs::write(&file, example).unwrap();
         assert_passed(s.act(1, 9, "collect-changes"));
+    }
+}
+
+/// 自己併好一次、還沒推，主分支又動，重併時在任何一步被停、主分支再動一次：重來都走得完。
+#[test]
+fn merging_main_in_again_after_main_moved_can_stop_anywhere() {
+    let (mut stops, mut bad) = (Vec::new(), Vec::new());
+    for k in 1.. {
+        let (s, pr) = opened(&format!("ghc-cu-moved-{k}"));
+        let h = pr.head.clone();
+        let o = s.gh_order(1, 6, "merge", Some(pr), &[h.as_str()]);
+        s.on_main("one", &[("one.txt", Some(b"1\n"))]);
+        act_with(&o, &mut |at| match at {
+            "merge:synced" => Err("被砍了".into()),
+            _ => Ok(()),
+        })
+        .unwrap_err();
+        s.on_main("two", &[("two.txt", Some(b"2\n"))]);
+        let Some(at) = cut(&o, k) else { break };
+        s.on_main("three", &[("three.txt", Some(b"3\n"))]);
+        let end = s.gh_act(&o);
+        if !matches!(end, ProgramOutcome::Passed { .. }) {
+            bad.push(format!("停在 {at}：{end:?}"));
+        }
+        stops.push(at);
+    }
+    println!("停過 {stops:?}");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// 沒推上去的別的提交（接在自己併的上面的、只有形狀像自己併的）：主分支再動一次也不丟，停下，記的還是原本那個。
+#[test]
+fn merging_main_in_again_never_drops_what_was_not_noted_as_ours() {
+    for alike in [false, true] {
+        let (s, pr) = opened(&format!("ghc-cu-keep-{alike}"));
+        let h = pr.head.clone();
+        let o = s.gh_order(1, 6, "merge", Some(pr), &[h.as_str()]);
+        s.on_main("one", &[("one.txt", Some(b"1\n"))]);
+        act_with(&o, &mut |at| match at {
+            "merge:synced" => Err("被砍了".into()),
+            _ => Ok(()),
+        })
+        .unwrap_err();
+        let c = s.control(1);
+        let ours = read_ref(&c, REF_CARRIED).unwrap().unwrap();
+        let args: &[&str] = if alike {
+            &["commit", "-q", "--amend", "-m", "別的"]
+        } else {
+            &["commit", "-q", "--allow-empty", "-m", "別的"]
+        };
+        sh_git(&c, args);
+        let kept = sh_git(&c, &["rev-parse", "HEAD"]);
+        s.on_main("two", &[("two.txt", Some(b"2\n"))]);
+        for _ in 0..2 {
+            let end = s.gh_act(&o);
+            let ProgramOutcome::Broken { reason } = &end else {
+                panic!("{end:?}")
+            };
+            assert!(reason.contains("對不上"), "{reason}");
+            assert_eq!(sh_git(&c, &["rev-parse", "HEAD"]), kept, "alike={alike}");
+            assert_eq!(read_ref(&c, REF_CARRIED).unwrap().as_ref(), Some(&ours));
+        }
     }
 }

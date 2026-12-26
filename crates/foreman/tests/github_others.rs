@@ -1195,3 +1195,53 @@ fn taking_in_lists_the_files_of_each_commit() {
         assert!(reason.contains(want), "少了「{want}」：{reason}");
     }
 }
+
+/// 不會收的表：別人的提交跟著併主分支進來、推上去了。回（場地、含它的那一版、沒有它的那一版）。
+fn carried_in_on_an_old_table(name: &str) -> (Site, PrSaid, String) {
+    let (s, pr) = opened(name);
+    let x = s.push_other(BRANCH, "x.txt");
+    s.on_main("m", &[("m.txt", Some(b"m\n"))]);
+    let theirs = PrSaid {
+        head: x.clone(),
+        ..pr.clone()
+    };
+    let o = s.gh_order(1, 8, "merge", Some(theirs), &[&x]);
+    act_with(&o, &mut |m| match m {
+        "merge:pushed" => Err("停在推完".into()),
+        _ => Ok(()),
+    })
+    .unwrap_err();
+    let ours = s.remote_branch(BRANCH).unwrap();
+    let first = pr.head.clone();
+    (s, PrSaid { head: ours, ..pr }, first)
+}
+
+#[test]
+fn an_old_table_follows_what_was_taken_out_while_waiting() {
+    let (s, now, first) = carried_in_on_an_old_table("oth-old-out");
+    s.reset_remote(BRANCH, &first);
+    let got = wait_ci(&s, &now);
+    assert_eq!((got.head.as_str(), got.latest), (first.as_str(), false));
+    assert_eq!(s.remote_branch(BRANCH), Some(first.clone()), "不推回去");
+    // 拿掉之後又跟主分支衝突：停下的字說得出怎麼繼續，照做會停在推分支。
+    s.on_main("c", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let why = broken(s.gh_act(&s.gh_order(1, 10, "wait-ci", Some(now.clone()), &[])));
+    assert!(
+        why.contains("又被拿掉") && why.contains("按〔送回去修〕"),
+        "{why}"
+    );
+    let why = broken(s.gh_act(&s.gh_order(1, 11, "push-branch", Some(now), &[])));
+    assert!(why.contains("從 PR 拿掉了"), "{why}");
+    assert_eq!(s.remote_branch(BRANCH), Some(first));
+}
+
+/// GitHub 只是慢，遠端分支已經是新的那一版：照舊等，不改等舊的。
+#[test]
+fn an_old_table_still_waits_for_a_slow_github() {
+    let (s, now, first) = carried_in_on_an_old_table("oth-old-lag");
+    set_ci(&s, &first, FakeCi::Red);
+    s.hub_set(|st| st.faults.lag = 3);
+    let (n, end) = rounds(&s.gh_order(1, 9, "wait-ci", Some(now.clone()), &[]), |_| {});
+    let got = pr_of(&end);
+    assert_eq!((n, got.head, got.latest), (4, now.head, true));
+}

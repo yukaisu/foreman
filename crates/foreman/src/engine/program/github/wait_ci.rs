@@ -5,7 +5,7 @@
 //! | GitHub 那一版 | 怎麼辦 |
 //! |---|---|
 //! | 就是 `head` | 往下看檢查 |
-//! | 是 `head` 的祖先（GitHub 還沒換過來） | 繼續等：剛推完那幾秒，查到的是上一版的檢查，不能拿來算。會收的表另問一次遠端分支：它也停在這一版＝收進來的被拿掉了，改等它 |
+//! | 是 `head` 的祖先（GitHub 還沒換過來） | 繼續等：剛推完那幾秒，查到的是上一版的檢查，不能拿來算。另問一次遠端分支：它也停在這一版＝後面的被從 PR 拿掉了，改等它 |
 //! | `head` 是它的祖先（有人在我們之後往 PR 推了一顆） | 改等新那一顆，交回時記新的；合併前一定會停下讓你看到這一版 |
 //! | `head` 本來就不是控制程式推的（不在控制程式那份 HEAD 的歷史裡） | GitHub 換成什麼就改等什麼：例如你把帶金鑰的提交從 PR 拿掉、改寫成別的 |
 //! | 兩邊不是祖先關係 | 停下：分支被改寫過。會收的表改等新的，之後收不進來、合併那格停下：這樣你自己到 GitHub 合了也認得 |
@@ -287,9 +287,8 @@ fn follow(
         && have(control, at).map_err(flaky)?
         && is_ancestor(control, at, want).map_err(flaky)?
     {
-        // 會收的表：遠端分支真的退回舊的那一版（收進來的提交被拿掉了），不是 GitHub 慢：改等它，不然會等到時限。
-        if take_in
-            && let Some(b) = crate::workspace::branch(control).map_err(flaky)?
+        // 遠端分支真的退回舊的那一版（後面的提交被拿掉了），不是 GitHub 慢：改等它，不然會等到時限。
+        if let Some(b) = crate::workspace::branch(control).map_err(flaky)?
             && remote_head(control, &b).map_err(flaky)?.as_deref() == Some(at)
         {
             return Ok(Follow::Newer);
