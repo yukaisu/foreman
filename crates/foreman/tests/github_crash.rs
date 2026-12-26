@@ -12,11 +12,16 @@
 //! 保護不到：git 或 gh 自己寫到一半的那一刻；巡查那一側被砍（tests/github_flow.rs、run_and_worker_kill.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod worker_common;
 mod workspace_common;
 
 use foreman::engine::program::message::{PrSaid, ProgramOutcome};
 use foreman::store::OtherCommit;
-use foreman::workspace::{REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, read_ref};
+use foreman::worker::collect::{Collector, GitChanged};
+use foreman::worker::message::CollectKind;
+use foreman::workspace::{
+    REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, REF_PLACING, read_ref,
+};
 use std::cell::Cell;
 use workspace_common::{
     Site, act_with, assert_passed, fake_gitleaks, now_ms, pr_of, sh_git, site, write_exec,
@@ -428,7 +433,12 @@ fn handing_steps(tag: &str) -> Vec<String> {
         Ok(())
     });
     assert!(matches!(o, Ok(ProgramOutcome::Conflict { .. })), "{o:?}");
-    for must in ["wait-ci:handing", "merge:advanced", "merge:conflict"] {
+    for must in [
+        "wait-ci:handing",
+        "merge:advanced",
+        "merge:placing",
+        "merge:placed",
+    ] {
         assert!(names.iter().any(|n| n == must), "沒經過 {must}：{names:?}");
     }
     names
@@ -471,6 +481,7 @@ fn crash_around_handing_a_conflict_to_the_ai_reports_the_same_conflict() {
             assert_eq!(merging(&s), Some(m));
             let ai_head = read_ref(&s.control(1), REF_AI_HEAD).unwrap();
             assert_eq!(ai_head, Some(h));
+            assert_eq!(read_ref(&s.control(1), REF_PLACING).unwrap(), None);
             assert!(k < 20, "停不下來");
         }
     }
@@ -536,6 +547,7 @@ fn crash_while_putting_a_half_handed_conflict_back_changes_nothing() {
             let control = s.control(1);
             assert_eq!(sh_git(&control, &["status", "--porcelain"]), "");
             assert_eq!(read_ref(&control, REF_HANDING).unwrap(), None);
+            assert_eq!(read_ref(&control, REF_PLACING).unwrap(), None);
             // 下一次實作從這份內容開始：還是帶記號的那份的話，記號會被當成解好的交回來。
             let tree = sh_git(&control, &["rev-parse", "HEAD^{tree}"]);
             let ai = read_ref(&control, REF_AI_TREE).unwrap();
@@ -630,6 +642,48 @@ fn crash_after_an_earlier_merge_in_and_conflict_lists_only_the_new_commit() {
             std::slice::from_ref(&z),
             "{step}"
         );
+    }
+}
+
+/// 換檔之前或換到一半被砍，你按〔送回去修〕：下一個 AI 開始前先換完，看得到衝突；解完取回的那一版有主分支的改動。
+/// 不換完的話，AI 改的是沒有主分支改動的舊內容，取回卻存成併過主分支，主分支的改動就不見了。
+#[test]
+fn crash_while_swapping_files_then_sent_back_still_shows_the_conflict() {
+    for action in ["merge", "wait-ci"] {
+        for step in ["merge:placing", "merge:placed"] {
+            let (s, pr) = opened(&format!("ghc-swap-back-{action}-{}", &step[6..]));
+            let text: &[u8] = b"pub fn a() { 9; }\n";
+            let news: &[u8] = b"n\n";
+            let m = s.on_main("x", &[("src/lib.rs", Some(text)), ("news.txt", Some(news))]);
+            let head = pr.head.clone();
+            let order = s.gh_order(1, 6, action, Some(pr), &[&head]);
+            let cut = act_with(&order, &mut |at| match at {
+                at if at == step => Err("被砍了".into()),
+                _ => Ok(()),
+            });
+            cut.unwrap_err();
+            // 只換了一個檔。
+            if step == "merge:placing" {
+                std::fs::write(s.ai(1).join("news.txt"), news).unwrap();
+            }
+            let mut o = worker_common::order("接著改", Vec::new());
+            o.job = 1;
+            o.ai.cwd = Some(s.ai(1));
+            o.collect = CollectKind::Git;
+            o.control = Some(s.control(1));
+            let runs = s.dir.join("runs");
+            std::fs::create_dir_all(&runs).unwrap();
+            GitChanged.before(&o, &runs).unwrap();
+            let case = format!("{action} {step}");
+            assert!(ai_has_markers(&s), "{case}");
+            let control = s.control(1);
+            assert_eq!(read_ref(&control, REF_PLACING).unwrap(), None, "{case}");
+            std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 10; }\n").unwrap();
+            assert_passed(s.act(1, 9, "collect-changes"));
+            assert_eq!(sh_git(&control, &["rev-parse", "HEAD^2"]).trim(), m);
+            let files = sh_git(&control, &["ls-tree", "-r", "--name-only", "HEAD"]);
+            assert!(files.lines().any(|f| f == "news.txt"), "{case}：{files}");
+        }
     }
 }
 

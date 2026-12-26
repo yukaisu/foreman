@@ -8,6 +8,7 @@
 
 mod workspace_common;
 
+use foreman::engine::program::message::{PrSaid, ProgramOutcome};
 use foreman::engine::program::workspace::rerun_mark;
 use foreman::paused_work::{PausedWork, Ready, read};
 use foreman::store::JobId;
@@ -15,7 +16,7 @@ use foreman::workspace::MAX_FILE_BYTES;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use workspace_common::{Site, act_with, fingerprint, sh_git, site};
+use workspace_common::{Site, act_with, fingerprint, pr_of, sh_git, site};
 
 const MARK: &str = "refs/foreman/paused-work";
 
@@ -253,8 +254,8 @@ fn an_unfinished_merge_is_said() {
         (both.as_str(), vec!["src/lib.rs"]),
         ("pub fn a() { 兩邊 }\n>>>>>>> x\n", vec!["src/lib.rs"]),
         ("pub fn a() { 兩邊 }\n", vec![]),
-        // 跟分支一模一樣：可能是檔還沒換過去，寧可說還沒解完。
-        ("pub fn a() { 這件 }\n", vec!["src/lib.rs"]),
+        // 全選這件的寫法。
+        ("pub fn a() { 這件 }\n", vec![]),
     ] {
         write(&s.ai(1), "src/lib.rs", now);
         let r = ready(&s, 1);
@@ -270,59 +271,171 @@ fn an_unfinished_merge_is_said() {
     }
 }
 
-/// 記號記了、主分支的改動卻不在 AI 那份：不能說併過主分支，不然你再併時 git 說早就併過，主分支新加的檔就不見。
+/// 開好 PR；這件改了 `src/lib.rs`。
+fn opened(name: &str) -> (Site, PrSaid) {
+    let s = site(name);
+    s.coded(1, "pub fn a() { 這件 }\n");
+    s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[]));
+    let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+    (s, pr)
+}
+
+/// 等檢查那格碰到衝突、交給 AI；做到名字是 `stop` 的小步驟就被停。
+fn wait_ci(s: &Site, pr: &PrSaid, stop: &str) -> Result<ProgramOutcome, String> {
+    let order = s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]);
+    act_with(&order, &mut |m| match m {
+        m if m == stop => Err("被停".into()),
+        _ => Ok(()),
+    })
+}
+
+/// 換檔換到一半被停、或換不了：主分支的改動不一定在 AI 那份，給分支本身。說併過的話，你再併時 git 說早就併過，主分支的改動就不見。
+/// 別人推過 PR 時也一樣：AI 那份還是更舊的一版，帶出去會把別人的改動倒退。接著做就照平常交過去。
 #[test]
-fn a_merge_that_never_reached_the_ai_is_not_claimed() {
-    let s = site("paused-handing");
-    let head = s.coded(1, "pub fn a() { 這件 }\n");
-    let main = s.on_main(
+fn files_half_swapped_are_not_taken() {
+    for others in [false, true] {
+        for stop in ["merge:placing", "merge:placed", "換不了"] {
+            let (s, pr) = opened(&format!("paused-swap-{others}-{stop}"));
+            if others {
+                s.push_other_with("foreman/1217-1", "README.md", "別人寫的\n", "別人");
+            }
+            let main = s.on_main(
+                "x",
+                &[
+                    ("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes())),
+                    ("n.txt", Some("主分支新加的\n".as_bytes())),
+                ],
+            );
+            let away = s.dir.join("away");
+            if stop == "換不了" {
+                std::fs::rename(s.ai(1), &away).unwrap();
+            }
+            wait_ci(&s, &pr, stop).unwrap_err();
+            if stop == "換不了" {
+                let _ = std::fs::remove_dir_all(s.ai(1));
+                std::fs::rename(&away, s.ai(1)).unwrap();
+            }
+            let case = format!("{stop}、別人推過 {others}");
+            let control = s.control(1);
+            let r = ready(&s, 1);
+            assert_eq!((r.unsaved, r.unsolved), (false, vec![]), "{case}");
+            assert_eq!(at(&control, MARK), at(&control, "HEAD"), "{case}");
+
+            // 重來時先退回去，退到一半又被停也一樣。
+            wait_ci(&s, &pr, "wait-ci:undo-ai").unwrap_err();
+            assert!(!ready(&s, 1).unsaved, "{case}");
+            wait_ci(&s, &pr, "").unwrap();
+            assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"], "{case}");
+            assert_eq!(at(&control, &format!("{MARK}^2")), main, "{case}");
+            assert!(files(&control, MARK).contains(&"n.txt".to_string()));
+        }
+    }
+}
+
+/// 整個交完、結果沒送回去就被停，重來退回到一半又被停：AI 那份已經退回沒有主分支改動的樣子，不能說併過。
+#[test]
+fn a_handover_being_undone_is_not_a_merge() {
+    let (s, pr) = opened("paused-undo");
+    let theirs = "pub fn a() { 主 }\n".as_bytes();
+    s.on_main("x", &[("src/lib.rs", Some(theirs))]);
+    wait_ci(&s, &pr, "merge:conflict").unwrap_err();
+    assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"]);
+    wait_ci(&s, &pr, "wait-ci:undo-ai").unwrap_err();
+    assert!(!ready(&s, 1).unsaved);
+    assert_eq!(at(&s.control(1), MARK), pr.head);
+}
+
+/// 交過去之後，AI 動過的檔剛好都等於這件或合起來的內容：照樣是併過主分支，說得出哪幾個還沒解完。
+#[test]
+fn a_handed_merge_stays_one_whatever_the_ai_picks() {
+    let ours = "pub fn a() { 這件 }\n";
+    let both = ["run.sh", "src/lib.rs"];
+    for (i, (put, gone, left)) in [
+        (vec![("README.md", "說明\n")], "", &both[..]),
+        (vec![], "n.txt", &both[..]),
+        (vec![("src/lib.rs", ours)], "", &both[..1]),
+        (
+            vec![
+                ("README.md", "說明\n"),
+                ("src/lib.rs", ours),
+                ("run.sh", "這件\n"),
+            ],
+            "",
+            &[],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = site(&format!("paused-picks-{i}"));
+        s.opened(1);
+        write(&s.ai(1), "run.sh", "這件\n");
+        write(&s.ai(1), "src/lib.rs", ours);
+        s.act(1, 3, "collect-changes");
+        s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[]));
+        let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+        let main = s.on_main(
+            "x",
+            &[
+                ("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes())),
+                ("run.sh", Some("主\n".as_bytes())),
+                ("README.md", None),
+                ("n.txt", Some("主分支新加的\n".as_bytes())),
+            ],
+        );
+        wait_ci(&s, &pr, "").unwrap();
+        for (file, text) in put {
+            write(&s.ai(1), file, text);
+        }
+        if !gone.is_empty() {
+            std::fs::remove_file(s.ai(1).join(gone)).unwrap();
+        }
+        assert_eq!(ready(&s, 1).unsolved, left, "{i}");
+        assert_eq!(at(&s.control(1), &format!("{MARK}^2")), main, "{i}");
+    }
+}
+
+/// AI 那份之後換新過、又改了：記號還在，也不說併過，照平常帶。
+#[test]
+fn a_renewed_copy_is_not_a_merge() {
+    let (s, pr) = opened("paused-renewed");
+    s.on_main(
+        "x",
+        &[("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes()))],
+    );
+    wait_ci(&s, &pr, "").unwrap();
+    let control = s.control(1);
+    foreman::workspace::renew_ai(&control, &s.ai(1), "9", false, &mut |_| Ok(())).unwrap();
+    assert!(!ready(&s, 1).unsaved);
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 又改 }\n");
+    let r = ready(&s, 1);
+    assert_eq!((r.unsaved, r.unsolved), (true, vec![]));
+    assert_eq!(parents(&s), at(&control, "HEAD"));
+}
+
+/// 別人推的提交改了合併規則：分不出交過去的是哪一份，不說併過；帶出去的檔還有衝突記號要說。
+#[test]
+fn leftover_marks_are_said_even_when_the_rules_changed() {
+    let s = site("paused-new-rules");
+    s.opened(1);
+    write(&s.ai(1), "README.md", "這件\n");
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 這件 }\n");
+    s.act(1, 3, "collect-changes");
+    s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[]));
+    let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+    let rule = "*.md merge=union\n";
+    s.push_other_with("foreman/1217-1", ".gitattributes", rule, "規則");
+    s.on_main(
         "x",
         &[
             ("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes())),
-            ("other.txt", Some("主分支新加的\n".as_bytes())),
+            ("README.md", Some("主\n".as_bytes())),
         ],
     );
-    let control = s.control(1);
-    sh_git(&control, &["fetch", "-q", "origin", "main"]);
-    let merged = foreman::workspace::merge_tree::merge_tree(&control, &head, &main).unwrap();
-    let set = |name: &str, id: &str| {
-        sh_git(
-            &control,
-            &["update-ref", &format!("refs/foreman/{name}"), id],
-        );
-    };
-    let synced = at(&control, "refs/foreman/ai-tree");
-    set("merging", &main);
-    // 只記了主分支那個、連內容也記了但檔還沒換。
-    for tree in [&synced, &merged.tree] {
-        set("ai-tree", tree);
-        let r = ready(&s, 1);
-        assert_eq!((r.unsaved, r.unsolved), (false, vec![]), "{tree}");
-        assert_eq!(at(&control, MARK), head);
-    }
-    // AI 那份之後換新、又改了：照平常帶，只接在這件後面。
-    set("ai-tree", &synced);
-    write(&s.ai(1), "src/lib.rs", "pub fn a() { 又改 }\n");
-    assert!(ready(&s, 1).unsaved);
-    assert_eq!(at(&control, &format!("{MARK}^@")), head);
-    // 換到一半：衝突的檔換了、新加的還沒。不說併過，但帶出去的檔裡有記號要說。
-    set("ai-tree", &merged.tree);
-    write(
-        &s.ai(1),
-        "src/lib.rs",
-        &show(&control, &merged.tree, "src/lib.rs"),
-    );
-    assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"]);
-    assert_eq!(at(&control, &format!("{MARK}^@")), head);
-    // 反過來：新加的換了、衝突的還是這件的寫法。
-    write(&s.ai(1), "src/lib.rs", "pub fn a() { 這件 }\n");
-    write(&s.ai(1), "other.txt", "主分支新加的\n");
-    assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"]);
-    write(&s.ai(1), "src/lib.rs", "pub fn a() { 又改 }\n");
-    // 真的交過去的：兩個都接，新加的檔也在。
-    assert_eq!(ready(&s, 1).unsolved, Vec::<String>::new());
-    assert_eq!(at(&control, &format!("{MARK}^2")), main);
-    assert!(files(&control, MARK).contains(&"other.txt".to_string()));
+    wait_ci(&s, &pr, "").unwrap();
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 兩邊 }\n");
+    assert_eq!(ready(&s, 1).unsolved, ["README.md"]);
+    assert_eq!(parents(&s), at(&s.control(1), "HEAD"));
 }
 
 /// 衝突交給 AI（`github/merge.rs` 的 `conflict` 那樣）；回主分支那個提交與合起來的內容。
@@ -366,39 +479,6 @@ fn a_file_the_ai_put_back_stays_when_you_merge_again() {
     assert!(s.ai(1).join("README.md").exists());
     assert_eq!(ready(&s, 1).unsolved, Vec::<String>::new());
     assert_eq!(parents(&s), format!("{head} {main}"));
-}
-
-/// 兩個衝突的檔只換了一個就被停：另一個還沒有主分支的改動，不能說併過。
-#[test]
-fn half_of_the_conflicts_is_not_a_merge() {
-    let s = site("paused-one-of-two");
-    s.coded(1, "pub fn a() { 這件 }\n");
-    let control = s.control(1);
-    write(&control, "README.md", "這件寫的\n");
-    sh_git(&control, &["commit", "-qam", "兩個檔"]);
-    write(&s.ai(1), "README.md", "這件寫的\n");
-    let head = at(&control, "HEAD");
-    let (main, tree) = hand_over(
-        &s,
-        &[
-            ("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes())),
-            ("README.md", Some("主分支寫的\n".as_bytes())),
-        ],
-    );
-    write(&s.ai(1), "README.md", &show(&control, &tree, "README.md"));
-    assert_eq!(ready(&s, 1).unsolved, ["README.md"]);
-    assert_eq!(parents(&s), head);
-    write(&s.ai(1), "src/lib.rs", &show(&control, &tree, "src/lib.rs"));
-    assert_eq!(ready(&s, 1).unsolved, ["README.md", "src/lib.rs"]);
-    assert_eq!(parents(&s), format!("{head} {main}"));
-
-    // 之後 AI 那份換新過、又改了：記號還在，也不算併過。
-    let old = at(&control, "HEAD^{tree}");
-    sh_git(&control, &["update-ref", "refs/foreman/ai-tree", &old]);
-    write(&s.ai(1), "README.md", "這件寫的\n");
-    write(&s.ai(1), "src/lib.rs", "pub fn a() { 又改 }\n");
-    assert_eq!(ready(&s, 1).unsolved, Vec::<String>::new());
-    assert_eq!(parents(&s), head);
 }
 
 /// 解完了、取回存好提交就被停：`ai-tree` 已經是解完的樣子，照樣是併過主分支。
