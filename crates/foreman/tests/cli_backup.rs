@@ -466,6 +466,51 @@ fn exit_codes_say_whether_to_try_again() {
     assert!(out.last().ends_with("1 件工作）"), "{}", out.all);
 }
 
+/// `backup put-back` 的四種結束碼；真的放回什麼在 `tests/backup_put_back.rs`。
+#[test]
+fn put_back_exit_codes_say_what_to_do() {
+    let s = Site::new("put-back-codes");
+    s.new_job("一", false);
+    let run = |args: &[&str], who: Option<&str>| {
+        let mut c = s.env(Command::new(s.bin()));
+        c.args(["backup", "put-back"]).args(args);
+        c.envs(who.map(|w| ("FOREMAN_TEST_AS", w)));
+        read(c)
+    };
+    let mut c = s.env(Command::new(s.bin()));
+    c.args(["backup", "--to"]).arg(&s.backups);
+    read(c).ok();
+    let made = std::fs::read_dir(&s.backups).unwrap().next().unwrap();
+    let made = made.unwrap().path();
+    let from = made.to_str().unwrap();
+    let check = |args: &[&str], who, code: u8, says: &str| {
+        let out = run(args, who);
+        assert_eq!(out.code, Some(i32::from(code)), "{args:?}：{}", out.all);
+        assert!(out.all.contains(says), "{args:?}：{}", out.all);
+    };
+    check(&[], None, exit::BAD_INPUT, "要給 --from");
+    check(&["--from"], None, exit::BAD_INPUT, "--from 後面要接一個值");
+    check(&["--to", from], None, exit::BAD_INPUT, "不認得的參數");
+    let twice = ["--from", from, "--from", from];
+    check(&twice, None, exit::BAD_INPUT, "給了兩次");
+    let nowhere = ["--from", from, "--db", "/沒有/foreman.db"];
+    check(&nowhere, None, exit::BAD_INPUT, "資料檔不在");
+    let ai = Some("job");
+    check(&["--from", from], ai, exit::BAD_INPUT, "這是工作裡的 AI");
+    check(&["--from", from], None, exit::OK, "放回 0 件");
+
+    let lock = foreman::store::writer::Writer::open(&s.db, Box::new(|| 0)).unwrap();
+    check(&["--from", from], None, exit::BUSY, "控制程式還開著");
+    drop(lock);
+
+    // 這件備份時有程式碼、卻沒留到。
+    let note = made.join("backup.json");
+    let text = std::fs::read_to_string(&note).unwrap();
+    std::fs::write(&note, text.replace("\"repos\": []", "\"repos\": [\"j1\"]")).unwrap();
+    let why = "第 1 件放不回來，要收掉：這份備份沒留到它";
+    check(&["--from", from], None, exit::NOT_DONE, why);
+}
+
 /// 有還沒推的改動沒留到：一件一行寫在前面，備份照樣算做好（換新版只看結束碼）。
 #[test]
 fn what_was_not_kept_is_printed_first() {

@@ -1,10 +1,14 @@
 //! `foreman backup`：把資料檔備份一份到另一顆硬碟。怎麼做、哪些錯再跑一次會不一樣，見 `backup.rs`。
 //!
-//! 結束碼從 `exit.rs` 拿：0 做好、2 參數或原檔錯（也含工作裡的 AI 下的：什麼都不寫）、75 沒做成。
+//! `foreman backup put-back`：把備份裡還沒推的改動放回工作的資料夾（`backup_put_back.rs`）。結束碼：0 全部放回、本來就在或不用放，
+//! 1 有放不回來或這次沒放成的，2 給錯備份、資料檔對不上（什麼都沒寫），3 控制程式開著。
+//!
+//! 做備份的結束碼從 `exit.rs` 拿：0 做好、2 參數或原檔錯（也含工作裡的 AI 下的：什麼都不寫）、75 沒做成。
 //! 真正的工作在另一條執行緒：放備份的硬碟卡住時，滿 `backup::WAIT` 就回 75，不讓換新版一直等。
 //! 刻意不處理：硬碟卡到連強制砍都砍不掉時，這支自己也結束不了（作業系統的行為，README〈備份與還原〉寫怎麼辦）。
 
 use crate::backup::{self, Failed, Kind, Made, Order};
+use crate::backup_put_back::{self, Refused};
 use crate::backup_work::Limits;
 use crate::cmd_job;
 use crate::cmd_table::say;
@@ -12,7 +16,7 @@ use crate::exit;
 use crate::guard::local::config_home;
 use crate::who;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -32,6 +36,9 @@ struct Flags {
 }
 
 pub fn main(args: &[OsString], usage: &str) -> u8 {
+    if args.first().is_some_and(|a| a == "put-back") {
+        return put_back(&args[1..], usage);
+    }
     let (flags, to) = match parse(args) {
         Ok(v) => v,
         Err(why) => {
@@ -39,20 +46,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
-    // 工作裡的 AI 不准：舊的備份會被它擠掉。
-    if let Err(why) = who::allowed(who::Kind::Open, &who::me()) {
-        eprintln!("{why}");
-        return exit::BAD_INPUT;
-    }
-    let (xdg, home) = (std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"));
-    let Some(db) = cmd_job::db_path(flags.db.as_deref(), xdg, home) else {
-        eprintln!("找不到資料檔在哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME");
-        return exit::BAD_INPUT;
+    let db = match allowed_db(flags.db.as_deref()) {
+        Ok(db) => db,
+        Err(code) => return code,
     };
-    if let Err(why) = crate::cmd_stage::refuse_real_db(&db) {
-        eprintln!("{why}");
-        return exit::BAD_INPUT;
-    }
     let now = cmd_job::clock()();
     let config = config_home(
         std::env::var_os("XDG_CONFIG_HOME"),
@@ -111,6 +108,77 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         )),
         Err(mpsc::RecvTimeoutError::Disconnected) => not_made("做到一半程式自己出錯（原因在上面）"),
     }
+}
+
+/// 認人、找資料檔、開發版不碰正式那份；不行就印原因、回結束碼。
+/// 工作裡的 AI 不准：舊的備份會被它擠掉，放回會動到別件工作的資料夾。
+fn allowed_db(flag: Option<&Path>) -> Result<PathBuf, u8> {
+    let refused = |why: &str| {
+        eprintln!("{why}");
+        exit::BAD_INPUT
+    };
+    who::allowed(who::Kind::Open, &who::me()).map_err(|why| refused(&why))?;
+    let (xdg, home) = (std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"));
+    let db = cmd_job::db_path(flag, xdg, home)
+        .ok_or_else(|| refused("找不到資料檔在哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME"))?;
+    crate::cmd_stage::refuse_real_db(&db).map_err(|why| refused(&why))?;
+    Ok(db)
+}
+
+/// `foreman backup put-back`（`backup_put_back.rs`）。不設時限：人在前面看，每件開始抓主分支就印一行。
+fn put_back(args: &[OsString], usage: &str) -> u8 {
+    let (from, db) = match parse_put_back(args) {
+        Ok(v) => v,
+        Err(why) => {
+            eprintln!("{why}\n{usage}");
+            return exit::BAD_INPUT;
+        }
+    };
+    let db = match allowed_db(db.as_deref()) {
+        Ok(db) => db,
+        Err(code) => return code,
+    };
+    let order = backup_put_back::Order {
+        from: &from,
+        db: &db,
+    };
+    match backup_put_back::put_back(&order, &mut |line| say(line)) {
+        Ok(done) if done.all() => exit::OK,
+        Ok(_) => exit::NOT_DONE,
+        Err(Refused::BadInput(why)) => {
+            eprintln!("{why}");
+            exit::BAD_INPUT
+        }
+        Err(Refused::Busy(why)) => {
+            eprintln!("{why}");
+            exit::BUSY
+        }
+        Err(Refused::NotMade(why)) => {
+            eprintln!("沒做完：{why}。修好再跑一次，已經放好的不會重做");
+            exit::NOT_DONE
+        }
+    }
+}
+
+/// 收 `--from <備份>`（一定要給）、`--db <資料檔>`。
+fn parse_put_back(args: &[OsString]) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let (mut from, mut db) = (None, None);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let flag = flag.to_string_lossy();
+        let slot = match flag.as_ref() {
+            "--from" => &mut from,
+            "--db" => &mut db,
+            other => return Err(format!("不認得的參數：{other}")),
+        };
+        let value = (it.next())
+            .filter(|v| !v.is_empty() && !v.to_string_lossy().starts_with("--"))
+            .ok_or_else(|| format!("{flag} 後面要接一個值"))?;
+        if slot.replace(PathBuf::from(value)).is_some() {
+            return Err(format!("{flag} 給了兩次"));
+        }
+    }
+    Ok((from.ok_or("要給 --from <哪一份備份>")?, db))
 }
 
 fn not_made(why: &str) -> u8 {

@@ -523,7 +523,7 @@ fn write_file(from: &mut dyn Read, path: &Path, mode: u32) -> io::Result<String>
 }
 
 /// 從 `from` 抄到 `into`，回內容的 SHA-256。
-fn pump(from: &mut dyn Read, into: &mut dyn Write) -> io::Result<String> {
+pub(crate) fn pump(from: &mut dyn Read, into: &mut dyn Write) -> io::Result<String> {
     let mut hash = Sha256::new();
     let mut buf = vec![0; 64 * 1024];
     loop {
@@ -642,9 +642,24 @@ fn belongs(dir: &Path, db: &Path) -> bool {
 
 /// 這份備份的 `backup.json`；讀不懂、或是別份資料檔的回 `None`。
 fn note_of(dir: &Path, db: &Path) -> Option<Note> {
-    let (bytes, _) = read_regular(&dir.join("backup.json"), NOTE_LIMIT).ok()?;
-    let note: Note = serde_json::from_slice(&bytes).ok()?;
-    (note.format == FORMAT && note.db == db.to_string_lossy()).then_some(note)
+    let note = read_note(dir).ok()?;
+    (note.db == db.to_string_lossy()).then_some(note)
+}
+
+/// 這份備份的 `backup.json`，不管是哪份資料檔的；不是備份、格式不認得回原因。
+pub(crate) fn read_note(dir: &Path) -> Result<Note, String> {
+    let (bytes, _) = read_regular(&dir.join("backup.json"), NOTE_LIMIT)
+        .map_err(|e| format!("{} 不是一份備份（backup.json 讀不到：{e}）", dir.display()))?;
+    // 先只看格式號：新格式的欄位這一版多半讀不懂。
+    let raw: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{} 的 backup.json 讀不懂：{e}", dir.display()))?;
+    if raw["format"] != FORMAT {
+        return Err(format!(
+            "{} 的備份格式這一版的 foreman 不認得，換成做這份備份時那一版以後的再跑",
+            dir.display()
+        ));
+    }
+    serde_json::from_value(raw).map_err(|e| format!("{} 的 backup.json 讀不懂：{e}", dir.display()))
 }
 
 /// `to` 裡同一份資料檔（`db` 是真正的完整路徑）最新的一份是幾點做的；`kind` 給了就只看那一種。
