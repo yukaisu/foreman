@@ -34,7 +34,14 @@ fn tried(got: Result<Got, Failed>, newest: Option<Millis>) -> Tried {
 
 fn made() -> Tried {
     let dir = PathBuf::from("/disk/backups/x-daily");
-    tried(Ok(Got::Made { dir, jobs: 3 }), Some(NOW))
+    tried(
+        Ok(Got::Made {
+            dir,
+            jobs: 3,
+            missing: None,
+        }),
+        Some(NOW),
+    )
 }
 
 fn no_disk() -> Failed {
@@ -89,7 +96,7 @@ fn raised(turn: &Turn) -> &str {
 /// 一天只做一次、過了半夜（台北時間）再做；今天的本來就有了就不說話，只把上一支留下的提醒收掉。
 #[test]
 fn once_a_day_and_again_after_midnight() {
-    let had = tried(Ok(Got::Had), Some(NOW));
+    let had = tried(Ok(Got::Had { missing: None }), Some(NOW));
     let mut f = Fake::new(vec![had, made()]);
     // `NOW` 是台北早上 8 點。
     let turn = f.step(NOW, Duration::ZERO);
@@ -246,6 +253,59 @@ fn a_crash_counts_as_not_made() {
     f.daily = Daily::with(Some((PathBuf::from(TO), once)));
     let turn = f.step(NOW, Duration::ZERO);
     assert!(raised(&turn).starts_with("今天的備份沒做成：做到一半程式自己出錯。工作照做"));
+}
+
+/// 做成了、但有沒留到的：亮提醒、今天不再試；重開讀今天那份照樣亮；隔天同樣原因不重交；都留到了才收。
+#[test]
+fn what_was_not_kept_stays_up_until_it_is() {
+    let missing = |what: &str| Some(what.to_string());
+    let dir = PathBuf::from("/disk/backups/x-daily");
+    let done = |missing| {
+        let dir = dir.clone();
+        tried(
+            Ok(Got::Made {
+                dir,
+                jobs: 3,
+                missing,
+            }),
+            Some(NOW),
+        )
+    };
+    let mut f = Fake::new(vec![
+        done(missing("少了一")),
+        done(missing("少了一")),
+        done(None),
+    ]);
+    let turn = f.step(NOW, Duration::ZERO);
+    assert_eq!((raised(&turn), turn.lines.len()), ("少了一", 2));
+    assert_eq!(f.step(NOW, RETRY * 2), Turn::default());
+    assert_eq!(f.calls(), 1, "備份是好的，又試了一次");
+    assert_eq!(
+        f.step(NOW + DAY, Duration::ZERO).alert,
+        None,
+        "同一句又交一次"
+    );
+    assert_eq!(f.step(NOW + 2 * DAY, Duration::ZERO).alert, Some(None));
+
+    // 真的一份：專案沒登記的那件沒留到。
+    let dir = temp_dir("backup-daily-missing").canonicalize().unwrap();
+    let (db, to) = (dir.join("foreman.db"), dir.join("backups"));
+    let w = Writer::open(&db, clock()).unwrap();
+    w.handle().open_job(new_job("一")).unwrap();
+    drop(w);
+    std::fs::create_dir_all(dir.join("foreman.db-repos/j1")).unwrap();
+    let said = [NOW, NOW + 60_000].map(|now| {
+        let mut f = Fake::new(Vec::new());
+        f.daily = Daily::new(&db, Some(&to), None);
+        raised(&f.step(now, Duration::ZERO)).to_string()
+    });
+    assert!(
+        said[0].contains("沒留到：第 1 件（專案沒登記）。"),
+        "{}",
+        said[0]
+    );
+    assert_eq!(said[0], said[1], "重開之後不一樣");
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
 }
 
 /// 沒設定放哪：說一次，不起執行緒。

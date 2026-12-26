@@ -36,16 +36,46 @@
 //! 鎖檔：git 寫到一半被強制砍會在 `.git` 底下留 `*.lock`，之後每個 git 指令都回 128。`clear_locks` 只收控制程式那份的路徑，
 //! 每個動作開頭叫一次；安全是因為同一件工作同時最多一個工人（`watch.rs` 的 `start_worker` 守），沒有別的 git 在用這一份。
 
+use crate::engine::program::run_checks::kill_group;
 use crate::run_limited::{self, Ran};
 use crate::scratch::Scratch;
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// `within` 等太久砍掉時的結束碼：git 自己不會回負的，被別人砍的是 -1。
 pub const STUCK: i32 = -2;
+
+thread_local! {
+    /// `until` 記的截止時間。
+    static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// 跑 `go`，這段期間這條執行緒叫的每個 git 都不准超過 `at`：到了就連它另起的程式一起砍、結束碼回 `STUCK`；
+/// 已經過了的連起都不起。包在裡面的取較早的那個，離開（當掉也算）就還原。
+/// 給 `backup_work.rs` 用：`workspace::snapshot` 裡叫好幾個 git，不必一路多傳一個時限。
+/// 有的讀法把「結束碼不是 0」當成「沒有」，所以叫的一方做完還要自己看一次過了 `at` 沒有。
+pub fn until<T>(at: Instant, go: impl FnOnce() -> T) -> T {
+    struct Back(Option<Instant>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            UNTIL.set(self.0);
+        }
+    }
+    let back = Back(UNTIL.get());
+    UNTIL.set(Some(back.0.map_or(at, |before| before.min(at))));
+    go()
+}
+
+/// 收整組：只砍 `git bundle` 那一支的話，它另起的 `git pack-objects` 會留著繼續跑。
+fn kill_all(child: &mut Child) {
+    if !kill_group(child.id()) {
+        let _ = child.kill();
+    }
+}
 
 /// 本機 git 固定帶的設定（`-c`）。
 const LOCAL_CONFIG: &[&str] = &[
@@ -319,7 +349,8 @@ impl Cmd {
         self
     }
 
-    /// 最多等這麼久，超過就砍掉，結束碼回 `STUCK`。只給 `workspace::read_ref_soon` 這種輸出一兩行的讀法用：輸出多的要邊跑邊讀，這裡不讀。
+    /// 最多等這麼久，超過就砍掉，結束碼回 `STUCK`。給 `workspace::read_ref_soon` 這種單獨一個指令用；
+    /// 一串指令共用一個截止時間的用 `until`。
     pub fn within(mut self, limit: Duration) -> Cmd {
         self.limit = Some(limit);
         self
@@ -529,14 +560,33 @@ impl Cmd {
         if self.kind == Kind::Follow && self.args.first().is_some_and(|a| a == "merge") {
             cmd.process_group(0);
         }
-        let out = match run_limited::run(cmd, self.input.clone(), self.limit) {
+        let left = UNTIL
+            .get()
+            .map(|t| t.saturating_duration_since(Instant::now()));
+        let ran = match left {
+            None => run_limited::run(cmd, self.input.clone(), self.limit),
+            Some(Duration::ZERO) => Ok(Ran::TooLong {
+                exited: None,
+                stdout: None,
+            }),
+            Some(left) => {
+                cmd.process_group(0);
+                let limit = self.limit.map_or(left, |own| own.min(left));
+                run_limited::run_with(cmd, self.input.clone(), Some(limit), kill_all, ())
+            }
+        };
+        let out = match ran {
             Ok(Ran::Done(out)) => out,
             Ok(Ran::TooLong { .. }) => {
-                let secs = self.limit.unwrap_or_default().as_secs();
+                // 截止時間到的不寫幾秒：剩幾秒每次都不同。
+                let own = self.limit.filter(|own| left.is_none_or(|left| *own < left));
+                let how = own.map_or("時間到了沒回".to_string(), |own| {
+                    format!("超過 {} 秒沒回", own.as_secs())
+                });
                 return Ok(Out {
                     code: STUCK,
                     stdout: Vec::new(),
-                    stderr: format!("git {} 超過 {secs} 秒沒回", self.describe()),
+                    stderr: format!("git {} {how}", self.describe()),
                 });
             }
             Err(e) => return Err(format!("叫不起 git（{}）：{e}", self.describe())),

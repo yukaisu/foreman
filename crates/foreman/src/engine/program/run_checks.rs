@@ -858,7 +858,7 @@ fn wait(mut child: Child, until: Option<Instant>) -> Result<(ExitStatus, bool), 
 }
 
 /// 強制結束一個程序群組；回有沒有收成（那一組已經空了也算沒有）。
-pub(super) fn kill_group(group: u32) -> bool {
+pub(crate) fn kill_group(group: u32) -> bool {
     Command::new("kill")
         .args(["-KILL", "--", &format!("-{group}")])
         .stdin(Stdio::null())
