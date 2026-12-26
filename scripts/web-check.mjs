@@ -691,11 +691,11 @@ function readPanel() {
 }
 
 // 等面板換成這一件、讀完內容（不再寫「讀取中…」）。
-function panelLoaded(page, key) {
+function panelLoaded(page, key, timeout = 3000) {
   return page.waitForFunction((k) => {
     const p = document.getElementById('panel');
     return p && !p.hidden && p.dataset.panel === k && !p.textContent.includes('讀取中…');
-  }, key, { timeout: 3000 }).then(() => true, () => false);
+  }, key, { timeout }).then(() => true, () => false);
 }
 
 const rowSel = (w) => `#board [data-${w.kind}="${w.id}"] button[data-button="B10"]`;
@@ -2657,7 +2657,7 @@ async function checkSteady(browser, base) {
       for (const id of ids) {
         // 手機寬度面板蓋住總表，用滑鼠按不到下一件：這裡只要面板打開，不驗按鈕。
         await page.evaluate((x) => document.querySelector(`#board [data-job="${x}"] [data-button="B10"]`).click(), id);
-        if (!(await panelLoaded(page, `job:${id}`))) { bad.push(`${id} 的面板沒打開`); continue; }
+        if (!(await panelLoaded(page, `job:${id}`, SLOW_MS))) { bad.push(`${id} 的面板沒打開`); continue; }
         const off = await page.evaluate(() => {
           const b = document.querySelector('#panel .pf [data-button="B11"]');
           return b ? b.closest('.r').getBoundingClientRect().right - b.getBoundingClientRect().right : null;
@@ -2670,13 +2670,15 @@ async function checkSteady(browser, base) {
     }
     for (const how of ['指著', '指著系統通知', '指著改版報告', '沒指、捲過', '手指點過別列、捲走']) {
       const touch = how.startsWith('手指');
+      // 新的一件照哪件抄：通知、改版報告要挑剛好排在它上面那一類的（合併、檢查檔）。抄別類的會插在畫面上緣之外，穩住畫面第一列就不會移，等於沒驗。
+      const like = { 指著系統通知: 416, 指著改版報告: 473 }[how] ?? 412;
       let add = false;
       const { page, consoleErrors: e } = await openPage(browser, width, `${base}?f=normal`, { touch, before: async (p) => {
         await p.clock.install();
         await p.route('**/api/home*', async (r) => {
           const res = await r.fetch();
           const body = await res.json();
-          if (add) body.jobs.push({ ...structuredClone(body.jobs.find((j) => j.id === 412)), id: 9999 });
+          if (add) body.jobs.push({ ...structuredClone(body.jobs.find((j) => j.id === like)), id: 9999 });
           await r.fulfill({ response: res, json: body });
         });
       } });
