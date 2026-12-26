@@ -342,7 +342,7 @@
       "shots": null,
       "outputs": null,
       "chat": [{"who":"ai","at":1796774400000,"text":"暫停前做到：匯出欄位定好了，正在寫下載那顆按鈕。","read":true,"settled":false}],
-      "criteria": {"version": 1, "items": [{"text": "訂單頁按〔匯出〕會下載一份 CSV", "verdict": null, "evidence": null}, {"text": "CSV 的日期是台北時間", "verdict": null, "evidence": null}], "judged_version": null},
+      "criteria": {"version": 1, "items": [{"text": "訂單頁按〔匯出〕會下載一份 CSV", "verdict": null, "evidence": null}, {"text": "CSV 的日期是台北時間", "verdict": null, "evidence": null}], "judged_version": null, "replaces": null},
       "tests": null,
       "risk": null,
       "denied": null, "ci_files": null, "paused_work": {"state": "ready", "branch": "foreman/1205-443", "at": "/home/me/.local/share/foreman/foreman.db-repos/j443", "fetch": "git -C /home/me/findmybook fetch /home/me/.local/share/foreman/foreman.db-repos/j443 refs/foreman/paused-work:foreman/1205-443", "on_github": true, "unpushed": 3, "unsaved": true, "unsolved": [], "left_out": [], "not_in": null, "why": null}
