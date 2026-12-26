@@ -21,6 +21,7 @@ use super::super::run_checks::git_path;
 use super::super::workspace::collect::judging_files;
 use super::merge::{can_point, keys_why, point_head, remote_ahead};
 use super::push::taken_out;
+use super::wait_conflict::note_handing;
 use super::{CHECKING, Ctx, Step, fetch_branch, have, others};
 use crate::store::OtherCommit;
 use crate::workspace::{
@@ -87,7 +88,7 @@ pub(super) fn take_in(
     }
     mark("take-in:keys")?;
     if !others::in_ours(control, at)? {
-        set_ref(control, REF_HANDING, &head(control)?)?;
+        note_handing(control)?;
         mark("take-in:handing")?;
         let prev = read_ref(control, REF_CARRIED)?;
         if let Some(stop) = point_head(control, at, prev.as_deref(), at, mark)? {

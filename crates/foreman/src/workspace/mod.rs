@@ -17,6 +17,7 @@
 //! - `refs/foreman/placing`：正在把 AI 那份換成帶衝突記號的內容、或換回來；換完就刪。它在的時候 AI 那份沒有要留的東西，
 //!   內容也可能只換了一半：暫停的卡不帶那一份（`paused_work.rs`），下一個 AI 開始前先換完（`worker/collect.rs`）。
 //! - `refs/foreman/handing`：等檢查那格把衝突交給 AI 之前，這份原本在哪個提交；交到一半被砍，重來照它退回（`wait_conflict.rs`）。
+//! - `refs/foreman/handing-taken`：記 `handing` 時 `taken` 原本是哪一個，退回時一起還原；只有 `handing` 在的時候才看，平常留著沒關係。
 //! - `refs/foreman/collected`：取回那格最後一次過的時候在哪個提交，在它歷史裡的別人的提交都算審過（`github/others.rs`）。
 //!   推分支那格把沒推的壓成一顆時跟著換（`push.rs`）。
 //!   只有會收別人提交的表（`github::takes_in`）記；不會收的表在等檢查那格刪掉它。
@@ -65,6 +66,8 @@ pub const REF_PLACING: &str = "refs/foreman/placing";
 
 /// 等檢查那格把衝突交給 AI 之前，控制程式那份原本在哪個提交（見檔頭）。
 pub const REF_HANDING: &str = "refs/foreman/handing";
+/// 同一時間 `REF_TAKEN` 原本是哪一個（見檔頭）。
+pub const REF_HANDING_TAKEN: &str = "refs/foreman/handing-taken";
 /// 取回那格最後一次過的時候，控制程式那份在哪個提交；只有會收別人提交的表才記（見檔頭）。
 pub const REF_COLLECTED: &str = "refs/foreman/collected";
 /// 最後一次帶進來的別人的提交是哪一個（直接收的記 PR 那一版），不分表都記；推之前看它還在不在 PR（見檔頭）。

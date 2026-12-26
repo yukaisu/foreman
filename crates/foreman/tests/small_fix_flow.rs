@@ -3137,6 +3137,88 @@ fn others_commit_taken_out_is_still_known_after_a_half_done_conflict() {
     assert!(reason.contains("從 PR 拿掉了"), "{reason}");
 }
 
+/// 同上，換檔失敗的原因還在就按〔放行重跑〕，退回也做到一半；你只拿掉較新的那個、按〔送回去修〕：那個不推回去。
+#[test]
+fn others_commit_taken_out_is_still_known_when_undoing_fails_too() {
+    use foreman::worker::collect::{Collector, GitChanged};
+    use std::os::unix::fs::PermissionsExt;
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job, b, _) = at_the_card(false, "undo-fails", move |o| {
+        let s = site_of(o);
+        if o.step_name == "implement" && o.entry == 3 {
+            // 真的工人在 AI 開始前會叫這支，把檔換完；這個場地不叫。
+            let runs = s.dir.join("runs-before");
+            std::fs::create_dir_all(&runs).unwrap();
+            GitChanged.before(o, &runs).unwrap();
+        }
+        let answer = one(o);
+        if o.step_name == "code-review" && o.entry == 2 {
+            s.push_other(&branch_of(&s), "z.txt");
+            other_first(&s.dir);
+            // 讀不到的檔：換檔、退回都做不成。
+            let locked = s.ai(1).join("locked.txt");
+            std::fs::write(&locked, "x\n").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        }
+        answer
+    });
+    let y = r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    r.press(job, "B21", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    r.site.reset_remote(&b, &y);
+    r.press(job, "B77", json!({"text": "接著做"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "z.txt"), "推回去了：{end:?}");
+    let (step, reason) = broken_at(end);
+    assert_eq!(step, "push", "{reason}");
+    assert!(reason.contains("從 PR 拿掉了"), "{reason}");
+}
+
+/// 拿掉又照「要留」貼回去的那個已經不在清單上；之後解衝突做到一半，兩個都拿掉：退回之後還是認得它，不推回去。
+#[test]
+fn others_commit_put_back_then_taken_out_is_still_known_after_a_half_done_conflict() {
+    let half = "refs/foreman/placing/x";
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let arm = std::rc::Rc::new(std::cell::Cell::new(false));
+    let armed = arm.clone();
+    let (mut r, job, b, first) = at_the_card(false, "kept-half", move |o| {
+        let s = site_of(o);
+        if o.step_name == "code-review" && armed.take() {
+            s.push_other(&branch_of(&s), "z.txt");
+            other_first(&s.dir);
+            sh_git(&s.places.control(1), &["update-ref", half, "HEAD"]);
+        }
+        one(o)
+    });
+    r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site.reset_remote(&b, &first);
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B26", json!({"reason": "改別的"}));
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "push", "{reason}");
+    paste_last_line(&reason);
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert!(has(&r.site, &b, "y.txt"));
+    arm.set(true);
+    r.press(job, "B26", json!({"reason": "再改"}));
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
+    sh_git(&r.site.control(job), &["update-ref", "-d", half]);
+    r.site.reset_remote(&b, &first);
+    r.press(job, "B21", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    r.press(job, "B77", json!({"text": "不要那段"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "y.txt"), "推回去了：{end:?}");
+    assert_eq!(broken_at(end).0, "push");
+}
+
 /// 收進來、審過，停在合併卡時才拿掉：照拿掉後的那一版走；再〔退回去修〕也不會把那段推回去。
 #[test]
 fn others_commit_taken_out_at_the_merge_card_is_not_pushed_back() {

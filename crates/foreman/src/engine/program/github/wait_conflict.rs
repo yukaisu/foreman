@@ -18,9 +18,10 @@ use crate::store::OtherCommit;
 use crate::workspace::git::Git;
 use crate::workspace::merge_tree::merge_tree;
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, REF_PLACING, REF_TAKEN,
-    delete_ref, head, put_back, read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_HANDING_TAKEN, REF_MERGING,
+    REF_PLACING, REF_TAKEN, delete_ref, head, put_back, read_ref, set_ref, tree_of,
 };
+use std::path::Path;
 
 /// 看錯了、其實不是金鑰時怎麼走。不能照合併那格叫人自己合：有衝突要先解，解了再合就是別的版本，會停在「要再改請另開一件」。
 const NOT_A_KEY: &str = "看過確定不是金鑰，就到 GitHub 上解掉衝突（先不要合），再按〔放行重跑〕。不要按〔送回去修〕：AI 改不到別人推的提交。";
@@ -87,7 +88,7 @@ pub(super) fn hand_over(
         return Ok(Some(stop));
     }
     mark("wait-ci:keys")?;
-    set_ref(control, REF_HANDING, &head(control)?)?;
+    note_handing(control)?;
     mark("wait-ci:handing")?;
     let prev = read_ref(control, REF_CARRIED)?;
     let step = both_changed(ctx, at, prev.as_deref(), &m, known.last(), mark)?.err();
@@ -112,7 +113,17 @@ pub(super) fn hand_over(
     Ok(step)
 }
 
-/// 上次交到一半被砍：退回交之前的樣子。做到一半再被砍，重來結果一樣，所以記號最後才刪。
+/// 控制程式那份要對齊到 PR 那一版之前叫：記下原本在哪、原本的 `REF_TAKEN`，做到一半時 `undo_half` 照它們退回。
+/// `REF_HANDING` 最後寫：它在，另一個就是這次的。
+pub(super) fn note_handing(control: &Path) -> Result<(), String> {
+    match read_ref(control, REF_TAKEN)? {
+        Some(taken) => set_ref(control, REF_HANDING_TAKEN, &taken)?,
+        None => delete_ref(control, REF_HANDING_TAKEN)?,
+    }
+    set_ref(control, REF_HANDING, &head(control)?)
+}
+
+/// 上次交到一半被砍：退回交之前的樣子（`REF_TAKEN` 也是）。做到一半再被砍，重來結果一樣，所以記號最後才刪。
 /// `HEAD` 就是派工單那一版＝已經交回、資料檔記好了，不退。不查原本那顆是不是 `HEAD` 的祖先：合併那格併好主分支、還沒推上去時，
 /// 別人推的那一版不是從它長出來的，查了就不退，那個提交會從清單上消失。
 /// 原本那顆比 `HEAD` 還新就不是交之前記的，不照它換：退只會往回退。
@@ -123,18 +134,6 @@ pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String
         Some(from) if now != pr.head && !is_ancestor(control, &now, &from)? => from,
         _ => now.clone(),
     };
-    // 交的時候已經把 `REF_TAKEN` 改成這次帶進來的，退回之後它不在這一份裡：改記還在的最後一個，不然你把它也拿掉時認不出來。
-    if to != now
-        && let Some(taken) = read_ref(control, REF_TAKEN)?
-        && !is_ancestor(control, &taken, &to)?
-    {
-        for c in pr.others.iter().flatten().rev() {
-            if others::in_ours(control, &c.sha)? && is_ancestor(control, &c.sha, &to)? {
-                set_ref(control, REF_TAKEN, &c.sha)?;
-                break;
-            }
-        }
-    }
     let left = |name| read_ref(control, name).map(|r| r.is_some());
     if to != now || left(REF_MERGING)? || left(REF_PLACING)? {
         let tree = tree_of(control, &to)?;
@@ -148,6 +147,13 @@ pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String
         Git::local(control)
             .args(["reset", "-q", "--hard", &to])
             .run()?;
+        // 分支退回之後才還原，而且在刪 `placing` 之前：先還原的話，換檔又失敗時分支還含著新帶進來的，記號卻已經不是它；
+        // 還原前被砍，重來時 `placing` 還在，會再走到這裡。
+        if read_ref(control, REF_HANDING)?.as_deref() == Some(to.as_str())
+            && let Some(taken) = read_ref(control, REF_HANDING_TAKEN)?
+        {
+            set_ref(control, REF_TAKEN, &taken)?;
+        }
         mark("wait-ci:undo-head")?;
         delete_ref(control, REF_MERGING)?;
         mark("wait-ci:undo-merging")?;
