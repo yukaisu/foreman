@@ -61,11 +61,11 @@ pub(super) mod leftovers;
 use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
 use super::{
-    ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, Act, Actor, Answer, AnswerHow, Applied, BLANK, Brief,
-    By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct, Grasp, HeldDone, HeldWrite,
-    ITEM_OUTCOMES, JobId, KeepAct, Millis, Move, MoveAct, NewJob, Opening, PickAct, QuestionDone,
-    QuestionWrite, RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, ALERT_PUT_BACK, Act, Actor, Answer, AnswerHow,
+    Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct,
+    Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES, JobId, KeepAct, Millis, Move, MoveAct, NewJob,
+    Opening, PickAct, QuestionDone, QuestionWrite, RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use crate::engine::program::github::{fix_from_merge, merges_next};
 use foreman_core::criteria::{Judged, Report};
@@ -295,6 +295,15 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     if let Some(raw) = &act.changed {
         super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
+    }
+    if let (Some(text), Some((run, _))) = (&act.put_back, closed) {
+        let raw = format!(
+            "工作 #{}「{}」：檢查動過 foreman 手上那份程式碼，那裡多出來的提交沒有算進這件工作，先另外存了。\
+             是你自己存的、要留，就在工作收掉之前抓回去（收掉時會一起刪）。{text}",
+            act.job, row.title
+        );
+        let subject = format!("{}|{run}", act.job);
+        super::writer::set_alert(tx, ALERT_PUT_BACK, &subject, &raw, now)?;
     }
     // 跳過合併後的格子：同一筆留一件要人決定的剩事。要在 `pass_if_settled` 之前，不然工作會自己結束。
     if matches!(event, Event::SkipAfterMerge { .. }) {

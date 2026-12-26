@@ -307,8 +307,8 @@ fn through_from_start_to_merged() {
     w.wait("走完收尾", |w| w.at_step() == "done");
     assert_eq!(w.calls("opened"), 1, "開 PR 剛好 1 次");
     assert_eq!(w.calls("merged"), 1, "合併剛好 1 次");
-    // 不是漏掉那幾格才走得完：示意圖做過、計畫與程式都有另一個 AI 審過。
-    for step in ["mockup", "plan-review", "code-review"] {
+    // 不是漏掉那幾格才走得完：示意圖做過、計畫與程式都有另一個 AI 審過、改完的畫面拍過。
+    for step in ["mockup", "plan-review", "shots", "code-review"] {
         assert!(w.ai_starts(step) >= 1, "{step} 沒跑過");
     }
     println!("  工作丙走完，跑了 {:?}", began.elapsed());

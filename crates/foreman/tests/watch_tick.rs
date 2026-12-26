@@ -20,6 +20,7 @@ use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, ta
 use foreman::cmd_run::Troubles;
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
+use foreman::engine::program::workspace::rerun_mark;
 use foreman::engine::{self, Dispatch, Engine};
 use foreman::guard::prints::before_path;
 use foreman::guard::{ASKS_FILE, AskLine, Layer, Place, PlaceKind, append_ask};
@@ -2797,8 +2798,16 @@ fn row_66_ai_order_collects_with_git_only_when_the_control_copy_exists() {
     let o = r.order(job, run);
     assert_eq!(
         (o.collect, o.control, o.restore),
-        (CollectKind::Git, Some(control), false)
+        (CollectKind::Git, Some(control.clone()), false)
     );
+    // 這份表沒有開分支那格：有跑測試前留的紀錄也不當成開過分支，不還原、不給「這次的改動」。
+    let was = serde_json::to_value((o.restore, &o.brief)).unwrap();
+    std::fs::write(rerun_mark::note_of(&control), "{}").unwrap();
+    r.die(job, run);
+    r.ticks(2);
+    let o = r.order(job, r.last_run(job));
+    assert_eq!(o.run, 3);
+    assert_eq!(serde_json::to_value((o.restore, &o.brief)).unwrap(), was);
 }
 
 /// 一份「5 小時那段被拒、`until` 重算」的額度（最上層被拒）。
@@ -3663,6 +3672,49 @@ fn orders_carry_the_files_to_watch() {
     let job = off.open(AI1);
     off.tick();
     assert!(off.order(job, 1).watch.is_none());
+}
+
+/// 這一格開頭還原過控制程式那份、另存了提交：結果收下的那一筆開頁頂提醒，工作接著往下走也還在；寫過的檔刪掉，不開第二次。
+#[test]
+fn a_commit_set_aside_lights_the_top_line_and_the_job_goes_on() {
+    let mut r = rig("put-back");
+    let job = r.open(AI2);
+    r.tick();
+    let control = Places::beside_work(&work_root(&r.runs)).control(job);
+    std::fs::create_dir_all(control.parent().unwrap()).unwrap();
+    std::fs::write(rerun_mark::told_of(&control), "另存成分支 kept-1234567").unwrap();
+    // 第一次寫不進資料檔：那個檔要留著，下一輪收下時才開得出提醒。
+    let db = rusqlite::Connection::open(&r.db).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER test_fail BEFORE INSERT ON alerts \
+         BEGIN SELECT RAISE(ABORT, '測試故意讓寫入失敗'); END;",
+    )
+    .unwrap();
+    r.finish(job, 1, Outcome::Passed { children: None });
+    r.die(job, 1);
+    r.tick();
+    assert!(rerun_mark::told_of(&control).exists(), "還沒收下就刪了");
+    db.execute_batch("DROP TRIGGER test_fail;").unwrap();
+    r.ticks(3);
+    // 下一格又另存了：另開一則，不蓋掉還沒看的那則。
+    assert!(!rerun_mark::told_of(&control).exists());
+    std::fs::write(rerun_mark::told_of(&control), "另存成分支 kept-7654321").unwrap();
+    r.finish(job, 2, Outcome::Passed { children: None });
+    r.die(job, 2);
+    r.ticks(3);
+    let mut open: Vec<String> = db
+        .prepare("SELECT raw FROM alerts WHERE kind = 'put_back' AND cleared_at IS NULL")
+        .unwrap()
+        .query_map([], |x| x.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    open.sort();
+    assert_eq!(open.len(), 2, "{open:?}");
+    for (raw, kept) in open.iter().zip(["kept-1234567", "kept-7654321"]) {
+        assert!(raw.starts_with(&format!("工作 #{job}「")) && raw.contains(kept));
+    }
+    assert!(!rerun_mark::told_of(&control).exists());
 }
 
 /// 頁頂開著的「盯著的檔變了」。

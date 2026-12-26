@@ -134,7 +134,12 @@ pub fn copy_table(to: &Path, dir: &Path, implement_ms: u64, script: &Script) {
         let turns = std::fs::read_to_string(from).unwrap();
         std::fs::write(dir.join(name), fill(&turns)).unwrap();
     }
-    for png in ["phone.png", "desktop.png"] {
+    for png in [
+        "phone.png",
+        "desktop.png",
+        "after-phone.png",
+        "after-desktop.png",
+    ] {
         std::fs::write(dir.join(png), std::fs::read(base.join(png)).unwrap()).unwrap();
     }
     // 合併那格一直回錯時要真的等到時限（時限前 1 分鐘停下），所以縮成 2 分鐘。
@@ -165,7 +170,7 @@ impl Walk {
         Walk::with(name, ui, risk, implement_ms, |_| Script::default())
     }
 
-    /// `script` 收現場的資料夾，回劇本怎麼接。
+    /// `script` 收現場的資料夾，回劇本怎麼接。`ui` 是真的，劇本改的 `sort.txt` 登記成畫面檔；不然登記成沒有畫面。
     pub fn with(
         name: &str,
         ui: bool,
@@ -223,19 +228,14 @@ impl Walk {
             .unwrap();
         drop(c);
         let db = stage.db.to_str().unwrap().to_string();
-        cli(&[
-            "project",
-            "set",
-            "demo",
-            "--path",
-            user.to_str().unwrap(),
-            "--branch",
-            "main",
-            "--checks",
-            "scripts/check.sh",
-            "--db",
-            &db,
-        ]);
+        let mut set = vec!["project", "set", "demo", "--path", user.to_str().unwrap()];
+        set.extend(["--branch", "main", "--checks", "scripts/check.sh"]);
+        set.extend(match ui {
+            true => &["--ui-paths", "sort.txt"][..],
+            false => &["--no-ui"],
+        });
+        set.extend(["--db", &db]);
+        cli(&set);
         // 推上去、開 PR 前查金鑰用的假 gitleaks（沒給的話每件停在推上去）。
         let gitleaks = dir.join("gitleaks");
         exec_file::write(&gitleaks, fake_gitleaks::DECOY);
