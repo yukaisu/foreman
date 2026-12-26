@@ -171,7 +171,10 @@ async function round(oid = recent()[0].oid, starting = () => {}, begun = () => {
   const said = () => readFileSync(join(LOGS, name), 'utf8').trimEnd().split('\n');
   const started = () => said().includes(`${BEGAN}${oid}`);
   // 一秒看一次紀錄檔就夠：控制程式 30 秒才讀一次狀態檔。
-  const watch = setInterval(() => { if (started()) { clearInterval(watch); begun(); } }, 1000);
+  const watch = setInterval(() => {
+    // 這裡丟出去整支會直接結束、檢查卻還在跑（鎖提早放掉）：記不下就算了，跑完會再收一次。
+    try { if (started()) { clearInterval(watch); begun(); } } catch (e) { console.error(`開始測了，首頁那兩句沒收成：${why(e)}`); }
+  }, 1000);
   const code = await new Promise((ok) => { child.on('close', ok); child.on('error', () => ok(null)); });
   clearInterval(watch);
   closeSync(out);
@@ -223,9 +226,9 @@ function minutes(state, now = new Date(process.env.BATCH_NOW ?? Date.now())) {
   state.counted = today;
 }
 
-// 等多久、沒跑起來幾次、叫過沒：不用這台跑時全部重算，留著的話下一次該叫的不叫、不該叫的亂叫。
 // 首頁「等太久」「起不來」兩句：真的開始測了、或不用這台跑了才收。
 const unstick = (state) => Object.assign(alertsOf(state), { late: undefined, stuck: undefined });
+// 等多久、沒跑起來幾次、叫過沒：不用這台跑時全部重算，留著的話下一次該叫的不叫、不該叫的亂叫。
 const reset = (state) => {
   unstick(state);
   return Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
@@ -253,7 +256,7 @@ async function tick() {
         state.note = `還沒跑：${no}`;
         state.waiting = Math.min(state.waiting ?? now, now);
         if (now - state.waiting > TOO_LONG) {
-          alertsOf(state).late ??= '大檢查等了 12 小時，這台電腦一直太忙、還沒跑。要現在跑，請編輯器裡的 AI 在 foreman 資料夾跑 node scripts/batch-local.mjs round。';
+          if (!alertsOf(state).stuck) alertsOf(state).late ??= '大檢查等了 12 小時，這台電腦一直太忙、還沒跑。要現在跑，請編輯器裡的 AI 在 foreman 資料夾跑 node scripts/batch-local.mjs round。';
           if (!state.late) state.late = tell(`大檢查等了 12 小時還沒跑：${no}。要現在跑：在 ${REPO} 跑 node scripts/batch-local.mjs round`);
         }
       } else await turn(state, now, commits[0]);

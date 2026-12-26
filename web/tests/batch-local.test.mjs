@@ -399,6 +399,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
     const r = await s.run(['tick'], {}, async () => {
       for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
       await s.run(['off']);
+      await nap(1500); // 等它看到「開始測：」、存過一次
       s.put(join(s.dir, 'go'), '');
     });
     assert.equal(s.marked().state, 'FAILURE');
@@ -639,6 +640,20 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.equal(late, undefined);
     await s.run(['tick']);
     assert.equal(seen().stuck, stuck);
+    // 起不來已經亮著時，之後又一直沒空：不再加一行「太忙」。
+    s.patch({ waiting: Date.now() - 13 * HOUR });
+    await s.run(['tick'], crowded({ cpu: 90 }));
+    assert.equal(s.saved().alerts.late, undefined);
+  });
+
+  test('開始測那一刻狀態檔寫不進去：這一輪照樣跑完、標得上', async () => {
+    const file = '"$FAKE/home/.local/share/foreman-batch/state.json.new"';
+    const s = site(`mkdir -p ${file}; sleep 2.5; rmdir ${file}; ${PASS}`);
+    s.world();
+    const r = await s.run(['round']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /首頁那兩句沒收成/);
+    assert.equal(s.marked().state, 'SUCCESS');
   });
 
   test('首頁那句等太久、起不來：一開始測就收，不等跑完（定時跑的、人叫的都一樣）', async () => {
