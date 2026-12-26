@@ -58,6 +58,18 @@ pub fn day_start(at: Millis) -> Millis {
     (at + OFFSET).div_euclid(DAY) * DAY - OFFSET
 }
 
+/// `at` 那一週（台北時間，週一到週日）的週一零點。
+pub fn week_start(at: Millis) -> Millis {
+    let (_, _, _, weekday, _, _) = parts(at);
+    day_start(at) - (weekday + 6).rem_euclid(7) * DAY
+}
+
+/// `at` 那天，不寫星期：「12/21」。
+pub fn month_day(at: Millis) -> String {
+    let (_, m, d, _, _, _) = parts(at);
+    format!("{m}/{d}")
+}
+
 /// `at` 那天的日期，給存檔、比先後用：「2026-12-17」（字串照字典序比就是照日期比）。
 pub fn date(at: Millis) -> String {
     let (y, m, d, _, _, _) = parts(at);

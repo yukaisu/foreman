@@ -72,6 +72,9 @@ pub const USAGE: &str = "用法：
   foreman upgrade undo <改版工作編號> <工作編號> --seen <那件的版本號> --why <原因>
                                       把這次改版換過的那件換回舊版、回到換之前停的那格；AI 在跑就先叫停
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
+  foreman stats [--weeks <幾週>] [--jobs]
+                                      每週合併的工作：要你按幾次、AI 重做幾次、開始到合併多久、停下要人救幾件；只看。
+                                      預設最近 4 週，--weeks 收 1～52；--jobs 每件再列一行
   foreman project set <專案> --path <repo> [--branch <主分支>] [--remote <網址> | --local]
                   [--checks <腳本> | --no-checks] [--pick <路徑,路徑>=<種類,種類>… | --no-pick]
                   [--ui-paths <路徑,路徑> | --no-ui] [--lessons <檔> | --no-lessons]
@@ -158,7 +161,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、board、account 底下的指令、table publish／drop-trial／list／diff、run、web、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、board、account 底下的指令、table publish／drop-trial／list／diff、run、web、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -193,6 +196,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["project", ..] => crate::cmd_project::main(&raw[1..], USAGE),
         ["board", ..] => crate::cmd_board::main(&raw[1..], USAGE),
         ["account", ..] => crate::cmd_account::main(&raw[1..], USAGE),
+        ["stats", ..] => crate::cmd_stats::main(&raw[1..], USAGE),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
         ["program", _] => crate::cmd_program::main(raw[1].as_ref()),
         ["fake-ai", ..] => crate::worker::fake_ai::main(&raw[1..]),
