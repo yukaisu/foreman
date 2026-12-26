@@ -32,6 +32,7 @@ use crate::workspace::Places;
 use foreman_core::snapshot::fingerprint;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -453,7 +454,7 @@ fn small_files(
     dir: &Path,
     wanted: &dyn Fn(&str) -> bool,
     say: &mut dyn FnMut(&str),
-) -> Vec<(String, Vec<u8>, u32)> {
+) -> Vec<(OsString, Vec<u8>, u32)> {
     let mut found = Vec::new();
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -465,8 +466,9 @@ fn small_files(
         }
     };
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !wanted(&name) {
+        // 名字照原樣留著：不是 UTF-8 的換成文字後可能撞名，整份備份就做不成。
+        let name = entry.file_name();
+        if !wanted(&name.to_string_lossy()) {
             continue;
         }
         match read_regular(&entry.path(), NOTE_LIMIT) {

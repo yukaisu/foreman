@@ -1445,8 +1445,8 @@ RESTORE
 
 帳號名稱與家目錄的位置要跟原本一樣：放回去的設定檔裡寫的是完整路徑。
 
-1. 把放備份的硬碟接回原本的位置，服務檔記著它。`ls` 那個資料夾，應該看到一份備份一行。
-2. 登入，這三行你自己做。第二行讓 `git` 也用同一個登入，控制程式靠它抓專案的主分支：
+1. 接上放備份的硬碟，`ls` 放備份的資料夾，應該看到一份備份一行。它要掛在原本的位置：第 3 步印出來的 `--backups` 後面那個路徑。
+2. 裝好 `git`、`gh` 與 Claude Code，然後登入，這三行你自己做。第二行讓 `git` 也用同一個登入，控制程式靠它抓專案的主分支：
 
    ```
    gh auth login
@@ -1455,22 +1455,32 @@ RESTORE
    ```
 
    `gh auth status` 應該看到 `Logged in to github.com`；`claude` 開起來走完登入就可以關掉。
-3. 看服務檔要哪些工具、放在哪，裝回同樣的位置。`BACKUP=` 換成你選的那份備份：
+3. 看服務檔要哪些工具、放在哪，裝回同樣的位置。`BACKUP=` 後面填你選的那份備份的完整路徑：
 
    ```
-   BACKUP=/mnt/omo12t/ivan/foreman-backups/20261224-000000-daily
+   BACKUP=
+   ls "$BACKUP/backup.json"
    grep -hsE '^(ExecStart|Environment)=' "$BACKUP"/settings/systemd/user/foreman.service "$BACKUP"/settings/systemd/user/foreman.service.d/*.conf
-   grep -s deny_lists "$BACKUP"/settings/foreman/guard.toml
+   grep -s -A5 deny_lists "$BACKUP"/settings/foreman/guard.toml
    ```
 
-   `--gitleaks` 後面是 gitleaks，`--ai-path-prepend` 後面是「新版套件滿 7 天才准裝」那道擋的資料夾，`PATH=` 那串裡有 node；`deny_lists` 寫的檔也要在，少一個，AI 一支都不起。什麼都沒印，就是這份備份沒有設定檔：改看它 `program/foreman.service` 的 `ExecStart`。
-4. 把 foreman 的 repo 抓回原本的位置（`--tables` 後面那個路徑的上一層），裝好 Rust，在 repo 根目錄編正式版。先不要裝服務，它一裝好就會開始做事：
+   第一行應該是 `backup.json` 的路徑；印 `No such file` 是 `BACKUP=` 填錯了。後面照它寫的放：
+
+   - `--gitleaks` 後面是 gitleaks，`--ai-path-prepend` 後面是「新版套件滿 7 天才准裝」那道擋的資料夾。
+   - `gh`、`claude`、node 要在 `PATH=` 那串的其中一個資料夾裡。
+   - `deny_lists` 寫的檔也要在，少一個，AI 一支都不起。
+   - `--db` 後面不是 `~/.local/share/foreman/foreman.db` 的，後面每一段的 `DB=` 都改成它。
+
+   只印出 `backup.json` 那行，就是這份備份沒有設定檔：改看 `program/foreman.service`；連 `program/` 都沒有，就看最近一份有它的（換新版前做的那種）。
+4. 把 foreman 的 repo 抓回原本的位置（`--tables` 後面那個路徑在哪個 repo 裡，就是那裡），裝好 Rust，在 repo 根目錄切到最近一次換上的正式版、編它、再切回主分支。先不要裝服務，它一裝好就會開始做事：
 
    ```
+   git switch --detach "$(git branch -r --list 'origin/releases/*' | sort -V | tail -1 | tr -d ' ')"
    cargo install --locked --path crates/foreman
+   git switch main
    ```
 
-   之後 `~/.cargo/bin/foreman --version` 應該印得出版號。
+   第一行應該印 `HEAD is now at …`；之後 `~/.cargo/bin/foreman --version` 應該印得出版號。
 5. 沒人登入也要一直跑的電腦，再下 `loginctl enable-linger`。
 
 ### 換回備份
@@ -1653,11 +1663,11 @@ echo "設定檔放好了"
 RESTORE
 ```
 
-最後一行應該是 `設定檔放好了`，前面一個檔一行 `放回 …`。印 `已經有了、內容不一樣，沒動：…` 的，是你在新硬碟上先寫了一份：自己比過，決定留哪份。整塊再貼一次也沒關係，結果一樣。
+最後一行應該是 `設定檔放好了`，前面一個檔一行 `放回 …`。印 `已經有了、內容不一樣，沒動：…` 的，是你在新硬碟上先寫了一份：用 `diff` 跟備份 `settings/` 裡同一個檔比，決定留哪份；要用備份那份，就把印出來的那個檔搬走，整塊再貼一次。沒有要換的，再貼一次結果也一樣。
 
 - Google Chat 的收訊網址不在備份裡，要重貼一次（〈停下時送通知到 Google Chat〉）。
 - 保護清單原本是捷徑的不會進備份，倒數第二行會說沒有，照它寫的補一份。
-- **備份裡沒有 `settings/`**（設定檔還沒開始備份的那些版本做的）：跳過這段，保護清單照〈本機保護清單〉重寫。最後的〈裝回服務〉也改成：先照〈Claude Code 升版怎麼驗〉驗一次，再下 `foreman service install`，參數照備份裡 `program/foreman.service` 的 `ExecStart` 那行。它裝好就會把控制程式開起來，所以一樣放在〈開控制程式之前〉後面。
+- **備份裡沒有 `settings/`**（設定檔還沒開始備份的那些版本做的）：跳過這段，保護清單照〈本機保護清單〉重寫。最後的〈裝回服務〉也改成：先照〈Claude Code 升版怎麼驗〉驗一次，再下 `foreman service install`，參數照備份裡 `program/foreman.service` 的 `ExecStart` 那行（這份沒有 `program/`，就看最近一份有它的）。它裝好就會把控制程式開起來，所以一樣放在〈開控制程式之前〉後面。大檢查原本在自己的電腦跑的，照〈改在自己的電腦跑〉第 1 步再裝一次定時。
 
 ### 開控制程式之前
 
@@ -1689,10 +1699,10 @@ RESTORE
 
    收掉的工作，控制程式一開就會收尾：這件的 PR 還開著就關掉、沒推的改動推上它的分支、刪掉它的兩份工作資料夾，所以看到 PR 被關是正常的；備份之後才開的 PR 資料檔不知道，要這台機器上還留著這件的工作資料夾才找得到它，關完看一眼 GitHub，還開著就自己關。後一種還沒合併，收掉之後從那條分支另開一件：會不會接回原本那張 PR 沒有驗過。資料檔裡沒有的 PR 與分支，逐件決定留著還是關掉。對不上又看不出原因，就先不要開控制程式。
 
-   整顆硬碟壞掉時多一種要收掉：已經在改程式、還沒做完的，備份 `backup.json` 的 `repos` 列著（`j12` 是第 12 件，做完的不用管）。它的程式碼資料夾跟著硬碟沒了，照開會停在 `還沒有控制程式那份…`，按〔重試〕也一樣。
+   整顆硬碟壞掉時多一種要收掉：開過程式碼資料夾、還沒做完的，備份 `backup.json` 的 `repos` 列著（`j12` 是第 12 件，做完的不用管）。改程式的工作從寫計畫起就算。它的資料夾跟著硬碟沒了，不收掉的話，開起來會停在 `還沒有控制程式那份…`，按〔重試〕也一樣。這一種照下面做，不照上一段：
 
-   - 它的 PR 還開著、能合併：先到 GitHub 合併，再用上面那行收掉。
-   - 其他的：用上面那行收掉，PR 會關、分支不會刪；隔天再重開一件（原因在第 4 步）。重開的那件從最新的主分支重做，要用到舊的改動，就把那條分支的名字寫進新工作的說明。
+   - 它的 PR 已經做完、審過、檢查也綠了，只差合併：先到 GitHub 合併，再用上面那行收掉。
+   - 其他的：用上面那行收掉，`--reason` 後面改成 `硬碟壞了、程式碼資料夾不在`。PR 會關、分支不會刪；隔天再重開一件（原因在第 4 步）。重開的那件從最新的主分支重做，要用到舊的改動，就把那條分支的名字寫進新工作的說明。
    - 備份之後才開的 PR，控制程式找不到，要自己關。
 
 4. 還原當天不要開新工作：工作編號跟著倒退，新工作的分支名會撞到同一天已經合併的那張 PR 而停下。隔天日期不同就不會。
@@ -1716,7 +1726,7 @@ state=$(systemctl --user is-active foreman) || true
 again=$(systemctl --user show -p NRestarts --value foreman)
 if [ "$state" != active ] || [ "$again" != 0 ]; then
 	# 不看 restart 的成敗：一起來就結束的，它有時回成功、有時回失敗。一直重起的，問的那一刻可能剛好開著，所以連重起過幾次一起看。
-	journalctl --user -u foreman -n 20 --no-pager
+	journalctl --user -u foreman -n 20 --no-pager || true
 	stop "控制程式沒起來，原因在上面；修好再貼一次這段"
 fi
 if [ -f "$UNITS/foreman-batch.timer" ]; then

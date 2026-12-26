@@ -19,6 +19,8 @@ use foreman::store::read::{self, CopyError};
 use foreman::store::writer::{Writer, beside};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -332,6 +334,16 @@ fn settings_go_in_where_they_were() {
     let (dir, said) = make_from(NOW + 3_000, &config);
     assert!(said.iter().any(|l| l.contains("列不出來")), "{said:?}");
     assert!(dir.join("settings/systemd/user/foreman.service").exists());
+
+    // 名字不是 UTF-8 的兩個檔，換成文字會變成同一個名字：各抄各的。
+    let odd = s.dir.join("怪名字");
+    std::fs::create_dir_all(odd.join("foreman")).unwrap();
+    for name in [b"a\xff", b"a\xfe"] {
+        std::fs::write(odd.join("foreman").join(OsStr::from_bytes(name)), "x").unwrap();
+    }
+    let (dir, _) = make_from(NOW + 4_000, &odd);
+    let got = std::fs::read_dir(dir.join("settings/foreman")).unwrap();
+    assert_eq!(got.count(), 2);
 }
 
 /// 放不了的幾種都回錯、不留東西；參數錯與等一下再試分得開。

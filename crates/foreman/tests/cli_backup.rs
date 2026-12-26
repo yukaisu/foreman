@@ -872,12 +872,18 @@ fn a_lost_disk_comes_back_by_following_the_table() {
     install().stopped("停下：沒有服務檔");
 
     let mut steps = lost_disk_steps();
-    assert_eq!(
-        steps.pop().as_deref(),
-        Some("裝回服務"),
-        "它一裝好就開始做事"
-    );
+    // 服務一裝回就開始做事，所以排最後；沒有區塊、要人自己做的只有兩段。
     let by_hand = ["換新硬碟之後先裝好", "開控制程式之前"];
+    let want = [
+        by_hand[0],
+        "換回備份",
+        "放回對話編號",
+        "放回設定檔",
+        by_hand[1],
+        "裝回服務",
+    ];
+    assert_eq!(steps, want);
+    steps.pop();
     for step in &steps {
         match find_block(step) {
             Some(text) => {
