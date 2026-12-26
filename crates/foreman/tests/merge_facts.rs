@@ -601,6 +601,11 @@ fn the_explanation_always_belongs_to_the_review_on_the_card() {
         f.until_gate(job, "approve-merge");
         assert_eq!(shown(&f), json!({"text": "第 2 次的講解"}), "{file}");
         assert_eq!(stale(&f), false);
+        // 步驟表讓查用詞的格子讀審程式那格時，講解不在要查的裡面：它有黑話不能退回審查。
+        let checked = f.reader().to_check(&f.row(job), &["code-review".into()]);
+        let checked = checked.unwrap();
+        let kinds: Vec<&str> = (checked[0].texts.iter()).map(|(k, _)| k.as_str()).collect();
+        assert_eq!(kinds, ["review"], "{file}");
 
         reject_merge(&f, job);
         until_running(&mut f, job, "code-review", 3);
