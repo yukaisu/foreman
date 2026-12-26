@@ -60,6 +60,11 @@ const LONG = {
   web_upgrade: [`${SRC}web/`, `${SRC}cmd_upgrade.rs`, ...UPGRADE_TABLE],
   web_press_table: WEB,
   web_data: [...WEB, CORE],
+  // 步驟表逐份寫，不寫整個資料夾：那樣之後新加的檔都會算有人認領。每一份都在由 table_real 查。
+  always_a_way_out: [
+    'tables/code-change.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
+    ...WEB, `${SRC}store/`, `${SRC}engine/program/github`, CORE,
+  ],
   github_catch_up: GITHUB,
   github_crash: GITHUB,
   github_flow: GITHUB,
@@ -88,6 +93,7 @@ const READS_ANYWAY = {
   'web_upgrade tables': ONLY_UPGRADE,
   'web_press_table tables': ONLY_UPGRADE,
   'web_data tables': ONLY_UPGRADE,
+  'always_a_way_out tables': '只讀每一份步驟表與它們指到的檔。表都已經認領；提示詞、腳本的內容不影響停下與按鈕，不認領',
 };
 
 // 沒有久的測試認領、只靠每次都跑的測試驗的程式檔（開頭比對）→ 理由。
