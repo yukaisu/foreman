@@ -17,6 +17,7 @@
 //! - 例外：解衝突。同意過（按過〔合併〕、或勾過〔檢查過了就自己合〕）之後只因為跟主分支衝突而換了一版，審過、檢查過就照先前的同意過
 //!   （`conflict_agreed`）：從同意的那一版起只多了主分支的內容與解衝突的那幾處，而且同意之後你沒再按過、說過什麼（`agreed`）。
 //!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
+//! - 計畫重寫後完成條件跟核准過的不同（`decide::replaces_locked`）：做到好、〔計畫審過就直接做〕都不過，停著等你親手核准。
 //! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
 //!   合併只看 `through_stop` 的九種停下，不看 `merge` 那格：看了的話，兩個都勾著時九種停下會整個被跳過，
 //!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕、推上去前看一眼（`.github/`）照停。
@@ -42,7 +43,7 @@ use crate::store::{
     Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, OtherCommit, Resolved, StoreError,
     chat, grant_head_current,
 };
-use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
+use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
@@ -412,6 +413,10 @@ fn pass_one(
         Ok(f) => f.table,
         Err(e) => return soft(e),
     };
+    // 核准過的完成條件變了：哪一種授權都不能代人換掉它。拿掉 `tests/criteria_again.rs` 兩種授權的列會紅。
+    if replaces_locked(&table, &state, step) {
+        return Ok(None);
+    }
     let on = through_on(tx, job)?;
     let ask = gate_ask(ask_at(&table, step));
     // 沒開做到好、勾的也不是這一版時，才看先前的同意蓋不蓋得到它。

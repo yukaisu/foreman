@@ -414,7 +414,7 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             after_lock: true,
             ..
         } => format!(
-            "{} 交了完成條件 {count} 條，條件已經鎖住，只當建議記下（要換用 foreman job criteria）",
+            "{} 交了完成條件 {count} 條；條件已經鎖住，跟鎖住的不同時要你核准才換上",
             steps.name(*step)
         ),
         Note::CriteriaLocked {
@@ -639,13 +639,16 @@ pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String
 }
 
 /// `job show` 那行：「完成條件：第 V 版（N 條）」或「完成條件：還沒鎖（草稿 N 條）」；沒有就是 `None`。
+/// 鎖了又有不同的一份等著換，後面接「，另有新交的 M 條，還沒換上」。
 pub fn criteria_line(c: &foreman_core::criteria::Criteria) -> Option<String> {
     match (&c.locked, &c.draft) {
-        (Some(l), _) => Some(format!(
-            "完成條件：第 {} 版（{} 條）",
-            l.version,
-            l.items.len()
-        )),
+        (Some(l), draft) => {
+            let more = draft.as_ref().map_or(String::new(), |d| {
+                format!("，另有新交的 {} 條，還沒換上", d.len())
+            });
+            let (v, n) = (l.version, l.items.len());
+            Some(format!("完成條件：第 {v} 版（{n} 條）{more}"))
+        }
         (None, Some(d)) => Some(format!("完成條件：還沒鎖（草稿 {} 條）", d.len())),
         (None, None) => None,
     }

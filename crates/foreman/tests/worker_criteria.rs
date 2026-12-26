@@ -345,7 +345,7 @@ fn giving_step_prompt_asks_for_criteria_and_the_result_keeps_them() {
 }
 
 /// 交的完成條件寫了提交編號：在同一段對話請 AI 改一次，改好用新的那份；改完還有照收、不停下（編號可能本來就是要講的）。
-/// 沒寫編號、條件已經鎖住、這一格不交條件的，不多問這一輪。
+/// 沒寫編號、照抄鎖住那版的（使用者核准過的字）、這一格不交條件的，不多問這一輪；鎖住之後新寫的照樣問。
 #[test]
 fn a_commit_id_in_the_criteria_gets_one_rewrite_and_never_stops_the_job() {
     let pinned = "跑 git diff --stat 442b2a8，只列出 a.txt";
@@ -359,7 +359,8 @@ fn a_commit_id_in_the_criteria_gets_one_rewrite_and_never_stops_the_job() {
         ("rewritten", pinned, clean, true, false, true, clean),
         ("kept", pinned, pinned, true, false, true, pinned),
         ("clean", clean, "沒人問", true, false, false, clean),
-        ("locked", pinned, "沒人問", true, true, false, pinned),
+        ("locked-new", pinned, clean, true, true, true, clean),
+        ("locked-copied", pinned, "沒人問", true, true, false, pinned),
         ("not-giving", pinned, "沒人問", false, false, false, pinned),
     ] {
         let (dir, mut o) = case(&format!("pinned-{name}"), &line(first), &line(fix));
@@ -368,6 +369,8 @@ fn a_commit_id_in_the_criteria_gets_one_rewrite_and_never_stops_the_job() {
         o.checks_criteria = false;
         if !locked {
             o.criteria = None;
+        } else if name == "locked-copied" {
+            o.criteria.as_mut().unwrap().items[1] = pinned.to_string();
         }
         write_order(&dir, &o).unwrap();
         let ran = run_worker(&dir);

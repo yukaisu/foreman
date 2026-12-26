@@ -457,6 +457,88 @@ fn plan_prompts_split_the_plan_where_the_program_does() {
     assert!(plan.contains("「替你決定的」也放進「怎麼做」（`how`）最前面"));
 }
 
+/// 用正式表試走一遍，回傳印出來的每一行。
+fn walk(risk: &str, fails: &str) -> Vec<String> {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    cmd.args(["table", "walk", "tables/code-change.toml"])
+        .args(["--given", "touches_ui=false", "--given", risk])
+        .args(["--set", "changed_lines=30", "--set", "guarded="])
+        .args(["--set", "ci_files=", "--set", "ui_changed=false"]);
+    if !fails.is_empty() {
+        cmd.args(["--fail", fails]);
+    }
+    let out = cmd.current_dir(root()).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().map(str::to_string).collect()
+}
+
+/// 實作說計畫做不出來：退回寫計畫一次、再審、風險高的再停一次核准；第二次才停在實作。
+/// 順利走完時停下等使用者的次數，跟只核准上半之前一樣（風險高 4 次、低 3 次）。
+#[test]
+fn a_plan_that_cannot_be_built_is_rewritten_once() {
+    let t = table();
+    let Body::Ai { on_fail, .. } = &t.steps[at(&t, "implement")].body else {
+        panic!("implement 不是 AI 格子");
+    };
+    let back = on_fail.as_ref().expect("實作沒寫不過要退回哪");
+    assert_eq!((back.back_to.as_str(), back.max), ("plan", 1));
+
+    // 收尾沒有剩事時程式自己過，那一格印的是「停在收尾」，一樣算一次停。
+    let stops = |lines: &[String]| {
+        let asks = |l: &&String| l.contains("等你：關卡") || l.contains("停在收尾");
+        lines.iter().filter(asks).count()
+    };
+    let done = |lines: &[String]| lines.last().unwrap() == "結束：走完了";
+    for (risk, asks) in [("risk=high", 4), ("risk=low", 3)] {
+        let smooth = walk(risk, "");
+        assert!(done(&smooth), "{smooth:#?}");
+        assert_eq!(stops(&smooth), asks, "{risk}：{smooth:#?}");
+        let once = walk(risk, "implement=1");
+        assert!(done(&once), "{once:#?}");
+        let more = usize::from(risk == "risk=high");
+        assert_eq!(stops(&once), asks + more, "{risk}：{once:#?}");
+        let twice = walk(risk, "implement=2");
+        assert!(
+            twice
+                .last()
+                .unwrap()
+                .contains("implement 等你：不過，沒得退了"),
+            "{twice:#?}"
+        );
+    }
+}
+
+/// 使用者只核准上半：寫的、審的、做的、審程式的四個 AI 都要知道下半可以換、上半與完成條件不行。
+/// 少講一邊，不是使用者核過的東西被悄悄改掉，就是換個做法也被退回。
+#[test]
+fn every_prompt_knows_which_half_you_approved() {
+    for (name, wants) in [
+        ("plan.md", ["是跟使用者的約定", "沒有要改的逐字照抄"]),
+        (
+            "plan-review.md",
+            ["只有你把關，使用者不會看", "不因為不同就退回"],
+        ),
+        (
+            "implement.md",
+            [
+                "是使用者核准的，一字不改地做到",
+                "只是做法行不通，換做法，不填「不過」",
+            ],
+        ),
+        (
+            "code-review.md",
+            ["做法跟下半不同、結果一樣的不算錯", "與完成條件判"],
+        ),
+    ] {
+        let own = own_prompt(name);
+        for want in wants {
+            assert!(own.contains(want), "{name} 沒寫「{want}」");
+        }
+        let line = format!("`{}`", foreman::engine::program::check_words::DETAIL);
+        assert!(own.contains(&line), "{name} 沒講照哪一行分上下半");
+    }
+}
+
 /// 審計畫的 AI 只讀上半要答的五題，寫計畫的 AI 都先知道：審的多問一題、寫的少講一題，計畫每次都會被退。
 #[test]
 fn the_plan_prompt_covers_every_question_the_review_asks() {

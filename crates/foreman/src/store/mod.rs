@@ -1036,11 +1036,15 @@ pub struct JobRow {
 }
 
 impl JobRow {
-    /// 使用者自己寫過的字：標題、目標、說明。裡面出現過的詞不算黑話。
+    /// 使用者自己寫過的字：標題、目標、說明，加上鎖住的完成條件（他核准過或親手改的，重寫計畫時要逐字照抄）。裡面出現過的詞不算黑話。
     pub fn own_words(&self) -> String {
         let more = [&self.purpose, &self.about];
         let more = more.into_iter().flatten().map(String::as_str);
-        let all: Vec<&str> = std::iter::once(self.title.as_str()).chain(more).collect();
+        let locked =
+            (self.job.criteria.locked.iter()).flat_map(|l| l.items.iter().map(String::as_str));
+        let all: Vec<&str> = (std::iter::once(self.title.as_str()).chain(more))
+            .chain(locked)
+            .collect();
         all.join("\n")
     }
 }
