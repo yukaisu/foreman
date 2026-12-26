@@ -46,8 +46,16 @@ impl Case {
     }
 
     fn with(name: &str, mine: &str, theirs: &str) -> Case {
+        Case::with_files(name, &[], mine, theirs)
+    }
+
+    /// 同上，主分支一開始就有 `more` 這幾個檔。
+    fn with_files(name: &str, more: &[(&str, &str)], mine: &str, theirs: &str) -> Case {
         let s = site(&format!("since-{name}"));
-        s.on_main("base", &[(LIB, Some(lib("fn a() { 0; }", B0).as_bytes()))]);
+        let base = lib("fn a() { 0; }", B0);
+        let mut files = vec![(LIB, Some(base.as_bytes()))];
+        files.extend(more.iter().map(|(f, t)| (*f, Some(t.as_bytes()))));
+        s.on_main("base", &files);
         s.coded(1, mine);
         assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
         let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
@@ -151,6 +159,21 @@ fn only_the_conflict_was_touched() {
         c.write(LIB, &lib("fn a() { 1 + 99; }", "fn b() { 99; }"));
     });
     assert_eq!(c.judge().expect("連續衝突兩次").main, again);
+}
+
+/// 專案改過衝突記號的長度：這裡在空的暫存 repo 重算，記號一律平常的長度，照樣認得。
+#[test]
+fn a_custom_marker_length_does_not_matter() {
+    let c = Case::with_files(
+        "size",
+        &[(".gitattributes", "*.rs conflict-marker-size=12\n")],
+        &lib("fn a() { 1; }", B0),
+        &lib("fn a() { 9; }", B9),
+    );
+    let of_a_file = c.git(&["check-attr", "--source=HEAD", "conflict-marker-size", LIB]);
+    assert!(of_a_file.ends_with(": 12"), "{of_a_file}");
+    c.solve(&lib("fn a() { 1; 9; }", B9));
+    assert!(c.judge().is_some());
 }
 
 /// 兩邊在同一處各加一個函式：結尾的括號、空行本來就要兩份，不算新寫的。

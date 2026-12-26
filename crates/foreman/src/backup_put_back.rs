@@ -30,8 +30,8 @@ use crate::worker::run::now_ms;
 use crate::worker::watch::owned_by;
 use crate::workspace::git::Git;
 use crate::workspace::{
-    Places, REF_AI_HEAD, REF_AI_TREE, ensure_excluded, git_dir, main_ref, own_dir, pour,
-    remove_prefixed, remove_tree, renew_ai,
+    Places, REF_AI_HEAD, REF_AI_TREE, ensure_excluded, git_dir, main_ref, own_dir, pour, ref_line,
+    remove_prefixed, remove_tree, renew_ai, update_refs,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -695,18 +695,6 @@ impl Run<'_> {
         self.unreachable.insert(origin.clone(), why.clone());
         Err(Fail::NotNow(why))
     }
-}
-
-/// `git update-ref --stdin` 的一行。拆開寫：整句寫成 `update …` 會被 `tests/store_single_writer.rs` 當成改資料檔的 SQL。
-fn ref_line(verb: &str, name: &str, id: &str) -> String {
-    [verb, name, id].join(" ").trim_end().to_string() + "\n"
-}
-
-fn update_refs(control: &Path, lines: String) -> Result<(), String> {
-    (Git::local(control).args(["update-ref", "--stdin"]))
-        .input(lines.into_bytes())
-        .run()
-        .map(|_| ())
 }
 
 fn rename(from: &Path, to: &Path) -> Result<(), String> {

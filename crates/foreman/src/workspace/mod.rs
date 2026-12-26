@@ -13,7 +13,8 @@
 //! - `refs/foreman/branch-done`：開分支那格第一次做完（AI 那份也換新了）；之後再走回開分支，AI 那份有沒取回的改動就留舊的。
 //! - `refs/foreman/ai-head`、`refs/foreman/ai-tree`：AI 那份上次跟哪一顆提交、哪一份內容同步。
 //! - `refs/foreman/carried`：合併那格自己把主分支併進來做出的那個提交（沒衝突、AI 沒動手）；做過、還沒推被砍，重來認得出來。
-//! - `refs/foreman/merging`：等檢查或合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）把它當第二個上一個提交，存好才刪。
+//! - `refs/foreman/merging`：等檢查或合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）先確認
+//!   `ai-tree` 真的是這兩版合起來的內容，才把它當第二個上一個提交，存好才刪。跟 `ai-head`、`ai-tree` 一起換的都用 `swap_refs` 一次寫。
 //! - `refs/foreman/placing`：正在把 AI 那份換成帶衝突記號的內容、或換回來；換完就刪。它在的時候 AI 那份沒有要留的東西，
 //!   內容也可能只換了一半：暫停的卡不帶那一份（`paused_work.rs`），下一個 AI 開始前先換完（`worker/collect.rs`）。
 //! - `refs/foreman/handing`：等檢查那格把衝突交給 AI 之前，這份原本在哪個提交；交到一半被砍，重來照它退回（`wait_conflict.rs`）。
@@ -200,6 +201,28 @@ impl From<RefError> for String {
 pub fn set_ref(control: &Path, name: &str, value: &str) -> Result<(), String> {
     Git::local(control)
         .args(["update-ref", name, value])
+        .run()
+        .map(|_| ())
+}
+
+/// 幾個 ref 一次換完、刪完（沒有的，刪了也算過）：分開寫的話，被停在中間時幾個記號對不上。
+/// `sets` 的值可以接「空格＋舊值」，舊值不對就整批不換。
+pub fn swap_refs(control: &Path, sets: &[(&str, &str)], drops: &[&str]) -> Result<(), String> {
+    let sets = sets
+        .iter()
+        .map(|(name, value)| ref_line("update", name, value));
+    let drops = drops.iter().map(|name| ref_line("delete", name, ""));
+    update_refs(control, sets.chain(drops).collect())
+}
+
+/// `git update-ref --stdin` 的一行。拆開寫：整句寫成 `update …` 會被 `tests/store_single_writer.rs` 當成改資料檔的 SQL。
+pub(crate) fn ref_line(verb: &str, name: &str, id: &str) -> String {
+    [verb, name, id].join(" ").trim_end().to_string() + "\n"
+}
+
+pub(crate) fn update_refs(control: &Path, lines: String) -> Result<(), String> {
+    (Git::local(control).args(["update-ref", "--stdin"]))
+        .input(lines.into_bytes())
         .run()
         .map(|_| ())
 }
@@ -831,7 +854,9 @@ pub fn ai_has_unsaved(control: &Path, ai: &Path) -> Result<bool, String> {
 
 /// 把 AI 那份整個換新：從控制程式那份現在切的那條複製一份（不共用任何檔、不帶遠端），舊的搬開、新的換上去，
 /// 記 `ai-head`、`ai-tree`。`keep_old`：舊的改名留著（裡面可能有還沒取回的），不刪。
-/// 已知的浪費：`keep_old` 時被砍在新的換上去之後、記 ref 之前，重來會把剛換上的那份也改名留著，多占一份磁碟（不丟東西）。
+/// 記 ref 在「舊的搬開」與「新的換上去」之間：那時 AI 那份不在，停在哪一刻，記號與內容都不會對不上。`merging`、`placing` 說的是
+/// 舊的那份，同一次刪掉；留著的話，取回會把沒有主分支改動的內容存成併過主分支。
+/// 已知的浪費：被砍在新的換上去之後，重來時還是 `keep_old` 的話，會把剛換上的那份也改名留著，多占一份磁碟（不丟東西）。
 /// 位置不變：對話照資料夾存，換了接不回。`tag` 分開同一件工作不同次的暫存名（用執行編號）。
 /// 每個小步驟之間叫一次 `mark`（正式是空的；測試讓它在第 k 個回錯，模擬被砍）。
 pub fn renew_ai(
@@ -883,15 +908,18 @@ pub fn renew_ai(
             .map_err(|e| format!("舊的 AI 那份 {} 搬不開：{e}", ai.display()))?;
     }
     mark("renew:moved")?;
+    let head = head(control)?;
+    let tree = tree_of(control, &head)?;
+    swap_refs(
+        control,
+        &[(REF_AI_HEAD, &head), (REF_AI_TREE, &tree)],
+        &[REF_MERGING, REF_PLACING],
+    )?;
+    mark("renew:refs")?;
     std::fs::rename(&fresh, ai).map_err(|e| format!("新的 AI 那份換不上去：{e}"))?;
     mark("renew:placed")?;
     // AI 自己下 `git status` 也看不到給使用者與從使用者來的兩個資料夾。
     ensure_excluded(&ai.join(".git"))?;
-    let head = head(control)?;
-    let tree = tree_of(control, &head)?;
-    set_ref(control, REF_AI_HEAD, &head)?;
-    set_ref(control, REF_AI_TREE, &tree)?;
-    mark("renew:refs")?;
     if !keep_old && std::fs::symlink_metadata(&old).is_ok() {
         std::fs::remove_dir_all(&old)
             .map_err(|e| format!("舊的 AI 那份 {} 刪不掉：{e}", old.display()))?;

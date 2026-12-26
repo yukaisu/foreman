@@ -3116,7 +3116,6 @@ fn lock_one_file(ai: &Path) {
 /// 從沒收過別人的提交，解衝突做到一半停下，你把 PR 退回 foreman 較早的一版：停下的字說退回，不說拿掉。
 #[test]
 fn others_commit_never_taken_in_is_not_said_to_be_taken_out() {
-    let half = "refs/foreman/placing/x";
     let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
     let (mut r, job) = coding(false, "never", false, move |o| {
         let s = site_of(o);
@@ -3129,7 +3128,7 @@ fn others_commit_never_taken_in_is_not_said_to_be_taken_out() {
             ("code-review", 2) => {
                 s.push_other(&branch_of(&s), "z.txt");
                 other_first(&s.dir);
-                sh_git(&s.places.control(1), &["update-ref", half, "HEAD"]);
+                lock_one_file(&s.ai(1));
             }
             _ => {}
         }
@@ -3137,7 +3136,7 @@ fn others_commit_never_taken_in_is_not_said_to_be_taken_out() {
     });
     assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
     let b = r.branch(job);
-    sh_git(&r.site.control(job), &["update-ref", "-d", half]);
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
     let first = sh_git(&r.site.remote, &["rev-parse", &format!("{b}~2")]);
     r.site.reset_remote(&b, first.trim());
     r.press(job, "B21", Value::Null);
@@ -3198,22 +3197,21 @@ fn others_commit_already_recorded_then_taken_out_is_not_pushed_back() {
 /// 收過一個，又推來一個跟主分支衝突的，交給 AI 時換檔做不成而停下；你把兩個都拿掉再接著做：退回之後記的是還在的那個，推分支照樣停。
 #[test]
 fn others_commit_taken_out_is_still_known_after_a_half_done_conflict() {
-    let half = "refs/foreman/placing/x";
     let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
     let (mut r, job, b, first) = at_the_card(false, "half", move |o| {
         let s = site_of(o);
         if o.step_name == "code-review" && o.entry == 2 {
             s.push_other(&branch_of(&s), "z.txt");
             other_first(&s.dir);
-            // 讓「正在換檔」那個記號寫不進去，代替換檔做不成。
-            sh_git(&s.places.control(1), &["update-ref", half, "HEAD"]);
+            // 讀不到的檔：分支換過去了，換檔做不成。
+            lock_one_file(&s.ai(1));
         }
         one(o)
     });
     r.site.push_other(&b, "y.txt");
     r.press(job, "B24", Value::Null);
     assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
-    sh_git(&r.site.control(job), &["update-ref", "-d", half]);
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
     r.site.reset_remote(&b, &first);
     r.press(job, "B21", Value::Null);
     let (step, reason) = broken_at(r.stop(job));
@@ -3267,7 +3265,6 @@ fn others_commit_taken_out_is_still_known_when_undoing_fails_too() {
 /// 拿掉又照「要留」貼回去的那個已經不在清單上；之後解衝突做到一半，兩個都拿掉：退回之後還是認得它，不推回去。
 #[test]
 fn others_commit_put_back_then_taken_out_is_still_known_after_a_half_done_conflict() {
-    let half = "refs/foreman/placing/x";
     let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
     let arm = std::rc::Rc::new(std::cell::Cell::new(false));
     let armed = arm.clone();
@@ -3276,7 +3273,7 @@ fn others_commit_put_back_then_taken_out_is_still_known_after_a_half_done_confli
         if o.step_name == "code-review" && armed.take() {
             s.push_other(&branch_of(&s), "z.txt");
             other_first(&s.dir);
-            sh_git(&s.places.control(1), &["update-ref", half, "HEAD"]);
+            lock_one_file(&s.ai(1));
         }
         one(o)
     });
@@ -3296,7 +3293,7 @@ fn others_commit_put_back_then_taken_out_is_still_known_after_a_half_done_confli
     arm.set(true);
     r.press(job, "B26", json!({"reason": "再改"}));
     assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
-    sh_git(&r.site.control(job), &["update-ref", "-d", half]);
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
     r.site.reset_remote(&b, &first);
     r.press(job, "B21", Value::Null);
     assert_eq!(broken_at(r.stop(job)).0, "wait-ci");

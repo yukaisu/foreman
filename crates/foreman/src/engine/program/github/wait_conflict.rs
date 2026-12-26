@@ -5,7 +5,7 @@
 //! 別人推的提交先查金鑰才交（同 `merge.rs` 檔頭第 5 點），清單跟著衝突一起交回：AI 解完它們就進了控制程式那份，之後減不出來。
 //! 交回之前控制程式那份會先對齊到 PR 那一版，這中間被砍、重來時一減也是 0 個，所以動手前記下原本在哪（`REF_HANDING`），
 //! 重來先退回去再從頭查（`undo_half`）。拿掉它，`tests/github_crash.rs` 等檢查那幾支會紅。
-//! 交的時候記 `REF_TAKEN`（最後一個別人的提交，`merge.rs` 的 `remember`），不分表：推分支那格靠它認出「收進來又被拿掉」。
+//! 交的時候記 `REF_TAKEN`（最後一個別人的提交，`merge.rs` 的 `point_head`），不分表：推分支那格靠它認出「收進來又被拿掉」。
 //! 會收別人提交的表（`take_in.rs`）：收不進來的（`refuse`）先停下、不交。這樣進來的還沒審過，
 //! 清單照 `collected` 算得出來，解完那一輪本來就會重審。
 
@@ -20,7 +20,7 @@ use crate::workspace::git::Git;
 use crate::workspace::merge_tree::merge_tree;
 use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_HANDING_TAKEN, REF_MERGING,
-    REF_PLACING, REF_TAKEN, delete_ref, head, put_back, read_ref, set_ref, tree_of,
+    REF_PLACING, REF_TAKEN, delete_ref, head, put_back, read_ref, set_ref, swap_refs, tree_of,
 };
 use std::path::Path;
 
@@ -89,7 +89,8 @@ pub(super) fn hand_over(
     note_handing(control)?;
     mark("wait-ci:handing")?;
     let prev = read_ref(control, REF_CARRIED)?;
-    let step = both_changed(ctx, at, prev.as_deref(), &m, known.last(), mark)?.err();
+    let theirs = known.last().map(|c| c.sha.as_str());
+    let step = both_changed(ctx, at, prev.as_deref(), &m, theirs, mark)?.err();
     if let Some(Step::Done(o)) = &step
         && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
     {
@@ -125,6 +126,8 @@ pub(super) fn note_handing(control: &Path) -> Result<(), String> {
 /// `HEAD` 就是派工單那一版＝已經交回、資料檔記好了，不退。不查原本那顆是不是 `HEAD` 的祖先：合併那格併好主分支、還沒推上去時，
 /// 別人推的那一版不是從它長出來的，查了就不退，那個提交會從清單上消失。
 /// 原本那顆比 `HEAD` 還新就不是交之前記的，不照它換：退只會往回退。
+/// 記號一次換完：停在 `ai-tree` 退了、`merging` 還在，取回會說不清 AI 那份有沒有主分支的改動；停在 `HEAD` 還沒退，取回會說沒跟上。
+/// `placing` 留到控制程式那份的檔也對齊了才刪，重來才會補做。
 pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String> {
     let control = &ctx.ws.control;
     let now = head(control)?;
@@ -138,23 +141,22 @@ pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String
         set_ref(control, REF_PLACING, &to)?;
         put_back(control, &ctx.ws.ai, &tree)?;
         mark("wait-ci:undo-ai")?;
-        set_ref(control, REF_AI_HEAD, &to)?;
-        mark("wait-ci:undo-ai-head")?;
-        set_ref(control, REF_AI_TREE, &tree)?;
-        mark("wait-ci:undo-ai-tree")?;
-        Git::local(control)
-            .args(["reset", "-q", "--hard", &to])
-            .run()?;
-        // 分支退回之後才還原，而且在刪 `placing` 之前：先還原的話，換檔又失敗時分支還含著新帶進來的，記號卻已經不是它；
-        // 還原前被砍，重來時 `placing` 還在，會再走到這裡。
-        if read_ref(control, REF_HANDING)?.as_deref() == Some(to.as_str())
-            && let Some(taken) = read_ref(control, REF_HANDING_TAKEN)?
-        {
-            set_ref(control, REF_TAKEN, &taken)?;
+        let moved = format!("{to} {now}");
+        let mut sets = vec![
+            ("HEAD", moved.as_str()),
+            (REF_AI_HEAD, &to),
+            (REF_AI_TREE, &tree),
+        ];
+        // 跟分支同一次還原：先還原的話，換檔又失敗時分支還含著新帶進來的，記號卻已經不是它。
+        let mut taken = None;
+        if read_ref(control, REF_HANDING)?.as_deref() == Some(to.as_str()) {
+            taken = read_ref(control, REF_HANDING_TAKEN)?;
         }
-        mark("wait-ci:undo-head")?;
-        delete_ref(control, REF_MERGING)?;
-        mark("wait-ci:undo-merging")?;
+        sets.extend(taken.iter().map(|t| (REF_TAKEN, t.as_str())));
+        swap_refs(control, &sets, &[REF_MERGING])?;
+        mark("wait-ci:undo-refs")?;
+        Git::local(control).args(["reset", "-q", "--hard"]).run()?;
+        mark("wait-ci:undo-files")?;
         delete_ref(control, REF_PLACING)?;
     }
     delete_ref(control, REF_HANDING)

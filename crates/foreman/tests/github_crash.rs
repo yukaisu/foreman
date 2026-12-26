@@ -9,18 +9,21 @@
 //! 合併）各砍一次重來，合併仍一次、併主分支的提交只做一個、主分支內容一樣；另砍在換掉控制程式那份之後、重來前主分支再多一個提交，
 //! 最後只推新做的那一個。文字衝突那條（放進 AI 那份前後）等檢查與合併兩格各砍一次，重來交回同一個衝突、AI 那份有記號；
 //! 等檢查那格再加「PR 裡有別人推的提交」：重來時不管還衝不衝突，清單都要列得出它（退回去那段拿掉就會漏，合併卡不會說它沒審過）。
+//! 停下之後不重來、改按〔送回去修〕的（`every_stop` 那幾支）：AI 改完都取回得過，提交記著含有誰的改動，那些檔就都在。
 //! 保護不到：git 或 gh 自己寫到一半的那一刻；巡查那一側被砍（tests/github_flow.rs、run_and_worker_kill.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod worker_common;
 mod workspace_common;
 
-use foreman::engine::program::message::{PrSaid, ProgramOutcome};
+use foreman::engine::program::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use foreman::store::OtherCommit;
 use foreman::worker::collect::{Collector, GitChanged};
 use foreman::worker::message::CollectKind;
+use foreman::workspace::merge_tree::still_marked;
 use foreman::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, REF_PLACING, read_ref,
+    REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, REF_PLACING, REF_TAKEN, put_back, read_ref,
+    set_ref, snapshot,
 };
 use std::cell::Cell;
 use workspace_common::{
@@ -533,7 +536,7 @@ fn crash_while_handing_over_never_loses_someone_elses_commit() {
 #[test]
 fn crash_while_putting_a_half_handed_conflict_back_changes_nothing() {
     for first in ["merge:advanced", "merge:conflict"] {
-        for undo in ["ai", "ai-head", "ai-tree", "head", "merging"] {
+        for undo in ["ai", "refs", "files"] {
             let (s, pr) = opened(&format!("ghc-undo-{}-{undo}", first.replace(':', "-")));
             let other = s.push_other(BRANCH, "a.txt");
             same_line(&s, "same", 9);
@@ -707,6 +710,17 @@ fn crash_then_stopped_then_sent_back_stops_at_the_push() {
     assert_eq!(s.remote_branch(BRANCH), Some(other));
 }
 
+/// 資料檔記著、還沒審過的別人的提交。
+fn unseen(sha: &str) -> OtherCommit {
+    OtherCommit {
+        sha: sha.into(),
+        title: "別人推的".into(),
+        seen: false,
+        files: Vec::new(),
+        cut: false,
+    }
+}
+
 /// 等檢查那格收別人的提交（會收的表），每個小步驟各砍一次、重來：都照樣交回重審，清單還在、AI 那份看得到；取回過之後才算審過。
 /// 資料檔記的是舊的一版（等檢查時才看到）與已經是新的一版（合併那格退回來的）各走一輪。
 #[test]
@@ -719,13 +733,7 @@ fn crash_while_taking_in_is_still_reviewed() {
         if moved {
             // 那格退回時清單一起交回，已經在資料檔裡。
             pr.head = other.clone();
-            pr.others = Some(vec![OtherCommit {
-                sha: other.clone(),
-                title: "別人推的".into(),
-                seen: false,
-                files: Vec::new(),
-                cut: false,
-            }]);
+            pr.others = Some(vec![unseen(&other)]);
         }
         let order = |run, action, pr: Option<PrSaid>| {
             let mut o = s.gh_order(1, run, action, pr, &[]);
@@ -758,5 +766,433 @@ fn crash_while_taking_in_is_still_reviewed() {
     for moved in [false, true] {
         let steps = (1..).take_while(|k| go(moved, *k)).count();
         assert!(steps > 6, "只砍到 {steps} 處");
+    }
+}
+
+/// 下一個 AI 開始前那一段（工人的 `before`），接著 AI 把衝突那行改好。`restore`：接回舊對話時會先換成上次同步的內容。
+fn ai_solves(s: &Site, restore: bool) {
+    let mut o = worker_common::order("接著改", Vec::new());
+    o.job = 1;
+    o.ai.cwd = Some(s.ai(1));
+    o.collect = CollectKind::Git;
+    o.control = Some(s.control(1));
+    o.restore = restore;
+    let runs = s.dir.join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    GitChanged.before(&o, &runs).unwrap();
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 10; }\n").unwrap();
+}
+
+/// 主分支改了同一行、加一個檔、又把被忽略資料夾裡的一個檔收進版控。
+const FROM_MAIN: [&str; 2] = ["news.txt", "target/from-main.txt"];
+fn main_moves(s: &Site) -> String {
+    let mut files: Vec<(&str, Option<&[u8]>)> = FROM_MAIN.map(|f| (f, Some(&b"m\n"[..]))).into();
+    files.push(("src/lib.rs", Some(b"pub fn a() { 9; }\n")));
+    s.on_main("x", &files)
+}
+
+/// `HEAD` 記著含有 `commit`；含有的話 `files` 一定都在，少一個就是把別人的檔刪掉了。
+fn holds(s: &Site, commit: &str, files: &[&str], case: &str) -> bool {
+    let c = s.control(1);
+    let has = |args: &[&str], line: &str| sh_git(&c, args).lines().any(|l| l == line);
+    let held = has(&["rev-list", "HEAD"], commit);
+    for f in files.iter().filter(|_| held) {
+        let there = has(&["ls-tree", "-r", "--name-only", "HEAD"], f);
+        assert!(there, "{case}：記著含有那個提交，{f} 卻不見了");
+    }
+    held
+}
+
+/// 做到第 `k` 個小步驟就砍；回停在哪個名字，沒那麼多步是 `None`。
+fn cut(o: &ProgramOrder, k: usize) -> Option<String> {
+    let (mut n, mut at) = (0, None);
+    let done = act_with(o, &mut |m| {
+        n += 1;
+        if n < k {
+            return Ok(());
+        }
+        at.get_or_insert(m.to_string());
+        Err("被砍了".into())
+    });
+    assert_eq!(done.is_err(), at.is_some(), "{done:?}");
+    at
+}
+
+/// 主分支收進版控、放在被忽略資料夾裡的檔，解完衝突還在；AI 自己刪掉的才不在。
+#[test]
+fn a_solved_conflict_keeps_files_main_tracks_in_an_ignored_folder() {
+    for deleted in [false, true] {
+        let (s, pr) = opened(&format!("ghc-ignored-{deleted}"));
+        let m = main_moves(&s);
+        assert!(matches!(wait_ci(&s, &pr), ProgramOutcome::Conflict { .. }));
+        ai_solves(&s, false);
+        if deleted {
+            std::fs::remove_file(s.ai(1).join(FROM_MAIN[1])).unwrap();
+        }
+        assert_passed(s.act(1, 9, "collect-changes"));
+        let left = if deleted { &FROM_MAIN[..1] } else { &FROM_MAIN };
+        assert!(holds(&s, &m, left, "解完"));
+        let files = sh_git(&s.control(1), &["ls-tree", "-r", "--name-only", "HEAD"]);
+        assert_eq!(files.contains(FROM_MAIN[1]), !deleted, "{files}");
+    }
+}
+
+/// 停在任何一個小步驟、你按〔送回去修〕：AI 改完都取回得過，記著含有誰的提交，那些檔就都在。
+/// 記號分開寫、先換檔後記、少記 `placing`，都會有幾個停法取回不過或弄丟檔。
+fn every_stop(kind: &str, at_least: usize) {
+    for restore in [false, true] {
+        for k in 1.. {
+            let (s, mut pr) = opened(&format!("ghc-stop-{kind}-{restore}-{k}"));
+            let mut theirs: Vec<(String, &[&str])> = Vec::new();
+            s.push_other_with(BRANCH, "target/other.txt", "o\n", "別人一");
+            let other = s.push_other_with(BRANCH, "plain.txt", "p\n", "別人二");
+            theirs.push((other.clone(), &["target/other.txt", "plain.txt"]));
+            if kind.starts_with("merge-") {
+                pr.head = other.clone();
+            }
+            let head = pr.head.clone();
+            if kind == "merge-clean" {
+                let files = FROM_MAIN.map(|f| (f, Some(&b"m\n"[..])));
+                theirs.push((s.on_main("x", &files), &FROM_MAIN));
+            } else if kind != "take-in" {
+                theirs.push((main_moves(&s), &FROM_MAIN));
+            }
+            let mut o = match kind {
+                "merge-clean" | "merge-conflict" => {
+                    s.gh_order(1, 6, "merge", Some(pr), &[head.as_str()])
+                }
+                _ => s.gh_order(1, 6, "wait-ci", Some(pr), &[]),
+            };
+            o.workspace.as_mut().unwrap().take_in = kind == "take-in";
+            let Some(at) = cut(&o, k) else {
+                assert!(k > at_least, "{kind} 只砍到 {} 處", k - 1);
+                break;
+            };
+            let case = format!("{kind} restore={restore} 停在 {at}");
+            // 換檔之前就要記好：這時按〔送回去修〕、再從 PR 拿掉它，推分支那格才認得出來。
+            if holds(&s, &other, &[], &case) {
+                let taken = read_ref(&s.control(1), REF_TAKEN).unwrap();
+                assert_eq!(taken, Some(other), "{case}：別人的提交進來了卻沒記");
+            }
+            ai_solves(&s, restore);
+            let got = s.act(1, 9, "collect-changes");
+            assert!(
+                matches!(got, ProgramOutcome::Passed { .. }),
+                "{case}：{got:?}"
+            );
+            for (commit, files) in &theirs {
+                holds(&s, commit, files, &case);
+            }
+            assert_eq!(merging(&s), None, "{case}");
+        }
+    }
+}
+
+#[test]
+fn sent_back_after_any_stop_while_taking_in_loses_nothing() {
+    every_stop("take-in", 7);
+}
+
+#[test]
+fn sent_back_after_any_stop_while_waiting_for_checks_loses_nothing() {
+    every_stop("wait-conflict", 6);
+}
+
+#[test]
+fn sent_back_after_any_stop_while_merging_with_a_conflict_loses_nothing() {
+    every_stop("merge-conflict", 5);
+}
+
+#[test]
+fn sent_back_after_any_stop_while_merging_main_in_loses_nothing() {
+    every_stop("merge-clean", 6);
+}
+
+/// 換版前收到一半就停的：別人的提交已經在控制程式那份裡，AI 那份還是舊的。補換到一半又停、你按〔送回去修〕，別人的檔還在。
+#[test]
+fn sent_back_while_the_ai_copy_catches_up_keeps_someone_elses_file() {
+    for stop in ["take-in:refs", "take-in:ai"] {
+        let (s, mut pr) = opened(&format!("ghc-catching-up-{}", &stop[8..]));
+        let c = s.control(1);
+        pr.head = s.push_other(BRANCH, "a.txt");
+        pr.others = Some(vec![unseen(&pr.head)]);
+        sh_git(&c, &["fetch", "-q", "origin", BRANCH]);
+        sh_git(&c, &["reset", "-q", "--hard", &pr.head]);
+        let head = pr.head.clone();
+        let mut o = s.gh_order(1, 6, "wait-ci", Some(pr), &[]);
+        o.workspace.as_mut().unwrap().take_in = true;
+        let cut = act_with(&o, &mut |at| match at {
+            at if at == stop => Err("被砍了".into()),
+            _ => Ok(()),
+        });
+        cut.unwrap_err();
+        ai_solves(&s, false);
+        assert_passed(s.act(1, 9, "collect-changes"));
+        assert!(holds(&s, &head, &["a.txt"], stop));
+    }
+}
+
+/// 自動併主分支停在記號換了、檔還沒換：重來要把兩份的檔都補換完。只看 HEAD 與 `ai-tree` 會以為換過了。
+#[test]
+fn merging_main_in_again_finishes_swapping_the_files() {
+    let (s, pr) = opened("ghc-catch-up-again");
+    s.on_main("x", &[("one.txt", Some(b"1\n"))]);
+    let head = pr.head.clone();
+    let o = s.gh_order(1, 6, "merge", Some(pr), &[head.as_str()]);
+    for stop in ["merge:advanced", "merge:synced"] {
+        let cut = act_with(&o, &mut |at| match at {
+            at if at == stop => Err("被砍了".into()),
+            _ => Ok(()),
+        });
+        cut.unwrap_err();
+    }
+    let c = s.control(1);
+    for dir in [&c, &s.ai(1)] {
+        assert!(dir.join("one.txt").exists(), "{}", dir.display());
+    }
+    assert_eq!(read_ref(&c, REF_PLACING).unwrap(), None);
+}
+
+/// 換版前併好、換好檔，只差沒記帶進了別人的哪個提交：重來會補記。
+#[test]
+fn merging_main_in_again_notes_someone_elses_commit() {
+    let (s, mut pr) = opened("ghc-catch-up-note");
+    pr.head = s.push_other(BRANCH, "a.txt");
+    pr.others = Some(vec![unseen(&pr.head)]);
+    s.on_main("x", &[("one.txt", Some(b"1\n"))]);
+    let head = pr.head.clone();
+    let o = s.gh_order(1, 6, "merge", Some(pr), &[head.as_str()]);
+    let c = s.control(1);
+    for _ in 0..2 {
+        sh_git(&c, &["update-ref", "-d", REF_TAKEN]);
+        let cut = act_with(&o, &mut |at| match at {
+            "merge:synced" => Err("被砍了".into()),
+            _ => Ok(()),
+        });
+        cut.unwrap_err();
+        assert_eq!(read_ref(&c, REF_TAKEN).unwrap(), Some(head.clone()));
+    }
+}
+
+/// 檔多到一個指令放不下時分批找，照樣列得出來。
+#[test]
+fn markers_are_found_among_very_many_files() {
+    let s = site("ghc-many");
+    s.coded(1, "<<<<<<< 甲\n");
+    let c = s.control(1);
+    let pad = "很長的資料夾名/".repeat(3);
+    let mut files: Vec<String> = (0..40_000).map(|i| format!("{pad}{i}.txt")).collect();
+    // 資料夾與它底下的檔分在兩批，也只列一次。
+    files.insert(0, "src".into());
+    files.push("src/lib.rs".into());
+    let left = still_marked(&c, "HEAD", &c, "HEAD", &files).unwrap();
+    assert_eq!(left, ["src/lib.rs"]);
+}
+
+/// 交到一半的衝突，重來時退回去、退到一半又停、你按〔送回去修〕。
+#[test]
+fn sent_back_after_any_stop_while_undoing_loses_nothing() {
+    for others in [false, true] {
+        let mut stops = 0;
+        for k in 1.. {
+            let (s, pr) = opened(&format!("ghc-undo-back-{others}-{k}"));
+            let other = others.then(|| s.push_other(BRANCH, "a.txt"));
+            let m = main_moves(&s);
+            let c = s.control(1);
+            set_ref(&c, REF_TAKEN, &pr.head).unwrap();
+            let before = pr.head.clone();
+            kill_at(&s, &pr, "merge:conflict").unwrap_err();
+            let o = s.gh_order(1, 16, "wait-ci", Some(pr), &[]);
+            let at = cut(&o, k).unwrap();
+            // 分支退回了，記的也要是原本那個；還沒退就還是新的。
+            let there = other.clone().filter(|x| holds(&s, x, &[], &at));
+            let taken = read_ref(&c, REF_TAKEN).unwrap();
+            assert_eq!(taken, there.or(Some(before)), "others={others} 停在 {at}");
+            if stops > 0 && !at.starts_with("wait-ci:undo-") {
+                break;
+            }
+            stops += usize::from(at.starts_with("wait-ci:undo-"));
+            ai_solves(&s, false);
+            let case = format!("others={others} 停在 {at}");
+            let got = s.act(1, 19, "collect-changes");
+            assert!(
+                matches!(got, ProgramOutcome::Passed { .. }),
+                "{case}：{got:?}"
+            );
+            holds(&s, &m, &FROM_MAIN, &case);
+            if let Some(o) = &other {
+                holds(&s, o, &["a.txt"], &case);
+            }
+            assert!(k < 20, "停不下來");
+        }
+        assert_eq!(stops, 3, "退回去的每個小步驟");
+    }
+}
+
+/// 衝突交給 AI 之後，AI 那份整個換新、換到一半被砍：換好的那份沒有主分支的改動，就不能記著已經併過。
+/// AI 那份不在的那幾刻，重跑那格走得完。
+#[test]
+fn renewing_the_ai_copy_mid_conflict_never_says_merged_without_the_files() {
+    for action in ["open-branch", "open-workspace"] {
+        for k in 1.. {
+            let (s, pr) = opened(&format!("ghc-renew-{action}-{k}"));
+            let m = main_moves(&s);
+            assert!(matches!(wait_ci(&s, &pr), ProgramOutcome::Conflict { .. }));
+            let at = cut(&s.order(1, 20, action), k);
+            let case = format!("{action} 停在 {at:?}");
+            if !s.ai(1).exists() {
+                assert_passed(s.act(1, 21, action));
+            }
+            let renewed = !ai_has_markers(&s);
+            assert_eq!(merging(&s).is_none(), renewed, "{case}：記號跟著換新");
+            ai_solves(&s, false);
+            let got = s.act(1, 29, "collect-changes");
+            assert!(
+                matches!(got, ProgramOutcome::Passed { .. }),
+                "{case}：{got:?}"
+            );
+            assert_eq!(holds(&s, &m, &FROM_MAIN, &case), !renewed, "{case}");
+            if at.is_none() {
+                assert!(renewed && k > 4, "{case}：第 {k} 步");
+                break;
+            }
+        }
+    }
+}
+
+/// 換版前就停在半路的：AI 那份已經是這件自己的內容，`merging` 還在。當一般改動存，不說併過。
+#[test]
+fn a_leftover_mark_without_the_files_is_not_a_merge() {
+    let (s, pr) = opened("ghc-leftover");
+    let m = main_moves(&s);
+    assert!(matches!(wait_ci(&s, &pr), ProgramOutcome::Conflict { .. }));
+    let c = s.control(1);
+    let tree = sh_git(&c, &["rev-parse", "HEAD^{tree}"]);
+    set_ref(&c, REF_AI_TREE, tree.trim()).unwrap();
+    put_back(&c, &s.ai(1), tree.trim()).unwrap();
+    ai_solves(&s, false);
+    assert_passed(s.act(1, 9, "collect-changes"));
+    assert!(!holds(&s, &m, &FROM_MAIN, "換版前停在半路"));
+    assert_eq!(merging(&s), None);
+}
+
+/// 分不出 AI 那份有沒有主分支的改動：停下、什麼都不動。還有沒解完的檔就列出來（重算說沒衝突的也列）；
+/// 照原因裡那行做完再取回就過，不說併過。
+#[test]
+fn when_it_cannot_tell_it_stops_and_says_how_to_go_on() {
+    let (s, pr) = opened("ghc-cannot-tell");
+    let m = main_moves(&s);
+    assert!(matches!(wait_ci(&s, &pr), ProgramOutcome::Conflict { .. }));
+    let c = s.control(1);
+    // 當初放的是別的內容：多一個這件跟主分支都沒有的檔。
+    let ai = s.ai(1);
+    std::fs::write(ai.join("run.sh"), "<<<<<<< 甲\n乙\n>>>>>>> 丙\n").unwrap();
+    let was = read_ref(&c, REF_AI_TREE).unwrap().unwrap();
+    let odd = snapshot(&c, &ai, &was).unwrap().tree;
+    set_ref(&c, REF_AI_TREE, &odd).unwrap();
+    let before = sh_git(&c, &["for-each-ref"]);
+    let stopped = |files: &str| {
+        let got = s.act(1, 9, "collect-changes");
+        let ProgramOutcome::Broken { reason } = got else {
+            panic!("該停下：{got:?}");
+        };
+        assert!(
+            reason.contains("分不出 AI 那份有沒有主分支的改動"),
+            "{reason}"
+        );
+        assert_eq!(sh_git(&c, &["for-each-ref"]), before, "什麼都不動");
+        if files.is_empty() {
+            assert!(!reason.contains("衝突記號"), "{reason}");
+        } else {
+            assert!(reason.contains(&format!("衝突記號：{files}。")), "{reason}");
+        }
+        reason
+    };
+    stopped("run.sh、src/lib.rs");
+    std::fs::write(ai.join("src/lib.rs"), "pub fn a() { 10; }\n").unwrap();
+    let marked = stopped("run.sh");
+    std::fs::write(ai.join("run.sh"), "echo\n").unwrap();
+    let clean = stopped("");
+    let line = |reason: &str| {
+        let from = reason.find("git -C ").unwrap();
+        reason[from..reason.find(" ，再按").unwrap()].to_string()
+    };
+    assert_eq!(line(&marked), line(&clean), "兩種都附同一行");
+    let ran = std::process::Command::new("sh")
+        .args(["-c", &line(&clean)])
+        .status();
+    assert!(ran.unwrap().success());
+    assert_passed(s.act(1, 9, "collect-changes"));
+    assert!(!holds(&s, &m, &FROM_MAIN, "跑完那行"));
+    let kept = sh_git(&c, &["show", "HEAD:src/lib.rs"]);
+    assert_eq!(kept, "pub fn a() { 10; }\n", "AI 改好的留著");
+    let files = sh_git(&c, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(
+        !files.contains(FROM_MAIN[1]),
+        "一般改動不收被忽略的：{files}"
+    );
+}
+
+/// 專案改過衝突記號的長度（`conflict-marker-size`）：沒解完的照樣退回；檔裡本來就有平常長度那種行的不誤報。
+/// 設定是主分支這次才帶來的時候，交給 AI 的檔裡還是平常的長度。`0` 與讀不懂的算沒設，跟 git 一樣。
+/// `12x` 與超過範圍的，各版 git 讀的不一樣（12 或沒設）：兩種長度都認。
+#[test]
+fn a_custom_marker_length_is_followed() {
+    for (i, (ours, theirs, sizes)) in [
+        (Some("12"), None, vec![12]),
+        (Some("12x"), None, vec![12, 7]),
+        (Some("4294967308"), None, vec![12, 7]),
+        (Some("0"), None, vec![7]),
+        (Some("abc"), None, vec![7]),
+        (Some("+12"), None, vec![12]),
+        (Some("++12"), None, vec![7]),
+        (Some("4294967303"), None, vec![7]),
+        (Some("1000000000000"), None, vec![7]),
+        (Some("200000"), None, vec![200_000]),
+        (None, Some("12"), vec![7]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rule = |n: &str| format!("*.rs conflict-marker-size={n}\n");
+        let s = site(&format!("ghc-size-{i}"));
+        s.opened(1);
+        if let Some(n) = ours {
+            std::fs::write(s.ai(1).join(".gitattributes"), rule(n)).unwrap();
+        }
+        std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 1; }\n").unwrap();
+        assert_passed(s.act(1, 3, "collect-changes"));
+        s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[]));
+        let pr = kept(&pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[]))));
+        let text = theirs.map(rule);
+        let mut files: Vec<(&str, Option<&[u8]>)> =
+            vec![("src/lib.rs", Some(b"pub fn a() { 9; }\n"))];
+        files.extend(
+            text.as_ref()
+                .map(|t| (".gitattributes", Some(t.as_bytes()))),
+        );
+        s.on_main("x", &files);
+        assert!(matches!(wait_ci(&s, &pr), ProgramOutcome::Conflict { .. }));
+        let file = s.ai(1).join("src/lib.rs");
+        let given = std::fs::read_to_string(&file).unwrap();
+        let size = given.find(|c| c != '<').unwrap();
+        assert!(sizes.contains(&size), "第 {i} 種：{given}");
+        // 設得很長時整段放進 `git grep` 會叫不起來，暫停的卡走這條。
+        let c = s.control(1);
+        let tree = read_ref(&c, REF_AI_TREE).unwrap().unwrap();
+        let left = still_marked(&c, "HEAD", &c, &tree, &["src/lib.rs".to_string()]);
+        assert_eq!(left.unwrap(), ["src/lib.rs"], "第 {i} 種");
+        for n in &sizes {
+            std::fs::write(&file, given.replacen(&"<".repeat(size), &"<".repeat(*n), 1)).unwrap();
+            let got = s.act(1, 9, "collect-changes");
+            assert!(
+                matches!(&got, ProgramOutcome::Failed { reason, .. } if reason.contains("src/lib.rs 第 1 行")),
+                "第 {i} 種、長度 {n}：{got:?}"
+            );
+        }
+        let other = [7, 12, 9].into_iter().find(|n| !sizes.contains(n)).unwrap();
+        let example = format!("{} 例子\npub fn a() {{ 10; }}\n", "<".repeat(other));
+        std::fs::write(&file, example).unwrap();
+        assert_passed(s.act(1, 9, "collect-changes"));
     }
 }

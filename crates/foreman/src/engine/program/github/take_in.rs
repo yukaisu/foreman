@@ -8,7 +8,7 @@
 //! 4. `refuse` 說收不進來、金鑰查到或沒查完 → 不收，把原因交回：檢查綠了照走到合併，那格停下講同一個原因；紅了在等檢查停下。
 //!    金鑰要在對齊之前查：進了控制程式那份再從 PR 拿掉，兩邊就對不上。
 //! 5. 還不在控制程式那份的歷史裡 → 記 `REF_HANDING`、對齊過去。已經在裡面（解衝突帶進來的、上次收到一半的）→ 不動。
-//! 6. 記 `REF_TAKEN`（之前記的那個被你從 PR 拿掉了就不改）；AI 那份沒跟上就換成一樣的，記好同步到哪。
+//! 6. 記 `REF_TAKEN`（之前記的那個被你從 PR 拿掉了就不改）；AI 那份沒跟上就換成一樣的：先記好同步到哪與 `placing`、後換檔（原因見 `merge.rs` 的 `point_head`），換完刪 `placing`。
 //! 7. 交回「不過」，帶 PR 與清單。不等 GitHub 的檢查。
 //!
 //! 被砍重來：第 5 步之後、資料檔還是舊的一版 → `wait_conflict::undo_half` 照 `REF_HANDING` 退回，從頭收；
@@ -25,8 +25,9 @@ use super::wait_conflict::note_handing;
 use super::{CHECKING, Ctx, Step, fetch_branch, have, others};
 use crate::store::OtherCommit;
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_TAKEN, branch, changed_paths_at,
-    delete_ref, head, parents, put_back, read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_HANDING, REF_MERGING, REF_PLACING, REF_TAKEN,
+    branch, changed_paths_at, delete_ref, head, parents, put_back, read_ref, set_ref, swap_refs,
+    tree_of,
 };
 use std::path::Path;
 
@@ -91,7 +92,7 @@ pub(super) fn take_in(
         note_handing(control)?;
         mark("take-in:handing")?;
         let prev = read_ref(control, REF_CARRIED)?;
-        if let Some(stop) = point_head(control, at, prev.as_deref(), at, mark)? {
+        if let Some(stop) = point_head(control, at, prev.as_deref(), at, None, Some(at), mark)? {
             delete_ref(control, REF_HANDING)?;
             return Ok(Taken::Step(stop));
         }
@@ -106,12 +107,21 @@ pub(super) fn take_in(
     let tree = tree_of(control, &now)?;
     if read_ref(control, REF_AI_HEAD)?.as_deref() != Some(now.as_str())
         || read_ref(control, REF_AI_TREE)?.as_deref() != Some(tree.as_str())
+        || read_ref(control, REF_PLACING)?.is_some()
     {
+        swap_refs(
+            control,
+            &[
+                (REF_PLACING, &now),
+                (REF_AI_HEAD, &now),
+                (REF_AI_TREE, &tree),
+            ],
+            &[REF_MERGING],
+        )?;
+        mark("take-in:refs")?;
         put_back(control, &ctx.ws.ai, &tree)?;
         mark("take-in:ai")?;
-        set_ref(control, REF_AI_HEAD, &now)?;
-        mark("take-in:ai-head")?;
-        set_ref(control, REF_AI_TREE, &tree)?;
+        delete_ref(control, REF_PLACING)?;
     }
     mark("take-in:synced")?;
     Ok(Taken::Step(Step::done(ProgramOutcome::Failed {

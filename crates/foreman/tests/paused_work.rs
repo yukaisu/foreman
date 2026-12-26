@@ -413,7 +413,8 @@ fn a_renewed_copy_is_not_a_merge() {
     assert_eq!(parents(&s), at(&control, "HEAD"));
 }
 
-/// 別人推的提交改了合併規則：分不出交過去的是哪一份，不說併過；帶出去的檔還有衝突記號要說。
+/// 別人推的提交改了合併規則：交給 AI 與打開卡都照 PR 那一版的規則算，認得出是併過；`README.md` 照新規則合好了，不列。
+/// `ai-tree` 對不上時不說併過，帶出去的檔還有衝突記號要說。
 #[test]
 fn leftover_marks_are_said_even_when_the_rules_changed() {
     let s = site("paused-new-rules");
@@ -425,7 +426,7 @@ fn leftover_marks_are_said_even_when_the_rules_changed() {
     let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
     let rule = "*.md merge=union\n";
     s.push_other_with("foreman/1217-1", ".gitattributes", rule, "規則");
-    s.on_main(
+    let main = s.on_main(
         "x",
         &[
             ("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes())),
@@ -435,9 +436,47 @@ fn leftover_marks_are_said_even_when_the_rules_changed() {
         ],
     );
     wait_ci(&s, &pr, "").unwrap();
+    let control = s.control(1);
+    let readme = std::fs::read_to_string(s.ai(1).join("README.md")).unwrap();
+    assert_eq!(readme, "這件\n主\n");
+    assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"]);
+    assert_eq!(at(&control, &format!("{MARK}^2")), main);
+
+    let head_tree = at(&control, "HEAD^{tree}");
+    write(&s.ai(1), "README.md", "<<<<<<< 這件\n這件\n");
+    let odd = foreman::workspace::snapshot(&control, &s.ai(1), &head_tree).unwrap();
+    sh_git(&control, &["update-ref", "refs/foreman/ai-tree", &odd.tree]);
     write(&s.ai(1), "src/lib.rs", "pub fn a() { 兩邊 }\n");
     assert_eq!(ready(&s, 1).unsolved, ["README.md"]);
-    assert_eq!(parents(&s), at(&s.control(1), "HEAD"));
+    assert_eq!(parents(&s), at(&control, "HEAD"));
+}
+
+/// 專案改過衝突記號的長度：照交給 AI 時這件那一版的設定找。主分支這次才帶來的設定不算，檔裡還是平常的長度。
+#[test]
+fn a_custom_marker_length_is_followed() {
+    let rule = "*.rs conflict-marker-size=12\n";
+    for ours in [true, false] {
+        let s = site(&format!("paused-size-{ours}"));
+        s.opened(1);
+        if ours {
+            write(&s.ai(1), ".gitattributes", rule);
+        }
+        write(&s.ai(1), "src/lib.rs", "pub fn a() { 這件 }\n");
+        s.act(1, 3, "collect-changes");
+        s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[]));
+        let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+        let mut files = vec![("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes()))];
+        if !ours {
+            files.push((".gitattributes", Some(rule.as_bytes())));
+        }
+        s.on_main("x", &files);
+        wait_ci(&s, &pr, "").unwrap();
+        assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"], "{ours}");
+        let example = if ours { 7 } else { 12 };
+        let solved = format!("{} 例子\n", "<".repeat(example));
+        write(&s.ai(1), "src/lib.rs", &solved);
+        assert_eq!(ready(&s, 1).unsolved, Vec::<String>::new(), "{ours}");
+    }
 }
 
 /// 衝突交給 AI（`github/merge.rs` 的 `conflict` 那樣）；回主分支那個提交與合起來的內容。
