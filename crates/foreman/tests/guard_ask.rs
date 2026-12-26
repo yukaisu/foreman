@@ -2,7 +2,7 @@
 //! 該准的准，順序跟清單一樣，印出來的指令與原因都遮過長金鑰；讀不懂的行整支停下，不能少印幾筆當成功。
 //! 先編：cargo build --locked -p foreman --example guard_ask
 //! 保護不到：真的把兩版各編一次再比（`scripts/guard-compare.mjs`，改它時實際跑一次）；舊版介面編不編得過；
-//! 這裡的家目錄是空的，照真的那台電腦算出來的位置（程式的資料夾、原始碼）沒有逐一驗。
+//! 家目錄是假的，照真的那台電腦算出來的位置（程式的資料夾、原始碼）沒有逐一驗。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod scratch;
@@ -32,11 +32,12 @@ fn ask_with(name: &str, lines: &str, toml: Option<&str>) -> Output {
         std::fs::create_dir_all(config.join("foreman")).unwrap();
         std::fs::write(config.join("foreman/guard.toml"), toml).unwrap();
     }
+    std::fs::create_dir_all(home.join("tables")).unwrap();
     let mut child = Command::new(bin())
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &config)
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("GUARD_TABLES")
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("GUARD_TABLES", home.join("tables"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -99,8 +100,14 @@ fn answers_each_line_in_order_with_long_keys_masked() {
 #[test]
 fn the_local_list_under_xdg_config_home_counts_and_cannot_be_edited() {
     let toml = "format = 1\n[[place]]\npath = \"~/vault\"\nread = true\nwrite = true\nwhy = \"自己的東西\"\n";
-    let lines =
-        line("cat ~/vault/a") + &line("echo x >> ~/elsewhere/foreman/guard.toml") + &line("ls");
+    let cmds = [
+        "cat ~/vault/a",
+        "echo x >> ~/elsewhere/foreman/guard.toml",
+        "echo x >> ~/elsewhere/other/a",
+        "cat ~/elsewhere/gh/hosts.yml",
+        "echo x >> ~/data/foreman/a",
+    ];
+    let lines: String = cmds.iter().map(|c| line(c)).collect();
     let out = ask_with("local", &lines, Some(toml));
     assert!(
         out.status.success(),
@@ -108,11 +115,17 @@ fn the_local_list_under_xdg_config_home_counts_and_cannot_be_edited() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8(out.stdout).unwrap();
-    let denied: Vec<bool> = text
+    let got: Vec<serde_json::Value> = text
         .lines()
-        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["rule"] != "")
+        .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(denied, [true, true, false], "{text}");
+    let denied: Vec<bool> = got.iter().map(|v| v["rule"] != "").collect();
+    assert_eq!(denied, [true, true, false, true, true], "{text}");
+    // 擋清單那一句的要是「本機設定」這一處，不是剛好被別的位置包住。
+    assert!(
+        got[1]["why"].as_str().unwrap().contains("本機設定"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -129,11 +129,17 @@ function build(rev, label) {
   return to;
 }
 
+// 兩版給同一個步驟表資料夾（比的是規則，不是它放哪）：主工作樹那份。控制程式用的是那裡的，整份原始碼都不准 AI 改；
+// 給自己這個工作樹的話，只跟主工作樹有關的變化看不出來。
+function tables() {
+  const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: REPO, encoding: 'utf8' });
+  return join(dirname(common.trim()), 'tables');
+}
+
 export const ask = (bin, file, name) =>
   new Promise((ok, no) => {
     const input = openSync(file, 'r');
-    // 步驟表兩版都給現在這份的：比的是規則，不是步驟表放哪。
-    const child = spawn(bin, [], { stdio: [input, 'pipe', 'inherit'], env: { ...process.env, GUARD_TABLES: join(REPO, 'tables') } });
+    const child = spawn(bin, [], { stdio: [input, 'pipe', 'inherit'], env: { ...process.env, GUARD_TABLES: tables() } });
     closeSync(input);
     const got = [];
     child.on('error', (e) => no(new Error(`${name} 的判定程式起不來：${e.message}`)));

@@ -12,17 +12,21 @@ use std::process::ExitCode;
 const AI_DIR: &str = "/AIDIR";
 
 /// 保護位置照這台電腦算得出來的部分組（照 `worker/watch.rs` 的 `guard_places` 與 `cmd_run.rs` 的 `own_places`）。
-/// 沒算進去的：登記的專案與教訓檔（要讀資料檔）、流水帳、備份、誘餌登入資料夾（位置在服務檔、或舊版沒有）。
+/// 沒算進去的：登記的專案與教訓檔（要讀資料檔）；流水帳、備份、誘餌登入資料夾、改過位置的 gitleaks 與
+/// Claude 設定資料夾（位置在服務檔裡、或舊版沒有）。
 /// 只跟這幾處有關的規則變化，比不出來。回傳的另一個是 AI 資料夾：正式資料檔旁邊一個不存在的資料夾。
 fn context() -> Result<(Context, PathBuf), String> {
     let home = home_dir();
-    let db = home.join(".local/share/foreman/foreman.db");
-    let work = home.join(".local/share/foreman/foreman.db-work/j0");
     let xdg = |name: &str| (std::env::var_os(name).map(PathBuf::from)).filter(|d| d.is_absolute());
+    let data = xdg("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+    let db = data.join("foreman/foreman.db");
+    let work = data.join("foreman/foreman.db-work/j0");
+    // 沒給的話空路徑會接成家目錄，整個家目錄都變成不准寫、比出來全是假的：直接停。
+    let tables = std::env::var_os("GUARD_TABLES").ok_or("沒設 GUARD_TABLES（步驟表的資料夾）")?;
     let mut own = of_machine(&Machine {
         home: home.clone(),
         exe: home.join(".cargo/bin/foreman"),
-        tables: std::env::var_os("GUARD_TABLES").map_or_else(PathBuf::new, PathBuf::from),
+        tables: tables.into(),
         path_env: std::env::var("PATH").unwrap_or_default(),
         claude_dir: home.join(".claude"),
         config_home: xdg("XDG_CONFIG_HOME"),

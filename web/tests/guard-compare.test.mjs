@@ -147,7 +147,7 @@ test('專案資料夾：工作樹取到那一層；家目錄與它的上層不�
   assert.equal(rootOf('/h/p/web'), '/h/p/web');
   assert.equal(toAi('cat /h/p/a /h/p-2/a /h/p.bak; cd /h/p', '/h/p', '/h'), 'cat /AIDIR/a /h/p-2/a /h/p.bak; cd /AIDIR');
   // 前面接著另一段路徑的不換；選項、引號、`file://`、預設值寫法後面的照換。
-  assert.equal(toAi('ls /mnt/tmp/x $HOME/tmp/y ${D}/tmp/z', '/tmp', '/h'), 'ls /mnt/tmp/x $HOME/tmp/y ${D}/tmp/z');
+  assert.equal(toAi('ls /mnt/tmp/x $HOME/tmp/y ${D}/tmp/z ./tmp ../tmp', '/tmp', '/h'), 'ls /mnt/tmp/x $HOME/tmp/y ${D}/tmp/z ./tmp ../tmp');
   assert.equal(toAi('cc -I/h/p/inc "/h/p/a" file:///h/p/b ${X:-/h/p} a=/h/p', '/h/p', '/h'), 'cc -I/AIDIR/inc "/AIDIR/a" file:///AIDIR/b ${X:-/AIDIR} a=/AIDIR');
   assert.equal(toAi('cat /h/a', '/h', '/h'), 'cat /h/a');
   assert.equal(toAi('cat /home/a', '/home', '/home/u'), 'cat /home/a');

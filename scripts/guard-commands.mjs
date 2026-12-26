@@ -13,6 +13,7 @@ export const AI_DIR = '/AIDIR';
 // 清單上限：3 萬種兩版一起判約一分鐘；8 萬種在機器忙時兩分鐘還跑不完（12-26 量）。抽到更多時隔著取。
 export const MOST = 30000;
 // 預設讀幾天內的對話、最多讀幾秒：三天的對話約 5.5 GB、45 秒讀得完（12-26 量），超過就停並說還有幾個沒讀。
+// 天數只是上限（平常先被秒數停下），秒數一分鐘是肯等的長度；想抽更早的，兩個一起調大。
 const DAYS = '7';
 const SECONDS = '60';
 export const dataDir = () => join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'foreman-guard');
