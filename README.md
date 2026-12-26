@@ -2132,7 +2132,7 @@ node scripts/guard-commands.mjs
 node scripts/guard-compare.mjs
 ```
 
-不帶參數是拿這條分支從主分支分出來的那一點，跟現在這份（含還沒提交的）比；也可以指定兩版（`node scripts/guard-compare.mjs <舊版> <新版>`，版本用提交編號或分支名）。第一次要編一兩分鐘，之後每次幾秒到半分鐘。應該看到：
+不帶參數是拿這條分支從主分支分出來的那一點，跟現在這份（含還沒提交的）比；也可以指定兩版（`node scripts/guard-compare.mjs <舊版> <新版>`，版本用提交編號或分支名）。第一次要編兩版，2～4 分鐘；編過的提交留在 `target/guard-compare/`，之後約一分鐘（機器很忙時量的）。應該看到：
 
 ```
 !!!! 變成放行 N 種      ← 原本擋、現在會放行，逐條看是不是你要的
