@@ -38,6 +38,7 @@
 //                                                   那句下面寫「已送到…」，AI 讀到後重開面板那行不見、看得到 AI 說的話
 //                                                   上面這些在走的同時，另外走整關驗收那段（walkStageFour：正式步驟表接 crates/foreman/tests/fixtures/stage-four/ 的劇本，
 //                                                   另起一支假 GitHub 的控制程式，按到合併、中途砍控制程式同一埠重起、另一件合併一直回錯後〔再試〕，
+//                                                   停在合併時卡上看得到改完的手機、桌機畫面，
 //                                                   每個停下等你的地方寬 1000、500 各截一張 stage4-*.png，乙類 25 件結果寫 stage4-乙類25件.md）
 //                                                   暫存資料放 /dev/shm（沒有那個資料夾才放系統暫存區），硬碟忙不忙不影響
 //                                                   PR 上不跑這一種（要先編出執行檔、起真的控制程式），合併後的大檢查才跑：改到網頁後端的線標可合併前在本機跑，換正式版時 promote 也跑
@@ -7234,10 +7235,32 @@ async function stageFourTables(dir, implementMs) {
     await writeFile(p, `${await readFile(p, 'utf8')}\n\n${fill(await readFile(join(STAGE4, `${st.id}.txt`), 'utf8'))}`);
   }
   await writeFile(join(dir, 'plan.turns'), fill(await readFile(join(STAGE4, 'plan.turns'), 'utf8')));
-  for (const png of ['phone.png', 'desktop.png']) await cp(join(STAGE4, png), join(dir, png));
+  for (const png of ['phone.png', 'desktop.png', 'after-phone.png', 'after-desktop.png']) await cp(join(STAGE4, png), join(dir, png));
   if (toml.split('timeout_min = 180\n').length !== 2) throw new Error('合併那格的時限不是剛好一處 180');
   await writeFile(join(tables, 'code-change.toml'), toml.replace('timeout_min = 180\n', 'timeout_min = 2\n'));
   return join(tables, 'code-change.toml');
+}
+
+// 甲改到畫面、停在合併：卡上手機、桌機兩張改完的畫面都從控制程式載得出來，寬度跟劇本拍的一樣。手機與桌機寬度各截一張。
+async function mergeShots(page, out) {
+  const bad = [];
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: HEIGHT });
+    // 面板會自己更新、整塊換掉：在頁面裡一次捲到、看完，不拿著元素等（換掉的那一刻會說元素不在了）。
+    const look = () => {
+      document.querySelector('#panel .shots')?.scrollIntoView({ block: 'center' }); // 頁頂與底下的按鈕列都會蓋住邊緣
+      const pics = [...document.querySelectorAll('#panel .shots .thumb')].map((e) => `${e.textContent} ${e.querySelector('img')?.naturalWidth ?? 0}`);
+      return pics.join('、') === '手機 390、桌機 1280';
+    };
+    // 15 秒：跟等面板上的按鈕同一個數，圖從本機來、平常 1 秒內載好；機器忙到常常等滿時再放寬。
+    if (!(await page.waitForFunction(look, null, { timeout: 15_000 }).then(() => true, () => false))) {
+      const got = await page.evaluate(() => document.querySelector('#panel .shots')?.outerHTML.slice(0, 400) ?? '沒有那一塊');
+      bad.push(`整關驗收：寬 ${width} 的合併卡上，改完的畫面不是「手機 390、桌機 1280」兩張：${got}`);
+    }
+    await snap(page, { path: join(out, `stage4-7-shots-${width}.png`), fullPage: false });
+  }
+  await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
+  return bad;
 }
 
 // 乙類 25 件（新首頁試用時假資料造成的，分類結果在 P894 的新首頁試用資料夾）：每件一行，寫怎麼驗、驗到什麼。
@@ -7288,7 +7311,7 @@ async function walkStageFour(browser, exe, out) {
   let child = null;
   let url = null;
   const startRun = async (port) => {
-    child = own(spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(dir, 'tables'), '--db', db, '--web-port', String(port), '--every', '100', '--github', 'fake', '--github-poll-ms', '50', '--gitleaks', gitleaks], { stdio: ['ignore', 'pipe', 'inherit'] }));
+    child = own(spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(dir, 'tables'), '--db', db, '--web-port', String(port), '--every', '100', '--github', 'fake', '--github-poll-ms', '50', '--gitleaks', gitleaks, '--outputs', join(dir, 'outputs')], { stdio: ['ignore', 'pipe', 'inherit'] }));
     let said = '';
     url = await new Promise((ok, fail) => {
       const timer = setTimeout(() => fail(new Error(`控制程式 10 秒沒印出「網頁：」：${said}`)), 10_000);
@@ -7310,7 +7333,8 @@ async function walkStageFour(browser, exe, out) {
   };
   try {
     // 甲、乙各一個專案、各一份遠端：甲合併後 sort.txt 已在主分支，乙若共用同一份，AI 交的「新增 sort.txt」對不上實際改動。
-    const project = async (name) => {
+    // `ui` 是哪些檔算畫面怎麼登記。
+    const project = async (name, ui) => {
       const remote = join(dir, `${name}-remote.git`);
       const user = join(dir, `${name}-user`);
       await mkdir(remote);
@@ -7326,12 +7350,12 @@ async function walkStageFour(browser, exe, out) {
       await git(user, ['commit', '-q', '-m', '第一顆']);
       await git(user, ['remote', 'add', 'origin', remote]);
       await git(user, ['push', '-q', 'origin', 'main']);
-      await run(exe, ['project', 'set', name, '--path', user, '--branch', 'main', '--checks', 'scripts/check.sh', '--db', db]);
+      await run(exe, ['project', 'set', name, '--path', user, '--branch', 'main', '--checks', 'scripts/check.sh', ...ui, '--db', db]);
     };
     // 控制程式的 --tables 只拿來找子工作的表，這條流程沒有子工作：給一個空資料夾。兩件各自複製一份正式表（劇本的路徑不同）。
     await mkdir(join(dir, 'tables'));
-    await project('demo-a');
-    await project('demo-b');
+    await project('demo-a', ['--ui-paths', 'sort.txt']);
+    await project('demo-b', ['--no-ui']);
     const open = async (sub, ui, risk, ms, now = true, { noHandoff = false } = {}) => {
       const d = join(dir, sub);
       await mkdir(d);
@@ -7506,6 +7530,9 @@ async function walkStageFour(browser, exe, out) {
       if (!extra.B64.startsWith('過')) bad.push(`整關驗收：${extra.B64}`);
       await page.click('#panel [data-tab="sum"]').catch(() => {});
     }
+    if (!(await until(a, '停在合併', (j) => j.you?.kind === 'merge'))) return bad;
+    await panelOf(a); // 打不開的話，下一行會記「不是兩張」
+    bad.push(...(await mergeShots(page, out)));
     if (!(await gate(a, 'merge', '合併', '7-merge', '#panel button[data-button="B24"]', '〔合併〕'))) return bad;
     if (!(await until(a, '合併完收尾', (j) => j.state === 'finished', 60_000))) return bad;
     await shots('8-done');

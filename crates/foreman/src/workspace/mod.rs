@@ -3,13 +3,13 @@
 //! 位置都從資料檔算，路徑只在 `Places` 拼：
 //! ```text
 //! <資料檔名>-work/j12/      AI 那份（位置不變：對話照資料夾存，換了接不回）
+//! <資料檔名>-repos/j12.checking  跑專案的測試之前記的分支與記號，還原完就刪
 //! <資料檔名>-repos/j12/     控制程式那份；歸屬看 AI 那份旁邊的 j12.owner（`watch.rs` 的 `prepare_work`），不另外放一個
 //! ```
 //! 控制程式那份裡記的位置（git 的 ref，不進資料檔）：
 //! - `refs/foreman/base`：工作分支從主分支哪一顆開始；有它＝分支開好了。
-//! - `refs/remotes/origin/<主分支>`（`main_ref`）：主分支上次抓到哪。這兩個是比對的起點，專案的測試碰得到這一份，所以跑檢查前後
-//!   照原樣保住：跑完寫回跑之前的值（`run_checks.rs` 的 `go`），來不及寫回的，下次抓主分支時重記（`open.rs` 的 `fetch_main_and_settle`）；
-//!   算行數、查金鑰、挑檢查腳本之前一律先重抓主分支。
+//! - `refs/remotes/origin/<主分支>`（`main_ref`）：主分支上次抓到哪。這兩個是比對的起點，算行數、查金鑰、挑檢查腳本之前一律先重抓
+//!   主分支、校正起點（`open.rs` 的 `fetch_main_and_settle`）。
 //! - `refs/foreman/branch-done`：開分支那格第一次做完（AI 那份也換新了）；之後再走回開分支，AI 那份有沒取回的改動就留舊的。
 //! - `refs/foreman/ai-head`、`refs/foreman/ai-tree`：AI 那份上次跟哪一顆提交、哪一份內容同步。
 //! - `refs/foreman/carried`：合併那格自己把主分支併進來做出的那個提交（沒衝突、AI 沒動手）；做過、還沒推被砍，重來認得出來。
@@ -19,9 +19,10 @@
 //!   推分支那格把沒推的壓成一顆時跟著換（`push.rs`）。
 //!   只有會收別人提交的表（`github::takes_in`）記；不會收的表在等檢查那格刪掉它。
 //! - `refs/foreman/taken`：最後一次收進別人的提交（含解衝突帶進來的）時，PR 在哪一版；推分支那格靠它認出「收進來又被拿掉」。
-//!   這兩個跟比對的起點一樣，跑檢查前後照原樣保住，原本沒有的跑完也沒有；`handing` 跑檢查時不該在，跑之前、之後都收掉。
-//! - `.git/foreman-rerun`（檔，不是 ref）：合併那格重跑檢查途中，原本在哪條分支的哪一版；被砍後照它換回（`engine/program/workspace/rerun_mark.rs`）。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
+//!
+//! 專案的測試碰得到這一份：跑之前把分支與上面全部的記號記在旁邊的 `j12.checking`（檔），跑完或下次接著做時照它還原
+//! （`engine/program/workspace/rerun_mark.rs`）。多一個記號不用另外登記；`handing` 跑檢查時不該在，跑之前先收掉。
 //!
 //! AI 那份是不可信的：只從控制程式那一側用 `--git-dir`、`--work-tree` 讀它（`Cmd::over`），不在它裡面下 git 指令，
 //! 它自己 `.git` 裡的設定不會被執行。所有 git 指令走 `git.rs`。
@@ -31,7 +32,9 @@
 
 pub mod git;
 pub mod merge_tree;
+pub mod own_config;
 
+use crate::engine::program::workspace::rerun_mark;
 use crate::store::JobId;
 use git::Git;
 use std::collections::BTreeSet;
@@ -964,7 +967,7 @@ pub fn retire_kept(work_root: &Path, job: JobId, now: crate::store::Millis) -> R
 
 /// 刪掉一件工作的兩份資料夾與它們旁邊這件工作自己的東西（收尾 `cleanup` 的第 4～6 步；放棄的工作也叫它）：
 /// 1. AI 那份先改名成 `.drop-cleanup` 再刪（刪到一半被砍，下一次照名字開頭收掉）；
-/// 2. AI 那份旁邊的 `j<工作>.new-*`、`.kept-*`、`.drop-*`，控制程式那份（同樣先改名）與它旁邊的 `.new-*`、`.drop-*`，
+/// 2. AI 那份旁邊的 `j<工作>.new-*`、`.kept-*`、`.drop-*`，控制程式那份（同樣先改名）與它旁邊的 `.new-*`、`.drop-*`、`.checking*`，
 ///    最後才刪歸屬記號 `j<工作>.owner`；
 /// 3. `staging`（放暫存處的上層，`.foreman-staging/`）底下 `j<工作>-*`；沒給就不刪。
 ///
@@ -988,7 +991,7 @@ pub fn remove_copies(
         remove_prefixed(&places.work, &beside(&ai, suffix))?;
     }
     drop_dir(&control, &beside(&control, ".drop-cleanup"))?;
-    for suffix in [".new-", ".drop-"] {
+    for suffix in [".new-", ".drop-", rerun_mark::NOTE_SUFFIX] {
         remove_prefixed(&places.repos, &beside(&control, suffix))?;
     }
     let owner = places.work.join(format!("j{job}.owner"));

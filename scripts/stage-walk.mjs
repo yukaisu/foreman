@@ -115,10 +115,11 @@ function tableNote(name) {
   return same ? null : `測試環境用的步驟表不是這個 commit 的（已發布的現行版第 ${row.v} 版跟 ${join(dir, `${name}.toml`)} 不同）`;
 }
 
-// 走小修之前要人先做的兩件：發布小修步驟表（deploy 不會自動發布）、登記練習專案哪些檔算畫面。回還沒做的那幾行指令。
-function smallTodo() {
+// 開跑之前要人先做的：登記練習專案哪些檔算畫面（沒登記的，每件改程式的工作都會停在收回改動），走小修的另要發布小修步驟表（deploy 不會自動發布）。
+// 回還沒做的那幾行指令。
+function todoFirst() {
   const todo = [];
-  const note = tableNote('small-fix');
+  const note = SMALL ? tableNote('small-fix') : null;
   if (note) todo.push(`${note}，發布：\n  ${BIN} table publish ${join(HOME, 'tables', 'small-fix.toml')} --why "測試環境走小修" --db ${DB}`);
   const ui = sql("SELECT ui_paths FROM projects WHERE name = 'playground'")[0]?.ui_paths;
   if (!ui || !JSON.parse(ui).includes('web/')) todo.push(`練習專案還沒登記 web/ 算畫面，登記：\n  ${BIN} project set playground --path ${join(HOME, 'playground')} --ui-paths web/ --db ${DB}`);
@@ -180,10 +181,8 @@ const unchecked = notChecked(listed, BIN);
 if (unchecked) stop(unchecked);
 const left = leftovers(sql, readParked());
 if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。還在跑的等它跑完；停著的先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）；已經合併、還有剩下的事的放棄不了，按〔重試〕讓它走到收尾`);
-if (SMALL) {
-  const todo = smallTodo();
-  if (todo.length) stop(`走小修之前先做這${todo.length === 1 ? '件' : '兩件'}，做完再下一次：\n${todo.join('\n')}`);
-}
+const todo = todoFirst();
+if (todo.length) stop(`開跑之前先做這${todo.length === 1 ? '件' : '兩件'}，做完再下一次：\n${todo.join('\n')}`);
 const note = SMALL ? null : tableNote('code-change');
 if (note) {
   notes.push(note);
@@ -310,8 +309,10 @@ try {
       await page.waitForSelector('body[data-ready="yes"]', { timeout: UI_WAIT });
       await gate('approve_plan', '4-approve-plan-criteria');
       await press('#panel button[data-button="B14"]', '〔核准〕');
-      j = await gate('merge', '5-merge', 3 * AI_MAX);
+      // 四個 AI 格的量：寫程式、拍改完的畫面、審程式，加上等自動檢查。
+      j = await gate('merge', '5-merge', 4 * AI_MAX);
       pr = j.pr?.number;
+      await sawShots('3 合併卡看得到改完的畫面', '6-shots', `有 tally-${N} 件數`);
       const before = (await job()).version;
       await press('#panel button[data-button="B24"]', '〔合併〕');
       await finishCheck(pr, true, before);
@@ -435,22 +436,27 @@ try {
     }
     say('3 先畫示意圖給你看', drew ? '過' : '沒過', drew ? '停在看示意圖，按〔示意圖可以〕往下走（3-mockup-*.png）' : '題目寫明會改到版面，AI 卻說不用畫，直接走到合併');
     const j = await gate('merge', '4-merge', 4 * AI_MAX);
+    await sawShots('4 合併卡看得到改完的畫面', '5-shots', `有「小修走過 ${N}」`);
+    await press('#panel button[data-button="B24"]', '〔合併〕');
+    return finishCheck(j.pr?.number, false, j.version);
+  }
+
+  // 停在合併時，卡上手機、桌機兩張改完的畫面真的載得出來；圖另存一份，`what` 是要人打開看的東西。
+  async function sawShots(item, name, what) {
     const one = (kind) => `#panel .shots .${kind} img`;
     const drawn = async (kind) => (await appear(one(kind), UI_WAIT)) && page.waitForFunction((s) => document.querySelector(s)?.naturalWidth > 0, one(kind), { timeout: UI_WAIT }).then(() => true, () => false);
     const seen = [await drawn('shot-ph'), await drawn('shot-dt')];
     if (seen.some(Boolean)) {
       await page.locator('#panel .shots').scrollIntoViewIfNeeded();
-      await shots('5-shots');
+      await shots(name);
       for (const [i, kind] of ['shot-ph', 'shot-dt'].entries()) if (seen[i]) {
         const src = await page.$eval(one(kind), (e) => e.src);
         const png = await page.evaluate(async (u) => [...new Uint8Array(await (await fetch(u)).arrayBuffer())], src);
         await writeFile(join(out, `改完的畫面-${i ? '桌機' : '手機'}.png`), Buffer.from(png));
       }
     }
-    say('4 合併卡看得到改完的畫面', seen.every(Boolean) ? '過' : '沒過',
-      `手機那張${seen[0] ? '有' : '沒有'}、桌機那張${seen[1] ? '有' : '沒有'}（5-shots-*.png、改完的畫面-*.png：要打開看是不是有「小修走過 ${N}」的那一頁，程式認不出拍錯頁）`);
-    await press('#panel button[data-button="B24"]', '〔合併〕');
-    return finishCheck(j.pr?.number, false, j.version);
+    say(item, seen.every(Boolean) ? '過' : '沒過',
+      `手機那張${seen[0] ? '有' : '沒有'}、桌機那張${seen[1] ? '有' : '沒有'}（${name}-*.png、改完的畫面-*.png：要打開看是不是${what}的那一頁，程式認不出拍錯頁）`);
   }
 
   // GitHub 上有沒有這條分支：[有沒有（null＝查不出來）, 怎麼查的]。只有 404 才算沒有，連不上、沒登入不當成沒有。

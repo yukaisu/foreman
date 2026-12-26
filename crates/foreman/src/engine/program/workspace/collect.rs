@@ -23,6 +23,7 @@
 //!    算之前先抓一次主分支：起點記在控制程式那份，專案的測試碰得到。抓不到就停下；改動已經存好，重來走第 5 步「內容沒變」，不會多一個提交。
 //! 7. 表的 `sets` 有列 `outside`、`scope_note` 才算有沒有超出小修的範圍（`out_of_scope`）：這時還沒推上 GitHub。
 //!    `sets` 另列了 `ui_changed` 的，改到畫面不算超出、只交有沒有改到：後面有一格拍改完的畫面，合併前看得到。
+//!    一般工作沒有 `outside`、`scope_note`，只列 `ui_changed`。
 //!    沒列的（換版前開的工作）沒有那一格，照舊停。沒登記哪些檔算畫面兩種都停。
 //!    專案登記的檢查腳本也算超出：合進去之後每一件工作都照新的那版判紅綠。只認登記的那一個檔，它再叫起來的認不出。
 //!    有列 `guarded` 才交同一種檔是哪幾個（`judging_files`）：一般工作不擋，只在開著〔做到好〕時停在合併。
@@ -37,10 +38,10 @@ use super::super::{BackgroundDone, Mark};
 use super::branch::PREFIX;
 use super::open::{base_gone, fetch_main, lost_base};
 use super::tidy::fetch_cmd;
-use super::{CI_DIR, broken, ci, need, rerun_mark};
+use super::{CI_DIR, broken, ci, need, ready, rerun_mark};
 use crate::cmd_job::shell_word;
 use crate::store::Project;
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{MARKERS, merge_tree};
 use crate::workspace::{
     BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_COLLECTED, REF_HANDING, REF_MERGING,
@@ -85,8 +86,9 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             "還沒有控制程式那份：步驟表在取回之前要有開資料夾那格（open-workspace）",
         ));
     }
-    clear_locks(&git_dir(control))?;
-    rerun_mark::undo_killed(control)?;
+    if let Some(why) = ready(ws)? {
+        return Ok(broken(why));
+    }
     if lost_base(control)? {
         return Ok(broken(base_gone(control, &p.branch)));
     }
@@ -180,6 +182,7 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             .arg(&snap.tree)
             .args(&parent_args)
             .args(["-F", "-"])
+            .signed_as(Path::new(&p.path))
             .input(message.into_bytes())
             .run()?
             .line();
