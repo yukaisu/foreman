@@ -28,8 +28,8 @@ use crate::guard::prints::AGAIN;
 use crate::read_file::read_regular;
 use crate::workspace::git::{Git, Out, clear_locks};
 use crate::workspace::{
-    REF_AI_HEAD, REF_HANDING, branch, clear_under, drop_ref, git_dir, head, main_ref, own_config,
-    pin, read_ref, remove_tree, reset_tracked,
+    REF_AI_HEAD, REF_HANDING, REF_PAUSED_WORK, branch, clear_under, drop_ref, git_dir, head,
+    main_ref, own_config, pin, read_ref, remove_tree, reset_tracked,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,6 +109,8 @@ pub fn write(control: &Path, main: Option<&str>) -> Result<(), String> {
     let refs = listed(control)?
         .into_iter()
         .filter(|(name, _)| ours(name) || Some(name) == main.as_ref())
+        // 打開暫停的卡時另存的，不是這件的進度：抄進來，備份就非留它不可，太大時連還沒推的提交一起漏掉。還原時刪掉，下次開卡重算。
+        .filter(|(name, _)| name != REF_PAUSED_WORK)
         .map(|(name, row)| (name, row.at))
         .collect();
     let note = Note {

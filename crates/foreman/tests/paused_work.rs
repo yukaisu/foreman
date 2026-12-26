@@ -305,12 +305,62 @@ fn a_merge_that_never_reached_the_ai_is_not_claimed() {
     write(&s.ai(1), "src/lib.rs", "pub fn a() { 又改 }\n");
     assert!(ready(&s, 1).unsaved);
     assert_eq!(at(&control, &format!("{MARK}^@")), head);
-    // 真的交過去的：兩個都接，新加的檔也在。
+    // 換到一半：衝突的檔換了、新加的還沒。不說併過，但帶出去的檔裡有記號要說。
     set("ai-tree", &merged.tree);
+    write(
+        &s.ai(1),
+        "src/lib.rs",
+        &show(&control, &merged.tree, "src/lib.rs"),
+    );
+    assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"]);
+    assert_eq!(at(&control, &format!("{MARK}^@")), head);
+    // 反過來：新加的換了、衝突的還是這件的寫法。
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 這件 }\n");
     write(&s.ai(1), "other.txt", "主分支新加的\n");
+    assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"]);
+    write(&s.ai(1), "src/lib.rs", "pub fn a() { 又改 }\n");
+    // 真的交過去的：兩個都接，新加的檔也在。
     assert_eq!(ready(&s, 1).unsolved, Vec::<String>::new());
     assert_eq!(at(&control, &format!("{MARK}^2")), main);
     assert!(files(&control, MARK).contains(&"other.txt".to_string()));
+}
+
+/// repo 自己設了合併規則（`.gitattributes`）：交給 AI 的內容照那份規則算，這裡也要，不然認不出衝突交過去了。
+#[test]
+fn merge_rules_in_the_repo_are_followed() {
+    let s = site("paused-rules");
+    s.coded(1, "pub fn a() { 這件 }\n");
+    let control = s.control(1);
+    write(&control, ".gitattributes", "*.md merge=union\n");
+    write(&control, "README.md", "這件寫的\n");
+    sh_git(&control, &["add", "-A"]);
+    sh_git(&control, &["commit", "-q", "-m", "規則"]);
+    let head = at(&control, "HEAD");
+    let main = s.on_main(
+        "x",
+        &[
+            ("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes())),
+            ("README.md", Some("主分支寫的\n".as_bytes())),
+        ],
+    );
+    sh_git(&control, &["fetch", "-q", "origin", "main"]);
+    let merged = foreman::workspace::merge_tree::merge_tree(&control, &head, &main).unwrap();
+    assert_eq!(merged.text, ["src/lib.rs"]);
+    for (name, id) in [
+        ("ai-head", &head),
+        ("merging", &main),
+        ("ai-tree", &merged.tree),
+    ] {
+        sh_git(
+            &control,
+            &["update-ref", &format!("refs/foreman/{name}"), id],
+        );
+    }
+    for file in [".gitattributes", "README.md", "src/lib.rs"] {
+        write(&s.ai(1), file, &show(&control, &merged.tree, file));
+    }
+    assert_eq!(ready(&s, 1).unsolved, ["src/lib.rs"]);
+    assert_eq!(at(&control, &format!("{MARK}^2")), main);
 }
 
 /// 取回存好提交、分支還沒推進就被停：這一輪改的要帶到。

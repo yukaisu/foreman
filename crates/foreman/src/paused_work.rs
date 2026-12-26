@@ -235,10 +235,28 @@ struct Half {
     save: Option<(String, Vec<String>)>,
     /// 跟主分支的衝突交給 AI 了、還沒收回：當初衝突的檔。
     conflicts: Vec<String>,
-    /// AI 那份跟 HEAD 一模一樣：分不出是解成這樣、還是檔還沒換過去，衝突的檔一律說還沒解完。
+    /// 衝突的檔全都跟 HEAD 一樣：分不出是解成這樣、還是檔還沒換過去，一律說還沒解完。
     as_head: bool,
     left_out: Vec<String>,
     not_in: bool,
+}
+
+/// 判斷衝突交到了沒要看的：這件的提交與內容、上次同步給 AI 的內容、AI 那份現在的內容、是不是取回到一半。
+struct Synced<'a> {
+    head: &'a str,
+    head_tree: &'a str,
+    tree: &'a str,
+    now: &'a str,
+    cut_short: bool,
+}
+
+/// 交給 AI 的衝突。
+struct Handed {
+    /// 主分支那個提交；檔還沒換完的是 `None`，不能說併過。
+    main: Option<String>,
+    /// 當初衝突的檔。
+    files: Vec<String>,
+    as_head: bool,
 }
 
 impl One<'_> {
@@ -345,7 +363,14 @@ impl One<'_> {
         };
         let merging = match marks.at(REF_MERGING)? {
             Some(m) if !is_ancestor(stand, &m, head)? => {
-                self.handed(m, head, &head_tree, &from, &snap.tree, cut_short)?
+                let was = Synced {
+                    head,
+                    head_tree: &head_tree,
+                    tree: &from,
+                    now: &snap.tree,
+                    cut_short,
+                };
+                self.handed(m, &was)?
             }
             _ => None,
         };
@@ -367,47 +392,56 @@ impl One<'_> {
         }
         let changed = snap.tree != head_tree && (snap.tree != from || cut_short);
         // 衝突交給 AI 之後，就算它還沒動手、或解成跟 HEAD 一樣，也要另存：只給 HEAD 會漏掉主分支併過這件事與衝突記號。
-        if changed || merging.is_some() {
+        if changed || merging.as_ref().is_some_and(|h| h.main.is_some()) {
             let mut on = vec![head.clone()];
-            if let Some((m, files)) = merging {
-                on.push(m);
-                half.conflicts = files;
-                half.as_head = snap.tree == head_tree;
+            if let Some(handed) = merging {
+                on.extend(handed.main);
+                half.conflicts = handed.files;
+                half.as_head = handed.as_head;
             }
             half.save = Some((snap.tree, on));
         }
         Ok(half)
     }
 
-    /// 衝突真的交給 AI 了嗎：主分支那個提交、當初衝突的檔。記號先記、檔後換，中間被停或之後 AI 那份換新過，AI 那份就沒有
-    /// 主分支的改動；那時還說「併過主分支」，你之後再併，git 會說早就併過，主分支的改動就不見了。
-    fn handed(
-        &self,
-        m: String,
-        head: &str,
-        head_tree: &str,
-        synced: &str,
-        now: &str,
-        cut_short: bool,
-    ) -> Result<Option<(String, Vec<String>)>, String> {
-        let stand = &self.stand.0;
-        let merged = merge_tree(stand, head, &m)?;
-        // 取回到一半的，`ai-tree` 已經是 AI 解完的樣子。
-        if synced != merged.tree && !cut_short {
+    /// 衝突真的交給 AI 了嗎。記號先記、檔後換，中間被停或之後 AI 那份換新過，AI 那份就沒有主分支的改動；那時還說
+    /// 「併過主分支」，你之後再併，git 會說早就併過，主分支的改動就不見了。
+    fn handed(&self, m: String, was: &Synced) -> Result<Option<Handed>, String> {
+        // 在控制程式那份算，跟交給 AI 的那幾格同一個地方：git 會讀資料夾裡的 `.gitattributes`，暫存 repo 裡沒有。只多出物件。
+        let merged = merge_tree(self.control, was.head, &m)?;
+        let mut handed = Handed {
+            main: Some(m),
+            files: merged.text,
+            as_head: false,
+        };
+        // 取回到一半的，AI 已經交回來、`ai-tree` 是解完的樣子。
+        if was.cut_short {
+            return Ok(Some(handed));
+        }
+        if was.tree != merged.tree {
             return Ok(None);
         }
-        if now == head_tree {
-            // 主分支另外還改了不衝突的檔，AI 那份卻一個都沒有：檔還沒換過去。
-            let out = Git::local(stand)
-                .args(["diff-tree", "-r", "-z", "--name-only", head_tree])
-                .arg(&merged.tree)
-                .run()?;
-            let clean = |f: &&[u8]| !merged.text.iter().any(|t| t.as_bytes() == *f);
-            if out.nul_split().iter().any(|f| clean(&&f[..])) {
-                return Ok(None);
-            }
+        // 合起來該變、AI 那份卻還跟 HEAD 一樣的檔。
+        let done = self.differ(was.head_tree, was.now)?;
+        let mut same = self.differ(was.head_tree, &merged.tree)?;
+        same.retain(|f| !done.contains(f));
+        let conflict = |f: &Vec<u8>| handed.files.iter().any(|t| t.as_bytes() == f);
+        let conflicts = same.iter().filter(|f| conflict(f)).count();
+        // 不衝突的檔也沒換過來：檔還沒換完，不算併過。
+        if conflicts < same.len() {
+            handed.main = None;
+        } else {
+            handed.as_head = conflicts == handed.files.len();
         }
-        Ok(Some((m, merged.text)))
+        Ok(Some(handed))
+    }
+
+    /// 兩份內容不一樣的檔。
+    fn differ(&self, a: &str, b: &str) -> Result<Vec<Vec<u8>>, String> {
+        let out = Git::local(&self.stand.0)
+            .args(["diff-tree", "-r", "-z", "--name-only", a, b])
+            .run()?;
+        Ok(out.nul_split().iter().map(|f| f.to_vec()).collect())
     }
 
     /// 上次放的那個，內容與上一個提交都一樣就沿用。
