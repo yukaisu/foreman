@@ -284,6 +284,9 @@ pub struct Config {
     pub stop_deadline: Duration,
     /// 兩輪隔超過這麼久，算控制程式自己沒在看（補課）。
     pub away_grace: Duration,
+    /// 印給人照貼的指令後面接的「 --db <位置>」（前面帶一個空白、已經加好引號）；資料檔在預設位置時是空的。
+    /// `Config::new` 給空的，`foreman run` 填（`cmd_run.rs`）。
+    pub db_note: String,
     /// 放產出資料夾的上層（`foreman run --outputs`，`outputs.rs`）。空的（舊測試建的 `Config`）照改前：
     /// 派工單不帶暫存處，工人不複製、巡查不放。
     pub outputs_root: Option<PathBuf>,
@@ -413,6 +416,7 @@ impl Config {
             // 巡查正常每秒一輪，隔了 30 秒一定是控制程式自己停過（被砍重啟、機器睡眠）。跟巡查判時限用同一個門檻。
             // 什麼時候調：巡查不再是每秒一輪、間隔可能超過幾秒時，要改成跟巡查間隔一起算；必須比 `lease` 短。
             away_grace: Duration::from_millis(engine::BACK_GAP.unsigned_abs()),
+            db_note: String::new(),
             outputs_root: None,
             github: GithubMode::Fake { state: fake_github },
             github_poll_ms: None,
@@ -2192,7 +2196,8 @@ impl<V: Services> Watcher<V> {
             return None;
         }
         let me = self.me(now, false);
-        gate::judge(now, &stopped, &me).or_else(|| gate::judge_near(now, &near, me.as_ref().ok()?))
+        gate::judge(now, &stopped, &me, &self.config.db_note)
+            .or_else(|| gate::judge_near(now, &near, me.as_ref().ok()?))
     }
 
     /// 看電腦放行（`queue.rs`）：這一步要排、還沒輪到就回原因。不用等電腦的只有叫 AI 的步驟，而且是你剛回話或剛答了題：
@@ -2329,7 +2334,7 @@ impl<V: Services> Watcher<V> {
             account: account.to_string(),
             at: now,
             usage: gate::usage_of(quota),
-            stop: stop.then(|| gate::stop_of(now, account, quota)),
+            stop: stop.then(|| gate::stop_of(now, account, quota, &self.config.db_note)),
         };
         match self.handle.account(w) {
             Ok(_) => {

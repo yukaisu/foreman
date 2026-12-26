@@ -60,6 +60,17 @@ impl Ctx {
         }
     }
 
+    /// 同 `cmd`，換成 `foreman account …`。
+    pub fn account_cmd(&self, rest: &str) -> String {
+        match &self.db_flag {
+            Some(p) => format!(
+                "foreman account {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
+            None => format!("foreman account {rest}"),
+        }
+    }
+
     /// 同 `cmd`，換成 `foreman upgrade …`。
     pub fn upgrade_cmd(&self, rest: &str) -> String {
         match &self.db_flag {
