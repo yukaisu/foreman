@@ -283,6 +283,9 @@ impl Site {
             &["clone", "-q", origin.to_str().unwrap(), "repo"],
         );
         git(&repo, &["checkout", "-q", "-B", "main"]);
+        // 控制程式照專案 repo 的名字存提交，沒有就停在查專案：不設的話，只有個人設定寫過名字的電腦會過。
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "user.email", "t@t"]);
         exec_file::write(
             &repo.join("check.sh"),
             "#!/bin/sh\necho '{\"format\":1,\"total\":1,\"red\":[],\"skipped\":[]}' > \"$FOREMAN_REPORT\"\n",
