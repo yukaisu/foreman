@@ -469,7 +469,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     if outbound.is_none() {
         gate.without_gitleaks(cmd_job::now());
     }
+    // 印給人照貼的指令要不要帶 `--db`：資料檔不在預設位置才帶。
+    let db_flag = Some(full.as_path()).filter(|p| usual.as_deref() != Some(p));
     let dirs = Dirs {
+        db_flag,
         no_model_rules,
         runs: &runs,
         work: &work,
@@ -588,7 +591,6 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     }
     let notice = notice(&db, &writer, &gate, page_url);
     let exe = cmd_job::discuss::exe();
-    let db_flag = Some(full.as_path()).filter(|p| usual.as_deref() != Some(p));
     let (mut shipped, unread) = Shipped::new(&exe, &db, db_flag, modified(Path::new(&exe)));
     for l in unread {
         say(&l);
@@ -1062,6 +1064,8 @@ fn is_program(file: &Path) -> bool {
 
 /// 資料檔旁邊那幾個資料夾：每次執行的、AI 的、放產出的上層。
 struct Dirs<'a> {
+    /// 資料檔不在預設位置時是它的位置（`Config::db_note`）。
+    db_flag: Option<&'a Path>,
     runs: &'a Path,
     work: &'a Path,
     outputs: &'a Path,
@@ -1087,6 +1091,7 @@ fn watcher(
     gate: &Gate,
 ) -> Result<Watcher<Systemd>, String> {
     let Dirs {
+        db_flag,
         runs,
         work,
         outputs,
@@ -1126,6 +1131,9 @@ fn watcher(
         vec![exe.clone().into_os_string(), "worker".into()],
         vec![exe_text, "fake-ai".to_string()],
     );
+    config.db_note = db_flag.map_or_else(String::new, |p| {
+        format!(" --db {}", cmd_job::shell_word(&p.to_string_lossy()))
+    });
     config.outputs_root = Some(outputs.to_path_buf());
     config.stage = crate::cmd_stage::is_stage(db);
     config.github = github.clone();

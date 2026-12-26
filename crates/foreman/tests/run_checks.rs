@@ -1995,8 +1995,13 @@ fn after_a_release_flaky_counts_again_and_a_stop_without_results_is_not_a_releas
     let (step, why) = w.stopped();
     assert_eq!(step, "checks");
     assert!(
-        why.contains("還沒有控制程式那份"),
-        "實作第 3 次把那份搬走了：{why}"
+        why.contains("控制程式那份專案資料夾不在")
+            && why.contains(&w.control.display().to_string()),
+        "實作第 3 次把那份搬走了，要寫得出是哪個資料夾：{why}"
+    );
+    assert!(
+        why.contains("放回原位再按〔重試〕") && why.contains("按〔放棄〕、另開一件"),
+        "兩條路都要寫：{why}"
     );
     let show = w.show();
     assert!(

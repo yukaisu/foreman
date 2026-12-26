@@ -468,6 +468,7 @@ pub fn judge(
     now: Millis,
     stopped: &[(String, Option<Millis>)],
     current: &Result<String, String>,
+    db_note: &str,
 ) -> Option<Blocked> {
     if stopped.is_empty() {
         return None;
@@ -483,7 +484,10 @@ pub fn judge(
         return None;
     }
     let until = hit.iter().filter_map(|(_, u)| *u).min();
-    let mut lines: Vec<String> = hit.iter().map(|(a, u)| row_text(now, a, *u)).collect();
+    let mut lines: Vec<String> = hit
+        .iter()
+        .map(|(a, u)| row_text(now, a, *u, db_note))
+        .collect();
     let why = match current {
         Ok(_) => Why::Quota,
         Err(e) => {
@@ -501,15 +505,15 @@ pub fn judge(
     })
 }
 
-/// 工作那一列的第二行：停到幾點就寫幾點自己接著做；不知道幾點的寫怎麼放開。
-fn row_text(now: Millis, account: &str, until: Option<Millis>) -> String {
+/// 工作那一列的第二行：停到幾點就寫幾點自己接著做；不知道幾點的寫怎麼放開（`db_note` 見 `watch.rs` 的 `Config`）。
+fn row_text(now: Millis, account: &str, until: Option<Millis>, db_note: &str) -> String {
     match until {
         Some(u) => format!(
             "帳號 {account} 的額度用完了，{} 重算後自己接著做，不用你按",
             taipei::clock(now, u)
         ),
         None => format!(
-            "帳號 {account} 停著、不知道幾點放開；看過後在終端機跑 foreman account release {account} 放開"
+            "帳號 {account} 停著、不知道幾點放開；看過後在終端機跑 foreman account release {account}{db_note} 放開"
         ),
     }
 }
@@ -526,8 +530,8 @@ pub fn usage_of(q: &Quota) -> Vec<Usage> {
         .collect()
 }
 
-/// 撞額度時停帳號那一筆：停到幾點（`Quota::stop_until`）、原文、頁頂那句。
-pub fn stop_of(now: Millis, account: &str, q: &Quota) -> StopAccount {
+/// 撞額度時停帳號那一筆：停到幾點（`Quota::stop_until`）、原文、頁頂那句（`db_note` 同 `row_text`）。
+pub fn stop_of(now: Millis, account: &str, q: &Quota, db_note: &str) -> StopAccount {
     // 說的重算時間已經過了（或就是現在）：至少停 `MIN_STOP`。不然下一輪就放開重派，撞額度又不計次，可以一直轉。
     let until = q
         .stop_until()
@@ -539,10 +543,10 @@ pub fn stop_of(now: Millis, account: &str, q: &Quota) -> StopAccount {
             taipei::clock(now, u)
         ),
         None if q.status == "rejected" => format!(
-            "帳號 {account} 的額度用完，但沒說幾點重算，先停下；看過後在終端機跑 foreman account release {account} 放開"
+            "帳號 {account} 的額度用完，但沒說幾點重算，先停下；看過後在終端機跑 foreman account release {account}{db_note} 放開"
         ),
         None => format!(
-            "帳號 {account} 回了沒見過的額度狀態「{}」，先停下；看過後在終端機跑 foreman account release {account} 放開",
+            "帳號 {account} 回了沒見過的額度狀態「{}」，先停下；看過後在終端機跑 foreman account release {account}{db_note} 放開",
             q.status
         ),
     };

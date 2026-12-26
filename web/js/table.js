@@ -4,7 +4,7 @@
 import { h, fill, icon } from './dom.js';
 import { later } from './hold.js';
 import { byStream, classify, GROUP_ORDER, revealKeys, slotOf, tabCount } from './board.js';
-import { button, jobRow, newJobRow, noticeRow, revisionRow, rowState, whyLine } from './rows.js';
+import { boxUp, button, fitBoxes, jobRow, newJobRow, noticeRow, revisionRow, rowState, whyLine } from './rows.js';
 import { goalDone, leftoverCounts, snoozeText } from './text.js';
 import { goalCounts, ungoaled, unpicked } from './week.js';
 import { summaryRows } from './summary.js';
@@ -213,7 +213,9 @@ function draw() {
   fill(els.openAll, ui.allOpen ? '全部收起' : '全部攤開');
   const groups = ui.by === 'stream' ? byStreamGroups(c, cx) : byStateGroups(c, cx);
   if (!groups.length) groups.push(h('p', { class: 'empty' }, searching() ? `沒有符合「${ui.query.trim()}」的工作。` : ui.only ? '只看的這幾件都不在了。' : c.count ? '這週的工作都在上面「收尾」。' : '這週還沒有工作。'));
+  const up = boxUp();
   fill(els.groups, groups);
+  fitBoxes(up);
   applyFlash();
 }
 
@@ -365,4 +367,22 @@ function toggleAll() {
   ui.closed.clear();
   if (!ui.allOpen && view.snapshot.mode === 'review') ui.closed.add('finished');
   draw();
+}
+
+// 重畫前記下滑鼠指著的那一列（沒有就是畫面裡第一列），重畫後捲回原來的高度：別件剛進到「等你」時，正要按的那列才不會往下跑。
+// 那一列自己換了組就不跟著捲；最上面還沒捲過、也沒指著哪一列時照舊。
+export function holdRow() {
+  const rows = [...$('board').querySelectorAll('[data-job], [data-report], [data-rev], li[data-item]')];
+  const from = document.querySelector('.top').getBoundingClientRect().bottom;
+  const shown = (e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.bottom > from && r.top < innerHeight; };
+  // 手機點過一列再捲走，那列還算「指著」：不在畫面裡的不算。
+  const row = rows.findLast((e) => e.matches(':hover') && shown(e)) ?? (scrollY > 0 ? rows.find((e) => shown(e) && e.getBoundingClientRect().top >= from) : null);
+  if (!row) return () => {};
+  // 系統通知、改版報告、「收尾」的列沒有 data-slot：有哪些記號就用哪些找回同一列。
+  const same = row.localName + ['job', 'slot', 'report', 'rev', 'item'].filter((k) => row.dataset[k] !== undefined).map((k) => `[data-${k}="${CSS.escape(row.dataset[k])}"]`).join('');
+  const top = row.getBoundingClientRect().top;
+  return () => {
+    const now = $('board').querySelector(same);
+    if (now?.getClientRects().length) scrollBy(0, now.getBoundingClientRect().top - top);
+  };
 }
