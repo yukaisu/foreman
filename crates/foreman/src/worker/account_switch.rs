@@ -154,13 +154,12 @@ fn append(dir: &Path, account: &str) -> std::io::Result<()> {
 /// 讀不懂的行、還沒寫完的最後一行略過：只給人看，壞一行不該連累整個 `job show`。
 pub fn read(dir: &Path) -> Vec<AccountSwitch> {
     let bytes = read_regular(&dir.join(SWITCHES_FILE), RUN_FILE_MAX).map_or(Vec::new(), |r| r.0);
-    let end = bytes.iter().rposition(|b| *b == b'\n').unwrap_or(0);
-    // 照位元組切行：有一行不是文字時，只略過那一行。
-    (bytes[..end].split(|b| *b == b'\n'))
+    // 照位元組切行：有一行不是文字時，只略過那一行。寫到一半的最後一行解不開，一樣略過。
+    (bytes.split(|b| *b == b'\n'))
         .filter_map(|l| serde_json::from_slice::<AccountSwitch>(l).ok())
         .filter(|s| (0..=LATEST).contains(&s.at))
-        // 沒有半個字母或數字的（空白、看不見的字元）印出來是空的。
-        .filter(|s| s.account.chars().any(char::is_alphanumeric))
+        // 沒有半個英文字母或數字的不是 email：空白、看不見的字元印出來是空的。
+        .filter(|s| s.account.chars().any(|c| c.is_ascii_alphanumeric()))
         .filter(|s| s.account.chars().count() <= ACCOUNT_CHARS)
         .collect()
 }
