@@ -252,7 +252,7 @@ struct Synced<'a> {
 
 /// 交給 AI 的衝突。
 struct Handed {
-    /// 主分支那個提交；檔還沒換完的是 `None`，不能說併過。
+    /// 主分支那個提交；沒交到、檔還沒換完的是 `None`，不能說併過。
     main: Option<String>,
     /// 當初衝突的檔。
     files: Vec<String>,
@@ -370,7 +370,7 @@ impl One<'_> {
                     now: &snap.tree,
                     cut_short,
                 };
-                self.handed(m, &was)?
+                Some(self.handed(m, &was)?)
             }
             _ => None,
         };
@@ -406,7 +406,7 @@ impl One<'_> {
 
     /// 衝突真的交給 AI 了嗎。記號先記、檔後換，中間被停或之後 AI 那份換新過，AI 那份就沒有主分支的改動；那時還說
     /// 「併過主分支」，你之後再併，git 會說早就併過，主分支的改動就不見了。
-    fn handed(&self, m: String, was: &Synced) -> Result<Option<Handed>, String> {
+    fn handed(&self, m: String, was: &Synced) -> Result<Handed, String> {
         // 在控制程式那份算，跟交給 AI 的那幾格同一個地方：git 會讀資料夾裡的 `.gitattributes`，暫存 repo 裡沒有。只多出物件。
         let merged = merge_tree(self.control, was.head, &m)?;
         let mut handed = Handed {
@@ -416,24 +416,31 @@ impl One<'_> {
         };
         // 取回到一半的，AI 已經交回來、`ai-tree` 是解完的樣子。
         if was.cut_short {
-            return Ok(Some(handed));
+            return Ok(handed);
         }
         if was.tree != merged.tree {
-            return Ok(None);
+            handed.main = None;
+            return Ok(handed);
+        }
+        let done = self.differ(was.head_tree, was.now)?;
+        // 換到一半的檔，不是 HEAD 的內容就是合起來的內容。有一個兩邊都不像，就是 AI 動過手、檔早就換完了；
+        // 這時跟 HEAD 一樣的檔是它改回來的，要算併過，不然你再併時 git 會把它放回來的檔刪掉。
+        let not_merged = self.differ(&merged.tree, was.now)?;
+        if done.iter().any(|f| not_merged.contains(f)) {
+            return Ok(handed);
         }
         // 合起來該變、AI 那份卻還跟 HEAD 一樣的檔。
-        let done = self.differ(was.head_tree, was.now)?;
         let mut same = self.differ(was.head_tree, &merged.tree)?;
         same.retain(|f| !done.contains(f));
         let conflict = |f: &Vec<u8>| handed.files.iter().any(|t| t.as_bytes() == f);
         let conflicts = same.iter().filter(|f| conflict(f)).count();
-        // 不衝突的檔也沒換過來：檔還沒換完，不算併過。
-        if conflicts < same.len() {
+        // 不衝突的檔沒換過來、或衝突的檔只換了一部分：檔還沒換完，不算併過。
+        if conflicts < same.len() || (conflicts > 0 && conflicts < handed.files.len()) {
             handed.main = None;
         } else {
-            handed.as_head = conflicts == handed.files.len();
+            handed.as_head = conflicts > 0;
         }
-        Ok(Some(handed))
+        Ok(handed)
     }
 
     /// 兩份內容不一樣的檔。
