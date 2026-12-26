@@ -154,10 +154,9 @@ fn a_job_dropped_before_its_branch_is_just_removed() {
     assert_eq!(s.remote_branch(BRANCH), None, "沒開分支不推");
 }
 
-/// 專案最上層有檔名叫 `HEAD`，放棄時跟沒有那個檔一樣：什麼都沒寫的直接刪掉；被切到別條分支的指回去，
-/// 沒取回的照樣推到自己的分支。
+/// 專案最上層有檔名叫 `HEAD`，放棄時跟沒有那個檔一樣：什麼都沒寫的直接刪掉。
 #[test]
-fn a_file_called_head_changes_nothing_when_dropped() {
+fn a_file_called_head_does_not_keep_an_empty_job() {
     let s = site("tidy-head-file");
     s.on_main("head", &[("HEAD", Some(b"x\n"))]);
     assert_passed(s.act(1, 1, "open-workspace"));
@@ -166,7 +165,11 @@ fn a_file_called_head_changes_nothing_when_dropped() {
     assert_eq!(got.state, "done", "{got:?}");
     assert_eq!(got.detail, "兩份資料夾已刪");
     assert!(gone(&s));
+}
 
+/// 同上：被切到別條分支的指回去，沒取回的照樣推到自己的分支。
+#[test]
+fn a_file_called_head_does_not_hide_a_moved_copy() {
     let s = site("tidy-head-file-moved");
     s.on_main("head", &[("HEAD", Some(b"x\n"))]);
     s.opened(1);
