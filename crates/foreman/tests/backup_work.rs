@@ -288,6 +288,49 @@ fn a_backup_taken_while_tests_move_things_still_restores() {
     }
 }
 
+/// 被忽略、但進了版控的檔要靠起點認得出來：測試把記號移到舊內容、刪掉時照紀錄，紀錄過期（又取回過一次）時照現在的記號。
+#[test]
+fn ignored_files_in_git_are_kept_whichever_mark_is_right() {
+    let d = desk("start", 3, 3);
+    for job in [1, 2, 3] {
+        let control = d.site.control(job);
+        let git = |args: &[&str]| sh_git(&control, args);
+        let info = control.join(".git/info/exclude");
+        let ignore = std::fs::read_to_string(&info).unwrap() + "*.ign\n";
+        std::fs::write(&info, ignore).unwrap();
+        d.write(job, "keep.ign", b"AI");
+        std::fs::write(control.join("keep.ign"), "old").unwrap();
+        git(&["add", "-f", "keep.ign"]);
+        let new = git(&["write-tree"]);
+        let old = git(&["rev-parse", "HEAD^{tree}"]);
+        let ai_tree = |tree: &str| git(&["update-ref", "refs/foreman/ai-tree", tree.trim()]);
+        if job == 1 {
+            ai_tree(&new);
+            rerun_mark::write(&control, Some("main")).unwrap();
+            ai_tree(&old);
+        } else if job == 3 {
+            // 測試把記號全刪了。
+            ai_tree(&new);
+            rerun_mark::write(&control, Some("main")).unwrap();
+            git(&["update-ref", "-d", "refs/foreman/ai-tree"]);
+            git(&["update-ref", "-d", "refs/foreman/ai-head"]);
+        } else {
+            ai_tree(&old);
+            rerun_mark::write(&control, Some("main")).unwrap();
+            git(&["commit", "-q", "-m", "又一輪"]);
+            git(&["update-ref", "refs/foreman/ai-head", "HEAD"]);
+            ai_tree(&new);
+        }
+    }
+    let packed = d.pack(Limits::default());
+    assert_eq!((left(&packed), &packed.jobs[..]), (vec![], &[1, 2, 3][..]));
+    for job in [1, 2, 3] {
+        let (at, note) = d.rebuild(job);
+        let keep = format!("{}:keep.ign", note.ai.unwrap().tree);
+        assert_eq!(sh_git(&at, &["cat-file", "-p", &keep]), "AI", "第 {job} 件");
+    }
+}
+
 /// 太大、測試正在跑：看起來全推過也不算在 GitHub 上。測試可能把遠端的工作分支那個記號移到還沒推的那顆。
 #[test]
 fn what_tests_moved_is_not_taken_as_pushed() {
