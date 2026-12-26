@@ -5,6 +5,7 @@
 //   node scripts/batch-local.mjs on [--cpus 12-19]  裝定時（systemd 使用者排程，每 10 分鐘），--cpus 是只准用哪幾顆核心
 //   node scripts/batch-local.mjs off               拿掉定時
 //   node scripts/batch-local.mjs tick              定時跑的就是這個
+// 要讓使用者看到的事，整句寫在狀態檔的 `alerts`，控制程式讀了放到首頁（crates/foreman/src/batch_watch.rs），跟叫人叫不叫得到無關。
 // 測試用的環境變數（平常不用給）：BATCH_NOW 今天是哪天、BATCH_MEASURED 量到多擠、BATCH_SHM 編譯放哪。
 //
 // 在哪裡跑只看一個開關，GitHub 那邊（full.yml）也看它：`gh variable set BATCH_WHERE --body local` 是這台，沒設或別的值是 GitHub。
@@ -34,6 +35,16 @@ const KEEP_LOGS = 30;
 const MAX_FAILED = 3;
 // git fetch 平常幾秒；2 分鐘還沒好就是卡住，當成沒跑起來、下次再試。網路慢到常常碰到，再放寬。
 const FETCH_MS = 120_000;
+// 連續這麼多次定時沒做完（約 1 小時）首頁才寫。2026-12-24 起約 200 次定時沒有一次沒做完；常常寫了又自己好，再加。
+const MAX_ERRORS = 6;
+// 主分支有沒測過的改動、這麼久都沒有新結果，首頁就寫。GitHub 的定時實際隔 5～10 小時才跑一次，太短多半會自己好。
+const NO_RESULT = 24 * HOUR;
+// 首頁那幾句：`alerts` 的鍵只有這些，控制程式照同一份名單讀（batch_watch.rs 的 KEYS 多一個 quiet）。
+// 句子裡不放次數、百分比：字一變，使用者收起的那行會又冒出來。
+export const ALERTS = ['result', 'untested', 'late', 'stuck', 'offline', 'minutes'];
+// 夾在句子中間的提交標題、錯誤原文最多留 200 字，後面「請 AI 做什麼」一定留著。
+const short = (text) => { const chars = [...text.replace(/\s+/g, ' ')]; return chars.length > 200 ? `${chars.slice(0, 199).join('')}…` : chars.join(''); };
+const alertsOf = (state) => (state.alerts ??= {});
 
 // 門檻是 2026-12 拿這台兩天的紀錄定的：平常約四分之三的時候跑得了。常常等到 12 小時就放寬；常常跑到一半因為等太久而紅就調緊。
 // 現在擠不擠：回原因，不擠回 null。io、cpu 是最近一分鐘有程式在等硬碟、等處理器的時間百分比（/proc/pressure）；mem、shm 是 GB。
@@ -86,10 +97,37 @@ function tell(text) {
   console.log(`${ok ? '叫了' : '沒叫到，下次再叫'}：${text}`);
   return ok;
 }
+// 首頁跟紅綠有關的兩句。commits 新的在前；「有結果」是全過或沒過，沒跑完不算。
+export function note(state, commits, now = Date.now()) {
+  const alerts = alertsOf(state);
+  const done = (c) => ['green', 'red'].includes(stateOf(c, now));
+  const last = commits.find(done);
+  // 有任何一筆在跑就不動：上版步驟會重跑主分支上較舊的一筆，這時拿它下面的舊結果來講會講錯。
+  if (last && !commits.some((c) => stateOf(c, now) === 'running')) {
+    const failed = () => short(last.status.context.description.replace(/^(在自己的電腦跑：)?(紅：)?/, ''));
+    alerts.result = stateOf(last, now) === 'red'
+      ? `大檢查沒過（全部測試每隔幾小時跑一遍的那一輪）。跑到 ${last.oid.slice(0, 8)} ${short(last.messageHeadline)} 這一版時沒過，不一定是它弄壞的；沒過的是：${failed()}。正式版照常能用，但修好之前換不了新版。請編輯器裡的 AI 照 README〈大檢查〉修。`
+      : undefined;
+  }
+  if (done(commits[0])) {
+    state.untested = alerts.untested = undefined;
+    return;
+  }
+  // 結果的時間比記著的晚才算有新結果。變早、一筆都沒有是舊的那筆在補跑，或掉出了最近 100 筆。
+  const after = last ? Date.parse(last.status.context.createdAt) : 0;
+  if (!state.untested || after > state.untested.after) {
+    state.untested = { after, since: now };
+    alerts.untested = undefined;
+  } else if (now - state.untested.since > NO_RESULT) {
+    alerts.untested = '大檢查超過一天沒有新結果，新合進來的改動不知道好壞。請編輯器裡的 AI 在 foreman 資料夾跑 node scripts/batch.mjs status 看卡在哪。';
+  }
+}
+
 // 跟上次叫的不一樣才叫。在跑的不算變；沒叫過當成綠，第一次看就是紅的要叫。
 // 「沒跑完」跟「紅」分開記：叫過沒跑完之後真的紅了要再叫；反過來不用，已經知道壞了。
 const WORD = { green: '變回綠的', red: '沒過', broken: '沒跑完' };
 function tellFlip(state, commits) {
+  note(state, commits); // 首頁那幾句：不管傳話傳到了沒
   if (report(commits).code > 1) return;
   const last = commits.find((c) => WORD[stateOf(c)]);
   if (!last) return; // 最近 100 筆都沒測過：不知道好壞，不算變
@@ -168,19 +206,27 @@ function minutes(state, now = new Date(process.env.BATCH_NOW ?? Date.now())) {
       appendFileSync(file, `${day}\t${n}\t${used}\n`);
     }
     console.log(`${month} 到昨天用了 ${used} 分鐘（免費 ${FREE}）`);
-    if (used >= FREE * 0.8 && state.warned !== month) {
+    const near = used >= FREE * 0.8;
+    alertsOf(state).minutes = near
+      ? `GitHub 自動檢查 ${Number(month.slice(5))} 月的免費分鐘用了八成以上，用完之後檢查跑不了、也換不了正式版。請編輯器裡的 AI 照 README〈改在自己的電腦跑〉處理。`
+      : undefined;
+    if (near && state.warned !== month) {
       if (!tell(`GitHub 自動檢查 ${month} 到昨天用了 ${used} 分鐘，免費的只有 ${FREE}；每天的數字在 ${file}`)) return;
       state.warned = month;
     }
-  } else state.since = undefined;
+  } else state.since = alertsOf(state).minutes = undefined;
   state.counted = today;
 }
 
 // 等多久、沒跑起來幾次、叫過沒：不用這台跑時全部重算，留著的話下一次該叫的不叫、不該叫的亂叫。
-const reset = (state) => Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
+const reset = (state) => {
+  Object.assign(alertsOf(state), { late: undefined, stuck: undefined });
+  return Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
+};
 const SKIP = { green: '最新一筆已經全過', red: '最新一筆沒過，等修正合進來', running: '最新一筆正在跑' };
-// 這次看到一半有人下了 off：它清掉的時間不要寫回去，不然 status 會一直說定時很久沒動靜。
-const removed = (state) => state.at !== undefined && load().at === undefined;
+// 這次看到一半有人下了 off：它清掉的時間不要寫回去，不然 status 與首頁會一直說定時很久沒動靜。
+// 第一次看（還沒有時間可清）就下的，看 off 記的那一刻變了沒。
+const removed = (state) => { const now = load(); return (state.at !== undefined && now.at === undefined) || now.off !== state.off; };
 async function tick() {
   const state = load();
   const now = Date.now();
@@ -199,14 +245,21 @@ async function tick() {
       if (no) {
         state.note = `還沒跑：${no}`;
         state.waiting = Math.min(state.waiting ?? now, now);
-        if (now - state.waiting > TOO_LONG && !state.late) state.late = tell(`大檢查等了 12 小時還沒跑：${no}。要現在跑：在 ${REPO} 跑 node scripts/batch-local.mjs round`);
+        if (now - state.waiting > TOO_LONG) {
+          alertsOf(state).late ??= '大檢查等了 12 小時，這台電腦一直太忙、還沒跑。要現在跑，請編輯器裡的 AI 在 foreman 資料夾跑 node scripts/batch-local.mjs round。';
+          if (!state.late) state.late = tell(`大檢查等了 12 小時還沒跑：${no}。要現在跑：在 ${REPO} 跑 node scripts/batch-local.mjs round`);
+        }
       } else await turn(state, now, commits[0]);
     }
     minutes(state);
+    state.errors = state.error = alertsOf(state).offline = undefined;
   } catch (e) {
     state.note = `沒做完：${why(e)}`;
     console.error(state.note);
     process.exitCode = 2;
+    state.errors = (state.errors ?? 0) + 1;
+    state.error ??= short(why(e)); // 留第一次的原文：後面幾次常常只是它的結果
+    if (state.errors >= MAX_ERRORS) alertsOf(state).offline ??= `看大檢查結果的定時連續出錯，現在不知道大檢查好不好。第一次的錯是：${state.error}。請編輯器裡的 AI 看 journalctl --user -u foreman-batch -n 50。`;
   }
   save({ ...state, at: removed(state) ? undefined : Date.now() });
   console.log(state.note);
@@ -221,6 +274,7 @@ async function turn(state, now, { oid }) {
   const starting = () => {
     const at = removed(state) ? undefined : now;
     Object.assign(state, { began: now, at: now, note: '在跑一輪' });
+    Object.assign(alertsOf(state), { late: undefined, stuck: undefined });
     save({ ...state, at });
   };
   let [began, said] = [false, ''];
@@ -236,7 +290,10 @@ async function turn(state, now, { oid }) {
     // 還沒開始測就停的（工作樹髒、少工具、抓不到程式）GitHub 上看不出來：不算跑過、下次再試，連幾次就叫人。
     const failed = (state.failed ?? 0) + 1;
     Object.assign(state, { began: before, failed, note: `⚠ 連續 ${failed} 次沒跑起來（${said}）` });
-    if (failed >= MAX_FAILED && !state.stuck) state.stuck = tell(`大檢查在這台連續 ${failed} 次沒跑起來：${said}。看原因：journalctl --user -u foreman-batch -n 50`);
+    if (failed >= MAX_FAILED) {
+      alertsOf(state).stuck ??= '大檢查在這台電腦連續好幾次跑不起來。請編輯器裡的 AI 看 journalctl --user -u foreman-batch -n 50。';
+      if (!state.stuck) state.stuck = tell(`大檢查在這台連續 ${failed} 次沒跑起來：${said}。看原因：journalctl --user -u foreman-batch -n 50`);
+    }
   }
   tellFlip(state, recent());
 }
@@ -290,7 +347,8 @@ function off() {
   if (existsSync(join(UNITS, 'foreman-batch.timer'))) systemctl('disable', '--now', 'foreman-batch.timer');
   for (const f of ['foreman-batch.timer', 'foreman-batch.service']) rmSync(join(UNITS, f), { force: true });
   systemctl('daemon-reload');
-  if (existsSync(STATE)) save({ ...load(), at: undefined });
+  // 沒有狀態檔也寫：第一次定時正在看的時候下 off，它靠這一筆知道不要把時間寫回去。
+  save({ ...load(), at: undefined, off: Date.now() });
   console.log('拿掉了。GitHub 的開關如果還是 local，兩邊都不會跑：gh variable set BATCH_WHERE --body github');
   return 0;
 }

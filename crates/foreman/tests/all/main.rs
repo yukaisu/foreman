@@ -20,6 +20,8 @@ mod always_a_way_out;
 mod backup;
 #[path = "../backup_daily.rs"]
 mod backup_daily;
+#[path = "../batch_watch.rs"]
+mod batch_watch;
 #[path = "../board_plan.rs"]
 mod board_plan;
 #[path = "../chat_flow.rs"]
