@@ -14,6 +14,9 @@
 //! - 合併只認勾的那一版：`prs.head` 等於勾的 `head`、PR 可合。不認 `carried_head`：程式自己併主分支發生在合併那格裡、
 //!   過關之後，過關不需要認它；認了的話「勾 A → 推 B → 你按合併 → 併成 C → C 的 CI 紅退回再綠」會照過期的勾過關。
 //!   合併那格照舊用 `approved_heads` 再擋一次。
+//! - 例外：解衝突。同意過（按過〔合併〕、或勾過〔檢查過了就自己合〕）之後只因為跟主分支衝突而換了一版，審過、檢查過就照先前的同意過
+//!   （`conflict_agreed`）：從同意的那一版起只多了主分支的內容與解衝突的那幾處，而且同意之後你沒再按過、說過什麼（`agreed`）。
+//!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
 //! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
 //!   合併只看 `through_stop` 的九種停下，不看 `merge` 那格：看了的話，兩個都勾著時九種停下會整個被跳過，
 //!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕、推上去前看一眼（`.github/`）照停。
@@ -36,8 +39,8 @@ use super::{
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
 use crate::store::{
-    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, OtherCommit, StoreError, chat,
-    grant_head_current,
+    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, OtherCommit, Resolved, StoreError,
+    chat, grant_head_current,
 };
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
@@ -55,7 +58,7 @@ pub(in crate::store) fn write_grant(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
     let computed = plan_grant(&tx, now, &row, act);
-    let applied = checked(&tx, now, act.job, act.actor, &row, computed)?;
+    let mut applied = checked(&tx, now, act.job, act.actor, &row, computed)?;
     let head = match act.what {
         GrantWhat::Merge if act.on => act.head.as_deref(),
         _ => None,
@@ -71,7 +74,18 @@ pub(in crate::store) fn write_grant(
             now
         ],
     )?;
+    if let Some(head) = head {
+        agree(&tx, act.job, head)?;
+    }
     if act.what == GrantWhat::Merge && !act.on {
+        // 照先前的同意過了關的，正在跑的合併手上還帶著那次同意：當場停下。
+        if passed_by_agreement(&tx, act.job)? {
+            let row = load(&tx, act.job)?;
+            let why = "你取消勾了〔檢查過了就自己合〕";
+            if let Some(halted) = halt_merge(&tx, &row, &parse_state(&row)?, why)? {
+                applied = checked(&tx, now, act.job, Actor::Program, &row, Ok(halted))?;
+            }
+        }
         tx.execute(
             "UPDATE prs SET carried_head = NULL WHERE job_id = ?1",
             [act.job],
@@ -278,8 +292,8 @@ fn halt_merge(
     Ok(Some(change_of(row, halted)))
 }
 
-/// 剛改了完成條件：做到好已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，沒有人按過〔合併〕。
-/// 收回那一版的同意（〔檢查過了就自己合〕也一起，理由同九種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
+/// 剛改了完成條件：做到好、或先前的同意（`conflict_agreed`）已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，
+/// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查過了就自己合〕也一起，理由同九種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
 /// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。
 pub(super) fn criteria_changed(
     tx: &Transaction,
@@ -292,7 +306,7 @@ pub(super) fn criteria_changed(
         [job],
         |r| r.get(0),
     )?;
-    if !by_itself {
+    if !by_itself && !passed_by_agreement(tx, job)? {
         return Ok(None);
     }
     tx.execute(
@@ -399,8 +413,16 @@ fn pass_one(
         Err(e) => return soft(e),
     };
     let on = through_on(tx, job)?;
+    let ask = gate_ask(ask_at(&table, step));
+    // 沒開做到好、勾的也不是這一版時，才看先前的同意蓋不蓋得到它。
+    let resolved = match &ask {
+        GateAsk::Kind(GateKind::Merge) if !on && !merge_agreed(tx, job)? => {
+            conflict_agreed(tx, job, &table, &state)?
+        }
+        _ => None,
+    };
     // 種類逐一寫：之後多一種關卡，這裡編不過，要先決定它自己過不過。
-    let what = match gate_ask(ask_at(&table, step)) {
+    let what = match ask {
         GateAsk::Kind(GateKind::ApprovePlan) if plan_reviewed(tx, job, &table)? => GrantWhat::Plan,
         GateAsk::Kind(GateKind::ApprovePlan) if on && plan_after_review(tx, job, &table)? => {
             GrantWhat::Through
@@ -409,6 +431,7 @@ fn pass_one(
         GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, &table, &state)? => {
             GrantWhat::Through
         }
+        GateAsk::Kind(GateKind::Merge) if resolved.is_some() => GrantWhat::Merge,
         GateAsk::Kind(GateKind::Merge) if !on && merge_agreed(tx, job)? => GrantWhat::Merge,
         GateAsk::Kind(GateKind::Mockup) | GateAsk::Start if on => GrantWhat::Through,
         GateAsk::Kind(
@@ -429,13 +452,19 @@ fn pass_one(
     let computed = match walk(tx, &row, &Event::Approve { run }) {
         Ok(w) => {
             let mut c = change_of(&row, w);
-            c.notes.insert(
-                0,
-                Note::GrantPassed {
+            let by = match &resolved {
+                Some(r) => Note::AgreedPassed {
+                    step,
+                    from: r.from.clone(),
+                    main: r.main.clone(),
+                    places: r.places.clone(),
+                },
+                None => Note::GrantPassed {
                     step,
                     what: what.as_str().to_string(),
                 },
-            );
+            };
+            c.notes.insert(0, by);
             c
         }
         Err(e) => return soft(e),
@@ -451,7 +480,81 @@ fn pass_one(
             [job],
         )?;
     }
+    if resolved.is_some() {
+        // 合併那格只合這一版，而且派工那一刻同意還要算數（`Reader::approved_heads`）。
+        tx.execute(
+            "UPDATE prs SET agreed_passed = head WHERE job_id = ?1",
+            [job],
+        )?;
+    }
     Ok(Some((applied, if on { table.steps.len() } else { 1 })))
+}
+
+/// 記下你剛同意合的是哪一版，與歷史、對話各寫到第幾筆（`agreed` 比之後有沒有新的）。要在你按的那筆歷史寫完之後叫。
+pub(super) fn agree(tx: &Transaction, job: JobId, head: &str) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE prs SET agreed_head = ?2, \
+         agreed_seq = (SELECT max(seq) FROM history WHERE job_id = ?1), \
+         agreed_chat = (SELECT coalesce(max(id), 0) FROM chat WHERE job_id = ?1), \
+         resolved = NULL, agreed_passed = NULL WHERE job_id = ?1",
+        params![job, head],
+    )?;
+    Ok(())
+}
+
+/// 你最近一次同意合的是哪一版（按〔合併〕、勾〔檢查過了就自己合〕）；同意之後有人又按過任何會記進歷史的鈕、
+/// 換過步驟表、你在〔對話〕說過任何一句，就不算，回 `None`。同意還算不算數只問這一支。
+///
+/// 不靠每個按鈕自己記得來清：之後多一種按鈕，沒處理到的結果是多停一次，不是照舊的同意合進去。
+/// 說過的那句 AI 讀過了也一樣：它可能就是「先不要合」。
+/// `retry_ok`：過關之後才用，多放過〔放行重跑〕那一次寫入（合併那格出錯時按它是叫它接著合，不是收回）。
+pub(in crate::store) fn agreed(
+    conn: &Connection,
+    job: JobId,
+    retry_ok: bool,
+) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT p.agreed_head FROM prs p WHERE p.job_id = ?1 AND p.agreed_head IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM chat c WHERE c.job_id = ?1 AND c.who = 'you' AND c.id > p.agreed_chat) \
+         AND NOT EXISTS (SELECT 1 FROM history h WHERE h.job_id = ?1 AND h.seq > p.agreed_seq \
+           AND (h.actor <> 'program' OR json_extract(h.note, '$.kind') = 'table_switched') \
+           AND NOT (?2 AND json_extract(h.note, '$.kind') IN ('retried', 'entered') \
+             AND EXISTS (SELECT 1 FROM history r WHERE r.job_id = ?1 AND r.version = h.version \
+               AND json_extract(r.note, '$.kind') = 'retried')))";
+    Ok(conn
+        .query_row(sql, params![job, retry_ok], |r| r.get(0))
+        .optional()?)
+}
+
+/// 停在合併那關的這一版，先前的同意蓋得到它：那次同意還算數、從那一版起只多了主分支的內容與解衝突的那幾處
+/// （`prs.resolved`，`github/since_agreed.rs` 算的），而且做到好的九種停下一種都沒中。蓋不到回 `None`，照停著等你按。
+fn conflict_agreed(
+    tx: &Transaction,
+    job: JobId,
+    table: &Table,
+    state: &Job,
+) -> Result<Option<Resolved>, StoreError> {
+    let Some(agreed) = agreed(tx, job, false)? else {
+        return Ok(None);
+    };
+    let (head, resolved): (String, Option<String>) = tx.query_row(
+        "SELECT head, resolved FROM prs WHERE job_id = ?1",
+        [job],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    // 讀不懂當成認不出來。兩個版本號再比一次：算的時候比的不是這兩版就不算。
+    let resolved = resolved
+        .and_then(|text| serde_json::from_str::<Resolved>(&text).ok())
+        .filter(|r| r.from == agreed && r.at == head);
+    Ok(match resolved {
+        Some(r) if through_may_merge(tx, job, table, state)? => Some(r),
+        _ => None,
+    })
+}
+
+/// 這件照先前的同意自己過了合併那關、之後你沒再同意過、還沒合掉。
+fn passed_by_agreement(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM prs WHERE job_id = ?1 AND state <> 'merged' AND agreed_passed IS NOT NULL)";
+    Ok(conn.query_row(sql, [job], |r| r.get(0))?)
 }
 
 /// 讀不出表、狀態，照表不收：不過（`None`）。資料庫、讀寫檔出錯照原樣回。

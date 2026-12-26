@@ -126,6 +126,8 @@ mod github_refused;
 mod github_rerun;
 #[path = "../github_retry_note.rs"]
 mod github_retry_note;
+#[path = "../github_since_agreed.rs"]
+mod github_since_agreed;
 #[path = "../github_wait_conflict.rs"]
 mod github_wait_conflict;
 #[path = "../guard_ask.rs"]
@@ -290,6 +292,8 @@ mod stage_mark;
 mod stage_script;
 #[path = "../stats.rs"]
 mod stats;
+#[path = "../store_agreed.rs"]
+mod store_agreed;
 #[path = "../store_apply.rs"]
 mod store_apply;
 #[path = "../store_chat.rs"]

@@ -299,7 +299,10 @@ fn out_of_scope(paths: &[String], checks: Option<&str>, seen: &[&str]) -> Option
 
 /// 改到的檔裡，專案登記成畫面的那幾個。`/` 結尾是整個資料夾，其他是那個檔；
 /// 登記資料夾時漏了 `/` 也當整個資料夾（不然這道檢查默默失效）。
-fn on_screen<'a>(paths: &'a [String], ui: &[String]) -> Vec<&'a str> {
+pub(in crate::engine::program) fn on_screen<'a>(
+    paths: &'a [String],
+    ui: &[String],
+) -> Vec<&'a str> {
     let hit = |p: &str| {
         ui.iter().any(|u| {
             let rest = p.strip_prefix(u.strip_suffix('/').unwrap_or(u));

@@ -59,6 +59,7 @@ fn asking(s: &Site, run: u64, number: Option<i64>, claimed: bool) -> ProgramOrde
         others: None,
         latest: false,
         local_only: false,
+        resolved: None,
     });
     let mut order = s.gh_order(1, run, "cleanup", said, &[]);
     let ws = order.workspace.as_mut().unwrap();

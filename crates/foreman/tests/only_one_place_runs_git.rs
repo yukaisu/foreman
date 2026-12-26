@@ -110,11 +110,13 @@ fn git_name_is_not_handed_to_other_starters() {
 }
 
 /// 會用控制程式那份連外的檔：直接叫 `Git::remote`，或叫幫忙連外的共用函式。
-const REACHES_OUT: [&str; 16] = [
+const REACHES_OUT: [&str; 17] = [
     "engine/program/github/merge.rs",
     "engine/program/github/mod.rs",
     "engine/program/github/others.rs",
     "engine/program/github/push.rs",
+    // 例外：在全新的暫存 repo 裡抓、網址用專案登記的，不經過控制程式那份，不必先叫 `ready`。
+    "engine/program/github/since_agreed.rs",
     "engine/program/github/take_in.rs",
     "engine/program/github/wait_ci.rs",
     "engine/program/github/wait_conflict.rs",

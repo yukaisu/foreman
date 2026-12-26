@@ -282,6 +282,7 @@ impl Site {
             title: None,
             issue: None,
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
+            agreed: None,
             carried_allowed: action == "merge",
             // 當成使用者看過現在這份 `.github/` 改動；要驗沒看過的，測試自己改這一欄。
             looked: if action == "push-branch" {
