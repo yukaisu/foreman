@@ -31,10 +31,11 @@ const CRITERIA_VERDICTS = codesIn(PANEL.find((r) => r.name === 'criteria').mean.
 const RISKS = codesIn(PANEL.find((r) => r.name === 'risk').mean.split('`value` 是')[1].split('，')[0]);
 const DENIED_LAYERS = codesIn(PANEL.find((r) => r.name === 'denied').mean.split('`layer` 誰擋的：')[1].split('，')[0]);
 const CI_WHAT = codesIn(PANEL.find((r) => r.name === 'ci_files').mean.split('`what` 是')[1].split('，')[0]);
+const PAUSED = codesIn(PANEL.find((r) => r.name === 'paused_work').mean.split('`state` 是')[1].split('，後兩種')[0]);
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 15);
+  assert.equal(PANEL.length, 16);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -45,6 +46,7 @@ test('從格式說明讀到的表不是空的', () => {
   assert.deepEqual(RISKS, ['low', 'high']);
   assert.deepEqual(DENIED_LAYERS, ['list', 'claude_code']);
   assert.deepEqual(CI_WHAT, ['added', 'changed', 'deleted']);
+  assert.deepEqual(PAUSED, ['ready', 'stopping', 'unknown']);
 });
 
 const isInt = Number.isInteger;
@@ -165,6 +167,14 @@ function checkPanel(p, where) {
       keysAre(maybe(x, 'gone'), ['path', 'line', 'text'], `${where}.ci_files.hot`);
       assert.ok(isStr(x.path) && isInt(x.line) && isStr(x.text), `${where}.ci_files 留意的行`);
     }
+  }
+  if (p.paused_work) {
+    const w = p.paused_work;
+    keysAre(w, ['state', 'branch', 'at', 'fetch', 'on_github', 'unpushed', 'unsaved', 'unsolved', 'left_out', 'not_in', 'why'], `${where}.paused_work`);
+    assert.ok(PAUSED.includes(w.state) && typeof w.on_github === 'boolean' && typeof w.unsaved === 'boolean', `${where}.paused_work`);
+    assert.ok((w.unpushed === null || isInt(w.unpushed)) && w.unsolved.every(isStr) && w.left_out.every(isStr), `${where}.paused_work 的型別`);
+    assert.ok([w.at, w.not_in, w.why].every((v) => v === null || isStr(v)), `${where}.paused_work 的字`);
+    for (const k of ['branch', 'at', 'fetch']) assert.ok(w.state !== 'ready' || (isStr(w[k]) && w[k]), `${where}.paused_work：抓得到就要有 ${k}`);
   }
 }
 

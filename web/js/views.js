@@ -14,6 +14,7 @@ import {
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
+import { pausedReady, pausedRows, pausedText } from './paused.js';
 
 // 面板摘要的十四個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
 export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
@@ -598,16 +599,28 @@ function prLine(job) {
 }
 
 // 停在超出小修範圍的那兩關（面板摘要的 scope）：為什麼停、程式在哪、怎麼抓回你的 repo。
-// 按了〔交回 wf〕移到「暫停」之後這三格還在，照著它就接得下去。
-function scopeRows(s) {
+// 按了〔交回 wf〕移到「暫停」之後這三格還在，照著它就接得下去；抓得到改到一半的（pausedBlock）時，後兩格由那邊寫。
+function scopeRows(s, onlyWhy = false) {
   if (!s || typeof s !== 'object') return [];
   const gate = str(s.gate);
   const why = str(s.why);
   return [
     kv('為什麼停', gate || why ? h('div', {}, gate ? h('b', {}, gate) : null, why ? h('div', {}, `${why}。`) : null) : null),
-    kv('程式在哪', str(s.at)),
-    kv('抓回來', str(s.fetch) ? h('div', {}, h('div', {}, '在你的 repo 裡跑這行，就有這條分支：'), h('code', { class: 'raw' }, s.fetch)) : null),
+    ...(onlyWhy ? [] : [kv('程式在哪', str(s.at)), kv('抓回來', str(s.fetch) ? pasteLine('在你的 repo 裡跑這行，就有這條分支：', s.fetch) : null)]),
   ];
+}
+const pasteLine = (say, line) => h('div', {}, h('div', {}, say), h('code', { class: 'raw' }, line));
+
+// 暫停的工作做到一半的程式在哪、怎麼抓回去，加〔複製給編輯器的 AI〕（B84，只在畫面上動）。字在 paused.js。
+function pausedBlock(job, data) {
+  const rows = pausedRows(job, data).map(([k, say, line]) => kv(k, str(line) ? pasteLine(say, line) : say));
+  const text = pausedText(job, data);
+  if (!text) return rows;
+  const key = `paused:${job.id}`;
+  const copy = () => copyText(job.id, key, text, '已複製，貼到新對話', '複製不了：把「抓回來」那行自己選起來複製');
+  return [...rows, kv('接手', h('div', { class: 'r' },
+    h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B84', on: { click: copy } }, '複製給編輯器的 AI'),
+    h('span', { class: 'res', 'aria-live': 'polite', 'data-copy': key }, copiedSay(key))))];
 }
 
 // ---- 推上去前看一眼（面板的 ci_files）：AI 改到 .github/，推上 GitHub 之前先給你看 ----
@@ -684,7 +697,8 @@ function generalRows(job, S, data, ctx) {
   const retry = slot === 'working' ? retryOf(job) : null;
   const mi = objects(job.merged_in);
   return [
-    ...scopeRows(S.scope),
+    ...scopeRows(S.scope, pausedReady(job, data)),
+    ...pausedBlock(job, data),
     kv('原本想做', str(job.intended) ?? str(S.want)),
     aboutRow(data),
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
