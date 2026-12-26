@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { ciBlind, diffLines, dropNotes, oversizeNote, pauseNote, rechecks, retryNote, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { ciBlind, diffLines, dropNotes, lowerSure, oversizeNote, pauseNote, rechecks, retryNote, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -137,8 +137,8 @@ function checkPanel(p, where) {
     for (const k of ['red', 'skipped', 'flaky']) assert.ok(Array.isArray(p.tests[k]) && p.tests[k].every(isStr), `${where}.tests.${k}`);
   }
   if (p.risk) {
-    keysAre(p.risk, ['value', 'why', 'plan_shown', 'will_stop', 'by_you'], `${where}.risk`);
-    assert.ok(RISKS.includes(p.risk.value) && (p.risk.why === null || isStr(p.risk.why)) && typeof p.risk.plan_shown === 'boolean', `${where}.risk`);
+    keysAre(p.risk, ['value', 'why', 'first', 'plan_shown', 'will_stop', 'by_you'], `${where}.risk`);
+    assert.ok(RISKS.includes(p.risk.value) && (p.risk.why === null || isStr(p.risk.why)) && (p.risk.first === null || RISKS.includes(p.risk.first)) && typeof p.risk.plan_shown === 'boolean', `${where}.risk`);
     assert.ok((p.risk.will_stop === null || typeof p.risk.will_stop === 'boolean') && typeof p.risk.by_you === 'boolean', `${where}.risk 的 will_stop、by_you`);
   }
   if (p.denied) {
@@ -497,4 +497,11 @@ test('〔看過了，推上去〕〔退回重改〕：面板上的改動跟按�
     for (const data of [{ ci_files: { sha: 'b2' } }, { ci_files: null }, null, undefined]) assert.equal(seenCi(job, code, data), false, JSON.stringify(data));
   }
   assert.equal(seenCi({ buttons: { B73: { can: true } } }, 'B73', { ci_files: {} }), false, '兩邊都沒給也不算看過');
+});
+
+test('改成低之前寫的：後果與「叫 AI 寫完整」一定有；標高的理由只在開工作時就標高才寫，沒寫理由的說沒寫', () => {
+  const head = ['改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式。', '上面的方向寫得不夠清楚時，改低後再按〔改方向〕叫 AI 寫完整。'];
+  assert.deepEqual(lowerSure({ first: 'high', why: '會改到金額。' }), [...head, '開工作時標高的理由：會改到金額。']);
+  for (const why of [null, ' ']) assert.deepEqual(lowerSure({ first: 'high', why }), [...head, '開工作時沒寫為什麼標高。']);
+  assert.deepEqual(lowerSure({ first: 'low', why: '只改排法' }), head, '那是標低的理由');
 });

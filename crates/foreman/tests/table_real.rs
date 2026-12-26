@@ -420,6 +420,102 @@ fn prompts_and_table_name_no_project_or_machine() {
     }
 }
 
+/// 一份提示詞裡手冊副本以外的字：副本重新複製時會整段換掉，守自己寫的字只看這裡。
+fn own_words(text: &str) -> String {
+    (text.split("<!-- 副本開始"))
+        .map(|part| {
+            part.split_once("<!-- 副本結束")
+                .map_or(part, |(_, rest)| rest)
+        })
+        .collect()
+}
+
+/// `tables/prompts/` 底下某一份的 `own_words`。
+fn own_prompt(name: &str) -> String {
+    own_words(&std::fs::read_to_string(root().join("tables/prompts").join(name)).unwrap())
+}
+
+/// 計畫分上下半的那一行：寫計畫、審計畫兩份題目講的，跟程式查黑話時認的一字不差；
+/// 上半要有的兩節「替你決定的」「該盯哪裡」都叫 AI 寫了。
+#[test]
+fn plan_prompts_split_the_plan_where_the_program_does() {
+    let line = format!("`{}`", foreman::engine::program::check_words::DETAIL);
+    let plan = own_prompt("plan.md");
+    assert!(
+        plan.contains(&format!("放單獨一行 {line}")),
+        "寫計畫那份沒叫 AI 放 {line}"
+    );
+    assert!(
+        own_prompt("plan-review.md").contains(&format!("上半是 {line} 那一行以上")),
+        "審計畫那份沒用 {line} 認上半"
+    );
+    // 比整個點的開頭：只比名字的話，別處也提到，刪掉整點還是綠。
+    for point in ["\n- **替你決定的**：", "\n- **該盯哪裡**："] {
+        assert!(plan.contains(point), "寫計畫那份少了{point}");
+    }
+    // 核准計畫那張卡先印短句，全文要另外點開：替他決定的不放進 `how`，第一頁就看不到。
+    assert!(plan.contains("「替你決定的」也放進「怎麼做」（`how`）最前面"));
+}
+
+/// 審計畫的 AI 只讀上半要答的五題，寫計畫的 AI 都先知道：審的多問一題、寫的少講一題，計畫每次都會被退。
+#[test]
+fn the_plan_prompt_covers_every_question_the_review_asks() {
+    let review = own_prompt("plan-review.md");
+    let section = review
+        .split_once("\n## 第一件事：只讀上半")
+        .and_then(|(_, rest)| rest.split("\n## ").next())
+        .expect("審計畫那份沒有「只讀上半」那節");
+    let asked: Vec<&str> = section
+        .lines()
+        .filter_map(|l| l.split_once(". "))
+        .filter(|(n, _)| n.parse::<u32>().is_ok())
+        .map(|(_, q)| q.split('：').next().unwrap())
+        .collect();
+    assert_eq!(asked.len(), 5, "{asked:?}");
+    // 沒寫這句，審的 AI 看得出太籠統，卻只當小地方放過。
+    assert!(section.contains("有一題答不出來，或要靠下半、程式、猜，才答得出來：算嚴重"));
+    let plan = own_prompt("plan.md");
+    let told = plan
+        .lines()
+        .find(|l| l.contains("答得出五件事"))
+        .expect("寫計畫那份沒講會被問哪五件事");
+    for q in asked {
+        assert!(
+            told.contains(q),
+            "審計畫會問「{q}」，寫計畫那份沒講：{told}"
+        );
+    }
+}
+
+/// 使用者打開計畫、PR 說明，第一眼是給他看的內容：每一份題目講「改了哪幾條」時都要寫不放開頭；
+/// 會被退回重寫、交全文的三份一定要講。確認方向那份不叫 AI 把問題寫在全文裡，要問就交題目。
+#[test]
+fn no_prompt_puts_the_change_log_first_or_hides_a_question() {
+    let mut dirs = vec![root().join("tables/prompts")];
+    let mut told = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let own = own_words(&std::fs::read_to_string(&path).unwrap());
+            for line in own.lines().filter(|l| l.contains("改了哪幾條")) {
+                assert!(line.contains("不放開頭"), "{}：{line}", path.display());
+                told.push(path.clone());
+            }
+        }
+    }
+    for name in ["plan.md", "implement.md", "small/implement.md"] {
+        let path = root().join("tables/prompts").join(name);
+        assert!(told.contains(&path), "{name} 沒講改了哪幾條寫在哪");
+    }
+    let confirm = own_prompt("confirm.md");
+    assert!(!confirm.contains("寫進「拿不準」"));
+    assert!(confirm.contains("讀錯會整份白做的，先交題目問"));
+}
+
 /// 寫完成條件的兩份提示詞、審計畫那份：都講到「別件先合進主分支還判得出來」、不拿提交編號當起點、不寫總數，
 /// 並給得出換成什麼寫法；拿來當示範的寫法自己不能有提交編號。
 #[test]
@@ -430,13 +526,7 @@ fn criteria_prompts_ask_for_conditions_that_survive_other_merges() {
         "prompts/small/brief.md",
     ] {
         let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
-        // 手冊副本以外的字才算：副本重新複製時會整段換掉。
-        let own: String = (text.split("<!-- 副本開始"))
-            .map(|part| {
-                part.split_once("<!-- 副本結束")
-                    .map_or(part, |(_, rest)| rest)
-            })
-            .collect();
+        let own = own_words(&text);
         for word in ["先合進主分支", "提交編號", "總數", "這件工作的改動只有"]
         {
             assert!(own.contains(word), "{p} 沒寫「{word}」");
@@ -700,8 +790,11 @@ fn small_fix_prompts_are_complete() {
                 "{p} 缺 {id}"
             );
         }
-        // 使用者按〔開始〕前看不到全文：替他決定的要放進卡上看得到的短句。
+        // 使用者按〔開始〕前看到的是全文、看不到短句（`web/js/views.js` 的 `directionRows`）：替他決定的、會先畫示意圖，
+        // 全文與短句都要寫。
         if p.ends_with("brief.md") {
+            assert!(text.contains("全文的「替你決定的」照樣要寫"));
+            assert!(text.contains("全文「要改什麼」的最後與「怎麼做」（`how`）都多一句"));
             assert!(text.contains("「替你決定的」放「怎麼做」（`how`）最前面"));
         }
         // 交圖的格子：圖檔就在 AI 的資料夾裡，叫它 `files` 交空的，每次都會被當成對不上、多問一輪。

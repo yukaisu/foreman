@@ -245,8 +245,8 @@ impl Grasp {
     }
 }
 
-/// 人在方向確認那一關改風險：`raise` 是改成高（計畫寫好先停下給你看），否則是改回低。
-/// 能不能改全看 `risk::risk_may`，寫入那一筆交易裡再問一次。不進指令通道（指令列不需要改風險）。
+/// 人在方向確認那一關改風險：`raise` 是改成高（計畫寫好先停下給你看），否則是改成低（只收網頁送的）。
+/// 能不能改全看 `risk::risk_may`，寫入那一筆交易裡再問一次。不進指令通道（指令列沒有先給你看後果的那一步）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RiskAct {
     pub job: JobId,
@@ -1372,6 +1372,8 @@ pub const ALERT_NOTIFY: &str = "notify";
 /// 這一版程式附的步驟表跟登記的現行版不同（`shipped.rs`）：`subject` 是 `new`（附的還沒發布）或 `other`（現行的可能比較新），
 /// 各一則。發布了、或兩邊又一樣就收掉。
 pub const ALERT_TABLES: &str = "tables";
+/// 大檢查沒過、沒有新結果、或它的定時停了這些（`batch_watch.rs`）：`subject` 是 `batch_watch::KEYS` 的一個，各一則。好了就收掉。
+pub const ALERT_BATCH: &str = "batch";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

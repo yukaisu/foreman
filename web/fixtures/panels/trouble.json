@@ -31,8 +31,25 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": {"value": "low", "why": "只改購物車頁的排法，不動結帳與付款。", "plan_shown": false, "will_stop": false, "by_you": false},
+      "risk": {"value": "low", "why": "只改購物車頁的排法，不動結帳與付款。", "first": "low", "plan_shown": false, "will_stop": false, "by_you": false},
       "denied": null, "ci_files": null
+    },
+    "470": {
+      "summary": {"want": "折扣移到總額上面，付錢前看得懂折扣扣在哪。", "how": ["折扣那幾行移到總額上面。", "算法不動，只換位置。"], "not_doing": "不改折扣怎麼算。", "review_note": null, "outcome": "打開結帳頁，總額上面看得到每一筆折扣。", "changes": null, "deleted": [], "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
+      "about": null,
+      "direction": {"text": "**你要的**：結帳頁的折扣移到總額上面。\n**做完你會看到**：總額上面一筆一筆列出折扣。\n**不做**：不改折扣怎麼算。\n**打算怎麼做**：只換結帳頁的排法。", "sha": "5b1e44d7"},
+      "plan": null,
+      "review": null,
+      "facts": {"changed_lines": null, "review": {"times": 0, "last": null, "stale": false, "latest": true}, "returned": [], "defaulted": []},
+      "mockup": null,
+      "shots": null,
+      "outputs": null,
+      "chat": [],
+      "criteria": null,
+      "tests": null,
+      "risk": {"value": "high", "why": "會改到結帳頁的金額，算錯顧客會付錯錢。", "first": "high", "plan_shown": false, "will_stop": true, "by_you": false},
+      "denied": null,
+      "ci_files": null
     },
     "452": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},

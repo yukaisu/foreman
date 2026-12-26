@@ -44,6 +44,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("mockup", &["B17", "B18"]),
     ("confirm_direction", &["B57", "B58"]),
     ("risk_low", &["B57", "B58", "B76"]),
+    ("risk_high", &["B57", "B58", "B76"]),
     ("merge", &["B24", "B26", "B71", "B23"]),
     ("merge_edited", &["B24", "B26", "B71", "B23"]),
     ("going_pr", &["B25"]),
@@ -220,6 +221,8 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
             "on_news" => json!(false),
             "value" => json!(true),
             // 〔做到好〕開著的那件，同一顆是〔停〕。
+            // 風險標高的那件，勾著的按下去是取消勾。
+            "on" if row.button == "B76" => json!(check["risk"] == "low"),
             "on" => json!(job["through"].is_null()),
             "items" => json!(["改過的第一條", "改過的第二條"]),
             "key" => {
@@ -575,15 +578,15 @@ fn buttons_that_must_be_pressable_are() {
             );
         }
     }
-    // 只有標低、步驟表改得動的那件才畫〔計畫寫好先停下給我看〕。
+    // 停在方向確認、步驟表改得動的才畫〔計畫寫好先停下給我看〕：標低的沒勾，標高的勾著。
     for job in home["jobs"].as_array().unwrap() {
         let has = job["buttons"].get("B76").is_some();
-        assert_eq!(
-            has,
-            job["id"] == w.ids["risk_low"],
-            "B76 列在工作 {}",
-            job["id"]
-        );
+        let marked = [("risk_low", "low"), ("risk_high", "high")];
+        let mine = marked.iter().find(|(name, _)| job["id"] == w.ids[*name]);
+        assert_eq!(has, mine.is_some(), "B76 列在工作 {}", job["id"]);
+        if let Some((_, value)) = mine {
+            assert_eq!(job["buttons"]["B76"]["check"], json!({"risk": value}));
+        }
     }
 }
 

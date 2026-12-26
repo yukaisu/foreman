@@ -9,7 +9,7 @@ use crate::store::facts::{MergeFacts, ReturnedBy};
 use crate::store::risk;
 use crate::store::said::TextRow;
 use crate::store::snap::{Side, Snap};
-use crate::store::{By, JobId, Read, Readable, StoreError};
+use crate::store::{HistoryRow, JobId, Read, Readable, StoreError};
 use crate::web::files::encode;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
@@ -304,35 +304,29 @@ fn once_each(names: &[String]) -> Vec<&String> {
 }
 
 fn risk(s: &Snap, r: &Readable, side: &Side) -> Result<Value, StoreError> {
-    let value = match r.row.job.facts.get("risk") {
-        Some(Fact::Str(v)) if v == "low" || v == "high" => v,
-        _ => return Ok(Value::Null),
+    let Some(value) = risk::value(&r.row.job) else {
+        return Ok(Value::Null);
     };
-    Ok(match plan_shown(s, r)? {
-        Some(shown) => {
-            // 照步驟表真算會不會停（算不出來是 null），畫面照它寫，不看 `value` 猜。
-            let will_stop = r
-                .table
-                .as_ref()
-                .and_then(|t| risk::will_stop(t, &r.row.job));
-            let by_you = side.risk_set.as_ref().is_some_and(|l| l.by != By::Program);
-            json!({
-                "value": value, "why": side.risk_why, "plan_shown": shown,
-                "will_stop": will_stop, "by_you": by_you,
-            })
-        }
-        None => Value::Null,
-    })
+    let history = match s.history(r.row.id) {
+        Ok(h) => h,
+        Err(StoreError::BadState { .. }) => return Ok(Value::Null),
+        Err(e) => return Err(e),
+    };
+    let Some(shown) = plan_shown(s, r, &history)? else {
+        return Ok(Value::Null);
+    };
+    // 照步驟表真算會不會停（算不出來是 null），畫面照它寫，不看 `value` 猜。
+    let will_stop = (r.table.as_ref()).and_then(|t| risk::will_stop(t, &r.row.job));
+    let o = risk::origin(&history, &r.row.job);
+    Ok(json!({
+        "value": value, "why": side.risk_why, "first": o.first, "plan_shown": shown,
+        "will_stop": will_stop, "by_you": o.by_you,
+    }))
 }
 
 /// 計畫停下來給你看過沒：歷史裡有沒有停在標「核准計畫」的關卡。歷史只記第幾格，格子要照那時候的步驟表認，
-/// 所以換過版的從第一份表開始跟著換。歷史或哪一份表讀不回來時回 `None`（不知道）。
-fn plan_shown(s: &Snap, r: &Readable) -> Result<Option<bool>, StoreError> {
-    let history = match s.history(r.row.id) {
-        Ok(h) => h,
-        Err(StoreError::BadState { .. }) => return Ok(None),
-        Err(e) => return Err(e),
-    };
+/// 所以換過版的從第一份表開始跟著換。哪一份表讀不回來時回 `None`（不知道）。
+fn plan_shown(s: &Snap, r: &Readable, history: &[HistoryRow]) -> Result<Option<bool>, StoreError> {
     let first = history.iter().find_map(|h| match &h.note {
         Note::TableSwitched { from, .. } => Some(from),
         _ => None,
@@ -345,7 +339,7 @@ fn plan_shown(s: &Snap, r: &Readable) -> Result<Option<bool>, StoreError> {
     let Some(mut now) = table(first.unwrap_or(&r.row.fingerprint))? else {
         return Ok(None);
     };
-    for h in &history {
+    for h in history {
         match &h.note {
             Note::TableSwitched { to, .. } => {
                 let Some(next) = table(to)? else {
