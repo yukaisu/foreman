@@ -506,7 +506,7 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 /* 推上去前看一眼：改到 .github/ 的檔、留意的行、改動全文（等寬字是程式原文） */
 .cifiles{list-style:none;display:grid;gap:4px}
 .cihot{display:grid;gap:6px}
-.cihot .raw{display:block;padding:4px 8px}
+.cihot .raw,.paste .raw{display:block;padding:4px 8px}
 .cidiff{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:1px solid var(--edge);border-radius:4px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg)}
 .cidiff>div{padding:1px 10px}
 .cidiff .fh{font-weight:600;padding:6px 10px;background:var(--raise)}

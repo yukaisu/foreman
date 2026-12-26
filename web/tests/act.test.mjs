@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, foldArmed, hint, hintFor, isArmed, isPending, LOWER_MS, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, foldArmed, hint, hintFor, isArmed, isPending, LOWER_MS, markDigestSeen, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okLink, okSrc } from '../js/dom.js';
 
@@ -488,6 +488,31 @@ test('看過這件：等回應時手上那件已經換成較新的一版，不�
   assert.equal(await markSeen({ ...J412(), version: 10 }), false);
   reply = { format: 4, ok: true, job: J412() };
   assert.equal(await markSeen({ ...J412(), version: 10 }), true, '上次沒送到，這次照送');
+});
+
+test('每日整理看過：條件同上；送成功一次就不再送，黃點還亮著才重抓；沒成功下次再送、當下不重抓不重畫', async () => {
+  let redraws = 0;
+  setupAct({ redraw: () => redraws++, reload: async () => { reloads++; view.snapshot.digest = { date: '2026-12-09', seen: true }; } });
+  const on = { paired: true, buttons_open: true, digest: { date: '2026-12-09', seen: false } };
+  for (const v of [{ transport: 'down', snapshot: on }, { transport: 'up', snapshot: { ...on, paired: false } }, { transport: 'up', snapshot: { ...on, buttons_open: false } }]) {
+    view = v;
+    assert.equal(await markDigestSeen('2026-12-09'), false);
+  }
+  assert.equal(sent.length, 0);
+  view = { transport: 'up', snapshot: { ...on } };
+  for (const bad of [new Error('連不上'), { format: 4, ok: false, error: 'server', raw: 'x' }]) {
+    reply = bad;
+    assert.equal(await markDigestSeen('2026-12-09'), false);
+  }
+  assert.deepEqual([reloads, redraws], [0, 0], '重畫會再送一次，停不下來');
+  reply = { format: 4, ok: true, job: null };
+  assert.equal(await markDigestSeen('2026-12-09'), true, '上次沒成功，這次照送');
+  assert.deepEqual(sent.at(-1), { format: 4, button: 'B49', action: 'digest_seen', job: null, version: null, check: null, input: { date: '2026-12-09' } });
+  assert.deepEqual([reloads, view.snapshot.digest.seen], [1, true]);
+  assert.equal(await markDigestSeen('2026-12-09'), false, '同一天不再送');
+  assert.equal(await markDigestSeen('2026-12-08'), true, '切到別天那頁，記的是那天');
+  assert.equal(sent.at(-1).input.date, '2026-12-08');
+  assert.equal(reloads, 1, '不是最新那天，左欄不會變');
 });
 
 // 選題目、復原都不加版本號：兩筆在路上重疊時，晚到的回應可能是舊樣子，版本號看不出來。

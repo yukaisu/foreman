@@ -283,9 +283,10 @@ async function openPage(browser, width, url, { expectNet = false, touch = false,
   page.on('pageerror', (e) => consoleErrors.push(String(e)));
   // 數假後端收到幾次按鈕送出：「停用的不送」「按一下不送、按兩下送一次」都靠這個數，不看畫面上的字。
   // page.route 攔下、中斷的也算（request 在攔之前就發出）。
+  // 打開每日整理自動送的「看過」不算：不是人按的，什麼時候送看內容什麼時候拿到。
   const presses = { n: 0 };
   page.on('request', (r) => {
-    if (r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/api/press')) presses.n++;
+    if (r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/api/press') && r.postDataJSON()?.action !== 'digest_seen') presses.n++;
   });
   await page.addInitScript(() => {
     window.__cspHits = [];

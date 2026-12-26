@@ -609,7 +609,7 @@ function scopeRows(s, onlyWhy = false) {
     ...(onlyWhy ? [] : [kv('程式在哪', str(s.at)), kv('抓回來', str(s.fetch) ? pasteLine('在你的 repo 裡跑這行，就有這條分支：', s.fetch) : null)]),
   ];
 }
-const pasteLine = (say, line) => h('div', {}, h('div', {}, say), h('code', { class: 'raw' }, line));
+const pasteLine = (say, line) => h('div', { class: 'paste' }, h('div', {}, say), h('code', { class: 'raw' }, line));
 
 // 暫停的工作做到一半的程式在哪、怎麼抓回去，加〔複製給編輯器的 AI〕（B84，只在畫面上動）。字在 paused.js。
 function pausedBlock(job, data) {

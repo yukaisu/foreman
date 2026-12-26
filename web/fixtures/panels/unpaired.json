@@ -57,7 +57,7 @@
     "21": {"text":"背景被拒 1 件：推送時分支名不對，已改名重推。"}
   },
   "digests": {
-    "2026-12-09": {"date":"2026-12-09","days":["2026-12-09"],"items":[{"id":801,"title":"網頁按鈕沒配對時怎麼提示","source":"網頁","text":"停用的按鈕旁邊寫一句原因。","url":null,"reaction":null,"fun":false,"known":false,"taken":null,"buttons":{"B49":{"can":true},"B54":{"can":true}}}]}
+    "2026-12-09": {"date":"2026-12-09","days":["2026-12-09"],"items":[{"id":801,"title":"網頁按鈕沒配對時怎麼提示","source":"網頁","text":"停用的按鈕旁邊寫一句原因。","url":null,"reaction":null,"fun":false,"known":false,"taken":null,"buttons":{"B49":{"can":true},"B54":{"can":true}}}],"note":null}
   },
   "standups": {
     "21": {"id":21,"at":1796695200000,"lines":[{"n":1,"stream":"找書","part":"doing","job":null,"text":"書目頁改版做到一半。","dropped":false}]}

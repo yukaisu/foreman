@@ -34,7 +34,7 @@
     "reports": [
       {"id": 11, "job": null, "stream": null, "title": "背景被拒 1 件", "gist": "一條背景工作推送時被擋。", "at": 1796777820000, "seen": false, "buttons": {"B27": {"can": true, "check": {"report": 11}}}}
     ],
-    "digest": {"date": "2026-12-09", "count": 2, "seen": true},
+    "digest": {"date": "2026-12-09", "count": 2, "seen": true, "note": null},
     "quizzes": [],
     "courses": [],
     "standups_past": [],

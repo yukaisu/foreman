@@ -86,7 +86,7 @@ impl Source for Live {
     }
 
     fn panel(&self, reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
-        let (mut all, paused) = data::panel_with(reader, ask, now)?;
+        let (mut all, paused) = data::panel_gated(reader, &self.gate, ask, now)?;
         // 要叫 git、讀 AI 的資料夾，所以等讀完資料檔、放掉唯讀交易才算。
         if let (Some(asked), Some(places)) = (paused, &self.places) {
             all["panel"]["paused_work"] = paused_work::shown(places, &asked, now);

@@ -202,9 +202,10 @@ function checkRevision(r, where) {
   for (const c of [...r.cells.old, ...r.cells.new]) assert.ok([null, 'changed', 'added', 'removed'].includes(c.mark), `${where} mark ${c.mark}`);
 }
 
-// 每日整理那天：`{date, days, items}`，每則照「每日整理那天」那張表。
+// 每日整理那天：`{date, days, items, note}`，每則照「每日整理那天」那張表。
 function checkDigest(dp, date, where) {
-  keysAre(dp, ['date', 'days', 'items'], where);
+  keysAre(dp, ['date', 'days', 'items', 'note'], where);
+  assert.ok(dp.note === null || isStr(dp.note), `${where}.note`);
   assert.equal(dp.date, date, `${where} 的 date 跟鍵一樣`);
   assert.ok(dp.days.includes(date) && dp.days.every(isStr), `${where}.days 含這天`);
   for (const it of dp.items) {

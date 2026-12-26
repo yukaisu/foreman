@@ -120,13 +120,14 @@ export async function act(body) {
 
 // 假資料看答案時補的參考答案（只在假後端疊加時用）。
 export const FAKE_ANSWER = '（假資料的參考答案）';
-const LIST_ACTS = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'digest_react', 'digest_to_job']);
+const LIST_ACTS = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'digest_react', 'digest_seen', 'digest_to_job']);
 const TIMING = new Set(['now', 'later', 'useless']);
 
 // 開發用：把送出過的清單動作重放到剛讀的那份上（純函式，source.test.mjs 直接測）。
 //   snapshot：回報看過（seen、拿掉〔看完了〕）、考題答了（judging）、看答案或跳過這題（done），都拿掉那題的按鈕；
 //             看答案時那題沒有答案（假資料還沒答的都是 null）就補一句固定的參考答案（真後端看答案時本來就給）；
-//   digest：每日整理那天，反應鈕三選一再按同一顆是取消、有趣與早就知道了各自切換，變成工作記下 taken。
+//             每日整理最新那天看過了（seen）；
+//   digest：每日整理那天，反應照送出的 on 開或關（三顆時機只留一顆、「沒用」與「有趣」不能同時），變成工作記下 taken。
 export function applyLists(acts, { snapshot = null, digest = null } = {}) {
   if (!acts?.length) return { snapshot, digest };
   const list = (v) => (Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? { ...x } : x)) : v);
@@ -149,9 +150,13 @@ export function applyLists(acts, { snapshot = null, digest = null } = {}) {
       const it = find(d.items, a.input?.item);
       const r = a.input?.reaction;
       if (!it) continue;
-      if (TIMING.has(r)) it.reaction = it.reaction === r ? null : r;
-      if (r === 'fun' || r === 'known') it[r] = !it[r];
+      const on = a.input.on === true;
+      if (TIMING.has(r)) it.reaction = on ? r : it.reaction === r ? null : it.reaction;
+      if (r === 'fun' || r === 'known') it[r] = on;
+      if (on && r === 'useless') it.fun = false;
+      if (on && r === 'fun' && it.reaction === 'useless') it.reaction = null;
     }
+    if (s?.digest && a.action === 'digest_seen' && a.input?.date === s.digest.date) s.digest = { ...s.digest, seen: true };
     if (d && a.action === 'digest_to_job') {
       const it = find(d.items, a.input?.item);
       if (it) it.taken = { id: null, title: it.title };
