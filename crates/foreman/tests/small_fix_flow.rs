@@ -2366,11 +2366,18 @@ fn big_shots_reach_an_old_job_only_after_it_moves_to_the_new_table() {
     }
 }
 
-/// 拍不到的畫面：換回號碼較小、沒有拍圖那格的舊版，退到收回改動，走得到合併，寫程式的沒有多叫。README 教的就是這條路。
+/// 拍不到的畫面：換回號碼較小、沒有拍圖那格的舊版，退到收回改動，走得到合併，寫程式的沒有多叫。README 教的就是這條路；
+/// 開著〔做到好〕的照它寫的先按〔停〕，一樣停在合併。
 #[test]
 fn big_shots_that_cannot_be_taken_go_on_with_the_older_table() {
+    for through in [false, true] {
+        goes_on_with_the_older_table(through);
+    }
+}
+
+fn goes_on_with_the_older_table(through: bool) {
     let mut one = ai(touch_ui);
-    let mut r = rig("big-back", Some(&["web/"]), move |o| {
+    let mut r = rig(&format!("big-back-{through}"), Some(&["web/"]), move |o| {
         let mut a = one(o);
         if o.step_name == "shots" {
             let reason = "少了改完的畫面：手機 App 拍不到".to_string();
@@ -2382,9 +2389,12 @@ fn big_shots_that_cannot_be_taken_go_on_with_the_older_table() {
     let new = general_table(true);
     assert!(old < r.publish_this(new.clone()));
     let job = open_general(&mut r, new, false, "high");
-    big_go(&mut r, job, false, false);
+    big_go(&mut r, job, false, through);
     let end = r.stop(job);
     assert_eq!(broken_at(end).0, "shots");
+    if through {
+        r.press(job, "B83", json!({"on": false}));
+    }
     back_to_collect(&r, job, old);
     r.until_gate(job, "approve-merge");
     assert_eq!((r.times("implement"), r.times("shots")), (1, 1));

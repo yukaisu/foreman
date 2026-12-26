@@ -7246,14 +7246,17 @@ async function mergeShots(page, out) {
   const bad = [];
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: HEIGHT });
-    if (!(await appear(page, '#panel .shots .thumb', 10_000))) {
-      bad.push(`整關驗收：寬 ${width} 的合併卡沒有「改完的畫面」`);
-      continue;
+    // 面板會自己更新、整塊換掉：在頁面裡一次捲到、看完，不拿著元素等（換掉的那一刻會說元素不在了）。
+    const look = () => {
+      document.querySelector('#panel .shots')?.scrollIntoView({ block: 'start' });
+      const pics = [...document.querySelectorAll('#panel .shots .thumb')].map((e) => `${e.textContent} ${e.querySelector('img')?.naturalWidth ?? 0}`);
+      return pics.join('、') === '手機 390、桌機 1280';
+    };
+    // 15 秒：跟等面板上的按鈕同一個數，圖從本機來、平常 1 秒內載好；機器忙到常常等滿時再放寬。
+    if (!(await page.waitForFunction(look, null, { timeout: 15_000 }).then(() => true, () => false))) {
+      const got = await page.evaluate(() => document.querySelector('#panel .shots')?.outerHTML.slice(0, 400) ?? '沒有那一塊');
+      bad.push(`整關驗收：寬 ${width} 的合併卡上，改完的畫面不是「手機 390、桌機 1280」兩張：${got}`);
     }
-    await page.locator('#panel .shots').scrollIntoViewIfNeeded();
-    await page.waitForFunction(() => [...document.querySelectorAll('#panel .shots img')].every((i) => i.complete), null, { timeout: 5000 }).catch(() => {});
-    const got = await page.evaluate(() => [...document.querySelectorAll('#panel .shots .thumb')].map((e) => `${e.textContent} ${e.querySelector('img')?.naturalWidth ?? 0}`));
-    if (got.join('、') !== '手機 390、桌機 1280') bad.push(`整關驗收：寬 ${width} 的合併卡上改完的畫面是 ${JSON.stringify(got)}`);
     await snap(page, { path: join(out, `stage4-7-shots-${width}.png`), fullPage: false });
   }
   await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
@@ -7527,7 +7530,8 @@ async function walkStageFour(browser, exe, out) {
       if (!extra.B64.startsWith('過')) bad.push(`整關驗收：${extra.B64}`);
       await page.click('#panel [data-tab="sum"]').catch(() => {});
     }
-    if (!(await until(a, '停在合併', (j) => j.you?.kind === 'merge')) || !(await panelOf(a))) return bad;
+    if (!(await until(a, '停在合併', (j) => j.you?.kind === 'merge'))) return bad;
+    await panelOf(a); // 打不開的話，下一行會記「不是兩張」
     bad.push(...(await mergeShots(page, out)));
     if (!(await gate(a, 'merge', '合併', '7-merge', '#panel button[data-button="B24"]', '〔合併〕'))) return bad;
     if (!(await until(a, '合併完收尾', (j) => j.state === 'finished', 60_000))) return bad;
