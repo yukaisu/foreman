@@ -4,7 +4,7 @@
 //! 另一個資料夾。「寫到這裡沒空間了」用 `make_with` 的 `before` 讓那一步回錯；出錯時程式不收拾，留下的樣子跟在那裡
 //! 被砍一樣，所以兩種一起驗。
 //! 拿掉會紅的：上一層檢查（「上一層不在」）、`integrity`（「必填的欄位是空的」）、改名前重讀比對（「寫好之後被改掉」）、
-//! `prune` 看名字、看 `db`、留著剛做好的那份三樣、每種各自的鎖、清暫存看種類。
+//! `prune` 看名字、看 `db`、留著剛做好的那份三樣、每種各自的鎖、清暫存看種類；設定檔挑名字的規則（`foreman.`、`foreman-` 開頭）。
 //! 保護不到：真的停電、真的拔硬碟；副本剛複製好就開不了時 `make` 回哪一種（造不出來，只驗 `read::integrity` 分得對）；副本件數對不上（要在複製的那一刻把資料檔弄少，造不出來）；`prune` 先改名再刪
 //! 這個順序（要真的砍在刪到一半）；指令那一層（結束碼、認人、逾時）與還原在 `tests/cli_backup.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -58,6 +58,7 @@ impl Site {
             kind: Kind::Manual,
             now: NOW,
             program,
+            config: None,
         }
     }
 
@@ -235,6 +236,104 @@ fn a_backup_has_everything_even_while_jobs_keep_coming() {
     assert_eq!(names(&aside), BTreeSet::from(["backup.lock".to_string()]));
 }
 
+/// 設定檔照原本的位置進 `settings/`，能執行的照樣能執行；別的服務、測試環境的不收；捷徑、太大的、子資料夾跳過並說是哪個。
+/// 資料夾列不出來也說一聲，備份照樣做成。
+#[test]
+fn settings_go_in_where_they_were() {
+    let s = Site::new("settings");
+    let config = s.dir.join("config");
+    let units = config.join("systemd/user");
+    for dir in [
+        config.join("foreman/子資料夾"),
+        units.join("foreman.service.d"),
+        units.join("stage-foreman.service.d"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let kept = [
+        "foreman/guard.toml",
+        "systemd/user/foreman-batch.timer",
+        "systemd/user/foreman.down.service",
+        "systemd/user/foreman.service",
+        "systemd/user/foreman.service.d/path.conf",
+    ];
+    let not_ours = [
+        "systemd/user/stage-foreman.service",
+        "systemd/user/stage-foreman.service.d/path.conf",
+        "systemd/user/別的.service",
+        "systemd/user/foremanx.service",
+        "別的程式.toml",
+    ];
+    for name in kept.iter().chain(&not_ours) {
+        std::fs::write(config.join(name), format!("{name} 的內容")).unwrap();
+    }
+    exec_file::write(&config.join("foreman/batch-tell"), "#!/bin/sh\n");
+    // 指到別處的捷徑：跟過去會把那個檔抄進備份。
+    let secret = s.dir.join("別處的金鑰");
+    std::fs::write(&secret, "不能進備份").unwrap();
+    std::os::unix::fs::symlink(&secret, config.join("foreman/link.toml")).unwrap();
+    std::fs::write(
+        units.join("foreman-big.service"),
+        vec![b'x'; 1024 * 1024 + 1],
+    )
+    .unwrap();
+
+    let make_from = |now, config: &Path| {
+        let mut said = Vec::new();
+        let order = Order {
+            now,
+            config: Some(config),
+            ..s.order(&[])
+        };
+        let made = make(&order, &mut |l| said.push(l.to_string())).unwrap();
+        said.sort();
+        (made.dir, said)
+    };
+    let (dir, said) = make_from(NOW, &config);
+    let want = [
+        ("foreman", 0o700),
+        ("foreman/batch-tell", 0o700),
+        ("foreman/guard.toml", 0o600),
+        ("systemd", 0o700),
+        ("systemd/user", 0o700),
+        ("systemd/user/foreman-batch.timer", 0o600),
+        ("systemd/user/foreman.down.service", 0o600),
+        ("systemd/user/foreman.service", 0o600),
+        ("systemd/user/foreman.service.d", 0o700),
+        ("systemd/user/foreman.service.d/path.conf", 0o600),
+    ];
+    let settings = dir.join("settings");
+    assert_eq!(tree(&settings), want.map(|(p, m)| (p.to_string(), m)));
+    let mode = std::fs::metadata(&settings).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    for name in kept {
+        let text = std::fs::read_to_string(settings.join(name)).unwrap();
+        assert_eq!(text, format!("{name} 的內容"));
+    }
+    assert_eq!(said.len(), 3, "{said:?}");
+    for name in ["link.toml", "子資料夾", "foreman-big.service"] {
+        let one = |l: &&String| l.starts_with("跳過") && l.contains(name);
+        assert_eq!(said.iter().filter(one).count(), 1, "{name}：{said:?}");
+    }
+
+    // 沒有設定資料夾、或裡面沒有要收的：沒有 `settings/`，也不說話。
+    let empty = s.dir.join("沒有要收的");
+    std::fs::create_dir_all(empty.join("別的程式")).unwrap();
+    for (n, config) in [(1, s.dir.join("不在")), (2, empty)] {
+        let (dir, said) = make_from(NOW + n * 1_000, &config);
+        assert!(!dir.join("settings").exists(), "{}", config.display());
+        assert!(dir.join("backup.json").exists());
+        assert_eq!(said, Vec::<String>::new());
+    }
+
+    // 列不出來（這裡是一個檔佔了那個名字）：說一聲，其他的照抄。
+    std::fs::remove_dir_all(config.join("foreman")).unwrap();
+    std::fs::write(config.join("foreman"), "不是資料夾").unwrap();
+    let (dir, said) = make_from(NOW + 3_000, &config);
+    assert!(said.iter().any(|l| l.contains("列不出來")), "{said:?}");
+    assert!(dir.join("settings/systemd/user/foreman.service").exists());
+}
+
 /// 放不了的幾種都回錯、不留東西；參數錯與等一下再試分得開。
 #[test]
 fn a_place_that_cannot_take_it_is_an_error() {
@@ -285,10 +384,17 @@ fn a_half_made_one_never_looks_good() {
     std::fs::write(beside(&s.db, "-runs").join("j1-talks.json"), "一").unwrap();
     let program = [s.dir.join("foreman.service")];
     std::fs::write(&program[0], "[Service]\n").unwrap();
+    let config = s.dir.join("config");
+    std::fs::create_dir_all(config.join("foreman")).unwrap();
+    std::fs::write(config.join("foreman/guard.toml"), "format = 1\n").unwrap();
     let mut stopped_at = Vec::new();
     for n in 0.. {
         let (mut calls, mut at) = (0, None);
-        let r = make_with(&s.order(&program), &mut |_| {}, &mut |path| {
+        let order = Order {
+            config: Some(&config),
+            ..s.order(&program)
+        };
+        let r = make_with(&order, &mut |_| {}, &mut |path| {
             calls += 1;
             if calls <= n {
                 return Ok(());
@@ -314,6 +420,7 @@ fn a_half_made_one_never_looks_good() {
         [
             "foreman.db",
             "j1-talks.json",
+            "guard.toml",
             "foreman.service",
             "backup.json",
             NAME

@@ -98,13 +98,14 @@ pub struct Daily {
 }
 
 impl Daily {
-    /// 正式的：把 `db` 備份到 `to`。
-    pub fn new(db: &Path, to: Option<&Path>) -> Daily {
+    /// 正式的：把 `db` 備份到 `to`，連 `config`（設定資料夾）裡的設定檔；它由叫的人給，理由見 `backup::Order`。
+    pub fn new(db: &Path, to: Option<&Path>, config: Option<&Path>) -> Daily {
         // 開場時就換成真的完整路徑：之後資料檔被刪了，還認得出哪幾份備份是它的。
         let db = db.canonicalize().unwrap_or_else(|_| db.to_path_buf());
+        let config = config.map(Path::to_path_buf);
         Daily::with(to.map(|to| {
             let at = to.to_path_buf();
-            let once: Try = Arc::new(move |now| once(&db, &at, now));
+            let once: Try = Arc::new(move |now| once(&db, &at, config.as_deref(), now));
             (to.to_path_buf(), once)
         }))
     }
@@ -268,7 +269,7 @@ fn stuck(to: &Path, newest: Option<Millis>) -> String {
 }
 
 /// 真的試一次：全部會碰放備份的硬碟的事都在這裡。
-fn once(db: &Path, to: &Path, now: Millis) -> Tried {
+fn once(db: &Path, to: &Path, config: Option<&Path>, now: Millis) -> Tried {
     let today = taipei::date(now);
     let had = backup::newest(to, db, Some(Kind::Daily)).filter(|at| taipei::date(*at) == today);
     let mut notes = Vec::new();
@@ -281,6 +282,7 @@ fn once(db: &Path, to: &Path, now: Millis) -> Tried {
                 kind: Kind::Daily,
                 now,
                 program: &[],
+                config,
             };
             backup::make(&order, &mut |line| notes.push(line.to_string()))
                 .map(|made| Got::Made {
