@@ -34,7 +34,7 @@ use crate::workspace::{
 use foreman_core::decide::Status;
 use foreman_core::place::Place;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -399,10 +399,11 @@ impl One<'_> {
         }
         // 對不上：AI 那份之後換新過，或合併規則改了。說併過的話，你再併時 git 會說早就併過，主分支的改動可能就不見了；
         // 所以不說，只看帶出去的檔有沒有衝突記號。
-        Ok(Handed {
-            main: None,
-            files: self.differ(head_tree, now)?,
-        })
+        // 跟主分支一樣的檔不看：主分支的檔本來就可能寫著那種記號，改很多檔時名單也會長到指令放不下。
+        let theirs: BTreeSet<String> = self.differ(&m, now)?.into_iter().collect();
+        let mut files = self.differ(head_tree, now)?;
+        files.retain(|f| theirs.contains(f));
+        Ok(Handed { main: None, files })
     }
 
     /// 兩份內容不一樣的檔。

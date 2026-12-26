@@ -430,6 +430,8 @@ fn leftover_marks_are_said_even_when_the_rules_changed() {
         &[
             ("src/lib.rs", Some("pub fn a() { 主 }\n".as_bytes())),
             ("README.md", Some("主\n".as_bytes())),
+            // 主分支的檔本來就寫著那種記號，不是沒解完。
+            ("notes.txt", Some("<<<<<<< 例子\n".as_bytes())),
         ],
     );
     wait_ci(&s, &pr, "").unwrap();
