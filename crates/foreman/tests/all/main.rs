@@ -128,6 +128,8 @@ mod github_rerun;
 mod github_retry_note;
 #[path = "../github_wait_conflict.rs"]
 mod github_wait_conflict;
+#[path = "../guard_ask.rs"]
+mod guard_ask;
 #[path = "../guard_control.rs"]
 mod guard_control;
 #[path = "../guard_files.rs"]
