@@ -28,8 +28,8 @@ use crate::guard::prints::AGAIN;
 use crate::read_file::read_regular;
 use crate::workspace::git::{Git, Out, clear_locks};
 use crate::workspace::{
-    REF_AI_HEAD, REF_HANDING, branch, clear_under, drop_ref, git_dir, head, main_ref, own_config,
-    pin, read_ref, remove_tree, reset_tracked,
+    REF_AI_HEAD, REF_HANDING, REF_PAUSED_WORK, branch, clear_under, drop_ref, git_dir, head,
+    main_ref, own_config, pin, read_ref, remove_tree, reset_tracked,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,6 +109,8 @@ pub fn write(control: &Path, main: Option<&str>) -> Result<(), String> {
     let refs = listed(control)?
         .into_iter()
         .filter(|(name, _)| ours(name) || Some(name) == main.as_ref())
+        // 打開暫停的卡時另存的，不是這件的進度：抄進來，備份就非留它不可，太大時連還沒推的提交一起漏掉。還原時刪掉，下次開卡重算。
+        .filter(|(name, _)| name != REF_PAUSED_WORK)
         .map(|(name, row)| (name, row.at))
         .collect();
     let note = Note {
@@ -350,12 +352,14 @@ fn tell(control: &Path, kept: &[String]) -> Result<(), String> {
     put_file(&told_of(control), text.as_bytes())
 }
 
-/// 備份看的紀錄（`backup_work.rs`）。
+/// 只讀不還原的那兩支看的紀錄（`backup_work.rs`、`paused_work.rs`）。
 #[derive(PartialEq, Eq)]
 pub struct Noted {
     pub text: Vec<u8>,
     /// 測試之前切在哪一版、記號與主分支各指到哪；讀不懂是 `None`。
     pub was: Option<(String, BTreeMap<String, String>)>,
+    /// 測試之前切在哪條分支（短的名字）；沒切在分支上、讀不懂是 `None`。
+    pub branch: Option<String>,
 }
 
 /// 現在有沒有紀錄。只讀，不還原：專案的測試可能正在跑，所以只讀一次、不走 `read`（檔剛好被換成管道時它會一直等）。
@@ -365,8 +369,11 @@ pub fn noted(control: &Path, max: u64) -> Result<Option<Noted>, String> {
         return Ok(None);
     }
     let (text, _) = read_regular(&at, max).map_err(|e| format!("讀不了 {}：{e}", at.display()))?;
-    let was = parse(control, &text)?.map(|note| (note.head, note.refs));
-    Ok(Some(Noted { text, was }))
+    let (was, branch) = match parse(control, &text)? {
+        Some(note) => (Some((note.head, note.refs)), note.branch),
+        None => (None, None),
+    };
+    Ok(Some(Noted { text, was, branch }))
 }
 
 /// 讀紀錄；讀不懂、欄位的樣子不對回 `None`。讀不了（權限、磁碟）是錯，不當成讀不懂。

@@ -50,7 +50,7 @@
 //!   記 `carried` → 控制程式那份換成 X（舊的要是 `at` 的祖先、或是還沒推上去的上一個自己併的提交）→ AI 那份換成 X 的內容
 //!   並記 `ai-head`、`ai-tree`（取回才不會說 AI 那份沒跟上）→ 送出前的關口查過（`outbound`，查到或沒查完一律停下）
 //!   → 推上去（只往前推）→ 等一輪。
-//! - 文字衝突 → 控制程式那份對齊 `at`，記 `ai-head = at`、`merging = M`、`ai-tree = 帶記號的內容`，AI 那份換成帶記號的內容，
+//! - 文字衝突 → 控制程式那份對齊 `at`，記 `placing`（換完才刪）、`ai-head = at`、`merging = M`、`ai-tree = 帶記號的內容`，AI 那份換成帶記號的內容，
 //!   交回「衝突」（照步驟表 `on_conflict` 退回實作；取回時帶 M 當第二個上一個提交，見 `collect.rs`）。
 //! - 別種衝突（不是文字、沒有記號）→ 停下列檔名與種類，不交給 AI（AI 什麼都不改也會被當成解好）。
 //!
@@ -82,8 +82,8 @@ use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, delete_ref,
-    drop_ref, git_dir, head, parents, put_back, read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, REF_PLACING,
+    delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, set_ref, tree_of,
 };
 use foreman_core::check_report::{self, CheckReport};
 use foreman_core::check_run::{self, Round};
@@ -1060,10 +1060,16 @@ fn conflict(
     if let Some(stop) = point_head(control, at, prev, at, mark)? {
         return Ok(stop);
     }
+    // 三個記號先記、檔後換，不能倒過來：換檔做不成、你按〔送回去修〕時，下一個 AI 開始前照 `ai-tree` 換檔。那時它還是舊的，
+    // AI 就看不到衝突，取回卻照 `merging` 存成併過主分支。檔換完了沒，看 `placing`。
+    set_ref(control, REF_PLACING, m)?;
     set_ref(control, REF_AI_HEAD, at)?;
     set_ref(control, REF_MERGING, m)?;
     set_ref(control, REF_AI_TREE, tree)?;
+    mark("merge:placing")?;
     put_back(control, &ctx.ws.ai, tree)?;
+    mark("merge:placed")?;
+    delete_ref(control, REF_PLACING)?;
     mark("merge:conflict")?;
     let mut listed: Vec<&str> = files.iter().take(MAX_LISTED).map(String::as_str).collect();
     let more = files.len().saturating_sub(MAX_LISTED);

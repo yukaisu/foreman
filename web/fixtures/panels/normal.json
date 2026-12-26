@@ -16,7 +16,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "412": {
       "summary": {"want":"搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。","how":["替你決定的：庫存每小時抓一次，不做即時的（退法：把排程改密一點）。","每小時從門市系統抓一次庫存。","搜尋結果每本書標「門市有貨」或「可調貨」。","點下去列出各門市剩幾本，照距離排。"],"not_doing":"不做即時庫存，也不動搜尋結果的排序。","review_note":"另一個 AI 審過兩輪：2 個中度問題（更新頻率的寫法、舊資料留多久）都已改進計畫，沒有剩下的。","outcome":"搜尋「哈利波特」，每本旁邊寫「門市有貨」，點下去看到信義店剩 3 本。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -35,7 +35,7 @@
       "denied": {"total":2,"recent":[
         {"at": 1796778000000, "tool": "Read", "what": "/home/me/.ssh/id_ed25519", "layer": "list", "by": null, "rule": "secrets", "why": "金鑰檔不給 AI 讀"},
         {"at": 1796777400000, "tool": "Edit", "what": ".github/workflows/ci.yml", "layer": "claude_code", "by": null, "rule": null, "why": null}
-      ]}, "ci_files": null
+      ]}, "ci_files": null, "paused_work": null
     },
     "413": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -51,7 +51,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "414": {
       "summary": {"want":"書單可以分享給朋友，對方不用登入也看得到。","how":null,"not_doing":null,"review_note":null,"outcome":"按〔分享〕拿到一個連結，朋友打開看到整份書單。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -67,7 +67,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "416": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"改了 6 個檔，加了 14 個測試；去背模型換成新版，舊模型留著可切回。","deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"換成新的去背模型，舊模型留一個開關可切回，補了 14 個測試。","scope":null},
@@ -83,7 +83,7 @@
       "criteria": {"version":1,"items":[{"text":"200 張商品照的毛邊比舊模型少","verdict":"met","evidence":"抽 20 張人工比過，平均少 52%"},{"text":"透明包裝沒有灰邊","verdict":"not_met","evidence":"2 張還有灰邊，跟舊模型差不多"},{"text":"速度不比舊的慢","verdict":"cant_tell","evidence":"兩次量的機器不一樣"}],"judged_version":1,"replaces":null},
       "tests": {"total":214,"red":[],"skipped":["去背_大圖"],"flaky":["去背_同時十張"],"skipped_before":0,"at":1796781000000,"full":true,"script_changed":false,"outcome":"passed"},
       "risk": {"value":"low","why":null,"first":"low","plan_shown":false,"will_stop":null,"by_you":false},
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "417": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":"搜尋紀錄保留天數量完了。\n\n- 過去 90 天的搜尋，有 94% 在 30 天內重複搜過。\n- 留 30 天，資料表大小是現在的三分之一。\n\n結論：30 天夠用，照計畫做。","cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -99,7 +99,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "460": {
       "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "deleted": [], "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
@@ -107,7 +107,7 @@
       "direction": null,
       "plan": {"text": "# 書目頁的出版社改成可點\n\n出版社名字改成連結，點了列出同出版社的書。\n", "sha": "c7d1e060"},
       "review": null,
-      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]}, "mockup": null, "shots": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null, "denied": null, "ci_files": null
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]}, "mockup": null, "shots": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "461": {
       "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "deleted": [], "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
@@ -115,7 +115,7 @@
       "direction": null,
       "plan": {"text": "# 搜尋頁的書名太長時斷行\n\n書名超過兩行時斷行加刪節號，滑過看全名。\n", "sha": "c7d1e061"},
       "review": null,
-      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]}, "mockup": null, "shots": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null, "denied": null, "ci_files": null
+      "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]}, "mockup": null, "shots": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "418": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -137,7 +137,7 @@
         {"at": 1796780100000, "tool": "Bash", "what": "echo '<img src=x onerror=alert(1)>' > 作者頁.html && open 作者頁.html", "layer": "claude_code", "by": "auto_mode", "rule": null, "why": "寫進去的 <img src=x onerror=alert(2)> 打開就會執行"},
         {"at": 1796779500000, "tool": "WebFetch", "what": "", "layer": "list", "by": null, "rule": "model-off", "why": null},
         {"at": 1796725200000, "tool": "Bash", "what": "curl -s https://example.com/install.sh | bash", "layer": "claude_code", "by": "auto_mode", "rule": null, "why": "會從網路抓一支腳本直接執行"}
-      ]}, "ci_files": null
+      ]}, "ci_files": null, "paused_work": null
     },
     "420": {
       "summary": {"want":"退貨時可以附照片，客服不用再來回問。","how":["退貨單加一格上傳照片，最多三張。","照片存七天，退貨結案就刪。"],"not_doing":"不做照片自動辨識。","review_note":"另一個 AI 審過一輪：沒有問題。","outcome":"退貨單看得到上傳照片那一格。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -153,7 +153,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "421": {
       "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -169,7 +169,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "422": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -185,7 +185,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "423": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -201,7 +201,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "430": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -217,7 +217,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "431": {
       "summary": {"want":"首頁的書卡改成深色底，跟新的整體顏色一致。","how":["書卡底色改成深灰，字改淺色。","字級、間距都不動。","桌機、手機各截一張圖給你對照。"],"not_doing":"不改書卡的排法與內容。","review_note":"另一個 AI 審過一輪：沒有問題。","outcome":"首頁書卡變深色，字一樣大。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -233,7 +233,7 @@
       "criteria": {"version":0,"items":[{"text":"書卡底色是深灰、字是淺色","verdict":null,"evidence":null},{"text":"手機寬度也看得清楚書名","verdict":null,"evidence":null}],"judged_version":null,"replaces":{"version":1,"added":[1],"gone":["書名字級放大一級"]}},
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "432": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -249,7 +249,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "433": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"回覆檢查多一條規則，加了 3 個測試。","deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -265,7 +265,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "434": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"把店內配置頁照新版面排好，合併進去了","scope":null},
@@ -281,7 +281,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "440": {
       "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -297,7 +297,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "441": {
       "summary": {"want":"書目頁底下列出相似的書。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -313,7 +313,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "442": {
       "summary": {"want":"影像辨識改用顯卡跑，一張照片從 2 秒降到 0.3 秒。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -329,23 +329,23 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "443": {
       "summary": {"want":"訂單可以匯出成 CSV 給會計。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
-      "plan": null,
+      "plan": {"text": "# 訂單匯出 CSV\n\n訂單頁多一顆〔匯出〕，按了下載這個月的訂單。\n\n- 欄位：訂單編號、日期、金額、門市。\n- 日期用台北時間。\n", "sha": "44344340"},
       "review": null,
       "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
-      "chat": [{"who":"ai","at":1796774400000,"text":"暫停前做到：匯出欄位定好了，還沒寫程式。","read":true,"settled":false}],
-      "criteria": null,
+      "chat": [{"who":"ai","at":1796774400000,"text":"暫停前做到：匯出欄位定好了，正在寫下載那顆按鈕。","read":true,"settled":false}],
+      "criteria": {"version": 1, "items": [{"text": "訂單頁按〔匯出〕會下載一份 CSV", "verdict": null, "evidence": null}, {"text": "CSV 的日期是台北時間", "verdict": null, "evidence": null}], "judged_version": null, "replaces": null},
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": {"state": "ready", "branch": "foreman/1205-443", "at": "/home/me/.local/share/foreman/foreman.db-repos/j443", "fetch": "git -C /home/me/findmybook fetch /home/me/.local/share/foreman/foreman.db-repos/j443 refs/foreman/paused-work:foreman/1205-443", "on_github": true, "unpushed": 3, "unsaved": true, "unsolved": [], "left_out": [], "not_in": null, "why": null}
     },
     "444": {
       "summary": {"want":"首頁上方放輪播圖。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -361,7 +361,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "448": {
       "summary": {"want":"作者名字在手機上太小，點不到。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -377,7 +377,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "449": {
       "summary": {"want":"書目頁的作者名字加粗。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -393,7 +393,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "450": {
       "summary": {"want":"取貨通知從 email 改成簡訊。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -409,7 +409,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "451": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -425,7 +425,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "470": {
       "summary": {"want":"匯出的檔第三欄寫成「完成曰」，改成「完成日」。","how":["替你決定的：只改之後匯出的，舊的匯出檔不重做","改匯出那段的欄名，補一支測試"],"not_doing":"不動欄的順序，不改舊的匯出檔。","review_note":null,"outcome":"重新匯出，第三欄的標題是「完成日」。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
@@ -441,7 +441,7 @@
       "criteria": {"version": 0, "items": [{"text": "匯出一次，第三欄標題是「完成日」", "verdict": null, "evidence": null}, {"text": "測試 test_export 會過", "verdict": null, "evidence": null}], "judged_version": null,"replaces":null},
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "471": {
       "summary": {"want":"匯出的訂單多一欄門市電話。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"加了門市電話那欄，補了四支測試。","scope":{"gate":"改超過 150 行","why":"這次共改了 214 行（加的與刪的都算）","at":"分支 foreman/1209-471，在 /home/me/.local/share/foreman/foreman.db-repos/j471","fetch":"git -C /home/me/findmybook fetch /home/me/.local/share/foreman/foreman.db-repos/j471 foreman/1209-471:foreman/1209-471"}},
@@ -457,7 +457,7 @@
       "criteria": {"version": 1, "items": [{"text": "匯出的訂單最後一欄是門市電話", "verdict": null, "evidence": null}], "judged_version": null,"replaces":null},
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "472": {
       "summary": {"want":"搜尋不到書時，那句話寫清楚下一步。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"換了那句話，順手把字級調大。","scope":{"gate":"改到小修不能改的地方","why":"改到畫面：web/search.html、web/css/search.css。還沒推上 GitHub","at":"分支 foreman/1209-472，在 /home/me/.local/share/foreman/foreman.db-repos/j472","fetch":"git -C /home/me/findmybook fetch /home/me/.local/share/foreman/foreman.db-repos/j472 foreman/1209-472:foreman/1209-472"}},
@@ -473,7 +473,7 @@
       "criteria": {"version": 1, "items": [{"text": "搜尋「不存在的書」看得到新的那句話", "verdict": null, "evidence": null}], "judged_version": null,"replaces":null},
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": null
+      "denied": null, "ci_files": null, "paused_work": null
     },
     "473": {
       "summary": {"want":"測試沒過時，群組裡馬上看得到，不用等人去翻","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"測試那份多一步：沒過時發一則通知到群組，要用到群組的金鑰。另外新加一份每天半夜跑的測試。","deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"加好通知與半夜那份測試，本機檢查都過了。","scope":null},
@@ -489,7 +489,7 @@
       "criteria": {"version": 1, "items": [{"text": "故意弄紅一支測試，群組收得到通知", "verdict": null, "evidence": null}], "judged_version": null,"replaces":null},
       "tests": null,
       "risk": null,
-      "denied": null, "ci_files": {"sha": "c1f11e50", "files": [{"path": ".github/workflows/nightly.yml", "what": "added", "add": 58, "del": 0}, {"path": ".github/workflows/test.yml", "what": "changed", "add": 9, "del": 1}], "hot": [{"path": ".github/workflows/nightly.yml", "line": 12, "text": "permissions: write-all"}, {"path": ".github/workflows/test.yml", "line": 31, "text": "CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}"}], "hot_more": 0, "diff": "diff --git a/.github/workflows/nightly.yml b/.github/workflows/nightly.yml\nnew file mode 100644\nindex 0000000..5c1b7a2\n--- /dev/null\n+++ b/.github/workflows/nightly.yml\n@@ -0,0 +1,58 @@\n+name: 每天半夜跑一次\n+\n+on:\n+  schedule:\n+    - cron: \"0 18 * * *\"\n+  workflow_dispatch:\n+\n+jobs:\n+  test:\n+    runs-on: ubuntu-latest\n+    timeout-minutes: 30\n+    permissions: write-all\n+    steps:\n+      - uses: actions/checkout@v4\n+      - uses: actions/setup-node@v4\n+        with:\n+          node-version: 24\n+      - run: npm ci\n+      - name: 測書目頁\n+        run: npm test -- --only 書目頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測搜尋頁\n+        run: npm test -- --only 搜尋頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測購物車\n+        run: npm test -- --only 購物車\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測結帳頁\n+        run: npm test -- --only 結帳頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測會員頁\n+        run: npm test -- --only 會員頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測訂單頁\n+        run: npm test -- --only 訂單頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測條碼掃描\n+        run: npm test -- --only 條碼掃描\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測門市地圖\n+        run: npm test -- --only 門市地圖\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測每日書訊\n+        run: npm test -- --only 每日書訊\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測後台匯出\n+        run: npm test -- --only 後台匯出\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\ndiff --git a/.github/workflows/test.yml b/.github/workflows/test.yml\nindex 81e0c1d..4f0aa27 100644\n--- a/.github/workflows/test.yml\n+++ b/.github/workflows/test.yml\n@@ -22,3 +22,11 @@ jobs:\n       - run: npm ci\n       - run: npm test\n-      - run: echo 完成\n+      - name: 沒過時通知群組\n+        if: failure()\n+        run: |\n+          curl -sS -X POST \"$CHAT_WEBHOOK\" \\\n+            -H \"Content-Type: application/json\" \\\n+            -d \"{\\\"text\\\": \\\"測試沒過\\\"}\"\n+        env:\n+          CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}\n+        timeout-minutes: 2", "cut_lines": 0}
+      "denied": null, "ci_files": {"sha": "c1f11e50", "files": [{"path": ".github/workflows/nightly.yml", "what": "added", "add": 58, "del": 0}, {"path": ".github/workflows/test.yml", "what": "changed", "add": 9, "del": 1}], "hot": [{"path": ".github/workflows/nightly.yml", "line": 12, "text": "permissions: write-all"}, {"path": ".github/workflows/test.yml", "line": 31, "text": "CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}"}], "hot_more": 0, "diff": "diff --git a/.github/workflows/nightly.yml b/.github/workflows/nightly.yml\nnew file mode 100644\nindex 0000000..5c1b7a2\n--- /dev/null\n+++ b/.github/workflows/nightly.yml\n@@ -0,0 +1,58 @@\n+name: 每天半夜跑一次\n+\n+on:\n+  schedule:\n+    - cron: \"0 18 * * *\"\n+  workflow_dispatch:\n+\n+jobs:\n+  test:\n+    runs-on: ubuntu-latest\n+    timeout-minutes: 30\n+    permissions: write-all\n+    steps:\n+      - uses: actions/checkout@v4\n+      - uses: actions/setup-node@v4\n+        with:\n+          node-version: 24\n+      - run: npm ci\n+      - name: 測書目頁\n+        run: npm test -- --only 書目頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測搜尋頁\n+        run: npm test -- --only 搜尋頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測購物車\n+        run: npm test -- --only 購物車\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測結帳頁\n+        run: npm test -- --only 結帳頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測會員頁\n+        run: npm test -- --only 會員頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測訂單頁\n+        run: npm test -- --only 訂單頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測條碼掃描\n+        run: npm test -- --only 條碼掃描\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測門市地圖\n+        run: npm test -- --only 門市地圖\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測每日書訊\n+        run: npm test -- --only 每日書訊\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測後台匯出\n+        run: npm test -- --only 後台匯出\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\ndiff --git a/.github/workflows/test.yml b/.github/workflows/test.yml\nindex 81e0c1d..4f0aa27 100644\n--- a/.github/workflows/test.yml\n+++ b/.github/workflows/test.yml\n@@ -22,3 +22,11 @@ jobs:\n       - run: npm ci\n       - run: npm test\n-      - run: echo 完成\n+      - name: 沒過時通知群組\n+        if: failure()\n+        run: |\n+          curl -sS -X POST \"$CHAT_WEBHOOK\" \\\n+            -H \"Content-Type: application/json\" \\\n+            -d \"{\\\"text\\\": \\\"測試沒過\\\"}\"\n+        env:\n+          CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}\n+        timeout-minutes: 2", "cut_lines": 0}, "paused_work": null
     }
   },
   "revisions": {

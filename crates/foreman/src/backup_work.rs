@@ -47,8 +47,8 @@ use crate::store::JobId;
 use crate::store::read::{JobBranch, branches_of};
 use crate::workspace::git::{self, Git};
 use crate::workspace::{
-    MAX_FILE_BYTES, Places, REF_AI_HEAD, REF_AI_TREE, SnapError, Stuck, git_dir, main_ref, own_dir,
-    remove_tree, snapshot_up_to,
+    MAX_FILE_BYTES, Places, REF_AI_HEAD, REF_AI_TREE, REF_PAUSED_WORK, SnapError, Stuck, git_dir,
+    main_ref, own_dir, remove_tree, snapshot_up_to,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -575,7 +575,7 @@ impl One<'_> {
         if with_ai && side.busy {
             return Err(Stop::Ai(Miss::new(Kind::Changing, "正在換 AI 那份的檔")));
         }
-        self.make_stand().map_err(all)?;
+        borrow_repo(&self.control, &self.stand).map_err(all)?;
         let head_tree = crate::workspace::tree_of(&self.stand, &marks.head).map_err(all)?;
         let mut saved = Saved::default();
         if with_ai {
@@ -766,6 +766,8 @@ impl One<'_> {
                 let mut parts = l.split(' ').map(str::to_string);
                 Some((parts.next()?, parts.next()?, parts.next()?))
             })
+            // 打開暫停的卡時另存的：AI 沒存的改動這裡本來就另外收，算進來會讓「太大」連還沒推的提交一起漏掉。
+            .filter(|(name, ..)| name != REF_PAUSED_WORK)
             .collect();
         // 結束碼 1 是沒切在分支上。
         let on = Git::local(&self.control)
@@ -862,38 +864,6 @@ impl One<'_> {
         }
     }
 
-    fn make_stand(&self) -> Result<(), String> {
-        let parent = self.stand.parent().ok_or("替身沒有上層資料夾")?;
-        Git::local(parent)
-            .args(["init", "-q", "--template="])
-            .arg(&self.stand)
-            .run()?;
-        let git = git_dir(&self.stand);
-        let write = |name: &str, bytes: &[u8]| {
-            let path = git.join(name);
-            let up = path.parent().unwrap_or(&git);
-            std::fs::create_dir_all(up)
-                .and_then(|()| std::fs::write(&path, bytes))
-                .map_err(|e| format!("{}：{e}", path.display()))
-        };
-        let mut from = git_dir(&self.control).join("objects").into_os_string();
-        from.push("\n");
-        write("objects/info/alternates", from.as_bytes())?;
-        // 只給包內容的提交用。
-        for key in ["user.name", "user.email"] {
-            Git::local(&self.stand)
-                .args(["config", key, "foreman"])
-                .run()?;
-        }
-        // 使用者全域的忽略規則抄在這裡；讀不了就不知道哪些不該收，AI 那部分會說讀不了。
-        match read_regular(&git_dir(&self.control).join("info/exclude"), SMALL) {
-            Ok((bytes, _)) => write("info/exclude", &bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => std::fs::create_dir_all(git.join("info/exclude"))
-                .map_err(|e| format!("{}：{e}", git.display())),
-        }
-    }
-
     /// 存 AI 現在的內容與舊份。AI 那份不成就回錯；舊份不成只記少了它們。
     fn save(
         &self,
@@ -986,6 +956,38 @@ impl One<'_> {
             .args(["commit-tree", tree, "-p", head, "-m", "foreman backup"])
             .run();
         Ok(out.map_err(all)?.line())
+    }
+}
+
+/// 開一個借 `control` 內容的空 repo（`stand`，不能已經在）：之後寫的都在它裡面，`control` 一個檔都不動。
+/// `paused_work.rs` 也用它。
+pub(crate) fn borrow_repo(control: &Path, stand: &Path) -> Result<(), String> {
+    let parent = stand.parent().ok_or("替身沒有上層資料夾")?;
+    Git::local(parent)
+        .args(["init", "-q", "--template="])
+        .arg(stand)
+        .run()?;
+    let git = git_dir(stand);
+    let write = |name: &str, bytes: &[u8]| {
+        let path = git.join(name);
+        let up = path.parent().unwrap_or(&git);
+        std::fs::create_dir_all(up)
+            .and_then(|()| std::fs::write(&path, bytes))
+            .map_err(|e| format!("{}：{e}", path.display()))
+    };
+    let mut from = git_dir(control).join("objects").into_os_string();
+    from.push("\n");
+    write("objects/info/alternates", from.as_bytes())?;
+    // 只給包內容的提交用。
+    for key in ["user.name", "user.email"] {
+        Git::local(stand).args(["config", key, "foreman"]).run()?;
+    }
+    // 使用者全域的忽略規則抄在這裡；讀不了就不知道哪些不該收，AI 那部分會說讀不了。
+    match read_regular(&git_dir(control).join("info/exclude"), SMALL) {
+        Ok((bytes, _)) => write("info/exclude", &bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => std::fs::create_dir_all(git.join("info/exclude"))
+            .map_err(|e| format!("{}：{e}", git.display())),
     }
 }
 

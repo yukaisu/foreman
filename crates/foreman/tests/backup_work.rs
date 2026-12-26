@@ -713,6 +713,34 @@ fn only_the_big_part_is_left_out() {
     );
 }
 
+/// 打開暫停的卡會另存一個帶著 AI 沒存改動的提交：太大時只能少那部分，還沒推的提交照留。平常、測試在跑時都一樣。
+#[test]
+fn opening_a_paused_card_does_not_cost_the_commits() {
+    let d = desk("paused-card", 1, 1);
+    d.commit(1, "a.bin", &noise(150_000));
+    let control = d.site.control(1);
+    for (mark, rev) in [("ai-head", "HEAD"), ("ai-tree", "HEAD^{tree}")] {
+        let id = sh_git(&control, &["rev-parse", rev]);
+        sh_git(
+            &control,
+            &["update-ref", &format!("refs/foreman/{mark}"), id.trim()],
+        );
+    }
+    d.write(1, "a.bin", &noise(150_000));
+    d.write(1, "big.bin", &noise(600_000));
+    let before = left(&d.pack(small(250_000)));
+    assert_eq!(before, [(1, Kind::PendingTooBig, Only::Commits)]);
+    let seen = foreman::paused_work::read(&d.site.places, 1, &d.site.project(), false);
+    assert!(
+        matches!(seen, Some(foreman::paused_work::PausedWork::Ready(_))),
+        "{seen:?}"
+    );
+    assert_eq!(left(&d.pack(small(250_000))), before);
+    std::fs::remove_file(d.site.ai(1).join("big.bin")).unwrap();
+    rerun_mark::write(&control, Some("main")).unwrap();
+    assert_eq!(left(&d.pack(small(250_000))), []);
+}
+
 /// 讀不到不能當成收尾了：放程式碼的資料夾進不去時，每件都說。
 #[test]
 fn what_cannot_be_read_is_not_taken_as_gone() {
