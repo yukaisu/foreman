@@ -24,8 +24,8 @@ pub const NEEDS_MOCKUP: &str = "needs_mockup";
 
 const BEGIN: &str = "# 選詞開始 黑話詞";
 const END: &str = "# 選詞結束 黑話詞";
-/// 從這一行起寫給動手的人看，不查。
-const DETAIL: &str = "# 實作細節";
+/// 從這一行起寫給動手的人看，不查。寫計畫、審計畫兩份題目也靠這行分上下半，測試拿它比。
+pub const DETAIL: &str = "# 實作細節";
 /// 原因裡一句最多幾個字、最多列幾句：原因會原樣放進退回的題目、也給人看，一份滿是黑話的長計畫不能把它撐到幾千字。
 /// AI 照前幾句改完，下一輪還有的會再列出來，所以截掉的不會漏掉。看到 AI 因為句子被截短而改錯地方時再放寬。
 const SENTENCE_CHARS: usize = 60;

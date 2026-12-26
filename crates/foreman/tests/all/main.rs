@@ -20,6 +20,8 @@ mod always_a_way_out;
 mod backup;
 #[path = "../backup_daily.rs"]
 mod backup_daily;
+#[path = "../batch_watch.rs"]
+mod batch_watch;
 #[path = "../board_plan.rs"]
 mod board_plan;
 #[path = "../chat_flow.rs"]
@@ -68,6 +70,8 @@ mod cli_run;
 mod cli_run_claude;
 #[path = "../cli_selfcheck.rs"]
 mod cli_selfcheck;
+#[path = "../cli_stats.rs"]
+mod cli_stats;
 #[path = "../cli_table.rs"]
 mod cli_table;
 #[path = "../cli_walk.rs"]
@@ -282,6 +286,8 @@ mod stage_four_walk;
 mod stage_mark;
 #[path = "../stage_script.rs"]
 mod stage_script;
+#[path = "../stats.rs"]
+mod stats;
 #[path = "../store_apply.rs"]
 mod store_apply;
 #[path = "../store_chat.rs"]

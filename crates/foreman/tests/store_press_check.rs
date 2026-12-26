@@ -4,7 +4,7 @@
 //! - 比對值：版本號一樣、只有指紋不同也回畫面過期、資料檔不變（拿掉 `apply_in` 的比對會紅）。
 //! - 合併：PR 推了新的一版回畫面過期；收下時同一筆記下你同意的那一版（拿掉寫 `approved_head` 那句會紅）。
 //! - 懂多少、要懂到多深跟去處同一筆寫；去處被拒時也不寫。
-//! - 改風險：只在方向確認那一關、人送的、表宣告了風險、改了真的會讓計畫停或不停；改回低只准撤回人自己改的高。
+//! - 改風險：只在方向確認那一關、人送的、表宣告了風險、改了真的會讓計畫停或不停；改低只收網頁送的。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；網頁那層怎麼組 `check` 見 `web_press_table.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -16,7 +16,7 @@ use foreman::store::{
     Act, Actor, Check, Grasp, JobId, Move, MoveAct, Read, RiskAct, Shelf, StoreError,
 };
 use foreman_core::criteria::Report;
-use foreman_core::decide::{Event, Note, Refusal};
+use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::table::Value as Fact;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -75,6 +75,29 @@ fn set_risk(w: &World, id: JobId, raise: bool, actor: Actor) -> Result<i64, Stor
         actor,
     })
     .map(|a| a.version)
+}
+
+/// 歷史裡改風險的每一筆：（誰, 從, 到），舊的在前。
+fn risk_notes(w: &World, id: JobId) -> Vec<(String, String, String)> {
+    (w.reader.history(id).unwrap().into_iter())
+        .filter_map(|h| match h.note {
+            Note::RiskSet { from, to } => Some((h.actor, from, to)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn given(risk: &str) -> BTreeMap<String, Fact> {
+    BTreeMap::from([("risk".to_string(), Fact::Str(risk.to_string()))])
+}
+
+/// 開工作時標高、停在方向確認的一件。
+fn open_high(w: &mut World, key: &'static str) -> JobId {
+    let id = w.open_with(key, "結帳頁改版", DIR_RISK, true, |j| {
+        j.given = given("high");
+    });
+    w.pass(id, Report::default(), json!({"asks": "方向對嗎？"}));
+    id
 }
 
 fn not_now(r: Result<i64, StoreError>, what: &str) {
@@ -222,12 +245,12 @@ fn grasp_is_written_with_the_place() {
     assert!(Grasp::new("some", "很深").is_none(), "只組得出清單裡的字");
 }
 
-/// 改風險：勾了變高、取消勾回到低，歷史各記一筆；之後再改低、程式送的都不收。
+/// 改風險：勾了變高、取消勾回到低，歷史各記一筆；已經是那個值的、程式送的都不收。
 #[test]
 fn risk_can_be_raised_and_taken_back_at_the_direction_gate() {
     let w = World::full("press-check-risk");
     let id = w.ids["risk_low"];
-    not_now(set_risk(&w, id, false, web(&w, id)), "沒勾過就改低");
+    not_now(set_risk(&w, id, false, web(&w, id)), "已經是低再改低");
     not_now(set_risk(&w, id, true, Actor::Program), "程式送的");
     let before = version(&w, id);
     assert_eq!(set_risk(&w, id, true, web(&w, id)).unwrap(), before + 1);
@@ -236,14 +259,8 @@ fn risk_can_be_raised_and_taken_back_at_the_direction_gate() {
     not_now(set_risk(&w, id, false, Actor::Program), "程式送的改回低");
     assert_eq!(set_risk(&w, id, false, web(&w, id)).unwrap(), before + 2);
     assert_eq!(risk(&w, id).as_deref(), Some("low"));
-    let notes: Vec<_> = (w.reader.history(id).unwrap().into_iter())
-        .filter_map(|h| match h.note {
-            Note::RiskSet { from, to } => Some((h.actor, from, to)),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        notes,
+        risk_notes(&w, id),
         [
             ("web".to_string(), "low".to_string(), "high".to_string()),
             ("web".to_string(), "high".to_string(), "low".to_string()),
@@ -253,18 +270,71 @@ fn risk_can_be_raised_and_taken_back_at_the_direction_gate() {
     assert!(matches!(stale, Err(StoreError::Stale { .. })), "{stale:?}");
 }
 
-/// 改不得的：AI 一開始就標高的改低、不在方向確認那一關、步驟表沒宣告風險、改了計畫停不停都一樣。
+/// 開工作時標高的：只有網頁改得低（拿掉 `risk_may` 的 `by == By::Web`，指令那列會紅），之後隨時改得回高。
+#[test]
+fn only_the_web_can_lower_a_risk_marked_high() {
+    let mut w = World::full("press-check-risk-lower");
+    let id = open_high(&mut w, "high");
+    let before = version(&w, id);
+    let cli = Actor::Cli { seen: before };
+    not_now(set_risk(&w, id, false, cli), "指令送的改低");
+    not_now(set_risk(&w, id, false, Actor::Program), "程式送的改低");
+    assert_eq!(version(&w, id), before);
+    assert_eq!(risk(&w, id).as_deref(), Some("high"));
+    for (n, raise) in [(1, false), (2, true), (3, false)] {
+        assert_eq!(
+            set_risk(&w, id, raise, web(&w, id)).unwrap(),
+            before + n,
+            "第 {n} 次"
+        );
+        let want = if raise { "high" } else { "low" };
+        assert_eq!(risk(&w, id).as_deref(), Some(want));
+    }
+    let set = |from: &str, to: &str| ("web".to_string(), from.to_string(), to.to_string());
+    assert_eq!(
+        risk_notes(&w, id),
+        [set("high", "low"), set("low", "high"), set("high", "low")]
+    );
+}
+
+/// 寫方向的 AI 交結果時夾帶「風險是低」：這一格不算過，風險還是高（拿掉 `decide` 的 `mismatch` 對 AI 格子那段會紅）。
+#[test]
+fn an_ai_cannot_lower_the_risk_with_its_result() {
+    let mut w = World::full("press-check-risk-ai");
+    let id = w.open_with("high", "結帳頁改版", DIR_RISK, true, |j| {
+        j.given = given("high");
+    });
+    let run = w.run(id);
+    let event = Event::Passed {
+        run,
+        facts: given("low"),
+        children: None,
+        report: Report::default(),
+    };
+    w.h.apply(Act::new(id, event, Actor::Program)).unwrap();
+    assert_eq!(risk(&w, id).as_deref(), Some("high"));
+    let Read::Ok(r) = w.reader.job(id).unwrap().unwrap() else {
+        panic!("讀不回來");
+    };
+    let status = &r.row.job.status;
+    assert!(
+        matches!(
+            status,
+            Status::WaitingYou {
+                why: Why::Broken { .. },
+                ..
+            }
+        ),
+        "要停在沒做完：{status:?}"
+    );
+}
+
+/// 改不得的：不在方向確認那一關、步驟表沒宣告風險、改了計畫停不停都一樣。
 #[test]
 fn risk_changes_that_are_refused() {
     let mut w = World::full("press-check-risk-no");
-    let high = w.open_with("high", "結帳頁改版", DIR_RISK, true, |j| {
-        j.given = BTreeMap::from([("risk".to_string(), Fact::Str("high".to_string()))]);
-    });
-    w.pass(high, Report::default(), json!({"asks": "方向對嗎？"}));
-    let before = version(&w, high);
-    not_now(set_risk(&w, high, false, web(&w, high)), "AI 標高的改低");
+    let high = open_high(&mut w, "high");
     not_now(set_risk(&w, high, true, web(&w, high)), "已經是高");
-    assert_eq!(version(&w, high), before);
     // 核准計畫那一關不看風險：改高改低計畫都會停，改了沒用。
     let table = DIR_RISK
         .replace(
@@ -274,13 +344,16 @@ fn risk_changes_that_are_refused() {
         .replace("dir-risk", "dir-risk-always");
     assert_ne!(table, DIR_RISK);
     let always = w.open_with("always", "首頁換字型", &table, true, |j| {
-        j.given = BTreeMap::from([("risk".to_string(), Fact::Str("low".to_string()))]);
+        j.given = given("low");
     });
-    w.pass(always, Report::default(), json!({"asks": "方向對嗎？"}));
-    not_now(
-        set_risk(&w, always, true, web(&w, always)),
-        "改了計畫停不停都一樣",
-    );
+    let always_high = w.open_with("always_high", "首頁換底色", &table, true, |j| {
+        j.given = given("high");
+    });
+    for (id, raise) in [(always, true), (always_high, false)] {
+        w.pass(id, Report::default(), json!({"asks": "方向對嗎？"}));
+        let sent = set_risk(&w, id, raise, web(&w, id));
+        not_now(sent, "改了計畫停不停都一樣");
+    }
     for (name, why) in [
         ("approve_plan", "停在核准計畫，不是方向確認"),
         ("not_started", "還沒開始"),
@@ -296,8 +369,9 @@ fn risk_changes_that_are_refused() {
         assert_eq!(version(&w, id), v);
     }
     // 走過方向確認之後就改不了。
-    let id = w.ids["risk_low"];
-    let act = Act::new(id, Event::Approve { run: w.run(id) }, web(&w, id));
-    w.h.apply(act).unwrap();
-    not_now(set_risk(&w, id, true, web(&w, id)), "過了方向確認");
+    for (id, raise) in [(w.ids["risk_low"], true), (high, false)] {
+        let act = Act::new(id, Event::Approve { run: w.run(id) }, web(&w, id));
+        w.h.apply(act).unwrap();
+        not_now(set_risk(&w, id, raise, web(&w, id)), "過了方向確認");
+    }
 }

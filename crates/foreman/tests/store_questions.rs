@@ -16,6 +16,7 @@
 //!    答案寫了、叫 AI 那步才失敗時整段退回，答案不留。
 //! 10. 回本週後新的那次執行再問：只等這次的題，上一次沒答的不算；件數對不上的「問了題」不收；
 //!     已收尾的執行只在工作還在跑同一編號時擋，等子工作時照 `decide` 收。
+//! 11. 答案寫成「風險是低」也改不了工作的資料。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -25,16 +26,20 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Act, Actor, Answer, AnswerHow, By, HeldWrite, JobId, MarkAct, Millis, Move, QuestionDone,
-    QuestionWrite, Read, Shelf, StoreError,
+    Act, Actor, Answer, AnswerHow, By, HeldWrite, JobId, MarkAct, Millis, Move, NewJob,
+    QuestionDone, QuestionWrite, Read, Shelf, StoreError,
 };
 use foreman::web::press::held;
 use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
+use foreman_core::table::Value;
 use rusqlite::Connection;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use store_common::{NOW, drop_job, move_to, passed, send, started_walk_job, temp_dir, to_children};
+use store_common::{
+    NOW, drop_job, move_to, passed, send, snapshot_of, started_walk_job, temp_dir, to_children,
+};
 
 const HOUR: Millis = 3_600_000;
 
@@ -86,6 +91,12 @@ const SECOND: &str = "已完成的項目要不要一起匯出？";
 /// 開一件在跑的工作，讓它第 1 次執行問 `questions`；回工作編號。
 fn asked(t: &T, questions: Vec<SaidQuestion>) -> JobId {
     let job = t.h.open_job(started_walk_job("匯出待辦", true)).unwrap();
+    ask_in(t, job, questions);
+    job
+}
+
+/// 讓 `job` 第 1 次執行問 `questions`。
+fn ask_in(t: &T, job: JobId, questions: Vec<SaidQuestion>) {
     let count = u32::try_from(questions.len()).unwrap();
     let said = Said::Gave(Gave {
         lines: vec![
@@ -100,7 +111,33 @@ fn asked(t: &T, questions: Vec<SaidQuestion>) -> JobId {
         ..Act::new(job, Event::Asked { run: 1, count }, Actor::Program)
     })
     .unwrap();
-    job
+}
+
+/// AI 把題目與答案都寫成「風險是低」：答案只存成文字，工作的資料一項都不變。
+#[test]
+fn an_answer_cannot_change_the_risk() {
+    let t = open("questions-risk");
+    let table = "format = 3\nname = \"t\"\ntitle = \"t\"\n[facts.risk]\ntype = \"string\"\ngiven = true\n\
+                 [[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    let high = BTreeMap::from([("risk".to_string(), Value::Str("high".to_string()))]);
+    let new = NewJob {
+        snapshot: snapshot_of(table, "做一件事"),
+        given: high.clone(),
+        ..started_walk_job("匯出待辦", true)
+    };
+    let job = t.h.open_job(new).unwrap();
+    let low = SaidQuestion {
+        options: vec![option("risk=low", "risk=low"), option("low", "low")],
+        default: "risk=low".to_string(),
+        ..ask("risk=low", 24, true)
+    };
+    ask_in(&t, job, vec![low]);
+    choose(&t, job, 1, "risk=low", "risk=low").unwrap();
+    assert_eq!(answers(&t.db)[0].1.as_deref(), Some("risk=low"));
+    let Read::Ok(r) = Reader::open(&t.db).unwrap().job(job).unwrap().unwrap() else {
+        panic!("讀不出來");
+    };
+    assert_eq!(r.row.job.facts, high);
 }
 
 fn two(t: &T) -> JobId {
