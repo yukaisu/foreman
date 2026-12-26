@@ -81,6 +81,16 @@ pub(super) fn broken(reason: impl Into<String>) -> ProgramOutcome {
     }
 }
 
+/// 控制程式那份不在，`before`（「跑檢查」「開 PR」）做不了。開好之後才不見的、跟從來沒開過的，這裡分不出來
+/// （整顆硬碟換掉時 AI 那份也一起沒了），所以兩種都寫。查專案那格的出路不一樣，自己寫（`probe.rs`）。
+pub(crate) fn no_control(control: &std::path::Path, before: &str) -> ProgramOutcome {
+    broken(format!(
+        "控制程式那份專案資料夾不在：{}。開好之後才不見的，找得回來就放回原位再按〔重試〕，找不回來就按〔放棄〕、另開一件；\
+從來沒開過的，是步驟表在{before}之前少了開資料夾那格（open-workspace）",
+        control.display()
+    ))
+}
+
 /// 收尾那格與放棄後的收尾共用的「合併過了嗎」：PR 記著已合併，而且控制程式那份的 `now` 就是合併的那一版、或在它的歷史裡
 /// （你按〔合併〕時 PR 上有人多推過、合的是那一版）。合併的那一版不在控制程式那份時，先抓一次這件工作的分支再看。
 #[derive(Debug, Clone, PartialEq, Eq)]

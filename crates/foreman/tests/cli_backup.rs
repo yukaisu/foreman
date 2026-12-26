@@ -466,6 +466,26 @@ fn exit_codes_say_whether_to_try_again() {
     assert!(out.last().ends_with("1 件工作）"), "{}", out.all);
 }
 
+/// 有還沒推的改動沒留到：一件一行寫在前面，備份照樣算做好（換新版只看結束碼）。
+#[test]
+fn what_was_not_kept_is_printed_first() {
+    let s = Site::new("left-out");
+    s.new_job("一", false);
+    let mut control = s.db.clone().into_os_string();
+    control.push("-repos/j1");
+    std::fs::create_dir_all(control).unwrap();
+    let out = s
+        .foreman(&["backup", "--to", s.backups.to_str().unwrap()])
+        .ok();
+    let lines: Vec<&str> = out.all.lines().collect();
+    assert_eq!(lines[0], "第 1 件沒留到：專案沒登記", "{}", out.all);
+    assert!(
+        lines.len() == 2 && lines[1].starts_with("備份好了："),
+        "{}",
+        out.all
+    );
+}
+
 /// 資料檔壞了：先停下來 → 換回備份。備份之後開的那件在搬開的那份裡；控制程式起得來。
 #[test]
 fn a_broken_file_is_replaced_by_the_backup() {

@@ -32,7 +32,7 @@ use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::{Step, broken, failed, have, is_ancestor, need, passed, retrying, short};
 use crate::engine::program::workspace::branch::PREFIX;
-use crate::engine::program::workspace::{ci, ready};
+use crate::engine::program::workspace::{ci, no_control, ready};
 use crate::outbound::diff::commits;
 use crate::outbound::{self, Ci, Sent};
 use crate::workspace::git::Git;
@@ -49,9 +49,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     let control = &ctx.ws.control;
     if !git_dir(control).is_dir() {
-        return Ok(broken(
-            "還沒有控制程式那份：步驟表在推分支之前要有開資料夾那格（open-workspace）",
-        ));
+        return Ok(no_control(control, "推分支"));
     }
     if let Some(why) = ready(ctx.ws)? {
         return Ok(broken(why));

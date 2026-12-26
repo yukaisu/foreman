@@ -60,7 +60,14 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
     };
     let git = git_dir(control);
     if !git.is_dir() {
-        return Ok(broken("還沒有控制程式那份：查專案之前要有開資料夾那格").into());
+        // 不用 `no_control`：這種工作只有 `foreman project check` 開得了，叫人另開一件走不通。
+        return Ok(broken(format!(
+            "控制程式那份專案資料夾不在：{}。開好之後才不見的，找得回來就放回原位再按〔重試〕；\
+找不回來就按〔放棄〕，再下 foreman project check {}，會從全新的資料夾查起",
+            control.display(),
+            shell_word(&p.name)
+        ))
+        .into());
     }
     // 開好之後專案改登記到別的 repo、或這份已經查過：裡面不是要查的東西。拿掉任一個 tests/project_check.rs 會紅。
     let origin = Git::local(control)

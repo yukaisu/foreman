@@ -350,6 +350,25 @@ fn tell(control: &Path, kept: &[String]) -> Result<(), String> {
     put_file(&told_of(control), text.as_bytes())
 }
 
+/// 備份看的紀錄（`backup_work.rs`）。
+#[derive(PartialEq, Eq)]
+pub struct Noted {
+    pub text: Vec<u8>,
+    /// 測試之前切在哪一版、記號與主分支各指到哪；讀不懂是 `None`。
+    pub was: Option<(String, BTreeMap<String, String>)>,
+}
+
+/// 現在有沒有紀錄。只讀，不還原：專案的測試可能正在跑，所以只讀一次、不走 `read`（檔剛好被換成管道時它會一直等）。
+pub fn noted(control: &Path, max: u64) -> Result<Option<Noted>, String> {
+    let at = note_of(control);
+    if !has_note(control) {
+        return Ok(None);
+    }
+    let (text, _) = read_regular(&at, max).map_err(|e| format!("讀不了 {}：{e}", at.display()))?;
+    let was = parse(control, &text)?.map(|note| (note.head, note.refs));
+    Ok(Some(Noted { text, was }))
+}
+
 /// 讀紀錄；讀不懂、欄位的樣子不對回 `None`。讀不了（權限、磁碟）是錯，不當成讀不懂。
 fn read(control: &Path, at: &Path) -> Result<Option<Note>, String> {
     // 只讀一般的檔：被換成管道時，讀會一直等下去。
@@ -357,7 +376,11 @@ fn read(control: &Path, at: &Path) -> Result<Option<Note>, String> {
         return Ok(None);
     }
     let bytes = std::fs::read(at).map_err(|e| format!("讀不了 {}：{e}", at.display()))?;
-    let Ok(note) = serde_json::from_slice::<Note>(&bytes) else {
+    parse(control, &bytes)
+}
+
+fn parse(control: &Path, bytes: &[u8]) -> Result<Option<Note>, String> {
+    let Ok(note) = serde_json::from_slice::<Note>(bytes) else {
         return Ok(None);
     };
     let sha = |s: &String| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());

@@ -5,6 +5,7 @@
 //! 刻意不處理：硬碟卡到連強制砍都砍不掉時，這支自己也結束不了（作業系統的行為，README〈備份與還原〉寫怎麼辦）。
 
 use crate::backup::{self, Failed, Kind, Made, Order};
+use crate::backup_work::Limits;
 use crate::cmd_job;
 use crate::cmd_table::say;
 use crate::exit;
@@ -65,6 +66,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             kind: Kind::Manual,
             now,
             program: &flags.keep,
+            limits: Limits::default(),
             config: config.as_deref(),
         };
         // 收的那頭等不到、先走了也沒關係：整支程式跟著結束。
@@ -73,6 +75,16 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let wait = wait();
     match done.recv_timeout(wait) {
         Ok(Ok(Made { dir, note })) => {
+            // 還沒推的改動有沒留到的：備份照樣算做好（結束碼 0），一件一行說清楚。
+            for left in &note.left_out {
+                say(&left.say());
+            }
+            if note.left_out_more > 0 {
+                say(&format!("還有 {} 件也沒留到", note.left_out_more));
+            }
+            for on in &note.on_github {
+                say(&on.say());
+            }
             say(&format!(
                 "備份好了：{}（第 {} 版、{} 件工作）",
                 dir.display(),
