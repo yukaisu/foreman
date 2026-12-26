@@ -811,6 +811,23 @@ cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 
 第一行應該看到 `發布了：demo-gates 表第 2 版，從試用版轉成現行版`，第二行說還沒結束的舊工作有 1 件、照舊版走（改版用的表還沒發布，沒開改版工作，見「步驟表改版：讓 AI 逐件判斷舊工作」）；`job show` 第二行寫 `步驟表 demo-gates 表第 1 版（現行是第 2 版）`。
 
+**裝好的 foreman 自己附著一份步驟表**：編譯時把 repo 的 `tables/`（步驟表、提示詞、腳本）收進程式。發布附的那份不用在 repo 裡，也不會拿到資料夾裡已經更新到下一版的內容，可以一次給好幾個表名：
+
+```
+foreman table publish --shipped code-change small-fix --why "<為什麼發布>"
+```
+
+應該看到每份一行 `發布了：code-change 表第 N 版…`；一份沒成就停在那份，前面已經發布的留著。內容來自跑這行的那一支，測試環境要用 `~/.local/share/foreman-stage/bin/foreman` 並帶 `--db`。
+
+換上新版時步驟表不會自動發布，要先換版再發布。還沒發布的話，新首頁頁頂會亮一行，後面的指令整行照貼就好（用 zsh 的話只貼到 `#` 前面），發布完約 5 秒自己消失：
+
+| 頁頂寫的 | 怎麼辦 |
+|---|---|
+| `步驟表改好了還沒發布：<表名>。…` | 有空看的時候照貼。有做到一半的舊工作時會另開改版工作（見「步驟表改版：讓 AI 逐件判斷舊工作」），所以不自動發布 |
+| `步驟表 <表名>（現行第 N 版）現行的跟這一版程式附的不同，現行的可能比較新。…` | 現行的是裝好這一版之後才發布的，或附的那份以前用過、後來換掉了。要繼續用現行的就不用理；要換成附的才照貼 |
+
+貼錯了、把新的換成舊的：把原本那份再發布一次就換回來，拿回原本的號碼。不會提醒的：從來沒發布過的表（全新的表第一次要自己發布）、附的那份正在試用、只有步驟表檔裡的註解不同。裝回比較舊的程式時分不出誰新誰舊，可能寫成「還沒發布」，那時不要照貼。反過來，步驟表是故意改回以前發布過的內容時，會寫成「現行的可能比較新」，那時要照貼。
+
 不試了就取消試用版：`table drop-trial demo-gates --why <原因>`，已經用試用版開的工作照它的版本走完。其他規則：
 
 - 同一份內容只有一個號碼：跟現行版一樣的再發一次回「沒有變」，不多記一版；把舊內容再發一次，拿回它原本的號碼。
@@ -901,10 +918,10 @@ $F job switch 1 --seen 1 --to 2 --back-to mockup --why "試試" --db "$DB"
 改版本身也照一份步驟表走：`tables/upgrade.toml`，每一格做什麼、拿不準與換錯時怎麼手動處理，寫在旁邊的 `tables/upgrade.md`。要先發布它一次，之後發布別張表的新版才會開改版工作：
 
 ```
-foreman table publish tables/upgrade.toml --why "開始用改版工作"
+foreman table publish --shipped upgrade --why "開始用改版工作"
 ```
 
-沒發布過時，發布新版那行指令第二行會寫 `沒開改版工作：改版用的表還沒發布過`，舊工作照舊版走。發試用版、取消試用、沒有舊工作時也不開。升級控制程式之後 `tables/upgrade.toml` 有改（例如多了一格），照上面那行再發布一次：之後開的改版工作才用新的那份，已經開了的照它開工時那份走完。
+沒發布過時，發布新版那行指令第二行會寫 `沒開改版工作：改版用的表還沒發布過`，舊工作照舊版走。發試用版、取消試用、沒有舊工作時也不開。升級控制程式之後這份有改（例如多了一格），新首頁頁頂會提醒，照貼那行再發布一次（見「發布步驟表與試用版」）：之後開的改版工作才用新的那份，已經開了的照它開工時那份走完。
 
 下面用上一節的 `demo-gates` 走一遍，判斷那格換成假 AI（劇本照件號寫好答案），所以不用登入 Claude Code。資料檔放在 `/tmp`，在 repo 根目錄：
 
@@ -1283,7 +1300,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 | `grants`、`snoozes`、`seen` | 授權、晚點提醒、上次看過 | 還沒：網頁按鈕 |
 | `held`、`press_days` | 按了先等 10 秒的、每天按了幾次與幾次畫面過期 | 還沒：網頁按鈕 |
 | `chat` | 你在網頁說的與 AI 說的 | 還沒：網頁送話時、工人印出 AI 的話時 |
-| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`）；等 10 秒的選擇送不出去時（`held_refused`，那件動過或滿 7 天收掉）；某一格跑的時候盯著的檔變了（`guard_changed`，跟那件「沒做完」同一筆寫，按〔重試〕或〔放行重跑〕、送回去修、放棄收掉）；步驟表同一個寫法實際用的模型換了一版時（`model`，每種換法一則，你按〔全部看過〕收掉）；每天的備份沒做成、卡住、沒設定放哪時（`backup`，做成就收掉）；合併後你電腦上那份專案沒跟著更新時（`local_repo`，一個專案一則，更新好了收掉）；通知送不到 Google Chat 時（`notify`，送到了、或拿掉收訊網址就收掉） |
+| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`）；等 10 秒的選擇送不出去時（`held_refused`，那件動過或滿 7 天收掉）；某一格跑的時候盯著的檔變了（`guard_changed`，跟那件「沒做完」同一筆寫，按〔重試〕或〔放行重跑〕、送回去修、放棄收掉）；步驟表同一個寫法實際用的模型換了一版時（`model`，每種換法一則，你按〔全部看過〕收掉）；每天的備份沒做成、卡住、沒設定放哪時（`backup`，做成就收掉）；合併後你電腦上那份專案沒跟著更新時（`local_repo`，一個專案一則，更新好了收掉）；通知送不到 Google Chat 時（`notify`，送到了、或拿掉收訊網址就收掉）；這一版程式附的步驟表跟登記的現行版不同時（`tables`，還沒發布與現行的可能比較新各一則，發布了收掉） |
 | `reports` | 看回報 | 還沒：改版工作 |
 | `web_state`、`pair_keys` | 按鈕開了沒、配對過的瀏覽器（只存鑰匙的指紋） | 網頁後端（配對、`foreman web pair`／`off`）；`seen_all_at` 還沒：網頁按鈕 |
 
@@ -3003,7 +3020,7 @@ scripts/stage.sh deploy
 資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、編執行檔並記下要裝哪一份執行檔與步驟表（資料檔旁的 `.installed-sha256`、`.installed-tables-sha256`，沒記成就停、什麼都沒換）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始`、AI 起得來（最後一句不是 `AI 沒在跑：…`），再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。換版當下正在跑的工作不用管：它交件時對得上上面那兩份紀錄就照常往下走。仍會停一次的三種：派它的那一版還不認得步驟表清單（這次換版動到步驟表時）、這次換版改了某個步驟表檔能不能執行、服務檔這次真的被補了東西；看原因列的檔確認是換版改的，按〔重試〕。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
-~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
+~/.local/share/foreman-stage/bin/foreman table publish --shipped code-change --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
 ```
 
 應該看到發布成第幾版；回 `沒有變` 表示跟已發布的一樣。
@@ -3116,10 +3133,10 @@ scripts/stage.sh status
    ```
 
    ```
-   ~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "急修前重建測試環境" --db ~/.local/share/foreman-stage/foreman.db
+   ~/.local/share/foreman-stage/bin/foreman table publish --shipped code-change --why "急修前重建測試環境" --db ~/.local/share/foreman-stage/foreman.db
    ```
 
-   應該看到 `發布了：code-change 表第 2 版…`。這行不能省：setup 先發的是固定的舊版，不補的話，走的那一輪用的是舊流程。重建好就是裝著這一筆，不用再 deploy。
+   應該看到 `發布了：code-change 表第 2 版…`。這行不能省：setup 先發的是固定的舊版，不補的話，走的那一輪用的是舊流程。印 `不認得 --shipped` 是那一版還沒有這個寫法：在同一個資料夾改用 `table publish tables/code-change.toml`，後面照舊。重建好就是裝著這一筆，不用再 deploy。
 
 6. 走一輪。還是在那個資料夾：
 
@@ -3146,7 +3163,7 @@ scripts/stage.sh status
 | 大檢查紅了、是修正不夠 | 再修一筆，先進 main，再挑進同一條 rc：在第 2 步的資料夾下 `git fetch origin`、`git switch -c hotfix/2026-12-28-b origin/rc/2026-12-28`、`git cherry-pick -x <那一筆>`，從第 3 步接著走（已經在那個資料夾裡） |
 | 印 `還沒開始`，或那一筆寫 `沒跑完` | 再叫一輪（第 4 步那一塊）。是 GitHub 的分鐘數用完的話，叫幾次都不會跑，這次急修換不了正式版：停下來問使用者 |
 | 紅的原因是 `不是從主分支挑過來的` | 那條 rc 不能用了，留著不管，從第 2 步重來（同一天會編 `-2`） |
-| 修正改到 `tables/`（步驟表、給 AI 的提示詞） | 裝上去不會自己生效，新工作照資料檔裡發布過的那一版走。第 5 步裝好後、走一輪之前，用測試環境那支發布改到的那份（第 5 步最後一塊的寫法）；第 6 步 promote 之後，在同一個資料夾用正式那支再發布一次：`~/.cargo/bin/foreman table publish tables/<那份>.toml --why "急修：…" --db ~/.local/share/foreman/foreman.db`。兩次都要看到 `發布了：…第 N 版` |
+| 修正改到 `tables/`（步驟表、給 AI 的提示詞） | 裝上去不會自己生效，新工作照資料檔裡發布過的那一版走。第 5 步裝好後、走一輪之前，用測試環境那支發布改到的那份（第 5 步最後一塊的寫法）；第 6 步 promote 之後，用正式那支再發布一次：`~/.cargo/bin/foreman table publish --shipped <表名> --why "急修：…" --db ~/.local/share/foreman/foreman.db`。兩次都要看到 `發布了：…第 N 版`。印 `不認得 --shipped` 是那一版還沒有這個寫法：在同一個資料夾改用 `table publish tables/<那份>.toml`，後面照舊 |
 | 修正帶了資料檔的改版檔 | 改版檔要連號，中間隔著還沒上版的，挑過去會衝突或測試紅。不能在 rc 上改編號（正式版的資料檔會被記成別的版本）：停下來問使用者 |
 | 印 `不是從現在的正式版（…）分出來的` | 急修期間正式版換過了：從第 2 步重來 |
 | 印 `這條急修開好之後，正式版又急修過一次` | 另一條急修先換上去了：從第 2 步重來，新開的那條會包含它 |

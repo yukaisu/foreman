@@ -2,6 +2,8 @@
 //!
 //! - `publish <檔案> --why <原因> [--trial]`：讀檔、凍結，交給寫入那一層照規則改現行版或試用版
 //!   （規則只寫在 `writer.rs` 的 `publish_table`）。
+//! - `publish --shipped <表名>… --why <原因> [--trial]`：同上，內容拿這支程式自己附的那份（`shipped.rs`），不讀檔；
+//!   照給的順序一份一份發布，一份沒成就停，前面已經發布的不退。
 //! - `drop-trial <表名> --why <原因>`：取消試用版；已經用試用版開的工作照它的版本走完。
 //! - `list`：每個發布過的表名，現行版、試用版與各自還沒結束的件數。只讀，不搶鎖。
 //! - `diff <表名> <舊版號> <新版號>`：兩版逐格差在哪，與每件還沒結束、用舊版的工作照新版接著走會怎樣、
@@ -15,11 +17,12 @@ use crate::cmd_job::text::{self, Steps};
 use crate::cmd_job::{self, Ctx, open_reader, report};
 use crate::cmd_table::{print_problems, read_under, say};
 use crate::inbox::door::Door;
+use crate::shipped;
 use crate::store::{
     By, DropTrial, NoUpgrade, Publish, PublishOutcome, Read, StoreError, TableRow, TableVersion,
     UpgradeOpening, Words,
 };
-use foreman_core::snapshot::{self, Frozen};
+use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::switch::{self, How, Mark};
 use foreman_core::table;
 use std::ffi::OsString;
@@ -49,6 +52,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     };
     match parsed.cmd {
         Sub::Publish { file, why, trial } => publish(&ctx, &file, why, trial),
+        Sub::PublishShipped { names, why, trial } => publish_shipped(&ctx, &names, &why, trial),
         Sub::DropTrial { name, why } => drop_trial(&ctx, name, why),
         Sub::List => list(&ctx),
         Sub::Diff { name, old, new } => diff(&ctx, &name, old, new),
@@ -58,6 +62,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
 enum Sub {
     Publish {
         file: PathBuf,
+        why: Words,
+        trial: bool,
+    },
+    PublishShipped {
+        names: Vec<String>,
         why: Words,
         trial: bool,
     },
@@ -83,7 +92,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, String> {
         .first()
         .map(|a| a.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (mut db, mut why, mut trial) = (None, None, false);
+    let (mut db, mut why, mut trial, mut from_program) = (None, None, false, false);
     let mut positional: Vec<OsString> = Vec::new();
     let mut it = args.iter().skip(1);
     while let Some(arg) = it.next() {
@@ -104,6 +113,8 @@ fn parse(args: &[OsString]) -> Result<Parsed, String> {
             "--why" => value("--why", &mut why)?,
             "--trial" if trial => return Err("--trial 給了兩次".to_string()),
             "--trial" => trial = true,
+            "--shipped" if from_program => return Err("--shipped 給了兩次".to_string()),
+            "--shipped" => from_program = true,
             flag if flag.starts_with("--") => return Err(format!("不認得 {flag}")),
             _ => positional.push(arg.clone()),
         }
@@ -114,6 +125,9 @@ fn parse(args: &[OsString]) -> Result<Parsed, String> {
     }
     if trial && sub != "publish" {
         return Err(format!("table {sub} 不收 --trial"));
+    }
+    if from_program && sub != "publish" {
+        return Err(format!("table {sub} 不收 --shipped"));
     }
     let why = || -> Result<Words, String> {
         let raw = why
@@ -131,7 +145,26 @@ fn parse(args: &[OsString]) -> Result<Parsed, String> {
             )),
         }
     };
+    let names = || -> Result<Vec<String>, String> {
+        let known = shipped::names();
+        let have = known.join("、");
+        if positional.is_empty() {
+            return Err(format!("--shipped 後面要接表名，這支程式附的有：{have}"));
+        }
+        let given = positional.iter().map(|a| a.to_string_lossy());
+        given
+            .map(|n| match known.contains(&n.as_ref()) {
+                true => Ok(n.into_owned()),
+                false => Err(format!("這支程式沒有附「{n}」這份步驟表，有的是：{have}")),
+            })
+            .collect()
+    };
     let cmd = match sub.as_str() {
+        "publish" if from_program => Sub::PublishShipped {
+            names: names()?,
+            why: why()?,
+            trial,
+        },
         "publish" => Sub::Publish {
             file: PathBuf::from(one("步驟表檔的路徑")?),
             why: why()?,
@@ -202,6 +235,28 @@ fn publish(ctx: &Ctx, file: &Path, why: Words, trial: bool) -> u8 {
             return 1;
         }
     };
+    publish_frozen(ctx, snapshot, &frozen, why, trial)
+}
+
+/// 發布這支程式附的那幾份。一份沒成就停，回那份的結束碼。
+fn publish_shipped(ctx: &Ctx, names: &[String], why: &Words, trial: bool) -> u8 {
+    for name in names {
+        let code = match shipped::freeze_one(name) {
+            Ok((snapshot, frozen)) => publish_frozen(ctx, snapshot, &frozen, why.clone(), trial),
+            Err(problems) => {
+                print_problems(&problems);
+                1
+            }
+        };
+        if code != 0 {
+            return code;
+        }
+    }
+    0
+}
+
+/// 把凍結好的一份交出去登記，印結果。
+fn publish_frozen(ctx: &Ctx, snapshot: Snapshot, frozen: &Frozen, why: Words, trial: bool) -> u8 {
     if let Some(parent) = ctx.db.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(e) = crate::store::private::make_dir(parent)
     {
@@ -289,8 +344,10 @@ fn upgrade_line(ctx: &Ctx, u: &UpgradeOpening) -> Option<String> {
             NoUpgrade::NotCurrent | NoUpgrade::IsUpgrade => return None,
             NoUpgrade::NoOld => "沒有用舊版、還沒結束的工作，不用開改版工作".to_string(),
             NoUpgrade::NoUpgradeTable { old } => format!(
-                "{}，照舊版走；沒開改版工作：改版用的表還沒發布過，在 repo 根目錄先 foreman table publish tables/upgrade.toml --why <原因>{db}，之後發布新版才會開",
-                old_jobs(*old)
+                "{}，照舊版走；沒開改版工作：改版用的表還沒發布過，先 {} table publish --shipped upgrade --why <原因>{db}，之後發布新版才會開",
+                old_jobs(*old),
+                // 內容來自跑這行的那一支：只寫 `foreman` 的話，測試環境會用到正式版那支。
+                cmd_job::shell_word(&cmd_job::discuss::exe())
             ),
             NoUpgrade::BadUpgradeTable { old, detail } => format!(
                 "{}，照舊版走；沒開改版工作：改版用的表開不成工作：{detail}",
