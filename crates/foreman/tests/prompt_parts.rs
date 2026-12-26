@@ -387,11 +387,11 @@ fn the_risk_line_does_not_promise_a_stop_when_going_all_the_way() {
                 db.execute(sql, [job]).unwrap();
             }
             let text = r.prompt(job);
-            // 說了不會停、條件又核准過的，才補一句變了會停。
+            // 說了不會停或還不知道、條件又核准過的，才補一句變了會停。
             let but = text.contains("例外：完成條件核准過");
             assert_eq!(
                 but,
-                locked && (given || name == "skips"),
+                locked && (given || name != "stops"),
                 "{name}、{given}：{text}"
             );
             let (want, not) = match given || name == "skips" {

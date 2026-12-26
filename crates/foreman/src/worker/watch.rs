@@ -3920,9 +3920,12 @@ fn risk_text(
     let changed = (origin.filter(|o| o.by_you)).and_then(|o| o.first.zip(risk::value(&row.job)));
     let now = changed.map(|(_, now)| now);
     let gate = plan_gate(table, &row.job.facts).map_err(|e| e.to_string())?;
-    // 照上面說不會停的才要講例外；本來就會停、或沒有那一關的不講。
-    let passes =
-        matches!(gate, PlanGate::Skips { .. }) || (through && !matches!(gate, PlanGate::NoGate));
+    // 說了不會停、或還不知道停不停的才要講例外；本來就會停、或沒有那一關的不講。
+    let passes = match gate {
+        PlanGate::NoPlan | PlanGate::NoGate => false,
+        PlanGate::Stops { .. } => through,
+        PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
+    };
     let mut text = match gate {
         PlanGate::NoPlan => return Ok(None),
         PlanGate::NoGate => {
