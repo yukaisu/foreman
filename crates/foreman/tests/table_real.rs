@@ -926,3 +926,21 @@ fn a_big_job_takes_the_same_shots_as_a_small_fix() {
     assert!(one.contains("`foreman-from-user/shots/`"), "{one}");
     assert_eq!(one, look("prompts/small/code-review.md"));
 }
+
+/// 改任何一份正式的表，都要跑到「每一種停下都走得出去」那支（`always_a_way_out.rs`）。它跑得久，小檢查只在改到
+/// `scripts/long-tests.mjs` 替它登記的檔時才跑；加新表的人不會想到它，所以在每次都跑的這裡查。
+#[test]
+fn every_real_table_wakes_the_way_out_test() {
+    let script = std::fs::read_to_string(root().join("scripts/long-tests.mjs")).unwrap();
+    let (_, row) = script.split_once("\n  always_a_way_out: [").unwrap();
+    let (row, _) = row.split_once("\n  ],").unwrap();
+    let files = std::fs::read_dir(root().join("tables")).unwrap();
+    let missing: Vec<String> = files
+        .map(|f| format!("tables/{}", f.unwrap().file_name().to_str().unwrap()))
+        .filter(|f| f.ends_with(".toml") && !row.contains(&format!("'{f}'")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "scripts/long-tests.mjs 的 always_a_way_out 那一列少了：{missing:?}"
+    );
+}

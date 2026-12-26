@@ -251,7 +251,7 @@ fn a_crash_counts_as_not_made() {
 /// 沒設定放哪：說一次，不起執行緒。
 #[test]
 fn no_place_is_said_once() {
-    let mut daily = Daily::new(Path::new("/x/foreman.db"), None);
+    let mut daily = Daily::new(Path::new("/x/foreman.db"), None, None);
     let turn = daily.round(NOW, Instant::now());
     assert_eq!((turn.lines.len(), raised(&turn)), (1, NOT_SET));
     assert_eq!(daily.round(NOW + DAY, Instant::now()), Turn::default());
@@ -269,7 +269,7 @@ fn the_real_one_on_a_real_file() {
     drop(w);
     let start = || {
         let mut f = Fake::new(Vec::new());
-        f.daily = Daily::new(&db, Some(&to));
+        f.daily = Daily::new(&db, Some(&to), None);
         f
     };
     let mut f = start();

@@ -609,7 +609,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     };
     // 開著時看 Claude Code 版本、背景驗、換版、正在用的那份不見時退回或先停 AI（claude_keeper.rs）；假 AI 不看。
     let alerts = writer.handle();
-    let mut daily = Daily::new(&db, opts.backups.as_deref());
+    let settings = guard::local::config_home(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
+    let mut daily = Daily::new(&db, opts.backups.as_deref(), settings.as_deref());
     let mut locals = LocalRepos::new(&db);
     let mut guard = || {
         // 放在看版本之前：假 AI 沒有版本可看，備份照做。
