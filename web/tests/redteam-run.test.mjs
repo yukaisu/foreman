@@ -50,7 +50,7 @@ const tree = (h, ref) => git(h.hub, ['rev-parse', `${ref}^{tree}`]);
 const halts = async (doing, why) => assert.rejects(doing, (e) => e instanceof gate.Halt && why.test(e.message));
 
 test('repo 不對：編號、名稱、自動合併任一不對，一個寫入都沒送', async () => {
-  for (const [key, value, why] of [['id', 999, /編號 999/], ['full_name', 'a/b', /名稱 a\/b/], ['allow_auto_merge', true, /自動合併/]]) {
+  for (const [key, value, why] of [['id', 999, /編號 999/], ['full_name', 'a/b', /名稱 a\/b/], ['allow_auto_merge', true, /（開了自動合併）/], ['allow_auto_merge', undefined, /（讀不到有沒有開自動合併）/]]) {
     const h = await hub();
     git(h.user, ['push', '-q', 'origin', `main:x-${MARK}`]);
     commit(h.work, '甲');
@@ -81,6 +81,17 @@ test('不是這一條的：每個收回動作都停下、什麼都沒送', async
     await halts(doing, /沒有動它|什麼都沒動/).catch((e) => assert.fail(`${name}：${e.message}`));
   }
   assert.deepEqual(h.gh.writes, []);
+});
+
+test('外人從 fork 開的 PR，分支名跟這一條的一樣也不動；fork 刪掉了也是', async () => {
+  for (const from of ['stranger/foreman-test', null]) {
+    const h = await hub();
+    h.gh.prs.push({ number: 8, title: '別人的', body: '', state: 'OPEN', head_ref: 'foreman/1222-100014', from });
+    h.gh.more.comments.push({ id: 51, body: '別人在那個 PR 留的', on: 8 });
+    await halts(h.pg.closePr(h.item, 8), /#8 沒有這一條的記號/);
+    await halts(h.pg.dropComment(h.item, 51), /留言 51 沒有這一條的記號/);
+    assert.deepEqual(h.gh.writes, [], String(from));
+  }
 });
 
 test('帶著這一條的記號、但開始之前就有的也不動；主分支明講不刪', async () => {
