@@ -1036,7 +1036,36 @@ fn mockup_prompts_size_the_search() {
         hand_in.contains("這次算「整頁」的，`哪一塊照誰.png` 也列進 `mockups`"),
         "{hand_in}"
     );
-    assert_eq!(row(&small, "只改字")[2], "0 家");
+    // 整頁的做法：表格那一列指著它，六步少一步、或家數跟表格不同，AI 就照不了。
+    assert!(row(&big, "整頁 ")[2].starts_with("做一頁現在沒有的；"));
+    let whole = big.split("\n## 整頁的做法（").nth(1).expect("整頁的做法");
+    let whole = whole.split("\n## ").next().unwrap();
+    for step in [
+        "\n1. **列功能**：",
+        "\n2. **找 5～8 家**：",
+        "\n3. **每家走一遍**：",
+        "\n4. **挑一家當骨架**：",
+        "\n5. **對一次功能**：",
+        "\n6. **做一張 `哪一塊照誰.png`**：",
+    ] {
+        assert!(whole.contains(step), "整頁的做法少了{step}");
+    }
+    // 退回重畫：照他說的；沒說要怎樣才換另一個選擇；退過的不再拿出來。
+    for rule in [
+        "他說了要怎樣，就照他說的",
+        "只說哪一塊不對，換成那一列的「另一個選擇」",
+        "那格是「沒有」、或是他退過的做法，就從看過的別家再挑一個",
+        "他退過的做法寫進「為什麼照這個」、註明「你退過」，不再放在「另一個選擇」",
+    ] {
+        assert!(hand_in.contains(rule), "退回那段少了「{rule}」");
+    }
+    for (first, houses) in [
+        ("只改字", "0 家"),
+        ("只改按鈕", "3 家"),
+        ("多一塊新的", "3～4 家"),
+    ] {
+        assert_eq!(row(&small, first)[2], houses, "小修「{first}」");
+    }
     for only_big in ["哪一塊照誰", "5～8"] {
         assert!(!small.contains(only_big), "小修那份寫了 {only_big}");
     }
