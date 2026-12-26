@@ -11,7 +11,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { billed, busy } from '../../scripts/batch-local.mjs';
+import { billed, busy, note } from '../../scripts/batch-local.mjs';
 import { STALE_MIN } from '../../scripts/batch.mjs';
 
 const script = (name) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
@@ -128,6 +128,63 @@ test('分鐘數：不滿一分鐘算一分鐘，跳過與還沒完的不算', ()
   const start = Date.parse('2027-01-05T00:00:00Z');
   const job = (seconds, conclusion = 'success') => ({ conclusion, started_at: new Date(start).toISOString(), completed_at: seconds === null ? null : new Date(start + seconds * 1000).toISOString() });
   assert.equal(billed([job(0), job(13), job(61), job(600, 'failure'), job(30, 'skipped'), job(null), { ...job(60), started_at: null }, { ...job(60), started_at: 'x' }]), 1 + 1 + 2 + 10);
+});
+
+// 首頁那幾句（狀態檔的 `alerts`，控制程式讀了顯示）。`note` 直接給時間測先後順序。
+const T0 = Date.parse('2027-01-05T00:00:00Z');
+// state 沒給是還沒測過；hours 是結果標上去的時間，從 T0 起算。
+const commit = (name, state, hours = 0, description = '紅：clippy') => ({
+  oid: name.repeat(40), messageHeadline: `第 ${name} 張`,
+  status: state ? { context: { state, description, createdAt: new Date(T0 + hours * HOUR).toISOString() } } : null,
+});
+
+test('首頁那句「沒過」：兩種說明開頭都去掉，太長的只截中間', () => {
+  const bare = {};
+  note(bare, [commit('a', 'FAILURE', 0, null)], T0); // 人手動在 GitHub 標、沒寫說明
+  assert.match(bare.alerts.result, /沒過的是：沒寫是哪一步。/);
+  for (const description of ['紅：clippy', '在自己的電腦跑：紅：clippy']) {
+    const state = {};
+    note(state, [commit('a', 'FAILURE', 0, description)], T0);
+    assert.match(state.alerts.result, /跑到 aaaaaaaa 第 a 張 這一版時沒過，.*沒過的是：clippy。/);
+  }
+  const state = {};
+  note(state, [{ ...commit('a', 'FAILURE', 0, `紅：${'錯'.repeat(500)}`), messageHeadline: '長'.repeat(500) }], T0);
+  assert.ok(state.alerts.result.includes(` ${'長'.repeat(199)}… 這一版`));
+  assert.ok(state.alerts.result.includes(`${'錯'.repeat(199)}…。`));
+  assert.ok(state.alerts.result.endsWith('請編輯器裡的 AI 照 README〈大檢查〉修。'));
+});
+
+test('舊的那筆在補跑：不拿它下面的舊結果來講', () => {
+  // 原本綠、下面是舊的紅：補跑時不能冒出紅的。原本紅、下面是舊的綠：補跑時紅的那句不能收掉。
+  for (const [was, below, shown] of [['SUCCESS', 'FAILURE', false], ['FAILURE', 'SUCCESS', true]]) {
+    const state = {};
+    const older = commit('c', below, -10);
+    note(state, [commit('a'), commit('b', was, -1), older], T0);
+    const before = state.alerts.result;
+    assert.equal(before !== undefined, shown);
+    note(state, [commit('a'), commit('b', 'PENDING', 0), older], T0 + 60_000);
+    assert.equal(state.alerts.result, before, was);
+  }
+});
+
+test('首頁那句「超過一天沒有新結果」：從看到沒測過的改動算起，有新結果重算', () => {
+  const state = {};
+  const old = commit('a', 'SUCCESS', -72);
+  const see = (commits, hours) => { note(state, commits, T0 + hours * HOUR); return state.alerts.untested; };
+  assert.equal(see([commit('b'), old], 0), undefined); // 三天沒人合、剛合一筆
+  assert.equal(see([commit('b'), old], 24), undefined);
+  const text = see([commit('b'), old], 24.1);
+  assert.match(text, /^大檢查超過一天沒有新結果，.*node scripts\/batch\.mjs status/);
+  assert.equal(see([commit('c'), commit('b'), old], 30), text);
+  // 有結果的那筆在補跑、或掉出最近 100 筆：時間沒有變晚，不算新結果。
+  assert.equal(see([commit('b'), commit('a', 'PENDING', 31)], 31), text);
+  assert.equal(see([commit('c'), commit('b')], 32), text);
+  assert.equal(see([commit('c'), commit('b', 'ERROR', 33), old], 33), text); // 沒跑完不是結果
+  assert.equal(see([commit('c'), commit('b', 'SUCCESS', 34), old], 34), undefined);
+  assert.equal(see([commit('c'), commit('b', 'SUCCESS', 34), old], 57), undefined);
+  assert.ok(see([commit('c'), commit('b', 'SUCCESS', 34), old], 59));
+  assert.equal(see([commit('c', 'FAILURE', 60), old], 60), undefined);
+  assert.equal(state.untested, undefined);
 });
 
 // 每支測試各有自己的暫存 repo，同時跑不會互相影響。
@@ -342,6 +399,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
     const r = await s.run(['tick'], {}, async () => {
       for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
       await s.run(['off']);
+      await nap(1500); // 等它看到「開始測：」、存過一次
       s.put(join(s.dir, 'go'), '');
     });
     assert.equal(s.marked().state, 'FAILURE');
@@ -517,6 +575,140 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.equal(s.marked(), undefined);
   });
 
+  test('首頁那句「沒過」：沒設定叫人的、叫不到都照記；之後沒跑完字不變；變回綠的拿掉', async () => {
+    const s = site();
+    const see = async (state) => { s.world(state, { where: undefined }); await s.run(['tick']); return s.saved().alerts.result; };
+    const first = await see('FAILURE');
+    assert.match(first, /^大檢查沒過（.*沒過的是：測試。.*README〈大檢查〉修。$/);
+    s.teller(1);
+    assert.equal(await see('FAILURE'), first);
+    assert.equal(await see('ERROR'), first);
+    assert.equal(await see('SUCCESS'), undefined);
+  });
+
+  test('首頁那句等太久、起不來：該亮時記、字不變、開跑了就拿掉', async () => {
+    const s = site();
+    s.world();
+    const full = crowded({ cpu: 90 });
+    await s.run(['tick'], full);
+    assert.ok(Math.abs(s.saved().untested.since - Date.now()) < 60_000);
+    assert.equal(s.saved().alerts.late, undefined);
+    s.patch({ waiting: Date.now() - 13 * HOUR });
+    await s.run(['tick'], full);
+    const late = s.saved().alerts.late;
+    assert.match(late, /^大檢查等了 12 小時.*batch-local\.mjs round。$/);
+    await s.run(['tick'], crowded({ io: 90 }));
+    assert.equal(s.saved().alerts.late, late);
+    await s.run(['tick']);
+    assert.equal(s.saved().alerts.late, undefined);
+
+    writeFileSync(s.dirt, '');
+    s.world();
+    s.patch({ began: 0 });
+    await s.ticks(2);
+    assert.equal(s.saved().alerts.stuck, undefined);
+    await s.run(['tick']);
+    const stuck = s.saved().alerts.stuck;
+    assert.match(stuck, /連續好幾次跑不起來/);
+    await s.run(['tick']);
+    assert.equal(s.saved().alerts.stuck, stuck);
+    rmSync(s.dirt);
+    await s.run(['tick']);
+    assert.equal(s.saved().alerts.stuck, undefined);
+
+    // 開關切回 GitHub、最新那筆已在別處測過：不用這台跑了，兩句都收。
+    for (const [state, more] of [[undefined, { where: undefined }], ['SUCCESS', {}]]) {
+      s.patch({ alerts: { late: '太忙', stuck: '起不來' } });
+      s.world(state, more);
+      await s.run(['tick']);
+      assert.deepEqual([s.saved().alerts.late, s.saved().alerts.stuck], [undefined, undefined], String(state));
+    }
+  });
+
+  test('首頁那句起不來：起了檢查、還沒開始測就停的，中途也不消失', async () => {
+    const s = site();
+    // 假的 cargo 抓套件失敗，順手抄下那一刻的狀態檔。
+    s.put(join(s.bin, 'cargo'), '#!/bin/sh\ncp "$FAKE/home/.local/share/foreman-batch/state.json" "$FAKE/mid"\nexit 1\n', 0o755);
+    s.world();
+    s.put(join(s.share, 'state.json'), JSON.stringify({ alerts: { late: '太忙' } }));
+    const seen = () => JSON.parse(readFileSync(join(s.dir, 'mid'), 'utf8')).alerts;
+    await s.run(['tick']);
+    assert.equal(s.saved().alerts.late, '太忙'); // 還沒開始測
+    await s.ticks(2);
+    const { stuck, late } = s.saved().alerts;
+    assert.match(stuck, /連續好幾次跑不起來/);
+    assert.equal(late, undefined);
+    await s.run(['tick']);
+    assert.equal(seen().stuck, stuck);
+    // 起不來已經亮著時，之後又一直沒空：不再加一行「太忙」。
+    s.patch({ waiting: Date.now() - 13 * HOUR });
+    await s.run(['tick'], crowded({ cpu: 90 }));
+    assert.equal(s.saved().alerts.late, undefined);
+  });
+
+  test('開始測那一刻狀態檔寫不進去：這一輪照樣跑完、標得上', async () => {
+    const file = '"$FAKE/home/.local/share/foreman-batch/state.json.new"';
+    const s = site(`mkdir -p ${file}; sleep 2.5; rmdir ${file}; ${PASS}`);
+    s.world();
+    const r = await s.run(['round']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /首頁那兩句沒收成/);
+    assert.equal(s.marked().state, 'SUCCESS');
+  });
+
+  test('首頁那句等太久、起不來：一開始測就收，不等跑完（定時跑的、人叫的都一樣）', async () => {
+    for (const how of ['tick', 'round']) {
+      const s = site(`while [ ! -e "$FAKE/go" ]; do sleep 0.05; done; ${PASS}`);
+      s.world();
+      s.put(join(s.share, 'state.json'), JSON.stringify({ alerts: { late: '太忙', stuck: '起不來' } }));
+      let during;
+      const r = await s.run([how], {}, async () => {
+        for (let i = 0; i < 1200 && JSON.stringify(during) !== '{}'; i += 1) {
+          await nap(25);
+          during = s.saved().alerts;
+        }
+        s.put(join(s.dir, 'go'), '');
+      });
+      assert.equal(r.code, 0, r.out);
+      assert.deepEqual(during, {}, how);
+    }
+  });
+
+  test('首頁那句「定時連續出錯」：第 6 次才記、寫第一次的原文、沒過那句還在；成功一次就清', async () => {
+    const s = site();
+    s.world('FAILURE', { where: undefined });
+    await s.run(['tick']);
+    const red = s.saved().alerts.result;
+    s.world('FAILURE', { down: true });
+    await s.run(['tick']);
+    writeFileSync(join(s.dir, 'world.json'), '{'); // 後面幾次錯的原因不一樣
+    await s.ticks(4);
+    assert.equal(s.saved().alerts.offline, undefined);
+    await s.run(['tick']);
+    const offline = s.saved().alerts.offline;
+    assert.match(offline, /^看大檢查結果的定時連續出錯，.*第一次的錯是：連不上 api\.github\.com。/);
+    await s.run(['tick']);
+    assert.equal(s.saved().alerts.offline, offline);
+    assert.equal(s.saved().alerts.result, red);
+    s.world('FAILURE', { where: undefined });
+    await s.run(['tick']);
+    assert.doesNotMatch(readFileSync(join(s.share, 'state.json'), 'utf8'), /offline|error/);
+  });
+
+  test('第一次看、還在抓程式時下 off：不寫下「幾分鐘前看過」', async () => {
+    const s = site();
+    s.world();
+    const slow = join(s.dir, 'slow');
+    s.put(join(slow, 'git'), '#!/bin/sh\ncase "$*" in "fetch -q origin") echo 卡 >> "$FAKE/stuck"; while [ ! -e "$FAKE/go" ]; do sleep 0.05; done ;; esac\nexec /usr/bin/git "$@"\n', 0o755);
+    await s.run(['tick'], { PATH: `${slow}:${s.bin}:/usr/bin:/bin` }, async () => {
+      for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'stuck')); i += 1) await nap(25);
+      await s.run(['off']);
+      s.put(join(s.dir, 'go'), '');
+    });
+    assert.equal(s.ran().length, 1);
+    assert.equal(s.saved().at, undefined);
+  });
+
   test('分鐘數：公開時的不算；一天一行不重算；月底那天在下個月補上；到八成一個月叫一次，沒叫到下次再叫', async () => {
     const s = site();
     const file = join(s.share, 'minutes.tsv');
@@ -536,6 +728,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
     const used = 20 + 28 * 59;
     await on('2027-01-31', 1);
     assert.equal(lines().at(-1), `2027-01-30\t59\t${used}`);
+    assert.match(s.saved().alerts.minutes, /^GitHub 自動檢查 1 月的免費分鐘用了八成以上/); // 叫不到也記
     await on('2027-01-31');
     assert.equal(s.told().length, 2); // 第一次沒叫到，再叫一次
     assert.match(s.told()[1], new RegExp(`2027-01 到昨天用了 ${used} 分鐘`));
@@ -544,6 +737,11 @@ describe('起真的那支', { concurrency: 4 }, () => {
     await on('2027-02-02');
     assert.equal(lines().at(-1), '2027-02-01\t59\t59');
     assert.equal(s.told().length, 2);
+    assert.equal(s.saved().alerts.minutes, undefined);
+    s.patch({ alerts: { minutes: '舊的' } });
+    repo({});
+    await on('2027-02-03');
+    assert.equal(s.saved().alerts.minutes, undefined); // 改公開
   });
 
   test('on／off：寫出 systemd 認得的兩份、收得乾淨；核心寫錯、在會被刪的工作樹裡都不裝', async (t) => {

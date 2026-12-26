@@ -13,6 +13,7 @@
 //! - 資料檔每天自動備份一份到 `--backups`（`backup_daily.rs`）；沒給照開，頁頂亮提醒。
 //! - 工作合進主分支之後，你電腦上那份專案跟著更新（`local_repo/`）；更新不了頁頂亮提醒，工作照做。
 //! - 這一版附的步驟表還沒發布時頁頂亮提醒（`shipped.rs`），不自動發布。
+//! - 大檢查沒過、或它的定時停了，頁頂亮提醒（`batch_watch.rs`）；只有資料檔在預設位置時看。
 //! - 工作停下等你、這支停過、卡住時送一則到 Google Chat（`notify/`，另一條執行緒）；沒貼收訊網址就不送。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
@@ -33,6 +34,7 @@
 //!   印「接回工人 N 個」或「對不上收掉 N 個」（`worker::watch` 檔頭「重開後核對」）。
 
 use crate::backup_daily::Daily;
+use crate::batch_watch::BatchWatch;
 use crate::claude_keeper::{
     self, IDLE_HEAD, Idle, Keeper, Pinned, Real, Whereabouts, check_cmd, said_key, why_text,
 };
@@ -53,7 +55,7 @@ use crate::outbound::OutboundSpec;
 use crate::shipped::Shipped;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
-use crate::store::{ALERT_LOCAL_REPO, ALERT_TABLES, JobId, Millis};
+use crate::store::{ALERT_BATCH, ALERT_LOCAL_REPO, ALERT_TABLES, JobId, Millis};
 use crate::web::{self, pair::Pairing};
 use crate::worker::decoy;
 use crate::worker::editor::config_dir;
@@ -591,6 +593,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     for l in unread {
         say(&l);
     }
+    // 大檢查的紀錄檔在資料檔往上兩層（`batch.mjs` 的 `HOME`）。只有預設位置那一套看：測試環境與測試不能被這台真的結果影響。
+    let records = match (db_flag, full.parent().and_then(Path::parent)) {
+        (None, Some(data)) => Some(data.join("foreman-batch/state.json")),
+        _ => None,
+    };
+    let mut batch = BatchWatch::new(records);
     let mut keeper = match (launch, slot) {
         (Launch::Claude { pinned, setup, .. }, Some(slot)) => Some(Keeper::new(
             Paths::for_db(&db),
@@ -633,6 +641,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         // 這一版附的步驟表發布了沒有。
         let mut tell = |which: &str, open| put_alert(&alerts, ALERT_TABLES, which, open);
         for l in shipped.patrol(Instant::now(), &mut tell) {
+            say(&l);
+        }
+        // 大檢查紅了、或它的定時停了沒有。
+        let mut tell = |which: &str, open| put_alert(&alerts, ALERT_BATCH, which, open);
+        for l in batch.patrol(now, Instant::now(), &mut tell) {
             say(&l);
         }
         let Some(keeper) = keeper.as_mut() else {

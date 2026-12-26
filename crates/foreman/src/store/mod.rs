@@ -1372,6 +1372,8 @@ pub const ALERT_NOTIFY: &str = "notify";
 /// 這一版程式附的步驟表跟登記的現行版不同（`shipped.rs`）：`subject` 是 `new`（附的還沒發布）或 `other`（現行的可能比較新），
 /// 各一則。發布了、或兩邊又一樣就收掉。
 pub const ALERT_TABLES: &str = "tables";
+/// 大檢查沒過、沒有新結果、或它的定時停了這些（`batch_watch.rs`）：`subject` 是 `batch_watch::KEYS` 的一個，各一則。好了就收掉。
+pub const ALERT_BATCH: &str = "batch";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 
