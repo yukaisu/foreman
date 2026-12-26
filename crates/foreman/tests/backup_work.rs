@@ -2,8 +2,9 @@
 //!
 //! 邊界：真的 git、真的資料夾（`workspace_common::site`）、真的資料檔（當成副本直接傳）；遠端是同一台機器上的空 repo。
 //! 「備份途中控制程式動了」用 `pack_with` 的 `between` 演。放進備份資料夾那段在 `tests/backup.rs`，提醒什麼時候亮在 `tests/backup_daily.rs`。
-//! 拿掉會紅的：再讀一次比對（記號、清單鎖、資料夾編號各一支）、包成提交再打包（沒改到的大檔）、只留提交的退路、
-//! 收整組（逾時那支找留著的 git）、滿了就不再收、已經在 GitHub 的判斷。
+//! 拿掉會紅的：再讀一次比對（記號、清單鎖、資料夾編號各一支）、只留提交的退路、
+//! 收整組（`a_deadline_takes_down_what_git_started`）、滿了就不再收、已經在 GitHub 的判斷。
+//! 拿掉不會紅的：指到內容的記號先包成提交（現在一定另有一顆提交，git 自己就認得出哪些主分支有）、開頭先看鎖（後面那次比對也擋得到）。
 //! 保護不到：真的硬碟滿；真的跟正在跑的控制程式搶（只演幾個時間點）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -521,6 +522,36 @@ fn a_deadline_ends_with_its_block() {
     assert_eq!(until(past, || until(later, ask)), STUCK);
     assert_eq!(until(later, || (until(past, ask), ask())), (STUCK, 0));
     assert_eq!(ask(), 0);
+}
+
+/// 時間到時，git 自己另起的程式也一起收掉：只砍 git 的話，打包到一半的那支會留著繼續跑。
+#[test]
+fn a_deadline_takes_down_what_git_started() {
+    let dir = store_common::temp_dir("backup-group");
+    let mark = dir.join("started");
+    // 印出自己的編號再睡：等得到它真的起來了才算數。
+    let alias = format!("alias.x=!echo $$ > '{}'; sleep 300; true", mark.display());
+    let at = Instant::now() + Duration::from_secs(3);
+    let ask = || {
+        Git::local(&dir)
+            .args(["-c", &alias, "x"])
+            .output()
+            .unwrap()
+            .code
+    };
+    assert_eq!(until(at, ask), STUCK);
+    let pid = std::fs::read_to_string(&mark).unwrap();
+    let state = || {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+        // 已經結束、還沒被收走的（Z）不算在跑。
+        let state = stat.rsplit(") ").next()?.chars().next()?;
+        (state != 'Z').then_some(state)
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while state().is_some() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(state(), None, "git 起的程式還在跑");
 }
 
 fn lost(job: JobId, kind: Kind, only: Only) -> LeftOut {
