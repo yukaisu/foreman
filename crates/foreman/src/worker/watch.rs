@@ -2117,6 +2117,11 @@ impl<V: Services> Watcher<V> {
         } else {
             (Vec::new(), false)
         };
+        let agreed = if action == github::WAIT_CI {
+            self.reader.agreed(job).map_err(later)?
+        } else {
+            None
+        };
         let (local, red) = if matches!(action, github::WAIT_CI | github::MERGE) {
             self.reader.last_full_local(job).map_err(later)?
         } else {
@@ -2130,6 +2135,7 @@ impl<V: Services> Watcher<V> {
             title,
             issue: None,
             approved,
+            agreed,
             carried_allowed,
             looked: String::new(),
             asks_ci: false,
@@ -2794,6 +2800,7 @@ impl<V: Services> Watcher<V> {
                 title: None,
                 issue: None,
                 approved: Vec::new(),
+                agreed: None,
                 carried_allowed: false,
                 looked: String::new(),
                 asks_ci: false,

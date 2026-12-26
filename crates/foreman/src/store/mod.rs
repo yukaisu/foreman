@@ -27,7 +27,7 @@ pub use apply::grant::{ThroughStop, through_stop};
 pub use apply::leftovers::{SMALL_FIX, skip_kind};
 
 use crate::cmd_job::shell_word;
-use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
+use foreman_core::decide::{Effect, Event, Job, Note, Refusal, ResolvedIn};
 use foreman_core::needs_you::YouNeed;
 use foreman_core::place::Place;
 use foreman_core::progress::Progress;
@@ -1168,6 +1168,22 @@ pub struct PrSaid {
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.local_only`，不沿用舊值。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_only: bool,
+    /// `head` 比使用者同意的那一版只多了主分支的內容與解衝突的那幾處：只有等檢查判綠的那一刻可能有值
+    /// （`github/since_agreed.rs`），其他交回的、從資料檔讀出來的一律是 `None`。每次交回都整個換掉資料檔的 `prs.resolved`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<Box<Resolved>>,
+}
+
+/// 程式重算一次「使用者同意的那一版」跟主分支怎麼合，認得 PR 那一版只多了解衝突的那幾處（怎麼認見 `github/since_agreed.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolved {
+    /// 使用者同意的那一版。
+    pub from: String,
+    /// 比的是 PR 的哪一版。
+    pub at: String,
+    /// 併進來的主分支到哪個提交。
+    pub main: String,
+    pub places: Vec<ResolvedIn>,
 }
 
 /// 這台電腦最近一次整套檢查，結論是過（`Reader::last_full_local`）。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
