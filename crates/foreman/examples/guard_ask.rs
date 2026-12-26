@@ -1,0 +1,97 @@
+//! 拿一份指令清單逐條問這一版的擋法准不准：讀標準輸入（一行一筆 `{"cmd","cwd"}`），同樣的順序印
+//! `{"rule","why","cmd"}`（准的 `rule` 是空的）。`scripts/guard-compare.mjs` 把它放進兩個版本各編一支來比，
+//! 所以只用舊版也有的介面；清單裡的 `/AIDIR` 是 AI 自己的資料夾，判的時候換成真的路徑。
+//! 只看路徑、不寫任何東西。有一條讀不懂，整支結束碼 2 並說是第幾條。
+
+use foreman::guard::machine::{Machine, for_run, of_machine};
+use foreman::guard::rules::RULES;
+use foreman::guard::{Ask, Context, Verdict, answer, home_dir, local, mask};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const AI_DIR: &str = "/AIDIR";
+
+/// 保護位置照這台電腦算，跟控制程式派工時一樣。回傳 AI 資料夾：正式資料檔旁邊一個不存在的資料夾。
+fn context() -> Result<(Context, PathBuf), String> {
+    let home = home_dir();
+    let db = home.join(".local/share/foreman/foreman.db");
+    let work = home.join(".local/share/foreman/foreman.db-work/j0");
+    let mut own = of_machine(&Machine {
+        home: home.clone(),
+        exe: home.join(".cargo/bin/foreman"),
+        tables: std::env::var_os("GUARD_TABLES").map_or_else(PathBuf::new, PathBuf::from),
+        path_env: std::env::var("PATH").unwrap_or_default(),
+        claude_dir: home.join(".claude"),
+        db,
+        ..Machine::default()
+    });
+    if let Some(file) = local::default_file(None, Some(home.clone().into())) {
+        own.extend(local::load(&file, &home)?.unwrap_or_default());
+    }
+    let places = for_run(&home, &own, Some(&work));
+    Ok((Context { home, places }, work))
+}
+
+fn one(line: &str, ctx: &Context, work: &Path) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    let get = |k: &str| {
+        let s = v[k].as_str().ok_or(format!("少了 {k}"))?;
+        Ok::<_, String>(s.replace(AI_DIR, &work.to_string_lossy()))
+    };
+    let ask = Ask {
+        tool: "Bash".into(),
+        input: serde_json::json!({ "command": get("cmd")? }),
+        agent: None,
+        cwd: get("cwd")?.into(),
+        tool_use_id: String::new(),
+    };
+    let (rule, why) = match answer(RULES, &ask, ctx) {
+        Verdict::Deny { rule, why, .. } => (rule, why),
+        Verdict::Pass => Default::default(),
+    };
+    let shown = mask(v["cmd"].as_str().unwrap_or_default());
+    Ok(serde_json::json!({ "rule": rule, "why": mask(&why), "cmd": shown }).to_string())
+}
+
+fn run() -> Result<(), String> {
+    let (ctx, work) = context()?;
+    let text = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
+    // 空行跳過（手寫清單常有）；編號照原本的行。
+    let lines: Vec<(usize, &str)> = (text.lines().enumerate())
+        .filter(|(_, l)| !l.trim().is_empty())
+        .collect();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let size = lines.len().div_ceil(threads).max(1);
+    let parts: Vec<Result<Vec<String>, String>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = (lines.chunks(size))
+            .map(|part| {
+                s.spawn(|| {
+                    (part.iter())
+                        .map(|(i, line)| {
+                            one(line, &ctx, &work).map_err(|e| format!("清單第 {} 條：{e}", i + 1))
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        (jobs.into_iter())
+            .map(|j| j.join().unwrap_or_else(|_| Err("判到一半當掉".into())))
+            .collect()
+    });
+    // 全部判完、都沒錯才印：印到一半停下的話，外面看到的筆數會像是少了幾條。
+    let done = parts.into_iter().collect::<Result<Vec<_>, _>>()?;
+    for line in done.into_iter().flatten() {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}

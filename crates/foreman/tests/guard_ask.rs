@@ -1,0 +1,95 @@
+//! `examples/guard_ask`（比兩版擋法用的判定程式，`scripts/guard-compare.mjs` 叫它）問的是真的規則：該擋的擋、
+//! 該准的准，順序跟清單一樣，印出來的指令與原因都遮過長金鑰；讀不懂的行整支停下，不能少印幾筆當成功。
+//! 先編：cargo build --locked -p foreman --example guard_ask
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn bin() -> PathBuf {
+    let bin = Path::new(env!("CARGO_BIN_EXE_foreman"))
+        .parent()
+        .unwrap()
+        .join("examples/guard_ask");
+    assert!(
+        bin.exists(),
+        "找不到 {}；先編：cargo build --locked -p foreman --example guard_ask",
+        bin.display()
+    );
+    bin
+}
+
+fn ask(name: &str, lines: &str) -> Output {
+    let home =
+        std::env::temp_dir().join(format!("foreman-guard-ask-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let mut child = Command::new(bin())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env_remove("GUARD_TABLES")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(lines.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+    out
+}
+
+fn line(cmd: &str) -> String {
+    serde_json::json!({ "cmd": cmd, "cwd": "/AIDIR" }).to_string() + "\n"
+}
+
+#[test]
+fn answers_each_line_in_order_with_long_keys_masked() {
+    // 大小寫與數字都有、24 字以上：遮字認得出的長相。
+    let key = "Ab1".repeat(10);
+    let cmds = [
+        "cat ~/.ssh/id_ed25519".to_string(),
+        "ls".to_string(),
+        "cat /AIDIR/a".to_string(),
+        format!("echo {key}"),
+        format!("cat ~/.ssh/{key}"),
+    ];
+    let lines: String = cmds.iter().map(|c| line(c)).collect();
+    // 中間夾一個空行：跳過，不算一筆。
+    let out = ask("order", &lines.replacen('\n', "\n\n", 1));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains(&key), "長金鑰沒遮：{text}");
+    let got: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let rules: Vec<&str> = got.iter().map(|v| v["rule"].as_str().unwrap()).collect();
+    let denied = "places-by-command";
+    assert_eq!(rules, [denied, "", "", "", denied], "{text}");
+    assert_eq!(got[0]["cmd"], cmds[0]);
+    assert_eq!(got[2]["cmd"], cmds[2], "印清單原本的寫法，不是換過的路徑");
+    assert!(
+        got[0]["why"].as_str().unwrap().contains("SSH 金鑰"),
+        "{text}"
+    );
+    assert_eq!(got[1]["why"], "");
+}
+
+#[test]
+fn a_bad_line_stops_the_whole_run_and_says_which() {
+    let out = ask("bad", &format!("{}{{\"cmd\":\"ls\"}}\n", line("ls")));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("清單第 2 條：少了 cwd"), "{err}");
+}
