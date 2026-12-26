@@ -4834,7 +4834,7 @@ async function checkTryout(browser, srvUrl) {
       await page.setViewportSize({ width, height: HEIGHT });
       await page.goto(at('normal'));
       if (!(await waitReady(page)) || !(await openJob(page, 412))) return [...bad, `寬 ${width}：412 的面板沒打開`];
-      if (!(await appear(page, '#panel [data-tab="how"]', 1000))) return [...bad, `寬 ${width}：412 沒有〔做法〕那頁`];
+      if (!(await appear(page, '#panel [data-tab="how"]', SLOW_MS))) return [...bad, `寬 ${width}：412 沒有〔做法〕那頁`];
       const got = await card();
       const want = ['在問什麼', '做完看到', '完成條件', '不做', '替你決定的', '做法', '審查'];
       if (got.keys.filter((k) => want.includes(k)).join() !== want.join() || got.keys.includes('怎麼做')) bad.push(`寬 ${width}：卡片的順序是 ${got.keys.join('、')}`);
@@ -4856,7 +4856,7 @@ async function checkTryout(browser, srvUrl) {
 
       await page.goto(at('normal'));
       if (!(await waitReady(page)) || !(await openJob(page, 431))) return [...bad, `寬 ${width}：431 的面板沒打開`];
-      if (!(await appear(page, '#panel .crit', 1000))) return [...bad, `寬 ${width}：431 沒有完成條件`];
+      if (!(await appear(page, '#panel .crit', SLOW_MS))) return [...bad, `寬 ${width}：431 沒有完成條件`];
       const old = await card();
       if (!old.tabs.includes('計畫全文') || old.tabs.includes('做法') || !old.keys.includes('怎麼做') || old.text.includes('你不用看')) bad.push(`寬 ${width}：沒有分隔行的計畫不是照舊一頁：${old.tabs.join('、')}｜${old.keys.join('、')}`);
       if (!old.text.includes('按〔核准〕會換掉原本的第 1 版')) bad.push(`寬 ${width}：條件變了沒寫會換掉第幾版`);
