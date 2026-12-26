@@ -937,7 +937,7 @@ fn relative_paths_work() {
         .env("FOREMAN_TEST_AS", "editor")
         .output()
         .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout) + &*String::from_utf8_lossy(&out.stderr);
+    let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
     assert_eq!(out.status.code(), Some(0), "{said}");
     assert!(said.contains("第 1 件放回去了"), "{said}");
     assert_eq!(d.names(), ["j1", "j1", "j1.owner"]);
