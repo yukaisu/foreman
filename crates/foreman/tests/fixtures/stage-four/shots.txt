@@ -1,0 +1,4 @@
+fake: record {{DIR}}/ai.record
+fake: sh cp '{{DIR}}/after-phone.png' '{{DIR}}/after-desktop.png' .
+fake: files {"did":"拍了書單頁，依出版年排好的樣子","files":[{"path":"after-phone.png","change":"added"},{"path":"after-desktop.png","change":"added"}]}
+fake: form {"mockups":["after-phone.png","after-desktop.png"]}

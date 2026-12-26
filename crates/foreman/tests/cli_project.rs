@@ -198,8 +198,8 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
     assert_eq!(
         o.out,
         format!(
-            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還不能開改程式的工作，正在查（工作 1）\n\
-             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（小修會停下來等你登記）；自動開的小修要等你按〔開始〕；還不能開改程式的工作\n"
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 還沒登記，畫面 還沒登記（改程式的工作會停下來等你登記）；自動開的小修要等你按〔開始〕；還不能開改程式的工作，正在查（工作 1）\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 還沒登記，畫面 還沒登記（改程式的工作會停下來等你登記）；自動開的小修要等你按〔開始〕；還不能開改程式的工作\n"
         )
     );
 }
