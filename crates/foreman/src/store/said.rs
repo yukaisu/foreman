@@ -390,7 +390,11 @@ impl Reader {
                     said.push((h.at, criteria_edit(&old, items, why)));
                 }
             }
-            Note::GrantPassed { step, .. } if gate(table, *step) => by_grant = true,
+            Note::GrantPassed { step, .. } | Note::AgreedPassed { step, .. }
+                if gate(table, *step) =>
+            {
+                by_grant = true;
+            }
             Note::Approved { step } if gate(table, *step) => {
                 out.by_you = Some(!std::mem::take(&mut by_grant));
             }

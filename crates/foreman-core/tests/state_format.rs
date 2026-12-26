@@ -3,7 +3,7 @@
 //! 這裡寫死的字串一變，等於改了資料檔結構——已經存在資料檔裡的舊資料會讀不回來。
 //!
 //! 邊界：八種狀態、六種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
-//! `Note` 36 種、`Skip` 4 種、`Effect` 3 種各一件（另一張表）。
+//! `Note` 37 種、`Skip` 4 種、`Effect` 3 種各一件（另一張表）。
 //! 轉成 JSON 要等於寫死的字串、轉回來要等於原本那件；多一個欄位、少一個欄位、不認得的種類都要拒絕。
 //! 例外：工作的 `lost`（每一格連續幾次工人不見）與 `criteria`（完成條件）是後來加的，舊資料沒有，
 //! 所以少了照樣讀得進來、空的時候不寫出來（`lost_may_be_missing_and_is_left_out_when_empty`、
@@ -16,7 +16,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::criteria::{Criteria, Locked};
-use foreman_core::decide::{ChildSpec, Effect, Feedback, Job, Note, Skip, Status, Why};
+use foreman_core::decide::{ChildSpec, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -558,6 +558,19 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"grant_passed","step":6,"what":"plan"}"#,
         ),
         (
+            Note::AgreedPassed {
+                step: 6,
+                from: "a1".into(),
+                main: "m2".into(),
+                places: vec![ResolvedIn {
+                    path: "src/a.rs".into(),
+                    n: 2,
+                    lines: 14,
+                }],
+            },
+            r#"{"kind":"agreed_passed","step":6,"from":"a1","main":"m2","places":[{"path":"src/a.rs","n":2,"lines":14}]}"#,
+        ),
+        (
             Note::WrapUpPassed { step: 9 },
             r#"{"kind":"wrap_up_passed","step":9}"#,
         ),
@@ -671,6 +684,7 @@ fn note_index(note: &Note) -> usize {
         Note::QuestionAnswered { .. } => 33,
         Note::WrapUpPassed { .. } => 34,
         Note::AutoStarted { .. } => 35,
+        Note::AgreedPassed { .. } => 36,
     }
 }
 
@@ -724,7 +738,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 36, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 37, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

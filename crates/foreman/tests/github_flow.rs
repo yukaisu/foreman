@@ -10,6 +10,8 @@
 //! 按重試重跑那格；別人推的那一版跟主分支衝突、AI 全選這件的寫法也照樣記下主分支併進來了；取消〔先同意合併〕後自己併的不算、
 //! 再按一次〔合併〕又算。別人直接推上 PR 的提交：有金鑰就停、照印的指令拿掉後走得回合併卡；退回去修不蓋掉它；
 //! 衝突解完清單還在（直接叫動作的在 `github_others.rs`）。
+//! 同意過（按過〔合併〕、勾著〔檢查過了就自己合〕）之後碰到衝突：AI 解完、審過就自己合一次，歷史看得出照哪次同意；過關之後還沒合掉時
+//! 暫停再開始、說過話再〔放行重跑〕、取消勾都不合，只按〔放行重跑〕的照合。
 //! 等檢查時主分支就改了同一行：不停下來問，退回實作、解完重走一遍才停在關卡，按一次就合；先勾的〔檢查過了就自己合〕、
 //! 解之前那次本機檢查的「過」都不算數，開著〔做到好〕的重新審過才自己合；最多退兩次，第三次停下、按重試再退。
 //! 〔做到好〕自己走進合併那格、在等檢查時按〔停〕：GitHub 沒收到合併，之後檢查綠了、主分支往前走也不合，按〔合併〕才合一次。
@@ -1944,7 +1946,7 @@ fn a_conflict_found_while_waiting_for_checks_needs_only_one_press() {
     assert_eq!(text, "pub fn a() { 解好; }\n");
 }
 
-/// 先勾〔檢查過了就自己合〕只認勾的那一版：等檢查時碰到衝突、AI 解完是新的一版，停下等你按。
+/// 先勾〔檢查過了就自己合〕、等檢查時碰到衝突、AI 解完是新的一版，而這份表沒有審程式那格：沒有人審過，停下等你按。
 #[test]
 fn agreeing_ahead_does_not_cover_a_conflict_the_ai_resolved() {
     let mut r = Rig::new("ghf-wait-conflict-ahead");
@@ -2392,4 +2394,210 @@ fn cleanup_of_a_project_without_a_remote_never_asks_github() {
     r.approve(job);
     assert_eq!(r.until_it_stops(job), Status::Done);
     assert!(r.site.remote_branch(&b).is_some());
+}
+
+impl Rig {
+    /// 專案登記過哪些檔算畫面（沒登記時，解完衝突一律停下等你按）。
+    fn screens_known(&self) {
+        let project = foreman::store::Project {
+            ui_paths: Some(vec!["web/".to_string()]),
+            ..self.site.project()
+        };
+        self.h.set_project(project, By::Program).unwrap();
+        store_common::mark_checked(&self.db, "demo");
+    }
+
+    /// 歷史裡「照先前同意的那一版由程式過了」那幾行。
+    fn passed_as_agreed(&self, job: JobId) -> Vec<String> {
+        (job_show(&self.db, job).lines())
+            .filter(|l| l.contains("照你先前同意的那一版"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 表收得了的一件：勾著〔檢查過了就自己合〕、等檢查時碰到衝突、AI 解完審過、自己走進合併那格，停在那裡等檢查。
+    /// 回（工作, 勾的那一版）。
+    fn merging_as_agreed(&mut self) -> (JobId, String) {
+        self.screens_known();
+        self.sys.behind.borrow_mut().hub = Some(self.site.hub());
+        self.main_moves(1);
+        let job = self.agree_while_checks_run(snap_of(&reviewed_first("")));
+        let agreed = self.pr(job).2;
+        self.until_merging();
+        assert_ne!(self.pr(job).2, agreed);
+        assert_eq!(self.passed_as_agreed(job).len(), 1);
+        (job, agreed)
+    }
+
+    /// 叫停、說話、重跑這幾種在合併那格做完之後怎麼收場：等它停下或走到合併後面，回 GitHub 收到幾次合併。
+    fn merged_in_the_end(&mut self, job: JobId) -> usize {
+        self.hub_ci(fake::Ci::Green);
+        self.until_it_stops(job);
+        self.calls("merged ")
+    }
+
+    /// 暫停、等那次執行被收掉、拉回本週再開始。照指令送的寫法：合併那格在跑時網頁沒有〔暫停〕那顆。
+    fn pause_and_start(&mut self, job: JobId) {
+        use foreman::store::{Move, MoveAct, Shelf};
+        let send = |r: &Rig, mv: Move| {
+            let actor = Actor::Cli {
+                seen: r.version(job),
+            };
+            let act = MoveAct {
+                job,
+                mv,
+                actor,
+                grasp: None,
+            };
+            r.h.move_job(act).unwrap();
+        };
+        send(self, Move::To(Shelf::Paused));
+        self.tick_until("合併那格被收掉", |r| {
+            r.sys.behind.borrow().running.is_none()
+        });
+        send(self, Move::To(Shelf::ThisWeek));
+        send(self, Move::Start);
+    }
+
+    /// 你在〔對話〕說一句，當成 AI 讀過了。
+    fn said_and_heard(&self, job: JobId) {
+        let act = foreman::store::MarkAct::Say {
+            job,
+            text: "先不要合".to_string(),
+            now: cmd_job::now(),
+        };
+        self.h.mark(act).unwrap();
+        self.sql("UPDATE chat SET run = 1, delivered_at = 1 WHERE who = 'you'");
+    }
+}
+
+/// 同意過之後主分支動了撞到同一行：AI 解完、檢查過、審過就自己合，GitHub 只收到一次，歷史看得出照的是哪一版。
+/// 一種是先勾〔檢查過了就自己合〕、等檢查時碰到；一種是按了〔合併〕、合併那格才碰到。
+#[test]
+fn a_conflict_after_you_agreed_merges_without_another_press() {
+    let mut r = Rig::new("ghf-agreed-tick");
+    r.screens_known();
+    r.main_moves(1);
+    let ticked = r.agree_while_checks_run(snap_of(&reviewed_first("")));
+    let agreed = r.pr(ticked).2;
+    r.until_gate(ticked, "after");
+    let done = |r: &Rig, job: JobId, agreed: &str| {
+        assert_eq!(r.calls("merged "), 1);
+        let text = r.main_file("src/lib.rs").unwrap();
+        assert_eq!(text, "pub fn a() { 解好; }\n");
+        let said = r.passed_as_agreed(job);
+        assert!(
+            said.len() == 1
+                && said[0].contains(&agreed[..7])
+                && said[0].contains("src/lib.rs 1 處（共 1 行）"),
+            "{said:?}"
+        );
+    };
+    done(&r, ticked, &agreed);
+
+    let mut r = Rig::new("ghf-agreed-press");
+    r.screens_known();
+    r.sys.behind.borrow_mut().hub = Some(r.site.hub());
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    let agreed = r.press_merge(job);
+    r.until_merging();
+    on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
+    r.hub_ci(fake::Ci::Green);
+    r.until_gate(job, "after");
+    assert_eq!(r.reasons(job, "merge").len(), 1, "合併那格碰到一次衝突");
+    done(&r, job, &agreed);
+}
+
+/// 解完衝突推上新版後，首頁那一格還勾著；從首頁取消勾，就停下不合。
+#[test]
+fn unticking_after_the_conflict_was_solved_keeps_it_from_merging() {
+    let mut r = Rig::new("ghf-agreed-untick");
+    r.screens_known();
+    r.main_moves(1);
+    let job = r.agree_while_checks_run(snap_of(&reviewed_first("")));
+    let agreed = r.pr(job).2;
+    r.tick_until("推上解好的那一版", |r| r.pr(job).2 != agreed);
+    assert_eq!(r.on_web(job)["grants"]["merge"], true);
+    let reply = r.press(job, "B25", serde_json::json!({"on": false}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(r.on_web(job)["grants"]["merge"], false);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0);
+}
+
+/// 照先前的同意過了關、合併那格還在等檢查：暫停再開始就不算了、停下等你；〔放行重跑〕是叫它接著合。
+#[test]
+fn after_passing_a_pause_stops_it_and_a_retry_goes_on() {
+    let mut r = Rig::new("ghf-agreed-pause");
+    let (job, _) = r.merging_as_agreed();
+    r.pause_and_start(job);
+    assert_eq!(r.merged_in_the_end(job), 0);
+    r.until_gate(job, "approve-merge");
+
+    let mut r = Rig::new("ghf-agreed-retry");
+    let (job, _) = r.merging_as_agreed();
+    r.hub_ci(fake::Ci::Skipped);
+    assert_eq!(r.stopped(job).0, "merge");
+    r.hub_ci(fake::Ci::Green);
+    r.retry(job);
+    assert_eq!(r.merged_in_the_end(job), 1);
+}
+
+/// 過關之後主分支又往前走（沒衝突），程式併好的那一版檢查紅過一次又變綠、再次自己過關，合併那格又在等檢查。
+fn carried_and_passed_again(name: &str) -> (Rig, JobId) {
+    let mut r = Rig::new(name);
+    let (job, _) = r.merging_as_agreed();
+    let branch = r.branch(job);
+    let before = r.site.remote_branch(&branch);
+    on_main(&r.site, "news", "news.txt", "x\n");
+    r.tick_until("併好主分支推上去", |r| {
+        r.site.remote_branch(&branch) != before
+    });
+    let carried = r.site.remote_branch(&branch).unwrap();
+    r.site.hub_set(|st| {
+        st.faults.ci.insert(carried.clone(), fake::Ci::Red);
+    });
+    r.tick_until("併好的那一版紅了", |r| {
+        !r.reasons(job, "merge").is_empty()
+    });
+    r.site.hub_set(|st| {
+        st.faults.ci.remove(&carried);
+        st.faults.ci_default = fake::Ci::Green;
+    });
+    {
+        let mut behind = r.sys.behind.borrow_mut();
+        behind.running = None;
+        behind.hub = Some(r.site.hub());
+    }
+    r.until_merging();
+    r.until_running(job, "merge");
+    assert_eq!(r.pr(job).2, carried);
+    (r, job)
+}
+
+#[test]
+fn a_version_carried_over_main_follows_the_same_agreement() {
+    let (mut r, job) = carried_and_passed_again("ghf-agreed-carried");
+    assert_eq!(r.merged_in_the_end(job), 1, "什麼都不做");
+}
+
+#[test]
+fn pausing_a_carried_version_stops_it() {
+    let (mut r, job) = carried_and_passed_again("ghf-agreed-carried-pause");
+    r.pause_and_start(job);
+    assert_eq!(r.merged_in_the_end(job), 0);
+}
+
+#[test]
+fn talking_then_retrying_a_carried_version_stops_it() {
+    let (mut r, job) = carried_and_passed_again("ghf-agreed-carried-say");
+    r.hub_ci(fake::Ci::Skipped);
+    assert_eq!(r.stopped(job).0, "merge");
+    r.said_and_heard(job);
+    r.hub_ci(fake::Ci::Green);
+    r.retry(job);
+    assert_eq!(r.merged_in_the_end(job), 0);
 }

@@ -197,6 +197,7 @@ fn press(note: &Note) -> Press {
         | Note::Judged { .. }
         | Note::RiskSet { .. }
         | Note::GrantPassed { .. }
+        | Note::AgreedPassed { .. }
         | Note::WrapUpPassed { .. }
         | Note::AutoStarted { .. }
         | Note::CriteriaDraftEdited { .. }
