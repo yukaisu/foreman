@@ -45,6 +45,7 @@ use super::open::{base_gone, fetch_main, lost_base};
 use super::tidy::fetch_cmd;
 use super::{CI_DIR, broken, ci, need, no_control, ready, rerun_mark};
 use crate::cmd_job::shell_word;
+use crate::guard::prints::AGAIN;
 use crate::store::Project;
 use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{markers, merge_tree, still_marked, unlike_both};
@@ -424,13 +425,13 @@ fn cannot_tell(control: &Path, ai: &Path, [now, m, given]: [&str; 3]) -> Result<
     let ai = ai.display();
     Ok(if left.is_empty() {
         format!(
-            "分不出 AI 那份有沒有主分支的改動，先不存。看過 {ai} 的改動沒問題，就跑 {go_on} ，再按〔重試〕：\
+            "分不出 AI 那份有沒有主分支的改動，先不存。看過 {ai} 的改動沒問題，就跑 {go_on} ，再{AGAIN}：\
              這一輪當一般改動存，之後會再跟主分支比一次"
         )
     } else {
         format!(
-            "分不出 AI 那份有沒有主分支的改動，先不存；這幾個檔還有衝突記號：{}。到 {ai} 整理掉，再按〔重試〕；\
-             那幾行本來就該在的話，跑 {go_on} ，再按〔重試〕",
+            "分不出 AI 那份有沒有主分支的改動，先不存；這幾個檔還有衝突記號：{}。到 {ai} 整理掉，再{AGAIN}；\
+             那幾行本來就該在的話，跑 {go_on} ，再{AGAIN}",
             names(&left)
         )
     })

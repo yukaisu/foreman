@@ -26,6 +26,12 @@ pub const MARKERS: [&str; 2] = ["<<<<<<< ", ">>>>>>> "];
 /// 專案沒設 `conflict-marker-size` 時的長度。
 const MARKER_SIZE: usize = 7;
 
+/// 記號設得比這還長時，只認前面這麼多個字：長度是專案寫的，照樣做出來會吃光記憶體，控制程式打開暫停的卡就跟著當掉。
+const LONGEST: usize = 1000;
+
+/// 一次最多給 `git grep` 幾個檔名：全放進一個指令會太長、叫不起來。
+const FILES_AT_ONCE: usize = 1000;
+
 /// 合起來的結果。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Merged {
@@ -203,10 +209,16 @@ pub fn markers(control: &Path, at: &str, files: &[String]) -> Result<Vec<[String
     let sizes: Vec<[String; 2]> = (parts.as_chunks::<3>().0.iter())
         .map(|[_, _, value]| {
             let value = String::from_utf8_lossy(value);
-            let digits: String = value.chars().take_while(char::is_ascii_digit).collect();
-            let size = digits.parse().ok().filter(|n| *n > 0);
-            let size = size.unwrap_or(MARKER_SIZE);
-            ["<", ">"].map(|c| c.repeat(size) + " ")
+            let digits = value.strip_prefix('+').unwrap_or(&value);
+            let end = digits.find(|c: char| !c.is_ascii_digit());
+            // git 收成 32 位元的整數，超過的繞回來。
+            let size = digits[..end.unwrap_or(digits.len())].parse::<i64>();
+            let size = size.map_or(0, |n| n as i32);
+            let size = usize::try_from(size).ok().filter(|n| *n > 0);
+            match size.unwrap_or(MARKER_SIZE) {
+                n if n > LONGEST => ["<", ">"].map(|c| c.repeat(LONGEST)),
+                n => ["<", ">"].map(|c| c.repeat(n) + " "),
+            }
         })
         .collect();
     if sizes.len() != files.len() {
@@ -229,7 +241,9 @@ pub fn still_marked(
     }
     let start = format!("{rev}:");
     let mut found = Vec::new();
-    for (marks, files) in groups {
+    let batches =
+        (groups.iter()).flat_map(|(m, all)| all.chunks(FILES_AT_ONCE).map(move |f| (m, f)));
+    for (marks, files) in batches {
         let out = Git::local(repo)
             .args(["grep", "-l", "-z"])
             .args(marks.iter().flat_map(|m| ["-e".into(), format!("^{m}")]))

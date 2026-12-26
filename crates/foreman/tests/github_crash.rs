@@ -20,6 +20,7 @@ use foreman::engine::program::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use foreman::store::OtherCommit;
 use foreman::worker::collect::{Collector, GitChanged};
 use foreman::worker::message::CollectKind;
+use foreman::workspace::merge_tree::still_marked;
 use foreman::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_HANDING, REF_MERGING, REF_PLACING, put_back, read_ref, set_ref,
     snapshot,
@@ -925,6 +926,40 @@ fn sent_back_while_the_ai_copy_catches_up_keeps_someone_elses_file() {
     }
 }
 
+/// 自動併主分支停在記號換了、檔還沒換：重來要把兩份的檔都補換完。只看 HEAD 與 `ai-tree` 會以為換過了。
+#[test]
+fn merging_main_in_again_finishes_swapping_the_files() {
+    let (s, pr) = opened("ghc-catch-up-again");
+    s.on_main("x", &[("one.txt", Some(b"1\n"))]);
+    let head = pr.head.clone();
+    let o = s.gh_order(1, 6, "merge", Some(pr), &[head.as_str()]);
+    for stop in ["merge:advanced", "merge:synced"] {
+        let cut = act_with(&o, &mut |at| match at {
+            at if at == stop => Err("被砍了".into()),
+            _ => Ok(()),
+        });
+        cut.unwrap_err();
+    }
+    let c = s.control(1);
+    for dir in [&c, &s.ai(1)] {
+        assert!(dir.join("one.txt").exists(), "{}", dir.display());
+    }
+    assert_eq!(read_ref(&c, REF_PLACING).unwrap(), None);
+}
+
+/// 檔多到一個指令放不下時分批找，照樣列得出來。
+#[test]
+fn markers_are_found_among_very_many_files() {
+    let s = site("ghc-many");
+    s.coded(1, "<<<<<<< 甲\n");
+    let c = s.control(1);
+    let pad = "很長的資料夾名/".repeat(3);
+    let mut files: Vec<String> = (0..40_000).map(|i| format!("{pad}{i}.txt")).collect();
+    files.push("src/lib.rs".into());
+    let left = still_marked(&c, "HEAD", &c, "HEAD", &files).unwrap();
+    assert_eq!(left, ["src/lib.rs"]);
+}
+
 /// 交到一半的衝突，重來時退回去、退到一半又停、你按〔送回去修〕。
 #[test]
 fn sent_back_after_any_stop_while_undoing_loses_nothing() {
@@ -1071,6 +1106,10 @@ fn a_custom_marker_length_is_followed() {
         (Some("12x"), None, 12),
         (Some("0"), None, 7),
         (Some("abc"), None, 7),
+        (Some("+12"), None, 12),
+        (Some("4294967303"), None, 7),
+        (Some("1000000000000"), None, 7),
+        (Some("200000"), None, 200_000),
         (None, Some("12"), 7),
     ]
     .into_iter()
