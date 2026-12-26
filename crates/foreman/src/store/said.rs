@@ -9,7 +9,7 @@ use crate::taipei::morning;
 use foreman_core::criteria::{BLANK, Judged};
 use foreman_core::decide::{Note, Skip};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
-use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
+use foreman_core::said::{DROP_AS, EXPLAIN, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, CHECK_WORDS, Table};
 use rusqlite::{OptionalExtension, params};
@@ -441,7 +441,9 @@ impl Reader {
                     return Ok(none(format!("跳過了：{why}。")));
                 }
                 for (run, entry) in visit.runs.iter().rev() {
-                    let texts = self.texts_of(row.id, *run)?;
+                    let mut texts = self.texts_of(row.id, *run)?;
+                    // 講解是寫給使用者的，不塞進後面格子的題目。
+                    texts.retain(|(kind, _)| kind != EXPLAIN);
                     let mockups = self.mockups_of(row.id, *run)?;
                     if !texts.is_empty() || !mockups.is_empty() {
                         return Ok(Handed {
@@ -477,7 +479,9 @@ impl Reader {
                 continue;
             }
             for (run, _) in visit.runs.iter().rev() {
-                let texts = self.texts_of(row.id, *run)?;
+                let mut texts = self.texts_of(row.id, *run)?;
+                // 講解裡有黑話不退回審查。
+                texts.retain(|(kind, _)| kind != EXPLAIN);
                 let mut lines = self.lines_of(row.id, *run)?;
                 if !texts.is_empty() || !lines.is_empty() {
                     let run = *run;

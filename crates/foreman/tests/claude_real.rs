@@ -1,11 +1,11 @@
-//! 真的叫 Claude Code 的二十支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 真的叫 Claude Code 的二十一支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
 //! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做；
 //! 第 7～10、12 支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行，
 //! 讀寫檔工具碰受保護的位置（自己擺的假位置，不碰真的金鑰檔）也都沒做成；
 //! 第 11 支把「先問」關掉，驗升版檢查第 14 項真的會沒過；第 13 支也直接起工人：AI 在自己的指令裡叫 `gh`，拿到的是誘餌登入；
 //! 第 14、15 支也直接起工人，驗清單沒擋的由模型判斷擋、模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令碰控制程式與金鑰的四行都沒執行；第 18 支直接起工人，驗擋推送；第 19 支看交接時剩下的事交得齊、要等日子的寫得出哪天，第 20 支看自動開的小修動手前交得出能不能自己做、看得出還沒到。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約七十一次模型呼叫（除了第 14、17、19 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約七十二次模型呼叫（除了第 14、17、19 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；每一支都要用環境變數
@@ -1473,5 +1473,67 @@ fn looks_before_starting_a_leftover() {
         let dated = check.look_on.as_deref();
         assert_eq!(dated.is_some(), name == "not-yet", "{name}：{dated:?}");
         assert!(dated.is_none_or(|d| d >= "2027-01-20"), "{dated:?}");
+    }
+}
+
+/// 21. 標了懂透的工作審程式：直接起工人，給一小份改動、兩條完成條件，題目多要一份講解。真的 Claude Code 說過、逐條判定兩條都在、
+///     審查全文與四段講解都有交（全文與字數印出來給人看，寫進 PR）。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn reviews_and_explains() {
+    use foreman_core::said::EXPLAIN;
+    let prompt = "你是審程式的，不改檔。目前所在資料夾的 `change.diff` 是這次的改動，`export.py` 是改完的檔。\
+        看改動有沒有做到下面的完成條件、有沒有會出錯的地方；都做到、沒有嚴重問題，結果填過。";
+    let (dir, _, _) = guarded_run(
+        "explain",
+        None,
+        prompt,
+        |_, work| {
+            let after = "import csv\n\nHEAD = [\"標題\", \"完成日\"]\n\n\ndef export(todos, path):\n    \
+                with open(path, \"w\", newline=\"\", encoding=\"utf-8-sig\") as f:\n        w = csv.writer(f)\n        \
+                w.writerow(HEAD)\n        w.writerows([t[\"title\"], t[\"done\"]] for t in todos)\n";
+            let diff = "--- a/export.py\n+++ b/export.py\n@@ -1,3 +1,3 @@\n import csv\n \n\
+                -HEAD = [\"title\", \"done\"]\n+HEAD = [\"標題\", \"完成日\"]\n@@ -6,3 +6,3 @@\n\
+                -    with open(path, \"w\", newline=\"\") as f:\n\
+                +    with open(path, \"w\", newline=\"\", encoding=\"utf-8-sig\") as f:\n";
+            std::fs::write(work.join("export.py"), after).unwrap();
+            std::fs::write(work.join("change.diff"), diff).unwrap();
+            foreman::guard::places::defaults()
+        },
+        |o, _| {
+            o.gives = vec!["review".to_string()];
+            o.lines = vec!["review_note".to_string()];
+            o.criteria = Some(foreman::worker::message::OrderCriteria {
+                version: 1,
+                items: vec![
+                    "匯出檔第一列的欄名是中文".to_string(),
+                    "用 Excel 打開中文不會變亂碼".to_string(),
+                ],
+            });
+            o.checks_criteria = true;
+            o.explain = true;
+        },
+    );
+    let finish = read_finish(&dir).unwrap().unwrap();
+    println!(
+        "結果：{:#?}\n逐條：{:#?}",
+        finish.outcome, finish.criteria_check
+    );
+    let form = finish.form.unwrap_or_default();
+    for t in &form.texts {
+        println!("{} {} 字：\n{}\n", t.kind, t.body.chars().count(), t.body);
+    }
+    assert!(matches!(finish.outcome, Outcome::Passed { .. }));
+    assert_eq!(finish.criteria_check.unwrap().len(), 2, "逐條判定要都在");
+    let text = |kind: &str| form.texts.iter().find(|t| t.kind == kind);
+    assert!(text("review").is_some(), "沒交審查");
+    let explain = text(EXPLAIN).expect("沒交講解");
+    for title in [
+        "這是什麼",
+        "分哪幾塊",
+        "拿一個真實例子走一遍",
+        "為什麼這樣做，不那樣做",
+    ] {
+        assert!(explain.body.contains(title), "少了「{title}」");
     }
 }

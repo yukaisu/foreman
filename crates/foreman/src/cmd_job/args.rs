@@ -7,6 +7,7 @@
 
 use crate::engine::program::github::issue;
 use crate::store::{BlockWrite, JobId, Millis, SettleHow, Words};
+use foreman_core::said::{DEPTH, DEPTH_NAMES, KNOW, KNOW_NAMES};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -157,6 +158,9 @@ pub struct NewCmd {
     pub purpose: Option<String>,
     pub about: Option<String>,
     pub risk_why: Option<String>,
+    /// `--know`、`--depth`：只會是 `said::KNOW`、`said::DEPTH` 裡的字，而且只跟 `--now` 一起給。
+    pub know: Option<String>,
+    pub depth: Option<String>,
     pub issue: IssueSaid,
 }
 
@@ -203,6 +207,8 @@ struct Raw {
     purpose: Option<String>,
     about: Option<String>,
     risk_why: Option<String>,
+    know: Option<String>,
+    depth: Option<String>,
     issue: Option<String>,
     /// `--no-issue` 給了沒（不接值）。
     no_issue: Option<()>,
@@ -223,7 +229,7 @@ struct Raw {
 const SWITCHES: [&str; 3] = ["--now", "--trial", "--no-issue"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 24] = [
+const FLAGS: [&str; 26] = [
     "--db",
     "--project",
     "--title",
@@ -242,6 +248,8 @@ const FLAGS: [&str; 24] = [
     "--purpose",
     "--about",
     "--risk-why",
+    "--know",
+    "--depth",
     "--issue",
     "--send-back",
     "--done",
@@ -273,6 +281,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--purpose",
             "--about",
             "--risk-why",
+            "--know",
+            "--depth",
             "--issue",
             "--no-issue",
         ],
@@ -327,6 +337,12 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 (None, Some(())) => IssueSaid::No,
                 (None, None) => IssueSaid::Unsaid,
             };
+            one_of("--know", raw.know.as_deref(), KNOW, KNOW_NAMES)?;
+            one_of("--depth", raw.depth.as_deref(), DEPTH, DEPTH_NAMES)?;
+            // 沒帶 `--now` 的停在首頁等人決定，那裡的按鈕一定連這兩格一起送、會蓋掉這裡標的。
+            if raw.now.is_none() && (raw.know.is_some() || raw.depth.is_some()) {
+                return Err(GRASP_NEEDS_NOW.to_string());
+            }
             Ok(Cmd::New {
                 cmd: Box::new(NewCmd {
                     table: PathBuf::from(table),
@@ -342,6 +358,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     purpose: raw.purpose,
                     about: raw.about,
                     risk_why: raw.risk_why,
+                    know: raw.know,
+                    depth: raw.depth,
                     issue,
                 }),
                 db: raw.db.map(PathBuf::from),
@@ -642,6 +660,8 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--purpose" => once(&mut raw.purpose, lossy()).ok_or_else(twice)?,
             "--about" => once(&mut raw.about, lossy()).ok_or_else(twice)?,
             "--risk-why" => once(&mut raw.risk_why, lossy()).ok_or_else(twice)?,
+            "--know" => once(&mut raw.know, lossy()).ok_or_else(twice)?,
+            "--depth" => once(&mut raw.depth, lossy()).ok_or_else(twice)?,
             "--issue" => once(&mut raw.issue, lossy()).ok_or_else(twice)?,
             "--send-back" => once(&mut raw.send_back, lossy()).ok_or_else(twice)?,
             "--done" => once(&mut raw.done, lossy()).ok_or_else(twice)?,
@@ -655,6 +675,23 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
         }
     }
     Ok(raw)
+}
+
+const GRASP_NEEDS_NOW: &str = "--know、--depth 要跟 --now 一起給：沒帶 --now 的工作，在首頁決定要不要做時會再選一次；\
+     用 job start 開始的不會再問，要標就帶 --now 開";
+
+/// 給的字要在清單裡；不在就列出每個字與它的意思。`names` 跟 `list` 同一個順序。
+fn one_of(flag: &str, got: Option<&str>, list: &[&str], names: &[&str]) -> Result<(), String> {
+    let Some(got) = got.filter(|g| !list.contains(g)) else {
+        return Ok(());
+    };
+    let all: Vec<String> = (list.iter().zip(names))
+        .map(|(code, name)| format!("{code}（{name}）"))
+        .collect();
+    Err(format!(
+        "{flag} 要寫 {}其中一個，收到「{got}」",
+        all.join("、")
+    ))
 }
 
 /// `--seen`：要有、要是正整數。`sub` 是哪個指令，寫進錯誤訊息。

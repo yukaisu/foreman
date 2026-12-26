@@ -154,6 +154,8 @@ fn new_job(r: &Row, known: &Known, jobs: &BTreeMap<&str, JobId>) -> Result<NewJo
             about: Words::new(&r.about),
             risk_why: Words::new(RISK_WHY).filter(|_| risky),
             issue,
+            know: None,
+            depth: None,
         },
     })
 }

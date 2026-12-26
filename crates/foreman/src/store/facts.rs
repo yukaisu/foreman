@@ -4,11 +4,12 @@
 //! 使用者就是要分得出哪幾行不是 AI 說的（`tests/merge_facts.rs` 清空那兩張表再組一次，要一字不變）。
 //! 唯一的例外是題目原文與選項的字（`defaulted`）：題是 AI 問的，但「你沒回、照預設做了」是控制程式做的。
 
-use super::apply::grant::{changes_code, code_reviewed};
+use super::apply::grant::{changes_code, code_reviewed, reviews_code};
 use super::read::Reader;
 use super::said::{SaidOption, TextRow, Visit, visit_note};
 use super::{JobRow, StoreError};
 use foreman_core::decide::Note;
+use foreman_core::said::{DEEP, EXPLAIN};
 use foreman_core::table::{Table, Value};
 use std::collections::BTreeMap;
 
@@ -62,6 +63,25 @@ pub struct ReviewShown<'a> {
     /// 審的是程式（`true`）還是計畫。
     pub of_code: bool,
     pub text: &'a TextRow,
+}
+
+/// 第 `step` 格派工時要不要請 AI 多交一份講解：標了「懂透」，而且這一格是審程式。
+pub fn explains(row: &JobRow, table: &Table, step: usize) -> bool {
+    row.depth.as_deref() == Some(DEEP) && reviews_code(table).contains(&step)
+}
+
+/// 合併卡「講解」那一列：外層空的是不提（沒標懂透、還沒審過程式、最近一次審查沒過），裡層空的是這次沒有寫成。
+/// 只給跟卡上那份審查（`review`）同一次交的：改了程式再審過卻漏交時，不拿上一份頂。
+pub fn explain_shown<'a>(
+    row: &JobRow,
+    review: Option<ReviewShown>,
+    facts: Option<&MergeFacts>,
+    texts: &'a [TextRow],
+) -> Option<Option<&'a str>> {
+    let review = review.filter(|v| v.of_code && row.depth.as_deref() == Some(DEEP))?;
+    let passed = facts.and_then(|f| f.review)?.last == Some(true);
+    let same = |t: &&TextRow| t.kind == EXPLAIN && t.run == review.text.run;
+    passed.then(|| texts.iter().find(same).map(|t| t.body.as_str()))
 }
 
 impl Reader {
@@ -163,7 +183,7 @@ impl Walked {
         let first = changes_code(table).first().copied().unwrap_or(usize::MAX);
         let of_code = at > first;
         let been_to_code_review = || {
-            super::apply::grant::reviews_code(table)
+            reviews_code(table)
                 .into_iter()
                 .any(|s| self.visits.contains_key(&table.steps[s].id))
         };

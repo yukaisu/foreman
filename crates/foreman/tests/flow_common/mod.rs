@@ -292,6 +292,8 @@ pub fn brief(purpose: &str, about: &str, why: &str) -> Brief {
         about: Words::new(about),
         risk_why: Words::new(why),
         issue: None,
+        know: None,
+        depth: None,
     }
 }
 

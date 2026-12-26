@@ -99,6 +99,7 @@ use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::read_file::{self, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
+use crate::store::facts::explains;
 use crate::store::probe::{PROBE_PROJECT, next_steps, not_ready};
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
@@ -125,8 +126,8 @@ use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, TAKE, lines_for,
-    reviews,
+    EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, TAKE,
+    lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
@@ -1577,6 +1578,7 @@ impl<V: Services> Watcher<V> {
             rules_note: self.config.rules_note && !table.redteam,
             check_first: (self.reader.checks_first(job, table, step))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
+            explain: explains(&r.row, table, step),
             watch,
             pr_title,
         })
@@ -4183,7 +4185,7 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         .collect();
     if let Some(form) = &finish.form {
         out.texts = (form.texts.iter())
-            .filter(|t| order.gives.contains(&t.kind))
+            .filter(|t| order.gives.contains(&t.kind) || (order.explain && t.kind == EXPLAIN))
             .map(|t| (t.kind.clone(), t.body.clone()))
             .collect();
         out.lines = (form.summary.lines().into_iter())

@@ -3209,3 +3209,59 @@ fn others_commit_does_not_stop_when_it_should_not() {
         press_and_finish(&mut r, job);
     }
 }
+
+/// 用指令開、標懂透的，小修與一般工作各一件：從下指令走到合併，只有審程式那格要講解；合併卡前後都拿得到全文，交接的題目沒有它。
+#[test]
+fn deep_from_the_command_line_reaches_the_merge_card() {
+    use foreman::worker::parts::EXPLAIN_ASK;
+    const TEXT: &str = "## 這是什麼\n匯出的欄名";
+    let explains = || {
+        let mut base = plain();
+        move |o: &Order| {
+            let mut a = base(o);
+            if o.explain {
+                let one = json!({"kind": "explain", "body": TEXT});
+                a.form["texts"].as_array_mut().unwrap().push(one);
+            }
+            a
+        }
+    };
+    for table in ["small-fix", "code-change"] {
+        let small = table == "small-fix";
+        let r = rig(&format!("deep-{table}"), Some(&["web/"]), explains());
+        if !small {
+            r.publish_this(general_table(true));
+        }
+        // 場地握著寫入權，指令要等它放開。
+        let (site, db) = r.close();
+        let mut args = vec!["job", "new", table, "--project", "demo"];
+        args.extend(["--title", "匯出的欄名寫錯", "--depth", "deep", "--now"]);
+        args.extend(["--db", db.to_str().unwrap()]);
+        if !small {
+            args.extend(["--given", "touches_ui=false", "--given", "risk=high"]);
+        }
+        foreman_says(&args);
+        let mut r = attach(site, explains());
+        let job = 1;
+        if small {
+            r.until_gate(job, "start-ok");
+            r.press(job, "B57", Value::Null);
+        } else {
+            r.until_gate(job, "confirm-ok");
+            big_go(&mut r, job, false, false);
+        }
+        r.until_gate(job, "approve-merge");
+        assert_eq!(r.panel(job)["explain"], json!({"text": TEXT}), "{table}");
+        r.press(job, "B24", Value::Null);
+        assert_eq!(r.stop(job), None, "{table}");
+        assert_eq!(r.panel(job)["explain"], json!({"text": TEXT}), "{table}");
+        let steps: Vec<String> = (r.sys.asked.borrow().iter())
+            .filter(|(_, _, text)| text.contains(EXPLAIN_ASK))
+            .map(|(step, ..)| step.clone())
+            .collect();
+        assert_eq!(steps, ["code-review"], "{table}");
+        let handoff = r.asked("handoff", 1);
+        assert!(!handoff.contains(TEXT), "{table}：{handoff}");
+        assert!(handoff.contains("code-review第 1 次寫的review"), "{table}");
+    }
+}
