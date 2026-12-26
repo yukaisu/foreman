@@ -1066,7 +1066,7 @@ function actionFoot(job, ctx, entry = null) {
       const skip = b('B82', skipLabel, { cls: 'line' });
       line.push(...(others && !words ? [again, send] : [press && words ? null : send, again]), skip, b('B22', '暫停'), b('B23', '放棄', { reason: true }));
       const c = job.buttons?.B71 ? entry?.data?.criteria : null;
-      if (d.why_stopped === 'cant_tell' && c && !criteriaChanged(c)) notes.push('先按〔改完成條件〕把看不出來的那條寫清楚，再按〔重試〕。');
+      if (d.why_stopped === 'cant_tell' && c && !criteriaChanged(c)) notes.push('條件寫得不清楚，先按〔改完成條件〕再按〔重試〕；條件沒問題，直接按〔重試〕。');
       if (again && !back && !others && retryNote(d)) notes.push(retryNote(d, goName));
       if (skip) notes.push(skipNote);
       if (others || (back && !press)) {

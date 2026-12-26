@@ -3036,7 +3036,7 @@ async function checkWaysOut(page, width) {
   const unsure = await see(469, '1-cant-tell', {
     what: '「審程式」有 1 條完成條件看不出來有沒有達到，所以停下等你。這次沒有退回重做。',
     labels: '重試、暫停、放棄、晚點提醒', blue: '重試',
-    notes: ['先按〔改完成條件〕把看不出來的那條寫清楚，再按〔重試〕。', '〔重試〕：退回「實作」，從那一步起重做一輪。', ASK],
+    notes: ['條件寫得不清楚，先按〔改完成條件〕再按〔重試〕；條件沒問題，直接按〔重試〕。', '〔重試〕：退回「實作」，從那一步起重做一輪。', ASK],
   });
   if (unsure) {
     if (unsure.crit.join('、') !== '看不出來、達到') bad.push(`#469：條件的順序是「${unsure.crit.join('、')}」`);
