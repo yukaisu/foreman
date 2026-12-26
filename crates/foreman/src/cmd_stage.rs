@@ -43,8 +43,7 @@ pub fn practice_only(p: &Project) -> Result<(), String> {
     let Some(remote) = p.remote.as_deref().filter(|r| !is_local(r)) else {
         return Ok(());
     };
-    let listed = |repo: String| PRACTICE_REPOS.iter().any(|r| r.eq_ignore_ascii_case(&repo));
-    if repo_of(remote).is_some_and(listed) {
+    if listed(remote) {
         return Ok(());
     }
     Err(format!(
@@ -52,6 +51,11 @@ pub fn practice_only(p: &Project) -> Result<(), String> {
         PRACTICE_REPOS.join("、"),
         p.name
     ))
+}
+
+/// 遠端在練習專案名單上。統計拿它分「練習的」：沒有遠端的專案可能是真的，不能用 `practice_only`。
+pub fn listed(remote: &str) -> bool {
+    repo_of(remote).is_some_and(|repo| PRACTICE_REPOS.iter().any(|r| r.eq_ignore_ascii_case(&repo)))
 }
 
 /// 開發版不碰正式那份，明寫 `--db` 也一樣：它把下指令的人都當成你本人（`who::test_as`），開了就能替你核准，

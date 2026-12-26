@@ -272,6 +272,21 @@ impl<'a> Snap<'a> {
         self.reader.history(id)
     }
 
+    /// 一件工作每次執行的每一列，照編號排。
+    pub fn runs(&self, id: JobId) -> Result<Vec<super::RunRow>, StoreError> {
+        self.reader.runs(id)
+    }
+
+    /// 一件工作剩下的事，處理過的也在。
+    pub fn leftovers(&self, id: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        self.reader.leftovers(id)
+    }
+
+    /// 全部登記的專案，照名字排。
+    pub fn projects(&self) -> Result<Vec<super::Project>, StoreError> {
+        self.reader.projects()
+    }
+
     pub fn frozen(&self, fingerprint: &str) -> Result<Frozen, StoreError> {
         self.reader.frozen(fingerprint)
     }
