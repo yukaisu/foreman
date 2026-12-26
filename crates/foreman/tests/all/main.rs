@@ -14,6 +14,8 @@
 // 每個測試檔各自載入共用模組（`mod store_common;`），獨立一支與併進來兩種都能編，所以同一個檔會載入很多次。
 #![allow(clippy::duplicate_mod)]
 
+#[path = "../always_a_way_out.rs"]
+mod always_a_way_out;
 #[path = "../backup.rs"]
 mod backup;
 #[path = "../backup_daily.rs"]
@@ -184,6 +186,8 @@ mod merge_facts;
 mod merge_message;
 #[path = "../merge_on_web.rs"]
 mod merge_on_web;
+#[path = "../migrate_kill.rs"]
+mod migrate_kill;
 #[path = "../needs_you_format.rs"]
 mod needs_you_format;
 #[path = "../not_from_a_job.rs"]
@@ -266,6 +270,8 @@ mod scratch_only_place;
 mod service_install;
 #[path = "../service_unit.rs"]
 mod service_unit;
+#[path = "../shipped_tables.rs"]
+mod shipped_tables;
 #[path = "../small_fix_flow.rs"]
 mod small_fix_flow;
 #[path = "../src_has_no_inline_tests.rs"]
@@ -426,3 +432,5 @@ mod workspace_crash;
 mod workspace_flow;
 #[path = "../workspace_git.rs"]
 mod workspace_git;
+#[path = "../workspace_origin.rs"]
+mod workspace_origin;

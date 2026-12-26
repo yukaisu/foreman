@@ -235,6 +235,7 @@ fn lessons_go_to_the_steps_that_decide_build_or_review() {
                 ("plan", true),
                 ("plan-review", true),
                 ("implement", true),
+                ("shots", false),
                 ("code-review", true),
                 ("handoff", false),
             ],

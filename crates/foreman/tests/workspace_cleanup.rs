@@ -98,12 +98,13 @@ fn everything_pushed_is_removed_and_a_second_run_is_fine() {
     implemented(&s);
     let b = branch_of(&s);
     let head = s.push(1);
-    // 寫交接時多留的檔（沒取回）、這件工作改名留著的舊份、上次刪到一半的、暫存處。
+    // 寫交接時多留的檔（沒取回）、這件工作改名留著的舊份、上次刪到一半的、暫存處、跑檢查前留的紀錄。
     std::fs::write(s.ai(1).join("handoff-extra.md"), "交接\n").unwrap();
     std::fs::create_dir_all(s.places.work.join("j1.kept-5")).unwrap();
     std::fs::create_dir_all(s.places.work.join("j1.drop-r9")).unwrap();
     std::fs::create_dir_all(s.places.repos.join("j1.new-r9")).unwrap();
     std::fs::create_dir_all(s.dir.join("out/.foreman-staging/j1-r4/files")).unwrap();
+    std::fs::write(s.places.repos.join("j1.checking"), "{}").unwrap();
     // 不是這件的：資料檔重建時搬開的舊工作（裡面有沒推的提交也不碰）、別件工作、別件工作的暫存處。
     std::fs::create_dir_all(s.places.repos.join("j1.old-1/.git")).unwrap();
     std::fs::create_dir_all(s.places.work.join("j1.old-2")).unwrap();
@@ -704,14 +705,21 @@ fn an_order_that_cannot_ask_github_does_not_trust_the_record() {
     kept(&s, act_with(&far, &mut |_| Ok(())).unwrap(), UNSEEN, "far");
 
     // 沒有遠端的專案沒有 GitHub 可問：紀錄寫已合併不算數，照沒合併走（提交不在你的 repo 裡就不刪）。
+    let s = site("clean-local-record");
+    let local = |run: u64, action: &str| {
+        let mut o = s.order(1, run, action);
+        o.workspace.as_mut().unwrap().project.remote = None;
+        o
+    };
+    let act = |o: &ProgramOrder| act_with(o, &mut |_| Ok(())).unwrap();
+    assert_passed(act(&local(1, "open-workspace")));
+    assert_passed(act(&local(2, "open-branch")));
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 1; }\n").unwrap();
+    assert_passed(act(&local(3, "collect-changes")));
     let mut local = asking(&s, 12, Some(1), true);
     let ws = local.workspace.as_mut().unwrap();
     ws.github = None;
     ws.project.remote = None;
-    sh_git(
-        &s.control(1),
-        &["commit", "-q", "--allow-empty", "-m", "多一顆"],
-    );
     // 紀錄連合的那一版都寫成現在這一版，也不算。
     local.workspace.as_mut().unwrap().pr.as_mut().unwrap().head =
         sh_git(&s.control(1), &["rev-parse", "HEAD"])

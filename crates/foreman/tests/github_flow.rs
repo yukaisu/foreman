@@ -2384,6 +2384,10 @@ fn cleanup_of_a_project_without_a_remote_never_asks_github() {
         st.prs[0].state = "OPEN".to_string();
         st.prs[0].merged_head = None;
     });
+    // 推上去了的意思是在你的 repo 裡：改登記之後，收尾照新的登記去那裡看。
+    let user = r.site.user.to_str().unwrap();
+    let to = format!("HEAD:refs/heads/{b}");
+    sh_git(&r.site.control(job), &["push", "-q", user, &to]);
     let mut project = r.site.project();
     project.remote = None;
     r.h.set_project(project, By::Program).unwrap();

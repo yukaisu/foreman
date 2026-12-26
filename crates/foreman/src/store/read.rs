@@ -11,8 +11,8 @@ use super::schema;
 use super::snap::Snap;
 use super::{
     AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Millis, ProcId, Project,
-    Read, Readable, ReportRow, RunRow, StoreError, TableRow, TableVersion, Unreadable, UpgradeRow,
-    VERDICTS, WebState, You,
+    Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow, TableVersion, Unreadable,
+    UpgradeRow, VERDICTS, WebState, You,
 };
 use crate::web::files::encode;
 use foreman_core::check_run;
@@ -1389,6 +1389,31 @@ impl Reader {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
+    }
+
+    /// 這個表名的現行版、試用版，跟指紋是 `fingerprint` 的那份比起來怎樣；表名沒發布過是 `None`。
+    pub fn table_mark(
+        &self,
+        name: &str,
+        fingerprint: &str,
+    ) -> Result<Option<TableMark>, StoreError> {
+        let sql = "SELECT t.current, \
+             (SELECT p.at FROM table_publishes p WHERE p.name = t.name AND p.role = 'current' ORDER BY p.id DESC LIMIT 1), \
+             t.trial, v.version, \
+             EXISTS (SELECT 1 FROM table_publishes p \
+                     WHERE p.name = t.name AND p.role = 'current' AND p.version = v.version) \
+             FROM tables t LEFT JOIN table_versions v ON v.name = t.name AND v.fingerprint = ?2 \
+             WHERE t.name = ?1";
+        let mark = |r: &rusqlite::Row| {
+            Ok(TableMark {
+                current: r.get(0)?,
+                current_at: r.get(1)?,
+                trial: r.get(2)?,
+                this: r.get(3)?,
+                was_current: r.get(4)?,
+            })
+        };
+        Ok((self.conn.query_row(sql, [name, fingerprint], mark)).optional()?)
     }
 
     /// 每個發布過的表名：現行版、試用版，各自的格式號與還沒結束的工作件數。照表名排。

@@ -4,6 +4,7 @@
 //! 按了〔做到好〕的小修只停在〔開始〕，之後自己合（你說的話還沒有 AI 照做時停下；等檢查時跟主分支衝突也一樣，解完重審才合）。
 //! 改超過 150 行問一次；改到畫面的拍過兩張才往下走（少了停在那格，GitHub 上看不到分支），開工前說不用畫示意圖的多停一次合併；
 //! 改到 `.github/` 或專案登記的檢查腳本停下、換版前開的小修改到畫面也停下、GitHub 上看不到分支；沒登記哪些檔算畫面會停下、印得出照貼就好的指令。
+//! 一般工作改到畫面也拍（`big_shots_` 開頭的幾支）：推之前拍、少了停、退回重拍、跟 `.github/` 與〔做到好〕一起、舊表換新表與換回舊表。
 //! 一般工作裡你中途說過的話，後面哪些格子的題目有、哪些沒有（`general_words_` 開頭的幾支）。
 //! 別人直接往 PR 推的提交（`others_commit_` 開頭的幾支）：收進來、重跑檢查、重審過才走到合併；收不進來的、收進來又被拿掉的停在哪、
 //! 照停下的字做走不走得完；舊的表照舊只列出來。金鑰、逐步砍掉重來在 `github_others.rs`、`github_crash.rs`。
@@ -22,6 +23,7 @@ use foreman::cmd_job;
 use foreman::cmd_table::read_under;
 use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
+use foreman::engine::program::workspace::rerun_mark;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
@@ -31,8 +33,10 @@ use foreman::store::{
 use foreman::web::data;
 use foreman::web::press::{self, table};
 use foreman::web::source::Ask;
+use foreman::worker::collect::{Collector, GitChanged};
 use foreman::worker::message::Order;
 use foreman::worker::watch::{Config, GithubMode, Watcher};
+use foreman::workspace::read_ref;
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
@@ -753,6 +757,53 @@ fn a_missing_base_stops_before_the_ai_and_the_line_puts_it_back() {
     }
 }
 
+/// 起點不見、但上一次跑測試前留的紀錄還在：不停下，AI 開始前照它還原；審程式照樣拿得到這次的改動，
+/// 退回實作時還不還原 AI 的資料夾也跟起點在的時候一樣。
+#[test]
+fn a_missing_base_with_a_note_left_is_put_back_before_the_ai_starts() {
+    let seen_with = |gone: bool, to: &str| {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let mut one = ai(|dir, n| write(dir, "a.txt", &lines(n as usize + 1)));
+        let mut r = rig(&format!("note-{gone}-{to}"), Some(&[]), move |o| {
+            let dir = o.ai.cwd.as_ref().unwrap().ancestors().nth(2).unwrap();
+            let runs = foreman::cmd_run::runs_dir(&dir.join("db"));
+            GitChanged.before(o, &runs).unwrap();
+            let c = o.control.as_ref().unwrap();
+            let base = read_ref(c, BASE).unwrap().is_some();
+            let changes = o.brief.as_ref().unwrap().changes.is_some();
+            let row = (o.step_name.clone(), o.entry, o.restore, changes, base);
+            log.borrow_mut().push(row);
+            one(o)
+        });
+        let job = r.started();
+        r.until_gate(job, "approve-merge");
+        let c = r.site.control(job);
+        if gone {
+            rerun_mark::write(&c, Some("main")).unwrap();
+            sh_git(&c, &["update-ref", "-d", BASE]);
+        }
+        let version = r.publish("小修第二版");
+        r.h.switch_table(SwitchAct {
+            job,
+            to: version,
+            how: SwitchHow::MoveBack { to: to.to_string() },
+            why: Words::new("再看一次").unwrap(),
+            seen: r.read(job).row.version,
+            by: By::Cli,
+        })
+        .unwrap();
+        r.until_gate(job, "approve-merge");
+        assert!(!rerun_mark::has_note(&c));
+        seen.take()
+    };
+    for to in ["code-review", "implement"] {
+        let got = seen_with(true, to);
+        assert!(got.iter().any(|(step, n, ..)| step == to && *n == 2));
+        assert_eq!(got, seen_with(false, to), "退到 {to}");
+    }
+}
+
 /// 控制程式那份整個不見、退回開資料夾重來：分支以前開過、現在這份還沒開，起點不在是對的，照常往下做。
 #[test]
 fn a_copy_opened_again_is_not_taken_for_a_missing_base() {
@@ -993,20 +1044,35 @@ fn touching_ui_or_ci_stops_before_anything_is_pushed() {
     }
 }
 
-/// 一般工作那份正式的表；`with_ci` 是假時拿掉「推上去前看一眼」那一關，等於換版前開的。
+/// 一般工作那份正式的表；`with_ci` 是假時等於換版前開的：沒有「推上去前看一眼」，也還沒有更晚才加的拍圖那格。
 fn general_table(with_ci: bool) -> Snapshot {
+    match with_ci {
+        true => general_without(&[]),
+        false => general_without(&[("ci-ok", "ci_files"), ("shots", "ui_changed")]),
+    }
+}
+
+/// 加拍圖那格之前的一般工作。
+fn general_no_shots() -> Snapshot {
+    general_without(&[("shots", "ui_changed")])
+}
+
+/// 正式的表拿掉這幾格與收回改動替它算的資料。
+fn general_without(gone: &[(&str, &str)]) -> Snapshot {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
     let mut text = std::fs::read_to_string(dir.join("code-change.toml")).unwrap();
-    if !with_ci {
-        let steps = text.split("[[step]]");
-        let kept: Vec<&str> = steps.filter(|p| !p.contains("id = \"ci-ok\"")).collect();
-        text = kept.join("[[step]]");
-        text = text.replace(
-            "[facts.ci_files]\ntype = \"string\"\nset_by = \"collect\"\n",
-            "",
-        );
-        text = (text.replace(", \"ci_files\"]", "]")).replace("format = 10", "format = 9");
-        assert!(!text.contains("ci_files\""), "{text}");
+    for (step, fact) in gone {
+        let mut parts: Vec<&str> = text.split("[[step]]").collect();
+        parts.retain(|p| !p.contains(&format!("id = \"{step}\"")));
+        text = parts.join("[[step]]");
+        let from = text.find(&format!("[facts.{fact}]")).unwrap();
+        let len = text[from..].find("\n\n").unwrap() + 2;
+        text.replace_range(from..from + len, "");
+        text = text.replace(&format!(", \"{fact}\""), "");
+        assert!(!text.contains(&format!("\"{fact}\"")), "{text}");
+        if *step == "ci-ok" {
+            text = text.replace("format = 10", "format = 9");
+        }
     }
     freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
 }
@@ -1018,7 +1084,7 @@ fn general(
     through: bool,
     ai: impl FnMut(&Order) -> Answer + 'static,
 ) -> (Rig, JobId) {
-    let mut r = rig(&format!("general-{name}"), None, ai);
+    let mut r = rig(&format!("general-{name}"), Some(&[]), ai);
     let table = general_table(with_ci);
     r.publish_this(table.clone());
     let given = [
@@ -1833,6 +1899,12 @@ fn general_on(
 ) -> (Rig, JobId) {
     let mut r = rig(&format!("words-{name}"), Some(&["web/"]), ai);
     r.publish_this(table.clone());
+    let job = open_general(&mut r, table, ui, risk);
+    (r, job)
+}
+
+/// 照這份表開一件一般工作，停在〔方向對嗎〕。
+fn open_general(r: &mut Rig, table: Snapshot, ui: bool, risk: &str) -> JobId {
     let given = [
         ("touches_ui".to_string(), Fact::Bool(ui)),
         ("risk".to_string(), Fact::Str(risk.to_string())),
@@ -1843,7 +1915,7 @@ fn general_on(
     };
     let job = r.open_with(table, given.into(), brief);
     r.until_gate(job, "confirm-ok");
-    (r, job)
+    job
 }
 
 fn plain() -> impl FnMut(&Order) -> Answer + 'static {
@@ -2153,6 +2225,231 @@ fn general_words_leave_the_drawing_line_alone() {
     r.press(job, "B24", Value::Null);
     assert_eq!(r.stop(job), None);
     assert!(r.asked("handoff", 1).contains(LINE));
+}
+
+/// 按到開始寫程式：`through` 是真時先按〔做到好〕，只按方向；不然示意圖、計畫都自己按。
+fn big_go(r: &mut Rig, job: JobId, drawn: bool, through: bool) {
+    if through {
+        r.press(job, "B83", json!({"on": true}));
+    }
+    r.approve_by_command(job).unwrap();
+    if through {
+        return;
+    }
+    if drawn {
+        r.until_gate(job, "approve-mockup");
+        r.press(job, "B17", Value::Null);
+    }
+    r.until_gate(job, "approve-plan");
+    r.press(job, "B14", Value::Null);
+}
+
+/// 開一件一般工作，走到開始寫程式。
+fn big(
+    name: &str,
+    (drawn, through): (bool, bool),
+    ai: impl FnMut(&Order) -> Answer + 'static,
+) -> (Rig, JobId) {
+    let (mut r, job) = general_at(&format!("big-{name}"), drawn, "high", ai);
+    big_go(&mut r, job, drawn, through);
+    (r, job)
+}
+
+/// 每次拍的圖寬度都不一樣，認得出是哪一次的：第 1 次 390 與 1280，第 2 次各多 1；拍的當下 GitHub 上還沒有這次的改動。
+fn shooting(
+    change: impl Fn(&Path, u32) + 'static,
+    refuse_first: bool,
+) -> impl FnMut(&Order) -> Answer + 'static {
+    let mut one = ai(change);
+    move |o| {
+        let mut a = one(o);
+        if o.step_name == "shots" {
+            let s = site_of(o);
+            let head = sh_git(&s.places.control(1), &["rev-parse", "HEAD"]);
+            let pushed = s.remote_branch(&branch_of(&s));
+            assert_ne!(pushed.as_deref(), Some(head.trim()), "拍之前就推上去了");
+            a.mockups = two_images('b');
+            a.mockups.iter_mut().for_each(|i| i.w += o.entry - 1);
+        }
+        if refuse_first && o.step_name == "code-review" && o.entry == 1 {
+            a = Answer::failed("按鈕對不齊", full(o));
+            a.verdict = Some(Verdict::NotMet);
+        }
+        a
+    }
+}
+
+/// 合併卡「改完的畫面」是哪兩張：沒有是空的。
+fn on_card(r: &Rig, job: JobId) -> Vec<String> {
+    let shots = r.panel(job)["shots"]["images"].clone();
+    let list = shots.as_array().cloned().unwrap_or_default();
+    (list.iter())
+        .map(|i| format!("{} {}", i["name"].as_str().unwrap(), i["w"]))
+        .collect()
+}
+
+/// 換到第 `to` 版、退到收回改動。
+fn back_to_collect(r: &Rig, job: JobId, to: i64) {
+    r.h.switch_table(SwitchAct {
+        job,
+        to,
+        how: SwitchHow::MoveBack {
+            to: "collect".to_string(),
+        },
+        why: Words::new("換一版").unwrap(),
+        seen: r.read(job).row.version,
+        by: By::Cli,
+    })
+    .unwrap();
+}
+
+/// 一般工作改到畫面：推上 GitHub 之前拍一次，合併卡有手機、桌機兩張；沒改到的一次都沒叫拍的 AI、卡上沒有圖。
+/// 看的是改到哪些檔，不是開工作時說會不會動到畫面。
+#[test]
+fn big_shots_are_taken_before_the_push_only_when_the_screen_changed() {
+    for ui in [true, false] {
+        let change = move |d: &Path, n: u32| match ui {
+            true => touch_ui(d, n),
+            false => write(d, "a.txt", "1\n"),
+        };
+        let (mut r, job) = big(&format!("ok-{ui}"), (!ui, false), shooting(change, false));
+        r.until_gate(job, "approve-merge");
+        assert_eq!(r.times("shots"), usize::from(ui));
+        let want: &[&str] = if ui {
+            &["phone.png 390", "desktop.png 1280"]
+        } else {
+            &[]
+        };
+        assert_eq!(on_card(&r, job), want, "改到畫面：{ui}");
+    }
+}
+
+/// 少一張：停在拍圖那格、GitHub 上沒有這件的分支；〔重試〕只重拍，寫程式的沒有多叫。
+#[test]
+fn big_shots_missing_stop_before_the_push_and_retry_only_takes_them_again() {
+    let mut one = ai(touch_ui);
+    let (mut r, job) = big("short", (false, false), move |o| {
+        let mut a = one(o);
+        if o.step_name == "shots" && !o.retried {
+            let reason = "少了改完的畫面：桌機寬度那張".to_string();
+            a.outcome = foreman::worker::message::Outcome::Broken { reason };
+        }
+        a
+    });
+    let end = r.stop(job);
+    let (step, reason) = broken_at(end);
+    assert_eq!(step, "shots");
+    assert!(reason.contains("桌機寬度那張"), "{reason}");
+    assert_eq!(r.site.remote_branch(&r.branch(job)), None, "推上去了");
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert_eq!((r.times("implement"), r.times("shots")), (1, 2));
+}
+
+/// 審查說不過、程式又改了：重拍，合併卡給的是第二次那兩張。
+#[test]
+fn big_shots_are_taken_again_after_a_refused_review() {
+    let (mut r, job) = big("again", (false, false), shooting(touch_ui, true));
+    r.until_gate(job, "approve-merge");
+    assert_eq!((r.times("implement"), r.times("shots")), (2, 2));
+    assert_eq!(on_card(&r, job), ["phone.png 391", "desktop.png 1281"]);
+}
+
+/// 開著〔做到好〕、同時改到 `.github/` 與畫面：先拍，再停在推上去前看一眼，按了就推、不會再退回去拍；
+/// 沒畫過示意圖的另外停在合併，畫過的自己合。
+#[test]
+fn big_shots_come_before_the_ci_look_and_unseen_ones_stop_the_merge() {
+    for drawn in [false, true] {
+        let change = |d: &Path, n: u32| {
+            touch_ui(d, n);
+            write(d, WF, "on: push\n");
+        };
+        let (mut r, job) = big(
+            &format!("ci-{drawn}"),
+            (drawn, true),
+            shooting(change, false),
+        );
+        r.until_gate(job, "ci-ok");
+        assert_eq!(r.times("shots"), 1, "還沒拍就問要不要推");
+        assert_eq!(r.site.remote_branch(&r.branch(job)), None);
+        r.press(job, "B73", Value::Null);
+        let want = (!drawn).then(|| ("approve-merge".to_string(), Why::Gate));
+        assert_eq!(r.stop(job), want, "畫過示意圖：{drawn}");
+        assert_eq!(r.merged(), usize::from(drawn));
+        assert_eq!((r.times("implement"), r.times("shots")), (1, 1));
+        if !drawn {
+            let why = r.on_web(job)["through"]["stopped"]["why"].clone();
+            assert_eq!(why, "ui_not_seen");
+        }
+    }
+}
+
+/// 加拍圖那格之前開的工作：照舊走到合併、不拍；換到新版、退到收回改動的就拍，寫程式的沒有多叫。
+#[test]
+fn big_shots_reach_an_old_job_only_after_it_moves_to_the_new_table() {
+    for switch in [false, true] {
+        let change = |d: &Path, n: u32| {
+            touch_ui(d, n);
+            write(d, WF, "on: push\n");
+        };
+        let mut r = rig(
+            &format!("big-old-{switch}"),
+            Some(&["web/"]),
+            shooting(change, false),
+        );
+        let old = general_no_shots();
+        r.publish_this(old.clone());
+        let job = open_general(&mut r, old, false, "high");
+        big_go(&mut r, job, false, false);
+        r.until_gate(job, "ci-ok");
+        assert_eq!(r.times("shots"), 0);
+        if switch {
+            let to = r.publish_this(general_table(true));
+            back_to_collect(&r, job, to);
+            r.until_gate(job, "ci-ok");
+        }
+        r.press(job, "B73", Value::Null);
+        r.until_gate(job, "approve-merge");
+        let times = (r.times("implement"), r.times("shots"));
+        assert_eq!(times, (1, usize::from(switch)));
+        assert_eq!(on_card(&r, job).len(), 2 * usize::from(switch));
+    }
+}
+
+/// 拍不到的畫面：換回號碼較小、沒有拍圖那格的舊版，退到收回改動，走得到合併，寫程式的沒有多叫。README 教的就是這條路；
+/// 開著〔做到好〕的照它寫的先按〔停〕，一樣停在合併。
+#[test]
+fn big_shots_that_cannot_be_taken_go_on_with_the_older_table() {
+    for through in [false, true] {
+        goes_on_with_the_older_table(through);
+    }
+}
+
+fn goes_on_with_the_older_table(through: bool) {
+    let mut one = ai(touch_ui);
+    let mut r = rig(&format!("big-back-{through}"), Some(&["web/"]), move |o| {
+        let mut a = one(o);
+        if o.step_name == "shots" {
+            let reason = "少了改完的畫面：手機 App 拍不到".to_string();
+            a.outcome = foreman::worker::message::Outcome::Broken { reason };
+        }
+        a
+    });
+    let old = r.publish_this(general_no_shots());
+    let new = general_table(true);
+    assert!(old < r.publish_this(new.clone()));
+    let job = open_general(&mut r, new, false, "high");
+    big_go(&mut r, job, false, through);
+    let end = r.stop(job);
+    assert_eq!(broken_at(end).0, "shots");
+    if through {
+        r.press(job, "B83", json!({"on": false}));
+    }
+    back_to_collect(&r, job, old);
+    r.until_gate(job, "approve-merge");
+    assert_eq!((r.times("implement"), r.times("shots")), (1, 1));
+    assert!(r.site.remote_branch(&r.branch(job)).is_some());
+    assert!(on_card(&r, job).is_empty());
 }
 
 /// 派工單是哪個場地的。

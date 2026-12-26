@@ -89,8 +89,13 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
         .unwrap()
         .body = Some(format!("以下由 foreman 量的：\n{SEPARATOR}{SAID}\n"));
     assert_passed(s.gh_act(&order));
+    // 做到一半你換了信箱：兩個提交各用一個，之後又換，都認得出是你自己。
+    sh_git(&s.user, &["config", "user.email", "new@example.com"]);
     s.coded(1, "pub fn a() { 2; }\n");
     push();
+    sh_git(&s.user, &["config", "user.email", "Third@Example.com"]);
+    // 測試把控制程式那份的信箱設成同事的：同事照列。
+    sh_git(&s.control(1), &["config", "user.email", "mate@example.com"]);
     let other = s.other_clone(BRANCH, "a.txt");
     std::fs::write(other.join("a.txt"), "x\n").unwrap();
     let message = "補清單\n\nCo-Authored-By: Pair <pair@example.com>\nco-authored-by: Mate <MATE@example.com>\n\
@@ -99,6 +104,10 @@ fn many_commits_and_a_refused_try_keep_the_text_and_the_co_authors() {
     let by = "--author=同事 <mate@example.com>";
     sh_git(&other, &["add", "-A"]);
     sh_git(&other, &["commit", "-q", by, "-m", message]);
+    // 你自己手動存的：標題不是 foreman 寫的那種，信箱不分大小寫。
+    let mine = "--author=使用者 <third@example.com>";
+    let by_hand = ["commit", "-q", "--allow-empty", mine, "-m", "手動補的"];
+    sh_git(&other, &by_hand);
     sh_git(&other, &["push", "-q", "origin", BRANCH]);
 
     let pr = pr_of(&s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr_of(&s.gh_act(&order))), &[])));
@@ -272,6 +281,38 @@ fn what_is_taken_from_the_pr_body() {
 #[test]
 fn unreadable_commits_give_no_co_authors() {
     let s = site("merge-message-none");
-    assert!(co_authors(&s.user, "main", "0123456", "me").is_empty());
-    assert!(co_authors(&s.dir.join("gone"), "main", "HEAD", "me").is_empty());
+    assert!(co_authors(&s.user, &s.user, "標題", "main", "0123456", "me").is_empty());
+    assert!(co_authors(&s.dir.join("gone"), &s.user, "標題", "main", "HEAD", "me").is_empty());
+}
+
+/// 哪些提交算 foreman 替你存的：標題與內文那行都要對。同事取一樣的標題照樣列得到。
+#[test]
+fn a_colleague_with_the_same_title_is_still_listed() {
+    let s = site("merge-message-same-title");
+    sh_git(&s.user, &["checkout", "-q", "-b", "work"]);
+    for (who, message) in [
+        ("你 <old1@example.com>", "標題\n\ncollect 第 1 次"),
+        (
+            "你 <old2@example.com>",
+            "併進主分支 1234567\n\n合併前 foreman 自動併進來，沒有衝突、AI 沒動手",
+        ),
+        ("甲 <a@example.com>", "標題"),
+        ("乙 <b@example.com>", "併進主分支最新的\n\n順手"),
+        ("丙 <c@example.com>", "別的\n\ncollect 第 1 次"),
+    ] {
+        let author = format!("--author={who}");
+        let commit = ["commit", "-q", "--allow-empty", &author, "-m", message];
+        sh_git(&s.user, &commit);
+    }
+    let got = co_authors(&s.user, &s.user, "標題", "main", "HEAD", "me");
+    let want = [
+        "甲 <a@example.com>",
+        "乙 <b@example.com>",
+        "丙 <c@example.com>",
+    ];
+    assert_eq!(got, want);
+    // 工作標題有兩行：提交的標題只是第一行，照樣認得。
+    let two = "標題\n第二行";
+    let got = co_authors(&s.user, &s.user, two, "main", "HEAD", "me");
+    assert_eq!(got, want);
 }

@@ -11,6 +11,8 @@ pub const USAGE: &str = "用法：
   foreman table publish <步驟表.toml> --why <原因> [--trial]
                                       把這份登記成表的現行版；帶 --trial 登記成試用版（只給點名的新工作用）。
                                       試用版的那份不帶 --trial 再發一次＝轉正
+  foreman table publish --shipped <表名>… --why <原因> [--trial]
+                                      同上，內容拿這支程式自己附的那份，不用在 repo 裡；可以一次給好幾個表名
   foreman table drop-trial <表名> --why <原因>
                                       取消試用版；已經用它開的工作照它的版本走完
   foreman table list                  每張發布過的表：現行版、試用版與各自還沒結束的件數
@@ -79,7 +81,7 @@ pub const USAGE: &str = "用法：
                                       告訴控制程式這個專案的 repo 在哪（每個專案一次；同名的換掉）。沒給的從 repo 讀：
                                       主分支看 origin/HEAD，遠端看 origin；--local 表示不用遠端。工人起的 AI 下這個指令不收
                                       --pick web/=web：改到這些路徑時先跑檢查腳本的這幾種，過了再全跑；沒登記就全跑
-                                      --ui-paths web/：這些檔算畫面，小修改到就停下；沒有畫面的專案寫 --no-ui
+                                      --ui-paths web/：這些檔算畫面，改到就要拍改完的畫面；沒有畫面的專案寫 --no-ui
                                       --lessons <檔>：以前踩過的坑記在這份檔（在 repo 外面也行），寫方向、寫計畫、實作、審查的 AI 開工時拿得到一份
                                       --pr-title conventional：PR 標題由 AI 照「type(範圍): 描述」寫，程式查過才開 PR；沒登記就用工作標題
                                       --checks、--pick、--ui-paths、--lessons、--pr-title 沒給就沿用上次的。有檢查腳本的，登記好會自己開一件工作查它跑不跑得起來
