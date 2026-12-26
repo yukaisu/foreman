@@ -131,15 +131,15 @@ function build(rev, label) {
 
 // 兩版給同一個步驟表資料夾（比的是規則，不是它放哪）：主工作樹那份。控制程式用的是那裡的，整份原始碼都不准 AI 改；
 // 給自己這個工作樹的話，只跟主工作樹有關的變化看不出來。
-function tables() {
-  const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: REPO, encoding: 'utf8' });
+export function tables(repo = REPO) {
+  const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: repo, encoding: 'utf8' });
   return join(dirname(common.trim()), 'tables');
 }
 
-export const ask = (bin, file, name) =>
+export const ask = (bin, file, name, at) =>
   new Promise((ok, no) => {
     const input = openSync(file, 'r');
-    const child = spawn(bin, [], { stdio: [input, 'pipe', 'inherit'], env: { ...process.env, GUARD_TABLES: tables() } });
+    const child = spawn(bin, [], { stdio: [input, 'pipe', 'inherit'], env: { ...process.env, ...(at && { GUARD_TABLES: at }) } });
     closeSync(input);
     const got = [];
     child.on('error', (e) => no(new Error(`${name} 的判定程式起不來：${e.message}`)));
@@ -194,7 +194,8 @@ async function main() {
   const base = from ? commit(from) : git('merge-base', 'origin/main', 'HEAD');
   const names = [from ?? `分岔點 ${base.slice(0, 8)}`, to ?? '現在這份'];
   const bins = [base, to ? commit(to) : null].map((rev, i) => build(rev, names[i]));
-  const [before, after] = await Promise.all(bins.map((bin, i) => ask(bin, file, names[i])));
+  const shared = tables();
+  const [before, after] = await Promise.all(bins.map((bin, i) => ask(bin, file, names[i], shared)));
   const diff = compare(before, after, count);
   // 結果檔全機共用一份、後跑的蓋掉前面的：寫上是哪個資料夾比的。
   writePrivate(result, `在 ${REPO} 比的\n${report(names, diff, { count, at, max: Infinity })}\n`);

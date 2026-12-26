@@ -12,6 +12,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, compare, hold, report, unpack } from '../../scripts/guard-compare.mjs';
 import { collect, pick, rootOf, toAi } from '../../scripts/guard-commands.mjs';
+import { realpathSync } from 'node:fs';
+import { tables } from '../../scripts/guard-compare.mjs';
 
 const COMPARE = fileURLToPath(new URL('../../scripts/guard-compare.mjs', import.meta.url));
 const COMMANDS = fileURLToPath(new URL('../../scripts/guard-commands.mjs', import.meta.url));
@@ -247,4 +249,20 @@ test('時間到就停下、說還有幾個檔沒讀，一種都沒抽到時不�
   assert.equal(got.status, 2);
   assert.match(got.stdout, /時間到，更早的 2 個沒讀/);
   assert.equal(readFileSync(file, 'utf8'), '舊的\n');
+});
+
+test('在工作樹裡比，步驟表給主工作樹那份：控制程式保護的是那一份原始碼', () => {
+  const main = join(root, 'main-repo');
+  const git = (...a) => execFileSync('git', ['-C', main, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+  mkdirSync(main);
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'one');
+  git('worktree', 'add', '-q', join(root, 'side-tree'), '-b', 'side');
+  assert.equal(tables(join(root, 'side-tree')), join(realpathSync(main), 'tables'));
+});
+
+test('判定程式拿到的步驟表就是給它的那個資料夾', async () => {
+  const lines = put(join(root, 'tables/lines.jsonl'), '{"cmd":"ls","cwd":"/AIDIR"}\n');
+  const echo = put(join(root, 'tables/echo'), `#!/bin/sh\necho "{\\"rule\\":\\"$GUARD_TABLES\\"}"\n`, 0o755);
+  assert.deepEqual(await ask(echo, lines, '舊', '/某處/tables'), [{ rule: '/某處/tables' }]);
 });

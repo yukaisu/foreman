@@ -13,7 +13,7 @@ const AI_DIR: &str = "/AIDIR";
 
 /// 保護位置照這台電腦算得出來的部分組（照 `worker/watch.rs` 的 `guard_places` 與 `cmd_run.rs` 的 `own_places`）。
 /// 沒算進去的：登記的專案與教訓檔（要讀資料檔）；流水帳、備份、誘餌登入資料夾、改過位置的 gitleaks 與
-/// Claude 設定資料夾（位置在服務檔裡、或舊版沒有）。
+/// Claude 設定資料夾、`--ai-path-prepend` 給而你自己的 PATH 沒有的資料夾（位置在服務檔裡、或舊版沒有）。
 /// 只跟這幾處有關的規則變化，比不出來。回傳的另一個是 AI 資料夾：正式資料檔旁邊一個不存在的資料夾。
 fn context() -> Result<(Context, PathBuf), String> {
     let home = home_dir();

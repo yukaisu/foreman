@@ -136,3 +136,25 @@ fn a_bad_line_stops_the_whole_run_and_says_which() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("清單第 2 條：少了 cwd"), "{err}");
 }
+
+#[test]
+fn the_data_file_follows_xdg_data_home() {
+    let out = ask("data", &line("echo x >> ~/data/foreman/foreman.db"));
+    assert!(out.status.success());
+    // 外層的資料夾本來就擋；原因寫「資料檔」才是資料檔那一處真的跟著走。
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("控制程式的資料檔"), "{text}");
+}
+
+#[test]
+fn without_a_tables_folder_it_stops_instead_of_guessing() {
+    let home = scratch::make("foreman-worker", "guard-ask-no-tables");
+    let out = Command::new(bin())
+        .env("HOME", &home)
+        .env_remove("GUARD_TABLES")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("GUARD_TABLES"));
+}
