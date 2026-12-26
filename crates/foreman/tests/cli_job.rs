@@ -1946,9 +1946,13 @@ fn show_prints_account_switch() {
     let mut text = line(0, "b@example.com") + "壞掉的一行\n";
     text += &format!("{{\"at\":{},\"account\":\"huge\"}}\n", i64::MAX);
     text += &line(1, &"x".repeat(5000));
+    text += &line(1, "\\u200b");
     text += &line(1, "c\\u001b[2Jc@example.com");
-    text += line(2, "half").trim_end();
-    std::fs::write(&file, text).unwrap();
+    // 不是文字的一行，最後半行切在字中間。
+    let mut bytes = b"\xff\xfe\n".to_vec();
+    bytes.extend(text.into_bytes());
+    bytes.extend(line(2, "half").trim_end().bytes().chain([0xe5]));
+    std::fs::write(&file, bytes).unwrap();
     let out = show();
     let want = "，開始時帳號 a@example.com，1/1 12:05 換成 b@example.com、1/2 12:05 換成 c [2Jc@example.com\n";
     assert!(out.contains(want), "{out}");

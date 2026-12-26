@@ -2,15 +2,16 @@
 //! 記在執行資料夾的 `account-switches.jsonl`，一次換一行、只接在後面；沒換過就沒有這個檔。`foreman job show` 讀它。
 //!
 //! 記的是「登入換成誰」，不是問 AI：AI 不說自己用哪個帳號，但登入一換，開著的 AI 也跟著換。
-//! 時間是讀到的那一刻。兩次讀之間換過去又換回來的記不到。
+//! 時間是讀到的那一刻。記不到的有兩種：兩次讀之間換過去又換回來；快做完才換，而工人在交出結果後、補讀完之前
+//! （平常不到 0.1 秒）就被巡查請走（結果一收下就派下一格，會先收掉同一件工作的舊工人）。
 //! 開始時的帳號照舊在回報、結果檔與資料檔的 `account`，這裡不動；額度記給誰、停哪個帳號也不看這裡。
 //!
 //! 刻意不做的：讀不到不算換，只在第一次印一行原因，下一次照常再讀。
 
 use super::launch::Launcher;
-use super::message::{Order, read_text};
+use super::message::Order;
 use super::run::{ask_account, now_ms};
-use crate::read_file::RUN_FILE_MAX;
+use crate::read_file::{RUN_FILE_MAX, read_regular};
 use crate::store::Millis;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -24,10 +25,13 @@ use std::time::Duration;
 pub const SWITCHES_FILE: &str = "account-switches.jsonl";
 
 /// 多久讀一次現在登入的帳號。一次執行多半 15～140 秒，再長會整段漏掉；讀一次約 0.05 秒。
-/// 跟巡查記多久才重讀（`gate.rs` 的 `ACCOUNT_KEEP`）一樣長。測試用派工單的 `account_every_ms` 調。
+/// 跟巡查記多久才重讀（`gate.rs` 的 `ACCOUNT_KEEP`）一樣長。
+/// 發現常有短的執行靠最後補讀才記到、時間不夠準時調短；AI 同時跑很多、讀帳號占到電腦時調長。
+/// 測試用派工單的 `account_every_ms` 調。
 const EVERY: Duration = Duration::from_secs(15);
 
 /// 結果交出去之後，最後那次讀最多等多久。平常幾十毫秒；讀的指令卡住時不為它拖住工人結束。
+/// 1 秒是平常的十幾倍；讀的指令改版後變慢、常常漏掉最後一次時再調長。
 const LAST_WAIT: Duration = Duration::from_secs(1);
 
 /// 帳號最多幾個字。email 規定最長 254；AI 改得到這個檔，更長的不印到畫面上。
@@ -149,11 +153,14 @@ fn append(dir: &Path, account: &str) -> std::io::Result<()> {
 /// 這次執行換過哪些帳號，舊的在前。檔不在、讀不了（AI 改得到這個資料夾，可能換成別的東西）回空的；
 /// 讀不懂的行、還沒寫完的最後一行略過：只給人看，壞一行不該連累整個 `job show`。
 pub fn read(dir: &Path) -> Vec<AccountSwitch> {
-    let text = read_text(dir, SWITCHES_FILE, RUN_FILE_MAX).unwrap_or_default();
-    let done = text.rfind('\n').map_or("", |end| &text[..end]);
-    done.lines()
-        .filter_map(|l| serde_json::from_str::<AccountSwitch>(l).ok())
+    let bytes = read_regular(&dir.join(SWITCHES_FILE), RUN_FILE_MAX).map_or(Vec::new(), |r| r.0);
+    let end = bytes.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+    // 照位元組切行：有一行不是文字時，只略過那一行。
+    (bytes[..end].split(|b| *b == b'\n'))
+        .filter_map(|l| serde_json::from_slice::<AccountSwitch>(l).ok())
         .filter(|s| (0..=LATEST).contains(&s.at))
-        .filter(|s| !s.account.trim().is_empty() && s.account.chars().count() <= ACCOUNT_CHARS)
+        // 沒有半個字母或數字的（空白、看不見的字元）印出來是空的。
+        .filter(|s| s.account.chars().any(char::is_alphanumeric))
+        .filter(|s| s.account.chars().count() <= ACCOUNT_CHARS)
         .collect()
 }
