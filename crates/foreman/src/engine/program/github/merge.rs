@@ -1036,8 +1036,14 @@ pub(super) fn point_head(
     let old = head(control)?;
     if old != to {
         if !can_point(control, at, prev)? {
+            // PR 停在這份較早的一版：重試不會變，直接寫出路。
+            let way = if is_ancestor(control, at, &old)? {
+                "：PR 停在較早的一版，重試也一樣。按〔送回去修〕，回到合併卡再按〔退回去修〕寫一句接下來要怎麼改（PR 上拿掉過別人的提交，就寫要不要留那段），AI 會從控制程式最新的那一版接著做。卡片上面列出你說過的話時，按一次〔送回去修〕就直接交給 AI"
+            } else {
+                "；看過 PR 上的提交再按重試"
+            };
             return Ok(Some(Step::done(broken(format!(
-                "控制程式那份（{}）跟 PR 現在那一版（{}）對不上，先不併主分支；看過 PR 上的提交再按重試",
+                "控制程式那份（{}）跟 PR 現在那一版（{}）對不上，先不併主分支{way}",
                 short(&old),
                 short(at)
             )))));
