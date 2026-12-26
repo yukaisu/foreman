@@ -120,7 +120,7 @@ INSERT INTO "lines" ("job_id", "run", "name", "value", "at", "words") VALUES (15
 INSERT INTO "mockups" ("job_id", "n", "run", "images", "sha", "at", "kind") VALUES (3, 1, 1, '[{"name":"a.png","sha":"1111111111111111111111111111111111111111111111111111111111111111","w":1000,"h":800}]', '3138bb9bc78df27c473ecfd1410f7bd45ebac1f59cf3ff9cfe4db77aab7aedd3', 1796774400000, 'mockup');
 INSERT INTO "snoozes" ("job_id", "until", "on_news", "pressed_at") VALUES (3, 9, 0, 2);
 INSERT INTO "seen" ("job_id", "at") VALUES (3, 2);
-INSERT INTO "prs" ("job_id", "number", "url", "head", "state", "approved_head", "approved_at", "carried_head", "updated_at", "others", "latest", "local_only") VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4, '[{"sha":"fed987","title":"補抽查用的商品照清單"}]', 1, 1);
+INSERT INTO "prs" ("job_id", "number", "url", "head", "state", "approved_head", "approved_at", "carried_head", "updated_at", "others", "latest", "local_only", "agreed_head", "agreed_seq", "agreed_chat", "resolved", "agreed_passed", "agreed_hit") VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4, '[{"sha":"fed987","title":"補抽查用的商品照清單"}]', 1, 1, 'abc123', 7, 0, '{"from":"abc123","at":"abc123","main":"b0b0b0","places":[{"path":"src/a.rs","n":2,"lines":14}]}', 'abc123', 1);
 INSERT INTO "checks" ("job_id", "run", "place", "total", "red", "skipped", "flaky", "at", "head", "full", "script_changed", "first_red", "outcome") VALUES (14, 1, 'local', 12, '[]', '["t_skip"]', '["t_flaky","t_flaky"]', 1796774400000, 'abc123', 1, 0, 't_flaky 逾時', 'stopped');
 INSERT INTO "outputs" ("job_id", "dir", "at") VALUES (2, '/work/out/2', 1796774400000);
 INSERT INTO "accounts" ("account", "stopped_at", "stopped_until", "stopped_raw", "read_at") VALUES ('a@example.com', 2, 9, 'rejected', 2);
@@ -157,4 +157,3 @@ INSERT INTO "leftover_lists" ("job_id", "run", "at") VALUES (5, 1, 3);
 INSERT INTO "job_waits" ("job_id", "waits_for") VALUES (9, 1);
 INSERT INTO "job_waits" ("job_id", "waits_for") VALUES (9, 2);
 INSERT INTO "grants" ("job_id", "what", "given", "head", "actor", "at") VALUES (2, 'merge', 1, 'abc123', 'web', 2);
-INSERT INTO "digest_jobs" ("job_id", "date", "key", "url") VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin');

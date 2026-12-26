@@ -274,6 +274,15 @@ pub enum Effect {
     Stop { step: usize, run: u64 },
 }
 
+/// 一個檔裡解衝突的地方：共幾處、解完那幾處共幾行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedIn {
+    pub path: String,
+    pub n: u32,
+    pub lines: u32,
+}
+
 /// 要記進歷史的事。
 /// 種類名與欄位名就是資料檔 `history.note` 裡的寫法（`tests/state_format.rs` 釘著）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +434,14 @@ pub enum Note {
     GrantPassed {
         step: usize,
         what: String,
+    },
+    /// 第 `step` 格合併關卡照先前的同意由程式過了：從你同意的那一版（`from`）起，只多了主分支的內容（到 `main`）與
+    /// 解衝突的那幾處；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
+    AgreedPassed {
+        step: usize,
+        from: String,
+        main: String,
+        places: Vec<ResolvedIn>,
     },
     /// 第 `step` 格收尾關卡因為剩下的事都處理完，由程式過了；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
     WrapUpPassed {

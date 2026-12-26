@@ -190,8 +190,12 @@ const PINNED: &[(&str, &str)] = &[
         "402583d64e10e88e55aab2396c0655eb634cdb30cbc5207b79d5cce0c54a6d68",
     ),
     (
-        "037_digest",
-        "b3bf280c663496802c61c15b772c3b5cf2fafae1044fef66a8d4848e4b86929a",
+        "037_agreed",
+        "77abdc5239189577bf679bec2fb43d6cf18a00178d2dbde6cb37093aace37d17",
+    ),
+    (
+        "038_digest",
+        "f85b13b47e4662b465089ef4db95a818aaf4dc22417bc9ec110839ba86097a77",
     ),
 ];
 
@@ -297,6 +301,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (35, BUILT_V18),
     (36, BUILT_V18),
     (37, BUILT_V18),
+    (38, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -767,7 +772,7 @@ fn filled_rows_close_like_any_other() {
 }
 
 /// 第 31 版的 `prs` 多 `latest`、第 32 版多 `local_only`：前一版的樣本升上來，原本的欄位一欄不差，新的都是 0
-/// （沒確認過是最新的，不會自己合；不說是靠這台電腦判的）。
+/// （沒確認過是最新的，不會自己合；不說是靠這台電腦判的）。第 37 版多的六欄都是沒有：升級前同意過的，解完衝突照舊停下等你按。
 #[test]
 fn prs_keep_their_columns_and_are_not_latest_yet() {
     let rows = |conn: &Connection| -> Vec<String> {
@@ -785,7 +790,12 @@ fn prs_keep_their_columns_and_are_not_latest_yet() {
         .map(|r| r.unwrap().join("|"))
         .collect()
     };
-    for (from, added) in [(30, "|Integer(0)|Integer(0)"), (31, "|Integer(0)")] {
+    let none = "|Null|Null|Null|Null|Null|Integer(0)";
+    for (from, added) in [
+        (30, format!("|Integer(0)|Integer(0){none}")),
+        (31, format!("|Integer(0){none}")),
+        (36, none.to_string()),
+    ] {
         let dir = temp_dir(&format!("mig-prs-{from}"));
         let mut conn = Connection::open(dir.join("foreman.db")).unwrap();
         migrate(&mut conn, &MIGRATIONS[..from]).unwrap();
@@ -1162,7 +1172,8 @@ INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
 INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4,
-  '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]', 1, 1);
+  '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]', 1, 1, 'abc123', 7, 0,
+  '{\"from\":\"abc123\",\"at\":\"abc123\",\"main\":\"b0b0b0\",\"places\":[{\"path\":\"src/a.rs\",\"n\":2,\"lines\":14}]}', 'abc123', 1);
 INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);

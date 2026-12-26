@@ -128,9 +128,13 @@ pub fn one(
     };
     let grant = |what: &str| side.grants.iter().find(|g| g.what == what);
     // merge 那格：勾的那一版已經不是 PR 現在那一版就給沒勾（AI 推了新的一版，再勾一次才算同意新那版）。
+    // 例外是解衝突換的新版：先前勾的還算數、解完會照它自己合，所以還是勾著；停在合併等你按時才變回沒勾。
     let merge = grant("merge").map(|g| {
-        let pr_head = side.pr.as_ref().map(|p| p.head.as_str());
-        g.given && grant_head_current(g.head.as_deref(), pr_head)
+        let (head, pr) = (g.head.as_deref(), side.pr.as_ref());
+        g.given
+            && (grant_head_current(head, pr.map(|p| p.head.as_str()))
+                || (grant_head_current(head, pr.and_then(|p| p.agreed.as_deref()))
+                    && !seen(read, side, now).stopped_at_merge()))
     });
     let merged_in: Vec<Value> = side
         .merged_in

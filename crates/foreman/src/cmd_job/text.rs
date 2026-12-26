@@ -474,6 +474,27 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::GrantPassed { step, what } => {
             format!("{} 照{}由程式過了", steps.name(*step), grant_name(what))
         }
+        Note::AgreedPassed {
+            step,
+            from,
+            main,
+            places,
+        } => {
+            // 檔名是 AI 取的：控制字元換成空白，不讓它在終端機多出一行。
+            let list: Vec<String> = (places.iter())
+                .map(|p| {
+                    let path = p.path.replace(|c: char| c.is_control(), " ");
+                    format!("{path} {} 處（共 {} 行）", p.n, p.lines)
+                })
+                .collect();
+            format!(
+                "{} 照你先前同意的那一版（{}）由程式過了：之後只多了主分支的內容（到 {}）與解衝突的地方：{}",
+                steps.name(*step),
+                from.get(..7).unwrap_or(from),
+                main.get(..7).unwrap_or(main),
+                list.join("、")
+            )
+        }
         Note::WrapUpPassed { step } => {
             format!("{} 剩下的事都處理完，由程式過了", steps.name(*step))
         }

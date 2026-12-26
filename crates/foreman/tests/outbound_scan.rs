@@ -128,6 +128,28 @@ fn a_broken_scanner_never_pushes() {
     assert!(s.remote_branch(BRANCH).is_some());
 }
 
+/// 用一次就丟的暫存資料夾只有本人讀得到（重算怎麼合時裡面是專案的整份歷史），用完就不在。
+/// 借查金鑰那條路看：假的工具在那個資料夾裡跑，把它在哪、權限多少寫出來。
+#[test]
+fn the_scratch_folder_is_only_yours_and_goes_away() {
+    use foreman::outbound::gitleaks::{Scan, Show, scan};
+    let s = site("ob-scratch");
+    let (tool, seen) = (s.dir.join("look"), s.dir.join("seen"));
+    exec_file::write(
+        &tool,
+        &format!(
+            "#!/bin/sh\ncat > /dev/null\nstat -c '%a %n' \"$PWD\" > '{}'\necho '[]'\n",
+            seen.display()
+        ),
+    );
+    let got = scan(&fake_gitleaks::spec(&tool), b"x\n", 1, Show::Redacted);
+    assert!(matches!(got, Scan::Clean), "{got:?}");
+    let seen = std::fs::read_to_string(seen).unwrap();
+    let (mode, dir) = seen.trim().split_once(' ').unwrap();
+    assert_eq!(mode, "700");
+    assert!(!std::path::Path::new(dir).exists(), "{dir}");
+}
+
 /// 只查多出來的：刪掉的行有誘餌不擋；主分支上本來就有的不重查；改名算新加；行號第一行、最後一行都對；
 /// CRLF 照樣抓得到；`.gitattributes` 把檔標成 `-diff` 也照查；檔名本身有誘餌也擋。
 #[test]

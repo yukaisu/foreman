@@ -17,7 +17,7 @@ use foreman::store::denials::{Denied, DeniedRow};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
-use foreman_core::decide::{Event, Note, Refusal, Skip, Status, Why};
+use foreman_core::decide::{Event, Note, Refusal, ResolvedIn, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
 use std::collections::BTreeSet;
@@ -62,6 +62,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::RiskSet { .. } => "risk_set",
         Note::Granted { .. } => "granted",
         Note::GrantPassed { .. } => "grant_passed",
+        Note::AgreedPassed { .. } => "agreed_passed",
         Note::WrapUpPassed { .. } => "wrap_up_passed",
         Note::AutoStarted { .. } => "auto_started",
         Note::CriteriaDraftEdited { .. } => "criteria_draft_edited",
@@ -303,6 +304,27 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 3 格 final 照〔檢查過了就自己合〕由程式過了",
         ),
         (
+            Note::AgreedPassed {
+                step: 2,
+                from: "3f2a91c5d0".into(),
+                main: "8be0d47aa1".into(),
+                places: vec![
+                    ResolvedIn {
+                        path: "src/a.rs".into(),
+                        n: 2,
+                        lines: 14,
+                    },
+                    ResolvedIn {
+                        path: "b\nc".into(),
+                        n: 1,
+                        lines: 0,
+                    },
+                ],
+            },
+            "第 3 格 final 照你先前同意的那一版（3f2a91c）由程式過了：之後只多了主分支的內容（到 8be0d47）與解衝突的地方：\
+             src/a.rs 2 處（共 14 行）、b c 1 處（共 0 行）",
+        ),
+        (
             Note::WrapUpPassed { step: 2 },
             "第 3 格 final 剩下的事都處理完，由程式過了",
         ),
@@ -340,7 +362,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 36);
+    covers(&samples, note_kind, 37);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(

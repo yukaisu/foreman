@@ -727,6 +727,7 @@ impl Reader {
                     others: Some(others),
                     latest: false,
                     local_only: false,
+                    resolved: None,
                 })
             })
             .optional()?)
@@ -802,20 +803,28 @@ impl Reader {
         grant::through_on(&self.conn, job)
     }
 
+    /// 你最近一次同意合併的是哪一版；之後你又按過、說過什麼就不算（`None`）。怎麼算見 `store/grant.rs` 的 `agreed`。
+    pub fn agreed(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        grant::agreed(&self.conn, job, false)
+    }
+
     /// 你同意合的那幾版。能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
     /// - 〔做到好〕開著、過合併那關的就是 PR 現在那一版：只有這一版。
     /// - 其他時候照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、〔檢查過了就自己合〕還勾著時的
-    ///   （`grants` 的 merge；〔做到好〕開著時要是 PR 現在那一版才列）、程式併主分支後推的（`prs.carried_head`，要是 PR 現在那一版才列）。
+    ///   （`grants` 的 merge；〔做到好〕開著時要是 PR 現在那一版才列）、解完衝突、照先前的同意過關的
+    ///   （`prs.agreed_passed`，要是 PR 現在那一版、那次同意還算數才列）、程式併主分支後推的（`prs.carried_head`，要是 PR 現在那一版才列；
+    ///   照先前的同意過關過的，也要那次同意還算數）。
     pub fn approved_heads(&self, job: JobId) -> Result<Vec<String>, StoreError> {
-        let row: Option<(String, Option<String>, Option<String>)> = self
+        type Heads = (String, Option<String>, Option<String>, Option<String>);
+        let row: Option<Heads> = self
             .conn
             .query_row(
-                "SELECT head, approved_head, carried_head FROM prs WHERE job_id = ?1",
+                "SELECT head, approved_head, carried_head, agreed_passed FROM prs WHERE job_id = ?1",
                 [job],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((now, approved, carried)) = row else {
+        let Some((now, approved, carried, passed)) = row else {
             return Ok(Vec::new());
         };
         // 勾著的那格記的是哪一版：沒勾是外層的 `None`，勾了還沒記是裡層的。
@@ -834,10 +843,18 @@ impl Reader {
         }
         // 程式自己記的（做到好過關的、自己併主分支的）換了新版就不算：沒有人看過。拿掉 `tests/store_through.rs` 會紅。
         let carried = carried.filter(|h| *h == now);
+        // 照先前的同意過關的：同意之後你又按過、說過什麼就不算，程式接著併主分支的那版也一起不算。
+        let alive = passed.is_none() || grant::agreed(&self.conn, job, true)?.is_some();
+        let carried = carried.filter(|_| alive);
+        let passed = passed.filter(|h| alive && *h == now);
         // 做到好開著時〔檢查過了就自己合〕那個勾在畫面上看不到：替舊版勾的不算。
         let merge = ticked("merge")?.flatten().filter(|h| !on || *h == now);
         let mut out = Vec::new();
-        for h in approved.into_iter().chain(merge).chain(carried) {
+        for h in (approved.into_iter())
+            .chain(merge)
+            .chain(passed)
+            .chain(carried)
+        {
             if !out.contains(&h) {
                 out.push(h);
             }

@@ -280,6 +280,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let (Some(pr), Some(_)) = (&act.pr, closed) {
         write_pr(tx, now, act.job, pr)?;
     }
+    if matches!(event, Event::Conflicted { .. }) {
+        tx.execute("UPDATE prs SET agreed_hit = 1 WHERE job_id = ?1", [act.job])?;
+    }
     if let (Some(said), Some(_)) = (&act.probed, closed) {
         super::probe::write(tx, now, said)?;
     }
@@ -321,6 +324,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             "UPDATE prs SET approved_head = ?1, approved_at = ?2 WHERE job_id = ?3",
             params![head, now, act.job],
         )?;
+        grant::agree(tx, act.job, head)?;
     }
     // 走到授權管的關卡、照勾過得了就同一筆過（`grant.rs`）。放在寫 PR 之後：比的是這一筆剛交回的那一版，
     // 不是推之前的舊版（拿掉順序 tests/store_grant_pass.rs「走進合併關卡那一筆帶新的一版」會紅）。
@@ -511,12 +515,16 @@ fn write_pr(
     job: JobId,
     pr: &super::PrSaid,
 ) -> Result<(), StoreError> {
+    let resolved = (pr.resolved.as_ref())
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| StoreError::Db(e.to_string()))?;
     tx.execute(
-        "INSERT INTO prs (job_id, number, url, head, state, updated_at, latest, local_only) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO prs (job_id, number, url, head, state, updated_at, latest, local_only, resolved) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (job_id) DO UPDATE SET number = excluded.number, url = excluded.url,
            head = excluded.head, state = excluded.state, updated_at = excluded.updated_at, latest = excluded.latest,
-           local_only = excluded.local_only",
-        params![job, pr.number, pr.url, pr.head, pr.state, now, pr.latest, pr.local_only],
+           local_only = excluded.local_only, resolved = excluded.resolved",
+        params![job, pr.number, pr.url, pr.head, pr.state, now, pr.latest, pr.local_only, resolved],
     )?;
     // 程式自己併主分支做出的那一版：合併那格交回時才有。照 015 的 `prs` 註解，只在併之前那一版是你同意的才寫（合併那格查過）。
     if pr.carried {
