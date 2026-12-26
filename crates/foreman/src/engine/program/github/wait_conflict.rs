@@ -5,7 +5,7 @@
 //! 別人推的提交先查金鑰才交（同 `merge.rs` 檔頭第 5 點），清單跟著衝突一起交回：AI 解完它們就進了控制程式那份，之後減不出來。
 //! 交回之前控制程式那份會先對齊到 PR 那一版，這中間被砍、重來時一減也是 0 個，所以動手前記下原本在哪（`REF_HANDING`），
 //! 重來先退回去再從頭查（`undo_half`）。拿掉它，`tests/github_crash.rs` 等檢查那幾支會紅。
-//! 交了就記 `REF_TAKEN`（最後一個別人的提交），不分表：推分支那格靠它認出「收進來又被拿掉」。
+//! 交的時候記 `REF_TAKEN`（最後一個別人的提交，`merge.rs` 的 `remember`），不分表：推分支那格靠它認出「收進來又被拿掉」。
 //! 會收別人提交的表（`take_in.rs`）：收不進來的（`refuse`）先停下、不交。這樣進來的還沒審過，
 //! 清單照 `collected` 算得出來，解完那一輪本來就會重審。
 
@@ -90,14 +90,10 @@ pub(super) fn hand_over(
     set_ref(control, REF_HANDING, &head(control)?)?;
     mark("wait-ci:handing")?;
     let prev = read_ref(control, REF_CARRIED)?;
-    let step = both_changed(ctx, at, prev.as_deref(), &m, mark)?.err();
+    let step = both_changed(ctx, at, prev.as_deref(), &m, known.last(), mark)?.err();
     if let Some(Step::Done(o)) = &step
         && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
     {
-        // 記它自己、不記 `at`：你只是把 PR 退回較早一版（它還在）時不算拿掉。
-        if let Some(c) = known.last() {
-            set_ref(control, REF_TAKEN, &c.sha)?;
-        }
         // 清單沒變也帶 PR：`at` 可能是別人剛推的那一版，資料檔要跟著記。
         return Ok(Some(Step::done(ProgramOutcome::Conflict {
             reason: reason.clone(),

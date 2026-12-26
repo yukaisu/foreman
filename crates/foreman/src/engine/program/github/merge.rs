@@ -81,7 +81,7 @@ use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
-use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
+use crate::workspace::merge_tree::{MARKERS, Merged, merge_tree, say_other};
 use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, REF_PLACING,
     REF_TAKEN, delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, set_ref, tree_of,
@@ -871,11 +871,6 @@ fn catch_up(
     mark: Mark,
 ) -> Result<Step, String> {
     let control = &ctx.ws.control;
-    // 控制程式那份換過去之後才記：換不過去（對不上）時，之前記的那個可能正是你拿掉的，蓋掉就認不出來。
-    let taken = || match theirs {
-        Some(c) => set_ref(control, REF_TAKEN, &c.sha),
-        None => Ok(()),
-    };
     // 先認分支再動手：重跑檢查時測試切到主分支、還沒換回就被砍，照現在的分支推會把沒檢查過的內容推進 GitHub 的主分支。
     let Some(b) = work_branch(control)? else {
         return Ok(Step::done(broken(not_on_work_branch(control)?)));
@@ -891,16 +886,9 @@ fn catch_up(
         // 做過、還沒推（或推了、GitHub 還沒換過來）：沿用，不做第二個。
         Some(x) if parents(control, x)? == [at.to_string(), m.clone()] => x.clone(),
         _ => {
-            let tree = match both_changed(ctx, at, prev.as_deref(), &m, mark)? {
+            let tree = match both_changed(ctx, at, prev.as_deref(), &m, theirs, mark)? {
                 Ok(tree) => tree,
-                Err(step) => {
-                    if let Step::Done(o) = &step
-                        && matches!(o.as_ref(), ProgramOutcome::Conflict { .. })
-                    {
-                        taken()?;
-                    }
-                    return Ok(step);
-                }
+                Err(step) => return Ok(step),
             };
             let message = format!(
                 "{MERGED_MAIN} {}\n\n合併前 foreman 自動併進來，沒有衝突、AI 沒動手\n",
@@ -920,7 +908,7 @@ fn catch_up(
     if let Some(stop) = point_head(control, at, prev.as_deref(), &made, mark)? {
         return Ok(stop);
     }
-    taken()?;
+    remember(control, theirs)?;
     // 之前衝突過、主分支後來又改回去而這次沒衝突：上次記的合到一半已經用不到，留著取回會多帶一個上一個提交。
     delete_ref(control, REF_MERGING)?;
     // AI 那份換成 X 的內容（AI 那份裡沒有要留的東西：取回過才走到合併），記好同步到哪：取回第 3 步才不會說沒跟上。
@@ -976,6 +964,16 @@ fn catch_up(
     Ok(Step::Wait)
 }
 
+/// 控制程式那份換到 PR 那一版（或併好的那個）之後叫：記下跟著進來的最後一個別人的提交（`REF_TAKEN`）。
+/// 換不過去（對不上）時不能叫：之前記的那個可能正是你拿掉的，蓋掉就認不出來。
+/// 記它自己、不記 PR 那一版：你只是把 PR 退回較早一版（它還在）時不算拿掉。
+fn remember(control: &Path, theirs: Option<&OtherCommit>) -> Result<(), String> {
+    match theirs {
+        Some(c) => set_ref(control, REF_TAKEN, &c.sha),
+        None => Ok(()),
+    }
+}
+
 /// 算 `at` 跟主分支那個提交 `m` 合起來的樣子：沒衝突回那份內容；文字衝突交給 AI（`conflict`），別種衝突停下。
 /// 合併（`catch_up`）與等檢查（`wait_conflict.rs`）兩格共用。
 pub(super) fn both_changed(
@@ -983,6 +981,7 @@ pub(super) fn both_changed(
     at: &str,
     prev: Option<&str>,
     m: &str,
+    theirs: Option<&OtherCommit>,
     mark: Mark,
 ) -> Result<Result<String, Step>, String> {
     let control = &ctx.ws.control;
@@ -999,7 +998,7 @@ pub(super) fn both_changed(
         )))));
     }
     if !merged.text.is_empty() {
-        return conflict(ctx, at, prev, m, &merged.tree, &merged.text, mark).map(Err);
+        return conflict(ctx, at, prev, m, &merged, theirs, mark).map(Err);
     }
     Ok(Ok(merged.tree))
 }
@@ -1072,14 +1071,17 @@ fn conflict(
     at: &str,
     prev: Option<&str>,
     m: &str,
-    tree: &str,
-    files: &[String],
+    merged: &Merged,
+    theirs: Option<&OtherCommit>,
     mark: Mark,
 ) -> Result<Step, String> {
     let control = &ctx.ws.control;
+    let (tree, files) = (&merged.tree, &merged.text);
     if let Some(stop) = point_head(control, at, prev, at, mark)? {
         return Ok(stop);
     }
+    // 換檔之前就記：換檔做不成、你按〔送回去修〕時，AI 照樣解得完，別人的提交已經在這一份裡。
+    remember(control, theirs)?;
     // 三個記號先記、檔後換，不能倒過來：換檔做不成、你按〔送回去修〕時，下一個 AI 開始前照 `ai-tree` 換檔。那時它還是舊的，
     // AI 就看不到衝突，取回卻照 `merging` 存成併過主分支。檔換完了沒，看 `placing`。
     set_ref(control, REF_PLACING, m)?;

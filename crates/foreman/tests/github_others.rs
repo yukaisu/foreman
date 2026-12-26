@@ -1126,6 +1126,35 @@ fn what_a_clean_merge_of_main_brought_in_is_not_pushed_back_once_taken_out() {
     assert_eq!(s.remote_branch(BRANCH), Some(pr.head));
 }
 
+/// 不會收的表解衝突：控制程式那份對齊之後、AI 那份還沒換好檔就停下，AI 照樣解得完；之後才拿掉的，推分支一樣停。
+#[test]
+fn what_a_half_done_conflict_brought_in_is_not_pushed_back_once_taken_out() {
+    for action in ["wait-ci", "merge"] {
+        let (s, pr) = opened(&format!("oth-half-{action}"));
+        let x = s.push_other(BRANCH, "x.txt");
+        // 等檢查那格這時才看到別人推的；合併那格是你同意過含它的那一版。
+        let head = if action == "merge" { &x } else { &pr.head };
+        let theirs = PrSaid {
+            head: head.clone(),
+            ..pr.clone()
+        };
+        s.on_main("m", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+        let o = s.gh_order(1, 8, action, Some(theirs), &[&x]);
+        let end = act_with(&o, &mut |m| match m {
+            "merge:placing" => Err("換檔做不成".into()),
+            _ => Ok(()),
+        });
+        assert_eq!(end.unwrap_err(), "換檔做不成", "{action}");
+        std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 10; }\n").unwrap();
+        std::fs::write(s.ai(1).join("x.txt"), "別人加的\n").unwrap();
+        assert_passed(s.act(1, 9, "collect-changes"));
+        s.reset_remote(BRANCH, &pr.head);
+        let why = broken(s.gh_act(&s.gh_order(1, 10, "push-branch", Some(pr.clone()), &[])));
+        assert!(why.contains("從 PR 拿掉了"), "{action}：{why}");
+        assert_eq!(s.remote_branch(BRANCH), Some(pr.head));
+    }
+}
+
 /// 每個提交改到哪些檔：改名兩邊都列、最多 20 個、合併提交是空的、檔名的換行不會多出一行；換版前列進清單、沒有檔名的補算。
 #[test]
 fn taking_in_lists_the_files_of_each_commit() {
