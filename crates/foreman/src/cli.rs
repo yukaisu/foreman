@@ -11,6 +11,8 @@ pub const USAGE: &str = "用法：
   foreman table publish <步驟表.toml> --why <原因> [--trial]
                                       把這份登記成表的現行版；帶 --trial 登記成試用版（只給點名的新工作用）。
                                       試用版的那份不帶 --trial 再發一次＝轉正
+  foreman table publish --shipped <表名>… --why <原因> [--trial]
+                                      同上，內容拿這支程式自己附的那份，不用在 repo 裡；可以一次給好幾個表名
   foreman table drop-trial <表名> --why <原因>
                                       取消試用版；已經用它開的工作照它的版本走完
   foreman table list                  每張發布過的表：現行版、試用版與各自還沒結束的件數
