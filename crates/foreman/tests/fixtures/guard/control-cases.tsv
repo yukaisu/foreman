@@ -206,6 +206,7 @@ ok	foreman stats
 ok	foreman stats --jobs
 ok	foreman stats --weeks 8
 ok	foreman stats --jobs --weeks 8
+no	foreman --weeks stats run
 no	foreman stats --weeks 8 show
 no	foreman job --weeks show reject 3
 ok	foreman job show 3 --db x.db

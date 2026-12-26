@@ -218,6 +218,8 @@ pub fn count(
     let mut now: Option<Held> = None;
     // 每次換表之前停在哪；換回時還原（換回不另寫 `Stopped`）。
     let mut before_switch: Vec<Option<Held>> = Vec::new();
+    // 換表退回了、還沒重新進格：不在本週時換的，要等按〔開始〕那次寫入才進格。
+    let mut moved_back = false;
     // 每一格（照 id）最後一次進格：第幾次、執行編號。
     let mut last: BTreeMap<&str, (u32, u64)> = BTreeMap::new();
 
@@ -232,14 +234,22 @@ pub fn count(
                 Note::TableSwitched { to, how, .. } => {
                     steps = table(to)?;
                     if how == SWITCH_HOWS[2] {
-                        now = before_switch.pop().unwrap_or(None);
+                        (now, moved_back) = (before_switch.pop().unwrap_or(None), false);
                     } else {
                         before_switch.push(now);
+                        if how == SWITCH_HOWS[1] {
+                            (now, left, moved_back) = (None, true, true);
+                        }
                     }
                 }
-                Note::Stopped { step, why, .. } => now = Some(held(why, steps.get(*step))),
+                Note::Stopped { step, why, .. } => {
+                    let stop = held(why, steps.get(*step));
+                    // 換表退回後停在關卡：離開了原本走不下去的地方。
+                    (now, left) = (Some(stop), stop != Held::Stuck);
+                }
                 Note::Entered { step, run, entry } => {
                     (now, left) = (None, true);
+                    let after_switch = std::mem::take(&mut moved_back) || switched;
                     let step = steps
                         .get(*step)
                         .ok_or_else(|| format!("歷史第 {} 筆的格子不在步驟表裡", h.seq))?;
@@ -250,7 +260,7 @@ pub fn count(
                     let again = match earlier {
                         None => *entry > 1,
                         // 表改了才再做，不是前一次做錯。
-                        Some(_) if switched => {
+                        Some(_) if after_switch => {
                             out.went_on += 1;
                             continue;
                         }
@@ -317,15 +327,17 @@ pub fn count(
                 Note::Rejected { note, .. } => note != REPLIED,
                 _ => false,
             });
-        let agrees =
-            at_gate || was == Some(Held::MergePress) || has(&|n| matches!(n, Note::Granted { .. }));
+        let moves = has(&|n| press(n) == Press::Moves);
+        // 停在等你按〔合併〕時按〔開始〕、換步驟表不是同意合併。
+        let agrees = at_gate
+            || (was == Some(Held::MergePress) && moves)
+            || has(&|n| matches!(n, Note::Granted { .. }));
         match (web || only_you, agrees) {
             (false, _) => out.unsure += 1,
             (true, true) => out.gates += 1,
             (true, false) => out.others += 1,
         }
-        let moved = has(&|n| press(n) == Press::Moves) || (switched && left);
-        if was == Some(Held::Stuck) && moved {
+        if was == Some(Held::Stuck) && (moves || (switched && left)) {
             if web || only_you {
                 out.rescued_by_you += 1;
             } else {

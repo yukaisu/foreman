@@ -355,6 +355,58 @@ fn switching_the_table_rescues_only_when_the_job_leaves_the_stop() {
 }
 
 #[test]
+fn skipping_a_step_that_cannot_finish_is_a_press_and_a_rescue() {
+    let skipped = Note::Skipped {
+        step: WRAP,
+        why: Skip::ByYou,
+    };
+    let c = counted(&[
+        ("program", vec![broken(WRAP)]),
+        ("web", vec![skipped, Note::Finished]),
+    ]);
+    assert_eq!((presses(&c), rescued(&c)), ((0, 1, 0), (1, 0)));
+}
+
+#[test]
+fn switching_back_to_a_gate_or_while_out_of_this_week_leaves_the_stop() {
+    let c = counted(&[
+        ("program", vec![broken(1)]),
+        (
+            "cli",
+            vec![
+                switched("old", "now", "move_back"),
+                stopped(GATE, Why::Gate),
+            ],
+        ),
+    ]);
+    assert_eq!(rescued(&c), (1, 0));
+    // 不在本週時換：進格要等按〔開始〕那次寫入，還是接著做；再下一次退回就是重做。
+    let c = counted(&[
+        ("program", vec![entered(1, 1, 1)]),
+        ("program", vec![broken(1)]),
+        ("cli", vec![switched("old", "now", "move_back")]),
+        ("web", vec![Note::StartPressed, entered(CODE, 2, 2)]),
+        ("program", vec![back(REVIEW, CODE), entered(CODE, 3, 3)]),
+    ]);
+    assert_eq!((ai(&c), rescued(&c)), ((1, 2, 1), (1, 0)));
+}
+
+#[test]
+fn starting_or_switching_while_the_merge_waits_is_not_agreeing_to_it() {
+    let reason = format!("{NOT_PRESSED}：先不合");
+    for (actor, note) in [
+        ("web", Note::StartPressed),
+        ("cli", switched("now", "now", "move_on")),
+    ] {
+        let why = Why::Broken {
+            reason: reason.clone(),
+        };
+        let c = counted(&[("program", vec![stopped(MERGE, why)]), (actor, vec![note])]);
+        assert_eq!((presses(&c), rescued(&c)), ((0, 1, 0), (0, 0)));
+    }
+}
+
+#[test]
 fn merging_is_an_agreement_even_when_recorded_as_a_retry() {
     let reason = format!("{NOT_PRESSED}：先不合");
     let not_pressed = |step| {

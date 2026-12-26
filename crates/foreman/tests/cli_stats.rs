@@ -202,6 +202,8 @@ fn few_jobs_print_each_number_and_enough_print_the_average() {
         "「第五件」  按 1 次（核准這類 0）、救 0 次、AI 重做 0／1、3 天",
     );
     lacks(&five, "每件：");
+    p.merged(REAL, "第六件", NOW, 80 * HOUR, 1);
+    has(&p.print(1, false, false), "開始到合併  中位數 4 小時");
 }
 
 #[test]
@@ -344,11 +346,16 @@ fn a_child_job_is_part_of_the_job_that_opened_it() {
         "UPDATE jobs SET parent_job = ?1, parent_step = 0, version = version + 1 WHERE id = ?2",
         [top, child],
     );
+    let grandchild = p.merged(REAL, "再拆出來的", NOW, HOUR, 2);
+    p.sql(
+        "UPDATE jobs SET parent_job = ?1, parent_step = 0, version = version + 1 WHERE id = ?2",
+        [child, grandchild],
+    );
     let text = p.print(1, true, false);
     has(&text, "（還沒過完）  1 件");
     has(
         &text,
-        "「大的」  按 2 次（核准這類 0）、救 0 次、AI 重做 2／4",
+        "「大的」  按 3 次（核准這類 0）、救 0 次、AI 重做 3／6",
     );
     lacks(&text, "拆出來的");
 }
@@ -364,6 +371,12 @@ fn one_unreadable_job_leaves_the_rest() {
     );
     let old = p.job(SMALL, REAL, "沒有歷史的", &[]);
     assert!(old > bad);
+    let long_ago = p.merged(REAL, "很久以前壞的", NOW, HOUR, 1);
+    p.sql("DELETE FROM history WHERE job_id = ?1", [long_ago]);
+    p.sql(
+        "UPDATE jobs SET updated_at = 1, version = version + 1 WHERE id = ?1",
+        [long_ago],
+    );
     let text = p.print(1, true, false);
     has(&text, "「好的」");
     has(&text, "沒算進去：讀不出來 2 件");
