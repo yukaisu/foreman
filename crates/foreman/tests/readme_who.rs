@@ -4,7 +4,7 @@
 //!
 //! 邊界：`job criteria --set` 那兩列看第一欄有沒有「核准之後」分鎖了沒；`web pair` 那列有「測試環境」就是測試環境取碼。
 //! `selfcheck` 交的試跑結果不是 `Ask`（另一種要求，`serve_note`、`send_note` 照開工作那欄判），這裡照開工作那欄算；
-//! `backup`（含 `put-back`）不送要求、自己寫檔，指令那頭照開工作那欄判（`cmd_backup.rs`）。
+//! `backup`、`backup put-back` 不送要求、自己寫檔，指令那頭照開工作那欄判（`cmd_backup.rs`）。
 //! 保護不到：只有網頁送的要求（改去處、併進別件、改標題主線）不在表裡；表下面那幾段說明寫得對不對（靠審查）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -16,7 +16,7 @@ use web_common::{repo, section, table, ticked};
 
 const HEADER: &str = "| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |";
 
-/// 指令 → 它送的要求（`tests/inbox_wire.rs` 逐字樣本裡的同一種）。`None` 是 `selfcheck`、`backup`。
+/// 指令 → 它送的要求（`tests/inbox_wire.rs` 逐字樣本裡的同一種）。`None` 是 `selfcheck`、`backup`、`backup put-back`。
 fn sample(command: &str) -> Option<Option<&'static str>> {
     Some(Some(match command {
         "job new" => {
@@ -58,12 +58,12 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "upgrade pick" => r#"{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}"#,
         "upgrade undo" => r#"{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用","seen":5}}"#,
         "web pair" => r#""web_pair""#,
-        "selfcheck" | "backup" => return Some(None),
+        "selfcheck" | "backup" | "backup put-back" => return Some(None),
         _ => return None,
     }))
 }
 
-const COMMANDS: [&str; 29] = [
+const COMMANDS: [&str; 30] = [
     "job new",
     "job start",
     "job retry",
@@ -91,6 +91,7 @@ const COMMANDS: [&str; 29] = [
     "web pair",
     "selfcheck",
     "backup",
+    "backup put-back",
     "board import",
     "board undo",
 ];
@@ -172,7 +173,7 @@ fn the_readme_table_matches_the_code() {
 #[test]
 fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
-    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`board import` | 收 | 收 | 不收 |\n";
+    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
     let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair`、`board undo` | 收 | 不收 | 不收 |\n";
     let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";
