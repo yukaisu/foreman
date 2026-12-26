@@ -192,9 +192,10 @@ fn head_of(out: &[u8]) -> String {
     text.chars().take(200).collect()
 }
 
-/// 衝突記號在每個檔裡的兩種開頭，跟 `files` 同順序。一行以它開頭就是還沒解完；不看 `=======`：Markdown 標題底線也長這樣。
-/// 長度照 `at` 那一版的 `.gitattributes`，要給算合併時的 `ours`。跟 git 一樣只讀開頭的數字，讀不到、小於 1 都算沒設。
-pub fn markers(control: &Path, at: &str, files: &[String]) -> Result<Vec<[String; 2]>, String> {
+/// 衝突記號在每個檔裡可能的開頭，跟 `files` 同順序。一行以它開頭就是還沒解完；不看 `=======`：Markdown 標題底線也長這樣。
+/// 長度照 `at` 那一版的 `.gitattributes`，要給算合併時的 `ours`；讀不到、小於 1 都算沒設。
+/// 值寫得不對（`12x`、大到裝不下）時，git 2.43 只讀開頭的數字，2.50 起當成沒設：兩種長度都找，不猜是哪一版 git 寫的，漏掉就會把沒解完的存進去。
+pub fn markers(control: &Path, at: &str, files: &[String]) -> Result<Vec<Vec<String>>, String> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -206,19 +207,25 @@ pub fn markers(control: &Path, at: &str, files: &[String]) -> Result<Vec<[String
         .run()?;
     // 一個檔三段：路徑、屬性名、值。值可以是空的，所以不用 `nul_split`。
     let parts: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
-    let sizes: Vec<[String; 2]> = (parts.as_chunks::<3>().0.iter())
+    let sizes: Vec<Vec<String>> = (parts.as_chunks::<3>().0.iter())
         .map(|[_, _, value]| {
             let value = String::from_utf8_lossy(value);
             let digits = value.strip_prefix('+').unwrap_or(&value);
             let end = digits.find(|c: char| !c.is_ascii_digit());
-            // git 收成 32 位元的整數，超過的繞回來。
-            let size = digits[..end.unwrap_or(digits.len())].parse::<i64>();
-            let size = size.map_or(0, |n| n as i32);
-            let size = usize::try_from(size).ok().filter(|n| *n > 0);
-            match size.unwrap_or(MARKER_SIZE) {
-                n if n > LONGEST => ["<", ">"].map(|c| c.repeat(LONGEST)),
-                n => ["<", ">"].map(|c| c.repeat(n) + " "),
-            }
+            // 舊版 git 收成 32 位元的整數，超過的繞回來。
+            let old = digits[..end.unwrap_or(digits.len())].parse::<i64>();
+            let new = digits.parse::<i32>();
+            let mut sizes = [old.map_or(0, |n| n as i32), new.unwrap_or(0)]
+                .map(|n| usize::try_from(n).ok().filter(|n| *n > 0))
+                .map(|n| n.unwrap_or(MARKER_SIZE))
+                .to_vec();
+            sizes.dedup();
+            (sizes.into_iter())
+                .flat_map(|n| match n {
+                    n if n > LONGEST => ["<", ">"].map(|c| c.repeat(LONGEST)),
+                    n => ["<", ">"].map(|c| c.repeat(n) + " "),
+                })
+                .collect()
         })
         .collect();
     if sizes.len() != files.len() {
@@ -235,7 +242,7 @@ pub fn still_marked(
     rev: &str,
     files: &[String],
 ) -> Result<Vec<String>, String> {
-    let mut groups: BTreeMap<[String; 2], Vec<&String>> = BTreeMap::new();
+    let mut groups: BTreeMap<Vec<String>, Vec<&String>> = BTreeMap::new();
     for (file, marks) in files.iter().zip(markers(control, at, files)?) {
         groups.entry(marks).or_default().push(file);
     }

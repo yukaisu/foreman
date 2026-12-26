@@ -1134,19 +1134,21 @@ fn when_it_cannot_tell_it_stops_and_says_how_to_go_on() {
 }
 
 /// 專案改過衝突記號的長度（`conflict-marker-size`）：沒解完的照樣退回；檔裡本來就有平常長度那種行的不誤報。
-/// 設定是主分支這次才帶來的時候，交給 AI 的檔裡還是平常的長度。`12x` 算 12、`0` 與讀不懂的算沒設，跟 git 一樣。
+/// 設定是主分支這次才帶來的時候，交給 AI 的檔裡還是平常的長度。`0` 與讀不懂的算沒設，跟 git 一樣。
+/// `12x` 與超過範圍的，各版 git 讀的不一樣（12 或沒設）：兩種長度都認。
 #[test]
 fn a_custom_marker_length_is_followed() {
-    for (i, (ours, theirs, size)) in [
-        (Some("12"), None, 12),
-        (Some("12x"), None, 12),
-        (Some("0"), None, 7),
-        (Some("abc"), None, 7),
-        (Some("+12"), None, 12),
-        (Some("4294967303"), None, 7),
-        (Some("1000000000000"), None, 7),
-        (Some("200000"), None, 200_000),
-        (None, Some("12"), 7),
+    for (i, (ours, theirs, sizes)) in [
+        (Some("12"), None, vec![12]),
+        (Some("12x"), None, vec![12, 7]),
+        (Some("4294967308"), None, vec![12, 7]),
+        (Some("0"), None, vec![7]),
+        (Some("abc"), None, vec![7]),
+        (Some("+12"), None, vec![12]),
+        (Some("4294967303"), None, vec![7]),
+        (Some("1000000000000"), None, vec![7]),
+        (Some("200000"), None, vec![200_000]),
+        (None, Some("12"), vec![7]),
     ]
     .into_iter()
     .enumerate()
@@ -1172,19 +1174,22 @@ fn a_custom_marker_length_is_followed() {
         assert!(matches!(wait_ci(&s, &pr), ProgramOutcome::Conflict { .. }));
         let file = s.ai(1).join("src/lib.rs");
         let given = std::fs::read_to_string(&file).unwrap();
-        let start = format!("{} ", "<".repeat(size));
-        assert!(given.starts_with(&start), "第 {i} 種：{given}");
+        let size = given.find(|c| c != '<').unwrap();
+        assert!(sizes.contains(&size), "第 {i} 種：{given}");
         // 設得很長時整段放進 `git grep` 會叫不起來，暫停的卡走這條。
         let c = s.control(1);
         let tree = read_ref(&c, REF_AI_TREE).unwrap().unwrap();
         let left = still_marked(&c, "HEAD", &c, &tree, &["src/lib.rs".to_string()]);
         assert_eq!(left.unwrap(), ["src/lib.rs"], "第 {i} 種");
-        let got = s.act(1, 9, "collect-changes");
-        assert!(
-            matches!(&got, ProgramOutcome::Failed { reason, .. } if reason.contains("src/lib.rs 第 1 行")),
-            "第 {i} 種：{got:?}"
-        );
-        let other = if size == 7 { 12 } else { 7 };
+        for n in &sizes {
+            std::fs::write(&file, given.replacen(&"<".repeat(size), &"<".repeat(*n), 1)).unwrap();
+            let got = s.act(1, 9, "collect-changes");
+            assert!(
+                matches!(&got, ProgramOutcome::Failed { reason, .. } if reason.contains("src/lib.rs 第 1 行")),
+                "第 {i} 種、長度 {n}：{got:?}"
+            );
+        }
+        let other = if sizes == [7] { 12 } else { 9 };
         let example = format!("{} 例子\npub fn a() {{ 10; }}\n", "<".repeat(other));
         std::fs::write(&file, example).unwrap();
         assert_passed(s.act(1, 9, "collect-changes"));
