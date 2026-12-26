@@ -122,7 +122,13 @@ function checkPanel(p, where) {
     assert.ok(m.who === 'you' || m.read, `${where}.chat：AI 說的 read 一律是 true`);
   }
   if (p.criteria) {
-    keysAre(p.criteria, ['version', 'items', 'judged_version'], `${where}.criteria`);
+    keysAre(p.criteria, ['version', 'items', 'judged_version', 'replaces'], `${where}.criteria`);
+    if (p.criteria.replaces !== null) {
+      const { items, judged_version: judged, replaces, version } = p.criteria;
+      keysAre(replaces, ['version', 'added', 'gone'], `${where}.criteria.replaces`);
+      assert.ok(version === 0 && judged === null && isInt(replaces.version) && replaces.version > 0, `${where}.criteria.replaces`);
+      assert.ok(replaces.added.every((i) => isInt(i) && i >= 0 && i < items.length) && replaces.gone.every((t) => typeof t === 'string'), `${where}.criteria.replaces`);
+    }
     assert.ok(isInt(p.criteria.version) && p.criteria.items.length > 0, `${where}.criteria`);
     assert.ok(p.criteria.judged_version === null || isInt(p.criteria.judged_version), `${where}.criteria.judged_version`);
     for (const c of p.criteria.items) {

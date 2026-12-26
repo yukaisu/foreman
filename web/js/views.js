@@ -1,10 +1,10 @@
-// 右側面板的內容：一件工作的面板（摘要、計畫全文、審查全文、示意圖、檢查結果、產出、對話）與改版報告面板。
+// 右側面板的內容：一件工作的面板（摘要、計畫、審查全文、示意圖、檢查結果、產出、對話）與改版報告面板。
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -174,7 +174,9 @@ function jobSpec(id, from = null) {
   const data = entry.data ?? null;
   const ctx = ctxOf(view);
   const tabs = [{ key: 'sum', label: '摘要' }];
-  if (data?.plan) tabs.push({ key: 'plan', label: '計畫全文' });
+  const halves = planHalves(data?.plan?.text);
+  if (halves) tabs.push({ key: 'plan', label: '做完看到' }, { key: 'how', label: '做法' });
+  else if (data?.plan) tabs.push({ key: 'plan', label: '計畫全文' });
   if (data?.review) tabs.push({ key: 'review', label: data.review.of === 'code' ? '審程式的全文' : '審計畫的全文' });
   if (data?.ci_files) tabs.push({ key: 'ci', label: '改動全文' });
   if (data?.mockup) tabs.push({ key: 'mockup', label: '示意圖' });
@@ -187,7 +189,8 @@ function jobSpec(id, from = null) {
     body: (tab) => {
       const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : loadingNow(entry) ? h('p', { class: 'hint' }, '讀取中…') : null;
       switch (data ? tab : 'sum') {
-        case 'plan': return renderMd(data.plan.text);
+        case 'plan': return renderMd(halves ? halves.what : data.plan.text);
+        case 'how': return [h('p', { class: 'how-top' }, howTop(!!data.review)), renderMd(halves?.how ?? '')];
         case 'review': return renderMd(data.review.text);
         case 'ci': return ciFull(data.ci_files);
         case 'mockup': return mockupBody(data.mockup);
@@ -333,9 +336,13 @@ function summaryBody(job, data, ctx) {
   const top = rows.length;
   const planned = str(job.intended) ?? str(S.want);
   switch (kind) {
-    case 'approve_plan':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
+    case 'approve_plan': {
+      // 你核的是做完會有什麼；計畫分得出做法那一半時，做法只留一句。
+      const { mine, rest } = decided(S.how);
+      const how = planHalves(data?.plan?.text) ? kv('做法', howRow(!!data.review)) : kv('怎麼做', rest);
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)), kv('不做', S.not_doing), kv('替你決定的', mine), how, kv('審查', S.review_note));
       break;
+    }
     case 'merge':
       rows.push(kv('原本想做', planned), ...sourceBlocks(job, data, ctx, job.buttons?.B24 ? 'card' : 'ahead'), kv('PR', prLine(job)));
       break;
@@ -434,6 +441,7 @@ function deniedBlock(job, d, ctx) {
 
 // 摘要「完成條件」那格：版號那句、每條一行（狀態字、原文、憑什麼這樣判）、逐條結果照的是舊版時那一句、
 // 有 B71 時一顆〔改完成條件〕攤開下面的編輯框（編輯框在按鈕區，見 criteriaEditor）。原文一律照字放。
+// 核准過、計畫重寫後條件變了（`replaces` 有值）：每條改標「新的」「沒變」「拿掉」。
 // `fresh` 不是真：判定是更早那次的，跟這次停下無關，不寫判定與憑什麼、不重排，下面說一句。
 function criteriaBlock(job, c, ctx, merge, fresh = true) {
   if (!c || typeof c !== 'object' || !Array.isArray(c.items)) return null;
@@ -441,7 +449,8 @@ function criteriaBlock(job, c, ctx, merge, fresh = true) {
   const bad = (it) => (['cant_tell', 'not_met'].includes(it.verdict) ? 0 : 1);
   const all = fresh ? objects(c.items) : objects(c.items).map((it) => ({ text: it.text }));
   const listed = job.you?.kind === 'failed' ? [...all].sort((x, y) => bad(x) - bad(y)) : all;
-  const items = listed.map((it) => [
+  const changes = criteriaChanges(c);
+  const items = changes ? changes.map((it) => [h('span', { class: `vd ${it.cls}` }, it.mark), h('div', {}, it.text)]) : listed.map((it) => [
     h('span', { class: `vd ${it.verdict ?? 'none'}` }, criteriaVerdict(it.verdict)),
     h('div', {}, str(it.text) ?? '', str(it.evidence) ? h('div', { class: 'ev' }, `憑：${it.evidence}`) : null),
   ]);
@@ -985,8 +994,8 @@ function actionFoot(job, ctx, entry = null) {
       more.push(criteriaEditor(job, ctx, rs, b));
       const pass = checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan);
       // 勾了不等於核准眼前這份（核准要按兩下、比對你看到的全文）：旁邊說清楚，免得以為勾了就過。
-      if (pass) more.push(h('div', { class: 'r' }, pass, h('span', {}, '勾了不會核准眼前這份；按〔退回重寫〕後，重寫的計畫審過就直接做。')));
-      if (job.buttons?.B70) more.push(textBox(k, '計畫哪裡要改', '計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，寫好會再停在這裡給你看'));
+      if (pass) more.push(h('div', { class: 'r' }, pass, h('span', {}, '勾了不會核准眼前這份；按〔退回重寫〕後，重寫的計畫審過就直接做。核准過的完成條件有變會先停下給你看。')));
+      if (job.buttons?.B70) more.push(textBox(k, '計畫哪裡要改', returnAsk(job, entry?.data)));
       const reason = () => {
         const v = textInput(k, rs)();
         return v && { reason: v.text };

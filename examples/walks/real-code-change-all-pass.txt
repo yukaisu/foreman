@@ -1,5 +1,5 @@
 # foreman table walk tables/code-change.toml --given touches_ui=true --given risk=high --set changed_lines=100 --set guarded= --set ci_files= --set ui_changed=true
-code-change：25 格，收進 11 個檔，指紋 f9aa7d5b3dd5
+code-change：25 格，收進 11 個檔，指紋 a180e005c0ff
 假工作帶的資料：開工作時給 risk="high"、touches_ui=true；程式格子算出 changed_lines=100、ci_files=""、guarded=""、ui_changed=true
   1  開始走
   2  第 1 格 open-workspace 開始做（第 1 次進這一格，執行編號 1），由程式做（動作 open-workspace）

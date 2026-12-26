@@ -658,7 +658,7 @@ function expectedPanels(fx, panels) {
     if (!onBoardJob(j) || !j.buttons?.B10) continue;
     if (j.parent && board.has(j.parent.id) && !waitsYou(j)) continue;
     const p = panels?.jobs && Object.hasOwn(panels.jobs, String(j.id)) ? panels.jobs[String(j.id)] : null;
-    const tabs = p ? ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] !== undefined).map((k) => TAB_KEY[k] ?? k), ...(p.chat !== null && p.chat !== undefined ? ['chat'] : [])] : ['sum'];
+    const tabs = p ? ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] !== undefined).flatMap((k) => [TAB_KEY[k] ?? k, ...(k === 'plan' && /^# 實作細節$/m.test(p.plan.text) ? ['how'] : [])]), ...(p.chat !== null && p.chat !== undefined ? ['chat'] : [])] : ['sum'];
     rows.push({ kind: 'job', id: j.id, key: `job:${j.id}`, title: j.title, tabs, cat: catOf(j), list: j.buttons, panel: p });
   }
   for (const r of s.revisions) {
@@ -4555,7 +4555,7 @@ const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', don
 // 總表〔看摘要〕在這八類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
 const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
 const GRANT_SAY = {
-  plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
+  plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准；核准過的完成條件有變會先停下給你看',
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
 };
 const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事', after_cancelled: '這件原本要等的那件被取消了，還要做嗎？' };
@@ -4719,7 +4719,7 @@ async function checkTryout(browser, srvUrl) {
   // 計畫全文排版：標題、條列、表格、程式碼；三欄表格塞得進面板；連結、圖片、<script> 照原字，面板裡沒有 a、img、script。
   await add(at('normal'), '長文排版', async (page) => {
     if (!(await openJob(page, 412))) return ['412 的面板沒打開'];
-    await page.click('#panel [data-tab="plan"]');
+    await page.click('#panel [data-tab="how"]'); // 表格、程式碼、連結都在計畫的做法那一半
     if (!(await appear(page, '#panel .pb .md', 1000))) return ['計畫全文沒有排版容器 .md'];
     const got = await page.evaluate(() => {
       const md = document.querySelector('#panel .pb .md');
@@ -4810,6 +4810,64 @@ async function checkTryout(browser, srvUrl) {
       if (!(await waitReady(page)) || !(await openJob(page, other.id))) return [...bad, `寬 ${width}：#${other.id} 的面板沒打開`];
       if (await page.$(merge)) no('PR 被關掉的那件不該有〔合併〕');
       if (!(await page.$(`${foot} button[data-button="B21"]`))) no('PR 被關掉的那件少了〔放行重跑〕');
+    }
+    return bad;
+  });
+
+  // 核准計畫的卡片：做完看到什麼排前面、做法只剩一句；計畫分兩頁。沒有分隔行的照舊一頁，不說「你不用看」；
+  // 核准過、條件又變了的每條標新的、沒變、拿掉。
+  await add(at('normal'), '核准計畫先看做完有什麼', async (page) => {
+    const bad = [];
+    const card = () => page.evaluate(() => ({
+      tabs: [...document.querySelectorAll('#panel [data-tab]')].map((e) => e.textContent),
+      keys: [...document.querySelectorAll('#panel .pb .kv > .k')].map((e) => e.textContent),
+      text: document.querySelector('#panel .pb').textContent,
+      marks: [...document.querySelectorAll('#panel .crit .vd')].map((e) => `${e.textContent} ${e.nextElementSibling.textContent}`),
+    }));
+    const fits = async (where) => {
+      const m = await measure(page);
+      const over = await page.$eval('#panel .pb', (e) => e.scrollWidth - e.clientWidth);
+      if (m.hscroll || over > 0 || m.findings.length) bad.push(`${where}：橫向捲動 ${m.hscroll}、面板多 ${over}px、${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+    };
+    const plans = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'panels', 'normal.json'), 'utf8')).jobs;
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto(at('normal'));
+      if (!(await waitReady(page)) || !(await openJob(page, 412))) return [...bad, `寬 ${width}：412 的面板沒打開`];
+      if (!(await appear(page, '#panel [data-tab="how"]', 1000))) return [...bad, `寬 ${width}：412 沒有〔做法〕那頁`];
+      const got = await card();
+      const want = ['在問什麼', '做完看到', '完成條件', '不做', '替你決定的', '做法', '審查'];
+      if (got.keys.filter((k) => want.includes(k)).join() !== want.join() || got.keys.includes('怎麼做')) bad.push(`寬 ${width}：卡片的順序是 ${got.keys.join('、')}`);
+      if (got.tabs.slice(0, 3).join() !== '摘要,做完看到,做法') bad.push(`寬 ${width}：分頁是 ${got.tabs.join('、')}`);
+      await fits(`寬 ${width} 摘要`);
+      await shot(page, `plan-card-${width}`);
+      await page.click('#panel [data-tab="plan"]');
+      if ((await page.textContent('#panel .pb')).includes('改哪些檔')) bad.push(`寬 ${width}：〔做完看到〕那頁混進做法`);
+      await shot(page, `plan-what-${width}`);
+      await page.click('#panel [data-tab="how"]');
+      const gap = await page.evaluate(() => {
+        const top = document.querySelector('#panel .how-top');
+        const next = document.querySelector('#panel .pb .md > :first-child');
+        return top && next ? next.getBoundingClientRect().top - top.getBoundingClientRect().bottom : null;
+      });
+      if (!(gap >= 12)) bad.push(`寬 ${width}：〔做法〕那頁開頭那句跟下面標題只隔 ${gap}px`);
+      await fits(`寬 ${width}〔做法〕`);
+      await shot(page, `plan-how-${width}`);
+
+      await page.goto(at('normal'));
+      if (!(await waitReady(page)) || !(await openJob(page, 431))) return [...bad, `寬 ${width}：431 的面板沒打開`];
+      if (!(await appear(page, '#panel .crit', 1000))) return [...bad, `寬 ${width}：431 沒有完成條件`];
+      const old = await card();
+      if (!old.tabs.includes('計畫全文') || old.tabs.includes('做法') || !old.keys.includes('怎麼做') || old.text.includes('你不用看')) bad.push(`寬 ${width}：沒有分隔行的計畫不是照舊一頁：${old.tabs.join('、')}｜${old.keys.join('、')}`);
+      if (!old.text.includes('按〔核准〕會換掉原本的第 1 版')) bad.push(`寬 ${width}：條件變了沒寫會換掉第幾版`);
+      const { items, replaces } = plans[431].criteria;
+      const marks = [...items.map((it, i) => `${replaces.added.includes(i) ? '新的' : '沒變'} ${it.text}`), ...replaces.gone.map((t) => `拿掉 ${t}`)];
+      if (old.marks.join() !== marks.join()) bad.push(`寬 ${width}：每條的標示是 ${old.marks.join('、')}`);
+      await fits(`寬 ${width} 條件變了`);
+      await shot(page, `plan-changed-${width}`);
+      await page.click('#panel [data-tab="plan"]');
+      const flat = (t) => t.replace(/[#\s]/g, '');
+      if (flat(await page.textContent('#panel .pb')) !== flat(plans[431].plan.text)) bad.push(`寬 ${width}：〔計畫全文〕少了字`);
     }
     return bad;
   });
@@ -6668,7 +6726,7 @@ async function walkFlow(browser, f, out, look) {
     if (!head2) bad.push('走流程：合併頁改了完成條件，10 秒內標題沒換成第 2 版');
     else {
       const c = await criteria(page);
-      bad.push(...criteriaSays(c, '合併頁第 2 版', '第 2 版，你改過', v2.map((t) => [t, 'none'])));
+      bad.push(...criteriaSays(c, '合併頁第 2 版', '第 2 版，現在照這版算', v2.map((t) => [t, 'none'])));
       if (!c.stale.includes('上次逐條判是照第 1 版')) bad.push(`走流程：合併頁第 2 版該說上次照第 1 版判，寫的是「${c.stale}」`);
     }
     if (!(await kindIs('合併'))) bad.push('走流程：合併頁改了完成條件之後不在合併了');

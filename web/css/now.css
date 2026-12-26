@@ -345,6 +345,8 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .crit{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 8px;align-items:start;margin-top:6px}   /* 完成條件：狀態字｜原文與憑什麼 */
 .vd{border-radius:2em;padding:0 8px;font-weight:700;white-space:nowrap;color:var(--ink);justify-self:start}
 .vd.met{background:var(--done)}.vd.not_met{background:var(--stuck)}.vd.cant_tell{background:var(--wait)}
+.vd.new{background:var(--blue)}
+.vd.gone{background:transparent;border:1px solid var(--stuck);color:var(--stuck)}
 .vd.none{background:var(--raise);border:1px solid var(--edge);color:var(--fg);font-weight:400}
 .crit .ev{margin-top:1px}
 .crit-stale{margin-top:6px;color:var(--wait);font-weight:600}
@@ -404,6 +406,7 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .zp img.full{display:block;max-width:none;width:auto;height:auto;flex:none;border-radius:4px;box-shadow:0 6px 24px rgba(0,0,0,.45)}
 /* 長文排版：方向全文、計畫全文、審查全文、.md 說明檔、AI 的回覆。字一律當純文字，只排標題、條列、表格、程式碼 */
 .md{overflow-wrap:anywhere}
+.how-top{margin-bottom:16px}   /* 〔做法〕那頁開頭那句：跟下面的標題分開，同標題上面留的空 */
 .md>*+*{margin-top:8px}
 .md :is(h1,h2,h3,h4,h5,h6){font-weight:700;line-height:1.4;color:#fff}
 .md>:is(h1,h2,h3,h4,h5,h6):not(:first-child){margin-top:16px}
