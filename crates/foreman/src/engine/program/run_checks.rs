@@ -69,7 +69,7 @@ const SCRIPT_FILE: &str = "checks-script";
 /// 改了檢查腳本時，結論多寫的一句。
 pub const SCRIPT_CHANGED: &str = "這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效";
 
-/// 腳本印的字留檔尾多少。只有最後 20 行會給人與 AI 看，1 MB 夠裝很長的行。
+/// 腳本印的字留檔尾多少。只有最後 20 行會給人與 AI 看，太長還會再截（`foreman_core::check_run::tail`）；1 MB 夠找到那 20 行。
 const OUTPUT_KEPT: u64 = 1 << 20;
 
 /// 腳本遇「檔案忙碌」（Text file busy）最多再試多久（見 `spawn_retrying_busy`）。換程式平常幾毫秒、機器很忙時量到近 100 毫秒，2 秒約 20 倍餘裕；

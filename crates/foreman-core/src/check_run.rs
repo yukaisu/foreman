@@ -14,6 +14,13 @@ use std::collections::BTreeMap;
 /// 原因裡附幾行輸出。
 pub const TAIL_LINES: usize = 20;
 
+/// 附的輸出一行最多幾個字，超過留頭尾各一半（頭尾最常寫著錯在哪）。這段會進給 AI 的題目，腳本一直印字不換行時
+/// 一行可以有 1 MB。平常最長一行不到 200 字；收到「截掉看不懂」的回報再調大。
+pub const LINE_CHARS: usize = 1000;
+
+/// 附的輸出整段最多幾個字（截掉說明那幾個字、換行不算），超過從最舊的整行丟。平常整段約 1,500 字。
+pub const TAIL_CHARS: usize = 8000;
+
 /// 腳本跑一次的樣子：結束碼（被訊號砍掉、起不來是 `None`）、回報（沒寫或讀不懂是原因）、輸出（標準輸出與標準錯誤）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
@@ -92,11 +99,43 @@ pub struct Saved {
     pub full: bool,
 }
 
-/// 輸出的最後 `TAIL_LINES` 行。
+/// 輸出的最後 `TAIL_LINES` 行。每行、整段各有上限，截掉的地方寫明截了多少；沒超過的一字不變。
 pub fn tail(output: &str) -> String {
     let lines: Vec<&str> = output.lines().collect();
     let from = lines.len().saturating_sub(TAIL_LINES);
-    lines[from..].join("\n")
+    let mut kept: Vec<String> = Vec::new();
+    let mut size = 0;
+    // 從最新的往回收，收到放不下為止。一行的上限比整段小，至少留得到最後一行。
+    for line in lines[from..].iter().rev() {
+        let (line, chars) = short(line);
+        if size + chars > TAIL_CHARS {
+            break;
+        }
+        size += chars;
+        kept.push(line);
+    }
+    let left = lines.len() - from - kept.len();
+    if left > 0 {
+        kept.push(format!("（前面 {left} 行太長，沒列）"));
+    }
+    kept.reverse();
+    kept.join("\n")
+}
+
+/// 一行超過 `LINE_CHARS` 時留頭尾各一半、中間寫截掉幾字。回那一行與留下的原文字數。照字數切，不會切在字中間。
+fn short(line: &str) -> (String, usize) {
+    let chars = line.chars().count();
+    if chars <= LINE_CHARS {
+        return (line.to_string(), chars);
+    }
+    let half = LINE_CHARS / 2;
+    let head: String = line.chars().take(half).collect();
+    let end: String = line.chars().skip(chars - half).collect();
+    let cut = chars - 2 * half;
+    (
+        format!("{head}…（這行太長，中間截掉 {cut} 字）…{end}"),
+        2 * half,
+    )
 }
 
 /// 腳本起不來的原因（給 AI 看：多半是改到編譯不過）。
