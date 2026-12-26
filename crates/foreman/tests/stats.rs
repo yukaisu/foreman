@@ -392,6 +392,73 @@ fn switching_back_to_a_gate_or_while_out_of_this_week_leaves_the_stop() {
 }
 
 #[test]
+fn being_sent_back_at_the_gate_after_a_switch_is_a_redo() {
+    let c = counted(&[
+        ("program", vec![entered(PLAN, 1, 1)]),
+        ("program", vec![broken(CODE)]),
+        (
+            "cli",
+            vec![
+                switched("now", "now", "move_back"),
+                stopped(GATE, Why::Gate),
+            ],
+        ),
+        ("web", vec![rejected(GATE, "方向不對"), entered(PLAN, 2, 2)]),
+    ]);
+    assert_eq!((ai(&c), rescued(&c)), ((1, 2, 0), (1, 0)));
+}
+
+#[test]
+fn undoing_a_switch_takes_back_what_it_changed() {
+    let away = || switched("now", "now", "move_back");
+    let undo = || ("cli", vec![switched("now", "now", "undo")]);
+    let stuck = || {
+        [
+            ("program", vec![entered(CODE, 1, 1)]),
+            ("program", vec![broken(CODE)]),
+        ]
+    };
+    // 換過去停在關卡、或不在本週還沒進格，再換回：還是停著，按重試那次才是救。
+    for switch in [vec![away(), stopped(GATE, Why::Gate)], vec![away()]] {
+        let mut writes = stuck().to_vec();
+        writes.extend([("cli", switch), undo()]);
+        assert_eq!(rescued(&counted(&writes)), (0, 0));
+        // 換回之後重做的是真的重做，不是換表引起的。
+        writes.push(("web", vec![retried(CODE), entered(CODE, 2, 2)]));
+        let c = counted(&writes);
+        assert_eq!((ai(&c), rescued(&c)), ((1, 2, 0), (1, 0)));
+    }
+    // 只換回後面那次，前面那次退回還算數。
+    let mut writes = stuck().to_vec();
+    writes.extend([
+        ("cli", vec![away()]),
+        ("cli", vec![switched("now", "now", "move_on")]),
+        undo(),
+        ("web", vec![Note::StartPressed, entered(CODE, 2, 2)]),
+    ]);
+    let c = counted(&writes);
+    assert_eq!((ai(&c), rescued(&c)), ((0, 1, 1), (1, 0)));
+}
+
+#[test]
+fn a_switch_that_only_reaches_another_dead_end_rescues_nothing() {
+    let missing = Why::MissingFact {
+        fact: "ui".to_string(),
+    };
+    let c = counted(&[
+        ("program", vec![broken(CODE)]),
+        (
+            "cli",
+            vec![
+                switched("now", "now", "move_back"),
+                stopped(CHECKS, missing),
+            ],
+        ),
+    ]);
+    assert_eq!(rescued(&c), (0, 0));
+}
+
+#[test]
 fn starting_or_switching_while_the_merge_waits_is_not_agreeing_to_it() {
     let reason = format!("{NOT_PRESSED}：先不合");
     for (actor, note) in [

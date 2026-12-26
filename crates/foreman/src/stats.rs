@@ -117,6 +117,15 @@ enum Held {
     Stuck,
 }
 
+/// 換表之前的樣子。
+#[derive(Default)]
+struct Before {
+    held: Option<Held>,
+    moved_back: bool,
+    /// 這次換表算過一次救。
+    rescued: bool,
+}
+
 fn held(why: &Why, step: Option<&StepIs>) -> Held {
     match why {
         Why::Gate => Held::Gate,
@@ -216,8 +225,8 @@ pub fn count(
     let mut steps = table(first.unwrap_or(current))?;
     let mut out = Counted::default();
     let mut now: Option<Held> = None;
-    // 每次換表之前停在哪；換回時還原（換回不另寫 `Stopped`）。
-    let mut before_switch: Vec<Option<Held>> = Vec::new();
+    // 每次換表之前的樣子；換回時還原（換回不另寫 `Stopped`）。
+    let mut before_switch: Vec<Before> = Vec::new();
     // 換表退回了、還沒重新進格：不在本週時換的，要等按〔開始〕那次寫入才進格。
     let mut moved_back = false;
     // 每一格（照 id）最後一次進格：第幾次、執行編號。
@@ -234,9 +243,16 @@ pub fn count(
                 Note::TableSwitched { to, how, .. } => {
                     steps = table(to)?;
                     if how == SWITCH_HOWS[2] {
-                        (now, moved_back) = (before_switch.pop().unwrap_or(None), false);
+                        let before = before_switch.pop().unwrap_or_default();
+                        (now, moved_back) = (before.held, before.moved_back);
+                        // 回到走不下去的地方：那次換表沒有救成。
+                        out.rescued_by_you -= u32::from(before.rescued);
                     } else {
-                        before_switch.push(now);
+                        before_switch.push(Before {
+                            held: now,
+                            moved_back,
+                            rescued: false,
+                        });
                         if how == SWITCH_HOWS[1] {
                             (now, left, moved_back) = (None, true, true);
                         }
@@ -246,6 +262,8 @@ pub fn count(
                     let stop = held(why, steps.get(*step));
                     // 換表退回後停在關卡：離開了原本走不下去的地方。
                     (now, left) = (Some(stop), stop != Held::Stuck);
+                    // 停在關卡：之後再做是你退回或核准引起的，不是換表。
+                    moved_back &= stop == Held::Stuck;
                 }
                 Note::Entered { step, run, entry } => {
                     (now, left) = (None, true);
@@ -340,6 +358,9 @@ pub fn count(
         if was == Some(Held::Stuck) && (moves || (switched && left)) {
             if web || only_you {
                 out.rescued_by_you += 1;
+                if let Some(b) = before_switch.last_mut().filter(|_| switched) {
+                    b.rescued = true;
+                }
             } else {
                 out.rescued_by_cli += 1;
             }

@@ -186,12 +186,12 @@ fn a_week_runs_monday_to_sunday_in_taipei() {
 #[test]
 fn few_jobs_print_each_number_and_enough_print_the_average() {
     let p = site("average");
-    for n in 1..=4 {
+    for n in [1, 2, 3, 5] {
         p.merged(REAL, "一件", NOW, n * HOUR, 1);
     }
     let four = p.print(1, false, false);
     has(&four, "共 4 次：核准這類 0、其他 4（每件：1、1、1、1）");
-    has(&four, "開始到合併  每件：1 小時、2 小時、3 小時、4 小時");
+    has(&four, "開始到合併  每件：1 小時、2 小時、3 小時、5 小時");
     lacks(&four, "平均");
     p.merged(REAL, "第五件", NOW, 72 * HOUR, 1);
     let five = p.print(1, true, false);
