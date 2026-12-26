@@ -613,17 +613,42 @@ cmd_promote() {
 	[[ $(head_commit) == "$head" && -z $(git status --porcelain) ]] ||
 		stop "不換：試跑之後 commit 或工作樹變了"
 	# 連當時的程式、服務檔與「裝的是哪一筆」一起留：新版有問題時退得回去。一定在 cargo install 之前，之後就是新版的了。
-	local installed keep=()
+	# 上次裝好才被中斷的話，正式的程式已經是新的，再留一次會把新的當成舊的：這次只備份資料檔，舊程式認上次那份。
+	# 「$db.installed-from」兩行：上次換成哪一筆、換之前的舊程式在哪一份備份。
+	local installed from=$db.installed-from was="" kept="" keep=() made now before
 	installed=$(dirname "$db")/installed-commit
-	if [[ -f $installed ]]; then keep=(--keep "$installed"); fi
-	target/release/foreman backup --db "$db" --to "$backups" --keep "$(prod_bin)" --keep "$PROD_UNIT" "${keep[@]}" ||
-		stop "不換：換版前的備份沒做成（原因在上面），正式那套沒動"
+	if [[ -f $from ]]; then { read -r was && read -r kept; } <"$from" || kept=""; fi
+	[[ -z $kept || -f $kept/program/foreman ]] || say "上次換之前的舊程式記在 $kept，現在讀不到"
+	now=$(cat "$installed" 2>/dev/null || true)
+	before=$(cat "$kept/program/installed-commit" 2>/dev/null || true)
+	# 裝好、還沒記是哪一筆就斷：紀錄還是換之前那筆，不是上次要換的。記了才斷、或同一筆重換：紀錄已經是這一筆。都不是就照常留。
+	if [[ -f $kept/program/foreman ]] && ! cmp -s "$kept/program/foreman" "$(prod_bin)" &&
+		[[ ($now == "$before" && $was != "$now") || ($now == "$head" && $was == "$head") ]]; then
+		say "正式的程式已經是上次換版裝的那份：這次只備份資料檔，換之前的舊程式在 $kept"
+	else
+		# 上次裝好、記了才斷（或起不來），這次改換另一筆：正式的程式照常留，但它沒換完過，要說再往前那份在哪。
+		if [[ -n $kept && $now == "$was" && $was != "$head" && -z $(branch_at releases "$was" || true) ]]; then
+			say "上次換的 $was 沒換完：這次照常留它的程式，再往前那一版在 $kept"
+		fi
+		kept=""
+		keep=(--keep "$(prod_bin)" --keep "$PROD_UNIT")
+		if [[ -f $installed ]]; then keep+=(--keep "$installed"); fi
+	fi
+	made=$(
+		target/release/foreman backup --db "$db" --to "$backups" "${keep[@]}"
+	) || stop "不換：換版前的備份沒做成（原因在上面），正式那套沒動"
+	say "$made"
+	if [[ -z $kept ]]; then kept=$(sed -n 's/^備份好了：\(.*-manual\)（第 .*/\1/p' <<<"$made"); fi
+	# 先寫旁邊、等磁碟再改名：再跑那次新程式早就裝好了，寫到一半又斷的話，不能連原本記著的位置都沒了。
+	[[ -f $kept/program/foreman ]] && printf '%s\n%s\n' "$head" "$kept" >"$from.new" && sync "$from.new" && mv "$from.new" "$from" ||
+		stop "不換：舊程式留在哪一份備份沒記成，正式那套沒動"
 	# 裝之前先記下要裝哪一份：正在跑的工作做完一格會比執行檔有沒有被換，對得上這份才不停（guard/prints.rs 的 Installed）。
 	sha256sum target/release/foreman >"$db.installed-sha256" ||
 		stop "不換：要裝哪一份沒記成（原因在上面），正式那套沒動"
 	cargo install --locked --path crates/foreman
 	# 程式這一刻就換了：後面哪一步沒過，裝著的都是這一筆。
-	printf '%s\n' "$head" >"$installed"
+	printf '%s\n' "$head" >"$installed.new"
+	mv "$installed.new" "$installed"
 	# 平常裝的就是上面編好的那份；cargo 又編了一次、內容不同時，改記真的裝上去的。寫不成照樣往下重起：程式已經換了。
 	cmp -s target/release/foreman "${CARGO_HOME:-$HOME/.cargo}/bin/foreman" ||
 		sha256sum "${CARGO_HOME:-$HOME/.cargo}/bin/foreman" >"$db.installed-sha256" ||
