@@ -292,9 +292,11 @@ impl Digest {
                 let yes = |f: &str| row.get(f) == Some(&Value::Bool(true));
                 let timing = text(&row, "reaction");
                 let state = State {
-                    reaction: (TIMINGS.contains(&timing))
-                        .then(|| timing.to_string())
-                        .unwrap_or_default(),
+                    reaction: if TIMINGS.contains(&timing) {
+                        timing.to_string()
+                    } else {
+                        String::new()
+                    },
                     fun: yes("fun"),
                     known: yes("known"),
                 };
