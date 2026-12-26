@@ -75,7 +75,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .more{background:transparent;border:0;border-radius:6px;width:28px;height:24px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg2);flex:none}   /* 〔⋯〕 */
 .more:hover{background:var(--raise)}
 .chk{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer}
-.chk input{accent-color:var(--blue);width:15px;height:15px}
+.chk input{accent-color:var(--blue);width:15px;height:15px;flex:none}
 .chk:has(input:disabled){cursor:not-allowed}
 .sel{background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:1px 6px;max-width:100%}
 .sel:disabled{color:var(--fg3);opacity:1;cursor:not-allowed}
@@ -442,6 +442,7 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .over.down>.reason,.over.down>.pop{bottom:auto;top:calc(100% + 6px)}
 .grp:has(.over>.reason,.over>.pop){overflow:visible}   /* 最後一列的框會伸到組框外面 */
 .over>.pop{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.over>.pop>.sure{flex:1 1 100%;display:grid;gap:4px;max-height:min(32vh,200px);overflow:auto;overflow-wrap:anywhere}   /* 理由很長時只捲字，按鈕留在原位 */
 .pf .foot-note{color:var(--fg)}
 .pf textarea{width:100%;min-height:64px;resize:vertical;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:7px 9px}
 

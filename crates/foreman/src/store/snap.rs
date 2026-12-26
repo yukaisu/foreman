@@ -7,7 +7,6 @@
 use super::chat::{ChatLine, UNSENT};
 use super::facts::{MergeFacts, Walked};
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
-use super::risk::{self, RiskSet};
 use super::said::{LineRow, TextRow};
 use super::{
     HistoryRow, ItemRow, JobId, Millis, Read, Readable, ReportRow, RunRow, StoreError, ThroughStop,
@@ -218,8 +217,6 @@ pub struct Side {
     pub merged_in: Vec<MergedRow>,
     /// 網頁看得到的每種文字的指紋（種類 → 指紋）：核准、方向對這類按鈕的比對值。
     pub shown: BTreeMap<String, String>,
-    /// 歷史最後一筆改風險的紀錄。
-    pub risk_set: Option<RiskSet>,
     /// 還沒結束的等 10 秒選擇，照編號排。
     pub held: Vec<HeldRow>,
     /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
@@ -759,18 +756,6 @@ impl<'a> Snap<'a> {
                     text: r.get(2)?,
                     at: r.get(3)?,
                 });
-                Ok(())
-            },
-        )?;
-        // 每件只取最後一筆改風險的紀錄（〔計畫寫好先停下給我看〕能不能取消勾看它）。
-        put(
-            &format!(
-                "SELECT h.job_id, h.actor, h.note FROM history h WHERE h.kind = 'risk_set' AND h.job_id {THESE} \
-                 AND h.seq = (SELECT max(l.seq) FROM history l WHERE l.job_id = h.job_id AND l.kind = 'risk_set')"
-            ),
-            &|s, r| {
-                let (actor, note): (String, String) = (r.get(1)?, r.get(2)?);
-                s.risk_set = risk::from_history(&actor, &note);
                 Ok(())
             },
         )?;

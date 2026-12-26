@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, hint, hintFor, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, CHANGED_TEXT, CONFIRM_GAP_MS, draft, dropFilled, dropStale, fillDraft, foldArmed, hint, hintFor, isArmed, isPending, LOWER_MS, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okLink, okSrc } from '../js/dom.js';
 
@@ -89,6 +89,42 @@ test('B25 勾上要按兩下，取消勾一下就送', async () => {
   assert.equal(await press(box('勾上', true)), 'ok');
   assert.equal(await press(box('取消勾', false)), 'ok');
   assert.deepEqual(sent.map((b) => b.input), [{ on: true }, { on: false }]);
+});
+
+const risk = (variant, on) => ({ code: 'B76', variant, job: view.snapshot.jobs[0], check: { risk: on ? 'low' : 'high' }, input: { on } });
+
+test('B76 改成低要按兩下、等 30 秒；勾上一下就送', async () => {
+  const low = risk('改成低', false);
+  assert.equal(await press(low), 'armed');
+  assert.equal(sent.length, 0);
+  clock += ARM_MS + 1;
+  mock.timers.tick(ARM_MS + 1);
+  assert.equal(isArmed(low), true, '過 3 秒還在等：理由還沒看完');
+  assert.equal(await press(low), 'ok');
+  assert.equal(await press(risk(undefined, true)), 'ok');
+  assert.deepEqual(sent.map((b) => [b.action, b.input]), [['risk_raise', { on: false }], ['risk_raise', { on: true }]]);
+
+  const again = risk('改成低', false);
+  assert.equal(await press(again), 'armed');
+  const before = redraws;
+  clock += LOWER_MS;
+  mock.timers.tick(LOWER_MS);
+  assert.equal(isArmed(again), false, '過 30 秒收掉');
+  assert.equal(redraws, before + 1);
+  assert.equal(sent.length, 2);
+});
+
+test('B76 改成低等第二下時再點勾選框是收起，不送；連點兩下的第二下不收', async () => {
+  const low = risk('改成低', false);
+  assert.equal(await press(low), 'armed');
+  clock += CONFIRM_GAP_MS - 1;
+  foldArmed(low);
+  assert.equal(isArmed(low), true, '連點兩下：框還在');
+  clock += 1;
+  foldArmed(low);
+  assert.equal(isArmed(low), false);
+  assert.equal(await press(low), 'armed', '收起後再按是第一下');
+  assert.equal(sent.length, 0);
 });
 
 test('B83〔做到好〕要按兩下，〔停〕一下就送', async () => {
@@ -583,6 +619,18 @@ test('兩下之間換了一版：第一下當下作廢、寫一句，不用再�
   assert.equal(said(), CHANGED_TEXT);
   assert.equal(isArmed(approve()), false, '紅色那顆變回原字');
   assert.equal(await press(approve()), 'changed', '手已經要按第二下');
+  assert.equal(sent.length, 0);
+});
+
+test('改成低等到第 10 秒才換版：一樣作廢、寫一句，不會無聲消失', async () => {
+  redrawing();
+  dropStale();
+  const low = risk('改成低', false);
+  assert.equal(await press(low), 'armed');
+  clock += 10000;
+  turnTo(8);
+  assert.equal(said(), CHANGED_TEXT);
+  assert.equal(isArmed(low), false);
   assert.equal(sent.length, 0);
 });
 

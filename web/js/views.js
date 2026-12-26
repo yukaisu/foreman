@@ -547,14 +547,26 @@ function testsBody(job, t, ctx) {
 
 // 方向確認頁的「風險」：高低照 value，會不會停下給你看照 will_stop（後端照步驟表算，不看高低猜）；
 // 做到好開著時不看 will_stop，那個只照步驟表算，不知道計畫審過會自己過。
-// AI 寫的理由當純文字放；你在這裡改高的不放 AI 那句（那句是它標低的理由）。沒標風險不寫這一行。
+// AI 寫的理由當純文字放；只有開工作時那一份，所以你改過之後只有「標高、現在改低」才接，並寫明是當時標高的理由；
+// 其他改過的不放（標低的理由接在「高」後面會讀反）。沒標風險不寫這一行。
+const riskWhy = (risk) => str(risk?.why)?.trim().replace(/[。.]$/, '') || null;
+// 取消勾〔計畫寫好先停下給我看〕（＝改成低）按之前給你看的：會怎樣、當初為什麼標高。
+// 開工作時標低、你自己勾高又要改回的，那份理由是標低的，不能當成標高的理由。
+export function lowerSure(risk) {
+  const why = riskWhy(risk);
+  return [
+    '改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式。',
+    '上面的方向寫得不夠清楚時，改低後再按〔改方向〕叫 AI 寫完整。',
+    ...(risk?.first === 'high' ? [why ? `開工作時標高的理由：${why}。` : '開工作時沒寫為什麼標高。'] : []),
+  ];
+}
 function riskLine(job, risk) {
   if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
   const level = risk.value === 'low' ? '低' : '高';
-  const why = risk.by_you === true ? null : str(risk.why);
+  const why = riskWhy(risk);
   const first = risk.by_you === true
-    ? [h('b', {}, level), '（你在這裡改的）。']
-    : why ? [h('b', {}, level), `：${why.replace(/[。.]$/, '')}。`] : [h('b', {}, level), '。'];
+    ? [h('b', {}, level), `（你在這裡改的）。${risk.value === 'low' && risk.first === 'high' && why ? `開工作時標高的理由：${why}。` : ''}`]
+    : why ? [h('b', {}, level), `：${why}。`] : [h('b', {}, level), '。'];
   const [say, bold, rest] = riskStop(job, risk) ?? [];
   return h('div', { class: 'risk' }, h('div', {}, ...first), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
@@ -1085,7 +1097,11 @@ function actionFoot(job, ctx, entry = null) {
       line.push(b('B57', directionLabel(job), { cls: '' }));
       if (job.buttons?.B58) more.push(textBox(k, '方向要改哪裡', '寫哪裡要改，AI 照著重寫方向'));
       // 勾或取消勾當下就送；畫不畫、能不能按全由後端算（改了不會讓計畫停或不停的就不列）。
-      more.push(checkbox(ctx, rs, job, 'B76', '計畫寫好先停下給我看（改成風險高）', job.buttons?.B76?.check?.risk === 'high'));
+      // 取消勾＝改成低，會跳過核准計畫：後果與標高的理由看得到才准按。
+      const high = job.buttons?.B76?.check?.risk === 'high';
+      const risk = entry?.data?.risk;
+      const wait = !fresh ? notYet : risk ? null : '風險的紀錄讀不回來，現在不能改成低';
+      more.push(checkbox(ctx, rs, job, 'B76', `計畫寫好先停下給我看（${high ? '取消勾＝風險改成低' : '改成風險高'}）`, high, { off: { word: '改成低', sure: lowerSure(risk), wait } }));
       line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }));
       break;
     }
