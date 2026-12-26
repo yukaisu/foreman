@@ -140,9 +140,15 @@ fn not_as_collected(control: &Path, title: &str) -> Result<Option<String>, Strin
         return Ok(None);
     }
     let subject = match &ai {
-        Some(a) => (Git::local(control).args(["log", "-1", "--format=%s", a]))
+        // 不用 `%s`：標題有好幾行時它會接成一行，跟工作標題的第一行對不上。
+        Some(a) => (Git::local(control).args(["log", "-1", "--format=%B", a]))
             .output()?
-            .line(),
+            .line()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
         None => String::new(),
     };
     let Some(ai) = ai.filter(|_| made_here(&subject, title)) else {
@@ -168,7 +174,7 @@ fn not_as_collected(control: &Path, title: &str) -> Result<Option<String>, Strin
 /// 標題是 foreman 替這件工作存提交時寫的那種：取回、壓成一顆用工作標題，併主分支的看開頭。
 pub(super) fn made_here(subject: &str, title: &str) -> bool {
     // 工作標題有好幾行時，提交的標題只是第一行。
-    let title = title.trim().lines().next().unwrap_or_default();
+    let title = title.trim().lines().next().unwrap_or_default().trim_end();
     subject == title || subject.starts_with(MERGED_MAIN)
 }
 

@@ -1458,6 +1458,7 @@ fn an_unreadable_note_closes_the_pr_then_stops() {
         let got = run(&s, 10, pr.as_ref());
         assert_eq!(got.state, "stuck", "{got:?}");
         assert!(got.detail.contains("讀不懂"), "{got:?}");
+        assert!(got.detail.contains("不推，資料夾先不刪"), "{got:?}");
         assert_eq!(got.detail.contains("可能還開著"), !known, "{got:?}");
         if let Some(pr) = pr {
             assert_eq!(state_of(&s, pr.number), "CLOSED", "{got:?}");
@@ -1504,6 +1505,7 @@ fn a_copy_git_cannot_work_in_still_closes_the_pr() {
         let got = run(&s, 10, Some(&pr));
         assert_eq!(state_of(&s, pr.number), "CLOSED", "{file}：{got:?}");
         assert_eq!(got.state, "stuck", "{file}：{got:?}");
+        assert!(got.detail.contains("不推，資料夾先不刪"), "{file}：{got:?}");
         assert!(got.detail.contains("\n要留："), "{file}：{got:?}");
         assert!(got.detail.contains("rm -rf"), "{file}：{got:?}");
         assert!(s.ai(1).exists() && s.control(1).exists());

@@ -750,6 +750,13 @@ fn a_commit_made_after_a_kill_is_kept_and_said() {
     }
     let said = rerun_mark::told(&c).unwrap();
     assert_eq!(said.lines().count(), hows.len(), "{said}");
+    // 寫下來了、還沒開始還原就被砍：從頭來，同一個不再寫一次。
+    let last = said.lines().last().unwrap().split_once(" kept-").unwrap().1;
+    let last = format!("kept-{}", &last[..7]);
+    rerun_mark::write(&c, Some("main")).unwrap();
+    sh_git(&c, &["reset", "-q", "--hard", &last]);
+    assert_eq!(rerun_mark::undo(&c).unwrap(), None);
+    assert_eq!(rerun_mark::told(&c).unwrap(), said);
 
     // 工作分支上存了一個、切走之後又存了一個：兩個都留。短的名字被占走的用整個編號。
     rerun_mark::write(&c, Some("main")).unwrap();
@@ -1140,6 +1147,18 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
             sh_git(&c, &["commit", "-q", "--allow-empty", "-m", subject]);
             sh_git(&c, &["update-ref", "refs/foreman/ai-head", "HEAD"]);
         }
+        let mut o = r.order(20);
+        if name == "two-lines" {
+            // 工作標題有兩行、第一行尾巴有空白：存的提交照抄整個標題。
+            let title = &mut o.workspace.as_mut().unwrap().title;
+            *title += " \n第二行";
+            let text = format!("{title}\n\nimplement 第 1 次");
+            sh_git(
+                &c,
+                &["commit", "-q", "--amend", "--cleanup=verbatim", "-m", &text],
+            );
+            sh_git(&c, &["update-ref", "refs/foreman/ai-head", "HEAD"]);
+        }
         let at = r.head();
         sh_git(&c, &["commit", "-q", "--allow-empty", "-m", "別人的"]);
         let now = r.head();
@@ -1150,11 +1169,6 @@ fn what_cannot_be_put_back_stops_before_the_tests_run() {
             sh_git(&c, &["update-ref", "-d", "refs/foreman/ai-head"]);
         }
         r.plan(&[line(0, &rep(3, &[], &[]))]);
-        let mut o = r.order(20);
-        if name == "two-lines" {
-            // 提交的標題只有工作標題的第一行。
-            o.workspace.as_mut().unwrap().title += "\n第二行";
-        }
         let done = r.go(&o);
         let why = stopped(&done).to_string();
         assert!(why.contains("沒有跑檢查"), "{why}");
