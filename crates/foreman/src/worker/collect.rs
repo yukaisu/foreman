@@ -29,6 +29,7 @@
 
 use super::message::{Change, Order, read_json_up_to, write_json};
 use super::{FROM_USER, TO_USER};
+use crate::engine::program::workspace::rerun_mark;
 use crate::store::JobId;
 use crate::workspace::{self, REF_AI_TREE, Stuck, entry_ref, git::clear_locks};
 use serde::{Deserialize, Serialize};
@@ -330,7 +331,12 @@ impl Collector for GitChanged {
         clear_locks(&workspace::git_dir(&control))?;
         let name = entry_ref(&order.step_name, order.entry);
         // 工人裡第一個碰這份 `.git` 的指令給時限：設定被換成管道時馬上停下說原因，不等格子的時限（AI 格子多半是 120 分鐘）。
-        if workspace::read_ref_soon(&control, &name)?.is_some() {
+        let begun = workspace::read_ref_soon(&control, &name)?.is_some();
+        // 上一次檢查被砍的先還原：下面照 `ai-tree` 還原 AI 那份，它可能被測試改過。進格的 ref 不受影響。
+        if let Some(why) = rerun_mark::undo_or_say(&control)? {
+            return Err(why);
+        }
+        if begun {
             return Ok(());
         }
         let synced = match workspace::read_ref(&control, REF_AI_TREE)? {

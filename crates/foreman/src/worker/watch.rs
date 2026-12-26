@@ -90,6 +90,7 @@ use crate::engine::program::message::{
 use crate::engine::program::runs_checks;
 use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHANGED};
 use crate::engine::program::workspace::open::base_gone;
+use crate::engine::program::workspace::rerun_mark;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::program::workspace::{cleanup, tidy};
 use crate::engine::{self, Dispatch, Hand};
@@ -1361,24 +1362,23 @@ impl<V: Services> Watcher<V> {
             self.config.collect != CollectKind::Off && workspace::git_dir(&control).is_dir();
         // 要在 `restore_for` 之前：它也看起點在不在，不見時會當成還沒開分支、把沒取回的改動還原掉。
         // 這裡不自己補：組派工單在巡查那條執行緒，不能等網路；不重抓主分支，補的那顆就拿不準。
-        if use_git
-            && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_none()
-            && self.branch_opened(job, run, table)?
-        {
+        // 起點不見、但上一次檢查的紀錄還在：放過，工人起 AI 之前會照紀錄還原（`GitChanged::before`）。只看檔在不在還不夠：
+        // 沒有開分支那格的步驟表也有紀錄，會被當成開過。開過了沒只在這裡算一次，下面都用它。
+        let started = use_git && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
+        let branched = started || (use_git && self.branch_opened(job, run, table)?);
+        if branched && !started && !rerun_mark::has_note(&control) {
             let main = self.changes_for(job, &r.row.project)?.main;
             // `base_gone` 會清鎖檔：這件沒有活著的工人，沒有別的 git 在用這一份。
             return Err(NoOrder::Stop(base_gone(&control, &main)));
         }
         let restore = if use_git {
-            self.restore_for(t, table, &control)?
+            self.restore_for(t, table, &control, branched)?
         } else {
             false
         };
         // 看結果的格子（分支開好了、這一格不留改動：審程式、交接）多給這次的改動與前面幾格給使用者看的檔。
         // 標了 `keeps_changes` 的（實作）看自己的資料夾就是最新的；分支還沒開的（計畫、示意圖）還沒有改動。
-        let looks = use_git
-            && !*keeps_changes
-            && workspace::read_ref_soon(&control, workspace::REF_BASE)?.is_some();
+        let looks = branched && !*keeps_changes;
         let wraps = gives.iter().any(|g| g == LEFTOVERS);
         let mut mockup = self.latest_mockup(job)?;
         // 使用者中途說過的話，讀走的那個 AI 之外都收不到：寫計畫、審計畫、實作、審程式、交接都再列一次。拍圖的不給：它不改程式。
@@ -1796,7 +1796,7 @@ impl<V: Services> Watcher<V> {
         }))
     }
 
-    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。分支開好了（`base` 在）之後，兩個都成立才還原：
+    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。分支開好了（`branched`，`ai_order` 算好的）之後，兩個都成立才還原：
     /// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
     /// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
     /// 改成一律還原，tests/workspace_flow.rs「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
@@ -1807,9 +1807,14 @@ impl<V: Services> Watcher<V> {
     /// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的）：
     /// 沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs「換到別格就從主分支開始」那支會紅。
     /// 換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
-    fn restore_for(&self, t: Ticket, table: &Table, control: &Path) -> Result<bool, NoOrder> {
+    fn restore_for(
+        &self,
+        t: Ticket,
+        table: &Table,
+        control: &Path,
+        branched: bool,
+    ) -> Result<bool, NoOrder> {
         let Ticket { job, run, .. } = t;
-        let branched = workspace::read_ref_soon(control, workspace::REF_BASE)?.is_some();
         let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
         let body = |step: usize| table.steps.get(step).map(|s| &s.body);
         let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
@@ -3267,12 +3272,18 @@ impl<V: Services> Watcher<V> {
                 return Some(Flow::Next);
             }
         };
+        // 這一格還原過控制程式那份、另存了提交的：同一筆開提醒，收下了才刪。
+        // 結果被拒時（剛好被放棄）留著給放棄那步看；這一種測試造不出來，沒有測試守，靠審查。
+        let control = Places::beside_work(&self.config.work_root).control(job);
+        let put_back = rerun_mark::told(&control);
+        let told = put_back.is_some();
         let act = Act {
             said,
             pr,
             probed,
             chat: chat.clone(),
             changed,
+            put_back,
             ..Act::new(job, event, Actor::Program)
         };
         let sent = self.send_act(run, act);
@@ -3285,6 +3296,14 @@ impl<V: Services> Watcher<V> {
         }
         if matches!(sent, Sent::Took | Sent::Refused) {
             self.chat_kept.remove(&(job, run));
+        }
+        if told
+            && matches!(sent, Sent::Took)
+            && let Err(e) = workspace::remove_tree(&rerun_mark::told_of(&control))
+        {
+            self.error(format!(
+                "工作 {job} 執行 {run}：另存過什麼的那個檔刪不掉：{e}"
+            ));
         }
         if matches!(sent, Sent::Took | Sent::Refused)
             && let Some(st) = staging

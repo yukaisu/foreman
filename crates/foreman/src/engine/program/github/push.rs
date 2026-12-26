@@ -22,7 +22,7 @@
 //!   而且裡面沒有 `refs/foreman/carried` 那顆（合併那格自己併的，合併那格靠它的編號認版本）才壓。
 //! - 壓出來的 S：內容＝HEAD 的；第一個上一個＝遠端同名分支那顆（沒有就 `base`）；範圍裡有兩個上一個的提交（衝突解完那顆）時，
 //!   另加它們在範圍外的上一個（主分支那顆）裡最新的那個，已經在第一個上一個歷史裡的不加；認不出哪個最新就不壓。
-//!   說明＝工作標題＋「壓成一顆」＋原本每顆說明的第二行起（含「併進主分支」）。作者照控制程式那份的設定（跟取回存的一樣）。
+//!   說明＝工作標題＋「壓成一顆」＋原本每顆說明的第二行起（含「併進主分支」）。作者照你的 repo 設的姓名信箱（`Cmd::signed_as`，跟取回存的一樣）。
 //! - 順序：記 `refs/foreman/squash-from`＝舊 HEAD → 分支換到 S（比對舊值）→ `ai-head` 原本是舊 HEAD 就換成 S
 //!   （內容相同，`ai-tree` 不動；不換的話下次取回會說控制程式那份往前走過），`collected` 同樣換 → 刪 `squash-from`，每步之間 `mark`。
 //!   重來時：`squash-from` 在、HEAD 還是它 → 從頭做；HEAD 已經換了（內容跟它一樣）→ 補 `ai-head` 與 `collected`、刪記號。
@@ -32,10 +32,10 @@ use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::{Step, broken, failed, have, is_ancestor, need, passed, retrying, short};
 use crate::engine::program::workspace::branch::PREFIX;
-use crate::engine::program::workspace::ci;
+use crate::engine::program::workspace::{ci, ready};
 use crate::outbound::diff::commits;
 use crate::outbound::{self, Ci, Sent};
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::{
     REF_AI_HEAD, REF_BASE, REF_CARRIED, REF_COLLECTED, REF_TAKEN, branch, delete_ref, git_dir,
     head, parents, read_ref, set_ref, tree_of,
@@ -53,7 +53,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             "還沒有控制程式那份：步驟表在推分支之前要有開資料夾那格（open-workspace）",
         ));
     }
-    clear_locks(&git_dir(control))?;
+    if let Some(why) = ready(ctx.ws)? {
+        return Ok(broken(why));
+    }
     let Some(b) = work_branch(control)? else {
         return Ok(broken(
             "控制程式那份沒有切在工作分支上：步驟表在推分支之前要有開分支那格（open-branch），不然會推到主分支",
@@ -95,10 +97,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
         // 收進來過、後來從 PR 拿掉的：不默默推回去（檔頭第 3 點）。
         if ctx.ws.take_in
-            && let Some(t) = &there
-            && let Some(taken) = read_ref(control, REF_TAKEN)?
-            && is_ancestor(control, &taken, &now)?
-            && !is_ancestor(control, &taken, t)?
+            && let Some(taken) = taken_out(control, &now, there.as_deref())?
         {
             return Ok(Step::done(broken(format!(
                 "別人推的提交已經收進來，卻從 PR 拿掉了，先不推回去。不要那段：先按〔送回去修〕寫一句要拿掉什麼，AI 改完會再停在這裡，這時貼下面那行、按〔放行重跑〕。要留：現在就貼下面那行、按〔放行重跑〕。\ngit -C {} push origin {taken}:refs/heads/{b}",
@@ -109,6 +108,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         let there = there.filter(|t| have(control, t).unwrap_or(false));
         let now = squash_unpushed(
             control,
+            Path::new(&ctx.ws.project.path),
             &ctx.ws.title,
             there.as_deref(),
             &ctx.ws.project.branch,
@@ -148,6 +148,21 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     })
 }
 
+/// 收進來過、`now` 的歷史裡有、遠端那顆（`there`）的歷史裡卻沒有＝你從 PR 拿掉了：推上去等於放回 GitHub。回是哪一顆。
+/// 遠端沒有這條分支時分不出來（合併後會自動刪），不算。推分支與放棄收尾（`workspace/tidy.rs`）共用；
+/// 派工單的 `take_in` 不在這裡看：放棄收尾的那欄固定是假。
+pub(crate) fn taken_out(
+    control: &Path,
+    now: &str,
+    there: Option<&str>,
+) -> Result<Option<String>, String> {
+    let (Some(there), Some(taken)) = (there, read_ref(control, REF_TAKEN)?) else {
+        return Ok(None);
+    };
+    let out = is_ancestor(control, &taken, now)? && !is_ancestor(control, &taken, there)?;
+    Ok(out.then_some(taken))
+}
+
 /// 控制程式那份現在切的工作分支；切在別條（主分支、測試自己開的）或沒切在分支上回 `None`。
 /// 推之前都要先認：照現在的分支名推，切在主分支上就會推進 GitHub 的主分支。推分支與合併（`merge.rs`）兩格共用。
 pub(super) fn work_branch(control: &Path) -> Result<Option<String>, String> {
@@ -157,9 +172,10 @@ pub(super) fn work_branch(control: &Path) -> Result<Option<String>, String> {
 /// 壓到一半的記號：壓之前的 HEAD（見檔頭）。
 pub const REF_SQUASH_FROM: &str = "refs/foreman/squash-from";
 
-/// 還沒推的自己的提交壓成一顆（見檔頭）；回壓完（或不用壓）的 HEAD。`there` 是遠端同名分支那顆（控制程式那份有的才給）。
+/// 還沒推的自己的提交壓成一顆（見檔頭）；回壓完（或不用壓）的 HEAD。`there` 是遠端同名分支那顆（控制程式那份有的才給），`repo` 是使用者的 repo。
 pub fn squash_unpushed(
     control: &Path,
+    repo: &Path,
     title: &str,
     there: Option<&str>,
     main: &str,
@@ -252,6 +268,7 @@ pub fn squash_unpushed(
     }
     let squashed = cmd
         .args(["-F", "-"])
+        .signed_as(repo)
         .input(message.into_bytes())
         .run()?
         .line();

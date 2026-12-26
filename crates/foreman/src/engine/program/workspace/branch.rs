@@ -19,9 +19,9 @@
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::open::{base_gone, fetch_main, lost_base};
-use super::{broken, need, rerun_mark};
+use super::{broken, need, ready};
 use crate::store::{JobId, Millis};
-use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::git::Git;
 use crate::workspace::{
     REF_AI_HEAD, REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, main_ref,
     read_ref, renew_ai, set_ref,
@@ -43,8 +43,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     }
     let tag = format!("r{}", order.run);
-    clear_locks(&git_dir(control))?;
-    rerun_mark::undo_killed(control)?;
+    if let Some(why) = ready(ws)? {
+        return Ok(broken(why));
+    }
     if let Some(base) = read_ref(control, REF_BASE)? {
         let done = read_ref(control, REF_BRANCH_DONE)?.is_some();
         let now = head(control)?;
