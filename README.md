@@ -864,6 +864,23 @@ cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 
 第一行應該看到 `發布了：demo-gates 表第 2 版，從試用版轉成現行版`，第二行說還沒結束的舊工作有 1 件、照舊版走（改版用的表還沒發布，沒開改版工作，見「步驟表改版：讓 AI 逐件判斷舊工作」）；`job show` 第二行寫 `步驟表 demo-gates 表第 1 版（現行是第 2 版）`。
 
+**裝好的 foreman 自己附著一份步驟表**：編譯時把 repo 的 `tables/`（步驟表、提示詞、腳本）收進程式。發布附的那份不用在 repo 裡，也不會拿到資料夾裡已經更新到下一版的內容，可以一次給好幾個表名：
+
+```
+foreman table publish --shipped code-change small-fix --why "<為什麼發布>"
+```
+
+應該看到每份一行 `發布了：code-change 表第 N 版…`；一份沒成就停在那份，前面已經發布的留著。內容來自跑這行的那一支，測試環境要用 `~/.local/share/foreman-stage/bin/foreman` 並帶 `--db`。
+
+換上新版時步驟表不會自動發布，要先換版再發布。還沒發布的話，新首頁頁頂會亮一行，後面的指令整行照貼就好（用 zsh 的話只貼到 `#` 前面），發布完約 5 秒自己消失：
+
+| 頁頂寫的 | 怎麼辦 |
+|---|---|
+| `步驟表改好了還沒發布：<表名>。…` | 有空看的時候照貼。有做到一半的舊工作時會另開改版工作（見「步驟表改版：讓 AI 逐件判斷舊工作」），所以不自動發布 |
+| `步驟表 <表名>（現行第 N 版）現行的跟這一版程式附的不同，現行的可能比較新。…` | 現行的是裝好這一版之後才發布的，或附的那份以前用過、後來換掉了。要繼續用現行的就不用理；要換成附的才照貼 |
+
+貼錯了、把新的換成舊的：把原本那份再發布一次就換回來，拿回原本的號碼。不會提醒的：從來沒發布過的表（全新的表第一次要自己發布）、附的那份正在試用、只有步驟表檔裡的註解不同。裝回比較舊的程式時分不出誰新誰舊，可能寫成「還沒發布」，那時不要照貼。反過來，步驟表是故意改回以前發布過的內容時，會寫成「現行的可能比較新」，那時要照貼。
+
 不試了就取消試用版：`table drop-trial demo-gates --why <原因>`，已經用試用版開的工作照它的版本走完。其他規則：
 
 - 同一份內容只有一個號碼：跟現行版一樣的再發一次回「沒有變」，不多記一版；把舊內容再發一次，拿回它原本的號碼。
@@ -954,10 +971,10 @@ $F job switch 1 --seen 1 --to 2 --back-to mockup --why "試試" --db "$DB"
 改版本身也照一份步驟表走：`tables/upgrade.toml`，每一格做什麼、拿不準與換錯時怎麼手動處理，寫在旁邊的 `tables/upgrade.md`。要先發布它一次，之後發布別張表的新版才會開改版工作：
 
 ```
-foreman table publish tables/upgrade.toml --why "開始用改版工作"
+foreman table publish --shipped upgrade --why "開始用改版工作"
 ```
 
-沒發布過時，發布新版那行指令第二行會寫 `沒開改版工作：改版用的表還沒發布過`，舊工作照舊版走。發試用版、取消試用、沒有舊工作時也不開。升級控制程式之後 `tables/upgrade.toml` 有改（例如多了一格），照上面那行再發布一次：之後開的改版工作才用新的那份，已經開了的照它開工時那份走完。
+沒發布過時，發布新版那行指令第二行會寫 `沒開改版工作：改版用的表還沒發布過`，舊工作照舊版走。發試用版、取消試用、沒有舊工作時也不開。升級控制程式之後這份有改（例如多了一格），新首頁頁頂會提醒，照貼那行再發布一次（見「發布步驟表與試用版」）：之後開的改版工作才用新的那份，已經開了的照它開工時那份走完。
 
 下面用上一節的 `demo-gates` 走一遍，判斷那格換成假 AI（劇本照件號寫好答案），所以不用登入 Claude Code。資料檔放在 `/tmp`，在 repo 根目錄：
 
@@ -1336,7 +1353,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 | `grants`、`snoozes`、`seen` | 授權、晚點提醒、上次看過 | 還沒：網頁按鈕 |
 | `held`、`press_days` | 按了先等 10 秒的、每天按了幾次與幾次畫面過期 | 還沒：網頁按鈕 |
 | `chat` | 你在網頁說的與 AI 說的 | 還沒：網頁送話時、工人印出 AI 的話時 |
-| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`）；等 10 秒的選擇送不出去時（`held_refused`，那件動過或滿 7 天收掉）；某一格跑的時候盯著的檔變了（`guard_changed`，跟那件「沒做完」同一筆寫，按〔重試〕或〔放行重跑〕、送回去修、放棄收掉）；步驟表同一個寫法實際用的模型換了一版時（`model`，每種換法一則，你按〔全部看過〕收掉）；每天的備份沒做成、卡住、沒設定放哪時（`backup`，做成就收掉）；合併後你電腦上那份專案沒跟著更新時（`local_repo`，一個專案一則，更新好了收掉）；通知送不到 Google Chat 時（`notify`，送到了、或拿掉收訊網址就收掉） |
+| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`）；等 10 秒的選擇送不出去時（`held_refused`，那件動過或滿 7 天收掉）；某一格跑的時候盯著的檔變了（`guard_changed`，跟那件「沒做完」同一筆寫，按〔重試〕或〔放行重跑〕、送回去修、放棄收掉）；步驟表同一個寫法實際用的模型換了一版時（`model`，每種換法一則，你按〔全部看過〕收掉）；每天的備份沒做成、卡住、沒設定放哪時（`backup`，做成就收掉）；合併後你電腦上那份專案沒跟著更新時（`local_repo`，一個專案一則，更新好了收掉）；通知送不到 Google Chat 時（`notify`，送到了、或拿掉收訊網址就收掉）；這一版程式附的步驟表跟登記的現行版不同時（`tables`，還沒發布與現行的可能比較新各一則，發布了收掉） |
 | `reports` | 看回報 | 還沒：改版工作 |
 | `web_state`、`pair_keys` | 按鈕開了沒、配對過的瀏覽器（只存鑰匙的指紋） | 網頁後端（配對、`foreman web pair`／`off`）；`seen_all_at` 還沒：網頁按鈕 |
 
@@ -1401,9 +1418,9 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 | 資料檔壞了（控制程式起不來、`foreman job list` 印 `資料檔出錯`） | 〈先停下來〉→〈換回備份〉→〈開控制程式之前〉→〈開控制程式〉 |
 | 換了新版之後有問題，要退回舊版 | 〈先停下來〉→〈退回舊版〉，舊版讀得懂現在的資料檔就 →〈開控制程式〉；讀不懂就 →〈換回備份〉→〈開控制程式之前〉→〈開控制程式〉。它會印是哪一種 |
 | 資料檔被誤刪，控制程式還開著 | **先不要停控制程式**：〈救回被刪的檔〉→〈先停下來〉→〈換回備份〉→〈開控制程式〉 |
-| 整顆硬碟壞掉，只剩備份 | 裝好 `foreman` 與服務 →〈先停下來〉→〈換回備份〉→〈放回對話編號〉→〈開控制程式之前〉→〈開控制程式〉，最後每個專案重查一次 |
+| 整顆硬碟壞掉，只剩備份 | 〈換新硬碟之後先裝好〉→〈換回備份〉→〈放回對話編號〉→〈放回設定檔〉→〈開控制程式之前〉→〈裝回服務〉，最後每個專案重查一次 |
 
-這幾段可以請編輯器裡的 AI 代做，只有〈開控制程式之前〉收掉工作那幾行要你自己貼。每個區塊整塊貼上執行，互相獨立；中間哪一步失敗就停在那裡，印 `停下：` 加原因、或那個指令自己的錯誤訊息，後面不做；最後一行不是該段寫的那句，就是沒做完。區塊開頭的 `DB=` 是預設位置，服務用別的資料檔時改成 `systemctl --user cat foreman` 那行 `--db` 後面的（〈開控制程式之前〉與〈開控制程式〉的 `foreman` 指令也要在最後加 `--db` 與同一個路徑）；`BACKUP=` 後面接你選的那份備份的完整路徑，沒填會停。
+這幾段可以請編輯器裡的 AI 代做，只有〈開控制程式之前〉收掉工作那幾行要你自己貼，換新硬碟時的登入也要你自己做。每個區塊整塊貼上執行，互相獨立；中間哪一步失敗就停在那裡，印 `停下：` 加原因、或那個指令自己的錯誤訊息，後面不做；最後一行不是該段寫的那句，就是沒做完。區塊開頭的 `DB=` 是預設位置，服務用別的資料檔時改成 `systemctl --user cat foreman` 那行 `--db` 後面的（〈開控制程式之前〉與〈開控制程式〉的 `foreman` 指令也要在最後加 `--db` 與同一個路徑）；`BACKUP=` 後面接你選的那份備份的完整路徑，沒填會停。
 
 ### 做一份備份
 
@@ -1420,7 +1437,8 @@ foreman backup --to /mnt/omo12t/ivan/foreman-backups
 | `foreman.db` | 資料檔的完整副本，查過沒壞、件數對得上 |
 | `talks/` | 每件工作跟 AI 的對話編號、AI 資料夾是哪一件的記號（接回同一段對話要用） |
 | `backup.json` | 哪份資料檔、第幾版結構（`schema`）、幾件工作（`jobs`）、檔案指紋（`sha256`）、當時有哪些工作資料夾 |
-| `program/` | 有帶 `--keep <檔>` 才有。換新版那份放的是當時的程式與服務檔，退回舊版要用 |
+| `settings/` | 你在這台電腦的設定，照 `~/.config/` 底下原本的位置放：`foreman/` 最上層的檔（保護清單 `guard.toml`、大檢查的 `batch-tell` 與 `batch-may-run`），`systemd/user/` 裡 `foreman.`、`foreman-` 開頭的服務檔、定時，與補充設定 `foreman.service.d/`。整份抄、不看內容，工作裡的 AI 也讀得到，所以不要把金鑰放進這些檔。捷徑與超過 1 MB 的不抄，會印 `跳過 …` |
+| `program/` | 有帶 `--keep <檔>` 才有。換新版那份放的是換版前的程式與服務檔，不是現在這版，退回舊版要用；換到一半再跑、同一版重換時沒有 |
 
 看有哪些備份（最下面的最新）：
 
@@ -1428,18 +1446,18 @@ foreman backup --to /mnt/omo12t/ivan/foreman-backups
 ls /mnt/omo12t/ivan/foreman-backups
 ```
 
-應該看到一份一行。要還原時：資料檔壞了，選壞掉之前最新的一份；要退回舊版，選換那一版時做的那份。
+應該看到一份一行。要還原時：資料檔壞了，選壞掉之前最新的一份；要退回舊版，照〈退回舊版〉查是哪一份。
 
 - 有這種名字的都是做好的。做到一半的叫 `.tmp-` 開頭，下一次備份會清掉。
 - 下指令做的（換新版那份也算）只留最新 20 份，每天自動那種另外留 30 份，更舊的刪掉；只刪同一份資料檔的備份，別的東西不碰。
-- 沒有備份的：工作資料夾（還沒推上 GitHub 的改動在那裡）、對話的內容、登入資料。
+- 沒有備份的：工作資料夾（還沒推上 GitHub 的改動在那裡）、對話的內容、登入資料、每次執行的細節（`foreman.db-runs/`，只剩資料檔裡的結果）、Google Chat 的收訊網址。程式本身從 GitHub 抓回來重新編。
 - 放備份的資料夾，它的**上一層**要在那顆硬碟裡面：放 `/mnt/碟/我的/foreman-backups`，不要放 `/mnt/碟/foreman-backups`。`foreman backup` 靠「上一層不在」認出硬碟沒接上；`/mnt/碟` 這個空資料夾在硬碟沒接上時還在，會寫到原本那顆硬碟。
 - 工作裡的 AI 讀得到備份，但改不到：下 `foreman backup` 不收，用改檔工具、或直接下指令去改去刪會被擋。它自己寫一支程式去改，不一定擋得住。
 - 擋的是你寫的那個路徑：放備份的資料夾要給真的位置，不要給捷徑（symlink），不然 AI 直接寫真的位置擋不到。
 
 ### 每天自動那份
 
-控制程式開著、過了半夜 12 點（台北時間）就做一份，名字最後是 `-daily`；那時沒開，下次開起來補當天那一份。同一天重開幾次都只有一份。裡面跟上面那張表一樣，只是沒有 `program/`。
+控制程式開著、過了半夜 12 點（台北時間）就做一份，名字最後是 `-daily`；那時沒開，下次開起來補當天那一份。同一天重開幾次都只有一份。裡面跟上面那張表一樣，只是沒有 `program/`；跳過了哪個設定檔，寫在 `journalctl --user -u foreman`。
 
 放哪記在服務檔的 `--backups`。換新版時給過一次 `FOREMAN_STAGE_BACKUPS`（見〈換新版之前先試跑〉），之後換版那份與每天那份都放那裡。不換版、只設定或換位置：
 
@@ -1491,6 +1509,50 @@ RESTORE
 
 最後一行應該是 `停好了`；有還在跑的 AI 時，前面每個一行 `停 foreman-….service`。
 
+這段停的一定是正式的 `foreman` 服務，改 `DB=` 也一樣。只想看一份備份裡有什麼就不要做這段：把那份的 `foreman.db` 抄到別的資料夾，下 `foreman job list --db` 加抄出來那份的路徑。
+
+### 換新硬碟之後先裝好
+
+帳號名稱與家目錄的位置要跟原本一樣：放回去的設定檔裡寫的是完整路徑。
+
+1. 接上放備份的硬碟，`ls` 放備份的資料夾，應該看到一份備份一行。它要掛在原本的位置：第 3 步印出來的 `--backups` 後面那個路徑。
+2. 裝好 `git`、`gh` 與 Claude Code，然後登入，這三行你自己做。第二行讓 `git` 也用同一個登入，控制程式靠它抓專案的主分支：
+
+   ```
+   gh auth login
+   gh auth setup-git
+   claude
+   ```
+
+   `gh auth status` 應該看到 `Logged in to github.com`；`claude` 開起來走完登入就可以關掉。
+3. 看服務檔要哪些工具、放在哪，裝回同樣的位置。`BACKUP=` 後面填你選的那份備份的完整路徑：
+
+   ```
+   BACKUP=
+   ls "$BACKUP/backup.json"
+   grep -hsE '^(ExecStart|Environment)=' "$BACKUP"/settings/systemd/user/foreman.service "$BACKUP"/settings/systemd/user/foreman.service.d/*.conf
+   grep -s -A5 deny_lists "$BACKUP"/settings/foreman/guard.toml
+   ```
+
+   第一行應該是 `backup.json` 的路徑；印 `No such file` 是 `BACKUP=` 填錯了。後面照它寫的放：
+
+   - `--gitleaks` 後面是 gitleaks，`--ai-path-prepend` 後面是「新版套件滿 7 天才准裝」那道擋的資料夾。
+   - `gh`、`claude`、node 要在 `PATH=` 那串的其中一個資料夾裡。
+   - `deny_lists` 寫的檔也要在，少一個，AI 一支都不起。
+   - `--db` 後面不是 `~/.local/share/foreman/foreman.db` 的，後面每一段的 `DB=` 都改成它。
+
+   只印出 `backup.json` 那行，就是這份備份沒有設定檔：改看 `program/foreman.service`；連 `program/` 都沒有，就看最近一份有它的（換新版前做的那種）。
+4. 把 foreman 的 repo 抓回原本的位置（`--tables` 後面那個路徑在哪個 repo 裡，就是那裡），裝好 Rust，在 repo 根目錄切到最近一次換上的正式版、編它、再切回主分支。先不要裝服務，它一裝好就會開始做事：
+
+   ```
+   git switch --detach "$(git branch -r --list 'origin/releases/*' | sort -V | tail -1 | tr -d ' ')"
+   cargo install --locked --path crates/foreman
+   git switch main
+   ```
+
+   退回過舊版、之後還沒換新版的，第一行改切到退回去的那一版，不然會編回有問題的那版。第一行應該印 `HEAD is now at …`；之後 `~/.cargo/bin/foreman --version` 應該印得出版號。
+5. 沒人登入也要一直跑的電腦，再下 `loginctl enable-linger`。
+
 ### 換回備份
 
 選一份備份填進 `BACKUP=`。原本的資料檔不刪，搬到旁邊的 `before-restore-<時間>/`：
@@ -1521,15 +1583,23 @@ sync "$DB"
 want=$(sed -n 's/^ *"jobs": \([0-9]*\),*$/\1/p' "$BACKUP/backup.json")
 got=$(~/.cargo/bin/foreman job list --db "$DB" | grep -c .) || true
 [ "$got" = "$want" ] || stop "工作件數對不上：備份 $want 件，現在讀到 $got 件；先不要開控制程式，換另一份備份再做一次這段（原本的在 $OLD）"
-echo "換回來了：$got 件工作；原本的在 $OLD。接著做〈開控制程式之前〉；用的是剛救回來的那份，就直接〈開控制程式〉"
+echo "換回來了：$got 件工作；原本的在 $OLD。接著照最上面那張表做下一段；用的是剛救回來的那份，就直接〈開控制程式〉"
 RESTORE
 ```
 
-最後一行應該是 `換回來了：12 件工作；原本的在 …/before-restore-20261224-160000。接著做…`。備份那一刻之後的紀錄不在裡面，只留在搬開的那份舊檔，沒有步驟能併回來。
+最後一行應該是 `換回來了：12 件工作；原本的在 …/before-restore-20261224-160000。接著照最上面那張表做下一段…`。備份那一刻之後的紀錄不在裡面，只留在搬開的那份舊檔，沒有步驟能併回來。
 
 ### 退回舊版
 
-用換新版前那份備份（名字的時間是換版那時，裡面有 `program/`）。先放回舊程式與它的服務檔，再用舊程式看現在的資料檔讀不讀得懂；多數換版沒有改資料檔的結構，讀得懂就不動資料檔，換版之後的紀錄都留著。放回去的服務檔沒有 `--backups` 的話，不會每天備份、也不會提醒，之後換回新版要再給一次位置：
+先查要用哪一份：下面這行印最新一份、裡面的程式跟現在裝的不一樣的備份。什麼都沒印，就是沒有留舊程式的備份。換到一半被中斷又再跑過的，後來那份只有資料檔，不會印它。同一版重編過、內容剛好不同時，印的可能還是同一版，看那份的 `program/installed-commit` 確認。
+
+```
+for b in $(ls -rd /mnt/omo12t/ivan/foreman-backups/*-manual); do if [ -f "$b/program/foreman" ] && ! cmp -s "$b/program/foreman" ~/.cargo/bin/foreman; then echo "$b"; break; fi; done
+```
+
+把印出來的位置抄下來，後面〈換回備份〉用的是同一份。放回舊程式之後再查，印的會是再往前一版：確定放回去的那版也不能用，才再查一次。第三次起會印回剛退掉的那一版，不要再用這行：看各份的 `program/installed-commit`，自己選更早的。
+
+用上面印的那份備份（換新版之前做的，裡面有 `program/`）。先放回舊程式與它的服務檔，再用舊程式看現在的資料檔讀不讀得懂；多數換版沒有改資料檔的結構，讀得懂就不動資料檔，換版之後的紀錄都留著。放回去的服務檔沒有 `--backups` 的話，不會每天備份、也不會提醒，之後換回新版要再給一次位置：
 
 ```
 bash <<'RESTORE'
@@ -1541,7 +1611,7 @@ UNIT=~/.config/systemd/user/foreman.service
 INSTALLED=$(dirname "$DB")/installed-commit
 stop() { echo "停下：$*" >&2; exit 1; }
 [ -n "$BACKUP" ] || stop "BACKUP= 後面還沒填要用哪一份備份"
-[ -f "$BACKUP/program/foreman" ] && [ -f "$BACKUP/program/foreman.service" ] || stop "$BACKUP 裡沒有舊程式與服務檔，選換新版前那份"
+[ -f "$BACKUP/program/foreman" ] && [ -f "$BACKUP/program/foreman.service" ] || stop "$BACKUP 裡沒有舊程式與服務檔，照〈退回舊版〉開頭那行查要用哪一份"
 case $(systemctl --user show -p ActiveState --value foreman) in
 inactive | failed) ;;
 *) stop "控制程式還開著，先做〈先停下來〉" ;;
@@ -1559,9 +1629,9 @@ systemctl --user daemon-reload
 code=0
 "$BIN" selfcheck --db "$DB" || code=$?
 case $code in
-0) echo "退回舊版了，資料檔不用動：接著做〈開控制程式〉" ;;
-1) echo "退回舊版了，但它讀不懂現在的資料檔：用同一份備份接著做〈換回備份〉" ;;
-*) stop "舊程式放回去了，但資料檔看不成（結束碼 $code，原因在上面）；先不要開控制程式" ;;
+0) echo "退回舊版了，資料檔不用動：接著做〈開控制程式〉。之後要換回資料檔，用 $BACKUP" ;;
+1) echo "退回舊版了，但它讀不懂現在的資料檔：用同一份備份 $BACKUP 接著做〈換回備份〉" ;;
+*) stop "舊程式放回去了，但資料檔看不成（結束碼 $code，原因在上面）；先不要開控制程式。重做這段時 BACKUP= 照樣填 $BACKUP ，不要重查" ;;
 esac
 RESTORE
 ```
@@ -1642,6 +1712,41 @@ RESTORE
 
 最後一行應該是 `放回去了：` 加個數。
 
+### 放回設定檔
+
+只有整顆硬碟壞掉才做。把備份裡的保護清單、服務檔這些放回 `~/.config/`；已經在的檔不蓋：
+
+```
+bash <<'RESTORE'
+set -euo pipefail
+BACKUP=
+CONFIG=${XDG_CONFIG_HOME:-~/.config}
+stop() { echo "停下：$*" >&2; exit 1; }
+[ -n "$BACKUP" ] || stop "BACKUP= 後面還沒填要用哪一份備份"
+[ -d "$BACKUP/settings" ] || stop "$BACKUP 裡沒有設定檔，照這段下面「備份裡沒有 settings/」那點做"
+cd "$BACKUP/settings"
+find . -type f | while read -r f; do
+	to=$CONFIG/${f#./}
+	if [ -e "$to" ]; then
+		cmp -s "$f" "$to" || echo "已經有了、內容不一樣，沒動：$to"
+		continue
+	fi
+	mkdir -p "$(dirname "$to")"
+	cp "$f" "$to.restoring"
+	mv "$to.restoring" "$to"
+	echo "放回 $to"
+done
+[ -f "$CONFIG/foreman/guard.toml" ] || echo "備份裡沒有保護清單：開控制程式之前，照〈本機保護清單〉寫一份"
+echo "設定檔放好了"
+RESTORE
+```
+
+最後一行應該是 `設定檔放好了`，前面一個檔一行 `放回 …`。印 `已經有了、內容不一樣，沒動：…` 的，是你在新硬碟上先寫了一份：用 `diff` 跟備份 `settings/` 裡同一個檔比，決定留哪份；要用備份那份，就把印出來的那個檔搬走，整塊再貼一次。沒有要換的，再貼一次結果也一樣。
+
+- Google Chat 的收訊網址不在備份裡，要重貼一次（〈停下時送通知到 Google Chat〉）。
+- 保護清單原本是捷徑的不會進備份，倒數第二行會說沒有，照它寫的補一份。
+- **備份裡沒有 `settings/`**（設定檔還沒開始備份的那些版本做的）：跳過這段，保護清單照〈本機保護清單〉重寫。最後的〈裝回服務〉也改成：先照〈Claude Code 升版怎麼驗〉驗一次，再下 `foreman service install`，參數照備份裡 `program/foreman.service` 的 `ExecStart` 那行（這份沒有 `program/`，就看最近一份有它的）。它裝好就會把控制程式開起來，所以一樣放在〈開控制程式之前〉後面。大檢查原本在自己的電腦跑的，照〈改在自己的電腦跑〉第 1 步再裝一次定時。
+
 ### 開控制程式之前
 
 只有做過〈換回備份〉、而且用的不是剛救回來的那份，才要做。控制程式還不會自己跟 GitHub 對：備份之後才合併的工作，它會從備份那時停的那一步再做一次。所以先對過、收掉，再開。
@@ -1652,6 +1757,8 @@ RESTORE
    foreman job list
    foreman project list
    ```
+
+   換過硬碟的，先把 `foreman project list` 列的每個 repo 抓回它寫的位置，再往下做。
 
 2. 到每個專案的 repo 資料夾，列出控制程式開過的 PR 與分支：
 
@@ -1670,7 +1777,48 @@ RESTORE
 
    收掉的工作，控制程式一開就會收尾：這件的 PR 還開著就關掉、沒推的改動推上它的分支、刪掉它的兩份工作資料夾，所以看到 PR 被關是正常的；備份之後才開的 PR 資料檔不知道，要這台機器上還留著這件的工作資料夾才找得到它，關完看一眼 GitHub，還開著就自己關。後一種還沒合併，收掉之後從那條分支另開一件：會不會接回原本那張 PR 沒有驗過。資料檔裡沒有的 PR 與分支，逐件決定留著還是關掉。對不上又看不出原因，就先不要開控制程式。
 
+   整顆硬碟壞掉時多一種要收掉：開過程式碼資料夾、還沒做完的，備份 `backup.json` 的 `repos` 列著（`j12` 是第 12 件，做完的不用管）。改程式的工作從寫計畫起就算。它的資料夾跟著硬碟沒了，不收掉的話，開起來會停在 `還沒有控制程式那份…`，按〔重試〕也一樣。這一種照下面做，不照上一段：
+
+   - 它的 PR 已經合併：照上一段第一種收掉就好，不用重開。
+   - 它的 PR 已經做完、審過、檢查也綠了，只差合併：先到 GitHub 合併，再用上面那行收掉。
+   - 其他的：用上面那行收掉，`--reason` 後面改成 `硬碟壞了、程式碼資料夾不在`。PR 會關、分支不會刪；隔天再重開一件（原因在第 4 步）。重開的那件從最新的主分支重做，要用到舊的改動，就把那條分支的名字寫進新工作的說明。
+   - 備份之後才開的 PR，控制程式找不到，要自己關。
+
 4. 還原當天不要開新工作：工作編號跟著倒退，新工作的分支名會撞到同一天已經合併的那張 PR 而停下。隔天日期不同就不會。
+
+### 裝回服務
+
+只有整顆硬碟壞掉才做，而且放最後：這一塊會把控制程式開起來，它馬上就開始做事。服務檔用〈放回設定檔〉放回去的那份，不用重打安裝指令；備份裡有大檢查的定時，也一起打開：
+
+```
+bash <<'RESTORE'
+set -eu
+UNITS=${XDG_CONFIG_HOME:-~/.config}/systemd/user
+stop() { echo "停下：$*" >&2; exit 1; }
+[ -f "$UNITS/foreman.service" ] || stop "沒有服務檔，先做〈放回設定檔〉"
+systemctl --user daemon-reload
+systemctl --user enable foreman
+systemctl --user reset-failed foreman
+systemctl --user restart foreman || true
+sleep 5
+state=$(systemctl --user is-active foreman) || true
+again=$(systemctl --user show -p NRestarts --value foreman)
+if [ "$state" != active ] || [ "$again" != 0 ]; then
+	# 不看 restart 的成敗：一起來就結束的，它有時回成功、有時回失敗。一直重起的，問的那一刻可能剛好開著，所以連重起過幾次一起看。
+	journalctl --user -u foreman -n 20 --no-pager || true
+	stop "控制程式沒起來，原因在上面；修好再貼一次這段"
+fi
+if [ -f "$UNITS/foreman-batch.timer" ]; then
+	systemctl --user enable --now foreman-batch.timer
+	echo "大檢查的定時也打開了"
+fi
+echo "控制程式開起來了，開機會自己起"
+RESTORE
+```
+
+最後一行應該是 `控制程式開起來了，開機會自己起`。印 `停下：控制程式沒起來…` 時，上面那 20 行紀錄寫了原因，多半是服務檔寫的工具還沒裝回原位（〈換新硬碟之後先裝好〉第 3 步），它會把缺的一次列完；裝好再整塊貼一次。
+
+開起來之後，Claude Code 會先在背景驗約 3 分半，網頁照開，AI 等它驗過才接著做。最後照〈開控制程式〉最後那段，每個專案重查一次。
 
 ### 開控制程式
 
@@ -2943,6 +3091,8 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到 `備份好了：` 加備份的位置與幾件工作。**沒做成就停在這一步**，舊的照跑；promote 這時印 `停下：不換：換版前的備份沒做成（原因在上面），正式那套沒動`。
 
+   promote 換到一半被中斷，照原指令再跑一次就接得完。上次已經裝好新程式的話，這次的備份只有資料檔，並印舊程式在哪一份：`正式的程式已經是上次換版裝的那份：…`。
+
 6. 備份好了，先記下要裝的是哪一份，再裝、記下裝的是哪一筆、補上查金鑰與每天備份的啟動參數、停了時送通知的設定（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`、`已經會在停了時送通知，不動`）、重啟：
 
    ```
@@ -3056,7 +3206,7 @@ scripts/stage.sh deploy
 資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、編執行檔並記下要裝哪一份執行檔與步驟表（資料檔旁的 `.installed-sha256`、`.installed-tables-sha256`，沒記成就停、什麼都沒換）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始`、AI 起得來（最後一句不是 `AI 沒在跑：…`），再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。換版當下正在跑的工作不用管：它交件時對得上上面那兩份紀錄就照常往下走。仍會停一次的三種：派它的那一版還不認得步驟表清單（這次換版動到步驟表時）、這次換版改了某個步驟表檔能不能執行、服務檔這次真的被補了東西；看原因列的檔確認是換版改的，按〔重試〕。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
-~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
+~/.local/share/foreman-stage/bin/foreman table publish --shipped code-change --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
 ```
 
 應該看到發布成第幾版；回 `沒有變` 表示跟已發布的一樣。
@@ -3169,10 +3319,10 @@ scripts/stage.sh status
    ```
 
    ```
-   ~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "急修前重建測試環境" --db ~/.local/share/foreman-stage/foreman.db
+   ~/.local/share/foreman-stage/bin/foreman table publish --shipped code-change --why "急修前重建測試環境" --db ~/.local/share/foreman-stage/foreman.db
    ```
 
-   應該看到 `發布了：code-change 表第 2 版…`。這行不能省：setup 先發的是固定的舊版，不補的話，走的那一輪用的是舊流程。重建好就是裝著這一筆，不用再 deploy。
+   應該看到 `發布了：code-change 表第 2 版…`。這行不能省：setup 先發的是固定的舊版，不補的話，走的那一輪用的是舊流程。印 `不認得 --shipped` 是那一版還沒有這個寫法：在同一個資料夾改用 `table publish tables/code-change.toml`，後面照舊。重建好就是裝著這一筆，不用再 deploy。
 
 6. 走一輪。還是在那個資料夾：
 
@@ -3199,7 +3349,7 @@ scripts/stage.sh status
 | 大檢查紅了、是修正不夠 | 再修一筆，先進 main，再挑進同一條 rc：在第 2 步的資料夾下 `git fetch origin`、`git switch -c hotfix/2026-12-28-b origin/rc/2026-12-28`、`git cherry-pick -x <那一筆>`，從第 3 步接著走（已經在那個資料夾裡） |
 | 印 `還沒開始`，或那一筆寫 `沒跑完` | 再叫一輪（第 4 步那一塊）。是 GitHub 的分鐘數用完的話，叫幾次都不會跑，這次急修換不了正式版：停下來問使用者 |
 | 紅的原因是 `不是從主分支挑過來的` | 那條 rc 不能用了，留著不管，從第 2 步重來（同一天會編 `-2`） |
-| 修正改到 `tables/`（步驟表、給 AI 的提示詞） | 裝上去不會自己生效，新工作照資料檔裡發布過的那一版走。第 5 步裝好後、走一輪之前，用測試環境那支發布改到的那份（第 5 步最後一塊的寫法）；第 6 步 promote 之後，在同一個資料夾用正式那支再發布一次：`~/.cargo/bin/foreman table publish tables/<那份>.toml --why "急修：…" --db ~/.local/share/foreman/foreman.db`。兩次都要看到 `發布了：…第 N 版` |
+| 修正改到 `tables/`（步驟表、給 AI 的提示詞） | 裝上去不會自己生效，新工作照資料檔裡發布過的那一版走。第 5 步裝好後、走一輪之前，用測試環境那支發布改到的那份（第 5 步最後一塊的寫法）；第 6 步 promote 之後，用正式那支再發布一次：`~/.cargo/bin/foreman table publish --shipped <表名> --why "急修：…" --db ~/.local/share/foreman/foreman.db`。兩次都要看到 `發布了：…第 N 版`。印 `不認得 --shipped` 是那一版還沒有這個寫法：在同一個資料夾改用 `table publish tables/<那份>.toml`，後面照舊 |
 | 修正帶了資料檔的改版檔 | 改版檔要連號，中間隔著還沒上版的，挑過去會衝突或測試紅。不能在 rc 上改編號（正式版的資料檔會被記成別的版本）：停下來問使用者 |
 | 印 `不是從現在的正式版（…）分出來的` | 急修期間正式版換過了：從第 2 步重來 |
 | 印 `這條急修開好之後，正式版又急修過一次` | 另一條急修先換上去了：從第 2 步重來，新開的那條會包含它 |

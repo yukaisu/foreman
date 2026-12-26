@@ -45,11 +45,15 @@ struct LocalPlace {
     steady: bool,
 }
 
-/// 設定檔放哪：`$XDG_CONFIG_HOME/foreman/guard.toml`，沒設（或不是絕對路徑）用 `~/.config`。兩個都沒有回空的。
-pub fn default_file(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+/// 設定資料夾：`$XDG_CONFIG_HOME`，沒設（或不是絕對路徑）用 `~/.config`。兩個都沒有回空的。
+pub fn config_home(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let abs = |v: Option<OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
-    let config = abs(xdg).or_else(|| abs(home).map(|h| h.join(".config")))?;
-    Some(config.join("foreman").join("guard.toml"))
+    abs(xdg).or_else(|| abs(home).map(|h| h.join(".config")))
+}
+
+/// 設定檔放哪：設定資料夾底下的 `foreman/guard.toml`。
+pub fn default_file(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    Some(config_home(xdg, home)?.join("foreman").join("guard.toml"))
 }
 
 /// 讀設定檔，回它寫的與擋讀清單來的每一處（路徑都是絕對的）。檔不在回 `None`；讀不懂回錯，寫哪個檔、哪一條，
