@@ -184,6 +184,8 @@ mod merge_facts;
 mod merge_message;
 #[path = "../merge_on_web.rs"]
 mod merge_on_web;
+#[path = "../migrate_kill.rs"]
+mod migrate_kill;
 #[path = "../needs_you_format.rs"]
 mod needs_you_format;
 #[path = "../not_from_a_job.rs"]
@@ -266,6 +268,8 @@ mod scratch_only_place;
 mod service_install;
 #[path = "../service_unit.rs"]
 mod service_unit;
+#[path = "../shipped_tables.rs"]
+mod shipped_tables;
 #[path = "../small_fix_flow.rs"]
 mod small_fix_flow;
 #[path = "../src_has_no_inline_tests.rs"]

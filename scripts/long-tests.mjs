@@ -113,6 +113,7 @@ const FAST_ONLY = {
   [`${SRC}notify/`]: 'notify、cli_notify',
   [`${SRC}run_limited.rs`]: 'run_limited、worker_service、workspace_git',
   [`${SRC}scratch.rs`]: '用完就刪的暫存資料夾，workspace_git、ci_look 的每個比對都經過',
+  [`${SRC}shipped.rs`]: 'shipped_tables',
   [`${SRC}taipei.rs`]: '換算台北時間，cli_backup、leftovers_later',
   [`${SRC}who.rs`]: 'who_asks、who_default、readme_who',
   'tables/upgrade.md': '給人看的說明，upgrade_table 對它跟表的順序',

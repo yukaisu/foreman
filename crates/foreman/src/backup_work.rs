@@ -593,7 +593,7 @@ impl One<'_> {
             put.push((format!("refs/backup/{n}"), self.wrap(tree, &marks.head)?));
         }
         let lines: String = (put.iter())
-            .map(|(name, id)| format!("create {name} {id}\n"))
+            .map(|(name, id)| ["create", name, id].join(" ") + "\n")
             .collect();
         (Git::local(&self.stand).args(["update-ref", "--stdin"]))
             .input(lines.into_bytes())
