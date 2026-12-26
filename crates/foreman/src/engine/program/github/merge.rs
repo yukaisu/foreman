@@ -47,8 +47,8 @@
 //! - 已經做過（`refs/foreman/carried` 指的提交兩個上一個就是 `at` 與 M）→ 沿用，不做第二個。
 //! - 遠端分支已經比 `at` 新（剛推完、GitHub 還回舊的那一版）→ 等一輪讓 GitHub 追上，不從舊版另做一個（做出來推不上去）。
 //! - `git merge-tree` 算合起來的樣子（`workspace/merge_tree.rs`）。沒衝突 → 存成兩個上一個（`at`、M）的提交 X，
-//!   記 `carried` → 控制程式那份換成 X（舊的要是 `at` 的祖先、或是還沒推上去的上一個自己併的提交），
-//!   同一次記 `ai-head`、`ai-tree`（取回才不會說 AI 那份沒跟上）與 `placing` → AI 那份換成 X 的內容、刪 `placing` → 送出前的關口查過（`outbound`，查到或沒查完一律停下）
+//!   控制程式那份換成 X（舊的要是 `at` 的祖先、或是還沒推上去的上一個自己併的提交），
+//!   同一次記 `carried`（分開記、停在中間，重來就認不得還停在上面的上一個自己併的，每次重試都停）、`ai-head`、`ai-tree`（取回才不會說 AI 那份沒跟上）與 `placing` → AI 那份換成 X 的內容、刪 `placing` → 送出前的關口查過（`outbound`，查到或沒查完一律停下）
 //!   → 推上去（只往前推）→ 等一輪。
 //! - 文字衝突 → 控制程式那份對齊 `at`，記 `placing`（換完才刪）、`ai-head = at`、`merging = M`、`ai-tree = 帶記號的內容`，AI 那份換成帶記號的內容，
 //!   交回「衝突」（照步驟表 `on_conflict` 退回實作；取回時帶 M 當第二個上一個提交，見 `collect.rs`）。
@@ -84,8 +84,8 @@ use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{MARKERS, Merged, merge_tree, say_other};
 use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, REF_PLACING,
-    REF_TAKEN, delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, set_ref,
-    swap_refs, tree_of,
+    REF_TAKEN, delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, swap_refs,
+    tree_of,
 };
 use foreman_core::check_report::{self, CheckReport};
 use foreman_core::check_run::{self, Round};
@@ -901,8 +901,7 @@ fn catch_up(
                 .input(message.into_bytes())
                 .run()?
                 .line();
-            set_ref(control, REF_CARRIED, &x)?;
-            mark("merge:carried")?;
+            mark("merge:made")?;
             x
         }
     };
@@ -1011,7 +1010,7 @@ pub(super) fn remote_ahead(control: &Path, at: &str) -> Result<Option<Step>, Str
 }
 
 /// 控制程式那份換到 `to`（比對舊值，重來不會換兩次），檔跟著換。舊的要是 `at` 的祖先或就是 `at`、
-/// 或上一次自己併的那個（`prev`，`refs/foreman/carried` 在這一輪換掉之前指的）而且它的第一個上一個是 `at` 或 `at` 的祖先
+/// 或上一次自己併的那個（`prev`，`refs/foreman/carried` 指的）而且它的第一個上一個是 `at` 或 `at` 的祖先
 /// （還沒推上去、主分支在推之前又動了，丟掉它）；都不是回停下：控制程式那份有沒推上去的別的提交
 /// （例如取回存了還沒推，就算它也有兩個上一個），換掉就丟了（`can_point`）。
 ///
@@ -1020,6 +1019,7 @@ pub(super) fn remote_ahead(control: &Path, at: &str) -> Result<Option<Step>, Str
 /// 記號先記、檔後換，不能倒過來：換檔做不成、你按〔送回去修〕時，下一個 AI 開始前照 `ai-tree` 換檔。那時它還是舊的，
 /// AI 就看不到衝突，或把別人的改動倒退回去。檔換完了沒，看 `placing`。
 /// 記號跟 HEAD 一次換完：分開寫、停在中間，取回不是一直說沒跟上，就是照舊的內容存。
+/// `to` 不是 `at` 就是自己併主分支做出的那一版，`carried` 也在這一次記；停下時不動它。
 ///
 /// `theirs` 是跟著進來的最後一個別人的提交，記成 `REF_TAKEN`。也要一次換：分支先換、停在還沒記，你按〔送回去修〕又從 PR 拿掉它，推分支那格認不出來。
 /// 對不上而停下時不記：之前記的那個可能正是你拿掉的，蓋掉就認不出來。
@@ -1053,6 +1053,10 @@ pub(super) fn point_head(
     let tree = merging.map_or(clean.as_str(), |(_, tree)| tree);
     // `placing` 排第一個：git 照順序寫檔，寫到一半斷電時有它，下一個 AI 開始前就會換完。
     let mut sets = vec![(REF_PLACING, to), (REF_AI_HEAD, to), (REF_AI_TREE, tree)];
+    // 不是對齊 `at`，就是自己併主分支做出的那一版：跟 HEAD 同一次記，停在中間才不會認不得現在停著的這一版。
+    if to != at {
+        sets.push((REF_CARRIED, to));
+    }
     let moved = format!("{to} {old}");
     if old != to {
         sets.push(("HEAD", &moved));
