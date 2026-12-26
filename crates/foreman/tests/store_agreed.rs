@@ -557,6 +557,46 @@ fn anything_you_press_or_say_after_agreeing_takes_it_back() {
     stopped(&w, id, "退回去修");
 }
 
+/// 勾完的下一筆歷史就是收回，中間沒隔別的：照樣算收回，之後才碰到衝突、解完也停。
+#[test]
+fn taking_it_back_right_after_agreeing_counts() {
+    type Do = fn(&World, JobId);
+    let mut w = World::empty("agreed_right_after");
+    let cases: [(&str, Do); 2] = [
+        ("緊接著取消勾", |w, id| {
+            grant(w, id, GrantWhat::Merge, false);
+        }),
+        ("緊接著改完成條件", criteria),
+    ];
+    for (name, back) in cases {
+        let id = pressed(&mut w, name, TABLE);
+        go(&w, id, "ci", &first());
+        grant(&w, id, GrantWhat::Merge, true);
+        let agreed = w.reader.history(id).unwrap().len();
+        back(&w, id);
+        let after = w.reader.history(id).unwrap().len();
+        assert_eq!(after, agreed + 1, "{name}：只多一筆，才驗得到緊接著的那筆");
+        conflict(&w, id);
+        go(&w, id, "land", &fine());
+        stopped(&w, id, name);
+        assert_eq!(stop(&w, id), None, "{name}");
+    }
+}
+
+/// 同意之後 AI 說的話不算你收回：AI 解衝突時每次都會說話，算進去等於這條規則從來不會生效。
+#[test]
+fn what_the_ai_says_does_not_take_it_back() {
+    let mut w = World::empty("agreed_ai_talks");
+    let id = ticked(&mut w, "AI 說過話");
+    let line = serde_json::json!({
+        "job_id": id, "who": "ai", "text": "衝突解好了", "at": web_store::ago(0),
+        "run": w.run(id), "seq": 1,
+    });
+    w.put("chat", line);
+    go(&w, id, "land", &fine());
+    running(&w, id, "land", "AI 說過話");
+}
+
 /// 走到照先前的同意過了關、合併那格正在跑。
 fn landing(w: &mut World, key: &str) -> JobId {
     let id = ticked(w, key);
