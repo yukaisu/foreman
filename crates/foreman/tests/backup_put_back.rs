@@ -585,6 +585,12 @@ fn what_was_only_partly_kept_comes_back_and_says_what_is_missing() {
     let big = vec![0; 51 * 1024 * 1024];
     std::fs::write(d.site.ai(2).join("big.bin"), &big).unwrap();
     d.commit(1, "a.txt", "a");
+    // 上次同步之後 AI 又改的，等一下當成沒留到。
+    d.write(1, "還沒交.txt", "x");
+    let control = d.site.control(1);
+    let snap = foreman::workspace::snapshot(&control, &d.site.ai(1), "HEAD").unwrap();
+    foreman::workspace::set_ref(&control, "refs/foreman/ai-tree", &snap.tree).unwrap();
+    d.write(1, "還沒交.txt", "y");
     let from = d.backup();
     // 其他三種直接寫進備份的紀錄：怎麼會漏在 tests/backup_work.rs 驗過。
     let left = |job, only: &str, kind: &str| -> LeftOut {
@@ -621,9 +627,9 @@ fn what_was_only_partly_kept_comes_back_and_says_what_is_missing() {
     ] {
         assert!(said.contains(want), "少了「{want}」：{said}");
     }
-    // 沒留到 AI 那份的：照上次同步的樣子，不會看起來像刪掉別的。
-    let ai = std::fs::read(d.site.ai(1).join("src/lib.rs")).unwrap();
-    assert_eq!(ai, b"pub fn a() {}\n");
+    // 沒留到 AI 那份的：照上次同步的樣子（不是分支現在的），之後取回不會多出假的改動。
+    let ai = std::fs::read_to_string(d.site.ai(1).join("還沒交.txt")).unwrap();
+    assert_eq!(ai, "x");
 }
 
 /// 只剩 AI 那份、而且比備份新：改名留著，內容都在；空的那種（派工前先建的）直接用掉。
@@ -824,4 +830,115 @@ fn killed_at_any_step_the_next_run_finishes_the_same() {
     // 放好之後照常接著做。
     let order = d.site.order(1, 9, "collect-changes");
     assert_passed(act_with(&order, &mut |_| Ok(())).unwrap());
+}
+
+/// 主分支上沒有備份那時的那一版，但修得好的兩種：登記成別條、沒設遠端而你的 repo 還沒更新。不能叫人收掉。
+#[test]
+fn a_main_branch_that_can_be_fixed_is_not_given_up() {
+    let d = desk("behind", 1, 0);
+    sh_git(&d.site.user, &["branch", "old"]);
+    sh_git(&d.site.user, &["push", "-q", "origin", "old"]);
+    sh_git(
+        &d.site.user,
+        &["commit", "-q", "--allow-empty", "-m", "新的"],
+    );
+    sh_git(&d.site.user, &["push", "-q", "origin", "main"]);
+    d.open(1);
+    let from = d.backup();
+    d.lose(&from);
+    let set = |p: Project| d.with(|h| h.set_project(p, By::Cli).unwrap());
+    let mut wrong = d.project();
+    wrong.branch = "old".to_string();
+    set(wrong);
+    let (done, said) = d.put(&from);
+    assert_eq!((done.not_now, done.never), (1, 0), "{said}");
+    assert!(said.contains("看是不是登記錯了"), "{said}");
+
+    let mut local = d.project();
+    local.remote = None;
+    set(local);
+    sh_git(&d.site.user, &["reset", "-q", "--hard", "HEAD~1"]);
+    let (done, said) = d.put(&from);
+    assert_eq!((done.not_now, done.never), (1, 0), "{said}");
+    assert!(said.contains("先把它更新到那之後"), "{said}");
+    sh_git(&d.site.user, &["merge", "-q", "--ff-only", "origin/main"]);
+    assert_eq!(d.put(&from).0.back, 1);
+}
+
+/// 放到一半備份那顆硬碟被拔掉：後面的件是這次沒放成，不是壞了。
+#[test]
+fn a_backup_disk_that_goes_away_is_not_a_broken_job() {
+    let d = desk("unplugged", 2, 2);
+    let from = d.backup();
+    d.lose(&from);
+    let away = d.site.dir.join("unplugged");
+    let (got, said) = d.put_with(&from, &mut |_, at| {
+        if at == "control" {
+            std::fs::rename(&from, &away).unwrap();
+        }
+        Ok(())
+    });
+    let done = got.unwrap();
+    assert_eq!((done.back, done.not_now, done.never), (1, 1, 0), "{said}");
+    assert!(said.contains("那顆硬碟可能沒接上"), "{said}");
+    std::fs::rename(&away, &from).unwrap();
+    assert!(d.put(&from).0.all());
+}
+
+/// 備份時就收掉、還沒收尾完的：沒留到的不叫人再收一次；留到的照放，之後收掉它的大工作也一樣。
+#[test]
+fn jobs_closed_before_the_backup_never_ask_to_be_closed() {
+    let d = desk("closed-before", 3, 3);
+    d.sql("UPDATE jobs SET parent_job = 2, version = version + 1 WHERE id = 3;");
+    d.drop(1);
+    d.drop(3);
+    let from = d.backup();
+    change(&from, |note| note.unpushed.retain(|k| k.job != 1));
+    d.lose(&from);
+    d.drop(2);
+    let (done, said) = d.put(&from);
+    assert_eq!(
+        (done.back, done.no_need, done.all()),
+        (1, 2, true),
+        "{said}"
+    );
+    assert!(said.contains("第 1 件備份時就已經結束了，不用放"), "{said}");
+    assert!(said.contains("第 3 件放回去了"), "{said}");
+}
+
+/// 舊的測試前紀錄不留給新的那份；AI 那份是捷徑就不動它。
+#[test]
+fn stale_notes_go_and_links_are_left_alone() {
+    let d = desk("stale", 2, 2);
+    let from = d.backup();
+    d.lose(&from);
+    std::fs::create_dir(&d.site.places.repos).unwrap();
+    std::fs::write(rerun_mark::note_of(&d.site.control(1)), "舊的").unwrap();
+    std::os::unix::fs::symlink(&d.site.user, d.site.ai(2)).unwrap();
+    let (done, said) = d.put(&from);
+    assert_eq!((done.back, done.not_now), (1, 1), "{said}");
+    assert!(!rerun_mark::has_note(&d.site.control(1)));
+    assert!(said.contains("變成捷徑了"), "{said}");
+    assert!(d.site.ai(2).is_symlink() && !d.site.control(2).exists());
+}
+
+/// 兩個路徑都給相對的也放得回，不會建到別處。真的在那裡跑指令：換工作位置會影響別支測試。
+#[test]
+fn relative_paths_work() {
+    let d = desk("relative", 1, 1);
+    let from = d.backup();
+    d.lose(&from);
+    let name = from.strip_prefix(&d.site.dir).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["backup", "put-back", "--db", "db", "--from"])
+        .arg(name)
+        .current_dir(&d.site.dir)
+        .env("HOME", &d.site.dir)
+        .env("FOREMAN_TEST_AS", "editor")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + &*String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("第 1 件放回去了"), "{said}");
+    assert_eq!(d.names(), ["j1", "j1", "j1.owner"]);
 }

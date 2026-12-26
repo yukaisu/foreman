@@ -91,6 +91,15 @@ pub fn put_back_with(
     say: &mut dyn FnMut(&str),
     mark: Mark,
 ) -> Result<Done, Refused> {
+    // git 在別的資料夾裡跑，相對路徑會指到別處。
+    let whole = |path: &Path| {
+        std::path::absolute(path).map_err(|e| Refused::BadInput(format!("{}：{e}", path.display())))
+    };
+    let (from, db) = (whole(order.from)?, whole(order.db)?);
+    let order = &Order {
+        from: &from,
+        db: &db,
+    };
     let note = backup::read_note(order.from).map_err(Refused::BadInput)?;
     if let Some(why) = &note.unlisted {
         say(&format!(
@@ -311,7 +320,12 @@ impl Run<'_> {
             Err(e) => return Err(Fail::NotNow(format!("{}：{e}", control.display()))),
         }
         let Some(kept) = self.note.unpushed.iter().find(|k| k.job == id) else {
-            return Err(Fail::Never(self.why_not_kept(id)));
+            let why = self.why_not_kept(id);
+            // 已經結束的沒得再收，也沒有要接著做的。
+            if finished(now) {
+                return Ok(End::NoNeed(format!("備份時就已經結束了，不用放（{why}）")));
+            }
+            return Err(Fail::Never(why));
         };
         if !owned_by(&self.places.work, id, now.created_at)? {
             return Err(Fail::NotNow(format!(
@@ -353,7 +367,11 @@ impl Run<'_> {
 
     /// 還原之後才收掉或做完的（連同它上面的大工作）。備份時就收掉、還沒收完的照放，不然它沒推的會不見。
     /// 子工作要等控制程式開起來才跟著大工作收，所以往上找：放了會把舊的半成品推上去。
+    /// 自己在備份時就結束的不往上找：它本來就排著收尾，跟大工作後來怎樣無關。
     fn closed_since(&self, id: JobId) -> Option<String> {
+        if self.old.get(&id).is_some_and(finished) {
+            return None;
+        }
         let mut at = id;
         loop {
             let (old, now) = (self.old.get(&at)?, self.now.get(&at)?);
@@ -393,21 +411,33 @@ impl Run<'_> {
         for (file, want) in [(&bundle, &kept.bundle_sha256), (&about, &kept.note_sha256)] {
             // 不一樣再讀一次：硬碟偶爾讀錯。
             if sha(file)?.as_ref() != Some(want) && sha(file)?.as_ref() != Some(want) {
-                return Err(broken(file));
+                return Err(self.broken(file));
             }
         }
         let text = std::fs::read(&about).map_err(|e| format!("{}：{e}", about.display()))?;
-        let raw: serde_json::Value = serde_json::from_slice(&text).map_err(|_| broken(&about))?;
+        let raw: serde_json::Value =
+            serde_json::from_slice(&text).map_err(|_| self.broken(&about))?;
         if raw["format"] != backup_work::FORMAT {
             return Err(Fail::NotNow(
                 "它的備份格式這一版的 foreman 不認得，換新版的 foreman".to_string(),
             ));
         }
-        let note: JobNote = serde_json::from_value(raw).map_err(|_| broken(&about))?;
+        let note: JobNote = serde_json::from_value(raw).map_err(|_| self.broken(&about))?;
         if note.job != kept.job {
-            return Err(broken(&about));
+            return Err(self.broken(&about));
         }
         Ok(note)
+    }
+
+    /// 備份的檔壞了或不見。連 `backup.json` 都讀不到的是硬碟被拔掉，不是這件壞了。
+    fn broken(&self, file: &Path) -> Fail {
+        if let Err(why) = backup::read_note(self.from) {
+            return Fail::NotNow(format!("備份讀不到了，那顆硬碟可能沒接上（{why}）"));
+        }
+        Fail::Never(format!(
+            "備份裡的 {} 壞了或不見。收掉之前，先試前一份備份：從 README〈換回備份〉重做",
+            file.display()
+        ))
     }
 
     /// 清掉這件做到一半的（上次被砍的、這次失敗的）。
@@ -460,6 +490,19 @@ impl Run<'_> {
             let there = Git::local(&control).args(["cat-file", "-e", at]).output()?;
             match there.code {
                 0 => {}
+                // 這兩種修得好，不能叫人收掉。
+                1 if about.main != project.branch => {
+                    return Err(Fail::NotNow(format!(
+                        "登記的主分支 {} 上沒有備份那時的那一版（那時的主分支是 {}），看是不是登記錯了，用 foreman project set 改",
+                        project.branch, about.main
+                    )));
+                }
+                1 if project.remote.is_none() => {
+                    return Err(Fail::NotNow(format!(
+                        "你電腦上的 repo（{}）的主分支 {} 沒有備份那時的那一版，先把它更新到那之後",
+                        project.path, project.branch
+                    )));
+                }
                 1 => {
                     return Err(Fail::Never(format!(
                         "主分支 {} 上已經沒有備份那時的那一版，多半是歷史被整個換掉",
@@ -616,7 +659,10 @@ impl Run<'_> {
         let failed = match remote_head(control, branch) {
             Ok(Some(_)) => match fetch_main(control, branch) {
                 Ok(()) => return Ok(()),
-                Err(e) => String::from(e),
+                // 連得上卻抓不下來（硬碟滿、斷在一半）：別件照試。
+                Err(e) => {
+                    return Err(Fail::NotNow(format!("主分支抓不下來：{}", String::from(e))));
+                }
             },
             Ok(None) => {
                 return Err(Fail::NotNow(format!(
@@ -657,11 +703,4 @@ fn sha(file: &Path) -> Result<Option<String>, String> {
     (opened.and_then(|mut f| pump(&mut f, &mut io::sink())))
         .map(Some)
         .map_err(|e| format!("讀不了 {}：{e}", file.display()))
-}
-
-fn broken(file: &Path) -> Fail {
-    Fail::Never(format!(
-        "備份裡的 {} 壞了或不見。收掉之前，先試前一份備份：從 README〈換回備份〉重做",
-        file.display()
-    ))
 }
