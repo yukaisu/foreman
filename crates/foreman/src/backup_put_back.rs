@@ -147,6 +147,13 @@ pub fn put_back_with(
                 done.no_need += 1;
                 (run.say)(&format!("第 {id} 件{why}"));
             }
+            // 備份時就已經結束的沒得再收，也沒有要接著做的：只說沒放回什麼。
+            Err(Fail::Never(why)) if now.get(&id).is_some_and(finished) => {
+                done.no_need += 1;
+                (run.say)(&format!(
+                    "第 {id} 件備份時就已經結束了，不用收；沒放回：{why}"
+                ));
+            }
             Err(Fail::Never(why)) => {
                 done.never += 1;
                 (run.say)(&format!("第 {id} 件放不回來，要收掉：{why}"));
@@ -320,12 +327,7 @@ impl Run<'_> {
             Err(e) => return Err(Fail::NotNow(format!("{}：{e}", control.display()))),
         }
         let Some(kept) = self.note.unpushed.iter().find(|k| k.job == id) else {
-            let why = self.why_not_kept(id);
-            // 已經結束的沒得再收，也沒有要接著做的。
-            if finished(now) {
-                return Ok(End::NoNeed(format!("備份時就已經結束了，不用放（{why}）")));
-            }
-            return Err(Fail::Never(why));
+            return Err(Fail::Never(self.why_not_kept(id)));
         };
         if !owned_by(&self.places.work, id, now.created_at)? {
             return Err(Fail::NotNow(format!(
@@ -367,15 +369,15 @@ impl Run<'_> {
 
     /// 還原之後才收掉或做完的（連同它上面的大工作）。備份時就收掉、還沒收完的照放，不然它沒推的會不見。
     /// 子工作要等控制程式開起來才跟著大工作收，所以往上找：放了會把舊的半成品推上去。
-    /// 自己在備份時就結束的不往上找：它本來就排著收尾，跟大工作後來怎樣無關。
+    /// 找到備份時就結束的那層為止：它底下的本來就排著收尾，跟更上面的後來怎樣無關。
     fn closed_since(&self, id: JobId) -> Option<String> {
-        if self.old.get(&id).is_some_and(finished) {
-            return None;
-        }
         let mut at = id;
         loop {
             let (old, now) = (self.old.get(&at)?, self.now.get(&at)?);
-            if finished(now) && !finished(old) {
+            if finished(old) {
+                return None;
+            }
+            if finished(now) {
                 return Some(match (at == id, now.done) {
                     (true, true) => "已經做完了，不用放".to_string(),
                     (true, false) => "你在還原後收掉了，不用放".to_string(),
@@ -486,11 +488,12 @@ impl Run<'_> {
         self.main(id, &control, project)?;
 
         // 2. 打包檔接在主分支那顆後面：那顆不在就接不上。
+        let then = self.old.get(&id).and_then(|o| o.project.as_ref());
         if let Some(at) = &about.main_at {
             let there = Git::local(&control).args(["cat-file", "-e", at]).output()?;
             match there.code {
                 0 => {}
-                // 這兩種修得好，不能叫人收掉。
+                // 這三種修得好，不能叫人收掉。
                 1 if about.main != project.branch => {
                     return Err(Fail::NotNow(format!(
                         "登記的主分支 {} 上沒有備份那時的那一版（那時的主分支是 {}），看是不是登記錯了，用 foreman project set 改",
@@ -501,6 +504,13 @@ impl Run<'_> {
                     return Err(Fail::NotNow(format!(
                         "你電腦上的 repo（{}）的主分支 {} 沒有備份那時的那一版，先把它更新到那之後",
                         project.path, project.branch
+                    )));
+                }
+                1 if then.is_some_and(|p| p.remote != project.remote) => {
+                    return Err(Fail::NotNow(format!(
+                        "登記的遠端跟備份那時不同，{} 的主分支 {} 上沒有那時的那一版，看是不是登記錯了、或它還沒更新",
+                        project.remote.as_ref().unwrap_or(&project.path),
+                        project.branch
                     )));
                 }
                 1 => {

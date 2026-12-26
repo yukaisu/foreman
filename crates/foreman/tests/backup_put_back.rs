@@ -902,8 +902,15 @@ fn jobs_closed_before_the_backup_never_ask_to_be_closed() {
         (1, 2, true),
         "{said}"
     );
-    assert!(said.contains("第 1 件備份時就已經結束了，不用放"), "{said}");
+    assert!(said.contains("第 1 件備份時就已經結束了，不用收"), "{said}");
     assert!(said.contains("第 3 件放回去了"), "{said}");
+
+    // 留到了、打包檔卻壞了的也一樣。
+    std::fs::remove_dir_all(d.site.control(3)).unwrap();
+    std::fs::remove_file(from.join("unpushed/j3.bundle")).unwrap();
+    let (done, said) = d.put(&from);
+    assert_eq!((done.never, done.all()), (0, true), "{said}");
+    assert!(said.contains("第 3 件備份時就已經結束了，不用收"), "{said}");
 }
 
 /// 舊的測試前紀錄不留給新的那份；AI 那份是捷徑就不動它。
@@ -941,4 +948,63 @@ fn relative_paths_work() {
     assert_eq!(out.status.code(), Some(0), "{said}");
     assert!(said.contains("第 1 件放回去了"), "{said}");
     assert_eq!(d.names(), ["j1", "j1", "j1.owner"]);
+}
+
+/// 中間那層備份前就收掉：最底層照放，跟最上層後來收掉無關。
+#[test]
+fn looking_up_stops_at_what_was_already_closed() {
+    let d = desk("three-levels", 3, 3);
+    d.sql("UPDATE jobs SET parent_job = id - 1, version = version + 1 WHERE id IN (2, 3);");
+    d.drop(2);
+    let from = d.backup();
+    d.lose(&from);
+    d.drop(1);
+    let (done, said) = d.put(&from);
+    assert_eq!((done.back, done.no_need), (2, 1), "{said}");
+    assert!(said.contains("第 1 件你在還原後收掉了"), "{said}");
+}
+
+/// 登記的遠端跟備份那時不同、又比較舊：改回去就放得回來，不能叫人收掉。
+#[test]
+fn a_different_remote_is_not_given_up() {
+    let d = desk("other-remote", 1, 0);
+    sh_git(
+        &d.site.dir,
+        &["clone", "-q", "--bare", "remote.git", "older.git"],
+    );
+    sh_git(
+        &d.site.user,
+        &["commit", "-q", "--allow-empty", "-m", "新的"],
+    );
+    sh_git(&d.site.user, &["push", "-q", "origin", "main"]);
+    d.open(1);
+    let from = d.backup();
+    d.lose(&from);
+    let mut older = d.project();
+    older.remote = Some(d.site.dir.join("older.git").to_str().unwrap().to_string());
+    d.with(|h| h.set_project(older, By::Cli).unwrap());
+    let (done, said) = d.put(&from);
+    assert_eq!((done.not_now, done.never), (1, 0), "{said}");
+    assert!(said.contains("登記的遠端跟備份那時不同"), "{said}");
+    d.with(|h| h.set_project(d.project(), By::Cli).unwrap());
+    assert_eq!(d.put(&from).0.back, 1);
+}
+
+/// 問得到分支卻抓不下來：不說連不上，同一個遠端的別件照試，修好補得完。
+#[test]
+fn a_failed_fetch_does_not_skip_the_others() {
+    let d = desk("fetch-fails", 2, 2);
+    let from = d.backup();
+    d.lose(&from);
+    let (objects, away) = (d.site.remote.join("objects"), d.site.dir.join("objects"));
+    std::fs::rename(&objects, &away).unwrap();
+    for dir in ["pack", "info"] {
+        std::fs::create_dir_all(objects.join(dir)).unwrap();
+    }
+    let (done, said) = d.put(&from);
+    assert_eq!(done.not_now, 2, "{said}");
+    assert_eq!(said.matches("主分支抓不下來").count(), 2, "{said}");
+    std::fs::remove_dir_all(&objects).unwrap();
+    std::fs::rename(&away, &objects).unwrap();
+    assert_eq!(d.put(&from).0.back, 2);
 }
