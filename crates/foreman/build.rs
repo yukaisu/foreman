@@ -3,6 +3,7 @@
 //
 // 另把 web/ 底下的網頁檔編進執行檔：產一份 `web_files.rs`（網址路徑、型別、內容）放 OUT_DIR，src/web/files.rs 引它。
 // 正本就是 web/ 本身，每次建置現讀，不另存清單；不送的只有 SKIP_DIRS 三個資料夾與 security-headers.json。
+// tables/ 底下的步驟表、提示詞與腳本同樣編進去（`table_files.rs`，src/shipped.rs 引它），一個都不跳過。
 
 include!("build_support/deps_check.rs");
 
@@ -25,6 +26,7 @@ fn main() {
         panic!("\n零件清單檢查沒過：\n{}\n", errs.join("\n"));
     }
     web_files(std::path::Path::new(&root));
+    table_files(std::path::Path::new(&root));
 }
 
 /// 不編進執行檔的資料夾：假資料、測試、格式說明都不是使用者打開的網頁。
@@ -49,7 +51,8 @@ fn web_files(root: &std::path::Path) {
         .canonicalize()
         .unwrap_or_else(|e| panic!("找不到 web/：{e}"));
     let mut files = Vec::new();
-    walk(&web, &web, &mut files);
+    walk(&web, &web, &SKIP_DIRS, &mut files);
+    files.retain(|rel| rel != "security-headers.json");
     files.sort();
     let rows: String = files
         .iter()
@@ -72,8 +75,27 @@ fn web_files(root: &std::path::Path) {
         .unwrap_or_else(|e| panic!("寫不了 web_files.rs：{e}"));
 }
 
-/// 收 `dir` 底下的檔（相對 `web` 的路徑）；資料夾與每個檔都登記「變了就重跑」，多一個、少一個也會重編。
-fn walk(web: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+/// `tables/` 底下每個檔的相對路徑與內容。步驟表裡寫的路徑就是相對這個資料夾，所以照路徑查得到。
+fn table_files(root: &std::path::Path) {
+    let tables = root
+        .join("tables")
+        .canonicalize()
+        .unwrap_or_else(|e| panic!("找不到 tables/：{e}"));
+    let mut files = Vec::new();
+    walk(&tables, &tables, &[], &mut files);
+    files.sort();
+    let rows: String = files
+        .iter()
+        .map(|rel| format!("    ({rel:?}, include_str!({:?})),\n", tables.join(rel)))
+        .collect();
+    let out = std::env::var("OUT_DIR").unwrap_or_else(|e| panic!("cargo 應該會設 OUT_DIR：{e}"));
+    let text = format!("pub static FILES: &[(&str, &str)] = &[\n{rows}];\n");
+    std::fs::write(format!("{out}/table_files.rs"), text)
+        .unwrap_or_else(|e| panic!("寫不了 table_files.rs：{e}"));
+}
+
+/// 收 `dir` 底下的檔（相對 `base` 的路徑），`skip` 裡的資料夾不進去；資料夾與每個檔都登記「變了就重跑」，多一個、少一個也會重編。
+fn walk(base: &std::path::Path, dir: &std::path::Path, skip: &[&str], out: &mut Vec<String>) {
     println!("cargo:rerun-if-changed={}", dir.display());
     let entries =
         std::fs::read_dir(dir).unwrap_or_else(|e| panic!("讀不到 {}：{e}", dir.display()));
@@ -82,16 +104,16 @@ fn walk(web: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
             .unwrap_or_else(|e| panic!("讀不到 {}：{e}", dir.display()))
             .path();
         let rel = path
-            .strip_prefix(web)
+            .strip_prefix(base)
             .ok()
             .and_then(|p| p.to_str())
             .unwrap_or_else(|| panic!("檔名不是 UTF-8：{}", path.display()))
             .to_string();
         if path.is_dir() {
-            if !SKIP_DIRS.contains(&rel.as_str()) {
-                walk(web, &path, out);
+            if !skip.contains(&rel.as_str()) {
+                walk(base, &path, skip, out);
             }
-        } else if rel != "security-headers.json" {
+        } else {
             println!("cargo:rerun-if-changed={}", path.display());
             out.push(rel);
         }
