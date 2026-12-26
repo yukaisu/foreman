@@ -464,7 +464,8 @@ fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, Stri
     let own = Git::local(control)
         .args(["rev-list", "-n", "1", "HEAD"])
         .args(read_ref(control, REF_AI_HEAD)?)
-        .args(["--not", &main])
+        // `--`：專案裡有檔名叫 HEAD 時，git 才知道這是版本不是檔（下面那處也是）。
+        .args(["--not", &main, "--"])
         .output()?;
     Ok(own.code != 0 || !own.stdout.is_empty())
 }
@@ -493,6 +494,7 @@ fn back_to_work_branch(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<
     let extra = Git::local(control)
         .args(["rev-list", "-n", "1", "HEAD", "--not", &one])
         .args(read_ref(control, &workspace::main_ref(&ws.project.branch))?)
+        .arg("--")
         .output()?;
     if head(control).is_err() || (extra.code == 0 && extra.stdout.is_empty()) {
         Git::local(control)

@@ -152,6 +152,9 @@ timeout_min = 120
 reads = ["plan", "plan-review"]
 gives = ["pr"]
 keeps_changes = true
+# 計畫裡使用者核准的那半做不出來：退回重寫、再審，完成條件變了一定再停下問。只退 1 次：第二次還做不出來，多半是方向要改，要人看。
+# 常常停在這裡、按〔重試〕第二次就寫對時再放寬。
+on_fail = { back_to = "plan", max = 1 }
 progress = "implement"
 
 [[step]]

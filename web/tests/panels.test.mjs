@@ -124,7 +124,13 @@ function checkPanel(p, where) {
     assert.ok(m.who === 'you' || m.read, `${where}.chat：AI 說的 read 一律是 true`);
   }
   if (p.criteria) {
-    keysAre(p.criteria, ['version', 'items', 'judged_version'], `${where}.criteria`);
+    keysAre(p.criteria, ['version', 'items', 'judged_version', 'replaces'], `${where}.criteria`);
+    if (p.criteria.replaces !== null) {
+      const { items, judged_version: judged, replaces, version } = p.criteria;
+      keysAre(replaces, ['version', 'added', 'gone'], `${where}.criteria.replaces`);
+      assert.ok(version === 0 && judged === null && isInt(replaces.version) && replaces.version > 0, `${where}.criteria.replaces`);
+      assert.ok(replaces.added.every((i) => isInt(i) && i >= 0 && i < items.length) && replaces.gone.every((t) => typeof t === 'string'), `${where}.criteria.replaces`);
+    }
     assert.ok(isInt(p.criteria.version) && p.criteria.items.length > 0, `${where}.criteria`);
     assert.ok(p.criteria.judged_version === null || isInt(p.criteria.judged_version), `${where}.criteria.judged_version`);
     for (const c of p.criteria.items) {
@@ -424,6 +430,8 @@ test('做到好開著時：方向確認頁的「風險」寫計畫不會停下�
   assert.deepEqual(riskStop(off, { will_stop: true }), ['計畫寫好會先停下給你看。']);
   assert.equal(riskStop(off, { will_stop: false }).join(''), '所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式。');
   assert.equal(riskStop(off, { will_stop: null }), null);
+  // 完成條件核准過、又退回來確認方向的：條件變了還是會停，兩種「不停」都要講。
+  for (const job of [on, off]) assert.match(riskStop(job, { will_stop: false }, true).join(''), /核准過的完成條件有變會先停下。$/);
 });
 
 test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {

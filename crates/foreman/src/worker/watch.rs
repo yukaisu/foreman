@@ -3925,6 +3925,12 @@ fn risk_text(
     let changed = (origin.filter(|o| o.by_you)).and_then(|o| o.first.zip(risk::value(&row.job)));
     let now = changed.map(|(_, now)| now);
     let gate = plan_gate(table, &row.job.facts).map_err(|e| e.to_string())?;
+    // 說了不會停、或還不知道停不停的才要講例外；本來就會停、或沒有那一關的不講。
+    let passes = match gate {
+        PlanGate::NoPlan | PlanGate::NoGate => false,
+        PlanGate::Stops { .. } => through,
+        PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
+    };
     let mut text = match gate {
         PlanGate::NoPlan => return Ok(None),
         PlanGate::NoGate => {
@@ -3951,6 +3957,9 @@ fn risk_text(
             format!("計畫會不會停在「{title}」給使用者看，要看之後算出的 {fact}。\n")
         }
     };
+    if passes && row.job.criteria.locked.is_some() {
+        text.push_str("例外：完成條件核准過，重寫後跟核准過的不同時，一定會先停下給使用者看。\n");
+    }
     let given: Vec<String> = (row.job.facts.iter())
         .map(|(name, v)| match v {
             Value::Bool(b) => format!("{name} 是 {b}"),

@@ -154,6 +154,51 @@ fn a_job_dropped_before_its_branch_is_just_removed() {
     assert_eq!(s.remote_branch(BRANCH), None, "沒開分支不推");
 }
 
+/// 專案最上層有檔名叫 `HEAD`，放棄時跟沒有那個檔一樣：什麼都沒寫的直接刪掉。
+#[test]
+fn a_file_called_head_does_not_keep_an_empty_job() {
+    let s = site("tidy-head-file");
+    s.on_main("head", &[("HEAD", Some(b"x\n"))]);
+    assert_passed(s.act(1, 1, "open-workspace"));
+    assert!(s.control(1).join("HEAD").is_file(), "現場沒做出來");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(got.detail, "兩份資料夾已刪");
+    assert!(gone(&s));
+}
+
+/// 同上：被切到別條分支的指回去，沒取回的照樣推到自己的分支。
+#[test]
+fn a_file_called_head_does_not_hide_a_moved_copy() {
+    let s = site("tidy-head-file-moved");
+    s.on_main("head", &[("HEAD", Some(b"x\n"))]);
+    s.opened(1);
+    meddle(&s, &[&["checkout", "-q", "-b", "elsewhere"]]);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    let tip = s.remote_branch(BRANCH).expect("該推到自己的分支");
+    assert_eq!(subjects(&s, &tip), ["放棄時 AI 那份還沒取回的改動"]);
+    assert_eq!(s.remote_branch("elsewhere"), None);
+}
+
+/// 同上：查 `.github/` 的改動推過沒有。
+#[test]
+fn a_file_called_head_does_not_hide_unpushed_ci_settings() {
+    let s = site("tidy-head-file-ci");
+    s.on_main("head", &[("HEAD", Some(b"x\n"))]);
+    s.opened(1);
+    ai_writes(&s, WF, "on: push\n");
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let control = s.control(1);
+    let now = sh_git(&control, &["rev-parse", "HEAD"]).trim().to_string();
+    let before = sh_git(&control, &["rev-parse", "HEAD~1"])
+        .trim()
+        .to_string();
+    let new = |pushed: &str| ci::not_yet_pushed(&control, "main", Some(pushed));
+    assert_eq!((new(&now), new(&before)), (Ok(false), Ok(true)));
+}
+
 #[test]
 fn unsaved_ai_work_on_a_fresh_branch_is_saved_and_pushed() {
     let s = site("tidy-fresh");

@@ -1103,3 +1103,208 @@ fn an_empty_name_or_email_stops_before_the_copy_is_placed() {
         assert!(!s.control(1).exists(), "{key}");
     }
 }
+
+/// 使用者的 repo 裡有四個「照規則被略過、但用 `add -f` 進了版控」的檔，另有一個 `plain/k`（規則連同名的檔都略過）。
+fn site_with_forced(name: &str) -> workspace_common::Site {
+    let s = site(name);
+    std::fs::write(s.user.join(".gitignore"), "target/\nplain\n*.key\n").unwrap();
+    std::fs::create_dir_all(s.user.join("target")).unwrap();
+    std::fs::create_dir_all(s.user.join("plain")).unwrap();
+    for f in [
+        "target/edit",
+        "target/gone",
+        "target/mode",
+        "target/[e]*",
+        "plain/k",
+    ] {
+        std::fs::write(s.user.join(f), "舊\n").unwrap();
+    }
+    sh_git(&s.user, &["add", "-A", "-f"]);
+    sh_git(&s.user, &["commit", "-q", "-m", "被略過的也進版控"]);
+    sh_git(&s.user, &["push", "-q", "origin", "main"]);
+    s.opened(1);
+    s
+}
+
+#[test]
+fn forced_files_are_collected_and_ignored_ones_are_not() {
+    let s = site_with_forced("forced");
+    let ai = s.ai(1);
+    std::fs::write(ai.join("target/edit"), "新\n").unwrap();
+    std::fs::write(ai.join("target/[e]*"), "新\n").unwrap();
+    std::fs::remove_file(ai.join("target/gone")).unwrap();
+    write_exec(&ai.join("target/mode"), "舊\n");
+    std::fs::write(ai.join("target/build.o"), "產物\n").unwrap();
+    std::fs::write(ai.join("my.key"), "金鑰\n").unwrap();
+    std::fs::write(ai.join("new.txt"), "新檔\n").unwrap();
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let got = s.branch_files(1);
+    assert_eq!(got["target/edit"].1, "新\n");
+    assert_eq!(got["target/[e]*"].1, "新\n");
+    assert_eq!(got["target/mode"].0, "100755");
+    assert!(!got.contains_key("target/gone"));
+    assert!(got.contains_key("new.txt"));
+    assert!(
+        !got.contains_key("target/build.o") && !got.contains_key("my.key"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn forced_file_turned_folder_brings_nothing_ignored_and_puts_back() {
+    let s = site_with_forced("forced-dir");
+    let (control, ai) = (s.control(1), s.ai(1));
+    let base = read_ref(&control, workspace::REF_AI_TREE).unwrap().unwrap();
+    std::fs::remove_file(ai.join("target/edit")).unwrap();
+    std::fs::create_dir_all(ai.join("target/edit")).unwrap();
+    std::fs::write(ai.join("target/edit/x.key"), "金鑰\n").unwrap();
+    std::fs::remove_dir_all(ai.join("plain")).unwrap();
+    std::fs::write(ai.join("plain"), "金鑰\n").unwrap();
+    let snap = workspace::snapshot(&control, &ai, &base).unwrap();
+    let names = sh_git(&control, &["ls-tree", "-r", "--name-only", &snap.tree]);
+    assert!(
+        !names.contains("x.key")
+            && !names
+                .lines()
+                .any(|l| l.starts_with("plain") || l == "target/edit"),
+        "{names}"
+    );
+    put_back(&control, &ai, &base).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(ai.join("target/edit")).unwrap(),
+        "舊\n"
+    );
+    assert_eq!(std::fs::read_to_string(ai.join("plain/k")).unwrap(), "舊\n");
+}
+
+#[test]
+fn a_real_git_failure_still_fails() {
+    let s = site_with_forced("forced-unreadable");
+    let ai = s.ai(1);
+    std::fs::write(ai.join("target/edit"), "新\n").unwrap();
+    std::fs::set_permissions(
+        ai.join("target/edit"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let order = s.order(1, 3, "collect-changes");
+    let got = act_with(&order, &mut |_| Ok(()));
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(s.commits(1), 0);
+}
+
+#[test]
+fn forced_stale_list_never_takes_ignored_files() {
+    let s = site_with_forced("forced-stale");
+    let (control, ai) = (s.control(1), s.ai(1));
+    let base = read_ref(&control, workspace::REF_AI_TREE).unwrap().unwrap();
+    workspace::snapshot(&control, &ai, &base).unwrap();
+    // 清單算完之後，兩個檔都變成資料夾，裡面有被略過的檔。
+    std::fs::remove_file(ai.join("target/edit")).unwrap();
+    for d in ["target/edit", "new"] {
+        std::fs::create_dir_all(ai.join(d)).unwrap();
+        std::fs::write(ai.join(d).join("x.key"), "金鑰\n").unwrap();
+    }
+    std::fs::write(ai.join("new/ok.txt"), "ok\n").unwrap();
+    let p = |x: &str| x.as_bytes().to_vec();
+    workspace::add_listed(&control, &ai, &[p("target/edit")], &[p("new")]).unwrap();
+    // 清單算完才被略過的檔：git 回結束碼 1，照舊當失敗。
+    std::fs::write(ai.join("late.key"), "金鑰\n").unwrap();
+    assert!(workspace::add_listed(&control, &ai, &[], &[p("late.key")]).is_err());
+    // 看控制程式那份暫存清單實際收了什麼。
+    let listed = Command::new("git")
+        .current_dir(&control)
+        .env("GIT_INDEX_FILE", control.join(".git/foreman-ai-index"))
+        .arg("ls-files")
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let got = String::from_utf8(listed.stdout).unwrap();
+    assert!(
+        !got.contains(".key") && got.contains("new/ok.txt") && !got.contains("target/edit"),
+        "{got}"
+    );
+}
+
+#[test]
+fn forced_or_plain_file_turned_repo_is_named_and_puts_back() {
+    for (f, committed) in [
+        ("target/edit", true),
+        ("src/lib.rs", true),
+        ("target/edit", false),
+        ("src/lib.rs", false),
+    ] {
+        let s = site_with_forced(&format!("forced-repo-{committed}-{}", f.replace('/', "-")));
+        let (control, ai) = (s.control(1), s.ai(1));
+        let base = read_ref(&control, workspace::REF_AI_TREE).unwrap().unwrap();
+        let d = ai.join(f);
+        std::fs::remove_file(&d).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        sh_git(&d, &["init", "-q"]);
+        if committed {
+            sh_git(
+                &d,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "x",
+                ],
+            );
+        }
+        let reason = failed(s.act(1, 3, "collect-changes"));
+        assert!(
+            reason.contains(f) && reason.starts_with("有 1 個"),
+            "{reason}"
+        );
+        assert_eq!(s.commits(1), 0);
+        assert_eq!(
+            workspace::snapshot(&control, &ai, &base).unwrap().tree,
+            base,
+            "{f} {committed}"
+        );
+        put_back(&control, &ai, &base).unwrap();
+        assert!(d.is_file(), "{f} {committed}");
+    }
+}
+
+#[test]
+fn forced_size_counts_a_path_once() {
+    let s = site("forced-size");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    let base = read_ref(&control, workspace::REF_AI_TREE).unwrap().unwrap();
+    std::fs::remove_dir_all(ai.join("src")).unwrap();
+    std::fs::write(ai.join("src"), vec![b'x'; 1000]).unwrap();
+    assert!(workspace::snapshot_up_to(&control, &ai, &base, 1500).is_ok());
+}
+
+/// 整個資料夾換成另一個 git repo（舊檔全不在了）、檔變成資料夾而裡面有空的 `.git`：裡面的新檔照樣收得到。
+#[test]
+fn new_files_beside_a_dot_git_are_not_lost() {
+    let s = site("dot-git-folder");
+    s.opened(1);
+    let src = s.ai(1).join("src");
+    std::fs::remove_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("main.rs"), "新\n").unwrap();
+    sh_git(&src, &["init", "-q"]);
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let got = s.branch_files(1);
+    assert_eq!(got["src/main.rs"].1, "新\n");
+    assert!(!got.contains_key("src/lib.rs"));
+
+    let s = site("dot-git-empty");
+    s.opened(1);
+    let was_file = s.ai(1).join("src/lib.rs");
+    std::fs::remove_file(&was_file).unwrap();
+    std::fs::create_dir_all(was_file.join(".git")).unwrap();
+    std::fs::write(was_file.join("a.txt"), "新\n").unwrap();
+    assert_passed(s.act(1, 3, "collect-changes"));
+    assert_eq!(s.branch_files(1)["src/lib.rs/a.txt"].1, "新\n");
+}

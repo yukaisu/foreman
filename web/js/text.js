@@ -825,14 +825,72 @@ export const allMet = (c, stale) => listOf(c?.items).length > 0 && c.items.every
 export const CRITERIA_VERDICT = { met: '達到', not_met: '沒達到', cant_tell: '看不出來' };
 export const criteriaVerdict = (v) => (Object.hasOwn(CRITERIA_VERDICT, v ?? '') ? CRITERIA_VERDICT[v] : '還沒判');
 
-// 標題那句：第 0 版是還沒鎖的草稿；第 1 版是核准時鎖的；之後的是你改的。
+// 標題那句：第 0 版是還沒鎖的草稿；第 1 版是核准時鎖的；之後的是你改的，或計畫重寫後你再核准一次換上的。
+// `replaces` 有值是核准過、計畫重寫後條件變了：這份還沒算數，按下去才換掉原本那版。
 // 小修沒有計畫，草稿是〔開始〕那張卡上寫的（kind 是 confirm_start）。
 export function criteriaHead(c, kind = null) {
   const v = c?.version;
+  if (c?.replaces) {
+    const old = `會換掉原本的第 ${c.replaces.version} 版。`;
+    return kind === 'confirm_start' ? `完成條件變了；按〔開始〕${old}` : `計畫重寫後完成條件變了；按〔核准〕${old}`;
+  }
   if (v === 0 && kind === 'confirm_start') return 'AI 寫的草稿；按〔開始〕時鎖成第 1 版，之後 AI 改不了。';
   if (v === 0) return 'AI 寫在計畫裡的草稿；按〔核准〕時鎖成第 1 版。';
   if (v === 1) return '第 1 版，你點頭時鎖住；AI 寫完程式後逐條判。';
-  return `第 ${v} 版，你改過；AI 寫完程式後逐條判。`;
+  return `第 ${v} 版，現在照這版算；AI 寫完程式後逐條判。`;
+}
+
+// 核准過、條件又變了時每條的標示：[{text, mark, cls}]，新的那份照原本順序，拿掉的排最後。平常是 null。
+export function criteriaChanges(c) {
+  if (!c?.replaces) return null;
+  const list = (v) => (Array.isArray(v) ? v : []); // 序號與原文，不是物件，不能用 listOf
+  const added = new Set(list(c.replaces.added));
+  return [
+    ...listOf(c.items).map((it, i) => ({ text: it?.text ?? '', ...(added.has(i) ? { mark: '新的', cls: 'new' } : { mark: '沒變', cls: 'none' }) })),
+    ...list(c.replaces.gone).map((text) => ({ text, mark: '拿掉', cls: 'gone' })),
+  ];
+}
+
+// ---- 計畫的上半與下半 ----
+
+// 計畫裡分上下半的那一行。正本是控制程式 check_words.rs 的 DETAIL（format-sync 測試比）。
+export const PLAN_DETAIL = '# 實作細節';
+
+// 上半給你看（做完看到什麼），下半寫給實作的 AI。沒有那一行回 null：整份當一頁，不猜哪裡是做法。
+// 認法跟 check_words.rs 的 plain 一樣：整行相等（後面的空白不算），``` 區塊裡的不算，沒有收尾的 ``` 當一般的字。
+export function planHalves(text) {
+  const lines = String(text ?? '').split('\n');
+  const fence = (l) => l.trimStart().startsWith('```');
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].trimEnd() === PLAN_DETAIL) return { what: lines.slice(0, i).join('\n'), how: lines.slice(i + 1).join('\n') };
+    if (!fence(lines[i]) || lines[i].split('```').length !== 2) continue;
+    const end = lines.findIndex((l, at) => at > i && fence(l));
+    if (end > 0) i = end;
+  }
+  return null;
+}
+
+// 摘要的「怎麼做」分成兩份：AI 替你決定的（拿掉開頭那幾個字）、其餘的做法。沒有的那份是 null。
+// AI 有時會加粗或加條列記號，一樣算：漏認的話，做法只剩一句時這條會從卡片上不見。
+// 句子裡有這幾個字就算。開頭是標準寫法才拿掉那幾個字；別種寫法整句照原文，不猜粗體在哪收，才不會改到內容。
+const MINE = '替你決定的';
+const HEAD = /^\s*(?:(?:[-*•]\s+|\d+[.、]\s*))?(?:替你決定的[：:]|(\*\*|__)替你決定的(?:\1[：:]|[：:]\1(?=\s|$)))\s*/;
+export function decided(how) {
+  const all = (Array.isArray(how) ? how : [how]).filter((x) => typeof x === 'string' && x.trim());
+  const some = (list) => (list.length ? list : null);
+  return { mine: some(all.filter((x) => x.includes(MINE)).map((x) => x.replace(HEAD, '').trim()).filter(Boolean)), rest: some(all.filter((x) => !x.includes(MINE))) };
+}
+
+// 核准卡「做法」那格、〔做法〕那頁開頭。沒有審查全文就不說審過，也不說你不用看。
+export const howRow = (reviewed) => (reviewed ? '另一個 AI 審過，你不用看；想看按上面的〔做法〕。' : '寫給實作的 AI，在上面的〔做法〕。');
+export const howTop = (reviewed) => (reviewed ? '這一半寫給實作的 AI，另一個 AI 審過，你不用看。' : '這一半寫給實作的 AI。');
+
+// 〔退回重寫〕輸入框那句。會自動放行的（風險低、兩種授權），重寫完不一定再停：完成條件核准過的看有沒有變，沒核准過的不停。
+export function returnAsk(job, data) {
+  const auto = data?.risk?.value === 'low' || job.grants?.plan === true || !!job.through;
+  const approved = !!data?.criteria?.replaces || data?.criteria?.version > 0;
+  const then = !auto ? '寫好會再停在這裡給你看' : approved ? '寫好後完成條件跟核准過的不同才會再停下，一樣就直接往下做' : '審過就直接往下做，不會再停下給你看';
+  return `計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，${then}`;
 }
 
 // 最後一次逐條判照的不是現在這一版：說一句，合併頁多說怎麼重判。都一樣或沒判過回 null。
@@ -930,17 +988,21 @@ export function agreedLine(job) {
 export function throughSure(job) {
   const ahead = job.buttons?.B83?.ahead;
   const has = (gate) => Array.isArray(ahead) && ahead.includes(gate);
+  const atPlan = job.you?.kind === 'approve_plan';
+  const changed = has('approve_plan_changed');
   const asks = [
     job.state === 'not_started' ? (job.waits_for ? '等到了就開始。' : '會馬上開始。') : '',
     has('confirm_direction') ? '方向還是會問你一次。' : '',
     has('confirm_start') ? 'AI 寫好要改什麼，照舊等你看過按〔開始〕。' : '',
+    changed && atPlan ? '完成條件變了，這份計畫還是要你看過按〔核准〕。' : '',
   ].join('');
   const passes = [
     has('mockup') ? '示意圖不再給你看' : null,
     // 停在核准計畫時按下去，眼前這份當場過。
-    !has('approve_plan') ? null : job.you?.kind === 'approve_plan' ? '這份計畫就算你核准了' : '計畫審過就往下做',
+    !has('approve_plan') ? null : atPlan ? '這份計畫就算你核准了' : '計畫審過就往下做',
+    changed && !atPlan ? '計畫審過、完成條件也沒變就往下做，變了會先停下給你看' : null,
   ].filter(Boolean).join('，');
-  const then = has('confirm_direction') || has('confirm_start') ? '之後' : '';
+  const then = has('confirm_direction') || has('confirm_start') || (changed && atPlan) ? '之後' : '';
   return `${asks}${then}${passes ? `${passes}；` : ''}檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。`;
 }
 

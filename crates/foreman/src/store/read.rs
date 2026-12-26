@@ -1958,11 +1958,7 @@ impl Reader {
         let mut out = Vec::new();
         for row in rows {
             let (text, context, options, key, how) = row?;
-            let options: Vec<super::said::SaidOption> = options
-                .and_then(|o| serde_json::from_str(&o).ok())
-                .unwrap_or_default();
-            let picked = (options.iter().find(|o| o.key == key))
-                .map_or_else(|| key.clone(), |o| o.text.clone());
+            let picked = picked(options.as_deref(), &key);
             out.push(super::said::Answered {
                 text,
                 context,
@@ -2007,6 +2003,14 @@ impl Reader {
             })
             .collect()
     }
+}
+
+/// 選的那個選項的字；選項讀不懂、找不到時照 `key` 寫。
+pub(super) fn picked(options: Option<&str>, key: &str) -> String {
+    let options: Vec<super::said::SaidOption> = options
+        .and_then(|o| serde_json::from_str(o).ok())
+        .unwrap_or_default();
+    (options.iter().find(|o| o.key == key)).map_or_else(|| key.to_string(), |o| o.text.clone())
 }
 
 /// 好幾件工作的編號，給 SQL 的 `json_each` 一次收。

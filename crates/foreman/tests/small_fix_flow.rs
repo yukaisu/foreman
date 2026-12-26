@@ -2123,12 +2123,12 @@ fn general_words_read_after_the_approval_still_count() {
     r.told("code-review", 1, &[WORDS], "核准的計畫與完成條件");
 }
 
-/// 核准過之後又換版退回寫計畫：之前說的話，寫計畫與審計畫的照樣看得到；再核准一次，後面的又看不到。
+/// 核准過之後又退回寫計畫（做不出來自己退一次，第二次停下、換版退回）：之前說的話，寫計畫與審計畫的照樣看得到；再核准一次，後面的又看不到。
 #[test]
 fn general_words_come_back_when_the_plan_is_written_again() {
     let mut one = plain();
     let (mut r, job) = general_at("again", false, "high", move |o| {
-        if o.step_name == "implement" && o.entry == 1 {
+        if o.step_name == "implement" && o.entry <= 2 {
             return Answer::failed("照計畫做不出來", full(o));
         }
         one(o)
@@ -2137,8 +2137,14 @@ fn general_words_come_back_when_the_plan_is_written_again() {
     r.approve_by_command(job).unwrap();
     r.until_gate(job, "approve-plan");
     r.press(job, "B14", Value::Null);
-    assert_eq!(r.stop(job).expect("要停在實作").0, "implement");
+    r.until_gate(job, "approve-plan");
     r.not_told("implement", 1, &[WORDS]);
+    for step in ["plan", "plan-review"] {
+        r.told(step, 2, &[WORDS], "確認過的方向");
+    }
+    r.press(job, "B14", Value::Null);
+    assert_eq!(r.stop(job).expect("要停在實作").0, "implement");
+    r.not_told("implement", 2, &[WORDS]);
     let to = r.publish_this(general_table(false));
     r.h.switch_table(SwitchAct {
         job,
@@ -2153,7 +2159,7 @@ fn general_words_come_back_when_the_plan_is_written_again() {
     .unwrap();
     r.until_gate(job, "approve-plan");
     for step in ["plan", "plan-review"] {
-        r.told(step, 2, &[WORDS], "確認過的方向");
+        r.told(step, 3, &[WORDS], "確認過的方向");
     }
     r.press(job, "B14", Value::Null);
     r.until_gate(job, "approve-merge");

@@ -82,7 +82,7 @@ use crate::guard::prints::{Keeper, Who, joined};
 use crate::run_limited::{self, Ran};
 use crate::store::said::Image;
 use crate::store::{JobId, Millis};
-use foreman_core::criteria::{commit_ids, problem};
+use foreman_core::criteria::{commit_ids, problem, same};
 use foreman_core::said::{REVIEW, SHOTS};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -1512,15 +1512,17 @@ fn quote_gaps(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<Stri
 /// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字。`claude-check` 靠它認出不是失手（`cmd_claude_check.rs` 的 `or_slip`）。
 pub const ALSO_NOT_COLLECTED: &str = "改動也取不回來";
 
-/// 交條件的格子說過、條件還沒鎖時，哪幾條寫了提交編號（`commit_ids`），一條一句。鎖住之後再交的只是建議，不查。
+/// 交條件的格子說過時，哪幾條寫了提交編號（`commit_ids`），一條一句。照抄鎖住那版的不查：那是使用者核准過的字。
 fn pinned_ids(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<String> {
-    if !order.gives_criteria
-        || order.criteria.is_some()
-        || !matches!(outcome, Outcome::Passed { .. })
-    {
+    if !order.gives_criteria || !matches!(outcome, Outcome::Passed { .. }) {
         return Vec::new();
     }
+    let kept = |item: &str| {
+        let locked = order.criteria.iter().flat_map(|c| &c.items);
+        locked.into_iter().any(|l| same(l, item))
+    };
     (crit.criteria.iter().flatten().enumerate())
+        .filter(|(_, item)| !kept(item))
         .filter_map(|(k, item)| {
             let mut ids = commit_ids(item);
             ids.sort_unstable();
@@ -1956,7 +1958,7 @@ pub fn prompt_text(order: &Order) -> String {
     }
     if order.gives_criteria {
         text.push_str(if order.criteria.is_some() {
-            "\n\n完成條件已經鎖住了；你覺得要改，寫進 criteria 當建議，算數的還是上面那版。\n"
+            "\n\n交結果時 criteria 要整份交。沒有要改就逐字照抄上面那版；改了會停下來請使用者再核准一次。\n"
         } else {
             "\n\n交結果時在 criteria 逐條寫怎樣算做完，每條一句、看得出達到沒有。\n"
         });

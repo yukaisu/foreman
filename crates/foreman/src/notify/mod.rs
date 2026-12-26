@@ -15,6 +15,7 @@
 //!   送成功才記 `told`；兩次寫檔之間被砍會重送一次（使用者選過寧可多發）。
 //! - 停過：起來時檔裡有上次活著的時間就算停過一次。你自己重開、換新版（收到停止訊號、好好停下）在 `Times::planned`
 //!   內回來的不算。這次活滿 `gather` 或累積滿 `STOPS_ENOUGH` 次才送，兩則至少隔 `Times::stop_gap`。
+//! - 放收訊網址的檔要連續空滿 `Times::blank` 才算你拿掉：編輯器存檔會先清空再寫，那一瞬間不算。
 //! - AI 全停著（`Why::stops_all`）滿 `Times::halt` 才送，同一次只說一次；恢復滿 `gather` 才算另一次。
 
 pub mod chat;
@@ -67,6 +68,8 @@ pub struct Times {
     pub wake: Millis,
     /// 沒有變動時多久重讀一次資料檔、多久記一次「還活著」。
     pub beat: Millis,
+    /// 放收訊網址的檔空了多久才算拿掉。15 秒：存檔的空檔只有幾毫秒；清空再貼回去還是沒有再說「接好了」時才需要調短。
+    pub blank: Millis,
 }
 
 impl Times {
@@ -81,6 +84,7 @@ impl Times {
             planned: 10 * MIN,
             wake: 5_000,
             beat: MIN,
+            blank: 15_000,
         }
     }
 
@@ -96,6 +100,7 @@ impl Times {
             &mut t.planned,
             &mut t.wake,
             &mut t.beat,
+            &mut t.blank,
         ];
         for v in fields.into_iter().chain(&mut t.retry) {
             *v = (*v / by).max(1);
@@ -700,6 +705,7 @@ pub fn start(setup: Setup) -> (Option<Running>, String) {
         webhook,
         reader: None,
         read_at: None,
+        blank: None,
         changed: false,
         loose: None,
         undelivered: None,
@@ -766,6 +772,8 @@ struct Loop {
     /// 自己開一條讀的連線；讀錯就丟掉、下次重開。
     reader: Option<Reader>,
     read_at: Option<Millis>,
+    /// 放收訊網址的檔從幾點起讀到是空的；有字就是 `None`。只放記憶體，重開從頭算。
+    blank: Option<Millis>,
     /// 上次讀完之後資料檔有沒有變動。
     changed: bool,
     /// 收訊網址的檔別人讀得到、收不緊的是哪一個（inode）：同一個試過就不再試，不每輪印一行。
@@ -816,12 +824,13 @@ impl Loop {
         }
         let to = match chat::load(&self.webhook) {
             Load::Off => {
-                let had = {
-                    let mut n = lock(&self.core);
-                    let had = n.to_save().is_some();
-                    n.off();
-                    had
-                };
+                let had = lock(&self.core).to_save().is_some();
+                // 編輯器存檔會先清空再寫：空了一陣子才算拿掉，不然同一個網址會再說一次「接好了」。
+                let since = *self.blank.get_or_insert(now);
+                if had && within(now, Some(since), self.setup.times.blank) {
+                    return self.beat(now);
+                }
+                lock(&self.core).off();
                 if had || self.alert.is_none() {
                     let _ = std::fs::remove_file(&self.state);
                 }
@@ -830,11 +839,13 @@ impl Loop {
                 return self.tell(None);
             }
             Load::Bad(why) => {
+                self.blank = None;
                 self.beat(now);
                 return self.tell(Some(bad_webhook(&self.webhook, why)));
             }
             Load::On(to) => to,
         };
+        self.blank = None;
         self.beat(now);
         self.tell_trouble();
         // 卡住先判：讀資料檔可能就卡在同一顆硬碟上，所以卡住時不讀。

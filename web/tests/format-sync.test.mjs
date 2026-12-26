@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
+import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, PLAN_DETAIL, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
 import { ACTIONS, CHANGED_TEXT, CONFIRM_GAP_MS, REPAIRED_TEXT, TWICE } from '../js/act.js';
@@ -240,4 +240,9 @@ test('做到好停在合併的原因代號跟格式說明「### `through`」那�
   assert.ok(line, '格式說明找不到「`why` 是第一個中的原因：」那段');
   const codes = [...line.split('。')[0].matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).filter((c) => c !== 'why');
   assert.deepEqual(Object.keys(THROUGH_STOP), codes);
+});
+
+test('計畫分上下半的那一行跟控制程式認的一字不差', async () => {
+  const rs = await readFile(new URL('../../crates/foreman/src/engine/program/check_words.rs', import.meta.url), 'utf8');
+  assert.equal(PLAN_DETAIL, rs.match(/pub const DETAIL: &str = "([^"]+)";/)?.[1]);
 });

@@ -291,16 +291,23 @@ fn a_backup_taken_while_tests_move_things_still_restores() {
 /// 被忽略、但進了版控的檔要靠起點認得出來：測試把記號移到舊內容、刪掉時照紀錄，紀錄過期（又取回過一次）時照現在的記號。
 #[test]
 fn ignored_files_in_git_are_kept_whichever_mark_is_right() {
-    let d = desk("start", 3, 3);
-    for job in [1, 2, 3] {
+    const KEEP: [&str; 2] = ["keep.ign", "target/keep.txt"];
+    let d = desk("start", 6, 6);
+    for job in [1, 2, 3, 4, 5, 6] {
         let control = d.site.control(job);
         let git = |args: &[&str]| sh_git(&control, args);
         let info = control.join(".git/info/exclude");
-        let ignore = std::fs::read_to_string(&info).unwrap() + "*.ign\n";
+        let ignore = std::fs::read_to_string(&info).unwrap() + "*.ign\ntarget/\n";
         std::fs::write(&info, ignore).unwrap();
-        d.write(job, "keep.ign", b"AI");
-        std::fs::write(control.join("keep.ign"), "old").unwrap();
-        git(&["add", "-f", "keep.ign"]);
+        // 一個是檔名被忽略，一個是整個資料夾被忽略：後面那種點名交給 `git add -A` 會回結束碼 1。
+        std::fs::create_dir_all(control.join("target")).unwrap();
+        for name in KEEP {
+            d.write(job, name, b"AI");
+            std::fs::write(control.join(name), "old").unwrap();
+            git(&["add", "-f", name]);
+        }
+        // HEAD 裡不留這兩個檔：起點挑錯時才看得出來。
+        let not_in_head = || git(&["rm", "-q", "--cached", KEEP[0], KEEP[1]]);
         let new = git(&["write-tree"]);
         let old = git(&["rev-parse", "HEAD^{tree}"]);
         let ai_tree = |tree: &str| git(&["update-ref", "refs/foreman/ai-tree", tree.trim()]);
@@ -314,20 +321,49 @@ fn ignored_files_in_git_are_kept_whichever_mark_is_right() {
             rerun_mark::write(&control, Some("main")).unwrap();
             git(&["update-ref", "-d", "refs/foreman/ai-tree"]);
             git(&["update-ref", "-d", "refs/foreman/ai-head"]);
+        } else if job == 4 {
+            // 測試沒在跑，沒有紀錄：照現在的記號。
+            ai_tree(&new);
+            not_in_head();
+        } else if job == 5 {
+            // 測試刪掉「內容」那個記號、把「上次取回到哪」移走。
+            ai_tree(&new);
+            rerun_mark::write(&control, Some("main")).unwrap();
+            not_in_head();
+            git(&["commit", "-q", "--allow-empty", "-m", "別顆"]);
+            git(&["update-ref", "-d", "refs/foreman/ai-tree"]);
+            git(&["update-ref", "refs/foreman/ai-head", "HEAD"]);
+        } else if job == 6 {
+            // 測試把「內容」那個記號移到舊的、「上次取回到哪」變成捷徑。
+            ai_tree(&new);
+            rerun_mark::write(&control, Some("main")).unwrap();
+            not_in_head();
+            git(&["commit", "-q", "--allow-empty", "-m", "別顆"]);
+            ai_tree(&old);
+            let to = git(&["symbolic-ref", "HEAD"]);
+            git(&["symbolic-ref", "refs/foreman/ai-head", to.trim()]);
         } else {
             ai_tree(&old);
             rerun_mark::write(&control, Some("main")).unwrap();
-            git(&["commit", "-q", "-m", "又一輪"]);
+            not_in_head();
+            git(&["commit", "-q", "--allow-empty", "-m", "又一輪"]);
             git(&["update-ref", "refs/foreman/ai-head", "HEAD"]);
             ai_tree(&new);
         }
     }
     let packed = d.pack(Limits::default());
-    assert_eq!((left(&packed), &packed.jobs[..]), (vec![], &[1, 2, 3][..]));
-    for job in [1, 2, 3] {
+    assert_eq!(
+        (left(&packed), &packed.jobs[..]),
+        (vec![], &[1, 2, 3, 4, 5, 6][..])
+    );
+    for job in [1, 2, 3, 4, 5, 6] {
         let (at, note) = d.rebuild(job);
-        let keep = format!("{}:keep.ign", note.ai.unwrap().tree);
-        assert_eq!(sh_git(&at, &["cat-file", "-p", &keep]), "AI", "第 {job} 件");
+        let tree = note.ai.unwrap().tree;
+        for name in KEEP {
+            let keep = format!("{tree}:{name}");
+            let got = sh_git(&at, &["cat-file", "-p", &keep]);
+            assert_eq!(got, "AI", "第 {job} 件的 {name}");
+        }
     }
 }
 

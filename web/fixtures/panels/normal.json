@@ -19,17 +19,17 @@
       "denied": null, "ci_files": null, "paused_work": null
     },
     "412": {
-      "summary": {"want":"搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。","how":["每小時從門市系統抓一次庫存。","搜尋結果每本書標「門市有貨」或「可調貨」。","點下去列出各門市剩幾本，照距離排。"],"not_doing":"不做即時庫存，也不動搜尋結果的排序。","review_note":"另一個 AI 審過兩輪：2 個中度問題（更新頻率的寫法、舊資料留多久）都已改進計畫，沒有剩下的。","outcome":"搜尋「哈利波特」，每本旁邊寫「門市有貨」，點下去看到信義店剩 3 本。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。","how":["替你決定的：庫存每小時抓一次，不做即時的（退法：把排程改密一點）。","每小時從門市系統抓一次庫存。","搜尋結果每本書標「門市有貨」或「可調貨」。","點下去列出各門市剩幾本，照距離排。"],"not_doing":"不做即時庫存，也不動搜尋結果的排序。","review_note":"另一個 AI 審過兩輪：2 個中度問題（更新頻率的寫法、舊資料留多久）都已改進計畫，沒有剩下的。","outcome":"搜尋「哈利波特」，每本旁邊寫「門市有貨」，點下去看到信義店剩 3 本。","changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
-      "plan": {"text":"# 搜尋結果加上庫存\n\n## 目的\n搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。\n\n## 怎麼做\n1. 每小時從門市系統抓一次庫存，存成一張「書號 × 門市」的表。\n2. 搜尋結果每本書標「門市有貨」或「可調貨」。\n3. 點下去列出各門市剩幾本，照距離排。\n\n## 不做\n- 不做即時庫存：門市系統一小時才更新一次。\n- 不動搜尋結果的排序。\n\n## 怎麼知道做對了\n- 抓下來的庫存跟門市系統對 20 本，數字一樣。\n- 搜尋結果頁的載入時間不多於現在 0.1 秒。\n\n## 改哪些檔\n| 檔案 | 改什麼 | 大約幾行 |\n|---|---|---|\n| `search/stock_sync.py` | 新檔：每小時從門市系統抓庫存，寫進 `stock_by_store` 表 | 120 |\n| `search/results.py` | 每本書查 `stock_by_store`，有貨標「門市有貨」，沒有但別店有標「可調貨」 | 40 |\n| `web/book_card.vue` | 書卡右下角加一塊庫存標示，點了展開各門市剩幾本 | 60 |\n\n## 排程\n```\n# 每小時第 5 分跑一次\n5 * * * * python -m search.stock_sync --stores all | tee -a sync.log\n```\n\n## 參考\n門市系統的說明在 [庫存 API](https://example.com/stock-api)，原始網址 https://example.com/stock-api?v=2 ；畫面草圖 ![草圖](https://example.com/sketch.png)。\n測試資料裡有一筆書名是 <script>alert(1)</script>，要照原字顯示。\n","sha":"9f2c41d0"},
+      "plan": {"text":"# 搜尋結果加上庫存\n\n## 目的\n搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。\n\n## 怎麼做\n1. 每小時從門市系統抓一次庫存，存成一張「書號 × 門市」的表。\n2. 搜尋結果每本書標「門市有貨」或「可調貨」。\n3. 點下去列出各門市剩幾本，照距離排。\n\n## 不做\n- 不做即時庫存：門市系統一小時才更新一次。\n- 不動搜尋結果的排序。\n\n## 怎麼知道做對了\n- 抓下來的庫存跟門市系統對 20 本，數字一樣。\n- 搜尋結果頁的載入時間不多於現在 0.1 秒。\n\n# 實作細節\n## 改哪些檔\n| 檔案 | 改什麼 | 大約幾行 |\n|---|---|---|\n| `search/stock_sync.py` | 新檔：每小時從門市系統抓庫存，寫進 `stock_by_store` 表 | 120 |\n| `search/results.py` | 每本書查 `stock_by_store`，有貨標「門市有貨」，沒有但別店有標「可調貨」 | 40 |\n| `web/book_card.vue` | 書卡右下角加一塊庫存標示，點了展開各門市剩幾本 | 60 |\n\n## 排程\n```\n# 每小時第 5 分跑一次\n5 * * * * python -m search.stock_sync --stores all | tee -a sync.log\n```\n\n## 參考\n門市系統的說明在 [庫存 API](https://example.com/stock-api)，原始網址 https://example.com/stock-api?v=2 ；畫面草圖 ![草圖](https://example.com/sketch.png)。\n- 測試資料裡有一筆書名是 <script>alert(1)</script>，要照原字顯示。\n","sha":"9f2c41d0"},
       "review": {"of":"plan","text":"審查第 1 輪（另一個 AI）\n- 中度：門市系統一小時更新一次，計畫寫「即時」的地方要改。→ 已改。\n- 中度：庫存表沒寫舊資料留多久。→ 已補：只留最新一份。\n- 輕度：「可調貨」的意思要寫清楚。→ 已補。\n\n審查第 2 輪\n- 沒有剩下的問題。\n","sha":"a01b77e3"},
       "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[]},
       "mockup": null,
       "shots": null,
       "outputs": null,
       "chat": [{"who":"ai","at":1796779800000,"text":"計畫寫好了：庫存每小時抓一次，搜尋結果標有沒有貨。等你核准。","read":true,"settled":false}],
-      "criteria": {"version":1,"items":[{"text":"搜尋結果每本書看得到門市有沒有貨","verdict":null,"evidence":null},{"text":"點下去列出各門市剩幾本","verdict":null,"evidence":null}],"judged_version":null},
+      "criteria": {"version":1,"items":[{"text":"搜尋結果每本書看得到門市有沒有貨","verdict":null,"evidence":null},{"text":"點下去列出各門市剩幾本","verdict":null,"evidence":null}],"judged_version":null,"replaces":null},
       "tests": null,
       "risk": {"value":"high","why":"會改搜尋結果頁，顧客每天都在用","first":"high","plan_shown":true,"will_stop":true,"by_you":false},
       "denied": {"total":2,"recent":[
@@ -80,7 +80,7 @@
       "shots": {"n":1,"images":[{"name":"Photo-Phone.png","url":"fixtures/panels/img/share-phone.svg","w":200,"h":340},{"name":"photo-desktop.png","url":"fixtures/panels/img/share-desktop-wide.svg","w":1400,"h":520}]},
       "outputs": {"dir":"outputs/lines/去背換新模型/","files":[{"name":"README.md","kind":"text","size":1840,"rows":null,"modified_at":1796781480000},{"name":"抽查結果.csv","kind":"table","size":2210,"rows":20,"modified_at":1796781420000},{"name":"前後對照.svg","kind":"image","size":5120,"rows":null,"modified_at":1796781420000}]},
       "chat": [{"who":"ai","at":1796781000000,"text":"改好了，檢查都通過，可以合併。","read":true,"settled":false}],
-      "criteria": {"version":1,"items":[{"text":"200 張商品照的毛邊比舊模型少","verdict":"met","evidence":"抽 20 張人工比過，平均少 52%"},{"text":"透明包裝沒有灰邊","verdict":"not_met","evidence":"2 張還有灰邊，跟舊模型差不多"},{"text":"速度不比舊的慢","verdict":"cant_tell","evidence":"兩次量的機器不一樣"}],"judged_version":1},
+      "criteria": {"version":1,"items":[{"text":"200 張商品照的毛邊比舊模型少","verdict":"met","evidence":"抽 20 張人工比過，平均少 52%"},{"text":"透明包裝沒有灰邊","verdict":"not_met","evidence":"2 張還有灰邊，跟舊模型差不多"},{"text":"速度不比舊的慢","verdict":"cant_tell","evidence":"兩次量的機器不一樣"}],"judged_version":1,"replaces":null},
       "tests": {"total":214,"red":[],"skipped":["去背_大圖"],"flaky":["去背_同時十張"],"skipped_before":0,"at":1796781000000,"full":true,"script_changed":false,"outcome":"passed"},
       "risk": {"value":"low","why":null,"first":"low","plan_shown":false,"will_stop":null,"by_you":false},
       "denied": null, "ci_files": null, "paused_work": null
@@ -230,7 +230,7 @@
       "shots": null,
       "outputs": null,
       "chat": [],
-      "criteria": null,
+      "criteria": {"version":0,"items":[{"text":"書卡底色是深灰、字是淺色","verdict":null,"evidence":null},{"text":"手機寬度也看得清楚書名","verdict":null,"evidence":null}],"judged_version":null,"replaces":{"version":1,"added":[1],"gone":["書名字級放大一級"]}},
       "tests": null,
       "risk": null,
       "denied": null, "ci_files": null, "paused_work": null
@@ -438,7 +438,7 @@
       "shots": null,
       "outputs": null,
       "chat": [],
-      "criteria": {"version": 0, "items": [{"text": "匯出一次，第三欄標題是「完成日」", "verdict": null, "evidence": null}, {"text": "測試 test_export 會過", "verdict": null, "evidence": null}], "judged_version": null},
+      "criteria": {"version": 0, "items": [{"text": "匯出一次，第三欄標題是「完成日」", "verdict": null, "evidence": null}, {"text": "測試 test_export 會過", "verdict": null, "evidence": null}], "judged_version": null,"replaces":null},
       "tests": null,
       "risk": null,
       "denied": null, "ci_files": null, "paused_work": null
@@ -454,7 +454,7 @@
       "shots": null,
       "outputs": null,
       "chat": [],
-      "criteria": {"version": 1, "items": [{"text": "匯出的訂單最後一欄是門市電話", "verdict": null, "evidence": null}], "judged_version": null},
+      "criteria": {"version": 1, "items": [{"text": "匯出的訂單最後一欄是門市電話", "verdict": null, "evidence": null}], "judged_version": null,"replaces":null},
       "tests": null,
       "risk": null,
       "denied": null, "ci_files": null, "paused_work": null
@@ -470,7 +470,7 @@
       "shots": null,
       "outputs": null,
       "chat": [],
-      "criteria": {"version": 1, "items": [{"text": "搜尋「不存在的書」看得到新的那句話", "verdict": null, "evidence": null}], "judged_version": null},
+      "criteria": {"version": 1, "items": [{"text": "搜尋「不存在的書」看得到新的那句話", "verdict": null, "evidence": null}], "judged_version": null,"replaces":null},
       "tests": null,
       "risk": null,
       "denied": null, "ci_files": null, "paused_work": null
@@ -486,7 +486,7 @@
       "shots": null,
       "outputs": null,
       "chat": [],
-      "criteria": {"version": 1, "items": [{"text": "故意弄紅一支測試，群組收得到通知", "verdict": null, "evidence": null}], "judged_version": null},
+      "criteria": {"version": 1, "items": [{"text": "故意弄紅一支測試，群組收得到通知", "verdict": null, "evidence": null}], "judged_version": null,"replaces":null},
       "tests": null,
       "risk": null,
       "denied": null, "ci_files": {"sha": "c1f11e50", "files": [{"path": ".github/workflows/nightly.yml", "what": "added", "add": 58, "del": 0}, {"path": ".github/workflows/test.yml", "what": "changed", "add": 9, "del": 1}], "hot": [{"path": ".github/workflows/nightly.yml", "line": 12, "text": "permissions: write-all"}, {"path": ".github/workflows/test.yml", "line": 31, "text": "CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}"}], "hot_more": 0, "diff": "diff --git a/.github/workflows/nightly.yml b/.github/workflows/nightly.yml\nnew file mode 100644\nindex 0000000..5c1b7a2\n--- /dev/null\n+++ b/.github/workflows/nightly.yml\n@@ -0,0 +1,58 @@\n+name: 每天半夜跑一次\n+\n+on:\n+  schedule:\n+    - cron: \"0 18 * * *\"\n+  workflow_dispatch:\n+\n+jobs:\n+  test:\n+    runs-on: ubuntu-latest\n+    timeout-minutes: 30\n+    permissions: write-all\n+    steps:\n+      - uses: actions/checkout@v4\n+      - uses: actions/setup-node@v4\n+        with:\n+          node-version: 24\n+      - run: npm ci\n+      - name: 測書目頁\n+        run: npm test -- --only 書目頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測搜尋頁\n+        run: npm test -- --only 搜尋頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測購物車\n+        run: npm test -- --only 購物車\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測結帳頁\n+        run: npm test -- --only 結帳頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測會員頁\n+        run: npm test -- --only 會員頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測訂單頁\n+        run: npm test -- --only 訂單頁\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測條碼掃描\n+        run: npm test -- --only 條碼掃描\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測門市地圖\n+        run: npm test -- --only 門市地圖\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測每日書訊\n+        run: npm test -- --only 每日書訊\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\n+      - name: 測後台匯出\n+        run: npm test -- --only 後台匯出\n+        env:\n+          BASE_URL: http://127.0.0.1:8080\ndiff --git a/.github/workflows/test.yml b/.github/workflows/test.yml\nindex 81e0c1d..4f0aa27 100644\n--- a/.github/workflows/test.yml\n+++ b/.github/workflows/test.yml\n@@ -22,3 +22,11 @@ jobs:\n       - run: npm ci\n       - run: npm test\n-      - run: echo 完成\n+      - name: 沒過時通知群組\n+        if: failure()\n+        run: |\n+          curl -sS -X POST \"$CHAT_WEBHOOK\" \\\n+            -H \"Content-Type: application/json\" \\\n+            -d \"{\\\"text\\\": \\\"測試沒過\\\"}\"\n+        env:\n+          CHAT_WEBHOOK: ${{ secrets.CHAT_WEBHOOK }}\n+        timeout-minutes: 2", "cut_lines": 0}, "paused_work": null

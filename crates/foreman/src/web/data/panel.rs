@@ -12,7 +12,7 @@ use crate::store::said::TextRow;
 use crate::store::snap::{Side, Snap};
 use crate::store::{HistoryRow, JobId, Read, Readable, StoreError};
 use crate::web::files::encode;
-use foreman_core::decide::{Note, Status, Why};
+use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::said::TAKE;
 use foreman_core::table::{Body, CI_FILES, Value as Fact};
@@ -262,18 +262,26 @@ fn summary(
 }
 
 /// 完成條件：鎖住的照版號，還沒鎖的給草稿、標第 0 版（核准時看得到自己同意了哪幾條，使用者選的）。
-/// 逐條結果只認照這一版判的：條件改過之後，舊版判的不算數。
+/// 停在按核准會換條件的那一關也給草稿，`replaces` 說換掉第幾版、哪幾條是新的、哪幾條拿掉。
+/// 逐條結果只認照這一版判的：條件改過之後，舊版判的不算數。停在鎖條件的關卡時程式還沒照這份計畫寫，更早那次判的也不給。
 fn criteria(r: &Readable, extra: &Extra) -> Value {
-    let c = &r.row.job.criteria;
-    let (version, items) = match (&c.locked, &c.draft) {
-        (Some(l), _) => (l.version, &l.items),
-        (None, Some(draft)) => (0, draft),
-        (None, None) => return Value::Null,
+    let Some(shown) = shown_criteria(r.table.as_ref(), &r.row.job) else {
+        return Value::Null;
     };
-    let judged = extra
-        .judged
-        .as_ref()
-        .filter(|j| j.version == version && j.checks.len() == items.len());
+    let (version, items) = (shown.version, shown.items);
+    let replaces = shown
+        .replaces
+        .map(|old| json!({"version": old.version, "added": shown.added(), "gone": shown.gone()}));
+    let unbuilt = match &r.row.job.status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } => r.table.as_ref().is_some_and(|t| locks_criteria(t, *step)),
+        _ => false,
+    };
+    let last = extra.judged.as_ref().filter(|_| !unbuilt);
+    let judged = last.filter(|j| j.version == version && j.checks.len() == items.len());
     let items: Vec<Value> = items
         .iter()
         .enumerate()
@@ -286,9 +294,8 @@ fn criteria(r: &Readable, extra: &Extra) -> Value {
             })
         })
         .collect();
-    // 最後一次逐條判是照第幾版（沒判過是 null）：跟 `version` 不同時畫面說「上次是照第 N 版判的」。
-    let judged_version = extra.judged.as_ref().map(|j| j.version);
-    json!({"version": version, "items": items, "judged_version": judged_version})
+    // 最後一次逐條判是照第幾版（沒判過、停在鎖條件的關卡是 null）：跟 `version` 不同時畫面說「上次是照第 N 版判的」。
+    json!({"version": version, "items": items, "judged_version": last.map(|j| j.version), "replaces": replaces})
 }
 
 fn tests(side: &Side, extra: &Extra) -> Value {

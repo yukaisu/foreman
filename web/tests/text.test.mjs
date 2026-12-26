@@ -11,7 +11,7 @@ import {
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, testLines, reviewedLine, returnedText, allMet,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
-  criteriaHead, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
+  criteriaChanges, criteriaHead, decided, howRow, howTop, planHalves, returnAsk, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
   deniedAct, deniedWho,
   THROUGH_STOP, agreedLine, throughLine, throughStopText, throughSure,
 } from '../js/text.js';
@@ -661,12 +661,70 @@ test('完成條件：狀態字、版號那句、逐條結果照舊版時那一�
   assert.equal(criteriaHead({ version: 1 }), '第 1 版，你點頭時鎖住；AI 寫完程式後逐條判。');
   // 小修沒有計畫，草稿寫在〔開始〕那張卡上。
   assert.equal(criteriaHead({ version: 0 }, 'confirm_start'), 'AI 寫的草稿；按〔開始〕時鎖成第 1 版，之後 AI 改不了。');
-  assert.equal(criteriaHead({ version: 2 }), '第 2 版，你改過；AI 寫完程式後逐條判。');
+  assert.equal(criteriaHead({ version: 2 }), '第 2 版，現在照這版算；AI 寫完程式後逐條判。');
   // 沒判過、判的就是現在這版：不說。
   assert.equal(criteriaStale({ version: 2, judged_version: null }, true), null);
   assert.equal(criteriaStale({ version: 2, judged_version: 2 }, true), null);
   assert.equal(criteriaStale({ version: 2, judged_version: 1 }, true), '上次逐條判是照第 1 版；要照新條件重判，按〔退回去修〕。');
   assert.equal(criteriaStale({ version: 2, judged_version: 1 }, false), '上次逐條判是照第 1 版。');
+});
+
+test('核准過、條件又變了：那句寫會換掉第幾版，每條標新的、沒變、拿掉', () => {
+  const c = { version: 0, items: [{ text: '甲' }, { text: '乙' }], judged_version: null, replaces: { version: 3, added: [0], gone: ['丙'] } };
+  assert.equal(criteriaHead(c, 'approve_plan'), '計畫重寫後完成條件變了；按〔核准〕會換掉原本的第 3 版。');
+  assert.equal(criteriaHead(c, 'confirm_start'), '完成條件變了；按〔開始〕會換掉原本的第 3 版。');
+  assert.deepEqual(criteriaChanges(c).map((x) => [x.mark, x.text]), [['新的', '甲'], ['沒變', '乙'], ['拿掉', '丙']]);
+  assert.equal(criteriaChanges({ ...c, replaces: null }), null);
+});
+
+test('計畫照「# 實作細節」那行切兩半；沒有那行、那行在程式碼區塊裡都不切', () => {
+  assert.deepEqual(planHalves('# 甲\n看到\n# 實作細節  \n改檔\n# 實作細節\n尾'), { what: '# 甲\n看到', how: '改檔\n# 實作細節\n尾' });
+  assert.equal(planHalves('# 甲\n## 實作細節\n改檔'), null);
+  assert.equal(planHalves('```\n# 實作細節\n```\n字'), null);
+  assert.equal(planHalves(undefined), null);
+  // 區塊收尾之後的那行才算；沒有收尾的、整段寫在同一行的 ``` 都當一般的字。
+  assert.deepEqual(planHalves('```\n# 實作細節\n```\n# 實作細節\n改'), { what: '```\n# 實作細節\n```', how: '改' });
+  assert.deepEqual(planHalves('```\n字\n# 實作細節\n改'), { what: '```\n字', how: '改' });
+  assert.deepEqual(planHalves('```x```\n# 實作細節\n```\n改\n```'), { what: '```x```', how: '```\n改\n```' });
+});
+
+test('怎麼做分成替你決定的與做法；沒有審查全文時不說審過、不說你不用看', () => {
+  assert.deepEqual(decided(['替你決定的：存七天', '加一格']), { mine: ['存七天'], rest: ['加一格'] });
+  assert.deepEqual(decided(['**替你決定的**：乙', '- 替你決定的：丙', ' **替你決定的：** 丁', '替你決定的：', '**替你決定的：**']), { mine: ['乙', '丙', '丁'], rest: null });
+  // 標準寫法：只拿掉開頭那幾個字，內容一個字不動。
+  for (const [say, want] of [
+    ['1. 替你決定的：甲', '甲'], ['• 替你決定的：甲', '甲'], ['2、替你決定的:甲', '甲'], ['* 替你決定的：檔名寫 a*', '檔名寫 a*'], ['__替你決定的__：乙', '乙'],
+    ['替你決定的：**存七天**', '**存七天**'], ['替你決定的：*.log 不留', '*.log 不留'], ['**替你決定的**：**/tmp 不掃', '**/tmp 不掃'], ['**替你決定的：** _id 不動', '_id 不動'],
+  ]) assert.deepEqual(decided([say]), { mine: [want], rest: null }, say);
+  // 別種寫法整句照原文：漏認的那條會從核准卡上不見，猜錯收尾會改到內容。
+  for (const say of [
+    '**替你決定的：__ 甲',
+    '**替你決定的：甲**', '**替你決定的__：甲', '**替你決定的：存七天**，因為省空間', '*替你決定的*：甲', '*替你決定的：每列 2*3 格*', '**替你決定的：**/node_modules 不掃**',
+    '**1.** 替你決定的：**甲**，因為乙', '一、替你決定的：甲', 'AI 替你決定的：甲', '「替你決定的」：甲', '【替你決定的】甲', '替你決定的 16：9 縮圖',
+  ]) assert.deepEqual(decided([say]), { mine: [say], rest: null }, say);
+  assert.deepEqual(decided(null), { mine: null, rest: null });
+  for (const say of [howRow, howTop]) {
+    assert.match(say(true), /另一個 AI 審過，你不用看/);
+    assert.doesNotMatch(say(false), /審過|不用看/);
+  }
+});
+
+test('退回重寫那句：會自動放行的不說「會再停」，條件核准過的說變了才停', () => {
+  const says = (job, data) => returnAsk(job, data).split('重寫，')[1];
+  const STOP = '寫好會再停在這裡給你看';
+  const CHANGED = '寫好後完成條件跟核准過的不同才會再停下，一樣就直接往下做';
+  const GO = '審過就直接往下做，不會再停下給你看';
+  const changed = { criteria: { version: 0, replaces: { version: 1 } } };
+  const same = { criteria: { version: 1, replaces: null } };
+  const draft = { criteria: { version: 0, replaces: null } };
+  const low = { risk: { value: 'low' } };
+  const plan = { grants: { plan: true } };
+  const rows = [
+    [{}, changed, STOP], [{}, draft, STOP], [{}, null, STOP],
+    [{}, { ...changed, ...low }, CHANGED], [{}, { ...same, ...low }, CHANGED], [plan, changed, CHANGED], [{ through: { since: 1 } }, changed, CHANGED],
+    [plan, draft, GO],
+  ];
+  for (const [job, data, want] of rows) assert.equal(says(job, data), want, JSON.stringify([job, data]));
 });
 
 // 控制程式自己那格一直回錯、正在重試：第二行寫卡在哪；你按過〔合併〕／勾過〔檢查過了就自己合〕的照實寫是你按的，
@@ -727,6 +785,8 @@ test('throughSure：做到好的確認句只寫這件後面還有的關卡', () 
     ['停在核准計畫', press83(['approve_plan'], { state: 'needs_you', you: { kind: 'approve_plan' } }), `這份計畫就算你核准了；${LAST}`],
     ['過了方向、風險低（計畫不停）', press83([]), LAST],
     ['小修停在〔開始〕', press83(['confirm_start'], { state: 'needs_you', you: { kind: 'confirm_start' } }), `AI 寫好要改什麼，照舊等你看過按〔開始〕。之後${LAST}`],
+    ['核准過、又在重寫計畫', press83(['approve_plan_changed']), `計畫審過、完成條件也沒變就往下做，變了會先停下給你看；${LAST}`],
+    ['停在核准計畫、完成條件變了', press83(['approve_plan_changed'], { state: 'needs_you', you: { kind: 'approve_plan' } }), `完成條件變了，這份計畫還是要你看過按〔核准〕。之後${LAST}`],
     ['後端沒給 ahead', { state: 'working', buttons: { B83: { can: true } } }, LAST],
   ];
   for (const [name, job, want] of rows) assert.equal(throughSure(job), want, name);

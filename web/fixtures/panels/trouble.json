@@ -334,7 +334,7 @@
       "shots": null,
       "outputs": null,
       "chat": [{"who": "ai", "at": 1796776800000, "text": "書評匯入跑到一半，逾時了。", "read": true,"settled":false}],
-      "criteria": {"version": 2, "items": [{"text": "書單頁桌機寬度排成兩欄", "verdict": "met", "evidence": "開了書單頁，1200 寬時是兩欄"}, {"text": "手機上看起來不擠", "verdict": "cant_tell", "evidence": "這台機器沒有手機，也沒有寫多寬算不擠"}], "judged_version": 2},
+      "criteria": {"version": 2, "items": [{"text": "書單頁桌機寬度排成兩欄", "verdict": "met", "evidence": "開了書單頁，1200 寬時是兩欄"}, {"text": "手機上看起來不擠", "verdict": "cant_tell", "evidence": "這台機器沒有手機，也沒有寫多寬算不擠"}], "judged_version": 2,"replaces":null},
       "tests": null,
       "risk": null,
       "denied": null, "ci_files": null, "paused_work": null

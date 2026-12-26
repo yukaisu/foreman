@@ -423,7 +423,7 @@ fn every_history_note_reads_as_a_chinese_line() {
         count: 1,
         after_lock: true,
     };
-    assert!(text::note(&late, &steps).contains("只當建議記下"));
+    assert!(text::note(&late, &steps).contains("跟鎖住的不同時要你核准才換上"));
     let approved = Note::CriteriaLocked {
         step: 1,
         version: 1,
