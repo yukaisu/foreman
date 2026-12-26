@@ -1283,3 +1283,28 @@ fn forced_size_counts_a_path_once() {
     std::fs::write(ai.join("src"), vec![b'x'; 1000]).unwrap();
     assert!(workspace::snapshot_up_to(&control, &ai, &base, 1500).is_ok());
 }
+
+/// 整個資料夾換成另一個 git repo（舊檔全不在了）、檔變成資料夾而裡面有空的 `.git`：裡面的新檔照樣收得到。
+#[test]
+fn new_files_beside_a_dot_git_are_not_lost() {
+    let s = site("dot-git-folder");
+    s.opened(1);
+    let src = s.ai(1).join("src");
+    std::fs::remove_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("main.rs"), "新\n").unwrap();
+    sh_git(&src, &["init", "-q"]);
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let got = s.branch_files(1);
+    assert_eq!(got["src/main.rs"].1, "新\n");
+    assert!(!got.contains_key("src/lib.rs"));
+
+    let s = site("dot-git-empty");
+    s.opened(1);
+    let was_file = s.ai(1).join("src/lib.rs");
+    std::fs::remove_file(&was_file).unwrap();
+    std::fs::create_dir_all(was_file.join(".git")).unwrap();
+    std::fs::write(was_file.join("a.txt"), "新\n").unwrap();
+    assert_passed(s.act(1, 3, "collect-changes"));
+    assert_eq!(s.branch_files(1)["src/lib.rs/a.txt"].1, "新\n");
+}

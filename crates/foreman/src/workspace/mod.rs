@@ -564,8 +564,16 @@ pub fn snapshot_up_to(control: &Path, ai: &Path, from: &str, max: u64) -> Result
     let mut fresh: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut nested: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut total: u64 = 0;
+    // git 往裡面列得出新檔的資料夾，就不是另開的 repo（只是裡面有空的、壞掉的 `.git`）。
+    let seen_inside = |dir: &[u8]| {
+        let inside = |p: &Vec<u8>| {
+            p.strip_prefix(dir)
+                .is_some_and(|r| r.len() > 1 && r[0] == b'/')
+        };
+        new.iter().any(inside)
+    };
     let listed =
-        (changed.into_iter().map(|p| (p, true))).chain(new.into_iter().map(|p| (p, false)));
+        (changed.into_iter().map(|p| (p, true))).chain(new.iter().map(|p| (p.clone(), false)));
     for (path, tracked) in listed {
         // `info/exclude` 排在專案的 `.gitignore` 後面：專案寫了「.md 都要收」就會把這兩個資料夾收走，所以這裡再擋一次。
         if is_handover(&path) {
@@ -594,7 +602,11 @@ pub fn snapshot_up_to(control: &Path, ai: &Path, from: &str, max: u64) -> Result
                 continue;
             }
             // 版控裡的檔被換成另開的 repo：送出去的話，git 會無聲收成一個沒有內容的指標。
-            Ok(m) if m.is_dir() && std::fs::symlink_metadata(full.join(".git")).is_ok() => {
+            Ok(m)
+                if m.is_dir()
+                    && std::fs::symlink_metadata(full.join(".git")).is_ok()
+                    && !seen_inside(&path) =>
+            {
                 nested.insert(path.clone());
                 stuck.push(Stuck::NestedRepo { path: lossy(&path) });
                 continue;
@@ -626,6 +638,8 @@ pub fn snapshot_up_to(control: &Path, ai: &Path, from: &str, max: u64) -> Result
 /// 分兩批是因為檔可能放在 `.gitignore` 忽略的資料夾裡、卻進了版控：跟新檔一起送 `add -A` 時，git 收好了仍回結束碼 1。
 /// 不用 `-f`，也不把結束碼 1 當沒事：列好到送出之間檔可能變成資料夾，`-f` 會把裡面被忽略的檔（金鑰）一起收走；
 /// 真的沒收到時 git 也回 1。`-u` 只更新已有的，`-A` 不帶 `-f` 會自己照 `.gitignore` 濾。
+/// 新檔要先送：整個資料夾被換成另開的 repo 時，git 靠清單上還有它底下的舊檔，才肯收裡面的新檔；
+/// 先送 `-u` 把舊檔記成刪除的話，接著的 `-A` 什麼都不收、仍回結束碼 0，新檔就無聲不見。
 /// 擋不到：列好之後才變成另開的 repo，會收成空指標（不會帶出被忽略的檔）。
 pub fn add_listed(
     control: &Path,
@@ -633,7 +647,7 @@ pub fn add_listed(
     known: &[Vec<u8>],
     fresh: &[Vec<u8>],
 ) -> Result<(), String> {
-    for (how, paths) in [("-u", known), ("-A", fresh)] {
+    for (how, paths) in [("-A", fresh), ("-u", known)] {
         if !paths.is_empty() {
             over(control, ai).args(["add", how]).paths(paths).run()?;
         }
