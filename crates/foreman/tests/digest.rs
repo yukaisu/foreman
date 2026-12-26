@@ -342,6 +342,35 @@ fn both_pages_writing_at_once_keep_every_line_whole() {
     assert!(desk.state(TODAY, "c").fun);
 }
 
+/// 同一則、兩條執行緒各按一顆：讀現在的樣子到寫完要連在一起，兩顆都留著。拿掉 `append` 的鎖，這支會紅。
+#[test]
+fn two_presses_on_one_item_keep_both() {
+    let desk = Desk::new("digest-same");
+    desk.put(TODAY, &day());
+    let item = desk.item(TODAY, "a");
+    for round in 0..200 {
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for which in ["known", "later"] {
+                let (d, item, start) = (&desk.d, &item, &start);
+                s.spawn(move || {
+                    start.wait();
+                    d.react(item, which, true, NOW).unwrap();
+                });
+            }
+        });
+        let got = desk.state(TODAY, "a");
+        assert_eq!(
+            (got.reaction.as_str(), got.known),
+            ("later", true),
+            "第 {round} 輪"
+        );
+        for which in ["known", "later"] {
+            desk.d.react(&item, which, false, NOW).unwrap();
+        }
+    }
+}
+
 struct Page {
     w: World,
     desk: Desk,
@@ -415,7 +444,11 @@ fn an_item_becomes_one_job_under_later() {
     // 換一天、同一個網址。
     p.desk.put("2026-12-08", &day());
     let reply = p.to_job(TODAY, "a");
-    assert_eq!(reply["raw"], "討論的步驟表還沒發布", "{reply}");
+    // 不回 `failed`：畫面會寫成「照步驟表算出來做不了」。
+    assert_eq!(
+        (&reply["error"], &reply["raw"]),
+        (&json!("server"), &json!("討論的步驟表還沒發布"))
+    );
     p.publish_topic();
     let reply = p.to_job(TODAY, "a");
     assert_eq!(reply["ok"], true, "{reply}");
@@ -446,6 +479,10 @@ fn an_item_becomes_one_job_under_later() {
     }
     assert_eq!(p.jobs(), 1);
     assert_eq!(p.desk.state(TODAY, "a").reaction, "now", "選過時機的不改");
+    // 換一天同一個網址、舊畫面上還看得到〔變成工作〕：已經開過，不替那天多記「有空再看」。
+    p.desk.put("2026-12-07", &day());
+    assert_eq!(p.to_job("2026-12-07", "a")["job"], Value::Null);
+    assert_eq!(p.desk.state("2026-12-07", "a"), State::default());
     // 沒有網址的不會跟別的沒網址的算成同一則。
     assert_eq!(
         p.to_job(TODAY, "b")["job"]["title"],

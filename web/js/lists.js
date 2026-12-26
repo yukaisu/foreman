@@ -552,8 +552,8 @@ function digestBody(env, s, tab) {
   const items = objs(entry?.data ?? {}, 'items');
   const again = () => retry(ck, { digest: date }, 'digest_panel', 'list:digest');
   const note = say(entry?.data?.note);
-  // 內容真的畫出來了才算看過：讀取中、拿不到都不送。
-  if (entry?.state === 'ok' && entry.data.date === date) markDigestSeen(date);
+  // 真的有一則畫出來了才算看過：讀取中、拿不到、那天的檔壞掉都不送（壞掉時送了，檔修好後就不會再送，黃點消不掉）。
+  if (entry?.state === 'ok' && entry.data.date === date && items.length) markDigestSeen(date);
   return [
     date === s.digest.date ? say(s.digest.note) : null,
     loadLine(entry, again),
@@ -566,7 +566,7 @@ function digestRow(env, it, date) {
   const scope = `digest:${it.id}`;
   const rs = rowState(scope);
   const list = it.buttons ?? {};
-  // 按了成功：重抓那天，反應以後端記的為準。
+  // 按了成功：重抓那天，反應以後端記的為準。〔變成工作〕沒開成也重抓：「有空再看」可能已經記下了。
   const refetch = () => fetchInto(`digest:${date}`, { digest: date }, 'digest_panel', 'list:digest');
   const on = (k) => (k === 'fun' || k === 'known' ? it[k] === true : it.reaction === k);
   const reacts = REACTIONS.map(([k, label]) => button(env.ctx, rs, null, 'B49', label, {
@@ -576,7 +576,7 @@ function digestRow(env, it, date) {
     attrs: { 'aria-pressed': String(on(k)), 'data-item': `${it.id}-${k}` },
   }));
   const taken = it.taken && typeof it.taken === 'object' ? it.taken : null;
-  const toJob = taken ? null : button(env.ctx, rs, null, 'B54', '變成工作', { cls: 'line', list, scope, action: 'digest_to_job', key: 'digest_to_job', input: { item: it.id }, onOk: refetch, attrs: { 'data-item': `${it.id}-job` } });
+  const toJob = taken ? null : button(env.ctx, rs, null, 'B54', '變成工作', { cls: 'line', list, scope, action: 'digest_to_job', key: 'digest_to_job', input: { item: it.id }, onOk: refetch, onBad: refetch, attrs: { 'data-item': `${it.id}-job` } });
   return card(env, 'digest', it.id, 'digest', 'plain', {
     title: it.title ?? `#${it.id}`, right: n(it.source ?? ''), rs,
     lines: [

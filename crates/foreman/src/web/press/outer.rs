@@ -94,6 +94,8 @@ pub const OUTER_ROWS: &[Outer] = &[
 /// 網頁拿回剩事時記的原因（畫面沒有地方寫）。
 const TOOK_BACK: &str = "你在網頁按了〔拿回來〕";
 
+const NO_TOPIC: &str = "討論的步驟表還沒發布";
+
 /// 這顆、這個動作是不是走這裡。
 pub fn find(button: &str, action: &str) -> Option<&'static Outer> {
     OUTER_ROWS
@@ -113,6 +115,7 @@ pub fn revision_of(all: &Value) -> Option<JobId> {
 }
 
 /// 每日整理的三個動作。真的新開了工作才把那件放進回應的 `job`，畫面靠它寫「已放到「以後」」。
+/// 沒成功的：存檔的錯走 `of_store`；其他跟步驟表無關，用 `server`（`failed` 那種畫面會在前面加「照步驟表算出來做不了」）。
 fn digest_press(
     db: &Path,
     h: &Handle,
@@ -121,8 +124,7 @@ fn digest_press(
     now: Millis,
     gate: &Gate,
 ) -> Result<Value, Value> {
-    let failed = |raw: &str| reply::refused("failed", raw);
-    let digest = gate.digest().ok_or_else(|| failed("每日整理還沒接上"))?;
+    let digest = (gate.digest()).ok_or_else(|| reply::server("每日整理還沒接上"))?;
     if row.action == "digest_seen" {
         let date = input["date"].as_str().unwrap_or_default();
         return match digest.seen(date, now) {
@@ -130,42 +132,55 @@ fn digest_press(
             // 打開清單自動送的，畫面不寫結果：原因印在這裡。
             Err(why) => {
                 say(&format!("網頁：每日整理 {date} 沒記到看過：{why}"));
-                Err(failed(&why))
+                Err(reply::server(why))
             }
         };
     }
     let id = input["item"]
         .as_i64()
-        .ok_or_else(|| failed("送出的內容沒寫是哪一則"))?;
-    let item = digest.find(id).map_err(|why| failed(&why))?;
-    let open = || -> Result<Value, String> {
+        .ok_or_else(|| reply::server("送出的內容沒寫是哪一則"))?;
+    let item = digest.find(id).map_err(reply::server)?;
+    // 步驟表還沒發布回 `None`。
+    let open = || -> Result<Option<Value>, StoreError> {
         let act = OpenDigest {
             date: item.date.clone(),
             key: item.key.clone(),
             url: item.url.clone(),
             brief: crate::digest::brief(&item),
         };
-        let opened =
-            (h.open_digest(act).map_err(|e| e.to_string())?).ok_or("討論的步驟表還沒發布")?;
+        let Some(opened) = h.open_digest(act)? else {
+            return Ok(None);
+        };
         if !opened.new {
-            return Ok(Value::Null);
+            return Ok(Some(Value::Null));
         }
         // 已經開好了：讀不回那件也算成功，畫面會自己重抓。
         let back = Reader::open(db).and_then(|r| data::one_job(&r, opened.job, now, gate));
-        Ok(back.ok().flatten().unwrap_or_default())
+        Ok(Some(back.ok().flatten().unwrap_or_default()))
     };
     if row.action == "digest_to_job" {
         if item.researched.is_some() {
-            return Err(failed("之前研究過，沒有開"));
+            return Err(reply::server("之前研究過，沒有開"));
+        }
+        // 開過的（畫面還沒重抓時按到）：什麼都不寫。
+        let taken = Reader::open(db)
+            .and_then(|r| r.one_read(|s| s.digest_taken(&item.date, &item.key, &item.url)))
+            .map_err(|e| reply::of_store(&e))?;
+        if taken.is_some() {
+            return Ok(reply::ok(Value::Null));
         }
         // 先記反應再開：反應沒記到的話，隔幾天日報又會列同一則。
         digest
             .keep_for_later(&item, now)
             .map_err(|why| reply::server(&why))?;
-        return open().map(reply::ok).map_err(|why| failed(&why));
+        return match open() {
+            Ok(Some(job)) => Ok(reply::ok(job)),
+            Ok(None) => Err(reply::server(NO_TOPIC)),
+            Err(e) => Err(reply::of_store(&e)),
+        };
     }
     let (Some(which), Some(on)) = (input["reaction"].as_str(), input["on"].as_bool()) else {
-        return Err(failed("送出的內容沒寫按了哪一顆、要開還是關"));
+        return Err(reply::server("送出的內容沒寫按了哪一顆、要開還是關"));
     };
     digest
         .react(&item, which, on, now)
@@ -174,10 +189,14 @@ fn digest_press(
     if which != "now" || !on || item.researched.is_some() {
         return Ok(reply::ok(Value::Null));
     }
-    // 用 `server`：`failed` 那種畫面會在前面加「照步驟表算出來做不了」。
-    open()
-        .map(reply::ok)
-        .map_err(|why| reply::server(format!("反應記下了，但工作沒開成：{why}。請按〔變成工作〕")))
+    let why = match open() {
+        Ok(Some(job)) => return Ok(reply::ok(job)),
+        Ok(None) => NO_TOPIC.to_string(),
+        Err(e) => e.to_string(),
+    };
+    Err(reply::server(format!(
+        "反應記下了，但工作沒開成：{why}。請按〔變成工作〕"
+    )))
 }
 
 /// 做一筆。成功回（回應, 改版工作寫完後的修改次數；通知、剩事沒有）。
