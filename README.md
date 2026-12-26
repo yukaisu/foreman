@@ -1348,9 +1348,9 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 | 資料檔壞了（控制程式起不來、`foreman job list` 印 `資料檔出錯`） | 〈先停下來〉→〈換回備份〉→〈開控制程式之前〉→〈開控制程式〉 |
 | 換了新版之後有問題，要退回舊版 | 〈先停下來〉→〈退回舊版〉，舊版讀得懂現在的資料檔就 →〈開控制程式〉；讀不懂就 →〈換回備份〉→〈開控制程式之前〉→〈開控制程式〉。它會印是哪一種 |
 | 資料檔被誤刪，控制程式還開著 | **先不要停控制程式**：〈救回被刪的檔〉→〈先停下來〉→〈換回備份〉→〈開控制程式〉 |
-| 整顆硬碟壞掉，只剩備份 | 裝好 `foreman` 與服務 →〈先停下來〉→〈換回備份〉→〈放回對話編號〉→〈開控制程式之前〉→〈開控制程式〉，最後每個專案重查一次 |
+| 整顆硬碟壞掉，只剩備份 | 〈換新硬碟之後先裝好〉→〈換回備份〉→〈放回對話編號〉→〈放回設定檔〉→〈開控制程式之前〉→〈裝回服務〉，最後每個專案重查一次 |
 
-這幾段可以請編輯器裡的 AI 代做，只有〈開控制程式之前〉收掉工作那幾行要你自己貼。每個區塊整塊貼上執行，互相獨立；中間哪一步失敗就停在那裡，印 `停下：` 加原因、或那個指令自己的錯誤訊息，後面不做；最後一行不是該段寫的那句，就是沒做完。區塊開頭的 `DB=` 是預設位置，服務用別的資料檔時改成 `systemctl --user cat foreman` 那行 `--db` 後面的（〈開控制程式之前〉與〈開控制程式〉的 `foreman` 指令也要在最後加 `--db` 與同一個路徑）；`BACKUP=` 後面接你選的那份備份的完整路徑，沒填會停。
+這幾段可以請編輯器裡的 AI 代做，只有〈開控制程式之前〉收掉工作那幾行要你自己貼，換新硬碟時的登入也要你自己做。每個區塊整塊貼上執行，互相獨立；中間哪一步失敗就停在那裡，印 `停下：` 加原因、或那個指令自己的錯誤訊息，後面不做；最後一行不是該段寫的那句，就是沒做完。區塊開頭的 `DB=` 是預設位置，服務用別的資料檔時改成 `systemctl --user cat foreman` 那行 `--db` 後面的（〈開控制程式之前〉與〈開控制程式〉的 `foreman` 指令也要在最後加 `--db` 與同一個路徑）；`BACKUP=` 後面接你選的那份備份的完整路徑，沒填會停。
 
 ### 做一份備份
 
@@ -1367,7 +1367,8 @@ foreman backup --to /mnt/omo12t/ivan/foreman-backups
 | `foreman.db` | 資料檔的完整副本，查過沒壞、件數對得上 |
 | `talks/` | 每件工作跟 AI 的對話編號、AI 資料夾是哪一件的記號（接回同一段對話要用） |
 | `backup.json` | 哪份資料檔、第幾版結構（`schema`）、幾件工作（`jobs`）、檔案指紋（`sha256`）、當時有哪些工作資料夾 |
-| `program/` | 有帶 `--keep <檔>` 才有。換新版那份放的是當時的程式與服務檔，退回舊版要用 |
+| `settings/` | 你在這台電腦的設定，照 `~/.config/` 底下原本的位置放：`foreman/` 最上層的檔（保護清單 `guard.toml`、大檢查的 `batch-tell` 與 `batch-may-run`），`systemd/user/` 裡 `foreman.`、`foreman-` 開頭的服務檔、定時，與補充設定 `foreman.service.d/`。整份抄、不看內容，工作裡的 AI 也讀得到，所以不要把金鑰放進這些檔。捷徑與超過 1 MB 的不抄，會印 `跳過 …` |
+| `program/` | 有帶 `--keep <檔>` 才有。換新版那份放的是換版前的程式與服務檔，不是現在這版，退回舊版要用 |
 
 看有哪些備份（最下面的最新）：
 
@@ -1379,14 +1380,14 @@ ls /mnt/omo12t/ivan/foreman-backups
 
 - 有這種名字的都是做好的。做到一半的叫 `.tmp-` 開頭，下一次備份會清掉。
 - 下指令做的（換新版那份也算）只留最新 20 份，每天自動那種另外留 30 份，更舊的刪掉；只刪同一份資料檔的備份，別的東西不碰。
-- 沒有備份的：工作資料夾（還沒推上 GitHub 的改動在那裡）、對話的內容、登入資料。
+- 沒有備份的：工作資料夾（還沒推上 GitHub 的改動在那裡）、對話的內容、登入資料、每次執行的細節（`foreman.db-runs/`，只剩資料檔裡的結果）、Google Chat 的收訊網址。程式本身從 GitHub 抓回來重新編。
 - 放備份的資料夾，它的**上一層**要在那顆硬碟裡面：放 `/mnt/碟/我的/foreman-backups`，不要放 `/mnt/碟/foreman-backups`。`foreman backup` 靠「上一層不在」認出硬碟沒接上；`/mnt/碟` 這個空資料夾在硬碟沒接上時還在，會寫到原本那顆硬碟。
 - 工作裡的 AI 讀得到備份，但改不到：下 `foreman backup` 不收，用改檔工具、或直接下指令去改去刪會被擋。它自己寫一支程式去改，不一定擋得住。
 - 擋的是你寫的那個路徑：放備份的資料夾要給真的位置，不要給捷徑（symlink），不然 AI 直接寫真的位置擋不到。
 
 ### 每天自動那份
 
-控制程式開著、過了半夜 12 點（台北時間）就做一份，名字最後是 `-daily`；那時沒開，下次開起來補當天那一份。同一天重開幾次都只有一份。裡面跟上面那張表一樣，只是沒有 `program/`。
+控制程式開著、過了半夜 12 點（台北時間）就做一份，名字最後是 `-daily`；那時沒開，下次開起來補當天那一份。同一天重開幾次都只有一份。裡面跟上面那張表一樣，只是沒有 `program/`；跳過了哪個設定檔，寫在 `journalctl --user -u foreman`。
 
 放哪記在服務檔的 `--backups`。換新版時給過一次 `FOREMAN_STAGE_BACKUPS`（見〈換新版之前先試跑〉），之後換版那份與每天那份都放那裡。不換版、只設定或換位置：
 
@@ -1438,6 +1439,40 @@ RESTORE
 
 最後一行應該是 `停好了`；有還在跑的 AI 時，前面每個一行 `停 foreman-….service`。
 
+這段停的一定是正式的 `foreman` 服務，改 `DB=` 也一樣。只想看一份備份裡有什麼就不要做這段：把那份的 `foreman.db` 抄到別的資料夾，下 `foreman job list --db` 加抄出來那份的路徑。
+
+### 換新硬碟之後先裝好
+
+帳號名稱與家目錄的位置要跟原本一樣：放回去的設定檔裡寫的是完整路徑。
+
+1. 把放備份的硬碟接回原本的位置，服務檔記著它。`ls` 那個資料夾，應該看到一份備份一行。
+2. 登入，這三行你自己做。第二行讓 `git` 也用同一個登入，控制程式靠它抓專案的主分支：
+
+   ```
+   gh auth login
+   gh auth setup-git
+   claude
+   ```
+
+   `gh auth status` 應該看到 `Logged in to github.com`；`claude` 開起來走完登入就可以關掉。
+3. 看服務檔要哪些工具、放在哪，裝回同樣的位置。`BACKUP=` 換成你選的那份備份：
+
+   ```
+   BACKUP=/mnt/omo12t/ivan/foreman-backups/20261224-000000-daily
+   grep -hsE '^(ExecStart|Environment)=' "$BACKUP"/settings/systemd/user/foreman.service "$BACKUP"/settings/systemd/user/foreman.service.d/*.conf
+   grep -s deny_lists "$BACKUP"/settings/foreman/guard.toml
+   ```
+
+   `--gitleaks` 後面是 gitleaks，`--ai-path-prepend` 後面是「新版套件滿 7 天才准裝」那道擋的資料夾，`PATH=` 那串裡有 node；`deny_lists` 寫的檔也要在，少一個，AI 一支都不起。什麼都沒印，就是這份備份沒有設定檔：改看它 `program/foreman.service` 的 `ExecStart`。
+4. 把 foreman 的 repo 抓回原本的位置（`--tables` 後面那個路徑的上一層），裝好 Rust，在 repo 根目錄編正式版。先不要裝服務，它一裝好就會開始做事：
+
+   ```
+   cargo install --locked --path crates/foreman
+   ```
+
+   之後 `~/.cargo/bin/foreman --version` 應該印得出版號。
+5. 沒人登入也要一直跑的電腦，再下 `loginctl enable-linger`。
+
 ### 換回備份
 
 選一份備份填進 `BACKUP=`。原本的資料檔不刪，搬到旁邊的 `before-restore-<時間>/`：
@@ -1468,11 +1503,11 @@ sync "$DB"
 want=$(sed -n 's/^ *"jobs": \([0-9]*\),*$/\1/p' "$BACKUP/backup.json")
 got=$(~/.cargo/bin/foreman job list --db "$DB" | grep -c .) || true
 [ "$got" = "$want" ] || stop "工作件數對不上：備份 $want 件，現在讀到 $got 件；先不要開控制程式，換另一份備份再做一次這段（原本的在 $OLD）"
-echo "換回來了：$got 件工作；原本的在 $OLD。接著做〈開控制程式之前〉；用的是剛救回來的那份，就直接〈開控制程式〉"
+echo "換回來了：$got 件工作；原本的在 $OLD。接著照最上面那張表做下一段；用的是剛救回來的那份，就直接〈開控制程式〉"
 RESTORE
 ```
 
-最後一行應該是 `換回來了：12 件工作；原本的在 …/before-restore-20261224-160000。接著做…`。備份那一刻之後的紀錄不在裡面，只留在搬開的那份舊檔，沒有步驟能併回來。
+最後一行應該是 `換回來了：12 件工作；原本的在 …/before-restore-20261224-160000。接著照最上面那張表做下一段…`。備份那一刻之後的紀錄不在裡面，只留在搬開的那份舊檔，沒有步驟能併回來。
 
 ### 退回舊版
 
@@ -1589,6 +1624,41 @@ RESTORE
 
 最後一行應該是 `放回去了：` 加個數。
 
+### 放回設定檔
+
+只有整顆硬碟壞掉才做。把備份裡的保護清單、服務檔這些放回 `~/.config/`；已經在的檔不蓋：
+
+```
+bash <<'RESTORE'
+set -euo pipefail
+BACKUP=
+CONFIG=${XDG_CONFIG_HOME:-~/.config}
+stop() { echo "停下：$*" >&2; exit 1; }
+[ -n "$BACKUP" ] || stop "BACKUP= 後面還沒填要用哪一份備份"
+[ -d "$BACKUP/settings" ] || stop "$BACKUP 裡沒有設定檔，照這段下面「備份裡沒有 settings/」那點做"
+cd "$BACKUP/settings"
+find . -type f | while read -r f; do
+	to=$CONFIG/${f#./}
+	if [ -e "$to" ]; then
+		cmp -s "$f" "$to" || echo "已經有了、內容不一樣，沒動：$to"
+		continue
+	fi
+	mkdir -p "$(dirname "$to")"
+	cp "$f" "$to.restoring"
+	mv "$to.restoring" "$to"
+	echo "放回 $to"
+done
+[ -f "$CONFIG/foreman/guard.toml" ] || echo "備份裡沒有保護清單：開控制程式之前，照〈本機保護清單〉寫一份"
+echo "設定檔放好了"
+RESTORE
+```
+
+最後一行應該是 `設定檔放好了`，前面一個檔一行 `放回 …`。印 `已經有了、內容不一樣，沒動：…` 的，是你在新硬碟上先寫了一份：自己比過，決定留哪份。整塊再貼一次也沒關係，結果一樣。
+
+- Google Chat 的收訊網址不在備份裡，要重貼一次（〈停下時送通知到 Google Chat〉）。
+- 保護清單原本是捷徑的不會進備份，倒數第二行會說沒有，照它寫的補一份。
+- **備份裡沒有 `settings/`**（設定檔還沒開始備份的那些版本做的）：跳過這段，保護清單照〈本機保護清單〉重寫。最後的〈裝回服務〉也改成：先照〈Claude Code 升版怎麼驗〉驗一次，再下 `foreman service install`，參數照備份裡 `program/foreman.service` 的 `ExecStart` 那行。它裝好就會把控制程式開起來，所以一樣放在〈開控制程式之前〉後面。
+
 ### 開控制程式之前
 
 只有做過〈換回備份〉、而且用的不是剛救回來的那份，才要做。控制程式還不會自己跟 GitHub 對：備份之後才合併的工作，它會從備份那時停的那一步再做一次。所以先對過、收掉，再開。
@@ -1599,6 +1669,8 @@ RESTORE
    foreman job list
    foreman project list
    ```
+
+   換過硬碟的，先把 `foreman project list` 列的每個 repo 抓回它寫的位置，再往下做。
 
 2. 到每個專案的 repo 資料夾，列出控制程式開過的 PR 與分支：
 
@@ -1617,7 +1689,47 @@ RESTORE
 
    收掉的工作，控制程式一開就會收尾：這件的 PR 還開著就關掉、沒推的改動推上它的分支、刪掉它的兩份工作資料夾，所以看到 PR 被關是正常的；備份之後才開的 PR 資料檔不知道，要這台機器上還留著這件的工作資料夾才找得到它，關完看一眼 GitHub，還開著就自己關。後一種還沒合併，收掉之後從那條分支另開一件：會不會接回原本那張 PR 沒有驗過。資料檔裡沒有的 PR 與分支，逐件決定留著還是關掉。對不上又看不出原因，就先不要開控制程式。
 
+   整顆硬碟壞掉時多一種要收掉：已經在改程式、還沒做完的，備份 `backup.json` 的 `repos` 列著（`j12` 是第 12 件，做完的不用管）。它的程式碼資料夾跟著硬碟沒了，照開會停在 `還沒有控制程式那份…`，按〔重試〕也一樣。
+
+   - 它的 PR 還開著、能合併：先到 GitHub 合併，再用上面那行收掉。
+   - 其他的：用上面那行收掉，PR 會關、分支不會刪；隔天再重開一件（原因在第 4 步）。重開的那件從最新的主分支重做，要用到舊的改動，就把那條分支的名字寫進新工作的說明。
+   - 備份之後才開的 PR，控制程式找不到，要自己關。
+
 4. 還原當天不要開新工作：工作編號跟著倒退，新工作的分支名會撞到同一天已經合併的那張 PR 而停下。隔天日期不同就不會。
+
+### 裝回服務
+
+只有整顆硬碟壞掉才做，而且放最後：這一塊會把控制程式開起來，它馬上就開始做事。服務檔用〈放回設定檔〉放回去的那份，不用重打安裝指令；備份裡有大檢查的定時，也一起打開：
+
+```
+bash <<'RESTORE'
+set -eu
+UNITS=${XDG_CONFIG_HOME:-~/.config}/systemd/user
+stop() { echo "停下：$*" >&2; exit 1; }
+[ -f "$UNITS/foreman.service" ] || stop "沒有服務檔，先做〈放回設定檔〉"
+systemctl --user daemon-reload
+systemctl --user enable foreman
+systemctl --user reset-failed foreman
+systemctl --user restart foreman || true
+sleep 5
+state=$(systemctl --user is-active foreman) || true
+again=$(systemctl --user show -p NRestarts --value foreman)
+if [ "$state" != active ] || [ "$again" != 0 ]; then
+	# 不看 restart 的成敗：一起來就結束的，它有時回成功、有時回失敗。一直重起的，問的那一刻可能剛好開著，所以連重起過幾次一起看。
+	journalctl --user -u foreman -n 20 --no-pager
+	stop "控制程式沒起來，原因在上面；修好再貼一次這段"
+fi
+if [ -f "$UNITS/foreman-batch.timer" ]; then
+	systemctl --user enable --now foreman-batch.timer
+	echo "大檢查的定時也打開了"
+fi
+echo "控制程式開起來了，開機會自己起"
+RESTORE
+```
+
+最後一行應該是 `控制程式開起來了，開機會自己起`。印 `停下：控制程式沒起來…` 時，上面那 20 行紀錄寫了原因，多半是服務檔寫的工具還沒裝回原位（〈換新硬碟之後先裝好〉第 3 步），它會把缺的一次列完；裝好再整塊貼一次。
+
+開起來之後，Claude Code 會先在背景驗約 3 分半，網頁照開，AI 等它驗過才接著做。最後照〈開控制程式〉最後那段，每個專案重查一次。
 
 ### 開控制程式
 
