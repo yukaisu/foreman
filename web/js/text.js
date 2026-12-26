@@ -865,25 +865,13 @@ export function planHalves(text) {
 
 // 摘要的「怎麼做」分成兩份：AI 替你決定的（拿掉開頭那幾個字）、其餘的做法。沒有的那份是 null。
 // AI 有時會加粗或加條列記號，一樣算：漏認的話，做法只剩一句時這條會從卡片上不見。
-// 前面沒有別的字就算（清單記號、編號、粗體、引號都不是字）。拿掉的只有開頭與跟它成對的收尾；看不出怎麼收就照原文留著，不動內容。
-const MINE = /^[^\p{L}]*替你決定的/u;
-const HEAD = /^([^\p{L}]*)替你決定的([^\p{L}：:]*)[：:]\s*/u;
-function mineText(x) {
-  const m = HEAD.exec(x);
-  if (!m) return x.trim(); // 沒有冒號：整句留著
-  const text = x.slice(m[0].length).trim();
-  const open = /[*_]+(?![*_\s])/.exec(m[1])?.[0];
-  if (!open || /[*_]/.test(m[2])) return text;
-  // 記號在冒號後面才收：「**替你決定的：** 甲」「**替你決定的：甲**，因為…」「**替你決定的：甲**」。
-  if (text.startsWith(open)) return text.slice(open.length).trim();
-  const mid = open === '**' ? text.search(/\*\*[，。；、]/) : -1;
-  if (mid >= 0) return text.slice(0, mid) + text.slice(mid + 2);
-  return text.endsWith(open) ? text.slice(0, -open.length).trim() : text;
-}
+// 句子裡有這幾個字就算。開頭是標準寫法才拿掉那幾個字；別種寫法整句照原文，不猜粗體在哪收，才不會改到內容。
+const MINE = '替你決定的';
+const HEAD = /^\s*(?:(?:[-*•]\s+|\d+[.、]\s*))?(?:替你決定的[：:]|(\*\*|__)替你決定的(?:\1[：:]|[：:]\1(?=\s|$)))\s*/;
 export function decided(how) {
   const all = (Array.isArray(how) ? how : [how]).filter((x) => typeof x === 'string' && x.trim());
   const some = (list) => (list.length ? list : null);
-  return { mine: some(all.filter((x) => MINE.test(x)).map(mineText).filter(Boolean)), rest: some(all.filter((x) => !MINE.test(x))) };
+  return { mine: some(all.filter((x) => x.includes(MINE)).map((x) => x.replace(HEAD, '').trim()).filter(Boolean)), rest: some(all.filter((x) => !x.includes(MINE))) };
 }
 
 // 核准卡「做法」那格、〔做法〕那頁開頭。沒有審查全文就不說審過，也不說你不用看。
