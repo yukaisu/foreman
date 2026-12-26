@@ -3066,7 +3066,7 @@ async function checkWaysOut(page, width) {
       const after = await look();
       if (!done) bad.push(`#469：改完條件後「發生什麼」寫「${after.kv['發生什麼']}」`);
       if (!after.kv['原文']?.includes('也沒有寫多寬算不擠')) bad.push('#469：改完條件後看不到上次為什麼看不出來');
-      if (after.notes.some((t) => t.startsWith('先按〔改完成條件〕'))) bad.push('#469：條件改好了還叫人先改條件');
+      if (after.notes.some((t) => t.includes('先按〔改完成條件〕'))) bad.push('#469：條件改好了還叫人先改條件');
       if (after.blue.join('、') !== '重試') bad.push(`#469：改完條件後藍的是「${after.blue.join('、')}」`);
       await clean(469, '3-edited');
       await page.unrouteAll({ behavior: 'ignoreErrors' });

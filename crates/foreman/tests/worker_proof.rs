@@ -46,6 +46,17 @@ fn blank_evidence_is_a_gap_for_every_verdict() {
 #[test]
 fn these_say_i_ran_it() {
     for (evidence, cmd) in [
+        ("`cargo test` 跑過", "cargo test"),
+        ("cargo test 跑完全部通過", "cargo test"),
+        ("這次在專案根目錄重跑 cargo test", "cargo test"),
+        (
+            "自己跑 bash scripts/check.sh 和 cargo test 全過",
+            "bash scripts/check.sh、cargo test",
+        ),
+        (
+            "TODO_FILE=/tmp/t.json python3 -m todo list 印出兩行",
+            "python3 -m todo list",
+        ),
         (
             "自己跑 bash scripts/check.sh，最後一行「全部過（共 35 個，跳過 0 個）」",
             "bash scripts/check.sh",
@@ -93,6 +104,27 @@ fn these_are_left_alone() {
         "CI 跑過 cargo test，全過",
         "審程式那格跑過 bash scripts/check.sh",
         "PR 說明記錄跑 cargo test 全過",
+        "作者跑過 cargo test，全過",
+        "作者自己跑 cargo test 全過",
+        "合併前的自動檢查跑過 cargo test，全過",
+        "前一輪跑過 cargo test",
+        "另一個 AI 跑過 bash scripts/check.sh",
+        "這是別人跑的 cargo test，結果全過",
+        "使用者跑過 docker compose up",
+        // 跑了一支，轉述它裡面又叫了什麼
+        "裡面跑 cargo test 印 30 passed",
+        "其中 cargo test 全過",
+        "輸出 node --test 全過",
+        // 在講程式、條件
+        "按下〔推送〕時執行 git push --force-with-lease",
+        "程式先跑 git fetch 再比對",
+        "push() 執行 git push 之前先查金鑰",
+        "這支腳本執行 docker build 再推",
+        "bash scripts/check.sh 執行 cargo test",
+        "工人執行 git push 失敗時印錯誤",
+        "`npm install` 的結果快取起來",
+        "docs 要求執行 docker compose up",
+        "條件說的是跑 npm test 要全過",
         // 沒跑
         "沒有跑 docker compose up",
         "這裡無法執行 npm test",
@@ -119,6 +151,24 @@ fn these_really_ran() {
     let script = "自己跑 bash scripts/check.sh";
     let test = "自己跑 cargo test -p a";
     for (evidence, line) in [
+        (
+            script,
+            "PATH=\"$(ls -d ~/x/*/bin | tail -1):$PATH\" bash scripts/check.sh",
+        ),
+        (script, "X=$(cat f) bash scripts/check.sh"),
+        (script, "timeout $(echo 60) bash scripts/check.sh"),
+        (script, "bash $(ls scripts/check.sh)"),
+        (script, "bash \"$(find . -name check.sh | head -1)\""),
+        // 交給別支跑
+        (script, "ls scripts/*.sh | xargs -n1 bash"),
+        (script, "find scripts -name 'check.sh' -exec bash {} \\;"),
+        (script, "cat scripts/check.sh | bash"),
+        (
+            "`pytest tests/test_a.py::test_x` 印 1 passed",
+            "pytest tests/test_a.py -q",
+        ),
+        ("自己跑 npm run test", "npm test"),
+        ("自己跑 npm test", "npm run test"),
         (script, "bash scripts/check.sh"),
         (script, "cd web && ./scripts/check.sh 2>&1 | tail -3"),
         (script, "X=1 timeout 60 bash /abs/scripts/check.sh > out"),
@@ -150,6 +200,14 @@ fn these_really_ran() {
 #[test]
 fn these_did_not_run_it() {
     for line in [
+        "true # bash scripts/check.sh",
+        "git diff main -- scripts/check.sh",
+        "git show HEAD:scripts/check.sh",
+        "bash -n scripts/check.sh",
+        "shellcheck scripts/check.sh",
+        "chmod +x scripts/check.sh",
+        "for f in scripts/check.sh; do cat $f; done",
+        "find scripts -name check.sh -exec cat {} \\;",
         "cat scripts/check.sh",
         "grep -n x scripts/check.sh | head",
         "sed -n 1,20p scripts/check.sh && ls",

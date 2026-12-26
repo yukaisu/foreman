@@ -964,8 +964,7 @@ pub fn main(dir: &Path) -> u8 {
         };
         // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
         let quote = quote_gaps(&order, &outcome, &crit);
-        // 證據是空的、說跑過卻沒跑過（`proof.rs`）。不能再請 AI 補時當場改成看不出來；要排在 `gave::check` 前面：
-        // 那裡會看「判了沒達到、剩下的事卻是空的」。
+        // 證據是空的、說跑過卻沒跑過（`proof.rs`）。不能再請 AI 補時當場改成看不出來。
         let proof = proof_gaps(&order, &outcome, &crit, guarding.as_deref());
         if round2 || session.is_none() {
             let changed = proof::settle(&order, &mut crit, &mut form, &proof);
@@ -1035,6 +1034,7 @@ pub fn main(dir: &Path) -> u8 {
             retaken.clone_from(&gave.same_as_drawn);
             if check.verdict != Verdict::Gaps
                 && quote.is_empty()
+                // 防禦，沒有測試守：交條件的格子現在不逐條判，兩種毛病不會一起出現。
                 && proof.is_empty()
                 && gave.short.is_empty()
                 && problems.is_empty()
@@ -1526,7 +1526,7 @@ fn fix_prompt(
         text.push_str(
             "沒寫證據的，補上你看到什麼；判沒達到或看不出來的，寫為什麼。\n\
              說跑過、紀錄裡沒有的：檢查用的指令現在真的跑一次，照結果重寫；其實是別人跑的、或只是文件裡寫的，\
-             改寫成看得出是誰跑的、寫在哪，不要為了這個去跑（會改到東西或送出去的指令，例如 git push，一律不要跑）。\n\
+             改寫成看得出是誰跑的、寫在哪（例如「CI 跑過…」「交接說明寫作者跑過…」），不要為了這個去跑（會改到東西或送出去的指令，例如 git push，一律不要跑）。\n\
              跑不起來就把那條改填 cant_tell，evidence 寫哪個指令、為什麼跑不起來、使用者可以怎麼做；\
              這一格要交剩下的事的話，那條也列成一件。\n\
              criteria_check 每一條都重交，不是只交這幾條。\n",

@@ -853,7 +853,7 @@ fn a_command_said_to_have_run_must_be_in_the_record() {
             "reworded",
             String::new(),
             String::new(),
-            "CI 跑過 bash scripts/check.sh",
+            "作者跑過 bash scripts/check.sh",
             true,
             met,
         ),

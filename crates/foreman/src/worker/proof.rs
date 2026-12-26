@@ -35,21 +35,79 @@ const PROGRAMS: &[&str] = &[
 ];
 /// 後面接的是要跑的檔：只比那個檔，同一支腳本可以直接跑、也可以換一個程式叫。
 const INTERPRETERS: &[&str] = &["bash", "sh", "python", "python3", "node"];
-/// 段首是這些的只是讀檔、搜尋、印字，不算跑過後面寫到的腳本。拿掉的話「只讀過那支腳本」那幾列會紅。
+/// 段首是這些的只是讀檔、搜尋、印字、查語法，不算跑過後面寫到的腳本。拿掉的話「只讀過那支腳本」那幾列會紅。
 const READERS: &[&str] = &[
-    "cat", "sed", "grep", "egrep", "rg", "ls", "head", "tail", "wc", "diff", "awk", "echo",
-    "printf", "find", "cd", "test", "[", "[[", "stat", "file", "less", "sort", "cut", "cp",
+    "cat",
+    "sed",
+    "grep",
+    "egrep",
+    "rg",
+    "ls",
+    "head",
+    "tail",
+    "wc",
+    "diff",
+    "awk",
+    "echo",
+    "printf",
+    "find",
+    "cd",
+    "test",
+    "[",
+    "[[",
+    "stat",
+    "file",
+    "less",
+    "sort",
+    "cut",
+    "cp",
+    "nl",
+    "chmod",
+    "shellcheck",
 ];
-/// 指令前面有這些字才算「說跑過」。
-const CUES_BEFORE: &[&str] = &["跑", "執行"];
-/// 或指令後面有這些字（在講跑出來的結果）。
+/// 指令前面是這些字、而且再前面只有 `MINE` 的，才算「自己跑」。
+const RUNS: &[&str] = &["跑過", "跑了", "跑", "執行過", "執行了", "執行"];
+/// 說自己跑時會帶的字。前面多了別的字（作者、使用者、程式、按下按鈕時、裡面）就是在講別人或在講程式，不比：
+/// 會冒出來的說法列不完，所以只列認得的這一邊。
+const MINE: &[&str] = &[
+    "自己",
+    "我",
+    "實際",
+    "實",
+    "手動",
+    "親自",
+    "直接",
+    "單獨",
+    "這一格",
+    "這格",
+    "這次",
+    "這裡",
+    "重新",
+    "重",
+    "再",
+    "另外",
+    "另",
+    "又",
+    "也",
+    "只",
+    "先",
+    "接著",
+    "然後",
+    "最後",
+    "並",
+    "都",
+];
+/// 同一小句的第二個指令：跟前一個之間是這些字，就跟前一個一樣算。
+const ANDS: &[&str] = &["和", "與", "及", "跟", "再", "又", "並", "接著", "然後"];
+/// 或指令開頭、後面接這些字（在講跑出來的結果）。
 const CUES_AFTER: &[&str] = &[
     "印",
     "輸出",
-    "結果",
     "最後一行",
     "全過",
     "結束碼",
+    "跑過",
+    "跑完",
     "rc=",
     "exit",
 ];
@@ -64,6 +122,7 @@ const DOUBTS: &[&str] = &[
     "CI",
     "PR",
     "GitHub",
+    "自動檢查",
     "那格",
     "實作",
     "上一",
@@ -211,16 +270,25 @@ fn claims(evidence: &str) -> Vec<Claim> {
         if DOUBTS.iter().any(|w| clause.contains(w)) || cites_a_line(clause) {
             continue;
         }
+        // 前一個指令的結尾、算不算自己跑的。
+        let mut last: Option<(usize, bool)> = None;
         for (start, args, end) in commands(clause) {
-            let (before, after) = (&clause[..start], &clause[args..]);
-            let cued = CUES_BEFORE.iter().any(|w| before.contains(w))
-                || CUES_AFTER.iter().any(|w| after.contains(w));
-            // 前面先講了一個檔的，多半是在說那個檔裡有這個指令。只看指令前面，指令自己的參數不算。
-            if !cued || names_a_file(before) {
+            let before = &clause[last.map_or(0, |(at, _)| at)..start];
+            let mine = match last {
+                Some((_, mine)) => {
+                    mine && ANDS.iter().any(|w| before.contains(w)) && by_me(before, ANDS)
+                }
+                None => {
+                    by_me(before, &[])
+                        || (only_mine(before, &[])
+                            && CUES_AFTER.iter().any(|w| clause[args..].contains(w)))
+                }
+            };
+            last = Some((end, mine));
+            if !mine {
                 continue;
             }
-            let program = &clause[start..args];
-            if let Some(words) = key(program, &clause[args..end]) {
+            if let Some(words) = key(&clause[start..args], &clause[args..end]) {
                 let shown = clause[start..end].split('`').next().unwrap_or_default();
                 let shown = shown.trim_end_matches(['"', '\'', ')', '(', ' ', '.', ':', ',']);
                 let shown = shown.chars().take(SHOWN).collect();
@@ -229,6 +297,38 @@ fn claims(evidence: &str) -> Vec<Claim> {
         }
     }
     out
+}
+
+/// 指令前面這段字是不是「自己跑」：拿掉結尾的「跑」之後只剩說自己的字；`joins` 是另外准的連接字
+/// （有連接字時不必再寫一次「跑」）。
+fn by_me(before: &str, joins: &[&str]) -> bool {
+    let text = bare(before);
+    match RUNS.iter().find_map(|w| text.strip_suffix(w)) {
+        Some(rest) => only_mine(rest, joins),
+        None => !joins.is_empty() && only_mine(text, joins),
+    }
+}
+
+/// 去掉頭尾的空白、引號、括號與指令前面的 `變數=值`。
+fn bare(text: &str) -> &str {
+    let marks = |c: char| c.is_whitespace() || "`\"'「『（(：:*".contains(c);
+    let mut text = text.trim_matches(marks);
+    while let Some((rest, word)) = text.rsplit_once([' ', '`', '「']) {
+        if !is_assignment(word) {
+            break;
+        }
+        text = rest.trim_matches(marks);
+    }
+    if is_assignment(text) { "" } else { text }
+}
+
+/// 只有說自己的字（可以再接「在哪裡」，但不能是一個檔）。
+fn only_mine(text: &str, joins: &[&str]) -> bool {
+    let mut text = bare(text);
+    while let Some(rest) = (MINE.iter().chain(joins)).find_map(|w| text.strip_prefix(w)) {
+        text = rest.trim_start();
+    }
+    text.is_empty() || (text.starts_with('在') && !names_a_file(text))
 }
 
 /// 小句裡每個「程式名 空白 參數」的位置：（程式名開頭, 參數開頭, 結尾）。參數只收半形的字；程式名前面緊接中文也認得
@@ -275,13 +375,20 @@ fn commands(clause: &str) -> Vec<(usize, usize, usize)> {
 /// 版本號「node 24」）回 `None`、不比。
 fn key(program: &str, args: &str) -> Option<Vec<String>> {
     let quotes = ['`', '"', '\'', '(', ')'];
-    let first = (args.split_whitespace())
+    let mut rest = (args.split_whitespace())
         .map(|a| a.trim_matches(quotes))
-        .find(|a| !a.is_empty() && !a.starts_with('-'));
+        .filter(|a| !a.is_empty() && !a.starts_with('-'));
+    // `npm run test` 與 `npm test` 是同一個。
+    let first = match rest.next() {
+        Some("run") if ["npm", "pnpm", "yarn"].contains(&program) => rest.next(),
+        first => first,
+    };
     let Some(first) = first else {
         return Some(vec![program.to_string()]);
     };
     let plain = |c: char| c.is_ascii_alphanumeric() || "_./@:-".contains(c);
+    // `tests/test_a.py::test_x` 只比到檔。
+    let first = first.split("::").next().unwrap_or_default();
     let word = first.split(|c| !plain(c)).next().unwrap_or_default();
     let word = word.trim_end_matches(['.', ':', '/']);
     let word = word.rsplit('/').next().unwrap_or_default();
@@ -318,11 +425,12 @@ fn names_a_file(text: &str) -> bool {
 fn did(words: &[String], line: &str) -> bool {
     // 行尾的 `\` 是同一個指令折行。
     let line = line.replace("\\\n", " ");
-    let mut cut = line.clone();
-    for mark in ["$(", "<(", ">("] {
-        cut = cut.replace(mark, "\n");
-    }
-    cut.split(['\n', ';', '|', '&', '`']).any(|part| {
+    // 括號裡外各看各的。`$(` 留一個 `$`：外面那支的參數是裡面印出來的（`bash $(ls …)`），看不出是哪支。
+    let cut = (line.replace("$(", "$\n"))
+        .replace("<(", "\n")
+        .replace(">(", "\n");
+    cut.split(['\n', ';', '|', '&', '`', ')']).any(|part| {
+        let part = part.split(" #").next().unwrap_or_default();
         let mut tokens = part
             .split_whitespace()
             .skip_while(|t| SHELL_WORDS.contains(t) || is_assignment(t));
@@ -331,16 +439,25 @@ fn did(words: &[String], line: &str) -> bool {
         };
         let name = head.trim_start_matches(['(', '{', '"', '\'']);
         let name = name.rsplit('/').next().unwrap_or(name);
-        if name.starts_with('#') || READERS.contains(&name) {
+        let rest: Vec<&str> = tokens.collect();
+        // 把找到的檔交給別支跑（`xargs bash`、`find … -exec bash`）。
+        let hands_on = (name == "xargs" || rest.contains(&"-exec"))
+            && rest.iter().any(|t| INTERPRETERS.contains(t));
+        // `for f in …` 只是列名字，跑不跑看迴圈裡面。看差異、看歷史的 `git` 只算 `git` 自己。
+        let only_reads = READERS.contains(&name)
+            || (name == "git" && words[0] != "git")
+            || (["bash", "sh"].contains(&name) && rest.first() == Some(&"-n"));
+        if name.starts_with('#') || name == "for" || (only_reads && !hands_on) {
             return false;
         }
         if words.iter().all(|w| has(part, w)) {
             return true;
         }
-        // 跑的東西是變數或一批檔（`bash "$S"`、迴圈），這一段看不出是哪支：拿整行比。
-        let target = tokens.find(|t| !t.starts_with('-')).unwrap_or_default();
-        let hidden = |t: &str| t.contains(['$', '*']);
-        (hidden(head) || hidden(target))
+        // 跑的東西是變數、一批檔、從管道來的（`bash "$S"`、迴圈、`… | bash`），這一段看不出是哪支：拿整行比。
+        let target = rest.iter().find(|t| !t.starts_with('-')).copied();
+        let vague = |t: &str| t.contains(['$', '*']);
+        let hidden = vague(head) || hands_on || target.map_or(INTERPRETERS.contains(&name), vague);
+        hidden
             && words.iter().all(|w| {
                 // `for s in check lint; do bash scripts/$s.sh`：整行只有去掉副檔名的名字。
                 let stem = w.rsplit_once('.').map_or("", |(stem, _)| stem);
