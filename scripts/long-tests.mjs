@@ -67,7 +67,7 @@ const LONG = {
   ],
   github_catch_up: GITHUB,
   github_crash: GITHUB,
-  github_flow: GITHUB,
+  github_flow: [...GITHUB, `${SRC}paused_work.rs`], // 暫停、打開卡、拉回本週接著做時 PR 與分支不動，只有它驗
   github_others: GITHUB,
   github_actions: GITHUB,
   project_check: [`${SRC}cmd_project.rs`, `${SRC}engine/program/probe.rs`, 'tables/project-check.toml'],
