@@ -190,27 +190,27 @@ which_red() {
 group=""
 copy="" # 有寫的話，輸出照樣印、另外抄一份到這個檔
 together() {
-  local out_pipe="" tee_pid=""
+  local rc=0 pipe="" to="" copier="" mark="==== 這一步印完了 $$-$RANDOM$RANDOM"
   if [ -n "$copy" ]; then
-    out_pipe=$tmp/pipe
-    rm -f "$out_pipe"
-    mkfifo "$out_pipe" || return 1
-    tee "$copy" < "$out_pipe" &
-    tee_pid=$!
+    pipe=$tmp/pipe
+    rm -f "$pipe"
+    mkfifo "$pipe" || return 1
+    # 指令一結束就往同一條管線寫記號，抄到記號為止：前面印的一定抄完，不管機器多忙；
+    # 步驟留下的背景程式還在印字也不等它，它的字不會擠掉最後給 AI 看的那幾行。
+    LC_ALL=C stdbuf -oL sed -n -e "/$mark\$/{s///;/./p;q}" -e p < "$pipe" | tee "$copy" &
+    copier=$!
+    exec {to}> "$pipe"
   fi
   set -m
-  if [ -n "$out_pipe" ]; then "$@" > "$out_pipe" 2>&1 & else "$@" & fi
+  if [ -n "$to" ]; then "$@" >&"$to" 2>&1 {to}>&- & else "$@" & fi
   group=$!
   set +m
-  local rc=0
   wait "$group" || rc=$?
   group=""
-  # 等抄的那支抄完，平常馬上就好。最多約 1 秒、不一直等：步驟留下背景程式時，它會一直開著。
-  # 抄漏的只是最後再列一次的那幾行；常常看到那裡少字再調長。
-  if [ -n "$tee_pid" ]; then
-    for _ in $(seq 100); do [ -e "/proc/$tee_pid" ] || break; sleep 0.01; done
-    # 還在就是有背景程式一直開著：不再抄，不然它印的字會擠掉最後給 AI 看的那幾行。
-    kill "$tee_pid" 2> /dev/null || true
+  if [ -n "$to" ]; then
+    (echo "$mark" >&"$to") 2> /dev/null || true # 抄的那支先沒了就寫不進去，不能連這支一起停
+    exec {to}>&-
+    wait "$copier" || true
   fi
   return "$rc"
 }

@@ -1481,3 +1481,34 @@ fn broken_characters_do_not_hide_the_reason() {
         "{tail}"
     );
 }
+
+/// 紅的那一步留下一直印字的背景程式、或機器忙到抄得很慢：最後那幾行照樣看得到真正的原因。
+#[test]
+fn the_reason_survives_noise_left_behind_and_a_slow_copy() {
+    let s = Site::for_job("job-reason");
+    s.write(
+        "scripts/control-lines.sh",
+        "echo 真正的原因\nprintf 沒換行的結尾\n[ -z \"$NOISE\" ] || { while :; do sleep 0.04; echo 背景; done & echo $! > \"$LOG.left\"; }\nexit 1\n",
+    );
+    let slow =
+        "#!/bin/sh\ncase \"$1\" in *said-控制程式行數) sleep 2 ;; esac\nexec /usr/bin/tee \"$@\"\n";
+    exec_file::write(&s.dir.join("bin/tee"), slow);
+    for noise in ["", "1"] {
+        let job = s.job(None, OK, &[("NOISE", noise)]);
+        if let Ok(left) = std::fs::read_to_string(s.dir.join("calls.log.left")) {
+            let _ = Command::new("kill").arg(left.trim()).output();
+        }
+        assert_eq!(job.red(), ["控制程式行數"]);
+        assert_eq!(
+            job.ran.all.matches("真正的原因").count(),
+            2,
+            "{}",
+            job.ran.all
+        );
+        let tail = check_run::tail(&job.ran.all);
+        for want in ["真正的原因", "沒換行的結尾"] {
+            assert!(tail.contains(want), "少了「{want}」：{tail}");
+        }
+        assert!(!job.ran.all.contains("這一步印完了"), "{}", job.ran.all);
+    }
+}
