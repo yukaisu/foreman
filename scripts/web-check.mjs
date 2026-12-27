@@ -2166,6 +2166,8 @@ export async function checkInPlace(browser, base) {
           const res = await r.fetch();
           const body = await res.json();
           if (body.panel?.risk) body.panel.risk.why = why;
+          // 順便當成核准過完成條件的：要多一句有變會先停下。
+          body.panel.criteria = { ...body.panel.criteria, version: 1 };
           await r.fulfill({ response: res, json: body });
         });
       }
@@ -2185,6 +2187,7 @@ export async function checkInPlace(browser, base) {
       if (cut) no(`確認框${cut}`);
       const said = await page.textContent('#panel .pf .pop');
       for (const want of ['計畫寫好不會停下給你看', '除非審計畫的 AI 說要先給你看', '不會回到開工作時標的高', '叫 AI 寫完整', '開工作時標高的理由：會改到結帳頁的金額']) if (!said.includes(want)) no(`確認框沒寫「${want}」：${said.slice(0, 200)}`);
+      if (said.includes('核准過的完成條件有變會先停下') !== !!why) no('完成條件核准過的才寫有變會先停下');
       const scrolls = await page.$eval('#panel .pf .pop .sure', (e) => e.scrollHeight > e.clientHeight + 1);
       if (scrolls !== !!why) no(why ? '理由很長，那塊字卻不能捲' : '理由只有一句就要捲才看得完');
       await at.pass(700);
@@ -2498,6 +2501,9 @@ async function checkLook(browser, base, out) {
             delete plan.buttons.B15;
             plan.buttons.B76 = { can: true, check: { risk: 'high' } };
           }
+          // 在做、勾過〔計畫審過就直接做〕的一件也標上：驗它的「已放行」標籤。
+          const going = all.jobs.find((j) => j.id === 418);
+          if (going) going.look = { who: 'editor', why: '會刪資料', review_why: null, late: false, off: 'grant' };
           await r.fulfill({ response: res, json: all });
         });
         // 打開面板自動送的「看過這件」不收：假後端回的那件沒有上面換掉的標記，會把框蓋掉。
@@ -2515,7 +2521,7 @@ async function checkLook(browser, base, out) {
         if (await page.$('#panel input[data-button="B15"]')) say('還列〔計畫審過就直接做〕');
         // 「已放行」標籤滑過去要多講一句還是會停。
         if (name === 'plan') {
-          const tip = await page.getAttribute(`#board [data-job="${id}"] [data-grant="plan"]`, 'title', { timeout: 2000 }).catch(() => null);
+          const tip = await page.getAttribute(`#board [data-job="418"] [data-grant="plan"]`, 'title', { timeout: 2000 }).catch(() => null);
           if (!tip?.includes('還是會停')) say(`「已放行」標籤寫的是「${tip}」`);
         }
         // 方向全文長，那列要捲下去才看得到：截圖截得到它。

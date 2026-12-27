@@ -823,6 +823,7 @@ test('拿掉標記之前寫的：照後端算的 off，每種一句；不認得�
   assert.equal(said('grant', { ...plan, ...through }, '有變會停。'), `開著〔做到好〕：${start}有變會停。`);
   assert.equal(said('high'), '只拿掉標記，風險還是高：計畫寫好照舊停下等你核准。');
   assert.equal(said('high', { buttons: { B76: { check: { risk: null } } } }), '只拿掉標記：計畫寫好照舊停下等你核准。');
+  assert.equal(said('once', plan, '有變會停。'), '只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，除非審計畫的 AI 說要先給你看。有變會停。');
   assert.match(said('rule'), /可能不會停下給你看/);
   assert.match(said('go'), /這份計畫就算你核准了，會直接開始做/);
   assert.match(said('stay'), /照舊停著等你核准/);

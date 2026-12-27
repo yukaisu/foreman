@@ -502,19 +502,36 @@ fn taking_it_off_does_what_the_page_said() {
 #[test]
 fn agreeing_after_the_plan_came_in_does_not_cover_it() {
     let mut w = World::empty("look-off-after");
-    let id = open(&mut w, "a", "low", ASKS);
-    to_direction(&w, id, true);
-    give(&w, id, true, None);
-    for mv in [Move::To(Shelf::Paused), Move::To(Shelf::ThisWeek)] {
-        shelve(&w, id, mv);
+    // 有沒有另外開〔做到好〕、審的 AI 有沒有退回重寫 → 代號、最後停在哪。
+    for (key, through, again, want, end) in [
+        ("once", false, false, Off::Once, "停 ok"),
+        ("again", false, true, Off::Once, "code"),
+        ("through", true, false, Off::Grant, "code"),
+    ] {
+        let id = open(&mut w, key, "low", ASKS);
+        to_direction(&w, id, true);
+        give(&w, id, true, None);
+        for mv in [Move::To(Shelf::Paused), Move::To(Shelf::ThisWeek)] {
+            shelve(&w, id, mv);
+        }
+        grant(&w, id, GrantWhat::Plan);
+        shelve(&w, id, Move::Start);
+        if through {
+            grant(&w, id, GrantWhat::Through);
+        }
+        hold(&w, id);
+        assert_eq!(shown(&w, id), (false, want), "{key}");
+        if again {
+            give(&w, id, false, Some("不用"));
+            assert_eq!(shown(&w, id), (false, Off::Grant), "{key}：重寫的會自己過");
+        }
+        look(&w, id, false, None, web(&w, id), false).unwrap();
+        if again {
+            give(&w, id, true, None);
+        }
+        give(&w, id, true, Some("不用"));
+        assert_eq!(at(&w, id), end, "{key}");
     }
-    grant(&w, id, GrantWhat::Plan);
-    shelve(&w, id, Move::Start);
-    hold(&w, id);
-    assert_eq!(shown(&w, id), (false, Off::High));
-    give(&w, id, false, Some("不用"));
-    assert_eq!(at(&w, id), "plan");
-    assert_eq!(shown(&w, id), (false, Off::Grant), "重寫的會自己過");
 }
 
 fn shelve(w: &World, id: JobId, mv: Move) {

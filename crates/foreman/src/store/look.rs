@@ -68,6 +68,8 @@ pub enum Off {
     Grant,
     /// 只拿掉標記；風險還是高，照舊停下等核准。
     High,
+    /// 只拿掉標記；眼前這份計畫交了才勾〔計畫審過就直接做〕：這份照舊停，退回重寫的審過就直接開始。
+    Once,
     /// 只拿掉標記；停不停照步驟表的條件，可能整關跳過（那一關不看風險的表）。
     Rule,
     /// 停在核准計畫，照授權當場過。
@@ -113,10 +115,13 @@ pub(in crate::store) fn look_of(
             Some(_) => Off::Go,
             None => Off::Stay,
         }
-    } else if grant::plan_agreed(conn, job, table)?
-        && !grant::agreed_after_plan(conn, job, table, step_of(&state.status))?
-    {
-        Off::Grant
+    } else if grant::plan_agreed(conn, job, table)? {
+        let this_one_stops = grant::agreed_after_plan(conn, job, table, step_of(&state.status))?;
+        match (this_one_stops, risk::will_stop(table, state)) {
+            (false, _) => Off::Grant,
+            (true, Some(true)) => Off::Once,
+            (true, _) => Off::Rule,
+        }
     } else if lowers(conn, job, table, state, By::Web)? {
         Off::Low
     } else if risk::will_stop(table, state) == Some(true) {

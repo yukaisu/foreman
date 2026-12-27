@@ -1011,6 +1011,7 @@ export const LOOK_OFF = {
   low: null,
   grant: (job, but) => `${passedBy(job) ?? '先前放行過'}：拿掉之後，計畫審過就直接開始做，${UNLESS_ASKED}。${but}`,
   high: (job) => `只拿掉標記${job.buttons?.B76?.check?.risk === 'high' ? '，風險還是高' : ''}：計畫寫好照舊停下等你核准。`,
+  once: (job, but) => `只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，${UNLESS_ASKED}。${but}`,
   rule: () => '只拿掉標記：計畫停不停照步驟表的條件，可能不會停下給你看。',
   go: () => '拿掉之後，這份計畫就算你核准了，會直接開始做。',
   stay: () => '只拿掉標記：這份計畫照舊停著等你核准。',
