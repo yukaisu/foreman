@@ -2249,6 +2249,11 @@ fn a_job_on_an_open_children_step_stays_on_the_old_version() {
     through(&r, &ai, up);
     assert!(finished(&r, up));
     assert!(ai.borrow().answers.is_empty(), "要換的那份沒被退回重判");
+    let input = input_of(&ai, up);
+    assert!(
+        input.contains("管著底下的工作，離開這格之前不能換版"),
+        "題目沒說它為什麼只剩照舊版走：{input}"
+    );
     assert_eq!(r.row(job).job, before, "那件一動也沒動");
     assert_eq!(version_now(&r, job), 1);
 }
