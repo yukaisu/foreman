@@ -198,6 +198,10 @@ fn press(note: &Note) -> Press {
         | Note::ChildDetached { .. }
         | Note::ChildWaitsChanged { .. }
         | Note::ChildPlanPassed { .. }
+        | Note::WakeStarted { .. }
+        | Note::WakeResumed { .. }
+        | Note::WakeDone { .. }
+        | Note::WakeFailed { .. }
         | Note::CriteriaGiven { .. }
         | Note::CriteriaLocked { .. }
         | Note::NoCriteria { .. }

@@ -10,7 +10,7 @@
 use foreman_core::actions::ACTIONS;
 use foreman_core::table::{
     ASKS, Body, FileError, PROGRESS_TOPIC, PROGRESS_WORK, Problem, ProblemCode, ProblemCode::*,
-    Table, check_new, parse_with_files,
+    Table, WakeSpec, check_new, parse_with_files,
 };
 use std::collections::BTreeSet;
 
@@ -164,7 +164,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 15\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 16\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -957,11 +957,13 @@ fn an_open_children_step_takes_no_list_and_needs_format_12() {
     let open = Body::Children {
         from: None,
         open: true,
+        wake: None,
     };
     assert_eq!(body(kids(12, "", "open = true\n")), open);
     let listed = Body::Children {
         from: Some("a".into()),
         open: false,
+        wake: None,
     };
     assert_eq!(body(kids(12, A, "from = \"a\"\n")), listed);
     assert_eq!(body(kids(12, A, "from = \"a\"\nopen = false\n")), listed);
@@ -985,12 +987,43 @@ fn an_open_children_step_takes_no_list_and_needs_format_12() {
 }
 
 #[test]
+fn an_open_children_step_may_name_a_prompt_from_format_15() {
+    let codes = |text: String| -> Vec<(ProblemCode, String)> {
+        let problems = check(&text).unwrap_err();
+        problems.into_iter().map(|p| (p.code, p.field)).collect()
+    };
+    let wake = |text: String| match check(&text).unwrap().steps.pop().unwrap().body {
+        Body::Children { wake, .. } => wake,
+        other => panic!("{other:?}"),
+    };
+    let full = "open = true\nprompt = \"a.md\"\nmodel = \"opus\"\ntimeout_min = 30\n";
+    let spec = WakeSpec {
+        prompt: "a.md".into(),
+        model: Some("opus".into()),
+        timeout_min: Some(30),
+    };
+    assert_eq!(wake(kids(15, "", full)), Some(spec));
+    // 沒寫提示詞是不叫，不算錯。
+    assert_eq!(wake(kids(15, "", "open = true\n")), None);
+    // 只寫了另外兩個：沒有提示詞可用，報出來。
+    let alone = codes(kids(15, "", "open = true\ntimeout_min = 30\n"));
+    assert_eq!(alone, [(MissingField, "prompt".to_string())]);
+    // 照清單開的格子不收。
+    let listed = codes(kids(15, A, "from = \"a\"\nprompt = \"a.md\"\n"));
+    assert_eq!(listed, [(FieldNotAllowed, "prompt".to_string())]);
+    // 格式 14 只報要改格式。
+    let old = check(&kids(14, "", "open = true\nprompt = \"a.md\"\n")).unwrap_err();
+    assert_eq!(old.len(), 1, "{old:#?}");
+    assert!(old[0].detail.contains("把 format 改成 15"), "{old:#?}");
+}
+
+#[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 15\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 16\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12、13"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12、13、14、15"),
         "{problems:#?}"
     );
 }

@@ -72,7 +72,7 @@ use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
 use foreman_core::place;
 use foreman_core::snapshot;
 use foreman_core::start::{Gate, gate};
-use foreman_core::table::{self, Body, CHECK_WORDS, FileError};
+use foreman_core::table::{self, Body, CHECK_WORDS, FileError, WakeSpec};
 use outside::Outside;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -466,6 +466,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         self.hand.report_into(&mut report);
         // 停在收尾的：AI 做得了的剩事開成工作，一輪最多一件。
         self.open_leftovers(now, &mut report)?;
+        // 統籌工作有還沒看過的事就叫一次 AI。放在收結果後面：剛看完的先記成看過，才不會重叫。
+        self.wake_leads(now, &mut report)?;
         // 工人剛交回的先收，再判開始與逾時。
         self.push_starts(now, &mut report)?;
         self.check_timeouts(now, &mut report)?;
@@ -551,6 +553,52 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         Ok(())
     }
 
+    /// 停在開著的子工作格、底下有還沒給 AI 看過的事的，叫 AI 起來看（`store/wake.rs`；寫入那邊同一筆交易再算一次）。
+    /// 步驟表沒寫叫醒用的提示詞（格式 15 以前開的）不叫。讀不回來的跳過，出錯只記那一件。
+    fn wake_leads(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let leads = match self.reader.open_leads() {
+            Ok(ids) => ids,
+            Err(e) => {
+                report.errors.push(format!("列不出統籌工作：{e}"));
+                return Ok(());
+            }
+        };
+        for id in leads {
+            let due = match self.reader.job(id) {
+                Ok(Some(Read::Ok(r))) => {
+                    let step = |s: usize| r.table.as_ref().and_then(|t| t.steps.get(s));
+                    let asks = matches!(r.row.job.status, Status::WaitingChildren { step: s, .. }
+                        if matches!(step(s).map(|s| &s.body), Some(Body::Children { wake: Some(_), .. })));
+                    if !asks {
+                        continue;
+                    }
+                    self.reader.wake_due(now, id, &r.row.job)
+                }
+                Ok(Some(Read::Unreadable(u))) => {
+                    if !report.unreadable.contains(&u.id) {
+                        report.unreadable.push(u.id);
+                    }
+                    continue;
+                }
+                Ok(None) => continue,
+                Err(e) => Err(e),
+            };
+            let why = match due {
+                Ok(why) if why.is_empty() => continue,
+                Ok(why) => why,
+                Err(e) => {
+                    report.errors.push(format!("工作 {id}：{e}"));
+                    continue;
+                }
+            };
+            let act = Act::new(id, Event::Wake { why }, Actor::Program);
+            if let Err(e) = self.store.apply(act) {
+                self.note_refusal(id, e, report)?;
+            }
+        }
+        Ok(())
+    }
+
     /// 挑一件「AI 做得了」或「時候沒到」、現在開得成的剩事開成小修。一輪最多送一次寫入：一次剩很多件時不拖長這一輪，下一輪接著開。
     /// 開不成的那件隔 `LEFTOVER_AGAIN` 再試，先輪後面的。
     fn open_leftovers(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
@@ -619,17 +667,18 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                     continue;
                 }
             };
-            if readable.row.job.status
-                != (Status::Running {
-                    step: r.step,
-                    run: r.run,
-                })
-            {
+            if !readable.row.job.is_running(r.step, r.run) {
                 continue;
             }
             let body = readable.table.as_ref().and_then(|t| t.steps.get(r.step));
             let (limit, since) = match body.map(|s| &s.body) {
-                Some(Body::Ai { timeout_min, .. }) => match handed.get(&(r.job, r.run)) {
+                Some(
+                    Body::Ai { timeout_min, .. }
+                    | Body::Children {
+                        wake: Some(WakeSpec { timeout_min, .. }),
+                        ..
+                    },
+                ) => match handed.get(&(r.job, r.run)) {
                     Some(at) => (timeout_min.unwrap_or(DEFAULT_AI_MIN), *at),
                     // 還沒交給工人：排隊的時間不算。
                     None => continue,
@@ -771,18 +820,18 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                     Dispatch::NotYet => Outcome::NotYet,
                 });
             }
-            Effect::Run { step, run, entry } => (step, run, entry, Status::Running { step, run }),
+            Effect::Run { step, run, entry } => (step, run, entry, None),
             Effect::OpenChildren {
                 step, run, entry, ..
             } => (
                 step,
                 run,
                 entry,
-                Status::WaitingChildren {
+                Some(Status::WaitingChildren {
                     step,
                     run,
                     open: false,
-                },
+                }),
             ),
         };
         let readable = match self.reader.job(row.job)? {
@@ -791,7 +840,11 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Some(Read::Ok(r)) => r,
         };
         // 領之前比執行編號（要在用到表之前：做完、取消的工作讀回來沒有表）。
-        if readable.row.job.status != expect {
+        let still = match &expect {
+            Some(status) => readable.row.job.status == *status,
+            None => readable.row.job.is_running(step, run),
+        };
+        if !still {
             return Ok(Outcome::Stale);
         }
         if let Effect::OpenChildren { children, .. } = effect {
@@ -804,7 +857,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         let found = readable.table.as_ref().and_then(|t| t.steps.get(step));
         let id = found.map_or(String::new(), |s| s.id.clone());
         let (action, script) = match found.map(|s| &s.body) {
-            Some(Body::Ai { .. }) => {
+            Some(Body::Ai { .. } | Body::Children { wake: Some(_), .. }) => {
                 return Ok(match self.hand.start(now, row.job, step, run, entry) {
                     Dispatch::Done => Outcome::Done,
                     Dispatch::NotYet => Outcome::NotYet,

@@ -135,6 +135,13 @@ fn an_open_children_step_is_walked_as_approved() {
         checked.contains("開著：底下的工作隨時能加，你核准才往下"),
         "{checked}"
     );
+    // 正式的統籌表寫了提示詞：列得出會叫 AI；範例那份沒寫就不列。
+    let wakes = "底下有事時叫 AI 起來看，提示詞 prompts/lead-wake.md";
+    let (_, lead, _) = foreman(&["table", "check", "tables/lead.toml"]);
+    assert!(
+        lead.contains(wakes) && !checked.contains("叫 AI 起來看"),
+        "{lead}"
+    );
     assert!(
         entered.ends_with("，底下的工作隨時能加，當成你核准結束"),
         "{entered}"

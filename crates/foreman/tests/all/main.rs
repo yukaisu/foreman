@@ -182,6 +182,10 @@ mod job_switch;
 mod job_text;
 #[path = "../job_upgrade.rs"]
 mod job_upgrade;
+#[path = "../lead_wake.rs"]
+mod lead_wake;
+#[path = "../lead_wake_flow.rs"]
+mod lead_wake_flow;
 #[path = "../ledger_tail.rs"]
 mod ledger_tail;
 #[path = "../leftovers_auto.rs"]

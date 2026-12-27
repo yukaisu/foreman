@@ -9,7 +9,7 @@
 //! - 停在合併後的格子做不完：給〔跳過〕（B82）、不給〔放棄〕。沒停下等你、還沒合併的給〔暫停〕〔放棄〕，
 //!   核准計畫、確認方向、看示意圖三關照舊沒有〔放棄〕（可以退回去改）。逐列的對照在 `tests/web_press_table.rs`。
 //! - 〔做到好〕〔停〕（B83）：畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批，少畫的三種見 `through_shows`。
-//!   開著時另外三個勾選框（B15、B25、B76）收起來：勾了也沒作用。
+//!   開著時另外兩個勾選框（B15、B25）收起來：勾了也沒作用。〔計畫寫好先停下給我看〕（B76）照列：標了的，做到好也過不了。
 //! - 動作名、`check` 欄名、`input` 欄名、版本號加不加一抄自格式說明「每顆按鈕的動作」，
 //!   `tests/web_press_table.rs` 第二段逐列對回正本。
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
@@ -20,7 +20,7 @@ use crate::engine::program::github::{
 use crate::store::chat::ChatLine;
 use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
-use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
+use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You, page_may_mark};
 use crate::web::press::held;
 use foreman_core::decide::{Status, can_skip, locks_criteria, retry_to, shown_criteria};
 use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at, gates_ahead, merge_ahead};
@@ -425,7 +425,8 @@ pub enum Go {
         grasp: bool,
         settle: bool,
     },
-    Risk,
+    /// 標上或拿掉「計畫要你本人看」（`input.on`）。
+    Look,
     /// 勾或取消勾授權（`input.on`）；merge 那格勾的那一版取自比對值。
     Grant(GrantWhat),
     /// 改完成條件（`input.items`、`input.reason`）：鎖了換下一版，還沒鎖改草稿。
@@ -465,7 +466,7 @@ pub struct Row {
     pub input: &'static [&'static str],
     /// 成功後版本號加一（格式說明「版本號」那欄寫「加一」）。
     pub bumps: bool,
-    /// 只在判斷說能按時才列（不能按就整顆不畫）：〔計畫寫好先停下給我看〕。
+    /// 只在判斷說能按時才列（不能按就整顆不畫）：〔送回去修〕（B77）。
     pub only_if_can: bool,
     shows: Shows,
     judge: fn(&Seen) -> Result<Go, Why>,
@@ -596,19 +597,17 @@ fn pr_return(s: &Seen) -> Result<Go, Why> {
     reject(s, "reason")
 }
 
-fn risk_raise(s: &Seen) -> Result<Go, Why> {
-    let Some(r) = s.ok() else {
-        return Err(Why::NotNow);
-    };
-    let Some(table) = r.table.as_ref() else {
-        return Err(Why::NotNow);
-    };
-    let may = |raise| risk::risk_may(table, &r.row.job, crate::store::By::Web, raise).is_ok();
-    if may(true) || may(false) {
-        Ok(Go::Risk)
-    } else {
-        Err(Why::NotNow)
+/// 〔計畫寫好先停下給我看〕：標了的在方向確認、核准計畫、沒停下等你又還沒合併時拿得掉；沒標的跟寫入那邊問同一支。
+/// 停在方向確認時移到「以後」「暫停」的，寫入那邊收、這裡不列：那張卡沒在問方向。
+fn look_shows(s: &Seen) -> bool {
+    let direction = kind_is(s, YouKind::ConfirmDirection);
+    if s.side.look.is_some() {
+        return direction
+            || kind_is(s, YouKind::ApprovePlan)
+            || (s.you.is_none() && not_merged_yet(s));
     }
+    let may = |r: &Readable| (r.table.as_ref()).is_some_and(|t| page_may_mark(t, &r.row.job));
+    direction && s.ok().is_some_and(may)
 }
 
 fn drop_any(s: &Seen) -> Result<Go, Why> {
@@ -675,8 +674,10 @@ fn drop_shows(s: &Seen) -> bool {
 }
 
 /// 〔計畫審過就直接做〕：核准計畫那頁與還沒開始那排，而且表裡現在這格或後面有核准計畫那一關。
+/// 標了要你本人看的不列：標記擋得住它，勾了也過不了。
 fn plan_pass_shows(s: &Seen) -> bool {
     s.through().is_none()
+        && s.side.look.is_none()
         && (kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start()))
         && s.gate_ahead("approve_plan")
 }
@@ -1274,9 +1275,9 @@ pub static ROWS: &[Row] = &[
         check_fields: &["risk"],
         input: &["on"],
         bumps: true,
-        only_if_can: true,
-        shows: |s| s.through().is_none() && kind_is(s, YouKind::ConfirmDirection),
-        judge: risk_raise,
+        only_if_can: false,
+        shows: look_shows,
+        judge: |_| Ok(Go::Look),
     },
     Row {
         button: "B77",

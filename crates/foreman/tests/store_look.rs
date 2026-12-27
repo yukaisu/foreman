@@ -10,8 +10,8 @@ mod web_store;
 
 use foreman::store::said::{Gave, Said};
 use foreman::store::{
-    Act, Actor, By, GrantAct, GrantWhat, JobId, LookAct, Mark, Off, Publish, Readable, RiskAct,
-    StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
+    Act, Actor, By, GrantAct, GrantWhat, JobId, LookAct, Mark, Move, MoveAct, Off, Publish,
+    Readable, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
@@ -497,6 +497,79 @@ fn taking_it_off_does_what_the_page_said() {
     }
 }
 
+/// 計畫交了、審到一半才勾〔計畫審過就直接做〕：眼前這份審過照舊停，不能說會直接開始做（拿掉 `agreed_after_plan` 會紅）；
+/// 審的 AI 退回重寫的那份是勾了之後才交的，就會自己過。
+#[test]
+fn agreeing_after_the_plan_came_in_does_not_cover_it() {
+    let mut w = World::empty("look-off-after");
+    // 有沒有另外開〔做到好〕、審的 AI 有沒有退回重寫 → 代號、最後停在哪。
+    for (key, through, again, want, end) in [
+        ("once", false, false, Off::Once, "停 ok"),
+        ("again", false, true, Off::Once, "code"),
+        ("through", true, false, Off::Grant, "code"),
+        // 那一關不看風險的表：拿掉就整關跳過，不能說眼前這份會停。
+        ("small", false, false, Off::Rule, "code"),
+    ] {
+        let id = if key == "small" {
+            open_small(&mut w, key)
+        } else {
+            open(&mut w, key, "low", ASKS)
+        };
+        to_direction(&w, id, true);
+        give(&w, id, true, None);
+        for mv in [Move::To(Shelf::Paused), Move::To(Shelf::ThisWeek)] {
+            shelve(&w, id, mv);
+        }
+        grant(&w, id, GrantWhat::Plan);
+        shelve(&w, id, Move::Start);
+        if through {
+            grant(&w, id, GrantWhat::Through);
+        }
+        hold(&w, id);
+        assert_eq!(shown(&w, id), (false, want), "{key}");
+        if again {
+            give(&w, id, false, Some("不用"));
+            assert_eq!(shown(&w, id), (false, Off::Grant), "{key}：重寫的會自己過");
+        }
+        look(&w, id, false, None, web(&w, id), false).unwrap();
+        if again {
+            give(&w, id, true, None);
+        }
+        give(&w, id, true, Some("不用"));
+        assert_eq!(at(&w, id), end, "{key}");
+    }
+}
+
+fn shelve(w: &World, id: JobId, mv: Move) {
+    let act = MoveAct {
+        job: id,
+        mv,
+        actor: web(w, id),
+        grasp: None,
+    };
+    w.h.move_job(act).unwrap();
+}
+
+/// 核准計畫那一關不看風險的表：風險還是高，拿掉之後卻整關跳過。不能說照舊會停（拿掉 `look_of` 的 `will_stop` 會紅）。
+#[test]
+fn taking_it_off_may_skip_a_plan_gate_that_ignores_risk() {
+    let mut w = World::empty("look-off-rule");
+    for (key, past) in [("dir", false), ("plan", true)] {
+        let id = open_small(&mut w, key);
+        hold(&w, id);
+        to_direction(&w, id, past);
+        assert_eq!(shown(&w, id), (false, Off::Rule), "{key}");
+        look(&w, id, false, None, web(&w, id), false).unwrap();
+        assert_eq!(risk(&w, id), "high", "{key}");
+        if !past {
+            let run = w.run(id);
+            w.event(id, Event::Approve { run }, web(&w, id));
+        }
+        plan_reviewed(&w, id, Some("不用"));
+        assert_eq!(at(&w, id), "code", "{key}");
+    }
+}
+
 /// 計畫過了才標：正在做的不動，拿掉也不動；標著時退回重寫，審過會停。
 #[test]
 fn marking_after_the_plan_passed_waits_for_a_rewrite() {
@@ -595,36 +668,30 @@ fn the_history_tells_who_raised_the_risk() {
     }
 }
 
-/// 網頁的〔計畫寫好先停下給我看〕只改風險。改低風險會跳過核准計畫，標著的同一筆拿掉標記、歷史兩筆都有；
-/// 不准改低的（不在方向確認）標記不動。改高不會標上。
+/// 沒標、風險高，換版前就開著的分頁送來取消勾：改成低，計畫審過就往下做，歷史記的是改風險。
+/// 指令、程式、編輯器裡的 AI、不在方向確認、已經是低的都不收，什麼都沒寫。拿掉 `plan_off` 的 `may_lower` 會紅。
 #[test]
-fn lowering_the_risk_on_the_page_takes_the_mark_off() {
+fn an_old_tab_can_still_lower_an_unmarked_high_risk() {
     let mut w = World::empty("look-lower");
-    let set = |w: &World, id: JobId, raise: bool| {
-        w.h.set_risk(RiskAct {
-            job: id,
-            raise,
-            actor: web(w, id),
-        })
+    let id = open(&mut w, "a", "high", ASKS);
+    let no = |w: &World, actor: Actor, editor: bool, what: &str| {
+        let before = now(w, id).row.version;
+        assert!(look(w, id, false, None, actor, editor).is_err(), "{what}");
+        assert_eq!(now(w, id).row.version, before, "{what}");
     };
-    let id = open(&mut w, "a", "low", ASKS);
-    hold(&w, id);
-    let refused = set(&w, id, false);
-    assert!(matches!(refused, Err(StoreError::Refused(Refusal::NotNow))));
-    assert!(mark(&w, id).is_some(), "沒改成，標記要在");
+    no(&w, web(&w, id), false, "還沒到方向確認");
     to_direction(&w, id, false);
-    set(&w, id, false).unwrap();
+    no(&w, cli(&w, id), false, "指令送的");
+    no(&w, cli(&w, id), true, "編輯器裡的 AI 送的");
+    no(&w, Actor::Program, false, "程式送的");
+    look(&w, id, false, None, web(&w, id), false).unwrap();
     assert_eq!((mark(&w, id), risk(&w, id).as_str()), (None, "low"));
-    let history = w.reader.history(id).unwrap();
-    let last: Vec<&Note> = history.iter().rev().take(2).map(|h| &h.note).collect();
     let lowered = Note::RiskSet {
         from: "high".to_string(),
         to: "low".to_string(),
     };
-    assert_eq!(last, [&Note::PlanLookCleared { risk_to: None }, &lowered]);
-    set(&w, id, true).unwrap();
-    assert_eq!((mark(&w, id), risk(&w, id).as_str()), (None, "high"));
-    set(&w, id, false).unwrap();
+    assert_eq!(w.reader.history(id).unwrap().last().unwrap().note, lowered);
+    no(&w, web(&w, id), false, "已經是低");
     let run = w.run(id);
     w.event(id, Event::Approve { run }, web(&w, id));
     plan_reviewed(&w, id, Some("不用"));

@@ -1,7 +1,6 @@
 //! 「這件的計畫要使用者本人看」（`plan_looks` 表）：誰能標、誰能拿掉、拿掉會怎樣。是 `apply.rs` 的子模組，
 //! 用它讀出、比版本號寫入那幾支，只收它開好的交易。指令 `job hold-plan` 走 `write_look`，審計畫的 AI 走 `from_review`。
-//! 網頁的〔計畫寫好先停下給我看〕（B76）還是只改風險（`apply.rs` 的 `set_risk`）；它改低時同一筆叫 `clear` 拿掉標記。
-//! `write_look` 收網頁送的、`look_of` 算給畫面的那兩段，畫面接上之前只有測試在用。
+//! 網頁的〔計畫寫好先停下給我看〕（B76）也走 `write_look`；沒標的列不列由 `page_may_mark` 決定，畫面跟寫入問同一支。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 標了一定停靠兩道。一道是 `grant.rs` 的 `pass_one`：有標記，哪一種授權都不能代使用者過核准計畫那一關。
@@ -69,6 +68,10 @@ pub enum Off {
     Grant,
     /// 只拿掉標記；風險還是高，照舊停下等核准。
     High,
+    /// 只拿掉標記；眼前這份計畫交了才勾〔計畫審過就直接做〕：這份照舊停，退回重寫的審過就直接開始。
+    Once,
+    /// 只拿掉標記；停不停照步驟表的條件，可能整關跳過（那一關不看風險的表）。
+    Rule,
     /// 停在核准計畫，照授權當場過。
     Go,
     /// 停在核准計畫，授權過不了，照舊停著。
@@ -113,12 +116,23 @@ pub(in crate::store) fn look_of(
             Some(_) => Off::Go,
             None => Off::Stay,
         }
-    } else if grant::plan_will_pass(conn, job, frozen)? {
+    } else if grant::lead_plan(conn, job, frozen)? {
+        // 統籌工作的勾不看計畫是勾之前還之後交的：眼前這份審過也會過。
         Off::Grant
+    } else if grant::plan_agreed(conn, job, table)? {
+        let this_one_stops = grant::agreed_after_plan(conn, job, table, step_of(&state.status))?;
+        match (this_one_stops, risk::will_stop(table, state)) {
+            (false, _) => Off::Grant,
+            (true, Some(true)) => Off::Once,
+            (true, _) => Off::Rule,
+        }
     } else if lowers(conn, job, frozen, state, By::Web)? {
         Off::Low
-    } else {
+    } else if risk::will_stop(table, state) == Some(true) {
         Off::High
+    } else {
+        // 那一關的條件不成立、或現在還算不出來：不能寫照舊會停。
+        Off::Rule
     };
     Ok(Some(Look { mark, late, off }))
 }
@@ -187,7 +201,7 @@ fn plan_on(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Stor
     }
     match act.actor {
         // 網頁那個框只在方向確認那一頁勾得上。
-        Actor::Web { .. } if !stops_at(&table, &job, GateKind::ConfirmDirection) => {
+        Actor::Web { .. } if !page_may_mark(&table, &job) => {
             return refuse(act, "不在方向確認那一關");
         }
         Actor::Cli { .. } if act.why.is_none() => {
@@ -207,15 +221,28 @@ fn plan_on(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Stor
     Ok(change_state(row, state, note))
 }
 
+/// 沒標的，網頁現在標不標得上：停在方向確認、表裡有核准計畫那一關。標過沒有由叫的人先看。
+pub fn page_may_mark(table: &Table, job: &Job) -> bool {
+    stops_at(table, job, GateKind::ConfirmDirection) && approve_gate(table).is_some()
+}
+
 fn plan_off(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, StoreError> {
     if act.actor == Actor::Program || act.editor {
         return refuse(act, "只有使用者本人拿得掉");
     }
     let (frozen, job) = (frozen(tx, &row.fingerprint)?, parse_state(row)?);
-    if !marked(tx, row.id)? {
-        return refuse(act, "它沒有標");
-    }
     still_open(row, &job)?;
+    if !marked(tx, row.id)? {
+        // 換版前就開著的分頁把風險高畫成勾著，取消勾是改成低；現在的網頁沒標就是空框，不會送這個。
+        if risk::may_lower(&frozen.table, &job, act.actor.by()).is_err() {
+            return refuse(act, "它沒有標");
+        }
+        let note = Note::RiskSet {
+            from: risk::HIGH.to_string(),
+            to: risk::LOW.to_string(),
+        };
+        return Ok(change_state(row, with_risk(&job, risk::LOW), note));
+    }
     if lowers(tx, row.id, &frozen, &job, act.actor.by())? {
         let risk_to = Some(risk::LOW.to_string());
         let note = Note::PlanLookCleared { risk_to };
@@ -233,7 +260,7 @@ fn lowers(
     by: By,
 ) -> Result<bool, StoreError> {
     Ok(!grant::plan_will_pass(conn, job, frozen)?
-        && risk::risk_may(&frozen.table, state, by, false).is_ok())
+        && risk::may_lower(&frozen.table, state, by).is_ok())
 }
 
 /// 審計畫那格這一筆交回的，要標上（或補上原因）時：改過風險的狀態、要存的標記、要記的歷史。

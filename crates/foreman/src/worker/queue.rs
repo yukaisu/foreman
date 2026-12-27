@@ -58,7 +58,7 @@ pub enum Kind {
 /// 以後加很吃電腦的動作要在這裡列進去，沒有程式會提醒（`foreman-core` 的 `Action::background` 說明也寫了）。
 pub fn kind_of(body: &Body) -> Option<Kind> {
     match body {
-        Body::Ai { .. } => Some(Kind::Ai),
+        Body::Ai { .. } | Body::Children { wake: Some(_), .. } => Some(Kind::Ai),
         Body::Program { action, .. } if matches!(action.as_str(), RUN_CHECKS | PROBE_PROJECT) => {
             Some(Kind::Check)
         }

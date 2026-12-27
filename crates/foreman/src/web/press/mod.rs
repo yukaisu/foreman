@@ -25,8 +25,8 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move,
-    MoveAct, QuestionDone, QuestionWrite, Read, RiskAct, SettleAct, SettleHow, StoreError, Words,
+    Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, LookAct, MarkAct, Millis,
+    Move, MoveAct, QuestionDone, QuestionWrite, Read, SettleAct, SettleHow, StoreError, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -381,11 +381,19 @@ fn press(
                 held: None,
             })
             .map(kept),
-        Go::Risk => {
-            let Some(raise) = input["on"].as_bool() else {
+        Go::Look => {
+            let Some(on) = input["on"].as_bool() else {
                 return Err(reply::refused("failed", "送出的內容沒寫要勾還是取消勾"));
             };
-            h.set_risk(RiskAct { job, raise, actor }).map(ver)
+            let (why, editor) = (None, false);
+            h.look(LookAct {
+                job,
+                on,
+                why,
+                actor,
+                editor,
+            })
+            .map(ver)
         }
         Go::Grant(what) => {
             let Some(on) = input["on"].as_bool() else {

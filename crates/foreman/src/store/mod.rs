@@ -6,6 +6,7 @@
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）七個檔，後六個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
+//! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
 mod apply;
 pub(crate) mod aside;
@@ -20,6 +21,7 @@ pub mod risk;
 pub mod said;
 pub mod schema;
 pub mod snap;
+mod wake;
 pub mod writer;
 
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
@@ -29,7 +31,7 @@ pub use apply::leftovers::{SMALL_FIX, skip_kind};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
-    at_plan_gate, plan_passed, review_may_hold,
+    at_plan_gate, page_may_mark, plan_passed, review_may_hold,
 };
 
 use crate::cmd_job::shell_word;
@@ -273,15 +275,6 @@ impl Grasp {
     pub fn depth(&self) -> &'static str {
         self.depth
     }
-}
-
-/// 人在方向確認那一關改風險：`raise` 是改成高（計畫寫好先停下給你看），否則是改成低（只收網頁送的）。
-/// 能不能改全看 `risk::risk_may`，寫入那一筆交易裡再問一次。不進指令通道（指令列沒有先給你看後果的那一步）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RiskAct {
-    pub job: JobId,
-    pub raise: bool,
-    pub actor: Actor,
 }
 
 /// 標上（`on`）或拿掉「這件的計畫要使用者本人看」。准不准、風險跟著怎麼改都在 `store/look.rs`，跟寫入同一筆交易。

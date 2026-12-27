@@ -80,6 +80,10 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Asked { .. } => "asked",
         Note::Answered { .. } => "answered",
         Note::QuestionAnswered { .. } => "question_answered",
+        Note::WakeStarted { .. } => "wake_started",
+        Note::WakeResumed { .. } => "wake_resumed",
+        Note::WakeDone { .. } => "wake_done",
+        Note::WakeFailed { .. } => "wake_failed",
     }
 }
 
