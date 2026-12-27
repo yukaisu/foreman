@@ -246,7 +246,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
                 Err(StoreError::Refused(Refusal::NotNow))
             }
             // 叫 AI 起來看、它看完了只收程式送的；為什麼叫在這筆交易重算，不用巡查帶的（列出之後可能變了）。
-            // 拿掉第一句 tests/lead_wake.rs「人送的不收」會紅。
+            // 拿掉第一句 tests/lead_wake.rs `only_the_program_may_wake_it_or_say_it_looked` 會紅。
             Event::Wake { .. } | Event::WakeDone { .. } if act.actor != Actor::Program => {
                 Err(StoreError::Refused(Refusal::NotNow))
             }
@@ -1010,7 +1010,7 @@ fn walk(
     }
     // 等子工作時的三個擋，跟寫入同一筆交易（見檔頭「等子工作」）。
     // 只管編號等於狀態裡那個的事：叫起來看的那次帶的是自己的編號，擋 2 擋到它的話 `wake.run` 永遠不清、之後不再叫
-    // （拿掉編號那半句 tests/lead_wake.rs「逾時之後再叫」會紅）。
+    // （拿掉編號那半句 tests/lead_wake.rs `a_failed_look_leaves_the_lead_alone_and_tries_again_later` 會紅）。
     if let Status::WaitingChildren { run, .. } = job.status
         && event.run() == Some(run)
     {

@@ -2783,7 +2783,7 @@ impl<V: Services> Watcher<V> {
         self.blocked_since.retain(|k, _| open.contains(k));
         // 被擋的只留還在等起工人的（有一次還沒結束、還沒借出的執行）；交給網頁那份。
         // 等子工作那一列本來就沒有工人，不算：算的話統籌工作看完之後，擋下的原因會一直留著。
-        // 讀不到就當沒有（多留一輪無妨）。拿掉 tests/lead_wake.rs「擋下的紀錄」會紅。
+        // 讀不到就當沒有（多留一輪無妨）。拿掉 tests/lead_wake_flow.rs `what_held_it_back_is_cleared_when_it_stops` 會紅。
         let resting = self.reader.waiting_runs().unwrap_or_default();
         let waiting: BTreeSet<JobId> = runs
             .iter()
