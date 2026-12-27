@@ -440,6 +440,48 @@ fn a_snoozed_job_is_not_waiting_for_you_until_its_day() {
     assert_eq!(waits(&reader, day).unwrap().len(), 1);
 }
 
+/// 改版工作停在「先看 AI 怎麼判」那關，多半由編輯器裡的 AI 幾分鐘內處理掉：停滿 24 小時還在才說；別種停下照舊馬上說。
+#[test]
+fn an_upgrade_waiting_for_a_look_is_told_only_after_a_day() {
+    let dir = store_common::temp_dir("notify-upgrade");
+    let db = dir.join("foreman.db");
+    let writer = Writer::open(&db, store_common::clock()).unwrap();
+    let h = writer.handle();
+    let other = (h.open_job(engine_common::started(store_common::KID, "x"))).unwrap();
+    // 改版用的表換成一進來就停在 `look` 的：這裡只看停多久才說，不走前面判的那幾格。
+    let look = store_common::KID
+        .replace("\"kid\"", "\"upgrade\"")
+        .replace("\"ok\"", "\"look\"");
+    let up = h
+        .open_job(engine_common::started(&look, "換步驟表"))
+        .unwrap();
+    let reader = Reader::open(&db).unwrap();
+    let said = |now| -> BTreeMap<JobId, &'static str> {
+        (waits(&reader, now).unwrap().into_iter())
+            .map(|w| (w.job, w.what))
+            .collect()
+    };
+    let hour = 60 * MIN;
+    let since = waits(&reader, store_common::NOW + MIN).unwrap();
+    let since = (since.iter().find(|w| w.job == up).unwrap().since).unwrap();
+    let plain = said(since + 1)[&other];
+    // 登記成改版工作之後才照改版報告算。
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO upgrades (job_id, table_name, to_version, at) VALUES (?1, 'kid', 2, 1)",
+            [up],
+        )
+        .unwrap();
+    for now in [since + 1, since + 23 * hour, since + 24 * hour - 1] {
+        assert_eq!(said(now), BTreeMap::from([(other, plain)]), "{now}");
+    }
+    assert_eq!(
+        said(since + 24 * hour),
+        BTreeMap::from([(other, plain), (up, "改版停了一天沒人處理")])
+    );
+}
+
 // ---- AI 停著 ----
 
 /// 每 5 秒醒一次、送的都成功：`halted(過了幾毫秒)` 給 AI 是不是全停著。回（第幾毫秒, 內容）。

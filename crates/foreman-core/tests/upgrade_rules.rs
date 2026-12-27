@@ -16,7 +16,8 @@ use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::{FileError, Table};
 use foreman_core::upgrade::{
     ANSWER_FORMAT, Checked, Choice, Ended, Group, KEEP_OLD_TEXT, Listed, NoticeItem, NoticeOf,
-    NoticeSkip, Question, Settled, Verdict, Way, check, choice, input, notice, settle, ways,
+    NoticeSkip, Question, Settled, Verdict, Way, check, choice, input, notice, picked_words,
+    settle, ways,
 };
 use std::collections::BTreeMap;
 
@@ -700,4 +701,72 @@ fn the_notice_counts_groups_and_tells_how_to_switch_back() {
     );
     assert!(!n.body.contains("改了什麼"), "{}", n.body);
     assert!(!n.body.contains("foreman upgrade show"), "{}", n.body);
+}
+
+/// 編輯器裡的 AI 替使用者看過的那次：開頭與重點句說是誰看的；留在舊版的是它選的，就多教一句怎麼換過去。
+#[test]
+fn the_notice_of_an_upgrade_the_editor_ai_looked_at_says_so() {
+    let item = |ended, by_editor| NoticeItem {
+        job: 12,
+        title: "補測試".to_string(),
+        ended,
+        old_cell: Some("實作".to_string()),
+        new_cell: (ended == Ended::Applied).then(|| "實作".to_string()),
+        reason: Some(picked_words("照舊版做完", by_editor)),
+        picked_by_editor: by_editor,
+    };
+    let of = |item: NoticeItem, by_editor| {
+        notice(&NoticeOf {
+            table: "small-fix",
+            short: "小修",
+            to: 5,
+            summary: None,
+            upgrade: 13,
+            items: &[item],
+            skipped: &[],
+            by_editor,
+        })
+    };
+    let (stopped, straight) = (
+        "這次停下過，由編輯器裡的 AI 替你看過才換，換完寫這則通知。",
+        "這次沒有 AI 拿不準的，判完直接換，換完寫這則通知。",
+    );
+    let other = "不同意留在舊版的：一樣打 foreman upgrade show 13，照抄那件後面的指令換過去。";
+
+    // 一件都沒換過去，那件是代選照舊版的。
+    let n = of(item(Ended::Kept, true), true);
+    assert_eq!(
+        n.gist,
+        "編輯器裡的 AI 替你看過，這次沒有換過去的；詳情看全文。"
+    );
+    assert!(
+        n.body.contains(stopped) && !n.body.contains(straight),
+        "{}",
+        n.body
+    );
+    assert!(
+        n.body
+            .contains("AI 拿不準，編輯器裡的 AI 替你選了「照舊版做完」"),
+        "{}",
+        n.body
+    );
+    assert!(n.body.trim_end().ends_with(other), "{}", n.body);
+
+    // 有換過去的；沒有代選留在舊版的就不教那句。
+    let n = of(item(Ended::Applied, true), true);
+    assert_eq!(
+        n.gist,
+        "編輯器裡的 AI 替你看過才換；換錯了，還沒做完也還沒合併的可以換回。"
+    );
+    assert!(!n.body.contains("不同意留在舊版的"), "{}", n.body);
+
+    // 沒停下過的；留在舊版的不是代選的，也不教那句。
+    let n = of(item(Ended::Kept, false), false);
+    assert_eq!(n.gist, "這次沒停下等你，也沒有換過去的；詳情看全文。");
+    assert!(
+        n.body.contains(straight) && !n.body.contains(stopped),
+        "{}",
+        n.body
+    );
+    assert!(!n.body.contains("不同意留在舊版的"), "{}", n.body);
 }

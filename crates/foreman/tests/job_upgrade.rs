@@ -3491,6 +3491,16 @@ fn the_editor_ai_picks_and_approves_for_you_and_you_are_told_after() {
     );
     apply_now(&r, up);
     assert_eq!((version_now(&r, a), version_now(&r, b)), (2, 1));
+    let why: String = r
+        .conn()
+        .query_row("SELECT why FROM job_switches WHERE job_id = ?1", [a], |x| {
+            x.get(0)
+        })
+        .unwrap();
+    assert!(
+        why.contains("AI 拿不準，編輯器裡的 AI 替你選了「接著走」"),
+        "換版原因：{why}"
+    );
     let n = notices(&r);
     assert_eq!(n.len(), 1, "{n:?}");
     for want in [
@@ -3522,22 +3532,27 @@ fn the_editor_ai_cannot_touch_what_you_picked_yourself() {
     assert_eq!(dump(&r), before);
     let why = not_allowed(&r, || press(&r, up, true, Some("重判")));
     assert!(why.contains(&format!("工作 {a} ")), "{why}");
-    // 代選過的使用者改選，就變成使用者選的。
+    // 代選過的使用者改選，就變成使用者選的，編輯器裡的 AI 之後也不能改。
     pick_for_you(&r, up, b, "b").unwrap();
     assert!(r.items(up)[&b].picked_by_editor);
     pick(&r, up, b, "x", r.row(up).version).unwrap();
     assert!(!r.items(up)[&b].picked_by_editor);
-    // 代選之後由使用者核准：歷史查得到代選，不寫成代按；使用者看過了，不寫通知。
-    pick(&r, up, b, "b", r.row(up).version).unwrap();
-    r.conn()
-        .execute(
-            "UPDATE upgrade_items SET picked_by_editor = 1 WHERE target = ?1",
-            [b],
-        )
-        .unwrap();
+    assert!(refused_why(pick_for_you(&r, up, b, "b")).contains("使用者自己選過"));
+    // 報告的退回那行說只有你自己退得了。
+    let shown = r.show(up);
+    assert!(shown.contains("（你自己才退得了：有你選過的）"), "{shown}");
+}
+
+/// 編輯器裡的 AI 代選、使用者自己核准：歷史查得到代選了什麼，不寫成代按；使用者剛看過，不另寫通知。
+#[test]
+fn approving_yourself_what_the_editor_ai_picked_keeps_who_picked() {
+    let (r, up, a, b) = two_unsure("editor-you");
+    pick(&r, up, a, "x", r.row(up).version).unwrap();
+    pick_for_you(&r, up, b, "b").unwrap();
     press(&r, up, false, None).unwrap();
     assert!(
-        matches!(&editor_notes(&r, up)[..], [Note::EditorPicked { picks, .. }] if picks.len() == 1),
+        matches!(&editor_notes(&r, up)[..],
+            [Note::EditorPicked { picks, .. }] if picks.len() == 1 && picks[0].job == b),
         "{:?}",
         editor_notes(&r, up)
     );
@@ -3567,4 +3582,58 @@ fn an_upgrade_parked_by_the_old_first_three_rule_can_be_approved_by_the_editor_a
         n[0].body
     );
     assert!(!n[0].body.contains("拿不準"), "{}", n[0].body);
+}
+
+/// 編輯器裡的 AI 退回叫 AI 重判：之前代選的清掉；重判全判得出來就直接換，通知照樣說停下過、它看過。
+#[test]
+fn an_upgrade_the_editor_ai_sent_back_and_then_judged_clean_says_it_looked() {
+    let (r, up, a, b) = two_unsure("editor-back");
+    pick_for_you(&r, up, a, "b").unwrap();
+    press(&r, up, true, Some("再想想")).unwrap();
+    assert_eq!(editor_notes(&r, up), [Note::ByEditor { step: 4 }]);
+    pass_ai(&r, up);
+    check_now(
+        &r,
+        up,
+        &[v(a, "move_on", None), v(b, "keep_old", None)],
+        false,
+    );
+    let items = r.items(up);
+    assert_eq!(items[&a].picked, None);
+    assert!(!items[&a].picked_by_editor, "重判後不再算代選");
+    assert!(!at_look(&r, up), "全判得出來就不停");
+    apply_now(&r, up);
+    assert_eq!((version_now(&r, a), version_now(&r, b)), (2, 1));
+    let n = notices(&r);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(
+        n[0].body
+            .contains("這次停下過，由編輯器裡的 AI 替你看過才換"),
+        "{}",
+        n[0].body
+    );
+    assert!(!n[0].body.contains("替你選了"), "{}", n[0].body);
+}
+
+/// 沒停過就換完、還有在跑的：報告最後一行說補判是哪一件、要看到它走完；補判走完就不印了。
+#[test]
+fn the_report_ends_with_the_follow_up_until_it_is_done() {
+    let r = rig("again-line");
+    let ai = r.ai();
+    r.publish(&d(1), false);
+    let [a, busy] = old_jobs(&r, &ai, 1, &[0, 2])[..] else {
+        unreachable!()
+    };
+    r.publish_snap(upgrade_snapshot(None), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
+    (ai.borrow_mut().answers).push_back(answer(vec![one(a, "move_on", None)]));
+    r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
+    let up2 = follow_up(&r, up);
+    let last = |r: &Rig| r.show(up).lines().last().unwrap().to_string();
+    let line = format!("補判是改版工作 {up2}，也要看到它走完");
+    assert_eq!(last(&r), line);
+    ai.borrow_mut().hold.remove(&busy);
+    (ai.borrow_mut().answers).push_back(answer(vec![one(busy, "move_on", None)]));
+    r.drive(&ai, Crash::armed(None), &|r| finished(r, up2));
+    assert!(!r.show(up).contains(&line), "{}", r.show(up));
 }

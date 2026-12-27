@@ -11,7 +11,7 @@ use foreman::cmd_stats::lines;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{JobId, Millis, NewJob, Project};
-use foreman_core::decide::{Note, Why};
+use foreman_core::decide::{EditorPick, Note, Why};
 use foreman_core::snapshot::freeze;
 use foreman_core::table::{FileError, Table, Value, parse};
 use rusqlite::{Connection, params};
@@ -284,6 +284,49 @@ fn practice_and_its_own_jobs_and_talks_stay_out_of_the_weeks() {
     for title in ["練習那件", "換步驟表」", "討論」", "不做了"] {
         lacks(&text, title);
     }
+}
+
+/// 改版那關由編輯器裡的 AI 代按的不算你按；你自己核准的照算，就算裡面有它代選的。
+#[test]
+fn what_the_editor_ai_pressed_for_you_is_not_counted_as_yours() {
+    let p = site("editor");
+    let step = 4;
+    let stop = || {
+        let why = Why::Gate;
+        (NOW, "program", vec![Note::Stopped { step, run: 1, why }])
+    };
+    let picked = || Note::EditorPicked {
+        step,
+        picks: vec![EditorPick {
+            job: 9,
+            choice: "a".to_string(),
+            text: "接著走".to_string(),
+        }],
+    };
+    let approved = || Note::Approved { step };
+    let done = || (NOW, "program", vec![Note::Finished]);
+    let by_editor = vec![Note::ByEditor { step }, picked(), approved()];
+    p.job(
+        "upgrade",
+        REAL,
+        "代核的",
+        &[stop(), (NOW, "cli", by_editor), done()],
+    );
+    has(
+        &p.print(1, false, false),
+        "foreman 自己開的 1 件（查專案、換步驟表，你在這 1 件上按了 0 次）",
+    );
+    let yours = vec![picked(), approved()];
+    p.job(
+        "upgrade",
+        REAL,
+        "你核的",
+        &[stop(), (NOW, "cli", yours), done()],
+    );
+    has(
+        &p.print(1, false, false),
+        "foreman 自己開的 2 件（查專案、換步驟表，你在這 2 件上按了 1 次）",
+    );
 }
 
 #[test]
