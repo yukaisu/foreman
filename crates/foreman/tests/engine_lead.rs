@@ -2,7 +2,9 @@
 //! 底下還有沒結束的、或它不在本週時核准不收；放棄它，底下還沒結束的跟著放棄。
 //!
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒、跑巡查。統籌工作照 `LEAD` 走（開著的格子 → 假的對外動作）。
-//! 底下的工作先照一般開，再直接在資料檔填父工作四欄（`under`）。
+//! 底下的工作用 `Handle::open_job_under` 加（`under`、`add`）；指令那一段在 `cli_job_lead.rs`。
+//! 加的兩個檢查在 `store/writer.rs` 的 `place_under`：拿掉「對象不對」`only_an_open_step_takes_more` 紅，
+//! 拿掉「互相等」`one_that_would_wait_for_its_own_lead_is_refused` 紅。
 //! 核准的兩個擋在 `store/apply.rs` 的 `walk`：拿掉「還有沒結束的」`approval_waits_for_everything_under_it` 紅，
 //! 拿掉「不能往下走」`out_of_this_week_it_cannot_be_approved` 紅。
 //! 保護不到：誰能下核准（`inbox_who.rs`）、換版（`foreman-core` 的 `switch_rules.rs`）。
@@ -16,14 +18,17 @@ use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, By, JobId, Move, NewJob, OpenChildren, Opening, Shelf, StoreError};
-use foreman_core::decide::{Event, Refusal, Status};
+use foreman::store::{
+    Actor, By, Changed, JobId, Move, NewJob, OpenChildren, Opening, Publish, Shelf, StoreError,
+    Words,
+};
+use foreman_core::decide::{Event, Note, Refusal, Status};
 use foreman_core::snapshot::freeze;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use store_common::new_child;
 use store_common::{bring_in_and_start, drop_job, dump, move_to, send, temp_dir, ticking_clock};
+use store_common::{new_child, readable, snapshot_of, to_children};
 
 const P: Actor = Actor::Program;
 
@@ -129,38 +134,29 @@ impl World {
     }
 
     fn open(&self, table: &str, title: &str) -> JobId {
-        let snapshot = freeze(table, &|_: &str| Ok("做一件事".to_string()));
-        self.writer
-            .handle()
-            .open_job(NewJob {
-                stream: None,
-                project: "foreman".to_string(),
-                title: title.to_string(),
-                snapshot: snapshot.unwrap().0,
-                given: BTreeMap::new(),
-                after: Vec::new(),
-                not_before: None,
-                moved_from: None,
-                opening: Opening::StartNow,
-                by: By::Program,
-                brief: Default::default(),
-            })
-            .unwrap()
+        (self.writer.handle()).open_job(new(table, title)).unwrap()
     }
 
     /// 在 `lead` 底下加一件。
     fn under(&self, lead: JobId, table: &str, title: &str) -> JobId {
-        let job = self.open(table, title);
-        let run = run_of(&self.db, lead);
-        Connection::open(&self.db)
-            .unwrap()
-            .execute(
-                "UPDATE jobs SET parent_job = ?1, parent_step = 0, parent_run = ?2, parent_index = \
-                 (SELECT count(*) FROM jobs WHERE parent_job = ?1), version = version + 1 WHERE id = ?3",
-                rusqlite::params![lead, i64::try_from(run).unwrap(), job],
-            )
-            .unwrap();
-        job
+        self.add(lead, new(table, title)).unwrap()
+    }
+
+    fn add(&self, lead: JobId, job: NewJob) -> Result<JobId, StoreError> {
+        self.writer.handle().open_job_under(job, Some(lead))
+    }
+
+    /// 加不進去、什麼都沒寫；原因裡有 `why`。
+    fn not_added(&self, lead: JobId, job: NewJob, why: &str) {
+        let before = dump(&self.db);
+        match self.add(lead, job) {
+            Err(StoreError::BadUnder { under, why: got }) => {
+                assert_eq!(under, lead);
+                assert!(got.contains(why), "原因要有「{why}」：{got}");
+            }
+            other => panic!("應該不收（{why}）：{other:?}"),
+        }
+        assert_eq!(dump(&self.db), before, "被拒卻寫了東西");
     }
 
     fn approve(&self, lead: JobId) -> Result<(), StoreError> {
@@ -189,6 +185,32 @@ impl World {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap()
+    }
+}
+
+/// 照 `table` 走、當場開始的一件。
+fn new(table: &str, title: &str) -> NewJob {
+    let snapshot = freeze(table, &|_: &str| Ok("做一件事".to_string()));
+    NewJob {
+        stream: None,
+        project: "foreman".to_string(),
+        title: title.to_string(),
+        snapshot: snapshot.unwrap().0,
+        given: BTreeMap::new(),
+        after: Vec::new(),
+        not_before: None,
+        moved_from: None,
+        opening: Opening::StartNow,
+        by: By::Program,
+        brief: Default::default(),
+    }
+}
+
+/// 照兩格程式走、要等 `after` 的一件。
+fn waits(after: &[JobId]) -> NewJob {
+    NewJob {
+        after: after.to_vec(),
+        ..new(PROG2, "要等的")
     }
 }
 
@@ -334,11 +356,21 @@ fn dropping_it_drops_what_is_still_open_under_it() {
     let busy = w.under(lead, AI1, "一直在跑");
     let inner = w.under(lead, LEAD, "底下的統籌");
     let grand = w.under(inner, AI1, "孫工作");
+    let undecided = NewJob {
+        opening: Opening::Undecided,
+        ..new(PROG2, "還沒決定哪週做")
+    };
+    let undecided = w.add(lead, undecided).unwrap();
     w.tick(6);
     drop_job(&w.writer.handle(), lead, "不做了", P).unwrap();
     w.tick(4);
     assert_eq!(status(&w.db, done), Status::Done, "做完的不動");
-    for (job, parent) in [(busy, lead), (inner, lead), (grand, inner)] {
+    for (job, parent) in [
+        (busy, lead),
+        (inner, lead),
+        (grand, inner),
+        (undecided, lead),
+    ] {
         assert_eq!(status(&w.db, job), Status::Cancelled, "工作 {job}");
         let why: Option<String> = Connection::open(&w.db)
             .unwrap()
@@ -350,4 +382,222 @@ fn dropping_it_drops_what_is_still_open_under_it() {
             .unwrap();
         assert_eq!(why, Some(format!("跟著父工作 {parent} 放棄")));
     }
+}
+
+/// 會開 PR 的表：標題寫了會關單的字，存進去時會改寫。
+const PR: &str = r#"title = "開 PR"
+name = "pr"
+format = 7
+
+[[step]]
+id = "open"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "push"
+kind = "program"
+action = "push-branch"
+
+[[step]]
+id = "pr"
+kind = "program"
+action = "open-pr"
+"#;
+
+/// 這件掛在哪：（父工作, 哪一次執行, 第幾件）。
+fn hangs(db: &Path, job: JobId) -> (JobId, u64, i64) {
+    Connection::open(db)
+        .unwrap()
+        .query_row(
+            "SELECT parent_job, parent_run, parent_index FROM jobs WHERE id = ?1",
+            [job],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+fn version(db: &Path, job: JobId) -> i64 {
+    let read = Reader::open(db).unwrap().job(job).unwrap().unwrap();
+    readable(read).row.version
+}
+
+#[test]
+fn adding_hangs_it_under_the_lead_and_the_lead_remembers() {
+    let w = World::new("lead-add");
+    let lead = w.open(LEAD, "統籌");
+    let (run, seen) = (run_of(&w.db, lead), version(&w.db, lead));
+    let changes = w.writer.handle().subscribe().unwrap();
+    let kids = [
+        w.under(lead, PROG2, "一"),
+        w.under(lead, PR, "Fix #12 登入"),
+    ];
+    let told: Vec<Changed> = changes.try_iter().collect();
+    let changed = |job, version| Changed::Job { job, version };
+    let want = [
+        changed(kids[0], 1),
+        changed(lead, seen + 1),
+        changed(kids[1], 1),
+        changed(lead, seen + 2),
+    ];
+    assert_eq!(told, want, "新的那件與統籌工作各一則");
+    assert_eq!(hangs(&w.db, kids[0]), (lead, run, 0));
+    assert_eq!(hangs(&w.db, kids[1]), (lead, run, 1));
+    assert_eq!(version(&w.db, lead), seen + 2);
+    let history = Reader::open(&w.db).unwrap().history(lead).unwrap();
+    let added: Vec<(JobId, String)> = (history.into_iter())
+        .filter_map(|h| match h.note {
+            Note::ChildAdded { job, title } => Some((job, title)),
+            _ => None,
+        })
+        .collect();
+    let title = "Fix 工作單 #12 登入".to_string();
+    assert_eq!(
+        added,
+        [(kids[0], "一".to_string()), (kids[1], title)],
+        "記存進去的標題"
+    );
+}
+
+#[test]
+fn both_are_written_or_neither() {
+    let w = World::new("lead-atomic");
+    let lead = w.open(LEAD, "統籌");
+    let sql = format!(
+        "CREATE TRIGGER no_note BEFORE INSERT ON history WHEN NEW.job_id = {lead} \
+         BEGIN SELECT RAISE(ABORT, '寫不進去'); END"
+    );
+    Connection::open(&w.db).unwrap().execute(&sql, []).unwrap();
+    let before = dump(&w.db);
+    let got = w.add(lead, new(PROG2, "一"));
+    assert!(matches!(got, Err(StoreError::Db(_))), "{got:?}");
+    assert_eq!(dump(&w.db), before, "統籌工作記不進去，新的那件也不能在");
+}
+
+#[test]
+fn only_an_open_step_takes_more() {
+    let w = World::new("lead-wrong");
+    let h = w.writer.handle();
+    let one = || new(PROG2, "一");
+    w.not_added(999, one(), "沒有這件工作");
+    let pending = NewJob {
+        opening: Opening::Undecided,
+        ..new(LEAD, "還沒開始")
+    };
+    let pending = h.open_job(pending).unwrap();
+    w.not_added(pending, one(), "還沒開始");
+    let done = w.open(AGAIN, "會做完");
+    w.approve(done).unwrap();
+    w.not_added(done, one(), "沒停在能加工作的那一格");
+    let run = status(&w.db, done).run().unwrap();
+    send(&h, done, Event::Approve { run }, P).unwrap();
+    w.not_added(done, one(), "已經結束了");
+    let dropped = w.open(LEAD, "放棄的");
+    drop_job(&h, dropped, "不要了", P).unwrap();
+    w.not_added(dropped, one(), "已經結束了");
+    let (listed, _, _) = to_children(&h, &w.db, "照清單開的");
+    w.not_added(listed, one(), "照清單一次開好的");
+    // 開始過、後來移出本週的照收。
+    let later = w.open(LEAD, "以後再說");
+    move_to(&h, later, Move::To(Shelf::Later), P).unwrap();
+    w.add(later, one()).unwrap();
+}
+
+#[test]
+fn one_that_would_wait_for_its_own_lead_is_refused() {
+    let w = World::new("lead-circle");
+    let h = w.writer.handle();
+    let top = w.open(LEAD, "最上層");
+    let lead = w.under(top, LEAD, "統籌");
+    let circle = "互相等";
+    w.not_added(lead, waits(&[lead]), circle);
+    w.not_added(lead, waits(&[top]), circle);
+    // 經過還沒開始的。
+    let pending = h.open_job(waits(&[lead])).unwrap();
+    let further = h.open_job(waits(&[pending])).unwrap();
+    w.not_added(lead, waits(&[further]), circle);
+    // 經過另一件統籌：它底下有一件在等這件統籌。
+    let other = w.open(LEAD, "另一件統籌");
+    let inner = w.add(other, waits(&[lead])).unwrap();
+    w.not_added(lead, waits(&[other]), circle);
+    // 底下那件放棄了就不等了，照收。
+    drop_job(&h, inner, "不要了", P).unwrap();
+    w.add(lead, waits(&[other])).unwrap();
+}
+
+#[test]
+fn waiting_for_a_sibling_or_one_already_running_is_fine() {
+    let w = World::new("lead-sibling");
+    let h = w.writer.handle();
+    let lead = w.open(LEAD, "統籌");
+    let first = w.under(lead, AI1, "先做");
+    let second = w.add(lead, waits(&[first])).unwrap();
+    // 兩條路都通到同一件，查得完。
+    let third = w.add(lead, waits(&[first, second])).unwrap();
+    w.add(lead, waits(&[second, third])).unwrap();
+    // 已經在跑的不再等誰：等過統籌工作的紀錄還在，也不算互相等。
+    let running = h.open_job(new(AI1, "在跑")).unwrap();
+    Connection::open(&w.db)
+        .unwrap()
+        .execute(
+            "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)",
+            [running, lead],
+        )
+        .unwrap();
+    w.add(lead, waits(&[running])).unwrap();
+}
+
+#[test]
+fn a_second_batch_counts_from_zero() {
+    let w = World::new("lead-second");
+    let lead = w.open(AGAIN, "統籌");
+    let old = w.under(lead, AI1, "第一批");
+    drop_job(&w.writer.handle(), old, "不要了", P).unwrap();
+    w.approve(lead).unwrap();
+    let run = status(&w.db, lead).run().unwrap();
+    let note = "再來".to_string();
+    send(&w.writer.handle(), lead, Event::Reject { run, note }, P).unwrap();
+    let kid = w.under(lead, AI1, "第二批");
+    assert_eq!(hangs(&w.db, kid), (lead, run_of(&w.db, lead), 0));
+}
+
+/// 用指令加的照一般開工作，試用版也收；照清單開的只收現行版。
+#[test]
+fn a_trial_table_opens_under_a_lead_but_not_from_a_list() {
+    let w = World::new("lead-trial");
+    let h = w.writer.handle();
+    let lead = w.open(LEAD, "統籌");
+    let (listed, run, effect) = to_children(&h, &w.db, "照清單開的");
+    let trial = snapshot_of(store_common::WALK, "試用的提示詞");
+    for (snapshot, trial) in [(new_child("一").snapshot, false), (trial.clone(), true)] {
+        let why = Words::new("測試").unwrap();
+        let publish = Publish {
+            snapshot,
+            trial,
+            why,
+        };
+        h.publish_table(publish, By::Cli).unwrap();
+    }
+    let job = NewJob {
+        snapshot: trial.clone(),
+        ..store_common::started_walk_job("試用", true)
+    };
+    w.add(lead, job).unwrap();
+    let mut child = new_child("一");
+    child.snapshot = trial;
+    let got = h.open_children(OpenChildren {
+        effect,
+        parent: listed,
+        run,
+        children: vec![child],
+    });
+    assert!(
+        matches!(got, Err(StoreError::NotPublished { .. })),
+        "{got:?}"
+    );
 }

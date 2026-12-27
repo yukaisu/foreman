@@ -967,6 +967,26 @@ fn line_labels_follow_the_shared_list() {
     assert_eq!(names, want);
 }
 
+/// 用指令加在統籌工作底下的：統籌工作那張卡數得到幾件、做完幾件，底下那件指得回去。
+#[test]
+fn a_lead_counts_what_was_added_under_it() {
+    const LEAD: &str = "title = \"統籌\"\nname = \"lead-demo\"\nformat = 12\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    let mut w = World::empty("web-data-lead");
+    let lead = w.open("lead", "統籌", LEAD, true);
+    assert_eq!(job(&home(&w), lead)["children"], Value::Null);
+    let add = |title: &str| {
+        w.h.open_job_under(walk_job(title, true), Some(lead))
+            .unwrap()
+    };
+    let (one, two) = (add("一"), add("二"));
+    store_common::drop_job(&w.h, two, "不要了", Actor::Program).unwrap();
+    let all = home(&w);
+    let want = json!({"done": 0, "cancelled": 1, "total": 2});
+    assert_eq!(job(&all, lead)["children"], want);
+    let parent = json!({"id": lead, "title": "統籌"});
+    assert_eq!(job(&all, one)["parent"], parent);
+}
+
 /// 1,000 件、每件有幾列附帶資料時，整包要在 1 秒內：首頁每次打開與每次有變都要組一包。
 /// CI 不跑（`#[ignore]`）：時間看機器，放進 CI 只會偶爾誤紅。改讀取或組資料的人發 PR 前手動跑：
 /// `cargo test --locked -p foreman --test all web_data::thousand_jobs_home -- --ignored --nocapture`，毫秒數寫進 PR。

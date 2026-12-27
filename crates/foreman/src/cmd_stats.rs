@@ -100,7 +100,7 @@ fn parse(args: &[OsString]) -> Result<Asked, String> {
     })
 }
 
-/// 一件（子工作已經併進來）。
+/// 一件（照清單開的子工作已經併進來）。
 struct One {
     id: JobId,
     title: String,
@@ -114,6 +114,8 @@ struct One {
     /// 你處理的剩事幾件、其中從指令登記的幾件。
     settled: usize,
     settled_cli: usize,
+    /// 用 `job new --under` 加在它底下的：各自獨立，不併進來。
+    added: BTreeSet<JobId>,
 }
 
 /// 印出來那幾週裡，每一類的合計。
@@ -208,7 +210,8 @@ pub fn lines(
     Ok(out)
 }
 
-/// 每件的數字（子工作併進最上層那件），與讀不出來的每件最後動到的時間。
+/// 每件的數字，與讀不出來的每件最後動到的時間。照清單開的子工作併進大工作；用 `job new --under` 加的各自算：
+/// 統籌工作自己沒有合併那格，併進去它們就從每週數字消失。上層那件讀不出來時，底下的也各自算。
 fn load(s: &Snap) -> Result<(Vec<One>, Vec<Millis>), StoreError> {
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut tables: BTreeMap<String, Vec<StepIs>> = BTreeMap::new();
@@ -241,6 +244,9 @@ fn load(s: &Snap) -> Result<(Vec<One>, Vec<Millis>), StoreError> {
     }
     // 子工作的編號一定比父工作大：從大的併起，孫工作先併進子工作。
     for (child, parent) in parents.iter().rev() {
+        if (ones.get(parent)).is_none_or(|p| p.added.contains(child)) {
+            continue;
+        }
         let Some(c) = ones.remove(child) else {
             continue;
         };
@@ -273,6 +279,12 @@ fn one(
             names.insert(fp.clone(), table.name);
         }
     }
+    let added = (history.iter())
+        .filter_map(|h| match &h.note {
+            foreman_core::decide::Note::ChildAdded { job, .. } => Some(*job),
+            _ => None,
+        })
+        .collect();
     let results = (s.runs(row.id)?.into_iter())
         .filter_map(|r| Some((r.run, r.result?)))
         .collect();
@@ -300,6 +312,7 @@ fn one(
         said,
         settled: settled_cli + settled_web,
         settled_cli,
+        added,
     })
 }
 

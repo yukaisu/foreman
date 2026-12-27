@@ -62,7 +62,7 @@ const LONG = {
   web_data: [...WEB, CORE],
   // 步驟表逐份寫，不寫整個資料夾：那樣之後新加的檔都會算有人認領。有沒有漏寫哪一份，由 table_real 查。
   always_a_way_out: [
-    'tables/code-change.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
+    'tables/code-change.toml', 'tables/lead.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
     ...WEB, `${SRC}store/`, `${SRC}engine/program/github`, CORE,
   ],
   github_catch_up: GITHUB,

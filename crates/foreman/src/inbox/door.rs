@@ -87,10 +87,15 @@ impl Door {
     }
 
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
-        let ask = Ask::OpenJob(Box::new(NewAsk::from_job(new.clone())));
+        self.open_job_under(new, None)
+    }
+
+    /// 同上，`under` 有值時加在那件統籌工作底下。
+    pub fn open_job_under(&self, new: NewJob, under: Option<JobId>) -> Result<JobId, StoreError> {
+        let ask = Ask::OpenJob(Box::new(NewAsk::from_job(new.clone(), under)));
         self.gate(&ask, None)?;
         match self {
-            Door::Own(w) => w.handle().open_job(new),
+            Door::Own(w) => w.handle().open_job_under(new, under),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

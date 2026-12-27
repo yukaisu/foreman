@@ -263,6 +263,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::UpgradeRefused { .. }
         | StoreError::ReportRefused { .. }
         | StoreError::NoRiskWhy { .. }
+        | StoreError::BadUnder { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }

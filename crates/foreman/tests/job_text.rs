@@ -52,6 +52,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Dropped { .. } => "dropped",
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
+        Note::ChildAdded { .. } => "child_added",
         Note::TableSwitched { .. } => "table_switched",
         Note::CriteriaGiven { .. } => "criteria_given",
         Note::CriteriaLocked { .. } => "criteria_locked",
@@ -235,6 +236,13 @@ fn every_history_note_reads_as_a_chinese_line() {
             "設了主線「找書」",
         ),
         (
+            Note::ChildAdded {
+                job: 21,
+                title: "派小幫手".into(),
+            },
+            "底下加了工作 21「派小幫手」",
+        ),
+        (
             Note::TableSwitched {
                 from: "aa".into(),
                 to: "bb".into(),
@@ -380,7 +388,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 39);
+    covers(&samples, note_kind, 40);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -634,7 +642,7 @@ fn opened_now_says_it_opened_even_when_reading_back_fails() {
     let show = "foreman job show 1";
     let read = || Reader::open(&db).unwrap().job(id);
 
-    let line = text::opened_now(id, "t", None, read(), None, show);
+    let line = text::opened_now(id, "t", None, None, read(), None, show);
     assert!(
         line.starts_with("開好了：工作 1「t」，在本週開始了，現在"),
         "{line}"
@@ -652,17 +660,17 @@ fn opened_now_says_it_opened_even_when_reading_back_fails() {
     let why = u.error.to_string();
     assert!(why.starts_with("工作 1 存的狀態讀不回來"), "{why}");
     assert_eq!(
-        text::opened_now(id, "t", None, back, None, show),
+        text::opened_now(id, "t", None, None, back, None, show),
         format!(
             "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：{why}；用 foreman job show 1 看）"
         )
     );
     assert_eq!(
-        text::opened_now(id, "t", None, Ok(None), None, show),
+        text::opened_now(id, "t", None, None, Ok(None), None, show),
         "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：資料檔裡找不到這件；用 foreman job show 1 看）"
     );
     assert_eq!(
-        text::opened_now(id, "t", None, Err(StoreError::Closed), None, show),
+        text::opened_now(id, "t", None, None, Err(StoreError::Closed), None, show),
         format!(
             "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：{}；用 foreman job show 1 看）",
             StoreError::Closed

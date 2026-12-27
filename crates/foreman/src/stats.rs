@@ -190,6 +190,7 @@ fn press(note: &Note) -> Press {
         | Note::Dropped { .. }
         | Note::Retitled { .. }
         | Note::StreamChanged { .. }
+        | Note::ChildAdded { .. }
         | Note::CriteriaGiven { .. }
         | Note::CriteriaLocked { .. }
         | Note::NoCriteria { .. }

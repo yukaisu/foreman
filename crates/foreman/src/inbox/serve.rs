@@ -464,7 +464,10 @@ fn to_store(
         ..Act::new(job, event, cli(seen))
     };
     let applied = match ask {
-        Ask::OpenJob(new) => return h.open_job(new.by(By::Cli)).map(Answer::Opened),
+        Ask::OpenJob(new) => {
+            let under = new.under;
+            return (h.open_job_under(new.by(By::Cli), under)).map(Answer::Opened);
+        }
         Ask::PublishTable(p) => return h.publish_table(p, By::Cli).map(Answer::Published),
         Ask::DropTrial(d) => return h.drop_trial(d, By::Cli).map(Answer::Dropped),
         Ask::SetProject(p) => {

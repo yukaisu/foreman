@@ -27,7 +27,7 @@ pub const AI_KEYS: &[&str] = &["prompt", "conversation", "model", "timeout_min",
 pub const PROGRAM_KEYS: &[&str] = &["action", "script", "sets", "timeout_min", "on_fail"];
 pub const GATE_KEYS: &[&str] = &["title", "reject_to"];
 pub const CHILDREN_KEYS: &[&str] = &["from"];
-/// 格式 12 起，開子工作的格子多准的欄位：開著（true 時不照清單開、不能寫 `from`；底下的工作另外加，核准才往下）。
+/// 格式 12 起，開子工作的格子多准的欄位：開著（true 時不照清單開、不能寫 `from`；底下的工作用 `job new --under` 加，核准才往下）。
 /// 為什麼要加：現有四種格子都表達不出「隨時能再加、都結束了也不自己往下」；用關卡代替會一直列在「等你」。
 pub const FORMAT12_CHILDREN_KEYS: &[&str] = &["open"];
 /// 格式 2 起，關卡（`gate`）多准的欄位。
@@ -1744,7 +1744,8 @@ impl Checker<'_> {
                 self.add(
                     ProblemCode::ChildrenFromInvalid,
                     "from",
-                    "開著的格子（open = true）不收 from，底下的工作另外加".to_string(),
+                    "開著的格子（open = true）不收 from，底下的工作用 job new --under 加"
+                        .to_string(),
                 );
             }
             return Some(Body::Children {

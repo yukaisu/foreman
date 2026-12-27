@@ -765,6 +765,42 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
     })
 }
 
+/// 統籌工作 `lead` 底下加了 `child`：記一筆歷史、版本加一，回新的版本號。不提交，跟開那件同一筆交易（`writer.rs`）。
+/// 能不能加由開工作那邊查過了，這裡只記。標題讀存進去的那個（開工作時可能改寫過）。
+pub(super) fn child_added(
+    tx: &Transaction,
+    now: Millis,
+    lead: JobId,
+    child: JobId,
+    by: By,
+) -> Result<i64, StoreError> {
+    let row = load(tx, lead)?;
+    let title = load(tx, child)?.title;
+    let seen = row.version;
+    let actor = match by {
+        By::Web => Actor::Web { seen },
+        By::Cli => Actor::Cli { seen },
+        By::Program => Actor::Program,
+    };
+    let change = Change {
+        state: None,
+        place: row.place,
+        place_since: row.place_since,
+        started: row.started,
+        dropped_reason: None,
+        merged_into: None,
+        title: None,
+        stream: None,
+        notes: vec![Note::ChildAdded { job: child, title }],
+        effects: Vec::new(),
+        close: None,
+        fingerprint: None,
+        waiting_since: None,
+        grasp: None,
+    };
+    Ok(checked(tx, now, lead, actor, &row, Ok(change))?.version)
+}
+
 /// 算好的結果比版本號、寫入、提交。照表不收又帶舊版本號時先回 `Stale`。
 fn commit(
     tx: Transaction,

@@ -1,0 +1,12 @@
+# 統籌用的步驟表：一件工作管著底下好幾件，隨時用 foreman job new … --under <它的編號> 加；底下都結束後你核准才結束。
+# 只有一格，不叫 AI。`open = true`（格式 12）：不照清單開，停在這格等你加、等你核准。
+# 怎麼用、什麼時候不收：README〈開子工作〉的「開著的那一格」。
+
+format = 12
+name = "lead"
+title = "統籌：管著底下好幾件工作，隨時能加，你核准才結束"
+
+[[step]]
+id = "run"
+kind = "children"
+open = true
