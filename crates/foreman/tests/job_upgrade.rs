@@ -2258,7 +2258,7 @@ fn a_job_on_an_open_children_step_stays_on_the_old_version() {
         "{:?}",
         before.status
     );
-    let (up, _, _) = opened(&r.publish(&open("第二版"), false));
+    let (up, _) = opened(&r.publish(&open("第二版"), false));
     ai.borrow_mut().answers.extend([
         answer(vec![one(job, "move_on", None)]),
         answer(vec![one(job, "keep_old", None)]),
