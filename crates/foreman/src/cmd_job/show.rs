@@ -16,6 +16,7 @@ use crate::store::{
 use crate::worker::account_switch;
 use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
+use crate::worker::watch::wake_entry;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::needs_you::ask_at;
 use foreman_core::place::Place;
@@ -399,8 +400,17 @@ fn print_talks(
         }
     )
     .then(|| ctx.cmd(&format!("retry {job} --seen {version}")));
-    for (name, id) in &talks {
+    // 叫統籌工作的 AI 起來看，每次都是新的一段：只印最近那段，不然越叫越長、把上面的判斷推走。
+    let wake = |name: &str| wake_entry(name).unwrap_or(0);
+    let last = talks.keys().map(|n| wake(n)).max().unwrap_or(0);
+    for (name, id) in talks.iter().filter(|(n, _)| [0, last].contains(&wake(n))) {
         say(&format!("AI 對話 {name}：{}，{account}", shell_word(id)));
+    }
+    let older = (talks.keys())
+        .filter(|n| ![0, last].contains(&wake(n)))
+        .count();
+    if older > 0 {
+        say(&format!("另外 {older} 段是更早叫起來看的，不列"));
     }
     // 「沒做完」又不在本週（或沒按開始）的 `job retry` 不收，最後一行會叫人先按開始。
     let refused = !may_go

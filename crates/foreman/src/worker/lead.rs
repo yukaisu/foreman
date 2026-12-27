@@ -89,8 +89,9 @@ fn said_line(c: &ChatLine) -> String {
 /// 舊話放不進 `room` 個字：從最舊的起每句只留開頭；還是放不下就從最舊的整句不印。回（印的, 只印開頭幾句, 沒印幾句）。
 pub fn shorten(mut all: Vec<String>, room: usize) -> (Vec<String>, usize, usize) {
     let mut total = count(&all);
-    let mut cut = 0usize;
-    for s in &mut all {
+    // 每句是不是這裡截短的；不看結尾有沒有「……」，使用者自己也會打。
+    let mut short = vec![false; all.len()];
+    for (s, short) in all.iter_mut().zip(&mut short) {
         if total <= room {
             break;
         }
@@ -98,7 +99,7 @@ pub fn shorten(mut all: Vec<String>, room: usize) -> (Vec<String>, usize, usize)
         if n > SAID_HEAD {
             *s = s.chars().take(SAID_HEAD).chain("……".chars()).collect();
             total = total - n + s.chars().count();
-            cut += 1;
+            *short = true;
         }
     }
     let mut out = 0;
@@ -106,9 +107,9 @@ pub fn shorten(mut all: Vec<String>, room: usize) -> (Vec<String>, usize, usize)
         total -= all[out].chars().count();
         out += 1;
     }
-    let gone_cut = all[..out].iter().filter(|s| s.ends_with("……")).count();
     all.drain(..out);
-    (all, cut.saturating_sub(gone_cut), out)
+    let cut = short[out..].iter().filter(|s| **s).count();
+    (all, cut, out)
 }
 
 /// 底下的一件：編號、停在哪、標題；結束了的加它最後說自己做了什麼。
@@ -126,7 +127,8 @@ fn one_line(reader: &Reader, id: JobId, ended: bool) -> Result<String, StoreErro
         let did = (lines.get(&id).into_iter().flatten())
             .filter(|l| l.name == "did")
             .max_by_key(|l| l.run)
-            .map(|l| l.value.clone());
+            // 存的是 JSON 的一段字。
+            .and_then(|l| serde_json::from_str::<String>(&l.value).ok());
         if let Some(did) = did {
             let _ = write!(line, "。它最後說：{did}");
         }

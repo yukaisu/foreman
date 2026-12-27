@@ -12,4 +12,5 @@ id = "run"
 kind = "children"
 open = true
 prompt = "prompts/lead-wake.md"
+# 只讀題目、寫幾句判斷，正常幾分鐘；30 是留給伺服器慢的時候。沒有量過，歷史常寫「做超過時限」就調大。
 timeout_min = 30

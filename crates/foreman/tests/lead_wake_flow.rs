@@ -10,6 +10,7 @@ mod store_common;
 
 use flow_common::{Answer, Flow, brief, flow};
 use foreman::cmd_job::text::{Steps, note};
+use foreman::cmd_run::runs_dir;
 use foreman::store::{Actor, JobId, MarkAct, Move, NewJob, Shelf};
 use foreman::worker::lead::{MEMO_MAX, shorten};
 use foreman::worker::message::{ORDER_FILE, Order, SAY_DIR, run_dir};
@@ -42,6 +43,11 @@ fn lead(name: &str, n: usize, body: &'static str) -> (Flow, JobId, Vec<JobId>, O
     let orders: Orders = Rc::default();
     let keep = orders.clone();
     let f = flow(name, move |o: &Order| {
+        if o.lead.is_none() {
+            let did = "加了「匯出」鈕，存成 \"a.csv\"。\n第二行";
+            let given = Answer::passed(json!({}));
+            return Answer { did, ..given };
+        }
         keep.borrow_mut().push(o.clone());
         if body.is_empty() {
             Answer::passed(json!({}))
@@ -143,6 +149,22 @@ fn each_look_is_told_everything_in_a_new_conversation() {
     assert_eq!(talks, ["wake-2", "wake-3", "wake-4"], "每次是新的一段");
     rounds(&mut f, 5);
     assert_eq!(f.times("run"), 3, "看過了又叫");
+
+    // `job show` 只列最近那段對話。
+    std::fs::create_dir_all(runs_dir(&f.db)).unwrap();
+    for (entry, id) in [(2, "s-2"), (3, "s-3"), (10, "s-10")] {
+        let name = format!("wake-{entry}");
+        foreman::worker::talks::remember(&runs_dir(&f.db), job, &name, id).unwrap();
+    }
+    let show = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["job", "show", &job.to_string(), "--db"])
+        .arg(&f.db)
+        .output()
+        .unwrap();
+    let show = String::from_utf8(show.stdout).unwrap();
+    assert!(show.contains("AI 對話 wake-10：s-10"), "{show}");
+    assert!(show.contains("另外 2 段是更早叫起來看的，不列"), "{show}");
+    assert!(!show.contains("s-3"), "{show}");
 
     let steps = Steps::new(None);
     let said: Vec<String> = notes(&f, job).iter().map(|n| note(n, &steps)).collect();
@@ -280,6 +302,56 @@ fn a_long_list_folds_only_what_it_has_seen() {
     assert!(under.ends_with("另外 1 件之前就結束、你看過了，不再列"));
 }
 
+/// 結束的那件最後說自己做了什麼，印成白話，不是存的那串 JSON。
+#[test]
+fn what_a_finished_one_did_reads_as_plain_words() {
+    let (mut f, job, _, _) = lead("lw-did", 1, "沒有");
+    let table = "title = \"做\"\nname = \"one\"\nformat = 1\n\n[[step]]\nid = \"make\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    let new = NewJob {
+        snapshot: snapshot_of(table, "做"),
+        given: Default::default(),
+        ..new_job("會做完的")
+    };
+    let kid = f.h.open_job_under(new, Some(job)).unwrap();
+    bring_in_and_start(&f.h, kid);
+    rounds(&mut f, 6);
+    let under = part(&f.asked("run", 2), "底下的工作");
+    let want = "它最後說：加了「匯出」鈕，存成 \"a.csv\"。 第二行";
+    assert!(under.ends_with(want), "{under}");
+}
+
+/// 說過的話超過 40,000 字：剛說的全文印，從最舊、讀過的那句起縮短，題目寫明縮了幾句。
+#[test]
+fn long_words_shorten_only_the_old_ones() {
+    let (mut f, job, _, _) = lead("lw-words", 1, "沒有");
+    let long = |c: &str| c.repeat(3_000);
+    for _ in 0..10 {
+        say(&f, job, &long("甲"));
+    }
+    rounds(&mut f, 3);
+    let first = f.asked("run", 2);
+    assert_eq!(first.matches("甲").count(), 30_000, "沒超過就全文");
+    for _ in 0..5 {
+        say(&f, job, &long("新"));
+    }
+    rounds(&mut f, 3);
+    let next = f.asked("run", 3);
+    assert_eq!(next.matches("新").count(), 15_000, "剛說的一律全文");
+    // 每句前面有哪天說的「12/7：」，算在 200 字裡。
+    assert_eq!(next.matches("甲").count(), 8 * 3_000 + 2 * (200 - 5));
+    assert!(next.contains("2 句只印開頭、0 句沒印"), "{next}");
+}
+
+/// 叫醒跟一般 AI 步驟一樣排隊；開著卻沒寫提示詞的格子沒有東西要排。
+#[test]
+fn a_look_queues_like_any_ai_step() {
+    use foreman::worker::queue::{Kind, kind_of};
+    let kind = |text: &str| kind_of(&foreman_core::table::parse(text).unwrap().steps[0].body);
+    assert!(matches!(kind(LEAD), Some(Kind::Ai)));
+    let quiet = "title = \"統\"\nname = \"q\"\nformat = 15\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    assert!(kind(quiet).is_none());
+}
+
 /// 舊話太長：從最舊的起只印開頭，還是放不下才整句不印；剛好放得下一句都不動。
 #[test]
 fn old_words_are_cut_from_the_oldest() {
@@ -296,4 +368,8 @@ fn old_words_are_cut_from_the_oldest() {
     assert_eq!(kept[1], "短");
     let (kept, cut, out) = shorten(all, 0);
     assert_eq!((kept.len(), cut, out), (0, 0, 3));
+    // 使用者自己打的「……」不算截短的。
+    let dots = vec!["再想想……".to_string(), long("乙")];
+    let (kept, cut, out) = shorten(dots, 203);
+    assert_eq!((kept.len(), cut, out), (1, 1, 1));
 }

@@ -4146,6 +4146,11 @@ fn wake_talk(entry: u32) -> String {
     format!("wake-{entry}")
 }
 
+/// 對話名是第幾次叫醒的；不是叫醒的那種是 `None`。
+pub fn wake_entry(name: &str) -> Option<u32> {
+    name.strip_prefix("wake-")?.parse().ok()
+}
+
 /// 前面一格交的換成派工單的長相。
 fn order_read(h: Handed) -> OrderRead {
     OrderRead {

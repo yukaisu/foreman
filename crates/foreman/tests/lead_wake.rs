@@ -444,6 +444,19 @@ fn taking_the_last_open_one_out_counts_as_all_done() {
     assert_eq!(w.woken(lead)[2..], [again]);
 }
 
+/// 剩下的那件讀不出來：不知道它結束了沒，不算全部做完。
+#[test]
+fn one_that_cannot_be_read_is_not_counted_as_done() {
+    let (mut w, lead, kids) = World::new("wake-bad", LEAD, 2);
+    let conn = rusqlite::Connection::open(&w.db).unwrap();
+    let sql =
+        "UPDATE jobs SET version = version + 1, state = json_set(state, '$.x', 1) WHERE id = ?1";
+    conn.execute(sql, [kids[1]]).unwrap();
+    w.end(kids[0]);
+    w.tick(0);
+    assert_eq!(w.woken(lead), [vec![ended(kids[0])]]);
+}
+
 /// 底下一件都沒有：不算全部做完，不叫。
 #[test]
 fn an_empty_lead_is_left_alone() {
