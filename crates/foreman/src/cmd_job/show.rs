@@ -58,17 +58,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let now = super::now();
 
     // 按過開始、還在等開始的，是在等要等的（下面那行印在等什麼）。
-    let status = (super::waiting(&ctx.db, &reader, &[&read]).get(&job))
-        .and_then(|w| text::waiting_status(&row.job.status, w, &steps))
-        .unwrap_or_else(|| {
-            text::row_status(
-                &row.job.status,
-                read.wrap_up,
-                row.place,
-                row.started,
-                &steps,
-            )
-        });
+    let waiting = super::waiting(&ctx.db, &reader, &[&read]);
+    let status = text::where_at(&read, waiting.get(&job), &steps);
     say(&format!(
         "工作 {job}「{}」：{}，{status}（第 {} 版）",
         row.title,
@@ -106,6 +97,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
+    if let Err(e) = print_family(ctx, &reader, row) {
+        return report(ctx, &e);
+    }
     let pr = match reader.pr_row(job) {
         Ok(pr) => pr,
         Err(e) => return report(ctx, &e),
@@ -488,14 +482,82 @@ fn print_tidy(reader: &Reader, job: JobId) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// 被併進的那件：印那件現在的標題（讀不出來的那件也有標題）。
-/// 「那件不在了」照理走不到（`merged_into` 有外鍵），只有繞過程式關掉外鍵刪掉那件才會碰到，不另寫測試。
+/// 被併進的那件。
 fn merged_line(reader: &Reader, into: JobId) -> Result<String, StoreError> {
-    Ok(match reader.job(into)? {
-        Some(Read::Ok(r)) => format!("併進 → 工作 {into}「{}」", r.row.title),
-        Some(Read::Unreadable(u)) => format!("併進 → 工作 {into}「{}」", u.title),
-        None => format!("併進 → 工作 {into}（那件不在了）"),
+    Ok(format!("併進 → {}", titled(reader, into)?))
+}
+
+/// 「工作 N「標題」」，標題是現在的（讀不出來的那件也有標題）。
+/// 「那件不在了」照理走不到（用到的兩欄都有外鍵），只有繞過程式關掉外鍵刪掉那件才會碰到，不另寫測試。
+fn titled(reader: &Reader, id: JobId) -> Result<String, StoreError> {
+    Ok(match reader.job(id)? {
+        Some(Read::Ok(r)) => format!("工作 {id}「{}」", r.row.title),
+        Some(Read::Unreadable(u)) => format!("工作 {id}「{}」", u.title),
+        None => format!("工作 {id}（那件不在了）"),
     })
+}
+
+/// 這件在誰底下；是統籌工作、停在開著的那一格，再列底下有哪幾件。都沒有就不印。
+fn print_family(ctx: &Ctx, reader: &Reader, row: &JobRow) -> Result<(), StoreError> {
+    if let Some((parent, _)) = row.parent {
+        let line = format!("在{}底下", titled(reader, parent)?);
+        say(&line.replace(['\r', '\n'], " "));
+    }
+    match row.job.status {
+        Status::WaitingChildren {
+            run, open: true, ..
+        } => print_under(ctx, reader, row.id, run),
+        _ => Ok(()),
+    }
+}
+
+/// 統籌工作這一批底下的每一件，一件一行。讀不出來的寫原因，其他件照印。
+/// 「還沒結束」跟擋核准的同一種算法（`Reader::children`）。
+fn print_under(ctx: &Ctx, reader: &Reader, job: JobId, run: u64) -> Result<(), StoreError> {
+    let ids = reader.all_children(job, run)?;
+    if ids.is_empty() {
+        let add = ctx.cmd(&format!(
+            "new <步驟表> --project <專案> --title \"<標題>\" --under {job} --now"
+        ));
+        say(&format!("底下還沒有工作。要加：{add}"));
+        return Ok(());
+    }
+    let open = reader.children(job, run)?.len();
+    say(&format!(
+        "底下的工作（{} 件，還沒結束 {open} 件）：",
+        ids.len()
+    ));
+    let mut kids = Vec::new();
+    for id in ids {
+        kids.extend(reader.job(id)?);
+    }
+    let readable: Vec<_> = (kids.iter())
+        .filter_map(|k| match k {
+            Read::Ok(r) => Some(&**r),
+            Read::Unreadable(_) => None,
+        })
+        .collect();
+    let waiting = super::waiting(&ctx.db, reader, &readable);
+    for kid in &kids {
+        say(&match kid {
+            Read::Ok(r) => {
+                let row = &r.row;
+                let at = text::where_at(r, waiting.get(&row.id), &Steps::new(r.table.as_ref()));
+                // 被擱著的要跟正在走的分得出來；本週與已經結束的不加。
+                let at = match row.place {
+                    Place::ThisWeek | Place::Done | Place::Dropped => at,
+                    p @ (Place::Undecided | Place::Later | Place::Paused) => {
+                        format!("{}，{at}", text::place(p))
+                    }
+                };
+                text::child_line(row.id, &at, &row.title)
+            }
+            Read::Unreadable(u) => {
+                text::child_line(u.id, &format!("讀不出來：{}", u.error), &u.title)
+            }
+        });
+    }
+    Ok(())
 }
 
 /// 換過版的工作，歷史裡每一份表：指紋 → （讀回的表，「demo-gates 表第 2 版」）。沒換過是空的。

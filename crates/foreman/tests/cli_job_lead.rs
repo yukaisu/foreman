@@ -1,16 +1,22 @@
-//! 統籌工作用指令走一遍：開 `lead`、用 `job new --under` 在底下加、印的字與結束碼、誰能下、控制程式開著時一樣。
+//! 統籌工作用指令走一遍：開 `lead`、用 `job new --under` 在底下加、印的字與結束碼、誰能下、控制程式開著時一樣；
+//! `job show` 列出底下有哪幾件、各停在哪（`show_`），核准不收時講出為什麼（`approve_`）。
 //!
 //! 邊界：真的起編好的執行檔，步驟表用 repo 裡正式的 `tables/lead.toml`，底下的用自己寫的小表，資料檔在暫存資料夾。
-//! 什麼時候不收、互相等怎麼查、兩邊一起寫在 `engine_lead.rs`，這裡只看一種不收的怎麼印。
+//! 什麼時候不收、互相等怎麼查、兩邊一起寫在 `engine_lead.rs`，這裡只看不收的怎麼印。
+//! 移出本週沒有指令，直接用寫入的那層移；停在收尾、存壞的直接改暫存的資料檔。
+//! 底下那件在等電腦或額度時怎麼印，要有人扮控制程式，在 `cli_job_inbox.rs`。
 //! 保護不到：從真的 AI 裡下（用開發版的「當成誰」開關代替，認人那段見 `who_asks.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
 
+use foreman::store::writer::Writer;
+use foreman::store::{Actor, JobId, Move, OpenChildren, Opened, Shelf};
+use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use store_common::{dump, temp_dir};
+use store_common::{clock, dump, move_to, new_child, open_writer, temp_dir, to_children};
 
 const LEAD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tables/lead.toml");
 
@@ -23,6 +29,43 @@ id = "look"
 kind = "gate"
 title = "先看一下"
 "#;
+
+/// 開著的格子後面一關，退回會再進開著的格子。
+const AGAIN: &str = r#"title = "再來一批"
+name = "again"
+format = 12
+
+[[step]]
+id = "run"
+kind = "children"
+open = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看整體結果"
+reject_to = "run"
+"#;
+
+/// 交接後停在收尾。
+const WRAP: &str = r#"title = "收尾"
+name = "wrap"
+format = 7
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+const AT_GATE: &str = "停在第 1 格 look「先看一下」等你：關卡";
 
 struct Site {
     dir: PathBuf,
@@ -94,6 +137,86 @@ impl Site {
     fn ok(&self, table: &str, title: &str, more: &[&str], want: &str) {
         let got = self.new_as("person", table, title, more);
         assert_eq!(got, (Some(0), want.to_string(), String::new()));
+    }
+
+    /// 在工作 `lead` 底下加一件，不看印什麼。
+    fn under(&self, lead: JobId, table: &str, title: &str, more: &[&str]) {
+        let lead = lead.to_string();
+        let mut args = vec!["--under", &lead];
+        args.extend(more);
+        let (code, out, err) = self.new_as("person", table, title, &args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    }
+
+    fn table(&self, name: &str, text: &str) -> String {
+        let path = self.dir.join(format!("{name}.toml"));
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+
+    /// `job show`，要結束碼 0。
+    fn show(&self, job: JobId) -> String {
+        let (code, out, err) = self.run_as("person", &["job", "show", &job.to_string()]);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+        out
+    }
+
+    /// `job show` 裡「底下的工作」那行起的 `1 + kids` 行。
+    fn family(&self, lead: JobId, kids: usize) -> Vec<String> {
+        let out = self.show(lead);
+        let lines = out.lines().skip_while(|l| !l.starts_with("底下的工作（"));
+        lines.take(1 + kids).map(str::to_string).collect()
+    }
+
+    /// 單獨查這件，第一行「去處，」與「（第 N 版）」中間那段。
+    fn alone(&self, job: JobId) -> String {
+        let out = self.show(job);
+        // 標題有換行時第一行會被切開，所以從整份找。
+        let (_, rest) = out.split_once("」：").unwrap();
+        let (_, rest) = rest.split_once('，').unwrap();
+        rest.split_once("（第 ").unwrap().0.to_string()
+    }
+
+    fn shelve(&self, job: JobId, to: Shelf) {
+        let w = Writer::open(&self.db, clock()).unwrap();
+        move_to(&w.handle(), job, Move::To(to), Actor::Program).unwrap();
+    }
+
+    fn drop_it(&self, job: JobId, seen: &str) {
+        let job = job.to_string();
+        let args = ["job", "drop", &job, "--seen", seen, "--reason", "不做了"];
+        let (code, out, err) = self.run_as("person", &args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    }
+
+    fn approve(&self, job: JobId, seen: &str) -> (Option<i32>, String) {
+        let args = ["job", "approve", &job.to_string(), "--seen", seen];
+        let (code, out, err) = self.run_as("person", &args);
+        assert_eq!(err, "");
+        (code, out)
+    }
+
+    /// 核准不收：印這一句、結束碼 1、資料檔不變。
+    fn approve_refused(&self, seen: &str, want: &str) {
+        let before = dump(&self.db);
+        assert_eq!(self.approve(1, seen), (Some(1), format!("{want}\n")));
+        assert_eq!(dump(&self.db), before);
+    }
+
+    /// 直接改工作存著的狀態。
+    fn store_state(&self, job: JobId, sql: &str) {
+        let conn = Connection::open(&self.db).unwrap();
+        let sql = format!("UPDATE jobs SET state = {sql}, version = version + 1 WHERE id = ?1");
+        assert_eq!(conn.execute(&sql, [job]).unwrap(), 1);
+    }
+
+    /// 直接改成停在收尾（交了清單的收尾要真的 AI 走過才到得了）。
+    fn to_wrap_up(&self, job: JobId) {
+        self.store_state(
+            job,
+            r#"json_set(state, '$.status',
+             json('{"kind":"waiting_you","step":1,"run":2,"why":{"kind":"wrap_up"}}'))"#,
+        );
     }
 
     /// 在工作 1 底下加三件：當場開始的、排在它後面的、還沒決定哪週做的。
@@ -212,4 +335,224 @@ fn the_shipped_table_is_one_open_step() {
     let table = foreman_core::table::parse(&std::fs::read_to_string(Path::new(LEAD)).unwrap());
     let steps = table.unwrap().steps;
     assert_eq!(steps.len(), 1);
+}
+
+#[test]
+fn show_says_how_to_add_when_nothing_is_under_it() {
+    let s = site("s-none");
+    let want = format!(
+        "\n底下還沒有工作。要加：foreman job new <步驟表> --project <專案> --title \"<標題>\" --under 1 --now --db {}\n",
+        s.db.display()
+    );
+    let out = s.show(1);
+    assert!(out.contains(&want), "{out}");
+}
+
+/// 結束的也列、不算在「還沒結束」裡；標題有換行仍是一行；每件跟單獨查那件寫的一樣。
+#[test]
+fn show_lists_everything_under_it() {
+    let s = site("s-all");
+    let look = s.look();
+    s.under(1, &look, "先做", &["--now"]);
+    s.under(1, &look, "後\n做", &["--after", "2", "--now"]);
+    s.under(1, &look, "不做的", &["--now"]);
+    s.drop_it(4, "1");
+    assert_eq!(
+        s.family(1, 3),
+        [
+            "底下的工作（3 件，還沒結束 2 件）：".to_string(),
+            format!("   2  {AT_GATE} · 先做"),
+            "   3  按過開始、在等 · 後 做".to_string(),
+            "   4  取消了 · 不做的".to_string(),
+        ]
+    );
+    for (job, at) in [(2, AT_GATE), (3, "按過開始、在等"), (4, "取消了")] {
+        assert_eq!(s.alone(job), at);
+    }
+}
+
+/// 只剩收尾的算結束：列得出來，不算沒結束，也不擋核准。
+#[test]
+fn show_counts_one_with_only_leftovers_as_finished() {
+    let s = site("s-wrap");
+    std::fs::create_dir_all(s.dir.join("p")).unwrap();
+    std::fs::write(s.dir.join("p/a.md"), "交接\n").unwrap();
+    s.under(1, &s.table("wrap", WRAP), "收尾中", &["--now"]);
+    s.to_wrap_up(2);
+    let at = s.alone(2);
+    assert!(at.starts_with("程式已合併，"), "{at}");
+    assert_eq!(
+        s.family(1, 1),
+        [
+            "底下的工作（1 件，還沒結束 0 件）：".to_string(),
+            format!("   2  {at} · 收尾中"),
+        ]
+    );
+    let (code, out) = s.approve(1, "2");
+    assert_eq!(code, Some(0), "{out}");
+}
+
+/// 一件讀不出來不連累別件，結束碼照舊 0。
+#[test]
+fn show_still_lists_the_rest_when_one_cannot_be_read() {
+    let s = site("s-bad");
+    let look = s.look();
+    s.under(1, &look, "存壞的", &["--now"]);
+    s.under(1, &look, "好的", &["--now"]);
+    s.store_state(2, "'{}'");
+    let got = s.family(1, 2);
+    assert!(got[0].starts_with("底下的工作（2 件，"), "{got:?}");
+    assert!(got[1].starts_with("   2  讀不出來："), "{got:?}");
+    assert!(got[1].ends_with(" · 存壞的"), "{got:?}");
+    assert_eq!(got[2], format!("   3  {AT_GATE} · 好的"));
+}
+
+/// 被擱著的前面寫放在哪，本週的不寫。
+#[test]
+fn show_says_where_one_not_in_this_week_is() {
+    let s = site("s-place");
+    let look = s.look();
+    s.under(1, &look, "本週的", &["--now"]);
+    s.under(1, &look, "以後的", &["--now"]);
+    s.under(1, &look, "暫停的", &["--now"]);
+    s.under(1, &look, "沒決定的", &[]);
+    s.shelve(3, Shelf::Later);
+    s.shelve(4, Shelf::Paused);
+    assert_eq!(
+        s.family(1, 4),
+        [
+            "底下的工作（4 件，還沒結束 4 件）：".to_string(),
+            format!("   2  {AT_GATE} · 本週的"),
+            format!("   3  以後，{AT_GATE} · 以後的"),
+            format!("   4  暫停，{AT_GATE} · 暫停的"),
+            "   5  還沒決定哪週做，還沒開始 · 沒決定的".to_string(),
+        ]
+    );
+}
+
+/// 退回後再進開著的格子是新的一批，上一批不列。
+#[test]
+fn show_lists_only_the_current_batch() {
+    let s = site("s-again");
+    let (code, out, _) = s.new_as("person", &s.table("again", AGAIN), "兩批", &["--now"]);
+    assert_eq!(code, Some(0), "{out}");
+    s.under(2, &s.look(), "第一批", &["--now"]);
+    assert_eq!(s.family(2, 1).len(), 2);
+    s.drop_it(3, "1");
+    let (code, out) = s.approve(2, "2");
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!s.show(2).contains("底下的工作（"), "離開那一格就不列");
+    let args = ["job", "reject", "2", "--seen", "3", "--note", "再來"];
+    let (code, out, err) = s.run_as("person", &args);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let out = s.show(2);
+    assert!(out.contains("\n底下還沒有工作。要加："), "{out}");
+}
+
+/// 底下那件多一行寫在誰底下；統籌工作自己沒有。
+#[test]
+fn show_says_which_job_it_is_under() {
+    let s = site("s-up");
+    s.under(1, &s.look(), "底下的", &["--now"]);
+    let out = s.show(2);
+    assert_eq!(
+        out.lines().nth(2),
+        Some("在工作 1「把基礎功能補齊」底下"),
+        "{out}"
+    );
+    assert!(!s.show(1).contains("\n在工作 "));
+    // 上面那件的標題有換行，仍是一行。
+    s.under(1, LEAD, "底下的\n統籌", &["--now"]);
+    s.under(3, &s.look(), "再下一層", &["--now"]);
+    let out = s.show(4);
+    assert_eq!(
+        out.lines().nth(2),
+        Some("在工作 3「底下的 統籌」底下"),
+        "{out}"
+    );
+}
+
+/// 照清單一次開完的：底下每件也寫在誰底下，上面那件照舊不列。
+#[test]
+fn show_says_it_for_a_listed_batch_too_but_does_not_list_it() {
+    let dir = temp_dir("cl-s-batch");
+    let w = open_writer(&dir);
+    let db = dir.join("foreman.db");
+    let (parent, run, effect) = to_children(&w.handle(), &db, "大工作");
+    let children = vec![new_child("子一"), new_child("子二")];
+    let opened = (w.handle())
+        .open_children(OpenChildren {
+            effect,
+            parent,
+            run,
+            children,
+        })
+        .unwrap();
+    drop(w);
+    let s = Site { dir, db };
+    let Opened::Opened(kids) = opened else {
+        panic!("{opened:?}");
+    };
+    assert_eq!(kids.len(), 2);
+    for kid in kids {
+        let out = s.show(kid);
+        let want = format!("\n在工作 {parent}「大工作」底下\n");
+        assert!(out.contains(&want), "{out}");
+    }
+    let out = s.show(parent);
+    assert!(
+        !out.contains("底下的工作（") && !out.contains("底下還沒有工作"),
+        "{out}"
+    );
+}
+
+/// 有沒結束的寫出是哪幾件；它自己又不在本週時，仍先講這個。退回照舊。
+#[test]
+fn approve_says_which_ones_are_not_finished() {
+    let s = site("a-left");
+    let look = s.look();
+    for title in ["一", "二", "三"] {
+        s.under(1, &look, title, &["--now"]);
+    }
+    s.drop_it(3, "1");
+    let want = |v: i64| {
+        format!("沒有照做：工作 1 底下還有 2 件沒結束（2、4），都結束才能核准（第 {v} 版）")
+    };
+    s.approve_refused("4", &want(4));
+    let args = ["job", "reject", "1", "--seen", "4", "--note", "不好"];
+    let (code, out, _) = s.run_as("person", &args);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        out,
+        "沒有照做：工作 1 現在第 1 格 run 管著底下的工作，不收退回（第 4 版）\n"
+    );
+    s.shelve(1, Shelf::Later);
+    s.approve_refused("5", &want(5));
+    // README 抄的那句要跟真輸出一樣（編號不比）。
+    let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");
+    let readme = std::fs::read_to_string(readme).unwrap();
+    for part in ["件沒結束（", "），都結束才能核准（第 "] {
+        assert!(want(4).contains(part) && readme.contains(part), "{part}");
+    }
+}
+
+/// 都結束了、但它自己沒在走：寫先按開始，照印的做完就收。
+#[test]
+fn approve_says_to_start_it_first() {
+    let s = site("a-start");
+    let db = s.db.display().to_string();
+    let want = |why: &str, v: i64| {
+        format!(
+            "沒有照做：工作 1 {why}，不收核准；先 foreman job start 1 --seen {v} --db {db}，再照它印的版本號核准"
+        )
+    };
+    s.shelve(1, Shelf::Later);
+    s.approve_refused("2", &want("不在本週", 2));
+    s.shelve(1, Shelf::ThisWeek);
+    s.approve_refused("3", &want("還沒按開始", 3));
+    let (code, out, _) = s.run_as("person", &["job", "start", "1", "--seen", "3"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("（第 4 版）"), "{out}");
+    let (code, out) = s.approve(1, "4");
+    assert_eq!(code, Some(0), "{out}");
 }

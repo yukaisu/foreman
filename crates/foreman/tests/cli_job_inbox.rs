@@ -1375,6 +1375,51 @@ fn list_and_show_say_what_a_job_is_waiting_for() {
     assert_eq!(answer.join().unwrap(), "{\"waiting\":[1,2,3,5]}\n");
 }
 
+/// 統籌工作底下那件在等電腦時，清單寫的跟單獨查那件一樣；那句字寫死再比，不只比兩邊一樣。
+#[test]
+fn show_says_what_one_under_a_lead_is_waiting_for() {
+    let s = site("waiting-lead");
+    let lead = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tables/lead.toml");
+    let args = [
+        "job",
+        "new",
+        lead,
+        "--project",
+        "foreman",
+        "--title",
+        "統籌",
+        "--now",
+    ];
+    let o = s.run(&args);
+    assert_eq!(o.code, Some(0), "{o:?}");
+    s.new_job("one-ai", &["--under", "1", "--now"]);
+    s.new_job("one-ai", &["--under", "1", "--now"]);
+    let gate = Gate::new(true);
+    gate.publish(BTreeMap::from([(
+        2,
+        waits(Why::Busy, "電腦忙（等處理器），閒下來就做"),
+    )]));
+    let w = Writer::open(&s.db, clock()).unwrap();
+    let pairing = Arc::new(Pairing::new(Err("測試".to_string())));
+    let _inbox = Inbox::open(&s.db, &w, pairing, gate).unwrap();
+
+    let show = s.run(&["job", "show", "1"]);
+    assert_eq!(show.code, Some(0), "{show:?}");
+    for (job, status) in [
+        (
+            2,
+            "第 1 格 write 等電腦（執行編號 1）：電腦忙（等處理器），閒下來就做",
+        ),
+        (3, "第 1 格 write 正在做（執行編號 1）"),
+    ] {
+        let line = format!("{job:>4}  {status} · 試");
+        assert!(show.out.lines().any(|l| l == line), "{show:?}");
+        let alone = s.run(&["job", "show", &job.to_string()]);
+        let first = format!("工作 {job}「試」：本週，{status}（第 1 版）");
+        assert_eq!(alone.out.lines().next(), Some(first.as_str()));
+    }
+}
+
 /// 真的起控制程式：帳號停著時，指令寫得出它在等額度（`foreman run` 交給通道的是巡查寫的那一份）。
 #[test]
 fn a_real_control_program_tells_the_command_why_the_ai_waits() {

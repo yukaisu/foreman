@@ -39,12 +39,7 @@ pub fn run(ctx: &Ctx) -> u8 {
             Read::Ok(r) => {
                 let row = &r.row;
                 let steps = Steps::new(r.table.as_ref());
-                let status = (waiting.get(&row.id))
-                    .and_then(|w| text::waiting_status(&row.job.status, w, &steps))
-                    .unwrap_or_else(|| {
-                        let (status, place) = (&row.job.status, row.place);
-                        text::row_status(status, r.wrap_up, place, row.started, &steps)
-                    });
+                let status = text::where_at(r, waiting.get(&row.id), &steps);
                 line(
                     row.id,
                     text::place(row.place).to_string(),
