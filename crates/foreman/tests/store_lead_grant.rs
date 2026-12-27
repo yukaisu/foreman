@@ -1056,3 +1056,39 @@ id = "ok"
         assert_eq!(at(&w, id), end, "{key}");
     }
 }
+
+/// 這件自己的勾、〔做到好〕、統籌的勾同時有：審之前寫是誰放行的，跟停在核准計畫時寫的、最後歷史記的是同一個。
+/// 把 `plan_passes_by` 裡自己的勾與〔做到好〕對調會紅。
+#[test]
+fn who_lets_it_through_is_the_same_all_the_way() {
+    let mut w = World::empty("lead-by");
+    let (own, through) = (GrantWhat::Plan, GrantWhat::Through);
+    let cases: [(&str, &[GrantWhat], &str); 3] = [
+        ("own", &[own], "plan"),
+        ("through", &[through], "through"),
+        ("both", &[own, through], "plan"),
+    ];
+    for (key, ticks, by) in cases {
+        let top = lead(&mut w, key);
+        tick(&w, top, true);
+        let id = kid(&w, top, "一件");
+        give(&w, id, None, "");
+        for what in ticks {
+            send(&w, id, *what, true, web(&w, id)).unwrap();
+        }
+        mark(&w, id, true);
+        assert_eq!(off_by(&w, id), (Off::Grant, Some(by)), "{key}：方向");
+        w.approve(id);
+        give(&w, id, None, "甲");
+        assert_eq!(off_by(&w, id), (Off::Grant, Some(by)), "{key}：在審");
+        give(&w, id, NO, "");
+        assert_eq!(off_by(&w, id), (Off::Go, Some(by)), "{key}：停著");
+        mark(&w, id, false);
+        assert_eq!(
+            (at(&w, id), passed(&w, id)),
+            ("code".into(), vec![by.into()]),
+            "{key}"
+        );
+        assert!(ids(&w, top).is_empty(), "{key}：不是統籌放行的");
+    }
+}

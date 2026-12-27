@@ -705,23 +705,23 @@ pub(super) fn plan_passes_by(
     at: Option<usize>,
 ) -> Result<Option<GrantWhat>, StoreError> {
     let table = &frozen.table;
-    if plan_agreed(conn, job, table)? && !agreed_after_plan(conn, job, table, at)? {
-        let through = through_on(conn, job)?;
-        return Ok(Some(if through {
-            GrantWhat::Through
-        } else {
-            GrantWhat::Plan
-        }));
-    }
     let last = reviews_plan(table).into_iter().max();
+    if last.is_some() {
+        if given(conn, job, GrantWhat::Plan)? && !agreed_after_plan(conn, job, table, at)? {
+            return Ok(Some(GrantWhat::Plan));
+        }
+        if through_on(conn, job)? {
+            return Ok(Some(GrantWhat::Through));
+        }
+    }
     let reviewed = at.zip(last).is_some_and(|(at, review)| at > review);
     let by_lead = lead_plan(conn, job, frozen)? && (!reviewed || reviewed_as_is(conn, job, table)?);
     Ok(by_lead.then_some(GrantWhat::ChildrenPlan))
 }
 
-/// 眼前這份計畫交了才勾〔計畫審過就直接做〕、又沒開〔做到好〕：這份審過照舊停，退回重寫的才會自己過。
+/// 眼前這份計畫交了才勾〔計畫審過就直接做〕：這個勾過不了這份，退回重寫的才會自己過。
 /// `at` 是現在在第幾格：還沒走過交計畫的格子時，之後會再交一份，不算。
-pub(super) fn agreed_after_plan(
+fn agreed_after_plan(
     conn: &Connection,
     job: JobId,
     table: &Table,
@@ -729,7 +729,7 @@ pub(super) fn agreed_after_plan(
 ) -> Result<bool, StoreError> {
     let steps = gives(table, "plan");
     let past = (at.zip(steps.iter().max())).is_some_and(|(at, plan)| at > *plan);
-    if !past || through_on(conn, job)? {
+    if !past {
         return Ok(false);
     }
     let plan = last_passed(conn, job, &steps)?;

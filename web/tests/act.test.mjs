@@ -659,6 +659,25 @@ test('改成低等到第 10 秒才換版：一樣作廢、寫一句，不會無�
   assert.equal(sent.length, 0);
 });
 
+test('〔拿掉〕等第二下時指揮線被勾上：版本號沒變、比對值變了，一樣作廢、寫一句', async () => {
+  redrawing();
+  const [job] = view.snapshot.jobs;
+  const live = (off) => (view.snapshot.jobs = [{ ...job, buttons: { B76: { can: true, check: { risk: 'high', off } } } }]);
+  live('stay');
+  dropStale();
+  const off = { ...risk('拿掉', false), job: view.snapshot.jobs[0], check: { risk: 'high', off: 'stay' } };
+  assert.equal(await press(off), 'armed');
+  clock += 1000;
+  live('stay');
+  dropStale();
+  assert.equal(isArmed(off), true, '重抓、什麼都沒變的照等');
+  live('go');
+  dropStale();
+  assert.equal(said(), CHANGED_TEXT);
+  assert.equal(isArmed(off), false);
+  assert.equal(sent.length, 0);
+});
+
 test('第一下早就過了 3 秒才換版：不寫沒送出', async () => {
   dropStale();
   await press(approve());
