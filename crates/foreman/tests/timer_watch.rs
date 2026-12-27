@@ -562,7 +562,7 @@ fn a_stuck_look_that_cannot_be_written_says_why() {
     let (release, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let look: Look = Arc::new(move |_| {
-        drop(wait.lock().unwrap().recv());
+        let _ = wait.lock().unwrap().recv();
         Seen::Each(Vec::new())
     });
     r.s = TimerWatch::with(&r.db, Some(look));
