@@ -20,9 +20,15 @@
 # 兩種跑法都能再帶其中一個（scripts/checks.sh 用），檔裡一行一個顯示名（foreman/store_open）；名字不認得就結束碼 2：
 #   --skip 檔   這幾個不跑，總結多寫「N 個留給大檢查」。空的檔等於全跑。
 #   --only 檔   只跑這幾個，文件裡的範例測試也不跑。空的檔結束碼 2，不當成過。
+# 都能再帶 --leave 檔：這幾支測試不跑（scripts/checks-leave.txt），一行一支「foreman/<測試檔>::<測試名>」，# 開頭是註解。
+#   只能寫編進 all 的測試檔裡的；名字不認得、或一個檔全部被拿掉，結束碼 2。這次沒要跑的檔（--only 沒點到）寫了沒關係。
 # 有測試檔不過時，名字寫進 target/checks/red-tests.txt（一行一個，跑完才一次換上去，開跑先刪舊的）；
 # 另外有說不出是哪個檔的紅（文件範例、筆數對不上、起測試的那層出錯）時多一行 *。編譯不過、測試檔數對不上時不會有這份檔。
+# 跑到最後（不管過不過）會把這次跑了幾個測試檔寫進 target/checks/ran.txt，一樣開跑先刪舊的。
 # FOREMAN_TEST_JOBS=N   同時跑幾個，蓋過照核心數算的（1 到 999）。
+# FOREMAN_TEST_FILE_MAX=秒   一個測試檔最多跑多久，到了整串停掉、算不過。預設 300：平常最久的約 80 秒。
+#   為什麼要：有一支永遠不結束時，這套會一直拿著整台電腦共用的鎖，別人全部卡住。等鎖的時間不算。
+#   照父子關係找要停哪些；測試自己脫離出去的（背景服務）停不到，跟平常測試沒收乾淨時一樣。
 # 結束碼：全過 0；測試檔數對不上、有不過、沒回報或跑了不只一次 1；參數錯 2；編譯不過照 cargo 的結束碼。
 #
 # 一台電腦一次只跑一套，自己排隊：編完、要開始跑時才拿鎖檔 /tmp/foreman-full-test.lock（FOREMAN_TEST_LOCK 可以換），
@@ -34,16 +40,18 @@
 set -euo pipefail
 
 red="$(realpath "$(dirname "$0")/..")/target/checks/red-tests.txt"
+ran_file=${red%/*}/ran.txt
 usage() {
-  rm -f "$red"
+  rm -f "$red" "$ran_file"
   echo "$1" >&2
-  echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔]" >&2
+  echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔] [--leave 檔]" >&2
   exit 2
 }
 list_file=""
 expect=""
 skip_file=""
 only_file=""
+leave_file=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --list)
@@ -58,10 +66,14 @@ while [ $# -gt 0 ]; do
       expect=$2
       shift 2
       ;;
-    --skip | --only)
+    --skip | --only | --leave)
       [ $# -ge 2 ] || usage "$1 後面要接名單檔"
       [ -f "$2" ] || usage "找不到名單檔：$2"
-      if [ "$1" = --skip ]; then skip_file=$(realpath "$2"); else only_file=$(realpath "$2"); fi
+      case "$1" in
+        --skip) skip_file=$(realpath "$2") ;;
+        --only) only_file=$(realpath "$2") ;;
+        --leave) leave_file=$(realpath "$2") ;;
+      esac
       shift 2
       ;;
     *) usage "不認得的參數：$1" ;;
@@ -76,7 +88,7 @@ named=""
 if [ -n "$skip_file$only_file" ]; then named=$(grep . "${skip_file:-$only_file}" || true); fi
 if grep -qx '\*' <<< "$named"; then usage "上次有說不出是哪個檔的紅（名單裡的 *），要整套重跑"; fi
 # 刪上一次的紅名單：這次停在參數、編譯或哪裡，都不會被當成這次紅的。名單先讀進來才刪，拿紅名單當 --only 也行。
-rm -f "$red"
+rm -f "$red" "$ran_file"
 
 # 鎖檔寫相對路徑時照叫的人所在的資料夾算，所以在換資料夾之前先換成完整路徑。
 TEST_PARALLEL_LOCK=$(realpath -m "${FOREMAN_TEST_LOCK:-/tmp/foreman-full-test.lock}")
@@ -90,6 +102,9 @@ if [ "$cores" -lt 4 ]; then jobs=8; elif [ "$cores" -lt 8 ]; then jobs=6; else j
 jobs=${FOREMAN_TEST_JOBS:-$jobs}
 # 0 會讓 xargs 不限數量，所以不收。數字一個一個列：寫成範圍的話，有些語系會連全形數字都收。
 [[ "$jobs" =~ ^[123456789][0123456789]{0,2}$ ]] || usage "FOREMAN_TEST_JOBS 要是 1 到 999 的整數，收到：$jobs"
+TEST_PARALLEL_FILE_MAX=${FOREMAN_TEST_FILE_MAX:-300}
+[[ "$TEST_PARALLEL_FILE_MAX" =~ ^[123456789][0123456789]{0,4}$ ]] || usage "FOREMAN_TEST_FILE_MAX 要是 1 到 99999 的整數（秒），收到：$TEST_PARALLEL_FILE_MAX"
+export TEST_PARALLEL_FILE_MAX
 # 最慢的幾個先起，整套比較快結束；跟 target 名完全相等才算。只影響快慢。
 # stuck_hundred 單獨跑只要 16 秒，但吃 CPU，在 GitHub 上跟別人一起跑要 30～75 秒；太晚起的話最後只剩它在跑。
 # claude_check 真的等滿一次 60 秒，所以也排前面。
@@ -199,6 +214,28 @@ while IFS=$'\t' read -r exe dir show name; do
   echo "$show 拆成 $(ls "$names" | wc -l) 個測試檔"
 done <<< "$list"
 list=${split%$'\n'}
+# 從每個檔的測試名單拿掉 --leave 那幾支。名字先拿全部測試對過：測試改了名字時要停下來，不能變成又跑它、或默默少跑別支。
+if [ -n "$leave_file" ]; then
+  { grep -v -e '^#' -e '^[[:space:]]*$' "$leave_file" || true; } | sort -u > "$run/leave"
+  while IFS=$'\t' read -r _ _ show _ names; do
+    if [ -n "$names" ]; then sed "s|^|${show%/*}/|" "$names"; fi
+  done <<< "$list" > "$run/known"
+  odd=$(grep -vxF -f "$run/known" "$run/leave" || true)
+  if [ -n "$odd" ]; then
+    echo "不跑的名單上有不認得的測試：$(printf '%s\n' "$odd" | awk 'NR > 1 { printf "、" } { printf "%s", $0 }')" >&2
+    exit 2
+  fi
+  while IFS=$'\t' read -r _ _ show _ names; do
+    if [ -z "$names" ]; then continue; fi
+    awk -v p="${show%/*}/" 'FILENAME == ARGV[1] { out[$0]; next } !((p $0) in out)' "$run/leave" "$names" > "$run/kept"
+    if [ ! -s "$run/kept" ]; then
+      echo "照不跑的名單拿掉之後，$show 一支測試都不剩" >&2
+      exit 2
+    fi
+    cp "$run/kept" "$names"
+  done <<< "$list"
+  echo "照名單不跑 $(wc -l < "$run/leave") 支測試"
+fi
 # 照名單留下要跑的。名字先對過一次：打錯字、改了檔名時要停下來，不能默默少跑。
 later=0
 left_out=" "
@@ -246,9 +283,32 @@ ordered+=$(printf '%s\n' "$list" | awk -F'\t' -v s="$special" 'index(s, " " $4 "
 # 拿掉空行：xargs -d '\n' 會把空行也當成一個測試檔。
 ordered=$(printf '%s\n' "$ordered" | { grep -v '^$' || true; })
 
+# 時間到了還沒跑完就停掉。$1 是跑它的那支 bash，$2 是停掉之前先寫的記號檔。
+# 每秒看一次那支還在不在：它被砍掉時這裡跟著結束，不會在幾分鐘後照編號砍到別人。
+stop_when_late() {
+  local all pid me=$BASHPID
+  while [ "$SECONDS" -lt "$TEST_PARALLEL_FILE_MAX" ]; do
+    sleep 1
+    [ -e "/proc/$1" ] || return 0
+  done
+  : > "$2"
+  # 底下整串，不含自己與正在列清單的這幾支。先列好再停：上面的一停，底下的就認不出是誰開的。
+  all=$(ps -e -o pid=,ppid= | awk -v top="$1" -v me="$me" '
+    { up[$1] = $2 }
+    END { for (p in up) { for (q = p; q in up && q != top && q != me && q > 1; ) q = up[q]; if (q == top && p != top) print p } }')
+  for pid in $all; do kill -TERM "$pid" 2> /dev/null || true; done
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 0.2
+    for pid in $all; do if [ -e "/proc/$pid" ]; then continue 2; fi; done
+    return 0
+  done
+  for pid in $all; do kill -KILL "$pid" 2> /dev/null || true; done
+}
+export -f stop_when_late
+
 run_one() {
   export TEST_PARALLEL_RUNNER_PID=$BASHPID
-  local exe dir show names log s rc=0 secs ran skipped want pick=()
+  local exe dir show names log s rc=0 secs ran skipped want late watch pick=()
   IFS=$'\t' read -r exe dir show _ names <<< "$1"
   if [ -n "$names" ]; then
     # 只在這裡讀一次，後面數支數也用這份：中途名單不見時，才不會變成沒東西可比、少跑的當成過。
@@ -264,13 +324,31 @@ run_one() {
   log="$LOGS/${show//\//__}.log"
   printf '起             %s\n' "$show"
   s=$(date +%s.%N)
-  (
-    # 測試起的常駐程式會活得比整套久，不能讓它帶著鎖：指到鎖檔的代號在這裡全關掉（外面 `exec 9>鎖檔` 傳進來的也是）。
+  # 測試起的常駐程式會活得比整套久，不能讓它帶著鎖：指到鎖檔的代號在這裡全關掉（外面 `exec 9>鎖檔` 傳進來的也是）。
+  let_go() {
+    local fd
     for fd in "/proc/$BASHPID/fd/"*; do
       if [ "$fd" -ef "$TEST_PARALLEL_LOCK" ]; then eval "exec ${fd##*/}>&-"; fi
     done
+  }
+  # 放背景的是看時間的，不是測試：放背景的程式會不理 Ctrl-C，測試裡有靠它的。
+  late="$RESULTS.late.$BASHPID"
+  (
+    let_go
+    SECONDS=0
+    stop_when_late "$TEST_PARALLEL_RUNNER_PID" "$late"
+  ) < /dev/null > /dev/null 2>&1 &
+  watch=$!
+  (
+    let_go
     cd "$dir" && CARGO_MANIFEST_DIR="$dir" CARGO="$CARGO_BIN" exec "$exe" "${pick[@]}"
   ) > "$log" 2>&1 || rc=$?
+  if [ ! -e "$late" ]; then kill "$watch" 2> /dev/null || true; fi
+  wait "$watch" 2> /dev/null || true # 時間到的要等它停完
+  if [ -e "$late" ]; then
+    echo "超過 $TEST_PARALLEL_FILE_MAX 秒，停掉了：$show" >> "$log"
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+  fi
   secs=$(awk -v s="$s" -v e="$(date +%s.%N)" 'BEGIN { printf "%.1f", e - s }')
   # 只認最後一行 test result：測試自己又起的那支印的在前面。
   read -r ran skipped <<< "$(awk '/^test result:/ { l = $0 }
@@ -370,12 +448,13 @@ summary="$total 個測試檔：$((total - fail)) 過、$fail 不過；"
 if [ -n "$doc" ]; then summary+="文件裡的範例測試：$doc；"; fi
 if [ "$later" -gt 0 ]; then summary+="$later 個留給大檢查；"; fi
 echo "${summary}跑了 $secs 秒（最多同時 $jobs 個）"
+mkdir -p "${red%/*}"
+echo "$total" > "$ran_file"
 noname=no
 absent=$(printf '%s\n' "$missing" | grep -c . || true)
 # 沒回報的說得出名字；扣掉它們筆數還是對不上，才是說不出是哪個檔。
 if [ $((got + absent)) -ne "$total" ] || [ "$doc_ok" = no ] || [ "$xrc" -ne 0 ]; then noname=yes; fi
 if [ "$fail" -eq 0 ] && [ "$noname" = no ]; then exit 0; fi
-mkdir -p "$(dirname "$red")"
 {
   awk -F'\t' '$1 != 0 { print $3 }' "$RESULTS"
   if [ -n "$missing" ]; then printf '%s\n' "$missing"; fi

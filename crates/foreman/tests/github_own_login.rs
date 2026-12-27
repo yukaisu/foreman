@@ -15,6 +15,9 @@ use workspace_common::{act_with, site};
 /// 把 `claude_config` 改成（或多做）設這支程式自己的環境變數，這支會紅。
 #[test]
 fn the_decoy_never_reaches_our_own_gh() {
+    // foreman 跑自己的檢查時，給檢查腳本的就是誘餌登入，這支程式一出生就帶著。先拿掉，下面看到的才是 `claude_config` 漏的。
+    // 這支測試程式只有這一支測試，沒有別的執行緒在讀環境。
+    unsafe { std::env::remove_var(decoy::ENV) };
     let s = site("gh-own-login");
     s.coded(1, "pub fn a() { 1; }\n");
     let bin = s.dir.join("fake-gh");

@@ -248,6 +248,8 @@ mod outbound_real_gitleaks;
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../own_systemd.rs"]
+mod own_systemd;
 #[path = "../paused_work.rs"]
 mod paused_work;
 #[path = "../power_loss.rs"]

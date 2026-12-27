@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 自動檢查只有這一支，本機與 GitHub 都叫它（.github/workflows/ci.yml 跑 small、full.yml 跑 full）。
+# 自動檢查只有這一支，本機、GitHub（.github/workflows/ci.yml 跑 small、full.yml 跑 full）與 foreman 都叫它。
 #
 # bash scripts/checks.sh small   小檢查：合併前跑。跑得久的測試檔只挑跟這次改動有關的（怎麼挑見 long-tests.mjs），
 #                                真瀏覽器檢查改到畫面才跑。
@@ -12,6 +12,13 @@
 # 兩種都能帶：
 #   --no-browser                 不跑真瀏覽器檢查。
 #   --list                       只印會跑哪幾步、挑到哪幾個久的測試檔，不跑。
+#
+# bash scripts/checks.sh         沒帶模式，而且有 FOREMAN_REPORT：foreman 在它自己的工作裡叫的，照 README〈檢查腳本怎麼回報〉寫回報。
+#   每一步都跑、不自己重跑（foreman 會只點紅的那幾個再叫一次）。
+#   那個環境連不到這台電腦的使用者層 systemd，所以要用到的三步包在 scripts/own-systemd.sh 裡，另起一個只給測試用的。
+#   scripts/checks-leave.txt 那幾支在那裡跑不了，不跑、在回報列成跳過。讀的是工作分支上那份名單。
+#   回報裡的名字：測試檔是 foreman/<檔>，其他是步驟名；總數是測試檔數加步驟數加跳過的支數。
+#   結束碼 2 而且沒有回報：環境變數或名單不對、不知道測試跑了幾個檔、只重跑時私用的 systemd 起不來。
 #
 # 前面紅了後面照跑，一輪看到全部問題。結束碼：全過 0、有一步紅 1、參數錯 2。
 # 結果另存 target/checks/result.txt：一步一行，最後一行是「全過」或「紅：…」；沒跑完就沒有這份檔。
@@ -31,7 +38,8 @@ out=target/checks
 case " $* " in *" --list "*) ;; *) rm -f "$out/result.txt" ;; esac
 
 mode=${1:-}
-case "$mode" in small | full) shift ;; *) usage "第一個參數要是 small 或 full" ;; esac
+if [ -z "$mode" ] && [ -n "${FOREMAN_REPORT:-}" ]; then mode=job; fi
+case "$mode" in small | full) shift ;; job) ;; *) usage "第一個參數要是 small 或 full" ;; esac
 base=""
 browser=yes
 tests=yes
@@ -57,9 +65,57 @@ while [ $# -gt 0 ]; do
 done
 
 red=$out/red-tests.txt   # test-parallel.sh 寫的：這次不過的測試檔
+ran=$out/ran.txt         # test-parallel.sh 寫的：這次跑了幾個測試檔
 again=$out/red-first.txt # 大檢查第一次紅的那幾個，第二次只跑它們
 tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT
+
+# 說不出是哪個測試檔的紅（編譯失敗、文件範例沒過……）在回報裡叫這個名字，重跑時整步重跑。
+NONAME='測試（說不出是哪個檔）'
+STEPS=(排版 clippy 控制程式行數 網頁測試 瀏覽器配假資料 瀏覽器檢查自己有沒有壞 瀏覽器接真的控制程式)
+leave=scripts/checks-leave.txt
+inside=()     # 要用到使用者層 systemd 的步驟前面包這個
+only=no       # foreman 只點了幾個重跑
+whole=yes     # 測試那步整個跑（沒點名，或點到 NONAME）
+if [ "$mode" = job ]; then
+  report=$FOREMAN_REPORT
+  only_from=${FOREMAN_ONLY:-}
+  some=${FOREMAN_CHECKS:-}
+  # 測試裡會再起這支，不能沿用這次的。
+  unset FOREMAN_REPORT FOREMAN_ONLY FOREMAN_CHECKS
+  rm -f "$report"
+  refuse() {
+    echo "$1" >&2
+    exit 2
+  }
+  [ -z "${some// /}" ] || refuse "不認得的檢查種類：$some（這支每次都全跑，登記時不要帶 --pick）"
+  [ -f "$leave" ] || refuse "找不到不跑的名單：$leave"
+  grep -v -e '^#' -e '^[[:space:]]*$' "$leave" > "$tmp/left-out"
+  : > "$tmp/only-tests"
+  : > "$tmp/only-steps"
+  if [ -n "$only_from" ]; then
+    only=yes
+    whole=no
+    while IFS= read -r name || [ -n "$name" ]; do
+      case "$name" in
+        "") ;;
+        "$NONAME") whole=yes ;;
+        */*) echo "$name" >> "$tmp/only-tests" ;;
+        *)
+          printf '%s\n' "${STEPS[@]}" | grep -qxF -- "$name" || refuse "只重跑的名單上有不認得的名字：$name"
+          echo "$name" >> "$tmp/only-steps"
+          ;;
+      esac
+    done < "$only_from" || refuse "讀不到只重跑的名單：$only_from"
+    [ "$whole" = yes ] || [ -s "$tmp/only-tests" ] || [ -s "$tmp/only-steps" ] || refuse "只重跑的名單是空的：$only_from"
+  fi
+  inside=(env "OWN_SYSTEMD_FAILED=$tmp/no-systemd" bash scripts/own-systemd.sh)
+fi
+# 這次要不要跑這一步。
+wanted() {
+  if [ "$only" = no ]; then return 0; fi
+  if [ "$1" = 測試 ]; then [ "$whole" = yes ] || [ -s "$tmp/only-tests" ]; else grep -qxF -- "$1" "$tmp/only-steps"; fi
+}
 
 # 改到這些要看畫面有沒有壞。
 UI='^(web/(js|css|assets|fixtures)/|web/(index\.html|security-headers\.json)$|scripts/web-(check|dev)\.mjs$)'
@@ -105,6 +161,8 @@ fi
 
 done_steps=() # 每一步的結果，一步一行
 bad=()        # 紅的那幾步
+count=0       # 跑了幾步
+tests_rc=""   # 測試那步的結束碼，沒跑是空的
 names=()      # --list 時會跑的那幾步
 
 # 印在步驟名後面：哪幾個測試檔紅。只有「*」時說不出是哪個檔。
@@ -146,8 +204,16 @@ step() {
   local name=$1 retry=$2 rc=0 start=$SECONDS said note=""
   shift 2
   if [ "$list" = yes ]; then names+=("$name"); return; fi
+  wanted "$name" || return 0
+  count=$((count + 1))
   echo "==== $name"
-  together "$@" || rc=$?
+  if [ "$mode" = job ]; then
+    # 每一步的輸出另外留一份，最後要再列紅的那幾步。先寫檔再印，不接 `tee`：步驟留下背景程式時，接著的 `tee` 會一直等。
+    together "$@" > "$tmp/said-$name" 2>&1 || rc=$?
+    cat "$tmp/said-$name"
+  else
+    together "$@" || rc=$?
+  fi
   said=過
   if [ "$rc" -ne 0 ] && [ "$mode" = full ] && [ "$retry" != - ]; then
     echo "==== $name：第一次紅，再跑一次"
@@ -156,6 +222,7 @@ step() {
     if [ "$rc" -eq 0 ]; then said="第一次紅，再跑過了"; fi
   fi
   if [ "$name" = 測試 ]; then
+    tests_rc=$rc
     if [ "$rc" -ne 0 ]; then note=$(which_red "$red"); elif [ "$said" != 過 ]; then note=$(which_red "$again"); fi
   fi
   if [ "$rc" -ne 0 ]; then
@@ -172,10 +239,14 @@ same() { "$@"; }
 rust_tests() {
   local config
   config=$(mktemp -d "$tmp/config.XXXXXX") || return 1
-  XDG_CONFIG_HOME=$config bash scripts/test-parallel.sh "$@"
+  XDG_CONFIG_HOME=$config "${inside[@]}" bash scripts/test-parallel.sh "$@"
 }
 run_tests() {
-  rm -f "$red" "$again"
+  rm -f "$red" "$again" "$ran"
+  if [ "$mode" = job ]; then
+    if [ "$whole" = yes ]; then rust_tests --leave "$leave"; else rust_tests --leave "$leave" --only "$tmp/only-tests"; fi
+    return
+  fi
   if [ -s "$tmp/skip" ]; then rust_tests --skip "$tmp/skip"; else rust_tests; fi
 }
 # 說得出是哪幾個檔紅，才只重跑那幾個；編譯失敗、文件範例沒過這種說不出檔名的，整步重跑，不能拿空名單當成過。
@@ -188,11 +259,11 @@ rerun_tests() {
     rust_tests
   fi
 }
-web_tests() { node --test web/tests/*.test.mjs; }
+web_tests() { "${inside[@]}" node --test web/tests/*.test.mjs; }
 real_browser() {
   cargo build --locked -p foreman || return 1
   # 這支直接叫剛編好的開發版下指令，不經 cargo，跟 test-parallel.sh 一樣補「當成你本人」（見 .cargo/config.toml）。
-  FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}" node scripts/web-check.mjs --foreman "${CARGO_TARGET_DIR:-target}/debug/foreman" --out target/web-shots-real
+  FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}" "${inside[@]}" node scripts/web-check.mjs --foreman "${CARGO_TARGET_DIR:-target}/debug/foreman" --out target/web-shots-real
 }
 
 if [ "$list" = no ]; then mkdir -p "$out"; fi
@@ -206,7 +277,7 @@ if [ "$browser" = no ]; then
   if [ "$mode" = full ]; then left+=("沒跑：瀏覽器"); elif [ "$ui" = yes ]; then left+=("沒跑：瀏覽器，本機與大檢查會跑"); fi
 else
   if [ "$ui" = yes ]; then step 瀏覽器配假資料 same node scripts/web-check.mjs; fi
-  if [ "$mode" = full ]; then
+  if [ "$mode" != small ]; then
     step 瀏覽器檢查自己有沒有壞 same node scripts/web-check.mjs --self-test
     step 瀏覽器接真的控制程式 same real_browser
   fi
@@ -224,4 +295,67 @@ printf '%s\n' "${done_steps[@]}" "$last" > "$out/result.txt.new"
 mv "$out/result.txt.new" "$out/result.txt"
 echo "==== 結果"
 cat "$out/result.txt"
-[ ${#bad[@]} -eq 0 ]
+if [ "$mode" != job ]; then
+  [ ${#bad[@]} -eq 0 ]
+  exit
+fi
+
+# 以下只有 foreman 叫的時候：寫回報。
+# 紅的名字，一行一個。
+{
+  for name in "${STEPS[@]}"; do
+    if printf '%s\n' "${bad[@]}" | grep -qxF -- "$name"; then echo "$name"; fi
+  done
+  if [ "${tests_rc:-0}" -ne 0 ]; then
+    if [ -s "$red" ]; then grep -vx '\*' "$red"; fi
+    if [ ! -s "$red" ] || grep -qx '\*' "$red"; then
+      # 說不出是哪個檔：這次點名的都當成還紅。foreman 重跑後只看點名的名字在不在，不列就等於說它們過了。
+      echo "$NONAME"
+      cat "$tmp/only-tests"
+    elif [ "$only" = yes ] && [ "$whole" = yes ]; then
+      # 整步重跑還有紅的，不管紅的是誰，點名的這一個都沒過。
+      echo "$NONAME"
+    fi
+  fi
+} | awk '!seen[$0]++' > "$tmp/reds"
+: > "$tmp/skipped"
+if [ -e "$tmp/no-systemd" ]; then
+  # 不是程式的問題。第一次跑：回報 0 個，foreman 會停下等人。重跑時回報 0 個的話，AI 看到的是第一次的輸出，
+  # 會去修沒壞的東西；不寫回報，附給它的才是這一次的最後幾行。
+  echo "==== 私用 systemd 起不來，不是程式的問題：$(cat "$tmp/no-systemd")"
+  [ "$only" = no ] || exit 2
+  : > "$tmp/reds"
+  total=0
+else
+  # 參數或名單不對時 test-parallel.sh 回 2，原因在上面它印的那行。
+  if [ "${tests_rc:-0}" -eq 2 ]; then refuse "測試沒有跑：$(tail -n 3 "$tmp/said-測試")"; fi
+  if [ -n "$tests_rc" ] && [ -s "$ran" ]; then
+    files=$(cat "$ran")
+  elif [ -n "$tests_rc" ] && { [ "$tests_rc" -eq 0 ] || [ -s "$red" ]; }; then
+    refuse "測試那步跑完了，卻沒寫跑了幾個測試檔（$ran），不能當成過"
+  else
+    files=$(grep -c / "$tmp/reds") # 編譯失敗、這次沒跑測試那步：不知道有幾個，用列得出名字的
+  fi
+  cat "$tmp/left-out" > "$tmp/skipped"
+  total=$((files + count + $(wc -l < "$tmp/skipped")))
+fi
+jq -n --argjson total "$total" --rawfile red "$tmp/reds" --rawfile skipped "$tmp/skipped" '
+  def names: split("\n") | map(select(. != ""));
+  { format: 1, total: $total, red: ($red | names), skipped: ($skipped | names) }' > "$report.new" || refuse "寫不出回報"
+mv "$report.new" "$report" || refuse "寫不出回報"
+[ -s "$tmp/reds" ] || exit 0
+
+# foreman 只把最後 20 行給 AI：這裡最多 18 行，再列一次紅的是哪幾個、各自最後幾行。
+n=$(wc -l < "$tmp/reds")
+shown=$((n > 5 ? 5 : n))
+echo "==== 紅的 $n 個：$(joined < "$tmp/reds")"
+while IFS= read -r name; do
+  case "$name" in
+    */*) log=target/test-logs/${name//\//__}.log ;;
+    "$NONAME") log=$tmp/said-測試 ;;
+    *) log=$tmp/said-$name ;;
+  esac
+  echo "-- $name"
+  if [ -f "$log" ]; then grep -v '^[[:space:]]*$' "$log" | tail -n $((17 / shown - 1)); fi
+done < <(head -n "$shown" "$tmp/reds")
+exit 1

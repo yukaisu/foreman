@@ -3,6 +3,8 @@
 //! - 大檢查一項不少，任何一項紅整輪就紅，前面紅了後面照跑。
 //! - `--no-tests` 只少跑 Rust 測試、寫明沒跑，而且只有 GitHub 上收；測試拿到的設定檔位置是新的空資料夾。
 //! - 紅了再跑一次：偶發的會過而且記得下來，真的壞的不會變綠；說不出是哪個檔紅時整步重跑。
+//! - foreman 叫的那種（沒帶模式、有 `FOREMAN_REPORT`）：每一種沒過都在回報裡、重跑也不會變成過、起不來不當成過；
+//!   判過不過用正式的 `check_run`，不自己另寫一套。跳過名單上的每一支都還找得到。
 //! - 清單沒寫錯：每個程式檔都有久的測試認領或寫了理由，久的測試直接讀的檔都有寫到。
 //!
 //! 邊界：兩支腳本複製到暫存 git repo 跑，那裡的 `long-tests.mjs` 換成兩個久測試的小清單；`cargo`、`node`、
@@ -16,6 +18,8 @@ mod exec_file;
 #[path = "scratch/mod.rs"]
 mod scratch;
 
+use foreman_core::check_report;
+use foreman_core::check_run::{self, Attempt, First, Verdict};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -236,6 +240,9 @@ impl Site {
             .env_remove("CARGO_TARGET_DIR")
             // 在 GitHub 上跑這些測試時它本來就有值，不拿掉就驗不到「本機會被拒絕」。
             .env_remove("GITHUB_ACTIONS")
+            .env_remove(check_report::REPORT_ENV)
+            .env_remove(check_report::ONLY_ENV)
+            .env_remove(check_report::CHECKS_ENV)
             .envs(vars.iter().copied())
             .output()
             .unwrap();
@@ -950,4 +957,383 @@ fn problems_in_the_list_are_named() {
         assert!(said.starts_with("slow_web 會讀 repo 根目錄底下的檔"), "{text}\n{said}");
         s.reset();
     }
+}
+
+/// foreman 叫的那種用的假 test-parallel.sh：記下怎麼被叫、拿到哪些不該有的變數，再照 `$T` 演。
+/// `$T` 是「結束碼 紅的檔（逗號隔開，- 是沒有名單） 跑了幾個檔（- 是沒寫）」，兩段用 `;` 隔開時第二段給帶 `--only` 或重跑的那次。
+const JOB_TESTS_SH: &str = r#"#!/bin/sh
+echo "test-parallel $(echo "$*" | sed "s|--only .*|--only $(cat "${4:-/dev/null}" | tr '\n' ' ')|")" >> "$LOG"
+for v in FOREMAN_REPORT FOREMAN_ONLY FOREMAN_CHECKS OWN_SYSTEMD_FAILED; do
+  eval "[ -z \"\${$v+x}\" ]" || echo "漏進來的變數 $v" >> "$LOG"
+done
+[ ! -e target/checks/red-tests.txt ] && [ ! -e target/checks/ran.txt ] || echo "開跑時還留著上一次的" >> "$LOG"
+set -f; set -- $T
+echo "測試印的第一行"; echo "測試印的最後一行"
+mkdir -p target/test-logs
+if [ "$2" != - ]; then
+  for n in $(echo "$2" | tr , ' '); do
+    echo "$n" >> target/checks/red-tests.txt
+    seq -f "$n 的第 %g 行" 40 > "target/test-logs/$(echo "$n" | sed 's|/|__|g').log"
+  done
+fi
+[ "$3" = - ] || echo "$3" > target/checks/ran.txt
+exit "$1"
+"#;
+
+/// 假的私用 systemd：照跑，或演起不來。
+const OWN_SH: &str = r#"
+mark=$OWN_SYSTEMD_FAILED
+unset OWN_SYSTEMD_FAILED
+echo "包起來 $*" | sed 's/ --leave.*//' >> "$LOG.inside"
+if [ -n "$NO_SYSTEMD" ]; then echo 假裝起不來 > "$mark"; exit 3; fi
+exec "$@"
+"#;
+
+const NONAME: &str = "測試（說不出是哪個檔）";
+const LEFT: &[&str] = &["foreman/quick::一", "foreman/quick::二"];
+const OK: &str = "0 - 7";
+
+/// foreman 叫一次的樣子。
+struct Job {
+    ran: Ran,
+    /// 交給正式判斷函式的那份。
+    attempt: Attempt,
+}
+
+impl Job {
+    fn total(&self) -> u32 {
+        self.attempt.report.as_ref().expect(&self.ran.all).total
+    }
+    fn red(&self) -> Vec<&str> {
+        let report = self.attempt.report.as_ref().expect(&self.ran.all);
+        report.red.iter().map(String::as_str).collect()
+    }
+    fn no_report(&self) -> bool {
+        self.attempt.report.is_err()
+    }
+}
+
+impl Site {
+    fn for_job(test: &str) -> Site {
+        let s = Site::new(test);
+        s.write("scripts/test-parallel.sh", JOB_TESTS_SH);
+        s.write("scripts/own-systemd.sh", OWN_SH);
+        let names = LEFT.join("\n");
+        s.write("scripts/checks-leave.txt", &format!("# 原因\n\n{names}\n"));
+        s
+    }
+
+    /// 照 foreman 的叫法跑一次；`only` 是只重跑哪幾個，`tests` 是假測試怎麼演（見 `JOB_TESTS_SH`）。
+    fn job(&self, only: Option<&[&str]>, tests: &str, vars: &[(&str, &str)]) -> Job {
+        let report = self.dir.join("report.json");
+        // 上一次留下的「全過」：這次停在哪裡都不能被讀成這次的。
+        std::fs::write(&report, r#"{"format":1,"total":9,"red":[],"skipped":[]}"#).unwrap();
+        let list = self.dir.join("only.txt");
+        let mut all = vec![
+            (check_report::REPORT_ENV, report.to_str().unwrap()),
+            (check_report::CHECKS_ENV, ""),
+            ("T", tests),
+        ];
+        if let Some(names) = only {
+            let text: String = names.iter().map(|n| format!("{n}\n")).collect();
+            std::fs::write(&list, text).unwrap();
+            all.push((check_report::ONLY_ENV, list.to_str().unwrap()));
+        }
+        all.extend(vars);
+        let ran = self.run(&[], &all);
+        let report = match std::fs::read_to_string(&report) {
+            Ok(text) => check_report::parse(&text),
+            Err(_) => Err("沒寫回報".to_string()),
+        };
+        let attempt = Attempt {
+            code: ran.code,
+            report,
+            output: ran.all.clone(),
+        };
+        Job { ran, attempt }
+    }
+
+    /// 照 foreman 的做法走完一輪：有紅的就只重跑紅的，用正式的判斷函式下結論。
+    fn round(&self, first: (&str, &[(&str, &str)]), again: (&str, &[(&str, &str)])) -> Verdict {
+        let one = self.job(None, first.0, first.1);
+        let red = match check_run::first(&one.attempt) {
+            Err(why) => return Verdict::Fail(why),
+            Ok(First::Clean) => None,
+            Ok(First::Rerun(names)) => {
+                let only: Vec<&str> = names.iter().map(String::as_str).collect();
+                let two = self.job(Some(&only), again.0, again.1);
+                match check_run::rerun(&names, &two.attempt) {
+                    Err(why) => return Verdict::Fail(why),
+                    Ok(still) => Some(still),
+                }
+            }
+        };
+        let report = one.attempt.report.unwrap();
+        let round = check_run::round(report, red, &one.attempt.output, true);
+        check_run::judge(&[round], &[])
+    }
+}
+
+/// 沒帶模式時跑的跟大檢查一樣多，每一步只跑一次；要用到使用者層 systemd 的三步都包起來。
+#[test]
+fn a_job_runs_every_step_and_reports_what_it_left_out() {
+    let s = Site::for_job("job-ok");
+    // 上一輪留下的：不能算到這一輪。
+    s.write("target/checks/red-tests.txt", "foreman/old\n");
+    s.write("target/checks/ran.txt", "99\n");
+    let job = s.job(None, OK, &[]);
+    let mut want: Vec<&str> = FULL.to_vec();
+    want[2] = "test-parallel --leave scripts/checks-leave.txt";
+    assert_eq!(job.ran.log, want, "{}", job.ran.all);
+    assert_eq!(job.ran.code, Some(0), "{}", job.ran.all);
+    let report = job.attempt.report.as_ref().unwrap();
+    assert_eq!(report.skipped, LEFT);
+    // 7 個測試檔、8 步、跳過 2 支。
+    assert_eq!((report.total, report.red.len()), (17, 0));
+    let inside = std::fs::read_to_string(s.dir.join("calls.log.inside")).unwrap();
+    assert_eq!(
+        inside.lines().collect::<Vec<_>>(),
+        [
+            "包起來 bash scripts/test-parallel.sh",
+            "包起來 node --test web/tests/a.test.mjs",
+            "包起來 node scripts/web-check.mjs --foreman target/debug/foreman --out target/web-shots-real",
+        ]
+    );
+    // 平常那兩種不包、不帶名單。
+    std::fs::remove_file(s.dir.join("calls.log.inside")).unwrap();
+    let ran = s.run(&["full"], &[("T", OK)]);
+    assert_eq!(ran.log[2], "test-parallel", "{}", ran.all);
+    assert!(!s.dir.join("calls.log.inside").exists());
+    // 沒有要寫回報時，沒帶模式照舊是參數錯。
+    assert_eq!(s.run(&[], &[]).code, Some(2));
+    assert_eq!(s.run(&["job"], &[]).code, Some(2));
+}
+
+/// 任何一步紅：回報裡有它的名字、後面照跑；單獨重跑只跑那一步。
+#[test]
+fn a_red_step_is_named_and_rerun_alone() {
+    let s = Site::for_job("job-step");
+    for (bad, step) in [
+        (FULL[0], "排版"),
+        (FULL[1], "clippy"),
+        (FULL[3], "控制程式行數"),
+        (FULL[4], "網頁測試"),
+        (FULL[5], "瀏覽器配假資料"),
+        (FULL[6], "瀏覽器檢查自己有沒有壞"),
+        (FULL[7], "瀏覽器接真的控制程式"),
+        (FULL[8], "瀏覽器接真的控制程式"),
+    ] {
+        let job = s.job(None, OK, &[("BAD", bad)]);
+        assert_eq!((job.ran.code, job.red()), (Some(1), vec![step]), "{bad}");
+        let again = s.job(Some(&[step]), "9 - -", &[]);
+        assert_eq!((again.ran.code, again.red().len()), (Some(0), 0), "{step}");
+        assert!(again.total() > 0, "共 0 個會被當成還紅");
+        assert!(
+            again.ran.log.contains(&bad.to_string()),
+            "{:?}",
+            again.ran.log
+        );
+        let most = if step == "瀏覽器接真的控制程式" {
+            2
+        } else {
+            1
+        };
+        assert!(again.ran.log.len() <= most, "{step}：{:?}", again.ran.log);
+        assert_eq!(s.round((OK, &[("BAD", bad)]), (OK, &[])), Verdict::Pass);
+        let still = s.round((OK, &[("BAD", bad)]), (OK, &[("BAD", bad)]));
+        assert!(matches!(still, Verdict::Fail(_)), "{step}：{still:?}");
+    }
+}
+
+/// 測試那步第一次與重跑各種樣子的每一種組合：只有「重跑時真的全過」才會過。
+#[test]
+fn no_order_of_test_results_turns_a_real_red_green() {
+    let s = Site::for_job("job-orders");
+    let kinds = [
+        ("全過", OK),
+        ("甲檔紅", "1 foreman/a 7"),
+        ("乙檔紅", "1 foreman/b 7"),
+        ("甲檔紅、另有說不出的", "1 foreman/a,* 7"),
+        ("編譯失敗", "101 - -"),
+        ("沒寫跑了幾個", "0 - -"),
+        ("名單不對", "2 - -"),
+    ];
+    for (one, first) in kinds {
+        for (two, again) in kinds {
+            let got = s.round((first, &[]), (again, &[]));
+            // 沒寫跑了幾個、名單不對：第一次就沒有回報，不會重跑。
+            let rerun = ["甲檔紅", "乙檔紅", "甲檔紅、另有說不出的", "編譯失敗"].contains(&one);
+            // 只點了甲檔，重跑回報紅的卻是乙檔：不會發生（只跑點到的），foreman 也只看點名的。
+            let other = [("甲檔紅", "乙檔紅"), ("乙檔紅", "甲檔紅")].contains(&(one, two));
+            if other {
+                continue;
+            }
+            let pass = one == "全過" || (rerun && two == "全過");
+            assert_eq!(got == Verdict::Pass, pass, "先{one}、重跑{two}：{got:?}");
+            assert!(
+                !matches!(got, Verdict::Stop(_)),
+                "先{one}、重跑{two}：{got:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn red_test_files_are_rerun_by_name_and_the_unnamed_rerun_the_whole_step() {
+    let s = Site::for_job("job-names");
+    let whole = "test-parallel --leave scripts/checks-leave.txt";
+    let job = s.job(None, "1 foreman/a,foreman/b 7", &[]);
+    assert_eq!(job.red(), ["foreman/a", "foreman/b"]);
+    let again = s.job(Some(&["foreman/a", "foreman/b"]), "0 - 2", &[]);
+    let line = format!("{whole} --only foreman/a foreman/b");
+    assert_eq!(again.ran.log, [line], "{}", again.ran.all);
+    assert_eq!((again.ran.code, again.total()), (Some(0), 5));
+
+    // 說不出是哪個檔：整步重跑，不能只跑說得出名字的那個。
+    let job = s.job(None, "1 foreman/a,* 7", &[]);
+    assert_eq!(job.red(), ["foreman/a", NONAME]);
+    let again = s.job(Some(&job.red()), OK, &[]);
+    assert_eq!(again.ran.log, [whole], "{}", again.ran.all);
+    // 編譯失敗：不知道有幾個測試檔，總數照樣放得下列出來的。
+    let job = s.job(None, "101 - -", &[]);
+    assert_eq!((job.red(), job.total()), (vec![NONAME], 10));
+    // 重跑時才編譯失敗：點名的都還紅。
+    let again = s.job(Some(&["foreman/a", "foreman/b"]), "101 - -", &[]);
+    assert_eq!(again.red(), [NONAME, "foreman/a", "foreman/b"]);
+}
+
+/// 停下或退回，都不能是「過」，而且第一次就沒有回報。
+#[test]
+fn a_job_that_cannot_tell_writes_no_report() {
+    let s = Site::for_job("job-refuse");
+    let refused = |job: Job, why: &str, ran: bool| {
+        assert_eq!(job.ran.code, Some(2), "{why}：{}", job.ran.all);
+        assert!(job.no_report(), "{why}：留著舊的回報");
+        assert!(job.ran.all.contains(why), "{why}：{}", job.ran.all);
+        assert_eq!(!job.ran.log.is_empty(), ran, "{why}：{:?}", job.ran.log);
+    };
+    let checks = [(check_report::CHECKS_ENV, "web")];
+    refused(s.job(None, OK, &checks), "不認得的檢查種類：web", false);
+    refused(s.job(Some(&[]), OK, &[]), "名單是空的", false);
+    refused(s.job(Some(&["", ""]), OK, &[]), "名單是空的", false);
+    refused(
+        s.job(Some(&["排版", "沒這步"]), OK, &[]),
+        "不認得的名字：沒這步",
+        false,
+    );
+    refused(s.job(Some(&["測試"]), OK, &[]), "不認得的名字：測試", false);
+    let gone = [(check_report::ONLY_ENV, "/沒有這個檔")];
+    refused(s.job(None, OK, &gone), "讀不到只重跑的名單", false);
+    refused(s.job(None, "0 - -", &[]), "沒寫跑了幾個測試檔", true);
+    refused(
+        s.job(None, "2 - -", &[]),
+        "測試沒有跑：測試印的第一行",
+        true,
+    );
+
+    s.write("scripts/checks-leave.txt", "# 只剩原因\n");
+    let job = s.job(None, OK, &[]);
+    assert_eq!((job.ran.code, job.total()), (Some(0), 15), "空的就是都要跑");
+    std::fs::remove_file(s.repo().join("scripts/checks-leave.txt")).unwrap();
+    refused(s.job(None, OK, &[]), "找不到不跑的名單", false);
+}
+
+/// 私用的 systemd 起不來不是程式的錯：第一次停下等人；重跑時不過，而且 AI 看得到那句話。
+#[test]
+fn no_private_systemd_never_passes_and_says_why() {
+    let s = Site::for_job("job-no-systemd");
+    let none = &[("NO_SYSTEMD", "1")][..];
+    let stop = s.round((OK, none), (OK, &[]));
+    assert!(
+        matches!(&stop, Verdict::Stop(w) if w.contains("共 0 個")),
+        "{stop:?}"
+    );
+    for first in [("1 foreman/a 7", &[][..]), (OK, &[("BAD", FULL[4])])] {
+        let got = s.round(first, (OK, none));
+        assert!(
+            matches!(&got, Verdict::Fail(w) if w.contains("私用 systemd 起不來，不是程式的問題")),
+            "{got:?}"
+        );
+    }
+}
+
+/// foreman 只把最後 20 行給 AI：紅的名字與各自最後幾行都要在裡面。
+#[test]
+fn the_last_lines_name_every_red_and_show_its_end() {
+    let s = Site::for_job("job-tail");
+    let job = s.job(None, "1 foreman/a,foreman/b 7", &[("BAD", FULL[8])]);
+    let tail = check_run::tail(&job.ran.all);
+    for want in [
+        "==== 紅的 3 個：瀏覽器接真的控制程式、foreman/a、foreman/b",
+        "foreman/a 的第 40 行",
+        "foreman/b 的第 40 行",
+    ] {
+        assert!(tail.lines().any(|l| l == want), "少了「{want}」：{tail}");
+    }
+    let many: Vec<String> = (0..30).map(|i| format!("foreman/m{i}")).collect();
+    let job = s.job(None, &format!("1 {} 40", many.join(",")), &[]);
+    let tail = check_run::tail(&job.ran.all);
+    assert!(
+        tail.contains("==== 紅的 30 個") && tail.contains("foreman/m29"),
+        "{tail}"
+    );
+    let job = s.job(None, "101 - -", &[]);
+    let tail = check_run::tail(&job.ran.all);
+    assert!(tail.contains("測試印的最後一行"), "{tail}");
+}
+
+/// 工作改到檢查腳本時，foreman 把主分支那版換個名字放在旁邊跑，一樣找得到 repo。
+#[test]
+fn the_main_copy_placed_beside_it_works() {
+    let s = Site::for_job("job-main-copy");
+    let scripts = s.repo().join("scripts");
+    let report = s.dir.join("r.json");
+    std::fs::copy(
+        scripts.join("checks.sh"),
+        scripts.join(".foreman-main-checks"),
+    )
+    .unwrap();
+    std::fs::write(scripts.join("checks.sh"), "exit 1\n").unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let out = Command::new("bash")
+        .arg(scripts.join(".foreman-main-checks"))
+        .env("PATH", format!("{}:{path}", s.dir.join("bin").display()))
+        .env("REAL_NODE", real_node())
+        .env("LOG", s.dir.join("calls.log"))
+        .env("T", OK)
+        .env_remove(check_report::ONLY_ENV)
+        .env_remove(check_report::CHECKS_ENV)
+        .env(check_report::REPORT_ENV, &report)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let text = std::fs::read_to_string(&report).unwrap();
+    assert_eq!(check_report::parse(&text).unwrap().total, 17);
+}
+
+/// 跳過名單上的每一支都還在：改了測試名而名單沒跟著改，foreman 的每件工作都會停在「不認得」，
+/// 平常的小檢查與大檢查卻不讀這份名單，只有這裡抓得到。
+#[test]
+fn every_test_left_out_still_exists() {
+    let list = std::fs::read_to_string(repo_file("scripts/checks-leave.txt")).unwrap();
+    let mut seen = 0;
+    for line in list
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let (file, name) = line
+            .strip_prefix("foreman/")
+            .unwrap()
+            .split_once("::")
+            .unwrap();
+        let path = repo_file(&format!("crates/foreman/tests/{file}.rs"));
+        let text = std::fs::read_to_string(&path).expect(line);
+        let name = name.rsplit("::").next().unwrap();
+        assert!(
+            text.contains(&format!("fn {name}(")),
+            "名單上的測試不見了：{line}"
+        );
+        seen += 1;
+    }
+    assert!(seen > 0, "一支都沒讀到");
 }
