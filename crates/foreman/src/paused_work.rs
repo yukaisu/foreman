@@ -49,7 +49,40 @@ const SETTLING: Millis = 40_000;
 const NOTE_MAX: u64 = 1024 * 1024;
 
 /// 一個行程同時只算一件：兩個分頁一起打開同一張卡，會搶同一個記號與暫存 repo。
-static ONE: Mutex<()> = Mutex::new(());
+pub static ONE: Queue = Queue::new(LIMIT);
+
+/// 排同一條隊的同時只算一件，排隊加讀最多等 `limit`。正式只有 `ONE` 這一條；
+/// 測試各開各的（`read_in`），電腦忙時才不會幾十支擠在一起等過時限。
+pub struct Queue {
+    one: Mutex<()>,
+    limit: Duration,
+}
+
+impl Queue {
+    pub const fn new(limit: Duration) -> Queue {
+        Queue {
+            one: Mutex::new(()),
+            limit,
+        }
+    }
+
+    pub fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    /// 輪到了就占著，放掉回傳的那個才換下一個；過了 `until` 還沒輪到是 `None`。
+    pub fn turn(&self, until: Instant) -> Option<MutexGuard<'_, ()>> {
+        loop {
+            match self.one.try_lock() {
+                Ok(got) => return Some(got),
+                // 上一個算到一半當掉：鎖裡面沒有東西，照用。
+                Err(TryLockError::Poisoned(got)) => return Some(got.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() >= until => return None,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+}
 
 /// 算出來的。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,8 +184,19 @@ pub fn shown(places: &Places, asked: &Asked, now: Millis) -> Value {
 
 /// 這件做到一半的程式。`None` 是還沒開好分支（或不改程式的工作）。
 pub fn read(places: &Places, job: JobId, project: &Project, settling: bool) -> Option<PausedWork> {
+    read_in(&ONE, places, job, project, settling)
+}
+
+/// 同 `read`，自己說排哪一條隊。
+pub fn read_in(
+    queue: &Queue,
+    places: &Places,
+    job: JobId,
+    project: &Project,
+    settling: bool,
+) -> Option<PausedWork> {
     let control = places.control(job);
-    let until = Instant::now() + LIMIT;
+    let until = Instant::now() + queue.limit;
     let unknown = |why: String| {
         Some(PausedWork::Unknown {
             why,
@@ -165,7 +209,7 @@ pub fn read(places: &Places, job: JobId, project: &Project, settling: bool) -> O
         Ok(m) if m.is_symlink() => return unknown("這個資料夾變成捷徑了".to_string()),
         Ok(_) => {}
     }
-    let Some(_one) = only_one(until) else {
+    let Some(_one) = queue.turn(until) else {
         return unknown("前一張卡還沒讀完，等一下再打開".to_string());
     };
     let one = One {
@@ -178,21 +222,9 @@ pub fn read(places: &Places, job: JobId, project: &Project, settling: bool) -> O
     let got = git::until(until, || one.look(settling));
     // 有的讀法等太久會回「沒有」（見 `git::until`），走資料夾那段也不受它管：過了時間一律不算做成。
     if Instant::now() >= until {
-        return unknown(format!("超過 {} 秒還沒讀完", LIMIT.as_secs()));
+        return unknown(format!("超過 {} 秒還沒讀完", queue.limit.as_secs()));
     }
     got.unwrap_or_else(unknown)
-}
-
-fn only_one(until: Instant) -> Option<MutexGuard<'static, ()>> {
-    loop {
-        match ONE.try_lock() {
-            Ok(got) => return Some(got),
-            // 上一個算到一半當掉：鎖裡面沒有東西，照用。
-            Err(TryLockError::Poisoned(got)) => return Some(got.into_inner()),
-            Err(TryLockError::WouldBlock) if Instant::now() >= until => return None,
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
 }
 
 /// 暫存 repo，用完就刪。被砍留下的，收尾會收控制程式那份旁邊 `.new-` 開頭的（`workspace::remove_copies`）。
