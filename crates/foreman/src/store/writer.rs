@@ -1930,8 +1930,9 @@ fn insert_job_under(
 
 /// 新工作加在統籌工作 `under` 底下的哪個位置。不能加的回 `BadUnder`：
 /// - 只收停在開著的子工作格的；不看它在不在本週（移出本週照樣加得了，只有核准結束要在本週）。
-/// - 不能互相等：`after` 的哪一件會等到 `under` 或它的上層，`under` 又要等新的這件結束才核准得了，兩邊永遠不動。
-///   往外找的兩種邊：還沒開始的等它要等的；停在子工作格的等這一次執行底下還沒結束的。
+/// - 不能互相等：`after` 的哪一件會等到 `under`，`under` 又要等新的這件結束才核准得了，兩邊永遠不動。
+///   往外找的兩種邊：還沒開始的等它要等的；停在子工作格的等這一次執行底下還沒結束的
+///   （所以要等 `under` 的上層時，從上層往下就會走到 `under`）。
 ///
 /// 拿掉任一個檢查，`tests/engine_lead.rs` 的 `only_an_open_step_takes_more`、`one_that_would_wait_for_its_own_lead_is_refused` 會紅。
 fn place_under(
@@ -1959,7 +1960,11 @@ fn place_under(
         Status::WaitingChildren { open: false, .. } => {
             return Err(bad("它底下的工作是照清單一次開好的，不能再加".to_string()));
         }
-        Status::Pending => return Err(bad("它還沒開始，先讓它開始再加".to_string())),
+        Status::Pending => {
+            return Err(bad(
+                "它還沒開始；只有統籌工作（用 lead 這種步驟表開的）開始之後才加得了".to_string(),
+            ));
+        }
         Status::Done | Status::Cancelled => return Err(bad("它已經結束了".to_string())),
         _ => {
             return Err(bad(
@@ -1969,14 +1974,12 @@ fn place_under(
     };
     // 用 UNION 去重，繞圈也跑得完。
     let sql = format!(
-        "WITH RECURSIVE up(id) AS (SELECT ?1 UNION \
-           SELECT j.parent_job FROM jobs j JOIN up ON j.id = up.id WHERE j.parent_job IS NOT NULL), \
-         reach(id) AS (SELECT ?2 UNION \
+        "WITH RECURSIVE reach(id) AS (SELECT ?2 UNION \
            SELECT w.waits_for FROM reach r JOIN jobs j ON j.id = r.id AND j.status = 'pending' \
              JOIN job_waits w ON w.job_id = j.id UNION \
            SELECT c.id FROM reach r JOIN jobs p ON p.id = r.id AND p.status = 'waiting_children' \
              JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run AND {}) \
-         SELECT EXISTS (SELECT 1 FROM reach JOIN up USING (id))",
+         SELECT EXISTS (SELECT 1 FROM reach WHERE id = ?1)",
         super::read::child_busy("c")
     );
     for id in after {
