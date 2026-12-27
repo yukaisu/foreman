@@ -124,6 +124,8 @@ mod github_crash;
 mod github_flow;
 #[path = "../github_local_pass.rs"]
 mod github_local_pass;
+#[path = "../github_no_checks.rs"]
+mod github_no_checks;
 #[path = "../github_no_machine.rs"]
 mod github_no_machine;
 #[path = "../github_others.rs"]

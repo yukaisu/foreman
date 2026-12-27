@@ -8,53 +8,12 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{LocalPass, LocalRed, PrSaid, ProgramOutcome};
+use foreman::engine::program::message::{LocalPass, LocalRed, ProgramOutcome};
 use serde_json::json;
 use std::path::Path;
-use workspace_common::no_machine::{ALL, Desk, GATES, LAST_RUN, Scene, notes_of};
-use workspace_common::{Site, act_with, assert_passed, broken, failed, fake_gitleaks, now_ms};
-use workspace_common::{pr_of, sh_git, site, write_exec};
-
-/// 這台電腦跑完的時間：台北時間 2026-12-24 21:10。
-const AT: i64 = 1_798_117_800_000;
-
-/// 開好 PR 的場地。AI 做了兩輪、存成兩個提交，檢查跑的是第二個；推的時候壓成一個，編號不同、內容相同。
-/// `on_main` 是先放進主分支的檔，`edit` 是第二輪另外改的。回場地與第一個提交（內容只差一個字）。
-fn ready(name: &str, on_main: &[(&str, Option<&[u8]>)], edit: fn(&Path)) -> (Desk, String) {
-    let site = site(name);
-    if !on_main.is_empty() {
-        site.on_main("before", on_main);
-    }
-    let first = site.coded(1, "pub fn a() { 1; }\n");
-    std::fs::write(site.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
-    edit(&site.ai(1));
-    assert_passed(site.act(1, 4, "collect-changes"));
-    let tested = sh_git(&site.control(1), &["rev-parse", "HEAD"]);
-    assert_passed(site.gh_act(&site.gh_order(1, 5, "push-branch", None, &[])));
-    let pr = PrSaid {
-        updated_at: Some(now_ms()),
-        ..pr_of(&site.gh_act(&site.gh_order(1, 6, "open-pr", None, &[])))
-    };
-    assert_ne!(pr.head, tested.trim(), "沒有壓成一個，沒驗到編號不同");
-    let local = LocalPass {
-        head: tested.trim().to_string(),
-        total: 312,
-        skipped: 3,
-        flaky: 2,
-        script_changed: false,
-        re_registered: false,
-        at: AT,
-    };
-    let desk = Desk {
-        site,
-        pr,
-        run: 6,
-        local: Some(local),
-        local_red: None,
-        checks: Some("./scripts/checks.sh".to_string()),
-    };
-    (desk, first)
-}
+use workspace_common::no_machine::{ALL, Desk, GATES, LAST_RUN, Scene, notes_of, ready};
+use workspace_common::{Site, act_with, broken, failed, fake_gitleaks};
+use workspace_common::{pr_of, sh_git, write_exec};
 
 fn plain(name: &str) -> Desk {
     ready(name, &[], |_| {}).0

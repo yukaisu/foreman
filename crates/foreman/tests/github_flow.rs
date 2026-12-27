@@ -1305,6 +1305,40 @@ fn a_job_github_never_checked_merges_on_the_local_result() {
     }
 }
 
+/// 專案在 GitHub 上沒有自動檢查：從派工走到合併，等檢查那格等過一次，合併那張派工單帶得到，不再等。
+#[test]
+fn a_project_without_checks_goes_all_the_way() {
+    let mut r = Rig::new("ghf-no-checks");
+    let job = without_machines(&mut r, false);
+    std::fs::remove_file(r.site.dir.join("no-machines")).unwrap();
+    r.hub_ci(fake::Ci::None);
+    r.until_gate(job, "approve-merge");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    let calls = r.site.hub_state().calls;
+    assert_eq!(calls, ["opened 1", "commented 1", "merged 1"]);
+    let said = &r.site.hub_state().prs[0].comments[0];
+    assert!(
+        said.starts_with("這個專案在 GitHub 上沒有自動檢查"),
+        "{said}"
+    );
+    let runs = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db)).unwrap();
+    let orders = runs.filter_map(|d| {
+        program_message::read_order(&d.unwrap().path())
+            .ok()
+            .flatten()
+    });
+    let mut told: Vec<(String, bool)> = orders
+        .filter(|o| ["wait-ci", "merge"].contains(&o.action.as_str()))
+        .map(|o| (o.action, o.workspace.unwrap().github.unwrap().local_only))
+        .collect();
+    told.sort();
+    assert_eq!(
+        told,
+        [("merge".to_string(), true), ("wait-ci".to_string(), false)]
+    );
+}
+
 /// 按了〔合併〕、主分支又往前走、GitHub 沒開機器：在這台電腦整套再檢查一次，過了自己合完。沒過、腳本沒交出結果不停，
 /// 不按任何鈕就到 AI，題目裡看得到沒過的是什麼；AI 改好停在合併，再按一次合一次。
 /// 主分支自己壞了、AI 改不好的停在跑檢查，一次都不合；主分支修好後按〔重試〕走得完。

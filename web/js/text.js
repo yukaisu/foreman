@@ -763,7 +763,7 @@ export function testsNote(t) {
 
 // 這一版有檢查 GitHub 沒跑、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
 export const onlyHere = (job) => !!job?.buttons?.B24 && job.pr?.local_only === true;
-export const ONLY_HERE = 'GitHub 沒有跑完這一版的檢查，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。哪些沒跑、檢查了什麼，寫在 PR 的留言。';
+export const ONLY_HERE = 'GitHub 上沒有這一版完整的檢查結果，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。原因和檢查了什麼，寫在 PR 的留言。';
 
 // ---- 合併前那三塊（誰說的）裡程式量到的幾列。畫成什麼樣在 views.js 的 sourceBlocks ----
 // 每一行是 [字, 要不要黃字]。這裡只收面板的 `facts`、`tests` 與首頁那包：AI 寫的句子不能進來。

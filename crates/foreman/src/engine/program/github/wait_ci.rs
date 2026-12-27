@@ -23,13 +23,16 @@
 //!
 //! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，同樣的內容剛才沒過就照紅的走，不能代替就停下），不是就不過（照步驟表退回實作）；靠這台電腦判過的一起交回（`PrSaid.local_only`），合併卡寫明；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
-//! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 停下（沒有檢查不算過）。
+//! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 看專案是不是真的沒有自動檢查（`no_ci.rs`）：沒有的跟沒開機器一樣看這台電腦的結果，
+//! 有的、看不清楚的停下（沒有檢查不算過）。合併那格剛檢查沒過、退回來的不等這段時間，直接看：交回時 `updated_at` 重寫過，等也不會好。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use super::super::workspace::open::fetch_main;
 use super::super::workspace::{ready, rerun_mark};
-use super::local_pass::Stand;
-use super::no_machine::{self, Known, More, settle};
+use super::local_pass::{Gap, Stand};
+use super::no_ci::{self, Look};
+use super::no_machine::{Known, More, settle};
 use super::push::{remote_head, work_branch};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
@@ -163,20 +166,55 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         };
         // 綠是靠這台電腦的結果判的：合併卡要寫明。
         let mut local_only = false;
+        let mut due = true;
         let ci = match ci {
-            Ci::NotStarted(off) => {
-                match local_pass::stand_in(&ctx, pr.number, &want, &off, None, &mut posted, mark)? {
+            Ci::NotStarted(off) => Err(Gap::NotStarted(off)),
+            Ci::Nothing => {
+                due = now_ms() - since >= no_checks;
+                // 還沒等滿就看，只為了合併那格剛檢查沒過、退回來的：交回時重算了等的時間，不先看會白等。
+                if !due && local_pass::just_failed(&ctx, &want)?.is_none() {
+                    return Ok(Step::Wait);
+                }
+                if git_dir(control).is_dir()
+                    && let Err(e) = fetch_main(control, &ctx.ws.project.branch)
+                {
+                    return Ok(e.into());
+                }
+                match no_ci::look(&ctx, &want)? {
+                    Err(step) => return Ok(step),
+                    Ok(Look::None) => Err(Gap::NoChecks),
+                    Ok(Look::Has(_)) if !due => return Ok(Step::Wait),
+                    Ok(Look::Has(why)) => {
+                        return Ok(Step::done(broken(format!(
+                            "PR #{} 一個檢查都沒有，不算過{}：{why}",
+                            pr.number,
+                            if says_conflict {
+                                "（GitHub 說跟主分支衝突，這台電腦算沒有）"
+                            } else {
+                                ""
+                            }
+                        ))));
+                    }
+                }
+            }
+            other => Ok(other),
+        };
+        let ci = match ci {
+            Ok(ci) => ci,
+            Err(gap) => {
+                match local_pass::stand_in(&ctx, pr.number, &want, &gap, None, &mut posted, mark)? {
+                    // 還沒等滿的只認「剛才沒過」，停下的話等滿了再說。
+                    Stand::Step(_) if !due => return Ok(Step::Wait),
                     Stand::Step(step) => return Ok(step),
                     Stand::Green => {
                         local_only = true;
                         Ci::Green
                     }
-                    Stand::Red(names) => Ci::Red(vec![red_here(&names)]),
-                    // 只有合併那格會拿到；真的走到就在下面停下。
-                    Stand::Rerun => Ci::NotStarted(off),
+                    Stand::Red(names) => Ci::Red(vec![red_here(&gap, &names)]),
+                    // 只有合併那格會拿到；真的走到就停下。
+                    Stand::Rerun => return Ok(gap.stopped(pr.number, None, More::Usual)),
                 }
             }
-            other => other,
         };
         let mut theirs = None;
         // 控制程式那份不在（只有收尾後手動重跑）就不動清單：合併那格一開頭就會停下。
@@ -237,33 +275,29 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             }
             Ci::Running => Step::Wait,
             // 上面換掉了，走不到；真的走到就停下，不當成過。
-            Ci::NotStarted(off) => no_machine::stopped(pr.number, &off, None, More::Usual),
+            Ci::NotStarted(_) | Ci::Nothing => Step::done(broken(format!(
+                "PR #{} 在 GitHub 上沒有檢查結果，不算過；到 PR 頁看過再按重試",
+                pr.number
+            ))),
             Ci::AllSkipped => Step::done(broken(format!(
                 "PR #{} 的檢查全部跳過，不算過（草稿 PR 有些 repo 不跑檢查）；讓它真的跑一輪再按重試",
                 pr.number
             ))),
-            Ci::Nothing if now_ms() - since >= no_checks => Step::done(broken(format!(
-                "PR #{} 一個檢查都沒有，不算過{}；確定這個 repo 有自動檢查再按重試",
-                pr.number,
-                if says_conflict {
-                    "（GitHub 說跟主分支衝突，這台電腦算沒有）"
-                } else {
-                    ""
-                }
-            ))),
-            Ci::Nothing => Step::Wait,
         })
     })
 }
 
 /// 同樣的內容剛才在這台電腦檢查沒過，退給 AI 的說法。輸出不再抄一次：合併那格退回的原因還在，AI 兩段都看得到。
-fn red_here(names: &[String]) -> String {
+fn red_here(gap: &Gap, names: &[String]) -> String {
     let what = if names.is_empty() {
         "腳本沒交出結果".to_string()
     } else {
         format!("沒過的是 {}", names.join("、"))
     };
-    format!("GitHub 沒有開機器，同樣的內容剛才在這台電腦檢查，{what}。輸出在合併那一步退回的原因裡")
+    format!(
+        "{}，同樣的內容剛才在這台電腦檢查，{what}。輸出在合併那一步退回的原因裡",
+        gap.cause()
+    )
 }
 
 /// GitHub 那一版跟資料檔那一版不一樣時怎麼辦（見檔頭的表）。

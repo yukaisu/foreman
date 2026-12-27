@@ -233,11 +233,15 @@ pub(super) fn is_payment(said: &str) -> bool {
     said.starts_with(PAYMENT)
 }
 
-/// 沒開機器停下時，那段話要多寫、少寫什麼。
+/// 停下時那段話要多寫、少寫什麼。沒開機器的在下面 `stopped`，沒有自動檢查的在 `local_pass::Gap::stopped`。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum More {
     /// 有別關真的綠了（`some_green`）才提可以自己合；一關都沒跑過時不寫，免得像是叫人合一份沒檢查過的。
     Usual,
+    /// 專案沒有登記檢查腳本。沒開機器時跟 `Usual` 一樣。
+    Unregistered,
+    /// 這台電腦過了，卡在別的（PR 還是草稿、留言沒送出去）：處理好就能往下。沒開機器時跟 `Usual` 一樣。
+    Passed,
     /// 這台電腦過了，是 GitHub 的規則不讓合：寫有權限的話可以自己合。
     Rule,
     /// 等檢查那格，手上沒有能用的結果：可能是合併那格檢查沒過退回來的，要說怎麼交給 AI 改。

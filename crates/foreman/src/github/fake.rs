@@ -1,7 +1,7 @@
 //! 假 GitHub（`foreman fake-gh`，`gh.rs` 的 `Mode::Fake` 直接叫 `run`）：測試與 `foreman run --github fake` 用，跟 `fake-ai` 一樣算正式程式。
 //! 只演控制程式用到的九種：`pr list`、`pr create`、`pr edit`、`pr comment`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）、
 //! `issue view <號> --json state,url`（號碼是 PR 時照真的 gh：成功，網址是 `/pull/`）、
-//! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，回什麼由測試寫在 `Faults::api`）。
+//! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，回什麼由測試寫在 `Faults::api`；沒寫時只演一顆提交的檢查數，見 `counted`）。
 //!
 //! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
 //! 真的長相存在 `tests/fixtures/gh/`，`tests/github_actions.rs` 拿假的輸出跟它比欄位。對不上以真的為準。
@@ -125,7 +125,7 @@ pub struct Faults {
     /// 某顆提交的 `statusCheckRollup` 原樣；有列的不看 `ci`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rows: BTreeMap<String, Value>,
-    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，剩最後一個就一直回它。沒列的回 HTTP 404。
+    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，剩最後一個就一直回它。沒列的照 `counted`，再沒有回 HTTP 404。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub api: BTreeMap<String, Vec<Value>>,
     /// `mergeStateStatus` 照順序回的字，剩最後一個就一直回它；沒給是 `UNSTABLE`（有檢查沒過、但沒擋合併）。
@@ -514,7 +514,7 @@ fn api(s: &mut State, path: &str) -> GhOut {
     let answer = match s.faults.api.get_mut(path) {
         Some(left) if left.len() > 1 => Some(left.remove(0)),
         Some(left) => left.first().cloned(),
-        None => None,
+        None => counted(&s.faults, path),
     };
     match answer {
         None => fail(1, "gh: Not Found (HTTP 404)"),
@@ -524,6 +524,21 @@ fn api(s: &mut State, path: &str) -> GhOut {
         ),
         Some(v) => ok(format!("{v}\n")),
     }
+}
+
+/// 一顆提交上有幾筆檢查：`check-runs` 照那顆的 `rows`、`ci` 算，舊式狀態（`status`）一律 0 筆。別的路徑回 `None`。
+fn counted(faults: &Faults, path: &str) -> Option<Value> {
+    let (sha, what) = path.strip_prefix("commits/")?.split_once('/')?;
+    let n = match what {
+        "check-runs?per_page=1" => {
+            let ci = faults.ci.get(sha).copied().unwrap_or(faults.ci_default);
+            let rows = faults.rows.get(sha).cloned().unwrap_or_else(|| rollup(ci));
+            rows.as_array().map_or(0, Vec::len)
+        }
+        "status" => 0,
+        _ => return None,
+    };
+    Some(json!({"total_count": n}))
 }
 
 /// 一顆提交上的檢查，照 gh `statusCheckRollup` 的長相（CheckRun 那種）。

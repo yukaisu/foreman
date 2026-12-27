@@ -4081,7 +4081,7 @@ async function checkFixes(browser, srvUrl, doc) {
       { how: 'github', job: pick('merge', false), here: false },
     ];
     if (cards.some((c) => !c.job)) return ['from-store 找不到靠這台電腦檢查過的合併卡、缺你按的卡或 GitHub 檢查過的合併卡，重產情境了嗎'];
-    const HERE = 'GitHub 沒有跑完這一版的檢查';
+    const HERE = 'GitHub 上沒有這一版完整的檢查結果';
     for (const width of WIDTHS) {
       await page.setViewportSize({ width, height: 900 });
       for (const { how, job, here } of cards) {

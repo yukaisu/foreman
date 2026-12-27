@@ -1,15 +1,17 @@
-//! GitHub 沒開機器跑檢查的場景與場地：`github_no_machine.rs`（停下）與 `github_local_pass.rs`（這台電腦的結果代替）共用。
+//! GitHub 沒開機器跑檢查的場景與場地：`github_no_machine.rs`（停下）與 `github_local_pass.rs`（這台電腦的結果代替）共用；
+//! 專案沒有自動檢查的（`github_no_checks.rs`）只用場地。
 //!
 //! 檢查清單、那一輪的關、說明是 2026-12-24 抄下來的真實回應（`tests/fixtures/gh/no-machine-*.json`，專案名、關名、編號換成假的，
 //! 版本號寫成 `HEAD`、測試時換成那顆提交）。手寫的：這一輪是哪一份設定檔（`actions/runs/<輪>`，只留用得到的欄位）、
 //! 重跑到一半、另一輪、各支測試改壞的那一項。
 
-use super::{Site, act_with, assert_passed, broken, failed, now_ms, pr_of, site};
+use super::{Site, act_with, assert_passed, broken, failed, now_ms, pr_of, sh_git, site};
 use foreman::engine::program::message::{
     LocalPass, LocalRed, PrSaid, ProgramOrder, ProgramOutcome,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub const GATES: [&str; 2] = ["wait-ci", "merge"];
 pub const RUN: &str = "actions/runs/7001/jobs?filter=all&per_page=100";
@@ -147,6 +149,47 @@ pub fn desk(name: &str) -> Desk {
         local_red: None,
         checks: None,
     }
+}
+
+/// 這台電腦跑完的時間：台北時間 2026-12-24 21:10。
+pub const AT: i64 = 1_798_117_800_000;
+
+/// 開好 PR 的場地。AI 做了兩輪、存成兩個提交，檢查跑的是第二個；推的時候壓成一個，編號不同、內容相同。
+/// `on_main` 是先放進主分支的檔，`edit` 是第二輪另外改的。回場地與第一個提交（內容只差一個字）。
+pub fn ready(name: &str, on_main: &[(&str, Option<&[u8]>)], edit: fn(&Path)) -> (Desk, String) {
+    let site = site(name);
+    if !on_main.is_empty() {
+        site.on_main("before", on_main);
+    }
+    let first = site.coded(1, "pub fn a() { 1; }\n");
+    std::fs::write(site.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    edit(&site.ai(1));
+    assert_passed(site.act(1, 4, "collect-changes"));
+    let tested = sh_git(&site.control(1), &["rev-parse", "HEAD"]);
+    assert_passed(site.gh_act(&site.gh_order(1, 5, "push-branch", None, &[])));
+    let pr = PrSaid {
+        updated_at: Some(now_ms()),
+        ..pr_of(&site.gh_act(&site.gh_order(1, 6, "open-pr", None, &[])))
+    };
+    assert_ne!(pr.head, tested.trim(), "沒有壓成一個，沒驗到編號不同");
+    let local = LocalPass {
+        head: tested.trim().to_string(),
+        total: 312,
+        skipped: 3,
+        flaky: 2,
+        script_changed: false,
+        re_registered: false,
+        at: AT,
+    };
+    let desk = Desk {
+        site,
+        pr,
+        run: 6,
+        local: Some(local),
+        local_red: None,
+        checks: Some("./scripts/checks.sh".to_string()),
+    };
+    (desk, first)
 }
 
 impl Desk {
