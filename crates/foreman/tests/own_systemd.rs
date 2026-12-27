@@ -33,8 +33,28 @@ impl Site {
     /// 在一個新的單位裡跑 `before`（一段 sh）再叫腳本跑 `body`（一段 sh，`$D` 是這支測試的資料夾）。
     fn command(&self, before: &str, body: &str) -> Command {
         std::fs::write(self.dir.join("body.sh"), body).unwrap();
+        // 腳本結束後、單位還在時就清點：單位一結束，系統會把剩下的收光，看不出腳本自己收了沒。
+        // 被叫停的指令收到訊號到真的結束要一下，最多等 3 秒。`left` 是這個單位裡還剩哪些程式、哪些子資料夾。
         let start = format!(
-            "export D='{dir}'\nsed -n 's/^0:://p' /proc/self/cgroup > \"$D/group\"\n{before}\nexec bash '{script}' sh \"$D/body.sh\"\n",
+            r#"export D='{dir}'
+sed -n 's/^0:://p' /proc/self/cgroup > "$D/group"
+{before}
+bash '{script}' sh "$D/body.sh" &
+echo $! > "$D/script"
+wait $!
+rc=$?
+U=/sys/fs/cgroup$(cat "$D/group")
+for i in $(seq 30); do
+  : > "$D/left"
+  find "$U" -mindepth 1 -type d >> "$D/left"
+  for p in $(find "$U" -name cgroup.procs -exec cat {{}} +); do
+    [ "$p" = $$ ] || tr '\0' ' ' 2> /dev/null < "/proc/$p/cmdline" >> "$D/left" || true
+  done
+  [ -s "$D/left" ] || break
+  sleep 0.1
+done
+exit $rc
+"#,
             dir = self.dir.display(),
             script = script().display(),
         );
@@ -68,8 +88,9 @@ impl Site {
         }
     }
 
-    /// 服務不在了、暫存資料夾也刪了。
+    /// 單位裡什麼都不剩、服務不在了、暫存資料夾也刪了。
     fn nothing_left(&self, how: &str) {
+        assert_eq!(self.read("left"), "", "{how}：單位裡還有東西");
         let home = self.read("home");
         let home = Path::new(&home).parent().unwrap();
         assert!(home.starts_with("/dev/shm"), "{}", home.display());
@@ -128,11 +149,10 @@ fn its_services_stay_inside_and_nothing_is_left_when_it_ends() {
 #[test]
 fn stopping_it_leaves_nothing() {
     let s = Site::new("stop");
-    let before = "echo $$ > \"$D/script\"";
     let body = format!(
         "{SERVICE}\necho $$ > \"$D/body\"; touch \"$D/up\"; sleep 60; touch \"$D/after\"\n"
     );
-    let mut child: Child = s.command(before, &body).spawn().unwrap();
+    let mut child: Child = s.command("", &body).spawn().unwrap();
     s.wait_for("up");
     let kill = Command::new("kill").arg(s.read("script")).status().unwrap();
     assert!(kill.success());
