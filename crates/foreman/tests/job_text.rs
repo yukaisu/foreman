@@ -518,7 +518,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 48);
+    covers(&samples, note_kind, 50);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
