@@ -8,7 +8,7 @@
 //   連不上與沒有面板資料的情境查「拿不到內容」那行。
 // 按鈕送出（只在寬 1000）：兩次確認、原因框、連按只送一次、每種回應的字、斷線再重按，送了幾次數假後端收到的 api/press；
 //   打到一半的字：回應回來重畫後，對話框的字與游標、搜尋框的字與過濾後的列都還在。
-// 〔做到好〕（寬 1000、500，checkThrough）：第一下的確認句、連點不送、送出後原位置再點按不到〔停〕、停在合併的原因；--foreman 那種在方向確認那張卡上真的按一次再按〔停〕。
+// 〔做到好〕（寬 1000、500，checkThrough）：第一下的確認句、連點不送、送出後原位置再點按不到〔停〕、停在合併的原因；統籌工作底下的小列也走一次；--foreman 那種在方向確認那張卡上真的按一次再按〔停〕。
 // 按到一半剛好收到新資料（checkHeld，滑鼠、手指、空白鍵）：按住時不重畫、放開後那一下照算；同意類的按鈕內容剛換過就不送、寫一句；那句寬 1000、500 各截一張 held-changed-*.png。
 // 原地按兩下（寬 1000、1280、1920、390，checkInPlace）：要按兩下的每一種，用真的滑鼠座標按第一下，按鈕的位置與大小不變、原地第二下還是同一顆；
 //   旁邊已經有上一次的字、上一列的框還開著、字最長時也一樣。act.js 的 TWICE 有任何一項沒按到就紅。
@@ -2610,9 +2610,106 @@ async function checkThrough(browser, base, out) {
     }
     consoleErrors.push(...errs);
     await page.close();
+    consoleErrors.push(...(await checkThroughChild(browser, width, base, out, say)));
   }
   seen.replyKinds.add('做到好');
   return { bad, consoleErrors };
+}
+
+// 統籌工作底下的小列（checkThrough 每種寬度叫一次）。假資料沒有這種子工作，改首頁的回應：normal 的 421 放到 430 底下。
+//   按〔做到好〕要兩下、確認句整句看得到、送出後換成「做到好中」與〔停〕、〔停〕一下就送、沒有橫向捲動；
+//   還沒按開始又停下來的（web_data.rs 驗過後端真的給得出這種），小列寫得出原因；trouble 的 465 放到 461 底下，照樣在等你組。
+async function checkThroughChild(browser, width, base, out, say) {
+  const sent = [];
+  let cur = null;
+  let first = null; // 421 原本的〔做到好〕：按〔停〕之後放回來
+  const under = (id, parent) => (page) => page.route('**/api/home*', async (route) => {
+    const res = await refetch(route);
+    if (!res) return;
+    const s = await res.json();
+    s.jobs = s.jobs.map((j) => (j.id !== id ? j : (cur ??= { ...j, parent })));
+    await route.fulfill({ response: res, json: s });
+  });
+  const { page, consoleErrors } = await openPage(browser, width, `${base}?f=normal`, {
+    before: async (p) => {
+      await under(421, { id: 430, title: '新首頁分七件做完' })(p);
+      // 照真的後端回：還沒開始的一起開始，〔開始〕就不列了。
+      await p.route('**/api/press*', async (route) => {
+        const body = route.request().postDataJSON();
+        if (body?.button !== 'B83') return route.fallback();
+        sent.push(body.input);
+        const on = body.input?.on === true;
+        first ??= cur.buttons.B83;
+        const { B33: _, B15: __, ...rest } = cur.buttons;
+        cur = { ...cur, state: 'working', version: body.version + 1, through: on ? { at: cur.changed_at, stopped: null } : null, buttons: { ...rest, B83: on ? { can: true } : first } };
+        return route.fulfill({ json: { format: 4, ok: true, job: cur } });
+      });
+    },
+  });
+  const row = '#board .xi[data-job="421"]';
+  const b83 = `${row} button[data-button="B83"]`;
+  const wide = () => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+  const unfold = async () => (await waitReady(page)) && ((await page.$(row)) !== null || (await page.click('#board [data-job="430"] button[data-button="B30"]').then(() => appear(page, row))));
+  if (!(await unfold())) say('小列 421 沒出現在統籌工作底下');
+  else if (!(await page.$(b83))) say('小列 421 沒有〔做到好〕');
+  else {
+    await page.click(b83);
+    const got = await page.evaluate((sel) => {
+      const due = document.querySelector(`${sel} .acts > .due`);
+      const r = due?.getBoundingClientRect();
+      // 四個角都點得到它，才算沒被切掉、沒被別的蓋住。
+      const seen = !!r && [[r.left + 2, r.top + 2], [r.right - 2, r.top + 2], [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2]].every(([x, y]) => due.contains(document.elementFromPoint(x, y)));
+      return { text: document.querySelector(`${sel} button[data-button="B83"]`).textContent, due: due?.textContent ?? null, seen };
+    }, row);
+    if (got.text !== '確定做到好？' || got.due !== THROUGH_SURE[421] || !got.seen) say(`小列按第一下變成「${got.text}」，確認句「${got.due}」${got.seen ? '' : '沒有整句看得到'}`);
+    if (sent.length) say('小列按第一下就送了');
+    if (await wide()) say('小列按第一下之後有橫向捲動');
+    await snap(page, { path: join(out, `through-child-sure-${width}.png`) });
+    await gap(page);
+    const box = await page.locator(b83).boundingBox();
+    await page.click(b83);
+    if (!(await appear(page, `${row} .acts .thru`))) say('小列再按之後沒出現「做到好中」');
+    else {
+      const stop = await page.locator(b83).boundingBox();
+      if (stop.x < box.x + box.width && stop.x + stop.width > box.x && stop.y < box.y + box.height && stop.y + stop.height > box.y) say('小列的〔停〕跟剛才那顆的位置重疊，手滑會按到');
+      const on = await page.textContent(`${row} .acts .thru`);
+      if (!/^做到好中（\d+\/\d+ \d\d:\d\d 起）$/.test(on) || (await page.textContent(b83)) !== '停') say(`小列開著時寫「${on}」〔${await page.textContent(b83)}〕`);
+      if (await wide()) say('小列開著時有橫向捲動');
+      await snap(page, { path: join(out, `through-child-on-${width}.png`) });
+      await page.click(b83);
+      if (!(await appear(page, `${row} .res[data-result="ok"]`)) || (await page.textContent(b83)) !== '做到好') say('小列按〔停〕之後沒變回〔做到好〕');
+      if (JSON.stringify(sent) !== '[{"on":true},{"on":false}]') say(`小列按〔做到好〕再按〔停〕，共送了 ${JSON.stringify(sent)}`);
+    }
+    // 過了合併那關才停下、暫停又拉回本週、還沒按開始的：帶著 PR，右邊多一個 PR 標（借 trouble 465 的）。
+    const { jobs: others } = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'trouble.json'), 'utf8')).snapshot;
+    cur = { ...cur, state: 'not_started', you: null, pr: others.find((j) => j.id === 465).pr, through: { at: cur.changed_at, stopped: { why: 'criteria_changed', raw: null } }, buttons: { B10: { can: true }, B33: { can: true }, B83: { can: true } } };
+    await page.reload({ waitUntil: 'load' });
+    if (!(await unfold())) say('停下的小列 421 沒出現');
+    else {
+      const why = await page.evaluate((sel) => {
+        const e = document.querySelector(`${sel} .due .thru`);
+        const acts = document.querySelector(`${sel} .acts`);
+        return { text: e?.textContent ?? null, above: !!e && e.getBoundingClientRect().bottom <= acts.getBoundingClientRect().top, plain: !!e && getComputedStyle(e).color === getComputedStyle(document.body).color, btns: [...acts.querySelectorAll('button')].map((b) => b.textContent) };
+      }, row);
+      if (why.text !== '做到好，停下來了：審過之後你改了完成條件' || !why.above || !why.plain || why.btns.join() !== '開始,停') say(`停下的小列寫「${why.text}」、在按鈕上面 ${why.above}、正常字色 ${why.plain}、按鈕 ${why.btns.join('、')}`);
+      if (await wide()) say('停下的小列有橫向捲動');
+      await snap(page, { path: join(out, `through-child-stopped-${width}.png`) });
+    }
+  }
+  await stopRoutes(page);
+  cur = null;
+  await under(465, { id: 461, title: '書目頁加上出版社連結' })(page);
+  await page.goto(`${base}?f=trouble`, { waitUntil: 'load' });
+  if (!(await waitReady(page))) say('trouble 頁面沒畫完（子工作那段）');
+  else {
+    const held = await page.evaluate(() => {
+      const e = document.querySelector('#board .row[data-job="465"][data-slot="you"]');
+      return { why: e?.querySelector('.due .thru')?.textContent ?? null, stop: e?.querySelector('button[data-button="B83"]')?.textContent ?? null, small: !!document.querySelector('#board .xi[data-job="465"]') };
+    });
+    if (held.why !== '做到好，停下來了：審過之後你改了完成條件' || held.stop !== '停' || held.small) say(`底下停在合併的 465 在等你組寫「${held.why}」〔${held.stop}〕${held.small ? '，又畫成小列' : ''}`);
+  }
+  await page.close();
+  return consoleErrors;
 }
 
 // trouble 失敗了那件的〔放棄〕：第一下出原因框、〔取消〕收回、沒寫字第二下不送、寫字後〔確定放棄？〕送一次。

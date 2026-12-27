@@ -187,6 +187,8 @@ pub struct MergedRow {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Side {
     pub risk_why: Option<String>,
+    /// 照步驟表清單一次開出來的子工作（`read.rs` 的 `listed_child`）：不給〔做到好〕。
+    pub listed: bool,
     pub lines: Vec<LineRow>,
     pub mockup: Option<MockupRow>,
     /// 最近一次拍的改完的畫面。
@@ -557,13 +559,15 @@ impl<'a> Snap<'a> {
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
                  z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others, \
-                 p.local_only FROM jobs j \
+                 p.local_only, {} FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
-                 WHERE j.id {THESE}"
+                 WHERE j.id {THESE}",
+                super::read::listed_child("j")
             ),
             &|s, r| {
                 s.risk_why = r.get(1)?;
+                s.listed = r.get(14)?;
                 s.seen_at = r.get(2)?;
                 s.output_dir = r.get(3)?;
                 if let Some(number) = r.get(4)? {

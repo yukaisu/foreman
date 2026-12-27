@@ -142,6 +142,16 @@ test('子工作：等你、晚點提醒在上面並記在指揮線；其他放�
   assert.deepEqual(f.groups.not_started.map((j) => j.id), [4]);
 });
 
+test('〔做到好〕停在合併的子工作：在等你組畫成完整一列（寫得出停下的原因），不在攤開處', () => {
+  const through = { at: 1, stopped: { why: 'look_first', raw: null } };
+  const c = classify(snap([
+    job({ id: 1, kind: 'umbrella' }),
+    job({ id: 2, parent: { id: 1, title: '統籌' }, state: 'needs_you', you: you('merge'), through }),
+  ]));
+  assert.deepEqual(c.waiting.map((w) => [w.id, w.job.through]), [[2, through]]);
+  assert.deepEqual(c.children, {});
+});
+
 test('不認得的狀態、類別，與在等你卻沒有 you：都不丟例外', () => {
   const c = classify(snap([
     job({ id: 1, state: 'weird' }),

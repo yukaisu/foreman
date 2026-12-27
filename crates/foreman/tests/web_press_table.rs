@@ -1205,6 +1205,17 @@ fn outer_rows_match_the_format_doc() {
     }
 }
 
+/// 只有一格開著的子工作格（`tables/lead.toml` 的樣子）。
+const LEAD: &str = r#"format = 12
+name = "lead-demo"
+title = "統籌"
+
+[[step]]
+id = "run"
+kind = "children"
+open = true
+"#;
+
 /// 停在改到不能改的地方那一關，後面還有合併。
 const OUTSIDE_FLOW: &str = r#"format = 8
 name = "outside"
@@ -1248,6 +1259,22 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
     w.pass(id, Report::default(), json!({}));
     w.shelve(not_drawn[1], Shelf::Paused);
     w.shelve(not_drawn[1], Shelf::ThisWeek);
+    // 統籌工作底下的一件，與同樣一件、只差上一層那格是照清單開的。
+    for (lead, key) in [("lead", "under_lead"), ("lead_list", "under_list")] {
+        let above = w.open(lead, lead, LEAD, true);
+        let kid = foreman::store::NewJob {
+            snapshot: store_common::snapshot_of(&table, "做一件事"),
+            given: BTreeMap::from([("risk".to_string(), Fact::Str("high".to_string()))]),
+            opening: foreman::store::Opening::StartNow,
+            ..store_common::new_job(key)
+        };
+        let id = w.h.open_job_under(kid, Some(above)).unwrap();
+        w.ids.insert(key, id);
+    }
+    w.exec(
+        "UPDATE jobs SET state = json_remove(state, '$.status.open'), version = version + 1 WHERE id = ?1",
+        [w.ids["lead_list"]],
+    );
     let db = copy(&w, "through");
     let writer = Writer::open(&db, clock()).unwrap();
     let h = writer.handle();
@@ -1327,9 +1354,11 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
         "dir_low",
         "failed",
         "choose",
+        "under_lead",
     ] {
         assert!(on.contains(name), "{name} 要能按〔做到好〕：{on:?}");
     }
+    assert!(!on.contains("under_list"), "照清單開的不收");
     // 開著之後移出本週、步驟表讀不出來：〔停〕收但不畫。
     let id = w.ids["working"];
     assert!(send(id, true));

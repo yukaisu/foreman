@@ -14,8 +14,8 @@ mod web_store;
 
 use foreman::engine::program::github::needs_merge_press;
 use foreman::store::{
-    Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, OtherCommit, PrSaid, Readable, Shelf,
-    StoreError, ThroughStop, Words, through_stop,
+    Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, NewJob, Opening, OtherCommit, PrSaid,
+    Readable, Shelf, StoreError, ThroughStop, Words, through_stop,
 };
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
@@ -915,7 +915,85 @@ fn what_it_does_not_take() {
         "UPDATE jobs SET parent_job = 1, parent_step = 0, version = version + 1 WHERE id = ?1",
         [id],
     );
-    refused(&w, id, None, "有上一層");
+    refused(&w, id, None, "上一層不是統籌工作");
+}
+
+/// 只有一格開著的子工作格（`tables/lead.toml` 的樣子）。
+const LEAD: &str = r#"format = 12
+name = "lead-demo"
+title = "統籌"
+
+[[step]]
+id = "run"
+kind = "children"
+open = true
+"#;
+
+/// 統籌工作與開在它底下的一件（走 `FULL`，已經開始）。
+fn under_a_lead(w: &mut World) -> (JobId, JobId) {
+    let lead = w.open("lead", "把首頁的提醒補齊", LEAD, true);
+    let kid = NewJob {
+        snapshot: store_common::snapshot_of(FULL, "做一件事"),
+        given: BTreeMap::new(),
+        opening: Opening::StartNow,
+        ..store_common::new_job("出錯時首頁看得到")
+    };
+    (lead, w.h.open_job_under(kid, Some(lead)).unwrap())
+}
+
+/// 統籌工作底下的跟一般工作一樣：按一次走到合併，方向照停；〔停〕收得回。
+#[test]
+fn a_job_under_a_lead_goes_through_like_any_other() {
+    let mut w = World::empty("through_under");
+    let (lead, id) = under_a_lead(&mut w);
+    press(&w, id);
+    go(&w, id, "land", &FINE);
+    at_gate(&w, id, "dir");
+    w.approve(id);
+    go(&w, id, "land", &FINE);
+    running(&w, id, "land");
+    let all = ["look", "ok", "go", "merge"].map(|g| (g, "through"));
+    assert_eq!(passed(&w, id), pairs(&all));
+    halt(&w, id).unwrap();
+    assert!(!is_running(&w, id) && step(&w, id) == "land");
+    assert!(w.reader.approved_heads(id).unwrap().is_empty());
+    assert!(matches!(
+        now(&w, lead).row.job.status,
+        Status::WaitingChildren { open: true, .. }
+    ));
+}
+
+/// 底下的一樣停在審的人說要先給你看；同一件、只差上一層那格是照清單開的，就不收；開著的收得回。
+#[test]
+fn under_a_lead_the_stops_and_the_list_kind_stay_as_they_were() {
+    let mut w = World::empty("through_under_stops");
+    let (lead, id) = under_a_lead(&mut w);
+    let list = "UPDATE jobs SET state = json_remove(state, '$.status.open'), version = version + 1 WHERE id = ?1";
+    let open = "UPDATE jobs SET state = json_set(state, '$.status.open', json('true')), version = version + 1 WHERE id = ?1";
+    w.exec(list, [lead]);
+    let r = send(&w, id, GrantWhat::Through, true, None);
+    assert!(
+        matches!(r, Err(StoreError::Refused(Refusal::NotNow))),
+        "{r:?}"
+    );
+    w.exec(open, [lead]);
+    for actor in [
+        Actor::Cli {
+            seen: now(&w, id).row.version,
+        },
+        Actor::Program,
+    ] {
+        assert!(send(&w, id, GrantWhat::Through, true, Some(actor)).is_err());
+    }
+    press(&w, id);
+    let how = How {
+        look: Some("看一下：換成兩行"),
+        ..FINE
+    };
+    go(&w, id, "land", &how);
+    w.approve(id);
+    go(&w, id, "land", &how);
+    at_gate(&w, id, "merge");
 }
 
 /// 按〔停〕。

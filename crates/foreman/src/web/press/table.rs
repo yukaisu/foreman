@@ -706,7 +706,7 @@ fn through_shows(s: &Seen) -> bool {
         _ => false,
     };
     let table = r.table.as_ref();
-    r.row.parent.is_none() && table.is_some_and(|t| !stuck(t) && merge_ahead(t, status))
+    !s.side.listed && table.is_some_and(|t| !stuck(t) && merge_ahead(t, status))
 }
 
 /// 給你看的完成條件是第幾版，草稿是 0，沒有條件是 `None`（跟面板 `criteria.version` 同一支）。

@@ -1338,6 +1338,12 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     assert_eq!(held["you"]["kind"], "failed", "{held}");
     let stopped = &held["through"]["stopped"];
     assert!(stopped["why"].is_string(), "{held}");
+    // 移到暫停又拉回本週、還沒按開始：變成還沒開始，原因照樣在（首頁統籌工作底下的小列靠它寫）。
+    w.shelve(w.ids["merge_unpressed"], foreman::store::Shelf::Paused);
+    w.shelve(w.ids["merge_unpressed"], foreman::store::Shelf::ThisWeek);
+    let back = job(&home(&w), w.ids["merge_unpressed"]).clone();
+    assert_eq!(back["state"], "not_started", "{back}");
+    assert_eq!(&back["through"]["stopped"], stopped, "{back}");
     let done = turn_on(w.ids["finished"]);
     assert_eq!(done["through"], Value::Null, "做完了");
     assert!(done["buttons"].get("B83").is_none(), "{done}");

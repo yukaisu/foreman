@@ -499,7 +499,7 @@ export function workButtons(job, slot, ctx, rs) {
 }
 
 // 〔做到好〕（B83）：沒開時一顆，按第一下跳出一句寫會發生什麼（浮在按鈕排下面，不推動下一列）；開著時換成「做到好中」與〔停〕。
-// 〔停〕排在那段字後面：送出後原位置變成字，手滑再點一下不會按到它。停下的原因由 jobRow 寫在按鈕排上面。
+// 〔停〕排在那段字後面：送出後原位置變成字，手滑再點一下不會按到它。停下的原因由 throughHeld 寫在按鈕排上面。
 function throughArea(job, ctx, rs) {
   const since = throughSince(job, ctx.tz);
   if (since) {
@@ -509,6 +509,11 @@ function throughArea(job, ctx, rs) {
   const go = button(ctx, rs, job, 'B83', '做到好', { cls: 'line', variant: '做到好', input: { on: true } });
   if (go?.classList.contains('confirm')) rs.below.push(h('div', { class: 'due pop' }, throughSure(job)));
   return [go];
+}
+
+// 做到好停下來的原因：一般列與子工作的小列都用這一句；沒停下回 null。
+function throughHeld(job) {
+  return job.through?.stopped ? h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好，停下來了：${throughStopText(job.through.stopped)}`)) : null;
 }
 
 // 這八類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
@@ -558,7 +563,7 @@ export function jobRow(job, slot, ctx) {
   const openLabel = kind && Object.hasOwn(OPEN_LABEL, kind) ? OPEN_LABEL[kind] : null;
   btns.push(button(ctx, rs, job, 'B10', openLabel ?? '看摘要', { cls: openLabel ? '' : 'ghost', onClick: () => ctx.openJob(job) }));
   btns.push(...throughArea(job, ctx, rs));
-  if (job.through?.stopped) extra.push(h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好，停下來了：${throughStopText(job.through.stopped)}`)));
+  extra.push(throughHeld(job));
   const snoozeKey = `snooze:${job.id}`;
   const expand = (label) => button(ctx, rs, job, 'B11', label, { cls: 'line', attrs: { 'aria-expanded': String(open(snoozeKey)) }, local: () => ctx.toggle(snoozeKey) });
   // 晚點提醒裡的那件：直接給〔拿回來〕〔改時間〕，不用先攤開才找得到。
@@ -588,7 +593,7 @@ export function jobRow(job, slot, ctx) {
   }, stateIcon(job, slot), h('div', {}, l1, l2, extra, rowActs(rs, acts, pick), below));
 }
 
-// 指揮線攤開處的一小列：沒有目標下拉；孫工作寫「上一層 › 這一件」；有去處鈕時多一排。
+// 指揮線攤開處的一小列：沒有目標下拉；孫工作寫「上一層 › 這一件」；有去處鈕時多一排。後端列了〔做到好〕的（統籌工作底下的）跟一般列同一顆，停下的原因也寫。
 function childRow(job, ctx, root) {
   const rs = rowState(job.id);
   const slot = slotOf(job);
@@ -601,6 +606,7 @@ function childRow(job, ctx, root) {
   const btns = [];
   if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '', okText: () => RESTART_OK }));
   else if (slot === 'not_started') btns.push(job.approved_waiting_start === true ? button(ctx, rs, job, 'B63', '開始寫程式', { cls: '' }) : button(ctx, rs, job, 'B33', '開始', { cls: '' }));
+  btns.push(...throughArea(job, ctx, rs));
   const shown = btns.filter(Boolean);
   const pick = pickRow(job, ctx, rs);
   return h('div', { class: `xi${isNew(job, ctx.snapshot) ? ' new' : ''}${unpicked(job) ? ' need' : ''}`, 'data-job': job.id, 'data-slot': slot },
@@ -610,6 +616,7 @@ function childRow(job, ctx, root) {
         h('span', { class: 'hd' }, job.parent && job.parent.id !== root.id ? [job.parent.title, chev(), job.title] : job.title),
         h('span', { class: 'right' }, right.filter(Boolean).map((b) => (typeof b === 'string' ? h('span', { class: 'n' }, b) : b)), prBadge(job), shown.length ? null : rs.res)),
       h('div', { class: 'l2' }, h('span', { class: 'tx' }, say), progress(job, slot)),
+      throughHeld(job),
       rowActs(rs, shown.length ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res) : null, pick)));
 }
 
