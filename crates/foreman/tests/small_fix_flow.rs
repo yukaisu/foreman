@@ -298,7 +298,7 @@ impl Rig {
         let p = self.panel(job);
         let want = json!({
             "changed_lines": lines, "review": {"times": 1, "last": "passed", "stale": false, "latest": latest},
-            "returned": [], "defaulted": [],
+            "returned": [], "defaulted": [], "only_you": {"listed": false, "files": [], "total": 0},
         });
         assert_eq!(p["facts"], want);
         assert_eq!(p["tests"]["total"], 1);
