@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { ciBlind, diffLines, dropNotes, lowerSure, oversizeNote, pauseNote, rechecks, retryNote, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { ciBlind, diffLines, dropNotes, lowerSure, oversizeNote, pauseNote, rechecks, retryNote, riskSays, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -434,15 +434,42 @@ test('做到好開著時：〔開始〕〔這次照樣審完合併〕不再說�
   assert.equal(sentBackSay(off), undefined);
 });
 
-test('做到好開著時：方向確認頁的「風險」寫計畫不會停下給你看，不看 will_stop；沒開照 will_stop 寫', () => {
-  const on = { through: { at: 1, stopped: null } };
-  const off = { through: null };
-  for (const will_stop of [true, false, null]) assert.deepEqual(riskStop(on, { will_stop }), ['做到好開著：計畫審過就往下做，不會停下給你看。'], `will_stop ${will_stop}`);
-  assert.deepEqual(riskStop(off, { will_stop: true }), ['計畫寫好會先停下給你看。']);
-  assert.equal(riskStop(off, { will_stop: false }).join(''), '所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式。');
-  assert.equal(riskStop(off, { will_stop: null }), null);
-  // 完成條件核准過、又退回來確認方向的：條件變了還是會停，兩種「不停」都要講。
-  for (const job of [on, off]) assert.match(riskStop(job, { will_stop: false }, true).join(''), /核准過的完成條件有變會先停下。$/);
+test('方向確認頁的「風險」停不停：標了一定停，再看做到好、計畫審過就直接做，最後才照 will_stop', () => {
+  const unless = '除非審計畫的 AI 說要先給你看。';
+  const look = { who: 'you', late: false, off: 'low' };
+  const through = { at: 1, stopped: null };
+  const plan = { plan: true };
+  const marked = '標了要你本人看：計畫寫好一定會停下給你看。';
+  const going = `做到好開著：計畫審過就往下做，不會停下給你看，${unless}`;
+  const ticked = `你勾了〔計畫審過就直接做〕：計畫審過就往下做，不會停下給你看，${unless}`;
+  const skips = `所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式，${unless}`;
+  const rows = [
+    ['標了', { look }, [marked, marked, marked]],
+    ['標了又都放行', { look, through, grants: plan }, [marked, marked, marked]],
+    ['做到好', { through }, [going, going, going]],
+    ['做到好又勾了', { through, grants: plan }, [going, going, going]],
+    ['勾了計畫審過就直接做', { grants: plan }, [ticked, skips, undefined]],
+    ['都沒有', {}, ['計畫寫好會先停下給你看。', skips, undefined]],
+  ];
+  const locked = '核准過的完成條件有變會先停下。';
+  for (const [name, job, want] of rows) {
+    [true, false, null].forEach((will_stop, i) => {
+      assert.equal(riskStop(job, { will_stop })?.join(''), want[i], `${name}，will_stop ${will_stop}`);
+      // 完成條件核准過、又退回來確認方向的：條件變了還是會停，每一種「不停」都要講。
+      const stops = !want[i] || want[i] === marked || want[i].startsWith('計畫寫好會');
+      assert.equal(riskStop(job, { will_stop }, true)?.join(''), stops ? want[i] : want[i] + locked, `${name}，核准過條件`);
+    });
+  }
+});
+
+test('「風險」那列：標的時候一起改高的，不接當初標低的理由；拿掉之後寫明風險沒有改回低', () => {
+  const said = (job, risk) => riskSays(job, { why: '只改幾個字', will_stop: null, by_you: false, ...risk });
+  const look = { who: 'review', late: false, off: 'high' };
+  assert.deepEqual(said({ look }, { value: 'high', first: 'low' }), ['高', '：標了要你本人看，改成高。']);
+  assert.deepEqual(said({}, { value: 'high', first: 'low' }), ['高', '：標過要你本人看而改成高，標記拿掉了，風險沒有改回低。']);
+  assert.deepEqual(said({ look }, { value: 'high', first: 'high' }), ['高', '：只改幾個字。']);
+  assert.deepEqual(said({ look }, { value: 'high', first: 'low', by_you: true }), ['高', '（你在這裡改的）。']);
+  assert.deepEqual(said({}, { value: 'low', first: 'low' }), ['低', '：只改幾個字。']);
 });
 
 test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {
@@ -530,8 +557,10 @@ test('〔看過了，推上去〕〔退回重改〕：面板上的改動跟按�
 });
 
 test('改成低之前寫的：後果與「叫 AI 寫完整」一定有；標高的理由只在開工作時就標高才寫，沒寫理由的說沒寫', () => {
-  const head = ['改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式。', '上面的方向寫得不夠清楚時，改低後再按〔改方向〕叫 AI 寫完整。'];
-  assert.deepEqual(lowerSure({ first: 'high', why: '會改到金額。' }), [...head, '開工作時標高的理由：會改到金額。']);
-  for (const why of [null, ' ']) assert.deepEqual(lowerSure({ first: 'high', why }), [...head, '開工作時沒寫為什麼標高。']);
+  const head = ['改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式，除非審計畫的 AI 說要先給你看。', '上面的方向寫得不夠清楚時，改低後再按〔改方向〕叫 AI 寫完整。'];
+  const high = [head[0], '風險會變成低，不會回到開工作時標的高。', head[1]];
+  assert.deepEqual(lowerSure({ first: 'high', why: '會改到金額。' }), [...high, '開工作時標高的理由：會改到金額。']);
+  for (const why of [null, ' ']) assert.deepEqual(lowerSure({ first: 'high', why }), [...high, '開工作時沒寫為什麼標高。']);
   assert.deepEqual(lowerSure({ first: 'low', why: '只改排法' }), head, '那是標低的理由');
+  assert.equal(lowerSure({ first: 'low' }, '有變會先停下。')[0], `${head[0]}有變會先停下。`, '核准過完成條件的要補這句');
 });

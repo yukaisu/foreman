@@ -13,7 +13,7 @@ mod store_common;
 mod web_store;
 
 use foreman::store::{
-    Act, Actor, Check, Grasp, JobId, Move, MoveAct, Read, RiskAct, Shelf, StoreError,
+    Act, Actor, Check, Grasp, JobId, LookAct, Move, MoveAct, Read, Shelf, StoreError,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
@@ -68,20 +68,25 @@ fn risk(w: &World, id: JobId) -> Option<String> {
     }
 }
 
-fn set_risk(w: &World, id: JobId, raise: bool, actor: Actor) -> Result<i64, StoreError> {
-    w.h.set_risk(RiskAct {
+/// 網頁的〔計畫寫好先停下給我看〕：勾上、取消勾。
+fn tick(w: &World, id: JobId, on: bool, actor: Actor) -> Result<i64, StoreError> {
+    w.h.look(LookAct {
         job: id,
-        raise,
+        on,
+        why: None,
         actor,
+        editor: false,
     })
     .map(|a| a.version)
 }
 
-/// 歷史裡改風險的每一筆：（誰, 從, 到），舊的在前。
+/// 歷史裡動到風險的每一筆：（誰, 從, 到），舊的在前；標上、拿掉而沒動風險的不列。
 fn risk_notes(w: &World, id: JobId) -> Vec<(String, String, String)> {
     (w.reader.history(id).unwrap().into_iter())
         .filter_map(|h| match h.note {
             Note::RiskSet { from, to } => Some((h.actor, from, to)),
+            Note::PlanLookSet { risk_from, .. } => Some((h.actor, risk_from?, "high".into())),
+            Note::PlanLookCleared { risk_to } => Some((h.actor, "high".into(), risk_to?)),
             _ => None,
         })
         .collect()
@@ -245,19 +250,19 @@ fn grasp_is_written_with_the_place() {
     assert!(Grasp::new("some", "很深").is_none(), "只組得出清單裡的字");
 }
 
-/// 改風險：勾了變高、取消勾回到低，歷史各記一筆；已經是那個值的、程式送的都不收。
+/// 勾了風險變高、取消勾回到低，歷史各記一筆；已經是那樣的、程式送的都不收。
 #[test]
 fn risk_can_be_raised_and_taken_back_at_the_direction_gate() {
     let w = World::full("press-check-risk");
     let id = w.ids["risk_low"];
-    not_now(set_risk(&w, id, false, web(&w, id)), "已經是低再改低");
-    not_now(set_risk(&w, id, true, Actor::Program), "程式送的");
+    not_now(tick(&w, id, false, web(&w, id)), "沒標、已經是低再取消勾");
+    not_now(tick(&w, id, true, Actor::Program), "程式送的");
     let before = version(&w, id);
-    assert_eq!(set_risk(&w, id, true, web(&w, id)).unwrap(), before + 1);
+    assert_eq!(tick(&w, id, true, web(&w, id)).unwrap(), before + 1);
     assert_eq!(risk(&w, id).as_deref(), Some("high"));
-    not_now(set_risk(&w, id, true, web(&w, id)), "已經是高再改高");
-    not_now(set_risk(&w, id, false, Actor::Program), "程式送的改回低");
-    assert_eq!(set_risk(&w, id, false, web(&w, id)).unwrap(), before + 2);
+    not_now(tick(&w, id, true, web(&w, id)), "標過再勾");
+    not_now(tick(&w, id, false, Actor::Program), "程式送的改回低");
+    assert_eq!(tick(&w, id, false, web(&w, id)).unwrap(), before + 2);
     assert_eq!(risk(&w, id).as_deref(), Some("low"));
     assert_eq!(
         risk_notes(&w, id),
@@ -266,28 +271,32 @@ fn risk_can_be_raised_and_taken_back_at_the_direction_gate() {
             ("web".to_string(), "high".to_string(), "low".to_string()),
         ]
     );
-    let stale = set_risk(&w, id, true, Actor::Web { seen: before });
+    let stale = tick(&w, id, true, Actor::Web { seen: before });
     assert!(matches!(stale, Err(StoreError::Stale { .. })), "{stale:?}");
 }
 
-/// 開工作時標高的：只有網頁改得低（拿掉 `risk_may` 的 `by == By::Web`，指令那列會紅），之後隨時改得回高。
+/// 開工作時標高、沒標記的：只有網頁改得低（拿掉 `may_lower` 的 `by != By::Web`，指令那列會紅），之後隨時改得回高。
 #[test]
 fn only_the_web_can_lower_a_risk_marked_high() {
     let mut w = World::full("press-check-risk-lower");
     let id = open_high(&mut w, "high");
     let before = version(&w, id);
     let cli = Actor::Cli { seen: before };
-    not_now(set_risk(&w, id, false, cli), "指令送的改低");
-    not_now(set_risk(&w, id, false, Actor::Program), "程式送的改低");
+    let sent = tick(&w, id, false, cli);
+    assert!(
+        matches!(sent, Err(StoreError::LookRefused { .. })),
+        "指令送的改低：{sent:?}"
+    );
+    not_now(tick(&w, id, false, Actor::Program), "程式送的改低");
     assert_eq!(version(&w, id), before);
     assert_eq!(risk(&w, id).as_deref(), Some("high"));
-    for (n, raise) in [(1, false), (2, true), (3, false)] {
+    for (n, on) in [(1, false), (2, true), (3, false)] {
         assert_eq!(
-            set_risk(&w, id, raise, web(&w, id)).unwrap(),
+            tick(&w, id, on, web(&w, id)).unwrap(),
             before + n,
             "第 {n} 次"
         );
-        let want = if raise { "high" } else { "low" };
+        let want = if on { "high" } else { "low" };
         assert_eq!(risk(&w, id).as_deref(), Some(want));
     }
     let set = |from: &str, to: &str| ("web".to_string(), from.to_string(), to.to_string());
@@ -329,13 +338,17 @@ fn an_ai_cannot_lower_the_risk_with_its_result() {
     );
 }
 
-/// 改不得的：不在方向確認那一關、步驟表沒宣告風險、改了計畫停不停都一樣。
+/// 勾不得的：不在方向確認那一關、步驟表沒有核准計畫。計畫停不停不看風險的表照樣勾得上，取消勾不動風險。
 #[test]
-fn risk_changes_that_are_refused() {
+fn marks_that_are_refused() {
     let mut w = World::full("press-check-risk-no");
     let high = open_high(&mut w, "high");
-    not_now(set_risk(&w, high, true, web(&w, high)), "已經是高");
-    // 核准計畫那一關不看風險：改高改低計畫都會停，改了沒用。
+    // 開工作時就標高的勾得上，風險不動；再取消勾才改成低。
+    tick(&w, high, true, web(&w, high)).unwrap();
+    assert_eq!(risk_notes(&w, high), []);
+    tick(&w, high, false, web(&w, high)).unwrap();
+    assert_eq!(risk(&w, high).as_deref(), Some("low"));
+    // 核准計畫那一關不看風險：沒標的取消勾不收（改了沒用），標得上，拿掉時風險不動。
     let table = DIR_RISK
         .replace(
             "when = [{ fact = \"risk\", op = \"ne\", value = \"low\" }]\n",
@@ -343,35 +356,35 @@ fn risk_changes_that_are_refused() {
         )
         .replace("dir-risk", "dir-risk-always");
     assert_ne!(table, DIR_RISK);
-    let always = w.open_with("always", "首頁換字型", &table, true, |j| {
-        j.given = given("low");
-    });
-    let always_high = w.open_with("always_high", "首頁換底色", &table, true, |j| {
+    let always = w.open_with("always", "首頁換底色", &table, true, |j| {
         j.given = given("high");
     });
-    for (id, raise) in [(always, true), (always_high, false)] {
-        w.pass(id, Report::default(), json!({"asks": "方向對嗎？"}));
-        let sent = set_risk(&w, id, raise, web(&w, id));
-        not_now(sent, "改了計畫停不停都一樣");
-    }
-    for (name, why) in [
-        ("approve_plan", "停在核准計畫，不是方向確認"),
-        ("not_started", "還沒開始"),
-        ("confirm_direction", "表沒宣告風險"),
-        ("no_reject_to", "表沒宣告風險"),
+    w.pass(always, Report::default(), json!({"asks": "方向對嗎？"}));
+    not_now(
+        tick(&w, always, false, web(&w, always)),
+        "改了計畫停不停都一樣",
+    );
+    tick(&w, always, true, web(&w, always)).unwrap();
+    tick(&w, always, false, web(&w, always)).unwrap();
+    assert_eq!(risk(&w, always).as_deref(), Some("high"));
+    let no_gate = DIR_RISK.replace("ask = \"approve_plan\"\n", "");
+    assert_ne!(no_gate, DIR_RISK);
+    let no_gate = w.open_with("no_gate", "首頁換字型", &no_gate, true, |j| {
+        j.given = given("high");
+    });
+    w.pass(no_gate, Report::default(), json!({"asks": "方向對嗎？"}));
+    for (id, why) in [
+        (w.ids["approve_plan"], "停在核准計畫，不是方向確認"),
+        (w.ids["not_started"], "還沒開始"),
+        (no_gate, "表裡沒有核准計畫"),
     ] {
-        let id = w.ids[name];
         let v = version(&w, id);
-        not_now(
-            set_risk(&w, id, true, web(&w, id)),
-            &format!("{name}（{why}）"),
-        );
-        assert_eq!(version(&w, id), v);
+        not_now(tick(&w, id, true, web(&w, id)), why);
+        assert_eq!(version(&w, id), v, "{why}");
     }
-    // 走過方向確認之後就改不了。
-    for (id, raise) in [(w.ids["risk_low"], true), (high, false)] {
-        let act = Act::new(id, Event::Approve { run: w.run(id) }, web(&w, id));
-        w.h.apply(act).unwrap();
-        not_now(set_risk(&w, id, raise, web(&w, id)), "過了方向確認");
-    }
+    // 走過方向確認之後就勾不上。
+    let id = w.ids["risk_low"];
+    let act = Act::new(id, Event::Approve { run: w.run(id) }, web(&w, id));
+    w.h.apply(act).unwrap();
+    not_now(tick(&w, id, true, web(&w, id)), "過了方向確認");
 }

@@ -361,7 +361,7 @@ pub fn plan_mark(mark: &Mark) -> String {
         out.push_str(&format!("：{}", plain(why)));
     }
     if let Some(why) = &mark.review_why {
-        out.push_str(&format!("；審計畫的 AI 也說要先看：{}", plain(why)));
+        out.push_str(&format!("；審計畫的 AI 也標了：{}", plain(why)));
     }
     out
 }

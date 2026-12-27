@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { fromLeftover, kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
+  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, planTip, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { NEED_REASON, confirmLabel, disarm, draft, dropFilled, fillDraft, foldArmed, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -302,13 +302,13 @@ function agoTag(kind, from, now) {
 
 // 授權膠囊：滑過說它是你哪時勾的、會怎樣（勾選框名稱照畫面上的〔計畫審過就直接做〕〔檢查過了就自己合〕）。
 export const GRANT_TIP = {
-  plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准；核准過的完成條件有變會先停下給你看',
+  plan: planTip,
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
 };
 function grantPills(job) {
   const g = job.grants ?? {};
   return [
-    g.plan === true ? h('span', { class: 'auth', title: GRANT_TIP.plan, 'data-grant': 'plan' }, '已放行') : null,
+    g.plan === true ? h('span', { class: 'auth', title: GRANT_TIP.plan(job), 'data-grant': 'plan' }, '已放行') : null,
     // 做到好開著時不看這個勾，照它自己那幾種情況停：留著標示會以為檢查過就一定合。
     g.merge === true && !job.through ? h('span', { class: 'auth', title: GRANT_TIP.merge, 'data-grant': 'merge' }, '已同意合併') : null,
   ];

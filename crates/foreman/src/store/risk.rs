@@ -1,16 +1,14 @@
-//! 方向確認那一關改風險：什麼時候准改、改了計畫會不會停下給你看。只看輸入算答案，不讀資料檔。
+//! 風險：什麼時候准改低、改了計畫會不會停下給你看、由來怎麼寫。只看輸入算答案，不讀資料檔。
 //!
-//! 兩個地方問同一份：寫入那一筆交易（`apply.rs` 的 `set_risk`，從哪個入口送都擋）與網頁組按鈕時
-//! 〔計畫寫好先停下給我看〕（B76）列不列、能不能按（`web/press/table.rs`）。
-//! 標上「計畫要使用者本人看」一起改高的走 `look.rs`，不問這裡的 `risk_may`。
+//! 改低跟著拿掉「計畫要使用者本人看」的標記走（`look.rs` 的 `plan_off`，問這裡的 `may_lower`），從哪個入口送都擋。
+//! 標上時一起改高的也在 `look.rs`，不問這裡。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 改成低等於跳過你核准計畫那一步，所以只收網頁送的（要配對過，AI 拿不到配對碼）：按之前畫面寫明後果與當初標高的理由。
 //!   指令送的不收：指令記不下你看過理由。以前連網頁也不收，那時沒有先給你看後果的那一步。
 //!   風險是開工作時給的資料，開了之後 AI 交結果、補資料、答題都改不了它。
-//! - 照步驟表真算：拿 `plan_gate` 對改前、改後的資料各算一次，改高要從會跳過變成會停、改低要從會停變成會跳過，
-//!   改了沒用的（表本來就會停、條件不看風險）一律不收，畫面也就不出現勾選。
-//! - 改高收人送的（網頁、指令）；程式送的一律不收。
+//! - 照步驟表真算：拿 `plan_gate` 對改前、改後的資料各算一次，要從會停變成會跳過才准；
+//!   改了沒用的（表本來就會停、條件不看風險）一律不收。
 
 use super::apply::look::YOU;
 use super::{By, HistoryRow};
@@ -102,10 +100,11 @@ pub fn will_stop(table: &Table, job: &Job) -> Option<bool> {
     }
 }
 
-/// 准不准改：`raise` 是改成高。不准回 `NotNow`（表跟工作對不上回 `TableBroken`）。
-pub fn risk_may(table: &Table, job: &Job, by: By, raise: bool) -> Result<(), Refusal> {
+/// 准不准改成低。不准回 `NotNow`（表跟工作對不上回 `TableBroken`）。
+pub fn may_lower(table: &Table, job: &Job, by: By) -> Result<(), Refusal> {
     let no = Err(Refusal::NotNow);
-    if by == By::Program {
+    // 改低＝跳過核准計畫，只收配對過的網頁：那裡按之前看得到後果與標高的理由。
+    if by != By::Web {
         return no;
     }
     let Status::WaitingYou {
@@ -119,30 +118,15 @@ pub fn risk_may(table: &Table, job: &Job, by: By, raise: bool) -> Result<(), Ref
     if gate_ask(ask_at(table, *step)) != GateAsk::Kind(GateKind::ConfirmDirection) {
         return no;
     }
-    if !table.facts.contains_key(RISK) {
+    if !table.facts.contains_key(RISK) || value(job) != Some(HIGH) {
         return no;
     }
-    let ok = match (value(job), raise) {
-        (Some(LOW), true) => true,
-        // 改低＝跳過核准計畫，只收配對過的網頁：那裡按之前看得到後果與標高的理由。
-        (Some(HIGH), false) => by == By::Web,
-        _ => false,
-    };
-    if !ok {
-        return no;
+    let mut lowered = job.facts.clone();
+    lowered.insert(RISK.to_string(), Value::Str(LOW.to_string()));
+    let before = plan_gate(table, &job.facts)?;
+    let then = plan_gate(table, &lowered)?;
+    match (before, then) {
+        (PlanGate::Stops { .. }, PlanGate::Skips { .. }) => Ok(()),
+        _ => no,
     }
-    let after = |to: &str| {
-        let mut facts = job.facts.clone();
-        facts.insert(RISK.to_string(), Value::Str(to.to_string()));
-        facts
-    };
-    let (from, to) = if raise { (LOW, HIGH) } else { (HIGH, LOW) };
-    let before = plan_gate(table, &after(from))?;
-    let then = plan_gate(table, &after(to))?;
-    let moved = matches!(
-        (raise, before, then),
-        (true, PlanGate::Skips { .. }, PlanGate::Stops { .. })
-            | (false, PlanGate::Stops { .. }, PlanGate::Skips { .. })
-    );
-    if moved { Ok(()) } else { no }
 }

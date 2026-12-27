@@ -885,9 +885,9 @@ export function decided(how) {
 export const howRow = (reviewed) => (reviewed ? '另一個 AI 審過，你不用看；想看按上面的〔做法〕。' : '寫給實作的 AI，在上面的〔做法〕。');
 export const howTop = (reviewed) => (reviewed ? '這一半寫給實作的 AI，另一個 AI 審過，你不用看。' : '這一半寫給實作的 AI。');
 
-// 〔退回重寫〕輸入框那句。會自動放行的（風險低、兩種授權），重寫完不一定再停：完成條件核准過的看有沒有變，沒核准過的不停。
+// 〔退回重寫〕輸入框那句。標了要你本人看的一定再停；會自動放行的（風險低、兩種授權），重寫完不一定再停：完成條件核准過的看有沒有變，沒核准過的不停。
 export function returnAsk(job, data) {
-  const auto = data?.risk?.value === 'low' || job.grants?.plan === true || !!job.through;
+  const auto = !job.look && (data?.risk?.value === 'low' || job.grants?.plan === true || !!job.through);
   const approved = !!data?.criteria?.replaces || data?.criteria?.version > 0;
   const then = !auto ? '寫好會再停在這裡給你看' : approved ? '寫好後完成條件跟核准過的不同才會再停下，一樣就直接往下做' : '審過就直接往下做，不會再停下給你看';
   return `計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，${then}`;
@@ -988,12 +988,48 @@ export function agreedLine(job, facts) {
   return yours?.total > 0 && !yours.pressed ? `停下來了：${throughStopText({ why: 'only_you' })}` : null;
 }
 
+// ---- 計畫標了要你本人看（每件的 look）----
+
+// 誰標的。格式說明「### `look`」那段 `who` 的第二份（format-sync 測試比代號）。
+export const LOOK_WHO = { you: '你標的', editor: '編輯器裡的 AI 標的', review: '審計畫的 AI 標的' };
+const ended = (s) => s.trim().replace(/[。.]$/, '');
+// 「要你本人看」那列：[誰標的, 為什麼, 其他每行一句]；沒標是 null。
+export function lookLine(look) {
+  if (!look) return null;
+  const why = typeof look.why === 'string' && look.why.trim() ? `：${ended(look.why)}。` : '。';
+  const review = typeof look.review_why === 'string' && look.review_why.trim() ? `審計畫的 AI 也標了：${ended(look.review_why)}。` : null;
+  return [own(LOOK_WHO, look.who) ?? '有人標的', why, [review, look.late === true ? '這份計畫已經過了，退回重寫時才會停下給你看。' : null].filter(Boolean)];
+}
+
+// 計畫會自己過的例外：審計畫的 AI 每一輪都能說要先給你看。
+export const UNLESS_ASKED = '除非審計畫的 AI 說要先給你看';
+// 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在這裡，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
+export const passedBy = (job) => (job.through ? '開著〔做到好〕' : job.grants?.plan === true ? '你勾了〔計畫審過就直接做〕' : null);
+// 拿掉標記之前先寫會怎樣，照後端算的 `look.off`。格式說明「### `look`」那段 `off` 的第二份；不認得的只寫拿掉標記。
+// `low`（風險一起改成低）的句子要面板的風險，在 views.js 的 lowerSure。
+export const LOOK_OFF = {
+  low: null,
+  grant: (job, but) => `${passedBy(job) ?? '先前放行過'}：拿掉之後，計畫審過就直接開始做，${UNLESS_ASKED}。${but}`,
+  high: (job) => `只拿掉標記${job.buttons?.B76?.check?.risk === 'high' ? '，風險還是高' : ''}：計畫寫好照舊停下等你核准。`,
+  once: (job, but) => `只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，${UNLESS_ASKED}。${but}`,
+  rule: () => '只拿掉標記：計畫停不停照步驟表的條件，可能不會停下給你看。',
+  go: () => '拿掉之後，這份計畫就算你核准了，會直接開始做。',
+  stay: () => '只拿掉標記：這份計畫照舊停著等你核准。',
+  later: () => '只拿掉標記：正在做的不受影響，退回重寫時不會因為它停下。',
+};
+export const lookOff = (job, but = '') => (own(LOOK_OFF, job.look?.off) ?? (() => '只拿掉標記。'))(job, but);
+// 標了、計畫還沒過：審過一定會停，哪種放行都一樣。
+const willLook = (job) => !!job.look && job.look.late !== true;
+// 「已放行」標籤滑過去那句。
+export const planTip = (job) => `你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准；核准過的完成條件有變會先停下給你看${willLook(job) ? '。這件標了要你本人看，還是會停' : ''}`;
+
 // 按〔做到好〕第一下之後那句：只寫這件後面還有的關卡（後端給的 `buttons.B83.ahead`）。
 export function throughSure(job) {
   const ahead = job.buttons?.B83?.ahead;
   const has = (gate) => Array.isArray(ahead) && ahead.includes(gate);
   const atPlan = job.you?.kind === 'approve_plan';
-  const changed = has('approve_plan_changed');
+  const held = willLook(job);
+  const changed = has('approve_plan_changed') && !held;
   const asks = [
     job.state === 'not_started' ? (job.waits_for ? '等到了就開始。' : '會馬上開始。') : '',
     has('confirm_direction') ? '方向還是會問你一次。' : '',
@@ -1003,11 +1039,13 @@ export function throughSure(job) {
   const passes = [
     has('mockup') ? '示意圖不再給你看' : null,
     // 停在核准計畫時按下去，眼前這份當場過。
-    !has('approve_plan') ? null : atPlan ? '這份計畫就算你核准了' : '計畫審過就往下做',
+    !has('approve_plan') || held ? null : atPlan ? '這份計畫就算你核准了' : '計畫審過就往下做',
     changed && !atPlan ? '計畫審過、完成條件也沒變就往下做，變了會先停下給你看' : null,
   ].filter(Boolean).join('，');
   const then = has('confirm_direction') || has('confirm_start') || (changed && atPlan) ? '之後' : '';
-  return `${asks}${then}${passes ? `${passes}；` : ''}檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。`;
+  // 標了的，後端給的 `ahead` 不一定有核准計畫（步驟表的條件會跳過它），照樣會停。
+  const stops = held ? `${passes ? `${then}${passes}。` : ''}計畫標了要你本人看，還是會停下等你按〔核准〕。之後` : `${then}${passes ? `${passes}；` : ''}`;
+  return `${asks}${stops}檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。`;
 }
 
 // ---- AI 被擋下的動作（面板的 denied）----

@@ -592,30 +592,44 @@ pub(in crate::store) fn plan_agreed(
         && (given(conn, job, GrantWhat::Plan)? || through_on(conn, job)?))
 }
 
-/// 勾著 plan，而且勾了之後交 `plan` 的格子過了、之後交 `review` 的格子也過了（G < P < R，見檔頭）。
-fn plan_reviewed(tx: &Connection, job: JobId, table: &Table) -> Result<bool, StoreError> {
-    let given: Option<bool> = tx
-        .query_row(
-            "SELECT given FROM grants WHERE job_id = ?1 AND what = 'plan'",
-            [job],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if given != Some(true) {
+/// 眼前這份計畫交了才勾〔計畫審過就直接做〕、又沒開〔做到好〕：這份審過照舊停，退回重寫的才會自己過。
+/// `at` 是現在在第幾格：還沒走過交計畫的格子時，之後會再交一份，不算。
+pub(super) fn agreed_after_plan(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+    at: Option<usize>,
+) -> Result<bool, StoreError> {
+    let steps = gives(table, "plan");
+    let past = (at.zip(steps.iter().max())).is_some_and(|(at, plan)| at > *plan);
+    if !past || through_on(conn, job)? {
         return Ok(false);
     }
-    let granted: Option<i64> = tx.query_row(
+    let plan = last_passed(conn, job, &steps)?;
+    Ok(matches!((plan_granted(conn, job)?, plan), (Some(g), Some(p)) if p < g))
+}
+
+/// 勾著 plan，而且勾了之後交 `plan` 的格子過了、之後交 `review` 的格子也過了（G < P < R，見檔頭）。
+fn plan_reviewed(tx: &Connection, job: JobId, table: &Table) -> Result<bool, StoreError> {
+    let Some(g) = plan_granted(tx, job)? else {
+        return Ok(false);
+    };
+    let plan = last_passed(tx, job, &gives(table, "plan"))?;
+    Ok(plan.is_some_and(|p| g < p) && plan_after_review(tx, job, table)?)
+}
+
+/// 勾著 plan 時，最後一次勾上是歷史裡第幾筆；沒勾著是 `None`。
+fn plan_granted(conn: &Connection, job: JobId) -> Result<Option<i64>, StoreError> {
+    if !given(conn, job, GrantWhat::Plan)? {
+        return Ok(None);
+    }
+    Ok(conn.query_row(
         "SELECT max(seq) FROM history WHERE job_id = ?1 \
          AND json_extract(note, '$.kind') = 'granted' AND json_extract(note, '$.what') = 'plan' \
          AND json_extract(note, '$.on') = 1",
         [job],
         |r| r.get(0),
-    )?;
-    let Some(g) = granted else {
-        return Ok(false);
-    };
-    let plan = last_passed(tx, job, &gives(table, "plan"))?;
-    Ok(plan.is_some_and(|p| g < p) && plan_after_review(tx, job, table)?)
+    )?)
 }
 
 /// 最後一次審過晚於最後一次交計畫（P < R）；兩邊有一邊沒有過都不算。

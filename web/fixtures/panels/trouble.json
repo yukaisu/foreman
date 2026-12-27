@@ -208,7 +208,7 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null,
+      "risk": {"value": "high", "why": "會用到正式帳號，寫錯會停掉門市的庫存。", "first": "high", "plan_shown": false, "will_stop": true, "by_you": false},
       "denied": null, "ci_files": null, "paused_work": null
     },
     "462": {

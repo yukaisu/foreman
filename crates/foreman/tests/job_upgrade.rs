@@ -3832,5 +3832,18 @@ title = "最後確認"
         // 標了的停在核准計畫；沒標的照低風險跳過。
         let want = if marked { 2 } else { 3 };
         assert_eq!(step_of(&status(&r.db, job)), Some(want), "標了：{marked}");
+        // 換回的狀態是標之前存的：風險補回高，`job show` 不把標低的理由當成現在的（拿掉 `keep_high` 會紅）。
+        let risk = &r.row(job).job.facts["risk"];
+        let want = if marked { "high" } else { "low" };
+        assert_eq!(risk, &Value::Str(want.to_string()), "標了：{marked}");
+        let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["job", "show", &job.to_string(), "--db"])
+            .arg(&r.db)
+            .output()
+            .unwrap();
+        let shown = String::from_utf8(out.stdout).unwrap();
+        let line = shown.lines().find(|l| l.contains("風險"));
+        let line = line.unwrap_or_else(|| panic!("沒寫風險：{shown}"));
+        assert_eq!(line.contains("改字而已"), !marked, "{line}");
     }
 }

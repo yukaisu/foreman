@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -363,7 +363,7 @@ function summaryBody(job, data, ctx) {
       // 你核的是做完會有什麼；計畫分得出做法那一半時，做法只留一句。
       const { mine, rest } = decided(S.how);
       const how = planHalves(data?.plan?.text) ? kv('做法', howRow(!!data.review)) : kv('怎麼做', rest);
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)), kv('不做', S.not_doing), kv('替你決定的', mine), how, kv('審查', S.review_note));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), lookRow(job), kv('原本想做', planned), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)), kv('不做', S.not_doing), kv('替你決定的', mine), how, kv('審查', S.review_note));
       break;
     }
     case 'merge':
@@ -395,7 +395,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
       break;
     case 'confirm_direction':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)), lookRow(job));
       break;
     case 'confirm_start':
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), none));
@@ -580,27 +580,45 @@ function testsBody(job, t, ctx) {
 // 方向確認頁的「風險」：高低照 value，會不會停下給你看照 will_stop（後端照步驟表算，不看高低猜）；
 // 做到好開著時不看 will_stop，那個只照步驟表算，不知道計畫審過會自己過。
 // AI 寫的理由當純文字放；只有開工作時那一份，所以你改過之後只有「標高、現在改低」才接，並寫明是當時標高的理由；
-// 其他改過的不放（標低的理由接在「高」後面會讀反）。沒標風險不寫這一行。
+// 其他改過的不放（標低的理由接在「高」後面會讀反）。不是你改的卻變高，是標了要你本人看時一起改的。沒標風險不寫這一行。
 const riskWhy = (risk) => str(risk?.why)?.trim().replace(/[。.]$/, '') || null;
 // 取消勾〔計畫寫好先停下給我看〕（＝改成低）按之前給你看的：會怎樣、當初為什麼標高。
 // 開工作時標低、你自己勾高又要改回的，那份理由是標低的，不能當成標高的理由。
-export function lowerSure(risk) {
+export function lowerSure(risk, but = '') {
   const why = riskWhy(risk);
   return [
-    '改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式。',
+    `改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式，${UNLESS_ASKED}。${but}`,
+    ...(risk?.first === 'high' ? ['風險會變成低，不會回到開工作時標的高。'] : []),
     '上面的方向寫得不夠清楚時，改低後再按〔改方向〕叫 AI 寫完整。',
     ...(risk?.first === 'high' ? [why ? `開工作時標高的理由：${why}。` : '開工作時沒寫為什麼標高。'] : []),
   ];
 }
-function riskLine(job, risk, locked) {
-  if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
+// 「要你本人看」：誰標的、為什麼；沒標不寫這一行。
+function lookRow(job) {
+  const [who, why, more] = lookLine(job.look) ?? [];
+  return who ? kv('要你本人看', h('div', { class: 'risk' }, h('div', {}, h('b', {}, who), why), ...more.map((t) => h('div', {}, t)))) : null;
+}
+// 〔計畫寫好先停下給我看〕：勾著＝標了，勾上當下就送；取消勾先寫會怎樣、按紅色那顆才送。列不列由後端給。
+// 會改低風險的那種，後果與標高的理由要面板的風險：還沒讀到（`wait`）就按不動。
+function lookBox(job, ctx, rs, data, wait) {
+  const low = job.look?.off === 'low';
+  const but = data?.criteria?.version > 0 ? CHANGED_STOPS : '';
+  const off = low ? { word: '改成低', sure: lowerSure(data?.risk, but), wait } : { word: '拿掉', sure: [lookOff(job, but)] };
+  return checkbox(ctx, rs, job, 'B76', '計畫寫好先停下給我看', !!job.look, { off });
+}
+// 「風險」第一行：[粗體的高低, 後面那句]。
+export function riskSays(job, risk) {
   const level = risk.value === 'low' ? '低' : '高';
   const why = riskWhy(risk);
-  const first = risk.by_you === true
-    ? [h('b', {}, level), `（你在這裡改的）。${risk.value === 'low' && risk.first === 'high' && why ? `開工作時標高的理由：${why}。` : ''}`]
-    : why ? [h('b', {}, level), `：${why}。`] : [h('b', {}, level), '。'];
+  if (risk.by_you === true) return [level, `（你在這裡改的）。${risk.value === 'low' && risk.first === 'high' && why ? `開工作時標高的理由：${why}。` : ''}`];
+  if (risk.first === 'low' && risk.value === 'high') return [level, job.look ? '：標了要你本人看，改成高。' : '：標過要你本人看而改成高，標記拿掉了，風險沒有改回低。'];
+  return [level, why ? `：${why}。` : '。'];
+}
+function riskLine(job, risk, locked) {
+  if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
+  const [level, after] = riskSays(job, risk);
   const [say, bold, rest] = riskStop(job, risk, locked) ?? [];
-  return h('div', { class: 'risk' }, h('div', {}, ...first), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
+  return h('div', { class: 'risk' }, h('div', {}, h('b', {}, level), after), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
 
 // PR 裡不是控制程式推的提交，每個一行（點了到 GitHub 看那一個）。沒審過的一句黃字、再一句按下去會怎樣；收進來審過的只說有幾個。
@@ -731,6 +749,8 @@ function generalRows(job, S, data, ctx) {
     ...scopeRows(S.scope, pausedReady(job, data)),
     ...pausedBlock(job, data),
     kv('原本想做', str(job.intended) ?? str(S.want)),
+    // 框拿不掉的時候（還在問你別的、已經合併）這列也不寫。
+    job.buttons?.B76 ? lookRow(job) : null,
     aboutRow(data),
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
@@ -920,12 +940,15 @@ export function skipSay(d) {
 // 小修的〔開始〕、改太多行的〔這次照樣審完合併〕旁邊那句：〔做到好〕開著時最後不會再等你按〔合併〕。
 export const startNote = (job) => `按〔開始〕AI 就直接改，沒有計畫要再看；${job.through ? '改好、檢查過、另一個 AI 審過就自己合進去' : '改好、審過會停下等你按〔合併〕'}。`;
 export const oversizeNote = (job) => `〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，${job.through ? '檢查過、另一個 AI 審過就自己合進去' : '最後還是等你按〔合併〕'}；按兩下才送出。`;
-// 「風險」那格的停不停：[開頭, 粗體, 後面]，後兩個可以沒有；算不出來回 null，不寫這句。
+const CHANGED_STOPS = '核准過的完成條件有變會先停下。';
+// 「風險」那格的停不停，由上往下第一個對到的：標了一定停，再看放行，最後才照步驟表。[開頭, 粗體, 後面]，後兩個可以沒有；算不出來回 null，不寫這句。
 export function riskStop(job, risk, locked = false) {
-  const but = locked ? '核准過的完成條件有變會先停下。' : '';
-  if (job.through) return [`做到好開著：計畫審過就往下做，不會停下給你看。${but}`];
+  const but = locked ? CHANGED_STOPS : '';
+  if (job.look) return ['標了要你本人看：計畫寫好', '一定會停下給你看', '。'];
+  const by = job.through ? '做到好開著' : risk.will_stop === true ? passedBy(job) : null;
+  if (by) return [`${by}：計畫審過就往下做，不會停下給你看，${UNLESS_ASKED}。${but}`];
   if (risk.will_stop === true) return ['計畫寫好會先停下給你看。'];
-  return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', `，審查過了就直接開始寫程式。${but}`] : null;
+  return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', `，審查過了就直接開始寫程式，${UNLESS_ASKED}。${but}`] : null;
 }
 // 在合併那關按〔退回去修〕會一起關掉做到好：開著時結果字多說一句。
 export const sentBackSay = (job) => (job.through ? () => '完成：做到好停了，改完會停下給你看' : undefined);
@@ -1025,10 +1048,12 @@ function actionFoot(job, ctx, entry = null) {
     return el;
   };
   const ahead = () => mergeAhead(job, ctx, rs, entry?.data?.facts?.only_you?.listed === true, { swapped, wait: old ? notYet : null });
+  const look = () => lookBox(job, ctx, rs, entry?.data, !fresh ? notYet : entry?.data?.risk ? null : '風險的紀錄讀不回來，現在不能改成低');
   switch (kind) {
     case 'approve_plan': {
       const k = `plan:${job.id}`;
       more.push(criteriaEditor(job, ctx, rs, b));
+      more.push(look());
       const pass = checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan);
       // 勾了不等於核准眼前這份（核准要按兩下、比對你看到的全文）：旁邊說清楚，免得以為勾了就過。
       if (pass) more.push(h('div', { class: 'r' }, pass, h('span', {}, '勾了不會核准眼前這份；按〔退回重寫〕後，重寫的計畫審過就直接做。核准過的完成條件有變會先停下給你看。')));
@@ -1142,12 +1167,7 @@ function actionFoot(job, ctx, entry = null) {
       const k = `direction:${job.id}`;
       line.push(b('B57', directionLabel(job), { cls: '' }));
       if (job.buttons?.B58) more.push(textBox(k, '方向要改哪裡', '寫哪裡要改，AI 照著重寫方向'));
-      // 勾或取消勾當下就送；畫不畫、能不能按全由後端算（改了不會讓計畫停或不停的就不列）。
-      // 取消勾＝改成低，會跳過核准計畫：後果與標高的理由看得到才准按。
-      const high = job.buttons?.B76?.check?.risk === 'high';
-      const risk = entry?.data?.risk;
-      const wait = !fresh ? notYet : risk ? null : '風險的紀錄讀不回來，現在不能改成低';
-      more.push(checkbox(ctx, rs, job, 'B76', `計畫寫好先停下給我看（${high ? '取消勾＝風險改成低' : '改成風險高'}）`, high, { off: { word: '改成低', sure: lowerSure(risk), wait } }));
+      more.push(look());
       line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }));
       break;
     }
@@ -1196,6 +1216,7 @@ function actionFoot(job, ctx, entry = null) {
     default:
       line.push(...workButtons(job, slot, ctx, rs));
       if (job.buttons?.B25 && !isYou) more.push(ahead());
+      if (job.look) more.push(look());
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
       line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
       if (job.place === 'undecided' && (job.buttons?.B31 || mergeHeld(job))) line.push(...newJobActs(job, ctx, rs));
