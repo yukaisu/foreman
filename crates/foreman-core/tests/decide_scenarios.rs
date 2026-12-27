@@ -14,8 +14,8 @@
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
     ChildSpec, Decision, Effect, Event, Feedback, Job, MAX_LOST, MERGE_UNSEEN, MergeDoubt,
-    NOT_MERGED, Note, Refusal, Skip, Status, Why, can_skip, cancel, decide, merge_doubt, new_job,
-    retry_to,
+    NOT_MERGED, Note, Refusal, Skip, Status, WakeSeen, WakeWhy, Why, can_skip, cancel, decide,
+    merge_doubt, new_job, retry_to, wake_again_after,
 };
 use foreman_core::table::{Body, FileError, Op, Table, Value, parse, parse_with_files};
 use std::cell::RefCell;
@@ -2347,4 +2347,307 @@ fn umbrella_walks_to_done() {
     let got = walk(&t, &[], &[], None);
     assert_eq!(got, expected(&t, &BTreeMap::new(), None));
     assert_eq!(got.len(), t.steps.len());
+}
+
+// ───────────── 統籌工作叫 AI 起來看（`Job.wake`） ─────────────
+
+/// 停在開著的格子、寫了叫醒用的提示詞（格式 15），後面接一格 AI。
+fn lead() -> W {
+    let text = format!(
+        "format = 15\nname = \"t\"\ntitle = \"示範\"\n[[step]]\nid = \"k\"\nkind = \"children\"\nopen = true\nprompt = \"p.md\"\n{}",
+        ai("z")
+    );
+    let mut w = W::new(parse(&text).unwrap(), &[]);
+    w.ok(Event::Start);
+    w.ok(Event::Next);
+    w
+}
+
+fn ended(job: i64) -> WakeWhy {
+    WakeWhy::Ended { job }
+}
+
+/// 正在看的那次執行的編號。
+fn looking(w: &W) -> u64 {
+    w.job.wake.run.expect("沒有在看")
+}
+
+fn woke(w: &mut W, why: &[WakeWhy]) -> u64 {
+    w.ok(Event::Wake { why: why.to_vec() });
+    looking(w)
+}
+
+fn done(run: u64, ended: &[i64]) -> Event {
+    Event::WakeDone {
+        run,
+        seen: WakeSeen {
+            ended: ended.iter().copied().collect(),
+            said: 7,
+            all_done: false,
+        },
+        judged: "照排的走".into(),
+        memo: "等 22".into(),
+        cut: false,
+    }
+}
+
+#[test]
+fn wake_starts_a_run_of_its_own_and_keeps_the_status() {
+    let mut w = lead();
+    let status = w.job.status.clone();
+    let d = w.ok(Event::Wake {
+        why: vec![ended(21)],
+    });
+    let run = looking(&w);
+    assert_eq!(w.job.status, status);
+    assert_ne!(Some(run), status.run());
+    // 進這一格是第 1 次，第一次叫醒是第 2 次。
+    let (step, entry) = (0, 2);
+    assert_eq!(d.effects, [Effect::Run { step, run, entry }]);
+    let why = vec![ended(21)];
+    let started = Note::WakeStarted {
+        step,
+        run,
+        entry,
+        why,
+    };
+    assert_eq!(d.notes, [started]);
+    assert!(w.job.is_running(0, run), "正在看的那次算在跑");
+    assert!(
+        !w.job.is_running(0, status.run().unwrap()),
+        "等子工作那次沒有工人，不算在跑"
+    );
+}
+
+#[test]
+fn wake_only_one_at_a_time() {
+    let mut w = lead();
+    let first = woke(&mut w, &[ended(21)]);
+    let before = w.job.clone();
+    let again = Event::Wake {
+        why: vec![ended(21), ended(22)],
+    };
+    assert_eq!(w.no(again.clone()), Refusal::NotNow);
+    assert_eq!(w.job, before);
+    w.ok(done(first, &[21]));
+    w.ok(again);
+    assert_eq!(w.job.wake.entry, 3, "每次叫醒都是新的一次進格");
+}
+
+#[test]
+fn wake_needs_a_prompt_and_a_reason() {
+    let why = || vec![ended(21)];
+    assert_eq!(
+        lead().no(Event::Wake { why: Vec::new() }),
+        Refusal::NotNow,
+        "沒有事"
+    );
+    let mut old = open_children();
+    assert_eq!(old.no(Event::Wake { why: why() }), Refusal::NotNow);
+    let mut listed = reach("等子工作");
+    assert_eq!(listed.no(Event::Wake { why: why() }), Refusal::NotNow);
+}
+
+#[test]
+fn wake_done_records_only_what_it_was_shown() {
+    let mut w = lead();
+    let run = woke(&mut w, &[ended(21), ended(22)]);
+    let d = w.ok(done(run, &[21]));
+    assert!(d.effects.is_empty(), "{:?}", d.effects);
+    let note = Note::WakeDone {
+        step: 0,
+        run,
+        judged: "照排的走".into(),
+        memo: "等 22".into(),
+        cut: false,
+    };
+    assert_eq!(d.notes, [note]);
+    let seen = &w.job.wake.seen;
+    assert_eq!((seen.ended.len(), seen.said), (1, 7), "記的是印給它的那些");
+    assert_eq!((w.job.wake.run, w.job.wake.fails), (None, 0));
+    // 同一次再交一次：編號已經清掉，不收。
+    assert!(matches!(w.no(done(run, &[21])), Refusal::StaleRun { .. }));
+}
+
+/// 沒看成的四種：狀態不動、同一件事還沒看過、次數加一、叫停。
+#[test]
+fn wake_that_fails_leaves_everything_else_alone() {
+    let reason = || "x".to_string();
+    let kinds: [fn(u64, String) -> Event; 4] = [
+        |run, reason| Event::Failed { run, reason },
+        |run, reason| Event::Broken { run, reason },
+        |run, reason| Event::Conflicted { run, reason },
+        |run, _| Event::Asked { run, count: 1 },
+    ];
+    let mut w = lead();
+    let status = w.job.status.clone();
+    for (n, kind) in (1..).zip(kinds) {
+        let run = woke(&mut w, &[ended(21)]);
+        let d = w.ok(kind(run, reason()));
+        assert_eq!(w.job.status, status);
+        assert_eq!(d.effects, [Effect::Stop { step: 0, run }]);
+        let wake = &w.job.wake;
+        assert_eq!((wake.run, wake.fails), (None, n));
+        assert!(wake.seen.ended.is_empty(), "沒看成卻記成看過");
+        assert!(
+            matches!(&d.notes[..], [Note::WakeFailed { nth, .. }] if *nth == n),
+            "{:?}",
+            d.notes
+        );
+    }
+    // 有新的事：次數從頭數。
+    let run = woke(&mut w, &[ended(21), WakeWhy::Said { upto: 3 }]);
+    w.ok(Event::Failed {
+        run,
+        reason: reason(),
+    });
+    assert_eq!(w.job.wake.fails, 1);
+    // 同一句話再試，不算新的。
+    let run = woke(&mut w, &[ended(21), WakeWhy::Said { upto: 3 }]);
+    w.ok(Event::Failed {
+        run,
+        reason: reason(),
+    });
+    assert_eq!(w.job.wake.fails, 2);
+}
+
+#[test]
+fn wake_tries_again_later_and_later_then_waits_for_news() {
+    let gaps: Vec<_> = (0..7).map(wake_again_after).collect();
+    let min = |n| Some(n);
+    assert_eq!(
+        gaps,
+        [min(0), min(10), min(30), min(60), min(60), None, None]
+    );
+}
+
+/// 撞額度、工人不見：同一次叫醒換編號接著看。
+#[test]
+fn wake_goes_on_as_the_same_one_after_quota_or_a_lost_worker() {
+    let mut w = lead();
+    let first = woke(&mut w, &[ended(21)]);
+    let why = w.job.wake.why.clone();
+    let d = w.ok(Event::QuotaHit { run: first });
+    let second = looking(&w);
+    assert_ne!(second, first);
+    let (step, entry) = (0, 2);
+    assert_eq!(
+        d.effects,
+        [Effect::Run {
+            step,
+            run: second,
+            entry
+        }]
+    );
+    assert_eq!((w.job.wake.fails, &w.job.wake.why), (0, &why));
+    assert!(matches!(
+        w.no(Event::Lost { run: first }),
+        Refusal::StaleRun { .. }
+    ));
+    for nth in 1..=MAX_LOST {
+        let run = looking(&w);
+        let d = w.ok(Event::Lost { run });
+        assert_eq!(w.job.lost.get(&0), Some(&nth));
+        assert!(matches!(&d.effects[..], [Effect::Run { entry: 2, .. }]));
+    }
+    let run = looking(&w);
+    let d = w.ok(Event::Lost { run });
+    assert!(d.effects.is_empty(), "工人已經停了，不叫停");
+    assert_eq!((w.job.wake.run, w.job.wake.fails), (None, 1));
+    assert!(w.job.lost.is_empty(), "算沒看成之後不見次數歸零");
+}
+
+/// 移出本週、放棄、核准：正在看的那個被叫停，晚到的結果不收。
+#[test]
+fn wake_is_stopped_when_the_lead_moves_on() {
+    let own = lead().run();
+    let cases = [
+        (Event::Halt, vec![]),
+        (Event::Cancel, vec![Effect::Stop { step: 0, run: own }]),
+        (Event::Approve { run: own }, vec![]),
+    ];
+    for (ev, mut stops) in cases {
+        let mut w = lead();
+        let status = w.job.status.clone();
+        let run = woke(&mut w, &[ended(21)]);
+        let d = w.ok(ev.clone());
+        stops.push(Effect::Stop { step: 0, run });
+        assert_eq!(d.effects, stops, "{ev:?}");
+        assert_eq!(w.job.wake.run, None);
+        if ev == Event::Halt {
+            assert_eq!(w.job.status, status, "移出本週不動狀態");
+            assert_eq!(w.no(Event::Halt), Refusal::NotNow, "沒有在看就沒有要停的");
+        }
+        w.no(done(run, &[21]));
+    }
+}
+
+/// 亂序、重複、過期的一大串：正在看的最多一次；換掉或清掉編號時，要做的事剛好對得上；帶那個編號的事不動狀態。
+#[test]
+fn wake_rules_hold_over_shuffled_events() {
+    let mut x = 1u64;
+    let mut below = |n: u64| {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (x >> 33) % n
+    };
+    let (mut woken, mut stale) = (0, 0);
+    for _ in 0..2_000 {
+        let mut w = lead();
+        for _ in 0..40 {
+            let old = w.job.clone();
+            let run = match below(4) {
+                0 => old.last_run.saturating_sub(below(3)),
+                _ => old.wake.run.unwrap_or(old.last_run),
+            };
+            let reason = "x".to_string();
+            let ev = match below(20) {
+                0..=6 => Event::Wake {
+                    why: vec![ended(below(4) as i64)],
+                },
+                7..=9 => done(run, &[below(4) as i64]),
+                10 | 11 => Event::Failed { run, reason },
+                12 => Event::Broken { run, reason },
+                13 | 14 => Event::QuotaHit { run },
+                15 | 16 => Event::Lost { run },
+                17 => Event::Asked { run, count: 1 },
+                18 => Event::Halt,
+                _ if below(8) == 0 => Event::Cancel,
+                _ => Event::Approve { run },
+            };
+            let Ok(d) = w.send(&ev) else {
+                stale += 1;
+                assert_eq!(w.job, old);
+                continue;
+            };
+            if !matches!(old.status, Status::WaitingChildren { .. }) {
+                break;
+            }
+            let was = old.wake.run;
+            let now = w.job.wake.run;
+            let (mut runs, mut stops) = (vec![], vec![]);
+            for e in &d.effects {
+                match e {
+                    Effect::Run { run, .. } => runs.push(*run),
+                    Effect::Stop { run, .. } if Some(*run) != old.status.run() => stops.push(*run),
+                    _ => {}
+                }
+            }
+            let fresh: Vec<u64> = now.filter(|_| now != was).into_iter().collect();
+            assert_eq!(runs, fresh, "{ev:?}");
+            woken += runs.len();
+            let ended_itself = matches!(
+                ev,
+                Event::WakeDone { .. } | Event::Lost { .. } | Event::QuotaHit { .. }
+            );
+            let gone: Vec<u64> =
+                (was.filter(|_| now != was && !ended_itself).into_iter()).collect();
+            assert_eq!(stops, gone, "{ev:?}");
+            if was.is_some() && ev.run() == was {
+                assert_eq!(w.job.status, old.status, "{ev:?} 動了狀態");
+            }
+        }
+    }
+    assert!(woken > 2_000 && stale > 2_000, "{woken} {stale}");
 }

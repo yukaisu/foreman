@@ -773,6 +773,7 @@ fn move_on_moves_every_step_keyed_record_by_name_and_drops_removed_steps() {
         criteria: Default::default(),
         conflicts: BTreeMap::from([(0, 2)]),
         looked: s("看過的"),
+        wake: Default::default(),
         plan_held: false,
     };
     let p = plan(&job, &old, &new, &How::MoveOn).unwrap();
