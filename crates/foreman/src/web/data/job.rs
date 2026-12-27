@@ -501,7 +501,10 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
                 }),
             })
         }
-        Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,
+        Waiting::Gate { .. }
+        | Waiting::GateUnknown
+        | Waiting::AllDone
+        | Waiting::AfterCancelled { .. } => Value::Null,
     }
 }
 

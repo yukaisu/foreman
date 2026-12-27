@@ -233,6 +233,8 @@ fn each_situation_lands_where_it_should() {
         ("send_back", "this_week", "failed", "failed", "-"),
         ("missing_fact", "this_week", "needs_you", "missing_fact", "-"),
         ("child_cancelled", "this_week", "needs_you", "child_cancelled", "-"),
+        ("lead_done", "this_week", "needs_you", "all_done", "-"),
+        ("lead_going", "this_week", "working", "-", "-"),
         ("cancelled_child", "dropped", "-", "-", "-"),
         ("dropped", "dropped", "-", "-", "-"),
         ("after_cancelled", "this_week", "needs_you", "other", "after_cancelled"),

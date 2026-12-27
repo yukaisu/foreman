@@ -9,6 +9,7 @@ use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
 use super::snap::Snap;
+use super::wake;
 use super::{
     AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, ProcId,
     Project, Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow, TableVersion,
@@ -1975,7 +1976,8 @@ impl Reader {
         }
         let open = self.open_questions(id)?;
         let asked: Vec<OpenQuestion> = open.iter().map(|(q, _)| *q).collect();
-        let you = match needs_you(&table, &row.job, &asked) {
+        let all_done = wake::all_done_since(&self.conn, id, &row.job)?;
+        let you = match needs_you(&table, &row.job, &asked, all_done.is_some()) {
             None => None,
             Some(need) => {
                 if let Waiting::MissingFact { fact, ty: None } = &need.waiting {
@@ -1988,6 +1990,7 @@ impl Reader {
                         .filter(|(q, _)| questions.contains(&q.id))
                         .map(|(_, at)| *at)
                         .min(),
+                    Waiting::AllDone => all_done,
                     _ => row.waiting_since,
                 };
                 Some(You { need, since })

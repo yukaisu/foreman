@@ -301,6 +301,19 @@ title = "收尾"
 ask = "wrap_up"
 "#;
 
+/// 統籌工作：只有一格開著的子工作格，底下有事時叫 AI 起來看（`tables/lead.toml` 的樣子）。
+const LEAD_FLOW: &str = r#"format = 15
+name = "lead-flow"
+title = "統籌"
+
+[[step]]
+id = "run"
+label = "管著底下的工作"
+kind = "children"
+open = true
+prompt = "p/a.md"
+"#;
+
 /// 合併 → 交接 → 清資料夾 → 收尾。
 const AFTER_FLOW: &str = r#"format = 7
 name = "after-flow"
@@ -787,7 +800,7 @@ impl World {
     }
 
     /// 開一件大工作，走到開子工作那格、開出這幾件（每件一個關卡，核准就做完）。
-    fn parent(&mut self, key: &'static str, title: &str, kids: &[&str]) -> (JobId, Vec<JobId>) {
+    pub fn parent(&mut self, key: &'static str, title: &str, kids: &[&str]) -> (JobId, Vec<JobId>) {
         use super::store_common::{KID, WALK, child};
         let walk = WALK
             .replace("[facts.ui]", "[facts.touches_ui]")
@@ -846,6 +859,7 @@ impl World {
         w.after_merge();
         w.through();
         w.look_at_ci();
+        w.leads();
         w
     }
 
@@ -1107,6 +1121,49 @@ impl World {
     }
 
     /// 一般工作改到 `.github/`，停在推上去前看一眼：改了一個、新加一個，全文比卡上放得下的長。開在最後面。
+    /// 兩件統籌工作：底下全部結束的（AI 看過，最後一件在它看的途中才結束），與底下還有在做的（AI 排了下次幾點再看）。
+    /// 跟 `merging` 一樣開在最後面。
+    fn leads(&mut self) {
+        for (key, title, all) in [
+            ("lead_done", "門市庫存上線", true),
+            ("lead_going", "會員中心改版", false),
+        ] {
+            self.at(405);
+            let lead = self.open(key, title, LEAD_FLOW, true);
+            let kids = ["書目頁", "搜尋結果", "每小時抓一次"].map(|k| {
+                let kid = NewJob {
+                    snapshot: snapshot_of(super::store_common::KID, "做一件事"),
+                    given: BTreeMap::new(),
+                    opening: Opening::StartNow,
+                    ..new_job(&format!("{title}：{k}"))
+                };
+                self.h.open_job_under(kid, Some(lead)).unwrap()
+            });
+            self.at(300);
+            self.approve(kids[0]);
+            self.event(lead, Event::Wake { why: Vec::new() }, P);
+            let row = readable(self.reader.job(lead).unwrap().unwrap()).row;
+            let seen = self.reader.wake_facts(ago(300), &row).unwrap().seen;
+            self.at(125);
+            if all {
+                self.approve(kids[1]);
+                let reason = Words::new("先不做").unwrap();
+                self.mv(kids[2], Move::Drop { reason });
+            }
+            self.at(120);
+            let look = Event::WakeDone {
+                run: row.job.wake.run.unwrap(),
+                seen,
+                judged: "書目頁合併了，其他兩件照排的走。".to_string(),
+                memo: String::new(),
+                cut: false,
+                next_at: (!all).then_some(NOW + 60 * 60_000),
+                next_bad: None,
+            };
+            self.event(lead, look, P);
+        }
+    }
+
     fn look_at_ci(&mut self) {
         self.at(410);
         let id = self.open("ci_files", "測試沒過時通知群組", LOOK_FLOW, true);

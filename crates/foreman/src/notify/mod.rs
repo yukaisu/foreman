@@ -155,6 +155,7 @@ pub fn words(kind: YouKind) -> &'static str {
         YouKind::Scope => "改的範圍超出原本說的，等你決定",
         YouKind::CiFiles => "改到 GitHub 的自動流程，等你看過",
         YouKind::ChildCancelled => "有子工作取消了，等你決定",
+        YouKind::AllDone => "底下的工作都結束了，等你看結果",
         YouKind::Failed => "沒過或沒做完，停下了",
         YouKind::Unreadable => "資料讀不出來",
         YouKind::Merge => "做好了，等你合併",

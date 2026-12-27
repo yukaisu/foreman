@@ -383,7 +383,7 @@ fn every_status_and_stop_reason_has_an_answer() {
         if let Status::WaitingYou { why, .. } = &c.job.status {
             whys.insert(why_name(why));
         }
-        let got = needs_you(&t, &c.job, &c.open);
+        let got = needs_you(&t, &c.job, &c.open, false);
         assert_eq!(got, c.want, "「{}」答錯（狀態 {:?}）", c.name, c.job.status);
     }
     let missing: Vec<_> = STATUS_NAMES
@@ -401,7 +401,7 @@ fn every_status_and_stop_reason_has_an_answer() {
 fn can_matches_what_decide_accepts() {
     let t = table();
     for c in cases(&t) {
-        let Some(need) = needs_you(&t, &c.job, &c.open) else {
+        let Some(need) = needs_you(&t, &c.job, &c.open, false) else {
             continue;
         };
         let r = run(&c.job);
@@ -485,6 +485,8 @@ fn kind_other_and_blocks_ai_follow_what_it_waits_for() {
         assert_eq!(n.other(), other, "{:?}", n.waiting);
         assert!(n.blocks_ai(), "{:?} 應該擋 AI", n.waiting);
     }
+    let done = need(Waiting::AllDone);
+    assert_eq!((done.kind(), done.other()), (YouKind::AllDone, None));
     // 關卡標了種類：同名類別，只有合併不擋 AI。
     let gates = [
         (GateKind::ConfirmDirection, YouKind::ConfirmDirection, true),
@@ -643,7 +645,7 @@ fn format_2_gates_split_by_what_they_ask() {
     );
     for ((id, job), (want_id, you, start, other)) in stops.iter().zip(want) {
         assert_eq!(id, want_id);
-        let got = needs_you(&t, job, &[]);
+        let got = needs_you(&t, job, &[], false);
         assert_eq!(
             got.as_ref().map(|n| (n.kind(), n.blocks_ai())),
             you,
@@ -680,7 +682,7 @@ fn format_8_gates_wait_for_you_and_limit_what_they_take() {
         );
         let t = parse(&text).unwrap();
         let j = send(&t, &new_job(&t, BTreeMap::new()).unwrap(), Event::Start);
-        let n = needs_you(&t, &j, &[]).unwrap_or_else(|| panic!("{ask} 沒算成等你"));
+        let n = needs_you(&t, &j, &[], false).unwrap_or_else(|| panic!("{ask} 沒算成等你"));
         assert_eq!((n.kind(), n.blocks_ai()), (kind, true), "{ask}");
         assert_eq!(n.can, can, "{ask}");
         assert!(!waiting_start(&t, &j), "{ask}");
@@ -860,4 +862,38 @@ fn a_changed_plan_is_told_apart_from_a_plain_approval() {
         };
         assert!(ahead(&after, true, None).is_empty(), "{risk} 已經過了");
     }
+}
+
+/// 只有停在開著的子工作格、而且底下全部結束才等你；照清單一次開完的會自己往下走，全部結束也不等你。
+/// 收的剛好只有核准，跟真的送一樣；不擋 AI（所以晚點提醒選得了「有新動靜再說」）。
+#[test]
+fn all_done_waits_for_you_only_on_an_open_step() {
+    let open = parse(
+        "format = 12\nname = \"lead\"\ntitle = \"統籌\"\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n",
+    )
+    .unwrap();
+    let lead = send(
+        &open,
+        &new_job(&open, BTreeMap::new()).unwrap(),
+        Event::Start,
+    );
+    assert_eq!(needs_you(&open, &lead, &[], false), None);
+    let need = needs_you(&open, &lead, &[], true).unwrap();
+    let want = YouNeed {
+        step: 0,
+        waiting: Waiting::AllDone,
+        can: vec![Can::Approve],
+    };
+    assert_eq!(need, want);
+    assert!(!need.blocks_ai());
+
+    let t = table();
+    let g = at_gate(&t);
+    let listed = send(&t, &g, Event::Approve { run: run(&g) });
+    assert!(matches!(listed.status, Status::WaitingChildren { .. }));
+    for all_done in [false, true] {
+        assert_eq!(needs_you(&t, &listed, &[], all_done), None, "{all_done}");
+    }
+    // 別的狀態不看這個。
+    assert_eq!(needs_you(&t, &running(&t, true), &[], true), None);
 }

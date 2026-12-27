@@ -41,6 +41,8 @@ pub enum Waiting {
     Failed { how: FailedHow, raw: String },
     /// 停在關卡，步驟表標了這一關問你什麼（`table::ASKS` 扣掉 `start`、`wrap_up`）。
     Gate { kind: GateKind },
+    /// 統籌工作底下至少一件、全部結束了：等你看結果、結束它。
+    AllDone,
     /// 停在關卡，沒標種類：格式 1 的表，或格式 2 沒寫 `ask` 的關卡。
     GateUnknown,
 }
@@ -286,6 +288,7 @@ pub enum YouKind {
     Scope,
     CiFiles,
     ChildCancelled,
+    AllDone,
     Failed,
     Unreadable,
     Merge,
@@ -296,7 +299,7 @@ pub enum YouKind {
 
 impl YouKind {
     /// 照畫面格式的順序；`crates/foreman/tests/needs_you_format.rs` 拿它對說明那張表。
-    pub const ALL: [YouKind; 16] = [
+    pub const ALL: [YouKind; 17] = [
         YouKind::Choose,
         YouKind::ConfirmDirection,
         YouKind::ConfirmStart,
@@ -307,6 +310,7 @@ impl YouKind {
         YouKind::Scope,
         YouKind::CiFiles,
         YouKind::ChildCancelled,
+        YouKind::AllDone,
         YouKind::Failed,
         YouKind::Unreadable,
         YouKind::Merge,
@@ -328,6 +332,7 @@ impl YouKind {
             YouKind::Scope => "scope",
             YouKind::CiFiles => "ci_files",
             YouKind::ChildCancelled => "child_cancelled",
+            YouKind::AllDone => "all_done",
             YouKind::Failed => "failed",
             YouKind::Unreadable => "unreadable",
             YouKind::Merge => "merge",
@@ -344,6 +349,7 @@ impl YouNeed {
             Waiting::Choose { .. } => YouKind::Choose,
             Waiting::MissingFact { .. } => YouKind::MissingFact,
             Waiting::ChildCancelled { .. } => YouKind::ChildCancelled,
+            Waiting::AllDone => YouKind::AllDone,
             Waiting::Failed { .. } => YouKind::Failed,
             Waiting::Gate { kind } => kind.you_kind(),
             Waiting::GateUnknown | Waiting::AfterCancelled { .. } => YouKind::Other,
@@ -358,13 +364,14 @@ impl YouNeed {
             Waiting::Choose { .. }
             | Waiting::MissingFact { .. }
             | Waiting::ChildCancelled { .. }
+            | Waiting::AllDone
             | Waiting::Failed { .. }
             | Waiting::Gate { .. } => None,
         }
     }
 
     /// 這件事沒處理，AI 是不是做不下去。選一個時 AI 停在那題等，其他幾種是工作停在那一格
-    /// （要等的被取消時是還沒開始）；只有標了合併的關卡不擋（AI 已經做完）。
+    /// （要等的被取消時是還沒開始）；標了合併的關卡、統籌底下全部結束不擋（AI 已經做完，或照樣會被叫起來看）。
     pub fn blocks_ai(&self) -> bool {
         match self.waiting {
             Waiting::Choose { .. }
@@ -373,13 +380,20 @@ impl YouNeed {
             | Waiting::Failed { .. }
             | Waiting::GateUnknown
             | Waiting::AfterCancelled { .. } => true,
+            Waiting::AllDone => false,
             Waiting::Gate { kind } => kind.blocks_ai(),
         }
     }
 }
 
-/// 要不要你出手；不要回 `None`。`open` 是這件工作還沒答的題（不分哪次執行，這裡挑）。
-pub fn needs_you(table: &Table, job: &Job, open: &[OpenQuestion]) -> Option<YouNeed> {
+/// 要不要你出手；不要回 `None`。`open` 是這件工作還沒答的題（不分哪次執行，這裡挑）；
+/// `all_done` 是它底下至少一件、而且全部結束了（讀資料檔那層算，`store/wake.rs` 的 `all_done_since`），只有停在開著的那一格時看。
+pub fn needs_you(
+    table: &Table,
+    job: &Job,
+    open: &[OpenQuestion],
+    all_done: bool,
+) -> Option<YouNeed> {
     // 不寫 `_`：狀態多一種時這裡編不過，逼著想清楚它要不要你出手。
     let (step, run, waiting) = match &job.status {
         Status::Running { step, run } => {
@@ -420,6 +434,13 @@ pub fn needs_you(table: &Table, job: &Job, open: &[OpenQuestion]) -> Option<YouN
             };
             (*step, *run, waiting)
         }
+        // 照步驟表清單一次開出來的（`open` 是 false）底下結束會自己往下走，不等你。
+        Status::WaitingChildren {
+            step,
+            run,
+            open: true,
+            ..
+        } if all_done => (*step, *run, Waiting::AllDone),
         // 被停掉（做到一半被移出本週）在畫面上屬於「還沒開始」組，不是等你。
         Status::Pending
         | Status::Ready { .. }

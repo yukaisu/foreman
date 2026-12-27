@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use web_common::{blocks_matches, cell_matches, doc, mapping_rows, table};
 
 /// 對照表寫「有」、但不歸這支函式管的列，各附理由。
-const NOT_MINE: [(&str, &str); 7] = [
+const NOT_MINE: [(&str, &str); 8] = [
     (
         "讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState`",
         "由讀資料檔那層產生（函式拿不到讀不回來的工作），store_read_each.rs 驗",
@@ -45,6 +45,10 @@ const NOT_MINE: [(&str, &str); 7] = [
     (
         "`running`，做事的 AI 已經不在",
         "看的是工人在不在，組畫面資料那層看，web_fixtures_store.rs 驗",
+    ),
+    (
+        "`waiting_children`，統籌工作底下至少一件、全部結束了",
+        "全部結束了沒由讀資料檔那層算好才給函式，lead_done.rs 與 web_fixtures_store.rs 驗",
     ),
 ];
 
@@ -400,7 +404,7 @@ fn made1(t: &Table) -> Vec<(&'static str, Vec<Made1>)> {
 
 /// 函式負責的那三格組成畫面的 `you`；不等你是 null。
 fn you(t: &Table, job: &Job, open: &[OpenQuestion]) -> Json {
-    match needs_you(t, job, open) {
+    match needs_you(t, job, open, false) {
         None => Json::Null,
         Some(n) => json!({
             "kind": n.kind().code(),

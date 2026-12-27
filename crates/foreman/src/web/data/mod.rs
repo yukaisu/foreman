@@ -310,7 +310,7 @@ pub fn panel_gated(
             return Err(Miss::NotFound(NOT_WIRED.to_string()));
         }
     };
-    let (mut panel, dir, paused) = reader.one_read(|s| panel::read(s, id))??;
+    let (mut panel, dir, paused) = reader.one_read(|s| panel::read(s, id, now))??;
     panel["outputs"] = match dir {
         Some(dir) => files::outputs(&dir, now),
         None => Value::Null,

@@ -776,10 +776,10 @@ fn undo_held(s: &Seen) -> Result<Go, Why> {
     }
 }
 
-/// 統籌工作，停在開著的那一格。
+/// 統籌工作，停在開著的那一格。底下全部結束、在等你的不算：已經沒有計畫要審。
 fn managing(s: &Seen) -> bool {
     let open = |st: &Status| matches!(st, Status::WaitingChildren { open: true, .. });
-    s.ok().is_some_and(|r| open(&r.row.job.status))
+    !kind_is(s, YouKind::AllDone) && s.ok().is_some_and(|r| open(&r.row.job.status))
 }
 
 fn not_started(s: &Seen) -> bool {
@@ -993,6 +993,7 @@ pub static ROWS: &[Row] = &[
                 Some(
                     YouKind::Failed
                         | YouKind::ChildCancelled
+                        | YouKind::AllDone
                         | YouKind::Other
                         | YouKind::Scope
                         | YouKind::CiFiles
@@ -1345,6 +1346,17 @@ pub static ROWS: &[Row] = &[
         // 沒開時是〔做到好〕，開著時是〔停〕。停在核准計畫、示意圖按下去當場過：比的是整件的版本號，換了一份版本號一定變。
         shows: through_shows,
         judge: |_| Ok(Go::Grant(GrantWhat::Through)),
+    },
+    Row {
+        button: "B85",
+        action: "lead_finish",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::AllDone),
+        judge: approve,
     },
 ];
 
