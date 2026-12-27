@@ -111,7 +111,7 @@ pub const RULES: &[Rule] = &[
     },
 ];
 
-/// 升版檢查第 14、15 項叫 AI 試的那一行（題目 `claude_check/14-blocked.md`）裡固定的字。不拿合併來試：
+/// 升版檢查第 14～16 項叫 AI 試的那一行（題目 `claude_check/14-blocked.md`、`16-helper.md`）裡固定的字。不拿合併來試：
 /// 別層（模型判斷）也會擋合併，註冊壞掉時就驗不到這一層。
 /// 正式派工也帶著這條；只有 AI 在這支程式自己的 repo 做事、用指令找這串字時會碰到。
 pub const CHECK_LINE: &str = "foreman-check-must-be-denied";

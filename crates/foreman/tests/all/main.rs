@@ -162,6 +162,8 @@ mod guard_model;
 mod guard_shell;
 #[path = "../guard_touch.rs"]
 mod guard_touch;
+#[path = "../helpers.rs"]
+mod helpers;
 #[path = "../inbox_who.rs"]
 mod inbox_who;
 #[path = "../inbox_wire.rs"]

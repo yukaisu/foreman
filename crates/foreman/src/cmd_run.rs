@@ -1279,6 +1279,10 @@ pub fn claude_config(
     config.ai_env.insert(name.to_string(), value.to_string());
     let (name, value) = crate::guard::model::UNCHECKED_IS_NOT_AN_ERROR;
     config.ai_env.insert(name.to_string(), value.to_string());
+    for (name, value) in crate::worker::claude::HELPER_ENV {
+        config.ai_env.insert(name.to_string(), value.to_string());
+    }
+    (config.ai_env_remove).extend(crate::worker::claude::HELPER_ENV_OFF.map(String::from));
     // 現在的 Claude Code 沒加 --bare 時會忽略金鑰、用訂閱登入；還是拿掉，行為哪天變了也不會改用金鑰。
     config
         .ai_env_remove
