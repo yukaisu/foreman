@@ -13,8 +13,9 @@ mod web_store;
 
 use foreman::engine::program::github::needs_merge_press;
 use foreman::store::{
-    Act, Actor, By, Check, GrantAct, GrantWhat, JobId, Move, NewJob, OnlyYou, Opening, OtherCommit,
-    PrSaid, Readable, Rearrange, RearrangeAct, Resolved, Shelf, ThroughStop, Words, through_stop,
+    Act, Actor, By, Check, GrantAct, GrantWhat, JobId, LookAct, Move, NewJob, OnlyYou, Opening,
+    OtherCommit, PrSaid, Readable, Rearrange, RearrangeAct, Resolved, Shelf, ThroughStop, Words,
+    through_stop,
 };
 use foreman::web::data;
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
@@ -822,4 +823,37 @@ fn the_tick_stays_on_while_the_agreement_still_counts() {
     fail(&w);
     push(&w, id);
     assert_eq!(tick(&w, id), false, "沒碰過衝突");
+}
+
+/// 標上、拿掉「計畫要使用者本人看」只管計畫那一關，不是收回同意：解衝突途中、合併正在跑時都一樣。
+/// 拿掉 `agreed` 放過 `plan_look_set`、`plan_look_cleared` 那句會紅。
+#[test]
+fn marking_the_plan_keeps_the_agreement() {
+    let mark = |w: &World, id: JobId, on: bool| {
+        w.h.look(LookAct {
+            job: id,
+            on,
+            why: on.then(|| Words::new("先看計畫").unwrap()),
+            actor: Actor::Cli {
+                seen: now(w, id).row.version,
+            },
+            editor: false,
+        })
+        .unwrap();
+    };
+    let mut w = World::empty("agreed_mark");
+    for (key, off) in [("只標上", false), ("標上又拿掉", true)] {
+        let id = pressed(&mut w, key, TABLE);
+        mark(&w, id, true);
+        if off {
+            mark(&w, id, false);
+        }
+        go(&w, id, "land", &fine());
+        running(&w, id, "land", key);
+    }
+    let id = landing(&mut w, "正在合併");
+    mark(&w, id, true);
+    mark(&w, id, false);
+    running(&w, id, "land", "正在合併");
+    assert!(heads(&w, id).contains(&"b2".to_string()));
 }

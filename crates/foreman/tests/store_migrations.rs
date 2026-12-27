@@ -1733,3 +1733,18 @@ fn latest_sample_is_not_stale() {
         path.display()
     );
 }
+
+/// 第 44 版多一張 `plan_looks`：第 43 版的工作升上來還在，一件都沒有標「計畫要使用者本人看」。
+#[test]
+fn old_jobs_are_not_marked_for_the_user() {
+    let db = temp_dir("mig-plan-looks").join("foreman.db");
+    load_sample_then_upgrade(&db, 43, MIGRATIONS);
+    let c = Connection::open(&db).unwrap();
+    let count = |t: &str| -> i64 {
+        c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count("plan_looks"), 0);
+    assert!(count("jobs") > 0);
+    assert_eq!(Reader::open(&db).unwrap().plan_mark(1).unwrap(), None);
+}

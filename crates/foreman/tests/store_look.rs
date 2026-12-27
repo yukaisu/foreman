@@ -10,8 +10,8 @@ mod web_store;
 
 use foreman::store::said::{Gave, Said};
 use foreman::store::{
-    Act, Actor, By, GrantAct, GrantWhat, JobId, LookAct, Mark, Off, Publish, Readable, StoreError,
-    SwitchAct, SwitchBack, SwitchHow, Words,
+    Act, Actor, By, GrantAct, GrantWhat, JobId, LookAct, Mark, Off, Publish, Readable, RiskAct,
+    StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
@@ -593,4 +593,40 @@ fn the_history_tells_who_raised_the_risk() {
         };
         assert_eq!((o, raised_by_mark(&o, &job)), (want, editor), "{key}");
     }
+}
+
+/// 網頁的〔計畫寫好先停下給我看〕只改風險。改低風險會跳過核准計畫，標著的同一筆拿掉標記、歷史兩筆都有；
+/// 不准改低的（不在方向確認）標記不動。改高不會標上。
+#[test]
+fn lowering_the_risk_on_the_page_takes_the_mark_off() {
+    let mut w = World::empty("look-lower");
+    let set = |w: &World, id: JobId, raise: bool| {
+        w.h.set_risk(RiskAct {
+            job: id,
+            raise,
+            actor: web(w, id),
+        })
+    };
+    let id = open(&mut w, "a", "low", ASKS);
+    hold(&w, id);
+    let refused = set(&w, id, false);
+    assert!(matches!(refused, Err(StoreError::Refused(Refusal::NotNow))));
+    assert!(mark(&w, id).is_some(), "沒改成，標記要在");
+    to_direction(&w, id, false);
+    set(&w, id, false).unwrap();
+    assert_eq!((mark(&w, id), risk(&w, id).as_str()), (None, "low"));
+    let history = w.reader.history(id).unwrap();
+    let last: Vec<&Note> = history.iter().rev().take(2).map(|h| &h.note).collect();
+    let lowered = Note::RiskSet {
+        from: "high".to_string(),
+        to: "low".to_string(),
+    };
+    assert_eq!(last, [&Note::PlanLookCleared { risk_to: None }, &lowered]);
+    set(&w, id, true).unwrap();
+    assert_eq!((mark(&w, id), risk(&w, id).as_str()), (None, "high"));
+    set(&w, id, false).unwrap();
+    let run = w.run(id);
+    w.event(id, Event::Approve { run }, web(&w, id));
+    plan_reviewed(&w, id, Some("不用"));
+    assert_eq!(at(&w, id), "code");
 }

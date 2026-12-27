@@ -907,6 +907,15 @@ impl Reader {
         grant::through_on(&self.conn, job)
     }
 
+    /// 有授權等著代使用者過核准計畫那一關（〔計畫審過就直接做〕或〔做到好〕開著，而且表裡有審計畫的格子）。
+    pub fn plan_agreed(
+        &self,
+        job: JobId,
+        table: &foreman_core::table::Table,
+    ) -> Result<bool, StoreError> {
+        grant::plan_agreed(&self.conn, job, table)
+    }
+
     /// 這件的計畫標成要使用者本人看：誰標的、為什麼；沒標是 `None`。
     pub fn plan_mark(&self, job: JobId) -> Result<Option<Mark>, StoreError> {
         super::apply::look::mark_of(&self.conn, job)

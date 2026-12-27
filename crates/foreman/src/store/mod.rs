@@ -24,10 +24,12 @@ pub mod writer;
 
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, through_stop};
-pub use apply::leftovers::{SMALL_FIX, skip_kind};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
+pub use apply::leftovers::{SMALL_FIX, skip_kind};
+/// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
-    EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, web_may_mark,
+    EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
+    review_may_hold, web_may_mark,
 };
 
 use crate::cmd_job::shell_word;
@@ -273,8 +275,16 @@ impl Grasp {
     }
 }
 
+/// 人在方向確認那一關改風險：`raise` 是改成高（計畫寫好先停下給你看），否則是改成低（只收網頁送的）。
+/// 能不能改全看 `risk::risk_may`，寫入那一筆交易裡再問一次。不進指令通道（指令列沒有先給你看後果的那一步）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiskAct {
+    pub job: JobId,
+    pub raise: bool,
+    pub actor: Actor,
+}
+
 /// 標上（`on`）或拿掉「這件的計畫要使用者本人看」。准不准、風險跟著怎麼改都在 `store/look.rs`，跟寫入同一筆交易。
-/// 網頁在方向確認那關取消勾一件沒標、只是風險高的，是把風險改成低。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LookAct {
     pub job: JobId,

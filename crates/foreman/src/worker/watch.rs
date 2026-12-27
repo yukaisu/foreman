@@ -114,7 +114,7 @@ use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
 use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrEnd, PrSaid, ProcId,
-    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite,
+    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, asks_to_look, review_may_hold,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -1459,7 +1459,14 @@ impl<V: Services> Watcher<V> {
                 Err(StoreError::BadState { .. }) => None,
                 Err(e) => return Err(NoOrder::Later(e.to_string())),
             };
-            risk_text(table, &r.row, origin, through)?
+            let later = |e: StoreError| NoOrder::Later(e.to_string());
+            let stops = PlanStops {
+                through,
+                agreed: self.reader.plan_agreed(job, table).map_err(later)?,
+                marked: self.reader.plan_mark(job).map_err(later)?.is_some(),
+                review_may_hold: review_may_hold(&frozen),
+            };
+            risk_text(table, &r.row, origin, stops)?
         } else {
             None
         };
@@ -1557,6 +1564,14 @@ impl<V: Services> Watcher<V> {
                 None
             },
             no_changes: table.no_changes,
+            only_you: if asks_to_look(&frozen, step) {
+                let all = (self.reader.projects()).map_err(|e| NoOrder::Later(e.to_string()))?;
+                (all.iter().find(|p| p.name == r.row.project))
+                    .map(|p| only_you::list_for(&all, p))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             project_at: if gives.iter().any(|g| g == TAKE) {
                 (self.reader.project(&r.row.project))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -4048,8 +4063,21 @@ fn order_read(h: Handed) -> OrderRead {
     }
 }
 
+/// 計畫審過之後停不停，步驟表以外還要看的。
+#[derive(Clone, Copy)]
+struct PlanStops {
+    /// 使用者開著〔做到好〕。
+    through: bool,
+    /// 開著〔計畫審過就直接做〕或〔做到好〕，而且表裡有審計畫的格子。
+    agreed: bool,
+    /// 標了「計畫要使用者本人看」：哪一種授權都過不了，一定停。
+    marked: bool,
+    /// 審計畫的 AI 會被問「要不要先給使用者看」：它說要，本來不停的也會停。
+    review_may_hold: bool,
+}
+
 /// 方向確認那一格題目裡的「風險」：計畫會不會停下來給使用者看（照步驟表算，不認得資料的名字）、開工作時給的資料、理由。
-/// 表裡沒有要寫計畫就沒有這一段。`through` 是使用者開著〔做到好〕：該停的那關審過就自己過，不能再說會停下來給他看，
+/// 表裡沒有要寫計畫就沒有這一段。使用者開著〔做到好〕或〔計畫審過就直接做〕：該停的那關審過就自己過，不能再說會停下來給他看，
 /// 不然 AI 會把他唯一還會看的方向確認寫短（`tables/prompts/confirm.md`）。題目送出後才開的，那一次仍是舊的字。
 /// `origin` 是風險的由來：使用者改過的寫明是他改的。理由只有開工作時那一份，寫成當時標高還是標低的理由，
 /// 不然改低之後標高的理由會被讀成跳過計畫的理由。
@@ -4057,7 +4085,7 @@ fn risk_text(
     table: &Table,
     row: &JobRow,
     origin: Option<Origin>,
-    through: bool,
+    stops: PlanStops,
 ) -> Result<Option<String>, String> {
     // 使用者改過的：（開工作時標的, 現在的）。
     let changed = (origin.filter(|o| o.by_you)).and_then(|o| o.first.zip(risk::value(&row.job)));
@@ -4066,7 +4094,7 @@ fn risk_text(
     // 說了不會停、或還不知道停不停的才要講例外；本來就會停、或沒有那一關的不講。
     let passes = match gate {
         PlanGate::NoPlan | PlanGate::NoGate => false,
-        PlanGate::Stops { .. } => through,
+        PlanGate::Stops { .. } => !stops.marked && (stops.through || stops.agreed),
         PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
     };
     let mut text = match gate {
@@ -4074,8 +4102,14 @@ fn risk_text(
         PlanGate::NoGate => {
             "這張步驟表沒有核准計畫那一關，計畫不會給使用者看；把這件事寫進方向確認。\n".to_string()
         }
-        PlanGate::Stops { title } | PlanGate::Later { title, .. } if through => format!(
+        PlanGate::Stops { title } if stops.marked => {
+            format!("這份計畫標了要使用者本人看：寫好、審過後一定會停在「{title}」給使用者看。\n")
+        }
+        PlanGate::Stops { title } | PlanGate::Later { title, .. } if stops.through => format!(
             "使用者開了〔做到好〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
+        ),
+        PlanGate::Stops { title } if stops.agreed => format!(
+            "使用者勾了〔計畫審過就直接做〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
         ),
         PlanGate::Stops { title } => {
             let by_you = if now == Some(risk::HIGH) {
@@ -4098,6 +4132,9 @@ fn risk_text(
     if passes && row.job.criteria.locked.is_some() {
         text.push_str("例外：完成條件核准過，重寫後跟核准過的不同時，一定會先停下給使用者看。\n");
     }
+    if passes && stops.review_may_hold {
+        text.push_str("例外：審計畫的 AI 說要先給使用者看時，會先停下。\n");
+    }
     let given: Vec<String> = (row.job.facts.iter())
         .map(|(name, v)| match v {
             Value::Bool(b) => format!("{name} 是 {b}"),
@@ -4109,6 +4146,11 @@ fn risk_text(
         text.push_str(&format!("現在有的資料：{}\n", given.join("、")));
     }
     if let Some(why) = &row.risk_why {
+        // 標了要使用者本人看而一起改高的：當初標低的理由不能接在「高」後面。
+        if origin.is_some_and(|o| risk::raised_by_mark(&o, &row.job)) {
+            text.push_str(&format!("風險：{}\n", risk::RAISED));
+            return Ok(Some(text));
+        }
         let head = match changed {
             Some((first, _)) => risk::why_at_first(first),
             None => "風險為什麼這樣標：",

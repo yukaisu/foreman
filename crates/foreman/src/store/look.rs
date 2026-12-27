@@ -1,6 +1,7 @@
 //! 「這件的計畫要使用者本人看」（`plan_looks` 表）：誰能標、誰能拿掉、拿掉會怎樣。是 `apply.rs` 的子模組，
-//! 用它讀出、比版本號寫入那幾支，只收它開好的交易。網頁的〔計畫寫好先停下給我看〕（B76）與指令 `job hold-plan` 都走 `write_look`，
-//! 審計畫的 AI 走 `from_review`。
+//! 用它讀出、比版本號寫入那幾支，只收它開好的交易。指令 `job hold-plan` 走 `write_look`，審計畫的 AI 走 `from_review`。
+//! 網頁的〔計畫寫好先停下給我看〕（B76）還是只改風險（`apply.rs` 的 `set_risk`）；它改低時同一筆叫 `clear` 拿掉標記。
+//! `write_look` 收網頁送的、`look_of` 算給畫面的那兩段，畫面接上之前只有測試在用。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 標了一定停靠兩道。一道是 `grant.rs` 的 `pass_one`：有標記，哪一種授權都不能代使用者過核准計畫那一關。
@@ -123,7 +124,6 @@ pub(in crate::store) fn look_of(
 }
 
 /// 標上或拿掉：讀出 → 准不准 → 比版本號寫入 → 拿掉的，停在核准計畫、照授權過得了就同一筆過。一筆交易。
-/// 沒標、只是風險高的，網頁在方向確認那關取消勾是把風險改成低。
 pub(in crate::store) fn write_look(
     conn: &mut Connection,
     now: Millis,
@@ -147,7 +147,7 @@ pub(in crate::store) fn write_look(
         tx.commit()?;
         return Ok(applied);
     }
-    tx.execute("DELETE FROM plan_looks WHERE job_id = ?1", [act.job])?;
+    clear(&tx, act.job)?;
     let applied = grant::pass_by_grant(&tx, now, act.job)?.unwrap_or(applied);
     tx.commit()?;
     Ok(applied)
@@ -212,17 +212,8 @@ fn plan_off(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Sto
         return refuse(act, "只有使用者本人拿得掉");
     }
     let (table, job) = thaw(tx, row)?;
-    let marked = marked(tx, row.id)?;
-    if !marked {
-        if !matches!(act.actor, Actor::Web { .. }) {
-            return refuse(act, "它沒有標");
-        }
-        risk::risk_may(&table, &job, act.actor.by(), false).map_err(StoreError::Refused)?;
-        let note = Note::RiskSet {
-            from: risk::HIGH.to_string(),
-            to: risk::LOW.to_string(),
-        };
-        return Ok(change_state(row, with_risk(&job, risk::LOW), note));
+    if !marked(tx, row.id)? {
+        return refuse(act, "它沒有標");
     }
     still_open(row, &job)?;
     if lowers(tx, row.id, &table, &job, act.actor.by())? {
@@ -264,7 +255,7 @@ pub(super) fn from_review(
         return Ok(None);
     };
     let table = &frozen.table;
-    if now != *run || !grant::reviews_plan(table).contains(&step) || !asked(&frozen, step) {
+    if now != *run || !asks_to_look(&frozen, step) {
         return Ok(None);
     }
     let said = match &act.said {
@@ -303,6 +294,12 @@ pub(super) fn from_review(
     Ok(Some((state, mark, note)))
 }
 
+/// 刪掉標記；沒有的不動。
+pub(super) fn clear(tx: &Transaction, job: JobId) -> Result<(), StoreError> {
+    tx.execute("DELETE FROM plan_looks WHERE job_id = ?1", [job])?;
+    Ok(())
+}
+
 /// 存標記（有舊的就換掉）。
 pub(super) fn save(
     tx: &Transaction,
@@ -334,7 +331,7 @@ fn raised(job: &Job) -> (Job, Option<String>) {
     }
 }
 
-fn with_risk(job: &Job, to: &str) -> Job {
+pub(super) fn with_risk(job: &Job, to: &str) -> Job {
     let mut job = job.clone();
     job.facts
         .insert(risk::RISK.to_string(), Value::Str(to.to_string()));
@@ -380,6 +377,16 @@ fn step_of(status: &Status) -> Option<usize> {
         | Status::Halted { step } => Some(*step),
         Status::Pending | Status::Done | Status::Cancelled => None,
     }
+}
+
+/// 這件有審計畫的格子，而且那格的題目問過「要不要先給使用者看」：答「要」就會停。
+pub fn review_may_hold(frozen: &Frozen) -> bool {
+    (grant::reviews_plan(&frozen.table).into_iter()).any(|s| asked(frozen, s))
+}
+
+/// 第 `step` 格是審計畫、題目問過「要不要先給使用者看」。
+pub fn asks_to_look(frozen: &Frozen, step: usize) -> bool {
+    grant::reviews_plan(&frozen.table).contains(&step) && asked(frozen, step)
 }
 
 /// 這件凍結的題目問過「要不要先給使用者看」。舊版題目沒問的，沒答不算漏答。

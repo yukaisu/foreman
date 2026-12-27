@@ -425,7 +425,7 @@ pub enum Go {
         grasp: bool,
         settle: bool,
     },
-    Look,
+    Risk,
     /// 勾或取消勾授權（`input.on`）；merge 那格勾的那一版取自比對值。
     Grant(GrantWhat),
     /// 改完成條件（`input.items`、`input.reason`）：鎖了換下一版，還沒鎖改草稿。
@@ -605,7 +605,7 @@ fn risk_raise(s: &Seen) -> Result<Go, Why> {
     };
     let may = |raise| risk::risk_may(table, &r.row.job, crate::store::By::Web, raise).is_ok();
     if may(true) || may(false) {
-        Ok(Go::Look)
+        Ok(Go::Risk)
     } else {
         Err(Why::NotNow)
     }

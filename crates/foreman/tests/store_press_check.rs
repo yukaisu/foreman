@@ -13,7 +13,7 @@ mod store_common;
 mod web_store;
 
 use foreman::store::{
-    Act, Actor, Check, Grasp, JobId, LookAct, Move, MoveAct, Read, Shelf, StoreError,
+    Act, Actor, Check, Grasp, JobId, Move, MoveAct, Read, RiskAct, Shelf, StoreError,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
@@ -69,12 +69,10 @@ fn risk(w: &World, id: JobId) -> Option<String> {
 }
 
 fn set_risk(w: &World, id: JobId, raise: bool, actor: Actor) -> Result<i64, StoreError> {
-    w.h.look(LookAct {
+    w.h.set_risk(RiskAct {
         job: id,
-        on: raise,
-        why: None,
+        raise,
         actor,
-        editor: false,
     })
     .map(|a| a.version)
 }
@@ -84,11 +82,6 @@ fn risk_notes(w: &World, id: JobId) -> Vec<(String, String, String)> {
     (w.reader.history(id).unwrap().into_iter())
         .filter_map(|h| match h.note {
             Note::RiskSet { from, to } => Some((h.actor, from, to)),
-            Note::PlanLookSet {
-                risk_from: Some(from),
-                ..
-            } => Some((h.actor, from, "high".to_string())),
-            Note::PlanLookCleared { risk_to: Some(to) } => Some((h.actor, "high".to_string(), to)),
             _ => None,
         })
         .collect()
@@ -284,11 +277,7 @@ fn only_the_web_can_lower_a_risk_marked_high() {
     let id = open_high(&mut w, "high");
     let before = version(&w, id);
     let cli = Actor::Cli { seen: before };
-    let by_cli = set_risk(&w, id, false, cli);
-    assert!(
-        matches!(by_cli, Err(StoreError::LookRefused { .. })),
-        "指令送的改低：{by_cli:?}"
-    );
+    not_now(set_risk(&w, id, false, cli), "指令送的改低");
     not_now(set_risk(&w, id, false, Actor::Program), "程式送的改低");
     assert_eq!(version(&w, id), before);
     assert_eq!(risk(&w, id).as_deref(), Some("high"));
@@ -345,11 +334,7 @@ fn an_ai_cannot_lower_the_risk_with_its_result() {
 fn risk_changes_that_are_refused() {
     let mut w = World::full("press-check-risk-no");
     let high = open_high(&mut w, "high");
-    // 本來就是高的勾得上：標上「計畫要使用者本人看」，風險不動（`store_look.rs`）；拿掉是改低。
-    let marked = open_high(&mut w, "marked");
-    set_risk(&w, marked, true, web(&w, marked)).unwrap();
-    not_now(set_risk(&w, marked, true, web(&w, marked)), "已經標過");
-    assert_eq!(risk_notes(&w, marked), []);
+    not_now(set_risk(&w, high, true, web(&w, high)), "已經是高");
     // 核准計畫那一關不看風險：改高改低計畫都會停，改了沒用。
     let table = DIR_RISK
         .replace(
@@ -364,10 +349,10 @@ fn risk_changes_that_are_refused() {
     let always_high = w.open_with("always_high", "首頁換底色", &table, true, |j| {
         j.given = given("high");
     });
-    for id in [always, always_high] {
+    for (id, raise) in [(always, true), (always_high, false)] {
         w.pass(id, Report::default(), json!({"asks": "方向對嗎？"}));
-        let sent = set_risk(&w, id, false, web(&w, id));
-        not_now(sent, "改低了計畫照樣停");
+        let sent = set_risk(&w, id, raise, web(&w, id));
+        not_now(sent, "改了計畫停不停都一樣");
     }
     for (name, why) in [
         ("approve_plan", "停在核准計畫，不是方向確認"),

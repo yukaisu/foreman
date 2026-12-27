@@ -36,9 +36,9 @@ use super::{
     HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct,
     MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening,
     PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
-    RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct,
-    TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
-    UpgradeWrite, Words, apply, probe,
+    RearrangeAct, RiskAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal,
+    TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -107,7 +107,9 @@ enum Request {
     Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
     Move(Box<MoveAct>, SyncSender<Result<Applied, StoreError>>),
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
-    /// 標上、拿掉「計畫要使用者本人看」，與方向確認那一關改低風險（規則在 `look.rs`）。
+    /// 方向確認那一關改風險（規則在 `store/risk.rs`，寫入在 `apply.rs` 的 `set_risk`）。
+    Risk(Box<RiskAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 標上、拿掉「計畫要使用者本人看」（規則在 `look.rs`）。
     Look(Box<LookAct>, SyncSender<Result<Applied, StoreError>>),
     /// 勾或取消勾授權（規則與照授權過關在 `grant.rs`）。
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
@@ -447,6 +449,12 @@ impl Handle {
         self.ask(|reply| Request::Edit(Box::new(act), reply))
     }
 
+    /// 方向確認那一關改風險。人按的帶他看到的版本號，對不上回 `Stale`；不准改回 `Refused(NotNow)`。
+    /// 被拒絕時什麼都沒寫、不發通知。
+    pub fn set_risk(&self, act: RiskAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::Risk(Box::new(act), reply))
+    }
+
     /// 標上、拿掉「這件的計畫要使用者本人看」。人按的帶他看到的版本號，對不上回 `Stale`；不收的，指令回 `LookRefused`、
     /// 網頁與程式回 `Refused(NotNow)`。被拒絕時什麼都沒寫、不發通知。
     pub fn look(&self, act: LookAct) -> Result<Applied, StoreError> {
@@ -750,6 +758,10 @@ fn serve(
             }
             Request::Edit(act, reply) => {
                 let result = apply::edit_job(&mut conn, clock(), &act);
+                out.answer(reply, result, job_of(act.job));
+            }
+            Request::Risk(act, reply) => {
+                let result = apply::set_risk(&mut conn, clock(), &act);
                 out.answer(reply, result, job_of(act.job));
             }
             Request::Look(act, reply) => {
@@ -1194,6 +1206,7 @@ impl Request {
             Request::Apply(a, _) => a.actor.by(),
             Request::Move(a, _) => a.actor.by(),
             Request::Edit(a, _) => a.actor.by(),
+            Request::Risk(a, _) => a.actor.by(),
             Request::Look(a, _) => a.actor.by(),
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
@@ -1260,6 +1273,7 @@ impl Request {
             | Request::Apply(..)
             | Request::Move(..)
             | Request::Edit(..)
+            | Request::Risk(..)
             | Request::Look(..)
             | Request::Grant(..)
             | Request::Settle(..)

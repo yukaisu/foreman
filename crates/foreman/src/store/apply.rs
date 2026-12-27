@@ -63,13 +63,14 @@ pub(super) mod look;
 #[path = "rearrange.rs"]
 pub(super) mod rearrange;
 
+use super::risk;
 use super::said::{Said, checks_words_of};
 use super::{
     ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, ALERT_PUT_BACK, Act, Actor, Answer, AnswerHow,
     Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct,
     Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES, JobId, KeepAct, Millis, Move, MoveAct, NewJob,
-    Opening, PickAct, QuestionDone, QuestionWrite, RECHOOSE_MS, SWITCH_HOWS, StoreError, SwitchAct,
-    SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    Opening, PickAct, QuestionDone, QuestionWrite, RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use crate::engine::program::github::{fix_from_merge, merges_next};
 use foreman_core::criteria::{Judged, Report};
@@ -682,6 +683,48 @@ pub(super) fn move_job(
     let applied = leftovers::pass_if_settled(&tx, now, act.job)?.unwrap_or(applied);
     tx.commit()?;
     Ok(applied)
+}
+
+/// 方向確認那一關改風險。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易。
+/// 准不准改只問 `risk::risk_may`，判斷跟寫入在同一個函式同一筆交易：從哪個入口送都擋
+/// （拿掉 tests/store_press_check.rs 從寫入那層直接送的幾列會紅）。
+/// 改低時標著「計畫要使用者本人看」的，同一筆拿掉標記並記歷史：風險低會跳過核准計畫，標記留著就是寫了會停、實際沒停
+/// （拿掉 tests/store_look.rs「改低風險」會紅）。
+pub(super) fn set_risk(
+    conn: &mut Connection,
+    now: Millis,
+    act: &RiskAct,
+) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = load(&tx, act.job)?;
+    let unmark = !act.raise && look::marked(&tx, act.job)?;
+    let computed = plan_risk(&tx, &row, act).map(|mut c| {
+        if unmark {
+            c.notes.push(Note::PlanLookCleared { risk_to: None });
+        }
+        c
+    });
+    let applied = checked(&tx, now, act.job, act.actor, &row, computed)?;
+    if unmark {
+        look::clear(&tx, act.job)?;
+    }
+    tx.commit()?;
+    Ok(applied)
+}
+
+fn plan_risk(tx: &Transaction, row: &Loaded, act: &RiskAct) -> Result<Change, StoreError> {
+    let (table, job) = thaw(tx, row)?;
+    risk::risk_may(&table, &job, act.actor.by(), act.raise).map_err(StoreError::Refused)?;
+    let (from, to) = if act.raise {
+        (risk::LOW, risk::HIGH)
+    } else {
+        (risk::HIGH, risk::LOW)
+    };
+    let note = Note::RiskSet {
+        from: from.to_string(),
+        to: to.to_string(),
+    };
+    Ok(change_state(row, look::with_risk(&job, to), note))
 }
 
 /// 改標題、主線。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
