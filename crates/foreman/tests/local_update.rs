@@ -146,7 +146,7 @@ fn a_main_that_already_has_it_is_fine_wherever_you_are() {
 #[test]
 fn anything_of_yours_is_left_alone() {
     type Case = (&'static str, fn(&Site), Why, &'static str);
-    let cases: [Case; 27] = [
+    let cases: [Case; 28] = [
         (
             "dirty",
             |s| {
@@ -205,6 +205,13 @@ fn anything_of_yours_is_left_alone() {
                 std::fs::rename(s.user.join("src"), s.dir.join("搬走的 src")).unwrap();
                 symlink(s.dir.join("搬走的 src"), s.user.join("src")).unwrap();
             },
+            Why::Dirty(vec!["src/lib.rs".into()]),
+            "",
+        ),
+        (
+            // 改了名的，舊的那個名字也算你動過的。
+            "renamed",
+            |s| drop(sh_git(&s.user, &["mv", "src/lib.rs", "src/b.rs"])),
             Why::Dirty(vec!["src/lib.rs".into()]),
             "",
         ),
@@ -1058,7 +1065,8 @@ fn lines_a_filter_hides_are_not_overwritten() {
         ),
         (
             "process",
-            |s| drop(sh_git(&s.user, &["config", "filter.f.process", "false"])),
+            // 回的第一行不對，git 就當它不能用、原樣放回；直接結束的（`false`）有時會讓整個 merge 停掉。
+            |s| drop(sh_git(&s.user, &["config", "filter.f.process", "cat"])),
             true,
         ),
     ];
