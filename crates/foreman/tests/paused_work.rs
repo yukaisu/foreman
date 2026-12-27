@@ -5,7 +5,7 @@
 //! 拿掉會紅的：內容沒變不重做、被忽略的不收、不動工作分支（含記號被換成指到分支）、照測試前的紀錄讀、三種「看起來沒改、其實有東西」。
 //! 每支測試各排各的隊、時限放很寬（`look`）：正式那條全行程只有一條、只等 10 秒，電腦忙時幾十支一起排會等過頭。
 //! 正式那條由 `the_real_queue_*` 守，等過頭時說的話由 `waiting_too_long_*` 守。
-//! 保護不到：真的卡住 10 秒（時限那段 `tests/backup_work.rs` 的 `a_deadline_*` 守 `git::until`）、換掉記號那一刻被砍。
+//! 保護不到：讀到一半才卡住、到 10 秒被砍（這裡只驗時間已經過了就不叫 git；砍的那段由 `tests/backup_work.rs` 的 `a_deadline_*` 守）、換掉記號那一刻被砍。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
@@ -18,6 +18,7 @@ use foreman::workspace::MAX_FILE_BYTES;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use workspace_common::{Site, act_with, fingerprint, pr_of, sh_git, site};
 
@@ -727,8 +728,24 @@ fn waiting_too_long_says_which() {
     };
     let short = Queue::new(Duration::ZERO);
     assert_eq!(why(&short), "超過 0 秒還沒讀完");
-    let _before = short.turn(Instant::now()).unwrap();
-    assert_eq!(why(&short), "前一張卡還沒讀完，等一下再打開");
+    let marks = sh_git(&s.control(1), &["for-each-ref", MARK]);
+    assert_eq!(marks, "", "過了時間還在叫 git");
+
+    let (held, wait) = mpsc::channel();
+    let (done, release) = mpsc::channel::<()>();
+    std::thread::scope(|t| {
+        let short = &short;
+        t.spawn(move || {
+            let _before = short.turn(Instant::now()).unwrap();
+            held.send(()).unwrap();
+            // 占到那邊問完；最多 30 秒，忘了看時限的寫法才會紅，不會一直卡著。
+            let _ = release.recv_timeout(Duration::from_secs(30));
+        });
+        wait.recv().unwrap();
+        let said = why(short);
+        drop(done);
+        assert_eq!(said, "前一張卡還沒讀完，等一下再打開");
+    });
 }
 
 /// 正式的：排隊加讀最多 10 秒，而且真的排在共用的那一條。
