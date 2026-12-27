@@ -12,7 +12,7 @@ use foreman::engine::program::message::{
     OrderScript, OrderWorkspace, PrSaid, ProgramFinish, ProgramOrder, ProgramOutcome, RESULT_FILE,
     read_finish, read_order, write_finish, write_order,
 };
-use foreman::store::{Project, ProjectPick};
+use foreman::store::{OnlyYou, Project, ProjectPick};
 use foreman::worker::message::{
     ORDER_FILE as WORKER_ORDER, RESULT_FILE as WORKER_RESULT, ReadError,
 };
@@ -95,6 +95,7 @@ fn order() -> ProgramOrder {
                     latest: false,
                     local_only: false,
                     resolved: None,
+                    only_you: None,
                 }),
                 body: Some("以下由 foreman 量的：".to_string()),
                 title: Some("fix: 甲".to_string()),
@@ -278,6 +279,7 @@ fn finishes_have_fixed_text_and_read_back() {
                     latest: false,
                     local_only: false,
                     resolved: None,
+                    only_you: None,
                 }),
             },
             None,
@@ -299,11 +301,38 @@ fn finishes_have_fixed_text_and_read_back() {
                     latest: true,
                     local_only: true,
                     resolved: None,
+                    only_you: None,
                 }),
             },
             None,
             None,
             r#"{"format":1,"run":3,"outcome":{"kind":"passed","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"mergeable","latest":true,"local_only":true}}}"#,
+        ),
+        // 等檢查那格算出改到專案指定要本人按的檔。
+        (
+            ProgramOutcome::Passed {
+                facts: BTreeMap::new(),
+                pr: Some(PrSaid {
+                    number: 7,
+                    url: "https://github.com/o/demo/pull/7".to_string(),
+                    head: "abc123".to_string(),
+                    state: "mergeable".to_string(),
+                    updated_at: None,
+                    carried: false,
+                    others: None,
+                    latest: true,
+                    local_only: false,
+                    resolved: None,
+                    only_you: Some(Box::new(OnlyYou {
+                        files: vec!["bin/wf".to_string()],
+                        total: 7,
+                        pressed: Some("abc123".to_string()),
+                    })),
+                }),
+            },
+            None,
+            None,
+            r#"{"format":1,"run":3,"outcome":{"kind":"passed","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"mergeable","latest":true,"only_you":{"files":["bin/wf"],"total":7,"pressed":"abc123"}}}}"#,
         ),
         // 合併那格跟主分支文字衝突。
         (

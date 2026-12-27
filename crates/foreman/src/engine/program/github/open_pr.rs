@@ -159,6 +159,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 latest: false,
                 local_only: false,
                 resolved: None,
+                only_you: None,
             })))),
             // 開了但讀不出號碼：下一輪 list 查得到它，沿用。
             _ => Ok(Step::Flaky(format!(
@@ -195,5 +196,6 @@ fn pr_of(row: &Value, head: &str, state: &str) -> Option<PrSaid> {
         latest: false,
         local_only: false,
         resolved: None,
+        only_you: None,
     })
 }

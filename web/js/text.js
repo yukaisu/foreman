@@ -946,6 +946,7 @@ export const THROUGH_STOP = {
   look_first: ['審的 AI 沒說要不要先給你看', '審的人說要先給你看——'],
   ui_not_seen: ['改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定'],
   others: ['PR 裡有別人推的提交，沒有審過'],
+  only_you: ['改到你指定要自己按合併的檔'],
   words_waiting: [WORDS_STOP],
   other: ['停在合併，等你按'],
 };
@@ -978,10 +979,12 @@ export function throughLine(job, timeZone) {
   return `停下來了：${throughStopText(job.through.stopped)}`;
 }
 
-// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻因為還有話沒照做停在合併卡。其他是 null。
-export function agreedLine(job) {
-  if (job.grants?.merge !== true || job.through || !atMerge(job) || !waitingWords(job).length) return null;
-  return WORDS_ABOVE;
+// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有話沒照做、或改到你指定的檔
+// （`facts` 是面板的，還沒抓好時不知道）。其他是 null。
+export function agreedLine(job, facts) {
+  if (job.grants?.merge !== true || job.through || !atMerge(job)) return null;
+  if (waitingWords(job).length) return WORDS_ABOVE;
+  return facts?.only_you?.total > 0 ? `停下來了：${throughStopText({ why: 'only_you' })}` : null;
 }
 
 // 按〔做到好〕第一下之後那句：只寫這件後面還有的關卡（後端給的 `buttons.B83.ahead`）。

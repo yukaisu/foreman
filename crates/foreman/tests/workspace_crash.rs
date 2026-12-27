@@ -223,6 +223,7 @@ fn cleanup_crashed_between_any_two_steps_ends_the_same() {
             latest: false,
             local_only: false,
             resolved: None,
+            only_you: None,
         };
         let mut o = s.gh_order(1, run, "cleanup", Some(said), &[]);
         if let Some(ws) = &mut o.workspace {

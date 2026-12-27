@@ -173,6 +173,7 @@ fn both_formal_tables_have_every_measured_line_and_none_is_written_by_ai() {
         let want = json!({
             "changed_lines": 61, "review": {"times": 2, "last": "passed", "stale": false, "latest": false},
             "returned": [{"by": "審程式", "n": 1}], "defaulted": [],
+            "only_you": {"listed": false, "files": [], "total": 0},
         });
         assert_eq!(p["facts"], want, "{file}");
         assert_eq!(p["review"]["of"], "code", "{file}");
@@ -188,6 +189,50 @@ fn both_formal_tables_have_every_measured_line_and_none_is_written_by_ai() {
         assert_eq!(blank["review"], Value::Null, "{file}");
         assert_eq!(blank["summary"]["changes"], Value::Null, "真的清空了");
     }
+}
+
+/// 改到專案指定要本人按的檔：列出來的與總數照 PR 那一版存的給；清單登記在同一個 repo 的另一個名字下也算有登記。
+/// 存的內容讀不懂只空這幾個檔名，面板照開。
+#[test]
+fn your_files_are_listed_with_their_total() {
+    let mut f = flow("facts-only-you", ai(&[]));
+    let job = open(&f, &formal("small-fix.toml"), 61);
+    walk_to(&mut f, job, "approve-merge");
+    let shown = |f: &Flow| panel(f, job)["facts"]["only_you"].clone();
+    let list = |f: &Flow, name: &str, items: &str| {
+        let sql = format!(
+            "INSERT INTO projects (name, path, remote, branch, only_you, updated_at) \
+             VALUES ('{name}', '/work/{name}', 'https://github.com/o/r', 'main', {items}, 1)"
+        );
+        self::sql(f, &sql);
+    };
+    let name = f.row(job).project;
+    sql(&f, "DELETE FROM projects");
+    list(&f, &name, "NULL");
+    assert_eq!(
+        shown(&f),
+        json!({"listed": false, "files": [], "total": 0}),
+        "沒登記"
+    );
+    list(&f, "again", "'[\"hooks/\"]'");
+    assert_eq!(
+        shown(&f),
+        json!({"listed": true, "files": [], "total": 0}),
+        "登記了、沒改到"
+    );
+    let keep = |f: &Flow, text: &str| {
+        let sql = format!(
+            "INSERT OR REPLACE INTO prs (job_id, number, url, head, state, updated_at, only_you) \
+             VALUES ({job}, 7, 'https://github.com/o/r/pull/7', 'a1', 'mergeable', 1, '{text}')"
+        );
+        self::sql(f, &sql);
+    };
+    keep(&f, r#"{"files":["h/1","h/2","h/3","h/4","h/5"],"total":7}"#);
+    let want = json!({"listed": true, "files": ["h/1", "h/2", "h/3", "h/4", "h/5"], "total": 7});
+    assert_eq!(shown(&f), want, "7 個只列 5 個");
+    keep(&f, "[1]");
+    let want = json!({"listed": true, "files": [], "total": 0});
+    assert_eq!(shown(&f), want, "讀不懂");
 }
 
 /// 停在核准計畫、實作中都還是審計畫那份；審程式開始之後（還沒交）就不給，不拿審計畫那份頂。

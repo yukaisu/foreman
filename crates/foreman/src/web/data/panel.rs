@@ -107,6 +107,7 @@ fn facts(f: &MergeFacts) -> Value {
         "review": f.review.map(|r| json!({"times": r.times, "last": r.last.map(last), "stale": r.stale, "latest": r.latest})),
         "returned": returned,
         "defaulted": defaulted,
+        "only_you": f.only_you,
     })
 }
 

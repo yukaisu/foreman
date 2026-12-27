@@ -15,7 +15,8 @@
 //!    「算你同意的」＝在 `approved` 裡，或是自己併主分支做出的那一版（`mine`）而且派工單的 `carried_allowed` 是真。
 //! 5. 專案登記了「改到就一定要本人按」的檔（派工單的 `only_you`）而且這次改到了 → 只認本人在網頁按過的那一版（`pressed`），
 //!    或程式從那一版接著併主分支做出的；其他的（〔做到好〕、〔檢查過了就自己合〕、解完衝突照先前的同意）都停下，
-//!    原因同樣用 `NOT_PRESSED` 開頭。每一輪都查，早一點停，才不會先併主分支、等檢查十幾分鐘才說要按。
+//!    原因同樣用 `NOT_PRESSED` 開頭。等檢查那格判綠時用同一支（`only_you_in`）先算好，多半在合併那關就停下了；這一道照留：
+//!    等檢查開始之後才登記的清單、之後多一種自動過關的路，靠它擋。每一輪都查，早一點停，才不會先併主分支、等檢查十幾分鐘才說要按。
 //! 6. PR 裡有不是控制程式推的提交（`others.rs`）→ 逐個查金鑰（`outbound::keys_in`）；查到、沒查完、沒給工具 → 停下。
 //!    這一輪真的查了的，第 8、9 步留到下一輪：查金鑰要花時間，手上那份檢查與目標分支已經舊了。
 //!    要在第 7 步之前：先併主分支的話，帶金鑰的提交會進控制程式那份，你從 PR 拿掉它之後兩邊對不上（`point_head`），
@@ -85,7 +86,7 @@ use super::{
 use crate::guard::prints::Keeper;
 use crate::only_you;
 use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
-use crate::store::OtherCommit;
+use crate::store::{OnlyYou, OtherCommit};
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{MARKERS, Merged, merge_tree, say_other};
@@ -198,6 +199,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 latest: false,
                 local_only: false,
                 resolved: None,
+                only_you: None,
             };
         match v["state"].as_str() {
             // 已經合了：合的是你同意的那一版、資料檔記的那一版（有人在 GitHub 上先合了，內容跟這件工作推的一樣），
@@ -255,18 +257,15 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         }
         // 改到登記成「一定要本人按」的檔（檔頭第 5 點）：只認本人在網頁按過的那一版，與程式接著併主分支的；先答應過的都不算。
         // 跟 `gh pr merge` 同一個函式、同一個 `at`：哪條路走到合併都經過這裡。
-        if !ctx.gh_order.only_you.is_empty() {
-            let changed = changed_paths_all(control, &main, &at)?;
-            let yours = only_you::hit(&ctx.gh_order.only_you, &changed);
-            let pressed = ctx.gh_order.pressed.as_slice();
-            let yes = pressed.contains(&at) || (allowed && mine(control, pressed, &tip, &at)?);
-            if !yours.is_empty() && !yes {
-                return Ok(Step::done(broken(format!(
-                    "{NOT_PRESSED}：這次改到你指定要自己按的檔（{}），看過再按；PR #{}",
-                    only_you::some(&yours),
-                    pr.number
-                ))));
-            }
+        // 每一輪自己算，不讀等檢查那格存的：清單可能是停下之後才登記的。
+        if let Some(y) = only_you_in(&ctx, &at)?
+            && y.pressed.is_none()
+        {
+            return Ok(Step::done(broken(format!(
+                "{NOT_PRESSED}：這次改到你指定要自己按的檔（{}），看過再按；PR #{}",
+                only_you::some(&y.files, y.total),
+                pr.number
+            ))));
         }
         // 別人推的提交先查金鑰再併主分支：先併的話它會進控制程式那份，你從 PR 拿掉它之後兩邊對不上、每次重試都停。
         let ways = (NOT_A_KEY, take_in::WAY_AT_MERGE);
@@ -884,6 +883,38 @@ fn say_keys(
     }
     lines.push(not_a_key.to_string());
     Ok(lines.join("\n"))
+}
+
+/// `at` 改到幾個專案指定要使用者本人按〔合併〕的檔，本人按過的那一下蓋不蓋得到它（檔頭第 5 點）。沒登記、沒改到是 `None`。
+/// 合併那格與等檢查那格（判綠時，存給合併那關看）都叫這一支：兩邊各寫一份的話，會一處說要停、一處說不用。
+/// 控制程式那份要有主分支與 `at`（叫之前都抓過了）。
+pub(super) fn only_you_in(ctx: &Ctx, at: &str) -> Result<Option<OnlyYou>, String> {
+    let order = ctx.gh_order;
+    if order.only_you.is_empty() {
+        return Ok(None);
+    }
+    let control = &ctx.ws.control;
+    let main = &ctx.ws.project.branch;
+    let mut files = only_you::hit(&order.only_you, &changed_paths_all(control, main, at)?);
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let total = files.len();
+    files.truncate(only_you::SHOWN);
+    let covers = match &order.pressed {
+        Some(p) if p == at => true,
+        Some(p) if order.carried_allowed => {
+            let tip = format!("refs/remotes/origin/{main}");
+            mine(control, std::slice::from_ref(p), &tip, at)?
+        }
+        _ => false,
+    };
+    let pressed = order.pressed.clone().filter(|_| covers);
+    Ok(Some(OnlyYou {
+        files,
+        total,
+        pressed,
+    }))
 }
 
 /// `at` 是合併那格自己併主分支做出的那一版，而且一路往回是你同意的那一版：`refs/foreman/carried` 指著它（或它往回的路上），

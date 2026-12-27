@@ -3921,6 +3921,70 @@ async function checkFixes(browser, srvUrl, doc) {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });
+  // 改到你指定要自己按〔合併〕的檔（寬 1000、500）：「控制程式量到的」第一列寫幾個、哪幾個，沒列完的寫總數；沒改到的沒有這一列。
+  // 停下的原因：開著〔做到好〕、只勾〔檢查過了就自己合〕各寫在自己那格。勾選那句只有登記了清單的專案多半句。416、458 改兩包資料再畫，不改假資料。
+  await add(at('normal'), '指定的檔', async (page) => {
+    const bad = [];
+    const WHY = '停下來了：改到你指定要自己按合併的檔';
+    const TWO = ['hooks/merge_gate.py', 'bin/wf'];
+    const FIVE = ['hooks/action_log.py', 'hooks/merge_gate.py', 'hooks/reply_check.py', 'hooks/title_gate.py', 'hooks/write_gate.py'];
+    const CASES = [
+      { name: '做到好停下', on: 'through', y: { listed: true, files: TWO, total: 2 }, first: `改到 2 個你指定要自己按合併的檔：${TWO.join('')}`, why: [WHY, null] },
+      { name: '沒開-7個檔', y: { listed: true, files: FIVE, total: 7 }, first: `改到 7 個你指定要自己按合併的檔，先列 5 個：${FIVE.join('')}`, why: [null, null] },
+      { name: '勾了自己合', on: 'merge', y: { listed: true, files: TWO, total: 2 }, first: `改到 2 個你指定要自己按合併的檔：${TWO.join('')}`, why: [null, WHY] },
+      { name: '登記了沒改到', y: { listed: true, files: [], total: 0 }, first: null, why: [null, null] },
+    ];
+    let c = CASES[0];
+    await page.route('**/api/home*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const job = (body.snapshot ?? body).jobs.find((j) => j.id === 416);
+      if (job) {
+        job.grants.merge = c.on === 'merge';
+        job.through = c.on === 'through' ? { at: job.changed_at, stopped: { why: 'only_you', raw: null } } : null;
+      }
+      await r.fulfill({ response: res, json: body });
+    });
+    await page.route('**/api/panel?*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const p = body.panel ?? body;
+      if (p.facts) p.facts.only_you = c.y;
+      await r.fulfill({ response: res, json: body });
+    });
+    const cell = (key) => page.$$eval('#panel .pb .kv', (els, k) => els.find((e) => e.querySelector('.k')?.textContent === k)?.querySelector('.v')?.textContent ?? null, key);
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      for (c of CASES) {
+        const no = (what) => bad.push(`寬 ${width}、${c.name}：${what}`);
+        await page.goto(at('normal'));
+        if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, `寬 ${width}：416 的面板沒打開`];
+        const got = await cell('指定的檔');
+        if (got !== c.first) no(`「指定的檔」那列是「${got}」`);
+        const top = await page.$eval('#panel .src[data-src="measured"] .kv .k', (e) => e.textContent);
+        if ((top === '指定的檔') !== (c.first !== null)) no(`「控制程式量到的」第一列是「${top}」`);
+        const why = [await cell('做到好'), await cell('自己合')];
+        if (JSON.stringify(why) !== JSON.stringify(c.why)) no(`停下的原因是 ${JSON.stringify(why)}`);
+        const wide = await page.$eval('#panel .pb', (e) => e.scrollWidth - e.clientWidth);
+        const m = await measure(page);
+        if (wide > 0 || m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}（面板裡多 ${wide}px）、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+        await shot(page, `only-you-${c.name}-${width}`);
+      }
+    }
+    for (const listed of [true, false]) {
+      c = { y: { listed, files: [], total: 0 } };
+      await page.goto(at('trouble'));
+      if (!(await waitReady(page)) || !(await openJob(page, 458))) return [...bad, '458 的面板沒打開'];
+      await page.click('#panel input[data-button="B25"]');
+      if (!(await appear(page, '#panel button.confirm[data-button="B25"]'))) return [...bad, '458 勾〔檢查過了就自己合〕沒出確認鈕'];
+      const say = await page.$eval('#panel .pf', (e) => e.textContent);
+      const want = `檢查一過就合，不會再停下來問你${listed ? '，改到你指定的檔除外' : ''}；你在〔對話〕說的話`;
+      if (!say.includes(want)) bad.push(`勾選說明（${listed ? '有' : '沒'}登記清單）是「${say}」`);
+      if (listed) await shot(page, 'only-you-tick');
+    }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
   // 〔對話〕的分段（寬 1000、390）：AI 的分段、條列不擠成一段；你打的照原字；頭尾的空行拿掉，短句不會上下空一塊。
   // 416 的面板多塞三句再畫，不改假資料。innerText 照畫出來的樣子給字，換行被併掉會讀成一行。
   await add(at('normal'), '對話照原本換行', async (page) => {

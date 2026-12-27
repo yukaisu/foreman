@@ -280,6 +280,7 @@ fn pr(head: &str, state: &str) -> PrSaid {
         latest: true,
         local_only: false,
         resolved: None,
+        only_you: None,
     }
 }
 

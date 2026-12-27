@@ -1292,6 +1292,8 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     stop("一種都沒中", "other", Value::Null);
     w.you_said(id, "按鈕改成藍色");
     stop("說的話沒人照做", "words_waiting", Value::Null);
+    pr("only_you = '{\"files\":[\"hooks/gate.py\"],\"total\":1}'");
+    stop("改到要你按的檔", "only_you", Value::Null);
     pr("others = '[{\"sha\":\"f0\",\"title\":\"別人推的\"}]'");
     stop("別人推的", "others", Value::Null);
     fact("json_set(state, '$.facts.guarded', '.github/workflows/ci.yml')");

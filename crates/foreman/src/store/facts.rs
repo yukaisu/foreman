@@ -7,10 +7,13 @@
 use super::apply::grant::{changes_code, code_reviewed, reviews_code};
 use super::read::Reader;
 use super::said::{SaidOption, TextRow, Visit, visit_note};
-use super::{JobRow, Readable, StoreError};
+use super::{JobRow, OnlyYou, Readable, StoreError};
+use crate::only_you;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::said::{DEEP, EXPLAIN};
 use foreman_core::table::{Body, Table, Value};
+use rusqlite::OptionalExtension;
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 /// 歷史走一遍記下的：走過的每個格子、退回寫程式那格各幾次。`Reader::merge_facts` 與 `Reader::review_shown` 共用一份。
@@ -66,6 +69,18 @@ pub struct MergeFacts {
     pub returned: Vec<(ReturnedBy, u32)>,
     /// 你沒回、到期照預設做的題：（題目, 選的那個選項的字）。
     pub defaulted: Vec<(String, String)>,
+    pub only_you: OnlyYouShown,
+}
+
+/// 專案指定要使用者本人按〔合併〕的檔。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OnlyYouShown {
+    /// 這個專案現在有沒有登記清單：勾〔檢查過了就自己合〕的說明照它寫。
+    pub listed: bool,
+    /// PR 現在那一版改到的，最多 `only_you::SHOWN` 個；沒改到、還沒算過是空的。
+    pub files: Vec<String>,
+    /// 全部改到幾個。
+    pub total: usize,
 }
 
 /// 審程式審到哪了。
@@ -216,6 +231,24 @@ impl Reader {
             review,
             returned: walked.returned.clone(),
             defaulted: self.defaulted(row)?,
+            only_you: self.only_you_shown(row)?,
+        })
+    }
+
+    /// 存的內容讀不懂時當成沒有檔名：停不停由 `waits_for_your_press` 決定，那裡讀不懂照樣停。
+    fn only_you_shown(&self, row: &JobRow) -> Result<OnlyYouShown, StoreError> {
+        let all = self.projects()?;
+        let project = all.iter().find(|p| p.name == row.project);
+        let sql = "SELECT only_you FROM prs WHERE job_id = ?1";
+        let text: Option<String> = (self.conn.query_row(sql, [row.id], |r| r.get(0)))
+            .optional()?
+            .flatten();
+        let kept = text.and_then(|t| serde_json::from_str::<OnlyYou>(&t).ok());
+        let (files, total) = kept.map_or_else(Default::default, |y| (y.files, y.total));
+        Ok(OnlyYouShown {
+            listed: project.is_some_and(|p| !only_you::list_for(&all, p).is_empty()),
+            files,
+            total,
         })
     }
 

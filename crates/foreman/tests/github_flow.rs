@@ -17,8 +17,9 @@
 //! 〔做到好〕自己走進合併那格、在等檢查時按〔停〕：GitHub 沒收到合併，之後檢查綠了、主分支往前走也不合，按〔合併〕才合一次。
 //! 開著〔做到好〕時：PR 被倒回這件更早推的一版停在合併（拿掉 `through_stop` 的 `NotLatest` 會紅），停下後的幾條路走得出去；
 //! 自己過關的舊版換了新版就不算同意過（拿掉 `approved_heads` 的篩選會紅）；改到 `.github/` 停在合併、帶得出檔名。
-//! 專案登記了「改到就一定要本人按」的檔：三種自動過關都停在合併那格，按了才合、只合一次；按過之後主分支往前走不用再按，
-//! 按過又退回或按〔停〕的要再按（拿掉 `merge.rs` 那道、`pressed_head` 的退回那段會紅）。
+//! 專案登記了「改到就一定要本人按」的檔：三種自動過關都停在「可以合併」那關，按了才合、只合一次；停下之後才登記的由合併那格擋；
+//! 按過之後主分支往前走、併好的那一版紅了又綠都不用再按，
+//! 按過又退回或按〔停〕的要再按（拿掉 `merge.rs` 那道、`waits_for_your_press`、`pressed_head` 的退回那段會紅）。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
@@ -2725,6 +2726,23 @@ impl Rig {
         store_common::mark_checked(&self.db, name);
     }
 
+    /// 停在「可以合併」那關、存著改到哪個檔；GitHub 還沒收到合併。
+    fn waits_at_the_gate(&mut self, job: JobId, what: &str) {
+        self.until_gate(job, "approve-merge");
+        let sql = rusqlite::Connection::open(&self.db).unwrap();
+        let kept: String = sql
+            .query_row("SELECT only_you FROM prs WHERE job_id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(kept, r#"{"files":["src/lib.rs"],"total":1}"#, "{what}");
+        assert_eq!(self.calls("merged "), 0, "{what}");
+        assert!(
+            self.reasons(job, "merge").is_empty(),
+            "{what}：停過合併那格"
+        );
+    }
+
     /// 停在合併那格、缺的是本人按；GitHub 還沒收到合併。
     fn waits_for_you(&mut self, job: JobId, what: &str) {
         let (step, why) = self.stopped(job);
@@ -2762,8 +2780,8 @@ impl Rig {
     }
 }
 
-/// 三種先答應過的（〔做到好〕、〔檢查過了就自己合〕、解完衝突照先前的同意）：改到清單上的檔都停下、GitHub 收到 0 次合併，
-/// 本人按了各合一次；沒改到的照舊自己合。清單登記在另一個名字下、工作開始後才登記，一樣算。
+/// 三種先答應過的（〔做到好〕、〔檢查過了就自己合〕、解完衝突照先前的同意）：改到清單上的檔都停在「可以合併」那關、
+/// GitHub 收到 0 次合併，本人按一次各合一次、合併那格沒再停；沒改到的照舊自己合。清單登記在另一個名字下、工作開始後才登記，一樣算。
 #[test]
 fn files_only_you_may_merge_wait_for_your_press_whatever_was_agreed() {
     for way in ["through", "ahead", "conflict"] {
@@ -2796,15 +2814,16 @@ fn files_only_you_may_merge_wait_for_your_press_whatever_was_agreed() {
                 }
             };
             if waits {
-                r.waits_for_you(job, &what);
+                r.waits_at_the_gate(job, &what);
                 r.press_and_merge_once(job, &what);
             } else {
                 r.until_gate(job, "after");
                 assert_eq!(r.calls("merged "), 1, "{what}");
             }
+            assert!(r.reasons(job, "merge").is_empty(), "{what}：停過合併那格");
             assert_eq!(
                 r.passed_as_agreed(job).len(),
-                usize::from(way == "conflict"),
+                usize::from(way == "conflict" && !waits),
                 "{what}"
             );
         }
@@ -2826,6 +2845,72 @@ fn your_press_still_counts_after_main_is_merged_in() {
     assert!(r.reasons(job, "merge").is_empty(), "停過一次");
 }
 
+/// 停在「可以合併」那關之後才登記清單，再答應它自己合：那一關不知道，合併那格照樣擋住；本人按了才合。
+#[test]
+fn a_list_added_after_it_stopped_is_still_caught_at_the_merge() {
+    let mut r = Rig::new("ghf-only-late");
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    r.only_you("demo", &["src/"]);
+    // 停在關卡時網頁沒有這顆，直接送。
+    let act = GrantAct {
+        job,
+        what: GrantWhat::Merge,
+        on: true,
+        head: Some(r.pr(job).2),
+        actor: Actor::Web {
+            seen: r.version(job),
+        },
+        check: None,
+    };
+    r.h.grant(act).unwrap();
+    r.waits_for_you(job, "停下之後才登記");
+    r.press_and_merge_once(job, "停下之後才登記");
+}
+
+/// 本人按過、程式併進主分支的那一版檢查紅了又綠，會再走到「可以合併」那關：那一下還算數，不用再按，合一次。
+#[test]
+fn your_press_still_counts_when_the_carried_version_goes_red_then_green() {
+    let mut r = Rig::new("ghf-only-red-green");
+    r.only_you("demo", &["src/"]);
+    r.sys.behind.borrow_mut().hub = Some(r.site.hub());
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.through(job, true);
+    r.waits_at_the_gate(job, "先停一次");
+    let pressed = r.press_merge(job);
+    r.until_merging();
+    let branch = r.branch(job);
+    let before = r.site.remote_branch(&branch);
+    on_main(&r.site, "news", "news.txt", "x\n");
+    r.tick_until("併好主分支推上去", |r| {
+        r.site.remote_branch(&branch) != before
+    });
+    let carried = r.site.remote_branch(&branch).unwrap();
+    r.site.hub_set(|st| {
+        st.faults.ci.insert(carried.clone(), fake::Ci::Red);
+    });
+    r.tick_until("併好的那一版紅了", |r| {
+        !r.reasons(job, "merge").is_empty()
+    });
+    r.site.hub_set(|st| {
+        st.faults.ci.remove(&carried);
+        st.faults.ci_default = fake::Ci::Green;
+    });
+    {
+        let mut behind = r.sys.behind.borrow_mut();
+        behind.running = None;
+        behind.hub = None;
+    }
+    r.until_gate(job, "after");
+    assert_eq!((r.pr(job).2, r.calls("merged ")), (carried.clone(), 1));
+    assert_ne!(pressed, carried);
+    assert_eq!(r.reasons(job, "merge").len(), 1, "只紅過那一次");
+}
+
 /// 本人按過之後主分支改了同一行、AI 解過衝突：內容變了，不照先前同意的合，要再按一次。
 #[test]
 fn a_solved_conflict_takes_your_press_away() {
@@ -2840,13 +2925,10 @@ fn a_solved_conflict_takes_your_press_away() {
     r.until_merging();
     on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
     r.hub_ci(fake::Ci::Green);
-    r.waits_for_you(job, "解過衝突");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0);
     assert_ne!(r.pr(job).2, pressed);
-    assert_eq!(
-        r.passed_as_agreed(job).len(),
-        1,
-        "關卡照先前同意過了，擋的是合併那格"
-    );
+    assert!(r.passed_as_agreed(job).is_empty(), "照先前同意過了關");
     r.hub_ci(fake::Ci::Green);
     r.pressed(job, "B24", serde_json::Value::Null);
     r.tick_until("合併那格又起來", |r| {
@@ -2882,7 +2964,8 @@ fn sending_it_back_takes_your_press_away_even_when_nothing_changed() {
                 r.pressed(job, "B25", serde_json::json!({"on": true}));
             }
             if listed {
-                r.waits_for_you(job, &what);
+                r.until_gate(job, "approve-merge");
+                assert_eq!(r.calls("merged "), 0, "{what}");
                 assert_eq!(r.pr(job).2, head, "{what}：內容要沒變才驗得到");
                 r.press_and_merge_once(job, &what);
             } else {
@@ -2903,8 +2986,7 @@ fn stopping_takes_your_press_away() {
     r.publish_snap(table.clone());
     let job = r.open_with(table);
     r.through(job, true);
-    r.until_merging();
-    r.waits_for_you(job, "先停一次");
+    r.waits_at_the_gate(job, "先停一次");
     r.pressed(job, "B24", serde_json::Value::Null);
     r.until_merging();
     r.through(job, false);
@@ -2920,4 +3002,39 @@ fn stopping_takes_your_press_away() {
     let left = Reader::open(&r.db).unwrap().pressed_head(job).unwrap();
     assert_eq!(left, None, "停之前按的那一下還算數");
     r.press_and_merge_once(job, "停過");
+}
+
+/// 子模組（指到另一個 repo 的項目）只換指到哪一版，也算改到：直接叫等檢查那一格，交回的檔名要有它。
+/// 沒登記的、沒改到的不交；本人按的就是這一版時記得下來。
+#[test]
+fn moving_a_submodule_pointer_counts_as_touching_it() {
+    let s = site("only-submodule");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let control = s.control(1);
+    let point = |to: &str| {
+        let entry = format!("160000,{},vendor/lib", to.repeat(40));
+        sh_git(&control, &["update-index", "--add", "--cacheinfo", &entry]);
+        sh_git(&control, &["commit", "-q", "-m", "換子模組"]);
+    };
+    point("a");
+    workspace_common::assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let pr = workspace_common::pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+    s.hub_set(|st| st.faults.ci_default = fake::Ci::Green);
+    let judge = |items: &[&str], pressed: Option<&str>| {
+        let mut order = s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]);
+        let gh = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
+        gh.only_you = items.iter().map(|i| i.to_string()).collect();
+        gh.pressed = pressed.map(str::to_string);
+        workspace_common::pr_of(&s.gh_act(&order)).only_you
+    };
+    let found = judge(&["vendor/"], None).expect("子模組沒算到");
+    assert_eq!(
+        (found.files, found.total),
+        (vec!["vendor/lib".to_string()], 1)
+    );
+    assert_eq!(found.pressed, None);
+    let same = judge(&["vendor/"], Some(&pr.head)).unwrap();
+    assert_eq!(same.pressed.as_deref(), Some(pr.head.as_str()));
+    assert_eq!(judge(&["docs/"], None), None, "沒改到");
+    assert_eq!(judge(&[], None), None, "沒登記");
 }

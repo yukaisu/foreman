@@ -823,6 +823,7 @@ impl Reader {
                     latest: false,
                     local_only: false,
                     resolved: None,
+                    only_you: None,
                 })
             })
             .optional()?)
@@ -969,17 +970,7 @@ impl Reader {
     /// （〔退回去修〕〔送回去修〕，哪一關的都算）就當沒按過。歷史裡〔放行重跑〕不是退回，那是叫它接著合。
     /// 同一毫秒當成退回在後：寧可多問一次。刻意不去清 `approved_head`：沒登記那份清單的專案也看它，清了會多停一次。
     pub fn pressed_head(&self, job: JobId) -> Result<Option<String>, StoreError> {
-        let head = self
-            .conn
-            .query_row(
-                "SELECT approved_head FROM prs WHERE job_id = ?1 AND NOT EXISTS (
-                   SELECT 1 FROM history h WHERE h.job_id = prs.job_id AND h.kind = 'rejected'
-                     AND h.actor <> 'program' AND h.at >= prs.approved_at)",
-                [job],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(head.flatten())
+        grant::pressed_head(&self.conn, job)
     }
 
     /// 合併那格能不能把「程式自己併主分支做出的那一版」當成你同意的（派工單的 `carried_allowed`）。
