@@ -61,6 +61,27 @@ fn format_two_example_shows_what_each_gate_asks_and_its_progress() {
     assert!(lines[3].contains("問你 merge"), "{out}");
 }
 
+/// 准派小幫手的格子印最多幾個；沒准的不印。
+#[test]
+fn a_step_that_may_send_helpers_says_how_many() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-table-helpers");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.md"), "做").unwrap();
+    let path = dir.join("t.toml");
+    let step = |id: &str| format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"a.md\"\n");
+    let text = format!(
+        "format = 12\nname = \"t\"\ntitle = \"x\"\n{}helpers = 4\n{}",
+        step("a"),
+        step("b")
+    );
+    std::fs::write(&path, text).unwrap();
+    let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[1].contains("小幫手最多 4 個"), "{out}");
+    assert!(!lines[2].contains("小幫手"), "{out}");
+}
+
 /// 格式 4 的示範表：四個新欄位各印一句，看得出這一格交什麼、讀什麼、改的檔留不留、挑哪些檢查。
 #[test]
 fn format_four_example_shows_what_each_step_gives_reads_and_picks() {

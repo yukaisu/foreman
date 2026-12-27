@@ -2,7 +2,7 @@
 //! （`worker/run.rs` 的 `read_output`）、記進 `helpers.jsonl` 的長相。
 //!
 //! 邊界：工人程式、檔都是真的；Claude Code 是一支 sh 腳本，印的行照 2026-12-27 用 2.1.358 錄到的長相（只留讀得到的欄位）。
-//! 保護不到：真的 Claude Code 照不照回答做、行名有沒有改（tests/claude_real.rs 的 `helper_` 那幾支與升版檢查守）。
+//! 保護不到：真的 Claude Code 照不照回答做、行名有沒有改（還沒有測試守，開放給正式的步驟表之前要補）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[allow(clippy::duplicate_mod)]
@@ -56,6 +56,8 @@ fn each_rule_denies() {
         max: 4,
         used: 0,
         running: 0,
+        seen: false,
+        lost: false,
     };
     let main = |input: Value| ask("Agent", input, None);
     let rows: Vec<(Ask, Room, &str)> = vec![
@@ -112,8 +114,10 @@ fn each_rule_denies() {
                 ..main(good())
             },
             free,
-            "沒帶編號",
+            "沒有自己的編號",
         ),
+        (main(good()), Room { seen: true, ..free }, "沒有自己的編號"),
+        (main(good()), Room { lost: true, ..free }, "紀錄讀不懂"),
         (
             main(good()),
             Room {
@@ -140,6 +144,7 @@ fn each_rule_denies() {
         max: 4,
         used: 3,
         running: 1,
+        ..free
     };
     for a in [main(good()), main(with("model", json!("haiku")))] {
         assert_eq!(answer(&a, &last), Verdict::Pass);
@@ -444,6 +449,11 @@ fn limits_hold_within_one_message_and_over_the_run() {
 
     let five: Vec<String> = ["A", "B", "C", "D"].map(whole).into();
     let five = five.join("; ");
+    // 同一個編號問兩次：第二次不准，不會留下一個永遠等不到的。
+    let ran = go("twice", &[&send("A"), &whole("A"), "pass"]);
+    ran.passed();
+    assert_eq!((ran.allowed(), ran.count()), ((1, 1), 1));
+
     let ran = go("five", &[&five, &send("E"), "pass"]);
     ran.passed();
     assert_eq!(ran.allowed(), (4, 1));
@@ -554,6 +564,7 @@ fn a_restarted_worker_keeps_counting() {
     write_order(&c.dir, &c.order).unwrap();
     let ran = run_worker(&c.dir);
     assert!(ran.stderr.contains("不再派小幫手"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("派了小幫手"), "{}", ran.stderr);
     let answers = std::fs::read_to_string(c.top.join("answers")).unwrap();
     assert!(!answers.contains(r#""response":{}"#), "{answers}");
 }
@@ -571,7 +582,12 @@ fn the_beat_says_waiting_for_the_helper() {
     let hold = |name: &str| format!(r#"while [ ! -e "$D/{name}" ]; do sleep 0.02; done"#);
     let act = acts(&[
         &talk(Value::Null, text("我先找人看")),
-        &send("A"),
+        &request(
+            "A",
+            "Agent",
+            &with("description", json!("找 A\n第二行")),
+            None,
+        ),
         &say(&started("A")),
         &talk(json!("A"), text("小幫手說的")),
         &talk(json!("A"), tool("小幫手做的")),

@@ -9,7 +9,7 @@
 //! `{"type":"said","text":"…"}` 是 AI 說的一段話；
 //! 派工單帶 `guard` 時：`{"type":"hello","ok":true}` 是「會先問」（`ok` 是假的、帶 `why` 是不支援），
 //! `{"type":"ask","id":"…","tool":"…","input":{…}}` 是「要用工具，准不准」（沒有 `tool` 算不認得的詢問；多 `mode` 一欄是
-//! 「模型判斷沒開著，現在是這個模式」），`{"type":"denied","id":"…","tool":"…","by":"auto_mode","why":"…"}` 是「放行之後
+//! 「模型判斷沒開著，現在是這個模式」，多 `agent` 一欄是「小幫手下的」），`{"type":"denied","id":"…","tool":"…","by":"auto_mode","why":"…"}` 是「放行之後
 //! AI 那邊自己擋下」（沒有 `by` 是分不出誰擋的）；
 //! 其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
 //! 送進 AI 輸入的一行：`{"type":"user","text":"…","uuid":"<uuid>"}`（題目與插話都是這種）；
@@ -155,7 +155,7 @@ pub fn classify(line: &str) -> Line {
                     ask: Ask {
                         tool: tool.to_string(),
                         input: value.get("input").cloned().unwrap_or(Value::Null),
-                        agent: None,
+                        agent: text("agent"),
                         cwd: PathBuf::from(value.get("cwd").and_then(Value::as_str).unwrap_or("")),
                         tool_use_id: id.to_string(),
                     },

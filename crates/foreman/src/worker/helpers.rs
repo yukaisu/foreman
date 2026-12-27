@@ -97,25 +97,28 @@ pub struct Helpers {
     max: usize,
     /// 這個工人起來之前（同一次執行的上一個工人）用掉幾個。
     before: usize,
+    /// 上一個工人留的紀錄讀不懂，不知道派過幾個：這次執行不再派。
+    lost: bool,
     /// 照放行的先後。
     list: Vec<(String, Helper)>,
 }
 
 impl Helpers {
-    /// `max` 是派工單的 `helpers`。舊的紀錄讀不懂時印一行、當作全用掉：寧可少派，不超過上限。
+    /// `max` 是派工單的 `helpers`。舊的紀錄讀不懂時印一行、這次執行不再派：寧可少派，不超過上限。
     pub fn new(dir: &Path, max: u32) -> Helpers {
         let max = usize::try_from(max).unwrap_or(usize::MAX);
-        let before = match read_helpers(dir) {
-            Ok(lines) => lines.iter().map(|l| l.nth).max().unwrap_or(0),
+        let (before, lost) = match read_helpers(dir) {
+            Ok(lines) => (lines.iter().map(|l| l.nth).max().unwrap_or(0), false),
             Err(e) => {
                 let _ = writeln!(std::io::stderr(), "工人：{e}，這次執行不再派小幫手");
-                max
+                (0, true)
             }
         };
         Helpers {
             dir: dir.to_path_buf(),
             max,
             before,
+            lost,
             list: Vec::new(),
         }
     }
@@ -132,6 +135,8 @@ impl Helpers {
     /// 判一次詢問，准派就當場記下。判與記在同一次呼叫裡，呼叫的一方整段拿著鎖：同一則訊息派好幾個也不會超過。
     pub fn answer(&mut self, ask: &Ask) -> Verdict {
         let room = rules::Room {
+            lost: self.lost,
+            seen: self.find(&ask.tool_use_id).is_some(),
             max: self.max,
             used: self.used(),
             running: self.running(),

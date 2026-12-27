@@ -199,7 +199,7 @@ pub struct Order {
     /// 沒寫（舊版控制程式寫的）不要。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explain: bool,
-    /// 這一格的 AI 最多派幾個小幫手（步驟表 `helpers`）；啟動參數與題目都照它。沒寫（舊版控制程式寫的）是 0，不准派。
+    /// 這一格的 AI 最多派幾個小幫手（步驟表 `helpers`）；啟動參數與工人准不准派都照它。沒寫（舊版控制程式寫的）是 0，不准派。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub helpers: u32,
     /// 這一格前後要比的檔（`guard::prints`）。沒寫（舊版控制程式寫的、假 AI、升版檢查）不比。

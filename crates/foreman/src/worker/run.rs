@@ -283,7 +283,10 @@ impl Doing {
     fn helpers(&mut self, waiting: Option<&str>) {
         match waiting {
             Some(what) => {
-                self.now = Some(chat::cut(&format!("等小幫手：{what}"), chat::DOING_CHARS));
+                self.now = Some(chat::cut(
+                    &format!("等小幫手：{}", chat::first_line(what)),
+                    chat::DOING_CHARS,
+                ));
                 self.helper = true;
             }
             None if self.helper => {
@@ -336,6 +339,7 @@ struct AskState {
     /// 我們放行的，照 `tool_use_id` 記：AI 那邊擋下時拿出來寫第二行，才留得住指令與是哪個子代理。
     passed: BTreeMap<String, guard::AskLine>,
     /// 放行的 `Bash` 指令全文，照 `tool_use_id` 記；AI 那邊擋下的拿掉。不用 `asks.jsonl` 的：那裡只留前 300 字。
+    /// 小幫手下的也算：一樣先問過、真的跑了。
     ran: BTreeMap<String, String>,
     /// 有放行的指令記不下來（沒帶編號，或讀不到指令）：`ran` 不完整。
     ran_partial: bool,

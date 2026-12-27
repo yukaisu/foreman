@@ -849,6 +849,15 @@ fn a_command_said_to_have_run_must_be_in_the_record() {
     let (met, cant) = (Verdict::Met, Verdict::CantTell);
     for (name, first, then, fix, asked, want) in [
         ("ran", ask("t1", run), String::new(), RAN, false, met),
+        // 小幫手跑的也算跑過。
+        (
+            "helper-ran",
+            ask("t1", run).replace("\"tool\"", "\"agent\":\"h1\",\"tool\""),
+            String::new(),
+            RAN,
+            false,
+            met,
+        ),
         ("past-300", ask("t1", &long), String::new(), RAN, false, met),
         ("never", String::new(), String::new(), RAN, true, cant),
         ("ran-in-fix", String::new(), ask("t2", run), RAN, true, met),

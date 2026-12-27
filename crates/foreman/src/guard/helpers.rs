@@ -39,6 +39,10 @@ pub struct Room {
     pub max: usize,
     pub used: usize,
     pub running: usize,
+    /// 這次派工的編號已經放行過一次。
+    pub seen: bool,
+    /// 先前派過幾個的紀錄讀不懂。
+    pub lost: bool,
 }
 
 /// 這次詢問歸這裡判嗎：派小幫手、小幫手交回報，或小幫手（不是主 AI）要交結果表。
@@ -96,9 +100,12 @@ fn refuse(ask: &Ask, room: &Room) -> Option<String> {
             MODELS.join("、")
         ));
     }
-    // 沒有編號就對不到它開始與結束，數不準。
-    if ask.tool_use_id.is_empty() {
-        return Some("這次派工沒帶編號，數不到它，再派一次".to_string());
+    // 沒有編號、或跟前面的同一個編號，就對不到它開始與結束：數不準，還會一直等它回來。
+    if ask.tool_use_id.is_empty() || room.seen {
+        return Some("這次派工沒有自己的編號，數不到它，再派一次".to_string());
+    }
+    if room.lost {
+        return Some("先前派過幾個小幫手的紀錄讀不懂，這次不再派；剩下的自己做".to_string());
     }
     if room.running >= AT_ONCE {
         return Some(format!("小幫手同時最多 {AT_ONCE} 個，等前面的回來再派"));

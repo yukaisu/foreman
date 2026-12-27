@@ -63,7 +63,7 @@ impl Scene {
         std::fs::create_dir_all(tables.join("p")).unwrap();
         std::fs::write(
             tables.join("one-ai.toml"),
-            "title = \"一格 AI\"\nname = \"one-ai\"\nformat = 1\n\n[[step]]\nid = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n",
+            "title = \"一格 AI\"\nname = \"one-ai\"\nformat = 12\n\n[[step]]\nid = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nhelpers = 4\n",
         )
         .unwrap();
         std::fs::write(tables.join("p/a.md"), "做一件事").unwrap();
@@ -453,6 +453,8 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         run.text()
     );
     let order = read_order(&order_dir).unwrap().unwrap();
+    // 步驟表准派幾個進得了派工單；小幫手怎麼跑的設定放進 AI 的環境，會改掉它們的拿掉（下面看 `from_run`）。
+    assert_eq!(order.helpers, 4);
     // 正式派工才比盯著的檔：帶執行檔、步驟表與控制程式自己的 PATH。
     let watch = order.watch.expect("正式派工要帶要比的檔");
     for path in [
@@ -532,8 +534,20 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         "GITHUB_TOKEN",
         "SSH_AUTH_SOCK",
         "CLAUDE_CODE_SIMPLE",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+        "CLAUDE_AUTO_BACKGROUND_TASKS",
+        "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
     ] {
         assert!(from_run.env_remove.contains(&name.to_string()), "{name}");
+    }
+    for (name, value) in [
+        ("CLAUDE_CODE_FORK_SUBAGENT", "0"),
+        ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1"),
+        ("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "2"),
+        ("CLAUDE_CODE_SUBAGENT_EFFORT", "high"),
+    ] {
+        assert_eq!(from_run.env[name], value, "{name}");
     }
     let places = &from_run.guard.as_ref().unwrap().places;
     assert!(
