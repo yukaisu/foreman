@@ -4,6 +4,7 @@ use super::extra::Extra;
 use super::sort;
 use crate::engine::program::github::{MERGE, MERGED, needs_merge_press};
 use crate::engine::program::message::RetryNote;
+use crate::store::facts;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{
@@ -517,7 +518,7 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
             let draft = side.pr.as_ref().filter(|p| p.state == "draft");
             let s = stopped(r, side, extra).unwrap_or_default();
             json!({
-                "how": how.code(), "raw": with_ways(raw, r, &s, extra.swaps), "pr_draft": draft.map(|p| p.number),
+                "how": how.code(), "raw": facts::with_ways(raw, r, s.why == Some(USED_UP), extra.swaps), "pr_draft": draft.map(|p| p.number),
                 "send_back_to": send_back_name(seen, r),
                 "at_merge": at_merge(r),
                 "why_stopped": s.why, "step": s.step, "retry_from": s.retry_from,
@@ -542,36 +543,6 @@ struct Stopped<'a> {
     skip: Option<&'static str>,
     /// 停下的那次執行有沒有交逐條結果；沒有的話，面板 `criteria` 帶的是更早那次的。
     judged: Option<bool>,
-}
-
-/// 換人審也用完次數時，原因後面多寫換過人與接下來能怎麼做。只在組給網頁的資料時接，不存進工作狀態：
-/// 存進去的話，〔重試〕後會被當成退回原因帶給寫程式的 AI。接在後面：AI 沒寫「卡在哪」時，首頁列上拿第一行當原因。
-fn with_ways(raw: &str, r: &Readable, s: &Stopped, swaps: u32) -> String {
-    let Status::WaitingYou { step, .. } = &r.row.job.status else {
-        return raw.to_string();
-    };
-    let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
-    let Some(Body::Ai {
-        on_fail: Some(b),
-        fresh_after: Some(_),
-        ..
-    }) = step.map(|s| &s.body)
-    else {
-        return raw.to_string();
-    };
-    if s.why != Some(USED_UP) {
-        return raw.to_string();
-    }
-    // 照真的換過沒有寫，不看退回次數：停在舊的步驟表、改版時換過來的，次數到了也沒換過人。
-    let swapped = if swaps > 0 {
-        "中途換過沒參與的 AI 重新審，還是沒過。\n"
-    } else {
-        ""
-    };
-    format!(
-        "{raw}\n\n{swapped}按〔重試〕會先修再審，最多再審 {} 次；不做了就放棄這件；想改方向，在〔對話〕說一句。",
-        b.max.saturating_add(1)
-    )
 }
 
 /// `why_stopped`：退回次數用完了。

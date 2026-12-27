@@ -1,4 +1,4 @@
-//! 合併卡「控制程式量到的」那一塊，與面板要放哪一份審查。算在這裡，網頁後端只轉成 JSON。
+//! 合併卡「控制程式量到的」那一塊、面板要放哪一份審查，與換過人審時要多寫的兩句（`with_ways`、`with_swaps`）。算在這裡，網頁後端只轉成 JSON。
 //!
 //! 量到的那一塊（`merge_facts`）只讀工作資料、`runs`、`history`、`questions`，不讀 `lines`、`texts`：那兩張表是 AI 寫的句子，
 //! 使用者就是要分得出哪幾行不是 AI 說的（`tests/merge_facts.rs` 清空那兩張表再組一次，要一字不變）。
@@ -7,10 +7,10 @@
 use super::apply::grant::{changes_code, code_reviewed, reviews_code};
 use super::read::Reader;
 use super::said::{SaidOption, TextRow, Visit, visit_note};
-use super::{JobRow, StoreError};
-use foreman_core::decide::{Note, Why};
+use super::{JobRow, Readable, StoreError};
+use foreman_core::decide::{Note, Status, Why};
 use foreman_core::said::{DEEP, EXPLAIN};
-use foreman_core::table::{Table, Value};
+use foreman_core::table::{Body, Table, Value};
 use std::collections::BTreeMap;
 
 /// 歷史走一遍記下的：走過的每個格子、退回寫程式那格各幾次。`Reader::merge_facts` 與 `Reader::review_shown` 共用一份。
@@ -120,6 +120,47 @@ pub fn explain_shown<'a>(
     let passed = facts.and_then(|f| f.review)?.last == Some(true);
     let same = |t: &&TextRow| t.kind == EXPLAIN && t.run == review.text.run;
     passed.then(|| texts.iter().find(same).map(|t| t.body.as_str()))
+}
+
+/// 換人審也用完次數時，原因後面多寫換過人與接下來能怎麼做。只在組給網頁的資料時接，不存進工作狀態：
+/// 存進去的話，〔重試〕後會被當成退回原因帶給寫程式的 AI。接在後面：AI 沒寫「卡在哪」時，首頁列上拿第一行當原因。
+/// `used_up` 是退回次數用完了沒（網頁那側的 `why_stopped`）。
+pub fn with_ways(raw: &str, r: &Readable, used_up: bool, swaps: u32) -> String {
+    let Status::WaitingYou { step, .. } = &r.row.job.status else {
+        return raw.to_string();
+    };
+    let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
+    let Some(Body::Ai {
+        on_fail: Some(b),
+        fresh_after: Some(_),
+        ..
+    }) = step.map(|s| &s.body)
+    else {
+        return raw.to_string();
+    };
+    if !used_up {
+        return raw.to_string();
+    }
+    // 照真的換過沒有寫，不看退回次數：停在舊的步驟表、改版時換過來的，次數到了也沒換過人。
+    let swapped = if swaps > 0 {
+        "中途換過沒參與的 AI 重新審，還是沒過。\n"
+    } else {
+        ""
+    };
+    format!(
+        "{raw}\n\n{swapped}按〔重試〕會先修再審，最多再審 {} 次；不做了就放棄這件；想改方向，在〔對話〕說一句。",
+        b.max.saturating_add(1)
+    )
+}
+
+/// 審查那一句前面多一句換過幾次人；沒換過的原樣放，AI 沒寫那句時只放換人這句。
+pub fn with_swaps(note: Option<&str>, swapped: Option<(u32, u32)>) -> Option<String> {
+    let told =
+        swapped.map(|(after, n)| format!("（每累計退回 {after} 次就換一個 AI 審，換過 {n} 次。）"));
+    match (told, note) {
+        (Some(told), note) => Some(told + note.unwrap_or("")),
+        (None, note) => note.map(str::to_string),
+    }
 }
 
 impl Reader {

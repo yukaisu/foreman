@@ -6,7 +6,7 @@ use crate::cmd_job::text::plain;
 use crate::engine::program::workspace::ci::stored;
 use crate::engine::program::workspace::collect::{SCOPE_NOTE, UI_CHANGED};
 use crate::paused_work::Asked;
-use crate::store::facts::{MergeFacts, ReturnedBy, explain_shown};
+use crate::store::facts::{MergeFacts, ReturnedBy, explain_shown, with_swaps};
 use crate::store::risk;
 use crate::store::said::TextRow;
 use crate::store::snap::{Side, Snap};
@@ -211,16 +211,6 @@ fn scope(r: &Readable) -> Value {
     };
     let mut lines = note.splitn(3, '\n').filter(|l| !l.is_empty());
     json!({"gate": gate, "why": lines.next(), "at": lines.next(), "fetch": lines.next()})
-}
-
-/// 審查那一句前面多一句換過幾次人；沒換過的原樣放，AI 沒寫那句時只放換人這句。
-fn with_swaps(note: Option<&str>, swapped: Option<(u32, u32)>) -> Option<String> {
-    let told =
-        swapped.map(|(after, n)| format!("（每累計退回 {after} 次就換一個 AI 審，換過 {n} 次。）"));
-    match (told, note) {
-        (Some(told), note) => Some(told + note.unwrap_or("")),
-        (None, note) => note.map(str::to_string),
-    }
 }
 
 /// `review_run` 是面板放的那份審查是第幾次執行交的，`swapped` 是它換過人沒，`deleted` 是 AI 說刪掉的測試（舊的在前）。
