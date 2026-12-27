@@ -3797,7 +3797,8 @@ pub(super) fn may_snooze(tx: &Transaction, job: JobId, on_news: bool) -> Result<
             })
         })
         .collect::<Vec<_>>();
-    match needs_you(&table, &state, &open) {
+    let all_done = wake::all_done_since(tx, job, &state)?.is_some();
+    match needs_you(&table, &state, &open, all_done) {
         Some(need) if !(on_news && need.blocks_ai()) => Ok(()),
         _ => not_now,
     }

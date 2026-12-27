@@ -35,7 +35,7 @@ const PAUSED = codesIn(PANEL.find((r) => r.name === 'paused_work').mean.split('`
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 17);
+  assert.equal(PANEL.length, 18);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -159,6 +159,11 @@ function checkPanel(p, where) {
     keysAre(p.risk, ['value', 'why', 'first', 'plan_shown', 'will_stop', 'by_you'], `${where}.risk`);
     assert.ok(RISKS.includes(p.risk.value) && (p.risk.why === null || isStr(p.risk.why)) && (p.risk.first === null || RISKS.includes(p.risk.first)) && typeof p.risk.plan_shown === 'boolean', `${where}.risk`);
     assert.ok((p.risk.will_stop === null || typeof p.risk.will_stop === 'boolean') && typeof p.risk.by_you === 'boolean', `${where}.risk 的 will_stop、by_you`);
+  }
+  if (p.judged) {
+    keysAre(p.judged, ['at', 'text', 'next_at', 'stale'], `${where}.judged`);
+    const { at, text, next_at: next, stale } = p.judged;
+    assert.ok(isInt(at) && isStr(text) && text && (next === null || isInt(next)) && typeof stale === 'boolean', `${where}.judged 的型別`);
   }
   if (p.denied) {
     keysAre(p.denied, ['total', 'recent'], `${where}.denied`);
@@ -311,6 +316,7 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
   assert.ok(jobs.some((p) => p.ci_files?.hot.length && diffLines(p.ci_files.diff).length > 40), '推上去前看一眼：有留意的行、改動長到要看全文');
   assert.ok(jobs.some((p) => p.chat?.some((m) => m.who === 'you' && !m.read)), '還沒讀到的一句');
   assert.ok(all.some((p) => Object.values(p.revisions).some((r) => r.skipped.length)), '跳過的工作');
+  assert.ok(jobs.some((p) => p.judged?.next_at) && jobs.some((p) => p.judged && !p.judged.next_at), 'AI 的判斷：排了下次與沒排');
   const denied = jobs.map((p) => p.denied).filter(Boolean);
   assert.ok(denied.some((d) => d.total > 5) && denied.some((d) => d.total > 1 && d.total <= 5), '被擋超過 5 次、5 次以內');
   assert.ok(denied.some((d) => d.recent.some((r) => r.what.includes('<img'))), '被擋的指令裡帶網頁程式');

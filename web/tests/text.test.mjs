@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
   pairText,
-  ago, askedQuestion, chatHint, takeWords, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  ago, askedQuestion, chatHint, takeWords, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, judgedWhen, kidsText, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, testLines, reviewedLine, returnedText, allMet,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
@@ -189,12 +189,41 @@ test('第一行粗字：各類的例外', () => {
   assert.equal(headline(j('missing_fact', { detail: { fact: 'ui' } })), '要你補一項：ui');
   assert.equal(headline(j('missing_fact', { asks: '要改畫面嗎？', detail: { fact: 'ui' } })), '要你補一項：要改畫面嗎？');
   assert.equal(headline(j('child_cancelled', { detail: { count: 2 } })), '2 件子工作被取消了，剩下的要照樣做完嗎？');
+  assert.equal(headline({ ...j('all_done'), title: '門市庫存上線', children: { done: 3, cancelled: 1, total: 4 } }), '底下 4 件都結束了，要結束「門市庫存上線」嗎？');
+  assert.equal(headline({ ...j('all_done'), title: '門市庫存上線', state: 'snoozed', children: null }), '底下的工作都結束了，要結束「門市庫存上線」嗎？');
   assert.equal(headline({ ...j('unreadable'), state: 'failed' }), '這條讀不出來');
   assert.equal(headline(j('by_hand', { detail: { items: [], local_update: { repo: 'findmybook', raw: 'x' } } })), '合併好了，但你電腦上的 findmybook repo 沒跟著更新');
   assert.equal(headline(j('other', { other: 'gate_unknown' })), 'AI 停在一個要你點頭的地方，但沒說是什麼事');
   assert.equal(headline(j('other', { other: 'after_cancelled' })), '這件原本要等的那件被取消了，還要做嗎？');
   assert.equal(headline(j('other', { other: 'brand_new' })), '等你處理（brand_new）');
   assert.equal(headline(j('brand_new_kind', { asks: '問句' })), '等你處理（brand_new_kind）');
+});
+
+test('統籌工作底下的件數：還有沒結束的寫幾件結束，全部結束分做完與放棄，是 0 的不寫，一件都沒有不寫', () => {
+  const said = (done, cancelled, total) => kidsText({ done, cancelled, total });
+  assert.equal(said(2, 0, 5), '2／5 件結束');
+  assert.equal(said(1, 1, 5), '2／5 件結束');
+  assert.equal(said(0, 0, 2), '0／2 件結束');
+  assert.equal(said(3, 1, 4), '做完 3・放棄 1');
+  assert.equal(said(4, 0, 4), '做完 4');
+  assert.equal(said(0, 2, 2), '放棄 2');
+  assert.equal(said(0, 0, 0), null);
+  assert.equal(kidsText(null), null);
+});
+
+test('AI 的判斷下面那行：看的時間；排的時間還沒到、在本週才寫；全部結束而它還沒看到最後一件才註明', () => {
+  const at = Date.UTC(2026, 11, 9, 1, 24);
+  const next = Date.UTC(2026, 11, 10, 1, 0);
+  const said = (judged, job = {}, now = at + 60000) => judgedWhen({ place: 'this_week', you: null, ...job }, { at, next_at: null, stale: false, ...judged }, now, 'Asia/Taipei');
+  const done = { you: { kind: 'all_done' } };
+  assert.equal(said({}), '12/9 09:24 看的');
+  assert.equal(said({ next_at: next }), '12/9 09:24 看的，12/10 09:00 再看一次');
+  assert.equal(said({ next_at: next }, {}, next), '12/9 09:24 看的');
+  assert.equal(said({ next_at: next }, { place: 'later' }), '12/9 09:24 看的');
+  assert.equal(said({ next_at: next }, { state: 'not_started' }), '12/9 09:24 看的');
+  assert.equal(said({ stale: true }, done), '12/9 09:24 看的（最後一件結束前看的）');
+  assert.equal(said({ stale: true }), '12/9 09:24 看的');
+  assert.equal(said({}, done), '12/9 09:24 看的');
 });
 
 test('子線件數、PR 號、晚點提醒', () => {
@@ -843,6 +872,10 @@ test('拿掉標記之前寫的：照後端算的 off，每種一句；不認得�
   assert.match(said('stay'), /照舊停著等你核准/);
   assert.match(said('later'), /正在做的不受影響/);
   for (const off of ['新的一種', undefined, 'constructor']) assert.equal(said(off), '只拿掉標記。');
+});
+
+test('「已放行」標籤：寫出勾的時候已經交出來的那份照舊停', () => {
+  assert.match(planTip({}), /勾的時候已經交出來的那份照舊停下等你核准，退回重寫的那份才會自己過/);
 });
 
 test('「已放行」標籤：標了、計畫還沒過的多說還是會停', () => {

@@ -7,10 +7,12 @@ use super::apply::{Loaded, parse_state};
 use super::chat::ChatLine;
 use super::read::{Reader, child_busy, wrapping};
 use super::{HistoryRow, JobId, JobRow, Millis, StoreError};
+use crate::cmd_job::text::plain;
 use foreman_core::decide::{
     Job, Note, Refusal, STUCK_HOURS, Status, WakeSeen, WakeWhy, wake_again_after,
 };
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Serialize;
 use std::collections::BTreeSet;
 
 /// 停在開著的那一格就回那次執行的編號（底下的工作指回來的）。
@@ -38,6 +40,47 @@ fn under(conn: &Connection, id: JobId, run: i64) -> Result<(BTreeSet<JobId>, boo
     let all_done = !rows.is_empty() && rows.iter().all(|(_, busy)| !busy);
     let ended = rows.into_iter().filter(|(_, busy)| !busy).map(|(k, _)| k);
     Ok((ended.collect(), all_done))
+}
+
+/// 底下全部結束了的話，是從幾點起：各件結束那刻的最大值；還沒全部結束、一件都沒有、不是停在開著的那一格是 `None`。
+/// 「等你」列不列（`read.rs`）、收不收晚點提醒（`apply.rs`）都問這支，跟擋核准的「還有沒結束的」同一個算法（`child_busy`）。
+///
+/// 一件從停在收尾那刻就算結束，所以先看它：之後談完變成做完，時間不變，通知才不會重送。
+/// 換步驟表會讓一般關卡直接變成收尾、歷史不多一筆，這時用它停下的時間（`waiting_since`）。
+/// 不用 `updated_at`、`place_since`：收工、改標題會改它們。
+/// 拿出去的也看：還在做的，從拿出去那刻才算全部結束；拿出去時已經停在收尾的，照它停下那刻算，時間才不會往回跳、通知重送。
+/// 不處理的誤差：換版才變成收尾的又拿出去，會改從拿出去那刻算、多通知一次（現有的步驟表都不會這樣換）。
+pub(super) fn all_done_since(
+    conn: &Connection,
+    id: JobId,
+    job: &Job,
+) -> Result<Option<Millis>, StoreError> {
+    let Some(run) = open_run(job) else {
+        return Ok(None);
+    };
+    if !under(conn, id, run)?.1 {
+        return Ok(None);
+    }
+    // 停在收尾那刻；之後換版退回重做的不算數，它又在做了。
+    let wrapped = |kid: &str, more: &str| {
+        format!(
+            "(SELECT max(h.at) FROM history h WHERE h.job_id = {kid} AND h.kind = 'stopped' \
+               AND json_extract(h.note, '$.why.kind') = 'wrap_up' {more} \
+               AND NOT EXISTS (SELECT 1 FROM history b WHERE b.job_id = h.job_id AND b.seq > h.seq \
+                 AND b.kind = 'table_switched' AND json_extract(b.note, '$.how') = 'move_back'))"
+        )
+    };
+    let here = wrapped("c.id", "");
+    let out = wrapped("json_extract(d.note, '$.job')", "AND h.at <= d.at");
+    let sql = format!(
+        "SELECT max(max(coalesce({here}, \
+           (SELECT max(h.at) FROM history h WHERE h.job_id = c.id AND h.kind IN ('finished', 'cancelled')), \
+           c.waiting_since, c.created_at)), \
+           coalesce((SELECT max(coalesce({out}, d.at)) \
+             FROM history d WHERE d.job_id = ?1 AND d.kind = 'child_detached'), 0)) \
+         FROM jobs c WHERE c.parent_job = ?1 AND c.parent_run = ?2"
+    );
+    Ok(conn.query_row(&sql, params![id, run], |r| r.get(0))?)
 }
 
 /// 底下停下等你滿 `STUCK_HOURS` 小時的，照編號排：哪一件、停下那次的執行編號。
@@ -171,6 +214,23 @@ pub struct WakeFacts {
 /// 題目帶 AI 最近說的幾段。
 const AI_SAID: usize = 5;
 
+/// 統籌工作的 AI 最近一次看完寫的判斷（面板 `judged`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Judged {
+    /// 看完的時間。
+    pub at: Millis,
+    /// 已經過 `plain`，超過 `JUDGED_CHARS` 字的截掉、加「…」。
+    pub text: String,
+    /// 它排了幾點再看；沒排是空的。
+    pub next_at: Option<Millis>,
+    /// 底下有結束的事還沒給它看過。不比時間：最後一件在它看的途中才結束時，看完的時間比較晚，它卻沒看到。
+    pub stale: bool,
+}
+
+/// 面板上的判斷最多幾個字。真的 AI 寫過一次約 190 字，寫太長的會把按鈕推出手機第一屏。
+/// 常看到「…」、要另外用 `foreman job show` 看全文時加長；300 字以內就把按鈕推出第一屏時縮短。
+const JUDGED_CHARS: usize = 300;
+
 impl Reader {
     /// 停在開著的那一格、在本週、按過開始、沒有正在看的工作，照編號排。
     pub fn open_leads(&self) -> Result<Vec<JobId>, StoreError> {
@@ -190,6 +250,37 @@ impl Reader {
             return Ok(Vec::new());
         }
         Ok(why)
+    }
+
+    /// 統籌工作的 AI 最近一次的判斷；沒看過、不是停在開著的那一格是 `None`。
+    pub(super) fn judged(&self, now: Millis, row: &JobRow) -> Result<Option<Judged>, StoreError> {
+        if open_run(&row.job).is_none() {
+            return Ok(None);
+        }
+        let last: Option<(Millis, String, Option<Millis>)> = (self.conn())
+            .query_row(
+                "SELECT at, CAST(json_extract(note, '$.judged') AS TEXT), json_extract(note, '$.next_at') \
+                 FROM history WHERE job_id = ?1 AND kind = 'wake_done' ORDER BY seq DESC LIMIT 1",
+                [row.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((at, text, next_at)) = last else {
+            return Ok(None);
+        };
+        let text = plain(&text);
+        let mut short: String = text.chars().take(JUDGED_CHARS).collect();
+        if short.len() < text.len() {
+            short.push('…');
+        }
+        let why = pending(self.conn(), now, row.id, &row.job)?;
+        let stale = (why.iter()).any(|w| matches!(w, WakeWhy::Ended { .. } | WakeWhy::AllDone));
+        Ok(Some(Judged {
+            at,
+            text: short,
+            next_at,
+            stale,
+        }))
     }
 
     /// 正在等子工作的那幾次執行（工作, 編號）：它們沒有工人，不算在等起工人。

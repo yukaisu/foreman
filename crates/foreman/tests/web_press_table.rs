@@ -32,11 +32,11 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::{DIR_RISK, World, left};
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83；標 13 的 B12、B13、B74；標 14 的 B37）。B16 要有統籌工作，另在 `a_lead_gets_its_own_tick` 按。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83、B85；標 13 的 B12、B13、B74；標 14 的 B37）。B16 要有統籌工作，另在 `a_lead_gets_its_own_tick` 按。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83",
+    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -53,6 +53,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("broken", &["B21", "B22", "B23", "B37"]),
     ("missing_fact", &["B59"]),
     ("child_cancelled", &["B60", "B23"]),
+    ("lead_done", &["B85", "B23", "B11"]),
     ("not_started", &["B33", "B15", "B22", "B23"]),
     ("start", &["B63", "B22", "B23"]),
     ("halted", &["B33", "B22", "B23"]),
@@ -817,6 +818,7 @@ fn giving_up_also_drops_the_leftover_unless_the_work_went_wrong() {
         "over_size",
         "outside",
         "child_cancelled",
+        "lead_done",
         "working",
         "ai_gone",
         "halted",

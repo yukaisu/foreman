@@ -10,7 +10,7 @@ use crate::store::facts::{MergeFacts, ReturnedBy, explain_shown, with_swaps};
 use crate::store::risk;
 use crate::store::said::TextRow;
 use crate::store::snap::{Side, Snap};
-use crate::store::{HistoryRow, JobId, Read, Readable, StoreError};
+use crate::store::{HistoryRow, JobId, Millis, Read, Readable, StoreError};
 use crate::web::files::encode;
 use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 pub fn read(
     s: &Snap,
     id: JobId,
+    now: Millis,
 ) -> Result<Result<(Value, Option<String>, Option<Asked>), Miss>, StoreError> {
     let r = match s.job(id)? {
         None => return Ok(Err(Miss::NotFound(format!("沒有工作 {id}")))),
@@ -79,6 +80,7 @@ pub fn read(
         "criteria": criteria(&r, &extra),
         "tests": tests(&side, &extra),
         "risk": risk(s, &r, &side)?,
+        "judged": s.judged(now, &r)?,
         "denied": denied(s, id)?,
         CI_FILES: ci(&r, &texts),
         "paused_work": null,

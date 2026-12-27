@@ -6,8 +6,9 @@
 
 use super::chat::{ChatLine, UNSENT};
 use super::facts::{MergeFacts, Walked};
-use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
+use super::read::{RUN_COLUMNS, Reader, child_busy, ids_json, run_row};
 use super::said::{LineRow, TextRow};
+use super::wake::Judged;
 use super::{
     HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow, StoreError,
     ThroughStop, UpgradeRow,
@@ -160,7 +161,7 @@ pub(super) fn check_row(r: &rusqlite::Row) -> rusqlite::Result<CheckRow> {
     })
 }
 
-/// 最近一批子工作裡的一件。狀態讀不出來時 `done`、`cancelled` 都是 false（算還沒結束）。
+/// 最近一批子工作裡的一件。`done` 含停在收尾的（程式已經合併，跟上一層算它結束了同一句，`read.rs` 的 `child_busy`）。狀態讀不出來時 `done`、`cancelled` 都是 false（算還沒結束）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildRow {
     pub id: JobId,
@@ -402,6 +403,11 @@ impl<'a> Snap<'a> {
     ) -> Result<Vec<(String, String)>, StoreError> {
         let coders = table.map(super::apply::grant::changes_code);
         self.reader.deleted_tests(id, coders.as_deref())
+    }
+
+    /// 統籌工作的 AI 最近一次的判斷（`wake.rs`）。
+    pub fn judged(&self, now: Millis, r: &Readable) -> Result<Option<Judged>, StoreError> {
+        self.reader.judged(now, &r.row)
     }
 
     /// 一件工作的整段對話（你說的與 AI 說的），照寫入先後。
@@ -790,9 +796,11 @@ impl<'a> Snap<'a> {
                 Ok(())
             },
         )?;
+        let busy = child_busy("c");
         put(
             &format!(
-                "SELECT c.parent_job, c.id, c.title, coalesce(c.status = 'done', 0), \
+                "SELECT c.parent_job, c.id, c.title, \
+                 (NOT {busy} AND c.status IS NOT 'cancelled'), \
                  coalesce(c.status = 'cancelled', 0), c.place_since, \
                  (SELECT h.actor FROM history h WHERE h.job_id = c.id AND h.kind = 'cancelled' \
                   ORDER BY h.seq DESC LIMIT 1), \

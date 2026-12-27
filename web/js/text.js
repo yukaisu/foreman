@@ -196,6 +196,7 @@ export const KIND_LABEL = {
   scope: '超出小修範圍',
   ci_files: '推上去前看一眼',
   child_cancelled: '子工作被取消',
+  all_done: '全部結束',
   failed: '失敗了',
   unreadable: '讀不出來',
   revision: '改版報告',
@@ -350,6 +351,8 @@ export function headline(job) {
       return `要你補一項：${y.asks ?? d.fact ?? '一項資料'}`;
     case 'child_cancelled':
       return Number.isFinite(d.count) ? `${d.count} 件子工作被取消了，剩下的要照樣做完嗎？` : '有子工作被取消了，剩下的要照樣做完嗎？';
+    case 'all_done':
+      return `底下${Number.isFinite(job.children?.total) ? ` ${job.children.total} 件` : '的工作'}都結束了，要結束「${title}」嗎？`;
     case 'unreadable':
       return '這條讀不出來';
     case 'by_hand':
@@ -417,6 +420,21 @@ export function waitsText(w, timeZone) {
 export function childLine(children) {
   if (!children || !Number.isFinite(children.total)) return null;
   return `子線做完 ${children.done ?? 0}／共 ${children.total}`;
+}
+
+// 統籌工作底下的件數（小條旁邊那句）：還有沒結束的「2／5 件結束」，全部結束「做完 3・放棄 1」（是 0 的那半不寫）；一件都沒有是 null。
+export function kidsText(children) {
+  if (!children || !(children.total > 0)) return null;
+  const { done = 0, cancelled = 0, total } = children;
+  if (done + cancelled < total) return `${done + cancelled}／${total} 件結束`;
+  return [done ? `做完 ${done}` : null, cancelled ? `放棄 ${cancelled}` : null].filter(Boolean).join('・');
+}
+
+// AI 的判斷下面那行時間：什麼時候看的、幾點再看（過了、不在本週、移回本週還沒按開始的，都不會照那時間看，不寫）；
+// 全部結束、但它還沒看到最後一件的，註明這段判斷是舊的。
+export function judgedWhen(job, judged, now, timeZone) {
+  const again = judged.next_at > now && job.place === 'this_week' && job.state !== 'not_started' ? `，${clock(judged.next_at, timeZone)} 再看一次` : '';
+  return `${clock(judged.at, timeZone)} 看的${again}${job.you?.kind === 'all_done' && judged.stale === true ? '（最後一件結束前看的）' : ''}`;
 }
 
 // 進度格兩種：格式說明「`progress`」那節的第二份（format-sync 測試比）。
@@ -1030,8 +1048,8 @@ export const LOOK_OFF = {
 export const lookOff = (job, but = '') => (own(LOOK_OFF, job.look?.off) ?? (() => '只拿掉標記。'))(job, but);
 // 標了、計畫還沒過：審過一定會停，哪種放行都一樣。
 const willLook = (job) => !!job.look && job.look.late !== true;
-// 「已放行」標籤滑過去那句。
-export const planTip = (job) => `你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准；核准過的完成條件有變會先停下給你看${willLook(job) ? '。這件標了要你本人看，還是會停' : ''}`;
+// 「已放行」標籤滑過去那句。勾的時候已經交出來的那份不會自己過（後端只認勾了之後才交的），要寫出來。
+export const planTip = (job) => `你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准。勾的時候已經交出來的那份照舊停下等你核准，退回重寫的那份才會自己過；核准過的完成條件有變會先停下給你看${willLook(job) ? '。這件標了要你本人看，還是會停' : ''}`;
 
 // 按〔做到好〕第一下之後那句：只寫這件後面還有的關卡（後端給的 `buttons.B83.ahead`）。
 export function throughSure(job) {

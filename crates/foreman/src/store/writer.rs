@@ -2010,6 +2010,8 @@ fn insert_job_under(
     let title = tx.query_row(sql, [id], |r| r.get(0))?;
     let note = Note::ChildAdded { job: id, title };
     let version = apply::note_on_lead(tx, now, lead, note, new.by)?;
+    // 先前「底下全部結束」時按的晚點提醒到此為止：留著的話，再次全部結束時會被它蓋住，不列也不通知。
+    tx.execute("DELETE FROM snoozes WHERE job_id = ?1", [lead])?;
     Ok((id, Some(version)))
 }
 

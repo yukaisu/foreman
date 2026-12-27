@@ -23,7 +23,9 @@ use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You, page_may_mark};
 use crate::web::press::held;
 use foreman_core::decide::{Status, can_skip, locks_criteria, retry_to, shown_criteria};
-use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at, gates_ahead, merge_ahead};
+use foreman_core::needs_you::{
+    Can, Waiting, YouKind, ask_at, gate_ahead, gates_ahead, merge_ahead,
+};
 use foreman_core::place::Place;
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{Body, CI_FILES, FactType, OUTSIDE, Step, Table};
@@ -155,24 +157,10 @@ impl<'a> Seen<'a> {
                 .is_some_and(|r| r.table.as_ref().is_some_and(|t| can_skip(t, &r.row.job)))
     }
 
-    /// 表裡現在這格或後面有沒有問 `ask` 的關卡（還沒開始的從第 0 格算；做完、取消的沒有）。
+    /// 表裡現在這格或後面有沒有問 `ask` 的關卡。
     fn gate_ahead(&self, ask: &str) -> bool {
-        let Some(r) = self.ok() else {
-            return false;
-        };
-        let Some(table) = r.table.as_ref() else {
-            return false;
-        };
-        let from = match &r.row.job.status {
-            Status::Pending => 0,
-            Status::Ready { step }
-            | Status::Running { step, .. }
-            | Status::WaitingYou { step, .. }
-            | Status::WaitingChildren { step, .. }
-            | Status::Halted { step } => *step,
-            Status::Done | Status::Cancelled => return false,
-        };
-        (from..table.steps.len()).any(|i| ask_at(table, i) == Some(ask))
+        let ahead = |r: &Readable| Some(gate_ahead(r.table.as_ref()?, &r.row.job.status, ask));
+        self.ok().and_then(ahead).unwrap_or(false)
     }
 
     /// 有 PR、還沒合也沒關。
@@ -788,10 +776,10 @@ fn undo_held(s: &Seen) -> Result<Go, Why> {
     }
 }
 
-/// 統籌工作，停在開著的那一格。
+/// 統籌工作，停在開著的那一格。底下全部結束、在等你的不算：已經沒有計畫要審。
 fn managing(s: &Seen) -> bool {
     let open = |st: &Status| matches!(st, Status::WaitingChildren { open: true, .. });
-    s.ok().is_some_and(|r| open(&r.row.job.status))
+    !kind_is(s, YouKind::AllDone) && s.ok().is_some_and(|r| open(&r.row.job.status))
 }
 
 fn not_started(s: &Seen) -> bool {
@@ -1005,6 +993,7 @@ pub static ROWS: &[Row] = &[
                 Some(
                     YouKind::Failed
                         | YouKind::ChildCancelled
+                        | YouKind::AllDone
                         | YouKind::Other
                         | YouKind::Scope
                         | YouKind::CiFiles
@@ -1357,6 +1346,17 @@ pub static ROWS: &[Row] = &[
         // 沒開時是〔做到好〕，開著時是〔停〕。停在核准計畫、示意圖按下去當場過：比的是整件的版本號，換了一份版本號一定變。
         shows: through_shows,
         judge: |_| Ok(Go::Grant(GrantWhat::Through)),
+    },
+    Row {
+        button: "B85",
+        action: "lead_finish",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::AllDone),
+        judge: approve,
     },
 ];
 

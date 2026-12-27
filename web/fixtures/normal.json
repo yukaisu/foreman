@@ -253,13 +253,28 @@
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "wake", "retry": null},
-        "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+        "snooze": null, "progress": null, "pr": null,
         "grants": {"plan": false, "merge": false, "children_plan": true, "children_merge": false}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 3, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}, "B35": {"can": true}}
+      },
+      {
+        "id": 435, "version": 14, "changed_at": 1796774520000,
+        "title": "門市庫存上線", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "umbrella", "parent": null, "children": {"done": 3, "cancelled": 1, "total": 4}, "created_at": 1796090400000,
+        "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+        "you": {"kind": "all_done", "blocks_ai": false, "since": 1796774400000, "asks": null, "other": null, "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796774520000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "wake", "retry": null},
+        "snooze": null, "progress": null, "pr": null,
+        "grants": {"plan": null, "merge": null, "children_plan": true, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B85": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 422, "version": 3, "changed_at": 1796770800000,
@@ -737,7 +752,7 @@
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
           "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "wake", "retry": null},
-          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "snooze": null, "progress": null, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": false, "children_merge": false}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
@@ -1247,7 +1262,7 @@
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
           "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "wake", "retry": null},
-          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "snooze": null, "progress": null, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": true, "children_merge": true}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
@@ -1684,6 +1699,30 @@
               "can": true
             }
           }
+        }
+      }
+    },
+    {
+      "button": "B85",
+      "job": 435,
+      "sent": {"format": 4, "button": "B85", "action": "lead_finish", "job": 435, "version": 14, "check": null, "input": null},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 435, "version": 15, "changed_at": 1796781602000,
+          "title": "門市庫存上線", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": {"done": 3, "cancelled": 1, "total": 4}, "created_at": 1796090400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "finished",
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796774520000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": null, "retry": null},
+          "snooze": null, "progress": null, "pr": null,
+          "grants": {"plan": null, "merge": null, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     }
