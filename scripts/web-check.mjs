@@ -2604,6 +2604,69 @@ async function checkLead(browser, base, out) {
   return { bad, consoleErrors };
 }
 
+// 統籌工作底下的小條、AI 的判斷與〔結束這件〕：normal 的 435 全部結束、430 還在做；30 件的小條改首頁的回應。
+async function checkLeadDone(browser, base, out) {
+  const bad = [];
+  const consoleErrors = [];
+  const views = [
+    ['done', 435, null, ['全部結束', '做完 3・放棄 1', '目標達到', '12/9 08:02 看的'], 4],
+    ['doing', 430, null, ['1／3 件結束', '先看那一件', '12/9 09:24 看的，12/10 09:00 再看一次'], 3],
+    ['many', 435, { done: 27, cancelled: 3, total: 30 }, ['做完 27・放棄 3'], 2],
+  ];
+  for (const width of WIDTHS) {
+    for (const [name, id, children, wants, cells] of views) {
+      const say = (s) => bad.push(`統籌工作 ${name} 寬 ${width}：${s}`);
+      const { page, consoleErrors: errs } = await openPage(browser, width, `${base}?f=normal`, { before: (page) => page.route('**/api/home*', async (r) => {
+        const res = await r.fetch();
+        const all = await res.json();
+        if (children) all.jobs.find((j) => j.id === id).children = children;
+        // 〔子線審過就自己合〕還沒做，後端不給：截圖照現在真的會看到的樣子。
+        for (const j of all.jobs) delete j.buttons.B55;
+        await r.fulfill({ response: res, json: all });
+      }) });
+      const sent = [];
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && r.postDataJSON()?.button === 'B85') sent.push(r.postDataJSON());
+      });
+      const row = `#board [data-job="${id}"]`;
+      if (!(await waitReady(page))) say('頁面沒畫完');
+      else {
+        const line = await page.$eval(row, (e) => ({ bar: e.querySelectorAll('.l2 .kids .p5 i').length, open: e.querySelector('[data-button="B10"]')?.textContent, text: e.textContent }));
+        if (line.bar !== cells) say(`列上的小條有 ${line.bar} 格，該是 ${cells}`);
+        if (line.open !== (id === 435 ? '看結果再結束' : '看摘要')) say(`列上打開面板那顆寫「${line.open}」`);
+        if (id === 435 && !line.text.includes(`底下 ${children?.total ?? 4} 件都結束了，要結束「門市庫存上線」嗎？`)) say(`列上寫「${line.text}」`);
+        await page.$eval(row, (e) => e.scrollIntoView({ block: 'center' }));
+        await snap(page, { path: join(out, `lead-${name}-list-${width}.png`) });
+        if (!(await openJob(page, id))) say('面板沒打開');
+        else {
+          const said = await page.textContent('#panel');
+          for (const w of wants) if (!said.includes(w)) say(`面板沒寫「${w}」：${said.slice(0, 300)}`);
+          const bar = await page.$$eval('#panel .kids .p5 i', (els) => els.map((e) => [e.className, Math.round(e.getBoundingClientRect().width)]));
+          if (bar.length !== cells) say(`面板的小條是 ${JSON.stringify(bar)}`);
+          if (name === 'many' && !(bar[0][1] > bar[1][1] * 5 && bar[1][1] >= 6)) say(`長條沒照比例：${JSON.stringify(bar)}`);
+          const m = await measure(page);
+          if (m.hscroll) say('有橫向捲動');
+          for (const f of m.findings) say(`字級或對比：${JSON.stringify(f)}`);
+          await snap(page, { path: join(out, `lead-${name}-panel-${width}.png`) });
+          if (!!(await page.$('#panel [data-button="B85"]')) !== (id === 435)) say('〔結束這件〕該有沒有、或不該有卻有');
+          if (name === 'done') {
+            const has = await page.$$eval('#panel .pf [data-button]', (els) => els.map((e) => e.dataset.button).join());
+            if (has !== 'B85,B23,B11') say(`面板底部是 ${has}`);
+            await page.waitForTimeout(CONFIRM_GAP_MS + 100); // 剛打開的 0.6 秒內按不算
+            await page.click('#panel [data-button="B85"]');
+            const moved = await page.waitForFunction(() => !document.querySelector('#board [data-job="435"][data-slot="you"]') && document.querySelector('#panel-title')?.textContent.includes('做完'), null, { timeout: 3000 }).then(() => true, () => false);
+            if (!moved) say(`按了〔結束這件〕，沒移到做完那組：${await page.textContent('#panel-title')}`);
+            if (sent.length !== 1 || sent[0].action !== 'lead_finish') say(`送出 ${JSON.stringify(sent)}，該是一次 lead_finish`);
+          }
+        }
+      }
+      consoleErrors.push(...errs);
+      await page.close();
+    }
+  }
+  return { bad, consoleErrors };
+}
+
 async function checkThrough(browser, base, out) {
   const bad = [];
   const consoleErrors = [];
@@ -5084,7 +5147,7 @@ const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', don
 // 總表〔看摘要〕在這八類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
 const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
 const GRANT_SAY = {
-  plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准；核准過的完成條件有變會先停下給你看',
+  plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准。勾的時候已經交出來的那份照舊停下等你核准，退回重寫的那份才會自己過；核准過的完成條件有變會先停下給你看',
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
 };
 const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事', after_cancelled: '這件原本要等的那件被取消了，還要做嗎？' };
@@ -6865,6 +6928,7 @@ async function runFixtures(chromium) {
       { kind: 'press', name: '做到好', go: (b) => checkThrough(b, srv.url, out) },
       { kind: 'press', name: '要你本人看', go: (b) => checkLook(b, srv.url, out) },
       { kind: 'press', name: '統籌工作的勾', go: (b) => checkLead(b, srv.url, out) },
+      { kind: 'press', name: '統籌工作全部結束', go: (b) => checkLeadDone(b, srv.url, out) },
       { kind: 'press', name: '原因框', go: async (b) => checkReason(b, `${srv.url}?f=trouble`, await loadFx('trouble')) },
       { kind: 'press', name: '版面不跑位', go: (b) => checkSteady(b, srv.url) },
       { kind: 'press', name: '每種回應', go: async (b) => checkReplies(b, `${srv.url}?f=act-replies`, await loadFx('act-replies'), doc) },

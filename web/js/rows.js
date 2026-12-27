@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { fromLeftover, kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, planTip, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
+  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, kidsText, KIND_LABEL, mergeHeld, pickResult, planTip, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { NEED_REASON, confirmLabel, disarm, draft, dropFilled, fillDraft, foldArmed, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -271,11 +271,31 @@ function progress(job, slot) {
     label ? h('span', { class: 'pn' }, label) : null);
 }
 
-// 目標下拉＋進度格。有下拉但沒進度格時補一格空的（桌機寬進度格固定寬），各卡的下拉才對齊；沒下拉的卡不補。
+// 統籌工作底下幾件的小條：做完綠、放棄空框、沒結束灰，後面接件數。超過 10 件改成三段照比例的長條，總寬不變，手機才放得下。
+// 不是統籌工作、底下一件都沒有回 null。
+const KIDS_CELLS = 10;
+export function kidsBar(job) {
+  const text = job.kind === 'umbrella' ? kidsText(job.children) : null;
+  if (!text) return null;
+  const { done = 0, cancelled = 0, total } = job.children;
+  const parts = [['ok', done], ['no', cancelled], [null, total - done - cancelled]].filter(([, n]) => n > 0);
+  const long = total > KIDS_CELLS;
+  const cells = parts.flatMap(([cls, n]) => {
+    if (!long) return Array.from({ length: n }, () => h('i', { class: cls }));
+    const part = h('i', { class: cls });
+    part.style.flexGrow = n;
+    return [part];
+  });
+  return h('span', { class: 'pg kids' }, h('span', { class: `p5${long ? ' long' : ''}`, role: 'img', 'aria-label': text }, cells), h('span', { class: 'pn' }, text));
+}
+
+// 目標下拉＋進度格（統籌工作是底下幾件的小條）。有下拉但沒進度格時補一格空的（桌機寬進度格固定寬），各卡的下拉才對齊；沒下拉的卡不補。
+// 小條比進度格寬，桌機排在下拉前面、進度格那格照樣留空（now.css 的 .kids），下拉才跟其他卡對齊。
 function goalAndProgress(ctx, rs, job, slot) {
   const sel = goalSelect(ctx, rs, job);
-  const pg = progress(job, slot);
-  return [sel, pg ?? (sel ? h('span', { class: 'pg', 'aria-hidden': 'true' }) : null)];
+  const kids = kidsBar(job);
+  const pg = kids ? null : progress(job, slot);
+  return [sel, kids, pg ?? (sel ? h('span', { class: 'pg', 'aria-hidden': 'true' }) : null)];
 }
 
 // 〔附 1 題〕：打開或收起列下（面板裡是按鈕上面）那題；作答那塊見 quiz.js 的 quizArea。
@@ -352,6 +372,8 @@ export function sentence(job, slot, ctx) {
   if (slot === 'waiting') return waitsText(job.waits_for, ctx.tz);
   if (slot === 'not_started') return job.approved_waiting_start === true ? '計畫已經核准，要你按〔開始寫程式〕才動手。' : '';
   if (slot === 'finished') return '';
+  // 統籌工作：件數在旁邊的小條，標題已經在第一行，都不重寫。
+  if (kidsBar(job)) return job.ai?.doing ?? '';
   const kids = childLine(job.children);
   // 剛開始、AI 還沒回報在做什麼：不再把標題重寫一次（標題已經在第一行）。
   const doing = job.ai?.doing ?? (kids ? '' : JUST_STARTED);
@@ -516,9 +538,9 @@ function throughHeld(job) {
   return job.through?.stopped ? h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好，停下來了：${throughStopText(job.through.stopped)}`)) : null;
 }
 
-// 這八類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
+// 這九類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
 // 〔方向對〕與小修的〔開始〕不放在列上：按下去記成同意的是整份方向全文，要先打開看過才按。只用在總表的列（含晚點提醒裡的）。
-export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
+export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推', all_done: '看結果再結束' };
 
 // 一件工作的列。slot 是它落在哪一組（board.slotOf；等你組裡是 'you'）。
 export function jobRow(job, slot, ctx) {
@@ -615,7 +637,7 @@ function childRow(job, ctx, root) {
       h('div', { class: 'l1' },
         h('span', { class: 'hd' }, job.parent && job.parent.id !== root.id ? [job.parent.title, chev(), job.title] : job.title),
         h('span', { class: 'right' }, right.filter(Boolean).map((b) => (typeof b === 'string' ? h('span', { class: 'n' }, b) : b)), prBadge(job), shown.length ? null : rs.res)),
-      h('div', { class: 'l2' }, h('span', { class: 'tx' }, say), progress(job, slot)),
+      h('div', { class: 'l2' }, h('span', { class: 'tx' }, say), kidsBar(job) ?? progress(job, slot)),
       throughHeld(job),
       rowActs(rs, shown.length ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res) : null, pick)));
 }

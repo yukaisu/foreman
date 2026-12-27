@@ -4,12 +4,12 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
 import {
-  answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, kidsBar, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
   prTag, resultSpan, retryOf, tell,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
@@ -412,6 +412,9 @@ function summaryBody(job, data, ctx) {
     case 'child_cancelled':
       rows.push(kv('在問什麼', headline(job)), kv('被取消的', cancelledList(S.cancelled, ctx)), kv('其他子工作', S.others ? `做完 ${S.others.done} 件，共 ${S.others.total} 件` : childLine(job.children)));
       break;
+    case 'all_done':
+      rows.push(kv('原本想做', planned), ...leadRows(job, data, ctx));
+      break;
     case 'report':
       rows.push(kv('回報', str(S.report) ? doc(S.report) : asks));
       break;
@@ -740,7 +743,16 @@ const ciFull = (c) => [
 // 開工作時寫的說明（`about`），全文；沒寫不列。
 const aboutRow = (data) => kv('交代', str(data?.about) ? doc(data.about) : null);
 
-// 沒在等你的工作：原本想做、交代、現在在做什麼、在等什麼、做出了、PR、放棄原因、併進、併進來的。
+// 統籌工作才有的兩格：底下幾件、AI 最近一次的判斷（AI 寫的，只當文字放；沒看過整格不出現）。
+function leadRows(job, data, ctx) {
+  const j = data?.judged;
+  return [
+    kv('底下的工作', kidsBar(job)),
+    j ? kv('AI 的判斷', h('div', { class: 'judged' }, h('div', {}, j.text), h('div', { class: 'at' }, judgedWhen(job, j, ctx.now, ctx.tz)))) : null,
+  ];
+}
+
+// 沒在等你的工作：原本想做、交代、現在在做什麼、底下幾件與 AI 的判斷（統籌工作）、在等什麼、做出了、PR、放棄原因、併進、併進來的。
 function generalRows(job, S, data, ctx) {
   const slot = slotOf(job);
   const retry = slot === 'working' ? retryOf(job) : null;
@@ -752,7 +764,8 @@ function generalRows(job, S, data, ctx) {
     // 框拿不掉的時候（還在問你別的、已經合併）這列也不寫。
     job.buttons?.B76 ? lookRow(job) : null,
     aboutRow(data),
-    kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
+    kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? (kidsBar(job) ? null : childLine(job.children)) : null),
+    ...leadRows(job, data, ctx),
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
     kv('在等什麼', slot === 'waiting' && job.place === 'this_week' ? waitsText(job.waits_for, ctx.tz) : null),
     kv('做出了', job.delivered),
@@ -1203,6 +1216,10 @@ function actionFoot(job, ctx, entry = null) {
     case 'child_cancelled':
       line.push(b('B60', '照樣做完剩下的', { cls: '' }), b('B23', '放棄整件', { reason: true }));
       if (job.buttons?.B23) notes.push('放棄整件要寫一句原因，按兩下才送出。');
+      break;
+    case 'all_done':
+      line.push(b('B85', '結束這件', { cls: '' }), b('B23', '放棄', { reason: true }));
+      notes.push(...dropNotes(job, ctx));
       break;
     case 'report':
       line.push(b('B27', '看完了', { cls: '', action: 'report_seen' }), quizToggle(ctx, rs, job));

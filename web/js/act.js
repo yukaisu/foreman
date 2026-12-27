@@ -75,6 +75,7 @@ export const ACTIONS = {
   B81: ['leftover_take_back'],
   B82: ['skip_after_merge'],
   B83: ['job_through'],
+  B85: ['lead_finish'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上、B83 只有〔做到好〕、B76 只有取消勾要兩下：紅色那顆寫〔改成低〕或〔拿掉〕）。
@@ -123,10 +124,10 @@ export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant
 const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'place_drop', 'leftover_take_back', 'skip_after_merge']);
 
 const pending = new Set();
-// 同意的那幾顆：只能同意畫面上看到的那一版。要按兩下的，加上按一下就送的〔示意圖可以〕〔方向對〕。
+// 同意的那幾顆：只能同意畫面上看到的那一版。要按兩下的，加上按一下就送的〔示意圖可以〕〔方向對〕〔結束這件〕。
 // 要寫原因的不算（打字要一陣子，中間換一版就收掉會害人白打）；B70 的原因寫在另一格，不帶 reason，所以點名。
 export const CHANGED_TEXT = '沒送出：內容剛更新，請再看一次';
-const ONE_TAP = new Set(['B17', 'B57']);
+const ONE_TAP = new Set(['B17', 'B57', 'B85']);
 const agrees = (me) => ONE_TAP.has(me.code) || (isTwice(me.code, me.variant) && !me.reason && me.code !== 'B70');
 const seenOf = (me) => (agrees(me) ? JSON.stringify([me.job?.version ?? null, me.check ?? null]) : null);
 const liveJob = (id) => deps.getView()?.snapshot?.jobs?.find((j) => j?.id === id);

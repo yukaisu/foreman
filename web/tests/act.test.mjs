@@ -729,7 +729,7 @@ test('按下時手上那包已經有更新的一版（按住時換的、還沒�
 test('新的一版換上來 0.6 秒內按的不算，滿了才算：面板畫上來、整包裡換版都從那刻算', async () => {
   dropStale();
   clock += 5000;
-  const cases = [['B57', 'ok'], ['B17', 'ok'], ['B14', 'armed']];
+  const cases = [['B57', 'ok'], ['B17', 'ok'], ['B85', 'ok'], ['B14', 'armed']];
   for (const [code, after] of cases) {
     const at = clock;
     clock = at + NOT_YET;
