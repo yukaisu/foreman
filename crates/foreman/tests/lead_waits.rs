@@ -2,7 +2,7 @@
 //! 最該守住的是：等過的那件被放棄之後，它改不出「什麼都不用等、自己開始」。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；會不會自己開始那幾段跑真的巡查。AI 不真的起，叫起來與看完由測試照 `Event` 送。
-//! 先後本身的規則一條一條在 `store_rearrange.rs`；題目印什麼在 `lead_wake_flow.rs`；砍掉重開在 `lead_wake.rs`。
+//! 先後本身的規則一條一條在 `store_rearrange.rs`；收到一半出錯在這裡測；真的砍掉控制程式再重開還沒測，題目也還沒教 AI 怎麼寫。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;

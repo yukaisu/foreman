@@ -309,7 +309,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     let applied = match &event {
         Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
-        // 統籌工作的 AI 看完、要在底下加工作：同一筆加，不合規矩只記原因。
+        // 統籌工作的 AI 看完、要在底下加工作或改先後：同一筆做，不合規矩只記原因。
         Event::WakeDone { add, may_add, .. } if !add.is_empty() => {
             lead_add::take(tx, now, &row, add, *may_add)?
         }

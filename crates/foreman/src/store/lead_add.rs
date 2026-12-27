@@ -299,32 +299,28 @@ pub(super) enum Named {
 }
 
 /// 把一欄拆成編號或 `新N`，用「、」或逗號分開；沒寫、空白是空的。
-pub(super) fn named(name: &str, wrote: Option<&Value>) -> Result<Vec<Named>, No> {
+/// 看不懂的那個留在它的位置，呼叫的一方逐個查：一欄有兩個錯時，講的是寫在前面的那個。
+pub(super) fn named(name: &str, wrote: Option<&Value>) -> Result<Vec<Result<Named, No>>, No> {
     let wrote = match wrote {
         None => return Ok(Vec::new()),
         Some(Value::Int(id)) => id.to_string(),
         Some(Value::Str(s)) => s.clone(),
         Some(Value::Bool(_)) => return no(format!("的「{name}」要寫工作編號")),
     };
-    let mut all = Vec::new();
-    for one in wrote.split(['、', ',', '，']).map(str::trim) {
-        if one.is_empty() {
-            continue;
+    let read = |one: &str| {
+        if let Some(k) = one.strip_prefix('新').and_then(|k| k.parse().ok()) {
+            return Ok(Named::New(k, one.to_string()));
         }
-        let new = one.strip_prefix('新').and_then(|k| k.parse().ok());
-        all.push(match (new, one.parse()) {
-            (Some(k), _) => Named::New(k, one.to_string()),
-            (None, Ok(id)) => Named::Id(id),
-            (None, Err(_)) => {
-                let new = if name == WAITS { "或 新1" } else { "" };
-                return no(format!(
-                    "的「{name}」看不懂「{}」，要寫底下的工作編號{new}",
-                    quote(one)
-                ));
-            }
-        });
-    }
-    Ok(all)
+        one.parse().map(Named::Id).or_else(|_| {
+            let new = if name == WAITS { "或 新1" } else { "" };
+            no(format!(
+                "的「{name}」看不懂「{}」，要寫底下的工作編號{new}",
+                quote(one)
+            ))
+        })
+    };
+    let all = wrote.split(['、', ',', '，']).map(str::trim);
+    Ok(all.filter(|one| !one.is_empty()).map(read).collect())
 }
 
 /// 底下這一件的狀態；不在底下是 `None`。
@@ -361,7 +357,7 @@ fn waits(
 ) -> Result<Vec<JobId>, No> {
     let mut after = Vec::new();
     for one in named(WAITS, wrote)? {
-        after.push(match one {
+        after.push(match one? {
             Named::Id(id) => waitable(tx, lead, id)?,
             Named::New(k, wrote) => match nth(opened, k) {
                 Some(id) => id,

@@ -471,6 +471,9 @@ fn each_rule_turns_the_whole_batch_down() {
     }
     let why = "第 1 件的「等」看不懂「工作二」，要寫底下的工作編號或 新1";
     refuses(&w, vec![ok("topic", &[("等", "工作二")])], why);
+    // 一欄有兩個錯：講寫在前面的那個。
+    let why = "第 1 件要等工作 99，它不在底下";
+    refuses(&w, vec![ok("topic", &[("等", "99、工作二")])], why);
     let mut yes = one("topic");
     yes.facts.insert("等".into(), Value::Bool(true));
     refuses(&w, vec![yes], "第 1 件的「等」要寫工作編號");
