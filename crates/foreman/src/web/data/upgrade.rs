@@ -11,11 +11,11 @@
 use super::job;
 use crate::store::snap::Snap;
 use crate::store::{
-    ITEM_OUTCOMES, ItemRow, JobId, Millis, Read, Readable, StoreError, UPGRADE_LOOK, UpgradeRow,
-    keepable,
+    ITEM_OUTCOMES, ItemRow, JobId, Millis, Read, Readable, StoreError, UpgradeRow, keepable,
+    upgrade_look,
 };
 use crate::web::source::Miss;
-use foreman_core::decide::{Job, Status, Why};
+use foreman_core::decide::{Job, Status};
 use foreman_core::snapshot::Frozen;
 use foreman_core::switch::{self, How, Mark};
 use foreman_core::upgrade::{self, Choice, Verdict};
@@ -25,20 +25,9 @@ use std::collections::BTreeMap;
 /// 回報給多久以內的（更早但還沒看的照樣給）：30 天。格式說明「`reports`」寫同一個數。
 pub const REPORT_DAYS: Millis = 30 * 24 * 60 * 60 * 1000;
 
-/// 這件是不是停在「先看 AI 怎麼判」那關的改版工作。
+/// 這件停在「先看 AI 怎麼判」那關（是不是改版工作由呼叫的一方看）。
 fn at_look(r: &Readable) -> bool {
-    match r.row.job.status {
-        Status::WaitingYou {
-            step,
-            why: Why::Gate,
-            ..
-        } => r
-            .table
-            .as_ref()
-            .and_then(|t| t.steps.get(step))
-            .is_some_and(|s| s.id == UPGRADE_LOOK),
-        _ => false,
-    }
+    (r.table.as_ref()).is_some_and(|t| upgrade_look(t, &r.row.job.status))
 }
 
 /// 按改版報告的按鈕時讀到的那份：改版工作的修改次數、停不停在先看那關（停著時帶那次執行的編號）、
@@ -299,10 +288,17 @@ fn item(
             .unwrap_or_else(|| "列出時 AI 正在做，沒判；換完之後等它停下再判一輪".to_string())
     } else {
         let reason = i.reason.clone().unwrap_or_default();
-        match &i.problem {
+        let said = match &i.problem {
             Some(p) if !reason.is_empty() => format!("{reason}（{p}）"),
             Some(p) => p.clone(),
             None => reason,
+        };
+        let picked = (i.picked.as_deref())
+            .filter(|_| i.picked_by_editor)
+            .and_then(|key| upgrade::choice(i.choices.as_deref(), key));
+        match picked {
+            Some(c) => format!("{said}　編輯器裡的 AI 替你選了「{}」", c.text),
+            None => said,
         }
     };
     let choices: Vec<Value> = i

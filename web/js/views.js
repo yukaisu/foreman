@@ -1103,7 +1103,7 @@ function actionFoot(job, ctx, entry = null) {
       const skip = b('B82', skipLabel, { cls: 'line' });
       line.push(...(others && !words ? [again, send] : [press && words ? null : send, again]), skip, b('B22', '暫停'), b('B23', '放棄', { reason: true }));
       const c = job.buttons?.B71 ? entry?.data?.criteria : null;
-      if (d.why_stopped === 'cant_tell' && c && !criteriaChanged(c)) notes.push('先按〔改完成條件〕把看不出來的那條寫清楚，再按〔重試〕。');
+      if (d.why_stopped === 'cant_tell' && c && !criteriaChanged(c)) notes.push('條件寫得不清楚，先按〔改完成條件〕再按〔重試〕；條件沒問題，直接按〔重試〕。');
       if (again && !back && !others && retryNote(d)) notes.push(retryNote(d, goName));
       if (skip) notes.push(skipNote);
       if (others || (back && !press)) {
@@ -1397,7 +1397,7 @@ const VERDICT = {
   keep_old: '照舊版做完',
   move_on: '換新版接著走',
   move_back: '換新版，退回一格重做',
-  unsure: 'AI 拿不準，要你選',
+  unsure: 'AI 拿不準，要選一個做法',
 };
 const MARK = { changed: '改了', added: '新加', removed: '拿掉' };
 
@@ -1424,7 +1424,7 @@ function revSpec(id) {
       return [
         entry.state === 'bad' ? failLine(entry, () => retry(key, { revision: id })) : loadingNow(entry) ? hint('讀取中…') : null,
         kv('換了什麼', `${str(rev.summary) ?? ''}（步驟表「${revTitle(rev)}」（${rev.table}）第 ${rev.from} 版 → 第 ${rev.to} 版）`),
-        kv('為什麼給你看', '前三次改版、或有 AI 拿不準的件，都先給你看 AI 怎麼判；判錯的退回，那件留在舊版走完。'),
+        kv('為什麼給你看', '有 AI 拿不準的件。編輯器裡的 AI 會替你選、換完通知你；想自己決定，在這裡選就好。判錯的退回，那件留在舊版走完。'),
         items.map((it) => revCard(it, ctx, rs, key, refetch)),
         skippedBlock(data?.skipped),
       ];

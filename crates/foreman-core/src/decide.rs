@@ -283,6 +283,15 @@ pub enum Effect {
     Stop { step: usize, run: u64 },
 }
 
+/// 改版工作裡編輯器裡的 AI 替使用者選的一件：哪件舊工作、選的做法代號、那個做法的字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditorPick {
+    pub job: i64,
+    pub choice: String,
+    pub text: String,
+}
+
 /// 一個檔裡解衝突的地方：共幾處、解完那幾處共幾行。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -460,6 +469,16 @@ pub enum Note {
     /// 資料檔那層記的，`decide` 不發。
     AutoStarted {
         step: usize,
+    },
+    /// 第 `step` 格改版那關由編輯器裡的 AI 代按；同一次寫入後面接 `Approved` 或 `Rejected`。資料檔那層記的，`decide` 不發。
+    ByEditor {
+        step: usize,
+    },
+    /// 核准第 `step` 格改版那關時，拿不準的件裡由編輯器裡的 AI 代選的（核准的是誰不管）；同一次寫入後面接 `Approved`。
+    /// 資料檔那層記的，`decide` 不發。
+    EditorPicked {
+        step: usize,
+        picks: Vec<EditorPick>,
     },
     /// 人在會鎖條件的關卡改了還沒鎖的草稿（全文在 `items`）；按核准時鎖成這一份。
     CriteriaDraftEdited {

@@ -506,6 +506,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             "{} 由程式過了：AI 看過說能自己做，這個專案設成不用等你按",
             steps.name(*step)
         ),
+        Note::ByEditor { step } => {
+            format!("{} 由編輯器裡的 AI 代按", steps.name(*step))
+        }
+        Note::EditorPicked { step, picks } => {
+            let list: Vec<String> = picks
+                .iter()
+                .map(|p| format!("工作 {} 選「{}」", p.job, p.text))
+                .collect();
+            format!(
+                "{} 編輯器裡的 AI 代選：{}",
+                steps.name(*step),
+                list.join("、")
+            )
+        }
         Note::CriteriaDraftEdited { items, why } => format!(
             "完成條件草稿改了（{} 條），理由：{why}：{}",
             items.len(),

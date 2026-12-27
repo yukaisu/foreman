@@ -602,8 +602,14 @@ impl Cli {
     }
 
     fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        self.run_as("person", args)
+    }
+
+    /// 當成 `who` 下指令（開發版的「當成誰」）。
+    fn run_as(&self, who: &str, args: &[&str]) -> (Option<i32>, String, String) {
         let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
             .args(args)
+            .env("FOREMAN_TEST_AS", who)
             .arg("--db")
             .arg(&self.db)
             .env("HOME", &self.home)
@@ -787,4 +793,41 @@ fn table_commands_refuse_bad_arguments() {
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("只讀得懂格式 1、2、3、4、5、6、7、8"), "{out}");
     assert!(!c.db.exists(), "表不合格還建了資料檔");
+}
+
+/// 發布新版時交代停下的話誰來看：編輯器裡的 AI 發布的，叫它自己接著看；你在終端機發布的，教你叫它看、或在首頁選。
+#[test]
+fn publishing_says_who_looks_when_the_upgrade_stops() {
+    let old = examples().join("demo-gates.toml");
+    let new = examples().join("next/demo-gates.toml");
+    let (old, new) = (old.to_str().unwrap(), new.to_str().unwrap());
+    for (who, look) in [
+        ("editor", "編輯器裡的 AI 用這行看、替你選、核准"),
+        ("person", "叫編輯器裡的 AI 看這行，或在首頁自己選"),
+    ] {
+        let c = Cli::new(&format!("tv-look-{who}"));
+        let ok = |args: &[&str]| {
+            let (code, out, err) = c.run_as(who, args);
+            assert_eq!(code, Some(0), "{who} {args:?}：{out}{err}");
+            out
+        };
+        ok(&[
+            "table",
+            "publish",
+            "--shipped",
+            "upgrade",
+            "--why",
+            "改版用",
+        ]);
+        ok(&["table", "publish", old, "--why", "第一版"]);
+        let job = ["--project", "p", "--title", "試", "--given", "extra=false"];
+        ok(&[&["job", "new", "demo-gates"][..], &job[..]].concat());
+        let out = ok(&["table", "publish", new, "--why", "關卡標上種類"]);
+        let want = format!(
+            "用舊版、還沒結束的工作 1 件：開了改版工作 2，AI 會逐件判斷怎麼換，換完通知你；\
+             有拿不準的會停下，{look}：foreman upgrade show 2 --db {}",
+            c.db.display()
+        );
+        assert_eq!(out.lines().nth(1), Some(want.as_str()), "{who}：{out}");
+    }
 }

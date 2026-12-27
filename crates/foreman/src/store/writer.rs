@@ -2444,12 +2444,7 @@ fn open_upgrade(
         "INSERT INTO upgrades (job_id, table_name, to_version, at) VALUES (?1, ?2, ?3, ?4)",
         params![job, name, to, now],
     )?;
-    let done_before = super::read::upgrades_seen(tx, job)?;
-    Ok(UpgradeOpening::Opened {
-        job,
-        old,
-        done_before,
-    })
+    Ok(UpgradeOpening::Opened { job, old })
 }
 
 /// 取消試用：清掉試用並記一筆。沒有試用版（含表名沒發布過）回 `NoTrial`。

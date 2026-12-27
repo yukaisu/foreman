@@ -17,7 +17,7 @@ use foreman::store::denials::{Denied, DeniedRow};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
-use foreman_core::decide::{Event, Note, Refusal, ResolvedIn, Skip, Status, Why};
+use foreman_core::decide::{EditorPick, Event, Note, Refusal, ResolvedIn, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
 use std::collections::BTreeSet;
@@ -65,6 +65,8 @@ fn note_kind(n: &Note) -> &'static str {
         Note::AgreedPassed { .. } => "agreed_passed",
         Note::WrapUpPassed { .. } => "wrap_up_passed",
         Note::AutoStarted { .. } => "auto_started",
+        Note::ByEditor { .. } => "by_editor",
+        Note::EditorPicked { .. } => "editor_picked",
         Note::CriteriaDraftEdited { .. } => "criteria_draft_edited",
         Note::Asked { .. } => "asked",
         Note::Answered { .. } => "answered",
@@ -334,6 +336,21 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 由程式過了：AI 看過說能自己做，這個專案設成不用等你按",
         ),
         (
+            Note::ByEditor { step: 1 },
+            "第 2 格 extra-check 由編輯器裡的 AI 代按",
+        ),
+        (
+            Note::EditorPicked {
+                step: 1,
+                picks: vec![EditorPick {
+                    job: 12,
+                    choice: "b".to_string(),
+                    text: "照舊版做完".to_string(),
+                }],
+            },
+            "第 2 格 extra-check 編輯器裡的 AI 代選：工作 12 選「照舊版做完」",
+        ),
+        (
             Note::CriteriaDraftEdited {
                 items: vec!["甲".into()],
                 why: "乙不用了".into(),
@@ -363,7 +380,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 37);
+    covers(&samples, note_kind, 39);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
