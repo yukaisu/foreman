@@ -13,9 +13,14 @@
 //! 每道檢查拿掉，`tests/store_attach.rs` 都有一支會紅。
 
 use super::rearrange::{Hop, Plan, Waits, kind_of, lead_of, parent_of, way_to};
-use super::{Change, Loaded, Seat, grant, is_upgrade, load, parse_state, thaw, unchanged};
+use super::{
+    Change, Loaded, Seat, checked, grant, is_upgrade, load, more_under, parse_state, thaw,
+    unchanged,
+};
 use crate::store::writer::lead_seat;
-use crate::store::{Applied, GrantWhat, JobId, Millis, RearrangeAct, RearrangeWhat, StoreError};
+use crate::store::{
+    Actor, Applied, By, GrantWhat, JobId, Millis, RearrangeAct, RearrangeWhat, StoreError,
+};
 use foreman_core::decide::{Note, Status};
 use rusqlite::Transaction;
 
@@ -120,4 +125,41 @@ pub(super) fn pass_now(
     let passed = grant::pass_one(tx, now, job, Some(GrantWhat::ChildrenPlan))?;
     let applied = passed.map_or(applied, |(applied, _)| applied);
     Ok((applied, Some((under, load(tx, under)?.version))))
+}
+
+/// 剩下的事換日子（`leftovers.rs` 的 `look_again`）：`old` 掛在統籌工作底下的話，接手的 `new` 也掛上去，兩邊各記一筆。
+/// 不搬的話，事情還沒做就默默離開統籌，統籌照樣能結束。`new` 只等日子，等著 `old` 的也已經改等它，所以不會多出互相等。
+/// 誰收的照 `old` 算：編輯器裡的 AI 收進來的，換一件接手也不能讓統籌先前的勾代過計畫。
+pub(super) fn follow(
+    tx: &Transaction,
+    now: Millis,
+    old: JobId,
+    new: JobId,
+) -> Result<(), StoreError> {
+    let Some(lead) = lead_of(tx, old)? else {
+        return Ok(());
+    };
+    let Ok(seat) = lead_seat(tx, lead)? else {
+        return Ok(());
+    };
+    let row = load(tx, new)?;
+    let why = format!("接手工作 {old}，換個日子再看");
+    let own = Note::Attached {
+        to: lead,
+        title: load(tx, lead)?.title,
+        why: why.clone(),
+    };
+    let theirs = Note::ChildAttached {
+        job: new,
+        title: row.title.clone(),
+        why,
+        by_editor: grant::editor_put_in(tx, lead, old)?,
+    };
+    let change = Change {
+        seat: Seat::Under(seat),
+        ..unchanged(&row, own)
+    };
+    checked(tx, now, new, Actor::Program, &row, Ok(change))?;
+    more_under(tx, now, lead, theirs, By::Program)?;
+    Ok(())
 }

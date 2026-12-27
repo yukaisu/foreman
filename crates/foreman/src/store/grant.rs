@@ -687,7 +687,11 @@ fn lead_ticked(conn: &Connection, job: JobId) -> Result<Option<JobId>, StoreErro
 
 /// 這件最後一次收進 `lead` 是編輯器裡的 AI 收的，而且使用者那之後沒再勾過。再勾一次就算使用者看過底下有誰。
 /// 比歷史的筆數，不比時間。
-fn editor_put_in(conn: &Connection, lead: JobId, job: JobId) -> Result<bool, StoreError> {
+pub(super) fn editor_put_in(
+    conn: &Connection,
+    lead: JobId,
+    job: JobId,
+) -> Result<bool, StoreError> {
     let sql = "SELECT coalesce((SELECT json_extract(note, '$.by_editor') = 1 AND seq > \
            (SELECT coalesce(max(seq), 0) FROM history WHERE job_id = ?1 AND kind = 'granted' \
              AND json_extract(note, '$.what') = 'children_plan' AND json_extract(note, '$.on') = 1) \
