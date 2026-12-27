@@ -826,8 +826,8 @@ fn off_main_only_a_proper_hotfix_is_installed() {
     stops(&good, &[("PICKED", "1")], "當急修也不行");
     stops(&good, &[("PICKED", "2")], "是不是急修也查不出來");
     stops(&good, &ok, "不是哪條 rc 最新的那一筆");
-    h.push(&good, "2026-12-28");
-    h.push(&newer, "2026-12-29");
+    h.push(&good, "2026-01-28");
+    h.push(&newer, "2026-01-29");
     let forked = "不是從現在的正式版";
     stops(&newer, &ok, forked);
     h.installs(&h.feature);
@@ -842,26 +842,26 @@ fn off_main_only_a_proper_hotfix_is_installed() {
     stops(
         &good,
         &red,
-        "大檢查還沒全過：先叫一輪 gh workflow run full.yml --ref rc/2026-12-28\n",
+        "大檢查還沒全過：先叫一輪 gh workflow run full.yml --ref rc/2026-01-28\n",
     );
 
     let r = s.run("deploy", &ok);
     assert_eq!(r.code, Some(0), "{}", r.all);
-    assert!(r.all.contains("沿用 rc/2026-12-28\n"), "{}", r.all);
+    assert!(r.all.contains("沿用 rc/2026-01-28\n"), "{}", r.all);
     // 只在自己的電腦跑過大檢查的急修也不換，補跑的是它自己那條 rc。
     let r = s.run("promote", &[("PICKED", "0"), ("ON_GITHUB", "1")]);
     assert_eq!(r.code, Some(1), "{}", r.all);
-    let again = "只在自己的電腦測過。先跑 gh workflow run full.yml --ref rc/2026-12-28，";
+    let again = "只在自己的電腦測過。先跑 gh workflow run full.yml --ref rc/2026-01-28，";
     assert!(r.all.contains(again), "{}", r.all);
     assert!(touched_nothing(&r), "{}", r.log);
     let r = s.run("promote", &ok);
     assert_eq!(r.code, Some(0), "{}", r.all);
-    let release = [("2026-12-28".to_string(), good.clone())];
+    let release = [("2026-01-28".to_string(), good.clone())];
     assert_eq!(s.branches("releases"), release);
     assert_eq!(s.installed(), Some(good.clone()));
     // 急修過的正式版再急修一次。
     let again = h.pick(&good, &h.fix2);
-    h.push(&again, "2026-12-30");
+    h.push(&again, "2026-01-30");
     let r = s.run("deploy", &ok);
     assert_eq!(r.code, Some(0), "{}", r.all);
 }
@@ -889,7 +889,7 @@ fn what_was_hotfixed_is_never_lost() {
     }
     // 要裝的自己也是急修：不能叫人改裝主分支的綠點，那會連還沒測完的一起上。
     let good = h.pick(&h.base, &h.fix);
-    h.push(&good, "2026-12-28");
+    h.push(&good, "2026-01-28");
     s.passed(&good);
     for what in ["deploy", "promote"] {
         let r = s.run(what, &[("PICKED", "0"), ("KEEPS", "1")]);
@@ -926,7 +926,7 @@ fn a_hotfix_says_how_to_rebuild_a_stage_that_is_too_new() {
     };
     assert!(!says(&[("SELF_BAD", "1")]));
     let good = h.pick(&h.base, &h.fix);
-    h.push(&good, "2026-12-28");
+    h.push(&good, "2026-01-28");
     assert!(says(&[("PICKED", "0"), ("SELF_BAD", "1")]));
     assert!(!says(&[("PICKED", "0"), ("JOURNAL", "mismatch")]));
     // 說的那一節、那一步、那幾個字要在 README 裡。

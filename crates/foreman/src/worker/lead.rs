@@ -5,8 +5,8 @@
 use super::message::{ChatLine, Finish, LeadBrief};
 use crate::cmd_job::text::{self, Steps};
 use crate::store::read::Reader;
-use crate::store::{JobId, Read, Readable, StoreError};
-use crate::taipei::month_day;
+use crate::store::{JobId, Millis, Read, Readable, StoreError};
+use crate::taipei::{date_clock, day_start, minute, month_day};
 use foreman_core::decide::{Event, Note};
 use foreman_core::said::HANDOFF;
 use std::fmt::Write;
@@ -17,16 +17,27 @@ pub const SAID_MAX: usize = 40_000;
 const SAID_HEAD: usize = 200;
 /// 備忘最多幾個字，超過只留前面。
 pub const MEMO_MAX: usize = 1_000;
+/// 排下次再看，最早幾分鐘後：太近只是一直重看同樣的東西。沒有量過；歷史一天超過十幾次「排的時間到了」就調大。
+/// 改這兩個數字，`tables/prompts/lead-wake.md`（測試會比）與 README 也要改。
+pub const NEXT_MIN: i64 = 10;
+/// 最晚幾天後：更久的多半是把年月寫錯。歷史常寫「超過 30 天後」、而且真的要等那麼久，就放寬。
+pub const NEXT_DAYS: i64 = 30;
+/// 備忘第一行這樣開頭、接冒號就是排下次。
+const NEXT_HEAD: &str = "下次再看";
 /// 底下超過幾件時，結束而且看過的只寫幾件。
 const UNDER_MAX: usize = 60;
 /// 印最近幾筆調整。
 const CHANGES: usize = 20;
 
 /// 題目要印的，與還沒送到的話（AI 讀到題目就算讀到）。全部同一次讀取。
-pub fn brief(reader: &Reader, r: &Readable) -> Result<(LeadBrief, Vec<ChatLine>), StoreError> {
+pub fn brief(
+    reader: &Reader,
+    now: Millis,
+    r: &Readable,
+) -> Result<(LeadBrief, Vec<ChatLine>), StoreError> {
     reader.one_read(|_| {
         let row = &r.row;
-        let f = reader.wake_facts(row)?;
+        let f = reader.wake_facts(now, row)?;
         let before = &row.job.wake.seen;
         let mut under = Vec::new();
         let mut folded = 0usize;
@@ -63,6 +74,8 @@ pub fn brief(reader: &Reader, r: &Readable) -> Result<(LeadBrief, Vec<ChatLine>)
             title: row.title.clone(),
             purpose: row.purpose.clone(),
             about: row.about.clone(),
+            now,
+            next_at: row.job.wake.next_at.filter(|at| *at > now),
             why: text::wake_why(&f.why),
             under,
             changes,
@@ -145,6 +158,16 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
             let _ = writeln!(text, "{name}：{body}");
         }
     }
+    if lead.now > 0 {
+        let _ = write!(text, "\n## 現在\n\n{}（台北時間）\n", date_clock(lead.now));
+        if let Some(at) = lead.next_at {
+            let _ = writeln!(
+                text,
+                "你上次排了 {} 再看。這次要留著就重寫一次，沒寫就取消。",
+                date_clock(at)
+            );
+        }
+    }
     let _ = write!(text, "\n## 這次為什麼叫你\n\n{}\n", lead.why);
     let mut list = |title: &str, all: &[String]| {
         if !all.is_empty() {
@@ -168,7 +191,47 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
     }
 }
 
-/// 交回的「過」：判斷（`did`）與備忘都有才算看成。備忘寫「沒有」記成空的。
+/// 讀備忘第一行的「下次再看：2026-12-28 09:00」。回（排的時間, 沒排成的原因, 其餘備忘）；`now` 是題目上印的現在。
+/// `kept` 是題目上印的、上次排的時間：題目說重寫就留著，照原樣重寫的不受最早幾分鐘限制。
+/// 寫了卻排不成的一定有原因，不會無聲消失；判斷與其餘備忘照收。
+pub fn next_look(
+    memo: &str,
+    now: Millis,
+    kept: Option<Millis>,
+) -> (Option<Millis>, Option<String>, &str) {
+    // AI 常把那行寫成清單、粗體或引用。
+    fn bare(s: &str) -> &str {
+        s.trim_matches(|c: char| c.is_whitespace() || "-*>#`_".contains(c))
+    }
+    let memo = memo.trim();
+    let (first, rest) = memo.split_once('\n').unwrap_or((memo, ""));
+    let wrote = (bare(first).strip_prefix(NEXT_HEAD))
+        .and_then(|s| bare(s).strip_prefix(['：', ':']))
+        .map(bare);
+    let Some(wrote) = wrote else {
+        // 前面多寫了「1.」「備忘：」的也算寫歪；一般句子剛好有這四個字會多寫一句原因，比無聲沒排好。
+        let bad = format!("備忘裡有「{NEXT_HEAD}」，要寫在第一行最前面、後面接冒號才算");
+        return (None, memo.contains(NEXT_HEAD).then_some(bad), memo);
+    };
+    // 題目只印到分：從那一分的開頭算，照著加 10 分鐘的才排得成。
+    let from = now.div_euclid(60_000) * 60_000;
+    // 題目的「現在」後面有這幾個字，AI 會照抄。
+    let time = bare(wrote.strip_suffix("（台北時間）").unwrap_or(wrote));
+    let bad = match minute(time) {
+        None => {
+            let sample = date_clock(day_start(now) + 33 * 3_600_000);
+            format!("讀不懂，要寫成 {sample}")
+        }
+        Some(at) if kept == Some(at) => return (Some(at), None, rest.trim()),
+        Some(at) if at < from + NEXT_MIN * 60_000 => format!("不到 {NEXT_MIN} 分鐘後"),
+        Some(at) if at > from + NEXT_DAYS * 86_400_000 => format!("超過 {NEXT_DAYS} 天後"),
+        Some(at) => return (Some(at), None, rest.trim()),
+    };
+    let wrote: String = wrote.chars().take(100).collect();
+    (None, Some(format!("「{wrote}」{bad}")), rest.trim())
+}
+
+/// 交回的「過」：判斷（`did`）與備忘都有才算看成。備忘寫「沒有」記成空的，排下次的那行先讀走，不占字數。
 pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
     let judged = (finish.files_said.as_ref()).map_or("", |f| f.did.trim());
     let memo = (finish.form.as_ref())
@@ -178,6 +241,7 @@ pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
         let reason = "沒有交判斷或備忘".to_string();
         return Event::Broken { run, reason };
     };
+    let (next_at, next_bad, memo) = next_look(memo, lead.now, lead.next_at);
     let memo = if matches!(memo, "沒有" | "沒有。") {
         ""
     } else {
@@ -189,5 +253,7 @@ pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
         judged: judged.to_string(),
         memo: memo.chars().take(MEMO_MAX).collect(),
         cut: memo.chars().count() > MEMO_MAX,
+        next_at,
+        next_bad,
     }
 }

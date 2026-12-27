@@ -203,19 +203,23 @@ fn a_job_with_every_field_filled() {
             seen: WakeSeen {
                 ended: [21].into(),
                 said: 4,
-                all_done: false,
+                ..WakeSeen::default()
             },
             fails: 1,
             why: vec![
                 WakeWhy::Ended { job: 22 },
                 WakeWhy::Said { upto: 5 },
                 WakeWhy::AllDone,
+                WakeWhy::Stuck { job: 23, run: 8 },
             ],
             tried: WakeSeen {
                 ended: [21, 22].into(),
                 said: 5,
                 all_done: true,
+                stuck: [(23, 8)].into(),
+                due: None,
             },
+            next_at: None,
         },
         plan_held: false,
     };
@@ -226,8 +230,8 @@ fn a_job_with_every_field_filled() {
         r#""entries":{"0":1,"2":3},"backs":{"2":1},"#,
         r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"conflicts":{"2":1},"looked":"ab","#,
         r#""wake":{"run":9,"entry":2,"seen":{"ended":[21],"said":4,"all_done":false},"fails":1,"#,
-        r#""why":[{"kind":"ended","job":22},{"kind":"said","upto":5},{"kind":"all_done"}],"#,
-        r#""tried":{"ended":[21,22],"said":5,"all_done":true}}}"#
+        r#""why":[{"kind":"ended","job":22},{"kind":"said","upto":5},{"kind":"all_done"},{"kind":"stuck","job":23,"run":8}],"#,
+        r#""tried":{"ended":[21,22],"said":5,"all_done":true,"stuck":{"23":8}}}}"#
     );
     assert_eq!(serde_json::to_string(&job).unwrap(), want, "{CHANGED}");
     assert_eq!(serde_json::from_str::<Job>(want).unwrap(), job, "{CHANGED}");
@@ -254,6 +258,61 @@ fn wake_may_be_missing_and_is_left_out_when_empty() {
     assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
     let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"wake":{"later":1}}"#);
     assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
+}
+
+/// 停太久、排下次的幾欄：有值時的寫法釘住；沒有這幾欄的舊存檔讀得進來，空的不寫出來。
+#[test]
+fn wake_timers_are_pinned_and_left_out_when_empty() {
+    let new = concat!(
+        r#"{"entry":3,"seen":{"ended":[],"said":0,"all_done":false,"stuck":{"21":5}},"fails":1,"#,
+        r#""why":[{"kind":"stuck","job":22,"run":4},{"kind":"due","at":900}],"#,
+        r#""tried":{"ended":[],"said":0,"all_done":false,"stuck":{"21":5,"22":4},"due":900},"next_at":900}"#
+    );
+    let wake = Wake {
+        entry: 3,
+        seen: WakeSeen {
+            stuck: [(21, 5)].into(),
+            ..WakeSeen::default()
+        },
+        fails: 1,
+        why: vec![WakeWhy::Stuck { job: 22, run: 4 }, WakeWhy::Due { at: 900 }],
+        tried: WakeSeen {
+            stuck: [(21, 5), (22, 4)].into(),
+            due: Some(900),
+            ..WakeSeen::default()
+        },
+        next_at: Some(900),
+        ..Wake::default()
+    };
+    assert_eq!(serde_json::to_string(&wake).unwrap(), new, "{CHANGED}");
+    assert_eq!(serde_json::from_str::<Wake>(new).unwrap(), wake);
+    let old = concat!(
+        r#"{"entry":2,"seen":{"ended":[21],"said":4,"all_done":false},"fails":0,"#,
+        r#""why":[{"kind":"all_done"}],"tried":{"ended":[21],"said":4,"all_done":true}}"#
+    );
+    let read: Wake = serde_json::from_str(old).unwrap();
+    assert!(read.seen.stuck.is_empty() && read.next_at.is_none());
+    assert_eq!(serde_json::to_string(&read).unwrap(), old, "{CHANGED}");
+
+    let note = |next_at, next_bad: Option<&str>| Note::WakeDone {
+        step: 0,
+        run: 3,
+        judged: "看".into(),
+        memo: String::new(),
+        cut: false,
+        next_at,
+        next_bad: next_bad.map(String::from),
+    };
+    let head = r#"{"kind":"wake_done","step":0,"run":3,"judged":"看","memo":"","cut":false"#;
+    for (note, tail) in [
+        (note(None, None), "}"),
+        (note(Some(900), None), r#","next_at":900}"#),
+        (note(None, Some("太近")), r#","next_bad":"太近"}"#),
+    ] {
+        let want = format!("{head}{tail}");
+        assert_eq!(serde_json::to_string(&note).unwrap(), want, "{CHANGED}");
+        assert_eq!(serde_json::from_str::<Note>(&want).unwrap(), note);
+    }
 }
 
 #[test]
@@ -755,6 +814,8 @@ fn note_cases() -> Vec<(Note, &'static str)> {
                 judged: "照排的走".into(),
                 memo: "等 22".into(),
                 cut: false,
+                next_at: None,
+                next_bad: None,
             },
             r#"{"kind":"wake_done","step":0,"run":3,"judged":"照排的走","memo":"等 22","cut":false}"#,
         ),

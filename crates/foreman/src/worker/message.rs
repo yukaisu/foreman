@@ -225,6 +225,12 @@ pub struct LeadBrief {
     pub purpose: Option<String>,
     #[serde(default)]
     pub about: Option<String>,
+    /// 組題目的這一刻，也印在題目上：AI 排的時間從這裡算。舊的派工單沒有，是 0，題目不印。
+    #[serde(default)]
+    pub now: i64,
+    /// 上次排的、還沒到的時間；沒有是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<i64>,
     /// 這次為什麼叫。
     pub why: String,
     /// 底下每件一行；太多時看過、結束了的只寫幾件。

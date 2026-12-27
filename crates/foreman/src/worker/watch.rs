@@ -919,6 +919,7 @@ impl<V: Services> Watcher<V> {
             step,
             run,
             entry,
+            now,
         };
         let started = self.start_unit(now, job, &mine, |me| {
             me.prepare_ai(now, &readable, ticket, &seen, &mine)
@@ -1413,6 +1414,7 @@ impl<V: Services> Watcher<V> {
             step,
             run,
             entry,
+            ..
         } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
         // 所有 AI 都從這裡派出去，只擋這一處就夠。拿掉的話 tests/redteam_table.rs 會紅。
@@ -1717,7 +1719,7 @@ impl<V: Services> Watcher<V> {
         let prompt = (frozen.files.get(&w.prompt))
             .ok_or_else(|| format!("凍結裡沒有提示詞 {}", w.prompt))?
             .clone();
-        let (lead, chat) = lead::brief(&self.reader, r).map_err(later)?;
+        let (lead, chat) = lead::brief(&self.reader, t.now, r).map_err(later)?;
         let watch = self.watch_for(t.job, &work, true).map_err(NoOrder::Later)?;
         Ok(Order {
             format: FORMAT,
@@ -2111,6 +2113,7 @@ impl<V: Services> Watcher<V> {
             step,
             run,
             entry,
+            ..
         } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
         let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
@@ -4324,13 +4327,14 @@ struct Seen {
     answered: bool,
 }
 
-/// 要做的是哪件工作、哪一格、哪一次執行、第幾次進格。
+/// 要做的是哪件工作、哪一格、哪一次執行、第幾次進格，與派的這一刻。
 #[derive(Clone, Copy)]
 struct Ticket {
     job: JobId,
     step: usize,
     run: u64,
     entry: u32,
+    now: Millis,
 }
 
 /// 這件的 PR 標題要不要照專案的格式：登記了就要，沒登記回 `None`。題目、收回改動、開 PR 三處都問它，才不會一處要、一處不查。
