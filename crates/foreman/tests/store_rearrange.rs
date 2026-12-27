@@ -3,7 +3,6 @@
 //!
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒；連帶放棄那段跑真的巡查。
 //! 先前同意的合併還算不算在 `store_agreed.rs`；指令印的字、誰能下、控制程式開著時一樣在 `cli_job_lead.rs`。
-//! 每支測試的說明寫拿掉哪一行會紅。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -191,7 +190,7 @@ fn dropping_the_lead_leaves_it_alone() {
     assert_eq!(status(&w.db, stays), Status::Cancelled);
 }
 
-/// 底下只剩它時，拿出來就核准得了。
+/// 底下只剩它時，拿出來就核准得了。拿掉清四欄那段會紅。
 #[test]
 fn an_emptied_lead_can_be_approved() {
     let w = World::new("re-empty");
@@ -239,9 +238,10 @@ fn what_cannot_be_taken_out_says_why() {
             [odd],
         )
         .unwrap();
-    w.refused(odd, "沒停在管著它的那一格");
+    w.refused(odd, "已經走過管著它的那一格");
 }
 
+/// 不比版本號會紅。
 #[test]
 fn a_stale_version_is_refused() {
     let w = World::new("re-stale");

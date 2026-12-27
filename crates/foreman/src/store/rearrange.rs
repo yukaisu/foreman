@@ -7,9 +7,12 @@
 //!   先前同意的合併照樣算數（`grant.rs` 的 `agreed` 放過這一筆）。
 //! - 照清單一次開好的不收：上面那件要等整批做完，少一件數字就對不上。
 //!
-//! 拿掉哪個檢查，`tests/store_rearrange.rs` 的 `what_cannot_be_taken_out_says_why` 對應那列會紅。
+//! 每道檢查拿掉，`tests/store_rearrange.rs` 都有一支會紅：上面已經放棄的是 `dropping_the_lead_leaves_it_alone`，
+//! 其他是 `what_cannot_be_taken_out_says_why`。
 
-use super::{Change, Loaded, actor_of, checked, load, note_on_lead, parse_state, sql_int};
+use super::{
+    Change, Loaded, actor_of, checked, load, note_on_lead, parse_state, sql_int, unchanged,
+};
 use crate::store::{Applied, JobId, Millis, Rearrange, RearrangeAct, RearrangeWhat, StoreError};
 use foreman_core::decide::{Note, Status};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -44,27 +47,6 @@ pub(in crate::store) fn rearrange(
     Ok((applied, lead))
 }
 
-/// 只記歷史、其他照原樣的一次寫入。
-fn unchanged(row: &Loaded, note: Note) -> Change {
-    Change {
-        state: None,
-        place: row.place,
-        place_since: row.place_since,
-        started: row.started,
-        dropped_reason: None,
-        merged_into: None,
-        title: None,
-        stream: None,
-        notes: vec![note],
-        effects: Vec::new(),
-        close: None,
-        fingerprint: None,
-        waiting_since: None,
-        grasp: None,
-        detach: false,
-    }
-}
-
 fn plan_detach(tx: &Transaction, row: &Loaded, why: &str) -> Result<Plan, StoreError> {
     let refuse = |why: String| {
         Err(StoreError::RearrangeRefused {
@@ -97,10 +79,14 @@ fn plan_detach(tx: &Transaction, row: &Loaded, why: &str) -> Result<Plan, StoreE
             ));
         }
         Status::Cancelled => {
-            return refuse(format!("工作 {parent} 已經放棄了，這件會跟著放棄"));
+            return refuse(format!(
+                "工作 {parent} 已經放棄了，底下還沒做完的會跟著放棄"
+            ));
         }
         _ => {
-            return refuse(format!("工作 {parent} 現在沒停在管著它的那一格"));
+            return refuse(format!(
+                "工作 {parent} 已經走過管著它的那一格，不用再拿出來"
+            ));
         }
     }
     let why = why.to_string();

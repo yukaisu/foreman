@@ -67,8 +67,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::SwitchMoved { .. }
         | StoreError::NoSwitch { .. }
         | StoreError::NoRiskWhy { .. }
-        // 加在統籌工作底下、拿出來只有指令，不會遇到。
-        | StoreError::BadUnder { .. }
+        | StoreError::BadUnder { .. } // 加在統籌工作底下、拿出來只有指令，不會遇到。
         | StoreError::RearrangeRefused { .. }
         // 網頁開工作有兩處：每日整理（專案固定「不分專案」）、〔拿回來〕另開的小修（開不成包成 `BadLeftover`），都不會遇到。
         | StoreError::ProjectNotReady { .. }

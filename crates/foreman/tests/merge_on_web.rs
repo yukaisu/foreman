@@ -314,6 +314,8 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "drop_trial",
             "switch_table",
             "switch_back",
+            // 從統籌工作底下拿出來：不碰任何一種同意。
+            "rearrange",
             "pick_upgrade",
             "undo_upgrade",
             "set_criteria",

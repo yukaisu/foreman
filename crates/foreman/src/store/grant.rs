@@ -35,7 +35,7 @@
 
 use super::{
     Change, GONE_STEP, Loaded, change_of, checked, frozen, load, parse_state, plan_move, seen_same,
-    stopped_at, thaw, walk,
+    stopped_at, thaw, unchanged, walk,
 };
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
@@ -179,24 +179,7 @@ fn plan_grant(
 
 /// 狀態、去處都不動，只記一筆勾了或取消了。
 fn only_note(row: &Loaded, act: &GrantAct) -> Change {
-    let note = granted(act.what, act.on);
-    Change {
-        state: None,
-        place: row.place,
-        place_since: row.place_since,
-        started: row.started,
-        dropped_reason: None,
-        merged_into: None,
-        title: None,
-        stream: None,
-        notes: vec![note],
-        effects: Vec::new(),
-        close: None,
-        fingerprint: None,
-        waiting_since: None,
-        grasp: None,
-        detach: false,
-    }
+    unchanged(row, granted(act.what, act.on))
 }
 
 pub(super) fn granted(what: GrantWhat, on: bool) -> Note {

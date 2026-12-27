@@ -772,18 +772,9 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
     })
 }
 
-/// 在統籌工作 `lead` 記一筆底下的事（加了一件、拿出去一件）：版本加一，回新的版本號。
-/// 不提交，跟底下那件同一筆交易。能不能做由呼叫的一方查過了，這裡只記。
-pub(super) fn note_on_lead(
-    tx: &Transaction,
-    now: Millis,
-    lead: JobId,
-    note: Note,
-    by: By,
-) -> Result<i64, StoreError> {
-    let row = load(tx, lead)?;
-    let actor = actor_of(by, row.version);
-    let change = Change {
+/// 只記歷史、其他照原樣的一次寫入。
+fn unchanged(row: &Loaded, note: Note) -> Change {
+    Change {
         state: None,
         place: row.place,
         place_since: row.place_since,
@@ -799,7 +790,21 @@ pub(super) fn note_on_lead(
         waiting_since: None,
         grasp: None,
         detach: false,
-    };
+    }
+}
+
+/// 在統籌工作 `lead` 記一筆底下的事（加了一件、拿出去一件）：版本加一，回新的版本號。
+/// 不提交，跟底下那件同一筆交易。能不能做由呼叫的一方查過了，這裡只記。
+pub(super) fn note_on_lead(
+    tx: &Transaction,
+    now: Millis,
+    lead: JobId,
+    note: Note,
+    by: By,
+) -> Result<i64, StoreError> {
+    let row = load(tx, lead)?;
+    let actor = actor_of(by, row.version);
+    let change = unchanged(&row, note);
     Ok(checked(tx, now, lead, actor, &row, Ok(change))?.version)
 }
 
