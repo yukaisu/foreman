@@ -71,7 +71,8 @@ use std::collections::BTreeMap;
 /// 30：開工作多 `under`（加在哪件統籌工作底下），`StoreError` 多 `BadUnder`。
 /// 31：登記專案多 `only_you`（改到就一定要使用者本人按合併的檔）。
 /// 32：多了從統籌工作底下拿出來的要求，`StoreError` 多 `RearrangeRefused`。
-pub const FORMAT: u32 = 32;
+/// 33：改安排的要求多一種「改要等誰」（`Rearrange::Wait`、`RearrangeWhat::Wait`）。
+pub const FORMAT: u32 = 33;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -182,7 +183,7 @@ pub enum Ask {
         why: Words,
         seen: i64,
     },
-    /// 改統籌工作底下的安排：拿出來。
+    /// 改安排：從統籌工作底下拿出來、改要等誰。
     Rearrange {
         job: JobId,
         how: Rearrange,
@@ -296,6 +297,7 @@ impl Ask {
             Ask::SwitchBack { .. } => "換回",
             Ask::Rearrange { how, .. } => match how {
                 Rearrange::Detach => "從統籌底下拿出來",
+                Rearrange::Wait { .. } => "改要等誰",
             },
             Ask::PickUpgrade { .. } => "改版選做法",
             Ask::UndoUpgrade { .. } => "改版換回",

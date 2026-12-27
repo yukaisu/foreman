@@ -79,6 +79,15 @@ pub enum Cmd {
         why: Words,
         db: Option<PathBuf>,
     },
+    /// 還沒開始的改要等誰。
+    Wait {
+        job: JobId,
+        seen: i64,
+        after: Vec<JobId>,
+        not_after: Vec<JobId>,
+        why: Words,
+        db: Option<PathBuf>,
+    },
     Give {
         job: JobId,
         seen: i64,
@@ -231,6 +240,7 @@ struct Raw {
     under: Option<String>,
     given: Vec<String>,
     after: Vec<String>,
+    not_after: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
     flags: Vec<String>,
 }
@@ -239,7 +249,7 @@ struct Raw {
 const SWITCHES: [&str; 3] = ["--now", "--trial", "--no-issue"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 27] = [
+const FLAGS: [&str; 28] = [
     "--db",
     "--project",
     "--title",
@@ -250,6 +260,7 @@ const FLAGS: [&str; 27] = [
     "--note",
     "--moved-from",
     "--after",
+    "--not-after",
     "--not-before",
     "--to",
     "--back-to",
@@ -307,6 +318,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "discuss" => &["--db", "--job"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" | "detach" => &["--db", "--seen", "--why"],
+        "wait" => &["--db", "--seen", "--after", "--not-after", "--why"],
         "criteria" => &["--db", "--set", "--why", "--seen"],
         "settle" => &["--db", "--done", "--drop", "--job", "--said"],
         "take-back" => &["--db", "--why"],
@@ -330,11 +342,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 seen_names.push(name);
                 given.push((name.to_string(), value.to_string()));
             }
-            let after = raw
-                .after
-                .iter()
-                .map(|a| number("--after", a))
-                .collect::<Result<Vec<_>, _>>()?;
+            let after = numbers("--after", &raw.after)?;
             let under = (raw.under.as_deref())
                 .map(|u| number("--under", u))
                 .transpose()?;
@@ -455,7 +463,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
-        "switch" | "switch-back" | "detach" => {
+        "switch" | "switch-back" | "detach" | "wait" => {
             let what = format!("job {sub}");
             let [job] = take(raw.positional, &format!("{what} 後面要接工作編號"))?;
             let why = raw
@@ -473,6 +481,24 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             }
             if sub == "detach" {
                 return Ok(Cmd::Detach { job, seen, why, db });
+            }
+            if sub == "wait" {
+                let after = numbers("--after", &raw.after)?;
+                let not_after = numbers("--not-after", &raw.not_after)?;
+                if after.is_empty() && not_after.is_empty() {
+                    return Err(
+                        "job wait 至少要給一個 --after <多等哪件> 或 --not-after <不等哪件>"
+                            .to_string(),
+                    );
+                }
+                return Ok(Cmd::Wait {
+                    job,
+                    seen,
+                    after,
+                    not_after,
+                    why,
+                    db,
+                });
             }
             let to = raw.to.ok_or("job switch 要給 --to <版號>")?;
             let to = to
@@ -685,6 +711,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),
+            "--not-after" => raw.not_after.push(lossy()),
             "--under" => once(&mut raw.under, lossy()).ok_or_else(twice)?,
             _ => return Err(format!("不認得 {flag}")),
         }
@@ -709,7 +736,12 @@ fn one_of(flag: &str, got: Option<&str>, list: &[&str], names: &[&str]) -> Resul
     ))
 }
 
-/// `--after`、`--under` 的工作編號。
+/// 可以給好幾次的工作編號（`--after`、`--not-after`）。
+fn numbers(flag: &str, all: &[String]) -> Result<Vec<JobId>, String> {
+    all.iter().map(|a| number(flag, a)).collect()
+}
+
+/// `--after`、`--under` 這類的工作編號。
 fn number(flag: &str, text: &str) -> Result<JobId, String> {
     (text.parse::<JobId>().ok())
         .filter(|n| *n > 0)

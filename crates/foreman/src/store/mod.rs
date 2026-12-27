@@ -1000,6 +1000,8 @@ pub struct RearrangeAct {
     pub why: Words,
     pub seen: i64,
     pub by: By,
+    /// 編輯器裡的 AI 下的（同 `Act::editor`）：等過的那件被放棄之後，不能改成什麼都不用等。
+    pub editor: bool,
 }
 
 /// 改哪一種。
@@ -1008,6 +1010,11 @@ pub struct RearrangeAct {
 pub enum Rearrange {
     /// 從統籌工作底下拿出來，自己接著走。
     Detach,
+    /// 還沒開始的改要等誰：`after` 多等的、`not_after` 不等的。
+    Wait {
+        after: Vec<JobId>,
+        not_after: Vec<JobId>,
+    },
 }
 
 /// 沒收的是哪一種（`StoreError::RearrangeRefused` 挑句子用）。
@@ -1015,6 +1022,7 @@ pub enum Rearrange {
 #[serde(rename_all = "snake_case")]
 pub enum RearrangeWhat {
     Detach,
+    Wait,
 }
 
 /// `job_switches.how` 的三種寫法：照新版接著走、退回重做、換回。資料檔 011 的 CHECK 收同一組字
@@ -2015,7 +2023,7 @@ pub enum StoreError {
         under: JobId,
         why: String,
     },
-    /// 拿不出來（`job detach`）。`why` 是原因。這次確定沒寫。
+    /// 拿不出來（`job detach`）、不能這樣改先後（`job wait`）。`why` 是原因。這次確定沒寫。
     RearrangeRefused {
         job: JobId,
         what: RearrangeWhat,
@@ -2197,6 +2205,9 @@ impl fmt::Display for StoreError {
             }
             StoreError::RearrangeRefused { job, what, why } => match what {
                 RearrangeWhat::Detach => write!(f, "工作 {job} 拿不出來：{why}；什麼都沒改"),
+                RearrangeWhat::Wait => {
+                    write!(f, "工作 {job} 的先後不能這樣改：{why}；什麼都沒改")
+                }
             },
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,

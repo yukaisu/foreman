@@ -5,6 +5,8 @@
 //! `foreman job switch <編號> --seen <版本號> --to <版號> [--back-to <格子名>] --why <原因>`：換到步驟表另一版；
 //! `foreman job switch-back <編號> --seen <版本號> --why <原因>`：把最後那次換版原樣換回（規則在資料檔那層）。
 //! `foreman job detach <編號> --seen <版本號> --why <原因>`：從統籌工作底下拿出來（規則在 `store/rearrange.rs`）。
+//! `foreman job wait <編號> --seen <版本號> [--after <編號>]… [--not-after <編號>]… --why <原因>`：還沒開始的改要等誰
+//! （規則同一個檔）。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 人下的指令一定帶他看到的版本號（`--seen`，`job show` 印的「第幾版」）。送出用的版本號只來自
@@ -719,6 +721,7 @@ pub fn detach(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
         why,
         seen,
         by: By::Cli,
+        editor: false,
     };
     let applied = match door.rearrange(act) {
         Ok(applied) => applied,
@@ -733,6 +736,53 @@ pub fn detach(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
         "拿出來了：工作 {job}「{}」不在工作 {lead} 底下了，接著自己走，現在{}（第 {} 版）",
         text::plain(&read.row.title),
         now_at(ctx, job, &applied, &steps),
+        applied.version
+    ));
+    0
+}
+
+/// 還沒開始的改要等誰。收不收只由資料檔那層判斷；寫完重讀一次，印現在要等哪幾件。
+pub fn wait(ctx: &Ctx, job: JobId, seen: i64, how: Rearrange, why: Words) -> u8 {
+    let title = match read_row(ctx, job) {
+        Ok(read) => read.row.title,
+        Err(code) => return code,
+    };
+    let door = match Door::open_existing(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let act = RearrangeAct {
+        job,
+        how,
+        why,
+        seen,
+        by: By::Cli,
+        editor: false,
+    };
+    let applied = match door.rearrange(act) {
+        Ok(applied) => applied,
+        Err(e) => return report(ctx, &e),
+    };
+    let row = match read_row(ctx, job) {
+        Ok(read) => read.row,
+        Err(code) => return code,
+    };
+    let waits = match open_reader(&ctx.db).and_then(|r| match r {
+        Some(r) => show::wait_states(&r, &row.waits),
+        None => Ok(Vec::new()),
+    }) {
+        Ok(w) => w,
+        Err(e) => return report(ctx, &e),
+    };
+    let now = if waits.is_empty() && row.not_before.is_none() {
+        "開始前不用等別件".to_string()
+    } else {
+        text::waits_line(&waits, row.not_before, super::now())
+    };
+    let rest = stays(ctx, job, &applied).unwrap_or_default();
+    say(&format!(
+        "改好了：工作 {job}「{}」{now}（第 {} 版）{rest}",
+        text::plain(&title),
         applied.version
     ));
     0

@@ -129,7 +129,7 @@ enum Request {
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
-    /// 從統籌工作底下拿出來（規則在 `rearrange.rs`）。
+    /// 從統籌工作底下拿出來、改要等誰（規則在 `rearrange.rs`）。
     Rearrange(Box<RearrangeAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
@@ -505,8 +505,9 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
-    /// 從統籌工作底下拿出來。修改次數對不上回 `Stale`，不能拿回 `RearrangeRefused`，都什麼都沒寫、不發通知。
-    /// 統籌工作同一筆多一筆歷史、版本加一；兩件都發通知。
+    /// 從統籌工作底下拿出來，或改還沒開始的要等誰。修改次數對不上回 `Stale`，不收回 `RearrangeRefused`
+    /// （要多等的那件不存在回 `NoSuchJob`），都什麼都沒寫、不發通知。
+    /// 在統籌工作底下的，統籌工作同一筆多一筆歷史、版本加一；兩件都發通知。
     pub fn rearrange(&self, act: RearrangeAct) -> Result<Applied, StoreError> {
         self.ask(|reply| Request::Rearrange(Box::new(act), reply))
     }
@@ -1965,8 +1966,7 @@ fn insert_job_under(
 /// 新工作加在統籌工作 `under` 底下的哪個位置。不能加的回 `BadUnder`：
 /// - 只收停在開著的子工作格的；不看它在不在本週（移出本週照樣加得了，只有核准結束要在本週）。
 /// - 不能互相等：`after` 的哪一件會等到 `under`，`under` 又要等新的這件結束才核准得了，兩邊永遠不動。
-///   往外找的兩種邊：還沒開始的等它要等的；停在子工作格的等這一次執行底下還沒結束的
-///   （所以要等 `under` 的上層時，從上層往下就會走到 `under`）。
+///   怎麼往外找在 `rearrange.rs` 的 `way_to`，跟改要等誰同一份。
 ///
 /// 拿掉任一個檢查，`tests/engine_lead.rs` 的 `only_an_open_step_takes_more`、`one_that_would_wait_for_its_own_lead_is_refused` 會紅。
 fn place_under(
@@ -2006,18 +2006,8 @@ fn place_under(
             ));
         }
     };
-    // 用 UNION 去重，繞圈也跑得完。
-    let sql = format!(
-        "WITH RECURSIVE reach(id) AS (SELECT ?2 UNION \
-           SELECT w.waits_for FROM reach r JOIN jobs j ON j.id = r.id AND j.status = 'pending' \
-             JOIN job_waits w ON w.job_id = j.id UNION \
-           SELECT c.id FROM reach r JOIN jobs p ON p.id = r.id AND p.status = 'waiting_children' \
-             JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run AND {}) \
-         SELECT EXISTS (SELECT 1 FROM reach WHERE id = ?1)",
-        super::read::child_busy("c")
-    );
     for id in after {
-        if tx.query_row(&sql, [under, *id], |r| r.get(0))? {
+        if apply::rearrange::way_to(tx, *id, under)?.is_some() {
             let how = if *id == under {
                 "新的這件要等它做完".to_string()
             } else {

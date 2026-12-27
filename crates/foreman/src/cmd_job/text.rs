@@ -320,6 +320,13 @@ pub fn ci_skipped(seen: bool) -> &'static str {
     }
 }
 
+/// 「多等工作 23、不等工作 21」。
+fn order_change(added: &[JobId], removed: &[JobId]) -> String {
+    let more = added.iter().map(|id| format!("多等工作 {id}"));
+    let less = removed.iter().map(|id| format!("不等工作 {id}"));
+    more.chain(less).collect::<Vec<_>>().join("、")
+}
+
 /// 歷史的一筆。
 pub fn note(n: &Note, steps: &Steps) -> String {
     match n {
@@ -418,6 +425,22 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::ChildDetached { job, title, why } => {
             format!("底下的工作 {job}「{title}」拿出去了：{why}")
         }
+        Note::WaitsChanged {
+            added,
+            removed,
+            why,
+            ..
+        } => format!("改了先後，{}：{why}", order_change(added, removed)),
+        Note::ChildWaitsChanged {
+            job,
+            title,
+            added,
+            removed,
+            why,
+        } => format!(
+            "底下的工作 {job}「{title}」改了先後，{}：{why}",
+            order_change(added, removed)
+        ),
         Note::TableSwitched {
             from,
             to,
