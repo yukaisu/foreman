@@ -2794,6 +2794,49 @@ fn hold_plan_marks_shows_and_only_the_user_takes_it_off() {
         "{}",
         o.out
     );
+    assert!(
+        o.first().contains("；風險還是高，計畫照舊停下等使用者核准"),
+        "{}",
+        o.out
+    );
     let show = p.run(&["job", "show", "1"]).out;
     assert!(!show.contains("要使用者本人看計畫："), "{show}");
+    let left = "風險：標過要使用者本人看而改成高，標記拿掉了，風險沒有改回低\n";
+    assert!(show.contains(left), "{show}");
+}
+
+/// 計畫已經過了才標：指令與 `job show` 都講明正在做的不受影響、退回重寫才停。
+#[test]
+fn hold_plan_after_the_plan_passed_says_so() {
+    use foreman::store::Act;
+    let p = site("hold-plan-late");
+    std::fs::write(p.dir.join("a.md"), "寫計畫").unwrap();
+    let table = p.dir.join("planned.toml");
+    let text = PLANNED.replace(
+        "title = \"核准計畫\"\n",
+        "title = \"核准計畫\"\nask = \"approve_plan\"\n",
+    ) + "\n[[step]]\nid = \"code\"\nkind = \"ai\"\nprompt = \"a.md\"\n";
+    std::fs::write(&table, text).unwrap();
+    let mut new = vec!["job", "new", table.to_str().unwrap(), "--project", "demo"];
+    new.extend(["--title", "匯出待辦", "--given", "risk=low", "--now"]);
+    new.extend(["--risk-why", "只加一個新指令"]);
+    let o = p.run(&new);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let row = || readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+    let run = row().job.status.run().unwrap();
+    with_writer(&p.db, |h| {
+        let done = store_common::passed(run, None);
+        h.apply(Act::new(1, done, foreman::store::Actor::Program))
+            .unwrap();
+    });
+    let seen = row().version.to_string();
+    let o = p.run(&["job", "hold-plan", "1", "--seen", &seen, "--why", "先看"]);
+    let late = "這份計畫已經過了，正在做的不受影響；退回重寫時才會停下給使用者看";
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.first().contains(late), "{}", o.out);
+    let show = p.run(&["job", "show", "1"]).out;
+    assert!(show.contains(late), "{show}");
+    let seen = row().version.to_string();
+    let o = p.run(&["job", "hold-plan", "1", "--seen", &seen, "--off"]);
+    assert!(!o.first().contains("照舊停下"), "{}", o.out);
 }

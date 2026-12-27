@@ -630,3 +630,97 @@ fn lowering_the_risk_on_the_page_takes_the_mark_off() {
     plan_reviewed(&w, id, Some("不用"));
     assert_eq!(at(&w, id), "code");
 }
+
+/// 標了之後才換到條件不一樣的新版步驟表：核准計畫那一關的條件不成立也照停，審計畫的 AI 答的「要」也記得下來。
+/// 換表：新版才有風險、之後補成低；新版多一個條件而這件不符合。沒標的照條件跳過。拿掉 `decide` 的 `held_here` 會紅。
+#[test]
+fn a_marked_plan_stops_after_switching_to_a_table_with_other_conditions() {
+    let when = "when = [{ fact = \"risk\", op = \"ne\", value = \"low\" }]\n";
+    let fact = "[facts.risk]\ntype = \"string\"\ngiven = true\n";
+    let no_risk = TABLE.replace(when, "").replace(fact, "");
+    let sized = (TABLE.replace(
+        when,
+        "when = [{ fact = \"size\", op = \"eq\", value = \"big\" }]\n",
+    ))
+    .replace(
+        fact,
+        &format!("{fact}\n[facts.size]\ntype = \"string\"\ngiven = true\n"),
+    );
+    for (name, old, new, given, missing, value) in [
+        ("risk", no_risk.as_str(), TABLE, None, "risk", "low"),
+        ("size", TABLE, sized.as_str(), Some("high"), "size", "small"),
+    ] {
+        for marked in [true, false] {
+            let mut w = World::empty(&format!("look-switch-{name}-{marked}"));
+            let publish = |w: &World, table: &str| {
+                let p = Publish {
+                    snapshot: snapshot_of(table, ASKS),
+                    trial: false,
+                    why: Words::new("改條件").unwrap(),
+                };
+                w.h.publish_table(p, By::Cli).unwrap();
+            };
+            publish(&w, old);
+            let id = w.open_with("a", "計畫要不要看", old, true, |j| {
+                j.given = (given.iter())
+                    .map(|r| ("risk".to_string(), Fact::Str((*r).to_string())))
+                    .collect();
+                j.snapshot = snapshot_of(old, ASKS);
+            });
+            publish(&w, new);
+            to_direction(&w, id, false);
+            if marked {
+                hold(&w, id);
+            }
+            let to_new = SwitchAct {
+                job: id,
+                to: 2,
+                how: SwitchHow::MoveOn,
+                why: Words::new("照新版").unwrap(),
+                seen: now(&w, id).row.version,
+                by: By::Cli,
+            };
+            w.h.switch_table(to_new).unwrap();
+            let run = w.run(id);
+            w.event(id, Event::Approve { run }, web(&w, id));
+            let answer = if marked { "會刪資料" } else { "不用" };
+            plan_reviewed_any(&w, id, answer);
+            if let Status::WaitingYou {
+                run,
+                why: Why::MissingFact { fact },
+                ..
+            } = now(&w, id).row.job.status
+            {
+                assert_eq!(fact, missing);
+                let value = Fact::Str(value.to_string());
+                w.event(id, Event::GiveFact { run, fact, value }, cli(&w, id));
+            }
+            let want = if marked { "停 ok" } else { "code" };
+            assert_eq!(at(&w, id), want, "{name}，標了：{marked}");
+            if marked {
+                assert_eq!(said(&w, id).2.as_deref(), Some("會刪資料"), "{name}");
+                let run = w.run(id);
+                w.event(id, Event::Approve { run }, web(&w, id));
+                assert_eq!(at(&w, id), "code", "{name}：你核准就往下走");
+            }
+        }
+    }
+}
+
+/// 寫完計畫、審過；停在哪不管（可能停下要補資料）。
+fn plan_reviewed_any(w: &World, id: JobId, look: &str) {
+    give(w, id, true, None);
+    give(w, id, true, Some(look));
+}
+
+/// 放棄的工作，標記拿不掉也標不上：已經結束了。
+#[test]
+fn a_dropped_job_keeps_its_mark() {
+    let mut w = World::empty("look-dropped");
+    let id = open(&mut w, "a", "low", ASKS);
+    hold(&w, id);
+    store_common::drop_job(&w.h, id, "不做了", web(&w, id)).unwrap();
+    let r = look(&w, id, false, None, cli(&w, id), false);
+    assert!(matches!(r, Err(StoreError::Refused(Refusal::Finished))));
+    assert!(mark(&w, id).is_some());
+}

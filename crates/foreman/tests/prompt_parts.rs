@@ -1299,6 +1299,20 @@ fn the_risk_line_knows_about_marks_and_the_plan_tick() {
     }
 }
 
+/// 表裡沒有審計畫的格子：勾了〔計畫審過就直接做〕也過不了核准計畫，不能寫「不會停」。
+#[test]
+fn the_plan_tick_means_nothing_without_a_plan_review() {
+    let mut r = rig("tick-no-review");
+    let job = r.open(TABLE, "high", Brief::default());
+    let sql = "INSERT INTO grants VALUES (?1, 'plan', 1, NULL, 'web', 1)";
+    let db = rusqlite::Connection::open(&r.db).unwrap();
+    db.execute(sql, [job]).unwrap();
+    has(
+        &r.prompt(job),
+        &["計畫寫好後會停在「核准計畫」給使用者看。\n"],
+    );
+}
+
 /// 專案登記的「一定要使用者本人按〔合併〕的檔」只印給審計畫、題目問過要不要先看的那格；同一個 repo 的登記合起來算，沒登記的不印。
 #[test]
 fn the_plan_reviewer_sees_which_files_need_the_user_to_merge() {

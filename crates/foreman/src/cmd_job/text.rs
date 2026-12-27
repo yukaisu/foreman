@@ -330,6 +330,9 @@ fn order_change(added: &[JobId], removed: &[JobId]) -> String {
     more.chain(less).collect::<Vec<_>>().join("、")
 }
 
+/// 計畫已經過了才標（或標了、你核准過）的那句。
+pub const PLAN_LATE: &str = "這份計畫已經過了，正在做的不受影響；退回重寫時才會停下給使用者看";
+
 /// 誰標的（`plan_looks.who`）。
 pub fn look_by(who: &str) -> &'static str {
     match who {

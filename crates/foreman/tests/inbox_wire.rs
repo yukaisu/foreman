@@ -646,6 +646,7 @@ fn applied() -> Applied {
             criteria: Default::default(),
             conflicts: BTreeMap::from([(0, 1)]),
             looked: "ab".to_string(),
+            plan_held: false,
         },
         place: Place::ThisWeek,
         started: true,

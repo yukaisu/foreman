@@ -33,6 +33,7 @@ use super::{Ctx, new, no_db, open_reader, report, show};
 use crate::cmd_table::say;
 use crate::engine::program::github::fix_from_merge;
 use crate::inbox::door::Door;
+use crate::store::risk;
 use crate::store::{
     Act, Actor, Applied, By, JobId, JobRow, LookAct, Move, MoveAct, Read, Readable, Rearrange,
     RearrangeAct, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
@@ -811,19 +812,47 @@ pub fn hold_plan(ctx: &Ctx, job: JobId, seen: i64, why: Option<Words>) -> u8 {
         Err(e) => return report(ctx, &e),
     };
     let title = text::plain(&title);
+    let (late, still) = after_hold(ctx, job);
     if on {
-        say(&format!(
-            "標好了：工作 {job}「{title}」的計畫要使用者本人看過才開始做（第 {} 版）",
-            applied.version
-        ));
+        let what = if late {
+            format!("標好了：工作 {job}「{title}」。{}", text::PLAN_LATE)
+        } else {
+            format!("標好了：工作 {job}「{title}」的計畫要使用者本人看過才開始做")
+        };
+        say(&format!("{what}（第 {} 版）", applied.version));
         return 0;
     }
     let rest = stays(ctx, job, &applied).unwrap_or_default();
+    let rest = match still {
+        true => format!("；風險還是高，計畫照舊停下等使用者核准{rest}"),
+        false => rest,
+    };
     say(&format!(
         "拿掉了：工作 {job}「{title}」的計畫不再指定要使用者本人看（第 {} 版）{rest}",
         applied.version
     ));
     0
+}
+
+/// 標上、拿掉之後再讀一次：（計畫是不是已經過了, 沒標了但照風險還是會停）。讀不到就都當沒有，只少印一句。
+fn after_hold(ctx: &Ctx, job: JobId) -> (bool, bool) {
+    let read = || -> Result<(bool, bool), StoreError> {
+        let Some(reader) = open_reader(&ctx.db)? else {
+            return Ok((false, false));
+        };
+        let Some(Read::Ok(r)) = reader.job(job)? else {
+            return Ok((false, false));
+        };
+        let Some(table) = &r.table else {
+            return Ok((false, false));
+        };
+        let late = reader.plan_look(&r)?.is_some_and(|l| l.late);
+        let still = !crate::store::plan_passed(table, &r.row.job)
+            && risk::will_stop(table, &r.row.job) == Some(true)
+            && !reader.plan_agreed(job, table)?;
+        Ok((late, still))
+    };
+    read().unwrap_or_default()
 }
 
 /// 換好之後印一行：「<head> demo-gates 表第 2 版，<how>，<現在的狀態>（第 N 版）」。表名與版號寫完後讀一次（只讀）。

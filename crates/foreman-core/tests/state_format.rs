@@ -38,6 +38,7 @@ fn job(status: Status) -> Job {
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        plan_held: false,
     }
 }
 
@@ -194,6 +195,7 @@ fn a_job_with_every_field_filled() {
         criteria: Default::default(),
         conflicts: BTreeMap::from([(2, 1)]),
         looked: "ab".to_string(),
+        plan_held: false,
     };
     let want = concat!(
         r#"{"status":{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"gate"}},"#,

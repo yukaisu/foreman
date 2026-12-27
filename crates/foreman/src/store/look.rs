@@ -5,15 +5,17 @@
 //!
 //! 刻意這樣，改之前先讀：
 //! - 標了一定停靠兩道。一道是 `grant.rs` 的 `pass_one`：有標記，哪一種授權都不能代使用者過核准計畫那一關。
-//!   另一道是標上的同一筆把低風險改成高：低風險會讓那一關整個跳過，走不到 `pass_one`。所以審計畫的 AI 答「要」時，
-//!   風險要在算下一步之前改（`from_review`），換回舊版步驟表時要補回高（`keep_high`）。
+//!   另一道是 `foreman-core` 的 `decide`：讀出工作時把標了沒填進 `Job::plan_held`，那一關有條件要跳過也照停。
+//!   只在標上那一刻看條件不夠：之後換到別版步驟表、補了資料，條件都可能變成不成立。
+//!   標上的同一筆把低風險改成高，是讓題目、`job show` 與畫面照「會停」寫；換回舊版步驟表時補回高（`keep_high`）。
 //! - 誰都能標，只有使用者本人拿得掉。這裡也擋編輯器裡的 AI 與程式，不只靠指令那層。
 //! - 審計畫的 AI 沒答當成要：漏答就放過的話，這一題等於沒問。舊版題目沒問過這題的不算漏答，不標（`asked`）。
 //!   這輪說要、下一輪說不用，標記照留：它改口時使用者還沒看過。
 //! - 拿掉會怎樣（`Off`）先算給畫面看，按下去走的是同一組判斷：方向確認那關問 `lowers`，停在核准計畫問 `grant::plan_would_pass`。
 //!   兩邊各寫一套的話，畫面會說「會開始做」、實際卻沒開始。
 //!
-//! 每道檢查拿掉，`tests/store_look.rs` 都有一支會紅。
+//! 拿掉檢查會紅的測試多半在 `tests/store_look.rs`；`keep_high` 在 `tests/job_upgrade.rs`，指令那層在 `tests/cli_job.rs`。
+//! `from_review` 比執行編號那句拿掉不會紅：舊的執行編號後面 `decide` 會再擋。
 
 use super::{
     Change, Loaded, change_state, checked, frozen, grant, load, parse_state, thaw, unchanged,
@@ -23,7 +25,6 @@ use crate::store::{Act, Actor, Applied, By, JobId, LookAct, Millis, StoreError, 
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
-use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, Table, Value};
@@ -103,9 +104,7 @@ pub(in crate::store) fn look_of(
     let Some(mark) = mark_of(conn, job)? else {
         return Ok(None);
     };
-    let gate = approve_gate(table);
-    let at = step_of(&state.status);
-    let late = at.zip(gate).is_some_and(|(at, gate)| at > gate);
+    let late = plan_passed(table, state);
     let off = if late {
         Off::Later
     } else if stops_at(table, state, GateKind::ApprovePlan) {
@@ -195,7 +194,7 @@ fn plan_on(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Stor
         }
         _ => {}
     }
-    if !worth(&table, &job)? {
+    if approve_gate(&table).is_none() {
         return refuse(act, "它的步驟表沒有核准計畫那一關，標了沒有用");
     }
     let (state, risk_from) = raised(&job);
@@ -265,7 +264,7 @@ pub(super) fn from_review(
         _ => None,
     };
     let said = said.map(str::trim).filter(|s| !s.is_empty());
-    if said == Some(LOOK_FIRST_NO) || !worth(table, &job)? {
+    if said == Some(LOOK_FIRST_NO) || approve_gate(table).is_none() {
         return Ok(None);
     }
     let why = said.unwrap_or(NO_ANSWER).to_string();
@@ -319,6 +318,7 @@ pub(super) fn save(
 pub(super) fn keep_high(tx: &Transaction, id: JobId, job: &mut Job) -> Result<(), StoreError> {
     if marked(tx, id)? {
         *job = raised(job).0;
+        job.plan_held = true;
     }
     Ok(())
 }
@@ -338,18 +338,11 @@ pub(super) fn with_risk(job: &Job, to: &str) -> Job {
     job
 }
 
-/// 標了有沒有用：表裡有核准計畫那一關，而且風險是高時那一關一定會停。
-fn worth(table: &Table, job: &Job) -> Result<bool, StoreError> {
-    if approve_gate(table).is_none() {
-        return Ok(false);
-    }
-    let gate = plan_gate(table, &raised(job).0.facts).map_err(StoreError::Refused)?;
-    Ok(matches!(gate, PlanGate::Stops { .. }))
-}
-
-/// 使用者在網頁標得上：停在方向確認、沒標過、標了有用（按鈕列不列問它；寫入那筆自己再查一次）。
-pub fn web_may_mark(table: &Table, job: &Job) -> bool {
-    stops_at(table, job, GateKind::ConfirmDirection) && worth(table, job).unwrap_or(false)
+/// 已經走過核准計畫那一關。
+pub fn plan_passed(table: &Table, state: &Job) -> bool {
+    let at = step_of(&state.status);
+    at.zip(approve_gate(table))
+        .is_some_and(|(at, gate)| at > gate)
 }
 
 /// 核准計畫那一關是第幾格。

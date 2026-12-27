@@ -4094,7 +4094,8 @@ fn risk_text(
     // 說了不會停、或還不知道停不停的才要講例外；本來就會停、或沒有那一關的不講。
     let passes = match gate {
         PlanGate::NoPlan | PlanGate::NoGate => false,
-        PlanGate::Stops { .. } => !stops.marked && (stops.through || stops.agreed),
+        _ if stops.marked => false,
+        PlanGate::Stops { .. } => stops.through || stops.agreed,
         PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
     };
     let mut text = match gate {
@@ -4102,7 +4103,11 @@ fn risk_text(
         PlanGate::NoGate => {
             "這張步驟表沒有核准計畫那一關，計畫不會給使用者看；把這件事寫進方向確認。\n".to_string()
         }
-        PlanGate::Stops { title } if stops.marked => {
+        PlanGate::Stops { title }
+        | PlanGate::Skips { title, .. }
+        | PlanGate::Later { title, .. }
+            if stops.marked =>
+        {
             format!("這份計畫標了要使用者本人看：寫好、審過後一定會停在「{title}」給使用者看。\n")
         }
         PlanGate::Stops { title } | PlanGate::Later { title, .. } if stops.through => format!(
@@ -4148,7 +4153,7 @@ fn risk_text(
     if let Some(why) = &row.risk_why {
         // 標了要使用者本人看而一起改高的：當初標低的理由不能接在「高」後面。
         if origin.is_some_and(|o| risk::raised_by_mark(&o, &row.job)) {
-            text.push_str(&format!("風險：{}\n", risk::RAISED));
+            text.push_str(&format!("風險：{}\n", risk::raised_text(stops.marked)));
             return Ok(Some(text));
         }
         let head = match changed {

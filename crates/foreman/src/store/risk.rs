@@ -43,8 +43,14 @@ pub struct Origin {
 }
 
 /// 風險跟開工作時標的不同、卻不是使用者改的：標了要使用者本人看，一起改高的。
-/// 當初標低的理由不能接在「高」後面，改寫這一句。
-pub const RAISED: &str = "標了要使用者本人看，改成高";
+/// 當初標低的理由不能接在「高」後面，改寫 `raised_text` 那句。
+pub fn raised_text(marked: bool) -> &'static str {
+    if marked {
+        "標了要使用者本人看，改成高"
+    } else {
+        "標過要使用者本人看而改成高，標記拿掉了，風險沒有改回低"
+    }
+}
 
 pub fn raised_by_mark(origin: &Origin, job: &Job) -> bool {
     !origin.by_you && origin.first.is_some() && value(job) != origin.first

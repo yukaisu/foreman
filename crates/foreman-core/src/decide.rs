@@ -47,6 +47,7 @@
 //!   沒寫 `reject_to` 的退回等於取消整件，要收掉走放棄（留得下原因）。
 
 use crate::criteria::{self, Criteria, Locked, Report, Verdict};
+use crate::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use crate::place::Place;
 use crate::table::{
     Body, CI_FILES, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WRAP_UP,
@@ -100,6 +101,10 @@ pub struct Job {
     /// 舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub looked: String,
+    /// 這件的計畫標了要使用者本人看：核准計畫那一關不照條件跳過（`next`）。
+    /// 不存進狀態：標記只有資料檔的 `plan_looks` 一份，讀出工作的那一方填；別處讀出來的都是 false。
+    #[serde(skip)]
+    pub plan_held: bool,
 }
 
 /// 八種狀態。帶 `run` 的三種，回報與你的回答都要帶同一個編號才收。
@@ -698,6 +703,7 @@ pub fn new_job(table: &Table, given: BTreeMap<String, Value>) -> Result<Job, Ref
         criteria: Criteria::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        plan_held: false,
     })
 }
 
@@ -1150,7 +1156,9 @@ impl<'a> Walk<'a> {
                     self.job.lists.remove(&s);
                     // 核准過的條件變了：會跳過的關卡也要停下給人看。
                     // 拿掉 `tests/criteria_again.rs` 風險低那兩列會紅。
-                    if replaces_locked(self.table, &self.job, s) {
+                    // 標了要使用者本人看計畫的，核准計畫那一關也一樣：換過步驟表、之後才補的資料都可能讓條件不成立。
+                    // 拿掉 `foreman` 的 `tests/store_look.rs`「換表」那支會紅。
+                    if replaces_locked(self.table, &self.job, s) || self.held_here(s) {
                         self.bump(s)?;
                         return self.stop(s, Why::Gate);
                     }
@@ -1409,6 +1417,12 @@ impl<'a> Walk<'a> {
         } else {
             None
         })
+    }
+
+    /// 第 `s` 格是核准計畫，而這件標了要使用者本人看。
+    fn held_here(&self, s: usize) -> bool {
+        self.job.plan_held
+            && gate_ask(ask_at(self.table, s)) == GateAsk::Kind(GateKind::ApprovePlan)
     }
 
     /// 鎖的關卡核准或被跳過時鎖住完成條件。已經鎖了：草稿不同就換成下一版（要有人核准）、一樣就只清掉草稿；

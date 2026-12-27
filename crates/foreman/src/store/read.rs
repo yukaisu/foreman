@@ -916,6 +916,14 @@ impl Reader {
         grant::plan_agreed(&self.conn, job, table)
     }
 
+    /// 同 `plan_mark`，加上計畫是不是已經過了、拿掉會怎樣；沒標、步驟表讀不出來是 `None`。
+    pub fn plan_look(&self, r: &Readable) -> Result<Option<super::Look>, StoreError> {
+        match &r.table {
+            Some(t) => super::apply::look::look_of(&self.conn, r.row.id, t, &r.row.job),
+            None => Ok(None),
+        }
+    }
+
     /// 這件的計畫標成要使用者本人看：誰標的、為什麼；沒標是 `None`。
     pub fn plan_mark(&self, job: JobId) -> Result<Option<Mark>, StoreError> {
         super::apply::look::mark_of(&self.conn, job)

@@ -100,6 +100,8 @@ struct Loaded {
     title: String,
     stream: Option<String>,
     waiting_since: Option<Millis>,
+    /// 標了「計畫要使用者本人看」（`look.rs`）；`parse_state` 填進 `Job::plan_held`。
+    held: bool,
 }
 
 /// 這次要寫進工作那一列的東西。`state` 是 `None` 表示狀態沒變（只改去處、只記按過開始），
@@ -178,10 +180,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         }
         None => act.event.clone(),
     };
-    // 審計畫的 AI 說要先給使用者看：算下一步之前先把風險改高，不然低風險會跳過核准計畫那一關。
+    // 審計畫的 AI 說要先給使用者看：算下一步之前就要當成標了，不然低風險會跳過核准計畫那一關。
     // 拿掉 tests/store_look.rs「風險低、答要」會紅。
     let looked = look::from_review(tx, &row, act)?;
     if let Some((state, ..)) = &looked {
+        row.held = true;
         row.state.clone_from(state);
     }
     // 合併那關：核准一定要帶你看到的是 PR 哪一版（只有網頁〔合併〕帶），不然走到合併那格會停住。
@@ -940,6 +943,7 @@ fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
         title,
         stream,
         waiting_since,
+        held: look::marked(tx, id)?,
     })
 }
 
@@ -949,10 +953,12 @@ pub(super) fn parse_place(s: &str) -> Result<Place, StoreError> {
 }
 
 fn parse_state(row: &Loaded) -> Result<Job, StoreError> {
-    serde_json::from_str(&row.state).map_err(|e| StoreError::BadState {
+    let mut job: Job = serde_json::from_str(&row.state).map_err(|e| StoreError::BadState {
         job: row.id,
         detail: e.to_string(),
-    })
+    })?;
+    job.plan_held = row.held;
+    Ok(job)
 }
 
 /// 讀回凍結的表與存的狀態。只讀。
@@ -2366,7 +2372,8 @@ pub(super) fn switch_back(
         job: act.job,
         detail,
     };
-    let before: Job = serde_json::from_str(&from_state).map_err(|e| bad(e.to_string()))?;
+    let mut before: Job = serde_json::from_str(&from_state).map_err(|e| bad(e.to_string()))?;
+    before.plan_held = row.held;
     // 換過去之後開始做過任何一格就不收：在新版做過的事抹不乾淨。叫 AI、跑程式、開子工作
     // 那格一進去就開一列執行，所以只查 runs，不另查子工作與對外動作紀錄。
     let last_run = sql_int(before.last_run)?;
