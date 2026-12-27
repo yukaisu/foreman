@@ -70,6 +70,7 @@ pub fn project() -> Project {
         ui_paths: None,
         lessons: None,
         pr_title: None,
+        keep_running: None,
         pick: None,
     }
 }

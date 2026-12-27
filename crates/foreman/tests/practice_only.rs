@@ -28,6 +28,7 @@ fn project(remote: Option<&str>) -> Project {
         ui_paths: None,
         lessons: None,
         pr_title: None,
+        keep_running: None,
     }
 }
 

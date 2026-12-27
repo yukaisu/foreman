@@ -132,6 +132,7 @@ fn rig(name: &str, ui: Option<&[&str]>, ai: impl FnMut(&Order) -> Answer + 'stat
         ui_paths: ui.map(|u| u.iter().map(|p| (*p).to_string()).collect()),
         lessons: None,
         pr_title: None,
+        keep_running: None,
         ..r.site.project()
     };
     r.h.set_project(project, By::Cli).unwrap();

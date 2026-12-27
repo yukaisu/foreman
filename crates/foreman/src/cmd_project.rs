@@ -3,8 +3,8 @@
 //!
 //! `set` 沒給的從 repo 讀：主分支看 `origin/HEAD`，讀不到就要求給 `--branch`；遠端看 origin 的網址（`--local` 表示不用遠端）。
 //! 檢查腳本、「改了哪裡先跑哪種」（`--pick`）、哪些檔算畫面（`--ui-paths`、`--no-ui`）、教訓檔（`--lessons`）、
-//! PR 標題的格式（`--pr-title`）不一樣：沒給就沿用上次登記的，
-//! 要清掉寫 `--no-checks`、`--no-pick`、`--no-lessons`、`--no-pr-title`（畫面那樣沒有「變回沒登記」）；
+//! PR 標題的格式（`--pr-title`）、換檔時不用等的程式（`--keep-running`）不一樣：沒給就沿用上次登記的，
+//! 要清掉寫 `--no-checks`、`--no-pick`、`--no-lessons`、`--no-pr-title`、`--no-keep-running`（畫面那樣沒有「變回沒登記」）；
 //! 專案換了位置就不沿用，另印一句。沒給就清空的話，補一樣會默默掉另一樣。
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
 //! 登記好、還沒查過（或內容變了）就自己開一件「查專案」的工作（`tables/project-check.toml`，編在執行檔裡）；`check` 再查一次。
@@ -96,7 +96,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             let (keep_checks, keep_pick, keep_ui) =
                 (set.checks.is_none(), set.pick.is_none(), set.ui.is_none());
             let (keep_lessons, keep_pr_title) = (set.lessons.is_none(), set.pr_title.is_none());
-            let mut project = match check(set) {
+            let keep_running = set.keep_running.is_none();
+            let mut project = match check(*set) {
                 Ok(p) => p,
                 Err(all) => {
                     eprintln!("{}", all.join("\n"));
@@ -139,6 +140,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     if keep_pr_title {
                         project.pr_title.clone_from(&old.pr_title);
                     }
+                    if keep_running {
+                        project.keep_running.clone_from(&old.keep_running);
+                    }
                     false
                 }
                 Some(old) => {
@@ -147,6 +151,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                         || (keep_ui && old.ui_paths.is_some())
                         || (keep_lessons && old.lessons.is_some())
                         || (keep_pr_title && old.pr_title.is_some())
+                        || (keep_running && old.keep_running.is_some())
                 }
                 None => false,
             };
@@ -181,13 +186,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             } else {
                 Vec::new()
             };
-            // 哪些檔算畫面、教訓檔、PR 標題的格式跟跑不跑得起來無關，只改它們不用重查（`set_project` 也不清查過的結果）。
+            // 哪些檔算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式跟跑不跑得起來無關，只改它們不用重查（`set_project` 也不清查過的結果）。
             let same = old.is_some_and(|old| {
                 let now = project.clone();
                 Project {
                     ui_paths: now.ui_paths,
                     lessons: now.lessons,
                     pr_title: now.pr_title,
+                    keep_running: now.keep_running,
                     ..old
                 } == project
             });
@@ -223,9 +229,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             if let Some(rule) = &project.pr_title {
                 say(&format!("PR 標題的格式：{}", title::say_rule(rule)));
             }
+            if let Some(keep) = &project.keep_running {
+                say(&format!("換檔時不用等的程式：{}", keep.join("、")));
+            }
             if moved {
                 say(
-                    "專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔、PR 標題的格式沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons、--pr-title 再登記一次",
+                    "專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons、--pr-title、--keep-running 再登記一次",
                 );
             }
             if was_auto {
@@ -353,7 +362,7 @@ fn wait_note(door: &Door) -> &'static str {
 }
 
 enum Sub {
-    Set(Set),
+    Set(Box<Set>),
     Check(String),
     /// 改回要等你按〔開始〕的專案。
     AutoStartOff(String),
@@ -377,6 +386,8 @@ struct Set {
     lessons: Option<Option<PathBuf>>,
     /// 同 `checks`，`--no-pr-title` 與 `--pr-title`。
     pr_title: Option<Option<String>>,
+    /// 同 `checks`，`--no-keep-running` 與 `--keep-running`。
+    keep_running: Option<Option<Vec<String>>>,
 }
 
 struct Parsed {
@@ -394,9 +405,9 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
         let text = arg.to_string_lossy().into_owned();
         match text.as_str() {
             "--local" | "--no-checks" | "--no-pick" | "--no-ui" | "--no-lessons"
-            | "--no-pr-title" | "--on" | "--off" => flags.push((text, None)),
+            | "--no-pr-title" | "--no-keep-running" | "--on" | "--off" => flags.push((text, None)),
             "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" | "--ui-paths"
-            | "--lessons" | "--pr-title" => match it.next() {
+            | "--lessons" | "--pr-title" | "--keep-running" => match it.next() {
                 Some(v) if !v.to_string_lossy().starts_with("--") => {
                     flags.push((text, Some(v.clone())))
                 }
@@ -428,6 +439,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
     let ui = take("--ui-paths").map(|u| u.to_string_lossy().into_owned());
     let lessons = take("--lessons").map(PathBuf::from);
     let pr_title = take("--pr-title").map(|t| t.to_string_lossy().into_owned());
+    let keep = take("--keep-running").map(|k| k.to_string_lossy().into_owned());
     let has = |flag: &str| flags.iter().any(|(f, _)| f == flag);
     let (local, no_checks, no_pick) = (has("--local"), has("--no-checks"), has("--no-pick"));
     let sub = match sub.as_deref() {
@@ -521,6 +533,13 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                 (false, ui) => ui.map(|u| u.split(',').map(str::to_string).collect()),
             };
             errors.extend(bad_paths("--ui-paths", ui.iter().flatten()));
+            let no_keep = has("--no-keep-running");
+            if no_keep && keep.is_some() {
+                errors.push("--keep-running 與 --no-keep-running 只能給一個".to_string());
+            }
+            let keep: Option<Vec<String>> =
+                keep.map(|k| k.split(',').map(str::to_string).collect());
+            errors.extend(bad_paths("--keep-running", keep.iter().flatten()));
             let mut picked = Vec::new();
             for text in &picks {
                 match pick_of(text) {
@@ -528,7 +547,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                     Err(all) => errors.extend(all),
                 }
             }
-            Sub::Set(Set {
+            Sub::Set(Box::new(Set {
                 name,
                 path: path.map(PathBuf::from).unwrap_or_default(),
                 branch,
@@ -554,7 +573,8 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                 } else {
                     pr_title.map(Some)
                 },
-            })
+                keep_running: if no_keep { Some(None) } else { keep.map(Some) },
+            }))
         }
         _ => {
             errors.push("project 後面要接 set、check、auto-start 或 list".to_string());
@@ -722,6 +742,7 @@ fn check(set: Set) -> Result<Project, Vec<String>> {
         ui_paths: set.ui,
         lessons,
         pr_title: set.pr_title.flatten(),
+        keep_running: set.keep_running.flatten(),
     };
     errors.extend(no_script(&project));
     if !errors.is_empty() {
@@ -796,8 +817,10 @@ fn list(ctx: &Ctx) -> u8 {
         let pr_title = (p.pr_title.as_ref()).map_or_else(String::new, |r| {
             format!("，PR 標題的格式 {}", title::say_rule(r))
         });
+        let keep = (p.keep_running.as_ref())
+            .map_or_else(String::new, |v| format!("，換檔時不用等 {}", v.join("、")));
         say(&format!(
-            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}{pr_title}，畫面 {}；{auto}；{}",
+            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}{pr_title}{keep}，畫面 {}；{auto}；{}",
             p.name,
             p.path,
             p.branch,

@@ -332,6 +332,7 @@ impl Cli {
                 ui_paths: None,
                 lessons: None,
                 pr_title: None,
+                keep_running: None,
             };
             w.handle().set_project(project, By::Cli).unwrap();
         }

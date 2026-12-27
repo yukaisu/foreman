@@ -13,6 +13,7 @@ mod workspace_common;
 
 use foreman::local_repo::update::{Door, Why};
 use foreman::local_repo::{FRESH, LATER, LIST, LocalRepos, Look, OLD, SOON, Seen};
+use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{ALERT_LOCAL_REPO, AlertWrite, By, Millis, Project};
 use rusqlite::{Connection, params};
@@ -59,6 +60,7 @@ fn project(name: &str) -> Project {
         ui_paths: None,
         lessons: None,
         pr_title: None,
+        keep_running: None,
     }
 }
 
@@ -482,4 +484,26 @@ fn the_real_program_updates_your_copy() {
     assert_eq!(kept, "也是我改的\n");
     assert!(run.stop().success());
     assert!(said().contains("demo 合併後更新好了："), "{}", said());
+}
+
+/// 看哪些專案要更新時，登記的每一欄都讀得到，合併時間與提醒開著沒有也沒有錯位。
+#[test]
+fn merged_projects_carry_the_whole_registration() {
+    let d = Desk::new("whole", vec![]);
+    let full = Project {
+        ui_paths: Some(vec!["web/".to_string()]),
+        lessons: Some("/you/notes.md".to_string()),
+        pr_title: Some("conventional".to_string()),
+        keep_running: Some(vec!["bin/".to_string(), "hooks/".to_string()]),
+        ..project("demo")
+    };
+    d.w.handle().set_project(full.clone(), By::Cli).unwrap();
+    d.merged("demo", 1234);
+    let read = || Reader::open(&d.db).unwrap().merged_projects().unwrap();
+    assert_eq!(read(), [(full.clone(), 1234, false)]);
+    let (kind, subject) = (ALERT_LOCAL_REPO.to_string(), "demo".to_string());
+    let raw = "沒更新".to_string();
+    let set = AlertWrite::Set { kind, subject, raw };
+    d.w.handle().alert(set).unwrap();
+    assert_eq!(read(), [(full, 1234, true)]);
 }

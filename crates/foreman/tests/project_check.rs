@@ -342,6 +342,26 @@ fn changing_only_the_pr_title_rule_keeps_the_check() {
     assert!(matches!(r.state(), CheckState::Passed { .. }));
 }
 
+/// 只改換檔時不用等的程式也一樣：查過的留著。
+#[test]
+fn changing_only_the_programs_not_waited_for_keeps_the_check() {
+    let r = rig("keep-running", None, &[]);
+    let base = Project {
+        checks: Some(CHECKS.to_string()),
+        ..r.project()
+    };
+    r.f.h.set_project(base.clone(), By::Cli).unwrap();
+    store_common::mark_checked(&r.f.db, NAME);
+    let keep_running = Some(vec!["bin/".to_string()]);
+    let other = Project {
+        keep_running,
+        ..base
+    };
+    r.f.h.set_project(other.clone(), By::Cli).unwrap();
+    assert_eq!(r.f.reader().project(NAME).unwrap(), Some(other));
+    assert!(matches!(r.state(), CheckState::Passed { .. }));
+}
+
 /// 查到一半改了登記：那一次的結果不算在新的登記上。
 #[test]
 fn a_registration_changed_midway_does_not_get_the_old_result() {
