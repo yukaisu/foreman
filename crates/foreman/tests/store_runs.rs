@@ -726,7 +726,11 @@ fn t7_ai_now_follows_the_table() {
         run: 2,
         why: Why::Gate,
     };
-    let kids = Status::WaitingChildren { step: 0, run: 2 };
+    let kids = Status::WaitingChildren {
+        step: 0,
+        run: 2,
+        open: false,
+    };
     let rows: Vec<AiCase> = vec![
         (
             "借出去、期限還沒到",

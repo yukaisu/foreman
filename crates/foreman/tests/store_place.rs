@@ -572,7 +572,11 @@ fn t6_start_does_what_the_format_table_says() {
     let pressed = start(&h, kids);
     assert_eq!(
         pressed.job.status,
-        Status::WaitingChildren { step: 2, run: 3 }
+        Status::WaitingChildren {
+            step: 2,
+            run: 3,
+            open: false
+        }
     );
     assert!(pressed.started);
     assert_eq!(notes_of(&db, kids).last(), Some(&Note::StartPressed));

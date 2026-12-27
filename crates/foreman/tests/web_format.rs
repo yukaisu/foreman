@@ -45,7 +45,11 @@ fn every_status() -> Vec<Status> {
             run: 1,
             why: Why::Gate,
         },
-        Status::WaitingChildren { step: 0, run: 1 },
+        Status::WaitingChildren {
+            step: 0,
+            run: 1,
+            open: false,
+        },
         Status::Halted { step: 0 },
         Status::Done,
         Status::Cancelled,

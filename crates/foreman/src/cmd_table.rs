@@ -205,7 +205,10 @@ fn describe(step: &Step) -> String {
                 parts.push("核准或跳過時鎖住完成條件".to_string());
             }
         }
-        Body::Children { from } => parts.push(format!("子工作清單取自 {from}，等它們都做完")),
+        Body::Children { from, .. } => parts.push(match from {
+            Some(from) => format!("子工作清單取自 {from}，等它們都做完"),
+            None => "開著：底下的工作隨時能加，你核准才往下".to_string(),
+        }),
     }
     parts.extend(step.progress.as_ref().map(|p| format!("進度段 {p}")));
     if !when.is_empty() {

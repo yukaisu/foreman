@@ -38,6 +38,7 @@
 //! - 換版（`switch_table`、`switch_back`）也走同一個 `write`：多改凍結內容的指紋，「從何時開始等你」照原樣留
 //!   （換回時寫回換之前的）。換法要過 `foreman_core::switch::plan` 才寫，檢查與寫入同一個函式同一筆交易，
 //!   拿掉檢查 `tests/job_switch.rs` 的「不收時資料檔不變」會紅。
+//! - 開著的子工作格（狀態的 `open`）：核准才往下，`walk` 裡另有兩個擋（不能往下走、底下還有沒結束的都不收）。
 //! - 等子工作：`walk` 裡三個擋，跟寫入同一筆交易。(1) 這一批還有沒結束的子工作，不收「子工作都結束了」；
 //!   (2) 這一批已經開出子工作，不收「沒做完」（按再試會照同一份清單再開一批，跟還在跑的舊批同時跑）；
 //!   (3) 不能往下走（不在本週或沒按過開始）時不收「子工作都結束了」。所以不會兩批同時在跑。
@@ -922,10 +923,21 @@ fn walk(
             Event::ChildrenDone { .. } if batch(tx, row.id, run, true)? > 0 => return not_now,
             // 擋 2：這一批開出來之後不收沒做完（按再試會照同一份清單再開一批，跟舊批同時跑）。
             Event::Broken { .. } if batch(tx, row.id, run, false)? > 0 => return not_now,
+            // 開著的格子用核准結束（別的等子工作的格子 `decide` 不收核准）：同擋 3，不能往下走時不收。
+            Event::Approve { .. } if !go => return not_now,
+            // 同擋 1，這一批還有沒結束的不收：收下的話底下還在做，統籌工作卻已經走完。
+            Event::Approve { .. } if batch(tx, row.id, run, true)? > 0 => return not_now,
             _ => {}
         }
     }
-    let close = closing(&job.status, event, &d)?;
+    let mut close = closing(&job.status, event, &d)?;
+    // 核准結束開著的格子：那次執行照樣記底下被放棄了幾件。
+    if let (Status::WaitingChildren { run, .. }, Event::Approve { .. }, Some(c)) =
+        (&job.status, event, &mut close)
+    {
+        let cancelled = cancelled_in(tx, row.id, *run)?;
+        c.returned = Some(serde_json::json!({ "cancelled": cancelled }).to_string());
+    }
     // 不能往下走時，會讓 AI 開始做的結果不收（重試這類分支不經過該走下一格，連走的 go 擋不到）。
     let starts_work = |e: &Effect| matches!(e, Effect::Run { .. } | Effect::OpenChildren { .. });
     if !go && d.effects.iter().any(starts_work) {
@@ -944,6 +956,16 @@ fn batch(tx: &Transaction, job: JobId, run: u64, open: bool) -> Result<i64, Stor
     let sql =
         format!("SELECT count(*) FROM jobs WHERE parent_job = ?1 AND parent_run = ?2{only_open}");
     Ok(tx.query_row(&sql, params![job, sql_int(run)?], |r| r.get(0))?)
+}
+
+/// 工作 `job` 第 `run` 次執行底下的工作有幾件被放棄。
+fn cancelled_in(tx: &Transaction, job: JobId, run: u64) -> Result<i64, StoreError> {
+    Ok(tx.query_row(
+        "SELECT count(*) FROM jobs WHERE parent_job = ?1 AND parent_run = ?2 \
+         AND status = 'cancelled'",
+        params![job, sql_int(run)?],
+        |r| r.get(0),
+    )?)
 }
 
 /// 這件事被收下後，舊的那一次執行怎麼收尾。舊狀態不是在跑、等子工作就沒有要收的。
@@ -1021,6 +1043,8 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
             let returned = serde_json::json!({ "cancelled": cancelled }).to_string();
             close("children_done", None, Some(returned))
         }
+        // 開著的子工作格由你核准結束；被放棄幾件由 `walk` 補上（要查資料檔）。
+        Event::Approve { .. } => close("children_done", None, None),
         Event::Cancel => close("cancelled", None, None),
         Event::Lost { .. } => close("lost", None, None),
         // 撞額度：不算失敗、不算不見（`015_stage_four.sql` 的 `limited`）。
@@ -1032,7 +1056,6 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         Event::Answered { .. }
         | Event::Start
         | Event::Next
-        | Event::Approve { .. }
         | Event::Reject { .. }
         | Event::Retry { .. }
         | Event::SendBack { .. }

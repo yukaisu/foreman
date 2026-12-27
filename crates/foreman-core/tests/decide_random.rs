@@ -201,6 +201,7 @@ fn tables() -> Vec<Table> {
     vec![
         example("code-change.toml"),
         example("umbrella.toml"),
+        example("open-children.toml"),
         parse(FULL).unwrap(),
     ]
 }
@@ -241,7 +242,7 @@ fn passed(t: &Table, step: usize, run: u64, rng: &mut Rng) -> Event {
     let feeds = t
         .steps
         .iter()
-        .any(|o| matches!(&o.body, Body::Children { from } if *from == s.id));
+        .any(|o| matches!(&o.body, Body::Children { from: Some(from), .. } if *from == s.id));
     let mut children = feeds.then(|| kids(rng));
     if rng.chance(8) {
         match rng.below(3) {
@@ -293,6 +294,21 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
             7 => Event::Conflicted {
                 run: *run,
                 reason: reason(),
+            },
+            _ => Event::Broken {
+                run: *run,
+                reason: reason(),
+            },
+        },
+        // 開著的格子只有核准才往下：你不出手就停在這裡，「子工作都結束了」「沒做完」都要被拒。
+        Status::WaitingChildren { open: true, .. } if !you => return None,
+        Status::WaitingChildren {
+            run, open: true, ..
+        } => match rng.below(10) {
+            0..=6 => Event::Approve { run: *run },
+            7 | 8 => Event::ChildrenDone {
+                run: *run,
+                cancelled: 0,
             },
             _ => Event::Broken {
                 run: *run,
@@ -409,6 +425,8 @@ struct Stats {
     halts: u64,
     lost: u64,
     asked: u64,
+    /// 走進開著的子工作格幾次。
+    opens: u64,
 }
 
 /// 一串事件：先亂送，再只送該來的事直到停下。每次收下都驗不變量；失敗時印種子與整串事件。
@@ -524,13 +542,30 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                 _ => {}
             }
         }
-        // 新狀態是在跑就剛好一件對得上的 Run，是等子工作就剛好一件 OpenChildren；
+        // 開著的格子只有核准與取消離得開。
+        if matches!(old, Status::WaitingChildren { open: true, .. })
+            && !matches!(
+                ev,
+                Event::Approve { .. } | Event::Cancel | Event::SetCriteria { .. }
+            )
+        {
+            bail(format!("開著的格子收下了 {ev:?}"));
+        }
+        // 新狀態是在跑就剛好一件對得上的 Run，是照清單等子工作就剛好一件 OpenChildren（開著的沒有）；
         // 從在跑或等子工作變成「沒做完」、取消或被停掉，剛好一件帶舊編號的 Stop。其他時候三種都沒有。
         // 例外：工人不見了停下時不叫停（送這件事的一方已經確認工人停了）。
         let at = |s: &Status, want: &str| match (want, s) {
             ("run", Status::Running { step, run })
-            | ("open", Status::WaitingChildren { step, run })
-            | ("stop", Status::Running { step, run } | Status::WaitingChildren { step, run }) => {
+            | (
+                "open",
+                Status::WaitingChildren {
+                    step,
+                    run,
+                    open: false,
+                },
+            )
+            | ("stop", Status::Running { step, run } | Status::WaitingChildren { step, run, .. }) =>
+            {
                 vec![(*step, *run)]
             }
             _ => vec![],
@@ -572,6 +607,9 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         }
         if matches!(new, Status::Halted { .. }) {
             stats.halts += 1;
+        }
+        if matches!(new, Status::WaitingChildren { open: true, .. }) {
+            stats.opens += 1;
         }
         if lost {
             stats.lost += 1;
@@ -670,6 +708,8 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             );
             stats.ends[2] += 1;
         }
+        // 開著的子工作格：你沒核准就停在這裡。
+        Status::WaitingChildren { open: true, .. } => {}
         other => panic!("種子 {seed}：停在 {other:?}"),
     }
 }
@@ -680,7 +720,8 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     let tables = tables();
     let mut stats = Stats::default();
     for seed in 1..=SERIES {
-        let t = &tables[(seed % tables.len() as u64) as usize];
+        // 除以 4：表有四份，直接取餘數會跟「每 4 串才送取消」對齊，變成只有同一份表收得到取消。
+        let t = &tables[(seed / 4 % tables.len() as u64) as usize];
         series(seed, t, &mut stats);
     }
     let secs = started.elapsed().as_secs_f64();
@@ -702,6 +743,7 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     assert!(stats.refused > 0 && stats.accepted > 0, "收下或拒絕是 0");
     assert!(stats.halts > 0, "一次都沒停下過");
     assert!(stats.lost > 0, "一次都沒送過工人不見");
+    assert!(stats.opens > 0, "一次都沒走進開著的子工作格");
     assert!(stats.asked > 0, "一次都沒收下過問了題");
     assert!(
         stats.ends.iter().all(|n| *n > 0),

@@ -115,7 +115,14 @@ pub enum Status {
     /// 停在第 `step` 格等你出手。
     WaitingYou { step: usize, run: u64, why: Why },
     /// 第 `step` 格開出去的子工作還沒全部結束。
-    WaitingChildren { step: usize, run: u64 },
+    WaitingChildren {
+        step: usize,
+        run: u64,
+        /// 開著：底下的工作隨時加，都結束也不自己往下，核准才往下。進格那一刻照表定下，之後只看這裡、不再看表。
+        /// 舊資料沒有這一欄；false 時不寫出來，所以舊狀態寫出來一字不差。
+        #[serde(default, skip_serializing_if = "is_false")]
+        open: bool,
+    },
     /// 第 `step` 格做到一半被停掉（移出本週）。沒有編號：舊的回報一律不收；按開始從這一格重做，進格次數不變。
     Halted { step: usize },
     /// 終點：走完最後一格。
@@ -672,7 +679,7 @@ pub fn cancel(job: &Job) -> Result<Decision, Refusal> {
     };
     match job.status {
         Status::Done | Status::Cancelled => return Err(Refusal::Finished),
-        Status::Running { step, run } | Status::WaitingChildren { step, run } => {
+        Status::Running { step, run } | Status::WaitingChildren { step, run, .. } => {
             d.effects.push(Effect::Stop { step, run })
         }
         Status::Pending
@@ -764,6 +771,10 @@ struct Walk<'a> {
     effects: Vec<Effect>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
 fn broken(detail: String) -> Refusal {
     Refusal::TableBroken { detail }
 }
@@ -814,7 +825,13 @@ impl<'a> Walk<'a> {
                 self.conflicted(step, run, reason)?;
             }
             (
-                S::Running { step, run } | S::WaitingChildren { step, run },
+                // 開著的格子不收沒做完：它沒有清單可以重開，收下就只剩放棄。
+                S::Running { step, run }
+                | S::WaitingChildren {
+                    step,
+                    run,
+                    open: false,
+                },
                 Event::Broken { reason, .. },
             ) => {
                 self.job.lost.remove(&step);
@@ -840,7 +857,14 @@ impl<'a> Walk<'a> {
                 self.notes.push(Note::Answered { step, run });
                 self.rerun(step)?;
             }
-            (S::WaitingChildren { step, run }, Event::ChildrenDone { cancelled, .. }) => {
+            (
+                S::WaitingChildren {
+                    step,
+                    run,
+                    open: false,
+                },
+                Event::ChildrenDone { cancelled, .. },
+            ) => {
                 if *cancelled == 0 {
                     self.notes.push(Note::Passed { step, run });
                     self.after(step);
@@ -848,6 +872,16 @@ impl<'a> Walk<'a> {
                     let count = *cancelled;
                     self.stop(step, Why::ChildCancelled { count })?;
                 }
+            }
+            // 開著的格子只有核准才往下；底下還有沒結束的由資料檔那層擋（`foreman` 的 `store/apply.rs`）。
+            (
+                S::WaitingChildren {
+                    step, open: true, ..
+                },
+                Event::Approve { .. },
+            ) => {
+                self.notes.push(Note::Approved { step });
+                self.after(step);
             }
             (
                 S::WaitingYou {
@@ -1110,8 +1144,23 @@ impl<'a> Walk<'a> {
                 let wrap = ask.as_deref() == Some(WRAP_UP);
                 self.stop(s, if wrap { Why::WrapUp } else { Why::Gate })?;
             }
-            Body::Children { from } => {
-                let from = self.index(from)?;
+            // 開著的：不看清單、不發開子工作，停在這裡等人加。
+            Body::Children { open: true, .. } => {
+                let entry = self.bump(s)?;
+                let run = self.issue()?;
+                self.notes.push(Note::Entered {
+                    step: s,
+                    run,
+                    entry,
+                });
+                self.job.status = Status::WaitingChildren {
+                    step: s,
+                    run,
+                    open: true,
+                };
+            }
+            Body::Children { from, .. } => {
+                let from = self.list_from(s, from.as_deref())?;
                 match self.job.lists.get(&from).filter(|l| !l.is_empty()).cloned() {
                     None => self.skip(s, Skip::NoChildren),
                     Some(children) => {
@@ -1122,6 +1171,14 @@ impl<'a> Walk<'a> {
             }
         }
         Ok(())
+    }
+
+    /// 照清單開的格子，清單取自第幾格。
+    fn list_from(&self, s: usize, from: Option<&str>) -> Result<usize, Refusal> {
+        match from {
+            Some(from) => self.index(from),
+            None => Err(broken(format!("第 {s} 格是開著的子工作格，沒有清單"))),
+        }
     }
 
     fn bump(&mut self, s: usize) -> Result<u32, Refusal> {
@@ -1146,7 +1203,11 @@ impl<'a> Walk<'a> {
             entry,
             children,
         });
-        self.job.status = Status::WaitingChildren { step, run };
+        self.job.status = Status::WaitingChildren {
+            step,
+            run,
+            open: false,
+        };
         Ok(())
     }
 
@@ -1445,7 +1506,7 @@ impl<'a> Walk<'a> {
             .table
             .steps
             .iter()
-            .any(|st| matches!(&st.body, Body::Children { from } if from == id)))
+            .any(|st| matches!(&st.body, Body::Children { from: Some(from), .. } if from == id)))
     }
 
     fn failed(&mut self, s: usize, reason: &str) -> Result<(), Refusal> {
@@ -1645,8 +1706,8 @@ impl<'a> Walk<'a> {
                 });
                 self.job.status = Status::Running { step: s, run };
             }
-            Body::Children { from } => {
-                let from = self.index(from)?;
+            Body::Children { from, .. } => {
+                let from = self.list_from(s, from.as_deref())?;
                 let Some(children) = self.job.lists.get(&from).cloned() else {
                     return Err(broken(format!("第 {s} 格要重開子工作，清單卻不見了")));
                 };

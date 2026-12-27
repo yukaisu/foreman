@@ -96,8 +96,20 @@ fn cases() -> Vec<(Status, &'static str)> {
             r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"after_cancelled","count":1}}"#,
         ),
         (
-            Status::WaitingChildren { step: 5, run: 9 },
+            Status::WaitingChildren {
+                step: 5,
+                run: 9,
+                open: false,
+            },
             r#"{"kind":"waiting_children","step":5,"run":9}"#,
+        ),
+        (
+            Status::WaitingChildren {
+                step: 5,
+                run: 9,
+                open: true,
+            },
+            r#"{"kind":"waiting_children","step":5,"run":9,"open":true}"#,
         ),
         (Status::Halted { step: 2 }, r#"{"kind":"halted","step":2}"#),
         (Status::Done, r#"{"kind":"done"}"#),

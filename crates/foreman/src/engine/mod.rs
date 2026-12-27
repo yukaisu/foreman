@@ -774,7 +774,16 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Effect::Run { step, run, entry } => (step, run, entry, Status::Running { step, run }),
             Effect::OpenChildren {
                 step, run, entry, ..
-            } => (step, run, entry, Status::WaitingChildren { step, run }),
+            } => (
+                step,
+                run,
+                entry,
+                Status::WaitingChildren {
+                    step,
+                    run,
+                    open: false,
+                },
+            ),
         };
         let readable = match self.reader.job(row.job)? {
             None => return Ok(Outcome::Park(format!("沒有工作 {}", row.job))),

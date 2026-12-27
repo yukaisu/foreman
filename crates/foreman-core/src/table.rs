@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～11 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～12 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -27,6 +27,9 @@ pub const AI_KEYS: &[&str] = &["prompt", "conversation", "model", "timeout_min",
 pub const PROGRAM_KEYS: &[&str] = &["action", "script", "sets", "timeout_min", "on_fail"];
 pub const GATE_KEYS: &[&str] = &["title", "reject_to"];
 pub const CHILDREN_KEYS: &[&str] = &["from"];
+/// 格式 12 起，開子工作的格子多准的欄位：開著（true 時不照清單開、不能寫 `from`；底下的工作另外加，核准才往下）。
+/// 為什麼要加：現有四種格子都表達不出「隨時能再加、都結束了也不自己往下」；用關卡代替會一直列在「等你」。
+pub const FORMAT12_CHILDREN_KEYS: &[&str] = &["open"];
 /// 格式 2 起，關卡（`gate`）多准的欄位。
 pub const FORMAT2_GATE_KEYS: &[&str] = &["ask"];
 /// 格式 2 起，每一格都多准的欄位。
@@ -260,7 +263,10 @@ pub enum Body {
         locks_criteria: bool,
     },
     Children {
-        from: String,
+        /// 子工作清單取自哪一格；開著的格子一定是 `None`，其他一定有。
+        from: Option<String>,
+        /// 開著（格式 12 起；之前一律 false）。
+        open: bool,
     },
 }
 
@@ -393,7 +399,8 @@ problem_codes! {
     FactNotYetKnown,
     /// 比大小用在不是 `int` 的事實上，或 `value` 的型別跟宣告不同。
     OpTypeMismatch,
-    /// `children.from` 指不到、不是前面的格子、或指到 `gate` 或另一個 `children`（兩種都交不出子工作清單）。
+    /// `children.from` 指不到、不是前面的格子、或指到 `gate` 或另一個 `children`（兩種都交不出子工作清單）；
+    /// 或寫在開著的格子上（`open = true`，不照清單開）。
     ChildrenFromInvalid,
     /// `action` 不在內建名單。
     UnknownAction,
@@ -1035,6 +1042,8 @@ impl Checker<'_> {
                 Some(4)
             } else if FORMAT5_PROGRAM_KEYS.contains(&key) {
                 Some(5)
+            } else if FORMAT12_CHILDREN_KEYS.contains(&key) {
+                Some(12)
             } else {
                 None
             };
@@ -1045,6 +1054,7 @@ impl Checker<'_> {
             }
             let is_ai = known.is_some_and(|(name, _)| *name == "ai");
             let is_program = known.is_some_and(|(name, _)| *name == "program");
+            let is_children = known.is_some_and(|(name, _)| *name == "children");
             if FORMAT2_STEP_KEYS.contains(&key)
                 || FORMAT4_STEP_KEYS.contains(&key)
                 || (is_gate && FORMAT2_GATE_KEYS.contains(&key))
@@ -1053,6 +1063,7 @@ impl Checker<'_> {
                 || (is_ai && FORMAT4_AI_KEYS.contains(&key))
                 || (is_program && FORMAT4_PROGRAM_KEYS.contains(&key))
                 || (is_program && FORMAT5_PROGRAM_KEYS.contains(&key))
+                || (is_children && FORMAT12_CHILDREN_KEYS.contains(&key))
             {
                 continue;
             }
@@ -1724,6 +1735,23 @@ impl Checker<'_> {
     }
 
     fn children(&mut self, i: usize, t: &toml::Table) -> Option<Body> {
+        // 格式 12 之前寫了 `open` 的那一筆在查欄位時已經報過；不再報缺 `from`，照著補會補錯方向。
+        if self.format < 12 && t.contains_key("open") && !t.contains_key("from") {
+            return None;
+        }
+        if self.flag(t, "open", 12) {
+            if t.contains_key("from") {
+                self.add(
+                    ProblemCode::ChildrenFromInvalid,
+                    "from",
+                    "開著的格子（open = true）不收 from，底下的工作另外加".to_string(),
+                );
+            }
+            return Some(Body::Children {
+                from: None,
+                open: true,
+            });
+        }
         let from = self.string(t, "", "from", true)?;
         let why = match self
             .find(&from)
@@ -1746,7 +1774,10 @@ impl Checker<'_> {
                 format!("from 寫 \"{from}\"，{why}"),
             );
         }
-        Some(Body::Children { from })
+        Some(Body::Children {
+            from: Some(from),
+            open: false,
+        })
     }
 }
 
