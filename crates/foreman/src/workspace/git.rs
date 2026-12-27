@@ -122,7 +122,7 @@ const FOLLOW_CONFIG: &[&str] = &[
     "http.lowSpeedTime=60",
 ];
 
-/// `Git::follow` 准跑的子指令；`worktree` 只准 `list`，`merge` 只准往前接。
+/// `Git::follow` 准跑的子指令；`worktree` 只准 `list`，`merge` 只准往前接，`cat-file` 只准 `--filters`（取出來該長的樣子）。
 const FOLLOW: &[&str] = &[
     "rev-parse",
     "symbolic-ref",
@@ -132,6 +132,8 @@ const FOLLOW: &[&str] = &[
     "status",
     "diff",
     "worktree",
+    "check-attr",
+    "cat-file",
     "merge",
 ];
 
@@ -424,12 +426,13 @@ impl Cmd {
                 let fits = match first {
                     "merge" => second == Some("--ff-only"),
                     "worktree" => second == Some("list"),
+                    "cat-file" => second == Some("--filters"),
                     _ => FOLLOW.contains(&first),
                 };
                 if !fits {
                     let second = second.unwrap_or("");
                     return Err(format!(
-                        "更新使用者 repo 只准 {FOLLOW:?}（merge 後面接 --ff-only、worktree 後面接 list），這次是 {first} {second}"
+                        "更新使用者 repo 只准 {FOLLOW:?}（merge 後面接 --ff-only、worktree 後面接 list、cat-file 後面接 --filters），這次是 {first} {second}"
                     ));
                 }
             }

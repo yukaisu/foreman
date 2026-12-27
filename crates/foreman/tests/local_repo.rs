@@ -29,6 +29,11 @@ use workspace_common::{Site, sh_git, site};
 const LIMIT: Duration = Duration::from_secs(20);
 const SEC: Duration = Duration::from_secs(1);
 
+/// 你改了沒提交、新版也改了的檔。
+fn dirty(file: &str) -> Why {
+    Why::Dirty(vec![file.to_string()])
+}
+
 type Got = Result<(String, bool), (Why, String)>;
 
 fn moved() -> Got {
@@ -191,15 +196,15 @@ fn a_fresh_merge_is_looked_at_again() {
     assert_eq!(d.looked(), 2);
 }
 
-/// 更新不了：馬上提醒，一個專案一則；同一個原因再合一件也不多一則、開始時間不變、不再印；10 分鐘看一次，好了自己收掉。
+/// 更新不了：馬上提醒，一個專案一則；同一個原因再合一件也不多一則、開始時間不變、不再印；10 分鐘看一次，換了檔名就換字，好了自己收掉。
 #[test]
 fn one_alert_per_project_until_it_is_updated() {
-    let dirty = || not(Why::Dirty);
-    let other = Err((Why::Dirty, "換了一個檔".to_string()));
-    let results = vec![dirty(), dirty(), other, not(Why::Ahead), moved()];
+    let same = || not(dirty("a.txt"));
+    let git = Err((dirty("a.txt"), "換了 git 的原話".to_string()));
+    let results = vec![same(), same(), git, not(dirty("b.txt")), moved()];
     let mut d = Desk::new("alert", results);
     d.merged("demo", NOW - FRESH);
-    let raw = Why::Dirty.words(&project("demo"));
+    let raw = dirty("a.txt").words(&project("demo"));
     assert_eq!(d.step(NOW, Duration::ZERO), [format!("{raw}（細節）")]);
     let first = open_alerts(&d.db);
     assert_eq!(
@@ -211,17 +216,17 @@ fn one_alert_per_project_until_it_is_updated() {
     assert_eq!(d.looked(), 1, "不到 10 分鐘又看");
     assert!(d.step(NOW, LATER + LIST).is_empty(), "同一句又印一次");
     assert_eq!((d.looked(), open_alerts(&d.db)), (2, first.clone()));
-    // 同一個原因換了檔：紀錄查得到，首頁那則不變。
+    // 只換了細節：紀錄查得到，首頁那則不變。
     assert_eq!(
         d.step(NOW, LATER * 2 + LIST * 2),
-        [format!("{raw}（換了一個檔）")]
+        [format!("{raw}（換了 git 的原話）")]
     );
     assert_eq!(open_alerts(&d.db), first);
-    // 換了原因：同一則換字。
+    // 換了檔：同一則換字。
     assert_eq!(d.step(NOW, LATER * 4).len(), 1);
     let now = open_alerts(&d.db);
     assert_eq!((now.len(), now[0].2), (1, first[0].2));
-    assert_eq!(now[0].1, Why::Ahead.words(&project("demo")));
+    assert_eq!(now[0].1, dirty("b.txt").words(&project("demo")));
     assert_eq!(d.step(NOW + FRESH, LATER * 6).len(), 1);
     assert_eq!(open_alerts(&d.db), []);
 }
@@ -256,7 +261,7 @@ fn a_passing_reason_waits_a_minute() {
 #[test]
 fn old_merges_and_gone_projects() {
     let old = NOW - OLD - 1;
-    let mut d = Desk::new("old", vec![not(Why::Dirty), not(Why::Dirty)]);
+    let mut d = Desk::new("old", vec![not(dirty("a.txt")), not(dirty("a.txt"))]);
     d.w.handle().set_project(project("two"), By::Cli).unwrap();
     d.merged("demo", old);
     d.merged("two", NOW - OLD);
@@ -443,11 +448,13 @@ fn ctrl_c_does_not_cut_an_update_in_half() {
     assert_eq!(sh_git(&s.user, &["status", "--porcelain"]), "");
 }
 
-/// 真的開控制程式：那份有沒提交的檔，提醒開著、檔沒動；處理好再開，自己更新、提醒收掉。
+/// 真的開控制程式：新版也改了你沒提交的檔，提醒開著、檔沒動；還原再開，自己更新、提醒收掉，旁邊沒提交的檔還在。
 #[test]
 fn the_real_program_updates_your_copy() {
     let s = site("local-run");
-    let tip = s.on_main("new", &[("new.txt", Some(b"new\n"))]);
+    let new: [(&str, Option<&[u8]>); 2] =
+        [("new.txt", Some(b"new\n")), ("README.md", Some(b"new\n"))];
+    let tip = s.on_main("new", &new);
     let (db, log) = followed(&s);
     let start = || start(&s, &db, &log);
     let said = || std::fs::read_to_string(&log).unwrap();
@@ -457,16 +464,22 @@ fn the_real_program_updates_your_copy() {
     std::fs::write(s.user.join("README.md"), "我改的\n").unwrap();
     let run = start();
     wait_until_or(limit, "提醒開著", || !open_alerts(&db).is_empty(), said);
-    assert_eq!(open_alerts(&db)[0].1, Why::Dirty.words(&s.project()));
+    assert_eq!(
+        open_alerts(&db)[0].1,
+        dirty("README.md").words(&s.project())
+    );
     assert!(run.stop().success());
     assert_eq!(head(), old);
     let kept = std::fs::read_to_string(s.user.join("README.md")).unwrap();
     assert_eq!(kept, "我改的\n");
 
     sh_git(&s.user, &["checkout", "-q", "README.md"]);
+    std::fs::write(s.user.join("run.sh"), "也是我改的\n").unwrap();
     let run = start();
     wait_until_or(limit, "提醒收掉", || open_alerts(&db).is_empty(), said);
     assert_eq!(head(), tip);
+    let kept = std::fs::read_to_string(s.user.join("run.sh")).unwrap();
+    assert_eq!(kept, "也是我改的\n");
     assert!(run.stop().success());
     assert!(said().contains("demo 合併後更新好了："), "{}", said());
 }

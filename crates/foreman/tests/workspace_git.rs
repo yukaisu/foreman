@@ -1082,6 +1082,7 @@ fn following_your_copy_can_only_move_it_forward() {
         &["config", "user.name", "別人"],
         &["symbolic-ref", "HEAD", "refs/heads/x"],
         &["worktree", "prune"],
+        &["cat-file", "-p", "HEAD"],
         &["-c", "a=b", "reset"],
     ] {
         let got = Git::follow(&s.user).args(args).output();

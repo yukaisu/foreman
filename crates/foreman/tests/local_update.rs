@@ -4,7 +4,7 @@
 //! 「不動」比的是整個資料夾每個檔的內容，加上 `.git` 裡的 HEAD、清單、分支、鎖檔（`mine`）。
 //! 換到一半被砍的那種直接擺出小檔加半套，不靠真的砍（時間抓不準）；分支更新時才被鎖住，用不能寫的 `refs/heads` 重現。
 //! 拿掉會紅的：`once` 的每一道判斷（兩個例外：換完再看一次分支，它跟 `--no-squash` 防同一件事；
-//! git 動手前那幾毫秒你剛好改了檔時要收掉小檔，時間排不出來）、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
+//! git 動手前那幾毫秒你剛好改了檔時寫成 `Dirty`、收掉小檔，時間排不出來）、`merge` 帶的 `--no-overwrite-ignore`、關 hook、停下時的門。
 //! 保護不到：真的 GitHub 與登入；抓、換檔案超過時限；最後一次查完到 git 上鎖之間的幾毫秒。
 //! 什麼時候看、提醒怎麼開在 `tests/local_repo.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -69,6 +69,15 @@ fn merged(s: &Site) -> String {
     s.on_main("new", &files)
 }
 
+fn status(s: &Site) -> String {
+    let args = ["status", "--porcelain", "--untracked-files=no"];
+    sh_git(&s.user, &args)
+}
+
+fn text(s: &Site, file: &str) -> String {
+    std::fs::read_to_string(s.user.join(file)).unwrap()
+}
+
 /// 停在新版、沒有沒提交的改動、小檔也收掉了。
 fn updated(s: &Site, tip: &str) {
     assert_eq!(head(s), tip);
@@ -76,8 +85,7 @@ fn updated(s: &Site, tip: &str) {
         sh_git(&s.user, &["symbolic-ref", "HEAD"]).trim(),
         "refs/heads/main"
     );
-    let status = ["status", "--porcelain", "--untracked-files=no"];
-    assert_eq!(sh_git(&s.user, &status), "");
+    assert_eq!(status(s), "");
     let left = std::fs::read_to_string(note(s)).unwrap_or_default();
     assert!(!left.contains("demo"), "小檔沒收：{left}");
 }
@@ -138,35 +146,133 @@ fn a_main_that_already_has_it_is_fine_wherever_you_are() {
 #[test]
 fn anything_of_yours_is_left_alone() {
     type Case = (&'static str, fn(&Site), Why, &'static str);
-    let cases: [Case; 22] = [
+    let cases: [Case; 31] = [
         (
             "dirty",
             |s| {
                 // 同時有程式在跑：先講改動，等它跑完也更新不了。
-                write(s, "README.md", "我改的\n");
+                write(s, "src/lib.rs", "我改的\n");
                 running(s, "7", "python3", &s.user, &["python3", "run.sh"]);
             },
-            Why::Dirty,
-            "README.md",
+            Why::Dirty(vec!["src/lib.rs".into()]),
+            "",
         ),
         (
             "staged",
             |s| {
-                write(s, "mine.txt", "我加的\n");
-                sh_git(&s.user, &["add", "mine.txt"]);
+                write(s, "new.txt", "我加的\n");
+                sh_git(&s.user, &["add", "new.txt"]);
             },
-            Why::Dirty,
-            "mine.txt",
+            Why::Dirty(vec!["new.txt".into()]),
+            "",
         ),
         (
-            // `git status` 看不到的改動：git 自己擋，檔名只在紀錄裡看得到。
+            // 新版把資料夾換成檔，裡面有你已經 `git add` 的：git 自己會放行、把它弄丟。
+            "staged-in-a-folder-now-a-file",
+            |s| {
+                s.on_main("unbox", &[("src/lib.rs", None)]);
+                s.on_main("file", &[("src", Some(b"x"))]);
+                write(s, "src/mine.rs", "我的\n");
+                sh_git(&s.user, &["add", "src/mine.rs"]);
+            },
+            Why::Dirty(vec!["src/mine.rs".into()]),
+            "",
+        ),
+        (
+            "staged-under-a-new-file",
+            |s| {
+                write(s, "new.txt/y", "我的\n");
+                sh_git(&s.user, &["add", "new.txt/y"]);
+            },
+            Why::Dirty(vec!["new.txt/y".into()]),
+            "",
+        ),
+        (
+            "staged-file-now-a-folder",
+            |s| {
+                s.on_main("box", &[("box/in/z.txt", Some(b"z"))]);
+                write(s, "box", "我的\n");
+                sh_git(&s.user, &["add", "box"]);
+            },
+            Why::Dirty(vec!["box".into()]),
+            "",
+        ),
+        (
+            // 你把資料夾換成指到別處的捷徑，新版在那個資料夾多一個檔：不寫到捷徑指的地方去。
+            "folder-is-a-link",
+            |s| {
+                s.on_main("in", &[("src/more.rs", Some(b"x"))]);
+                std::fs::rename(s.user.join("src"), s.dir.join("搬走的 src")).unwrap();
+                symlink(s.dir.join("搬走的 src"), s.user.join("src")).unwrap();
+            },
+            Why::Dirty(vec!["src/lib.rs".into()]),
+            "",
+        ),
+        (
+            // 已經 `git add` 的子模組：平常不看子模組，這種要看，不然整個資料夾連裡面沒提交的檔都會不見。
+            "staged-submodule",
+            |s| {
+                submodule(s, "new.txt/sub");
+                write(s, "new.txt/sub/work", "沒提交\n");
+            },
+            Why::Dirty(vec!["new.txt/sub".into()]),
+            "",
+        ),
+        (
+            // `git stash pop` 起的衝突不留「做到一半」的檔。
+            "conflict",
+            |s| {
+                write(s, "README.md", "先收起來\n");
+                sh_git(&s.user, &["stash", "-q"]);
+                let theirs = Some("新版也改\n".as_bytes());
+                s.on_main("readme", &[("README.md", theirs)]);
+                sh_git(&s.user, &["pull", "-q", "--ff-only", "origin", "main"]);
+                let mut pop = Command::new("git");
+                pop.args(["stash", "pop", "-q"]).current_dir(&s.user);
+                assert!(!pop.output().unwrap().status.success());
+                s.on_main("later", &[("later.txt", Some(b"x"))]);
+            },
+            Why::GitBusy,
+            "README.md 有衝突",
+        ),
+        (
+            // 擋到兩個新檔的捷徑只列一次。
+            "covers-link",
+            |s| {
+                s.on_main("box", &[("box/a", Some(b"a")), ("box/b", Some(b"b"))]);
+                symlink("..", s.user.join("box")).unwrap();
+            },
+            Why::Covers(vec!["box".into()]),
+            "",
+        ),
+        (
+            // 改了名的，舊的那個名字也算你動過的。
+            "renamed",
+            |s| drop(sh_git(&s.user, &["mv", "src/lib.rs", "src/b.rs"])),
+            Why::Dirty(vec!["src/lib.rs".into()]),
+            "",
+        ),
+        (
+            // `git status` 看不到的改動：git 自己擋。
             "skip",
             |s| {
                 sh_git(&s.user, &["update-index", "--skip-worktree", "src/lib.rs"]);
                 write(s, "src/lib.rs", "我改的\n");
             },
-            Why::Dirty,
-            "src/lib.rs",
+            Why::OnlyHere(vec!["src/lib.rs".into()]),
+            "local changes",
+        ),
+        (
+            "assume",
+            |s| {
+                sh_git(
+                    &s.user,
+                    &["update-index", "--assume-unchanged", "src/lib.rs"],
+                );
+                write(s, "src/lib.rs", "我改的\n");
+            },
+            Why::OnlyHere(vec!["src/lib.rs".into()]),
+            "local changes",
         ),
         (
             "branch",
@@ -331,6 +437,100 @@ fn anything_of_yours_is_left_alone() {
     }
 }
 
+/// 在 `at` 放一個別的 repo 並 `git add`（子模組）。
+fn submodule(s: &Site, at: &str) {
+    write(s, &format!("{at}/q"), "q\n");
+    let dir = s.user.join(at);
+    sh_git(&dir, &["init", "-q"]);
+    sh_git(&dir, &["add", "-A"]);
+    let me = ["-c", "user.name=n", "-c", "user.email=e@example.com"];
+    sh_git(&dir, &[&me[..], &["commit", "-q", "-m", "子"]].concat());
+    sh_git(&s.user, &["add", at]);
+}
+
+/// 已經提交的子模組，新版會動到它：換下去會弄丟你東西的就停、列出來，移走之後才更新；不會弄丟的照更新，裡面的檔還在。
+/// 專案設了不看子模組（`ignore = all`）也一樣。
+#[test]
+fn a_committed_submodule_is_not_wiped() {
+    // 名字、子模組在哪、新版在哪裡放一個檔（空的是只拿掉子模組）、你把子模組的資料夾換成什麼、要不要停。
+    let cases = [
+        ("file", "sub", "sub", "", true),
+        ("above", "box/sub", "box", "", true),
+        ("inside", "sub", "sub/d", "", true),
+        ("gone", "sub", "", "", false),
+        ("my-file", "sub", "", "檔", true),
+        ("my-link", "sub", "", "捷徑", true),
+    ];
+    for (name, at, file, yours, stops) in cases {
+        let s = site(&format!("submodule-{name}"));
+        submodule(&s, at);
+        let ignore = format!("[submodule \"m\"]\n\tpath = {at}\n\turl = x\n\tignore = all\n");
+        write(&s, ".gitmodules", &ignore);
+        sh_git(&s.user, &["add", ".gitmodules"]);
+        sh_git(&s.user, &["commit", "-q", "-m", "子模組"]);
+        sh_git(&s.user, &["push", "-q", "origin", "main"]);
+        write(&s, &format!("{at}/d/work"), "沒提交\n");
+        let theirs = s.dir.join("theirs");
+        let (from, to) = (s.remote.to_str().unwrap(), theirs.to_str().unwrap());
+        sh_git(&s.dir, &["clone", "-q", "-b", "main", from, to]);
+        sh_git(&theirs, &["rm", "-q", "--cached", at]);
+        std::fs::remove_dir_all(theirs.join(at)).unwrap();
+        if !file.is_empty() {
+            let full = theirs.join(file);
+            let _ = std::fs::remove_dir(&full);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, "檔\n").unwrap();
+        }
+        sh_git(&theirs, &["add", "-A"]);
+        sh_git(&theirs, &["commit", "-q", "-m", "換掉"]);
+        sh_git(&theirs, &["push", "-q", "origin", "main"]);
+        let away = s.dir.join("搬走");
+        if !yours.is_empty() {
+            std::fs::rename(s.user.join(at), &away).unwrap();
+            match yours {
+                "檔" => write(&s, at, "我的\n"),
+                _ => symlink(&away, s.user.join(at)).unwrap(),
+            }
+        }
+        let got = look(&s);
+        if !stops {
+            assert!(got.unwrap().1, "{name}");
+            assert_eq!(text(&s, &format!("{at}/d/work")), "沒提交\n", "{name}");
+            continue;
+        }
+        assert_eq!(got.unwrap_err().0, Why::Covers(vec![at.into()]), "{name}");
+        match yours {
+            "檔" => assert_eq!(text(&s, at), "我的\n"),
+            "捷徑" => assert!(s.user.join(at).is_symlink()),
+            _ => assert_eq!(text(&s, &format!("{at}/d/work")), "沒提交\n", "{name}"),
+        }
+        std::fs::rename(s.user.join(at), s.dir.join("也搬走")).unwrap();
+        // 沒抓下來的子模組就是一個空資料夾：裡面沒東西，不擋。
+        std::fs::create_dir(s.user.join(at)).unwrap();
+        assert!(look(&s).unwrap().1, "{name}");
+        if !file.is_empty() {
+            assert_eq!(text(&s, file), "檔\n", "{name}");
+        }
+    }
+}
+
+/// 沒解完的衝突，兩邊都新增、兩邊都刪掉的也認得。
+#[test]
+fn every_kind_of_conflict_is_seen() {
+    for (name, stages) in [("AA", "2 3"), ("DD", "1")] {
+        let s = site(&format!("conflict-{name}"));
+        merged(&s);
+        let put = format!(
+            "h=$(git hash-object -w README.md); for n in {stages}; do printf '100644 %s %s\\tboth\\n' $h $n; done | git update-index --index-info"
+        );
+        sh(&s, &put);
+        assert!(status(&s).starts_with(name), "{}", status(&s));
+        let (why, said) = look(&s).unwrap_err();
+        assert_eq!(why, Why::GitBusy, "{name}");
+        assert!(said.contains("both 有衝突"), "{said}");
+    }
+}
+
 /// 假 `/proc` 裡放一支程式。
 fn running(s: &Site, pid: &str, name: &str, cwd: &Path, args: &[&str]) {
     let dir = proc(s).join(pid);
@@ -409,10 +609,10 @@ fn what_you_do_during_the_scan_is_seen() {
         (
             "add",
             |s| {
-                write(s, "README.md", "我改的\n");
-                sh_git(&s.user, &["add", "README.md"]);
+                write(s, "src/lib.rs", "我改的\n");
+                sh_git(&s.user, &["add", "src/lib.rs"]);
             },
-            Why::Dirty,
+            Why::Dirty(vec!["src/lib.rs".into()]),
         ),
     ];
     for (name, set, why) in cases {
@@ -477,9 +677,10 @@ fn a_refusal_that_touched_nothing_leaves_no_note() {
     let tip = merged(&s);
     sh_git(&s.user, &["config", "merge.verifySignatures", "true"]);
     assert_eq!(look(&s).unwrap_err().0, Why::GitFailed);
-    write(&s, "README.md", "我改的\n");
-    assert_eq!(look(&s).unwrap_err().0, Why::Dirty);
-    sh_git(&s.user, &["checkout", "-q", "README.md"]);
+    write(&s, "src/lib.rs", "我改的\n");
+    let mine = Why::Dirty(vec!["src/lib.rs".into()]);
+    assert_eq!(look(&s).unwrap_err().0, mine);
+    sh_git(&s.user, &["checkout", "-q", "src/lib.rs"]);
     sh_git(&s.user, &["config", "merge.verifySignatures", "false"]);
     // 換檔案的途中別的 git 拿住主分支的鎖：檔案換了、分支沒動，下一次補完。
     let lock = s.user.join(".git/refs/heads/main.lock");
@@ -566,6 +767,9 @@ fn odd_names_and_tokens() {
         words.contains("：a b、a Please b、c  d 等 5 個。"),
         "{words}"
     );
+    // 列不下的在紀錄裡。
+    let (_, rest) = look(&s).unwrap_err();
+    assert!(rest.contains("z\"q、新 檔.txt"), "{rest}");
     // 登入失敗時 git 會把帳號印出來，token 可能就放在那裡；檔名裡的 `@` 不遮。
     let asks =
         "echo \"could not read Password for 'https://sec_ret@gitserver': logo@2x.png\" >&2; false";
@@ -630,6 +834,10 @@ fn a_lost_version_and_a_replaced_link_do_not_block() {
     std::fs::write(note(&s), step).unwrap();
     s.on_main("unlink", &[("box", None)]);
     let tip = s.on_main("dir", &[("box/lib.rs", Some(b"x"))]);
+    // 查不到那一版、又有改過的檔：分不出是不是我們換的，當成做到一半。
+    write(&s, "README.md", "改過\n");
+    assert_eq!(look(&s).unwrap_err().0, Why::Half);
+    sh_git(&s.user, &["checkout", "-q", "README.md"]);
     assert_eq!(look(&s), Ok((tip.clone(), true)));
     updated(&s, &tip);
 }
@@ -686,44 +894,27 @@ fn a_half_done_update_is_not_called_your_change() {
         assert_eq!(said.contains("HEAD.lock 在"), lock, "{said}");
         assert_eq!(mine(&s), before);
     }
-    // 照 README 收：列得出你改的那六個，退到當時要換的那一版，你的筆記還在。
-    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-    let readme = std::fs::read_to_string(readme).unwrap();
-    let part = readme.split_once("**做到一半被中斷**").unwrap().1;
-    let blocks: Vec<&str> = part.split("```\n").collect();
-    let (list, reset) = (blocks[1], blocks[3]);
-    let fill = format!("OLD={from}\nNEW={tip}\n");
-    let list = list.replace("OLD=\nNEW=\n", &fill);
-    assert!(list.contains(&fill));
-    let run = |text: &str| {
-        let mut c = Command::new("bash");
-        let out = c.args(["-c", text]).current_dir(&s.user).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap()
-    };
+    // 照 README 收：列得出你改的那五個，換成當時要換的那一版，你的筆記、新版沒碰的 README.md 還在。
     // `git diff` 會順手更新清單裡記的檔案時間，內容沒變，不比那個檔。
     let seen = || {
         let all = mine(&s).into_iter();
         all.filter(|(p, _)| p != ".git/index").collect::<Vec<_>>()
     };
     let before = seen();
-    let listed = run(&list);
+    let listed = sh(&s, &half_steps(0, &from, &tip));
     let listed: BTreeSet<&str> = listed.lines().collect();
     assert_eq!(
         listed,
-        BTreeSet::from([
-            "-",
-            "README.md",
-            "after.sh",
-            "moved",
-            "new.txt",
-            "子/新 檔\"\\\t.txt"
-        ])
+        BTreeSet::from(["-", "after.sh", "moved", "new.txt", "子/新 檔\"\\\t.txt"])
     );
     assert_eq!(seen(), before);
-    run(&format!("{fill}{reset}"));
-    let notes = || std::fs::read_to_string(s.user.join("notes.md")).unwrap();
+    let said = sh(&s, &half_steps(1, &from, &tip));
+    assert_eq!(said, "換好了\n");
+    let notes = || text(&s, "notes.md");
     assert_eq!((head(&s), notes()), (tip.clone(), "我的筆記\n".into()));
+    assert_eq!(status(&s), " M README.md\n");
+    assert_eq!(text(&s, "README.md"), "我改的\n");
+    sh_git(&s.user, &["checkout", "-q", "README.md"]);
     assert_eq!(
         look(&s).unwrap_err().0,
         Why::Covers(vec!["notes.md".into()])
@@ -740,15 +931,17 @@ fn a_note_that_no_longer_fits_is_dropped() {
     let step = |from: &str| format!(r#"{{"demo":{{"from":"{from}","to":"{tip}"}}}}"#);
     // 不是從現在這一版換的：你改的就是你改的。
     std::fs::write(note(&s), step(&tip)).unwrap();
-    write(&s, "README.md", "我改的\n");
-    assert_eq!(look(&s).unwrap_err().0, Why::Dirty);
-    sh_git(&s.user, &["checkout", "-q", "README.md"]);
+    write(&s, "src/lib.rs", "我改的\n");
+    let mine = Why::Dirty(vec!["src/lib.rs".into()]);
+    assert_eq!(look(&s).unwrap_err().0, mine);
+    sh_git(&s.user, &["checkout", "-q", "src/lib.rs"]);
     // git 還沒動到檔就退出的（會蓋掉你的檔）：之後你改的檔照樣算你的，不是我們做到一半。
     write(&s, "new.txt", "我的\n");
     assert_eq!(look(&s).unwrap_err().0, Why::Covers(vec!["new.txt".into()]));
-    write(&s, "README.md", "我改的\n");
-    assert_eq!(look(&s).unwrap_err().0, Why::Dirty);
-    sh_git(&s.user, &["checkout", "-q", "README.md"]);
+    write(&s, "src/lib.rs", "我改的\n");
+    let mine = Why::Dirty(vec!["src/lib.rs".into()]);
+    assert_eq!(look(&s).unwrap_err().0, mine);
+    sh_git(&s.user, &["checkout", "-q", "src/lib.rs"]);
     std::fs::remove_file(s.user.join("new.txt")).unwrap();
     // 那次還沒動到檔就停了。
     std::fs::write(note(&s), step(&from)).unwrap();
@@ -775,6 +968,10 @@ fn files_already_new_are_finished_by_itself() {
         "該停在一半，這支才驗得到補完"
     );
     let tip = s.on_main("more", &[("more.txt", Some(b"x"))]);
+    // 新版沒碰的檔你改了也不擋補完，補完還在。
+    write(&s, "README.md", "我改的\n");
+    write(&s, "mine.txt", "我加的\n");
+    sh_git(&s.user, &["add", "mine.txt"]);
     // 換完之後你又改了檔：不補。
     write(&s, "new.txt", "我改的\n");
     let before = mine(&s);
@@ -794,6 +991,10 @@ fn files_already_new_are_finished_by_itself() {
     assert_eq!(got.unwrap_err().0, Why::Half);
     write(&s, "new.txt", "新的\n");
     assert_eq!(look(&s), Ok((tip.clone(), true)));
+    assert_eq!(status(&s), " M README.md\nA  mine.txt\n");
+    assert_eq!(text(&s, "README.md"), "我改的\n");
+    sh_git(&s.user, &["checkout", "-q", "README.md"]);
+    sh_git(&s.user, &["rm", "-q", "--cached", "mine.txt"]);
     updated(&s, &tip);
     assert!(s.user.join("more.txt").exists());
 }
@@ -836,8 +1037,7 @@ fn stopping_keeps_it_from_starting() {
 fn every_reason_is_in_the_readme() {
     let s = site("words");
     let p = s.project();
-    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-    let readme = std::fs::read_to_string(readme).unwrap();
+    let readme = readme();
     assert!(readme.contains("\n### 合併後更新你電腦上那份\n"));
     let names = |n: usize| (1..=n).map(|i| format!("{i}.txt")).collect::<Vec<_>>();
     let start = format!("demo 合併好了，但你電腦上的 {} 沒跟著更新：", p.path);
@@ -848,14 +1048,22 @@ fn every_reason_is_in_the_readme() {
         Why::GitFailed,
         Why::OffBranch,
         Why::Ahead,
-        Why::Dirty,
+        Why::Dirty(names(1)),
+        Why::OnlyHere(vec!["…".into()]),
         Why::Half,
         Why::Covers(names(1)),
         Why::Running,
     ] {
         let words = why.words(&p);
         let rest = words.strip_prefix(&start).unwrap();
-        let first = rest.split(['。', '，', '：', '（']).next().unwrap();
+        let ends = if matches!(why, Why::OnlyHere(_)) {
+            // 這一種檔名在前面，後半句才認得出是哪一種。
+            &['。'][..]
+        } else {
+            &['。', '，', '：', '（'][..]
+        };
+        let first = rest.split(ends).next().unwrap();
+        let first = first.trim_end_matches("，更新會蓋掉");
         assert!(
             readme.contains(&format!("| `{first}")),
             "README 沒有：{first}"
@@ -872,4 +1080,416 @@ fn every_reason_is_in_the_readme() {
         "{}",
         said(5)
     );
+}
+
+/// 沒提交的改動跟新版沒碰到同一處：照樣更新，那些檔的內容與狀態一字不變。名字只是開頭一樣的不算碰到。
+#[test]
+fn changes_the_new_version_does_not_touch_stay_as_they_are() {
+    let s = site("beside");
+    s.on_main("d", &[("d/a.txt", Some(b"a")), ("gone.txt", Some(b"g"))]);
+    sh_git(&s.user, &["pull", "-q", "--ff-only", "origin", "main"]);
+    write(&s, "README.md", "改了沒 add\n");
+    for file in ["d1", "src/lib.rs.bak", "new.txt2", "檔\n名"] {
+        write(&s, file, "加了\n");
+        sh_git(&s.user, &["add", file]);
+    }
+    write(&s, "d1", "add 之後又改\n");
+    write(&s, "later.txt", "只說要加\n");
+    sh_git(&s.user, &["add", "-N", "later.txt"]);
+    std::fs::remove_file(s.user.join("run.sh")).unwrap();
+    sh_git(&s.user, &["rm", "-q", "gone.txt"]);
+    let mine = |s: &Site| {
+        let staged = sh_git(&s.user, &["diff", "--cached", "HEAD"]);
+        let edited = sh_git(&s.user, &["diff"]);
+        (status(s), staged, edited)
+    };
+    let before = mine(&s);
+    let same = |m: &BTreeMap<String, String>| {
+        let ours = [
+            ".git",
+            "src/lib.rs",
+            "new.txt",
+            "local.cfg",
+            "d/a.txt",
+            "README.md1",
+        ];
+        let mut m = m.clone();
+        m.retain(|p, _| !ours.contains(&p.as_str()) && !p.starts_with(".git/"));
+        m
+    };
+    let files = same(&fingerprint(&s.user));
+    merged(&s);
+    // 你改了 README.md，新版多的檔只是名字接在它後面。
+    let more: [(&str, Option<&[u8]>); 2] = [("d/a.txt", Some(b"b")), ("README.md1", Some(b"x"))];
+    let tip = s.on_main("d2", &more);
+    assert_eq!(look(&s), Ok((tip.clone(), true)));
+    assert_eq!(head(&s), tip);
+    assert_eq!(text(&s, "d/a.txt"), "b");
+    assert_eq!(mine(&s), before);
+    assert_eq!(same(&fingerprint(&s.user)), files);
+    assert!(!s.user.join("run.sh").exists());
+}
+
+const SHARED: &str = "top=1\n\n\n\nmodel=SHARED\n\n\n\nend=1\n";
+
+/// 專案多一個 `cfg`，兩邊都有。
+fn with_cfg(name: &str) -> Site {
+    let s = site(name);
+    s.on_main("cfg", &[("cfg", Some(SHARED.as_bytes()))]);
+    sh_git(&s.user, &["pull", "-q", "--ff-only", "origin", "main"]);
+    s
+}
+
+/// 新版改 `cfg` 的第一行。
+fn new_cfg(s: &Site) -> String {
+    let text = SHARED.replace("top=1", "top=2");
+    s.on_main("cfg2", &[("cfg", Some(text.as_bytes()))])
+}
+
+fn mine_cfg() -> String {
+    SHARED.replace("SHARED", "MINE")
+}
+
+/// `cfg` 的 `model` 那行只有本機是 MINE，`git status` 看不出來：提交時由過濾程式換回去，或標了不看改動。
+fn hide(s: &Site, how: &str) {
+    if how == "filter" {
+        write(s, ".git/info/attributes", "cfg filter=f\n");
+        let clean = "sed s/MINE/SHARED/";
+        sh_git(&s.user, &["config", "filter.f.clean", clean]);
+        write(s, "cfg", &mine_cfg());
+        // 時間退回以前：不然 git 會因為檔案太新而每次重比內容。
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(s.user.join("cfg"));
+        file.unwrap().set_modified(old).unwrap();
+        sh_git(&s.user, &["add", "cfg"]);
+    } else {
+        write(s, "cfg", &mine_cfg());
+        sh_git(&s.user, &["update-index", how, "cfg"]);
+    }
+    assert_eq!(status(s), "", "{how} 該看不出來");
+}
+
+/// 過濾程式在提交時把本機那行換掉的檔：新版改到它就不動、寫成只留在本機的內容；過濾程式會照樣放回來的、LFS 那種的照更新。
+#[test]
+fn lines_a_filter_hides_are_not_overwritten() {
+    let only = || Why::OnlyHere(vec!["cfg".into()]);
+    type Case = (&'static str, fn(&Site), bool);
+    let cases: [Case; 6] = [
+        ("plain", |_| {}, false),
+        // 取出來時原樣放回：本機那行一樣會不見。
+        (
+            "cat",
+            |s| drop(sh_git(&s.user, &["config", "filter.f.smudge", "cat"])),
+            false,
+        ),
+        // 同一個檔另外又有看得出來的改動：還原或提交都收不掉，不能說成只是沒提交。
+        (
+            "edited",
+            |s| write(s, "cfg", &mine_cfg().replace("end=1", "end=2")),
+            false,
+        ),
+        // 比不出來當成有。
+        (
+            "broken",
+            |s| {
+                sh_git(&s.user, &["config", "filter.f.smudge", "false"]);
+                sh_git(&s.user, &["config", "filter.f.required", "true"]);
+            },
+            false,
+        ),
+        (
+            "round-trip",
+            |s| {
+                let back = "sed s/SHARED/MINE/";
+                sh_git(&s.user, &["config", "filter.f.smudge", back]);
+            },
+            true,
+        ),
+        (
+            "process",
+            // 回的第一行不對，git 就當它不能用、原樣放回；直接結束的（`false`）有時會讓整個 merge 停掉。
+            |s| drop(sh_git(&s.user, &["config", "filter.f.process", "cat"])),
+            true,
+        ),
+    ];
+    for (name, set, goes) in cases {
+        let s = with_cfg(&format!("filter-{name}"));
+        hide(&s, "filter");
+        set(&s);
+        let tip = new_cfg(&s);
+        let before = mine(&s);
+        let got = look(&s);
+        if goes {
+            assert_eq!(got, Ok((tip.clone(), true)), "{name}");
+            assert!(text(&s, "cfg").starts_with("top=2"), "{name}");
+            continue;
+        }
+        let (why, said) = got.expect_err(name);
+        assert_eq!(why, only(), "{name}：{said}");
+        assert_eq!(mine(&s), before, "{name} 動到了");
+    }
+    // 新版沒碰到它就不管。
+    let s = with_cfg("filter-beside");
+    hide(&s, "filter");
+    let tip = merged(&s);
+    assert_eq!(look(&s), Ok((tip.clone(), true)));
+    updated(&s, &tip);
+    assert_eq!(text(&s, "cfg"), mine_cfg());
+    // 你已經不要 git 管它了：是看得出來的改動，不去比清單裡沒有的那份。
+    let s = with_cfg("filter-untracked");
+    hide(&s, "filter");
+    sh_git(&s.user, &["rm", "-q", "--cached", "cfg"]);
+    new_cfg(&s);
+    assert_eq!(look(&s).unwrap_err().0, Why::Dirty(vec!["cfg".into()]));
+    // 新版第一次收進、你那份沒進 git 的同名檔：是「沒進 git 的檔」，不是這一種。
+    let s = site("filter-new");
+    write(&s, ".git/info/attributes", "new.txt filter=f\n");
+    sh_git(&s.user, &["config", "filter.f.clean", "cat"]);
+    write(&s, "new.txt", "我的\n");
+    merged(&s);
+    let why = look(&s).unwrap_err().0;
+    assert_eq!(why, Why::Covers(vec!["new.txt".into()]));
+}
+
+fn readme() -> String {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    std::fs::read_to_string(file).unwrap()
+}
+
+/// README 裡 `head` 那段的第 `n` 個指令框（從 0 數），去掉縮排。
+fn steps(head: &str, n: usize) -> String {
+    let readme = readme();
+    let part = readme.split_once(&format!("\n**{head}**")).unwrap().1;
+    let block = part.split("```\n").nth(n * 2 + 1).unwrap();
+    let lines = block.lines().map(|l| format!("{}\n", l.trim_start()));
+    if block.starts_with("  ") {
+        lines.collect()
+    } else {
+        block.to_string()
+    }
+}
+
+/// 「做到一半被中斷」的第 `n` 個指令框，填好兩個版本。
+fn half_steps(n: usize, from: &str, tip: &str) -> String {
+    let text = steps("做到一半被中斷", n);
+    assert!(text.contains("OLD=\nNEW=\n"));
+    text.replace("OLD=\nNEW=\n", &format!("OLD={from}\nNEW={tip}\n"))
+}
+
+/// 在你那份照著跑，一行失敗就停。
+fn sh(s: &Site, text: &str) -> String {
+    let mut c = Command::new("bash");
+    c.args(["-ec", text]).current_dir(&s.user);
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{text}\n{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// 要留著的先提交、照 README 接上 GitHub 的新版：你那份自己更新好，旁邊沒提交的與只留在本機的都還在，也沒推上去。
+#[test]
+fn connecting_as_the_readme_says_ends_updated() {
+    let s = with_cfg("connect");
+    let tip = new_cfg(&s);
+    write(&s, "cfg", &SHARED.replace("end=1", "end=2"));
+    assert_eq!(look(&s).unwrap_err().0, Why::Dirty(vec!["cfg".into()]));
+    sh_git(&s.user, &["commit", "-q", "-m", "我的", "cfg"]);
+    write(&s, "README.md", "還沒要提交\n");
+    sh_git(&s.user, &["update-index", "--skip-worktree", "run.sh"]);
+    write(&s, "run.sh", "只有本機\n");
+    assert_eq!(look(&s).unwrap_err().0, Why::Ahead);
+    sh(&s, &steps("接上 GitHub 的新版", 0));
+    let (now, _) = look(&s).unwrap();
+    assert!(now != tip && head(&s) == now);
+    let both = SHARED.replace("top=1", "top=2").replace("end=1", "end=2");
+    assert_eq!(text(&s, "cfg"), both);
+    assert_eq!(text(&s, "README.md"), "還沒要提交\n");
+    assert_eq!(text(&s, "run.sh"), "只有本機\n");
+    let theirs = |f: &str| sh_git(&s.remote, &["show", &format!("main:{f}")]);
+    assert_eq!(theirs("cfg"), both);
+    assert!(!theirs("README.md").contains("還沒要提交") && !theirs("run.sh").contains("只有本機"));
+    let trees = sh_git(&s.user, &["worktree", "list"]);
+    assert_eq!(trees.lines().count(), 1, "暫時的資料夾沒收：{trees}");
+}
+
+/// 只留在本機的內容，三種藏法都照 README 收一遍，中間還有一行要給大家用的：更新好、那行填得回去，GitHub 上沒有它。
+#[test]
+fn putting_away_local_lines_as_the_readme_says_works() {
+    let readme = readme();
+    for how in ["filter", "--skip-worktree", "--assume-unchanged"] {
+        let s = with_cfg(&format!("put-away{how}"));
+        hide(&s, how);
+        new_cfg(&s);
+        let blocked = |s: &Site| look(s).unwrap_err().0;
+        assert_eq!(blocked(&s), Why::OnlyHere(vec!["cfg".into()]), "{how}");
+        let run = |text: &str| {
+            let home = s.dir.display();
+            sh(&s, &format!("HOME='{home}'; F=cfg; {text}"))
+        };
+        let flag = run("git ls-files -v -- \"$F\"");
+        let marks = [("filter", "H"), ("--skip-worktree", "S")];
+        let mark = marks.iter().find(|m| m.0 == how).map_or("h", |m| m.1);
+        assert!(flag.starts_with(mark), "{how}：{flag}");
+        let keep = steps("收好只留在本機的內容", 0);
+        let (first, second) = (run(&keep), run(&keep));
+        assert_ne!(first, second, "第二次會蓋掉第一次存的");
+        let kept = first.trim_end().strip_prefix("cfg 存在 ").unwrap();
+        let kept = Path::new(kept).join("cfg");
+        run(&steps("收好只留在本機的內容", 1));
+        // 只提交最後一行，不碰只有本機才有的那行。
+        let share = SHARED.replace("end=1", "end=2");
+        std::fs::write(s.dir.join("share"), &share).unwrap();
+        run("git update-index --cacheinfo 100644,$(git hash-object -w ../share),cfg");
+        sh_git(&s.user, &["commit", "-q", "-m", "給大家的"]);
+        sh(&s, &steps("接上 GitHub 的新版", 0));
+        assert!(matches!(blocked(&s), Why::OnlyHere(_) | Why::Dirty(_)));
+        assert!(readme.contains("`rm -- \"$F\"`，再 `git checkout -- \"$F\"`"));
+        run("rm -- \"$F\"; git checkout -- \"$F\"");
+        let (tip, moved) = look(&s).unwrap();
+        assert!(moved, "{how}");
+        updated(&s, &tip);
+        let both = share.replace("top=1", "top=2");
+        assert_eq!(text(&s, "cfg"), both, "{how}");
+        let theirs = sh_git(&s.remote, &["log", "-p", "main", "--", "cfg"]);
+        assert!(!theirs.contains("MINE"), "{how} 推上去了：{theirs}");
+        let kept = std::fs::read_to_string(&kept).unwrap();
+        assert!(kept.contains("model=MINE"), "{how}");
+        write(&s, "cfg", &both.replace("SHARED", "MINE"));
+        if how == "filter" {
+            assert!(readme.contains("`git diff -- \"$F\"`"));
+            assert_eq!(run("git diff -- \"$F\""), "");
+            assert!(readme.contains("`git add -- \"$F\"`"));
+            run("git add -- \"$F\"");
+        } else {
+            let back = format!("git update-index {how} -- \"$F\"");
+            assert!(readme.contains(&format!("`{back}`")), "{back}");
+            run(&back);
+        }
+        assert_eq!(status(&s), "", "{how}");
+    }
+}
+
+/// 換到一半（只換了幾個、清單已經全新、一個都還沒換），旁邊有你沒提交的檔：認得出是我們做的，照 README 收好後你的還在。
+/// 新版有刪檔、改名、檔換成資料夾、資料夾換成檔、資料夾換成捷徑、拿掉裡面有沒提交檔的子模組。
+#[test]
+fn a_half_done_update_beside_your_changes_can_be_put_right() {
+    type Stop = fn(&Site, &str);
+    let stops: [(&str, Stop); 4] = [
+        ("some", |s, _| {
+            std::fs::remove_file(s.user.join("x")).unwrap();
+            write(s, "x/y", "資料夾裡\n");
+            write(s, "src/lib.rs", "pub fn b() {}\n");
+            std::fs::remove_dir_all(s.user.join("link")).unwrap();
+            symlink("src", s.user.join("link")).unwrap();
+        }),
+        ("index", |s, tip| {
+            drop(sh_git(&s.user, &["read-tree", "-m", "-u", "HEAD", tip]));
+            // 清單全新、有一個檔又缺了：不會自己補完。
+            std::fs::remove_file(s.user.join("x/y")).unwrap();
+        }),
+        ("module", |s, tip| {
+            // 只有不看的那個子模組在清單裡還是舊的：不能當成已經全新。
+            let old = sh_git(&s.user, &["rev-parse", "HEAD:quiet"]);
+            drop(sh_git(&s.user, &["read-tree", "-m", "-u", "HEAD", tip]));
+            let old = format!("160000,{},quiet", old.trim());
+            sh_git(&s.user, &["update-index", "--cacheinfo", &old]);
+        }),
+        ("none", |s, _| write(s, ".git/index.lock", "")),
+    ];
+    for (name, stop) in stops {
+        let s = site(&format!("beside-{name}"));
+        submodule(&s, "sub");
+        sh_git(&s.user, &["commit", "-q", "-m", "子模組"]);
+        sh_git(&s.user, &["push", "-q", "origin", "main"]);
+        write(&s, "sub/work", "沒提交\n");
+        // 專案設了不看這一個：新版把它往前，收好之後清單也要是新的。
+        submodule(&s, "quiet");
+        let ignore = "[submodule \"q\"]\n\tpath = quiet\n\turl = x\n\tignore = all\n";
+        write(&s, ".gitmodules", ignore);
+        sh_git(&s.user, &["add", ".gitmodules"]);
+        sh_git(&s.user, &["commit", "-q", "-m", "再一個子模組"]);
+        sh_git(&s.user, &["push", "-q", "origin", "main"]);
+        let start: [(&str, Option<&[u8]>); 6] = [
+            ("link/a.rs", Some(b"l\n")),
+            ("src/a.rs", Some(b"a\n")),
+            ("x", Some(b"x\n")),
+            ("z/1", Some(b"1\n")),
+            ("y [1].txt", Some(b"o\n")),
+            ("y 1.txt", Some("你的\n".as_bytes())),
+        ];
+        s.on_main("start", &start);
+        sh_git(&s.user, &["pull", "-q", "--ff-only", "origin", "main"]);
+        let from = head(&s);
+        s.on_main("away", &[("x", None), ("z/1", None), ("y [1].txt", None)]);
+        let new: [(&str, Option<&[u8]>); 4] = [
+            ("x/y", Some("資料夾裡\n".as_bytes())),
+            ("z", Some(b"z\n")),
+            ("renamed.txt", Some(b"o\n")),
+            ("src/lib.rs", Some(b"pub fn b() {}\n")),
+        ];
+        s.on_main("new", &new);
+        let theirs = s.dir.join("main-new");
+        std::fs::remove_dir_all(theirs.join("link")).unwrap();
+        symlink("src", theirs.join("link")).unwrap();
+        std::fs::remove_dir(theirs.join("sub")).unwrap();
+        sh_git(&theirs, &["add", "-A"]);
+        let to = format!("160000,{},quiet", "1".repeat(40));
+        sh_git(&theirs, &["update-index", "--cacheinfo", &to]);
+        sh_git(&theirs, &["commit", "-q", "-m", "捷徑"]);
+        sh_git(&theirs, &["push", "-q", "origin", "main"]);
+        let tip = sh_git(&theirs, &["rev-parse", "HEAD"]).trim().to_string();
+        sh_git(
+            &s.user,
+            &["fetch", "-q", "--no-recurse-submodules", "origin"],
+        );
+        write(&s, "README.md", "我改的\n");
+        write(&s, "mine.txt", "我加的\n");
+        sh_git(&s.user, &["add", "mine.txt"]);
+        let step = format!(r#"{{"demo":{{"from":"{from}","to":"{tip}"}}}}"#);
+        std::fs::write(note(&s), step).unwrap();
+        stop(&s, &tip);
+        assert_eq!(look(&s).unwrap_err().0, Why::Half, "{name}");
+        let _ = std::fs::remove_file(s.user.join(".git/index.lock"));
+        let listed = sh(&s, &half_steps(0, &from, &tip));
+        assert!(!listed.contains("mine.txt"), "{name}：{listed}");
+        // 停住之後你在會被換掉的資料夾裡加了檔：要列得出來，下一步會刪掉它。
+        if name == "some" {
+            for file in ["x/後來.txt", "z/後來.txt"] {
+                write(&s, file, "我的\n");
+                sh_git(&s.user, &["add", "-f", file]);
+            }
+            let listed = sh(&s, &half_steps(0, &from, &tip));
+            let listed: BTreeSet<&str> = listed.lines().collect();
+            assert!(
+                listed.is_superset(&BTreeSet::from(["x/後來.txt", "z/後來.txt"])),
+                "{listed:?}"
+            );
+            sh_git(&s.user, &["rm", "-q", "-f", "x/後來.txt", "z/後來.txt"]);
+        }
+        assert_eq!(sh(&s, &half_steps(1, &from, &tip)), "換好了\n", "{name}");
+        assert_eq!(status(&s), " M README.md\nA  mine.txt\n", "{name}");
+        assert_eq!(text(&s, "README.md"), "我改的\n");
+        assert_eq!(text(&s, "mine.txt"), "我加的\n");
+        assert_eq!(text(&s, "y 1.txt"), "你的\n", "{name}");
+        assert_eq!(text(&s, "x/y"), "資料夾裡\n", "{name}");
+        assert_eq!(text(&s, "src/a.rs"), "a\n", "{name}：順著捷徑刪到別處");
+        assert!(s.user.join("link").is_symlink(), "{name}");
+        assert_eq!(text(&s, "sub/work"), "沒提交\n", "{name}");
+        let all = [
+            "diff",
+            "--cached",
+            "--name-only",
+            "--ignore-submodules=none",
+        ];
+        assert_eq!(sh_git(&s.user, &all), "mine.txt\n", "{name}");
+        assert_eq!(look(&s), Ok((tip.clone(), false)), "{name}");
+        // 其實沒動到檔就停的：旁邊有你的改動也認得出來，不說成做到一半。
+        if name == "none" {
+            let tip2 = s.on_main("more", &[("more.txt", Some(b"m"))]);
+            let step = format!(r#"{{"demo":{{"from":"{tip}","to":"{tip2}"}}}}"#);
+            std::fs::write(note(&s), step).unwrap();
+            assert_eq!(look(&s), Ok((tip2, true)));
+        }
+    }
 }
