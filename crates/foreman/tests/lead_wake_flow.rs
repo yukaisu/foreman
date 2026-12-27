@@ -14,11 +14,11 @@ use foreman::cmd_run::runs_dir;
 use foreman::store::{Actor, JobId, MarkAct, Move, NewJob, Shelf};
 use foreman::worker::lead::{MEMO_MAX, shorten};
 use foreman::worker::message::{ORDER_FILE, Order, SAY_DIR, run_dir};
-use foreman_core::decide::Note;
+use foreman_core::decide::{Event, Note};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
-use store_common::{NOW, bring_in_and_start, drop_job, move_to, new_job, snapshot_of};
+use store_common::{NOW, bring_in_and_start, drop_job, move_to, new_job, send, snapshot_of};
 
 const P: Actor = Actor::Program;
 const LEAD: &str = r#"title = "統籌"
@@ -155,20 +155,10 @@ fn each_look_is_told_everything_in_a_new_conversation() {
     assert_eq!(f.times("run"), 3, "看過了又叫");
 
     // `job show` 只列最近那段對話。
-    std::fs::create_dir_all(runs_dir(&f.db)).unwrap();
-    for (entry, id) in [(2, "s-2"), (3, "s-3"), (10, "s-10")] {
-        let name = format!("wake-0-{entry}");
-        foreman::worker::talks::remember(&runs_dir(&f.db), job, &name, id).unwrap();
-    }
-    let show = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
-        .args(["job", "show", &job.to_string(), "--db"])
-        .arg(&f.db)
-        .output()
-        .unwrap();
-    let show = String::from_utf8(show.stdout).unwrap();
-    assert!(show.contains("AI 對話 wake-0-10：s-10"), "{show}");
+    let show = show_after(&f, job, &talks);
+    assert!(show.contains("AI 對話 wake-0-4：s-2"), "{show}");
     assert!(show.contains("另外 2 段是更早叫起來看的，不列"), "{show}");
-    assert!(!show.contains("s-3"), "{show}");
+    assert!(!show.contains("AI 對話 wake-0-3"), "{show}");
 
     let steps = Steps::new(None);
     let said: Vec<String> = notes(&f, job).iter().map(|n| note(n, &steps)).collect();
@@ -176,6 +166,70 @@ fn each_look_is_told_everything_in_a_new_conversation() {
     assert!(said.contains(&woke), "{said:#?}");
     let done = "AI 看完了：照題目做完了\n  留給下次：等第 2 件，比對文字";
     assert!(said.iter().any(|s| s == done), "{said:#?}");
+}
+
+/// 記下這幾段對話（編號 `s-0` 起），回 `job show` 印的。
+fn show_after(f: &Flow, job: JobId, talks: &[String]) -> String {
+    std::fs::create_dir_all(runs_dir(&f.db)).unwrap();
+    for (n, name) in talks.iter().enumerate() {
+        let id = format!("s-{n}");
+        foreman::worker::talks::remember(&runs_dir(&f.db), job, name, &id).unwrap();
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["job", "show", &job.to_string(), "--db"])
+        .arg(&f.db)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// 兩格都開著的表：各叫各的新對話，不接回別格那段；退回前面那格再叫，`job show` 列的是真的最近那段。
+#[test]
+fn two_open_steps_never_share_a_conversation() {
+    let talks: Rc<RefCell<Vec<String>>> = Rc::default();
+    let keep = talks.clone();
+    let mut f = flow("lw-two", move |o: &Order| {
+        keep.borrow_mut().push(o.conversation.clone().unwrap());
+        memo("沒有")
+    });
+    let open = |id: &str| {
+        format!(
+            "[[step]]\nid = \"{id}\"\nkind = \"children\"\nopen = true\nprompt = \"wake.md\"\n\n"
+        )
+    };
+    let table = format!(
+        "title = \"兩格\"\nname = \"two\"\nformat = 15\n\n{}{}[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"看\"\nreject_to = \"a\"\n",
+        open("a"),
+        open("b")
+    );
+    let read = |_: &str| Ok("看一下".to_string());
+    let job = f.open(&table, &read, &[], brief("", "", ""));
+    let by_you = |f: &Flow, event: fn(u64) -> Event| {
+        let row = f.row(job);
+        let run = row.job.status.run().unwrap();
+        let seen = row.version;
+        send(&f.h, job, event(run), Actor::Cli { seen }).unwrap();
+    };
+    say(&f, job, "一");
+    rounds(&mut f, 3);
+    by_you(&f, |run| Event::Approve { run });
+    say(&f, job, "二");
+    rounds(&mut f, 3);
+    by_you(&f, |run| Event::Approve { run });
+    rounds(&mut f, 1);
+    by_you(&f, |run| Event::Reject {
+        run,
+        note: "再看".to_string(),
+    });
+    say(&f, job, "三");
+    rounds(&mut f, 3);
+    let talks = talks.borrow().clone();
+    assert_eq!(talks.len(), 3, "{talks:?}");
+    let each: std::collections::BTreeSet<_> = talks.iter().collect();
+    assert_eq!(each.len(), 3, "對話撞名：{talks:?}");
+    let show = show_after(&f, job, &talks);
+    assert!(show.contains("：s-2，"), "列的不是最近那段：{show}");
+    assert!(!show.contains("：s-1，"), "{show}");
 }
 
 /// 起工人時系統回錯、之後才起來：照用原本那張派工單，途中發生的留給下一次；不然印的跟記成看過的不是同一批。

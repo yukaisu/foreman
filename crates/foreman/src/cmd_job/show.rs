@@ -401,8 +401,11 @@ fn print_talks(
     )
     .then(|| ctx.cmd(&format!("retry {job} --seen {version}")));
     // 叫統籌工作的 AI 起來看，每次都是新的一段：只印最近那段，不然越叫越長、把上面的判斷推走。
-    let last = talks.keys().filter_map(|n| wake_entry(n)).max();
-    let old = |name: &str| wake_entry(name).is_some_and(|w| Some(w) != last);
+    // 哪段最近照執行紀錄認：退回前面那格再叫時，格號比較小的才是最近的。
+    let last = (runs.iter().rev())
+        .map(|r| (r.step, r.entry))
+        .find(|w| talks.keys().any(|n| wake_entry(n) == Some(*w)));
+    let old = |name: &str| last.is_some() && wake_entry(name).is_some_and(|w| Some(w) != last);
     for (name, id) in talks.iter().filter(|(n, _)| !old(n)) {
         say(&format!("AI 對話 {name}：{}，{account}", shell_word(id)));
     }

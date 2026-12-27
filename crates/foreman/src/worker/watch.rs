@@ -4141,12 +4141,12 @@ fn before_plan_ok(table: &Table, step: usize) -> bool {
     (0..=step).all(|s| gate_ask(ask_at(table, s)) != GateAsk::Kind(GateKind::ApprovePlan))
 }
 
-/// 第 `step` 格第 `entry` 次叫醒的對話名（帶格子，一張表有兩格開著時才不會撞名）：每次都是新的一段，同一次中途被砍再起接同一段。
+/// 第 `step` 格第 `entry` 次進格（走到那格算 1，第一次叫醒是 2）的對話名（帶格子，一張表有兩格開著時才不會撞名）：每次都是新的一段，同一次中途被砍再起接同一段。
 fn wake_talk(step: usize, entry: u32) -> String {
     format!("wake-{step}-{entry}")
 }
 
-/// 對話名是第幾格、第幾次叫醒的；不是叫醒的那種是 `None`。
+/// 對話名是第幾格、第幾次進格叫醒的；不是叫醒的那種是 `None`。
 pub fn wake_entry(name: &str) -> Option<(usize, u32)> {
     let (step, entry) = name.strip_prefix("wake-")?.split_once('-')?;
     Some((step.parse().ok()?, entry.parse().ok()?))
