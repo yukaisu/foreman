@@ -389,6 +389,11 @@ impl Site {
                 "\n改等別件：foreman job wait 3 --seen 3 --after <編號> --not-after 5 --why \"理由\" --db {db}\n"
             );
             assert!(self.show(3).contains(&how), "{}", self.show(3));
+            // 5 結束了，統籌那件會叫一次 AI（假的，交不出備忘）：等它看完，不然下面比前後兩份時中間會多出叫醒的紀錄。
+            while !self.show(1).contains("這次沒看成（第 1 次）") {
+                assert!(Instant::now() < until, "{}", self.show(1));
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         self.wait_no(
             "editor",

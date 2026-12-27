@@ -27,6 +27,7 @@
 //! - `line`：假 AI 的行格式：AI 的一行輸出是哪一種；送進 AI 輸入的那一行怎麼組與解。
 //! - `launch`：「怎麼啟動 AI」那一塊，工人本體只認它；換一種 AI 換這裡。
 //! - `lessons`：專案登記的教訓檔（以前踩過的坑）：哪幾格給、怎麼讀、怎麼放進 AI 資料夾。
+//! - `lead`：叫統籌工作的 AI 起來看：題目印什麼、交回的換成哪件事。
 //! - `claude`：真的 Claude Code 的啟動參數、行格式與被砍判定。
 //! - `talks`：對話編號紀錄檔。
 //! - `chat`：工人那一側的「你說的話」：送插話進 AI 輸入、記讀到了哪幾句、AI 說的話與在做什麼。
@@ -56,6 +57,7 @@ pub mod gate;
 pub mod gave;
 pub mod helpers;
 pub mod launch;
+pub mod lead;
 pub mod lessons;
 pub mod line;
 pub mod message;

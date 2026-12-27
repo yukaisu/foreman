@@ -418,6 +418,10 @@ pub fn mark(db: &Path) -> Option<i32> {
 }
 
 impl Reader {
+    pub(super) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
     /// 用只能讀的方式開。檔不在回 Io（不會建檔）；不是 foreman 的檔回 Db（`schema::foreign`）；
     /// 結構不是這支程式的最新版回 NotCurrent（讀的這一邊不升級）。
     pub fn open(path: &Path) -> Result<Reader, StoreError> {

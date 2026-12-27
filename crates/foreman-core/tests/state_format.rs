@@ -17,7 +17,8 @@
 
 use foreman_core::criteria::{Criteria, Locked};
 use foreman_core::decide::{
-    ChildSpec, EditorPick, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Why,
+    ChildSpec, EditorPick, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Wake, WakeSeen,
+    WakeWhy, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -38,6 +39,7 @@ fn job(status: Status) -> Job {
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        wake: Default::default(),
         plan_held: false,
     }
 }
@@ -195,6 +197,26 @@ fn a_job_with_every_field_filled() {
         criteria: Default::default(),
         conflicts: BTreeMap::from([(2, 1)]),
         looked: "ab".to_string(),
+        wake: Wake {
+            run: Some(9),
+            entry: 2,
+            seen: WakeSeen {
+                ended: [21].into(),
+                said: 4,
+                all_done: false,
+            },
+            fails: 1,
+            why: vec![
+                WakeWhy::Ended { job: 22 },
+                WakeWhy::Said { upto: 5 },
+                WakeWhy::AllDone,
+            ],
+            tried: WakeSeen {
+                ended: [21, 22].into(),
+                said: 5,
+                all_done: true,
+            },
+        },
         plan_held: false,
     };
     let want = concat!(
@@ -202,7 +224,10 @@ fn a_job_with_every_field_filled() {
         r#""facts":{"lines":120,"name":"x","ui":true},"#,
         r#""lists":{"1":[{"table":"code-change","title":"子","facts":{"lines":120,"name":"x","ui":true}}]},"#,
         r#""entries":{"0":1,"2":3},"backs":{"2":1},"#,
-        r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"conflicts":{"2":1},"looked":"ab"}"#
+        r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"conflicts":{"2":1},"looked":"ab","#,
+        r#""wake":{"run":9,"entry":2,"seen":{"ended":[21],"said":4,"all_done":false},"fails":1,"#,
+        r#""why":[{"kind":"ended","job":22},{"kind":"said","upto":5},{"kind":"all_done"}],"#,
+        r#""tried":{"ended":[21,22],"said":5,"all_done":true}}}"#
     );
     assert_eq!(serde_json::to_string(&job).unwrap(), want, "{CHANGED}");
     assert_eq!(serde_json::from_str::<Job>(want).unwrap(), job, "{CHANGED}");
@@ -217,6 +242,17 @@ fn lost_may_be_missing_and_is_left_out_when_empty() {
     assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
     // 有值的 lost 多一個不認得的寫法照樣拒絕。
     let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"lost":{"0":"x"}}"#);
+    assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
+}
+
+#[test]
+fn wake_may_be_missing_and_is_left_out_when_empty() {
+    // 舊資料沒有 wake（叫 AI 起來看的紀錄）：讀得進來、讀成空的；空的寫出來也沒有這一欄。
+    let old = format!(r#"{{"status":{{"kind":"ready","step":3}},{EMPTY_TAIL}"#);
+    let job: Job = serde_json::from_str(&old).unwrap();
+    assert_eq!(job.wake, Wake::default());
+    assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
+    let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"wake":{"later":1}}"#);
     assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
 }
 
@@ -695,6 +731,42 @@ fn note_cases() -> Vec<(Note, &'static str)> {
                 r#""key":"csv","picked":"CSV","how":"default"}"#
             ),
         ),
+        (
+            Note::WakeStarted {
+                step: 0,
+                run: 2,
+                entry: 2,
+                why: vec![WakeWhy::Ended { job: 21 }],
+            },
+            r#"{"kind":"wake_started","step":0,"run":2,"entry":2,"why":[{"kind":"ended","job":21}]}"#,
+        ),
+        (
+            Note::WakeResumed {
+                step: 0,
+                run: 3,
+                entry: 2,
+            },
+            r#"{"kind":"wake_resumed","step":0,"run":3,"entry":2}"#,
+        ),
+        (
+            Note::WakeDone {
+                step: 0,
+                run: 3,
+                judged: "照排的走".into(),
+                memo: "等 22".into(),
+                cut: false,
+            },
+            r#"{"kind":"wake_done","step":0,"run":3,"judged":"照排的走","memo":"等 22","cut":false}"#,
+        ),
+        (
+            Note::WakeFailed {
+                step: 0,
+                run: 3,
+                nth: 1,
+                reason: "逾時".into(),
+            },
+            r#"{"kind":"wake_failed","step":0,"run":3,"nth":1,"reason":"逾時"}"#,
+        ),
     ]
 }
 
@@ -779,6 +851,10 @@ fn note_index(note: &Note) -> usize {
         Note::ChildWaitsChanged { .. } => 43,
         Note::PlanLookSet { .. } => 44,
         Note::PlanLookCleared { .. } => 45,
+        Note::WakeStarted { .. } => 46,
+        Note::WakeResumed { .. } => 47,
+        Note::WakeDone { .. } => 48,
+        Note::WakeFailed { .. } => 49,
     }
 }
 
@@ -832,7 +908,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 46, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 50, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

@@ -223,7 +223,8 @@ fn file_of(step: &Step) -> Option<&str> {
     match &step.body {
         Body::Ai { prompt, .. } => Some(prompt),
         Body::Program { script, .. } => script.as_deref(),
-        Body::Gate { .. } | Body::Children { .. } => None,
+        Body::Children { wake, .. } => wake.as_ref().map(|w| w.prompt.as_str()),
+        Body::Gate { .. } => None,
     }
 }
 
@@ -609,6 +610,8 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
             .iter()
             .filter_map(|(k, v)| map.get(k).map(|j| (*j, v.clone())))
             .collect(),
+        // 正在看的時候不收換版（停在開著的格子），這裡只帶看過什麼。
+        wake: job.wake.clone(),
         entries: keys(&job.entries),
         backs: keys(&job.backs),
         feedback: job

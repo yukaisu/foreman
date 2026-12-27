@@ -45,6 +45,9 @@
 //!   就是你選過「照樣做完」，跳過不停。停下時就加的話，停著時換版、換回會被當成核准過。
 //!   改到不能改的地方那一關（`ask = "outside"`）核准也不收：往下走就會推上 GitHub。兩關都不收退回：
 //!   沒寫 `reject_to` 的退回等於取消整件，要收掉走放棄（留得下原因）。
+//! - 統籌工作叫 AI 起來看（`Job.wake`）是這件自己的一次執行，但狀態照舊是等子工作：編號記在 `wake.run`，
+//!   跟狀態裡那個（底下工作指回來的）是兩個。帶編號的事先比 `wake.run`，對得上的一律走 `wake_ended`，不改狀態、不停下等你。
+//!   「看過了」（`wake.seen`）只在看成時換掉；沒看成的再試隔多久見 `wake_again_after`，到了沒由資料檔那層判。
 
 use crate::criteria::{self, Criteria, Locked, Report, Verdict};
 use crate::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
@@ -54,6 +57,7 @@ use crate::table::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// 退回次數記在哪一份：不過（`on_fail`）或衝突（`on_conflict`）。
 #[derive(Clone, Copy)]
@@ -66,6 +70,77 @@ enum Counter {
 /// 在健康的機器上也常用完三次的話再調，調之前先查工人為什麼一直死。
 /// 步驟表第 1 版沒有欄位放它，要逐格設等步驟表改格式。
 pub const MAX_LOST: u32 = 3;
+
+/// 統籌工作連續沒看成第 `fails` 次之後，隔幾分鐘再試；`None` 是先不試，等有新的事才再叫。
+/// 10、30、之後 60 分鐘：多半是 AI 逾時或伺服器有狀況，太密只是多花額度。連續 5 次還不成，再試多半一樣。
+/// 沒有量過；看紀錄多半是第一次再試就成，可以縮短；試滿 5 次還常事後自己好，就多試幾次。
+pub fn wake_again_after(fails: u32) -> Option<i64> {
+    match fails {
+        0 => Some(0),
+        1 => Some(10),
+        2 => Some(30),
+        3 | 4 => Some(60),
+        _ => None,
+    }
+}
+
+/// 統籌工作叫 AI 起來看的紀錄。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wake {
+    /// 正在看的那次執行；沒有在看是空的。同一時間只有一次，由 `Walk::wake` 擋。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
+    /// 最近一次叫醒的進格次數；換編號重派時不變。
+    pub entry: u32,
+    /// 最近一次看成時，題目裡印給 AI 的。
+    pub seen: WakeSeen,
+    /// 連續幾次沒看成。
+    pub fails: u32,
+    /// 最近一次為什麼叫；換編號重派時照用。
+    pub why: Vec<WakeWhy>,
+    /// 最近一次叫的那一刻有哪些事：分得出「等再試」與「有新的事」。
+    pub tried: WakeSeen,
+}
+
+impl Wake {
+    fn is_empty(&self) -> bool {
+        *self == Wake::default()
+    }
+
+    /// `why` 裡有沒有上次叫的時候還沒有的事：有就馬上叫，不等再試的間隔。
+    pub fn has_news(&self, why: &[WakeWhy]) -> bool {
+        why.iter().any(|w| match w {
+            WakeWhy::Ended { job } => !self.tried.ended.contains(job),
+            WakeWhy::Said { upto } => *upto > self.tried.said,
+            WakeWhy::AllDone => !self.tried.all_done,
+        })
+    }
+}
+
+/// 給 AI 看過哪些事。不記時間：題目在排隊之後才組，用時間會漏掉或重複中間那段。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WakeSeen {
+    /// 結束了的子工作。
+    pub ended: BTreeSet<i64>,
+    /// 你說的話到第幾句（`chat` 表的編號）。
+    pub said: i64,
+    /// 那時底下全部結束了。
+    pub all_done: bool,
+}
+
+/// 為什麼叫 AI 起來看。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WakeWhy {
+    /// 底下這件結束了（做完、放棄、停在收尾）。
+    Ended { job: i64 },
+    /// 你說了話，最新一句是 `upto`。
+    Said { upto: i64 },
+    /// 底下全部結束了。
+    AllDone,
+}
 
 /// 一件工作。全是普通資料，不指回步驟表，整份能存起來；格子一律用序號（從 0 算）。
 /// 時間不在這裡：歷史每一筆的時間由存的那一方加。
@@ -101,6 +176,9 @@ pub struct Job {
     /// 舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub looked: String,
+    /// 統籌工作叫 AI 起來看的紀錄。舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
+    #[serde(default, skip_serializing_if = "Wake::is_empty")]
+    pub wake: Wake,
     /// 這件的計畫標了要使用者本人看：核准計畫那一關不照條件跳過（`next`）。
     /// 不存進狀態：標記只有資料檔的 `plan_looks` 一份，讀出工作的那一方填；別處讀出來的都是 false。
     #[serde(skip)]
@@ -267,6 +345,19 @@ pub enum Event {
     /// 同一格同一次進格換編號、接著做。
     Answered {
         run: u64,
+    },
+    /// 停在開著的子工作格、底下有還沒看過的事：叫 AI 起來看。只收程式送的，為什麼由資料檔那層在同一筆交易重算。
+    Wake {
+        why: Vec<WakeWhy>,
+    },
+    /// 叫起來的 AI 看完了：`judged` 是判斷、`memo` 是留給下次的備忘（沒有是空的）、`cut` 是備忘太長被截、
+    /// `seen` 是題目裡真的印給它的。只收程式送的。
+    WakeDone {
+        run: u64,
+        seen: WakeSeen,
+        judged: String,
+        memo: String,
+        cut: bool,
     },
 }
 
@@ -559,6 +650,34 @@ pub enum Note {
         picked: String,
         how: String,
     },
+    /// 統籌工作（停在第 `step` 格）叫 AI 起來看；`run` 是那次執行、`entry` 是第幾次進格。
+    WakeStarted {
+        step: usize,
+        run: u64,
+        entry: u32,
+        why: Vec<WakeWhy>,
+    },
+    /// 看到一半撞額度或工人不見，換編號接著看：同一次叫醒（`entry` 一樣），不是又叫一次。
+    WakeResumed {
+        step: usize,
+        run: u64,
+        entry: u32,
+    },
+    /// 那次看完了。
+    WakeDone {
+        step: usize,
+        run: u64,
+        judged: String,
+        memo: String,
+        cut: bool,
+    },
+    /// 那次沒看成，連續第 `nth` 次；隔多久再試照 `wake_again_after`。
+    WakeFailed {
+        step: usize,
+        run: u64,
+        nth: u32,
+        reason: String,
+    },
 }
 
 /// 一格被跳過的原因。
@@ -640,6 +759,18 @@ impl Status {
     }
 }
 
+impl Job {
+    /// 第 `run` 次執行是不是現在正在做第 `step` 格：一般的格子看狀態，統籌工作叫起來看的那次看 `wake.run`。
+    /// 領要做的事、起工人、判逾時都問這一支。
+    pub fn is_running(&self, step: usize, run: u64) -> bool {
+        match self.status {
+            Status::Running { step: s, run: r } => (s, r) == (step, run),
+            Status::WaitingChildren { step: s, .. } => s == step && self.wake.run == Some(run),
+            _ => false,
+        }
+    }
+}
+
 impl Event {
     /// 帶的編號；不帶編號的事是 `None`。
     pub fn run(&self) -> Option<u64> {
@@ -658,11 +789,13 @@ impl Event {
             | Event::Lost { run }
             | Event::QuotaHit { run }
             | Event::Asked { run, .. }
+            | Event::WakeDone { run, .. }
             | Event::Answered { run } => Some(*run),
             Event::Start
             | Event::Next
             | Event::Cancel
             | Event::Halt
+            | Event::Wake { .. }
             | Event::AfterCancelled { .. }
             | Event::SetCriteria { .. } => None,
         }
@@ -703,6 +836,7 @@ pub fn new_job(table: &Table, given: BTreeMap<String, Value>) -> Result<Job, Ref
         criteria: Criteria::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        wake: Wake::default(),
         plan_held: false,
     })
 }
@@ -734,7 +868,11 @@ pub fn cancel(job: &Job) -> Result<Decision, Refusal> {
     match job.status {
         Status::Done | Status::Cancelled => return Err(Refusal::Finished),
         Status::Running { step, run } | Status::WaitingChildren { step, run, .. } => {
-            d.effects.push(Effect::Stop { step, run })
+            d.effects.push(Effect::Stop { step, run });
+            // 正在看的那個也叫停。
+            if let Some(run) = d.job.wake.run.take() {
+                d.effects.push(Effect::Stop { step, run });
+            }
         }
         Status::Pending
         | Status::Ready { .. }
@@ -857,6 +995,10 @@ impl<'a> Walk<'a> {
         }
         // 「亂序、重複、過期的回報進不來」靠這一段：帶編號的事，編號要跟現在的一樣。
         // 放在套用事件的同一個函式裡，拿掉它 `decide_scenarios.rs` 編號那一組會紅。
+        // 叫起來看的那次執行另外算：狀態一直是等子工作，編號記在 `wake.run`。
+        if let Some(run) = self.job.wake.run.filter(|r| event.run() == Some(*r)) {
+            return self.wake_ended(run, event);
+        }
         if let Some(got) = event.run() {
             let Some(current) = self.job.status.run() else {
                 return Err(Refusal::NotNow);
@@ -950,8 +1092,29 @@ impl<'a> Walk<'a> {
                 },
                 Event::Approve { .. },
             ) => {
+                self.stop_wake(step);
+                self.job.lost.remove(&step);
                 self.notes.push(Note::Approved { step });
                 self.after(step);
+            }
+            (
+                S::WaitingChildren {
+                    step, open: true, ..
+                },
+                Event::Wake { why },
+            ) => self.wake(step, why)?,
+            // 移出本週：底下的工作、狀態都不動，只叫停正在看的那個。
+            (
+                S::WaitingChildren {
+                    step, open: true, ..
+                },
+                Event::Halt,
+            ) => {
+                let Some(run) = self.stop_wake(step) else {
+                    return Err(Refusal::NotNow);
+                };
+                self.job.lost.remove(&step);
+                self.notes.push(Note::Halted { step, run });
             }
             (
                 S::WaitingYou {
@@ -1064,6 +1227,138 @@ impl<'a> Walk<'a> {
             _ => return Err(Refusal::NotNow),
         }
         Ok(())
+    }
+
+    /// 叫 AI 起來看。同一時間只看一次靠這裡：正在看的時候不收，發生的事留給下一次。
+    /// 拿掉那個檢查 `decide_scenarios.rs` 的 `wake_only_one_at_a_time` 會紅。
+    fn wake(&mut self, s: usize, why: &[WakeWhy]) -> Result<(), Refusal> {
+        let asks = matches!(&self.step(s)?.body, Body::Children { wake: Some(_), .. });
+        if !asks || why.is_empty() || self.job.wake.run.is_some() {
+            return Err(Refusal::NotNow);
+        }
+        if self.job.wake.has_news(why) {
+            self.job.wake.fails = 0;
+        }
+        let mut tried = self.job.wake.seen.clone();
+        tried.all_done = false;
+        for w in why {
+            match w {
+                WakeWhy::Ended { job } => {
+                    tried.ended.insert(*job);
+                }
+                WakeWhy::Said { upto } => tried.said = tried.said.max(*upto),
+                WakeWhy::AllDone => tried.all_done = true,
+            }
+        }
+        let entry = self.bump(s)?;
+        let run = self.issue()?;
+        let wake = &mut self.job.wake;
+        (wake.run, wake.entry, wake.tried) = (Some(run), entry, tried);
+        wake.why = why.to_vec();
+        self.job.lost.remove(&s);
+        self.notes.push(Note::WakeStarted {
+            step: s,
+            run,
+            entry,
+            why: why.to_vec(),
+        });
+        self.effects.push(Effect::Run {
+            step: s,
+            run,
+            entry,
+        });
+        Ok(())
+    }
+
+    /// 正在看的那次執行 `run` 發生的事。狀態一律不動：看不成不能讓底下的工作停下，也不停下等你。
+    fn wake_ended(&mut self, run: u64, event: &Event) -> Result<(), Refusal> {
+        let Status::WaitingChildren { step, .. } = self.job.status else {
+            return Err(broken("有正在看的執行，卻不是停在等子工作".to_string()));
+        };
+        match event {
+            Event::WakeDone {
+                seen,
+                judged,
+                memo,
+                cut,
+                ..
+            } => {
+                self.job.lost.remove(&step);
+                self.job.wake = Wake {
+                    seen: seen.clone(),
+                    ..Wake::default()
+                };
+                self.notes.push(Note::WakeDone {
+                    step,
+                    run,
+                    judged: judged.clone(),
+                    memo: memo.clone(),
+                    cut: *cut,
+                });
+            }
+            Event::Failed { reason, .. }
+            | Event::Broken { reason, .. }
+            | Event::Conflicted { reason, .. } => {
+                self.stop_wake(step);
+                self.wake_failed(step, run, reason.clone());
+            }
+            Event::Asked { .. } => {
+                self.stop_wake(step);
+                self.wake_failed(step, run, "AI 停下來問問題，這一步不收問題".to_string());
+            }
+            Event::QuotaHit { .. } => {
+                self.notes.push(Note::QuotaHit { step, run });
+                self.wake_again(step)?;
+            }
+            // 送這件事的一方已經確認工人停了，不發叫停（見檔頭）。
+            Event::Lost { .. } => {
+                let nth = self.job.lost.get(&step).copied().unwrap_or(0) + 1;
+                self.job.lost.insert(step, nth);
+                self.notes.push(Note::WorkerLost {
+                    step,
+                    run,
+                    nth,
+                    max: MAX_LOST,
+                });
+                if nth <= MAX_LOST {
+                    return self.wake_again(step);
+                }
+                self.job.wake.run = None;
+                let reason = format!("跑這一格的工人連續不見 {nth} 次（最多重派 {MAX_LOST} 次）");
+                self.wake_failed(step, run, reason);
+            }
+            _ => return Err(Refusal::NotNow),
+        }
+        Ok(())
+    }
+
+    fn wake_failed(&mut self, step: usize, run: u64, reason: String) {
+        self.job.lost.remove(&step);
+        self.job.wake.fails = self.job.wake.fails.saturating_add(1);
+        let nth = self.job.wake.fails;
+        self.notes.push(Note::WakeFailed {
+            step,
+            run,
+            nth,
+            reason,
+        });
+    }
+
+    /// 同一次叫醒換編號接著看。
+    fn wake_again(&mut self, step: usize) -> Result<(), Refusal> {
+        let run = self.issue()?;
+        let entry = self.job.wake.entry;
+        self.job.wake.run = Some(run);
+        self.notes.push(Note::WakeResumed { step, run, entry });
+        self.effects.push(Effect::Run { step, run, entry });
+        Ok(())
+    }
+
+    /// 叫停正在看的那個、清掉編號，回那個編號；沒有在看就什麼都不做。
+    fn stop_wake(&mut self, step: usize) -> Option<u64> {
+        let run = self.job.wake.run.take()?;
+        self.effects.push(Effect::Stop { step, run });
+        Some(run)
     }
 
     fn step(&self, s: usize) -> Result<&'a Step, Refusal> {
