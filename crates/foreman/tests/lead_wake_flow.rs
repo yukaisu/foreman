@@ -146,14 +146,18 @@ fn each_look_is_told_everything_in_a_new_conversation() {
     let talks: Vec<_> = (orders.borrow().iter())
         .map(|o| o.conversation.clone().unwrap())
         .collect();
-    assert_eq!(talks, ["wake-2", "wake-3", "wake-4"], "每次是新的一段");
+    assert_eq!(
+        talks,
+        ["wake-0-2", "wake-0-3", "wake-0-4"],
+        "每次是新的一段"
+    );
     rounds(&mut f, 5);
     assert_eq!(f.times("run"), 3, "看過了又叫");
 
     // `job show` 只列最近那段對話。
     std::fs::create_dir_all(runs_dir(&f.db)).unwrap();
     for (entry, id) in [(2, "s-2"), (3, "s-3"), (10, "s-10")] {
-        let name = format!("wake-{entry}");
+        let name = format!("wake-0-{entry}");
         foreman::worker::talks::remember(&runs_dir(&f.db), job, &name, id).unwrap();
     }
     let show = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
@@ -162,7 +166,7 @@ fn each_look_is_told_everything_in_a_new_conversation() {
         .output()
         .unwrap();
     let show = String::from_utf8(show.stdout).unwrap();
-    assert!(show.contains("AI 對話 wake-10：s-10"), "{show}");
+    assert!(show.contains("AI 對話 wake-0-10：s-10"), "{show}");
     assert!(show.contains("另外 2 段是更早叫起來看的，不列"), "{show}");
     assert!(!show.contains("s-3"), "{show}");
 
@@ -238,7 +242,7 @@ fn a_look_that_takes_too_long_is_stopped() {
 #[test]
 fn what_held_it_back_is_cleared_when_it_stops() {
     let (mut f, job, kids, _) = lead("lw-held", 2, "沒有");
-    foreman::worker::talks::remember(&f.root.join("runs"), job, "wake-2", "sess-1").unwrap();
+    foreman::worker::talks::remember(&f.root.join("runs"), job, "wake-0-2", "sess-1").unwrap();
     let dir = f.root.join("sessions");
     std::fs::create_dir_all(&dir).unwrap();
     let pid = std::process::id();
@@ -372,4 +376,10 @@ fn old_words_are_cut_from_the_oldest() {
     let dots = vec!["再想想……".to_string(), long("乙")];
     let (kept, cut, out) = shorten(dots, 203);
     assert_eq!((kept.len(), cut, out), (1, 1, 1));
+    let dots = vec!["甲……".to_string(), "乙……".to_string(), long("丙")];
+    let (kept, cut, out) = shorten(dots, 210);
+    assert_eq!((kept.len(), cut, out), (3, 1, 0));
+    // 截了不會比較短的不截。
+    let near = vec!["丁".repeat(202), "戊".repeat(203)];
+    assert_eq!(shorten(near.clone(), 404).0[0], near[0]);
 }

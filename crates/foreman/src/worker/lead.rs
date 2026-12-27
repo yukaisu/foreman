@@ -96,7 +96,8 @@ pub fn shorten(mut all: Vec<String>, room: usize) -> (Vec<String>, usize, usize)
             break;
         }
         let n = s.chars().count();
-        if n > SAID_HEAD {
+        // 截完多「……」兩個字：沒比較短就不截。
+        if n > SAID_HEAD + 2 {
             *s = s.chars().take(SAID_HEAD).chain("……".chars()).collect();
             total = total - n + s.chars().count();
             *short = true;

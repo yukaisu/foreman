@@ -1729,7 +1729,7 @@ impl<V: Services> Watcher<V> {
             prompt,
             feedback: Vec::new(),
             model: w.model.clone(),
-            conversation: Some(wake_talk(t.entry)),
+            conversation: Some(wake_talk(t.step, t.entry)),
             beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ai: Launch {
                 kind: self.config.ai_kind,
@@ -2509,7 +2509,7 @@ impl<V: Services> Watcher<V> {
                 // 歷史讀不回來這裡不擋：緊接著組派工單時會停下說明。
                 Body::Ai { .. } => self.talk_now(readable, s).ok().map(|(name, _)| name),
                 Body::Children { wake: Some(_), .. } => {
-                    Some(wake_talk(readable.row.job.wake.entry))
+                    Some(wake_talk(step, readable.row.job.wake.entry))
                 }
                 _ => None,
             })?;
@@ -4141,14 +4141,15 @@ fn before_plan_ok(table: &Table, step: usize) -> bool {
     (0..=step).all(|s| gate_ask(ask_at(table, s)) != GateAsk::Kind(GateKind::ApprovePlan))
 }
 
-/// 第 `entry` 次叫醒的對話名：每次都是新的一段，同一次中途被砍再起接同一段。
-fn wake_talk(entry: u32) -> String {
-    format!("wake-{entry}")
+/// 第 `step` 格第 `entry` 次叫醒的對話名（帶格子，一張表有兩格開著時才不會撞名）：每次都是新的一段，同一次中途被砍再起接同一段。
+fn wake_talk(step: usize, entry: u32) -> String {
+    format!("wake-{step}-{entry}")
 }
 
-/// 對話名是第幾次叫醒的；不是叫醒的那種是 `None`。
-pub fn wake_entry(name: &str) -> Option<u32> {
-    name.strip_prefix("wake-")?.parse().ok()
+/// 對話名是第幾格、第幾次叫醒的；不是叫醒的那種是 `None`。
+pub fn wake_entry(name: &str) -> Option<(usize, u32)> {
+    let (step, entry) = name.strip_prefix("wake-")?.split_once('-')?;
+    Some((step.parse().ok()?, entry.parse().ok()?))
 }
 
 /// 前面一格交的換成派工單的長相。
