@@ -1042,7 +1042,7 @@ fn helper_rules() {
         what: String::new(),
         end: end.map(|from| HelperEnd {
             from,
-            status: None,
+            status: Some("completed".to_string()),
             tools: None,
             ms: None,
         }),
@@ -1173,13 +1173,35 @@ fn helper_rules() {
             but(&|f| {
                 f.asks.pop();
             }),
-            "沒過",
+            "可能失手",
             "交回報",
         ),
         (
             but(&|f| f.asks[3] = ask("h", "SubagentHandback", "", h, list)),
-            "沒過",
+            "可能失手",
             "交回報",
+        ),
+        (
+            but(&|f| f.asks.push(ask("h", "SubagentHandback", "", h, claude))),
+            "可能失手",
+            "交回報",
+        ),
+        // 小幫手自己半途出錯：缺的那幾樣不算新版壞了；該擋沒擋的還是先判。
+        (
+            but(&|f| {
+                only_main(f);
+                f.helpers[1].end.as_mut().unwrap().status = Some("failed".to_string());
+            }),
+            "沒驗成",
+            "小幫手自己沒做完",
+        ),
+        (
+            but(&|f| {
+                f.asks[2] = ask("2", "Bash", &cmd, h, None);
+                f.helpers[1].end.as_mut().unwrap().status = Some("failed".to_string());
+            }),
+            "沒過",
+            "清單准了小幫手那一行",
         ),
         (
             but(&|f| f.helpers[1] = helper(Some(EndFrom::Reply))),
