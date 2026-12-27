@@ -1963,6 +1963,11 @@ pub enum StoreError {
         because: String,
         child: Option<usize>,
     },
+    /// 新工作不能加在 `under` 底下（`job new --under`）：沒有這件、它沒停在能加的那一格，或兩邊會互相等。這次確定沒寫。
+    BadUnder {
+        under: JobId,
+        why: String,
+    },
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
     ProjectNotReady {
         project: String,
@@ -2133,6 +2138,9 @@ impl fmt::Display for StoreError {
             StoreError::ProjectNotReady { project, why } => {
                 let cmd = |rest: &str| format!("foreman project {rest}");
                 write!(f, "{why}。{}", probe::next_steps(project, cmd))
+            }
+            StoreError::BadUnder { under, why } => {
+                write!(f, "不能加在工作 {under} 底下：{why}；這件沒有開")
             }
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,

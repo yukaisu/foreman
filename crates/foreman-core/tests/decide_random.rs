@@ -590,7 +590,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         if got_stop != want_stop {
             bail(format!("{old:?} → {new:?}，叫停的卻是 {got_stop:?}"));
         }
-        // 開了工作、去處換了、按了開始、放棄、改標題、改主線是資料檔那層記的，`decide` 永遠不發。
+        // 開了工作、去處換了、按了開始、放棄、改標題、改主線、底下加了工作是資料檔那層記的，`decide` 永遠不發。
         if let Some(n) = d.notes.iter().find(|n| {
             matches!(
                 n,
@@ -600,6 +600,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     | Note::Dropped { .. }
                     | Note::Retitled { .. }
                     | Note::StreamChanged { .. }
+                    | Note::ChildAdded { .. }
                     | Note::QuestionAnswered { .. }
             )
         }) {

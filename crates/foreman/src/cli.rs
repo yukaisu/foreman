@@ -21,6 +21,7 @@ pub const USAGE: &str = "用法：
   foreman job new <步驟表.toml 或表名> [--trial] --project <專案> --title <標題> [--stream <主線>]
                   [--moved-from <舊線代號>] [--now] [--given 名字=值]…
                   [--after <編號>]… [--not-before <+30m、+2h、+1d 或 2026-12-10T09:00+08:00>]
+                  [--under <統籌工作的編號>]
                   [--purpose <目標>] [--about <說明>] [--risk-why <風險為什麼這樣標>]
                   [--know <none|some|full>] [--depth <skip|gist|edit|deep>]
                   [--issue <GitHub 工作單的號碼或網址> | --no-issue]
@@ -28,6 +29,7 @@ pub const USAGE: &str = "用法：
                                       給表名用登記的現行版，加 --trial 用試用版；表發布過之後，給檔案時內容要跟
                                       現行版或試用版一樣
                                       --after、--not-before 是開始前要等的：按過開始後等到了才真的開始
+                                      --under 加在一件統籌工作底下（用 lead 表開的那種，要先開始）；專案、主線照常自己寫
                                       --purpose、--about 寫進每一格 AI 的題目；會跳過核准計畫的工作要給 --risk-why
                                       --know 是你現在懂多少：none 不太懂、some 懂一些、full 懂；--depth 是要懂到
                                       多深：skip 不用管、gist 抓重點、edit 要能自己改、deep 懂透。都要跟 --now

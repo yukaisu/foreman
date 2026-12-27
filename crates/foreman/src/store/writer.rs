@@ -96,7 +96,12 @@ impl DiskHooks {
 }
 
 enum Request {
-    OpenJob(Box<NewJob>, SyncSender<Result<JobId, StoreError>>),
+    /// 第二欄：開在哪件統籌工作底下。
+    OpenJob(
+        Box<NewJob>,
+        Option<JobId>,
+        SyncSender<Result<JobId, StoreError>>,
+    ),
     OpenChildren(Box<OpenChildren>, SyncSender<Result<Opened, StoreError>>),
     Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
     Move(Box<MoveAct>, SyncSender<Result<Applied, StoreError>>),
@@ -406,7 +411,13 @@ impl Handle {
     /// 開一件工作。`Opening::Undecided` 停在「等開始」、去處還沒決定；`Opening::StartNow` 去處本週、
     /// 算按過開始，同一筆寫入裡就開始走。回新工作的編號。
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
-        self.ask(|reply| Request::OpenJob(Box::new(new), reply))
+        self.open_job_under(new, None)
+    }
+
+    /// 同 `open_job`；`under` 有值時開在那件統籌工作底下，那件同一筆多一筆歷史、版本加一。
+    /// 那件不能加、或新的這件會等到那件（兩邊互相等）回 `BadUnder`，什麼都沒寫。兩件都發通知。
+    pub fn open_job_under(&self, new: NewJob, under: Option<JobId>) -> Result<JobId, StoreError> {
+        self.ask(|reply| Request::OpenJob(Box::new(new), under, reply))
     }
 
     /// 開一批子工作（大工作走到開子工作那一格時，巡查送）。見 `open_children` 的說明；
@@ -694,9 +705,17 @@ fn serve(
         };
         let job_of = |job| move |a: &Applied| vec![job_changed(job, a.version)];
         match request {
-            Request::OpenJob(new, reply) => {
-                let result = insert_job(&mut conn, clock(), &new);
-                out.answer(reply, result, |job| vec![job_changed(*job, 1)]);
+            Request::OpenJob(new, under, reply) => {
+                let (result, lead) = match insert_job(&mut conn, clock(), &new, under) {
+                    Ok((job, lead)) => (Ok(job), lead),
+                    Err(e) => (Err(e), None),
+                };
+                out.answer(reply, result, |job| {
+                    let lead = under
+                        .zip(lead)
+                        .map(|(id, version)| job_changed(id, version));
+                    std::iter::once(job_changed(*job, 1)).chain(lead).collect()
+                });
             }
             Request::OpenChildren(req, reply) => {
                 let result = open_children(&mut conn, clock(), &req);
@@ -1143,7 +1162,7 @@ impl Request {
     #[deny(clippy::wildcard_enum_match_arm)]
     fn by_person(&self) -> bool {
         let by = match self {
-            Request::OpenJob(new, _) => new.by,
+            Request::OpenJob(new, _, _) => new.by,
             Request::Apply(a, _) => a.actor.by(),
             Request::Move(a, _) => a.actor.by(),
             Request::Edit(a, _) => a.actor.by(),
@@ -1825,11 +1844,16 @@ fn ledger_many(
 }
 
 /// 開一件工作：檢查和寫入都在這裡。任何一項不過就什麼都沒寫。
-fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId, StoreError> {
+fn insert_job(
+    conn: &mut Connection,
+    now: Millis,
+    new: &NewJob,
+    under: Option<JobId>,
+) -> Result<(JobId, Option<i64>), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let id = insert_job_in(&tx, now, new)?;
+    let opened = insert_job_under(&tx, now, new, under)?;
     tx.commit()?;
-    Ok(id)
+    Ok(opened)
 }
 
 /// 開一件工作，寫進外面開好的交易（不提交）：`insert_job`、發布時開改版工作與 apply 開補判（`apply.rs`）共用。
@@ -1839,6 +1863,17 @@ pub(super) fn insert_job_in(
     now: Millis,
     new: &NewJob,
 ) -> Result<JobId, StoreError> {
+    insert_job_under(tx, now, new, None).map(|(id, _)| id)
+}
+
+/// 同 `insert_job_in`；`under` 有值時開在那件統籌工作底下，同一筆在它那邊記一筆、版本加一。
+/// 回新工作的編號、統籌工作的新版本號。
+fn insert_job_under(
+    tx: &Transaction,
+    now: Millis,
+    new: &NewJob,
+    under: Option<JobId>,
+) -> Result<(JobId, Option<i64>), StoreError> {
     if new.project.trim().is_empty() {
         return Err(StoreError::EmptyProject);
     }
@@ -1855,6 +1890,7 @@ pub(super) fn insert_job_in(
         let kind = kind.ok_or(StoreError::NoSuchJob(*id))?;
         waits.push(Waited::from_kind(kind.as_deref()));
     }
+    let parent = under.map(|p| place_under(tx, p, &after)).transpose()?;
     let hold = start::gate(&waits, new.not_before, now) != Gate::Go;
     let why = new.brief.risk_why.as_ref();
     let prepared = prepare_job(now, &new.snapshot, &new.given, why, new.opening, hold)?;
@@ -1874,7 +1910,8 @@ pub(super) fn insert_job_in(
         not_before: new.not_before,
         moved_from: new.moved_from.as_ref().map(Words::as_str),
         stream: new.stream.as_ref().map(Words::as_str),
-        parent: None,
+        parent,
+        listed: false,
         by: new.by,
         brief: &new.brief,
     };
@@ -1885,7 +1922,89 @@ pub(super) fn insert_job_in(
             [id, *waits_for],
         )?;
     }
-    Ok(id)
+    let version = under
+        .map(|p| apply::child_added(tx, now, p, id, new.by))
+        .transpose()?;
+    Ok((id, version))
+}
+
+/// 新工作加在統籌工作 `under` 底下的哪個位置。不能加的回 `BadUnder`：
+/// - 只收停在開著的子工作格的；不看它在不在本週（移出本週照樣加得了，只有核准結束要在本週）。
+/// - 不能互相等：`after` 的哪一件會等到 `under`，`under` 又要等新的這件結束才核准得了，兩邊永遠不動。
+///   往外找的兩種邊：還沒開始的等它要等的；停在子工作格的等這一次執行底下還沒結束的
+///   （所以要等 `under` 的上層時，從上層往下就會走到 `under`）。
+///
+/// 拿掉任一個檢查，`tests/engine_lead.rs` 的 `only_an_open_step_takes_more`、`one_that_would_wait_for_its_own_lead_is_refused` 會紅。
+fn place_under(
+    tx: &Transaction,
+    under: JobId,
+    after: &BTreeSet<JobId>,
+) -> Result<Parent, StoreError> {
+    let bad = |why: String| StoreError::BadUnder { under, why };
+    let state: Option<String> = tx
+        .query_row("SELECT state FROM jobs WHERE id = ?1", [under], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let state = state.ok_or_else(|| bad("沒有這件工作".to_string()))?;
+    let job: Job = serde_json::from_str(&state).map_err(|e| StoreError::BadState {
+        job: under,
+        detail: e.to_string(),
+    })?;
+    let (step, run) = match job.status {
+        Status::WaitingChildren {
+            step,
+            run,
+            open: true,
+        } => (step, run),
+        Status::WaitingChildren { open: false, .. } => {
+            return Err(bad("它底下的工作是照清單一次開好的，不能再加".to_string()));
+        }
+        Status::Pending => {
+            return Err(bad(
+                "它還沒開始；只有統籌工作（用 lead 這種步驟表開的）開始之後才加得了".to_string(),
+            ));
+        }
+        Status::Done | Status::Cancelled => return Err(bad("它已經結束了".to_string())),
+        _ => {
+            return Err(bad(
+                "它現在沒停在能加工作的那一格（步驟表裡寫 open = true 的）".to_string(),
+            ));
+        }
+    };
+    // 用 UNION 去重，繞圈也跑得完。
+    let sql = format!(
+        "WITH RECURSIVE reach(id) AS (SELECT ?2 UNION \
+           SELECT w.waits_for FROM reach r JOIN jobs j ON j.id = r.id AND j.status = 'pending' \
+             JOIN job_waits w ON w.job_id = j.id UNION \
+           SELECT c.id FROM reach r JOIN jobs p ON p.id = r.id AND p.status = 'waiting_children' \
+             JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run AND {}) \
+         SELECT EXISTS (SELECT 1 FROM reach WHERE id = ?1)",
+        super::read::child_busy("c")
+    );
+    for id in after {
+        if tx.query_row(&sql, [under, *id], |r| r.get(0))? {
+            let how = if *id == under {
+                "新的這件要等它做完".to_string()
+            } else {
+                format!("新的這件要等工作 {id}，工作 {id} 又等著它結束")
+            };
+            return Err(bad(format!(
+                "{how}，它卻要等底下的都結束，兩邊互相等、永遠不會開始"
+            )));
+        }
+    }
+    let index: i64 = tx.query_row(
+        "SELECT coalesce(max(parent_index) + 1, 0) FROM jobs WHERE parent_job = ?1 AND parent_run = ?2",
+        params![under, apply::sql_int(run)?],
+        |r| r.get(0),
+    )?;
+    Ok(Parent {
+        job: under,
+        step,
+        run,
+        index: usize::try_from(index).map_err(|e| StoreError::Db(e.to_string()))?,
+    })
 }
 
 /// 算好、還沒寫的一件新工作：狀態、去處、歷史、要做的事。
@@ -1976,6 +2095,8 @@ struct JobFields<'a> {
     moved_from: Option<&'a str>,
     stream: Option<&'a str>,
     parent: Option<Parent>,
+    /// 照大工作的清單一次開的：只准用現行版的步驟表。用指令加在統籌工作底下的照一般開工作，試用版也收。
+    listed: bool,
     /// 誰開的：開工作那次寫入的歷史記成他。
     by: By,
     brief: &'a Brief,
@@ -1997,12 +2118,7 @@ fn write_job(
     f: &JobFields,
     p: &Prepared,
 ) -> Result<JobId, StoreError> {
-    check_published(
-        tx,
-        &p.table.name,
-        &f.snapshot.fingerprint,
-        f.parent.is_some(),
-    )?;
+    check_published(tx, &p.table.name, &f.snapshot.fingerprint, f.listed)?;
     // 標題會進主分支的提交訊息，GitHub 照著關單。`job new` 打的先擋過了；程式自己開的（剩下的事、子工作、舊看板）在這裡改寫。
     // 拿掉這段，tests/leftovers_auto.rs、engine_children.rs、cli_board.rs、pr_issue.rs 各有一支會紅。
     let project = super::read::project_in(tx, f.project)?;
@@ -2153,6 +2269,7 @@ fn open_children(
                 run: req.run,
                 index,
             }),
+            listed: true,
             // 子工作是巡查開的。
             by: By::Program,
             brief: &Brief::default(),
@@ -2164,7 +2281,7 @@ fn open_children(
     Ok(Opened::Opened(ids))
 }
 
-/// 表名發布過時，開工作用的這份要等於現行版或試用版（子工作只准現行版）；不是就回 `NotPublished`，整筆不寫。
+/// 表名發布過時，開工作用的這份要等於現行版或試用版（照清單開的子工作只准現行版）；不是就回 `NotPublished`，整筆不寫。
 /// 表名沒發布過照開、不登記（從沒發布過的表照以前的用法：現讀現凍結）。
 /// 拿掉這一步，`tests/table_versions.rs` 的「沒發布的內容不開」會紅。
 fn check_published(

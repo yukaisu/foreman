@@ -386,6 +386,7 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             from: Some(from),
             to: Some(to),
         } => format!("主線從「{from}」改成「{to}」"),
+        Note::ChildAdded { job, title } => format!("底下加了工作 {job}「{title}」"),
         Note::TableSwitched {
             from,
             to,
@@ -754,6 +755,12 @@ pub fn later(now: Millis, at: Millis) -> String {
     format!("{}後", parts.join(" "))
 }
 
+/// 開好了那句裡「，在工作 20 底下」；沒給 `--under` 是空字串。
+pub fn under(lead: Option<JobId>) -> String {
+    lead.map(|l| format!("，在工作 {l} 底下"))
+        .unwrap_or_default()
+}
+
 /// `job new --now` 開好後印的那句。`back` 是開好後讀回那件的結果；讀不回來照樣說開好了，
 /// 原因寫在括號裡、叫他用 `show`（整句的指令）自己看——工作已經開了，不能讓人以為沒開而重開一件。
 /// `wait` 是開的時候給的「要等…」（`--after`、`--not-before`）：讀回來還在等開始，就說按過開始、在等哪些。
@@ -761,13 +768,14 @@ pub fn opened_now(
     id: JobId,
     title: &str,
     used: Option<&str>,
+    under: Option<JobId>,
     back: Result<Option<Read>, StoreError>,
     wait: Option<&str>,
     show: &str,
 ) -> String {
     // 「工作 7「試新版」，用 demo-gates 表第 2 版（試用版）」：用表名開、或用到試用版時多那一段。
     let used = used.map(|u| format!("，{u}")).unwrap_or_default();
-    let named = format!("工作 {id}「{title}」{used}");
+    let named = format!("工作 {id}「{title}」{}{used}", self::under(under));
     let why = match back {
         Ok(Some(Read::Ok(r))) => {
             if r.row.job.status == Status::Pending {

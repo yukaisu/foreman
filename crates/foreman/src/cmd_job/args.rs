@@ -152,6 +152,8 @@ pub struct NewCmd {
     pub now: bool,
     /// `--after <編號>`，照給的順序；存不存在由開工作那一層查。
     pub after: Vec<JobId>,
+    /// `--under <編號>`：加在哪件統籌工作底下；收不收由開工作那一層查。
+    pub under: Option<JobId>,
     /// `--not-before <時間>`。
     pub not_before: Option<NotBefore>,
     /// `--purpose`、`--about`、`--risk-why`：目標、說明、風險的理由；還沒擋空白（同 `stream`）。
@@ -219,6 +221,7 @@ struct Raw {
     said: Option<String>,
     /// `--set` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
+    under: Option<String>,
     given: Vec<String>,
     after: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
@@ -229,7 +232,7 @@ struct Raw {
 const SWITCHES: [&str; 3] = ["--now", "--trial", "--no-issue"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 26] = [
+const FLAGS: [&str; 27] = [
     "--db",
     "--project",
     "--title",
@@ -256,6 +259,7 @@ const FLAGS: [&str; 26] = [
     "--drop",
     "--job",
     "--said",
+    "--under",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -277,6 +281,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--now",
             "--trial",
             "--after",
+            "--under",
             "--not-before",
             "--purpose",
             "--about",
@@ -321,13 +326,11 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             let after = raw
                 .after
                 .iter()
-                .map(|a| {
-                    a.parse::<JobId>()
-                        .ok()
-                        .filter(|n| *n > 0)
-                        .ok_or(format!("--after 要接工作編號（正整數），收到「{a}」"))
-                })
+                .map(|a| number("--after", a))
                 .collect::<Result<Vec<_>, _>>()?;
+            let under = (raw.under.as_deref())
+                .map(|u| number("--under", u))
+                .transpose()?;
             let not_before = raw.not_before.as_deref().map(not_before).transpose()?;
             let issue = match (raw.issue.as_deref(), raw.no_issue) {
                 (Some(_), Some(())) => {
@@ -354,6 +357,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     moved_from: raw.moved_from,
                     now: raw.now.is_some(),
                     after,
+                    under,
                     not_before,
                     purpose: raw.purpose,
                     about: raw.about,
@@ -671,6 +675,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),
+            "--under" => once(&mut raw.under, lossy()).ok_or_else(twice)?,
             _ => return Err(format!("不認得 {flag}")),
         }
     }
@@ -692,6 +697,13 @@ fn one_of(flag: &str, got: Option<&str>, list: &[&str], names: &[&str]) -> Resul
         "{flag} 要寫 {}其中一個，收到「{got}」",
         all.join("、")
     ))
+}
+
+/// `--after`、`--under` 的工作編號。
+fn number(flag: &str, text: &str) -> Result<JobId, String> {
+    (text.parse::<JobId>().ok())
+        .filter(|n| *n > 0)
+        .ok_or(format!("{flag} 要接工作編號（正整數），收到「{text}」"))
 }
 
 /// `--seen`：要有、要是正整數。`sub` 是哪個指令，寫進錯誤訊息。

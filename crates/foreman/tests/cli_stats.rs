@@ -404,6 +404,62 @@ fn a_child_job_is_part_of_the_job_that_opened_it() {
     lacks(&text, "拆出來的");
 }
 
+/// 用 `--under` 加在統籌工作底下的各自算，它們自己照清單拆的照舊併進去；統籌工作讀不出來時也不會跟著消失。
+#[test]
+fn jobs_added_under_a_lead_count_on_their_own() {
+    let p = site("lead");
+    let lead = p.job(
+        "lead",
+        REAL,
+        "統籌",
+        &[(NOW, "web", vec![Note::StartPressed])],
+    );
+    let hang = |job: JobId, parent: JobId, index: i64| {
+        p.sql(
+            "UPDATE jobs SET parent_job = ?1, parent_step = 0, parent_run = 1, parent_index = ?2, version = version + 1 WHERE id = ?3",
+            [parent, index, job],
+        );
+    };
+    let one = p.merged(REAL, "加的一", NOW, HOUR, 1);
+    let two = p.merged(REAL, "加的二", NOW, HOUR, 1);
+    let split = p.merged(REAL, "拆出來的", NOW, HOUR, 2);
+    hang(one, lead, 0);
+    hang(two, lead, 1);
+    hang(split, one, 0);
+    for (seq, job) in [(2, one), (3, two)] {
+        let title = "加的".to_string();
+        let note = serde_json::to_string(&Note::ChildAdded { job, title }).unwrap();
+        p.sql(
+            "INSERT INTO history (job_id, seq, at, version, actor, note) VALUES (?1, ?2, ?3, ?2, 'cli', ?4)",
+            params![lead, seq, NOW, note],
+        );
+    }
+    let finished = serde_json::to_string(&Note::Finished).unwrap();
+    p.sql(
+        "INSERT INTO history (job_id, seq, at, version, actor, note) VALUES (?1, 4, ?2, 4, 'cli', ?3)",
+        params![lead, NOW, finished],
+    );
+    let check = |text: &str| {
+        has(text, "（還沒過完）  2 件");
+        has(text, "「加的一」  按 2 次");
+        has(text, "「加的二」  按 1 次");
+        lacks(text, "拆出來的");
+    };
+    let text = p.print(1, true, false);
+    check(&text);
+    has(
+        &text,
+        "不改程式的工作（討論、量測、寫文件）1 件：你按與回話共 1 次",
+    );
+    p.sql(
+        r#"UPDATE history SET note = '{"kind":"沒這種"}' WHERE job_id = ?1"#,
+        [lead],
+    );
+    let text = p.print(1, true, false);
+    check(&text);
+    has(&text, "讀不出來 1 件");
+}
+
 #[test]
 fn one_unreadable_job_leaves_the_rest() {
     let p = site("broken");

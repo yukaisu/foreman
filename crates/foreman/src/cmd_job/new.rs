@@ -1,5 +1,5 @@
 //! `foreman job new <步驟表檔或表名> [--trial] --project … --title … [--stream 主線] [--moved-from 舊線代號] [--now]
-//! [--given 名字=值]… [--after 編號]… [--not-before 時間] [--purpose 目標] [--about 說明] [--risk-why 理由]
+//! [--given 名字=值]… [--after 編號]… [--under 編號] [--not-before 時間] [--purpose 目標] [--about 說明] [--risk-why 理由]
 //! [--know 懂多少] [--depth 要懂到多深] [--issue 單號 | --no-issue]`：開一件工作。
 //! 目標、說明、理由是寫給後面的 AI 看的，都選填；會跳過核准計畫的工作沒寫理由開不了（`writer.rs` 的 `prepare_job` 擋）。
 //!
@@ -10,6 +10,7 @@
 //! 開工作與開始是同一次寫入，開始那步出錯就整件不開。
 //! `--after`、`--not-before` 是開始前要等的：按過開始後（含 `--now`），要等的都做完、時間也到了，
 //! 巡查才讓它真的開始。`+2h` 這種從現在算，印的「2 小時後」用同一個現在，所以一定印得跟寫的一樣。
+//! `--under` 加在一件統籌工作底下（停在開著的子工作格的那種）；專案與主線不自動帶，照這裡給的寫。
 //! 對應的 GitHub 工作單只從 `--issue` 進來；標題、目標、說明提到單號卻沒講要不要關，先不開；標題寫成會關別張單的樣子也不開（`which_issue`）。
 
 use super::args::{IssueSaid, NewCmd, NotBefore};
@@ -35,6 +36,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         moved_from,
         now,
         after,
+        under,
         not_before,
         purpose,
         about,
@@ -133,7 +135,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         },
     };
     let fingerprint = new.snapshot.fingerprint.clone();
-    let opened = door.open_job(new);
+    let opened = door.open_job_under(new, under);
     let wait = waits(&after, not_before, at);
     // 先放掉寫入的那一支再讀回：讀的那一層開的是另一條只能讀的連線。
     drop(door);
@@ -148,6 +150,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
                 id,
                 &title,
                 used().as_deref(),
+                under,
                 back,
                 wait.as_deref(),
                 &ctx.cmd(&format!("show {id}")),
@@ -157,8 +160,9 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         Ok(id) => {
             let wait = wait.map(|w| format!("；開始前{w}")).unwrap_or_default();
             let used = used().map(|u| format!("，{u}")).unwrap_or_default();
+            let under = text::under(under);
             say(&format!(
-                "開好了：工作 {id}「{title}」{used}，還沒決定哪週做、還沒開始{wait}（第 1 版）。要它動：{}",
+                "開好了：工作 {id}「{title}」{under}{used}，還沒決定哪週做、還沒開始{wait}（第 1 版）。要它動：{}",
                 ctx.cmd(&format!("start {id} --seen 1"))
             ));
             0
