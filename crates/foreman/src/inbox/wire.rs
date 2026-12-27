@@ -66,7 +66,8 @@ use std::collections::BTreeMap;
 /// 25：`Job` 多 `looked`（看過哪一份 `.github/` 改動），`StoreError` 多 `CiOnWeb`（推上去前看一眼用指令核准不收）。
 /// 26：登記專案多 `pr_title`（PR 標題的格式），開工作多 `issue`（對應的 GitHub 工作單）。
 /// 27：開工作多 `know`、`depth`（使用者現在懂多少、要懂到多深）。
-pub const FORMAT: u32 = 27;
+/// 28：發布的回覆（`UpgradeOpening`）少 `done_before`（改版不再看是第幾次）。
+pub const FORMAT: u32 = 28;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -322,11 +323,11 @@ impl Ask {
                 // 指令下的放棄沒有復原（網頁那顆有 10 秒復原）；併進別件把這件收掉。
                 Move::Drop { .. } | Move::MergeInto { .. } => is(Kind::Authority),
             },
-            Ask::Approve { .. }
-            | Ask::Reject { .. }
-            | Ask::SwitchTable { .. }
+            Ask::Approve { job, .. } | Ask::Reject { job, .. } => Column::Gate(*job),
+            // 只有改版工作停在「先看 AI 怎麼判」才寫得進去（`pick_upgrade`），所以歸開工作那欄。
+            Ask::PickUpgrade { .. } => is(Kind::Open),
+            Ask::SwitchTable { .. }
             | Ask::SwitchBack { .. }
-            | Ask::PickUpgrade { .. }
             | Ask::UndoUpgrade { .. }
             | Ask::WebPair => is(Kind::Authority),
             Ask::WebPairStage => is(Kind::StagePair),
@@ -335,19 +336,22 @@ impl Ask {
     }
 }
 
-/// `Ask::kind` 的答案：直接知道歸哪欄，或是改完成條件、要看那件工作的條件鎖了沒（`Kind::Criteria`）。
+/// `Ask::kind` 的答案：直接知道歸哪欄，或要看那件工作現在的樣子：改完成條件看條件鎖了沒（`Kind::Criteria`），
+/// 核准、退回看是不是改版工作停在「先看 AI 怎麼判」那關（`Kind::Gate`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
     Is(Kind),
     Criteria(JobId),
+    Gate(JobId),
 }
 
 impl Column {
-    /// 補上鎖了沒（改完成條件那種才看）。
-    pub fn with_lock(self, locked: bool) -> Kind {
+    /// 補上看工作現況得到的：這次是不是只收你本人（條件鎖了，或停的不是改版那關）。直接知道歸哪欄的不看它。
+    pub fn with(self, only_you: bool) -> Kind {
         match self {
             Column::Is(kind) => kind,
-            Column::Criteria(_) => Kind::Criteria { locked },
+            Column::Criteria(_) => Kind::Criteria { locked: only_you },
+            Column::Gate(_) => Kind::Gate { look: !only_you },
         }
     }
 }

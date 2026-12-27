@@ -522,11 +522,12 @@ export function stage(env) {
     const more = (o, ok) => Object.keys(o ?? {}).find((k) => !ok.includes(k));
     const odd = more(order, ['format', 'job', 'run', 'step_name', 'entry', 'key', 'action', 'started_at', 'deadline', 'beat_every_ms', 'workspace', 'outbound', 'watch', 'decoy', 'flaky_before'])
       ?? more(order.watch, ['spots', 'skip', 'path_env', 'installed']) ?? (order.flaky_before ?? []).map((f) => more(f, ['name', 'first_red'])).find(Boolean)
-      ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed', 'local']);
+      ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed', 'local', 'local_only']);
     if (odd) return `多了 ${odd}`;
     const inside = (path) => typeof path === 'string' && join(path) === path && path.startsWith(`${home}/`);
     for (const [name, ok] of Object.entries({
       'workspace.github.repo': w.github?.repo === REPO,
+      'workspace.github.local_only': [undefined, true, false].includes(w.github?.local_only),
       'workspace.project': project !== undefined && Object.keys({ ...w.project, ...project }).every((k) => JSON.stringify(w.project?.[k] ?? null) === JSON.stringify(project[k] ?? null)),
       'workspace.ai': w.ai === join(`${db}-work`, `j${job}`),
       'workspace.control': w.control === join(`${db}-repos`, `j${job}`),

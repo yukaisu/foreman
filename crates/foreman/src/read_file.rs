@@ -4,7 +4,9 @@
 //! 之後巡查要多讀一個 AI 改得到的檔也走這裡，不要直接 `std::fs::read`；
 //! 巡查自己叫 git、工人每一格第一次碰控制程式那份 `.git`，用 `workspace::read_ref_soon`（有時限）。
 
-use std::io::{Error, ErrorKind, Read};
+use crate::store::Millis;
+use std::fs::{File, Metadata};
+use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -18,21 +20,7 @@ const ODD: ErrorKind = ErrorKind::InvalidInput;
 /// 讀一個一般的檔：不跟捷徑、不等管道（看完到開檔之間被換掉也不會卡住）。回內容與權限位元。
 /// 超過 `max` 位元組回 `InvalidData`：AI 能把檔換成讀不完的（`/proc` 裡有大小寫 0、內容無底的檔），全讀會吃光記憶體。
 pub fn read_regular(at: &Path, max: u64) -> std::io::Result<(Vec<u8>, u32)> {
-    let odd = || Error::new(ODD, "不是一般的檔（被換成管道、資料夾或連結）");
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(at);
-    let mut file = match opened {
-        Ok(f) => f,
-        // 捷徑開出來是 ELOOP、連接口是 ENXIO。
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) => return Err(odd()),
-        Err(e) => return Err(e),
-    };
-    let m = file.metadata()?;
-    if !m.is_file() {
-        return Err(odd());
-    }
+    let (mut file, m) = open_regular(at)?;
     let mut bytes = Vec::new();
     file.by_ref().take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
@@ -42,6 +30,58 @@ pub fn read_regular(at: &Path, max: u64) -> std::io::Result<(Vec<u8>, u32)> {
         ));
     }
     Ok((bytes, m.mode() & 0o7777))
+}
+
+/// 開一個一般的檔，規矩同 `read_regular`。
+fn open_regular(at: &Path) -> std::io::Result<(File, Metadata)> {
+    let odd = || Error::new(ODD, "不是一般的檔（被換成管道、資料夾或連結）");
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(at);
+    let file = match opened {
+        Ok(f) => f,
+        // 捷徑開出來是 ELOOP、連接口是 ENXIO。
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) => return Err(odd()),
+        Err(e) => return Err(e),
+    };
+    let m = file.metadata()?;
+    if !m.is_file() {
+        return Err(odd());
+    }
+    Ok((file, m))
+}
+
+/// 一個檔的尾端。
+pub struct Tail {
+    pub bytes: Vec<u8>,
+    /// 前面還有、沒讀進來的。
+    pub cut: bool,
+    /// 最後一次被寫的時間（毫秒）。
+    pub modified: Millis,
+}
+
+/// 讀檔尾最多 `max` 位元組，捷徑先走到底。前面切掉的話從下一行的開頭算起：切在一行、一個中文字的中間都不會留半截。
+/// 回位元組、不換成文字：要不要容忍不是 UTF-8 的字由叫的人決定。
+pub fn tail(at: &Path, max: u64) -> std::io::Result<Tail> {
+    let (mut file, before) = open_regular(&at.canonicalize()?)?;
+    let cut = before.len() > max;
+    if cut {
+        file.seek(SeekFrom::Start(before.len() - max))?;
+    }
+    let mut bytes = Vec::new();
+    file.by_ref().take(max).read_to_end(&mut bytes)?;
+    if cut {
+        let first = bytes.iter().position(|b| *b == b'\n');
+        bytes.drain(..first.map_or(bytes.len(), |i| i + 1));
+    }
+    // 讀完才看時間：讀的途中又寫進來的，時間要跟著新，不會把剛開始寫的一輪當成很久沒動。
+    let modified = file.metadata()?.mtime().saturating_mul(1000);
+    Ok(Tail {
+        bytes,
+        cut,
+        modified,
+    })
 }
 
 /// 同 `read_regular`，但捷徑先走到底：給使用者可能刻意用捷徑擺的檔（`CLAUDE.md` 指到 `AGENTS.md`、設定檔指到自己的設定 repo）。

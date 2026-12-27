@@ -29,7 +29,7 @@ use foreman::web::pair::Pairing;
 use foreman::worker::gate::{Blocked, Gate, Why};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
-use foreman_core::decide::{Event, Status};
+use foreman_core::decide::{Event, Note, Status};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt;
@@ -1027,15 +1027,13 @@ fn upgrade_snapshot() -> foreman_core::snapshot::Snapshot {
     foreman_core::snapshot::freeze(&text, &read).unwrap().0
 }
 
-/// 控制程式開著時，`upgrade pick`、`upgrade undo` 從通道交給它寫：選了核准後照選的換，換錯的換得回去。
-/// 改版工作走到先看那關之前的幾格由測試自己拿寫入權直接送（不經 AI）。
-#[test]
-fn upgrade_pick_and_undo_go_through_the_inbox() {
+/// 一件停在 final 的舊工作判拿不準（a 退回補看示意圖、b 照舊版做完），改版工作停在先看那關。回（改版工作, 舊工作）。
+/// 走到先看那關之前的幾格由測試自己拿寫入權直接送（不經 AI）。
+fn upgrade_at_look(s: &Site) -> (JobId, JobId) {
     use foreman::store::{
         By, CheckResult, ItemVerdict, NewItem, NewJob, Opening, Publish, UpgradeOpening,
         UpgradeWrite,
     };
-    let s = site("up-pick");
     let v2 = GATES.replace(
         "[[step]]\nid = \"extra-check\"",
         "[[step]]\nid = \"mockup\"\nkind = \"gate\"\ntitle = \"看示意圖\"\n\n[[step]]\nid = \"extra-check\"",
@@ -1044,7 +1042,7 @@ fn upgrade_pick_and_undo_go_through_the_inbox() {
         let read = |_: &str| Err(foreman_core::table::FileError::Missing);
         foreman_core::snapshot::freeze(text, &read).unwrap().0
     };
-    let (up, job) = s.with_writer(|h| {
+    s.with_writer(|h| {
         let publish = |snapshot| {
             h.publish_table(
                 Publish {
@@ -1107,7 +1105,6 @@ fn upgrade_pick_and_undo_go_through_the_inbox() {
                 problem: None,
             }],
             skipped: Vec::new(),
-            preview: true,
             summary: None,
             judge: 1,
         })
@@ -1138,7 +1135,90 @@ fn upgrade_pick_and_undo_go_through_the_inbox() {
         })
         .unwrap();
         (up, job)
-    });
+    })
+}
+
+/// 改版那關，指令照「誰下的」收：編輯器裡的 AI 選做法、核准都收，核別的工作不收；工作裡的 AI 什麼都不收。
+/// 控制程式開著（它問系統連進來的是誰）與關著（指令自己寫）一樣。
+#[test]
+fn the_editor_ai_can_only_press_the_upgrade_look_whether_or_not_the_control_program_runs() {
+    for open in [true, false] {
+        let s = site(if open { "up-as-on" } else { "up-as-off" });
+        let (up, job) = upgrade_at_look(&s);
+        let d = open.then(|| s.daemon());
+        let label = if open { "開著" } else { "關著" };
+        let run = |who: &str, args: &[&str]| {
+            let mut cmd = s.command(args);
+            cmd.env("FOREMAN_TEST_AS", who);
+            let o = spawn(cmd).wait_with_output().unwrap();
+            Out {
+                code: o.status.code(),
+                out: String::from_utf8(o.stdout).unwrap(),
+                err: String::from_utf8(o.stderr).unwrap(),
+            }
+        };
+        let (up_s, job_s) = (up.to_string(), job.to_string());
+        let seen = s.read(up).row.version.to_string();
+        let job_seen = s.read(job).row.version.to_string();
+        let pick = ["upgrade", "pick", &up_s, &job_s, "a", "--seen", &seen];
+        let approve = ["job", "approve", &up_s, "--seen", &seen];
+        let reject = ["job", "reject", &up_s, "--seen", &seen, "--note", "重判"];
+        let plain = ["job", "approve", &job_s, "--seen", &job_seen];
+        let plain_no = [
+            "job", "reject", &job_s, "--seen", &job_seen, "--note", "重做",
+        ];
+        let state = || {
+            let reader = Reader::open(&s.db).unwrap();
+            let picked: Vec<_> = (reader.upgrade_items(up).unwrap().into_iter())
+                .map(|i| i.picked)
+                .collect();
+            let rows = [up, job].map(|j| (s.read(j).row.version, s.history(j).len()));
+            (rows, picked)
+        };
+        let before = state();
+        let refused: [(&str, &[&str], &str); 6] = [
+            ("job", &pick, ""),
+            ("job", &approve, ""),
+            ("job", &reject, ""),
+            ("editor", &plain, "核准這類只收你本人"),
+            ("editor", &plain_no, "核准這類只收你本人"),
+            ("editor", &approve, "還有 1 件拿不準的沒選做法"),
+        ];
+        for (who, args, why) in refused {
+            let o = run(who, args);
+            assert_eq!(o.code, Some(2), "{label} {who} {args:?}：{o:?}");
+            assert!(
+                o.err.starts_with("不收：") && o.err.contains(why),
+                "{label} {who} {args:?}：{o:?}"
+            );
+            assert_eq!(state(), before, "{label} {who} {args:?} 不收就什麼都不寫");
+        }
+        for args in [&pick[..], &approve[..]] {
+            let o = run("editor", args);
+            assert_eq!(o.code, Some(0), "{label} {args:?}：{o:?}");
+        }
+        let notes: Vec<Note> = s.history(up).into_iter().map(|h| h.note).collect();
+        let at = notes
+            .iter()
+            .position(|n| matches!(n, Note::ByEditor { .. }));
+        let at = at.unwrap_or_else(|| panic!("{label} 歷史沒記誰代按：{notes:?}"));
+        assert!(
+            matches!(&notes[at + 1..at + 3],
+                [Note::EditorPicked { picks, .. }, Note::Approved { .. }]
+                    if picks.len() == 1 && picks[0].job == job && picks[0].choice == "a"),
+            "{label}：{notes:?}"
+        );
+        if let Some(d) = d {
+            assert_eq!(d.stop(), Some(0));
+        }
+    }
+}
+
+/// 控制程式開著時，`upgrade pick`、`upgrade undo` 從通道交給它寫：選了核准後照選的換，換錯的換得回去。
+#[test]
+fn upgrade_pick_and_undo_go_through_the_inbox() {
+    let s = site("up-pick");
+    let (up, job) = upgrade_at_look(&s);
     let d = s.daemon();
     let seen = s.read(up).row.version.to_string();
     let (up_s, job_s) = (up.to_string(), job.to_string());

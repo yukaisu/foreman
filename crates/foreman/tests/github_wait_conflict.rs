@@ -162,6 +162,8 @@ fn when_github_and_this_machine_disagree_the_checks_decide() {
     let words = "GitHub 說跟主分支衝突，這台電腦算沒有";
     for (say, told) in [(u32::MAX, true), (0, false)] {
         let (s, pr) = opened(&format!("wc-say-none-{told}"));
+        // 專案有自動檢查，才是「該有卻沒有」。
+        s.on_main("ci", &[(".github/workflows/ci.yml", Some(b"on: push\n"))]);
         s.hub_set(|st| {
             st.faults.say_conflict = say;
             st.faults.ci_default = FakeCi::None;

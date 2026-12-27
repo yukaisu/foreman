@@ -4,9 +4,9 @@
 //! 1. 發布開不開：現行版、試用轉正開；試用版、跟現行一樣、沒有舊工作（沒登記版號的不算）、改版用的表沒發布、
 //!    發布的就是改版用的表、改版用的表開不成工作都不開，各說原因；開了那件在本週開始、走到第一格，
 //!    事實是表名與版號、記一筆 `upgrades`、發一則通知；同一張表上一件還沒結束時新的那件等它。
-//! 2. 走完一件：列出、AI 判、程式檢查、停下給你看、照判斷換，選做法與換回；AI 是假的（`Judge`，照測試寫的答案交）。
+//! 2. 走完一件：列出、AI 判、程式檢查、有拿不準的才停下、照判斷換，選做法與換回；AI 是假的（`Judge`，照測試寫的答案交）。
 //! 3. 補判：列出時在跑、判斷後動過的，原本那件換完時開一件、等它們停下再判一輪（最多 24 小時、同表有新改版就不等、
-//!    只補判一次、不算前三次、開不成不擋換）。
+//!    只補判一次、開不成不擋換）。
 //!
 //! 保護不到：發布那行指令印的字（`table_versions.rs`）；真的 Claude Code 判得準不準（`upgrade_judge_real.rs`）；
 //! 一百件一起走（`upgrade_hundred.rs`）。
@@ -23,14 +23,14 @@ use foreman::engine::{Dispatch, Engine, Hand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{DiskHooks, Handle, Writer};
 use foreman::store::{
-    Actor, Applied, By, Changed, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId, JobRow,
-    KeepAct, Millis, Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening, PickAct, Publish,
+    Act, Actor, Applied, By, Changed, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId,
+    JobRow, KeepAct, Millis, Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening, PickAct, Publish,
     PublishOutcome, Published, Read, ReportRow, Shelf, Skipped, StoreError, SwitchAct, SwitchHow,
     UndoAct, UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::talks::talks_path;
-use foreman_core::decide::{Event, Feedback, Status, Why};
+use foreman_core::decide::{EditorPick, Event, Feedback, Note, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
 use rusqlite::Connection;
@@ -77,6 +77,21 @@ pub fn upgrade_snapshot(prompt: Option<&str>) -> Snapshot {
         ("prompts/upgrade-judge.md", Some(p)) => Ok(p.to_string()),
         _ => std::fs::read_to_string(dir.join(path)).map_err(|_| FileError::Missing),
     };
+    freeze(&text, &read).unwrap().0
+}
+
+/// 改版用的表把「先看 AI 怎麼判」那關改成有判到就停，不等拿不準。給要在「判完」與「換」之間動手腳的測試用
+/// （平常判得出來就直接換，沒有那段空檔）；停不停的規則由 `only_an_unsure_job_stops_…` 用真的那份測。
+fn always_looks() -> Snapshot {
+    let dir = repo().join("tables");
+    let real = std::fs::read_to_string(dir.join("upgrade.toml")).unwrap();
+    let when = "when = [{ fact = \"stop\", op = \"eq\", value = true }]\n";
+    let text = real.replace(
+        when,
+        "when = [{ fact = \"judge\", op = \"gt\", value = 0 }]\n",
+    );
+    assert_ne!(text, real, "改版用的表裡找不到那關的 when");
+    let read = |path: &str| std::fs::read_to_string(dir.join(path)).map_err(|_| FileError::Missing);
     freeze(&text, &read).unwrap().0
 }
 
@@ -155,13 +170,9 @@ impl Rig {
     }
 }
 
-fn opened(p: &Published) -> (JobId, i64, i64) {
+fn opened(p: &Published) -> (JobId, i64) {
     match p.upgrade {
-        UpgradeOpening::Opened {
-            job,
-            old,
-            done_before,
-        } => (job, old, done_before),
+        UpgradeOpening::Opened { job, old } => (job, old),
         ref other => panic!("沒開改版工作：{other:?}"),
     }
 }
@@ -195,8 +206,8 @@ fn publishing_a_current_version_opens_an_upgrade_job_only_when_there_is_work() {
     // 第 3 版：用第 1、2 版的舊工作都算（第 2 版這時沒有工作，a、b 在第 1 版）。
     let p = r.publish(&g(3), false);
     assert_eq!(p.outcome, PublishOutcome::Current { replaced: Some(2) });
-    let (job, old, done_before) = opened(&p);
-    assert_eq!((old, done_before), (2, 0));
+    let (job, old) = opened(&p);
+    assert_eq!(old, 2);
     assert_eq!(r.jobs(), before + 1);
     let got: Vec<_> = changes.try_iter().collect();
     assert_eq!(
@@ -245,7 +256,7 @@ fn publishing_a_current_version_opens_an_upgrade_job_only_when_there_is_work() {
     // 試用版轉正：開，等上一件改版做完才開始。
     let p = r.publish(&g(4), false);
     assert_eq!(p.outcome, PublishOutcome::Promoted { replaced: 3 });
-    let (second, old, _) = opened(&p);
+    let (second, old) = opened(&p);
     assert_eq!(old, 2);
     assert_eq!(status(&r.db, second), Status::Pending);
     let waits: Vec<JobId> = r
@@ -418,6 +429,13 @@ fn one(job: JobId, verdict: &str, back_to: Option<&str>) -> serde_json::Value {
     v
 }
 
+/// 拿不準的一件：a 接著走、b 照舊版做完。有這種件改版才停在先看那關。
+fn torn(job: JobId) -> serde_json::Value {
+    serde_json::json!({"job": job, "verdict": "unsure", "reason": "拿不準",
+        "choices": [{"key": "a", "verdict": "move_on", "text": "接著走"},
+                    {"key": "b", "verdict": "keep_old", "text": "照舊版做完"}]})
+}
+
 fn answer(items: Vec<serde_json::Value>) -> Option<String> {
     Some(serde_json::json!({"summary": "在 look 後面加了一關看示意圖", "items": items}).to_string())
 }
@@ -587,7 +605,7 @@ fn an_upgrade_job_judges_rechecks_stops_for_you_and_switches_only_what_did_not_m
     let before: BTreeMap<JobId, String> = all.iter().map(|j| (*j, r.row(*j).fingerprint)).collect();
 
     let p = r.publish(&d(3), false);
-    let (up, old, _) = opened(&p);
+    let (up, old) = opened(&p);
     assert_eq!(old, 9);
     let unsure = serde_json::json!({"job": j4, "verdict": "unsure", "reason": "看不出計畫還有沒有用",
         "choices": [{"key": "a", "verdict": "move_back", "back_to": "mockup", "text": "退回看示意圖"},
@@ -679,7 +697,8 @@ fn an_upgrade_job_judges_rechecks_stops_for_you_and_switches_only_what_did_not_m
         format!("a）退回看示意圖：foreman upgrade pick {up} {j4} a --seen"),
         format!("b）照舊版做完：foreman upgrade pick {up} {j4} b --seen"),
         format!("old）照舊版做完（不換）：foreman upgrade pick {up} {j6} old --seen"),
-        "還有 2 件拿不準沒選：直接核准的話，沒選的照舊版做完".to_string(),
+        "還有 2 件拿不準沒選：你自己核准的話，沒選的照舊版做完；編輯器裡的 AI 要全部選完才核得過"
+            .to_string(),
         format!("照這樣換：foreman job approve {up} --seen"),
     ] {
         assert!(shown.contains(&want), "報告沒有「{want}」：\n{shown}");
@@ -789,8 +808,8 @@ fn rejecting_at_look_reruns_the_ai_with_your_note_and_counts_mistakes_afresh() {
     let [j] = old_jobs(&r, &ai, 1, &[3])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut().answers.extend([
         answer(vec![one(j, "move_back", Some("nope"))]),
         answer(vec![one(j, "move_on", None)]),
@@ -844,8 +863,8 @@ fn rejecting_at_look_reruns_the_ai_with_your_note_and_counts_mistakes_afresh() {
 }
 
 #[test]
-fn the_first_three_upgrades_stop_for_you_later_ones_only_when_unsure() {
-    let r = rig("preview");
+fn only_an_unsure_job_stops_the_upgrade_even_the_first_time() {
+    let r = rig("stops");
     let ai = r.ai();
     let variant = |k: u32| d(3).replace("四格", &format!("四格 {k}"));
     r.publish_snap(upgrade_snapshot(None), false);
@@ -853,14 +872,11 @@ fn the_first_three_upgrades_stop_for_you_later_ones_only_when_unsure() {
     let j = r.open(&variant(0));
     let mut stopped = Vec::new();
     let mut ups = Vec::new();
-    for k in 1..=5 {
-        let (up, _, done_before) = opened(&r.publish(&variant(k), false));
+    for k in 1..=2 {
+        let (up, _) = opened(&r.publish(&variant(k), false));
         ups.push(up);
-        assert_eq!(done_before, i64::from(k) - 1);
-        let item = if k == 5 {
-            serde_json::json!({"job": j, "verdict": "unsure", "reason": "拿不準",
-                "choices": [{"key": "a", "verdict": "move_on", "text": "接著走"},
-                            {"key": "b", "verdict": "keep_old", "text": "照舊"}]})
+        let item = if k == 2 {
+            torn(j)
         } else {
             one(j, "move_on", None)
         };
@@ -874,21 +890,22 @@ fn the_first_three_upgrades_stop_for_you_later_ones_only_when_unsure() {
             r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
         }
     }
-    assert_eq!(stopped, [true, true, true, false, true]);
-    // 只有第四次（沒停下給你看）寫一則系統通知；停下給你看過的、第五次拿不準停下的不寫。
+    // 第一次改版、判得出來：不停、直接換完。把「前三次先停」加回去這裡會紅。
+    assert_eq!(stopped, [false, true]);
+    // 沒停下的那次剛好寫一則系統通知；第二次拿不準停下、使用者自己核准的不寫。
     let n = notices(&r);
     assert_eq!(n.len(), 1, "{n:?}");
     let note = &n[0];
     assert_eq!(note.job, None, "系統通知沒有所屬工作");
     assert_eq!(note.seen_at, None);
     assert!(
-        note.title.contains("第 5 版換好了：1 件換過去"),
+        note.title.contains("第 2 版換好了：1 件換過去"),
         "{}",
         note.title
     );
     let undo = format!(
         "foreman upgrade show {}（{} 是這次改版工作的編號）",
-        ups[3], ups[3]
+        ups[0], ups[0]
     );
     assert!(note.body.contains(&undo), "{}", note.body);
     assert!(
@@ -932,11 +949,11 @@ fn notices(r: &Rig) -> Vec<ReportRow> {
 fn an_upgrade_whose_version_was_replaced_before_its_turn_ends_without_judging() {
     let r = rig("replaced");
     let ai = r.ai();
-    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish_snap(always_looks(), false);
     r.publish(&d(1), false);
     let j = r.open(&d(1));
-    let (first, _, _) = opened(&r.publish(&d(2), false));
-    let (second, _, _) = opened(&r.publish(&d(3), false));
+    let (first, _) = opened(&r.publish(&d(2), false));
+    let (second, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(j, "move_on", None)]));
@@ -968,7 +985,7 @@ fn small(name: &str, running: bool) -> (Rig, Rc<RefCell<Ai>>, [JobId; 3], JobId)
         old_jobs(&r, &ai, 1, &[2]);
     }
     r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut().answers.extend([
         answer(vec![
             one(a, "move_on", None),
@@ -1064,7 +1081,7 @@ fn applying_skips_items_that_moved_in_any_way_and_keeps_going_past_a_refused_one
     r.publish_snap(upgrade_snapshot(None), false);
     r.publish(&d(1), false);
     let jobs: Vec<JobId> = (0..6).map(|_| r.open(&d(1))).collect();
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     let fp = r.row(jobs[0]).fingerprint;
     let mut items = Vec::new();
     for (k, j) in jobs.iter().enumerate() {
@@ -1100,7 +1117,6 @@ fn applying_skips_items_that_moved_in_any_way_and_keeps_going_past_a_refused_one
         run: run_now(&r, up),
         items,
         skipped: Vec::new(),
-        preview: false,
         summary: None,
         judge: 6,
     };
@@ -1171,8 +1187,8 @@ fn a_work_folder_left_by_another_database_is_moved_aside_not_reused() {
     let [j] = old_jobs(&r, &ai, 1, &[0])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     // 資料檔重建、編號重來：AI 資料夾裡還留著別件的記號與用過的答案。
     let dir = r.work().join(format!("j{up}")).join("upgrade").join("used");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1223,8 +1239,8 @@ fn a_database_read_error_is_retried_next_round_not_parked() {
     let [j] = old_jobs(&r, &ai, 1, &[0])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(j, "move_on", None)]));
@@ -1256,8 +1272,8 @@ fn a_pipe_as_the_answer_stops_the_upgrade_job_not_the_round() {
     let ai = r.ai();
     r.publish(&d(1), false);
     let old = old_jobs(&r, &ai, 1, &[0])[0];
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     // 先讓判斷那格的 AI 一直跑著，擺好管道才讓它交。
     ai.borrow_mut().hold.insert(up);
     r.drive(&ai, Crash::armed(None), &|_| !ai.borrow().judged.is_empty());
@@ -1493,7 +1509,6 @@ fn judged_now(r: &Rig, up: JobId, verdicts: &[V], stop: bool) {
         run: run_now(r, up),
         items,
         skipped: Vec::new(),
-        preview: stop,
         summary: None,
         judge: i64::try_from(verdicts.len()).unwrap(),
     };
@@ -1522,6 +1537,7 @@ fn pick(r: &Rig, up: JobId, job: JobId, key: &str, seen: i64) -> Result<Applied,
         choice: key.to_string(),
         seen,
         by: By::Cli,
+        editor: false,
     })
 }
 
@@ -1561,7 +1577,7 @@ fn picking_a_way_waits_for_approval_can_be_changed_and_refuses_what_it_cannot_do
     let c = walk_to(&r, &d(1), 3);
     let e = walk_to(&r, &d(1), 1);
     let f = walk_to(&r, &d(1), 3);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     let on_or_keep = serde_json::json!([
         {"key": "x", "verdict": "move_on", "text": "接著走"},
         {"key": "old", "verdict": "keep_old", "text": "照舊版做完（不換）"}
@@ -1582,7 +1598,7 @@ fn picking_a_way_waits_for_approval_can_be_changed_and_refuses_what_it_cannot_do
     let seen = r.row(up).version;
     assert!(
         r.show(up)
-            .contains("還有 4 件拿不準沒選：直接核准的話，沒選的照舊版做完"),
+            .contains("還有 4 件拿不準沒選：你自己核准的話，沒選的照舊版做完；編輯器裡的 AI 要全部選完才核得過"),
         "{}",
         r.show(up)
     );
@@ -1716,7 +1732,7 @@ fn picking_and_undoing_answer_a_person_after_the_disk() {
     r.publish(&d(1), false);
     let picked = walk_to(&r, &d(1), 3);
     let moved: Vec<JobId> = (0..3).map(|_| walk_to(&r, &d(1), 0)).collect();
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     let mut verdicts = vec![unsure(picked, back_or_keep())];
     verdicts.extend(moved.iter().map(|&j| v(j, "move_on", None)));
     judged_now(&r, up, &verdicts, true);
@@ -1745,6 +1761,7 @@ fn picking_and_undoing_answer_a_person_after_the_disk() {
             choice: key.to_string(),
             seen,
             by,
+            editor: false,
         });
         assert!(got.is_ok(), "選做法（{by:?}）該成功：{got:?}");
         check("選做法", by, before);
@@ -1771,7 +1788,7 @@ fn rejecting_for_a_new_judgment_forgets_what_you_picked() {
     r.publish_snap(upgrade_snapshot(None), false);
     r.publish(&d(1), false);
     let b = walk_to(&r, &d(1), 3);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     judged_now(&r, up, &[unsure(b, back_or_keep())], true);
     pick(&r, up, b, "a", r.row(up).version).unwrap();
     let Status::WaitingYou { run, .. } = status(&r.db, up) else {
@@ -1880,7 +1897,7 @@ fn undoing_puts_a_job_back_where_it_was_stops_its_ai_and_refuses_what_it_cannot_
     let kept = walk_to(&r, &d(1), 0);
     let done = walk_to(&r, &d(1), 0);
     let again = walk_to(&r, &d(1), 0);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     judged_now(
         &r,
         up,
@@ -2105,7 +2122,7 @@ fn an_ai_step_only_the_new_version_has_does_not_collide_after_undo_and_keeps_cou
     r.publish_snap(upgrade_snapshot(None), false);
     r.publish(SK1, false);
     let (j, k) = (r.open(SK1), r.open(SK1));
-    let (up, _, _) = opened(&r.publish(&sk2(), false));
+    let (up, _) = opened(&r.publish(&sk2(), false));
     judged_now(
         &r,
         up,
@@ -2195,7 +2212,7 @@ fn undo_refuses_after_an_outside_action_or_children_in_the_new_version() {
     r.publish_snap(upgrade_snapshot(None), false);
     r.publish(CH1, false);
     let (a, b) = (walk_to(&r, CH1, 1), walk_to(&r, CH1, 1));
-    let (up, _, _) = opened(&r.publish(&ch2(), false));
+    let (up, _) = opened(&r.publish(&ch2(), false));
     judged_now(
         &r,
         up,
@@ -2246,7 +2263,7 @@ fn undo_that_walks_on_into_a_gate_starts_waiting_from_now() {
         status(&r.db, j)
     );
     assert_eq!(waiting_since(&r, j), None);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     judged_now(&r, up, &[v(j, "move_on", None)], false);
     apply_now(&r, up);
     move_job(&r, j, Move::To(Shelf::ThisWeek));
@@ -2328,8 +2345,8 @@ fn running_items_are_judged_again_once_they_stop() {
     let [a, j6, k] = old_jobs(&r, &ai, 1, &[0, 2, 2])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(a, "move_on", None)]));
@@ -2354,7 +2371,6 @@ fn running_items_are_judged_again_once_they_stop() {
     let up2 = follow_up(&r, up);
     let row = Reader::open(&r.db).unwrap().upgrade(up2).unwrap().unwrap();
     assert_eq!(row.again_of, Some(up));
-    assert_eq!(row.preview, Some(true), "原本那件是前三次之一，補判也停");
     assert_eq!(
         r.row(up2).title,
         format!("改版補判：d 第 2 版（改版工作 {up} 留下的 2 件）")
@@ -2470,7 +2486,7 @@ fn a_lone_running_job_still_gets_a_follow_up() {
         unreachable!()
     };
     r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     // 沒東西可判：不叫 AI、不停下，apply 照走、開補判。
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
     assert!(ai.borrow().judged.is_empty());
@@ -2504,8 +2520,8 @@ fn moved_items_are_judged_again_where_they_are_now() {
     let [j7] = old_jobs(&r, &ai, 1, &[0])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(j7, "move_on", None)]));
@@ -2563,8 +2579,8 @@ fn waiting_gives_up_after_a_day() {
     let [j6, m] = old_jobs(&r, &ai, 1, &[2, 0])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(m, "move_on", None)]));
@@ -2638,8 +2654,8 @@ fn a_follow_up_listing_a_job_that_started_again_keeps_it_old() {
     let [m] = old_jobs(&r, &ai, 1, &[0])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(m, "move_on", None)]));
@@ -2682,14 +2698,14 @@ fn a_newer_upgrade_ends_the_wait() {
     let [j6] = old_jobs(&r, &ai, 1, &[2])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
     let up2 = follow_up(&r, up);
     rounds(&r, &ai, 3);
     assert!(at_wait(&r, up2));
     // 補判在等時發布第 3 版：補判不等、不判，第 3 版的改版把 j6 當一般舊工作列（還在跑就記在跑）。
-    let (up3, _, _) = opened(&r.publish(&d(3).replace("四格", "四格 4"), false));
+    let (up3, _) = opened(&r.publish(&d(3).replace("四格", "四格 4"), false));
     r.drive(&ai, Crash::armed(None), &|r| {
         finished(r, up2) && finished(r, up3)
     });
@@ -2723,8 +2739,8 @@ fn a_newer_upgrade_ends_the_wait() {
     let [a, j6, f] = old_jobs(&r, &ai, 1, &[0, 2, 2])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(a, "move_on", None)]));
@@ -2737,7 +2753,7 @@ fn a_newer_upgrade_ends_the_wait() {
         }
         status(&r.db, f) == Status::Done
     });
-    let (up3, _, _) = opened(&r.publish(&d(3).replace("四格", "四格 4"), false));
+    let (up3, _) = opened(&r.publish(&d(3).replace("四格", "四格 4"), false));
     r.approve(up);
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
     assert!(r.items(up)[&j6].again, "要再判照記");
@@ -2761,8 +2777,8 @@ fn a_newer_upgrade_ends_the_wait() {
     let [a, j6] = old_jobs(&r, &ai, 1, &[0, 2])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(a, "move_on", None)]));
@@ -2771,7 +2787,7 @@ fn a_newer_upgrade_ends_the_wait() {
     r.drive(&ai, Crash::armed(None), &|r| {
         matches!(status(&r.db, j6), Status::WaitingYou { step: 3, .. })
     });
-    let (up3, _, _) = opened(&r.publish(&d(3).replace("四格", "四格 4"), false));
+    let (up3, _) = opened(&r.publish(&d(3).replace("四格", "四格 4"), false));
     r.approve(up);
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
     assert_eq!(again_by(&r, up), None);
@@ -2804,8 +2820,8 @@ fn items_switched_by_hand_are_not_waited_for() {
     let [j6, k] = old_jobs(&r, &ai, 1, &[2, 2])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
     let up2 = follow_up(&r, up);
     // j6 寫完停在 final，你手動把它換到第 2 版，之後它照新版又跑到 AI 格（hold 住）。
@@ -2850,8 +2866,8 @@ fn items_switched_by_hand_are_not_waited_for() {
     let [a, j] = old_jobs(&r, &ai, 1, &[0, 2])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(a, "move_on", None)]));
@@ -2882,8 +2898,8 @@ fn follow_up_reports_count_and_word_what_really_happened() {
     let [a, j, k] = old_jobs(&r, &ai, 1, &[0, 2, 2])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(a, "move_on", None)]));
@@ -2938,8 +2954,8 @@ fn follow_up_reports_count_and_word_what_really_happened() {
     let [a, k] = old_jobs(&r, &ai, 1, &[0, 2])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(a, "move_on", None)]));
@@ -2969,8 +2985,8 @@ fn a_second_look_does_not_open_a_third() {
     let [j7] = old_jobs(&r, &ai, 1, &[0])[..] else {
         unreachable!()
     };
-    r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    r.publish_snap(always_looks(), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(j7, "move_on", None)]));
@@ -3005,59 +3021,6 @@ fn a_second_look_does_not_open_a_third() {
 }
 
 #[test]
-fn judging_again_does_not_use_up_the_first_three() {
-    let r = rig("again-first-three");
-    let ai = r.ai();
-    let variant = |k: u32| d(3).replace("四格", &format!("四格 {k}"));
-    r.publish_snap(upgrade_snapshot(None), false);
-    r.publish(&variant(0), false);
-    let j = r.open(&variant(0));
-    // 第 1 次改版時 m 的 AI 在跑：補判判到它（判到至少一件，不算進前三次才有意義）。
-    let held = |r: &Rig, ai: &Rc<RefCell<Ai>>, k: u32| {
-        // 這張表有 mockup：look、mockup、check 三關按過才到 draft。
-        let m = r.open(&variant(k));
-        for _ in 0..3 {
-            r.approve(m);
-        }
-        ai.borrow_mut().hold.insert(m);
-        r.drive(ai, Crash::armed(None), &|r| {
-            matches!(status(&r.db, m), Status::Running { step: 3, .. })
-        });
-        m
-    };
-    let m = held(&r, &ai, 0);
-    let mut stopped = Vec::new();
-    let mut go = |r: &Rig, up: JobId, items: Vec<serde_json::Value>| {
-        ai.borrow_mut().answers.push_back(answer(items));
-        r.drive(&ai, Crash::armed(None), &|r| {
-            at_look(r, up) || finished(r, up)
-        });
-        stopped.push(at_look(r, up));
-        through(r, &ai, up);
-    };
-    let (up1, _, _) = opened(&r.publish(&variant(1), false));
-    go(&r, up1, vec![one(j, "move_on", None)]);
-    ai.borrow_mut().hold.remove(&m);
-    let up1b = follow_up(&r, up1);
-    go(&r, up1b, vec![one(m, "move_on", None)]);
-    assert_eq!(r.items(up1b)[&m].outcome, "applied");
-    finish(&r, m);
-    for k in 2..=3 {
-        let (up, _, _) = opened(&r.publish(&variant(k), false));
-        go(&r, up, vec![one(j, "move_on", None)]);
-    }
-    let n = held(&r, &ai, 3);
-    let (up4, _, done_before) = opened(&r.publish(&variant(4), false));
-    assert_eq!(done_before, 3, "補判不算");
-    go(&r, up4, vec![one(j, "move_on", None)]);
-    ai.borrow_mut().hold.remove(&n);
-    let up4b = follow_up(&r, up4);
-    go(&r, up4b, vec![one(n, "move_on", None)]);
-    assert_eq!(r.items(up4b)[&n].outcome, "applied");
-    assert_eq!(stopped, [true, true, true, true, false, false]);
-}
-
-#[test]
 fn a_follow_up_that_cannot_open_does_not_block_switching() {
     // 改版用的表重發成開不成工作的一版：換照常，報告寫沒開補判的原因。
     let setup = |name: &str| {
@@ -3067,8 +3030,8 @@ fn a_follow_up_that_cannot_open_does_not_block_switching() {
         let [a, j] = old_jobs(&r, &ai, 1, &[0, 2])[..] else {
             unreachable!()
         };
-        r.publish_snap(upgrade_snapshot(None), false);
-        let (up, _, _) = opened(&r.publish(&d(3), false));
+        r.publish_snap(always_looks(), false);
+        let (up, _) = opened(&r.publish(&d(3), false));
         ai.borrow_mut()
             .answers
             .push_back(answer(vec![one(a, "move_on", None)]));
@@ -3157,10 +3120,8 @@ fn an_unreadable_old_job_is_skipped_and_listed_in_the_report() {
         .unwrap();
     spoil(&r, b);
     r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
-    ai.borrow_mut()
-        .answers
-        .push_back(answer(vec![one(a, "move_on", None)]));
+    let (up, _) = opened(&r.publish(&d(3), false));
+    ai.borrow_mut().answers.push_back(answer(vec![torn(a)]));
     r.drive(&ai, Crash::armed(None), &|r| at_look(r, up));
     // 不給 AI 判、記進改版紀錄，其他件照判。
     let (_, _, input, _) = ai.borrow().judged[0].clone();
@@ -3175,7 +3136,7 @@ fn an_unreadable_old_job_is_skipped_and_listed_in_the_report() {
     let shown = r.show(up);
     let want = format!("  工作 {b} 讀不出來，這次跳過：{raw}");
     assert!(shown.contains(&want), "{shown}");
-    // 核准：不換它；停下給你看過了，不另寫通知。
+    // 核准：不換它；你自己核准的，不另寫通知。
     r.approve(up);
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
     let now_fp: String = r
@@ -3199,8 +3160,8 @@ fn an_upgrade_with_only_unreadable_jobs_does_not_stop_and_says_which_were_skippe
     };
     spoil(&r, b);
     r.publish_snap(upgrade_snapshot(None), false);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
-    // 前三次之一，但沒東西可判：不叫 AI、不停下。
+    let (up, _) = opened(&r.publish(&d(3), false));
+    // 沒東西可判：不叫 AI、不停下。
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
     assert!(ai.borrow().judged.is_empty());
     let n = notices(&r);
@@ -3228,7 +3189,7 @@ fn keeping_one_on_the_old_version_before_approving_is_never_switched() {
     let c = walk_to(&r, &d(1), 3);
     let e = walk_to(&r, &d(1), 1);
     let g = walk_to(&r, &d(1), 0);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     judged_now(
         &r,
         up,
@@ -3333,7 +3294,7 @@ fn the_notice_lists_each_job_by_its_shown_cell_names() {
     let a = walk_to(&r, &d(1), 0);
     let b = walk_to(&r, &d(1), 3);
     let c = walk_to(&r, &d(1), 3);
-    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let (up, _) = opened(&r.publish(&d(3), false));
     // 沒停下給你看（`stop` 是 false）：換完寫一則。
     judged_now(
         &r,
@@ -3392,7 +3353,7 @@ fn the_notice_says_a_job_finished_on_the_switch() {
             [j],
         )
         .unwrap();
-    let (up, _, _) = opened(&r.publish(&format!("{head}{handoff}{wrap}"), false));
+    let (up, _) = opened(&r.publish(&format!("{head}{handoff}{wrap}"), false));
     judged_now(&r, up, &[v(j, "move_back", Some("wrap-up"))], false);
     apply_now(&r, up);
     assert_eq!(status(&r.db, j), Status::Done);
@@ -3401,32 +3362,355 @@ fn the_notice_says_a_job_finished_on_the_switch() {
 }
 
 #[test]
-fn killing_while_writing_the_fourth_upgrade_still_leaves_exactly_one_notice() {
-    let variant = |k: u32| d(3).replace("四格", &format!("四格 {k}"));
+fn killing_while_writing_an_upgrade_that_did_not_stop_still_leaves_exactly_one_notice() {
     for point in [Point::BeforeUpgrade, Point::AfterUpgrade] {
         // list、check、apply 三筆改版寫入，各砍一次。
         for k in 1..=3 {
             let r = rig(&format!("notice-crash-{point:?}-{k}"));
             let ai = r.ai();
             r.publish_snap(upgrade_snapshot(None), false);
-            r.publish(&variant(0), false);
-            let j = r.open(&variant(0));
-            for n in 1..=4 {
-                let (up, _, _) = opened(&r.publish(&variant(n), false));
-                ai.borrow_mut()
-                    .answers
-                    .push_back(answer(vec![one(j, "move_on", None)]));
-                let crash = if n == 4 {
-                    Crash::armed(Some((point, k)))
-                } else {
-                    Crash::armed(None)
-                };
-                let restarts = run_through(&r, &ai, up, crash);
-                if n == 4 {
-                    assert_eq!(restarts, 1, "{point:?} 第 {k} 次");
-                }
-            }
+            r.publish(&d(1), false);
+            let j = r.open(&d(1));
+            let (up, _) = opened(&r.publish(&d(3), false));
+            ai.borrow_mut()
+                .answers
+                .push_back(answer(vec![one(j, "move_on", None)]));
+            let restarts = run_through(&r, &ai, up, Crash::armed(Some((point, k))));
+            assert_eq!(restarts, 1, "{point:?} 第 {k} 次");
             assert_eq!(notices(&r).len(), 1, "{point:?} 第 {k} 次");
         }
     }
+}
+
+/// 編輯器裡的 AI 代選。
+fn pick_for_you(r: &Rig, up: JobId, job: JobId, key: &str) -> Result<Applied, StoreError> {
+    r.h.pick_upgrade(PickAct {
+        upgrade: up,
+        job,
+        choice: key.to_string(),
+        seen: r.row(up).version,
+        by: By::Cli,
+        editor: true,
+    })
+}
+
+/// 在關卡上按一次；`editor` 是編輯器裡的 AI 按的，`note` 有給就是退回。
+fn press(r: &Rig, job: JobId, editor: bool, note: Option<&str>) -> Result<Applied, StoreError> {
+    let Status::WaitingYou { run, .. } = status(&r.db, job) else {
+        panic!("工作 {job} 沒停著：{:?}", status(&r.db, job));
+    };
+    let event = match note {
+        None => Event::Approve { run },
+        Some(n) => Event::Reject {
+            run,
+            note: n.to_string(),
+        },
+    };
+    let seen = r.row(job).version;
+    r.h.apply(Act {
+        editor,
+        ..Act::new(job, event, Actor::Cli { seen })
+    })
+}
+
+/// 回「不收：…」的原因，而且資料檔一個字都沒變。
+fn not_allowed(r: &Rig, act: impl Fn() -> Result<Applied, StoreError>) -> String {
+    let before = dump(r);
+    let got = act();
+    assert_eq!(dump(r), before, "不收就什麼都不寫");
+    match got {
+        Err(StoreError::Inbox(why)) if why.starts_with("不收：") => why,
+        other => panic!("該不收：{other:?}"),
+    }
+}
+
+/// 這件歷史裡跟編輯器裡的 AI 有關的。
+fn editor_notes(r: &Rig, job: JobId) -> Vec<Note> {
+    let reader = Reader::open(&r.db).unwrap();
+    (reader.history(job).unwrap().into_iter())
+        .map(|h| h.note)
+        .filter(|n| matches!(n, Note::ByEditor { .. } | Note::EditorPicked { .. }))
+        .collect()
+}
+
+/// 兩件停在 look 的舊工作都判拿不準（x 接著走、b 照舊版做完），改版停在先看那關。
+fn two_unsure(name: &str) -> (Rig, JobId, JobId, JobId) {
+    let r = rig(name);
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&d(1), false);
+    let (a, b) = (walk_to(&r, &d(1), 0), walk_to(&r, &d(1), 0));
+    let (up, _) = opened(&r.publish(&d(3), false));
+    judged_now(
+        &r,
+        up,
+        &[unsure(a, on_or_keep()), unsure(b, on_or_keep())],
+        true,
+    );
+    (r, up, a, b)
+}
+
+fn on_or_keep() -> serde_json::Value {
+    serde_json::json!([
+        {"key": "x", "verdict": "move_on", "text": "接著走"},
+        {"key": "b", "verdict": "keep_old", "text": "照舊版做完"}
+    ])
+}
+
+#[test]
+fn the_editor_ai_picks_and_approves_for_you_and_you_are_told_after() {
+    let (r, up, a, b) = two_unsure("editor");
+    // 代核別的工作（停在普通關卡）：不收。
+    let why = not_allowed(&r, || press(&r, a, true, None));
+    assert!(
+        why.contains("只在改版工作停在「先看 AI 怎麼判」那關時"),
+        "{why}"
+    );
+    // 還有沒選的：不收，說還有幾件。
+    pick_for_you(&r, up, a, "x").unwrap();
+    let why = not_allowed(&r, || press(&r, up, true, None));
+    assert!(why.contains("還有 1 件拿不準的沒選"), "{why}");
+    pick_for_you(&r, up, b, "b").unwrap();
+    assert!(
+        r.show(up).contains("編輯器裡的 AI 選了 x）接著走"),
+        "{}",
+        r.show(up)
+    );
+    press(&r, up, true, None).unwrap();
+    let pick = |job, choice: &str, text: &str| EditorPick {
+        job,
+        choice: choice.to_string(),
+        text: text.to_string(),
+    };
+    let picks = vec![pick(a, "x", "接著走"), pick(b, "b", "照舊版做完")];
+    assert_eq!(
+        editor_notes(&r, up),
+        [
+            Note::ByEditor { step: 4 },
+            Note::EditorPicked { step: 4, picks }
+        ]
+    );
+    apply_now(&r, up);
+    assert_eq!((version_now(&r, a), version_now(&r, b)), (2, 1));
+    let why: String = r
+        .conn()
+        .query_row("SELECT why FROM job_switches WHERE job_id = ?1", [a], |x| {
+            x.get(0)
+        })
+        .unwrap();
+    assert!(
+        why.contains("AI 拿不準，編輯器裡的 AI 替你選了「接著走」"),
+        "換版原因：{why}"
+    );
+    let n = notices(&r);
+    assert_eq!(n.len(), 1, "{n:?}");
+    for want in [
+        "這次停下過，由編輯器裡的 AI 替你看過才換",
+        "AI 拿不準，編輯器裡的 AI 替你選了「接著走」",
+        "AI 拿不準，編輯器裡的 AI 替你選了「照舊版做完」",
+        "不同意留在舊版、那件也還沒做完的",
+    ] {
+        assert!(
+            n[0].body.contains(want),
+            "通知沒有「{want}」：{}",
+            n[0].body
+        );
+    }
+    let shown = r.show(up);
+    assert!(
+        shown.contains(&format!("foreman job switch {b} --seen")),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_editor_ai_cannot_touch_what_you_picked_yourself() {
+    let (r, up, a, b) = two_unsure("editor-yours");
+    pick(&r, up, a, "x", r.row(up).version).unwrap();
+    let before = dump(&r);
+    let why = refused_why(pick_for_you(&r, up, a, "b"));
+    assert!(why.contains("使用者自己選過"), "{why}");
+    assert_eq!(dump(&r), before);
+    let why = not_allowed(&r, || press(&r, up, true, Some("重判")));
+    assert!(why.contains(&format!("工作 {a} ")), "{why}");
+    // 代選過的使用者改選，就變成使用者選的，編輯器裡的 AI 之後也不能改。
+    pick_for_you(&r, up, b, "b").unwrap();
+    assert!(r.items(up)[&b].picked_by_editor);
+    pick(&r, up, b, "x", r.row(up).version).unwrap();
+    assert!(!r.items(up)[&b].picked_by_editor);
+    assert!(refused_why(pick_for_you(&r, up, b, "b")).contains("使用者自己選過"));
+    // 報告的退回那行說只有你自己退得了。
+    let shown = r.show(up);
+    assert!(shown.contains("（你自己才退得了：有你選過的）"), "{shown}");
+}
+
+/// 編輯器裡的 AI 代選、使用者自己核准：歷史查得到代選了什麼，不寫成代按；使用者剛看過，不另寫通知。
+#[test]
+fn approving_yourself_what_the_editor_ai_picked_keeps_who_picked() {
+    let (r, up, a, b) = two_unsure("editor-you");
+    pick(&r, up, a, "x", r.row(up).version).unwrap();
+    pick_for_you(&r, up, b, "b").unwrap();
+    press(&r, up, false, None).unwrap();
+    assert!(
+        matches!(&editor_notes(&r, up)[..],
+            [Note::EditorPicked { picks, .. }] if picks.len() == 1 && picks[0].job == b),
+        "{:?}",
+        editor_notes(&r, up)
+    );
+    apply_now(&r, up);
+    assert!(notices(&r).is_empty());
+}
+
+#[test]
+fn an_upgrade_parked_by_the_old_first_three_rule_can_be_approved_by_the_editor_ai() {
+    let r = rig("editor-old");
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&d(1), false);
+    let j = walk_to(&r, &d(1), 0);
+    let (up, _) = opened(&r.publish(&d(3), false));
+    // 舊程式留下的樣子：每件都判得出來，`stop` 卻是真的、`preview` 是 1。
+    judged_now(&r, up, &[v(j, "move_on", None)], true);
+    r.conn()
+        .execute("UPDATE upgrades SET preview = 1", [])
+        .unwrap();
+    press(&r, up, true, None).unwrap();
+    apply_now(&r, up);
+    let n = notices(&r);
+    assert_eq!(n.len(), 1);
+    assert!(
+        n[0].body.contains("由編輯器裡的 AI 替你看過才換"),
+        "{}",
+        n[0].body
+    );
+    assert!(!n[0].body.contains("拿不準"), "{}", n[0].body);
+}
+
+/// 編輯器裡的 AI 退回叫 AI 重判：之前代選的清掉；重判全判得出來就直接換，通知照樣說停下過、它看過。
+#[test]
+fn an_upgrade_the_editor_ai_sent_back_and_then_judged_clean_says_it_looked() {
+    let (r, up, a, b) = two_unsure("editor-back");
+    pick_for_you(&r, up, a, "b").unwrap();
+    press(&r, up, true, Some("再想想")).unwrap();
+    assert_eq!(editor_notes(&r, up), [Note::ByEditor { step: 4 }]);
+    pass_ai(&r, up);
+    check_now(
+        &r,
+        up,
+        &[v(a, "move_on", None), v(b, "keep_old", None)],
+        false,
+    );
+    let items = r.items(up);
+    assert_eq!(items[&a].picked, None);
+    assert!(!items[&a].picked_by_editor, "重判後不再算代選");
+    assert!(!at_look(&r, up), "全判得出來就不停");
+    apply_now(&r, up);
+    assert_eq!((version_now(&r, a), version_now(&r, b)), (2, 1));
+    let n = notices(&r);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(
+        n[0].body
+            .contains("這次停下過，由編輯器裡的 AI 替你看過才換"),
+        "{}",
+        n[0].body
+    );
+    assert!(!n[0].body.contains("替你選了"), "{}", n[0].body);
+}
+
+/// 使用者自己退回、AI 重判後全判得出來：通知說停下過、是你退回的，不說「沒停下」，也不說編輯器裡的 AI 看過。
+#[test]
+fn an_upgrade_you_sent_back_and_then_judged_clean_does_not_say_it_never_stopped() {
+    let (r, up, a, b) = two_unsure("you-back");
+    press(&r, up, false, Some("再想想")).unwrap();
+    pass_ai(&r, up);
+    let clean = [v(a, "move_on", None), v(b, "keep_old", None)];
+    check_now(&r, up, &clean, false);
+    apply_now(&r, up);
+    let n = notices(&r);
+    assert_eq!(n.len(), 1, "{n:?}");
+    let (gist, body) = (n[0].gist.as_deref().unwrap(), &n[0].body);
+    assert!(gist.contains("你退回後 AI 重判、直接換了"), "{gist}");
+    assert!(body.contains("這次停下過，你退回後 AI 重判"), "{body}");
+    for wrong in ["沒停下", "編輯器裡的 AI", "沒有 AI 拿不準的"] {
+        assert!(
+            !gist.contains(wrong) && !body.contains(wrong),
+            "{gist}\n{body}"
+        );
+    }
+}
+
+/// 沒做完的程式格子送回去修也記一筆退回：那不是停在先看那關，通知照舊說沒停下。
+#[test]
+fn a_program_step_you_sent_back_is_not_taken_as_a_stop_at_look() {
+    let (r, up, a, b) = two_unsure("sent-back");
+    press(&r, up, false, Some("再想想")).unwrap();
+    // 把那筆退回改成別格的（check 那格，第 3 格）：跟 `send_back` 記的一樣。
+    let sql = "UPDATE history SET note = replace(note, '\"step\":4', '\"step\":3') \
+               WHERE job_id = ?1 AND note LIKE '%\"rejected\"%'";
+    assert_eq!(r.conn().execute(sql, [up]).unwrap(), 1);
+    pass_ai(&r, up);
+    let clean = [v(a, "move_on", None), v(b, "keep_old", None)];
+    check_now(&r, up, &clean, false);
+    apply_now(&r, up);
+    let n = notices(&r);
+    let gist = n[0].gist.as_deref().unwrap();
+    assert!(gist.contains("沒停下等你"), "{gist}");
+}
+
+/// 退回之後，這件改版工作自己換到「先看」那關位置不同的表：歷史裡的格子照當時那版表認，照樣說是你退回的。
+#[test]
+fn sending_back_is_still_known_after_the_upgrade_job_switched_tables() {
+    let (r, up, a, b) = two_unsure("back-switched");
+    press(&r, up, false, Some("再想想")).unwrap();
+    pass_ai(&r, up);
+    let ways = [unsure(a, on_or_keep()), unsure(b, on_or_keep())];
+    check_now(&r, up, &ways, true);
+    let dir = repo().join("tables");
+    let real = std::fs::read_to_string(dir.join("upgrade.toml")).unwrap();
+    let look = "[[step]]\nid = \"look\"";
+    let more = "[[step]]\nid = \"more\"\nkind = \"gate\"\ntitle = \"多一關\"\n\
+                when = [{ fact = \"stop\", op = \"eq\", value = true }]\n\n";
+    let text = real.replace(look, &format!("{more}{look}"));
+    assert_ne!(text, real);
+    let read = |path: &str| std::fs::read_to_string(dir.join(path)).map_err(|_| FileError::Missing);
+    r.publish_snap(freeze(&text, &read).unwrap().0, false);
+    r.h.switch_table(SwitchAct {
+        job: up,
+        to: 2,
+        how: SwitchHow::MoveBack {
+            to: "judge".to_string(),
+        },
+        why: words("換到新的改版表"),
+        seen: r.row(up).version,
+        by: By::Cli,
+    })
+    .unwrap();
+    pass_ai(&r, up);
+    let clean = [v(a, "move_on", None), v(b, "keep_old", None)];
+    check_now(&r, up, &clean, false);
+    apply_now(&r, up);
+    let n = notices(&r);
+    let gist = n[0].gist.as_deref().unwrap();
+    assert!(gist.contains("你退回後 AI 重判"), "{gist}");
+}
+
+/// 沒停過就換完、還有在跑的：報告最後一行說補判是哪一件、要看到它走完；補判走完就不印了。
+#[test]
+fn the_report_ends_with_the_follow_up_until_it_is_done() {
+    let r = rig("again-line");
+    let ai = r.ai();
+    r.publish(&d(1), false);
+    let [a, busy] = old_jobs(&r, &ai, 1, &[0, 2])[..] else {
+        unreachable!()
+    };
+    r.publish_snap(upgrade_snapshot(None), false);
+    let (up, _) = opened(&r.publish(&d(3), false));
+    (ai.borrow_mut().answers).push_back(answer(vec![one(a, "move_on", None)]));
+    r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
+    let up2 = follow_up(&r, up);
+    let last = |r: &Rig| r.show(up).lines().last().unwrap().to_string();
+    let line = format!("補判是改版工作 {up2}，也要看到它走完");
+    assert_eq!(last(&r), line);
+    ai.borrow_mut().hold.remove(&busy);
+    (ai.borrow_mut().answers).push_back(answer(vec![one(busy, "move_on", None)]));
+    r.drive(&ai, Crash::armed(None), &|r| finished(r, up2));
+    assert!(!r.show(up).contains(&line), "{}", r.show(up));
 }

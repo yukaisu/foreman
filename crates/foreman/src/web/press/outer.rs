@@ -298,6 +298,7 @@ pub fn press(
                 choice: choice.to_string(),
                 seen: version,
                 by: By::Web,
+                editor: false,
             })
         }
         "upgrade_keep_old" => {

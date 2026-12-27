@@ -8,7 +8,7 @@
 //!
 //! `show` 印：第一行（哪張表從第幾版到第幾版、發布時寫的原因、改版工作停在哪），AI 寫的一句話、兩版逐格差在哪，
 //! 每件舊工作一行（判斷與理由，或換完的結果，照那件現在實際用哪一版），後面每個手動處理的做法一行
-//! （說明：指令）：換錯的 `upgrade undo`；停在先看那關時拿不準的每個做法印 `upgrade pick`（選過的標「你選了」，
+//! （說明：指令）：換錯的 `upgrade undo`；停在先看那關時拿不準的每個做法印 `upgrade pick`（選過的標「你選了」或「編輯器裡的 AI 選了」，
 //! 其他做法留著好改選），結尾印還有幾件沒選；核准後沒選的、判斷後動過、列出時 AI 在跑的每個做得到的換法印 `job switch`。
 //! 停在「先看 AI 怎麼判」那關印核准、退回的指令，停在不過、沒做完印再試。
 //! 結束碼：0 印出了或照做了、1 沒有這件改版工作、它讀不出來或不收、2 參數打錯、其他照 `cmd_job::code`。
@@ -198,6 +198,7 @@ fn pick(ctx: &Ctx, upgrade: i64, job: i64, choice: String, seen: i64) -> u8 {
         choice: choice.clone(),
         seen,
         by: By::Cli,
+        editor: false, // 由 `Door` 照認出來的填
     };
     match door.pick_upgrade(act) {
         Ok(_) => {
@@ -536,7 +537,7 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
         }
     }
     if items.is_empty() {
-        // list 那格做完才記「要不要先給你看」。
+        // list 那格做完才有值（見 `UpgradeRow::preview`）。
         out.push(match up.preview {
             Some(_) => "沒有列出舊工作".to_string(),
             None => "還沒列出舊工作".to_string(),
@@ -560,18 +561,10 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
             look,
         )?);
     }
-    let open = items
-        .iter()
-        .filter(|i| {
-            i.outcome == ITEM_OUTCOMES[0]
-                && i.verdict.as_deref() == Some(Verdict::Unsure.as_str())
-                && i.picked.is_none()
-                && !i.kept_by_you
-        })
-        .count();
+    let open = reader.undecided(job)?;
     if at_look && open > 0 {
         out.push(format!(
-            "還有 {open} 件拿不準沒選：直接核准的話，沒選的照舊版做完"
+            "還有 {open} 件拿不準沒選：你自己核准的話，沒選的照舊版做完；編輯器裡的 AI 要全部選完才核得過"
         ));
     }
     // list 那格跳過的：存的狀態讀不出來，這次不判、不換，修好後下次改版再判。
@@ -590,11 +583,21 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
         ));
     }
     match me.job.status {
-        Status::WaitingYou { why: Why::Gate, .. } => out.push(format!(
-            "照這樣換：{}　要 AI 重判：{}",
-            ctx.cmd(&format!("approve {job} --seen {seen}")),
-            ctx.cmd(&format!("reject {job} --seen {seen} --note <你的意見>"))
-        )),
+        Status::WaitingYou { why: Why::Gate, .. } => {
+            let yours = (items.iter()).any(|i| {
+                i.outcome == ITEM_OUTCOMES[0] && i.picked.is_some() && !i.picked_by_editor
+            });
+            out.push(format!(
+                "照這樣換：{}　要 AI 重判{}：{}",
+                ctx.cmd(&format!("approve {job} --seen {seen}")),
+                if yours {
+                    "（你自己才退得了：有你選過的）"
+                } else {
+                    ""
+                },
+                ctx.cmd(&format!("reject {job} --seen {seen} --note <你的意見>"))
+            ));
+        }
         Status::WaitingYou {
             why: Why::Failed { .. } | Why::Broken { .. },
             ..
@@ -603,6 +606,13 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
             ctx.cmd(&format!("retry {job} --seen {seen}"))
         )),
         _ => {}
+    }
+    // 補判可能又停下：看完這件的人（多半是編輯器裡的 AI）要接著看它。
+    if let Some(by) = reader.again_by(job)?
+        && let Some(Read::Ok(x)) = reader.job(by)?
+        && !matches!(x.row.job.status, Status::Done | Status::Cancelled)
+    {
+        out.push(format!("補判是改版工作 {by}，也要看到它走完"));
     }
     Ok(Ok(out))
 }
@@ -647,7 +657,12 @@ fn item_lines(
         .picked
         .as_deref()
         .and_then(|k| choices.iter().find(|c| c.key == k));
-    let picked_words = picked.map(|c| format!("拿不準，你選了 {}）{}", c.key, c.text));
+    let picker = if item.picked_by_editor {
+        "編輯器裡的 AI 選了"
+    } else {
+        "你選了"
+    };
+    let picked_words = picked.map(|c| format!("拿不準，{picker} {}）{}", c.key, c.text));
     // 選過的件「退回哪一格」從選的做法取（那件的 back_to 欄是空的）。
     let back = picked
         .and_then(|c| c.back_to.as_deref())
@@ -678,7 +693,7 @@ fn item_lines(
         head.push_str(&format!(" → {}", judged()));
         // 前面已經寫了「拿不準：理由」，這裡只補選了哪個。
         if let Some(c) = picked {
-            head.push_str(&format!("；你選了 {}）{}", c.key, c.text));
+            head.push_str(&format!("；{picker} {}）{}", c.key, c.text));
         }
         if kept_mine {
             head.push_str("；你留在舊版，核准時不換");
@@ -717,7 +732,10 @@ fn item_lines(
             cmds.push(format!("換錯了：{}", ctx.upgrade_cmd(&cmd)));
         }
     } else if o == kept {
-        head.push_str(&format!("：照舊做完（{reason}）"));
+        match picked_words.as_ref().filter(|_| item.picked_by_editor) {
+            Some(p) => head.push_str(&format!("：{p}（{reason}）")),
+            None => head.push_str(&format!("：照舊做完（{reason}）")),
+        }
     } else if o == unsure {
         head.push_str(&format!("：拿不準，照舊版做完（{reason}）"));
     } else if o == moved {
@@ -762,7 +780,7 @@ fn item_lines(
             // 停在先看那關：每個做法印選它的指令；選過的那個標出來，其他留著好改選。
             for c in &choices {
                 if Some(&c.key) == item.picked.as_ref() {
-                    cmds.push(format!("{}）{}：你選了這個", c.key, c.text));
+                    cmds.push(format!("{}）{}：{picker}這個", c.key, c.text));
                     continue;
                 }
                 let cmd = format!(
@@ -782,11 +800,14 @@ fn item_lines(
                 };
                 cmds.push(format!("{}）{}：{line}", c.key, c.text));
             }
-        } else if (is_unsure || o == moved || o == running || (o == kept && kept_mine))
+        } else if (is_unsure
+            || o == moved
+            || o == running
+            || (o == kept && (kept_mine || item.picked_by_editor)))
             && let Some(new) = new
         {
             // 判了兩次都做不到的拿不準沒有做法：跟動過、在跑的一樣列每個做得到的換法。
-            // 你在核准前留在舊版的也列：要換過去照抄那一行（網頁沒有〔取消退回〕）。
+            // 你在核准前留在舊版的、編輯器裡的 AI 替你選照舊版做完的也列：要換過去照抄那一行（網頁沒有〔取消退回〕）。
             let old = reader.frozen(&item.from_fp)?;
             for w in upgrade::ways(&r.job, &old, new) {
                 cmds.push(match w {

@@ -520,7 +520,7 @@ test('摘要黃字：跳過比上一次全套多、有不穩、有沒過才寫�
 test('按得到〔合併〕、檢查又是靠這台電腦判過的才寫明', () => {
   const B24 = { can: true };
   const card = (local_only, buttons = { B24 }) => ({ buttons, pr: { number: 58, others: [], local_only } });
-  assert.match(ONLY_HERE, /GitHub 沒有跑完.*那台電腦.*沒有紅的.*PR 的留言/);
+  assert.match(ONLY_HERE, /GitHub 上沒有這一版完整的檢查結果.*那台電腦.*沒有紅的.*PR 的留言/);
   assert.equal(onlyHere(card(true)), true);
   assert.equal(onlyHere(card(true, { B24: { can: false, why: 'checks_running' } })), true);
   assert.equal(onlyHere(card(true, {})), false);

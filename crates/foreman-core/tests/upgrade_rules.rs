@@ -8,15 +8,16 @@
 //! 3. 收尾：有件第一次不過就整批退回、原因逐件寫；之前不過過的再不過改成拿不準、記下原因，不卡住整批。
 //! 4. 題目檔：每組舊版的發布原因、逐格差異與改了的提示詞全文、每件停在哪與做得到的換法、答案檔格式。
 //! 5. 拿不準一定有「照舊做完」可選：AI 沒列就補（代號撞名換一個）；判了兩次都做不到的做法＝做得到的換法加照舊。
-//! 6. 第四次起換完的系統通知（`notice`）：標題的件數、全文逐件分組、讀不出來的原文、換回那行只在有換過去的時候寫。
+//! 6. 使用者自己沒看過、換完寫的系統通知（`notice`）：標題的件數、全文逐件分組、讀不出來的原文、換回那行只在有換過去的時候寫。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{Event, Job, Status, decide, new_job};
 use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::{FileError, Table};
 use foreman_core::upgrade::{
-    ANSWER_FORMAT, Checked, Choice, Ended, Group, KEEP_OLD_TEXT, Listed, NoticeItem, NoticeOf,
-    NoticeSkip, Question, Settled, Verdict, Way, check, choice, input, notice, settle, ways,
+    ANSWER_FORMAT, Checked, Choice, Ended, Group, KEEP_OLD_TEXT, Listed, Looked, NoticeItem,
+    NoticeOf, NoticeSkip, Question, Settled, Verdict, Way, check, choice, input, notice,
+    picked_words, settle, ways,
 };
 use std::collections::BTreeMap;
 
@@ -620,6 +621,7 @@ fn ended(job: i64, ended: Ended, old: &str, new: Option<&str>, reason: &str) -> 
         old_cell: Some(old.to_string()),
         new_cell: new.map(str::to_string),
         reason: Some(reason.to_string()),
+        picked_by_editor: false,
     }
 }
 
@@ -657,6 +659,7 @@ fn the_notice_counts_groups_and_tells_how_to_switch_back() {
         upgrade: 41,
         items: &items,
         skipped: &skipped,
+        looked: Looked::No,
     });
     assert_eq!(
         n.title,
@@ -690,6 +693,7 @@ fn the_notice_counts_groups_and_tells_how_to_switch_back() {
         upgrade: 42,
         items: &[],
         skipped: &skipped,
+        looked: Looked::No,
     });
     assert_eq!(
         n.title,
@@ -697,4 +701,76 @@ fn the_notice_counts_groups_and_tells_how_to_switch_back() {
     );
     assert!(!n.body.contains("改了什麼"), "{}", n.body);
     assert!(!n.body.contains("foreman upgrade show"), "{}", n.body);
+}
+
+/// 編輯器裡的 AI 替使用者看過的那次：開頭與重點句說是誰看的；留在舊版的是它選的，就多教一句怎麼換過去。
+#[test]
+fn the_notice_of_an_upgrade_the_editor_ai_looked_at_says_so() {
+    let item = |ended, by_editor| NoticeItem {
+        job: 12,
+        title: "補測試".to_string(),
+        ended,
+        old_cell: Some("實作".to_string()),
+        new_cell: (ended == Ended::Applied).then(|| "實作".to_string()),
+        reason: Some(picked_words("照舊版做完", by_editor)),
+        picked_by_editor: by_editor,
+    };
+    let of = |item: NoticeItem, looked| {
+        notice(&NoticeOf {
+            table: "small-fix",
+            short: "小修",
+            to: 5,
+            summary: None,
+            upgrade: 13,
+            items: &[item],
+            skipped: &[],
+            looked,
+        })
+    };
+    let (stopped, straight) = (
+        "這次停下過，由編輯器裡的 AI 替你看過才換，換完寫這則通知。",
+        "這次沒有 AI 拿不準的，判完直接換，換完寫這則通知。",
+    );
+    let other = "不同意留在舊版、那件也還沒做完的：一樣打 foreman upgrade show 13，照抄那件後面的指令換過去。";
+
+    // 一件都沒換過去，那件是代選照舊版的。
+    let n = of(item(Ended::Kept, true), Looked::Editor);
+    assert_eq!(
+        n.gist,
+        "編輯器裡的 AI 替你看過，這次沒有換過去的；詳情看全文。"
+    );
+    assert!(
+        n.body.contains(stopped) && !n.body.contains(straight),
+        "{}",
+        n.body
+    );
+    assert!(
+        n.body
+            .contains("AI 拿不準，編輯器裡的 AI 替你選了「照舊版做完」"),
+        "{}",
+        n.body
+    );
+    assert!(n.body.trim_end().ends_with(other), "{}", n.body);
+
+    // 有換過去的；沒有代選留在舊版的就不教那句。
+    let n = of(item(Ended::Applied, true), Looked::Editor);
+    assert_eq!(
+        n.gist,
+        "編輯器裡的 AI 替你看過才換；換錯了，還沒做完也還沒合併的可以換回。"
+    );
+    assert!(!n.body.contains("不同意留在舊版"), "{}", n.body);
+
+    // 沒停下過的；留在舊版的不是代選的，也不教那句。
+    let n = of(item(Ended::Kept, false), Looked::No);
+    assert_eq!(n.gist, "這次沒停下等你，也沒有換過去的；詳情看全文。");
+    assert!(
+        n.body.contains(straight) && !n.body.contains(stopped),
+        "{}",
+        n.body
+    );
+    assert!(!n.body.contains("不同意留在舊版"), "{}", n.body);
+
+    // 使用者自己退回過的，一件都沒換過去。
+    let n = of(item(Ended::Kept, false), Looked::You);
+    assert_eq!(n.gist, "你退回後 AI 重判，這次沒有換過去的；詳情看全文。");
 }

@@ -394,12 +394,16 @@ fn who_may_do_what() {
     };
     let draft = Kind::Criteria { locked: false };
     let locked = Kind::Criteria { locked: true };
+    let look = Kind::Gate { look: true };
+    let other_gate = Kind::Gate { look: false };
     for (kind, you, ed, ai) in [
         (Kind::Open, true, true, false),
         (Kind::Authority, true, false, false),
         (Kind::StagePair, true, true, false),
         (draft, true, true, false),
         (locked, true, false, false),
+        (look, true, true, false),
+        (other_gate, true, false, false),
     ] {
         assert_eq!(allowed(kind, &person).is_ok(), you, "{kind:?} 你本人");
         assert_eq!(allowed(kind, &editor).is_ok(), ed, "{kind:?} 編輯器裡的 AI");

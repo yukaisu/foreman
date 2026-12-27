@@ -48,6 +48,7 @@ pub mod shipped;
 pub mod stats;
 pub mod store;
 pub mod taipei;
+pub mod timer_watch;
 pub mod web;
 pub mod who;
 pub mod worker;

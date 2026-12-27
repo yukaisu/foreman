@@ -660,6 +660,56 @@ fn the_control_program_treats_unknown_or_mismatched_criteria_as_locked() {
     assert_eq!(kind(&Ask::WebPair), Kind::Authority);
 }
 
+/// 控制程式那頭判核准、退回是不是改版那關：是改版工作、停在「先看 AI 怎麼判」、版本號也一樣，編輯器裡的 AI 才收；
+/// 少一樣都只收你本人。拿掉任一樣這裡紅。
+#[test]
+fn only_an_upgrade_stopped_at_look_with_the_same_version_is_open_to_the_editor_ai() {
+    use foreman::inbox::serve::kind_of;
+    use foreman::inbox::wire::Ask;
+    use foreman::who::Kind;
+    let p = site("kind-look");
+    // 一進來就停在叫 `look` 的關卡，後面還有一關。
+    let gate = |id: &str| format!("[[step]]\nid = \"{id}\"\nkind = \"gate\"\ntitle = \"看\"\n");
+    let head = "title = \"兩關\"\nname = \"two\"\nformat = 1\n";
+    let text = format!("{head}{}{}", gate("look"), gate("next"));
+    std::fs::write(p.dir.join("t/two.toml"), text).unwrap();
+    let table = p.dir.join("t/two.toml");
+    let new = ["--project", "foreman", "--title", "試", "--now"];
+    let args = [&["job", "new", table.to_str().unwrap()][..], &new[..]].concat();
+    p.ok(&args);
+    p.ok(&args);
+    let (plain, up) = (1, 2);
+    let conn = rusqlite::Connection::open(&p.db).unwrap();
+    conn.execute(
+        "INSERT INTO upgrades (job_id, table_name, to_version, at) VALUES (?1, 'two', 2, 1)",
+        [up],
+    )
+    .unwrap();
+    let both = |job, seen| {
+        let note = "重判".to_string();
+        let yes = Ask::Approve { job, run: 1, seen };
+        let no = Ask::Reject {
+            job,
+            run: 1,
+            note,
+            seen,
+        };
+        let got = kind_of(&yes, &p.db);
+        assert_eq!(got, kind_of(&no, &p.db), "核准跟退回同一欄");
+        got
+    };
+    let now = |job| -> i64 { p.version(job).parse().unwrap() };
+    let v = now(up);
+    assert_eq!(both(up, v), Kind::Gate { look: true });
+    assert_eq!(both(up, v + 1), Kind::Gate { look: false }, "版本號不同");
+    let v = now(plain);
+    assert_eq!(both(plain, v), Kind::Gate { look: false }, "不是改版工作");
+    assert_eq!(both(99, 1), Kind::Gate { look: false }, "沒有這件");
+    p.ok(&["job", "approve", "2", "--seen", &now(up).to_string()]);
+    let v = now(up);
+    assert_eq!(both(up, v), Kind::Gate { look: false }, "停在別的關卡");
+}
+
 /// 計畫重寫後停在核准那關：看得到新交的還沒換上、改的是新的那份、核准印換成第幾版。
 #[test]
 fn a_rewritten_plan_says_what_waits_and_what_got_replaced() {

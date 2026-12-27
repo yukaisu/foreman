@@ -200,6 +200,8 @@ fn press(note: &Note) -> Press {
         | Note::AgreedPassed { .. }
         | Note::WrapUpPassed { .. }
         | Note::AutoStarted { .. }
+        | Note::ByEditor { .. }
+        | Note::EditorPicked { .. }
         | Note::CriteriaDraftEdited { .. }
         | Note::Asked { .. }
         | Note::Answered { .. } => Press::No,
@@ -335,9 +337,13 @@ pub fn count(
         if !has(&|n| press(n) != Press::No) {
             continue;
         }
+        // 編輯器裡的 AI 代按的不算你按；只有代選（`EditorPicked`）而核准的是你，照算你按。
+        if has(&|n| matches!(n, Note::ByEditor { .. })) {
+            continue;
+        }
         out.pressed_at.push(at);
         let web = write[0].actor == By::Web.as_str();
-        // 從指令下的，只有這幾種只收你本人；〔沒做完〕時的退回編輯器裡的 AI 也下得了，歷史寫法一樣，靠停在哪分。
+        // 從指令下的，只有這幾種只收你本人（改版那關編輯器裡的 AI 代按的，上面已經跳過）；〔沒做完〕時的退回編輯器裡的 AI 也下得了，歷史寫法一樣，靠停在哪分。
         let only_you = switched
             || has(&|n| matches!(n, Note::Approved { .. }))
             || (was == Some(Held::Gate) && has(&|n| matches!(n, Note::Rejected { .. })));

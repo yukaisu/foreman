@@ -14,6 +14,7 @@
 //! - 工作合進主分支之後，你電腦上那份專案跟著更新（`local_repo/`）；更新不了頁頂亮提醒，工作照做。
 //! - 這一版附的步驟表還沒發布時頁頂亮提醒（`shipped.rs`），不自動發布。
 //! - 大檢查沒過、或它的定時停了，頁頂亮提醒（`batch_watch.rs`）；只有資料檔在預設位置時看。
+//! - 電腦上其他定時工作停了、沒做成，頁頂亮提醒（`timer_watch.rs`，另一條執行緒讀）；也只有資料檔在預設位置時看。
 //! - 工作停下等你、這支停過、卡住時送一則到 Google Chat（`notify/`，另一條執行緒）；沒貼收訊網址就不送。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
@@ -56,7 +57,8 @@ use crate::outbound::OutboundSpec;
 use crate::shipped::Shipped;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
-use crate::store::{ALERT_BATCH, ALERT_LOCAL_REPO, ALERT_TABLES, JobId, Millis};
+use crate::store::{ALERT_BATCH, ALERT_LOCAL_REPO, ALERT_TABLES, ALERT_TIMER, JobId, Millis};
+use crate::timer_watch::TimerWatch;
 use crate::web::{self, pair::Pairing};
 use crate::worker::decoy;
 use crate::worker::editor::config_dir;
@@ -610,6 +612,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         _ => None,
     };
     let mut batch = BatchWatch::new(records);
+    let usual_place = db_flag.is_none();
     let mut keeper = match (launch, slot) {
         (Launch::Claude { pinned, setup, .. }, Some(slot)) => Some(Keeper::new(
             Paths::for_db(&db),
@@ -634,6 +637,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     );
     let mut daily = Daily::new(&db, opts.backups.as_deref(), settings.as_deref());
     let mut locals = LocalRepos::new(&db);
+    // 跟大檢查一樣，只有預設位置那一套看這台的定時工作。
+    let list = settings
+        .filter(|_| usual_place)
+        .map(|dir| dir.join("foreman/timers.toml"));
+    let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+    let mut timers = TimerWatch::new(&db, list, home);
     let mut guard = || {
         // 放在看版本之前：假 AI 沒有版本可看，備份照做。
         let now = cmd_job::now();
@@ -657,6 +666,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         // 大檢查紅了、或它的定時停了沒有。
         let mut tell = |which: &str, open| put_alert(&alerts, ALERT_BATCH, which, open);
         for l in batch.patrol(now, Instant::now(), &mut tell) {
+            say(&l);
+        }
+        // 電腦上其他定時工作停了、沒做成沒有。
+        let mut tell = |which: &str, open| put_alert(&alerts, ALERT_TIMER, which, open);
+        for l in timers.patrol(now, Instant::now(), &mut tell) {
             say(&l);
         }
         let Some(keeper) = keeper.as_mut() else {

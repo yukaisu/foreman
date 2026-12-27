@@ -421,7 +421,7 @@ function summaryBody(job, data, ctx) {
   const note = rows.some((r) => r?.dataset?.src) ? null : testsNote(data?.tests);
   rows.push(kv('檢查', note && warn(note)));
   // 做到好放最上面（沒開的是「自己合」，兩格不會同時有）。
-  // 按得到〔合併〕、GitHub 又沒跑完檢查的那句接在後面，排在三塊上面：放塊裡不捲就看不到，〔合併〕卻按得到。
+  // 按得到〔合併〕、GitHub 上又沒有完整檢查結果的那句接在後面，排在三塊上面：放塊裡不捲就看不到，〔合併〕卻按得到。
   rows.splice(top, 0,
     kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job)), kv('檢查', onlyHere(job) ? warn(ONLY_HERE) : null));
   // 沒人照做的話排最上面：按鈕寫「這幾句不用了」，一打開就要看得到是哪幾句。
@@ -1397,7 +1397,7 @@ const VERDICT = {
   keep_old: '照舊版做完',
   move_on: '換新版接著走',
   move_back: '換新版，退回一格重做',
-  unsure: 'AI 拿不準，要你選',
+  unsure: 'AI 拿不準，要選一個做法',
 };
 const MARK = { changed: '改了', added: '新加', removed: '拿掉' };
 
@@ -1424,7 +1424,7 @@ function revSpec(id) {
       return [
         entry.state === 'bad' ? failLine(entry, () => retry(key, { revision: id })) : loadingNow(entry) ? hint('讀取中…') : null,
         kv('換了什麼', `${str(rev.summary) ?? ''}（步驟表「${revTitle(rev)}」（${rev.table}）第 ${rev.from} 版 → 第 ${rev.to} 版）`),
-        kv('為什麼給你看', '前三次改版、或有 AI 拿不準的件，都先給你看 AI 怎麼判；判錯的退回，那件留在舊版走完。'),
+        kv('為什麼給你看', '有 AI 拿不準的件。編輯器裡的 AI 會替你選、換完通知你；想自己決定，在這裡選就好。判錯的退回，那件留在舊版走完。'),
         items.map((it) => revCard(it, ctx, rs, key, refetch)),
         skippedBlock(data?.skipped),
       ];

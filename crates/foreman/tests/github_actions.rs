@@ -208,6 +208,8 @@ fn wait_ci_follows_the_check_table() {
         (FakeCi::Running, "還沒有結果"),
     ] {
         let s = site(&format!("gh-ci-{ci:?}"));
+        // 專案有自動檢查，才驗得到「該有卻沒有」。
+        s.on_main("ci", &[(".github/workflows/ci.yml", Some(b"on: push\n"))]);
         s.coded(1, "pub fn a() { 1; }\n");
         let pr = opened_pr(&s);
         s.hub_set(|st| st.faults.ci_default = ci);

@@ -1,6 +1,6 @@
 //! 改版報告經網頁按鈕那條路走完：百件改版那份資料（`upgrade_common`）停在先看那關，
 //! 經網頁後端按鈕那一層（`press::once`，跟 HTTP 收到後同一個函式）選做法（B67）、挑一件〔判錯了，退回〕（B61）、
-//! 〔照這樣換〕（B62）；原本那件換完開的補判停在先看那關時，一樣經網頁按它的 B62。全部走到做完後對答案表：
+//! 〔照這樣換〕（B62）；原本那件換完開的補判都判得出來，不停。全部走到做完後對答案表：
 //! 被退回的那件照舊版走完，選了照舊的那幾件留在舊版，其餘每件跟直接按的那支（`upgrade_hundred.rs`）一樣。
 //!
 //! 另查：還有拿不準沒選時〔照這樣換〕畫成按不動、按了不收；帶舊的修改次數回畫面過期、資料檔沒變；
@@ -15,8 +15,8 @@ mod store_common;
 mod upgrade_common;
 
 use engine_common::at;
-use foreman::store::JobId;
 use foreman::store::read::Reader;
+use foreman::store::{By, JobId, PickAct};
 use foreman::web::data;
 use foreman::web::press;
 use foreman::web::source::Ask;
@@ -136,6 +136,26 @@ fn a_hundred_old_jobs_go_through_the_revision_report_buttons() {
     assert_eq!(stale["error"], "stale", "{stale}");
     assert_eq!(marks(&x.r, up), before, "畫面過期時資料檔不動");
 
+    // 編輯器裡的 AI 代選過的，那張卡寫得出來；你改選之後就不寫了（下面你會改選成別的）。
+    let said = |r: &Rig| {
+        let p = panel(r, up);
+        let mut items = p["items"].as_array().unwrap().iter();
+        let card = items.find(|i| i["job"] == a).unwrap();
+        card["ai"].as_str().unwrap().to_string()
+    };
+    let by_editor = "編輯器裡的 AI 替你選了「照舊版做完」";
+    assert!(!said(&x.r).contains("替你選了"), "{}", said(&x.r));
+    let pick = PickAct {
+        upgrade: up,
+        job: a,
+        choice: "b".to_string(),
+        seen: v,
+        by: By::Cli,
+        editor: true,
+    };
+    x.r.h.pick_upgrade(pick).unwrap();
+    assert!(said(&x.r).ends_with(by_editor), "{}", said(&x.r));
+
     // 逐件選做法：拿不準的你都要選（網頁上不讓你漏選就換）；沒選過的兩種選照舊版做完。
     let mut picks: Vec<(JobId, String)> = Vec::new();
     for (how, key) in [
@@ -158,6 +178,7 @@ fn a_hundred_old_jobs_go_through_the_revision_report_buttons() {
             json!({"job": j, "choice": key}),
         ));
     }
+    assert!(!said(&x.r).contains("替你選了"), "{}", said(&x.r));
     // 挑一件 AI 判換新版的〔判錯了，退回〕：留在舊版，不加修改次數。
     ok(&press(
         &x.r,
@@ -234,8 +255,7 @@ fn a_hundred_old_jobs_go_through_the_revision_report_buttons() {
         "不在先看那關，面板沒有按鈕"
     );
 
-    // 補判停在先看那關時，一樣經網頁按它的〔照這樣換〕。
-    let up2 = x.finish(&|r, up2| apply(r, up2));
+    let up2 = x.finish();
 
     // 對答案：被退回的那件照舊版走完；選照舊的那幾件留在舊版。
     let keep_old: Vec<JobId> = x

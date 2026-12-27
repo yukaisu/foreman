@@ -2168,6 +2168,7 @@ impl<V: Services> Watcher<V> {
             local,
             // 合併那格不看：沒過的那次它照舊重跑，按重試才有用。
             local_red: red.filter(|_| action == github::WAIT_CI),
+            local_only: action == github::MERGE && self.reader.pr_local_only(job).map_err(later)?,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
             errors_ms: None,
@@ -2833,6 +2834,7 @@ impl<V: Services> Watcher<V> {
                 asks_ci: false,
                 local: None,
                 local_red: None,
+                local_only: false,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
                 errors_ms: None,

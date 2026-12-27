@@ -631,17 +631,29 @@ pub const UPGRADE_TABLE: &str = "upgrade";
 /// 改版用的表裡「先看 AI 怎麼判」那關的格子名（`tables/upgrade.toml`）。停在這關時，網頁出改版報告、收那三顆按鈕。
 pub const UPGRADE_LOOK: &str = "look";
 
+/// 停在表裡叫 `UPGRADE_LOOK` 的關卡。是不是改版工作另外看 `upgrades` 有沒有那一列：普通工作的表也可能有一格叫這個。
+/// 停不停在那關只有這一份：寫入那邊、網頁、指令那兩頭認誰按得過都問這裡。
+pub fn upgrade_look(
+    table: &foreman_core::table::Table,
+    status: &foreman_core::decide::Status,
+) -> bool {
+    use foreman_core::decide::{Status, Why};
+    match status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } => table.steps.get(*step).is_some_and(|s| s.id == UPGRADE_LOOK),
+        _ => false,
+    }
+}
+
 /// 發布之後有沒有開改版工作。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum UpgradeOpening {
-    /// 開了：改版工作的編號、用舊版還沒結束的件數（登記過版號的）、之前走完而且判到過的改版有幾件
-    /// （少於 3 件的話這次判完先停下給你看）。
-    Opened {
-        job: JobId,
-        old: i64,
-        done_before: i64,
-    },
+    /// 開了：改版工作的編號、用舊版還沒結束的件數（登記過版號的）。
+    Opened { job: JobId, old: i64 },
     /// 沒開，原因。
     Skipped { why: NoUpgrade },
 }
@@ -776,14 +788,13 @@ pub enum CheckResult {
 /// 改版工作那一件換了執行編號、已經結束時整筆不收（`Refused`）。規則在 `apply.rs` 的 `upgrade`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpgradeWrite {
-    /// list：記列出的每件（已經記過的不重記）、讀不出來跳過的（記過就不改）、要不要先給你看（記過就不改）、
+    /// list：記列出的每件（已經記過的不重記）、讀不出來跳過的（記過就不改）、
     /// AI 不用判時記一句話；交回 `judge`。
     List {
         job: JobId,
         run: u64,
         items: Vec<NewItem>,
         skipped: Vec<Skipped>,
-        preview: bool,
         summary: Option<String>,
         judge: i64,
     },
@@ -797,7 +808,7 @@ pub enum UpgradeWrite {
         summary: Option<String>,
         result: CheckResult,
     },
-    /// apply：照判斷逐件換，換過的不再換；這次沒停下給你看、又有判過或跳過的件時，同一筆寫一則系統通知。
+    /// apply：照判斷逐件換，換過的不再換；這次沒停下、停下後由編輯器裡的 AI 代核、或你退回後重判全判得出來的，又有判過或跳過的件時，同一筆寫一則系統通知。
     Apply { job: JobId, run: u64 },
 }
 
@@ -824,7 +835,8 @@ pub struct UpgradeRow {
     pub job: JobId,
     pub table: String,
     pub to: i64,
-    /// 判完要不要先停下給你看；list 那格還沒算是 `None`。
+    /// 不是 `None` 就是 list 那格做完了（分「沒有列出」與「還沒列出」）。值沒有別的用處：
+    /// 以前記的是要不要先停下給使用者看，現在一律記 0，停不停只看有沒有拿不準的（`engine/upgrade.rs` 的 `check`）。
     pub preview: Option<bool>,
     pub summary: Option<String>,
     /// 開這件的那一刻。補判從這一刻照時鐘算 `AGAIN_WAIT`。
@@ -861,6 +873,8 @@ pub struct ItemRow {
     pub switch_id: Option<i64>,
     /// 拿不準時你選的做法代號（`choices` 裡的 `key`）；沒選是 `None`。
     pub picked: Option<String>,
+    /// 做法是編輯器裡的 AI 替你選的；沒選、你自己選的是 `false`。
+    pub picked_by_editor: bool,
     /// 這件要等它停下由補判再判一輪（列出時 AI 正在跑、判斷後動過沒換；apply 那格記）。
     pub again: bool,
     /// 你在核准前按〔判錯了，退回〕把這件留在舊版（`keep_upgrade` 記）：核准時不管 AI 怎麼判都不換。
@@ -876,6 +890,8 @@ pub struct PickAct {
     pub choice: String,
     pub seen: i64,
     pub by: By,
+    /// 編輯器裡的 AI 替你選的（同 `Act::editor`）：記在 `picked_by_editor`，不能改你自己選過的。
+    pub editor: bool,
 }
 
 /// 改版工作停在「先看 AI 怎麼判」那關時，把一件 AI 判要換的舊工作留在舊版（網頁 B61〔判錯了，退回〕）。
@@ -1209,7 +1225,7 @@ pub struct PrSaid {
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.latest`，不沿用舊值。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub latest: bool,
-    /// `head` 的檢查 GitHub 沒跑完、是靠這台電腦的結果判過的：只有等檢查判綠的那一刻填真（`wait_ci.rs`），其他交回的、
+    /// GitHub 上沒有 `head` 完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、是靠這台電腦的結果判過的：只有等檢查判綠的那一刻填真（`wait_ci.rs`），其他交回的、
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.local_only`，不沿用舊值。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_only: bool,
@@ -1307,6 +1323,9 @@ pub struct Act {
     /// 合併卡上看到的最後一句是哪一句（`chat` 表的編號）：會合進去的那一下，這句與更早、還沒有 AI 照做的都算你說不用了
     /// （`apply.rs` 的 `words_left`）。只有網頁帶。
     pub words_seen: Option<i64>,
+    /// 編輯器裡的 AI 下的（指令那兩頭照 `who` 認出來填，不看送的一方自己說的）。核准、退回只准它在改版工作停在
+    /// 「先看 AI 怎麼判」那關時下（`apply.rs` 的 `for_you_at_look`）。
+    pub editor: bool,
 }
 
 impl Act {
@@ -1325,6 +1344,7 @@ impl Act {
             changed: None,
             put_back: None,
             words_seen: None,
+            editor: false,
         }
     }
 }
@@ -1422,6 +1442,9 @@ pub const ALERT_NOTIFY: &str = "notify";
 pub const ALERT_TABLES: &str = "tables";
 /// 大檢查沒過、沒有新結果、或它的定時停了這些（`batch_watch.rs`）：`subject` 是 `batch_watch::KEYS` 的一個，各一則。好了就收掉。
 pub const ALERT_BATCH: &str = "batch";
+/// 電腦上其他定時工作停了、沒做成（`timer_watch.rs`）：`subject` 是清單裡的 `key`，一件一則；清單不在、讀不懂、讀檔卡住共用一則、
+/// 是空字串。好了、從清單刪掉就收掉。
+pub const ALERT_TIMER: &str = "timer";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

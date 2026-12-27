@@ -138,7 +138,7 @@ fn problems(readme: &str) -> Vec<String> {
                     if name == "web pair" && row[0].contains("測試環境") {
                         a = Ask::WebPairStage;
                     }
-                    a.kind().with_lock(row[0].contains("核准之後"))
+                    a.kind().with(only_you(&row[0]))
                 }
             };
             for (k, who) in people.iter().enumerate() {
@@ -162,6 +162,16 @@ fn problems(readme: &str) -> Vec<String> {
     found
 }
 
+/// 要看工作現況的那幾種，這一列寫的是不是「只收你本人」那種情況：改完成條件看是不是核准之後；
+/// 核准、退回看是不是改版工作停在「先看 AI 怎麼判」那關以外。
+fn only_you(first: &str) -> bool {
+    if first.contains("criteria") {
+        first.contains("核准之後")
+    } else {
+        !first.contains("改版工作停在")
+    }
+}
+
 #[test]
 fn the_readme_table_matches_the_code() {
     let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
@@ -175,10 +185,12 @@ fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
     let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
-    let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair`、`board undo` | 收 | 不收 | 不收 |\n";
+    let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade undo`、`web pair`、`board undo` | 收 | 不收 | 不收 |\n";
+    let look =
+        "| `upgrade pick`、`job approve`、`job reject`（改版工作停在那關時） | 收 | 收 | 不收 |\n";
     let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";
     let stage = "| `web pair`（測試環境） | 收 | 收 | 不收 |\n";
-    let ok = format!("{good}{all_open}{draft}{only_you}{locked}{stage}");
+    let ok = format!("{good}{all_open}{draft}{look}{only_you}{locked}{stage}");
     assert_eq!(problems(&ok), Vec::<String>::new());
     // 核准寫成編輯器裡的 AI 也收。
     let wrong = ok.replacen("| 收 | 不收 | 不收 |", "| 收 | 收 | 不收 |", 1);
