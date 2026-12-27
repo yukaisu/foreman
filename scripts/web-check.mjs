@@ -33,8 +33,8 @@
 //                                                   再走完整條流程：在那份暫存資料檔寫一把鑰匙、打開按鈕，用走流程小表
 //                                                   （crates/foreman/tests/fixtures/web-flow/）開一件，從方向確認按到合併頁，每步不重新整理
 //                                                   （核准計畫頁改完成條件草稿、勾〔計畫審過就直接做〕，合併頁看逐條結果、改成第 2 版）；
-//                                                   再用改版小表（crates/foreman/tests/fixtures/web-upgrade/）連發四版：前三次在改版報告上
-//                                                   選做法、關掉面板再打開、退回一件、〔照這樣換〕，第四次等你組出一則系統通知、按〔看完了〕；
+//                                                   再用改版小表（crates/foreman/tests/fixtures/web-upgrade/）連發四版：前三次有拿不準的，在改版報告上
+//                                                   選做法、關掉面板再打開、退回一件、〔照這樣換〕，第四次全判得出來、不停，等你組出一則系統通知、按〔看完了〕；
 //                                                   再用答題小表（crates/foreman/tests/fixtures/web-ask/）開一件，假 AI 問兩題：選第一題、
 //                                                   同一位置換成第二題、〔再討論〕、再選，10 秒後兩題送出、AI 接回做完；
 //                                                   再用對話小表（crates/foreman/tests/fixtures/web-chat/）開一件，AI 做事時在〔對話〕打一句送出：
@@ -6992,7 +6992,7 @@ async function walkFlow(browser, f, out, look) {
 }
 
 // 改版報告走一遍：改版用的表換成判斷格叫假 AI 抄答案的版本（crates/foreman/tests/fixtures/web-upgrade/judge.md），
-// 小表開三件停在「核准計畫」，連發四版。前三次停在先看那關：網頁上點開報告、〔照這樣換〕先是停用並寫還差幾件沒選、
+// 小表開三件停在「核准計畫」，連發四版。前三次都有一件拿不準，停在先看那關（第二次先由編輯器裡的 AI 代選，卡上寫得出來）：網頁上點開報告、〔照這樣換〕先是停用並寫還差幾件沒選、
 // 選做法、關掉面板再打開選的還亮著、〔判錯了，退回〕一件、〔照這樣換〕，那列從等你組消失；
 // 第四次 AI 全判得出來不停，等你組出一則系統通知，按〔看完了〕收掉。每步不重新整理。鑰匙與按鈕沿用 walkFlow 開的。
 async function walkUpgrade(browser, f, look) {
@@ -7040,6 +7040,18 @@ async function walkUpgrade(browser, f, look) {
       const wait = (sel, ms = 60_000) => page.waitForSelector(sel, { timeout: ms }).then(() => true, () => false);
       const gone = (sel, ms = 60_000) => page.waitForSelector(sel, { state: 'detached', timeout: ms }).then(() => true, () => false);
       const card = (id) => `#panel [data-rev-job="${id}"]`;
+      // 同一頁縮成寬 500 再看一眼：那塊看得到、整頁沒有橫向捲動，看完放回原本寬度。
+      const narrow = async (p, name, sel) => {
+        await p.setViewportSize({ width: WIDTHS[1], height: HEIGHT });
+        await p.waitForTimeout(200);
+        const wide = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        if (wide > 0) bad.push(`改版：寬 ${WIDTHS[1]} 時${name} 橫向多出 ${wide}px`);
+        await p.evaluate((q) => document.querySelector(q)?.scrollIntoView({ block: 'center' }), sel);
+        if (!(await p.isVisible(sel))) bad.push(`改版：寬 ${WIDTHS[1]} 時${name} 看不到那塊`);
+        await look(name, p);
+        await p.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
+        await p.waitForTimeout(200);
+      };
       const choice = (key) => page.locator(`${card(unsure)} button[data-button="B67"]`).filter({ hasText: key === 'on' ? '換新版接著等你核准' : '照舊版走完' });
       for (let n = 2; n <= 4; n++) {
         const round = `改版第 ${n - 1} 次`;
@@ -7048,19 +7060,46 @@ async function walkUpgrade(browser, f, look) {
         if (!(await wait(row))) return [...bad, `${round}：60 秒內等你組沒出現改版報告`];
         const hd = await page.textContent(`${row} .hd`);
         if (!hd.includes('步驟表「改版小表」換新版')) bad.push(`${round}：改版報告那列寫「${hd}」，該寫步驟表的中文名`);
-        if (n === 2) await look('upgrade-1-row', page);
+        const says = await page.textContent(`${row} .l2 .tx`);
+        const rowSays = '編輯器裡的 AI 會替你處理，也可以自己按；處理之前，這 3 件照舊版繼續走。';
+        if (!says.endsWith(rowSays)) bad.push(`${round}：改版報告那列第二行寫「${says}」，結尾該是「${rowSays}」`);
+        if (n === 2) {
+          await look('upgrade-1-row', page);
+          await narrow(page, 'upgrade-1-row-500', row);
+        }
+        if (n === 3) {
+          const { stdout } = await cli('upgrade', 'list');
+          const up = Math.max(...[...stdout.matchAll(/改版工作 (\d+)：/g)].map((m) => Number(m[1])));
+          const shown = (await cli('upgrade', 'show', String(up))).stdout;
+          const seen = /upgrade pick \d+ \d+ old --seen (\d+)/.exec(shown)?.[1];
+          await run(f.exe, ['upgrade', 'pick', String(up), String(unsure), 'old', '--seen', String(seen), '--db', f.db], { env: { ...process.env, FOREMAN_TEST_AS: 'editor' } });
+        }
         await page.click(`${row} button[data-button="B10"]`);
         if (!(await wait(card(unsure), 10_000))) return [...bad, `${round}：面板等不到逐件的卡`];
         const apply = '#panel .pf button[data-button="B62"]';
+        const whyShown = await page.evaluate(() => [...document.querySelectorAll('#panel .kv')].find((e) => e.querySelector('.k')?.textContent === '為什麼給你看')?.querySelector('.v')?.textContent ?? '');
+        const whyWant = '有 AI 拿不準的件。編輯器裡的 AI 會替你選、換完通知你；想自己決定，在這裡選就好。判錯的退回，那件留在舊版走完。';
+        if (whyShown !== whyWant) bad.push(`${round}：「為什麼給你看」寫「${whyShown}」`);
+        const cardSays = await page.textContent(card(unsure));
+        if (!cardSays.includes('AI 拿不準，要選一個做法')) bad.push(`${round}：拿不準那張卡寫「${cardSays}」`);
+        const picked = cardSays.includes('編輯器裡的 AI 替你選了「照舊版走完」');
+        if (picked !== (n === 3)) bad.push(`${round}：卡上${picked ? '多' : '少'}寫了編輯器裡的 AI 代選：「${cardSays}」`);
+        if (n === 3) {
+          await look('upgrade-2-editor-picked', page);
+          await narrow(page, 'upgrade-2-editor-picked-500', card(unsure));
+        }
         const before = await page.evaluate((a) => ({ off: document.querySelector(a)?.disabled ?? null, why: document.querySelector('#panel .pf .res.why')?.textContent ?? '' }), apply);
-        if (before.off !== true || !before.why.includes('還有 1 件拿不準的沒選做法')) bad.push(`${round}：還沒選做法時〔照這樣換〕該停用並寫還差幾件：停用 ${before.off}、原因「${before.why}」`);
+        if (n !== 3 && (before.off !== true || !before.why.includes('還有 1 件拿不準的沒選做法'))) bad.push(`${round}：還沒選做法時〔照這樣換〕該停用並寫還差幾件：停用 ${before.off}、原因「${before.why}」`);
         await choice('on').click();
         const lit = () => page.waitForFunction((s) => [...document.querySelectorAll(s)].some((b) => b.classList.contains('rec') && b.textContent.includes('換新版接著等你核准')), `${card(unsure)} button[data-button="B67"]`, { timeout: 10_000 }).then(() => true, () => false);
         if (!(await lit())) bad.push(`${round}：選了做法那顆沒亮起來`);
         await page.click('#panel .ph .close');
         await page.click(`${row} button[data-button="B10"]`);
         if (!(await wait(card(unsure), 10_000)) || !(await lit())) bad.push(`${round}：關掉面板再打開，選的那顆沒亮著`);
-        if (n === 2) await look('upgrade-2-picked', page);
+        if (n === 2) {
+          await look('upgrade-2-picked', page);
+          await narrow(page, 'upgrade-2-picked-500', card(unsure));
+        }
         await page.click(`${card(kept)} button[data-button="B61"]`);
         const back = await page.waitForFunction((s) => document.querySelector(s)?.textContent.includes('已退回：留在舊版走完'), card(kept), { timeout: 10_000 }).then(() => true, () => false);
         if (!back) bad.push(`${round}：〔判錯了，退回〕之後那張卡沒寫已退回`);
