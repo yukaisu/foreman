@@ -649,3 +649,44 @@ fn since_stays_when_one_taken_out_wraps_up_later() {
     wrap(&w, two);
     assert_eq!(since(&w, lead), Some(ago(10)));
 }
+
+/// 停在收尾之後換版退回重做的，又在做了：之後拿出去，從那刻才算全部結束。
+#[test]
+fn since_of_one_sent_back_from_wrapping_is_when_it_left() {
+    let mut w = World::empty("lead-done-sent-back");
+    let publish = |w: &World, table: &str| {
+        let act = Publish {
+            snapshot: snapshot_of(table, "做一件事"),
+            trial: false,
+            why: Words::new("換說法").unwrap(),
+        };
+        w.h.publish_table(act, By::Cli).unwrap();
+    };
+    publish(&w, WRAP);
+    w.at(900);
+    let lead = lead(&mut w);
+    w.approve(kid(&w, lead));
+    w.at(700);
+    let id = wrapping_kid(&w, lead);
+    assert_eq!(since(&w, lead), Some(ago(700)));
+    w.at(500);
+    publish(
+        &w,
+        &WRAP.replace("title = \"收尾\"", "title = \"收尾看一眼\""),
+    );
+    let back = SwitchAct {
+        job: id,
+        to: 2,
+        how: SwitchHow::MoveBack {
+            to: "handoff".into(),
+        },
+        why: Words::new("重做交接").unwrap(),
+        seen: version(&w, id),
+        by: By::Cli,
+    };
+    w.h.switch_table(back).unwrap();
+    assert!(!listed(&w, lead));
+    w.at(10);
+    take_out(&w, id);
+    assert_eq!(since(&w, lead), Some(ago(10)));
+}
