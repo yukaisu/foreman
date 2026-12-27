@@ -26,6 +26,7 @@ fn denied(n: u64, what: &str) -> Denied {
         by: Some("auto_mode".to_string()),
         rule: None,
         why: Some("看起來會改到別的地方".to_string()),
+        agent: Some("h1".to_string()),
     }
 }
 

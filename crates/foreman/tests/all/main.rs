@@ -334,6 +334,8 @@ mod store_flush;
 mod store_grant_pass;
 #[path = "../store_held.rs"]
 mod store_held;
+#[path = "../store_helpers.rs"]
+mod store_helpers;
 #[path = "../store_leftovers.rs"]
 mod store_leftovers;
 #[path = "../store_lock.rs"]

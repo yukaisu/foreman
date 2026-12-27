@@ -10,10 +10,11 @@
 
 use super::chat::cut;
 use super::line::Line;
-use super::message::read_text;
 use crate::guard::{self, Ask, Verdict, helpers as rules};
-use crate::read_file::RUN_FILE_MAX;
+use crate::read_file::{Each, each_line};
 use crate::store::Millis;
+use crate::store::helpers::{LINE, REPLY, ROUND};
+use foreman_core::table::MAX_HELPERS;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -67,6 +68,17 @@ pub enum EndFrom {
     Reply,
     /// 同一次執行換一輪（補正、斷線接回）：上一支 AI 沒了，它跟著沒了。
     Round,
+}
+
+impl EndFrom {
+    /// 寫進資料檔的字，跟 `helpers.jsonl` 裡的一樣。
+    pub fn word(self) -> &'static str {
+        match self {
+            EndFrom::Line => LINE,
+            EndFrom::Reply => REPLY,
+            EndFrom::Round => ROUND,
+        }
+    }
 }
 
 /// 主 AI 收到的一次工具結果。
@@ -298,17 +310,22 @@ fn append(dir: &Path, line: &HelperLine) -> std::io::Result<()> {
 
 /// 讀 `helpers.jsonl` 每一行。沒換行結尾的最後一行是還在寫的，不算；其他讀不懂的行回錯（寫明第幾行）。檔不在是空的。
 pub fn read_helpers(dir: &Path) -> Result<Vec<HelperLine>, String> {
-    let text = match read_text(dir, HELPERS_FILE, RUN_FILE_MAX) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("讀不到 {HELPERS_FILE}：{e}")),
-    };
-    let done = text.rfind('\n').map_or("", |end| &text[..end]);
-    (1..)
-        .zip(done.lines())
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(n, l)| {
-            serde_json::from_str(l).map_err(|e| format!("{HELPERS_FILE} 第 {n} 行讀不懂：{e}"))
-        })
-        .collect()
+    let read = read_helpers_each(dir)?;
+    match read.first_bad {
+        Some(why) => Err(why),
+        None => Ok(read.good.into_iter().map(|(_, l)| l).collect()),
+    }
+}
+
+/// 同 `read_helpers`，但讀不懂的行另外回、不擋其他行（巡查用）；整個檔讀不到才回錯。
+/// 第幾個不在 1 到步驟表准寫的上限的也算讀不懂：AI 改得到這個檔，不讓它在資料檔塞出幾萬個小幫手。
+pub fn read_helpers_each(dir: &Path) -> Result<Each<HelperLine>, String> {
+    each_line(
+        &dir.join(HELPERS_FILE),
+        HELPERS_FILE,
+        |l: &HelperLine| match i64::try_from(l.nth) {
+            Ok(1..=MAX_HELPERS) => Ok(()),
+            _ => Err(format!("寫第 {} 個小幫手，最多 {MAX_HELPERS} 個", l.nth)),
+        },
+    )
 }

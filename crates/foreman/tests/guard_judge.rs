@@ -182,7 +182,7 @@ fn denials_keep_the_first_of_each_action() {
     }
 }
 
-/// 壞一行（含不是 UTF-8 的）只少那一行，行數是檔裡真的第幾行；`read_asks` 照舊有壞的就回錯。
+/// 壞一行（含不是 UTF-8 的）只少那一行，行數是檔裡真的第幾行；好幾行壞合成一句；`read_asks` 照舊有壞的就回錯。
 /// `by` 沒有就不寫出去，寫了讀得回。
 #[test]
 fn one_bad_line_does_not_hide_the_others() {
@@ -197,13 +197,18 @@ fn one_bad_line_does_not_hide_the_others() {
     std::fs::write(&file, bytes).unwrap();
     line.by = Some(BY_AUTO_MODE.to_string());
     append_ask(&dir, &line).unwrap();
-    let (good, bad) = read_asks_each(&dir).unwrap();
-    let lines: Vec<(u64, Option<&str>)> = good.iter().map(|(n, a)| (*n, a.by.as_deref())).collect();
+    let read = read_asks_each(&dir).unwrap();
+    let lines: Vec<(u64, Option<&str>)> = read
+        .good
+        .iter()
+        .map(|(n, a)| (*n, a.by.as_deref()))
+        .collect();
     assert_eq!(lines, [(1, None), (5, Some("auto_mode"))]);
-    assert_eq!(bad.len(), 2, "{bad:?}");
+    assert_eq!(read.bad, 2, "{read:?}");
+    let said = read.said().unwrap();
     assert!(
-        bad[0].contains("第 2 行") && bad[1].contains("第 4 行"),
-        "{bad:?}"
+        said.contains("第 2 行") && said.ends_with("，另外還有 1 行"),
+        "{said}"
     );
     assert!(read_asks(&dir).unwrap_err().contains("第 2 行"));
 }

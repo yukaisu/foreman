@@ -6,6 +6,7 @@
 use crate::guard::BY_AUTO_MODE;
 use crate::inbox::wire::Waiting;
 use crate::store::denials::DeniedRow;
+use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
 use crate::store::{By, JobId, LeftoverRow, Millis, Read, RunRow, StoreError, WrapUp};
 use crate::taipei;
@@ -897,10 +898,7 @@ pub fn tidy_line(t: &crate::store::Tidy) -> Option<String> {
 /// 歷史裡一筆擋下印的兩行：哪一格想做什麼；誰擋的、為什麼（沒有原因、沒有規則名就不印那段）。
 /// 字是 AI 與工人寫的，AI 改得到：控制字元、換行與改變文字方向的字換成空白，不讓它動到你的終端機。
 pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
-    let place = match d.step {
-        Some(step) => format!("{}（執行編號 {}）", steps.name(step), d.run),
-        None => format!("（執行編號 {}）", d.run),
-    };
+    let place = run_name(d.step, d.run, steps);
     let d = &d.denied;
     let (tool, what) = (plain(&d.tool), plain(&d.what));
     let act = match tool.as_str() {
@@ -930,7 +928,76 @@ pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
     let part = |s: &Option<String>| s.as_deref().map(plain).filter(|s| !s.is_empty());
     let why = part(&d.why).map_or(String::new(), |w| format!("：{w}"));
     let rule = part(&d.rule).map_or(String::new(), |r| format!("（規則 {r}）"));
-    [format!("{place}{act}{what}"), format!("{who}{why}{rule}")]
+    let by_helper = if d.agent.is_some() { "小幫手" } else { "" };
+    [
+        format!("{place}{by_helper}{act}{what}"),
+        format!("{who}{why}{rule}"),
+    ]
+}
+
+/// 「第 3 格 plan（執行編號 3）」；找不到那次執行的紀錄時沒有前半。
+fn run_name(step: Option<usize>, run: u64, steps: &Steps) -> String {
+    let step = step.map_or(String::new(), |s| steps.name(s));
+    format!("{step}（執行編號 {run}）")
+}
+
+/// 歷史裡一個小幫手印的兩行：哪一格的第幾個、做什麼；做完了沒有、花多久、用幾次工具。
+/// 字是 AI 寫的、紀錄檔 AI 改得到：過 `plain`，時間相減不會爆掉。
+pub fn helper_lines(row: &HelperRow, steps: &Steps, now: Millis) -> [String; 2] {
+    let h = &row.helper;
+    let what = match plain(&h.what) {
+        w if w.is_empty() => w,
+        w => format!("：{w}"),
+    };
+    let place = run_name(row.place.as_ref().map(|p| p.step), row.run, steps);
+    let first = format!("{place}第 {} 個{what}", h.nth);
+    let since = |end: Millis| h.started_at.map(|s| took(end.saturating_sub(s)));
+    let Some(end) = &h.end else {
+        let said = match &row.place {
+            Some(p) if p.ended_at.is_none() => match since(now) {
+                Some(t) => format!("還在做，已經 {t}"),
+                None => "還在做".to_string(),
+            },
+            // 那一格 AI 自己好好交了結果：小幫手不是被收掉的，是結束那筆沒記到。
+            Some(p) if !matches!(p.result.as_deref(), Some("passed" | "failed" | "asked")) => {
+                "沒做完：跟著 AI 一起停了".to_string()
+            }
+            _ => UNKNOWN_END.to_string(),
+        };
+        return [first, said];
+    };
+    let status = end.status.as_deref().map(plain).filter(|s| !s.is_empty());
+    let (said, spent) = match (end.from.as_str(), status.as_deref()) {
+        (ROUND, _) => ("沒做完：AI 中途重起，它跟著停了".to_string(), "停之前做了"),
+        (_, None) => return [first, UNKNOWN_END.to_string()],
+        (_, Some("completed")) if end.reported == Some(false) => {
+            ("做完了但沒交回報，AI 拿不到它查到的東西".to_string(), "花")
+        }
+        (_, Some("completed")) => ("做完了".to_string(), "花"),
+        (_, Some("failed")) => ("沒做完：它自己出錯".to_string(), "花"),
+        (_, Some(other)) => (format!("沒做完：Claude Code 寫「{other}」"), "花"),
+    };
+    let time = (end.ms.map(took).or_else(|| since(end.at))).map(|t| format!("{spent} {t}"));
+    let tools = end.tools.map(|n| format!("用了 {n} 次工具"));
+    let tail: Vec<String> = [time, tools].into_iter().flatten().collect();
+    let tail = match tail.is_empty() {
+        true => String::new(),
+        false => format!("；{}", tail.join("、")),
+    };
+    [first, format!("{said}{tail}")]
+}
+
+/// 小幫手結束了但沒寫狀態，或那一格正常結束、卻沒有它結束的紀錄。
+const UNKNOWN_END: &str = "沒記到它做完沒有";
+
+/// 花了多久：8 秒、3 分 12 秒、1 小時 5 分。負的（時鐘被調過、紀錄被改過）當 0 秒。
+fn took(ms: Millis) -> String {
+    let secs = ms.max(0) / 1000;
+    match secs {
+        ..60 => format!("{secs} 秒"),
+        60..3600 => format!("{} 分 {} 秒", secs / 60, secs % 60),
+        _ => format!("{} 小時 {} 分", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 /// 歷史「開始做」那行後面接的模型。有記到就印；AI 的格子已經結束還沒記到才印「沒寫」。
@@ -995,7 +1062,29 @@ pub fn plain(s: &str) -> String {
 /// 每次執行在歷史裡最多印幾筆擋下（最早的）；其餘只寫還有幾筆，全部都在資料檔與 `asks.jsonl`。
 pub const DENIED_SHOWN: usize = 20;
 
-/// 插進歷史的一項。
+/// 歷史中間插的、沒有序號的東西。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Aside {
+    Denied(DeniedItem),
+    Helper(HelperRow),
+}
+
+/// 擋下與小幫手併成一份，照時間排。一個小幫手只有一項，放在它開始的時間（沒記到開始就放結束）；
+/// 同一時間小幫手先排。
+pub fn asides(denied: Vec<DeniedRow>, helpers: Vec<HelperRow>) -> Vec<(Millis, Aside)> {
+    let at = |r: &HelperRow| {
+        let h = &r.helper;
+        (h.started_at.or(h.end.as_ref().map(|e| e.at))).unwrap_or_default()
+    };
+    let mut out: Vec<(Millis, Aside)> = (helpers.into_iter())
+        .map(|r| (at(&r), Aside::Helper(r)))
+        .collect();
+    out.extend((denied_items(denied).into_iter()).map(|(at, d)| (at, Aside::Denied(d))));
+    out.sort_by_key(|(at, _)| *at);
+    out
+}
+
+/// 擋下的一項。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeniedItem {
     One(DeniedRow),

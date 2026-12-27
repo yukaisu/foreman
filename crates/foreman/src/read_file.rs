@@ -5,6 +5,7 @@
 //! 巡查自己叫 git、工人每一格第一次碰控制程式那份 `.git`，用 `workspace::read_ref_soon`（有時限）。
 
 use crate::store::Millis;
+use serde::de::DeserializeOwned;
 use std::fs::{File, Metadata};
 use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -88,6 +89,62 @@ pub fn tail(at: &Path, max: u64) -> std::io::Result<Tail> {
 /// 走到底之後才被換成捷徑的照樣不跟。
 pub fn read_linked(at: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     read_regular(&at.canonicalize()?, max).map(|(bytes, _)| bytes)
+}
+
+/// 一行一筆的檔讀出來的。
+#[derive(Debug)]
+pub struct Each<T> {
+    /// 讀得懂的，帶它是檔裡第幾行（從 1 數）。
+    pub good: Vec<(u64, T)>,
+    /// 第一個讀不懂的行寫成的一句；沒有壞行是空的。
+    pub first_bad: Option<String>,
+    /// 讀不懂的共幾行。
+    pub bad: u64,
+}
+
+impl<T> Each<T> {
+    /// 壞行合成一句：只有一行壞是那句，好幾行壞再接還有幾行。AI 改得到這種檔，能塞十萬行壞的，不一行一句。
+    pub fn said(&self) -> Option<String> {
+        let first = self.first_bad.as_ref()?;
+        Some(match self.bad {
+            ..=1 => first.clone(),
+            n => format!("{first}，另外還有 {} 行", n - 1),
+        })
+    }
+}
+
+/// 讀一行一筆 JSON 的檔（只接在後面寫的那種，規矩同 `read_regular`）：壞一行不連累其他行，整個檔讀不到才回錯。
+/// 檔不在是空的；沒換行結尾的最後一行是還在寫的，不算。`check` 說不行的也算讀不懂。`name` 是錯誤裡寫的檔名。
+pub fn each_line<T: DeserializeOwned>(
+    at: &Path,
+    name: &str,
+    check: impl Fn(&T) -> Result<(), String>,
+) -> Result<Each<T>, String> {
+    let mut out = Each {
+        good: Vec::new(),
+        first_bad: None,
+        bad: 0,
+    };
+    let bytes = match read_regular(at, RUN_FILE_MAX) {
+        Ok((bytes, _)) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(format!("讀不到 {name}：{e}")),
+    };
+    let done = bytes.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+    for (n, line) in (1u64..).zip(bytes[..done].split(|b| *b == b'\n')) {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        let read = serde_json::from_slice(line).map_err(|e| e.to_string());
+        match read.and_then(|t| check(&t).map(|()| t)) {
+            Ok(t) => out.good.push((n, t)),
+            Err(e) => {
+                out.bad += 1;
+                (out.first_bad).get_or_insert_with(|| format!("{name} 第 {n} 行讀不懂：{e}"));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 位元組換成文字；不是 UTF-8 回 `InvalidData`。

@@ -1,6 +1,6 @@
 //! `foreman job show <編號>`：看一件工作放在哪、停在哪、每一步的經過，最後是 AI 用過的對話與帳號。只讀，不搶鎖。
 
-use super::text::{self, DeniedItem, Steps};
+use super::text::{self, Aside, DeniedItem, Steps};
 use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_run::runs_dir;
 use crate::cmd_table::say;
@@ -266,8 +266,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(c) => c,
         Err(e) => return report(ctx, &e),
     };
-    let denied = match reader.denials(job) {
-        Ok(d) => text::denied_items(d),
+    let asides = match asides(&reader, job) {
+        Ok(a) => a,
         Err(e) => return report(ctx, &e),
     };
     let runs = match reader.runs(job) {
@@ -275,7 +275,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Err(e) => return report(ctx, &e),
     };
     print_history(
-        ctx, job, &history, &runs, &denied, table, &tables, &checked, now,
+        ctx, job, &history, &runs, &asides, table, &tables, &checked, now,
     );
     let may_go = foreman_core::place::may_go(row.place, row.started);
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref(), may_go);
@@ -448,8 +448,8 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
     }
     match reader.history(u.id) {
         Ok(history) => {
-            let denied = match reader.denials(u.id) {
-                Ok(d) => text::denied_items(d),
+            let asides = match asides(reader, u.id) {
+                Ok(a) => a,
                 Err(e) => return report(ctx, &e),
             };
             let (tables, checked) = (Switched::new(), BTreeMap::new());
@@ -459,7 +459,7 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
                 u.id,
                 &history,
                 &[],
-                &denied,
+                &asides,
                 None,
                 &tables,
                 &checked,
@@ -473,6 +473,11 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
         return report(ctx, &e);
     }
     1
+}
+
+/// 插進歷史的：AI 被擋下的動作與派過的小幫手。
+fn asides(reader: &Reader, job: JobId) -> Result<Vec<(Millis, Aside)>, StoreError> {
+    Ok(text::asides(reader.denials(job)?, reader.helpers(job)?))
 }
 
 /// 放棄後收尾那一行（`text::tidy_line`）；沒排進過收尾不印。
@@ -598,7 +603,7 @@ fn print_checks_way_on(
 
 /// 歷史從第一筆換版的 `from` 那份表開始印（沒換過就是工作現在那份），遇到換版換成 `to` 那份。
 /// `runs` 是這件工作每次執行的列，「開始做」那行接上那次實際用的模型，做到一半換過帳號的再接換成哪個。
-/// `denied` 是 AI 被擋下的動作，照時間插在中間、沒有序號（它不是工作往下走的一步）：同一時間歷史先印；
+/// `asides` 是 AI 被擋下的動作與派過的小幫手，照時間插在中間、沒有序號（不是工作往下走的一步）：同一時間歷史先印；
 /// 比最後一筆歷史晚的（正在跑的那一格）印在結尾。
 #[allow(clippy::too_many_arguments)]
 fn print_history(
@@ -606,13 +611,13 @@ fn print_history(
     job: JobId,
     history: &[HistoryRow],
     runs: &[RunRow],
-    denied: &[(Millis, DeniedItem)],
+    asides: &[(Millis, Aside)],
     current: Option<&Table>,
     tables: &Switched,
     checked: &BTreeMap<u64, String>,
     now: Millis,
 ) {
-    if history.is_empty() && denied.is_empty() {
+    if history.is_empty() && asides.is_empty() {
         say("歷史：還沒有");
         return;
     }
@@ -625,18 +630,27 @@ fn print_history(
         _ => None,
     });
     let mut steps = Steps::with_labels(first.unwrap_or(current), labels);
-    say(if denied.is_empty() {
-        "歷史（誰按的：指令／網頁／程式）："
-    } else {
-        "歷史（誰按的：指令／網頁／程式；「擋下」是 AI 的動作沒被執行）："
-    });
-    let print_denied = |at: Millis, item: &DeniedItem, steps: &Steps| match item {
-        DeniedItem::One(row) => {
-            let [first, second] = text::denied_lines(row, steps);
-            say(&format!("{:>4}  {}  擋下  {first}", "", text::ago(now, at)));
-            say(&format!("{:22}{second}", ""));
-        }
-        DeniedItem::More { run, left } => {
+    // 有哪一種才說明哪一種：都沒有的工作，印出來跟沒有這兩樣之前一樣。
+    let mut about = String::new();
+    if asides.iter().any(|(_, a)| matches!(a, Aside::Denied(_))) {
+        about.push_str("；「擋下」是 AI 的動作沒被執行");
+    }
+    if asides.iter().any(|(_, a)| matches!(a, Aside::Helper(_))) {
+        about.push_str("；「小幫手」是 AI 另外叫來幫忙的 AI");
+    }
+    say(&format!("歷史（誰按的：指令／網頁／程式{about}）："));
+    let two = |at: Millis, who: &str, [first, second]: [String; 2]| {
+        say(&format!(
+            "{:>4}  {}  {who}  {first}",
+            "",
+            text::ago(now, at)
+        ));
+        say(&format!("{:22}{second}", ""));
+    };
+    let print_aside = |at: Millis, item: &Aside, steps: &Steps| match item {
+        Aside::Helper(row) => two(at, "小幫手", text::helper_lines(row, steps, now)),
+        Aside::Denied(DeniedItem::One(row)) => two(at, "擋下", text::denied_lines(row, steps)),
+        Aside::Denied(DeniedItem::More { run, left }) => {
             let asks = run_dir(&runs_dir(&ctx.db), job, *run).join(ASKS_FILE);
             say(&format!(
                 "{:>4}  執行編號 {run} 另外還擋了 {left} 筆，全部在 {}",
@@ -645,10 +659,10 @@ fn print_history(
             ));
         }
     };
-    let mut denied = denied.iter().peekable();
+    let mut asides = asides.iter().peekable();
     for h in history {
-        while let Some((at, item)) = denied.next_if(|(at, _)| *at < h.at) {
-            print_denied(*at, item, &steps);
+        while let Some((at, item)) = asides.next_if(|(at, _)| *at < h.at) {
+            print_aside(*at, item, &steps);
         }
         if let Note::TableSwitched { to, .. } = &h.note {
             steps.switch_to(tables.get(to).and_then(|(t, _)| t.as_ref()));
@@ -672,8 +686,8 @@ fn print_history(
             text::actor(&h.actor),
         ));
     }
-    for (at, item) in denied {
-        print_denied(*at, item, &steps);
+    for (at, item) in asides {
+        print_aside(*at, item, &steps);
     }
 }
 
