@@ -295,6 +295,16 @@ fn a_long_record_is_judged_from_its_tail() {
     assert_eq!(r.said(), line(&r, FAILED), "讀得到的後半有 `bad`");
 }
 
+/// 切在一行中間：前半截的 `skip` 看不到了，剩的半截不能拿來判。
+#[test]
+fn half_a_line_at_the_cut_is_not_judged() {
+    let more = "ok = [\"澆完\"]\nskip = [\"天氣\"]\nbad = [\"漏水\"]";
+    let mut r = Rig::new("timer-half", more);
+    let long = format!("天氣{}漏水\n澆完\n", "水".repeat(30_000));
+    r.wrote(long, 60);
+    assert_eq!(r.said(), "");
+}
+
 /// 切在中文字中間、混進不是 UTF-8 的字，都不算讀不了。
 #[test]
 fn odd_bytes_do_not_make_a_record_unreadable() {
