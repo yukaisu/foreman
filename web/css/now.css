@@ -289,7 +289,6 @@ button.crumb:hover{color:#fff;text-decoration-color:var(--fg2)}
   .l2 .pg.kids{width:auto}
   .l2 .sel~.kids{flex-basis:100%}   /* 有目標下拉時小條自己一行，下拉才跟其他卡對齊 */
 }
-.judged{white-space:pre-line}
 .judged .at{margin-top:4px}
 .pr{white-space:nowrap;font-weight:600}
 a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-decoration-thickness:2px}

@@ -562,6 +562,8 @@ fn judged_shows_the_last_look_and_whether_something_ended_since() {
     let want =
         json!({"at": ago(20), "text": "都合併了，目標達到。", "next_at": null, "stale": false});
     assert_eq!(judged(&w, lead), want);
+    assert_eq!(finish(&w, &job(&w, lead, NOW))["ok"], true);
+    assert_eq!(judged(&w, lead), Value::Null, "結束之後不再給");
 }
 
 #[test]
