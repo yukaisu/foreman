@@ -358,6 +358,8 @@ mod store_private;
 mod store_questions;
 #[path = "../store_read_each.rs"]
 mod store_read_each;
+#[path = "../store_rearrange.rs"]
+mod store_rearrange;
 #[path = "../store_reserved.rs"]
 mod store_reserved;
 #[path = "../store_runs.rs"]

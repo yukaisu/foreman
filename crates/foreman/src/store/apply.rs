@@ -58,6 +58,8 @@ pub(super) mod digest;
 pub(super) mod grant;
 #[path = "leftovers.rs"]
 pub(super) mod leftovers;
+#[path = "rearrange.rs"]
+pub(super) mod rearrange;
 
 use super::risk;
 use super::said::{Said, checks_words_of};
@@ -120,6 +122,8 @@ struct Change {
     waiting_since: Option<Option<Millis>>,
     /// 懂多少、要懂到多深；`None` 不改。
     grasp: Option<Grasp>,
+    /// 從上面那件底下拿出來：四個 `parent_` 欄一起清空。只有 `rearrange.rs` 給真。
+    detach: bool,
 }
 
 /// 收尾一次執行要寫的東西。
@@ -599,6 +603,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
         fingerprint: None,
         waiting_since: None,
         grasp: None,
+        detach: false,
     }
 }
 
@@ -707,6 +712,7 @@ fn plan_risk(tx: &Transaction, row: &Loaded, act: &RiskAct) -> Result<Change, St
         // 還停在同一關：「從何時開始等你」照原樣留。
         waiting_since: Some(row.waiting_since),
         grasp: None,
+        detach: false,
     })
 }
 
@@ -762,27 +768,13 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
         fingerprint: None,
         waiting_since: None,
         grasp: None,
+        detach: false,
     })
 }
 
-/// 統籌工作 `lead` 底下加了 `child`：記一筆歷史、版本加一，回新的版本號。不提交，跟開那件同一筆交易（`writer.rs`）。
-/// 能不能加由開工作那邊查過了，這裡只記。標題讀存進去的那個（開工作時可能改寫過）。
-pub(super) fn child_added(
-    tx: &Transaction,
-    now: Millis,
-    lead: JobId,
-    child: JobId,
-    by: By,
-) -> Result<i64, StoreError> {
-    let row = load(tx, lead)?;
-    let title = load(tx, child)?.title;
-    let seen = row.version;
-    let actor = match by {
-        By::Web => Actor::Web { seen },
-        By::Cli => Actor::Cli { seen },
-        By::Program => Actor::Program,
-    };
-    let change = Change {
+/// 只記歷史、其他照原樣的一次寫入。
+fn unchanged(row: &Loaded, note: Note) -> Change {
+    Change {
         state: None,
         place: row.place,
         place_since: row.place_since,
@@ -791,13 +783,28 @@ pub(super) fn child_added(
         merged_into: None,
         title: None,
         stream: None,
-        notes: vec![Note::ChildAdded { job: child, title }],
+        notes: vec![note],
         effects: Vec::new(),
         close: None,
         fingerprint: None,
         waiting_since: None,
         grasp: None,
-    };
+        detach: false,
+    }
+}
+
+/// 在統籌工作 `lead` 記一筆底下的事（加了一件、拿出去一件）：版本加一，回新的版本號。
+/// 不提交，跟底下那件同一筆交易。能不能做由呼叫的一方查過了，這裡只記。
+pub(super) fn note_on_lead(
+    tx: &Transaction,
+    now: Millis,
+    lead: JobId,
+    note: Note,
+    by: By,
+) -> Result<i64, StoreError> {
+    let row = load(tx, lead)?;
+    let actor = actor_of(by, row.version);
+    let change = unchanged(&row, note);
     Ok(checked(tx, now, lead, actor, &row, Ok(change))?.version)
 }
 
@@ -1161,6 +1168,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 fingerprint: None,
                 waiting_since: None,
                 grasp: None,
+                detach: false,
             };
             // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉，那一次執行收尾成被移出本週。
             if row.place == Place::ThisWeek && matches!(job.status, Status::Running { .. }) {
@@ -1194,6 +1202,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 fingerprint: None,
                 waiting_since: None,
                 grasp: None,
+                detach: false,
             };
             // 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）。
             let d = match job.status {
@@ -1264,6 +1273,7 @@ fn drop_change(
         fingerprint: None,
         waiting_since: None,
         grasp: None,
+        detach: false,
     })
 }
 
@@ -1346,13 +1356,19 @@ fn write(
     } else {
         ("", " AND ?14 IS NULL")
     };
+    // 跟比版本號、版本加一同一句：資料檔的觸發器要求每次寫入版本剛好加一，另下一句會被擋。
+    let set_out = if c.detach {
+        "parent_job = NULL, parent_step = NULL, parent_run = NULL, parent_index = NULL, "
+    } else {
+        ""
+    };
     let sql = format!(
         "UPDATE jobs SET state = coalesce(?1, state), {set_fp}\
          waiting_since = CASE WHEN ?1 IS NULL THEN waiting_since ELSE ?2 END, \
          place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
          dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
          title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END, \
-         know = coalesce(?15, know), depth = coalesce(?16, depth) \
+         {set_out}know = coalesce(?15, know), depth = coalesce(?16, depth) \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
     // 舊去處：從別的去處變成放棄的那一筆才排進收尾（下面）。不用 `c.place` 判：對已經放棄的工作改標題，它也是放棄。
@@ -1835,6 +1851,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
             fingerprint: None,
             waiting_since: None,
             grasp: None,
+            detach: false,
         })
     };
     checked(tx, now, a.job, actor, &row, computed)
@@ -2138,6 +2155,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         fingerprint: Some(to_fp.clone()),
         waiting_since: keep_waiting,
         grasp: None,
+        detach: false,
     };
     let actor = actor_of(act.by, act.seen);
     let (version, place, started) =
@@ -2473,6 +2491,7 @@ fn put_back(
         fingerprint: Some(p.from_fp.to_string()),
         waiting_since: Some(p.waiting_since),
         grasp: None,
+        detach: false,
     };
     let stale = StoreError::Stale {
         job: row.id,

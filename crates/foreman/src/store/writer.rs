@@ -35,10 +35,10 @@ use super::{
     BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
     HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, MarkAct,
     Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PickAct,
-    Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, SettleAct,
-    Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite,
-    TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
-    probe,
+    Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct,
+    RiskAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct,
+    TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
+    UpgradeWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -129,6 +129,8 @@ enum Request {
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
+    /// 從統籌工作底下拿出來（規則在 `rearrange.rs`）。
+    Rearrange(Box<RearrangeAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作核准前把一件留在舊版（規則在 `apply.rs` 的 `keep_upgrade`）。
@@ -503,6 +505,12 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 從統籌工作底下拿出來。修改次數對不上回 `Stale`，不能拿回 `RearrangeRefused`，都什麼都沒寫、不發通知。
+    /// 統籌工作同一筆多一筆歷史、版本加一；兩件都發通知。
+    pub fn rearrange(&self, act: RearrangeAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::Rearrange(Box::new(act), reply))
+    }
+
     /// 改版工作停在「先看 AI 怎麼判」時，替一件拿不準的舊工作選做法；核准時才照它換。改版工作的修改次數
     /// 對不上回 `Stale`；不能選回 `UpgradeRefused`。選了不加修改次數；成功發改版工作那件的通知。
     pub fn pick_upgrade(&self, act: PickAct) -> Result<Applied, StoreError> {
@@ -793,6 +801,18 @@ fn serve(
             Request::SwitchBack(act, reply) => {
                 let result = apply::switch_back(&mut conn, clock(), &act);
                 out.answer(reply, result, job_of(act.job));
+            }
+            Request::Rearrange(act, reply) => {
+                let done = apply::rearrange::rearrange(&mut conn, clock(), &act);
+                let (result, lead) = match done {
+                    Ok((applied, lead)) => (Ok(applied), lead),
+                    Err(e) => (Err(e), None),
+                };
+                out.answer(reply, result, |a| {
+                    let lead = lead.map(|(id, version)| job_changed(id, version));
+                    let own = job_changed(act.job, a.version);
+                    std::iter::once(own).chain(lead).collect()
+                });
             }
             Request::PickUpgrade(act, reply) => {
                 let result = apply::pick_upgrade(&mut conn, &act);
@@ -1179,6 +1199,7 @@ impl Request {
             Request::TakeBack(a, _) => a.by,
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
+            Request::Rearrange(a, _) => a.by,
             Request::PickUpgrade(a, _) => a.by,
             Request::KeepUpgrade(a, _) => a.by,
             Request::UndoUpgrade(a, _) => a.by,
@@ -1247,6 +1268,7 @@ impl Request {
             | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
+            | Request::Rearrange(..)
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
             | Request::NoticeSeen(..)
@@ -1929,10 +1951,15 @@ fn insert_job_under(
             [id, *waits_for],
         )?;
     }
-    let version = under
-        .map(|p| apply::child_added(tx, now, p, id, new.by))
-        .transpose()?;
-    Ok((id, version))
+    let Some(lead) = under else {
+        return Ok((id, None));
+    };
+    // 標題讀存進去的那個（上面可能改寫過）。
+    let sql = "SELECT title FROM jobs WHERE id = ?1";
+    let title = tx.query_row(sql, [id], |r| r.get(0))?;
+    let note = Note::ChildAdded { job: id, title };
+    let version = apply::note_on_lead(tx, now, lead, note, new.by)?;
+    Ok((id, Some(version)))
 }
 
 /// 新工作加在統籌工作 `under` 底下的哪個位置。不能加的回 `BadUnder`：

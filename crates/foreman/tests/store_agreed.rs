@@ -13,8 +13,8 @@ mod web_store;
 
 use foreman::engine::program::github::needs_merge_press;
 use foreman::store::{
-    Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, OtherCommit, PrSaid, Readable, Resolved,
-    Shelf, ThroughStop, through_stop,
+    Act, Actor, By, Check, GrantAct, GrantWhat, JobId, Move, NewJob, Opening, OtherCommit, PrSaid,
+    Readable, Rearrange, RearrangeAct, Resolved, Shelf, ThroughStop, Words, through_stop,
 };
 use foreman::web::data;
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
@@ -653,6 +653,51 @@ fn taking_it_back_while_it_merges_halts_the_running_merge() {
     .unwrap();
     criteria(&w, id);
     running(&w, id, "land", "自己按的");
+}
+
+/// 開一件統籌工作（編號要比底下的小，先開）。
+fn lead(w: &World) -> JobId {
+    const LEAD: &str = "title = \"統籌\"\nname = \"lead-demo\"\nformat = 12\n\n\
+         [[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    let lead = NewJob {
+        snapshot: store_common::snapshot_of(LEAD, "x"),
+        given: BTreeMap::new(),
+        opening: Opening::StartNow,
+        ..store_common::new_job("統籌")
+    };
+    w.h.open_job(lead).unwrap()
+}
+
+/// 掛到統籌工作 `lead` 底下，再拿出來。
+fn take_out(w: &World, lead: JobId, id: JobId) {
+    w.exec(
+        "UPDATE jobs SET parent_job = ?2, parent_step = 0, parent_index = 0, version = version + 1, \
+         parent_run = (SELECT run FROM jobs WHERE id = ?2) WHERE id = ?1",
+        [id, lead],
+    );
+    let act = RearrangeAct {
+        job: id,
+        how: Rearrange::Detach,
+        why: Words::new("無關").unwrap(),
+        seen: now(w, id).row.version,
+        by: By::Cli,
+    };
+    w.h.rearrange(act).unwrap();
+}
+
+/// 從統籌工作底下拿出來不是收回同意：解衝突途中、合併正在跑時都一樣。拿掉 `agreed` 放過 `detached` 那句會紅。
+#[test]
+fn taking_it_out_of_a_lead_keeps_the_agreement() {
+    let mut w = World::empty("agreed_out");
+    let lead = lead(&w);
+    let id = pressed(&mut w, "解衝突途中", TABLE);
+    take_out(&w, lead, id);
+    go(&w, id, "land", &fine());
+    running(&w, id, "land", "解衝突途中");
+    let id = landing(&mut w, "正在合併");
+    take_out(&w, lead, id);
+    running(&w, id, "land", "正在合併");
+    assert!(heads(&w, id).contains(&"b2".to_string()));
 }
 
 /// 過關之後再派合併那格時，哪幾版算你同意的：暫停再開始、說過話的都不算（程式接著併主分支的那版也一起），〔放行重跑〕照算。

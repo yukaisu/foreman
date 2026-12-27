@@ -29,8 +29,8 @@ use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, By, Dropped, EditAct,
-    JobId, MoveAct, PickAct, Published, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
-    TakeBackAct, TookBack, UndoAct,
+    JobId, MoveAct, PickAct, Published, RearrangeAct, SettleAct, Settled, StoreError, SwitchAct,
+    SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
 use crate::who::{self, Asker, Kind};
@@ -567,6 +567,18 @@ fn to_store(
         }),
         Ask::SwitchBack { job, why, seen } => h.switch_back(SwitchBack {
             job,
+            why,
+            seen,
+            by: By::Cli,
+        }),
+        Ask::Rearrange {
+            job,
+            how,
+            why,
+            seen,
+        } => h.rearrange(RearrangeAct {
+            job,
+            how,
             why,
             seen,
             by: By::Cli,
