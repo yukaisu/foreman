@@ -330,6 +330,8 @@ mod stats;
 mod store_agreed;
 #[path = "../store_apply.rs"]
 mod store_apply;
+#[path = "../store_attach.rs"]
+mod store_attach;
 #[path = "../store_chat.rs"]
 mod store_chat;
 #[path = "../store_children_schema.rs"]

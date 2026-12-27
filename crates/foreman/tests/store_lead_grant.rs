@@ -1092,3 +1092,175 @@ fn who_lets_it_through_is_the_same_all_the_way() {
         assert!(ids(&w, top).is_empty(), "{key}：不是統籌放行的");
     }
 }
+
+/// 收到統籌工作底下；`editor` 是編輯器裡的 AI 下的。
+fn attach(w: &World, job: JobId, under: JobId, editor: bool) -> Applied {
+    let act = foreman::store::RearrangeAct {
+        job,
+        how: foreman::store::Rearrange::Attach { under },
+        why: Words::new("同一件事").unwrap(),
+        seen: version(w, job),
+        by: By::Cli,
+        editor,
+    };
+    w.h.rearrange(act).unwrap()
+}
+
+/// 不在誰底下的一件。
+fn alone(w: &World, title: &str) -> JobId {
+    w.h.open_job(kid_of(TABLE, title, ASKS, true)).unwrap()
+}
+
+/// 畫面說的跟過關用的是同一個答案：統籌的勾管不管得到它。
+fn page_says(w: &World, id: JobId, want: bool) {
+    let frozen = w.reader.frozen(&now(w, id).row.fingerprint).unwrap();
+    assert_eq!(w.reader.lead_plan(id, &frozen).unwrap(), want);
+}
+
+/// 使用者本人收進勾著的統籌：審過停著的當場過，統籌記一筆、回的是最後的版本號、兩件都通知；還在寫計畫的之後審過也過。
+/// 拿掉 `pass_now` 會紅。
+#[test]
+fn attach_by_the_user_lets_reviewed_plans_through() {
+    let mut w = World::empty("lead-in-you");
+    let (waiting, writing) = (alone(&w, "審過停著"), alone(&w, "還在寫"));
+    to_ok(&w, waiting);
+    to_plan(&w, writing);
+    let top = lead(&mut w, "lead");
+    tick(&w, top, true);
+    let changes = w.h.subscribe().unwrap();
+    let applied = attach(&w, waiting, top, false);
+    assert_eq!(
+        (at(&w, waiting).as_str(), ids(&w, top)),
+        ("code", vec![waiting])
+    );
+    assert_eq!(applied.version, version(&w, waiting));
+    let want = vec![(waiting, applied.version), (top, version(&w, top))];
+    assert_eq!(told(&changes), want);
+
+    attach(&w, writing, top, false);
+    assert_eq!(at(&w, writing), "plan");
+    page_says(&w, writing, true);
+    plan_reviewed(&w, writing, NO);
+    assert_eq!(
+        (at(&w, writing).as_str(), ids(&w, top)),
+        ("code", vec![waiting, writing])
+    );
+}
+
+/// 收進來也不過的：標了要使用者本人看、審過之後用指令改過完成條件、換過步驟表；靠自己的授權才過得了的也不動（`pass_now` 改成不限哪一種會紅）。
+#[test]
+fn attach_leaves_what_must_stop() {
+    let mut w = World::empty("lead-in-stops");
+    publish(&w, ASKS);
+    let marked = alone(&w, "標了");
+    to_plan(&w, marked);
+    mark(&w, marked, true);
+    plan_reviewed(&w, marked, NO);
+    let switched = alone(&w, "換過表");
+    to_ok(&w, switched);
+    let merging = alone(&w, "停在合併");
+    to_ok(&w, merging);
+    w.approve(merging);
+    give(&w, merging, None, "");
+    let own = alone(&w, "自己開著做到好");
+    to_ok(&w, own);
+    // 靠自己的授權才過得了的：直接寫進資料檔，不叫它自己判。
+    let sql = "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES (?1, ?2, 1, ?3, 'web', 1)";
+    w.exec(sql, (merging, "merge", Some("a1")));
+    w.exec(sql, (own, "through", None::<&str>));
+    let edited = alone(&w, "條件換過");
+    to_ok(&w, edited);
+    edit_criteria(&w, edited, cli(&w, edited));
+    publish(&w, "改過，也交 `look_first`。");
+    switch(&w, switched);
+    let top = lead(&mut w, "lead");
+    tick(&w, top, true);
+    for id in [marked, switched, edited, merging, own] {
+        let before = at(&w, id);
+        assert!(before.starts_with('停'), "{before}");
+        attach(&w, id, top, false);
+        assert_eq!(at(&w, id), before);
+    }
+    assert_eq!(noted(&w, top), []);
+}
+
+/// 編輯器裡的 AI 收進勾著的統籌：審過停著的不動，還沒審的審過也停；使用者取消再勾一次就過。
+/// 拿掉 `lead_ticked` 多查的那段會紅。
+#[test]
+fn attach_by_the_editor_ai_does_not_approve_for_the_user() {
+    let mut w = World::empty("lead-in-ai");
+    let (waiting, writing) = (alone(&w, "審過停著"), alone(&w, "還在寫"));
+    to_ok(&w, waiting);
+    to_plan(&w, writing);
+    let top = lead(&mut w, "lead");
+    tick(&w, top, true);
+    for id in [waiting, writing] {
+        attach(&w, id, top, true);
+        page_says(&w, id, false);
+    }
+    plan_reviewed(&w, writing, NO);
+    look_again(&w, waiting);
+    for id in [waiting, writing] {
+        assert_eq!(at(&w, id), "停 ok");
+    }
+    tick(&w, top, false);
+    tick(&w, top, true);
+    assert_eq!(ids(&w, top), [waiting, writing]);
+}
+
+/// AI 先收、使用者後來才勾：照勾的算。AI 收的由使用者拿出來再收一次：也過。
+#[test]
+fn attach_by_the_editor_ai_is_fine_once_the_user_acts_after_it() {
+    let mut w = World::empty("lead-in-later");
+    let (first, again) = (alone(&w, "先收後勾"), alone(&w, "拿出來再收"));
+    to_plan(&w, first);
+    to_ok(&w, again);
+    let top = lead(&mut w, "lead");
+    attach(&w, first, top, true);
+    tick(&w, top, true);
+    plan_reviewed(&w, first, NO);
+    assert_eq!(at(&w, first), "code");
+
+    attach(&w, again, top, true);
+    assert_eq!(at(&w, again), "停 ok");
+    let act = foreman::store::RearrangeAct {
+        job: again,
+        how: foreman::store::Rearrange::Detach,
+        why: Words::new("我自己收").unwrap(),
+        seen: version(&w, again),
+        by: By::Cli,
+        editor: false,
+    };
+    w.h.rearrange(act).unwrap();
+    attach(&w, again, top, false);
+    assert_eq!(
+        (at(&w, again).as_str(), ids(&w, top)),
+        ("code", vec![first, again])
+    );
+}
+
+/// 換過步驟表也繞不過：AI 收進來時那份表沒有審計畫，換到有的那一版之後，審過照停。
+#[test]
+fn attach_by_the_editor_ai_then_a_new_table_still_stops() {
+    let mut w = World::empty("lead-in-switch");
+    let plain = TABLE
+        .replace("gives = [\"review\"]\n", "")
+        .replace("ask = \"approve_plan\"\n", "");
+    let first = Publish {
+        snapshot: snapshot_of(&plain, ASKS),
+        trial: false,
+        why: Words::new("第一版").unwrap(),
+    };
+    w.h.publish_table(first, By::Cli).unwrap();
+    let id = w.h.open_job(kid_of(&plain, "換過表", ASKS, true)).unwrap();
+    give(&w, id, None, "");
+    assert_eq!(at(&w, id), "停 dir");
+    let top = lead(&mut w, "lead");
+    tick(&w, top, true);
+    attach(&w, id, top, true);
+    publish(&w, ASKS);
+    switch(&w, id);
+    w.approve(id);
+    plan_reviewed(&w, id, NO);
+    assert_eq!((at(&w, id).as_str(), ids(&w, top)), ("停 ok", vec![]));
+}

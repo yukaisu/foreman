@@ -490,6 +490,28 @@ fn taking_the_last_open_one_out_counts_as_all_done() {
     assert_eq!(w.woken(lead)[2..], [again]);
 }
 
+/// 先開好、後來才收進來的：收進來那一刻不叫，它結束了才叫。
+#[test]
+fn one_put_under_it_later_wakes_it_when_it_ends() {
+    let (mut w, lead, _) = World::new("wake-in", LEAD, 0);
+    let h = w.writer.handle();
+    let job = h.open_job(idle(GATE)).unwrap();
+    let act = RearrangeAct {
+        job,
+        how: Rearrange::Attach { under: lead },
+        why: Words::new("同一件事").unwrap(),
+        seen: 1,
+        by: By::Cli,
+        editor: false,
+    };
+    h.rearrange(act).unwrap();
+    w.tick(60);
+    assert!(w.woken(lead).is_empty(), "收進來不叫");
+    w.end(job);
+    w.tick(0);
+    assert_eq!(w.woken(lead), [vec![ended(job), WakeWhy::AllDone]]);
+}
+
 /// 剩下的那件讀不出來：不知道它結束了沒，不算全部做完。
 #[test]
 fn one_that_cannot_be_read_is_not_counted_as_done() {

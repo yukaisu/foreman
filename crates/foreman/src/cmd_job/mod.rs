@@ -104,6 +104,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Give { db, .. }
         | Cmd::Switch { db, .. }
         | Cmd::SwitchBack { db, .. }
+        | Cmd::Attach { db, .. }
         | Cmd::Detach { db, .. }
         | Cmd::Wait { db, .. }
         | Cmd::HoldPlan { db, .. }
@@ -160,6 +161,13 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             ..
         } => act::switch(&ctx, job, seen, to, back_to, why),
         Cmd::SwitchBack { job, seen, why, .. } => act::switch_back(&ctx, job, seen, why),
+        Cmd::Attach {
+            job,
+            under,
+            seen,
+            why,
+            ..
+        } => act::attach(&ctx, job, under, seen, why),
         Cmd::Detach { job, seen, why, .. } => act::detach(&ctx, job, seen, why),
         Cmd::Wait {
             job,

@@ -4,6 +4,7 @@
 //! `foreman job drop <編號> --seen <版本號> --reason <原因>`：放棄一件工作。
 //! `foreman job switch <編號> --seen <版本號> --to <版號> [--back-to <格子名>] --why <原因>`：換到步驟表另一版；
 //! `foreman job switch-back <編號> --seen <版本號> --why <原因>`：把最後那次換版原樣換回（規則在資料檔那層）。
+//! `foreman job attach <編號> --under <統籌工作編號> --seen <版本號> --why <原因>`：收到統籌工作底下（規則在 `store/attach.rs`）。
 //! `foreman job detach <編號> --seen <版本號> --why <原因>`：從統籌工作底下拿出來（規則在 `store/rearrange.rs`）。
 //! `foreman job wait <編號> --seen <版本號> [--after <編號>]… [--not-after <編號>]… --why <原因>`：還沒開始的改要等誰
 //! （規則同一個檔）。
@@ -704,6 +705,44 @@ pub fn switch_back(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
         }
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 收到統籌工作 `under` 底下。收不收只由資料檔那層判斷；讀兩件是為了印標題。
+pub fn attach(ctx: &Ctx, job: JobId, under: JobId, seen: i64, why: Words) -> u8 {
+    let read = match read_row(ctx, job) {
+        Ok(read) => read,
+        Err(code) => return code,
+    };
+    let door = match Door::open_existing(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let act = RearrangeAct {
+        job,
+        how: Rearrange::Attach { under },
+        why,
+        seen,
+        by: By::Cli,
+        editor: false,
+    };
+    let applied = match door.rearrange(act) {
+        Ok(applied) => applied,
+        Err(e) => return report(ctx, &e),
+    };
+    // 收進去了才讀：沒有那件時由資料檔那層講原因。
+    let lead = match read_row(ctx, under) {
+        Ok(read) => read.row.title,
+        Err(code) => return code,
+    };
+    let steps = Steps::new(read.table.as_ref());
+    say(&format!(
+        "收進去了：工作 {job}「{}」在工作 {under}「{}」底下了，照樣接著做，現在{}（第 {} 版）",
+        text::plain(&read.row.title),
+        text::plain(&lead),
+        now_at(ctx, job, &applied, &steps),
+        applied.version
+    ));
+    0
 }
 
 /// 從統籌工作底下拿出來。收不收只由資料檔那層判斷；先讀一次是為了印標題與原本在哪件底下。

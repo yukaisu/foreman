@@ -377,6 +377,7 @@ impl Run<'_> {
     /// 找到備份時就結束的那層為止：它底下的本來就排著收尾，跟更上面的後來怎樣無關。
     fn closed_since(&self, id: JobId) -> Option<String> {
         let mut at = id;
+        let mut seen = BTreeSet::from([id]);
         loop {
             let (old, now) = (self.old.get(&at)?, self.now.get(&at)?);
             if finished(old) {
@@ -392,8 +393,8 @@ impl Run<'_> {
                     }
                 });
             }
-            // 大工作的編號一定比較小（資料檔守著），走得完。
-            at = now.parent?;
+            // 上面那件的編號可大可小；程式不會排成一圈，手改壞的資料檔也要走得完。
+            at = now.parent.filter(|p| seen.insert(*p))?;
         }
     }
 

@@ -58,6 +58,8 @@ pub const USAGE: &str = "用法：
                                       或帶 --back-to 退回新版那格重做；做不到的換法不收並說原因
   foreman job switch-back <編號> --seen <版本號> --why <原因>
                                       換過去之後還沒動過時，原樣換回換之前那一版
+  foreman job attach <編號> --under <統籌工作編號> --seen <版本號> --why <原因>
+                                      把已經開著的工作收到統籌工作底下；做到一半的照樣做下去，不會重來
   foreman job detach <編號> --seen <版本號> --why <原因>
                                       從統籌工作底下拿出來自己走；做到一半的照樣做下去，不會重來
   foreman job wait <編號> --seen <版本號> [--after <編號>]… [--not-after <編號>]… --why <原因>

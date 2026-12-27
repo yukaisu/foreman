@@ -129,7 +129,7 @@ enum Request {
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
-    /// 從統籌工作底下拿出來、改要等誰（規則在 `rearrange.rs`）。
+    /// 收到統籌工作底下（規則在 `attach.rs`）、從底下拿出來、改要等誰（`rearrange.rs`）。
     Rearrange(Box<RearrangeAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
@@ -505,7 +505,7 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
-    /// 從統籌工作底下拿出來，或改還沒開始的要等誰。修改次數對不上回 `Stale`，不收回 `RearrangeRefused`
+    /// 收到統籌工作底下、從底下拿出來，或改還沒開始的要等誰。修改次數對不上回 `Stale`，不收回 `RearrangeRefused`
     /// （要多等的那件不存在回 `NoSuchJob`），都什麼都沒寫、不發通知。
     /// 在統籌工作底下的，統籌工作同一筆多一筆歷史、版本加一；兩件都發通知。
     pub fn rearrange(&self, act: RearrangeAct) -> Result<Applied, StoreError> {
@@ -2017,9 +2017,7 @@ pub(super) fn insert_job_under(
         title,
         why,
     };
-    let version = apply::note_on_lead(tx, now, lead, note, new.by)?;
-    // 先前「底下全部結束」時按的晚點提醒到此為止：留著的話，再次全部結束時會被它蓋住，不列也不通知。
-    tx.execute("DELETE FROM snoozes WHERE job_id = ?1", [lead])?;
+    let version = apply::more_under(tx, now, lead, note, new.by)?;
     Ok((id, Some(version)))
 }
 
@@ -2035,37 +2033,7 @@ fn place_under(
     after: &BTreeSet<JobId>,
 ) -> Result<Parent, StoreError> {
     let bad = |why: String| StoreError::BadUnder { under, why };
-    let state: Option<String> = tx
-        .query_row("SELECT state FROM jobs WHERE id = ?1", [under], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    let state = state.ok_or_else(|| bad("沒有這件工作".to_string()))?;
-    let job: Job = serde_json::from_str(&state).map_err(|e| StoreError::BadState {
-        job: under,
-        detail: e.to_string(),
-    })?;
-    let (step, run) = match job.status {
-        Status::WaitingChildren {
-            step,
-            run,
-            open: true,
-        } => (step, run),
-        Status::WaitingChildren { open: false, .. } => {
-            return Err(bad("它底下的工作是照清單一次開好的，不能再加".to_string()));
-        }
-        Status::Pending => {
-            return Err(bad(
-                "它還沒開始；只有統籌工作（用 lead 這種步驟表開的）開始之後才加得了".to_string(),
-            ));
-        }
-        Status::Done | Status::Cancelled => return Err(bad("它已經結束了".to_string())),
-        _ => {
-            return Err(bad(
-                "它現在沒停在能加工作的那一格（步驟表裡寫 open = true 的）".to_string(),
-            ));
-        }
-    };
+    let seat = lead_seat(tx, under)?.map_err(bad)?;
     for id in after {
         if apply::rearrange::way_to(tx, *id, under)?.is_some() {
             let how = if *id == under {
@@ -2078,17 +2046,56 @@ fn place_under(
             )));
         }
     }
+    Ok(seat)
+}
+
+/// 統籌工作 `under` 底下的下一個位置：新開的、收進來的（`attach.rs`）共用。
+/// 不能加時回原因那半句，句子裡的「它」是統籌那件。
+pub(super) fn lead_seat(
+    tx: &Transaction,
+    under: JobId,
+) -> Result<Result<Parent, String>, StoreError> {
+    let bad = |why: &str| Ok(Err(why.to_string()));
+    let state: Option<String> = tx
+        .query_row("SELECT state FROM jobs WHERE id = ?1", [under], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(state) = state else {
+        return bad("沒有這件工作");
+    };
+    let job: Job = serde_json::from_str(&state).map_err(|e| StoreError::BadState {
+        job: under,
+        detail: e.to_string(),
+    })?;
+    let (step, run) = match job.status {
+        Status::WaitingChildren {
+            step,
+            run,
+            open: true,
+        } => (step, run),
+        Status::WaitingChildren { open: false, .. } => {
+            return bad("它底下的工作是照清單一次開好的，不能再加");
+        }
+        Status::Pending => {
+            return bad("它還沒開始；只有統籌工作（用 lead 這種步驟表開的）開始之後才加得了");
+        }
+        Status::Done | Status::Cancelled => return bad("它已經結束了"),
+        _ => {
+            return bad("它現在沒停在能加工作的那一格（步驟表裡寫 open = true 的）");
+        }
+    };
     let index: i64 = tx.query_row(
         "SELECT coalesce(max(parent_index) + 1, 0) FROM jobs WHERE parent_job = ?1 AND parent_run = ?2",
         params![under, apply::sql_int(run)?],
         |r| r.get(0),
     )?;
-    Ok(Parent {
+    Ok(Ok(Parent {
         job: under,
         step,
         run,
         index: usize::try_from(index).map_err(|e| StoreError::Db(e.to_string()))?,
-    })
+    }))
 }
 
 /// 算好、還沒寫的一件新工作：狀態、去處、歷史、要做的事。
@@ -2187,11 +2194,11 @@ struct JobFields<'a> {
 }
 
 /// 子工作記的父工作：哪件、第幾格、哪一次執行、清單第幾件。
-struct Parent {
-    job: JobId,
-    step: usize,
-    run: u64,
-    index: usize,
+pub(super) struct Parent {
+    pub(super) job: JobId,
+    pub(super) step: usize,
+    pub(super) run: u64,
+    pub(super) index: usize,
 }
 
 /// 把一件新工作寫進交易：凍結內容、工作那一列、歷史、要做的事、每次執行。回新工作的編號。

@@ -22,6 +22,7 @@
 //! - 〔子線計畫審過就直接做〕勾在統籌工作上，底下的停在核准計畫時才看（`lead_plan`）：只看計畫審過沒有，不管勾的時間；
 //!   審計畫的 AI 沒被問過「要不要先給使用者看」、或審過之後又換過步驟表、有人用指令改過完成條件草稿的，不代過：審的人看的不是現在這份。
 //!   那件自己的勾過得了就算它自己的；由統籌過的，同一筆在統籌的歷史記一筆。
+//!   編輯器裡的 AI 收進來的（`attach.rs`），要使用者之後又勾過一次才代過。
 //!   勾上的同一筆也看底下已經停著的（`pass_waiting_children`），只推得動「停在核准計畫、只有統籌這個勾過得了」的：
 //!   那件自己開著〔做到好〕、換過步驟表而停在合併的，不會因為你勾了計畫的框就合進去。
 //! - 標了「計畫要使用者本人看」（`look.rs`）的，核准計畫那關哪一種授權都不過；示意圖、合併照舊。
@@ -436,7 +437,7 @@ pub(in crate::store) fn pass_by_grant(
 
 /// 過一關，回寫完的樣子與這一筆最多過幾關。判斷跟寫入在這一個函式（見檔頭）。
 /// `only` 有值時，只有照那一格授權過得了的才過。
-fn pass_one(
+pub(super) fn pass_one(
     tx: &Transaction,
     now: Millis,
     job: JobId,
@@ -577,7 +578,7 @@ pub(super) fn agree(tx: &Transaction, job: JobId, head: &str) -> Result<(), Stor
 ///
 /// 不靠每個按鈕自己記得來清：之後多一種按鈕，沒處理到的結果是多停一次，不是照舊的同意合進去。
 /// 說過的那句 AI 讀過了也一樣：它可能就是「先不要合」。
-/// 只放過從統籌工作底下拿出來那一筆（`detached`），與標上、拿掉「計畫要使用者本人看」那兩筆（`look.rs`，只管計畫那一關）：
+/// 只放過收到統籌工作底下、從底下拿出來那兩筆（`attached`、`detached`），與標上、拿掉「計畫要使用者本人看」那兩筆（`look.rs`，只管計畫那一關）：
 /// 都不改內容，也不是收回同意。
 /// `retry_ok`：過關之後才用，多放過〔放行重跑〕那一次寫入（合併那格出錯時按它是叫它接著合，不是收回）。
 pub(in crate::store) fn agreed(
@@ -589,7 +590,7 @@ pub(in crate::store) fn agreed(
          AND NOT EXISTS (SELECT 1 FROM chat c WHERE c.job_id = ?1 AND c.who = 'you' AND c.id > p.agreed_chat) \
          AND NOT EXISTS (SELECT 1 FROM history h WHERE h.job_id = ?1 AND h.seq > p.agreed_seq \
            AND (h.actor <> 'program' OR json_extract(h.note, '$.kind') = 'table_switched') \
-           AND json_extract(h.note, '$.kind') NOT IN ('detached', 'plan_look_set', 'plan_look_cleared') \
+           AND json_extract(h.note, '$.kind') NOT IN ('attached', 'detached', 'plan_look_set', 'plan_look_cleared') \
            AND NOT (?2 AND json_extract(h.note, '$.kind') IN ('retried', 'entered') \
              AND EXISTS (SELECT 1 FROM history r WHERE r.job_id = ?1 AND r.version = h.version \
                AND json_extract(r.note, '$.kind') = 'retried')))";
@@ -668,15 +669,35 @@ pub(super) fn plan_would_pass(
 
 /// 管著這件的統籌工作勾著〔子線計畫審過就直接做〕時，是哪一件。統籌放棄了、走過那一格了、這件拿出去了都是 `None`；
 /// 讀不懂統籌的狀態也是，不讓這件的寫入跟著失敗。
+/// 勾上之後才由編輯器裡的 AI 收進來的也是 `None`：不然它換個位置就等於替使用者核准計畫。
 fn lead_ticked(conn: &Connection, job: JobId) -> Result<Option<JobId>, StoreError> {
     let lead = match lead_of(conn, job) {
         Ok(lead) => lead,
         Err(e) => return soft(e),
     };
     Ok(match lead {
-        Some(lead) if given(conn, lead, GrantWhat::ChildrenPlan)? => Some(lead),
+        Some(lead)
+            if given(conn, lead, GrantWhat::ChildrenPlan)? && !editor_put_in(conn, lead, job)? =>
+        {
+            Some(lead)
+        }
         _ => None,
     })
+}
+
+/// 這件最後一次收進 `lead` 是編輯器裡的 AI 收的，而且使用者那之後沒再勾過。再勾一次就算使用者看過底下有誰。
+/// 比歷史的筆數，不比時間。
+pub(super) fn editor_put_in(
+    conn: &Connection,
+    lead: JobId,
+    job: JobId,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT coalesce((SELECT json_extract(note, '$.by_editor') = 1 AND seq > \
+           (SELECT coalesce(max(seq), 0) FROM history WHERE job_id = ?1 AND kind = 'granted' \
+             AND json_extract(note, '$.what') = 'children_plan' AND json_extract(note, '$.on') = 1) \
+         FROM history WHERE job_id = ?1 AND kind = 'child_attached' AND json_extract(note, '$.job') = ?2 \
+         ORDER BY seq DESC LIMIT 1), 0)";
+    Ok(conn.query_row(sql, [lead, job], |r| r.get(0))?)
 }
 
 /// 統籌工作的勾管得到這件的計畫：勾著，而且審計畫的 AI 每一格都被問過「要不要先給使用者看」。

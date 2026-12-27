@@ -13,7 +13,7 @@ use foreman::cmd_job::text::{Steps, note};
 use foreman::cmd_run::runs_dir;
 use foreman::store::{
     Actor, By, CHANGE_KIND, JobId, MarkAct, Move, NewJob, Opening, Project, Publish, REASON_MAX,
-    Shelf, Words,
+    Rearrange, RearrangeAct, Shelf, Words,
 };
 use foreman::taipei::{date_clock, minute};
 use foreman::worker::lead::{MEMO_MAX, NEXT_DAYS, NEXT_MIN, next_look, push, shorten};
@@ -374,6 +374,38 @@ fn a_change_goes_all_the_way_to_the_job() {
         job,
         format!("AI 改了底下的工作 {kid}「匯出檔案」的先後，{how}"),
     );
+}
+
+/// 後來才收進來的：下次叫起來時，題目的「最近的調整」與「底下的工作」都有它。拿掉 `changes` 認 `ChildAttached` 那行會紅。
+#[test]
+fn one_put_under_it_later_shows_in_the_prompt() {
+    let (mut f, job, kids, _) = lead("lw-in", 1, "看過了");
+    let own = NewJob {
+        snapshot: snapshot_of(GATE, ""),
+        given: Default::default(),
+        ..new_job("自己開的")
+    };
+    let later = f.h.open_job(own).unwrap();
+    let act = RearrangeAct {
+        job: later,
+        how: Rearrange::Attach { under: job },
+        why: Words::new("同一件事").unwrap(),
+        seen: 1,
+        by: By::Cli,
+        editor: false,
+    };
+    f.h.rearrange(act).unwrap();
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    let asked = f.asked("run", 2);
+    let line = format!("把工作 {later}「自己開的」收到底下：同一件事");
+    let changes = part(&asked, "最近的調整");
+    assert!(
+        changes.lines().last().unwrap().ends_with(&line),
+        "{changes}"
+    );
+    let under = part(&asked, "底下的工作");
+    assert!(under.contains(&format!("- {later}「自己開的」")), "{under}");
 }
 
 /// 題目教過怎麼加（寫到 `children`）的：印可以加的種類，AI 交的真的開在底下；沒加成的，下一次印得出原因。

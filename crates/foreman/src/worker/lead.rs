@@ -65,6 +65,7 @@ pub fn brief(
                 matches!(
                     h.note,
                     Note::ChildAdded { .. }
+                        | Note::ChildAttached { .. }
                         | Note::ChildDetached { .. }
                         | Note::ChildWaitsChanged { .. }
                 )

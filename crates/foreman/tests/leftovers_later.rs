@@ -16,10 +16,11 @@ use flow_common::{Answer, Flow, flow, full};
 use foreman::engine::Store;
 use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::{
-    Act, Actor, Brief, By, JobId, Move, NewJob, Opening, Publish, SettleAct, SettleHow, Shelf,
+    Act, Actor, Brief, By, JobId, Move, NewJob, Opening, Publish, Rearrange, RearrangeAct,
+    SettleAct, SettleHow, Shelf, Words,
 };
 use foreman::taipei::{date, morning};
-use foreman_core::decide::{Event, Status, Why};
+use foreman_core::decide::{Event, Note, Status, Why};
 use foreman_core::place::Place;
 use leftovers_common::*;
 use store_common::{NOW, drop_job, dump, mark_checked, move_to, passed, snapshot_of};
@@ -372,6 +373,58 @@ fn whatever_points_at_the_old_one_follows() {
     assert_eq!(opened.len(), 1);
     for id in [waiting, opened[0]] {
         assert_eq!(t.status(id), Status::Pending, "{id} 該照常等新的那件");
+    }
+}
+
+/// 收到統籌工作底下的：接手的那件也在它底下，統籌照樣結束不了；是編輯器裡的 AI 收的，接手的也照樣記著。
+/// 拿掉 `look_again` 叫 `follow` 那行會紅。
+#[test]
+fn one_put_under_a_lead_stays_there_when_put_off() {
+    const LEAD: &str = "title = \"統籌\"\nname = \"lead-demo\"\nformat = 12\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    for editor in [false, true] {
+        let mut t = t(&format!("later-lead-{editor}"));
+        let job = t.due();
+        let lead = NewJob {
+            snapshot: snapshot_of(LEAD, ""),
+            given: Default::default(),
+            opening: Opening::StartNow,
+            ..store_common::new_job("首頁改版")
+        };
+        let lead = t.h.open_job(lead).unwrap();
+        let act = RearrangeAct {
+            job,
+            how: Rearrange::Attach { under: lead },
+            why: Words::new("同一件事").unwrap(),
+            seen: t.row(job).version,
+            by: By::Cli,
+            editor,
+        };
+        t.h.rearrange(act).unwrap();
+        t.looked(job, false, Some(&on(10)));
+
+        let new = t.row(job).merged_into.unwrap();
+        assert_eq!(t.row(new).parent, Some((lead, 0)));
+        let last = |id| t.reader().history(id).unwrap().pop().unwrap().note;
+        let why = format!("接手工作 {job}，換個日子再看");
+        let own = Note::Attached {
+            to: lead,
+            title: "首頁改版".to_string(),
+            why: why.clone(),
+        };
+        assert_eq!(last(new), own);
+        let theirs = Note::ChildAttached {
+            job: new,
+            title: "改店名".to_string(),
+            why,
+            by_editor: editor,
+        };
+        assert_eq!(last(lead), theirs);
+        let Status::WaitingChildren { run, .. } = t.status(lead) else {
+            panic!("{:?}", t.status(lead));
+        };
+        let seen = t.row(lead).version;
+        let end = store_common::send(&t.h, lead, Event::Approve { run }, Actor::Web { seen });
+        assert!(end.is_err(), "接手的還沒做，統籌不能結束");
     }
 }
 
