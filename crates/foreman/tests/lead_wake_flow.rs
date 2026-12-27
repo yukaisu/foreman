@@ -1,0 +1,299 @@
+//! 叫統籌工作的 AI 起來看，整條真的走：巡查、派工單、題目、收結果都是正式的，AI 換成測試的函式（`flow_common`）。
+//! 查題目印了什麼、每次是不是新對話、系統回錯後照用同一張派工單、時限、途中說的不插話、擋下的紀錄收不收得掉。
+//!
+//! 邊界：寫入那邊的時間固定在 `NOW`，所以「隔多久再試」不在這裡，在 `lead_wake.rs`。
+//! 保護不到：工人請 AI 補交（`said_texts.rs`）；真的 Claude Code 照不照題目答。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod flow_common;
+mod store_common;
+
+use flow_common::{Answer, Flow, brief, flow};
+use foreman::cmd_job::text::{Steps, note};
+use foreman::store::{Actor, JobId, MarkAct, Move, NewJob, Shelf};
+use foreman::worker::lead::{MEMO_MAX, shorten};
+use foreman::worker::message::{ORDER_FILE, Order, SAY_DIR, run_dir};
+use foreman_core::decide::Note;
+use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
+use store_common::{NOW, bring_in_and_start, drop_job, move_to, new_job, snapshot_of};
+
+const P: Actor = Actor::Program;
+const LEAD: &str = r#"title = "統籌"
+name = "lead-demo"
+format = 15
+
+[[step]]
+id = "run"
+kind = "children"
+open = true
+prompt = "wake.md"
+timeout_min = 1
+"#;
+const GATE: &str = "title = \"等\"\nname = \"gate1\"\nformat = 1\n\n[[step]]\nid = \"look\"\nkind = \"gate\"\ntitle = \"看\"\n";
+
+fn memo(body: &str) -> Answer {
+    Answer::passed(json!({"texts": [{"kind": "handoff", "body": body}]}))
+}
+
+/// 一件統籌、底下 `n` 件；每次起 AI 的派工單都留在回的那份清單。
+fn lead(name: &str, n: usize, body: &'static str) -> (Flow, JobId, Vec<JobId>, Orders) {
+    let orders: Orders = Rc::default();
+    let keep = orders.clone();
+    let f = flow(name, move |o: &Order| {
+        keep.borrow_mut().push(o.clone());
+        if body.is_empty() {
+            Answer::passed(json!({}))
+        } else {
+            memo(body)
+        }
+    });
+    let read = |_: &str| Ok("看一下底下的工作".to_string());
+    let id = f.open(LEAD, &read, &[], brief("把匯出做齊", "只做表格檔", ""));
+    let kid = |k: usize| {
+        let job = NewJob {
+            snapshot: snapshot_of(GATE, ""),
+            given: Default::default(),
+            ..new_job(&format!("第 {k} 件"))
+        };
+        f.h.open_job_under(job, Some(id)).unwrap()
+    };
+    let kids = (1..=n).map(kid).collect();
+    (f, id, kids, orders)
+}
+
+type Orders = Rc<RefCell<Vec<Order>>>;
+
+fn say(f: &Flow, job: JobId, text: &str) {
+    let text = text.to_string();
+    let now = NOW;
+    f.h.mark(MarkAct::Say { job, text, now }).unwrap();
+}
+
+fn rounds(f: &mut Flow, n: usize) {
+    for _ in 0..n {
+        f.tick_after(1_000);
+    }
+}
+
+fn end(f: &Flow, kid: JobId) {
+    drop_job(&f.h, kid, "不用了", P).unwrap();
+}
+
+fn notes(f: &Flow, job: JobId) -> Vec<Note> {
+    let all = f.reader().history(job).unwrap();
+    all.into_iter().map(|h| h.note).collect()
+}
+
+/// 題目裡「## <標題>」那一段。
+fn part(text: &str, title: &str) -> String {
+    let head = format!("\n## {title}\n");
+    let Some((_, rest)) = text.split_once(&head) else {
+        panic!("題目沒有「{title}」那段：\n{text}");
+    };
+    rest.split("\n## ").next().unwrap().trim().to_string()
+}
+
+#[test]
+fn each_look_is_told_everything_in_a_new_conversation() {
+    let (mut f, job, kids, orders) = lead("lw-told", 2, "等第 2 件，比對文字");
+    rounds(&mut f, 3);
+    assert_eq!(f.times("run"), 0, "沒有事卻叫了");
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    let first = f.asked("run", 2);
+    assert!(first.starts_with("看一下底下的工作"), "{first}");
+    let what = part(&first, "這件統籌工作");
+    for want in [
+        "標題：匯出待辦",
+        "為什麼要做：把匯出做齊",
+        "說明：只做表格檔",
+    ] {
+        assert!(what.contains(want), "{what}");
+    }
+    let why = part(&first, "這次為什麼叫你");
+    assert_eq!(why, format!("工作 {} 結束了", kids[0]));
+    let under = part(&first, "底下的工作");
+    for (k, at) in [(kids[0], "取消了"), (kids[1], "還沒")] {
+        let line = under.lines().find(|l| l.starts_with(&format!("- {k}「")));
+        assert!(line.is_some_and(|l| l.contains(at)), "{under}");
+    }
+    assert_eq!(part(&first, "最近的調整").lines().count(), 2);
+    assert!(!first.contains("你上次留的備忘") && !first.contains("使用者剛說的"));
+
+    say(&f, job, "先做匯出");
+    rounds(&mut f, 3);
+    let second = f.asked("run", 3);
+    assert_eq!(part(&second, "你上次留的備忘"), "等第 2 件，比對文字");
+    assert!(part(&second, "使用者剛說的").ends_with("：先做匯出"));
+    assert!(!second.contains("使用者之前說過的"));
+
+    // 讀過的話每次照樣原文印，跟剛說的分開；拿掉印舊話那段會紅。
+    say(&f, job, "日期用台北時間");
+    rounds(&mut f, 3);
+    let third = f.asked("run", 4);
+    assert!(part(&third, "使用者剛說的").ends_with("：日期用台北時間"));
+    assert!(part(&third, "使用者之前說過的").ends_with("：先做匯出"));
+    assert_eq!(f.sys.heard.borrow().len(), 2, "每句只記一次讀到");
+
+    let talks: Vec<_> = (orders.borrow().iter())
+        .map(|o| o.conversation.clone().unwrap())
+        .collect();
+    assert_eq!(talks, ["wake-2", "wake-3", "wake-4"], "每次是新的一段");
+    rounds(&mut f, 5);
+    assert_eq!(f.times("run"), 3, "看過了又叫");
+
+    let steps = Steps::new(None);
+    let said: Vec<String> = notes(&f, job).iter().map(|n| note(n, &steps)).collect();
+    let woke = format!("叫 AI 起來看：工作 {} 結束了", kids[0]);
+    assert!(said.contains(&woke), "{said:#?}");
+    let done = "AI 看完了：照題目做完了\n  留給下次：等第 2 件，比對文字";
+    assert!(said.iter().any(|s| s == done), "{said:#?}");
+}
+
+/// 起工人時系統回錯、之後才起來：照用原本那張派工單，途中發生的留給下一次；不然印的跟記成看過的不是同一批。
+#[test]
+fn a_start_that_failed_reuses_the_same_order() {
+    let (mut f, job, kids, _) = lead("lw-again", 2, "沒有");
+    f.sys.refuse.set(1);
+    end(&f, kids[0]);
+    let mut errors = Vec::new();
+    while f.sys.refuse.get() > 0 {
+        errors.extend(f.tick_errors(100));
+    }
+    assert!(errors.iter().any(|e| e.contains("起不來")), "{errors:?}");
+    let run = f.row(job).job.wake.run.unwrap();
+    let file = run_dir(&f.root.join("runs"), job, run).join(ORDER_FILE);
+    assert_eq!(f.times("run"), 0, "還沒起來");
+    let before = std::fs::read(&file).unwrap();
+    say(&f, job, "先做匯出");
+    end(&f, kids[1]);
+    while f.times("run") == 0 {
+        f.tick_after(1_000);
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), before, "派工單要一字不差");
+    rounds(&mut f, 5);
+    assert_eq!(f.times("run"), 2, "途中發生的剛好再叫一次");
+    let next = f.asked("run", 3);
+    assert!(part(&next, "使用者剛說的").ends_with("：先做匯出"));
+    let why = part(&next, "這次為什麼叫你");
+    assert!(why.contains("底下的工作全部結束了"), "{why}");
+}
+
+/// 做太久：照表上的時限收掉，算沒看成；統籌工作的狀態不變。途中說的不插進去。
+#[test]
+fn a_look_that_takes_too_long_is_stopped() {
+    let (mut f, job, kids, _) = lead("lw-long", 2, "沒有");
+    let status = f.status(job);
+    f.sys.hang.set(true);
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    assert_eq!(f.sys.units.borrow().len(), 1);
+    let run = f.row(job).job.wake.run.unwrap();
+    say(&f, job, "先做匯出");
+    rounds(&mut f, 3);
+    let slipped = run_dir(&f.root.join("runs"), job, run).join(SAY_DIR);
+    let slipped = std::fs::read_dir(slipped).map_or(0, |d| d.count());
+    assert_eq!(slipped, 0, "途中說的留給下一次，不插話");
+    f.sys.hang.set(false);
+    rounds(&mut f, 70);
+    let failed = notes(&f, job).into_iter().find_map(|n| match n {
+        Note::WakeFailed { nth: 1, reason, .. } => Some(reason),
+        _ => None,
+    });
+    let failed = failed.expect("沒有收掉");
+    assert!(failed.contains("時限 1 分鐘"), "{failed}");
+    assert!(f.sys.units.borrow().is_empty(), "那個工人要收掉");
+    assert_eq!(f.status(job), status);
+    // 途中說了一句，是新的事：不等間隔就再叫，兩件事都在。
+    let next = f.asked("run", 3);
+    let why = part(&next, "這次為什麼叫你");
+    assert_eq!(why, format!("工作 {} 結束了、使用者說了話", kids[0]));
+}
+
+/// 你在編輯器開著這次那段對話時先等；這時移出本週，擋下的原因要跟著收掉（等子工作那次執行一直開著，不能算在等起工人）。
+#[test]
+fn what_held_it_back_is_cleared_when_it_stops() {
+    let (mut f, job, kids, _) = lead("lw-held", 2, "沒有");
+    foreman::worker::talks::remember(&f.root.join("runs"), job, "wake-2", "sess-1").unwrap();
+    let dir = f.root.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid = std::process::id();
+    let start = foreman::worker::editor::proc_start(pid).unwrap();
+    let open = json!({"pid": pid, "sessionId": "sess-1", "procStart": start, "entrypoint": "claude-vscode"});
+    std::fs::write(dir.join("1.json"), open.to_string()).unwrap();
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    let held = f.gate().blocked(job).map(|b| b.why.code());
+    assert_eq!((held, f.times("run")), (Some("editor_open"), 0));
+    move_to(&f.h, job, Move::To(Shelf::Later), P).unwrap();
+    rounds(&mut f, 2);
+    assert!(f.gate().blocked(job).is_none(), "擋下的原因一直留著");
+    std::fs::remove_file(dir.join("1.json")).unwrap();
+    bring_in_and_start(&f.h, job);
+    rounds(&mut f, 3);
+    assert_eq!(f.times("run"), 1);
+}
+
+#[test]
+fn the_memo_is_required_and_kept_to_its_limit() {
+    let (mut f, job, kids, _) = lead("lw-none", 1, "");
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    let last = notes(&f, job).pop().unwrap();
+    assert!(
+        matches!(&last, Note::WakeFailed { reason, .. } if reason == "沒有交判斷或備忘"),
+        "{last:?}"
+    );
+    for (n, want) in [(MEMO_MAX, false), (MEMO_MAX + 1, true)] {
+        let body: &'static str = "字".repeat(n).leak();
+        let (mut f, job, kids, _) = lead(&format!("lw-memo-{n}"), 1, body);
+        end(&f, kids[0]);
+        rounds(&mut f, 3);
+        let Some(Note::WakeDone { memo, cut, .. }) = notes(&f, job).pop() else {
+            panic!("沒有看成");
+        };
+        assert_eq!((memo.chars().count(), cut), (MEMO_MAX, want));
+    }
+    // 寫「沒有」就是沒有：下次不印那段。
+    let (mut f, job, kids, _) = lead("lw-memo-no", 1, "沒有");
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    say(&f, job, "再看一次");
+    rounds(&mut f, 3);
+    assert!(!f.asked("run", 3).contains("你上次留的備忘"));
+}
+
+/// 底下很多件時，結束而且看過的只寫幾件；剛結束的照樣一件一行。
+#[test]
+fn a_long_list_folds_only_what_it_has_seen() {
+    let (mut f, _, kids, _) = lead("lw-many", 61, "沒有");
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    assert_eq!(part(&f.asked("run", 2), "底下的工作").lines().count(), 61);
+    end(&f, kids[1]);
+    rounds(&mut f, 3);
+    let under = part(&f.asked("run", 3), "底下的工作");
+    assert!(!under.contains(&format!("- {}「", kids[0])), "{under}");
+    assert!(under.contains(&format!("- {}「", kids[1])));
+    assert!(under.ends_with("另外 1 件之前就結束、你看過了，不再列"));
+}
+
+/// 舊話太長：從最舊的起只印開頭，還是放不下才整句不印；剛好放得下一句都不動。
+#[test]
+fn old_words_are_cut_from_the_oldest() {
+    let long = |c: &str| c.repeat(300);
+    let all = vec![long("甲"), long("乙"), "短".to_string()];
+    let same = shorten(all.clone(), 601);
+    assert_eq!(same, (all.clone(), 0, 0));
+    let (kept, cut, out) = shorten(all.clone(), 600);
+    assert_eq!((cut, out), (1, 0));
+    assert_eq!(kept[0], format!("{}……", "甲".repeat(200)));
+    assert_eq!(kept[1..], all[1..]);
+    let (kept, cut, out) = shorten(all.clone(), 203);
+    assert_eq!((kept.len(), cut, out), (2, 1, 1), "最舊那句整句不印");
+    assert_eq!(kept[1], "短");
+    let (kept, cut, out) = shorten(all, 0);
+    assert_eq!((kept.len(), cut, out), (0, 0, 3));
+}

@@ -23,7 +23,7 @@ use foreman_core::criteria::Verdict;
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::freeze;
 use foreman_core::table::{FileError, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -140,6 +140,11 @@ pub struct FakeSystem {
     pub heard: Rc<RefCell<Vec<i64>>>,
     /// 起來之後沒交結果就不見的工人（格子名, 第幾次進格）；不見過一次就拿掉。
     pub vanish: Rc<RefCell<Vec<(String, u32)>>>,
+    /// 接下來幾次起的時候系統回錯（沒起來）。
+    pub refuse: Rc<Cell<u32>>,
+    /// 開著時起來的工人一直在做：不交結果，系統也列得出它（`units`），收掉或砍掉才不見。
+    pub hang: Rc<Cell<bool>>,
+    pub units: Rc<RefCell<Vec<String>>>,
 }
 
 impl FakeSystem {
@@ -149,12 +154,19 @@ impl FakeSystem {
             asked: Rc::default(),
             heard: Rc::default(),
             vanish: Rc::default(),
+            refuse: Rc::default(),
+            hang: Rc::default(),
+            units: Rc::default(),
         }
     }
 }
 
 impl Services for FakeSystem {
-    fn start(&self, _: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+    fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+        if self.refuse.get() > 0 {
+            self.refuse.set(self.refuse.get() - 1);
+            return Err(ServiceError("測試：起不來".to_string()));
+        }
         let dir = PathBuf::from(cmd.argv.last().unwrap());
         // 背景做的程式格子：當場跑正式的 `foreman program` 做事那段（同一支程式裡叫），結果檔寫好才回。
         if dir
@@ -168,6 +180,10 @@ impl Services for FakeSystem {
         self.asked
             .borrow_mut()
             .push((order.step_name.clone(), order.entry, prompt_text(&order)));
+        if self.hang.get() {
+            self.units.borrow_mut().push(unit.to_string());
+            return Ok(Started::Started);
+        }
         if !order.chat.is_empty() {
             let heard: Vec<Heard> = (order.chat.iter())
                 .map(|c| Heard { id: c.id, at: NOW })
@@ -225,17 +241,19 @@ impl Services for FakeSystem {
         write_finish(&dir, &finish).unwrap();
         Ok(Started::Started)
     }
-    fn stop(&self, _: &str) -> Result<(), ServiceError> {
+    fn stop(&self, unit: &str) -> Result<(), ServiceError> {
+        self.units.borrow_mut().retain(|u| u != unit);
         Ok(())
     }
-    fn kill(&self, _: &str) -> Result<(), ServiceError> {
-        Ok(())
+    fn kill(&self, unit: &str) -> Result<(), ServiceError> {
+        self.stop(unit)
     }
     fn alive(&self, _: &str) -> Result<Vec<String>, ServiceError> {
-        Ok(Vec::new())
+        Ok(self.units.borrow().clone())
     }
     fn procs(&self, _: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
-        Ok(BTreeMap::new())
+        let one = |u: &String| (u.clone(), ProcId { pid: 1, started: 1 });
+        Ok(self.units.borrow().iter().map(one).collect())
     }
 }
 
@@ -362,9 +380,14 @@ impl Flow {
 
     /// 時間往前撥 `ms` 再巡一輪（巡查有錯就失敗）。等你答題時工作一直在跑，`until_it_stops` 用不上。
     pub fn tick_after(&mut self, ms: i64) {
+        let errors = self.tick_errors(ms);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// 同 `tick_after`，那一輪該有錯時用：回印出來的錯。
+    pub fn tick_errors(&mut self, ms: i64) -> Vec<String> {
         self.now += ms;
-        let report = self.engine.tick(self.now).unwrap();
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        self.engine.tick(self.now).unwrap().errors
     }
 
     pub fn now(&self) -> i64 {
