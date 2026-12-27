@@ -90,7 +90,14 @@ if [ "$mode" = job ]; then
   }
   [ -z "${some// /}" ] || refuse "不認得的檢查種類：$some（這支每次都全跑，登記時不要帶 --pick）"
   [ -f "$leave" ] || refuse "找不到不跑的名單：$leave"
-  grep -v -e '^#' -e '^[[:space:]]*$' "$leave" > "$tmp/left-out"
+  # 重複寫的只算一次：回報裡同一個名字出現兩次，foreman 會說讀不懂。
+  awk '!/^#/ && NF && !seen[$0]++' "$leave" > "$tmp/left-out" || refuse "讀不了不跑的名單：$leave"
+  # 不用 `printf … | grep -q`：grep 比中就先走，printf 還沒寫完時整句算失敗（pipefail），機器忙時偶爾會比不中。
+  is_step() {
+    local one
+    for one in "${STEPS[@]}"; do if [ "$one" = "$1" ]; then return 0; fi; done
+    return 1
+  }
   : > "$tmp/only-tests"
   : > "$tmp/only-steps"
   if [ -n "$only_from" ]; then
@@ -102,7 +109,7 @@ if [ "$mode" = job ]; then
         "$NONAME") whole=yes ;;
         */*) echo "$name" >> "$tmp/only-tests" ;;
         *)
-          printf '%s\n' "${STEPS[@]}" | grep -qxF -- "$name" || refuse "只重跑的名單上有不認得的名字：$name"
+          is_step "$name" || refuse "只重跑的名單上有不認得的名字：$name"
           echo "$name" >> "$tmp/only-steps"
           ;;
       esac
@@ -161,6 +168,7 @@ fi
 
 done_steps=() # 每一步的結果，一步一行
 bad=()        # 紅的那幾步
+red_steps=()  # 同上，只有名字，不含測試那步（那步要列的是測試檔）
 count=0       # 跑了幾步
 tests_rc=""   # 測試那步的結束碼，沒跑是空的
 names=()      # --list 時會跑的那幾步
@@ -178,14 +186,28 @@ which_red() {
 # 按 Ctrl-C 也會被當成「這一步紅了」，接著往下跑，最後還可能印「全過」。
 # test-parallel.sh 也有一份 together 與 stopped（它要能自己單獨跑），改這裡時那邊一起看。
 group=""
+copy="" # 有寫的話，輸出照樣印、另外抄一份到這個檔
 together() {
+  local out_pipe="" tee_pid=""
+  if [ -n "$copy" ]; then
+    out_pipe=$tmp/pipe
+    rm -f "$out_pipe"
+    mkfifo "$out_pipe" || return 1
+    tee "$copy" < "$out_pipe" &
+    tee_pid=$!
+  fi
   set -m
-  "$@" &
+  if [ -n "$out_pipe" ]; then "$@" > "$out_pipe" 2>&1 & else "$@" & fi
   group=$!
   set +m
   local rc=0
   wait "$group" || rc=$?
   group=""
+  # 等抄的那支抄完，平常馬上就好。最多約 1 秒、不一直等：步驟留下背景程式時，它會一直開著。
+  # 抄漏的只是最後再列一次的那幾行；常常看到那裡少字再調長。
+  if [ -n "$tee_pid" ]; then
+    for _ in $(seq 100); do [ -e "/proc/$tee_pid" ] || break; sleep 0.01; done
+  fi
   return "$rc"
 }
 stopped() {
@@ -208,12 +230,9 @@ step() {
   count=$((count + 1))
   echo "==== $name"
   if [ "$mode" = job ]; then
-    # 每一步的輸出另外留一份，最後要再列紅的那幾步。先寫檔再印，不接 `tee`：步驟留下背景程式時，接著的 `tee` 會一直等。
-    together "$@" > "$tmp/said-$name" 2>&1 || rc=$?
-    cat "$tmp/said-$name"
-  else
-    together "$@" || rc=$?
+    copy=$tmp/said-$name # 最後要再列紅的那幾步
   fi
+  together "$@" || rc=$?
   said=過
   if [ "$rc" -ne 0 ] && [ "$mode" = full ] && [ "$retry" != - ]; then
     echo "==== $name：第一次紅，再跑一次"
@@ -228,6 +247,7 @@ step() {
   if [ "$rc" -ne 0 ]; then
     said=紅
     bad+=("$name$note")
+    if [ "$name" != 測試 ]; then red_steps+=("$name"); fi
   fi
   done_steps+=("$name：$said$note，$((SECONDS - start)) 秒")
   echo "---- ${done_steps[-1]}"
@@ -303,9 +323,7 @@ fi
 # 以下只有 foreman 叫的時候：寫回報。
 # 紅的名字，一行一個。
 {
-  for name in "${STEPS[@]}"; do
-    if printf '%s\n' "${bad[@]}" | grep -qxF -- "$name"; then echo "$name"; fi
-  done
+  if [ ${#red_steps[@]} -gt 0 ]; then printf '%s\n' "${red_steps[@]}"; fi
   if [ "${tests_rc:-0}" -ne 0 ]; then
     if [ -s "$red" ]; then grep -vx '\*' "$red"; fi
     if [ ! -s "$red" ] || grep -qx '\*' "$red"; then
@@ -318,6 +336,8 @@ fi
     fi
   fi
 } | awk '!seen[$0]++' > "$tmp/reds"
+# 紅了幾步，名單至少要有幾行。少了就是沒寫好（例如磁碟滿了），不能拿去說「沒有紅的」。
+[ "$(wc -l < "$tmp/reds")" -ge ${#bad[@]} ] || refuse "紅的名單沒寫全，不能當成過：紅了 ${#bad[@]} 步"
 : > "$tmp/skipped"
 if [ -e "$tmp/no-systemd" ]; then
   # 不是程式的問題。第一次跑：回報 0 個，foreman 會停下等人。重跑時回報 0 個的話，AI 看到的是第一次的輸出，

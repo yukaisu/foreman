@@ -28,6 +28,7 @@ home="" # 它的暫存資料夾
 group="" # 正在跑的指令
 
 # 整組一次強制結束，不請它自己收：試過送 TERM，它開的程式會留下來。
+# 最多等 10 秒收光：平常幾十毫秒，占很多記憶體的程式要久一點。看到下面那句「收不掉」、之後又自己不見了，再調長。
 clean() {
   trap '' HUP INT TERM PIPE
   if [ -n "$box" ]; then
@@ -36,7 +37,8 @@ clean() {
       if grep -qx 'populated 0' "$box/cgroup.events"; then break; fi
       sleep 0.05
     done
-    find "$box" -depth -type d -exec rmdir {} \; || echo "私用 systemd 那一組收不掉：$box" >&2 || true
+    find "$box" -depth -type d -exec rmdir {} \; 2> /dev/null
+    if [ -e "$box" ]; then echo "私用 systemd 那一組收不掉：$box" >&2 || true; fi
   fi
   if [ -n "$home" ]; then rm -rf "$home"; fi
 }
@@ -91,6 +93,7 @@ unset DBUS_SESSION_BUS_ADDRESS
 manager=$!
 disown "$manager" # 收掉時 bash 才不會多印一段「Killed」，占掉給 AI 看的最後幾行
 
+# 最多等 10 秒起來：平常 0.2 秒。機器忙時看到「還問不到」、單獨再跑就好，再調長。
 up=no
 until=$((SECONDS + 10))
 while [ "$SECONDS" -lt "$until" ] && [ -e "/proc/$manager" ]; do

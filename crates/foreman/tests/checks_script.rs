@@ -1334,3 +1334,93 @@ fn every_test_left_out_still_exists() {
     }
     assert!(seen > 0, "一支都沒讀到");
 }
+
+/// 好幾步同時紅：每一步的名字都要在。少一個，foreman 就只重跑剩下的，那一步真的壞了也會被當成過。
+/// 名單寫不全時（磁碟滿了）不寫回報，不能說成沒有紅的。
+#[test]
+fn several_red_steps_are_all_named_or_nothing_is_reported() {
+    let s = Site::for_job("job-many-steps");
+    let every = STEP_NAMES.to_vec();
+    // 名單的寫法要是跟誰先寫完有關，一次看不出來。
+    for _ in 0..5 {
+        let job = s.job(None, "1 foreman/a 7", &[("BAD", "[cn]*")]);
+        assert_eq!(job.red(), [every.clone(), vec!["foreman/a"]].concat());
+        assert_eq!(job.ran.code, Some(1));
+    }
+    let real = "exec /usr/bin/awk \"$@\"";
+    let text = format!(
+        "#!/bin/sh\ncase \"$1\" in '!seen[$0]++') cat > /dev/null; exit 2 ;; esac\n{real}\n"
+    );
+    exec_file::write(&s.dir.join("bin/awk"), &text);
+    let job = s.job(None, "1 foreman/a 7", &[("BAD", FULL[0])]);
+    assert_eq!(job.ran.code, Some(2), "{}", job.ran.all);
+    assert!(job.no_report() && job.ran.all.contains("紅的名單沒寫全"));
+}
+
+const STEP_NAMES: &[&str] = &[
+    "排版",
+    "clippy",
+    "控制程式行數",
+    "網頁測試",
+    "瀏覽器配假資料",
+    "瀏覽器檢查自己有沒有壞",
+    "瀏覽器接真的控制程式",
+];
+
+/// 跳過名單同一支寫了兩次：只算一次，不然每件工作都會跑完整套才被說「讀不懂」。
+#[test]
+fn a_name_written_twice_on_the_leave_list_counts_once() {
+    let s = Site::for_job("job-twice");
+    let text = format!("{0}\n{0}\n", LEFT[0]);
+    s.write("scripts/checks-leave.txt", &text);
+    let job = s.job(None, OK, &[]);
+    assert_eq!(job.attempt.report.unwrap().skipped, [LEFT[0]]);
+}
+
+/// 跑到一半被停掉（逾時、排鎖排太久）：已經印的看得到，才分得出是在排隊還是卡住；步驟留下的背景程式不會讓它等下去。
+#[test]
+fn a_job_shows_its_output_while_running() {
+    let s = Site::for_job("job-live");
+    let slow = "#!/bin/sh\necho 前面還有一套在跑\nsleep 30\n";
+    s.write("scripts/test-parallel.sh", slow);
+    // 接到檔案，跟 foreman 一樣：接管線的話，讀的人要等到留下的背景程式也關掉才讀得完。
+    let said = s.dir.join("said");
+    let path = std::env::var("PATH").unwrap();
+    let start = || {
+        let out = std::fs::File::create(&said).unwrap();
+        Command::new("bash")
+            .arg(s.repo().join("scripts/checks.sh"))
+            .env("PATH", format!("{}:{path}", s.dir.join("bin").display()))
+            .env("REAL_NODE", real_node())
+            .env("LOG", s.dir.join("calls.log"))
+            .env("T", OK)
+            .env_remove(check_report::ONLY_ENV)
+            .env_remove(check_report::CHECKS_ENV)
+            .env(check_report::REPORT_ENV, s.dir.join("r.json"))
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap()
+    };
+    let mut child = start();
+    let read = || std::fs::read_to_string(&said).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !read().contains("前面還有一套在跑") {
+        assert!(
+            std::time::Instant::now() < until,
+            "跑的時候看不到：{}",
+            read()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let kill = Command::new("kill").arg(child.id().to_string()).status();
+    assert!(kill.unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert!(read().contains("被叫停了"), "{}", read());
+
+    s.write("scripts/control-lines.sh", "sleep 45 &\nexit 0\n");
+    s.write("scripts/test-parallel.sh", JOB_TESTS_SH);
+    let since = std::time::Instant::now();
+    assert_eq!(start().wait().unwrap().code(), Some(0), "{}", read());
+    assert!(since.elapsed().as_secs() < 30, "被留下的背景程式卡住");
+}

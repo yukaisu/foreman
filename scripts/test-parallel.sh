@@ -27,6 +27,7 @@
 # 跑到最後（不管過不過）會把這次跑了幾個測試檔寫進 target/checks/ran.txt，一樣開跑先刪舊的。
 # FOREMAN_TEST_JOBS=N   同時跑幾個，蓋過照核心數算的（1 到 999）。
 # FOREMAN_TEST_FILE_MAX=秒   一個測試檔最多跑多久，到了整串停掉、算不過。預設 300：平常最久的約 80 秒。
+#   哪個檔單獨跑也要超過 3 分鐘、又拆不開時再調長；只是機器忙才到，先查為什麼忙。
 #   為什麼要：有一支永遠不結束時，這套會一直拿著整台電腦共用的鎖，別人全部卡住。等鎖的時間不算。
 #   照父子關係找要停哪些；測試自己脫離出去的（背景服務）停不到，跟平常測試沒收乾淨時一樣。
 # 結束碼：全過 0；測試檔數對不上、有不過、沒回報或跑了不只一次 1；參數錯 2；編譯不過照 cargo 的結束碼。
@@ -297,6 +298,7 @@ stop_when_late() {
     { up[$1] = $2 }
     END { for (p in up) { for (q = p; q in up && q != top && q != me && q > 1; ) q = up[q]; if (q == top && p != top) print p } }')
   for pid in $all; do kill -TERM "$pid" 2> /dev/null || true; done
+  # 先給 2 秒讓它們自己收尾（刪暫存、停掉自己起的服務）。看到停掉之後常留下東西，再調長。
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     sleep 0.2
     for pid in $all; do if [ -e "/proc/$pid" ]; then continue 2; fi; done

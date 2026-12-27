@@ -195,12 +195,25 @@ fn a_huge_output_is_read_from_its_end() {
     assert!(kept.ends_with("第 20 行\n"));
 }
 
-/// 測試裡吃記憶體的都有自己的上限（`head -c`，用 `unit::EAT`），不靠系統來停。少了的話，在限不了單位的地方
+/// 測試裡吃記憶體的一律用 `unit::EAT`（有自己的盡頭），不靠系統來停。少了的話，在限不了單位的地方
 /// （foreman 跑自己的檢查時）會吃到整個檢查的上限，系統連別的測試、連 foreman 一起停，紅的看不出是誰害的。
+/// 只擋得住這三種常見的來源：讀不完的兩個裝置檔、`yes` 接給別人。用別的寫法一直吃的（迴圈接字串、程式自己要記憶體）看不出來，靠審查。
 #[test]
 fn nothing_eats_memory_without_an_end() {
-    let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut dirs = vec![tests];
+    // 拆開寫是為了不比到自己。
+    let endless = [
+        concat!("/dev/", "zero"),
+        concat!("/dev/u", "random"),
+        concat!("yes ", "|"),
+    ];
+    // 准的就這幾行：`EAT` 自己、寫 20 個 20 MB 小檔的那支、把讀不完的檔接成捷徑的那支（驗讀檔有上限）。
+    let fine = [
+        "head -c 300000000 /dev/ze",
+        "do head -c 20000000 /dev/ze",
+        "symlink(\"/dev/ze",
+    ];
+    let tests = |name| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name);
+    let mut dirs = vec![tests("tests"), tests("../foreman-core/tests")];
     let (mut seen, mut bad) = (0, Vec::new());
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -209,19 +222,25 @@ fn nothing_eats_memory_without_an_end() {
                 dirs.push(path);
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            if path.extension().is_none_or(|e| e != "rs") {
                 continue;
-            };
-            // 讀不完的檔接成捷徑的那支，驗的是讀檔有上限，不是在吃記憶體。拆開寫是為了不比到自己。
-            let endless = concat!("/dev/", "zero");
-            for line in text.lines().filter(|l| l.contains(endless)) {
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines() {
+                if !endless.iter().any(|e| line.contains(e)) {
+                    continue;
+                }
                 seen += 1;
-                if !line.contains("head -c ") && !line.contains("symlink(") {
+                if !fine.iter().any(|f| line.contains(f)) {
                     bad.push(format!("{}：{}", path.display(), line.trim()));
                 }
             }
         }
     }
-    assert!(seen > 0, "一行都沒找到，這支驗不到東西");
+    assert_eq!(
+        seen - bad.len(),
+        fine.len(),
+        "准的那幾行對不上，這支可能驗不到東西"
+    );
     assert!(bad.is_empty(), "改用 unit::EAT：\n{}", bad.join("\n"));
 }
