@@ -98,7 +98,7 @@ impl Why {
             Why::OffBranch => format!("現在不在 {main} 分支上。切回 {main} 之後，10 分鐘內會自己更新。"),
             Why::Ahead => format!("{main} 上有 GitHub 還沒有的提交。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉接上，10 分鐘內會自己更新。"),
             Why::Dirty(names) => format!("新版也改了你還沒提交的檔：{}。還原之後，10 分鐘內會自己更新；要留著就請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉接上。", some(names)),
-            Why::OnlyHere(names) => format!("新版也改了 {}，裡面有只留在你電腦上、git 看不出來的內容，更新會蓋掉。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉收好。", some(names)),
+            Why::OnlyHere(names) => format!("新版也改了 {}，裡面可能有只留在你電腦上、git 看不出來的內容，更新會蓋掉。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉收好。", some(names)),
             Why::Half => "上次更新做到一半被中斷，換過的檔不是你改的，先不要提交。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉收好。".to_string(),
             Why::Covers(names) => format!("更新會蓋掉你沒進 git 的檔：{}。移走或改名之後，10 分鐘內會自己更新。", some(names)),
             Why::Running => "有 python 或 uv 正在跑裡面的程式。跑完之後，10 分鐘內會自己更新。".to_string(),
@@ -259,13 +259,16 @@ fn no_login(text: &str) -> String {
 struct Entry {
     state: Vec<u8>,
     path: Vec<u8>,
+    /// 舊的那一版在這裡放的是子模組（只有兩版相比時才知道）。
+    module: bool,
 }
 
-/// `diff --name-status -z` 印的：一個檔兩段，狀態與檔名。
+/// `diff --raw -z` 印的：一個檔兩段，第一段是 `:<舊的種類> <新的種類> <舊編號> <新編號> <狀態>`，第二段是檔名。
 fn pairs(out: &Out) -> Vec<Entry> {
-    let entry = |[state, path]: &[Vec<u8>; 2]| Entry {
-        state: state.clone(),
+    let entry = |[info, path]: &[Vec<u8>; 2]| Entry {
+        state: info[info.len() - 1..].to_vec(),
         path: path.clone(),
+        module: info.starts_with(b":160000 "),
     };
     out.nul_split().as_chunks().0.iter().map(entry).collect()
 }
@@ -434,9 +437,10 @@ impl<'a> Repo<'a> {
     fn touched(&self, from: &str, to: &str) -> Result<Option<Vec<Entry>>, Miss> {
         let args = [
             "diff",
-            "--name-status",
+            "--raw",
             "--no-renames",
             "--no-ext-diff",
+            "--ignore-submodules=none",
             "-z",
             from,
             to,
@@ -466,22 +470,20 @@ impl<'a> Repo<'a> {
             .collect()
     }
 
-    /// 會被新版換成檔的子模組，裡面有東西的：git 不看裡面，整個資料夾連沒提交的檔一起刪。只是拿掉子模組的不算，git 會把資料夾留著。
-    fn replaced_modules(&self, touched: &[Entry]) -> Vec<String> {
-        let new: BTreeSet<&[u8]> = (touched.iter())
-            .filter(|e| e.state == b"A")
-            .map(|e| e.path.as_slice())
-            .collect();
-        let gone = |e: &&Entry| {
-            let mut ups = (0..e.path.len()).filter(|i| e.path[*i] == b'/');
-            e.state == b"T" || e.state == b"D" && ups.any(|i| new.contains(&e.path[..i]))
+    /// 新版會動到的子模組裡，換下去會弄丟你東西的。git 對子模組不檢查：你把那個資料夾換成自己的檔或捷徑時直接蓋掉；
+    /// 新版在那裡或它的上下層放了檔時，整個資料夾連沒提交的一起刪。只是往前、或拿掉子模組的不算，git 不碰裡面。
+    fn lost_modules(&self, touched: &[Entry]) -> Vec<String> {
+        let full = |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some());
+        let lost = |e: &&Entry| {
+            let at = self.root.join(std::ffi::OsStr::from_bytes(&e.path));
+            let Ok(now) = at.symlink_metadata() else {
+                return false;
+            };
+            let new = touched.iter().filter(|t| t.state == b"A");
+            let replaced = || e.state == b"T" || !overlap(new, std::slice::from_ref(*e)).is_empty();
+            e.module && (!now.is_dir() || full(&at) && replaced())
         };
-        // git 記的名字不會是一般資料夾，所以磁碟上是資料夾的就是子模組。
-        let full = |e: &&Entry| {
-            let dir = self.root.join(std::ffi::OsStr::from_bytes(&e.path));
-            !dir.is_symlink() && std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
-        };
-        let found = touched.iter().filter(gone).filter(full);
+        let found = touched.iter().filter(lost);
         found.map(|e| shown(&e.path)).collect()
     }
 
@@ -500,6 +502,7 @@ impl<'a> Repo<'a> {
             Some(Entry {
                 state: l.get(..2)?.to_vec(),
                 path: l.get(3..)?.to_vec(),
+                module: false,
             })
         };
         let mut all: Vec<Entry> = lines.iter().filter_map(entry).collect();
@@ -507,7 +510,7 @@ impl<'a> Repo<'a> {
         let args = [
             "diff",
             "--cached",
-            "--name-status",
+            "--raw",
             "--no-renames",
             "--no-ext-diff",
             "--ignore-submodules=none",
@@ -520,6 +523,7 @@ impl<'a> Repo<'a> {
         all.extend((staged.filter(|e| !seen.contains(&e.path))).map(|e| Entry {
             state: [&e.state[..1], b" "].concat(),
             path: e.path,
+            module: false,
         }));
         Ok(all)
     }
@@ -607,9 +611,10 @@ impl<'a> Repo<'a> {
         let args = [
             "diff",
             "--cached",
-            "--name-status",
+            "--raw",
             "--no-renames",
             "--no-ext-diff",
+            "--ignore-submodules=none",
             "-z",
             &step.to,
             "--",
@@ -740,7 +745,7 @@ impl<'a> Repo<'a> {
         }
         // git 自己也會擋，但先查清楚，換到一半失敗時才分得出哪些是我們寫進去的。
         let mut mine = self.there(&touched);
-        mine.extend(self.replaced_modules(&touched));
+        mine.extend(self.lost_modules(&touched));
         if !mine.is_empty() {
             return Err(listed(Why::Covers, mine));
         }

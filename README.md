@@ -1230,7 +1230,7 @@ git 換檔案的那一下（多半不到一秒），你剛好在存一個新版�
 | 後面寫的 | 怎麼辦 |
 |---|---|
 | `新版也改了你還沒提交的檔` | 不要的就還原那個檔，它自己更新。要留著就先提交，再照下面「接上 GitHub 的新版」做。列不下的檔名在控制程式的紀錄裡 |
-| `新版也改了 …，裡面有只留在你電腦上、git 看不出來的內容` | 照下面「收好只留在本機的內容」做，不要直接還原或提交 |
+| `新版也改了 …，裡面可能有只留在你電腦上、git 看不出來的內容` | 照下面「收好只留在本機的內容」做，不要直接還原或提交 |
 | `現在不在 main 分支上` | 切回主分支 |
 | `main 上有 GitHub 還沒有的提交` | 照下面「接上 GitHub 的新版」做 |
 | `更新會蓋掉你沒進 git 的檔` | 新版有同名的檔：把列出來的移走或改名。列出來的是資料夾時，只移走裡面沒進 git 的檔（`git status --ignored` 看得到）；那個資料夾是子模組時，整個移走 |
@@ -1265,10 +1265,10 @@ git 換檔案的那一下（多半不到一秒），你剛好在存一個新版�
 
    ```
    keep=$(mktemp -d ~/foreman-keep.XXXXXX)
-   cp -p -- "$F" "$keep"/
-   echo "$F 存在 $keep"
+   cp -p -- "$F" "$keep"/ && echo "$F 存在 $keep"
    ```
 
+   沒印出「存在」就是沒存成，先不要往下。
 2. 拿掉「不要看改動」的標記。兩道要分開下，寫在一起只有一個生效；沒標過的跑了也沒事。先用 `git ls-files -v -- "$F"` 看開頭那個字記下來：`S` 是標了 `skip-worktree`，小寫是標了 `assume-unchanged`，`H` 是沒標過。
 
    ```
@@ -1321,7 +1321,18 @@ NEW=
   changed --diff-filter=D > "$dir/gone"
   changed --diff-filter=d > "$dir/new"
   from=(--pathspec-from-file=- --pathspec-file-nul)
-  if [ -s "$dir/gone" ]; then git --literal-pathspecs rm -rqf --ignore-unmatch "${from[@]}" < "$dir/gone"; fi
+  git update-index -z --force-remove --stdin < "$dir/gone"
+  while IFS= read -r -d '' f; do
+    up=$f link=no
+    while [ "$up" != "${up%/*}" ]; do
+      up=${up%/*}
+      if [ -L "$up" ]; then link=yes; fi
+    done
+    # 上層已經換成捷徑時不刪：會順著它刪到別處的檔。是資料夾的也不刪：裡面可能有你的檔。
+    if [ $link = yes ]; then continue; fi
+    if [ -L "$f" ] || [ ! -d "$f" ]; then rm -f -- "$f"; fi
+    if [ "$f" != "${f%/*}" ]; then rmdir -p -- "${f%/*}" 2> /dev/null || true; fi
+  done < "$dir/gone"
   if [ -s "$dir/new" ]; then git --literal-pathspecs restore --source="$NEW" --staged --worktree "${from[@]}" < "$dir/new"; fi
   git update-ref refs/heads/main "$NEW" "$OLD"
   echo 換好了
