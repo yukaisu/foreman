@@ -2840,3 +2840,41 @@ fn hold_plan_after_the_plan_passed_says_so() {
     let o = p.run(&["job", "hold-plan", "1", "--seen", &seen, "--off"]);
     assert!(!o.first().contains("照舊停下"), "{}", o.out);
 }
+
+/// 拿掉標記之後，勾著〔計畫審過就直接做〕的計畫審過就會往下做，不能說「照舊停下」；沒勾的才說。
+#[test]
+fn taking_the_mark_off_with_the_plan_ticked_does_not_promise_a_stop() {
+    let text = PLANNED
+        .replace(
+            "title = \"核准計畫\"\n",
+            "title = \"核准計畫\"\nask = \"approve_plan\"\n",
+        )
+        .replace(
+            "[[step]]\nid = \"approve-plan\"",
+            "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"a.md\"\ngives = [\"review\"]\n\n[[step]]\nid = \"approve-plan\"",
+        );
+    for tick in [true, false] {
+        let p = site(&format!("hold-off-tick-{tick}"));
+        std::fs::write(p.dir.join("a.md"), "寫計畫").unwrap();
+        let table = p.dir.join("planned.toml");
+        std::fs::write(&table, &text).unwrap();
+        let mut new = vec!["job", "new", table.to_str().unwrap(), "--project", "demo"];
+        new.extend(["--title", "匯出待辦", "--given", "risk=high", "--now"]);
+        let o = p.run(&new);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        if tick {
+            let sql = "INSERT INTO grants VALUES (1, 'plan', 1, NULL, 'web', 1)";
+            let db = rusqlite::Connection::open(&p.db).unwrap();
+            db.execute(sql, []).unwrap();
+        }
+        for more in [&["--why", "先看"][..], &["--off"]] {
+            let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+            let seen = row.version.to_string();
+            let o = p.run(&[&["job", "hold-plan", "1", "--seen", &seen], more].concat());
+            assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+            if more == ["--off"] {
+                assert_eq!(o.first().contains("照舊停下"), !tick, "{}", o.out);
+            }
+        }
+    }
+}

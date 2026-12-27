@@ -1359,3 +1359,34 @@ fn the_plan_reviewer_sees_which_files_need_the_user_to_merge() {
         }
     }
 }
+
+/// 標了的，核准計畫的條件不成立、或要看之後的資料，題目都寫一定會停。
+#[test]
+fn a_marked_plan_is_said_to_stop_whatever_the_gate_looks_at() {
+    let by = |cond: &str| {
+        reviewed("asks.md").replace("fact = \"risk\", op = \"ne\", value = \"low\"", cond)
+    };
+    for (name, table) in [
+        (
+            "skips",
+            by("fact = \"risk\", op = \"eq\", value = \"none\""),
+        ),
+        ("later", by("fact = \"lines\", op = \"gt\", value = 50")),
+    ] {
+        let mut r = rig(&format!("marked-{name}"));
+        let job = r.open(&table, "high", brief("匯出", "", "改字而已"));
+        let seen = r.row(job).version;
+        r.h.look(LookAct {
+            job,
+            on: true,
+            why: Words::new("會刪資料"),
+            actor: Actor::Cli { seen },
+            editor: false,
+        })
+        .unwrap();
+        has(
+            &r.prompt(job),
+            &["審過後一定會停在「核准計畫」給使用者看。\n"],
+        );
+    }
+}

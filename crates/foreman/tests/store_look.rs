@@ -724,3 +724,74 @@ fn a_dropped_job_keeps_its_mark() {
     assert!(matches!(r, Err(StoreError::Refused(Refusal::Finished))));
     assert!(mark(&w, id).is_some());
 }
+
+/// 核准計畫那一關只看大小的表：風險改高擋不住，只靠標記停。
+fn sized() -> String {
+    let fact = "[facts.risk]\ntype = \"string\"\ngiven = true\n";
+    TABLE
+        .replace(
+            "fact = \"risk\", op = \"ne\", value = \"low\"",
+            "fact = \"size\", op = \"eq\", value = \"big\"",
+        )
+        .replace(
+            fact,
+            &format!("{fact}\n[facts.size]\ntype = \"string\"\ngiven = true\n"),
+        )
+}
+
+fn open_small(w: &mut World, key: &'static str) -> JobId {
+    let table = sized();
+    w.open_with(key, "計畫要不要看", &table, true, |j| {
+        j.given = [("risk", "high"), ("size", "small")]
+            .map(|(k, v)| (k.to_string(), Fact::Str(v.to_string())))
+            .into();
+        j.snapshot = snapshot_of(&table, ASKS);
+        j.brief.risk_why = Words::new("改字而已");
+    })
+}
+
+/// 先前沒標、審計畫的 AI 才說要：同一筆就要停。拿掉 `apply_in` 的 `row.held = true` 會紅。
+#[test]
+fn the_reviewer_holds_a_plan_whose_gate_ignores_risk() {
+    let mut w = World::empty("look-size-review");
+    for (key, answer, want) in [("yes", "會刪資料", "停 ok"), ("no", "不用", "code")] {
+        let id = open_small(&mut w, key);
+        to_direction(&w, id, true);
+        plan_reviewed(&w, id, Some(answer));
+        assert_eq!(at(&w, id), want, "{key}");
+    }
+}
+
+/// 計畫過了才標，換版時退回到核准計畫：照停。拿掉 `switch.rs` 帶著 `plan_held` 會紅。
+#[test]
+fn moving_back_to_the_plan_gate_stops_when_marked() {
+    let mut w = World::empty("look-move-back");
+    let publish = |w: &World, prompt: &str| {
+        let p = Publish {
+            snapshot: snapshot_of(&sized(), prompt),
+            trial: false,
+            why: Words::new("改題目").unwrap(),
+        };
+        w.h.publish_table(p, By::Cli).unwrap();
+    };
+    publish(&w, ASKS);
+    let id = open_small(&mut w, "a");
+    publish(&w, "新版也交 `look_first`。");
+    to_direction(&w, id, true);
+    plan_reviewed(&w, id, Some("不用"));
+    give(&w, id, true, None);
+    assert_eq!(at(&w, id), "停 merge");
+    hold(&w, id);
+    let back = SwitchAct {
+        job: id,
+        to: 2,
+        how: SwitchHow::MoveBack {
+            to: "ok".to_string(),
+        },
+        why: Words::new("重看計畫").unwrap(),
+        seen: now(&w, id).row.version,
+        by: By::Cli,
+    };
+    w.h.switch_table(back).unwrap();
+    assert_eq!(at(&w, id), "停 ok");
+}
