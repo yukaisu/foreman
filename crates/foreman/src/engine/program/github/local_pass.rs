@@ -1,31 +1,33 @@
-//! GitHub 因為付款失敗或到花費上限沒開機器跑檢查時（`no_machine.rs`），拿這台電腦整套跑過同樣內容、過了的結果代替。
-//! 等檢查（`wait_ci`）與合併（`merge`）共用 `stand_in`：沒開機器的要當成過，只准走這裡
-//! （`tests/github_local_pass.rs` 每一種不成立各有一列，兩格都跑）。這裡不跑檢查，只認「跑檢查」那格
+//! GitHub 上沒有這一版的檢查結果時，拿這台電腦整套跑過同樣內容、過了的結果代替。兩種（`Gap`）：付款失敗或到花費上限、
+//! 沒開機器跑（`no_machine.rs`）；專案根本沒有自動檢查（`no_ci.rs`）。
+//! 等檢查（`wait_ci`）與合併（`merge`）共用 `stand_in`：這兩種要當成過，只准走這裡
+//! （`tests/github_local_pass.rs` 與 `tests/github_no_checks.rs` 每一種不成立各有一列，兩格都跑）。這裡不跑檢查，只認「跑檢查」那格
 //! 或合併那格（`merge.rs` 的 `rerun`）跑出來的結果。
 //!
 //! 照順序查，任一項不成立或查不出來就停下、寫為什麼，不合。只有第 4 項不成立時，合併那格改成在這台電腦重跑（`Stand::Rerun`），
 //! 而且要第 5 項也成立才跑：不該跑的先擋掉，免得跑了二十分鐘才說不准合。
 //! 第 3 項之後、第 4 項之前先看反過來的：等檢查那格的派工單帶了「最近一次整套沒過」（`local_red`），內容跟 PR 這一版一模一樣、
 //! 之後沒重新登記過 → 直接當沒過（`Stand::Red`），不問 GitHub 准不准合：多半是合併那格剛檢查完退回來的，再等也不會好。
-//! 1. 每一關都是付款那句。別關跑完了沒在 `settle` 就擋過了。
+//! 1. 沒開機器的，每一關都是付款那句。別關跑完了沒在 `settle` 就擋過了。沒有自動檢查的由叫的一方先問過 `no_ci::look`。
 //! 2. 專案登記了檢查腳本，這次沒改到它：跑的一律是主分支那一版，新版還沒人驗過。
 //! 3. 沒改到 `.github/`：GitHub 上的檢查設定，腳本驗不到。
 //! 4. 手上有能用的結果：最近一次整套的結論是過、從那次開跑起沒重新登記過、那次跑的內容跟 PR 這一版一模一樣
 //!    （比 `tree_of`：推之前會把提交壓成一顆，編號不同、內容相同）。
-//! 5. 重問一次 GitHub：還是這一版（換了就等一輪重判），而且沒擋這張 PR（`mergeStateStatus`，不認得的字一律停）。
+//! 5. 重問一次 GitHub：還是這一版、沒有自動檢查的仍一個檢查都沒有（變了就等一輪重判），而且沒擋這張 PR（`mergeStateStatus`，不認得的字一律停）。
 //! 6. 這一版在 PR 留過言。沒有就查金鑰、留言，然後等一輪：查金鑰最久兩分鐘，手上的檢查已經舊了，
 //!    下一輪整個重問、重查一遍才算數。留言認裡面藏的記號，被砍重來、換到合併那格都不會再留一則。
 //!
-//! 保護不到：腳本沒包含 GitHub 上的哪幾步（留言寫明）；測試是 AI 寫的，結果可以謊報（`run_checks.rs` 檔頭）；
+//! 保護不到：腳本沒包含 GitHub 上的哪幾步（沒開機器的留言寫明）；測試是 AI 寫的，結果可以謊報（`run_checks.rs` 檔頭）；
 //! 有人按了重跑、GitHub 還沒建出第一關的那一兩秒。
 
 use super::super::Mark;
 use super::super::run_checks::git_path;
 use super::no_machine::{More, PAID_OUT, is_payment, stopped};
 use super::wait_ci::Off;
-use super::{Ctx, MERGE, Step, body::code, gh_json, have, short};
+use super::{Ctx, MERGE, Step, body::code, broken, gh_json, have, short};
+use crate::guard::prints::AGAIN;
 use crate::outbound::{self, Blocked};
-use crate::store::LocalPass;
+use crate::store::{LocalPass, LocalRed};
 use crate::taipei;
 use crate::workspace::{changed_under, git_dir, tree_of};
 
@@ -33,6 +35,59 @@ use crate::workspace::{changed_under, git_dir, tree_of};
 const GITHUB_DIR: &str = ".github";
 /// 停下的原因最多列幾個檔名：只要看得出是碰到檢查設定，全部列出來太長。
 const MAX_LISTED: usize = 3;
+
+/// GitHub 上為什麼沒有這一版的檢查結果。
+pub(super) enum Gap {
+    /// 有檢查，GitHub 沒開機器跑。
+    NotStarted(Off),
+    /// 專案沒有自動檢查（`no_ci::look` 說的）。
+    NoChecks,
+}
+
+impl Gap {
+    /// 停下的那段話，兩格共用。`why` 是這台電腦的結果為什麼不能代替，整句、自己帶句號。
+    pub(super) fn stopped(&self, number: i64, why: Option<&str>, more: More) -> Step {
+        if let Gap::NotStarted(off) = self {
+            return stopped(number, off, why, more);
+        }
+        let why = why.map(|w| format!("{w}\n")).unwrap_or_default();
+        // `no_machine::stopped` 一關都沒跑過時不提自己合，這裡提：那邊處理好付款 GitHub 就會跑，這邊永遠不會，不寫就沒有路走。
+        // 只有完全沒人檢查過、還有別的路的不提。
+        let next = match more {
+            More::Usual => format!(
+                "GitHub 不會替它跑檢查，重試也一樣：看過改動、確定要合，就自己在 GitHub 上合併，再回這裡{AGAIN}。"
+            ),
+            More::Unregistered { reruns: true } => {
+                format!("用 foreman project set 的 --checks 登記檢查腳本，再{AGAIN}。")
+            }
+            // 這一格不重跑、之前也沒有整套跑過：按重試一定再停一次。
+            More::Unregistered { reruns: false } => "用 foreman project set 的 --checks 登記檢查腳本，再按〔送回去修〕，會從寫程式那步重走、重跑檢查。".to_string(),
+            More::Passed => format!(
+                "處理好再{AGAIN}；看過改動、確定要合，也可以自己在 GitHub 上合併，再{AGAIN}。"
+            ),
+            More::Rule => format!(
+                "到 PR 頁看是哪一條規則；要有人審過的，請人在 PR 上按 Approve，再{AGAIN}。你有略過這道規則的權限的話，也可以自己在 GitHub 上合併，再{AGAIN}。"
+            ),
+            More::NoResult => format!(
+                "要 AI 改的：按〔送回去修〕，寫上哪裡沒過。不用改的：看過改動，自己在 GitHub 上合併，再回這裡{AGAIN}。"
+            ),
+            More::NotChecked => format!("到 PR 頁看是什麼擋著；要有人審過的，請人在 PR 上按 Approve，處理好再{AGAIN}。"),
+        };
+        Step::done(broken(format!(
+            "PR #{number} 一個檢查都沒有：{NO_CI}。\n{why}{next}"
+        )))
+    }
+
+    /// 接在別句前面的短說法。
+    pub(super) fn cause(&self) -> &'static str {
+        match self {
+            Gap::NotStarted(_) => "GitHub 沒有開機器",
+            Gap::NoChecks => NO_CI,
+        }
+    }
+}
+
+const NO_CI: &str = "這個專案在 GitHub 上沒有自動檢查";
 
 /// 這台電腦的結果能不能代替 GitHub 沒跑的檢查。
 pub(super) enum Stand {
@@ -51,28 +106,33 @@ pub(super) fn stand_in(
     ctx: &Ctx,
     number: i64,
     at: &str,
-    off: &Off,
+    gap: &Gap,
     fresh: Option<&LocalPass>,
     posted: &mut Option<String>,
     mark: Mark,
 ) -> Result<Stand, String> {
     let step = |step: Step| Ok(Stand::Step(step));
-    let stop = |why: Option<&str>, more: More| step(stopped(number, off, why, more));
-    if !is_payment(&off.said) {
+    let stop = |why: Option<&str>, more: More| step(gap.stopped(number, why, more));
+    if let Gap::NotStarted(off) = gap
+        && !is_payment(&off.said)
+    {
         return stop(None, More::Usual);
     }
     let no = |why: &str| format!("這台電腦的檢查結果不能代替：{why}。");
     let script = match may_stand(ctx, at)? {
         Ok(script) => script,
-        Err(why) => return stop(Some(&no(&why)), More::Usual),
+        Err(why) => {
+            let more = match ctx.ws.project.checks {
+                Some(_) => More::Usual,
+                None => More::Unregistered {
+                    reruns: ctx.action == MERGE,
+                },
+            };
+            return stop(Some(&no(&why)), more);
+        }
     };
-    // 重新登記過的不算數，落到下面停下。
-    let control = &ctx.ws.control;
-    if let Some(red) = &ctx.gh_order.local_red
-        && !red.re_registered
-        && have(control, &red.head)?
-        && tree_of(control, &red.head)? == tree_of(control, at)?
-    {
+    // 不算數的（例如重新登記過）落到下面停下。
+    if let Some(red) = just_failed(ctx, at)? {
         return Ok(Stand::Red(red.names.clone()));
     }
     let found = usable(ctx, at, fresh)?;
@@ -82,13 +142,26 @@ pub(super) fn stand_in(
         return stop(Some(&no(why)), More::NoResult);
     }
     let n = number.to_string();
-    let fields = "headRefOid,mergeStateStatus,comments";
+    let no_checks = matches!(gap, Gap::NoChecks);
+    let fields = if no_checks {
+        "headRefOid,mergeStateStatus,comments,statusCheckRollup"
+    } else {
+        "headRefOid,mergeStateStatus,comments"
+    };
     let v = match gh_json(ctx.gh.call(&["pr", "view", &n, "--json", fields], None)) {
         Ok(v) => v,
         Err(e) => return step(e),
     };
     mark("ci:looked")?;
     if v["headRefOid"] != at {
+        return step(Step::Wait);
+    }
+    // 看完清單之後才冒出檢查：不是「一個都沒有」了，下一輪重判。讀不到也不往下。
+    if no_checks
+        && v["statusCheckRollup"]
+            .as_array()
+            .is_none_or(|a| !a.is_empty())
+    {
         return step(Step::Wait);
     }
     let passed = match &found {
@@ -102,7 +175,7 @@ pub(super) fn stand_in(
         "BEHIND" | "DIRTY" | "UNKNOWN" => return step(Step::Wait),
         state => {
             let rule = state == "BLOCKED";
-            let guess = if rule {
+            let guess = if rule && !no_checks {
                 "，多半是設了「檢查沒過不准合」"
             } else {
                 ""
@@ -110,7 +183,7 @@ pub(super) fn stand_in(
             let more = match found {
                 Err(_) => More::NotChecked,
                 Ok(_) if rule => More::Rule,
-                Ok(_) => More::Usual,
+                Ok(_) => More::Passed,
             };
             let why = format!("{passed}，但 GitHub 不讓這張 PR 合（狀態 {state}{guess}）。");
             return stop(Some(&why), more);
@@ -126,7 +199,7 @@ pub(super) fn stand_in(
         return Ok(Stand::Green);
     }
     let repo = std::path::Path::new(&ctx.ws.project.path);
-    let text = comment(at, off, &script, local, &sign);
+    let text = comment(at, gap, &script, local, &sign);
     let why = match outbound::pr_comment(&ctx.gh, ctx.outbound, repo, &n, &text) {
         Ok(_) => {
             *posted = Some(at.to_string());
@@ -138,7 +211,21 @@ pub(super) fn stand_in(
         Err(Blocked::Error(why)) => format!("留言前查金鑰沒做完：{why}"),
     };
     let why = format!("{passed}，但要寫在 PR 上的留言沒送，所以先不往下：{why}。");
-    stop(Some(&why), More::Usual)
+    stop(Some(&why), More::Passed)
+}
+
+/// 同樣的內容剛才在這台電腦檢查沒過、之後沒重新登記過：回那一次。只有等檢查那格的派工單帶。
+pub(super) fn just_failed<'a>(ctx: &'a Ctx, at: &str) -> Result<Option<&'a LocalRed>, String> {
+    let control = &ctx.ws.control;
+    let Some(red) = &ctx.gh_order.local_red else {
+        return Ok(None);
+    };
+    let same = !red.re_registered
+        && git_dir(control).is_dir()
+        && have(control, &red.head)?
+        && have(control, at)?
+        && tree_of(control, &red.head)? == tree_of(control, at)?;
+    Ok(same.then_some(red))
 }
 
 /// 檔頭第 2、3 項：這一版准不准拿這台電腦的結果代替。准就回登記的腳本，不准回為什麼（裡層的 `Err`）。
@@ -209,23 +296,34 @@ fn counts(l: &LocalPass) -> String {
 }
 
 /// PR 上那則留言。不放測試名與輸出：那是 AI 寫的字。
-fn comment(at: &str, off: &Off, script: &str, l: &LocalPass, sign: &str) -> String {
+fn comment(at: &str, gap: &Gap, script: &str, l: &LocalPass, sign: &str) -> String {
     let flaky = match l.flaky {
         0 => String::new(),
         n => format!("，{n} 個第一次紅、單獨重跑才過"),
     };
-    let names: Vec<String> = off.names.iter().map(|n| code(n)).collect();
+    let (cause, more) = match gap {
+        Gap::NotStarted(off) => {
+            let names: Vec<String> = off.names.iter().map(|n| code(n)).collect();
+            (
+                format!("GitHub 沒有開機器跑這一版的檢查（{PAID_OUT}）"),
+                format!(
+                    "- GitHub 沒開機器的：{}\n\
+                     - 腳本不一定包含 GitHub 上的每一步，沒包含的這次沒有跑\n",
+                    names.join("、")
+                ),
+            )
+        }
+        Gap::NoChecks => (NO_CI.to_string(), String::new()),
+    };
     format!(
-        "GitHub 沒有開機器跑這一版的檢查（{PAID_OUT}），foreman 改看跑 foreman 那台電腦上的結果：過了。\n\n\
+        "{cause}，foreman 改看跑 foreman 那台電腦上的結果：過了。\n\n\
          - 這一版：{at}\n\
          - 跑了什麼：專案登記的檢查腳本 {}，主分支上那一版，整套\n\
          - 結果：{}{flaky}；{} {}（台北時間）跑完\n\
-         - GitHub 沒開機器的：{}\n\
-         - 腳本不一定包含 GitHub 上的每一步，沒包含的這次沒有跑\n\n{sign}\n",
+         {more}\n{sign}\n",
         code(script),
         counts(l),
         taipei::date(l.at),
-        taipei::clock(l.at, l.at),
-        names.join("、")
+        taipei::clock(l.at, l.at)
     )
 }

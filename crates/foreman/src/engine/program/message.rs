@@ -176,6 +176,10 @@ pub struct OrderGithub {
     /// 等檢查那一格才有：同一次檢查，結論是沒過的才帶。跟 `local` 分兩欄：漏讀一欄只會停下，不會把沒過的當成過。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_red: Option<LocalRed>,
+    /// 合併那一格才有：等檢查那格是靠這台電腦的結果判過的（`prs.local_only`），已經等過一次「沒有檢查」，不必再等。
+    /// 沒寫（舊的派工單）當 false：照等。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
     /// 多久查一次 GitHub、回錯後第一次隔多久再試（毫秒）；空的是 15 秒。只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_ms: Option<u64>,

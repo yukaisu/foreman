@@ -82,7 +82,7 @@ impl Gh {
         }
     }
 
-    /// 讀 `repos/<這個 repo>/<path>`。只讀：不收方法與欄位（`tests/only_outbound_sends.rs` 守只有 `no_machine.rs` 叫）。
+    /// 讀 `repos/<這個 repo>/<path>`。只讀：不收方法與欄位（`tests/only_outbound_sends.rs` 守只有 `no_machine.rs` 與 `no_ci.rs` 叫）。
     pub fn api(&self, path: &str) -> Result<GhOut, String> {
         match &self.mode {
             Mode::Fake { state, remote } => {

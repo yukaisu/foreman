@@ -421,7 +421,7 @@ function summaryBody(job, data, ctx) {
   const note = rows.some((r) => r?.dataset?.src) ? null : testsNote(data?.tests);
   rows.push(kv('檢查', note && warn(note)));
   // 做到好放最上面（沒開的是「自己合」，兩格不會同時有）。
-  // 按得到〔合併〕、GitHub 又沒跑完檢查的那句接在後面，排在三塊上面：放塊裡不捲就看不到，〔合併〕卻按得到。
+  // 按得到〔合併〕、GitHub 上又沒有完整檢查結果的那句接在後面，排在三塊上面：放塊裡不捲就看不到，〔合併〕卻按得到。
   rows.splice(top, 0,
     kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job)), kv('檢查', onlyHere(job) ? warn(ONLY_HERE) : null));
   // 沒人照做的話排最上面：按鈕寫「這幾句不用了」，一打開就要看得到是哪幾句。

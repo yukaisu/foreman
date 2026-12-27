@@ -1225,7 +1225,7 @@ pub struct PrSaid {
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.latest`，不沿用舊值。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub latest: bool,
-    /// `head` 的檢查 GitHub 沒跑完、是靠這台電腦的結果判過的：只有等檢查判綠的那一刻填真（`wait_ci.rs`），其他交回的、
+    /// GitHub 上沒有 `head` 完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、是靠這台電腦的結果判過的：只有等檢查判綠的那一刻填真（`wait_ci.rs`），其他交回的、
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.local_only`，不沿用舊值。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_only: bool,

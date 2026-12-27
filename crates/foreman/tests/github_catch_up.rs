@@ -176,7 +176,14 @@ fn the_merged_in_version_is_not_merged_while_ci_runs_or_is_red_even_on_a_second_
     let s = site("cu-ci");
     let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
-    let before = s.on_main("news", &[("news.txt", Some(b"x\n"))]);
+    // 專案有自動檢查：下面「沒有檢查」那段才是「該有卻沒有」。
+    let before = s.on_main(
+        "news",
+        &[
+            ("news.txt", Some(b"x\n")),
+            (".github/workflows/ci.yml", Some(b"on: push\n")),
+        ],
+    );
     s.hub_set(|st| st.faults.ci_default = FakeCi::Running);
     let why = broken(short_merge(&s, 6, &pr, &[&h]));
     assert!(why.contains("還沒有結果"), "{why}");

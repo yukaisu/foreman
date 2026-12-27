@@ -293,6 +293,7 @@ impl Site {
             asks_ci: false,
             local: None,
             local_red: None,
+            local_only: false,
             poll_ms: Some(10),
             no_checks_ms: Some(2_000),
             errors_ms: None,

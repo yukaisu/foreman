@@ -819,6 +819,14 @@ impl Reader {
             .optional()?)
     }
 
+    /// 這一版是等檢查那格靠這台電腦的結果判過的（`prs.local_only`）；沒開過 PR 是假。
+    /// 跟 `pr_row` 分開讀：那邊的 `PrSaid` 會整列寫回去，帶著舊值會把它留到不該留的版本。
+    pub fn pr_local_only(&self, job: JobId) -> Result<bool, StoreError> {
+        let sql = "SELECT local_only FROM prs WHERE job_id = ?1";
+        let row = self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+        Ok(row.unwrap_or(false))
+    }
+
     /// 這台電腦最近一次整套檢查：過的只有前者，沒過的只有後者，停下的、看不出結論的兩個都空。
     /// 先挑最新的再看結論：最近一次紅了，不能拿前一次過的。
     /// `re_registered` 比的是那次執行開始的時間，不是跑完的（`checks.at`）：用哪支腳本在開跑時就定了。

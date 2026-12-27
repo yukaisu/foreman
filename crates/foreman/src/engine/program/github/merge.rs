@@ -31,7 +31,9 @@
 //!    一樣叫 AI 在這件裡修。結果不能信的（時好時壞、一個都沒跑到、到時限、檔變了、收不光）停下，寫是哪一種：
 //!    不一定是程式寫錯，AI 改了也沒用。不准代替的不管是誰推的都停下，不跑；
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
-//!    全部跳過、從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 停下。跟第 8 步在同一個函式，
+//!    全部跳過 → 停下；從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 看專案是不是真的沒有自動檢查
+//!    （`no_ci.rs`）：沒有的跟沒開機器一樣走（看這台電腦的結果、要的話重跑），有的、看不清楚的停下。等檢查那格已經靠這台電腦判過的
+//!    （派工單的 `local_only`）不再等這段時間，專案有自動檢查的照等。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
 //! 8. `gh pr merge <號> --squash --match-head-commit <at> --subject "<PR 標題> (#<號>)" --body-file -`（內文見 `merge_message.rs`）：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
 //!    要排隊合併的 repo → 停下（還不支援）。GitHub 說專案的規則不准合（`held`）：這句話不講是哪條規則，走到這裡檢查剛看過是綠的，
@@ -67,8 +69,9 @@ use super::super::workspace::open::{fetch_main, fetch_main_and_settle};
 use super::super::workspace::ready;
 use super::super::workspace::rerun_mark::not_on_work_branch;
 use super::super::{BackgroundDone, Watched};
-use super::local_pass::Stand;
-use super::no_machine::{self, Known, More, settle};
+use super::local_pass::{Gap, Stand};
+use super::no_ci::{self, Look};
+use super::no_machine::{Known, settle};
 use super::push::{remote_head, work_branch};
 use super::wait_ci::Ci;
 use super::{
@@ -314,9 +317,42 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             Err(step) => return Ok(step),
         };
         let ci = match ci {
-            Ci::NotStarted(off) => {
+            Ci::NotStarted(off) => Err(Gap::NotStarted(off)),
+            Ci::Nothing => {
+                let since = match &first_seen {
+                    Some((h, t)) if *h == at => *t,
+                    _ => {
+                        let t = now_ms();
+                        first_seen = Some((at.clone(), t));
+                        t
+                    }
+                };
+                let due = now_ms() - since >= no_checks;
+                // 等檢查那格靠這台電腦判過的，已經等過一次：剛併好主分支的新版也不再等。
+                if !due && !ctx.gh_order.local_only {
+                    return Ok(Step::Wait);
+                }
+                match no_ci::look(&ctx, &at)? {
+                    Err(step) => return Ok(step),
+                    Ok(Look::None) => Err(Gap::NoChecks),
+                    // 上一版是 GitHub 沒開機器才看這台電腦的：它有檢查，新版的只是還沒出現。
+                    Ok(Look::Has(_)) if !due => return Ok(Step::Wait),
+                    Ok(Look::Has(why)) => {
+                        return Ok(Step::done(broken(format!(
+                            "PR #{} {which}（{}）一個檢查都沒有，不算過：{why}",
+                            pr.number,
+                            short(&at)
+                        ))));
+                    }
+                }
+            }
+            other => Ok(other),
+        };
+        let ci = match ci {
+            Ok(ci) => ci,
+            Err(gap) => {
                 let fresh = last.pass.as_ref();
-                match local_pass::stand_in(&ctx, pr.number, &at, &off, fresh, &mut posted, mark)? {
+                match local_pass::stand_in(&ctx, pr.number, &at, &gap, fresh, &mut posted, mark)? {
                     Stand::Step(step) => return Ok(step),
                     Stand::Green => Ci::Green,
                     // `Red` 走不到：派工單不帶沒過的那欄（`watch.rs`）。帶了會一直重跑到時限，不會合。
@@ -328,6 +364,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                             keeper: &keeper,
                             pr: said(&at, CHECKING, ours, Some(known.clone())),
                             at: &at,
+                            gap: &gap,
                             which,
                             ours,
                         };
@@ -335,14 +372,17 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                     }
                 }
             }
-            other => other,
         };
         match ci {
             Ci::Green => {}
             Ci::Running => return Ok(Step::Wait),
             // 上面換掉了，走不到；真的走到就停下，不當成過。
-            Ci::NotStarted(off) => {
-                return Ok(no_machine::stopped(pr.number, &off, None, More::Usual));
+            Ci::NotStarted(_) | Ci::Nothing => {
+                return Ok(Step::done(broken(format!(
+                    "PR #{} {which}（{}）在 GitHub 上沒有檢查結果，不算過；到 PR 頁看過再按重試",
+                    pr.number,
+                    short(&at)
+                ))));
             }
             // 這一版在控制程式那份裡（自己併的、AI 解完衝突的）：AI 改得到，退回去修。
             Ci::Red(names) if others::in_ours(control, &at)? => {
@@ -372,24 +412,6 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                     pr.number,
                     short(&at)
                 ))));
-            }
-            Ci::Nothing => {
-                let since = match &first_seen {
-                    Some((h, t)) if *h == at => *t,
-                    _ => {
-                        let t = now_ms();
-                        first_seen = Some((at.clone(), t));
-                        t
-                    }
-                };
-                if now_ms() - since >= no_checks {
-                    return Ok(Step::done(broken(format!(
-                        "PR #{} {which}（{}）一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
-                        pr.number,
-                        short(&at)
-                    ))));
-                }
-                return Ok(Step::Wait);
             }
         }
         // 主分支那顆的標題一律是 PR 標題：不帶的話，只有一個提交時有的專案設定會拿提交的標題（工作標題）。
@@ -507,7 +529,7 @@ const AFTER_ODD: &str = "只想再檢查一次：按〔放行重跑〕。每次�
 /// 檢查沒做完：不一定跟測試有關（登記的腳本不見了、關不住腳本），不叫人直接送回去修。
 const AFTER_STUCK: &str = "照上面寫的處理好，再按〔放行重跑〕；看得出是測試造成的，才按〔送回去修〕，要按兩次（卡片上面列出你說過的話時，按一次就交給 AI）。";
 
-/// 主分支併進來的那一版 GitHub 沒開機器跑：在這台電腦整套跑一次（該不該跑在 `local_pass.rs` 判完了）。
+/// 主分支併進來的那一版 GitHub 沒開機器跑、或專案沒有自動檢查：在這台電腦整套跑一次（該不該跑在 `local_pass.rs` 判完了）。
 struct Rerun<'a> {
     ctx: &'a Ctx<'a>,
     order: &'a ProgramOrder,
@@ -515,6 +537,8 @@ struct Rerun<'a> {
     /// 沒過時交回的 PR：`head` 是檢查的這一版。
     pr: PrSaid,
     at: &'a str,
+    /// GitHub 上為什麼沒有這一版的檢查結果。
+    gap: &'a Gap,
     /// 這一版怎麼來的（「把主分支併進來的那一版」）。
     which: &'a str,
     /// 這一版是自己把主分支併進來做出的。
@@ -540,9 +564,15 @@ impl Rerun<'_> {
             return Ok(self.stop(&not_on_work_branch(control)?));
         }
         if head(control)? != self.at {
-            return Ok(self.stop(
-                "這一版是別人推的，跟控制程式那份不一樣，這台電腦不跑它。請 GitHub 跑：處理好付款，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了再按〔放行重跑〕。",
-            ));
+            let way = match self.gap {
+                Gap::NotStarted(_) => {
+                    "請 GitHub 跑：處理好付款，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了再按〔放行重跑〕。"
+                }
+                Gap::NoChecks => "看過就自己在 GitHub 上合併，再按〔放行重跑〕。",
+            };
+            return Ok(self.stop(&format!(
+                "這一版是別人推的，跟控制程式那份不一樣，這台電腦不跑它。{way}"
+            )));
         }
         // 要跑很久：先拿掉「重試中」那句，不然畫面會一直掛著舊的。
         let _ = clear_retry(dir);
@@ -647,8 +677,12 @@ impl Rerun<'_> {
     }
 
     fn say(&self, why: &str) -> String {
+        let cause = match self.gap {
+            Gap::NotStarted(_) => "GitHub 沒有開機器檢查",
+            Gap::NoChecks => self.gap.cause(),
+        };
         format!(
-            "PR #{} 沒有合併：GitHub 沒有開機器檢查，{}（{}）改在這台電腦檢查。\n{why}",
+            "PR #{} 沒有合併：{cause}，{}（{}）改在這台電腦檢查。\n{why}",
             self.pr.number,
             self.which,
             short(self.at)
