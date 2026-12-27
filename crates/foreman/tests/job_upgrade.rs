@@ -3752,9 +3752,14 @@ fn the_report_ends_with_the_follow_up_until_it_is_done() {
 }
 
 /// 改版換過去之後才標「計畫要使用者本人看」的，換回舊版時風險不跟著變回低：變回低會整關跳過，標了卻沒停。
-/// 拿掉 `undo_upgrade` 的 `keep_high` 會紅。
+/// 拿掉 `undo_upgrade` 的 `keep_high` 會紅；條件不看風險的表，只拿掉其中的 `plan_held` 也會紅。
 #[test]
 fn undoing_an_upgrade_keeps_a_marked_plan_stopping() {
+    undo_keeps_a_marked_plan("undo-marked", "risk");
+    undo_keeps_a_marked_plan("undo-marked-size", "size");
+}
+
+fn undo_keeps_a_marked_plan(tag: &str, asks: &str) {
     let table = |title: &str| {
         format!(
             r#"title = "要不要看計畫"
@@ -3762,6 +3767,10 @@ name = "risky"
 format = 4
 
 [facts.risk]
+type = "string"
+given = true
+
+[facts.size]
 type = "string"
 given = true
 
@@ -3782,7 +3791,7 @@ kind = "gate"
 title = "核准計畫"
 ask = "approve_plan"
 reject_to = "draft"
-when = [{{ fact = "risk", op = "ne", value = "low" }}]
+when = [{{ fact = "{asks}", op = "ne", value = "low" }}]
 
 [[step]]
 id = "final"
@@ -3791,14 +3800,16 @@ title = "最後確認"
 "#
         )
     };
-    let r = rig("undo-marked");
+    let r = rig(tag);
     r.publish_snap(upgrade_snapshot(None), false);
     r.publish(&table("先看"), false);
     let open = |marked: bool| {
         let id =
             r.h.open_job(NewJob {
                 snapshot: snapshot_of(&table("先看"), "做一件事"),
-                given: BTreeMap::from([("risk".to_string(), Value::Str("low".to_string()))]),
+                given: ["risk", "size"]
+                    .map(|f| (f.to_string(), Value::Str("low".to_string())))
+                    .into(),
                 opening: Opening::StartNow,
                 brief: Brief {
                     risk_why: Words::new("改字而已"),

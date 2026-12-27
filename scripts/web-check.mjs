@@ -2513,6 +2513,11 @@ async function checkLook(browser, base, out) {
         for (const want of [who, more]) if (!said.includes(want)) say(`沒寫「${want}」`);
         if (!(await page.isChecked(box))) say('框沒勾著');
         if (await page.$('#panel input[data-button="B15"]')) say('還列〔計畫審過就直接做〕');
+        // 「已放行」標籤滑過去要多講一句還是會停。
+        if (name === 'plan') {
+          const tip = await page.getAttribute(`#board [data-job="${id}"] [data-grant="plan"]`, 'title', { timeout: 2000 }).catch(() => null);
+          if (!tip?.includes('還是會停')) say(`「已放行」標籤寫的是「${tip}」`);
+        }
         // 方向全文長，那列要捲下去才看得到：截圖截得到它。
         await page.evaluate(() => [...document.querySelectorAll('#panel .risk')].at(-1)?.scrollIntoView({ block: 'nearest' }));
         await snap(page, { path: join(out, `look-${name}-${width}.png`) });

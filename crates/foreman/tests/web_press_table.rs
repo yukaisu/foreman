@@ -660,6 +660,34 @@ fn the_look_box_is_listed_where_it_works() {
     }
 }
 
+/// 停在方向確認時移到「以後」的：卡沒在問方向，沒標的不列這個框（寫入那邊照收）。拿掉 `look_shows` 的 `direction` 會紅。
+#[test]
+fn a_shelved_direction_card_does_not_offer_the_look_box() {
+    let w = World::full("web-press-look-shelved");
+    let db = copy(&w, "look-shelved");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let h = writer.handle();
+    let reader = Reader::open(&db).unwrap();
+    let id = w.ids["risk_high"];
+    let page = || {
+        data::one_job(&reader, id, NOW, &Gate::new(true))
+            .unwrap()
+            .unwrap()
+    };
+    let before = page();
+    assert!(before["buttons"].get("B76").is_some(), "移走之前要有");
+    let seen = before["version"].as_i64().unwrap();
+    h.move_job(MoveAct {
+        job: id,
+        mv: Move::To(Shelf::Later),
+        actor: Actor::Web { seen },
+        grasp: None,
+    })
+    .unwrap();
+    let buttons = &page()["buttons"];
+    assert!(buttons.get("B76").is_none(), "{buttons}");
+}
+
 /// 停在合併那格給不給〔合併〕要三樣都對：原因、那格真的是合併、PR 還能合。少一樣就照舊給〔重試〕、不給〔合併〕。
 /// 舊版寫進資料檔的那句原因也認得（換版前就卡住的工作）。
 #[test]

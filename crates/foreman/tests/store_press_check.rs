@@ -252,7 +252,7 @@ fn grasp_is_written_with_the_place() {
 
 /// 勾了風險變高、取消勾回到低，歷史各記一筆；已經是那樣的、程式送的都不收。
 #[test]
-fn risk_can_be_ond_and_taken_back_at_the_direction_gate() {
+fn risk_can_be_raised_and_taken_back_at_the_direction_gate() {
     let w = World::full("press-check-risk");
     let id = w.ids["risk_low"];
     not_now(tick(&w, id, false, web(&w, id)), "沒標、已經是低再取消勾");

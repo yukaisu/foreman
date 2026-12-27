@@ -466,7 +466,7 @@ pub struct Row {
     pub input: &'static [&'static str],
     /// 成功後版本號加一（格式說明「版本號」那欄寫「加一」）。
     pub bumps: bool,
-    /// 只在判斷說能按時才列（不能按就整顆不畫）：〔計畫寫好先停下給我看〕。
+    /// 只在判斷說能按時才列（不能按就整顆不畫）：〔送回去修〕（B77）。
     pub only_if_can: bool,
     shows: Shows,
     judge: fn(&Seen) -> Result<Go, Why>,
@@ -598,6 +598,7 @@ fn pr_return(s: &Seen) -> Result<Go, Why> {
 }
 
 /// 〔計畫寫好先停下給我看〕：標了的在方向確認、核准計畫、沒停下等你又還沒合併時拿得掉；沒標的跟寫入那邊問同一支。
+/// 停在方向確認時移到「以後」「暫停」的，寫入那邊收、這裡不列：那張卡沒在問方向。
 fn look_shows(s: &Seen) -> bool {
     let direction = kind_is(s, YouKind::ConfirmDirection);
     if s.side.look.is_some() {
