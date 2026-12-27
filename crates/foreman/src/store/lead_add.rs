@@ -16,7 +16,7 @@ use crate::store::read::project_in;
 use crate::store::wake::open_run;
 use crate::store::writer::insert_job_under;
 use crate::store::{
-    Actor, Brief, By, JobId, Millis, NewJob, Opening, StoreError, Words, probe, risk,
+    Actor, Brief, By, JobId, JobRow, Millis, NewJob, Opening, StoreError, Words, probe, risk,
 };
 use foreman_core::decide::{ChildSpec, Note};
 use foreman_core::snapshot;
@@ -25,7 +25,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeMap;
 
 /// 一次最多加幾件。沒有量過：缺的多半是一兩件；歷史常寫「一次最多加」而那幾件真的都要，就調大。
-/// 隨程式附的題目（`tables/prompts/lead-wake.md`）還沒教 AI 怎麼加；教的時候這三個數字與下面的字數要寫進去，並加測試比對。
+/// 改這三個數字與下面的字數，`tables/prompts/lead-wake.md` 與 README 也要改（測試會比）。
 pub const ADD_EACH: usize = 3;
 /// 使用者沒再說話時累計最多加幾件；說任何一句就重新算。擋的是沒人看著時一直加。
 /// 沒有量過：過去一件大事多半切成 4～8 件。常常加滿、而且那些都有做就調大；使用者放棄過半就調小。
@@ -51,7 +51,7 @@ const REASON: &str = "為什麼";
 const ABOUT: &str = "說明";
 const WAITS: &str = "等";
 const PROJECT: &str = "專案";
-const FIELDS: [&str; 5] = [GOAL, REASON, ABOUT, WAITS, PROJECT];
+pub const FIELDS: [&str; 5] = [GOAL, REASON, ABOUT, WAITS, PROJECT];
 
 /// 字數上限：標題夠寫一句、為什麼兩三句、目標一段、說明一頁，擋的是把整份對話貼進來。沒有量過；歷史常寫「超過」而內容真的需要，就放寬。
 pub const TITLE_MAX: usize = 100;
@@ -326,6 +326,21 @@ pub(in crate::store) fn added(conn: &Connection, lead: JobId) -> Result<usize, S
          AND at > coalesce((SELECT max(at) FROM chat WHERE job_id = ?1 AND who = 'you'), -1)";
     let n: i64 = conn.query_row(sql, [lead], |r| r.get(0))?;
     Ok(usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+/// 除了統籌工作自己的，還寫得了哪幾個專案：底下的工作用到的（跟 `add_one` 收「專案」同一個條件），照名字排。
+/// 沒登記的不列：加改程式的會被 `add_one` 擋下，AI 照著填只會整批不加。
+pub(in crate::store) fn projects(
+    conn: &Connection,
+    row: &JobRow,
+) -> Result<Vec<String>, StoreError> {
+    let sql = "SELECT DISTINCT project FROM jobs \
+         WHERE parent_job = ?1 AND parent_run = ?2 AND project <> ?3 \
+         AND project IN (SELECT name FROM projects) ORDER BY project";
+    let run = open_run(&row.job).unwrap_or(-1);
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map(params![row.id, run, row.project], |r| r.get(0))?;
+    Ok(all.collect::<Result<_, _>>()?)
 }
 
 /// 現在加得了哪幾種：`MAY_OPEN` 裡發布過的。

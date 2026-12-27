@@ -267,6 +267,9 @@ pub struct MayAdd {
     pub tables: Vec<String>,
     /// 這次最多加幾件；0 是累計滿了。
     pub left: usize,
+    /// 寫得了哪幾個專案，統籌工作自己的排第一個；沒有別的可寫（或舊的派工單）是空的，不印。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<String>,
     /// 上次要加的沒有加，為什麼。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,

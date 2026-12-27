@@ -76,12 +76,16 @@ pub fn brief(
         let room = SAID_MAX.saturating_sub(count(&fresh));
         let (said, cut, left_out) = shorten(old.iter().map(|c| said_line(c)).collect(), room);
         let may_add = if prompt.contains(TEACHES_ADD) {
-            let (left, tables) = reader.may_add(row.id)?;
+            let (left, tables, mut projects) = reader.may_add(row)?;
+            if !projects.is_empty() {
+                projects.insert(0, row.project.clone());
+            }
             Some(MayAdd {
                 tables: (tables.iter())
                     .map(|(name, word)| format!("`{name}`：{word}"))
                     .collect(),
                 left,
+                projects,
                 refused: row.job.wake.refused.clone(),
             })
         } else {
@@ -225,6 +229,11 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
         let all = add.tables.join("\n- ");
         writeln!(text, "這次最多加 {} 件。\n- {all}", add.left)
     };
+    let can = add.left > 0 && !add.tables.is_empty();
+    if let ([own, others @ ..], true) = (&add.projects[..], can) {
+        let others = others.join("、");
+        let _ = writeln!(text, "\n`專案` 不寫就開在 {own}；也可以寫：{others}。");
+    }
 }
 
 /// 讀備忘第一行的「下次再看：2026-12-28 09:00」。回（排的時間, 沒排成的原因, 其餘備忘）；`now` 是題目上印的現在。

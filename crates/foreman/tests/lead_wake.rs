@@ -1,7 +1,7 @@
 //! 統籌工作底下有事時叫 AI 起來看：叫的時機、一次一個、看成才記、沒看成再試。
 //!
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒、跑巡查；AI 不真的起（`NoHand`），結果由測試照 `Event` 直接送。
-//! 砍掉重開那支的工人是 `Looker`：起過、交回過都記在它自己的檔，跟真的工人一樣重開後照檔接。
+//! 砍掉重開那幾支的工人是 `Looker`：起過、交回過都記在它自己的檔，跟真的工人一樣重開後照檔接。
 //! 題目印了什麼、派工單、時限、擋下的紀錄在 `lead_wake_flow.rs`；規則逐條在 `foreman-core` 的 `decide_scenarios.rs`（`wake_`）。
 //! 保護不到：真的 Claude Code 答得對不對。
 //! 統籌底下一律先開過工作：不然 `store/apply.rs` 的 `walk` 那道「開過子工作就不收沒做完」擋錯了也看不出來。
@@ -17,14 +17,15 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, By, JobId, MarkAct, Millis, Move, NewJob, Opening, Rearrange, RearrangeAct, Shelf,
-    StoreError, Words,
+    Act, Actor, By, JobId, MarkAct, Millis, Move, NewJob, Opening, Publish, Rearrange,
+    RearrangeAct, Shelf, StoreError, Words,
 };
 use foreman::worker::lead::brief;
 use foreman_core::decide::{
     ChildSpec, Event, Job, MAX_LOST, Note, Refusal, STUCK_HOURS, Status, WakeSeen, WakeWhy,
 };
 use foreman_core::snapshot::freeze;
+use foreman_core::table::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -944,7 +945,19 @@ impl Hand for Looker {
         // 看到停太久的就排 10 分鐘後再看一次。
         let stuck = f.why.iter().any(|w| matches!(w, WakeWhy::Stuck { .. }));
         let next = stuck.then_some(now + 600_000);
-        let text = serde_json::to_string(&(job, f.seen, next)).unwrap();
+        // 看到有一件結束、又有發布過的種類就加一件；不看加過沒，重複開才看得出來。
+        let ended = f.why.iter().any(|w| matches!(w, WakeWhy::Ended { .. }));
+        let kinds = reader.may_add(&row).unwrap().1;
+        let add: Vec<ChildSpec> = (kinds.iter().filter(|_| ended))
+            .map(|(table, _)| ChildSpec {
+                table: (*table).to_string(),
+                title: "AI 加的".to_string(),
+                facts: ["目標", "為什麼"]
+                    .map(|k| (k.to_string(), Value::Str("缺一塊".to_string())))
+                    .into(),
+            })
+            .collect();
+        let text = serde_json::to_string(&(job, f.seen, next, add)).unwrap();
         std::fs::write(self.file(run, "seen"), text).unwrap();
         if self.die_at_start > 0 {
             self.die_at_start -= 1;
@@ -966,7 +979,7 @@ impl Hand for Looker {
             if self.file(run, "sent").exists() {
                 continue;
             }
-            let (job, seen, next_at): (JobId, WakeSeen, Option<Millis>) =
+            let (job, seen, next_at, add): (JobId, WakeSeen, Option<Millis>, Vec<ChildSpec>) =
                 serde_json::from_str(&text).unwrap();
             let ev = Event::WakeDone {
                 run,
@@ -976,8 +989,8 @@ impl Hand for Looker {
                 cut: false,
                 next_at,
                 next_bad: None,
-                add: Vec::new(),
-                may_add: false,
+                add,
+                may_add: true,
             };
             match self.store.apply(Act::new(job, ev, P)) {
                 // 重開後再送一次被拒：之前其實收下了。
@@ -1109,6 +1122,28 @@ fn timers_killed_anywhere_are_each_seen_once() {
         );
         let wake = w.job(lead).wake;
         assert_eq!((wake.seen.stuck[&kid], wake.next_at), (1, None), "{name}");
+        died
+    });
+}
+
+/// AI 看到一件結束就在底下加一件：砍在哪裡，加的都剛好一件。
+#[test]
+fn killed_anywhere_what_it_adds_is_opened_once() {
+    kill_everywhere(|name, kill| {
+        let (mut w, lead, kids) = World::new(&format!("add-kill-{name}"), LEAD, 2);
+        let publish = Publish {
+            snapshot: new(&GATE.replace("gate1", "topic")).snapshot,
+            trial: false,
+            why: Words::new("第一版").unwrap(),
+        };
+        (w.writer.handle().publish_table(publish, By::Cli)).unwrap();
+        let died = run_through(&mut w, lead, kill, |w, round| match round {
+            2 => w.end(kids[0]),
+            9 => drop(w.say(lead, "先做匯出")),
+            _ => {}
+        });
+        let added = "SELECT count(*) FROM jobs WHERE title = 'AI 加的'";
+        assert_eq!(w.sql(added), 1, "{name}");
         died
     });
 }
