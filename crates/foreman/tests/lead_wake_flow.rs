@@ -11,7 +11,7 @@ mod store_common;
 use flow_common::{Answer, Flow, brief, flow};
 use foreman::cmd_job::text::{Steps, note};
 use foreman::cmd_run::runs_dir;
-use foreman::store::{Actor, By, JobId, MarkAct, Move, NewJob, Publish, Shelf, Words};
+use foreman::store::{Actor, By, JobId, MarkAct, Move, NewJob, Project, Publish, Shelf, Words};
 use foreman::taipei::{date_clock, minute};
 use foreman::worker::lead::{MEMO_MAX, NEXT_DAYS, NEXT_MIN, next_look, push, shorten};
 use foreman::worker::message::{LeadBrief, MayAdd, ORDER_FILE, Order, Outcome, SAY_DIR, run_dir};
@@ -103,13 +103,15 @@ fn part(text: &str, title: &str) -> String {
     rest.split("\n## ").next().unwrap().trim().to_string()
 }
 
-/// 累計滿了、一種都沒發布：寫明現在不能加，不列種類。
+/// 累計滿了、一種都沒發布：寫明現在不能加，不列種類，也不提專案。
 #[test]
 fn the_prompt_says_when_nothing_can_be_added() {
     let told = |left: usize, tables: &[&str]| {
         let may_add = Some(MayAdd {
             tables: tables.iter().map(|t| (*t).to_string()).collect(),
             left,
+            projects: ["foreman", "argus", "findmybook"].map(String::from).into(),
+            no_code: vec!["argus".to_string()],
             refused: None,
         });
         let mut text = String::new();
@@ -125,11 +127,20 @@ fn the_prompt_says_when_nothing_can_be_added() {
         full.starts_with("現在不能再加：") && !full.contains("`topic`"),
         "{full}"
     );
-    assert!(told(3, &[]).starts_with("現在一種都不能加："));
-    assert_eq!(
-        told(1, &["`topic`：討論"]),
-        "這次最多加 1 件。\n- `topic`：討論"
-    );
+    let none = told(3, &[]);
+    assert!(none.starts_with("現在一種都不能加："));
+    for text in [&full, &none] {
+        assert!(
+            !text.contains("`專案`") && !text.contains("改程式的"),
+            "{text}"
+        );
+    }
+    let some = told(1, &["`topic`：討論"]);
+    let head = "這次最多加 1 件。\n- `topic`：討論\n\n`專案` 不寫就開在 foreman；也可以寫：argus、findmybook。\n\n改程式的（小修也算）現在還不能開在：argus。";
+    assert!(some.starts_with(head), "{some}");
+    // 升版前寫的派工單沒有這一欄：照樣讀得進來。
+    let old: MayAdd = serde_json::from_str(r#"{"tables":[],"left":1}"#).unwrap();
+    assert!(old.projects.is_empty() && old.no_code.is_empty());
 }
 
 #[test]
@@ -247,6 +258,10 @@ fn only_a_prompt_that_teaches_it_may_add() {
                 part(&asked, "可以加的工作"),
                 "這次最多加 3 件。\n- `topic`：討論"
             );
+            assert!(
+                asked_with_argus(&mut f, job)
+                    .ends_with("- `topic`：討論\n\n`專案` 不寫就開在 foreman；也可以寫：argus。")
+            );
             let why = part(&asked, "上次要加的工作沒有加");
             assert!(why.starts_with("第 1 件的種類「lead」不能加"), "{why}");
             assert_eq!(titles, ["手機看一次"]);
@@ -255,6 +270,34 @@ fn only_a_prompt_that_teaches_it_may_add() {
             assert!(titles.is_empty(), "舊題目也開了：{titles:?}");
         }
     }
+}
+
+/// 底下多一件別的專案（登記過的）的工作再叫一次，回題目「可以加的工作」那段。
+fn asked_with_argus(f: &mut Flow, job: JobId) -> String {
+    let argus = Project {
+        name: "argus".to_string(),
+        path: "/tmp/argus".into(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        pick: None,
+        ui_paths: None,
+        lessons: None,
+        pr_title: None,
+        keep_running: None,
+        only_you: None,
+    };
+    f.h.set_project(argus, By::Cli).unwrap();
+    let kid = NewJob {
+        project: "argus".to_string(),
+        snapshot: snapshot_of(GATE, ""),
+        given: Default::default(),
+        ..new_job("別的專案的")
+    };
+    f.h.open_job_under(kid, Some(job)).unwrap();
+    say(f, job, "再看");
+    rounds(f, 3);
+    part(&f.asked("run", 4), "可以加的工作")
 }
 
 /// 記下這幾段對話（編號 `s-0` 起），回 `job show` 印的。

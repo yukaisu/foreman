@@ -16,7 +16,7 @@ use crate::store::read::project_in;
 use crate::store::wake::open_run;
 use crate::store::writer::insert_job_under;
 use crate::store::{
-    Actor, Brief, By, JobId, Millis, NewJob, Opening, StoreError, Words, probe, risk,
+    Actor, Brief, By, JobId, JobRow, Millis, NewJob, Opening, StoreError, Words, probe, risk,
 };
 use foreman_core::decide::{ChildSpec, Note};
 use foreman_core::snapshot;
@@ -25,7 +25,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeMap;
 
 /// 一次最多加幾件。沒有量過：缺的多半是一兩件；歷史常寫「一次最多加」而那幾件真的都要，就調大。
-/// 隨程式附的題目（`tables/prompts/lead-wake.md`）還沒教 AI 怎麼加；教的時候這三個數字與下面的字數要寫進去，並加測試比對。
+/// 改這三個數字與下面的字數，`tables/prompts/lead-wake.md` 與 README 也要改（測試會比）。
 pub const ADD_EACH: usize = 3;
 /// 使用者沒再說話時累計最多加幾件；說任何一句就重新算。擋的是沒人看著時一直加。
 /// 沒有量過：過去一件大事多半切成 4～8 件。常常加滿、而且那些都有做就調大；使用者放棄過半就調小。
@@ -51,7 +51,7 @@ const REASON: &str = "為什麼";
 const ABOUT: &str = "說明";
 const WAITS: &str = "等";
 const PROJECT: &str = "專案";
-const FIELDS: [&str; 5] = [GOAL, REASON, ABOUT, WAITS, PROJECT];
+pub const FIELDS: [&str; 5] = [GOAL, REASON, ABOUT, WAITS, PROJECT];
 
 /// 字數上限：標題夠寫一句、為什麼兩三句、目標一段、說明一頁，擋的是把整份對話貼進來。沒有量過；歷史常寫「超過」而內容真的需要，就放寬。
 pub const TITLE_MAX: usize = 100;
@@ -320,7 +320,7 @@ fn waits(
 }
 
 /// 使用者最後一次對這件統籌工作說話之後，它的 AI 加了幾件（後來拿出去、放棄的照算）。使用者自己加的沒有寫為什麼，不算。
-pub(in crate::store) fn added(conn: &Connection, lead: JobId) -> Result<usize, StoreError> {
+fn added(conn: &Connection, lead: JobId) -> Result<usize, StoreError> {
     let sql = "SELECT count(*) FROM history WHERE job_id = ?1 AND kind = 'child_added' \
          AND json_extract(note, '$.why') IS NOT NULL \
          AND at > coalesce((SELECT max(at) FROM chat WHERE job_id = ?1 AND who = 'you'), -1)";
@@ -328,8 +328,70 @@ pub(in crate::store) fn added(conn: &Connection, lead: JobId) -> Result<usize, S
     Ok(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
+/// 除了統籌工作自己的，還寫得了哪幾個專案：底下的工作用到的（跟 `add_one` 收「專案」同一個條件），照名字排。
+/// 沒登記的不列：加改程式的會被 `add_one` 擋下，AI 照著填只會整批不加。登記了還沒查過的照列，討論與量測加得了（`no_code`）。
+fn projects(conn: &Connection, row: &JobRow) -> Result<Vec<String>, StoreError> {
+    let sql = "SELECT DISTINCT project FROM jobs \
+         WHERE parent_job = ?1 AND parent_run = ?2 AND project <> ?3 \
+         AND project IN (SELECT name FROM projects) ORDER BY project";
+    let run = open_run(&row.job).unwrap_or(-1);
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map(params![row.id, run, row.project], |r| r.get(0))?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
+/// `names` 裡現在開不了改程式的：沒登記、還沒查過跑得起來。跟開的時候擋的是同一個判斷（`probe::not_ready`），
+/// 題目先講，AI 才不會照填、整批不加。會改程式的一種都沒發布時是空的。
+/// 步驟表讀不懂的跳過、查的結果讀不懂的當成開不了：真的去加時會再擋一次，不該因此整份題目組不出來、AI 叫不起來。
+fn no_code(conn: &Connection, kinds: &Kinds, names: &[String]) -> Result<Vec<String>, StoreError> {
+    let mut tables = Vec::new();
+    for (kind, _) in kinds {
+        if let Some(s) = current_table(conn, kind)? {
+            tables.extend(snapshot::thaw(&s.fingerprint, s.body.as_bytes()).map(|f| f.table));
+        }
+    }
+    tables.retain(probe::opens_workspace);
+    let mut all = Vec::new();
+    for name in names {
+        let check = probe::read(conn, name);
+        let blocked = |t| match &check {
+            Ok(Some(c)) => probe::not_ready(name, c, t).is_some(),
+            Ok(None) | Err(_) => true,
+        };
+        if tables.iter().any(blocked) {
+            all.push(name.clone());
+        }
+    }
+    Ok(all)
+}
+
+/// 統籌工作的 AI 這次加得了什麼，題目照它印。
+pub struct Room {
+    /// 最多幾件。
+    pub left: usize,
+    pub kinds: Kinds,
+    /// 除了統籌工作自己的，還寫得了哪幾個專案。
+    pub projects: Vec<String>,
+    /// 自己的與 `projects` 裡，現在開不了改程式的。
+    pub no_code: Vec<String>,
+}
+
+pub(in crate::store) fn room(conn: &Connection, row: &JobRow) -> Result<Room, StoreError> {
+    let left = ADD_TOTAL.saturating_sub(added(conn, row.id)?).min(ADD_EACH);
+    let kinds = open_now(conn)?;
+    let projects = projects(conn, row)?;
+    let names = [std::slice::from_ref(&row.project), &projects[..]].concat();
+    let no_code = no_code(conn, &kinds, &names)?;
+    Ok(Room {
+        left,
+        kinds,
+        projects,
+        no_code,
+    })
+}
+
 /// 現在加得了哪幾種：`MAY_OPEN` 裡發布過的。
-pub(in crate::store) fn open_now(conn: &Connection) -> Result<Kinds, StoreError> {
+fn open_now(conn: &Connection) -> Result<Kinds, StoreError> {
     let mut all = Vec::new();
     for (name, word) in MAY_OPEN {
         let sql = "SELECT EXISTS (SELECT 1 FROM tables WHERE name = ?1 AND current IS NOT NULL)";

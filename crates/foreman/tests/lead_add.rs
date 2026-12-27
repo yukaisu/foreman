@@ -2,6 +2,7 @@
 //!
 //! 邊界：真的資料檔與寫入的執行緒、隨程式附的四張步驟表（正式的檔）；AI 不真的起，叫起來與看完由測試照 `Event` 送。
 //! 題目印什麼、AI 交的怎麼走到這裡在 `lead_wake_flow.rs`；過 10 分鐘再叫在 `lead_wake.rs`。
+//! 正式的題目檔（`tables/prompts/lead-wake.md`）也在這裡查：寫的數字、不能做的四樣、例子開不開得成。
 //! 保護不到：真的 Claude Code 填不填得對（上線後在測試環境走一次）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,12 +13,13 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    ABOUT_MAX, ADD_AGAIN_MIN, ADD_EACH, ADD_TOTAL, Act, Actor, By, Changed, GOAL_MAX, GrantAct,
-    GrantWhat, JobId, JobRow, LookAct, MAY_OPEN, MarkAct, Millis, NewJob, Opening, Project,
-    Publish, REASON_MAX, StoreError, TITLE_MAX, Words,
+    ABOUT_MAX, ADD_AGAIN_MIN, ADD_EACH, ADD_TOTAL, Act, Actor, By, Changed, FIELDS, GOAL_MAX,
+    GrantAct, GrantWhat, JobId, JobRow, LookAct, MAY_OPEN, MarkAct, Millis, NewJob, Opening,
+    Project, Publish, REASON_MAX, StoreError, TITLE_MAX, Words,
 };
 use foreman::web::data;
 use foreman::web::source::Ask;
+use foreman::worker::lead::brief;
 use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Event, Note, Refusal, Status};
 use foreman_core::needs_you::ask_at;
@@ -559,20 +561,23 @@ fn the_total_counts_only_what_the_ai_added_since_you_last_spoke() {
     for _ in 0..3 {
         look(ADD_EACH);
     }
-    assert_eq!(w.reader().may_add(w.lead).unwrap().0, ADD_TOTAL - 9);
+    assert_eq!(
+        w.reader().may_add(&w.row(w.lead)).unwrap().left,
+        ADD_TOTAL - 9
+    );
     look(2);
     let why = format!("使用者沒再說話時累計最多加 {ADD_TOTAL} 件，已經加了 9 件、這次 2 件");
     let said = w.told();
     assert!(said.iter().any(|s| s.contains(&why)), "{said:#?}");
     look(1);
-    assert_eq!(w.reader().may_add(w.lead).unwrap().0, 0, "滿了");
+    assert_eq!(w.reader().may_add(&w.row(w.lead)).unwrap().left, 0, "滿了");
     let jobs = w.int("SELECT count(*) FROM jobs WHERE title = '手機寬度看一次'");
     assert_eq!(jobs, 10);
     look(1);
     let sql = "SELECT count(*) FROM jobs WHERE title = '手機寬度看一次'";
     assert_eq!(w.int(sql), 10, "第 11 件不收");
     w.say();
-    assert_eq!(w.reader().may_add(w.lead).unwrap().0, ADD_EACH);
+    assert_eq!(w.reader().may_add(&w.row(w.lead)).unwrap().left, ADD_EACH);
     w.later(MIN);
     look(1);
     assert_eq!(w.int(sql), 11);
@@ -704,4 +709,224 @@ fn only_the_first_refusal_in_a_row_asks_again() {
     assert_eq!(w.row(w.lead).job.wake.refused, None);
     w.add(bad());
     assert!(w.row(w.lead).job.wake.again_at.is_some());
+}
+
+const PROMPT: &str = include_str!("../../../tables/prompts/lead-wake.md");
+
+/// 題目檔「在底下加工作」那一節。別節也有「10 分鐘」「1000 字」，整份找會漏掉寫錯的。
+fn taught() -> &'static str {
+    let (_, rest) = PROMPT.split_once("\n## 在底下加工作\n").unwrap();
+    rest.split("\n## ").next().unwrap()
+}
+
+/// 題目與 README 寫的上限、分鐘、字數、欄名跟程式用的是同一組。
+#[test]
+fn the_numbers_taught_match_the_code() {
+    let text = taught();
+    let [goal, reason, about, waits, project] = FIELDS;
+    for want in [
+        format!("- 一次最多 {ADD_EACH} 件；使用者沒再說話時，累計最多 {ADD_TOTAL} 件。"),
+        format!("整批都不加，{ADD_AGAIN_MIN} 分鐘後再叫你一次"),
+        format!("- `title`：一句話，最多 {TITLE_MAX} 字。"),
+        format!("  - `{goal}`（必填）：做完要得到什麼，最多 {GOAL_MAX} 字。"),
+        format!("  - `{reason}`（必填）：為什麼要加，最多 {REASON_MAX} 字；"),
+        format!("  - `{about}`：背景，最多 {ABOUT_MAX} 字。"),
+        format!("  - `{waits}`："),
+        format!("  - `{project}`："),
+    ] {
+        assert!(text.contains(&want), "題目檔沒有「{want}」");
+    }
+    assert_eq!(text.matches("\n  - `").count(), FIELDS.len(), "多寫了欄位");
+    let readme = include_str!("../../../README.md");
+    for want in [
+        format!("- 一次最多 {ADD_EACH} 件；你沒再說話時累計最多 {ADD_TOTAL} 件"),
+        format!("「{reason}」最多 {REASON_MAX} 字，換行會收成一行"),
+        format!("{ADD_AGAIN_MIN} 分鐘後再叫它看一次`"),
+    ] {
+        assert!(readme.contains(&want), "README 沒有「{want}」");
+    }
+}
+
+#[test]
+fn the_prompt_names_the_four_things_it_may_not_do() {
+    let line = (taught().lines()).find(|l| l.starts_with("不歸你做的："));
+    let line = line.expect("沒有「不歸你做的」那段");
+    for want in [
+        "放棄工作",
+        "替使用者核准或給授權",
+        "收掉這件統籌工作",
+        "拿掉「要使用者本人看」的標記",
+    ] {
+        assert!(line.contains(want), "沒寫「{want}」：{line}");
+    }
+}
+
+/// 用正式的 `lead` 表開的統籌工作。
+fn shipped_lead(name: &str) -> World {
+    let mut w = world(name);
+    let lead = NewJob {
+        snapshot: shipped("lead"),
+        ..start(LEAD, "讓匯出好用")
+    };
+    w.lead = w.h.open_job(lead).unwrap();
+    w
+}
+
+/// 用正式的表開的：題目會印可以加的工作、交的也收。題目檔拿掉 `children` 那個字會紅。
+#[test]
+fn the_shipped_lead_teaches_how_to_add() {
+    let w = shipped_lead("taught");
+    let r = readable(w.reader().job(w.lead).unwrap().unwrap());
+    let frozen = shipped("lead");
+    let frozen = foreman_core::snapshot::thaw(&frozen.fingerprint, frozen.body.as_bytes()).unwrap();
+    let prompt = &frozen.files["prompts/lead-wake.md"];
+    let (lead, _) = brief(&w.reader(), NOW, &r, prompt).unwrap();
+    let add = lead.may_add.expect("題目沒教怎麼加");
+    assert_eq!((add.left, add.tables.len()), (ADD_EACH, MAY_OPEN.len()));
+}
+
+/// 題目裡的例子照抄就開得成：兩件，第二件等底下那件與第一件。
+#[test]
+fn the_example_in_the_prompt_really_opens() {
+    let w = shipped_lead("example");
+    let kid = w.kid();
+    let text = taught();
+    let (from, to) = (text.find("[{").unwrap(), text.find("}]").unwrap() + 2);
+    let mut specs: Vec<ChildSpec> = serde_json::from_str(&text[from..to]).unwrap();
+    let Some(Value::Str(waits)) = specs[1].facts.get_mut("等") else {
+        panic!("例子的第二件沒寫等誰");
+    };
+    assert!(waits.contains("22"), "{waits}");
+    *waits = waits.replace("22", &kid.to_string());
+    w.add(specs);
+    assert_eq!(w.jobs(), kid + 2, "{:#?}", w.told());
+    let waits = "SELECT group_concat(waits_for) FROM \
+         (SELECT waits_for FROM job_waits WHERE job_id = (SELECT max(id) FROM jobs) ORDER BY 1)";
+    let conn = rusqlite::Connection::open(&w.db).unwrap();
+    let waits: String = conn.query_row(waits, [], |r| r.get(0)).unwrap();
+    assert_eq!(waits, format!("{kid},{}", kid + 1));
+}
+
+/// 底下有登記過的別的專案的工作：列得出來，照著寫就開在那個專案。沒登記的不列，寫了也加不成改程式的。
+#[test]
+fn a_project_it_is_told_about_really_works() {
+    let w = world("projects");
+    let kid = |project: &str| {
+        let project = project.to_string();
+        let kid = NewJob {
+            project,
+            ..start(KID, "別的專案的")
+        };
+        w.h.open_job_under(kid, Some(w.lead)).unwrap();
+    };
+    let told = || w.reader().may_add(&w.row(w.lead)).unwrap().projects;
+    kid("foreman");
+    kid("沒登記的");
+    assert!(told().is_empty(), "{:?}", told());
+    // 登記過、底下沒有工作用它的，寫了也不收，所以不列。
+    w.h.set_project(project("argus"), By::Cli).unwrap();
+    mark_checked(&w.db, "argus");
+    let elsewhere = NewJob {
+        project: "argus".to_string(),
+        ..start(KID, "不在底下的")
+    };
+    w.h.open_job(elsewhere).unwrap();
+    assert!(told().is_empty(), "{:?}", told());
+    kid("argus");
+    assert_eq!(told(), ["argus"]);
+    w.add(vec![ok("code-change", &[("專案", &told()[0])])]);
+    assert_eq!(w.row(w.jobs()).project, "argus");
+}
+
+/// 收到一半資料檔出錯（跟程式被砍一樣，那次寫入整個退掉）：什麼都沒多；再收同一份結果，工作與「看完了」各剛好一份。
+#[test]
+fn cut_off_halfway_leaves_nothing_and_the_same_result_works_again() {
+    let w = world("halfway");
+    let ev = w.woken(vec![ok("topic", &[]), ok("report", &[])], true);
+    let sql = |s: &str| {
+        let conn = rusqlite::Connection::open(&w.db).unwrap();
+        conn.execute_batch(s).unwrap();
+    };
+    sql(
+        "CREATE TRIGGER boom BEFORE INSERT ON history WHEN NEW.kind = 'child_added' \
+         AND EXISTS (SELECT 1 FROM history WHERE kind = 'child_added') \
+         BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    );
+    let before = dump(&w.db);
+    let r = send(&w.h, w.lead, ev.clone(), P);
+    assert!(
+        matches!(&r, Err(StoreError::Db(e)) if e.contains("boom")),
+        "{r:?}"
+    );
+    assert_eq!(dump(&w.db), before, "留下了一半");
+    sql("DROP TRIGGER boom");
+    send(&w.h, w.lead, ev.clone(), P).unwrap();
+    assert!(send(&w.h, w.lead, ev, P).is_err(), "同一份收了兩次");
+    let count = |kind: &str| {
+        w.int(&format!(
+            "SELECT count(*) FROM history WHERE kind = '{kind}'"
+        ))
+    };
+    assert_eq!(
+        (w.jobs(), count("child_added"), count("wake_done")),
+        (3, 2, 1)
+    );
+}
+
+/// 登記過、還沒查過跑不跑得起來的專案：照列，但寫明開不了改程式的；統籌工作自己的專案也一樣。查過就不寫。
+#[test]
+fn it_is_told_where_code_cannot_be_changed_yet() {
+    let w = world("no-code");
+    w.h.set_project(project("argus"), By::Cli).unwrap();
+    let kid = NewJob {
+        project: "argus".to_string(),
+        ..start(KID, "別的專案的")
+    };
+    w.h.open_job_under(kid, Some(w.lead)).unwrap();
+    let told = |lead| {
+        let room = w.reader().may_add(&w.row(lead)).unwrap();
+        (room.projects, room.no_code)
+    };
+    let argus = || vec!["argus".to_string()];
+    assert_eq!(told(w.lead), (argus(), argus()));
+    // 真的帶進題目。
+    let add = || {
+        let r = readable(w.reader().job(w.lead).unwrap().unwrap());
+        let (lead, _) = brief(&w.reader(), NOW, &r, PROMPT).unwrap();
+        lead.may_add.unwrap()
+    };
+    assert_eq!(add().projects, ["foreman", "argus"]);
+    assert_eq!(add().no_code, argus());
+    let there = |table| vec![ok(table, &[("專案", "argus")])];
+    for table in ["code-change", "small-fix"] {
+        let jobs = w.jobs();
+        w.add(there(table));
+        assert_eq!(w.jobs(), jobs, "{table} 不該加得成");
+    }
+    for table in ["topic", "report"] {
+        let jobs = w.jobs();
+        w.add(there(table));
+        assert_eq!(w.jobs(), jobs + 1, "{table} 加得成");
+    }
+    let nowhere = NewJob {
+        project: "不分專案".to_string(),
+        ..start(LEAD, "跨專案的")
+    };
+    let nowhere = w.h.open_job(nowhere).unwrap();
+    assert_eq!(told(nowhere), (vec![], vec!["不分專案".to_string()]));
+    mark_checked(&w.db, "argus");
+    assert_eq!(told(w.lead), (argus(), vec![]));
+    // 查的結果、步驟表讀不懂：題目照樣組得出來。
+    let sql = |s: &str| {
+        let conn = rusqlite::Connection::open(&w.db).unwrap();
+        assert_eq!(conn.execute(s, []).unwrap(), 1, "{s}");
+    };
+    sql("UPDATE projects SET check_found = '[3]' WHERE name = 'argus'");
+    assert_eq!(add().no_code, argus());
+    mark_checked(&w.db, "argus");
+    sql(
+        "UPDATE snapshots SET body = CAST(replace(CAST(body AS TEXT), '\"snapshot\":1', '\"snapshot\":99') AS BLOB) \
+         WHERE fingerprint = (SELECT v.fingerprint FROM table_versions v WHERE v.name = 'small-fix')",
+    );
+    assert!(add().no_code.is_empty());
 }

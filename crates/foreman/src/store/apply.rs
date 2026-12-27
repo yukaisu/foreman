@@ -2931,7 +2931,7 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
 }
 
 /// 一張表登記的現行版；沒發布過回 `None`。
-fn current_table(tx: &Transaction, name: &str) -> Result<Option<Snapshot>, StoreError> {
+fn current_table(tx: &Connection, name: &str) -> Result<Option<Snapshot>, StoreError> {
     let table: Option<(String, Vec<u8>)> = tx
         .query_row(
             "SELECT v.fingerprint, s.body FROM tables t \
