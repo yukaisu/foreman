@@ -156,7 +156,8 @@ pub fn label(code: &str) -> &str {
 /// 合併後你電腦上那份沒跟著更新（`alerts.subject` 填專案名；更新好了收掉）、
 /// 通知送不到 Google Chat（送到了、或不送了就收掉）、
 /// 這一版程式附的步驟表跟登記的現行版不同（`alerts.subject` 填哪一種；發布了就收掉）、
-/// 大檢查沒過、沒有新結果、或它的定時停了這些（`alerts.subject` 填哪一種；好了就收掉）。
+/// 大檢查沒過、沒有新結果、或它的定時停了這些（`alerts.subject` 填哪一種；好了就收掉）、
+/// 電腦上其他定時工作停了、沒做成（`alerts.subject` 填清單裡的名字，清單自己的事填空字串；好了就收掉）。
 pub const ALERT_KINDS: &[&str] = &[
     "claude_check",
     "upgrade",
@@ -170,6 +171,7 @@ pub const ALERT_KINDS: &[&str] = &[
     "notify",
     "tables",
     "batch",
+    "timer",
 ];
 
 /// 額度算哪一段（`account_usage.span`）：5 小時、7 天。

@@ -368,6 +368,8 @@ mod table_real;
 mod table_versions;
 #[path = "../test_parallel_script.rs"]
 mod test_parallel_script;
+#[path = "../timer_watch.rs"]
+mod timer_watch;
 #[path = "../topic_flow.rs"]
 mod topic_flow;
 #[path = "../upgrade_code_change_real.rs"]
