@@ -208,7 +208,7 @@ fn nothing_eats_memory_without_an_end() {
     ];
     // 准的就這幾行：`EAT` 自己、寫 20 個 20 MB 小檔的那支、把讀不完的檔接成捷徑的那支（驗讀檔有上限）。
     let fine = [
-        "head -c 300000000 /dev/ze",
+        "of=/dev/null bs=300000000 count=1",
         "do head -c 20000000 /dev/ze",
         "symlink(\"/dev/ze",
     ];
