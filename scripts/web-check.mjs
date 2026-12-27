@@ -2611,6 +2611,7 @@ async function checkLeadDone(browser, base, out) {
   const views = [
     ['done', 435, null, ['全部結束', '做完 3・放棄 1', '目標達到', '12/9 08:02 看的'], 4],
     ['doing', 430, null, ['1／3 件結束', '先看那一件', '12/9 09:24 看的，12/10 09:00 再看一次'], 3],
+    ['ten', 435, { done: 8, cancelled: 2, total: 10 }, ['做完 8・放棄 2'], 10],
     ['many', 435, { done: 27, cancelled: 3, total: 30 }, ['做完 27・放棄 3'], 2],
   ];
   for (const width of WIDTHS) {
@@ -2644,6 +2645,9 @@ async function checkLeadDone(browser, base, out) {
           const bar = await page.$$eval('#panel .kids .p5 i', (els) => els.map((e) => [e.className, Math.round(e.getBoundingClientRect().width)]));
           if (bar.length !== cells) say(`面板的小條是 ${JSON.stringify(bar)}`);
           if (name === 'many' && !(bar[0][1] > bar[1][1] * 5 && bar[1][1] >= 6)) say(`長條沒照比例：${JSON.stringify(bar)}`);
+          // 被切掉的字 textContent 照樣讀得到，要量位置。
+          const cut = await page.$eval('#panel .kids', (e) => Math.round(e.lastElementChild.getBoundingClientRect().right - e.closest('.v').getBoundingClientRect().right));
+          if (cut > 0) say(`小條旁的件數超出那格 ${cut}px，被切掉`);
           const m = await measure(page);
           if (m.hscroll) say('有橫向捲動');
           for (const f of m.findings) say(`字級或對比：${JSON.stringify(f)}`);

@@ -582,20 +582,47 @@ fn judged_is_cut_after_300_characters() {
 }
 
 /// 把最後一件還在做的拿出去，剩下的都結束了：照樣列。
+/// 從統籌工作底下拿出來。
+fn take_out(w: &World, id: JobId) {
+    let act = RearrangeAct {
+        job: id,
+        how: Rearrange::Detach,
+        why: Words::new("無關").unwrap(),
+        seen: version(w, id),
+        by: By::Cli,
+        editor: false,
+    };
+    w.h.rearrange(act).unwrap();
+}
+
 #[test]
 fn listed_after_the_last_open_one_was_taken_out() {
     let mut w = World::empty("lead-done-out");
     let lead = lead(&mut w);
     let (one, two) = (kid(&w, lead), kid(&w, lead));
+    w.at(50);
     w.approve(one);
-    w.h.rearrange(RearrangeAct {
-        job: two,
-        how: Rearrange::Detach,
-        why: Words::new("無關").unwrap(),
-        seen: version(&w, two),
-        by: By::Cli,
-        editor: false,
-    })
-    .unwrap();
+    w.at(10);
+    take_out(&w, two);
     assert_eq!((listed(&w, lead), counts(&w, lead)), (true, [1, 0, 1]));
+    assert_eq!(since(&w, lead), Some(ago(10)), "拿出去那刻才全部結束");
+}
+
+#[test]
+fn told_not_again_when_a_wrapping_one_is_taken_out() {
+    let mut w = World::empty("lead-done-out-wrapping");
+    let lead = lead(&mut w);
+    let one = kid(&w, lead);
+    let mut n = notifier(&w);
+    w.at(50);
+    w.approve(one);
+    w.at(20);
+    let wrapping = wrapping_kid(&w, lead);
+    assert_eq!(hear(&w, &mut n, 1, 20).len(), 1);
+    let first = since(&w, lead);
+    w.at(5);
+    take_out(&w, wrapping);
+    assert!(listed(&w, lead));
+    assert_eq!(since(&w, lead), first);
+    assert_eq!(hear(&w, &mut n, 31, 20), Vec::<String>::new());
 }

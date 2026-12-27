@@ -48,7 +48,7 @@ fn under(conn: &Connection, id: JobId, run: i64) -> Result<(BTreeSet<JobId>, boo
 /// 一件從停在收尾那刻就算結束，所以先看它：之後談完變成做完，時間不變，通知才不會重送。
 /// 換步驟表會讓一般關卡直接變成收尾、歷史不多一筆，這時用它停下的時間（`waiting_since`）。
 /// 不用 `updated_at`、`place_since`：收工、改標題會改它們。
-/// 已知的誤差：把最後一件還在做的拿出去也會變成全部結束，這時從剩下那幾件最後結束的時刻算，偏久。
+/// 拿出去的也看：還在做的，從拿出去那刻才算全部結束；拿出去時已經停在收尾的，照它停下那刻算，時間才不會往回跳、通知重送。
 pub(super) fn all_done_since(
     conn: &Connection,
     id: JobId,
@@ -61,11 +61,16 @@ pub(super) fn all_done_since(
         return Ok(None);
     }
     Ok(conn.query_row(
-        "SELECT max(coalesce( \
+        "SELECT max(max(coalesce( \
            (SELECT max(h.at) FROM history h WHERE h.job_id = c.id AND h.kind = 'stopped' \
              AND json_extract(h.note, '$.why.kind') = 'wrap_up'), \
            (SELECT max(h.at) FROM history h WHERE h.job_id = c.id AND h.kind IN ('finished', 'cancelled')), \
-           c.waiting_since, c.created_at)) \
+           c.waiting_since, c.created_at)), \
+           coalesce((SELECT max(coalesce( \
+             (SELECT max(h.at) FROM history h WHERE h.job_id = json_extract(d.note, '$.job') AND h.kind = 'stopped' \
+               AND json_extract(h.note, '$.why.kind') = 'wrap_up' AND h.at <= d.at), \
+             d.at)) \
+             FROM history d WHERE d.job_id = ?1 AND d.kind = 'child_detached'), 0)) \
          FROM jobs c WHERE c.parent_job = ?1 AND c.parent_run = ?2",
         params![id, run],
         |r| r.get(0),

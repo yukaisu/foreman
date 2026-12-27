@@ -1120,7 +1120,6 @@ impl World {
         }
     }
 
-    /// 一般工作改到 `.github/`，停在推上去前看一眼：改了一個、新加一個，全文比卡上放得下的長。開在最後面。
     /// 兩件統籌工作：底下全部結束的（AI 看過，最後一件在它看的途中才結束），與底下還有在做的（AI 排了下次幾點再看）。
     /// 跟 `merging` 一樣開在最後面。
     fn leads(&mut self) {
@@ -1164,6 +1163,7 @@ impl World {
         }
     }
 
+    /// 一般工作改到 `.github/`，停在推上去前看一眼：改了一個、新加一個，全文比卡上放得下的長。開在最後面。
     fn look_at_ci(&mut self) {
         self.at(410);
         let id = self.open("ci_files", "測試沒過時通知群組", LOOK_FLOW, true);

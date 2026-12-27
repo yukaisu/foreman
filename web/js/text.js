@@ -430,10 +430,10 @@ export function kidsText(children) {
   return [done ? `做完 ${done}` : null, cancelled ? `放棄 ${cancelled}` : null].filter(Boolean).join('・');
 }
 
-// AI 的判斷下面那行時間：什麼時候看的、幾點再看（過了、不在本週都不會照那時間看，不寫）；
+// AI 的判斷下面那行時間：什麼時候看的、幾點再看（過了、不在本週、移回本週還沒按開始的，都不會照那時間看，不寫）；
 // 全部結束、但它還沒看到最後一件的，註明這段判斷是舊的。
 export function judgedWhen(job, judged, now, timeZone) {
-  const again = judged.next_at > now && job.place === 'this_week' ? `，${clock(judged.next_at, timeZone)} 再看一次` : '';
+  const again = judged.next_at > now && job.place === 'this_week' && job.state !== 'not_started' ? `，${clock(judged.next_at, timeZone)} 再看一次` : '';
   return `${clock(judged.at, timeZone)} 看的${again}${job.you?.kind === 'all_done' && judged.stale === true ? '（最後一件結束前看的）' : ''}`;
 }
 

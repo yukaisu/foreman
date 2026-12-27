@@ -220,6 +220,7 @@ test('AI 的判斷下面那行：看的時間；排的時間還沒到、在本�
   assert.equal(said({ next_at: next }), '12/9 09:24 看的，12/10 09:00 再看一次');
   assert.equal(said({ next_at: next }, {}, next), '12/9 09:24 看的');
   assert.equal(said({ next_at: next }, { place: 'later' }), '12/9 09:24 看的');
+  assert.equal(said({ next_at: next }, { state: 'not_started' }), '12/9 09:24 看的');
   assert.equal(said({ stale: true }, done), '12/9 09:24 看的（最後一件結束前看的）');
   assert.equal(said({ stale: true }), '12/9 09:24 看的');
   assert.equal(said({}, done), '12/9 09:24 看的');

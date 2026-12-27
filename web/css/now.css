@@ -283,6 +283,7 @@ button.crumb:hover{color:#fff;text-decoration-color:var(--fg2)}
 /* 統籌工作底下幾件：做完綠、放棄空框、沒結束灰；超過 10 件（.long）三段照比例，總寬同 10 格 */
 .kids .p5 i.ok{background:var(--done)}
 .kids .p5 i.no{background:transparent;box-shadow:inset 0 0 0 1px var(--fg2)}
+.kv .kids{flex-wrap:wrap}   /* 桌機面板窄：小條長時件數換到下一行，不被切掉 */
 .kids .p5.long{width:148px}
 .kids .p5.long i{width:0;min-width:6px}
 @media (min-width:641px){
