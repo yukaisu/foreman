@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～14 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～15 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -30,6 +30,9 @@ pub const CHILDREN_KEYS: &[&str] = &["from"];
 /// 格式 12 起，開子工作的格子多准的欄位：開著（true 時不照清單開、不能寫 `from`；底下的工作用 `job new --under` 加，核准才往下）。
 /// 為什麼要加：現有四種格子都表達不出「隨時能再加、都結束了也不自己往下」；用關卡代替會一直列在「等你」。
 pub const FORMAT12_CHILDREN_KEYS: &[&str] = &["open"];
+/// 格式 15 起，開著的子工作格多准的欄位：底下有事時叫 AI 起來看的提示詞、用哪個模型、最多做幾分鐘（`WakeSpec`）。
+/// 為什麼要加：開著的格子沒有 AI；另加一格 AI 就得離開這一格，底下的工作會加不進來。
+pub const FORMAT15_CHILDREN_KEYS: &[&str] = &["prompt", "model", "timeout_min"];
 /// 格式 2 起，關卡（`gate`）多准的欄位。
 pub const FORMAT2_GATE_KEYS: &[&str] = &["ask"];
 /// 格式 2 起，每一格都多准的欄位。
@@ -293,7 +296,17 @@ pub enum Body {
         from: Option<String>,
         /// 開著（格式 12 起；之前一律 false）。
         open: bool,
+        /// 底下有事時叫 AI 起來看（格式 15 起，只有開著的格子有；沒寫 `prompt` 是 `None`，不叫）。
+        wake: Option<WakeSpec>,
     },
+}
+
+/// 統籌工作叫 AI 起來看時怎麼叫。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeSpec {
+    pub prompt: String,
+    pub model: Option<String>,
+    pub timeout_min: Option<u32>,
 }
 
 /// 改到 `paths` 任何一個，就跑 `run` 那幾種檢查。
@@ -1067,6 +1080,7 @@ impl Checker<'_> {
             self.add(UnknownKind, "kind", detail);
         }
         let is_gate = known.is_some_and(|(name, _)| *name == "gate");
+        let is_children = known.is_some_and(|(name, _)| *name == "children");
         for key in t.keys().map(String::as_str) {
             if COMMON_STEP_KEYS.contains(&key) || known.is_some_and(|(_, keys)| keys.contains(&key))
             {
@@ -1089,6 +1103,8 @@ impl Checker<'_> {
                 Some(13)
             } else if FORMAT14_AI_KEYS.contains(&key) {
                 Some(14)
+            } else if is_children && FORMAT15_CHILDREN_KEYS.contains(&key) {
+                Some(15)
             } else {
                 None
             };
@@ -1099,7 +1115,6 @@ impl Checker<'_> {
             }
             let is_ai = known.is_some_and(|(name, _)| *name == "ai");
             let is_program = known.is_some_and(|(name, _)| *name == "program");
-            let is_children = known.is_some_and(|(name, _)| *name == "children");
             if FORMAT2_STEP_KEYS.contains(&key)
                 || FORMAT4_STEP_KEYS.contains(&key)
                 || (is_gate && FORMAT2_GATE_KEYS.contains(&key))
@@ -1111,6 +1126,7 @@ impl Checker<'_> {
                 || (is_program && FORMAT4_PROGRAM_KEYS.contains(&key))
                 || (is_program && FORMAT5_PROGRAM_KEYS.contains(&key))
                 || (is_children && FORMAT12_CHILDREN_KEYS.contains(&key))
+                || (is_children && FORMAT15_CHILDREN_KEYS.contains(&key))
             {
                 continue;
             }
@@ -1872,7 +1888,17 @@ impl Checker<'_> {
             return Some(Body::Children {
                 from: None,
                 open: true,
+                wake: self.wake(t),
             });
+        }
+        if self.format >= 15 {
+            for key in FORMAT15_CHILDREN_KEYS
+                .iter()
+                .filter(|k| t.contains_key(**k))
+            {
+                let detail = format!("{key} 只有開著的格子（open = true）能寫");
+                self.add(ProblemCode::FieldNotAllowed, key, detail);
+            }
         }
         let from = self.string(t, "", "from", true)?;
         let why = match self
@@ -1899,6 +1925,23 @@ impl Checker<'_> {
         Some(Body::Children {
             from: Some(from),
             open: false,
+            wake: None,
+        })
+    }
+
+    /// 開著的格子叫 AI 起來看的那三個欄位（格式 15 起）；沒寫 `prompt` 是不叫，這時另外兩個寫了也沒用，報出來。
+    fn wake(&mut self, t: &toml::Table) -> Option<WakeSpec> {
+        if self.format < 15 {
+            return None;
+        }
+        let extra = ["model", "timeout_min"].iter().any(|k| t.contains_key(*k));
+        let prompt = self.path(t, "prompt", extra);
+        let model = self.string(t, "", "model", false);
+        let timeout_min = self.timeout(t);
+        Some(WakeSpec {
+            prompt: prompt?,
+            model,
+            timeout_min,
         })
     }
 }

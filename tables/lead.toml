@@ -1,8 +1,9 @@
 # 統籌用的步驟表：一件工作管著底下好幾件，隨時用 foreman job new … --under <它的編號> 加；底下都結束後你核准才結束。
-# 只有一格，不叫 AI。`open = true`（格式 12）：不照清單開，停在這格等你加、等你核准。
+# 只有一格。`open = true`（格式 12）：不照清單開，停在這格等你加、等你核准。
+# `prompt`（格式 15）：底下有一件結束、全部結束，或你對它說了話，就叫一次 AI 起來看，把判斷留在歷史；AI 不改檔、不加減工作。
 # 怎麼用、什麼時候不收：README〈開子工作〉的「開著的那一格」。
 
-format = 12
+format = 15
 name = "lead"
 title = "統籌：管著底下好幾件工作，隨時能加，你核准才結束"
 
@@ -10,3 +11,5 @@ title = "統籌：管著底下好幾件工作，隨時能加，你核准才結�
 id = "run"
 kind = "children"
 open = true
+prompt = "prompts/lead-wake.md"
+timeout_min = 30

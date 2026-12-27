@@ -20,6 +20,7 @@ pub mod risk;
 pub mod said;
 pub mod schema;
 pub mod snap;
+mod wake;
 pub mod writer;
 
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。

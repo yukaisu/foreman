@@ -56,6 +56,7 @@ pub mod gate;
 pub mod gave;
 pub mod helpers;
 pub mod launch;
+pub mod lead;
 pub mod lessons;
 pub mod line;
 pub mod message;

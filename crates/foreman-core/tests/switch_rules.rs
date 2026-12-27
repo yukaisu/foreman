@@ -374,6 +374,7 @@ fn move_on_waiting_for_a_fact_needs_the_fact_in_the_new_version() {
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        wake: Default::default(),
         plan_held: false,
     };
     let without = frozen(&gate("a"));
@@ -912,6 +913,7 @@ fn undo_goes_back_without_lowering_numbers_and_maps_steps_by_name() {
         criteria: Criteria::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        wake: Default::default(),
         plan_held: false,
     };
     let at_b = Status::WaitingYou {

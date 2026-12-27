@@ -38,6 +38,7 @@ fn job(status: Status) -> Job {
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        wake: Default::default(),
         plan_held: false,
     }
 }

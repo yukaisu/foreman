@@ -511,7 +511,8 @@ fn write_step(s: &mut String, label: &str, step: &Step, f: &Frozen) {
     let file = match &step.body {
         Body::Ai { prompt, .. } => Some(prompt),
         Body::Program { script, .. } => script.as_ref(),
-        _ => None,
+        Body::Children { wake, .. } => wake.as_ref().map(|w| &w.prompt),
+        Body::Gate { .. } => None,
     };
     if let Some(path) = file
         && let Some(text) = f.files.get(path)

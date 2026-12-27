@@ -65,6 +65,7 @@ pub(super) mod rearrange;
 
 use super::risk;
 use super::said::{Said, checks_words_of};
+use super::wake;
 use super::{
     ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, ALERT_PUT_BACK, Act, Actor, Answer, AnswerHow,
     Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct,
@@ -89,8 +90,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 從資料檔讀出來、還沒照表算的一件工作。
-struct Loaded {
-    id: JobId,
+pub(super) struct Loaded {
+    pub(super) id: JobId,
     version: i64,
     fingerprint: String,
     state: String,
@@ -118,8 +119,8 @@ struct Change {
     stream: Option<Option<String>>,
     notes: Vec<Note>,
     effects: Vec<Effect>,
-    /// 這次要收尾的那一次執行；沒有就是 `None`。
-    close: Option<Close>,
+    /// 這次要收尾的執行；多半是空的或一次，統籌工作正在看時被放棄、核准才有兩次。
+    close: Vec<Close>,
     /// 換版時改成的凍結內容指紋；`None` 不改。
     fingerprint: Option<String>,
     /// 換版時「從何時開始等你」照給的寫；`None` 照狀態算（停下等你寫現在，其他清掉）。
@@ -143,7 +144,7 @@ pub(super) struct Close {
 pub(super) struct Trail<'a> {
     pub(super) notes: &'a [Note],
     pub(super) effects: &'a [Effect],
-    pub(super) close: Option<&'a Close>,
+    pub(super) close: &'a [Close],
 }
 
 /// 照順序：開交易 → 讀出這件工作 → 讀回凍結的表、decide、連走 → 比對版本號並寫入 → 提交。
@@ -244,6 +245,13 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             {
                 Err(StoreError::Refused(Refusal::NotNow))
             }
+            // 叫 AI 起來看、它看完了只收程式送的；為什麼叫在這筆交易重算，不用巡查帶的（列出之後可能變了）。
+            // 拿掉第一句 tests/lead_wake.rs「人送的不收」會紅。
+            Event::Wake { .. } | Event::WakeDone { .. } if act.actor != Actor::Program => {
+                Err(StoreError::Refused(Refusal::NotNow))
+            }
+            Event::Wake { .. } => wake::now_due(tx, now, &row)
+                .and_then(|why| walk(tx, &row, &Event::Wake { why }).map(|w| change_of(&row, w))),
             // 題答完只由寫答案那筆交易自己送（`answer`），一般入口一律不收：不然沒答題就能叫起 AI。
             // 拿掉這句 tests/store_questions.rs「從一般入口送答完被拒」會紅。
             Event::Answered { .. } => Err(StoreError::Refused(Refusal::NotNow)),
@@ -286,7 +294,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         c
     });
     let closed = (computed.as_ref().ok())
-        .and_then(|c| c.close.as_ref())
+        .and_then(|c| c.close.first())
         .map(|c| (c.run, c.result));
     let applied = checked(tx, now, act.job, act.actor, &row, computed)?;
     if let Some((_, mark, _)) = &looked {
@@ -606,7 +614,7 @@ fn seen_same(tx: &Transaction, job: JobId, check: &Check) -> Result<bool, StoreE
 }
 
 /// `apply` 收下的事寫回原本的去處與按過開始（照表走不改去處）。
-fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
+fn change_of(row: &Loaded, (d, close): (Decision, Vec<Close>)) -> Change {
     Change {
         state: Some(d.job),
         place: row.place,
@@ -778,7 +786,7 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
         stream,
         notes: vec![note],
         effects: Vec::new(),
-        close: None,
+        close: Vec::new(),
         fingerprint: None,
         waiting_since: None,
         grasp: None,
@@ -808,7 +816,7 @@ fn unchanged(row: &Loaded, note: Note) -> Change {
         stream: None,
         notes: vec![note],
         effects: Vec::new(),
-        close: None,
+        close: Vec::new(),
         fingerprint: None,
         waiting_since: None,
         grasp: None,
@@ -952,7 +960,7 @@ pub(super) fn parse_place(s: &str) -> Result<Place, StoreError> {
     Place::parse(s).ok_or_else(|| StoreError::Db(format!("資料檔裡有不認得的去處 {s}")))
 }
 
-fn parse_state(row: &Loaded) -> Result<Job, StoreError> {
+pub(super) fn parse_state(row: &Loaded) -> Result<Job, StoreError> {
     let mut job: Job = serde_json::from_str(&row.state).map_err(|e| StoreError::BadState {
         job: row.id,
         detail: e.to_string(),
@@ -984,7 +992,7 @@ fn walk(
     tx: &Transaction,
     row: &Loaded,
     event: &Event,
-) -> Result<(Decision, Option<Close>), StoreError> {
+) -> Result<(Decision, Vec<Close>), StoreError> {
     let (table, job) = thaw(tx, row)?;
     let go = place::may_go(row.place, row.started);
     let d = decide::decide(&table, &job, event).map_err(StoreError::Refused)?;
@@ -1001,7 +1009,11 @@ fn walk(
         return Err(StoreError::Refused(Refusal::NotNow));
     }
     // 等子工作時的三個擋，跟寫入同一筆交易（見檔頭「等子工作」）。
-    if let Status::WaitingChildren { run, .. } = job.status {
+    // 只管編號等於狀態裡那個的事：叫起來看的那次帶的是自己的編號，擋 2 擋到它的話 `wake.run` 永遠不清、之後不再叫
+    // （拿掉編號那半句 tests/lead_wake.rs「逾時之後再叫」會紅）。
+    if let Status::WaitingChildren { run, .. } = job.status
+        && event.run() == Some(run)
+    {
         let not_now = Err(StoreError::Refused(Refusal::NotNow));
         match event {
             // 擋 3：不能往下走時不收（開子工作是最後一格時，收下就會在本週外直接變成做完）。
@@ -1017,10 +1029,10 @@ fn walk(
             _ => {}
         }
     }
-    let mut close = closing(&job.status, event, &d)?;
+    let mut close = closing(&job, event, &d)?;
     // 核准結束開著的格子：那次執行照樣記底下被放棄了幾件。
-    if let (Status::WaitingChildren { run, .. }, Event::Approve { .. }, Some(c)) =
-        (&job.status, event, &mut close)
+    if let (Status::WaitingChildren { run, .. }, Event::Approve { .. }) = (&job.status, event)
+        && let Some(c) = close.iter_mut().find(|c| c.run == *run)
     {
         let cancelled = cancelled_in(tx, row.id, *run)?;
         c.returned = Some(serde_json::json!({ "cancelled": cancelled }).to_string());
@@ -1055,9 +1067,45 @@ fn cancelled_in(tx: &Transaction, job: JobId, run: u64) -> Result<i64, StoreErro
     )?)
 }
 
-/// 這件事被收下後，舊的那一次執行怎麼收尾。舊狀態不是在跑、等子工作就沒有要收的。
+/// 這件事被收下後，要收尾哪幾次執行。統籌工作叫 AI 起來看時同時開著兩列：等子工作那列與正在看那列。
+/// - 帶的編號是正在看的那次：只收那一列，等子工作那列不碰。
+/// - 移出本週：只收正在看的（狀態照舊是等子工作）。放棄、核准：兩列都收。
+fn closing(job: &Job, event: &Event, d: &Decision) -> Result<Vec<Close>, StoreError> {
+    let Some(run) = job.wake.run else {
+        return Ok(closing_own(&job.status, event, d)?.into_iter().collect());
+    };
+    let close = |result, reason: Option<String>| Close {
+        run,
+        result,
+        reason,
+        returned: None,
+    };
+    if event.run() == Some(run) {
+        let why = d.notes.iter().find_map(|n| match n {
+            Note::WakeFailed { reason, .. } => Some(reason.clone()),
+            _ => None,
+        });
+        let result = match event {
+            Event::WakeDone { .. } => "passed",
+            Event::Lost { .. } => "lost",
+            Event::QuotaHit { .. } => "limited",
+            _ => "broken",
+        };
+        return Ok(vec![close(result, why)]);
+    }
+    let mut all = Vec::new();
+    match event {
+        Event::Halt => return Ok(vec![close("halted", None)]),
+        Event::Cancel | Event::Approve { .. } => all.push(close("cancelled", None)),
+        _ => {}
+    }
+    all.extend(closing_own(&job.status, event, d)?);
+    Ok(all)
+}
+
+/// 狀態裡那個編號的執行怎麼收尾。舊狀態不是在跑、等子工作就沒有要收的。
 /// 只在 `decide` 收下之後呼叫，所以「在等子工作卻收到不過」這類照表會被拒絕的組合走不到。
-fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, StoreError> {
+fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, StoreError> {
     let run = match old {
         Status::Running { run, .. } | Status::WaitingChildren { run, .. } => *run,
         _ => return Ok(None),
@@ -1141,6 +1189,8 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         Event::Halt => close("halted", None, None),
         // 題答完：問題那次早在交題目時就收尾成 asked 了，這裡沒有要收的。
         Event::Answered { .. }
+        | Event::Wake { .. }
+        | Event::WakeDone { .. }
         | Event::Start
         | Event::Next
         | Event::Reject { .. }
@@ -1208,17 +1258,19 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 stream: None,
                 notes: Vec::new(),
                 effects: Vec::new(),
-                close: None,
+                close: Vec::new(),
                 fingerprint: None,
                 waiting_since: None,
                 grasp: None,
                 detach: false,
             };
             // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉，那一次執行收尾成被移出本週。
-            if row.place == Place::ThisWeek && matches!(job.status, Status::Running { .. }) {
+            // 統籌工作正在看時也送：狀態不變，只叫停那個 AI。
+            let busy = matches!(job.status, Status::Running { .. }) || job.wake.run.is_some();
+            if row.place == Place::ThisWeek && busy {
                 let (table, job) = thaw(tx, row)?;
                 let d = decide::decide(&table, &job, &Event::Halt).map_err(StoreError::Refused)?;
-                change.close = closing(&job.status, &Event::Halt, &d)?;
+                change.close = closing(&job, &Event::Halt, &d)?;
                 notes.extend(d.notes);
                 change.state = Some(d.job);
                 change.effects = d.effects;
@@ -1242,7 +1294,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 notes: vec![Note::StartPressed],
                 effects: Vec::new(),
                 // 開始只從等開始、被停掉、該走下一格走，都沒有還沒結束的執行。
-                close: None,
+                close: Vec::new(),
                 fingerprint: None,
                 waiting_since: None,
                 grasp: None,
@@ -1294,7 +1346,7 @@ fn drop_change(
 ) -> Result<Change, StoreError> {
     let d = decide::cancel(job).map_err(StoreError::Refused)?;
     // 在跑、等子工作的那一次執行在同一筆寫入收尾成取消。
-    let close = closing(&job.status, &Event::Cancel, &d)?;
+    let close = closing(job, &Event::Cancel, &d)?;
     let mut notes = vec![Note::Dropped {
         reason: reason.clone(),
         merged_into,
@@ -1481,7 +1533,7 @@ fn write(
     let trail = Trail {
         notes: &c.notes,
         effects: &c.effects,
-        close: c.close.as_ref(),
+        close: &c.close,
     };
     record(tx, job, version, now, actor.by(), &trail)?;
     Ok(Some((version, c.place, c.started)))
@@ -1517,7 +1569,7 @@ pub(super) fn record(
         )?;
     }
     // 先收舊的那一列、再開新的（重派時同一格接著開下一個編號）。
-    if let Some(c) = close {
+    for c in close {
         // 改到 0 列不算錯：升級補列之前就結束的舊工作、有人手改過資料檔。
         tx.execute(
             "UPDATE runs SET ended_at = ?1, result = ?2, reason = ?3, returned = ?4 \
@@ -1527,7 +1579,12 @@ pub(super) fn record(
     }
     for note in notes {
         // 關卡停下也發編號，但不發 Entered：那不是一次執行，不開列。
-        if let Note::Entered { step, run, entry } = note {
+        if let Note::Entered { step, run, entry }
+        | Note::WakeStarted {
+            step, run, entry, ..
+        }
+        | Note::WakeResumed { step, run, entry } = note
+        {
             tx.execute(
                 "INSERT INTO runs (job_id, run, step, entry, started_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![job, sql_int(*run)?, sql_int(*step)?, entry, now],
@@ -1891,7 +1948,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
             stream: None,
             notes: vec![note],
             effects: Vec::new(),
-            close: None,
+            close: Vec::new(),
             fingerprint: None,
             waiting_since: None,
             grasp: None,
@@ -2195,7 +2252,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         stream: None,
         notes: d.notes,
         effects: d.effects,
-        close: None,
+        close: Vec::new(),
         fingerprint: Some(to_fp.clone()),
         waiting_since: keep_waiting,
         grasp: None,
@@ -2403,7 +2460,7 @@ pub(super) fn switch_back(
         rows: &rows,
         record_rows: &rows,
         d,
-        close: None,
+        close: Vec::new(),
         waiting_since: from_waiting,
         why: act.why.as_str(),
         by: act.by,
@@ -2426,7 +2483,7 @@ struct PutBack<'a> {
     record_rows: &'a str,
     /// 換回之後的狀態，與要記的歷史（`TableSwitched` 由 `put_back` 加在最前面）、要做的事。
     d: Decision,
-    close: Option<Close>,
+    close: Vec<Close>,
     waiting_since: Option<Millis>,
     why: &'a str,
     by: By,
@@ -3542,10 +3599,10 @@ pub(super) fn undo_upgrade(
     let (effects, close) = match job.status {
         Status::Running { .. } => {
             let d = decide::cancel(&job).map_err(StoreError::Refused)?;
-            let close = closing(&job.status, &Event::Cancel, &d)?.map(|mut c| {
+            let mut close = closing(&job, &Event::Cancel, &d)?;
+            for c in &mut close {
                 c.reason = Some("換回舊版".to_string());
-                c
-            });
+            }
             let stop: Vec<Effect> = d
                 .effects
                 .into_iter()
@@ -3553,7 +3610,7 @@ pub(super) fn undo_upgrade(
                 .collect();
             (stop, close)
         }
-        _ => (Vec::new(), None),
+        _ => (Vec::new(), Vec::new()),
     };
     // 6.
     let (mut base, only_new) = switch::undo(&before, &job, &old.table, &new.table);

@@ -189,6 +189,8 @@ impl Door {
             | Event::QuotaHit { .. }
             | Event::Asked { .. }
             | Event::Answered { .. }
+            | Event::Wake { .. }
+            | Event::WakeDone { .. }
             // 跳過合併後的格子只收網頁按的，不走指令通道（`store/apply.rs`）。
             | Event::SkipAfterMerge { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),

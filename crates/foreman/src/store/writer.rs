@@ -2217,7 +2217,7 @@ fn write_job(
     let trail = apply::Trail {
         notes: &notes,
         effects: &p.effects,
-        close: None,
+        close: &[],
     };
     apply::record(tx, id, 1, now, f.by, &trail)?;
     Ok(id)
