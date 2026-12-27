@@ -86,9 +86,9 @@ fn hits_are_listed_and_long_lists_are_cut() {
     assert_eq!(got, ["bin/wf", "hooks/a"]);
     assert_eq!(hit(&[], &paths), Vec::<String>::new());
     let five = words(&["1", "2", "3", "4", "5"]);
-    assert_eq!(some(&five), "1、2、3、4、5");
+    assert_eq!(some(&five, 5), "1、2、3、4、5");
     let six = words(&["1", "2", "3", "4", "5", "6"]);
-    assert_eq!(some(&six), "1、2、3、4、5 等 6 個");
+    assert_eq!(some(&six[..5], 6), "1、2、3、4、5 等 6 個");
 }
 
 #[test]

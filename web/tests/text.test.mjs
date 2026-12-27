@@ -804,6 +804,7 @@ test('throughStopText：停在合併的原因每種一句，有原話的接在�
   assert.equal(say('look_first'), '審的 AI 沒說要不要先給你看');
   assert.equal(say('ui_not_seen'), '改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定');
   assert.equal(say('others'), 'PR 裡有別人推的提交，沒有審過');
+  assert.equal(say('only_you'), '改到你指定要自己按合併的檔');
   assert.equal(say('words_waiting'), '你在〔對話〕說的話還沒有 AI 照做，看過再決定要不要合');
   for (const why of ['other', '以後多的', 'constructor', undefined]) assert.equal(say(why), '停在合併，等你按', String(why));
   // 每種各寫各的，不會兩種原因同一句。
@@ -826,7 +827,7 @@ test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎
   assert.match(throughLine(held('not_latest', 'failed'), TZ), /要最新的就按〔送回去修〕，做到好會跟著停$/);
 });
 
-test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話沒照做才寫為什麼停', () => {
+test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話沒照做或改到指定的檔才寫為什麼停', () => {
   const words = [{ at: NOW, text: '先別合' }];
   const job = (more = {}) => ({ you: { kind: 'merge' }, grants: { merge: true }, through: null, words, ...more });
   assert.equal(agreedLine(job()), '停下來了：上面那幾句還沒有 AI 照做');
@@ -838,4 +839,10 @@ test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話�
     ['還在做', job({ you: null })],
   ];
   for (const [name, j] of none) assert.equal(agreedLine(j), null, name);
+  const yours = { only_you: { listed: true, files: ['hooks/a.py'], total: 1 } };
+  assert.equal(agreedLine(job({ words: [] }), yours), '停下來了：改到你指定要自己按合併的檔');
+  assert.equal(agreedLine(job(), yours), '停下來了：上面那幾句還沒有 AI 照做', '先講說過的話');
+  assert.equal(agreedLine(job({ words: [] }), { only_you: { listed: true, files: [], total: 0 } }), null, '沒改到');
+  assert.equal(agreedLine(job({ words: [] }), { only_you: { ...yours.only_you, pressed: true } }), null, '你按過、還算數');
+  for (const [name, j] of none.slice(1)) assert.equal(agreedLine(j, yours), null, name);
 });

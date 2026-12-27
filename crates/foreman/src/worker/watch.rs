@@ -2246,16 +2246,13 @@ impl<V: Services> Watcher<V> {
         } else {
             (None, None)
         };
-        let (approved, carried_allowed) = if action == github::MERGE {
-            (
-                self.reader.approved_heads(job).map_err(later)?,
-                self.reader.carried_allowed(job).map_err(later)?,
-            )
+        let approved = if action == github::MERGE {
+            self.reader.approved_heads(job).map_err(later)?
         } else {
-            (Vec::new(), false)
+            Vec::new()
         };
         // 專案列了「一定要本人按」的檔才帶：退回過的那一下不算（`Reader::pressed_head`）。
-        let only_you = if action == github::MERGE {
+        let only_you = if matches!(action, github::WAIT_CI | github::MERGE) {
             only_you::list_for(&self.reader.projects().map_err(later)?, project)
         } else {
             Vec::new()
@@ -2265,6 +2262,9 @@ impl<V: Services> Watcher<V> {
         } else {
             self.reader.pressed_head(job).map_err(later)?
         };
+        // 等檢查那格只拿它算本人按過的蓋不蓋得到這一版，沒有清單就用不到。
+        let carried_allowed = (action == github::MERGE || !only_you.is_empty())
+            && self.reader.carried_allowed(job).map_err(later)?;
         let agreed = if action == github::WAIT_CI {
             self.reader.agreed(job).map_err(later)?
         } else {

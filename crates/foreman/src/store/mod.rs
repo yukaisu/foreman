@@ -1270,6 +1270,23 @@ pub struct PrSaid {
     /// （`github/since_agreed.rs`），其他交回的、從資料檔讀出來的一律是 `None`。每次交回都整個換掉資料檔的 `prs.resolved`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<Box<Resolved>>,
+    /// 改到專案指定「一定要使用者本人按〔合併〕」的檔：只有等檢查判綠的那一刻可能有值（`github/merge.rs` 的 `only_you_in`），
+    /// 其他交回的、從資料檔讀出來的一律是 `None`。每次交回都整個換掉資料檔的 `prs.only_you`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_you: Option<Box<OnlyYou>>,
+}
+
+/// PR 那一版改到專案指定要使用者本人按〔合併〕的檔，與本人按過的那一下蓋不蓋得到這一版。
+/// 等檢查那格算好存著，合併那關照它停（`store/grant.rs` 的 `waits_for_your_press`）；合併那格自己再算一次，不讀存的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlyYou {
+    /// 改到的檔，最多 `only_you::SHOWN` 個。
+    pub files: Vec<String>,
+    /// 全部改到幾個。
+    pub total: usize,
+    /// 本人按〔合併〕時看到的那一版，而且蓋得到這一版（就是它，或程式從它接著併主分支做出的）；蓋不到是 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressed: Option<String>,
 }
 
 /// 程式重算一次「使用者同意的那一版」跟主分支怎麼合，認得 PR 那一版只多了解衝突的那幾處（怎麼認見 `github/since_agreed.rs`）。

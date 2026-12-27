@@ -1,6 +1,6 @@
 //! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
-//! 超出範圍照停。合併另有九種照樣停，就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
-//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
+//! 超出範圍照停。合併另有十種照樣停，就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
+//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、改到專案指定要本人按的檔、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
 //! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。只勾〔檢查過了就自己合〕的，
 //! 退回去修、送回去修都把勾拿掉。
 //!
@@ -14,8 +14,8 @@ mod web_store;
 
 use foreman::engine::program::github::needs_merge_press;
 use foreman::store::{
-    Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, NewJob, Opening, OtherCommit, PrSaid,
-    Readable, Shelf, StoreError, ThroughStop, Words, through_stop,
+    Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, NewJob, OnlyYou, Opening, OtherCommit,
+    PrSaid, Readable, Shelf, StoreError, ThroughStop, Words, through_stop,
 };
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
@@ -206,6 +206,8 @@ struct How {
     latest: bool,
     /// 使用者在〔對話〕說了一句，沒有 AI 讀到。
     said: bool,
+    /// 改到專案指定要本人按〔合併〕的檔：本人按過、蓋得到這一版的是哪一版，空字串是沒按過。
+    yours: Option<&'static str>,
 }
 
 const FINE: How = How {
@@ -217,6 +219,7 @@ const FINE: How = How {
     seen: 0,
     latest: true,
     said: false,
+    yours: None,
 };
 
 fn now(w: &World, id: JobId) -> Readable {
@@ -274,6 +277,13 @@ fn pr(how: &How, state: &str) -> PrSaid {
         latest: how.latest,
         local_only: false,
         resolved: None,
+        only_you: how.yours.map(|pressed| {
+            Box::new(OnlyYou {
+                files: vec!["hooks/gate.py".to_string()],
+                total: 1,
+                pressed: (!pressed.is_empty()).then(|| pressed.to_string()),
+            })
+        }),
     }
 }
 
@@ -547,9 +557,9 @@ fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
     }
 }
 
-/// 九種停下，〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
+/// 十種停下，〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
 #[test]
-fn nine_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_tick() {
+fn ten_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_tick() {
     let mut w = World::empty("through_stops");
     let extra = "id = \"touch\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nkeeps_changes = true\n\n\
                  [[step]]\nid = \"collect-again\"\nkind = \"program\"\naction = \"collect-changes\"";
@@ -638,6 +648,24 @@ fn nine_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other
             Others,
         ),
         (
+            "改到要本人按的檔",
+            FULL.into(),
+            bad(|h| h.yours = Some("")),
+            OnlyYou,
+        ),
+        (
+            "改到要本人按的檔、別人也推了：先講別人推的",
+            FULL.into(),
+            bad(|h| (h.yours, h.others) = (Some(""), 1)),
+            Others,
+        ),
+        (
+            "改到要本人按的檔、說的話也沒人照做：先講指定的檔",
+            FULL.into(),
+            bad(|h| (h.yours, h.said) = (Some(""), true)),
+            OnlyYou,
+        ),
+        (
             "說的話沒人照做",
             FULL.into(),
             bad(|h| h.said = true),
@@ -705,6 +733,92 @@ fn nine_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other
     w.event(id, event, Actor::Program);
     at_gate(&w, id, "merge");
     assert_eq!(stop(&w, id), None);
+}
+
+/// 〔檢查過了就自己合〕勾著、沒開做到好：改到要本人按的檔照樣停，本人按過而且蓋得到的才過。
+#[test]
+fn the_other_tick_alone_never_stands_in_for_your_press_on_your_files() {
+    let mut w = World::empty("through_yours_tick");
+    for (key, yours, passes) in [
+        ("沒改到", None, true),
+        ("改到", Some(""), false),
+        ("按的不是現在算數的那一下", Some("z9"), false),
+    ] {
+        let how = How { yours, ..FINE };
+        let id = begin(&mut w, key, FULL, false, "ci", &how);
+        for _ in 0..3 {
+            w.approve(id);
+            go(&w, id, "ci", &how);
+        }
+        running(&w, id, "ci");
+        send(&w, id, GrantWhat::Merge, true, None).unwrap();
+        pass(&w, id, &how);
+        assert_eq!(is_running(&w, id), passes, "{key}");
+        assert_eq!(step(&w, id), if passes { "land" } else { "merge" }, "{key}");
+    }
+}
+
+/// 本人按過〔合併〕、程式接著併主分支做出的那一版再走到這一關：不用再按。等檢查算完之後才按〔停〕的，那一下不算了，再開也停。
+/// 存的內容讀不懂當成要停。
+#[test]
+fn your_press_counts_until_you_take_it_back_and_an_unreadable_record_stops() {
+    let mut w = World::empty("through_yours");
+    let first = How {
+        yours: Some(""),
+        ..FINE
+    };
+    let again = How {
+        head: "b2",
+        yours: Some("a1"),
+        ..FINE
+    };
+    // 合併那格還在等時碰到衝突、退回實作，走到等檢查。
+    let pressed = |w: &mut World, key: &'static str| {
+        let id = begin(w, key, FULL, true, "land", &first);
+        at_gate(w, id, "merge");
+        assert_eq!(stop(w, id), Some(ThroughStop::OnlyYou));
+        press_merge(w, id);
+        let conflict = Event::Conflicted {
+            run: w.run(id),
+            reason: "跟主分支衝突".to_string(),
+        };
+        w.event(id, conflict, Actor::Program);
+        go(w, id, "ci", &again);
+        running(w, id, "ci");
+        id
+    };
+    let id = pressed(&mut w, "按過");
+    pass(&w, id, &again);
+    running(&w, id, "land");
+
+    // 按的就是 PR 現在這一版、存的是按之前算的：再走到這一關（退回合併那關再往下）也算數。
+    let id = begin(&mut w, "按過這一版", FULL, true, "land", &first);
+    press_merge(&w, id);
+    assert_eq!(stop(&w, id), None);
+
+    let id = pressed(&mut w, "按過又停");
+    send(&w, id, GrantWhat::Through, false, None).unwrap();
+    press(&w, id);
+    pass(&w, id, &again);
+    at_gate(&w, id, "merge");
+    assert_eq!(stop(&w, id), Some(ThroughStop::OnlyYou));
+
+    let id = begin(&mut w, "讀不懂", FULL, false, "ci", &FINE);
+    for _ in 0..3 {
+        w.approve(id);
+        go(&w, id, "ci", &FINE);
+    }
+    pass(&w, id, &FINE);
+    at_gate(&w, id, "merge");
+    w.exec("UPDATE prs SET only_you = '[1]' WHERE job_id = ?1", [id]);
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    at_gate(&w, id, "merge");
+    assert_eq!(stop(&w, id), Some(ThroughStop::OnlyYou));
+    // 同一件清掉那一欄就會過：擋的只有這一條。
+    w.exec("UPDATE prs SET only_you = NULL WHERE job_id = ?1", [id]);
+    send(&w, id, GrantWhat::Merge, false, None).unwrap();
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    running(&w, id, "land");
 }
 
 /// 審程式的人有一輪說要看，後面改口也停；後面漏答也停。使用者按過〔合併〕之後重算。

@@ -19,7 +19,7 @@
 //!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
 //! - 計畫重寫後完成條件跟核准過的不同（`decide::replaces_locked`）：做到好、〔計畫審過就直接做〕都不過，停著等你親手核准。
 //! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
-//!   合併只看 `through_stop` 的九種停下，不看 `merge` 那格：看了的話，兩個都勾著時九種停下會整個被跳過，
+//!   合併只看 `through_stop` 的十種停下，不看 `merge` 那格：看了的話，兩個都勾著時十種停下會整個被跳過，
 //!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕、推上去前看一眼（`.github/`）照停。
 //! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。做到好開著時例外，接著判到停住為止：
 //!   後面那關等不到下一次寫入。
@@ -28,7 +28,7 @@
 //!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
 //!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕；沒開做到好、只勾後者的，任何一格的〔送回去修〕也關掉它
 //!   （`sent_back`，寫入在 `apply_in`）。
-//! - 九種停下只在過關那一刻判。過了之後還可能變的兩種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
+//! - 十種停下只在過關那一刻判。過了之後還可能變的兩種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
 //!   退回等檢查、回到這一關重判；改完成條件，由 `apply_in` 叫 `criteria_changed` 收回那一版的同意。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
@@ -40,8 +40,8 @@ use super::{
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
 use crate::store::{
-    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, OtherCommit, Resolved, StoreError,
-    chat, grant_head_current, read::listed_child,
+    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, OnlyYou, OtherCommit, Resolved,
+    StoreError, chat, grant_head_current, read::listed_child,
 };
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
@@ -278,7 +278,7 @@ fn halt_merge(
 }
 
 /// 剛改了完成條件：做到好、或先前的同意（`conflict_agreed`）已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，
-/// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查過了就自己合〕也一起，理由同九種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
+/// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查過了就自己合〕也一起，理由同十種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
 /// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。
 pub(super) fn criteria_changed(
     tx: &Transaction,
@@ -416,7 +416,7 @@ fn pass_one(
         GateAsk::Kind(GateKind::ApprovePlan) if on && plan_after_review(tx, job, &table)? => {
             GrantWhat::Through
         }
-        // 做到好開著時只看它的九種停下，不看舊的勾（看了會整個跳過，見檔頭）。
+        // 做到好開著時只看它的十種停下，不看舊的勾（看了會整個跳過，見檔頭）。
         GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, &table, &state)? => {
             GrantWhat::Through
         }
@@ -517,7 +517,7 @@ pub(in crate::store) fn agreed(
 }
 
 /// 停在合併那關的這一版，先前的同意蓋得到它：那次同意還算數、從那一版起只多了主分支的內容與解衝突的那幾處
-/// （`prs.resolved`，`github/since_agreed.rs` 算的），而且做到好的九種停下一種都沒中。蓋不到回 `None`，照停著等你按。
+/// （`prs.resolved`，`github/since_agreed.rs` 算的），而且做到好的十種停下一種都沒中。蓋不到回 `None`，照停著等你按。
 fn conflict_agreed(
     tx: &Transaction,
     job: JobId,
@@ -666,11 +666,13 @@ pub enum ThroughStop {
     UiNotSeen,
     /// PR 裡有不是控制程式推的提交，而且有一個還沒審過（`OtherCommit::seen`）；讀不懂也算。
     Others,
+    /// 改到專案指定要使用者本人按〔合併〕的檔，而且本人按過的那一下蓋不到這一版。檔名在卡片「指定的檔」那一列。
+    OnlyYou,
     /// 使用者在〔對話〕說的話還沒有 AI 讀到（審查的格子不收，見 `foreman_core::said::reviews`）。
     WordsWaiting,
 }
 
-/// PR 可合、九種停下一種都沒中。
+/// PR 可合、十種停下一種都沒中。
 fn through_may_merge(
     tx: &Transaction,
     job: JobId,
@@ -748,7 +750,7 @@ pub(in crate::store) fn code_reviewed(
     })
 }
 
-/// 做到好照樣停下的九種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
+/// 做到好照樣停下的十種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
 /// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
 /// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉任何一種 `tests/store_through.rs` 會紅。
 pub fn through_stop(
@@ -794,9 +796,53 @@ pub fn through_stop(
     if !clean {
         return Ok(Some(ThroughStop::Others));
     }
+    // 排在別的原因後面：別的卡上沒有別處寫，這個有「指定的檔」那一列。
+    if waits_for_your_press(conn, job)? {
+        return Ok(Some(ThroughStop::OnlyYou));
+    }
     // 排最後：排前面的話，一句「謝謝」會蓋掉審的人說的「先給你看」。
     let waiting = !chat::unsent(conn, job)?.is_empty();
     Ok(waiting.then_some(ThroughStop::WordsWaiting))
+}
+
+/// PR 現在那一版改到專案指定的檔，要停下等使用者本人按〔合併〕（`prs.only_you`，等檢查那格判綠時算的）。
+/// 本人按過、蓋得到這一版就不用再停；按的就是這一版時，存的可能是按之前算的，所以直接比。跟現在的 `pressed_head` 再比一次：算完之後還可能按〔停〕或退回。讀不懂當成要停。
+/// 這裡停是為了早一步講清楚；真的不准合是合併那格自己再算一次（`github/merge.rs` 檔頭第 5 點）。
+pub(in crate::store) fn waits_for_your_press(
+    conn: &Connection,
+    job: JobId,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT head, only_you FROM prs WHERE job_id = ?1 AND only_you IS NOT NULL";
+    let row: Option<(String, String)> = conn
+        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((head, text)) = row else {
+        return Ok(false);
+    };
+    let Ok(kept) = serde_json::from_str::<OnlyYou>(&text) else {
+        return Ok(true);
+    };
+    let Some(pressed) = pressed_head(conn, job)? else {
+        return Ok(true);
+    };
+    Ok(pressed != head && kept.pressed != Some(pressed))
+}
+
+/// `Reader::pressed_head` 的查法；`waits_for_your_press` 在寫入的交易裡也要問，兩邊同一句。
+pub(in crate::store) fn pressed_head(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<String>, StoreError> {
+    let head = conn
+        .query_row(
+            "SELECT approved_head FROM prs WHERE job_id = ?1 AND NOT EXISTS (
+               SELECT 1 FROM history h WHERE h.job_id = prs.job_id AND h.kind = 'rejected'
+                 AND h.actor <> 'program' AND h.at >= prs.approved_at)",
+            [job],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(head.flatten())
 }
 
 /// 改到畫面（收回改動那格算的 `ui_changed`），而且這件從頭到尾沒畫過示意圖。畫過的照使用者 12-18 的決定自己合。
@@ -842,6 +888,7 @@ fn look_first(
 }
 
 /// 勾著 merge、PR 可合、PR 現在那一版就是勾的那一版（不認程式自己併主分支那版，見檔頭），
+/// 沒改到要本人按的檔（同 `ThroughStop::OnlyYou`：先答應過的不代替那一下），
 /// 而且使用者在〔對話〕說的話都有 AI 讀到（同 `ThroughStop::WordsWaiting`）。
 fn merge_agreed(tx: &Transaction, job: JobId) -> Result<bool, StoreError> {
     let grant: Option<(bool, Option<String>)> = tx
@@ -863,5 +910,6 @@ fn merge_agreed(tx: &Transaction, job: JobId) -> Result<bool, StoreError> {
     };
     Ok(state == "mergeable"
         && grant_head_current(head.as_deref(), Some(&pr_head))
+        && !waits_for_your_press(tx, job)?
         && chat::unsent(tx, job)?.is_empty())
 }

@@ -1,7 +1,8 @@
 //! 改到就一定要使用者本人按〔合併〕的檔：比對、同一個 repo 的清單合起來算、這次登記會少掉哪幾項。只算，不碰外面。
 //!
 //! 清單登記在專案上（`Project::only_you`，`foreman project set --only-you`）。用的地方：
-//! 登記（`cmd_project.rs`）、不是本人不能讓它變短（`store/writer.rs` 的 `set_project`）、合併前那道（`engine/program/github/merge.rs`）。
+//! 登記（`cmd_project.rs`）、不是本人不能讓它變短（`store/writer.rs` 的 `set_project`）、合併前那道與等檢查判綠時（`engine/program/github/merge.rs` 的 `only_you_in`）、
+//! 合併卡要不要說「改到你指定的檔除外」（`store/facts.rs`）。
 //!
 //! 認合到哪個 repo，不認登記的名字：同一個 repo 用兩個名字登記，兩份清單合起來算，換名字、換大小寫、換一份資料夾都繞不過。
 //! 認不出來的：GitHub 上改過名的 repo，新舊網址算兩個。
@@ -12,8 +13,8 @@ use crate::engine::program::github::issue;
 use crate::store::Project;
 use foreman_core::table::is_repo_path;
 
-/// 停下的原因最多列幾個檔名，其餘只寫總數：原因會進資料檔與卡片，幾百個全列太長。
-const SHOWN: usize = 5;
+/// 停下的原因與合併卡最多列幾個檔名，其餘只寫總數：會進資料檔與卡片，幾百個全列太長。
+pub const SHOWN: usize = 5;
 
 /// 一項的寫法對不對：相對於 repo 的資料夾（`/` 結尾）或檔，`*` 代表一段裡的任何字（不跨 `/`）。
 /// 不收 `**`：看起來像「底下每一層」，這裡沒有這個意思。
@@ -59,11 +60,11 @@ pub fn hit(list: &[String], paths: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// 幾個檔名寫成一句：最多 `SHOWN` 個，更多的寫總數。
-pub fn some(paths: &[String]) -> String {
-    let shown = paths[..paths.len().min(SHOWN)].join("、");
-    if paths.len() > SHOWN {
-        format!("{shown} 等 {} 個", paths.len())
+/// 幾個檔名寫成一句：`files` 是列出來的那幾個，全部有 `total` 個；沒列完的寫總數。
+pub fn some(files: &[String], total: usize) -> String {
+    let shown = files.join("、");
+    if total > files.len() {
+        format!("{shown} 等 {total} 個")
     } else {
         shown
     }

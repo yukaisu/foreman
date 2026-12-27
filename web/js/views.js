@@ -274,6 +274,14 @@ function sourceBlock(name, title, rows) {
 const warn = (text) => h('div', { class: 'tr-note' }, text);
 // [字, 要不要黃字] 的清單，一行一句；空的不畫。
 const said = (lines) => (lines.length ? h('div', {}, lines.map(([text, yellow]) => (yellow ? warn(text) : h('div', {}, text)))) : null);
+// 改到你指定要自己按〔合併〕的檔：一行一個，沒列完的寫總數；沒改到不畫。
+function onlyYou(y) {
+  const files = Array.isArray(y?.files) ? y.files : [];
+  const n = y?.total ?? 0;
+  if (!(n > 0)) return null;
+  const more = n > files.length ? `，先列 ${files.length} 個` : '';
+  return h('div', {}, warn(`改到 ${n} 個你指定要自己按合併的檔${more}：`), files.map((f) => h('div', {}, f)));
+}
 
 function sourceBlocks(job, data, ctx, how) {
   const S = data?.summary ?? {};
@@ -286,6 +294,7 @@ function sourceBlocks(job, data, ctx, how) {
   const deleted = objects(S.deleted);
   return [
     sourceBlock('measured', '控制程式量到的', [
+      kv('指定的檔', onlyYou(f.only_you)),
       kv('沒審過', unreviewed(job, how)),
       kv('別人推的', taken(job)),
       kv('改動', measured ? `${f.changed_lines} 行` : null),
@@ -423,7 +432,7 @@ function summaryBody(job, data, ctx) {
   // 做到好放最上面（沒開的是「自己合」，兩格不會同時有）。
   // 按得到〔合併〕、GitHub 上又沒有完整檢查結果的那句接在後面，排在三塊上面：放塊裡不捲就看不到，〔合併〕卻按得到。
   rows.splice(top, 0,
-    kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job)), kv('檢查', onlyHere(job) ? warn(ONLY_HERE) : null));
+    kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job, data?.facts)), kv('檢查', onlyHere(job) ? warn(ONLY_HERE) : null));
   // 沒人照做的話排最上面：按鈕寫「這幾句不用了」，一打開就要看得到是哪幾句。
   rows.splice(top, 0, wordsBlock(job, ctx));
   rows.push(...deniedBlock(job, data?.denied, ctx));
@@ -834,8 +843,8 @@ export function sendBackFromOthers(to, again = '放行重跑', through = null, u
   ];
 }
 
-// 〔檢查過了就自己合〕：兩處面板同一格。
-const mergeAhead = (job, ctx, rs, opts) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { ...opts, sure: '檢查一過就合，不會再停下來問你；你在〔對話〕說的話還沒有 AI 照做時會先停下。' });
+// 〔檢查過了就自己合〕：兩處面板同一格。`listed`：專案登記了要你自己按〔合併〕的檔；面板還沒抓好時不知道，照沒登記寫。
+const mergeAhead = (job, ctx, rs, listed, opts) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { ...opts, sure: `檢查一過就合，不會再停下來問你${listed ? '，改到你指定的檔除外' : ''}；你在〔對話〕說的話還沒有 AI 照做時會先停下。` });
 
 // 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
 const mergeNote = (job) => `按了會變成〔確定${settleLabel(job, '合併')}？〕，再按一次才送出；合併後收不回來。`;
@@ -1015,7 +1024,7 @@ function actionFoot(job, ctx, entry = null) {
     }
     return el;
   };
-  const ahead = () => mergeAhead(job, ctx, rs, { swapped, wait: old ? notYet : null });
+  const ahead = () => mergeAhead(job, ctx, rs, entry?.data?.facts?.only_you?.listed === true, { swapped, wait: old ? notYet : null });
   switch (kind) {
     case 'approve_plan': {
       const k = `plan:${job.id}`;

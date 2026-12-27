@@ -214,6 +214,10 @@ const PINNED: &[(&str, &str)] = &[
         "042_project_only_you",
         "8e7f3450574c93a19b0f76ad421f35cdc806c7351537cd0cddf3000030996cef",
     ),
+    (
+        "043_pr_only_you",
+        "a1685ef49b33b8a20f1a65f05eab73b978c023888c5caf557a31161c31fa2c30",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -323,6 +327,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (40, BUILT_V18),
     (41, BUILT_V18),
     (42, BUILT_V18),
+    (43, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -794,6 +799,7 @@ fn filled_rows_close_like_any_other() {
 
 /// 第 31 版的 `prs` 多 `latest`、第 32 版多 `local_only`：前一版的樣本升上來，原本的欄位一欄不差，新的都是 0
 /// （沒確認過是最新的，不會自己合；不說是靠這台電腦判的）。第 37 版多的六欄都是沒有：升級前同意過的，解完衝突照舊停下等你按。
+/// 第 43 版多的一欄是空的。
 #[test]
 fn prs_keep_their_columns_and_are_not_latest_yet() {
     let rows = |conn: &Connection| -> Vec<String> {
@@ -811,7 +817,7 @@ fn prs_keep_their_columns_and_are_not_latest_yet() {
         .map(|r| r.unwrap().join("|"))
         .collect()
     };
-    let none = "|Null|Null|Null|Null|Null|Integer(0)";
+    let none = "|Null|Null|Null|Null|Null|Integer(0)|Null";
     for (from, added) in [
         (30, format!("|Integer(0)|Integer(0){none}")),
         (31, format!("|Integer(0){none}")),
@@ -852,6 +858,23 @@ fn registered_projects_stay_and_name_no_file_that_waits_for_you() {
     assert_eq!(p.checks.as_deref(), Some("scripts/check.sh"));
     assert_eq!(p.pr_title.as_deref(), Some("conventional"));
     assert_eq!(p.only_you, None);
+}
+
+/// 第 43 版的 `prs` 多 `only_you`：第 42 版的 PR 升上來還在、原本的欄位照舊，這一項是空的（停在合併那關的照舊由合併那格擋）。
+#[test]
+fn open_prs_stay_and_name_no_file_that_waits_for_you() {
+    let db = temp_dir("mig-pr-only-you").join("foreman.db");
+    load_sample_then_upgrade(&db, 42, MIGRATIONS);
+    let row: (String, String, bool, Option<String>) = Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT head, state, latest, only_you FROM prs WHERE job_id = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    let want = ("abc123".to_string(), "mergeable".to_string(), true, None);
+    assert_eq!(row, want);
 }
 
 /// 第 41 版的 `denials` 多 `agent`：第 21 版起的樣本升上來，原本的擋下一筆不少，不知道是誰下的就是空的；沒有小幫手。
@@ -1232,7 +1255,8 @@ INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
 INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4,
   '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]', 1, 1, 'abc123', 7, 0,
-  '{\"from\":\"abc123\",\"at\":\"abc123\",\"main\":\"b0b0b0\",\"places\":[{\"path\":\"src/a.rs\",\"n\":2,\"lines\":14}]}', 'abc123', 1);
+  '{\"from\":\"abc123\",\"at\":\"abc123\",\"main\":\"b0b0b0\",\"places\":[{\"path\":\"src/a.rs\",\"n\":2,\"lines\":14}]}', 'abc123', 1,
+  '{\"files\":[\"hooks/gate.py\"],\"total\":1,\"pressed\":\"abc123\"}');
 INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);

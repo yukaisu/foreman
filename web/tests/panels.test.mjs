@@ -93,7 +93,7 @@ function checkPanel(p, where) {
   }
   if (p.facts) {
     const f = p.facts;
-    keysAre(f, ['changed_lines', 'review', 'returned', 'defaulted'], `${where}.facts`);
+    keysAre(f, ['changed_lines', 'review', 'returned', 'defaulted', 'only_you'], `${where}.facts`);
     assert.ok(f.changed_lines === null || isInt(f.changed_lines), `${where} facts.changed_lines`);
     if (f.review) {
       keysAre(f.review, ['times', 'last', 'stale', 'latest'], `${where}.facts.review`);
@@ -101,6 +101,11 @@ function checkPanel(p, where) {
       assert.equal(f.review.last === null, f.review.times === 0, `${where}：一次都沒審過才沒有最後結果`);
       assert.ok([null, 'passed', 'failed'].includes(f.review.last), `${where} facts.review.last`);
     }
+    // `pressed` 只有改到了、你按過而且還算數時才帶（`store/facts.rs` 的 `only_you_shown`）。
+    const pressed = 'pressed' in f.only_you;
+    keysAre(f.only_you, ['listed', 'files', 'total', ...(pressed ? ['pressed'] : [])], `${where}.facts.only_you`);
+    if (pressed) assert.ok(f.only_you.pressed === true && f.only_you.total > 0, `${where} facts.only_you.pressed`);
+    assert.ok(typeof f.only_you.listed === 'boolean' && f.only_you.files.every((x) => isStr(x) && x) && isInt(f.only_you.total) && f.only_you.total >= f.only_you.files.length, `${where} facts.only_you 的型別`);
     for (const x of f.returned) { keysAre(x, ['by', 'n'], `${where}.facts.returned`); assert.ok(isStr(x.by) && x.by && isInt(x.n) && x.n > 0, `${where} returned 的型別`); }
     for (const x of f.defaulted) { keysAre(x, ['q', 'a'], `${where}.facts.defaulted`); assert.ok(isStr(x.q) && isStr(x.a), `${where} defaulted 的型別`); }
   }

@@ -517,7 +517,7 @@ fn stopped_at(
     ))
 }
 
-/// GitHub 那幾格交回的 PR 寫進 `prs`：沒有那列就新增，有就只改號碼、網址、這一版、狀態、時間、是不是最新那一版與檢查是不是靠這台電腦判的，
+/// GitHub 那幾格交回的 PR 寫進 `prs`：沒有那列就新增，有就只改號碼、網址、這一版、狀態、時間、是不是最新那一版、檢查是不是靠這台電腦判的與改到哪幾個要本人按的檔，
 /// 不動你同意過的那幾版（`approved_head`、`approved_at`、`carried_head`）。跟收下事件同一筆，事件被拒就不寫。
 fn write_pr(
     tx: &Transaction,
@@ -529,12 +529,16 @@ fn write_pr(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| StoreError::Db(e.to_string()))?;
+    let only_you = (pr.only_you.as_ref())
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| StoreError::Db(e.to_string()))?;
     tx.execute(
-        "INSERT INTO prs (job_id, number, url, head, state, updated_at, latest, local_only, resolved) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO prs (job_id, number, url, head, state, updated_at, latest, local_only, resolved, only_you) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT (job_id) DO UPDATE SET number = excluded.number, url = excluded.url,
            head = excluded.head, state = excluded.state, updated_at = excluded.updated_at, latest = excluded.latest,
-           local_only = excluded.local_only, resolved = excluded.resolved",
-        params![job, pr.number, pr.url, pr.head, pr.state, now, pr.latest, pr.local_only, resolved],
+           local_only = excluded.local_only, resolved = excluded.resolved, only_you = excluded.only_you",
+        params![job, pr.number, pr.url, pr.head, pr.state, now, pr.latest, pr.local_only, resolved, only_you],
     )?;
     // 程式自己併主分支做出的那一版：合併那格交回時才有。照 015 的 `prs` 註解，只在併之前那一版是你同意的才寫（合併那格查過）。
     if pr.carried {

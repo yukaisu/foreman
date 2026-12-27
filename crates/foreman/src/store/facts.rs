@@ -1,16 +1,19 @@
-//! 合併卡「控制程式量到的」那一塊，與面板要放哪一份審查。算在這裡，網頁後端只轉成 JSON。
+//! 合併卡「控制程式量到的」那一塊、面板要放哪一份審查，與換過人審時要多寫的兩句（`with_ways`、`with_swaps`）。算在這裡，網頁後端只轉成 JSON。
 //!
-//! 量到的那一塊（`merge_facts`）只讀工作資料、`runs`、`history`、`questions`，不讀 `lines`、`texts`：那兩張表是 AI 寫的句子，
+//! 量到的那一塊（`merge_facts`）只讀工作資料、`runs`、`history`、`questions`、`prs`、`projects`，不讀 `lines`、`texts`：那兩張表是 AI 寫的句子，
 //! 使用者就是要分得出哪幾行不是 AI 說的（`tests/merge_facts.rs` 清空那兩張表再組一次，要一字不變）。
 //! 唯一的例外是題目原文與選項的字（`defaulted`）：題是 AI 問的，但「你沒回、照預設做了」是控制程式做的。
 
-use super::apply::grant::{changes_code, code_reviewed, reviews_code};
+use super::apply::grant::{changes_code, code_reviewed, reviews_code, waits_for_your_press};
 use super::read::Reader;
 use super::said::{SaidOption, TextRow, Visit, visit_note};
-use super::{JobRow, StoreError};
-use foreman_core::decide::{Note, Why};
+use super::{JobRow, OnlyYou, Readable, StoreError};
+use crate::only_you;
+use foreman_core::decide::{Note, Status, Why};
 use foreman_core::said::{DEEP, EXPLAIN};
-use foreman_core::table::{Table, Value};
+use foreman_core::table::{Body, Table, Value};
+use rusqlite::OptionalExtension;
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 /// 歷史走一遍記下的：走過的每個格子、退回寫程式那格各幾次。`Reader::merge_facts` 與 `Reader::review_shown` 共用一份。
@@ -66,6 +69,21 @@ pub struct MergeFacts {
     pub returned: Vec<(ReturnedBy, u32)>,
     /// 你沒回、到期照預設做的題：（題目, 選的那個選項的字）。
     pub defaulted: Vec<(String, String)>,
+    pub only_you: OnlyYouShown,
+}
+
+/// 專案指定要使用者本人按〔合併〕的檔。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OnlyYouShown {
+    /// 這個專案現在有沒有登記清單：勾〔檢查過了就自己合〕的說明照它寫。
+    pub listed: bool,
+    /// PR 現在那一版改到的，最多 `only_you::SHOWN` 個；沒改到、還沒算過是空的。
+    pub files: Vec<String>,
+    /// 全部改到幾個。
+    pub total: usize,
+    /// 改到了，但本人按過、那一下對這一版還算數：停下不是因為它。只有真的時候才帶。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pressed: bool,
 }
 
 /// 審程式審到哪了。
@@ -122,6 +140,47 @@ pub fn explain_shown<'a>(
     passed.then(|| texts.iter().find(same).map(|t| t.body.as_str()))
 }
 
+/// 換人審也用完次數時，原因後面多寫換過人與接下來能怎麼做。只在組給網頁的資料時接，不存進工作狀態：
+/// 存進去的話，〔重試〕後會被當成退回原因帶給寫程式的 AI。接在後面：AI 沒寫「卡在哪」時，首頁列上拿第一行當原因。
+/// `used_up` 是退回次數用完了沒（網頁那側的 `why_stopped`）。
+pub fn with_ways(raw: &str, r: &Readable, used_up: bool, swaps: u32) -> String {
+    let Status::WaitingYou { step, .. } = &r.row.job.status else {
+        return raw.to_string();
+    };
+    let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
+    let Some(Body::Ai {
+        on_fail: Some(b),
+        fresh_after: Some(_),
+        ..
+    }) = step.map(|s| &s.body)
+    else {
+        return raw.to_string();
+    };
+    if !used_up {
+        return raw.to_string();
+    }
+    // 照真的換過沒有寫，不看退回次數：停在舊的步驟表、改版時換過來的，次數到了也沒換過人。
+    let swapped = if swaps > 0 {
+        "中途換過沒參與的 AI 重新審，還是沒過。\n"
+    } else {
+        ""
+    };
+    format!(
+        "{raw}\n\n{swapped}按〔重試〕會先修再審，最多再審 {} 次；不做了就放棄這件；想改方向，在〔對話〕說一句。",
+        b.max.saturating_add(1)
+    )
+}
+
+/// 審查那一句前面多一句換過幾次人；沒換過的原樣放，AI 沒寫那句時只放換人這句。
+pub fn with_swaps(note: Option<&str>, swapped: Option<(u32, u32)>) -> Option<String> {
+    let told =
+        swapped.map(|(after, n)| format!("（每累計退回 {after} 次就換一個 AI 審，換過 {n} 次。）"));
+    match (told, note) {
+        (Some(told), note) => Some(told + note.unwrap_or("")),
+        (None, note) => note.map(str::to_string),
+    }
+}
+
 impl Reader {
     /// 歷史只走這一次，照當時那份步驟表認格子（換過版也對）。
     pub fn walked(&self, row: &JobRow) -> Result<Walked, StoreError> {
@@ -175,6 +234,25 @@ impl Reader {
             review,
             returned: walked.returned.clone(),
             defaulted: self.defaulted(row)?,
+            only_you: self.only_you_shown(row)?,
+        })
+    }
+
+    /// 存的內容讀不懂時當成沒有檔名：停不停由 `waits_for_your_press` 決定，那裡讀不懂照樣停。
+    fn only_you_shown(&self, row: &JobRow) -> Result<OnlyYouShown, StoreError> {
+        let all = self.projects()?;
+        let project = all.iter().find(|p| p.name == row.project);
+        let sql = "SELECT only_you FROM prs WHERE job_id = ?1";
+        let text: Option<String> = (self.conn.query_row(sql, [row.id], |r| r.get(0)))
+            .optional()?
+            .flatten();
+        let kept = text.and_then(|t| serde_json::from_str::<OnlyYou>(&t).ok());
+        let (files, total) = kept.map_or_else(Default::default, |y| (y.files, y.total));
+        Ok(OnlyYouShown {
+            listed: project.is_some_and(|p| !only_you::list_for(&all, p).is_empty()),
+            files,
+            total,
+            pressed: total > 0 && !waits_for_your_press(&self.conn, row.id)?,
         })
     }
 

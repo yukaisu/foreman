@@ -17,6 +17,8 @@
 //! 判綠時再比一次：這一版就是控制程式那份的 HEAD 才算「最新那一版」（`PrSaid.latest`）。分支被倒回這件更早推的一版時，
 //! 檢查照樣是綠的、也沒有別人的提交，只有這一項看得出來；開著〔做到好〕就靠它停下。
 //! 使用者先前同意過更早的一版的，判綠時再比一次多了什麼（`since_agreed.rs`，`PrSaid.resolved`）：只多了解衝突的那幾處，合併那關照先前的同意過。
+//! 專案登記了「一定要本人按〔合併〕」的檔的，判綠時算一次改到哪幾個、本人按過的那一下蓋不蓋得到這一版（`merge.rs` 的 `only_you_in`，
+//! `PrSaid.only_you`）：先答應過的都停在合併那關，卡上列得出檔名。
 //! 開頭先把合併那格重跑檢查被砍、沒換回的換回工作分支（`rerun_mark.rs`）；換不回來、還切在別條就停下：上面的比法都拿控制程式那份的 HEAD，
 //! 照切走的比會把這件自己的提交記成別人推的。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
@@ -31,6 +33,7 @@ use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
 use super::super::workspace::{ready, rerun_mark};
 use super::local_pass::{Gap, Stand};
+use super::merge::only_you_in;
 use super::no_ci::{self, Look};
 use super::no_machine::{Known, More, settle};
 use super::push::{remote_head, work_branch};
@@ -109,6 +112,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             latest: false,
             local_only: false,
             resolved: None,
+            only_you: None,
             ..pr.clone()
         };
         match v["state"].as_str() {
@@ -265,11 +269,18 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                     }
                     _ => None,
                 };
+                // 改到要本人按的檔先記下來，合併那關才停得住；控制程式那份不在就不記：合併那格一開頭就會停下。
+                let only_you = if git_dir(control).is_dir() {
+                    only_you_in(&ctx, &want)?
+                } else {
+                    None
+                };
                 let pr = said(&want, MERGEABLE, theirs);
                 Step::done(passed(Some(PrSaid {
                     latest,
                     local_only,
                     resolved,
+                    only_you: only_you.map(Box::new),
                     ..pr
                 })))
             }
