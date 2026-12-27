@@ -1317,7 +1317,7 @@ NEW=
 (
   set -euo pipefail
   dir=$(mktemp -d)
-  changed() { git diff -z --no-renames --name-only "$@" "$OLD" "$NEW" --; }
+  changed() { git diff -z --no-renames --ignore-submodules=none --name-only "$@" "$OLD" "$NEW" --; }
   changed --diff-filter=D > "$dir/gone"
   changed --diff-filter=d > "$dir/new"
   from=(--pathspec-from-file=- --pathspec-file-nul)

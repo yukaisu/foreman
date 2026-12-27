@@ -1375,7 +1375,7 @@ fn putting_away_local_lines_as_the_readme_says_works() {
 #[test]
 fn a_half_done_update_beside_your_changes_can_be_put_right() {
     type Stop = fn(&Site, &str);
-    let stops: [(&str, Stop); 3] = [
+    let stops: [(&str, Stop); 4] = [
         ("some", |s, _| {
             std::fs::remove_file(s.user.join("x")).unwrap();
             write(s, "x/y", "資料夾裡\n");
@@ -1388,6 +1388,13 @@ fn a_half_done_update_beside_your_changes_can_be_put_right() {
             // 清單全新、有一個檔又缺了：不會自己補完。
             std::fs::remove_file(s.user.join("x/y")).unwrap();
         }),
+        ("module", |s, tip| {
+            // 只有不看的那個子模組在清單裡還是舊的：不能當成已經全新。
+            let old = sh_git(&s.user, &["rev-parse", "HEAD:quiet"]);
+            drop(sh_git(&s.user, &["read-tree", "-m", "-u", "HEAD", tip]));
+            let old = format!("160000,{},quiet", old.trim());
+            sh_git(&s.user, &["update-index", "--cacheinfo", &old]);
+        }),
         ("none", |s, _| write(s, ".git/index.lock", "")),
     ];
     for (name, stop) in stops {
@@ -1396,6 +1403,13 @@ fn a_half_done_update_beside_your_changes_can_be_put_right() {
         sh_git(&s.user, &["commit", "-q", "-m", "子模組"]);
         sh_git(&s.user, &["push", "-q", "origin", "main"]);
         write(&s, "sub/work", "沒提交\n");
+        // 專案設了不看這一個：新版把它往前，收好之後清單也要是新的。
+        submodule(&s, "quiet");
+        let ignore = "[submodule \"q\"]\n\tpath = quiet\n\turl = x\n\tignore = all\n";
+        write(&s, ".gitmodules", ignore);
+        sh_git(&s.user, &["add", ".gitmodules"]);
+        sh_git(&s.user, &["commit", "-q", "-m", "再一個子模組"]);
+        sh_git(&s.user, &["push", "-q", "origin", "main"]);
         let start: [(&str, Option<&[u8]>); 6] = [
             ("link/a.rs", Some(b"l\n")),
             ("src/a.rs", Some(b"a\n")),
@@ -1420,10 +1434,15 @@ fn a_half_done_update_beside_your_changes_can_be_put_right() {
         symlink("src", theirs.join("link")).unwrap();
         std::fs::remove_dir(theirs.join("sub")).unwrap();
         sh_git(&theirs, &["add", "-A"]);
+        let to = format!("160000,{},quiet", "1".repeat(40));
+        sh_git(&theirs, &["update-index", "--cacheinfo", &to]);
         sh_git(&theirs, &["commit", "-q", "-m", "捷徑"]);
         sh_git(&theirs, &["push", "-q", "origin", "main"]);
         let tip = sh_git(&theirs, &["rev-parse", "HEAD"]).trim().to_string();
-        sh_git(&s.user, &["fetch", "-q", "origin"]);
+        sh_git(
+            &s.user,
+            &["fetch", "-q", "--no-recurse-submodules", "origin"],
+        );
         write(&s, "README.md", "我改的\n");
         write(&s, "mine.txt", "我加的\n");
         sh_git(&s.user, &["add", "mine.txt"]);
@@ -1457,6 +1476,13 @@ fn a_half_done_update_beside_your_changes_can_be_put_right() {
         assert_eq!(text(&s, "src/a.rs"), "a\n", "{name}：順著捷徑刪到別處");
         assert!(s.user.join("link").is_symlink(), "{name}");
         assert_eq!(text(&s, "sub/work"), "沒提交\n", "{name}");
+        let all = [
+            "diff",
+            "--cached",
+            "--name-only",
+            "--ignore-submodules=none",
+        ];
+        assert_eq!(sh_git(&s.user, &all), "mine.txt\n", "{name}");
         assert_eq!(look(&s), Ok((tip.clone(), false)), "{name}");
         // 其實沒動到檔就停的：旁邊有你的改動也認得出來，不說成做到一半。
         if name == "none" {
