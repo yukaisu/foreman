@@ -104,7 +104,7 @@ fn accept(file: &Path) -> Result<Done, String> {
             return Ok(Done::Nothing);
         }
         say("這台電腦現在沒有登入鑰匙，也沒有開機自動執行；之後多了就會提醒。");
-        return access::save(file, now).map(|()| Done::Saved);
+        return write(file, now);
     }
     for (title, lines) in [
         ("這次要記成你認得的：", &new),
@@ -133,6 +133,10 @@ fn accept(file: &Path) -> Result<Done, String> {
     if answer.trim_end_matches(['\n', '\r']) != "yes" {
         return Err("沒有記。".to_string());
     }
+    write(file, now)
+}
+
+fn write(file: &Path, now: Known) -> Result<Done, String> {
     access::save(file, now)
         .map(|()| Done::Saved)
         .map_err(|why| format!("寫不進去，沒有記：{why}"))

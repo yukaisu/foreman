@@ -173,7 +173,7 @@ fn key_line(which: &str) -> String {
         "這台電腦多了你沒認過的登入鑰匙：{which}。拿著它的人能從遠端登入這台電腦。\
          是你自己加的，在你自己的終端機跑 foreman access accept；不是的話，\
          在你自己的終端機跑 nano ~/.ssh/authorized_keys 刪掉那一行，再請編輯器裡的 AI 查是被什麼加的；\
-         刪之前先記下這行寫的開始時間，查的時候要用。"
+         刪之前先記下這行寫的開始時間（後來才多的會比它晚），查的時候要用。"
     )
 }
 
@@ -498,6 +498,12 @@ fn accept_refuses_everyone_but_the_user_at_a_terminal() {
     assert!(said.contains("讀不到 crontab（broken）"), "{said}");
     r.crontab(NO_CRONTAB);
     assert!(!r.known().exists());
+    // 什麼都沒有、又寫不進去：也要說沒有記。
+    r.put_keys("");
+    std::fs::create_dir(r.known()).unwrap();
+    let (code, said) = r.accept("person", "yes", || {});
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("寫不進去，沒有記："), "{said}");
     // `--db` 打錯。
     let mut wrong = Rig::new("access-wrong-db");
     wrong.db = wrong.dir.join("none.db");

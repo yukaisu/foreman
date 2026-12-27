@@ -324,6 +324,9 @@ fn a_check_that_keeps_failing_is_said_at_once() {
     let lock = want("「門鎖」");
     let both = want("「窗戶」、「門鎖」");
     let bare = want("「lock」");
+    let odd = want("「\\u202e鎖\\x1b」");
+    let long = want(&format!("「{}」", "長".repeat(40)));
+    let many = want("「a」、「b」、「c」等，另外還有 2 支，");
     assert_eq!(r.look(LOOK), [], "檔不在是還沒出過錯");
     let e = |ago, which| error(ago, which, if which == "lock" { "門鎖" } else { "窗戶" });
     for (text, open) in [
@@ -345,6 +348,19 @@ fn a_check_that_keeps_failing_is_said_at_once() {
         ((e(2, "lock") + &e(1, "window")).repeat(3), both),
         // 沒有給人看的名字就用那支的名字。
         (error(1, "lock", "").repeat(3), bare),
+        // 兩支同名寫一次；怪字元看得見；名字太長、支數太多都截短。
+        (
+            (error(1, "a", "門鎖") + &error(1, "b", "門鎖")).repeat(3),
+            lock.clone(),
+        ),
+        (error(1, "a", "\u{202e}鎖\u{1b}").repeat(3), odd),
+        (error(1, "a", &"長".repeat(50)).repeat(3), long),
+        (
+            ["a", "b", "c", "d", "e"]
+                .map(|w| error(1, w, w).repeat(3))
+                .concat(),
+            many,
+        ),
         // 還沒到的時間不算。
         (e(-5, "lock").repeat(3), vec![]),
         // 只看檔尾也數得對。

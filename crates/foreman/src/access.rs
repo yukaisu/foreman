@@ -9,6 +9,8 @@
 //!
 //! 重試：讀檔、叫 `crontab` 都當暫時的，下一分鐘再試、不設上限；只讀不改，重做沒有副作用。
 //!
+//! 每分鐘叫一次 `crontab -l`，系統紀錄一天多約 1,440 行，是刻意的：少跑就晚知道，使用者認了也晚消失。
+//!
 //! 刻意不處理（README 各寫一句）：少了一把不說；系統服務、桌面登入自動開的、一般定時、別的帳號、
 //! 改過位置的登入名單都不看；編輯器裡的 AI 存心改名單檔擋不住。
 
@@ -50,6 +52,7 @@ pub const ABOUT: About = About {
     kind: ALERT_ACCESS,
     thread: "access-watch",
     what: "登入鑰匙與開機自動執行",
+    name: "登入鑰匙與開機自動執行",
     stuck: "檢查登入鑰匙與開機自動執行時卡住了，現在沒在盯。請編輯器裡的 AI 看 foreman 的系統紀錄\
             （journalctl --user -u foreman）寫了什麼、家目錄讀不讀得到。",
 };
@@ -309,7 +312,7 @@ fn more(spot: Spot, new: &[&Line]) -> String {
         Spot::Keys | Spot::Keys2 => format!(
             "這台電腦多了你沒認過的{kind}：{which}。拿著它的人能從遠端登入這台電腦。\
              是你自己加的，{ACCEPT}；不是的話，在你自己的終端機跑 nano ~/.ssh/{name} {ask}；\
-             刪之前先記下這行寫的開始時間，查的時候要用。"
+             刪之前先記下這行寫的開始時間（後來才多的會比它晚），查的時候要用。"
         ),
         Spot::Crontab => format!(
             "這台電腦多了你沒認過的{kind}：{which}。每次開機它都會自己跑。\

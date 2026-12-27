@@ -22,6 +22,7 @@
 //! - `[[errors]]` 的那支壞了、但一直沒人用到，次數湊不滿就不說；紀錄檔剛換新檔時次數從頭算。
 //! - 關機很久再開，間隔比 `GRACE` 長的那幾件可能誤亮到下一次跑完。
 
+use crate::access::shown;
 use crate::cmd_job::args::moment;
 use crate::read_file::{RUN_FILE_MAX, Tail, read_linked, tail, text};
 use crate::store::read::Reader;
@@ -47,6 +48,9 @@ pub const TAIL: u64 = 64 << 10;
 pub const WRITING: Millis = 15 * 60_000;
 /// 暫停檔寫的時間最遠收到多久以後（毫秒）：寫錯成很久以後的不能讓它一直不判。
 const PAUSE_MAX: Millis = 24 * 60 * 60_000;
+/// `[[errors]]` 一則最多寫幾支、一支的名字最多幾個字：頁頂那行放不下更多。
+const SHOW: usize = 3;
+const NAME_CHARS: usize = 40;
 const FORMAT: u32 = 1;
 
 const NO_LIST_FIX: &str = "請編輯器裡的 AI 照 README〈盯你電腦的定時工作〉";
@@ -416,14 +420,25 @@ pub fn judge_errors(e: &Errors, text: &str, now: Millis) -> State {
     let mut names: Vec<String> = count
         .into_values()
         .filter(|(_, n)| *n >= e.times)
-        .map(|(name, _)| format!("「{name}」"))
+        .map(|(name, _)| {
+            let name: String = name.chars().take(NAME_CHARS).collect();
+            format!("「{}」", shown(&name))
+        })
         .collect();
     if names.is_empty() {
         return State::Good;
     }
+    // 兩支同名的寫一次就好。
     names.sort();
+    names.dedup();
+    let more = names.len().saturating_sub(SHOW);
+    names.truncate(SHOW);
+    let more = match more {
+        0 => String::new(),
+        n => format!("等，另外還有 {n} 支，"),
+    };
     State::Now(format!(
-        "{}{} 分鐘內出錯 {} 次以上。",
+        "{}{more}{} 分鐘內出錯 {} 次以上。",
         names.join("、"),
         e.within_minutes,
         e.times
@@ -497,6 +512,8 @@ pub struct About {
     pub kind: &'static str,
     pub thread: &'static str,
     pub what: &'static str,
+    /// 「讀不了…的提醒」中間那個稱呼。
+    pub name: &'static str,
     pub stuck: &'static str,
 }
 
@@ -504,6 +521,7 @@ const TIMERS: About = About {
     kind: ALERT_TIMER,
     thread: "timer-watch",
     what: "定時工作的紀錄檔",
+    name: "定時工作",
     stuck: STUCK_TEXT,
 };
 
@@ -661,7 +679,7 @@ impl TimerWatch {
     ) -> Vec<String> {
         let open = match Reader::open(&self.db).and_then(|r| r.open_alerts(self.about.kind)) {
             Ok(open) => open,
-            Err(e) => return vec![format!("讀不了{}的提醒開著哪些：{e}", self.about.what)],
+            Err(e) => return vec![format!("讀不了{}的提醒開著哪些：{e}", self.about.name)],
         };
         let mut lines = Vec::new();
         for (subject, raw) in open {
