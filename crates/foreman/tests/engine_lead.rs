@@ -205,7 +205,9 @@ fn all_done_under_it_still_waits_until_approved() {
     for k in kids {
         assert_eq!(status(&w.db, k), Status::Done);
     }
-    run_of(&w.db, lead);
+    // 巡查根本不列它（列了也會被拒，但每輪都白送一次）。
+    let listed = Reader::open(&w.db).unwrap().waiting_parents().unwrap();
+    assert!(listed.is_empty(), "開著的不該列給巡查推");
     // 巡查或換版誤送「子工作都結束了」、「沒做完」都不收。
     let run = run_of(&w.db, lead);
     w.refused(lead, Event::ChildrenDone { run, cancelled: 0 });
