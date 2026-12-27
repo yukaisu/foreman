@@ -271,15 +271,15 @@ impl Door {
         }
     }
 
-    /// 改統籌工作底下的安排。走通道時一律記成指令。
-    pub fn rearrange(&self, act: RearrangeAct) -> Result<Applied, StoreError> {
+    /// 改安排：從統籌工作底下拿出來、改要等誰。走通道時一律記成指令。
+    pub fn rearrange(&self, mut act: RearrangeAct) -> Result<Applied, StoreError> {
         let ask = Ask::Rearrange {
             job: act.job,
             how: act.how.clone(),
             why: act.why.clone(),
             seen: act.seen,
         };
-        self.gate(&ask, None)?;
+        act.editor = self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().rearrange(act),
             Door::Daemon { .. } => self.ask(Some(act.job), ask),

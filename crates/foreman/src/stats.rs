@@ -152,6 +152,8 @@ enum Press {
     Only,
     /// 換步驟表：按了；同一次寫入離開了停住才算往前。
     Switch,
+    /// 改要等誰：停在要等的被取消時才算按了、也讓它往前；本來就在排隊時改的不算，跟改標題一樣。
+    Unsticks,
     /// 不是要你按的：程式記的，或你自己想改的（標題、排到哪週、完成條件、風險、放棄）。
     No,
 }
@@ -169,6 +171,7 @@ fn press(note: &Note) -> Press {
         Note::Granted { on, .. } if *on => Press::Only,
         Note::QuestionAnswered { how, .. } if how == "chosen" => Press::Only,
         Note::TableSwitched { .. } => Press::Switch,
+        Note::WaitsChanged { .. } => Press::Unsticks,
         Note::Granted { .. }
         | Note::QuestionAnswered { .. }
         | Note::Skipped {
@@ -193,6 +196,7 @@ fn press(note: &Note) -> Press {
         | Note::ChildAdded { .. }
         | Note::Detached { .. }
         | Note::ChildDetached { .. }
+        | Note::ChildWaitsChanged { .. }
         | Note::CriteriaGiven { .. }
         | Note::CriteriaLocked { .. }
         | Note::NoCriteria { .. }
@@ -329,6 +333,7 @@ pub fn count(
                 | Note::Retried { .. }
                 | Note::Rejected { .. }
                 | Note::FactGiven { .. }
+                | Note::WaitsChanged { .. }
                 | Note::Halted { .. } => (now, left) = (None, true),
                 _ => {}
             }
@@ -337,7 +342,8 @@ pub fn count(
             continue;
         }
         let has = |f: &dyn Fn(&Note) -> bool| write.iter().any(|h| f(&h.note));
-        if !has(&|n| press(n) != Press::No) {
+        let unsticks = was == Some(Held::Stuck) && has(&|n| press(n) == Press::Unsticks);
+        if !unsticks && !has(&|n| !matches!(press(n), Press::No | Press::Unsticks)) {
             continue;
         }
         // 編輯器裡的 AI 代按的不算你按；只有代選（`EditorPicked`）而核准的是你，照算你按。
@@ -367,7 +373,7 @@ pub fn count(
             (true, true) => out.gates += 1,
             (true, false) => out.others += 1,
         }
-        if was == Some(Held::Stuck) && (moves || (switched && left)) {
+        if was == Some(Held::Stuck) && (moves || unsticks || (switched && left)) {
             if web || only_you {
                 out.rescued_by_you += 1;
                 // 換回那次的紀錄已經拿掉，最後一個是更早那次換表的，不能標。

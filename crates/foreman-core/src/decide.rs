@@ -411,6 +411,22 @@ pub enum Note {
         title: String,
         why: String,
     },
+    /// 還沒開始時改了要等哪幾件做完：`added` 多等的、`removed` 不等的；`gone` 是 `removed` 裡當時已經放棄的
+    /// （之後編輯器裡的 AI 再改時要查，見 `store/rearrange.rs`）。資料檔那層記的，`decide` 不發。
+    WaitsChanged {
+        added: Vec<i64>,
+        removed: Vec<i64>,
+        gone: Vec<i64>,
+        why: String,
+    },
+    /// 同一次，記在統籌工作這邊：底下的 `job` 改了先後。資料檔那層記的，`decide` 不發。
+    ChildWaitsChanged {
+        job: i64,
+        title: String,
+        added: Vec<i64>,
+        removed: Vec<i64>,
+        why: String,
+    },
     /// 換了步驟表的版本。`from`、`to` 是兩份凍結內容的指紋；`how` 是 `move_on`、`move_back`、`undo`
     /// （資料檔 `job_switches.how` 那三個字）；`step` 是退回到的格子（新版的序號），其他是 `None`。
     /// 這一筆之後的歷史，格子序號照 `to` 那份表。資料檔那層記的，`decide` 不發。
@@ -708,6 +724,22 @@ pub fn cancel(job: &Job) -> Result<Decision, Refusal> {
     d.notes.push(Note::Cancelled);
     d.job.status = Status::Cancelled;
     Ok(d)
+}
+
+/// 還沒做過任何一格的工作，改要等誰時照它的樣子重排：等著開始的原樣；要等的被取消而停下的，換回等著開始。
+/// 其他（做過了、結束了）是 `None`。
+pub fn not_started(job: &Job) -> Option<Job> {
+    match job.status {
+        Status::Pending => Some(job.clone()),
+        Status::WaitingYou {
+            why: Why::AfterCancelled { .. },
+            ..
+        } => Some(Job {
+            status: Status::Pending,
+            ..job.clone()
+        }),
+        _ => None,
+    }
 }
 
 /// 停在第 `step` 格不過或沒做完時，按再試會從哪一格重做：不過照 `on_fail` 退回，沒寫就原格；沒做完一律原格。

@@ -10,7 +10,9 @@ use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
-use crate::store::{HistoryRow, JobId, JobRow, Millis, Read, StoreError, Unreadable};
+use crate::store::{
+    HistoryRow, JobId, JobRow, Millis, Read, StoreError, UPGRADE_TABLE, Unreadable,
+};
 use crate::worker::account_switch;
 use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
@@ -154,6 +156,23 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             Err(e) => return report(ctx, &e),
         };
         say(&text::waits_line(&waits, row.not_before, now));
+        // 步驟表改版的工作，先後由程式排，改不了。
+        if let Status::WaitingYou {
+            why: Why::AfterCancelled { .. },
+            ..
+        } = &row.job.status
+            && name != UPGRADE_TABLE
+        {
+            let gone = waits.iter().filter(|(_, w)| *w == Waited::Cancelled);
+            let gone: String = gone.map(|(id, _)| format!(" --not-after {id}")).collect();
+            say(&format!(
+                "改等別件：{}",
+                ctx.cmd(&format!(
+                    "wait {job} --seen {} --after <編號>{gone} --why \"理由\"",
+                    row.version
+                ))
+            ));
+        }
     }
     match reader.leftovers(job) {
         Ok(all) => {
