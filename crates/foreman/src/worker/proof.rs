@@ -137,6 +137,8 @@ const SUBJECTS: &[&str] = &[
 ];
 /// 指名是自己跑的字。
 const NAMED: &[&str] = &["自己", "我", "親", "手動"];
+/// 小句裡有這些字，就是提過跑東西（`claims` 的 `heard`）。
+const HEARD: &[&str] = &["跑", "執行", ".sh", "./", "通過", "全過", "全綠"];
 /// 小句裡有這些字的不比。
 const DOUBTS: &[&str] = &[
     // 在說沒跑、跑不了
@@ -304,19 +306,16 @@ fn claims(evidence: &str) -> Vec<Claim> {
         // 「看了 a.rs。再跑 git push」接著上一句講，前面沒說過自己跑也不算句首。
         let joined = ANDS.iter().any(|w| bare(sentence).starts_with(w));
         let mut first = told || !joined;
-        // 前面在講程式時，「這次跑 甲」「實際跑 甲」「甲 印…」也可能還在講它，要指名是自己。
-        let vague = program && !NAMED.iter().any(|w| sentence.contains(w));
         for clause in sentence.split(['，', '、']) {
+            let before_heard = heard;
+            // 「小檢查全綠」「`make` 全過」沒寫跑，也是在說跑過一套。
+            heard |= HEARD.iter().any(|w| clause.contains(w)) || !commands(clause).is_empty();
             if OTHERS.iter().any(|w| clause.contains(w)) {
                 break;
             }
-            if !vague && !DOUBTS.iter().any(|w| clause.contains(w)) && !cites_a_line(clause) {
-                told |= claims_in(clause, first, heard, &mut out);
+            if !DOUBTS.iter().any(|w| clause.contains(w)) && !cites_a_line(clause) {
+                told |= claims_in(clause, first, before_heard, program, &mut out);
             }
-            heard |= ["跑", "執行", ".sh", "./"]
-                .iter()
-                .any(|w| clause.contains(w))
-                || !commands(clause).is_empty();
             first = false;
         }
         program |= SUBJECTS.iter().any(|w| sentence.contains(w));
@@ -325,8 +324,8 @@ fn claims(evidence: &str) -> Vec<Claim> {
 }
 
 /// 一小句裡的，接在 `out` 後面；回有沒有。`first` 是沒講明自己的「跑 甲」也算，
-/// `heard` 是前面的小句提過跑東西。
-fn claims_in(clause: &str, first: bool, heard: bool, out: &mut Vec<Claim>) -> bool {
+/// `heard` 是前面的小句提過跑東西，`program` 是前面的句子在講程式。
+fn claims_in(clause: &str, first: bool, heard: bool, program: bool, out: &mut Vec<Claim>) -> bool {
     // 前一個指令的結尾、算不算自己跑的。
     let mut last: Option<(usize, bool)> = None;
     let mut found = false;
@@ -340,11 +339,17 @@ fn claims_in(clause: &str, first: bool, heard: bool, out: &mut Vec<Claim>) -> bo
             None => {
                 let after = bare(&clause[end..]);
                 let shows = RESULTS.iter().any(|w| after.starts_with(w))
-                    || CODES.iter().any(|w| clause[args..].contains(w));
+                    || CODES.iter().any(|w| after.starts_with(w))
+                    // 「`git push || exit 1`」是引用程式碼裡的一行。
+                    || (!clause[args..end].contains(['|', '&', ';'])
+                        && CODES.iter().any(|w| clause[args..end].contains(w)));
                 // 「`npm install` 跑完才跑…」在講程式。
-                let program =
+                let later =
                     after.contains(['時', '就', '後', '再', '才']) && !after.contains("最後");
-                by_me(before, &[], first) || (!heard && !program && shows && only_mine(before, &[]))
+                // 前面在講程式時，「這次跑 甲」「實際跑 甲」「甲 印…」也可能還在講它，指令前面要指名是自己。
+                (!program || NAMED.iter().any(|w| before.contains(w)))
+                    && (by_me(before, &[], first)
+                        || (!heard && !later && shows && only_mine(before, &[])))
             }
         };
         last = Some((end, mine));
@@ -544,7 +549,7 @@ fn did(words: &[String], line: &str) -> bool {
             let args: Vec<&str> = (rest.iter())
                 .filter(|t| !std::mem::replace(&mut to, t.ends_with('>')))
                 .map(|t| t.split('>').next().unwrap_or_default())
-                .filter(|t| !t.is_empty() && !["1", "2", "&"].contains(t))
+                .filter(|t| !t.is_empty() && !["1", "2"].contains(t))
                 .collect();
             let target = args.iter().find(|t| !t.starts_with('-'));
             let piped = INTERPRETERS.contains(&name) && (target.is_none() || rest.contains(&"-s"));
@@ -580,15 +585,18 @@ fn has(text: &str, word: &str) -> bool {
     })
 }
 
-/// 有 `*`、`{a,b}` 的路徑（`scripts/*.sh`）對不對得到檔名 `word`；只看頭尾寫死的字。
+/// 有 `*`、`?`、`[a]`、`{a,b}` 的路徑（`scripts/*.sh`）對不對得到檔名 `word`；只看頭尾寫死的字，兩頭都沒有就不算
+/// （`git add *`、`docker ps --format '{{.Names}}'` 會對到所有指令）。
 fn globs(token: &str, word: &str) -> bool {
     let token = token.split('>').next().unwrap_or_default();
-    let name = token.trim_matches(['"', '\'']).rsplit('/').next();
-    let name = name.unwrap_or_default();
-    let (Some((head, _)), Some((_, tail))) =
-        (name.split_once(['*', '{']), name.rsplit_once(['*', '}']))
-    else {
+    let token = token.trim_matches(['"', '\'']);
+    let (Some((head, _)), Some((_, tail))) = (
+        token.split_once(['*', '?', '[', '{']),
+        token.rsplit_once(['*', '?', ']', '}']),
+    ) else {
         return false;
     };
-    word.len() >= head.len() + tail.len() && word.starts_with(head) && word.ends_with(tail)
+    let head = head.rsplit('/').next().unwrap_or_default();
+    let fixed = head.len() + tail.len();
+    fixed > 0 && word.len() >= fixed && word.starts_with(head) && word.ends_with(tail)
 }
