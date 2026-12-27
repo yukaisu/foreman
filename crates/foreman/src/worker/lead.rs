@@ -2,8 +2,9 @@
 //!
 //! 印的與記成看過的是同一次讀取算出來的，一起存進派工單；收結果只認那一張，途中發生的留給下一次。
 
-use super::message::{ChatLine, Finish, LeadBrief};
+use super::message::{ChatLine, Finish, LeadBrief, MayAdd, Outcome};
 use crate::cmd_job::text::{self, Steps};
+use crate::store::ADD_TOTAL;
 use crate::store::read::Reader;
 use crate::store::{JobId, Millis, Read, Readable, StoreError};
 use crate::taipei::{date_clock, day_start, minute, month_day};
@@ -29,11 +30,15 @@ const UNDER_MAX: usize = 60;
 /// 印最近幾筆調整。
 const CHANGES: usize = 20;
 
-/// 題目要印的，與還沒送到的話（AI 讀到題目就算讀到）。全部同一次讀取。
+/// 題目檔教 AI 怎麼加工作時一定會寫到的欄位名：有它才收 AI 要加的。題目檔跟步驟表一起凍結，舊的沒有。
+const TEACHES_ADD: &str = "`children`";
+
+/// 題目要印的，與還沒送到的話（AI 讀到題目就算讀到）。全部同一次讀取。`prompt` 是凍結的題目檔全文。
 pub fn brief(
     reader: &Reader,
     now: Millis,
     r: &Readable,
+    prompt: &str,
 ) -> Result<(LeadBrief, Vec<ChatLine>), StoreError> {
     reader.one_read(|_| {
         let row = &r.row;
@@ -70,6 +75,18 @@ pub fn brief(
         let fresh: Vec<String> = new.iter().map(|c| said_line(c)).collect();
         let room = SAID_MAX.saturating_sub(count(&fresh));
         let (said, cut, left_out) = shorten(old.iter().map(|c| said_line(c)).collect(), room);
+        let may_add = if prompt.contains(TEACHES_ADD) {
+            let (left, tables) = reader.may_add(row.id)?;
+            Some(MayAdd {
+                tables: (tables.iter())
+                    .map(|(name, word)| format!("`{name}`：{word}"))
+                    .collect(),
+                left,
+                refused: row.job.wake.refused.clone(),
+            })
+        } else {
+            None
+        };
         let lead = LeadBrief {
             title: row.title.clone(),
             purpose: row.purpose.clone(),
@@ -86,6 +103,7 @@ pub fn brief(
             left_out,
             ai_said: f.ai_said,
             seen: f.seen,
+            may_add,
         };
         Ok((lead, f.unsent))
     })
@@ -189,6 +207,24 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
     if let Some(memo) = &lead.memo {
         let _ = write!(text, "\n## 你上次留的備忘\n\n{memo}\n");
     }
+    let Some(add) = &lead.may_add else {
+        return;
+    };
+    if let Some(why) = &add.refused {
+        let _ = write!(text, "\n## 上次要加的工作沒有加\n\n{why}\n");
+    }
+    let _ = write!(text, "\n## 可以加的工作\n\n");
+    let _ = if add.tables.is_empty() {
+        writeln!(text, "現在一種都不能加：步驟表都還沒發布。")
+    } else if add.left == 0 {
+        writeln!(
+            text,
+            "現在不能再加：使用者沒再說話時累計最多加 {ADD_TOTAL} 件，已經滿了；使用者在這件的〔對話〕說一句就重新算。"
+        )
+    } else {
+        let all = add.tables.join("\n- ");
+        writeln!(text, "這次最多加 {} 件。\n- {all}", add.left)
+    };
 }
 
 /// 讀備忘第一行的「下次再看：2026-12-28 09:00」。回（排的時間, 沒排成的原因, 其餘備忘）；`now` 是題目上印的現在。
@@ -247,6 +283,10 @@ pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
     } else {
         memo
     };
+    let add = match &finish.outcome {
+        Outcome::Passed { children } => children.clone().unwrap_or_default(),
+        _ => Vec::new(),
+    };
     Event::WakeDone {
         run,
         seen: lead.seen.clone(),
@@ -255,5 +295,7 @@ pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
         cut: memo.chars().count() > MEMO_MAX,
         next_at,
         next_bad,
+        add,
+        may_add: lead.may_add.is_some(),
     }
 }

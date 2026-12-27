@@ -527,6 +527,8 @@ fn looked(
         cut: false,
         next_at,
         next_bad: None,
+        add: Vec::new(),
+        may_add: false,
     };
     w.event(lead, event, P);
 }

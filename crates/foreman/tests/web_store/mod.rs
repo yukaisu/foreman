@@ -1158,6 +1158,8 @@ impl World {
                 cut: false,
                 next_at: (!all).then_some(NOW + 60 * 60_000),
                 next_bad: None,
+                add: Vec::new(),
+                may_add: false,
             };
             self.event(lead, look, P);
         }

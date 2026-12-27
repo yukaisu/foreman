@@ -220,6 +220,8 @@ fn a_job_with_every_field_filled() {
                 due: None,
             },
             next_at: None,
+            refused: None,
+            again_at: None,
         },
         plan_held: false,
     };
@@ -312,6 +314,49 @@ fn wake_timers_are_pinned_and_left_out_when_empty() {
         let want = format!("{head}{tail}");
         assert_eq!(serde_json::to_string(&note).unwrap(), want, "{CHANGED}");
         assert_eq!(serde_json::from_str::<Note>(&want).unwrap(), note);
+    }
+}
+
+/// 加工作的幾欄：有值時的寫法釘住；舊存檔沒有這幾欄讀得進來，空的不寫出來。
+#[test]
+fn wake_add_fields_are_pinned_and_left_out_when_empty() {
+    let head = r#"{"entry":0,"seen":{"ended":[],"said":0,"all_done":false},"fails":0,"why":[],"tried":{"ended":[],"said":0,"all_done":false}"#;
+    let wake = Wake {
+        refused: Some("沒有標題".into()),
+        again_at: Some(900),
+        ..Wake::default()
+    };
+    for (wake, tail) in [
+        (wake, r#","refused":"沒有標題","again_at":900}"#),
+        (Wake::default(), "}"),
+    ] {
+        let want = format!("{head}{tail}");
+        assert_eq!(serde_json::to_string(&wake).unwrap(), want, "{CHANGED}");
+        assert_eq!(serde_json::from_str::<Wake>(&want).unwrap(), wake);
+    }
+    let why = WakeWhy::AddAgain { at: 900 };
+    let want = r#"{"kind":"add_again","at":900}"#;
+    assert_eq!(serde_json::to_string(&why).unwrap(), want, "{CHANGED}");
+    for (note, want) in [
+        (
+            Note::ChildAdded {
+                job: 21,
+                title: "看手機".into(),
+                why: Some("沒看過".into()),
+            },
+            r#"{"kind":"child_added","job":21,"title":"看手機","why":"沒看過"}"#,
+        ),
+        (
+            Note::AddRefused {
+                count: 1,
+                reason: "沒有標題".into(),
+                again_at: Some(900),
+            },
+            r#"{"kind":"add_refused","count":1,"reason":"沒有標題","again_at":900}"#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&note).unwrap(), want, "{CHANGED}");
+        assert_eq!(serde_json::from_str::<Note>(want).unwrap(), note);
     }
 }
 
@@ -600,8 +645,17 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             Note::ChildAdded {
                 job: 21,
                 title: "派小幫手".into(),
+                why: None,
             },
             r#"{"kind":"child_added","job":21,"title":"派小幫手"}"#,
+        ),
+        (
+            Note::AddRefused {
+                count: 2,
+                reason: "第 2 件沒有標題".into(),
+                again_at: None,
+            },
+            r#"{"kind":"add_refused","count":2,"reason":"第 2 件沒有標題"}"#,
         ),
         (
             Note::Detached {
@@ -924,6 +978,7 @@ fn note_index(note: &Note) -> usize {
         Note::WakeDone { .. } => 48,
         Note::WakeFailed { .. } => 49,
         Note::ChildPlanPassed { .. } => 50,
+        Note::AddRefused { .. } => 51,
     }
 }
 
@@ -977,7 +1032,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 51, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 52, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

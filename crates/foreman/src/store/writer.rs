@@ -1110,7 +1110,8 @@ fn with_kin<T>(
     }
     let told = match kin(conn, job) {
         Ok(after) => (after.into_iter())
-            .filter(|(id, version)| before.get(id).is_some_and(|b| b != version))
+            // 新出現的也要通知：統籌工作的 AI 看完，同一筆可能在底下加了工作。
+            .filter(|(id, version)| before.get(id).is_none_or(|b| b != version))
             .map(|(id, version)| job_changed(id, version))
             .collect(),
         Err(_) => vec![Changed::Page],
@@ -1931,7 +1932,7 @@ fn insert_job(
     under: Option<JobId>,
 ) -> Result<(JobId, Option<i64>), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let opened = insert_job_under(&tx, now, new, under)?;
+    let opened = insert_job_under(&tx, now, new, under, None)?;
     tx.commit()?;
     Ok(opened)
 }
@@ -1943,16 +1944,18 @@ pub(super) fn insert_job_in(
     now: Millis,
     new: &NewJob,
 ) -> Result<JobId, StoreError> {
-    insert_job_under(tx, now, new, None).map(|(id, _)| id)
+    insert_job_under(tx, now, new, None, None).map(|(id, _)| id)
 }
 
 /// 同 `insert_job_in`；`under` 有值時開在那件統籌工作底下，同一筆在它那邊記一筆、版本加一。
+/// `added_for` 是統籌工作的 AI 為什麼加，記進那一筆；使用者用指令加的是空的。
 /// 回新工作的編號、統籌工作的新版本號。
-fn insert_job_under(
+pub(super) fn insert_job_under(
     tx: &Transaction,
     now: Millis,
     new: &NewJob,
     under: Option<JobId>,
+    added_for: Option<&str>,
 ) -> Result<(JobId, Option<i64>), StoreError> {
     if new.project.trim().is_empty() {
         return Err(StoreError::EmptyProject);
@@ -2008,7 +2011,12 @@ fn insert_job_under(
     // 標題讀存進去的那個（上面可能改寫過）。
     let sql = "SELECT title FROM jobs WHERE id = ?1";
     let title = tx.query_row(sql, [id], |r| r.get(0))?;
-    let note = Note::ChildAdded { job: id, title };
+    let why = added_for.map(str::to_string);
+    let note = Note::ChildAdded {
+        job: id,
+        title,
+        why,
+    };
     let version = apply::note_on_lead(tx, now, lead, note, new.by)?;
     // 先前「底下全部結束」時按的晚點提醒到此為止：留著的話，再次全部結束時會被它蓋住，不列也不通知。
     tx.execute("DELETE FROM snoozes WHERE job_id = ?1", [lead])?;

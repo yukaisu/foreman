@@ -429,7 +429,12 @@ fn jobs_added_under_a_lead_count_on_their_own() {
     hang(split, one, 0);
     for (seq, job) in [(2, one), (3, two)] {
         let title = "加的".to_string();
-        let note = serde_json::to_string(&Note::ChildAdded { job, title }).unwrap();
+        let note = serde_json::to_string(&Note::ChildAdded {
+            job,
+            title,
+            why: None,
+        })
+        .unwrap();
         p.sql(
             "INSERT INTO history (job_id, seq, at, version, actor, note) VALUES (?1, ?2, ?3, ?2, 'cli', ?4)",
             params![lead, seq, NOW, note],

@@ -11,11 +11,12 @@ mod store_common;
 use flow_common::{Answer, Flow, brief, flow};
 use foreman::cmd_job::text::{Steps, note};
 use foreman::cmd_run::runs_dir;
-use foreman::store::{Actor, JobId, MarkAct, Move, NewJob, Shelf};
+use foreman::store::{Actor, By, JobId, MarkAct, Move, NewJob, Publish, Shelf, Words};
 use foreman::taipei::{date_clock, minute};
 use foreman::worker::lead::{MEMO_MAX, NEXT_DAYS, NEXT_MIN, next_look, push, shorten};
-use foreman::worker::message::{LeadBrief, ORDER_FILE, Order, SAY_DIR, run_dir};
-use foreman_core::decide::{Event, Note};
+use foreman::worker::message::{LeadBrief, MayAdd, ORDER_FILE, Order, Outcome, SAY_DIR, run_dir};
+use foreman_core::decide::{ChildSpec, Event, Note};
+use foreman_core::table::Value;
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -102,6 +103,35 @@ fn part(text: &str, title: &str) -> String {
     rest.split("\n## ").next().unwrap().trim().to_string()
 }
 
+/// 累計滿了、一種都沒發布：寫明現在不能加，不列種類。
+#[test]
+fn the_prompt_says_when_nothing_can_be_added() {
+    let told = |left: usize, tables: &[&str]| {
+        let may_add = Some(MayAdd {
+            tables: tables.iter().map(|t| (*t).to_string()).collect(),
+            left,
+            refused: None,
+        });
+        let mut text = String::new();
+        let lead = LeadBrief {
+            may_add,
+            ..LeadBrief::default()
+        };
+        push(&mut text, &lead);
+        part(&text, "可以加的工作")
+    };
+    let full = told(0, &["`topic`：討論"]);
+    assert!(
+        full.starts_with("現在不能再加：") && !full.contains("`topic`"),
+        "{full}"
+    );
+    assert!(told(3, &[]).starts_with("現在一種都不能加："));
+    assert_eq!(
+        told(1, &["`topic`：討論"]),
+        "這次最多加 1 件。\n- `topic`：討論"
+    );
+}
+
 #[test]
 fn each_look_is_told_everything_in_a_new_conversation() {
     let (mut f, job, kids, orders) = lead("lw-told", 2, "等第 2 件，比對文字");
@@ -167,6 +197,64 @@ fn each_look_is_told_everything_in_a_new_conversation() {
     assert!(said.contains(&woke), "{said:#?}");
     let done = "AI 看完了：照題目做完了\n  留給下次：等第 2 件，比對文字";
     assert!(said.iter().any(|s| s == done), "{said:#?}");
+}
+
+/// 題目教過怎麼加（寫到 `children`）的：印可以加的種類，AI 交的真的開在底下；沒加成的，下一次印得出原因。
+/// 題目沒教的（舊步驟表凍結的那份）：不印，交了也不開，判斷照收。
+#[test]
+fn only_a_prompt_that_teaches_it_may_add() {
+    for (name, prompt, teaches) in [
+        ("lw-add", "缺一塊就填 `children`", true),
+        ("lw-add-old", "只看，不加減工作", false),
+    ] {
+        let mut f = flow(name, move |o: &Order| {
+            let first = o.entry == 2;
+            let facts = |v: &str| (v.to_string(), Value::Str("手機看得到".to_string()));
+            let one = ChildSpec {
+                table: if first { "lead" } else { "topic" }.to_string(),
+                title: "手機看一次".to_string(),
+                facts: ["目標", "為什麼"].map(facts).into(),
+            };
+            let children = o.lead.is_some().then(|| vec![one]);
+            Answer {
+                outcome: Outcome::Passed { children },
+                ..memo("沒有")
+            }
+        });
+        let topic = GATE.replace("gate1", "topic");
+        let publish = Publish {
+            snapshot: snapshot_of(&topic, ""),
+            trial: false,
+            why: Words::new("第一版").unwrap(),
+        };
+        f.h.publish_table(publish, By::Cli).unwrap();
+        let read = |_: &str| Ok(prompt.to_string());
+        let job = f.open(LEAD, &read, &[], brief("手機也看得到", "", ""));
+        say(&f, job, "看一下");
+        rounds(&mut f, 3);
+        let asked = f.asked("run", 2);
+        let titles = f.sql("SELECT title FROM jobs WHERE parent_job IS NOT NULL");
+        assert!(titles.is_empty(), "{name}：{titles:?}");
+        assert_eq!(asked.contains("可以加的工作"), teaches, "{asked}");
+        say(&f, job, "再看一下");
+        rounds(&mut f, 3);
+        let asked = f.asked("run", 3);
+        let titles = f.sql("SELECT title FROM jobs WHERE parent_job IS NOT NULL");
+        let judged = |n: &Note| matches!(n, Note::WakeDone { .. });
+        assert_eq!(notes(&f, job).iter().filter(|n| judged(n)).count(), 2);
+        if teaches {
+            assert_eq!(
+                part(&asked, "可以加的工作"),
+                "這次最多加 3 件。\n- `topic`：討論"
+            );
+            let why = part(&asked, "上次要加的工作沒有加");
+            assert!(why.starts_with("第 1 件的種類「lead」不能加"), "{why}");
+            assert_eq!(titles, ["手機看一次"]);
+        } else {
+            assert!(!asked.contains("上次要加的工作沒有加"), "{asked}");
+            assert!(titles.is_empty(), "舊題目也開了：{titles:?}");
+        }
+    }
 }
 
 /// 記下這幾段對話（編號 `s-0` 起），回 `job show` 印的。

@@ -255,6 +255,21 @@ pub struct LeadBrief {
     #[serde(default)]
     pub ai_said: Vec<String>,
     pub seen: foreman_core::decide::WakeSeen,
+    /// 可以在底下加工作；題目檔沒教怎麼加的（舊步驟表凍結的那份）、舊的派工單是空的，不印，交了也不收。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_add: Option<MayAdd>,
+}
+
+/// 題目裡「可以加的工作」那段。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MayAdd {
+    /// 加得了的種類，一種一行。
+    pub tables: Vec<String>,
+    /// 這次最多加幾件；0 是累計滿了。
+    pub left: usize,
+    /// 上次要加的沒有加，為什麼。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// 接手審的 AI 要知道的。

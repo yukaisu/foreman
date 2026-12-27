@@ -11,16 +11,36 @@
 //!   改了沒用的（表本來就會停、條件不看風險）一律不收。
 
 use super::apply::look::YOU;
-use super::{By, HistoryRow};
+use super::{By, HistoryRow, Project};
 use foreman_core::decide::{Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::table::{Table, Value};
+use foreman_core::table::{FactSource, Table, Value};
+use std::collections::BTreeMap;
 
 /// 步驟表裡風險那項資料的名字。
 pub const RISK: &str = "risk";
 pub const LOW: &str = "low";
 pub const HIGH: &str = "high";
+
+/// 步驟表宣告的「會不會改到畫面」。
+const TOUCHES_UI: &str = "touches_ui";
+
+/// 沒有人說時，照最小心的給：風險高、當成會改到畫面，核准計畫與示意圖兩關才不會跳過。
+/// 只給表要的這兩項；還要別的，開工作時會說少了哪個。舊看板搬來的、統籌工作的 AI 加的都用它。
+pub fn cautious(table: &Table, project: Option<&Project>) -> BTreeMap<String, Value> {
+    // 只有明說沒有畫面的專案才當成改不到畫面；沒登記畫面檔的也當成會改到。
+    let ui = project.is_none_or(|p| p.ui_paths.as_ref().is_none_or(|ui| !ui.is_empty()));
+    let asked = |name: &str| (table.facts.get(name)).is_some_and(|f| f.source == FactSource::Given);
+    let all = [
+        (RISK, Value::Str(HIGH.to_string())),
+        (TOUCHES_UI, Value::Bool(ui)),
+    ];
+    (all.into_iter())
+        .filter(|(name, _)| asked(name))
+        .map(|(name, v)| (name.to_string(), v))
+        .collect()
+}
 
 /// 現在的風險值；沒有或不是高低兩個字回 `None`。
 pub fn value(job: &Job) -> Option<&str> {

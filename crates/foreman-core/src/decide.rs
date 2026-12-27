@@ -109,6 +109,12 @@ pub struct Wake {
     /// AI 上次看完時排的「幾點再看」。每次看成整個換掉，沒重排就清掉；沒看成的留著。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_at: Option<i64>,
+    /// 上次看完時要加的工作沒有加，為什麼。下次看成就清掉，沒看成的留著。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    /// 沒加成的，幾點自動再叫一次讓它改；空的是不自動叫。跟 `next_at` 分開記，AI 自己排的才不會被蓋掉。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub again_at: Option<i64>,
 }
 
 impl Wake {
@@ -124,6 +130,8 @@ impl Wake {
             WakeWhy::AllDone => !self.tried.all_done,
             WakeWhy::Stuck { job, run } => self.tried.stuck.get(job).is_none_or(|r| run > r),
             WakeWhy::Due { at } => self.tried.due != Some(*at),
+            // 同一件沒做成的事再試一次，不是新的事：沒看成時照原本的間隔。
+            WakeWhy::AddAgain { .. } => false,
         })
     }
 }
@@ -160,6 +168,8 @@ pub enum WakeWhy {
     Stuck { job: i64, run: u64 },
     /// AI 上次排的時間 `at` 到了。
     Due { at: i64 },
+    /// 上次要加的工作沒加成，`at` 到了再叫它看一次。
+    AddAgain { at: i64 },
 }
 
 /// 一件工作。全是普通資料，不指回步驟表，整份能存起來；格子一律用序號（從 0 算）。
@@ -372,6 +382,7 @@ pub enum Event {
     },
     /// 叫起來的 AI 看完了：`judged` 是判斷、`memo` 是留給下次的備忘（沒有是空的）、`cut` 是備忘太長被截、
     /// `seen` 是題目裡真的印給它的，`next_at` 是它排的下次幾點再看、`next_bad` 是寫了卻沒排成的原因。只收程式送的。
+    /// `add` 是要在底下加的工作、`may_add` 是那份題目教過怎麼加；這裡都不看，資料檔那層在同一筆交易驗過才加（`lead_add.rs`）。
     WakeDone {
         run: u64,
         seen: WakeSeen,
@@ -380,6 +391,8 @@ pub enum Event {
         cut: bool,
         next_at: Option<i64>,
         next_bad: Option<String>,
+        add: Vec<ChildSpec>,
+        may_add: bool,
     },
 }
 
@@ -511,11 +524,22 @@ pub enum Note {
         from: Option<String>,
         to: Option<String>,
     },
-    /// 有人用指令在這件（停在開著的子工作格）底下加了工作 `job`；`title` 是它開的時候的標題。
+    /// 有人用指令、或統籌工作的 AI 在這件（停在開著的子工作格）底下加了工作 `job`；`title` 是它開的時候的標題。
+    /// `why` 只有 AI 加的有，累計加了幾件靠它數。
     /// 照清單一次開完的不記這筆，每週數字靠它分辨兩種。資料檔那層記的，`decide` 不發。
     ChildAdded {
         job: i64,
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    /// 統籌工作的 AI 要加的 `count` 件整批都沒有加；`again_at` 是幾點自動再叫它看，空的是不自動叫。
+    /// 資料檔那層記的，`decide` 不發。
+    AddRefused {
+        count: u32,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again_at: Option<i64>,
     },
     /// 從統籌工作 `from` 底下拿出來；`title` 是那件當時的標題。資料檔那層記的，`decide` 不發。
     Detached {
@@ -1284,6 +1308,7 @@ impl<'a> Walk<'a> {
                     tried.stuck.insert(*job, *run);
                 }
                 WakeWhy::Due { at } => tried.due = Some(*at),
+                WakeWhy::AddAgain { .. } => {}
             }
         }
         let entry = self.bump(s)?;

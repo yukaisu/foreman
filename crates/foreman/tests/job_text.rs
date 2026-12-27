@@ -56,6 +56,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
         Note::ChildAdded { .. } => "child_added",
+        Note::AddRefused { .. } => "add_refused",
         Note::Detached { .. } => "detached",
         Note::ChildDetached { .. } => "child_detached",
         Note::WaitsChanged { .. } => "waits_changed",
@@ -284,8 +285,17 @@ fn every_history_note_reads_as_a_chinese_line() {
             Note::ChildAdded {
                 job: 21,
                 title: "派小幫手".into(),
+                why: None,
             },
             "底下加了工作 21「派小幫手」",
+        ),
+        (
+            Note::AddRefused {
+                count: 2,
+                reason: "第 2 件要等工作 9，它不在底下".into(),
+                again_at: Some(1),
+            },
+            "AI 要加的 2 件都沒有加：第 2 件要等工作 9，它不在底下。10 分鐘後再叫它看一次",
         ),
         (
             Note::Detached {
@@ -489,7 +499,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 47);
+    covers(&samples, note_kind, 48);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
