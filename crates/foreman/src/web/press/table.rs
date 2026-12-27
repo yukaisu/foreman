@@ -280,6 +280,9 @@ impl<'a> Seen<'a> {
                 ChatMode::Program
             }
             _ if kind_is(self, YouKind::FirstTake) && going => ChatMode::Reply,
+            _ if going && matches!(body, Some(Body::Children { wake: Some(_), .. })) => {
+                ChatMode::Wake
+            }
             _ => ChatMode::Later,
         })
     }
@@ -329,6 +332,8 @@ pub enum ChatMode {
     Later,
     /// 停著等你看 AI 的回覆（看法那關）：送出就等於按〔回一句〕／〔退回重做〕，AI 接著同一段對話做。
     Reply,
+    /// 統籌工作在管著底下的：存著，巡查看到有新的話就叫 AI 起來看（`worker/lead.rs`）。
+    Wake,
 }
 
 impl ChatMode {
@@ -342,6 +347,7 @@ impl ChatMode {
             ChatMode::Program => "program",
             ChatMode::Later => "later",
             ChatMode::Reply => "reply",
+            ChatMode::Wake => "wake",
         }
     }
 }
@@ -513,7 +519,12 @@ impl Row {
             CheckOf::PrAgree => json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)}),
             CheckOf::Pr { head: false } => json!({"pr": pr.map(|p| p.number)}),
             CheckOf::Risk => {
-                json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))})
+                let mut c = json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))});
+                // 上面的統籌工作一勾，拿掉會怎樣就變了，這件的版本號卻沒變。
+                if let Some(look) = &s.side.look {
+                    c["off"] = json!(look.off);
+                }
+                c
             }
             CheckOf::Fact => json!({"fact": missing_fact(s).map(|(f, _)| f)}),
             CheckOf::Criteria => json!({"criteria": criteria_version(s)}),
@@ -777,6 +788,12 @@ fn undo_held(s: &Seen) -> Result<Go, Why> {
     }
 }
 
+/// 統籌工作，停在開著的那一格。
+fn managing(s: &Seen) -> bool {
+    let open = |st: &Status| matches!(st, Status::WaitingChildren { open: true, .. });
+    s.ok().is_some_and(|r| open(&r.row.job.status))
+}
+
 fn not_started(s: &Seen) -> bool {
     s.state == Some("not_started")
 }
@@ -886,6 +903,17 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: plan_pass_shows,
         judge: |_| Ok(Go::Grant(GrantWhat::Plan)),
+    },
+    Row {
+        button: "B16",
+        action: "children_plan_pass",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["on"],
+        bumps: true,
+        only_if_can: false,
+        shows: managing,
+        judge: |_| Ok(Go::Grant(GrantWhat::ChildrenPlan)),
     },
     Row {
         button: "B17",
@@ -1272,7 +1300,7 @@ pub static ROWS: &[Row] = &[
         button: "B76",
         action: "risk_raise",
         check: CheckOf::Risk,
-        check_fields: &["risk"],
+        check_fields: &["risk", "off"],
         input: &["on"],
         bumps: true,
         only_if_can: false,

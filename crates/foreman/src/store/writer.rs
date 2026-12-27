@@ -741,24 +741,30 @@ fn serve(
                 });
             }
             Request::Apply(act, reply) => {
-                let result = apply::apply(&mut conn, clock(), &act);
-                out.answer(reply, result, job_of(act.job));
+                let (result, kin) =
+                    with_kin(&mut conn, act.job, |c| apply::apply(c, clock(), &act));
+                out.answer(reply, result, told_kin(act.job, kin));
             }
             Request::Move(act, reply) => {
-                let result = apply::move_job(&mut conn, clock(), &act);
-                out.answer(reply, result, job_of(act.job));
+                let (result, kin) =
+                    with_kin(&mut conn, act.job, |c| apply::move_job(c, clock(), &act));
+                out.answer(reply, result, told_kin(act.job, kin));
             }
             Request::Edit(act, reply) => {
                 let result = apply::edit_job(&mut conn, clock(), &act);
                 out.answer(reply, result, job_of(act.job));
             }
             Request::Look(act, reply) => {
-                let result = apply::look::write_look(&mut conn, clock(), &act);
-                out.answer(reply, result, job_of(act.job));
+                let (result, kin) = with_kin(&mut conn, act.job, |c| {
+                    apply::look::write_look(c, clock(), &act)
+                });
+                out.answer(reply, result, told_kin(act.job, kin));
             }
             Request::Grant(act, reply) => {
-                let result = apply::grant::write_grant(&mut conn, clock(), &act);
-                out.answer(reply, result, job_of(act.job));
+                let (result, kin) = with_kin(&mut conn, act.job, |c| {
+                    apply::grant::write_grant(c, clock(), &act)
+                });
+                out.answer(reply, result, told_kin(act.job, kin));
             }
             Request::Settle(act, reply) => {
                 let result = apply::leftovers::settle(&mut conn, clock(), &act);
@@ -1084,6 +1090,50 @@ impl Out<'_> {
 
 fn job_changed(job: JobId, version: i64) -> Changed {
     Changed::Job { job, version }
+}
+
+/// 寫 `job`，並看它的統籌工作與它底下的有沒有跟著變：照統籌工作的勾過了計畫，兩邊同一筆一起變（`store/grant.rs`）。
+/// 做法同 `ledger`：前後各讀一次版本號比，寫入只有這一條連線，中間沒有別人。回寫的結果與跟著變的那幾件的通知。
+/// 寫之前讀不到就不寫；寫成功之後讀不到，改叫畫面整頁重抓。
+fn with_kin<T>(
+    conn: &mut Connection,
+    job: JobId,
+    write: impl FnOnce(&mut Connection) -> Result<T, StoreError>,
+) -> (Result<T, StoreError>, Vec<Changed>) {
+    let before = match kin(conn, job) {
+        Ok(k) => k,
+        Err(e) => return (Err(e), Vec::new()),
+    };
+    let result = write(conn);
+    if result.is_err() {
+        return (result, Vec::new());
+    }
+    let told = match kin(conn, job) {
+        Ok(after) => (after.into_iter())
+            .filter(|(id, version)| before.get(id).is_some_and(|b| b != version))
+            .map(|(id, version)| job_changed(id, version))
+            .collect(),
+        Err(_) => vec![Changed::Page],
+    };
+    (result, told)
+}
+
+/// 這件上面那件與底下各件的版本號。
+fn kin(conn: &Connection, job: JobId) -> Result<BTreeMap<JobId, i64>, StoreError> {
+    let sql = "SELECT p.id, p.version FROM jobs c JOIN jobs p ON p.id = c.parent_job WHERE c.id = ?1 \
+         UNION ALL SELECT id, version FROM jobs WHERE parent_job = ?1 AND parent_run IS NOT NULL";
+    let mut stmt = conn.prepare_cached(sql)?;
+    let rows = stmt.query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// 這件與跟著變的那幾件都通知。
+fn told_kin(job: JobId, kin: Vec<Changed>) -> impl FnOnce(&Applied) -> Vec<Changed> {
+    move |a| {
+        std::iter::once(job_changed(job, a.version))
+            .chain(kin)
+            .collect()
+    }
 }
 
 /// 正式的等磁碟：對一直拿著的 `-wal` 把手 `fdatasync`。Linux 上它管的是整個檔，跟 SQLite 自己等的效果一樣。

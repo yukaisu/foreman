@@ -31,7 +31,7 @@ pub use apply::leftovers::{SMALL_FIX, skip_kind};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
-    page_may_mark, plan_passed, review_may_hold,
+    at_plan_gate, page_may_mark, plan_passed, review_may_hold,
 };
 
 use crate::cmd_job::shell_word;
@@ -289,7 +289,7 @@ pub struct LookAct {
     pub editor: bool,
 }
 
-/// 授權那幾格裡接上的三格（資料檔 `grants.what` 的字）。
+/// 授權那幾格裡接上的四格（資料檔 `grants.what` 的字）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantWhat {
     /// 計畫審過就直接做。
@@ -298,6 +298,8 @@ pub enum GrantWhat {
     Merge,
     /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有八種照停。
     Through,
+    /// 子線計畫審過就直接做：勾在統籌工作上，管它底下的每一件（`store/grant.rs` 的 `lead_ticked`）。
+    ChildrenPlan,
 }
 
 impl GrantWhat {
@@ -307,6 +309,7 @@ impl GrantWhat {
             GrantWhat::Plan => "plan",
             GrantWhat::Merge => "merge",
             GrantWhat::Through => "through",
+            GrantWhat::ChildrenPlan => "children_plan",
         }
     }
 }

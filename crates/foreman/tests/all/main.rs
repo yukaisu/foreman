@@ -344,6 +344,8 @@ mod store_grant_pass;
 mod store_held;
 #[path = "../store_helpers.rs"]
 mod store_helpers;
+#[path = "../store_lead_grant.rs"]
+mod store_lead_grant;
 #[path = "../store_leftovers.rs"]
 mod store_leftovers;
 #[path = "../store_lock.rs"]

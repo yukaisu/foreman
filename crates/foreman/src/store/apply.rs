@@ -782,7 +782,7 @@ fn unchanged(row: &Loaded, note: Note) -> Change {
     }
 }
 
-/// 在統籌工作 `lead` 記一筆底下的事（加了一件、拿出去一件）：版本加一，回新的版本號。
+/// 在統籌工作 `lead` 記一筆底下的事（加了一件、拿出去一件、照它的勾過了一件）：版本加一，回新的版本號。
 /// 不提交，跟底下那件同一筆交易。能不能做由呼叫的一方查過了，這裡只記。
 pub(super) fn note_on_lead(
     tx: &Transaction,
@@ -866,8 +866,8 @@ fn checked(
     })
 }
 
-fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
-    let row = tx
+fn load(conn: &Connection, id: JobId) -> Result<Loaded, StoreError> {
+    let row = conn
         .query_row(
             "SELECT version, fingerprint, state, place, place_since, started, title, stream, \
              waiting_since FROM jobs WHERE id = ?1",
@@ -909,7 +909,7 @@ fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
         title,
         stream,
         waiting_since,
-        held: look::marked(tx, id)?,
+        held: look::marked(conn, id)?,
     })
 }
 

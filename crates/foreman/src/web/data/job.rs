@@ -18,7 +18,7 @@ use foreman_core::criteria::Verdict;
 use foreman_core::decide::{MergeDoubt, Status, Why, can_skip, merge_doubt};
 use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
 use foreman_core::place::Place;
-use foreman_core::table::Body;
+use foreman_core::table::{Body, Table};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -149,7 +149,9 @@ pub fn one(
             json!({"id": m.id, "title": m.title, "at": m.at, "original": original})
         })
         .collect();
-    let children = (!side.children.is_empty()).then(|| {
+    // 統籌工作（管著底下好幾件、隨時能加）。結束後讀出來不帶表，照一般工作給；畫面只在沒結束時用它。
+    let leads = matches!(read, Read::Ok(r) if r.table.as_ref().is_some_and(Table::leads));
+    let children = (leads || !side.children.is_empty()).then(|| {
         let count = |f: fn(&crate::store::snap::ChildRow) -> bool| {
             side.children.iter().filter(|c| f(c)).count()
         };
@@ -167,7 +169,7 @@ pub fn one(
         "project": s.project,
         "stream": s.stream,
         "moved_from": s.moved_from,
-        "kind": "work",
+        "kind": if leads { "umbrella" } else { "work" },
         "parent": s.parent.and_then(|id| named(id, heads)),
         "children": children,
         "created_at": s.created_at,
@@ -188,17 +190,19 @@ pub fn one(
                 .collect();
             json!({"number": p.number, "state": p.state, "url": p.url, "others": others, "local_only": p.local_only})
         }),
-        // 子工作的兩格授權只有指揮線有值；這一關還沒有指揮線。
+        // 後兩格只有統籌工作有值；〔子線審過就自己合〕還沒做。
         "grants": {
             "plan": grant("plan").map(|g| g.given),
             "merge": merge,
-            "children_plan": null,
+            "children_plan": leads.then(|| grant("children_plan").is_some_and(|g| g.given)),
             "children_merge": null,
         },
         // 〔做到好〕：開著從幾點起、停在合併是為什麼；沒開、合掉了是 null。
         "through": through(&seen(read, side, now), stop),
         // 計畫標了要你本人看：誰標的、為什麼、拿掉會怎樣（`store/look.rs`）；沒標是 null。
         "look": side.look,
+        // 上面的統籌工作勾著〔子線計畫審過就直接做〕，而且管得到這件（`grant.rs` 的 `lead_plan`）。
+        "lead_plan": side.lead_plan,
         // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
             .map(|w| json!({"at": w.at, "text": w.text})).collect::<Vec<_>>(),
@@ -228,20 +232,7 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
     let Some(on) = s.through().filter(|_| !s.finished() && !merged) else {
         return Value::Null;
     };
-    // 種類逐一寫：規則那邊多一種，這裡編不過，要先想好畫面寫什麼。
-    let (why, raw) = match stop {
-        Some(ThroughStop::NotLatest) => ("not_latest", None),
-        Some(ThroughStop::NotReviewed) => ("not_reviewed", None),
-        Some(ThroughStop::CriteriaChanged) => ("criteria_changed", None),
-        Some(ThroughStop::OldTable) => ("old_table", None),
-        Some(ThroughStop::Guarded(file)) => ("guarded", Some(file)),
-        Some(ThroughStop::LookFirst(said)) => ("look_first", Some(said)),
-        Some(ThroughStop::UiNotSeen) => ("ui_not_seen", None),
-        Some(ThroughStop::Others) => ("others", None),
-        Some(ThroughStop::OnlyYou) => ("only_you", None),
-        Some(ThroughStop::WordsWaiting) => ("words_waiting", None),
-        None => ("other", None),
-    };
+    let (why, raw) = stop.map_or(("other", None), ThroughStop::code);
     let raw = raw.filter(|r| !r.is_empty());
     let stopped = (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw}));
     json!({"at": on.at, "stopped": stopped})

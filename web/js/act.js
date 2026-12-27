@@ -129,7 +129,10 @@ export const CHANGED_TEXT = '沒送出：內容剛更新，請再看一次';
 const ONE_TAP = new Set(['B17', 'B57']);
 const agrees = (me) => ONE_TAP.has(me.code) || (isTwice(me.code, me.variant) && !me.reason && me.code !== 'B70');
 const seenOf = (me) => (agrees(me) ? JSON.stringify([me.job?.version ?? null, me.check ?? null]) : null);
-const liveVersion = (id) => deps.getView()?.snapshot?.jobs?.find((j) => j?.id === id)?.version;
+const liveJob = (id) => deps.getView()?.snapshot?.jobs?.find((j) => j?.id === id);
+const liveVersion = (id) => liveJob(id)?.version;
+// 這顆現在的比對值：指揮線一勾，底下那件的 B76 會變，版本號卻沒變。
+const liveCheck = (id, code) => JSON.stringify(liveJob(id)?.buttons?.[code]?.check ?? null);
 const turned = new Map(); // 工作編號 → {version, at}：手上那包裡這件什麼時候換成現在這版（第一次看到不算換）
 // 按下的這顆是不是他看著的那一版：手上已經有更新的、第一下按的是別版，或新的一版換上來還不到 0.6 秒（手已經要按下去了，來不及看）。
 function changed(me) {
@@ -139,13 +142,13 @@ function changed(me) {
   const at = Math.max(turned.get(me.job?.id)?.at ?? -Infinity, me.swapped ?? -Infinity);
   return deps.now() - at < CONFIRM_GAP_MS;
 }
-// 重畫前叫一次（第一次畫之前也要，才認得出之後的換版）：記下哪幾件換了版；在等第二下、那件卻換了一版，第一下作廢並寫一句，不讓按鈕自己默默變回原字。
+// 重畫前叫一次（第一次畫之前也要，才認得出之後的換版）：記下哪幾件換了版；在等第二下、那件卻換了一版（或那顆的比對值變了），第一下作廢並寫一句，不讓按鈕自己默默變回原字。
 export function dropStale() {
   for (const j of deps.getView()?.snapshot?.jobs ?? []) {
     const was = turned.get(j?.id);
     if (j && was?.version !== j.version) turned.set(j.id, { version: j.version, at: was ? deps.now() : -Infinity });
   }
-  if (!armed?.seen || armed.job === null || liveVersion(armed.job.id) === armed.job.version) return;
+  if (!armed?.seen || armed.job === null || (liveVersion(armed.job.id) === armed.job.version && liveCheck(armed.job.id, armed.code) === armed.live)) return;
   // 時間早就過了、只是還沒清掉的：不是在等第二下，不寫字。
   if (deps.now() - armed.at < armed.ms) results.set(armed.scope, { code: armed.code, phase: 'bad', text: CHANGED_TEXT });
   armed = null;
@@ -170,7 +173,7 @@ function land(id, mine) {
 const results = new Map();
 const drafts = new Map();
 const filled = new Set(); // 哪幾格的字是程式先填的、他還沒改過
-let armed = null; // {id, at, last, timed, ms, seen, code, scope, job}；at 是第一下（等多久 ms 從它算），last 是上一次按（隔多久從它算），seen 是同意類第一下看著的那一版
+let armed = null; // {id, at, last, timed, ms, seen, code, scope, job, live}；at 是第一下（等多久 ms 從它算），last 是上一次按（隔多久從它算），seen 是同意類第一下看著的那一版，live 是那時這顆的比對值
 
 export function isPending(me) {
   return pending.has(idOf(me));
@@ -310,7 +313,7 @@ export async function press(me) {
     }
   } else if (twice && !isArmed(me)) {
     clearSaid(scopeOf(me));
-    armed = { id, at: deps.now(), last: deps.now(), timed: true, ms: armMs(me), seen: seenOf(me), code: me.code, scope: scopeOf(me), job: me.job ?? null };
+    armed = { id, at: deps.now(), last: deps.now(), timed: true, ms: armMs(me), seen: seenOf(me), code: me.code, scope: scopeOf(me), job: me.job ?? null, live: me.job ? liveCheck(me.job.id, me.code) : null };
     deps.later(() => {
       if (armed?.id === id && deps.now() - armed.at >= armed.ms) {
         armed = null;

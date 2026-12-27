@@ -620,6 +620,13 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"child_detached","job":21,"title":"派小幫手","why":"無關"}"#,
         ),
         (
+            Note::ChildPlanPassed {
+                job: 21,
+                title: "派小幫手".into(),
+            },
+            r#"{"kind":"child_plan_passed","job":21,"title":"派小幫手"}"#,
+        ),
+        (
             Note::WaitsChanged {
                 added: vec![23],
                 removed: vec![21],
@@ -916,6 +923,7 @@ fn note_index(note: &Note) -> usize {
         Note::WakeResumed { .. } => 47,
         Note::WakeDone { .. } => 48,
         Note::WakeFailed { .. } => 49,
+        Note::ChildPlanPassed { .. } => 50,
     }
 }
 
@@ -969,7 +977,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 50, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 51, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

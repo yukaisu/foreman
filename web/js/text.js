@@ -271,7 +271,7 @@ export function shownQuestion(job) {
 // 只有 AI 那一格失敗停下（retry、retry_review）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
 // 沒在審查時存著的（program、later）寫「審查與拍圖的 AI 除外」，不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
 // 停在審查或拍改完的畫面那一格的兩種（reviewing、retry_review）在合併之前，照寫交給會改的 AI。
-export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'reply', 'later'];
+export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'reply', 'wake', 'later'];
 const NOT_DONE = '還沒有 AI 照做';
 const LATER = '先存著，之後叫 AI 時帶給它，審查與拍圖的 AI 除外；這件之後不一定會再叫 AI';
 // 停在合併那張卡：後端給的是 later，跟停在核准計畫同一個，要看停的是哪一種。
@@ -301,6 +301,9 @@ export function chatHint(job) {
           : '。要它照著改，按〔送回去修〕並寫一句';
       return `打字給這件的 AI；這一格沒有 AI，${LATER}${back}`;
     }
+    // 統籌工作：你說了話，控制程式就會叫一次 AI 起來看。
+    case 'wake':
+      return '打字給這件的 AI；先存著，AI 下次起來看這件時會讀到';
     default:
       if (atMerge(job)) return '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI';
       return `打字給這件的 AI；${LATER}`;
@@ -322,6 +325,8 @@ export function unreadText(job) {
     // 它交了回覆之後才到的那句：等你按哪一顆都會帶。
     case 'reply':
       return `還沒送到：按〔${takeWords(job).back}〕或〔${takeWords(job).ok}〕時一起帶給它`;
+    case 'wake':
+      return '還沒送到：AI 下次起來看這件時會讀到';
     case 'program':
     case 'later':
       if (atMerge(job)) return `${NOT_DONE}：要改就按〔退回去修〕，會一起帶給寫程式的 AI`;
@@ -885,9 +890,9 @@ export function decided(how) {
 export const howRow = (reviewed) => (reviewed ? '另一個 AI 審過，你不用看；想看按上面的〔做法〕。' : '寫給實作的 AI，在上面的〔做法〕。');
 export const howTop = (reviewed) => (reviewed ? '這一半寫給實作的 AI，另一個 AI 審過，你不用看。' : '這一半寫給實作的 AI。');
 
-// 〔退回重寫〕輸入框那句。標了要你本人看的一定再停；會自動放行的（風險低、兩種授權），重寫完不一定再停：完成條件核准過的看有沒有變，沒核准過的不停。
+// 〔退回重寫〕輸入框那句。標了要你本人看的一定再停；會自動放行的（風險低、有放行），重寫完不一定再停：完成條件核准過的看有沒有變，沒核准過的不停。
 export function returnAsk(job, data) {
-  const auto = !job.look && (data?.risk?.value === 'low' || job.grants?.plan === true || !!job.through);
+  const auto = !job.look && (data?.risk?.value === 'low' || passedBy(job) !== null);
   const approved = !!data?.criteria?.replaces || data?.criteria?.version > 0;
   const then = !auto ? '寫好會再停在這裡給你看' : approved ? '寫好後完成條件跟核准過的不同才會再停下，一樣就直接往下做' : '審過就直接往下做，不會再停下給你看';
   return `計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，${then}`;
@@ -1003,17 +1008,22 @@ export function lookLine(look) {
 
 // 計畫會自己過的例外：審計畫的 AI 每一輪都能說要先給你看。
 export const UNLESS_ASKED = '除非審計畫的 AI 說要先給你看';
-// 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在這裡，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
-export const passedBy = (job) => (job.through ? '開著〔做到好〕' : job.grants?.plan === true ? '你勾了〔計畫審過就直接做〕' : null);
+// 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在 `PASSED_BY`，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
+// 上面的統籌工作勾的（`lead_plan`）排最後：這件自己有放行時寫自己的。
+const byLead = (job) => `${typeof job.parent?.title === 'string' ? `「${job.parent.title}」` : '上面的統籌工作'}勾了〔子線計畫審過就直接做〕`;
+export const PASSED_BY = { through: () => '開著〔做到好〕', plan: () => '你勾了〔計畫審過就直接做〕', children_plan: byLead };
+export const passedBy = (job) => (job.through ? PASSED_BY.through() : job.grants?.plan === true ? PASSED_BY.plan() : job.lead_plan === true ? byLead(job) : null);
+// 標了的照後端算的 `look.by`：勾著的不一定過得了眼前這份（計畫交了才勾的），不能照勾了哪幾個猜。
+const lookBy = (job) => (own(PASSED_BY, job.look?.by) ?? (() => '先前放行過'))(job);
 // 拿掉標記之前先寫會怎樣，照後端算的 `look.off`。格式說明「### `look`」那段 `off` 的第二份；不認得的只寫拿掉標記。
 // `low`（風險一起改成低）的句子要面板的風險，在 views.js 的 lowerSure。
 export const LOOK_OFF = {
   low: null,
-  grant: (job, but) => `${passedBy(job) ?? '先前放行過'}：拿掉之後，計畫審過就直接開始做，${UNLESS_ASKED}。${but}`,
+  grant: (job, but) => `${lookBy(job)}：拿掉之後，計畫審過就直接開始做，${UNLESS_ASKED}。${but}`,
   high: (job) => `只拿掉標記${job.buttons?.B76?.check?.risk === 'high' ? '，風險還是高' : ''}：計畫寫好照舊停下等你核准。`,
   once: (job, but) => `只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，${UNLESS_ASKED}。${but}`,
   rule: () => '只拿掉標記：計畫停不停照步驟表的條件，可能不會停下給你看。',
-  go: () => '拿掉之後，這份計畫就算你核准了，會直接開始做。',
+  go: (job) => `${lookBy(job)}：拿掉之後，這份計畫就算你核准了，會直接開始做。`,
   stay: () => '只拿掉標記：這份計畫照舊停著等你核准。',
   later: () => '只拿掉標記：正在做的不受影響，退回重寫時不會因為它停下。',
 };

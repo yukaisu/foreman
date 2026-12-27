@@ -824,8 +824,8 @@ pub fn hold_plan(ctx: &Ctx, job: JobId, seen: i64, why: Option<Words>) -> u8 {
     }
     let rest = stays(ctx, job, &applied).unwrap_or_default();
     let rest = match still {
-        true => format!("；風險還是高，計畫照舊停下等使用者核准{rest}"),
-        false => rest,
+        Some(why) => format!("；{why}計畫照舊停下等使用者核准{rest}"),
+        None => rest,
     };
     say(&format!(
         "拿掉了：工作 {job}「{title}」的計畫不再指定要使用者本人看（第 {} 版）{rest}",
@@ -834,23 +834,28 @@ pub fn hold_plan(ctx: &Ctx, job: JobId, seen: i64, why: Option<Words>) -> u8 {
     0
 }
 
-/// 標上、拿掉之後再讀一次：（計畫是不是已經過了, 沒標了但照風險還是會停）。讀不到就都當沒有，只少印一句。
-fn after_hold(ctx: &Ctx, job: JobId) -> (bool, bool) {
-    let read = || -> Result<(bool, bool), StoreError> {
+/// 標上、拿掉之後再讀一次：（計畫是不是已經過了, 沒標了還是會停的話，那句前面要接的原因）。讀不到就都當沒有，只少印一句。
+fn after_hold(ctx: &Ctx, job: JobId) -> (bool, Option<&'static str>) {
+    let read = || -> Result<(bool, Option<&'static str>), StoreError> {
         let Some(reader) = open_reader(&ctx.db)? else {
-            return Ok((false, false));
+            return Ok((false, None));
         };
         let Some(Read::Ok(r)) = reader.job(job)? else {
-            return Ok((false, false));
+            return Ok((false, None));
         };
         let Some(table) = &r.table else {
-            return Ok((false, false));
+            return Ok((false, None));
         };
         let late = reader.plan_look(&r)?.is_some_and(|l| l.late);
+        // 已經停在那一關的：過得了的話拿掉的同一筆就過了，還停著就是過不了，不管風險與那一關的條件。
+        if crate::store::at_plan_gate(table, &r.row.job) {
+            return Ok((late, Some("")));
+        }
         let still = !crate::store::plan_passed(table, &r.row.job)
             && risk::will_stop(table, &r.row.job) == Some(true)
-            && !reader.plan_agreed(job, table)?;
-        Ok((late, still))
+            && !reader.plan_agreed(job, table)?
+            && !reader.lead_plan(job, &reader.frozen(&r.row.fingerprint)?)?;
+        Ok((late, still.then_some("風險還是高，")))
     };
     read().unwrap_or_default()
 }

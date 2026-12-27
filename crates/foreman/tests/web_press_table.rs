@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::{DIR_RISK, World, left};
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83；標 13 的 B12、B13、B74；標 14 的 B37）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83；標 13 的 B12、B13、B74；標 14 的 B37）。B16 要有統籌工作，另在 `a_lead_gets_its_own_tick` 按。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
@@ -1598,6 +1598,51 @@ fn your_words_to_a_review_step_say_who_gets_them() {
     }
 }
 
+/// 〔子線計畫審過就直接做〕（B16）：只有停在管著底下那格的統籌工作列；勾上、取消勾，那一欄跟著換。
+/// 〔對話〕送出後會不會叫 AI 起來看，看步驟表寫了沒、按過開始沒。
+#[test]
+fn a_lead_gets_its_own_tick() {
+    let wakes = LEAD.replace("format = 12", "format = 15") + "prompt = \"p/a.md\"\n";
+    let mut w = World::empty("web-press-lead");
+    let leads = [
+        w.open("lead", "統籌", LEAD, true),
+        w.open("wakes", "會叫 AI 的統籌", &wakes, true),
+        w.open("idle", "還沒開始的統籌", &wakes, false),
+    ];
+    let other = w.open("other", "一般工作", store_common::KID, true);
+    let all = home(&w);
+    let see = |id: JobId| {
+        let j = job_of(&all, id);
+        let mode = j["ai"]["chat_mode"].as_str().unwrap().to_string();
+        let grant = j["grants"]["children_plan"].clone();
+        (j["buttons"]["B16"]["can"].clone(), grant, mode)
+    };
+    let (yes, no) = (json!(true), json!(false));
+    assert_eq!(see(leads[0]), (yes.clone(), no.clone(), "later".into()));
+    assert_eq!(see(leads[1]), (yes, no.clone(), "wake".into()));
+    assert_eq!(see(leads[2]), (Value::Null, no, "later".into()));
+    // 按過開始、後來收到暫停的：收著的不會叫 AI，不能寫「下次起來看時會讀到」（拿掉 `going` 會紅）。
+    w.shelve(leads[1], Shelf::Paused);
+    let paused = data::one_job(&w.reader, leads[1], NOW, &Gate::new(true)).unwrap();
+    assert_eq!(paused.unwrap()["ai"]["chat_mode"], "later");
+    let plain = see(other);
+    assert_eq!((plain.0, plain.1), (Value::Null, Value::Null));
+
+    let db = copy(&w, "lead");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let reader = Reader::open(&db).unwrap();
+    for on in [true, false] {
+        let job = data::one_job(&reader, leads[0], NOW, &Gate::new(true)).unwrap();
+        let sent = json!({
+            "format": 4, "button": "B16", "action": "children_plan_pass", "job": leads[0],
+            "version": job.unwrap()["version"], "check": null, "input": {"on": on},
+        });
+        let (reply, _) = press::once(&db, &writer.handle(), &sent, NOW);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["job"]["grants"]["children_plan"], on, "{reply}");
+    }
+}
+
 /// 〔對話〕送出會怎樣（畫面 `ai.chat_mode`）：每種狀態各一件，整包那欄與按鈕判斷同一個值；
 /// AI 格子失敗停下的送出後回到在做（跟重試同一筆），程式格子失敗的照舊停著。
 #[test]
@@ -1871,4 +1916,89 @@ fn the_card_says_whether_github_confirmed_the_merge() {
         let you = &job_of(&home, w.ids[key])["you"];
         assert_eq!(you["detail"]["merge_doubt"], want, "{key}：{you}");
     }
+}
+
+/// 標了、停在核准計畫的那件，畫面是統籌工作勾之前的：勾了之後拿掉標記會當場開始寫程式，版本號卻沒變。
+/// 舊畫面按下去回畫面過期、標記還在；重抓後再按才照做。拿掉 B76 比對值的 `off` 會紅。
+#[test]
+fn an_old_page_cannot_untick_after_the_lead_was_ticked() {
+    let mut w = World::empty("web-press-lead-stale");
+    let lead = w.open("lead", "統籌", LEAD, true);
+    let table = r#"format = 5
+name = "kid"
+title = "底下的一件"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["review"]
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+    let new = foreman::store::NewJob {
+        snapshot: store_common::snapshot_of(table, "審一次，交 `look_first`。"),
+        opening: foreman::store::Opening::StartNow,
+        given: BTreeMap::new(),
+        ..store_common::new_job("底下的一件")
+    };
+    let id = w.h.open_job_under(new, Some(lead)).unwrap();
+    w.pass(id, Report::default(), json!({}));
+    // 審計畫的 AI 沒答要不要先給使用者看：當成要，標上、停在核准計畫。
+    w.pass(id, Report::default(), json!({}));
+
+    let page = || {
+        let job = data::one_job(&w.reader, id, NOW, &Gate::new(true)).unwrap();
+        job.unwrap()
+    };
+    let untick = |job: &Value| {
+        let sent = json!({
+            "format": 4, "button": "B76", "action": "risk_raise", "job": id, "version": job["version"],
+            "check": job["buttons"]["B76"]["check"], "input": {"on": false},
+        });
+        press::once(&w.db, &w.h, &sent, NOW).0
+    };
+    let old = page();
+    assert_eq!(old["look"]["off"], "stay", "{old}");
+    let seen = store_common::readable(w.reader.job(lead).unwrap().unwrap())
+        .row
+        .version;
+    w.h.grant(GrantAct {
+        job: lead,
+        what: GrantWhat::ChildrenPlan,
+        on: true,
+        head: None,
+        actor: Actor::Web { seen },
+        check: None,
+    })
+    .unwrap();
+
+    let now = page();
+    assert_eq!(now["version"], old["version"], "只勾統籌，這件的版本號不變");
+    assert_eq!(
+        (&now["look"]["off"], &now["look"]["by"]),
+        (&json!("go"), &json!("children_plan"))
+    );
+    let reply = untick(&old);
+    assert_eq!(reply["error"], "stale", "{reply}");
+    assert_eq!(page()["look"], now["look"], "標記還在");
+    let reply = untick(&now);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(page()["state"], "working");
 }

@@ -232,6 +232,12 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "`off` 是現在拿掉會怎樣：",
     ),
     (
+        "look.by",
+        "### `look`",
+        "`by` 是由誰放行：",
+        "`by` 是由誰放行：",
+    ),
+    (
         "usage.span",
         "## 一包首頁資料",
         "| `usage` |",
@@ -743,6 +749,7 @@ const NESTED: &[(&str, T)] = &[
             ("review_why", Opt(&Str)),
             ("late", Bool),
             ("off", Code("look.off")),
+            ("by", Opt(&Code("look.by"))),
         ]),
     ),
     ("job.words", Arr(&Obj(&[("at", Time), ("text", Str)]))),

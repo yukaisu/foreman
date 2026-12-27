@@ -1473,6 +1473,7 @@ impl<V: Services> Watcher<V> {
             let stops = PlanStops {
                 through,
                 agreed: self.reader.plan_agreed(job, table).map_err(later)?,
+                lead: self.reader.lead_plan(job, &frozen).map_err(later)?,
                 marked: self.reader.plan_mark(job).map_err(later)?.is_some(),
                 review_may_hold: review_may_hold(&frozen),
             };
@@ -4175,6 +4176,8 @@ struct PlanStops {
     through: bool,
     /// 開著〔計畫審過就直接做〕或〔做到好〕，而且表裡有審計畫的格子。
     agreed: bool,
+    /// 上面的統籌工作勾著〔子線計畫審過就直接做〕，管得到這件。
+    lead: bool,
     /// 標了「計畫要使用者本人看」：哪一種授權都過不了，一定停。
     marked: bool,
     /// 審計畫的 AI 會被問「要不要先給使用者看」：它說要，本來不停的也會停。
@@ -4200,7 +4203,7 @@ fn risk_text(
     let passes = match gate {
         PlanGate::NoPlan | PlanGate::NoGate => false,
         _ if stops.marked => false,
-        PlanGate::Stops { .. } => stops.through || stops.agreed,
+        PlanGate::Stops { .. } => stops.through || stops.agreed || stops.lead,
         PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
     };
     let mut text = match gate {
@@ -4220,6 +4223,9 @@ fn risk_text(
         ),
         PlanGate::Stops { title } if stops.agreed => format!(
             "使用者勾了〔計畫審過就直接做〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
+        ),
+        PlanGate::Stops { title } if stops.lead => format!(
+            "上面的統籌工作勾了〔子線計畫審過就直接做〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
         ),
         PlanGate::Stops { title } => {
             let by_you = if now == Some(risk::HIGH) {

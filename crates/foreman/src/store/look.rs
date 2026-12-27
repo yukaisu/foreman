@@ -20,7 +20,7 @@ use super::{
     Change, Loaded, change_state, checked, frozen, grant, load, parse_state, thaw, unchanged,
 };
 use crate::store::said::Said;
-use crate::store::{Act, Actor, Applied, By, JobId, LookAct, Millis, StoreError, risk};
+use crate::store::{Act, Actor, Applied, By, GrantWhat, JobId, LookAct, Millis, StoreError, risk};
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
@@ -56,6 +56,8 @@ pub struct Look {
     /// 已經走過核准計畫那一關：正在做的不受影響，退回重寫時才會停。
     pub late: bool,
     pub off: Off,
+    /// `off` 是 `Grant`、`Go` 時，由哪一種授權代過（`GrantWhat` 的寫法）；其他是 `None`。畫面照它寫是誰放行的。
+    pub by: Option<&'static str>,
 }
 
 /// 使用者在網頁拿掉標記會怎樣。
@@ -64,7 +66,7 @@ pub struct Look {
 pub enum Off {
     /// 風險改成低，計畫審過就直接開始。
     Low,
-    /// 只拿掉標記；勾著〔計畫審過就直接做〕或〔做到好〕，審過就直接開始。
+    /// 只拿掉標記；勾著〔計畫審過就直接做〕或〔做到好〕，或上面的統籌工作勾著〔子線計畫審過就直接做〕，審過就直接開始。
     Grant,
     /// 只拿掉標記；風險還是高，照舊停下等核准。
     High,
@@ -101,28 +103,35 @@ pub(in crate::store) fn mark_of(conn: &Connection, job: JobId) -> Result<Option<
 pub(in crate::store) fn look_of(
     conn: &Connection,
     job: JobId,
-    table: &Table,
+    frozen: &Frozen,
     state: &Job,
 ) -> Result<Option<Look>, StoreError> {
+    let table = &frozen.table;
     let Some(mark) = mark_of(conn, job)? else {
         return Ok(None);
     };
     let late = plan_passed(table, state);
+    let at_gate = stops_at(table, state, GateKind::ApprovePlan);
+    let by = if late {
+        None
+    } else if at_gate {
+        grant::plan_would_pass(conn, job, frozen, state)?
+    } else {
+        grant::plan_passes_by(conn, job, frozen, step_of(&state.status))?
+    };
     let off = if late {
         Off::Later
-    } else if stops_at(table, state, GateKind::ApprovePlan) {
-        match grant::plan_would_pass(conn, job, table, state)? {
-            Some(_) => Off::Go,
-            None => Off::Stay,
-        }
+    } else if at_gate {
+        by.map_or(Off::Stay, |_| Off::Go)
+    } else if by.is_some() {
+        Off::Grant
     } else if grant::plan_agreed(conn, job, table)? {
-        let this_one_stops = grant::agreed_after_plan(conn, job, table, step_of(&state.status))?;
-        match (this_one_stops, risk::will_stop(table, state)) {
-            (false, _) => Off::Grant,
-            (true, Some(true)) => Off::Once,
-            (true, _) => Off::Rule,
+        // 這件自己有放行，卻過不了眼前這份：交了才勾的。
+        match risk::will_stop(table, state) {
+            Some(true) => Off::Once,
+            _ => Off::Rule,
         }
-    } else if lowers(conn, job, table, state, By::Web)? {
+    } else if lowers(conn, job, frozen, state, By::Web)? {
         Off::Low
     } else if risk::will_stop(table, state) == Some(true) {
         Off::High
@@ -130,7 +139,13 @@ pub(in crate::store) fn look_of(
         // 那一關的條件不成立、或現在還算不出來：不能寫照舊會停。
         Off::Rule
     };
-    Ok(Some(Look { mark, late, off }))
+    let by = by.map(GrantWhat::as_str);
+    Ok(Some(Look {
+        mark,
+        late,
+        off,
+        by,
+    }))
 }
 
 /// 標上或拿掉：讀出 → 准不准 → 比版本號寫入 → 拿掉的，停在核准計畫、照授權過得了就同一筆過。一筆交易。
@@ -226,11 +241,11 @@ fn plan_off(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Sto
     if act.actor == Actor::Program || act.editor {
         return refuse(act, "只有使用者本人拿得掉");
     }
-    let (table, job) = thaw(tx, row)?;
+    let (frozen, job) = (frozen(tx, &row.fingerprint)?, parse_state(row)?);
     still_open(row, &job)?;
     if !marked(tx, row.id)? {
         // 換版前就開著的分頁把風險高畫成勾著，取消勾是改成低；現在的網頁沒標就是空框，不會送這個。
-        if risk::may_lower(&table, &job, act.actor.by()).is_err() {
+        if risk::may_lower(&frozen.table, &job, act.actor.by()).is_err() {
             return refuse(act, "它沒有標");
         }
         let note = Note::RiskSet {
@@ -239,7 +254,7 @@ fn plan_off(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Sto
         };
         return Ok(change_state(row, with_risk(&job, risk::LOW), note));
     }
-    if lowers(tx, row.id, &table, &job, act.actor.by())? {
+    if lowers(tx, row.id, &frozen, &job, act.actor.by())? {
         let risk_to = Some(risk::LOW.to_string());
         let note = Note::PlanLookCleared { risk_to };
         return Ok(change_state(row, with_risk(&job, risk::LOW), note));
@@ -251,11 +266,12 @@ fn plan_off(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Sto
 fn lowers(
     conn: &Connection,
     job: JobId,
-    table: &Table,
+    frozen: &Frozen,
     state: &Job,
     by: By,
 ) -> Result<bool, StoreError> {
-    Ok(!grant::plan_agreed(conn, job, table)? && risk::may_lower(table, state, by).is_ok())
+    Ok(!grant::plan_will_pass(conn, job, frozen)?
+        && risk::may_lower(&frozen.table, state, by).is_ok())
 }
 
 /// 審計畫那格這一筆交回的，要標上（或補上原因）時：改過風險的狀態、要存的標記、要記的歷史。
@@ -369,6 +385,11 @@ pub fn plan_passed(table: &Table, state: &Job) -> bool {
         .is_some_and(|(at, gate)| at > gate)
 }
 
+/// 正停在核准計畫那一關。
+pub fn at_plan_gate(table: &Table, state: &Job) -> bool {
+    stops_at(table, state, GateKind::ApprovePlan)
+}
+
 /// 核准計畫那一關是第幾格。
 fn approve_gate(table: &Table) -> Option<usize> {
     let is = |s: &usize| gate_ask(ask_at(table, *s)) == GateAsk::Kind(GateKind::ApprovePlan);
@@ -399,6 +420,12 @@ fn step_of(status: &Status) -> Option<usize> {
 /// 這件有審計畫的格子，而且那格的題目問過「要不要先給使用者看」：答「要」就會停。
 pub fn review_may_hold(frozen: &Frozen) -> bool {
     (grant::reviews_plan(&frozen.table).into_iter()).any(|s| asked(frozen, s))
+}
+
+/// 至少有一格審計畫，而且每一格的題目都問過：統籌工作的勾只代過這種（`grant.rs` 的 `lead_plan`），沒問過的照停。
+pub(super) fn every_review_asks(frozen: &Frozen) -> bool {
+    let reviews = grant::reviews_plan(&frozen.table);
+    !reviews.is_empty() && reviews.into_iter().all(|s| asked(frozen, s))
 }
 
 /// 第 `step` 格是審計畫、題目問過「要不要先給使用者看」。

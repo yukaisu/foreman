@@ -2496,14 +2496,14 @@ async function checkLook(browser, base, out) {
           const all = await res.json();
           const plan = all.jobs.find((j) => j.id === 412);
           if (plan) {
-            plan.look = { who: 'review', why: '會刪掉 4 間停用門市的庫存紀錄，刪了救不回來。', review_why: null, late: false, off: 'go' };
+            plan.look = { who: 'review', why: '會刪掉 4 間停用門市的庫存紀錄，刪了救不回來。', review_why: null, late: false, off: 'go', by: 'plan' };
             plan.grants = { ...plan.grants, plan: true };
             delete plan.buttons.B15;
-            plan.buttons.B76 = { can: true, check: { risk: 'high' } };
+            plan.buttons.B76 = { can: true, check: { risk: 'high', off: 'go' } };
           }
           // 在做、勾過〔計畫審過就直接做〕的一件也標上：驗它的「已放行」標籤。
           const going = all.jobs.find((j) => j.id === 418);
-          if (going) going.look = { who: 'editor', why: '會刪資料', review_why: null, late: false, off: 'grant' };
+          if (going) going.look = { who: 'editor', why: '會刪資料', review_why: null, late: false, off: 'grant', by: 'plan' };
           await r.fulfill({ response: res, json: all });
         });
         // 打開面板自動送的「看過這件」不收：假後端回的那件沒有上面換掉的標記，會把框蓋掉。
@@ -2538,6 +2538,63 @@ async function checkLook(browser, base, out) {
           await page.click('#panel .pf .pop .confirm');
           await page.waitForTimeout(100);
           if (sent.join() !== 'false') say(`按紅色那顆送出 ${JSON.stringify(sent)}，該是一次取消勾`);
+        }
+      }
+      consoleErrors.push(...errs);
+      await page.close();
+    }
+  }
+  return { bad, consoleErrors };
+}
+
+// 統籌工作的〔子線計畫審過就直接做〕：框勾著、按一下就送；底下那件的「風險」與拿掉標記前那句，寫得出是哪一件勾的。
+async function checkLead(browser, base, out) {
+  const bad = [];
+  const consoleErrors = [];
+  const says = '勾了〔子線計畫審過就直接做〕：';
+  const views = [
+    ['panel', 'normal', 430, 'B16', ''],
+    ['direction', 'trouble', 470, null, `「門市庫存上線」${says}計畫審過就往下做，不會停下給你看，除非審計畫的 AI 說要先給你看。`],
+    ['off', 'normal', 412, 'B76', `「門市庫存上線」${says}拿掉之後，這份計畫就算你核准了，會直接開始做。`],
+  ];
+  for (const width of WIDTHS) {
+    for (const [name, f, id, code, want] of views) {
+      const say = (s) => bad.push(`統籌工作的勾 ${name} 寬 ${width}：${s}`);
+      const { page, consoleErrors: errs } = await openPage(browser, width, `${base}?f=${f}`, { before: async (page) => {
+        await page.route('**/api/home*', async (r) => {
+          const res = await r.fetch();
+          const all = await res.json();
+          for (const kid of all.jobs.filter((j) => j.id === 470 || j.id === 412)) Object.assign(kid, { parent: { id: 20, title: '門市庫存上線' }, lead_plan: true, look: null });
+          const plan = all.jobs.find((j) => j.id === 412);
+          if (plan) {
+            plan.look = { who: 'review', why: '會刪掉 4 間停用門市的庫存紀錄，刪了救不回來。', review_why: null, late: false, off: 'go', by: 'children_plan' };
+            delete plan.buttons.B15;
+            plan.buttons.B76 = { can: true, check: { risk: 'high', off: 'go' } };
+          }
+          // 〔子線審過就自己合〕還沒做，後端不給：截圖照現在真的會看到的樣子。
+          for (const j of all.jobs) delete j.buttons.B55;
+          await r.fulfill({ response: res, json: all });
+        });
+        await page.route('**/api/press*', (r) => (r.request().postDataJSON().action === 'job_seen' ? r.fulfill({ json: { format: 4, ok: false, error: 'refused', reason: 'not_now' } }) : r.fallback()));
+      } });
+      const sent = [];
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && r.postDataJSON()?.button === code) sent.push(r.postDataJSON().input.on);
+      });
+      const box = `#panel .pf input[data-button="${code}"]`;
+      if (!(await waitReady(page)) || !(await openJob(page, id))) say('面板沒打開');
+      else {
+        if (code && !(await page.isChecked(box).catch(() => false))) say('框沒列出來，或沒勾著');
+        await page.waitForTimeout(700); // 剛打開的 0.6 秒內按不算
+        if (name === 'off') await page.click(box, { timeout: 2000 }).catch(() => say('框按不動'));
+        const said = await page.textContent(name === 'off' ? '#panel .pf .pop' : '#panel', { timeout: 2000 }).catch(() => '');
+        if (!said.includes(want)) say(`沒寫「${want}」，寫的是「${said.slice(0, 200)}」`);
+        if (name === 'direction') await page.evaluate(() => [...document.querySelectorAll('#panel .risk')].at(-1)?.scrollIntoView({ block: 'nearest' }));
+        await snap(page, { path: join(out, `lead-${name}-${width}.png`) });
+        if (name === 'panel') {
+          await page.click(box, { timeout: 2000 }).catch(() => say('框按不動'));
+          await page.waitForTimeout(100);
+          if (sent.join() !== 'false') say(`按一下送出 ${JSON.stringify(sent)}，該是一次取消勾`);
         }
       }
       consoleErrors.push(...errs);
@@ -6807,6 +6864,7 @@ async function runFixtures(chromium) {
       { kind: 'press', name: '手滑', go: (b) => checkSlip(b, srv.url) },
       { kind: 'press', name: '做到好', go: (b) => checkThrough(b, srv.url, out) },
       { kind: 'press', name: '要你本人看', go: (b) => checkLook(b, srv.url, out) },
+      { kind: 'press', name: '統籌工作的勾', go: (b) => checkLead(b, srv.url, out) },
       { kind: 'press', name: '原因框', go: async (b) => checkReason(b, `${srv.url}?f=trouble`, await loadFx('trouble')) },
       { kind: 'press', name: '版面不跑位', go: (b) => checkSteady(b, srv.url) },
       { kind: 'press', name: '每種回應', go: async (b) => checkReplies(b, `${srv.url}?f=act-replies`, await loadFx('act-replies'), doc) },

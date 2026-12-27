@@ -529,6 +529,12 @@ pub enum Note {
         title: String,
         why: String,
     },
+    /// 記在統籌工作這邊：底下的 `job` 計畫審過，照它勾的〔子線計畫審過就直接做〕由程式過了核准計畫那一關。
+    /// 那件自己記 `GrantPassed`（`what` 是 `children_plan`）。資料檔那層記的，`decide` 不發。
+    ChildPlanPassed {
+        job: i64,
+        title: String,
+    },
     /// 還沒開始時改了要等哪幾件做完：`added` 多等的、`removed` 不等的；`gone` 是 `removed` 裡當時已經放棄的
     /// （之後編輯器裡的 AI 再改時要查，見 `store/rearrange.rs`）。資料檔那層記的，`decide` 不發。
     WaitsChanged {
@@ -608,7 +614,7 @@ pub enum Note {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         risk_to: Option<String>,
     },
-    /// 人勾或取消勾一格授權（`what` 是 `plan`、`merge`、`through`，資料檔 `grants.what` 的字）；`through` 是按〔做到好〕與〔停〕。資料檔那層記的，`decide` 不發。
+    /// 人勾或取消勾一格授權（`what` 是 `plan`、`merge`、`through`、`children_plan`，資料檔 `grants.what` 的字）；`through` 是按〔做到好〕與〔停〕。資料檔那層記的，`decide` 不發。
     /// 「計畫審過就直接做」只認這一筆（`on` 真的）之後才交、才審過的計畫（`foreman` 的 `store/grant.rs`）。
     Granted {
         what: String,
