@@ -1,7 +1,8 @@
 //! 完成條件：一件工作「怎樣算做完」的那幾句話。
 //!
 //! 步驟表標了 `gives_criteria` 的格子（例如寫計畫）交出來，標了 `locks_criteria` 的關卡在核准（或被條件跳過）時
-//! 鎖成第 1 版，之後只有人能用指令附理由改（版本加一，舊版全文留在歷史）；標了 `checks_criteria` 的格子
+//! 鎖成第 1 版。之後要換只有兩條路，都要人來：人附理由改，或計畫重寫後交了不同的一份、人在那一關再核准一次
+//! （版本加一，舊版全文留在歷史）；標了 `checks_criteria` 的格子
 //! （例如審查）要逐條回答達到、沒達到或看不出來。走法在 `decide`，這裡只放型別與「一條條件長怎樣才收」。
 //!
 //! 刻意這樣，改之前先讀：
@@ -10,6 +11,7 @@
 //!   全形、半形標點不當成一樣：要放寬先在真的 Claude Code 上看到它改標點，再改 `same` 這一處。
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// 算「空白」的字：一般空白、跳格、換行、全形空白。資料檔那層「不是空白的一段字」用的也是這一份。
 pub const BLANK: &[char] = &[' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\u{3000}'];
@@ -28,7 +30,8 @@ pub struct Criteria {
     /// 鎖住的那一版；還沒鎖是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<Locked>,
-    /// 交條件的格子最近一次交的；鎖的時候拿這份鎖，鎖之後再交的只當建議留著。
+    /// 交條件的格子最近一次交的；鎖的時候拿這份鎖。鎖之後再交的，走回鎖條件的關卡、人核准了才換上；
+    /// 跟鎖住的一樣就不留。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<Vec<String>>,
 }
@@ -36,7 +39,7 @@ pub struct Criteria {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Locked {
-    /// 從 1 算，人每改一次加一。
+    /// 從 1 算，人每改一次、或再核准換一份就加一。
     pub version: u32,
     pub items: Vec<String>,
 }
@@ -141,6 +144,13 @@ pub fn commit_ids(item: &str) -> Vec<&str> {
             w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_lowercase())
         })
         .collect()
+}
+
+/// 兩份條件算不算同一份：每條的字一樣就算，不看順序、同一條寫兩次當一次。
+/// 換順序也算變的話，AI 重寫計畫時隨手一排，人就要多看一次。
+pub fn same_items(a: &[String], b: &[String]) -> bool {
+    let set = |x: &[String]| x.iter().cloned().collect::<BTreeSet<String>>();
+    set(a) == set(b)
 }
 
 /// AI 抄的跟原文算不算一樣：只放過頭尾的空白。

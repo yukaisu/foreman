@@ -41,7 +41,7 @@
 
 use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::pen::{Pen, Stuck};
-use super::workspace::{broken, need};
+use super::workspace::{broken, need, no_control};
 use super::{BackgroundDone, Mark, Watched};
 use crate::cmd_job::shell_word;
 use crate::engine::program::github::short;
@@ -69,7 +69,7 @@ const SCRIPT_FILE: &str = "checks-script";
 /// 改了檢查腳本時，結論多寫的一句。
 pub const SCRIPT_CHANGED: &str = "這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效";
 
-/// 腳本印的字留檔尾多少。只有最後 20 行會給人與 AI 看，1 MB 夠裝很長的行。
+/// 腳本印的字留檔尾多少。只有最後 20 行會給人與 AI 看，太長還會再截（`foreman_core::check_run::tail`）；1 MB 夠找到那 20 行。
 const OUTPUT_KEPT: u64 = 1 << 20;
 
 /// 腳本遇「檔案忙碌」（Text file busy）最多再試多久（見 `spawn_retrying_busy`）。換程式平常幾毫秒、機器很忙時量到近 100 毫秒，2 秒約 20 倍餘裕；
@@ -86,10 +86,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         return Ok(broken("派工單沒有這次執行的資料夾").into());
     };
     if !git_dir(control).is_dir() {
-        return Ok(broken(
-            "還沒有控制程式那份：步驟表在跑檢查之前要有開資料夾那格（open-workspace）",
-        )
-        .into());
+        return Ok(no_control(control, "跑檢查").into());
     }
     clear_locks(&git_dir(control))?;
     if let Some(why) = rerun_mark::undo_or_say(control)? {
@@ -861,7 +858,7 @@ fn wait(mut child: Child, until: Option<Instant>) -> Result<(ExitStatus, bool), 
 }
 
 /// 強制結束一個程序群組；回有沒有收成（那一組已經空了也算沒有）。
-pub(super) fn kill_group(group: u32) -> bool {
+pub(crate) fn kill_group(group: u32) -> bool {
     Command::new("kill")
         .args(["-KILL", "--", &format!("-{group}")])
         .stdin(Stdio::null())

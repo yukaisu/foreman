@@ -9,6 +9,7 @@ use crate::store::denials::DeniedRow;
 use crate::store::snap::AccountRow;
 use crate::store::{By, JobId, LeftoverRow, Millis, Read, RunRow, StoreError, WrapUp};
 use crate::taipei;
+use crate::worker::account_switch::AccountSwitch;
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
@@ -414,7 +415,7 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             after_lock: true,
             ..
         } => format!(
-            "{} 交了完成條件 {count} 條，條件已經鎖住，只當建議記下（要換用 foreman job criteria）",
+            "{} 交了完成條件 {count} 條；條件已經鎖住，跟鎖住的不同時要你核准才換上",
             steps.name(*step)
         ),
         Note::CriteriaLocked {
@@ -473,6 +474,27 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         }
         Note::GrantPassed { step, what } => {
             format!("{} 照{}由程式過了", steps.name(*step), grant_name(what))
+        }
+        Note::AgreedPassed {
+            step,
+            from,
+            main,
+            places,
+        } => {
+            // 檔名是 AI 取的：控制字元換成空白，不讓它在終端機多出一行。
+            let list: Vec<String> = (places.iter())
+                .map(|p| {
+                    let path = p.path.replace(|c: char| c.is_control(), " ");
+                    format!("{path} {} 處（共 {} 行）", p.n, p.lines)
+                })
+                .collect();
+            format!(
+                "{} 照你先前同意的那一版（{}）由程式過了：之後只多了主分支的內容（到 {}）與解衝突的地方：{}",
+                steps.name(*step),
+                from.get(..7).unwrap_or(from),
+                main.get(..7).unwrap_or(main),
+                list.join("、")
+            )
         }
         Note::WrapUpPassed { step } => {
             format!("{} 剩下的事都處理完，由程式過了", steps.name(*step))
@@ -618,13 +640,16 @@ pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String
 }
 
 /// `job show` 那行：「完成條件：第 V 版（N 條）」或「完成條件：還沒鎖（草稿 N 條）」；沒有就是 `None`。
+/// 鎖了又有不同的一份等著換，後面接「，另有新交的 M 條，還沒換上」。
 pub fn criteria_line(c: &foreman_core::criteria::Criteria) -> Option<String> {
     match (&c.locked, &c.draft) {
-        (Some(l), _) => Some(format!(
-            "完成條件：第 {} 版（{} 條）",
-            l.version,
-            l.items.len()
-        )),
+        (Some(l), draft) => {
+            let more = draft.as_ref().map_or(String::new(), |d| {
+                format!("，另有新交的 {} 條，還沒換上", d.len())
+            });
+            let (v, n) = (l.version, l.items.len());
+            Some(format!("完成條件：第 {v} 版（{n} 條）{more}"))
+        }
         (None, Some(d)) => Some(format!("完成條件：還沒鎖（草稿 {} 條）", d.len())),
         (None, None) => None,
     }
@@ -755,19 +780,18 @@ pub fn opened_now(
 }
 
 /// `job show` 帳號那段：「最近一次記到的帳號 a@x.com：5 小時用了 100%（13:00 重算）、7 天 41%；停到 13:00」。
-/// 沒讀過用量只寫帳號；停到幾點不知道寫「停著，要 foreman account release 放開」。
-pub fn account_line(account: &str, row: Option<&AccountRow>, now: Millis) -> String {
+/// 沒讀過用量只寫帳號；停到幾點不知道寫「停著，看過後跑 <release> 放開」（`release` 見 `usage_text`）。
+pub fn account_line(account: &str, row: Option<&AccountRow>, now: Millis, release: &str) -> String {
     let mut text = format!("最近一次記到的帳號 {account}");
     if let Some(row) = row {
-        text.push_str(&usage_text(row, now));
+        text.push_str(&usage_text(row, now, release));
     }
     text
 }
 
 /// 帳號後面接的用量與停用：「：5 小時用了 100%（13:00 重算）、7 天用了 41%；停到 13:00」；什麼都沒有是空字串。
-/// `job show` 與 `foreman account` 共用。
-pub fn usage_text(row: &AccountRow, now: Millis) -> String {
-    let account = &row.account;
+/// `job show` 與 `foreman account` 共用。`release` 是放開這個帳號要照貼的整行指令（`Ctx::account_cmd`，資料檔不在預設位置時帶 `--db`）。
+pub fn usage_text(row: &AccountRow, now: Millis, release: &str) -> String {
     let mut text = String::new();
     let spans: Vec<String> = (row.usage.iter())
         .map(|(span, used, resets_at)| {
@@ -785,9 +809,7 @@ pub fn usage_text(row: &AccountRow, now: Millis) -> String {
         Some((_, Some(until), _)) => {
             text.push_str(&format!("；停到 {}", taipei::clock(now, *until)))
         }
-        Some((_, None, _)) => text.push_str(&format!(
-            "；停著，看過後跑 foreman account release {account} 放開"
-        )),
+        Some((_, None, _)) => text.push_str(&format!("；停著，看過後跑 {release} 放開")),
         None => {}
     }
     text
@@ -894,6 +916,31 @@ pub fn model_tail(is_ai: bool, run: Option<&RunRow>) -> String {
         None if is_ai && run.is_none_or(|r| r.ended_at.is_some()) => "，模型沒寫".to_string(),
         None => String::new(),
     }
+}
+
+/// 「開始做」那行印幾次換帳號（最近的）；更早的只寫幾次。一格換超過 5 次很少見，全印會把一行撐得很長。
+const SWITCHES_SHOWN: usize = 5;
+
+/// 歷史「開始做」那行最後面：那次執行做到一半換過帳號才印
+/// 「，開始時帳號 a@x.com，14:05 換成 b@x.com、15:10 換成 c@x.com」。沒換過是空字串。
+/// 帳號要過 `plain`：紀錄檔在執行資料夾，AI 改得到。
+pub fn switched_tail(run: Option<&RunRow>, switched: &[AccountSwitch], now: Millis) -> String {
+    if switched.is_empty() {
+        return String::new();
+    }
+    let mut text = match run.and_then(|r| r.account.as_deref()) {
+        Some(a) => format!("，開始時帳號 {}", plain(a)),
+        None => "，開始時沒讀到帳號".to_string(),
+    };
+    let early = switched.len().saturating_sub(SWITCHES_SHOWN);
+    if early > 0 {
+        text.push_str(&format!("，更早還換過 {early} 次"));
+    }
+    let shown: Vec<String> = (switched[early..].iter())
+        .map(|s| format!("{} 換成 {}", taipei::clock(now, s.at), plain(&s.account)))
+        .collect();
+    text.push_str(&format!("，{}", shown.join("、")));
+    text
 }
 
 /// 別人寫的字給人看之前（終端機、新首頁的面板）：控制字元（含換行、Esc）與看不見的方向字元換成空白。

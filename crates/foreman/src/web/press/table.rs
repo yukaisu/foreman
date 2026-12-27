@@ -22,7 +22,7 @@ use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
 use crate::web::press::held;
-use foreman_core::decide::{Status, can_skip, retry_to};
+use foreman_core::decide::{Status, can_skip, locks_criteria, retry_to, shown_criteria};
 use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at, gates_ahead, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::switch::passed_one_way;
@@ -709,14 +709,10 @@ fn through_shows(s: &Seen) -> bool {
     r.row.parent.is_none() && table.is_some_and(|t| !stuck(t) && merge_ahead(t, status))
 }
 
-/// 完成條件第幾版：鎖住的那一版，還沒鎖有草稿是 0，沒有條件是 `None`（跟面板 `criteria.version` 同一個算法）。
+/// 給你看的完成條件是第幾版，草稿是 0，沒有條件是 `None`（跟面板 `criteria.version` 同一支）。
 fn criteria_version(s: &Seen) -> Option<u32> {
-    let c = &s.ok()?.row.job.criteria;
-    match (&c.locked, &c.draft) {
-        (Some(l), _) => Some(l.version),
-        (None, Some(_)) => Some(0),
-        (None, None) => None,
-    }
+    let r = s.ok()?;
+    shown_criteria(r.table.as_ref(), &r.row.job).map(|c| c.version)
 }
 
 /// 停在逐條判完成條件的那一格不過：條件寫不清楚時改了再重試才有用。沒做完的不算（重試就會照現在的條件判）；
@@ -760,20 +756,7 @@ fn criteria_edit_shows(s: &Seen) -> bool {
             || kind_is(s, YouKind::Mockup)
             || judged_and_failed(s);
     }
-    let locks = |step: usize| {
-        r.table
-            .as_ref()
-            .and_then(|t| t.steps.get(step))
-            .is_some_and(|st| {
-                matches!(
-                    st.body,
-                    Body::Gate {
-                        locks_criteria: true,
-                        ..
-                    }
-                )
-            })
-    };
+    let locks = |step: usize| r.table.as_ref().is_some_and(|t| locks_criteria(t, step));
     kind_is(s, YouKind::ApprovePlan)
         && c.draft.is_some()
         && s.you.is_some_and(|y| locks(y.need.step))

@@ -294,8 +294,17 @@ pub fn not_yet_pushed(control: &Path, main: &str, pushed: Option<&str>) -> Resul
         if mine.is_empty() {
             break;
         }
+        // `--`：專案裡有檔名叫 HEAD 時，git 才知道這是版本不是檔。
         let out = Git::local(control)
-            .args(["diff", "--name-only", "-z", "--no-renames", at, "HEAD"])
+            .args([
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                at,
+                "HEAD",
+                "--",
+            ])
             .run()?;
         let differs: Vec<String> = (out.nul_split().iter())
             .map(|p| String::from_utf8_lossy(p).into_owned())

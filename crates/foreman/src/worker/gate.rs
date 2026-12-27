@@ -22,6 +22,7 @@
 //! 前四關只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
 //! 程式格子不擋：它不叫 AI，不用額度。
 
+use crate::digest::Digest;
 use crate::store::snap::AccountRow;
 use crate::store::{Changed, JobId, Millis, RunRow, StopAccount, Usage};
 use crate::taipei;
@@ -187,6 +188,8 @@ struct Shared {
     round_at: Option<Millis>,
     /// 巡查同一件事一直做不成：（那個錯的原文, 第一次出現的時間）；好了是空的。
     trouble: Option<(String, Millis)>,
+    /// 每日整理放在哪（`--digest`）；沒給是空的。
+    digest: Option<Digest>,
     /// 巡查交過第一輪清單了沒。
     published: bool,
     version: u64,
@@ -231,6 +234,15 @@ impl Gate {
         self.lock()
             .no_gitleaks
             .map(|since| (NO_GITLEAKS_HEALTH, since))
+    }
+
+    /// 每日整理放在哪（`cmd_run.rs` 開場叫）。放這裡是因為組整包、面板、按鈕本來就共用這一份。
+    pub fn with_digest(&self, digest: Option<Digest>) {
+        self.lock().digest = digest;
+    }
+
+    pub fn digest(&self) -> Option<Digest> {
+        self.lock().digest.clone()
     }
 
     pub fn age_gate(&self) -> bool {
@@ -468,6 +480,7 @@ pub fn judge(
     now: Millis,
     stopped: &[(String, Option<Millis>)],
     current: &Result<String, String>,
+    db_note: &str,
 ) -> Option<Blocked> {
     if stopped.is_empty() {
         return None;
@@ -483,7 +496,10 @@ pub fn judge(
         return None;
     }
     let until = hit.iter().filter_map(|(_, u)| *u).min();
-    let mut lines: Vec<String> = hit.iter().map(|(a, u)| row_text(now, a, *u)).collect();
+    let mut lines: Vec<String> = hit
+        .iter()
+        .map(|(a, u)| row_text(now, a, *u, db_note))
+        .collect();
     let why = match current {
         Ok(_) => Why::Quota,
         Err(e) => {
@@ -501,15 +517,15 @@ pub fn judge(
     })
 }
 
-/// 工作那一列的第二行：停到幾點就寫幾點自己接著做；不知道幾點的寫怎麼放開。
-fn row_text(now: Millis, account: &str, until: Option<Millis>) -> String {
+/// 工作那一列的第二行：停到幾點就寫幾點自己接著做；不知道幾點的寫怎麼放開（`db_note` 見 `watch.rs` 的 `Config`）。
+fn row_text(now: Millis, account: &str, until: Option<Millis>, db_note: &str) -> String {
     match until {
         Some(u) => format!(
             "帳號 {account} 的額度用完了，{} 重算後自己接著做，不用你按",
             taipei::clock(now, u)
         ),
         None => format!(
-            "帳號 {account} 停著、不知道幾點放開；看過後在終端機跑 foreman account release {account} 放開"
+            "帳號 {account} 停著、不知道幾點放開；看過後在終端機跑 foreman account release {account}{db_note} 放開"
         ),
     }
 }
@@ -526,8 +542,8 @@ pub fn usage_of(q: &Quota) -> Vec<Usage> {
         .collect()
 }
 
-/// 撞額度時停帳號那一筆：停到幾點（`Quota::stop_until`）、原文、頁頂那句。
-pub fn stop_of(now: Millis, account: &str, q: &Quota) -> StopAccount {
+/// 撞額度時停帳號那一筆：停到幾點（`Quota::stop_until`）、原文、頁頂那句（`db_note` 同 `row_text`）。
+pub fn stop_of(now: Millis, account: &str, q: &Quota, db_note: &str) -> StopAccount {
     // 說的重算時間已經過了（或就是現在）：至少停 `MIN_STOP`。不然下一輪就放開重派，撞額度又不計次，可以一直轉。
     let until = q
         .stop_until()
@@ -539,10 +555,10 @@ pub fn stop_of(now: Millis, account: &str, q: &Quota) -> StopAccount {
             taipei::clock(now, u)
         ),
         None if q.status == "rejected" => format!(
-            "帳號 {account} 的額度用完，但沒說幾點重算，先停下；看過後在終端機跑 foreman account release {account} 放開"
+            "帳號 {account} 的額度用完，但沒說幾點重算，先停下；看過後在終端機跑 foreman account release {account}{db_note} 放開"
         ),
         None => format!(
-            "帳號 {account} 回了沒見過的額度狀態「{}」，先停下；看過後在終端機跑 foreman account release {account} 放開",
+            "帳號 {account} 回了沒見過的額度狀態「{}」，先停下；看過後在終端機跑 foreman account release {account}{db_note} 放開",
             q.status
         ),
     };

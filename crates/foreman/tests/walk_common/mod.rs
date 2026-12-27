@@ -1,6 +1,6 @@
 //! 第 4、5 關整關測試共用的現場：正式步驟表接上劇本、一支控制程式、一份假 GitHub、一個專案 repo 與它的假遠端，
 //! 加上「等到停在哪一關」「照網頁現在畫的樣子按一顆」。每支自己的搗亂與斷言留在各自的檔裡。
-//! 用的一方自己引 `exec_file`、`fake_gitleaks`、`http_common`、`kill_common`、`worker_common`。
+//! 用的一方自己引 `exec_file`、`fake_gitleaks`、`http_common`、`kill_common`、`store_common`、`worker_common`。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use super::kill_common::Stage;

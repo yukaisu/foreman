@@ -4,7 +4,7 @@
 //! 刻意這樣，改之前先讀：
 //! - 改條件只准人做。資料檔那層拒絕程式送的；`Door` 再認是誰下的（`who`）：工作裡的 AI 下的一律不收（結束碼 2）；
 //!   條件鎖住之後改的是「怎樣算做完」，只收你本人；還沒鎖、改的是草稿（核准時鎖成那一份）時編輯器裡的 AI 也收。
-//!   鎖了沒照下面先讀的那一列判；讀完到寫入之間被鎖住的話版本號變了，寫入被擋成舊的。歷史記成「指令」，事後查得到。
+//!   計畫重寫後停在那一關時改的也是草稿，但條件鎖過了，一樣只收你本人。鎖了沒照下面先讀的那一列判；讀完到寫入之間被鎖住的話版本號變了，寫入被擋成舊的。歷史記成「指令」，事後查得到。
 //! - 每一版的全文從歷史讀（鎖住那筆、每次改的那筆），不另存一份：歷史只加不刪，就是正本。
 //! - 條目長怎樣才收、理由空白、跟現在一樣，都由照表那段（`foreman_core::decide`）判，這裡不另寫一份。
 
@@ -59,7 +59,7 @@ pub fn show(ctx: &Ctx, job: JobId) -> u8 {
     }
     if let Some(items) = &criteria.draft {
         say(&format!(
-            "鎖住之後交條件那格又交了 {} 條（只當建議，沒換上）：",
+            "另有新交的 {} 條，還沒換上（走到鎖條件的關卡、你核准了才換）：",
             items.len()
         ));
         print_items(items);
@@ -99,7 +99,24 @@ pub fn set(ctx: &Ctx, job: JobId, cmd: &SetCriteria) -> u8 {
     };
     match door.apply_criteria(Act::new(job, event, Actor::Cli { seen: cmd.seen }), locked) {
         Ok(applied) => {
-            let Some(new) = &applied.job.criteria.locked else {
+            let new = &applied.job.criteria;
+            // 停在按核准會換條件的那一關：改的是新交的那份，鎖住的那版沒動。
+            if let (Some(v), Some(l)) = (old, &new.locked)
+                && l.version == v
+            {
+                let now = applied.version;
+                say(&match &new.draft {
+                    Some(d) => format!(
+                        "改了：工作 {job} 新交的完成條件換成 {} 條，核准時換掉第 {v} 版（工作現在是第 {now} 版）",
+                        d.len()
+                    ),
+                    None => format!(
+                        "改了：工作 {job} 新交的完成條件跟第 {v} 版一樣了，照第 {v} 版算（工作現在是第 {now} 版）"
+                    ),
+                });
+                return 0;
+            }
+            let Some(new) = &new.locked else {
                 // 還沒鎖：停在會鎖條件的關卡改的是草稿，按核准時鎖成這一份。
                 let Some(draft) = &applied.job.criteria.draft else {
                     return report(ctx, &StoreError::Db("改完條件卻沒有鎖住的那一版".into()));

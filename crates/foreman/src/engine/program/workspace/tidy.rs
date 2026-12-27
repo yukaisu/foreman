@@ -45,7 +45,7 @@
 //!    `tidy_pr`（這次看到 PR 已關掉或已合併才有）。連不上、`gh` 沒登入或沒裝 → `retry`（不附刪除指令：沒推的可能還沒推）；
 //!    再試也一樣的 → `stuck`，附要留的指令與自己刪的指令。
 //!
-//! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，接著做得從 GitHub 上的分支重開。
+//! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，GitHub 上的分支還在；開工作不能指定分支，另開一件是從最新的主分支重做。
 
 use super::super::Mark;
 use super::super::github::push::{remote_head, taken_out};
@@ -64,8 +64,8 @@ use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::Git;
 use crate::workspace::{
-    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, branch,
-    git_dir, head, own_config, read_ref, set_ref, snapshot, tree_of,
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_MERGING, REF_PLACING,
+    branch, git_dir, head, own_config, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -464,7 +464,8 @@ fn lost_base(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<bool, Stri
     let own = Git::local(control)
         .args(["rev-list", "-n", "1", "HEAD"])
         .args(read_ref(control, REF_AI_HEAD)?)
-        .args(["--not", &main])
+        // `--`：專案裡有檔名叫 HEAD 時，git 才知道這是版本不是檔（下面那處也是）。
+        .args(["--not", &main, "--"])
         .output()?;
     Ok(own.code != 0 || !own.stdout.is_empty())
 }
@@ -493,6 +494,7 @@ fn back_to_work_branch(ws: &OrderWorkspace, job: crate::store::JobId) -> Result<
     let extra = Git::local(control)
         .args(["rev-list", "-n", "1", "HEAD", "--not", &one])
         .args(read_ref(control, &workspace::main_ref(&ws.project.branch))?)
+        .arg("--")
         .output()?;
     if head(control).is_err() || (extra.code == 0 && extra.stdout.is_empty()) {
         Git::local(control)
@@ -579,7 +581,7 @@ fn no_main(ws: &OrderWorkspace, b: &str, e: String, unseen: &str) -> Result<Kept
     };
     Ok(Kept::Stuck(format!(
         "{why}。看不出有沒有還沒抓回去的提交，資料夾先不刪。\n要留：{first}{}；AI 的資料夾 {} 裡可能還有沒存成提交的，也看一下",
-        fetch_cmd(ws, b),
+        fetch_work(ws, b),
         quote(ws.ai.as_os_str())
     )))
 }
@@ -823,20 +825,25 @@ fn outside_your_repo(ws: &OrderWorkspace, b: &str, n: u64) -> String {
 
 /// 把分支抓進你的 repo 的整行指令。
 fn fetch_hint(ws: &OrderWorkspace, b: &str) -> String {
-    format!("要留：{}", fetch_cmd(ws, b))
+    format!("要留：{}", fetch_work(ws, b))
 }
 
-/// 你自己把這件工作的分支抓進你的 repo（控制程式不寫你的 repo）。
-pub(super) fn fetch_cmd(ws: &OrderWorkspace, b: &str) -> String {
+fn fetch_work(ws: &OrderWorkspace, b: &str) -> String {
+    fetch_cmd(&ws.project.path, &ws.control, b, b)
+}
+
+/// 你自己把這件工作抓進你的 repo（控制程式不寫你的 repo）：控制程式那份的 `from` 抓成分支 `b`。
+/// 不加 `+`：你那邊已經有同名分支、又改過時要被拒，不能蓋掉。
+pub(crate) fn fetch_cmd(project: &str, control: &Path, from: &str, b: &str) -> String {
     format!(
-        "git -C {} fetch {} {b}:{b}",
-        quote(std::ffi::OsStr::new(&ws.project.path)),
-        quote(ws.control.as_os_str())
+        "git -C {} fetch {} {from}:{b}",
+        quote(std::ffi::OsStr::new(project)),
+        quote(control.as_os_str())
     )
 }
 
 /// 這件工作改名留著的舊份（`j<工作>.kept-<時間>`），照名字裡的時間由舊到新。
-fn kept_copies(ai: &Path, job: crate::store::JobId) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn kept_copies(ai: &Path, job: crate::store::JobId) -> Result<Vec<PathBuf>, String> {
     let parent = ai.parent().ok_or("AI 那份沒有上層資料夾")?;
     let start = format!("j{job}.kept-");
     let entries = match std::fs::read_dir(parent) {
@@ -940,6 +947,7 @@ fn save_kept(
 /// AI 那份現在的內容，與裡面有沒有還沒取回的（跟上次同步的、或分支最新的一樣就沒有）。
 /// 跟上次同步的一樣、分支與主分支（`main`）的歷史裡卻沒有那個內容，也算還沒取回：取回過的提交被弄掉了（分支與 `ai-head` 一起退回去）。
 /// 合到一半的除外：那時同步的是帶衝突記號的內容，本來就不在分支上。
+/// `placing` 在＝控制程式換檔換到一半：那時 AI 那份沒有要留的東西，存起來只是半份內容。
 fn unsaved(
     control: &Path,
     ai: &Path,
@@ -957,7 +965,8 @@ fn unsaved(
     }
     let synced = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| at_head.clone());
     let snap = snapshot(control, ai, &synced)?;
-    let changed = snap.tree != at_head
+    let changed = read_ref(control, REF_PLACING)?.is_none()
+        && snap.tree != at_head
         && (snap.tree != synced
             || (read_ref(control, REF_MERGING)?.is_none()
                 && !in_history(control, &snap.tree, main)?));

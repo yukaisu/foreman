@@ -112,6 +112,7 @@ fn pass(w: &World, id: JobId) {
         others: None,
         latest: true,
         local_only: false,
+        resolved: None,
     });
     w.h.apply(Act {
         pr,

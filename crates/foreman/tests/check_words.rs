@@ -248,3 +248,57 @@ fn one_check_over_two_steps_judges_each_on_its_own() {
     );
     assert_eq!(shown(&f, job), ["confirm第 1 次寫的direction"]);
 }
+
+/// 使用者把完成條件改成用了那個詞、核准過，計畫重寫時照抄：不退回，題目要 AI 逐字照抄那一版。
+#[test]
+fn copying_what_you_locked_is_not_jargon() {
+    let table = TABLE.replace("gives = [\"plan\"]\n", "gives = [\"plan\"]\ngives_criteria = true\n").replace("title = \"核准計畫\"\n", "title = \"核准計畫\"\nask = \"approve_plan\"\nreject_to = \"plan\"\nlocks_criteria = true\n[[step]]\nid = \"last\"\nkind = \"gate\"\ntitle = \"看\"\nreject_to = \"plan\"\n");
+    let mut f = flow("locked", move |o| {
+        let mut form = full(o);
+        let items: Vec<String> = o
+            .criteria
+            .as_ref()
+            .map(|c| c.items.clone())
+            .unwrap_or(vec!["重跑不會多做一次".into()]);
+        form["texts"][0]["body"] =
+            format!("# 計畫\n## 怎麼知道做對了\n- {}\n# 實作細節\n改", items[0]).into();
+        let mut a = Answer::passed(form);
+        a.criteria = Some(items);
+        a
+    });
+    let job = f.open(&table, &files, &[], brief("", "", ""));
+    f.until_gate(job, "ok");
+    use foreman_core::decide::{Event, Status};
+    let run = |f: &Flow| match f.status(job) {
+        Status::WaitingYou { run, .. } => run,
+        s => panic!("{s:?}"),
+    };
+    let web = |f: &Flow| foreman::store::Actor::Web {
+        seen: f.row(job).version,
+    };
+    store_common::send(
+        &f.h,
+        job,
+        Event::SetCriteria {
+            items: vec!["重跑也冪等".into()],
+            why: "我的講法".into(),
+        },
+        web(&f),
+    )
+    .unwrap();
+    let r = run(&f);
+    store_common::send(&f.h, job, Event::Approve { run: r }, web(&f)).unwrap();
+    f.until_gate(job, "last");
+    let r = run(&f);
+    store_common::send(
+        &f.h,
+        job,
+        Event::Reject {
+            run: r,
+            note: "重寫".into(),
+        },
+        web(&f),
+    )
+    .unwrap();
+    f.until_gate(job, "ok");
+}

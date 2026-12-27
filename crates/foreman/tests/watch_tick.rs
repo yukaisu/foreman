@@ -4383,6 +4383,26 @@ fn row_98_an_old_failed_stop_does_not_make_the_next_stop_a_kill() {
     assert_eq!((r.stops_of(job, 1), r.kills_of(job, 1)), (1, 0));
 }
 
+/// 請停失敗過一次、之後一直問不到名單，工人在那段時間恢復回報：下次要停它時照樣先請停，不直接砍。
+#[test]
+fn row_98b_an_old_failed_stop_is_forgotten_while_the_list_is_unreachable() {
+    let mut r = rig("r98b");
+    let job = r.open(AI1);
+    r.tick();
+    r.sys.w().stop_fails = 1;
+    r.ticks(61);
+    assert!(r.has_error("請收失敗"), "{:?}", r.w().errors);
+    r.sys.w().list_fails = true;
+    for seq in 1..=60 {
+        r.beat(job, 1, seq, None);
+        r.tick();
+    }
+    let to = foreman::store::Move::To(foreman::store::Shelf::Paused);
+    move_to(&r.h, job, to, P).unwrap();
+    r.tick();
+    assert_eq!((r.stops_of(job, 1), r.kills_of(job, 1)), (1, 0));
+}
+
 /// 要停的工人已經不在、請停又每次卡滿時限，同時有一件一直起不了（它先問到名單）：叫停馬上算完成，沒人管的那個砍得到。
 #[test]
 fn row_99_stopping_a_worker_that_is_gone_does_not_use_up_every_round() {

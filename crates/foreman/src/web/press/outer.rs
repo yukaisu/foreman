@@ -1,5 +1,6 @@
 //! 沒有所屬工作的按鈕：改版報告的〔判錯了，退回〕（B61）、〔照這樣換〕（B62）、拿不準時的做法（B67），
-//! 系統通知的〔看完了〕（B27 `notice_seen`），與「收尾」裡劃掉的剩事的〔拿回來〕（B81）。
+//! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡劃掉的剩事的〔拿回來〕（B81），
+//! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
 //! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
 //! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`。
 //!
@@ -18,10 +19,11 @@
 //! - 選做法、留在舊版不加修改次數，同一個畫面可以連按好幾件；防連按以改版報告編號當「同一件」（`dedupe.rs`）。
 
 use super::reply;
+use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, By, JobId, KeepAct, Millis, PickAct, StoreError, TakeBackAct, Words,
+    Act, Actor, By, JobId, KeepAct, Millis, OpenDigest, PickAct, StoreError, TakeBackAct, Words,
 };
 use crate::web::data::{self, RevisionNow};
 use crate::worker::gate::Gate;
@@ -69,10 +71,30 @@ pub const OUTER_ROWS: &[Outer] = &[
         check_fields: &["leftover"],
         input: &[],
     },
+    Outer {
+        button: "B49",
+        action: "digest_react",
+        check_fields: &[],
+        input: &["item", "reaction", "on"],
+    },
+    Outer {
+        button: "B49",
+        action: "digest_seen",
+        check_fields: &[],
+        input: &["date"],
+    },
+    Outer {
+        button: "B54",
+        action: "digest_to_job",
+        check_fields: &[],
+        input: &["item"],
+    },
 ];
 
 /// 網頁拿回剩事時記的原因（畫面沒有地方寫）。
 const TOOK_BACK: &str = "你在網頁按了〔拿回來〕";
+
+const NO_TOPIC: &str = "討論的步驟表還沒發布";
 
 /// 這顆、這個動作是不是走這裡。
 pub fn find(button: &str, action: &str) -> Option<&'static Outer> {
@@ -92,6 +114,92 @@ pub fn revision_of(all: &Value) -> Option<JobId> {
     }
 }
 
+/// 每日整理的三個動作。真的新開了工作才把那件放進回應的 `job`，畫面靠它寫「已放到「以後」」。
+/// 沒成功的：那一則已經不在最近 7 天、研究過的是畫面舊了才按得到，回畫面過期；存檔的錯走 `of_store`；
+/// 其他用 `server`（`failed` 那種畫面會在前面加「照步驟表算出來做不了」）。
+fn digest_press(
+    db: &Path,
+    h: &Handle,
+    row: &Outer,
+    input: &Value,
+    now: Millis,
+    gate: &Gate,
+) -> Result<Value, Value> {
+    let digest = (gate.digest()).ok_or_else(|| reply::server("每日整理還沒接上"))?;
+    if row.action == "digest_seen" {
+        let date = input["date"].as_str().unwrap_or_default();
+        return match digest.seen(date, now) {
+            Ok(()) => Ok(reply::ok(Value::Null)),
+            // 打開清單自動送的，畫面不寫結果：原因印在這裡。
+            Err(why) => {
+                say(&format!("網頁：每日整理 {date} 沒記到看過：{why}"));
+                Err(reply::server(why))
+            }
+        };
+    }
+    let id = input["item"]
+        .as_i64()
+        .ok_or_else(|| reply::server("送出的內容沒寫是哪一則"))?;
+    let item = (digest.find(id).map_err(reply::server)?).ok_or_else(|| reply::stale(None))?;
+    // 步驟表還沒發布回 `None`。
+    let open = || -> Result<Option<Value>, StoreError> {
+        let act = OpenDigest {
+            date: item.date.clone(),
+            key: item.key.clone(),
+            url: item.url.clone(),
+            brief: crate::digest::brief(&item),
+        };
+        let Some(opened) = h.open_digest(act)? else {
+            return Ok(None);
+        };
+        if !opened.new {
+            return Ok(Some(Value::Null));
+        }
+        // 已經開好了：讀不回那件也算成功，畫面會自己重抓。
+        let back = Reader::open(db).and_then(|r| data::one_job(&r, opened.job, now, gate));
+        Ok(Some(back.ok().flatten().unwrap_or_default()))
+    };
+    if row.action == "digest_to_job" {
+        if item.researched.is_some() {
+            return Err(reply::stale(None));
+        }
+        // 開過的（畫面還沒重抓時按到）：什麼都不寫。
+        let taken = Reader::open(db)
+            .and_then(|r| r.one_read(|s| s.digest_taken(&item.date, &item.key, &item.url)))
+            .map_err(|e| reply::of_store(&e))?;
+        if taken.is_some() {
+            return Ok(reply::ok(Value::Null));
+        }
+        // 先記反應再開：反應沒記到的話，隔幾天日報又會列同一則。
+        digest
+            .keep_for_later(&item, now)
+            .map_err(|why| reply::server(&why))?;
+        return match open() {
+            Ok(Some(job)) => Ok(reply::ok(job)),
+            Ok(None) => Err(reply::server(NO_TOPIC)),
+            Err(e) => Err(reply::of_store(&e)),
+        };
+    }
+    let (Some(which), Some(on)) = (input["reaction"].as_str(), input["on"].as_bool()) else {
+        return Err(reply::server("送出的內容沒寫按了哪一顆、要開還是關"));
+    };
+    digest
+        .react(&item, which, on, now)
+        .map_err(|why| reply::server(&why))?;
+    // 不看反應是不是剛選上：上次沒開成的，再送一次就補開。
+    if which != "now" || !on || item.researched.is_some() {
+        return Ok(reply::ok(Value::Null));
+    }
+    let why = match open() {
+        Ok(Some(job)) => return Ok(reply::ok(job)),
+        Ok(None) => NO_TOPIC.to_string(),
+        Err(e) => e.to_string(),
+    };
+    Err(reply::server(format!(
+        "反應記下了，但工作沒開成：{why}。請按〔變成工作〕"
+    )))
+}
+
 /// 做一筆。成功回（回應, 改版工作寫完後的修改次數；通知、剩事沒有）。
 pub fn press(
     db: &Path,
@@ -102,6 +210,9 @@ pub fn press(
     gate: &Gate,
 ) -> Result<(Value, Option<i64>), Value> {
     let check = &all["check"];
+    if row.action.starts_with("digest_") {
+        return digest_press(db, h, row, &all["input"], now, gate).map(|reply| (reply, None));
+    }
     if row.action == "notice_seen" {
         let Some(report) = check["report"].as_i64() else {
             return Err(reply::refused("failed", "送出的內容沒寫是哪一則回報"));

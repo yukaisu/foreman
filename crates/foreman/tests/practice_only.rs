@@ -183,6 +183,7 @@ fn a_dev_build_leaves_nothing_beside_the_real_file() {
         &check,
         &["selfcheck"],
         &["backup", "--to", dir.to_str().unwrap()],
+        &["backup", "put-back", "--from", dir.to_str().unwrap()],
     ] {
         let o = Command::new("timeout")
             .args(["60", env!("CARGO_BIN_EXE_foreman")])

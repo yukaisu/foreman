@@ -7,8 +7,9 @@
 //! - `Git::remote`：連外的。fetch、ls-remote 只是讀；收尾刪 GitHub 上的工作分支（`push --force-with-lease=<分支>:<那一版> origin :<分支>`）
 //!   靠 lease 才能重做：上面已經不是那一版（被刪過、別人推過新的）就不會刪。留使用者的全域設定（要用 gh 的登入小幫手），
 //!   照樣關掉 hooks；結束碼 128（git 的「做不下去」：斷線、沒權限都是它，不讀錯誤文字分）隔 5 秒、20 秒再試，共三次。
-//!   其他結束碼不再試：推送被拒（分支受保護、lease 對不上）是 1，再試也一樣。它的工作資料夾一律是控制程式那份，不碰 AI 那份。
-//!   那份的設定專案的測試改得到：會連外的格子開頭要先叫 `engine/program/workspace/mod.rs` 的 `ready` 或 `point_origin` 整理，
+//!   其他結束碼不再試：推送被拒（分支受保護、lease 對不上）是 1，再試也一樣。它的工作資料夾是控制程式那份，不碰 AI 那份；
+//!   只有重算怎麼合時（`github/since_agreed.rs`）在暫存 repo 裡抓，刻意不經過控制程式那份。
+//!   控制程式那份的設定專案的測試改得到：會連外的格子開頭要先叫 `engine/program/workspace/mod.rs` 的 `ready` 或 `point_origin` 整理，
 //!   不然推跟抓會對著別處（`tests/only_one_place_runs_git.rs` 把會連外的檔列成名單，多一個就紅）。
 //! - `Git::fake_remote`：假 GitHub（`github/fake.rs`）在假遠端（本機的光禿 repo）上算合併、記一顆提交用。只准 `FAKE_REMOTE` 裡的子指令，
 //!   設定跟本機的一樣隔開，另帶固定的作者（光禿 repo 沒有使用者設定，`commit-tree` 要有名字）。只有測試與 `--github fake` 用得到。
@@ -35,16 +36,46 @@
 //! 鎖檔：git 寫到一半被強制砍會在 `.git` 底下留 `*.lock`，之後每個 git 指令都回 128。`clear_locks` 只收控制程式那份的路徑，
 //! 每個動作開頭叫一次；安全是因為同一件工作同時最多一個工人（`watch.rs` 的 `start_worker` 守），沒有別的 git 在用這一份。
 
+use crate::engine::program::run_checks::kill_group;
 use crate::run_limited::{self, Ran};
 use crate::scratch::Scratch;
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// `within` 等太久砍掉時的結束碼：git 自己不會回負的，被別人砍的是 -1。
 pub const STUCK: i32 = -2;
+
+thread_local! {
+    /// `until` 記的截止時間。
+    static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// 跑 `go`，這段期間這條執行緒叫的每個 git 都不准超過 `at`：到了就連它另起的程式一起砍、結束碼回 `STUCK`；
+/// 已經過了的連起都不起。包在裡面的取較早的那個，離開（當掉也算）就還原。
+/// 給 `backup_work.rs` 用：`workspace::snapshot` 裡叫好幾個 git，不必一路多傳一個時限。
+/// 有的讀法把「結束碼不是 0」當成「沒有」，所以叫的一方做完還要自己看一次過了 `at` 沒有。
+pub fn until<T>(at: Instant, go: impl FnOnce() -> T) -> T {
+    struct Back(Option<Instant>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            UNTIL.set(self.0);
+        }
+    }
+    let back = Back(UNTIL.get());
+    UNTIL.set(Some(back.0.map_or(at, |before| before.min(at))));
+    go()
+}
+
+/// 收整組：只砍 `git bundle` 那一支的話，它另起的 `git pack-objects` 會留著繼續跑。
+fn kill_all(child: &mut Child) {
+    if !kill_group(child.id()) {
+        let _ = child.kill();
+    }
+}
 
 /// 本機 git 固定帶的設定（`-c`）。
 const LOCAL_CONFIG: &[&str] = &[
@@ -233,7 +264,7 @@ impl Git {
         cmd
     }
 
-    /// 連外的指令；`control` 是控制程式那份。
+    /// 連外的指令；`control` 是控制程式那份（例外見檔頭）。
     pub fn remote(control: &Path) -> Cmd {
         Cmd::new(Kind::Remote, control)
     }
@@ -318,7 +349,8 @@ impl Cmd {
         self
     }
 
-    /// 最多等這麼久，超過就砍掉，結束碼回 `STUCK`。只給 `workspace::read_ref_soon` 這種輸出一兩行的讀法用：輸出多的要邊跑邊讀，這裡不讀。
+    /// 最多等這麼久，超過就砍掉，結束碼回 `STUCK`。給 `workspace::read_ref_soon` 這種單獨一個指令用；
+    /// 一串指令共用一個截止時間的用 `until`。
     pub fn within(mut self, limit: Duration) -> Cmd {
         self.limit = Some(limit);
         self
@@ -528,14 +560,33 @@ impl Cmd {
         if self.kind == Kind::Follow && self.args.first().is_some_and(|a| a == "merge") {
             cmd.process_group(0);
         }
-        let out = match run_limited::run(cmd, self.input.clone(), self.limit) {
+        let left = UNTIL
+            .get()
+            .map(|t| t.saturating_duration_since(Instant::now()));
+        let ran = match left {
+            None => run_limited::run(cmd, self.input.clone(), self.limit),
+            Some(Duration::ZERO) => Ok(Ran::TooLong {
+                exited: None,
+                stdout: None,
+            }),
+            Some(left) => {
+                cmd.process_group(0);
+                let limit = self.limit.map_or(left, |own| own.min(left));
+                run_limited::run_with(cmd, self.input.clone(), Some(limit), kill_all, ())
+            }
+        };
+        let out = match ran {
             Ok(Ran::Done(out)) => out,
             Ok(Ran::TooLong { .. }) => {
-                let secs = self.limit.unwrap_or_default().as_secs();
+                // 截止時間到的不寫幾秒：剩幾秒每次都不同。
+                let own = self.limit.filter(|own| left.is_none_or(|left| *own < left));
+                let how = own.map_or("時間到了沒回".to_string(), |own| {
+                    format!("超過 {} 秒沒回", own.as_secs())
+                });
                 return Ok(Out {
                     code: STUCK,
                     stdout: Vec::new(),
-                    stderr: format!("git {} 超過 {secs} 秒沒回", self.describe()),
+                    stderr: format!("git {} {how}", self.describe()),
                 });
             }
             Err(e) => return Err(format!("叫不起 git（{}）：{e}", self.describe())),

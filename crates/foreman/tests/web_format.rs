@@ -649,7 +649,9 @@ fn fixtures_show_every_new_row() {
 /// 說明裡寫的代號跟程式共用的那一份（`said.rs`、逐條結果的判定）一樣：多一個、少一個都紅。
 #[test]
 fn shared_codes_match_the_program() {
-    use foreman_core::said::{ALERT_KINDS, DEPTH, KNOW, LINE_NAMES, SPANS};
+    use foreman_core::said::{
+        ALERT_KINDS, DEPTH, DEPTH_NAMES, KNOW, KNOW_NAMES, LINE_NAMES, SPANS,
+    };
     let doc = doc();
     let after = |has: &str, lead: &str| {
         let lines: Vec<&str> = doc.lines().filter(|l| l.contains(has)).collect();
@@ -659,6 +661,22 @@ fn shared_codes_match_the_program() {
     let know = "**懂多少、要懂到多深**";
     assert_eq!(after(know, "你現在懂多少："), KNOW);
     assert_eq!(after(know, "要懂到多深："), DEPTH);
+    // 中文名也要一樣：指令打錯時印的是程式那份，畫面選單的由 `format-sync.test.mjs` 對這一行。
+    let line = doc.lines().find(|l| l.contains(know)).unwrap();
+    for (codes, names) in [(KNOW, KNOW_NAMES), (DEPTH, DEPTH_NAMES)] {
+        let pairs: Vec<String> = (codes.iter().zip(names))
+            .map(|(code, name)| format!("`{code}` {name}"))
+            .collect();
+        assert_eq!(codes.len(), names.len());
+        assert!(
+            line.contains(&format!(
+                "{}{}",
+                pairs.join("、"),
+                if codes == KNOW { "；" } else { "。" }
+            )),
+            "{pairs:?}"
+        );
+    }
     assert_eq!(after("| `usage` |", "是哪一段："), SPANS);
     assert_eq!(after("| `health` |", "十二種事產生："), ALERT_KINDS);
     let verdicts = after("| `criteria` |", "`verdict` 是");

@@ -98,7 +98,9 @@ fn list(ctx: &Ctx) -> u8 {
             Some(at) => format!("（{}讀到）", text::ago(now, at)),
             None => String::new(),
         };
-        say(&format!("{}{}{read}", a.account, text::usage_text(&a, now)));
+        let release = ctx.account_cmd(&format!("release {}", a.account));
+        let usage = text::usage_text(&a, now, &release);
+        say(&format!("{}{usage}{read}", a.account));
     }
     exit::OK
 }

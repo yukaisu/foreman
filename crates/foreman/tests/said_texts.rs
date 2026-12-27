@@ -406,6 +406,26 @@ fn the_check_before_starting_is_asked_for_once_and_kept() {
     );
 }
 
+/// 派工單要講解：漏交、空白、交兩份都照樣過，不多叫一輪請 AI 補。
+#[test]
+fn a_missing_explanation_is_never_asked_for() {
+    let review = r#"{"kind":"review","body":"沒有要改的"}"#;
+    let note = r#""summary":{"review_note":"沒有要改的地方"}"#;
+    let good = r#"{"kind":"explain","body":"一個匯出指令"}"#;
+    let blank = r#"{"kind":"explain","body":" "}"#;
+    for (name, more) in [
+        ("none", String::new()),
+        ("blank", format!(",{blank}")),
+        ("twice", format!(",{good},{good}")),
+    ] {
+        let form = format!(r#"{{"texts":[{review}{more}],{note}}}"#);
+        let name = format!("explain-{name}");
+        let (f, asked) = worked_with(&name, &["review"], &form, "{}", true, |o| o.explain = true);
+        assert_eq!(asked, "", "{name} 多叫了一輪");
+        assert_eq!(f.outcome, Outcome::Passed { children: None }, "{name}");
+    }
+}
+
 /// 示意圖：量得到指紋與長寬；不是 PNG、在資料夾外、同一版檔名重複都不收。
 #[test]
 fn drawings_are_measured_and_bad_ones_are_refused() {

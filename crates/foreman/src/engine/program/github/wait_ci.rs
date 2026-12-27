@@ -5,7 +5,7 @@
 //! | GitHub 那一版 | 怎麼辦 |
 //! |---|---|
 //! | 就是 `head` | 往下看檢查 |
-//! | 是 `head` 的祖先（GitHub 還沒換過來） | 繼續等：剛推完那幾秒，查到的是上一版的檢查，不能拿來算。會收的表另問一次遠端分支：它也停在這一版＝收進來的被拿掉了，改等它 |
+//! | 是 `head` 的祖先（GitHub 還沒換過來） | 繼續等：剛推完那幾秒，查到的是上一版的檢查，不能拿來算。另問一次遠端分支：它也停在這一版＝後面的被從 PR 拿掉了，改等它 |
 //! | `head` 是它的祖先（有人在我們之後往 PR 推了一顆） | 改等新那一顆，交回時記新的；合併前一定會停下讓你看到這一版 |
 //! | `head` 本來就不是控制程式推的（不在控制程式那份 HEAD 的歷史裡） | GitHub 換成什麼就改等什麼：例如你把帶金鑰的提交從 PR 拿掉、改寫成別的 |
 //! | 兩邊不是祖先關係 | 停下：分支被改寫過。會收的表改等新的，之後收不進來、合併那格停下：這樣你自己到 GitHub 合了也認得 |
@@ -16,6 +16,7 @@
 //! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
 //! 判綠時再比一次：這一版就是控制程式那份的 HEAD 才算「最新那一版」（`PrSaid.latest`）。分支被倒回這件更早推的一版時，
 //! 檢查照樣是綠的、也沒有別人的提交，只有這一項看得出來；開著〔做到好〕就靠它停下。
+//! 使用者先前同意過更早的一版的，判綠時再比一次多了什麼（`since_agreed.rs`，`PrSaid.resolved`）：只多了解衝突的那幾處，合併那關照先前的同意過。
 //! 開頭先把合併那格重跑檢查被砍、沒換回的換回工作分支（`rerun_mark.rs`）；換不回來、還切在別條就停下：上面的比法都拿控制程式那份的 HEAD，
 //! 照切走的比會把這件自己的提交記成別人推的。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
@@ -32,8 +33,8 @@ use super::no_machine::{self, Known, More, settle};
 use super::push::{remote_head, work_branch};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
-    local_pass, merged_elsewhere, need, others, passed, retrying, short, take_in, wait_conflict,
-    wrong_base,
+    local_pass, merged_elsewhere, need, others, passed, retrying, short, since_agreed, take_in,
+    wait_conflict, wrong_base,
 };
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
@@ -104,6 +105,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             others,
             latest: false,
             local_only: false,
+            resolved: None,
             ..pr.clone()
         };
         match v["state"].as_str() {
@@ -214,10 +216,22 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             // 控制程式那份不在就當成不是最新：寧可停下等你。
             Ci::Green => {
                 let latest = git_dir(control).is_dir() && head(control)? == want;
+                // 先前同意的是更早的一版：比現在這一版是不是只多了解衝突的那幾處。
+                let resolved = match (&ctx.gh_order.agreed, &theirs) {
+                    (Some(agreed), Some(theirs)) if latest && *agreed != want => {
+                        let p = &ctx.ws.project;
+                        match since_agreed::only_conflicts(control, p, agreed, &want, theirs) {
+                            Ok(found) => found.map(Box::new),
+                            Err(step) => return Ok(step),
+                        }
+                    }
+                    _ => None,
+                };
                 let pr = said(&want, MERGEABLE, theirs);
                 Step::done(passed(Some(PrSaid {
                     latest,
                     local_only,
+                    resolved,
                     ..pr
                 })))
             }
@@ -273,9 +287,8 @@ fn follow(
         && have(control, at).map_err(flaky)?
         && is_ancestor(control, at, want).map_err(flaky)?
     {
-        // 會收的表：遠端分支真的退回舊的那一版（收進來的提交被拿掉了），不是 GitHub 慢：改等它，不然會等到時限。
-        if take_in
-            && let Some(b) = crate::workspace::branch(control).map_err(flaky)?
+        // 遠端分支真的退回舊的那一版（後面的提交被拿掉了），不是 GitHub 慢：改等它，不然會等到時限。
+        if let Some(b) = crate::workspace::branch(control).map_err(flaky)?
             && remote_head(control, &b).map_err(flaky)?.as_deref() == Some(at)
         {
             return Ok(Follow::Newer);

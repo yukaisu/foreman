@@ -5,7 +5,7 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::apply::{GONE_STEP, grant, leftovers};
-use super::probe::ProjectCheck;
+use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
 use super::snap::Snap;
@@ -50,7 +50,7 @@ pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ende
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why, \
-     issue";
+     issue, depth";
 
 const UPGRADE_COLUMNS: &str =
     "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
@@ -288,6 +288,93 @@ pub fn count_jobs(db: &Path) -> Result<i64, CopyError> {
     let conn = open_source(db).map_err(CopyError::Source)?;
     conn.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
         .map_err(sorted)
+}
+
+/// 一件工作的專案（`branches_of`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobBranch {
+    /// 專案的主分支；專案沒登記是 `None`。
+    pub main: Option<String>,
+    /// 專案有沒有遠端。
+    pub remote: bool,
+}
+
+/// 副本裡每一件工作的專案主分支（備份還沒推的改動要用）。不走 `Reader::open`：備份舊結構的檔時它會拒絕。
+pub fn branches_of(copy: &Path) -> Result<BTreeMap<JobId, JobBranch>, StoreError> {
+    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut rows = conn.prepare(
+        "SELECT j.id, p.branch, p.remote IS NOT NULL FROM jobs j LEFT JOIN projects p ON p.name = j.project",
+    )?;
+    let rows = rows.query_map([], |r| {
+        let (main, remote) = (r.get(1)?, r.get(2)?);
+        Ok((r.get(0)?, JobBranch { main, remote }))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// 一件工作裡，放回還沒推的改動要看的（`jobs_for_put_back`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutBackJob {
+    pub created_at: Millis,
+    pub version: i64,
+    /// 哪件大工作開的。
+    pub parent: Option<JobId>,
+    pub done: bool,
+    pub cancelled: bool,
+    /// 查專案的工作：沒有程式碼要放。
+    pub probe: bool,
+    /// 專案現在登記的；沒登記是 `None`。
+    pub project: Option<PutBackProject>,
+}
+
+/// 專案登記的位置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutBackProject {
+    pub path: String,
+    pub remote: Option<String>,
+    pub branch: String,
+}
+
+/// 每一件工作的 `PutBackJob`。不看結構版本，由叫的一方先弄成這一版的。
+pub fn jobs_for_put_back(db: &Path) -> Result<BTreeMap<JobId, PutBackJob>, StoreError> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut probes = std::collections::BTreeSet::new();
+    let mut tables = conn.prepare("SELECT fingerprint, body FROM snapshots")?;
+    let mut rows = tables.query([])?;
+    while let Some(r) = rows.next()? {
+        let (print, body): (String, Vec<u8>) = (r.get(0)?, r.get(1)?);
+        // 讀不回來的當成一般工作：頂多多停下一次。
+        if snapshot::thaw(&print, &body).is_ok_and(|f| f.table.name == PROBE_TABLE) {
+            probes.insert(print);
+        }
+    }
+    let mut jobs = conn.prepare(
+        "SELECT j.id, j.created_at, j.version, j.parent_job, coalesce(j.status, ''), j.fingerprint, \
+         p.path, p.remote, p.branch FROM jobs j LEFT JOIN projects p ON p.name = j.project",
+    )?;
+    let rows = jobs.query_map([], |r| {
+        let status: String = r.get(4)?;
+        let path: Option<String> = r.get(6)?;
+        let project = match path {
+            None => None,
+            Some(path) => Some(PutBackProject {
+                path,
+                remote: r.get(7)?,
+                branch: r.get(8)?,
+            }),
+        };
+        let job = PutBackJob {
+            created_at: r.get(1)?,
+            version: r.get(2)?,
+            parent: r.get(3)?,
+            done: status == "done",
+            cancelled: status == "cancelled",
+            probe: probes.contains(&r.get::<_, String>(5)?),
+            project,
+        };
+        Ok((r.get(0)?, job))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// 讀的時候 SQLite 說的錯是哪一種：內容壞了，還是別的。
@@ -727,6 +814,7 @@ impl Reader {
                     others: Some(others),
                     latest: false,
                     local_only: false,
+                    resolved: None,
                 })
             })
             .optional()?)
@@ -802,20 +890,28 @@ impl Reader {
         grant::through_on(&self.conn, job)
     }
 
+    /// 你最近一次同意合併的是哪一版；之後你又按過、說過什麼就不算（`None`）。怎麼算見 `store/grant.rs` 的 `agreed`。
+    pub fn agreed(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        grant::agreed(&self.conn, job, false)
+    }
+
     /// 你同意合的那幾版。能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
     /// - 〔做到好〕開著、過合併那關的就是 PR 現在那一版：只有這一版。
     /// - 其他時候照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、〔檢查過了就自己合〕還勾著時的
-    ///   （`grants` 的 merge；〔做到好〕開著時要是 PR 現在那一版才列）、程式併主分支後推的（`prs.carried_head`，要是 PR 現在那一版才列）。
+    ///   （`grants` 的 merge；〔做到好〕開著時要是 PR 現在那一版才列）、解完衝突、照先前的同意過關的
+    ///   （`prs.agreed_passed`，要是 PR 現在那一版、那次同意還算數才列）、程式併主分支後推的（`prs.carried_head`，要是 PR 現在那一版才列；
+    ///   照先前的同意過關過的，也要那次同意還算數）。
     pub fn approved_heads(&self, job: JobId) -> Result<Vec<String>, StoreError> {
-        let row: Option<(String, Option<String>, Option<String>)> = self
+        type Heads = (String, Option<String>, Option<String>, Option<String>);
+        let row: Option<Heads> = self
             .conn
             .query_row(
-                "SELECT head, approved_head, carried_head FROM prs WHERE job_id = ?1",
+                "SELECT head, approved_head, carried_head, agreed_passed FROM prs WHERE job_id = ?1",
                 [job],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((now, approved, carried)) = row else {
+        let Some((now, approved, carried, passed)) = row else {
             return Ok(Vec::new());
         };
         // 勾著的那格記的是哪一版：沒勾是外層的 `None`，勾了還沒記是裡層的。
@@ -834,10 +930,18 @@ impl Reader {
         }
         // 程式自己記的（做到好過關的、自己併主分支的）換了新版就不算：沒有人看過。拿掉 `tests/store_through.rs` 會紅。
         let carried = carried.filter(|h| *h == now);
+        // 照先前的同意過關的：同意之後你又按過、說過什麼就不算，程式接著併主分支的那版也一起不算。
+        let alive = passed.is_none() || grant::agreed(&self.conn, job, true)?.is_some();
+        let carried = carried.filter(|_| alive);
+        let passed = passed.filter(|h| alive && *h == now);
         // 做到好開著時〔檢查過了就自己合〕那個勾在畫面上看不到：替舊版勾的不算。
         let merge = ticked("merge")?.flatten().filter(|h| !on || *h == now);
         let mut out = Vec::new();
-        for h in approved.into_iter().chain(merge).chain(carried) {
+        for h in (approved.into_iter())
+            .chain(merge)
+            .chain(passed)
+            .chain(carried)
+        {
             if !out.contains(&h) {
                 out.push(h);
             }
@@ -1759,6 +1863,7 @@ impl Reader {
             about: raw.about.clone(),
             risk_why: raw.risk_why.clone(),
             issue: raw.issue,
+            depth: raw.depth.clone(),
         };
         // 判等你不讀回表：做完、取消的不會再等你，讀回壞掉的表只會讓早就收掉的工作一起冒出讀不出來。
         // 做完的只為進度格另讀一次，讀壞了進度格空著、那件照樣讀得出來；讀了也不放進 `table`
@@ -1919,11 +2024,7 @@ impl Reader {
         let mut out = Vec::new();
         for row in rows {
             let (text, context, options, key, how) = row?;
-            let options: Vec<super::said::SaidOption> = options
-                .and_then(|o| serde_json::from_str(&o).ok())
-                .unwrap_or_default();
-            let picked = (options.iter().find(|o| o.key == key))
-                .map_or_else(|| key.clone(), |o| o.text.clone());
+            let picked = picked(options.as_deref(), &key);
             out.push(super::said::Answered {
                 text,
                 context,
@@ -1968,6 +2069,14 @@ impl Reader {
             })
             .collect()
     }
+}
+
+/// 選的那個選項的字；選項讀不懂、找不到時照 `key` 寫。
+pub(super) fn picked(options: Option<&str>, key: &str) -> String {
+    let options: Vec<super::said::SaidOption> = options
+        .and_then(|o| serde_json::from_str(o).ok())
+        .unwrap_or_default();
+    (options.iter().find(|o| o.key == key)).map_or_else(|| key.to_string(), |o| o.text.clone())
 }
 
 /// 好幾件工作的編號，給 SQL 的 `json_each` 一次收。
@@ -2157,6 +2266,7 @@ struct RawRow {
     about: Option<String>,
     risk_why: Option<String>,
     issue: Option<i64>,
+    depth: Option<String>,
 }
 
 impl RawRow {
@@ -2186,6 +2296,7 @@ impl RawRow {
             about: self.about,
             risk_why: self.risk_why,
             issue: self.issue,
+            depth: self.depth,
             error,
         }
     }
@@ -2219,6 +2330,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         about: r.get(22)?,
         risk_why: r.get(23)?,
         issue: r.get(24)?,
+        depth: r.get(25)?,
     })
 }
 

@@ -12,6 +12,10 @@ pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff"
 /// 不放進 `TEXT_KINDS`：放進去步驟表就能叫 AI 交這一種，卡上「程式算的改動」會變成 AI 寫的。
 pub const CI_FILES: &str = "ci_files";
 
+/// 標了「懂透」的工作，審程式的 AI 說「過」時多交的那份白話講解，跟文字放同一張表（`texts.kind`）。
+/// 不放進 `TEXT_KINDS`，理由同 `CI_FILES`：放進去步驟表就能叫別格交它。要不要交由程式決定（派工單的 `explain`）。
+pub const EXPLAIN: &str = "explain";
+
 /// 示意圖不是文字（交的是圖檔），步驟表 `gives` 寫這個字。
 pub const MOCKUP: &str = "mockup";
 
@@ -119,6 +123,7 @@ pub fn label(code: &str) -> &str {
         "review" => "審查",
         "pr" => "PR 說明",
         "handoff" => "交接",
+        EXPLAIN => "講解",
         TAKE => "看法",
         MOCKUP => "示意圖",
         SHOTS => "改完的畫面",
@@ -173,5 +178,14 @@ pub const SPANS: &[&str] = &["five_hour", "seven_day"];
 /// 使用者現在懂多少（`jobs.know`）：不太懂、懂一些、懂。
 pub const KNOW: &[&str] = &["none", "some", "full"];
 
+/// `KNOW` 給人看的字，照同一個順序；跟 `web/js/rows.js`、格式說明的那份由 `web_format` 與 `format-sync` 兩支測試對。
+pub const KNOW_NAMES: &[&str] = &["不太懂", "懂一些", "懂"];
+
 /// 使用者要懂到多深（`jobs.depth`）：不用管、抓重點、要能自己改、懂透。
-pub const DEPTH: &[&str] = &["skip", "gist", "edit", "deep"];
+pub const DEPTH: &[&str] = &["skip", "gist", "edit", DEEP];
+
+/// `DEPTH` 給人看的字，照同一個順序；對法同 `KNOW_NAMES`。
+pub const DEPTH_NAMES: &[&str] = &["不用管", "抓重點", "要能自己改", "懂透"];
+
+/// 懂透：標了它的工作，審程式過了要附一份講解（`EXPLAIN`）。
+pub const DEEP: &str = "deep";

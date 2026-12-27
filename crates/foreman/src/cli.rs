@@ -22,12 +22,17 @@ pub const USAGE: &str = "用法：
                   [--moved-from <舊線代號>] [--now] [--given 名字=值]…
                   [--after <編號>]… [--not-before <+30m、+2h、+1d 或 2026-12-10T09:00+08:00>]
                   [--purpose <目標>] [--about <說明>] [--risk-why <風險為什麼這樣標>]
+                  [--know <none|some|full>] [--depth <skip|gist|edit|deep>]
                   [--issue <GitHub 工作單的號碼或網址> | --no-issue]
                                       開一件工作；開出來停著，還沒決定哪週做；帶 --now 直接放本週並開始。
                                       給表名用登記的現行版，加 --trial 用試用版；表發布過之後，給檔案時內容要跟
                                       現行版或試用版一樣
                                       --after、--not-before 是開始前要等的：按過開始後等到了才真的開始
                                       --purpose、--about 寫進每一格 AI 的題目；會跳過核准計畫的工作要給 --risk-why
+                                      --know 是你現在懂多少：none 不太懂、some 懂一些、full 懂；--depth 是要懂到
+                                      多深：skip 不用管、gist 抓重點、edit 要能自己改、deep 懂透。都要跟 --now
+                                      一起給。標 deep 的改程式工作，合併卡會附一份白話講解；不合併的工作
+                                      （討論、量測、寫文件）只記下來，不會有講解
                                       --issue 是對應的工作單，PR 合併後自動關；標題、目標、說明提到單號卻
                                       不用關時加 --no-issue，兩個都沒給就先不開；標題寫 Fix #12 這種會關單的字，
                                       關的又不是 --issue 那張，也不開。不會開 PR 的工作（討論、量測、寫文件）
@@ -103,7 +108,8 @@ pub const USAGE: &str = "用法：
                                       工人起的 AI 下這個指令不收
   foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
-              [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--backups <資料夾>] [--model-rules off]
+              [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--backups <資料夾>] [--digest <資料夾>]
+              [--model-rules off]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時網頁照開、AI 先不起，在背景驗（約 3 分半），過了自己接著做。
@@ -119,12 +125,14 @@ pub const USAGE: &str = "用法：
                                       但推送與開 PR 都會停下。換了 gitleaks 要重開控制程式
                                       --backups：資料檔每天自動備份一份到這個資料夾（完整路徑，要在另一顆硬碟才有用），留最新 30 份；
                                       沒給照開，但不會備份、首頁會提醒
+                                      --digest：每天早上那份 AI 日報放在哪個資料夾（完整路徑），首頁的「每日整理」讀它、把按的反應寫回去；
+                                      沒給照開，那一項寫「還沒接上」
                                       --model-rules off：不把控制程式自己寫的規則給 AI 的模型判斷看（只准用在測試環境的資料檔）
                                       --ledger：假的對外動作（fake-external）記在哪；沒給時走到那一格停下說要給
   foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                           [--web-port <埠>] [--outputs <資料夾>] [--github fake|gh] [--ledger <流水帳>]
                           [--ai fake|claude] [--ai-path-prepend <資料夾>] [--gitleaks <路徑>]
-                          [--backups <資料夾>]
+                          [--backups <資料夾>] [--digest <資料夾>]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來；
                                       --outputs 沒給時產出放 ~/workspace/foreman-outputs/
                                       --ai claude：服務叫真的 Claude Code，要給 --ai-path-prepend、這個資料檔要有驗過的版本；
@@ -135,6 +143,8 @@ pub const USAGE: &str = "用法：
                                       已經有了就不動。換版時由 scripts/stage.sh 在裝好新版、重起之前叫
   foreman service add-backups --backups <資料夾> [--name <名字>] [--runtime]
                                       同上，補的是 --backups（每天的備份放哪）；已經有而且不一樣就換掉，印舊的與新的
+  foreman service add-digest --digest <資料夾> [--name <名字>] [--runtime]
+                                      同上，補的是 --digest（每日整理放在哪）；已經有而且不一樣就換掉
   foreman service add-down-notice [--name <名字>] [--runtime]
                                       同上，補的是「停了、不會自己起來時送一則到 Google Chat」要的那份與兩行
   foreman service remove [--name <名字>] [--runtime]
@@ -153,6 +163,9 @@ pub const USAGE: &str = "用法：
                                       把資料檔備份一份到那個資料夾（完整路徑，要在另一顆硬碟才有用），控制程式開著也能做；
                                       --keep：這個檔一起放進去（換新版時給當時的執行檔與服務檔）。只留最新 20 份，更舊的刪掉。
                                       0 做好、2 參數或資料檔錯、75 沒做成；工人起的 AI 下這個指令不收
+  foreman backup put-back --from <哪一份備份> [--db <資料檔>]
+                                      硬碟壞掉、換回那份備份的資料檔之後，把備份裡還沒推的改動放回每件工作的資料夾；資料夾還在的不動，可以重跑。
+                                      0 全部放好、1 有沒放回的（逐件印原因）、2 給錯備份或資料檔對不上、3 控制程式還開著
   foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>] [--if-needed]
                                       拿這一版 Claude Code 在這台機器跑固定的幾項檢查，過了控制程式才會用它
                                       --if-needed：這一版控制程式開場用得到驗過的就不驗、直接回 0（換版前用）

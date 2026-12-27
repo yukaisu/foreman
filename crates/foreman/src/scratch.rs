@@ -1,9 +1,12 @@
-//! 叫外部程式時用一次就丟的暫存資料夾（放給它讀的設定檔）。開在系統的暫存位置、每次新開一個：不在任何專案裡面。
+//! 用一次就丟的暫存資料夾：叫外部程式時給它讀的設定檔、重算怎麼合時抓進來的提交內容（`github/since_agreed.rs`）。
+//! 開在系統的暫存位置、每次新開一個：不在任何專案裡面。只有本人讀得到（700）：裡面可能是專案的整份歷史。
+//! 正常會刪掉；程式被強制砍掉時會留在暫存位置，沒有人收，等系統清。
 
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// 用完刪掉（刪不掉吞掉：裡面只放給外部程式的設定，沒有要保密的內容）。
+/// 用完刪掉（刪不掉吞掉：別人讀不到，見檔頭）。
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
@@ -16,7 +19,9 @@ impl Scratch {
             crate::worker::run::now_ms(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir(&dir)
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
             .map_err(|e| format!("開不了 {what} 的暫存資料夾 {}：{e}", dir.display()))?;
         Ok(Scratch(dir))
     }

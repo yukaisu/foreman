@@ -51,6 +51,8 @@
 //!   那句與更早的收成不用了，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
 //!   照勾過關（`grant.rs`）不經過這裡，它自己看 `unsent`。拿掉 `tests/store_words.rs` 會紅。
 
+#[path = "digest.rs"]
+pub(super) mod digest;
 #[path = "grant.rs"]
 pub(super) mod grant;
 #[path = "leftovers.rs"]
@@ -70,7 +72,7 @@ use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
@@ -278,6 +280,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let (Some(pr), Some(_)) = (&act.pr, closed) {
         write_pr(tx, now, act.job, pr)?;
     }
+    if matches!(event, Event::Conflicted { .. }) {
+        tx.execute("UPDATE prs SET agreed_hit = 1 WHERE job_id = ?1", [act.job])?;
+    }
     if let (Some(said), Some(_)) = (&act.probed, closed) {
         super::probe::write(tx, now, said)?;
     }
@@ -319,6 +324,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             "UPDATE prs SET approved_head = ?1, approved_at = ?2 WHERE job_id = ?3",
             params![head, now, act.job],
         )?;
+        grant::agree(tx, act.job, head)?;
     }
     // 走到授權管的關卡、照勾過得了就同一筆過（`grant.rs`）。放在寫 PR 之後：比的是這一筆剛交回的那一版，
     // 不是推之前的舊版（拿掉順序 tests/store_grant_pass.rs「走進合併關卡那一筆帶新的一版」會紅）。
@@ -509,12 +515,16 @@ fn write_pr(
     job: JobId,
     pr: &super::PrSaid,
 ) -> Result<(), StoreError> {
+    let resolved = (pr.resolved.as_ref())
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| StoreError::Db(e.to_string()))?;
     tx.execute(
-        "INSERT INTO prs (job_id, number, url, head, state, updated_at, latest, local_only) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO prs (job_id, number, url, head, state, updated_at, latest, local_only, resolved) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (job_id) DO UPDATE SET number = excluded.number, url = excluded.url,
            head = excluded.head, state = excluded.state, updated_at = excluded.updated_at, latest = excluded.latest,
-           local_only = excluded.local_only",
-        params![job, pr.number, pr.url, pr.head, pr.state, now, pr.latest, pr.local_only],
+           local_only = excluded.local_only, resolved = excluded.resolved",
+        params![job, pr.number, pr.url, pr.head, pr.state, now, pr.latest, pr.local_only, resolved],
     )?;
     // 程式自己併主分支做出的那一版：合併那格交回時才有。照 015 的 `prs` 註解，只在併之前那一版是你同意的才寫（合併那格查過）。
     if pr.carried {
@@ -1482,6 +1492,7 @@ fn write_failed_judged(
 /// - 事件被拒（編號換了、取消了）就什麼都不寫：`apply_in` 收下之後才叫這裡，同一筆交易。
 /// - 那次執行算「過」或「不過」才寫（審查說不過時，全文也要留著給寫的那格看）；算「沒做完」不寫。
 ///   看收尾寫的結果、不看 AI 交的：交回的東西跟表對不上時，`decide` 會把「過」改判成沒做完。
+/// - 講解（`EXPLAIN`）只有「過」才寫：AI 說過、逐條判定沒全達到的那次在這裡已經算不過。
 /// - 示意圖與改完的畫面只有「過」才寫，不過的那次不佔版號；是哪一種照步驟表那一格的 `gives`，不看 AI 說的。
 fn write_said(
     tx: &Transaction,
@@ -1560,7 +1571,14 @@ fn write_said(
     // 後面有查詞的格子要查這一格：先記「還沒查」，查過才給網頁。
     let words = checks_words_of(&table, id).next().map(|_| "waiting");
     for (kind, body) in &gave.texts {
-        known(TEXT_KINDS, kind)?;
+        if kind == EXPLAIN {
+            // 審不過的不留：退回重改後會再審、再寫一份。
+            if result != "passed" {
+                continue;
+            }
+        } else {
+            known(TEXT_KINDS, kind)?;
+        }
         tx.execute(
             "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at, words) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

@@ -9,7 +9,7 @@ use crate::taipei::morning;
 use foreman_core::criteria::{BLANK, Judged};
 use foreman_core::decide::{Note, Skip};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
-use foreman_core::said::{DROP_AS, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
+use foreman_core::said::{DROP_AS, EXPLAIN, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, CHECK_WORDS, Table};
 use rusqlite::{OptionalExtension, params};
@@ -352,8 +352,9 @@ impl Reader {
         let whole = (self.frozen(&row.fingerprint)?.table).no_changes;
         let (mut from, mut by_grant, mut started) = (whole.then_some(0), false, false);
         let mut plan_by_grant = false;
-        // 他改之前的那一份。AI 交的草稿歷史只記條數，原文在那次執行交回的東西裡。
-        let mut criteria: Vec<String> = Vec::new();
+        // 他改之前的那一份：鎖住的與草稿分開記，計畫重寫後兩份不同，混著比會把 AI 改的當成他改的。
+        // AI 交的草稿歷史只記條數，原文在那次執行交回的東西裡。
+        let (mut locked, mut draft): (Vec<String>, Vec<String>) = Default::default();
         let runs = self.runs(row.id)?;
         self.each_note(row, |table, h| match &h.note {
             Note::Entered { step, run, .. }
@@ -376,21 +377,23 @@ impl Reader {
             Note::Rejected { note, .. } if from.is_some() && note != REPLIED => {
                 said.push((h.at, note.clone()));
             }
-            Note::CriteriaGiven {
-                run,
-                after_lock: false,
-                ..
-            } => criteria = criteria_given(&runs, *run),
-            Note::CriteriaLocked { items, .. } => criteria.clone_from(items),
+            Note::CriteriaGiven { run, .. } => draft = criteria_given(&runs, *run),
+            Note::CriteriaLocked { items, .. } => locked.clone_from(items),
             // 改條件也是改主意：不照時間排進來，早先那句會蓋過他後來親手改的條件。
             // 送來的一定是整份：只印他動到的那幾條，沒動的印了會反過來蓋掉他先前的意見。
             Note::CriteriaChanged { items, why, .. } | Note::CriteriaDraftEdited { items, why } => {
-                let old = std::mem::replace(&mut criteria, items.clone());
+                let edits_draft = matches!(h.note, Note::CriteriaDraftEdited { .. });
+                let before = if edits_draft { &mut draft } else { &mut locked };
+                let old = std::mem::replace(before, items.clone());
                 if from.is_some() {
                     said.push((h.at, criteria_edit(&old, items, why)));
                 }
             }
-            Note::GrantPassed { step, .. } if gate(table, *step) => by_grant = true,
+            Note::GrantPassed { step, .. } | Note::AgreedPassed { step, .. }
+                if gate(table, *step) =>
+            {
+                by_grant = true;
+            }
             Note::Approved { step } if gate(table, *step) => {
                 out.by_you = Some(!std::mem::take(&mut by_grant));
             }
@@ -438,7 +441,9 @@ impl Reader {
                     return Ok(none(format!("跳過了：{why}。")));
                 }
                 for (run, entry) in visit.runs.iter().rev() {
-                    let texts = self.texts_of(row.id, *run)?;
+                    let mut texts = self.texts_of(row.id, *run)?;
+                    // 講解是寫給使用者的，不塞進後面格子的題目。
+                    texts.retain(|(kind, _)| kind != EXPLAIN);
                     let mockups = self.mockups_of(row.id, *run)?;
                     if !texts.is_empty() || !mockups.is_empty() {
                         return Ok(Handed {
@@ -474,7 +479,9 @@ impl Reader {
                 continue;
             }
             for (run, _) in visit.runs.iter().rev() {
-                let texts = self.texts_of(row.id, *run)?;
+                let mut texts = self.texts_of(row.id, *run)?;
+                // 講解裡有黑話不退回審查。
+                texts.retain(|(kind, _)| kind != EXPLAIN);
                 let mut lines = self.lines_of(row.id, *run)?;
                 if !texts.is_empty() || !lines.is_empty() {
                     let run = *run;

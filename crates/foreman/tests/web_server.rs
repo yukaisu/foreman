@@ -30,12 +30,16 @@ use std::sync::Arc;
 use std::time::Duration;
 use store_common::{NOW, clock, move_to, new_job, open_writer, started_walk_job, temp_dir};
 
+fn live(gate: Gate) -> Live {
+    Live { gate, places: None }
+}
+
 /// 測試的資料來源：整包列每件的編號與版本號；產出在 `dir`，副檔名決定種類。
 struct Stage(PathBuf);
 
 impl Source for Stage {
     fn home(&self, reader: &Reader, now: Millis) -> Result<Value, StoreError> {
-        let mut all = Live(Gate::new(true)).home(reader, now)?;
+        let mut all = live(Gate::new(true)).home(reader, now)?;
         all["jobs"] = reader
             .jobs()?
             .iter()
@@ -347,7 +351,7 @@ fn real_data_reaches_the_page_word_for_word() {
     let (listener, at) = web::bind(0).unwrap();
     let setup = Setup {
         db,
-        source: Box::new(Live(Gate::new(true))),
+        source: Box::new(live(Gate::new(true))),
         pairing: Arc::new(Pairing::new(Ok(web::url(at)))),
         clock: || NOW,
     };
@@ -755,7 +759,7 @@ fn healthz_says_ok_stalled_or_trouble_to_this_machine_only() {
     let gate = Gate::new(true);
     let setup = Setup {
         db: dir.join("foreman.db"),
-        source: Box::new(Live(gate.clone())),
+        source: Box::new(live(gate.clone())),
         pairing: Arc::new(Pairing::new(Ok(web::url(at)))),
         clock: || NOW,
     };

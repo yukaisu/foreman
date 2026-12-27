@@ -34,6 +34,7 @@
 //! | `fake: turns <檔>` | 好幾段劇本輪流演（絕對路徑）：檔裡用單獨一行 `---` 分段，每起一次拿下一段，用完一直用最後一段；段裡是一般 `fake:` 行，蓋過外面同名的。拿到第幾段記在 `<檔>.n`（鎖 `<檔>.lock` 再加一，同時起的兩個不會拿到同一段）；被砍重派、補正那一輪也會多拿一段 | 不輪 |
 //!
 //! 參數 `account`：不讀輸入、不演，印環境變數 `FOREMAN_FAKE_ACCOUNT` 一行就結束（結束碼 0；沒設印空行，學「讀不到帳號」）。
+//! 有設 `FOREMAN_FAKE_ACCOUNT_FILE`（檔名）就改印那個檔現在的內容（檔不在印空行），測試中途改檔演換帳號。
 //! 有設 `FOREMAN_FAKE_ACCOUNT_LOG`（檔名）就在那個檔多加一行，測試拿來數讀了幾次。
 //! 工人起 AI 前用它讀「這次用哪個帳號」（`launch.rs` 的 `account_argv`），跟 Claude Code 的 `claude auth status --json` 對應。
 //!
@@ -172,7 +173,11 @@ pub fn main(args: &[OsString]) -> u8 {
                 .open(log)
                 .and_then(|mut f| std::io::Write::write_all(&mut f, b"account\n"));
         }
-        say(&std::env::var("FOREMAN_FAKE_ACCOUNT").unwrap_or_default());
+        let account = match std::env::var_os("FOREMAN_FAKE_ACCOUNT_FILE") {
+            Some(file) => std::fs::read_to_string(file).unwrap_or_default(),
+            None => std::env::var("FOREMAN_FAKE_ACCOUNT").unwrap_or_default(),
+        };
+        say(account.trim());
         return 0;
     }
     let stdin = std::io::stdin();

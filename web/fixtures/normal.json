@@ -50,7 +50,7 @@
       {"id": 30, "job": {"id": 450, "title": "門市取貨通知改成簡訊"}, "stream": "找書", "title": "門市取貨通知改成簡訊：已合併", "gist": "到貨就發簡訊，三天沒取再發一次。", "at": 1796464800000, "seen": true, "buttons": {}},
       {"id": 29, "job": {"id": 443, "title": "訂單匯出 CSV"}, "stream": "找書", "title": "訂單匯出 CSV：暫停前做到哪", "gist": null, "at": 1796436000000, "seen": true, "buttons": {}}
     ],
-    "digest": {"date": "2026-12-09", "count": 3, "seen": false},
+    "digest": {"date": "2026-12-09", "count": 3, "seen": false, "note": null},
     "quizzes": [
       {"id": 31, "job": {"id": 417, "title": "搜尋紀錄保留 30 天"}, "question": "紀錄為什麼放在凌晨一次刪，不在每次查詢時順便刪？", "at": 1796770800000, "state": "open", "tries": [], "hint": null, "answer": null, "buttons": {"B28": {"can": true, "check": {"quiz": 31}}}},
       {"id": 30, "job": {"id": 450, "title": "門市取貨通知改成簡訊"}, "question": "三天沒取再發一次，這個「三天」由誰決定？", "at": 1796464800000, "state": "retry", "tries": [{"answer": "寫在簡訊範本裡", "verdict": "wrong", "note": "範本只有字，什麼時候發是排程在管。"}], "hint": "想想是誰決定什麼時候發第二次。", "answer": null, "buttons": {"B28": {"can": true, "check": {"quiz": 30}}}},
@@ -1182,7 +1182,13 @@
     {
       "button": "B49",
       "job": null,
-      "sent": {"format": 4, "button": "B49", "action": "digest_react", "job": null, "version": null, "check": null, "input": {"item": 901, "reaction": "now"}},
+      "sent": {"format": 4, "button": "B49", "action": "digest_react", "job": null, "version": null, "check": null, "input": {"item": 901, "reaction": "now", "on": true}},
+      "reply": {"format": 4, "ok": true, "job": null}
+    },
+    {
+      "button": "B49",
+      "job": null,
+      "sent": {"format": 4, "button": "B49", "action": "digest_seen", "job": null, "version": null, "check": null, "input": {"date": "2026-12-09"}},
       "reply": {"format": 4, "ok": true, "job": null}
     },
     {

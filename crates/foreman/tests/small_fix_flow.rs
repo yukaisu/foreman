@@ -2123,12 +2123,12 @@ fn general_words_read_after_the_approval_still_count() {
     r.told("code-review", 1, &[WORDS], "核准的計畫與完成條件");
 }
 
-/// 核准過之後又換版退回寫計畫：之前說的話，寫計畫與審計畫的照樣看得到；再核准一次，後面的又看不到。
+/// 核准過之後又退回寫計畫（做不出來自己退一次，第二次停下、換版退回）：之前說的話，寫計畫與審計畫的照樣看得到；再核准一次，後面的又看不到。
 #[test]
 fn general_words_come_back_when_the_plan_is_written_again() {
     let mut one = plain();
     let (mut r, job) = general_at("again", false, "high", move |o| {
-        if o.step_name == "implement" && o.entry == 1 {
+        if o.step_name == "implement" && o.entry <= 2 {
             return Answer::failed("照計畫做不出來", full(o));
         }
         one(o)
@@ -2137,8 +2137,14 @@ fn general_words_come_back_when_the_plan_is_written_again() {
     r.approve_by_command(job).unwrap();
     r.until_gate(job, "approve-plan");
     r.press(job, "B14", Value::Null);
-    assert_eq!(r.stop(job).expect("要停在實作").0, "implement");
+    r.until_gate(job, "approve-plan");
     r.not_told("implement", 1, &[WORDS]);
+    for step in ["plan", "plan-review"] {
+        r.told(step, 2, &[WORDS], "確認過的方向");
+    }
+    r.press(job, "B14", Value::Null);
+    assert_eq!(r.stop(job).expect("要停在實作").0, "implement");
+    r.not_told("implement", 2, &[WORDS]);
     let to = r.publish_this(general_table(false));
     r.h.switch_table(SwitchAct {
         job,
@@ -2153,7 +2159,7 @@ fn general_words_come_back_when_the_plan_is_written_again() {
     .unwrap();
     r.until_gate(job, "approve-plan");
     for step in ["plan", "plan-review"] {
-        r.told(step, 2, &[WORDS], "確認過的方向");
+        r.told(step, 3, &[WORDS], "確認過的方向");
     }
     r.press(job, "B14", Value::Null);
     r.until_gate(job, "approve-merge");
@@ -2750,6 +2756,10 @@ fn reviews_small_ones(old: bool, title: &str) -> Snapshot {
         );
         assert_eq!(text.matches(from).count(), 1);
         text = text.replacen(from, &format!("{from}{when}"), 1);
+        // 等檢查一直等不到時 1 分鐘就紅，不真的等 90 分鐘。
+        let long = "timeout_min = 90";
+        assert_eq!(text.matches(long).count(), 1);
+        text = text.replacen(long, "timeout_min = 2", 1);
     }
     freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
 }
@@ -2863,15 +2873,16 @@ fn others_commit_taken_out_while_redoing_is_not_pushed_back() {
             }
             one(o)
         });
-        let b = r.branch(job);
         for _ in 0..2 {
             let (step, reason) = broken_at(r.stop(job));
+            let b = r.branch(job);
             assert_eq!(step, "push", "{reason}");
             assert!(reason.contains("從 PR 拿掉了"), "{reason}");
             assert!(!has(&r.site, &b, "x.txt"));
             r.press(job, "B21", Value::Null);
         }
         assert_eq!(broken_at(r.stop(job)).0, "push");
+        let b = r.branch(job);
         r.press(job, "B77", json!({"text": "拿掉 x.txt"}));
         let (step, reason) = broken_at(r.stop(job));
         assert_eq!((step.as_str(), r.times("implement")), ("push", 3));
@@ -2882,6 +2893,418 @@ fn others_commit_taken_out_while_redoing_is_not_pushed_back() {
         assert!(!has(&r.site, "main", "x.txt"), "不要的那段進了主分支");
         assert!(has(&r.site, "main", "a.txt"));
     }
+}
+
+/// 收進來、從 PR 拿掉、又換回不收別人提交的舊表：一樣停在推分支、不推回去；停下的字在舊表也走得通，
+/// 不要那段（送回去修、貼、放行）與要留（貼、放行）各走一次。
+#[test]
+fn others_commit_taken_out_is_not_pushed_back_on_an_old_table() {
+    for keep in [false, true] {
+        let mut one = ai(|d, n| {
+            write(d, "a.txt", &format!("{n}\n"));
+            if n == 3 {
+                std::fs::remove_file(d.join("x.txt")).unwrap();
+            }
+        });
+        let (mut r, job) = coding(false, &format!("old-out-{keep}"), false, move |o| {
+            let s = site_of(o);
+            match (o.step_name.as_str(), o.entry) {
+                ("code-review", 1) => drop(s.push_other(&branch_of(&s), "x.txt")),
+                ("implement", 2) => take_out(&s),
+                _ => {}
+            }
+            one(o)
+        });
+        assert_eq!(broken_at(r.stop(job)).0, "push");
+        let b = r.branch(job);
+        let act = SwitchAct {
+            job,
+            to: r.publish_this(reviews_small_ones(true, "舊")),
+            how: SwitchHow::MoveOn,
+            why: Words::new("換回舊的").unwrap(),
+            seen: r.read(job).row.version,
+            by: By::Cli,
+        };
+        r.h.switch_table(act).unwrap();
+        r.press(job, "B21", Value::Null);
+        let end = r.stop(job);
+        assert!(!has(&r.site, &b, "x.txt"), "推回去了：{end:?}");
+        let (step, mut reason) = broken_at(end);
+        assert_eq!(step, "push", "{reason}");
+        assert!(reason.contains("從 PR 拿掉了"), "{reason}");
+        if !keep {
+            r.press(job, "B77", json!({"text": "拿掉 x.txt"}));
+            let (step, again) = broken_at(r.stop(job));
+            assert_eq!((step.as_str(), r.times("implement")), ("push", 3));
+            reason = again;
+        }
+        paste_last_line(&reason);
+        r.press(job, "B21", Value::Null);
+        r.until_gate(job, "approve-merge");
+        assert_eq!(has(&r.site, &b, "x.txt"), keep);
+        press_and_finish(&mut r, job);
+        assert_eq!(has(&r.site, "main", "x.txt"), keep);
+    }
+}
+
+/// 全程舊表，別人的提交跟著解衝突進來（等檢查那格交的、合併那格交的）、之後才從 PR 拿掉：一樣停在推分支、
+/// 不推回去；要留、不要兩條路都走到合併。
+#[test]
+fn others_commit_brought_in_by_a_conflict_on_an_old_table_is_not_pushed_back() {
+    for (at_merge, keep) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut one = ai(move |d, n| {
+            write(d, "README.md", &format!("第 {n} 次\n"));
+            if n == 3 && !keep {
+                std::fs::remove_file(d.join("x.txt")).unwrap();
+            }
+        });
+        let mut r = rig(&format!("old-con-{at_merge}-{keep}"), Some(&[]), move |o| {
+            if o.step_name == "implement" && o.entry == 2 && !at_merge {
+                take_out(&site_of(o));
+            }
+            one(o)
+        });
+        r.publish_this(reviews_small_ones(true, "舊"));
+        let job = r.started_as(reviews_small_ones(true, "舊"));
+        r.until_gate(job, "approve-merge");
+        let b = r.branch(job);
+        let first = r.site.remote_branch(&b).unwrap();
+        r.site.push_other(&b, "x.txt");
+        if at_merge {
+            // 先同意含那個提交的這一版，主分支再改同一段：衝突由合併那格交給 AI。
+            r.press(job, "B24", Value::Null);
+            r.until_gate(job, "approve-merge");
+        }
+        other_first(&r.site.dir);
+        r.press(job, "B24", Value::Null);
+        if at_merge {
+            r.until_gate(job, "approve-merge");
+            assert_eq!(r.times("implement"), 2, "衝突交給 AI 解");
+            r.site.reset_remote(&b, &first);
+            r.press(job, "B26", json!({"reason": "改別的"}));
+        }
+        let end = r.stop(job);
+        assert!(!has(&r.site, &b, "x.txt"), "推回去了：{end:?}");
+        let (step, mut reason) = broken_at(end);
+        assert_eq!(step, "push", "{reason}");
+        assert!(reason.contains("從 PR 拿掉了"), "{reason}");
+        if !at_merge && !keep {
+            r.press(job, "B77", json!({"text": "拿掉 x.txt"}));
+            let (step, again) = broken_at(r.stop(job));
+            assert_eq!(step, "push", "{again}");
+            reason = again;
+        }
+        paste_last_line(&reason);
+        r.press(job, "B21", Value::Null);
+        r.until_gate(job, "approve-merge");
+        press_and_finish(&mut r, job);
+        assert_eq!(has(&r.site, "main", "x.txt"), keep, "{at_merge}");
+    }
+}
+
+/// 收進來兩個、只拿掉較新的，合併那格又要併主分支、對不上而停下：記的還是拿掉的那個，再推照樣停。
+#[test]
+fn others_commit_taken_out_is_still_known_after_a_merge_that_could_not_start() {
+    let (mut r, job, b, _) = at_the_card(false, "two", each());
+    let x = r.site.push_other(&b, "x.txt");
+    r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site.reset_remote(&b, &x);
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site.on_main("m", &[("m.txt", Some(b"m\n"))]);
+    r.press(job, "B24", Value::Null);
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "merge");
+    assert!(reason.contains("對不上"), "{reason}");
+    r.press(job, "B77", json!({"text": "接著做"}));
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B26", json!({"reason": "改別的"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "y.txt"), "推回去了：{end:?}");
+    assert_eq!(broken_at(end).0, "push");
+}
+
+/// 舊表：別人的提交進來之後 foreman 又推了一版，PR 才被退回較早、但它還在的那一版：不算拿掉，不停。
+/// 第二次衝突由等檢查那格交、由合併那格交各走一次。
+#[test]
+fn others_commit_still_in_a_rolled_back_pr_is_not_taken_out() {
+    for at_merge in [false, true] {
+        let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+        let theirs = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let x = theirs.clone();
+        let mut r = rig(&format!("old-rolled-{at_merge}"), Some(&[]), move |o| {
+            let s = site_of(o);
+            match (o.step_name.as_str(), o.entry) {
+                ("implement", 3) if !at_merge => {
+                    s.on_main("again", &[("README.md", Some("別人再改\n".as_bytes()))]);
+                }
+                ("implement", 4) => s.reset_remote(&branch_of(&s), &x.borrow()),
+                _ => {}
+            }
+            one(o)
+        });
+        r.publish_this(reviews_small_ones(true, "舊"));
+        let job = r.started_as(reviews_small_ones(true, "舊"));
+        r.until_gate(job, "approve-merge");
+        let b = r.branch(job);
+        *theirs.borrow_mut() = r.site.push_other(&b, "x.txt");
+        other_first(&r.site.dir);
+        r.press(job, "B24", Value::Null);
+        r.until_gate(job, "approve-merge");
+        r.press(job, "B26", json!({"reason": "改別的"}));
+        r.until_gate(job, "approve-merge");
+        if at_merge {
+            // 停在合併卡時主分支才又改同一段：按〔合併〕後由合併那格交給 AI。
+            assert_eq!(r.times("implement"), 3);
+            r.site
+                .on_main("again", &[("README.md", Some("別人再改\n".as_bytes()))]);
+            r.press(job, "B24", Value::Null);
+            r.until_gate(job, "approve-merge");
+        }
+        assert_eq!(r.times("implement"), 4, "第二次衝突也交給 AI");
+        press_and_finish(&mut r, job);
+        assert!(has(&r.site, "main", "x.txt"), "{at_merge}");
+    }
+}
+
+/// 舊表收了三個，你把 PR 退回第一個，又換成會收的表：那格重收第一個時不蓋掉「拿掉的是哪一個」，推分支照樣停。
+#[test]
+fn others_commit_taken_out_is_still_known_after_switching_to_a_table_that_takes_in() {
+    let one = ai(|d, n| {
+        write(d, "a.txt", &format!("{n}\n"));
+        if n > 1 {
+            write(d, "README.md", "兩邊都留\n");
+        }
+    });
+    let mut r = rig("old-to-new", Some(&[]), one);
+    r.publish_this(reviews_small_ones(true, "舊"));
+    let job = r.started_as(reviews_small_ones(true, "舊"));
+    r.until_gate(job, "approve-merge");
+    let b = r.branch(job);
+    let x = r.site.push_other(&b, "x.txt");
+    // 只有第二個跟主分支衝突：退回第一個之後不再衝突，等檢查那格走到重收。
+    r.site
+        .push_other_with(&b, "README.md", "別人推的\n", "改同一段");
+    r.site.push_other(&b, "y.txt");
+    other_first(&r.site.dir);
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site.reset_remote(&b, &x);
+    let act = SwitchAct {
+        job,
+        to: r.publish_this(reviews_small_ones(false, "新")),
+        how: SwitchHow::MoveOn,
+        why: Words::new("換成新的").unwrap(),
+        seen: r.read(job).row.version,
+        by: By::Cli,
+    };
+    r.h.switch_table(act).unwrap();
+    r.press(job, "B24", Value::Null);
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "y.txt"), "推回去了：{end:?}");
+    let (step, reason) = broken_at(end);
+    assert_eq!(step, "push", "{reason}");
+    assert!(reason.contains("從 PR 拿掉了"), "{reason}");
+}
+
+/// AI 那份放一個讀不到的檔：換檔、退回都做不成，刪掉它才行。
+fn lock_one_file(ai: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let locked = ai.join("locked.txt");
+    std::fs::write(&locked, "x\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+}
+
+/// 從沒收過別人的提交，解衝突做到一半停下，你把 PR 退回 foreman 較早的一版：停下的字說退回，不說拿掉。
+#[test]
+fn others_commit_never_taken_in_is_not_said_to_be_taken_out() {
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job) = coding(false, "never", false, move |o| {
+        let s = site_of(o);
+        let mut answer = one(o);
+        match (o.step_name.as_str(), o.entry) {
+            ("code-review", 1) => {
+                answer = Answer::failed("再改", full(o));
+                answer.verdict = Some(Verdict::NotMet);
+            }
+            ("code-review", 2) => {
+                s.push_other(&branch_of(&s), "z.txt");
+                other_first(&s.dir);
+                lock_one_file(&s.ai(1));
+            }
+            _ => {}
+        }
+        answer
+    });
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
+    let b = r.branch(job);
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    let first = sh_git(&r.site.remote, &["rev-parse", &format!("{b}~2")]);
+    r.site.reset_remote(&b, first.trim());
+    r.press(job, "B21", Value::Null);
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "wait-ci");
+    assert!(reason.contains("退回較早的一版"), "{reason}");
+}
+
+/// 收過一個，又收第二個（不衝突）收到一半換檔做不成；兩個都拿掉：退回之後還是認得第一個，不推回去。
+#[test]
+fn others_commit_taken_out_is_still_known_after_a_half_done_take_in() {
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job, b, first) = at_the_card(false, "half-take", move |o| {
+        let s = site_of(o);
+        let answer = one(o);
+        if o.step_name == "code-review" && o.entry == 2 {
+            s.push_other(&branch_of(&s), "z.txt");
+            lock_one_file(&s.ai(1));
+        }
+        answer
+    });
+    r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    r.site.reset_remote(&b, &first);
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B26", json!({"reason": "改別的"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "y.txt"), "推回去了：{end:?}");
+    assert_eq!(broken_at(end).0, "push");
+}
+
+/// 第二個由合併那格退回、資料檔已經記成它那一版，解衝突時換檔做不成：重來時分支不退，記號也不能退，只拿掉它一樣停。
+#[test]
+fn others_commit_already_recorded_then_taken_out_is_not_pushed_back() {
+    let one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job, b, _) = at_the_card(false, "recorded", one);
+    let y = r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site.push_other(&b, "z.txt");
+    other_first(&r.site.dir);
+    lock_one_file(&r.site.ai(job));
+    r.press(job, "B24", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    r.site.reset_remote(&b, &y);
+    r.press(job, "B21", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    r.press(job, "B77", json!({"text": "接著做"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "z.txt"), "推回去了：{end:?}");
+    assert_eq!(broken_at(end).0, "push");
+}
+
+/// 收過一個，又推來一個跟主分支衝突的，交給 AI 時換檔做不成而停下；你把兩個都拿掉再接著做：退回之後記的是還在的那個，推分支照樣停。
+#[test]
+fn others_commit_taken_out_is_still_known_after_a_half_done_conflict() {
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job, b, first) = at_the_card(false, "half", move |o| {
+        let s = site_of(o);
+        if o.step_name == "code-review" && o.entry == 2 {
+            s.push_other(&branch_of(&s), "z.txt");
+            other_first(&s.dir);
+            // 讀不到的檔：分支換過去了，換檔做不成。
+            lock_one_file(&s.ai(1));
+        }
+        one(o)
+    });
+    r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    r.site.reset_remote(&b, &first);
+    r.press(job, "B21", Value::Null);
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "wait-ci");
+    assert!(reason.contains("又被拿掉"), "{reason}");
+    r.press(job, "B77", json!({"text": "不要那段"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "y.txt"), "推回去了：{end:?}");
+    let (step, reason) = broken_at(end);
+    assert_eq!(step, "push", "{reason}");
+    assert!(reason.contains("從 PR 拿掉了"), "{reason}");
+}
+
+/// 同上，換檔失敗的原因還在就按〔放行重跑〕，退回也做到一半；你只拿掉較新的那個、按〔送回去修〕：那個不推回去。
+#[test]
+fn others_commit_taken_out_is_still_known_when_undoing_fails_too() {
+    use foreman::worker::collect::{Collector, GitChanged};
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let (mut r, job, b, _) = at_the_card(false, "undo-fails", move |o| {
+        let s = site_of(o);
+        if o.step_name == "implement" && o.entry == 3 {
+            // 真的工人在 AI 開始前會叫這支，把檔換完；這個場地不叫。
+            let runs = s.dir.join("runs-before");
+            std::fs::create_dir_all(&runs).unwrap();
+            GitChanged.before(o, &runs).unwrap();
+        }
+        let answer = one(o);
+        if o.step_name == "code-review" && o.entry == 2 {
+            s.push_other(&branch_of(&s), "z.txt");
+            other_first(&s.dir);
+            // 讀不到的檔：換檔、退回都做不成。
+            lock_one_file(&s.ai(1));
+        }
+        answer
+    });
+    let y = r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    r.press(job, "B21", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    r.site.reset_remote(&b, &y);
+    r.press(job, "B77", json!({"text": "接著做"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "z.txt"), "推回去了：{end:?}");
+    let (step, reason) = broken_at(end);
+    assert_eq!(step, "push", "{reason}");
+    assert!(reason.contains("從 PR 拿掉了"), "{reason}");
+}
+
+/// 拿掉又照「要留」貼回去的那個已經不在清單上；之後解衝突做到一半，兩個都拿掉：退回之後還是認得它，不推回去。
+#[test]
+fn others_commit_put_back_then_taken_out_is_still_known_after_a_half_done_conflict() {
+    let mut one = ai(|d, n| write(d, "README.md", &format!("第 {n} 次\n")));
+    let arm = std::rc::Rc::new(std::cell::Cell::new(false));
+    let armed = arm.clone();
+    let (mut r, job, b, first) = at_the_card(false, "kept-half", move |o| {
+        let s = site_of(o);
+        if o.step_name == "code-review" && armed.take() {
+            s.push_other(&branch_of(&s), "z.txt");
+            other_first(&s.dir);
+            lock_one_file(&s.ai(1));
+        }
+        one(o)
+    });
+    r.site.push_other(&b, "y.txt");
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.site.reset_remote(&b, &first);
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B26", json!({"reason": "改別的"}));
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "push", "{reason}");
+    paste_last_line(&reason);
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert!(has(&r.site, &b, "y.txt"));
+    arm.set(true);
+    r.press(job, "B26", json!({"reason": "再改"}));
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci", "換檔要真的做不成");
+    std::fs::remove_file(r.site.ai(job).join("locked.txt")).unwrap();
+    r.site.reset_remote(&b, &first);
+    r.press(job, "B21", Value::Null);
+    assert_eq!(broken_at(r.stop(job)).0, "wait-ci");
+    r.press(job, "B77", json!({"text": "不要那段"}));
+    let end = r.stop(job);
+    assert!(!has(&r.site, &b, "y.txt"), "推回去了：{end:?}");
+    assert_eq!(broken_at(end).0, "push");
 }
 
 /// 收進來、審過，停在合併卡時才拿掉：照拿掉後的那一版走；再〔退回去修〕也不會把那段推回去。
@@ -3202,4 +3625,138 @@ fn others_commit_does_not_stop_when_it_should_not() {
         }
         press_and_finish(&mut r, job);
     }
+}
+
+/// 用指令開、標懂透的，小修與一般工作各一件：從下指令走到合併，只有審程式那格要講解；合併卡前後都拿得到全文，交接的題目沒有它。
+#[test]
+fn deep_from_the_command_line_reaches_the_merge_card() {
+    use foreman::worker::parts::EXPLAIN_ASK;
+    const TEXT: &str = "## 這是什麼\n匯出的欄名";
+    let explains = || {
+        let mut base = plain();
+        move |o: &Order| {
+            let mut a = base(o);
+            if o.explain {
+                let one = json!({"kind": "explain", "body": TEXT});
+                a.form["texts"].as_array_mut().unwrap().push(one);
+            }
+            a
+        }
+    };
+    for table in ["small-fix", "code-change"] {
+        let small = table == "small-fix";
+        let r = rig(&format!("deep-{table}"), Some(&["web/"]), explains());
+        if !small {
+            r.publish_this(general_table(true));
+        }
+        // 場地握著寫入權，指令要等它放開。
+        let (site, db) = r.close();
+        let mut args = vec!["job", "new", table, "--project", "demo"];
+        args.extend(["--title", "匯出的欄名寫錯", "--depth", "deep", "--now"]);
+        args.extend(["--db", db.to_str().unwrap()]);
+        if !small {
+            args.extend(["--given", "touches_ui=false", "--given", "risk=high"]);
+        }
+        foreman_says(&args);
+        let mut r = attach(site, explains());
+        let job = 1;
+        if small {
+            r.until_gate(job, "start-ok");
+            r.press(job, "B57", Value::Null);
+        } else {
+            r.until_gate(job, "confirm-ok");
+            big_go(&mut r, job, false, false);
+        }
+        r.until_gate(job, "approve-merge");
+        assert_eq!(r.panel(job)["explain"], json!({"text": TEXT}), "{table}");
+        r.press(job, "B24", Value::Null);
+        assert_eq!(r.stop(job), None, "{table}");
+        assert_eq!(r.panel(job)["explain"], json!({"text": TEXT}), "{table}");
+        let steps: Vec<String> = (r.sys.asked.borrow().iter())
+            .filter(|(_, _, text)| text.contains(EXPLAIN_ASK))
+            .map(|(step, ..)| step.clone())
+            .collect();
+        assert_eq!(steps, ["code-review"], "{table}");
+        let handoff = r.asked("handoff", 1);
+        assert!(!handoff.contains(TEXT), "{table}：{handoff}");
+        assert!(handoff.contains("code-review第 1 次寫的review"), "{table}");
+    }
+}
+
+/// 舊表：別人的提交跟著併主分支進來，等檢查時才從 PR 拿掉。改等拿掉後的那一版、回到合併卡；主分支往前走過，
+/// 按〔合併〕合不成，照停下的字一步步按，走得到合併，拿掉的不會自己推回去。
+/// 主分支改的跟它衝突時，停下的字指的是等檢查那張卡，照著按也走得到。
+#[test]
+fn others_commit_taken_out_while_waiting_on_an_old_table_has_a_way_out() {
+    for clash in [false, true] {
+        taken_out_while_waiting_on_an_old_table(clash);
+    }
+}
+
+fn taken_out_while_waiting_on_an_old_table(clash: bool) {
+    // 舊表改超過 50 行才審程式；「拿掉」掛在審的那格，它在推上去之後、等檢查之前。
+    let mut one = ai(|d, n| write(d, "a.txt", &format!("{n}\n").repeat(60)));
+    let first = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let to = first.clone();
+    let mut r = rig(&format!("others-old-wait-{clash}"), Some(&[]), move |o| {
+        if (o.step_name.as_str(), o.entry) == ("code-review", 2) {
+            let s = site_of(o);
+            s.reset_remote(&branch_of(&s), &to.borrow());
+        }
+        one(o)
+    });
+    r.publish_this(reviews_small_ones(true, "舊"));
+    let job = r.started_as(reviews_small_ones(true, "舊"));
+    r.until_gate(job, "approve-merge");
+    let b = r.branch(job);
+    *first.borrow_mut() = r.site.remote_branch(&b).unwrap();
+    let x = r.site.push_other(&b, "x.txt");
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    // 併好主分支推上去的那一版檢查紅：退給 AI 改，再等檢查。
+    r.site.on_main("m", &[("m.txt", Some(b"m\n"))]);
+    r.site.hub_set(|st| {
+        st.faults.ci.insert(x, foreman::github::fake::Ci::Green);
+        st.faults.red_next_new = 1;
+    });
+    r.press(job, "B24", Value::Null);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.times("implement"), 2);
+    assert_eq!(r.site.remote_branch(&b), Some(first.borrow().clone()));
+    if clash {
+        r.site.on_main("cc", &[("a.txt", Some(b"main\n"))]);
+        r.press(job, "B24", Value::Null);
+        let (step, reason) = broken_at(r.stop(job));
+        assert_eq!(step, "merge", "{reason}");
+        assert!(reason.contains("按〔送回去修〕會停在等檢查"), "{reason}");
+        assert!(!reason.contains("回到合併卡"), "{reason}");
+        assert!(reason.contains("就直接交給 AI"), "{reason}");
+        r.press(job, "B77", json!({"text": "接著做"}));
+        let (step, reason) = broken_at(r.stop(job));
+        assert_eq!(step, "wait-ci", "{reason}");
+        assert!(
+            reason.contains("又被拿掉") && reason.contains("按〔送回去修〕"),
+            "{reason}"
+        );
+        assert_eq!(r.site.remote_branch(&b), Some(first.borrow().clone()));
+        return;
+    }
+    r.press(job, "B24", Value::Null);
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "merge", "{reason}");
+    assert!(
+        reason.contains("按〔送回去修〕，回到合併卡再按〔退回去修〕"),
+        "{reason}"
+    );
+    r.press(job, "B77", json!({"text": "接著做"}));
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B26", json!({"reason": "留著那段"}));
+    let (step, reason) = broken_at(r.stop(job));
+    assert_eq!(step, "push", "{reason}");
+    assert!(!has(&r.site, &b, "x.txt"), "推回去了");
+    paste_last_line(&reason);
+    r.press(job, "B21", Value::Null);
+    r.until_gate(job, "approve-merge");
+    press_and_finish(&mut r, job);
+    assert!(has(&r.site, "main", "x.txt") && has(&r.site, "main", "m.txt"));
 }

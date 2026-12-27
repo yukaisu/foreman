@@ -13,12 +13,18 @@
 //! - `refs/foreman/branch-done`：開分支那格第一次做完（AI 那份也換新了）；之後再走回開分支，AI 那份有沒取回的改動就留舊的。
 //! - `refs/foreman/ai-head`、`refs/foreman/ai-tree`：AI 那份上次跟哪一顆提交、哪一份內容同步。
 //! - `refs/foreman/carried`：合併那格自己把主分支併進來做出的那個提交（沒衝突、AI 沒動手）；做過、還沒推被砍，重來認得出來。
-//! - `refs/foreman/merging`：等檢查或合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）把它當第二個上一個提交，存好才刪。
+//! - `refs/foreman/merging`：等檢查或合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）先確認
+//!   `ai-tree` 真的是這兩版合起來的內容，才把它當第二個上一個提交，存好才刪。跟 `ai-head`、`ai-tree` 一起換的都用 `swap_refs` 一次寫。
+//! - `refs/foreman/placing`：正在把 AI 那份換成帶衝突記號的內容、或換回來；換完就刪。它在的時候 AI 那份沒有要留的東西，
+//!   內容也可能只換了一半：暫停的卡不帶那一份（`paused_work.rs`），下一個 AI 開始前先換完（`worker/collect.rs`）。
 //! - `refs/foreman/handing`：等檢查那格把衝突交給 AI 之前，這份原本在哪個提交；交到一半被砍，重來照它退回（`wait_conflict.rs`）。
+//! - `refs/foreman/handing-taken`：記 `handing` 時 `taken` 原本是哪一個，退回時一起還原；只有 `handing` 在的時候才看，平常留著沒關係。
 //! - `refs/foreman/collected`：取回那格最後一次過的時候在哪個提交，在它歷史裡的別人的提交都算審過（`github/others.rs`）。
 //!   推分支那格把沒推的壓成一顆時跟著換（`push.rs`）。
 //!   只有會收別人提交的表（`github::takes_in`）記；不會收的表在等檢查那格刪掉它。
-//! - `refs/foreman/taken`：最後一次收進別人的提交（含解衝突帶進來的）時，PR 在哪一版；推分支那格靠它認出「收進來又被拿掉」。
+//! - `refs/foreman/taken`：最後一次帶進來的別人的提交是哪一個（直接收的記 PR 那一版），含解衝突、併主分支帶進來的，不分表都記；
+//!   推分支那格靠它認出「收進來又被拿掉」。
+//! - `refs/foreman/paused-work`：暫停時要給使用者抓的那一顆（AI 改到一半的也在裡面）；只有 `paused_work.rs` 寫，工作接著走不看它。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
 //! 專案的測試碰得到這一份：跑之前把分支與上面全部的記號記在旁邊的 `j12.checking`（檔），跑完或下次接著做時照它還原
@@ -56,13 +62,19 @@ pub const REF_BRANCH_DONE: &str = "refs/foreman/branch-done";
 pub const REF_CARRIED: &str = "refs/foreman/carried";
 /// 跟主分支文字衝突、交給 AI 解時，主分支那個提交（見檔頭）。
 pub const REF_MERGING: &str = "refs/foreman/merging";
+/// 正在換 AI 那份的檔（見檔頭）。
+pub const REF_PLACING: &str = "refs/foreman/placing";
 
 /// 等檢查那格把衝突交給 AI 之前，控制程式那份原本在哪個提交（見檔頭）。
 pub const REF_HANDING: &str = "refs/foreman/handing";
+/// 同一時間 `REF_TAKEN` 原本是哪一個（見檔頭）。
+pub const REF_HANDING_TAKEN: &str = "refs/foreman/handing-taken";
 /// 取回那格最後一次過的時候，控制程式那份在哪個提交；只有會收別人提交的表才記（見檔頭）。
 pub const REF_COLLECTED: &str = "refs/foreman/collected";
-/// 最後一次收進別人推的提交時，收的是哪一版（推之前看它還在不在 PR）。
+/// 最後一次帶進來的別人的提交是哪一個（直接收的記 PR 那一版），不分表都記；推之前看它還在不在 PR（見檔頭）。
 pub const REF_TAKEN: &str = "refs/foreman/taken";
+/// 暫停時要給使用者抓的那一顆（見檔頭）。
+pub const REF_PAUSED_WORK: &str = "refs/foreman/paused-work";
 
 /// 超過這個大小（位元組）的檔不帶走，取回那格算不過。50 MiB：GitHub 從這個大小開始警告、100 MiB 直接擋；
 /// 再大的多半是下載的資料、模型、編譯產物。跟第一版取回（`collect.rs` 的 `MAX_COPY_BYTES`）同一個數字。
@@ -189,6 +201,28 @@ impl From<RefError> for String {
 pub fn set_ref(control: &Path, name: &str, value: &str) -> Result<(), String> {
     Git::local(control)
         .args(["update-ref", name, value])
+        .run()
+        .map(|_| ())
+}
+
+/// 幾個 ref 一次換完、刪完（沒有的，刪了也算過）：分開寫的話，被停在中間時幾個記號對不上。
+/// `sets` 的值可以接「空格＋舊值」，舊值不對就整批不換。
+pub fn swap_refs(control: &Path, sets: &[(&str, &str)], drops: &[&str]) -> Result<(), String> {
+    let sets = sets
+        .iter()
+        .map(|(name, value)| ref_line("update", name, value));
+    let drops = drops.iter().map(|name| ref_line("delete", name, ""));
+    update_refs(control, sets.chain(drops).collect())
+}
+
+/// `git update-ref --stdin` 的一行。拆開寫：整句寫成 `update …` 會被 `tests/store_single_writer.rs` 當成改資料檔的 SQL。
+pub(crate) fn ref_line(verb: &str, name: &str, id: &str) -> String {
+    [verb, name, id].join(" ").trim_end().to_string() + "\n"
+}
+
+pub(crate) fn update_refs(control: &Path, lines: String) -> Result<(), String> {
+    (Git::local(control).args(["update-ref", "--stdin"]))
+        .input(lines.into_bytes())
         .run()
         .map(|_| ())
 }
@@ -508,8 +542,38 @@ pub fn linked_note(why: &str, skipped: &str) -> String {
 /// 把 AI 那份現在的內容存進控制程式那份的 git（只存內容，不提交），回那份內容的編號與帶不走的檔。
 /// 每次先 `read-tree` 回 `from`（上次同步的內容）：沿用上次的清單的話，後來才寫進 `.gitignore` 的檔還會被帶走。
 /// 列出沒被忽略的新檔與改過、刪掉的檔；超過 50 MiB 的、裡面另有 git repo 的先排除並記下；自己走一遍資料夾找特殊檔
-/// （跳過 `.git` 與被忽略的資料夾）；其餘的路徑列成清單送 `add -A`，不用排除的寫法。
+/// （跳過 `.git` 與被忽略的資料夾）；其餘的路徑分成「版控裡已有的」與「新檔」兩份清單交給 `add_listed`，不用排除的寫法。
 pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
+    snapshot_up_to(control, ai, from, u64::MAX).map_err(String::from)
+}
+
+/// `snapshot_up_to` 的兩種錯。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapError {
+    /// 要存的檔合起來太大，共幾個位元組。
+    TooBig(u64),
+    Other(String),
+}
+
+impl From<String> for SnapError {
+    fn from(why: String) -> SnapError {
+        SnapError::Other(why)
+    }
+}
+
+impl From<SnapError> for String {
+    fn from(e: SnapError) -> String {
+        match e {
+            SnapError::TooBig(bytes) => {
+                format!("要存的檔合起來 {} MB，太大了", bytes.div_ceil(MIB))
+            }
+            SnapError::Other(why) => why,
+        }
+    }
+}
+
+/// 同 `snapshot`，要存的檔（超過 50 MiB 的單檔本來就不存、不算）合起來超過 `max` 位元組時，一個都還沒存就回錯（備份用）。
+pub fn snapshot_up_to(control: &Path, ai: &Path, from: &str, max: u64) -> Result<Snap, SnapError> {
     // 存、還原、放棄收尾都從這裡開始：資料夾本身是捷徑的話，git 看的、清的都是別處。
     own_dir(ai).map_err(|why| linked_note(&why, "沒有清、沒有動裡面的檔"))?;
     ensure_excluded(&git_dir(control))?;
@@ -519,10 +583,7 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
         .args(["update-index", "-q", "--refresh"])
         .output()?;
     if refreshed.code > 1 {
-        return Err(format!(
-            "git update-index 失敗：{}",
-            refreshed.stderr.trim()
-        ));
+        return Err(format!("git update-index 失敗：{}", refreshed.stderr.trim()).into());
     }
     let changed = over(control, ai)
         .args(["diff-files", "-z", "--name-only"])
@@ -533,9 +594,21 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
         .run()?
         .nul_split();
     let mut stuck = Vec::new();
-    let mut add: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut known: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut fresh: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut nested: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for path in changed.into_iter().chain(new) {
+    let mut total: u64 = 0;
+    // git 往裡面列得出新檔的資料夾，就不是另開的 repo（只是裡面有空的、壞掉的 `.git`）。
+    let seen_inside = |dir: &[u8]| {
+        let inside = |p: &Vec<u8>| {
+            p.strip_prefix(dir)
+                .is_some_and(|r| r.len() > 1 && r[0] == b'/')
+        };
+        new.iter().any(inside)
+    };
+    let listed =
+        (changed.into_iter().map(|p| (p, true))).chain(new.iter().map(|p| (p.clone(), false)));
+    for (path, tracked) in listed {
         // `info/exclude` 排在專案的 `.gitignore` 後面：專案寫了「.md 都要收」就會把這兩個資料夾收走，所以這裡再擋一次。
         if is_handover(&path) {
             continue;
@@ -545,9 +618,11 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
             stuck.push(Stuck::NestedRepo { path: lossy(dir) });
             continue;
         }
-        // 上層某一段現在不是資料夾（AI 把 `src/` 換成同名的檔或捷徑）：只送那一段，`add -A` 會把底下舊的記成刪除。
+        // 上層某一段現在不是資料夾（AI 把 `src/` 換成同名的檔或捷徑）：只送那一段，git 會把底下舊的記成刪除。
         // 直接送 `src/lib.rs` 的話，換成檔時看不到它、換成捷徑時 git 拒收，兩種都會一直卡在同一個錯。
         let path = not_a_dir_above(ai, &path)?.unwrap_or(path);
+        let again = known.contains(&path);
+        let add = if tracked { &mut known } else { &mut fresh };
         if add.contains(&path) || stuck.iter().any(|s| s.path().as_bytes() == path.as_slice()) {
             continue;
         }
@@ -560,23 +635,58 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
                 });
                 continue;
             }
+            // 版控裡的檔被換成另開的 repo：送出去的話，git 會無聲收成一個沒有內容的指標。
+            Ok(m)
+                if m.is_dir()
+                    && std::fs::symlink_metadata(full.join(".git")).is_ok()
+                    && !seen_inside(&path) =>
+            {
+                nested.insert(path.clone());
+                stuck.push(Stuck::NestedRepo { path: lossy(&path) });
+                continue;
+            }
+            // 同一條路徑可能兩份清單都有（`src/` 換成同名的檔）：大小只算一次。
+            Ok(m) if m.is_file() && !again => total = total.saturating_add(m.len()),
             Ok(_) => {}
-            // 刪掉的：照樣送 add -A，記成刪除。
+            // 刪掉的：照樣送出去，記成刪除。
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("看不到 {} 是什麼：{e}", full.display())),
+            Err(e) => return Err(format!("看不到 {} 是什麼：{e}", full.display()).into()),
         }
         add.insert(path);
+    }
+    // 整圈加完才判：加到一半就停的話，寫出來的大小會跟著檔案順序變。
+    if total > max {
+        return Err(SnapError::TooBig(total));
     }
     for path in specials(control, ai, &nested)? {
         stuck.push(Stuck::Special { path: lossy(&path) });
     }
-    if !add.is_empty() {
-        let add: Vec<Vec<u8>> = add.into_iter().collect();
-        over(control, ai).args(["add", "-A"]).paths(&add).run()?;
-    }
+    let list = |set: BTreeSet<Vec<u8>>| set.into_iter().collect::<Vec<_>>();
+    add_listed(control, ai, &list(known), &list(fresh))?;
     let tree = over(control, ai).arg("write-tree").run()?.line();
     stuck.sort_by(|a, b| a.path().cmp(b.path()));
     Ok(Snap { tree, stuck })
+}
+
+/// 把列好的檔放進暫存清單：`known` 是版控裡已有的，`fresh` 是新檔。有一批失敗就回錯，下次從頭重列。
+/// 分兩批是因為檔可能放在 `.gitignore` 忽略的資料夾裡、卻進了版控：跟新檔一起送 `add -A` 時，git 收好了仍回結束碼 1。
+/// 不用 `-f`，也不把結束碼 1 當沒事：列好到送出之間檔可能變成資料夾，`-f` 會把裡面被忽略的檔（金鑰）一起收走；
+/// 真的沒收到時 git 也回 1。`-u` 只更新已有的，`-A` 不帶 `-f` 會自己照 `.gitignore` 濾。
+/// 新檔要先送：整個資料夾被換成另開的 repo 時，git 靠清單上還有它底下的舊檔，才肯收裡面的新檔；
+/// 先送 `-u` 把舊檔記成刪除的話，接著的 `-A` 什麼都不收、仍回結束碼 0，新檔就無聲不見。
+/// 擋不到：列好之後才變成另開的 repo，會收成空指標（不會帶出被忽略的檔）。
+pub fn add_listed(
+    control: &Path,
+    ai: &Path,
+    known: &[Vec<u8>],
+    fresh: &[Vec<u8>],
+) -> Result<(), String> {
+    for (how, paths) in [("-A", fresh), ("-u", known)] {
+        if !paths.is_empty() {
+            over(control, ai).args(["add", how]).paths(paths).run()?;
+        }
+    }
+    Ok(())
 }
 
 /// `path` 的上層（不含它自己）從最上面往下，第一段現在存在、卻不是資料夾的（檔、捷徑）；都是資料夾或不在回 `None`。
@@ -744,7 +854,9 @@ pub fn ai_has_unsaved(control: &Path, ai: &Path) -> Result<bool, String> {
 
 /// 把 AI 那份整個換新：從控制程式那份現在切的那條複製一份（不共用任何檔、不帶遠端），舊的搬開、新的換上去，
 /// 記 `ai-head`、`ai-tree`。`keep_old`：舊的改名留著（裡面可能有還沒取回的），不刪。
-/// 已知的浪費：`keep_old` 時被砍在新的換上去之後、記 ref 之前，重來會把剛換上的那份也改名留著，多占一份磁碟（不丟東西）。
+/// 記 ref 在「舊的搬開」與「新的換上去」之間：那時 AI 那份不在，停在哪一刻，記號與內容都不會對不上。`merging`、`placing` 說的是
+/// 舊的那份，同一次刪掉；留著的話，取回會把沒有主分支改動的內容存成併過主分支。
+/// 已知的浪費：被砍在新的換上去之後，重來時還是 `keep_old` 的話，會把剛換上的那份也改名留著，多占一份磁碟（不丟東西）。
 /// 位置不變：對話照資料夾存，換了接不回。`tag` 分開同一件工作不同次的暫存名（用執行編號）。
 /// 每個小步驟之間叫一次 `mark`（正式是空的；測試讓它在第 k 個回錯，模擬被砍）。
 pub fn renew_ai(
@@ -796,20 +908,40 @@ pub fn renew_ai(
             .map_err(|e| format!("舊的 AI 那份 {} 搬不開：{e}", ai.display()))?;
     }
     mark("renew:moved")?;
+    let head = head(control)?;
+    let tree = tree_of(control, &head)?;
+    swap_refs(
+        control,
+        &[(REF_AI_HEAD, &head), (REF_AI_TREE, &tree)],
+        &[REF_MERGING, REF_PLACING],
+    )?;
+    mark("renew:refs")?;
     std::fs::rename(&fresh, ai).map_err(|e| format!("新的 AI 那份換不上去：{e}"))?;
     mark("renew:placed")?;
     // AI 自己下 `git status` 也看不到給使用者與從使用者來的兩個資料夾。
     ensure_excluded(&ai.join(".git"))?;
-    let head = head(control)?;
-    let tree = tree_of(control, &head)?;
-    set_ref(control, REF_AI_HEAD, &head)?;
-    set_ref(control, REF_AI_TREE, &tree)?;
-    mark("renew:refs")?;
     if !keep_old && std::fs::symlink_metadata(&old).is_ok() {
         std::fs::remove_dir_all(&old)
             .map_err(|e| format!("舊的 AI 那份 {} 刪不掉：{e}", old.display()))?;
     }
     Ok(())
+}
+
+/// 把 `tree` 的內容倒進 `dir`。`from`：`dir` 現在剛好是哪份內容；`None` 是空的資料夾。
+/// 不先存現在的樣子，所以只給剛做好、沒有人動過的資料夾用（`backup_put_back.rs`）；AI 正在用的走 `put_back`。
+pub(crate) fn pour(
+    control: &Path,
+    dir: &Path,
+    from: Option<&str>,
+    tree: &str,
+) -> Result<(), String> {
+    over(control, dir)
+        .args(["read-tree", from.unwrap_or("--empty")])
+        .run()?;
+    over(control, dir)
+        .args(["read-tree", "-u", "--reset", tree])
+        .run()
+        .map(|_| ())
 }
 
 /// 在原地把 AI 那份的檔變成 `tree` 的內容（含合到一半、帶衝突記號的），清掉多的檔與特殊檔，留被忽略的（編譯結果）。
@@ -827,10 +959,12 @@ fn put_back_once(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     let now = snapshot(control, ai, tree)?;
     // 太大的檔沒進暫存清單（清單上還是 `tree` 的內容），下面的合併不會動它：先刪掉（擋在資料夾位置上的檔也是），
     // 合併完再把跟清單不一樣的檔照清單寫回。檔名不是 UTF-8 的刪不到（`path` 是換過字的），交給最後那一步寫回。
-    let mut too_big = false;
+    // 檔被換成另開的 repo 時也要寫回：清單上還是原本的檔，合併不會動它，下面的清理只刪掉那個 repo。
+    let mut write_back = false;
     for s in &now.stuck {
+        write_back |= matches!(s, Stuck::NestedRepo { .. });
         if let Stuck::TooBig { path, .. } = s {
-            too_big = true;
+            write_back = true;
             let full = ai.join(path);
             if let Err(e) = std::fs::remove_file(&full)
                 && e.kind() != std::io::ErrorKind::NotFound
@@ -855,7 +989,7 @@ fn put_back_once(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
         .args(["clean", "-ffdq"])
         .args(handover_dirs().iter().flat_map(|d| ["-e", d.as_str()]))
         .run()?;
-    if too_big {
+    if write_back {
         // 合併之後清單就是 `tree`；資料夾裡跟清單不一樣的只剩上面那些（被刪掉的、刪不到的），照清單寫回。
         let refreshed = over(control, ai)
             .args(["update-index", "-q", "--refresh"])

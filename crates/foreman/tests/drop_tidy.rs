@@ -13,8 +13,8 @@ mod workspace_common;
 use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
 use foreman::engine::program::workspace::{ci, rerun_mark, tidy};
 use foreman::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_COLLECTED, REF_MERGING, REF_TAKEN,
-    renew_ai, set_ref, snapshot, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_COLLECTED, REF_MERGING, REF_PLACING,
+    REF_TAKEN, renew_ai, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::path::Path;
@@ -152,6 +152,51 @@ fn a_job_dropped_before_its_branch_is_just_removed() {
     assert_eq!(got.detail, "兩份資料夾已刪");
     assert!(gone(&s));
     assert_eq!(s.remote_branch(BRANCH), None, "沒開分支不推");
+}
+
+/// 專案最上層有檔名叫 `HEAD`，放棄時跟沒有那個檔一樣：什麼都沒寫的直接刪掉。
+#[test]
+fn a_file_called_head_does_not_keep_an_empty_job() {
+    let s = site("tidy-head-file");
+    s.on_main("head", &[("HEAD", Some(b"x\n"))]);
+    assert_passed(s.act(1, 1, "open-workspace"));
+    assert!(s.control(1).join("HEAD").is_file(), "現場沒做出來");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(got.detail, "兩份資料夾已刪");
+    assert!(gone(&s));
+}
+
+/// 同上：被切到別條分支的指回去，沒取回的照樣推到自己的分支。
+#[test]
+fn a_file_called_head_does_not_hide_a_moved_copy() {
+    let s = site("tidy-head-file-moved");
+    s.on_main("head", &[("HEAD", Some(b"x\n"))]);
+    s.opened(1);
+    meddle(&s, &[&["checkout", "-q", "-b", "elsewhere"]]);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    let tip = s.remote_branch(BRANCH).expect("該推到自己的分支");
+    assert_eq!(subjects(&s, &tip), ["放棄時 AI 那份還沒取回的改動"]);
+    assert_eq!(s.remote_branch("elsewhere"), None);
+}
+
+/// 同上：查 `.github/` 的改動推過沒有。
+#[test]
+fn a_file_called_head_does_not_hide_unpushed_ci_settings() {
+    let s = site("tidy-head-file-ci");
+    s.on_main("head", &[("HEAD", Some(b"x\n"))]);
+    s.opened(1);
+    ai_writes(&s, WF, "on: push\n");
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let control = s.control(1);
+    let now = sh_git(&control, &["rev-parse", "HEAD"]).trim().to_string();
+    let before = sh_git(&control, &["rev-parse", "HEAD~1"])
+        .trim()
+        .to_string();
+    let new = |pushed: &str| ci::not_yet_pushed(&control, "main", Some(pushed));
+    assert_eq!((new(&now), new(&before)), (Ok(false), Ok(true)));
 }
 
 #[test]
@@ -652,6 +697,28 @@ fn conflict_markers_are_saved_only_if_the_ai_touched_them() {
         file_on(&s, &tip, "src/lib.rs").as_deref(),
         Some("pub fn a() { 10; }\n")
     );
+}
+
+/// 控制程式正在換 AI 那份的檔、換到一半就放棄：那半份不是 AI 改的，不存、不推；帶不走的檔照樣列。
+#[test]
+fn files_half_swapped_are_not_saved_as_the_ais_work() {
+    for placing in [true, false] {
+        let s = site(&format!("tidy-half-swapped-{placing}"));
+        let head = s.coded(1, "pub fn a() { 1; }\n");
+        s.push(1);
+        let pushed = s.remote_branch(BRANCH).unwrap();
+        ai_writes(&s, "news.txt", "換到一半的\n");
+        let big = std::fs::File::create(s.ai(1).join("big.bin")).unwrap();
+        big.set_len(51 * 1024 * 1024).unwrap();
+        if placing {
+            set_ref(&s.control(1), REF_PLACING, &head).unwrap();
+        }
+        let got = run(&s, 10, None);
+        assert_eq!(got.state, "done", "{got:?}");
+        assert!(format!("{got:?}").contains("big.bin"), "{got:?}");
+        let tip = s.remote_branch(BRANCH).unwrap();
+        assert_eq!(tip == pushed, placing, "真的是 AI 改的照樣存");
+    }
 }
 
 #[test]

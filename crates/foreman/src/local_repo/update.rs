@@ -376,6 +376,8 @@ impl<'a> Repo<'a> {
             "-z",
             from,
             to,
+            // 專案裡有檔名叫 HEAD 時，git 才知道這是版本不是檔。
+            "--",
         ];
         let out = git_in(&self.root, &args, READ)?;
         if out.code == STUCK {

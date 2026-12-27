@@ -15,7 +15,10 @@ mod worker_common;
 
 use claude_fake::seed_passed;
 use foreman::claude_versions::Paths;
+use foreman::cmd_job::shell_word;
 use foreman::cmd_run::runs_dir;
+use foreman::worker::gate;
+use foreman::worker::message::Quota;
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use rusqlite::{Connection, OpenFlags};
@@ -170,6 +173,16 @@ exit 0
             self.accounts(),
             self.runs()
         )
+    }
+
+    fn show(&self) -> String {
+        let out = self
+            .cmd()
+            .args(["job", "show", "1", "--db"])
+            .arg(&self.db)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     fn conn(&self) -> Connection {
@@ -447,9 +460,14 @@ fn rejected_without_reset_time_waits_for_release() {
 }
 
 /// 停著、不知道幾點放開：等 2 秒（巡二十輪）仍只叫過一次；`foreman account` 列得出停著；放開後接著跑同一段對話。
+/// 資料檔不在預設位置：每一處叫人照貼的放開指令都要帶 `--db`，不然會動到別份。
 fn held_until_release(s: &Scene) {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(s.calls(), 1, "停著還叫了：{}", s.scene());
+    let release = format!(
+        "foreman account release {ME} --db {}",
+        shell_word(&s.db.to_string_lossy())
+    );
     let list = s
         .cmd()
         .args(["account", "--db"])
@@ -458,9 +476,30 @@ fn held_until_release(s: &Scene) {
         .unwrap();
     let text = String::from_utf8_lossy(&list.stdout);
     assert!(
-        text.contains(&format!("停著，看過後跑 foreman account release {ME} 放開")),
+        text.contains(&format!("停著，看過後跑 {release} 放開")),
         "{text}"
     );
+    // 工作那一列那句（`gate::judge`）與帳號那行分開比：兩行都有這段指令，只比指令的話漏掉一處看不出來。
+    let waits = format!("看過後在終端機跑 {release} 放開");
+    s.wait(
+        "工作那一列寫怎麼放開",
+        Duration::from_secs(10),
+        |s| s.show().contains(&waits),
+    );
+    let show = s.show();
+    assert!(
+        show.contains(&format!("停著，看過後跑 {release} 放開")),
+        "帳號那行：{show}"
+    );
+    let alerts: Vec<String> = s
+        .conn()
+        .prepare("SELECT raw FROM alerts WHERE cleared_at IS NULL")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(alerts.iter().any(|a| a.contains(&waits)), "{alerts:?}");
     let out = s
         .cmd()
         .args(["account", "release", ME, "--db"])
@@ -472,6 +511,34 @@ fn held_until_release(s: &Scene) {
     s.wait_passed();
     s.resumed_same_session();
     assert!(s.accounts().iter().all(|a| !a.1), "{}", s.scene());
+}
+
+/// 資料檔在預設位置時不帶 `--db`、字照舊；不在時每一句都帶。
+#[test]
+fn release_command_names_the_db_only_when_it_is_elsewhere() {
+    let me = Ok(ME.to_string());
+    let stopped = [(ME.to_string(), None)];
+    for (note, want) in [
+        ("", format!("跑 foreman account release {ME} 放開")),
+        (
+            " --db /d/f.db",
+            format!("跑 foreman account release {ME} --db /d/f.db 放開"),
+        ),
+    ] {
+        let row = gate::judge(0, &stopped, &me, note).unwrap().raw;
+        assert!(row.ends_with(&want), "{row}");
+        for status in ["rejected", "paused_by_org"] {
+            let quota = Quota {
+                status: status.to_string(),
+                resets_at: None,
+                limit: None,
+                windows: Default::default(),
+                raw: String::new(),
+            };
+            let alert = gate::stop_of(0, ME, &quota, note).alert;
+            assert!(alert.ends_with(&want), "{alert}");
+        }
+    }
 }
 
 /// 只有 7 天那段、沒有 5 小時那段（有些帳號讀不到）：照跑、不停帳號、只記 7 天那段的用量。

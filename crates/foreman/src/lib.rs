@@ -6,6 +6,8 @@
 
 pub mod backup;
 pub mod backup_daily;
+pub mod backup_put_back;
+pub mod backup_work;
 pub mod batch_watch;
 pub mod claude_keeper;
 pub mod claude_versions;
@@ -28,6 +30,7 @@ pub mod cmd_upgrade;
 pub mod cmd_versions;
 pub mod cmd_walk;
 pub mod cmd_web;
+pub mod digest;
 pub mod engine;
 pub mod exit;
 pub mod github;
@@ -37,6 +40,7 @@ pub mod load;
 pub mod local_repo;
 pub mod notify;
 pub mod outbound;
+pub mod paused_work;
 pub mod read_file;
 pub mod run_limited;
 mod scratch;

@@ -33,7 +33,7 @@ use crate::store::{
     Act, Actor, Applied, By, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError,
     SwitchAct, SwitchBack, SwitchHow, Words,
 };
-use foreman_core::decide::{Event, Refusal, Status, Why};
+use foreman_core::decide::{Event, Refusal, Status, Why, locks_criteria};
 use foreman_core::place::{self, Place};
 use foreman_core::start::Waited;
 use foreman_core::table::Body;
@@ -225,19 +225,9 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
     say(&line);
     // 這次核准的是不是鎖條件的關卡（只拿來挑要不要多印一行）。
     let at_lock = match row.job.status {
-        Status::WaitingYou { step, .. } => read
-            .table
-            .as_ref()
-            .and_then(|t| t.steps.get(step))
-            .is_some_and(|st| {
-                matches!(
-                    st.body,
-                    Body::Gate {
-                        locks_criteria: true,
-                        ..
-                    }
-                )
-            }),
+        Status::WaitingYou { step, .. } => {
+            read.table.as_ref().is_some_and(|t| locks_criteria(t, step))
+        }
         _ => false,
     };
     if note.is_none() && at_lock {
@@ -246,7 +236,7 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
     0
 }
 
-/// 核准鎖條件的關卡後多印的一行：這次鎖住了第幾版、怎麼改；或鎖之後交的沒換上。
+/// 核准鎖條件的關卡後多印的一行：這次鎖住了第幾版、怎麼改；或計畫重寫後換成了第幾版。
 fn criteria_lines(ctx: &Ctx, job: JobId, before: &JobRow, applied: &Applied) {
     let (old, new) = (&before.job.criteria, &applied.job.criteria);
     let how = ctx.cmd(&format!("criteria {job} --set <檔> --why \"<理由>\""));
@@ -256,9 +246,11 @@ fn criteria_lines(ctx: &Ctx, job: JobId, before: &JobRow, applied: &Applied) {
             l.version,
             l.items.len()
         )),
-        // 已經鎖了、交條件那格又交了一份：只當建議，不換。
-        (Some(_), Some(_)) if old.draft.is_some() && new.draft.is_some() => say(&format!(
-            "交條件那格新交的完成條件沒換上（鎖住的照舊），要換用 {how}"
+        (Some(o), Some(l)) if o.version != l.version => say(&format!(
+            "完成條件換成第 {} 版（{} 條）；第 {} 版留在歷史裡，之後要改用 {how}",
+            l.version,
+            l.items.len(),
+            o.version
         )),
         _ => {}
     }

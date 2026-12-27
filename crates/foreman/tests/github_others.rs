@@ -127,6 +127,19 @@ fn a_commit_pushed_while_checks_run_is_listed_and_our_own_is_not() {
     assert_eq!(got.head, two);
 }
 
+/// 專案最上層有檔名叫 `HEAD`：git 分不出要的是版本還是檔，沒講清楚就每次都回錯，等到逾時。
+#[test]
+fn a_file_called_head_does_not_stop_the_wait() {
+    let s = site("oth-head-file");
+    s.on_main("head", &[("HEAD", Some(b"x\n"))]);
+    s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let pr = kept(&pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[]))));
+    assert!(s.control(1).join("HEAD").is_file(), "現場沒做出來");
+    let one = s.push_other(BRANCH, "a.txt");
+    assert_eq!(titles(&wait_ci(&s, &pr)), [(one, "別人推的".into())]);
+}
+
 /// 工作分支的起點被移到別人推的那個提交上：照樣列得出來。
 #[test]
 fn a_moved_base_does_not_hide_someone_elses_commit() {
@@ -1091,6 +1104,57 @@ fn taking_in_leaves_a_newer_branch_alone_and_stops_when_it_split() {
     assert_eq!(s.remote_branch(BRANCH), Some(x));
 }
 
+/// 不會收的表：合併那格自己併主分支（沒衝突）也會帶進別人的提交；推完之後才從 PR 拿掉的，推分支一樣停。
+#[test]
+fn what_a_clean_merge_of_main_brought_in_is_not_pushed_back_once_taken_out() {
+    let (s, pr) = opened("oth-clean");
+    let x = s.push_other(BRANCH, "x.txt");
+    let theirs = PrSaid {
+        head: x.clone(),
+        ..pr.clone()
+    };
+    s.on_main("m", &[("m.txt", Some(b"m\n"))]);
+    let o = s.gh_order(1, 8, "merge", Some(theirs), &[&x]);
+    let end = act_with(&o, &mut |m| match m {
+        "merge:pushed" => Err("停在推完".into()),
+        _ => Ok(()),
+    });
+    assert!(end.is_err(), "要真的併過、推過：{end:?}");
+    s.reset_remote(BRANCH, &pr.head);
+    let why = broken(s.gh_act(&s.gh_order(1, 9, "push-branch", Some(pr.clone()), &[])));
+    assert!(why.contains("從 PR 拿掉了"), "{why}");
+    assert_eq!(s.remote_branch(BRANCH), Some(pr.head));
+}
+
+/// 不會收的表解衝突：控制程式那份對齊之後、AI 那份還沒換好檔就停下，AI 照樣解得完；之後才拿掉的，推分支一樣停。
+#[test]
+fn what_a_half_done_conflict_brought_in_is_not_pushed_back_once_taken_out() {
+    for action in ["wait-ci", "merge"] {
+        let (s, pr) = opened(&format!("oth-half-{action}"));
+        let x = s.push_other(BRANCH, "x.txt");
+        // 等檢查那格這時才看到別人推的；合併那格是你同意過含它的那一版。
+        let head = if action == "merge" { &x } else { &pr.head };
+        let theirs = PrSaid {
+            head: head.clone(),
+            ..pr.clone()
+        };
+        s.on_main("m", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+        let o = s.gh_order(1, 8, action, Some(theirs), &[&x]);
+        let end = act_with(&o, &mut |m| match m {
+            "merge:placing" => Err("換檔做不成".into()),
+            _ => Ok(()),
+        });
+        assert_eq!(end.unwrap_err(), "換檔做不成", "{action}");
+        std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 10; }\n").unwrap();
+        std::fs::write(s.ai(1).join("x.txt"), "別人加的\n").unwrap();
+        assert_passed(s.act(1, 9, "collect-changes"));
+        s.reset_remote(BRANCH, &pr.head);
+        let why = broken(s.gh_act(&s.gh_order(1, 10, "push-branch", Some(pr.clone()), &[])));
+        assert!(why.contains("從 PR 拿掉了"), "{action}：{why}");
+        assert_eq!(s.remote_branch(BRANCH), Some(pr.head));
+    }
+}
+
 /// 每個提交改到哪些檔：改名兩邊都列、最多 20 個、合併提交是空的、檔名的換行不會多出一行；換版前列進清單、沒有檔名的補算。
 #[test]
 fn taking_in_lists_the_files_of_each_commit() {
@@ -1130,4 +1194,54 @@ fn taking_in_lists_the_files_of_each_commit() {
     ] {
         assert!(reason.contains(want), "少了「{want}」：{reason}");
     }
+}
+
+/// 不會收的表：別人的提交跟著併主分支進來、推上去了。回（場地、含它的那一版、沒有它的那一版）。
+fn carried_in_on_an_old_table(name: &str) -> (Site, PrSaid, String) {
+    let (s, pr) = opened(name);
+    let x = s.push_other(BRANCH, "x.txt");
+    s.on_main("m", &[("m.txt", Some(b"m\n"))]);
+    let theirs = PrSaid {
+        head: x.clone(),
+        ..pr.clone()
+    };
+    let o = s.gh_order(1, 8, "merge", Some(theirs), &[&x]);
+    act_with(&o, &mut |m| match m {
+        "merge:pushed" => Err("停在推完".into()),
+        _ => Ok(()),
+    })
+    .unwrap_err();
+    let ours = s.remote_branch(BRANCH).unwrap();
+    let first = pr.head.clone();
+    (s, PrSaid { head: ours, ..pr }, first)
+}
+
+#[test]
+fn an_old_table_follows_what_was_taken_out_while_waiting() {
+    let (s, now, first) = carried_in_on_an_old_table("oth-old-out");
+    s.reset_remote(BRANCH, &first);
+    let got = wait_ci(&s, &now);
+    assert_eq!((got.head.as_str(), got.latest), (first.as_str(), false));
+    assert_eq!(s.remote_branch(BRANCH), Some(first.clone()), "不推回去");
+    // 拿掉之後又跟主分支衝突：停下的字說得出怎麼繼續，照做會停在推分支。
+    s.on_main("c", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let why = broken(s.gh_act(&s.gh_order(1, 10, "wait-ci", Some(now.clone()), &[])));
+    assert!(
+        why.contains("又被拿掉") && why.contains("按〔送回去修〕"),
+        "{why}"
+    );
+    let why = broken(s.gh_act(&s.gh_order(1, 11, "push-branch", Some(now), &[])));
+    assert!(why.contains("從 PR 拿掉了"), "{why}");
+    assert_eq!(s.remote_branch(BRANCH), Some(first));
+}
+
+/// GitHub 只是慢，遠端分支已經是新的那一版：照舊等，不改等舊的。
+#[test]
+fn an_old_table_still_waits_for_a_slow_github() {
+    let (s, now, first) = carried_in_on_an_old_table("oth-old-lag");
+    set_ci(&s, &first, FakeCi::Red);
+    s.hub_set(|st| st.faults.lag = 3);
+    let (n, end) = rounds(&s.gh_order(1, 9, "wait-ci", Some(now.clone()), &[]), |_| {});
+    let got = pr_of(&end);
+    assert_eq!((n, got.head, got.latest), (4, now.head, true));
 }

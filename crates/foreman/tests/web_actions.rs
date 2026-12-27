@@ -597,6 +597,11 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                         }
                     }
                     &digest
+                } else if action == "digest_seen" {
+                    // 自動送的，不是哪一則的按鈕：日期要是面板假資料裡有的那天，借那天第一則的 B49 查。
+                    let date = sent["input"]["date"].as_str().unwrap_or_default();
+                    digest = panel["digests"][date]["items"][0].clone();
+                    &digest["buttons"][button]
                 } else if action.starts_with("digest_") {
                     match digest_item(&panel, &sent["input"]) {
                         Ok(item) => digest = item,

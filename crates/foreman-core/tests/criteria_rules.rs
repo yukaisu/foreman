@@ -7,7 +7,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
-use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, decide, new_job};
+use foreman_core::decide::{
+    Event, Job, Note, Refusal, Status, Why, decide, new_job, shown_criteria,
+};
 use foreman_core::table::{Table, Value, parse};
 use std::collections::BTreeMap;
 
@@ -114,6 +116,11 @@ impl W {
     fn approve(&mut self) {
         let run = self.run();
         self.ok(Event::Approve { run });
+    }
+    fn reject(&mut self, note: &str) {
+        let run = self.run();
+        let note = note.to_string();
+        self.ok(Event::Reject { run, note });
     }
     fn set(&mut self, items: Vec<String>, why: &str) -> Result<(), Refusal> {
         self.send(Event::SetCriteria {
@@ -363,43 +370,133 @@ fn lock_gate_without_a_draft_moves_on() {
     assert_eq!(w.at(), "code");
 }
 
-#[test]
-fn criteria_given_after_the_lock_do_not_replace_it() {
-    // 鎖住之後關卡退回計畫重寫：新交的只是建議，再核准也不換。
-    let back =
+/// 計畫（交條件）→ 核准鎖 → 寫程式 → 最後看（退回計畫）。核准過第 1 版（`two()`）後退回重寫，交 `new`；
+/// `low` 是真時核准那關平常會跳過。
+fn written_again(low: bool, new: Vec<String>) -> W {
+    let last =
         "[[step]]\nid = \"last\"\nkind = \"gate\"\ntitle = \"最後看\"\nreject_to = \"plan\"\n";
-    let mut w = W::new(table(&format!("{PLAN}{LOCK}{CODE}{back}")));
+    let when = "when = [{ fact = \"low\", op = \"eq\", value = false }]\n";
+    let mut w = W::given(table(&format!("{PLAN}{LOCK}{when}{CODE}{last}")), low);
     w.ok(Event::Start);
     w.go("plan");
     w.give(two());
-    w.go("ok");
-    w.approve();
+    if !low {
+        w.go("ok");
+        w.approve();
+    }
     w.go("code");
     w.pass(Report::default());
     w.go("last");
-    let run = w.run();
-    w.ok(Event::Reject {
-        run,
-        note: "整個重想".into(),
-    });
+    w.reject("整個重想");
     w.go("plan");
-    w.give(vec!["放寬了".into()]);
-    assert!(w.notes.iter().any(|n| matches!(
-        n,
-        Note::CriteriaGiven {
-            after_lock: true,
-            ..
-        }
-    )));
+    w.give(new);
+    w
+}
+
+fn one(s: &str) -> Vec<String> {
+    vec![s.to_string()]
+}
+
+/// 鎖住之後計畫重寫、交了不同的條件：走回那一關一定停（平常會跳過的也停），核准才換成下一版，退回就照舊。
+#[test]
+fn different_criteria_after_the_lock_need_you_and_make_a_new_version() {
+    for low in [false, true] {
+        let mut w = written_again(low, one("放寬了"));
+        assert!(w.notes.iter().any(|n| matches!(
+            n,
+            Note::CriteriaGiven {
+                after_lock: true,
+                ..
+            }
+        )));
+        w.go("ok");
+        assert_eq!(*w.why(), Why::Gate, "low={low}");
+        assert_eq!(locked(&w), Some((1, two())), "還沒核准就換了");
+        let mut back = W {
+            t: w.t.clone(),
+            job: w.job.clone(),
+            notes: Vec::new(),
+            all: Vec::new(),
+        };
+        back.reject("不要放寬");
+        assert_eq!(locked(&back), Some((1, two())), "退回也換了");
+        w.approve();
+        assert_eq!(locked(&w), Some((2, one("放寬了"))));
+        assert_eq!(w.job.criteria.draft, None);
+        assert!(w.notes.iter().any(|n| matches!(
+            n,
+            Note::CriteriaLocked { version: 2, approved: true, items, .. } if *items == one("放寬了")
+        )));
+        w.go("code");
+    }
+}
+
+/// 重寫後條件一樣、只換順序、同一條寫兩次：都不算變，平常會跳過的照跳過、版號不動、草稿不留。
+#[test]
+fn the_same_criteria_after_the_lock_change_nothing() {
+    let turned: Vec<String> = two().into_iter().rev().collect();
+    let twice: Vec<String> = two().into_iter().chain(two()).collect();
+    for new in [two(), turned, twice] {
+        let mut w = written_again(true, new.clone());
+        w.go("code");
+        assert_eq!(locked(&w), Some((1, two())), "{new:?}");
+        assert_eq!(w.job.criteria.draft, None);
+        let mut w = written_again(false, new);
+        w.go("ok");
+        w.approve();
+        assert_eq!(locked(&w), Some((1, two())));
+    }
+}
+
+/// 使用者在卡片上改的，核准後就是他改的那份：重寫後條件沒變時改的是鎖住的那版；
+/// 變了的先改回原樣、再改一次也一樣（`keep_draft` 不留舊草稿，拿掉它這支會紅）。
+#[test]
+fn what_you_edit_on_the_card_is_what_gets_locked() {
+    let mut w = written_again(false, two());
     w.go("ok");
+    w.set(one("我的"), "改").unwrap();
     w.approve();
-    assert_eq!(locked(&w), Some((1, two())), "鎖之後交的換掉了鎖住的");
-    assert_eq!(w.job.criteria.draft, Some(vec!["放寬了".to_string()]));
-    assert!(
-        !w.notes
-            .iter()
-            .any(|n| matches!(n, Note::CriteriaLocked { .. }))
-    );
+    assert_eq!(locked(&w), Some((2, one("我的"))));
+
+    let mut w = written_again(false, one("放寬了"));
+    w.go("ok");
+    w.set(two(), "改回").unwrap();
+    assert_eq!(locked(&w), Some((1, two())));
+    w.set(one("我的"), "再改").unwrap();
+    w.approve();
+    assert_eq!(locked(&w), Some((2, one("我的"))));
+}
+
+/// 這條規則之前留下的草稿跟鎖住的一樣：核准時只清掉，不多一版。
+#[test]
+fn an_old_draft_equal_to_the_lock_is_only_cleared() {
+    let mut w = written_again(false, two());
+    w.go("ok");
+    w.job.criteria.draft = Some(two());
+    w.approve();
+    assert_eq!(locked(&w), Some((1, two())));
+    assert_eq!(w.job.criteria.draft, None);
+}
+
+/// 給人看哪一份：只有停在會換掉條件的那一關才給新的那份，並說得出哪條新、哪條拿掉。
+#[test]
+fn the_card_shows_the_new_ones_only_where_approving_replaces() {
+    let mixed = vec![two().remove(0), "新的".to_string()];
+    let mut w = written_again(false, mixed.clone());
+    // 草稿交了、還沒走到那一關：看的還是核准過的。
+    let c = shown_criteria(Some(&w.t), &w.job).unwrap();
+    assert_eq!((c.version, c.items, c.replaces), (1, &two()[..], None));
+    assert!(c.gone().is_empty() && c.added().is_empty());
+    w.go("ok");
+    let c = shown_criteria(Some(&w.t), &w.job).unwrap();
+    assert_eq!((c.version, c.items), (0, &mixed[..]));
+    assert_eq!(c.replaces.map(|l| l.version), Some(1));
+    assert_eq!((c.gone(), c.added()), (vec!["乙也做到了"], vec![1]));
+    // 表讀不回來：不猜，照舊給鎖住的。
+    assert_eq!(shown_criteria(None, &w.job).unwrap().version, 1);
+    w.approve();
+    let c = shown_criteria(Some(&w.t), &w.job).unwrap();
+    assert_eq!((c.version, c.items, c.replaces), (2, &mixed[..], None));
 }
 
 /// 草稿只在停在會鎖條件的關卡時能改：停在前面一個不鎖的關卡（例如看示意圖）改草稿不收，

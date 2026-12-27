@@ -156,6 +156,10 @@ pub struct OrderGithub {
     /// 合併那一格才有：你同意合的那幾版（按〔合併〕時看到的、〔先同意合併〕勾著時的、〔做到好〕過合併那關時的、程式併主分支後推的），沒有的不列。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved: Vec<String>,
+    /// 等檢查那一格、先前的同意還算數才有：你最近一次同意合的是哪一版（`Reader::agreed`）。
+    /// 綠了就比現在這一版是不是只多了解衝突的那幾處（`since_agreed.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed: Option<String>,
     /// 合併那一格才有：程式自己把主分支併進來的那一版（上一個提交是你同意的）能不能算你同意的。
     /// 你收回同意（取消〔先同意合併〕、按〔停〕）之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

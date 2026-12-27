@@ -1,10 +1,10 @@
-// 右側面板的內容：一件工作的面板（摘要、計畫全文、審查全文、示意圖、檢查結果、產出、對話）與改版報告面板。
+// 右側面板的內容：一件工作的面板（摘要、計畫、審查全文、示意圖、檢查結果、產出、對話）與改版報告面板。
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -14,6 +14,7 @@ import {
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
+import { pausedReady, pausedRows, pausedText } from './paused.js';
 
 // 面板摘要的十四個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
 export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
@@ -174,8 +175,11 @@ function jobSpec(id, from = null) {
   const data = entry.data ?? null;
   const ctx = ctxOf(view);
   const tabs = [{ key: 'sum', label: '摘要' }];
-  if (data?.plan) tabs.push({ key: 'plan', label: '計畫全文' });
+  const halves = planHalves(data?.plan?.text);
+  if (halves) tabs.push({ key: 'plan', label: '做完看到' }, { key: 'how', label: '做法' });
+  else if (data?.plan) tabs.push({ key: 'plan', label: '計畫全文' });
   if (data?.review) tabs.push({ key: 'review', label: data.review.of === 'code' ? '審程式的全文' : '審計畫的全文' });
+  if (str(data?.explain?.text)) tabs.splice(1, 0, { key: 'explain', label: '講解' });
   if (data?.ci_files) tabs.push({ key: 'ci', label: '改動全文' });
   if (data?.mockup) tabs.push({ key: 'mockup', label: '示意圖' });
   if (data?.tests) tabs.push({ key: 'tests', label: '檢查結果' });
@@ -187,8 +191,10 @@ function jobSpec(id, from = null) {
     body: (tab) => {
       const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : loadingNow(entry) ? h('p', { class: 'hint' }, '讀取中…') : null;
       switch (data ? tab : 'sum') {
-        case 'plan': return renderMd(data.plan.text);
+        case 'plan': return renderMd(halves ? halves.what : data.plan.text);
+        case 'how': return [h('p', { class: 'how-top' }, howTop(!!data.review)), renderMd(halves?.how ?? '')];
         case 'review': return renderMd(data.review.text);
+        case 'explain': return [explainOld(data) ? warn(EXPLAIN_OLD) : null, renderMd(data.explain.text)];
         case 'ci': return ciFull(data.ci_files);
         case 'mockup': return mockupBody(data.mockup);
         case 'tests': return testsBody(job, data.tests, ctx);
@@ -291,6 +297,7 @@ function sourceBlocks(job, data, ctx, how) {
     ]),
     sourceBlock('reviewer', '另一個 AI 看過的', [
       shotsBody(data?.shots),
+      kv('講解', explainRow(data)),
       // 還沒審程式時，這句是審計畫的，不放在這裡。
       kv('審查', data?.review?.of === 'code' ? S.review_note : null),
       kv('完成條件', criteriaFold(job, data?.criteria, f.review?.stale === true, stopped, ctx)),
@@ -301,6 +308,16 @@ function sourceBlocks(job, data, ctx, how) {
       kv('刪掉的測試', deleted.length ? said(deleted.map((x) => [`${x.test}：${x.why}`, false])) : S.changes ? '它沒有說刪了哪個' : null),
     ]),
   ];
+}
+
+// 標了懂透的工作才有的講解（格式說明「面板的欄位」`explain`）：null 不提，`text` 是空的寫沒有寫成。改了程式、還沒重審時講的是上一版，要寫明。
+const EXPLAIN_OLD = '講的是改之前的那一版';
+const explainOld = (data) => data?.facts?.review?.stale === true;
+function explainRow(data) {
+  if (!data?.explain) return null;
+  if (!str(data.explain.text)) return warn('這次沒有寫成，不影響合併');
+  return h('div', { class: 'r' }, explainOld(data) ? warn(EXPLAIN_OLD) : h('span', {}, '這次做的東西怎麼運作'),
+    h('button', { class: 'btn ghost sm', type: 'button', 'data-explain': 'open', on: { click: () => showTab('explain') } }, '看講解'));
 }
 
 // 第二塊的完成條件：全達到收成一行，按〔看每一條〕攤開；有一條不是、條件改過、判完程式又改過就自動攤開。還在做、一條都沒判過的不寫。
@@ -333,9 +350,13 @@ function summaryBody(job, data, ctx) {
   const top = rows.length;
   const planned = str(job.intended) ?? str(S.want);
   switch (kind) {
-    case 'approve_plan':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
+    case 'approve_plan': {
+      // 你核的是做完會有什麼；計畫分得出做法那一半時，做法只留一句。
+      const { mine, rest } = decided(S.how);
+      const how = planHalves(data?.plan?.text) ? kv('做法', howRow(!!data.review)) : kv('怎麼做', rest);
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)), kv('不做', S.not_doing), kv('替你決定的', mine), how, kv('審查', S.review_note));
       break;
+    }
     case 'merge':
       rows.push(kv('原本想做', planned), ...sourceBlocks(job, data, ctx, job.buttons?.B24 ? 'card' : 'ahead'), kv('PR', prLine(job)));
       break;
@@ -365,7 +386,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
       break;
     case 'confirm_direction':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)));
       break;
     case 'confirm_start':
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), none));
@@ -434,6 +455,7 @@ function deniedBlock(job, d, ctx) {
 
 // 摘要「完成條件」那格：版號那句、每條一行（狀態字、原文、憑什麼這樣判）、逐條結果照的是舊版時那一句、
 // 有 B71 時一顆〔改完成條件〕攤開下面的編輯框（編輯框在按鈕區，見 criteriaEditor）。原文一律照字放。
+// 核准過、計畫重寫後條件變了（`replaces` 有值）：每條改標「新的」「沒變」「拿掉」。
 // `fresh` 不是真：判定是更早那次的，跟這次停下無關，不寫判定與憑什麼、不重排，下面說一句。
 function criteriaBlock(job, c, ctx, merge, fresh = true) {
   if (!c || typeof c !== 'object' || !Array.isArray(c.items)) return null;
@@ -441,7 +463,8 @@ function criteriaBlock(job, c, ctx, merge, fresh = true) {
   const bad = (it) => (['cant_tell', 'not_met'].includes(it.verdict) ? 0 : 1);
   const all = fresh ? objects(c.items) : objects(c.items).map((it) => ({ text: it.text }));
   const listed = job.you?.kind === 'failed' ? [...all].sort((x, y) => bad(x) - bad(y)) : all;
-  const items = listed.map((it) => [
+  const changes = criteriaChanges(c);
+  const items = changes ? changes.map((it) => [h('span', { class: `vd ${it.cls}` }, it.mark), h('div', {}, it.text)]) : listed.map((it) => [
     h('span', { class: `vd ${it.verdict ?? 'none'}` }, criteriaVerdict(it.verdict)),
     h('div', {}, str(it.text) ?? '', str(it.evidence) ? h('div', { class: 'ev' }, `憑：${it.evidence}`) : null),
   ]);
@@ -560,14 +583,14 @@ export function lowerSure(risk) {
     ...(risk?.first === 'high' ? [why ? `開工作時標高的理由：${why}。` : '開工作時沒寫為什麼標高。'] : []),
   ];
 }
-function riskLine(job, risk) {
+function riskLine(job, risk, locked) {
   if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
   const level = risk.value === 'low' ? '低' : '高';
   const why = riskWhy(risk);
   const first = risk.by_you === true
     ? [h('b', {}, level), `（你在這裡改的）。${risk.value === 'low' && risk.first === 'high' && why ? `開工作時標高的理由：${why}。` : ''}`]
     : why ? [h('b', {}, level), `：${why}。`] : [h('b', {}, level), '。'];
-  const [say, bold, rest] = riskStop(job, risk) ?? [];
+  const [say, bold, rest] = riskStop(job, risk, locked) ?? [];
   return h('div', { class: 'risk' }, h('div', {}, ...first), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
 
@@ -598,16 +621,28 @@ function prLine(job) {
 }
 
 // 停在超出小修範圍的那兩關（面板摘要的 scope）：為什麼停、程式在哪、怎麼抓回你的 repo。
-// 按了〔交回 wf〕移到「暫停」之後這三格還在，照著它就接得下去。
-function scopeRows(s) {
+// 按了〔交回 wf〕移到「暫停」之後這三格還在，照著它就接得下去；抓得到改到一半的（pausedBlock）時，後兩格由那邊寫。
+function scopeRows(s, onlyWhy = false) {
   if (!s || typeof s !== 'object') return [];
   const gate = str(s.gate);
   const why = str(s.why);
   return [
     kv('為什麼停', gate || why ? h('div', {}, gate ? h('b', {}, gate) : null, why ? h('div', {}, `${why}。`) : null) : null),
-    kv('程式在哪', str(s.at)),
-    kv('抓回來', str(s.fetch) ? h('div', {}, h('div', {}, '在你的 repo 裡跑這行，就有這條分支：'), h('code', { class: 'raw' }, s.fetch)) : null),
+    ...(onlyWhy ? [] : [kv('程式在哪', str(s.at)), kv('抓回來', str(s.fetch) ? pasteLine('在你的 repo 裡跑這行，就有這條分支：', s.fetch) : null)]),
   ];
+}
+const pasteLine = (say, line) => h('div', { class: 'paste' }, h('div', {}, say), h('code', { class: 'raw' }, line));
+
+// 暫停的工作做到一半的程式在哪、怎麼抓回去，加〔複製給編輯器的 AI〕（B84，只在畫面上動）。字在 paused.js。
+function pausedBlock(job, data) {
+  const rows = pausedRows(job, data).map(([k, say, line]) => kv(k, str(line) ? pasteLine(say, line) : say));
+  const text = pausedText(job, data);
+  if (!text) return rows;
+  const key = `paused:${job.id}`;
+  const copy = () => copyText(job.id, key, text, '已複製，貼到新對話', '複製不了：把「抓回來」那行自己選起來複製');
+  return [...rows, kv('接手', h('div', { class: 'r' },
+    h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B84', on: { click: copy } }, '複製給編輯器的 AI'),
+    h('span', { class: 'res', 'aria-live': 'polite', 'data-copy': key }, copiedSay(key))))];
 }
 
 // ---- 推上去前看一眼（面板的 ci_files）：AI 改到 .github/，推上 GitHub 之前先給你看 ----
@@ -684,7 +719,8 @@ function generalRows(job, S, data, ctx) {
   const retry = slot === 'working' ? retryOf(job) : null;
   const mi = objects(job.merged_in);
   return [
-    ...scopeRows(S.scope),
+    ...scopeRows(S.scope, pausedReady(job, data)),
+    ...pausedBlock(job, data),
     kv('原本想做', str(job.intended) ?? str(S.want)),
     aboutRow(data),
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
@@ -876,10 +912,11 @@ export function skipSay(d) {
 export const startNote = (job) => `按〔開始〕AI 就直接改，沒有計畫要再看；${job.through ? '改好、檢查過、另一個 AI 審過就自己合進去' : '改好、審過會停下等你按〔合併〕'}。`;
 export const oversizeNote = (job) => `〔這次照樣審完合併〕＝這次不管行數，接著測、接著審，${job.through ? '檢查過、另一個 AI 審過就自己合進去' : '最後還是等你按〔合併〕'}；按兩下才送出。`;
 // 「風險」那格的停不停：[開頭, 粗體, 後面]，後兩個可以沒有；算不出來回 null，不寫這句。
-export function riskStop(job, risk) {
-  if (job.through) return ['做到好開著：計畫審過就往下做，不會停下給你看。'];
+export function riskStop(job, risk, locked = false) {
+  const but = locked ? '核准過的完成條件有變會先停下。' : '';
+  if (job.through) return [`做到好開著：計畫審過就往下做，不會停下給你看。${but}`];
   if (risk.will_stop === true) return ['計畫寫好會先停下給你看。'];
-  return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', '，審查過了就直接開始寫程式。'] : null;
+  return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', `，審查過了就直接開始寫程式。${but}`] : null;
 }
 // 在合併那關按〔退回去修〕會一起關掉做到好：開著時結果字多說一句。
 export const sentBackSay = (job) => (job.through ? () => '完成：做到好停了，改完會停下給你看' : undefined);
@@ -985,8 +1022,8 @@ function actionFoot(job, ctx, entry = null) {
       more.push(criteriaEditor(job, ctx, rs, b));
       const pass = checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan);
       // 勾了不等於核准眼前這份（核准要按兩下、比對你看到的全文）：旁邊說清楚，免得以為勾了就過。
-      if (pass) more.push(h('div', { class: 'r' }, pass, h('span', {}, '勾了不會核准眼前這份；按〔退回重寫〕後，重寫的計畫審過就直接做。')));
-      if (job.buttons?.B70) more.push(textBox(k, '計畫哪裡要改', '計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，寫好會再停在這裡給你看'));
+      if (pass) more.push(h('div', { class: 'r' }, pass, h('span', {}, '勾了不會核准眼前這份；按〔退回重寫〕後，重寫的計畫審過就直接做。核准過的完成條件有變會先停下給你看。')));
+      if (job.buttons?.B70) more.push(textBox(k, '計畫哪裡要改', returnAsk(job, entry?.data)));
       const reason = () => {
         const v = textInput(k, rs)();
         return v && { reason: v.text };
@@ -1162,9 +1199,9 @@ function actionFoot(job, ctx, entry = null) {
     const sk = `snooze:${job.id}`;
     // 晚點提醒裡的那件：直接給〔拿回來〕〔改時間〕；其他等你的給〔晚點提醒〕攤開時間。
     const snoozed = slot === 'snoozed';
-    const back = snoozed ? b('B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了' }) : null;
-    const s = b('B11', snoozed ? '改時間' : '晚點提醒', { cls: 'line', attrs: { 'aria-expanded': String(ctx.isOpen(sk)) }, local: () => ctx.toggle(sk) });
-    if (back || s) line.push(h('span', { class: 'sp' }), back, s);
+    const back = snoozed ? b('B11', '拿回來', { cls: 'end', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了' }) : null;
+    const s = b('B11', snoozed ? '改時間' : '晚點提醒', { cls: snoozed ? 'line' : 'line end', attrs: { 'aria-expanded': String(ctx.isOpen(sk)) }, local: () => ctx.toggle(sk) });
+    line.push(back, s);
     // 選好時間：面板關掉、總表「晚點提醒 N 件」那行亮一下，看得到那件去了哪。
     const onSet = () => {
       opened.delete(sk);

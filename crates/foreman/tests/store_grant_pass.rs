@@ -279,6 +279,7 @@ fn pr(head: &str, state: &str) -> PrSaid {
         others: None,
         latest: true,
         local_only: false,
+        resolved: None,
     }
 }
 

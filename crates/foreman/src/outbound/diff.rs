@@ -27,7 +27,8 @@ pub fn commits(control: &Path, tip: &str, not: &[String]) -> Result<Vec<String>,
             cmd = cmd.arg(n);
         }
     }
-    Ok(String::from_utf8_lossy(&cmd.run()?.stdout)
+    // `--`：專案裡有檔名叫 HEAD 時，git 才知道這是版本不是檔。
+    Ok(String::from_utf8_lossy(&cmd.arg("--").run()?.stdout)
         .lines()
         .map(str::to_string)
         .filter(|l| !l.is_empty())

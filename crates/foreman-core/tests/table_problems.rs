@@ -624,7 +624,7 @@ fn edge_cases_that_are_allowed_are_not_reported() {
     let fine3 = [
         ("格式 3 不寫新欄位", t3(&format!("{A}{G}"))),
         (
-            "交、鎖、判各一，鎖之後還能再交（只當建議）",
+            "交、鎖、判各一，鎖之後還能再交（要再核准才換上）",
             t3(&format!(
                 "{}{}{}{}{}",
                 ai3("a", GIVES),
@@ -812,6 +812,15 @@ fn format_four_fields_are_read_into_the_table() {
         let one = ai3("a", &format!("gives = [\"{word}\"]\n"));
         check(&t4(&one).replace("format = 4", "format = 11")).unwrap();
     }
+}
+
+/// 講解不是步驟表叫得動的：寫進 `gives` 要擋（要不要交由程式看工作標了什麼決定）。
+#[test]
+fn a_table_cannot_ask_for_the_explanation() {
+    let one = ai3("a", "gives = [\"review\", \"explain\"]\n");
+    let problems = check(&t4(&one).replace("format = 4", "format = 11")).unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert_eq!(problems[0].field, "gives[1]");
 }
 
 /// 改完的畫面（`shots`）格式 9 才收；跟示意圖同一格不收（圖都列在同一欄，分不出哪張是哪種），拆成兩格就行。

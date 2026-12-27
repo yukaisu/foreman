@@ -423,6 +423,22 @@ fn a_folder_opened_from_the_old_place_is_not_checked() {
     assert!(found.missing[0].contains("甲"), "{found:?}");
 }
 
+/// 資料夾開好之後，控制程式那份被搬走：停下的原因寫得出是哪個資料夾，出路是重下 `foreman project check`
+/// （這種工作不能自己另開一件）。
+#[test]
+fn a_missing_folder_says_to_check_again() {
+    let (s, o) = opened("gone", GOOD);
+    let control = s.control(1);
+    std::fs::rename(&control, control.with_extension("away")).unwrap();
+    let done = probe::probe(&o, LONG, &mut |_| Ok(())).unwrap();
+    let ProgramOutcome::Broken { reason } = done.outcome else {
+        panic!("該停下");
+    };
+    assert!(reason.contains(&control.display().to_string()), "{reason}");
+    assert!(reason.contains("foreman project check"), "{reason}");
+    assert!(!reason.contains("另開一件"), "{reason}");
+}
+
 /// 直接叫動作的場地：資料夾開好了，還沒查。
 fn opened(name: &str, script: &str) -> (Site, ProgramOrder) {
     let s = site(&format!("probe-{name}"));

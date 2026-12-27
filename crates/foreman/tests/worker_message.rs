@@ -50,6 +50,7 @@ fn an_order() -> Order {
         wait_after_result_ms: None,
         outage_wait_ms: None,
         account_limit_ms: None,
+        account_every_ms: None,
         collect: CollectKind::Off,
         check_files: false,
         retried: false,
@@ -71,6 +72,7 @@ fn an_order() -> Order {
         waiting_words: Vec::new(),
         rules_note: true,
         check_first: false,
+        explain: false,
         watch: None,
         pr_title: None,
     }
@@ -498,6 +500,7 @@ fn old_messages_without_new_fields_still_read() {
     assert_eq!(order.ai.kind, AiKind::Fake);
     assert_eq!(order.ai.cwd, None);
     assert!(!order.interrupted);
+    assert!(!order.explain);
     assert_eq!(order.outage_wait_ms, None);
     // 出錯原值多兩欄之前寫的。
     let old: AiError =
@@ -515,6 +518,7 @@ fn new_fields_are_written_when_set_and_read_back() {
     order.ai.env_remove = vec!["B".to_string()];
     order.ai.cwd = Some(PathBuf::from("/w/j7"));
     order.interrupted = true;
+    order.explain = true;
     order.wait_after_result_ms = Some(300);
     order.outage_wait_ms = Some(0);
     order.collect = CollectKind::Git;
@@ -527,6 +531,7 @@ fn new_fields_are_written_when_set_and_read_back() {
         r#""env_remove":["B"]"#,
         r#""cwd":"/w/j7""#,
         r#""interrupted":true"#,
+        r#""explain":true"#,
         r#""wait_after_result_ms":300"#,
         r#""outage_wait_ms":0"#,
         r#""collect":"git""#,

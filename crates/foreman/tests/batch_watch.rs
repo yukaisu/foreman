@@ -338,6 +338,7 @@ fn only_the_default_data_file_looks_at_this_machines_record() {
 
     let run = run_until(&dir, &usual, || count(&usual, ALERT_BATCH) == 1);
     run.kill();
+    store_common::wait_lock_released(&usual);
     // 關著時好了：重開就收掉。
     let fixed = json!({"at": foreman::cmd_job::now(), "alerts": {}});
     std::fs::write(share.join("foreman-batch/state.json"), fixed.to_string()).unwrap();

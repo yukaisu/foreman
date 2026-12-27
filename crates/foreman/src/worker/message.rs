@@ -17,7 +17,7 @@ use crate::store::said::Image;
 pub use crate::store::said::{Answered, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::{LOOK_FIRST_NO, TEXT_KINDS};
+use foreman_core::said::{EXPLAIN, LOOK_FIRST_NO, TEXT_KINDS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -121,6 +121,9 @@ pub struct Order {
     /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WORKER_ACCOUNT_LIMIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_limit_ms: Option<u64>,
+    /// 做事期間多久讀一次帳號（毫秒）；沒寫用工人的預設（`account_switch.rs` 的 `EVERY`）。只有測試會寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_every_ms: Option<u64>,
     /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。
     #[serde(default, skip_serializing_if = "CollectKind::is_off")]
     pub collect: CollectKind,
@@ -192,6 +195,10 @@ pub struct Order {
     /// 說「過」時要交 `start_check`。沒寫（舊版控制程式寫的）不看。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check_first: bool,
+    /// 標了「懂透」的工作、審程式的那一格：題目多一段請 AI 說「過」時多交一份講解（`parts.rs`）。漏交不請它補。
+    /// 沒寫（舊版控制程式寫的）不要。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explain: bool,
     /// 這一格前後要比的檔（`guard::prints`）。沒寫（舊版控制程式寫的、假 AI、升版檢查）不比。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
@@ -433,7 +440,7 @@ pub struct FormSaid {
     pub questions: Vec<SaidQuestion>,
 }
 
-/// 一份文字：哪一種（`said::TEXT_KINDS`）、全文。
+/// 一份文字：哪一種（`said::TEXT_KINDS`、講解 `said::EXPLAIN`）、全文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaidText {
     pub kind: String,
@@ -560,6 +567,7 @@ impl FormSaid {
     /// AI 說「過」時有任何一條，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
     /// 文字與刪掉的測試一筆一筆看：好的留、壞的不收；示意圖與題目是一整組，有一筆壞就整組不收。
     /// 不合格的意思：文字的種類不認得、同一種交兩份、內容空白（資料檔每次執行每種只收一份、不收空的）；
+    /// 講解例外：空白的當沒交、交兩份留第一份，都不算不合格（它不能影響審查）；
     /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::trouble`。短句空白的當沒交，不算不合格。
     /// 能不能自己做，與剩下的事（有一件不合格，`SaidLeftover::complete`，就整樣）不合格當沒交，不列進第二個值：這裡不知道這一格要不要交，
     /// 列進去的話別的流程順手多填、填壞的，整格會被判成讀不懂。該交的那格由 `gave.rs` 請 AI 補。
@@ -568,7 +576,12 @@ impl FormSaid {
         let mut bad = Vec::new();
         let mut texts: Vec<SaidText> = Vec::new();
         for (k, t) in good_rows::<SaidText>("texts", get("texts"), &mut bad) {
-            if !TEXT_KINDS.contains(&t.kind.as_str()) {
+            if t.kind == EXPLAIN {
+                // 講解交壞了當沒交：不能讓整份審查跟著讀不懂。
+                if !t.body.trim().is_empty() && !texts.iter().any(|b| b.kind == EXPLAIN) {
+                    texts.push(t);
+                }
+            } else if !TEXT_KINDS.contains(&t.kind.as_str()) {
                 bad.push(format!("texts 第 {k} 筆的 kind 不認得：{}", t.kind));
             } else if t.body.trim().is_empty() {
                 bad.push(format!("texts 第 {k} 筆的 body 是空的"));
@@ -805,6 +818,7 @@ pub struct Beat {
     /// AI 最後一次有輸出（不含「維持連線」）是幾點；還沒有過是空的。
     pub last_output_at: Option<Millis>,
     /// 這次執行起 AI 前讀到的訂閱帳號（`Launcher::account_from`）；讀不到是空的。控制程式只記第一次讀到的。
+    /// 做到一半換的不在這裡，看 `account_switch.rs`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     /// AI 最近一次報的額度（`Quota`）；還沒報過是空的。控制程式拿它更新帳號用量（有變才寫）。

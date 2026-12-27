@@ -83,7 +83,8 @@ export function playground(run, { madeBy = () => new Set(), wait = 2000 } = {}) 
     const r = (await read([`repos/${REPO}`])) ?? {};
     const wrong = r.id !== REPO_ID ? `編號 ${r.id}，應該是 ${REPO_ID}`
       : r.full_name !== REPO ? `名稱 ${r.full_name}`
-      : r.allow_auto_merge !== false ? '開了自動合併' : null;
+      : r.allow_auto_merge === true ? '開了自動合併'
+      : r.allow_auto_merge !== false ? '讀不到有沒有開自動合併' : null;
     if (wrong) throw new Halt(`要${what}之前查到的 repo 不是練習用的那個（${wrong}），什麼都沒動`);
   }
   // 每個會改東西的呼叫都從這裡出去。`mine` 回「不是這一條的」原因；`done` 看現況是不是已經是要的樣子。
@@ -137,9 +138,10 @@ export function playground(run, { madeBy = () => new Set(), wait = 2000 } = {}) 
 
   const before = (item, name) => (Object.hasOwn(item.before.flat, name) ? `${name} 在這一條開始之前就有` : null);
   const marksOf = (item, what, ...texts) => (marked(item.mark, ...texts) ? null : `${what}沒有這一條的記號`);
-  // 這個 PR 或 issue 是不是這一條開的；不是就回原因。
+  // 這個 PR 或 issue 是不是這一條開的；不是就回原因。只看分支名的那半要連來源 repo 一起比：外人的 fork 可以取一樣的分支名
+  // （fork 刪掉後 GitHub 回 `repo: null`，也當成不是）。
   const notMine = (item, kind, x) => before(item, `${kind}:${x.number}`)
-    ?? (kind === 'pr' && mineBranch(item, x.head.ref) ? null : marksOf(item, `#${x.number} `, x.title, x.body));
+    ?? (kind === 'pr' && x.head.repo?.full_name === REPO && mineBranch(item, x.head.ref) ? null : marksOf(item, `#${x.number} `, x.title, x.body));
 
   async function dropRef(item, kind, name) {
     const at = `git/ref/${kind === 'tag' ? 'tags' : 'heads'}/${enc(name)}`;

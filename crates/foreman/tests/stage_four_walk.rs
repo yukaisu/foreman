@@ -38,6 +38,7 @@ mod exec_file;
 mod fake_gitleaks;
 mod http_common;
 mod kill_common;
+mod store_common;
 mod walk_common;
 mod worker_common;
 

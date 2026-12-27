@@ -5,21 +5,25 @@ use super::extra::{Extra, Image};
 use crate::cmd_job::text::plain;
 use crate::engine::program::workspace::ci::stored;
 use crate::engine::program::workspace::collect::{SCOPE_NOTE, UI_CHANGED};
-use crate::store::facts::{MergeFacts, ReturnedBy};
+use crate::paused_work::Asked;
+use crate::store::facts::{MergeFacts, ReturnedBy, explain_shown};
 use crate::store::risk;
 use crate::store::said::TextRow;
 use crate::store::snap::{Side, Snap};
 use crate::store::{HistoryRow, JobId, Read, Readable, StoreError};
 use crate::web::files::encode;
-use foreman_core::decide::{Note, Status, Why};
+use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::said::TAKE;
 use foreman_core::table::{Body, CI_FILES, Value as Fact};
 use serde_json::{Value, json};
 
-/// 一件工作的面板（`outputs` 先空著），與它的產出資料夾。
+/// 一件工作的面板（`outputs`、`paused_work` 先空著）、它的產出資料夾、暫停中的話做到一半的程式要怎麼算。
 #[allow(clippy::type_complexity)]
-pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>, StoreError> {
+pub fn read(
+    s: &Snap,
+    id: JobId,
+) -> Result<Result<(Value, Option<String>, Option<Asked>), Miss>, StoreError> {
     let r = match s.job(id)? {
         None => return Ok(Err(Miss::NotFound(format!("沒有工作 {id}")))),
         Some(Read::Unreadable(u)) => return Ok(Err(Miss::Server(u.error.to_string()))),
@@ -35,6 +39,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
     };
     let (table, walked) = (s.panel_table(&r)?, s.walked(&r)?);
     let review = (table.as_ref().zip(walked.as_ref())).and_then(|(t, w)| w.review_shown(t, &texts));
+    let merge = s.merge_facts(&r, table.as_ref(), walked.as_ref())?;
     let pictures = |(n, images): &(i64, Vec<Image>)| {
         let images: Vec<Value> = images
             .iter()
@@ -57,7 +62,8 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         "review": review.map(|v| json!({
             "of": if v.of_code { "code" } else { "plan" }, "text": v.text.body, "sha": v.text.sha,
         })),
-        "facts": s.merge_facts(&r, table.as_ref(), walked.as_ref())?.map(|f| facts(&f)),
+        "explain": explain_shown(&r.row, review, merge.as_ref(), &texts).map(|t| json!({"text": t})),
+        "facts": merge.as_ref().map(facts),
         "mockup": extra.mockup.as_ref().map(pictures),
         "shots": shots,
         "outputs": null,
@@ -68,8 +74,9 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         "risk": risk(s, &r, &side)?,
         "denied": denied(s, id)?,
         CI_FILES: ci(&r, &texts),
+        "paused_work": null,
     });
-    Ok(Ok((panel, side.output_dir)))
+    Ok(Ok((panel, side.output_dir, Asked::of(s, &r)?)))
 }
 
 /// 合併卡「控制程式量到的」那一塊（格式說明「面板的欄位」`facts`）。不收 `Extra`：那裡面是 AI 寫的句子。
@@ -257,18 +264,26 @@ fn summary(
 }
 
 /// 完成條件：鎖住的照版號，還沒鎖的給草稿、標第 0 版（核准時看得到自己同意了哪幾條，使用者選的）。
-/// 逐條結果只認照這一版判的：條件改過之後，舊版判的不算數。
+/// 停在按核准會換條件的那一關也給草稿，`replaces` 說換掉第幾版、哪幾條是新的、哪幾條拿掉。
+/// 逐條結果只認照這一版判的：條件改過之後，舊版判的不算數。停在鎖條件的關卡時程式還沒照這份計畫寫，更早那次判的也不給。
 fn criteria(r: &Readable, extra: &Extra) -> Value {
-    let c = &r.row.job.criteria;
-    let (version, items) = match (&c.locked, &c.draft) {
-        (Some(l), _) => (l.version, &l.items),
-        (None, Some(draft)) => (0, draft),
-        (None, None) => return Value::Null,
+    let Some(shown) = shown_criteria(r.table.as_ref(), &r.row.job) else {
+        return Value::Null;
     };
-    let judged = extra
-        .judged
-        .as_ref()
-        .filter(|j| j.version == version && j.checks.len() == items.len());
+    let (version, items) = (shown.version, shown.items);
+    let replaces = shown
+        .replaces
+        .map(|old| json!({"version": old.version, "added": shown.added(), "gone": shown.gone()}));
+    let unbuilt = match &r.row.job.status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } => r.table.as_ref().is_some_and(|t| locks_criteria(t, *step)),
+        _ => false,
+    };
+    let last = extra.judged.as_ref().filter(|_| !unbuilt);
+    let judged = last.filter(|j| j.version == version && j.checks.len() == items.len());
     let items: Vec<Value> = items
         .iter()
         .enumerate()
@@ -281,9 +296,8 @@ fn criteria(r: &Readable, extra: &Extra) -> Value {
             })
         })
         .collect();
-    // 最後一次逐條判是照第幾版（沒判過是 null）：跟 `version` 不同時畫面說「上次是照第 N 版判的」。
-    let judged_version = extra.judged.as_ref().map(|j| j.version);
-    json!({"version": version, "items": items, "judged_version": judged_version})
+    // 最後一次逐條判是照第幾版（沒判過、停在鎖條件的關卡是 null）：跟 `version` 不同時畫面說「上次是照第 N 版判的」。
+    json!({"version": version, "items": items, "judged_version": last.map(|j| j.version), "replaces": replaces})
 }
 
 fn tests(side: &Side, extra: &Extra) -> Value {

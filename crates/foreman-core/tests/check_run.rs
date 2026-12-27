@@ -56,6 +56,43 @@ fn unreadable_report_goes_back_with_the_tail() {
     assert!(first(&killed).unwrap_err().contains("沒有結束碼"));
 }
 
+/// 一行 1 MB：留頭尾、寫明截掉幾字，退回給 AI 的整段原因也短。
+#[test]
+fn one_endless_line_is_cut_in_the_middle() {
+    let out = format!("頭{}尾", ".".repeat(1_000_000));
+    let t = tail(&out);
+    assert!(t.starts_with("頭...") && t.ends_with("...尾"), "{t}");
+    assert!(t.contains("…（這行太長，中間截掉 999002 字）…"), "{t}");
+    assert!(t.chars().count() < 1_100, "{}", t.chars().count());
+
+    let why = first(&attempt(101, Err("沒有回報檔"), &out)).unwrap_err();
+    assert!(why.chars().count() < 1_200, "{}", why.chars().count());
+}
+
+/// 20 行都很長：從最舊的整行丟、第一行寫丟了幾行，最後一行一定在。
+#[test]
+fn many_long_lines_drop_the_oldest() {
+    let out: Vec<String> = (1..=20)
+        .map(|i| format!("{i:02}{}", "字".repeat(898)))
+        .collect();
+    let t = tail(&out.join("\n"));
+    // 8,000 字放得下 8 行 900 字的。
+    let want = format!("（前面 12 行太長，沒列）\n{}", out[12..].join("\n"));
+    assert_eq!(t, want);
+}
+
+/// 剛好在上限的一字不變：一行 1,000 字、共 8 行；多一個字才截。
+#[test]
+fn output_at_the_limits_is_unchanged() {
+    let full = vec!["字".repeat(1000); 8].join("\n");
+    assert_eq!(tail(&full), full);
+    let line = "字".repeat(1001);
+    let want = format!("{0}…（這行太長，中間截掉 1 字）…{0}", "字".repeat(500));
+    assert_eq!(tail(&line), want);
+    let over = format!("多\n{full}");
+    assert_eq!(tail(&over), format!("（前面 1 行太長，沒列）\n{full}"));
+}
+
 #[test]
 fn exit_zero_and_no_red_is_clean() {
     let a = attempt(0, Ok(report(3, &[], &["c"])), "");

@@ -31,10 +31,11 @@ const CRITERIA_VERDICTS = codesIn(PANEL.find((r) => r.name === 'criteria').mean.
 const RISKS = codesIn(PANEL.find((r) => r.name === 'risk').mean.split('`value` 是')[1].split('，')[0]);
 const DENIED_LAYERS = codesIn(PANEL.find((r) => r.name === 'denied').mean.split('`layer` 誰擋的：')[1].split('，')[0]);
 const CI_WHAT = codesIn(PANEL.find((r) => r.name === 'ci_files').mean.split('`what` 是')[1].split('，')[0]);
+const PAUSED = codesIn(PANEL.find((r) => r.name === 'paused_work').mean.split('`state` 是')[1].split('，後兩種')[0]);
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 15);
+  assert.equal(PANEL.length, 17);
   assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -45,6 +46,7 @@ test('從格式說明讀到的表不是空的', () => {
   assert.deepEqual(RISKS, ['low', 'high']);
   assert.deepEqual(DENIED_LAYERS, ['list', 'claude_code']);
   assert.deepEqual(CI_WHAT, ['added', 'changed', 'deleted']);
+  assert.deepEqual(PAUSED, ['ready', 'stopping', 'unknown']);
 });
 
 const isInt = Number.isInteger;
@@ -83,6 +85,12 @@ function checkPanel(p, where) {
   for (const k of ['direction', 'plan']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
   if (p.review) { keysAre(p.review, ['of', 'text', 'sha'], `${where}.review`); assert.ok(['plan', 'code'].includes(p.review.of) && isStr(p.review.text) && isStr(p.review.sha), `${where}.review`); }
   for (const x of p.summary.deleted) { keysAre(x, ['test', 'why'], `${where}.summary.deleted`); assert.ok(isStr(x.test) && isStr(x.why), `${where} deleted 的型別`); }
+  if (p.explain) {
+    keysAre(p.explain, ['text'], `${where}.explain`);
+    assert.ok(p.explain.text === null || (isStr(p.explain.text) && p.explain.text), `${where} explain.text`);
+    // 後端只在跟得上一份過了的審程式時才給（`store/facts.rs` 的 `explain_shown`）。
+    assert.ok(p.review?.of === 'code' && p.facts?.review?.last === 'passed', `${where} 沒有過了的審程式卻有講解`);
+  }
   if (p.facts) {
     const f = p.facts;
     keysAre(f, ['changed_lines', 'review', 'returned', 'defaulted'], `${where}.facts`);
@@ -122,7 +130,13 @@ function checkPanel(p, where) {
     assert.ok(m.who === 'you' || m.read, `${where}.chat：AI 說的 read 一律是 true`);
   }
   if (p.criteria) {
-    keysAre(p.criteria, ['version', 'items', 'judged_version'], `${where}.criteria`);
+    keysAre(p.criteria, ['version', 'items', 'judged_version', 'replaces'], `${where}.criteria`);
+    if (p.criteria.replaces !== null) {
+      const { items, judged_version: judged, replaces, version } = p.criteria;
+      keysAre(replaces, ['version', 'added', 'gone'], `${where}.criteria.replaces`);
+      assert.ok(version === 0 && judged === null && isInt(replaces.version) && replaces.version > 0, `${where}.criteria.replaces`);
+      assert.ok(replaces.added.every((i) => isInt(i) && i >= 0 && i < items.length) && replaces.gone.every((t) => typeof t === 'string'), `${where}.criteria.replaces`);
+    }
     assert.ok(isInt(p.criteria.version) && p.criteria.items.length > 0, `${where}.criteria`);
     assert.ok(p.criteria.judged_version === null || isInt(p.criteria.judged_version), `${where}.criteria.judged_version`);
     for (const c of p.criteria.items) {
@@ -166,6 +180,14 @@ function checkPanel(p, where) {
       assert.ok(isStr(x.path) && isInt(x.line) && isStr(x.text), `${where}.ci_files 留意的行`);
     }
   }
+  if (p.paused_work) {
+    const w = p.paused_work;
+    keysAre(w, ['state', 'branch', 'at', 'fetch', 'on_github', 'unpushed', 'unsaved', 'unsolved', 'left_out', 'not_in', 'why'], `${where}.paused_work`);
+    assert.ok(PAUSED.includes(w.state) && typeof w.on_github === 'boolean' && typeof w.unsaved === 'boolean', `${where}.paused_work`);
+    assert.ok((w.unpushed === null || isInt(w.unpushed)) && w.unsolved.every(isStr) && w.left_out.every(isStr), `${where}.paused_work 的型別`);
+    assert.ok([w.at, w.not_in, w.why].every((v) => v === null || isStr(v)), `${where}.paused_work 的字`);
+    for (const k of ['branch', 'at', 'fetch']) assert.ok(w.state !== 'ready' || (isStr(w[k]) && w[k]), `${where}.paused_work：抓得到就要有 ${k}`);
+  }
 }
 
 function checkRevision(r, where) {
@@ -192,9 +214,10 @@ function checkRevision(r, where) {
   for (const c of [...r.cells.old, ...r.cells.new]) assert.ok([null, 'changed', 'added', 'removed'].includes(c.mark), `${where} mark ${c.mark}`);
 }
 
-// 每日整理那天：`{date, days, items}`，每則照「每日整理那天」那張表。
+// 每日整理那天：`{date, days, items, note}`，每則照「每日整理那天」那張表。
 function checkDigest(dp, date, where) {
-  keysAre(dp, ['date', 'days', 'items'], where);
+  keysAre(dp, ['date', 'days', 'items', 'note'], where);
+  assert.ok(dp.note === null || isStr(dp.note), `${where}.note`);
   assert.equal(dp.date, date, `${where} 的 date 跟鍵一樣`);
   assert.ok(dp.days.includes(date) && dp.days.every(isStr), `${where}.days 含這天`);
   for (const it of dp.items) {
@@ -413,6 +436,8 @@ test('做到好開著時：方向確認頁的「風險」寫計畫不會停下�
   assert.deepEqual(riskStop(off, { will_stop: true }), ['計畫寫好會先停下給你看。']);
   assert.equal(riskStop(off, { will_stop: false }).join(''), '所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式。');
   assert.equal(riskStop(off, { will_stop: null }), null);
+  // 完成條件核准過、又退回來確認方向的：條件變了還是會停，兩種「不停」都要講。
+  for (const job of [on, off]) assert.match(riskStop(job, { will_stop: false }, true).join(''), /核准過的完成條件有變會先停下。$/);
 });
 
 test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {

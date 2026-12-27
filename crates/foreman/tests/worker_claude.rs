@@ -26,7 +26,7 @@ use foreman::worker::message::{
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::{
-    DROP_AS, LEFTOVER_KINDS, LEFTOVERS, LINE_NAMES, LINES_FOR, MOCKUP, SHOTS, TEXT_KINDS,
+    DROP_AS, EXPLAIN, LEFTOVER_KINDS, LEFTOVERS, LINE_NAMES, LINES_FOR, MOCKUP, SHOTS, TEXT_KINDS,
 };
 use foreman_core::table::Value as FactValue;
 use serde_json::{Value, json};
@@ -776,7 +776,9 @@ fn filled_paths(form: &Value, at: &str, out: &mut BTreeSet<String>) {
 fn the_form_matches_the_shared_lists() {
     let schema: Value = serde_json::from_str(RESULT_SCHEMA).unwrap();
     let texts = &schema["properties"]["texts"]["items"]["properties"]["kind"]["enum"];
-    assert_eq!(texts, &serde_json::json!(TEXT_KINDS));
+    // 講解不在 `TEXT_KINDS`（步驟表不能叫別格交它），表格要另外收。
+    assert!(!TEXT_KINDS.contains(&EXPLAIN));
+    assert_eq!(texts, &serde_json::json!([TEXT_KINDS, &[EXPLAIN]].concat()));
     let left = &schema["properties"]["leftovers"]["items"]["properties"];
     assert_eq!(left["kind"]["enum"], serde_json::json!(LEFTOVER_KINDS));
     assert_eq!(left["drop_as"]["enum"], serde_json::json!(DROP_AS));
@@ -804,6 +806,42 @@ fn the_form_matches_the_shared_lists() {
     println!("交件表格 {} 個欄位，填滿的樣本都有", all.len());
 }
 
+/// 講解交壞了（空白、交兩份）只當沒交、留第一份，不讓說「過」的整份審查變成讀不懂；別種文字交壞照舊讀不懂。
+#[test]
+fn a_broken_explanation_never_spoils_the_review() {
+    let read = |texts: Value| {
+        let mut line: Value = serde_json::from_str(&fixture("result-form-full-handmade")).unwrap();
+        line["structured_output"]["texts"] = texts;
+        ClaudeCode.classify(&line.to_string())
+    };
+    let one = |kind: &str, body: &str| serde_json::json!({"kind": kind, "body": body});
+    let review = one("review", "沒有要改的");
+    for (more, kept) in [
+        (vec![one(EXPLAIN, " \n")], None),
+        (
+            vec![one(EXPLAIN, "第一份"), one(EXPLAIN, "第二份")],
+            Some("第一份"),
+        ),
+        (vec![one(EXPLAIN, ""), one(EXPLAIN, "好的")], Some("好的")),
+    ] {
+        let texts: Vec<Value> = std::iter::once(review.clone())
+            .chain(more.clone())
+            .collect();
+        let Line::Result(Outcome::Passed { .. }, _, _, form) = read(texts.into()) else {
+            panic!("講解交壞了，審查不能跟著不算：{more:?}");
+        };
+        assert_eq!(form.texts[0].body, "沒有要改的");
+        let got = form.texts.iter().find(|t| t.kind == EXPLAIN);
+        assert_eq!(got.map(|t| t.body.as_str()), kept, "{more:?}");
+        assert_eq!(form.texts.len(), 1 + usize::from(kept.is_some()));
+    }
+    let twice = read(serde_json::json!([review, review]));
+    assert!(
+        !matches!(twice, Line::Result(Outcome::Passed { .. }, ..)),
+        "{twice:?}"
+    );
+}
+
 /// 每個新欄位都填的那一份，逐欄讀得對；經過真的工人寫進結果檔、讀回來一樣。
 #[test]
 fn every_form_field_is_read_and_reaches_the_result_file() {
@@ -817,6 +855,10 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             SaidText {
                 kind: "handoff".to_string(),
                 body: "接著做測試".to_string(),
+            },
+            SaidText {
+                kind: "explain".to_string(),
+                body: "## 這是什麼\n一個匯出指令".to_string(),
             },
         ],
         summary: Summary {

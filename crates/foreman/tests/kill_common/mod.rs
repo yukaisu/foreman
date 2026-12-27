@@ -2,6 +2,7 @@
 //! 在跑的那一支 `foreman run`、被砍後什麼時候重起）、數到的事、砍控制程式、挑工人砍、
 //! 「砍控制程式再趁它停著砍工人」、同一件工作同時兩個工人的檢查。砍的規則只有這一份，兩支一起用。
 //! 每支自己的件數、表、動作串與查法留在各自的檔裡。
+//! 用的一方要一起引 `store_common`、`worker_common`。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use super::worker_common::{
@@ -402,6 +403,8 @@ pub fn kill_run(stage: &mut Stage, tally: &mut Tally, wait: Duration, down: Dura
         "第 {} 支不是被 SIGKILL 收掉的：{status:?}",
         stage.started
     );
+    // 鎖可能還沒放開，馬上起下一支會說「有人在寫」、起不來。
+    super::store_common::wait_lock_released(&stage.db);
     tally.run_kills += 1;
     tally.run_kills_with_worker += u32::from(with_worker);
     stage.restart_at = Some(Instant::now() + down);

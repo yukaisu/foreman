@@ -4,7 +4,7 @@
 //! - 寫只走 `writer`：要寫的程式先在資料檔旁邊的鎖檔掛上記號，同一時間只有一支掛得上；
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
-//!   `probe.rs`（查專案查到的）五個檔，後四個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）六個檔，後五個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 
 mod apply;
@@ -27,7 +27,7 @@ pub use apply::grant::{ThroughStop, through_stop};
 pub use apply::leftovers::{SMALL_FIX, skip_kind};
 
 use crate::cmd_job::shell_word;
-use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
+use foreman_core::decide::{Effect, Event, Job, Note, Refusal, ResolvedIn};
 use foreman_core::needs_you::YouNeed;
 use foreman_core::place::Place;
 use foreman_core::progress::Progress;
@@ -80,7 +80,7 @@ pub struct NewJob {
     pub brief: Brief,
 }
 
-/// 開工作時寫給 AI 看的三句，與對應的 GitHub 工作單，都選填。
+/// 開工作時寫給 AI 看的三句、對應的 GitHub 工作單、使用者懂多少與要懂到多深，都選填。
 /// JSON 長相是指令通道格式的一部分（`inbox/wire.rs`），改了那邊的格式號要加一。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +94,12 @@ pub struct Brief {
     /// 對應的 GitHub 工作單，同一個專案的號碼；合併後由程式寫進 PR 的那行關掉（`engine/program/github/body.rs`）。
     #[serde(default)]
     pub issue: Option<i64>,
+    /// 使用者現在懂多少、要懂到多深（`foreman_core::said` 的 `KNOW`、`DEPTH`），可以只給一個。清單外的字資料檔的 `CHECK` 不收。
+    /// 只有指令帶 `--now` 開的會給；在首頁決定要不要做的由 `Grasp` 寫。
+    #[serde(default)]
+    pub know: Option<String>,
+    #[serde(default)]
+    pub depth: Option<String>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -113,6 +119,24 @@ pub struct NewChild {
     pub title: Words,
     pub snapshot: Snapshot,
     pub given: BTreeMap<String, Value>,
+}
+
+/// 把每日整理的一則開成工作（`store/digest.rs`）。題目由 `crate::digest::brief` 組。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenDigest {
+    pub date: String,
+    pub key: String,
+    /// 沒有是空字串。
+    pub url: String,
+    pub brief: crate::digest::Brief,
+}
+
+/// 開好的、或本來就開過的那件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DigestOpened {
+    pub job: JobId,
+    pub version: i64,
+    pub new: bool,
 }
 
 /// 開一批子工作的結果。
@@ -215,7 +239,7 @@ pub struct MoveAct {
     pub mv: Move,
     pub actor: Actor,
     /// 網頁新工作那排（〔本週做〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
-    /// 只存、不影響流程；其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
+    /// 只有「懂透」會影響做法（審程式時多交一份講解，`facts::explains`），其餘只存；其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
     pub grasp: Option<Grasp>,
 }
 
@@ -1015,14 +1039,20 @@ pub struct JobRow {
     pub risk_why: Option<String>,
     /// 對應的 GitHub 工作單。
     pub issue: Option<i64>,
+    /// 要懂到多深（`foreman_core::said::DEPTH`）；沒標是 `None`。
+    pub depth: Option<String>,
 }
 
 impl JobRow {
-    /// 使用者自己寫過的字：標題、目標、說明。裡面出現過的詞不算黑話。
+    /// 使用者自己寫過的字：標題、目標、說明，加上鎖住的完成條件（他核准過或親手改的，重寫計畫時要逐字照抄）。裡面出現過的詞不算黑話。
     pub fn own_words(&self) -> String {
         let more = [&self.purpose, &self.about];
         let more = more.into_iter().flatten().map(String::as_str);
-        let all: Vec<&str> = std::iter::once(self.title.as_str()).chain(more).collect();
+        let locked =
+            (self.job.criteria.locked.iter()).flat_map(|l| l.items.iter().map(String::as_str));
+        let all: Vec<&str> = (std::iter::once(self.title.as_str()).chain(more))
+            .chain(locked)
+            .collect();
         all.join("\n")
     }
 }
@@ -1092,6 +1122,8 @@ pub struct Unreadable {
     pub risk_why: Option<String>,
     /// 對應的 GitHub 工作單。
     pub issue: Option<i64>,
+    /// 要懂到多深（`foreman_core::said::DEPTH`）；沒標是 `None`。
+    pub depth: Option<String>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,
@@ -1181,6 +1213,22 @@ pub struct PrSaid {
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是假。每次交回都整個換掉資料檔的 `prs.local_only`，不沿用舊值。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_only: bool,
+    /// `head` 比使用者同意的那一版只多了主分支的內容與解衝突的那幾處：只有等檢查判綠的那一刻可能有值
+    /// （`github/since_agreed.rs`），其他交回的、從資料檔讀出來的一律是 `None`。每次交回都整個換掉資料檔的 `prs.resolved`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<Box<Resolved>>,
+}
+
+/// 程式重算一次「使用者同意的那一版」跟主分支怎麼合，認得 PR 那一版只多了解衝突的那幾處（怎麼認見 `github/since_agreed.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolved {
+    /// 使用者同意的那一版。
+    pub from: String,
+    /// 比的是 PR 的哪一版。
+    pub at: String,
+    /// 併進來的主分支到哪個提交。
+    pub main: String,
+    pub places: Vec<ResolvedIn>,
 }
 
 /// 這台電腦最近一次整套檢查，結論是過（`Reader::last_full_local`）。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
@@ -1325,7 +1373,7 @@ pub enum Ledger {
     /// 確認工人不在了。
     Gone,
     /// 這次執行起 AI 前讀到的訂閱帳號。只在帳號欄還空著時寫：一次執行記的是開始時的帳號，
-    /// 跑到一半被切帳號工具換掉也不改。不變量放在寫入那句 SQL（`coalesce`），不靠呼叫的一方先讀再判；
+    /// 跑到一半被切帳號工具換掉也不改（換成哪個記在執行資料夾，`worker/account_switch.rs`）。不變量放在寫入那句 SQL（`coalesce`），不靠呼叫的一方先讀再判；
     /// 改成直接蓋掉 tests/store_runs.rs「帳號記上就不變」那列會紅。
     Account { account: String },
     /// 這次執行 AI 開場時報的模型，與那一格步驟表寫的模型（沒寫是 `None`）。只在還空著時寫，之後不改。

@@ -14,6 +14,7 @@
 //! （`sync_data` 之後的事，靠 SQLite 與作業系統）；流水帳寫到一半（幾乎砍不到，`ledger_tail.rs` 用造好的檔測）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod store_common;
 mod worker_common;
 
 use foreman::cmd_table::read_under;
@@ -340,6 +341,7 @@ fn killed_sixty_times_every_job_ends_and_nothing_is_done_twice() {
             progressed += 1;
         }
         gap_hits += done_outside_not_recorded(&p);
+        store_common::wait_lock_released(&p.db);
     }
     println!(
         "  {KILLS} 次都是被 kill -9 收掉的；其中 {progressed} 次那一段有往前走；中途補開過 {reopened} 批；砍在「外面做了、資料檔還沒記」的 {gap_hits} 次"

@@ -20,6 +20,10 @@ mod always_a_way_out;
 mod backup;
 #[path = "../backup_daily.rs"]
 mod backup_daily;
+#[path = "../backup_put_back.rs"]
+mod backup_put_back;
+#[path = "../backup_work.rs"]
+mod backup_work;
 #[path = "../batch_watch.rs"]
 mod batch_watch;
 #[path = "../board_plan.rs"]
@@ -80,10 +84,14 @@ mod cli_walk;
 mod control_lines;
 #[path = "../core_deps.rs"]
 mod core_deps;
+#[path = "../criteria_again.rs"]
+mod criteria_again;
 #[path = "../decoy_login.rs"]
 mod decoy_login;
 #[path = "../deps_allowlist.rs"]
 mod deps_allowlist;
+#[path = "../digest.rs"]
+mod digest;
 #[path = "../drop_tidy.rs"]
 mod drop_tidy;
 #[path = "../drop_tidy_flow.rs"]
@@ -126,6 +134,8 @@ mod github_refused;
 mod github_rerun;
 #[path = "../github_retry_note.rs"]
 mod github_retry_note;
+#[path = "../github_since_agreed.rs"]
+mod github_since_agreed;
 #[path = "../github_wait_conflict.rs"]
 mod github_wait_conflict;
 #[path = "../guard_ask.rs"]
@@ -216,6 +226,8 @@ mod outbound_real_gitleaks;
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../paused_work.rs"]
+mod paused_work;
 #[path = "../power_loss.rs"]
 mod power_loss;
 #[path = "../pr_issue.rs"]
@@ -290,6 +302,8 @@ mod stage_mark;
 mod stage_script;
 #[path = "../stats.rs"]
 mod stats;
+#[path = "../store_agreed.rs"]
+mod store_agreed;
 #[path = "../store_apply.rs"]
 mod store_apply;
 #[path = "../store_chat.rs"]

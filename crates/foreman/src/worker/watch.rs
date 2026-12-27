@@ -99,6 +99,7 @@ use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::read_file::{self, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
+use crate::store::facts::explains;
 use crate::store::probe::{PROBE_PROJECT, next_steps, not_ready};
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
@@ -125,8 +126,8 @@ use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, TAKE, lines_for,
-    reviews,
+    EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, TAKE,
+    lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
@@ -161,14 +162,7 @@ pub fn claim_work(
     created_at: Millis,
 ) -> Result<PathBuf, String> {
     let work = work_root.join(format!("j{job}"));
-    let owner = read_json::<Owner>(work_root, &format!("j{job}.owner"), OWNER_FORMAT);
-    if let Err(ReadError::Io(e)) = &owner {
-        return Err(format!(
-            "AI 資料夾 {} 的歸屬記號讀不到：{e}",
-            work.display()
-        ));
-    }
-    let ours = matches!(owner, Ok(Some(o)) if o.created_at == created_at);
+    let ours = owned_by(work_root, job, created_at)?;
     if !ours && std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some()) {
         let old = work_root.join(format!("j{job}.old-{}", super::run::now_ms()));
         std::fs::rename(&work, &old)
@@ -190,6 +184,18 @@ pub fn claim_work(
         .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
     write_owner(work_root, job, created_at)?;
     Ok(work)
+}
+
+/// `j<工作>.owner` 是不是寫著這一件（建立時間對得上）；不在、讀不懂都算不是，讀不到（磁碟的錯、權限）回錯。
+pub(crate) fn owned_by(work_root: &Path, job: JobId, created_at: Millis) -> Result<bool, String> {
+    let owner = read_json::<Owner>(work_root, &format!("j{job}.owner"), OWNER_FORMAT);
+    if let Err(ReadError::Io(e)) = &owner {
+        return Err(format!(
+            "AI 資料夾 {} 的歸屬記號讀不到：{e}",
+            work_root.join(format!("j{job}")).display()
+        ));
+    }
+    Ok(matches!(owner, Ok(Some(o)) if o.created_at == created_at))
 }
 
 /// 寫 `j<工作>.owner`（這個 AI 資料夾屬於哪一件工作）。`claim_work` 與巡查派工前的 `prepare_work` 共用。
@@ -285,6 +291,9 @@ pub struct Config {
     pub stop_deadline: Duration,
     /// 兩輪隔超過這麼久，算控制程式自己沒在看（補課）。
     pub away_grace: Duration,
+    /// 印給人照貼的指令後面接的「 --db <位置>」（前面帶一個空白、已經加好引號）；資料檔在預設位置時是空的。
+    /// `Config::new` 給空的，`foreman run` 填（`cmd_run.rs`）。
+    pub db_note: String,
     /// 放產出資料夾的上層（`foreman run --outputs`，`outputs.rs`）。空的（舊測試建的 `Config`）照改前：
     /// 派工單不帶暫存處，工人不複製、巡查不放。
     pub outputs_root: Option<PathBuf>,
@@ -414,6 +423,7 @@ impl Config {
             // 巡查正常每秒一輪，隔了 30 秒一定是控制程式自己停過（被砍重啟、機器睡眠）。跟巡查判時限用同一個門檻。
             // 什麼時候調：巡查不再是每秒一輪、間隔可能超過幾秒時，要改成跟巡查間隔一起算；必須比 `lease` 短。
             away_grace: Duration::from_millis(engine::BACK_GAP.unsigned_abs()),
+            db_note: String::new(),
             outputs_root: None,
             github: GithubMode::Fake { state: fake_github },
             github_poll_ms: None,
@@ -1524,6 +1534,7 @@ impl<V: Services> Watcher<V> {
             wait_after_result_ms: self.config.wait_after_result_ms,
             outage_wait_ms: self.config.outage_wait_ms,
             account_limit_ms: None,
+            account_every_ms: None,
             // 不收改檔的表：AI 自己的資料夾都是草稿（複製進來的專案、中間檔），不取回也不跟它交的清單比。
             collect: if table.no_changes {
                 CollectKind::Off
@@ -1568,6 +1579,7 @@ impl<V: Services> Watcher<V> {
             rules_note: self.config.rules_note && !table.redteam,
             check_first: (self.reader.checks_first(job, table, step))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
+            explain: explains(&r.row, table, step),
             watch,
             pr_title,
         })
@@ -2129,6 +2141,11 @@ impl<V: Services> Watcher<V> {
         } else {
             (Vec::new(), false)
         };
+        let agreed = if action == github::WAIT_CI {
+            self.reader.agreed(job).map_err(later)?
+        } else {
+            None
+        };
         let (local, red) = if matches!(action, github::WAIT_CI | github::MERGE) {
             self.reader.last_full_local(job).map_err(later)?
         } else {
@@ -2142,6 +2159,7 @@ impl<V: Services> Watcher<V> {
             title,
             issue: None,
             approved,
+            agreed,
             carried_allowed,
             looked: String::new(),
             asks_ci: false,
@@ -2199,7 +2217,8 @@ impl<V: Services> Watcher<V> {
             return None;
         }
         let me = self.me(now, false);
-        gate::judge(now, &stopped, &me).or_else(|| gate::judge_near(now, &near, me.as_ref().ok()?))
+        gate::judge(now, &stopped, &me, &self.config.db_note)
+            .or_else(|| gate::judge_near(now, &near, me.as_ref().ok()?))
     }
 
     /// 看電腦放行（`queue.rs`）：這一步要排、還沒輪到就回原因。不用等電腦的只有叫 AI 的步驟，而且是你剛回話或剛答了題：
@@ -2336,7 +2355,7 @@ impl<V: Services> Watcher<V> {
             account: account.to_string(),
             at: now,
             usage: gate::usage_of(quota),
-            stop: stop.then(|| gate::stop_of(now, account, quota)),
+            stop: stop.then(|| gate::stop_of(now, account, quota, &self.config.db_note)),
         };
         match self.handle.account(w) {
             Ok(_) => {
@@ -2806,6 +2825,7 @@ impl<V: Services> Watcher<V> {
                 title: None,
                 issue: None,
                 approved: Vec::new(),
+                agreed: None,
                 carried_allowed: false,
                 looked: String::new(),
                 asks_ci: false,
@@ -3123,6 +3143,12 @@ impl<V: Services> Watcher<V> {
         if self.record_chat(r.job, news).is_err() {
             return Flow::Closed;
         }
+        let overdue = !catch_up && lease.is_some_and(|l| l < now);
+        if !overdue && self.stop_asked.get(&unit).is_some_and(|a| a.ok.is_none()) {
+            // 又有回報了，先前沒收下的請停不算數：留著的話下次要停它時會當成早就滿 30 秒、直接強制砍
+            // （tests/watch_tick.rs 第 98 列守）。放在第 3 步前面：問不到名單的那幾輪也要清（第 98b 列守）。
+            self.stop_asked.remove(&unit);
+        }
         // 第 3 步：問不到系統就不判。
         let Some(alive) = alive else {
             return Flow::Next;
@@ -3138,7 +3164,7 @@ impl<V: Services> Watcher<V> {
             }
             return self.lost(now, r, false);
         }
-        if !catch_up && lease.is_some_and(|l| l < now) {
+        if overdue {
             if !self.stop_asked.contains_key(&unit) {
                 self.current.lease_expired_alive += 1;
                 self.current.expired.push(Mark {
@@ -3161,10 +3187,6 @@ impl<V: Services> Watcher<V> {
                     Sent::Refused | Sent::Retry => {}
                 }
             }
-        } else if self.stop_asked.get(&unit).is_some_and(|a| a.ok.is_none()) {
-            // 又有回報了，先前沒收下的請停不算數：留著的話下次要停它時會當成早就滿 30 秒、直接強制砍
-            // （tests/watch_tick.rs 第 98 列守）。
-            self.stop_asked.remove(&unit);
         }
         Flow::Next
     }
@@ -3913,6 +3935,12 @@ fn risk_text(
     let changed = (origin.filter(|o| o.by_you)).and_then(|o| o.first.zip(risk::value(&row.job)));
     let now = changed.map(|(_, now)| now);
     let gate = plan_gate(table, &row.job.facts).map_err(|e| e.to_string())?;
+    // 說了不會停、或還不知道停不停的才要講例外；本來就會停、或沒有那一關的不講。
+    let passes = match gate {
+        PlanGate::NoPlan | PlanGate::NoGate => false,
+        PlanGate::Stops { .. } => through,
+        PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
+    };
     let mut text = match gate {
         PlanGate::NoPlan => return Ok(None),
         PlanGate::NoGate => {
@@ -3939,6 +3967,9 @@ fn risk_text(
             format!("計畫會不會停在「{title}」給使用者看，要看之後算出的 {fact}。\n")
         }
     };
+    if passes && row.job.criteria.locked.is_some() {
+        text.push_str("例外：完成條件核准過，重寫後跟核准過的不同時，一定會先停下給使用者看。\n");
+    }
     let given: Vec<String> = (row.job.facts.iter())
         .map(|(name, v)| match v {
             Value::Bool(b) => format!("{name} 是 {b}"),
@@ -4157,7 +4188,7 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         .collect();
     if let Some(form) = &finish.form {
         out.texts = (form.texts.iter())
-            .filter(|t| order.gives.contains(&t.kind))
+            .filter(|t| order.gives.contains(&t.kind) || (order.explain && t.kind == EXPLAIN))
             .map(|t| (t.kind.clone(), t.body.clone()))
             .collect();
         out.lines = (form.summary.lines().into_iter())

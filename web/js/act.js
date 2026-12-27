@@ -46,7 +46,7 @@ export const ACTIONS = {
   B46: ['week_summary_edit'],
   B47: ['rule_enforce', 'rule_observe_more', 'rule_retire', 'rule_ack', 'rule_keep', 'rule_reenforce', 'rule_fix_line'],
   B48: ['note_to_job', 'note_merge_into', 'note_later', 'note_delete'],
-  B49: ['digest_react'],
+  B49: ['digest_react', 'digest_seen'],
   B51: ['main_merge_agree'],
   B52: ['auto_main_merge'],
   B53: ['said_confirm'],
@@ -192,7 +192,15 @@ export const needsConfirm = (me) => isTwice(me.code, me.variant);
 export function disarm(me) {
   if (armed && (!me || armed.id === idOf(me))) {
     armed = null;
+    forgetNeed();
     deps.redraw();
+  }
+}
+// 「先寫一句原因再送」跟著原因框走：框收起來、或重新按第一下就忘掉。留著的話會改寫在按鈕下面，整排往上跳。
+function forgetNeed() {
+  for (const [key, r] of results) if (r?.text === NEED_REASON) {
+    if (r.was) results.set(key, { ...r, phase: 'gone', text: '', look: 'bad' });
+    else results.delete(key);
   }
 }
 // 跳出確認後再點一次同一個勾選框是收起；離第一下太近的不收：手滑連點兩下，框才不會開了又關、看起來像沒反應。
@@ -225,7 +233,7 @@ export function dropFilled(key) {
 
 // 沒送出、只提醒一句的字（「先寫一句再送」），只在面板底部看得到。跟結果分開記：旁邊還沒看過的「沒成功」、別顆的「處理中…」不能被它蓋掉。
 // 記下來才寫：只寫在畫面上的話，一重畫整行不見，按鈕就往下掉。box 是在叫人寫哪一格（打字格的鍵）：那格的字改過了，下次重畫就看不見。
-const NEED_REASON = '先寫一句原因再送';
+export const NEED_REASON = '先寫一句原因再送';
 const hints = new Map();
 export function hint(job, text, box = null) {
   const key = `job:${job.id}`;
@@ -247,6 +255,7 @@ export const dropHint = (job) => hints.delete(`job:${job.id}`);
 const vanish = (r) => (r.phase === 'gone' ? r : { ...r, phase: 'gone', text: '', was: r.text, look: r.phase });
 // 按第一下時收掉同一件上一次的「完成」「內容剛更新」與提醒：跟〔確定…？〕並排會以為這一顆已經送出。
 function clearSaid(key) {
+  forgetNeed();
   const r = results.get(key);
   if (r?.phase === 'ok' || r?.text === CHANGED_TEXT) results.set(key, vanish(r));
   if (hints.has(key)) hints.set(key, vanish(hints.get(key)));
@@ -293,7 +302,9 @@ export async function press(me) {
     if (!reason) {
       // 沒寫原因按確定：不送，寫一句說為什麼沒反應；原因框照樣開著。別顆的提醒先收掉，不然兩句並排不知道寫哪格。
       clearSaid(scopeOf(me));
-      results.set(scopeOf(me), { code: me.code, phase: 'bad', text: NEED_REASON });
+      const old = results.get(scopeOf(me));
+      const was = old?.text || old?.was;
+      results.set(scopeOf(me), { code: me.code, phase: 'bad', text: NEED_REASON, ...(was ? { was } : {}) });
       deps.redraw();
       return 'need_reason';
     }
@@ -446,6 +457,31 @@ export async function markSeen(job) {
   return true;
 }
 
+// 每日整理那天看過了（B49 `digest_seen`）：那天的內容畫出來時自動送，送的條件同 markSeen；同一天送成功一次就不再送。
+// 沒成功不說、當下也不重抓重畫（畫一次就會再送一次，會停不下來），等下次重畫再送。最新那天的黃點還亮著才重抓整包。
+const digestSent = new Set();
+export async function markDigestSeen(date) {
+  const v = deps.getView();
+  if (v?.transport !== 'up' || v.snapshot?.paired !== true || v.snapshot?.buttons_open !== true || digestSent.has(date)) return false;
+  digestSent.add(date);
+  let reply = null;
+  try {
+    reply = await deps.send({ format: 4, button: 'B49', action: 'digest_seen', job: null, version: null, check: null, input: { date } });
+  } catch {}
+  if (reply?.ok !== true) {
+    digestSent.delete(date);
+    return false;
+  }
+  const latest = deps.getView()?.snapshot?.digest;
+  if (latest?.date === date && latest.seen === false) {
+    try {
+      await deps.reload();
+    } catch {}
+    deps.redraw();
+  }
+  return true;
+}
+
 // 測試用：清掉所有狀態。
 export function resetAct() {
   turned.clear();
@@ -458,4 +494,5 @@ export function resetAct() {
   armed = null;
   answered.clear();
   seenSent.clear();
+  digestSent.clear();
 }

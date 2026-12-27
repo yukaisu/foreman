@@ -282,6 +282,7 @@ impl Site {
             title: None,
             issue: None,
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
+            agreed: None,
             carried_allowed: action == "merge",
             // 當成使用者看過現在這份 `.github/` 改動；要驗沒看過的，測試自己改這一欄。
             looked: if action == "push-branch" {
@@ -367,7 +368,7 @@ impl Site {
                 None => std::fs::remove_file(full).unwrap(),
             }
         }
-        sh_git(&tmp, &["add", "-A"]);
+        sh_git(&tmp, &["add", "-A", "-f"]);
         sh_git(
             &tmp,
             &["commit", "-q", "-m", &format!("別件先合進主分支 {tag}")],
@@ -409,7 +410,7 @@ impl Site {
 
     /// 別人那一份裡改好的存成一個提交推上去。回那一個提交。
     pub fn push_from(&self, tmp: &Path, b: &str, message: &str) -> String {
-        sh_git(tmp, &["add", "-A"]);
+        sh_git(tmp, &["add", "-A", "-f"]);
         sh_git(tmp, &["commit", "-q", "-m", message]);
         sh_git(tmp, &["push", "-q", "origin", b]);
         sh_git(tmp, &["rev-parse", "HEAD"]).trim().to_string()

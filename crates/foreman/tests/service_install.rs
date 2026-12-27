@@ -967,6 +967,88 @@ fn add_backups_matches_a_fresh_install_and_replaces_the_old_place() {
     assert_eq!(now(), edited, "手改過的被動了");
 }
 
+/// `--digest` 補進服務檔（`service add-digest`）：三種參數不管先補哪個，都跟用同樣參數重裝的一字不差；
+/// 再補一次不變、不一樣就換掉並回舊的；手改過的不動。
+#[test]
+fn add_digest_matches_a_fresh_install_whichever_comes_first() {
+    use foreman::cmd_service::{
+        Owned, Places, Unit, add_digest, owned, unit_text, with_backups, with_digest, with_gitleaks,
+    };
+    let base = Unit::new(
+        Path::new("/opt/run foreman/bin/foreman"),
+        Path::new("/d/out.log"),
+        Path::new("/d/tables"),
+        Path::new("/d/foreman.db"),
+    )
+    .unwrap();
+    // 值裡夾著別的旗標、空白、`%`、`$`、反斜線：不能認錯段落。
+    let odd =
+        |flag: &str| format!(r#"/a b/%h $X/x --digest "y" --gitleaks "z" --backups "w" {flag}\"#);
+    let (b, g) = (odd("b"), odd("g"));
+    // 每日整理那格不夾 ` --gitleaks `：`with_gitleaks` 看到這幾個字就當成補過了，真的路徑不會有。
+    let d = r#"/a b/%h $X/x --digest "y" --backups "w"\"#.to_string();
+    let unit = |has: [bool; 3], digest: &str| {
+        unit_text(&Unit {
+            backups: has[0].then(|| b.clone()),
+            gitleaks: has[1].then(|| g.clone()),
+            digest: has[2].then(|| digest.to_string()),
+            ..base.clone()
+        })
+    };
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut has = [false; 3];
+        let mut text = unit(has, &d);
+        for which in order {
+            text = match which {
+                0 => with_backups(&text, &b).unwrap().unwrap().0,
+                1 => with_gitleaks(&text, &g).unwrap().unwrap(),
+                _ => with_digest(&text, &d).unwrap().unwrap().0,
+            };
+            has[which] = true;
+            assert_eq!(text, unit(has, &d), "照 {order:?} 補到 {which}");
+        }
+        assert_eq!(owned(&text), Owned::Ours);
+        assert_eq!(with_digest(&text, &d).unwrap(), None, "再補一次該不變");
+        let (moved, old) = with_digest(&text, "/new").unwrap().unwrap();
+        assert_eq!((moved, old), (unit(has, "/new"), Some(d.clone())));
+    }
+
+    let dir = temp_dir("add-digest");
+    let units = dir.join("config/systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    let places = Places {
+        runtime: None,
+        config: Some(units.clone()),
+        home: Some(dir.join("home")),
+        path: None,
+    };
+    let sys = Systemctl::with_program("true");
+    let file = units.join("fmsvc-x.service");
+    let add = |to: &str| add_digest("fmsvc-x", false, Path::new(to), &places, &sys);
+    let now = || std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, unit([false; 3], "")).unwrap();
+    // 資料夾現在不在也收：首頁會自己寫找不到。
+    for (to, code, want) in [
+        ("/days", 0, "/days"),
+        ("/new", 0, "/new"),
+        ("days", 2, "/new"),
+    ] {
+        assert_eq!(add(to), code, "{to}");
+        assert_eq!(now(), unit([false, false, true], want), "{to}");
+    }
+    let edited = now().replace("RestartSec=1", "RestartSec=5");
+    std::fs::write(&file, &edited).unwrap();
+    assert_eq!(add("/days"), 1);
+    assert_eq!(now(), edited, "手改過的被動了");
+}
+
 /// 停了的通知補進已經裝好的服務（`service add-down-notice`）：兩份都跟用同樣參數重裝的一字不差；
 /// 少一份補那份、只補了送通知那份也重新載入、都對就什麼都不做；哪一份被手改過都不動。
 #[test]

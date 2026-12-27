@@ -14,7 +14,7 @@
 //! - 停在收尾（`Why::WrapUp`）也回 None：剩下的事集中在一處談，工作放在「在等」組。
 //! - 一件現在最多一類在等你（選一個只在跑的時候、其他只在停下時），所以不做「同一件還有哪幾類」。
 
-use crate::decide::{Event, Job, Status, Why, decide, holds};
+use crate::decide::{Event, Job, Status, Why, decide, holds, locks_criteria, replaces_locked};
 use crate::table::{
     Body, CI_FILES, CONFIRM_START, FactType, OUTSIDE, OVER_SIZE, Table, Value, WRAP_UP,
 };
@@ -150,6 +150,8 @@ pub fn merge_ahead(table: &Table, status: &Status) -> bool {
 
 /// 從現在這格（含）往後，還會問你的哪幾關（只算〔做到好〕確認句要講的四種），照表的順序。
 /// 那關的條件有一條已經有值、而且不成立的不算（會跳過）；資料還沒有值的算有：寧可多講一關。
+/// 核准計畫那關另有一種 `approve_plan_changed`：核准過的完成條件變了要停，做到好、風險低都不代過。停在那格時看真的變了沒；
+/// 還沒走到時，條件鎖過就算（重寫中的計畫還沒交，看不出會不會變），平常會跳過的也列。
 pub fn gates_ahead(table: &Table, job: &Job) -> Vec<&'static str> {
     let from = match &job.status {
         Status::Pending => 0,
@@ -182,9 +184,18 @@ pub fn gates_ahead(table: &Table, job: &Job) -> Vec<&'static str> {
         | GateAsk::WrapUp
         | GateAsk::Unknown => None,
     };
+    let here = |step: usize| matches!(&job.status, Status::WaitingYou { step: at, why: Why::Gate, .. } if *at == step);
+    let may_change = |step: usize| {
+        if here(step) {
+            return replaces_locked(table, job, step);
+        }
+        locks_criteria(table, step) && job.criteria.locked.is_some()
+    };
     (from..table.steps.len())
-        .filter(|&step| !skipped(step))
-        .filter_map(told)
+        .filter_map(|step| match told(step) {
+            Some("approve_plan") if may_change(step) => Some("approve_plan_changed"),
+            what => what.filter(|_| !skipped(step)),
+        })
         .collect()
 }
 

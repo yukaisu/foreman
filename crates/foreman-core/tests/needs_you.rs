@@ -10,6 +10,7 @@
 //! 回的類別跟畫面格式說明對不對得上（`crates/foreman/tests/needs_you_format.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman_core::criteria::Locked;
 use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Event, Job, Status, Why, decide, new_job};
 use foreman_core::needs_you::{
@@ -803,5 +804,60 @@ fn what_is_still_ahead_follows_the_real_tables() {
         let mut job = fresh(&full);
         job.status = status;
         assert!(gates_ahead(&full, &job).is_empty());
+    }
+}
+
+/// 核准過完成條件之後，後面那關換一個代號（做到好、風險低都不代過）：重寫中的計畫還沒交、看不出會不會變，先列；
+/// 停在那一關時看真的變了沒。風險低平常會跳過，條件變了一樣列。
+#[test]
+fn a_changed_plan_is_told_apart_from_a_plain_approval() {
+    let path = format!(
+        "{}/../../tables/code-change.toml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let t = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let step = |id: &str| t.steps.iter().position(|s| s.id == id).unwrap();
+    let list = |s: &str| vec![s.to_string()];
+    let gate = |id| Status::WaitingYou {
+        step: step(id),
+        run: 1,
+        why: Why::Gate,
+    };
+    let writing = Status::Running {
+        step: step("plan"),
+        run: 1,
+    };
+    for risk in ["low", "high"] {
+        let given = BTreeMap::from([
+            ("touches_ui".to_string(), Value::Bool(false)),
+            ("risk".to_string(), Value::Str(risk.to_string())),
+        ]);
+        let mut job = new_job(&t, given).unwrap();
+        let version = 1;
+        let mut ahead = |status: &Status, locked: bool, draft: Option<&str>| {
+            job.status = status.clone();
+            job.criteria.locked = locked.then(|| Locked {
+                version,
+                items: list("甲"),
+            });
+            job.criteria.draft = draft.map(list);
+            gates_ahead(&t, &job)
+        };
+        let plain: &[&str] = if risk == "low" {
+            &[]
+        } else {
+            &["approve_plan"]
+        };
+        let changed = ["approve_plan_changed"];
+        assert_eq!(ahead(&writing, false, None), plain, "{risk} 第一次寫");
+        assert_eq!(ahead(&writing, true, None), changed, "{risk} 正在重寫");
+        let at = gate("approve-plan");
+        assert_eq!(ahead(&at, true, Some("乙")), changed, "{risk} 變了");
+        assert_eq!(ahead(&at, true, None), plain, "{risk} 沒變");
+        let after = Status::Running {
+            step: step("implement"),
+            run: 1,
+        };
+        assert!(ahead(&after, true, None).is_empty(), "{risk} 已經過了");
     }
 }

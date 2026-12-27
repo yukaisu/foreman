@@ -659,3 +659,55 @@ fn the_control_program_treats_unknown_or_mismatched_criteria_as_locked() {
     // 其他要求照 `Ask::kind` 直接回。
     assert_eq!(kind(&Ask::WebPair), Kind::Authority);
 }
+
+/// 計畫重寫後停在核准那關：看得到新交的還沒換上、改的是新的那份、核准印換成第幾版。
+#[test]
+fn a_rewritten_plan_says_what_waits_and_what_got_replaced() {
+    let p = site("again");
+    let code = "id = \"code\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    let back = format!("{code}on_fail = {{ back_to = \"plan\", max = 1 }}\n");
+    assert_eq!(TABLE.matches(code).count(), 1);
+    std::fs::write(p.dir.join("t/crit.toml"), TABLE.replace(code, &back)).unwrap();
+    let job = p.locked();
+    let (run, reason) = (p.run_no(job), "計畫做不出來".to_string());
+    p.program(job, Event::Failed { run, reason }).unwrap();
+    let report = Report {
+        criteria: Some(vec!["新的一條".to_string()]),
+        judged: None,
+    };
+    p.pass(job, report);
+
+    let show = p.ok(&["job", "show", "1"]).out;
+    let line = "完成條件：第 1 版（2 條），另有新交的 1 條，還沒換上";
+    assert!(show.contains(line), "{show}");
+    let all = p.ok(&["job", "criteria", "1"]).out;
+    let waits = "另有新交的 1 條，還沒換上（走到鎖條件的關卡、你核准了才換）：\n  1. 新的一條\n";
+    assert!(all.ends_with(waits), "{all}");
+
+    let file = p.file("mine.txt", "新的一條\n我加的\n");
+    let seen = p.version(job);
+    let set = p.ok(&[
+        "job",
+        "criteria",
+        "1",
+        "--set",
+        &file,
+        "--why",
+        "少一條",
+        "--seen",
+        &seen,
+    ]);
+    let edited = "改了：工作 1 新交的完成條件換成 2 條，核准時換掉第 1 版";
+    assert!(set.out.starts_with(edited), "{}", set.out);
+    assert_eq!(p.read(job).row.job.criteria.locked.unwrap().version, 1);
+
+    let seen = p.version(job);
+    let ok = p.ok(&["job", "approve", "1", "--seen", &seen]).out;
+    let done = "完成條件換成第 2 版（2 條）；第 1 版留在歷史裡，之後要改用 foreman job criteria 1";
+    assert!(ok.contains(done), "{ok}");
+    let all = p.ok(&["job", "criteria", "1"]).out;
+    assert!(
+        all.starts_with("完成條件第 2 版（2 條），剛剛核准第 2 格 ok 時鎖住\n"),
+        "{all}"
+    );
+}
