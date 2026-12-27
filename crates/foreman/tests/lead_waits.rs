@@ -2,7 +2,8 @@
 //! 最該守住的是：等過的那件被放棄之後，它改不出「什麼都不用等、自己開始」。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；會不會自己開始那幾段跑真的巡查。AI 不真的起，叫起來與看完由測試照 `Event` 送。
-//! 先後本身的規則一條一條在 `store_rearrange.rs`；收到一半出錯在這裡測；真的砍掉控制程式再重開還沒測，題目也還沒教 AI 怎麼寫。
+//! 先後本身的規則一條一條在 `store_rearrange.rs`；收到一半出錯在這裡測；真的砍掉控制程式再重開在 `lead_wake.rs`。
+//! 正式的題目檔（`tables/prompts/lead-wake.md`）教怎麼改的那一節也在這裡查：例子真的改得成、數字與欄位名跟程式一樣。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -15,8 +16,9 @@ use foreman::engine::{Engine, NoHand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, Applied, By, CHANGE_EACH, CHANGE_KIND, Changed, JobId, JobRow, MarkAct, NewJob, Opening,
-    Publish, REASON_MAX, Rearrange, RearrangeAct, StoreError, Words,
+    ADD_AGAIN_MIN, Actor, Applied, By, CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND, Changed, JobId,
+    JobRow, MarkAct, NewJob, Opening, Publish, REASON_MAX, Rearrange, RearrangeAct, StoreError,
+    Words,
 };
 use foreman_core::decide::{ChildSpec, Event, Note, Status, Why};
 use foreman_core::table::Value;
@@ -705,4 +707,65 @@ fn cut_off_halfway_leaves_nothing_and_the_same_result_works_again() {
     let all = Reader::open(&w.db).unwrap().history(job).unwrap();
     let ours = |n: &Note| matches!(n, Note::WaitsChanged { by_ai: true, .. });
     assert_eq!(all.iter().filter(|h| ours(&h.note)).count(), 1);
+}
+
+const PROMPT: &str = include_str!("../../../tables/prompts/lead-wake.md");
+
+/// 題目檔「改底下的工作要等誰」那一節。
+fn taught() -> &'static str {
+    let (_, rest) = PROMPT.split_once("\n## 改底下的工作要等誰\n").unwrap();
+    rest.split("\n## ").next().unwrap()
+}
+
+/// 題目裡的例子只把編號換成真的，配一件要加的一起交，就改得成。
+#[test]
+fn the_example_in_the_prompt_really_changes() {
+    let w = World::new("example");
+    let (old, more) = (w.kid("欄位", &[]), w.kid("新欄位", &[]));
+    let job = w.kid("匯出檔案", &[old]);
+    let text = taught();
+    let from = text.find(r#"{"table":"改先後""#).unwrap();
+    let to = from + text[from..].find("}}").unwrap() + 2;
+    let mut spec: ChildSpec = serde_json::from_str(&text[from..to]).unwrap();
+    let fields: Vec<&str> = spec.facts.keys().map(String::as_str).collect();
+    assert!(CHANGE_FIELDS.iter().all(|f| fields.contains(f)));
+    assert_eq!(spec.facts["工作"], Value::Int(23));
+    spec.facts.insert("工作".into(), Value::Int(job));
+    for (field, was, id) in [("等", "22", more), ("不等", "21", old)] {
+        let Some(Value::Str(v)) = spec.facts.get_mut(field) else {
+            panic!("例子沒寫「{field}」");
+        };
+        assert!(v.contains(was), "{v}");
+        *v = v.replace(was, &id.to_string());
+    }
+    w.changed(vec![spec, add("補舊資料")], job, &[more, job + 1]);
+}
+
+/// 題目與 README 寫的上限、分鐘、字數、欄名跟程式用的是同一組。
+#[test]
+fn the_numbers_taught_match_the_code() {
+    let text = taught();
+    let [job, waits, not, reason] = CHANGE_FIELDS;
+    for want in [
+        format!("`table` 固定寫 `{CHANGE_KIND}`"),
+        format!("只收這四欄：`{job}`、`{reason}` 必填，`{waits}`、`{not}` 至少寫一個。"),
+        format!("`{reason}` 最多 {REASON_MAX} 字。"),
+        format!("- 一次最多 {CHANGE_EACH} 筆，"),
+        format!("{ADD_AGAIN_MIN} 分鐘後再叫你一次。"),
+    ] {
+        assert!(text.contains(&want), "題目檔沒有「{want}」");
+    }
+    let readme = include_str!("../../../README.md");
+    let want = format!("一次最多改 {CHANGE_EACH} 件工作的先後");
+    assert!(readme.contains(&want), "README 沒有「{want}」");
+}
+
+/// 底下全部結束時，題目請 AI 對著目標寫：做到哪些、還沒做到的、建議結束還是再加。
+#[test]
+fn the_prompt_asks_for_a_summary_when_all_is_done() {
+    let line = (PROMPT.lines()).find(|l| l.starts_with("因為底下的工作全部結束了而叫你時"));
+    let line = line.expect("沒有「全部結束」那段");
+    for want in ["目標", "做到哪些", "看不出來", "建議結束", "再加什麼"] {
+        assert!(line.contains(want), "沒寫「{want}」：{line}");
+    }
 }

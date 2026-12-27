@@ -752,7 +752,7 @@ fn the_numbers_taught_match_the_code() {
 
 #[test]
 fn the_prompt_names_the_four_things_it_may_not_do() {
-    let line = (taught().lines()).find(|l| l.starts_with("不歸你做的："));
+    let line = (PROMPT.lines()).find(|l| l.starts_with("不歸你做的："));
     let line = line.expect("沒有「不歸你做的」那段");
     for want in [
         "放棄工作",
@@ -786,6 +786,7 @@ fn the_shipped_lead_teaches_how_to_add() {
     let (lead, _) = brief(&w.reader(), NOW, &r, prompt).unwrap();
     let add = lead.may_add.expect("題目沒教怎麼加");
     assert_eq!((add.left, add.tables.len()), (ADD_EACH, MAY_OPEN.len()));
+    assert!(add.change, "題目沒教怎麼改先後");
 }
 
 /// 題目裡的例子照抄就開得成：兩件，第二件等底下那件與第一件。

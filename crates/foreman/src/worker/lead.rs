@@ -2,13 +2,15 @@
 //!
 //! 印的與記成看過的是同一次讀取算出來的，一起存進派工單；收結果只認那一張，途中發生的留給下一次。
 
+use super::chat::cut;
 use super::message::{ChatLine, Finish, LeadBrief, MayAdd, Outcome};
+use crate::cmd_job::show::wait_states;
 use crate::cmd_job::text::{self, Steps};
-use crate::store::ADD_TOTAL;
 use crate::store::read::Reader;
+use crate::store::{ADD_TOTAL, CHANGE_KIND, REASON_MAX, unstopped};
 use crate::store::{JobId, Millis, Read, Readable, StoreError};
 use crate::taipei::{date_clock, day_start, minute, month_day};
-use foreman_core::decide::{Event, Note};
+use foreman_core::decide::{Event, Note, Status, not_started};
 use foreman_core::said::HANDOFF;
 use std::fmt::Write;
 
@@ -51,7 +53,7 @@ pub fn brief(
             if f.under.len() > UNDER_MAX && known {
                 folded += 1;
             } else {
-                under.push(one_line(reader, *id, f.seen.ended.contains(id))?);
+                under.push(one_line(reader, now, *id, f.seen.ended.contains(id))?);
             }
         }
         if folded > 0 {
@@ -87,6 +89,7 @@ pub fn brief(
                     .map(|(name, word)| format!("`{name}`：{word}"))
                     .collect(),
                 left: room.left,
+                change: prompt.contains(CHANGE_KIND),
                 projects,
                 no_code: room.no_code,
                 refused: row.job.wake.refused.clone(),
@@ -151,14 +154,37 @@ pub fn shorten(mut all: Vec<String>, room: usize) -> (Vec<String>, usize, usize)
     (all, cut, out)
 }
 
-/// 底下的一件：編號、停在哪、標題；結束了的加它最後說自己做了什麼。
-fn one_line(reader: &Reader, id: JobId, ended: bool) -> Result<String, StoreError> {
+/// 底下的一件：編號、停在哪、標題；還沒開始的加在等誰，取消了的加原因，結束了的加它最後說自己做了什麼。
+fn one_line(reader: &Reader, now: Millis, id: JobId, ended: bool) -> Result<String, StoreError> {
     let mut line = match reader.job(id)? {
         None => return Ok(format!("{id} 不見了")),
         Some(Read::Unreadable(u)) => format!("{id}「{}」讀不出來", u.title),
         Some(Read::Ok(r)) => {
             let at = text::where_at(&r, None, &Steps::new(r.table.as_ref()));
-            format!("{id}「{}」：{at}", r.row.title)
+            let mut line = format!("{id}「{}」：{at}", r.row.title);
+            // 還沒開始的才改得了要等誰；不印的話 AI 不知道能拿掉哪一件。
+            if not_started(&r.row.job).is_some() && !r.row.waits.is_empty() {
+                let waits = wait_states(reader, &r.row.waits)?;
+                let _ = write!(
+                    line,
+                    "。{}",
+                    text::waits_line(&waits, r.row.not_before, now)
+                );
+            }
+            // 沒印的話，AI 會把使用者取消的東西加回來。
+            if r.row.job.status == Status::Cancelled {
+                if let Some(into) = r.row.merged_into {
+                    let _ = write!(line, "。併進工作 {into}");
+                } else if let Some(why) = &r.row.dropped_reason {
+                    let why = text::plain(why);
+                    // 後面可能接「它最後說」，自己帶的句號先去掉；只打一個句號的當成沒寫。
+                    let why = unstopped(&why);
+                    if !why.is_empty() {
+                        let _ = write!(line, "。原因：{}", cut(why, REASON_MAX));
+                    }
+                }
+            }
+            line
         }
     };
     if ended {
@@ -221,12 +247,17 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
         let _ = write!(text, "\n## 上次要做的調整沒有做\n\n{why}\n");
     }
     let _ = write!(text, "\n## 可以加的工作\n\n");
+    let free = if add.change {
+        "改先後不受這個限制。"
+    } else {
+        ""
+    };
     let _ = if add.tables.is_empty() {
-        writeln!(text, "現在一種都不能加：步驟表都還沒發布。")
+        writeln!(text, "現在一種都不能加：步驟表都還沒發布。{free}")
     } else if add.left == 0 {
         writeln!(
             text,
-            "現在不能再加：使用者沒再說話時累計最多加 {ADD_TOTAL} 件，已經滿了；使用者在這件的〔對話〕說一句就重新算。"
+            "現在不能再加：使用者沒再說話時累計最多加 {ADD_TOTAL} 件，已經滿了；使用者在這件的〔對話〕說一句就重新算。{free}"
         )
     } else {
         let all = add.tables.join("\n- ");

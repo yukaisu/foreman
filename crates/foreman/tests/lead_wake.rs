@@ -17,7 +17,7 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, By, JobId, MarkAct, Millis, Move, NewJob, Opening, Publish, Rearrange,
+    Act, Actor, By, CHANGE_KIND, JobId, MarkAct, Millis, Move, NewJob, Opening, Publish, Rearrange,
     RearrangeAct, Shelf, StoreError, Words,
 };
 use foreman::worker::lead::brief;
@@ -970,7 +970,7 @@ impl Hand for Looker {
         // 看到有一件結束、又有發布過的種類就加一件；不看加過沒，重複開才看得出來。
         let ended = f.why.iter().any(|w| matches!(w, WakeWhy::Ended { .. }));
         let kinds = reader.may_add(&row).unwrap().kinds;
-        let add: Vec<ChildSpec> = (kinds.iter().filter(|_| ended))
+        let mut add: Vec<ChildSpec> = (kinds.iter().filter(|_| ended))
             .map(|(table, _)| ChildSpec {
                 table: (*table).to_string(),
                 title: "AI 加的".to_string(),
@@ -979,6 +979,30 @@ impl Hand for Looker {
                     .into(),
             })
             .collect();
+        // 加了的話，底下還在等別件的都多等新加的那件；一樣不看改過沒。
+        for kid in f
+            .under
+            .iter()
+            .filter(|_| !add.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+        {
+            let row = readable(reader.job(kid).unwrap().unwrap()).row;
+            if row.job.status == Status::Pending && !row.waits.is_empty() {
+                let text = |v: &str| Value::Str(v.to_string());
+                add.push(ChildSpec {
+                    table: CHANGE_KIND.to_string(),
+                    title: format!("工作 {kid}"),
+                    facts: [
+                        ("工作", Value::Int(kid)),
+                        ("等", text("新1")),
+                        ("為什麼", text("缺一塊")),
+                    ]
+                    .map(|(k, v)| (k.to_string(), v))
+                    .into(),
+                });
+            }
+        }
         let text = serde_json::to_string(&(job, f.seen, next, add)).unwrap();
         std::fs::write(self.file(run, "seen"), text).unwrap();
         if self.die_at_start > 0 {
@@ -1166,6 +1190,46 @@ fn killed_anywhere_what_it_adds_is_opened_once() {
         });
         let added = "SELECT count(*) FROM jobs WHERE title = 'AI 加的'";
         assert_eq!(w.sql(added), 1, "{name}");
+        died
+    });
+}
+
+/// 同一次交了要加的與要改的：砍在哪裡，加的剛好一件、先後剛好改一次，等的剛好是原本的加新的那件。
+#[test]
+fn killed_anywhere_what_it_changes_is_changed_once() {
+    kill_everywhere(|name, kill| {
+        let (mut w, lead, kids) = World::new(&format!("change-kill-{name}"), LEAD, 2);
+        let h = w.writer.handle();
+        let publish = Publish {
+            snapshot: new(&GATE.replace("gate1", "topic")).snapshot,
+            trial: false,
+            why: Words::new("第一版").unwrap(),
+        };
+        h.publish_table(publish, By::Cli).unwrap();
+        // 等的是不會先結束的那件：等的被取消的話，後面要測的就變成別的事。
+        let waits = NewJob {
+            after: vec![kids[1]],
+            ..new(GATE)
+        };
+        let job = h.open_job_under(waits, Some(lead)).unwrap();
+        let died = run_through(&mut w, lead, kill, |w, round| match round {
+            2 => w.end(kids[0]),
+            9 => drop(w.say(lead, "先做匯出")),
+            _ => {}
+        });
+        let added = w.sql("SELECT count(*) FROM jobs WHERE title = 'AI 加的'");
+        let new = w.sql("SELECT coalesce(max(id), 0) FROM jobs WHERE title = 'AI 加的'");
+        let reader = Reader::open(&w.db).unwrap();
+        let waits = readable(reader.job(job).unwrap().unwrap()).row.waits;
+        let all = reader.history(job).unwrap();
+        let ours = |n: &Note| matches!(n, Note::WaitsChanged { by_ai: true, .. });
+        let changed = all.iter().filter(|h| ours(&h.note)).count();
+        // 一起比：紅的時候看得出是多加了、還是多改了。
+        assert_eq!(
+            (added, changed, waits),
+            (1, 1, vec![kids[1], new]),
+            "{name}"
+        );
         died
     });
 }

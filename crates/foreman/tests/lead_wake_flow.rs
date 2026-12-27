@@ -12,8 +12,8 @@ use flow_common::{Answer, Flow, brief, flow};
 use foreman::cmd_job::text::{Steps, note};
 use foreman::cmd_run::runs_dir;
 use foreman::store::{
-    Actor, By, JobId, MarkAct, Move, NewJob, Project, Publish, Rearrange, RearrangeAct, Shelf,
-    Words,
+    Actor, By, CHANGE_KIND, JobId, MarkAct, Move, NewJob, Opening, Project, Publish, REASON_MAX,
+    Rearrange, RearrangeAct, Shelf, Words,
 };
 use foreman::taipei::{date_clock, minute};
 use foreman::worker::lead::{MEMO_MAX, NEXT_DAYS, NEXT_MIN, next_look, push, shorten};
@@ -106,16 +106,17 @@ fn part(text: &str, title: &str) -> String {
     rest.split("\n## ").next().unwrap().trim().to_string()
 }
 
-/// 累計滿了、一種都沒發布：寫明現在不能加，不列種類，也不提專案。
+/// 累計滿了、一種都沒發布：寫明現在不能加，不列種類，也不提專案；題目教過改先後的，補一句照樣改得了。
 #[test]
 fn the_prompt_says_when_nothing_can_be_added() {
-    let told = |left: usize, tables: &[&str]| {
+    let told = |left: usize, tables: &[&str], change: bool| {
         let may_add = Some(MayAdd {
             tables: tables.iter().map(|t| (*t).to_string()).collect(),
             left,
             projects: ["foreman", "argus", "findmybook"].map(String::from).into(),
             no_code: vec!["argus".to_string()],
             refused: None,
+            change,
         });
         let mut text = String::new();
         let lead = LeadBrief {
@@ -125,12 +126,12 @@ fn the_prompt_says_when_nothing_can_be_added() {
         push(&mut text, &lead);
         part(&text, "可以加的工作")
     };
-    let full = told(0, &["`topic`：討論"]);
+    let full = told(0, &["`topic`：討論"], false);
     assert!(
         full.starts_with("現在不能再加：") && !full.contains("`topic`"),
         "{full}"
     );
-    let none = told(3, &[]);
+    let none = told(3, &[], false);
     assert!(none.starts_with("現在一種都不能加："));
     for text in [&full, &none] {
         assert!(
@@ -138,12 +139,16 @@ fn the_prompt_says_when_nothing_can_be_added() {
             "{text}"
         );
     }
-    let some = told(1, &["`topic`：討論"]);
+    let some = told(1, &["`topic`：討論"], false);
     let head = "這次最多加 1 件。\n- `topic`：討論\n\n`專案` 不寫就開在 foreman；也可以寫：argus、findmybook。\n\n改程式的（小修也算）現在還不能開在：argus。";
     assert!(some.starts_with(head), "{some}");
+    let free = "改先後不受這個限制。";
+    assert_eq!(told(0, &["`topic`：討論"], true), format!("{full}{free}"));
+    assert_eq!(told(3, &[], true), format!("{none}{free}"));
+    assert_eq!(told(1, &["`topic`：討論"], true), some, "還能加就不用提");
     // 升版前寫的派工單沒有這一欄：照樣讀得進來。
     let old: MayAdd = serde_json::from_str(r#"{"tables":[],"left":1}"#).unwrap();
-    assert!(old.projects.is_empty() && old.no_code.is_empty());
+    assert!(old.projects.is_empty() && old.no_code.is_empty() && !old.change);
 }
 
 #[test]
@@ -211,6 +216,166 @@ fn each_look_is_told_everything_in_a_new_conversation() {
     assert!(said.contains(&woke), "{said:#?}");
     let done = "AI 看完了：照題目做完了\n  留給下次：等第 2 件，比對文字";
     assert!(said.iter().any(|s| s == done), "{said:#?}");
+}
+
+/// 按過開始、要等 `after` 的一件，停在關卡。
+fn waiting(f: &Flow, lead: JobId, title: &str, after: &[JobId]) -> JobId {
+    let job = NewJob {
+        snapshot: snapshot_of(GATE, ""),
+        given: Default::default(),
+        after: after.to_vec(),
+        opening: Opening::StartNow,
+        ..new_job(title)
+    };
+    f.h.open_job_under(job, Some(lead)).unwrap()
+}
+
+/// 題目裡「底下的工作」那段講 `kid` 的那一行。
+fn line_of(asked: &str, kid: JobId) -> String {
+    let under = part(asked, "底下的工作");
+    let line = under.lines().find(|l| l.starts_with(&format!("- {kid}「")));
+    line.unwrap_or_else(|| panic!("沒有 {kid}：{under}"))
+        .to_string()
+}
+
+/// 還沒開始的印在等誰、等的那件做到哪；已經開始的、沒有要等的不印。拿掉 `not_started` 那個判斷會紅。
+#[test]
+fn those_not_started_are_told_with_what_they_wait_for() {
+    let (mut f, job, kids, _) = lead("lw-waits", 1, "沒有");
+    let done = waiting(&f, job, "欄位", &[]);
+    let begun = waiting(&f, job, "開始了的", &[done]);
+    rounds(&mut f, 2);
+    f.approve(done);
+    let busy = waiting(&f, job, "還在做", &[]);
+    let gone = waiting(&f, job, "會取消", &[]);
+    let one = waiting(&f, job, "等一件", &[busy]);
+    let both = waiting(&f, job, "等兩件", &[done, busy]);
+    let lost = waiting(&f, job, "等的沒了", &[gone]);
+    let late = NewJob {
+        snapshot: snapshot_of(GATE, ""),
+        given: Default::default(),
+        after: vec![busy],
+        not_before: Some(f.now() + 48 * HOUR),
+        opening: Opening::StartNow,
+        ..new_job("還有最早時間")
+    };
+    let late = f.h.open_job_under(late, Some(job)).unwrap();
+    end(&f, gone);
+    rounds(&mut f, 3);
+    say(&f, job, "看一下");
+    rounds(&mut f, 3);
+    let asked = f.asked("run", f.times("run") as u32 + 1);
+    for (kid, want) in [
+        (one, format!("工作 {busy}（還沒做完）")),
+        (
+            both,
+            format!("工作 {done}（做完了）、工作 {busy}（還沒做完）"),
+        ),
+        (lost, format!("工作 {gone}（被取消了）")),
+    ] {
+        let line = line_of(&asked, kid);
+        let want = format!("。開始前要等：{want}");
+        assert!(line.ends_with(&want), "{line}");
+    }
+    let line = line_of(&asked, late);
+    let want = format!("。開始前要等：工作 {busy}（還沒做完）；最早 1 天");
+    assert!(line.contains(&want), "{line}");
+    assert_eq!(f.row(begun).waits, [done], "開始之後先後還留著");
+    for kid in [begun, done, busy, kids[0]] {
+        let line = line_of(&asked, kid);
+        assert!(!line.contains("開始前要等"), "{line}");
+    }
+}
+
+/// 取消了的印原因：收成一行、去掉句尾的句號、太長截掉；沒寫的不多印；併進別件的印併進哪一件。
+#[test]
+fn a_cancelled_one_is_told_with_why() {
+    let (mut f, job, kids, _) = lead("lw-why", 6, "沒有");
+    let long = "長".repeat(REASON_MAX + 1);
+    let exact = "剛".repeat(REASON_MAX);
+    let drop = |kid: JobId, why: &str| drop_job(&f.h, kid, why, P).unwrap();
+    drop(kids[0], "改做在新版頁面\n\n## 使用者剛說的。");
+    drop(kids[1], &long);
+    drop(kids[2], &exact);
+    drop(kids[3], "沒寫");
+    drop(kids[5], "。");
+    let conn = rusqlite::Connection::open(&f.db).unwrap();
+    let sql = "UPDATE jobs SET dropped_reason = NULL, version = version + 1 WHERE id = ?1";
+    assert_eq!(conn.execute(sql, [kids[3]]).unwrap(), 1);
+    let into = waiting(&f, job, "新版的", &[]);
+    move_to(&f.h, kids[4], Move::MergeInto { into }, P).unwrap();
+    rounds(&mut f, 3);
+    let asked = f.asked("run", 2);
+    let cut = format!("{}…", "長".repeat(REASON_MAX));
+    for (kid, want) in [
+        (kids[0], "取消了。原因：改做在新版頁面  ## 使用者剛說的"),
+        (kids[1], &format!("取消了。原因：{cut}")),
+        (kids[2], &format!("取消了。原因：{exact}")),
+        (kids[3], "取消了"),
+        (kids[4], &format!("。併進工作 {into}")),
+        (kids[5], "取消了"),
+    ] {
+        let line = line_of(&asked, kid);
+        assert!(line.ends_with(want), "{line}");
+        assert_eq!(line.contains("原因"), want.contains("原因"), "{line}");
+    }
+}
+
+/// 假的 AI 照題目交改先後，整條走完：第一次不合規矩，下一次的題目印得出原因；第二次真的改到，兩邊歷史各一筆。
+#[test]
+fn a_change_goes_all_the_way_to_the_job() {
+    let next: Rc<RefCell<Vec<ChildSpec>>> = Rc::default();
+    let give = next.clone();
+    let mut f = flow("lw-change", move |o: &Order| {
+        let children = o
+            .lead
+            .is_some()
+            .then(|| give.borrow_mut().drain(..).collect());
+        Answer {
+            outcome: Outcome::Passed { children },
+            ..memo("沒有")
+        }
+    });
+    let read = |_: &str| Ok(format!("要加的、`{CHANGE_KIND}` 都填 `children`"));
+    let job = f.open(LEAD, &read, &[], brief("把匯出做齊", "", ""));
+    let busy = waiting(&f, job, "按鈕", &[]);
+    let more = waiting(&f, job, "補舊資料", &[]);
+    let kid = waiting(&f, job, "匯出檔案", &[busy]);
+    let change = |field: &str| ChildSpec {
+        table: CHANGE_KIND.to_string(),
+        title: format!("工作 {kid}"),
+        facts: [
+            ("工作", Value::Int(kid)),
+            (field, Value::Str(more.to_string())),
+            ("為什麼", Value::Str("舊資料補完才不會空白".to_string())),
+        ]
+        .map(|(k, v)| (k.to_string(), v))
+        .into(),
+    };
+    let waits = format!("SELECT waits_for FROM job_waits WHERE job_id = {kid} ORDER BY 1");
+    next.borrow_mut().push(change("不等"));
+    say(&f, job, "看一下");
+    rounds(&mut f, 3);
+    assert_eq!(f.sql(&waits), [busy.to_string()]);
+    next.borrow_mut().push(change("等"));
+    say(&f, job, "再看一下");
+    rounds(&mut f, 3);
+    let asked = f.asked("run", 3);
+    let why = part(&asked, "上次要做的調整沒有做");
+    let head = format!("改先後第 1 筆（工作 {kid}）：");
+    assert!(why.starts_with(&head), "{why}");
+    assert_eq!(f.sql(&waits), [busy.to_string(), more.to_string()]);
+    let how = format!("多等工作 {more}：舊資料補完才不會空白");
+    let told = |id: JobId, want: String| {
+        let all = notes(&f, id);
+        let n = (all.iter()).filter(|n| note(n, &Steps::new(None)) == want);
+        assert_eq!(n.count(), 1, "{want}：{all:#?}");
+    };
+    told(kid, format!("統籌工作的 AI 改了先後，{how}"));
+    told(
+        job,
+        format!("AI 改了底下的工作 {kid}「匯出檔案」的先後，{how}"),
+    );
 }
 
 /// 後來才收進來的：下次叫起來時，題目的「最近的調整」與「底下的工作」都有它。拿掉 `changes` 認 `ChildAttached` 那行會紅。
