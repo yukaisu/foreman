@@ -16,6 +16,7 @@
 //! 派工單帶 `guard` 時第一行先送 `{"type":"hello"}`，回答詢問送 `{"type":"answer","id":"…","deny":…,"why":…}`、
 //! 回錯送 `{"type":"answer","id":"…","error":"…"}`。
 
+use super::helpers::ToolBack;
 use super::message::{BadForm, CriteriaSaid, FilesSaid, FormSaid, Outcome};
 use crate::guard::{Ask, Verdict, deny_text};
 use serde_json::{Value, json};
@@ -60,6 +61,18 @@ pub enum Line {
     },
     /// 不認得的詢問（回錯，配上「出錯就擋」等於不准）。
     Unknown { id: String },
+    /// 一個小幫手真的開始了，帶派它的那次工具呼叫的編號。這三種只有 Claude Code 會印，假 AI 不演。
+    HelperStarted(String),
+    /// 一個在背後跑的工作結束了：小幫手，或 AI 自己開的指令（編號對不到派工的就不是小幫手，`helpers.rs` 不管它）。
+    HelperEnded {
+        id: String,
+        status: Option<String>,
+        /// 用了幾次工具、花了幾毫秒。
+        tools: Option<u64>,
+        ms: Option<u64>,
+    },
+    /// 主 AI 收到工具結果（一行可能有好幾個）；小幫手收到的不算。
+    ToolDone(Vec<ToolBack>),
 }
 
 pub fn classify(line: &str) -> Line {

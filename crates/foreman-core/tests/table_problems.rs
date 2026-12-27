@@ -81,6 +81,11 @@ fn t11(rest: &str) -> String {
     format!("format = 11\nname = \"t\"\ntitle = \"示範\"\nno_changes = true\n{rest}")
 }
 
+/// 格式 12 的表頭。
+fn t12(rest: &str) -> String {
+    format!("format = 12\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
 /// 交剩下的事的一格，`extra` 接在後面。
 fn left7(id: &str, extra: &str) -> String {
     ai3(id, &format!("gives = [\"leftovers\"]\n{extra}"))
@@ -139,7 +144,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 12\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 13\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -293,6 +298,15 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{A}on_fail = {{ back_to = \"a\", max = 21 }}\n")), BadMax, Some(1)),
         (t(&format!("{A}timeout_min = 0\n")), BadTimeout, Some(1)),
         (t(&format!("{A}timeout_min = -5\n")), BadTimeout, Some(1)),
+        (t12(&format!("{A}helpers = 0\n")), BadHelpers, Some(1)),
+        (t12(&format!("{A}helpers = 7\n")), BadHelpers, Some(1)),
+        (t12(&format!("{A}helpers = \"4\"\n")), BadValue, Some(1)),
+        (
+            t12(&format!("redteam = true\n{A}helpers = 1\n")),
+            BadHelpers,
+            Some(1),
+        ),
+        (t11(&format!("{A}helpers = 4\n")), FieldNotAllowed, Some(1)),
         (t(&format!("{A}{G}reject_to = \"nowhere\"\n")), RejectToUnknown, Some(2)),
         (t(&format!("{G}reject_to = \"g\"\n{A}")), RejectToNotEarlier, Some(1)),
         (t(&format!("{G}reject_to = \"a\"\n{A}")), RejectToNotEarlier, Some(1)),
@@ -770,6 +784,24 @@ fn criteria_flags_are_read_into_the_table() {
     );
 }
 
+/// 准派幾個小幫手：寫了照寫的，沒寫是 0（不准派）；別種格子不能寫。
+#[test]
+fn helpers_are_read_into_the_table() {
+    use foreman_core::table::Body;
+    let text = t12(&format!("{}{}", ai3("a", "helpers = 4\n"), ai3("b", "")));
+    let table = check(&text).unwrap();
+    let got: Vec<u32> = (table.steps.iter())
+        .map(|s| match &s.body {
+            Body::Ai { helpers, .. } => *helpers,
+            other => panic!("應該是 AI：{other:?}"),
+        })
+        .collect();
+    assert_eq!(got, [4, 0]);
+    let gate = "[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"核准\"\nhelpers = 4\n";
+    let problems = check(&t12(gate)).unwrap_err();
+    assert_eq!(problems[0].detail, "gate 這種格子不能寫 helpers");
+}
+
 #[test]
 fn format_four_fields_are_read_into_the_table() {
     use foreman_core::table::{Body, Pick};
@@ -858,11 +890,11 @@ fn list_problems_keep_their_place_in_the_list() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 12\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 13\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12"),
         "{problems:#?}"
     );
 }

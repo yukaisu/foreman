@@ -9,6 +9,7 @@
 //! - `say/`、`heard.json`、`ai-said.jsonl`：你說的話（控制程式寫）、AI 讀到了哪幾句、AI 說的話（工人寫），見 `chat.rs`。
 //! - `account-switches.jsonl`：AI 做到一半登入換成哪個帳號、幾點讀到的（工人寫），沒換過沒有這個檔，見 `account_switch.rs`。
 //! - `asks.jsonl`（派工單帶 `guard` 才有）：AI 每次要用工具問准不准、工人怎麼回，一行一次，只接在後面（`crate::guard`）。
+//! - `helpers.jsonl`（派過小幫手才有）：這次執行派的每個小幫手開始與結束，見 `helpers.rs`。
 //! - `changes.json`、`changes/`（派工單要取回改動才有）：這一格 AI 改了哪些檔的清單，與新增、改過的檔各一份（`collect.rs`）。
 //!
 //! 執行資料夾的上層另有每件工作一個的 `j<工作>-talks.json`（對話編號紀錄檔，只有工人寫，見 `talks.rs`）
@@ -29,6 +30,7 @@
 //! - `claude`：真的 Claude Code 的啟動參數、行格式與被砍判定。
 //! - `talks`：對話編號紀錄檔。
 //! - `chat`：工人那一側的「你說的話」：送插話進 AI 輸入、記讀到了哪幾句、AI 說的話與在做什麼。
+//! - `helpers`：數這次執行派了幾個小幫手、哪幾個還沒回來，記進 `helpers.jsonl`。
 //! - `account_switch`：AI 做事期間看登入有沒有換成別的帳號，換了記一行。
 //! - `collect`：「怎麼取回 AI 的改動」那一塊，工人本體只認它；換一種取回的做法換這裡。
 //! - `outputs`：產出資料夾：名字怎麼取、暫存處在哪、巡查怎麼把工人複製的檔放進去。
@@ -51,6 +53,7 @@ pub mod editor;
 pub mod fake_ai;
 pub mod gate;
 pub mod gave;
+pub mod helpers;
 pub mod launch;
 pub mod lessons;
 pub mod line;

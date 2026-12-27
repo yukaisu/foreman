@@ -130,6 +130,7 @@ fn describe(step: &Step) -> String {
             gives,
             reads,
             keeps_changes,
+            helpers,
             prompt: _,
         } => {
             if *conversation != step.id {
@@ -151,6 +152,9 @@ fn describe(step: &Step) -> String {
             }
             if *keeps_changes {
                 parts.push("改的檔要留".to_string());
+            }
+            if *helpers > 0 {
+                parts.push(format!("小幫手最多 {helpers} 個"));
             }
         }
         Body::Program {

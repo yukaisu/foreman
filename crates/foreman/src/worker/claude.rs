@@ -9,6 +9,7 @@
 //! 例外：它請 AI 改結果表改到放棄（`GAVE_UP_FORM`）是 AI 填錯，算讀不懂、請 AI 重交一次。
 //! 連不上伺服器、伺服器出錯（`AiError::outage`）由工人隔一下接著做一次（`run.rs`），這裡照樣判成沒做完、只多抄原值。
 
+use super::helpers::ToolBack;
 use super::launch::{Launcher, Talk};
 use super::line::Line;
 use super::message::{
@@ -49,8 +50,9 @@ pub const FIXED: &[&str] = &[
     "--restricted",
     // 只給這四種工具（交結果表的 StructuredOutput 由 --json-schema 自己帶出來，實測）：其他工具也會先問，
     // 但清單要多看懂一種寫法；`--restricted` 不點名就沒有 Bash。要多給一種工具時，`guard::rules::LISTED_TOOLS` 一起加。
+    // 步驟表准派小幫手的格子換成 `TOOLS_WITH_HELPERS`（`argv`）。
     "--tools",
-    "Bash,Read,Write,Edit",
+    TOOLS,
     // 不接使用者設的外掛工具。
     "--strict-mcp-config",
     // 再擋外掛、技能、規則檔、檢查程式（`--restricted` 已經不讀設定檔，這個留著多一層）。代價：AI 資料夾裡的
@@ -74,6 +76,37 @@ pub const FIXED: &[&str] = &[
     // （2026-12-22 查對話紀錄，opus 的每一段都有 medium）。什麼時候可以拿掉：步驟表能逐格寫思考深度時，改由派工單帶。
     "--effort",
     "high",
+];
+
+/// 給 AI 的工具（`--tools` 的值）。
+pub const TOOLS: &str = "Bash,Read,Write,Edit";
+
+/// 步驟表准派小幫手的格子（派工單 `helpers` 大於 0）給的工具。小幫手的每個動作一樣先問控制程式、一樣經過模型判斷
+/// （2026-12-27 用 2.1.358 實測），所以給得起。
+pub const TOOLS_WITH_HELPERS: &str = "Bash,Read,Write,Edit,Agent";
+
+/// 准派小幫手時另外帶的 `--disallowedTools`：這幾種小幫手不列給 AI 看，只剩 `guard::helpers::KINDS`（實測）。
+/// 少了它只是 AI 會多試一次被擋：真正擋的是 `guard/helpers.rs`。
+pub const HELPER_KINDS_OFF: &str = "Agent(claude),Agent(Plan),Agent(web-fetch)";
+
+/// 小幫手怎麼跑的四個設定，每次起 AI 都放進環境（`cmd_run::claude_config`；沒准派的格子沒有那個工具，放了沒差）。
+pub const HELPER_ENV: [(&str, &str); 4] = [
+    // 在前台跑、主 AI 等它回來。丟到背景時主 AI 會先交一次沒有它結果的答案（實測）。
+    ("CLAUDE_CODE_FORK_SUBAGENT", "0"),
+    // 小幫手拿不到派小幫手的工具。
+    ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1"),
+    // 跟 `guard::helpers::AT_ONCE` 同一個數，tests/helpers.rs 比著。
+    ("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "2"),
+    // 換了模型的小幫手不吃 `--effort`，不寫就是預設的 medium（實測）。
+    ("CLAUDE_CODE_SUBAGENT_EFFORT", "high"),
+];
+
+/// 使用者環境裡會改掉上面那幾樣的設定，起 AI 前拿掉。
+pub const HELPER_ENV_OFF: [&str; 4] = [
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+    "CLAUDE_AUTO_BACKGROUND_TASKS",
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
 ];
 
 /// 起來後送的第一行：註冊「每個動作先問我」（官方 Python SDK 的 `initialize`）。不限工具（`matcher` 是 null）；
@@ -115,7 +148,14 @@ impl Launcher for ClaudeCode {
             );
         };
         let mut argv = vec![program.clone()];
-        argv.extend(FIXED.iter().map(|s| (*s).to_string()));
+        let helpers = order.helpers > 0;
+        argv.extend(FIXED.iter().map(|s| match *s {
+            TOOLS if helpers => TOOLS_WITH_HELPERS.to_string(),
+            other => other.to_string(),
+        }));
+        if helpers {
+            argv.extend(["--disallowedTools", HELPER_KINDS_OFF].map(String::from));
+        }
         // 測試環境可以不帶自己寫的規則（`cmd_run::no_model_rules`）；模型判斷照樣開著。
         let settings = if order.ai.no_model_rules {
             guard::model::without_rules()
@@ -184,7 +224,7 @@ impl Launcher for ClaudeCode {
                     .unwrap_or("（沒寫工具名）")
                     .to_string(),
                 input: d.get("tool_input").cloned().unwrap_or(Value::Null),
-                agent: None,
+                agent: str_of(d, "agent_id").map(str::to_string),
                 cwd: std::path::PathBuf::new(),
                 tool_use_id: str_of(d, "tool_use_id").unwrap_or("").to_string(),
             })
@@ -209,6 +249,21 @@ impl Launcher for ClaudeCode {
                 _ => Line::Output,
             },
             Some("system") if field("subtype") == Some("permission_denied") => denied_now(&value),
+            Some("system")
+                if field("subtype") == Some("task_started")
+                    && field("task_type") == Some("local_agent") =>
+            {
+                Line::HelperStarted(field("tool_use_id").unwrap_or("").to_string())
+            }
+            Some("system") if field("subtype") == Some("task_notification") => {
+                let used = |name: &str| value.pointer(name).and_then(Value::as_u64);
+                Line::HelperEnded {
+                    id: field("tool_use_id").unwrap_or("").to_string(),
+                    status: field("status").map(str::to_string),
+                    tools: used("/usage/tool_uses"),
+                    ms: used("/usage/duration_ms"),
+                }
+            }
             // 讀到我們送的一句（題目或插話）。工具結果也是 `user` 那種行，但沒有 `isReplay`。
             Some("user") if value.get("isReplay").and_then(Value::as_bool) == Some(true) => {
                 match field("uuid") {
@@ -216,6 +271,9 @@ impl Launcher for ClaudeCode {
                     _ => Line::Output,
                 }
             }
+            // 小幫手說的話、用的工具、收到的結果都帶這一欄：不是主 AI 說的，不進「AI 說的話」。
+            Some("assistant" | "user") if field("parent_tool_use_id").is_some() => Line::Output,
+            Some("user") => tools_done(&value),
             Some("assistant") => said(&value),
             Some("control_response") => hello_reply(&value),
             Some("control_request") => ask_of(&value),
@@ -438,6 +496,31 @@ fn denied_now(value: &Value) -> Line {
             _ => message,
         },
     }
+}
+
+/// 主 AI 收到的工具結果。2026-12-27 用 2.1.358 錄到的長相：`message.content` 是一串
+/// `{"type":"tool_result","tool_use_id":…,"is_error":…}`，派小幫手的那次另有最上層的 `tool_use_result.status`
+/// （做完是 `completed`、丟到背景是 `async_launched`）。沒有工具結果的算一般輸出。
+fn tools_done(value: &Value) -> Line {
+    let status = value
+        .pointer("/tool_use_result/status")
+        .and_then(Value::as_str);
+    let backs: Vec<ToolBack> = value
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|b| str_of(b, "type") == Some("tool_result"))
+        .map(|b| ToolBack {
+            id: str_of(b, "tool_use_id").unwrap_or("").to_string(),
+            is_error: b.get("is_error").and_then(Value::as_bool) == Some(true),
+            status: status.map(str::to_string),
+        })
+        .collect();
+    if backs.is_empty() {
+        return Line::Output;
+    }
+    Line::ToolDone(backs)
 }
 
 /// 助手那一行：文字段接起來是 AI 說的話；工具呼叫帶的 `description`（Bash 有）當「在做什麼」的備用。

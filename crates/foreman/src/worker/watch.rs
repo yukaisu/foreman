@@ -1338,6 +1338,7 @@ impl<V: Services> Watcher<V> {
             gives,
             reads,
             keeps_changes,
+            helpers,
             ..
         } = &s.body
         else {
@@ -1580,6 +1581,7 @@ impl<V: Services> Watcher<V> {
             check_first: (self.reader.checks_first(job, table, step))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
             explain: explains(&r.row, table, step),
+            helpers: *helpers,
             watch,
             pr_title,
         })

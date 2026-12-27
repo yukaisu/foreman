@@ -1146,6 +1146,31 @@ fn value_of<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     at.first().map(|i| argv[i + 1].as_str())
 }
 
+/// 沒准派小幫手（派工單沒寫 `helpers`）：每一項與順序都跟加小幫手之前一字不差，AI 沒有那個工具。准派才換工具、多一項不列的種類。
+/// 期望值是加小幫手之前抄下的，不從被測的常數抄。
+#[test]
+fn helpers_change_nothing_unless_allowed() {
+    let mut o = claude_order(None);
+    let argv = |o: &Order| {
+        let mut argv = ClaudeCode.argv(o, &Talk::New("n-1".into())).unwrap();
+        // 這兩項的值很長，別支測試看。
+        for flag in ["--settings", "--json-schema"] {
+            let at = argv.iter().position(|a| a == flag).unwrap();
+            argv.remove(at + 1);
+        }
+        argv.join(" ")
+    };
+    let head = "/opt/claude/bin/claude -p --input-format stream-json --output-format stream-json \
+        --verbose --replay-user-messages --restricted --tools Bash,Read,Write,Edit";
+    let middle = "--strict-mcp-config --safe-mode --permission-mode auto \
+        --allowedTools Read,Write,Edit --permission-prompts none --disable-slash-commands --effort high";
+    let tail = "--settings --json-schema --session-id n-1";
+    assert_eq!(argv(&o), format!("{head} {middle} {tail}"));
+    o.helpers = 1;
+    let off = "--disallowedTools Agent(claude),Agent(Plan),Agent(web-fetch)";
+    assert_eq!(argv(&o), format!("{head},Agent {middle} {off} {tail}"));
+}
+
 /// 啟動參數：期望值照規則列，不從被測的常數抄。
 #[test]
 fn launch_arguments_follow_the_rules() {
