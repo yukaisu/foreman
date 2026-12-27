@@ -287,7 +287,7 @@ button.crumb:hover{color:#fff;text-decoration-color:var(--fg2)}
 .kids .p5.long i{width:0;min-width:6px}
 @media (min-width:641px){
   .l2 .pg.kids{width:auto}
-  .l2:has(>.kids)>:is(.sel,[aria-hidden]){order:1}   /* 下拉與它後面那格空的排到小條後面，下拉才跟其他卡對齊 */
+  .l2 .sel~.kids{flex-basis:100%}   /* 有目標下拉時小條自己一行，下拉才跟其他卡對齊 */
 }
 .judged{white-space:pre-line}
 .judged .at{margin-top:4px}

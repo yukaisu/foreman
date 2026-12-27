@@ -290,12 +290,12 @@ export function kidsBar(job) {
 }
 
 // 目標下拉＋進度格（統籌工作是底下幾件的小條）。有下拉但沒進度格時補一格空的（桌機寬進度格固定寬），各卡的下拉才對齊；沒下拉的卡不補。
-// 小條比進度格寬，桌機排在下拉前面、進度格那格照樣留空（now.css 的 .kids），下拉才跟其他卡對齊。
+// 小條比進度格寬：有下拉時進度格那格照樣留空、小條自己一行（now.css 的 .kids），下拉才跟其他卡對齊。
 function goalAndProgress(ctx, rs, job, slot) {
   const sel = goalSelect(ctx, rs, job);
   const kids = kidsBar(job);
   const pg = kids ? null : progress(job, slot);
-  return [sel, kids, pg ?? (sel ? h('span', { class: 'pg', 'aria-hidden': 'true' }) : null)];
+  return [sel, pg ?? (sel ? h('span', { class: 'pg', 'aria-hidden': 'true' }) : null), kids];
 }
 
 // 〔附 1 題〕：打開或收起列下（面板裡是按鈕上面）那題；作答那塊見 quiz.js 的 quizArea。
