@@ -444,6 +444,41 @@ fn restarting_keeps_what_is_open_and_clears_what_is_over() {
     assert_eq!(r.look(LOOK), [], "關著時好了");
 }
 
+/// 清單拿掉、寫錯、看不成的那段沒在看：之後要重新連續看滿 20 分鐘。
+#[test]
+fn a_gap_without_looking_starts_the_wait_over() {
+    let mut r = Rig::new("timer-gap", OK);
+    let good = std::fs::read_to_string(r.dir.join("timers.toml")).unwrap();
+    r.wrote("水管斷了\n", 60);
+    for gap in ["format = 1\n", "format = 9\n", ""] {
+        r.look(LOOK);
+        if gap.is_empty() {
+            std::fs::remove_file(r.dir.join("timers.toml")).unwrap();
+        } else {
+            r.list(gap);
+        }
+        r.look(LOOK);
+        r.list(&good);
+        assert_eq!(r.look(GRACE), [], "{gap}");
+        assert_eq!(r.look(GRACE - Duration::from_secs(1)), [], "{gap}");
+        assert_eq!(r.look(LOOK).len(), 1, "{gap}");
+        r.wrote("澆完\n", 60);
+        assert_eq!(r.look(LOOK), []);
+        r.wrote("水管斷了\n", 60);
+    }
+}
+
+/// 紀錄檔是捷徑時看它指到的那個檔。
+#[test]
+fn a_linked_record_is_followed() {
+    let mut r = Rig::new("timer-link", OK);
+    r.wrote("澆完\n", 60);
+    let real = r.dir.join("real.log");
+    std::fs::rename(r.log(), &real).unwrap();
+    std::os::unix::fs::symlink(&real, r.log()).unwrap();
+    assert_eq!(r.said(), "");
+}
+
 /// 寫不進去的下次再交；同一個原因只印一次。
 #[test]
 fn a_failed_write_is_tried_again() {
@@ -472,16 +507,24 @@ fn a_stuck_or_crashing_look_is_said_after_five_minutes() {
     for crash in [false, true] {
         let mut r = Rig::bare(if crash { "timer-crash" } else { "timer-stuck" });
         let broken = Arc::new(AtomicBool::new(false));
-        let b = Arc::clone(&broken);
+        let late = Arc::new(AtomicBool::new(false));
+        let (b, l) = (Arc::clone(&broken), Arc::clone(&late));
         let look: Look = Arc::new(move |_| {
             while b.load(Ordering::SeqCst) {
                 assert!(!crash, "測試故意當掉");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Seen::Each(vec![("water".to_string(), State::Bad("乾了".to_string()))])
+            let bad = |key: &str| (key.to_string(), State::Bad("乾了".to_string()));
+            let mut each = vec![bad("water")];
+            if l.load(Ordering::SeqCst) {
+                each.push(bad("late"));
+            }
+            Seen::Each(each)
         });
         r.s = TimerWatch::with(&r.db, Some(look));
         assert_eq!(r.settled().len(), 1);
+        late.store(true, Ordering::SeqCst);
+        assert_eq!(r.look(LOOK).len(), 1);
 
         broken.store(true, Ordering::SeqCst);
         let minutes = u32::try_from(STUCK.as_secs() / LOOK.as_secs()).unwrap();
@@ -502,9 +545,10 @@ fn a_stuck_or_crashing_look_is_said_after_five_minutes() {
         assert_eq!(open[1].0, "water");
 
         broken.store(false, Ordering::SeqCst);
-        let open = r.look(LOOK);
-        assert_eq!(open.len(), 1, "{open:?}");
+        let open = r.look(GRACE);
+        assert_eq!(open.len(), 1, "沒在看的那段不算：{open:?}");
         assert_eq!(open[0].0, "water");
+        assert_eq!(r.look(GRACE).len(), 2);
     }
 }
 
