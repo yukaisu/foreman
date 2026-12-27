@@ -444,7 +444,8 @@ fn restarting_keeps_what_is_open_and_clears_what_is_over() {
     assert_eq!(r.look(LOOK), [], "關著時好了");
 }
 
-/// 清單拿掉、寫錯、看不成的那段沒在看：之後要重新連續看滿 20 分鐘。
+/// 那件從清單拿掉、清單寫錯、清單檔不在的那段沒在看：之後要重新連續看滿 20 分鐘。
+/// 卡住與當掉的在 `a_stuck_or_crashing_look_is_said_after_five_minutes`。
 #[test]
 fn a_gap_without_looking_starts_the_wait_over() {
     let mut r = Rig::new("timer-gap", OK);
@@ -545,11 +546,35 @@ fn a_stuck_or_crashing_look_is_said_after_five_minutes() {
         assert_eq!(open[1].0, "water");
 
         broken.store(false, Ordering::SeqCst);
-        let open = r.look(GRACE);
-        assert_eq!(open.len(), 1, "沒在看的那段不算：{open:?}");
+        let open = r.look(LOOK);
+        assert_eq!(open.len(), 1, "{open:?}");
         assert_eq!(open[0].0, "water");
+        let open = r.look(GRACE - LOOK);
+        assert_eq!(open.len(), 1, "沒在看的那段不算：{open:?}");
         assert_eq!(r.look(GRACE).len(), 2);
     }
+}
+
+/// 「卡住了」那則寫不進資料檔：印得出原因，下次再交。
+#[test]
+fn a_stuck_look_that_cannot_be_written_says_why() {
+    let mut r = Rig::bare("timer-stuck-refuse");
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let look: Look = Arc::new(move |_| {
+        drop(wait.lock().unwrap().recv());
+        Seen::Each(Vec::new())
+    });
+    r.s = TimerWatch::with(&r.db, Some(look));
+    r.patrol();
+    r.at += STUCK;
+    let mut refuse = |_: &str, _: Option<String>| Err("寫不進去".to_string());
+    let said = r.s.patrol(NOW, r.at, &mut refuse);
+    assert_eq!(said, ["寫不進去"]);
+    r.at += LOOK;
+    r.patrol();
+    assert_eq!(r.open().len(), 1);
+    drop(release);
 }
 
 /// 起 `foreman run`，等 `ready` 成立。
