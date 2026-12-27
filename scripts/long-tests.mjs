@@ -49,7 +49,7 @@ const LONG = {
   worker_compare: WORKER,
   worker_systemd: [...WORKER, `${SRC}cmd_service.rs`],
   stuck_hundred: [...WORKER, `${SRC}engine/mod.rs`],
-  watch_tick: [`${SRC}worker/watch`, `${SRC}cmd_run.rs`],
+  watch_tick: [`${SRC}worker/watch`, `${SRC}cmd_run.rs`, 'tables/project-check.toml'],
   quota: [...WORKER, `${SRC}cmd_account.rs`],
   worker_queue: [`${SRC}worker/watch`, `${SRC}worker/queue.rs`, `${SRC}worker/gate.rs`, `${SRC}load.rs`],
   read_file: [`${SRC}read_file.rs`],

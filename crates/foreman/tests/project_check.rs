@@ -805,18 +805,24 @@ fn a_path_into_your_own_copy_is_refused() {
     );
 }
 
-/// 啟動時指定的防護資料夾剛好在專案裡：不因為它沒過；指定的是專案外的捷徑、指過去也一樣。
+/// 啟動時指定的防護資料夾剛好在專案裡：不因為它沒過。指定的是專案外的捷徑時，控制程式把同一個捷徑放進 PATH、
+/// 也寫進派工單，照樣認得；PATH 裡寫的是真的位置也一樣。
 #[test]
 fn the_guard_folder_inside_the_project_is_let_through() {
-    for via_link in [false, true] {
-        let (s, mut o) = opened(&format!("guard-{via_link}"), GOOD);
+    for (name, said_link, path_link) in [
+        ("plain", false, false),
+        ("link", true, true),
+        ("link-said", true, false),
+    ] {
+        let (s, mut o) = opened(&format!("guard-{name}"), GOOD);
         let guard = s.user.join("guard/bin");
         std::fs::create_dir_all(&guard).unwrap();
         let link = s.dir.join("guard-link");
         std::os::unix::fs::symlink(&guard, &link).unwrap();
-        o.path_prepend = Some(if via_link { link } else { guard.clone() });
-        let found = found_with_path(&o, &[&guard]);
-        assert_eq!(found.missing, Vec::<String>::new(), "捷徑：{via_link}");
+        let pick = |is_link: bool| if is_link { &link } else { &guard };
+        o.path_prepend = Some(pick(said_link).clone());
+        let found = found_with_path(&o, &[pick(path_link)]);
+        assert_eq!(found.missing, Vec::<String>::new(), "{name}");
     }
 }
 
