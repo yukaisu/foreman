@@ -326,7 +326,8 @@ fn a_check_that_keeps_failing_is_said_at_once() {
     let bare = want("「lock」");
     let odd = want("「\\u202e鎖\\x1b」");
     let long = want(&format!("「{}」", "長".repeat(40)));
-    let many = want("「a」、「b」、「c」等，另外還有 2 支，");
+    let twice = want(&format!("「{0}」、「{0}」", "長".repeat(40)));
+    let many = want("「a」、「b」、「c」、另外還有 2 支，");
     assert_eq!(r.look(LOOK), [], "檔不在是還沒出過錯");
     let e = |ago, which| error(ago, which, if which == "lock" { "門鎖" } else { "窗戶" });
     for (text, open) in [
@@ -355,6 +356,12 @@ fn a_check_that_keeps_failing_is_said_at_once() {
         ),
         (error(1, "a", "\u{202e}鎖\u{1b}").repeat(3), odd),
         (error(1, "a", &"長".repeat(50)).repeat(3), long),
+        (
+            ["甲", "乙"]
+                .map(|end| error(1, end, &("長".repeat(40) + end)).repeat(3))
+                .concat(),
+            twice,
+        ),
         (
             ["a", "b", "c", "d", "e"]
                 .map(|w| error(1, w, w).repeat(3))

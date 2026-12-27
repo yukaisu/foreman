@@ -417,26 +417,27 @@ pub fn judge_errors(e: &Errors, text: &str, now: Millis) -> State {
     if any && !read {
         return errors_unread("看不懂它的寫法");
     }
-    let mut names: Vec<String> = count
+    // 兩支同名的寫一次就好；先去重複再截短，前面一樣的兩支才不會併成一支。
+    let names: BTreeSet<&str> = count
         .into_values()
         .filter(|(_, n)| *n >= e.times)
-        .map(|(name, _)| {
-            let name: String = name.chars().take(NAME_CHARS).collect();
-            format!("「{}」", shown(&name))
-        })
+        .map(|(name, _)| name)
         .collect();
     if names.is_empty() {
         return State::Good;
     }
-    // 兩支同名的寫一次就好。
-    names.sort();
-    names.dedup();
-    let more = names.len().saturating_sub(SHOW);
-    names.truncate(SHOW);
-    let more = match more {
+    let more = match names.len().saturating_sub(SHOW) {
         0 => String::new(),
-        n => format!("等，另外還有 {n} 支，"),
+        n => format!("、另外還有 {n} 支，"),
     };
+    let names: Vec<String> = names
+        .into_iter()
+        .take(SHOW)
+        .map(|name| {
+            let name: String = name.chars().take(NAME_CHARS).collect();
+            format!("「{}」", shown(&name))
+        })
+        .collect();
     State::Now(format!(
         "{}{more}{} 分鐘內出錯 {} 次以上。",
         names.join("、"),
