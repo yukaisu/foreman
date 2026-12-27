@@ -177,8 +177,9 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
             ),
         ),
         (
+            // 只有改版那關寫得進去，歸開工作那欄。
             "pick_upgrade",
-            true,
+            false,
             refused(
                 door.pick_upgrade(PickAct {
                     upgrade: 2,
