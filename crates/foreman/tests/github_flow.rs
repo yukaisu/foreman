@@ -3011,12 +3011,15 @@ fn moving_a_submodule_pointer_counts_as_touching_it() {
     let s = site("only-submodule");
     s.coded(1, "pub fn a() { 1; }\n");
     let control = s.control(1);
-    let point = |to: &str| {
-        let entry = format!("160000,{},vendor/lib", to.repeat(40));
+    let point = |to: &str, at: &str| {
+        let entry = format!("160000,{},{at}", to.repeat(40));
         sh_git(&control, &["update-index", "--add", "--cacheinfo", &entry]);
         sh_git(&control, &["commit", "-q", "-m", "換子模組"]);
     };
-    point("a");
+    point("a", "vendor/lib");
+    for n in 1..=7 {
+        point("b", &format!("many/{n}"));
+    }
     workspace_common::assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
     let pr = workspace_common::pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
     s.hub_set(|st| st.faults.ci_default = fake::Ci::Green);
@@ -3035,6 +3038,8 @@ fn moving_a_submodule_pointer_counts_as_touching_it() {
     assert_eq!(found.pressed, None);
     let same = judge(&["vendor/"], Some(&pr.head)).unwrap();
     assert_eq!(same.pressed.as_deref(), Some(pr.head.as_str()));
+    let many = judge(&["many/"], None).unwrap();
+    assert_eq!((many.files.len(), many.total), (5, 7), "只列前 5 個");
     assert_eq!(judge(&["docs/"], None), None, "沒改到");
     assert_eq!(judge(&[], None), None, "沒登記");
 }

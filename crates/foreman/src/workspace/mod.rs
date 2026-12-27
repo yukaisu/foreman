@@ -346,7 +346,7 @@ pub fn changed_paths_at(control: &Path, main: &str, tip: &str) -> Result<Vec<Str
 }
 
 /// 同 `changed_paths_at`，連「子模組只換指到哪一版」也列（`Git::local` 固定不看子模組，那裡列不出來）。
-/// 只給合併前「改到一定要本人按的檔」那道用：挑檢查、取回改動那些照舊不看子模組。
+/// 只給「改到一定要本人按的檔」用（合併前那道、等檢查判綠時，`merge.rs` 的 `only_you_in`）：挑檢查、取回改動那些照舊不看子模組。
 pub fn changed_paths_all(control: &Path, main: &str, tip: &str) -> Result<Vec<String>, String> {
     let out = Git::local(control)
         .args([

@@ -791,6 +791,11 @@ fn your_press_counts_until_you_take_it_back_and_an_unreadable_record_stops() {
     pass(&w, id, &again);
     running(&w, id, "land");
 
+    // 按的就是 PR 現在這一版、存的是按之前算的：再走到這一關（退回合併那關再往下）也算數。
+    let id = begin(&mut w, "按過這一版", FULL, true, "land", &first);
+    press_merge(&w, id);
+    assert_eq!(stop(&w, id), None);
+
     let id = pressed(&mut w, "按過又停");
     send(&w, id, GrantWhat::Through, false, None).unwrap();
     press(&w, id);

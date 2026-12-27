@@ -1,6 +1,6 @@
 //! 合併卡「控制程式量到的」那一塊、面板要放哪一份審查，與換過人審時要多寫的兩句（`with_ways`、`with_swaps`）。算在這裡，網頁後端只轉成 JSON。
 //!
-//! 量到的那一塊（`merge_facts`）只讀工作資料、`runs`、`history`、`questions`，不讀 `lines`、`texts`：那兩張表是 AI 寫的句子，
+//! 量到的那一塊（`merge_facts`）只讀工作資料、`runs`、`history`、`questions`、`prs`、`projects`，不讀 `lines`、`texts`：那兩張表是 AI 寫的句子，
 //! 使用者就是要分得出哪幾行不是 AI 說的（`tests/merge_facts.rs` 清空那兩張表再組一次，要一字不變）。
 //! 唯一的例外是題目原文與選項的字（`defaulted`）：題是 AI 問的，但「你沒回、照預設做了」是控制程式做的。
 

@@ -820,21 +820,23 @@ pub fn through_stop(
 }
 
 /// PR 現在那一版改到專案指定的檔，要停下等使用者本人按〔合併〕（`prs.only_you`，等檢查那格判綠時算的）。
-/// 本人按過、蓋得到這一版就不用再停。跟現在的 `pressed_head` 再比一次：算完之後還可能按〔停〕或退回。讀不懂當成要停。
+/// 本人按過、蓋得到這一版就不用再停；按的就是這一版時，存的可能是按之前算的，所以直接比。跟現在的 `pressed_head` 再比一次：算完之後還可能按〔停〕或退回。讀不懂當成要停。
 /// 這裡停是為了早一步講清楚；真的不准合是合併那格自己再算一次（`github/merge.rs` 檔頭第 5 點）。
 fn waits_for_your_press(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
-    let sql = "SELECT only_you FROM prs WHERE job_id = ?1";
-    let text: Option<String> = conn
-        .query_row(sql, [job], |r| r.get(0))
-        .optional()?
-        .flatten();
-    let Some(text) = text else {
+    let sql = "SELECT head, only_you FROM prs WHERE job_id = ?1 AND only_you IS NOT NULL";
+    let row: Option<(String, String)> = conn
+        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((head, text)) = row else {
         return Ok(false);
     };
-    let covered = serde_json::from_str::<OnlyYou>(&text)
-        .ok()
-        .and_then(|y| y.pressed);
-    Ok(covered.is_none() || covered != pressed_head(conn, job)?)
+    let Ok(kept) = serde_json::from_str::<OnlyYou>(&text) else {
+        return Ok(true);
+    };
+    let Some(pressed) = pressed_head(conn, job)? else {
+        return Ok(true);
+    };
+    Ok(pressed != head && kept.pressed != Some(pressed))
 }
 
 /// `Reader::pressed_head` 的查法；`waits_for_your_press` 在寫入的交易裡也要問，兩邊同一句。
