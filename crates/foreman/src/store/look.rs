@@ -65,7 +65,7 @@ pub struct Look {
 pub enum Off {
     /// 風險改成低，計畫審過就直接開始。
     Low,
-    /// 只拿掉標記；勾著〔計畫審過就直接做〕或〔做到好〕，審過就直接開始。
+    /// 只拿掉標記；勾著〔計畫審過就直接做〕或〔做到好〕，或上面的統籌工作勾著〔子線計畫審過就直接做〕，審過就直接開始。
     Grant,
     /// 只拿掉標記；風險還是高，照舊停下等核准。
     High,
@@ -98,9 +98,10 @@ pub(in crate::store) fn mark_of(conn: &Connection, job: JobId) -> Result<Option<
 pub(in crate::store) fn look_of(
     conn: &Connection,
     job: JobId,
-    table: &Table,
+    frozen: &Frozen,
     state: &Job,
 ) -> Result<Option<Look>, StoreError> {
+    let table = &frozen.table;
     let Some(mark) = mark_of(conn, job)? else {
         return Ok(None);
     };
@@ -108,13 +109,13 @@ pub(in crate::store) fn look_of(
     let off = if late {
         Off::Later
     } else if stops_at(table, state, GateKind::ApprovePlan) {
-        match grant::plan_would_pass(conn, job, table, state)? {
+        match grant::plan_would_pass(conn, job, frozen, state)? {
             Some(_) => Off::Go,
             None => Off::Stay,
         }
-    } else if grant::plan_agreed(conn, job, table)? {
+    } else if grant::plan_will_pass(conn, job, frozen)? {
         Off::Grant
-    } else if lowers(conn, job, table, state, By::Web)? {
+    } else if lowers(conn, job, frozen, state, By::Web)? {
         Off::Low
     } else {
         Off::High
@@ -210,12 +211,12 @@ fn plan_off(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Sto
     if act.actor == Actor::Program || act.editor {
         return refuse(act, "只有使用者本人拿得掉");
     }
-    let (table, job) = thaw(tx, row)?;
+    let (frozen, job) = (frozen(tx, &row.fingerprint)?, parse_state(row)?);
     if !marked(tx, row.id)? {
         return refuse(act, "它沒有標");
     }
     still_open(row, &job)?;
-    if lowers(tx, row.id, &table, &job, act.actor.by())? {
+    if lowers(tx, row.id, &frozen, &job, act.actor.by())? {
         let risk_to = Some(risk::LOW.to_string());
         let note = Note::PlanLookCleared { risk_to };
         return Ok(change_state(row, with_risk(&job, risk::LOW), note));
@@ -227,11 +228,12 @@ fn plan_off(tx: &Transaction, row: &Loaded, act: &LookAct) -> Result<Change, Sto
 fn lowers(
     conn: &Connection,
     job: JobId,
-    table: &Table,
+    frozen: &Frozen,
     state: &Job,
     by: By,
 ) -> Result<bool, StoreError> {
-    Ok(!grant::plan_agreed(conn, job, table)? && risk::risk_may(table, state, by, false).is_ok())
+    Ok(!grant::plan_will_pass(conn, job, frozen)?
+        && risk::risk_may(&frozen.table, state, by, false).is_ok())
 }
 
 /// 審計畫那格這一筆交回的，要標上（或補上原因）時：改過風險的狀態、要存的標記、要記的歷史。
@@ -375,6 +377,12 @@ fn step_of(status: &Status) -> Option<usize> {
 /// 這件有審計畫的格子，而且那格的題目問過「要不要先給使用者看」：答「要」就會停。
 pub fn review_may_hold(frozen: &Frozen) -> bool {
     (grant::reviews_plan(&frozen.table).into_iter()).any(|s| asked(frozen, s))
+}
+
+/// 至少有一格審計畫，而且每一格的題目都問過：統籌工作的勾只代過這種（`grant.rs` 的 `lead_plan`），沒問過的照停。
+pub(super) fn every_review_asks(frozen: &Frozen) -> bool {
+    let reviews = grant::reviews_plan(&frozen.table);
+    !reviews.is_empty() && reviews.into_iter().all(|s| asked(frozen, s))
 }
 
 /// 第 `step` 格是審計畫、題目問過「要不要先給使用者看」。

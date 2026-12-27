@@ -197,6 +197,7 @@ fn press(note: &Note) -> Press {
         | Note::Detached { .. }
         | Note::ChildDetached { .. }
         | Note::ChildWaitsChanged { .. }
+        | Note::ChildPlanPassed { .. }
         | Note::CriteriaGiven { .. }
         | Note::CriteriaLocked { .. }
         | Note::NoCriteria { .. }

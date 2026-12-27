@@ -1,11 +1,13 @@
 //! 授權：人先替還沒走到的關卡打勾，走到時程式照勾直接過。`write_grant` 寫勾，`pass_by_grant` 照勾過關。
-//! 接三格：〔計畫審過就直接做〕（`plan`）、〔檢查過了就自己合〕（`merge`）、〔做到好〕（`through`）。是 `apply.rs` 的子模組，
+//! 接四格：〔計畫審過就直接做〕（`plan`）、〔檢查過了就自己合〕（`merge`）、〔做到好〕（`through`）、統籌工作的〔子線計畫審過就直接做〕
+//! （`children_plan`）。是 `apply.rs` 的子模組，
 //! 用它讀出、照表算、比版本號寫入那幾支，只收它開好的交易。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 判斷跟過關寫在同一個函式、同一筆交易（`pass_by_grant`）：從哪個入口寫進來都經過同一個判斷，
 //!   拿掉判斷 `tests/store_grant_pass.rs`「沒勾 → 停」會紅。
-//! - 呼叫點三處：`apply_in` 結尾（寫 PR 那一版之後，比的是這一筆剛交回的那一版）、`move_job` 寫完、`write_grant` 寫完。
+//! - 呼叫點四處：`apply_in` 結尾（寫 PR 那一版之後，比的是這一筆剛交回的那一版）、`move_job` 寫完、`write_grant` 寫完、
+//!   `look.rs` 拿掉標記之後。
 //!   換版（`switch_table`、`switch_back`）、升級那幾支不叫：換版後停在關卡的照停著等你按，不會誤過；授權在這種少見情況沒作用。
 //! - 「計畫審過」只認勾了之後才交、才審過的計畫：歷史裡最後一筆勾上 plan（G）、交 `plan` 那格最後一次過（P）、
 //!   交 `review` 那格最後一次過（R），要 G < P < R。比歷史的筆數不比時間（同一筆寫入的時間一樣）；
@@ -17,6 +19,11 @@
 //! - 例外：解衝突。同意過（按過〔合併〕、或勾過〔檢查過了就自己合〕）之後只因為跟主分支衝突而換了一版，審過、檢查過就照先前的同意過
 //!   （`conflict_agreed`）：從同意的那一版起只多了主分支的內容與解衝突的那幾處，而且同意之後你沒再按過、說過什麼（`agreed`）。
 //!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
+//! - 〔子線計畫審過就直接做〕勾在統籌工作上，底下的停在核准計畫時才看（`lead_plan`）：只看計畫審過沒有，不管勾的時間；
+//!   審計畫的 AI 沒被問過「要不要先給使用者看」、或審過之後又換過步驟表的，不代過：該停的可能沒人說。
+//!   那件自己的勾過得了就算它自己的；由統籌過的，同一筆在統籌的歷史記一筆。
+//!   勾上的同一筆也看底下已經停著的（`pass_waiting_children`），只推得動「停在核准計畫、只有統籌這個勾過得了」的：
+//!   那件自己開著〔做到好〕、換過步驟表而停在合併的，不會因為你勾了計畫的框就合進去。
 //! - 標了「計畫要使用者本人看」（`look.rs`）的，核准計畫那關哪一種授權都不過；示意圖、合併照舊。
 //! - 計畫重寫後完成條件跟核准過的不同（`decide::replaces_locked`）：做到好、〔計畫審過就直接做〕都不過，停著等你親手核准。
 //! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
@@ -35,19 +42,20 @@
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
 use super::{
-    Change, GONE_STEP, Loaded, change_of, checked, frozen, load, look, parse_state, plan_move,
-    seen_same, stopped_at, thaw, unchanged, walk,
+    Change, GONE_STEP, Loaded, change_of, checked, frozen, load, look, note_on_lead, parse_state,
+    plan_move, rearrange::lead_of, seen_same, stopped_at, thaw, unchanged, walk,
 };
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
 use crate::store::{
-    Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, OnlyYou, OtherCommit, Resolved,
+    Actor, Applied, By, GrantAct, GrantWhat, JobId, Millis, Move, OnlyYou, OtherCommit, Resolved,
     StoreError, chat, grant_head_current, read::listed_child,
 };
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
+use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, Table, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -104,9 +112,28 @@ pub(in crate::store) fn write_grant(
             [act.job],
         )?;
     }
-    let applied = pass_by_grant(&tx, now, act.job)?.unwrap_or(applied);
+    let mut applied = pass_by_grant(&tx, now, act.job)?.unwrap_or(applied);
+    if act.what == GrantWhat::ChildrenPlan && act.on {
+        pass_waiting_children(&tx, now, act.job)?;
+        // 每過一件在統籌記一筆、版本加一；回最後的版本號，接著按才不會說畫面過期。
+        applied.version = load(&tx, act.job)?.version;
+    }
     tx.commit()?;
     Ok(applied)
+}
+
+/// 剛勾上〔子線計畫審過就直接做〕：底下已經停在核准計畫、照這個勾過得了的，同一筆往下走。別的關卡、靠自己的勾才過得了的都不動。
+fn pass_waiting_children(tx: &Transaction, now: Millis, lead: JobId) -> Result<(), StoreError> {
+    let sql = "SELECT c.id FROM jobs p JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run \
+         WHERE p.id = ?1 AND c.status = 'waiting_you' ORDER BY c.id";
+    let waiting = tx
+        .prepare(sql)?
+        .query_map([lead], |r| r.get(0))?
+        .collect::<Result<Vec<JobId>, _>>()?;
+    for job in waiting {
+        pass_one(tx, now, job, Some(GrantWhat::ChildrenPlan))?;
+    }
+    Ok(())
 }
 
 /// 准不准勾：人送的、比對值對得上、工作沒結束；merge 要有沒合沒關的 PR、勾時帶的是 PR 現在那一版；
@@ -139,6 +166,14 @@ fn plan_grant(
     let head = match act.what {
         GrantWhat::Through => return plan_through(tx, now, row, &job, act),
         GrantWhat::Plan => None,
+        // 只收網頁按的（指令不收，免得 AI 替使用者答應一整批），而且要是停在開著的那一格的統籌工作。
+        GrantWhat::ChildrenPlan => {
+            let web = matches!(act.actor, Actor::Web { .. });
+            if !web || !matches!(job.status, Status::WaitingChildren { open: true, .. }) {
+                return not_now();
+            }
+            None
+        }
         GrantWhat::Merge => {
             let pr: Option<(String, String)> = tx
                 .query_row(
@@ -170,7 +205,7 @@ fn plan_grant(
     let (given, had) = before.unwrap_or((false, None));
     let same = match act.what {
         GrantWhat::Merge => (given, had) == (act.on, head),
-        GrantWhat::Plan | GrantWhat::Through => given == act.on,
+        GrantWhat::Plan | GrantWhat::Through | GrantWhat::ChildrenPlan => given == act.on,
     };
     if same {
         return not_now();
@@ -364,7 +399,7 @@ pub(in crate::store) fn pass_by_grant(
     job: JobId,
 ) -> Result<Option<Applied>, StoreError> {
     let (mut last, mut passed) = (None, 0);
-    while let Some((applied, most)) = pass_one(tx, now, job)? {
+    while let Some((applied, most)) = pass_one(tx, now, job, None)? {
         last = Some(applied);
         passed += 1;
         if passed >= most {
@@ -375,10 +410,12 @@ pub(in crate::store) fn pass_by_grant(
 }
 
 /// 過一關，回寫完的樣子與這一筆最多過幾關。判斷跟寫入在這一個函式（見檔頭）。
+/// `only` 有值時，只有照那一格授權過得了的才過。
 fn pass_one(
     tx: &Transaction,
     now: Millis,
     job: JobId,
+    only: Option<GrantWhat>,
 ) -> Result<Option<(Applied, usize)>, StoreError> {
     let row = load(tx, job)?;
     // 先看停在哪：大多數寫入不是停在關卡，不必解凍整張表。
@@ -394,16 +431,17 @@ fn pass_one(
     else {
         return Ok(None);
     };
-    let table = match frozen(tx, &row.fingerprint) {
-        Ok(f) => f.table,
+    let frozen = match frozen(tx, &row.fingerprint) {
+        Ok(f) => f,
         Err(e) => return soft(e),
     };
+    let table = &frozen.table;
     // 核准過的完成條件變了：哪一種授權都不能代人換掉它。拿掉 `tests/criteria_again.rs` 兩種授權的列會紅。
-    if replaces_locked(&table, &state, step) {
+    if replaces_locked(table, &state, step) {
         return Ok(None);
     }
     let on = through_on(tx, job)?;
-    let ask = gate_ask(ask_at(&table, step));
+    let ask = gate_ask(ask_at(table, step));
     // 標了要使用者本人看：哪一種授權都不能代他過。拿掉 tests/store_look.rs 會紅。
     if ask == GateAsk::Kind(GateKind::ApprovePlan) && look::marked(tx, job)? {
         return Ok(None);
@@ -411,18 +449,18 @@ fn pass_one(
     // 沒開做到好、勾的也不是這一版時，才看先前的同意蓋不蓋得到它。
     let resolved = match &ask {
         GateAsk::Kind(GateKind::Merge) if !on && !merge_agreed(tx, job)? => {
-            conflict_agreed(tx, job, &table, &state)?
+            conflict_agreed(tx, job, table, &state)?
         }
         _ => None,
     };
     // 種類逐一寫：之後多一種關卡，這裡編不過，要先決定它自己過不過。
     let what = match ask {
-        GateAsk::Kind(GateKind::ApprovePlan) => match plan_would_pass(tx, job, &table, &state)? {
+        GateAsk::Kind(GateKind::ApprovePlan) => match plan_would_pass(tx, job, &frozen, &state)? {
             Some(what) => what,
             None => return Ok(None),
         },
         // 做到好開著時只看它的十種停下，不看舊的勾（看了會整個跳過，見檔頭）。
-        GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, &table, &state)? => {
+        GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, table, &state)? => {
             GrantWhat::Through
         }
         GateAsk::Kind(GateKind::Merge) if resolved.is_some() => GrantWhat::Merge,
@@ -442,6 +480,9 @@ fn pass_one(
         | GateAsk::WrapUp
         | GateAsk::Unknown => return Ok(None),
     };
+    if only.is_some_and(|o| o != what) {
+        return Ok(None);
+    }
     let computed = match walk(tx, &row, &Event::Approve { run }) {
         Ok(w) => {
             let mut c = change_of(&row, w);
@@ -463,14 +504,25 @@ fn pass_one(
         Err(e) => return soft(e),
     };
     let applied = checked(tx, now, job, Actor::Program, &row, Ok(computed))?;
-    if what == GrantWhat::Through
-        && gate_ask(ask_at(&table, step)) == GateAsk::Kind(GateKind::Merge)
+    if what == GrantWhat::Through && gate_ask(ask_at(table, step)) == GateAsk::Kind(GateKind::Merge)
     {
         // 合併那格只合這一版（`Reader::approved_heads`）。
         tx.execute(
             "UPDATE grants SET head = (SELECT head FROM prs WHERE job_id = ?1) \
              WHERE job_id = ?1 AND what = 'through'",
             [job],
+        )?;
+    }
+    if what == GrantWhat::ChildrenPlan
+        && let Some(lead) = lead_ticked(tx, job)?
+    {
+        let title = row.title.clone();
+        note_on_lead(
+            tx,
+            now,
+            lead,
+            Note::ChildPlanPassed { job, title },
+            By::Program,
         )?;
     }
     if resolved.is_some() {
@@ -566,9 +618,10 @@ fn soft<T>(e: StoreError) -> Result<Option<T>, StoreError> {
 pub(super) fn plan_would_pass(
     conn: &Connection,
     job: JobId,
-    table: &Table,
+    frozen: &Frozen,
     state: &Job,
 ) -> Result<Option<GrantWhat>, StoreError> {
+    let table = &frozen.table;
     let Status::WaitingYou { step, .. } = state.status else {
         return Ok(None);
     };
@@ -578,11 +631,59 @@ pub(super) fn plan_would_pass(
     if plan_reviewed(conn, job, table)? {
         return Ok(Some(GrantWhat::Plan));
     }
-    let through = through_on(conn, job)? && plan_after_review(conn, job, table)?;
-    Ok(through.then_some(GrantWhat::Through))
+    if !plan_after_review(conn, job, table)? {
+        return Ok(None);
+    }
+    if through_on(conn, job)? {
+        return Ok(Some(GrantWhat::Through));
+    }
+    let by_lead = lead_plan(conn, job, frozen)? && reviewed_since_switch(conn, job, table)?;
+    Ok(by_lead.then_some(GrantWhat::ChildrenPlan))
 }
 
-/// 還沒走到核准計畫時：有授權等著代使用者過那一關（`plan`、`through` 有一個開著，而且表裡有審計畫的格子）。
+/// 管著這件的統籌工作勾著〔子線計畫審過就直接做〕時，是哪一件。統籌放棄了、走過那一格了、這件拿出去了都是 `None`；
+/// 讀不懂統籌的狀態也是，不讓這件的寫入跟著失敗。
+fn lead_ticked(conn: &Connection, job: JobId) -> Result<Option<JobId>, StoreError> {
+    let lead = match lead_of(conn, job) {
+        Ok(lead) => lead,
+        Err(e) => return soft(e),
+    };
+    Ok(match lead {
+        Some(lead) if given(conn, lead, GrantWhat::ChildrenPlan)? => Some(lead),
+        _ => None,
+    })
+}
+
+/// 統籌工作的勾管得到這件的計畫：勾著，而且審計畫的 AI 每一格都被問過「要不要先給使用者看」。
+pub(in crate::store) fn lead_plan(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+) -> Result<bool, StoreError> {
+    Ok(look::every_review_asks(frozen) && lead_ticked(conn, job)?.is_some())
+}
+
+/// 最後一次審過計畫之後沒有換過步驟表：換過的話，凍結的題目是新版的，審的人看到的卻是舊版。
+fn reviewed_since_switch(conn: &Connection, job: JobId, table: &Table) -> Result<bool, StoreError> {
+    let reviewed = last_passed(conn, job, &reviews_plan(table))?;
+    let switched: Option<i64> = conn.query_row(
+        "SELECT max(seq) FROM history WHERE job_id = ?1 AND json_extract(note, '$.kind') = 'table_switched'",
+        [job],
+        |r| r.get(0),
+    )?;
+    Ok(reviewed.is_some_and(|r| switched.is_none_or(|s| s < r)))
+}
+
+/// 還沒走到核准計畫時：審過之後會有授權代使用者過那一關，這件自己的或統籌工作的。
+pub(in crate::store) fn plan_will_pass(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+) -> Result<bool, StoreError> {
+    Ok(plan_agreed(conn, job, &frozen.table)? || lead_plan(conn, job, frozen)?)
+}
+
+/// 還沒走到核准計畫時：這件自己有授權等著代使用者過那一關（`plan`、`through` 有一個開著，而且表裡有審計畫的格子）。
 pub(in crate::store) fn plan_agreed(
     conn: &Connection,
     job: JobId,

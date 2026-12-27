@@ -196,6 +196,8 @@ pub struct Side {
     pub shots: Option<MockupRow>,
     pub pr: Option<PrRow>,
     pub grants: Vec<GrantRow>,
+    /// 統籌工作的〔子線計畫審過就直接做〕管得到這件的計畫（`grant.rs` 的 `lead_plan`）：審過就由程式過，除非標了要使用者本人看。
+    pub lead_plan: bool,
     pub snooze: Option<SnoozeRow>,
     pub seen_at: Option<Millis>,
     pub output_dir: Option<String>,
@@ -634,10 +636,32 @@ impl<'a> Snap<'a> {
         )?;
         for id in marks.into_inner() {
             if let Some(Read::Ok(r)) = self.reader.job(id)?
-                && let Some(table) = &r.table
+                && r.table.is_some()
             {
+                let frozen = self.reader.frozen(&r.row.fingerprint)?;
                 all.entry(id).or_default().look =
-                    super::apply::look::look_of(&self.reader.conn, id, table, &r.row.job)?;
+                    super::apply::look::look_of(&self.reader.conn, id, &frozen, &r.row.job)?;
+            }
+        }
+        // 統籌工作勾著的也很少，它底下還沒結束的才逐件看管不管得到。
+        let kids = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!(
+                "SELECT c.id FROM jobs c JOIN grants g ON g.job_id = c.parent_job AND g.what = 'children_plan' \
+                 WHERE g.given = 1 AND c.status NOT IN ('done', 'cancelled') AND c.id {THESE}"
+            ),
+            ids,
+            |r| {
+                kids.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in kids.into_inner() {
+            if let Some(Read::Ok(r)) = self.reader.job(id)?
+                && r.table.is_some()
+            {
+                let frozen = self.reader.frozen(&r.row.fingerprint)?;
+                all.entry(id).or_default().lead_plan = self.reader.lead_plan(id, &frozen)?;
             }
         }
         for id in hit.into_inner() {

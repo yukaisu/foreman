@@ -127,9 +127,9 @@ fn plan_detach(tx: &Transaction, row: &Loaded, why: &str) -> Result<Plan, StoreE
 }
 
 /// 掛在哪件底下、那件的哪一次執行。
-fn parent_of(tx: &Transaction, job: JobId) -> Result<(Option<JobId>, Option<i64>), StoreError> {
+fn parent_of(conn: &Connection, job: JobId) -> Result<(Option<JobId>, Option<i64>), StoreError> {
     let sql = "SELECT parent_job, parent_run FROM jobs WHERE id = ?1";
-    Ok(tx.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    Ok(conn.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
 /// 改要等誰。一項不對就整個不收。
@@ -250,11 +250,12 @@ fn plan_wait(
 }
 
 /// 這件現在管著它的統籌工作：停在開著的那一格，而且是同一次執行。
-fn lead_of(tx: &Transaction, job: JobId) -> Result<Option<JobId>, StoreError> {
-    let (Some(parent), run) = parent_of(tx, job)? else {
+/// 授權代過計畫（`grant.rs` 的 `lead_ticked`）也問這一支。
+pub(super) fn lead_of(conn: &Connection, job: JobId) -> Result<Option<JobId>, StoreError> {
+    let (Some(parent), run) = parent_of(conn, job)? else {
         return Ok(None);
     };
-    Ok(match parse_state(&load(tx, parent)?)?.status {
+    Ok(match parse_state(&load(conn, parent)?)?.status {
         Status::WaitingChildren {
             run: now,
             open: true,

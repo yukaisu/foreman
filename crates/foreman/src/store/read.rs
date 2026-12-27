@@ -907,7 +907,7 @@ impl Reader {
         grant::through_on(&self.conn, job)
     }
 
-    /// 有授權等著代使用者過核准計畫那一關（〔計畫審過就直接做〕或〔做到好〕開著，而且表裡有審計畫的格子）。
+    /// 這件自己有授權等著代使用者過核准計畫那一關（〔計畫審過就直接做〕或〔做到好〕開著，而且表裡有審計畫的格子）。
     pub fn plan_agreed(
         &self,
         job: JobId,
@@ -916,10 +916,18 @@ impl Reader {
         grant::plan_agreed(&self.conn, job, table)
     }
 
+    /// 統籌工作勾著〔子線計畫審過就直接做〕，而且管得到這件的計畫（`grant.rs` 的 `lead_plan`）。
+    pub fn lead_plan(&self, job: JobId, frozen: &Frozen) -> Result<bool, StoreError> {
+        grant::lead_plan(&self.conn, job, frozen)
+    }
+
     /// 同 `plan_mark`，加上計畫是不是已經過了、拿掉會怎樣；沒標、步驟表讀不出來是 `None`。
     pub fn plan_look(&self, r: &Readable) -> Result<Option<super::Look>, StoreError> {
         match &r.table {
-            Some(t) => super::apply::look::look_of(&self.conn, r.row.id, t, &r.row.job),
+            Some(_) => {
+                let frozen = self.frozen(&r.row.fingerprint)?;
+                super::apply::look::look_of(&self.conn, r.row.id, &frozen, &r.row.job)
+            }
             None => Ok(None),
         }
     }

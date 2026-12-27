@@ -849,7 +849,8 @@ fn after_hold(ctx: &Ctx, job: JobId) -> (bool, bool) {
         let late = reader.plan_look(&r)?.is_some_and(|l| l.late);
         let still = !crate::store::plan_passed(table, &r.row.job)
             && risk::will_stop(table, &r.row.job) == Some(true)
-            && !reader.plan_agreed(job, table)?;
+            && !reader.plan_agreed(job, table)?
+            && !reader.lead_plan(job, &reader.frozen(&r.row.fingerprint)?)?;
         Ok((late, still))
     };
     read().unwrap_or_default()

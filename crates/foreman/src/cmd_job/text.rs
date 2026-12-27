@@ -452,6 +452,10 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::ChildDetached { job, title, why } => {
             format!("底下的工作 {job}「{title}」拿出去了：{why}")
         }
+        Note::ChildPlanPassed { job, title } => format!(
+            "底下的工作 {job}「{title}」計畫審過，照{}由程式過了",
+            grant_name("children_plan")
+        ),
         Note::WaitsChanged {
             added,
             removed,
@@ -656,6 +660,7 @@ fn grant_name(what: &str) -> String {
         "plan" => "〔計畫審過就直接做〕".into(),
         "merge" => "〔檢查過了就自己合〕".into(),
         "through" => "〔做到好〕".into(),
+        "children_plan" => "〔子線計畫審過就直接做〕".into(),
         other => format!("授權 {other}"),
     }
 }

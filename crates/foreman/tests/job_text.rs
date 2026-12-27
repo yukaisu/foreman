@@ -58,6 +58,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::ChildDetached { .. } => "child_detached",
         Note::WaitsChanged { .. } => "waits_changed",
         Note::ChildWaitsChanged { .. } => "child_waits_changed",
+        Note::ChildPlanPassed { .. } => "child_plan_passed",
         Note::TableSwitched { .. } => "table_switched",
         Note::CriteriaGiven { .. } => "criteria_given",
         Note::CriteriaLocked { .. } => "criteria_locked",
@@ -288,6 +289,13 @@ fn every_history_note_reads_as_a_chinese_line() {
                 why: "這件跟這批無關".into(),
             },
             "底下的工作 21「派小幫手」拿出去了：這件跟這批無關",
+        ),
+        (
+            Note::ChildPlanPassed {
+                job: 21,
+                title: "派小幫手".into(),
+            },
+            "底下的工作 21「派小幫手」計畫審過，照〔子線計畫審過就直接做〕由程式過了",
         ),
         (
             Note::WaitsChanged {
