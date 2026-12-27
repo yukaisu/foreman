@@ -25,12 +25,14 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeMap;
 
 /// 一次最多加幾件。沒有量過：缺的多半是一兩件；歷史常寫「一次最多加」而那幾件真的都要，就調大。
-/// 改這三個數字與下面的字數，`tables/prompts/lead-wake.md`（測試會比）與 README 也要改。
+/// 隨程式附的題目（`tables/prompts/lead-wake.md`）還沒教 AI 怎麼加；教的時候這三個數字與下面的字數要寫進去，並加測試比對。
 pub const ADD_EACH: usize = 3;
 /// 使用者沒再說話時累計最多加幾件；說任何一句就重新算。擋的是沒人看著時一直加。
 /// 沒有量過：過去一件大事多半切成 4～8 件。常常加滿、而且那些都有做就調大；使用者放棄過半就調小。
 pub const ADD_TOTAL: usize = 10;
-/// 沒加成時過幾分鐘自動再叫一次。
+/// 沒加成時過幾分鐘自動再叫一次。不馬上叫：原因多半是寫錯欄位，晚幾分鐘沒差，也跟沒看成第一次再試的間隔一樣。
+/// 沒有量過；歷史常見第二次就加成、使用者卻在等，就縮短。
+/// AI 改不了的（件數滿了、步驟表沒發布、專案沒登記）刻意不分開、也再叫這一次：最多多花一次，換到它把判斷改寫成對的。
 pub const ADD_AGAIN_MIN: i64 = 10;
 
 /// 步驟表的名字與印給 AI 的說法。
@@ -51,11 +53,12 @@ const WAITS: &str = "等";
 const PROJECT: &str = "專案";
 const FIELDS: [&str; 5] = [GOAL, REASON, ABOUT, WAITS, PROJECT];
 
+/// 字數上限：標題夠寫一句、為什麼兩三句、目標一段、說明一頁，擋的是把整份對話貼進來。沒有量過；歷史常寫「超過」而內容真的需要，就放寬。
 pub const TITLE_MAX: usize = 100;
 pub const GOAL_MAX: usize = 500;
 pub const REASON_MAX: usize = 200;
 pub const ABOUT_MAX: usize = 2_000;
-/// 原因裡引用 AI 寫的字最多幾個。
+/// 原因裡引用 AI 寫的字最多幾個：認得出是哪個字就夠，不讓歷史被塞滿；常看不出是哪個就放寬。
 const QUOTE_MAX: usize = 100;
 
 /// 不加的原因，或資料檔本身的錯（往外丟，整筆不寫，下一輪重收）。
@@ -175,12 +178,10 @@ fn add_one(
     spec: &ChildSpec,
     opened: &[JobId],
 ) -> Result<JobId, No> {
-    if !MAY_OPEN.iter().any(|(name, _)| *name == spec.table) {
+    let kind = spec.table.trim();
+    if !MAY_OPEN.iter().any(|(name, _)| *name == kind) {
         let all = MAY_OPEN.map(|(name, _)| name).join("、");
-        return no(format!(
-            "的種類「{}」不能加，只能用 {all}",
-            quote(&spec.table)
-        ));
+        return no(format!("的種類「{}」不能加，只能用 {all}", quote(kind)));
     }
     let title = one_line(&spec.title);
     if title.is_empty() {
@@ -196,12 +197,14 @@ fn add_one(
     let Some(goal) = text(&spec.facts, GOAL, GOAL_MAX)? else {
         return no(format!("沒寫「{GOAL}」"));
     };
-    let Some(why) = text(&spec.facts, REASON, REASON_MAX)? else {
+    // 只佔一行：下次給 AI 的題目與歷史一筆印一行，留著換行的話可以裝成題目裡別的段落（例如「使用者剛說的」）。
+    let why = text(&spec.facts, REASON, REASON_MAX)?.map(|w| one_line(w.as_str()));
+    let Some(why) = why.filter(|w| !unstopped(w).is_empty()) else {
         return no(format!("沒寫「{REASON}」"));
     };
     let more = text(&spec.facts, ABOUT, ABOUT_MAX)?;
-    let Some(snapshot) = current_table(tx, &spec.table)? else {
-        return no(format!("的種類 {} 還沒發布步驟表", spec.table));
+    let Some(snapshot) = current_table(tx, kind)? else {
+        return no(format!("的種類 {kind} 還沒發布步驟表"));
     };
     let table = snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes())
         .map_err(StoreError::BadSnapshot)?
@@ -230,10 +233,7 @@ fn add_one(
     if known.is_none() && probe::opens_workspace(&table) {
         return no(format!("要改的專案 {project} 還沒登記"));
     }
-    let mut about = format!(
-        "統籌工作 {lead} 的 AI 加的，因為：{}",
-        unstopped(why.as_str())
-    );
+    let mut about = format!("統籌工作 {lead} 的 AI 加的，因為：{}", unstopped(&why));
     if let Some(more) = &more {
         about.push_str(&format!("。{}", more.as_str()));
     }
@@ -254,7 +254,7 @@ fn add_one(
             ..Brief::default()
         },
     };
-    let (id, _) = insert_job_under(tx, now, &new, Some(lead), Some(why.as_str()))?;
+    let (id, _) = insert_job_under(tx, now, &new, Some(lead), Some(&why))?;
     Ok(id)
 }
 
