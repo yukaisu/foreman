@@ -76,16 +76,18 @@ pub fn brief(
         let room = SAID_MAX.saturating_sub(count(&fresh));
         let (said, cut, left_out) = shorten(old.iter().map(|c| said_line(c)).collect(), room);
         let may_add = if prompt.contains(TEACHES_ADD) {
-            let (left, tables, mut projects) = reader.may_add(row)?;
+            let room = reader.may_add(row)?;
+            let mut projects = room.projects;
             if !projects.is_empty() {
                 projects.insert(0, row.project.clone());
             }
             Some(MayAdd {
-                tables: (tables.iter())
+                tables: (room.kinds.iter())
                     .map(|(name, word)| format!("`{name}`：{word}"))
                     .collect(),
-                left,
+                left: room.left,
                 projects,
+                no_code: room.no_code,
                 refused: row.job.wake.refused.clone(),
             })
         } else {
@@ -233,6 +235,13 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
     if let ([own, others @ ..], true) = (&add.projects[..], can) {
         let others = others.join("、");
         let _ = writeln!(text, "\n`專案` 不寫就開在 {own}；也可以寫：{others}。");
+    }
+    if can && !add.no_code.is_empty() {
+        let names = add.no_code.join("、");
+        let _ = writeln!(
+            text,
+            "\n改程式的（小修也算）現在還不能開在：{names}。那個專案還沒登記，或還沒查過跑不跑得起來，要使用者處理；真的要改就寫在判斷裡。其他種類照樣加得了。"
+        );
     }
 }
 

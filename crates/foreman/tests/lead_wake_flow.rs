@@ -111,6 +111,7 @@ fn the_prompt_says_when_nothing_can_be_added() {
             tables: tables.iter().map(|t| (*t).to_string()).collect(),
             left,
             projects: ["foreman", "argus", "findmybook"].map(String::from).into(),
+            no_code: vec!["argus".to_string()],
             refused: None,
         });
         let mut text = String::new();
@@ -128,14 +129,18 @@ fn the_prompt_says_when_nothing_can_be_added() {
     );
     let none = told(3, &[]);
     assert!(none.starts_with("現在一種都不能加："));
-    assert!(!full.contains("`專案`") && !none.contains("`專案`"));
-    assert_eq!(
-        told(1, &["`topic`：討論"]),
-        "這次最多加 1 件。\n- `topic`：討論\n\n`專案` 不寫就開在 foreman；也可以寫：argus、findmybook。"
-    );
+    for text in [&full, &none] {
+        assert!(
+            !text.contains("`專案`") && !text.contains("改程式的"),
+            "{text}"
+        );
+    }
+    let some = told(1, &["`topic`：討論"]);
+    let head = "這次最多加 1 件。\n- `topic`：討論\n\n`專案` 不寫就開在 foreman；也可以寫：argus、findmybook。\n\n改程式的（小修也算）現在還不能開在：argus。";
+    assert!(some.starts_with(head), "{some}");
     // 升版前寫的派工單沒有這一欄：照樣讀得進來。
     let old: MayAdd = serde_json::from_str(r#"{"tables":[],"left":1}"#).unwrap();
-    assert!(old.projects.is_empty());
+    assert!(old.projects.is_empty() && old.no_code.is_empty());
 }
 
 #[test]

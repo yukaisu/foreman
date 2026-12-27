@@ -320,7 +320,7 @@ fn waits(
 }
 
 /// 使用者最後一次對這件統籌工作說話之後，它的 AI 加了幾件（後來拿出去、放棄的照算）。使用者自己加的沒有寫為什麼，不算。
-pub(in crate::store) fn added(conn: &Connection, lead: JobId) -> Result<usize, StoreError> {
+fn added(conn: &Connection, lead: JobId) -> Result<usize, StoreError> {
     let sql = "SELECT count(*) FROM history WHERE job_id = ?1 AND kind = 'child_added' \
          AND json_extract(note, '$.why') IS NOT NULL \
          AND at > coalesce((SELECT max(at) FROM chat WHERE job_id = ?1 AND who = 'you'), -1)";
@@ -329,11 +329,8 @@ pub(in crate::store) fn added(conn: &Connection, lead: JobId) -> Result<usize, S
 }
 
 /// 除了統籌工作自己的，還寫得了哪幾個專案：底下的工作用到的（跟 `add_one` 收「專案」同一個條件），照名字排。
-/// 沒登記的不列：加改程式的會被 `add_one` 擋下，AI 照著填只會整批不加。
-pub(in crate::store) fn projects(
-    conn: &Connection,
-    row: &JobRow,
-) -> Result<Vec<String>, StoreError> {
+/// 沒登記的不列：加改程式的會被 `add_one` 擋下，AI 照著填只會整批不加。登記了還沒查過的照列，討論與量測加得了（`no_code`）。
+fn projects(conn: &Connection, row: &JobRow) -> Result<Vec<String>, StoreError> {
     let sql = "SELECT DISTINCT project FROM jobs \
          WHERE parent_job = ?1 AND parent_run = ?2 AND project <> ?3 \
          AND project IN (SELECT name FROM projects) ORDER BY project";
@@ -343,8 +340,58 @@ pub(in crate::store) fn projects(
     Ok(all.collect::<Result<_, _>>()?)
 }
 
+/// `names` 裡現在開不了改程式的：沒登記、還沒查過跑不跑得起來。跟開的時候擋的是同一個判斷（`probe::not_ready`），
+/// 題目先講，AI 才不會照填、整批不加。會改程式的一種都沒發布時是空的。
+fn no_code(conn: &Connection, kinds: &Kinds, names: &[String]) -> Result<Vec<String>, StoreError> {
+    let mut tables = Vec::new();
+    for (kind, _) in kinds {
+        if let Some(s) = current_table(conn, kind)? {
+            let frozen = snapshot::thaw(&s.fingerprint, s.body.as_bytes());
+            tables.push(frozen.map_err(StoreError::BadSnapshot)?.table);
+        }
+    }
+    tables.retain(probe::opens_workspace);
+    let mut all = Vec::new();
+    for name in names {
+        let check = probe::read(conn, name)?;
+        let blocked = |t| match &check {
+            None => true,
+            Some(c) => probe::not_ready(name, c, t).is_some(),
+        };
+        if tables.iter().any(blocked) {
+            all.push(name.clone());
+        }
+    }
+    Ok(all)
+}
+
+/// 統籌工作的 AI 這次加得了什麼，題目照它印。
+pub struct Room {
+    /// 最多幾件。
+    pub left: usize,
+    pub kinds: Kinds,
+    /// 除了統籌工作自己的，還寫得了哪幾個專案。
+    pub projects: Vec<String>,
+    /// 自己的與 `projects` 裡，現在開不了改程式的。
+    pub no_code: Vec<String>,
+}
+
+pub(in crate::store) fn room(conn: &Connection, row: &JobRow) -> Result<Room, StoreError> {
+    let left = ADD_TOTAL.saturating_sub(added(conn, row.id)?).min(ADD_EACH);
+    let kinds = open_now(conn)?;
+    let projects = projects(conn, row)?;
+    let names = [std::slice::from_ref(&row.project), &projects[..]].concat();
+    let no_code = no_code(conn, &kinds, &names)?;
+    Ok(Room {
+        left,
+        kinds,
+        projects,
+        no_code,
+    })
+}
+
 /// 現在加得了哪幾種：`MAY_OPEN` 裡發布過的。
-pub(in crate::store) fn open_now(conn: &Connection) -> Result<Kinds, StoreError> {
+fn open_now(conn: &Connection) -> Result<Kinds, StoreError> {
     let mut all = Vec::new();
     for (name, word) in MAY_OPEN {
         let sql = "SELECT EXISTS (SELECT 1 FROM tables WHERE name = ?1 AND current IS NOT NULL)";

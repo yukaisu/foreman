@@ -561,20 +561,23 @@ fn the_total_counts_only_what_the_ai_added_since_you_last_spoke() {
     for _ in 0..3 {
         look(ADD_EACH);
     }
-    assert_eq!(w.reader().may_add(&w.row(w.lead)).unwrap().0, ADD_TOTAL - 9);
+    assert_eq!(
+        w.reader().may_add(&w.row(w.lead)).unwrap().left,
+        ADD_TOTAL - 9
+    );
     look(2);
     let why = format!("使用者沒再說話時累計最多加 {ADD_TOTAL} 件，已經加了 9 件、這次 2 件");
     let said = w.told();
     assert!(said.iter().any(|s| s.contains(&why)), "{said:#?}");
     look(1);
-    assert_eq!(w.reader().may_add(&w.row(w.lead)).unwrap().0, 0, "滿了");
+    assert_eq!(w.reader().may_add(&w.row(w.lead)).unwrap().left, 0, "滿了");
     let jobs = w.int("SELECT count(*) FROM jobs WHERE title = '手機寬度看一次'");
     assert_eq!(jobs, 10);
     look(1);
     let sql = "SELECT count(*) FROM jobs WHERE title = '手機寬度看一次'";
     assert_eq!(w.int(sql), 10, "第 11 件不收");
     w.say();
-    assert_eq!(w.reader().may_add(&w.row(w.lead)).unwrap().0, ADD_EACH);
+    assert_eq!(w.reader().may_add(&w.row(w.lead)).unwrap().left, ADD_EACH);
     w.later(MIN);
     look(1);
     assert_eq!(w.int(sql), 11);
@@ -816,13 +819,18 @@ fn a_project_it_is_told_about_really_works() {
         };
         w.h.open_job_under(kid, Some(w.lead)).unwrap();
     };
-    let told = || w.reader().may_add(&w.row(w.lead)).unwrap().2;
+    let told = || w.reader().may_add(&w.row(w.lead)).unwrap().projects;
     kid("foreman");
     kid("沒登記的");
     assert!(told().is_empty(), "{:?}", told());
     // 登記過、底下沒有工作用它的，寫了也不收，所以不列。
     w.h.set_project(project("argus"), By::Cli).unwrap();
     mark_checked(&w.db, "argus");
+    let elsewhere = NewJob {
+        project: "argus".to_string(),
+        ..start(KID, "不在底下的")
+    };
+    w.h.open_job(elsewhere).unwrap();
     assert!(told().is_empty(), "{:?}", told());
     kid("argus");
     assert_eq!(told(), ["argus"]);
@@ -863,4 +871,41 @@ fn cut_off_halfway_leaves_nothing_and_the_same_result_works_again() {
         (w.jobs(), count("child_added"), count("wake_done")),
         (3, 2, 1)
     );
+}
+
+/// 登記過、還沒查過跑不跑得起來的專案：照列，但寫明開不了改程式的；統籌工作自己的專案也一樣。查過就不寫。
+#[test]
+fn it_is_told_where_code_cannot_be_changed_yet() {
+    let w = world("no-code");
+    w.h.set_project(project("argus"), By::Cli).unwrap();
+    let kid = NewJob {
+        project: "argus".to_string(),
+        ..start(KID, "別的專案的")
+    };
+    w.h.open_job_under(kid, Some(w.lead)).unwrap();
+    let told = |lead| {
+        let room = w.reader().may_add(&w.row(lead)).unwrap();
+        (room.projects, room.no_code)
+    };
+    let argus = || vec!["argus".to_string()];
+    assert_eq!(told(w.lead), (argus(), argus()));
+    let there = |table| vec![ok(table, &[("專案", "argus")])];
+    for table in ["code-change", "small-fix"] {
+        let jobs = w.jobs();
+        w.add(there(table));
+        assert_eq!(w.jobs(), jobs, "{table} 不該加得成");
+    }
+    for table in ["topic", "report"] {
+        let jobs = w.jobs();
+        w.add(there(table));
+        assert_eq!(w.jobs(), jobs + 1, "{table} 加得成");
+    }
+    let nowhere = NewJob {
+        project: "不分專案".to_string(),
+        ..start(LEAD, "跨專案的")
+    };
+    let nowhere = w.h.open_job(nowhere).unwrap();
+    assert_eq!(told(nowhere), (vec![], vec!["不分專案".to_string()]));
+    mark_checked(&w.db, "argus");
+    assert_eq!(told(w.lead), (argus(), vec![]));
 }

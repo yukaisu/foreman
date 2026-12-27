@@ -947,7 +947,7 @@ impl Hand for Looker {
         let next = stuck.then_some(now + 600_000);
         // 看到有一件結束、又有發布過的種類就加一件；不看加過沒，重複開才看得出來。
         let ended = f.why.iter().any(|w| matches!(w, WakeWhy::Ended { .. }));
-        let kinds = reader.may_add(&row).unwrap().1;
+        let kinds = reader.may_add(&row).unwrap().kinds;
         let add: Vec<ChildSpec> = (kinds.iter().filter(|_| ended))
             .map(|(table, _)| ChildSpec {
                 table: (*table).to_string(),

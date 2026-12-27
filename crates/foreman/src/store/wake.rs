@@ -289,17 +289,9 @@ impl Reader {
         }))
     }
 
-    /// 這件統籌工作的 AI 這次最多加幾件、加得了哪幾種（表名與說法）、還寫得了哪幾個別的專案。
-    pub fn may_add(
-        &self,
-        row: &JobRow,
-    ) -> Result<(usize, lead_add::Kinds, Vec<String>), StoreError> {
-        let left = lead_add::ADD_TOTAL.saturating_sub(lead_add::added(self.conn(), row.id)?);
-        Ok((
-            left.min(lead_add::ADD_EACH),
-            lead_add::open_now(self.conn())?,
-            lead_add::projects(self.conn(), row)?,
-        ))
+    /// 這件統籌工作的 AI 這次加得了什麼。
+    pub fn may_add(&self, row: &JobRow) -> Result<lead_add::Room, StoreError> {
+        lead_add::room(self.conn(), row)
     }
 
     /// 正在等子工作的那幾次執行（工作, 編號）：它們沒有工人，不算在等起工人。

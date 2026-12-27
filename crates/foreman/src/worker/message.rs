@@ -270,6 +270,9 @@ pub struct MayAdd {
     /// 寫得了哪幾個專案，統籌工作自己的排第一個；沒有別的可寫（或舊的派工單）是空的，不印。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<String>,
+    /// 裡面哪幾個（連統籌工作自己的）現在開不了改程式的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_code: Vec<String>,
     /// 上次要加的沒有加，為什麼。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
