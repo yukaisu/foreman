@@ -648,11 +648,21 @@ pub struct NoticeOf<'a> {
     pub upgrade: i64,
     pub items: &'a [NoticeItem],
     pub skipped: &'a [NoticeSkip],
-    /// 這次停下過、由編輯器裡的 AI 看過（代核，或代退回後重判全判得出來）。
-    pub by_editor: bool,
+    pub looked: Looked,
 }
 
-/// 拿不準的那件選了哪個做法：換版原因、通知、改版報告共用這一句。
+/// 這次改版在「先看 AI 怎麼判」那關有沒有停下過、誰看的：通知照它挑哪一句。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Looked {
+    /// 沒停下，判完直接換。
+    No,
+    /// 停下過、只有使用者自己看過：退回後 AI 重判全判得出來，沒再停就換（自己核准的不寫通知）。
+    You,
+    /// 停下過、編輯器裡的 AI 代按過（代核，或代退回後重判全判得出來）。
+    Editor,
+}
+
+/// 拿不準的那件選了哪個做法：換版原因與通知共用這一句。
 pub fn picked_words(text: &str, by_editor: bool) -> String {
     let who = if by_editor {
         "編輯器裡的 AI 替你"
@@ -703,11 +713,17 @@ pub fn notice(n: &NoticeOf) -> Notice {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| format!("{}。", s.trim_end_matches('。')));
-    let tail = match (n.by_editor, applied > 0) {
-        (true, true) => "編輯器裡的 AI 替你看過才換；換錯了，還沒做完也還沒合併的可以換回。",
-        (true, false) => "編輯器裡的 AI 替你看過，這次沒有換過去的；詳情看全文。",
-        (false, true) => "這次 AI 判完直接換、沒停下等你；換錯了，還沒做完也還沒合併的可以換回。",
-        (false, false) => "這次沒停下等你，也沒有換過去的；詳情看全文。",
+    let tail = match (n.looked, applied > 0) {
+        (Looked::Editor, true) => {
+            "編輯器裡的 AI 替你看過才換；換錯了，還沒做完也還沒合併的可以換回。"
+        }
+        (Looked::Editor, false) => "編輯器裡的 AI 替你看過，這次沒有換過去的；詳情看全文。",
+        (Looked::You, true) => "你退回後 AI 重判、直接換了；換錯了，還沒做完也還沒合併的可以換回。",
+        (Looked::You, false) => "你退回後 AI 重判，這次沒有換過去的；詳情看全文。",
+        (Looked::No, true) => {
+            "這次 AI 判完直接換、沒停下等你；換錯了，還沒做完也還沒合併的可以換回。"
+        }
+        (Looked::No, false) => "這次沒停下等你，也沒有換過去的；詳情看全文。",
     };
     let gist = format!("{}{tail}", said.as_deref().unwrap_or(""));
 
@@ -716,10 +732,10 @@ pub fn notice(n: &NoticeOf) -> Notice {
     if let Some(said) = &said {
         let _ = writeln!(s, "改了什麼：{said}（AI 寫）");
     }
-    let how = if n.by_editor {
-        "這次停下過，由編輯器裡的 AI 替你看過才換，換完寫這則通知。"
-    } else {
-        "這次沒有 AI 拿不準的，判完直接換，換完寫這則通知。"
+    let how = match n.looked {
+        Looked::Editor => "這次停下過，由編輯器裡的 AI 替你看過才換，換完寫這則通知。",
+        Looked::You => "這次停下過，你退回後 AI 重判、都判得出來就直接換，換完寫這則通知。",
+        Looked::No => "這次沒有 AI 拿不準的，判完直接換，換完寫這則通知。",
     };
     let _ = writeln!(s, "{how}");
     let reason = |i: &NoticeItem| {
@@ -793,7 +809,7 @@ pub fn notice(n: &NoticeOf) -> Notice {
     if n.items.iter().any(kept_for_you) {
         let _ = writeln!(
             s,
-            "\n不同意留在舊版的：一樣打 foreman upgrade show {}，照抄那件後面的指令換過去。",
+            "\n不同意留在舊版、那件也還沒做完的：一樣打 foreman upgrade show {}，照抄那件後面的指令換過去。",
             n.upgrade
         );
     }

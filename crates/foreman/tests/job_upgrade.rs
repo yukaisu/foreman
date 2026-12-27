@@ -3507,7 +3507,7 @@ fn the_editor_ai_picks_and_approves_for_you_and_you_are_told_after() {
         "這次停下過，由編輯器裡的 AI 替你看過才換",
         "AI 拿不準，編輯器裡的 AI 替你選了「接著走」",
         "AI 拿不準，編輯器裡的 AI 替你選了「照舊版做完」",
-        "不同意留在舊版的",
+        "不同意留在舊版、那件也還沒做完的",
     ] {
         assert!(
             n[0].body.contains(want),
@@ -3613,6 +3613,46 @@ fn an_upgrade_the_editor_ai_sent_back_and_then_judged_clean_says_it_looked() {
         n[0].body
     );
     assert!(!n[0].body.contains("替你選了"), "{}", n[0].body);
+}
+
+/// 使用者自己退回、AI 重判後全判得出來：通知說停下過、是你退回的，不說「沒停下」，也不說編輯器裡的 AI 看過。
+#[test]
+fn an_upgrade_you_sent_back_and_then_judged_clean_does_not_say_it_never_stopped() {
+    let (r, up, a, b) = two_unsure("you-back");
+    press(&r, up, false, Some("再想想")).unwrap();
+    pass_ai(&r, up);
+    let clean = [v(a, "move_on", None), v(b, "keep_old", None)];
+    check_now(&r, up, &clean, false);
+    apply_now(&r, up);
+    let n = notices(&r);
+    assert_eq!(n.len(), 1, "{n:?}");
+    let (gist, body) = (n[0].gist.as_deref().unwrap(), &n[0].body);
+    assert!(gist.contains("你退回後 AI 重判、直接換了"), "{gist}");
+    assert!(body.contains("這次停下過，你退回後 AI 重判"), "{body}");
+    for wrong in ["沒停下", "編輯器裡的 AI", "沒有 AI 拿不準的"] {
+        assert!(
+            !gist.contains(wrong) && !body.contains(wrong),
+            "{gist}\n{body}"
+        );
+    }
+}
+
+/// 沒做完的程式格子送回去修也記一筆退回：那不是停在先看那關，通知照舊說沒停下。
+#[test]
+fn a_program_step_you_sent_back_is_not_taken_as_a_stop_at_look() {
+    let (r, up, a, b) = two_unsure("sent-back");
+    press(&r, up, false, Some("再想想")).unwrap();
+    // 把那筆退回改成別格的（check 那格，第 3 格）：跟 `send_back` 記的一樣。
+    let sql = "UPDATE history SET note = replace(note, '\"step\":4', '\"step\":3') \
+               WHERE job_id = ?1 AND note LIKE '%\"rejected\"%'";
+    assert_eq!(r.conn().execute(sql, [up]).unwrap(), 1);
+    pass_ai(&r, up);
+    let clean = [v(a, "move_on", None), v(b, "keep_old", None)];
+    check_now(&r, up, &clean, false);
+    apply_now(&r, up);
+    let n = notices(&r);
+    let gist = n[0].gist.as_deref().unwrap();
+    assert!(gist.contains("沒停下等你"), "{gist}");
 }
 
 /// 沒停過就換完、還有在跑的：報告最後一行說補判是哪一件、要看到它走完；補判走完就不印了。
