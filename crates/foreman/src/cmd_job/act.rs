@@ -4,6 +4,7 @@
 //! `foreman job drop <編號> --seen <版本號> --reason <原因>`：放棄一件工作。
 //! `foreman job switch <編號> --seen <版本號> --to <版號> [--back-to <格子名>] --why <原因>`：換到步驟表另一版；
 //! `foreman job switch-back <編號> --seen <版本號> --why <原因>`：把最後那次換版原樣換回（規則在資料檔那層）。
+//! `foreman job detach <編號> --seen <版本號> --why <原因>`：從統籌工作底下拿出來（規則在 `store/rearrange.rs`）。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 人下的指令一定帶他看到的版本號（`--seen`，`job show` 印的「第幾版」）。送出用的版本號只來自
@@ -31,8 +32,8 @@ use crate::cmd_table::say;
 use crate::engine::program::github::fix_from_merge;
 use crate::inbox::door::Door;
 use crate::store::{
-    Act, Actor, Applied, By, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError,
-    SwitchAct, SwitchBack, SwitchHow, Words,
+    Act, Actor, Applied, By, JobId, JobRow, Move, MoveAct, Read, Readable, Rearrange, RearrangeAct,
+    Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::decide::{Event, Refusal, Status, Why, locks_criteria};
 use foreman_core::place::{self, Place};
@@ -700,6 +701,41 @@ pub fn switch_back(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
         }
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 從統籌工作底下拿出來。收不收只由資料檔那層判斷；先讀一次是為了印標題與原本在哪件底下。
+pub fn detach(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
+    let read = match read_row(ctx, job) {
+        Ok(read) => read,
+        Err(code) => return code,
+    };
+    let door = match Door::open_existing(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let act = RearrangeAct {
+        job,
+        how: Rearrange::Detach,
+        why,
+        seen,
+        by: By::Cli,
+    };
+    let applied = match door.rearrange(act) {
+        Ok(applied) => applied,
+        Err(e) => return report(ctx, &e),
+    };
+    let steps = Steps::new(read.table.as_ref());
+    let lead = read
+        .row
+        .parent
+        .map_or(String::new(), |(p, _)| p.to_string());
+    say(&format!(
+        "拿出來了：工作 {job}「{}」不在工作 {lead} 底下了，接著自己走，現在{}（第 {} 版）",
+        text::plain(&read.row.title),
+        now_at(ctx, job, &applied, &steps),
+        applied.version
+    ));
+    0
 }
 
 /// 換好之後印一行：「<head> demo-gates 表第 2 版，<how>，<現在的狀態>（第 N 版）」。表名與版號寫完後讀一次（只讀）。

@@ -992,6 +992,31 @@ pub struct SwitchBack {
     pub by: By,
 }
 
+/// 一次「改統籌工作底下的安排」（規則在 `rearrange.rs`）。`seen` 是那件的修改次數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RearrangeAct {
+    pub job: JobId,
+    pub how: Rearrange,
+    pub why: Words,
+    pub seen: i64,
+    pub by: By,
+}
+
+/// 改哪一種。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Rearrange {
+    /// 從統籌工作底下拿出來，自己接著走。
+    Detach,
+}
+
+/// 沒收的是哪一種（`StoreError::RearrangeRefused` 挑句子用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RearrangeWhat {
+    Detach,
+}
+
 /// `job_switches.how` 的三種寫法：照新版接著走、退回重做、換回。資料檔 011 的 CHECK 收同一組字
 /// （`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
 pub const SWITCH_HOWS: [&str; 3] = ["move_on", "move_back", "undo"];
@@ -1990,6 +2015,12 @@ pub enum StoreError {
         under: JobId,
         why: String,
     },
+    /// 拿不出來（`job detach`）。`why` 是原因。這次確定沒寫。
+    RearrangeRefused {
+        job: JobId,
+        what: RearrangeWhat,
+        why: String,
+    },
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
     ProjectNotReady {
         project: String,
@@ -2164,6 +2195,9 @@ impl fmt::Display for StoreError {
             StoreError::BadUnder { under, why } => {
                 write!(f, "不能加在工作 {under} 底下：{why}；這件沒有開")
             }
+            StoreError::RearrangeRefused { job, what, why } => match what {
+                RearrangeWhat::Detach => write!(f, "工作 {job} 拿不出來：{why}；什麼都沒改"),
+            },
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,
                 "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\

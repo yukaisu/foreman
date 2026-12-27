@@ -11,8 +11,9 @@ mod store_common;
 use foreman::inbox::door::{Door, NoteSent, send_note};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, By, DropTrial, Edit, EditAct, Move, MoveAct, PickAct, Project, Publish, StoreError,
-    SwitchAct, SwitchBack, SwitchHow, UndoAct, Words,
+    Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, Move, MoveAct, PickAct, Project, Publish,
+    Rearrange, RearrangeAct, SettleAct, SettleHow, StoreError, SwitchAct, SwitchBack, SwitchHow,
+    TakeBackAct, UndoAct, Words,
 };
 use foreman_core::decide::Event;
 use foreman_core::snapshot::Snapshot;
@@ -175,6 +176,50 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                 })
                 .map(drop),
             ),
+        ),
+        (
+            "rearrange",
+            false,
+            refused(
+                door.rearrange(RearrangeAct {
+                    job: 1,
+                    how: Rearrange::Detach,
+                    why: w("無關"),
+                    seen: 1,
+                    by: By::Cli,
+                })
+                .map(drop),
+            ),
+        ),
+        (
+            "settle",
+            false,
+            refused(
+                door.settle(SettleAct {
+                    item: 1,
+                    how: SettleHow::Job { id: 2 },
+                    said: None,
+                    by: By::Cli,
+                })
+                .map(drop),
+            ),
+        ),
+        (
+            "take_back",
+            false,
+            refused(
+                door.take_back(TakeBackAct {
+                    item: 1,
+                    why: w("劃錯了"),
+                    by: By::Cli,
+                })
+                .map(drop),
+            ),
+        ),
+        (
+            "block",
+            false,
+            refused(door.block(BlockWrite::Split { item: 1 }).map(drop)),
         ),
         (
             // 只有改版那關寫得進去，歸開工作那欄。

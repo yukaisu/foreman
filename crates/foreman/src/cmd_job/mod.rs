@@ -104,6 +104,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Give { db, .. }
         | Cmd::Switch { db, .. }
         | Cmd::SwitchBack { db, .. }
+        | Cmd::Detach { db, .. }
         | Cmd::Settle { db, .. }
         | Cmd::TakeBack { db, .. }
         | Cmd::Block { db, .. }
@@ -157,6 +158,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             ..
         } => act::switch(&ctx, job, seen, to, back_to, why),
         Cmd::SwitchBack { job, seen, why, .. } => act::switch_back(&ctx, job, seen, why),
+        Cmd::Detach { job, seen, why, .. } => act::detach(&ctx, job, seen, why),
         Cmd::Settle {
             item, how, said, ..
         } => leftover::settle(&ctx, item, how, said),
@@ -264,6 +266,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::ReportRefused { .. }
         | StoreError::NoRiskWhy { .. }
         | StoreError::BadUnder { .. }
+        | StoreError::RearrangeRefused { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }

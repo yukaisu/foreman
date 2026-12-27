@@ -780,7 +780,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job detach`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -3146,7 +3146,7 @@ AI 把標題寫在 PR 說明第一行（`標題：…`），程式取走那一�
 - **專案登記過哪些檔算畫面**（`foreman project set <專案> … --ui-paths web/`，沒有畫面的用 `--no-ui`），而且衝突的檔不是畫面。
 - **審程式審過了**，〔做到好〕會停下的那幾種一種都沒中；同意之後沒有別人往 PR 推提交。
 - **沒改到登記成「一定要你本人按」的檔**（`--only-you`）：改到的停在「可以合併」那張卡，要再按一次。
-- **你同意之後沒再按過會記進歷史的鈕、沒在〔對話〕說過話**。退回、暫停、取消勾、改完成條件、回答題目、重試都算，那句話 AI 讀過了也算。
+- **你同意之後沒再按過會記進歷史的鈕、沒在〔對話〕說過話**。退回、暫停、取消勾、改完成條件、回答題目、重試都算，那句話 AI 讀過了也算。從統籌工作底下拿出來不算。
 
 照這樣自己過關之後、還沒合掉時，合併那格出錯停下，按〔放行重跑〕是叫它接著合，不算收回；暫停再開始、或說過話再按〔放行重跑〕，會停下等你按。
 
@@ -3968,6 +3968,19 @@ foreman job show 20
 - 不收的（印 `沒有照做：不能加在工作 N 底下：…`，什麼都沒寫）：沒有那件、還沒開始、已經結束、底下是照清單開的那種、沒停在開著的那一格（一般工作都是）；還有新的這件直接或間接要等到它自己上面那件，兩邊會互相等、永遠不開始。
 - 統籌工作開始過、後來移出本週的也加得了。工作裡的 AI 不能加（見「誰下的指令收不收」）。
 - 底下的工作在網頁也按得了〔做到好〕，跟一般工作一樣；照清單開的子工作沒有這顆。
+
+**加錯了：拿出來。** `21` 換成要拿出來的那件，`--seen` 照 `job show 21` 印的第幾版抄，一定要寫為什麼：
+
+```
+foreman job detach 21 --seen 4 --why "這件跟這批無關"
+```
+
+應該看到 `拿出來了：工作 21「出錯時首頁看得到」不在工作 20 底下了，接著自己走，現在第 2 格 implement 正在做（執行編號 2）（第 5 版）`。兩件的歷史各多一筆，統籌工作也多一版。
+
+- 正在跑、停下等你、排著隊的都拿得出來。跑到一半的不會被打斷；資料夾、PR、講過的話、〔做到好〕、先前按過的〔合併〕都留著，它在等誰、誰在等它也不變。
+- 之後放棄統籌工作，拿出來的那件不會跟著放棄。底下只剩結束的（或一件都不剩），統籌工作照舊停著等你核准。
+- 不收的（印 `沒有照做：工作 N 拿不出來：…`，什麼都沒寫）：它已經結束、不在誰底下、是照清單一次開好的、上面那件已經放棄或已經核准走完。
+- 放不回去：把已經開著的工作放到統籌工作底下，現在還做不到。
 
 跟照清單開的差在：
 

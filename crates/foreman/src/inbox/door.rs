@@ -19,8 +19,8 @@ use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting}
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, By, DropTrial, Dropped, EditAct, JobId,
-    MoveAct, NewJob, PickAct, Project, Publish, Published, SettleAct, Settled, StoreError,
-    SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    MoveAct, NewJob, PickAct, Project, Publish, Published, RearrangeAct, SettleAct, Settled,
+    StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
@@ -267,6 +267,21 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().switch_back(act),
+            Door::Daemon { .. } => self.ask(Some(act.job), ask),
+        }
+    }
+
+    /// 改統籌工作底下的安排。走通道時一律記成指令。
+    pub fn rearrange(&self, act: RearrangeAct) -> Result<Applied, StoreError> {
+        let ask = Ask::Rearrange {
+            job: act.job,
+            how: act.how.clone(),
+            why: act.why.clone(),
+            seen: act.seen,
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().rearrange(act),
             Door::Daemon { .. } => self.ask(Some(act.job), ask),
         }
     }

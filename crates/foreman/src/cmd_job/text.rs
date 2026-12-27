@@ -412,6 +412,12 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             to: Some(to),
         } => format!("主線從「{from}」改成「{to}」"),
         Note::ChildAdded { job, title } => format!("底下加了工作 {job}「{title}」"),
+        Note::Detached { from, title, why } => {
+            format!("從工作 {from}「{title}」底下拿出來：{why}")
+        }
+        Note::ChildDetached { job, title, why } => {
+            format!("底下的工作 {job}「{title}」拿出去了：{why}")
+        }
         Note::TableSwitched {
             from,
             to,

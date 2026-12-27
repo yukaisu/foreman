@@ -35,7 +35,7 @@
 
 use super::{
     Change, GONE_STEP, Loaded, change_of, checked, frozen, load, parse_state, plan_move, seen_same,
-    stopped_at, thaw, walk,
+    stopped_at, thaw, unchanged, walk,
 };
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
@@ -179,23 +179,7 @@ fn plan_grant(
 
 /// 狀態、去處都不動，只記一筆勾了或取消了。
 fn only_note(row: &Loaded, act: &GrantAct) -> Change {
-    let note = granted(act.what, act.on);
-    Change {
-        state: None,
-        place: row.place,
-        place_since: row.place_since,
-        started: row.started,
-        dropped_reason: None,
-        merged_into: None,
-        title: None,
-        stream: None,
-        notes: vec![note],
-        effects: Vec::new(),
-        close: None,
-        fingerprint: None,
-        waiting_since: None,
-        grasp: None,
-    }
+    unchanged(row, granted(act.what, act.on))
 }
 
 pub(super) fn granted(what: GrantWhat, on: bool) -> Note {
@@ -512,6 +496,7 @@ pub(super) fn agree(tx: &Transaction, job: JobId, head: &str) -> Result<(), Stor
 ///
 /// 不靠每個按鈕自己記得來清：之後多一種按鈕，沒處理到的結果是多停一次，不是照舊的同意合進去。
 /// 說過的那句 AI 讀過了也一樣：它可能就是「先不要合」。
+/// 只放過從統籌工作底下拿出來那一筆（`detached`）：它不改內容，也不是收回同意。
 /// `retry_ok`：過關之後才用，多放過〔放行重跑〕那一次寫入（合併那格出錯時按它是叫它接著合，不是收回）。
 pub(in crate::store) fn agreed(
     conn: &Connection,
@@ -522,6 +507,7 @@ pub(in crate::store) fn agreed(
          AND NOT EXISTS (SELECT 1 FROM chat c WHERE c.job_id = ?1 AND c.who = 'you' AND c.id > p.agreed_chat) \
          AND NOT EXISTS (SELECT 1 FROM history h WHERE h.job_id = ?1 AND h.seq > p.agreed_seq \
            AND (h.actor <> 'program' OR json_extract(h.note, '$.kind') = 'table_switched') \
+           AND json_extract(h.note, '$.kind') <> 'detached' \
            AND NOT (?2 AND json_extract(h.note, '$.kind') IN ('retried', 'entered') \
              AND EXISTS (SELECT 1 FROM history r WHERE r.job_id = ?1 AND r.version = h.version \
                AND json_extract(r.note, '$.kind') = 'retried')))";
