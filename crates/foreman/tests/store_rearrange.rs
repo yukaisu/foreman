@@ -639,6 +639,19 @@ fn wait_is_noted_on_both_sides() {
     let told: Vec<Changed> = changes.try_iter().collect();
     assert_eq!(told.last(), Some(&changed(alone, 2)));
     assert_eq!(w.version(lead), above + 1);
+    // 上面那件是照清單一次開好的那種：不記（直接改它存的狀態）。
+    let open = |on: &str| {
+        let sql = "UPDATE jobs SET version = version + 1, \
+             state = json_set(state, '$.status.open', json(?2)) WHERE id = ?1";
+        let conn = Connection::open(&w.db).unwrap();
+        conn.execute(sql, rusqlite::params![lead, on]).unwrap();
+    };
+    open("false");
+    let above = w.version(lead);
+    w.wait(You, kid, &[a], &[]).unwrap();
+    assert_eq!(w.version(lead), above);
+    open("true");
+    let above = w.version(lead);
     // 上面那件停在同一格、卻是另一次執行（正常走不到，直接改）。
     Connection::open(&w.db)
         .unwrap()
@@ -647,8 +660,8 @@ fn wait_is_noted_on_both_sides() {
             [kid],
         )
         .unwrap();
-    w.wait(You, kid, &[a], &[]).unwrap();
-    assert_eq!(w.version(lead), above + 1);
+    w.wait(You, kid, &[], &[a]).unwrap();
+    assert_eq!(w.version(lead), above);
 }
 
 /// 寫 `job_waits` 不在同一筆交易、或不比版本號會紅。

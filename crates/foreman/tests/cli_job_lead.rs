@@ -457,6 +457,29 @@ fn wait_reads_the_same_while_the_daemon_runs() {
     assert!(said.contains("指令：改要等誰"), "沒有經過控制程式：{said}");
 }
 
+/// 停下時教人怎麼改；步驟表改版的工作先後改不了，不教。
+#[test]
+fn wait_is_suggested_only_where_it_works() {
+    let s = site("wt-hint");
+    let upgrade = LOOK.replace("name = \"look\"", "name = \"upgrade\"");
+    let tables = [(s.look(), true), (s.table("upgrade", &upgrade), false)];
+    for (job, (table, told)) in (2..).zip(tables) {
+        s.under(1, &table, "排著", &["--now"]);
+        s.store_state(
+            job,
+            r#"json_set(state, '$.status',
+             json('{"kind":"waiting_you","step":0,"run":2,"why":{"kind":"after_cancelled","count":1}}'))"#,
+        );
+        // 有要等的才會印那一段。
+        let conn = Connection::open(&s.db).unwrap();
+        let sql = "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, 1)";
+        conn.execute(sql, [job]).unwrap();
+        let out = s.show(job);
+        assert!(out.contains("要等的工作有 1 件被取消"), "{out}");
+        assert_eq!(out.contains("\n改等別件："), told, "{out}");
+    }
+}
+
 #[test]
 fn wait_wants_a_change_and_a_reason() {
     let s = site("wt-args");

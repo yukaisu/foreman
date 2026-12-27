@@ -1,4 +1,4 @@
-//! 改安排：從統籌工作底下拿出來（`job detach`）、改還沒開始的要等誰（`job wait`）。是 `apply.rs` 的子模組，用它讀出、比版本號寫入那幾支。
+//! 改安排：從統籌工作底下拿出來（`job detach`）、改還沒開始的要等誰（`job wait`）。是 `apply.rs` 的子模組，用它讀出、比版本號寫入那幾支（寫資料檔的 SQL 都留在那裡）。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 檢查、清空、兩邊各記一筆在同一筆交易。跟「放棄統籌工作」不會交錯：放棄先寫，這裡看到它已經放棄、不收；
@@ -17,7 +17,7 @@
 
 use super::{
     Change, Loaded, actor_of, checked, is_upgrade, load, note_on_lead, parse_state, sql_int,
-    unchanged,
+    unchanged, write_waits,
 };
 use crate::store::read::{child_busy, waited_kind};
 use crate::store::{Applied, JobId, Millis, Rearrange, RearrangeAct, RearrangeWhat, StoreError};
@@ -39,20 +39,6 @@ struct Waits {
     remove: Vec<JobId>,
 }
 
-impl Waits {
-    fn write(&self, tx: &Transaction, job: JobId) -> Result<(), StoreError> {
-        for id in &self.remove {
-            let sql = "DELETE FROM job_waits WHERE job_id = ?1 AND waits_for = ?2";
-            tx.execute(sql, [job, *id])?;
-        }
-        for id in &self.add {
-            let sql = "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)";
-            tx.execute(sql, [job, *id])?;
-        }
-        Ok(())
-    }
-}
-
 /// 讀出 → 照 `how` 算 → 比版本號、寫入 → 在統籌工作記一筆 → 提交。任何一步不過，整筆丟掉。
 /// 回這件寫完的樣子，與統籌工作的編號、新版本號（發通知用）。
 pub(in crate::store) fn rearrange(
@@ -71,7 +57,7 @@ pub(in crate::store) fn rearrange(
         Err(e) => (Err(e), None, Waits::default()),
     };
     let applied = checked(&tx, now, act.job, actor_of(act.by, act.seen), &row, change)?;
-    waits.write(&tx, act.job)?;
+    write_waits(&tx, act.job, &waits.add, &waits.remove)?;
     let lead = lead
         .map(|(id, note)| note_on_lead(&tx, now, id, note, act.by).map(|v| (id, v)))
         .transpose()?;
@@ -227,7 +213,7 @@ fn plan_wait(
     let lost = gone(&before);
     if act.editor
         && !left.values().any(|w| *w == Waited::NotYet)
-        && (pending != now || !lost.is_empty() || lost_one_before(tx, row.id)?)
+        && (!lost.is_empty() || lost_one_before(tx, row.id)?)
     {
         return refuse(
             "等過的工作被放棄了，至少要留一件還沒做完的；要讓它現在就開始，請使用者本人來下"

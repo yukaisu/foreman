@@ -808,6 +808,24 @@ pub(super) fn note_on_lead(
     Ok(checked(tx, now, lead, actor, &row, Ok(change))?.version)
 }
 
+/// 改一件要等誰：拿掉 `remove`、加上 `add`。不提交，跟那件的改動同一筆交易；收不收由 `rearrange.rs` 查過了。
+fn write_waits(
+    tx: &Transaction,
+    job: JobId,
+    add: &[JobId],
+    remove: &[JobId],
+) -> Result<(), StoreError> {
+    for id in remove {
+        let sql = "DELETE FROM job_waits WHERE job_id = ?1 AND waits_for = ?2";
+        tx.execute(sql, [job, *id])?;
+    }
+    for id in add {
+        let sql = "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)";
+        tx.execute(sql, [job, *id])?;
+    }
+    Ok(())
+}
+
 /// 算好的結果比版本號、寫入、提交。照表不收又帶舊版本號時先回 `Stale`。
 fn commit(
     tx: Transaction,
