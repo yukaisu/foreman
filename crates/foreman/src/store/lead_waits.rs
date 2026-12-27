@@ -17,7 +17,7 @@ use rusqlite::Transaction;
 /// 清單裡是改先後的那種，寫在種類那一欄。步驟表的名字只收小寫英文、數字、`-`，不會撞名。
 pub const CHANGE_KIND: &str = "改先後";
 /// 一次最多改幾筆。沒有量過；歷史常寫「一次最多改」而那幾筆真的都要，就調大。
-/// 題目檔（`tables/prompts/lead-wake.md`）還沒教改先後；教的時候要寫同一個數字，並補測試比對。
+/// 題目檔（`tables/prompts/lead-wake.md`）與 README 也寫了這個數字，測試會比。
 pub const CHANGE_EACH: usize = 10;
 
 const JOB: &str = "工作";

@@ -273,6 +273,9 @@ pub struct MayAdd {
     /// 裡面哪幾個（連統籌工作自己的）現在開不了改程式的。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_code: Vec<String>,
+    /// 題目檔也教過改先後：不能再加時寫明改先後照樣可以。舊的派工單沒有。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub change: bool,
     /// 上次要加的沒有加，為什麼。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
