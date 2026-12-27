@@ -1034,3 +1034,20 @@ fn a_failed_fetch_does_not_skip_the_others() {
     std::fs::rename(&away, &objects).unwrap();
     assert_eq!(d.put(&from).0.back, 2);
 }
+
+/// 上面那件的編號比較大（先開的工作收進後開的統籌工作）照樣找得到；用手改成一圈的資料檔也走得完，當成沒有收掉。
+#[test]
+fn looking_up_does_not_need_smaller_numbers_above() {
+    let d = desk("parent-later", 4, 4);
+    d.sql("UPDATE jobs SET parent_job = 2, version = version + 1 WHERE id = 1;");
+    d.sql("UPDATE jobs SET parent_job = 7 - id, version = version + 1 WHERE id IN (3, 4);");
+    let from = d.backup();
+    d.lose(&from);
+    d.drop(2);
+    let (done, said) = d.put(&from);
+    assert_eq!((done.back, done.no_need), (2, 2), "{said}");
+    assert!(
+        said.contains("第 1 件的大工作（第 2 件）你在還原後收掉了"),
+        "{said}"
+    );
+}

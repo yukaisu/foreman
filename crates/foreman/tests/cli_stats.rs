@@ -405,6 +405,36 @@ fn a_child_job_is_part_of_the_job_that_opened_it() {
     lacks(&text, "拆出來的");
 }
 
+/// 後來才收到統籌工作底下的照樣自己算，編號比統籌小也一樣；它自己照清單拆的照舊併進它。
+#[test]
+fn a_job_put_under_a_later_lead_counts_on_its_own() {
+    let p = site("lead-later");
+    let one = p.merged(REAL, "先開的", NOW, HOUR, 1);
+    let split = p.merged(REAL, "拆出來的", NOW, HOUR, 2);
+    let press = [(NOW, "web", vec![Note::StartPressed])];
+    let lead = p.job("lead", REAL, "統籌", &press);
+    for (parent, job) in [(lead, one), (one, split)] {
+        p.sql(
+            "UPDATE jobs SET parent_job = ?1, parent_step = 0, parent_run = 1, parent_index = 0, version = version + 1 WHERE id = ?2",
+            [parent, job],
+        );
+    }
+    let note = Note::ChildAttached {
+        job: one,
+        title: "先開的".to_string(),
+        why: "同一件事".to_string(),
+        by_editor: false,
+    };
+    p.sql(
+        "INSERT INTO history (job_id, seq, at, version, actor, note) VALUES (?1, 2, ?2, 2, 'cli', ?3)",
+        params![lead, NOW, serde_json::to_string(&note).unwrap()],
+    );
+    let text = p.print(1, true, false);
+    has(&text, "（還沒過完）  1 件");
+    has(&text, "「先開的」  按 2 次");
+    lacks(&text, "拆出來的");
+}
+
 /// 用 `--under` 加在統籌工作底下的各自算，它們自己照清單拆的照舊併進去；統籌工作讀不出來時也不會跟著消失。
 #[test]
 fn jobs_added_under_a_lead_count_on_their_own() {

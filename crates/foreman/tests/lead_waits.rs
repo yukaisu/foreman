@@ -287,6 +287,19 @@ impl World {
         };
         self.h.rearrange(act).unwrap();
     }
+
+    /// 已經開著的收進來。
+    fn put_in(&self, job: JobId) {
+        let act = RearrangeAct {
+            job,
+            how: Rearrange::Attach { under: self.lead },
+            why: Words::new("同一件事").unwrap(),
+            seen: self.row(job).version,
+            by: By::Cli,
+            editor: false,
+        };
+        self.h.rearrange(act).unwrap();
+    }
 }
 
 #[test]
@@ -469,6 +482,44 @@ fn what_waits_for_an_outside_job_keeps_it_until_it_is_given_up() {
     );
     w.refuses_one(change(only, "", &o), &why);
     w.changed(vec![change(only, &format!("{busy}"), &o)], only, &[busy]);
+}
+
+/// 後來才收進來的，改先後的規矩跟一開始就在底下的一樣：沒收進來不能改，收了就改得動；
+/// 收進來之前等過的已經放棄，照樣不能由 AI 改成什麼都不等。
+#[test]
+fn one_put_under_it_later_follows_the_same_rules() {
+    let w = World::new("put-in");
+    let open = |title: &str, after: &[JobId]| w.h.open_job(gate(title, after)).unwrap();
+    let (gone, out) = (open("放棄的", &[]), open("外面的", &[]));
+    let (stuck, plain) = (open("等過放棄的", &[gone, out]), open("一般的", &[out]));
+    w.give_up(gone);
+    w.tick();
+    let (g, o) = (gone.to_string(), out.to_string());
+    let own = w.kid("資料", &[]);
+    let at = |job: JobId, why: &str| format!("改先後第 1 筆（工作 {job}）：{why}");
+    let not_yet = at(plain, "它不在底下");
+    w.refuses_one(change(plain, &own.to_string(), ""), &not_yet);
+
+    w.put_in(stuck);
+    w.put_in(plain);
+    w.changed(
+        vec![change(plain, &own.to_string(), "")],
+        plain,
+        &[out, own],
+    );
+    let outside = at(
+        plain,
+        &format!("不等工作 {out}，它不在底下，已經放棄的才拿得掉"),
+    );
+    w.refuses_one(change(plain, "", &o), &outside);
+    w.changed(vec![change(stuck, "", &g)], stuck, &[out]);
+
+    // 被等的那件也收進來：一般的拿得掉，等過放棄的還是要留一件。
+    w.put_in(out);
+    w.changed(vec![change(plain, "", &o)], plain, &[own]);
+    let held = "等過的工作被放棄了，至少要留一件還沒做完的；要讓它現在就開始，請使用者本人來下";
+    w.refuses_one(change(stuck, "", &o), &at(stuck, held));
+    assert!(!w.begun(stuck), "自己開始了");
 }
 
 /// 一列一條規矩：什麼都沒改，歷史寫得出是第幾筆、哪一件、為什麼。

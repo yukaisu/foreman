@@ -11,7 +11,10 @@ mod store_common;
 use flow_common::{Answer, Flow, brief, flow};
 use foreman::cmd_job::text::{Steps, note};
 use foreman::cmd_run::runs_dir;
-use foreman::store::{Actor, By, JobId, MarkAct, Move, NewJob, Project, Publish, Shelf, Words};
+use foreman::store::{
+    Actor, By, JobId, MarkAct, Move, NewJob, Project, Publish, Rearrange, RearrangeAct, Shelf,
+    Words,
+};
 use foreman::taipei::{date_clock, minute};
 use foreman::worker::lead::{MEMO_MAX, NEXT_DAYS, NEXT_MIN, next_look, push, shorten};
 use foreman::worker::message::{LeadBrief, MayAdd, ORDER_FILE, Order, Outcome, SAY_DIR, run_dir};
@@ -208,6 +211,38 @@ fn each_look_is_told_everything_in_a_new_conversation() {
     assert!(said.contains(&woke), "{said:#?}");
     let done = "AI 看完了：照題目做完了\n  留給下次：等第 2 件，比對文字";
     assert!(said.iter().any(|s| s == done), "{said:#?}");
+}
+
+/// 後來才收進來的：下次叫起來時，題目的「最近的調整」與「底下的工作」都有它。拿掉 `changes` 認 `ChildAttached` 那行會紅。
+#[test]
+fn one_put_under_it_later_shows_in_the_prompt() {
+    let (mut f, job, kids, _) = lead("lw-in", 1, "看過了");
+    let own = NewJob {
+        snapshot: snapshot_of(GATE, ""),
+        given: Default::default(),
+        ..new_job("自己開的")
+    };
+    let later = f.h.open_job(own).unwrap();
+    let act = RearrangeAct {
+        job: later,
+        how: Rearrange::Attach { under: job },
+        why: Words::new("同一件事").unwrap(),
+        seen: 1,
+        by: By::Cli,
+        editor: false,
+    };
+    f.h.rearrange(act).unwrap();
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    let asked = f.asked("run", 2);
+    let line = format!("把工作 {later}「自己開的」收到底下：同一件事");
+    let changes = part(&asked, "最近的調整");
+    assert!(
+        changes.lines().last().unwrap().ends_with(&line),
+        "{changes}"
+    );
+    let under = part(&asked, "底下的工作");
+    assert!(under.contains(&format!("- {later}「自己開的」")), "{under}");
 }
 
 /// 題目教過怎麼加（寫到 `children`）的：印可以加的種類，AI 交的真的開在底下；沒加成的，下一次印得出原因。

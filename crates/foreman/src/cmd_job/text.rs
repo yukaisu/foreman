@@ -523,6 +523,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             };
             format!("AI {what}：{reason}。{next}")
         }
+        Note::Attached { to, title, why } => format!("收到工作 {to}「{title}」底下：{why}"),
+        Note::ChildAttached {
+            job,
+            title,
+            why,
+            by_editor,
+        } => {
+            let who = if *by_editor {
+                "編輯器裡的 AI "
+            } else {
+                ""
+            };
+            format!("{who}把工作 {job}「{title}」收到底下：{why}")
+        }
         Note::Detached { from, title, why } => {
             format!("從工作 {from}「{title}」底下拿出來：{why}")
         }

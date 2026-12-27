@@ -555,6 +555,21 @@ pub enum Note {
         title: String,
         why: String,
     },
+    /// 已經開著的這件收到統籌工作 `to` 底下；`title` 是那件當時的標題。資料檔那層記的，`decide` 不發。
+    Attached {
+        to: i64,
+        title: String,
+        why: String,
+    },
+    /// 同一次，記在統籌工作這邊：`job` 收到底下了。`by_editor` 是編輯器裡的 AI 收的：
+    /// 先前的〔子線計畫審過就直接做〕不替它過計畫（`store/grant.rs` 的 `lead_ticked`）。資料檔那層記的，`decide` 不發。
+    ChildAttached {
+        job: i64,
+        title: String,
+        why: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        by_editor: bool,
+    },
     /// 記在統籌工作這邊：底下的 `job` 計畫審過，照它勾的〔子線計畫審過就直接做〕由程式過了核准計畫那一關。
     /// 那件自己記 `GrantPassed`（`what` 是 `children_plan`）。資料檔那層記的，`decide` 不發。
     ChildPlanPassed {

@@ -73,7 +73,8 @@ use std::collections::BTreeMap;
 /// 32：多了從統籌工作底下拿出來的要求，`StoreError` 多 `RearrangeRefused`。
 /// 33：改安排的要求多一種「改要等誰」（`Rearrange::Wait`、`RearrangeWhat::Wait`）。
 /// 34：多了標計畫要使用者本人看的要求（`HoldPlan`），`StoreError` 多 `LookRefused`。
-pub const FORMAT: u32 = 34;
+/// 35：改安排的要求多一種「收到統籌工作底下」（`Rearrange::Attach`、`RearrangeWhat::Attach`）。
+pub const FORMAT: u32 = 35;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -306,6 +307,7 @@ impl Ask {
             Ask::SwitchBack { .. } => "換回",
             Ask::Rearrange { how, .. } => match how {
                 Rearrange::Detach => "從統籌底下拿出來",
+                Rearrange::Attach { .. } => "收到統籌底下",
                 Rearrange::Wait { .. } => "改要等誰",
             },
             Ask::HoldPlan { on, .. } => match on {

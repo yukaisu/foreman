@@ -1,5 +1,5 @@
 //! 統籌工作用指令走一遍：開 `lead`、用 `job new --under` 在底下加、印的字與結束碼、誰能下、控制程式開著時一樣；
-//! `job detach` 拿出來、`job wait` 改要等誰（`wait_`）各印什麼、誰能下；`job show` 列出底下有哪幾件、各停在哪（`show_`），核准不收時講出為什麼（`approve_`）。
+//! `job attach` 收進來（`attach_`）、`job detach` 拿出來、`job wait` 改要等誰（`wait_`）各印什麼、誰能下；`job show` 列出底下有哪幾件、各停在哪（`show_`），核准不收時講出為什麼（`approve_`）。
 //!
 //! 邊界：真的起編好的執行檔，步驟表用 repo 裡正式的 `tables/lead.toml`，底下的用自己寫的小表，資料檔在暫存資料夾。
 //! 什麼時候不收、互相等怎麼查、兩邊一起寫在 `engine_lead.rs`，這裡只看不收的怎麼印。
@@ -410,6 +410,67 @@ impl Site {
     }
 }
 
+impl Site {
+    fn attach(
+        &self,
+        who: &str,
+        job: &str,
+        under: &str,
+        seen: &str,
+    ) -> (Option<i32>, String, String) {
+        let why = "跟首頁改版是同一件事";
+        let args = [
+            "job", "attach", job, "--under", under, "--seen", seen, "--why", why,
+        ];
+        self.run_as(who, &args)
+    }
+
+    /// 工作 1 是統籌；2、3 先開好，4 是後開的另一件統籌，把 2、3 收到 4 底下，3 由編輯器裡的 AI 收。
+    fn put_two_in(&self) {
+        let look = self.look();
+        for (title, more) in [("先看", &["--now"][..]), ("以後", &[])] {
+            assert_eq!(self.new_as("person", &look, title, more).0, Some(0));
+        }
+        assert_eq!(
+            self.new_as("person", LEAD, "首頁改版", &["--now"]).0,
+            Some(0)
+        );
+        let before = self.jobs_and_history();
+        let (code, out, err) = self.attach("job", "2", "4", "1");
+        assert_eq!((code, out.as_str()), (Some(2), ""));
+        assert!(err.contains("不收：這是工作裡的 AI 下的指令"), "{err}");
+        assert_eq!(self.jobs_and_history(), before);
+
+        let ok = |out: &str| (Some(0), out.to_string(), String::new());
+        let two = "收進去了：工作 2「先看」在工作 4「首頁改版」底下了，照樣接著做，現在停在第 1 格 look「先看一下」等你：關卡（第 2 版）\n";
+        assert_eq!(self.attach("person", "2", "4", "1"), ok(two));
+        let three = "收進去了：工作 3「以後」在工作 4「首頁改版」底下了，照樣接著做，現在還沒開始（第 2 版）\n";
+        assert_eq!(self.attach("editor", "3", "4", "1"), ok(three));
+
+        let own = self.show(2);
+        let note = "指令  收到工作 4「首頁改版」底下：跟首頁改版是同一件事";
+        assert!(own.contains(note), "{own}");
+        assert!(own.contains("\n在工作 4「首頁改版」底下"), "{own}");
+        let lead = self.show(4);
+        assert!(lead.contains("底下的工作（2 件"), "{lead}");
+        for theirs in [
+            "指令  把工作 2「先看」收到底下：跟首頁改版是同一件事",
+            "指令  編輯器裡的 AI 把工作 3「以後」收到底下：跟首頁改版是同一件事",
+        ] {
+            assert!(lead.contains(theirs), "{lead}");
+        }
+
+        let before = self.jobs_and_history();
+        let no = |why: &str| {
+            let out = format!("沒有照做：工作 2 收不進去：{why}；什麼都沒改\n");
+            (Some(1), out, String::new())
+        };
+        let first = "它已經在工作 4 底下，先拿出來（foreman job detach 2）";
+        assert_eq!(self.attach("person", "2", "1", "2"), no(first));
+        assert_eq!(self.jobs_and_history(), before);
+    }
+}
+
 struct Daemon(Child);
 
 impl Drop for Daemon {
@@ -442,6 +503,43 @@ fn one_is_taken_out_from_the_command_line() {
     let s = site("out");
     s.add_three();
     s.take_one_out();
+}
+
+#[test]
+fn attach_puts_open_ones_under_a_lead() {
+    site("in").put_two_in();
+}
+
+/// 認出編輯器裡的 AI 的那一欄，自己寫與交給控制程式寫各帶一次；少帶一頭，這支或上面那支會紅。
+#[test]
+fn attach_reads_the_same_while_the_daemon_runs() {
+    let s = site("in-up");
+    let _daemon = daemon(&s);
+    s.put_two_in();
+    let said = std::fs::read_to_string(s.dir.join("run.out")).unwrap();
+    assert!(
+        said.contains("指令：收到統籌底下"),
+        "沒有經過控制程式：{said}"
+    );
+}
+
+#[test]
+fn attach_wants_a_lead_and_a_reason() {
+    let s = site("in-args");
+    for (more, want) in [
+        (&["--why", "x"][..], "job attach 要給 --under"),
+        (
+            &["--under", "0", "--why", "x"],
+            "--under 要接工作編號（正整數），收到「0」",
+        ),
+        (&["--under", "1"], "job attach 要給 --why"),
+    ] {
+        let mut args = vec!["job", "attach", "1", "--seen", "1"];
+        args.extend(more);
+        let (code, _, err) = s.run_as("person", &args);
+        assert_eq!(code, Some(2), "{err}");
+        assert!(err.contains(want), "{err}");
+    }
 }
 
 #[test]

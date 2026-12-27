@@ -72,6 +72,14 @@ pub enum Cmd {
         why: Words,
         db: Option<PathBuf>,
     },
+    /// 收到統籌工作 `under` 底下。
+    Attach {
+        job: JobId,
+        under: JobId,
+        seen: i64,
+        why: Words,
+        db: Option<PathBuf>,
+    },
     /// 從統籌工作底下拿出來。
     Detach {
         job: JobId,
@@ -326,6 +334,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "discuss" => &["--db", "--job"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" | "detach" => &["--db", "--seen", "--why"],
+        "attach" => &["--db", "--under", "--seen", "--why"],
         "wait" => &["--db", "--seen", "--after", "--not-after", "--why"],
         "hold-plan" => &["--db", "--seen", "--why", "--off"],
         "criteria" => &["--db", "--set", "--why", "--seen"],
@@ -490,7 +499,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
-        "switch" | "switch-back" | "detach" | "wait" => {
+        "switch" | "switch-back" | "attach" | "detach" | "wait" => {
             let what = format!("job {sub}");
             let [job] = take(raw.positional, &format!("{what} 後面要接工作編號"))?;
             let why = raw
@@ -505,6 +514,18 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             );
             if sub == "switch-back" {
                 return Ok(Cmd::SwitchBack { job, seen, why, db });
+            }
+            if sub == "attach" {
+                let under = (raw.under)
+                    .ok_or("job attach 要給 --under <收到哪件統籌工作底下>".to_string())
+                    .and_then(|u| number("--under", &u))?;
+                return Ok(Cmd::Attach {
+                    job,
+                    under,
+                    seen,
+                    why,
+                    db,
+                });
             }
             if sub == "detach" {
                 return Ok(Cmd::Detach { job, seen, why, db });
