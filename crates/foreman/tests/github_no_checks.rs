@@ -299,7 +299,7 @@ fn a_local_result_that_does_not_count_is_not_used() {
             "GitHub 的規則擋著",
             Stops(
                 "但 GitHub 不讓這張 PR 合（狀態 BLOCKED）。\n",
-                "到 PR 頁看是哪一條規則；要有人審過的，請人在 PR 上按 Approve，再按〔重試〕"
+                "到 PR 頁看是哪一條規則；要有人審過的，請人在 PR 上按 Approve，再按〔重試〕（有的格子叫〔放行重跑〕）。你有略過這道規則的權限的話，也可以自己在 GitHub 上合併，再按〔重試〕（有的格子叫〔放行重跑〕）。"
                     .to_string(),
             ),
             |r| {
@@ -504,6 +504,22 @@ fn a_check_that_shows_up_late_is_judged() {
         assert!(why.ends_with("檢查沒過：test"), "{gate}：{why}");
         assert_eq!(r.d.merges(), 0, "{gate}");
     }
+}
+
+/// 合併那格剛併進主分支、GitHub 又要人重新審：這一版還沒人檢查過，不跑、不提自己合，說得出要做什麼。
+#[test]
+fn a_blocked_version_nobody_checked_says_what_to_do() {
+    let mut r = rig("blocked-new");
+    r.d.local = None;
+    r.d.site
+        .hub_set(|st| st.faults.merge_state = vec!["BLOCKED".to_string()]);
+    let want = format!(
+        "{NO_CI}這一版還沒在這台電腦檢查過，但 GitHub 不讓這張 PR 合（狀態 BLOCKED）。\n\
+         到 PR 頁看是什麼擋著；要有人審過的，請人在 PR 上按 Approve，處理好再按〔重試〕（有的格子叫〔放行重跑〕）。"
+    );
+    assert_eq!(broken(r.act("merge")), want);
+    assert_eq!(r.ran(), 0);
+    r.nothing_sent("merge", "還沒人檢查過");
 }
 
 /// 還沒等滿：不問 GitHub 專案有沒有檢查、不留言。合併那格只有等檢查那格等過了才不再等；有自動檢查的照等。

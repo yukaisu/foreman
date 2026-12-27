@@ -71,7 +71,7 @@ impl Gap {
             More::NoResult => format!(
                 "要 AI 改的：按〔送回去修〕，寫上哪裡沒過。不用改的：看過改動，自己在 GitHub 上合併，再回這裡{AGAIN}。"
             ),
-            More::NotChecked => format!("照 GitHub 說的處理好再{AGAIN}。"),
+            More::NotChecked => format!("到 PR 頁看是什麼擋著；要有人審過的，請人在 PR 上按 Approve，處理好再{AGAIN}。"),
         };
         Step::done(broken(format!(
             "PR #{number} 一個檢查都沒有：{NO_CI}。\n{why}{next}"
