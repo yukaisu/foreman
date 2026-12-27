@@ -620,6 +620,7 @@ fn ended(job: i64, ended: Ended, old: &str, new: Option<&str>, reason: &str) -> 
         old_cell: Some(old.to_string()),
         new_cell: new.map(str::to_string),
         reason: Some(reason.to_string()),
+        picked_by_editor: false,
     }
 }
 
@@ -657,6 +658,7 @@ fn the_notice_counts_groups_and_tells_how_to_switch_back() {
         upgrade: 41,
         items: &items,
         skipped: &skipped,
+        by_editor: false,
     });
     assert_eq!(
         n.title,
@@ -690,6 +692,7 @@ fn the_notice_counts_groups_and_tells_how_to_switch_back() {
         upgrade: 42,
         items: &[],
         skipped: &skipped,
+        by_editor: false,
     });
     assert_eq!(
         n.title,

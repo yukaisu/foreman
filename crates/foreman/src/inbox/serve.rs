@@ -239,10 +239,10 @@ fn serve_one(
         None => name.to_string(),
     };
     // 連進來的是誰：問系統，不信要求裡寫的。判不出來一律不收。
-    if !admitted(&stream, &what, kind_of(&req.ask, db)) {
+    let Some(asker) = admitted(&stream, &what, kind_of(&req.ask, db)) else {
         return;
-    }
-    let (said, line) = match to_store(req.ask, h, pairing, stage) {
+    };
+    let (said, line) = match to_store(req.ask, h, pairing, stage, asker.is_editor()) {
         Ok(Answer::Opened(id)) => (format!("開好了工作 {id}"), wire::line(&Reply::Ok(id))),
         Ok(Answer::Applied(a)) => (
             format!("照做了（第 {} 版）", a.version),
@@ -303,7 +303,7 @@ fn serve_one(
 /// 試跑結果（`wire::UpgradeNote`）：開或收 `upgrade` 那則頁頂提醒，印一行、回一行。原文空的不收。
 fn serve_note(stream: &UnixStream, h: &Handle, note: wire::UpgradeNote) {
     // 頁頂提醒是給人看的系統狀態：工作裡的 AI 送的不收（跟開工作同一欄）。
-    if !admitted(stream, "試跑結果", Kind::Open) {
+    if admitted(stream, "試跑結果", Kind::Open).is_none() {
         return;
     }
     let (kind, subject) = (ALERT_UPGRADE.to_string(), String::new());
@@ -366,18 +366,19 @@ fn reply_refused(stream: &UnixStream, why: String) {
     }
 }
 
-/// 認連進來的是誰、照 `kind` 判收不收。不收時印一行、回原因（跟指令那頭同一句），回假。
+/// 認連進來的是誰、照 `kind` 判收不收。不收時印一行、回原因（跟指令那頭同一句），回 `None`；
+/// 收的話回認出來的是誰。
 /// 拿掉這道 `tests/inbox_who.rs` 會紅。
-fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> bool {
+fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> Option<Asker> {
     let peer = match peer::asker(stream) {
         Ok(peer) => peer,
         Err(why) => {
             refuse(stream, what, why);
-            return false;
+            return None;
         }
     };
     let Err(reply) = who::allowed(kind, &peer.asker) else {
-        return true;
+        return Some(peer.asker);
     };
     let (label, why) = match &peer.asker {
         Asker::Person => ("你本人", ""),
@@ -389,7 +390,7 @@ fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> bool {
         peer.pid
     ));
     reply_refused(stream, reply);
-    false
+    None
 }
 
 /// 這個要求歸哪欄；改完成條件要讀那件工作的條件鎖了沒，讀不到當鎖了（只收你本人）。
@@ -397,22 +398,35 @@ fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> bool {
 /// 這裡讀到的還沒鎖、寫入時卻已經鎖了。一樣的話，讀完到寫入之間被鎖住，版本號就變了，寫入照現在的規則被擋成舊的。
 /// 取捨：版本號剛好被別的事（不是鎖條件）推進時，編輯器裡的 AI 改草稿會收到「只收你本人」而不是「看到的已經舊了」；
 /// 你本人不受影響，寫入本來也會被擋成舊的，重看一次再下就好。拿掉任一種「當鎖了」`tests/job_criteria.rs` 會紅。
+/// 核准、退回同一個做法：是改版工作、停在「先看 AI 怎麼判」那關、版本號也一樣，編輯器裡的 AI 才收；
+/// 讀不到、任一樣不符都只收你本人。
 pub fn kind_of(ask: &Ask, db: &Path) -> Kind {
-    let (job, seen) = match (ask.kind(), ask) {
-        (Column::Is(kind), _) => return kind,
-        (Column::Criteria(job), Ask::SetCriteria { seen, .. }) => (job, Some(*seen)),
-        (Column::Criteria(job), _) => (job, None),
+    let column = ask.kind();
+    let job = match column {
+        Column::Is(kind) => return kind,
+        Column::Criteria(job) | Column::Gate(job) => job,
     };
-    let locked = match crate::cmd_job::open_reader(db).and_then(|r| match r {
-        Some(r) => r.job(job),
-        None => Ok(None),
-    }) {
-        Ok(Some(crate::store::Read::Ok(read))) => {
-            read.row.job.criteria.locked.is_some() || seen != Some(read.row.version)
+    let seen = match ask {
+        Ask::SetCriteria { seen, .. } | Ask::Approve { seen, .. } | Ask::Reject { seen, .. } => {
+            Some(*seen)
         }
-        _ => true,
+        _ => None,
     };
-    Kind::Criteria { locked }
+    // 編輯器裡的 AI 下的收不收；中間任何一步讀不到都是不收。
+    let open = || -> Option<bool> {
+        let reader = crate::cmd_job::open_reader(db).ok()??;
+        let crate::store::Read::Ok(read) = reader.job(job).ok()?? else {
+            return None;
+        };
+        if seen != Some(read.row.version) {
+            return None;
+        }
+        match column {
+            Column::Gate(_) => reader.at_upgrade_look(&read).ok(),
+            _ => Some(read.row.job.criteria.locked.is_none()),
+        }
+    };
+    column.with(!open().unwrap_or(false))
 }
 
 /// 寫完的結果：開工作回編號，發布、取消試用、網頁那兩種回各自的結果，其他回寫完後的樣子。
@@ -436,9 +450,19 @@ enum Answer {
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
 /// `stage`：這支控制程式的資料檔帶測試環境記號（`cmd_stage::is_stage`）。
-fn to_store(ask: Ask, h: &Handle, pairing: &Pairing, stage: bool) -> Result<Answer, StoreError> {
+/// `editor`：連進來的是編輯器裡的 AI（`admitted` 認的），改版那關的核准、退回、選做法要記。
+fn to_store(
+    ask: Ask,
+    h: &Handle,
+    pairing: &Pairing,
+    stage: bool,
+    editor: bool,
+) -> Result<Answer, StoreError> {
     let cli = |seen| Actor::Cli { seen };
-    let act = |job, event, seen| Act::new(job, event, cli(seen));
+    let act = |job, event, seen| Act {
+        editor,
+        ..Act::new(job, event, cli(seen))
+    };
     let applied = match ask {
         Ask::OpenJob(new) => return h.open_job(new.by(By::Cli)).map(Answer::Opened),
         Ask::PublishTable(p) => return h.publish_table(p, By::Cli).map(Answer::Published),
@@ -553,6 +577,7 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing, stage: bool) -> Result<Answ
             choice,
             seen,
             by: By::Cli,
+            editor,
         }),
         Ask::UndoUpgrade {
             upgrade,

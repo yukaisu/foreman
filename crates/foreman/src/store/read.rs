@@ -1654,6 +1654,12 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 讀出來的這件是不是改版工作、停在「先看 AI 怎麼判」那關：只有這時編輯器裡的 AI 按得了核准、退回。
+    pub fn at_upgrade_look(&self, r: &Readable) -> Result<bool, StoreError> {
+        let at = (r.table.as_ref()).is_some_and(|t| super::upgrade_look(t, &r.row.job.status));
+        Ok(at && self.upgrade(r.row.id)?.is_some())
+    }
+
     /// 改版工作 `upgrade` 裡拿不準、還沒選做法的件數（規則見 `undecided`）。
     pub fn undecided(&self, upgrade: JobId) -> Result<i64, StoreError> {
         undecided(&self.conn, upgrade)
@@ -1709,7 +1715,7 @@ impl Reader {
     pub fn upgrade_items(&self, job: JobId) -> Result<Vec<ItemRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT target, from_version, from_fp, listed, cell, verdict, back_to, reason, choices, \
-             failed_at, problem, outcome, switch_id, picked, again, kept_by_you FROM upgrade_items \
+             failed_at, problem, outcome, switch_id, picked, again, kept_by_you, picked_by_editor FROM upgrade_items \
              WHERE upgrade = ?1 \
              ORDER BY target",
         )?;
@@ -1731,6 +1737,7 @@ impl Reader {
                         outcome: r.get(11)?,
                         switch_id: r.get(12)?,
                         picked: r.get(13)?,
+                        picked_by_editor: r.get::<_, i64>(16)? == 1,
                         again: r.get::<_, i64>(14)? == 1,
                         kept_by_you: r.get::<_, i64>(15)? == 1,
                     },

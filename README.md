@@ -775,7 +775,8 @@ foreman board undo
 |---|---|---|---|
 | `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
-| `job approve`（合併那關到網頁按，見下）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
+| `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
+| `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`upgrade undo`、`web pair`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
 | `job criteria --set`（核准之後，改已經鎖住的那份） | 收 | 不收 | 不收 |
 | `web pair`（測試環境的資料檔，見「測試環境」） | 收 | 收 | 不收 |
 

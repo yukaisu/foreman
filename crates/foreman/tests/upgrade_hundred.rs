@@ -49,6 +49,7 @@ fn a_hundred_old_jobs_go_through_one_upgrade_as_written() {
                     choice: key.to_string(),
                     seen,
                     by: By::Cli,
+                    editor: false,
                 })
                 .unwrap();
         }

@@ -23,14 +23,14 @@ use foreman::engine::{Dispatch, Engine, Hand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{DiskHooks, Handle, Writer};
 use foreman::store::{
-    Actor, Applied, By, Changed, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId, JobRow,
-    KeepAct, Millis, Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening, PickAct, Publish,
+    Act, Actor, Applied, By, Changed, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId,
+    JobRow, KeepAct, Millis, Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening, PickAct, Publish,
     PublishOutcome, Published, Read, ReportRow, Shelf, Skipped, StoreError, SwitchAct, SwitchHow,
     UndoAct, UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::talks::talks_path;
-use foreman_core::decide::{Event, Feedback, Status, Why};
+use foreman_core::decide::{EditorPick, Event, Feedback, Note, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
 use rusqlite::Connection;
@@ -697,7 +697,8 @@ fn an_upgrade_job_judges_rechecks_stops_for_you_and_switches_only_what_did_not_m
         format!("a）退回看示意圖：foreman upgrade pick {up} {j4} a --seen"),
         format!("b）照舊版做完：foreman upgrade pick {up} {j4} b --seen"),
         format!("old）照舊版做完（不換）：foreman upgrade pick {up} {j6} old --seen"),
-        "還有 2 件拿不準沒選：直接核准的話，沒選的照舊版做完".to_string(),
+        "還有 2 件拿不準沒選：你自己核准的話，沒選的照舊版做完；編輯器裡的 AI 要全部選完才核得過"
+            .to_string(),
         format!("照這樣換：foreman job approve {up} --seen"),
     ] {
         assert!(shown.contains(&want), "報告沒有「{want}」：\n{shown}");
@@ -1536,6 +1537,7 @@ fn pick(r: &Rig, up: JobId, job: JobId, key: &str, seen: i64) -> Result<Applied,
         choice: key.to_string(),
         seen,
         by: By::Cli,
+        editor: false,
     })
 }
 
@@ -1596,7 +1598,7 @@ fn picking_a_way_waits_for_approval_can_be_changed_and_refuses_what_it_cannot_do
     let seen = r.row(up).version;
     assert!(
         r.show(up)
-            .contains("還有 4 件拿不準沒選：直接核准的話，沒選的照舊版做完"),
+            .contains("還有 4 件拿不準沒選：你自己核准的話，沒選的照舊版做完；編輯器裡的 AI 要全部選完才核得過"),
         "{}",
         r.show(up)
     );
@@ -1759,6 +1761,7 @@ fn picking_and_undoing_answer_a_person_after_the_disk() {
             choice: key.to_string(),
             seen,
             by,
+            editor: false,
         });
         assert!(got.is_ok(), "選做法（{by:?}）該成功：{got:?}");
         check("選做法", by, before);
@@ -3377,4 +3380,191 @@ fn killing_while_writing_an_upgrade_that_did_not_stop_still_leaves_exactly_one_n
             assert_eq!(notices(&r).len(), 1, "{point:?} 第 {k} 次");
         }
     }
+}
+
+/// 編輯器裡的 AI 代選。
+fn pick_for_you(r: &Rig, up: JobId, job: JobId, key: &str) -> Result<Applied, StoreError> {
+    r.h.pick_upgrade(PickAct {
+        upgrade: up,
+        job,
+        choice: key.to_string(),
+        seen: r.row(up).version,
+        by: By::Cli,
+        editor: true,
+    })
+}
+
+/// 在關卡上按一次；`editor` 是編輯器裡的 AI 按的，`note` 有給就是退回。
+fn press(r: &Rig, job: JobId, editor: bool, note: Option<&str>) -> Result<Applied, StoreError> {
+    let Status::WaitingYou { run, .. } = status(&r.db, job) else {
+        panic!("工作 {job} 沒停著：{:?}", status(&r.db, job));
+    };
+    let event = match note {
+        None => Event::Approve { run },
+        Some(n) => Event::Reject {
+            run,
+            note: n.to_string(),
+        },
+    };
+    let seen = r.row(job).version;
+    r.h.apply(Act {
+        editor,
+        ..Act::new(job, event, Actor::Cli { seen })
+    })
+}
+
+/// 回「不收：…」的原因，而且資料檔一個字都沒變。
+fn not_allowed(r: &Rig, act: impl Fn() -> Result<Applied, StoreError>) -> String {
+    let before = dump(r);
+    let got = act();
+    assert_eq!(dump(r), before, "不收就什麼都不寫");
+    match got {
+        Err(StoreError::Inbox(why)) if why.starts_with("不收：") => why,
+        other => panic!("該不收：{other:?}"),
+    }
+}
+
+/// 這件歷史裡跟編輯器裡的 AI 有關的。
+fn editor_notes(r: &Rig, job: JobId) -> Vec<Note> {
+    let reader = Reader::open(&r.db).unwrap();
+    (reader.history(job).unwrap().into_iter())
+        .map(|h| h.note)
+        .filter(|n| matches!(n, Note::ByEditor { .. } | Note::EditorPicked { .. }))
+        .collect()
+}
+
+/// 兩件停在 look 的舊工作都判拿不準（x 接著走、b 照舊版做完），改版停在先看那關。
+fn two_unsure(name: &str) -> (Rig, JobId, JobId, JobId) {
+    let r = rig(name);
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&d(1), false);
+    let (a, b) = (walk_to(&r, &d(1), 0), walk_to(&r, &d(1), 0));
+    let (up, _) = opened(&r.publish(&d(3), false));
+    judged_now(
+        &r,
+        up,
+        &[unsure(a, on_or_keep()), unsure(b, on_or_keep())],
+        true,
+    );
+    (r, up, a, b)
+}
+
+fn on_or_keep() -> serde_json::Value {
+    serde_json::json!([
+        {"key": "x", "verdict": "move_on", "text": "接著走"},
+        {"key": "b", "verdict": "keep_old", "text": "照舊版做完"}
+    ])
+}
+
+#[test]
+fn the_editor_ai_picks_and_approves_for_you_and_you_are_told_after() {
+    let (r, up, a, b) = two_unsure("editor");
+    // 代核別的工作（停在普通關卡）：不收。
+    let why = not_allowed(&r, || press(&r, a, true, None));
+    assert!(
+        why.contains("只在改版工作停在「先看 AI 怎麼判」那關時"),
+        "{why}"
+    );
+    // 還有沒選的：不收，說還有幾件。
+    pick_for_you(&r, up, a, "x").unwrap();
+    let why = not_allowed(&r, || press(&r, up, true, None));
+    assert!(why.contains("還有 1 件拿不準的沒選"), "{why}");
+    pick_for_you(&r, up, b, "b").unwrap();
+    assert!(
+        r.show(up).contains("編輯器裡的 AI 選了 x）接著走"),
+        "{}",
+        r.show(up)
+    );
+    press(&r, up, true, None).unwrap();
+    let pick = |job, choice: &str, text: &str| EditorPick {
+        job,
+        choice: choice.to_string(),
+        text: text.to_string(),
+    };
+    let picks = vec![pick(a, "x", "接著走"), pick(b, "b", "照舊版做完")];
+    assert_eq!(
+        editor_notes(&r, up),
+        [
+            Note::ByEditor { step: 4 },
+            Note::EditorPicked { step: 4, picks }
+        ]
+    );
+    apply_now(&r, up);
+    assert_eq!((version_now(&r, a), version_now(&r, b)), (2, 1));
+    let n = notices(&r);
+    assert_eq!(n.len(), 1, "{n:?}");
+    for want in [
+        "這次停下過，由編輯器裡的 AI 替你看過才換",
+        "AI 拿不準，編輯器裡的 AI 替你選了「接著走」",
+        "AI 拿不準，編輯器裡的 AI 替你選了「照舊版做完」",
+        "不同意留在舊版的",
+    ] {
+        assert!(
+            n[0].body.contains(want),
+            "通知沒有「{want}」：{}",
+            n[0].body
+        );
+    }
+    let shown = r.show(up);
+    assert!(
+        shown.contains(&format!("foreman job switch {b} --seen")),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_editor_ai_cannot_touch_what_you_picked_yourself() {
+    let (r, up, a, b) = two_unsure("editor-yours");
+    pick(&r, up, a, "x", r.row(up).version).unwrap();
+    let before = dump(&r);
+    let why = refused_why(pick_for_you(&r, up, a, "b"));
+    assert!(why.contains("使用者自己選過"), "{why}");
+    assert_eq!(dump(&r), before);
+    let why = not_allowed(&r, || press(&r, up, true, Some("重判")));
+    assert!(why.contains(&format!("工作 {a} ")), "{why}");
+    // 代選過的使用者改選，就變成使用者選的。
+    pick_for_you(&r, up, b, "b").unwrap();
+    assert!(r.items(up)[&b].picked_by_editor);
+    pick(&r, up, b, "x", r.row(up).version).unwrap();
+    assert!(!r.items(up)[&b].picked_by_editor);
+    // 代選之後由使用者核准：歷史查得到代選，不寫成代按；使用者看過了，不寫通知。
+    pick(&r, up, b, "b", r.row(up).version).unwrap();
+    r.conn()
+        .execute(
+            "UPDATE upgrade_items SET picked_by_editor = 1 WHERE target = ?1",
+            [b],
+        )
+        .unwrap();
+    press(&r, up, false, None).unwrap();
+    assert!(
+        matches!(&editor_notes(&r, up)[..], [Note::EditorPicked { picks, .. }] if picks.len() == 1),
+        "{:?}",
+        editor_notes(&r, up)
+    );
+    apply_now(&r, up);
+    assert!(notices(&r).is_empty());
+}
+
+#[test]
+fn an_upgrade_parked_by_the_old_first_three_rule_can_be_approved_by_the_editor_ai() {
+    let r = rig("editor-old");
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&d(1), false);
+    let j = walk_to(&r, &d(1), 0);
+    let (up, _) = opened(&r.publish(&d(3), false));
+    // 舊程式留下的樣子：每件都判得出來，`stop` 卻是真的、`preview` 是 1。
+    judged_now(&r, up, &[v(j, "move_on", None)], true);
+    r.conn()
+        .execute("UPDATE upgrades SET preview = 1", [])
+        .unwrap();
+    press(&r, up, true, None).unwrap();
+    apply_now(&r, up);
+    let n = notices(&r);
+    assert_eq!(n.len(), 1);
+    assert!(
+        n[0].body.contains("由編輯器裡的 AI 替你看過才換"),
+        "{}",
+        n[0].body
+    );
+    assert!(!n[0].body.contains("拿不準"), "{}", n[0].body);
 }

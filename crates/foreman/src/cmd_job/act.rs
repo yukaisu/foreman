@@ -48,7 +48,7 @@ pub fn send(door: &Door, job: JobId, seen: i64, mv: Move) -> Result<Applied, Sto
     })
 }
 
-/// 用指令送一件事（核准、退回）。`seen` 的規矩跟 `send` 一樣。
+/// 用指令送一件事（再試、補資料這類；核准、退回走 `gate`）。`seen` 的規矩跟 `send` 一樣。
 pub fn send_event(door: &Door, job: JobId, seen: i64, event: Event) -> Result<Applied, StoreError> {
     door.apply(Act::new(job, event, Actor::Cli { seen }))
 }
@@ -185,11 +185,16 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
             },
         ),
     };
+    // 改版工作停在「先看 AI 怎麼判」那關時編輯器裡的 AI 也收；讀不到當不是（只收你本人）。
+    let look = open_reader(&ctx.db)
+        .and_then(|r| r.map_or(Ok(false), |r| r.at_upgrade_look(&read)))
+        .unwrap_or(false);
     let door = match Door::open(&ctx.db, super::clock()) {
         Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
-    let applied = match send_event(&door, job, seen, event) {
+    let act = Act::new(job, event, Actor::Cli { seen });
+    let applied = match door.apply_at_gate(act, look) {
         Ok(applied) => applied,
         Err(StoreError::Refused(
             Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },

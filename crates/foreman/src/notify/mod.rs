@@ -164,7 +164,11 @@ pub fn words(kind: YouKind) -> &'static str {
     }
 }
 
-/// 現在在等你的每一件：首頁列在「等你」與「沒過」的那些。
+/// 改版工作停在「先看 AI 怎麼判」那關多久才送：24 小時。平常由編輯器裡的 AI 幾分鐘內看完，不必吵使用者；
+/// 沒有人看著的（補判、使用者自己發布的）停過一天，才輪到這則提醒。README〈停下時送通知到 Google Chat〉寫同一個數。
+const REVISION_WAIT: Millis = 24 * 60 * 60 * 1000;
+
+/// 現在在等你的每一件：首頁列在「等你」與「沒過」的那些；改版報告停滿 `REVISION_WAIT` 才算。
 pub fn waits(reader: &Reader, now: Millis) -> Result<Vec<Wait>, StoreError> {
     reader.one_read(|s| {
         let all = s.jobs()?;
@@ -193,6 +197,11 @@ pub fn waits(reader: &Reader, now: Millis) -> Result<Vec<Wait>, StoreError> {
                 });
                 continue;
             };
+            // 改版報告先等編輯器裡的 AI 處理，停滿一天還在才吵使用者。
+            let revision = reports.contains(&job);
+            if revision && you.since.is_some_and(|since| now - since < REVISION_WAIT) {
+                continue;
+            }
             let kind = you.need.kind();
             let questions = match &you.need.waiting {
                 Waiting::Choose { questions } => questions.iter().copied().collect(),
@@ -203,8 +212,8 @@ pub fn waits(reader: &Reader, now: Millis) -> Result<Vec<Wait>, StoreError> {
                 key: format!("{}:{}", kind.code(), you.since.unwrap_or(0)),
                 questions,
                 since: you.since,
-                what: if reports.contains(&job) {
-                    "改版報告等你看"
+                what: if revision {
+                    "改版停了一天沒人處理"
                 } else {
                     words(kind)
                 },

@@ -186,6 +186,7 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                     choice: "a".into(),
                     seen: 1,
                     by: By::Cli,
+                    editor: false,
                 })
                 .map(drop),
             ),

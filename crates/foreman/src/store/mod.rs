@@ -631,6 +631,23 @@ pub const UPGRADE_TABLE: &str = "upgrade";
 /// 改版用的表裡「先看 AI 怎麼判」那關的格子名（`tables/upgrade.toml`）。停在這關時，網頁出改版報告、收那三顆按鈕。
 pub const UPGRADE_LOOK: &str = "look";
 
+/// 停在表裡叫 `UPGRADE_LOOK` 的關卡。是不是改版工作另外看 `upgrades` 有沒有那一列：普通工作的表也可能有一格叫這個。
+/// 停不停在那關只有這一份：寫入那邊、網頁、指令那兩頭認誰按得過都問這裡。
+pub fn upgrade_look(
+    table: &foreman_core::table::Table,
+    status: &foreman_core::decide::Status,
+) -> bool {
+    use foreman_core::decide::{Status, Why};
+    match status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } => table.steps.get(*step).is_some_and(|s| s.id == UPGRADE_LOOK),
+        _ => false,
+    }
+}
+
 /// 發布之後有沒有開改版工作。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -856,6 +873,8 @@ pub struct ItemRow {
     pub switch_id: Option<i64>,
     /// 拿不準時你選的做法代號（`choices` 裡的 `key`）；沒選是 `None`。
     pub picked: Option<String>,
+    /// 做法是編輯器裡的 AI 替你選的；沒選、你自己選的是 `false`。
+    pub picked_by_editor: bool,
     /// 這件要等它停下由補判再判一輪（列出時 AI 正在跑、判斷後動過沒換；apply 那格記）。
     pub again: bool,
     /// 你在核准前按〔判錯了，退回〕把這件留在舊版（`keep_upgrade` 記）：核准時不管 AI 怎麼判都不換。
@@ -871,6 +890,8 @@ pub struct PickAct {
     pub choice: String,
     pub seen: i64,
     pub by: By,
+    /// 編輯器裡的 AI 替你選的（同 `Act::editor`）：記在 `picked_by_editor`，不能改你自己選過的。
+    pub editor: bool,
 }
 
 /// 改版工作停在「先看 AI 怎麼判」那關時，把一件 AI 判要換的舊工作留在舊版（網頁 B61〔判錯了，退回〕）。
@@ -1302,6 +1323,9 @@ pub struct Act {
     /// 合併卡上看到的最後一句是哪一句（`chat` 表的編號）：會合進去的那一下，這句與更早、還沒有 AI 照做的都算你說不用了
     /// （`apply.rs` 的 `words_left`）。只有網頁帶。
     pub words_seen: Option<i64>,
+    /// 編輯器裡的 AI 下的（指令那兩頭照 `who` 認出來填，不看送的一方自己說的）。核准、退回只准它在改版工作停在
+    /// 「先看 AI 怎麼判」那關時下（`apply.rs` 的 `for_you_at_look`）。
+    pub editor: bool,
 }
 
 impl Act {
@@ -1320,6 +1344,7 @@ impl Act {
             changed: None,
             put_back: None,
             words_seen: None,
+            editor: false,
         }
     }
 }

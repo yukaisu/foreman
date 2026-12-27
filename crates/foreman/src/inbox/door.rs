@@ -8,7 +8,8 @@
 //!   回 `NoReply`（結束碼 4），不知道寫了沒。
 //! - 回「不收」：`Inbox(原因)`（結束碼 2），確定沒寫。
 //!
-//! 每個寫入方法（含 `send_note`）先認是誰下的（`gate`，見 `who`）：工作裡的 AI 下的一律不收，核准這類只收你本人。
+//! 每個寫入方法（含 `send_note`）先認是誰下的（`gate`，見 `who`）：工作裡的 AI 下的一律不收，核准這類只收你本人
+//! （例外：改版工作停在「先看 AI 怎麼判」那關的核准、退回，編輯器裡的 AI 也收）。
 //! 不收時兩條路都還沒走，回 `Inbox(不收：…)`。
 //!
 //! 刻意不處理：不重試、不重送（重送 `job new` 會開出第二件；帶版本號的由人重下，寫過了會被擋成舊的）。
@@ -76,10 +77,13 @@ impl Door {
 
     /// 寫之前先認是誰下的（`who`）：照 `Ask::kind` 歸欄，不收回 `Inbox(不收：…)`（結束碼 2），兩條路都還沒寫。
     /// 控制程式那頭收到時會再判一次（`serve`），那才是真的擋；這裡先判，訊息早、好讀，控制程式沒開時也擋得到。
-    /// `locked`：改完成條件時那件工作的條件鎖了沒；不知道（`None`）當鎖了，只收你本人。
-    fn gate(&self, ask: &Ask, locked: Option<bool>) -> Result<(), StoreError> {
-        let kind = ask.kind().with_lock(locked.unwrap_or(true));
-        who::allowed(kind, &who::me()).map_err(StoreError::Inbox)
+    /// `only_you`：要看工作現況的那幾種（`Column::with`）是不是只收你本人；不知道（`None`）當是。
+    /// 收的話回是不是編輯器裡的 AI 下的：自己寫的那條路要一起記。
+    fn gate(&self, ask: &Ask, only_you: Option<bool>) -> Result<bool, StoreError> {
+        let kind = ask.kind().with(only_you.unwrap_or(true));
+        let me = who::me();
+        who::allowed(kind, &me).map_err(StoreError::Inbox)?;
+        Ok(me.is_editor())
     }
 
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
@@ -110,18 +114,24 @@ impl Door {
     }
 
     /// 通道只收人會送的事件；其他（只有程式自己會送的）回 `Refused(NotNow)`，指令不會這樣叫，防呆。
-    /// 改完成條件不知道鎖了沒，當鎖了；知道的用 `apply_criteria`。
+    /// 改完成條件不知道鎖了沒、核准與退回不知道停在哪，都當只收你本人；知道的用 `apply_criteria`、`apply_at_gate`。
     pub fn apply(&self, act: Act) -> Result<Applied, StoreError> {
-        self.apply_locked(act, None)
+        self.apply_as(act, None)
     }
 
     /// 改完成條件：`locked` 是下指令前讀到那件工作的條件鎖了沒。讀完到寫入之間被鎖住的話，
     /// 版本號已經變了，寫入照現在的規則被擋成舊的。
     pub fn apply_criteria(&self, act: Act, locked: bool) -> Result<Applied, StoreError> {
-        self.apply_locked(act, Some(locked))
+        self.apply_as(act, Some(locked))
     }
 
-    fn apply_locked(&self, act: Act, locked: Option<bool>) -> Result<Applied, StoreError> {
+    /// 核准、退回：`look` 是下指令前讀到那件是不是改版工作、停在「先看 AI 怎麼判」那關
+    /// （`Reader::at_upgrade_look`）。讀完到寫入之間換了地方的話，版本號已經變了，寫入被擋成舊的。
+    pub fn apply_at_gate(&self, act: Act, look: bool) -> Result<Applied, StoreError> {
+        self.apply_as(act, Some(!look))
+    }
+
+    fn apply_as(&self, mut act: Act, only_you: Option<bool>) -> Result<Applied, StoreError> {
         let job = act.job;
         let seen = act.actor.seen();
         // 列滿、不寫 `_ =>`：多一種事件這裡編不過，逼人決定它要不要過通道。
@@ -178,7 +188,7 @@ impl Door {
             | Event::SkipAfterMerge { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
         };
-        self.gate(&ask, locked)?;
+        act.editor = self.gate(&ask, only_you)?;
         match self {
             Door::Own(w) => w.handle().apply(act),
             Door::Daemon { .. } => {
@@ -257,14 +267,14 @@ impl Door {
     }
 
     /// 改版工作拿不準的那件選做法。走通道時一律記成指令。
-    pub fn pick_upgrade(&self, act: PickAct) -> Result<Applied, StoreError> {
+    pub fn pick_upgrade(&self, mut act: PickAct) -> Result<Applied, StoreError> {
         let ask = Ask::PickUpgrade {
             upgrade: act.upgrade,
             job: act.job,
             choice: act.choice.clone(),
             seen: act.seen,
         };
-        self.gate(&ask, None)?;
+        act.editor = self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().pick_upgrade(act),
             Door::Daemon { .. } => self.ask(Some(act.upgrade), ask),
