@@ -182,6 +182,8 @@ mod job_switch;
 mod job_text;
 #[path = "../job_upgrade.rs"]
 mod job_upgrade;
+#[path = "../lead_add.rs"]
+mod lead_add;
 #[path = "../lead_done.rs"]
 mod lead_done;
 #[path = "../lead_wake.rs"]

@@ -452,7 +452,7 @@ fn adding_hangs_it_under_the_lead_and_the_lead_remembers() {
     let history = Reader::open(&w.db).unwrap().history(lead).unwrap();
     let added: Vec<(JobId, String)> = (history.into_iter())
         .filter_map(|h| match h.note {
-            Note::ChildAdded { job, title } => Some((job, title)),
+            Note::ChildAdded { job, title, .. } => Some((job, title)),
             _ => None,
         })
         .collect();

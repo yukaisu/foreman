@@ -1720,7 +1720,7 @@ impl<V: Services> Watcher<V> {
         let prompt = (frozen.files.get(&w.prompt))
             .ok_or_else(|| format!("凍結裡沒有提示詞 {}", w.prompt))?
             .clone();
-        let (lead, chat) = lead::brief(&self.reader, t.now, r).map_err(later)?;
+        let (lead, chat) = lead::brief(&self.reader, t.now, r, &prompt).map_err(later)?;
         let watch = self.watch_for(t.job, &work, true).map_err(NoOrder::Later)?;
         Ok(Order {
             format: FORMAT,

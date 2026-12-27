@@ -26,6 +26,9 @@ pub mod writer;
 
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, through_stop};
+pub use apply::lead_add::{
+    ABOUT_MAX, ADD_AGAIN_MIN, ADD_EACH, ADD_TOTAL, GOAL_MAX, MAY_OPEN, REASON_MAX, TITLE_MAX,
+};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
 pub use apply::leftovers::{SMALL_FIX, skip_kind};
 /// 「計畫要使用者本人看」的標記。

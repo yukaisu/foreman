@@ -22,7 +22,7 @@ use foreman::store::{
 };
 use foreman::worker::lead::brief;
 use foreman_core::decide::{
-    Event, Job, MAX_LOST, Note, Refusal, STUCK_HOURS, Status, WakeSeen, WakeWhy,
+    ChildSpec, Event, Job, MAX_LOST, Note, Refusal, STUCK_HOURS, Status, WakeSeen, WakeWhy,
 };
 use foreman_core::snapshot::freeze;
 use std::collections::BTreeMap;
@@ -190,6 +190,8 @@ impl World {
             cut: false,
             next_at,
             next_bad: None,
+            add: Vec::new(),
+            may_add: false,
         };
         send(&self.writer.handle(), lead, ev, P).unwrap();
     }
@@ -385,6 +387,8 @@ fn only_the_program_may_wake_it_or_say_it_looked() {
         cut: false,
         next_at: None,
         next_bad: None,
+        add: Vec::new(),
+        may_add: false,
     };
     not_now(send(&h, lead, looked, Actor::Cli { seen: seen(&w) }));
     assert_eq!(w.running(lead), Some(run));
@@ -775,6 +779,56 @@ fn stuck_with_a_smaller_run_is_not_a_new_stop() {
     assert_eq!(w.facts(lead).1.stuck[&kid], 3, "看過的編號只增不減");
 }
 
+/// 要加的工作沒加成：10 分鐘後自動再叫一次讓它改；那次沒看成照原本的間隔再試，連續第二次沒加成就不再自動叫。
+/// AI 自己排的時間不會被蓋掉。
+#[test]
+fn what_could_not_be_added_is_asked_about_once_more() {
+    let (mut w, lead, kids) = World::new("wake-add-again", LEAD, 2);
+    let tomorrow = at(0) + 86_400_000;
+    let refused = |w: &World| {
+        let bad = ChildSpec {
+            table: "lead".to_string(),
+            title: "再開一件統籌".to_string(),
+            facts: BTreeMap::new(),
+        };
+        let ev = Event::WakeDone {
+            run: w.running(lead).unwrap(),
+            seen: w.facts(lead).1,
+            judged: "缺一件".to_string(),
+            memo: String::new(),
+            cut: false,
+            next_at: Some(tomorrow),
+            next_bad: None,
+            add: vec![bad],
+            may_add: true,
+        };
+        send(&w.writer.handle(), lead, ev, P).unwrap();
+    };
+    w.end(kids[0]);
+    w.tick(0);
+    refused(&w);
+    let again = w.job(lead).wake.again_at.unwrap();
+    w.tick(9);
+    assert_eq!(w.woken(lead).len(), 1, "還沒到就叫了");
+    w.tick(1);
+    assert_eq!(w.woken(lead)[1..], [vec![WakeWhy::AddAgain { at: again }]]);
+    assert_eq!(w.job(lead).wake.next_at, Some(tomorrow));
+    // 沒看成：原因還在，隔 10 分鐘再試，不是每一輪都叫。
+    w.broken(lead);
+    w.tick(5);
+    assert_eq!(w.woken(lead).len(), 2, "沒看成馬上又叫");
+    assert!(w.job(lead).wake.refused.is_some());
+    w.tick(6);
+    assert_eq!(w.woken(lead).len(), 3);
+    refused(&w);
+    w.tick(120);
+    assert_eq!(w.woken(lead).len(), 3, "連續第二次還自動叫");
+    // 有新的事照叫。
+    w.end(kids[1]);
+    w.tick(0);
+    assert_eq!(w.woken(lead).len(), 4);
+}
+
 fn due(at: Millis) -> Vec<WakeWhy> {
     vec![WakeWhy::Due { at }]
 }
@@ -812,7 +866,7 @@ fn due_time_is_told_as_planned_only_before_it_comes() {
     let (w, lead, _, at) = planned("due-told");
     let reader = Reader::open(&w.db).unwrap();
     let row = readable(reader.job(lead).unwrap().unwrap());
-    let told = |now| brief(&reader, now, &row).unwrap().0.next_at;
+    let told = |now| brief(&reader, now, &row, "").unwrap().0.next_at;
     assert_eq!(told(at - 1), Some(at));
     assert_eq!(told(at), None);
 }
@@ -922,6 +976,8 @@ impl Hand for Looker {
                 cut: false,
                 next_at,
                 next_bad: None,
+                add: Vec::new(),
+                may_add: false,
             };
             match self.store.apply(Act::new(job, ev, P)) {
                 // 重開後再送一次被拒：之前其實收下了。

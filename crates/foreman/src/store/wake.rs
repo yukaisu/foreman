@@ -3,7 +3,7 @@
 //! 「看過了」只認 `Job.wake.seen`（哪幾件結束了、停在哪一次、你說到第幾句）：看成才換掉，沒看成的下次同樣的事再算一次。
 //! 巡查、寫入（`Event::Wake`）、組題目都問 `pending`，三邊算的才會是同一批。
 
-use super::apply::{Loaded, parse_state};
+use super::apply::{Loaded, lead_add, parse_state};
 use super::chat::ChatLine;
 use super::read::{Reader, child_busy, wrapping};
 use super::{HistoryRow, JobId, JobRow, Millis, StoreError};
@@ -16,7 +16,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 /// 停在開著的那一格就回那次執行的編號（底下的工作指回來的）。
-fn open_run(job: &Job) -> Option<i64> {
+pub(super) fn open_run(job: &Job) -> Option<i64> {
     match job.status {
         Status::WaitingChildren {
             run, open: true, ..
@@ -113,7 +113,7 @@ fn stuck(
         .collect())
 }
 
-/// 還沒給 AI 看過的事，照結束的（編號小的在前）、停太久的、排的時間到了、你說的、全部結束排。不是停在開著的那一格是空的。
+/// 還沒給 AI 看過的事，照結束的（編號小的在前）、停太久的、排的時間到了、上次沒加成要再試的、你說的、全部結束排。不是停在開著的那一格是空的。
 /// 做完後又加一件、那件也做完：算又一次全部結束。
 pub(super) fn pending(
     conn: &Connection,
@@ -138,6 +138,8 @@ pub(super) fn pending(
     );
     let due = job.wake.next_at.filter(|at| *at <= now);
     why.extend(due.map(|at| WakeWhy::Due { at }));
+    let again_at = job.wake.again_at.filter(|at| *at <= now);
+    why.extend(again_at.map(|at| WakeWhy::AddAgain { at }));
     let upto: Option<i64> = conn.query_row(
         "SELECT max(id) FROM chat WHERE job_id = ?1 AND who = 'you' AND settled_at IS NULL AND id > ?2",
         [id, seen.said],
@@ -219,7 +221,7 @@ const AI_SAID: usize = 5;
 pub struct Judged {
     /// 看完的時間。
     pub at: Millis,
-    /// 已經過 `plain`，超過 `JUDGED_CHARS` 字的截掉、加「…」。
+    /// 要加的工作沒加成時，前面是程式寫的原因。已經過 `plain`，超過 `JUDGED_CHARS` 字的截掉、加「…」。
     pub text: String,
     /// 它排了幾點再看；沒排是空的。
     pub next_at: Option<Millis>,
@@ -268,7 +270,11 @@ impl Reader {
         let Some((at, text, next_at)) = last else {
             return Ok(None);
         };
-        let text = plain(&text);
+        // AI 寫判斷時不知道會不會加成，可能說「加了」：前面先寫沒有加。
+        let text = match &row.job.wake.refused {
+            Some(why) => plain(&format!("要加的工作沒有加：{why}。{text}")),
+            None => plain(&text),
+        };
         let mut short: String = text.chars().take(JUDGED_CHARS).collect();
         if short.len() < text.len() {
             short.push('…');
@@ -281,6 +287,18 @@ impl Reader {
             next_at,
             stale,
         }))
+    }
+
+    /// 這件統籌工作的 AI 這次最多加幾件、加得了哪幾種（表名與說法）。
+    pub fn may_add(
+        &self,
+        id: JobId,
+    ) -> Result<(usize, Vec<(&'static str, &'static str)>), StoreError> {
+        let left = lead_add::ADD_TOTAL.saturating_sub(lead_add::added(self.conn(), id)?);
+        Ok((
+            left.min(lead_add::ADD_EACH),
+            lead_add::open_now(self.conn())?,
+        ))
     }
 
     /// 正在等子工作的那幾次執行（工作, 編號）：它們沒有工人，不算在等起工人。

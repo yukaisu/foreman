@@ -7,18 +7,14 @@
 use super::read::{Board, Line, On, filled, present};
 use crate::cmd_job::args::{NotBefore, not_before};
 use crate::store::probe::{self, ProjectCheck};
-use crate::store::risk::{HIGH, RISK};
-use crate::store::{JobId, Millis, Project, Shelf};
+use crate::store::{JobId, Millis, Project, Shelf, risk};
 use foreman_core::decide::{self, Refusal};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
-use foreman_core::table::{self, FactSource, Table, Value};
+use foreman_core::table::{self, Table, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 離現在不到這麼久的日期當成到了：不然寫到一半剛好到點，搬的當下就有 AI 起來。
 const SOON: Millis = 3_600_000;
-
-/// 步驟表宣告的「會不會改到畫面」。
-const TOUCHES_UI: &str = "touches_ui";
 
 /// 說明的開頭；`undo` 與「搬過沒」靠它認是不是這支程式搬的。
 const HEAD: &str = "從舊看板搬來，舊代號 ";
@@ -301,7 +297,7 @@ fn ready(line: &Line, board: &Board, known: &Known, want: &Want) -> Result<Optio
     };
     let project = filled(line.repo.as_ref()).or(want.no_repo.as_deref());
     let registered = project.and_then(|p| known.projects.get(p));
-    let given = given(&frozen.table, registered.map(|(p, _)| p));
+    let given = risk::cautious(&frozen.table, registered.map(|(p, _)| p));
     fits(&frozen.table, &given).map_err(|why| Stay::BadTable(name, why))?;
     let Some(project) = project else {
         return Ok(None);
@@ -346,21 +342,6 @@ fn stays(line: &Line, board: &Board) -> Option<Stay> {
         None => board.broken.contains_key(*b),
     };
     (filled(line.commander.as_ref()).filter(open)).map(|b| Stay::Under(b.to_string()))
-}
-
-/// 給表的資料：只認得兩個名字，其他的不給（`fits` 會說少了哪個）。
-fn given(table: &Table, project: Option<&Project>) -> BTreeMap<String, Value> {
-    // 只有明說沒有畫面的專案才當成改不到畫面；沒登記畫面檔的也當成會改到。
-    let ui = project.is_none_or(|p| p.ui_paths.as_ref().is_none_or(|ui| !ui.is_empty()));
-    let asked = |name: &str| (table.facts.get(name)).is_some_and(|f| f.source == FactSource::Given);
-    let all = [
-        (RISK, Value::Str(HIGH.to_string())),
-        (TOUCHES_UI, Value::Bool(ui)),
-    ];
-    (all.into_iter())
-        .filter(|(name, _)| asked(name))
-        .map(|(name, v)| (name.to_string(), v))
-        .collect()
 }
 
 /// 照這張表開不開得成工作；開不成回原因。在印表時就查：等到搬的時候才發現，會停在一半。

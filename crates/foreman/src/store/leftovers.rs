@@ -685,7 +685,7 @@ pub(in crate::store) fn take_back(
 }
 
 /// 去掉句尾的句號：AI 寫的字接在別的句子中間，不去掉會印成兩個。
-fn unstopped(text: &str) -> &str {
+pub(super) fn unstopped(text: &str) -> &str {
     text.trim_end().trim_end_matches('。')
 }
 

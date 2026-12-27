@@ -2394,6 +2394,8 @@ fn done(run: u64, ended: &[i64]) -> Event {
         cut: false,
         next_at: None,
         next_bad: None,
+        add: Vec::new(),
+        may_add: false,
     }
 }
 
@@ -2418,6 +2420,8 @@ fn done_next(run: u64, at: i64) -> Event {
         cut,
         next_at: Some(at),
         next_bad: None,
+        add: Vec::new(),
+        may_add: false,
     }
 }
 

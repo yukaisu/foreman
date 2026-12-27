@@ -57,6 +57,8 @@
 pub(super) mod digest;
 #[path = "grant.rs"]
 pub(super) mod grant;
+#[path = "lead_add.rs"]
+pub(super) mod lead_add;
 #[path = "leftovers.rs"]
 pub(super) mod leftovers;
 #[path = "look.rs"]
@@ -303,8 +305,12 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let Some(what) = sent_back {
         grant::take_back(tx, now, act.job, act.actor, what)?;
     }
-    let applied = match event {
+    let applied = match &event {
         Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
+        // 統籌工作的 AI 看完、要在底下加工作：同一筆加，不合規矩只記原因。
+        Event::WakeDone { add, may_add, .. } if !add.is_empty() => {
+            lead_add::take(tx, now, &row, add, *may_add)?
+        }
         _ => applied,
     };
     if let (Some(said), Some(closed)) = (&act.said, closed) {

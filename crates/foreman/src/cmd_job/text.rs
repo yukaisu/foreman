@@ -5,6 +5,7 @@
 
 use crate::guard::BY_AUTO_MODE;
 use crate::inbox::wire::Waiting;
+use crate::store::ADD_AGAIN_MIN;
 use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
@@ -228,6 +229,7 @@ pub fn wake_why(why: &[WakeWhy]) -> String {
                 format!("工作 {job} 停下等使用者超過 {STUCK_HOURS} 小時")
             }
             WakeWhy::Due { .. } => "排的時間到了".to_string(),
+            WakeWhy::AddAgain { .. } => "上次要加的工作沒加成".to_string(),
         })
         .collect();
     all.join("、")
@@ -493,7 +495,28 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             };
             format!("這次沒看成（第 {nth} 次）：{reason}。{next}")
         }
-        Note::ChildAdded { job, title } => format!("底下加了工作 {job}「{title}」"),
+        Note::ChildAdded {
+            job,
+            title,
+            why: None,
+        } => format!("底下加了工作 {job}「{title}」"),
+        Note::ChildAdded {
+            job,
+            title,
+            why: Some(why),
+        } => format!("AI 在底下加了工作 {job}「{title}」：{why}"),
+        Note::AddRefused {
+            count,
+            reason,
+            again_at,
+        } => {
+            let all = if *count > 1 { "都" } else { "" };
+            let next = match again_at {
+                Some(_) => format!("{ADD_AGAIN_MIN} 分鐘後再叫它看一次"),
+                None => "先不自動再叫，等有新的事".to_string(),
+            };
+            format!("AI 要加的 {count} 件{all}沒有加：{reason}。{next}")
+        }
         Note::Detached { from, title, why } => {
             format!("從工作 {from}「{title}」底下拿出來：{why}")
         }
