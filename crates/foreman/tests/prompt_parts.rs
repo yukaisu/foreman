@@ -15,7 +15,7 @@ mod worker_common;
 use foreman::engine::Dispatch;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Brief, JobId, NewJob, ProcId, RiskAct, Words};
+use foreman::store::{Actor, Brief, JobId, LookAct, NewJob, ProcId, Words};
 use foreman::worker::message::{read_order, run_dir};
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
@@ -414,6 +414,11 @@ fn the_risk_line_says_when_you_changed_it() {
         "id = \"ok\"\nkind = \"gate\"\ntitle = \"方向對嗎\"",
         "id = \"ok\"\nkind = \"gate\"\ntitle = \"方向對嗎\"\nask = \"confirm_direction\"\nreject_to = \"confirm\"",
     );
+    // 勾〔計畫寫好先停下給我看〕只在有核准計畫那一關時收。
+    let table = table.replace(
+        "title = \"核准計畫\"\n",
+        "title = \"核准計畫\"\nask = \"approve_plan\"\n",
+    );
     assert_ne!(table, TABLE);
     let low = "使用者把風險改成低，計畫不會再給使用者看；範圍要在方向確認裡寫完整。\n";
     let high = "使用者把風險改成高，計畫寫好後會停在「核准計畫」給使用者看。\n";
@@ -457,8 +462,14 @@ fn the_risk_line_says_when_you_changed_it() {
             let actor = Actor::Web {
                 seen: r.row(job).version,
             };
-            let raise = *raise;
-            r.h.set_risk(RiskAct { job, raise, actor }).unwrap();
+            r.h.look(LookAct {
+                job,
+                on: *raise,
+                why: None,
+                actor,
+                editor: false,
+            })
+            .unwrap();
         }
         if all_the_way {
             let sql = "INSERT INTO grants VALUES (?1, 'through', 1, NULL, 'web', 1)";

@@ -9,8 +9,8 @@ use super::facts::{MergeFacts, Walked};
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
 use super::said::{LineRow, TextRow};
 use super::{
-    HistoryRow, ItemRow, JobId, Millis, Read, Readable, ReportRow, RunRow, StoreError, ThroughStop,
-    UpgradeRow,
+    HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow, StoreError,
+    ThroughStop, UpgradeRow,
 };
 use foreman_core::decide::{Status, Why};
 use foreman_core::said::{MOCKUP, SHOTS};
@@ -224,6 +224,8 @@ pub struct Side {
     pub shown: BTreeMap<String, String>,
     /// 還沒結束的等 10 秒選擇，照編號排。
     pub held: Vec<HeldRow>,
+    /// 計畫標成要使用者本人看：誰標的、拿掉會怎樣（`store/look.rs`）；沒標、步驟表讀不出來是 `None`。
+    pub look: Option<Look>,
     /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
     pub words: Vec<ChatLine>,
 }
@@ -620,6 +622,24 @@ impl<'a> Snap<'a> {
                 Ok(())
             },
         )?;
+        // 標了的很少，才逐件讀回步驟表與狀態來算。
+        let marks = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!("SELECT job_id FROM plan_looks WHERE job_id {THESE}"),
+            ids,
+            |r| {
+                marks.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in marks.into_inner() {
+            if let Some(Read::Ok(r)) = self.reader.job(id)?
+                && let Some(table) = &r.table
+            {
+                all.entry(id).or_default().look =
+                    super::apply::look::look_of(&self.reader.conn, id, table, &r.row.job)?;
+            }
+        }
         for id in hit.into_inner() {
             if let Some(pr) = all.entry(id).or_default().pr.as_mut() {
                 pr.agreed = super::apply::grant::agreed(&self.reader.conn, id, false)?;

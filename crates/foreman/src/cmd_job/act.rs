@@ -34,8 +34,8 @@ use crate::cmd_table::say;
 use crate::engine::program::github::fix_from_merge;
 use crate::inbox::door::Door;
 use crate::store::{
-    Act, Actor, Applied, By, JobId, JobRow, Move, MoveAct, Read, Readable, Rearrange, RearrangeAct,
-    Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
+    Act, Actor, Applied, By, JobId, JobRow, LookAct, Move, MoveAct, Read, Readable, Rearrange,
+    RearrangeAct, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::decide::{Event, Refusal, Status, Why, locks_criteria};
 use foreman_core::place::{self, Place};
@@ -783,6 +783,44 @@ pub fn wait(ctx: &Ctx, job: JobId, seen: i64, how: Rearrange, why: Words) -> u8 
     say(&format!(
         "改好了：工作 {job}「{}」{now}（第 {} 版）{rest}",
         text::plain(&title),
+        applied.version
+    ));
+    0
+}
+
+/// 標上（`why` 有值）、拿掉「計畫要使用者本人看」。收不收只由資料檔那層判斷。
+pub fn hold_plan(ctx: &Ctx, job: JobId, seen: i64, why: Option<Words>) -> u8 {
+    let title = match read_row(ctx, job) {
+        Ok(read) => read.row.title,
+        Err(code) => return code,
+    };
+    let door = match Door::open_existing(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let on = why.is_some();
+    let act = LookAct {
+        job,
+        on,
+        why,
+        actor: Actor::Cli { seen },
+        editor: false,
+    };
+    let applied = match door.look(act) {
+        Ok(applied) => applied,
+        Err(e) => return report(ctx, &e),
+    };
+    let title = text::plain(&title);
+    if on {
+        say(&format!(
+            "標好了：工作 {job}「{title}」的計畫要使用者本人看過才開始做（第 {} 版）",
+            applied.version
+        ));
+        return 0;
+    }
+    let rest = stays(ctx, job, &applied).unwrap_or_default();
+    say(&format!(
+        "拿掉了：工作 {job}「{title}」的計畫不再指定要使用者本人看（第 {} 版）{rest}",
         applied.version
     ));
     0

@@ -58,17 +58,18 @@ pub(super) mod digest;
 pub(super) mod grant;
 #[path = "leftovers.rs"]
 pub(super) mod leftovers;
+#[path = "look.rs"]
+pub(super) mod look;
 #[path = "rearrange.rs"]
 pub(super) mod rearrange;
 
-use super::risk;
 use super::said::{Said, checks_words_of};
 use super::{
     ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, ALERT_PUT_BACK, Act, Actor, Answer, AnswerHow,
     Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct,
     Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES, JobId, KeepAct, Millis, Move, MoveAct, NewJob,
-    Opening, PickAct, QuestionDone, QuestionWrite, RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError,
-    SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    Opening, PickAct, QuestionDone, QuestionWrite, RECHOOSE_MS, SWITCH_HOWS, StoreError, SwitchAct,
+    SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use crate::engine::program::github::{fix_from_merge, merges_next};
 use foreman_core::criteria::{Judged, Report};
@@ -176,6 +177,12 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         }
         None => act.event.clone(),
     };
+    // 審計畫的 AI 說要先給使用者看：算下一步之前先把風險改高，不然低風險會跳過核准計畫那一關。
+    // 拿掉 tests/store_look.rs「風險低、答要」會紅。
+    let looked = look::from_review(tx, &row, act)?;
+    if let Some((state, ..)) = &looked {
+        row.state.clone_from(state);
+    }
     // 合併那關：核准一定要帶你看到的是 PR 哪一版（只有網頁〔合併〕帶），不然走到合併那格會停住。
     // 拿掉這道 tests/merge_on_web.rs 會紅。
     let computed = if let Some(pr) = unseen_merge(tx, &row, act)? {
@@ -271,12 +278,16 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         c.notes
             .extend(sent_back.map(|what| grant::granted(what, false)));
         c.notes.splice(0..0, for_you);
+        c.notes.splice(0..0, looked.iter().map(|(.., n)| n.clone()));
         c
     });
     let closed = (computed.as_ref().ok())
         .and_then(|c| c.close.as_ref())
         .map(|c| (c.run, c.result));
     let applied = checked(tx, now, act.job, act.actor, &row, computed)?;
+    if let Some((_, mark, _)) = &looked {
+        look::save(tx, now, act.job, mark)?;
+    }
     if let Some(what) = sent_back {
         grant::take_back(tx, now, act.job, act.actor, what)?;
     }
@@ -673,53 +684,6 @@ pub(super) fn move_job(
     Ok(applied)
 }
 
-/// 方向確認那一關改風險。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易。
-/// 准不准改只問 `risk::risk_may`，判斷跟寫入在同一個函式同一筆交易：從哪個入口送都擋
-/// （拿掉 tests/store_press_check.rs 從寫入那層直接送的幾列會紅）。
-pub(super) fn set_risk(
-    conn: &mut Connection,
-    now: Millis,
-    act: &RiskAct,
-) -> Result<Applied, StoreError> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = load(&tx, act.job)?;
-    let computed = plan_risk(&tx, &row, act);
-    commit(tx, now, act.job, act.actor, &row, computed)
-}
-
-fn plan_risk(tx: &Transaction, row: &Loaded, act: &RiskAct) -> Result<Change, StoreError> {
-    let (table, mut job) = thaw(tx, row)?;
-    risk::risk_may(&table, &job, act.actor.by(), act.raise).map_err(StoreError::Refused)?;
-    let (from, to) = if act.raise {
-        (risk::LOW, risk::HIGH)
-    } else {
-        (risk::HIGH, risk::LOW)
-    };
-    job.facts
-        .insert(risk::RISK.to_string(), Value::Str(to.to_string()));
-    Ok(Change {
-        state: Some(job),
-        place: row.place,
-        place_since: row.place_since,
-        started: row.started,
-        dropped_reason: None,
-        merged_into: None,
-        title: None,
-        stream: None,
-        notes: vec![Note::RiskSet {
-            from: from.to_string(),
-            to: to.to_string(),
-        }],
-        effects: Vec::new(),
-        close: None,
-        fingerprint: None,
-        // 還停在同一關：「從何時開始等你」照原樣留。
-        waiting_since: Some(row.waiting_since),
-        grasp: None,
-        detach: false,
-    })
-}
-
 /// 改標題、主線。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
 pub(super) fn edit_job(
     conn: &mut Connection,
@@ -774,6 +738,15 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
         grasp: None,
         detach: false,
     })
+}
+
+/// 換掉狀態、記一筆歷史，還停在同一處：「從何時開始等你」照原樣留。
+fn change_state(row: &Loaded, state: Job, note: Note) -> Change {
+    Change {
+        state: Some(state),
+        waiting_since: Some(row.waiting_since),
+        ..unchanged(row, note)
+    }
 }
 
 /// 只記歷史、其他照原樣的一次寫入。
@@ -3533,7 +3506,8 @@ pub(super) fn undo_upgrade(
         _ => (Vec::new(), None),
     };
     // 6.
-    let (base, only_new) = switch::undo(&before, &job, &old.table, &new.table);
+    let (mut base, only_new) = switch::undo(&before, &job, &old.table, &new.table);
+    look::keep_high(&tx, act.job, &mut base)?;
     let mut d = Decision {
         job: base,
         notes: Vec::new(),

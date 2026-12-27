@@ -344,6 +344,8 @@ mod store_helpers;
 mod store_leftovers;
 #[path = "../store_lock.rs"]
 mod store_lock;
+#[path = "../store_look.rs"]
+mod store_look;
 #[path = "../store_migrations.rs"]
 mod store_migrations;
 #[path = "../store_open.rs"]

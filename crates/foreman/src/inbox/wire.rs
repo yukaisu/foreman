@@ -72,7 +72,8 @@ use std::collections::BTreeMap;
 /// 31：登記專案多 `only_you`（改到就一定要使用者本人按合併的檔）。
 /// 32：多了從統籌工作底下拿出來的要求，`StoreError` 多 `RearrangeRefused`。
 /// 33：改安排的要求多一種「改要等誰」（`Rearrange::Wait`、`RearrangeWhat::Wait`）。
-pub const FORMAT: u32 = 33;
+/// 34：多了標計畫要使用者本人看的要求（`HoldPlan`），`StoreError` 多 `LookRefused`。
+pub const FORMAT: u32 = 34;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -190,6 +191,13 @@ pub enum Ask {
         why: Words,
         seen: i64,
     },
+    /// 標上（`on`）、拿掉「計畫要使用者本人看」；標上要有 `why`。
+    HoldPlan {
+        job: JobId,
+        on: bool,
+        why: Option<Words>,
+        seen: i64,
+    },
     /// 改版工作拿不準的那件選做法；`seen` 是改版工作的修改次數。
     PickUpgrade {
         upgrade: JobId,
@@ -266,6 +274,7 @@ impl Ask {
             | Ask::SwitchTable { job, .. }
             | Ask::SwitchBack { job, .. }
             | Ask::Rearrange { job, .. }
+            | Ask::HoldPlan { job, .. }
             | Ask::UndoUpgrade { job, .. }
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
@@ -298,6 +307,10 @@ impl Ask {
             Ask::Rearrange { how, .. } => match how {
                 Rearrange::Detach => "從統籌底下拿出來",
                 Rearrange::Wait { .. } => "改要等誰",
+            },
+            Ask::HoldPlan { on, .. } => match on {
+                true => "標計畫要你看",
+                false => "拿掉計畫要你看",
             },
             Ask::PickUpgrade { .. } => "改版選做法",
             Ask::UndoUpgrade { .. } => "改版換回",
@@ -336,6 +349,9 @@ impl Ask {
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }
             | Ask::WebOff => is(Kind::Open),
+            // 標上只會多停一次，誰都能標；拿掉等於替使用者說「不用看」。
+            Ask::HoldPlan { on: true, .. } => is(Kind::Open),
+            Ask::HoldPlan { on: false, .. } => is(Kind::Authority),
             Ask::Move { mv, .. } => match mv {
                 Move::Start | Move::To(_) => is(Kind::Open),
                 // 指令下的放棄沒有復原（網頁那顆有 10 秒復原）；併進別件把這件收掉。

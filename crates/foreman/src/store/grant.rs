@@ -17,6 +17,7 @@
 //! - 例外：解衝突。同意過（按過〔合併〕、或勾過〔檢查過了就自己合〕）之後只因為跟主分支衝突而換了一版，審過、檢查過就照先前的同意過
 //!   （`conflict_agreed`）：從同意的那一版起只多了主分支的內容與解衝突的那幾處，而且同意之後你沒再按過、說過什麼（`agreed`）。
 //!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
+//! - 標了「計畫要使用者本人看」（`look.rs`）的，核准計畫那關哪一種授權都不過；示意圖、合併照舊。
 //! - 計畫重寫後完成條件跟核准過的不同（`decide::replaces_locked`）：做到好、〔計畫審過就直接做〕都不過，停著等你親手核准。
 //! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
 //!   合併只看 `through_stop` 的十種停下，不看 `merge` 那格：看了的話，兩個都勾著時十種停下會整個被跳過，
@@ -34,8 +35,8 @@
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
 use super::{
-    Change, GONE_STEP, Loaded, change_of, checked, frozen, load, parse_state, plan_move, seen_same,
-    stopped_at, thaw, unchanged, walk,
+    Change, GONE_STEP, Loaded, change_of, checked, frozen, load, look, parse_state, plan_move,
+    seen_same, stopped_at, thaw, unchanged, walk,
 };
 use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
@@ -403,6 +404,10 @@ fn pass_one(
     }
     let on = through_on(tx, job)?;
     let ask = gate_ask(ask_at(&table, step));
+    // 標了要使用者本人看：哪一種授權都不能代他過。拿掉 tests/store_look.rs 會紅。
+    if ask == GateAsk::Kind(GateKind::ApprovePlan) && look::marked(tx, job)? {
+        return Ok(None);
+    }
     // 沒開做到好、勾的也不是這一版時，才看先前的同意蓋不蓋得到它。
     let resolved = match &ask {
         GateAsk::Kind(GateKind::Merge) if !on && !merge_agreed(tx, job)? => {
@@ -412,10 +417,10 @@ fn pass_one(
     };
     // 種類逐一寫：之後多一種關卡，這裡編不過，要先決定它自己過不過。
     let what = match ask {
-        GateAsk::Kind(GateKind::ApprovePlan) if plan_reviewed(tx, job, &table)? => GrantWhat::Plan,
-        GateAsk::Kind(GateKind::ApprovePlan) if on && plan_after_review(tx, job, &table)? => {
-            GrantWhat::Through
-        }
+        GateAsk::Kind(GateKind::ApprovePlan) => match plan_would_pass(tx, job, &table, &state)? {
+            Some(what) => what,
+            None => return Ok(None),
+        },
         // 做到好開著時只看它的十種停下，不看舊的勾（看了會整個跳過，見檔頭）。
         GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, &table, &state)? => {
             GrantWhat::Through
@@ -424,8 +429,7 @@ fn pass_one(
         GateAsk::Kind(GateKind::Merge) if !on && merge_agreed(tx, job)? => GrantWhat::Merge,
         GateAsk::Kind(GateKind::Mockup) | GateAsk::Start if on => GrantWhat::Through,
         GateAsk::Kind(
-            GateKind::ApprovePlan
-            | GateKind::Merge
+            GateKind::Merge
             | GateKind::Mockup
             | GateKind::ConfirmDirection
             | GateKind::ConfirmStart
@@ -496,7 +500,8 @@ pub(super) fn agree(tx: &Transaction, job: JobId, head: &str) -> Result<(), Stor
 ///
 /// 不靠每個按鈕自己記得來清：之後多一種按鈕，沒處理到的結果是多停一次，不是照舊的同意合進去。
 /// 說過的那句 AI 讀過了也一樣：它可能就是「先不要合」。
-/// 只放過從統籌工作底下拿出來那一筆（`detached`）：它不改內容，也不是收回同意。
+/// 只放過從統籌工作底下拿出來那一筆（`detached`），與標上、拿掉「計畫要使用者本人看」那兩筆（`look.rs`，只管計畫那一關）：
+/// 都不改內容，也不是收回同意。
 /// `retry_ok`：過關之後才用，多放過〔放行重跑〕那一次寫入（合併那格出錯時按它是叫它接著合，不是收回）。
 pub(in crate::store) fn agreed(
     conn: &Connection,
@@ -507,7 +512,7 @@ pub(in crate::store) fn agreed(
          AND NOT EXISTS (SELECT 1 FROM chat c WHERE c.job_id = ?1 AND c.who = 'you' AND c.id > p.agreed_chat) \
          AND NOT EXISTS (SELECT 1 FROM history h WHERE h.job_id = ?1 AND h.seq > p.agreed_seq \
            AND (h.actor <> 'program' OR json_extract(h.note, '$.kind') = 'table_switched') \
-           AND json_extract(h.note, '$.kind') <> 'detached' \
+           AND json_extract(h.note, '$.kind') NOT IN ('detached', 'plan_look_set', 'plan_look_cleared') \
            AND NOT (?2 AND json_extract(h.note, '$.kind') IN ('retried', 'entered') \
              AND EXISTS (SELECT 1 FROM history r WHERE r.job_id = ?1 AND r.version = h.version \
                AND json_extract(r.note, '$.kind') = 'retried')))";
@@ -556,8 +561,39 @@ fn soft<T>(e: StoreError) -> Result<Option<T>, StoreError> {
     }
 }
 
+/// 停在核准計畫這一關時，照授權過得了的是哪一種；過不了是 `None`。不看標記（`look.rs`）：
+/// 過關那裡先擋，畫面要問的是「拿掉標記之後會不會過」。
+pub(super) fn plan_would_pass(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+    state: &Job,
+) -> Result<Option<GrantWhat>, StoreError> {
+    let Status::WaitingYou { step, .. } = state.status else {
+        return Ok(None);
+    };
+    if replaces_locked(table, state, step) {
+        return Ok(None);
+    }
+    if plan_reviewed(conn, job, table)? {
+        return Ok(Some(GrantWhat::Plan));
+    }
+    let through = through_on(conn, job)? && plan_after_review(conn, job, table)?;
+    Ok(through.then_some(GrantWhat::Through))
+}
+
+/// 還沒走到核准計畫時：有授權等著代使用者過那一關（`plan`、`through` 有一個開著，而且表裡有審計畫的格子）。
+pub(in crate::store) fn plan_agreed(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+) -> Result<bool, StoreError> {
+    Ok(!reviews_plan(table).is_empty()
+        && (given(conn, job, GrantWhat::Plan)? || through_on(conn, job)?))
+}
+
 /// 勾著 plan，而且勾了之後交 `plan` 的格子過了、之後交 `review` 的格子也過了（G < P < R，見檔頭）。
-fn plan_reviewed(tx: &Transaction, job: JobId, table: &Table) -> Result<bool, StoreError> {
+fn plan_reviewed(tx: &Connection, job: JobId, table: &Table) -> Result<bool, StoreError> {
     let given: Option<bool> = tx
         .query_row(
             "SELECT given FROM grants WHERE job_id = ?1 AND what = 'plan'",
@@ -583,7 +619,7 @@ fn plan_reviewed(tx: &Transaction, job: JobId, table: &Table) -> Result<bool, St
 }
 
 /// 最後一次審過晚於最後一次交計畫（P < R）；兩邊有一邊沒有過都不算。
-fn plan_after_review(tx: &Transaction, job: JobId, table: &Table) -> Result<bool, StoreError> {
+fn plan_after_review(tx: &Connection, job: JobId, table: &Table) -> Result<bool, StoreError> {
     let plan = last_passed(tx, job, &gives(table, "plan"))?;
     let review = last_passed(tx, job, &gives(table, "review"))?;
     Ok(matches!((plan, review), (Some(p), Some(r)) if p < r))
@@ -698,12 +734,21 @@ pub(in crate::store) fn changes_code(table: &Table) -> Vec<usize> {
     )
 }
 
-/// 審程式的格子：第一個會改程式的格子後面交審查的；前面的是審計畫。
+/// 審程式的格子：第一個會改程式的格子後面交審查的；前面的是審計畫（`reviews_plan`）。
 pub(in crate::store) fn reviews_code(table: &Table) -> Vec<usize> {
+    reviews(table).1
+}
+
+/// 審計畫的格子。
+pub(super) fn reviews_plan(table: &Table) -> Vec<usize> {
+    reviews(table).0
+}
+
+/// 交審查的格子照第一個會改程式的格子分成（前面的, 後面的）。
+fn reviews(table: &Table) -> (Vec<usize>, Vec<usize>) {
     let first = changes_code(table).first().copied().unwrap_or(usize::MAX);
-    let mut reviews = gives(table, "review");
-    reviews.retain(|s| *s > first);
-    reviews
+    let all = gives(table, "review").into_iter().filter(|s| *s != first);
+    all.partition(|s| *s < first)
 }
 
 /// 審程式審到哪了。〔做到好〕（`through_stop`）與合併卡「審程式」那列（`store/facts.rs`）都問 `code_reviewed`，不各寫一套比法。

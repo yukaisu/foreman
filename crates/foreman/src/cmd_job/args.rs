@@ -88,6 +88,13 @@ pub enum Cmd {
         why: Words,
         db: Option<PathBuf>,
     },
+    /// 計畫要使用者本人看：標上（`why` 有值）、拿掉（`None`）。
+    HoldPlan {
+        job: JobId,
+        seen: i64,
+        why: Option<Words>,
+        db: Option<PathBuf>,
+    },
     Give {
         job: JobId,
         seen: i64,
@@ -230,6 +237,7 @@ struct Raw {
     issue: Option<String>,
     /// `--no-issue` 給了沒（不接值）。
     no_issue: Option<()>,
+    off: Option<()>,
     send_back: Option<String>,
     done: Option<String>,
     drop: Option<String>,
@@ -246,7 +254,7 @@ struct Raw {
 }
 
 /// 不接值的旗標。
-const SWITCHES: [&str; 3] = ["--now", "--trial", "--no-issue"];
+const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
 const FLAGS: [&str; 28] = [
@@ -319,6 +327,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" | "detach" => &["--db", "--seen", "--why"],
         "wait" => &["--db", "--seen", "--after", "--not-after", "--why"],
+        "hold-plan" => &["--db", "--seen", "--why", "--off"],
         "criteria" => &["--db", "--set", "--why", "--seen"],
         "settle" => &["--db", "--done", "--drop", "--job", "--said"],
         "take-back" => &["--db", "--why"],
@@ -460,6 +469,24 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 seen: seen(raw.seen, "job give")?,
                 fact: fact.to_string(),
                 raw: value.to_string(),
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "hold-plan" => {
+            let [job] = take(raw.positional, "job hold-plan 後面要接工作編號")?;
+            let why = (raw.why.as_deref())
+                .map(|w| Words::new(w).ok_or("--why 不能是空的"))
+                .transpose()?;
+            if raw.off.is_some() == why.is_some() {
+                return Err(
+                    "job hold-plan 要標就給 --why \"為什麼要使用者本人看\"，要拿掉就給 --off，給一個就好"
+                        .to_string(),
+                );
+            }
+            Ok(Cmd::HoldPlan {
+                job: job_id(&job)?,
+                seen: seen(raw.seen, "job hold-plan")?,
+                why,
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -651,7 +678,8 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             let slot = match flag.as_str() {
                 "--now" => &mut raw.now,
                 "--trial" => &mut raw.trial,
-                _ => &mut raw.no_issue,
+                "--no-issue" => &mut raw.no_issue,
+                _ => &mut raw.off,
             };
             once(slot, ()).ok_or_else(|| format!("{flag} 給了兩次"))?;
             continue;

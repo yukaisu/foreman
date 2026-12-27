@@ -203,6 +203,8 @@ fn press(note: &Note) -> Press {
         | Note::CriteriaChanged { .. }
         | Note::Judged { .. }
         | Note::RiskSet { .. }
+        | Note::PlanLookSet { .. }
+        | Note::PlanLookCleared { .. }
         | Note::GrantPassed { .. }
         | Note::AgreedPassed { .. }
         | Note::WrapUpPassed { .. }

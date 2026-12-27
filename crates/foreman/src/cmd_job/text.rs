@@ -8,7 +8,10 @@ use crate::inbox::wire::Waiting;
 use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
-use crate::store::{By, JobId, LeftoverRow, Millis, Read, Readable, RunRow, StoreError, WrapUp};
+use crate::store::{
+    By, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, Read, Readable, RunRow,
+    StoreError, WrapUp,
+};
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
 use foreman_core::decide::{Note, Skip, Status, Why};
@@ -327,6 +330,27 @@ fn order_change(added: &[JobId], removed: &[JobId]) -> String {
     more.chain(less).collect::<Vec<_>>().join("、")
 }
 
+/// 誰標的（`plan_looks.who`）。
+pub fn look_by(who: &str) -> &'static str {
+    match who {
+        LOOK_YOU => "使用者標了",
+        LOOK_EDITOR => "編輯器裡的 AI 標了",
+        _ => "審計畫的 AI 標了",
+    }
+}
+
+/// 「要使用者本人看計畫：編輯器裡的 AI 標了：會用到正式帳號」。
+pub fn plan_mark(mark: &Mark) -> String {
+    let mut out = format!("要使用者本人看計畫：{}", look_by(&mark.who));
+    if let Some(why) = &mark.why {
+        out.push_str(&format!("：{}", plain(why)));
+    }
+    if let Some(why) = &mark.review_why {
+        out.push_str(&format!("；審計畫的 AI 也說要先看：{}", plain(why)));
+    }
+    out
+}
+
 /// 歷史的一筆。
 pub fn note(n: &Note, steps: &Steps) -> String {
     match n {
@@ -521,6 +545,26 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             steps.name(*step)
         ),
         Note::RiskSet { from, to } => format!("風險從{}改成{}", risk(from), risk(to)),
+        Note::PlanLookSet {
+            who,
+            why,
+            risk_from,
+        } => {
+            let why = why.as_deref().map(|w| format!("：{}", plain(w)));
+            let risk = risk_from
+                .as_deref()
+                .map(|r| format!("（風險從{}改成高）", risk(r)));
+            format!(
+                "{}，計畫要使用者本人看{}{}",
+                look_by(who),
+                why.unwrap_or_default(),
+                risk.unwrap_or_default()
+            )
+        }
+        Note::PlanLookCleared { risk_to } => match risk_to {
+            Some(to) => format!("拿掉了「計畫要使用者本人看」，風險改成{}", risk(to)),
+            None => "拿掉了「計畫要使用者本人看」".to_string(),
+        },
         // 〔做到好〕是按鈕，不是勾選框。
         Note::Granted { what, on } if what == "through" => match on {
             true => format!("按了{}", grant_name(what)),

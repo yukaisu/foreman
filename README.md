@@ -795,16 +795,18 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job detach`、`job wait`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
-| `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
+| `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
 | `job criteria --set`（核准之後，改已經鎖住的那份） | 收 | 不收 | 不收 |
 | `web pair`（測試環境的資料檔，見「測試環境」） | 收 | 收 | 不收 |
 
 只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
 
 `project set` 編輯器裡的 AI 下的也收，但不能讓「改到就要你本人按〔合併〕」的檔（`--only-you`）變少：改短、換成別的寫法、清掉、把專案換到別的 repo（只用本機的專案換資料夾、接上遠端也算），都印 `不收：這樣登記之後，改到 bin/wf* 就不會等使用者按〔合併〕了…`，結束碼 2，什麼都沒寫。加長它收。
+
+`job hold-plan` 把一件工作標成「計畫要你本人看」：編輯器裡的 AI 也能標（一定要寫 `--why`），標了之後計畫審過也停下等你按核准，〔計畫審過就直接做〕、〔做到好〕都過不了，風險低的同一筆改成高。拿掉（`--off`）只收你本人：編輯器裡的 AI 下的不收，什麼都沒寫。
 
 `job wait` 編輯器裡的 AI 下的也收，但等過的那件被放棄之後，它改完至少要留一件還沒做完的在等：什麼都不等就會自己開始，等於替你核准。分幾次下都一樣。印 `沒有照做：工作 22 的先後不能這樣改：等過的工作被放棄了，至少要留一件還沒做完的；要讓它現在就開始，請使用者本人來下；什麼都沒改`，結束碼 1，什麼都沒寫。你本人下的不受這條限制。
 
@@ -1514,7 +1516,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 不是每種新欄位都走改版檔：工作狀態（`jobs.state` 那一格 JSON）裡後來加的欄位（工人連續不見幾次、完成條件），舊資料沒有時讀成空的，不用改版檔。代價是退回舊版程式時，有這些欄位的工作舊程式讀不懂（它拒讀多出來的欄位），要退回照〈備份與還原〉的〈退回舊版〉做。
 
-整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線（兩條：寫入的那一條，和把寫入日誌搬回主檔的那一條，後者只搬已經寫好的、不改資料），寫入的指令只在它、`store/apply.rs`、`store/grant.rs`、`store/leftovers.rs` 與 `store/probe.rs` 五個檔（後四個只收它開好的連線），其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
+整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線（兩條：寫入的那一條，和把寫入日誌搬回主檔的那一條，後者只搬已經寫好的、不改資料），寫入的指令只在它、`store/apply.rs`、`store/grant.rs`、`store/leftovers.rs`、`store/digest.rs`、`store/probe.rs` 與 `store/look.rs` 七個檔（後六個只收它開好的連線），其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
 停電與等磁碟：寫進資料檔的東西，作業系統會先放在記憶體、晚一點才真的寫進磁碟；「等磁碟」是叫它現在就寫、寫完才回來，停電後還在的只有等過的。程式被砍時作業系統還在，交給它的照樣會寫進磁碟；停電或整台當機才會掉還沒等過的那段。所以控制程式不是每寫一筆都等（別的程式塞磁碟時，一次要等 0.1 秒以上，一輪要寫幾十筆就會拖到好幾秒），而是：
 

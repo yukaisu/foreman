@@ -476,6 +476,20 @@ pub enum Note {
         from: String,
         to: String,
     },
+    /// 這件的計畫標成要使用者本人看。`who` 是 `you`、`editor`、`review`（使用者、編輯器裡的 AI、審計畫的 AI）；
+    /// `risk_from` 有值是同一筆把風險從它改成高（這時不另記 `RiskSet`）。資料檔那層記的（`foreman` 的 `store/look.rs`），`decide` 不發。
+    PlanLookSet {
+        who: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        risk_from: Option<String>,
+    },
+    /// 使用者拿掉那個標記；`risk_to` 有值是同一筆把風險從高改成它。資料檔那層記的，`decide` 不發。
+    PlanLookCleared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        risk_to: Option<String>,
+    },
     /// 人勾或取消勾一格授權（`what` 是 `plan`、`merge`、`through`，資料檔 `grants.what` 的字）；`through` 是按〔做到好〕與〔停〕。資料檔那層記的，`decide` 不發。
     /// 「計畫審過就直接做」只認這一筆（`on` 真的）之後才交、才審過的計畫（`foreman` 的 `store/grant.rs`）。
     Granted {

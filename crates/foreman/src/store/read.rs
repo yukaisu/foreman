@@ -10,9 +10,9 @@ use super::said::{LineRow, TextRow};
 use super::schema;
 use super::snap::Snap;
 use super::{
-    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Millis, ProcId, Project,
-    Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow, TableVersion, Unreadable,
-    UpgradeRow, VERDICTS, WebState, You,
+    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, ProcId,
+    Project, Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow, TableVersion,
+    Unreadable, UpgradeRow, VERDICTS, WebState, You,
 };
 use crate::web::files::encode;
 use foreman_core::check_run;
@@ -905,6 +905,11 @@ impl Reader {
     /// 這件工作現在開著〔做到好〕沒。
     pub fn through_on(&self, job: JobId) -> Result<bool, StoreError> {
         grant::through_on(&self.conn, job)
+    }
+
+    /// 這件的計畫標成要使用者本人看：誰標的、為什麼；沒標是 `None`。
+    pub fn plan_mark(&self, job: JobId) -> Result<Option<Mark>, StoreError> {
+        super::apply::look::mark_of(&self.conn, job)
     }
 
     /// 你最近一次同意合併的是哪一版；之後你又按過、說過什麼就不算（`None`）。怎麼算見 `store/grant.rs` 的 `agreed`。
