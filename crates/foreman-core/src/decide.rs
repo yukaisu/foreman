@@ -56,7 +56,8 @@ use crate::table::{
     Body, CI_FILES, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WRAP_UP,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// 退回次數記在哪一份：不過（`on_fail`）或衝突（`on_conflict`）。
 #[derive(Clone, Copy)]
