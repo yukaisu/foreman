@@ -49,7 +49,7 @@ use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
 use crate::store::{
     Actor, Applied, By, GrantAct, GrantWhat, JobId, Millis, Move, OnlyYou, OtherCommit, Resolved,
-    StoreError, chat, grant_head_current, read::listed_child,
+    StoreError, chat, grant_head_current, read::listed_child, snap::Side,
 };
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
@@ -58,6 +58,31 @@ use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, Table, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+impl Side {
+    /// 合併那格是誰同意才跑的，給畫面寫：那格只在你按過〔合併〕、勾著〔檢查過了就自己合〕、或〔做到好〕自己過了合併那關時跑
+    /// （`engine/program/github/merge.rs`）。做到好自己過的就是 PR 現在那一版、你沒按過那一版的〔合併〕算 `job_through`；
+    /// 勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`）；否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`）；都不是是 `None`。
+    /// `approved_head` 按過就不清，所以排最後：先在舊的一版按〔合併〕、PR 換版後改勾或自己過的，不算按的。
+    pub fn merge_by(&self) -> Option<&'static str> {
+        let pr_head = self.pr.as_ref().map(|p| p.head.as_str());
+        let current = |what: &str| {
+            (self.grants.iter()).any(|g| {
+                g.what == what && g.given && grant_head_current(g.head.as_deref(), pr_head)
+            })
+        };
+        let pressed = self.pr.as_ref().and_then(|p| p.approved_head.as_deref());
+        if current("through") && pressed != pr_head {
+            Some("job_through")
+        } else if current("merge") {
+            Some("pr_merge_agree")
+        } else if pressed.is_some() {
+            Some("pr_merge")
+        } else {
+            None
+        }
+    }
+}
 
 /// 勾或取消勾一格授權：讀出 → 准不准 → 比版本號寫入（版本號加一、記歷史）→ 寫 `grants` → 照勾過關，一筆交易。
 pub(in crate::store) fn write_grant(

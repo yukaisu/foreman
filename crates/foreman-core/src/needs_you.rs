@@ -148,19 +148,32 @@ pub fn merge_ahead(table: &Table, status: &Status) -> bool {
     !(from > 0 && merge(from - 1)) && (from..table.steps.len()).any(merge)
 }
 
+/// 現在在第幾格（還沒開始的是第 0 格）；做完、取消的沒有。
+fn here(status: &Status) -> Option<usize> {
+    match status {
+        Status::Pending => Some(0),
+        Status::Ready { step }
+        | Status::Running { step, .. }
+        | Status::WaitingYou { step, .. }
+        | Status::WaitingChildren { step, .. }
+        | Status::Halted { step } => Some(*step),
+        Status::Done | Status::Cancelled => None,
+    }
+}
+
+/// 現在這格（含）往後有沒有問 `ask` 的關卡。跟 `merge_ahead` 不同：停在那一關時也算有。
+pub fn gate_ahead(table: &Table, status: &Status, ask: &str) -> bool {
+    here(status)
+        .is_some_and(|from| (from..table.steps.len()).any(|i| ask_at(table, i) == Some(ask)))
+}
+
 /// 從現在這格（含）往後，還會問你的哪幾關（只算〔做到好〕確認句要講的四種），照表的順序。
 /// 那關的條件有一條已經有值、而且不成立的不算（會跳過）；資料還沒有值的算有：寧可多講一關。
 /// 核准計畫那關另有一種 `approve_plan_changed`：核准過的完成條件變了要停，做到好、風險低都不代過。停在那格時看真的變了沒；
 /// 還沒走到時，條件鎖過就算（重寫中的計畫還沒交，看不出會不會變），平常會跳過的也列。
 pub fn gates_ahead(table: &Table, job: &Job) -> Vec<&'static str> {
-    let from = match &job.status {
-        Status::Pending => 0,
-        Status::Ready { step }
-        | Status::Running { step, .. }
-        | Status::WaitingYou { step, .. }
-        | Status::WaitingChildren { step, .. }
-        | Status::Halted { step } => *step,
-        Status::Done | Status::Cancelled => return Vec::new(),
+    let Some(from) = here(&job.status) else {
+        return Vec::new();
     };
     let skipped = |step: usize| {
         table.steps[step].when.iter().any(|c| {

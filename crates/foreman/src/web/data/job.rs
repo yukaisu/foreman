@@ -302,34 +302,12 @@ fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
 }
 
 /// 背景程式正在重試的那一格寫給畫面的樣子（`ai.retry`，格式說明「ai」那節）；沒在重試是 null。
-/// `after_you`：合併那格只在你按過〔合併〕、勾著〔先同意合併〕、或〔做到好〕自己過了合併那關時跑（`engine/program/github/merge.rs`），
-/// 做到好自己過的就是 PR 現在那一版、你沒按過那一版的〔合併〕算 `job_through`；勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`），
-/// 否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`），都不是是 null。
-/// `approved_head` 按過就不清，所以排最後：先在舊的一版按〔合併〕、PR 換版後改勾或自己過的，不算按的。其他動作是 null。
+/// `after_you`：合併那格是誰同意才跑的（`Side::merge_by`）；其他動作是 null。
 fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
     let Some(n) = note else {
         return Value::Null;
     };
-    let after_you = (n.action == MERGE)
-        .then(|| {
-            let pr_head = side.pr.as_ref().map(|p| p.head.as_str());
-            let current = |what: &str| {
-                (side.grants.iter()).any(|g| {
-                    g.what == what && g.given && grant_head_current(g.head.as_deref(), pr_head)
-                })
-            };
-            let pressed = side.pr.as_ref().and_then(|p| p.approved_head.as_deref());
-            if current("through") && pressed != pr_head {
-                Some("job_through")
-            } else if current("merge") {
-                Some("pr_merge_agree")
-            } else if pressed.is_some() {
-                Some("pr_merge")
-            } else {
-                None
-            }
-        })
-        .flatten();
+    let after_you = (n.action == MERGE).then(|| side.merge_by()).flatten();
     json!({
         // 格式說明的代號只用底線：後端存的 `push-branch` 給畫面時寫 `push_branch`。
         "action": n.action.replace('-', "_"),

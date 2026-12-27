@@ -23,7 +23,9 @@ use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You, page_may_mark};
 use crate::web::press::held;
 use foreman_core::decide::{Status, can_skip, locks_criteria, retry_to, shown_criteria};
-use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at, gates_ahead, merge_ahead};
+use foreman_core::needs_you::{
+    Can, Waiting, YouKind, ask_at, gate_ahead, gates_ahead, merge_ahead,
+};
 use foreman_core::place::Place;
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{Body, CI_FILES, FactType, OUTSIDE, Step, Table};
@@ -155,24 +157,10 @@ impl<'a> Seen<'a> {
                 .is_some_and(|r| r.table.as_ref().is_some_and(|t| can_skip(t, &r.row.job)))
     }
 
-    /// 表裡現在這格或後面有沒有問 `ask` 的關卡（還沒開始的從第 0 格算；做完、取消的沒有）。
+    /// 表裡現在這格或後面有沒有問 `ask` 的關卡。
     fn gate_ahead(&self, ask: &str) -> bool {
-        let Some(r) = self.ok() else {
-            return false;
-        };
-        let Some(table) = r.table.as_ref() else {
-            return false;
-        };
-        let from = match &r.row.job.status {
-            Status::Pending => 0,
-            Status::Ready { step }
-            | Status::Running { step, .. }
-            | Status::WaitingYou { step, .. }
-            | Status::WaitingChildren { step, .. }
-            | Status::Halted { step } => *step,
-            Status::Done | Status::Cancelled => return false,
-        };
-        (from..table.steps.len()).any(|i| ask_at(table, i) == Some(ask))
+        let ahead = |r: &Readable| Some(gate_ahead(r.table.as_ref()?, &r.row.job.status, ask));
+        self.ok().and_then(ahead).unwrap_or(false)
     }
 
     /// 有 PR、還沒合也沒關。
