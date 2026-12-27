@@ -177,8 +177,11 @@ fn one_line(reader: &Reader, now: Millis, id: JobId, ended: bool) -> Result<Stri
                     let _ = write!(line, "。併進工作 {into}");
                 } else if let Some(why) = &r.row.dropped_reason {
                     let why = text::plain(why);
-                    // 後面可能接「它最後說」，自己帶的句號先去掉。
-                    let _ = write!(line, "。原因：{}", cut(unstopped(&why), REASON_MAX));
+                    // 後面可能接「它最後說」，自己帶的句號先去掉；只打一個句號的當成沒寫。
+                    let why = unstopped(&why);
+                    if !why.is_empty() {
+                        let _ = write!(line, "。原因：{}", cut(why, REASON_MAX));
+                    }
                 }
             }
             line

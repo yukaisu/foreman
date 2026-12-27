@@ -290,7 +290,7 @@ fn those_not_started_are_told_with_what_they_wait_for() {
 /// 取消了的印原因：收成一行、去掉句尾的句號、太長截掉；沒寫的不多印；併進別件的印併進哪一件。
 #[test]
 fn a_cancelled_one_is_told_with_why() {
-    let (mut f, job, kids, _) = lead("lw-why", 5, "沒有");
+    let (mut f, job, kids, _) = lead("lw-why", 6, "沒有");
     let long = "長".repeat(REASON_MAX + 1);
     let exact = "剛".repeat(REASON_MAX);
     let drop = |kid: JobId, why: &str| drop_job(&f.h, kid, why, P).unwrap();
@@ -298,6 +298,7 @@ fn a_cancelled_one_is_told_with_why() {
     drop(kids[1], &long);
     drop(kids[2], &exact);
     drop(kids[3], "沒寫");
+    drop(kids[5], "。");
     let conn = rusqlite::Connection::open(&f.db).unwrap();
     let sql = "UPDATE jobs SET dropped_reason = NULL, version = version + 1 WHERE id = ?1";
     assert_eq!(conn.execute(sql, [kids[3]]).unwrap(), 1);
@@ -312,6 +313,7 @@ fn a_cancelled_one_is_told_with_why() {
         (kids[2], &format!("取消了。原因：{exact}")),
         (kids[3], "取消了"),
         (kids[4], &format!("。併進工作 {into}")),
+        (kids[5], "取消了"),
     ] {
         let line = line_of(&asked, kid);
         assert!(line.ends_with(want), "{line}");
