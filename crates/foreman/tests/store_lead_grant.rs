@@ -861,6 +861,43 @@ fn what_the_direction_page_says_is_what_happens() {
     }
 }
 
+/// 計畫交了、還沒審就拿掉標記：不管統籌的勾、這件自己的勾是交計畫之前還之後按的，統籌勾著就寫「審過就直接開始」，也真的開始；
+/// 統籌沒勾、自己的勾按晚了的，照舊寫眼前這份會停。拿掉 `look_of` 裡先看 `lead_plan` 那段會紅。
+#[test]
+fn a_mark_taken_off_before_the_review_says_what_happens() {
+    let mut w = World::empty("lead-off-mid");
+    let cases = [
+        ("lead", true, false, Off::Grant, "code", 1),
+        ("both", true, true, Off::Grant, "code", 1),
+        ("own-late", false, true, Off::Once, "停 ok", 0),
+    ];
+    for (key, by_lead, own, off, end, notes) in cases {
+        let top = lead(&mut w, key);
+        let new = kid_of(TABLE, "一件", ASKS, true);
+        let id = w.h.open_job_under(new, Some(top)).unwrap();
+        give(&w, id, None, "");
+        mark(&w, id, true);
+        w.approve(id);
+        give(&w, id, None, "- 看得到");
+        assert_eq!(at(&w, id), "review", "{key}");
+        if own {
+            send(&w, id, GrantWhat::Plan, true, web(&w, id)).unwrap();
+        }
+        if by_lead {
+            tick(&w, top, true);
+        }
+        let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+        assert_eq!(side[&id].look.as_ref().unwrap().off, off, "{key}");
+        mark(&w, id, false);
+        give(&w, id, NO, "");
+        assert_eq!(
+            (at(&w, id).as_str(), noted(&w, top).len()),
+            (end, notes),
+            "{key}"
+        );
+    }
+}
+
 /// 拿掉「要使用者本人看」之前畫面說會怎樣（`Off`），拿掉之後就真的那樣：統籌勾著的不把風險改低，審過就往下做。
 #[test]
 fn taking_the_mark_off_does_what_the_page_said() {

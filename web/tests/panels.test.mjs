@@ -442,6 +442,8 @@ test('方向確認頁的「風險」停不停：標了一定停，再看做到�
   const marked = '標了要你本人看：計畫寫好一定會停下給你看。';
   const going = `做到好開著：計畫審過就往下做，不會停下給你看，${unless}`;
   const ticked = `你勾了〔計畫審過就直接做〕：計畫審過就往下做，不會停下給你看，${unless}`;
+  const lead = { lead_plan: true, parent: { id: 20, title: '門市庫存上線' } };
+  const byLead = `「門市庫存上線」勾了〔子線計畫審過就直接做〕：計畫審過就往下做，不會停下給你看，${unless}`;
   const skips = `所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式，${unless}`;
   const rows = [
     ['標了', { look }, [marked, marked, marked]],
@@ -449,6 +451,9 @@ test('方向確認頁的「風險」停不停：標了一定停，再看做到�
     ['做到好', { through }, [going, going, going]],
     ['做到好又勾了', { through, grants: plan }, [going, going, going]],
     ['勾了計畫審過就直接做', { grants: plan }, [ticked, skips, undefined]],
+    ['統籌工作勾了', lead, [byLead, skips, undefined]],
+    ['統籌工作勾了又標了', { ...lead, look }, [marked, marked, marked]],
+    ['統籌工作與自己都勾了', { ...lead, grants: plan }, [ticked, skips, undefined]],
     ['都沒有', {}, ['計畫寫好會先停下給你看。', skips, undefined]],
   ];
   const locked = '核准過的完成條件有變會先停下。';

@@ -973,7 +973,8 @@ fn a_lead_counts_what_was_added_under_it() {
     const LEAD: &str = "title = \"統籌\"\nname = \"lead-demo\"\nformat = 12\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
     let mut w = World::empty("web-data-lead");
     let lead = w.open("lead", "統籌", LEAD, true);
-    assert_eq!(job(&home(&w), lead)["children"], Value::Null);
+    let none = json!({"done": 0, "cancelled": 0, "total": 0});
+    assert_eq!(job(&home(&w), lead)["children"], none);
     let add = |title: &str| {
         w.h.open_job_under(walk_job(title, true), Some(lead))
             .unwrap()
@@ -985,6 +986,11 @@ fn a_lead_counts_what_was_added_under_it() {
     assert_eq!(job(&all, lead)["children"], want);
     let parent = json!({"id": lead, "title": "統籌"});
     assert_eq!(job(&all, one)["parent"], parent);
+    // 畫面照 `kind` 決定列不列〔子線計畫審過就直接做〕。
+    assert_eq!(
+        (&job(&all, lead)["kind"], &job(&all, one)["kind"]),
+        (&json!("umbrella"), &json!("work"))
+    );
 }
 
 /// 1,000 件、每件有幾列附帶資料時，整包要在 1 秒內：首頁每次打開與每次有變都要組一包。

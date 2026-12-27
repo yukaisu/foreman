@@ -825,6 +825,24 @@ pub enum ThroughStop {
     WordsWaiting,
 }
 
+impl ThroughStop {
+    /// 給畫面的代號（格式說明「`through`」）與接在後面的原文。種類逐一寫：多一種時這裡編不過，要先想好畫面寫什麼。
+    pub fn code(&self) -> (&'static str, Option<&String>) {
+        match self {
+            ThroughStop::NotLatest => ("not_latest", None),
+            ThroughStop::NotReviewed => ("not_reviewed", None),
+            ThroughStop::CriteriaChanged => ("criteria_changed", None),
+            ThroughStop::OldTable => ("old_table", None),
+            ThroughStop::Guarded(file) => ("guarded", Some(file)),
+            ThroughStop::LookFirst(said) => ("look_first", Some(said)),
+            ThroughStop::UiNotSeen => ("ui_not_seen", None),
+            ThroughStop::Others => ("others", None),
+            ThroughStop::OnlyYou => ("only_you", None),
+            ThroughStop::WordsWaiting => ("words_waiting", None),
+        }
+    }
+}
+
 /// PR 可合、十種停下一種都沒中。
 fn through_may_merge(
     tx: &Transaction,

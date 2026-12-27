@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::{DIR_RISK, World, left};
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83；標 13 的 B12、B13、B74；標 14 的 B37）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83；標 13 的 B12、B13、B74；標 14 的 B37）。B16 要有統籌工作，另在 `a_lead_gets_its_own_tick` 按。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
@@ -1595,6 +1595,47 @@ fn your_words_to_a_review_step_say_who_gets_them() {
             matches!(at, Status::Running { step: s, .. } | Status::Ready { step: s } if s == step),
             "要回到第 {step} 格：{at:?}"
         );
+    }
+}
+
+/// 〔子線計畫審過就直接做〕（B16）：只有停在管著底下那格的統籌工作列；勾上、取消勾，那一欄跟著換。
+/// 〔對話〕送出後會不會叫 AI 起來看，看步驟表寫了沒、按過開始沒。
+#[test]
+fn a_lead_gets_its_own_tick() {
+    let wakes = LEAD.replace("format = 12", "format = 15") + "prompt = \"p/a.md\"\n";
+    let mut w = World::empty("web-press-lead");
+    let leads = [
+        w.open("lead", "統籌", LEAD, true),
+        w.open("wakes", "會叫 AI 的統籌", &wakes, true),
+        w.open("idle", "還沒開始的統籌", &wakes, false),
+    ];
+    let other = w.open("other", "一般工作", store_common::KID, true);
+    let all = home(&w);
+    let see = |id: JobId| {
+        let j = job_of(&all, id);
+        let mode = j["ai"]["chat_mode"].as_str().unwrap().to_string();
+        let grant = j["grants"]["children_plan"].clone();
+        (j["buttons"]["B16"]["can"].clone(), grant, mode)
+    };
+    let (yes, no) = (json!(true), json!(false));
+    assert_eq!(see(leads[0]), (yes.clone(), no.clone(), "later".into()));
+    assert_eq!(see(leads[1]), (yes, no.clone(), "wake".into()));
+    assert_eq!(see(leads[2]), (Value::Null, no, "later".into()));
+    let plain = see(other);
+    assert_eq!((plain.0, plain.1), (Value::Null, Value::Null));
+
+    let db = copy(&w, "lead");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let reader = Reader::open(&db).unwrap();
+    for on in [true, false] {
+        let job = data::one_job(&reader, leads[0], NOW, &Gate::new(true)).unwrap();
+        let sent = json!({
+            "format": 4, "button": "B16", "action": "children_plan_pass", "job": leads[0],
+            "version": job.unwrap()["version"], "check": null, "input": {"on": on},
+        });
+        let (reply, _) = press::once(&db, &writer.handle(), &sent, NOW);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["job"]["grants"]["children_plan"], on, "{reply}");
     }
 }
 

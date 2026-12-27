@@ -301,6 +301,14 @@ pub enum Body {
     },
 }
 
+impl Table {
+    /// 統籌工作的表：有開著的子工作格（`open = true`）。
+    pub fn leads(&self) -> bool {
+        let open = |s: &Step| matches!(s.body, Body::Children { open: true, .. });
+        self.steps.iter().any(open)
+    }
+}
+
 /// 統籌工作叫 AI 起來看時怎麼叫。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeSpec {

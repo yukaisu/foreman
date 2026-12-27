@@ -411,6 +411,9 @@ test('chat hint and unread line follow ai.chat_mode', () => {
   assert.equal(chatHint(j('retry_review')), '打字給這件的 AI；送出後會重做這一步；它不改檔，這句先存著，之後交給會改的 AI');
   assert.match(chatHint(j('asked')), /有題目還沒選/);
   assert.equal(chatHint(j('later')), '打字給這件的 AI；先存著，之後叫 AI 時帶給它，審查與拍圖的 AI 除外；這件之後不一定會再叫 AI');
+  // 統籌工作：說了話就會叫一次 AI 起來看；不會叫的（舊的步驟表）後端給 later。
+  assert.equal(chatHint(j('wake')), '打字給這件的 AI；先存著，AI 下次起來看這件時會讀到');
+  assert.equal(unreadText(j('wake')), '還沒送到：AI 下次起來看這件時會讀到');
   // 停在合併與停在核准計畫，後端給的都是 later：只有合併卡有〔退回去修〕。
   const gate = (kind) => j('later', { you: { kind } });
   assert.equal(chatHint(gate('merge')), '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI');
@@ -722,7 +725,7 @@ test('退回重寫那句：會自動放行的不說「會再停」，條件核�
   const rows = [
     [{}, changed, STOP], [{}, draft, STOP], [{}, null, STOP],
     [{}, { ...changed, ...low }, CHANGED], [{}, { ...same, ...low }, CHANGED], [plan, changed, CHANGED], [{ through: { since: 1 } }, changed, CHANGED],
-    [plan, draft, GO],
+    [plan, draft, GO], [{ lead_plan: true }, draft, GO], [{ lead_plan: true }, changed, CHANGED],
     // 標了要你本人看：風險低、條件核准過、哪種放行都一定再停。
     [{ ...plan, look: { off: 'go' } }, { ...changed, ...low }, STOP], [{ through: { since: 1 }, look: { off: 'go' } }, draft, STOP],
   ];
@@ -825,7 +828,15 @@ test('拿掉標記之前寫的：照後端算的 off，每種一句；不認得�
   assert.equal(said('high', { buttons: { B76: { check: { risk: null } } } }), '只拿掉標記：計畫寫好照舊停下等你核准。');
   assert.equal(said('once', plan, '有變會停。'), '只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，除非審計畫的 AI 說要先給你看。有變會停。');
   assert.match(said('rule'), /可能不會停下給你看/);
-  assert.match(said('go'), /這份計畫就算你核准了，會直接開始做/);
+  // 上面的統籌工作勾的：寫出是哪一件；這件自己有放行的照自己的，沒標題的不寫空的「」。
+  const lead = { lead_plan: true, parent: { id: 20, title: '門市庫存上線' } };
+  const by = '「門市庫存上線」勾了〔子線計畫審過就直接做〕：';
+  const go = '拿掉之後，這份計畫就算你核准了，會直接開始做。';
+  assert.equal(said('grant', lead), `${by}${start}`);
+  assert.equal(said('grant', { lead_plan: true }), `上面的統籌工作勾了〔子線計畫審過就直接做〕：${start}`);
+  assert.equal(said('grant', { ...lead, ...plan }), `你勾了〔計畫審過就直接做〕：${start}`);
+  assert.equal(said('go', lead), `${by}${go}`);
+  for (const more of [{}, plan, through, { ...lead, ...plan }, { ...lead, ...through }]) assert.equal(said('go', more), go);
   assert.match(said('stay'), /照舊停著等你核准/);
   assert.match(said('later'), /正在做的不受影響/);
   for (const off of ['新的一種', undefined, 'constructor']) assert.equal(said(off), '只拿掉標記。');
