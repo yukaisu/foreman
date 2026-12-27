@@ -156,6 +156,16 @@ pub(super) fn child_busy(t: &str) -> String {
     format!("({open} AND NOT {})", wrapping(t))
 }
 
+/// 照步驟表清單一次開出來的子工作：有上一層，而且上一層不是停在開著的那一格（隨時加得了工作的那種）。這種不收〔做到好〕。
+/// 底下還有沒結束的時候，上一層離不開開著的那一格，所以看它現在的狀態就分得出來；認不出來的算照清單開的。
+/// 按下去收不收（`grant.rs`）與首頁畫不畫（`snap.rs` 的 `Side::listed`）都用這一句。
+pub(super) fn listed_child(t: &str) -> String {
+    format!(
+        "({t}.parent_job IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jobs above WHERE above.id = {t}.parent_job \
+          AND above.status = 'waiting_children' AND json_extract(above.state, '$.status.open') IS 1))"
+    )
+}
+
 /// 一件剩下的事還沒有結果：還沒處理，或變成的那件工作還在走（停在收尾的算走完）、放棄了（等於又沒人處理，要人登記）。
 /// `l` 是剩下的事、`m` 是變成的那件。
 fn live_sql() -> String {

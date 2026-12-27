@@ -41,7 +41,7 @@ use crate::engine::program::github::{MERGE, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
 use crate::store::{
     Actor, Applied, GrantAct, GrantWhat, JobId, Millis, Move, OtherCommit, Resolved, StoreError,
-    chat, grant_head_current,
+    chat, grant_head_current, read::listed_child,
 };
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
@@ -205,7 +205,7 @@ pub(super) fn granted(what: GrantWhat, on: bool) -> Note {
     }
 }
 
-/// 按〔做到好〕：只收網頁按的（指令不收，免得工作裡的 AI 替使用者答應）。要在本週、沒有上一層工作、
+/// 按〔做到好〕：只收網頁按的（指令不收，免得工作裡的 AI 替使用者答應）。要在本週、不是照清單開出來的子工作（`listed_child`）、
 /// 合併那關還在前面、沒開著；已經停在合併那關的按〔合併〕，那顆會比他看到的是哪一版。
 /// 還沒按過開始的，同一筆一起開始。收回是〔停〕（`plan_stop`）。首頁那顆畫不畫是 `web/press/table.rs` 的 `through_shows`。
 fn plan_through(
@@ -225,12 +225,12 @@ fn plan_through(
     if row.place != Place::ThisWeek {
         return not_now();
     }
-    let parent: Option<JobId> = tx.query_row(
-        "SELECT parent_job FROM jobs WHERE id = ?1",
+    let listed: bool = tx.query_row(
+        &format!("SELECT {} FROM jobs j WHERE j.id = ?1", listed_child("j")),
         [act.job],
         |r| r.get(0),
     )?;
-    if parent.is_some() || through_on(tx, act.job)? {
+    if listed || through_on(tx, act.job)? {
         return not_now();
     }
     let (table, _) = thaw(tx, row)?;
