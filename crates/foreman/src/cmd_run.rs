@@ -1286,6 +1286,7 @@ pub fn claude_config(
         None => path_env.to_string(),
     };
     config.ai_env.insert("PATH".to_string(), path);
+    config.path_prepend = prepend.map(PathBuf::from);
     // 控制程式叫起來的 AI 不准把這台機器上的 Claude Code 升版；升版由人或編輯器做，控制程式驗過才用。
     let (name, value) = crate::claude_versions::NO_AUTOUPDATE;
     config.ai_env.insert(name.to_string(), value.to_string());

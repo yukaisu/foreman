@@ -89,7 +89,9 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
     mark("probe:checked-out")?;
 
     let mut found = Found::default();
-    found.missing.extend(own_paths(p));
+    found
+        .missing
+        .extend(own_paths(p, order.path_prepend.as_deref()));
     let script = match &p.checks {
         None => Err(format!(
             "沒登記檢查腳本（專案自己寫的、一次跑完測試的那支）：登記時加 --checks <{} 裡的腳本>",
@@ -375,11 +377,14 @@ fn clean(runner: &mut Runner, control: &Path) -> Result<Result<(), String>, Stuc
 }
 
 /// `PATH` 裡指到你自己那份專案底下的：全新資料夾裡沒裝到的套件會從那裡拿到，查了也誤過。回一項缺的。
-fn own_paths(p: &Project) -> Option<String> {
+/// `guard` 是 `--ai-path-prepend` 給的那個資料夾：控制程式刻意排進來擋裝套件的，只放過它本身。
+fn own_paths(p: &Project, guard: Option<&Path>) -> Option<String> {
     let real = |at: &Path| at.canonicalize().unwrap_or_else(|_| at.to_path_buf());
     let home = PathBuf::from(&p.path);
+    let guard = guard.map(real);
     let path = std::env::var_os("PATH")?;
     let hits: Vec<String> = std::env::split_paths(&path)
+        .filter(|d| guard.as_ref() != Some(&real(d)))
         .filter(|d| d.starts_with(&home) || real(d).starts_with(real(&home)))
         .map(|d| d.display().to_string())
         .collect();

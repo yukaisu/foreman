@@ -34,7 +34,7 @@ mod store_common;
 use claude_fake::exec_file;
 use engine_common::PROG2;
 use foreman::cmd_run::{
-    SLOW, Seen, TROUBLE_AFTER, Total, Troubles, line, patrol, slow_line, unit_env,
+    SLOW, Seen, TROUBLE_AFTER, Total, Troubles, claude_config, line, patrol, slow_line, unit_env,
 };
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Dispatch, Engine, Hand, NoHand, Report};
@@ -45,6 +45,7 @@ use foreman::store::writer::Writer;
 use foreman::store::{By, JobId, Millis, Project};
 use foreman::web::data::home_gated;
 use foreman::worker::gate::{Gate, STALL_AFTER};
+use foreman::worker::watch::Config;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -1193,6 +1194,32 @@ fn units_get_the_same_path_as_the_ai_or_our_own() {
         "真的 AI：跟 AI 同一份（擋裝套件的資料夾排最前面）"
     );
     assert!(unit_env(&std::collections::BTreeMap::new(), None).is_empty());
+}
+
+/// `--ai-path-prepend` 給的資料夾：排在 AI 與程式格子找程式的最前面（裝套件才擋得到），位置也記下來給查專案那格。
+#[test]
+fn the_guard_folder_goes_first_and_is_remembered() {
+    let config = |prepend: Option<&str>| {
+        let mut c = Config::new(
+            "/d/runs".into(),
+            "/d/work".into(),
+            vec!["/opt/foreman".into(), "worker".into()],
+            vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
+        );
+        claude_config(&mut c, "claude", "/usr/bin", prepend, Path::new("/d/decoy"));
+        c
+    };
+    let c = config(Some("/work/demo/guard/bin"));
+    assert_eq!(
+        c.path_prepend.as_deref(),
+        Some(Path::new("/work/demo/guard/bin"))
+    );
+    assert_eq!(c.ai_env["PATH"], "/work/demo/guard/bin:/usr/bin");
+    assert_eq!(
+        unit_env(&c.ai_env, None),
+        vec![("PATH".into(), "/work/demo/guard/bin:/usr/bin".into())]
+    );
+    assert_eq!(config(None).path_prepend, None);
 }
 
 /// 整支 `foreman run` 起的系統工人帶的是 `foreman run` 自己的 PATH（使用者層 systemd 的 PATH 只有系統那幾個資料夾）。

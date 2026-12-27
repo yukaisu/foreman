@@ -2541,11 +2541,19 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
         Some(r.unit(job, 1).as_str()),
         "跟 AI 格子一樣記借出"
     );
+    hand_in_pass(&r, job, 1);
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Done);
+}
+
+/// 扮演背景程式交回「過」，沒有別的。
+fn hand_in_pass(r: &Rig, job: JobId, run: u64) {
     program_message::write_finish(
-        &dir,
+        &r.dir(job, run),
         &ProgramFinish {
             format: program_message::FORMAT,
-            run: 1,
+            run,
             outcome: ProgramOutcome::Passed {
                 facts: BTreeMap::new(),
                 pr: None,
@@ -2559,9 +2567,43 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
         },
     )
     .unwrap();
+}
+
+/// 查專案的派工單寫上啟動時給的防護資料夾在哪（那一格看 PATH 時放過它）；前一格開資料夾的沒有。
+#[test]
+fn only_the_probe_order_says_where_the_guard_folder_is() {
+    const TABLE: &str = include_str!("../../../tables/project-check.toml");
+    let guard = PathBuf::from("/srv/repo/guard/bin");
+    let mut r = rig_config("probe-guard", None, |c| {
+        c.path_prepend = Some(guard.clone());
+    });
+    let project = Project {
+        name: "foreman".to_string(),
+        path: "/srv/repo".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: Some("check.sh".to_string()),
+        pick: None,
+        ui_paths: None,
+        lessons: None,
+        pr_title: None,
+        keep_running: None,
+        only_you: None,
+    };
+    r.h.set_project(project, By::Program).unwrap();
+    let job = r.open_new(with_files(TABLE, "查專案"));
+    r.tick();
+    let open = program_order(&r, job, 1);
+    assert_eq!(open.action, "open-workspace");
+    assert_eq!(open.path_prepend, None);
+    hand_in_pass(&r, job, 1);
     r.die(job, 1);
     r.tick();
-    assert_eq!(r.status(job), Status::Done);
+    // 收結果的那一輪走到下一格，再一輪才派。
+    r.tick();
+    let probe = program_order(&r, job, 2);
+    assert_eq!(probe.action, "probe-project");
+    assert_eq!(probe.path_prepend, Some(guard));
 }
 
 /// 碰程式碼的動作、專案沒登記：停下，原因寫要下的兩道指令，不起程式；登記之後按再試，派工單帶專案與兩份資料夾。
@@ -2688,7 +2730,7 @@ kind = "program"
 action = "run-checks"
 script = "w.json"
 "#;
-    let mut r = rig("r79");
+    let mut r = rig_config("r79", None, |c| c.path_prepend = Some("/g/bin".into()));
     let decoy = "/d/foreman.db-claude/decoy-gh";
     let env = BTreeMap::from([("GH_CONFIG_DIR".to_string(), decoy.to_string())]);
     r.engine.hand_mut().set_ai_env(env);
@@ -2714,6 +2756,7 @@ script = "w.json"
     let o = program_order(&r, job, 1);
     assert_eq!(o.action, "run-checks");
     assert_eq!(o.pick.len(), 1, "跑檢查那格要帶專案登記的先跑哪種");
+    assert_eq!(o.path_prepend, None, "防護在哪只給查專案那格");
     assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
 }
 
@@ -2733,6 +2776,7 @@ action = "merge"
     let decoy = "/d/foreman.db-claude/decoy-gh";
     let mut r = rig_config("merge-order", None, |c| {
         c.watch_files = true;
+        c.path_prepend = Some("/g/bin".into());
         c.ai_env
             .insert("GH_CONFIG_DIR".to_string(), decoy.to_string());
     });
@@ -2765,6 +2809,8 @@ action = "merge"
     r.tick();
     let o = program_order(&r, job, 1);
     assert_eq!(o.action, "merge");
+    // 紅隊那支比派工單時不認得這一欄，多帶了會當成動過手腳（redteam-gate.mjs 的 `orderOff`）。
+    assert_eq!(o.path_prepend, None);
     assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
     let spots = o.watch.unwrap().spots;
     let control = format!("-repos/j{job}/.git/config");

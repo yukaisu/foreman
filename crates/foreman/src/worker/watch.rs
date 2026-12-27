@@ -264,6 +264,8 @@ pub struct Config {
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
+    /// `--ai-path-prepend` 給的防護資料夾（已經排在 `ai_env` 的 PATH 最前面）；只寫進查專案那格的派工單。沒給是 `None`。
+    pub path_prepend: Option<PathBuf>,
     /// 開場照這台機器算好的受保護位置（`guard::machine::of_machine`），每張派工單都帶。`Config::new` 給空的：
     /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的、誘餌登入的資料夾與 AI 資料夾裡那幾樣。
     pub own_places: Vec<Place>,
@@ -402,6 +404,7 @@ impl Config {
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
+            path_prepend: None,
             own_places: Vec::new(),
             #[cfg(debug_assertions)]
             guard_fake: false,
@@ -2153,6 +2156,10 @@ impl<V: Services> Watcher<V> {
             decoy: runs_checks(action)
                 .then(|| self.config.ai_env.get(super::decoy::ENV).map(PathBuf::from))
                 .flatten(),
+            // 只給查專案那格：合併那格多帶了，紅隊那支比派工單時會當成動過手腳（同上面的 `pick`）。
+            path_prepend: (action == PROBE_PROJECT)
+                .then(|| self.config.path_prepend.clone())
+                .flatten(),
             said_title,
             dir: None,
         })
@@ -2991,6 +2998,7 @@ impl<V: Services> Watcher<V> {
             outbound: self.config.outbound.clone(),
             watch: None,
             decoy: None,
+            path_prepend: None,
             said_title: None,
             dir: None,
         })
