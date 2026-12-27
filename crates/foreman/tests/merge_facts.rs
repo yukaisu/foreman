@@ -230,6 +230,18 @@ fn your_files_are_listed_with_their_total() {
     keep(&f, r#"{"files":["h/1","h/2","h/3","h/4","h/5"],"total":7}"#);
     let want = json!({"listed": true, "files": ["h/1", "h/2", "h/3", "h/4", "h/5"], "total": 7});
     assert_eq!(shown(&f), want, "7 個只列 5 個");
+    let press = |f: &Flow, head: &str| {
+        let sql = format!("UPDATE prs SET approved_head = '{head}', approved_at = 9999999999999");
+        self::sql(f, &sql);
+    };
+    press(&f, "a0");
+    assert_eq!(shown(&f), want, "按的是舊的一版，不算數");
+    press(&f, "a1");
+    assert_eq!(
+        shown(&f)["pressed"],
+        true,
+        "按的就是這一版：停下不是因為這些檔"
+    );
     keep(&f, "[1]");
     let want = json!({"listed": true, "files": [], "total": 0});
     assert_eq!(shown(&f), want, "讀不懂");

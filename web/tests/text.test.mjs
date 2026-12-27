@@ -843,5 +843,6 @@ test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話�
   assert.equal(agreedLine(job({ words: [] }), yours), '停下來了：改到你指定要自己按合併的檔');
   assert.equal(agreedLine(job(), yours), '停下來了：上面那幾句還沒有 AI 照做', '先講說過的話');
   assert.equal(agreedLine(job({ words: [] }), { only_you: { listed: true, files: [], total: 0 } }), null, '沒改到');
+  assert.equal(agreedLine(job({ words: [] }), { only_you: { ...yours.only_you, pressed: true } }), null, '你按過、還算數');
   for (const [name, j] of none.slice(1)) assert.equal(agreedLine(j, yours), null, name);
 });

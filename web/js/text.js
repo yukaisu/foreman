@@ -979,12 +979,13 @@ export function throughLine(job, timeZone) {
   return `停下來了：${throughStopText(job.through.stopped)}`;
 }
 
-// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有話沒照做、或改到你指定的檔
+// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有話沒照做、或改到你指定的檔（你按過〔合併〕、還算數的不是因為它）
 // （`facts` 是面板的，還沒抓好時不知道）。其他是 null。
 export function agreedLine(job, facts) {
   if (job.grants?.merge !== true || job.through || !atMerge(job)) return null;
   if (waitingWords(job).length) return WORDS_ABOVE;
-  return facts?.only_you?.total > 0 ? `停下來了：${throughStopText({ why: 'only_you' })}` : null;
+  const yours = facts?.only_you;
+  return yours?.total > 0 && !yours.pressed ? `停下來了：${throughStopText({ why: 'only_you' })}` : null;
 }
 
 // 按〔做到好〕第一下之後那句：只寫這件後面還有的關卡（後端給的 `buttons.B83.ahead`）。

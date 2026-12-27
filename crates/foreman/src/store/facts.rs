@@ -4,7 +4,7 @@
 //! 使用者就是要分得出哪幾行不是 AI 說的（`tests/merge_facts.rs` 清空那兩張表再組一次，要一字不變）。
 //! 唯一的例外是題目原文與選項的字（`defaulted`）：題是 AI 問的，但「你沒回、照預設做了」是控制程式做的。
 
-use super::apply::grant::{changes_code, code_reviewed, reviews_code};
+use super::apply::grant::{changes_code, code_reviewed, reviews_code, waits_for_your_press};
 use super::read::Reader;
 use super::said::{SaidOption, TextRow, Visit, visit_note};
 use super::{JobRow, OnlyYou, Readable, StoreError};
@@ -81,6 +81,9 @@ pub struct OnlyYouShown {
     pub files: Vec<String>,
     /// 全部改到幾個。
     pub total: usize,
+    /// 改到了，但本人按過、那一下對這一版還算數：停下不是因為它。只有真的時候才帶。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pressed: bool,
 }
 
 /// 審程式審到哪了。
@@ -249,6 +252,7 @@ impl Reader {
             listed: project.is_some_and(|p| !only_you::list_for(&all, p).is_empty()),
             files,
             total,
+            pressed: total > 0 && !waits_for_your_press(&self.conn, row.id)?,
         })
     }
 
