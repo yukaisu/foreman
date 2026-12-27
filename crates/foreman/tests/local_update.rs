@@ -596,7 +596,7 @@ fn look_keeping(s: &Site, keep: &[&str]) -> (Result<(String, bool), Miss>, Vec<S
 /// 有常駐程式、測試各一支的專案，GitHub 上又多了一版。
 fn with_servers(name: &str) -> (Site, String) {
     let s = site(name);
-    let files = ["bin/now", "bin2/x.py", "tests/t.py"];
+    let files = ["bin/now", "now.py", "bin2/x.py", "tests/t.py"];
     s.on_main("bin", &files.map(|f| (f, Some(&b"pass\n"[..]))));
     sh_git(&s.user, &["pull", "-q", "--ff-only", "origin", "main"]);
     let tip = merged(&s);
@@ -611,7 +611,7 @@ fn a_registered_program_that_stays_open_does_not_hold_it() {
         &'static [&'static str],
         &'static [&'static str],
     );
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         ("python3", &["python3", "bin/now", "--serve"], &["bin/now"]),
         ("python3", &["python3", "{root}/bin/now"], &["bin/now"]),
         (
@@ -622,6 +622,7 @@ fn a_registered_program_that_stays_open_does_not_hold_it() {
             &["bin/now"],
         ),
         ("uv", &["uv", "run", "bin/now"], &["bin/now"]),
+        ("uv", &["uv", "run", "now.py"], &["now.py"]),
         ("python3", &["python3", "bin/now"], &["bin/"]),
         ("python3", &["python3", "bin/now"], &["tests/", "bin"]),
         // 被跑的那支登記過就好，它的參數是哪個檔不管。
@@ -636,10 +637,17 @@ fn a_registered_program_that_stays_open_does_not_hold_it() {
         // 同一支開了兩次只列一次。
         running(&s, "8", name, &s.user, &args);
         let (got, said) = look_keeping(&s, keep);
+        let file = if keep == ["now.py"] {
+            "now.py"
+        } else {
+            "bin/now"
+        };
         assert_eq!(got, Ok((tip.clone(), true)), "{args:?}");
         assert_eq!(
             said,
-            ["demo 的 bin/now 還在跑：換檔前讀進去的部分是舊版，重開才全新"],
+            [format!(
+                "demo 的 {file} 還在跑：換檔前讀進去的部分是舊版，重開才全新"
+            )],
             "{args:?}"
         );
         updated(&s, &tip);
@@ -663,7 +671,7 @@ fn anything_but_the_registered_program_still_holds_it() {
         ("python3", &["python3", "", "bin/now"]),
         ("uv", &["uv", "bin/now"]),
         ("uv", &["uv", "tool", "bin/now"]),
-        ("uv", &["uv", "run", "--script", "bin/now"]),
+        ("uv", &["uv", "run", "-s", "bin/now"]),
         ("python3", &["python3", "bin2/x.py"]),
         // 捷徑在登記的資料夾裡，真的檔在沒登記的地方。
         ("python3", &["python3", "bin/link.py"]),
@@ -675,6 +683,20 @@ fn anything_but_the_registered_program_still_holds_it() {
         assert_eq!(said, [""; 0], "{args:?}");
         std::fs::remove_dir_all(proc(&s).join("7")).unwrap();
     }
+    // `uv run` 後面是命令名、剛好跟登記的檔同名；被跑的是整個資料夾。
+    std::fs::write(s.user.join("serve"), "").unwrap();
+    for (name, args) in [
+        ("uv", &["uv", "run", "serve", "tests/t.py"][..]),
+        ("uv", &["uv", "run", "./bin", "tests/t.py"][..]),
+        ("python3", &["python3", "bin", "tests/t.py"][..]),
+    ] {
+        running(&s, "7", name, &s.user, args);
+        let (got, said) = look_keeping(&s, &["bin", "serve"]);
+        assert_eq!(got.unwrap_err().0, Why::Running, "{args:?}");
+        assert_eq!(said, [""; 0], "{args:?}");
+        std::fs::remove_dir_all(proc(&s).join("7")).unwrap();
+    }
+    std::fs::remove_file(s.user.join("serve")).unwrap();
     // 工作目錄就在登記的資料夾裡：檔名剛好叫 `-`、空的參數，都不是被跑的那支。
     // 登記的資料夾裡有別的工作樹時，那棵裡的不是這份的程式。
     let bin = s.user.join("bin");

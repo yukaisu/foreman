@@ -296,6 +296,7 @@ fn shown(path: &[u8]) -> String {
 }
 
 /// python 或 uv 在跑的是哪一支，從程式名與後面的參數認：`python3 <檔>`（前面只准有不帶值的那幾個選項）、`uv run <檔>`。
+/// `uv run` 後面沒有 `/`、也不是 `.py` 結尾的是命令名（跑的是 `PATH` 上那支），專案裡有同名的檔也不算。
 /// 其他寫法一律回 `None`：`-m`、`-c`、`-` 後面的檔只是參數，認錯會在別人跑到一半時換檔。
 fn program<'a>(name: &str, args: &[&'a [u8]]) -> Option<&'a [u8]> {
     const PLAIN: [&[u8]; 8] = [b"-u", b"-B", b"-E", b"-s", b"-S", b"-I", b"-O", b"-OO"];
@@ -303,6 +304,9 @@ fn program<'a>(name: &str, args: &[&'a [u8]]) -> Option<&'a [u8]> {
         let [b"run", file, ..] = args else {
             return None;
         };
+        if !file.contains(&b'/') && !file.ends_with(b".py") {
+            return None;
+        }
         *file
     } else {
         *args.iter().find(|a| !PLAIN.contains(*a))?
@@ -706,7 +710,8 @@ impl<'a> Repo<'a> {
     /// 在 `cwd` 跑的這支是不是登記過不用等的，是就回它的相對路徑。比的是走到底的真正位置，以整段資料夾名比（`bin` 不含 `bin2/`）。
     fn kept(&self, cwd: &Path, file: &[u8], inside: &dyn Fn(&Path) -> bool) -> Option<String> {
         let file = cwd.join(std::ffi::OsStr::from_bytes(file));
-        let file = file.canonicalize().ok().filter(|f| inside(f))?;
+        let file = file.canonicalize().ok();
+        let file = file.filter(|f| f.is_file() && inside(f))?;
         let at = file.strip_prefix(&self.root).ok()?;
         let mut listed = self.p.keep_running.iter().flatten();
         listed
