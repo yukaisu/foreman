@@ -48,6 +48,8 @@ fn these_say_i_ran_it() {
     for (evidence, cmd) in [
         ("本機跑 cargo test 全過", "cargo test"),
         ("已跑 cargo test", "cargo test"),
+        ("`cargo test` 最後一行 ok", "cargo test"),
+        ("重跑 cargo test 全過", "cargo test"),
         ("看了 a.rs，自己跑 cargo test", "cargo test"),
         ("- 自己跑 cargo test 全過", "cargo test"),
         ("1. 重跑一次 cargo test 全過", "cargo test"),
@@ -154,7 +156,17 @@ fn these_are_left_alone() {
         "`git push` 失敗就印錯誤",
         "`git push` 的輸出留在紀錄裡",
         "`npm install` 跑完才跑 npm test",
+        "推送失敗時，重新執行 git push",
+        "按下按鈕後，在本機執行 git push",
+        "失敗後，重跑 npm test",
+        "程式先查金鑰。再跑 git push",
+        "程式先查金鑰；再跑 git push",
+        "`git push` 失敗印錯誤",
+        "`git push` 前先印提示",
         // 只查語法的：照實寫也對不到別的，不比
+        "自己跑 `bash -n`: 語法正確",
+        "自己跑 `bash -n`, 語法正確",
+        "自己跑 bash -n.",
         "自己跑 `bash -n`，語法正確",
         "跑 `bash -n` 檢查 scripts/check.sh",
         "自己跑 bash -n scripts/check.sh 語法正確",
@@ -249,6 +261,20 @@ fn these_really_ran() {
         (script, "S=scripts/check.sh; bash \"$S\""),
         (script, "for s in check lint; do bash scripts/$s.sh; done"),
         (script, "for s in scripts/*.sh; do bash $s; done"),
+        // 外面多包一層，裡面那支接變數
+        (script, "S=scripts/check.sh; timeout 60 bash \"$S\""),
+        (
+            script,
+            "for s in check lint; do uv run bash scripts/$s.sh; done",
+        ),
+        (
+            "自己跑 pytest tests/test_a.py",
+            "T=tests/test_a.py; uv run pytest \"$T\" -q",
+        ),
+        (
+            "自己跑 python tools/gen.py",
+            "F=tools/gen.py; docker compose run --rm app python $F",
+        ),
         (test, "cargo test --locked -p b"),
         (test, "out=$(cargo +nightly test 2>&1); echo \"$out\""),
         (test, "cargo \\\n  test"),

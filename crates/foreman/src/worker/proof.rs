@@ -77,6 +77,7 @@ const RUNS: &[&str] = &[
     "執行",
 ];
 /// 前面有這些字，才算講明是自己跑的。沒有的時候認得比較嚴（`by_me`）。
+/// 「重」「本機」不放：講程式也常寫「失敗後重新執行 git push」「在本機執行 git push」。
 const MYSELF: &[&str] = &[
     "自己",
     "我",
@@ -87,8 +88,6 @@ const MYSELF: &[&str] = &[
     "這次",
     "這一格",
     "這格",
-    "本機",
-    "重",
 ];
 /// 說自己跑時會帶的字。前面多了別的字（作者、使用者、程式、按下按鈕時、裡面）就是在講別人或在講程式，不比：
 /// 會冒出來的說法列不完，所以只列認得的這一邊。
@@ -319,13 +318,15 @@ fn claims_in(clause: &str, first: bool, told: bool, out: &mut Vec<Claim>) -> boo
             }
             None => {
                 let after = bare(&clause[end..]);
-                // 「`git push` 失敗時印錯誤」「`npm install` 跑完才跑…」「…的輸出留在紀錄裡」在講程式。
+                // 「`git push` 失敗印錯誤」「`npm install` 跑完才跑…」「…的輸出留在紀錄裡」在講程式。
                 let shows = CUES_AFTER.iter().any(|w| clause[args..].contains(w));
                 let next = CUES_NEXT.iter().any(|w| after.starts_with(w));
                 let program = after.contains(['時', '就', '後', '再', '才'])
                     && !after.contains("最後")
-                    || after.starts_with('的');
-                by_me(before, &[], first)
+                    || ["的", "失敗", "前"].iter().any(|w| after.starts_with(w));
+                // 「程式先查金鑰。再跑 git push」：接著上一句講，前面沒說過自己跑就不算句首。
+                let joined = ANDS.iter().any(|w| bare(before).starts_with(w));
+                by_me(before, &[], first && (told || !joined))
                     || (!told && !program && only_mine(before, &[]) && (shows || next))
             }
         };
@@ -425,6 +426,7 @@ fn commands(clause: &str) -> Vec<(usize, usize, usize)> {
 /// 版本號「node 24」）回 `None`、不比。
 fn key(program: &str, args: &str) -> Option<Vec<String>> {
     let quotes = ['`', '"', '\'', '(', ')'];
+    let marks = ['`', '"', '\'', '(', ')', ':', ',', '.'];
     let mut rest = (args.split_whitespace())
         .map(|a| a.trim_matches(quotes))
         .filter(|a| !a.is_empty() && !a.starts_with('-'));
@@ -432,7 +434,7 @@ fn key(program: &str, args: &str) -> Option<Vec<String>> {
     if ["bash", "sh"].contains(&program)
         && args
             .split_whitespace()
-            .any(|a| a.trim_matches(quotes) == "-n")
+            .any(|a| a.trim_matches(marks) == "-n")
     {
         return None;
     }
@@ -523,8 +525,16 @@ fn did(words: &[String], line: &str) -> bool {
             let target = rest.iter().find(|t| !t.starts_with('-')).copied();
             let vague = |t: &str| t.contains(['$', '*']);
             let piped = INTERPRETERS.contains(&name) && (target.is_none() || rest.contains(&"-s"));
+            // 前面多包一層的（`timeout 60 bash "$S"`、`uv run pytest "$T"`）：看裡面那支後面接的是不是變數。
+            // 只認 `$`：`uv run pytest tests/*.py` 跑的是 pytest，不算跑過別的腳本。
+            let wrapped = (rest.iter())
+                .skip_while(|t| !PROGRAMS.contains(&plain(t).as_str()))
+                .skip(1)
+                .find(|t| !t.starts_with('-'))
+                .is_some_and(|t| t.contains('$'));
             let hidden = vague(head)
                 || hands_on
+                || wrapped
                 || piped
                 || part.ends_with('$')
                 || target.is_some_and(vague);
