@@ -461,6 +461,15 @@ fn show_says_which_job_it_is_under() {
         "{out}"
     );
     assert!(!s.show(1).contains("\n在工作 "));
+    // 上面那件的標題有換行，仍是一行。
+    s.under(1, LEAD, "底下的\n統籌", &["--now"]);
+    s.under(3, &s.look(), "再下一層", &["--now"]);
+    let out = s.show(4);
+    assert_eq!(
+        out.lines().nth(2),
+        Some("在工作 3「底下的 統籌」底下"),
+        "{out}"
+    );
 }
 
 /// 照清單一次開完的：底下每件也寫在誰底下，上面那件照舊不列。
