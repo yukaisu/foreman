@@ -1,15 +1,20 @@
 //! 看一次你電腦上那份專案，能往前更新就更新（`once`）；不能就回為什麼，一個檔都不動。
 //! 什麼時候看、看完怎麼提醒在 `local_repo/mod.rs`。
 //!
-//! 只做一種更新：你在主分支上、沒有沒提交的改動、主分支上也沒有 GitHub 沒有的提交時，往前接到 GitHub 最新的那一版
+//! 只做一種更新：你在主分支上、主分支上沒有 GitHub 沒有的提交、新版要換的檔你都沒動過時，往前接到 GitHub 最新的那一版
 //! （`git merge --ff-only`）。不切分支、不暫存、不還原、不刪鎖檔，專案的 hook 也不跑（`workspace/git.rs` 的 `Git::follow`）。
+//! 你改了沒提交、新版沒碰的檔不擋，內容與 `git add` 過沒有都不變。
+//!
+//! 有沒有碰到要自己查，不能只靠 git 擋：新版把資料夾換成檔、或新檔撞到你已經 `git add` 的 `x/y` 時，git 結束碼 0、你的檔不見
+//! （git 2.43 重現過），所以上下層也算同一處（`overlap`）；過濾程式在提交時換掉某幾行的檔，`git status` 是空的、更新照樣蓋掉你那幾行，
+//! 所以另外比內容（`only_here`）。
 //!
 //! 順序有原因，改之前先看：
 //! 1. 位置與遠端跟登記的一樣，才去抓；抓到的那一版記成編號，後面不再用名字（名字隨時會被別的抓取換掉）。
 //! 2. 你的主分支已經有那一版就好了，不管你現在停在哪條分支。
 //! 3. 先認出「我們上次換到一半」（小檔，見下面），再看別的：半套看起來跟你改了檔一模一樣，叫你提交就錯了。
 //! 4. 先看有沒有別的 git 在做事，再看分支、提交、改動：別人做到一半時後面三樣都不準。
-//! 5. 要先查分支與改動才 `merge`：`--ff-only` 在別的分支上照樣會把那條往前推，不相干的檔已經 `git add` 時也照樣更新。
+//! 5. 要先查分支才 `merge`：`--ff-only` 在別的分支上照樣會把那條往前推。
 //! 6. 掃 `/proc` 要一點時間，掃完把第 4、5 點整組再查一次才動手。
 //! 7. 好了沒看 HEAD，不看結束碼：`branch.main.mergeoptions` 設了 `--squash` 時結束碼 0、分支卻沒動。
 //!
@@ -20,14 +25,14 @@
 //! 刻意不處理：
 //! - git 正在換檔案的那一下（多半不到一秒），你剛好存了一個它還沒換到、新版也有改的檔：會被新版蓋掉，跟你自己 `git pull` 一樣。
 //! - 最後一次查完到 git 上鎖之間的幾毫秒，你剛好切到一條沒有自己提交的舊分支：那條會被往前推到主分支。
-//!   git 沒有「只在某條分支上才做」的參數。
+//!   git 沒有「只在某條分支上才做」的參數。同樣那幾毫秒裡，你剛好 `git add` 了一個跟新版的檔互為上下層的檔，也會被換掉。
 //! - 放專案的硬碟整個沒回應：這條執行緒會卡住，其他專案也跟著不更新，巡查與工作照走。
 
 use crate::cmd_job::text::plain;
 use crate::store::Project;
 use crate::workspace::git::{Git, Out, STUCK};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -43,7 +48,7 @@ const MERGE: Duration = Duration::from_secs(600);
 /// 其他每個 git 指令最多等多久。60 秒：都只是讀，平常不到一秒，等這麼久就是硬碟有問題。
 const READ: Duration = Duration::from_secs(60);
 
-/// 首頁最多列幾個會被蓋掉的檔：再多一行放不下，其他的在你那份跑一次 `git pull` 看得到。
+/// 首頁最多列幾個檔：再多一行放不下，全部的列在紀錄裡（`listed`）。
 const NAMES: usize = 3;
 
 /// 做到一半的合併、挑提交、還原、二分找、rebase，git 會在自己的資料夾留下這些。
@@ -57,7 +62,8 @@ const DOING: &[&str] = &[
     "sequencer",
 ];
 
-/// 為什麼這次沒更新。給人看的字每種固定（首頁收起一行認的是原文），只有 `Covers` 多列檔名；其他細節只印在紀錄裡。
+/// 為什麼這次沒更新。給人看的字每種固定（首頁收起一行認的是原文），帶檔名的三種檔名變了就是新的一則：
+/// 檔名排好順序，免得只是順序不同又冒出來。其他細節只印在紀錄裡。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Why {
     Moved,
@@ -66,7 +72,10 @@ pub enum Why {
     GitFailed,
     OffBranch,
     Ahead,
-    Dirty,
+    /// 你改了還沒提交、新版也改了的檔。
+    Dirty(Vec<String>),
+    /// 新版也改了、裡面有 `git status` 看不出來的本機內容的檔。
+    OnlyHere(Vec<String>),
     Half,
     Covers(Vec<String>),
     Running,
@@ -87,15 +96,11 @@ impl Why {
             Why::GitBusy => "有別的 git 指令在跑，或合併、rebase 做到一半。做完之後，10 分鐘內會自己更新。".to_string(),
             Why::GitFailed => "更新時 git 出錯，每 10 分鐘自己再試。原話在控制程式的紀錄裡，請編輯器裡的 AI 查。".to_string(),
             Why::OffBranch => format!("現在不在 {main} 分支上。切回 {main} 之後，10 分鐘內會自己更新。"),
-            Why::Ahead => format!("{main} 上有 GitHub 還沒有的提交。推上去或移到別的分支之後，10 分鐘內會自己更新。"),
-            Why::Dirty => "裡面有改了還沒提交的檔（在那裡跑 git status 看得到）。提交或還原之後，10 分鐘內會自己更新。".to_string(),
+            Why::Ahead => format!("{main} 上有 GitHub 還沒有的提交。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉接上，10 分鐘內會自己更新。"),
+            Why::Dirty(names) => format!("新版也改了你還沒提交的檔：{}。還原之後，10 分鐘內會自己更新；要留著就請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉接上。", some(names)),
+            Why::OnlyHere(names) => format!("新版也改了 {}，裡面有只留在你電腦上、git 看不出來的內容，更新會蓋掉。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉收好。", some(names)),
             Why::Half => "上次更新做到一半被中斷，換過的檔不是你改的，先不要提交。請編輯器裡的 AI 照 README〈合併後更新你電腦上那份〉收好。".to_string(),
-            Why::Covers(names) => {
-                let more = if names.len() > NAMES { format!(" 等 {} 個", names.len()) } else { String::new() };
-                // 檔名可以有換行，首頁一則一行。
-                let shown = plain(&names[..names.len().min(NAMES)].join("、"));
-                format!("更新會蓋掉你沒進 git 的檔：{shown}{more}。移走或改名之後，10 分鐘內會自己更新。")
-            }
+            Why::Covers(names) => format!("更新會蓋掉你沒進 git 的檔：{}。移走或改名之後，10 分鐘內會自己更新。", some(names)),
             Why::Running => "有 python 或 uv 正在跑裡面的程式。跑完之後，10 分鐘內會自己更新。".to_string(),
         };
         format!(
@@ -105,8 +110,28 @@ impl Why {
     }
 }
 
+/// 首頁上的檔名：最多 `NAMES` 個。檔名可以有換行，首頁一則一行。
+fn some(names: &[String]) -> String {
+    let shown = plain(&names[..names.len().min(NAMES)].join("、"));
+    if names.len() > NAMES {
+        format!("{shown} 等 {} 個", names.len())
+    } else {
+        shown
+    }
+}
+
 /// 沒更新的原因與只印在紀錄裡的細節。
 pub type Miss = (Why, String);
+
+/// 首頁列不下的檔名，全部寫進紀錄。
+fn listed(why: fn(Vec<String>) -> Why, names: Vec<String>) -> Miss {
+    let rest = if names.len() > NAMES {
+        plain(&names.join("、"))
+    } else {
+        String::new()
+    };
+    (why(names), rest)
+}
 
 /// 停下控制程式的那一邊與正在換檔案的這一邊對一下：關上之後不會再開始換；正在換就等它做完。
 #[derive(Default)]
@@ -227,6 +252,41 @@ fn no_login(text: &str) -> String {
         out += &at.map_or(part.to_string(), |i| format!("〔帳號〕{}", &part[i..]));
     }
     out
+}
+
+/// git 列的一個檔與它的狀態：兩版相比是一個字（`A` 新增、`D` 刪掉、`M` 改過、`T` 換了種類）；
+/// `git status` 是兩個字，第一個是清單跟上一次提交比，第二個是檔案跟清單比。
+struct Entry {
+    state: Vec<u8>,
+    path: Vec<u8>,
+}
+
+/// `diff --name-status -z` 印的：一個檔兩段，狀態與檔名。
+fn pairs(out: &Out) -> Vec<Entry> {
+    let entry = |[state, path]: &[Vec<u8>; 2]| Entry {
+        state: state.clone(),
+        path: path.clone(),
+    };
+    out.nul_split().as_chunks().0.iter().map(entry).collect()
+}
+
+/// `mine` 裡跟 `theirs` 碰到同一處的，排好順序。一個是另一個的上層資料夾也算：同一個名字不能又是檔又是資料夾。
+fn overlap<'e>(mine: impl IntoIterator<Item = &'e Entry>, theirs: &[Entry]) -> Vec<&'e Entry> {
+    let theirs: BTreeSet<&[u8]> = theirs.iter().map(|e| e.path.as_slice()).collect();
+    let hit = |path: &[u8]| {
+        let ups = (0..path.len()).filter(|i| path[*i] == b'/');
+        let under = [path, b"/"].concat();
+        theirs.contains(path)
+            || ups.into_iter().any(|i| theirs.contains(&path[..i]))
+            || (theirs.range(under.as_slice()..).next()).is_some_and(|t| t.starts_with(&under))
+    };
+    let mut found: Vec<&Entry> = mine.into_iter().filter(|e| hit(&e.path)).collect();
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
+fn shown(path: &[u8]) -> String {
+    String::from_utf8_lossy(path).into_owned()
 }
 
 fn names(files: &[PathBuf]) -> String {
@@ -356,23 +416,27 @@ impl<'a> Repo<'a> {
         Err((Why::GitBusy, format!("{} 在", names(&found))))
     }
 
-    /// 上次那一步其實沒動到檔：沒有鎖檔、沒有改過的檔，新版才有的檔也一個都不在。
+    /// 上次那一步其實沒動到檔：沒有鎖檔、那一步要換的檔都沒有改過，新版才有的檔也一個都不在。
     /// 最後一項不能省：`changed` 不看沒進 git 的檔，而換到一半先寫進去的新檔正是這種。
     /// 在的一定是我們寫的：動手前查過一個都不在（`ready`）。
     fn untouched(&self, step: &Step) -> Result<bool, Miss> {
-        Ok(self.locked().is_empty()
-            && self.changed()?.is_empty()
-            && self.added(&step.from, &step.to)?.is_empty())
+        if !self.locked().is_empty() {
+            return Ok(false);
+        }
+        let changed = self.changed()?;
+        Ok(match self.touched(&step.from, &step.to)? {
+            Some(t) => overlap(&changed, &t).is_empty() && self.there(&t).is_empty(),
+            None => changed.is_empty(),
+        })
     }
 
-    /// `to` 比 `from` 多出來的檔裡，資料夾現在已經有的那幾個。那裡是資料夾的不算：可能是舊版的，新版才換成檔；
-    /// 裡面有你的檔時 git 會擋（`blame`）。哪一版查不到（遠端改寫過歷史、舊的被 git 清掉）就當成沒有。
-    fn added(&self, from: &str, to: &str) -> Result<Vec<String>, Miss> {
+    /// 從 `from` 到 `to` 會動到的檔。哪一版查不到（遠端改寫過歷史、舊的被 git 清掉）回 `None`。
+    fn touched(&self, from: &str, to: &str) -> Result<Option<Vec<Entry>>, Miss> {
         let args = [
             "diff",
-            "--name-only",
+            "--name-status",
             "--no-renames",
-            "--diff-filter=A",
+            "--no-ext-diff",
             "-z",
             from,
             to,
@@ -383,46 +447,147 @@ impl<'a> Repo<'a> {
         if out.code == STUCK {
             return Err((Why::GitFailed, said("diff", &out)));
         }
-        let there = |f: &Vec<u8>| {
+        Ok((out.code == 0).then(|| pairs(&out)))
+    }
+
+    /// 新版多出來的檔裡，資料夾現在已經有的那幾個。那裡是資料夾的不算：可能是舊版的，新版才換成檔；
+    /// 裡面有你的檔時 git 會擋（`blame`）。
+    fn there(&self, touched: &[Entry]) -> Vec<String> {
+        let there = |f: &[u8]| {
             let file = Path::new(std::ffi::OsStr::from_bytes(f));
             // 上層是捷徑的話，看到的是捷徑指到的別處，不是這個檔。
             let linked = |dir: &Path| self.root.join(dir).is_symlink();
             let here = self.root.join(file).symlink_metadata();
             !file.ancestors().skip(1).any(linked) && here.is_ok_and(|m| !m.is_dir())
         };
-        let names = if out.code == 0 {
-            out.nul_split()
-        } else {
-            Vec::new()
-        };
-        let found = names.iter().filter(|f| there(f));
-        Ok(found
-            .map(|f| String::from_utf8_lossy(f).into_owned())
-            .collect())
+        let new = touched.iter().filter(|e| e.state == b"A");
+        new.filter(|e| there(&e.path))
+            .map(|e| shown(&e.path))
+            .collect()
     }
 
     /// 改了還沒提交的檔（沒進 git 的不算）。
-    fn changed(&self) -> Result<String, Miss> {
+    fn changed(&self) -> Result<Vec<Entry>, Miss> {
         let args = [
             "status",
             "--porcelain",
+            "-z",
+            "--no-renames",
             "--untracked-files=no",
             "--ignore-submodules=all",
         ];
-        Ok(read(&self.root, &args)?.line())
+        let lines = read(&self.root, &args)?.nul_split();
+        let entry = |l: &Vec<u8>| {
+            Some(Entry {
+                state: l.get(..2)?.to_vec(),
+                path: l.get(3..)?.to_vec(),
+            })
+        };
+        Ok(lines.iter().filter_map(entry).collect())
     }
 
-    /// 檔案是不是跟那一版一字不差：清單等於那一版，檔案又等於清單（`status` 每行第二個字是空的）。
+    /// 新版會動到、裡面有 `git status` 看不出來的本機內容的檔：過濾程式在提交時把你那幾行換掉，git 就當成沒改過，更新照樣蓋掉。
+    /// 比的是磁碟上的內容跟「清單那份取出來該長的樣子」；比不出來也算。`process` 那種（LFS）不管：它存的是整個檔的替身，不會少東西。
+    /// 只看清單裡的一般檔：捷徑與子模組不經過過濾程式，沒進 git 的同名檔另外查（`there`）。
+    fn only_here(&self, touched: &[Entry], changed: &[Entry]) -> Result<Vec<String>, Miss> {
+        let mine: BTreeMap<&[u8], u8> = (changed.iter())
+            .map(|e| (e.path.as_slice(), e.state[0]))
+            .collect();
+        let known = |e: &&Entry| {
+            let file = self.root.join(std::ffi::OsStr::from_bytes(&e.path));
+            let listed = match mine.get(e.path.as_slice()) {
+                Some(state) => *state != b'D',
+                None => e.state != b"A",
+            };
+            listed && file.symlink_metadata().is_ok_and(|m| m.is_file())
+        };
+        let mut ask = Vec::new();
+        for e in touched.iter().filter(known) {
+            ask.extend_from_slice(&e.path);
+            ask.push(0);
+        }
+        if ask.is_empty() {
+            return Ok(Vec::new());
+        }
+        let out = Git::follow(&self.root)
+            .args(["check-attr", "-z", "--stdin", "filter"])
+            .input(ask)
+            .within(READ)
+            .output()
+            .map_err(|e| (Why::GitFailed, e))?;
+        if out.code != 0 {
+            return Err((Why::GitFailed, said("check-attr", &out)));
+        }
+        let mut hides = BTreeMap::new();
+        let mut found = Vec::new();
+        // 一個檔三段：檔名、`filter`、過濾程式的名字。
+        for [path, _, filter] in out.nul_split().as_chunks().0 {
+            let filter = shown(filter);
+            let hides = match hides.get(&filter) {
+                Some(known) => *known,
+                None => {
+                    let has = self.filter_has(&filter, "clean")?
+                        && !self.filter_has(&filter, "process")?;
+                    hides.insert(filter, has);
+                    has
+                }
+            };
+            if hides && !self.as_listed(path)? {
+                found.push(shown(path));
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    fn filter_has(&self, filter: &str, what: &str) -> Result<bool, Miss> {
+        let key = format!("filter.{filter}.{what}");
+        let out = git_in(&self.root, &["config", "--get", &key], READ)?;
+        if out.code == STUCK {
+            return Err((Why::GitFailed, said("config", &out)));
+        }
+        Ok(out.code == 0 && !out.line().is_empty())
+    }
+
+    /// 磁碟上的這個檔，是不是跟清單那份取出來該長的樣子一字不差。
+    fn as_listed(&self, path: &[u8]) -> Result<bool, Miss> {
+        let mut at = std::ffi::OsString::from(":0:");
+        at.push(std::ffi::OsStr::from_bytes(path));
+        let out = Git::follow(&self.root)
+            .args(["cat-file", "--filters"])
+            .arg(at)
+            .within(READ)
+            .output()
+            .map_err(|e| (Why::GitFailed, e))?;
+        let disk = std::fs::read(self.root.join(std::ffi::OsStr::from_bytes(path)));
+        Ok(out.code == 0 && disk.is_ok_and(|d| d == out.stdout))
+    }
+
+    /// 那一步要換的檔是不是都已經跟新版一字不差：清單等於新版，檔案又等於清單（`status` 第二個字是空的）。那一步沒碰的檔不看，那是你的。
     /// 不直接比檔案跟那一版（`git diff <版>`）：它會順手改寫你的清單檔，叫它不改，只換過時間的檔就會被當成不一樣。
-    fn same_as(&self, commit: &str) -> Result<bool, Miss> {
-        let args = ["diff", "--cached", "--quiet", "--no-ext-diff", commit];
+    fn all_new(&self, step: &Step) -> Result<bool, Miss> {
+        let args = [
+            "diff",
+            "--cached",
+            "--name-status",
+            "--no-renames",
+            "--no-ext-diff",
+            "-z",
+            &step.to,
+            "--",
+        ];
         let out = git_in(&self.root, &args, READ)?;
         if out.code == STUCK {
             return Err((Why::GitFailed, said("diff", &out)));
         }
+        let Some(touched) = self.touched(&step.from, &step.to)? else {
+            return Ok(false);
+        };
         let changed = self.changed()?;
-        let clean = |l: &str| l.as_bytes().get(1) == Some(&b' ');
-        Ok(out.code == 0 && changed.lines().all(clean))
+        let edited = changed.iter().filter(|e| e.state[1] != b' ');
+        Ok(out.code == 0
+            && overlap(&pairs(&out), &touched).is_empty()
+            && overlap(edited, &touched).is_empty())
     }
 
     /// 有沒有 python 或 uv 正在跑這份裡的程式：換了檔它會前半用舊版、後半用新版。工作目錄在這份裡、又帶著這份裡的一個檔才算；
@@ -490,7 +655,7 @@ impl<'a> Repo<'a> {
         if self.within(to, "HEAD")? {
             return note.put(None).map_err(|e| (Why::GitFailed, e));
         }
-        let (why, clean) = blame(&out);
+        let (why, clean) = self.blame(&out)?;
         // git 沒明講的看現場。沒動到檔還留著小檔的話，之後你改的會被說成我們換的。
         if clean || self.untouched(&step).unwrap_or(false) {
             note.put(None).map_err(|e| (Why::GitFailed, e))?;
@@ -499,60 +664,85 @@ impl<'a> Repo<'a> {
     }
 
     /// 現在能不能往前換：動手前與掃完 `/proc` 之後各看一次。`finish` 是上次換到一半、檔案已經全新的那一版。
-    fn ready(&self, tip: &str, finish: Option<&str>) -> Result<(), Miss> {
+    fn ready(&self, tip: &str, finish: Option<&Step>) -> Result<(), Miss> {
         self.free()?;
         if !self.on_main()? {
             return Err((Why::OffBranch, String::new()));
         }
-        if let Some(to) = finish {
-            let half = (Why::Half, format!("檔案跟 {to} 不一樣了"));
-            return if self.same_as(to)? { Ok(()) } else { Err(half) };
+        if let Some(step) = finish {
+            let half = (Why::Half, format!("檔案跟 {} 不一樣了", step.to));
+            return if self.all_new(step)? {
+                Ok(())
+            } else {
+                Err(half)
+            };
         }
         if !self.within("HEAD", tip)? && !self.within(tip, "HEAD")? {
             return Err((Why::Ahead, String::new()));
         }
+        let Some(touched) = self.touched("HEAD", tip)? else {
+            return Err((Why::GitFailed, format!("比不出 HEAD 到 {tip} 改了哪些檔")));
+        };
         let changed = self.changed()?;
-        if !changed.is_empty() {
-            let some: Vec<&str> = changed.lines().take(NAMES).map(str::trim).collect();
-            return Err((Why::Dirty, some.join("；")));
+        // 排在 `Dirty` 前面：兩種都是的檔，照 `Dirty` 說的還原或提交都收不掉。
+        let only_here = self.only_here(&touched, &changed)?;
+        if !only_here.is_empty() {
+            return Err(listed(Why::OnlyHere, only_here));
+        }
+        let mine = overlap(&changed, &touched);
+        if !mine.is_empty() {
+            let names = mine.iter().map(|e| shown(&e.path)).collect();
+            return Err(listed(Why::Dirty, names));
         }
         // git 自己也會擋，但先查清楚，換到一半失敗時才分得出哪些是我們寫進去的。
-        let mine = self.added("HEAD", tip)?;
+        let mine = self.there(&touched);
         if !mine.is_empty() {
-            return Err((Why::Covers(mine), String::new()));
+            return Err(listed(Why::Covers, mine));
         }
         Ok(())
     }
+
+    /// `merge` 沒做成是為什麼，與 git 有沒有明講還沒動到檔。先信 git 自己說的，認不出來才當成別的。
+    fn blame(&self, out: &Out) -> Result<(Why, bool), Miss> {
+        let text = &out.stderr;
+        // 同名的檔動手前查過了，這裡只剩一邊是檔、一邊是資料夾的。
+        let mut covers = named(text, "untracked working tree files would be overwritten");
+        covers.extend(named(text, "would lose untracked files"));
+        // 鎖被別人拿著、或你剛好也動了同一條分支；沒權限的不是這種，等不到它好。
+        let held = text.contains("File exists") || text.contains("but expected");
+        Ok(if out.code == STUCK {
+            (Why::Half, false)
+        } else if !covers.is_empty() {
+            (Why::Covers(covers), true)
+        } else if text.contains("local changes") {
+            // 剛剛查過沒有碰到：是這幾毫秒裡改的，或標了不看改動、`git status` 不列的檔。
+            let changed = self.changed()?;
+            let known = |f: &String| changed.iter().any(|e| shown(&e.path) == *f);
+            let (dirty, hidden): (Vec<String>, Vec<String>) =
+                (named(text, "local changes").into_iter()).partition(known);
+            let why = match (dirty.is_empty(), hidden.is_empty()) {
+                (_, false) => Why::OnlyHere(hidden),
+                (false, true) => Why::Dirty(dirty),
+                (true, true) => Why::GitFailed,
+            };
+            (why, true)
+        } else if text.contains("index.lock': File exists") {
+            (Why::GitBusy, true)
+        } else if text.contains("cannot lock ref") && held {
+            (Why::GitBusy, false)
+        } else {
+            (Why::GitFailed, false)
+        })
+    }
 }
 
-/// `merge` 沒做成是為什麼，與 git 有沒有明講還沒動到檔。先信 git 自己說的，認不出來才當成別的。
-fn blame(out: &Out) -> (Why, bool) {
-    let text = &out.stderr;
-    // 同名的檔動手前查過了，這裡只剩一邊是檔、一邊是資料夾的。
-    let covers: Vec<String> = [
-        "untracked working tree files would be overwritten",
-        "would lose untracked files",
-    ]
-    .iter()
-    .filter_map(|head| text.split_once(head))
-    .flat_map(|(_, rest)| rest.lines().skip(1).map_while(|l| l.strip_prefix('\t')))
-    .map(str::to_string)
-    .collect();
-    // 鎖被別人拿著、或你剛好也動了同一條分支；沒權限的不是這種，等不到它好。
-    let held = text.contains("File exists") || text.contains("but expected");
-    if out.code == STUCK {
-        (Why::Half, false)
-    } else if !covers.is_empty() {
-        (Why::Covers(covers), true)
-    } else if text.contains("local changes") {
-        (Why::Dirty, true)
-    } else if text.contains("index.lock': File exists") {
-        (Why::GitBusy, true)
-    } else if text.contains("cannot lock ref") && held {
-        (Why::GitBusy, false)
-    } else {
-        (Why::GitFailed, false)
-    }
+/// git 在有 `head` 的那行下面列的檔名（一行一個，前面有一格 Tab），排好順序。
+fn named(text: &str, head: &str) -> Vec<String> {
+    let rest = text.split_once(head).map_or("", |(_, rest)| rest);
+    let lines = rest.lines().skip(1).map_while(|l| l.strip_prefix('\t'));
+    let mut names: Vec<String> = lines.map(str::to_string).collect();
+    names.sort();
+    names
 }
 
 /// 看一次、能更新就更新。回你的主分支現在有的那一版；`false` 是本來就有了。順序與為什麼見檔頭。
@@ -585,8 +775,8 @@ pub fn once(
         let locked = repo.locked();
         if step.from != head || repo.untouched(step)? {
             drop_note(&note)?;
-        } else if locked.is_empty() && repo.on_main()? && repo.same_as(&step.to)? {
-            finish = Some(step.to.clone());
+        } else if locked.is_empty() && repo.on_main()? && repo.all_new(step)? {
+            finish = Some(step.clone());
         } else {
             let lock = if locked.is_empty() {
                 String::new()
@@ -597,11 +787,11 @@ pub fn once(
             return Err((Why::Half, detail));
         }
     }
-    repo.ready(&tip, finish.as_deref())?;
+    repo.ready(&tip, finish.as_ref())?;
     repo.unused(proc)?;
-    repo.ready(&tip, finish.as_deref())?;
+    repo.ready(&tip, finish.as_ref())?;
     let head = repo.head()?;
-    let to = finish.unwrap_or_else(|| tip.clone());
+    let to = finish.map_or_else(|| tip.clone(), |step| step.to);
     if !door.enter() {
         return Err((Why::GitBusy, "控制程式正在停下，這次不動".to_string()));
     }

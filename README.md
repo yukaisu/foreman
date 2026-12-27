@@ -1221,7 +1221,7 @@ foreman project check demo
 
 控制程式開著時，工作合進主分支後半分鐘內，登記的那個資料夾會自己往前更新到 GitHub 最新的那一版，不用自己 `git pull`。更新好了，`journalctl --user -u foreman -n 20` 有一行 `demo 合併後更新好了：/home/you/demo 現在是 c877286`。
 
-只有往前接得上才更新。它不碰你沒提交的改動、不切分支、不刪任何東西，也不跑專案的 git hook；別的工作樹不動，沒有遠端的專案不管。套件要自己裝：更新只換檔案，`package.json` 這類有變時照專案平常的做法再裝一次。
+只有往前接得上才更新。你有沒提交的改動也照樣更新，只要新版沒改到同一個檔：那些檔的內容、有沒有 `git add` 過都不變。新版也改了同一個檔（或你的檔跟新版的資料夾同名，反過來也算），就一個檔都不動、寫出是哪個檔。它不切分支、不刪任何東西，也不跑專案的 git hook；別的工作樹不動，沒有遠端的專案不管。套件要自己裝：更新只換檔案，`package.json` 這類有變時照專案平常的做法再裝一次。
 
 git 換檔案的那一下（多半不到一秒），你剛好在存一個新版也有改的檔，會被新版蓋掉，跟自己 `git pull` 一樣。
 
@@ -1229,9 +1229,10 @@ git 換檔案的那一下（多半不到一秒），你剛好在存一個新版�
 
 | 後面寫的 | 怎麼辦 |
 |---|---|
-| `裡面有改了還沒提交的檔` | 在那裡跑 `git status` 看是哪些，提交或還原。`git status` 是空的，就看控制程式的紀錄，裡面有檔名（標過「不要看這個檔的改動」的檔） |
+| `新版也改了你還沒提交的檔` | 不要的就還原那個檔，它自己更新。要留著就先提交，再照下面「接上 GitHub 的新版」做。列不下的檔名在控制程式的紀錄裡 |
+| `新版也改了 …，裡面有只留在你電腦上、git 看不出來的內容` | 照下面「收好只留在本機的內容」做，不要直接還原或提交 |
 | `現在不在 main 分支上` | 切回主分支 |
-| `main 上有 GitHub 還沒有的提交` | 推上去，或移到別的分支 |
+| `main 上有 GitHub 還沒有的提交` | 照下面「接上 GitHub 的新版」做 |
 | `更新會蓋掉你沒進 git 的檔` | 新版有同名的檔：把列出來的移走或改名。列出來的是資料夾時，只移走裡面沒進 git 的檔（`git status --ignored` 看得到） |
 | `那個位置跟登記的不一樣` | 資料夾搬走了、或遠端網址換過：跑 `foreman project set` 重新登記 |
 | `上次更新做到一半被中斷` | 照下面「做到一半被中斷」收 |
@@ -1242,16 +1243,48 @@ git 換檔案的那一下（多半不到一秒），你剛好在存一個新版�
 
 最後三種多半一下就過去，連續兩次（隔 1 分鐘）才寫出來。
 
-**做到一半被中斷**：更新到一半斷電或被強制砍，那份會停在半新半舊，`git status` 列出來的多半不是你改的，先不要提交。
+**接上 GitHub 的新版**：你電腦上的主分支有 GitHub 沒有的提交時，照那個專案平常的規矩選一種。
 
-先看紀錄 `journalctl --user -u foreman | grep 做到一半`，那一行最後寫著 `從 <舊的那一版> 換到 <新的那一版> 的途中`，有留下鎖檔的話再接 `，<哪些檔> 在`。在那個資料夾的最上層，把兩個版本填進去，列出你後來自己改過的檔（這段只看、不改）：
+- 平常直接推主分支的專案：在另一個暫時的資料夾接好再推，你原本那份等它自己更新。在專案的資料夾裡一行一行跑，主分支不叫 `main` 就換掉：
+
+  ```
+  git fetch origin
+  tmp=$(mktemp -d)
+  git worktree add --detach "$tmp" main
+  git -C "$tmp" merge --no-edit origin/main
+  git -C "$tmp" push origin HEAD:main
+  git worktree remove "$tmp"
+  ```
+
+  `merge` 那行說有衝突，就在 `$tmp` 裡解完、提交，再往下。推上去之後 10 分鐘內提醒自己消失。不要在原本那份跑 `git pull`：檔裡有只留在本機、git 看不出來的內容時，會被默默蓋掉。
+- 走 PR 的專案：把那幾個提交移到別的分支再開 PR。這裡不附退回主分支的指令，因為 `git reset --hard` 與 `git reset --keep` 在某些情形會默默弄丟已經 `git add` 或沒進 git 的檔；先看清楚有哪些沒提交的檔再動手。
+
+**收好只留在本機的內容**：有的檔提交時會自動換掉某幾行（專案設了過濾程式），有的檔標過「不要看這個檔的改動」。git 都看不出你改過，更新會蓋掉。順序不能換，把 `F` 填成提醒寫的檔名，在專案的最上層跑：
+
+1. 另存一份到專案外面：`F=settings.json; cp -p "$F" ~/留著的那份`。
+2. 拿掉「不要看改動」的標記。兩道要分開下，寫在一起只有一個生效；沒標過的跑了也沒事。先用 `git ls-files -v -- "$F"` 看開頭那個字記下來：`S` 是標了 `skip-worktree`，小寫是標了 `assume-unchanged`，`H` 是沒標過。
+
+   ```
+   git update-index --no-skip-worktree -- "$F"
+   git update-index --no-assume-unchanged -- "$F"
+   ```
+
+3. 這個檔裡如果還有別的改動想給大家用，只提交那幾行，再照上面「接上 GitHub 的新版」做。不要用 `git commit -a`：會把只留在本機的內容一起推上 GitHub，那可能是密碼。沒有就跳過。
+4. 換回 git 裡的那份：`rm -- "$F"`，再 `git checkout -- "$F"`。
+5. 等它自己更新（10 分鐘內，提醒會消失）。
+6. 打開另存的那份，把只留在本機的那幾行填回去；第 2 步記下有標記的，標回去：`git update-index --skip-worktree -- "$F"` 或 `git update-index --assume-unchanged -- "$F"`。沒有標記的（過濾程式那種），先看 `git diff -- "$F"`：什麼都沒列才跑 `git add -- "$F"`，讓 git 重新認得這個檔沒改；有列就是填錯了行，不要 add。
+
+**做到一半被中斷**：更新到一半斷電或被強制砍，那份會停在半新半舊，`git status` 列出來的多半不是你改的，先不要提交；你原本就改了、新版沒碰的檔也會列在裡面，下面的做法不會動到。
+
+先看紀錄 `journalctl --user -u foreman | grep 做到一半`，那一行最後寫著 `從 <舊的那一版> 換到 <新的那一版> 的途中`，有留下鎖檔的話再接 `，<哪些檔> 在`。在那個資料夾的最上層，把兩個版本填進去，列出這次要換的檔裡，哪些是你後來自己改過的（這段只看、不改）：
 
 ```
 OLD=
 NEW=
 changed() { git diff -z --no-renames --name-only "$@"; }
 {
-  comm -z -12 <(changed "$OLD" | sort -z) <(changed "$NEW" | sort -z)
+  comm -z -12 <(changed "$OLD" | sort -z) <(changed "$NEW" | sort -z) |
+    comm -z -12 - <(changed "$OLD" "$NEW" | sort -z)
   changed --diff-filter=A "$OLD" "$NEW" | while IFS= read -r -d '' f; do
     if [ -L "$f" ]; then [ "$(readlink "./$f")" = "$(git show "$NEW:$f")" ]
     else [ ! -e "$f" ] || git show "$NEW:$f" | cmp -s - "./$f"
@@ -1262,13 +1295,26 @@ changed() { git diff -z --no-renames --name-only "$@"; }
 
 列出來的跟舊版、新版都不一樣：打開看，是你改的就另外存一份，下一步會蓋掉它；只有半截內容的是砍到一半寫壞的，不用留；是資料夾的（會多一行 `Is a directory`），看裡面有沒有你自己的檔。什麼都沒列就是沒有你改的。
 
-確定沒有 git 在這個資料夾做事（`pgrep -a git`），把紀錄裡寫的鎖檔都刪掉（可能有兩個；沒寫就跳過），再換到新的那一版：
+確定沒有 git 在這個資料夾做事（`pgrep -a git`），把紀錄裡寫的鎖檔都刪掉（可能有兩個；沒寫就跳過），再把這次要換的檔換成新的那一版。兩個版本一樣要填，主分支不叫 `main` 就換掉最後那行的：
 
 ```
-git reset --hard "$NEW"
+OLD=
+NEW=
+(
+  set -euo pipefail
+  dir=$(mktemp -d)
+  changed() { git diff -z --no-renames --name-only "$@" "$OLD" "$NEW" --; }
+  changed --diff-filter=D > "$dir/gone"
+  changed --diff-filter=d > "$dir/new"
+  from=(--pathspec-from-file=- --pathspec-file-nul)
+  if [ -s "$dir/gone" ]; then git --literal-pathspecs rm -rqf --ignore-unmatch "${from[@]}" < "$dir/gone"; fi
+  if [ -s "$dir/new" ]; then git --literal-pathspecs restore --source="$NEW" --staged --worktree "${from[@]}" < "$dir/new"; fi
+  git update-ref refs/heads/main "$NEW" "$OLD"
+  echo 換好了
+)
 ```
 
-應該印出 `HEAD is now at …`，`git status` 沒有改過的檔；10 分鐘內提醒自己消失。這裡要用紀錄寫的那一版，不要用 `origin/main`：它可能又往前了，多出來的檔會蓋掉你沒進 git 的同名檔。
+最後印出 `換好了` 才算好，`git status` 只剩你自己改的檔；10 分鐘內提醒自己消失。沒印就是停在那一步，後面的都沒做，照它說的處理完再跑一次。先刪再換的順序不能反：新版把檔 `x` 換成資料夾 `x/` 時，反過來會失敗。不要改用 `git reset --hard`：它會把你沒提交的檔全部洗掉。這裡要用紀錄寫的那一版，不要用 `origin/main`：它可能又往前了，多出來的檔會蓋掉你沒進 git 的同名檔。
 
 換檔案前會在資料檔旁邊的 `<資料檔名>-local-repo.json` 記一筆從哪一版換到哪一版，做完就拿掉。只用來分清楚「我們做到一半」與「你改的」；刪掉它不會弄壞東西，最多是原因寫成別種。
 
