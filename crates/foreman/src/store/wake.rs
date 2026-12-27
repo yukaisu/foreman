@@ -290,10 +290,7 @@ impl Reader {
     }
 
     /// 這件統籌工作的 AI 這次最多加幾件、加得了哪幾種（表名與說法）。
-    pub fn may_add(
-        &self,
-        id: JobId,
-    ) -> Result<(usize, Vec<(&'static str, &'static str)>), StoreError> {
+    pub fn may_add(&self, id: JobId) -> Result<(usize, lead_add::Kinds), StoreError> {
         let left = lead_add::ADD_TOTAL.saturating_sub(lead_add::added(self.conn(), id)?);
         Ok((
             left.min(lead_add::ADD_EACH),

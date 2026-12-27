@@ -33,6 +33,9 @@ pub const ADD_TOTAL: usize = 10;
 /// 沒加成時過幾分鐘自動再叫一次。
 pub const ADD_AGAIN_MIN: i64 = 10;
 
+/// 步驟表的名字與印給 AI 的說法。
+pub type Kinds = Vec<(&'static str, &'static str)>;
+
 /// 加得了哪幾種，與印給 AI 的說法。每一種都有停下等使用者的關卡（測試會查），所以不能放 `lead`：它一開就能再往下加。
 pub const MAY_OPEN: [(&str, &str); 4] = [
     ("small-fix", "小修，改得很少的程式"),
@@ -326,9 +329,7 @@ pub(in crate::store) fn added(conn: &Connection, lead: JobId) -> Result<usize, S
 }
 
 /// 現在加得了哪幾種：`MAY_OPEN` 裡發布過的。
-pub(in crate::store) fn open_now(
-    conn: &Connection,
-) -> Result<Vec<(&'static str, &'static str)>, StoreError> {
+pub(in crate::store) fn open_now(conn: &Connection) -> Result<Kinds, StoreError> {
     let mut all = Vec::new();
     for (name, word) in MAY_OPEN {
         let sql = "SELECT EXISTS (SELECT 1 FROM tables WHERE name = ?1 AND current IS NOT NULL)";
