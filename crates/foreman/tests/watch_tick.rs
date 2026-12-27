@@ -3688,6 +3688,39 @@ fn a_tampered_helper_log_does_not_stop_the_result() {
     );
 }
 
+/// 寫不進資料檔的那輪不算看過：下一輪再讀、補得上；寫進去之後就不再重讀（壞的那一行不會每秒說一次）。兩個檔各一次。
+#[test]
+fn a_failed_write_is_read_again_and_a_good_one_is_not() {
+    for (table, file) in [("helpers", HELPERS_FILE), ("denials", ASKS_FILE)] {
+        let mut r = rig(&format!("write-fails-{table}"));
+        let job = r.open(AI1);
+        r.tick();
+        let sql = Connection::open(&r.db).unwrap();
+        sql.execute_batch(&format!(
+            "CREATE TRIGGER no BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'x'); END"
+        ))
+        .unwrap();
+        if table == "helpers" {
+            helper_line(&r, job, 1, None);
+        } else {
+            ask_line(&r, job, 1, "a", "deny");
+        }
+        let path = r.dir(job, 1).join(file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend(b"{\n");
+        std::fs::write(&path, bytes).unwrap();
+        r.tick();
+        assert!(r.has_error("對話記不上"), "{table}：{:?}", r.w());
+        let rows = |r: &Rig| helpers(r, job).len() + denied(r, job).len();
+        assert_eq!(rows(&r), 0, "{table}");
+        sql.execute_batch("DROP TRIGGER no").unwrap();
+        r.tick();
+        assert_eq!(rows(&r), 1, "{table}：下一輪沒補上");
+        r.tick();
+        assert!(!r.has_error(file), "{table}：寫進去了還在重讀");
+    }
+}
+
 /// 讀完沒有東西要記的（檔只剩壞行、或被刪掉）只在變的那輪說一次，不會每秒重讀、每輪都算有錯。
 #[test]
 fn a_helper_log_with_nothing_to_keep_is_read_once() {
