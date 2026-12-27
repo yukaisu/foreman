@@ -187,6 +187,7 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                     why: w("無關"),
                     seen: 1,
                     by: By::Cli,
+                    editor: false,
                 })
                 .map(drop),
             ),

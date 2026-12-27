@@ -681,6 +681,7 @@ fn take_out(w: &World, lead: JobId, id: JobId) {
         why: Words::new("無關").unwrap(),
         seen: now(w, id).row.version,
         by: By::Cli,
+        editor: false,
     };
     w.h.rearrange(act).unwrap();
 }

@@ -4,7 +4,7 @@
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒、跑巡查。統籌工作照 `LEAD` 走（開著的格子 → 假的對外動作）。
 //! 底下的工作用 `Handle::open_job_under` 加（`under`、`add`）；指令那一段在 `cli_job_lead.rs`。
 //! 加的兩個檢查在 `store/writer.rs` 的 `place_under`：拿掉「對象不對」`only_an_open_step_takes_more` 紅，
-//! 拿掉「互相等」`one_that_would_wait_for_its_own_lead_is_refused` 紅。
+//! 拿掉「互相等」（怎麼找在 `store/rearrange.rs` 的 `way_to`）`one_that_would_wait_for_its_own_lead_is_refused` 紅。
 //! 核准的兩個擋在 `store/apply.rs` 的 `walk`：拿掉「還有沒結束的」`approval_waits_for_everything_under_it` 紅，
 //! 拿掉「不能往下走」`out_of_this_week_it_cannot_be_approved` 紅。
 //! 保護不到：誰能下核准（`inbox_who.rs`）、換版（`foreman-core` 的 `switch_rules.rs`）。

@@ -280,6 +280,37 @@ fn getting_a_stuck_job_moving_is_a_rescue() {
     assert_eq!(rescued(&c), (0, 0), "收尾本來就要等剩下的事");
 }
 
+/// 要等的被取消而停下時改等別件，是從指令救了一次；沒停下時改先後，跟改標題一樣不算。
+#[test]
+fn changing_what_it_waits_for_is_a_rescue_only_when_it_was_stuck() {
+    let waits = || Note::WaitsChanged {
+        added: vec![23],
+        removed: vec![21],
+        gone: vec![],
+        why: "改等 23".to_string(),
+    };
+    let on_lead = Note::ChildWaitsChanged {
+        job: 22,
+        title: "換圖示".to_string(),
+        added: vec![23],
+        removed: vec![21],
+        why: "改等 23".to_string(),
+    };
+    let held = stopped(0, Why::AfterCancelled { count: 1 });
+    let c = counted(&[("program", vec![held]), ("cli", vec![waits()])]);
+    assert_eq!((presses(&c), rescued(&c)), ((0, 0, 1), (0, 1)));
+    // 已經回去排隊，再改不算。
+    let held = stopped(0, Why::AfterCancelled { count: 1 });
+    let c = counted(&[
+        ("program", vec![held]),
+        ("cli", vec![waits()]),
+        ("cli", vec![waits()]),
+    ]);
+    assert_eq!((presses(&c), rescued(&c)), ((0, 0, 1), (0, 1)));
+    let c = counted(&[("cli", vec![waits()]), ("cli", vec![on_lead])]);
+    assert_eq!((presses(&c), rescued(&c)), ((0, 0, 0), (0, 0)));
+}
+
 #[test]
 fn agreeing_ahead_while_stuck_rescues_nothing_until_the_retry() {
     let c = counted(&[

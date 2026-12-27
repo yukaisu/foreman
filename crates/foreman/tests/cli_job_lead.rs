@@ -1,5 +1,5 @@
 //! 統籌工作用指令走一遍：開 `lead`、用 `job new --under` 在底下加、印的字與結束碼、誰能下、控制程式開著時一樣；
-//! `job detach` 拿出來印什麼、誰能下；`job show` 列出底下有哪幾件、各停在哪（`show_`），核准不收時講出為什麼（`approve_`）。
+//! `job detach` 拿出來、`job wait` 改要等誰（`wait_`）各印什麼、誰能下；`job show` 列出底下有哪幾件、各停在哪（`show_`），核准不收時講出為什麼（`approve_`）。
 //!
 //! 邊界：真的起編好的執行檔，步驟表用 repo 裡正式的 `tables/lead.toml`，底下的用自己寫的小表，資料檔在暫存資料夾。
 //! 什麼時候不收、互相等怎麼查、兩邊一起寫在 `engine_lead.rs`，這裡只看不收的怎麼印。
@@ -256,11 +256,12 @@ impl Site {
         self.run_as(who, &["job", "detach", job, "--seen", seen, "--why", why])
     }
 
-    /// 工作與歷史兩張表。控制程式開著時巡查會寫別張（備份提醒那類），整份比會紅。
+    /// 工作、歷史、要等誰三張表。控制程式開著時巡查會寫別張（備份提醒那類），整份比會紅。
     fn jobs_and_history(&self) -> Vec<String> {
         let conn = Connection::open(&self.db).unwrap();
         let sql = "SELECT json_array(id, version, state, parent_job) FROM jobs \
-                   UNION ALL SELECT json_array(job_id, seq, note) FROM history ORDER BY 1";
+                   UNION ALL SELECT json_array(job_id, seq, note) FROM history \
+                   UNION ALL SELECT json_array('等', job_id, waits_for) FROM job_waits ORDER BY 1";
         let mut rows = conn.prepare(sql).unwrap();
         let rows = rows.query_map([], |r| r.get(0)).unwrap();
         rows.collect::<Result<_, _>>().unwrap()
@@ -298,6 +299,112 @@ impl Site {
     }
 }
 
+impl Site {
+    /// `job wait`，看到的版本照 `job show` 現在印的。
+    fn wait(&self, who: &str, job: JobId, more: &[&str]) -> (Option<i32>, String, String) {
+        let out = self.show(job);
+        let (_, rest) = out.split_once("（第 ").unwrap();
+        let seen = rest.split_once(' ').unwrap().0;
+        let job = job.to_string();
+        let mut args = vec!["job", "wait", &job, "--seen", seen];
+        args.extend(["--why", "先做才有資料"]);
+        args.extend(more);
+        self.run_as(who, &args)
+    }
+
+    fn wait_ok(&self, who: &str, job: JobId, more: &[&str], want: &str) {
+        let got = self.wait(who, job, more);
+        assert_eq!(got, (Some(0), format!("改好了：{want}\n"), String::new()));
+    }
+
+    /// 不收：印這一句、結束碼 1、什麼都沒寫。
+    fn wait_no(&self, who: &str, job: JobId, more: &[&str], why: &str) {
+        let before = self.jobs_and_history();
+        let want = format!("沒有照做：工作 {job} 的先後不能這樣改：{why}；什麼都沒改\n");
+        assert_eq!(self.wait(who, job, more), (Some(1), want, String::new()));
+        assert_eq!(self.jobs_and_history(), before);
+    }
+
+    /// `add_three` 之後：工作 3 本來等 2，改等 5；5 被放棄之後，編輯器裡的 AI 不能改成什麼都不等，本人可以。
+    /// `patrolled`：有控制程式在巡查，5 放棄之後 3 會停下。
+    fn change_the_order(&self, patrolled: bool) {
+        self.under(1, &self.look(), "再一件", &["--now"]);
+        let before = self.jobs_and_history();
+        let (code, out, err) = self.wait("job", 3, &["--after", "5"]);
+        assert_eq!((code, out.as_str()), (Some(2), ""));
+        assert!(err.contains("不收：這是工作裡的 AI 下的指令"), "{err}");
+        assert_eq!(self.jobs_and_history(), before);
+
+        self.wait_ok(
+            "editor",
+            3,
+            &["--after", "5", "--not-after", "2"],
+            "工作 3「後做」開始前要等：工作 5（還沒做完）（第 2 版）",
+        );
+        let changed = "改了先後，多等工作 5、不等工作 2：先做才有資料";
+        let own = self.show(3);
+        assert!(own.contains(&format!("指令  {changed}")), "{own}");
+        let lead = self.show(1);
+        assert!(
+            lead.contains(&format!("底下的工作 3「後做」{changed}")),
+            "{lead}"
+        );
+
+        let db = self.db.display();
+        let start = |v| {
+            format!(
+                "，但它不在本週，還不會往下走；要它動先 foreman job start 4 --seen {v} --db {db}"
+            )
+        };
+        let now = "工作 4「以後」開始前要等：工作 3（還沒做完）（第 2 版）";
+        self.wait_ok(
+            "person",
+            4,
+            &["--after", "3"],
+            &format!("{now}{}", start(2)),
+        );
+        self.wait_no(
+            "person",
+            3,
+            &["--after", "4"],
+            "會互相等，永遠不會開始：工作 3 要等工作 4 做完 → 工作 4 要等工作 3 做完",
+        );
+        // 沒等過被放棄的，編輯器裡的 AI 全拿掉照收。
+        let now = "工作 4「以後」開始前不用等別件（第 3 版）";
+        self.wait_ok(
+            "editor",
+            4,
+            &["--not-after", "3"],
+            &format!("{now}{}", start(3)),
+        );
+
+        self.drop_it(5, "1");
+        if patrolled {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !self.show(3).contains("停下等你：要等的工作有 1 件被取消") {
+                assert!(Instant::now() < until, "{}", self.show(3));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let how = format!(
+                "\n改等別件：foreman job wait 3 --seen 3 --after <編號> --not-after 5 --why \"理由\" --db {db}\n"
+            );
+            assert!(self.show(3).contains(&how), "{}", self.show(3));
+        }
+        self.wait_no(
+            "editor",
+            3,
+            &["--not-after", "5"],
+            "等過的工作被放棄了，至少要留一件還沒做完的；要讓它現在就開始，請使用者本人來下",
+        );
+        let (code, out, err) = self.wait("person", 3, &["--not-after", "5"]);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+        assert!(
+            out.starts_with("改好了：工作 3「後做」開始前不用等別件（第 "),
+            "{out}"
+        );
+    }
+}
+
 struct Daemon(Child);
 
 impl Drop for Daemon {
@@ -330,6 +437,48 @@ fn one_is_taken_out_from_the_command_line() {
     let s = site("out");
     s.add_three();
     s.take_one_out();
+}
+
+#[test]
+fn wait_changes_the_order_from_the_command_line() {
+    let s = site("wt");
+    s.add_three();
+    s.change_the_order(false);
+}
+
+/// 認出編輯器裡的 AI 的那一欄，自己寫與交給控制程式寫各帶一次；少帶一頭，這支或上面那支會紅。
+#[test]
+fn wait_reads_the_same_while_the_daemon_runs() {
+    let s = site("wt-up");
+    let _daemon = daemon(&s);
+    s.add_three();
+    s.change_the_order(true);
+    let said = std::fs::read_to_string(s.dir.join("run.out")).unwrap();
+    assert!(said.contains("指令：改要等誰"), "沒有經過控制程式：{said}");
+}
+
+#[test]
+fn wait_wants_a_change_and_a_reason() {
+    let s = site("wt-args");
+    let args = |more: &[&str]| {
+        let mut all = vec!["job", "wait", "1", "--seen", "1"];
+        all.extend(more);
+        let (code, _, err) = s.run_as("person", &all);
+        assert_eq!(code, Some(2), "{err}");
+        err
+    };
+    for (more, want) in [
+        (&["--why", "x"][..], "job wait 至少要給一個 --after"),
+        (&["--after", "2"], "job wait 要給 --why"),
+        (&["--after", "2", "--why", " "], "job wait 要給 --why"),
+        (
+            &["--not-after", "0", "--why", "x"],
+            "--not-after 要接工作編號（正整數），收到「0」",
+        ),
+    ] {
+        let err = args(more);
+        assert!(err.contains(want), "{err}");
+    }
 }
 
 /// 在這個場地起控制程式，等指令通道開好。
