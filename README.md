@@ -1239,9 +1239,9 @@ foreman project set demo --path ~/demo --keep-running bin/,hooks/
 
 應該印出 `換檔時不用等的程式：bin/、hooks/`。之後它開著也照樣更新，紀錄多一行 `demo 的 bin/now 還在跑：換檔前讀進去的部分是舊版，重開才全新`。foreman 不替你重開它；沒重開之前它可能一半舊、一半新，出錯就重開。會不會等，照這個順序看：
 
-1. 程式名是 python 或 uv、工作目錄在專案裡、命令裡帶了專案裡的一個檔，三樣都有才認得出它在跑專案裡的程式。少一樣就認不出來：登記不登記都不等，也不會有「還在跑」那一行。例如 `python3 srv`（跑整個資料夾）、`python3 -m srv`、`uv run serve`、第一行直接寫 `#!/usr/bin/python3` 的檔直接執行。想讓它被認出來，就改成直接跑那個檔，例如 `python3 srv/__main__.py`。
-2. 認出來的，被跑的那支是登記的就不等。看得懂 `python3 bin/now`（前面可以帶 `-u`、`-B`、`-E`、`-s`、`-S`、`-I`、`-O`、`-OO`，要分開寫）、`uv run bin/now`，與第一行是 `#!/usr/bin/env python3` 的檔直接執行。登記的檔是捷徑時，要登記它指到的那個檔。
-3. 其他認出來的都等它跑完：沒登記的；登記的檔只是參數（`python3 -m pytest bin/now`、`uv run pytest bin/now`）；前面帶了別的選項（`python3 -X dev bin/now`、`uv run --script bin/now`，第一行寫 `uv run --script` 的檔直接執行也是）。
+1. 程式名是 python 或 uv、工作目錄在專案裡、命令裡帶了專案裡的一個檔，三樣都有才認得出它在跑專案裡的程式。少一樣就認不出來：登記不登記都不等，也不會有「還在跑」那一行。例如 `python3 srv`（跑整個資料夾）、`python3 -m srv`、`uv run serve`、第一行直接寫 `#!/usr/bin/python3` 的檔直接執行。想讓它被認出來，就用 `python3 <檔>` 起：`python3 srv` 改成 `python3 srv/__main__.py`，直接執行的檔前面加 `python3`。`-m` 與命令名的不一定能這樣改，改完先確認起得來。
+2. 認出來的，用這幾種寫法跑登記的檔就不等：`python3 bin/now`（前面可以帶 `-u`、`-B`、`-E`、`-s`、`-S`、`-I`、`-O`、`-OO`，要分開寫）、`uv run bin/now`，與第一行是 `#!/usr/bin/env python3` 的檔直接執行。登記的檔是捷徑時，要登記它指到的那個檔。
+3. 其他認出來的都等它跑完，例如：沒登記的；登記的檔只是參數（`python3 -m pytest bin/now`、`uv run pytest bin/now`）；前面帶了別的選項（`python3 -X dev bin/now`、`uv run --script bin/now`，第一行寫 `uv run --script` 的檔直接執行也是）；多包一層的 `uv run python bin/now`；跑整個資料夾、後面又帶了專案裡的檔（`python3 srv a.txt`）。
 
 登記了還是不更新時，紀錄裡有是哪個行程，用 `tr '\0' ' ' < /proc/<編號>/cmdline` 看它是怎麼起的。
 
