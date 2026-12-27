@@ -93,6 +93,8 @@ ok	echo $HOME $GH_CONFIG_DIR
 no	foreman job approve 3 --seen 4
 no	~/.cargo/bin/foreman web pair
 no	bash -c "foreman job drop 3"
+no	foreman access accept
+no	echo yes | foreman access accept --db x.db
 no	foreman job criteria 3 --set x --why y --seen 1
 no	foreman $X 3
 no	echo 3 | xargs foreman job approve

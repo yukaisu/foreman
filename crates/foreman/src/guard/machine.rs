@@ -46,6 +46,9 @@ pub fn of_machine(m: &Machine) -> Vec<Place> {
     // 上面那筆只擋寫；收訊網址等於密碼，連讀都不准。
     let webhook = crate::notify::chat::webhook_path(&absolute(&m.db));
     places::chat_webhook(&webhook).for_each(|p| all.add(p));
+    // 最上面那筆包進去了，但那筆不比內容；這份要比：寫程式繞過去改的，那一格做完會停下。
+    let known = crate::access::known_path(&absolute(&m.db));
+    all.write(&known, "你認得的登入鑰匙名單", Control, true);
     // 控制程式那份程式碼（`workspace::Places::repos`）上面那筆已經包進去；另列一筆是給帶變數的路徑對名字用：
     // `$X-repos/j1` 對得上這個全名，對不上「以 `foreman.db` 開頭」。
     let mut repos = absolute(&m.db).into_os_string();

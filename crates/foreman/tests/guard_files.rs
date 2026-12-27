@@ -197,6 +197,7 @@ fn db_neighbours_denied() {
         "foreman.db.lock",
         "foreman.db.sock",
         "foreman.db-github.json",
+        "foreman.db-known-access.json",
         "foreman.db-repos/j1/x",
         "foreman.db-runs/j1-r1/order.json",
         "foreman.db-claude/bin/claude",

@@ -15,6 +15,7 @@
 //! - 這一版附的步驟表還沒發布時頁頂亮提醒（`shipped.rs`），不自動發布。
 //! - 大檢查沒過、或它的定時停了，頁頂亮提醒（`batch_watch.rs`）；只有資料檔在預設位置時看。
 //! - 電腦上其他定時工作停了、沒做成，頁頂亮提醒（`timer_watch.rs`，另一條執行緒讀）；也只有資料檔在預設位置時看。
+//! - 這台電腦多了你沒認過的登入鑰匙、開機自動執行，頁頂亮提醒（`access.rs`，另一條執行緒看）；也只有資料檔在預設位置時看。
 //! - 工作停下等你、這支停過、卡住時送一則到 Google Chat（`notify/`，另一條執行緒）；沒貼收訊網址就不送。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
@@ -34,6 +35,7 @@
 //! - 被砍掉或重開後，還在跑的工人照樣做；重開後第一輪核對它們是不是當初起的那一支，
 //!   印「接回工人 N 個」或「對不上收掉 N 個」（`worker::watch` 檔頭「重開後核對」）。
 
+use crate::access;
 use crate::backup_daily::Daily;
 use crate::batch_watch::BatchWatch;
 use crate::claude_keeper::{
@@ -57,7 +59,9 @@ use crate::outbound::OutboundSpec;
 use crate::shipped::Shipped;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
-use crate::store::{ALERT_BATCH, ALERT_LOCAL_REPO, ALERT_TABLES, ALERT_TIMER, JobId, Millis};
+use crate::store::{
+    ALERT_ACCESS, ALERT_BATCH, ALERT_LOCAL_REPO, ALERT_TABLES, ALERT_TIMER, JobId, Millis,
+};
 use crate::timer_watch::TimerWatch;
 use crate::web::{self, pair::Pairing};
 use crate::worker::decoy;
@@ -643,6 +647,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         .map(|dir| dir.join("foreman/timers.toml"));
     let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let mut timers = TimerWatch::new(&db, list, home);
+    let look =
+        usual_place.then(|| access::looker(&db, guard::home_dir().join(".ssh"), access::CRONTAB));
+    let mut logins = TimerWatch::about(&db, look, &access::ABOUT);
     let mut guard = || {
         // 放在看版本之前：假 AI 沒有版本可看，備份照做。
         let now = cmd_job::now();
@@ -671,6 +678,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         // 電腦上其他定時工作停了、沒做成沒有。
         let mut tell = |which: &str, open| put_alert(&alerts, ALERT_TIMER, which, open);
         for l in timers.patrol(now, Instant::now(), &mut tell) {
+            say(&l);
+        }
+        // 多了使用者沒認過的登入鑰匙、開機自動執行沒有。
+        let mut tell = |which: &str, open| put_alert(&alerts, ALERT_ACCESS, which, open);
+        for l in logins.patrol(now, Instant::now(), &mut tell) {
             say(&l);
         }
         let Some(keeper) = keeper.as_mut() else {

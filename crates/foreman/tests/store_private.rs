@@ -17,7 +17,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use store_common::{clock, new_job, temp_dir};
+use store_common::{NO_CRONTAB, clock, new_job, path_with_crontab, temp_dir};
 
 fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
@@ -130,9 +130,11 @@ fn the_control_program_tightens_its_own_folder_and_no_other() {
         .to_str()
         .unwrap()
         .to_string();
+    let path = path_with_crontab(&dir, NO_CRONTAB);
     let foreman = |args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
         cmd.args(args)
+            .env("PATH", &path)
             .env("HOME", &dir)
             .env("XDG_DATA_HOME", dir.join("share"))
             .stdout(Stdio::null());

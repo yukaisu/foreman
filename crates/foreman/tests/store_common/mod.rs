@@ -6,6 +6,10 @@
 #[path = "../scratch/mod.rs"]
 pub mod scratch;
 
+#[allow(clippy::duplicate_mod)]
+#[path = "../exec_file/mod.rs"]
+mod exec_file;
+
 use foreman::store::read::Reader;
 use foreman::store::writer::{Clock, Handle, Writer, lock_path};
 use foreman::store::{
@@ -47,6 +51,18 @@ pub fn tick(k: i64) -> Millis {
 pub fn temp_dir(test: &str) -> PathBuf {
     scratch::make("foreman-store", test)
 }
+
+/// 在 `dir/cron/` 放一支假的 `crontab`（內容是 `script`），回把它排最前面的 PATH。
+/// 資料檔在預設位置的 `foreman run` 每分鐘會叫 `crontab -l`：起那種的測試都要用，不讀這台真的。
+pub fn path_with_crontab(dir: &std::path::Path, script: &str) -> String {
+    let bin = dir.join("cron");
+    std::fs::create_dir_all(&bin).unwrap();
+    exec_file::write(&bin.join("crontab"), &format!("#!/bin/sh\n{script}\n"));
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+}
+
+/// 假的 `crontab`：這個帳號沒有設。
+pub const NO_CRONTAB: &str = "echo 'no crontab for me' >&2; exit 1";
 
 /// 一份示範表：開工作時要給 `lines`（整數）與 `ui`（布林）。
 pub const DEMO: &str = r#"title = "示範"

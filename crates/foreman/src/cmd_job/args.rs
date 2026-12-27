@@ -731,13 +731,16 @@ pub fn not_before(text: &str) -> Result<NotBefore, String> {
             .map(NotBefore::In)
             .ok_or_else(|| bad("太久了"));
     }
-    let at = text
-        .find('T')
-        .ok_or_else(|| bad("日期和時間之間要用 T 隔開"))?;
+    moment(text).map(NotBefore::At).map_err(bad)
+}
+
+/// 帶時差的時間（`2026-12-10T09:00+08:00`，秒可以不寫）換成毫秒；看不懂回為什麼。
+pub fn moment(text: &str) -> Result<Millis, &'static str> {
+    let at = text.find('T').ok_or("日期和時間之間要用 T 隔開")?;
     let (date, rest) = (&text[..at], &text[at + 1..]);
     let zone_at = rest
         .find(['+', '-'])
-        .ok_or_else(|| bad("沒寫時差（例如台灣是 +08:00）"))?;
+        .ok_or("沒寫時差（例如台灣是 +08:00）")?;
     let (clock, zone) = rest.split_at(zone_at);
     let num = |s: &str| -> Option<i64> {
         (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
@@ -752,26 +755,26 @@ pub fn not_before(text: &str) -> Result<NotBefore, String> {
             .flatten()
     };
     let date = parts(date, '-', &[4, 2, 2]);
-    let [y, mo, d] = date.as_deref().ok_or_else(|| bad("日期寫成 YYYY-MM-DD"))? else {
-        return Err(bad("日期寫成 YYYY-MM-DD"));
+    let [y, mo, d] = date.as_deref().ok_or("日期寫成 YYYY-MM-DD")? else {
+        return Err("日期寫成 YYYY-MM-DD");
     };
     let clock = parts(clock, ':', &[2, 2]).or_else(|| parts(clock, ':', &[2, 2, 2]));
-    let clock = clock.ok_or_else(|| bad("時間寫成 HH:MM 或 HH:MM:SS"))?;
+    let clock = clock.ok_or("時間寫成 HH:MM 或 HH:MM:SS")?;
     let (h, mi, sec) = (clock[0], clock[1], clock.get(2).copied().unwrap_or(0));
     let sign = if zone.starts_with('-') { -1 } else { 1 };
     let zone = parts(&zone[1..], ':', &[2, 2]);
-    let [zh, zm] = zone.as_deref().ok_or_else(|| bad("時差寫成 +HH:MM"))? else {
-        return Err(bad("時差寫成 +HH:MM"));
+    let [zh, zm] = zone.as_deref().ok_or("時差寫成 +HH:MM")? else {
+        return Err("時差寫成 +HH:MM");
     };
     if !(1..=9999).contains(y) || !(1..=12).contains(mo) || *d < 1 || *d > days_in_month(*y, *mo) {
-        return Err(bad("沒有這一天"));
+        return Err("沒有這一天");
     }
     if h > 23 || mi > 59 || sec > 59 || *zh > 23 || *zm > 59 {
-        return Err(bad("時、分、秒或時差超出範圍"));
+        return Err("時、分、秒或時差超出範圍");
     }
     let local = days_from_civil(*y, *mo, *d) * 86_400 + h * 3600 + mi * 60 + sec;
     let utc = local - sign * (zh * 3600 + zm * 60);
-    Ok(NotBefore::At(utc * 1000))
+    Ok(utc * 1000)
 }
 
 /// 公曆那個月有幾天。

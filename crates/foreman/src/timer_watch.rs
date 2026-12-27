@@ -4,6 +4,9 @@
 //!
 //! 三塊：`load` 讀清單；`judge` 判一件（不碰檔、不看時鐘）；`TimerWatch::patrol` 巡查，跟資料檔裡開著的比，有差才寫。
 //!
+//! 巡查那一塊也給 `access.rs` 用（多了沒認過的登入鑰匙），兩邊各一個 `TimerWatch`、各一條執行緒，差別寫在 `About`：
+//! 紀錄檔的硬碟卡住不會讓鑰匙那邊停盯。
+//!
 //! 讀清單與紀錄檔在另一條執行緒：紀錄檔可能在沒接上的硬碟，讀它卡住時巡查不能跟著停。
 //!
 //! 重試：讀不了、起不了執行緒、看到一半當掉、提醒寫不進去都當成暫時的，`LOOK` 後再試、不設次數上限。只讀檔、寫一列，
@@ -208,8 +211,10 @@ pub enum State {
     Good,
     /// 還在寫這一輪：不開也不收。
     Running,
-    /// 不對，與要說的那句。
+    /// 不對，與要說的那句；連續滿 `GRACE` 才說。
     Bad(String),
+    /// 不對，馬上說：等了也不會自己好的，或判的時候已經看了一段時間。
+    Now(String),
 }
 
 fn failed() -> State {
@@ -352,10 +357,27 @@ fn look(list: &Path, home: &Path, now: Millis) -> Seen {
     }
 }
 
+/// 盯的是哪一種東西：提醒的種類、執行緒的名字、印錯誤時怎麼稱呼、卡住時頁頂那句。
+#[derive(Debug)]
+pub struct About {
+    pub kind: &'static str,
+    pub thread: &'static str,
+    pub what: &'static str,
+    pub stuck: &'static str,
+}
+
+const TIMERS: About = About {
+    kind: ALERT_TIMER,
+    thread: "timer-watch",
+    what: "定時工作的紀錄檔",
+    stuck: STUCK_TEXT,
+};
+
 /// 巡查用的那一塊。清單本身的事（不在、讀不懂、卡住）共用一則，`subject` 是空字串。
 pub struct TimerWatch {
     db: PathBuf,
-    /// `None`：資料檔不在預設位置（測試環境、測試），不看這台的定時工作。
+    about: &'static About,
+    /// `None`：資料檔不在預設位置（測試環境、測試），不看這台電腦的。
     look: Option<Look>,
     going: Option<Receiver<Seen>>,
     next: Option<Instant>,
@@ -378,8 +400,14 @@ impl TimerWatch {
 
     /// 測試換掉「看一次」用。
     pub fn with(db: &Path, look: Option<Look>) -> TimerWatch {
+        TimerWatch::about(db, look, &TIMERS)
+    }
+
+    /// 盯別種東西。
+    pub fn about(db: &Path, look: Option<Look>, about: &'static About) -> TimerWatch {
         TimerWatch {
             db: db.to_path_buf(),
+            about,
             look,
             going: None,
             next: None,
@@ -410,7 +438,7 @@ impl TimerWatch {
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 (self.going, self.lost, news) = (None, true, true);
-                lines.push("看定時工作的紀錄檔看到一半程式自己出錯，會再試".to_string());
+                lines.push(format!("看{}看到一半程式自己出錯，會再試", self.about.what));
             }
         }
         if self.next.is_none_or(|t| at >= t) {
@@ -419,7 +447,7 @@ impl TimerWatch {
             if (self.lost || self.busy()) && at.duration_since(since) >= STUCK {
                 // 中間斷了一段沒看，不算連續。
                 self.bad_since.clear();
-                let want = BTreeMap::from([(String::new(), STUCK_TEXT.to_string())]);
+                let want = BTreeMap::from([(String::new(), self.about.stuck.to_string())]);
                 let unwritten = self.hand_over(want, &|_| true, tell);
                 news |= !unwritten.is_empty();
                 lines.extend(unwritten);
@@ -427,14 +455,14 @@ impl TimerWatch {
             if !self.busy() {
                 let (send, back) = mpsc::channel();
                 let started = std::thread::Builder::new()
-                    .name("timer-watch".to_string())
+                    .name(self.about.thread.to_string())
                     // 收的那頭先走了（控制程式停下）也沒關係：整支程式跟著結束。
                     .spawn(move || drop(send.send(look(now))));
                 match started {
                     Ok(_) => self.going = Some(back),
                     Err(e) => {
                         (self.lost, news) = (true, true);
-                        lines.push(format!("看不了定時工作的紀錄檔，會再試：{e}"));
+                        lines.push(format!("看不了{}，會再試：{e}", self.about.what));
                     }
                 }
             }
@@ -472,6 +500,11 @@ impl TimerWatch {
                 State::Running => {
                     keep.insert(key);
                 }
+                // 多了一把鑰匙這種，等 20 分鐘沒有好處。
+                State::Now(text) => {
+                    self.bad_since.remove(&key);
+                    want.insert(key, text);
+                }
                 State::Bad(text) => {
                     let since = *self.bad_since.entry(key.clone()).or_insert(at);
                     if at.duration_since(since) >= GRACE {
@@ -492,9 +525,9 @@ impl TimerWatch {
         keep: &dyn Fn(&str) -> bool,
         tell: Tell,
     ) -> Vec<String> {
-        let open = match Reader::open(&self.db).and_then(|r| r.open_alerts(ALERT_TIMER)) {
+        let open = match Reader::open(&self.db).and_then(|r| r.open_alerts(self.about.kind)) {
             Ok(open) => open,
-            Err(e) => return vec![format!("讀不了定時工作的提醒開著哪些：{e}")],
+            Err(e) => return vec![format!("讀不了{}的提醒開著哪些：{e}", self.about.what)],
         };
         let mut lines = Vec::new();
         for (subject, raw) in open {
