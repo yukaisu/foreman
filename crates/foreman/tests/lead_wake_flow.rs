@@ -13,7 +13,7 @@ use foreman::cmd_job::text::{Steps, note};
 use foreman::cmd_run::runs_dir;
 use foreman::store::{Actor, JobId, MarkAct, Move, NewJob, Shelf};
 use foreman::taipei::{date_clock, minute};
-use foreman::worker::lead::{MEMO_MAX, next_look, push, shorten};
+use foreman::worker::lead::{MEMO_MAX, NEXT_DAYS, NEXT_MIN, next_look, push, shorten};
 use foreman::worker::message::{LeadBrief, ORDER_FILE, Order, SAY_DIR, run_dir};
 use foreman_core::decide::{Event, Note};
 use serde_json::json;
@@ -408,19 +408,29 @@ fn next_look_reads_the_ways_an_ai_writes_it() {
         ("## 下次再看：2026-12-28 09:00（台北時間）", ""),
         ("下次再看：`2026-12-28 09:00`（台北時間）", ""),
     ] {
-        assert_eq!(next_look(memo, now), (Some(nine), None, rest), "{memo:?}");
+        assert_eq!(
+            next_look(memo, now, None),
+            (Some(nine), None, rest),
+            "{memo:?}"
+        );
     }
     for memo in ["", "沒有", "等 22 結束"] {
-        assert_eq!(next_look(memo, now), (None, None, memo));
+        assert_eq!(next_look(memo, now, None), (None, None, memo));
     }
     // 寫歪的：備忘原樣留著，原因寫明。
     for memo in [
         "等 22 結束\n- 下次再看：2026-12-28 09:00",
         "下次再看 2026-12-28 09:00",
+        "1. 下次再看：2026-12-28 09:00\n甲",
+        "備忘：下次再看：2026-12-28 09:00",
+        "「下次再看：2026-12-28 09:00」",
     ] {
-        let (at, bad, rest) = next_look(memo, now);
+        let (at, bad, rest) = next_look(memo, now, None);
         assert_eq!((at, rest), (None, memo));
-        assert!(bad.unwrap().contains("不是第一行，或少了冒號"), "{memo:?}");
+        assert!(
+            bad.unwrap().contains("要寫在第一行最前面、後面接冒號"),
+            "{memo:?}"
+        );
     }
 }
 
@@ -429,7 +439,7 @@ fn next_look_keeps_to_ten_minutes_and_thirty_days() {
     let now = minute("2026-12-27 23:00").unwrap() + 40_000;
     let got = |time: &str| {
         let memo = format!("下次再看：{time}\n甲");
-        let (at, bad, rest) = next_look(&memo, now);
+        let (at, bad, rest) = next_look(&memo, now, None);
         assert_eq!(rest, "甲", "其餘備忘照收");
         assert_eq!(at.is_none(), bad.is_some(), "沒排成一定有原因");
         at.map(date_clock).or(bad).unwrap()
@@ -453,6 +463,31 @@ fn next_look_keeps_to_ten_minutes_and_thirty_days() {
         assert_eq!(got(time), format!("「{time}」{why}"));
     }
     assert_eq!(got(&long), format!("「{}」{unread}", "很".repeat(100)));
+}
+
+/// 上次排的快到時先被別的事叫起來：照題目重寫的要留得住；寫別的時間照樣看 10 分鐘。
+#[test]
+fn next_look_written_again_keeps_a_time_that_is_close() {
+    let now = minute("2026-12-28 08:55").unwrap();
+    let nine = minute("2026-12-28 09:00");
+    let memo = "下次再看：2026-12-28 09:00";
+    assert_eq!(next_look(memo, now, nine), (nine, None, ""));
+    let (at, bad, _) = next_look("下次再看：2026-12-28 09:01", now, nine);
+    assert!(at.is_none() && bad.is_some());
+}
+
+/// 題目檔寫的數字跟程式用的是同一組。
+#[test]
+fn next_look_limits_in_the_prompt_match_the_code() {
+    let hours = foreman_core::decide::STUCK_HOURS;
+    let text = include_str!("../../../tables/prompts/lead-wake.md");
+    for want in [
+        format!("最早 {NEXT_MIN} 分鐘後、最晚 {NEXT_DAYS} 天後"),
+        format!("不受 {NEXT_MIN} 分鐘限制"),
+        format!("超過 {hours} 小時"),
+    ] {
+        assert!(text.contains(&want), "題目檔沒有「{want}」");
+    }
 }
 
 /// 升版前寫的派工單沒有「現在」：照樣讀得進來，題目不印那段。

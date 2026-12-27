@@ -20,6 +20,7 @@ use foreman::store::{
     Act, Actor, By, JobId, MarkAct, Millis, Move, NewJob, Opening, Rearrange, RearrangeAct, Shelf,
     StoreError, Words,
 };
+use foreman::worker::lead::brief;
 use foreman_core::decide::{
     Event, Job, MAX_LOST, Note, Refusal, STUCK_HOURS, Status, WakeSeen, WakeWhy,
 };
@@ -540,6 +541,35 @@ impl World {
         send(&self.writer.handle(), job, ev, Actor::Cli { seen }).unwrap();
     }
 
+    /// AI 停下來問一題，回那次執行的編號。
+    fn ask(&self, kid: JobId) -> u64 {
+        let option = |key: &str| SaidOption {
+            key: key.to_string(),
+            text: key.to_string(),
+            outcome: "看得到".to_string(),
+            recommended: key == "a",
+        };
+        let gave = Gave {
+            questions: vec![SaidQuestion {
+                text: "用哪一種".to_string(),
+                context: None,
+                options: vec![option("a"), option("b")],
+                default: "a".to_string(),
+                due_hours: 4,
+                undoable: false,
+            }],
+            lines: vec![("asks".to_string(), serde_json::json!("用哪一種"))],
+            ..Gave::default()
+        };
+        let run = self.job(kid).status.run().unwrap();
+        let act = Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(kid, Event::Asked { run, count: 1 }, P)
+        };
+        self.writer.handle().apply(act).unwrap();
+        run
+    }
+
     /// 直接改底下那件存的狀態。
     fn patch(&self, job: JobId, path: &str, json: &str) {
         let conn = rusqlite::Connection::open(&self.db).unwrap();
@@ -575,30 +605,7 @@ fn stuck_on_a_question_counts_from_when_it_was_asked() {
     let (mut w, lead, _) = World::new("stuck-ask", LEAD, 0);
     let (kid, busy) = (w.add(lead, MAKE), w.add(lead, MAKE));
     w.tick(120);
-    let option = |key: &str| SaidOption {
-        key: key.to_string(),
-        text: key.to_string(),
-        outcome: "看得到".to_string(),
-        recommended: key == "a",
-    };
-    let gave = Gave {
-        questions: vec![SaidQuestion {
-            text: "用哪一種".to_string(),
-            context: None,
-            options: vec![option("a"), option("b")],
-            default: "a".to_string(),
-            due_hours: 4,
-            undoable: false,
-        }],
-        lines: vec![("asks".to_string(), serde_json::json!("用哪一種"))],
-        ..Gave::default()
-    };
-    let run = w.job(kid).status.run().unwrap();
-    let act = Act {
-        said: Some(Said::Gave(gave)),
-        ..Act::new(kid, Event::Asked { run, count: 1 }, P)
-    };
-    w.writer.handle().apply(act).unwrap();
+    let run = w.ask(kid);
     w.tick(ALMOST);
     assert!(w.woken(lead).is_empty(), "從開始做那刻算了");
     w.tick(1);
@@ -607,6 +614,23 @@ fn stuck_on_a_question_counts_from_when_it_was_asked() {
     w.tick(24 * 60);
     assert_eq!(w.woken(lead).len(), 1);
     assert!(matches!(w.job(busy).status, Status::Running { .. }));
+}
+
+/// 問了題沒答就移出本週，再開始是重新做：舊的那題不算，又問了才從頭算。
+#[test]
+fn stuck_on_a_question_of_an_earlier_run_does_not_count() {
+    let (mut w, lead, _) = World::new("stuck-old-ask", LEAD, 0);
+    let kid = w.add(lead, MAKE);
+    w.tick(0);
+    let old = w.ask(kid);
+    w.shelve(kid);
+    w.start(kid);
+    w.tick(24 * 60);
+    assert!(w.woken(lead).is_empty(), "拿舊的那題去叫了");
+    let run = w.ask(kid);
+    assert_ne!(run, old);
+    w.tick(ALMOST + 1);
+    assert_eq!(w.woken(lead), [vec![stuck(kid, run)]]);
 }
 
 #[test]
@@ -780,6 +804,17 @@ fn due_time_wakes_it_once() {
     w.looked(lead);
     w.tick(24 * 60);
     assert_eq!(w.woken(lead).len(), 2, "看過的時間又叫了");
+}
+
+/// 題目只在還沒到時說「你上次排了」；到了的那次，那個時間已經過去。
+#[test]
+fn due_time_is_told_as_planned_only_before_it_comes() {
+    let (w, lead, _, at) = planned("due-told");
+    let reader = Reader::open(&w.db).unwrap();
+    let row = readable(reader.job(lead).unwrap().unwrap());
+    let told = |now| brief(&reader, now, &row).unwrap().0.next_at;
+    assert_eq!(told(at - 1), Some(at));
+    assert_eq!(told(at), None);
 }
 
 /// 還沒到就因為別的事先看了一次：沒重寫就取消。

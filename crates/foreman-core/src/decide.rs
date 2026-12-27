@@ -86,6 +86,7 @@ pub fn wake_again_after(fails: u32) -> Option<i64> {
 
 /// 底下的工作停下等你滿幾小時，叫統籌工作的 AI 起來看。
 /// 沒有量過。AI 被叫醒卻多半沒事可判斷就加長，卡著的事常拖到隔天才有人看就縮短。
+/// 改這裡，`tables/prompts/lead-wake.md`（測試會比）、`tables/lead.toml` 與 README 也要改。
 pub const STUCK_HOURS: i64 = 4;
 
 /// 統籌工作叫 AI 起來看的紀錄。

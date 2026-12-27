@@ -17,9 +17,11 @@ pub const SAID_MAX: usize = 40_000;
 const SAID_HEAD: usize = 200;
 /// 備忘最多幾個字，超過只留前面。
 pub const MEMO_MAX: usize = 1_000;
-/// 排下次再看：最早幾分鐘後、最晚幾天後。沒有量過；歷史常寫「排的時間到了」、一天超過十幾次就把 10 調大。
-const NEXT_MIN: i64 = 10;
-const NEXT_DAYS: i64 = 30;
+/// 排下次再看，最早幾分鐘後：太近只是一直重看同樣的東西。沒有量過；歷史一天超過十幾次「排的時間到了」就調大。
+/// 改這兩個數字，`tables/prompts/lead-wake.md`（測試會比）與 README 也要改。
+pub const NEXT_MIN: i64 = 10;
+/// 最晚幾天後：更久的多半是把年月寫錯。歷史常寫「超過 30 天後」、而且真的要等那麼久，就放寬。
+pub const NEXT_DAYS: i64 = 30;
 /// 備忘第一行這樣開頭、接冒號就是排下次。
 const NEXT_HEAD: &str = "下次再看";
 /// 底下超過幾件時，結束而且看過的只寫幾件。
@@ -190,8 +192,13 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
 }
 
 /// 讀備忘第一行的「下次再看：2026-12-28 09:00」。回（排的時間, 沒排成的原因, 其餘備忘）；`now` 是題目上印的現在。
+/// `kept` 是題目上印的、上次排的時間：題目說重寫就留著，照原樣重寫的不受最早幾分鐘限制。
 /// 寫了卻排不成的一定有原因，不會無聲消失；判斷與其餘備忘照收。
-pub fn next_look(memo: &str, now: Millis) -> (Option<Millis>, Option<String>, &str) {
+pub fn next_look(
+    memo: &str,
+    now: Millis,
+    kept: Option<Millis>,
+) -> (Option<Millis>, Option<String>, &str) {
     // AI 常把那行寫成清單、粗體或引用。
     fn bare(s: &str) -> &str {
         s.trim_matches(|c: char| c.is_whitespace() || "-*>#`_".contains(c))
@@ -202,9 +209,9 @@ pub fn next_look(memo: &str, now: Millis) -> (Option<Millis>, Option<String>, &s
         .and_then(|s| bare(s).strip_prefix(['：', ':']))
         .map(bare);
     let Some(wrote) = wrote else {
-        let astray = memo.lines().any(|l| bare(l).starts_with(NEXT_HEAD));
-        let bad = format!("備忘裡有「{NEXT_HEAD}」，但不是第一行，或少了冒號");
-        return (None, astray.then_some(bad), memo);
+        // 前面多寫了「1.」「備忘：」的也算寫歪；一般句子剛好有這四個字會多寫一句原因，比無聲沒排好。
+        let bad = format!("備忘裡有「{NEXT_HEAD}」，要寫在第一行最前面、後面接冒號才算");
+        return (None, memo.contains(NEXT_HEAD).then_some(bad), memo);
     };
     // 題目只印到分：從那一分的開頭算，照著加 10 分鐘的才排得成。
     let from = now.div_euclid(60_000) * 60_000;
@@ -215,6 +222,7 @@ pub fn next_look(memo: &str, now: Millis) -> (Option<Millis>, Option<String>, &s
             let sample = date_clock(day_start(now) + 33 * 3_600_000);
             format!("讀不懂，要寫成 {sample}")
         }
+        Some(at) if kept == Some(at) => return (Some(at), None, rest.trim()),
         Some(at) if at < from + NEXT_MIN * 60_000 => format!("不到 {NEXT_MIN} 分鐘後"),
         Some(at) if at > from + NEXT_DAYS * 86_400_000 => format!("超過 {NEXT_DAYS} 天後"),
         Some(at) => return (Some(at), None, rest.trim()),
@@ -233,7 +241,7 @@ pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
         let reason = "沒有交判斷或備忘".to_string();
         return Event::Broken { run, reason };
     };
-    let (next_at, next_bad, memo) = next_look(memo, lead.now);
+    let (next_at, next_bad, memo) = next_look(memo, lead.now, lead.next_at);
     let memo = if matches!(memo, "沒有" | "沒有。") {
         ""
     } else {
