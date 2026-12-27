@@ -587,10 +587,15 @@ fn a_job_on_an_open_children_step_does_not_switch() {
         assert_eq!(refused(&job, &old, &new, &How::MoveOn), one);
         assert_eq!(refused(&job, &old, &new, &back("p")), one);
     }
+    // 新版拿掉那格：不另外叫人改用退回，退回也不收。
+    let gone = frozen(&prog("p", "fake-facts"));
+    assert_eq!(refused(&job, &old, &gone, &How::MoveOn), one);
     // 停在照清單開的那格、新版把它改成開著的：照新版接著走會跟狀態對不上。
     let old = table(listed, "");
     let job = stopped(&old.table, Some(vec![kid()]));
-    assert_eq!(refused(&job, &old, &table(open, ""), &How::MoveOn), one);
+    for how in [How::MoveOn, back("p")] {
+        assert_eq!(refused(&job, &old, &table(open, ""), &how), one);
+    }
 }
 
 #[test]

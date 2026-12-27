@@ -130,6 +130,11 @@ fn an_open_children_step_is_walked_as_approved() {
         .lines()
         .find(|l| l.contains("run 開始做"))
         .unwrap_or_else(|| panic!("{out}"));
+    let (_, checked, _) = foreman(&["table", "check", path]);
+    assert!(
+        checked.contains("開著：底下的工作隨時能加，你核准才往下"),
+        "{checked}"
+    );
     assert!(
         entered.ends_with("，底下的工作隨時能加，當成你核准結束"),
         "{entered}"

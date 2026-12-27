@@ -100,7 +100,7 @@ pub enum SwitchProblem {
     NotBehind { step: String, at: Option<String> },
     /// 等子工作時不能退回：這一批子工作還沒結束。
     ChildrenOpen,
-    /// 停在開著的子工作格（或停在照清單開的那格、新版把它改成開著的）：這一版還不能換版。
+    /// 停在開著的子工作格（或停在照清單開的那格、新版把它改成開著的）：往前往後都不能換，離開這格才行。
     OpenStep,
     /// 換過去之後會再做一次只靠紀錄防重做的對外動作。
     RedoOutside { step: String, action: String },
@@ -148,7 +148,7 @@ impl fmt::Display for SwitchProblem {
             ),
             SwitchProblem::OpenStep => write!(
                 f,
-                "它停在開子工作的格子，這格是開著的（底下的工作隨時能加，舊版或新版這樣寫），這一版還不能換版；它照舊版走到結束"
+                "它停在開子工作的格子，這格在舊版或新版寫成開著的（底下的工作隨時能加），停在這格時不能換版；離開這格之後才能換"
             ),
             SwitchProblem::PastOneWay { step } => write!(
                 f,
@@ -330,6 +330,15 @@ pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Ve
     }
     let stopped = stopped_at(&job.status);
     let stopped_name = stopped.and_then(|s| ot.steps.get(s)).map(|s| s.id.clone());
+    // 開著的格子不能照「子工作都結束了」試走；狀態裡的 `open` 是進格時定的，兩版寫的不一樣時換過去會跟新表對不上。
+    // 往前往後都不收，所以在這裡就回、不跟別的一起列：別的會叫人改用另一種也不收的換法。
+    if let Status::WaitingChildren { open, .. } = job.status {
+        let same = |s: &&Step| Some(&s.id) == stopped_name.as_ref();
+        let new_step = nt.steps.iter().find(same).map(|s| &s.body);
+        if open || matches!(new_step, Some(Body::Children { open: true, .. })) {
+            return Err(vec![SwitchProblem::OpenStep]);
+        }
+    }
     let edge = boundary(stopped, ot, nt);
     let edge_name = nt.steps.get(edge).map(|s| s.id.clone());
     let running = matches!(job.status, Status::Running { .. });
@@ -374,14 +383,8 @@ pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Ve
             Some(_) => {}
         },
     }
-    // 開著的格子不能照「子工作都結束了」試走；狀態裡的 `open` 是進格時定的，兩版寫的不一樣時換過去會跟新表對不上。
-    if let Status::WaitingChildren { step, open, .. } = job.status {
-        let opens = |j: &usize| matches!(nt.steps[*j].body, Body::Children { open: true, .. });
-        if open || (matches!(how, How::MoveOn) && map.get(&step).is_some_and(opens)) {
-            problems.push(SwitchProblem::OpenStep);
-        } else if matches!(how, How::MoveBack { .. }) {
-            problems.push(SwitchProblem::ChildrenOpen);
-        }
+    if matches!(how, How::MoveBack { .. }) && matches!(job.status, Status::WaitingChildren { .. }) {
+        problems.push(SwitchProblem::ChildrenOpen);
     }
     for (name, value) in &job.facts {
         if let Some(decl) = nt.facts.get(name)

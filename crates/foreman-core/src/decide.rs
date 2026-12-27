@@ -120,7 +120,7 @@ pub enum Status {
         run: u64,
         /// 開著：底下的工作隨時加，都結束也不自己往下，核准才往下。進格那一刻照表定下，之後只看這裡、不再看表。
         /// 舊資料沒有這一欄；false 時不寫出來，所以舊狀態寫出來一字不差。
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "is_false")]
         open: bool,
     },
     /// 第 `step` 格做到一半被停掉（移出本週）。沒有編號：舊的回報一律不收；按開始從這一格重做，進格次數不變。
@@ -750,6 +750,10 @@ struct Walk<'a> {
     job: Job,
     notes: Vec<Note>,
     effects: Vec<Effect>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 fn broken(detail: String) -> Refusal {

@@ -16,12 +16,13 @@ use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, By, JobId, Move, NewJob, Opening, Shelf, StoreError};
+use foreman::store::{Actor, By, JobId, Move, NewJob, OpenChildren, Opening, Shelf, StoreError};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::snapshot::freeze;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use store_common::new_child;
 use store_common::{bring_in_and_start, drop_job, dump, move_to, send, temp_dir, ticking_clock};
 
 const P: Actor = Actor::Program;
@@ -57,6 +58,23 @@ id = "wrap-up"
 kind = "gate"
 title = "收尾"
 ask = "wrap_up"
+"#;
+
+/// 開著的格子後面一關，退回會再進開著的格子。
+const AGAIN: &str = r#"title = "再來一批"
+name = "again"
+format = 12
+
+[[step]]
+id = "run"
+kind = "children"
+open = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看整體結果"
+reject_to = "run"
 "#;
 
 type TestEngine = Engine<DyingStore, NoHand, DyingOutside>;
@@ -161,12 +179,12 @@ impl World {
         assert_eq!(dump(&self.db), before, "被拒卻寫了東西");
     }
 
-    /// 那次執行收尾的結果與交回的內容。
+    /// 最近那次執行收尾的結果與交回的內容。
     fn run_result(&self, lead: JobId) -> (Option<String>, Option<String>) {
         Connection::open(&self.db)
             .unwrap()
             .query_row(
-                "SELECT result, returned FROM runs WHERE job_id = ?1 AND step = 0",
+                "SELECT result, returned FROM runs WHERE job_id = ?1 AND step = 0 ORDER BY run DESC LIMIT 1",
                 [lead],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -272,6 +290,40 @@ fn one_that_only_has_leftovers_counts_as_finished() {
         .unwrap();
     w.tick(2);
     w.approve(lead).unwrap();
+}
+
+#[test]
+fn coming_back_starts_a_new_batch() {
+    let mut w = World::new("lead-again");
+    let lead = w.open(AGAIN, "統籌");
+    let kid = w.under(lead, AI1, "第一批");
+    drop_job(&w.writer.handle(), kid, "不要了", P).unwrap();
+    w.approve(lead).unwrap();
+    assert_eq!(w.run_result(lead).1.as_deref(), Some(r#"{"cancelled":1}"#));
+    let run = status(&w.db, lead).run().unwrap();
+    let note = "再來".to_string();
+    send(&w.writer.handle(), lead, Event::Reject { run, note }, P).unwrap();
+    w.tick(1);
+    w.approve(lead).unwrap();
+    let again = w.run_result(lead).1;
+    let none = Some(r#"{"cancelled":0}"#);
+    assert_eq!(again.as_deref(), none, "上一批放棄的不算進這一批");
+}
+
+/// 開著的格子不收整批開：那是照清單開的格子才有的要求。
+#[test]
+fn a_whole_batch_is_refused() {
+    let w = World::new("lead-batch");
+    let lead = w.open(LEAD, "統籌");
+    let before = dump(&w.db);
+    let got = w.writer.handle().open_children(OpenChildren {
+        effect: 1,
+        parent: lead,
+        run: run_of(&w.db, lead),
+        children: vec![new_child("子一")],
+    });
+    assert!(matches!(got, Err(StoreError::Refused(_))), "{got:?}");
+    assert_eq!(dump(&w.db), before);
 }
 
 #[test]

@@ -2285,6 +2285,7 @@ fn open_children_stops_there_without_opening_any() {
         entry: 1,
     };
     assert_eq!(w.notes.last(), Some(&entered));
+    assert_eq!(w.job.entries, BTreeMap::from([(0, 1)]));
 }
 
 #[test]
