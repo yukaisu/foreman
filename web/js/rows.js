@@ -588,7 +588,7 @@ export function jobRow(job, slot, ctx) {
   }, stateIcon(job, slot), h('div', {}, l1, l2, extra, rowActs(rs, acts, pick), below));
 }
 
-// 指揮線攤開處的一小列：沒有目標下拉；孫工作寫「上一層 › 這一件」；有去處鈕時多一排。
+// 指揮線攤開處的一小列：沒有目標下拉；孫工作寫「上一層 › 這一件」；有去處鈕時多一排。後端列了〔做到好〕的（統籌工作底下的）跟一般列同一顆，停下的原因也寫。
 function childRow(job, ctx, root) {
   const rs = rowState(job.id);
   const slot = slotOf(job);
@@ -601,6 +601,7 @@ function childRow(job, ctx, root) {
   const btns = [];
   if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '', okText: () => RESTART_OK }));
   else if (slot === 'not_started') btns.push(job.approved_waiting_start === true ? button(ctx, rs, job, 'B63', '開始寫程式', { cls: '' }) : button(ctx, rs, job, 'B33', '開始', { cls: '' }));
+  btns.push(...throughArea(job, ctx, rs));
   const shown = btns.filter(Boolean);
   const pick = pickRow(job, ctx, rs);
   return h('div', { class: `xi${isNew(job, ctx.snapshot) ? ' new' : ''}${unpicked(job) ? ' need' : ''}`, 'data-job': job.id, 'data-slot': slot },
@@ -610,6 +611,7 @@ function childRow(job, ctx, root) {
         h('span', { class: 'hd' }, job.parent && job.parent.id !== root.id ? [job.parent.title, chev(), job.title] : job.title),
         h('span', { class: 'right' }, right.filter(Boolean).map((b) => (typeof b === 'string' ? h('span', { class: 'n' }, b) : b)), prBadge(job), shown.length ? null : rs.res)),
       h('div', { class: 'l2' }, h('span', { class: 'tx' }, say), progress(job, slot)),
+      job.through?.stopped ? h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好，停下來了：${throughStopText(job.through.stopped)}`)) : null,
       rowActs(rs, shown.length ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res) : null, pick)));
 }
 
