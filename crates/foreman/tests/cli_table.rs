@@ -82,6 +82,39 @@ fn a_step_that_may_send_helpers_says_how_many() {
     assert!(!lines[2].contains("小幫手"), "{out}");
 }
 
+/// 會換人審的格子印退回幾次就換；沒寫的不印。
+#[test]
+fn a_review_that_changes_reviewer_says_when() {
+    for (file, id, says) in [
+        (
+            "code-change.toml",
+            "plan-review",
+            Some("退回滿 4 次換一段新對話"),
+        ),
+        (
+            "code-change.toml",
+            "code-review",
+            Some("退回滿 6 次換一段新對話"),
+        ),
+        (
+            "small-fix.toml",
+            "code-review",
+            Some("退回滿 6 次換一段新對話"),
+        ),
+        ("small-fix.toml", "shots", None),
+    ] {
+        let path = examples().join("../../tables").join(file);
+        let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{out}");
+        let line = out
+            .lines()
+            .find(|l| l.contains(&format!("  {id} ")))
+            .unwrap();
+        assert_eq!(line.contains("換一段新對話"), says.is_some(), "{line}");
+        assert!(says.is_none_or(|s| line.contains(s)), "{line}");
+    }
+}
+
 /// 格式 4 的示範表：四個新欄位各印一句，看得出這一格交什麼、讀什麼、改的檔留不留、挑哪些檢查。
 #[test]
 fn format_four_example_shows_what_each_step_gives_reads_and_picks() {

@@ -71,8 +71,9 @@ use super::lessons;
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
     OrderChangesPr, OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots,
-    OrderTitle, Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_ai_said, read_beat,
-    read_finish, read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
+    OrderTitle, Outcome, Quota, RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said,
+    read_beat, read_finish, read_heard, read_json, read_order, run_dir, write_json, write_order,
+    write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -135,7 +136,7 @@ use foreman_core::said::{
     lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
-use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Table, Value};
+use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Step, Table, Value, talk_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -1413,7 +1414,6 @@ impl<V: Services> Watcher<V> {
         let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
         let Body::Ai {
             prompt,
-            conversation,
             model,
             gives_criteria,
             checks_criteria,
@@ -1426,6 +1426,11 @@ impl<V: Services> Watcher<V> {
         else {
             return Err("這一格不是 AI 格子".to_string().into());
         };
+        // 歷史讀不回來就停下，不默默接回前一個 AI：再來一次還是一樣。資料檔其他的錯下一輪再試。
+        let (talk, took_over) = self.talk_now(r, s).map_err(|e| match e {
+            StoreError::BadState { .. } => NoOrder::Stop(e.to_string()),
+            e => NoOrder::Later(e.to_string()),
+        })?;
         let frozen = self
             .reader
             .frozen(&r.row.fingerprint)
@@ -1599,7 +1604,7 @@ impl<V: Services> Watcher<V> {
                 .map(|f| f.reason.clone())
                 .collect(),
             model: model.clone(),
-            conversation: Some(conversation.clone()),
+            conversation: Some(talk),
             beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ai: Launch {
                 kind: self.config.ai_kind,
@@ -1666,7 +1671,31 @@ impl<V: Services> Watcher<V> {
             helpers: *helpers,
             watch,
             pr_title,
+            took_over,
         })
+    }
+
+    /// 這一格現在要接哪段對話；換過人的多帶一段說明。派工單與「你在編輯器開著這段對話」都看這裡，不各算一次。
+    /// 沒寫 `fresh_after` 的不讀歷史。換版前那份表讀不出來時，那幾段歷史會略過，換人次數會少算、接回較早的對話：很少見，接受。
+    fn talk_now(&self, r: &Readable, s: &Step) -> Result<(String, Option<TookOver>), StoreError> {
+        let Body::Ai {
+            conversation,
+            fresh_after: Some(after),
+            ..
+        } = &s.body
+        else {
+            let name = match &s.body {
+                Body::Ai { conversation, .. } => conversation.clone(),
+                _ => s.id.clone(),
+            };
+            return Ok((name, None));
+        };
+        let turn = self.reader.walked(&r.row)?.turn(&s.id);
+        let took_over = (turn.swaps > 0).then_some(TookOver {
+            after: *after,
+            first: turn.first,
+        });
+        Ok((talk_name(conversation, turn.swaps), took_over))
     }
 
     /// 把登記的教訓檔抄進 AI 的資料夾（`lessons.rs`）；這一格不給的只刪掉上一格留的那份。
@@ -2371,10 +2400,10 @@ impl<V: Services> Watcher<V> {
         let sessions = self.config.editor_sessions.clone()?;
         let name = (readable.table.as_ref())
             .and_then(|t| t.steps.get(step))
-            .and_then(|s| match &s.body {
-                Body::Ai { conversation, .. } => Some(conversation.clone()),
-                _ => None,
-            })?;
+            .filter(|s| matches!(s.body, Body::Ai { .. }))
+            // 歷史讀不回來這裡不擋：緊接著組派工單時會停下說明。
+            .and_then(|s| self.talk_now(readable, s).ok())
+            .map(|(name, _)| name)?;
         let id = read_talks(&self.config.run_root, job).ok()?.remove(&name)?;
         match editor::check(&sessions, &id) {
             Editor::Closed => {
@@ -4292,6 +4321,14 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
             && let Some(said) = want.as_str()
         {
             *want = github::issue::name_it(said, n).into();
+        }
+        // 接手審的 AI 說不過時寫的「卡在哪、建議」：不放進 `order.lines`，那會變成說「過」時也非交不可。
+        // 拿掉的話停下那張卡沒有這句，tests/review_swap.rs 會紅。
+        if order.took_over.is_some() && matches!(finish.outcome, Outcome::Failed { .. }) {
+            let asks = (form.summary.lines().into_iter()).find(|(n, _)| n == "asks");
+            if let Some(asks) = asks.filter(|_| !order.lines.iter().any(|l| l == "asks")) {
+                out.lines.push(asks);
+            }
         }
         if !form.deleted_tests.is_empty() {
             let deleted = serde_json::json!(form.deleted_tests);

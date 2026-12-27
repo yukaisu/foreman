@@ -1,5 +1,5 @@
 # foreman table walk tables/code-change.toml --given touches_ui=false --given risk=low --set changed_lines=30 --fail plan-review=1 --fail checks=1 --reject confirm-ok=1 --reject approve-merge=1 --set guarded= --set ci_files=abc --set ui_changed=false
-code-change：25 格，收進 11 個檔，指紋 aa68823a498b
+code-change：25 格，收進 11 個檔，指紋 c91dbb899dfe
 假工作帶的資料：開工作時給 risk="low"、touches_ui=false；程式格子算出 changed_lines=30、ci_files="abc"、guarded=""、ui_changed=false
   1  開始走
   2  第 1 格 open-workspace 開始做（第 1 次進這一格，執行編號 1），由程式做（動作 open-workspace）
@@ -24,7 +24,7 @@ code-change：25 格，收進 11 個檔，指紋 aa68823a498b
  21  第 8 格 check-plan-words 開始做（第 1 次進這一格，執行編號 9），由程式做（動作 check-words）
  22  第 8 格 check-plan-words 過了
  23  第 9 格 plan-review 開始做（第 1 次進這一格，執行編號 10），由 AI 做
- 24  第 9 格 plan-review 不過，退回第 7 格 plan（第 1 次，最多 3 次）：假的不過（--fail 的第 1 次）
+ 24  第 9 格 plan-review 不過，退回第 7 格 plan（第 1 次，最多 7 次）：假的不過（--fail 的第 1 次）
  25  第 7 格 plan 開始做（第 2 次進這一格，執行編號 11），由 AI 做
  26  第 7 格 plan 交了完成條件 1 條（草稿，核准時鎖住）
  27  第 7 格 plan 過了

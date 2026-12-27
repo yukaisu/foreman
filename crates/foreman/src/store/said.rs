@@ -282,6 +282,8 @@ pub struct LineRow {
     pub run: i64,
     pub value: String,
     pub at: Millis,
+    /// 寫這句的那次執行的結果（`runs.result`）；還沒結束、查不到那次執行是空的。
+    pub result: Option<String>,
 }
 
 impl Reader {

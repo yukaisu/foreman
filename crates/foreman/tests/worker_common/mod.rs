@@ -131,6 +131,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         helpers: 0,
         watch: None,
         pr_title: None,
+        took_over: None,
     }
 }
 

@@ -16,10 +16,12 @@ use foreman::worker::line::{
 use foreman::worker::message::{
     AI_SAID_FILE, AiError, AiKind, AiSaid, BEAT_FILE, BadForm, Beat, ChatLine, CollectKind,
     CriteriaSaid, Finish, FormSaid, Heard, HeardFile, HeardId, Launch, ORDER_FILE, Order, Outcome,
-    RESULT_FILE, ReadError, SaidCheck, SaidText, append_ai_said, chat_uuid, parse_heard_id,
-    prompt_uuid, read_ai_said, read_beat, read_finish, read_heard, read_order, read_says, run_dir,
-    write_beat, write_finish, write_heard, write_order, write_say,
+    RESULT_FILE, ReadError, SaidCheck, SaidText, TookOver, append_ai_said, chat_uuid,
+    parse_heard_id, prompt_uuid, read_ai_said, read_beat, read_finish, read_heard, read_order,
+    read_says, run_dir, write_beat, write_finish, write_heard, write_order, write_say,
 };
+use foreman::worker::parts::TOOK_OVER_TITLE;
+use foreman::worker::run::prompt_text;
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value;
@@ -76,6 +78,7 @@ fn an_order() -> Order {
         helpers: 0,
         watch: None,
         pr_title: None,
+        took_over: None,
     }
 }
 
@@ -512,6 +515,28 @@ fn old_messages_without_new_fields_still_read() {
     assert_eq!(read_finish(&dir).unwrap().unwrap().conversation_id, None);
 }
 
+/// 接手審的那段：第一次多兩點（從頭審、逐條交代），之後幾次只有開頭與後兩點；沒換過人的題目一字不多。
+#[test]
+fn the_new_reviewer_is_told_what_to_do() {
+    let mut order = an_order();
+    let plain = prompt_text(&order);
+    assert!(!plain.contains(TOOK_OVER_TITLE));
+    let mut ask = |first| {
+        order.took_over = Some(TookOver { after: 4, first });
+        prompt_text(&order)
+    };
+    let (first, later) = (ask(true), ask(false));
+    for text in [&first, &later] {
+        assert!(text.contains("前一個審的 AI 累計退回 4 次還沒過，換你審。"));
+        assert!(text.contains("標準跟平常一樣"));
+        assert!(text.contains("這句不要寫進 reason"));
+        assert_eq!(text.matches("少了測試").count(), 1, "前一個的原因只印一次");
+    }
+    for only_first in ["從頭審一遍", "那裡的每一條"] {
+        assert!(first.contains(only_first) && !later.contains(only_first));
+    }
+}
+
 #[test]
 fn new_fields_are_written_when_set_and_read_back() {
     let dir = temp_dir("new-fields");
@@ -522,6 +547,10 @@ fn new_fields_are_written_when_set_and_read_back() {
     order.interrupted = true;
     order.explain = true;
     order.helpers = 4;
+    order.took_over = Some(TookOver {
+        after: 6,
+        first: true,
+    });
     order.wait_after_result_ms = Some(300);
     order.outage_wait_ms = Some(0);
     order.collect = CollectKind::Git;
@@ -536,6 +565,7 @@ fn new_fields_are_written_when_set_and_read_back() {
         r#""interrupted":true"#,
         r#""explain":true"#,
         r#""helpers":4"#,
+        r#""took_over":{"after":6,"first":true}"#,
         r#""wait_after_result_ms":300"#,
         r#""outage_wait_ms":0"#,
         r#""collect":"git""#,

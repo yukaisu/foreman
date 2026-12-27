@@ -231,7 +231,7 @@
 | `kind` | 代號 | 上表之一（`revision` 除外） |
 | `blocks_ai` | 真假或 null | 這件事沒處理，AI 是不是做不下去；null＝不知道（讀不出來）。選一個時 AI 程式可能還在、停在那題等，所以這時 `ai.running` 可能同時是 true |
 | `since` | 時間或 null | 從什麼時候開始等你；畫面算「等了多久」 |
-| `asks` | 字串或 null | 它在問什麼（AI 寫）；只給這一次停下的：你上次回應之前問的、寫它的那次執行開始之後有關卡被條件跳過的（問句問的是它後面第一個關卡，那關跳過了就沒問你）、失敗或在選一個時不是那次執行寫的，都給 null。null 時畫面照種類寫：停在八種關卡（流程本來就要你點頭的地方）的寫那關的固定句，`confirm_direction` 寫「方向寫好了，等你確認」、`confirm_start` 寫「要改什麼寫好了，等你按開始」、`mockup` 寫「示意圖畫好了，等你看」、`approve_plan` 寫「計畫寫好了，等你核准」、`first_take` 寫「AI 寫好了，等你看」、`scope` 寫「超出小修範圍，先停下了」（這一類 `asks` 一律是 null：是程式算出來停的，AI 最後那句問的是別的事）、`ci_files` 寫「改到 GitHub 自動跑的設定，推上去前等你看」（`asks` 也一律是 null，同一個理由）、`merge` 寫「做完了，等你決定要不要合併」；其他寫「AI 停下來了，沒寫原因；打開摘要看它做到哪」；例外是 `failed`：`detail.raw` 有字時是控制程式自己停下的（檢查時好時壞、逾時這類），列上寫「停下了：」接 `raw` 第一行。`choose` 的標題不用這句，寫現在能選那題的 `text`（見「`held`」），全部都在等時寫最後選的那題的 `text`，沒有題目時才用這句 |
+| `asks` | 字串或 null | 它在問什麼（AI 寫）；只給這一次停下的：你上次回應之前問的、寫它的那次執行開始之後有關卡被條件跳過的（問句問的是它後面第一個關卡，那關跳過了就沒問你）、失敗或在選一個時不是那次執行寫的、停在關卡時寫它的那次執行結果是不過的，都給 null。null 時畫面照種類寫：停在八種關卡（流程本來就要你點頭的地方）的寫那關的固定句，`confirm_direction` 寫「方向寫好了，等你確認」、`confirm_start` 寫「要改什麼寫好了，等你按開始」、`mockup` 寫「示意圖畫好了，等你看」、`approve_plan` 寫「計畫寫好了，等你核准」、`first_take` 寫「AI 寫好了，等你看」、`scope` 寫「超出小修範圍，先停下了」（這一類 `asks` 一律是 null：是程式算出來停的，AI 最後那句問的是別的事）、`ci_files` 寫「改到 GitHub 自動跑的設定，推上去前等你看」（`asks` 也一律是 null，同一個理由）、`merge` 寫「做完了，等你決定要不要合併」；其他寫「AI 停下來了，沒寫原因；打開摘要看它做到哪」；例外是 `failed`：`detail.raw` 有字時是控制程式自己停下的（檢查時好時壞、逾時這類），列上寫「停下了：」接 `raw` 第一行。`choose` 的標題不用這句，寫現在能選那題的 `text`（見「`held`」），全部都在等時寫最後選的那題的 `text`，沒有題目時才用這句 |
 | `other` | 代號或 null | `kind` 是 `other` 時的種類，其他時候 null |
 | `more` | 代號陣列 | 同一件還有哪幾類也在等你，照上表順序；沒有就是空陣列。列上只畫 `kind` 那一類 |
 | `detail` | 物件或 null | 依類別不同，見下表 |
@@ -243,7 +243,7 @@
 | `kind` | `detail` |
 |---|---|
 | `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
-| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged, merge_doubt}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、又沒給 B24，而且 `pr.others` 有還沒審過的、或停在沒做完（`why_stopped` 寫 `not_finished`）而 `pr.others` 不是空的（審過的合併前也會再查一次金鑰）時，畫面把〔放行重跑〕（B21）當主要按鈕，說明寫「從頭再查一次」；「AI 改不到別人推的」只在有還沒審過的時候寫；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫；`merge_doubt` 是清資料夾那格刪東西前問 GitHub 的結果：`not_merged` 說還沒合併、`unseen` 問不到，其他停下是 null。有值時畫面不寫「程式已經合併」（資料檔的 `pr.state` 這時可能還寫 `merged`） |
+| `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged, merge_doubt}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文，審查退回次數用完、步驟表又寫了退回幾次就換人時，程式在後面空一行接「中途換過沒參與的 AI 重新審，還是沒過。」（真的換過才有）與〔重試〕、放棄、〔對話〕三條路；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、又沒給 B24，而且 `pr.others` 有還沒審過的、或停在沒做完（`why_stopped` 寫 `not_finished`）而 `pr.others` 不是空的（審過的合併前也會再查一次金鑰）時，畫面把〔放行重跑〕（B21）當主要按鈕，說明寫「從頭再查一次」；「AI 改不到別人推的」只在有還沒審過的時候寫；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫；`merge_doubt` 是清資料夾那格刪東西前問 GitHub 的結果：`not_merged` 說還沒合併、`unseen` 問不到，其他停下是 null。有值時畫面不寫「程式已經合併」（資料檔的 `pr.state` 這時可能還寫 `merged`） |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
 | `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
 | `child_cancelled` | `{count}`：幾件子工作被取消 |
@@ -862,7 +862,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `want` | 字串或 null | 你要的：方向確認時 AI 讀到的需求；核准計畫時 `intended` 還是 null，畫面拿它當「原本想做」 |
 | `how` | 陣列或 null | 怎麼做（或打算怎麼做），一步一個字串 |
 | `not_doing` | 字串或 null | 不做什麼 |
-| `review_note` | 字串或 null | 審查一句：審了幾輪、還剩什麼；跟面板 `review` 那份全文同一次交的，那份是 null 時這句也是 null |
+| `review_note` | 字串或 null | 審查一句：審了幾輪、還剩什麼；審的 AI 換過人時，程式在前面接「（每累計退回 6 次就換一個 AI 審，換過 1 次。）」（AI 沒寫那句時只有這段）；跟面板 `review` 那份全文同一次交的，那份是 null 時這句也是 null |
 | `outcome` | 字串或 null | 做完你會看到什麼 |
 | `changes` | 字串或 null | 改了什麼（合併前） |
 | `deleted` | 陣列 | 寫程式的 AI 說刪掉的測試 `[{test, why}]`，同一個測試只留最後一次說的；沒說過是空陣列 |

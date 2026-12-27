@@ -1,7 +1,8 @@
-# 正式用的小修步驟表（格式 9）：改 150 行以內、不改 .github/ 與專案登記的檢查腳本的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕；
+# 正式用的小修步驟表（格式 14）：改 150 行以內、不改 .github/ 與專案登記的檢查腳本的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕；
 # 會動到版面的多按一次〔示意圖可以〕。改到畫面的都由另一個 AI 拍改完的樣子，合併那張卡看得到。
 # 欄位的意思見 examples/tables/code-change.toml；格式 4～7 多的欄位見同資料夾的 format4-demo.toml、leftovers-demo.toml。
-# 格式 9 只多一件事：gives 收 "shots"（改完的畫面，手機與桌機寬度各至少一張，少了停在那格）。
+# 格式 14 用到 fresh_after（審不過累計退回幾次就換一個 AI 審），見 code-change.toml 檔頭。
+# 格式 9 多一件事：gives 收 "shots"（改完的畫面，手機與桌機寬度各至少一張，少了停在那格）。
 # 格式 8 沒有新欄位，關卡的 ask 多三個值，這份都用到：
 #   confirm_start  看完「要改什麼、怎樣算做完」按〔開始〕，算等你；只收網頁按的
 #   over_size      改太多行：能照樣做完，只問一次（核准過就不再停）；不收退回
@@ -9,7 +10,7 @@
 # 跟 code-change.toml 同名的格子寫法一樣，改那邊時看這邊要不要一起改；提示詞是自己一份（prompts/small/），
 # 裡面「副本開始…副本結束」圈起來的段落從手冊原樣複製，不在這裡改。
 
-format = 9
+format = 14
 name = "small-fix"
 title = "小修：說清楚要改什麼、實作、審查、合併"
 style = "style/writing.md"
@@ -197,8 +198,9 @@ reads = ["brief", "implement"]
 gives = ["review"]
 checks_criteria = true
 # 不寫 when：沒有計畫，幾行都審
-# 審不過退回 AI 修，第 6 次還不過才停下等你；為什麼是 5 次、什麼時候調，見 code-change.toml 審程式那格。
-on_fail = { back_to = "implement", max = 5 }
+# 審不過退回 AI 修，累計 6 次換一個沒參與的 AI 審，第 10 次還不過才停下等你；為什麼是這兩個數、什麼時候調，見 code-change.toml 審程式那格。
+on_fail = { back_to = "implement", max = 9 }
+fresh_after = 6
 progress = "review"
 
 [[step]]

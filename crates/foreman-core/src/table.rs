@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～13 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～14 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -6,7 +6,7 @@
 //! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
 
 use crate::actions;
-use crate::said::{LEFTOVERS, MOCKUP, SHOTS, TAKE, TEXT_KINDS, reviews};
+use crate::said::{LEFTOVERS, MOCKUP, REVIEW, SHOTS, TAKE, TEXT_KINDS, reviews};
 use std::collections::BTreeMap;
 use std::fmt;
 use toml::Value as Raw;
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -62,6 +62,16 @@ pub const FORMAT4_STEP_KEYS: &[&str] = &["label"];
 pub const FORMAT13_AI_KEYS: &[&str] = &["helpers"];
 /// `helpers` 的上限。擋手滑，不是建議值；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_HELPERS: i64 = 6;
+/// 格式 14 起，AI 格子多准的欄位：審查這一格不過、累計第幾次退回之後，下一次換一段新對話（換一個沒參與的 AI 審）。
+/// 為什麼要加：現有欄位只能「一直同一段對話」或「一直換」，表達不出「先讓同一個 AI 跟，講不攏才換人」。
+pub const FORMAT14_AI_KEYS: &[&str] = &["fresh_after"];
+/// 換過人的對話名：第 `n` 個 AI 用 `<表裡的名字>#<n>`，第一個用原名。查表時擋別格取這種名字（`Checker::fresh_after`）。
+pub fn talk_name(conversation: &str, swaps: u32) -> String {
+    match swaps {
+        0 => conversation.to_string(),
+        n => format!("{conversation}#{}", n.saturating_add(1)),
+    }
+}
 pub const PICK_KEYS: &[&str] = &["paths", "run"];
 /// 能寫 `pick` 的那個動作。
 pub const RUN_CHECKS: &str = "run-checks";
@@ -187,6 +197,14 @@ impl Step {
         matches!(&self.body, Body::Ai { gives, .. } if reviews(gives))
     }
 
+    /// 這一格累計退回幾次就換一個沒參與的 AI 審；沒寫、不是 AI 格子是空的。
+    pub fn fresh_after(&self) -> Option<u32> {
+        match &self.body {
+            Body::Ai { fresh_after, .. } => *fresh_after,
+            _ => None,
+        }
+    }
+
     /// 給人看的格子名：寫了 `label` 用它，關卡用 `title`，其他用 `id`。網頁的改版報告與改版通知都只經過這裡取格子名。
     pub fn shown_name(&self) -> &str {
         if let Some(l) = &self.label {
@@ -246,6 +264,8 @@ pub enum Body {
         keeps_changes: bool,
         /// 這一格的 AI 每次執行最多派幾個小幫手（格式 13 起；之前與沒寫一律 0，不准派）。
         helpers: u32,
+        /// 這一格不過、第幾次退回之後換一段新對話（格式 14 起；之前與沒寫一律 `None`，不換）。
+        fresh_after: Option<u32>,
     },
     Program {
         action: String,
@@ -389,6 +409,8 @@ problem_codes! {
     BadTimeout,
     /// `helpers` 不在 1 到 `MAX_HELPERS`，或寫在亂來那一輪用的表（`redteam`）。
     BadHelpers,
+    /// `fresh_after` 不在 1 到 `on_fail.max`、那一格沒寫 `on_fail` 或不交審查，或那段對話跟別格共用、撞名。
+    BadFreshAfter,
     /// `reject_to` 指不到格子。
     RejectToUnknown,
     /// `reject_to` 不是前面的格子。
@@ -742,6 +764,8 @@ struct Outline {
     wraps: bool,
     /// 這一格寫了哪些欄位。
     keys: Vec<String>,
+    /// AI 格子用哪段對話（沒寫就是 id）；別種格子、讀不出來是 `None`。
+    talk: Option<String>,
 }
 
 impl Outline {
@@ -754,11 +778,16 @@ impl Outline {
         let label = text("id").unwrap_or_default();
         let action = text("action");
         let gives = step.get("gives").map_or(Some(Vec::new()), names);
+        let kind = text("kind").filter(|k| KINDS.iter().any(|(name, _)| name == k));
+        let talk = (kind.as_deref() == Some("ai"))
+            .then(|| text("conversation").or_else(|| text("id")))
+            .flatten();
         let keys = step.as_table().into_iter().flat_map(toml::Table::keys);
         Outline {
             id: Some(label.clone()).filter(|id| !id.trim().is_empty()),
             label,
-            kind: text("kind").filter(|k| KINDS.iter().any(|(name, _)| name == k)),
+            kind,
+            talk,
             sets: step.get("sets").map_or(Some(Vec::new()), names),
             leftovers: gives.iter().flatten().any(|g| g == LEFTOVERS),
             wraps: text("ask").as_deref() == Some(WRAP_UP),
@@ -784,7 +813,7 @@ struct Decl {
 }
 
 struct Checker<'a> {
-    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～9 的欄位准不准。
+    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定新格式的欄位准不准。
     format: u32,
     /// 表頭寫了 `redteam = true`：亂來那一輪的題目清單沒涵蓋小幫手，格子不准寫 `helpers`。
     redteam: bool,
@@ -1058,6 +1087,8 @@ impl Checker<'_> {
                 Some(12)
             } else if FORMAT13_AI_KEYS.contains(&key) {
                 Some(13)
+            } else if FORMAT14_AI_KEYS.contains(&key) {
+                Some(14)
             } else {
                 None
             };
@@ -1076,6 +1107,7 @@ impl Checker<'_> {
                 || (is_ai && FORMAT3_AI_KEYS.contains(&key))
                 || (is_ai && FORMAT4_AI_KEYS.contains(&key))
                 || (is_ai && FORMAT13_AI_KEYS.contains(&key))
+                || (is_ai && FORMAT14_AI_KEYS.contains(&key))
                 || (is_program && FORMAT4_PROGRAM_KEYS.contains(&key))
                 || (is_program && FORMAT5_PROGRAM_KEYS.contains(&key))
                 || (is_children && FORMAT12_CHILDREN_KEYS.contains(&key))
@@ -1598,6 +1630,7 @@ impl Checker<'_> {
         let reads = self.reads(i, t);
         let keeps_changes = self.flag(t, "keeps_changes", 4);
         let helpers = self.helpers(t);
+        let fresh_after = self.fresh_after(i, t, on_fail.as_ref(), &gives);
         let conversation = conversation.or(id.map(str::to_string))?;
         Some(Body::Ai {
             prompt: prompt?,
@@ -1611,7 +1644,58 @@ impl Checker<'_> {
             reads,
             keeps_changes,
             helpers,
+            fresh_after,
         })
+    }
+
+    /// `fresh_after`（格式 14 起）：沒寫是 `None`。格式 14 以前寫了，前面已經報「格式 14 才有的欄位」，這裡不再讀。
+    /// 對話不能跟別格共用：換掉的會是兩格的對話，另一格也跟著忘了前面做過什麼。
+    fn fresh_after(
+        &mut self,
+        i: usize,
+        t: &toml::Table,
+        on_fail: Option<&BackTo>,
+        gives: &[String],
+    ) -> Option<u32> {
+        if self.format < 14 {
+            return None;
+        }
+        let n = self.integer(t, "", "fresh_after", false)?;
+        let mut bad = Vec::new();
+        match on_fail {
+            Some(b) if !(1..=i64::from(b.max)).contains(&n) => bad.push(format!(
+                "fresh_after 寫 {n}，只能是 1 到 {}（on_fail.max）",
+                b.max
+            )),
+            // 寫了卻讀不出來的，`on_fail` 那一筆已經報了。
+            None if !t.contains_key("on_fail") => {
+                bad.push("寫 fresh_after 的格子要有 on_fail：不會退回就沒有第幾次".to_string());
+            }
+            _ => {}
+        }
+        if !gives.iter().any(|g| g == REVIEW) {
+            bad.push(format!(
+                "fresh_after 只能寫在交審查的格子（gives 有 \"{REVIEW}\"）"
+            ));
+        }
+        if let Some(mine) = self.outline.get(i).and_then(|o| o.talk.clone()) {
+            let taken = format!("{mine}#");
+            let clash = (self.outline.iter().enumerate())
+                .filter(|(k, _)| *k != i)
+                .find(|(_, o)| {
+                    (o.talk.as_deref()).is_some_and(|c| c == mine || c.starts_with(&taken))
+                });
+            if let Some((k, _)) = clash {
+                bad.push(format!(
+                    "寫 fresh_after 的格子要自己一段對話：第 {} 格也用 \"{mine}\"，或用了 \"{taken}\" 開頭的名字（換人時程式會取這種名字）",
+                    k + 1
+                ));
+            }
+        }
+        for detail in bad {
+            self.add(ProblemCode::BadFreshAfter, "fresh_after", detail);
+        }
+        u32::try_from(n).ok()
     }
 
     /// `helpers`（格式 13 起）：沒寫是 0。寫 0 也算錯：不准派就不要寫，不留兩種寫法。

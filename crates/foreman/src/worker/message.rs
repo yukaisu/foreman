@@ -208,6 +208,19 @@ pub struct Order {
     /// PR 標題要照專案登記的格式：交 PR 說明的格子、專案登記了才有，題目多幾行（`github/title.rs` 的 `ask`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_title: Option<OrderTitle>,
+    /// 前一個審的 AI 一直不過、換這個接手審：題目多一段（`parts.rs`），結果是不過時多收一句「卡在哪、建議」（`watch.rs` 的 `said_of`）。
+    /// 沒換過人（舊版控制程式寫的也是）是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_over: Option<TookOver>,
+}
+
+/// 接手審的 AI 要知道的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TookOver {
+    /// 累計退回幾次就換人（步驟表 `fresh_after`）。
+    pub after: u32,
+    /// 換來之後第一次審；之後幾次是同一段對話接著審。
+    pub first: bool,
 }
 
 /// 派工單帶的 PR 標題規則。

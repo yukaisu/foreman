@@ -72,8 +72,11 @@ fn old_small_fix() -> Snapshot {
     let text = parts.join("[[step]]");
     let mut facts: Vec<&str> = text.split("[facts.").collect();
     facts.retain(|f| !f.starts_with("needs_mockup]") && !f.starts_with("ui_changed]"));
-    let text = (facts.join("[facts."))
-        .replace("format = 9", "format = 8")
+    let joined = facts.join("[facts.");
+    let text = joined.replace("format = 14", "format = 8");
+    assert_ne!(text, joined, "沒換到格式號的話，測的會是新表");
+    let text = text
+        .replace("\nfresh_after = 6\n", "\n")
         .replace("sets = [\"needs_mockup\"]\n", "")
         .replace(", \"ui_changed\"]", "]");
     freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
@@ -1073,10 +1076,12 @@ fn general_without(gone: &[(&str, &str)]) -> Snapshot {
         text = text.replace(&format!(", \"{fact}\""), "");
         assert!(!text.contains(&format!("\"{fact}\"")), "{text}");
         if *step == "ci-ok" {
-            // 格式 9 還沒有小幫手那一欄。
-            let old = text.replace("format = 13", "format = 9");
+            // 格式 9 還沒有小幫手、換人審那兩欄。
+            let old = text.replace("format = 14", "format = 9");
             assert_ne!(old, text);
-            let lines = old.lines().filter(|l| !l.starts_with("helpers = "));
+            let lines = old
+                .lines()
+                .filter(|l| !l.starts_with("helpers = ") && !l.starts_with("fresh_after = "));
             text = lines.map(|l| format!("{l}\n")).collect();
         }
     }
