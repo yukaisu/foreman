@@ -42,7 +42,7 @@ pub fn read(
     // 面板放的那份審查是換過人才審出來的：（滿幾次就換, 換過幾次）。
     let swapped = (table.as_ref().zip(walked.as_ref()).zip(review)).and_then(|((t, w), v)| {
         let step = t.steps.get(v.step)?;
-        let swaps = w.turn(&step.id).swaps;
+        let swaps = w.turn(&step.id).reviewed();
         let after = step.fresh_after()?;
         (swaps > 0).then_some((after, swaps))
     });

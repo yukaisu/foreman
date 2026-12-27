@@ -69,6 +69,8 @@ pub struct Extra {
     pub tests: Option<Tests>,
     /// 還沒結束那次執行的「卡在哪」（`runs.retry`）；沒在重試、或讀壞了是 `None`。
     pub retry: Option<RetryNote>,
+    /// 停在審查不過時，接手審的 AI 換過幾個（`Snap::swaps_at_stop`）；組整包時另外填，`new` 一律給 0。
+    pub swaps: u32,
 }
 
 /// 畫面要的每一句，與提醒裡怎麼叫它：頁頂是給人看的，不寫資料檔裡的英文名。

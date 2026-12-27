@@ -65,7 +65,7 @@ pub const MAX_HELPERS: i64 = 6;
 /// 格式 14 起，AI 格子多准的欄位：審查這一格不過、累計第幾次退回之後，下一次換一段新對話（換一個沒參與的 AI 審）。
 /// 為什麼要加：現有欄位只能「一直同一段對話」或「一直換」，表達不出「先讓同一個 AI 跟，講不攏才換人」。
 pub const FORMAT14_AI_KEYS: &[&str] = &["fresh_after"];
-/// 換過人的對話名：第 `n` 個 AI 用 `<表裡的名字>#<n>`，第一個用原名。查表時擋別格取這種名字（`fresh_rules`）。
+/// 換過人的對話名：第 `n` 個 AI 用 `<表裡的名字>#<n>`，第一個用原名。查表時擋別格取這種名字（`Checker::fresh_after`）。
 pub fn talk_name(conversation: &str, swaps: u32) -> String {
     match swaps {
         0 => conversation.to_string(),

@@ -215,7 +215,10 @@ fn jobs(
     for read in reads {
         let id = job::id_of(read);
         let side = sides.remove(&id).unwrap_or_default();
-        let extra = Extra::new(id, &side, &mut bad);
+        let mut extra = Extra::new(id, &side, &mut bad);
+        if let Read::Ok(r) = read {
+            extra.swaps = s.swaps_at_stop(r)?;
+        }
         // 做到好停在合併的原因：只有真的停在那裡的才查（一件一次，不是每件都查）。
         let at_merge = {
             let seen = job::seen(read, &side, now);

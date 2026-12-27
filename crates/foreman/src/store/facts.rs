@@ -34,6 +34,11 @@ pub struct Turn {
 }
 
 impl Turn {
+    /// 換來的 AI 真的審過幾個：剛換、還沒審完一次的不算。畫面寫「換過幾次」都看這個。
+    pub fn reviewed(self) -> u32 {
+        self.swaps.saturating_sub(u32::from(self.first))
+    }
+
     /// 記一次退回。`nth` 是第幾次，`after` 是當時那份表寫的第幾次就換。
     /// 用「到了」不用「剛好等於」：做到一半換到數字比較小的表也要真的換。
     fn went_back(&mut self, nth: u32, after: Option<u32>) {

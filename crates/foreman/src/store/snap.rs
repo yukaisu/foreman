@@ -12,6 +12,7 @@ use super::{
     HistoryRow, ItemRow, JobId, Millis, Read, Readable, ReportRow, RunRow, StoreError, ThroughStop,
     UpgradeRow,
 };
+use foreman_core::decide::{Status, Why};
 use foreman_core::said::{MOCKUP, SHOTS};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::Table;
@@ -346,6 +347,23 @@ impl<'a> Snap<'a> {
             Err(StoreError::BadState { .. }) => Ok(None),
             other => other.map(Some),
         }
+    }
+
+    /// 停在審查不過時，接手審的 AI 換過幾個；別種停下、不換人的格子不讀歷史，一律 0。
+    pub fn swaps_at_stop(&self, r: &Readable) -> Result<u32, StoreError> {
+        let Status::WaitingYou {
+            step,
+            why: Why::Failed { .. },
+            ..
+        } = &r.row.job.status
+        else {
+            return Ok(0);
+        };
+        let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
+        let Some(step) = step.filter(|s| s.fresh_after().is_some()) else {
+            return Ok(0);
+        };
+        Ok((self.walked(r)?).map_or(0, |w| w.turn(&step.id).reviewed()))
     }
 
     /// 面板認格子用的步驟表。做完的工作平常不帶（`Readable::table`），這裡另讀：不讀的話，審查全文與那一句在合併之後就不見了。

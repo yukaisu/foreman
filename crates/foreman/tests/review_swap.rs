@@ -278,6 +278,22 @@ impl Walk {
     }
 }
 
+/// 〔做到好〕開著的話，停在合併會是因為什麼。
+fn through(w: &Walk) -> Option<ThroughStop> {
+    let db = Connection::open(&w.f.db).unwrap();
+    // 這裡的 PR 是假的：補一筆「可合、就是最後做出來那一版」，只剩審過沒要看。
+    db.execute_batch(
+        "INSERT OR REPLACE INTO prs (job_id, number, url, state, head, latest, others, updated_at) \
+             VALUES (1, 1, 'https://github.com/a/b/pull/1', 'mergeable', 'a1', 1, '[]', 1)",
+    )
+    .unwrap();
+    let row = w.f.row(w.job);
+    let table = store_common::readable(w.f.reader().job(w.job).unwrap().unwrap())
+        .table
+        .unwrap();
+    through_stop(&db, w.job, &table, &row.job).unwrap()
+}
+
 fn same(name: &str, n: usize) -> Vec<String> {
     vec![name.to_string(); n]
 }
@@ -457,20 +473,6 @@ fn a_swap_loosens_nothing_about_what_may_merge() {
         }
         a
     });
-    let stop = |w: &Walk| {
-        let db = Connection::open(&w.f.db).unwrap();
-        // 這裡的 PR 是假的：補一筆「可合、就是最後做出來那一版」，只剩審過沒要看。
-        db.execute_batch(
-            "INSERT OR REPLACE INTO prs (job_id, number, url, state, head, latest, others, updated_at) \
-             VALUES (1, 1, 'https://github.com/a/b/pull/1', 'mergeable', 'a1', 1, '[]', 1)",
-        )
-        .unwrap();
-        let row = w.f.row(w.job);
-        let table = store_common::readable(w.f.reader().job(w.job).unwrap().unwrap())
-            .table
-            .unwrap();
-        through_stop(&db, w.job, &table, &row.job).unwrap()
-    };
     w.until("start-ok");
     w.approve();
     for _ in 0..600 {
@@ -480,10 +482,10 @@ fn a_swap_loosens_nothing_about_what_may_merge() {
         w.f.tick_after(1_000);
     }
     assert_eq!(w.talks("implement").len(), 8);
-    assert_eq!(stop(&w), Some(ThroughStop::NotReviewed));
+    assert_eq!(through(&w), Some(ThroughStop::NotReviewed));
     assert_eq!(w.stop().0, "approve-merge");
     let look = ThroughStop::LookFirst("要：改到登入".to_string());
-    assert_eq!(stop(&w), Some(look), "審過了，剩前一個 AI 說要先看");
+    assert_eq!(through(&w), Some(look), "審過了，剩前一個 AI 說要先看");
 }
 
 /// 舊表停在第 6 次、改版時換到新表：其實沒換過人，不寫換過；〔重試〕那句照寫。
@@ -501,8 +503,60 @@ fn a_job_stopped_on_the_old_table_never_claims_a_swap() {
         w.f.sql("SELECT count(*) FROM lines WHERE name = 'asks'"),
         ["0"]
     );
+    // 新表的次數比已經退回的還少，也一樣沒換過。
     w.switch(&new);
     assert_eq!(w.raw(), format!("{}\n\n{WAYS}", refused(6)));
+    w.switch(&swap_text(&new, "fresh_after = 6\n", "fresh_after = 4\n"));
+    assert_eq!(w.raw(), format!("{}\n\n{WAYS}", refused(6)));
+}
+
+/// 剛換人、換來的還沒審完就停在別格：面板放的還是前一個 AI 的審查，不寫換過。
+#[test]
+fn the_note_waits_until_the_new_reviewer_has_reviewed() {
+    let mut one = ai(|s, _| s == "code-review");
+    let mut w = walk("waits", &formal(SMALL), move |o| {
+        if o.step_name == "implement" && o.entry == 7 {
+            return Answer::failed("做不出來", full(o));
+        }
+        one(o)
+    });
+    assert_eq!(w.past("start-ok").0, "implement");
+    assert_eq!(w.note(), "code-review第 6 次寫的review_note");
+}
+
+/// 換來的 AI 第一次就說過、你在合併退回：改完還沒再審不算審過；再審是同一個 AI，不再叫它從頭逐條交代。
+#[test]
+fn after_a_pass_the_new_reviewer_is_no_longer_new_and_a_change_needs_review() {
+    let mut w = walk(
+        "passed",
+        &formal(SMALL),
+        ai(|s, n| s == "code-review" && n <= 6),
+    );
+    assert_eq!(w.past("start-ok").0, "approve-merge");
+    assert_ne!(through(&w), Some(ThroughStop::NotReviewed), "審過了");
+    let row = w.f.row(w.job);
+    let run = row.job.status.run().unwrap();
+    let note = "欄名改短一點".to_string();
+    let by = Actor::Web { seen: row.version };
+    send(&w.f.h, w.job, Event::Reject { run, note }, by).unwrap();
+    for _ in 0..600 {
+        // 改完、正在推上去之前的檢查：還沒輪到審程式。
+        if let Status::Running { step, .. } = w.f.status(w.job)
+            && w.talks("implement").len() == 8
+            && w.f.step_name(w.job, step) != "implement"
+        {
+            break;
+        }
+        w.f.tick_after(1_000);
+    }
+    assert_eq!(w.talks("code-review").len(), 7, "還沒再審");
+    assert_eq!(through(&w), Some(ThroughStop::NotReviewed));
+    assert_eq!(w.stop().0, "approve-merge");
+    assert_eq!(w.talks("code-review")[6..], same("code-reviewer#2", 2));
+    let first: Vec<_> = (w.took_over("code-review")[6..].iter())
+        .map(|t| t.unwrap().first)
+        .collect();
+    assert_eq!(first, [true, false]);
 }
 
 /// 做到一半換到「比較少次就換人」的表：已經退回的次數超過了，下一次退回之後要真的換人，卡片那句才不是假的。
