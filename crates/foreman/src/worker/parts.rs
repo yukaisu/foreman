@@ -90,6 +90,12 @@ pub fn push(text: &mut String, order: &Order) {
     if let Some(b) = &order.brief {
         push_goal(text, b, order);
     }
+    // 叫統籌工作的 AI 起來看：題目是現算的那一份，其他段都不印；「這一格要交的」照印，補交時會叫它看那段。
+    if let Some(lead) = &order.lead {
+        super::lead::push(text, lead);
+        push_gives(text, order);
+        return;
+    }
     let no_changes = order.brief.as_ref().is_some_and(|b| b.no_changes);
     let last_rule = last_rule(&order.gives, no_changes);
     push_chat(text, &order.chat, last_rule);

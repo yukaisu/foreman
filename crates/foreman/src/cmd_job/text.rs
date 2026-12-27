@@ -14,7 +14,7 @@ use crate::store::{
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
-use foreman_core::decide::{Note, Skip, Status, Why};
+use foreman_core::decide::{Note, Skip, Status, WakeWhy, Why, wake_again_after};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
@@ -215,6 +215,18 @@ pub fn where_at(r: &Readable, w: Option<&Waiting>, steps: &Steps) -> String {
 /// 統籌工作底下的一件：編號（右對齊 4 格）、停在哪、標題。換行換成空格，一件只佔一行。
 pub fn child_line(id: JobId, status: &str, title: &str) -> String {
     format!("{id:>4}  {status} · {title}").replace(['\r', '\n'], " ")
+}
+
+/// 為什麼叫 AI 起來看，一句。歷史與題目共用。
+pub fn wake_why(why: &[WakeWhy]) -> String {
+    let all: Vec<String> = (why.iter())
+        .map(|w| match w {
+            WakeWhy::Ended { job } => format!("工作 {job} 結束了"),
+            WakeWhy::Said { .. } => "使用者說了話".to_string(),
+            WakeWhy::AllDone => "底下的工作全部結束了".to_string(),
+        })
+        .collect();
+    all.join("、")
 }
 
 /// 誰收的。
@@ -445,6 +457,27 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             from: Some(from),
             to: Some(to),
         } => format!("主線從「{from}」改成「{to}」"),
+        Note::WakeStarted { why, .. } => format!("叫 AI 起來看：{}", wake_why(why)),
+        Note::WakeResumed { .. } => "接著看（同一次）".to_string(),
+        Note::WakeDone {
+            judged, memo, cut, ..
+        } => {
+            let mut s = format!("AI 看完了：{judged}");
+            if !memo.is_empty() {
+                s.push_str(&format!("\n  留給下次：{memo}"));
+            }
+            if *cut {
+                s.push_str("（備忘太長，後面截掉了）");
+            }
+            s
+        }
+        Note::WakeFailed { nth, reason, .. } => {
+            let next = match wake_again_after(*nth) {
+                Some(m) => format!("{m} 分鐘後再試"),
+                None => "先不試，等有新的事再叫".to_string(),
+            };
+            format!("這次沒看成（第 {nth} 次）：{reason}。{next}")
+        }
         Note::ChildAdded { job, title } => format!("底下加了工作 {job}「{title}」"),
         Note::Detached { from, title, why } => {
             format!("從工作 {from}「{title}」底下拿出來：{why}")

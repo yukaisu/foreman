@@ -67,6 +67,7 @@ use super::collect::base_dir;
 use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
 use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
+use super::lead;
 use super::lessons;
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
@@ -128,7 +129,7 @@ const COLLECT_CHANGES: &str = "collect-changes";
 const OPEN_WORKSPACE: &str = "open-workspace";
 const OPEN_BRANCH: &str = "open-branch";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
-use foreman_core::decide::{Event, Refusal, Status};
+use foreman_core::decide::{Event, Refusal};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
@@ -136,7 +137,7 @@ use foreman_core::said::{
     lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
-use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Step, Table, Value, talk_name};
+use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, talk_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -870,7 +871,7 @@ impl<V: Services> Watcher<V> {
                 return Dispatch::NotYet;
             }
         };
-        if readable.row.job.status != (Status::Running { step, run }) {
+        if !readable.row.job.is_running(step, run) {
             return Dispatch::Done;
         }
         // 不另外判「現在該不該動」：在跑的工作資料檔保證在本週、按過開始（003 的觸發器擋），
@@ -1098,6 +1099,10 @@ impl<V: Services> Watcher<V> {
                         .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
                 })
                 .map(|()| self.config.program_argv.clone()),
+            // 叫起來看的那次：這張派工單已經寫過（起工人時系統回錯、其實晚一點才起）就照用，印的與記的才是同一批。
+            Ok(_) if ours && matches!(read_order(&dir), Ok(Some(o)) if o.lead.is_some()) => {
+                Ok(self.config.worker_argv.clone())
+            }
             Ok(work) => self
                 .order(readable, t, opened, work, seen.interrupted, seen.retried)
                 .and_then(|o| {
@@ -1415,6 +1420,9 @@ impl<V: Services> Watcher<V> {
             return Err(NoOrder::Stop(REDTEAM_ONLY_STAGE.to_string()));
         }
         let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
+        if let Body::Children { wake: Some(w), .. } = &s.body {
+            return self.wake_order(r, t, opened_at, work, interrupted, (s, w));
+        }
         let Body::Ai {
             prompt,
             model,
@@ -1690,6 +1698,81 @@ impl<V: Services> Watcher<V> {
             watch,
             pr_title,
             took_over,
+            lead: None,
+        })
+    }
+
+    /// 叫統籌工作的 AI 起來看的派工單：每次叫醒開新對話，題目現算。只看不改檔：不准問、不派小幫手、不取回、不比改檔清單。
+    fn wake_order(
+        &mut self,
+        r: &Readable,
+        t: Ticket,
+        opened_at: Option<Millis>,
+        work: PathBuf,
+        interrupted: bool,
+        (s, w): (&Step, &WakeSpec),
+    ) -> Result<Order, NoOrder> {
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let frozen = self.reader.frozen(&r.row.fingerprint).map_err(later)?;
+        let prompt = (frozen.files.get(&w.prompt))
+            .ok_or_else(|| format!("凍結裡沒有提示詞 {}", w.prompt))?
+            .clone();
+        let (lead, chat) = lead::brief(&self.reader, r).map_err(later)?;
+        let watch = self.watch_for(t.job, &work, true).map_err(NoOrder::Later)?;
+        Ok(Order {
+            format: FORMAT,
+            job: t.job,
+            run: t.run,
+            step: t.step,
+            step_name: s.id.clone(),
+            entry: t.entry,
+            prompt,
+            feedback: Vec::new(),
+            model: w.model.clone(),
+            conversation: Some(wake_talk(t.step, t.entry)),
+            beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
+            ai: Launch {
+                kind: self.config.ai_kind,
+                argv: self.ai_argv().map_err(NoOrder::Later)?,
+                env: self.config.ai_env.clone(),
+                env_remove: self.config.ai_env_remove.clone(),
+                guard: self.guard_spec(&work).map_err(NoOrder::Later)?,
+                no_model_rules: self.config.no_model_rules,
+                cwd: Some(work),
+            },
+            opened_at,
+            interrupted,
+            wait_after_result_ms: self.config.wait_after_result_ms,
+            outage_wait_ms: self.config.outage_wait_ms,
+            account_limit_ms: None,
+            account_every_ms: None,
+            collect: CollectKind::Off,
+            check_files: false,
+            retried: false,
+            control: None,
+            restore: false,
+            criteria: None,
+            gives_criteria: false,
+            checks_criteria: false,
+            brief: None,
+            reads: Vec::new(),
+            gives: vec![HANDOFF.to_string()],
+            lines: Vec::new(),
+            avoid: Vec::new(),
+            staging: None,
+            quota_pause: self.config.quota_pause,
+            answers: Vec::new(),
+            may_ask: false,
+            chat,
+            waiting_words: Vec::new(),
+            rules_note: self.config.rules_note,
+            check_first: false,
+            explain: false,
+            helpers: 0,
+            watch,
+            pr_title: None,
+            took_over: None,
+            lead: Some(lead),
         })
     }
 
@@ -2422,10 +2505,14 @@ impl<V: Services> Watcher<V> {
         let sessions = self.config.editor_sessions.clone()?;
         let name = (readable.table.as_ref())
             .and_then(|t| t.steps.get(step))
-            .filter(|s| matches!(s.body, Body::Ai { .. }))
-            // 歷史讀不回來這裡不擋：緊接著組派工單時會停下說明。
-            .and_then(|s| self.talk_now(readable, s).ok())
-            .map(|(name, _)| name)?;
+            .and_then(|s| match &s.body {
+                // 歷史讀不回來這裡不擋：緊接著組派工單時會停下說明。
+                Body::Ai { .. } => self.talk_now(readable, s).ok().map(|(name, _)| name),
+                Body::Children { wake: Some(_), .. } => {
+                    Some(wake_talk(step, readable.row.job.wake.entry))
+                }
+                _ => None,
+            })?;
         let id = read_talks(&self.config.run_root, job).ok()?.remove(&name)?;
         match editor::check(&sessions, &id) {
             Editor::Closed => {
@@ -2695,9 +2782,12 @@ impl<V: Services> Watcher<V> {
         self.sent.retain(|k| open.contains(k));
         self.blocked_since.retain(|k, _| open.contains(k));
         // 被擋的只留還在等起工人的（有一次還沒結束、還沒借出的執行）；交給網頁那份。
+        // 等子工作那一列本來就沒有工人，不算：算的話統籌工作看完之後，擋下的原因會一直留著。
+        // 讀不到就當沒有（多留一輪無妨）。拿掉 tests/lead_wake_flow.rs `what_held_it_back_is_cleared_when_it_stops` 會紅。
+        let resting = self.reader.waiting_runs().unwrap_or_default();
         let waiting: BTreeSet<JobId> = runs
             .iter()
-            .filter(|r| r.worker.is_none())
+            .filter(|r| r.worker.is_none() && !resting.contains(&(r.job, r.run)))
             .map(|r| r.job)
             .collect();
         self.blocked.retain(|job, _| waiting.contains(job));
@@ -3648,7 +3738,8 @@ impl<V: Services> Watcher<V> {
             return;
         }
         match read_order(dir) {
-            Ok(Some(o)) if !reviews(&o.gives) => {}
+            // 叫起來看的那次也不送：途中說的留給下一次。
+            Ok(Some(o)) if !reviews(&o.gives) && o.lead.is_none() => {}
             Ok(_) => return,
             Err(e) => {
                 return self.error(format!(
@@ -4050,6 +4141,17 @@ fn before_plan_ok(table: &Table, step: usize) -> bool {
     (0..=step).all(|s| gate_ask(ask_at(table, s)) != GateAsk::Kind(GateKind::ApprovePlan))
 }
 
+/// 第 `step` 格第 `entry` 次進格（走到那格算 1，第一次叫醒是 2）的對話名（帶格子，一張表有兩格開著時才不會撞名）：每次都是新的一段，同一次中途被砍再起接同一段。
+fn wake_talk(step: usize, entry: u32) -> String {
+    format!("wake-{step}-{entry}")
+}
+
+/// 對話名是第幾格、第幾次進格叫醒的；不是叫醒的那種是 `None`。
+pub fn wake_entry(name: &str) -> Option<(usize, u32)> {
+    let (step, entry) = name.strip_prefix("wake-")?.split_once('-')?;
+    Some((step.parse().ok()?, entry.parse().ok()?))
+}
+
 /// 前面一格交的換成派工單的長相。
 fn order_read(h: Handed) -> OrderRead {
     OrderRead {
@@ -4244,6 +4346,11 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
     if let Some(other) = finish.run.filter(|r| *r != run) {
         let reason = format!("結果檔寫的執行編號是 {other}，不是 {run}");
         return (Event::Broken { run, reason }, None);
+    }
+    if let Some(lead) = order.and_then(|o| o.lead.as_ref())
+        && matches!(finish.outcome, Outcome::Passed { .. })
+    {
+        return (lead::done(run, &finish, lead), None);
     }
     let mut said = order.map(|o| Said::Gave(said_of(&finish, o)));
     // 問了幾題：資料檔那層拿它對一起交的題目（沒派工單就沒題目，那邊不收）。

@@ -212,6 +212,43 @@ pub struct Order {
     /// 沒換過人（舊版控制程式寫的也是）是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_over: Option<TookOver>,
+    /// 叫統籌工作的 AI 起來看才有（`lead.rs`）：題目改印這一份，結果是過時記成看過 `seen`。舊工人讀到沒有這欄照舊。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<LeadBrief>,
+}
+
+/// 叫統籌工作的 AI 起來看的題目要印的，都排成文字了；`seen` 不印，看成時照它記。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LeadBrief {
+    pub title: String,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    #[serde(default)]
+    pub about: Option<String>,
+    /// 這次為什麼叫。
+    pub why: String,
+    /// 底下每件一行；太多時看過、結束了的只寫幾件。
+    pub under: Vec<String>,
+    /// 最近的調整（加一件、拿出去、改先後），舊的在前。
+    #[serde(default)]
+    pub changes: Vec<String>,
+    #[serde(default)]
+    pub memo: Option<String>,
+    /// 你說過、上次看成時已經讀過的；舊的在前。
+    #[serde(default)]
+    pub said: Vec<String>,
+    /// 上次看成之後說的。
+    #[serde(default)]
+    pub fresh: Vec<String>,
+    /// `said` 裡只印開頭的有幾句、整句沒印的有幾句。
+    #[serde(default)]
+    pub cut: usize,
+    #[serde(default)]
+    pub left_out: usize,
+    /// AI 最近說的幾段。
+    #[serde(default)]
+    pub ai_said: Vec<String>,
+    pub seen: foreman_core::decide::WakeSeen,
 }
 
 /// 接手審的 AI 要知道的。

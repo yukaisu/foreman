@@ -6,6 +6,7 @@
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）七個檔，後六個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
+//! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
 mod apply;
 pub(crate) mod aside;
@@ -20,6 +21,7 @@ pub mod risk;
 pub mod said;
 pub mod schema;
 pub mod snap;
+mod wake;
 pub mod writer;
 
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。

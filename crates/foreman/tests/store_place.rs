@@ -419,6 +419,7 @@ fn state(status: Status) -> String {
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        wake: Default::default(),
         plan_held: false,
     })
     .unwrap()

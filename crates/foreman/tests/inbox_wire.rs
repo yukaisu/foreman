@@ -635,6 +635,7 @@ fn applied() -> Applied {
     Applied {
         version: 4,
         job: Job {
+            wake: Default::default(),
             status: Status::Done,
             facts: BTreeMap::from([("n".to_string(), Value::Int(1))]),
             lists: BTreeMap::new(),
