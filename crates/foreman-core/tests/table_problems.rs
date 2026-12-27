@@ -313,7 +313,6 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
             BadHelpers,
             Some(1),
         ),
-        (t11(&format!("{A}helpers = 4\n")), FieldNotAllowed, Some(1)),
         (t(&format!("{A}{G}reject_to = \"nowhere\"\n")), RejectToUnknown, Some(2)),
         (t(&format!("{G}reject_to = \"g\"\n{A}")), RejectToNotEarlier, Some(1)),
         (t(&format!("{G}reject_to = \"a\"\n{A}")), RejectToNotEarlier, Some(1)),
@@ -807,6 +806,18 @@ fn helpers_are_read_into_the_table() {
     let gate = "[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"核准\"\nhelpers = 4\n";
     let problems = check(&t13(gate)).unwrap_err();
     assert_eq!(problems[0].detail, "gate 這種格子不能寫 helpers");
+    // 早一號的表寫了要說改成 13，不能當合格、又默默當成不准派。
+    let early = text.replace("format = 13", "format = 12");
+    let problems = check(&early).unwrap_err();
+    assert_eq!(
+        problems[0].code,
+        ProblemCode::FieldNotAllowed,
+        "{problems:#?}"
+    );
+    assert!(
+        problems[0].detail.contains("把 format 改成 13"),
+        "{problems:#?}"
+    );
 }
 
 #[test]
@@ -938,7 +949,7 @@ fn unknown_format_says_which_formats_are_known() {
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12、13"),
         "{problems:#?}"
     );
 }
