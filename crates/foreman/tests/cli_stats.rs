@@ -62,6 +62,7 @@ fn site(test: &str) -> Site {
             lessons: None,
             pr_title: None,
             keep_running: None,
+            only_you: None,
         };
         w.handle()
             .set_project(project, foreman::store::By::Cli)

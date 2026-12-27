@@ -269,3 +269,73 @@ fn a_job_ai_running_commands_in_a_unit_is_refused_even_after_clearing_its_env() 
     assert_eq!(code, 2, "{said}");
     assert!(said.contains("不收：這是工作裡的 AI 下的指令"), "{said}");
 }
+
+/// 控制程式開著時，編輯器裡的 AI 送來的登記一樣只能加、不能減「改到就等本人按合併」的檔；本人都可以。
+/// 拿掉 `serve::to_store` 帶「是不是本人」那段這支紅（沒開的那條路見 `cli_project.rs`）。
+#[test]
+fn an_editor_ai_cannot_shorten_the_files_that_wait_for_you_through_the_channel() {
+    let s = Site::new("inbox-who-only-you");
+    let repo = s.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "一",
+        ],
+    ] {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+    }
+    let set = |who: &str, more: &[&str]| {
+        let o = Command::new(BIN)
+            .args([
+                "project", "set", "demo", "--local", "--branch", "main", "--path",
+            ])
+            .arg(&repo)
+            .args(more)
+            .arg("--db")
+            .arg(&s.db)
+            .env("HOME", &s.dir)
+            .env("XDG_DATA_HOME", &s.dir)
+            .env("FOREMAN_TEST_AS", who)
+            .output()
+            .unwrap();
+        let both = [o.stdout, o.stderr].concat();
+        (o.status.code().unwrap(), String::from_utf8(both).unwrap())
+    };
+    let now = || {
+        let p = Reader::open(&s.db).unwrap().project("demo").unwrap();
+        p.unwrap().only_you.map(|v| v.join(" "))
+    };
+    let (code, said) = set("person", &["--only-you", "a.txt"]);
+    assert_eq!(code, 0, "{said}");
+    let _d = s.daemon();
+    let (code, said) = set("editor", &["--only-you", "a.txt,b.txt"]);
+    assert_eq!((code, now().as_deref()), (0, Some("a.txt b.txt")), "{said}");
+    for (more, gone) in [
+        (&["--only-you", "b.txt"][..], "a.txt"),
+        (&["--no-only-you"][..], "a.txt、b.txt"),
+    ] {
+        let (code, said) = set("editor", more);
+        assert_eq!(code, 2, "{said}");
+        let want = format!("不收：這樣登記之後，改到 {gone} 就不會等使用者按〔合併〕了。");
+        assert!(said.contains(&want), "{said}");
+        assert_eq!(now().as_deref(), Some("a.txt b.txt"), "不收卻寫了");
+    }
+    let (code, said) = set("person", &["--no-only-you"]);
+    assert_eq!((code, now()), (0, None), "{said}");
+}

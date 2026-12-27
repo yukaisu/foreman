@@ -158,6 +158,7 @@ fn registered(name: &str, file: &Path) -> Project {
         lessons: Some(file.to_str().unwrap().to_string()),
         pr_title: None,
         keep_running: None,
+        only_you: None,
     }
 }
 

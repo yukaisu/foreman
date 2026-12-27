@@ -1383,6 +1383,7 @@ fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
         lessons: None,
         pr_title: None,
         keep_running: None,
+        only_you: None,
     };
     writer.handle().set_project(demo, By::Program).unwrap();
     store_common::mark_checked(&db, "demo");

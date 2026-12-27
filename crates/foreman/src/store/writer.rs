@@ -41,6 +41,7 @@ use super::{
     probe,
 };
 use crate::engine::program::github::issue;
+use crate::only_you;
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -162,7 +163,7 @@ enum Request {
         SyncSender<Result<Dropped, StoreError>>,
     ),
     /// 登記專案（同名的整列換掉）。不動工作、不發通知。
-    SetProject(Box<(Project, By)>, SyncSender<Result<(), StoreError>>),
+    SetProject(Box<(Project, By, bool)>, SyncSender<Result<(), StoreError>>),
     /// 專案自動開的小修改回要等你按〔開始〕；回有沒有這個專案。只有人會做。
     AutoStartOff(String, SyncSender<Result<bool, StoreError>>),
     /// 打開網頁按鈕；關掉並讓配過的全部作廢（回作廢幾個）；存一把新鑰匙的指紋（按鈕關著就不存、回 `false`）。
@@ -637,8 +638,14 @@ impl Handle {
     }
 
     /// 登記專案：同名的整列換掉。不動任何工作，不發通知。
+    /// 當成不是使用者本人下的：一定要本人按合併的檔只能加、不能少。
     pub fn set_project(&self, p: Project, by: By) -> Result<(), StoreError> {
-        self.ask(|reply| Request::SetProject(Box::new((p, by)), reply))
+        self.set_project_as(p, by, false)
+    }
+
+    /// 同上；`person` 是使用者本人在自己的終端機下的，那份清單才改得短。
+    pub fn set_project_as(&self, p: Project, by: By, person: bool) -> Result<(), StoreError> {
+        self.ask(|reply| Request::SetProject(Box::new((p, by, person)), reply))
     }
 
     /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`、什麼都不寫。
@@ -910,9 +917,9 @@ fn serve(
                 });
             }
             Request::SetProject(p, reply) => {
-                let (p, _) = *p;
+                let (p, _, person) = *p;
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
-                let result = set_project(&conn, clock(), &p);
+                let result = set_project(&mut conn, clock(), &p, person);
                 out.answer(reply, result, |()| Vec::new());
             }
             Request::AutoStartOff(project, reply) => {
@@ -2590,21 +2597,37 @@ fn drop_trial(
 }
 
 /// 登記專案：同名的整列換掉，記下登記的時間。登記的內容有一欄變了就清掉查過的結果（那是查舊的那份得到的）；
-/// 都沒變就留著，重複登記不用重查；只改了哪些算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式也留著（跟跑不跑得起來無關）。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
+/// 都沒變就留著，重複登記不用重查；只改了哪些算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式、一定要本人按合併的檔也留著（跟跑不跑得起來無關）。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
 /// 拿掉 tests/project_check.rs「改了登記就要重查」會紅。
-fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreError> {
+/// 一定要本人按合併的檔會變少（`only_you::lost`）、又不是本人下的（`person`）就不收、什麼都不寫。查跟寫在同一筆交易：
+/// 分開的話，中間別人剛加的那幾項會被默默蓋掉。拿掉 tests/cli_project.rs 與 tests/inbox_who.rs 會紅。
+fn set_project(
+    conn: &mut Connection,
+    now: Millis,
+    p: &Project,
+    person: bool,
+) -> Result<(), StoreError> {
     let mark: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
     if mark == crate::cmd_stage::STAGE_ID {
         crate::cmd_stage::practice_only(p).map_err(StoreError::Inbox)?;
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let lost = only_you::lost(&super::read::projects_in(&tx)?, p);
+    if !person && !lost.is_empty() {
+        return Err(StoreError::Inbox(format!(
+            "{}這樣登記之後，改到 {} 就不會等使用者按〔合併〕了。清單改短、換到別的 GitHub repo 只收使用者本人：請他在自己的終端機下這個指令。",
+            crate::who::REFUSED,
+            lost.join("、")
+        )));
     }
     // 不用等人按〔開始〕的設定只跟著同一個 repo：小修從遠端抓、往遠端推，只比位置的話，換掉遠端就能讓它在別的 repo 開工。
     const SAME_REPO: &str = "path IS excluded.path AND remote IS excluded.remote";
     const SAME: &str = "path IS excluded.path AND remote IS excluded.remote AND branch IS excluded.branch \
          AND checks IS excluded.checks AND pick IS excluded.pick";
-    conn.execute(
+    tx.execute(
         &format!(
-            "INSERT INTO projects (name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+            "INSERT INTO projects (name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
              ON CONFLICT(name) DO UPDATE SET \
                check_state = CASE WHEN {SAME} THEN check_state END, \
                check_found = CASE WHEN {SAME} THEN check_found END, \
@@ -2613,7 +2636,7 @@ fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreE
                path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
                checks = excluded.checks, pick = excluded.pick, ui_paths = excluded.ui_paths, \
                lessons = excluded.lessons, pr_title = excluded.pr_title, \
-               keep_running = excluded.keep_running, updated_at = excluded.updated_at"
+               keep_running = excluded.keep_running, only_you = excluded.only_you, updated_at = excluded.updated_at"
         ),
         rusqlite::params![
             p.name,
@@ -2626,9 +2649,11 @@ fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreE
             p.lessons,
             p.pr_title,
             list_text(&p.keep_running)?,
+            list_text(&p.only_you)?,
             now
         ],
     )?;
+    tx.commit()?;
     Ok(())
 }
 

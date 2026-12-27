@@ -41,6 +41,7 @@ pub mod inbox;
 pub mod load;
 pub mod local_repo;
 pub mod notify;
+pub mod only_you;
 pub mod outbound;
 pub mod paused_work;
 pub mod read_file;

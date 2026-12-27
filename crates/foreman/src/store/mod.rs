@@ -566,12 +566,16 @@ pub struct Project {
     /// 換檔時不用等的程式（一直開著的；寫法同 `ui_paths`）；`None` 是沒登記，不會有空清單。用法見 `local_repo/update.rs` 的 `unused`。
     #[serde(default)]
     pub keep_running: Option<Vec<String>>,
+    /// 改到就一定要使用者本人按〔合併〕的檔；`None` 是沒登記，不會有空清單。寫法與怎麼比見 `only_you.rs`。
+    #[serde(default)]
+    pub only_you: Option<Vec<String>>,
 }
 
 impl Project {
     /// 照現在登記的內容再登記一次要打的字（`set 名字 --path …`，值已經加好引號）。主分支與遠端沒給會重新從 repo 讀，
     /// 所以一律帶上：少帶 `--local`，只用本機的專案會變成連遠端。
     /// 教訓檔不帶：位置沒變本來就沿用，帶了的話，那份檔剛好不見時整行會被退回。
+    /// 一定要本人按合併的檔也不帶：一律沿用，帶了的話，之後加長了、照舊的那行再打一次會變成改短。
     pub fn set_words(&self) -> Vec<String> {
         let mut words = vec!["set".to_string(), shell_word(&self.name)];
         let mut flag = |name: &str, value: &str| {

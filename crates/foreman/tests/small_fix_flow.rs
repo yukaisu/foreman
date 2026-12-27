@@ -133,6 +133,7 @@ fn rig(name: &str, ui: Option<&[&str]>, ai: impl FnMut(&Order) -> Answer + 'stat
         lessons: None,
         pr_title: None,
         keep_running: None,
+        only_you: None,
         ..r.site.project()
     };
     r.h.set_project(project, By::Cli).unwrap();

@@ -164,6 +164,7 @@ impl Rig {
             lessons: None,
             pr_title: None,
             keep_running: None,
+            only_you: None,
         };
         self.h.set_project(p, By::Program).unwrap();
     }

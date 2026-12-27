@@ -89,6 +89,7 @@ pub const USAGE: &str = "用法：
                   [--checks <腳本> | --no-checks] [--pick <路徑,路徑>=<種類,種類>… | --no-pick]
                   [--ui-paths <路徑,路徑> | --no-ui] [--lessons <檔> | --no-lessons]
                   [--pr-title conventional | --no-pr-title] [--keep-running <路徑,路徑> | --no-keep-running]
+                  [--only-you <路徑,路徑> | --no-only-you]
                                       告訴控制程式這個專案的 repo 在哪（每個專案一次；同名的換掉）。沒給的從 repo 讀：
                                       主分支看 origin/HEAD，遠端看 origin；--local 表示不用遠端。工人起的 AI 下這個指令不收
                                       --pick web/=web：改到這些路徑時先跑檢查腳本的這幾種，過了再全跑；沒登記就全跑
@@ -96,7 +97,8 @@ pub const USAGE: &str = "用法：
                                       --lessons <檔>：以前踩過的坑記在這份檔（在 repo 外面也行），寫方向、寫計畫、實作、審查的 AI 開工時拿得到一份
                                       --pr-title conventional：PR 標題由 AI 照「type(範圍): 描述」寫，程式查過才開 PR；沒登記就用工作標題
                                       --keep-running bin/：一直開著的程式放這裡，合併後更新你電腦上那份時不等它們跑完；其他 python、uv 程式照舊等
-                                      --checks、--pick、--ui-paths、--lessons、--pr-title、--keep-running 沒給就沿用上次的。有檢查腳本的，登記好會自己開一件工作查它跑不跑得起來
+                                      --only-you 'hooks/,bin/wf*'：改到這些檔的工作一定停在合併，等你本人在網頁按；* 不跨資料夾。編輯器裡的 AI 只能加、不能減
+                                      --checks、--pick、--ui-paths、--lessons、--pr-title、--keep-running、--only-you 沒給就沿用上次的。有檢查腳本的，登記好會自己開一件工作查它跑不跑得起來
   foreman project check <專案>        在全新的資料夾裡查一次套件裝不裝得起來、測試過不過；查過才開得了會改程式的工作
   foreman project auto-start <專案> --off
                                       程式從剩下的事自動開的小修，改回要等你按〔開始〕（沒動過的本來就要等；不收 --on）

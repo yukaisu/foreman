@@ -614,6 +614,162 @@ fn programs_not_waited_for_are_registered_kept_and_dropped() {
     assert!(!list().contains("換檔時不用等"), "{}", list());
 }
 
+/// 改到就等你本人按合併的檔：登記、列出、沒給沿用、換位置照樣沿用、清得掉、只改它不重查；寫錯的、對不到檔的整筆不登記。
+#[test]
+fn files_that_wait_for_you_are_registered_and_kept() {
+    let s = site("only-you");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let set_at = |path: &str, more: &[&str]| {
+        let base = ["project", "set", "demo", "--path", path];
+        s.run(&[&base[..], more].concat())
+    };
+    let set = |more: &[&str]| set_at(repo, more);
+    let project = || {
+        let r = foreman::store::read::Reader::open(&s.db).unwrap();
+        r.project("demo").unwrap().unwrap()
+    };
+    let now = || project().only_you.map(|k| k.join(" "));
+    let list = || s.run(&["project", "list"]).out;
+
+    let o = set(&["--checks", "scripts/check.sh"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(!o.out.contains("改到就等你"), "{}", o.out);
+    assert!(!list().contains("改到就等你"), "{}", list());
+
+    let o = set(&["--only-you", "scripts/,README*"]);
+    let said = "改到就等你本人按〔合併〕：scripts/、README*\n";
+    assert!(o.out.contains(said), "{}{}", o.out, o.err);
+    // 跑檢查要用的沒變：正在查的那件照用，不另開一件。
+    assert!(o.out.contains("正在查跑不跑得起來：工作 1"), "{}", o.out);
+    let shown = "，改到就等你本人按〔合併〕 scripts/、README*，畫面";
+    assert!(list().contains(shown), "{}", list());
+
+    // 還沒進主分支的檔對不到：工作資料夾裡有也不算。
+    std::fs::write(s.repo.join("new.txt"), "新\n").unwrap();
+    for (given, why) in [
+        ("/etc/passwd", "--only-you 的「/etc/passwd」不行"),
+        (
+            "scripts/../README.md",
+            "--only-you 的「scripts/../README.md」不行",
+        ),
+        ("scripts/,,x", "--only-you 的「」不行"),
+        ("", "--only-you 的「」不行"),
+        ("**", "--only-you 的「**」不行"),
+        (
+            "scripts/,README*,scirpts/",
+            "--only-you 的 scirpts/ 在主分支 main 上對不到任何檔",
+        ),
+        (
+            "new.txt",
+            "--only-you 的 new.txt 在主分支 main 上對不到任何檔",
+        ),
+        ("*.sh", "--only-you 的 *.sh 在主分支 main 上對不到任何檔"),
+    ] {
+        let o = set(&["--only-you", given]);
+        assert_eq!(o.code, Some(2), "{given}：{}", o.out);
+        assert!(o.err.contains(why), "{given}：{}", o.err);
+        assert_eq!(now().as_deref(), Some("scripts/ README*"), "{given}");
+    }
+    let o = set(&["--only-you", "scripts/", "--no-only-you"]);
+    assert!(
+        o.err.contains("--only-you 與 --no-only-you 只能給一個"),
+        "{}",
+        o.err
+    );
+
+    let o = set(&["--no-ui"]);
+    assert!(o.out.contains(said), "沒給就沿用：{}", o.out);
+    // 照貼的那行不帶它：之後加長了，再貼一次舊的會變成改短。
+    assert!(!project().set_words().join(" ").contains("--only-you"));
+    set(&["--only-you", "scripts/"]);
+    assert_eq!(now().as_deref(), Some("scripts/"), "給了就整份換掉");
+    // 原本就有的不再查：檔之後刪了，照舊的登記還收。
+    git(&s.repo, &["rm", "-q", "-r", "scripts"]);
+    git(&s.repo, &["commit", "-q", "-m", "刪掉"]);
+    git(&s.repo, &["push", "-q", "origin", "main"]);
+    let o = set(&["--no-checks", "--only-you", "scripts/,README.md"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+
+    // 換位置照樣沿用，對不到檔的說一聲；清掉要明講。
+    let o = set_at(alone, &["--local", "--branch", "trunk"]);
+    assert_eq!(
+        now().as_deref(),
+        Some("scripts/ README.md"),
+        "{}{}",
+        o.out,
+        o.err
+    );
+    assert!(
+        o.out
+            .contains("這幾項在新的 repo 對不到檔：scripts/、README.md。"),
+        "{}",
+        o.out
+    );
+    let o = set_at(alone, &["--local", "--branch", "trunk", "--no-only-you"]);
+    assert_eq!((o.code, now()), (Some(0), None), "{}", o.err);
+    assert!(!list().contains("改到就等你"), "{}", list());
+}
+
+/// 編輯器裡的 AI 加得了、減不了；減的那次整筆不寫。同一個 repo 另取名字登記，看得到、也算進原本那份。
+/// 控制程式開著的那條路見 `inbox_who.rs`。
+#[test]
+fn an_editor_ai_can_only_add_files_that_wait_for_you() {
+    let s = site("only-you-who");
+    let repo = s.repo.to_str().unwrap();
+    let set = |who: &str, name: &str, more: &[&str]| {
+        let base = ["project", "set", name, "--path", repo];
+        let mut cmd = s.command(&[&base[..], more].concat());
+        cmd.env("FOREMAN_TEST_AS", who);
+        out(cmd)
+    };
+    let url = ["--remote", "https://github.com/o/demo"];
+    let both = "scripts/,README.md";
+    let o = set(
+        "editor",
+        "demo",
+        &[&url[..], &["--only-you", "scripts/"]].concat(),
+    );
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    let o = set(
+        "editor",
+        "demo",
+        &[&url[..], &["--only-you", both]].concat(),
+    );
+    assert_eq!(o.code, Some(0), "{}", o.err);
+
+    let before = dump(&s.db);
+    let other = ["--remote", "https://github.com/o/other"];
+    for (more, gone) in [
+        (
+            [&url[..], &["--only-you", "scripts/"]].concat(),
+            "README.md",
+        ),
+        (
+            [&url[..], &["--no-only-you"]].concat(),
+            "scripts/、README.md",
+        ),
+        (other.to_vec(), "scripts/、README.md"),
+        (vec!["--local"], "scripts/、README.md"),
+    ] {
+        let o = set("editor", "demo", &more);
+        assert_eq!(o.code, Some(2), "{more:?}：{}", o.out);
+        let want = format!("不收：這樣登記之後，改到 {gone} 就不會等使用者按〔合併〕了。");
+        assert!(o.err.contains(&want), "{more:?}：{}", o.err);
+        assert_eq!(dump(&s.db), before, "{more:?}：不收卻寫了");
+    }
+
+    let o = set(
+        "editor",
+        "again",
+        &["--remote", "git@github.com:O/Demo.git"],
+    );
+    let shown = "改到就等你本人按〔合併〕：scripts/、README.md\n";
+    assert!(o.out.contains(shown), "{}{}", o.out, o.err);
+    let o = set("person", "demo", &[&url[..], &["--no-only-you"]].concat());
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(!o.out.contains("改到就等你"), "{}", o.out);
+}
+
 #[test]
 fn list_before_anything_is_registered_says_so() {
     let s = site("empty");
