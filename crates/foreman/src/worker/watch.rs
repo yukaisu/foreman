@@ -99,6 +99,7 @@ use crate::guard::prints::{Installed, Watch, before_path, watch_of};
 use crate::guard::{
     self, ASKS_FILE, GuardSpec, Place, PlaceKind, home_dir, local, machine, read_asks_each,
 };
+use crate::only_you;
 use crate::read_file::{self, Each, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
@@ -2224,6 +2225,17 @@ impl<V: Services> Watcher<V> {
         } else {
             (Vec::new(), false)
         };
+        // 專案列了「一定要本人按」的檔才帶：退回過的那一下不算（`Reader::pressed_head`）。
+        let only_you = if action == github::MERGE {
+            only_you::list_for(&self.reader.projects().map_err(later)?, project)
+        } else {
+            Vec::new()
+        };
+        let pressed = if only_you.is_empty() {
+            None
+        } else {
+            self.reader.pressed_head(job).map_err(later)?
+        };
         let agreed = if action == github::WAIT_CI {
             self.reader.agreed(job).map_err(later)?
         } else {
@@ -2244,6 +2256,8 @@ impl<V: Services> Watcher<V> {
             approved,
             agreed,
             carried_allowed,
+            only_you,
+            pressed,
             looked: String::new(),
             asks_ci: false,
             local,
@@ -2913,6 +2927,8 @@ impl<V: Services> Watcher<V> {
                 approved: Vec::new(),
                 agreed: None,
                 carried_allowed: false,
+                only_you: Vec::new(),
+                pressed: None,
                 looked: String::new(),
                 asks_ci: false,
                 local: None,

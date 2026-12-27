@@ -13,16 +13,19 @@
 //! 4. `at` 不算你同意的（你按完之後又有人推了、或把提交拿掉了）→ 不過，照步驟表退回等 CI，原因寫兩個版本號，
 //!    同一筆把 PR 那一版記成新的、狀態改回檢查中：新那一版的 CI 綠了、你重按之後才合。
 //!    「算你同意的」＝在 `approved` 裡，或是自己併主分支做出的那一版（`mine`）而且派工單的 `carried_allowed` 是真。
-//! 5. PR 裡有不是控制程式推的提交（`others.rs`）→ 逐個查金鑰（`outbound::keys_in`）；查到、沒查完、沒給工具 → 停下。
-//!    這一輪真的查了的，第 7、8 步留到下一輪：查金鑰要花時間，手上那份檢查與目標分支已經舊了。
-//!    要在第 6 步之前：先併主分支的話，帶金鑰的提交會進控制程式那份，你從 PR 拿掉它之後兩邊對不上（`point_head`），
+//! 5. 專案登記了「改到就一定要本人按」的檔（派工單的 `only_you`）而且這次改到了 → 只認本人在網頁按過的那一版（`pressed`），
+//!    或程式從那一版接著併主分支做出的；其他的（〔做到好〕、〔檢查過了就自己合〕、解完衝突照先前的同意）都停下，
+//!    原因同樣用 `NOT_PRESSED` 開頭。每一輪都查，早一點停，才不會先併主分支、等檢查十幾分鐘才說要按。
+//! 6. PR 裡有不是控制程式推的提交（`others.rs`）→ 逐個查金鑰（`outbound::keys_in`）；查到、沒查完、沒給工具 → 停下。
+//!    這一輪真的查了的，第 8、9 步留到下一輪：查金鑰要花時間，手上那份檢查與目標分支已經舊了。
+//!    要在第 7 步之前：先併主分支的話，帶金鑰的提交會進控制程式那份，你從 PR 拿掉它之後兩邊對不上（`point_head`），
 //!    每次重試都停（`tests/github_others.rs` 主分支先往前走那列守）。
 //!    金鑰沒事、裡面還有沒審過的（`others.rs` 的 `seen`），而且這份表會收（派工單的 `take_in`）→ 不合：收得進來就不過，
 //!    照步驟表退回等 CI，那格收進來重審（`take_in.rs`）；收不進來（`take_in::refuse`）就停下，寫是哪一種、兩條路。
 //!    不會收的表（換版前開的）照舊：列在合併卡上，你再按一次就合。
-//! 6. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
+//! 7. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
 //!    但 M 已經是祖先 → 等一輪（GitHub 還在算），衝突只看本機算的。
-//! 7. 再看一次 CI，不分情況：等檢查那格過了之後，同一版也可能重跑變紅；自己併出來的、有別人推的提交的、
+//! 8. 再看一次 CI，不分情況：等檢查那格過了之後，同一版也可能重跑變紅；自己併出來的、有別人推的提交的、
 //!    退回到你先前同意過的那一版的，等檢查那格更是沒判過。綠才往下；在跑就等；
 //!    GitHub 沒開機器跑（`no_machine.rs`）→ 這台電腦跑過同樣的內容而且過了就照綠的走（`local_pass.rs`）；
 //!    沒有能用的結果（多半是主分支剛併進來，內容變了）→ 在這台電腦整套跑一次（`Rerun`）：過了等一輪、從第 1 步整個重問，
@@ -33,12 +36,12 @@
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
 //!    全部跳過 → 停下；從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 看專案是不是真的沒有自動檢查
 //!    （`no_ci.rs`）：沒有的跟沒開機器一樣走（看這台電腦的結果、要的話重跑），有的、看不清楚的停下。等檢查那格已經靠這台電腦判過的
-//!    （派工單的 `local_only`）不再等這段時間，專案有自動檢查的照等。跟第 8 步在同一個函式，
+//!    （派工單的 `local_only`）不再等這段時間，專案有自動檢查的照等。跟第 9 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
-//! 8. `gh pr merge <號> --squash --match-head-commit <at> --subject "<PR 標題> (#<號>)" --body-file -`（內文見 `merge_message.rs`）：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
+//! 9. `gh pr merge <號> --squash --match-head-commit <at> --subject "<PR 標題> (#<號>)" --body-file -`（內文見 `merge_message.rs`）：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
 //!    要排隊合併的 repo → 停下（還不支援）。GitHub 說專案的規則不准合（`held`）：這句話不講是哪條規則，走到這裡檢查剛看過是綠的，
 //!    所以看審查：要有人審過、審的人要求修改 → 馬上停；都不是 → 可能有一關晚出現，等到 PR 這一版與檢查清單一段時間
-//!    （同等 CI 那格）都沒變才停。等的期間每輪照樣重查，檢查變成在跑或變紅由第 7 步接走。合完再查一次確定已合併才交回。
+//!    （同等 CI 那格）都沒變才停。等的期間每輪照樣重查，檢查變成在跑或變紅由第 8 步接走。合完再查一次確定已合併才交回。
 //!
 //! 重跑的是 AI 寫的測試，而這一格能推、能合，所以（拿掉任一道 `tests/github_rerun.rs` 會紅）：測試只拿得到誘餌登入；
 //! 留下的程式先收光（`pen.rs`）才往下；盯著的檔跑前跑後各比一次；跑前跑後都認分支與提交，不對就換回、停下；
@@ -80,6 +83,7 @@ use super::{
     short, take_in, wrong_base,
 };
 use crate::guard::prints::Keeper;
+use crate::only_you;
 use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
@@ -87,8 +91,8 @@ use crate::workspace::git::Git;
 use crate::workspace::merge_tree::{MARKERS, Merged, merge_tree, say_other};
 use crate::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_COLLECTED, REF_HANDING, REF_MERGING, REF_PLACING,
-    REF_TAKEN, delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref, swap_refs,
-    tree_of,
+    REF_TAKEN, changed_paths_all, delete_ref, drop_ref, git_dir, head, parents, put_back, read_ref,
+    swap_refs, tree_of,
 };
 use foreman_core::check_report::{self, CheckReport};
 use foreman_core::check_run::{self, Round};
@@ -249,6 +253,21 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 pr: Some(said(&at, CHECKING, false, Some(known.clone()))),
             }));
         }
+        // 改到登記成「一定要本人按」的檔（檔頭第 5 點）：只認本人在網頁按過的那一版，與程式接著併主分支的；先答應過的都不算。
+        // 跟 `gh pr merge` 同一個函式、同一個 `at`：哪條路走到合併都經過這裡。
+        if !ctx.gh_order.only_you.is_empty() {
+            let changed = changed_paths_all(control, &main, &at)?;
+            let yours = only_you::hit(&ctx.gh_order.only_you, &changed);
+            let pressed = ctx.gh_order.pressed.as_slice();
+            let yes = pressed.contains(&at) || (allowed && mine(control, pressed, &tip, &at)?);
+            if !yours.is_empty() && !yes {
+                return Ok(Step::done(broken(format!(
+                    "{NOT_PRESSED}：這次改到你指定要自己按的檔（{}），看過再按；PR #{}",
+                    only_you::some(&yours),
+                    pr.number
+                ))));
+            }
+        }
         // 別人推的提交先查金鑰再併主分支：先併的話它會進控制程式那份，你從 PR 拿掉它之後兩邊對不上、每次重試都停。
         let ways = (NOT_A_KEY, take_in::WAY_AT_MERGE);
         let looked = match keys_first(&ctx, pr.number, &at, &known, &mut clean, ways)? {
@@ -256,7 +275,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             Err(stop) => return Ok(stop),
         };
         mark("merge:keys")?;
-        // 還沒審過的不合（檔頭第 5 點）。跟 `gh pr merge` 同一個函式：哪條路走到合併都經過這裡。
+        // 還沒審過的不合（檔頭第 6 點）。跟 `gh pr merge` 同一個函式：哪條路走到合併都經過這裡。
         let unseen = known.iter().filter(|c| !c.seen).count();
         if ctx.ws.take_in && unseen > 0 {
             if let Some(why) = take_in::refuse(&ctx, &at)? {
@@ -302,7 +321,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             // 查金鑰最久兩分鐘，這段時間檢查可能變紅、目標可能被改：手上那份查得太早，下一輪重問再判（查過的不會再查）。
             return Ok(Step::Wait);
         }
-        // 不管哪種情況都再看一次 CI，綠了才往下：等檢查那格過了之後，同一版也可能重跑變紅（檔頭第 7 點）。
+        // 不管哪種情況都再看一次 CI，綠了才往下：等檢查那格過了之後，同一版也可能重跑變紅（檔頭第 8 點）。
         let which = if ours {
             "把主分支併進來的那一版"
         } else {
@@ -697,7 +716,7 @@ fn count(n: usize) -> i64 {
 /// 專案的規則不准合時 `gh pr merge` 印的字（照 `gh` 2.106 的原始碼，沒真的看過）：哪一條規則都是同一句。
 const BY_POLICY: &str = "base branch policy prohibits the merge";
 
-/// 規則不准合，怎麼辦（檔頭第 8 點）。
+/// 規則不准合，怎麼辦（檔頭第 9 點）。
 fn held(
     ctx: &Ctx,
     number: i64,

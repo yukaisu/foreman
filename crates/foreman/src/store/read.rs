@@ -952,6 +952,23 @@ impl Reader {
         Ok(out)
     }
 
+    /// 使用者本人在網頁按〔合併〕時看到的那一版（`prs.approved_head` 只有那一下會寫）；按過之後又有人退回
+    /// （〔退回去修〕〔送回去修〕，哪一關的都算）就當沒按過。歷史裡〔放行重跑〕不是退回，那是叫它接著合。
+    /// 同一毫秒當成退回在後：寧可多問一次。刻意不去清 `approved_head`：沒登記那份清單的專案也看它，清了會多停一次。
+    pub fn pressed_head(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        let head = self
+            .conn
+            .query_row(
+                "SELECT approved_head FROM prs WHERE job_id = ?1 AND NOT EXISTS (
+                   SELECT 1 FROM history h WHERE h.job_id = prs.job_id AND h.kind = 'rejected'
+                     AND h.actor <> 'program' AND h.at >= prs.approved_at)",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(head.flatten())
+    }
+
     /// 合併那格能不能把「程式自己併主分支做出的那一版」當成你同意的（派工單的 `carried_allowed`）。
     /// 你收回同意（〔先同意合併〕取消勾、〔做到好〕按了停，`grants` 的 merge、through 兩格都沒開著）之後沒再按過〔合併〕（`prs.approved_at` 比最晚那次取消早或沒有）→ 不能：
     /// 照 015 的 `prs` 註解，收回同意要有用。其他時候能（之前同意的那一版合併那格會另外查）。

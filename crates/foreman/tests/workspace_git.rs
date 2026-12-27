@@ -806,6 +806,31 @@ fn put_back_restores_any_content_and_keeps_ignored_files() {
     );
 }
 
+/// 子模組只換了指到哪一版：平常那支看不到，合併前查「一定要本人按的檔」那支看得到。
+#[test]
+fn a_moved_submodule_pointer_is_listed_only_by_the_strict_one() {
+    let s = site("sub-pointer");
+    s.opened(1);
+    let c = s.control(1);
+    let point = |sha: &str| {
+        let entry = format!("160000,{},hooks", sha.trim());
+        sh_git(&c, &["update-index", "--add", "--cacheinfo", &entry]);
+        sh_git(&c, &["commit", "-q", "-m", "換指標"]);
+        sh_git(&c, &["rev-parse", "HEAD"])
+    };
+    let first = sh_git(&c, &["rev-parse", "HEAD"]);
+    let base = point(&first);
+    sh_git(&c, &["update-ref", "refs/remotes/origin/main", base.trim()]);
+    let tip = point(&base);
+    let tip = tip.trim();
+    let none: [String; 0] = [];
+    assert_eq!(workspace::changed_paths_at(&c, "main", tip).unwrap(), none);
+    assert_eq!(
+        workspace::changed_paths_all(&c, "main", tip).unwrap(),
+        ["hooks"]
+    );
+}
+
 #[test]
 fn submodules_and_lfs_stop_with_a_reason() {
     for (name, file, text, want) in [
