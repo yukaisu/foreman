@@ -808,7 +808,7 @@ pub enum UpgradeWrite {
         summary: Option<String>,
         result: CheckResult,
     },
-    /// apply：照判斷逐件換，換過的不再換；這次沒停下、或停下後由編輯器裡的 AI 代核的，又有判過或跳過的件時，同一筆寫一則系統通知。
+    /// apply：照判斷逐件換，換過的不再換；這次沒停下、停下後由編輯器裡的 AI 代核、或你退回後重判全判得出來的，又有判過或跳過的件時，同一筆寫一則系統通知。
     Apply { job: JobId, run: u64 },
 }
 

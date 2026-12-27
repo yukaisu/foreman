@@ -769,4 +769,8 @@ fn the_notice_of_an_upgrade_the_editor_ai_looked_at_says_so() {
         n.body
     );
     assert!(!n.body.contains("不同意留在舊版"), "{}", n.body);
+
+    // 使用者自己退回過的，一件都沒換過去。
+    let n = of(item(Ended::Kept, false), Looked::You);
+    assert_eq!(n.gist, "你退回後 AI 重判，這次沒有換過去的；詳情看全文。");
 }

@@ -3655,6 +3655,43 @@ fn a_program_step_you_sent_back_is_not_taken_as_a_stop_at_look() {
     assert!(gist.contains("沒停下等你"), "{gist}");
 }
 
+/// 退回之後，這件改版工作自己換到「先看」那關位置不同的表：歷史裡的格子照當時那版表認，照樣說是你退回的。
+#[test]
+fn sending_back_is_still_known_after_the_upgrade_job_switched_tables() {
+    let (r, up, a, b) = two_unsure("back-switched");
+    press(&r, up, false, Some("再想想")).unwrap();
+    pass_ai(&r, up);
+    let ways = [unsure(a, on_or_keep()), unsure(b, on_or_keep())];
+    check_now(&r, up, &ways, true);
+    let dir = repo().join("tables");
+    let real = std::fs::read_to_string(dir.join("upgrade.toml")).unwrap();
+    let look = "[[step]]\nid = \"look\"";
+    let more = "[[step]]\nid = \"more\"\nkind = \"gate\"\ntitle = \"多一關\"\n\
+                when = [{ fact = \"stop\", op = \"eq\", value = true }]\n\n";
+    let text = real.replace(look, &format!("{more}{look}"));
+    assert_ne!(text, real);
+    let read = |path: &str| std::fs::read_to_string(dir.join(path)).map_err(|_| FileError::Missing);
+    r.publish_snap(freeze(&text, &read).unwrap().0, false);
+    r.h.switch_table(SwitchAct {
+        job: up,
+        to: 2,
+        how: SwitchHow::MoveBack {
+            to: "judge".to_string(),
+        },
+        why: words("換到新的改版表"),
+        seen: r.row(up).version,
+        by: By::Cli,
+    })
+    .unwrap();
+    pass_ai(&r, up);
+    let clean = [v(a, "move_on", None), v(b, "keep_old", None)];
+    check_now(&r, up, &clean, false);
+    apply_now(&r, up);
+    let n = notices(&r);
+    let gist = n[0].gist.as_deref().unwrap();
+    assert!(gist.contains("你退回後 AI 重判"), "{gist}");
+}
+
 /// 沒停過就換完、還有在跑的：報告最後一行說補判是哪一件、要看到它走完；補判走完就不印了。
 #[test]
 fn the_report_ends_with_the_follow_up_until_it_is_done() {

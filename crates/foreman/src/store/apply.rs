@@ -2864,8 +2864,8 @@ fn unmoved(row: &Loaded, upgrade: JobId, from_fp: &str, listed: &str) -> Result<
 /// 不改 `jobs`、不加修改次數、不記歷史（網頁格式 B67）：選的是什麼記在 `picked`、是不是代選的記在 `picked_by_editor`，
 /// 核准後換版紀錄的原因也寫；代選的核准時記進歷史（`for_you_at_look`）。
 ///
-/// 刻意不處理：使用者看完報告、還沒按時，編輯器裡的 AI 剛好改掉自己先前代選的，使用者的核准照樣收、換的是後來那個。
-/// 要兩邊同時動同一件才碰得到，換了什麼查得到（歷史與換版原因）、也換得回來；加修改次數會讓使用者每選一件就得重看一次。
+/// 刻意不處理：使用者看完報告、還沒按時，編輯器裡的 AI 剛好代選、或改掉先前代選的，使用者的核准照樣收、換的是後來那個，
+/// 也不另寫通知。只在看報告到核准之間那段才碰得到，換了什麼查得到（歷史與換版原因）、也換得回來；加修改次數會讓使用者每選一件就得重看一次。
 pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (me, state) = at_look(&tx, act.upgrade, act.job, act.seen, "選")?;
@@ -3084,25 +3084,35 @@ pub(super) fn keep_upgrade(conn: &mut Connection, act: &KeepAct) -> Result<Appli
     })
 }
 
-/// 改版那關（第 `look` 格）是誰看過的：（最後一次核准是編輯器裡的 AI 代按的, 停下過沒有、誰看的）。
+/// 改版那關是誰看過的：（最後一次核准是編輯器裡的 AI 代按的, 停下過沒有、誰看的）。
 /// 代按的那次寫入裡有 `ByEditor`，跟核准同一個版本號。退回只認那關的：沒做完的程式格子送回去也記 `Rejected`。
-fn who_looked(
-    tx: &Transaction,
-    job: JobId,
-    look: Option<usize>,
-) -> Result<(bool, Looked), StoreError> {
+/// 歷史裡的格子是序號，照當時那版表認（這件自己可能換過表）；讀不出來的那版當成不是那關，不因此換不了。
+fn who_looked(tx: &Transaction, me: &Loaded) -> Result<(bool, Looked), StoreError> {
     let rows: Vec<(i64, String)> = tx
         .prepare("SELECT version, note FROM history WHERE job_id = ?1 ORDER BY seq")?
-        .query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([me.id], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
+    let notes = (rows.into_iter())
+        .map(|(version, text)| Ok((version, serde_json::from_str(&text).map_err(json_error)?)))
+        .collect::<Result<Vec<(i64, Note)>, StoreError>>()?;
+    let look_of = |fp: &str| {
+        let steps = frozen(tx, fp).ok()?.table.steps;
+        steps.iter().position(|s| s.id == super::UPGRADE_LOOK)
+    };
+    let first = notes.iter().find_map(|(_, n)| match n {
+        Note::TableSwitched { from, .. } => Some(from.as_str()),
+        _ => None,
+    });
+    let mut look = look_of(first.unwrap_or(&me.fingerprint));
     let (mut by, mut approved, mut sent_back) = (BTreeSet::new(), None, false);
-    for (version, text) in rows {
-        match serde_json::from_str::<Note>(&text).map_err(json_error)? {
+    for (version, note) in &notes {
+        match note {
             Note::ByEditor { .. } => {
-                by.insert(version);
+                by.insert(*version);
             }
-            Note::Approved { .. } => approved = Some(version),
-            Note::Rejected { step, .. } if Some(step) == look => sent_back = true,
+            Note::Approved { .. } => approved = Some(*version),
+            Note::TableSwitched { to, .. } => look = look_of(to),
+            Note::Rejected { step, .. } if Some(*step) == look => sent_back = true,
             _ => {}
         }
     }
@@ -3123,9 +3133,7 @@ fn who_looked(
 fn write_notice(tx: &Transaction, now: Millis, job: JobId) -> Result<(), StoreError> {
     let me = load(tx, job)?;
     let state = parse_state(&me)?;
-    let mine = frozen(tx, &me.fingerprint)?.table;
-    let look = mine.steps.iter().position(|s| s.id == super::UPGRADE_LOOK);
-    let (approved_by_editor, looked) = who_looked(tx, job, look)?;
+    let (approved_by_editor, looked) = who_looked(tx, &me)?;
     if state.facts.get("stop") != Some(&Value::Bool(false)) && !approved_by_editor {
         return Ok(());
     }
