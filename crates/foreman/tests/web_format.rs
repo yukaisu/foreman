@@ -16,7 +16,7 @@
 //! `fixtures_show_every_new_row` 查假資料裡有那種工作。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman::store::StoreError;
+use foreman::store::{RearrangeWhat, StoreError};
 use foreman_core::decide::{Refusal, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::snapshot::ThawError;
@@ -178,6 +178,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::UpgradeRefused { .. } => "UpgradeRefused",
         StoreError::NoRiskWhy { .. } => "NoRiskWhy",
         StoreError::BadUnder { .. } => "BadUnder",
+        StoreError::RearrangeRefused { .. } => "RearrangeRefused",
         StoreError::OldTable(_) => "OldTable",
         StoreError::Missing(_) => "Missing",
         StoreError::ReportRefused { .. } => "ReportRefused",
@@ -271,6 +272,11 @@ fn store_section_names_every_store_error() {
             under: 1,
             why: String::new(),
         },
+        StoreError::RearrangeRefused {
+            job: 1,
+            what: RearrangeWhat::Detach,
+            why: String::new(),
+        },
         StoreError::LeftoversOpen { job: 1, count: 1 },
         StoreError::NoSuchLeftover(1),
         StoreError::NoSuchBlock(1),
@@ -289,7 +295,7 @@ fn store_section_names_every_store_error() {
         },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 39, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 40, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

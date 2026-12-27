@@ -30,7 +30,7 @@
 use crate::store::schema;
 use crate::store::{
     BlockWrite, Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Project, Publish,
-    SettleHow, StoreError, SwitchHow, Words,
+    Rearrange, SettleHow, StoreError, SwitchHow, Words,
 };
 use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
@@ -70,7 +70,8 @@ use std::collections::BTreeMap;
 /// 29：登記專案多 `keep_running`（換檔時不用等的程式）。
 /// 30：開工作多 `under`（加在哪件統籌工作底下），`StoreError` 多 `BadUnder`。
 /// 31：登記專案多 `only_you`（改到就一定要使用者本人按合併的檔）。
-pub const FORMAT: u32 = 31;
+/// 32：多了從統籌工作底下拿出來的要求，`StoreError` 多 `RearrangeRefused`。
+pub const FORMAT: u32 = 32;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -181,6 +182,13 @@ pub enum Ask {
         why: Words,
         seen: i64,
     },
+    /// 改統籌工作底下的安排：拿出來。
+    Rearrange {
+        job: JobId,
+        how: Rearrange,
+        why: Words,
+        seen: i64,
+    },
     /// 改版工作拿不準的那件選做法；`seen` 是改版工作的修改次數。
     PickUpgrade {
         upgrade: JobId,
@@ -256,6 +264,7 @@ impl Ask {
             | Ask::Edit { job, .. }
             | Ask::SwitchTable { job, .. }
             | Ask::SwitchBack { job, .. }
+            | Ask::Rearrange { job, .. }
             | Ask::UndoUpgrade { job, .. }
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
@@ -285,6 +294,9 @@ impl Ask {
             Ask::DropTrial(_) => "取消試用",
             Ask::SwitchTable { .. } => "換版",
             Ask::SwitchBack { .. } => "換回",
+            Ask::Rearrange { how, .. } => match how {
+                Rearrange::Detach => "從統籌底下拿出來",
+            },
             Ask::PickUpgrade { .. } => "改版選做法",
             Ask::UndoUpgrade { .. } => "改版換回",
             Ask::SetCriteria { .. } => "改完成條件",
@@ -319,6 +331,7 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
+            | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }
             | Ask::WebOff => is(Kind::Open),
             Ask::Move { mv, .. } => match mv {

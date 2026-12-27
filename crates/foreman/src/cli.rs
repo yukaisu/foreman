@@ -58,6 +58,8 @@ pub const USAGE: &str = "用法：
                                       或帶 --back-to 退回新版那格重做；做不到的換法不收並說原因
   foreman job switch-back <編號> --seen <版本號> --why <原因>
                                       換過去之後還沒動過時，原樣換回換之前那一版
+  foreman job detach <編號> --seen <版本號> --why <原因>
+                                      從統籌工作底下拿出來自己走；做到一半的照樣做下去，不會重來
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過、AI 被擋下過什麼
   foreman job criteria <編號> [--set <檔> --why <理由> --seen <版本號>]
                                       看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份

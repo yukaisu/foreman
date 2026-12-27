@@ -1,5 +1,5 @@
 //! 統籌工作用指令走一遍：開 `lead`、用 `job new --under` 在底下加、印的字與結束碼、誰能下、控制程式開著時一樣；
-//! `job show` 列出底下有哪幾件、各停在哪（`show_`），核准不收時講出為什麼（`approve_`）。
+//! `job detach` 拿出來印什麼、誰能下；`job show` 列出底下有哪幾件、各停在哪（`show_`），核准不收時講出為什麼（`approve_`）。
 //!
 //! 邊界：真的起編好的執行檔，步驟表用 repo 裡正式的 `tables/lead.toml`，底下的用自己寫的小表，資料檔在暫存資料夾。
 //! 什麼時候不收、互相等怎麼查、兩邊一起寫在 `engine_lead.rs`，這裡只看不收的怎麼印。
@@ -250,6 +250,54 @@ impl Site {
     }
 }
 
+impl Site {
+    fn detach(&self, who: &str, job: &str, seen: &str) -> (Option<i32>, String, String) {
+        let why = "這件跟這批無關";
+        self.run_as(who, &["job", "detach", job, "--seen", seen, "--why", why])
+    }
+
+    /// 工作與歷史兩張表。控制程式開著時巡查會寫別張（備份提醒那類），整份比會紅。
+    fn jobs_and_history(&self) -> Vec<String> {
+        let conn = Connection::open(&self.db).unwrap();
+        let sql = "SELECT json_array(id, version, state, parent_job) FROM jobs \
+                   UNION ALL SELECT json_array(job_id, seq, note) FROM history ORDER BY 1";
+        let mut rows = conn.prepare(sql).unwrap();
+        let rows = rows.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// `add_three` 之後：工作裡的 AI 不收，本人拿出工作 2，編輯器裡的 AI 拿出工作 4，再拿一次不收。
+    fn take_one_out(&self) {
+        let before = self.jobs_and_history();
+        let (code, out, err) = self.detach("job", "2", "1");
+        assert_eq!((code, out.as_str()), (Some(2), ""));
+        assert!(err.contains("不收：這是工作裡的 AI 下的指令"), "{err}");
+        assert_eq!(self.jobs_and_history(), before);
+        let ok = |out: &str| (Some(0), out.to_string(), String::new());
+        assert_eq!(
+            self.detach("person", "2", "1"),
+            ok(
+                "拿出來了：工作 2「先做」不在工作 1 底下了，接著自己走，現在停在第 1 格 look「先看一下」等你：關卡（第 2 版）\n"
+            )
+        );
+        assert_eq!(
+            self.detach("editor", "4", "1"),
+            ok("拿出來了：工作 4「以後」不在工作 1 底下了，接著自己走，現在還沒開始（第 2 版）\n")
+        );
+        let lead = self.show(1);
+        assert!(lead.contains("底下的工作（1 件"), "{lead}");
+        let theirs = "底下的工作 2「先做」拿出去了：這件跟這批無關";
+        assert!(lead.contains(theirs), "{lead}");
+        let own = self.show(2);
+        let note = "從工作 1「把基礎功能補齊」底下拿出來：這件跟這批無關";
+        assert!(own.contains(note), "{own}");
+        assert!(!own.contains("\n在工作 1"), "{own}");
+        let again = "沒有照做：工作 2 拿不出來：它不在哪件工作底下；什麼都沒改\n";
+        let refused = (Some(1), again.to_string(), String::new());
+        assert_eq!(self.detach("person", "2", "2"), refused);
+    }
+}
+
 struct Daemon(Child);
 
 impl Drop for Daemon {
@@ -264,10 +312,28 @@ fn work_is_added_under_a_lead_from_the_command_line() {
     site("add").add_three();
 }
 
-/// 控制程式開著時交給它寫，印的一字不差。
+/// 控制程式開著時交給它寫，印的一字不差；認人、不收的也一樣。
 #[test]
 fn it_reads_the_same_while_the_daemon_runs() {
     let s = site("up");
+    let _daemon = daemon(&s);
+    s.add_three();
+    s.take_one_out();
+    let said = std::fs::read_to_string(s.dir.join("run.out")).unwrap();
+    for what in ["指令：開工作", "指令：從統籌底下拿出來"] {
+        assert!(said.contains(what), "沒有經過控制程式：{said}");
+    }
+}
+
+#[test]
+fn one_is_taken_out_from_the_command_line() {
+    let s = site("out");
+    s.add_three();
+    s.take_one_out();
+}
+
+/// 在這個場地起控制程式，等指令通道開好。
+fn daemon(s: &Site) -> Daemon {
     let out = s.dir.join("run.out");
     let mut cmd = s.command(&["run", "--web-port", "0", "--every", "100"]);
     cmd.arg("--ledger")
@@ -276,15 +342,14 @@ fn it_reads_the_same_while_the_daemon_runs() {
         .arg(&s.dir)
         .stdout(Stdio::from(std::fs::File::create(&out).unwrap()))
         .stderr(Stdio::null());
-    let _daemon = Daemon(cmd.spawn().unwrap());
+    let daemon = Daemon(cmd.spawn().unwrap());
     let said = |what: &str| std::fs::read_to_string(&out).is_ok_and(|t| t.contains(what));
     let until = Instant::now() + Duration::from_secs(20);
     while !said("指令通道：") {
         assert!(Instant::now() < until, "控制程式沒開起來");
         std::thread::sleep(Duration::from_millis(50));
     }
-    s.add_three();
-    assert!(said("指令：開工作"), "沒有經過控制程式");
+    daemon
 }
 
 #[test]

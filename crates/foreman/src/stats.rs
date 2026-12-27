@@ -191,6 +191,8 @@ fn press(note: &Note) -> Press {
         | Note::Retitled { .. }
         | Note::StreamChanged { .. }
         | Note::ChildAdded { .. }
+        | Note::Detached { .. }
+        | Note::ChildDetached { .. }
         | Note::CriteriaGiven { .. }
         | Note::CriteriaLocked { .. }
         | Note::NoCriteria { .. }
