@@ -507,8 +507,14 @@ fn agreeing_after_the_plan_came_in_does_not_cover_it() {
         ("once", false, false, Off::Once, "停 ok"),
         ("again", false, true, Off::Once, "code"),
         ("through", true, false, Off::Grant, "code"),
+        // 那一關不看風險的表：拿掉就整關跳過，不能說眼前這份會停。
+        ("small", false, false, Off::Rule, "code"),
     ] {
-        let id = open(&mut w, key, "low", ASKS);
+        let id = if key == "small" {
+            open_small(&mut w, key)
+        } else {
+            open(&mut w, key, "low", ASKS)
+        };
         to_direction(&w, id, true);
         give(&w, id, true, None);
         for mv in [Move::To(Shelf::Paused), Move::To(Shelf::ThisWeek)] {
