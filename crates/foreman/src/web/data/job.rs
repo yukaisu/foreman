@@ -197,6 +197,8 @@ pub fn one(
         },
         // 〔做到好〕：開著從幾點起、停在合併是為什麼；沒開、合掉了是 null。
         "through": through(&seen(read, side, now), stop),
+        // 計畫標了要你本人看：誰標的、為什麼、拿掉會怎樣（`store/look.rs`）；沒標是 null。
+        "look": side.look,
         // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
             .map(|w| json!({"at": w.at, "text": w.text})).collect::<Vec<_>>(),

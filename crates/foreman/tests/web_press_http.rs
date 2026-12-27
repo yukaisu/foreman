@@ -257,7 +257,7 @@ fn a_job_walks_from_direction_to_merge_by_web_buttons() {
     assert_eq!(
         job["buttons"]["B76"],
         json!({"can": true, "check": {"risk": "high"}}),
-        "標高的畫成勾著的"
+        "標高的也列，沒標是空框"
     );
 
     // 同一份內容同時送兩次：只寫一次，兩次回一樣。
@@ -406,6 +406,11 @@ fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     let panel = http_common::get(s.at, &format!("/api/panel?job={raised}")).json();
     assert_eq!(panel["panel"]["risk"]["will_stop"], true, "{panel}");
     assert_eq!(panel["panel"]["risk"]["by_you"], true, "{panel}");
+    let look = json!({"who": "you", "why": null, "review_why": null, "late": false, "off": "low"});
+    assert_eq!(
+        (&job["look"], &s.job(skipped)["look"]),
+        (&look, &Value::Null)
+    );
     let (stopped, went) = (past_plan(&s, raised), past_plan(&s, skipped));
     assert_eq!(
         stopped["you"]["kind"], "approve_plan",
@@ -414,6 +419,40 @@ fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     assert_eq!(
         went["approved_waiting_start"], true,
         "沒勾的跳過核准：{went}"
+    );
+}
+
+/// 先勾〔計畫寫好先停下給我看〕再開〔做到好〕：計畫審過照樣停在核准計畫，卡上那顆還在；拿掉就當場往下走，停到合併才停。
+/// 沒勾的同一件，開了〔做到好〕計畫審過就往下做。
+#[test]
+fn a_marked_plan_stops_even_going_all_the_way_until_you_untick_it() {
+    let s = Site::up("web-press-http-look");
+    let marked = s.open("購物車改排法（勾了）", "high");
+    let plain = s.open("購物車改排法（沒勾）", "high");
+    let on = json!({"on": true});
+    for id in [marked, plain] {
+        s.wait_kind(id, "confirm_direction");
+        if id == marked {
+            ok(&s.press(id, "B76", "risk_raise", on.clone()), "勾");
+        }
+        ok(&s.press(id, "B83", "job_through", on.clone()), "做到好");
+        ok(&s.press(id, "B57", "direction_ok", Value::Null), "方向對");
+    }
+    let stops = |id: i64| s.wait(id, "停下", |j| !j["you"].is_null());
+    assert_eq!(stops(plain)["you"]["kind"], "merge", "沒標的不停在計畫");
+    let job = stops(marked);
+    assert_eq!(job["you"]["kind"], "approve_plan", "{job}");
+    assert_eq!(job["look"]["off"], "go", "{job}");
+    assert!(
+        job["buttons"].get("B15").is_none(),
+        "勾了也沒用的不列：{job}"
+    );
+    let off = s.press(marked, "B76", "risk_raise", json!({"on": false}));
+    ok(&off, "拿掉");
+    let job = stops(marked);
+    assert_eq!(
+        (&job["you"]["kind"], &job["look"]),
+        (&json!("merge"), &Value::Null)
     );
 }
 

@@ -29,7 +29,7 @@ pub use apply::leftovers::{SMALL_FIX, skip_kind};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
-    plan_passed, review_may_hold,
+    page_may_mark, plan_passed, review_may_hold,
 };
 
 use crate::cmd_job::shell_word;
@@ -273,15 +273,6 @@ impl Grasp {
     pub fn depth(&self) -> &'static str {
         self.depth
     }
-}
-
-/// 人在方向確認那一關改風險：`raise` 是改成高（計畫寫好先停下給你看），否則是改成低（只收網頁送的）。
-/// 能不能改全看 `risk::risk_may`，寫入那一筆交易裡再問一次。不進指令通道（指令列沒有先給你看後果的那一步）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RiskAct {
-    pub job: JobId,
-    pub raise: bool,
-    pub actor: Actor,
 }
 
 /// 標上（`on`）或拿掉「這件的計畫要使用者本人看」。准不准、風險跟著怎麼改都在 `store/look.rs`，跟寫入同一筆交易。

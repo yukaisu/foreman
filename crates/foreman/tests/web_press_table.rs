@@ -16,7 +16,8 @@ mod web_store;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Actor, By, GrantAct, GrantWhat, JobId, Move, MoveAct, SettleAct, SettleHow, Shelf, Words,
+    Actor, By, GrantAct, GrantWhat, JobId, LookAct, Move, MoveAct, SettleAct, SettleHow, Shelf,
+    Words,
 };
 use foreman::web::data;
 use foreman::web::press::{self, table};
@@ -78,7 +79,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("old_stuck", &["B21", "B22", "B23"]),
     // 逐條判的那格不過：改得了完成條件。
     ("cant_tell", &["B21", "B71", "B22", "B23"]),
-    ("no_reject_to", &["B57"]),
+    ("no_reject_to", &["B57", "B76"]),
     ("gate_unknown", &["B73", "B23", "B11"]),
     ("after_cancelled", &["B72", "B23", "B11"]),
     ("send_back", &["B77", "B21", "B22", "B23", "B11", "B37"]),
@@ -136,6 +137,8 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("wrap_up", "B23", "absent"),
     ("approve_plan", "B23", "absent"),
     ("confirm_direction", "B23", "absent"),
+    // 表裡沒有核准計畫那一關：標了也沒有用，不畫〔計畫寫好先停下給我看〕。
+    ("confirm_direction", "B76", "absent"),
     // 還沒決定去處的有自己那排的〔放棄〕（B31，會一起存懂多少），共用的那顆不能再出現一次。
     ("undecided", "B23", "absent"),
     ("undecided", "B22", "absent"),
@@ -221,8 +224,8 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
             "on_news" => json!(false),
             "value" => json!(true),
             // 〔做到好〕開著的那件，同一顆是〔停〕。
-            // 風險標高的那件，勾著的按下去是取消勾。
-            "on" if row.button == "B76" => json!(check["risk"] == "low"),
+            // 標了要你本人看的，勾著的按下去是取消勾。
+            "on" if row.button == "B76" => json!(job["look"].is_null()),
             "on" => json!(job["through"].is_null()),
             "items" => json!(["改過的第一條", "改過的第二條"]),
             "key" => {
@@ -578,15 +581,82 @@ fn buttons_that_must_be_pressable_are() {
             );
         }
     }
-    // 停在方向確認、步驟表改得動的才畫〔計畫寫好先停下給我看〕：標低的沒勾，標高的勾著。
+    for (name, risk) in [
+        ("risk_low", json!("low")),
+        ("risk_high", json!("high")),
+        // 表裡沒有風險那項的也標得上。
+        ("no_reject_to", Value::Null),
+    ] {
+        let b = &job_of(&home, w.ids[name])["buttons"]["B76"];
+        assert_eq!(b["check"], json!({ "risk": risk }), "{name}");
+    }
+}
+
+/// 〔計畫寫好先停下給我看〕：沒標的，畫的跟寫入那邊收的是同一批（只有方向確認那頁、表裡有核准計畫）；
+/// 標了的，在方向確認、核准計畫、沒停下等你又還沒合併時拿得掉，〔計畫審過就直接做〕收起來。拿掉 `look_shows` 的條件會紅。
+#[test]
+fn the_look_box_is_listed_where_it_works() {
+    let w = World::full("web-press-look");
+    let db = copy(&w, "look");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let h = writer.handle();
+    let reader = Reader::open(&db).unwrap();
+    let page = |id: JobId| data::one_job(&reader, id, NOW, &Gate::new(true)).unwrap();
+    let names = names(&w);
+    let (mut free, mut marked) = (BTreeSet::new(), BTreeSet::new());
+    let home = home(&w);
     for job in home["jobs"].as_array().unwrap() {
-        let has = job["buttons"].get("B76").is_some();
-        let marked = [("risk_low", "low"), ("risk_high", "high")];
-        let mine = marked.iter().find(|(name, _)| job["id"] == w.ids[*name]);
-        assert_eq!(has, mine.is_some(), "B76 列在工作 {}", job["id"]);
-        if let Some((_, value)) = mine {
-            assert_eq!(job["buttons"]["B76"]["check"], json!({"risk": value}));
+        let id = job["id"].as_i64().unwrap();
+        let name = names.get(&id).copied().unwrap_or("?");
+        let seen = job["version"].as_i64().unwrap();
+        let look = |why: Option<&str>, actor: Actor| {
+            h.look(LookAct {
+                job: id,
+                on: true,
+                why: why.and_then(Words::new),
+                actor,
+                editor: why.is_some(),
+            })
+            .is_ok()
+        };
+        let listed = job["buttons"].get("B76").is_some();
+        let took = look(None, Actor::Web { seen });
+        assert_eq!(listed, took, "{name}（工作 {id}）沒標時畫的跟收的不一樣");
+        if took {
+            free.insert(name);
+        } else if !look(Some("會刪資料"), Actor::Cli { seen }) {
+            continue;
         }
+        let now = page(id).unwrap();
+        assert!(!now["look"].is_null(), "{name} 標上了，整包要看得到");
+        assert!(
+            now["buttons"].get("B15").is_none(),
+            "{name} 標了還列〔計畫審過就直接做〕"
+        );
+        if now["buttons"].get("B76").is_some() {
+            marked.insert(name);
+        }
+    }
+    assert!(
+        ["risk_low", "risk_high", "no_reject_to"]
+            .iter()
+            .all(|n| free.contains(n)),
+        "{free:?}"
+    );
+    for name in &free {
+        assert!(marked.contains(name), "{name} 勾上之後要拿得掉");
+    }
+    for name in [
+        "approve_plan",
+        "not_started",
+        "waiting",
+        "working",
+        "paused",
+    ] {
+        assert!(!free.contains(name) && marked.contains(name), "{name}");
+    }
+    for name in ["mockup", "failed", "choose", "merge", "working_merged"] {
+        assert!(!marked.contains(name), "{name} 標了也不列");
     }
 }
 
@@ -1237,7 +1307,7 @@ ask = "merge"
 
 /// 〔做到好〕〔停〕畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批：每件直接送寫入那層，不管畫面有沒有列。
 /// 例外寫死三種，都是收但不畫：改到不能改的地方停下的（按了也走不下去）、開著而不在本週的〔停〕、開著而步驟表讀不出來的〔停〕。
-/// 開著時另外三個勾選框不列，按〔停〕之後回來。拿掉 `through_shows` 的條件，或 `merge_ahead` 放寬，這支會紅；守不到的兩種在別支：
+/// 開著時另外兩個勾選框不列，按〔停〕之後回來；〔計畫寫好先停下給我看〕照列（它管得住做到好）。拿掉 `through_shows` 的條件，或 `merge_ahead` 放寬，這支會紅；守不到的兩種在別支：
 /// 做完的不列〔停〕在 `web_data.rs` 的 `every_through_stop_with_your_words_reaches_the_page`，表裡有兩個合併關的在 foreman-core 的 `needs_you.rs`。
 #[test]
 fn through_button_shows_exactly_where_the_store_takes_it() {
@@ -1297,7 +1367,7 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
     };
     let has = |id: JobId, b: &str| page(id).unwrap()["buttons"].get(b).is_some();
     let names = names(&w);
-    let (mut on, mut off, mut back) = (BTreeSet::new(), 0, 0);
+    let (mut on, mut off, mut back, mut looks) = (BTreeSet::new(), 0, 0, 0);
     for job in home(&w)["jobs"].as_array().unwrap() {
         let id = job["id"].as_i64().unwrap();
         let what = format!("{}（工作 {id}）", names.get(&id).unwrap_or(&"?"));
@@ -1308,9 +1378,10 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
             );
         }
         let listed = has(id, "B83");
-        let ticks: Vec<&str> = (["B15", "B25", "B76"].into_iter())
+        let ticks: Vec<&str> = (["B15", "B25"].into_iter())
             .filter(|b| has(id, b))
             .collect();
+        let look = has(id, "B76");
         let took = send(id, true);
         if not_drawn.contains(&id) {
             assert!(took && !listed, "{what} 收但不畫");
@@ -1326,9 +1397,11 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
         if ["not_started", "halted"].contains(&names.get(&id).copied().unwrap_or("?")) {
             assert_eq!(page(id).unwrap()["state"], "working", "{what} 一起開始");
         }
-        for b in ["B15", "B25", "B76"] {
+        for b in ["B15", "B25"] {
             assert!(!has(id, b), "{what} 開著時不列 {b}");
         }
+        assert!(!look || has(id, "B76"), "{what} 開著時 B76 還在");
+        looks += usize::from(look);
         let b = page(id).unwrap()["buttons"].clone();
         assert!(
             b["B83"].get("ahead").is_none(),
@@ -1345,7 +1418,8 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
             }
         }
     }
-    assert!(back >= 3, "三個勾選框各要有一件按〔停〕之後回來：{back}");
+    assert!(back >= 2, "兩個勾選框各要有一件按〔停〕之後回來：{back}");
+    assert!(looks >= 1, "沒有一件試過開著時 B76 還在");
     assert!(off >= 15, "沒收的只有 {off} 件，World::full 少了幾種情況？");
     for name in [
         "not_started",
