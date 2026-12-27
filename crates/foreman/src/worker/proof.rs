@@ -371,6 +371,8 @@ fn claims_in(clause: &str, first: bool, heard: bool, program: bool, out: &mut Ve
 /// `node exit.js`、`npm test -- --exit`、`git commit -m exit` 是指令自己的參數。
 fn shows_a_code(args: &str) -> bool {
     let joins = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+    // 反引號裡面的是指令自己的：`git commit -m "exit 1"`。
+    let args = args.split_once('`').map_or(args, |(_, out)| out);
     CODES.iter().any(|w| {
         args.match_indices(w).any(|(at, _)| {
             let rest = args[at + w.len()..].trim_start_matches([' ', '=', ':']);
@@ -618,7 +620,7 @@ fn globs(token: &str, word: &str) -> bool {
         let head = before.rsplit('/').next().unwrap_or_default();
         let fixed = head.len() + tail.len();
         // `tests/*` 是一整個資料夾：只對檔名，`git add src/*` 才不會對到 `push`。
-        let whole = before.contains('/') && word.contains('.');
+        let whole = token.contains('/') && word.contains('.');
         (fixed > 0 || whole)
             && word.len() >= fixed
             && word.starts_with(head)

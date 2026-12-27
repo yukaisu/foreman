@@ -198,6 +198,7 @@ fn these_are_left_alone() {
         "`npm test -- --exit`",
         "`npm test -- --exit 1`",
         "`node exit.js`",
+        "`git commit -m \"exit 1\"`",
         "`git commit -m exit`",
         "bash scripts/exit.sh",
         "作者跑過 bash scripts/check.sh。cargo test 全過",
@@ -385,7 +386,13 @@ fn these_really_ran() {
         (script, "timeout 60 bash pkg*/scripts/check*.sh"),
         (script, "timeout 9 bash scripts/[!l]*"),
         (script, "bash scripts/{check,lint}.{sh,bash}"),
+        (script, "timeout 60 bash {scripts,tools}/*"),
         ("自己跑 pytest tests/test_a.py", "uv run pytest tests/*"),
+        ("自己跑 pytest tests/test_a.py", "uv run pytest */tests/*"),
+        (
+            "自己跑 pytest tests/test_a.py",
+            "bash -c 'uv run pytest tests/*'",
+        ),
         (
             "自己跑 pytest tests/test_a.py",
             "uv run pytest crates/a*/tests/test_*.py",
