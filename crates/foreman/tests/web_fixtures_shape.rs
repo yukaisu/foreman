@@ -220,6 +220,18 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "原因：",
     ),
     (
+        "look.who",
+        "### `look`",
+        "`who` 是誰標的：",
+        "`who` 是誰標的：",
+    ),
+    (
+        "look.off",
+        "### `look`",
+        "`off` 是現在拿掉會怎樣：",
+        "`off` 是現在拿掉會怎樣：",
+    ),
+    (
         "usage.span",
         "## 一包首頁資料",
         "| `usage` |",
@@ -721,6 +733,16 @@ const NESTED: &[(&str, T)] = &[
                 "stopped",
                 Opt(&Obj(&[("why", Code("through.why")), ("raw", Opt(&Str))])),
             ),
+        ]),
+    ),
+    (
+        "job.look",
+        Obj(&[
+            ("who", Code("look.who")),
+            ("why", Opt(&Str)),
+            ("review_why", Opt(&Str)),
+            ("late", Bool),
+            ("off", Code("look.off")),
         ]),
     ),
     ("job.words", Arr(&Obj(&[("at", Time), ("text", Str)]))),

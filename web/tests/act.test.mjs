@@ -93,8 +93,8 @@ test('B25 勾上要按兩下，取消勾一下就送', async () => {
 
 const risk = (variant, on) => ({ code: 'B76', variant, job: view.snapshot.jobs[0], check: { risk: on ? 'low' : 'high' }, input: { on } });
 
-test('B76 改成低要按兩下、等 30 秒；勾上一下就送', async () => {
-  const low = risk('改成低', false);
+for (const word of ['改成低', '拿掉']) test(`B76 ${word}要按兩下、等 30 秒；勾上一下就送`, async () => {
+  const low = risk(word, false);
   assert.equal(await press(low), 'armed');
   assert.equal(sent.length, 0);
   clock += ARM_MS + 1;
@@ -104,7 +104,7 @@ test('B76 改成低要按兩下、等 30 秒；勾上一下就送', async () => 
   assert.equal(await press(risk(undefined, true)), 'ok');
   assert.deepEqual(sent.map((b) => [b.action, b.input]), [['risk_raise', { on: false }], ['risk_raise', { on: true }]]);
 
-  const again = risk('改成低', false);
+  const again = risk(word, false);
   assert.equal(await press(again), 'armed');
   const before = redraws;
   clock += LOWER_MS;

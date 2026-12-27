@@ -242,6 +242,13 @@ test('做到好停在合併的原因代號跟格式說明「### `through`」那�
   assert.deepEqual(Object.keys(THROUGH_STOP), codes);
 });
 
+test('誰標的、拿掉會怎樣的代號跟格式說明「### `look`」那段一樣', async () => {
+  const { LOOK_WHO, LOOK_OFF } = await import('../js/text.js');
+  const codes = (lead, said) => [...doc.split('\n').find((l) => l.includes(lead)).split(lead)[1].split('。')[0].matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).filter((c) => c in said || c !== 'why');
+  assert.deepEqual(Object.keys(LOOK_WHO), codes('`who` 是誰標的：', LOOK_WHO));
+  assert.deepEqual(Object.keys(LOOK_OFF), codes('`off` 是現在拿掉會怎樣：', LOOK_OFF));
+});
+
 test('計畫分上下半的那一行跟控制程式認的一字不差', async () => {
   const rs = await readFile(new URL('../../crates/foreman/src/engine/program/check_words.rs', import.meta.url), 'utf8');
   assert.equal(PLAN_DETAIL, rs.match(/pub const DETAIL: &str = "([^"]+)";/)?.[1]);

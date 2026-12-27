@@ -13,7 +13,7 @@ import {
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaChanges, criteriaHead, decided, howRow, howTop, planHalves, returnAsk, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
   deniedAct, deniedWho,
-  THROUGH_STOP, agreedLine, throughLine, throughStopText, throughSure,
+  THROUGH_STOP, agreedLine, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -723,6 +723,8 @@ test('退回重寫那句：會自動放行的不說「會再停」，條件核�
     [{}, changed, STOP], [{}, draft, STOP], [{}, null, STOP],
     [{}, { ...changed, ...low }, CHANGED], [{}, { ...same, ...low }, CHANGED], [plan, changed, CHANGED], [{ through: { since: 1 } }, changed, CHANGED],
     [plan, draft, GO],
+    // 標了要你本人看：風險低、條件核准過、哪種放行都一定再停。
+    [{ ...plan, look: { off: 'go' } }, { ...changed, ...low }, STOP], [{ through: { since: 1 }, look: { off: 'go' } }, draft, STOP],
   ];
   for (const [job, data, want] of rows) assert.equal(says(job, data), want, JSON.stringify([job, data]));
 });
@@ -777,6 +779,8 @@ const press83 = (ahead, over = {}) => ({ state: 'working', waits_for: null, you:
 const LAST = '檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。';
 
 test('throughSure：做到好的確認句只寫這件後面還有的關卡', () => {
+  const look = { who: 'review', late: false, off: 'stay' };
+  const HELD = '計畫標了要你本人看，還是會停下等你按〔核准〕。之後';
   const rows = [
     ['還沒開始、改畫面', press83(['confirm_direction', 'mockup', 'approve_plan'], { state: 'not_started' }), `會馬上開始。方向還是會問你一次。之後示意圖不再給你看，計畫審過就往下做；${LAST}`],
     ['還沒開始、還在等', press83(['confirm_direction', 'approve_plan'], { state: 'not_started', waits_for: { until: NOW + 1 } }), `等到了就開始。方向還是會問你一次。之後計畫審過就往下做；${LAST}`],
@@ -787,9 +791,50 @@ test('throughSure：做到好的確認句只寫這件後面還有的關卡', () 
     ['小修停在〔開始〕', press83(['confirm_start'], { state: 'needs_you', you: { kind: 'confirm_start' } }), `AI 寫好要改什麼，照舊等你看過按〔開始〕。之後${LAST}`],
     ['核准過、又在重寫計畫', press83(['approve_plan_changed']), `計畫審過、完成條件也沒變就往下做，變了會先停下給你看；${LAST}`],
     ['停在核准計畫、完成條件變了', press83(['approve_plan_changed'], { state: 'needs_you', you: { kind: 'approve_plan' } }), `完成條件變了，這份計畫還是要你看過按〔核准〕。之後${LAST}`],
+    // 標了要你本人看：哪種放行都還是會停，那幾句「不停」都不寫；不看 ahead（條件會跳過核准計畫的表也照停）。
+    ['標了、還沒開始、改畫面', press83(['confirm_direction', 'mockup', 'approve_plan'], { state: 'not_started', look }), `會馬上開始。方向還是會問你一次。之後示意圖不再給你看。${HELD}${LAST}`],
+    ['標了、停在示意圖', press83(['mockup', 'approve_plan'], { you: { kind: 'mockup' }, look }), `示意圖不再給你看。${HELD}${LAST}`],
+    ['標了、步驟表的條件會跳過核准計畫', press83([], { look }), `${HELD}${LAST}`],
+    ['標了、停在核准計畫、條件變了', press83(['approve_plan_changed'], { state: 'needs_you', you: { kind: 'approve_plan' }, look }), `${HELD}${LAST}`],
+    ['標了、核准過、又在重寫計畫', press83(['approve_plan_changed'], { look }), `${HELD}${LAST}`],
+    ['計畫過了才標', press83([], { look: { ...look, late: true } }), LAST],
     ['後端沒給 ahead', { state: 'working', buttons: { B83: { can: true } } }, LAST],
   ];
   for (const [name, job, want] of rows) assert.equal(throughSure(job), want, name);
+});
+
+test('「要你本人看」那列：誰標的、為什麼、審計畫的 AI 也說的、過了才標的', () => {
+  const look = (more) => lookLine({ who: 'you', why: null, review_why: null, late: false, off: 'low', ...more });
+  assert.equal(lookLine(null), null);
+  assert.deepEqual(look(), ['你標的', '。', []]);
+  assert.deepEqual(look({ who: 'review', why: '會刪資料。' }), ['審計畫的 AI 標的', '：會刪資料。', []]);
+  assert.deepEqual(look({ who: 'editor', why: '會用到正式帳號', review_why: '會刪資料', late: true }), [
+    '編輯器裡的 AI 標的', '：會用到正式帳號。', ['審計畫的 AI 也說要先給你看：會刪資料。', '這份計畫已經過了，退回重寫時才會停下給你看。'],
+  ]);
+  assert.equal(look({ who: 'toString' })[0], '有人標的');
+});
+
+test('拿掉標記之前寫的：照後端算的 off，每種一句；不認得的只說拿掉標記', () => {
+  const said = (off, more = {}, but) => lookOff({ look: { off }, buttons: { B76: { check: { risk: 'high' } } }, ...more }, but);
+  const start = '拿掉之後，計畫審過就直接開始做，除非審計畫的 AI 說要先給你看。';
+  const plan = { grants: { plan: true } };
+  const through = { through: { at: 1 } };
+  assert.equal(said('grant', plan), `你勾了〔計畫審過就直接做〕：${start}`);
+  assert.equal(said('grant', { ...plan, ...through }, '有變會停。'), `開著〔做到好〕：${start}有變會停。`);
+  assert.equal(said('high'), '只拿掉標記，風險還是高：計畫寫好照舊停下等你核准。');
+  assert.equal(said('high', { buttons: { B76: { check: { risk: null } } } }), '只拿掉標記：計畫寫好照舊停下等你核准。');
+  assert.match(said('rule'), /可能不會停下給你看/);
+  assert.match(said('go'), /這份計畫就算你核准了，會直接開始做/);
+  assert.match(said('stay'), /照舊停著等你核准/);
+  assert.match(said('later'), /正在做的不受影響/);
+  for (const off of ['新的一種', undefined, 'constructor']) assert.equal(said(off), '只拿掉標記。');
+});
+
+test('「已放行」標籤：標了、計畫還沒過的多說還是會停', () => {
+  const more = '這件標了要你本人看，還是會停';
+  assert.ok(!planTip({}).includes(more));
+  assert.ok(planTip({ look: { late: false } }).endsWith(more));
+  assert.ok(!planTip({ look: { late: true } }).includes(more));
 });
 
 test('throughStopText：停在合併的原因每種一句，有原話的接在後面，不認得的寫停在合併', () => {
