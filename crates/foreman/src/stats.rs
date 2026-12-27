@@ -195,6 +195,8 @@ fn press(note: &Note) -> Press {
         | Note::StreamChanged { .. }
         | Note::ChildAdded { .. }
         | Note::AddRefused { .. }
+        | Note::Attached { .. }
+        | Note::ChildAttached { .. }
         | Note::Detached { .. }
         | Note::ChildDetached { .. }
         | Note::ChildWaitsChanged { .. }

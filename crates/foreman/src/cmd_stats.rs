@@ -242,7 +242,7 @@ fn load(s: &Snap) -> Result<(Vec<One>, Vec<Millis>), StoreError> {
             Err(e) => return Err(e),
         }
     }
-    // 子工作的編號一定比父工作大：從大的併起，孫工作先併進子工作。
+    // 照清單開的子工作編號一定比父工作大：從大的併起，孫工作先併進子工作。收進統籌工作底下的編號可能比較小，但它們不併（在 `added` 裡）。
     for (child, parent) in parents.iter().rev() {
         if (ones.get(parent)).is_none_or(|p| p.added.contains(child)) {
             continue;
@@ -281,7 +281,8 @@ fn one(
     }
     let added = (history.iter())
         .filter_map(|h| match &h.note {
-            foreman_core::decide::Note::ChildAdded { job, .. } => Some(*job),
+            foreman_core::decide::Note::ChildAdded { job, .. }
+            | foreman_core::decide::Note::ChildAttached { job, .. } => Some(*job),
             _ => None,
         })
         .collect();

@@ -1016,7 +1016,8 @@ pub struct RearrangeAct {
     pub why: Words,
     pub seen: i64,
     pub by: By,
-    /// 編輯器裡的 AI 下的（同 `Act::editor`）：等過的那件被放棄之後，不能改成什麼都不用等。
+    /// 編輯器裡的 AI 下的（同 `Act::editor`）：等過的那件被放棄之後，不能改成什麼都不用等；
+    /// 它收到統籌工作底下的，計畫不由先前的勾代過。
     pub editor: bool,
 }
 
@@ -1026,6 +1027,8 @@ pub struct RearrangeAct {
 pub enum Rearrange {
     /// 從統籌工作底下拿出來，自己接著走。
     Detach,
+    /// 收到統籌工作 `under` 底下（規則在 `attach.rs`）。
+    Attach { under: JobId },
     /// 還沒開始的改要等誰：`after` 多等的、`not_after` 不等的。
     Wait {
         after: Vec<JobId>,
@@ -1038,6 +1041,7 @@ pub enum Rearrange {
 #[serde(rename_all = "snake_case")]
 pub enum RearrangeWhat {
     Detach,
+    Attach,
     Wait,
 }
 
@@ -2039,7 +2043,7 @@ pub enum StoreError {
         under: JobId,
         why: String,
     },
-    /// 拿不出來（`job detach`）、不能這樣改先後（`job wait`）。`why` 是原因。這次確定沒寫。
+    /// 收不進去（`job attach`）、拿不出來（`job detach`）、不能這樣改先後（`job wait`）。`why` 是原因。這次確定沒寫。
     RearrangeRefused {
         job: JobId,
         what: RearrangeWhat,
@@ -2226,6 +2230,7 @@ impl fmt::Display for StoreError {
             }
             StoreError::RearrangeRefused { job, what, why } => match what {
                 RearrangeWhat::Detach => write!(f, "工作 {job} 拿不出來：{why}；什麼都沒改"),
+                RearrangeWhat::Attach => write!(f, "工作 {job} 收不進去：{why}；什麼都沒改"),
                 RearrangeWhat::Wait => {
                     write!(f, "工作 {job} 的先後不能這樣改：{why}；什麼都沒改")
                 }

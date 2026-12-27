@@ -703,6 +703,34 @@ fn take_out(w: &World, lead: JobId, id: JobId) {
     w.h.rearrange(act).unwrap();
 }
 
+/// 收到統籌工作底下。
+fn put_in(w: &World, lead: JobId, id: JobId) {
+    let act = RearrangeAct {
+        job: id,
+        how: Rearrange::Attach { under: lead },
+        why: Words::new("同一件事").unwrap(),
+        seen: now(w, id).row.version,
+        by: By::Cli,
+        editor: false,
+    };
+    w.h.rearrange(act).unwrap();
+}
+
+/// 收到統籌工作底下也不是收回同意。拿掉 `agreed` 放過 `attached` 那句會紅。
+#[test]
+fn putting_it_under_a_lead_keeps_the_agreement() {
+    let mut w = World::empty("agreed_in");
+    let lead = lead(&w);
+    let id = pressed(&mut w, "解衝突途中", TABLE);
+    put_in(&w, lead, id);
+    go(&w, id, "land", &fine());
+    running(&w, id, "land", "解衝突途中");
+    let id = landing(&mut w, "正在合併");
+    put_in(&w, lead, id);
+    running(&w, id, "land", "正在合併");
+    assert!(heads(&w, id).contains(&"b2".to_string()));
+}
+
 /// 從統籌工作底下拿出來不是收回同意：解衝突途中、合併正在跑時都一樣。拿掉 `agreed` 放過 `detached` 那句會紅。
 #[test]
 fn taking_it_out_of_a_lead_keeps_the_agreement() {

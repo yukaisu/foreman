@@ -1,4 +1,5 @@
 //! 改安排：從統籌工作底下拿出來（`job detach`）、改還沒開始的要等誰（`job wait`）。是 `apply.rs` 的子模組，用它讀出、比版本號寫入那幾支（寫資料檔的 SQL 都留在那裡）。
+//! 收進統籌工作底下（`job attach`）也從這裡的 `rearrange` 進來，收不收在 `attach.rs`。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 檢查、清空、兩邊各記一筆在同一筆交易。跟「放棄統籌工作」不會交錯：放棄先寫，這裡看到它已經放棄、不收；
@@ -16,8 +17,8 @@
 //! `dropping_the_lead_leaves_it_alone`，其他是 `what_cannot_be_taken_out_says_why`；改要等誰的都叫 `wait_` 開頭。
 
 use super::{
-    Change, Loaded, actor_of, checked, is_upgrade, load, note_on_lead, parse_state, sql_int,
-    unchanged, write_waits,
+    Change, Loaded, Seat, actor_of, attach, checked, is_upgrade, load, more_under, note_on_lead,
+    parse_state, sql_int, unchanged, write_waits,
 };
 use crate::store::read::{child_busy, waited_kind};
 use crate::store::{Applied, JobId, Millis, Rearrange, RearrangeAct, RearrangeWhat, StoreError};
@@ -27,14 +28,14 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// 要寫的：這件的改動、要在上面那件統籌工作記的一筆、要等誰的增減（只有改先後時有）。
-struct Plan {
-    change: Change,
-    lead: Option<(JobId, Note)>,
-    waits: Waits,
+pub(super) struct Plan {
+    pub(super) change: Change,
+    pub(super) lead: Option<(JobId, Note)>,
+    pub(super) waits: Waits,
 }
 
 #[derive(Default)]
-struct Waits {
+pub(super) struct Waits {
     add: Vec<JobId>,
     remove: Vec<JobId>,
 }
@@ -50,6 +51,7 @@ pub(in crate::store) fn rearrange(
     let row = load(&tx, act.job)?;
     let planned = match &act.how {
         Rearrange::Detach => plan_detach(&tx, &row, act.why.as_str()),
+        Rearrange::Attach { under } => attach::plan_attach(&tx, &row, *under, act),
         Rearrange::Wait { after, not_after } => plan_wait(&tx, &row, after, not_after, act),
     };
     let (change, lead, waits) = match planned {
@@ -58,9 +60,17 @@ pub(in crate::store) fn rearrange(
     };
     let applied = checked(&tx, now, act.job, actor_of(act.by, act.seen), &row, change)?;
     write_waits(&tx, act.job, &waits.add, &waits.remove)?;
+    let tell = match act.how {
+        Rearrange::Attach { .. } => more_under,
+        Rearrange::Detach | Rearrange::Wait { .. } => note_on_lead,
+    };
     let lead = lead
-        .map(|(id, note)| note_on_lead(&tx, now, id, note, act.by).map(|v| (id, v)))
+        .map(|(id, note)| tell(&tx, now, id, note, act.by).map(|v| (id, v)))
         .transpose()?;
+    let (applied, lead) = match act.how {
+        Rearrange::Attach { under } => attach::pass_now(&tx, now, act.job, under, applied)?,
+        Rearrange::Detach | Rearrange::Wait { .. } => (applied, lead),
+    };
     tx.commit()?;
     Ok((applied, lead))
 }
@@ -111,7 +121,7 @@ fn plan_detach(tx: &Transaction, row: &Loaded, why: &str) -> Result<Plan, StoreE
     };
     Ok(Plan {
         change: Change {
-            detach: true,
+            seat: Seat::Out,
             ..unchanged(row, own)
         },
         lead: Some((
@@ -127,7 +137,10 @@ fn plan_detach(tx: &Transaction, row: &Loaded, why: &str) -> Result<Plan, StoreE
 }
 
 /// 掛在哪件底下、那件的哪一次執行。
-fn parent_of(conn: &Connection, job: JobId) -> Result<(Option<JobId>, Option<i64>), StoreError> {
+pub(super) fn parent_of(
+    conn: &Connection,
+    job: JobId,
+) -> Result<(Option<JobId>, Option<i64>), StoreError> {
     let sql = "SELECT parent_job, parent_run FROM jobs WHERE id = ?1";
     Ok(conn.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
@@ -266,7 +279,7 @@ pub(super) fn lead_of(conn: &Connection, job: JobId) -> Result<Option<JobId>, St
 }
 
 /// 一件工作拿來等的話算怎樣；沒有這件是 `None`。
-fn kind_of(tx: &Transaction, job: JobId) -> Result<Option<Waited>, StoreError> {
+pub(super) fn kind_of(tx: &Transaction, job: JobId) -> Result<Option<Waited>, StoreError> {
     let sql = format!("SELECT {} FROM jobs WHERE id = ?1", waited_kind("jobs"));
     let kind: Option<Option<String>> = tx.query_row(&sql, [job], |r| r.get(0)).optional()?;
     Ok(kind.map(|k| Waited::from_kind(k.as_deref())))
@@ -302,7 +315,7 @@ pub(in crate::store) struct Hop {
 }
 
 impl Hop {
-    fn shown(&self) -> String {
+    pub(super) fn shown(&self) -> String {
         let Hop { from, to, under } = self;
         if *under {
             format!("工作 {from} 要等底下的工作 {to} 結束")

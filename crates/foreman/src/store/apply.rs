@@ -53,6 +53,8 @@
 //!   那句與更早的收成不用了，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
 //!   照勾過關（`grant.rs`）不經過這裡，它自己看 `unsent`。拿掉 `tests/store_words.rs` 會紅。
 
+#[path = "attach.rs"]
+mod attach;
 #[path = "digest.rs"]
 pub(super) mod digest;
 #[path = "grant.rs"]
@@ -68,6 +70,7 @@ pub(super) mod rearrange;
 
 use super::said::{Said, checks_words_of};
 use super::wake;
+use super::writer::Parent;
 use super::{
     ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, ALERT_PUT_BACK, Act, Actor, Answer, AnswerHow,
     Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct,
@@ -129,8 +132,15 @@ struct Change {
     waiting_since: Option<Option<Millis>>,
     /// 懂多少、要懂到多深；`None` 不改。
     grasp: Option<Grasp>,
-    /// 從上面那件底下拿出來：四個 `parent_` 欄一起清空。只有 `rearrange.rs` 給真。
-    detach: bool,
+    /// 掛在誰底下。只有 `rearrange.rs`、`attach.rs` 會改。
+    seat: Seat,
+}
+
+/// 四個 `parent_` 欄這次怎麼寫：不動、清空（拿出來）、寫成這一件底下（收進來）。
+enum Seat {
+    Keep,
+    Out,
+    Under(Parent),
 }
 
 /// 收尾一次執行要寫的東西。
@@ -636,7 +646,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Vec<Close>)) -> Change {
         fingerprint: None,
         waiting_since: None,
         grasp: None,
-        detach: false,
+        seat: Seat::Keep,
     }
 }
 
@@ -754,7 +764,7 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
         fingerprint: None,
         waiting_since: None,
         grasp: None,
-        detach: false,
+        seat: Seat::Keep,
     })
 }
 
@@ -784,11 +794,11 @@ fn unchanged(row: &Loaded, note: Note) -> Change {
         fingerprint: None,
         waiting_since: None,
         grasp: None,
-        detach: false,
+        seat: Seat::Keep,
     }
 }
 
-/// 在統籌工作 `lead` 記一筆底下的事（加了一件、拿出去一件、照它的勾過了一件）：版本加一，回新的版本號。
+/// 在統籌工作 `lead` 記一筆底下的事（加了一件、收進來一件、拿出去一件、照它的勾過了一件）：版本加一，回新的版本號。
 /// 不提交，跟底下那件同一筆交易。能不能做由呼叫的一方查過了，這裡只記。
 pub(super) fn note_on_lead(
     tx: &Transaction,
@@ -801,6 +811,20 @@ pub(super) fn note_on_lead(
     let actor = actor_of(by, row.version);
     let change = unchanged(&row, note);
     Ok(checked(tx, now, lead, actor, &row, Ok(change))?.version)
+}
+
+/// 底下多了一件（新開的、收進來的）：記一筆，同 `note_on_lead`。
+/// 先前「底下全部結束」時按的晚點提醒到此為止：留著的話，再次全部結束時會被它蓋住，不列也不通知。
+pub(super) fn more_under(
+    tx: &Transaction,
+    now: Millis,
+    lead: JobId,
+    note: Note,
+    by: By,
+) -> Result<i64, StoreError> {
+    let version = note_on_lead(tx, now, lead, note, by)?;
+    tx.execute("DELETE FROM snoozes WHERE job_id = ?1", [lead])?;
+    Ok(version)
 }
 
 /// 改一件要等誰：拿掉 `remove`、加上 `add`。不提交，跟那件的改動同一筆交易；收不收由 `rearrange.rs` 查過了。
@@ -1226,7 +1250,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 fingerprint: None,
                 waiting_since: None,
                 grasp: None,
-                detach: false,
+                seat: Seat::Keep,
             };
             // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉，那一次執行收尾成被移出本週。
             // 統籌工作正在看時也送：狀態不變，只叫停那個 AI。
@@ -1262,7 +1286,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 fingerprint: None,
                 waiting_since: None,
                 grasp: None,
-                detach: false,
+                seat: Seat::Keep,
             };
             // 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）。
             let d = match job.status {
@@ -1333,7 +1357,7 @@ fn drop_change(
         fingerprint: None,
         waiting_since: None,
         grasp: None,
-        detach: false,
+        seat: Seat::Keep,
     })
 }
 
@@ -1417,10 +1441,17 @@ fn write(
         ("", " AND ?14 IS NULL")
     };
     // 跟比版本號、版本加一同一句：資料檔的觸發器要求每次寫入版本剛好加一，另下一句會被擋。
-    let set_out = if c.detach {
-        "parent_job = NULL, parent_step = NULL, parent_run = NULL, parent_index = NULL, "
-    } else {
-        ""
+    // 收進來的四個都是整數，直接寫進句子，後面的參數編號不用重排。
+    let set_seat = match &c.seat {
+        Seat::Keep => String::new(),
+        Seat::Out => {
+            "parent_job = NULL, parent_step = NULL, parent_run = NULL, parent_index = NULL, "
+                .to_string()
+        }
+        Seat::Under(p) => format!(
+            "parent_job = {}, parent_step = {}, parent_run = {}, parent_index = {}, ",
+            p.job, p.step, p.run, p.index
+        ),
     };
     let sql = format!(
         "UPDATE jobs SET state = coalesce(?1, state), {set_fp}\
@@ -1428,7 +1459,7 @@ fn write(
          place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
          dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
          title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END, \
-         {set_out}know = coalesce(?15, know), depth = coalesce(?16, depth) \
+         {set_seat}know = coalesce(?15, know), depth = coalesce(?16, depth) \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
     // 舊去處：從別的去處變成放棄的那一筆才排進收尾（下面）。不用 `c.place` 判：對已經放棄的工作改標題，它也是放棄。
@@ -1916,7 +1947,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
             fingerprint: None,
             waiting_since: None,
             grasp: None,
-            detach: false,
+            seat: Seat::Keep,
         })
     };
     checked(tx, now, a.job, actor, &row, computed)
@@ -2220,7 +2251,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         fingerprint: Some(to_fp.clone()),
         waiting_since: keep_waiting,
         grasp: None,
-        detach: false,
+        seat: Seat::Keep,
     };
     let actor = actor_of(act.by, act.seen);
     let (version, place, started) =
@@ -2557,7 +2588,7 @@ fn put_back(
         fingerprint: Some(p.from_fp.to_string()),
         waiting_since: Some(p.waiting_since),
         grasp: None,
-        detach: false,
+        seat: Seat::Keep,
     };
     let stale = StoreError::Stale {
         job: row.id,
