@@ -1288,7 +1288,7 @@ git 換檔案的那一下（多半不到一秒），你剛好在存一個新版�
 ```
 OLD=
 NEW=
-changed() { git diff -z --no-renames --name-only "$@"; }
+changed() { git diff -z --no-renames --ignore-submodules=dirty --name-only "$@"; }
 {
   comm -z -12 <(changed "$OLD" | sort -z) <(changed "$NEW" | sort -z) |
     comm -z -12 - <(changed "$OLD" "$NEW" | sort -z)
