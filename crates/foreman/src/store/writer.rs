@@ -2615,7 +2615,7 @@ fn set_project(
     let lost = only_you::lost(&super::read::projects_in(&tx)?, p);
     if !person && !lost.is_empty() {
         return Err(StoreError::Inbox(format!(
-            "{}這樣登記之後，改到 {} 就不會等使用者按〔合併〕了。清單改短、換到別的 GitHub repo 只收使用者本人：請他在自己的終端機下這個指令。",
+            "{}這樣登記之後，改到 {} 就不會等使用者按〔合併〕了。清單改短、換到別的 repo（只用本機的專案換資料夾、接上遠端也算）只收使用者本人：請他在自己的終端機下這個指令。",
             crate::who::REFUSED,
             lost.join("、")
         )));

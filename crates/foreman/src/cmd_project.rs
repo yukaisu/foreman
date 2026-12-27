@@ -187,7 +187,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 let wrong = missing(added);
                 if !wrong.is_empty() {
                     eprintln!(
-                        "--only-you 的 {} 在主分支 {} 上對不到任何檔，沒有登記：檢查有沒有打錯（* 不跨資料夾，資料夾用 / 結尾），還沒合併進去的檔等合併後再加",
+                        "--only-you 的 {} 在主分支 {} 上對不到任何檔，沒有登記：檢查有沒有打錯（* 不跨資料夾，資料夾用 / 結尾），還沒合併進去的檔等合併後再加；已經合併了就先在 repo 裡跑 git fetch",
                         wrong.join("、"),
                         project.branch
                     );

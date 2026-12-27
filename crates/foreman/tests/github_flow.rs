@@ -2826,6 +2826,37 @@ fn your_press_still_counts_after_main_is_merged_in() {
     assert!(r.reasons(job, "merge").is_empty(), "停過一次");
 }
 
+/// 本人按過之後主分支改了同一行、AI 解過衝突：內容變了，不照先前同意的合，要再按一次。
+#[test]
+fn a_solved_conflict_takes_your_press_away() {
+    let mut r = Rig::new("ghf-only-conflict");
+    r.only_you("demo", &["src/"]);
+    r.sys.behind.borrow_mut().hub = Some(r.site.hub());
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    let pressed = r.press_merge(job);
+    r.until_merging();
+    on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
+    r.hub_ci(fake::Ci::Green);
+    r.waits_for_you(job, "解過衝突");
+    assert_ne!(r.pr(job).2, pressed);
+    assert_eq!(
+        r.passed_as_agreed(job).len(),
+        1,
+        "關卡照先前同意過了，擋的是合併那格"
+    );
+    r.hub_ci(fake::Ci::Green);
+    r.pressed(job, "B24", serde_json::Value::Null);
+    r.tick_until("合併那格又起來", |r| {
+        r.sys.behind.borrow().running.is_some()
+    });
+    r.hub_ci(fake::Ci::Green);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+}
+
 /// 本人按過、又按〔送回去修〕或〔退回去修〕：就算程式一行都沒變，先答應過的也不能讓它自己合，要再按一次。
 /// 沒登記清單的專案照舊自己合。
 #[test]

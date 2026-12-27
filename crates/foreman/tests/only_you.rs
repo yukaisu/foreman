@@ -1,6 +1,6 @@
 //! 改到就一定要本人按〔合併〕的檔怎麼比、同一個 repo 的清單怎麼合起來、一次登記會少掉哪幾項（`only_you.rs`）。
 //!
-//! 邊界：純計算，不碰檔案。登記與誰能減見 `cli_project.rs`、`inbox_who.rs`；合併時真的停下見 `github_only_you.rs`。
+//! 邊界：純計算，不碰檔案。登記與誰能減見 `cli_project.rs`、`inbox_who.rs`；合併時真的停下見 `github_flow.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::only_you::{covers, good, hit, list_for, lost, some};
