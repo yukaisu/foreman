@@ -1383,10 +1383,34 @@ fn a_name_written_twice_on_the_leave_list_counts_once() {
 /// 測試中途失敗也不留下還在跑的程式。
 struct Stop(std::process::Child);
 
+impl Stop {
+    fn term(&self) {
+        let _ = Command::new("kill").arg(self.0.id().to_string()).status();
+    }
+    /// 等它結束，交回結束碼；`most` 秒還沒結束就是 None，不會跟著卡住。
+    fn end(&mut self, most: u64) -> Option<i32> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(most);
+        while std::time::Instant::now() < until {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status.code();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        None
+    }
+}
+
 impl Drop for Stop {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if !matches!(self.0.try_wait(), Ok(None)) {
+            return;
+        }
+        // 先好好叫停：`checks.sh` 會連正在跑的那一步整組停掉，直接強制停的話那一步會留下。
+        self.term();
+        if self.end(5).is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 }
 
@@ -1427,9 +1451,8 @@ fn a_job_shows_its_output_while_running() {
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let kill = Command::new("kill").arg(child.0.id().to_string()).status();
-    assert!(kill.unwrap().success());
-    assert_eq!(child.0.wait().unwrap().code(), Some(143));
+    child.term();
+    assert_eq!(child.end(20), Some(143));
     assert!(read().contains("被叫停了"), "{}", read());
 
     s.write(
@@ -1437,13 +1460,10 @@ fn a_job_shows_its_output_while_running() {
         "while :; do echo 背景; sleep 0.01; done & echo $! > \"$LOG.left\"\nexit 0\n",
     );
     s.write("scripts/test-parallel.sh", JOB_TESTS_SH);
-    let since = std::time::Instant::now();
-    let code = start().0.wait().unwrap().code();
-    let took = since.elapsed().as_secs();
+    let code = start().end(30);
     let left = std::fs::read_to_string(s.dir.join("calls.log.left")).unwrap();
     let _ = Command::new("kill").arg(left.trim()).output();
-    assert_eq!(code, Some(0), "{}", read());
-    assert!(took < 30, "被留下的背景程式卡住");
+    assert_eq!(code, Some(0), "沒有值是被留下的背景程式卡住：{}", read());
     let said = read();
     let after = said.split("---- 控制程式行數").nth(1).expect(&said);
     assert!(!after.contains("背景"), "後面還混著背景程式印的字：{after}");

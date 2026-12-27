@@ -197,6 +197,7 @@ together() {
     mkfifo "$pipe" || return 1
     # 指令一結束就往同一條管線寫記號，抄到記號為止：前面印的一定抄完，不管機器多忙；
     # 步驟留下的背景程式還在印字也不等它，它的字不會擠掉最後給 AI 看的那幾行。
+    # 一次抄一整行：印到一半、還沒換行的字，要等換行或這一步結束才看得到。
     LC_ALL=C stdbuf -oL sed -n -e "/$mark\$/{s///;/./p;q}" -e p < "$pipe" | tee "$copy" &
     copier=$!
     exec {to}> "$pipe"
