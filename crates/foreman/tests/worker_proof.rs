@@ -79,6 +79,7 @@ fn these_say_i_ran_it() {
             "cargo test --locked",
         ),
         ("看了 a.rs。實際執行 npm test 全過", "npm test"),
+        ("看了 a.rs。跑 cargo test 全過", "cargo test"),
         ("`pytest tests/test_a.py` rc=0", "pytest tests/test_a.py"),
         (
             "FOREMAN_CHECKS=py bash scripts/check.sh 結束碼 0",
@@ -163,10 +164,18 @@ fn these_are_left_alone() {
         "程式先查金鑰；再跑 git push",
         "`git push` 失敗印錯誤",
         "`git push` 前先印提示",
+        "`git push` 之前先印提示",
+        "`git push` 成功印網址",
+        "`git push` 完成印網址",
+        "看了那段程式碼。再跑 git push",
+        "看了 a.rs。再跑 git push",
+        "程式先 fetch。重跑 git push",
+        "程式先 fetch。跑 git push",
         // 只查語法的：照實寫也對不到別的，不比
         "自己跑 `bash -n`: 語法正確",
         "自己跑 `bash -n`, 語法正確",
         "自己跑 bash -n.",
+        "自己跑 `bash -n`; 語法正確",
         "自己跑 `bash -n`，語法正確",
         "跑 `bash -n` 檢查 scripts/check.sh",
         "自己跑 bash -n scripts/check.sh 語法正確",
@@ -261,7 +270,43 @@ fn these_really_ran() {
         (script, "S=scripts/check.sh; bash \"$S\""),
         (script, "for s in check lint; do bash scripts/$s.sh; done"),
         (script, "for s in scripts/*.sh; do bash $s; done"),
-        // 外面多包一層，裡面那支接變數
+        // 沒講明是自己跑的那支不比，後面轉述它印了什麼的也不比
+        (
+            "重新執行 bash scripts/check.sh，cargo test 印 30 passed",
+            "bash scripts/check.sh",
+        ),
+        (
+            "看了 a.rs，重跑 `bash scripts/check.sh`，結束碼 0；`cargo test` 全過",
+            "bash scripts/check.sh",
+        ),
+        (
+            "`bash scripts/check.sh` 前 35 個全過，cargo test 全過",
+            "bash scripts/check.sh",
+        ),
+        // 前面自己跑過，後面那句在講程式
+        (
+            "自己跑 bash scripts/check.sh。程式先查金鑰。然後跑 git push",
+            "bash scripts/check.sh",
+        ),
+        (
+            "自己跑 bash scripts/check.sh；腳本先編譯。再跑 cargo test",
+            "bash scripts/check.sh",
+        ),
+        // 參數裡有變數
+        (script, "S=scripts/check.sh; timeout 60 \"$S\""),
+        (script, "S=scripts/check.sh; env A=1 bash -c \"bash $S\""),
+        (
+            script,
+            "for s in check lint; do timeout 60 ./scripts/$s.sh; done",
+        ),
+        (
+            "自己跑 pytest tests/test_a.py",
+            "T=tests/test_a.py; pytest -n 4 \"$T\"",
+        ),
+        (
+            "自己跑 pytest tests/test_a.py",
+            "T=tests/test_a.py; uv run python -m pytest \"$T\"",
+        ),
         (script, "S=scripts/check.sh; timeout 60 bash \"$S\""),
         (
             script,
@@ -309,6 +354,7 @@ fn these_did_not_run_it() {
         "# bash scripts/check.sh",
         "uv run pytest -q; cat scripts/check.sh",
         "uv run pytest tests/*.py",
+        "cat scripts/check.sh; cargo test > \"$OUT\"",
         "S=scripts/check.sh; echo \"$S\"",
         "bash scripts/precheck.sh",
         "bash scripts/check.shx",

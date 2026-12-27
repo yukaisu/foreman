@@ -130,6 +130,8 @@ const CUES_AFTER: &[&str] = &["印", "輸出", "最後一行", "全過", "結束
 const CUES_NEXT: &[&str] = &["跑過", "跑完"];
 /// 整句（到句號、分號為止）前面講過這些人的，後面幾小句多半還在講他們，不比。
 const OTHERS: &[&str] = &["作者", "別人", "使用者"];
+/// 句子裡有這些字的在講程式，後面幾句沒講明是自己的「跑 甲」多半還在講它。
+const SUBJECTS: &[&str] = &["程式", "腳本", "裡面", "工人", "按下"];
 /// 小句裡有這些字的不比。
 const DOUBTS: &[&str] = &[
     // 在說沒跑、跑不了
@@ -286,26 +288,36 @@ struct Claim {
 /// 證據裡哪些指令是在說自己跑過。一小句一小句看，認不準的那一小句整個不比。
 fn claims(evidence: &str) -> Vec<Claim> {
     let mut out = Vec::new();
-    // 已經說自己跑了一個：後面只寫「某指令印…」的，多半是那支腳本裡面又叫的。
+    // 前面提過跑了一支（就算那支認不準、不比）：後面只寫「某指令印…」的，多半是那支腳本裡面又叫的。
+    let mut heard = false;
+    // 已經說自己跑了一個，中間沒有改講程式。
     let mut told = false;
+    // 前面的句子在講程式：「程式先 fetch。跑 git push」。
+    let mut program = false;
     for sentence in evidence.split(['。', '；', '\n']) {
         // 前面還有別的小句：主詞可能寫在那裡（「程式先查金鑰，再跑 git push」）。
-        let mut first = true;
+        // 「看了 a.rs。再跑 git push」接著上一句講，前面沒說過自己跑也不算句首。
+        let joined = ANDS.iter().any(|w| bare(sentence).starts_with(w));
+        let mut first = !program && (told || !joined);
         for clause in sentence.split(['，', '、']) {
             if OTHERS.iter().any(|w| clause.contains(w)) {
                 break;
             }
             if !DOUBTS.iter().any(|w| clause.contains(w)) && !cites_a_line(clause) {
-                told |= claims_in(clause, first, told, &mut out);
+                told |= claims_in(clause, first, &mut heard, &mut out);
             }
             first = false;
+        }
+        if SUBJECTS.iter().any(|w| sentence.contains(w)) {
+            (program, told) = (true, false);
         }
     }
     out
 }
 
-/// 一小句裡的，接在 `out` 後面；回有沒有。`first` 是這一句的第一小句，`told` 是前面已經說自己跑了一個。
-fn claims_in(clause: &str, first: bool, told: bool, out: &mut Vec<Claim>) -> bool {
+/// 一小句裡的，接在 `out` 後面；回有沒有。`first` 是沒講明自己的「跑 甲」也算，
+/// `heard` 是前面提過跑了一支（這一小句提到的也記進去）。
+fn claims_in(clause: &str, first: bool, heard: &mut bool, out: &mut Vec<Claim>) -> bool {
     // 前一個指令的結尾、算不算自己跑的。
     let mut last: Option<(usize, bool)> = None;
     let mut found = false;
@@ -323,11 +335,14 @@ fn claims_in(clause: &str, first: bool, told: bool, out: &mut Vec<Claim>) -> boo
                 let next = CUES_NEXT.iter().any(|w| after.starts_with(w));
                 let program = after.contains(['時', '就', '後', '再', '才'])
                     && !after.contains("最後")
-                    || ["的", "失敗", "前"].iter().any(|w| after.starts_with(w));
-                // 「程式先查金鑰。再跑 git push」：接著上一句講，前面沒說過自己跑就不算句首。
-                let joined = ANDS.iter().any(|w| bare(before).starts_with(w));
-                by_me(before, &[], first && (told || !joined))
-                    || (!told && !program && only_mine(before, &[]) && (shows || next))
+                    || (["的", "失敗", "成功", "完成", "前", "之前"].iter())
+                        .any(|w| after.starts_with(w));
+                let mine = by_me(before, &[], first)
+                    || (!*heard && !program && only_mine(before, &[]) && (shows || next));
+                let text = bare(before);
+                let said = RUNS.iter().find_map(|w| text.strip_suffix(w));
+                *heard |= mine || only_mine(said.unwrap_or(text), &[]);
+                mine
             }
         };
         last = Some((end, mine));
@@ -426,7 +441,7 @@ fn commands(clause: &str) -> Vec<(usize, usize, usize)> {
 /// 版本號「node 24」）回 `None`、不比。
 fn key(program: &str, args: &str) -> Option<Vec<String>> {
     let quotes = ['`', '"', '\'', '(', ')'];
-    let marks = ['`', '"', '\'', '(', ')', ':', ',', '.'];
+    let marks = ['`', '"', '\'', '(', ')', ':', ',', '.', ';'];
     let mut rest = (args.split_whitespace())
         .map(|a| a.trim_matches(quotes))
         .filter(|a| !a.is_empty() && !a.starts_with('-'));
@@ -521,23 +536,16 @@ fn did(words: &[String], line: &str) -> bool {
             if words.iter().all(|w| has(part, w)) {
                 return true;
             }
-            // 跑的東西是變數、一批檔、從管道來的（`bash "$S"`、迴圈、`… | bash`），這一段看不出是哪支：拿整行比。
+            // 跑的東西是一批檔、從管道來的、或參數裡有變數（`bash "$S"`、迴圈、`timeout 60 bash "$S"`、
+            // `uv run pytest -n 4 "$T"`、`… | bash`），這一段看不出是哪支：拿整行比。輸出寫到哪裡的變數不算。
             let target = rest.iter().find(|t| !t.starts_with('-')).copied();
-            let vague = |t: &str| t.contains(['$', '*']);
             let piped = INTERPRETERS.contains(&name) && (target.is_none() || rest.contains(&"-s"));
-            // 前面多包一層的（`timeout 60 bash "$S"`、`uv run pytest "$T"`）：看裡面那支後面接的是不是變數。
-            // 只認 `$`：`uv run pytest tests/*.py` 跑的是 pytest，不算跑過別的腳本。
-            let wrapped = (rest.iter())
-                .skip_while(|t| !PROGRAMS.contains(&plain(t).as_str()))
-                .skip(1)
-                .find(|t| !t.starts_with('-'))
-                .is_some_and(|t| t.contains('$'));
-            let hidden = vague(head)
+            let hidden = head.contains(['$', '*'])
+                || (rest.iter().take_while(|t| !t.contains('>'))).any(|t| t.contains('$'))
+                || target.is_some_and(|t| t.contains('*'))
                 || hands_on
-                || wrapped
                 || piped
-                || part.ends_with('$')
-                || target.is_some_and(vague);
+                || part.ends_with('$');
             hidden
                 && words.iter().all(|w| {
                     // `for s in check lint; do bash scripts/$s.sh`：整行只有去掉副檔名的名字。
