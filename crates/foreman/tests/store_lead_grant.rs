@@ -2,7 +2,7 @@
 //! 該停的照停：標了要使用者本人看、完成條件變了、計畫沒審過、審計畫的 AI 沒被問過要不要先給使用者看、審過之後換過步驟表或用指令改過完成條件。
 //! 每種都走兩條路：停著時才勾（勾上那一筆去看底下的），與勾著才走到核准計畫。
 //!
-//! 邊界：真的資料檔與寫入的執行緒，直接從寫入那層送；網頁那個框還沒接上，這裡測不到它畫在哪、按不按得動。
+//! 邊界：真的資料檔與寫入的執行緒，直接從寫入那層送。網頁那個框列不列、按了有沒有用在 `web_press_table.rs` 的 `a_lead_gets_its_own_tick`，畫在哪由真瀏覽器檢查（`scripts/web-check.mjs` 的 `checkLead`）看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -104,6 +104,8 @@ prompt = "p/a.md"
 const ASKS: &str = "審一次，交 `look_first`。";
 const SILENT: &str = "審一次。";
 const NO: Option<&str> = Some("不用");
+/// 由統籌工作放行的（`Look::by`）。
+const LEADS: Option<&str> = Some("children_plan");
 
 fn now(w: &World, id: JobId) -> Readable {
     readable(w.reader.job(id).unwrap().unwrap())
@@ -831,7 +833,18 @@ fn a_paused_one_is_approved_but_waits() {
 /// 給畫面的 `lead_plan`：真的寫「審過就往下做，除非審計畫的 AI 說要先給你看」。
 fn says_pass(w: &World, id: JobId) -> bool {
     let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
-    side.get(&id).is_some_and(|s| s.lead_plan)
+    let says = side.get(&id).is_some_and(|s| s.lead_plan);
+    let gate = foreman::worker::gate::Gate::new(true);
+    let page = foreman::web::data::one_job(&w.reader, id, 0, &gate).unwrap();
+    assert_eq!(page.unwrap()["lead_plan"], says, "送給畫面的要一樣");
+    says
+}
+
+/// 拿掉標記會怎樣、由誰放行。
+fn off_by(w: &World, id: JobId) -> (Off, Option<&'static str>) {
+    let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+    let look = side[&id].look.clone().unwrap();
+    (look.off, look.by)
 }
 
 /// 停在方向時畫面說的，跟之後真的停不停一樣。
@@ -867,9 +880,10 @@ fn what_the_direction_page_says_is_what_happens() {
 fn a_mark_taken_off_before_the_review_says_what_happens() {
     let mut w = World::empty("lead-off-mid");
     let cases = [
-        ("lead", true, false, Off::Grant, "code", 1),
-        ("both", true, true, Off::Grant, "code", 1),
-        ("own-late", false, true, Off::Once, "停 ok", 0),
+        ("lead", true, false, (Off::Grant, LEADS), "code", 1),
+        // 自己的勾按晚了：是統籌放行的，不能寫成自己勾的。
+        ("both", true, true, (Off::Grant, LEADS), "code", 1),
+        ("own-late", false, true, (Off::Once, None), "停 ok", 0),
     ];
     for (key, by_lead, own, off, end, notes) in cases {
         let top = lead(&mut w, key);
@@ -886,8 +900,7 @@ fn a_mark_taken_off_before_the_review_says_what_happens() {
         if by_lead {
             tick(&w, top, true);
         }
-        let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
-        assert_eq!(side[&id].look.as_ref().unwrap().off, off, "{key}");
+        assert_eq!(off_by(&w, id), off, "{key}");
         mark(&w, id, false);
         give(&w, id, NO, "");
         assert_eq!(
@@ -903,13 +916,31 @@ fn a_mark_taken_off_before_the_review_says_what_happens() {
 fn taking_the_mark_off_does_what_the_page_said() {
     let mut w = World::empty("lead-off");
     let cases = [
-        ("dir", ASKS, false, Off::Grant, "停 dir", "high", "code", 1),
-        ("ok", ASKS, true, Off::Go, "code", "high", "code", 1),
+        (
+            "dir",
+            ASKS,
+            false,
+            (Off::Grant, LEADS),
+            "停 dir",
+            "high",
+            "code",
+            1,
+        ),
+        (
+            "ok",
+            ASKS,
+            true,
+            (Off::Go, LEADS),
+            "code",
+            "high",
+            "code",
+            1,
+        ),
         (
             "dir-old",
             SILENT,
             false,
-            Off::Low,
+            (Off::Low, None),
             "停 dir",
             "low",
             "code",
@@ -919,7 +950,7 @@ fn taking_the_mark_off_does_what_the_page_said() {
             "ok-old",
             SILENT,
             true,
-            Off::Stay,
+            (Off::Stay, None),
             "停 ok",
             "high",
             "停 ok",
@@ -937,8 +968,7 @@ fn taking_the_mark_off_does_what_the_page_said() {
         } else {
             give(&w, id, None, "");
         }
-        let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
-        assert_eq!(side[&id].look.as_ref().unwrap().off, off, "{key}");
+        assert_eq!(off_by(&w, id), off, "{key}");
         mark(&w, id, false);
         let now_risk = now(&w, id).row.job.facts["risk"].clone();
         assert_eq!(
@@ -955,5 +985,74 @@ fn taking_the_mark_off_does_what_the_page_said() {
             (end, notes),
             "{key}"
         );
+    }
+}
+
+/// 審計畫與核准計畫之間還有一關的表：停在那一關時換過步驟表，那次審查就不算數，統籌的勾代不了，拿掉標記前要寫照舊會停。
+/// 沒換過的寫會開始；退回重問方向的之後會再審一次，也寫會開始。拿掉 `plan_passes_by` 看 `reviewed_as_is` 那段，或不看走到哪一格就查，都會紅。
+#[test]
+fn a_gate_between_review_and_approval_does_not_fool_the_page() {
+    let between = r#"[[step]]
+id = "peek"
+kind = "gate"
+title = "確認方向還對"
+ask = "confirm_direction"
+reject_to = "say"
+
+[[step]]
+id = "ok"
+"#;
+    let table = TABLE.replace("[[step]]\nid = \"ok\"\n", between);
+    let mut w = World::empty("lead-off-between");
+    for (key, switched, back, off, end) in [
+        ("same", false, false, (Off::Grant, LEADS), "code"),
+        ("switched", true, false, (Off::High, None), "停 ok"),
+        ("asked-again", true, true, (Off::Grant, LEADS), "code"),
+    ] {
+        let top = lead(&mut w, key);
+        let put = |prompt: &str| {
+            let act = Publish {
+                snapshot: snapshot_of(&table, prompt),
+                trial: false,
+                why: Words::new("改題目").unwrap(),
+            };
+            w.h.publish_table(act, By::Cli).unwrap().version
+        };
+        let first = format!("{ASKS}{key}");
+        put(&first);
+        let new = kid_of(&table, "一件", &first, true);
+        let id = w.h.open_job_under(new, Some(top)).unwrap();
+        tick(&w, top, true);
+        to_plan(&w, id);
+        plan_reviewed(&w, id, NO);
+        assert_eq!(at(&w, id), "停 peek", "{key}");
+        if switched {
+            let to = put(&format!("{first}再改"));
+            w.h.switch_table(SwitchAct {
+                job: id,
+                to,
+                how: SwitchHow::MoveOn,
+                why: Words::new("照新版").unwrap(),
+                seen: version(&w, id),
+                by: By::Cli,
+            })
+            .unwrap();
+        }
+        if back {
+            let run = w.run(id);
+            let note = "方向重問".to_string();
+            w.event(id, Event::Reject { run, note }, web(&w, id));
+            give(&w, id, None, "");
+            assert_eq!(at(&w, id), "停 dir", "{key}");
+        }
+        mark(&w, id, true);
+        assert_eq!(off_by(&w, id), off, "{key}");
+        mark(&w, id, false);
+        w.approve(id);
+        if back {
+            plan_reviewed(&w, id, NO);
+            w.approve(id);
+        }
+        assert_eq!(at(&w, id), end, "{key}");
     }
 }

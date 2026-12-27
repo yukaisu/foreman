@@ -400,13 +400,13 @@ fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     let job = s.job(raised);
     assert_eq!(
         job["buttons"]["B76"]["check"],
-        json!({"risk": "high"}),
+        json!({"risk": "high", "off": "low"}),
         "勾了之後再按是取消勾"
     );
     let panel = http_common::get(s.at, &format!("/api/panel?job={raised}")).json();
     assert_eq!(panel["panel"]["risk"]["will_stop"], true, "{panel}");
     assert_eq!(panel["panel"]["risk"]["by_you"], true, "{panel}");
-    let look = json!({"who": "you", "why": null, "review_why": null, "late": false, "off": "low"});
+    let look = json!({"who": "you", "why": null, "review_why": null, "late": false, "off": "low", "by": null});
     assert_eq!(
         (&job["look"], &s.job(skipped)["look"]),
         (&look, &Value::Null)

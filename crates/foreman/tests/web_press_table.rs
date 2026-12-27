@@ -1621,6 +1621,10 @@ fn a_lead_gets_its_own_tick() {
     assert_eq!(see(leads[0]), (yes.clone(), no.clone(), "later".into()));
     assert_eq!(see(leads[1]), (yes, no.clone(), "wake".into()));
     assert_eq!(see(leads[2]), (Value::Null, no, "later".into()));
+    // 按過開始、後來收到暫停的：收著的不會叫 AI，不能寫「下次起來看時會讀到」（拿掉 `going` 會紅）。
+    w.shelve(leads[1], Shelf::Paused);
+    let paused = data::one_job(&w.reader, leads[1], NOW, &Gate::new(true)).unwrap();
+    assert_eq!(paused.unwrap()["ai"]["chat_mode"], "later");
     let plain = see(other);
     assert_eq!((plain.0, plain.1), (Value::Null, Value::Null));
 
@@ -1912,4 +1916,89 @@ fn the_card_says_whether_github_confirmed_the_merge() {
         let you = &job_of(&home, w.ids[key])["you"];
         assert_eq!(you["detail"]["merge_doubt"], want, "{key}：{you}");
     }
+}
+
+/// 標了、停在核准計畫的那件，畫面是統籌工作勾之前的：勾了之後拿掉標記會當場開始寫程式，版本號卻沒變。
+/// 舊畫面按下去回畫面過期、標記還在；重抓後再按才照做。拿掉 B76 比對值的 `off` 會紅。
+#[test]
+fn an_old_page_cannot_untick_after_the_lead_was_ticked() {
+    let mut w = World::empty("web-press-lead-stale");
+    let lead = w.open("lead", "統籌", LEAD, true);
+    let table = r#"format = 5
+name = "kid"
+title = "底下的一件"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["review"]
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+    let new = foreman::store::NewJob {
+        snapshot: store_common::snapshot_of(table, "審一次，交 `look_first`。"),
+        opening: foreman::store::Opening::StartNow,
+        given: BTreeMap::new(),
+        ..store_common::new_job("底下的一件")
+    };
+    let id = w.h.open_job_under(new, Some(lead)).unwrap();
+    w.pass(id, Report::default(), json!({}));
+    // 審計畫的 AI 沒答要不要先給使用者看：當成要，標上、停在核准計畫。
+    w.pass(id, Report::default(), json!({}));
+
+    let page = || {
+        let job = data::one_job(&w.reader, id, NOW, &Gate::new(true)).unwrap();
+        job.unwrap()
+    };
+    let untick = |job: &Value| {
+        let sent = json!({
+            "format": 4, "button": "B76", "action": "risk_raise", "job": id, "version": job["version"],
+            "check": job["buttons"]["B76"]["check"], "input": {"on": false},
+        });
+        press::once(&w.db, &w.h, &sent, NOW).0
+    };
+    let old = page();
+    assert_eq!(old["look"]["off"], "stay", "{old}");
+    let seen = store_common::readable(w.reader.job(lead).unwrap().unwrap())
+        .row
+        .version;
+    w.h.grant(GrantAct {
+        job: lead,
+        what: GrantWhat::ChildrenPlan,
+        on: true,
+        head: None,
+        actor: Actor::Web { seen },
+        check: None,
+    })
+    .unwrap();
+
+    let now = page();
+    assert_eq!(now["version"], old["version"], "只勾統籌，這件的版本號不變");
+    assert_eq!(
+        (&now["look"]["off"], &now["look"]["by"]),
+        (&json!("go"), &json!("children_plan"))
+    );
+    let reply = untick(&old);
+    assert_eq!(reply["error"], "stale", "{reply}");
+    assert_eq!(page()["look"], now["look"], "標記還在");
+    let reply = untick(&now);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(page()["state"], "working");
 }

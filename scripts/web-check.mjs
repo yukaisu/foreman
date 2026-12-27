@@ -2496,14 +2496,14 @@ async function checkLook(browser, base, out) {
           const all = await res.json();
           const plan = all.jobs.find((j) => j.id === 412);
           if (plan) {
-            plan.look = { who: 'review', why: '會刪掉 4 間停用門市的庫存紀錄，刪了救不回來。', review_why: null, late: false, off: 'go' };
+            plan.look = { who: 'review', why: '會刪掉 4 間停用門市的庫存紀錄，刪了救不回來。', review_why: null, late: false, off: 'go', by: 'plan' };
             plan.grants = { ...plan.grants, plan: true };
             delete plan.buttons.B15;
-            plan.buttons.B76 = { can: true, check: { risk: 'high' } };
+            plan.buttons.B76 = { can: true, check: { risk: 'high', off: 'go' } };
           }
           // 在做、勾過〔計畫審過就直接做〕的一件也標上：驗它的「已放行」標籤。
           const going = all.jobs.find((j) => j.id === 418);
-          if (going) going.look = { who: 'editor', why: '會刪資料', review_why: null, late: false, off: 'grant' };
+          if (going) going.look = { who: 'editor', why: '會刪資料', review_why: null, late: false, off: 'grant', by: 'plan' };
           await r.fulfill({ response: res, json: all });
         });
         // 打開面板自動送的「看過這件」不收：假後端回的那件沒有上面換掉的標記，會把框蓋掉。
@@ -2567,9 +2567,9 @@ async function checkLead(browser, base, out) {
           for (const kid of all.jobs.filter((j) => j.id === 470 || j.id === 412)) Object.assign(kid, { parent: { id: 20, title: '門市庫存上線' }, lead_plan: true, look: null });
           const plan = all.jobs.find((j) => j.id === 412);
           if (plan) {
-            plan.look = { who: 'review', why: '會刪掉 4 間停用門市的庫存紀錄，刪了救不回來。', review_why: null, late: false, off: 'go' };
+            plan.look = { who: 'review', why: '會刪掉 4 間停用門市的庫存紀錄，刪了救不回來。', review_why: null, late: false, off: 'go', by: 'children_plan' };
             delete plan.buttons.B15;
-            plan.buttons.B76 = { can: true, check: { risk: 'high' } };
+            plan.buttons.B76 = { can: true, check: { risk: 'high', off: 'go' } };
           }
           // 〔子線審過就自己合〕還沒做，後端不給：截圖照現在真的會看到的樣子。
           for (const j of all.jobs) delete j.buttons.B55;

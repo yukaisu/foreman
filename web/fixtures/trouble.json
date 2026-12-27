@@ -68,12 +68,12 @@
         "you": {"kind": "confirm_direction", "blocks_ai": true, "since": 1796760000000, "asks": "要做的是把折扣移到總額上面，算法不動，對嗎？", "other": null, "more": [], "detail": null},
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796760000000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
         "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": {"who": "you", "why": null, "review_why": null, "late": false, "off": "low"}, "lead_plan": false, "words": [], "held": [],
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": {"who": "you", "why": null, "review_why": null, "late": false, "off": "low", "by": null}, "lead_plan": false, "words": [], "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5b1e44d7"}}, "B58": {"can": true, "check": {"direction": "5b1e44d7"}}, "B76": {"can": true, "check": {"risk": "high"}}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5b1e44d7"}}, "B58": {"can": true, "check": {"direction": "5b1e44d7"}}, "B76": {"can": true, "check": {"risk": "high", "off": "low"}}}
       },
       {
         "id": 452, "version": 7, "changed_at": 1796767200000,
@@ -218,12 +218,12 @@
         "you": null,
         "waits_for": null, "ai": {"running": true, "last_output_at": null, "run_started_at": 1796781000000, "doing": null, "blocked": null, "chat_mode": "live", "retry": null},
         "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
-        "grants": {"plan": true, "merge": true, "children_plan": null, "children_merge": null}, "through": {"at": 1796770800000, "stopped": null}, "look": {"who": "editor", "why": "會用到門市系統的正式帳號。", "review_why": null, "late": true, "off": "later"}, "lead_plan": false, "words": [], "held": [],
+        "grants": {"plan": true, "merge": true, "children_plan": null, "children_merge": null}, "through": {"at": 1796770800000, "stopped": null}, "look": {"who": "editor", "why": "會用到門市系統的正式帳號。", "review_why": null, "late": true, "off": "later", "by": null}, "lead_plan": false, "words": [], "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B83": {"can": true}, "B36": {"can": true}, "B76": {"can": true, "check": {"risk": "high"}}, "B22": {"can": true}, "B23": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B83": {"can": true}, "B36": {"can": true}, "B76": {"can": true, "check": {"risk": "high", "off": "later"}}, "B22": {"can": true}, "B23": {"can": true}}
       },
       {
         "id": 462, "version": 9, "changed_at": 1796779800000,
@@ -625,14 +625,14 @@
     {
       "button": "B76",
       "job": 470,
-      "sent": {"format": 4, "button": "B76", "action": "risk_raise", "job": 470, "version": 4, "check": {"risk": "high"}, "input": {"on": false}},
+      "sent": {"format": 4, "button": "B76", "action": "risk_raise", "job": 470, "version": 4, "check": {"risk": "high", "off": "low"}, "input": {"on": false}},
       "reply": {"format": 4, "ok": true, "job": {"id": 470, "version": 5, "changed_at": 1796781602000, "title": "結帳頁的折扣移到總額上面", "project": "findmybook", "stream": "找書", "moved_from": null, "kind": "work", "parent": null, "children": null, "created_at": 1796608800000, "place": "this_week", "place_since": 1796608800000, "state": "needs_you", "you": {"kind": "confirm_direction", "blocks_ai": true, "since": 1796760000000, "asks": "要做的是把折扣移到總額上面，算法不動，對嗎？", "other": null, "more": [], "detail": null}, "waits_for": null, "ai": {"running": false, "last_output_at": 1796760000000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null}, "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null, "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null, "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5b1e44d7"}}, "B58": {"can": true, "check": {"direction": "5b1e44d7"}}, "B76": {"can": true, "check": {"risk": "low"}}}}}
     },
     {
       "button": "B76",
       "job": 451,
       "sent": {"format": 4, "button": "B76", "action": "risk_raise", "job": 451, "version": 4, "check": {"risk": "low"}, "input": {"on": true}},
-      "reply": {"format": 4, "ok": true, "job": {"id": 451, "version": 5, "changed_at": 1796781602000, "title": "購物車改版", "project": "findmybook", "stream": "找書", "moved_from": null, "kind": "work", "parent": null, "children": null, "created_at": 1796608800000, "place": "this_week", "place_since": 1796608800000, "state": "needs_you", "you": {"kind": "confirm_direction", "blocks_ai": true, "since": 1796760000000, "asks": "要做的是購物車改版：結帳按鈕移到最上面、運費提早顯示，對嗎？", "other": null, "more": [], "detail": null}, "waits_for": null, "ai": {"running": false, "last_output_at": 1796760000000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null}, "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null, "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": {"who": "you", "why": null, "review_why": null, "late": false, "off": "low"}, "lead_plan": false, "words": [], "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null, "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "7a3f90c2"}}, "B58": {"can": true, "check": {"direction": "7a3f90c2"}}, "B76": {"can": true, "check": {"risk": "high"}}}}}
+      "reply": {"format": 4, "ok": true, "job": {"id": 451, "version": 5, "changed_at": 1796781602000, "title": "購物車改版", "project": "findmybook", "stream": "找書", "moved_from": null, "kind": "work", "parent": null, "children": null, "created_at": 1796608800000, "place": "this_week", "place_since": 1796608800000, "state": "needs_you", "you": {"kind": "confirm_direction", "blocks_ai": true, "since": 1796760000000, "asks": "要做的是購物車改版：結帳按鈕移到最上面、運費提早顯示，對嗎？", "other": null, "more": [], "detail": null}, "waits_for": null, "ai": {"running": false, "last_output_at": 1796760000000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null}, "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null, "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": {"who": "you", "why": null, "review_why": null, "late": false, "off": "low", "by": null}, "lead_plan": false, "words": [], "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null, "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "7a3f90c2"}}, "B58": {"can": true, "check": {"direction": "7a3f90c2"}}, "B76": {"can": true, "check": {"risk": "high", "off": "low"}}}}}
     },
     {
       "button": "B58",

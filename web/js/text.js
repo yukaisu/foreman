@@ -1008,20 +1008,22 @@ export function lookLine(look) {
 
 // 計畫會自己過的例外：審計畫的 AI 每一輪都能說要先給你看。
 export const UNLESS_ASKED = '除非審計畫的 AI 說要先給你看';
-// 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在這裡，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
+// 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在 `PASSED_BY`，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
 // 上面的統籌工作勾的（`lead_plan`）排最後：這件自己有放行時寫自己的。
 const byLead = (job) => `${typeof job.parent?.title === 'string' ? `「${job.parent.title}」` : '上面的統籌工作'}勾了〔子線計畫審過就直接做〕`;
-export const passedBy = (job) => (job.through ? '開著〔做到好〕' : job.grants?.plan === true ? '你勾了〔計畫審過就直接做〕' : job.lead_plan === true ? byLead(job) : null);
+export const PASSED_BY = { through: () => '開著〔做到好〕', plan: () => '你勾了〔計畫審過就直接做〕', children_plan: byLead };
+export const passedBy = (job) => (job.through ? PASSED_BY.through() : job.grants?.plan === true ? PASSED_BY.plan() : job.lead_plan === true ? byLead(job) : null);
+// 標了的照後端算的 `look.by`：勾著的不一定過得了眼前這份（計畫交了才勾的），不能照勾了哪幾個猜。
+const lookBy = (job) => (own(PASSED_BY, job.look?.by) ?? (() => '先前放行過'))(job);
 // 拿掉標記之前先寫會怎樣，照後端算的 `look.off`。格式說明「### `look`」那段 `off` 的第二份；不認得的只寫拿掉標記。
 // `low`（風險一起改成低）的句子要面板的風險，在 views.js 的 lowerSure。
 export const LOOK_OFF = {
   low: null,
-  grant: (job, but) => `${passedBy(job) ?? '先前放行過'}：拿掉之後，計畫審過就直接開始做，${UNLESS_ASKED}。${but}`,
+  grant: (job, but) => `${lookBy(job)}：拿掉之後，計畫審過就直接開始做，${UNLESS_ASKED}。${but}`,
   high: (job) => `只拿掉標記${job.buttons?.B76?.check?.risk === 'high' ? '，風險還是高' : ''}：計畫寫好照舊停下等你核准。`,
   once: (job, but) => `只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，${UNLESS_ASKED}。${but}`,
   rule: () => '只拿掉標記：計畫停不停照步驟表的條件，可能不會停下給你看。',
-  // 自己勾的你在這張卡就看得到；統籌工作勾的在別張卡，要寫出是誰。
-  go: (job) => `${job.lead_plan === true && !job.through && job.grants?.plan !== true ? `${byLead(job)}：` : ''}拿掉之後，這份計畫就算你核准了，會直接開始做。`,
+  go: (job) => `${lookBy(job)}：拿掉之後，這份計畫就算你核准了，會直接開始做。`,
   stay: () => '只拿掉標記：這份計畫照舊停著等你核准。',
   later: () => '只拿掉標記：正在做的不受影響，退回重寫時不會因為它停下。',
 };

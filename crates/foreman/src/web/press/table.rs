@@ -519,7 +519,12 @@ impl Row {
             CheckOf::PrAgree => json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)}),
             CheckOf::Pr { head: false } => json!({"pr": pr.map(|p| p.number)}),
             CheckOf::Risk => {
-                json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))})
+                let mut c = json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))});
+                // 上面的統籌工作一勾，拿掉會怎樣就變了，這件的版本號卻沒變。
+                if let Some(look) = &s.side.look {
+                    c["off"] = json!(look.off);
+                }
+                c
             }
             CheckOf::Fact => json!({"fact": missing_fact(s).map(|(f, _)| f)}),
             CheckOf::Criteria => json!({"criteria": criteria_version(s)}),
@@ -1295,7 +1300,7 @@ pub static ROWS: &[Row] = &[
         button: "B76",
         action: "risk_raise",
         check: CheckOf::Risk,
-        check_fields: &["risk"],
+        check_fields: &["risk", "off"],
         input: &["on"],
         bumps: true,
         only_if_can: false,

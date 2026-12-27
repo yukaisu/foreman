@@ -818,25 +818,28 @@ test('「要你本人看」那列：誰標的、為什麼、審計畫的 AI 也�
 });
 
 test('拿掉標記之前寫的：照後端算的 off，每種一句；不認得的只說拿掉標記', () => {
-  const said = (off, more = {}, but) => lookOff({ look: { off }, buttons: { B76: { check: { risk: 'high' } } }, ...more }, but);
+  const said = (off, more = {}, but, by = null) => lookOff({ look: { off, by }, buttons: { B76: { check: { risk: 'high' } } }, ...more }, but);
   const start = '拿掉之後，計畫審過就直接開始做，除非審計畫的 AI 說要先給你看。';
   const plan = { grants: { plan: true } };
   const through = { through: { at: 1 } };
-  assert.equal(said('grant', plan), `你勾了〔計畫審過就直接做〕：${start}`);
-  assert.equal(said('grant', { ...plan, ...through }, '有變會停。'), `開著〔做到好〕：${start}有變會停。`);
+  assert.equal(said('grant', plan, '', 'plan'), `你勾了〔計畫審過就直接做〕：${start}`);
+  assert.equal(said('grant', { ...plan, ...through }, '有變會停。', 'through'), `開著〔做到好〕：${start}有變會停。`);
   assert.equal(said('high'), '只拿掉標記，風險還是高：計畫寫好照舊停下等你核准。');
   assert.equal(said('high', { buttons: { B76: { check: { risk: null } } } }), '只拿掉標記：計畫寫好照舊停下等你核准。');
   assert.equal(said('once', plan, '有變會停。'), '只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，除非審計畫的 AI 說要先給你看。有變會停。');
   assert.match(said('rule'), /可能不會停下給你看/);
-  // 上面的統籌工作勾的：寫出是哪一件；這件自己有放行的照自己的，沒標題的不寫空的「」。
+  // 誰放行的照後端算的 `by`，不照勾了哪幾個猜：自己的勾按晚了、由統籌工作放行的，寫統籌工作。沒標題的不寫空的「」。
   const lead = { lead_plan: true, parent: { id: 20, title: '門市庫存上線' } };
   const by = '「門市庫存上線」勾了〔子線計畫審過就直接做〕：';
   const go = '拿掉之後，這份計畫就算你核准了，會直接開始做。';
-  assert.equal(said('grant', lead), `${by}${start}`);
-  assert.equal(said('grant', { lead_plan: true }), `上面的統籌工作勾了〔子線計畫審過就直接做〕：${start}`);
-  assert.equal(said('grant', { ...lead, ...plan }), `你勾了〔計畫審過就直接做〕：${start}`);
-  assert.equal(said('go', lead), `${by}${go}`);
-  for (const more of [{}, plan, through, { ...lead, ...plan }, { ...lead, ...through }]) assert.equal(said('go', more), go);
+  for (const more of [lead, { ...lead, ...plan }]) {
+    assert.equal(said('grant', more, '', 'children_plan'), `${by}${start}`);
+    assert.equal(said('go', more, '', 'children_plan'), `${by}${go}`);
+    assert.equal(said('go', more, '', 'plan'), `你勾了〔計畫審過就直接做〕：${go}`);
+  }
+  assert.equal(said('go', through, '', 'through'), `開著〔做到好〕：${go}`);
+  assert.equal(said('grant', { lead_plan: true }, '', 'children_plan'), `上面的統籌工作勾了〔子線計畫審過就直接做〕：${start}`);
+  for (const by of [undefined, null, '新的一種', 'constructor']) assert.equal(said('go', plan, '', by), `先前放行過：${go}`);
   assert.match(said('stay'), /照舊停著等你核准/);
   assert.match(said('later'), /正在做的不受影響/);
   for (const off of ['新的一種', undefined, 'constructor']) assert.equal(said(off), '只拿掉標記。');

@@ -20,7 +20,7 @@ use super::{
     Change, Loaded, change_state, checked, frozen, grant, load, parse_state, thaw, unchanged,
 };
 use crate::store::said::Said;
-use crate::store::{Act, Actor, Applied, By, JobId, LookAct, Millis, StoreError, risk};
+use crate::store::{Act, Actor, Applied, By, GrantWhat, JobId, LookAct, Millis, StoreError, risk};
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
@@ -56,6 +56,8 @@ pub struct Look {
     /// 已經走過核准計畫那一關：正在做的不受影響，退回重寫時才會停。
     pub late: bool,
     pub off: Off,
+    /// `off` 是 `Grant`、`Go` 時，由哪一種授權代過（`GrantWhat` 的寫法）；其他是 `None`。畫面照它寫是誰放行的。
+    pub by: Option<&'static str>,
 }
 
 /// 使用者在網頁拿掉標記會怎樣。
@@ -109,22 +111,25 @@ pub(in crate::store) fn look_of(
         return Ok(None);
     };
     let late = plan_passed(table, state);
+    let at_gate = stops_at(table, state, GateKind::ApprovePlan);
+    let by = if late {
+        None
+    } else if at_gate {
+        grant::plan_would_pass(conn, job, frozen, state)?
+    } else {
+        grant::plan_passes_by(conn, job, frozen, step_of(&state.status))?
+    };
     let off = if late {
         Off::Later
-    } else if stops_at(table, state, GateKind::ApprovePlan) {
-        match grant::plan_would_pass(conn, job, frozen, state)? {
-            Some(_) => Off::Go,
-            None => Off::Stay,
-        }
-    } else if grant::lead_plan(conn, job, frozen)? {
-        // 統籌工作的勾不看計畫是勾之前還之後交的：眼前這份審過也會過。
+    } else if at_gate {
+        by.map_or(Off::Stay, |_| Off::Go)
+    } else if by.is_some() {
         Off::Grant
     } else if grant::plan_agreed(conn, job, table)? {
-        let this_one_stops = grant::agreed_after_plan(conn, job, table, step_of(&state.status))?;
-        match (this_one_stops, risk::will_stop(table, state)) {
-            (false, _) => Off::Grant,
-            (true, Some(true)) => Off::Once,
-            (true, _) => Off::Rule,
+        // 這件自己有放行，卻過不了眼前這份：交了才勾的。
+        match risk::will_stop(table, state) {
+            Some(true) => Off::Once,
+            _ => Off::Rule,
         }
     } else if lowers(conn, job, frozen, state, By::Web)? {
         Off::Low
@@ -134,7 +139,13 @@ pub(in crate::store) fn look_of(
         // 那一關的條件不成立、或現在還算不出來：不能寫照舊會停。
         Off::Rule
     };
-    Ok(Some(Look { mark, late, off }))
+    let by = by.map(GrantWhat::as_str);
+    Ok(Some(Look {
+        mark,
+        late,
+        off,
+        by,
+    }))
 }
 
 /// 標上或拿掉：讀出 → 准不准 → 比版本號寫入 → 拿掉的，停在核准計畫、照授權過得了就同一筆過。一筆交易。

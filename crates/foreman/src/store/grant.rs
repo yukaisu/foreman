@@ -695,6 +695,30 @@ pub(in crate::store) fn plan_agreed(
         && (given(conn, job, GrantWhat::Plan)? || through_on(conn, job)?))
 }
 
+/// 還沒走到核准計畫時：眼前這份審過之後，由哪一種授權代過；沒有是 `None`。這件自己的過得了就是自己的，跟 `plan_would_pass` 同一個先後。
+/// 統籌工作的勾不看計畫是勾之前還之後交的。`at` 是現在在第幾格：審過了、還沒走到核准計畫的，那次審查還要算數（`reviewed_as_is`）；
+/// 還沒走過審計畫的（包括退回重問方向的）之後會再審一次，不看上一次。
+pub(super) fn plan_passes_by(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+    at: Option<usize>,
+) -> Result<Option<GrantWhat>, StoreError> {
+    let table = &frozen.table;
+    if plan_agreed(conn, job, table)? && !agreed_after_plan(conn, job, table, at)? {
+        let through = through_on(conn, job)?;
+        return Ok(Some(if through {
+            GrantWhat::Through
+        } else {
+            GrantWhat::Plan
+        }));
+    }
+    let last = reviews_plan(table).into_iter().max();
+    let reviewed = at.zip(last).is_some_and(|(at, review)| at > review);
+    let by_lead = lead_plan(conn, job, frozen)? && (!reviewed || reviewed_as_is(conn, job, table)?);
+    Ok(by_lead.then_some(GrantWhat::ChildrenPlan))
+}
+
 /// 眼前這份計畫交了才勾〔計畫審過就直接做〕、又沒開〔做到好〕：這份審過照舊停，退回重寫的才會自己過。
 /// `at` 是現在在第幾格：還沒走過交計畫的格子時，之後會再交一份，不算。
 pub(super) fn agreed_after_plan(
