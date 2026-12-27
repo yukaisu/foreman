@@ -2572,3 +2572,154 @@ fn show_puts_denied_actions_into_the_history_by_time() {
         o.out
     );
 }
+
+/// `job show` 印的歷史那一段，每一行的「多久以前」換成「某時」（這裡的紀錄都記在固定的 `NOW` 前後）。
+fn whole_history(p: &Site) -> String {
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = i64::try_from(now.as_millis()).unwrap();
+    let ago = foreman::cmd_job::text::ago(now, store_common::NOW);
+    (o.out.lines().skip_while(|l| !l.starts_with("歷史（")))
+        .take_while(|l| l.starts_with("歷史（") || l.starts_with("  "))
+        .map(|l| l.replacen(&ago, "某時", 1) + "\n")
+        .collect()
+}
+
+/// 派過小幫手的工作整段比對：照時間、第幾個、做什麼、怎麼結束；小幫手被擋的寫得出是它。
+/// 執行資料夾整個刪掉再印一次，一字不差。沒派過的（有擋下）跟還沒有這一段之前一字不差。
+#[test]
+fn show_puts_helpers_into_the_history() {
+    use foreman::store::chat::RunChat;
+    use foreman::store::denials::Denied;
+    use foreman::store::helpers::{HelperEnd, HelperNote};
+    use foreman::store::{Act, Actor, Ledger, LedgerAct};
+    use foreman_core::decide::Event;
+    use store_common::{NOW, started_walk_job};
+    let denied = |agent: Option<&str>| Denied {
+        n: 1,
+        at: NOW + 3,
+        tool: "Bash".to_string(),
+        what: "gh pr merge 4".to_string(),
+        layer: "list".to_string(),
+        rule: Some("git-remote-write".to_string()),
+        why: Some("合併由控制程式做".to_string()),
+        agent: agent.map(str::to_string),
+        ..Denied::default()
+    };
+    let make = |p: &Site, chat: RunChat| {
+        std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+        with_writer(&p.db, |h| {
+            let job = h.open_job(started_walk_job("小幫手", false)).unwrap();
+            let write = Ledger::Chat(RunChat { run: 1, ..chat });
+            h.ledger(LedgerAct { job, run: 1, write }).unwrap();
+            let reason = "AI 出錯".to_string();
+            let event = Event::Broken { run: 1, reason };
+            h.apply(Act::new(job, event, Actor::Program)).unwrap();
+        });
+    };
+    let helper = |nth: i64, what: &str, end: Option<(&str, Option<bool>, Option<i64>, i64)>| {
+        let end = end.map(|(status, reported, tools, ms)| HelperEnd {
+            at: NOW + 9,
+            from: "line".to_string(),
+            status: Some(status.to_string()),
+            reported,
+            tools,
+            ms: Some(ms),
+        });
+        HelperNote {
+            nth,
+            kind: "Explore".to_string(),
+            what: what.to_string(),
+            started_at: Some(NOW + nth),
+            end,
+        }
+    };
+    let p = site("show-helpers");
+    let helpers = vec![
+        helper(
+            1,
+            "找誰用到匯出指令",
+            Some(("completed", Some(true), Some(14), 192_000)),
+        ),
+        helper(
+            2,
+            "挑計畫的毛病",
+            Some(("completed", Some(false), Some(6), 65_000)),
+        ),
+        helper(
+            3,
+            "讀一遍挑看不懂的地方",
+            Some(("failed", None, None, 8_000)),
+        ),
+        helper(4, "查舊的做法", None),
+    ];
+    make(
+        &p,
+        RunChat {
+            helpers,
+            denied: vec![denied(Some("a1"))],
+            ..RunChat::default()
+        },
+    );
+    let folder = foreman::cmd_run::runs_dir(&p.db).join("j1-r1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("helpers.jsonl"), "").unwrap();
+    let got = whole_history(&p);
+    let steps = "第 1 格 plan（執行編號 1）";
+    let tail: String = [
+        (
+            "小幫手",
+            "第 1 個：找誰用到匯出指令",
+            "做完了；花 3 分 12 秒、用了 14 次工具",
+        ),
+        (
+            "小幫手",
+            "第 2 個：挑計畫的毛病",
+            "做完了但沒交回報，AI 拿不到它查到的東西；花 1 分 5 秒、用了 6 次工具",
+        ),
+        (
+            "小幫手",
+            "第 3 個：讀一遍挑看不懂的地方",
+            "沒做完：它自己出錯；花 8 秒",
+        ),
+        (
+            "擋下",
+            "小幫手想下指令：gh pr merge 4",
+            "控制程式的清單擋的：合併由控制程式做（規則 git-remote-write）",
+        ),
+        ("小幫手", "第 4 個：查舊的做法", "沒做完：跟著 AI 一起停了"),
+    ]
+    .iter()
+    .map(|(who, a, b)| format!("      某時  {who}  {steps}{a}\n                      {b}\n"))
+    .collect();
+    let head = "歷史（誰按的：指令／網頁／程式；「擋下」是 AI 的動作沒被執行；「小幫手」是 AI 另外叫來幫忙的 AI）：\n";
+    assert!(
+        got.starts_with(head) && got.ends_with(&tail),
+        "{got}\n要的結尾：\n{tail}"
+    );
+    std::fs::remove_dir_all(foreman::cmd_run::runs_dir(&p.db)).unwrap();
+    assert_eq!(whole_history(&p), got);
+
+    let p = site("show-no-helpers");
+    make(
+        &p,
+        RunChat {
+            denied: vec![denied(None)],
+            ..RunChat::default()
+        },
+    );
+    // 這一段是加小幫手之前的程式印的原文，不要照新的輸出改。
+    let before = "\
+歷史（誰按的：指令／網頁／程式；「擋下」是 AI 的動作沒被執行）：
+   1  某時  程式  開了
+   2  某時  程式  開始走
+   3  某時  程式  第 1 格 plan 開始做（第 1 次進這一格，執行編號 1），模型沒寫
+   4  某時  程式  第 1 格 plan 停下等你：沒做完：AI 出錯
+      某時  擋下  第 1 格 plan（執行編號 1）想下指令：gh pr merge 4
+                      控制程式的清單擋的：合併由控制程式做（規則 git-remote-write）
+";
+    assert_eq!(whole_history(&p), before);
+}

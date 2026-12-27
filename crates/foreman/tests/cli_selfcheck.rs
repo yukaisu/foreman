@@ -345,7 +345,7 @@ fn selfcheck_cases() {
         ),
         (
             Case {
-                name: "資料檔已經是第 42 版，壞的是第 42 號",
+                name: "資料檔已經是第 42 版，壞的是第 43 號",
                 bin: Bin::Next("broken"),
                 code: 1,
                 says: &["no_such_table", "沒過："],
