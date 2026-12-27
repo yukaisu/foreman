@@ -6,6 +6,8 @@
 //! 保護不到：真的 foreman 起的那一組（登記專案時由它查）；整支被強制結束時留下的暫存資料夾（跑測試時會另外清）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "exec_file/mod.rs"]
+mod exec_file;
 #[path = "scratch/mod.rs"]
 mod scratch;
 
@@ -183,6 +185,20 @@ fn when_it_cannot_start_the_command_does_not_run() {
     assert_eq!(out.status.code(), Some(3), "{}", said(&out));
     assert_eq!(s.read("seen"), "沒有");
     assert!(!s.dir.join("failed").exists());
+}
+
+/// 那一組刪不掉時說得出來（用假的 `rmdir` 演），結束碼照交。
+#[test]
+fn a_group_it_cannot_remove_is_said() {
+    let s = Site::new("stuck");
+    let bin = s.dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    exec_file::write(&bin.join("rmdir"), "#!/bin/sh\nexit 1\n");
+    let out = s.run("export PATH=\"$D/bin:$PATH\"", "exit 6\n");
+    assert_eq!(out.status.code(), Some(6), "{}", said(&out));
+    let text = said(&out);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("那一組收不掉"), "{text}");
 }
 
 #[test]

@@ -91,7 +91,8 @@ if [ "$mode" = job ]; then
   [ -z "${some// /}" ] || refuse "不認得的檢查種類：$some（這支每次都全跑，登記時不要帶 --pick）"
   [ -f "$leave" ] || refuse "找不到不跑的名單：$leave"
   # 重複寫的只算一次：回報裡同一個名字出現兩次，foreman 會說讀不懂。
-  awk '!/^#/ && NF && !seen[$0]++' "$leave" > "$tmp/left-out" || refuse "讀不了不跑的名單：$leave"
+  # 哪些算空白行要跟 test-parallel.sh 讀同一份名單時一樣。
+  { grep -v -e '^#' -e '^[[:space:]]*$' "$leave" || [ $? -eq 1 ]; } | awk '!seen[$0]++' > "$tmp/left-out" || refuse "讀不了不跑的名單：$leave"
   # 不用 `printf … | grep -q`：grep 比中就先走，printf 還沒寫完時整句算失敗（pipefail），機器忙時偶爾會比不中。
   is_step() {
     local one
@@ -107,10 +108,11 @@ if [ "$mode" = job ]; then
       case "$name" in
         "") ;;
         "$NONAME") whole=yes ;;
-        */*) echo "$name" >> "$tmp/only-tests" ;;
+        # 寫不進去就停：少記一個，那個就沒重跑到，回報卻會說它沒紅。
+        */*) echo "$name" >> "$tmp/only-tests" || refuse "記不下要重跑的：$name" ;;
         *)
           is_step "$name" || refuse "只重跑的名單上有不認得的名字：$name"
-          echo "$name" >> "$tmp/only-steps"
+          echo "$name" >> "$tmp/only-steps" || refuse "記不下要重跑的：$name"
           ;;
       esac
     done < "$only_from" || refuse "讀不到只重跑的名單：$only_from"
@@ -207,6 +209,8 @@ together() {
   # 抄漏的只是最後再列一次的那幾行；常常看到那裡少字再調長。
   if [ -n "$tee_pid" ]; then
     for _ in $(seq 100); do [ -e "/proc/$tee_pid" ] || break; sleep 0.01; done
+    # 還在就是有背景程式一直開著：不再抄，不然它印的字會擠掉最後給 AI 看的那幾行。
+    kill "$tee_pid" 2> /dev/null || true
   fi
   return "$rc"
 }
@@ -335,7 +339,7 @@ fi
       echo "$NONAME"
     fi
   fi
-} | awk '!seen[$0]++' > "$tmp/reds"
+} | awk '!seen[$0]++' > "$tmp/reds" || refuse "紅的名單沒寫全，不能當成過"
 # 紅了幾步，名單至少要有幾行。少了就是沒寫好（例如磁碟滿了），不能拿去說「沒有紅的」。
 [ "$(wc -l < "$tmp/reds")" -ge ${#bad[@]} ] || refuse "紅的名單沒寫全，不能當成過：紅了 ${#bad[@]} 步"
 : > "$tmp/skipped"
@@ -376,6 +380,6 @@ while IFS= read -r name; do
     *) log=$tmp/said-$name ;;
   esac
   echo "-- $name"
-  if [ -f "$log" ]; then grep -v '^[[:space:]]*$' "$log" | tail -n $((17 / shown - 1)); fi
+  if [ -f "$log" ]; then grep -av '^[[:space:]]*$' "$log" | tail -n $((17 / shown - 1)); fi
 done < <(head -n "$shown" "$tmp/reds")
 exit 1

@@ -1347,14 +1347,17 @@ fn several_red_steps_are_all_named_or_nothing_is_reported() {
         assert_eq!(job.red(), [every.clone(), vec!["foreman/a"]].concat());
         assert_eq!(job.ran.code, Some(1));
     }
-    let real = "exec /usr/bin/awk \"$@\"";
-    let text = format!(
-        "#!/bin/sh\ncase \"$1\" in '!seen[$0]++') cat > /dev/null; exit 2 ;; esac\n{real}\n"
-    );
-    exec_file::write(&s.dir.join("bin/awk"), &text);
-    let job = s.job(None, "1 foreman/a 7", &[("BAD", FULL[0])]);
-    assert_eq!(job.ran.code, Some(2), "{}", job.ran.all);
-    assert!(job.no_report() && job.ran.all.contains("紅的名單沒寫全"));
+    // 一行都沒寫、只寫了一行、寫了一行卻說成功：都不能回報。讀跳過名單也用同一句，讀到那份時照常做。
+    for broken in ["exit 2", "head -n 1; exit 2", "exit 0"] {
+        let text = format!(
+            "#!/bin/sh\ncase \"$1\" in '!seen[$0]++') [ -e \"$LOG.once\" ] && {{ {broken}; }}; touch \"$LOG.once\" ;; esac\nexec /usr/bin/awk \"$@\"\n"
+        );
+        exec_file::write(&s.dir.join("bin/awk"), &text);
+        let _ = std::fs::remove_file(s.dir.join("calls.log.once"));
+        let job = s.job(None, "1 foreman/a,foreman/b 7", &[("BAD", FULL[0])]);
+        assert_eq!(job.ran.code, Some(2), "{broken}：{}", job.ran.all);
+        assert!(job.no_report() && job.ran.all.contains("紅的名單沒寫全"));
+    }
 }
 
 const STEP_NAMES: &[&str] = &[
@@ -1371,7 +1374,8 @@ const STEP_NAMES: &[&str] = &[
 #[test]
 fn a_name_written_twice_on_the_leave_list_counts_once() {
     let s = Site::for_job("job-twice");
-    let text = format!("{0}\n{0}\n", LEFT[0]);
+    // 看起來是空的那種行（只有換行符號、空白）也不能當成名字。
+    let text = format!("{0}\n\r\n \t\n{0}\n", LEFT[0]);
     s.write("scripts/checks-leave.txt", &text);
     let job = s.job(None, OK, &[]);
     assert_eq!(job.attempt.report.unwrap().skipped, [LEFT[0]]);
@@ -1418,9 +1422,64 @@ fn a_job_shows_its_output_while_running() {
     assert_eq!(child.wait().unwrap().code(), Some(143));
     assert!(read().contains("被叫停了"), "{}", read());
 
-    s.write("scripts/control-lines.sh", "sleep 45 &\nexit 0\n");
+    s.write(
+        "scripts/control-lines.sh",
+        "while :; do echo 背景; sleep 0.01; done & echo $! > \"$LOG.left\"\nexit 0\n",
+    );
     s.write("scripts/test-parallel.sh", JOB_TESTS_SH);
     let since = std::time::Instant::now();
     assert_eq!(start().wait().unwrap().code(), Some(0), "{}", read());
-    assert!(since.elapsed().as_secs() < 30, "被留下的背景程式卡住");
+    let took = since.elapsed().as_secs();
+    let left = std::fs::read_to_string(s.dir.join("calls.log.left")).unwrap();
+    let _ = Command::new("kill").arg(left.trim()).output();
+    assert!(took < 30, "被留下的背景程式卡住");
+    let said = read();
+    let after = said.split("---- 控制程式行數").nth(1).expect(&said);
+    assert!(!after.contains("背景"), "後面還混著背景程式印的字：{after}");
+}
+
+/// 要重跑的記不下來（磁碟滿了）：停下，不能略過它又說沒有紅的。
+#[test]
+fn a_rerun_that_cannot_note_its_names_is_refused() {
+    let s = Site::for_job("job-no-note");
+    // 暫存資料夾裡先放好寫不進去的兩個檔名：換成資料夾，誰來寫都不行。
+    let mktemp = "#!/bin/sh\nd=$(/usr/bin/mktemp \"$@\") && mkdir \"$d/only-steps\" \"$d/only-tests\" && echo \"$d\"\n";
+    exec_file::write(&s.dir.join("bin/mktemp"), mktemp);
+    for name in ["排版", "foreman/a"] {
+        let job = s.job(Some(&[name]), OK, &[("BAD", FULL[0])]);
+        assert_eq!(job.ran.code, Some(2), "{name}：{}", job.ran.all);
+        assert!(job.no_report() && job.ran.all.contains("記不下要重跑的"));
+    }
+}
+
+/// 紀錄裡有截斷的中文、空字元時，最後那幾行照樣印得出原因，不會只剩一句「是二進位檔」。
+#[test]
+fn broken_characters_do_not_hide_the_reason() {
+    let s = Site::for_job("job-binary");
+    let tests = JOB_TESTS_SH.replacen(
+        "echo \"測試印的第一行\"",
+        r#"printf 'panicked: 前半 \344\270\n\000\n真正的原因\n'"#,
+        1,
+    );
+    assert_ne!(tests, JOB_TESTS_SH);
+    s.write("scripts/test-parallel.sh", &tests);
+    let report = s.dir.join("report.json");
+    let path = std::env::var("PATH").unwrap();
+    let out = Command::new("bash")
+        .arg(s.repo().join("scripts/checks.sh"))
+        .env("PATH", format!("{}:{path}", s.dir.join("bin").display()))
+        .env("REAL_NODE", real_node())
+        .env("LOG", s.dir.join("calls.log"))
+        .env("T", "101 - -")
+        .env("LC_ALL", "C.UTF-8")
+        .env_remove(check_report::ONLY_ENV)
+        .env_remove(check_report::CHECKS_ENV)
+        .env(check_report::REPORT_ENV, &report)
+        .output()
+        .unwrap();
+    let tail = check_run::tail(&String::from_utf8_lossy(&out.stdout));
+    assert!(
+        tail.contains("panicked: 前半") && tail.contains("真正的原因"),
+        "{tail}"
+    );
 }
