@@ -2724,6 +2724,49 @@ fn show_puts_helpers_into_the_history() {
     assert_eq!(whole_history(&p), before);
 }
 
+/// 上面的統籌工作勾著〔子線計畫審過就直接做〕：拿掉標記不說「照舊停下等使用者核准」；沒勾時照說。
+#[test]
+fn taking_the_mark_off_under_a_ticked_lead_does_not_promise_a_stop() {
+    for ticked in [true, false] {
+        let p = site(&format!("hold-plan-lead-{ticked}"));
+        std::fs::write(p.dir.join("a.md"), "交 `look_first`。").unwrap();
+        let lead = p.dir.join("lead.toml");
+        let text = "format = 12\nname = \"lead\"\ntitle = \"統籌\"\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+        std::fs::write(&lead, text).unwrap();
+        let table = p.dir.join("planned.toml");
+        let gate = "[[step]]\nid = \"approve-plan\"";
+        let review =
+            "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"a.md\"\ngives = [\"review\"]\n\n";
+        let text = (PLANNED.replace(gate, &format!("{review}{gate}"))).replace(
+            "title = \"核准計畫\"\n",
+            "title = \"核准計畫\"\nask = \"approve_plan\"\n",
+        );
+        std::fs::write(&table, text).unwrap();
+        let ok = |args: &[&str]| {
+            let o = p.run(args);
+            assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+            o
+        };
+        let to = ["--project", "demo", "--title", "一件", "--now"];
+        ok(&[&["job", "new", lead.to_str().unwrap()], &to[..]].concat());
+        let under = ["--under", "1", "--given", "risk=high"];
+        ok(&[&["job", "new", table.to_str().unwrap()], &to[..], &under].concat());
+        if ticked {
+            let sql = "INSERT INTO grants VALUES (1, 'children_plan', 1, NULL, 'web', 1)";
+            let conn = rusqlite::Connection::open(&p.db).unwrap();
+            conn.execute(sql, []).unwrap();
+        }
+        let seen = || {
+            let read = Reader::open(&p.db).unwrap().job(2).unwrap().unwrap();
+            readable(read).row.version.to_string()
+        };
+        ok(&["job", "hold-plan", "2", "--seen", &seen(), "--why", "先看"]);
+        let o = ok(&["job", "hold-plan", "2", "--seen", &seen(), "--off"]);
+        let stops = o.first().contains("計畫照舊停下等使用者核准");
+        assert_eq!(stops, !ticked, "{}", o.out);
+    }
+}
+
 /// `job hold-plan` 從指令走一遍：沒寫原因、兩個都給、舊版本號不收；編輯器裡的 AI 標得上、拿不掉，工作裡的 AI 兩樣都不收；
 /// `job show` 印誰標的、為什麼，風險改高的不再接當初標低的理由；使用者本人拿得掉。
 #[test]

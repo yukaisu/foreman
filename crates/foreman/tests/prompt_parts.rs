@@ -1299,6 +1299,36 @@ fn the_risk_line_knows_about_marks_and_the_plan_tick() {
     }
 }
 
+/// 上面的統籌工作勾著〔子線計畫審過就直接做〕：寫不會停、補審計畫的例外；審計畫的題目沒問過的，照舊寫會停。
+#[test]
+fn the_risk_line_knows_about_the_tick_on_the_lead() {
+    const LEAD: &str = "format = 12\nname = \"lead\"\ntitle = \"統籌\"\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    let tick = "上面的統籌工作勾了〔子線計畫審過就直接做〕：計畫審過就往下做，不會停在「核准計畫」給使用者看";
+    let stops = "計畫寫好後會停在「核准計畫」給使用者看。\n";
+    let unless = "例外：審計畫的 AI 說要先給使用者看時，會先停下。\n";
+    for (name, prompt, passes) in [("asks", "asks.md", true), ("old", "r.md", false)] {
+        let mut r = rig(&format!("lead-tick-{name}"));
+        let lead = NewJob {
+            snapshot: store_common::snapshot_of(LEAD, "x"),
+            given: BTreeMap::new(),
+            opening: foreman::store::Opening::StartNow,
+            ..store_common::new_job("門市庫存上線")
+        };
+        let lead = r.h.open_job(lead).unwrap();
+        let job = r.open(&reviewed(prompt), "high", Brief::default());
+        let db = rusqlite::Connection::open(&r.db).unwrap();
+        let sql = "INSERT INTO grants VALUES (?1, 'children_plan', 1, NULL, 'web', 1)";
+        db.execute(sql, [lead]).unwrap();
+        let sql = "UPDATE jobs SET parent_job = ?1, parent_run = (SELECT run FROM jobs WHERE id = ?1), \
+             parent_step = 0, parent_index = 0, version = version + 1 WHERE id = ?2";
+        db.execute(sql, [lead, job]).unwrap();
+        let text = r.prompt(job);
+        for (part, want) in [(tick, passes), (unless, passes), (stops, !passes)] {
+            assert_eq!(text.contains(part), want, "{name}「{part}」：{text}");
+        }
+    }
+}
+
 /// 表裡沒有審計畫的格子：勾了〔計畫審過就直接做〕也過不了核准計畫，不能寫「不會停」。
 #[test]
 fn the_plan_tick_means_nothing_without_a_plan_review() {
