@@ -59,6 +59,8 @@ pub(super) mod digest;
 pub(super) mod grant;
 #[path = "lead_add.rs"]
 pub(super) mod lead_add;
+#[path = "lead_waits.rs"]
+pub(super) mod lead_waits;
 #[path = "leftovers.rs"]
 pub(super) mod leftovers;
 #[path = "look.rs"]

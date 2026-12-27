@@ -292,6 +292,7 @@ fn every_history_note_reads_as_a_chinese_line() {
         (
             Note::AddRefused {
                 count: 2,
+                changes: 0,
                 reason: "第 2 件要等工作 9，它不在底下".into(),
                 again_at: Some(1),
             },
@@ -326,6 +327,7 @@ fn every_history_note_reads_as_a_chinese_line() {
                 removed: vec![21],
                 gone: vec![],
                 why: "23 先做才有資料".into(),
+                by_ai: false,
             },
             "改了先後，多等工作 23、不等工作 21：23 先做才有資料",
         ),
@@ -336,6 +338,7 @@ fn every_history_note_reads_as_a_chinese_line() {
                 added: vec![23],
                 removed: vec![21],
                 why: "23 先做才有資料".into(),
+                by_ai: false,
             },
             "底下的工作 22「換圖示」改了先後，多等工作 23、不等工作 21：23 先做才有資料",
         ),
@@ -1475,5 +1478,54 @@ fn joined_pictures_stay_whole_and_hidden_letters_still_go() {
         ("👩\u{200b}👧", "👩 👧"),
     ] {
         assert_eq!(plain(bad), want);
+    }
+}
+
+/// 統籌工作的 AI 改的先後，跟使用者自己改的分得開；沒做成的寫明是加的還是改的。
+#[test]
+fn what_the_lead_ai_rearranged_is_told_apart_from_yours() {
+    let steps = Steps::new(None);
+    for (n, want) in [
+        (
+            Note::AddRefused {
+                count: 0,
+                changes: 1,
+                reason: "改先後第 1 筆（工作 23）：它不在底下".into(),
+                again_at: None,
+            },
+            "AI 要改先後的 1 筆沒有做：改先後第 1 筆（工作 23）：它不在底下。先不自動再叫，等有新的事",
+        ),
+        (
+            Note::AddRefused {
+                count: 1,
+                changes: 2,
+                reason: "第 1 件沒有標題".into(),
+                again_at: Some(1),
+            },
+            "AI 要加的 1 件、要改先後的 2 筆都沒有做：第 1 件沒有標題。10 分鐘後再叫它看一次",
+        ),
+        (
+            Note::WaitsChanged {
+                added: vec![23],
+                removed: vec![],
+                gone: vec![],
+                why: "23 先做才有資料".into(),
+                by_ai: true,
+            },
+            "統籌工作的 AI 改了先後，多等工作 23：23 先做才有資料",
+        ),
+        (
+            Note::ChildWaitsChanged {
+                job: 22,
+                title: "換圖示".into(),
+                added: vec![],
+                removed: vec![21],
+                why: "跟 21 無關".into(),
+                by_ai: true,
+            },
+            "AI 改了底下的工作 22「換圖示」的先後，不等工作 21：跟 21 無關",
+        ),
+    ] {
+        assert_eq!(text::note(&n, &steps), want);
     }
 }

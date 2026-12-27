@@ -655,7 +655,7 @@ fn only_the_open_look_may_add() {
         *may_add = false;
     }
     send(&w.h, w.lead, untaught, P).unwrap();
-    assert_eq!(w.refused(), "這件統籌工作用的題目還不收加工作");
+    assert_eq!(w.refused(), "這件統籌工作用的題目還不收調整");
     assert_eq!(w.row(w.lead).job.wake.again_at, None, "再叫也是同一份題目");
     assert_eq!(w.jobs(), 1);
     // 同一次的結果再送一次不收，不會多開。
@@ -689,7 +689,7 @@ fn only_the_first_refusal_in_a_row_asks_again() {
     let now = w.clock.load(SeqCst);
     let panel = data::panel(&w.reader(), Ask::Job(w.lead), now).unwrap();
     let why = w.refused();
-    let want = format!("要加的工作沒有加：{why}。缺手機寬度，加了。");
+    let want = format!("要做的調整沒有做：{why}。缺手機寬度，加了。");
     assert_eq!(panel["panel"]["judged"]["text"], want);
     assert!(
         w.told()

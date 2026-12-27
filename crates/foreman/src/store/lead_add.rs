@@ -1,4 +1,5 @@
-//! 統籌工作的 AI 看完時一起交的「在底下加哪幾件」：逐件驗過、整批加，一件不合就整批不加。
+//! 統籌工作的 AI 看完時一起交的調整：在底下加哪幾件，與改哪幾件要等誰（`lead_waits.rs`）。
+//! 逐件驗過、整批做，一件不合就整批不做。先加、再改先後，改的才等得到這次加的。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 檢查與寫入都在 `add_all`，別條路叫不到沒檢查的版本。只有「看完了」那次寫入（`apply.rs`）會叫，跟它同一筆交易：
@@ -9,7 +10,7 @@
 //! 規矩一條一種測試在 `tests/lead_add.rs`。
 
 use super::{
-    Applied, Loaded, change_state, checked, current_table, leftovers::one_line,
+    Applied, Loaded, change_state, checked, current_table, lead_waits, leftovers::one_line,
     leftovers::unstopped, load, parse_state,
 };
 use crate::store::read::project_in;
@@ -47,9 +48,9 @@ pub const MAY_OPEN: [(&str, &str); 4] = [
 ];
 
 const GOAL: &str = "目標";
-const REASON: &str = "為什麼";
+pub(super) const REASON: &str = "為什麼";
 const ABOUT: &str = "說明";
-const WAITS: &str = "等";
+pub(super) const WAITS: &str = "等";
 const PROJECT: &str = "專案";
 pub const FIELDS: [&str; 5] = [GOAL, REASON, ABOUT, WAITS, PROJECT];
 
@@ -61,8 +62,8 @@ pub const ABOUT_MAX: usize = 2_000;
 /// 原因裡引用 AI 寫的字最多幾個：認得出是哪個字就夠，不讓歷史被塞滿；常看不出是哪個就放寬。
 const QUOTE_MAX: usize = 100;
 
-/// 不加的原因，或資料檔本身的錯（往外丟，整筆不寫，下一輪重收）。
-enum No {
+/// 不做的原因，或資料檔本身的錯（往外丟，整筆不寫，下一輪重收）。
+pub(super) enum No {
     Rule(String),
     File(StoreError),
 }
@@ -82,11 +83,11 @@ impl From<rusqlite::Error> for No {
     }
 }
 
-fn no<T>(why: impl Into<String>) -> Result<T, No> {
+pub(super) fn no<T>(why: impl Into<String>) -> Result<T, No> {
     Err(No::Rule(why.into()))
 }
 
-fn quote(text: &str) -> String {
+pub(super) fn quote(text: &str) -> String {
     let text = one_line(text);
     let mut short: String = text.chars().take(QUOTE_MAX).collect();
     if short.len() < text.len() {
@@ -96,7 +97,8 @@ fn quote(text: &str) -> String {
 }
 
 /// 收「看完了」帶的清單：`before` 是寫「看完了」之前讀到的那件統籌工作。
-/// `may_add` 是假：它拿到的題目沒教過怎麼加（步驟表是舊的），不加也不再叫，再叫也是同一份題目。
+/// `may_add` 是假：它拿到的題目沒教過怎麼加（步驟表是舊的），不做也不再叫，再叫也是同一份題目。
+/// 只教過加、沒教改先後的那一版題目不另外擋：AI 不會寫，真寫了規矩也一樣查。
 pub(super) fn take(
     tx: &Transaction,
     now: Millis,
@@ -110,7 +112,7 @@ pub(super) fn take(
     let added = if may_add {
         add_all(tx, now, lead, specs)?
     } else {
-        Err("這件統籌工作用的題目還不收加工作".to_string())
+        Err("這件統籌工作用的題目還不收調整".to_string())
     };
     // 每加一件統籌工作就多一版，所以重讀。
     let row = load(tx, lead)?;
@@ -126,8 +128,11 @@ pub(super) fn take(
     let again_at = (may_add && !twice).then_some(now + ADD_AGAIN_MIN * 60_000);
     job.wake.refused = Some(reason.clone());
     job.wake.again_at = again_at;
+    let changes = specs.iter().filter(|s| lead_waits::is_change(s)).count();
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let note = Note::AddRefused {
-        count: u32::try_from(specs.len()).unwrap_or(u32::MAX),
+        count: count(specs.len() - changes),
+        changes: count(changes),
         reason,
         again_at,
     };
@@ -135,46 +140,58 @@ pub(super) fn take(
     checked(tx, now, lead, Actor::Program, &row, Ok(change))
 }
 
-/// 照清單加工作。一件不合就整批不加，回原因；資料檔本身的錯往外丟。
-/// 包在存檔點裡：前面幾件已經寫進去了，後面一件不合要一起退掉。
+/// 照清單加工作、改先後。一件不合就整批不做，回原因；資料檔本身的錯往外丟。
+/// 包在存檔點裡：前面幾件已經寫進去了，後面一件不合要一起退掉。件數與「第 N 件」、`新N` 只數要加的。
 fn add_all(
     tx: &Transaction,
     now: Millis,
     lead: JobId,
     specs: &[ChildSpec],
 ) -> Result<Result<(), String>, StoreError> {
-    if specs.len() > ADD_EACH {
-        let n = specs.len();
+    let (changes, adds): (Vec<&ChildSpec>, Vec<&ChildSpec>) =
+        specs.iter().partition(|s| lead_waits::is_change(s));
+    let n = adds.len();
+    if n > ADD_EACH {
         return Ok(Err(format!("一次最多加 {ADD_EACH} 件，這次 {n} 件")));
     }
     let had = added(tx, lead)?;
-    if had + specs.len() > ADD_TOTAL {
+    if n > 0 && had + n > ADD_TOTAL {
         return Ok(Err(format!(
-            "使用者沒再說話時累計最多加 {ADD_TOTAL} 件，已經加了 {had} 件、這次 {} 件",
-            specs.len()
+            "使用者沒再說話時累計最多加 {ADD_TOTAL} 件，已經加了 {had} 件、這次 {n} 件"
         )));
     }
+    let run = open_run(&parse_state(&load(tx, lead)?)?).unwrap_or(-1);
+    let all = || {
+        let mut opened = Vec::new();
+        for (i, spec) in adds.iter().enumerate() {
+            let id = add_one(tx, now, (lead, run), spec, &opened).map_err(|e| match e {
+                No::Rule(why) => No::Rule(format!("第 {} 件{}", i + 1, unstopped(&why))),
+                file => file,
+            })?;
+            opened.push(id);
+        }
+        // 還在存檔點裡：改先後不合時，前面加的也要一起退掉。
+        lead_waits::change_all(tx, now, (lead, run), &changes, &opened)
+    };
     tx.execute_batch("SAVEPOINT lead_add")?;
-    let mut opened = Vec::new();
-    for (i, spec) in specs.iter().enumerate() {
-        match add_one(tx, now, lead, spec, &opened) {
-            Ok(id) => opened.push(id),
-            Err(No::File(e)) => return Err(e),
-            Err(No::Rule(why)) => {
-                tx.execute_batch("ROLLBACK TO lead_add; RELEASE lead_add")?;
-                return Ok(Err(format!("第 {} 件{}", i + 1, unstopped(&why))));
-            }
+    match all() {
+        Ok(()) => {
+            tx.execute_batch("RELEASE lead_add")?;
+            Ok(Ok(()))
+        }
+        Err(No::File(e)) => Err(e),
+        Err(No::Rule(why)) => {
+            tx.execute_batch("ROLLBACK TO lead_add; RELEASE lead_add")?;
+            Ok(Err(why))
         }
     }
-    tx.execute_batch("RELEASE lead_add")?;
-    Ok(Ok(()))
 }
 
 /// `opened` 是這次清單裡前面幾件開出來的編號。
 fn add_one(
     tx: &Transaction,
     now: Millis,
-    lead: JobId,
+    (lead, run): (JobId, i64),
     spec: &ChildSpec,
     opened: &[JobId],
 ) -> Result<JobId, No> {
@@ -197,11 +214,7 @@ fn add_one(
     let Some(goal) = text(&spec.facts, GOAL, GOAL_MAX)? else {
         return no(format!("沒寫「{GOAL}」"));
     };
-    // 只佔一行：下次給 AI 的題目與歷史一筆印一行，留著換行的話可以裝成題目裡別的段落（例如「使用者剛說的」）。
-    let why = text(&spec.facts, REASON, REASON_MAX)?.map(|w| one_line(w.as_str()));
-    let Some(why) = why.filter(|w| !unstopped(w).is_empty()) else {
-        return no(format!("沒寫「{REASON}」"));
-    };
+    let why = reason(&spec.facts)?;
     let more = text(&spec.facts, ABOUT, ABOUT_MAX)?;
     let Some(snapshot) = current_table(tx, kind)? else {
         return no(format!("的種類 {kind} 還沒發布步驟表"));
@@ -209,7 +222,6 @@ fn add_one(
     let table = snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes())
         .map_err(StoreError::BadSnapshot)?
         .table;
-    let run = open_run(&parse_state(&load(tx, lead)?)?).unwrap_or(-1);
     let after = waits(tx, (lead, run), spec.facts.get(WAITS), opened)?;
     let sql = "SELECT project, stream FROM jobs WHERE id = ?1";
     let (own, stream): (String, Option<String>) =
@@ -270,51 +282,97 @@ fn text(facts: &BTreeMap<String, Value>, name: &str, max: usize) -> Result<Optio
     }
 }
 
-/// 要等哪幾件：底下的編號，或 `新1`（這次清單的第 1 件）。
-fn waits(
-    tx: &Transaction,
-    (lead, run): (JobId, i64),
-    wrote: Option<&Value>,
-    opened: &[JobId],
-) -> Result<Vec<JobId>, No> {
+/// 為什麼：必填。只佔一行：下次給 AI 的題目與歷史一筆印一行，留著換行的話可以裝成題目裡別的段落（例如「使用者剛說的」）。
+pub(super) fn reason(facts: &BTreeMap<String, Value>) -> Result<String, No> {
+    let why = text(facts, REASON, REASON_MAX)?.map(|w| one_line(w.as_str()));
+    match why.filter(|w| !unstopped(w).is_empty()) {
+        Some(why) => Ok(why),
+        None => no(format!("沒寫「{REASON}」")),
+    }
+}
+
+/// 一欄裡寫的一件工作。
+pub(super) enum Named {
+    Id(JobId),
+    /// `新1` 這種：這次要加的第幾件（從 1 數），與它寫的字。
+    New(usize, String),
+}
+
+/// 把一欄拆成編號或 `新N`，用「、」或逗號分開；沒寫、空白是空的。
+pub(super) fn named(name: &str, wrote: Option<&Value>) -> Result<Vec<Named>, No> {
     let wrote = match wrote {
         None => return Ok(Vec::new()),
         Some(Value::Int(id)) => id.to_string(),
         Some(Value::Str(s)) => s.clone(),
-        Some(Value::Bool(_)) => return no(format!("的「{WAITS}」要寫工作編號")),
+        Some(Value::Bool(_)) => return no(format!("的「{name}」要寫工作編號")),
     };
-    let mut after = Vec::new();
+    let mut all = Vec::new();
     for one in wrote.split(['、', ',', '，']).map(str::trim) {
         if one.is_empty() {
             continue;
         }
-        if let Some(k) = one.strip_prefix('新').and_then(|k| k.parse::<usize>().ok()) {
-            match k.checked_sub(1).and_then(|k| opened.get(k)) {
-                Some(id) => after.push(*id),
+        let new = one.strip_prefix('新').and_then(|k| k.parse().ok());
+        all.push(match (new, one.parse()) {
+            (Some(k), _) => Named::New(k, one.to_string()),
+            (None, Ok(id)) => Named::Id(id),
+            (None, Err(_)) => {
+                let new = if name == WAITS { "或 新1" } else { "" };
+                return no(format!(
+                    "的「{name}」看不懂「{}」，要寫底下的工作編號{new}",
+                    quote(one)
+                ));
+            }
+        });
+    }
+    Ok(all)
+}
+
+/// 底下這一件的狀態；不在底下是 `None`。
+pub(super) fn under(
+    tx: &Transaction,
+    (lead, run): (JobId, i64),
+    id: JobId,
+) -> Result<Option<String>, No> {
+    let sql = "SELECT status FROM jobs WHERE id = ?1 AND parent_job = ?2 AND parent_run = ?3";
+    let status = tx.query_row(sql, params![id, lead, run], |r| r.get(0));
+    Ok(status.optional()?)
+}
+
+/// 這次加的第 `k` 件（從 1 數）。
+pub(super) fn nth(opened: &[JobId], k: usize) -> Option<JobId> {
+    k.checked_sub(1).and_then(|k| opened.get(k)).copied()
+}
+
+/// 要等的這件在底下、沒被放棄才收。
+pub(super) fn waitable(tx: &Transaction, lead: (JobId, i64), id: JobId) -> Result<JobId, No> {
+    match under(tx, lead, id)?.as_deref() {
+        None => no(format!("要等工作 {id}，它不在底下")),
+        Some("cancelled") => no(format!("要等工作 {id}，它已經放棄了")),
+        Some(_) => Ok(id),
+    }
+}
+
+/// 要等哪幾件：底下的編號，或 `新1`（這次清單的第 1 件）。
+fn waits(
+    tx: &Transaction,
+    lead: (JobId, i64),
+    wrote: Option<&Value>,
+    opened: &[JobId],
+) -> Result<Vec<JobId>, No> {
+    let mut after = Vec::new();
+    for one in named(WAITS, wrote)? {
+        after.push(match one {
+            Named::Id(id) => waitable(tx, lead, id)?,
+            Named::New(k, wrote) => match nth(opened, k) {
+                Some(id) => id,
                 None => {
                     return no(format!(
                         "要等「{}」，只能等這次清單裡排在它前面的",
-                        quote(one)
+                        quote(&wrote)
                     ));
                 }
-            }
-            continue;
-        }
-        let Ok(id) = one.parse::<JobId>() else {
-            return no(format!(
-                "的「{WAITS}」看不懂「{}」，要寫底下的工作編號或 新1",
-                quote(one)
-            ));
-        };
-        let sql = "SELECT status FROM jobs WHERE id = ?1 AND parent_job = ?2 AND parent_run = ?3";
-        let status: Option<String> = tx
-            .query_row(sql, params![id, lead, run], |r| r.get(0))
-            .optional()?;
-        match status.as_deref() {
-            None => return no(format!("要等工作 {id}，它不在底下")),
-            Some("cancelled") => return no(format!("要等工作 {id}，它已經放棄了")),
-            Some(_) => after.push(id),
-        }
+            },
+        });
     }
     Ok(after)
 }

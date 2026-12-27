@@ -534,6 +534,7 @@ fn wait_takes_the_same_one_twice_as_once() {
         removed: vec![a],
         gone: vec![],
         why: "重排".to_string(),
+        by_ai: false,
     };
     assert_eq!(w.last_note(job), note);
 }
@@ -631,6 +632,7 @@ fn wait_is_noted_on_both_sides() {
         added,
         removed,
         why,
+        by_ai: false,
     };
     assert_eq!(w.last_note(lead), theirs);
 
