@@ -450,7 +450,7 @@ enum Answer {
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
 /// `stage`：這支控制程式的資料檔帶測試環境記號（`cmd_stage::is_stage`）。
-/// `editor`：連進來的是編輯器裡的 AI（`admitted` 認的），改版那關的核准、退回、選做法要記。
+/// `editor`：連進來的是編輯器裡的 AI（`admitted` 認的），改版那關的核准、退回、選做法要記，登記專案不能讓一定要本人按合併的檔變少。
 fn to_store(
     ask: Ask,
     h: &Handle,
@@ -472,7 +472,9 @@ fn to_store(
         Ask::DropTrial(d) => return h.drop_trial(d, By::Cli).map(Answer::Dropped),
         Ask::SetProject(p) => {
             let name = p.name.clone();
-            return h.set_project(p, By::Cli).map(|()| Answer::Project(name));
+            return h
+                .set_project_as(p, By::Cli, !editor)
+                .map(|()| Answer::Project(name));
         }
         Ask::AutoStartOff { project } => return h.auto_start_off(&project).map(Answer::Found),
         Ask::Settle { item, how, said } => {

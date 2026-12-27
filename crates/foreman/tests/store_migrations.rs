@@ -210,6 +210,10 @@ const PINNED: &[(&str, &str)] = &[
         "041_helpers",
         "44ba493a3e517a08be4eee233a97ceb8c031ef4412108d1e0596e16bfd0f64e5",
     ),
+    (
+        "042_project_only_you",
+        "8e7f3450574c93a19b0f76ad421f35cdc806c7351537cd0cddf3000030996cef",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -318,6 +322,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (39, BUILT_V18),
     (40, BUILT_V18),
     (41, BUILT_V18),
+    (42, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -837,6 +842,18 @@ fn registered_projects_stay_and_wait_for_everything() {
     assert_eq!(p.keep_running, None);
 }
 
+/// 第 42 版的 `projects` 多 `only_you`：第 41 版登記的專案升上來都還在、原本的欄位照舊，這一項是沒登記。
+#[test]
+fn registered_projects_stay_and_name_no_file_that_waits_for_you() {
+    let db = temp_dir("mig-only-you").join("foreman.db");
+    load_sample_then_upgrade(&db, 41, MIGRATIONS);
+    let p = Reader::open(&db).unwrap().project("p").unwrap().unwrap();
+    assert_eq!(p.path, "/work/p");
+    assert_eq!(p.checks.as_deref(), Some("scripts/check.sh"));
+    assert_eq!(p.pr_title.as_deref(), Some("conventional"));
+    assert_eq!(p.only_you, None);
+}
+
 /// 第 41 版的 `denials` 多 `agent`：第 21 版起的樣本升上來，原本的擋下一筆不少，不知道是誰下的就是空的；沒有小幫手。
 #[test]
 fn old_denials_stay_and_name_no_helper() {
@@ -1209,7 +1226,7 @@ const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1,
-  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional', '[\"bin/\"]');
+  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional', '[\"bin/\"]', '[\"hooks/\"]');
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);

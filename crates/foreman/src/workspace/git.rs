@@ -13,7 +13,7 @@
 //!   不然推跟抓會對著別處（`tests/only_one_place_runs_git.rs` 把會連外的檔列成名單，多一個就紅）。
 //! - `Git::fake_remote`：假 GitHub（`github/fake.rs`）在假遠端（本機的光禿 repo）上算合併、記一顆提交用。只准 `FAKE_REMOTE` 裡的子指令，
 //!   設定跟本機的一樣隔開，另帶固定的作者（光禿 repo 沒有使用者設定，`commit-tree` 要有名字）。只有測試與 `--github fake` 用得到。
-//! - `Git::user`：讀使用者 repo 的東西（設定、最上層在哪、有沒有某條分支、遠端的主分支）。只准讀：
+//! - `Git::user`：讀使用者 repo 的東西（設定、最上層在哪、有沒有某條分支、某條分支上有哪些檔、遠端的主分支）。只准讀：
 //!   開頭的子指令不在 `USER_READS` 裡就不跑。留全域設定，讀到的跟使用者自己下指令看到的一樣。
 //! - `Git::follow`：合併後把使用者那份往前更新（`local_repo/update.rs`）。只准 `FOLLOW` 裡的子指令，`merge` 後面一定要接 `--ff-only`：
 //!   切分支、還原、暫存、推送都跑不了。留全域設定（要用 gh 的登入小幫手），關掉 hooks（不替使用者執行專案的東西）；
@@ -138,7 +138,13 @@ const FOLLOW: &[&str] = &[
 ];
 
 /// `Git::user` 准跑的子指令（只讀）。
-const USER_READS: &[&str] = &["config", "rev-parse", "symbolic-ref", "ls-remote"];
+const USER_READS: &[&str] = &[
+    "config",
+    "rev-parse",
+    "symbolic-ref",
+    "ls-remote",
+    "ls-tree",
+];
 
 /// `Git::fake_remote` 准跑的子指令。
 const FAKE_REMOTE: &[&str] = &[

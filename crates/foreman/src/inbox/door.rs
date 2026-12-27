@@ -301,12 +301,12 @@ impl Door {
         }
     }
 
-    /// 登記專案（同名的整列換掉）。
+    /// 登記專案（同名的整列換掉）。一定要本人按合併的檔，編輯器裡的 AI 只能加。
     pub fn set_project(&self, p: Project) -> Result<(), StoreError> {
         let ask = Ask::SetProject(p.clone());
-        self.gate(&ask, None)?;
+        let editor = self.gate(&ask, None)?;
         match self {
-            Door::Own(w) => w.handle().set_project(p, By::Cli),
+            Door::Own(w) => w.handle().set_project_as(p, By::Cli, !editor),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

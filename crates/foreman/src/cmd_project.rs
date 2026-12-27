@@ -6,6 +6,8 @@
 //! PR 標題的格式（`--pr-title`）、換檔時不用等的程式（`--keep-running`）不一樣：沒給就沿用上次登記的，
 //! 要清掉寫 `--no-checks`、`--no-pick`、`--no-lessons`、`--no-pr-title`、`--no-keep-running`（畫面那樣沒有「變回沒登記」）；
 //! 專案換了位置就不沿用，另印一句。沒給就清空的話，補一樣會默默掉另一樣。
+//! 改到就等你本人按〔合併〕的檔（`--only-you`、`--no-only-you`）沒給也沿用，換了位置照樣沿用：清掉等於保護悄悄不見。
+//! 新加的每一項，主分支上現在就要對得到檔，對不到就不登記；編輯器裡的 AI 只能加（`store/writer.rs` 的 `set_project`）。
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
 //! 登記好、還沒查過（或內容變了）就自己開一件「查專案」的工作（`tables/project-check.toml`，編在執行檔裡）；`check` 再查一次。
 //! 沒登記檢查腳本的不自己開：查了一定不過，只印缺它、不改程式的工作照樣開得了。`check` 是明講要查，照開。
@@ -19,6 +21,7 @@ use crate::cmd_job::{self, Ctx, open_reader, report, shell_word};
 use crate::cmd_table::say;
 use crate::engine::program::github::{issue, title};
 use crate::inbox::door::Door;
+use crate::only_you;
 use crate::store::probe::{CheckState, Found, ProbeNow, ProjectCheck};
 use crate::store::{Brief, By, Millis, NewJob, Opening, Project, ProjectPick, StoreError};
 use crate::taipei;
@@ -97,6 +100,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 (set.checks.is_none(), set.pick.is_none(), set.ui.is_none());
             let (keep_lessons, keep_pr_title) = (set.lessons.is_none(), set.pr_title.is_none());
             let keep_running = set.keep_running.is_none();
+            let keep_only_you = set.only_you.is_none();
             let mut project = match check(*set) {
                 Ok(p) => p,
                 Err(all) => {
@@ -155,6 +159,44 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 }
                 None => false,
             };
+            let had = (old.as_ref()).and_then(|o| o.only_you.clone());
+            if keep_only_you {
+                project.only_you.clone_from(&had);
+            }
+            // 新加的每一項要對得到檔；原本就有的不查（檔之後可能刪了），換到別的 repo 才查，對不到的照登記、說一聲。
+            let had = had.unwrap_or_default();
+            let new_place =
+                (old.as_ref()).is_some_and(|o| only_you::place(o) != only_you::place(&project));
+            let given: Vec<String> = project.only_you.iter().flatten().cloned().collect();
+            let (kept, added): (Vec<String>, Vec<String>) =
+                given.into_iter().partition(|item| had.contains(item));
+            let mut gone = Vec::new();
+            if !added.is_empty() || (new_place && !kept.is_empty()) {
+                let files = match files_on_main(&project) {
+                    Ok(f) => f,
+                    Err(why) => {
+                        eprintln!("{why}");
+                        return 2;
+                    }
+                };
+                let missing = |items: Vec<String>| -> Vec<String> {
+                    (items.into_iter())
+                        .filter(|item| !files.iter().any(|f| only_you::covers(item, f)))
+                        .collect()
+                };
+                let wrong = missing(added);
+                if !wrong.is_empty() {
+                    eprintln!(
+                        "--only-you 的 {} 在主分支 {} 上對不到任何檔，沒有登記：檢查有沒有打錯（* 不跨資料夾，資料夾用 / 結尾），還沒合併進去的檔等合併後再加；已經合併了就先在 repo 裡跑 git fetch",
+                        wrong.join("、"),
+                        project.branch
+                    );
+                    return 2;
+                }
+                if new_place {
+                    gone = missing(kept);
+                }
+            }
             // 沿用的那支可能已經從 repo 拿掉了：跟新給的一樣要在。
             if let Some(why) = no_script(&project) {
                 eprintln!("{why}");
@@ -186,7 +228,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             } else {
                 Vec::new()
             };
-            // 哪些檔算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式跟跑不跑得起來無關，只改它們不用重查（`set_project` 也不清查過的結果）。
+            // 哪些檔算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式、等你本人按合併的檔跟跑不跑得起來無關，只改它們不用重查（`set_project` 也不清查過的結果）。
             let same = old.is_some_and(|old| {
                 let now = project.clone();
                 Project {
@@ -194,6 +236,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     lessons: now.lessons,
                     pr_title: now.pr_title,
                     keep_running: now.keep_running,
+                    only_you: now.only_you,
                     ..old
                 } == project
             });
@@ -231,6 +274,23 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             }
             if let Some(keep) = &project.keep_running {
                 say(&format!("換檔時不用等的程式：{}", keep.join("、")));
+            }
+            // 印合起來的：同一個 repo 用別的名字登記過的也算（`only_you::list_for`）。
+            let all = match open_reader(&ctx.db)
+                .and_then(|r| r.map_or(Ok(Vec::new()), |r| r.projects()))
+            {
+                Ok(all) => all,
+                Err(e) => return report(&ctx, &e),
+            };
+            let yours = only_you::list_for(&all, &project);
+            if !yours.is_empty() {
+                say(&format!("改到就等你本人按〔合併〕：{}", yours.join("、")));
+            }
+            if !gone.is_empty() {
+                say(&format!(
+                    "這幾項在新的 repo 對不到檔：{}。照樣登記著，不要了就請使用者本人用 --only-you 重寫一份",
+                    gone.join("、")
+                ));
             }
             if moved {
                 say(
@@ -388,6 +448,8 @@ struct Set {
     pr_title: Option<Option<String>>,
     /// 同 `checks`，`--no-keep-running` 與 `--keep-running`。
     keep_running: Option<Option<Vec<String>>>,
+    /// 同 `checks`，`--no-only-you` 與 `--only-you`。
+    only_you: Option<Option<Vec<String>>>,
 }
 
 struct Parsed {
@@ -405,9 +467,11 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
         let text = arg.to_string_lossy().into_owned();
         match text.as_str() {
             "--local" | "--no-checks" | "--no-pick" | "--no-ui" | "--no-lessons"
-            | "--no-pr-title" | "--no-keep-running" | "--on" | "--off" => flags.push((text, None)),
+            | "--no-pr-title" | "--no-keep-running" | "--no-only-you" | "--on" | "--off" => {
+                flags.push((text, None))
+            }
             "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" | "--ui-paths"
-            | "--lessons" | "--pr-title" | "--keep-running" => match it.next() {
+            | "--lessons" | "--pr-title" | "--keep-running" | "--only-you" => match it.next() {
                 Some(v) if !v.to_string_lossy().starts_with("--") => {
                     flags.push((text, Some(v.clone())))
                 }
@@ -440,6 +504,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
     let lessons = take("--lessons").map(PathBuf::from);
     let pr_title = take("--pr-title").map(|t| t.to_string_lossy().into_owned());
     let keep = take("--keep-running").map(|k| k.to_string_lossy().into_owned());
+    let only = take("--only-you").map(|k| k.to_string_lossy().into_owned());
     let has = |flag: &str| flags.iter().any(|(f, _)| f == flag);
     let (local, no_checks, no_pick) = (has("--local"), has("--no-checks"), has("--no-pick"));
     let sub = match sub.as_deref() {
@@ -540,6 +605,17 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             let keep: Option<Vec<String>> =
                 keep.map(|k| k.split(',').map(str::to_string).collect());
             errors.extend(bad_paths("--keep-running", keep.iter().flatten()));
+            let no_only = has("--no-only-you");
+            if no_only && only.is_some() {
+                errors.push("--only-you 與 --no-only-you 只能給一個".to_string());
+            }
+            let only: Option<Vec<String>> =
+                only.map(|o| o.split(',').map(str::to_string).collect());
+            errors.extend(only.iter().flatten().filter(|o| !only_you::good(o)).map(|o| {
+                format!(
+                    "--only-you 的「{o}」不行：要是相對於 repo 的資料夾（/ 結尾）或檔，可以用 *（不跨資料夾，不能寫 **），不能有 :、. 或 .. 這種段，前後不能有空白"
+                )
+            }));
             let mut picked = Vec::new();
             for text in &picks {
                 match pick_of(text) {
@@ -574,6 +650,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                     pr_title.map(Some)
                 },
                 keep_running: if no_keep { Some(None) } else { keep.map(Some) },
+                only_you: if no_only { Some(None) } else { only.map(Some) },
             }))
         }
         _ => {
@@ -743,6 +820,7 @@ fn check(set: Set) -> Result<Project, Vec<String>> {
         lessons,
         pr_title: set.pr_title.flatten(),
         keep_running: set.keep_running.flatten(),
+        only_you: set.only_you.flatten(),
     };
     errors.extend(no_script(&project));
     if !errors.is_empty() {
@@ -758,6 +836,32 @@ fn lessons_at(file: &Path) -> Result<String, String> {
     let real = file.canonicalize().map_err(|e| bad(e.to_string()))?;
     (real.to_str().map(str::to_string))
         .ok_or_else(|| format!("教訓檔的路徑不是 UTF-8：{}", real.display()))
+}
+
+/// 主分支上現在有哪些檔：有遠端就看上次抓下來的那份，沒有（或還沒抓過）看本機的。
+fn files_on_main(p: &Project) -> Result<Vec<String>, String> {
+    let repo = Path::new(&p.path);
+    let tracked = format!("refs/remotes/origin/{}", p.branch);
+    let seen =
+        p.remote.is_some() && read(repo, &["rev-parse", "--verify", "-q", &tracked]).is_some();
+    let at = if seen {
+        tracked
+    } else {
+        format!("refs/heads/{}", p.branch)
+    };
+    let out = Git::user(repo)
+        .args(["ls-tree", "-r", "-z", "--name-only", &at])
+        .output()?;
+    if out.code != 0 {
+        return Err(format!(
+            "列不出主分支 {} 上的檔，沒有登記：{}",
+            p.branch,
+            out.stderr.trim()
+        ));
+    }
+    Ok((out.nul_split().iter())
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .collect())
 }
 
 /// 讀一行；讀不到、空的回 `None`。
@@ -799,7 +903,7 @@ fn list(ctx: &Ctx) -> u8 {
     if all.is_empty() {
         say("還沒登記任何專案");
     }
-    for p in all {
+    for p in &all {
         let check = match reader.project_check(&p.name) {
             Ok(c) => c,
             Err(e) => return report(ctx, &e),
@@ -819,8 +923,12 @@ fn list(ctx: &Ctx) -> u8 {
         });
         let keep = (p.keep_running.as_ref())
             .map_or_else(String::new, |v| format!("，換檔時不用等 {}", v.join("、")));
+        let yours = match only_you::list_for(&all, p) {
+            list if list.is_empty() => String::new(),
+            list => format!("，改到就等你本人按〔合併〕 {}", list.join("、")),
+        };
         say(&format!(
-            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}{pr_title}{keep}，畫面 {}；{auto}；{}",
+            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}{pr_title}{keep}{yours}，畫面 {}；{auto}；{}",
             p.name,
             p.path,
             p.branch,

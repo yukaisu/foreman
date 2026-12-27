@@ -61,6 +61,7 @@ fn project(name: &str) -> Project {
         lessons: None,
         pr_title: None,
         keep_running: None,
+        only_you: None,
     }
 }
 

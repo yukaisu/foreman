@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use store_common::temp_dir;
 
 /// 每個欄位都有值的派工單，與它寫進檔的樣子。
-const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"pick":[{"paths":["web/"],"run":["web"]}],"flaky_before":[{"name":"去背","first_red":"紅了"}],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh","pick":[{"paths":["web/"],"run":["web"]}],"ui_paths":["web/"],"lessons":"/work/lessons.md","pr_title":null,"keep_running":["bin/"]},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging","github":{"repo":"o/demo","fake":"/d/foreman.db-github.json","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"checking","updated_at":1500},"body":"以下由 foreman 量的：","title":"fix: 甲","issue":412,"approved":["abc123"],"carried_allowed":true,"looked":"ab","asks_ci":true,"local":{"head":"def456","total":9,"skipped":2,"flaky":1,"script_changed":false,"re_registered":true,"at":1400},"local_only":true,"poll_ms":10,"no_checks_ms":50}},"outbound":{"gitleaks":"/opt/gitleaks","sha256":"ab12","home":"/home/u"},"decoy":"/d/foreman.db-claude/decoy-gh"}"##;
+const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"pick":[{"paths":["web/"],"run":["web"]}],"flaky_before":[{"name":"去背","first_red":"紅了"}],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh","pick":[{"paths":["web/"],"run":["web"]}],"ui_paths":["web/"],"lessons":"/work/lessons.md","pr_title":null,"keep_running":["bin/"],"only_you":["hooks/"]},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging","github":{"repo":"o/demo","fake":"/d/foreman.db-github.json","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"checking","updated_at":1500},"body":"以下由 foreman 量的：","title":"fix: 甲","issue":412,"approved":["abc123"],"carried_allowed":true,"only_you":["bin/wf*"],"pressed":"abc123","looked":"ab","asks_ci":true,"local":{"head":"def456","total":9,"skipped":2,"flaky":1,"script_changed":false,"re_registered":true,"at":1400},"local_only":true,"poll_ms":10,"no_checks_ms":50}},"outbound":{"gitleaks":"/opt/gitleaks","sha256":"ab12","home":"/home/u"},"decoy":"/d/foreman.db-claude/decoy-gh"}"##;
 /// 只有必填的。
 const ORDER_SHORT: &str = r#"{"format":1,"job":7,"run":3,"step_name":"pr","entry":1,"key":"7:pr:1","action":"open-pr","started_at":1000}"#;
 
@@ -69,6 +69,7 @@ fn order() -> ProgramOrder {
                 lessons: Some("/work/lessons.md".to_string()),
                 pr_title: None,
                 keep_running: Some(vec!["bin/".to_string()]),
+                only_you: Some(vec!["hooks/".to_string()]),
             },
             ai: PathBuf::from("/d/foreman.db-work/j7"),
             control: PathBuf::from("/d/foreman.db-repos/j7"),
@@ -101,6 +102,8 @@ fn order() -> ProgramOrder {
                 approved: vec!["abc123".to_string()],
                 agreed: None,
                 carried_allowed: true,
+                only_you: vec!["bin/wf*".to_string()],
+                pressed: Some("abc123".to_string()),
                 looked: "ab".to_string(),
                 asks_ci: true,
                 local: Some(LocalPass {
@@ -163,6 +166,46 @@ fn orders_have_fixed_text_and_read_back() {
         assert_eq!(std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap(), text);
         assert_eq!(read_order(&dir).unwrap(), Some(want));
     }
+}
+
+/// 紅隊那支腳本另抄了專案與派工單 `github` 那段的欄位名，不認得的就不放行。這裡加了欄位、那邊漏抄，接回對話的題目會全部跑不了，
+/// 它自己的測試又看不出來（樣本是手寫的）。兩份各在自己那份裡找：`only_you` 兩邊都有，整個檔搜會把漏加一邊當成有。
+#[test]
+fn the_redteam_script_knows_every_field_of_a_merge_order() {
+    // 合併那格不帶的。
+    const NOT_MERGE: [&str; 8] = [
+        "fake",
+        "body",
+        "title",
+        "issue",
+        "looked",
+        "asks_ci",
+        "poll_ms",
+        "no_checks_ms",
+    ];
+    let script = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/redteam-gate.mjs"),
+    )
+    .unwrap();
+    let between = |from: &str, to: &str| {
+        let rest = script
+            .split_once(from)
+            .unwrap_or_else(|| panic!("找不到 {from}"))
+            .1;
+        rest.split_once(to).unwrap().0.to_string()
+    };
+    let order = serde_json::to_value(order()).unwrap();
+    let ws = &order["workspace"];
+    let keys = |v: &serde_json::Value| Vec::from_iter(v.as_object().unwrap().keys().cloned());
+    let select = between("'SELECT p.name,", "FROM projects");
+    let missing = |k: &String| !select.contains(&format!("p.{k}")) && k != "name";
+    let off: Vec<String> = keys(&ws["project"]).into_iter().filter(missing).collect();
+    assert_eq!(off, Vec::<String>::new(), "讀專案那句漏了");
+    let github = between("more(w.github, [", "]");
+    let missing =
+        |k: &String| !github.contains(&format!("'{k}'")) && !NOT_MERGE.contains(&k.as_str());
+    let off: Vec<String> = keys(&ws["github"]).into_iter().filter(missing).collect();
+    assert_eq!(off, Vec::<String>::new(), "github 那份清單漏了");
 }
 
 #[test]

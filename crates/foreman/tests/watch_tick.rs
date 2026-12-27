@@ -2591,6 +2591,7 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
         lessons: None,
         pr_title: None,
         keep_running: None,
+        only_you: None,
     };
     r.h.set_project(project.clone(), By::Program).unwrap();
     let retry = |r: &Rig| {
@@ -2656,6 +2657,7 @@ fn row_80_a_real_project_never_gets_an_order_where_the_ai_can_merge() {
             lessons: None,
             pr_title: None,
             keep_running: None,
+            only_you: None,
         };
         r.h.set_project(project, By::Program).unwrap();
         store_common::mark_checked(&r.db, "foreman");
@@ -2704,6 +2706,7 @@ script = "w.json"
         lessons: None,
         pr_title: None,
         keep_running: None,
+        only_you: None,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(CHECKS1, "跑檢查"));
@@ -2747,6 +2750,7 @@ action = "merge"
         lessons: None,
         pr_title: None,
         keep_running: None,
+        only_you: None,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(MERGE1, "合併"));

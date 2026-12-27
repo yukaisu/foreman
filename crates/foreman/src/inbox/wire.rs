@@ -69,7 +69,8 @@ use std::collections::BTreeMap;
 /// 28：發布的回覆（`UpgradeOpening`）少 `done_before`（改版不再看是第幾次）。
 /// 29：登記專案多 `keep_running`（換檔時不用等的程式）。
 /// 30：開工作多 `under`（加在哪件統籌工作底下），`StoreError` 多 `BadUnder`。
-pub const FORMAT: u32 = 30;
+/// 31：登記專案多 `only_you`（改到就一定要使用者本人按合併的檔）。
+pub const FORMAT: u32 = 31;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

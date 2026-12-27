@@ -17,6 +17,8 @@
 //! 〔做到好〕自己走進合併那格、在等檢查時按〔停〕：GitHub 沒收到合併，之後檢查綠了、主分支往前走也不合，按〔合併〕才合一次。
 //! 開著〔做到好〕時：PR 被倒回這件更早推的一版停在合併（拿掉 `through_stop` 的 `NotLatest` 會紅），停下後的幾條路走得出去；
 //! 自己過關的舊版換了新版就不算同意過（拿掉 `approved_heads` 的篩選會紅）；改到 `.github/` 停在合併、帶得出檔名。
+//! 專案登記了「改到就一定要本人按」的檔：三種自動過關都停在合併那格，按了才合、只合一次；按過之後主分支往前走不用再按，
+//! 按過又退回或按〔停〕的要再按（拿掉 `merge.rs` 那道、`pressed_head` 的退回那段會紅）。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
@@ -394,7 +396,7 @@ fn main_moves(order: &program_message::ProgramOrder) {
 /// （`pub fn a() { 第幾次; }`），雙數號的改最後一行（`pub fn b() { 第幾次; }`）：兩件改同一個檔的不同段。
 /// 檔裡有衝突記號時（等檢查或合併那格交回衝突、退回實作）：場地資料夾有 `keep-markers` 就一次照原樣交（記號留著），
 /// 有 `take-mine` 就全選這件的寫法（`<<<<<<<` 到 `=======` 那段），都沒有就寫成解好的內容。
-/// 有 `touch-ci` 就多寫一個 `.github/` 底下的檔。審程式那格答「要不要先給使用者看」照 `look-first` 寫的，沒有就「不用」。
+/// 有 `leave-it` 就什麼都不改。有 `touch-ci` 就多寫一個 `.github/` 底下的檔。審程式那格答「要不要先給使用者看」照 `look-first` 寫的，沒有就「不用」。
 fn ai_does(order: &Order) {
     if order.step_name != "implement" {
         return;
@@ -403,6 +405,9 @@ fn ai_does(order: &Order) {
     let path = ai.join("src/lib.rs");
     let text = std::fs::read_to_string(&path).unwrap();
     let flag = |name: &str| flag(order, name);
+    if flag("leave-it").exists() {
+        return;
+    }
     if flag("touch-ci").exists() {
         std::fs::create_dir_all(ai.join(".github/workflows")).unwrap();
         std::fs::write(ai.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
@@ -2705,4 +2710,214 @@ fn a_paused_job_can_be_fetched_and_still_goes_on() {
         sh_git(&r.site.remote, &["cat-file", "-p", &half]),
         "改到一半\n"
     );
+}
+
+impl Rig {
+    /// 用 `name` 登記同一個 repo，改到 `items` 就一定要本人按〔合併〕。
+    fn only_you(&self, name: &str, items: &[&str]) {
+        let project = foreman::store::Project {
+            name: name.to_string(),
+            ui_paths: Some(vec!["web/".to_string()]),
+            only_you: Some(items.iter().map(|i| i.to_string()).collect()),
+            ..self.site.project()
+        };
+        self.h.set_project(project, By::Program).unwrap();
+        store_common::mark_checked(&self.db, name);
+    }
+
+    /// 停在合併那格、缺的是本人按；GitHub 還沒收到合併。
+    fn waits_for_you(&mut self, job: JobId, what: &str) {
+        let (step, why) = self.stopped(job);
+        assert_eq!(step, "merge", "{what}：{why}");
+        let want = "沒有你在網頁按〔合併〕的紀錄：這次改到你指定要自己按的檔（src/lib.rs），看過再按；PR #1";
+        assert_eq!(why, want, "{what}");
+        assert_eq!(self.calls("merged "), 0, "{what}");
+    }
+
+    /// 在網頁按 `button`，要收下。
+    fn pressed(&self, job: JobId, button: &str, input: serde_json::Value) {
+        let reply = self.press(job, button, input);
+        assert_eq!(reply["ok"], true, "{button}：{reply}");
+    }
+
+    /// 按〔合併〕，走完，合一次。
+    fn press_and_merge_once(&mut self, job: JobId, what: &str) {
+        self.pressed(job, "B24", serde_json::Value::Null);
+        self.until_gate(job, "after");
+        assert_eq!(self.calls("merged "), 1, "{what}");
+    }
+
+    /// 照審過才推的表開一件，本人在關卡按〔合併〕，合併那格因為別的事停下（GitHub 說要排隊）。內容沒變、沒合。
+    fn pressed_then_stuck(&mut self) -> JobId {
+        let table = snap_of(&reviewed_first(""));
+        self.publish_snap(table.clone());
+        let job = self.open_with(table);
+        self.until_gate(job, "approve-merge");
+        self.site.hub_set(|st| st.faults.merge_queue = true);
+        self.pressed(job, "B24", serde_json::Value::Null);
+        let (step, why) = self.stopped(job);
+        assert!(step == "merge" && why.contains("排隊合併"), "{step}：{why}");
+        self.site.hub_set(|st| st.faults.merge_queue = false);
+        job
+    }
+}
+
+/// 三種先答應過的（〔做到好〕、〔檢查過了就自己合〕、解完衝突照先前的同意）：改到清單上的檔都停下、GitHub 收到 0 次合併，
+/// 本人按了各合一次；沒改到的照舊自己合。清單登記在另一個名字下、工作開始後才登記，一樣算。
+#[test]
+fn files_only_you_may_merge_wait_for_your_press_whatever_was_agreed() {
+    for way in ["through", "ahead", "conflict"] {
+        for (name, item, waits) in [
+            ("demo", "src/", true),
+            ("again", "src/*.rs", true),
+            ("demo", "README.md", false),
+        ] {
+            let what = format!("{way}-{name}-{waits}");
+            let mut r = Rig::new(&format!("ghf-only-{what}"));
+            r.screens_known();
+            let table = snap_of(&reviewed_first(""));
+            let job = match way {
+                "through" => {
+                    r.publish_snap(table.clone());
+                    let job = r.open_with(table);
+                    r.through(job, true);
+                    r.only_you(name, &[item]);
+                    job
+                }
+                "ahead" => {
+                    let job = r.agree_while_checks_run(table);
+                    r.only_you(name, &[item]);
+                    job
+                }
+                _ => {
+                    r.main_moves(1);
+                    r.only_you(name, &[item]);
+                    r.agree_while_checks_run(table)
+                }
+            };
+            if waits {
+                r.waits_for_you(job, &what);
+                r.press_and_merge_once(job, &what);
+            } else {
+                r.until_gate(job, "after");
+                assert_eq!(r.calls("merged "), 1, "{what}");
+            }
+            assert_eq!(
+                r.passed_as_agreed(job).len(),
+                usize::from(way == "conflict"),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// 本人按過之後主分支往前走、程式自己併進來的那一版，不用再按第二次。
+#[test]
+fn your_press_still_counts_after_main_is_merged_in() {
+    let mut r = Rig::new("ghf-only-moved");
+    r.only_you("demo", &["src/"]);
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    let pressed = r.press_merge(job);
+    on_main(&r.site, "news", "news.txt", "x\n");
+    r.until_gate(job, "after");
+    assert_ne!(r.pr(job).2, pressed, "合的是併過主分支的那一版");
+    assert_eq!(r.calls("merged "), 1);
+    assert!(r.reasons(job, "merge").is_empty(), "停過一次");
+}
+
+/// 本人按過之後主分支改了同一行、AI 解過衝突：內容變了，不照先前同意的合，要再按一次。
+#[test]
+fn a_solved_conflict_takes_your_press_away() {
+    let mut r = Rig::new("ghf-only-conflict");
+    r.only_you("demo", &["src/"]);
+    r.sys.behind.borrow_mut().hub = Some(r.site.hub());
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    let pressed = r.press_merge(job);
+    r.until_merging();
+    on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
+    r.hub_ci(fake::Ci::Green);
+    r.waits_for_you(job, "解過衝突");
+    assert_ne!(r.pr(job).2, pressed);
+    assert_eq!(
+        r.passed_as_agreed(job).len(),
+        1,
+        "關卡照先前同意過了，擋的是合併那格"
+    );
+    r.hub_ci(fake::Ci::Green);
+    r.pressed(job, "B24", serde_json::Value::Null);
+    r.tick_until("合併那格又起來", |r| {
+        r.sys.behind.borrow().running.is_some()
+    });
+    r.hub_ci(fake::Ci::Green);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+}
+
+/// 本人按過、又按〔送回去修〕或〔退回去修〕：就算程式一行都沒變，先答應過的也不能讓它自己合，要再按一次。
+/// 沒登記清單的專案照舊自己合。
+#[test]
+fn sending_it_back_takes_your_press_away_even_when_nothing_changed() {
+    for listed in [true, false] {
+        for way in ["through", "ahead"] {
+            let what = format!("{way}-{listed}");
+            let mut r = Rig::new(&format!("ghf-only-back-{what}"));
+            r.screens_known();
+            if listed {
+                r.only_you("demo", &["src/"]);
+            }
+            let job = r.pressed_then_stuck();
+            let head = r.pr(job).2;
+            r.pressed(job, "B77", serde_json::json!({"text": "再看一次"}));
+            if way == "through" {
+                r.through(job, true);
+            } else {
+                r.until_gate(job, "approve-merge");
+                std::fs::write(r.site.dir.join("leave-it"), "").unwrap();
+                r.pressed(job, "B26", serde_json::json!({"reason": "再想想"}));
+                r.until_running(job, "wait-ci");
+                r.pressed(job, "B25", serde_json::json!({"on": true}));
+            }
+            if listed {
+                r.waits_for_you(job, &what);
+                assert_eq!(r.pr(job).2, head, "{what}：內容要沒變才驗得到");
+                r.press_and_merge_once(job, &what);
+            } else {
+                r.until_gate(job, "after");
+                assert_eq!((r.pr(job).2, r.calls("merged ")), (head, 1), "{what}");
+            }
+        }
+    }
+}
+
+/// 本人按過、合併那格還在等檢查時按〔停〕：那一下不算了，要再按才合。
+#[test]
+fn stopping_takes_your_press_away() {
+    let mut r = Rig::new("ghf-only-stop");
+    r.only_you("demo", &["src/"]);
+    r.sys.behind.borrow_mut().hub = Some(r.site.hub());
+    let table = snap_of(&reviewed_first(""));
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.through(job, true);
+    r.until_merging();
+    r.waits_for_you(job, "先停一次");
+    r.pressed(job, "B24", serde_json::Value::Null);
+    r.until_merging();
+    r.through(job, false);
+    r.tick_until("合併那格被收掉", |r| {
+        r.sys.behind.borrow().running.is_none()
+    });
+    r.hub_ci(fake::Ci::Green);
+    let (step, why) = r.stopped(job);
+    assert!(
+        step == "merge" && why.contains("你按了〔停〕"),
+        "{step}：{why}"
+    );
+    let left = Reader::open(&r.db).unwrap().pressed_head(job).unwrap();
+    assert_eq!(left, None, "停之前按的那一下還算數");
+    r.press_and_merge_once(job, "停過");
 }

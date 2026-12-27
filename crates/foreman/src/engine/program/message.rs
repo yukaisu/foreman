@@ -164,6 +164,13 @@ pub struct OrderGithub {
     /// 你收回同意（取消〔先同意合併〕、按〔停〕）之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried_allowed: bool,
+    /// 合併那一格、專案登記了才有：改到就一定要使用者本人按〔合併〕的檔（`only_you::list_for`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_you: Vec<String>,
+    /// 有 `only_you` 才帶：使用者本人在網頁按〔合併〕時看到的那一版，之後退回過就沒有（`Reader::pressed_head`）。
+    /// `approved` 混著程式自己記的，分不出是不是本人按的，所以另開一欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressed: Option<String>,
     /// 推分支那格才有：你看過的那份 `.github/` 改動的指紋（`Job::looked`）。沒寫（沒看過、舊的派工單）當空的：改到就不推。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub looked: String,

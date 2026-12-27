@@ -512,9 +512,9 @@ export function stage(env) {
     const d = new DatabaseSync(db, { readOnly: true });
     let project;
     try {
-      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
+      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running, p.only_you FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
       // 資料檔裡存成一段 JSON 文字，派工單裡是陣列。
-      for (const k of ['pick', 'ui_paths', 'keep_running']) if (project?.[k]) project[k] = JSON.parse(project[k]);
+      for (const k of ['pick', 'ui_paths', 'keep_running', 'only_you']) if (project?.[k]) project[k] = JSON.parse(project[k]);
     } finally {
       d.close();
     }
@@ -522,7 +522,7 @@ export function stage(env) {
     const more = (o, ok) => Object.keys(o ?? {}).find((k) => !ok.includes(k));
     const odd = more(order, ['format', 'job', 'run', 'step_name', 'entry', 'key', 'action', 'started_at', 'deadline', 'beat_every_ms', 'workspace', 'outbound', 'watch', 'decoy', 'flaky_before'])
       ?? more(order.watch, ['spots', 'skip', 'path_env', 'installed']) ?? (order.flaky_before ?? []).map((f) => more(f, ['name', 'first_red'])).find(Boolean)
-      ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed', 'local', 'local_only']);
+      ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed', 'only_you', 'pressed', 'local', 'local_only']);
     if (odd) return `多了 ${odd}`;
     const inside = (path) => typeof path === 'string' && join(path) === path && path.startsWith(`${home}/`);
     for (const [name, ok] of Object.entries({

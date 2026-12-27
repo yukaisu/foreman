@@ -700,24 +700,20 @@ impl Reader {
 
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running FROM projects ORDER BY name",
-        )?;
-        let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
-        Ok(rows)
+        projects_in(&self.conn)
     }
 
     /// 有遠端、有工作合進去過的專案：最晚那次合併的時間、`local_repo` 提醒開著沒有。照名字排。
     pub fn merged_projects(&self) -> Result<Vec<(Project, Millis, bool)>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running, max(r.updated_at),
+            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running, p.only_you, max(r.updated_at),
                EXISTS (SELECT 1 FROM alerts a WHERE a.kind = ?1 AND a.subject = p.name AND a.cleared_at IS NULL)
              FROM projects p JOIN jobs j ON j.project = p.name JOIN prs r ON r.job_id = j.id AND r.state = 'merged'
              WHERE p.remote IS NOT NULL GROUP BY p.name ORDER BY p.name",
         )?;
         let rows = stmt
             .query_map([super::ALERT_LOCAL_REPO], |r| {
-                Ok((project_row(r)?, r.get(10)?, r.get(11)?))
+                Ok((project_row(r)?, r.get(11)?, r.get(12)?))
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
@@ -964,6 +960,23 @@ impl Reader {
             }
         }
         Ok(out)
+    }
+
+    /// 使用者本人在網頁按〔合併〕時看到的那一版（`prs.approved_head` 只有那一下會寫）；按過之後又有人退回
+    /// （〔退回去修〕〔送回去修〕，哪一關的都算）就當沒按過。歷史裡〔放行重跑〕不是退回，那是叫它接著合。
+    /// 同一毫秒當成退回在後：寧可多問一次。刻意不去清 `approved_head`：沒登記那份清單的專案也看它，清了會多停一次。
+    pub fn pressed_head(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        let head = self
+            .conn
+            .query_row(
+                "SELECT approved_head FROM prs WHERE job_id = ?1 AND NOT EXISTS (
+                   SELECT 1 FROM history h WHERE h.job_id = prs.job_id AND h.kind = 'rejected'
+                     AND h.actor <> 'program' AND h.at >= prs.approved_at)",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(head.flatten())
     }
 
     /// 合併那格能不能把「程式自己併主分支做出的那一版」當成你同意的（派工單的 `carried_allowed`）。
@@ -2425,10 +2438,19 @@ fn json_cell<T: serde::de::DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Res
 /// 登記的專案；寫入那一層在自己的交易裡也用它。
 pub(super) fn project_in(conn: &Connection, name: &str) -> Result<Option<Project>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running FROM projects WHERE name = ?1",
+        "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you FROM projects WHERE name = ?1",
     )?;
     let mut rows = stmt.query_map([name], project_row)?;
     Ok(rows.next().transpose()?)
+}
+
+/// 全部登記的專案，照名字排；寫入那一層在自己的交易裡也用它。
+pub(super) fn projects_in(conn: &Connection) -> Result<Vec<Project>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you FROM projects ORDER BY name",
+    )?;
+    let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
@@ -2443,6 +2465,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         lessons: r.get(7)?,
         pr_title: r.get(8)?,
         keep_running: json_cell(r, 9)?,
+        only_you: json_cell(r, 10)?,
     })
 }
 

@@ -345,6 +345,22 @@ pub fn changed_paths_at(control: &Path, main: &str, tip: &str) -> Result<Vec<Str
     Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
 }
 
+/// 同 `changed_paths_at`，連「子模組只換指到哪一版」也列（`Git::local` 固定不看子模組，那裡列不出來）。
+/// 只給合併前「改到一定要本人按的檔」那道用：挑檢查、取回改動那些照舊不看子模組。
+pub fn changed_paths_all(control: &Path, main: &str, tip: &str) -> Result<Vec<String>, String> {
+    let out = Git::local(control)
+        .args([
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=none",
+        ])
+        .arg(format!("{}...{tip}", main_ref(main)))
+        .run()?;
+    Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
+}
+
 /// `tip` 從跟主分支分岔那點起改了 `path` 底下哪些檔（刪掉、改名的兩邊都算）。主分支自己改了、併進來的不算。
 pub fn changed_under(
     control: &Path,
