@@ -198,17 +198,41 @@ fn both_real_tables_wait_long_enough_for_the_checks() {
     }
 }
 
-/// 審程式不過先自己退回去修五次，第 6 次才停下等你：停早了，使用者多半只是叫它再修。改回 3 這支會紅。
+/// 審程式第 6、第 9 次沒過都自己接著修，第 10 次才停下等你；審計畫第 4、第 7 次照走，第 8 次停。
+/// 停早了，使用者多半只是叫它再修。改回 5、3 這支會紅。
 #[test]
-fn both_real_tables_stop_at_the_sixth_failed_review() {
+fn both_real_tables_stop_only_after_the_second_reviewer_gives_up() {
     let code_change = "--given touches_ui=false --given risk=low --set changed_lines=30 --set guarded= --set ci_files= --set ui_changed=false";
     let small = "--set scope_note= --set changed_lines=30 --set outside=false --set needs_mockup=false --set ui_changed=false";
-    for (path, facts) in [("tables/code-change.toml", code_change), (SMALL, small)] {
-        for (fails, stops) in [(5, false), (6, true)] {
+    let big = "tables/code-change.toml";
+    for (path, facts, step, tries) in [
+        (
+            big,
+            code_change,
+            "code-review",
+            [(6, false), (9, false), (10, true)],
+        ),
+        (
+            SMALL,
+            small,
+            "code-review",
+            [(6, false), (9, false), (10, true)],
+        ),
+        (
+            big,
+            code_change,
+            "plan-review",
+            [(4, false), (7, false), (8, true)],
+        ),
+    ] {
+        let t = table_at(path);
+        let after = t.steps[at(&t, step)].fresh_after();
+        assert_eq!(after, Some(tries[0].0), "{path} 的 {step} 退回幾次換人");
+        for (fails, stops) in tries {
             let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
                 .args(["table", "walk", path])
                 .args(facts.split(' '))
-                .args(["--fail", &format!("code-review={fails}")])
+                .args(["--fail", &format!("{step}={fails}")])
                 .current_dir(root())
                 .output()
                 .unwrap();
@@ -216,7 +240,7 @@ fn both_real_tables_stop_at_the_sixth_failed_review() {
             let last = out.lines().last().unwrap_or("");
             if stops {
                 assert!(
-                    last.contains("code-review 等你：不過，沒得退了"),
+                    last.contains(&format!("{step} 等你：不過，沒得退了")),
                     "{path}：{out}"
                 );
             } else {

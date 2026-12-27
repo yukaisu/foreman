@@ -39,6 +39,13 @@ pub fn read(
     };
     let (table, walked) = (s.panel_table(&r)?, s.walked(&r)?);
     let review = (table.as_ref().zip(walked.as_ref())).and_then(|(t, w)| w.review_shown(t, &texts));
+    // 面板放的那份審查是換過人才審出來的：（滿幾次就換, 換過幾次）。
+    let swapped = (table.as_ref().zip(walked.as_ref()).zip(review)).and_then(|((t, w), v)| {
+        let step = t.steps.get(v.step)?;
+        let swaps = w.turn(&step.id).swaps;
+        let after = step.fresh_after()?;
+        (swaps > 0).then_some((after, swaps))
+    });
     let merge = s.merge_facts(&r, table.as_ref(), walked.as_ref())?;
     let pictures = |(n, images): &(i64, Vec<Image>)| {
         let images: Vec<Value> = images
@@ -55,7 +62,7 @@ pub fn read(
     let on_screen = r.row.job.facts.get(UI_CHANGED) == Some(&Fact::Bool(true));
     let shots = extra.shots.as_ref().filter(|_| on_screen).map(pictures);
     let panel = json!({
-        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), texts.iter().find(|t| t.kind == TAKE).map(|t| t.body.as_str()), s.deleted_tests(id, table.as_ref())?),
+        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), swapped, texts.iter().find(|t| t.kind == TAKE).map(|t| t.body.as_str()), s.deleted_tests(id, table.as_ref())?),
         "about": r.row.about,
         "direction": text("direction"),
         "plan": text("plan"),
@@ -206,12 +213,23 @@ fn scope(r: &Readable) -> Value {
     json!({"gate": gate, "why": lines.next(), "at": lines.next(), "fetch": lines.next()})
 }
 
-/// `review_run` 是面板放的那份審查是第幾次執行交的，`deleted` 是 AI 說刪掉的測試（舊的在前）。
+/// 審查那一句前面多一句換過幾次人；沒換過的原樣放，AI 沒寫那句時只放換人這句。
+fn with_swaps(note: Option<&str>, swapped: Option<(u32, u32)>) -> Option<String> {
+    let told =
+        swapped.map(|(after, n)| format!("（每累計退回 {after} 次就換一個 AI 審，換過 {n} 次。）"));
+    match (told, note) {
+        (Some(told), note) => Some(told + note.unwrap_or("")),
+        (None, note) => note.map(str::to_string),
+    }
+}
+
+/// `review_run` 是面板放的那份審查是第幾次執行交的，`swapped` 是它換過人沒，`deleted` 是 AI 說刪掉的測試（舊的在前）。
 fn summary(
     r: &Readable,
     side: &Side,
     extra: &Extra,
     review_run: Option<i64>,
+    swapped: Option<(u32, u32)>,
     take: Option<&str>,
     mut deleted: Vec<(String, String)>,
 ) -> Value {
@@ -220,6 +238,7 @@ fn summary(
         .find(|l| l.name == "review_note")
         .map(|l| l.run);
     let review_note = (extra.said("review_note")).filter(|_| note_run == review_run);
+    let review_note = with_swaps(review_note, swapped);
     // 同一個測試說過好幾次的，只留最後一次說的理由。
     let mut seen = std::collections::BTreeSet::new();
     deleted.reverse();

@@ -131,6 +131,7 @@ fn describe(step: &Step) -> String {
             reads,
             keeps_changes,
             helpers,
+            fresh_after,
             prompt: _,
         } => {
             if *conversation != step.id {
@@ -138,6 +139,7 @@ fn describe(step: &Step) -> String {
             }
             parts.extend(model.as_ref().map(|m| format!("模型 {m}")));
             back(&mut parts, timeout_min, on_fail);
+            parts.extend(fresh_after.map(|n| format!("退回滿 {n} 次換一段新對話")));
             if *gives_criteria {
                 parts.push("交完成條件".to_string());
             }

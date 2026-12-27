@@ -86,6 +86,19 @@ fn t13(rest: &str) -> String {
     format!("format = 13\nname = \"t\"\ntitle = \"示範\"\n{rest}")
 }
 
+/// 格式 14 的表頭。
+fn t14(rest: &str) -> String {
+    format!("format = 14\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
+/// 會換人的審查格：`fresh_after` 之外的都對，最多退回 3 次。
+fn fresh14(id: &str, extra: &str) -> String {
+    ai3(
+        id,
+        &format!("gives = [\"review\"]\non_fail = {{ back_to = \"{id}\", max = 3 }}\n{extra}"),
+    )
+}
+
 /// 格式 `format` 的表頭，接一格開子工作的；`keys` 是那一格的其他欄位。
 fn kids(format: u32, before: &str, keys: &str) -> String {
     format!(
@@ -151,7 +164,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 14\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 15\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -313,6 +326,15 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
             BadHelpers,
             Some(1),
         ),
+        // 格式 14 才有的：退回幾次就換一個 AI 審。超出次數、沒有退回、不是審查、對話跟別格共用、別格占了換人要用的名字。
+        (t13(&fresh14("a", "fresh_after = 2\n")), FieldNotAllowed, Some(1)),
+        (t14(&fresh14("a", "fresh_after = 0\n")), BadFreshAfter, Some(1)),
+        (t14(&fresh14("a", "fresh_after = 4\n")), BadFreshAfter, Some(1)),
+        (t14(&fresh14("a", "fresh_after = \"2\"\n")), BadValue, Some(1)),
+        (t14(&ai3("a", "gives = [\"review\"]\nfresh_after = 1\n")), BadFreshAfter, Some(1)),
+        (t14(&ai3("a", "gives = [\"plan\"]\non_fail = { back_to = \"a\", max = 3 }\nfresh_after = 1\n")), BadFreshAfter, Some(1)),
+        (t14(&format!("{}{}", ai3("b", "conversation = \"a\"\n"), fresh14("a", "fresh_after = 2\n"))), BadFreshAfter, Some(2)),
+        (t14(&format!("{}{}", fresh14("a", "fresh_after = 2\n"), ai3("b", "conversation = \"a#2\"\n"))), BadFreshAfter, Some(1)),
         (t(&format!("{A}{G}reject_to = \"nowhere\"\n")), RejectToUnknown, Some(2)),
         (t(&format!("{G}reject_to = \"g\"\n{A}")), RejectToNotEarlier, Some(1)),
         (t(&format!("{G}reject_to = \"a\"\n{A}")), RejectToNotEarlier, Some(1)),
@@ -790,6 +812,25 @@ fn criteria_flags_are_read_into_the_table() {
     );
 }
 
+/// 退回幾次就換人審：寫了照寫的（1 到 `on_fail.max` 都收），沒寫是不換；早一號的表寫了要說改成 14。
+#[test]
+fn when_to_change_the_reviewer_is_read_into_the_table() {
+    let text = t14(&format!(
+        "{}{}{}",
+        fresh14("a", "fresh_after = 1\n"),
+        fresh14("b", "fresh_after = 3\n"),
+        fresh14("c", "")
+    ));
+    let table = check(&text).unwrap();
+    let got: Vec<Option<u32>> = table.steps.iter().map(|s| s.fresh_after()).collect();
+    assert_eq!(got, [Some(1), Some(3), None]);
+    let problems = check(&text.replace("format = 14", "format = 13")).unwrap_err();
+    assert!(
+        problems[0].detail.contains("把 format 改成 14"),
+        "{problems:#?}"
+    );
+}
+
 /// 准派幾個小幫手：寫了照寫的，沒寫是 0（不准派）；別種格子不能寫。
 #[test]
 fn helpers_are_read_into_the_table() {
@@ -945,7 +986,7 @@ fn an_open_children_step_takes_no_list_and_needs_format_12() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 14\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 15\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail

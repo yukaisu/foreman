@@ -272,6 +272,8 @@ mod redteam_run;
 mod redteam_table;
 #[path = "../report_flow.rs"]
 mod report_flow;
+#[path = "../review_swap.rs"]
+mod review_swap;
 #[path = "../run_and_worker_kill.rs"]
 mod run_and_worker_kill;
 #[path = "../run_checks.rs"]

@@ -264,22 +264,22 @@ fn changed_after_the_last_review_is_told_and_returns_are_counted_by_whom() {
 /// 退回次數用完停下：最後一次是不過；你按〔重試〕從寫程式那格重來，也算退回一次。
 #[test]
 fn stopped_on_a_refusal_then_retry_counts_as_a_return() {
-    let mut f = flow("facts-retry", ai(&[1, 2, 3, 4, 5, 6]));
+    let mut f = flow("facts-retry", ai(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
     let job = open(&f, &formal("small-fix.toml"), 61);
     walk_to(&mut f, job, "start-ok");
     approve(&f, job);
     f.stopped_because(job);
     let p = panel(&f, job);
-    let six = json!({"times": 6, "last": "failed", "stale": false, "latest": false});
-    assert_eq!(p["facts"]["review"], six);
+    let ten = json!({"times": 10, "last": "failed", "stale": false, "latest": false});
+    assert_eq!(p["facts"]["review"], ten);
     assert_eq!(p["review"]["of"], "code", "不過的那份也看得到");
-    let five = json!([{"by": "審程式", "n": 5}]);
-    assert_eq!(p["facts"]["returned"], five);
+    let nine = json!([{"by": "審程式", "n": 9}]);
+    assert_eq!(p["facts"]["returned"], nine);
     let run = f.row(job).job.status.run().unwrap();
     let seen = f.row(job).version;
     send(&f.h, job, Event::Retry { run }, Actor::Web { seen }).unwrap();
     f.until_gate(job, "approve-merge");
-    let returned = json!([{"by": "審程式", "n": 5}, {"by": "retry", "n": 1}]);
+    let returned = json!([{"by": "審程式", "n": 9}, {"by": "retry", "n": 1}]);
     assert_eq!(panel(&f, job)["facts"]["returned"], returned);
 }
 
@@ -287,7 +287,7 @@ fn stopped_on_a_refusal_then_retry_counts_as_a_return() {
 #[test]
 fn a_refusal_keeps_its_verdicts_and_still_stops_for_the_same_reason() {
     let mut f = flow("facts-verdicts", |o| {
-        let mut a = ai(&[1, 2, 3, 4, 5, 6])(o);
+        let mut a = ai(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])(o);
         if o.step_name == "code-review" {
             a.verdict = Some(Verdict::CantTell);
         }
@@ -307,7 +307,7 @@ fn a_refusal_keeps_its_verdicts_and_still_stops_for_the_same_reason() {
     let home = data::home(&f.reader(), f.now()).unwrap();
     let detail = &home["jobs"][0]["you"]["detail"];
     assert_eq!(detail["why_stopped"], "used_up");
-    assert_eq!(detail["count"], 5);
+    assert_eq!(detail["count"], 9);
     assert_eq!(detail["judged"], true);
     let judged = f.sql("SELECT count(*) FROM history WHERE kind = 'judged'");
     assert_eq!(judged, ["0"], "歷史不記：〔做到好〕只認過的那次");

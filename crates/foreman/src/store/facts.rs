@@ -8,7 +8,7 @@ use super::apply::grant::{changes_code, code_reviewed, reviews_code};
 use super::read::Reader;
 use super::said::{SaidOption, TextRow, Visit, visit_note};
 use super::{JobRow, StoreError};
-use foreman_core::decide::Note;
+use foreman_core::decide::{Note, Why};
 use foreman_core::said::{DEEP, EXPLAIN};
 use foreman_core::table::{Table, Value};
 use std::collections::BTreeMap;
@@ -18,6 +18,37 @@ use std::collections::BTreeMap;
 pub struct Walked {
     visits: BTreeMap<String, Visit>,
     returned: Vec<(ReturnedBy, u32)>,
+    /// 步驟表寫了 `fresh_after` 的格子，照名字；沒換過人的不一定在。
+    turns: BTreeMap<String, Turn>,
+}
+
+/// 審查那一格輪到第幾個 AI。從歷史算、不另存：〔重試〕會清掉退回次數，只看次數會換回原本那個 AI。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Turn {
+    /// 換過幾次人；0 是原本那個。
+    pub swaps: u32,
+    /// 現在這個是換來的、還沒審完過一次。
+    pub first: bool,
+    /// 這一輪計數（第幾次退回，從 1 數起）已經換過了。
+    swapped: bool,
+}
+
+impl Turn {
+    /// 記一次退回。`nth` 是第幾次，`after` 是當時那份表寫的第幾次就換。
+    /// 用「到了」不用「剛好等於」：做到一半換到數字比較小的表也要真的換。
+    fn went_back(&mut self, nth: u32, after: Option<u32>) {
+        if nth <= 1 {
+            self.swapped = false;
+        }
+        self.first = false;
+        if after.is_some_and(|a| nth >= a) && !self.swapped {
+            *self = Turn {
+                swaps: self.swaps.saturating_add(1),
+                first: true,
+                swapped: true,
+            };
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +93,8 @@ pub enum ReturnedBy {
 pub struct ReviewShown<'a> {
     /// 審的是程式（`true`）還是計畫。
     pub of_code: bool,
+    /// 哪一格交的（現在那份步驟表的第幾格，從 0 算）。
+    pub step: usize,
     pub text: &'a TextRow,
 }
 
@@ -90,6 +123,7 @@ impl Reader {
         let mut out = Walked::default();
         self.each_note(row, |table, h| {
             visit_note(&mut out.visits, table, h);
+            out.note_turn(table, &h.note);
             let (by, to) = match &h.note {
                 Note::WentBack { step, to, .. } => {
                     let name = table.steps.get(*step).map_or("", |s| s.shown_name());
@@ -165,6 +199,35 @@ impl Reader {
 }
 
 impl Walked {
+    /// 審查那一格換過幾次人、現在這個審過了沒。
+    pub fn turn(&self, step: &str) -> Turn {
+        self.turns.get(step).copied().unwrap_or_default()
+    }
+
+    fn note_turn(&mut self, table: &Table, note: &Note) {
+        let at = |step: usize| table.steps.get(step);
+        match note {
+            Note::WentBack { step, nth, .. } => {
+                // 只記會審查的 AI 格子：程式格子撞到文字衝突也寫這一筆，次數是另外數的。
+                if let Some(s) = at(*step).filter(|s| s.reviews()) {
+                    let turn = self.turns.entry(s.id.clone()).or_default();
+                    turn.went_back(*nth, s.fresh_after());
+                }
+            }
+            Note::Passed { step, .. }
+            | Note::Stopped {
+                step,
+                why: Why::Failed { .. },
+                ..
+            } => {
+                if let Some(t) = at(*step).and_then(|s| self.turns.get_mut(&s.id)) {
+                    t.first = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 進過 `step` 那格幾次。
     pub fn times_in(&self, step: &str) -> usize {
         self.visits.get(step).map_or(0, |v| v.runs.len())
@@ -190,6 +253,10 @@ impl Walked {
         if owner.skipped.is_some() || (!of_code && been_to_code_review()) {
             return None;
         }
-        Some(ReviewShown { of_code, text })
+        Some(ReviewShown {
+            of_code,
+            text,
+            step: at,
+        })
     }
 }

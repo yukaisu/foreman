@@ -138,6 +138,8 @@ pub struct FakeSystem {
     /// AI 讀到的你說的話（`chat` 編號），一次讀到記一筆：派工單帶的跟題目一起讀到（扮演工人寫 `heard.json`，
     /// 跟結果檔同一刻寫好，巡查收結果那輪要先讀它）。
     pub heard: Rc<RefCell<Vec<i64>>>,
+    /// 起來之後沒交結果就不見的工人（格子名, 第幾次進格）；不見過一次就拿掉。
+    pub vanish: Rc<RefCell<Vec<(String, u32)>>>,
 }
 
 impl FakeSystem {
@@ -146,6 +148,7 @@ impl FakeSystem {
             ai: Rc::new(RefCell::new(ai)),
             asked: Rc::default(),
             heard: Rc::default(),
+            vanish: Rc::default(),
         }
     }
 }
@@ -178,6 +181,12 @@ impl Services for FakeSystem {
             write_heard(&dir, &file).unwrap();
         }
         let answer = (self.ai.borrow_mut())(&order);
+        let mut vanish = self.vanish.borrow_mut();
+        let gone = (vanish.iter()).position(|(s, e)| *s == order.step_name && *e == order.entry);
+        if let Some(at) = gone {
+            vanish.remove(at);
+            return Ok(Started::Started);
+        }
         let (form, bad) = FormSaid::read(Some(&answer.form));
         assert!(bad.is_empty(), "測試給的表格不合格：{bad:?}");
         let finish = Finish {
@@ -339,7 +348,7 @@ impl Flow {
 
     /// 一輪一輪巡查到停下等你或結束，回那時的狀態。
     pub fn until_it_stops(&mut self, job: JobId) -> Status {
-        for _ in 0..80 {
+        for _ in 0..200 {
             let now = self.status(job);
             if !matches!(now, Status::Running { .. }) {
                 return now;
@@ -348,7 +357,7 @@ impl Flow {
             let report = self.engine.tick(self.now).unwrap();
             assert!(report.errors.is_empty(), "{:?}", report.errors);
         }
-        panic!("走了 80 輪還沒停：{:?}", self.status(job));
+        panic!("走了 200 輪還沒停：{:?}", self.status(job));
     }
 
     /// 時間往前撥 `ms` 再巡一輪（巡查有錯就失敗）。等你答題時工作一直在跑，`until_it_stops` 用不上。

@@ -63,6 +63,11 @@ impl<'a> Steps<'a> {
             .is_some_and(|s| matches!(s.body, Body::Ai { .. }))
     }
 
+    /// 這一格第幾次退回之後換人審；沒寫、讀不回步驟表是空的。
+    fn fresh_after(&self, step: usize) -> Option<u32> {
+        self.table.and_then(|t| t.steps.get(step))?.fresh_after()
+    }
+
     /// 停在收尾時前面做完了什麼：改程式的是合併，不收改檔的表（討論、量測、寫文件）是寫好結論。
     fn wrapped(&self) -> &'static str {
         if self.table.is_some_and(|t| t.no_changes) {
@@ -333,9 +338,14 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             max,
             reason,
         } => format!(
-            "{} 不過，退回{}（第 {nth} 次，最多 {max} 次）：{reason}",
+            "{} 不過，退回{}（第 {nth} 次，最多 {max} 次{}）：{reason}",
             steps.name(*step),
-            steps.name(*to)
+            steps.name(*to),
+            if steps.fresh_after(*step) == Some(*nth) {
+                "；下一次換一個沒參與的 AI 審"
+            } else {
+                ""
+            }
         ),
         Note::Stopped {
             step,

@@ -460,10 +460,12 @@ impl Reader {
     /// 網頁能顯示的短句：這幾件工作每句最後一次交的。濾與取最後一次的先後同 `texts_shown`。
     pub fn lines_shown(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Vec<LineRow>>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT job_id, name, max(run), value, at FROM lines \
+            "SELECT l.job_id, l.name, l.run, l.value, l.at, r.result FROM \
+             (SELECT job_id, name, max(run) AS run, value, at FROM lines \
              WHERE job_id IN (SELECT value FROM json_each(?1)) \
              AND (words IS NULL OR words = 'passed') \
-             GROUP BY job_id, name ORDER BY job_id, name",
+             GROUP BY job_id, name) l \
+             LEFT JOIN runs r ON r.job_id = l.job_id AND r.run = l.run ORDER BY l.job_id, l.name",
         )?;
         let mut out: BTreeMap<JobId, Vec<LineRow>> = BTreeMap::new();
         let mut rows = stmt.query([ids_json(ids)])?;
@@ -473,6 +475,7 @@ impl Reader {
                 run: r.get(2)?,
                 value: r.get(3)?,
                 at: r.get(4)?,
+                result: r.get(5)?,
             });
         }
         Ok(out)

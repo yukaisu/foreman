@@ -124,6 +124,30 @@ fn reason() -> String {
     "測試沒過".to_string()
 }
 
+/// 退回滿那麼多次的那一筆才寫下一次換人；前後幾次、不換人的格子不寫。
+#[test]
+fn the_return_that_changes_the_reviewer_says_so() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables/small-fix.toml");
+    let table = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let at = |id: &str| table.steps.iter().position(|s| s.id == id).unwrap();
+    let line = |id: &str, nth: u32| {
+        let (step, to) = (at(id), at("implement"));
+        let note_ = Note::WentBack {
+            step,
+            to,
+            nth,
+            max: 9,
+            reason: reason(),
+        };
+        text::note(&note_, &Steps::new(Some(&table)))
+    };
+    let told = "（第 6 次，最多 9 次；下一次換一個沒參與的 AI 審）：測試沒過";
+    assert!(line("code-review", 6).ends_with(told));
+    for (id, nth) in [("code-review", 5), ("code-review", 7), ("checks", 6)] {
+        assert!(!line(id, nth).contains("換一個"), "{id} 第 {nth} 次");
+    }
+}
+
 #[test]
 fn every_history_note_reads_as_a_chinese_line() {
     let table = demo_table();

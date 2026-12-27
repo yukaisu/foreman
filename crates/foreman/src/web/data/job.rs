@@ -462,6 +462,10 @@ fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Opti
                     .map(|s| &s.body);
                 matches!(body, Some(Body::Gate { .. }))
             };
+            // 接手審的 AI 說不過時寫的「卡在哪」：之後審過了、停在別的關卡，就不是現在的事。查不到那次執行的照舊給。
+            if row.result.as_deref() == Some("failed") {
+                return None;
+            }
             // 找不到那次執行開始那筆（只有手改的資料），當成最前面，之後跳過的關卡都算。
             let from = side.entered.get(&row.run).copied().unwrap_or(0);
             side.answered_at.is_none_or(|at| row.at >= at)
@@ -513,7 +517,7 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
             let draft = side.pr.as_ref().filter(|p| p.state == "draft");
             let s = stopped(r, side, extra).unwrap_or_default();
             json!({
-                "how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number),
+                "how": how.code(), "raw": with_ways(raw, r, &s), "pr_draft": draft.map(|p| p.number),
                 "send_back_to": send_back_name(seen, r),
                 "at_merge": at_merge(r),
                 "why_stopped": s.why, "step": s.step, "retry_from": s.retry_from,
@@ -539,6 +543,40 @@ struct Stopped<'a> {
     /// 停下的那次執行有沒有交逐條結果；沒有的話，面板 `criteria` 帶的是更早那次的。
     judged: Option<bool>,
 }
+
+/// 換人審也用完次數時，原因後面多寫換過人與接下來能怎麼做。只在組給網頁的資料時接，不存進工作狀態：
+/// 存進去的話，〔重試〕後會被當成退回原因帶給寫程式的 AI。接在後面：AI 沒寫「卡在哪」時，首頁列上拿第一行當原因。
+fn with_ways(raw: &str, r: &Readable, s: &Stopped) -> String {
+    let Status::WaitingYou { step, .. } = &r.row.job.status else {
+        return raw.to_string();
+    };
+    let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
+    let Some((
+        after,
+        Body::Ai {
+            on_fail: Some(b), ..
+        },
+    )) = step.and_then(|s| Some((s.fresh_after()?, &s.body)))
+    else {
+        return raw.to_string();
+    };
+    if s.why != Some(USED_UP) {
+        return raw.to_string();
+    }
+    // 次數還沒到就用完的：停在舊的步驟表、改版時換過來的，其實沒換過人。
+    let swapped = if s.count.is_some_and(|n| n >= after) {
+        "中途換過沒參與的 AI 重新審，還是沒過。\n"
+    } else {
+        ""
+    };
+    format!(
+        "{raw}\n\n{swapped}按〔重試〕會先修再審，最多再審 {} 次；不做了就放棄這件；想改方向，在〔對話〕說一句。",
+        b.max.saturating_add(1)
+    )
+}
+
+/// `why_stopped`：退回次數用完了。
+const USED_UP: &str = "used_up";
 
 /// 「看不出來」不比原因那段字：最後一次執行交過逐條結果、沒有沒達到、有看不出來才算；
 /// AI 自己說不過的那次也有逐條結果（`said_failed`），停下是因為它說不過，不算看不出來。
@@ -569,7 +607,7 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
     let pr = side.pr.as_ref().map(|p| p.state.as_str());
     let (why, count) = match (why, judged) {
         (Why::Failed { .. }, Some((false, 0, n @ 1..))) => ("cant_tell", u32::try_from(n).ok()),
-        (Why::Failed { .. }, _) if on_fail => ("used_up", r.row.job.backs.get(at).copied()),
+        (Why::Failed { .. }, _) if on_fail => (USED_UP, r.row.job.backs.get(at).copied()),
         (Why::Failed { .. }, _) => ("no_way_back", None),
         _ if needs_merge_press(&r.row.job.status, Some(table), pr) => ("not_pressed", None),
         _ => ("not_finished", None),

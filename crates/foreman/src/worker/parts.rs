@@ -1,4 +1,4 @@
-//! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、
+//! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、換人接手審時的說明（前一個審的 AI 一直不過才有）、
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、專案以前踩過的坑（登記過教訓檔的專案，`lessons.rs` 列的格子才有）、寫作風格、風險、可以派小幫手（步驟表准派的格子）、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、標了「懂透」的工作審程式時多交的講解、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
@@ -12,7 +12,7 @@
 use super::gave::{DESKTOP, DESKTOP_MIN, PHONE};
 use super::message::{
     Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderLessons, OrderMockup,
-    OrderRead,
+    OrderRead, TookOver,
 };
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
@@ -44,6 +44,9 @@ pub const GIVEN_TITLE: &str = "## 前面幾格給使用者看的檔";
 
 /// 「這個專案以前踩過的坑」那段的標題。
 pub const LESSONS_TITLE: &str = "## 這個專案以前踩過的坑";
+
+/// 換人之後，接手審的 AI 多的那段的標題。
+pub const TOOK_OVER_TITLE: &str = "## 你是接手審的 AI";
 
 /// 准派小幫手的格子多的那段的標題。
 pub const HELPERS_TITLE: &str = "## 可以派小幫手";
@@ -93,6 +96,7 @@ pub fn push(text: &mut String, order: &Order) {
     push_waiting(text, &order.waiting_words);
     push_answers(text, &order.answers);
     push_reads(text, &order.reads);
+    push_took_over(text, order.took_over);
     if let Some(b) = &order.brief {
         push_changes(text, b.changes.as_ref());
         push_given(text, b.given.as_ref());
@@ -198,6 +202,29 @@ fn push_answers(text: &mut String, answers: &[Answered]) {
             text.push_str(&format!("  背景：{c}\n"));
         }
     }
+}
+
+/// 前一個審的 AI 一直不過、換這個接手。它最後列的問題在題目後面「上次被退回的原因」，這裡不再印一次。
+/// 不告訴它「這次不過就會停下」：知道了可能為了不停而放水，所以每次不過都請它寫「卡在哪」那句。
+fn push_took_over(text: &mut String, took_over: Option<TookOver>) {
+    let Some(t) = took_over else {
+        return;
+    };
+    text.push_str(&format!(
+        "\n\n{TOOK_OVER_TITLE}\n前一個審的 AI 累計退回 {} 次還沒過，換你審。\n",
+        t.after
+    ));
+    if t.first {
+        text.push_str(
+            "- 先照這份題目從頭審一遍，自己判完，再看題目後面「上次被退回的原因」：裡面有前一個 AI 最後列的問題。\n\
+             - 那裡的每一條，在審查全文各寫一行：修好了（看到什麼）、還在（照你判的輕重報）、不成立（證據是什麼）。拿不出證據的算還在。\n",
+        );
+    }
+    text.push_str(
+        "- 標準跟平常一樣，不因為審了很多次就放過。\n\
+         - 結果填「不過」時，`summary` 的 `asks` 寫一句給使用者看：「卡在哪：」為什麼一直修不好；「建議：」該再試一次、放棄，還是要先決定哪件事。\
+         這句不要寫進 reason：reason 會交給去修的 AI。\n",
+    );
 }
 
 /// 什麼時候該問、怎麼問；副本記號那幾行（`<!--` 開頭）不印。
