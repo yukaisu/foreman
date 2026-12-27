@@ -466,6 +466,25 @@ impl<'a> Repo<'a> {
             .collect()
     }
 
+    /// 會被新版換成檔的子模組，裡面有東西的：git 不看裡面，整個資料夾連沒提交的檔一起刪。只是拿掉子模組的不算，git 會把資料夾留著。
+    fn replaced_modules(&self, touched: &[Entry]) -> Vec<String> {
+        let new: BTreeSet<&[u8]> = (touched.iter())
+            .filter(|e| e.state == b"A")
+            .map(|e| e.path.as_slice())
+            .collect();
+        let gone = |e: &&Entry| {
+            let mut ups = (0..e.path.len()).filter(|i| e.path[*i] == b'/');
+            e.state == b"T" || e.state == b"D" && ups.any(|i| new.contains(&e.path[..i]))
+        };
+        // git 記的名字不會是一般資料夾，所以磁碟上是資料夾的就是子模組。
+        let full = |e: &&Entry| {
+            let dir = self.root.join(std::ffi::OsStr::from_bytes(&e.path));
+            !dir.is_symlink() && std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
+        };
+        let found = touched.iter().filter(gone).filter(full);
+        found.map(|e| shown(&e.path)).collect()
+    }
+
     /// 改了還沒提交的檔（沒進 git 的不算）。
     fn changed(&self) -> Result<Vec<Entry>, Miss> {
         let args = [
@@ -483,7 +502,26 @@ impl<'a> Repo<'a> {
                 path: l.get(3..)?.to_vec(),
             })
         };
-        Ok(lines.iter().filter_map(entry).collect())
+        let mut all: Vec<Entry> = lines.iter().filter_map(entry).collect();
+        // 上面不看子模組：更新後它裡面停在舊版是常態，不能算你改的。但已經 `git add` 的要算，不然會連整個資料夾被換掉。
+        let args = [
+            "diff",
+            "--cached",
+            "--name-status",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "-z",
+            "HEAD",
+            "--",
+        ];
+        let seen: BTreeSet<Vec<u8>> = all.iter().map(|e| e.path.clone()).collect();
+        let staged = pairs(&read(&self.root, &args)?).into_iter();
+        all.extend((staged.filter(|e| !seen.contains(&e.path))).map(|e| Entry {
+            state: [&e.state[..1], b" "].concat(),
+            path: e.path,
+        }));
+        Ok(all)
     }
 
     /// 新版會動到、裡面有 `git status` 看不出來的本機內容的檔：過濾程式在提交時把你那幾行換掉，git 就當成沒改過，更新照樣蓋掉。
@@ -684,6 +722,12 @@ impl<'a> Repo<'a> {
             return Err((Why::GitFailed, format!("比不出 HEAD 到 {tip} 改了哪些檔")));
         };
         let changed = self.changed()?;
+        // 衝突沒解完（`git stash pop` 起的不會留 `DOING` 那些檔）：git 什麼都不肯換，跟新版碰到哪些檔無關。
+        let clash = |e: &&Entry| e.state.contains(&b'U') || e.state == b"AA" || e.state == b"DD";
+        if let Some(e) = changed.iter().find(clash) {
+            let file = plain(&shown(&e.path));
+            return Err((Why::GitBusy, format!("{file} 有衝突沒解完")));
+        }
         // 排在 `Dirty` 前面：兩種都是的檔，照 `Dirty` 說的還原或提交都收不掉。
         let only_here = self.only_here(&touched, &changed)?;
         if !only_here.is_empty() {
@@ -695,7 +739,8 @@ impl<'a> Repo<'a> {
             return Err(listed(Why::Dirty, names));
         }
         // git 自己也會擋，但先查清楚，換到一半失敗時才分得出哪些是我們寫進去的。
-        let mine = self.there(&touched);
+        let mut mine = self.there(&touched);
+        mine.extend(self.replaced_modules(&touched));
         if !mine.is_empty() {
             return Err(listed(Why::Covers, mine));
         }
@@ -742,6 +787,8 @@ fn named(text: &str, head: &str) -> Vec<String> {
     let lines = rest.lines().skip(1).map_while(|l| l.strip_prefix('\t'));
     let mut names: Vec<String> = lines.map(str::to_string).collect();
     names.sort();
+    // 同一個捷徑擋到好幾個新檔時，git 每個都印一次。
+    names.dedup();
     names
 }
 
