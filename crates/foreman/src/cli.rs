@@ -88,14 +88,15 @@ pub const USAGE: &str = "用法：
   foreman project set <專案> --path <repo> [--branch <主分支>] [--remote <網址> | --local]
                   [--checks <腳本> | --no-checks] [--pick <路徑,路徑>=<種類,種類>… | --no-pick]
                   [--ui-paths <路徑,路徑> | --no-ui] [--lessons <檔> | --no-lessons]
-                  [--pr-title conventional | --no-pr-title]
+                  [--pr-title conventional | --no-pr-title] [--keep-running <路徑,路徑> | --no-keep-running]
                                       告訴控制程式這個專案的 repo 在哪（每個專案一次；同名的換掉）。沒給的從 repo 讀：
                                       主分支看 origin/HEAD，遠端看 origin；--local 表示不用遠端。工人起的 AI 下這個指令不收
                                       --pick web/=web：改到這些路徑時先跑檢查腳本的這幾種，過了再全跑；沒登記就全跑
                                       --ui-paths web/：這些檔算畫面，改到就要拍改完的畫面；沒有畫面的專案寫 --no-ui
                                       --lessons <檔>：以前踩過的坑記在這份檔（在 repo 外面也行），寫方向、寫計畫、實作、審查的 AI 開工時拿得到一份
                                       --pr-title conventional：PR 標題由 AI 照「type(範圍): 描述」寫，程式查過才開 PR；沒登記就用工作標題
-                                      --checks、--pick、--ui-paths、--lessons、--pr-title 沒給就沿用上次的。有檢查腳本的，登記好會自己開一件工作查它跑不跑得起來
+                                      --keep-running bin/：一直開著的程式放這裡，合併後更新你電腦上那份時不等它們跑完；其他 python、uv 程式照舊等
+                                      --checks、--pick、--ui-paths、--lessons、--pr-title、--keep-running 沒給就沿用上次的。有檢查腳本的，登記好會自己開一件工作查它跑不跑得起來
   foreman project check <專案>        在全新的資料夾裡查一次套件裝不裝得起來、測試過不過；查過才開得了會改程式的工作
   foreman project auto-start <專案> --off
                                       程式從剩下的事自動開的小修，改回要等你按〔開始〕（沒動過的本來就要等；不收 --on）
@@ -109,6 +110,8 @@ pub const USAGE: &str = "用法：
   foreman account                     每個訂閱帳號一行：5 小時與 7 天各用了幾成、幾點重算、停到幾點
   foreman account release <帳號>      放開撞額度停著的帳號（沒說幾點重算、或額度狀態沒見過的要人放開）；
                                       工人起的 AI 下這個指令不收
+  foreman access accept               把這台電腦現在的登入鑰匙與開機自動執行記成你認得的，之後多了別的首頁會提醒；
+                                      先列出來、等你打 yes 才記。只能在你自己的終端機下，控制程式沒開也能用
   foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
               [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--backups <資料夾>] [--digest <資料夾>]
@@ -179,7 +182,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、board、account 底下的指令、table publish／drop-trial／list／diff、run、web、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -213,6 +216,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
         ["project", ..] => crate::cmd_project::main(&raw[1..], USAGE),
         ["board", ..] => crate::cmd_board::main(&raw[1..], USAGE),
+        ["access", ..] => crate::cmd_access::main(&raw[1..], USAGE),
         ["account", ..] => crate::cmd_account::main(&raw[1..], USAGE),
         ["stats", ..] => crate::cmd_stats::main(&raw[1..], USAGE),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),

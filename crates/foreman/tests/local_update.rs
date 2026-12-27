@@ -584,6 +584,168 @@ fn only_python_running_your_files_holds_it() {
     assert_eq!(mine(&s), before);
 }
 
+/// 登記了 `keep` 不用等，看一次：結果與印的行。
+fn look_keeping(s: &Site, keep: &[&str]) -> (Result<(String, bool), Miss>, Vec<String>) {
+    let mut p = s.project();
+    p.keep_running = Some(keep.iter().map(|k| k.to_string()).collect());
+    let (door, mut said) = (Door::default(), Vec::new());
+    let got = once(&p, &proc(s), &note(s), &door, &mut |l| said.push(l));
+    (got, said)
+}
+
+/// 有常駐程式、測試各一支的專案，GitHub 上又多了一版。
+fn with_servers(name: &str) -> (Site, String) {
+    let s = site(name);
+    let files = ["bin/now", "now.py", "bin2/x.py", "tests/t.py"];
+    s.on_main("bin", &files.map(|f| (f, Some(&b"pass\n"[..]))));
+    sh_git(&s.user, &["pull", "-q", "--ff-only", "origin", "main"]);
+    let tip = merged(&s);
+    (s, tip)
+}
+
+/// 登記過的一直開著：照樣更新，寫出是哪一支還在跑。
+#[test]
+fn a_registered_program_that_stays_open_does_not_hold_it() {
+    type Case = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let cases: [Case; 8] = [
+        ("python3", &["python3", "bin/now", "--serve"], &["bin/now"]),
+        ("python3", &["python3", "{root}/bin/now"], &["bin/now"]),
+        (
+            "python3",
+            &[
+                "python3", "-u", "-B", "-E", "-s", "-S", "-I", "-O", "-OO", "bin/now",
+            ],
+            &["bin/now"],
+        ),
+        ("uv", &["uv", "run", "bin/now"], &["bin/now"]),
+        ("uv", &["uv", "run", "now.py"], &["now.py"]),
+        ("python3", &["python3", "bin/now"], &["bin/"]),
+        ("python3", &["python3", "bin/now"], &["tests/", "bin"]),
+        // 被跑的那支登記過就好，它的參數是哪個檔不管。
+        ("python3", &["python3", "bin/now", "tests/t.py"], &["bin/"]),
+    ];
+    for (i, (name, args, keep)) in cases.into_iter().enumerate() {
+        let (s, tip) = with_servers(&format!("keep-{i}"));
+        let root = s.user.to_str().unwrap();
+        let args: Vec<String> = args.iter().map(|a| a.replace("{root}", root)).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        running(&s, "7", name, &s.user, &args);
+        // 同一支開了兩次只列一次。
+        running(&s, "8", name, &s.user, &args);
+        let (got, said) = look_keeping(&s, keep);
+        let file = if keep == ["now.py"] {
+            "now.py"
+        } else {
+            "bin/now"
+        };
+        assert_eq!(got, Ok((tip.clone(), true)), "{args:?}");
+        assert_eq!(
+            said,
+            [format!(
+                "demo 的 {file} 還在跑：換檔前讀進去的部分是舊版，重開才全新"
+            )],
+            "{args:?}"
+        );
+        updated(&s, &tip);
+    }
+}
+
+/// 登記的檔不是被跑的那支、寫法認不得、登記的是別的資料夾：照舊等，一個檔都不動，也不說誰還在跑。
+#[test]
+fn anything_but_the_registered_program_still_holds_it() {
+    let (s, tip) = with_servers("keep-not");
+    symlink("../tests/t.py", s.user.join("bin/link.py")).unwrap();
+    let before = mine(&s);
+    let cases: [(&str, &[&str]); 13] = [
+        ("python3", &["python3", "-m", "pytest", "bin/now"]),
+        ("uv", &["uv", "run", "pytest", "bin/now"]),
+        ("python3", &["python3", "tests/t.py", "bin/now"]),
+        ("python3", &["python3", "-", "bin/now"]),
+        ("python3", &["python3", "-Bmpytest", "bin/now"]),
+        ("python3", &["python3", "-X", "dev", "bin/now"]),
+        ("python3", &["python3", "-m", "bin/now"]),
+        ("python3", &["python3", "", "bin/now"]),
+        ("uv", &["uv", "bin/now"]),
+        ("uv", &["uv", "tool", "bin/now"]),
+        ("uv", &["uv", "run", "-s", "bin/now"]),
+        ("python3", &["python3", "bin2/x.py"]),
+        // 捷徑在登記的資料夾裡，真的檔在沒登記的地方。
+        ("python3", &["python3", "bin/link.py"]),
+    ];
+    for (name, args) in cases {
+        running(&s, "7", name, &s.user, args);
+        let (got, said) = look_keeping(&s, &["bin"]);
+        assert_eq!(got.unwrap_err().0, Why::Running, "{args:?}");
+        assert_eq!(said, [""; 0], "{args:?}");
+        std::fs::remove_dir_all(proc(&s).join("7")).unwrap();
+    }
+    // `uv run` 後面是命令名、剛好跟登記的檔同名；被跑的是整個資料夾。
+    std::fs::write(s.user.join("serve"), "").unwrap();
+    for (name, args) in [
+        ("uv", &["uv", "run", "serve", "tests/t.py"][..]),
+        ("uv", &["uv", "run", "./bin", "tests/t.py"][..]),
+        ("python3", &["python3", "bin", "tests/t.py"][..]),
+    ] {
+        running(&s, "7", name, &s.user, args);
+        let (got, said) = look_keeping(&s, &["bin", "serve"]);
+        assert_eq!(got.unwrap_err().0, Why::Running, "{args:?}");
+        assert_eq!(said, [""; 0], "{args:?}");
+        std::fs::remove_dir_all(proc(&s).join("7")).unwrap();
+    }
+    std::fs::remove_file(s.user.join("serve")).unwrap();
+    // 工作目錄就在登記的資料夾裡：檔名剛好叫 `-`、空的參數，都不是被跑的那支。
+    // 登記的資料夾裡有別的工作樹時，那棵裡的不是這份的程式。
+    let bin = s.user.join("bin");
+    std::fs::write(bin.join("-"), "").unwrap();
+    let tree = bin.join("tree");
+    let tree = tree.to_str().unwrap();
+    sh_git(&s.user, &["worktree", "add", "-q", "--detach", tree]);
+    for args in [
+        &["python3", "-", "now"],
+        &["python3", "", "now"],
+        &["python3", "tree/bin/now", "now"],
+    ] {
+        running(&s, "7", "python3", &bin, args);
+        let (got, said) = look_keeping(&s, &["bin"]);
+        assert_eq!(got.unwrap_err().0, Why::Running, "{args:?}");
+        assert_eq!(said, [""; 0], "{args:?}");
+        std::fs::remove_dir_all(proc(&s).join("7")).unwrap();
+    }
+    sh_git(&s.user, &["worktree", "remove", "--force", tree]);
+    std::fs::remove_file(bin.join("-")).unwrap();
+    // 登記過的與沒登記的同時開著：先看到哪一支由檔案系統決定（照名字或照建立先後），編號與先後都對調。
+    let (kept, other) = ("bin/now", "tests/t.py");
+    for pair in [
+        [("7", kept), ("8", other)],
+        [("7", other), ("8", kept)],
+        [("8", kept), ("7", other)],
+        [("8", other), ("7", kept)],
+    ] {
+        for (pid, file) in pair {
+            running(&s, pid, "python3", &s.user, &["python3", file]);
+        }
+        let (got, said) = look_keeping(&s, &["bin"]);
+        assert_eq!(got.unwrap_err().0, Why::Running, "{pair:?}");
+        assert_eq!(said, [""; 0], "{pair:?}");
+        std::fs::remove_dir_all(proc(&s)).unwrap();
+    }
+    assert_eq!(mine(&s), before);
+    // 登記過的開著，但換檔沒做成：不說它還在跑。
+    running(&s, "7", "python3", &s.user, &["python3", "bin/now"]);
+    let heads = s.user.join(".git/refs/heads");
+    let lock = |mode| std::fs::set_permissions(&heads, PermissionsExt::from_mode(mode)).unwrap();
+    lock(0o555);
+    let (got, said) = look_keeping(&s, &["bin"]);
+    lock(0o755);
+    assert!(got.is_err());
+    assert_eq!(said, [""; 0]);
+    assert_ne!(head(&s), tip);
+}
+
 /// 掃 `/proc` 的時候你切了分支、或別的 git 開始做事：掃完再查一次，不動。
 /// 假 `/proc` 裡放一條管子：讀到它時停住，等這裡做完那件事才放行。
 #[test]

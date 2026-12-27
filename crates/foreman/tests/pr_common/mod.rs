@@ -109,6 +109,7 @@ pub fn rig(name: &str, rule: Option<&str>, ai: impl Fn(&Path, u32) -> String + '
     let h = writer.handle();
     let project = Project {
         pr_title: rule.map(str::to_string),
+        keep_running: None,
         ..site.project()
     };
     h.set_project(project, By::Cli).unwrap();

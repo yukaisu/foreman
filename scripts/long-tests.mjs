@@ -105,6 +105,8 @@ const FAST_ONLY = {
   [`${SRC}cli.rs`]: '指令怎麼分派，cli_* 那些測試逐個指令跑',
   [`${SRC}digest.rs`]: 'digest（store/digest.rs 也是它）',
   [`${SRC}exit.rs`]: '結束碼的定義，exit_codes_one_place 與 cli_* 守',
+  [`${SRC}access.rs`]: 'access_watch',
+  [`${SRC}cmd_access.rs`]: 'access_watch',
   [`${SRC}backup`]: 'backup、backup_daily、backup_work、backup_put_back、cli_backup',
   [`${SRC}batch_watch.rs`]: 'batch_watch',
   [`${SRC}timer_watch.rs`]: 'timer_watch',

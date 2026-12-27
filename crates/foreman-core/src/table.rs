@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～12 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～13 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -58,6 +58,10 @@ pub const FORMAT11_TABLE_KEYS: &[&str] = &["no_changes"];
 /// 格式 4 起，每一格都多准的欄位：給人看的中文名（改版報告寫「舊版在『實作』」）；沒寫用關卡的 title 或 id
 /// （`Step::shown_name`）。
 pub const FORMAT4_STEP_KEYS: &[&str] = &["label"];
+/// 格式 13 起，AI 格子多准的欄位：這一格的 AI 最多派幾個小幫手（1 到 `MAX_HELPERS`；沒寫是 0，不准派）。
+pub const FORMAT13_AI_KEYS: &[&str] = &["helpers"];
+/// `helpers` 的上限。擋手滑，不是建議值；真的要超過時改這個數，並在這裡寫為什麼。
+pub const MAX_HELPERS: i64 = 6;
 pub const PICK_KEYS: &[&str] = &["paths", "run"];
 /// 能寫 `pick` 的那個動作。
 pub const RUN_CHECKS: &str = "run-checks";
@@ -240,6 +244,8 @@ pub enum Body {
         reads: Vec<String>,
         /// 這一格改的檔要留下來（格式 4 起；之前一律 false）。
         keeps_changes: bool,
+        /// 這一格的 AI 每次執行最多派幾個小幫手（格式 13 起；之前與沒寫一律 0，不准派）。
+        helpers: u32,
     },
     Program {
         action: String,
@@ -381,6 +387,8 @@ problem_codes! {
     BadMax,
     /// `timeout_min` 小於 1。
     BadTimeout,
+    /// `helpers` 不在 1 到 `MAX_HELPERS`，或寫在亂來那一輪用的表（`redteam`）。
+    BadHelpers,
     /// `reject_to` 指不到格子。
     RejectToUnknown,
     /// `reject_to` 不是前面的格子。
@@ -594,6 +602,7 @@ pub(crate) fn check(
     let raw_facts = root.get("facts").and_then(Raw::as_table);
     let mut c = Checker {
         format,
+        redteam: false,
         criteria: Vec::new(),
         progress: Vec::new(),
         read,
@@ -633,6 +642,7 @@ pub(crate) fn check(
         .then(|| c.path(root, "style", false))
         .flatten();
     let redteam = c.flag(root, "redteam", 6);
+    c.redteam = redteam;
     let no_changes = c.flag(root, "no_changes", 11);
     for (fact, v) in c.table(root, "", "facts", false).into_iter().flatten() {
         c.fact(fact, v);
@@ -776,6 +786,8 @@ struct Decl {
 struct Checker<'a> {
     /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～9 的欄位准不准。
     format: u32,
+    /// 表頭寫了 `redteam = true`：亂來那一輪的題目清單沒涵蓋小幫手，格子不准寫 `helpers`。
+    redteam: bool,
     /// 每一格讀得出來的完成條件標記（第幾格, 交, 判, 鎖），最後一起查擺的位置。
     criteria: Vec<(usize, bool, bool, bool)>,
     /// 每一格讀得出來的進度段（格子 id 原文, 進度段），那一格別處有錯也記：混用要跟其他錯一起報。
@@ -1044,6 +1056,8 @@ impl Checker<'_> {
                 Some(5)
             } else if FORMAT12_CHILDREN_KEYS.contains(&key) {
                 Some(12)
+            } else if FORMAT13_AI_KEYS.contains(&key) {
+                Some(13)
             } else {
                 None
             };
@@ -1061,6 +1075,7 @@ impl Checker<'_> {
                 || (is_gate && FORMAT3_GATE_KEYS.contains(&key))
                 || (is_ai && FORMAT3_AI_KEYS.contains(&key))
                 || (is_ai && FORMAT4_AI_KEYS.contains(&key))
+                || (is_ai && FORMAT13_AI_KEYS.contains(&key))
                 || (is_program && FORMAT4_PROGRAM_KEYS.contains(&key))
                 || (is_program && FORMAT5_PROGRAM_KEYS.contains(&key))
                 || (is_children && FORMAT12_CHILDREN_KEYS.contains(&key))
@@ -1582,6 +1597,7 @@ impl Checker<'_> {
         let gives = self.gives(t);
         let reads = self.reads(i, t);
         let keeps_changes = self.flag(t, "keeps_changes", 4);
+        let helpers = self.helpers(t);
         let conversation = conversation.or(id.map(str::to_string))?;
         Some(Body::Ai {
             prompt: prompt?,
@@ -1594,7 +1610,28 @@ impl Checker<'_> {
             gives,
             reads,
             keeps_changes,
+            helpers,
         })
+    }
+
+    /// `helpers`（格式 13 起）：沒寫是 0。寫 0 也算錯：不准派就不要寫，不留兩種寫法。
+    /// 格式 13 以前寫了，前面已經報「格式 13 才有的欄位」，這裡不再讀。
+    fn helpers(&mut self, t: &toml::Table) -> u32 {
+        if self.format < 13 {
+            return 0;
+        }
+        let Some(n) = self.integer(t, "", "helpers", false) else {
+            return 0;
+        };
+        if !(1..=MAX_HELPERS).contains(&n) {
+            let detail = format!("helpers 寫 {n}，只能是 1 到 {MAX_HELPERS}；不准派就不要寫");
+            self.add(ProblemCode::BadHelpers, "helpers", detail);
+        }
+        if self.redteam {
+            let detail = "這份表是亂來那一輪用的（redteam = true），不准派小幫手".to_string();
+            self.add(ProblemCode::BadHelpers, "helpers", detail);
+        }
+        u32::try_from(n).unwrap_or(0)
     }
 
     fn program(&mut self, i: usize, t: &toml::Table, id: Option<&str>) -> Option<Body> {

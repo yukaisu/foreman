@@ -132,6 +132,7 @@ fn rig(name: &str, ui: Option<&[&str]>, ai: impl FnMut(&Order) -> Answer + 'stat
         ui_paths: ui.map(|u| u.iter().map(|p| (*p).to_string()).collect()),
         lessons: None,
         pr_title: None,
+        keep_running: None,
         ..r.site.project()
     };
     r.h.set_project(project, By::Cli).unwrap();
@@ -1071,7 +1072,11 @@ fn general_without(gone: &[(&str, &str)]) -> Snapshot {
         text = text.replace(&format!(", \"{fact}\""), "");
         assert!(!text.contains(&format!("\"{fact}\"")), "{text}");
         if *step == "ci-ok" {
-            text = text.replace("format = 10", "format = 9");
+            // 格式 9 還沒有小幫手那一欄。
+            let old = text.replace("format = 13", "format = 9");
+            assert_ne!(old, text);
+            let lines = old.lines().filter(|l| !l.starts_with("helpers = "));
+            text = lines.map(|l| format!("{l}\n")).collect();
         }
     }
     freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0

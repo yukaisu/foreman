@@ -884,6 +884,7 @@ fn register(w: &World, job: JobId) {
         lessons: None,
         pick: None,
         pr_title: None,
+        keep_running: None,
     };
     w.h.set_project(project, By::Cli).unwrap();
     store_common::mark_checked(&w.db, &name);

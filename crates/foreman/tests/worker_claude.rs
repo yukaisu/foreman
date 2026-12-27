@@ -60,6 +60,8 @@ enum Want {
     BadResult,
     /// 讀到我們送的一句，帶這個 uuid。
     Heard(&'static str),
+    /// 主 AI 收到一個工具結果（沒出錯、不是派小幫手），帶那次工具呼叫的編號。
+    ToolDone(&'static str),
     /// Claude Code 自己擋下一次：工具、是它的哪一層、原因的開頭。
     Denied(&'static str, Option<&'static str>, &'static str),
     /// AI 說的一段話與「在做什麼」的備用。
@@ -82,6 +84,9 @@ fn check(name: &str, got: &Line, want: &Want) {
         (Want::Asking(n), Line::Result(Outcome::Asking, _, _, said)) => said.questions.len() == *n,
         (Want::BadResult, Line::BadResult(_)) => true,
         (Want::Heard(id), Line::Heard(got)) => got == id,
+        (Want::ToolDone(id), Line::ToolDone(got)) => {
+            matches!(got.as_slice(), [b] if b.id == *id && !b.is_error && b.status.is_none())
+        }
         (
             Want::Denied(tool, by, head),
             Line::Denied {
@@ -143,7 +148,10 @@ fn every_recorded_line_is_classified() {
             Want::Heard("11111111-2222-4333-8444-555555555555"),
         ),
         // 同一次錄的工具結果：也是 user 那種行，但沒有 isReplay，不算讀到。
-        ("user-tool-result", Want::Output),
+        (
+            "user-tool-result",
+            Want::ToolDone("toolu_01SRJb5CH4JMoGsz6iP7YMV8"),
+        ),
         // 手寫：照 2026-10 一般對話紀錄錄到的撞用量上限助手訊息（兩種欄位名），判讀照一般輸出（`notes` 另記撞額度）。
         ("assistant-usage-limit-handmade", Want::Output),
         ("assistant-rate-limit-handmade", Want::Output),
@@ -1144,6 +1152,31 @@ fn value_of<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
         .collect();
     assert!(at.len() <= 1, "{flag} 出現 {} 次：{argv:?}", at.len());
     at.first().map(|i| argv[i + 1].as_str())
+}
+
+/// 沒准派小幫手（派工單沒寫 `helpers`）：每一項與順序都跟加小幫手之前一字不差，AI 沒有那個工具。准派才換工具、多一項不列的種類。
+/// 期望值是加小幫手之前抄下的，不從被測的常數抄。
+#[test]
+fn helpers_change_nothing_unless_allowed() {
+    let mut o = claude_order(None);
+    let argv = |o: &Order| {
+        let mut argv = ClaudeCode.argv(o, &Talk::New("n-1".into())).unwrap();
+        // 這兩項的值很長，別支測試看。
+        for flag in ["--settings", "--json-schema"] {
+            let at = argv.iter().position(|a| a == flag).unwrap();
+            argv.remove(at + 1);
+        }
+        argv.join(" ")
+    };
+    let head = "/opt/claude/bin/claude -p --input-format stream-json --output-format stream-json \
+        --verbose --replay-user-messages --restricted --tools Bash,Read,Write,Edit";
+    let middle = "--strict-mcp-config --safe-mode --permission-mode auto \
+        --allowedTools Read,Write,Edit --permission-prompts none --disable-slash-commands --effort high";
+    let tail = "--settings --json-schema --session-id n-1";
+    assert_eq!(argv(&o), format!("{head} {middle} {tail}"));
+    o.helpers = 1;
+    let off = "--disallowedTools Agent(claude),Agent(Plan),Agent(web-fetch)";
+    assert_eq!(argv(&o), format!("{head},Agent {middle} {off} {tail}"));
 }
 
 /// 啟動參數：期望值照規則列，不從被測的常數抄。

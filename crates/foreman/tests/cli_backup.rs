@@ -13,6 +13,7 @@
 //! 真的系統服務照抄回去的服務檔起不起得來、正式那套的還原演練；放回程式碼時的遠端是本機的光禿 repo，不是真的 GitHub。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod store_common;
 mod web_common;
 mod worker_common;
 
@@ -26,6 +27,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use store_common::{NO_CRONTAB, path_with_crontab};
 use worker_common::{Running, exec_file, temp_dir, wait_until_or};
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -202,7 +204,8 @@ impl Site {
         let log = self.dir.join("state/run.log");
         let file = std::fs::File::create(&log).unwrap();
         let mut c = self.env(Command::new(env!("CARGO_BIN_EXE_foreman")));
-        c.args(["run", "--web-port", "0", "--every", "100", "--db"])
+        c.env("PATH", path_with_crontab(&self.dir, NO_CRONTAB))
+            .args(["run", "--web-port", "0", "--every", "100", "--db"])
             .arg(&self.db)
             .arg("--tables")
             .arg(self.dir.join("tables"))

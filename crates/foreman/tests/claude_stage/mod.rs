@@ -141,10 +141,19 @@ impl Stage {
 
     /// 開一件一格真的 AI、馬上開始的工作（開完放掉寫入權，`foreman run` 才拿得到）。
     pub fn open(&self, prompt: &str) -> JobId {
+        self.open_table(&table(), prompt)
+    }
+
+    /// 同 `open`，那一格准派 `max` 個小幫手。
+    pub fn open_with_helpers(&self, prompt: &str, max: u32) -> JobId {
+        let table = table().replace("format = 1\n", "format = 13\n");
+        self.open_table(&format!("{table}helpers = {max}\n"), prompt)
+    }
+
+    fn open_table(&self, table: &str, prompt: &str) -> JobId {
         let writer = Writer::open(&self.db, foreman::cmd_job::clock()).unwrap();
-        let table = table();
-        let mut new = engine_common::started(&table, "真的 Claude Code");
-        new.snapshot = snapshot_of(&table, prompt);
+        let mut new = engine_common::started(table, "真的 Claude Code");
+        new.snapshot = snapshot_of(table, prompt);
         writer.handle().open_job(new).unwrap()
     }
 

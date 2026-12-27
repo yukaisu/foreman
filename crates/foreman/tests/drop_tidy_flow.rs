@@ -163,6 +163,7 @@ impl Rig {
             ui_paths: None,
             lessons: None,
             pr_title: None,
+            keep_running: None,
         };
         self.h.set_project(p, By::Program).unwrap();
     }

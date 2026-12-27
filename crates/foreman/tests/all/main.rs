@@ -14,6 +14,8 @@
 // 每個測試檔各自載入共用模組（`mod store_common;`），獨立一支與併進來兩種都能編，所以同一個檔會載入很多次。
 #![allow(clippy::duplicate_mod)]
 
+#[path = "../access_watch.rs"]
+mod access_watch;
 #[path = "../always_a_way_out.rs"]
 mod always_a_way_out;
 #[path = "../backup.rs"]
@@ -164,6 +166,8 @@ mod guard_model;
 mod guard_shell;
 #[path = "../guard_touch.rs"]
 mod guard_touch;
+#[path = "../helpers.rs"]
+mod helpers;
 #[path = "../inbox_who.rs"]
 mod inbox_who;
 #[path = "../inbox_wire.rs"]

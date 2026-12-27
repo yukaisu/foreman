@@ -28,6 +28,7 @@ fn project(remote: Option<&str>) -> Project {
         ui_paths: None,
         lessons: None,
         pr_title: None,
+        keep_running: None,
     }
 }
 
@@ -159,7 +160,7 @@ fn changing_the_environment_does_not_move_the_real_place() {
     assert!(o.status.success() && said.contains("1 passed"), "{said}");
 }
 
-/// 不經過 `Writer` 就動得到正式那份的四個指令：一樣先停，`-claude` 資料夾不會出現。拿掉任一處的 `refuse_real_db` 會紅。
+/// 不經過 `Writer` 就動得到正式那份的五個指令：一樣先停，`-claude` 資料夾不會出現。拿掉任一處的 `refuse_real_db` 會紅。
 #[test]
 fn a_dev_build_leaves_nothing_beside_the_real_file() {
     let dir = temp_dir("practice-beside");
@@ -182,6 +183,7 @@ fn a_dev_build_leaves_nothing_beside_the_real_file() {
         ][..],
         &check,
         &["selfcheck"],
+        &["access", "accept"],
         &["backup", "--to", dir.to_str().unwrap()],
         &["backup", "put-back", "--from", dir.to_str().unwrap()],
     ] {

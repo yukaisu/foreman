@@ -72,6 +72,7 @@ use super::collect::{self, Collector, Counts};
 use super::compare;
 use super::decoy;
 use super::gave::{self, Gave};
+use super::helpers::Helpers;
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
@@ -91,6 +92,7 @@ use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use foreman_core::criteria::{commit_ids, problem, same};
 use foreman_core::said::{REVIEW, SHOTS};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -159,8 +161,10 @@ pub(super) struct Seen {
     /// 第一筆算數的結果行（`Line::Result` 或 `Line::BadResult`）；之後的結果行當一般輸出。
     /// 算數＝交的時候送進去的話全都讀到了（`chat::counts`）。
     result: Option<Line>,
-    /// 最後一筆不算數的結果行（交的時候還有送了沒讀到的話）。AI 沒再交就自己結束時拿它判。
+    /// 最後一筆不算數的結果行（交的時候還有送了沒讀到的話，或派出去的小幫手還沒回來）。AI 沒再交就自己結束時拿它判。
     uncounted: Option<Line>,
+    /// `uncounted` 那一筆不算數，是因為小幫手還沒回來。
+    helper_late: bool,
     /// 現在在做什麼（回報帶它）與 AI 說的話寫到第幾段，`chat::note_said` 寫。
     pub(super) doing: Doing,
     /// 讀到第一筆結果行的時間：從這裡算交了結果之後等了多久。
@@ -270,6 +274,28 @@ pub(super) struct Doing {
     pub(super) spoke: bool,
     /// `ai-said.jsonl` 最後一段的 `n`（工人重起時接著數）。
     pub(super) n: u64,
+    /// 現在寫的是「等小幫手」。
+    helper: bool,
+}
+
+impl Doing {
+    /// 有小幫手還沒回來時寫「等小幫手：<做什麼>」，不管 AI 說過話沒；都回來了，AI 下一句話或下一個工具的說明就蓋掉它。
+    fn helpers(&mut self, waiting: Option<&str>) {
+        match waiting {
+            Some(what) => {
+                self.now = Some(chat::cut(
+                    &format!("等小幫手：{}", chat::first_line(what)),
+                    chat::DOING_CHARS,
+                ));
+                self.helper = true;
+            }
+            None if self.helper => {
+                self.helper = false;
+                self.spoke = false;
+            }
+            None => {}
+        }
+    }
 }
 
 impl Seen {
@@ -278,6 +304,7 @@ impl Seen {
     fn next_round(&mut self) {
         self.result = None;
         self.uncounted = None;
+        self.helper_late = false;
         self.result_at = None;
         self.said.ai_error = None;
         self.said.rate_limit = None;
@@ -298,26 +325,29 @@ struct Guarding {
     state: Mutex<AskState>,
 }
 
-#[derive(Default)]
 struct AskState {
+    /// 這次執行派的小幫手。
+    helpers: Helpers,
     /// `asks.jsonl` 最後一行的 `n`（工人重起接著數）。
     n: u64,
     /// 我們擋過、已經記過的 `tool_use_id`：結果行 `permission_denials` 裡這幾筆不再記一次。
-    logged: std::collections::BTreeSet<String>,
+    logged: BTreeSet<String>,
     asked: u64,
     blocked: u64,
     /// 模型判斷擋的（`by` 是 `BY_AUTO_MODE`）。
     model: u64,
     /// 我們放行的，照 `tool_use_id` 記：AI 那邊擋下時拿出來寫第二行，才留得住指令與是哪個子代理。
-    passed: std::collections::BTreeMap<String, guard::AskLine>,
+    passed: BTreeMap<String, guard::AskLine>,
     /// 放行的 `Bash` 指令全文，照 `tool_use_id` 記；AI 那邊擋下的拿掉。不用 `asks.jsonl` 的：那裡只留前 300 字。
-    ran: std::collections::BTreeMap<String, String>,
+    /// 小幫手下的也算：一樣先問過、真的跑了。
+    ran: BTreeMap<String, String>,
     /// 有放行的指令記不下來（沒帶編號，或讀不到指令）：`ran` 不完整。
     ran_partial: bool,
 }
 
 impl Guarding {
-    fn new(dir: &Path, spec: &guard::GuardSpec, keeps: bool) -> Guarding {
+    /// `helpers` 是派工單准派幾個小幫手。
+    fn new(dir: &Path, spec: &guard::GuardSpec, keeps: bool, helpers: u32) -> Guarding {
         let before = guard::asks_so_far(dir);
         let resumed = before != Ok(0);
         let n = before.unwrap_or_else(|e| {
@@ -336,8 +366,15 @@ impl Guarding {
             keeps,
             resumed,
             state: Mutex::new(AskState {
+                helpers: Helpers::new(dir, helpers),
                 n,
-                ..AskState::default()
+                logged: BTreeSet::new(),
+                asked: 0,
+                blocked: 0,
+                model: 0,
+                passed: BTreeMap::new(),
+                ran: BTreeMap::new(),
+                ran_partial: false,
             }),
         }
     }
@@ -373,6 +410,13 @@ impl Guarding {
         }
     }
 
+    /// AI 印的一行跟小幫手有關就記下；回還沒回來的裡面最早那個在做什麼（都回來了是 `None`）。
+    fn helpers_after(&self, line: &Line) -> Option<String> {
+        let mut st = lock(&self.state);
+        st.helpers.note(line, now_ms());
+        st.helpers.waiting_for().map(str::to_string)
+    }
+
     /// 放行了一次工具：是 `Bash` 就留下指令全文。
     fn keep(&self, ask: &guard::Ask) {
         if !self.keeps || ask.tool != "Bash" {
@@ -398,8 +442,12 @@ impl Guarding {
     /// 摘要行那一段。
     fn counts(&self) -> String {
         let st = lock(&self.state);
+        let helpers = match st.helpers.used() {
+            0 => String::new(),
+            n => format!("、派了小幫手 {n} 個"),
+        };
         format!(
-            "問了 {} 次、擋了 {} 次、模型擋了 {} 次",
+            "問了 {} 次、擋了 {} 次、模型擋了 {} 次{helpers}",
             st.asked, st.blocked, st.model
         )
     }
@@ -496,7 +544,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         .ai
         .guard
         .as_ref()
-        .map(|spec| Arc::new(Guarding::new(dir, spec, judges(&order))));
+        .map(|spec| Arc::new(Guarding::new(dir, spec, judges(&order), order.helpers)));
     // 紀錄檔放在執行資料夾的上層，跟這件工作別次執行共用。先轉成絕對路徑：手動在執行資料夾裡跑
     // `foreman worker .` 時，`.` 的上層算出來是空的，紀錄檔會寫進執行資料夾裡（tests/worker_launch.rs 第 15 列守）。
     let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
@@ -697,6 +745,9 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     // 接回同一段對話 `id`、送 `text`：同一份回報、同一個 `Collector`，只換一個 AI。
     let mut resume = |id: &str, text: &str| -> Result<Running, NotResumed> {
         lock(&seen).next_round();
+        if let Some(g) = ends.guard {
+            lock(&g.state).helpers.next_round(now_ms());
+        }
         alive.store(true, Ordering::SeqCst);
         keeper.started();
         let talk = Talk::Resume(id.to_string());
@@ -828,6 +879,17 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             let mut seen = lock(&seen);
             match seen.result.take() {
                 Some(line) => (Some(line), false),
+                // 小幫手還沒回來就交的那份沒有它的結果，內容不看。也有話沒讀到時照這條：原因更根本。
+                None if seen.helper_late => {
+                    let reason = HELPER_LATE.to_string();
+                    let line = Line::Result(
+                        Outcome::Broken { reason },
+                        None,
+                        CriteriaSaid::default(),
+                        Box::default(),
+                    );
+                    (Some(line), false)
+                }
                 None => {
                     let late = seen.uncounted.take();
                     let some = late.is_some();
@@ -2184,13 +2246,19 @@ fn read_output(
             }
             _ => {}
         }
+        let waiting = to.guard.and_then(|g| g.helpers_after(&line));
         // 還沒有算數的結果行時，這一行是結果行就看算不算。
         let candidate =
             matches!(line, Line::Result(..) | Line::BadResult(_)) && lock(seen).result.is_none();
         // 算數就當場關輸入（讀得懂、讀不懂都算），AI 才會結束。不關的話第 1、8、16 列會逾時。
         // 「送了的話都讀到了」與關輸入在 `slot` 的同一次拿鎖裡判（`chat::counts`）；沒有插話時就是第一筆（第 17 列照舊）。
-        let counts = candidate && chat::counts(slot);
+        // 小幫手還沒回來就交的不算：那份沒有它的結果，它回來後 AI 會再交一次。要先看這個，`chat::counts` 判算數的同時就關輸入。
+        // Claude Code 自己報的出錯不受限：小幫手跟著一起斷了，不會再有下一份。
+        let broken = matches!(line, Line::Result(Outcome::Broken { .. }, ..));
+        let helper_late = waiting.is_some() && !broken;
+        let counts = candidate && !helper_late && chat::counts(slot);
         let mut seen = lock(seen);
+        seen.doing.helpers(waiting.as_deref());
         // 維持連線不算有在動。當成一般輸出的話 tests/worker_run.rs 第 7 列會紅。
         // 對話開了也不算：那是 AI 起來時固定印的一行，不代表在做事（算的話同一列也會紅）。
         if !matches!(line, Line::KeepAlive | Line::Session(_)) {
@@ -2202,6 +2270,7 @@ fn read_output(
             seen.said.result_line_at = Some(now_ms());
         } else if candidate {
             seen.uncounted = Some(line);
+            seen.helper_late = helper_late;
         }
         // 出錯原值只留要拿來判的那一筆的：前一筆不算數的是斷線、AI 後來又交了，就不是斷線。
         if candidate {
@@ -2213,6 +2282,9 @@ fn read_output(
     }
     let _ = drained.send(());
 }
+
+/// 派出去的小幫手還沒回來就交、之後沒再交就結束。
+const HELPER_LATE: &str = "交結果時派出去的小幫手還沒回來，之後沒再交";
 
 /// 不認得的詢問回的那一句（也記進 `asks.jsonl`）。
 const UNKNOWN_ASK: &str = "控制程式不認得這種詢問";
@@ -2245,6 +2317,7 @@ fn answer_ask(
                 why,
             }
         }
+        None if guard::helpers::mine(ask) => lock(&g.state).helpers.answer(ask),
         None => guard::answer(guard::rules::RULES, ask, &g.ctx),
     };
     let line = guard::AskLine::of(ask, &verdict);
@@ -2320,6 +2393,11 @@ fn log_denied(g: &Guarding, denied: Vec<guard::Ask>) {
             continue;
         }
         let mut line = guard::AskLine::of(&ask, &guard::Verdict::Pass);
+        // 結果行沒寫是哪個小幫手下的，照放行那行抄。
+        if line.agent.is_none() {
+            let st = lock(&g.state);
+            line.agent = (st.passed.get(&ask.tool_use_id)).and_then(|p| p.agent.clone());
+        }
         line.verdict = "deny".to_string();
         line.layer = Some(guard::Layer::ClaudeCode);
         g.log(line);

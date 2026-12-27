@@ -34,6 +34,8 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         // 搬舊看板就是開好幾件工作，退掉就是放棄好幾件。
         "board import" => return sample("job new"),
         "board undo" => return sample("job drop"),
+        // 不送要求、自己寫檔；照核准那欄判（`cmd_access.rs`）。
+        "access accept" => return sample("job drop"),
         "account release" => r#"{"release_account":{"account":"a@x.com"}}"#,
         "job settle" => r#"{"settle":{"item":31,"how":{"done":{"how":"換好了"}},"said":null}}"#,
         "project auto-start --off" => r#"{"auto_start_off":{"project":"demo"}}"#,
@@ -63,7 +65,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 30] = [
+const COMMANDS: [&str; 31] = [
     "job new",
     "job start",
     "job retry",
@@ -94,6 +96,7 @@ const COMMANDS: [&str; 30] = [
     "backup put-back",
     "board import",
     "board undo",
+    "access accept",
 ];
 
 fn ask(json: &str) -> Ask {
@@ -185,7 +188,7 @@ fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
     let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
-    let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade undo`、`web pair`、`board undo` | 收 | 不收 | 不收 |\n";
+    let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade undo`、`web pair`、`board undo`、`access accept` | 收 | 不收 | 不收 |\n";
     let look =
         "| `upgrade pick`、`job approve`、`job reject`（改版工作停在那關時） | 收 | 收 | 不收 |\n";
     let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";

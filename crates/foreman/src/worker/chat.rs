@@ -276,7 +276,7 @@ pub(super) fn note_said(dir: &Path, seen: &Mutex<Seen>, text: &str, doing: Optio
     }
 }
 
-fn first_line(text: &str) -> &str {
+pub(super) fn first_line(text: &str) -> &str {
     text.trim().lines().next().unwrap_or("").trim()
 }
 

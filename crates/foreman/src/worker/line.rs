@@ -9,13 +9,14 @@
 //! `{"type":"said","text":"…"}` 是 AI 說的一段話；
 //! 派工單帶 `guard` 時：`{"type":"hello","ok":true}` 是「會先問」（`ok` 是假的、帶 `why` 是不支援），
 //! `{"type":"ask","id":"…","tool":"…","input":{…}}` 是「要用工具，准不准」（沒有 `tool` 算不認得的詢問；多 `mode` 一欄是
-//! 「模型判斷沒開著，現在是這個模式」），`{"type":"denied","id":"…","tool":"…","by":"auto_mode","why":"…"}` 是「放行之後
+//! 「模型判斷沒開著，現在是這個模式」，多 `agent` 一欄是「小幫手下的」），`{"type":"denied","id":"…","tool":"…","by":"auto_mode","why":"…"}` 是「放行之後
 //! AI 那邊自己擋下」（沒有 `by` 是分不出誰擋的）；
 //! 其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
 //! 送進 AI 輸入的一行：`{"type":"user","text":"…","uuid":"<uuid>"}`（題目與插話都是這種）；
 //! 派工單帶 `guard` 時第一行先送 `{"type":"hello"}`，回答詢問送 `{"type":"answer","id":"…","deny":…,"why":…}`、
 //! 回錯送 `{"type":"answer","id":"…","error":"…"}`。
 
+use super::helpers::ToolBack;
 use super::message::{BadForm, CriteriaSaid, FilesSaid, FormSaid, Outcome};
 use crate::guard::{Ask, Verdict, deny_text};
 use serde_json::{Value, json};
@@ -60,6 +61,18 @@ pub enum Line {
     },
     /// 不認得的詢問（回錯，配上「出錯就擋」等於不准）。
     Unknown { id: String },
+    /// 一個小幫手真的開始了，帶派它的那次工具呼叫的編號。這三種只有 Claude Code 會印，假 AI 不演。
+    HelperStarted(String),
+    /// 一個在背後跑的工作結束了：小幫手，或 AI 自己開的指令（編號對不到派工的就不是小幫手，`helpers.rs` 不管它）。
+    HelperEnded {
+        id: String,
+        status: Option<String>,
+        /// 用了幾次工具、花了幾毫秒。
+        tools: Option<u64>,
+        ms: Option<u64>,
+    },
+    /// 主 AI 收到工具結果（一行可能有好幾個）；小幫手收到的不算。
+    ToolDone(Vec<ToolBack>),
 }
 
 pub fn classify(line: &str) -> Line {
@@ -142,7 +155,7 @@ pub fn classify(line: &str) -> Line {
                     ask: Ask {
                         tool: tool.to_string(),
                         input: value.get("input").cloned().unwrap_or(Value::Null),
-                        agent: None,
+                        agent: text("agent"),
                         cwd: PathBuf::from(value.get("cwd").and_then(Value::as_str).unwrap_or("")),
                         tool_use_id: id.to_string(),
                     },

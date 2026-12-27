@@ -211,6 +211,7 @@ fn every_ask() -> Vec<Ask> {
             ui_paths: None,
             lessons: None,
             pr_title: None,
+            keep_running: None,
         }),
         Ask::SetProject(foreman::store::Project {
             name: "demo".to_string(),
@@ -225,6 +226,7 @@ fn every_ask() -> Vec<Ask> {
             ui_paths: Some(vec!["web/".to_string()]),
             lessons: Some("/work/lessons.md".to_string()),
             pr_title: None,
+            keep_running: Some(vec!["bin/".to_string()]),
         }),
         Ask::WebPair,
         Ask::WebPairStage,
@@ -718,8 +720,8 @@ const SAMPLES: &str = r#"
 {"format":30,"schema":13,"ask":{"set_criteria":{"job":1,"items":["甲","乙"],"why":"乙寫清楚","seen":4}}}
 {"format":30,"schema":13,"ask":{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}}
 {"format":30,"schema":13,"ask":{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用補看","seen":5}}}
-{"format":30,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":null,"pick":null,"ui_paths":null,"lessons":null,"pr_title":null}}}
-{"format":30,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":null,"branch":"main","checks":"check.sh","pick":[{"paths":["web/"],"run":["web"]}],"ui_paths":["web/"],"lessons":"/work/lessons.md","pr_title":null}}}
+{"format":30,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":null,"pick":null,"ui_paths":null,"lessons":null,"pr_title":null,"keep_running":null}}}
+{"format":30,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":null,"branch":"main","checks":"check.sh","pick":[{"paths":["web/"],"run":["web"]}],"ui_paths":["web/"],"lessons":"/work/lessons.md","pr_title":null,"keep_running":["bin/"]}}}
 {"format":30,"schema":13,"ask":"web_pair"}
 {"format":30,"schema":13,"ask":"web_pair_stage"}
 {"format":30,"schema":13,"ask":"web_off"}

@@ -3,7 +3,7 @@
 # `no_changes`、為什麼不放開資料夾那格：同 topic.toml。不標進度段：畫面靠它分得出是不是討論。
 # 第一格給 8 小時：量測常要跑一整晚。
 
-format = 11
+format = 13
 name = "report"
 title = "量測或寫文件：AI 照交代做、成品給你看，可以了再寫結論"
 style = "style/writing.md"
@@ -17,6 +17,7 @@ prompt = "prompts/report/do.md"
 model = "opus"
 conversation = "do"
 timeout_min = 480
+helpers = 4
 gives = ["take"]
 
 [[step]]

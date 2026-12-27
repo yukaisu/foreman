@@ -99,6 +99,7 @@ fn site(name: &str) -> Site {
         ui_paths: Some(vec!["web/".to_string()]),
         lessons: None,
         pr_title: None,
+        keep_running: None,
     };
     w.handle().set_project(shop, By::Cli).unwrap();
     drop(w);

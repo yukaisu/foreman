@@ -67,6 +67,7 @@ use std::collections::BTreeMap;
 /// 26：登記專案多 `pr_title`（PR 標題的格式），開工作多 `issue`（對應的 GitHub 工作單）。
 /// 27：開工作多 `know`、`depth`（使用者現在懂多少、要懂到多深）。
 /// 28：發布的回覆（`UpgradeOpening`）少 `done_before`（改版不再看是第幾次）。
+/// 29：登記專案多 `keep_running`（換檔時不用等的程式）。
 /// 30：開工作多 `under`（加在哪件統籌工作底下），`StoreError` 多 `BadUnder`。
 pub const FORMAT: u32 = 30;
 

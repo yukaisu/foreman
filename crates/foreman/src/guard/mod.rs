@@ -18,6 +18,7 @@
 pub mod control;
 pub mod files;
 pub mod github;
+pub mod helpers;
 pub mod local;
 pub mod machine;
 pub mod model;

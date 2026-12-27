@@ -41,7 +41,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("backup.rs", 2, "資料夾權限"),
     ("backup_daily.rs", 1, "資料夾權限"),
     ("backup_work.rs", 1, "資料夾權限"),
-    ("local_update.rs", 2, "資料夾權限"),
+    ("local_update.rs", 3, "資料夾權限"),
     ("guard_prints.rs", 1, "改權限看比不比得出來，那個檔不執行"),
     ("stage_script.rs", 1, "改權限看比不比得出來，那個檔不執行"),
     (
@@ -124,5 +124,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (23, 38));
+    assert_eq!((ALLOWED.len(), total), (23, 39));
 }

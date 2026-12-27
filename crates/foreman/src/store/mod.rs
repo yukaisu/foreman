@@ -562,6 +562,9 @@ pub struct Project {
     /// PR 標題用哪種格式（`engine/program/github/title.rs` 的名字，登記指令查過認得）；`None` 是沒登記，標題就是工作標題。
     #[serde(default)]
     pub pr_title: Option<String>,
+    /// 換檔時不用等的程式（一直開著的；寫法同 `ui_paths`）；`None` 是沒登記，不會有空清單。用法見 `local_repo/update.rs` 的 `unused`。
+    #[serde(default)]
+    pub keep_running: Option<Vec<String>>,
 }
 
 impl Project {
@@ -599,6 +602,10 @@ impl Project {
         if let Some(rule) = &self.pr_title {
             words.push("--pr-title".to_string());
             words.push(shell_word(rule));
+        }
+        if let Some(keep) = &self.keep_running {
+            words.push("--keep-running".to_string());
+            words.push(shell_word(&keep.join(",")));
         }
         if self.remote.is_none() {
             words.push("--local".to_string());
@@ -1445,6 +1452,9 @@ pub const ALERT_BATCH: &str = "batch";
 /// 電腦上其他定時工作停了、沒做成（`timer_watch.rs`）：`subject` 是清單裡的 `key`，一件一則；清單不在、讀不懂、讀檔卡住共用一則、
 /// 是空字串。好了、從清單刪掉就收掉。
 pub const ALERT_TIMER: &str = "timer";
+/// 這台電腦多了你沒認過的登入鑰匙、開機自動執行，或看不出來（`access.rs`）：`subject` 是 `access::Spot::name`，一處一則；
+/// 還沒認過、認得的名單讀不懂、檢查卡住共用一則、是空字串。刪掉、認了、讀得到了就收掉。
+pub const ALERT_ACCESS: &str = "access";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

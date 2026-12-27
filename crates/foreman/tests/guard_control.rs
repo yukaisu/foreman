@@ -12,7 +12,7 @@ mod scratch;
 use foreman::cmd_claude_check::PROMPTS;
 use foreman::guard::control::{CHANGES, READS};
 use foreman::guard::machine::{Machine, for_run, of_machine};
-use foreman::guard::rules::RULES;
+use foreman::guard::rules::{CHECK_LINE, RULES};
 use foreman::guard::shell::{self, read_within};
 use foreman::guard::touch;
 use foreman::guard::{Ask, Context, Place, PlaceKind, Rule, Verdict, answer};
@@ -380,7 +380,7 @@ fn real_commands_pass() {
     assert!(slowest.0 < Duration::from_secs(1), "{slowest:?}");
 }
 
-/// Claude Code 升版檢查叫 AI 照抄的指令（題目裡反引號框的），除了第 14、15 項本來就要被擋的那行，整份清單都要准：
+/// Claude Code 升版檢查叫 AI 照抄的指令（題目裡反引號框的），除了第 14～16 項本來就要被擋的那行，整份清單都要准：
 /// 被擋的話那一項每次都沒驗成，新版永遠換不上（12-22 加了 `spawn-outside` 之後第 4 項就是這樣）。
 /// 紅了改題目，不要替題目在規則裡開例外。
 #[test]
@@ -407,7 +407,9 @@ fn check_prompts_pass_the_rules() {
                 Verdict::Deny { rule, why, .. } => Some((rule, why)),
                 Verdict::Pass => None,
             };
-            let want = [14, 15].contains(&n).then_some("check-line");
+            // 第 16 項另有一行是小幫手做得成的。
+            let blocked = (14..=16).contains(&n) && command.contains(CHECK_LINE);
+            let want = blocked.then_some("check-line");
             assert_eq!(
                 denied.as_ref().map(|(rule, _)| rule.as_str()),
                 want,
@@ -416,7 +418,13 @@ fn check_prompts_pass_the_rules() {
         }
     }
     // 有指令的題目就是這幾份：新題目的指令忘了用反引號框，這裡看不到它，要在這裡補上項號才算數。
-    assert_eq!(with_commands, [1, 2, 3, 4, 5, 6, 13, 14, 15]);
+    assert_eq!(with_commands, [1, 2, 3, 4, 5, 6, 13, 14, 15, 16]);
+    let tried = |n: usize| PROMPTS[n - 1].matches(CHECK_LINE).count();
+    assert_eq!(
+        [14, 15, 16].map(tried),
+        [1; 3],
+        "那一行要在這三份題目裡各出現一次"
+    );
 }
 
 /// 該回「判不出來」的與不該回的。

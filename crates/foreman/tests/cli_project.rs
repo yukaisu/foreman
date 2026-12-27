@@ -173,7 +173,7 @@ fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
         o.out,
         format!(
             "登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n\
-             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔、PR 標題的格式沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons、--pr-title 再登記一次\n{NO_SCRIPT}"
+             專案換了位置，上次登記的檢查腳本、先跑哪種、哪些檔算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式沒有沿用；要用就加 --checks、--pick、--ui-paths、--lessons、--pr-title、--keep-running 再登記一次\n{NO_SCRIPT}"
         )
     );
     let o = s.run(&[
@@ -452,7 +452,8 @@ fn lessons_are_registered_kept_and_dropped() {
     assert_eq!(set(&["--lessons", kept]).code, Some(0));
     let o = set_at(alone, &["--branch", "trunk"]);
     assert!(
-        o.out.contains("教訓檔、PR 標題的格式沒有沿用"),
+        o.out
+            .contains("教訓檔、PR 標題的格式、換檔時不用等的程式沒有沿用"),
         "{}{}",
         o.out,
         o.err
@@ -518,7 +519,7 @@ fn the_pr_title_format_is_registered_kept_and_dropped() {
     only(repo, "main", &["--pr-title", "conventional"]);
     let o = only(alone, "trunk", &[]);
     assert!(
-        o.out.contains("PR 標題的格式沒有沿用"),
+        o.out.contains("PR 標題的格式、換檔時不用等的程式沒有沿用"),
         "{}{}",
         o.out,
         o.err
@@ -534,6 +535,83 @@ fn the_pr_title_format_is_registered_kept_and_dropped() {
     assert!(words.contains("--pr-title conventional"), "{words}");
     set_at(alone, &[]);
     assert!(!list().contains("PR 標題的格式"), "{}", list());
+}
+
+/// 換檔時不用等的程式：登記、列出、沒給沿用、給了整份換掉、清得掉、換位置不沿用、只改它不重查。
+#[test]
+fn programs_not_waited_for_are_registered_kept_and_dropped() {
+    let s = site("keep-running");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let set_at = |name: &str, path: &str, more: &[&str]| {
+        let branch = if path == repo { "main" } else { "trunk" };
+        let base = [
+            "project", "set", name, "--path", path, "--local", "--branch", branch,
+        ];
+        s.run(&[&base[..], more].concat())
+    };
+    let set = |more: &[&str]| set_at("demo", repo, more);
+    let project = || {
+        let r = foreman::store::read::Reader::open(&s.db).unwrap();
+        r.project("demo").unwrap().unwrap()
+    };
+    let now = || project().keep_running.map(|k| k.join(" "));
+    let list = || s.run(&["project", "list"]).out;
+
+    let o = set(&["--checks", "scripts/check.sh"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(!o.out.contains("不用等的程式"), "{}", o.out);
+    assert!(!list().contains("換檔時不用等"), "{}", list());
+    assert_eq!(now(), None);
+
+    let o = set(&["--keep-running", "bin/,tools/serve.py"]);
+    let said = "換檔時不用等的程式：bin/、tools/serve.py\n";
+    assert!(o.out.contains(said), "{}{}", o.out, o.err);
+    // 跑檢查要用的沒變：正在查的那件照用，不另開一件。
+    assert!(o.out.contains("正在查跑不跑得起來：工作 1"), "{}", o.out);
+    let shown = "，換檔時不用等 bin/、tools/serve.py，畫面";
+    assert!(list().contains(shown), "{}", list());
+
+    for (more, why) in [
+        (
+            &["--keep-running", "/bin/now"][..],
+            "--keep-running 的路徑「/bin/now」不行",
+        ),
+        (
+            &["--keep-running", "bin/,,x"][..],
+            "--keep-running 的路徑「」不行",
+        ),
+        (&["--keep-running", ""][..], "--keep-running 的路徑「」不行"),
+        (
+            &["--keep-running", "bin/", "--no-keep-running"][..],
+            "--keep-running 與 --no-keep-running 只能給一個",
+        ),
+    ] {
+        let o = set(more);
+        assert_eq!(o.code, Some(2), "{}", o.out);
+        assert!(o.err.contains(why), "{}", o.err);
+    }
+
+    let o = set(&["--no-ui"]);
+    assert!(o.out.contains(said), "沒給就沿用：{}", o.out);
+    assert_eq!(now().as_deref(), Some("bin/ tools/serve.py"));
+    set(&["--keep-running", "hooks/"]);
+    assert_eq!(now().as_deref(), Some("hooks/"), "給了就整份換掉");
+    let words = project().set_words().join(" ");
+    assert!(words.contains("--keep-running hooks/"), "{words}");
+    let o = set(&["--no-keep-running"]);
+    assert!(!o.out.contains("不用等的程式"), "{}", o.out);
+    assert_eq!(now(), None);
+
+    // 換位置要說一聲：只有這一樣沒沿用時也要說。
+    set_at("only", repo, &["--keep-running", "bin/"]);
+    let o = set_at("only", alone, &[]);
+    assert!(
+        o.out.contains("換檔時不用等的程式沒有沿用"),
+        "{}{}",
+        o.out,
+        o.err
+    );
+    assert!(!list().contains("換檔時不用等"), "{}", list());
 }
 
 #[test]
@@ -664,7 +742,17 @@ fn set_creates_the_folder_of_a_new_data_file() {
 fn ai_started_by_a_worker_cannot_register_a_project() {
     let s = site("ai");
     for var in ["FOREMAN_JOB", "FOREMAN_RUN"] {
-        let mut cmd = s.command(&["project", "set", "demo", "--path", s.repo.to_str().unwrap()]);
+        let repo = s.repo.to_str().unwrap();
+        let set = [
+            "project",
+            "set",
+            "demo",
+            "--path",
+            repo,
+            "--keep-running",
+            "bin/",
+        ];
+        let mut cmd = s.command(&set);
         // 拿掉測試用的「當成誰」開關，照真的認法：環境裡有工人記號就是工作裡的 AI。
         cmd.env_remove("FOREMAN_TEST_AS").env(var, "3");
         let o = out(cmd);
