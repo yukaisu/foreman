@@ -3,6 +3,8 @@
 //! 邊界：真的 git、真的資料夾（`workspace_common::site`），遠端是同一台機器上的空 repo；那一行真的交給 `sh` 跑。
 //! 按〔暫停〕、拉回本週接著做、PR 還開著那條在 `tests/github_flow.rs`（`a_paused_job_can_be_fetched_and_still_goes_on`）。
 //! 拿掉會紅的：內容沒變不重做、被忽略的不收、不動工作分支（含記號被換成指到分支）、照測試前的紀錄讀、三種「看起來沒改、其實有東西」。
+//! 每支測試各排各的隊、時限放很寬（`look`）：正式那條全行程只有一條、只等 10 秒，電腦忙時幾十支一起排會等過頭。
+//! 正式那條由 `the_real_queue_*` 守，等過頭時說的話由 `waiting_too_long_*` 守。
 //! 保護不到：真的卡住 10 秒（時限那段 `tests/backup_work.rs` 的 `a_deadline_*` 守 `git::until`）、換掉記號那一刻被砍。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -10,22 +12,32 @@ mod workspace_common;
 
 use foreman::engine::program::message::{PrSaid, ProgramOutcome};
 use foreman::engine::program::workspace::rerun_mark;
-use foreman::paused_work::{PausedWork, Ready, read};
+use foreman::paused_work::{ONE, PausedWork, Queue, Ready, read, read_in};
 use foreman::store::JobId;
 use foreman::workspace::MAX_FILE_BYTES;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 use workspace_common::{Site, act_with, fingerprint, pr_of, sh_git, site};
 
 const MARK: &str = "refs/foreman/paused-work";
 
+/// 自己一條、等很久的隊。
+fn roomy() -> Queue {
+    Queue::new(Duration::from_secs(600))
+}
+
 fn look(s: &Site, job: JobId) -> Option<PausedWork> {
-    read(&s.places, job, &s.project(), false)
+    read_in(&roomy(), &s.places, job, &s.project(), false)
 }
 
 fn ready(s: &Site, job: JobId) -> Ready {
-    match look(s, job) {
+    ready_in(&roomy(), s, job)
+}
+
+fn ready_in(queue: &Queue, s: &Site, job: JobId) -> Ready {
+    match read_in(queue, &s.places, job, &s.project(), false) {
         Some(PausedWork::Ready(r)) => *r,
         other => panic!("該抓得回去：{other:?}"),
     }
@@ -119,9 +131,9 @@ fn nothing_is_shown_before_there_is_a_branch() {
     assert_eq!(look(&s, 1), None);
     s.act(1, 1, "open-workspace");
     assert_eq!(look(&s, 1), None);
-    assert_eq!(read(&s.places, 1, &s.project(), true), None);
+    assert_eq!(read_in(&roomy(), &s.places, 1, &s.project(), true), None);
     s.act(1, 2, "open-branch");
-    let stopping = read(&s.places, 1, &s.project(), true);
+    let stopping = read_in(&roomy(), &s.places, 1, &s.project(), true);
     assert_eq!(stopping, Some(PausedWork::Stopping));
     let r = ready(&s, 1);
     assert_eq!((r.unpushed, r.unsaved), (Some(0), false));
@@ -189,7 +201,7 @@ fn unpushed_commits_are_counted() {
 
     let mut local = s.project();
     local.remote = None;
-    let Some(PausedWork::Ready(r)) = read(&s.places, 1, &local, false) else {
+    let Some(PausedWork::Ready(r)) = read_in(&roomy(), &s.places, 1, &local, false) else {
         panic!("沒有遠端也抓得回去");
     };
     assert_eq!((r.unpushed, r.on_github), (None, false));
@@ -695,10 +707,45 @@ fn two_tabs_at_once_agree() {
     let s = site("paused-two");
     s.opened(1);
     write(&s.ai(1), "src/lib.rs", "pub fn a() { 一半 }\n");
+    let queue = roomy();
     let both: Vec<Ready> = std::thread::scope(|t| {
-        let two = [t.spawn(|| ready(&s, 1)), t.spawn(|| ready(&s, 1))];
+        let two = [(); 2].map(|()| t.spawn(|| ready_in(&queue, &s, 1)));
         two.map(|one| one.join().unwrap()).into()
     });
     assert_eq!(both[0], both[1]);
     assert!(paste(&both[0].fetch));
+}
+
+/// 前一張一直沒讀完、自己讀太久，各說各的；沒時間了也不能回半套。
+#[test]
+fn waiting_too_long_says_which() {
+    let s = site("paused-slow");
+    s.opened(1);
+    let why = |queue: &Queue| match read_in(queue, &s.places, 1, &s.project(), false) {
+        Some(PausedWork::Unknown { why, .. }) => why,
+        other => panic!("該說等太久：{other:?}"),
+    };
+    let short = Queue::new(Duration::ZERO);
+    assert_eq!(why(&short), "超過 0 秒還沒讀完");
+    let _before = short.turn(Instant::now()).unwrap();
+    assert_eq!(why(&short), "前一張卡還沒讀完，等一下再打開");
+}
+
+/// 正式的：排隊加讀最多 10 秒，而且真的排在共用的那一條。
+#[test]
+fn the_real_queue_takes_one_at_a_time_for_ten_seconds() {
+    assert_eq!(ONE.limit(), Duration::from_secs(10));
+    let s = site("paused-real");
+    // 裡面沒有 .git：輪到就馬上回，所以占著的時候回了就是沒排隊。
+    std::fs::create_dir_all(s.control(1)).unwrap();
+    let project = s.project();
+    std::thread::scope(|t| {
+        let before = ONE.turn(Instant::now() + Duration::from_secs(60)).unwrap();
+        let next = t.spawn(|| read(&s.places, 1, &project, false));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!next.is_finished(), "前一張還沒讀完就讀了");
+        drop(before);
+        let got = next.join().unwrap();
+        assert!(matches!(got, Some(PausedWork::Unknown { .. })), "{got:?}");
+    });
 }
