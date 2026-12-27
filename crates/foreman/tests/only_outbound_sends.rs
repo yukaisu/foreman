@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 /// 准起程式的檔與處數（相對 repo）。
 const SPAWNS: &[(&str, usize)] = &[
+    // 叫 `crontab -l`，只讀這台的排程表。
+    ("crates/foreman/src/access.rs", 1),
     ("crates/foreman/src/claude_versions.rs", 1),
     // 送訊號、第 9 項代替你的那支 Claude Code、第 4 項試著另開的 `4-sleeper.sh`（內容固定，只開一支 sleep），都不碰 GitHub。
     ("crates/foreman/src/cmd_claude_check.rs", 3),
@@ -192,5 +194,5 @@ fn programs_are_started_only_in_the_listed_files() {
         found, want,
         "起程式的地方變了：新加的要確定不會把東西送上 GitHub（會的話改走 outbound），再登記進 SPAWNS"
     );
-    assert_eq!(SPAWNS.len(), 11, "清單長度跟審過的不一樣");
+    assert_eq!(SPAWNS.len(), 12, "清單長度跟審過的不一樣");
 }
