@@ -476,6 +476,23 @@ fn next_look_written_again_keeps_a_time_that_is_close() {
     assert!(at.is_none() && bad.is_some());
 }
 
+/// 同一件事走完整流程：剩 8 分鐘時你說了話，AI 照題目重寫，那個時間還在。
+#[test]
+fn next_look_rewritten_when_close_survives_the_whole_way() {
+    let at = minute(&date_clock(NOW + HOUR / 4)).unwrap();
+    let body: &'static str = format!("下次再看：{}\n沒有", date_clock(at)).leak();
+    let (mut f, job, kids, _) = lead("lw-next-close", 2, body);
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    assert_eq!(f.row(job).job.wake.next_at, Some(at));
+    f.tick_after(7 * 60_000);
+    say(&f, job, "再看一次");
+    rounds(&mut f, 3);
+    assert_eq!(f.times("run"), 2);
+    let wake = f.row(job).job.wake;
+    assert_eq!((wake.run, wake.next_at), (None, Some(at)));
+}
+
 /// 題目檔寫的數字跟程式用的是同一組。
 #[test]
 fn next_look_limits_in_the_prompt_match_the_code() {
