@@ -232,7 +232,11 @@ fn what_was_not_left_behind_is_fine() {
     let r = rig("before", GOOD);
     let before = "sleep 300 < /dev/null > /dev/null 2>&1 &";
     assert_passed(&r.unit(&r.order(RUN), before), "跑之前就在的");
+}
 
+/// 腳本那一組上一次就用滿了，照樣關得住、跑得完。要系統替這個單位分記憶體，私用的 systemd 做不到，所以自己一支。
+#[test]
+fn a_pen_filled_last_time_still_works() {
     // 合併那格一次執行會關好幾次：這裡演上一次把腳本那一組的記憶體用滿，foreman 搬進去不能被停掉。
     let r = rig("again", GOOD);
     let before = r#"mkdir "$U/checks" "$U/foreman"; echo 0 > "$U/foreman/cgroup.procs"

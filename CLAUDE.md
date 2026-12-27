@@ -1,3 +1,17 @@
+# 你在 foreman 的工作裡時
+
+先跑 `echo "$FOREMAN_JOB"`：印出數字，就是 foreman 在背景派你來做的，只看這一節，不看下面〈foreman 開 PR 的步驟〉。印空的，跳過這一節。
+
+- 不提交、不推、不開 PR、不標可以審：你做完之後由 foreman 做。
+- 交出去之前跑這幾樣，都過才交：
+  - `cargo fmt --all --check`
+  - `cargo clippy --workspace --all-targets --locked -- -D warnings`
+  - 改到的測試檔，一次一個：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）
+  - 改到 `web/` 時：`node --test web/tests/*.test.mjs`
+- 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後，跑檢查那一格會全部跑一遍，紅的會退回來給你。
+- 測試說連不到系統服務（`Failed to connect to bus`、`systemd-run` 失敗）：前面加 `bash scripts/own-systemd.sh` 再跑一次，例如 `bash scripts/own-systemd.sh cargo test --locked -p foreman --test all worker_kill::`。`scripts/checks-leave.txt` 列的那幾支這樣也跑不了，不用管它們。
+- 要畫面截圖：`node scripts/web-check.mjs --out <資料夾>`。
+
 # foreman 開 PR 的步驟
 
 GitHub 的自動檢查每跑一輪就扣帳號的分鐘數。PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的；repo 是私人時不跑 Rust 測試，省分鐘數），合進 main 之後攢一批跑大檢查（`full.yml`，全部跑一遍，最快每 4 小時一輪，main 最新那筆還沒測過才跑；可能在 GitHub，也可能在自己的電腦跑，看 `node scripts/batch.mjs status` 就好）。PR 在「草稿」狀態時小檢查整個跳過，標成可以審才跑，所以開 PR 照下面走。

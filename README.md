@@ -52,7 +52,7 @@ cargo test --workspace --locked
 
 推上去之前跑 `bash scripts/checks.sh small`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：排版、程式寫法檢查、測試、網頁測試一次跑完，最後一行是「全過」或「紅：…」。跑得久的測試檔只挑跟這次改動有關的，會跑哪些加 `--list` 看。GitHub 上跑的是同一支，但 repo 是私人時那邊不跑 Rust 測試（每月的免費分鐘數不夠），所以推之前本機這次省不得。
 
-它底下用 `bash scripts/test-parallel.sh` 跑測試：好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），比 `cargo test` 快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。要跑全部的測試就直接用它。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。
+它底下用 `bash scripts/test-parallel.sh` 跑測試：好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），比 `cargo test` 快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。要跑全部的測試就直接用它。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。一個測試檔最多跑 5 分鐘，到了會停掉、算不過，寫「超過 300 秒，停掉了」；要改長短設 `FOREMAN_TEST_FILE_MAX`（秒）。
 
 控制程式的測試檔編成一支叫 `all` 的程式，只跑一個檔時檔名寫在後面、加兩個冒號：
 
@@ -63,6 +63,21 @@ cargo test --locked -p foreman --test all store_open::
 應該看到 `test result: ok.`，前面的測試名都是 `store_open::` 開頭。名字是別的檔名結尾的要另外排掉，例如只跑 `worker_kill` 要在最後加 `-- --skip run_and_worker_kill::`，不然 `run_and_worker_kill` 也會跑。有 6 個檔照舊各自一支（列在 `crates/foreman/Cargo.toml`），用 `--test <檔名>`。
 
 加測試檔：檔案放 `crates/foreman/tests/`，再到 `crates/foreman/tests/all/main.rs` 照字母順序登記兩行。沒登記的檔不會編、不會跑，自動檢查會紅並寫出檔名。會改環境變數這類整個程式共用東西的檔要自己一支，寫法在那支檔的開頭。單獨一檔要跑超過 10 秒的，再加進 `scripts/long-tests.mjs`，寫明改到哪些檔才要跑它；忘了加只會每次都跑，比較慢。新的程式檔沒有任何久的測試認領時，自動檢查會紅，並寫要補在哪。
+
+### foreman 做自己的工作時跑的檢查
+
+`scripts/checks.sh` 還有第三種跑法，給 foreman 在自己的工作裡叫：不帶模式、有環境變數 `FOREMAN_REPORT` 時，每一步都跑一次，照〈檢查腳本怎麼回報〉寫回報。登記一次就能在 foreman 裡開「改 foreman 自己」的工作（`--only-you` 列的是把關的核心：決定檢查過不過的、擋 AI 指令的、認是誰下指令的、合併與換正式版前那幾道）：
+
+```
+foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html --only-you 'scripts/checks.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
+```
+
+應該印出 `登記好了：foreman　repo …`，接著自己查跑不跑得起來；查完 `foreman project list foreman` 寫 `可以開工作`。
+
+- **回報裡的名字與總數**：測試檔寫成 `foreman/store_open`，其他是步驟名（`clippy`、`網頁測試`）。總數是測試檔數、步驟數、跳過的支數加起來，所以不是測試有幾支。
+- **要用到系統服務的測試也跑得了**：跑檢查時連不到這台電腦的使用者層 systemd，所以測試、網頁測試、瀏覽器接真的控制程式這三步包在 `scripts/own-systemd.sh` 裡，另起一個只給測試用的，跑完連同它開的程式一起收掉。它起不來時，第一次跑會停下等你（`一個測試都沒跑到（共 0 個）`）；重跑時才起不來會退回給 AI，原因寫「私用 systemd 起不來，不是程式的問題」。
+- **跳過的那幾支**列在 `scripts/checks-leave.txt`，合併後的大檢查會跑到。只收在那個環境裡一定跑不了的（要系統替測試開的程式各自限記憶體、分處理器，或驗的就是「開不出服務」），寫明原因才加；偶爾才紅的不能放。自己編成一支的測試檔（`crates/foreman/Cargo.toml` 列的，例如 `swap_kill`）裡的加不了，會停在「不認得的測試」。
+- **編譯失敗時**名字是 `測試（說不出是哪個檔）`，foreman 會整步重跑一次。重跑時編得過、換成某個測試檔紅的，這一輪的原因裡只看得到這個名字與第一次的編譯錯誤，下一輪才看得到是哪個檔。
 
 PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑 `bash scripts/checks.sh small`，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。repo 是私人時那一輪不跑 Rust 測試，結果會寫「沒跑：Rust 測試」，綠的不代表測試過了。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 

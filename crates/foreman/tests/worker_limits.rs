@@ -11,12 +11,10 @@ mod workspace_common;
 use foreman::engine::program::message::{ProgramFinish, ProgramOutcome, read_finish, write_order};
 use std::path::PathBuf;
 use workspace_common::site;
-use workspace_common::unit::{self, CAPPED};
+use workspace_common::unit::{self, CAPPED, EAT};
 
 const CHECKS: &str = "scripts/check.sh";
 const RUN: &str = "run-checks";
-/// 一直吃記憶體、沒有停下來的時候。
-const EAT: &str = "tail /dev/zero";
 const RED: &str = r#"printf '%s' '{"format":1,"total":1,"red":["a"],"skipped":[]}' > "$FOREMAN_REPORT"
 exit 1"#;
 const GOOD: &str =
@@ -195,4 +193,35 @@ fn a_huge_output_is_read_from_its_end() {
     let kept = String::from_utf8_lossy(&kept);
     assert!(kept.starts_with("（前面 209 MB 沒有留）\n"), "{kept:.60}");
     assert!(kept.ends_with("第 20 行\n"));
+}
+
+/// 測試裡吃記憶體的都有自己的上限（`head -c`，用 `unit::EAT`），不靠系統來停。少了的話，在限不了單位的地方
+/// （foreman 跑自己的檢查時）會吃到整個檢查的上限，系統連別的測試、連 foreman 一起停，紅的看不出是誰害的。
+#[test]
+fn nothing_eats_memory_without_an_end() {
+    let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut dirs = vec![tests];
+    let (mut seen, mut bad) = (0, Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            // 讀不完的檔接成捷徑的那支，驗的是讀檔有上限，不是在吃記憶體。拆開寫是為了不比到自己。
+            let endless = concat!("/dev/", "zero");
+            for line in text.lines().filter(|l| l.contains(endless)) {
+                seen += 1;
+                if !line.contains("head -c ") && !line.contains("symlink(") {
+                    bad.push(format!("{}：{}", path.display(), line.trim()));
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "一行都沒找到，這支驗不到東西");
+    assert!(bad.is_empty(), "改用 unit::EAT：\n{}", bad.join("\n"));
 }

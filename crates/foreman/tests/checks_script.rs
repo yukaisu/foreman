@@ -1288,11 +1288,8 @@ fn the_main_copy_placed_beside_it_works() {
     let s = Site::for_job("job-main-copy");
     let scripts = s.repo().join("scripts");
     let report = s.dir.join("r.json");
-    std::fs::copy(
-        scripts.join("checks.sh"),
-        scripts.join(".foreman-main-checks"),
-    )
-    .unwrap();
+    let text = std::fs::read_to_string(scripts.join("checks.sh")).unwrap();
+    std::fs::write(scripts.join(".foreman-main-checks"), text).unwrap();
     std::fs::write(scripts.join("checks.sh"), "exit 1\n").unwrap();
     let path = std::env::var("PATH").unwrap();
     let out = Command::new("bash")
