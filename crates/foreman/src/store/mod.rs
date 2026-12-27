@@ -1422,6 +1422,9 @@ pub const ALERT_NOTIFY: &str = "notify";
 pub const ALERT_TABLES: &str = "tables";
 /// 大檢查沒過、沒有新結果、或它的定時停了這些（`batch_watch.rs`）：`subject` 是 `batch_watch::KEYS` 的一個，各一則。好了就收掉。
 pub const ALERT_BATCH: &str = "batch";
+/// 電腦上其他定時工作停了、沒做成（`timer_watch.rs`）：`subject` 是清單裡的 `key`，一件一則；清單不在、讀不懂、讀檔卡住共用一則、
+/// 是空字串。好了、從清單刪掉就收掉。
+pub const ALERT_TIMER: &str = "timer";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 

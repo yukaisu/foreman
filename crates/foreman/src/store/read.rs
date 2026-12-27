@@ -737,6 +737,17 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 這種提醒開著的每一則：（`subject`, 原文）。
+    pub fn open_alerts(&self, kind: &str) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT subject, raw FROM alerts WHERE kind = ?1 AND cleared_at IS NULL ORDER BY subject",
+        )?;
+        let rows = stmt
+            .query_map([kind], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// 自動開的小修，這個專案是不是不用等你按〔開始〕；沒登記的一律要等。
     pub fn auto_start(&self, project: &str) -> Result<bool, StoreError> {
         let sql = "SELECT auto_start FROM projects WHERE name = ?1";
