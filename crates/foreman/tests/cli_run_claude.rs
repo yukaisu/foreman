@@ -63,7 +63,7 @@ impl Scene {
         std::fs::create_dir_all(tables.join("p")).unwrap();
         std::fs::write(
             tables.join("one-ai.toml"),
-            "title = \"一格 AI\"\nname = \"one-ai\"\nformat = 12\n\n[[step]]\nid = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nhelpers = 4\n",
+            "title = \"一格 AI\"\nname = \"one-ai\"\nformat = 13\n\n[[step]]\nid = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nhelpers = 4\n",
         )
         .unwrap();
         std::fs::write(tables.join("p/a.md"), "做一件事").unwrap();

@@ -1494,7 +1494,11 @@ fn build_sample(db: &Path) -> String {
             run: 2,
             why: foreman_core::decide::Why::Gate,
         },
-        Status::WaitingChildren { step: 2, run: 3 },
+        Status::WaitingChildren {
+            step: 2,
+            run: 3,
+            open: false,
+        },
         Status::Done,
         Status::Cancelled,
         Status::Halted { step: 0 },

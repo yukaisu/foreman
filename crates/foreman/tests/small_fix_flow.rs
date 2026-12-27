@@ -1072,7 +1072,7 @@ fn general_without(gone: &[(&str, &str)]) -> Snapshot {
         assert!(!text.contains(&format!("\"{fact}\"")), "{text}");
         if *step == "ci-ok" {
             // 格式 9 還沒有小幫手那一欄。
-            let old = text.replace("format = 12", "format = 9");
+            let old = text.replace("format = 13", "format = 9");
             assert_ne!(old, text);
             let lines = old.lines().filter(|l| !l.starts_with("helpers = "));
             text = lines.map(|l| format!("{l}\n")).collect();

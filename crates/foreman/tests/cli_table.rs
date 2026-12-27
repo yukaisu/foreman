@@ -70,7 +70,7 @@ fn a_step_that_may_send_helpers_says_how_many() {
     let path = dir.join("t.toml");
     let step = |id: &str| format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"a.md\"\n");
     let text = format!(
-        "format = 12\nname = \"t\"\ntitle = \"x\"\n{}helpers = 4\n{}",
+        "format = 13\nname = \"t\"\ntitle = \"x\"\n{}helpers = 4\n{}",
         step("a"),
         step("b")
     );

@@ -9,8 +9,8 @@
 
 use foreman_core::actions::ACTIONS;
 use foreman_core::table::{
-    ASKS, FileError, PROGRESS_TOPIC, PROGRESS_WORK, Problem, ProblemCode, ProblemCode::*, Table,
-    check_new, parse_with_files,
+    ASKS, Body, FileError, PROGRESS_TOPIC, PROGRESS_WORK, Problem, ProblemCode, ProblemCode::*,
+    Table, check_new, parse_with_files,
 };
 use std::collections::BTreeSet;
 
@@ -81,9 +81,16 @@ fn t11(rest: &str) -> String {
     format!("format = 11\nname = \"t\"\ntitle = \"示範\"\nno_changes = true\n{rest}")
 }
 
-/// 格式 12 的表頭。
-fn t12(rest: &str) -> String {
-    format!("format = 12\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+/// 格式 13 的表頭。
+fn t13(rest: &str) -> String {
+    format!("format = 13\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
+/// 格式 `format` 的表頭，接一格開子工作的；`keys` 是那一格的其他欄位。
+fn kids(format: u32, before: &str, keys: &str) -> String {
+    format!(
+        "format = {format}\nname = \"t\"\ntitle = \"示範\"\n{before}[[step]]\nid = \"c\"\nkind = \"children\"\n{keys}"
+    )
 }
 
 /// 交剩下的事的一格，`extra` 接在後面。
@@ -144,7 +151,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 13\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 14\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -298,11 +305,11 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{A}on_fail = {{ back_to = \"a\", max = 21 }}\n")), BadMax, Some(1)),
         (t(&format!("{A}timeout_min = 0\n")), BadTimeout, Some(1)),
         (t(&format!("{A}timeout_min = -5\n")), BadTimeout, Some(1)),
-        (t12(&format!("{A}helpers = 0\n")), BadHelpers, Some(1)),
-        (t12(&format!("{A}helpers = 7\n")), BadHelpers, Some(1)),
-        (t12(&format!("{A}helpers = \"4\"\n")), BadValue, Some(1)),
+        (t13(&format!("{A}helpers = 0\n")), BadHelpers, Some(1)),
+        (t13(&format!("{A}helpers = 7\n")), BadHelpers, Some(1)),
+        (t13(&format!("{A}helpers = \"4\"\n")), BadValue, Some(1)),
         (
-            t12(&format!("redteam = true\n{A}helpers = 1\n")),
+            t13(&format!("redteam = true\n{A}helpers = 1\n")),
             BadHelpers,
             Some(1),
         ),
@@ -788,7 +795,7 @@ fn criteria_flags_are_read_into_the_table() {
 #[test]
 fn helpers_are_read_into_the_table() {
     use foreman_core::table::Body;
-    let text = t12(&format!("{}{}", ai3("a", "helpers = 4\n"), ai3("b", "")));
+    let text = t13(&format!("{}{}", ai3("a", "helpers = 4\n"), ai3("b", "")));
     let table = check(&text).unwrap();
     let got: Vec<u32> = (table.steps.iter())
         .map(|s| match &s.body {
@@ -798,7 +805,7 @@ fn helpers_are_read_into_the_table() {
         .collect();
     assert_eq!(got, [4, 0]);
     let gate = "[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"核准\"\nhelpers = 4\n";
-    let problems = check(&t12(gate)).unwrap_err();
+    let problems = check(&t13(gate)).unwrap_err();
     assert_eq!(problems[0].detail, "gate 這種格子不能寫 helpers");
 }
 
@@ -889,8 +896,45 @@ fn list_problems_keep_their_place_in_the_list() {
 }
 
 #[test]
+fn an_open_children_step_takes_no_list_and_needs_format_12() {
+    let codes = |text: String| -> Vec<(ProblemCode, String)> {
+        let problems = check(&text).unwrap_err();
+        problems.into_iter().map(|p| (p.code, p.field)).collect()
+    };
+    let body = |text: String| check(&text).unwrap().steps.pop().unwrap().body;
+    let open = Body::Children {
+        from: None,
+        open: true,
+    };
+    assert_eq!(body(kids(12, "", "open = true\n")), open);
+    let listed = Body::Children {
+        from: Some("a".into()),
+        open: false,
+    };
+    assert_eq!(body(kids(12, A, "from = \"a\"\n")), listed);
+    assert_eq!(body(kids(12, A, "from = \"a\"\nopen = false\n")), listed);
+    // 格式 11 只報要改格式，不叫人補 from。
+    let old = check(&kids(11, "", "open = true\n")).unwrap_err();
+    assert_eq!(old.len(), 1, "{old:#?}");
+    assert_eq!(old[0].code, FieldNotAllowed);
+    assert!(old[0].detail.contains("把 format 改成 12"), "{old:#?}");
+    // 開著又寫清單。
+    let both = vec![(ChildrenFromInvalid, "from".to_string())];
+    assert_eq!(codes(kids(12, A, "from = \"a\"\nopen = true\n")), both);
+    // 沒開著、也沒寫清單：照舊缺 from。
+    let none = vec![(MissingField, "from".to_string())];
+    assert_eq!(codes(kids(12, "", "")), none);
+    assert_eq!(codes(kids(12, "", "open = false\n")), none);
+    // 寫在別種格子上、寫成字。
+    let on_ai = t(A).replace("format = 1\n", "format = 12\n") + "open = true\n";
+    assert_eq!(codes(on_ai), vec![(FieldNotAllowed, "open".to_string())]);
+    let word = codes(kids(12, "", "open = \"yes\"\n"));
+    assert!(word.iter().any(|(_, f)| f == "open"), "{word:?}");
+}
+
+#[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 13\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 14\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail

@@ -137,6 +137,9 @@ pub fn status(s: &Status, steps: &Steps) -> String {
             let gap = if at.ends_with('」') { "" } else { " " };
             format!("停在{at}{gap}等你：{}", why_text(why))
         }
+        Status::WaitingChildren {
+            step, open: true, ..
+        } => format!("{} 管著底下的工作", steps.name(*step)),
         Status::WaitingChildren { step, .. } => {
             format!("{} 在等子工作做完", steps.name(*step))
         }

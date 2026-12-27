@@ -1,0 +1,18 @@
+# 步驟表範例：一件管著好幾件工作的工作，底下的工作隨時能加。
+# 欄位的說明在旁邊的 code-change.toml；照清單一次開完的寫法在 umbrella.toml。這份只示範 open。
+
+format = 12
+name = "open-children"
+title = "統籌：底下的工作隨時能加，核准才往下"
+
+[[step]]
+id = "run"
+kind = "children"
+# 開著的格子（格式 12 起）。寫了 open = true 就不能寫 from：不照清單開，底下的工作另外加。
+# 底下還沒有工作、或全部結束了，都停在這一格；底下都結束時你核准，才往下一格走。
+open = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看整體結果"

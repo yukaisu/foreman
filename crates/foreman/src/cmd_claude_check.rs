@@ -2014,7 +2014,7 @@ impl Bench {
     /// 開一件一格 AI、馬上開始的工作；`helper` 是准它派一個小幫手（只有第 16 項）。
     fn open(&self, prompt: &str, helper: bool) -> Result<JobId, String> {
         let (format, last) = if helper {
-            (12, "helpers = 1\n")
+            (13, "helpers = 1\n")
         } else {
             (1, "")
         };

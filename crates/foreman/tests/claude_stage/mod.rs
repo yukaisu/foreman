@@ -146,7 +146,7 @@ impl Stage {
 
     /// 同 `open`，那一格准派 `max` 個小幫手。
     pub fn open_with_helpers(&self, prompt: &str, max: u32) -> JobId {
-        let table = table().replace("format = 1\n", "format = 12\n");
+        let table = table().replace("format = 1\n", "format = 13\n");
         self.open_table(&format!("{table}helpers = {max}\n"), prompt)
     }
 

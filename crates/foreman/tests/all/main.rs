@@ -104,6 +104,8 @@ mod engine_claim;
 mod engine_crash;
 #[path = "../engine_facts.rs"]
 mod engine_facts;
+#[path = "../engine_lead.rs"]
+mod engine_lead;
 #[path = "../engine_start.rs"]
 mod engine_start;
 #[path = "../every_test_file_is_listed.rs"]

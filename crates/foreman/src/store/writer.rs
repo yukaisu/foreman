@@ -2097,7 +2097,11 @@ fn open_children(
         detail: e.to_string(),
     })?;
     let step = match job.status {
-        Status::WaitingChildren { step, run } if run == req.run => step,
+        Status::WaitingChildren {
+            step,
+            run,
+            open: false,
+        } if run == req.run => step,
         Status::Done | Status::Cancelled => return Err(StoreError::Refused(Refusal::Finished)),
         ref other => {
             return Err(StoreError::Refused(match other.run() {

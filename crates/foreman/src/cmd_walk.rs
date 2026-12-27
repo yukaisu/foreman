@@ -6,7 +6,7 @@
 //!
 //! 假工作的走法固定（同樣的參數一定印出同樣的結果，才能存成文字檔比對）：每格都過、關卡都核准
 //! （改到不能改的地方那一關不收核准，走到就停）、
-//! 開子工作的格子一律當成開了兩件、兩件都做完。只有點名的格子例外：`--fail 格子=N` 是那一格前 N 次都不過，
+//! 開子工作的格子當成開了兩件、兩件都做完（開著的那種當成你核准結束）。只有點名的格子例外：`--fail 格子=N` 是那一格前 N 次都不過，
 //! `--reject 格子=N` 是那個關卡前 N 次都被退回。
 //!
 //! 結束碼：0 走完、取消或停下等你（表的寫法造成的）；1 表不合格（印的跟 `table check` 一樣）；
@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// 開子工作的格子一律當成開了幾件假的子工作。兩件就看得出「開了好幾件、全部做完才往下」；
+/// 照清單開子工作的格子一律當成開了幾件假的子工作。兩件就看得出「開了好幾件、全部做完才往下」；
 /// 之後要模擬子工作被取消（一件取消、一件做完）時再看要不要改成可以指定。
 const FAKE_CHILDREN: usize = 2;
 /// 試走時交條件的格子交的那一條假條件。
@@ -191,6 +191,10 @@ pub fn walk(table: &Table, script: &Script, limit: usize, out: &mut dyn FnMut(&s
                     passed(table, script, &job, *step, *run)
                 }
             }
+            // 開著的格子：當成你核准結束。
+            Status::WaitingChildren {
+                run, open: true, ..
+            } => Event::Approve { run: *run },
             Status::WaitingChildren { run, .. } => Event::ChildrenDone {
                 run: *run,
                 cancelled: 0,
@@ -265,6 +269,7 @@ fn doer(table: &Table, step: usize) -> String {
     match table.steps.get(step).map(|s| &s.body) {
         Some(Body::Ai { .. }) => "，由 AI 做".into(),
         Some(Body::Program { action, .. }) => format!("，由程式做（動作 {action}）"),
+        Some(Body::Children { open: true, .. }) => "，底下的工作隨時能加，當成你核准結束".into(),
         Some(Body::Children { .. }) => {
             format!("，開了 {FAKE_CHILDREN} 件假的子工作，當成都做完了")
         }
@@ -293,7 +298,7 @@ fn passed(table: &Table, script: &Script, job: &Job, step: usize, run: u64) -> E
     let feeds = table
         .steps
         .iter()
-        .any(|o| matches!(&o.body, Body::Children { from } if *from == s.id));
+        .any(|o| matches!(&o.body, Body::Children { from: Some(from), .. } if *from == s.id));
     let children = feeds.then(|| {
         (1..=FAKE_CHILDREN)
             .map(|i| ChildSpec {

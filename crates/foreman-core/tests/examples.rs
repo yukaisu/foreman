@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use toml::Value;
 
-const EXAMPLES: [&str; 9] = [
+const EXAMPLES: [&str; 10] = [
     "code-change.toml",
     "criteria-demo.toml",
     "demo-gates.toml",
@@ -19,6 +19,7 @@ const EXAMPLES: [&str; 9] = [
     "leftovers-demo.toml",
     "next-mockup/demo-gates.toml",
     "next/demo-gates.toml",
+    "open-children.toml",
     "umbrella.toml",
 ];
 
@@ -138,6 +139,7 @@ fn examples_use_every_field_of_the_format() {
     want("program", table::FORMAT4_PROGRAM_KEYS);
     want("step", table::FORMAT4_STEP_KEYS);
     want("pick", table::PICK_KEYS);
+    want("children", table::FORMAT12_CHILDREN_KEYS);
     assert!(
         expected.len() > 20,
         "格式只有 {} 個欄位，不對勁",

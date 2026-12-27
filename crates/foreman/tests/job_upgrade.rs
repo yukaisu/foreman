@@ -2239,6 +2239,42 @@ fn undo_refuses_after_an_outside_action_or_children_in_the_new_version() {
     assert_eq!(dump(&r), snapshot);
 }
 
+/// 停在開著的子工作格的那件這一版還不能換：AI 說要換會被檢查退回重判，說照舊版走就走完，不卡住整次改版。
+#[test]
+fn a_job_on_an_open_children_step_stays_on_the_old_version() {
+    let open = |title: &str| {
+        format!(
+            "format = 12\nname = \"u\"\ntitle = \"{title}\"\n\n[[step]]\nid = \"kids\"\nkind = \"children\"\nopen = true\n"
+        )
+    };
+    let r = rig("upgrade-open-children");
+    let ai = r.ai();
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&open("第一版"), false);
+    let job = r.open(&open("第一版"));
+    let before = r.row(job).job;
+    assert!(
+        matches!(before.status, Status::WaitingChildren { open: true, .. }),
+        "{:?}",
+        before.status
+    );
+    let (up, _) = opened(&r.publish(&open("第二版"), false));
+    ai.borrow_mut().answers.extend([
+        answer(vec![one(job, "move_on", None)]),
+        answer(vec![one(job, "keep_old", None)]),
+    ]);
+    through(&r, &ai, up);
+    assert!(finished(&r, up));
+    assert!(ai.borrow().answers.is_empty(), "要換的那份沒被退回重判");
+    let input = input_of(&ai, up);
+    assert!(
+        input.contains("管著底下的工作，離開這格之前不能換版"),
+        "題目沒說它為什麼只剩照舊版走：{input}"
+    );
+    assert_eq!(r.row(job).job, before, "那件一動也沒動");
+    assert_eq!(version_now(&r, job), 1);
+}
+
 /// 這件現在「從何時開始等你」。
 fn waiting_since(r: &Rig, job: JobId) -> Option<i64> {
     r.conn()

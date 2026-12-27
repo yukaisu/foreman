@@ -590,6 +590,9 @@ fn status_words(status: &Status, name: &dyn Fn(&usize) -> String) -> String {
             };
             format!("停在 {} 等人：{why}", name(step))
         }
+        Status::WaitingChildren {
+            step, open: true, ..
+        } => format!("在 {} 管著底下的工作，離開這格之前不能換版", name(step)),
         Status::WaitingChildren { step, .. } => format!("在 {} 等子工作", name(step)),
         Status::Halted { step } => format!("在 {} 被停下（移出本週）", name(step)),
         Status::Done => "做完了".to_string(),
