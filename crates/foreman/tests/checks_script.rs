@@ -266,8 +266,7 @@ impl Site {
 }
 
 fn said(out: &Output) -> String {
-    let text = [out.stdout.clone(), out.stderr.clone()].concat();
-    String::from_utf8(text).unwrap()
+    String::from_utf8_lossy(&[&out.stdout[..], &out.stderr].concat()).into_owned()
 }
 
 fn real_node() -> String {
@@ -1347,8 +1346,8 @@ fn several_red_steps_are_all_named_or_nothing_is_reported() {
         assert_eq!(job.red(), [every.clone(), vec!["foreman/a"]].concat());
         assert_eq!(job.ran.code, Some(1));
     }
-    // 一行都沒寫、只寫了一行、寫了一行卻說成功：都不能回報。讀跳過名單也用同一句，讀到那份時照常做。
-    for broken in ["exit 2", "head -n 1; exit 2", "exit 0"] {
+    // 一行都沒寫、寫了兩行（行數夠）卻說失敗、一行都沒寫卻說成功：都不能回報。讀跳過名單也用同一句，讀到那份時照常做。
+    for broken in ["exit 2", "head -n 2; exit 2", "exit 0"] {
         let text = format!(
             "#!/bin/sh\ncase \"$1\" in '!seen[$0]++') [ -e \"$LOG.once\" ] && {{ {broken}; }}; touch \"$LOG.once\" ;; esac\nexec /usr/bin/awk \"$@\"\n"
         );
@@ -1381,6 +1380,16 @@ fn a_name_written_twice_on_the_leave_list_counts_once() {
     assert_eq!(job.attempt.report.unwrap().skipped, [LEFT[0]]);
 }
 
+/// 測試中途失敗也不留下還在跑的程式。
+struct Stop(std::process::Child);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// 跑到一半被停掉（逾時、排鎖排太久）：已經印的看得到，才分得出是在排隊還是卡住；步驟留下的背景程式不會讓它等下去。
 #[test]
 fn a_job_shows_its_output_while_running() {
@@ -1392,7 +1401,7 @@ fn a_job_shows_its_output_while_running() {
     let path = std::env::var("PATH").unwrap();
     let start = || {
         let out = std::fs::File::create(&said).unwrap();
-        Command::new("bash")
+        let child = Command::new("bash")
             .arg(s.repo().join("scripts/checks.sh"))
             .env("PATH", format!("{}:{path}", s.dir.join("bin").display()))
             .env("REAL_NODE", real_node())
@@ -1404,7 +1413,8 @@ fn a_job_shows_its_output_while_running() {
             .stdout(out.try_clone().unwrap())
             .stderr(out)
             .spawn()
-            .unwrap()
+            .unwrap();
+        Stop(child)
     };
     let mut child = start();
     let read = || std::fs::read_to_string(&said).unwrap();
@@ -1417,9 +1427,9 @@ fn a_job_shows_its_output_while_running() {
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let kill = Command::new("kill").arg(child.id().to_string()).status();
+    let kill = Command::new("kill").arg(child.0.id().to_string()).status();
     assert!(kill.unwrap().success());
-    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert_eq!(child.0.wait().unwrap().code(), Some(143));
     assert!(read().contains("被叫停了"), "{}", read());
 
     s.write(
@@ -1428,10 +1438,11 @@ fn a_job_shows_its_output_while_running() {
     );
     s.write("scripts/test-parallel.sh", JOB_TESTS_SH);
     let since = std::time::Instant::now();
-    assert_eq!(start().wait().unwrap().code(), Some(0), "{}", read());
+    let code = start().0.wait().unwrap().code();
     let took = since.elapsed().as_secs();
     let left = std::fs::read_to_string(s.dir.join("calls.log.left")).unwrap();
     let _ = Command::new("kill").arg(left.trim()).output();
+    assert_eq!(code, Some(0), "{}", read());
     assert!(took < 30, "被留下的背景程式卡住");
     let said = read();
     let after = said.split("---- 控制程式行數").nth(1).expect(&said);
@@ -1463,21 +1474,8 @@ fn broken_characters_do_not_hide_the_reason() {
     );
     assert_ne!(tests, JOB_TESTS_SH);
     s.write("scripts/test-parallel.sh", &tests);
-    let report = s.dir.join("report.json");
-    let path = std::env::var("PATH").unwrap();
-    let out = Command::new("bash")
-        .arg(s.repo().join("scripts/checks.sh"))
-        .env("PATH", format!("{}:{path}", s.dir.join("bin").display()))
-        .env("REAL_NODE", real_node())
-        .env("LOG", s.dir.join("calls.log"))
-        .env("T", "101 - -")
-        .env("LC_ALL", "C.UTF-8")
-        .env_remove(check_report::ONLY_ENV)
-        .env_remove(check_report::CHECKS_ENV)
-        .env(check_report::REPORT_ENV, &report)
-        .output()
-        .unwrap();
-    let tail = check_run::tail(&String::from_utf8_lossy(&out.stdout));
+    let job = s.job(None, "101 - -", &[("LC_ALL", "C.UTF-8")]);
+    let tail = check_run::tail(&job.ran.all);
     assert!(
         tail.contains("panicked: 前半") && tail.contains("真正的原因"),
         "{tail}"
