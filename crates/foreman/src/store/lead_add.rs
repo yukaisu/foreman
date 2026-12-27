@@ -340,23 +340,23 @@ fn projects(conn: &Connection, row: &JobRow) -> Result<Vec<String>, StoreError> 
     Ok(all.collect::<Result<_, _>>()?)
 }
 
-/// `names` 裡現在開不了改程式的：沒登記、還沒查過跑不跑得起來。跟開的時候擋的是同一個判斷（`probe::not_ready`），
+/// `names` 裡現在開不了改程式的：沒登記、還沒查過跑得起來。跟開的時候擋的是同一個判斷（`probe::not_ready`），
 /// 題目先講，AI 才不會照填、整批不加。會改程式的一種都沒發布時是空的。
+/// 步驟表讀不懂的跳過、查的結果讀不懂的當成開不了：真的去加時會再擋一次，不該因此整份題目組不出來、AI 叫不起來。
 fn no_code(conn: &Connection, kinds: &Kinds, names: &[String]) -> Result<Vec<String>, StoreError> {
     let mut tables = Vec::new();
     for (kind, _) in kinds {
         if let Some(s) = current_table(conn, kind)? {
-            let frozen = snapshot::thaw(&s.fingerprint, s.body.as_bytes());
-            tables.push(frozen.map_err(StoreError::BadSnapshot)?.table);
+            tables.extend(snapshot::thaw(&s.fingerprint, s.body.as_bytes()).map(|f| f.table));
         }
     }
     tables.retain(probe::opens_workspace);
     let mut all = Vec::new();
     for name in names {
-        let check = probe::read(conn, name)?;
+        let check = probe::read(conn, name);
         let blocked = |t| match &check {
-            None => true,
-            Some(c) => probe::not_ready(name, c, t).is_some(),
+            Ok(Some(c)) => probe::not_ready(name, c, t).is_some(),
+            Ok(None) | Err(_) => true,
         };
         if tables.iter().any(blocked) {
             all.push(name.clone());

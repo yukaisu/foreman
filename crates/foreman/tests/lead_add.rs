@@ -889,6 +889,14 @@ fn it_is_told_where_code_cannot_be_changed_yet() {
     };
     let argus = || vec!["argus".to_string()];
     assert_eq!(told(w.lead), (argus(), argus()));
+    // 真的帶進題目。
+    let add = || {
+        let r = readable(w.reader().job(w.lead).unwrap().unwrap());
+        let (lead, _) = brief(&w.reader(), NOW, &r, PROMPT).unwrap();
+        lead.may_add.unwrap()
+    };
+    assert_eq!(add().projects, ["foreman", "argus"]);
+    assert_eq!(add().no_code, argus());
     let there = |table| vec![ok(table, &[("專案", "argus")])];
     for table in ["code-change", "small-fix"] {
         let jobs = w.jobs();
@@ -908,4 +916,17 @@ fn it_is_told_where_code_cannot_be_changed_yet() {
     assert_eq!(told(nowhere), (vec![], vec!["不分專案".to_string()]));
     mark_checked(&w.db, "argus");
     assert_eq!(told(w.lead), (argus(), vec![]));
+    // 查的結果、步驟表讀不懂：題目照樣組得出來。
+    let sql = |s: &str| {
+        let conn = rusqlite::Connection::open(&w.db).unwrap();
+        assert_eq!(conn.execute(s, []).unwrap(), 1, "{s}");
+    };
+    sql("UPDATE projects SET check_found = '[3]' WHERE name = 'argus'");
+    assert_eq!(add().no_code, argus());
+    mark_checked(&w.db, "argus");
+    sql(
+        "UPDATE snapshots SET body = CAST(replace(CAST(body AS TEXT), '\"snapshot\":1', '\"snapshot\":99') AS BLOB) \
+         WHERE fingerprint = (SELECT v.fingerprint FROM table_versions v WHERE v.name = 'small-fix')",
+    );
+    assert!(add().no_code.is_empty());
 }

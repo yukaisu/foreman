@@ -240,7 +240,7 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
         let names = add.no_code.join("、");
         let _ = writeln!(
             text,
-            "\n改程式的（小修也算）現在還不能開在：{names}。那個專案還沒登記，或還沒查過跑不跑得起來，要使用者處理；真的要改就寫在判斷裡。其他種類照樣加得了。"
+            "\n改程式的（小修也算）現在還不能開在：{names}。要等使用者登記好專案、查過跑得起來；缺的是改那裡的程式，就寫在判斷裡。這只擋改程式的種類。"
         );
     }
 }
