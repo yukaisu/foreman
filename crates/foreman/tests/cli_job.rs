@@ -2765,15 +2765,15 @@ fn taking_the_mark_off_under_a_ticked_lead_does_not_promise_a_stop() {
         let stops = o.first().contains("計畫照舊停下等使用者核准");
         assert_eq!(stops, !ticked, "{}", o.out);
 
-        // 走到核准計畫、還沒審過（直接改狀態）：拿掉也過不了，勾沒勾都要說會停。
+        // 走到核准計畫、還沒審過、那一關的條件也不成立（直接改狀態）：拿掉也過不了，勾沒勾都要說會停。
         let conn = rusqlite::Connection::open(&p.db).unwrap();
         ok(&["job", "hold-plan", "2", "--seen", &seen(), "--why", "先看"]);
-        let gate = "UPDATE jobs SET state = json_set(state, '$.status', \
+        let gate = "UPDATE jobs SET state = json_set(state, '$.facts.risk', 'low', '$.status', \
              json('{\"kind\":\"waiting_you\",\"step\":2,\"run\":1,\"why\":{\"kind\":\"gate\"}}')), version = version + 1 WHERE id = 2";
         conn.execute(gate, []).unwrap();
         let o = ok(&["job", "hold-plan", "2", "--seen", &seen(), "--off"]);
         let line = o.first();
-        assert!(line.contains("計畫照舊停下等使用者核准"), "{line}");
+        assert!(line.contains("；計畫照舊停下等使用者核准"), "{line}");
     }
 }
 
