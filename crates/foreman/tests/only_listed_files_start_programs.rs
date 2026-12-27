@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// （檔、為什麼可以）。
 const LISTED: &[(&str, &str)] = &[
+    ("access.rs", "叫 crontab -l，走 run_limited"),
     ("claude_versions.rs", "問版本，走 run_limited"),
     ("cmd_claude_check.rs", "升版檢查，在背景那條執行緒"),
     ("cmd_service.rs", "另一個指令（裝服務），不在巡查裡"),

@@ -2,7 +2,13 @@
 //! 有事就開提醒（`ALERT_TIMER`），好了自己收。要盯哪些寫在本機的 `~/.config/foreman/timers.toml`，不寫在程式裡；
 //! 每一欄的意思見 README〈盯你電腦的定時工作〉。
 //!
-//! 三塊：`load` 讀清單；`judge` 判一件（不碰檔、不看時鐘）；`TimerWatch::patrol` 巡查，跟資料檔裡開著的比，有差才寫。
+//! 清單有兩種段落：`[[timer]]` 盯一件定時工作；`[[errors]]` 盯一份「出錯才加一行」的紀錄（編輯器裡的檢查程式自己壞掉時寫的），
+//! 同一支短時間內一直出錯才說。
+//!
+//! 三塊：`load` 讀清單；`judge`、`judge_errors` 判一件（不碰檔、不看時鐘）；`TimerWatch::patrol` 巡查，跟資料檔裡開著的比，有差才寫。
+//!
+//! 巡查那一塊也給 `access.rs` 用（多了沒認過的登入鑰匙），兩邊各一個 `TimerWatch`、各一條執行緒，差別寫在 `About`：
+//! 紀錄檔的硬碟卡住不會讓鑰匙那邊停盯。
 //!
 //! 讀清單與紀錄檔在另一條執行緒：紀錄檔可能在沒接上的硬碟，讀它卡住時巡查不能跟著停。
 //!
@@ -13,8 +19,11 @@
 //! - 做到一半停掉的那輪會跟下一輪混成一輪：下一輪少了 `need` 時可能判成沒事，前一輪印過 `bad` 時會多亮一輪。
 //! - 一直寫、從不收尾也不停的一直算還在跑；一輪超過 `TAIL` 又少了 `need` 的判沒事（只看得到後半）。
 //! - 紀錄裡先印收尾那行、之後還接著做事的，連壞幾天時提醒每輪會先消失一下再亮。
+//! - `[[errors]]` 的那支壞了、但一直沒人用到，次數湊不滿就不說；紀錄檔剛換新檔時次數從頭算。
 //! - 關機很久再開，間隔比 `GRACE` 長的那幾件可能誤亮到下一次跑完。
 
+use crate::access::shown;
+use crate::cmd_job::args::moment;
 use crate::read_file::{RUN_FILE_MAX, Tail, read_linked, tail, text};
 use crate::store::read::Reader;
 use crate::store::{ALERT_TIMER, Millis};
@@ -39,6 +48,9 @@ pub const TAIL: u64 = 64 << 10;
 pub const WRITING: Millis = 15 * 60_000;
 /// 暫停檔寫的時間最遠收到多久以後（毫秒）：寫錯成很久以後的不能讓它一直不判。
 const PAUSE_MAX: Millis = 24 * 60 * 60_000;
+/// `[[errors]]` 一則最多寫幾支、一支的名字最多幾個字：頁頂那行放不下更多。
+const SHOW: usize = 3;
+const NAME_CHARS: usize = 40;
 const FORMAT: u32 = 1;
 
 const NO_LIST_FIX: &str = "請編輯器裡的 AI 照 README〈盯你電腦的定時工作〉";
@@ -53,6 +65,15 @@ struct File {
     format: u32,
     #[serde(default, rename = "timer")]
     timers: Vec<Timer>,
+    #[serde(default)]
+    errors: Vec<Errors>,
+}
+
+/// 讀懂的清單。
+#[derive(Debug, Clone)]
+pub struct List {
+    pub timers: Vec<Timer>,
+    pub errors: Vec<Errors>,
 }
 
 /// 清單的一段 `[[timer]]`。打錯字的欄位要擋：略過等於默默少盯。
@@ -86,12 +107,27 @@ pub struct Timer {
     pub fix: String,
 }
 
+/// 清單的一段 `[[errors]]`：出錯才加一行的紀錄檔，一行用 tab 隔開：帶時差的時間、哪一支、給人看的名字、原因。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Errors {
+    /// 提醒的 `subject`；跟 `[[timer]]` 的合起來不能重複。
+    pub key: String,
+    pub name: String,
+    pub file: PathBuf,
+    /// 同一支在 `within_minutes` 內滿幾次才說。
+    pub times: u32,
+    pub within_minutes: u32,
+    pub impact: String,
+    pub fix: String,
+}
+
 fn one() -> u32 {
     1
 }
 
 /// 讀清單。檔不在回 `None`；讀不懂回錯，寫哪個檔、哪裡錯。TOML 本身讀不懂一次只說第一個錯；讀得懂之後的一次全列。
-pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Timer>>, String> {
+pub fn load(file: &Path, home: &Path) -> Result<Option<List>, String> {
     let at = file.display();
     let text = match read_linked(file, RUN_FILE_MAX).and_then(text) {
         Ok(t) => t,
@@ -112,56 +148,103 @@ pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Timer>>, String> {
         ));
     }
     let (mut keys, mut wrong) = (BTreeSet::new(), Vec::new());
-    for t in &mut parsed.timers {
+    let timers = parsed.timers.iter_mut().map(|t| {
         let mut bad = t.settle_paths(home);
         bad.extend(t.problems());
-        if !keys.insert(t.key.clone()) {
+        (t.key.clone(), bad)
+    });
+    let errors = parsed.errors.iter_mut().map(|e| {
+        let mut bad: Vec<String> = settle("file", &mut e.file, home).into_iter().collect();
+        bad.extend(e.problems());
+        (e.key.clone(), bad)
+    });
+    for (key, mut bad) in timers.chain(errors) {
+        if !keys.insert(key.clone()) {
             bad.push("key 跟前面的重複".to_string());
         }
-        wrong.extend(bad.iter().map(|why| format!("「{}」的 {why}", t.key)));
+        wrong.extend(bad.iter().map(|why| format!("「{key}」的 {why}")));
     }
     if wrong.is_empty() {
-        Ok(Some(parsed.timers))
+        Ok(Some(List {
+            timers: parsed.timers,
+            errors: parsed.errors,
+        }))
     } else {
         Err(format!("{at}：{}", wrong.join("；")))
     }
 }
 
+/// `~/` 開頭的換成家目錄底下；換完還不是絕對路徑的回錯。
+fn settle(field: &str, path: &mut PathBuf, home: &Path) -> Option<String> {
+    if let Ok(rest) = path.strip_prefix("~") {
+        *path = home.join(rest);
+    }
+    (!path.is_absolute()).then(|| format!("{field} 要寫絕對路徑或 ~/ 開頭"))
+}
+
+/// 兩種段落都有的：`key` 用的字、給人看的三句不能空、次數與分鐘不能是 0。
+fn basics(key: &str, texts: [&str; 3], counts: [(&str, u32); 2]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    if key.is_empty() || !key.chars().all(plain) {
+        wrong.push("key 只能用英文字母、數字與 -".to_string());
+    }
+    for (field, text) in ["name", "impact", "fix"].into_iter().zip(texts) {
+        if text.trim().is_empty() {
+            wrong.push(format!("{field} 是空的"));
+        }
+    }
+    for (field, n) in counts {
+        if n == 0 {
+            wrong.push(format!("{field} 不能是 0"));
+        }
+    }
+    wrong
+}
+
+/// 頁頂那一整行。
+fn words(name: &str, what: &str, impact: &str, fix: &str, file: &Path) -> String {
+    format!("{name}：{what}{impact}{fix}（紀錄檔：{}）", file.display())
+}
+
+impl Errors {
+    fn problems(&self) -> Vec<String> {
+        basics(
+            &self.key,
+            [&self.name, &self.impact, &self.fix],
+            [
+                ("times", self.times),
+                ("within_minutes", self.within_minutes),
+            ],
+        )
+    }
+
+    fn words(&self, what: &str) -> String {
+        words(&self.name, what, &self.impact, &self.fix, &self.file)
+    }
+}
+
 impl Timer {
-    /// `~/` 開頭的換成家目錄底下；換完還不是絕對路徑的回錯。
     fn settle_paths(&mut self, home: &Path) -> Vec<String> {
-        let mut wrong = Vec::new();
         let paths = [
             ("file", Some(&mut self.file)),
             ("pause_file", self.pause_file.as_mut()),
         ];
-        for (field, path) in paths {
-            let Some(path) = path else { continue };
-            if let Ok(rest) = path.strip_prefix("~") {
-                *path = home.join(rest);
-            }
-            if !path.is_absolute() {
-                wrong.push(format!("{field} 要寫絕對路徑或 ~/ 開頭"));
-            }
-        }
-        wrong
+        paths
+            .into_iter()
+            .filter_map(|(field, path)| settle(field, path?, home))
+            .collect()
     }
 
     fn problems(&self) -> Vec<String> {
-        let mut wrong = Vec::new();
-        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
-        if self.key.is_empty() || !self.key.chars().all(plain) {
-            wrong.push("key 只能用英文字母、數字與 -".to_string());
-        }
-        for (field, text) in [
-            ("name", &self.name),
-            ("impact", &self.impact),
-            ("fix", &self.fix),
-        ] {
-            if text.trim().is_empty() {
-                wrong.push(format!("{field} 是空的"));
-            }
-        }
+        let mut wrong = basics(
+            &self.key,
+            [&self.name, &self.impact, &self.fix],
+            [
+                ("stale_minutes", self.stale_minutes),
+                ("bad_rounds", self.bad_rounds),
+            ],
+        );
         // 空字串什麼都比得到，空的一組永遠湊不到。
         let blank = |words: &[String]| words.iter().any(|w| w.trim().is_empty());
         for (field, hit) in [
@@ -174,29 +257,14 @@ impl Timer {
                 wrong.push(format!("{field} 裡有空的"));
             }
         }
-        for (field, n) in [
-            ("stale_minutes", self.stale_minutes),
-            ("bad_rounds", self.bad_rounds),
-        ] {
-            if n == 0 {
-                wrong.push(format!("{field} 不能是 0"));
-            }
-        }
         if self.bad_rounds > 1 && self.ok.is_empty() {
             wrong.push("bad_rounds 大於 1 時要寫 ok，不然分不出一輪一輪".to_string());
         }
         wrong
     }
 
-    /// 頁頂那一整行。
     fn words(&self, what: &str) -> String {
-        format!(
-            "{}：{what}{}{}（紀錄檔：{}）",
-            self.name,
-            self.impact,
-            self.fix,
-            self.file.display()
-        )
+        words(&self.name, what, &self.impact, &self.fix, &self.file)
     }
 }
 
@@ -208,8 +276,21 @@ pub enum State {
     Good,
     /// 還在寫這一輪：不開也不收。
     Running,
-    /// 不對，與要說的那句。
+    /// 不對，與要說的那句；連續滿 `GRACE` 才說。
     Bad(String),
+    /// 不對，馬上說：等了也不會自己好的，或判的時候已經看了一段時間。
+    Now(String),
+}
+
+impl State {
+    /// 把要說的那句換成整行。
+    fn map(self, whole: impl FnOnce(&str) -> String) -> State {
+        match self {
+            State::Bad(what) => State::Bad(whole(&what)),
+            State::Now(what) => State::Now(whole(&what)),
+            fine @ (State::Good | State::Running) => fine,
+        }
+    }
 }
 
 fn failed() -> State {
@@ -311,6 +392,79 @@ fn check(t: &Timer, now: Millis) -> State {
     }
 }
 
+/// 照出錯紀錄檔尾端的字判：同一支在 `within_minutes` 內滿 `times` 次就馬上說，那段時間本身就是緩衝。
+/// 讀不懂的行跳過；有字卻一行都讀不懂是紀錄檔的寫法變了。
+pub fn judge_errors(e: &Errors, text: &str, now: Millis) -> State {
+    let from = now.saturating_sub(Millis::from(e.within_minutes) * 60_000);
+    let (mut any, mut read) = (false, false);
+    // 哪一支 → （給人看的名字, 次數）。
+    let mut count: BTreeMap<&str, (&str, u32)> = BTreeMap::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        any = true;
+        let mut cells = line.split('\t');
+        let at = cells.next().and_then(|t| moment(t.trim()).ok());
+        let which = cells.next().map(str::trim).filter(|w| !w.is_empty());
+        let (Some(at), Some(which)) = (at, which) else {
+            continue;
+        };
+        read = true;
+        if (from..=now).contains(&at) {
+            let name = cells.next().map(str::trim).filter(|n| !n.is_empty());
+            let entry = count.entry(which).or_default();
+            *entry = (name.unwrap_or(which), entry.1 + 1);
+        }
+    }
+    if any && !read {
+        return errors_unread("看不懂它的寫法");
+    }
+    // 兩支同名的寫一次就好；先去重複再截短，前面一樣的兩支才不會併成一支。
+    let names: BTreeSet<&str> = count
+        .into_values()
+        .filter(|(_, n)| *n >= e.times)
+        .map(|(name, _)| name)
+        .collect();
+    if names.is_empty() {
+        return State::Good;
+    }
+    let more = match names.len().saturating_sub(SHOW) {
+        0 => String::new(),
+        n => format!("、另外還有 {n} 支，"),
+    };
+    let names: Vec<String> = names
+        .into_iter()
+        .take(SHOW)
+        .map(|name| {
+            let name: String = name.chars().take(NAME_CHARS).collect();
+            format!("「{}」", shown(&name))
+        })
+        .collect();
+    State::Now(format!(
+        "{}{more}{} 分鐘內出錯 {} 次以上。",
+        names.join("、"),
+        e.within_minutes,
+        e.times
+    ))
+}
+
+fn errors_unread(why: &str) -> State {
+    State::Bad(format!("紀錄檔讀不了（{why}），不知道有沒有在出錯。"))
+}
+
+/// 讀一份出錯紀錄再判。檔不在是還沒出過錯；連資料夾都不在，多半是路徑寫錯。
+fn check_errors(e: &Errors, now: Millis) -> State {
+    match tail(&e.file, TAIL) {
+        Ok(got) => judge_errors(e, &String::from_utf8_lossy(&got.bytes), now),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            if e.file.parent().is_some_and(Path::is_dir) {
+                State::Good
+            } else {
+                errors_unread("放它的資料夾不在")
+            }
+        }
+        Err(err) => errors_unread(&err.to_string()),
+    }
+}
+
 // ---- 巡查 ----
 
 /// 看一次的結果。
@@ -339,23 +493,44 @@ fn look(list: &Path, home: &Path, now: Millis) -> Seen {
         Err(why) => Seen::BadList(format!(
             "定時工作的清單讀不懂，改好之前沒在盯：{why}。{NO_LIST_FIX}改。"
         )),
-        Ok(Some(timers)) => {
-            let each = timers.iter().map(|t| {
-                let state = match check(t, now) {
-                    State::Bad(what) => State::Bad(t.words(&what)),
-                    fine => fine,
-                };
+        Ok(Some(list)) => {
+            let timers = list.timers.iter().map(|t| {
+                let state = check(t, now).map(|what| t.words(what));
                 (t.key.clone(), state)
             });
-            Seen::Each(each.collect())
+            let errors = list.errors.iter().map(|e| {
+                let state = check_errors(e, now).map(|what| e.words(what));
+                (e.key.clone(), state)
+            });
+            Seen::Each(timers.chain(errors).collect())
         }
     }
 }
 
+/// 盯的是哪一種東西：提醒的種類、執行緒的名字、印錯誤時怎麼稱呼、卡住時頁頂那句。
+#[derive(Debug)]
+pub struct About {
+    pub kind: &'static str,
+    pub thread: &'static str,
+    pub what: &'static str,
+    /// 「讀不了…的提醒」中間那個稱呼。
+    pub name: &'static str,
+    pub stuck: &'static str,
+}
+
+const TIMERS: About = About {
+    kind: ALERT_TIMER,
+    thread: "timer-watch",
+    what: "定時工作的紀錄檔",
+    name: "定時工作",
+    stuck: STUCK_TEXT,
+};
+
 /// 巡查用的那一塊。清單本身的事（不在、讀不懂、卡住）共用一則，`subject` 是空字串。
 pub struct TimerWatch {
     db: PathBuf,
-    /// `None`：資料檔不在預設位置（測試環境、測試），不看這台的定時工作。
+    about: &'static About,
+    /// `None`：資料檔不在預設位置（測試環境、測試），不看這台電腦的。
     look: Option<Look>,
     going: Option<Receiver<Seen>>,
     next: Option<Instant>,
@@ -378,8 +553,14 @@ impl TimerWatch {
 
     /// 測試換掉「看一次」用。
     pub fn with(db: &Path, look: Option<Look>) -> TimerWatch {
+        TimerWatch::about(db, look, &TIMERS)
+    }
+
+    /// 盯別種東西。
+    pub fn about(db: &Path, look: Option<Look>, about: &'static About) -> TimerWatch {
         TimerWatch {
             db: db.to_path_buf(),
+            about,
             look,
             going: None,
             next: None,
@@ -410,7 +591,7 @@ impl TimerWatch {
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 (self.going, self.lost, news) = (None, true, true);
-                lines.push("看定時工作的紀錄檔看到一半程式自己出錯，會再試".to_string());
+                lines.push(format!("看{}看到一半程式自己出錯，會再試", self.about.what));
             }
         }
         if self.next.is_none_or(|t| at >= t) {
@@ -419,7 +600,7 @@ impl TimerWatch {
             if (self.lost || self.busy()) && at.duration_since(since) >= STUCK {
                 // 中間斷了一段沒看，不算連續。
                 self.bad_since.clear();
-                let want = BTreeMap::from([(String::new(), STUCK_TEXT.to_string())]);
+                let want = BTreeMap::from([(String::new(), self.about.stuck.to_string())]);
                 let unwritten = self.hand_over(want, &|_| true, tell);
                 news |= !unwritten.is_empty();
                 lines.extend(unwritten);
@@ -427,14 +608,14 @@ impl TimerWatch {
             if !self.busy() {
                 let (send, back) = mpsc::channel();
                 let started = std::thread::Builder::new()
-                    .name("timer-watch".to_string())
+                    .name(self.about.thread.to_string())
                     // 收的那頭先走了（控制程式停下）也沒關係：整支程式跟著結束。
                     .spawn(move || drop(send.send(look(now))));
                 match started {
                     Ok(_) => self.going = Some(back),
                     Err(e) => {
                         (self.lost, news) = (true, true);
-                        lines.push(format!("看不了定時工作的紀錄檔，會再試：{e}"));
+                        lines.push(format!("看不了{}，會再試：{e}", self.about.what));
                     }
                 }
             }
@@ -472,6 +653,11 @@ impl TimerWatch {
                 State::Running => {
                     keep.insert(key);
                 }
+                // 多了一把鑰匙這種，等 20 分鐘沒有好處。
+                State::Now(text) => {
+                    self.bad_since.remove(&key);
+                    want.insert(key, text);
+                }
                 State::Bad(text) => {
                     let since = *self.bad_since.entry(key.clone()).or_insert(at);
                     if at.duration_since(since) >= GRACE {
@@ -492,9 +678,9 @@ impl TimerWatch {
         keep: &dyn Fn(&str) -> bool,
         tell: Tell,
     ) -> Vec<String> {
-        let open = match Reader::open(&self.db).and_then(|r| r.open_alerts(ALERT_TIMER)) {
+        let open = match Reader::open(&self.db).and_then(|r| r.open_alerts(self.about.kind)) {
             Ok(open) => open,
-            Err(e) => return vec![format!("讀不了定時工作的提醒開著哪些：{e}")],
+            Err(e) => return vec![format!("讀不了{}的提醒開著哪些：{e}", self.about.name)],
         };
         let mut lines = Vec::new();
         for (subject, raw) in open {

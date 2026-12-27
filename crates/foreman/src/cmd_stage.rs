@@ -59,8 +59,9 @@ pub fn listed(remote: &str) -> bool {
 }
 
 /// 開發版不碰正式那份，明寫 `--db` 也一樣：它把下指令的人都當成你本人（`who::test_as`），開了就能替你核准，
-/// 也會把那份升級到正式版打不開。`Writer` 開檔前叫；不經過 `Writer` 就動得到它的四個指令自己另外叫：
-/// `run`、`claude-check`（寫旁邊的 `-claude`）、`selfcheck`（結果交給開著的控制程式去寫）、`backup`（會擠掉舊的備份）。正式建置一律准。
+/// 也會把那份升級到正式版打不開。`Writer` 開檔前叫；不經過 `Writer` 就動得到它的五個指令自己另外叫：
+/// `run`、`claude-check`（寫旁邊的 `-claude`）、`selfcheck`（結果交給開著的控制程式去寫）、`backup`（會擠掉舊的備份）、
+/// `access accept`（寫旁邊那份認得的名單）。正式建置一律准。
 pub fn refuse_real_db(db: &Path) -> Result<(), String> {
     #[cfg(debug_assertions)]
     if is_one_of(db, &real_dbs()) {

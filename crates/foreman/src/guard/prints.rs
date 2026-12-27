@@ -75,9 +75,9 @@ const MAX_SEEN: usize = 20_000;
 const CACHES: [&str; 2] = ["__pycache__", ".ruff_cache"];
 
 /// 控制程式與工人照名字找的程式（`bash`、`sh` 是檢查腳本開頭那行與工人用的，`kill` 是查專案到時間時收掉腳本用的，
-/// `curl` 送通知到 Google Chat 用的）。`src/` 裡多叫一支沒加進來，
+/// `curl` 送通知到 Google Chat 用的，`crontab` 看有沒有多了開機自動執行用的）。`src/` 裡多叫一支沒加進來，
 /// tests/guard_prints.rs 會紅。
-pub const CALLED: [&str; 10] = [
+pub const CALLED: [&str; 11] = [
     "gh",
     "git",
     "gitleaks",
@@ -88,6 +88,7 @@ pub const CALLED: [&str; 10] = [
     "sh",
     "kill",
     "curl",
+    "crontab",
 ];
 
 /// Claude Code 設定檔裡，換模型、換思考強度會動到的那幾項：不看。

@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
-use store_common::{NOW, ticking_clock};
+use store_common::{NO_CRONTAB, NOW, path_with_crontab, ticking_clock};
 use worker_common::{Running, wait_until, wait_until_or};
 
 const MIN: Millis = 60_000;
@@ -32,6 +32,14 @@ fn entry(key: &str, more: &str) -> String {
     format!(
         "[[timer]]\nkey = \"{key}\"\nname = \"澆花\"\nfile = \"~/{key}.log\"\nstale_minutes = 1800\n\
          impact = \"花會乾掉。\"\nfix = \"請人去看。\"\n{more}\n"
+    )
+}
+
+/// 一段 `[[errors]]`。
+fn errors(key: &str, times: u32, within: u32) -> String {
+    format!(
+        "[[errors]]\nkey = \"{key}\"\nname = \"門口的檢查\"\nfile = \"~/water.log\"\ntimes = {times}\n\
+         within_minutes = {within}\nimpact = \"門可能沒鎖。\"\nfix = \"請人去看。\"\n"
     )
 }
 
@@ -295,6 +303,106 @@ fn a_long_record_is_judged_from_its_tail() {
     assert_eq!(r.said(), line(&r, FAILED), "讀得到的後半有 `bad`");
 }
 
+/// 出錯紀錄的一行：`NOW` 之前 `ago` 分鐘，`which` 出錯。
+fn error(ago: Millis, which: &str, name: &str) -> String {
+    let at = NOW - ago * MIN;
+    let (date, clock) = (foreman::taipei::date(at), foreman::taipei::clock(at, at));
+    format!("{date}T{clock}:00+08:00\t{which}\t{name}\t壞了\n")
+}
+
+#[test]
+fn a_check_that_keeps_failing_is_said_at_once() {
+    let mut r = Rig::bare("timer-errors");
+    r.list(&format!("format = 1\n{}", errors("checks", 3, 60)));
+    let want = |who: &str| {
+        let line = format!(
+            "門口的檢查：{who}60 分鐘內出錯 3 次以上。門可能沒鎖。請人去看。（紀錄檔：{}）",
+            r.log().display()
+        );
+        vec![("checks".to_string(), line)]
+    };
+    let lock = want("「門鎖」");
+    let both = want("「窗戶」、「門鎖」");
+    let bare = want("「lock」");
+    let odd = want("「\\u202e鎖\\x1b」");
+    let long = want(&format!("「{}」", "長".repeat(40)));
+    let twice = want(&format!("「{0}」、「{0}」", "長".repeat(40)));
+    let many = want("「a」、「b」、「c」、另外還有 2 支，");
+    assert_eq!(r.look(LOOK), [], "檔不在是還沒出過錯");
+    let e = |ago, which| error(ago, which, if which == "lock" { "門鎖" } else { "窗戶" });
+    for (text, open) in [
+        (String::new(), vec![]),
+        // 不同支各一次、同一支兩次、第三次在一小時以外。
+        (e(3, "lock") + &e(2, "window") + &e(1, "door"), vec![]),
+        (e(61, "lock") + &e(2, "lock") + &e(1, "lock"), vec![]),
+        (e(60, "lock") + &e(2, "lock") + &e(0, "lock"), lock.clone()),
+        // 看不懂的行跳過。
+        (
+            format!(
+                "亂寫\n\n{}沒有欄位\n{}{}",
+                e(3, "lock"),
+                e(2, "lock"),
+                e(1, "lock")
+            ),
+            lock.clone(),
+        ),
+        ((e(2, "lock") + &e(1, "window")).repeat(3), both),
+        // 沒有給人看的名字就用那支的名字。
+        (error(1, "lock", "").repeat(3), bare),
+        // 兩支同名寫一次；怪字元看得見；名字太長、支數太多都截短。
+        (
+            (error(1, "a", "門鎖") + &error(1, "b", "門鎖")).repeat(3),
+            lock.clone(),
+        ),
+        (error(1, "a", "\u{202e}鎖\u{1b}").repeat(3), odd),
+        (error(1, "a", &"長".repeat(50)).repeat(3), long),
+        (
+            ["甲", "乙"]
+                .map(|end| error(1, end, &("長".repeat(40) + end)).repeat(3))
+                .concat(),
+            twice,
+        ),
+        (
+            ["a", "b", "c", "d", "e"]
+                .map(|w| error(1, w, w).repeat(3))
+                .concat(),
+            many,
+        ),
+        // 還沒到的時間不算。
+        (e(-5, "lock").repeat(3), vec![]),
+        // 只看檔尾也數得對。
+        ("x".repeat(70_000) + "\n" + &e(1, "lock").repeat(3), lock),
+        (e(70, "lock").repeat(3), vec![]),
+    ] {
+        r.wrote(&text, 0);
+        assert_eq!(r.look(LOOK), open, "{}", &text[..text.len().min(300)]);
+    }
+}
+
+#[test]
+fn an_error_record_that_cannot_be_read_is_said_after_twenty_minutes() {
+    let mut r = Rig::bare("timer-errors-unread");
+    let list = format!("format = 1\n{}", errors("checks", 3, 60));
+    r.list(&list);
+    let line = |r: &Rig, why: &str, file: &str| {
+        format!(
+            "門口的檢查：紀錄檔讀不了（{why}），不知道有沒有在出錯。門可能沒鎖。請人去看。（紀錄檔：{}）",
+            r.dir.join(file).display()
+        )
+    };
+    r.wrote("壞了\n又壞了\n", 0);
+    assert_eq!(r.look(LOOK), []);
+    assert_eq!(r.look(GRACE - Duration::from_secs(1)), []);
+    assert_eq!(r.said(), line(&r, "看不懂它的寫法", "water.log"));
+    std::fs::remove_file(r.log()).unwrap();
+    assert_eq!(r.said(), "");
+    r.list(&list.replace("~/water.log", "~/none/water.log"));
+    assert_eq!(r.said(), line(&r, "放它的資料夾不在", "none/water.log"));
+    r.list(&list);
+    std::fs::create_dir(r.log()).unwrap();
+    assert!(r.said().contains("紀錄檔讀不了（不是一般的檔"));
+}
+
 /// 切在一行中間：前半截的 `skip` 看不到了，剩的半截不能拿來判。
 #[test]
 fn half_a_line_at_the_cut_is_not_judged() {
@@ -388,7 +496,7 @@ fn a_wrong_list_says_everything_wrong_at_once() {
         load(&file, &dir)
     };
     let one = |more: &str| format!("format = 1\n{}", entry("water", more));
-    let timers = try_load(&one("")).unwrap().unwrap();
+    let timers = try_load(&one("")).unwrap().unwrap().timers;
     assert_eq!(timers[0].file, dir.join("water.log"));
     assert_eq!(timers[0].bad_rounds, 1);
 
@@ -408,6 +516,17 @@ fn a_wrong_list_says_everything_wrong_at_once() {
         (swap("\"water\"", "\"澆 花\""), "key 只能用"),
         (swap("花會乾掉。", ""), "impact 是空的"),
         (one(&entry("water", "")), "key 跟前面的重複"),
+        (one(&errors("water", 3, 60)), "key 跟前面的重複"),
+        (one(&errors("e", 0, 60)), "times 不能是 0"),
+        (one(&errors("e", 3, 0)), "within_minutes 不能是 0"),
+        (
+            one(&errors("e", 3, 60).replace("~/", "")),
+            "file 要寫絕對路徑",
+        ),
+        (
+            one(&errors("e", 3, 60).replace("times", "time")),
+            "unknown field",
+        ),
     ] {
         let why = try_load(&text).unwrap_err();
         assert!(why.contains(want), "{want}：{why}");
@@ -583,6 +702,7 @@ fn run_until(dir: &Path, db: &Path, ready: impl FnMut() -> bool) -> Running {
     let file = std::fs::File::create(&log).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
     c.env("HOME", dir.join("home"))
+        .env("PATH", path_with_crontab(dir, NO_CRONTAB))
         .env("FOREMAN_TEST_AS", "person")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")

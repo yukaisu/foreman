@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use store_common::{NOW, ticking_clock};
+use store_common::{NO_CRONTAB, NOW, path_with_crontab, ticking_clock};
 use worker_common::{Running, wait_until_or};
 
 const MIN: Millis = 60_000;
@@ -292,6 +292,7 @@ fn run_until(dir: &Path, db: &Path, ready: impl FnMut() -> bool) -> Running {
     let file = std::fs::File::create(&log).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
     c.env("HOME", dir.join("home"))
+        .env("PATH", path_with_crontab(dir, NO_CRONTAB))
         .env("FOREMAN_TEST_AS", "person")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")

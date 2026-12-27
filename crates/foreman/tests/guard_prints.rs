@@ -8,6 +8,7 @@
 mod exec_file;
 mod scratch;
 
+use foreman::access::{CRONTAB, Known, known_path, save};
 use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::prints::{
     CALLED, Installed, Keeper, Spot, Stop, Watch, Who, before_path, watch_of,
@@ -227,6 +228,22 @@ fn every_kind_of_place_is_seen() {
                 "服務設定多一個檔",
                 |s| put(&s.home.join(".config/systemd/user/x.service"), "x"),
                 &["user/x.service（多出來的）", "變了 1 處"],
+            ),
+            (
+                "你認得的登入鑰匙名單",
+                |s| {
+                    save(
+                        &known_path(&s.home.join("data/foreman.db")),
+                        Known::default(),
+                    )
+                    .unwrap()
+                },
+                &["foreman.db-known-access.json（多出來的）", "變了 1 處"],
+            ),
+            (
+                "假的 crontab",
+                |s| exec_file::write(&s.home.join("tools/crontab"), "#!/bin/sh\n"),
+                &["crontab"],
             ),
             (
                 "步驟表",
@@ -1187,10 +1204,10 @@ fn every_program_called_by_name_is_looked_up() {
     let mut names = Vec::new();
     walk(&src, &mut names);
     assert!(names.len() >= 4, "掃的地方不對：{names:?}");
-    // 變數帶進去的兩支。
+    // 變數帶進去的三支。
     let service = read_to_string(src.join("worker/service.rs")).unwrap();
     assert!(service.contains(r#"with_programs("systemctl", "systemd-run")"#));
-    names.extend(["systemctl".to_string(), "systemd-run".to_string()]);
+    names.extend(["systemctl", "systemd-run", CRONTAB.program].map(String::from));
     for n in names.iter().filter(|n| !SKIP.contains(&n.as_str())) {
         assert!(CALLED.contains(&n.as_str()), "{n} 要加進 prints::CALLED");
     }

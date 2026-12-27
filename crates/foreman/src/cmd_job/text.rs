@@ -960,12 +960,14 @@ pub fn switched_tail(run: Option<&RunRow>, switched: &[AccountSwitch], now: Mill
     text
 }
 
+/// 控制字元、看不見的字元與會改左右方向的字元。
+pub(crate) fn odd_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+}
+
 /// 別人寫的字給人看之前（終端機、新首頁的面板）：控制字元（含換行、Esc）與看不見的方向字元換成空白。
 pub fn plain(s: &str) -> String {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{61c}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
-    };
     let chars: Vec<char> = s.chars().collect();
     let picture = |c: Option<&char>| {
         c.is_some_and(
@@ -977,7 +979,7 @@ pub fn plain(s: &str) -> String {
         chars[i] == '\u{200d}' && picture(chars[..i].last()) && picture(chars.get(i + 1))
     };
     let clean: String = (chars.iter().enumerate())
-        .map(|(i, c)| if hidden(*c) && !joins(i) { ' ' } else { *c })
+        .map(|(i, c)| if odd_char(*c) && !joins(i) { ' ' } else { *c })
         .collect();
     clean.trim().to_string()
 }
