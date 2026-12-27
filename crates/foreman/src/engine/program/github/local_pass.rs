@@ -13,7 +13,7 @@
 //! 3. 沒改到 `.github/`：GitHub 上的檢查設定，腳本驗不到。
 //! 4. 手上有能用的結果：最近一次整套的結論是過、從那次開跑起沒重新登記過、那次跑的內容跟 PR 這一版一模一樣
 //!    （比 `tree_of`：推之前會把提交壓成一顆，編號不同、內容相同）。
-//! 5. 重問一次 GitHub：還是這一版（換了就等一輪重判），而且沒擋這張 PR（`mergeStateStatus`，不認得的字一律停）。
+//! 5. 重問一次 GitHub：還是這一版、沒有自動檢查的仍一個檢查都沒有（變了就等一輪重判），而且沒擋這張 PR（`mergeStateStatus`，不認得的字一律停）。
 //! 6. 這一版在 PR 留過言。沒有就查金鑰、留言，然後等一輪：查金鑰最久兩分鐘，手上的檢查已經舊了，
 //!    下一輪整個重問、重查一遍才算數。留言認裡面藏的記號，被砍重來、換到合併那格都不會再留一則。
 //!
@@ -57,15 +57,17 @@ impl Gap {
             More::Usual => format!(
                 "GitHub 不會替它跑檢查，重試也一樣：看過改動、確定要合，就自己在 GitHub 上合併，再回這裡{AGAIN}。"
             ),
-            More::Unregistered => {
+            More::Unregistered { reruns: true } => {
                 format!("用 foreman project set 的 --checks 登記檢查腳本，再{AGAIN}。")
             }
+            // 這一格不重跑、之前也沒有整套跑過：按重試一定再停一次。
+            More::Unregistered { reruns: false } => "用 foreman project set 的 --checks 登記檢查腳本，再按〔送回去修〕，會從寫程式那步重走、重跑檢查。".to_string(),
             More::Passed => format!(
                 "處理好再{AGAIN}；看過改動、確定要合，也可以自己在 GitHub 上合併，再{AGAIN}。"
             ),
-            More::Rule => {
-                format!("你有略過這道規則的權限的話，可以自己在 GitHub 上合併，再回這裡{AGAIN}。")
-            }
+            More::Rule => format!(
+                "到 PR 頁看是哪一條規則；要有人審過的，請人在 PR 上按 Approve，再{AGAIN}。你有略過這道規則的權限的話，也可以自己在 GitHub 上合併，再{AGAIN}。"
+            ),
             More::NoResult => format!(
                 "要 AI 改的：按〔送回去修〕，寫上哪裡沒過。不用改的：看過改動，自己在 GitHub 上合併，再回這裡{AGAIN}。"
             ),
@@ -122,7 +124,9 @@ pub(super) fn stand_in(
         Err(why) => {
             let more = match ctx.ws.project.checks {
                 Some(_) => More::Usual,
-                None => More::Unregistered,
+                None => More::Unregistered {
+                    reruns: ctx.action == MERGE,
+                },
             };
             return stop(Some(&no(&why)), more);
         }
@@ -138,13 +142,26 @@ pub(super) fn stand_in(
         return stop(Some(&no(why)), More::NoResult);
     }
     let n = number.to_string();
-    let fields = "headRefOid,mergeStateStatus,comments";
+    let no_checks = matches!(gap, Gap::NoChecks);
+    let fields = if no_checks {
+        "headRefOid,mergeStateStatus,comments,statusCheckRollup"
+    } else {
+        "headRefOid,mergeStateStatus,comments"
+    };
     let v = match gh_json(ctx.gh.call(&["pr", "view", &n, "--json", fields], None)) {
         Ok(v) => v,
         Err(e) => return step(e),
     };
     mark("ci:looked")?;
     if v["headRefOid"] != at {
+        return step(Step::Wait);
+    }
+    // 看完清單之後才冒出檢查：不是「一個都沒有」了，下一輪重判。讀不到也不往下。
+    if no_checks
+        && v["statusCheckRollup"]
+            .as_array()
+            .is_none_or(|a| !a.is_empty())
+    {
         return step(Step::Wait);
     }
     let passed = match &found {
@@ -158,7 +175,7 @@ pub(super) fn stand_in(
         "BEHIND" | "DIRTY" | "UNKNOWN" => return step(Step::Wait),
         state => {
             let rule = state == "BLOCKED";
-            let guess = if rule {
+            let guess = if rule && !no_checks {
                 "，多半是設了「檢查沒過不准合」"
             } else {
                 ""

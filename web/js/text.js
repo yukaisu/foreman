@@ -761,7 +761,7 @@ export function testsNote(t) {
   return parts.length ? `${parts.join('、')}：細節在「檢查結果」分頁` : null;
 }
 
-// 這一版有檢查 GitHub 沒跑、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
+// GitHub 上沒有這一版完整的檢查結果、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
 export const onlyHere = (job) => !!job?.buttons?.B24 && job.pr?.local_only === true;
 export const ONLY_HERE = 'GitHub 上沒有這一版完整的檢查結果，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。原因和檢查了什麼，寫在 PR 的留言。';
 

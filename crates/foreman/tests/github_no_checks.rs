@@ -12,7 +12,7 @@ use foreman::engine::program::message::{LocalRed, PrSaid, ProgramOutcome};
 use foreman::github::fake::Ci as FakeCi;
 use serde_json::{Value, json};
 use std::path::Path;
-use workspace_common::no_machine::{Desk, GATES, ready};
+use workspace_common::no_machine::{Desk, GATES, Scene, ready};
 use workspace_common::{act_with, broken, failed, now_ms, pr_of, sh_git};
 
 const BRANCH: &str = "foreman/1217-1";
@@ -291,28 +291,37 @@ fn a_local_result_that_does_not_count_is_not_used() {
             "沒登記",
             Stops(
                 "這台電腦的檢查結果不能代替：專案沒有登記檢查腳本。\n",
-                "用 foreman project set 的 --checks 登記檢查腳本，再按〔重試〕（有的格子叫〔放行重跑〕）。"
-                    .to_string(),
+                "用 foreman project set 的 --checks 登記檢查腳本，再按〔".to_string(),
             ),
             |r| r.d.checks = None,
         ),
         (
             "GitHub 的規則擋著",
             Stops(
-                "但 GitHub 不讓這張 PR 合（狀態 BLOCKED，多半是設了「檢查沒過不准合」）。\n",
-                "你有略過這道規則的權限的話，可以自己在 GitHub 上合併，再回這裡按〔重試〕（有的格子叫〔放行重跑〕）。"
+                "但 GitHub 不讓這張 PR 合（狀態 BLOCKED）。\n",
+                "到 PR 頁看是哪一條規則；要有人審過的，請人在 PR 上按 Approve，再按〔重試〕"
                     .to_string(),
             ),
-            |r| r.d.site.hub_set(|st| st.faults.merge_state = vec!["BLOCKED".to_string()]),
+            |r| {
+                r.d.site
+                    .hub_set(|st| st.faults.merge_state = vec!["BLOCKED".to_string()])
+            },
         ),
         (
             "草稿",
             Stops("（狀態 DRAFT）。\n", "處理好再按〔重試〕".to_string()),
-            |r| r.d.site.hub_set(|st| st.faults.merge_state = vec!["DRAFT".to_string()]),
+            |r| {
+                r.d.site
+                    .hub_set(|st| st.faults.merge_state = vec!["DRAFT".to_string()])
+            },
         ),
-        ("沒有整套過的", NoResult("最近一次整套檢查沒有過"), |r| {
-            r.d.local = None;
-        }),
+        (
+            "沒有整套過的",
+            NoResult("最近一次整套檢查沒有過"),
+            |r| {
+                r.d.local = None;
+            },
+        ),
         ("內容差一個字", NoResult("不一樣"), |r| {
             r.d.local.as_mut().unwrap().head = r.first.clone();
         }),
@@ -403,6 +412,97 @@ fn touching_the_script_or_dot_github_stops() {
             assert_eq!(broken(r.act(gate)), want);
             r.nothing_sent(gate, name);
         }
+    }
+}
+
+/// 沒登記腳本：等檢查那格不重跑，叫人送回去修；合併那格會重跑，登記好按重試就走得下去。
+#[test]
+fn registering_the_script_leads_somewhere() {
+    let mut r = rig("register");
+    r.d.local = None;
+    let checks = r.d.checks.take();
+    let why = broken(r.act("wait-ci"));
+    let back = "登記檢查腳本，再按〔送回去修〕，會從寫程式那步重走、重跑檢查。";
+    assert!(why.ends_with(back), "{why}");
+    let why = broken(r.act("merge"));
+    let again = "登記檢查腳本，再按〔重試〕（有的格子叫〔放行重跑〕）。";
+    assert!(why.ends_with(again), "{why}");
+    r.d.checks = checks;
+    assert_eq!(pr_of(&r.act("merge")).state, "merged");
+    assert_eq!(r.ran(), 1);
+}
+
+/// PR 開好之後主分支才加了自動檢查：等檢查那格先抓主分支才看得到，停下。抓不到主分支也停下，不當成沒有。
+#[test]
+fn checks_added_to_main_after_the_pr_was_opened_are_seen() {
+    let mut r = rig("late-ci");
+    let ci: &[u8] = b"on: push\n";
+    r.d.site
+        .on_main("ci", &[(".github/workflows/ci.yml", Some(ci))]);
+    let why = broken(r.act("wait-ci"));
+    assert!(why.contains("這個專案有 .github/workflows/"), "{why}");
+    r.nothing_sent("wait-ci", "主分支後來才加");
+
+    // 主分支在遠端上不見了：抓不到，PR 照樣查得到。
+    let mut r = rig("no-fetch");
+    sh_git(&r.d.site.remote, &["update-ref", "-d", "refs/heads/main"]);
+    let why = broken(r.act("wait-ci"));
+    assert!(why.contains("GitHub 上找不到登記的主分支"), "{why}");
+    r.nothing_sent("wait-ci", "抓不到主分支");
+}
+
+/// 同一張 PR 前一版在 GitHub 上有檢查：剛併進主分支的新版還沒出現檢查，不當成專案沒有檢查，等滿了停下。
+/// 前一版是付款失敗、靠這台電腦判過的（派工單說等過了）也照等。
+#[test]
+fn an_earlier_version_with_checks_means_the_project_has_them() {
+    for unpaid in [false, true] {
+        let case = format!("before-{unpaid}");
+        let mut r = rig(&case);
+        let head = r.d.head();
+        let rows = json!(Scene::whole(&head).rows);
+        r.d.site.hub_set(|st| {
+            if unpaid {
+                st.faults.rows.insert(head, rows);
+            } else {
+                st.faults.ci.insert(head, FakeCi::Green);
+            }
+        });
+        r.main_moves();
+        if unpaid {
+            (r.no_checks, r.waited) = (LONG, true);
+            r.waits("merge", &case);
+            r.no_checks = 30;
+        }
+        let why = broken(r.act("merge"));
+        assert!(
+            why.contains("這張 PR 前一版在 GitHub 上有檢查結果"),
+            "{why}"
+        );
+        assert_eq!(r.ran(), 0);
+        r.nothing_sent("merge", &case);
+    }
+}
+
+/// 看完清單、重問 GitHub 之前檢查才冒出來，而且是紅的：重判、退回，不照「一個都沒有」往下。
+#[test]
+fn a_check_that_shows_up_late_is_judged() {
+    for gate in GATES {
+        let mut r = rig(&format!("late-{gate}"));
+        // 先留過言：之後不會因為要留言多等一輪而剛好看到。
+        pr_of(&r.act("wait-ci"));
+        (r.no_checks, r.waited) = (0, true);
+        let head = r.d.head();
+        let o = r.act_marked(gate, false, &mut |d, m| {
+            if m == format!("{gate}:viewed") {
+                d.site.hub_set(|st| {
+                    st.faults.ci.insert(head.clone(), FakeCi::Red);
+                });
+            }
+            Ok(())
+        });
+        let why = failed(o.unwrap());
+        assert!(why.ends_with("檢查沒過：test"), "{gate}：{why}");
+        assert_eq!(r.d.merges(), 0, "{gate}");
     }
 }
 

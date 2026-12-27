@@ -128,7 +128,7 @@ pub struct Faults {
     /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，剩最後一個就一直回它。沒列的照 `counted`，再沒有回 HTTP 404。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub api: BTreeMap<String, Vec<Value>>,
-    /// `mergeStateStatus` 照順序回的字，剩最後一個就一直回它；沒給是 `UNSTABLE`（有檢查沒過、但沒擋合併）。
+    /// `mergeStateStatus` 照順序回的字，剩最後一個就一直回它；沒給時照那一版有沒有檢查：有是 `UNSTABLE`（有檢查沒過、但沒擋合併），一個都沒有是 `CLEAN`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merge_state: Vec<String>,
     /// 接下來幾次合併說專案的規則不准（`gh` 對每一種規則印的都是同一句）。
@@ -530,15 +530,18 @@ fn api(s: &mut State, path: &str) -> GhOut {
 fn counted(faults: &Faults, path: &str) -> Option<Value> {
     let (sha, what) = path.strip_prefix("commits/")?.split_once('/')?;
     let n = match what {
-        "check-runs?per_page=1" => {
-            let ci = faults.ci.get(sha).copied().unwrap_or(faults.ci_default);
-            let rows = faults.rows.get(sha).cloned().unwrap_or_else(|| rollup(ci));
-            rows.as_array().map_or(0, Vec::len)
-        }
+        "check-runs?per_page=1" => checks_of(faults, sha),
         "status" => 0,
         _ => return None,
     };
     Some(json!({"total_count": n}))
+}
+
+/// 一顆提交的檢查清單有幾列（`rows`、`ci` 寫的）。
+fn checks_of(faults: &Faults, sha: &str) -> usize {
+    let ci = faults.ci.get(sha).copied().unwrap_or(faults.ci_default);
+    let rows = faults.rows.get(sha).cloned().unwrap_or_else(|| rollup(ci));
+    rows.as_array().map_or(0, Vec::len)
 }
 
 /// 一顆提交上的檢查，照 gh `statusCheckRollup` 的長相（CheckRun 那種）。
@@ -638,6 +641,7 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
             "comments" if s.faults.hide_comments => json!([]),
             "comments" => (p.comments.iter()).map(|c| json!({"body": c})).collect(),
             "mergeStateStatus" => match s.faults.merge_state.as_slice() {
+                [] if checks_of(&s.faults, &head) == 0 => json!("CLEAN"),
                 [] => json!("UNSTABLE"),
                 [last] => json!(last),
                 _ => json!(s.faults.merge_state.remove(0)),

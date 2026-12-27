@@ -46,7 +46,7 @@ pub struct PrRow {
     pub agreed: Option<String>,
     /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title, seen, files, cut}]`，後三個沒有就不寫）。
     pub others: String,
-    /// 那一版的檢查 GitHub 沒跑完、是靠這台電腦的結果判過的（`prs.local_only`）。
+    /// GitHub 上沒有那一版完整的檢查結果、是靠這台電腦的結果判過的（`prs.local_only`）。
     pub local_only: bool,
 }
 
